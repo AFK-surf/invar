@@ -803,7 +803,7 @@ test "pick_handles_two_paragraph_synthetic_newline_never_stalls" {
       let h_start = c.id("h_start")
       let h_end = c.id("h_end")
       c.takes_presses(id)
-      let box = c.box(id=id, fn() -> Unit {
+      let box = c.box(id=id, left=20.0, fn() -> Unit {
         let _ = c.rich([text::plain("A")], wrap=false)
         let _ = c.rich([text::plain("B")], wrap=false)
       })
@@ -855,7 +855,7 @@ test "pick_handles_two_paragraph_synthetic_newline_never_stalls" {
   let rects1 = w0.rects(p.a, p.b)
   debug_assert(rects1.length() > 0, "initial [0, 2) must have painted rects")
   let start_r = rects1[0]
-  let start_hx = start_r.0
+  let start_hx = start_r.0 - 4.0
   let start_hy = start_r.1 + start_r.3 + 8.0
   t.press_at(start_hx, start_hy)
   debug_assert(p.handle == 1, "start handle must be grabbed")
@@ -890,7 +890,7 @@ test "pick_handles_combining_grapheme_clamp" {
       let h_start = c.id("h_start")
       let h_end = c.id("h_end")
       c.takes_presses(id)
-      let box = c.box(id=id, fn() -> Unit {
+      let box = c.box(id=id, left=20.0, fn() -> Unit {
         let _ = c.rich([text::plain(sample)], wrap=false)
       })
       c.words(box, "w", a=p.a, b=p.b, color=0x3B82F640L)
@@ -958,9 +958,10 @@ test "pick_handles_combining_grapheme_clamp" {
   // With "e\u{0301}" ([0, 2)) selected, drag start handle right past end: must clamp to [0, 2)
   let rects2 = w0.rects(p.a, p.b)
   let start_r = rects2[0]
-  let start_hx = start_r.0
+  let start_hx = start_r.0 - 4.0
   let start_hy = start_r.1 + start_r.3 + 8.0
   t.press_at(start_hx, start_hy)
+  debug_assert(p.handle == 1, "start handle must be grabbed")
   t.move_to(rx + rw + 40.0, start_hy)
   debug_assert(
     p.a == 0 && p.b == 2 && w0.slice(p.a, p.b) == "e\u{0301}",
@@ -989,7 +990,7 @@ test "pick_handles_long_blank_lines_clamp" {
       let h_start = c.id("h_start")
       let h_end = c.id("h_end")
       c.takes_presses(id)
-      let box = c.box(id=id, fn() -> Unit {
+      let box = c.box(id=id, left=20.0, fn() -> Unit {
         let _ = c.rich([text::plain(sample)], wrap=true)
       })
       c.words(box, "w", a=p.a, b=p.b, color=0x3B82F640L)
@@ -1041,9 +1042,10 @@ test "pick_handles_long_blank_lines_clamp" {
   let rects1 = w0.rects(p.a, p.b)
   debug_assert(rects1.length() > 0, "initial [0, 65) must have painted rects")
   let start_r = rects1[0]
-  let start_hx = start_r.0
+  let start_hx = start_r.0 - 4.0
   let start_hy = start_r.1 + start_r.3 + 8.0
   t.press_at(start_hx, start_hy)
+  debug_assert(p.handle == 1, "start handle must be grabbed")
   t.move_to(start_hx + 120.0, start_hy + 1800.0)
   debug_assert(
     p.a == 0 && p.b == 65 && w0.rects(p.a, p.b).length() > 0,
@@ -1081,7 +1083,7 @@ test "pick_handles_unicode_hard_line_breaks" {
         let h_start = c.id("h_start")
         let h_end = c.id("h_end")
         c.takes_presses(id)
-        let box = c.box(id=id, fn() -> Unit {
+        let box = c.box(id=id, left=20.0, fn() -> Unit {
           let _ = c.rich([text::plain(sample)], wrap=true)
         })
         c.words(box, "w", a=p.a, b=p.b, color=0x3B82F640L)
@@ -1146,9 +1148,10 @@ test "pick_handles_unicode_hard_line_breaks" {
     t.draw()
     let rects2 = w0.rects(p.a, p.b)
     let start_r = rects2[0]
-    let start_hx = start_r.0
+    let start_hx = start_r.0 - 4.0
     let start_hy = start_r.1 + start_r.3 + 8.0
     t.press_at(start_hx, start_hy)
+    debug_assert(p.handle == 1, "start handle must be grabbed")
     t.move_to(start_hx + 200.0, start_hy + 120.0)
     debug_assert(
       p.a == 0 && p.b == 2 && w0.rects(p.a, p.b).length() > 0,

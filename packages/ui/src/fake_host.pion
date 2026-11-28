@@ -493,7 +493,11 @@ fn FakeHost::shape(self : FakeHost, text : String, size : Double, weight : Int, 
     } else if self.cjk_marks && c >= 0x2010 && c <= 0x206F && (style & hostapi::style_proportional) == 0 {
       size
     } else if c < 0x2E80 {
-      size * 0.6
+      if mono {
+        size * 0.6
+      } else {
+        size * 0.5
+      }
     } else {
       size
     }

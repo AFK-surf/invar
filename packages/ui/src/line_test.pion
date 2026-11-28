@@ -1,0 +1,154 @@
+// Regression tests for FakeHost::shape Latin/mono/CJK advances and View::lines kind=10 emission.
+
+import "hostapi"
+import "paint"
+import "view"
+
+test "FakeHost::shape uses 0.5*size for proportional Latin, 0.6*size for mono, and 1.0*size for CJK" {
+  let t = Tester::tree(fn(root : view::View) {
+    let _ = root.box(fn(_b : view::View) { () })
+  })
+  let out : FixedArray[Double] = FixedArray::make(32, 0.0)
+  let size = 20.0
+
+  // Proportional Latin (non-mono): 0.5 * size = 10.0 per char
+  let n_prop = hostapi::shape("ABCD", size, 400, 0, out)
+  debug_assert(n_prop == 4, "proportional Latin shapes 4 clusters, got \{n_prop}")
+  for k in 0..<4 {
+    let adv = out[k * 4 + 2]
+    debug_assert((adv - 10.0).abs() < 1.0e-6, "proportional Latin advance must be 0.5*size (10.0), got \{adv}")
+  }
+
+  // Monospace Latin (style_mono): 0.6 * size = 12.0 per char
+  let n_mono = hostapi::shape("ABCD", size, 400, hostapi::style_mono, out)
+  debug_assert(n_mono == 4, "mono Latin shapes 4 clusters, got \{n_mono}")
+  for k in 0..<4 {
+    let adv = out[k * 4 + 2]
+    debug_assert((adv - 12.0).abs() < 1.0e-6, "mono Latin advance must be 0.6*size (12.0), got \{adv}")
+  }
+
+  // CJK (>= 0x2E80): 1.0 * size = 20.0 per char
+  let n_cjk = hostapi::shape("\u{4E2D}\u{6587}", size, 400, 0, out)
+  debug_assert(n_cjk == 2, "CJK shapes 2 clusters, got \{n_cjk}")
+  for k in 0..<2 {
+    let adv = out[k * 4 + 2]
+    debug_assert((adv - 20.0).abs() < 1.0e-6, "CJK advance must be 1.0*size (20.0), got \{adv}")
+  }
+  t.dispose()
+}
+
+test "View::lines without adaptive ink emits kind=10 instances and populates Tester::drawn_lines" {
+  let line_color = 0x224466FFL
+  let poly = paint::line([(5.0, 10.0), (45.0, 10.0), (45.0, 40.0)], width=3.0, color=line_color)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.box(fn(v : view::View) {
+        let _ = v
+          .over(view::Live::Is(true))
+          .offset(view::Live::Is((15.0, 25.0)))
+          .width(view::Live::Is(Some(100.0)))
+          .height(view::Live::Is(Some(80.0)))
+          .lines(view::Live::Is([poly]))
+      })
+    },
+    w=300.0,
+    h=200.0,
+  )
+
+  let drawn = t.drawn_lines()
+  debug_assert(drawn.length() == 2, "drawn_lines must return 2 segments, got \{drawn.length()}")
+  let s0 = drawn[0]
+  debug_assert(
+    (s0.0 - 20.0).abs() < 1.0e-5 &&
+    (s0.1 - 35.0).abs() < 1.0e-5 &&
+    (s0.2 - 60.0).abs() < 1.0e-5 &&
+    (s0.3 - 35.0).abs() < 1.0e-5 &&
+    (s0.4 - 3.0).abs() < 1.0e-5 &&
+    s0.5 == line_color,
+    "segment 0 must match (20,35)->(60,35) width=3.0 color=0x224466FF",
+  )
+  let s1 = drawn[1]
+  debug_assert(
+    (s1.0 - 60.0).abs() < 1.0e-5 &&
+    (s1.1 - 35.0).abs() < 1.0e-5 &&
+    (s1.2 - 60.0).abs() < 1.0e-5 &&
+    (s1.3 - 65.0).abs() < 1.0e-5 &&
+    (s1.4 - 3.0).abs() < 1.0e-5 &&
+    s1.5 == line_color,
+    "segment 1 must match (60,35)->(60,65) width=3.0 color=0x224466FF",
+  )
+
+  let sc = t.scene()
+  let mut kind10_count = 0
+  let mut kind0_line_color_count = 0
+  for i in 0..<sc.ninst {
+    let b = i * inst_size
+    let r = (sc.inst[b + 8] * 255.0).round().to_int()
+    let g_ch = (sc.inst[b + 9] * 255.0).round().to_int()
+    let bl = (sc.inst[b + 10] * 255.0).round().to_int()
+    if r == 0x22 && g_ch == 0x44 && bl == 0x66 {
+      if (sc.inst[b + 5] - 10.0).abs() < 1.0e-6 {
+        kind10_count += 1
+      } else if sc.inst[b + 5].abs() < 1.0e-6 {
+        kind0_line_color_count += 1
+      }
+    }
+  }
+  debug_assert(kind10_count == 2, "Scene must contain 2 kind=10 instances, got \{kind10_count}")
+  debug_assert(kind0_line_color_count == 0, "Scene must contain 0 kind=0 capsule instances for View::lines")
+  t.dispose()
+}
+
+test "View::scale(0.25) preserves >= 1pt AA margin on kind=10 line segments without moving endpoints" {
+  let line_color = 0x336699FFL
+  let seg = paint::line([(40.0, 400.4), (360.0, 400.4)], width=8.0, color=line_color)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.box(fn(v : view::View) {
+        let _ = v
+          .over(view::Live::Is(true))
+          .offset(view::Live::Is((0.0, 0.0)))
+          .width(view::Live::Is(Some(400.0)))
+          .height(view::Live::Is(Some(400.0)))
+          .scale(view::Live::Is(0.25), about=view::Pivot::At(0.0, 0.0))
+          .lines(view::Live::Is([seg]))
+      })
+    },
+    w=300.0,
+    h=200.0,
+  )
+
+  let drawn = t.drawn_lines()
+  debug_assert(drawn.length() == 1, "scaled View::lines must emit 1 drawn line, got \{drawn.length()}")
+  let s0 = drawn[0]
+  debug_assert(
+    (s0.0 - 10.0).abs() < 1.0e-5 &&
+    (s0.1 - 100.1).abs() < 1.0e-5 &&
+    (s0.2 - 90.0).abs() < 1.0e-5 &&
+    (s0.3 - 100.1).abs() < 1.0e-5 &&
+    (s0.4 - 2.0).abs() < 1.0e-5 &&
+    s0.5 == line_color,
+    "scaled line endpoints/width/color must match (10,100.1)->(90,100.1) w=2.0",
+  )
+
+  let sc = t.scene()
+  let mut found = false
+  for i in 0..<sc.ninst {
+    let b = i * inst_size
+    if (sc.inst[b + 5] - 10.0).abs() < 1.0e-6 {
+      let rx = sc.inst[b]
+      let ry = sc.inst[b + 1]
+      let rw = sc.inst[b + 2]
+      let rh = sc.inst[b + 3]
+      let hw = sc.inst[b + 4]
+      debug_assert((hw - 1.0).abs() < 1.0e-5, "scaled half-width must be 1.0, got \{hw}")
+      debug_assert(rx <= 10.0 - hw - 0.99, "left AA margin must be >= 1pt, got rx=\{rx}")
+      debug_assert(rx + rw >= 90.0 + hw + 0.99, "right AA margin must be >= 1pt, got right=\{rx + rw}")
+      debug_assert(ry <= 100.1 - hw - 0.99, "top AA margin must be >= 1pt, got ry=\{ry}")
+      debug_assert(ry + rh >= 100.1 + hw + 0.99, "bottom AA margin must be >= 1pt, got bottom=\{ry + rh}")
+      found = true
+    }
+  }
+  debug_assert(found, "Scene must contain a kind=10 instance for scaled View::lines")
+  t.dispose()
+}

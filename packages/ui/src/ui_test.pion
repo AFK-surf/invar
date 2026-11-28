@@ -1142,9 +1142,9 @@ test "41 host_words_measure uses real hostapi::shape advances and avoids spuriou
       let _ = v.words(view::Live::Is("Backdrop refraction"), ink=0xFFFFFFFFL, look=view::words_plain)
     })
   })
-  // FakeHost advance = 15.0 * 0.6 = 9.0/char; 19 chars = 171.0px (vs old words_measure 19*7=133px which caused wrap!)
+  // FakeHost advance = 15.0 * 0.5 = 7.5/char; 19 chars = 142.5px (vs old words_measure 19*7=133px which caused wrap!)
   let (mw, mh) = host_words_measure("Backdrop refraction", view::words_plain, 1000.0, 1.0)
-  debug_assert(mw >= 171.0, "host_words_measure uses real shape advance >= 171px")
+  debug_assert(mw >= 142.5, "host_words_measure uses real shape advance >= 142.5px")
   debug_assert((mh - 22.0).abs() < 0.5, "single line height is 22.0")
   // Verify the laid-out node in the tree stays on 1 line (all 18 non-space glyphs share one y)
   let sc = t.scene()
@@ -1236,9 +1236,9 @@ test "43 Scene::draw_text_run with draw_scale + measure_text_width + measure_tex
   let w = measure_text_width("ABC", 20.0)
   let w1 = measure_text_width("A", 20.0)
   let w2 = measure_text_width("AB", 20.0)
-  // FakeHost advance = 20.0 * 0.6 = 12.0/char -> widths = 12, 24, 36
-  debug_assert((w - 36.0).abs() < 0.01, "measure_text_width returns 36.0")
-  debug_assert((w1 - 12.0).abs() < 0.01 && (w2 - 24.0).abs() < 0.01, "cumulative prefix widths are 12.0 and 24.0")
+  // FakeHost advance = 20.0 * 0.5 = 10.0/char -> widths = 10, 20, 30
+  debug_assert((w - 30.0).abs() < 0.01, "measure_text_width returns 30.0")
+  debug_assert((w1 - 10.0).abs() < 0.01 && (w2 - 20.0).abs() < 0.01, "cumulative prefix widths are 10.0 and 20.0")
   let sc = t.scene()
   let mut glyphs = 0
   let mut first_w = 0.0
@@ -1257,7 +1257,7 @@ test "43 Scene::draw_text_run with draw_scale + measure_text_width + measure_tex
   }
   debug_assert(glyphs == 3, "ABC emitted 3 glyph quads, got \{glyphs}")
   debug_assert(first_w > 0.0 && first_h > 0.0, "scaled glyph quad has positive dimensions")
-  debug_assert((w * 1.5 - 54.0).abs() < 0.01, "scaled total advance equals 54.0")
+  debug_assert((w * 1.5 - 45.0).abs() < 0.01, "scaled total advance equals 45.0")
   t.dispose()
 }
 
@@ -1311,15 +1311,15 @@ test "45 WordsLook.tracking affects host_words_measure, encode_words glyph x spa
       let _ = v.words(view::Live::Is("AB"), ink=0xFFFFFFFFL, look=look_pos)
     })
   })
-  // FakeHost advance = 20 * 0.6 = 12.0/char; "AB" plain=24.0, Points(-4.8)=14.4, Points(2.0)=28.0, Ems(0.1)=28.0
+  // FakeHost advance = 20 * 0.5 = 10.0/char; "AB" plain=20.0, Points(-4.8)=10.4, Points(2.0)=24.0, Ems(0.1)=24.0
   let (w_neg, _) = host_words_measure("AB", look_neg, 500.0, 1.0)
   let (w_pos, _) = host_words_measure("AB", look_pos, 500.0, 1.0)
   let (w_ems, _) = host_words_measure("AB", look_ems, 500.0, 1.0)
-  debug_assert(w_neg >= 14.0 && w_neg <= 16.0, "Points(-4.8) narrows measured width to ~15")
-  debug_assert(w_pos >= 28.0 && w_pos <= 29.5, "Points(2.0) widens measured width to ~29")
+  debug_assert(w_neg >= 10.0 && w_neg <= 11.5, "Points(-4.8) narrows measured width to ~10.4")
+  debug_assert(w_pos >= 23.5 && w_pos <= 25.5, "Points(2.0) widens measured width to ~24")
   debug_assert((w_ems - w_pos).abs() < 0.01, "Ems(0.1) at 20pt equals Points(2.0)")
   debug_assert((t.fake.last_shape_style & hostapi::style_no_ligatures) == hostapi::style_no_ligatures, "non-zero tracking sets style_no_ligatures (8)")
-  // Verify encode_words glyph x spacing for "AB" with Points(2.0): x1 - x0 == 12.0 + 2.0 == 14.0
+  // Verify encode_words glyph x spacing for "AB" with Points(2.0): x1 - x0 == 10.0 + 2.0 == 12.0
   let sc = t.scene()
   let xs : Array[Double] = []
   let mut i = 0
@@ -1331,7 +1331,7 @@ test "45 WordsLook.tracking affects host_words_measure, encode_words glyph x spa
     i += 1
   }
   debug_assert(xs.length() == 2, "two glyph quads emitted for AB")
-  debug_assert((xs[1] - xs[0] - 14.0).abs() < 0.01, "glyph x delta includes +2.0 tracking (12+2=14)")
+  debug_assert((xs[1] - xs[0] - 12.0).abs() < 0.01, "glyph x delta includes +2.0 tracking (10+2=12)")
   t.dispose()
 }
 
@@ -1817,7 +1817,7 @@ test "41 Glass.strength <= 0.001 skips glass emission while keeping shadow and s
   t.dispose()
 }
 
-test "48 Scene::emit_line and View::lines emit tight rotated capsules (zero-length, horiz, vert, diagonal, polyline)" {
+test "48 Scene::emit_line emits tight rotated capsules and View::lines emits kind=10 segments" {
   let sc = Scene::new()
   sc.clear(1200.0, 600.0, 2.0)
 
@@ -1862,7 +1862,7 @@ test "48 Scene::emit_line and View::lines emit tight rotated capsules (zero-leng
   let b4 = 4 * inst_size
   debug_assert((sc.inst[b4 + 32] + dmath::pi_over_2_const).abs() < 1.0e-6 && (sc.inst[b4 + 35] - 1.0).abs() < 1.0e-6, "vertical up line rot.x ~= -pi/2 and outer_clip=1")
 
-  // 5. View::lines polyline encodes each segment via rotated capsules (kind=0.0)
+  // 5. View::lines polyline encodes each segment via kind=10.0 line instances
   let poly = paint::line([(0.0, 0.0), (100.0, 0.0), (100.0, 60.0)], width=4.0, color=0x112233FFL)
   let t = Tester::tree(fn(root : view::View) {
     let _ = root.box(fn(v : view::View) {
@@ -1879,24 +1879,19 @@ test "48 Scene::emit_line and View::lines emit tight rotated capsules (zero-leng
   let mut i = 0
   while i < tsc.ninst {
     let b = i * inst_size
-    if tsc.inst[b + 5].abs() < 1.0e-6 && (tsc.inst[b + 8] * 255.0).round().to_int() == 0x11 {
+    if (tsc.inst[b + 5] - 10.0).abs() < 1.0e-6 && (tsc.inst[b + 8] * 255.0).round().to_int() == 0x11 {
       line_insts.push(b)
     }
     i += 1
   }
-  debug_assert(line_insts.length() == 2, "View::lines 3-point polyline emits 2 capsule segments")
-  // Segment 0: (20,30) -> (120,30), horizontal rightward -> w=104, h=4, r=2, rot.x=0
-  let s0 = line_insts[0]
-  debug_assert((tsc.inst[s0 + 2] - 104.0).abs() < 1.0e-6 && (tsc.inst[s0 + 3] - 4.0).abs() < 1.0e-6 && (tsc.inst[s0 + 4] - 2.0).abs() < 1.0e-6, "polyline seg 0 capsule dimensions")
-  debug_assert(tsc.inst[s0 + 32].abs() < 1.0e-9, "polyline seg 0 horizontal skips set_rot")
-  // Segment 1: (120,30) -> (120,90), vertical down -> w=64, h=4, r=2, rot.x ~= +pi/2, center (120, 60)
-  let s1 = line_insts[1]
-  debug_assert((tsc.inst[s1 + 2] - 64.0).abs() < 1.0e-6 && (tsc.inst[s1 + 3] - 4.0).abs() < 1.0e-6 && (tsc.inst[s1 + 4] - 2.0).abs() < 1.0e-6, "polyline seg 1 capsule dimensions")
-  debug_assert((tsc.inst[s1 + 32] - dmath::pi_over_2_const).abs() < 1.0e-6, "polyline seg 1 vertical rot.x ~= +pi/2")
-  debug_assert((tsc.inst[s1 + 33] - 120.0).abs() < 1.0e-6 && (tsc.inst[s1 + 34] - 60.0).abs() < 1.0e-6 && (tsc.inst[s1 + 35] - 1.0).abs() < 1.0e-6, "polyline seg 1 rot center (120, 60) and outer_clip=1")
+  debug_assert(line_insts.length() == 2, "View::lines 3-point polyline emits 2 kind=10 segments")
+  let dl = t.drawn_lines()
+  debug_assert(dl.length() == 2, "drawn_lines reports 2 segments for polyline")
+  debug_assert((dl[0].0 - 20.0).abs() < 1.0e-5 && (dl[0].1 - 30.0).abs() < 1.0e-5 && (dl[0].2 - 120.0).abs() < 1.0e-5 && (dl[0].3 - 30.0).abs() < 1.0e-5 && (dl[0].4 - 4.0).abs() < 1.0e-5 && dl[0].5 == 0x112233FFL, "polyline seg 0 endpoints, width, color")
+  debug_assert((dl[1].0 - 120.0).abs() < 1.0e-5 && (dl[1].1 - 30.0).abs() < 1.0e-5 && (dl[1].2 - 120.0).abs() < 1.0e-5 && (dl[1].3 - 90.0).abs() < 1.0e-5 && (dl[1].4 - 4.0).abs() < 1.0e-5 && dl[1].5 == 0x112233FFL, "polyline seg 1 endpoints, width, color")
   t.dispose()
 
-  // 6. View::lines inside a rotated View (d.turn = +pi/2) pre-rotates endpoints and preserves combined capsule rot
+  // 6. View::lines inside a rotated View (d.turn = +pi/2) emits kind=10.0 with view turn rot and rotated drawn_lines endpoints
   let turned_poly = paint::line([(10.0, 20.0), (50.0, 50.0)], width=4.0, color=0x445566FFL)
   let t2 = Tester::tree(fn(root : view::View) {
     let _ = root.box(fn(v : view::View) {
@@ -1914,17 +1909,18 @@ test "48 Scene::emit_line and View::lines emit tight rotated capsules (zero-leng
   let mut j = 0
   while j < tsc2.ninst {
     let b = j * inst_size
-    if tsc2.inst[b + 5].abs() < 1.0e-6 && (tsc2.inst[b + 8] * 255.0).round().to_int() == 0x44 {
+    if (tsc2.inst[b + 5] - 10.0).abs() < 1.0e-6 && (tsc2.inst[b + 8] * 255.0).round().to_int() == 0x44 {
       turned_idx = b
     }
     j += 1
   }
-  debug_assert(turned_idx >= 0, "rotated View::lines emitted capsule instance")
-  // Box center (150, 90), A=(110,70)->A'=(170,50), B=(150,100)->B'=(140,90): len=50, w=54, h=4, r=2, mid=(155,70), angle=atan2(40,-30)
-  let exp_turned_angle = dmath::atan2(40.0, -30.0)
-  debug_assert((tsc2.inst[turned_idx + 2] - 54.0).abs() < 1.0e-5 && (tsc2.inst[turned_idx + 3] - 4.0).abs() < 1.0e-5 && (tsc2.inst[turned_idx + 4] - 2.0).abs() < 1.0e-5, "rotated View::lines capsule w=54, h=4, r=2")
-  debug_assert((tsc2.inst[turned_idx + 32] - exp_turned_angle).abs() < 1.0e-5, "rotated View::lines preserves combined angle atan2(40, -30) instead of d.turn")
-  debug_assert((tsc2.inst[turned_idx + 33] - 155.0).abs() < 1.0e-5 && (tsc2.inst[turned_idx + 34] - 70.0).abs() < 1.0e-5 && (tsc2.inst[turned_idx + 35] - 1.0).abs() < 1.0e-5, "rotated View::lines rot center is pre-rotated midpoint (155, 70) with outer_clip=1")
+  debug_assert(turned_idx >= 0, "rotated View::lines emitted kind=10 instance")
+  debug_assert((tsc2.inst[turned_idx + 32] - dmath::pi_over_2_const).abs() < 1.0e-5, "rotated View::lines rot angle is +pi/2")
+  debug_assert((tsc2.inst[turned_idx + 33] - 150.0).abs() < 1.0e-5 && (tsc2.inst[turned_idx + 34] - 90.0).abs() < 1.0e-5, "rotated View::lines rot center is box center (150, 90)")
+  let dl2 = t2.drawn_lines()
+  debug_assert(dl2.length() == 1, "rotated View::lines drawn_lines has 1 segment")
+  // Box center (150, 90), A=(110,70)->A'=(170,50), B=(150,100)->B'=(140,90)
+  debug_assert((dl2[0].0 - 170.0).abs() < 1.0e-5 && (dl2[0].1 - 50.0).abs() < 1.0e-5 && (dl2[0].2 - 140.0).abs() < 1.0e-5 && (dl2[0].3 - 90.0).abs() < 1.0e-5 && (dl2[0].4 - 4.0).abs() < 1.0e-5 && dl2[0].5 == 0x445566FFL, "rotated View::lines drawn_lines endpoints match rotated segment")
   t2.dispose()
 }
 
@@ -4387,16 +4383,23 @@ test "View::scale draws words, edge, rects, shapes, lines, shadow and ring at 1.
   debug_assert(st_near(inst[rb0] - bx, 9.0) && st_near(inst[rb0 + 1] - by, 105.0), "rect at (9, 105), got (\{inst[rb0] - bx}, \{inst[rb0 + 1] - by})")
   debug_assert(st_near(inst[rb0 + 2], 60.0) && st_near(inst[rb0 + 3], 15.0), "rect 60x15, got \{inst[rb0 + 2]}x\{inst[rb0 + 3]}")
   debug_assert(st_near(inst[rb0 + 36], 3.0) && st_near(inst[rb0 + 38], 3.0), "rect corners 3, got \{inst[rb0 + 36]}")
-  // Lines: ends and width 1.5x.
-  let is_line = fn(b : Int) -> Bool { st_kind(sc, b, 0.0) && st_rgb(inst, b + 8, st_line) }
+  // Lines: ends and width 1.5x (kind=10.0).
+  let is_line = fn(b : Int) -> Bool { st_kind(sc, b, 10.0) && st_rgb(inst, b + 8, st_line) }
   let lka = st_all(sc, ga, ra, is_line)
   let lkb = st_all(sc, gb, rb, is_line)
   debug_assert(lka.length() == 1 && lkb.length() == 1, "one line piece each")
   let la0 = lka[0] * inst_size
   let lb0 = lkb[0] * inst_size
-  debug_assert(st_near(inst[la0 + 2], 82.0) && st_near(inst[la0 + 3], 2.0), "line 82x2")
-  debug_assert(st_near(inst[lb0 + 2], 123.0) && st_near(inst[lb0 + 3], 3.0), "line 123x3, got \{inst[lb0 + 2]}x\{inst[lb0 + 3]}")
-  debug_assert(st_near(inst[lb0] - bx, -1.5) && st_near(inst[lb0 + 1] - by, 148.5), "line from (0, 150), got (\{inst[lb0] - bx}, \{inst[lb0 + 1] - by})")
+  let la_x0 = inst[la0] + inst[la0 + 12] * inst[la0 + 2] - ax
+  let la_y0 = inst[la0 + 1] + inst[la0 + 13] * inst[la0 + 3] - ay
+  let la_x1 = inst[la0] + inst[la0 + 14] * inst[la0 + 2] - ax
+  let la_y1 = inst[la0 + 1] + inst[la0 + 15] * inst[la0 + 3] - ay
+  let lb_x0 = inst[lb0] + inst[lb0 + 12] * inst[lb0 + 2] - bx
+  let lb_y0 = inst[lb0 + 1] + inst[lb0 + 13] * inst[lb0 + 3] - by
+  let lb_x1 = inst[lb0] + inst[lb0 + 14] * inst[lb0 + 2] - bx
+  let lb_y1 = inst[lb0 + 1] + inst[lb0 + 15] * inst[lb0 + 3] - by
+  debug_assert(st_near(la_x0, 0.0) && st_near(la_y0, 100.0) && st_near(la_x1, 80.0) && st_near(la_y1, 100.0) && st_near(inst[la0 + 4], 1.0), "line (0,100)->(80,100) hw=1")
+  debug_assert(st_near(lb_x0, 0.0) && st_near(lb_y0, 150.0) && st_near(lb_x1, 120.0) && st_near(lb_y1, 150.0) && st_near(inst[lb0 + 4], 1.5), "scaled line (0,150)->(120,150) hw=1.5")
   // Shapes: the bands round the filled outline span 1.5x it; the stroke's half width is 1.5x.
   let span = fn(ks : Array[Int], ox : Double, oy : Double) -> (Double, Double, Double, Double) {
     let mut x0 = 1.0e9

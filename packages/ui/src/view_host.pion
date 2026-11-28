@@ -3955,13 +3955,9 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, c : view::Content, edge_after? 
     // (none drawn now: the bands of those it drew before let go)
     view_shape_bands.remove(c.id)
   }
-  // (its lines over them, as rotated capsule segments; kind=10 under adaptive ink)
+  // (its lines over them, as an old view's box draws its own: Ctx::lines)
   if bones == 0L && !c.lines.is_empty() {
-    if glass_paint.ink_r > 0.0 || glass_paint.ink_line {
-      self.emit_lines(0.0, 0.0, c.lines, 1.0)
-    } else {
-      self.emit_lines_capsules(0.0, 0.0, c.lines, 1.0)
-    }
+    self.emit_lines(0.0, 0.0, c.lines, 1.0)
   }
   // (every band it drew, its words' grounds' and its shapes', by its own pieces)
   let base = (seg_start / 4).to_double()
