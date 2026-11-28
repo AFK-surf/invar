@@ -54,6 +54,7 @@ typedef struct WinSlot {
   char *ime_words;  // the field's words (UTF-8) and its selection's ends in them, for the input method
   int ime_sel_a, ime_sel_b;
   int marked_len;
+  int ime_resetting;
   int right_down, left_down, middle_down;  // whether the right (left, middle) button is down
   // the last press, for a move of the window it starts (mb_host_window_drag), in the surface's coordinates
   GdkDevice *press_device;
@@ -548,6 +549,10 @@ static void ime_place(void) {
 
 static void on_commit_here(GtkIMContext *c, const char *s, gpointer data) {
   (void)c, (void)data;
+  if (ws->ime_resetting) {
+    ws->marked_len = 0;
+    return;
+  }
   ws->marked_len = 0;
   if (!ws->ime_active) return;
   // control characters come as keys (Enter, Backspace) or shortcuts
@@ -557,6 +562,10 @@ static void on_commit_here(GtkIMContext *c, const char *s, gpointer data) {
 
 static void on_preedit_here(GtkIMContext *c, gpointer data) {
   (void)data;
+  if (ws->ime_resetting) {
+    ws->marked_len = 0;
+    return;
+  }
   char *s = NULL;
   int cursor = 0;
   gtk_im_context_get_preedit_string(c, &s, NULL, &cursor);
@@ -574,6 +583,10 @@ static void on_preedit_here(GtkIMContext *c, gpointer data) {
 
 static void on_preedit_end_here(GtkIMContext *c, gpointer data) {
   (void)c, (void)data;
+  if (ws->ime_resetting) {
+    ws->marked_len = 0;
+    return;
+  }
   if (ws->marked_len) send_text(1, "", 0, 0);
   ws->marked_len = 0;
 }
@@ -1467,6 +1480,9 @@ int32_t mb_host_windows(int32_t op, int32_t wid, moonbit_string_t what) {
       g_free(title);
       return 1;
     }
+    case 6:
+      schedule();
+      return 1;
     default: return 0;
   }
 }
@@ -1520,6 +1536,17 @@ void mb_host_present(double *buf, int32_t count, double r, double g, double b) {
   mb_render_present(buf, count, r, g, b);
 }
 
+// What the input method was composing let go by the field itself (ime_let_go):
+// reset the active GTK IM context while suppressing any synchronous reset callbacks.
+void mb_host_ime_let_go(void) {
+  if (!ws || !ws->im) return;
+  if (!ws->ime_active && !ws->marked_len) return;
+  ws->ime_resetting++;
+  gtk_im_context_reset(ws->im);
+  ws->ime_resetting--;
+  ws->marked_len = 0;
+}
+
 void mb_host_set_ime(int32_t active, double x, double y, double w, double h, moonbit_string_t text, int32_t a,
                      int32_t b) {
   int was = ws->ime_active;
@@ -1543,7 +1570,9 @@ void mb_host_set_ime(int32_t active, double x, double y, double w, double h, moo
     gtk_event_controller_key_set_im_context(GTK_EVENT_CONTROLLER_KEY(ws->keys), ws->im);
     if (gtk_widget_has_focus(ws->area)) gtk_im_context_focus_in(ws->im);
   } else if (!ws->ime_active && was) {
+    ws->ime_resetting++;
     gtk_im_context_reset(ws->im);
+    ws->ime_resetting--;
     gtk_im_context_focus_out(ws->im);
     gtk_event_controller_key_set_im_context(GTK_EVENT_CONTROLLER_KEY(ws->keys), NULL);
     ws->marked_len = 0;
@@ -1571,6 +1600,12 @@ void mb_host_clipboard_set(moonbit_string_t s) {
   gdk_clipboard_set_text(gtk_widget_get_clipboard(ws->area), u);
   g_free(u);
   secret_on = 0;
+}
+
+// Words on the clipboard with their HTML (clipboard_set_html): plain text fallback here.
+void mb_host_clipboard_set_html(moonbit_string_t text, moonbit_string_t html) {
+  (void)html;
+  mb_host_clipboard_set(text);
 }
 
 // A secret on the clipboard (@hostapi.clipboard_set_secret): as any words here (no sensitive mark).
@@ -1993,6 +2028,21 @@ double mb_host_thread_cpu_ms(void) {
   if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts) == 0)
     return (double)ts.tv_sec * 1000.0 + (double)ts.tv_nsec / 1e6;
   return -1.0;
+}
+
+// The display's refresh rate in Hz (display_hz; 0: unknown).
+double mb_host_display_hz(void) {
+  if (!ws || !ws->win) return 0.0;
+  GtkNative *nat = gtk_widget_get_native(ws->win);
+  if (!nat) return 0.0;
+  GdkSurface *surf = gtk_native_get_surface(nat);
+  if (!surf) return 0.0;
+  GdkDisplay *disp = gdk_surface_get_display(surf);
+  if (!disp) return 0.0;
+  GdkMonitor *mon = gdk_display_get_monitor_at_surface(disp, surf);
+  if (!mon) return 0.0;
+  int mhz = gdk_monitor_get_refresh_rate(mon);
+  return mhz > 0 ? (double)mhz / 1000.0 : 0.0;
 }
 
 double mb_host_mem_bytes(void) {

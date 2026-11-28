@@ -245,6 +245,7 @@ extern void mb_host_text_menu_own(moonbit_string_t words);
 extern void mb_host_set_ime(int32_t active, double x, double y, double w, double h,
                             moonbit_string_t text, int32_t a, int32_t b);
 extern void mb_host_clipboard_set(moonbit_string_t s);
+extern void mb_host_clipboard_set_html(moonbit_string_t text, moonbit_string_t html);
 extern void mb_host_clipboard_image(moonbit_bytes_t data);
 extern void mb_host_clipboard_secret(moonbit_string_t s, double clear_ms);
 extern void mb_host_log(moonbit_string_t s);
@@ -584,8 +585,23 @@ void pion_host_set_ime(int32_t active, double x, double y, double w, double h,
 
 void pion_host_clipboard_set(const char *s, int64_t len) {
   moonbit_string_t ms = pion_mb_str_from_utf8(s, len);
+  if (!ms) return;
   mb_host_clipboard_set(ms);
   moonbit_decref(ms);
+}
+
+void pion_host_clipboard_set_html(const char *text, int64_t text_len, const char *html, int64_t html_len) {
+  moonbit_string_t mt = pion_mb_str_from_utf8(text, text_len);
+  if (!mt) return;
+  moonbit_string_t mh = pion_mb_str_from_utf8(html, html_len);
+  if (!mh) {
+    mb_host_clipboard_set(mt);
+    moonbit_decref(mt);
+    return;
+  }
+  mb_host_clipboard_set_html(mt, mh);
+  moonbit_decref(mt);
+  moonbit_decref(mh);
 }
 
 void pion_host_clipboard_image(const uint8_t *data, int64_t len) {
@@ -1256,6 +1272,21 @@ int32_t pion_host_native_call(const char *name, int64_t name_len, const char *pa
 void *pion_host_native_result(int32_t id) {
   return mb_str_to_pion(mb_host_native_result(id));
 }
+
+// Cross-platform adaptive-settling query for host_test.pion:
+// Windows takes (int wid); Apple, Linux, and Android take (void).
+#ifdef _WIN32
+extern int mb_render_adaptive_settling(int wid);
+int32_t pion_render_adaptive_settling(int32_t wid) {
+  return (int32_t)mb_render_adaptive_settling((int)wid);
+}
+#else
+extern int mb_render_adaptive_settling(void);
+int32_t pion_render_adaptive_settling(int32_t wid) {
+  (void)wid;
+  return (int32_t)mb_render_adaptive_settling();
+}
+#endif
 
 // Test-only helper used by host_test.pion to remove temporary snapshot PNGs.
 int32_t pion_host_remove_file(const char *path, int64_t len) {

@@ -140,6 +140,7 @@ extern "C" fn c_face_clear(face : Int) -> Unit = "mb_host_face_clear"
 extern "C" fn c_face_add_bytes(face : Int, data : Ptr, data_len : Int64, weight : Int) -> Int = "pion_host_face_add_bytes"
 extern "C" fn c_face_add_family(face : Int, family : Ptr, family_len : Int64) -> Int = "pion_host_face_add_family"
 extern "C" fn c_face_set_ligatures(face : Int, on : Int) -> Unit = "pion_host_face_set_ligatures"
+extern "C" fn c_set_host_autospace(on : Int) -> Unit = "mb_host_set_host_autospace"
 extern "C" fn c_local_font_families() -> Ptr = "pion_host_local_font_families"
 extern "C" fn c_local_font_info() -> Ptr = "pion_host_local_font_info"
 extern "C" fn c_atlas_generation() -> Int = "mb_host_atlas_generation"
@@ -173,6 +174,7 @@ extern "C" fn c_set_ime(
 ) -> Unit = "pion_host_set_ime"
 
 extern "C" fn c_clipboard_set(s : Ptr, s_len : Int64) -> Unit = "pion_host_clipboard_set"
+extern "C" fn c_clipboard_set_html(text : Ptr, text_len : Int64, html : Ptr, html_len : Int64) -> Unit = "pion_host_clipboard_set_html"
 extern "C" fn c_clipboard_image(data : Ptr, data_len : Int64) -> Unit = "pion_host_clipboard_image"
 extern "C" fn c_clipboard_secret(s : Ptr, s_len : Int64, clear_ms : Double) -> Unit = "pion_host_clipboard_secret"
 extern "C" fn c_clipboard_secret_off() -> Unit = "mb_host_clipboard_secret_off"
@@ -191,6 +193,7 @@ extern "C" fn c_gpu_ms() -> Double = "mb_host_gpu_ms"
 extern "C" fn c_frames_dropped() -> Int = "mb_host_frames_dropped"
 extern "C" fn c_cpu_ms() -> Double = "mb_host_cpu_ms"
 extern "C" fn c_thread_cpu_ms() -> Double = "mb_host_thread_cpu_ms"
+extern "C" fn c_display_hz() -> Double = "mb_host_display_hz"
 extern "C" fn c_perf_state() -> Int = "mb_host_perf_state"
 extern "C" fn c_set_perf(on : Int) -> Unit = "mb_host_set_perf"
 extern "C" fn c_perf_line(line : Ptr, line_len : Int64) -> Unit = "pion_host_perf_line"
@@ -210,6 +213,7 @@ extern "C" fn c_font_scale() -> Double = "mb_host_font_scale"
 extern "C" fn c_native_pointing() -> Int = "mb_host_native_pointing"
 extern "C" fn c_keyboard() -> Int = "mb_host_keyboard"
 extern "C" fn c_a11y_on() -> Int = "mb_host_a11y_on"
+extern "C" fn c_screen_reader_on() -> Int = "mb_host_screen_reader_on"
 extern "C" fn c_a11y_tree(s : Ptr, s_len : Int64) -> Unit = "pion_host_a11y_tree"
 extern "C" fn c_set_dark(dark : Int) -> Unit = "mb_host_set_dark"
 extern "C" fn c_set_sideways(on : Int) -> Unit = "mb_host_set_sideways"
@@ -584,6 +588,10 @@ fn face_set_ligatures(face : Int, on : Bool) -> Unit {
   c_face_set_ligatures(face, if on { 1 } else { 0 })
 }
 
+fn set_host_autospace(on : Bool) -> Unit {
+  c_set_host_autospace(if on { 1 } else { 0 })
+}
+
 fn local_font_families() -> String { take_c_str(c_local_font_families()) }
 fn local_font_info() -> String { take_c_str(c_local_font_info()) }
 fn atlas_generation() -> Int { c_atlas_generation() }
@@ -670,6 +678,9 @@ fn text_menu_own(words : String) -> Unit {
 
 fn edit_can(can : Int) -> Unit { c_edit_can(can) }
 fn clipboard_set(s : String) -> Unit { c_clipboard_set(str_data_ptr(s), s.length().to_int64()) }
+fn clipboard_set_html(text : String, html : String) -> Unit {
+  c_clipboard_set_html(str_data_ptr(text), text.length().to_int64(), str_data_ptr(html), html.length().to_int64())
+}
 fn clipboard_set_image(data : Bytes) -> Unit { c_clipboard_image(bytes_data_ptr(data), data.length().to_int64()) }
 fn clipboard_set_secret(s : String, clear_ms : Double) -> Unit {
   c_clipboard_secret(str_data_ptr(s), s.length().to_int64(), clear_ms)
@@ -723,6 +734,7 @@ fn gpu_ms() -> Double { c_gpu_ms() }
 fn frames_dropped() -> Int { c_frames_dropped() }
 fn cpu_ms() -> Double { c_cpu_ms() }
 fn thread_cpu_ms() -> Double { c_thread_cpu_ms() }
+fn display_hz() -> Double { c_display_hz() }
 fn perf_state() -> Int { c_perf_state() }
 fn set_perf(on : Bool) -> Unit { c_set_perf(if on { 1 } else { 0 }) }
 fn perf_line(line : String) -> Unit { c_perf_line(str_data_ptr(line), line.length().to_int64()) }
@@ -745,6 +757,7 @@ fn font_scale() -> Double { c_font_scale() }
 fn native_pointing() -> Int { c_native_pointing() }
 fn keyboard() -> Int { c_keyboard() }
 fn a11y_on() -> Bool { c_a11y_on() != 0 }
+fn screen_reader_on() -> Bool { c_screen_reader_on() != 0 }
 fn a11y_tree(s : String) -> Unit { c_a11y_tree(str_data_ptr(s), s.length().to_int64()) }
 fn set_dark(dark : Bool) -> Unit { c_set_dark(if dark { 1 } else { 0 }) }
 fn set_sideways(on : Bool) -> Unit { c_set_sideways(if on { 1 } else { 0 }) }

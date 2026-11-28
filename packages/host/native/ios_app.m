@@ -1791,6 +1791,8 @@ void mb_host_present(double *buf, int32_t count, double r, double g, double b) {
 
 static void ime_resign_if_idle(void) { mb_ime_resign_if_idle(the_view); }
 
+void mb_host_ime_let_go(void) { mb_ime_let_go(the_view); }
+
 void mb_host_set_ime(int32_t active, double x, double y, double w, double h, moonbit_string_t text,
                      int32_t a, int32_t b) {
   mb_ime_set(the_view, active != 0, CGRectMake(x, y, w, h), mb_ns_from_string(text), a, b);
@@ -1828,6 +1830,15 @@ void mb_host_text_menu_own(moonbit_string_t words) {
 
 void mb_host_clipboard_set(moonbit_string_t s) {
   UIPasteboard.generalPasteboard.string = mb_ns_from_string(s);
+}
+
+// Words on the clipboard with their HTML (clipboard_set_html): one item, as plain text and as public.html
+// for what pastes them with their shape (Notes, Mail).
+void mb_host_clipboard_set_html(moonbit_string_t text, moonbit_string_t html) {
+  UIPasteboard.generalPasteboard.items = @[ @{
+    @"public.utf8-plain-text" : mb_ns_from_string(text) ?: @"",
+    @"public.html" : [NSString stringWithFormat:@"<meta charset=\"utf-8\">%@", mb_ns_from_string(html) ?: @""],
+  } ];
 }
 
 // A picture on the clipboard (@hostapi.clipboard_set_image): the image the bytes are, as other apps paste one.
@@ -1937,6 +1948,12 @@ double mb_host_thread_cpu_ms(void) {
   if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts) == 0)
     return (double)ts.tv_sec * 1000.0 + (double)ts.tv_nsec / 1e6;
   return -1.0;
+}
+
+// The display's refresh rate in Hz (display_hz; 0: unknown).
+double mb_host_display_hz(void) {
+  double hz = (double)the_view.window.windowScene.screen.maximumFramesPerSecond;
+  return hz > 0.0 ? hz : 0.0;
 }
 
 double mb_host_mem_bytes(void) {
@@ -2475,6 +2492,10 @@ int32_t mb_host_a11y_on(void) {
     }
   }
   return UIAccessibilityIsVoiceOverRunning() || UIAccessibilityIsSwitchControlRunning() || getenv("MBUI_A11Y_SELFCHECK") ? 1 : 0;
+}
+
+int32_t mb_host_screen_reader_on(void) {
+  return mb_host_a11y_on();
 }
 
 static NSString *a11y_unescape(NSString *s) {

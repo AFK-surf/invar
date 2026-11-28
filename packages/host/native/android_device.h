@@ -125,6 +125,9 @@ void mb_host_ime_action(int32_t kind) {
   (*env)->CallStaticVoidMethod(env, device_cls, m_dv_ime_action, kind);
 }
 
+// Android IME composition cancellation will follow with an explicit focused-field session id across the host boundary.
+void mb_host_ime_let_go(void) {}
+
 // ---- an app's own native calls (src/hostapi/native.mbt): dev.invar.Natives answers them ----
 
 int32_t mb_host_native_call(moonbit_string_t name, moonbit_string_t params) {

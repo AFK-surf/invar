@@ -81,7 +81,10 @@ pub fn native_host() -> hostapi::Host {
   h.frame_late = frame_late
   h.platform = fn() -> Int { said_once(platform_said, platform) }
   h.request_frame = request_frame
+  h.request_frame_here = Some(fn() -> Unit { if windows(6, 0, "") == 0 { request_frame() } })
+  h.request_frame_on = Some(fn() -> Unit { if windows(6, 0, "") == 0 { request_frame() } })
   h.frames_paced = Some(frames_paced)
+  h.frame_hidden = Some(fn() -> Bool { windows(7, 0, "") != 0 })
   h.wake_after = wake_after
   h.font_metrics = font_metrics
   h.shape = shape
@@ -98,6 +101,7 @@ pub fn native_host() -> hostapi::Host {
   h.face_clear = face_clear
   h.face_add_family = face_add_family
   h.face_set_ligatures = face_set_ligatures
+  h.set_host_autospace = set_host_autospace
   h.local_font_families = local_font_families
   h.local_font_info = local_font_info
   h.has_local_fonts = fn() -> Bool {
@@ -117,6 +121,7 @@ pub fn native_host() -> hostapi::Host {
   h.text_menu_own = text_menu_own
   h.edit_can = edit_can
   h.clipboard_set = clipboard_set
+  h.clipboard_set_html = Some(clipboard_set_html)
   h.clipboard_set_image = clipboard_set_image
   h.clipboard_set_secret = clipboard_set_secret
   h.clipboard_secret_off = clipboard_secret_off
@@ -138,6 +143,7 @@ pub fn native_host() -> hostapi::Host {
   h.frames_dropped = frames_dropped
   h.cpu_ms = cpu_ms
   h.thread_cpu_ms = thread_cpu_ms
+  h.display_hz = display_hz
   h.perf_state = perf_state
   h.set_perf = set_perf
   h.perf_line = perf_line
@@ -153,6 +159,7 @@ pub fn native_host() -> hostapi::Host {
   h.native_pointing = fn() -> Int { said_once(native_pointing_said, native_pointing) }
   h.keyboard = keyboard
   h.a11y_on = a11y_on
+  h.screen_reader_on = screen_reader_on
   h.a11y_tree = a11y_tree
   h.set_dark = set_dark
   h.set_sideways = set_sideways
@@ -300,6 +307,7 @@ pub fn native_host() -> hostapi::Host {
   h.dv_keep_awake = dv_keep_awake
   h.dv_haptic = dv_haptic
   h.dv_ime_action = dv_ime_action
+  h.dv_ime_let_go = dv_ime_let_go
   h.tm_open = tm_open
   h.tm_write = tm_write
   h.tm_resize = tm_resize

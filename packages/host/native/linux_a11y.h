@@ -294,12 +294,10 @@ static gboolean a11y_status_asked;
 
 static void a11y_status_changed(GDBusProxy *p, GVariant *changed, GStrv gone, gpointer data) {
   (void)p, (void)changed, (void)gone, (void)data;
-  schedule();
+  schedule_all();
 }
 
-int32_t mb_host_a11y_on(void) {
-  // (the run's first window's: a window beside it makes no tree for them, its widgets not read out yet, as on the Mac)
-  if (win_active != 0) return 0;
+static int32_t a11y_screen_reader_enabled(void) {
   if (getenv("MBUI_A11Y_SELFCHECK")) return 1;
   if (!a11y_status_asked) {
     a11y_status_asked = TRUE;
@@ -312,6 +310,16 @@ int32_t mb_host_a11y_on(void) {
   int on = v && g_variant_get_boolean(v);
   if (v) g_variant_unref(v);
   return on;
+}
+
+int32_t mb_host_a11y_on(void) {
+  // (the run's first window's: a window beside it makes no tree for them, its widgets not read out yet, as on the Mac)
+  if (win_active != 0) return 0;
+  return a11y_screen_reader_enabled();
+}
+
+int32_t mb_host_screen_reader_on(void) {
+  return a11y_screen_reader_enabled();
 }
 
 // MBUI_A11Y_SELFCHECK (see above): the canvas's accessibles walked as AT-SPI walks them, each said

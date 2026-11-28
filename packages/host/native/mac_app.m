@@ -2003,6 +2003,18 @@ static void held_shown(MBView *v) {
   [w makeKeyAndOrderFront:nil];
 }
 
+// Whether the active window's current frame is hidden / not presented (window op 7: frame_hidden).
+// Preserves scripted/offscreen runs (looked_at_run) and matches mb_host_present's primary-window gate.
+static int active_window_hidden(void) {
+  if (looked_at_run()) return 0;
+  if (displays_off()) return 1;
+  if (win_active == 0 && !window_seen) return 1;
+  MBWinSlot *slot = win_slots[@(win_active)];
+  NSWindow *w = slot ? slot.win : the_view.window;
+  if (!w) return 0;
+  return (!w.isVisible || w.isMiniaturized || (w.occlusionState & NSWindowOcclusionStateVisible) == 0) ? 1 : 0;
+}
+
 // The windows of this run (host_native.mbt's `windows`): 0 whether they open in it (yes, but in a window that is a
 // run of its own, MBUI_WINDOW, a run that measures input to the screen or one recorded frame by frame), 1 one opened, 2 one to the front, 3 one
 // closed by the app, 4 the window in place now, 5 a window's title set to `what` (`wid` -1: the window in place's).
@@ -2044,6 +2056,8 @@ int32_t mb_host_windows(int32_t op, int32_t wid, moonbit_string_t what) {
       [v requestFrame];
       return 1;
     }
+    case 7:
+      return active_window_hidden();
     default: return 0;
   }
 }
@@ -3068,6 +3082,15 @@ void mb_host_present(double *buf, int32_t count, double r, double g, double b) {
   mb_render_present(buf, count, r, g, b);
 }
 
+// What the input method was composing let go by the field itself (ime_let_go: its words sent or set): the
+// system's composition discarded, so that it does not go on in words that are gone.
+void mb_host_ime_let_go(void) {
+  MBView *v = the_view;
+  if (!v || !v.markedLen) return;
+  [v clearMarkedState];
+  [v.inputContext discardMarkedText];
+}
+
 void mb_host_set_ime(int32_t active, double x, double y, double w, double h, moonbit_string_t text,
                      int32_t a, int32_t b) {
   MBView *v = the_view;
@@ -3096,6 +3119,16 @@ void mb_host_clipboard_set(moonbit_string_t s) {
   NSPasteboard *pb = [NSPasteboard generalPasteboard];
   [pb clearContents];
   [pb setString:mb_ns_from_string(s) forType:NSPasteboardTypeString];
+}
+
+// Words on the clipboard with their HTML (clipboard_set_html): as a string, and as public.html for what
+// pastes them with their shape (Pages, Mail, browser editors).
+void mb_host_clipboard_set_html(moonbit_string_t text, moonbit_string_t html) {
+  NSPasteboard *pb = [NSPasteboard generalPasteboard];
+  [pb clearContents];
+  [pb setString:(mb_ns_from_string(text) ?: @"") forType:NSPasteboardTypeString];
+  NSString *page = [NSString stringWithFormat:@"<meta charset=\"utf-8\">%@", mb_ns_from_string(html) ?: @""];
+  [pb setString:page forType:NSPasteboardTypeHTML];
 }
 
 // The pasteboard's change count once a secret was put there, to be taken off (another copy since changes it), -1 none
@@ -3583,6 +3616,37 @@ static void a11y_selfcheck(void) {
 int32_t mb_host_a11y_on(void) {
   if (!a11y_asked && getenv("MBUI_A11Y_SELFCHECK")) (void)a11y_children_of_view();
   return a11y_asked ? 1 : 0;
+}
+
+@interface MBVoiceOverObserver : NSObject
+@end
+@implementation MBVoiceOverObserver
+- (void)observeValueForKeyPath:(NSString *)keyPath
+                      ofObject:(id)object
+                        change:(NSDictionary<NSKeyValueChangeKey, id> *)change
+                       context:(void *)context {
+  (void)keyPath;
+  (void)object;
+  (void)change;
+  (void)context;
+  dispatch_async(dispatch_get_main_queue(), ^{
+    mb_host_request_frame();
+  });
+}
+@end
+static MBVoiceOverObserver *voiceover_observer = nil;
+
+// Whether VoiceOver is actually running (screen_reader_on): unlike mb_host_a11y_on, not set by
+// non-screen-reader AX clients (window managers, launchers). Observes voiceOverEnabled to trigger a frame on toggle.
+int32_t mb_host_screen_reader_on(void) {
+  if (!voiceover_observer) {
+    voiceover_observer = [MBVoiceOverObserver new];
+    [[NSWorkspace sharedWorkspace] addObserver:voiceover_observer
+                                    forKeyPath:@"voiceOverEnabled"
+                                       options:0
+                                       context:NULL];
+  }
+  return [[NSWorkspace sharedWorkspace] isVoiceOverEnabled] ? 1 : 0;
 }
 
 static NSString *a11y_unescape(NSString *s) {
@@ -4561,6 +4625,15 @@ double mb_host_thread_cpu_ms(void) {
   if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts) == 0)
     return (double)ts.tv_sec * 1000.0 + (double)ts.tv_nsec / 1e6;
   return -1.0;
+}
+
+// The display's refresh rate in Hz (display_hz; 0: unknown or settled run).
+double mb_host_display_hz(void) {
+  if (settled_run()) return 0.0;
+  NSScreen *screen = the_view.window.screen ?: NSScreen.mainScreen;
+  if (!screen) return 0.0;
+  double hz = (double)screen.maximumFramesPerSecond;
+  return hz > 0.0 ? hz : 0.0;
 }
 
 double mb_host_mem_bytes(void) {
