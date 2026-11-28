@@ -241,6 +241,7 @@ jobs:
             SECONDS=0; trap 'echo "audit-gen ${SECONDS}s rc=$?" >> "$RUNNER_TEMP/timings.txt"' EXIT
             python3 scripts/invar doctor --json
             bash scripts/check-generated.sh
+            bash scripts/test-check-generated.sh
             python3 scripts/invar audit --json --require-reactive > "$CI_JSON_DIR/audit.json"
           ) > "${{ runner.temp }}/ci-logs/audit-gen.log" 2>&1 &
           PID_AUDIT=$!
@@ -662,6 +663,7 @@ jobs:
             SECONDS=0; trap 'echo "audit-gen ${SECONDS}s rc=$?" >> "$RUNNER_TEMP/timings.txt"' EXIT
             python3 scripts/invar doctor --json
             bash scripts/check-generated.sh
+            bash scripts/test-check-generated.sh
             python3 scripts/invar audit --json --require-reactive > "$CI_JSON_DIR/audit.json"
           ) > "${{ runner.temp }}/ci-logs/audit-gen.log" 2>&1 &
           PID_AUDIT=$!
