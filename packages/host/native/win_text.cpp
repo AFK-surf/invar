@@ -42,6 +42,7 @@ typedef struct {
   double size;
   int weight;
   int style;  // 1 italic, 2 the code face
+  int fg;     // per-slot face generation (for preview slots >= MB_FACE_TRY)
   double w, h, ox, oy;
   int color;
   // its ink across, from where it starts (punct_ink); known: worked out
@@ -53,6 +54,8 @@ typedef struct {
 
 static IDWriteFactory2 *dw;
 static IDWriteFontFallback *fallback;
+// Whether Segoe UI Emoji is here (init): what emoji_sequences sets its sequences in.
+static bool has_emoji_face;
 static IDWriteRenderingParams *params, *params_gray, *params_gray_small, *params_ct;
 static ID2D1Factory *d2d;
 static IWICImagingFactory *wic;
@@ -76,8 +79,6 @@ struct Target {
   double fine_scale;
   float *fine_a;
   size_t fine_cap;
-  uint8_t *fine_alpha;
-  size_t fine_alpha_cap;
 };
 static Target main_target;
 static double text_scale = 1;
@@ -194,6 +195,7 @@ static void init(void) {
     const WCHAR *latin_fonts[] = {FAMILY, L"Segoe UI"};
     b->AddMapping(latin, sizeof latin / sizeof latin[0], latin_fonts, 2, NULL, NULL, NULL, 1.0f);
   }
+  has_emoji_face = system_family(L"Segoe UI Emoji");
   dw->GetSystemFontFallback(&sys);
   b->AddMappings(sys);
   b->CreateFontFallback(&fallback);
@@ -242,7 +244,7 @@ static void init(void) {
 
 // The faces given (mb_host_face_add, style.mbt): each its files, made into a collection of their own (DirectWrite's
 // font set from the files: a variable file's named weights in it), and the family the files make.
-#define MB_FACES 16
+#define MB_FACES 32
 static struct {
   WCHAR **paths;  // a file's path, or NULL: its bytes (data, sizes)
   void **data;
@@ -251,6 +253,7 @@ static struct {
   IDWriteFontCollection1 *fc;
   WCHAR family[128];
   bool system;  // a family installed here (mb_host_face_add_family): the system's collection, no files of its own
+  bool no_lig;  // programming/contextual ligatures disabled on this slot
 } faces[MB_FACES];
 // fonts given as bytes: DirectWrite's in-memory loader (it keeps a copy of each)
 static IDWriteInMemoryFontFileLoader *mem_loader;
@@ -260,11 +263,11 @@ static IDWriteInMemoryFontFileLoader *mem_loader;
 static bool face_has(int f) { return faces[f].fc || faces[f].system; }
 
 static int face_id(int style) {
-  int f = (style >> 8) & 15;
+  int f = (style >> 8) & 31;
   if (f > 0) return face_has(f) ? f : 0;
   if (style & 2) return face_has(3) ? 3 : 0;
-  if ((style & 16) && face_has(2)) return 2;
   if (style & 4) return 0;
+  if ((style & 16) && face_has(2)) return 2;
   return face_has(1) ? 1 : 0;
 }
 
@@ -307,16 +310,9 @@ static bool face_build(int f) {
   return ok;
 }
 
-static void faces_changed(void);
-
-static bool slot_ever_used(int32_t f) {
-  if (f <= 3) return true;
-  for (int i = 0; i < n_formats; i++)
-    if (((formats[i].style >> 8) & 15) == f) return true;
-  for (int i = 0; i < n_entries; i++)
-    if (((entries[i].style >> 8) & 15) == f) return true;
-  return false;
-}
+#define MB_FACE_TRY 7
+static int face_gen[MB_FACES];
+static void face_changed(int32_t f);
 
 // A file of face `f`: its path, or its bytes (path NULL); made part of it if DirectWrite reads them as a font.
 static int32_t face_take(int32_t f, WCHAR *path, void *data, UINT32 size) {
@@ -326,7 +322,6 @@ static int32_t face_take(int32_t f, WCHAR *path, void *data, UINT32 size) {
     free(data);
     return 0;
   }
-  bool was_has = face_has(f);
   int n = faces[f].n;
   faces[f].paths = (WCHAR **)realloc(faces[f].paths, sizeof(WCHAR *) * (n + 1));
   faces[f].data = (void **)realloc(faces[f].data, sizeof(void *) * (n + 1));
@@ -341,7 +336,7 @@ static int32_t face_take(int32_t f, WCHAR *path, void *data, UINT32 size) {
     free(data);
     return 0;
   }
-  if (was_has || slot_ever_used(f)) faces_changed();
+  face_changed(f);
   return 1;
 }
 
@@ -363,7 +358,9 @@ extern "C" int32_t mb_host_face_add_bytes(int32_t f, moonbit_bytes_t data, int32
 }
 
 extern "C" void mb_host_face_clear(int32_t f) {
-  if (f <= 0 || f >= MB_FACES || !face_has(f)) return;
+  if (f <= 0 || f >= MB_FACES) return;
+  faces[f].no_lig = false;
+  if (!face_has(f)) return;
   for (int i = 0; i < faces[f].n; i++) {
     free(faces[f].paths[i]);
     free(faces[f].data[i]);
@@ -372,8 +369,18 @@ extern "C" void mb_host_face_clear(int32_t f) {
   if (faces[f].fc) faces[f].fc->Release();
   faces[f].fc = NULL;
   faces[f].system = false;
-  faces_changed();
+  face_changed(f);
 }
+
+extern "C" void mb_host_face_set_ligatures(int32_t f, int32_t on) {
+  if (f <= 0 || f >= MB_FACES) return;
+  bool no_lig = !on;
+  if (faces[f].no_lig == no_lig) return;
+  faces[f].no_lig = no_lig;
+  face_changed(f);
+}
+
+extern "C" void mb_host_set_host_autospace(int32_t on) { (void)on; }
 
 // Face `f` set in the family installed here named `family`: the system's collection, by its name.
 extern "C" int32_t mb_host_face_add_family(int32_t f, moonbit_string_t family) {
@@ -390,7 +397,6 @@ extern "C" int32_t mb_host_face_add_family(int32_t f, moonbit_string_t family) {
       return 0;
     }
   }
-  bool was_has = face_has(f);
   for (int i = 0; i < faces[f].n; i++) {
     free(faces[f].paths[i]);
     free(faces[f].data[i]);
@@ -400,7 +406,7 @@ extern "C" int32_t mb_host_face_add_family(int32_t f, moonbit_string_t family) {
   faces[f].fc = NULL;
   memcpy(faces[f].family, name, sizeof(name));
   faces[f].system = true;
-  if (was_has || slot_ever_used(f)) faces_changed();
+  face_changed(f);
   return 1;
 }
 
@@ -414,59 +420,208 @@ static int name_order(const void *a, const void *b) {
                          *(const WCHAR *const *)b, -1, NULL, NULL, 0) - CSTR_EQUAL;
 }
 
+static WCHAR *local_families_cache;
+static size_t local_families_cache_len;
+
 extern "C" moonbit_string_t mb_host_local_font_families(void) {
   init();
-  IDWriteFontCollection *fc = NULL;
-  if (FAILED(dw->GetSystemFontCollection(&fc, FALSE))) return moonbit_make_string_raw(0);
-  if (!GetUserDefaultLocaleName(names_locale, LOCALE_NAME_MAX_LENGTH)) names_locale[0] = 0;
-  UINT32 count = fc->GetFontFamilyCount();
-  WCHAR **all = (WCHAR **)calloc(count ? count : 1, sizeof(WCHAR *));
-  UINT32 had = 0;
-  for (UINT32 i = 0; i < count; i++) {
-    IDWriteFontFamily *fam = NULL;
-    IDWriteLocalizedStrings *names = NULL;
-    WCHAR name[256];
-    name[0] = 0;
-    if (SUCCEEDED(fc->GetFontFamily(i, &fam)) && SUCCEEDED(fam->GetFamilyNames(&names))) {
-      UINT32 at = 0;
-      BOOL there = FALSE;
-      if (names_locale[0]) names->FindLocaleName(names_locale, &at, &there);
-      if (!there) at = 0;
-      UINT32 len = 0;
-      if (SUCCEEDED(names->GetStringLength(at, &len)) && len < 255) names->GetString(at, name, 256);
+  if (!local_families_cache) {
+    IDWriteFontCollection *fc = NULL;
+    if (FAILED(dw->GetSystemFontCollection(&fc, FALSE))) return moonbit_make_string_raw(0);
+    if (!GetUserDefaultLocaleName(names_locale, LOCALE_NAME_MAX_LENGTH)) names_locale[0] = 0;
+    UINT32 count = fc->GetFontFamilyCount();
+    WCHAR **all = (WCHAR **)calloc(count ? count : 1, sizeof(WCHAR *));
+    UINT32 had = 0;
+    for (UINT32 i = 0; i < count; i++) {
+      IDWriteFontFamily *fam = NULL;
+      IDWriteLocalizedStrings *names = NULL;
+      WCHAR name[256];
+      name[0] = 0;
+      if (SUCCEEDED(fc->GetFontFamily(i, &fam)) && SUCCEEDED(fam->GetFamilyNames(&names))) {
+        UINT32 at = 0;
+        BOOL there = FALSE;
+        if (names_locale[0]) names->FindLocaleName(names_locale, &at, &there);
+        if (!there) at = 0;
+        UINT32 len = 0;
+        if (SUCCEEDED(names->GetStringLength(at, &len)) && len < 255) names->GetString(at, name, 256);
+      }
+      if (names) names->Release();
+      if (fam) fam->Release();
+      if (name[0]) all[had++] = _wcsdup(name);
     }
-    if (names) names->Release();
-    if (fam) fam->Release();
-    if (name[0]) all[had++] = _wcsdup(name);
+    fc->Release();
+    // in the order of the user's language, as the web's localeCompare
+    qsort(all, had, sizeof(WCHAR *), name_order);
+    size_t cap = 4096, n = 0;
+    WCHAR *out = (WCHAR *)malloc(sizeof(WCHAR) * cap);
+    out[n++] = L'[';
+    for (UINT32 i = 0; i < had; i++) {
+      const WCHAR *name = all[i];
+      size_t len = wcslen(name);
+      // its name as a JSON string: a quote and a backslash escaped, the rest as it is
+      if (n + 2 * len + 4 >= cap) {
+        cap = (n + 2 * len + 4) * 2;
+        out = (WCHAR *)realloc(out, sizeof(WCHAR) * cap);
+      }
+      if (n > 1) out[n++] = L',';
+      out[n++] = L'"';
+      for (size_t k = 0; k < len; k++) {
+        if (name[k] == L'"' || name[k] == L'\\') out[n++] = L'\\';
+        out[n++] = name[k] < 0x20 ? L' ' : name[k];
+      }
+      out[n++] = L'"';
+      free(all[i]);
+    }
+    free(all);
+    out[n++] = L']';
+    local_families_cache = out;
+    local_families_cache_len = n;
   }
-  fc->Release();
-  // in the order of the user's language, as the web's localeCompare
-  qsort(all, had, sizeof(WCHAR *), name_order);
+  moonbit_string_t s = moonbit_make_string_raw((int32_t)local_families_cache_len);
+  memcpy(s, local_families_cache, sizeof(WCHAR) * local_families_cache_len);
+  return s;
+}
+
+static WCHAR *local_font_info_cache;
+static size_t local_font_info_cache_len;
+
+static void wbuf_append(WCHAR **buf, size_t *n, size_t *cap, const WCHAR *s, size_t len) {
+  if (*n + len + 4 >= *cap) {
+    *cap = (*n + len + 4) * 2;
+    *buf = (WCHAR *)realloc(*buf, sizeof(WCHAR) * (*cap));
+  }
+  memcpy(*buf + *n, s, sizeof(WCHAR) * len);
+  *n += len;
+}
+
+static void wbuf_append_json_str(WCHAR **buf, size_t *n, size_t *cap, const WCHAR *s) {
+  size_t len = wcslen(s);
+  if (*n + 2 * len + 4 >= *cap) {
+    *cap = (*n + 2 * len + 4) * 2;
+    *buf = (WCHAR *)realloc(*buf, sizeof(WCHAR) * (*cap));
+  }
+  (*buf)[(*n)++] = L'"';
+  for (size_t k = 0; k < len; k++) {
+    if (s[k] == L'"' || s[k] == L'\\') (*buf)[(*n)++] = L'\\';
+    (*buf)[(*n)++] = s[k] < 0x20 ? L' ' : s[k];
+  }
+  (*buf)[(*n)++] = L'"';
+}
+
+extern "C" void mb_host_request_frame(void);
+
+static volatile LONG local_font_info_started = 0;
+
+static void local_font_info_wake(void *) { mb_host_request_frame(); }
+
+static WCHAR local_font_info_empty[2] = {L'[', L']'};
+
+static void local_font_info_finish_empty(bool wake) {
+  local_font_info_cache_len = 2;
+  InterlockedExchangePointer((PVOID *)&local_font_info_cache, local_font_info_empty);
+  if (wake) mb_app_call(local_font_info_wake, NULL);
+}
+
+static DWORD WINAPI local_font_info_worker(LPVOID) {
+  IDWriteFactory *factory = NULL;
+  if (FAILED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
+                                 (IUnknown **)&factory)) || !factory) {
+    local_font_info_finish_empty(true);
+    return 0;
+  }
+  IDWriteFontCollection *fc = NULL;
+  if (FAILED(factory->GetSystemFontCollection(&fc, FALSE)) || !fc) {
+    factory->Release();
+    local_font_info_finish_empty(true);
+    return 0;
+  }
+  WCHAR locale[LOCALE_NAME_MAX_LENGTH] = {0};
+  if (!GetUserDefaultLocaleName(locale, LOCALE_NAME_MAX_LENGTH)) locale[0] = 0;
+  UINT32 count = fc->GetFontFamilyCount();
   size_t cap = 4096, n = 0;
   WCHAR *out = (WCHAR *)malloc(sizeof(WCHAR) * cap);
   out[n++] = L'[';
-  for (UINT32 i = 0; i < had; i++) {
-    const WCHAR *name = all[i];
-    size_t len = wcslen(name);
-    // its name as a JSON string: a quote and a backslash escaped, the rest as it is
-    if (n + 2 * len + 4 >= cap) {
-      cap = (n + 2 * len + 4) * 2;
-      out = (WCHAR *)realloc(out, sizeof(WCHAR) * cap);
+  for (UINT32 i = 0; i < count; i++) {
+    IDWriteFontFamily *fam = NULL;
+    IDWriteLocalizedStrings *names = NULL;
+    WCHAR en_name[256] = {0}, loc_name[256] = {0};
+    bool mono = false, serif = false, cjk = false;
+    if (SUCCEEDED(fc->GetFontFamily(i, &fam)) && SUCCEEDED(fam->GetFamilyNames(&names))) {
+      UINT32 at = 0;
+      BOOL there = FALSE;
+      names->FindLocaleName(L"en-us", &at, &there);
+      if (!there) at = 0;
+      UINT32 len = 0;
+      if (SUCCEEDED(names->GetStringLength(at, &len)) && len < 255) names->GetString(at, en_name, 256);
+      at = 0;
+      there = FALSE;
+      if (locale[0]) names->FindLocaleName(locale, &at, &there);
+      if (!there) at = 0;
+      len = 0;
+      if (SUCCEEDED(names->GetStringLength(at, &len)) && len < 255) names->GetString(at, loc_name, 256);
+      IDWriteFont *font = NULL;
+      if (SUCCEEDED(fam->GetFirstMatchingFont(DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
+                                              DWRITE_FONT_STYLE_NORMAL, &font)) && font) {
+        IDWriteFont1 *font1 = NULL;
+        if (SUCCEEDED(font->QueryInterface(__uuidof(IDWriteFont1), (void **)&font1)) && font1) {
+          mono = font1->IsMonospacedFont() != FALSE;
+          DWRITE_PANOSE panose;
+          font1->GetPanose(&panose);
+          if (panose.familyKind == DWRITE_PANOSE_FAMILY_TEXT_DISPLAY &&
+              panose.text.serifStyle >= DWRITE_PANOSE_SERIF_STYLE_COVE &&
+              panose.text.serifStyle <= DWRITE_PANOSE_SERIF_STYLE_TRIANGLE) {
+            serif = true;
+          }
+          font1->Release();
+        }
+        BOOL has_han = FALSE;
+        if (SUCCEEDED(font->HasCharacter(0x4E2D, &has_han)) && has_han) cjk = true;
+        font->Release();
+      }
     }
+    if (names) names->Release();
+    if (fam) fam->Release();
+    if (!en_name[0] && loc_name[0]) wcscpy_s(en_name, 256, loc_name);
+    if (!loc_name[0] && en_name[0]) wcscpy_s(loc_name, 256, en_name);
+    if (!en_name[0]) continue;
     if (n > 1) out[n++] = L',';
-    out[n++] = L'"';
-    for (size_t k = 0; k < len; k++) {
-      if (name[k] == L'"' || name[k] == L'\\') out[n++] = L'\\';
-      out[n++] = name[k] < 0x20 ? L' ' : name[k];
-    }
-    out[n++] = L'"';
-    free(all[i]);
+    wbuf_append(&out, &n, &cap, L"{\"name\":", 8);
+    wbuf_append_json_str(&out, &n, &cap, en_name);
+    wbuf_append(&out, &n, &cap, L",\"localized\":", 13);
+    wbuf_append_json_str(&out, &n, &cap, loc_name);
+    const WCHAR *tail_m = mono ? L",\"mono\":true" : L",\"mono\":false";
+    wbuf_append(&out, &n, &cap, tail_m, wcslen(tail_m));
+    const WCHAR *tail_s = serif ? L",\"serif\":true" : L",\"serif\":false";
+    wbuf_append(&out, &n, &cap, tail_s, wcslen(tail_s));
+    const WCHAR *tail_c = cjk ? L",\"cjk\":true}" : L",\"cjk\":false}";
+    wbuf_append(&out, &n, &cap, tail_c, wcslen(tail_c));
   }
-  free(all);
+  fc->Release();
+  factory->Release();
   out[n++] = L']';
-  moonbit_string_t s = moonbit_make_string_raw((int32_t)n);
-  memcpy(s, out, sizeof(WCHAR) * n);
-  free(out);
+  local_font_info_cache_len = n;
+  InterlockedExchangePointer((PVOID *)&local_font_info_cache, out);
+  mb_app_call(local_font_info_wake, NULL);
+  return 0;
+}
+
+extern "C" moonbit_string_t mb_host_local_font_info(void) {
+  WCHAR *cached = (WCHAR *)InterlockedCompareExchangePointer((PVOID *)&local_font_info_cache, NULL, NULL);
+  if (!cached) {
+    if (InterlockedCompareExchange(&local_font_info_started, 1, 0) == 0) {
+      HANDLE th = CreateThread(NULL, 0, local_font_info_worker, NULL, 0, NULL);
+      if (th) {
+        CloseHandle(th);
+      } else {
+        local_font_info_finish_empty(true);
+        cached = local_font_info_empty;
+      }
+    }
+    if (!cached) return moonbit_make_string_raw(0);
+  }
+  size_t len = local_font_info_cache_len;
+  moonbit_string_t s = moonbit_make_string_raw((int32_t)len);
+  memcpy(s, cached, sizeof(WCHAR) * len);
   return s;
 }
 
@@ -477,10 +632,11 @@ static const WCHAR *segoe_family_for_size(double size) {
 }
 
 static IDWriteTextFormat *format_for(double size, int weight, int style) {
-  for (int i = 0; i < n_formats; i++)
-    if (formats[i].size == size && formats[i].weight == weight && formats[i].style == style) return formats[i].f;
-  IDWriteTextFormat *f = NULL;
   int face = face_id(style);
+  int fkey = (face << 8) | (style & 7);
+  for (int i = 0; i < n_formats; i++)
+    if (formats[i].size == size && formats[i].weight == weight && formats[i].style == fkey) return formats[i].f;
+  IDWriteTextFormat *f = NULL;
   const WCHAR *fam = face ? (faces[face].system && wcscmp(faces[face].family, L"Segoe UI Variable Text") == 0
                                  ? segoe_family_for_size(size)
                                  : faces[face].family)
@@ -501,29 +657,35 @@ static IDWriteTextFormat *format_for(double size, int weight, int style) {
   }
   formats[n_formats].size = size;
   formats[n_formats].weight = weight;
-  formats[n_formats].style = style;
+  formats[n_formats].style = fkey;
   formats[n_formats++].f = f;
   return f;
 }
 
 // style & 8: no ligatures (words with letter spacing, each cluster spaced on its own): liga and clig off; style & 32:
 // digits all one width (style.mbt style_tabular): tnum; style & 64: a CJK face's marks narrow among Latin letters
-// (style.mbt style_proportional): pwid; style & 128: fractions set diagonally (hostapi style_diagonal_fractions):
-// frac; the app's words and what people wrote (faces 1 and 2) with the web's
+// (style.mbt style_proportional): pwid; the app's words and what people wrote (faces 1 and 2) with the web's
 // alternates, as the Apple hosts set them (apple_text.m face_font: cv11 and ss01, Inter's single-storey a and its open
-// digits; a face without them is as it is). One typography for each of the ways they go together.
-static IDWriteTypography *typographies[32];
+// digits; a face without them is as it is); k & 16: per-face ligatures disabled (calt, liga, clig off).
+// INVAR-EXT: bit 5 (k & 32) enables diagonal fractions (style & 128)
+static IDWriteTypography *typographies[64];
 
 // the typography of a style's features (NULL: none, the font's own)
 static IDWriteTypography *typography_for(int style) {
   int face = face_id(style);
-  int k = ((style & 8) ? 1 : 0) | ((style & 32) ? 2 : 0) | ((style & 64) ? 4 : 0) | (face == 1 || face == 2 ? 8 : 0) |
-          ((style & 128) ? 16 : 0);
+  int k = ((style & 8) ? 1 : 0) | ((style & 32) ? 2 : 0) | ((style & 64) ? 4 : 0) |
+          (face == 1 || face == 2 ? 8 : 0) | ((face > 0 && faces[face].no_lig) ? 16 : 0) |
+          ((style & 128) ? 32 : 0);
   if (!k) return NULL;
   if (!typographies[k]) {
     IDWriteTypography *t = NULL;
     dw->CreateTypography(&t);
     if (k & 1) {
+      t->AddFontFeature({DWRITE_FONT_FEATURE_TAG_STANDARD_LIGATURES, 0});
+      t->AddFontFeature({DWRITE_FONT_FEATURE_TAG_CONTEXTUAL_LIGATURES, 0});
+    }
+    if (k & 16) {
+      t->AddFontFeature({DWRITE_FONT_FEATURE_TAG_CONTEXTUAL_ALTERNATES, 0});
       t->AddFontFeature({DWRITE_FONT_FEATURE_TAG_STANDARD_LIGATURES, 0});
       t->AddFontFeature({DWRITE_FONT_FEATURE_TAG_CONTEXTUAL_LIGATURES, 0});
     }
@@ -541,7 +703,8 @@ static IDWriteTypography *typography_for(int style) {
       t->AddFontFeature({(DWRITE_FONT_FEATURE_TAG)DWRITE_MAKE_OPENTYPE_TAG('s', 's', '0', '1'), 1});
       t->AddFontFeature({DWRITE_FONT_FEATURE_TAG_KERNING, 1});
     }
-    if (k & 16) t->AddFontFeature({DWRITE_FONT_FEATURE_TAG_FRACTIONS, 1});
+    // INVAR-EXT: diagonal fractions (style & 128)
+    if (k & 32) t->AddFontFeature({DWRITE_FONT_FEATURE_TAG_FRACTIONS, 1});
     typographies[k] = t;
   }
   return typographies[k];
@@ -550,6 +713,66 @@ static IDWriteTypography *typography_for(int style) {
 static void set_style_features(IDWriteTextLayout *l, int len, int style) {
   IDWriteTypography *t = typography_for(style);
   if (t) l->SetTypography(t, {0, (UINT32)len});
+}
+
+// The code point at s[i] and how many WCHARs it takes.
+static uint32_t code_at(const WCHAR *s, int len, int i, int *n) {
+  WCHAR c = s[i];
+  if (c >= 0xD800 && c < 0xDC00 && i + 1 < len && s[i + 1] >= 0xDC00 && s[i + 1] < 0xE000) {
+    *n = 2;
+    return 0x10000 + (((uint32_t)c - 0xD800) << 10) + ((uint32_t)s[i + 1] - 0xDC00);
+  }
+  *n = 1;
+  return c;
+}
+
+// An emoji asked for by U+FE0F, or a keycap (U+20E3), whose base the face has as text: a digit, # or *, ©, ®, ❤, ☺,
+// ✔ and the like. DirectWrite does not let U+FE0F choose the font: it takes the base from the face (Consolas, Segoe
+// UI) and the keycap's enclosing mark from a fallback, drawn on its own about the base (no width of its own, over the
+// next character: 1️⃣ before a CJK character drawn as a box across both). Each such sequence, with the ZWJ sequence or skin tone
+// that goes on from it (❤️‍🔥), set in Segoe UI Emoji, as Edge and Chrome set it; one its base is not in falls back as
+// any other text.
+static void emoji_sequences(IDWriteTextLayout *l, const WCHAR *s, int len) {
+  if (!has_emoji_face) return;
+  for (int i = 0; i < len;) {
+    int bn;
+    uint32_t b = code_at(s, len, i, &bn);
+    int end = i + bn;
+    bool keycap_base = (b >= '0' && b <= '9') || b == '#' || b == '*';
+    bool asked = false;
+    if (end < len && s[end] == 0xFE0F && (keycap_base || b == 0xA9 || b == 0xAE || b >= 0x2000)) {
+      end++;
+      asked = true;
+    }
+    if (keycap_base && end < len && s[end] == 0x20E3) {
+      end++;
+      asked = true;
+    }
+    if (!asked) {
+      i += bn;
+      continue;
+    }
+    // what goes on from it: a skin tone, or a ZWJ and the next emoji (with its own U+FE0F)
+    for (;;) {
+      int n;
+      if (end < len) {
+        uint32_t c = code_at(s, len, end, &n);
+        if (c >= 0x1F3FB && c <= 0x1F3FF) {
+          end += n;
+          continue;
+        }
+      }
+      if (end + 1 < len && s[end] == 0x200D) {
+        code_at(s, len, end + 1, &n);
+        end += 1 + n;
+        if (end < len && s[end] == 0xFE0F) end++;
+        continue;
+      }
+      break;
+    }
+    l->SetFontFamilyName(L"Segoe UI Emoji", {(UINT32)i, (UINT32)(end - i)});
+    i = end;
+  }
 }
 
 static IDWriteTextLayout *make_layout(const WCHAR *s, int len, double size, int weight, int style) {
@@ -561,6 +784,7 @@ static IDWriteTextLayout *make_layout(const WCHAR *s, int len, double size, int 
     l2->Release();
   }
   set_style_features(l, len, style);
+  emoji_sequences(l, s, len);
   return l;
 }
 
@@ -699,31 +923,33 @@ extern "C" void mb_host_font_metrics(double size, int32_t weight, int32_t style,
   out[5] = 0;  // lines as asked, not on whole pixels
 }
 
-static uint32_t hash(const WCHAR *s, int len, double size, int weight, int style) {
+static uint32_t hash(const WCHAR *s, int len, double size, int weight, int style, int fg) {
   uint32_t h = 2166136261u;
   for (int i = 0; i < len; i++) h = (h ^ s[i]) * 16777619u;
   h = (h ^ (uint32_t)(size * 64)) * 16777619u;
   h = (h ^ (uint32_t)style) * 16777619u;
+  h = (h ^ (uint32_t)fg) * 16777619u;
   return (h ^ (uint32_t)weight) * 16777619u;
 }
 
-static int same(const glyph_entry *e, const WCHAR *s, int len, double size, int weight, int style) {
-  return e->len == len && e->size == size && e->weight == weight && e->style == style &&
+static int same(const glyph_entry *e, const WCHAR *s, int len, double size, int weight, int style, int fg) {
+  return e->len == len && e->size == size && e->weight == weight && e->style == style && e->fg == fg &&
          memcmp(pool + e->off, s, (size_t)len * sizeof(WCHAR)) == 0;
 }
 
 static void table_put(int id) {
   glyph_entry *e = &entries[id];
-  size_t i = hash(pool + e->off, e->len, e->size, e->weight, e->style) & (table_cap - 1);
+  size_t i = hash(pool + e->off, e->len, e->size, e->weight, e->style, e->fg) & (table_cap - 1);
   while (table[i]) i = (i + 1) & (table_cap - 1);
   table[i] = id + 1;
 }
 
 static int intern(const WCHAR *s, int len, double size, int weight, int style) {
+  int fg = face_gen[face_id(style)];
   if (table_cap) {
-    size_t i = hash(s, len, size, weight, style) & (table_cap - 1);
+    size_t i = hash(s, len, size, weight, style, fg) & (table_cap - 1);
     for (; table[i]; i = (i + 1) & (table_cap - 1))
-      if (same(&entries[table[i] - 1], s, len, size, weight, style)) return table[i] - 1;
+      if (same(&entries[table[i] - 1], s, len, size, weight, style, fg)) return table[i] - 1;
   }
   if (n_entries == cap_entries) {
     cap_entries = cap_entries ? cap_entries * 2 : 1024;
@@ -741,6 +967,7 @@ static int intern(const WCHAR *s, int len, double size, int weight, int style) {
   ge.size = size;
   ge.weight = weight;
   ge.style = style;
+  ge.fg = fg;
   entries[id] = ge;
   pool_len += len;
   if ((size_t)n_entries * 2 > table_cap) {
@@ -903,22 +1130,26 @@ static void reset_atlas(void) {
   generation++;
 }
 
-// What the atlas held is gone (win_render.cpp: its device made anew): every glyph drawn again.
+// INVAR-EXT: what the atlas held is gone (win_render.cpp: its device made anew): every glyph drawn again.
 extern "C" void mb_atlas_lost(void) { reset_atlas(); }
 
 // What was measured and drawn before a face changed: its formats made again, its glyphs drawn again.
 static void ahead_forget(void);
 
-static void faces_changed(void) {
+static void face_changed(int32_t f) {
   layout_cache_clear();
   for (int i = 0; i < n_formats; i++) formats[i].f->Release();
   n_formats = 0;
+  ahead_forget();
+  if (f >= MB_FACE_TRY && f < MB_FACES) {
+    face_gen[f]++;
+    return;
+  }
   for (int i = 0; i < n_entries; i++) {
     entries[i].ink_known = false;
     entries[i].bounds = {};
     entries[i].subs_queued = 0;
   }
-  ahead_forget();
   reset_atlas();
   keys_stale = 1;
 }
@@ -1221,139 +1452,8 @@ static bool fine_downsample_grow(const uint8_t *src, UINT stride, int pw, int ph
   return true;
 }
 
-struct DWriteFineRenderer : public IDWriteTextRenderer {
-  double sc;
-  int fine;
-  double x0, y0, dx;
-  int pw, ph;
-  Target *t;
-  uint8_t *px;
-  bool ok = true;
-
-  STDMETHOD(QueryInterface)(REFIID iid, void **o) override {
-    if (iid == __uuidof(IUnknown) || iid == __uuidof(IDWritePixelSnapping) ||
-        iid == __uuidof(IDWriteTextRenderer)) {
-      *o = this;
-      return S_OK;
-    }
-    *o = NULL;
-    return E_NOINTERFACE;
-  }
-  STDMETHOD_(ULONG, AddRef)() override { return 1; }
-  STDMETHOD_(ULONG, Release)() override { return 1; }
-  STDMETHOD(IsPixelSnappingDisabled)(void *, BOOL *d) override {
-    *d = TRUE;
-    return S_OK;
-  }
-  STDMETHOD(GetCurrentTransform)(void *, DWRITE_MATRIX *m) override {
-    *m = {1, 0, 0, 1, 0, 0};
-    return S_OK;
-  }
-  STDMETHOD(GetPixelsPerDip)(void *, FLOAT *p) override {
-    *p = 1.0f;
-    return S_OK;
-  }
-  STDMETHOD(DrawGlyphRun)(void *, FLOAT bx, FLOAT by, DWRITE_MEASURING_MODE mode, DWRITE_GLYPH_RUN const *run,
-                          DWRITE_GLYPH_RUN_DESCRIPTION const *, IUnknown *) override {
-    if (!ok || !run || run->glyphCount == 0) return S_OK;
-    IDWriteGlyphRunAnalysis *ana = NULL;
-    FLOAT fscale = (FLOAT)(sc * fine);
-    DWRITE_MATRIX mat = {fscale, 0.0f, 0.0f, fscale, 0.0f, 0.0f};
-    HRESULT hr = dw->CreateGlyphRunAnalysis(run, &mat, DWRITE_RENDERING_MODE_NATURAL_SYMMETRIC, mode,
-                                            DWRITE_GRID_FIT_MODE_DISABLED, DWRITE_TEXT_ANTIALIAS_MODE_GRAYSCALE,
-                                            (FLOAT)(bx - x0 + dx), (FLOAT)(by - y0), &ana);
-    if (FAILED(hr) || !ana) {
-      ok = false;
-      return S_OK;
-    }
-    RECT rc = {};
-    hr = ana->GetAlphaTextureBounds(DWRITE_TEXTURE_ALIASED_1x1, &rc);
-    if (FAILED(hr)) {
-      ana->Release();
-      ok = false;
-      return S_OK;
-    }
-    if (rc.right > rc.left && rc.bottom > rc.top) {
-      int rw = rc.right - rc.left;
-      int rh = rc.bottom - rc.top;
-      size_t need = (size_t)rw * (size_t)rh;
-      if (need > t->fine_alpha_cap) {
-        uint8_t *nb = (uint8_t *)realloc(t->fine_alpha, need);
-        if (!nb) {
-          ana->Release();
-          ok = false;
-          return S_OK;
-        }
-        t->fine_alpha = nb;
-        t->fine_alpha_cap = need;
-      }
-      hr = ana->CreateAlphaTexture(DWRITE_TEXTURE_ALIASED_1x1, &rc, t->fine_alpha, (UINT32)need);
-      if (FAILED(hr)) {
-        ana->Release();
-        ok = false;
-        return S_OK;
-      }
-      const uint8_t *alpha = t->fine_alpha;
-      int py0 = rc.top >= 0 ? rc.top / fine : 0;
-      int py1 = (rc.bottom + fine - 1) / fine;
-      if (py1 > ph) py1 = ph;
-      int px0 = rc.left >= 0 ? rc.left / fine : 0;
-      int px1 = (rc.right + fine - 1) / fine;
-      if (px1 > pw) px1 = pw;
-      int ff = fine * fine;
-      int half = ff / 2;
-      for (int py = py0; py < py1; py++) {
-        int fy0 = py * fine, fy1 = fy0 + fine;
-        int ys = fy0 > rc.top ? fy0 : rc.top;
-        int ye = fy1 < rc.bottom ? fy1 : rc.bottom;
-        for (int px_i = px0; px_i < px1; px_i++) {
-          int fx0 = px_i * fine, fx1 = fx0 + fine;
-          int xs = fx0 > rc.left ? fx0 : rc.left;
-          int xe = fx1 < rc.right ? fx1 : rc.right;
-          int sum = 0;
-          for (int fy = ys; fy < ye; fy++) {
-            const uint8_t *sr = alpha + (size_t)(fy - rc.top) * (size_t)rw;
-            for (int fx = xs; fx < xe; fx++) sum += sr[fx - rc.left];
-          }
-          int c = (sum + half) / ff;
-          uint8_t *o = px + ((size_t)py * (size_t)pw + (size_t)px_i) * 4;
-          int v = (int)o[3] + c;
-          uint8_t vc = (uint8_t)(v > 255 ? 255 : v);
-          o[0] = o[1] = o[2] = o[3] = vc;
-        }
-      }
-    }
-    ana->Release();
-    return S_OK;
-  }
-  STDMETHOD(DrawUnderline)(void *, FLOAT, FLOAT, DWRITE_UNDERLINE const *, IUnknown *) override { return S_OK; }
-  STDMETHOD(DrawStrikethrough)(void *, FLOAT, FLOAT, DWRITE_STRIKETHROUGH const *, IUnknown *) override { return S_OK; }
-  STDMETHOD(DrawInlineObject)(void *, FLOAT, FLOAT, IDWriteInlineObject *, BOOL, BOOL, IUnknown *) override {
-    return S_OK;
-  }
-};
-
-static bool draw_fine_dwrite(IDWriteTextLayout *l, double sc, double x0, double y0, double dx, int pw, int ph,
-                             Target *t, uint8_t *px) {
-  if (!dw || !t->d2d || !t->wic) return false;
-  memset(px, 0, (size_t)pw * (size_t)ph * 4);
-  DWriteFineRenderer dr;
-  dr.sc = sc;
-  dr.fine = sc >= 1.75 ? 2 : FINE;
-  dr.x0 = x0;
-  dr.y0 = y0;
-  dr.dx = dx;
-  dr.pw = pw;
-  dr.ph = ph;
-  dr.t = t;
-  dr.px = px;
-  if (FAILED(l->Draw(NULL, &dr, 0, 0))) return false;
-  return dr.ok;
-}
-
 static bool draw_fine(IDWriteTextLayout *l, double sc, double x0, double y0, double dx, int pw, int ph, double grow,
                       Target *t, uint8_t *px) {
-  if (grow <= 0.0 && draw_fine_dwrite(l, sc, x0, y0, dx, pw, ph, t, px)) return true;
   int fw = pw * FINE, fh = ph * FINE;
   if (!fine_ensure(t, sc, fw + 1, fh + 1)) return false;
   ID2D1RenderTarget *rt = t->fine_rt;
@@ -1587,7 +1687,20 @@ static IDWriteTextLayout *layout_with(const WCHAR *s, int len, IDWriteTextFormat
     l2->Release();
   }
   if (typo) l->SetTypography(typo, {0, (UINT32)len});
+  emoji_sequences(l, s, len);
   return l;
+}
+
+static bool ahead_begin_phase(Ahead *a, int s) {
+  uint8_t bit = (uint8_t)(1 << s);
+  EnterCriticalSection(&ahead_lock);
+  bool drop_now = a->dropped || (a->skip_mask & bit) != 0;
+  if (drop_now) {
+    a->drawing_mask &= (uint8_t)~bit;
+    a->skip_mask &= (uint8_t)~bit;
+  }
+  LeaveCriticalSection(&ahead_lock);
+  return !drop_now;
 }
 
 static void ahead_finish_phase(Ahead *a, int s, bool built, Drawn d) {
@@ -1653,11 +1766,9 @@ static DWORD WINAPI ahead_thread(void *) {
     for (int s = 0; s < SUB_COUNT; s++) {
       uint8_t bit = (uint8_t)(1 << s);
       if (!(claim & bit)) continue;
-      EnterCriticalSection(&ahead_lock);
-      bool drop_now = a->dropped || (a->skip_mask & bit) != 0;
-      LeaveCriticalSection(&ahead_lock);
+      if (!ahead_begin_phase(a, s)) continue;
       Drawn d = {};
-      bool built = l && !drop_now;
+      bool built = l != NULL;
       if (built) draw_cluster(l, &cb, a->scale, sub_dx(s) / a->scale, a->size, a->weight, &t, &d);
       ahead_finish_phase(a, s, built, d);
     }
@@ -1863,6 +1974,10 @@ static bool ahead_enqueue_phases(int k, uint8_t mask, uint8_t first) {
     bool queued = false;
     EnterCriticalSection(&ahead_lock);
     if (!a->dropped && a->scale == text_scale) {
+      uint8_t unskip = (uint8_t)(mask & a->drawing_mask & a->skip_mask);
+      if (unskip) {
+        a->skip_mask &= (uint8_t)~unskip;
+      }
       uint8_t add = (uint8_t)(mask & ~(a->want_mask | a->drawing_mask | a->have_mask));
       if (add) {
         a->want_mask |= add;
@@ -1906,21 +2021,8 @@ extern "C" void mb_host_glyphs_ahead(int32_t *keys, int32_t n) {
     uint8_t bit = (uint8_t)(1 << sub);
     uint8_t prev = entries[k].subs_queued;
     bool moved = prev != 0 && (prev & bit) == 0;
-    uint8_t want = moved ? (uint8_t)(SUB_ALL & ~prev) : (uint8_t)(bit & ~prev);
-    if (want) {
-      if (ahead_enqueue_phases(k, want, (uint8_t)(want & bit))) asked++;
-    } else {
-      Ahead *a = ahead_started && k < ahead_of_cap ? ahead_of[k] : NULL;
-      if (a) {
-        EnterCriticalSection(&ahead_lock);
-        if ((a->want_mask & bit) && !(a->first_mask & bit) && !a->dropped) {
-          a->first_mask |= bit;
-          queue_push(&ahead_first, a);
-          asked++;
-        }
-        LeaveCriticalSection(&ahead_lock);
-      }
-    }
+    uint8_t want = moved ? (uint8_t)(SUB_ALL & ~prev) : bit;
+    if (ahead_enqueue_phases(k, want, bit)) asked++;
   }
   if (asked) WakeAllConditionVariable(&ahead_more);
 }
@@ -2004,6 +2106,7 @@ extern "C" int32_t mb_host_glyph_picture(int32_t key, moonbit_bytes_t out) {
 
 // Pixels made by MoonBit (a halo, RGBA) put in the atlas, their top left at x, y, as a glyph's are. 1 when put.
 extern "C" int32_t mb_host_atlas_put(int32_t x, int32_t y, int32_t w, int32_t h, moonbit_bytes_t px) {
+  // INVAR-EXT: multi-page atlas bounds check
   if (!mb_atlas_fits(x, y, w, h)) return 0;
   if ((size_t)Moonbit_array_length(px) < (size_t)w * h * 4) return 0;
   mb_atlas_upload(x, y, w, h, px);
@@ -2071,6 +2174,7 @@ extern "C" void mb_host_ref_text(moonbit_string_t text, double size, int32_t wei
     l2->Release();
   }
   set_style_features(l, len, style);
+  emoji_sequences(l, (const WCHAR *)text, len);
   DWRITE_LINE_METRICS lm;
   UINT32 nl = 0;
   l->GetLineMetrics(&lm, 1, &nl);

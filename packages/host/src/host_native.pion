@@ -139,7 +139,9 @@ extern "C" fn c_face_add(face : Int, path : Ptr, path_len : Int64, weight : Int)
 extern "C" fn c_face_clear(face : Int) -> Unit = "mb_host_face_clear"
 extern "C" fn c_face_add_bytes(face : Int, data : Ptr, data_len : Int64, weight : Int) -> Int = "pion_host_face_add_bytes"
 extern "C" fn c_face_add_family(face : Int, family : Ptr, family_len : Int64) -> Int = "pion_host_face_add_family"
+extern "C" fn c_face_set_ligatures(face : Int, on : Int) -> Unit = "pion_host_face_set_ligatures"
 extern "C" fn c_local_font_families() -> Ptr = "pion_host_local_font_families"
+extern "C" fn c_local_font_info() -> Ptr = "pion_host_local_font_info"
 extern "C" fn c_atlas_generation() -> Int = "mb_host_atlas_generation"
 extern "C" fn c_atlas_pages_most(colour : Int) -> Int = "mb_host_atlas_pages_most"
 extern "C" fn c_atlas_pages_now(colour : Int) -> Int = "mb_host_atlas_pages_now"
@@ -578,7 +580,12 @@ fn face_add_family(face : Int, family : String) -> Bool {
   c_face_add_family(face, str_data_ptr(family), family.length().to_int64()) != 0
 }
 
+fn face_set_ligatures(face : Int, on : Bool) -> Unit {
+  c_face_set_ligatures(face, if on { 1 } else { 0 })
+}
+
 fn local_font_families() -> String { take_c_str(c_local_font_families()) }
+fn local_font_info() -> String { take_c_str(c_local_font_info()) }
 fn atlas_generation() -> Int { c_atlas_generation() }
 
 fn atlas_pages_most(colour : Bool) -> Int { c_atlas_pages_most(if colour { 1 } else { 0 }) }
@@ -978,6 +985,9 @@ fn word_at(text : String, off : Int) -> (Int, Int) {
   word_pair(c_word_at(str_data_ptr(text), text.length().to_int64(), off))
 }
 
+// On Windows, `open_url` validates the scheme allowlist (http/https/mailto) synchronously and dispatches
+// ShellExecuteExW asynchronously via the background STA launch worker (true = accepted by the launch queue;
+// asynchronous Shell launch failures are logged only).
 fn open_url(url : String) -> Bool { c_open_url(str_data_ptr(url), url.length().to_int64()) != 0 }
 fn over_done(open_app : Bool) -> Unit { c_over_done(if open_app { 1 } else { 0 }) }
 fn open_tab(url : String) -> Bool { c_open_tab(str_data_ptr(url), url.length().to_int64()) != 0 }

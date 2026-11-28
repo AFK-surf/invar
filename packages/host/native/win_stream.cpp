@@ -64,6 +64,7 @@
 #include <dxgi1_2.h>
 #include <dxgi1_3.h>
 #include <dcomp.h>
+#include <dwmapi.h>
 #include <wincodec.h>
 #include <mfapi.h>
 #include <mfidl.h>
@@ -78,6 +79,9 @@
 #include <math.h>
 #include "win.h"
 #include "win_sound.h"
+#include "stream_pace.h"
+
+#pragma comment(lib, "dwmapi.lib")
 
 #pragma comment(lib, "windowscodecs.lib")
 #pragma comment(lib, "ole32.lib")
@@ -120,17 +124,39 @@ struct StreamJob {
   uint8_t *data;
   size_t len;
   int key, w, h;
-  int codec;       // a config's: CODEC_*
-  uint64_t route;  // a frame's: the route it came by (mb_stream_route_take), 0 the app's
-  int hidden;      // a frame's: decoded for those after it, never shown (mb_host_stream_frame_shown's `show` 0)
+  int codec;          // a config's: CODEC_*
+  uint64_t route;     // a frame's: the route it came by (mb_stream_route_take), 0 the app's
+  int hidden;         // a frame's: decoded for those after it, never shown (mb_host_stream_frame_shown's `show` 0)
+  double arrived_ms;  // monotonic arrival timestamp (ms) when received from network/route
+  uint64_t route_gen; // video binding generation captured at route take
 };
 
 // What was fed the decoder and is not out of it yet: its sample time there (a count) and its time
 struct Fed {
   LONGLONG n;
   double ts;
-  uint64_t route;  // the route it came by, 0 the app's: its fate acknowledged to its sender, not said
-  int hidden;      // not to be shown: out of the decoder it is said "d", not copied, no frame asked for it
+  uint64_t route;     // the route it came by, 0 the app's: its fate acknowledged to its sender, not said
+  uint64_t route_gen; // video binding generation captured at route take
+  int hidden;         // not to be shown: out of the decoder it is said "d", not copied, no frame asked for it
+  double arrived_ms;  // monotonic arrival timestamp (ms)
+};
+
+struct PacedFrame {
+  StreamFrame f;
+  uint64_t route;
+  uint64_t route_gen;
+  double arrived_ms;
+  double base_ms;
+  uint8_t immediate;
+};
+
+// Lazily allocated on the UI thread when a stream receives routed frames, and freed on close.
+struct StreamPace {
+  mb_pace_t pace;
+  PacedFrame paced[MB_PACE_QUEUE_CAP];
+  int npaced;
+  int pace_drawn_this_tick;
+  int pace_idle_ticks;
 };
 
 // A stream's decoder (its config's, started anew with each and as it fails; the stream's work's alone): the system's
@@ -153,8 +179,8 @@ struct H264 {
   int codec, seq, gpu, streaming;
 };
 
-// a few of a stream's NV12 textures kept to be decoded into again
-#define POOL 4
+// a stream's NV12 textures kept to be decoded into again (sized to hold queued jitter-buffer frames)
+#define POOL 12
 
 struct Stream {
   int id;
@@ -171,13 +197,20 @@ struct Stream {
   Gpu pool[POOL];
   int npool;
   StreamFrame cur;
+  uint64_t cur_route;
+  uint64_t cur_route_gen;
   H264 *h264;
   // shown by its layer (attached: its events tell the app between frames); read by the decoder's thread
   volatile LONG layered;
-  // frames of its route decoded and on their way to the window's thread, not shown yet (direct_shown)
-  volatile LONG direct_queued;
   // its frames on the GPU not made BGRA there (vp_failed): its decoder in software from the next key frame
   volatile LONG no_gpu;
+  // adaptive VSync-aligned jitter buffer for routed frames (UI thread only; lazily allocated)
+  StreamPace *pace;
+  HANDLE pace_thread;
+  HANDLE pace_wake;
+  volatile LONG pace_active;
+  volatile LONG pace_stop_flag;
+  volatile LONG pace_tick_pending;
   // frames that came by a route: how many and their bytes (under lock); the last of them shown and what the app was
   // told of them ("D": the UI thread's)
   long direct_frames, direct_bytes, direct_told_frames, direct_told_bytes;
@@ -204,8 +237,10 @@ struct Stream {
   UINT chain_flags;
   HANDLE chain_waitable;
   PTP_WAIT chain_wait;
-  int chain_room, chain_owed, chain_armed;
-  LONG chain_gen;
+  int chain_room, chain_owed;
+  volatile LONG chain_armed;
+  volatile LONG chain_gen;
+  volatile LONG chain_ready_gen;
   ID3D11VideoProcessorOutputView *chain_out;
   int chain_w, chain_h, presented_w, presented_h;
   double place_w, place_h, place_scale;
@@ -249,14 +284,16 @@ static Stream *stream_of(int id) { return id > 0 && id < nstreams ? streams[id] 
 // A route (the app's call a view is) and the stream its frames go to (0: the app's to take), with the number of the
 // last record offered by it (the app routes it only as it has taken that one: nothing of it left in its queue).
 struct Route {
-  uint64_t route, seq, used;
+  uint64_t route, seq, used, video_gen;
   int32_t video, audio;
 };
 #define ROUTES 8
 static Route routes[ROUTES];
 static uint64_t routes_used;
+static uint64_t next_video_gen = 0;
 static SRWLOCK routes_lock = SRWLOCK_INIT;
 static int (*route_ack)(double route, double ts);
+static int (*route_ack_wait)(double route, double ts, uint32_t wait_us);
 
 // (under routes_lock) route's entry; made where `make` (in a free one, else one routing nothing used least lately)
 static Route *route_at(uint64_t route, int make) {
@@ -275,16 +312,22 @@ static Route *route_at(uint64_t route, int make) {
   }
   if (!make || !route) return NULL;
   Route *r = empty ? empty : old;
-  if (r) *r = {route, 0, ++routes_used, 0, 0};
+  if (r) *r = {route, 0, ++routes_used, 0, 0, 0};
   return r;
 }
 
-// Whether route's frames go to stream sid now.
-static int routed(uint64_t route, int sid) {
-  AcquireSRWLockShared(&routes_lock);
-  int on = 0;
+// (under routes_lock) Whether route's frames go to stream sid on binding generation gen now.
+static int routed_locked(uint64_t route, int sid, uint64_t gen) {
+  if (!route || !gen) return 0;
   for (int i = 0; i < ROUTES; i++)
-    if (route && routes[i].route == route) on = routes[i].video == sid;
+    if (routes[i].route == route) return routes[i].video == sid && routes[i].video_gen == gen;
+  return 0;
+}
+
+static int routed(uint64_t route, int sid, uint64_t gen) {
+  if (!route || !gen) return 0;
+  AcquireSRWLockShared(&routes_lock);
+  int on = routed_locked(route, sid, gen);
   ReleaseSRWLockShared(&routes_lock);
   return on;
 }
@@ -293,15 +336,39 @@ static int routed(uint64_t route, int sid) {
 static void unroute(int sid, int what) {
   AcquireSRWLockExclusive(&routes_lock);
   for (int i = 0; i < ROUTES; i++) {
-    if ((what & 1) && routes[i].video == sid) routes[i].video = 0;
+    if ((what & 1) && routes[i].video == sid) {
+      routes[i].video = 0;
+      routes[i].video_gen = ++next_video_gen;
+    }
     if ((what & 2) && routes[i].audio == sid) routes[i].audio = 0;
   }
   ReleaseSRWLockExclusive(&routes_lock);
 }
 
-// Frame ts of route taken, as far as its sender is concerned (the engine's ack: any thread).
+// Frame ts of route taken, as far as its sender is concerned, with client jitter-buffer wait_us (any thread).
+static void route_acked_wait(uint64_t route, double ts, uint32_t wait_us) {
+  if (route_ack_wait) route_ack_wait((double)route, ts, wait_us);
+  else if (route_ack) route_ack((double)route, ts);
+}
+
 static void route_acked(uint64_t route, double ts) {
-  if (route_ack) route_ack((double)route, ts);
+  route_acked_wait(route, ts, 0);
+}
+
+// Monotonic high-resolution clock in milliseconds (shared by video pacer and audio reserve).
+static INIT_ONCE pace_freq_once = INIT_ONCE_STATIC_INIT;
+static double pace_freq_inv_ms = 0.0;
+static BOOL CALLBACK pace_freq_init(PINIT_ONCE, PVOID, PVOID *) {
+  LARGE_INTEGER freq;
+  QueryPerformanceFrequency(&freq);
+  pace_freq_inv_ms = freq.QuadPart > 0 ? 1000.0 / (double)freq.QuadPart : 0.0;
+  return TRUE;
+}
+static double pace_now_ms(void) {
+  InitOnceExecuteOnce(&pace_freq_once, pace_freq_init, NULL, NULL);
+  LARGE_INTEGER now;
+  QueryPerformanceCounter(&now);
+  return (double)now.QuadPart * pace_freq_inv_ms;
 }
 
 // ---- the GPU's video side ----
@@ -710,68 +777,339 @@ static ID3D11ShaderResourceView *decode_jpeg(const uint8_t *data, size_t len, in
   return srv;
 }
 
-// ---- a routed frame decoded: shown on the window's thread ----
+// ---- a routed frame decoded: VSync-aligned adaptive jitter buffer on the window's thread ----
+
+#ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
+#define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x00000002
+#endif
 
 static void layer_present(Stream *s);
+static int chain_drain_ui(Stream *s);
 
 struct Direct {
   int sid;
   uint64_t route;
+  uint64_t route_gen;
+  double arrived_ms;
   StreamFrame f;
 };
 
-// (the window's thread) a frame that came by a route, decoded: shown and acknowledged here while the route still goes
-// to its stream, nothing of the app's run; else kept and said, as the app's are. One with a newer behind it on its way
-// here (a burst the window's thread was too busy to take one by one) is acknowledged and taken as the frame shown, not
-// presented: its swap chain's one frame's room left to the newest.
+static StreamPace *pace_ensure(Stream *s) {
+  if (s->pace) return s->pace;
+  StreamPace *p = (StreamPace *)calloc(1, sizeof(StreamPace));
+  if (!p) return NULL;
+  mb_pace_init(&p->pace);
+  s->pace = p;
+  return p;
+}
+
+static void pace_stop(Stream *s) {
+  InterlockedExchange(&s->pace_active, 0);
+}
+
+static int pace_present_item(Stream *s, PacedFrame *item, double now) {
+  AcquireSRWLockShared(&routes_lock);
+  if (!routed_locked(item->route, s->id, item->route_gen)) {
+    ReleaseSRWLockShared(&routes_lock);
+    frame_free(s, &item->f);
+    route_acked_wait(item->route, item->f.ts, mb_pace_wait_us(item->arrived_ms, now));
+    return 0;
+  }
+  // Single linearization point ordered against config/unroute (routes_lock exclusive).
+  // No D3D calls, frame_free, layer_present, or ACK callbacks while routes_lock is held.
+  StreamFrame prev_cur = s->cur;
+  s->cur = item->f;
+  s->cur_route = item->route;
+  s->cur_route_gen = item->route_gen;
+  memset(&item->f, 0, sizeof(item->f));
+  s->drawn = 0;
+  s->direct_at = s->cur.ts;
+  if (s->pace) s->pace->pace_drawn_this_tick = 1;
+  ReleaseSRWLockShared(&routes_lock);
+
+  // (what the app said decoded before it and has not shown yet: passed over)
+  EnterCriticalSection(&lock);
+  int k = 0;
+  for (int i = 0; i < s->ndecoded; i++) {
+    if (s->decoded[i].ts > s->cur.ts) s->decoded[k++] = s->decoded[i];
+    else frame_free(s, &s->decoded[i]);
+  }
+  s->ndecoded = k;
+  LeaveCriticalSection(&lock);
+  frame_free(s, &prev_cur);
+  layer_present(s);
+  route_acked_wait(item->route, s->cur.ts, mb_pace_wait_us(item->arrived_ms, now));
+  return 1;
+}
+
+static void pace_drop_unrouted(Stream *s, double now) {
+  if (!s || !s->pace) return;
+  StreamPace *p = s->pace;
+  int keep = 0;
+  int dropped = 0;
+  for (int i = 0; i < p->npaced; i++) {
+    if (routed(p->paced[i].route, s->id, p->paced[i].route_gen)) {
+      if (keep != i) p->paced[keep] = p->paced[i];
+      keep++;
+    } else {
+      PacedFrame item = p->paced[i];
+      frame_free(s, &item.f);
+      route_acked_wait(item.route, item.f.ts, mb_pace_wait_us(item.arrived_ms, now));
+      dropped++;
+    }
+  }
+  if (dropped > 0) {
+    p->npaced = keep;
+    if (p->npaced == 0) {
+      pace_stop(s);
+      p->pace_drawn_this_tick = 0;
+      p->pace_idle_ticks = 0;
+      mb_pace_reset(&p->pace);
+    }
+  }
+  if (s->chain_owed && s->cur_route && !routed(s->cur_route, s->id, s->cur_route_gen)) s->chain_owed = 0;
+}
+
+static void pace_trim(Stream *s, double now, int draws) {
+  if (!s || !s->pace) return;
+  StreamPace *p = s->pace;
+  int due = 0;
+  while (due < p->npaced &&
+         mb_pace_is_due(&p->pace, p->paced[due].f.ts, p->paced[due].base_ms, p->paced[due].immediate, now)) {
+    due++;
+  }
+  if (due <= 0) {
+    mb_pace_trim(&p->pace, 0, draws, 0.0, now, NULL);
+    return;
+  }
+  int drop = mb_pace_trim(&p->pace, due, draws, p->paced[0].arrived_ms, now, NULL);
+  if (drop > p->npaced) drop = p->npaced;
+  if (drop > 0) {
+    for (int i = 0; i < drop; i++) {
+      PacedFrame old = p->paced[i];
+      frame_free(s, &old.f);
+      route_acked_wait(old.route, old.f.ts, mb_pace_wait_us(old.arrived_ms, now));
+    }
+    memmove(&p->paced[0], &p->paced[drop], (size_t)(p->npaced - drop) * sizeof(PacedFrame));
+    p->npaced -= drop;
+  }
+}
+
+static void pace_tick(void *arg) {
+  int sid = (int)(intptr_t)arg;
+  Stream *s = stream_of(sid);
+  if (!s) return;
+  InterlockedExchange(&s->pace_tick_pending, 0);
+  if (s->closed || !s->pace) {
+    pace_stop(s);
+    return;
+  }
+  StreamPace *p = s->pace;
+  p->pace_drawn_this_tick = 0;
+  double now = pace_now_ms();
+  pace_drop_unrouted(s, now);
+  int drew = chain_drain_ui(s);
+  pace_trim(s, now, 1);
+  if (p->npaced > 0 &&
+      mb_pace_is_due(&p->pace, p->paced[0].f.ts, p->paced[0].base_ms, p->paced[0].immediate, now)) {
+    PacedFrame head = p->paced[0];
+    memmove(&p->paced[0], &p->paced[1], (size_t)(p->npaced - 1) * sizeof(PacedFrame));
+    p->npaced--;
+    if (pace_present_item(s, &head, now)) drew = 1;
+  }
+  if (drew || p->npaced > 0 || s->chain_owed) {
+    p->pace_idle_ticks = 0;
+  } else if (++p->pace_idle_ticks >= MB_PACE_IDLE_STOP_TICKS) {
+    p->pace_idle_ticks = 0;
+    pace_stop(s);
+  }
+}
+
+static DWORD WINAPI pace_thread_proc(void *arg) {
+  Stream *s = (Stream *)arg;
+  HANDLE timer = CreateWaitableTimerExW(NULL, NULL, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+  for (;;) {
+    while (!InterlockedCompareExchange(&s->pace_active, 0, 0)) {
+      if (InterlockedCompareExchange(&s->pace_stop_flag, 0, 0)) goto done;
+      WaitForSingleObject(s->pace_wake, INFINITE);
+    }
+    if (InterlockedCompareExchange(&s->pace_stop_flag, 0, 0)) break;
+    if (FAILED(DwmFlush())) {
+      if (timer) {
+        LARGE_INTEGER due;
+        due.QuadPart = -160000LL;  // 16ms fallback when DWM is unavailable
+        SetWaitableTimer(timer, &due, 0, NULL, NULL, FALSE);
+        WaitForSingleObject(timer, 20);
+      } else {
+        Sleep(16);
+      }
+    }
+    if (InterlockedCompareExchange(&s->pace_stop_flag, 0, 0)) break;
+    if (InterlockedCompareExchange(&s->pace_active, 0, 0) &&
+        InterlockedCompareExchange(&s->pace_tick_pending, 1, 0) == 0) {
+      if (!mb_app_call(pace_tick, (void *)(intptr_t)s->id)) {
+        InterlockedExchange(&s->pace_tick_pending, 0);
+      }
+    }
+  }
+done:
+  if (timer) CloseHandle(timer);
+  return 0;
+}
+
+static int pace_start(Stream *s) {
+  if (s->closed) return 0;
+  if (!s->pace_wake) s->pace_wake = CreateEventW(NULL, FALSE, FALSE, NULL);
+  if (!s->pace_wake) return 0;
+  if (!s->pace_thread) {
+    InterlockedExchange(&s->pace_stop_flag, 0);
+    s->pace_thread = CreateThread(NULL, 0, pace_thread_proc, s, 0, NULL);
+  }
+  if (!s->pace_thread) return 0;
+  InterlockedExchange(&s->pace_active, 1);
+  SetEvent(s->pace_wake);
+  return 1;
+}
+
+static void pace_clear(Stream *s, int ack_remaining) {
+  pace_stop(s);
+  if (!s || !s->pace) return;
+  StreamPace *p = s->pace;
+  double now = pace_now_ms();
+  for (int i = 0; i < p->npaced; i++) {
+    PacedFrame old = p->paced[i];
+    frame_free(s, &old.f);
+    if (ack_remaining) route_acked_wait(old.route, old.f.ts, mb_pace_wait_us(old.arrived_ms, now));
+  }
+  p->npaced = 0;
+  p->pace_drawn_this_tick = 0;
+  p->pace_idle_ticks = 0;
+  mb_pace_reset(&p->pace);
+}
+
+static void pace_shutdown(Stream *s) {
+  InterlockedExchange(&s->pace_active, 0);
+  InterlockedExchange(&s->pace_stop_flag, 1);
+  if (s->pace_wake) SetEvent(s->pace_wake);
+  if (s->pace_thread) {
+    WaitForSingleObject(s->pace_thread, INFINITE);
+    CloseHandle(s->pace_thread);
+    s->pace_thread = NULL;
+  }
+  if (s->pace_wake) {
+    CloseHandle(s->pace_wake);
+    s->pace_wake = NULL;
+  }
+}
+
+static void pace_reset_cb(void *arg) {
+  Stream *s = stream_of((int)(intptr_t)arg);
+  if (s && !s->closed) pace_clear(s, 1);
+}
+
+// (the window's thread) a frame that came by a route, decoded: enters the VSync-aligned adaptive jitter buffer while
+// the route still goes to its stream; else kept and said, as the app's are.
 static void direct_shown(void *arg) {
   Direct *x = (Direct *)arg;
   Stream *s = stream_of(x->sid);
   StreamFrame f = x->f;
   uint64_t route = x->route;
+  uint64_t route_gen = x->route_gen;
+  double arrived_ms = x->arrived_ms;
   free(x);
-  LONG behind = s ? InterlockedDecrement(&s->direct_queued) : 0;
   if (!s || s->closed) {
     if (s) frame_free(s, &f);
     else if (f.srv) f.srv->Release(), gpu_drop(&f.gpu);
     else gpu_drop(&f.gpu);
-    route_acked(route, f.ts);
+    route_acked_wait(route, f.ts, 0);
     return;
   }
-  if (!routed(route, s->id)) {
-    say_decoded(s, f.ts, f.w, f.h, f.srv, f.gpu.tex ? &f.gpu : NULL);
+  if (!routed(route, s->id, route_gen)) {
+    frame_free(s, &f);
+    route_acked_wait(route, f.ts, 0);
     return;
   }
-  // (what the app said decoded before it and has not shown yet: passed over)
-  EnterCriticalSection(&lock);
-  int k = 0;
-  for (int i = 0; i < s->ndecoded; i++) {
-    if (s->decoded[i].ts > f.ts) s->decoded[k++] = s->decoded[i];
-    else frame_free(s, &s->decoded[i]);
+  double now = pace_now_ms();
+  double obs_arrived = arrived_ms > 0.0 ? arrived_ms : now;
+  StreamPace *p = pace_ensure(s);
+  if (!p) {
+    PacedFrame imm = {f, route, route_gen, obs_arrived, obs_arrived, 1};
+    pace_present_item(s, &imm, now);
+    return;
   }
-  s->ndecoded = k;
-  LeaveCriticalSection(&lock);
-  frame_free(s, &s->cur);
-  s->cur = f;
-  s->drawn = 0;
-  s->direct_at = f.ts;
-  if (behind <= 0) layer_present(s);
-  route_acked(route, f.ts);
+  p->pace_idle_ticks = 0;
+  mb_pace_arrival_t obs = mb_pace_observe(&p->pace, f.ts, obs_arrived);
+
+  while (p->npaced >= MB_PACE_QUEUE_CAP) {
+    PacedFrame old = p->paced[0];
+    memmove(&p->paced[0], &p->paced[1], (size_t)(p->npaced - 1) * sizeof(PacedFrame));
+    p->npaced--;
+    frame_free(s, &old.f);
+    route_acked_wait(old.route, old.f.ts, mb_pace_wait_us(old.arrived_ms, now));
+  }
+
+  int was_empty = (p->npaced == 0);
+  PacedFrame *slot = &p->paced[p->npaced++];
+  slot->f = f;
+  slot->route = route;
+  slot->route_gen = route_gen;
+  slot->arrived_ms = obs.arrived_ms;
+  slot->base_ms = obs.base_ms;
+  slot->immediate = obs.immediate;
+
+  pace_trim(s, now, 0);
+
+  if (was_empty && !p->pace_drawn_this_tick && p->npaced > 0 &&
+      mb_pace_is_due(&p->pace, p->paced[0].f.ts, p->paced[0].base_ms, p->paced[0].immediate, now)) {
+    PacedFrame head = p->paced[0];
+    memmove(&p->paced[0], &p->paced[1], (size_t)(p->npaced - 1) * sizeof(PacedFrame));
+    p->npaced--;
+    pace_present_item(s, &head, now);
+  }
+  if ((p->npaced > 0 || p->pace_drawn_this_tick || s->chain_owed) && !pace_start(s)) {
+    // Fallback when pace worker cannot start: drop older queued frames and present the newest immediately.
+    if (p->npaced > 0) {
+      for (int i = 0; i < p->npaced - 1; i++) {
+        PacedFrame old = p->paced[i];
+        frame_free(s, &old.f);
+        route_acked_wait(old.route, old.f.ts, mb_pace_wait_us(old.arrived_ms, now));
+      }
+      PacedFrame last = p->paced[p->npaced - 1];
+      p->npaced = 0;
+      p->pace_drawn_this_tick = 0;
+      pace_present_item(s, &last, now);
+    }
+    p->pace_drawn_this_tick = 0;
+  }
 }
 
-// (the stream's work) a frame of route decoded: to the window's thread, to be shown there
-static void direct_decoded(Stream *s, double ts, int w, int h, ID3D11ShaderResourceView *srv, Gpu *gpu, uint64_t route) {
-  if (!srv && !(gpu && gpu->tex)) return route_acked(route, ts);
+// (the stream's work) a frame of route decoded: to the window's thread, to be paced and shown there
+static void direct_decoded(Stream *s, double ts, int w, int h, ID3D11ShaderResourceView *srv, Gpu *gpu, uint64_t route,
+                           uint64_t route_gen, double arrived_ms) {
+  if (!srv && !(gpu && gpu->tex)) return route_acked_wait(route, ts, 0);
   Direct *x = (Direct *)calloc(1, sizeof(Direct));
+  if (!x) {
+    if (srv) srv->Release();
+    if (gpu) gpu_drop(gpu);
+    route_acked_wait(route, ts, 0);
+    return;
+  }
   x->sid = s->id;
   x->route = route;
+  x->route_gen = route_gen;
+  x->arrived_ms = arrived_ms;
   x->f.ts = ts;
   x->f.w = w;
   x->f.h = h;
   x->f.srv = srv;
   if (gpu) x->f.gpu = *gpu;
-  InterlockedIncrement(&s->direct_queued);
-  mb_app_call(direct_shown, x);
+  if (!mb_app_call(direct_shown, x)) {
+    if (x->f.srv) x->f.srv->Release();
+    gpu_drop(&x->f.gpu);
+    free(x);
+    route_acked_wait(route, ts, 0);
+    return;
+  }
 }
 
 // ---- H.264 and H.265 (the stream's work's alone: on the pool, one piece at a time) ----
@@ -1196,12 +1534,14 @@ static void h264_drain(Stream *s) {
     LONGLONG t = 0;
     o.pSample->GetSampleTime(&t);
     LONGLONG n = (t + 5000) / 10000;
-    double ts = -1, passed = -1, passed_direct = -1;
-    uint64_t route = 0, passed_route = 0;
+    double ts = -1, passed = -1, passed_direct = -1, arrived_ms = 0;
+    uint64_t route = 0, route_gen = 0, passed_route = 0;
     int hidden = 0, passed_wake = 0;
     int k = 0;
     while (k < d->nfed && d->fed[k].n <= n) {
-      if (d->fed[k].n == n) ts = d->fed[k].ts, route = d->fed[k].route, hidden = d->fed[k].hidden;
+      if (d->fed[k].n == n)
+        ts = d->fed[k].ts, route = d->fed[k].route, route_gen = d->fed[k].route_gen, hidden = d->fed[k].hidden,
+        arrived_ms = d->fed[k].arrived_ms;
       else if (d->fed[k].route) passed_direct = d->fed[k].ts, passed_route = d->fed[k].route;
       else passed = d->fed[k].ts, passed_wake |= !d->fed[k].hidden;
       k++;
@@ -1233,7 +1573,7 @@ static void h264_drain(Stream *s) {
     o.pSample->Release();
     if (ts < 0) continue;
     if (route) {
-      direct_decoded(s, ts, (int)d->w, (int)d->h, srv, gpu.tex ? &gpu : NULL, route);
+      direct_decoded(s, ts, (int)d->w, (int)d->h, srv, gpu.tex ? &gpu : NULL, route, route_gen, arrived_ms);
       continue;
     }
     say_decoded(s, ts, (int)d->w, (int)d->h, srv, gpu.tex ? &gpu : NULL);
@@ -1246,6 +1586,7 @@ static void h264_config(Stream *s, StreamJob *j) {
   H264 *d = s->h264;
   fed_dropped(s);
   h264_stop(d);
+  mb_app_call(pace_reset_cb, (void *)(intptr_t)s->id);
   d->codec = j->codec;
   int read = j->codec == CODEC_AV1    ? av1c_read(d, j->data, j->len)
              : j->codec == CODEC_HEVC ? hvcc_read(d, j->data, j->len)
@@ -1315,7 +1656,7 @@ static void h264_frame(Stream *s, StreamJob *j) {
     d->cap_fed = d->cap_fed ? d->cap_fed * 2 : 16;
     d->fed = (Fed *)realloc(d->fed, (size_t)d->cap_fed * sizeof *d->fed);
   }
-  d->fed[d->nfed++] = {n, j->ts, j->route, j->hidden};
+  d->fed[d->nfed++] = {n, j->ts, j->route, j->route_gen, j->hidden, j->arrived_ms};
   HRESULT hr = d->dec->ProcessInput(0, smp, 0);
   if (hr == MF_E_NOTACCEPTING) {
     h264_drain(s);
@@ -1562,8 +1903,10 @@ static void chain_drop(Stream *s) {
   s->chain_waitable = NULL;
   s->chain = NULL;
   s->chain_flags = 0;
-  s->chain_room = s->chain_owed = s->chain_armed = 0;
-  s->chain_gen++;
+  InterlockedIncrement(&s->chain_gen);
+  s->chain_room = s->chain_owed = 0;
+  InterlockedExchange(&s->chain_armed, 0);
+  InterlockedExchange(&s->chain_ready_gen, 0);
 }
 
 struct ChainFreed {
@@ -1571,19 +1914,33 @@ struct ChainFreed {
   LONG gen;
 };
 
+// (UI thread) Single consumer of swap-chain completion: claims chain_ready_gen once, discards invalidated owed
+// submits, and presents a valid owed frame once room is available. Returns 1 if a deferred frame was submitted.
+static int chain_drain_ui(Stream *s) {
+  if (!s || s->closed || !s->chain) return 0;
+  LONG gen = InterlockedCompareExchange(&s->chain_gen, 0, 0);
+  if (gen > 0 && InterlockedCompareExchange(&s->chain_ready_gen, 0, gen) == gen) {
+    s->chain_room = 1;
+  }
+  if (!s->chain_owed) return 0;
+  if (s->cur_route && !routed(s->cur_route, s->id, s->cur_route_gen)) {
+    s->chain_owed = 0;
+    return 0;
+  }
+  if (!s->chain_room) return 0;
+  s->chain_owed = 0;
+  layer_present(s);
+  return 1;
+}
+
 // (the window's thread) room for a frame in stream sid's swap chain again: its frame shown now presented, if one waits
 static void chain_freed(void *arg) {
   ChainFreed *x = (ChainFreed *)arg;
   Stream *s = stream_of(x->sid);
   LONG gen = x->gen;
   free(x);
-  if (!s || s->closed || !s->chain || gen != s->chain_gen) return;
-  s->chain_armed = 0;
-  s->chain_room = 1;
-  if (s->chain_owed) {
-    s->chain_owed = 0;
-    layer_present(s);
-  }
+  if (!s || s->closed || !s->chain || gen <= 0 || gen != InterlockedCompareExchange(&s->chain_gen, 0, 0)) return;
+  chain_drain_ui(s);
 }
 
 // (the thread pool) its waitable object signalled, the room taken by this wait (a semaphore's): to the window's thread
@@ -1591,26 +1948,34 @@ static void CALLBACK chain_waited(PTP_CALLBACK_INSTANCE inst, void *arg, PTP_WAI
   (void)inst;
   (void)wait;
   if (result != WAIT_OBJECT_0) return;
+  Stream *s = (Stream *)arg;
+  LONG gen = InterlockedCompareExchange(&s->chain_gen, 0, 0);
+  if (gen > 0) InterlockedExchange(&s->chain_ready_gen, gen);
+  InterlockedExchange(&s->chain_armed, 0);
   ChainFreed *x = (ChainFreed *)calloc(1, sizeof(ChainFreed));
   if (!x) return;
-  Stream *s = (Stream *)arg;
   x->sid = s->id;
-  x->gen = s->chain_gen;
-  mb_app_call(chain_freed, x);
+  x->gen = gen;
+  if (!mb_app_call(chain_freed, x)) free(x);
 }
 
 // Whether a frame may be presented on its swap chain now (the window's thread): its one frame's room held, or taken
 // now; else the wait for it started (chain_freed presents the frame shown then).
 static int chain_room(Stream *s) {
   if (!s->chain_waitable || s->chain_room) return 1;
-  if (s->chain_armed) return 0;
+  LONG gen = InterlockedCompareExchange(&s->chain_gen, 0, 0);
+  if (gen > 0 && InterlockedCompareExchange(&s->chain_ready_gen, 0, gen) == gen) {
+    s->chain_room = 1;
+    return 1;
+  }
+  if (InterlockedCompareExchange(&s->chain_armed, 0, 0)) return 0;
   if (WaitForSingleObjectEx(s->chain_waitable, 0, FALSE) == WAIT_OBJECT_0) {
     s->chain_room = 1;
     return 1;
   }
   if (!s->chain_wait) s->chain_wait = CreateThreadpoolWait(chain_waited, s, NULL);
   if (!s->chain_wait) return 1;
-  s->chain_armed = 1;
+  InterlockedExchange(&s->chain_armed, 1);
   SetThreadpoolWait(s->chain_wait, s->chain_waitable, NULL);
   return 0;
 }
@@ -1672,6 +2037,8 @@ static int chain_ready(Stream *s, int w, int h) {
       fflush(stdout);
       return 0;
     }
+    InterlockedIncrement(&s->chain_gen);
+    InterlockedExchange(&s->chain_ready_gen, 0);
   }
   s->chain_w = w;
   s->chain_h = h;
@@ -1684,12 +2051,20 @@ static int chain_ready(Stream *s, int w, int h) {
 // The frame it shows now put on its layer and presented, composed by the system: nothing of the app's drawn. Where its
 // chain has a frame waiting for the screen still, presented as that one goes (chain_room): the frame shown by then.
 static void layer_present(Stream *s) {
+  if (s->cur_route && !routed(s->cur_route, s->id, s->cur_route_gen)) {
+    s->chain_owed = 0;
+    return;
+  }
   StreamFrame *f = &s->cur;
   if (!s->pic || (!f->gpu.tex && !f->srv)) return;
   int w = f->gpu.tex ? f->gpu.w : f->w, h = f->gpu.tex ? f->gpu.h : f->h;
   if (w <= 0 || h <= 0 || !chain_ready(s, w, h)) return;
   if (!chain_room(s)) {
     s->chain_owed = 1;
+    return;
+  }
+  if (s->cur_route && !routed(s->cur_route, s->id, s->cur_route_gen)) {
+    s->chain_owed = 0;
     return;
   }
   ID3D11Texture2D *back = NULL;
@@ -1712,6 +2087,7 @@ static void layer_present(Stream *s) {
   back->Release();
   if (!put) return;
   HRESULT hr = s->chain->Present(0, 0);
+  if (SUCCEEDED(hr)) s->chain_owed = 0;
   // (the room it held given to the frame presented: the next waits for it to go. Only S_OK queues it: a window
   // occluded says DXGI_STATUS_OCCLUDED, a success that queues nothing and so frees nothing later)
   if (hr == S_OK) s->chain_room = 0;
@@ -1996,6 +2372,8 @@ void mb_host_stream_show(int32_t id, double ts) {
   if (!found) return;
   frame_free(s, &s->cur);
   s->cur = f;
+  s->cur_route = 0;
+  s->cur_route_gen = 0;
   s->drawn = 0;
   // on its system video layer (if it has one) as well: what shows there
   layer_present(s);
@@ -2226,6 +2604,10 @@ void mb_host_stream_close(int32_t id) {
   free(s->sound_ring);
   s->sound_ring = NULL;
   ReleaseSRWLockExclusive(&sound_lock);
+  pace_shutdown(s);
+  pace_clear(s, 1);
+  free(s->pace);
+  s->pace = NULL;
   layer_drop(s);
   if (s->ptr_px) free(s->ptr_px);
   s->ptr_px = NULL;
@@ -2258,6 +2640,8 @@ void mb_host_stream_close(int32_t id) {
   // (its decoder: here where no work goes on, else as that work ends)
   if (idle) h264_free(s);
   frame_free(s, &s->cur);
+  s->cur_route = 0;
+  s->cur_route_gen = 0;
   if (s->bgra_out) s->bgra_out->Release();
   if (s->bgra_srv) s->bgra_srv->Release();
   if (s->bgra) s->bgra->Release();
@@ -2502,14 +2886,25 @@ void mb_host_stream_audio_volume(int32_t id, double v) {
 // record offered by it is the `after`th (nothing of it left in the app's queue); those not asked no longer.
 void mb_host_stream_direct(int32_t id, double route, double after, int32_t what) {
   unroute(id, ~what & 3);
-  if (!(what & 3) || route < 1) return;
+  if (!(what & 3) || route < 1) {
+    pace_drop_unrouted(stream_of(id), pace_now_ms());
+    return;
+  }
+  int32_t prev_video = 0;
   AcquireSRWLockExclusive(&routes_lock);
   Route *r = route_at((uint64_t)route, 0);
   if (r && (double)r->seq == after) {
-    if (what & 1) r->video = id;
+    if (what & 1) {
+      if (r->video && r->video != id) prev_video = r->video;
+      r->video = id;
+      r->video_gen = ++next_video_gen;
+    }
     if (what & 2) r->audio = id;
   }
   ReleaseSRWLockExclusive(&routes_lock);
+  double now = pace_now_ms();
+  pace_drop_unrouted(stream_of(id), now);
+  if (prev_video && prev_video != id) pace_drop_unrouted(stream_of(prev_video), now);
 }
 
 // A stream's record from the app's engine (its shell's thread, a route's in order): record `kind` of route `route` (2 a
@@ -2517,14 +2912,19 @@ void mb_host_stream_direct(int32_t id, double route, double after, int32_t what)
 // of all offered: 1 when taken (fed to the stream the app routed it to), 0 when the app's to take.
 int mb_stream_route_take(uint64_t route, int kind, int key, uint64_t seq, uint64_t ts, const uint8_t *bytes, size_t len) {
   int32_t sid = 0;
+  uint64_t route_gen = 0;
   AcquireSRWLockExclusive(&routes_lock);
   Route *r = route_at(route, 1);
   if (r) {
     r->seq = seq;
-    if (kind == 1) r->video = 0;
-    else if (kind == 5) r->audio = 0;
-    else if (kind == 2) sid = r->video;
-    else if (kind == 6 && len == SOUND_PACKET) sid = r->audio;
+    if (kind == 1) {
+      r->video = 0;
+      r->video_gen = ++next_video_gen;
+    } else if (kind == 5) r->audio = 0;
+    else if (kind == 2) {
+      sid = r->video;
+      route_gen = r->video_gen;
+    } else if (kind == 6 && len == SOUND_PACKET) sid = r->audio;
   }
   ReleaseSRWLockExclusive(&routes_lock);
   if (!sid) return 0;
@@ -2549,12 +2949,13 @@ int mb_stream_route_take(uint64_t route, int kind, int key, uint64_t seq, uint64
   s->direct_frames += 1;
   s->direct_bytes += (long)len;
   LeaveCriticalSection(&lock);
-  StreamJob j = {JOB_FRAME, (double)ts, NULL, 0, key != 0, 0, 0, 0, route};
+  StreamJob j = {JOB_FRAME, (double)ts, NULL, 0, key != 0, 0, 0, 0, route, 0, pace_now_ms(), route_gen};
   queue_bytes(s, j, bytes, len);
   return 1;
 }
 
 void mb_stream_route_acks(int (*ack)(double route, double ts)) { route_ack = ack; }
+void mb_stream_route_acks_wait(int (*ack)(double route, double ts, uint32_t wait_us)) { route_ack_wait = ack; }
 
 // A system video layer here (win_views.cpp's views of kind 4, where there is a composition and a video device): what a
 // stream shows put there by the GPU, nothing drawn of it; shown as sRGB (2: its tagged colours not honoured, so none
