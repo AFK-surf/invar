@@ -4,7 +4,7 @@ import "hostapi"
 
 extern "C" fn c_test_remove_file(path : Ptr, path_len : Int64) -> Int = "pion_host_remove_file"
 extern "C" fn c_adaptive_reset() -> Unit = "mb_render_adaptive_reset"
-extern "C" fn c_adaptive_settling() -> Int = "mb_render_adaptive_settling"
+extern "C" fn c_adaptive_settling(wid : Int) -> Int = "pion_render_adaptive_settling"
 extern "C" fn c_draw_timed(inst : Ptr, count : Int, r : Double, g : Double, b : Double, out : Ptr) -> Unit = "mb_render_draw_timed"
 
 fn to_fixed_d(a : Array[Double]) -> FixedArray[Double] {
@@ -1471,7 +1471,7 @@ test "light_adaptive_glass_opacity_ink_and_flip" {
   assert(hostapi::drawn_pixels(0, 0, pw, ph, rgba), "full-dark 0.913 snap readback")
   let fd_ink = luma_at(rgba, 72, 150)
   let fd_gl = luma_at(rgba, 310, 150)
-  let settling = c_adaptive_settling()
+  let settling = c_adaptive_settling(0)
   assert(fd_ink < 0.25, "full-dark 0.913 ink must snap dark (< 0.25), got \{fd_ink}")
   assert(fd_gl > 0.85, "full-dark 0.913 glass must snap bright (> 0.85), got \{fd_gl}")
   assert(settling == 0, "full-dark 0.913 snap must leave adaptive_settling == 0, got \{settling}")
@@ -1618,4 +1618,31 @@ test "progressive_scroll_edge_soft_midpoint_attenuation" {
   assert(r_mid >= 52 && r_mid <= 68, "soft scroll edge midpoint (fade_r~0.5) must attenuate nonlinearly via pow(smoothstep,1.75) to ~60 (well below linear 102), got \{r_mid}")
   assert(r_edge <= 5, "soft scroll edge bottom (fade_r~0.01) must fade to <= 5, got \{r_edge}")
   assert(r_out == 0, "outside progressive scroll edge must remain 0, got \{r_out}")
+}
+
+test "native_host wires all 8 synced hooks cleanly" {
+  let h = native_host()
+  match h.request_frame_here {
+    Some(_) => ()
+    None => assert(false, "request_frame_here must be wired")
+  }
+  match h.request_frame_on {
+    Some(_) => ()
+    None => assert(false, "request_frame_on must be wired")
+  }
+  match h.frame_hidden {
+    Some(_) => ()
+    None => assert(false, "frame_hidden must be wired")
+  }
+  match h.clipboard_set_html {
+    Some(_) => ()
+    None => assert(false, "clipboard_set_html must be wired")
+  }
+  let hz = (h.display_hz)()
+  assert(hz >= 0.0, "display_hz must be non-negative, got \{hz}")
+  let _sr = (h.screen_reader_on)()
+  (h.set_host_autospace)(false)
+  (h.set_host_autospace)(true)
+  let _hidden = h.frame_hidden()
+  (h.dv_ime_let_go)()
 }

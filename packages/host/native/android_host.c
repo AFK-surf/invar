@@ -484,6 +484,10 @@ JNIEXPORT void JNICALL Java_dev_invar_Native_dropPending(JNIEnv *env, jclass c) 
 // (GL thread) the frame taken drawn (gl_present_kept: straight onto the surface or through the canvas)
 JNIEXPORT void JNICALL Java_dev_invar_Native_draw(JNIEnv *env, jclass c) { gl_present_kept(kept_count, kept_r, kept_g, kept_b); }
 
+void mb_render_adaptive_reset(void) { gl_adaptive_reset(); }
+
+int mb_render_adaptive_settling(void) { return gl_adaptive_settling(); }
+
 JNIEXPORT jboolean JNICALL Java_dev_invar_Native_adaptiveSettling(JNIEnv *env, jclass c) {
   return gl_adaptive_settling() ? JNI_TRUE : JNI_FALSE;
 }
@@ -840,6 +844,10 @@ int32_t mb_host_a11y_on(void) {
   return atomic_load_explicit(&g_a11y_enabled, memory_order_acquire);
 }
 
+int32_t mb_host_screen_reader_on(void) {
+  return mb_host_a11y_on();
+}
+
 void mb_host_a11y_tree(moonbit_string_t s) {
   JNIEnv *env = env_();
   jstring j = jstr(env, s);
@@ -1190,6 +1198,12 @@ void mb_host_clipboard_set(moonbit_string_t s) {
   jstring j = jstr(env, s);
   (*env)->CallStaticVoidMethod(env, host_cls, m_clipboard, j);
   (*env)->DeleteLocalRef(env, j);
+}
+
+// Words on the clipboard with their HTML (clipboard_set_html): plain text fallback here.
+void mb_host_clipboard_set_html(moonbit_string_t text, moonbit_string_t html) {
+  (void)html;
+  mb_host_clipboard_set(text);
 }
 
 // A secret on the clipboard (Host.clipboardSecret): marked sensitive; taken off as the app asks.
@@ -2256,6 +2270,7 @@ void mb_host_hotkey_clear(moonbit_string_t id) { (void)id; }
 // (the phone's faces are the files given: no family of the machine's, no list of them)
 int32_t mb_host_face_add_family(int32_t face, moonbit_string_t family) { (void)face; (void)family; return 0; }
 moonbit_string_t mb_host_local_font_families(void) { return moonbit_make_string_raw(0); }
+void mb_host_set_host_autospace(int32_t on) { (void)on; }
 // The keys held now (@hostapi.mods_held): none read here.
 int32_t mb_host_mods_held(void) { return 0; }
 // The pointer held by the window and game controllers (@hostapi.set_pointer_lock, gamepads): none here.

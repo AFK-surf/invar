@@ -5170,6 +5170,10 @@ int mb_render_present(const double *inst, int32_t count, double r, double g, dou
   return mb_render_present_opts(inst, count, r, g, b, 0);
 }
 
+void mb_render_adaptive_reset(void) {
+  if (rw) ad_forget(rw);
+}
+
 int mb_render_adaptive_settling(int wid) {
   if (wid < 0 || wid >= MB_WINS) return 0;
   return render_wins[wid].ad_settling;

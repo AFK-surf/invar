@@ -249,6 +249,8 @@ int32_t mb_host_face_add_family(int32_t f, moonbit_string_t family) {
   return ok;
 }
 
+void mb_host_set_host_autospace(int32_t on) { (void)on; }
+
 static int name_order(const void *a, const void *b) { return g_utf8_collate(*(char *const *)a, *(char *const *)b); }
 
 // The families installed here as a JSON array of their names, in the order of the user's language.

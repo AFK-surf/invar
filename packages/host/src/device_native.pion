@@ -25,6 +25,7 @@ extern "C" fn c_dv_ime_inset() -> Double = "mb_host_ime_inset"
 extern "C" fn c_dv_keep_awake(on : Int) -> Unit = "mb_host_keep_awake"
 extern "C" fn c_dv_haptic(kind : Int) -> Unit = "mb_host_haptic"
 extern "C" fn c_dv_ime_action(kind : Int) -> Unit = "mb_host_ime_action"
+extern "C" fn c_dv_ime_let_go() -> Unit = "mb_host_ime_let_go"
 
 fn cl_read() -> Int { c_cl_read() }
 fn cl_state(id : Int) -> Int { c_cl_state(id) }
@@ -53,3 +54,4 @@ fn dv_ime_inset() -> Double { c_dv_ime_inset() }
 fn dv_keep_awake(on : Int) -> Unit { c_dv_keep_awake(on) }
 fn dv_haptic(kind : Int) -> Unit { c_dv_haptic(kind) }
 fn dv_ime_action(kind : Int) -> Unit { c_dv_ime_action(kind) }
+fn dv_ime_let_go() -> Unit { c_dv_ime_let_go() }

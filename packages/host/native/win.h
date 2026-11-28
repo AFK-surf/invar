@@ -81,6 +81,7 @@ void mb_render_set_size(int pw, int ph, double w, double h, double scale);
 // 1 when presented (0: nothing drawn, no swap chain, or identical flip+DComp frame skipped)
 int mb_render_present(const double *inst, int32_t count, double r, double g, double b);
 int mb_render_present_opts(const double *inst, int32_t count, double r, double g, double b, int must_present);
+void mb_render_adaptive_reset(void);
 int mb_render_adaptive_settling(int wid);
 int mb_render_adaptive_step(int wid);
 void mb_render_mark_gap(int wid);

@@ -356,17 +356,27 @@ void mb_host_font_metrics(double size, int32_t weight, int32_t style, double *ou
   out[5] = 0;  // lines as asked, not on whole pixels
 }
 
-// Whether Core Text's own spacing of Chinese and Japanese words is left out (MBUI_AUTOSPACE=off or =mbui, a picture
-// of words set as a shaper that spaces none sets them, or as mbui spaces them: hostapi's words_spaced): the line said
-// to be English, where Core Text (macOS 27) puts no room between Han and a Latin letter and sets no full-width mark
-// closer, its letters kerned as before.
+// Whether Core Text's own spacing of Chinese and Japanese words is left out (MBUI_AUTOSPACE=off or =mbui takes
+// priority over runtime mb_host_set_host_autospace): the line said to be English, where Core Text (macOS 27) puts
+// no room between Han and a Latin letter and sets no full-width mark closer, its letters kerned as before.
+static int autospace_override = 1;  // 0: off, 1: on (default)
+
 static int unspaced(void) {
-  static int said = -1;
-  if (said < 0) {
+  static int env_said = -2;  // -2: unread, -1: unset, 0: forced on, 1: forced off
+  if (env_said == -2) {
     const char *v = getenv("MBUI_AUTOSPACE");
-    said = v && (strcmp(v, "off") == 0 || strcmp(v, "mbui") == 0);
+    if (!v || !*v) env_said = -1;
+    else env_said = (strcmp(v, "off") == 0 || strcmp(v, "mbui") == 0) ? 1 : 0;
   }
-  return said;
+  if (env_said >= 0) return env_said;
+  return autospace_override == 0 ? 1 : 0;
+}
+
+void mb_host_set_host_autospace(int32_t on) {
+  int next = on ? 1 : 0;
+  if (autospace_override == next) return;
+  autospace_override = next;
+  faces_changed();
 }
 
 // style & 8: no ligatures (words with letter spacing, each cluster spaced on its own)
