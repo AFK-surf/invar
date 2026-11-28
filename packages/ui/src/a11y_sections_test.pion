@@ -1,0 +1,207 @@
+import "mbt_compat"
+import "signals"
+import "view"
+
+test "section stacking paint clips: section_slot intersects ancestor clips during horizontal lane shifts and keeps [top_edge, vh - bottom_edge] steady under ride_again" {
+  let keys : Array[String] = ["h/A", "r/a0", "r/a1", "r/a2", "h/B", "r/b0", "r/b1", "r/b2", "h/C", "r/c0", "r/c1"]
+  let shift_x = signals::signal(0.0)
+  let scroll_l = view::Scroll::list()
+  let scroll_r = view::Scroll::list()
+  let place_l : view::ListPlace[String] = view::ListPlace::new()
+  let place_r : view::ListPlace[String] = view::ListPlace::new()
+  place_l.set_sections(fn(k : String) -> Bool { mbt_compat::str_has_prefix(k, "h/") }, top_edge=fn() -> Double { 48.0 }, bottom_edge=fn() -> Double { 24.0 }, rows=fn() -> (Int, Int) { (2, 1) })
+  place_r.set_sections(fn(k : String) -> Bool { mbt_compat::str_has_prefix(k, "h/") }, top_edge=fn() -> Double { 48.0 }, bottom_edge=fn() -> Double { 24.0 }, rows=fn() -> (Int, Int) { (2, 1) })
+  let head_ground : Int64 = 0xDDEEF5FFL
+  let build_lane = fn(lane : view::View, s : view::Scroll, p : view::ListPlace[String], idx : Double) -> Unit {
+    let _ = lane
+      .over(view::Live::Is(true))
+      .width(view::Live::Is(Some(200.0)))
+      .height(view::Live::Is(Some(320.0)))
+      .shift(view::Live::By(fn() { (idx - shift_x.get(), 0.0) }))
+      .clips(view::Live::Is(true))
+    let _ = lane.scrolls_window(
+      s,
+      fn() { keys },
+      fn(b : view::View, k : String) {
+        let _ = b.box(fn(l : view::View) {
+          let row_h = if mbt_compat::str_has_prefix(k, "h/") { 36.0 } else { 40.0 }
+          let _ = l.width(view::Live::Is(Some(200.0))).height(view::Live::Is(Some(row_h))).words(view::Live::Is(k))
+          if mbt_compat::str_has_prefix(k, "h/") {
+            let _ = l.sticky_section().ground(view::Live::Is(head_ground))
+          }
+        })
+      },
+      est=36.0,
+      top_covered=fn() { 48.0 },
+      place=p,
+    )
+  }
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.box(fn(cut : view::View) {
+        let _ = cut
+          .offset(view::Live::Is((60.0, 20.0)))
+          .width(view::Live::Is(Some(200.0)))
+          .height(view::Live::Is(Some(320.0)))
+          .clips(view::Live::Is(true))
+        let _ = cut.box(fn(lane0 : view::View) { build_lane(lane0, scroll_l, place_l, 0.0) })
+        let _ = cut.box(fn(lane1 : view::View) { build_lane(lane1, scroll_r, place_r, 1.0) })
+      })
+    },
+    w=400.0,
+    h=380.0,
+  )
+  // Real device paint path (keeps ride_kept row caching active)
+  t.check_looks(false)
+  t.draw()
+
+  // 1. Scroll Flow header h/B by whole pixels so ride_kept_for -> ride_again runs:
+  //    its section clip [20 + 48 = 68, 20 + 320 - 24 = 316] must never drift vertically with scroll dy.
+  scroll_l.put(12.0)
+  t.draw()
+  scroll_l.put(24.0)
+  t.draw()
+  let mut saw_head_scroll = false
+  for inst in t.drawn_instances() {
+    if inst[5] == 0.0 && (inst[3] - 36.0).abs() <= 0.5 && inst[2] >= 199.0 {
+      saw_head_scroll = true
+      debug_assert(
+        (inst[17] - 68.0).abs() <= 1.0 && (inst[19] - 316.0).abs() <= 1.0,
+        "Flow section header vertical clip drifted under ride_again: [\{inst[16]}, \{inst[17]}, \{inst[18]}, \{inst[19]}]",
+      )
+    }
+  }
+  debug_assert(saw_head_scroll, "expected section header ground instance after whole-pixel scroll")
+
+  // 2. Shift horizontally mid-transition (0 -> 1) across several fractions: neither outgoing lane0 nor incoming lane1
+  //    section headers (Flow, Active, or Below) may ever carry a clip extending past cut [60, 20, 260, 340].
+  let fracs : Array[Double] = [0.15, 0.4, 0.75]
+  for frac in fracs {
+    shift_x.set(frac)
+    t.draw()
+    let mut saw_visible_inst = false
+    for inst in t.drawn_instances() {
+      let cx0 = inst[16]
+      let cy0 = inst[17]
+      let cx1 = inst[18]
+      let cy1 = inst[19]
+      if cx1 > cx0 && cy1 > cy0 {
+        saw_visible_inst = true
+        debug_assert(
+          cx0 >= 60.0 - 0.5 && cx1 <= 260.0 + 0.5 && cy0 >= 20.0 - 0.5 && cy1 <= 340.0 + 0.5,
+          "instance escaped container clip [60,20,260,340] at frac=\{frac}: rect=(\{inst[0]},\{inst[1]},\{inst[2]},\{inst[3]}) clip=[\{cx0},\{cy0},\{cx1},\{cy1}]",
+        )
+      }
+    }
+    debug_assert(saw_visible_inst, "expected visible instances at frac=\{frac}")
+  }
+  t.dispose()
+}
+
+test "cut_across disjoint and touching intersections emit inverted square clips with zero radii in view_paint and tree_shot_paint" {
+  let rounded_cases : Array[Bool] = [false, true]
+  let separated_cases : Array[Bool] = [false, true]
+  for rounded in rounded_cases {
+    for separated in separated_cases {
+      let cut_end = if separated { 40.0 } else { 60.0 }
+      let t = Tester::tree(
+        fn(root : view::View) {
+          let _ = root.box(fn(parent : view::View) {
+            let _ = parent
+              .offset(view::Live::Is((60.5, 20.0)))
+              .width(view::Live::Is(Some(80.0)))
+              .height(view::Live::Is(Some(100.0)))
+              .clips(view::Live::Is(true))
+            if rounded {
+              let _ = parent.corners(view::Live::Is(Some((10.0, 10.0, 10.0, 10.0))))
+            }
+            let _ = parent.box(fn(child : view::View) {
+              let _ = child
+                .offset(view::Live::Is((-60.0, 0.0)))
+                .width(view::Live::Is(Some(80.0)))
+                .height(view::Live::Is(Some(100.0)))
+                .clips(view::Live::Is(true))
+                .cut_across(view::Live::Is(Some((0.0, cut_end))))
+              let _ = child.box(fn(leaf : view::View) {
+                let _ = leaf
+                  .width(view::Live::Is(Some(80.0)))
+                  .height(view::Live::Is(Some(100.0)))
+                  .ground(view::Live::Is(0xFF0000FFL))
+              })
+            })
+          })
+        },
+        w=200.0,
+        h=140.0,
+      )
+      t.check_looks(false)
+
+      // 1a. Live view_paint path with cull enabled: strictly inverted clip (0,0,-1,-1) culls the leaf cleanly.
+      set_view_cull_enabled(true)
+      t.draw()
+      let mut culled_live = 0
+      for inst in t.drawn_instances() {
+        if inst[5] == 0.0 {
+          culled_live += 1
+        }
+      }
+      debug_assert(culled_live == 0, "view_paint with cull enabled should omit leaf under empty clip for rounded=\{rounded} separated=\{separated}, got \{culled_live}")
+
+      // 1b. Live view_paint path with cull disabled: emitted leaf instance must carry inverted square clip and zero radii.
+      set_view_cull_enabled(false)
+      t.fake.wants = true
+      t.frame(ms=16.0)
+      let mut saw_live = false
+      for inst in t.drawn_instances() {
+        if inst[5] == 0.0 {
+          saw_live = true
+          let cx0 = inst[16]
+          let cy0 = inst[17]
+          let cx1 = inst[18]
+          let cy1 = inst[19]
+          debug_assert(
+            cx1 < cx0 && cy1 < cy0,
+            "view_paint clip must be strictly inverted for rounded=\{rounded} separated=\{separated}: [\{cx0},\{cy0},\{cx1},\{cy1}]",
+          )
+          debug_assert(
+            inst[24] == 0.0 && inst[25] == 0.0 && inst[26] == 0.0 && inst[27] == 0.0,
+            "view_paint clip corner radii must be zero for rounded=\{rounded} separated=\{separated}: [\{inst[24]},\{inst[25]},\{inst[26]},\{inst[27]}]",
+          )
+        }
+      }
+      set_view_cull_enabled(true)
+      debug_assert(saw_live, "expected leaf instance in view_paint (cull=false) for rounded=\{rounded} separated=\{separated}")
+
+      // 2. Shot / tree_shot_paint path
+      let tr = mbt_compat::opt_unwrap(view_tree())
+      let ctx = g()
+      ctx.ninst = 0
+      push_clip(0.0, 0.0, 200.0, 140.0)
+      ctx.tree_shot_paint(tr)
+      pop_clip()
+      let mut saw_shot = false
+      let mut i = 0
+      while i < ctx.ninst {
+        let base = i * inst_size
+        if ctx.inst[base + 5] == 0.0 {
+          saw_shot = true
+          let cx0 = ctx.inst[base + 16]
+          let cy0 = ctx.inst[base + 17]
+          let cx1 = ctx.inst[base + 18]
+          let cy1 = ctx.inst[base + 19]
+          debug_assert(
+            cx1 < cx0 && cy1 < cy0,
+            "tree_shot_paint clip must be strictly inverted for rounded=\{rounded} separated=\{separated}: [\{cx0},\{cy0},\{cx1},\{cy1}]",
+          )
+          debug_assert(
+            ctx.inst[base + 24] == 0.0 && ctx.inst[base + 25] == 0.0 && ctx.inst[base + 26] == 0.0 && ctx.inst[base + 27] == 0.0,
+            "tree_shot_paint clip corner radii must be zero for rounded=\{rounded} separated=\{separated}",
+          )
+        }
+        i += 1
+      }
+      debug_assert(saw_shot, "expected leaf instance in tree_shot_paint for rounded=\{rounded} separated=\{separated}")
+      t.dispose()
+    }
+  }
+}

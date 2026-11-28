@@ -56,7 +56,11 @@ pub fn prepare_metal_instances(scene : ui::Scene) -> (FixedArray[Double], Int) {
     let base = i * inst_size
     if base + 20 < out.length() {
       let kind = (out[base + 5] + 0.5).to_int()
-      if kind != 12 && out[base + 18] <= 0.0 && out[base + 19] <= 0.0 {
+      if kind != 12 &&
+        out[base + 16] == 0.0 &&
+        out[base + 17] == 0.0 &&
+        out[base + 18] == 0.0 &&
+        out[base + 19] == 0.0 {
         out[base + 16] = 0.0
         out[base + 17] = 0.0
         out[base + 18] = 1.0e9

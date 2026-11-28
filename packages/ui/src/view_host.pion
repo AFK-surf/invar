@@ -2109,6 +2109,15 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
     } else {
       None
     }
+    if tree.is_section_slot_id(c.id) {
+      match tree.section_clip_of(c.id) {
+        Some((sx0, sy0, sx1, sy1)) => {
+          push_clip_intersect(sx0, sy0, sx1, sy1)
+          clipping.push(c.id)
+        }
+        None => ()
+      }
+    }
     if fading.length() == 0 &&
     stretching.length() == 0 &&
     unveiling.length() == 0 &&
@@ -2285,19 +2294,10 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
         let (cut_l, cut_r) = if from_right { (-1.0e9, cx1) } else { (cx0, 1.0e9) }
         nav_clips_now.push((c.id, cut_l, cut_r))
         nav_clipping.push((c.id, cut_l, cut_r, text_runs.runs.length()))
-        push_clip(cx0, y, cx1, y + c.h * s)
+        push_clip_intersect(cx0, y, cx1, y + c.h * s)
         clipping.push(c.id)
       }
       None => ()
-    }
-    if tree.is_section_slot_id(c.id) {
-      match tree.section_clip_of(c.id) {
-        Some((sx0, sy0, sx1, sy1)) => {
-          push_clip(sx0, sy0, sx1, sy1)
-          clipping.push(c.id)
-        }
-        None => ()
-      }
     }
     if nav_clip is Some(_) || nav_veil is Some(_) {
       nav_scope_gen += 1
@@ -2564,7 +2564,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
         Some((from, to)) => {
           let from = dclamp(from, 0.0, c.w)
           let to = dclamp(to, 0.0, c.w)
-          push_clip(x + from * s, y, x + dmax(from, to) * s, y + ch)
+          push_clip_intersect(x + from * s, y, x + dmax(from, to) * s, y + ch)
           clipping.push(c.id)
         }
         None => ()
