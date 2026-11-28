@@ -212,11 +212,14 @@ fn look_inst(a : FixedArray[Double], b : Int, l : Look, px : Double, py : Double
     }
     a[b + 6] = a[b + 6] * sm
     a[b + 7] = a[b + 7] * sm
-    // a rect's notch (scene.pion)
+    // a rect's notch (scene.pion); preserve solid bubble-tail marker
     if kind == 0.0 {
+      let is_solid_tail = a[b + 21] == 0.0 && a[b + 22] == 0.0 && a[b + 23] < -0.5 && a[b + 23] > -2.5
       a[b + 21] = a[b + 21] * sm
       a[b + 22] = a[b + 22] * sm
-      a[b + 23] = a[b + 23] * sm
+      if !is_solid_tail {
+        a[b + 23] = a[b + 23] * sm
+      }
     }
   }
   if l.rot != 0.0 {

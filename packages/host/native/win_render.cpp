@@ -294,7 +294,8 @@ static const char *shader_src =
     "                         (vid == 2 || vid == 3 || vid == 5) ? 1.0 : 0.0);\n"
     "  int kind = int(I.p.y + 0.5);\n"
     "  bool merged_liquid = kind == 6 && I.pd.w > 0.0;\n"
-    "  float grow = kind == 2 ? I.p.w * 3.0 + 2.0 : (kind == 6 && I.pd.w <= 0.0) ? 2.0 : ((kind == 0 || kind == 4 || kind == 5 || kind == 8) ? 1.0 : 0.0);\n"
+    "  bool tail_05 = (kind == 0 || kind == 5) && I.pd.w < -0.5 && I.pd.w > -2.5 && I.pd.y == 0.0 && I.pd.z == 0.0;\n"
+    "  float grow = kind == 2 ? I.p.w * 3.0 + 2.0 : (kind == 6 && I.pd.w <= 0.0) ? ((I.pd.w < -0.5) ? 9.0 : 2.0) : (tail_05 ? 9.0 : ((kind == 0 || kind == 4 || kind == 5 || kind == 8) ? 1.0 : 0.0));\n"
     "  float2 pos = I.rect.xy - grow + corner * (I.rect.zw + 2.0 * grow);\n"
     "  if (merged_liquid) pos = lerp(ggb.xy, ggb.zw, corner);\n"
     "  // the pieces of shapes (kind 12): nothing drawn\n"
@@ -420,6 +421,68 @@ static const char *shader_src =
     "  if (k <= 0.0) return min(a, b);\n"
     "  float h = max(k - abs(a - b), 0.0) / k;\n"
     "  return min(a, b) - h * h * k * 0.25;\n"
+    "}\n"
+    "static const float2 mb_tail_pts[39] = {\n"
+    "  float2(0.000000, -11.500000), float2(0.035041, -10.077286), float2(0.138657, -8.759954),\n"
+    "  float2(0.308594, -7.549219), float2(0.542593, -6.446296), float2(0.838397, -5.452402),\n"
+    "  float2(1.193750, -4.568750), float2(1.606395, -3.796557), float2(2.074074, -3.137037),\n"
+    "  float2(2.594531, -2.591406), float2(3.165509, -2.160880), float2(3.784751, -1.846672),\n"
+    "  float2(4.450000, -1.650000), float2(4.875231, -1.479167), float2(5.115185, -1.180000),\n"
+    "  float2(5.161250, -0.817500), float2(5.004815, -0.456667), float2(4.637269, -0.162500),\n"
+    "  float2(4.050000, 0.000000), float2(3.025950, -0.025100), float2(1.917600, -0.104800),\n"
+    "  float2(0.745650, -0.245700), float2(-0.469200, -0.454400), float2(-1.706250, -0.737500),\n"
+    "  float2(-2.944800, -1.101600), float2(-4.164150, -1.553300), float2(-5.343600, -2.099200),\n"
+    "  float2(-6.462450, -2.745900), float2(-7.500000, -3.500000), float2(-8.409600, -2.843100),\n"
+    "  float2(-9.340800, -2.252800), float2(-10.297200, -1.729700), float2(-11.282400, -1.274400),\n"
+    "  float2(-12.300000, -0.887500), float2(-13.353600, -0.569600), float2(-14.446800, -0.321300),\n"
+    "  float2(-15.583200, -0.143200), float2(-16.766400, -0.035900), float2(-18.000000, 0.000000)\n"
+    "};\n"
+    "float sd_bubble_shape(float2 p, float4 r, float4 rad, float pad_w) {\n"
+    "  if (r.z <= 0.0 || r.w <= 0.0) return 1e6;\n"
+    "  if (pad_w > -0.5) return sd_rr(p, r, rad);\n"
+    "  float tail_side = (pad_w > -1.5) ? 1.0 : -1.0;\n"
+    "  float w = r.z, h = r.w;\n"
+    "  float2 lp = float2(tail_side > 0.0 ? (p.x - r.x) : (r.x + w - p.x), p.y - r.y);\n"
+    "  float tl = tail_side > 0.0 ? rad.x : rad.y;\n"
+    "  float tr = tail_side > 0.0 ? rad.y : rad.x;\n"
+    "  float bl = tail_side > 0.0 ? rad.w : rad.z;\n"
+    "  float2 hs = float2(w * 0.5, h * 0.5);\n"
+    "  float2 c = lp - hs;\n"
+    "  float r_quad = (c.x < 0.0 && c.y < 0.0) ? tl : ((c.x >= 0.0 && c.y < 0.0) ? tr : ((c.x < 0.0 && c.y >= 0.0) ? bl : 0.0));\n"
+    "  float d_smooth = mb_sd_box(c, hs, r_quad, 1e9);\n"
+    "  float ts = clamp(min(w, h) / 36.0, 0.55, 1.0);\n"
+    "  float2 q = (lp - float2(w, h)) / ts;\n"
+    "  if (q.x <= -18.0 && d_smooth > 0.0) return d_smooth;\n"
+    "  if (q.x <= -36.0 || q.y <= -30.0) return d_smooth;\n"
+    "  if (d_smooth <= 0.0 && max(-18.0 - q.x, -11.5 - q.y) * ts >= -d_smooth) return d_smooth;\n"
+    "  float d2 = 1e20;\n"
+    "  float wind = 0.0;\n"
+    "  [loop] for (int i = 0; i < 38; i++) {\n"
+    "    float2 a = mb_tail_pts[i], b = mb_tail_pts[i + 1];\n"
+    "    float2 pa = q - a, ba = b - a;\n"
+    "    float seg_h = clamp(dot(pa, ba) / max(dot(ba, ba), 1e-8), 0.0, 1.0);\n"
+    "    float2 diff = pa - ba * seg_h;\n"
+    "    d2 = min(d2, dot(diff, diff));\n"
+    "    if ((a.y > q.y) != (b.y > q.y)) {\n"
+    "      if (q.x < a.x + (q.y - a.y) * (b.x - a.x) / (b.y - a.y)) wind = 1.0 - wind;\n"
+    "    }\n"
+    "  }\n"
+    "  float ud_t = sqrt(d2);\n"
+    "  if (q.x > -18.0 && q.y > -11.5) {\n"
+    "    bool in_core = (wind > 0.5);\n"
+    "    float d_tail = (in_core ? -ud_t : ud_t) * ts;\n"
+    "    return max(d_tail, max(-lp.y, -lp.x));\n"
+    "  }\n"
+    "  if (d_smooth <= 0.0) {\n"
+    "    return max(d_smooth, -ud_t * ts);\n"
+    "  }\n"
+    "  if (q.x > 0.0) {\n"
+    "    return min(d_smooth, ud_t * ts);\n"
+    "  }\n"
+    "  return d_smooth;\n"
+    "}\n"
+    "float sd_liquid_single(float2 p, float4 r, float4 rad, float pad_w) {\n"
+    "  return sd_bubble_shape(p, r, rad, pad_w);\n"
     "}\n"
     "float sd_group(float2 p, float k) {\n"
     "  float d = 1e9;\n"
@@ -824,7 +887,7 @@ static const char *shader_src =
     "    float halfMinor = 1e9;\n"
     "    float2 extSpineVec = float2(0.0, 0.0);\n"
     "#if ONE_KIND == 13\n"
-    "    d = sd_rr(p, I.rect, s_rr);\n"
+    "    d = sd_liquid_single(p, I.rect, s_rr, k);\n"
     "    float2 hs = I.rect.zw * 0.5;\n"
     "    halfMinor = min(hs.x, hs.y);\n"
     "    float2 ct = I.rect.xy + hs;\n"
@@ -832,7 +895,7 @@ static const char *shader_src =
     "    extSpineVec = p - clamp(p, ct - ch, ct + ch);\n"
     "#else\n"
     "    [branch] if (k <= 0.0) {\n"
-    "      d = sd_rr(p, I.rect, s_rr);\n"
+    "      d = sd_liquid_single(p, I.rect, s_rr, k);\n"
     "      float2 hs = I.rect.zw * 0.5;\n"
     "      halfMinor = min(hs.x, hs.y);\n"
     "      float2 ct = I.rect.xy + hs;\n"
@@ -902,17 +965,23 @@ static const char *shader_src =
     "    [branch] if (need_grad) {\n"
     "      float e = 0.5;\n"
     "#if ONE_KIND == 13\n"
-    "      float2 sdfGrad = float2(\n"
-    "          sd_rr(p + float2(e, 0.0), I.rect, s_rr) - sd_rr(p - float2(e, 0.0), I.rect, s_rr),\n"
-    "          sd_rr(p + float2(0.0, e), I.rect, s_rr) - sd_rr(p - float2(0.0, e), I.rect, s_rr)\n"
-    "        ) / (2.0 * e);\n"
+    "      float2 sdfGrad = float2(0.0, 0.0);\n"
+    "      [loop] for (int gi = 0; gi < 4; gi++) {\n"
+    "        float2 dp = (gi == 0) ? float2(e, 0.0) : ((gi == 1) ? float2(-e, 0.0) : ((gi == 2) ? float2(0.0, e) : float2(0.0, -e)));\n"
+    "        float sv = sd_liquid_single(p + dp, I.rect, s_rr, k);\n"
+    "        sdfGrad += (gi == 0) ? float2(sv, 0.0) : ((gi == 1) ? float2(-sv, 0.0) : ((gi == 2) ? float2(0.0, sv) : float2(0.0, -sv)));\n"
+    "      }\n"
+    "      sdfGrad /= (2.0 * e);\n"
     "#else\n"
     "      float2 sdfGrad;\n"
     "      [branch] if (k <= 0.0) {\n"
-    "        sdfGrad = float2(\n"
-    "          sd_rr(p + float2(e, 0.0), I.rect, s_rr) - sd_rr(p - float2(e, 0.0), I.rect, s_rr),\n"
-    "          sd_rr(p + float2(0.0, e), I.rect, s_rr) - sd_rr(p - float2(0.0, e), I.rect, s_rr)\n"
-    "        ) / (2.0 * e);\n"
+    "        sdfGrad = float2(0.0, 0.0);\n"
+    "        [loop] for (int gi = 0; gi < 4; gi++) {\n"
+    "          float2 dp = (gi == 0) ? float2(e, 0.0) : ((gi == 1) ? float2(-e, 0.0) : ((gi == 2) ? float2(0.0, e) : float2(0.0, -e)));\n"
+    "          float sv = sd_liquid_single(p + dp, I.rect, s_rr, k);\n"
+    "          sdfGrad += (gi == 0) ? float2(sv, 0.0) : ((gi == 1) ? float2(-sv, 0.0) : ((gi == 2) ? float2(0.0, sv) : float2(0.0, -sv)));\n"
+    "        }\n"
+    "        sdfGrad /= (2.0 * e);\n"
     "      } else {\n"
     "        sdfGrad = float2(\n"
     "          sd_group(p + float2(e, 0.0), k) - sd_group(p - float2(e, 0.0), k),\n"
@@ -1328,12 +1397,33 @@ static const char *shader_src =
     "    float holeTrans = is_dark ? min(transmittance, lerp(0.295, 0.247, darkKneeW)) : transmittance;\n"
     "    float ga = (gmisc.y > 0.5) ? (1.0 - (1.0 - bgA) * saturate(holeTrans)) : 1.0;\n"
     "    // Honor explicit chromatic tints (non-neutral) if a caller requests colored liquid glass\n"
+    "    bool isTailBubble = (k < -0.5);\n"
+    "    float prominentT = smoothstep(0.81, 0.85, col.a);\n"
     "    if (colChroma > 0.08 && col.a > 0.001) {\n"
     "      float tintW = col.a <= 0.40\n"
     "        ? col.a * 1.15\n"
     "        : lerp(0.46, 0.98, smoothstep(0.40, 0.58, col.a));\n"
-    "      baseColor = lerp(baseColor, col.rgb, tintW);\n"
-    "      ga = lerp(ga, 1.0, tintW);\n"
+    "      float3 prominentBase = lerp(baseColor, col.rgb, tintW);\n"
+    "      float prominentGa = lerp(ga, 1.0, tintW);\n"
+    "      if (isTailBubble && prominentT < 0.999) {\n"
+    "        float tClear = 1.0 - smoothstep(0.54, 0.60, col.a);\n"
+    "        float3 refChroma = refractColor - Y.xxx;\n"
+    "        float3 clearGlass = saturate(col.rgb * (0.635 + 0.375 * saturate(Y)) + refChroma * 0.24);\n"
+    "        float regTintW = (col.a <= 0.65)\n"
+    "          ? clamp(col.a * (0.67 / 0.65), 0.0, 0.67)\n"
+    "          : lerp(0.67, 0.99, saturate((col.a - 0.65) / 0.15));\n"
+    "        float3 darkFrost = float3(34.0 / 255.0, 34.0 / 255.0, 34.0 / 255.0) + refractColor * 0.59;\n"
+    "        float3 lightFrost = float3(253.0 / 255.0, 253.0 / 255.0, 253.0 / 255.0) * 0.525 + refractColor * 0.475;\n"
+    "        float3 frostedBase = lerp(darkFrost, lightFrost, smoothstep(0.20, 0.65, Y));\n"
+    "        float3 regGlass = saturate(lerp(frostedBase, col.rgb, regTintW) + refChroma * lerp(0.14, 0.06, saturate((col.a - 0.65) / 0.15)));\n"
+    "        float3 glassColor = lerp(regGlass, clearGlass, tClear);\n"
+    "        float glassGa = lerp(ga, 1.0, saturate(lerp(regTintW, col.a * 1.40, tClear)));\n"
+    "        baseColor = lerp(glassColor, prominentBase, prominentT);\n"
+    "        ga = lerp(glassGa, prominentGa, prominentT);\n"
+    "      } else {\n"
+    "        baseColor = prominentBase;\n"
+    "        ga = prominentGa;\n"
+    "      }\n"
     "    }\n"
     "    float spot = 0.0;\n"
     "    if (spot_raw > 0.5) {\n"
@@ -1343,7 +1433,8 @@ static const char *shader_src =
     "      float2 gp = I.rect.xy + float2(qx * 0.5 - 256.0, qy * 0.5 - 256.0);\n"
     "      float gr = max(min(I.rect.z, I.rect.w) * 1.5, 64.0);\n"
     "      spot = 1.0 - smoothstep(gr * 0.1, gr, length(p - gp));\n"
-    "      baseColor = saturate(baseColor + (0.08 * spot).xxx);\n"
+    "      float spotAmt = ((isTailBubble && colChroma > 0.08 && prominentT < 0.999) ? 0.16 : 0.08) * spot;\n"
+    "      baseColor = saturate(baseColor + spotAmt.xxx);\n"
     "    }\n"
     "    float2 rn = float2(0.0, 0.0);\n"
     "    float tangency = 0.0;\n"
@@ -1432,7 +1523,8 @@ static const char *shader_src =
     "        }\n"
     "        float brightLip = smoothstep(0.77, 0.92, lipY) * (1.0 - regDarkRim) * (1.0 - tintChroma);\n"
     "        float lipProfile = exp(-max(0.0, inward - 0.70) / 0.55);\n"
-    "        float regRim = (regRimGain * regLobe * (regEase * (regCoreW * regCore + regTailW * regTail) + 0.72 * brightLip * lipProfile) + spot * 0.10 * regCore) * solidFade * regMix;\n"
+    "        float tailShort = (k < -0.5) ? shortening : 1.0;\n"
+    "        float regRim = (regRimGain * regLobe * (regEase * (regCoreW * regCore + regTailW * regTail) + 0.72 * brightLip * lipProfile) + spot * 0.10 * regCore) * solidFade * regMix * tailShort;\n"
     "        float regDarkEff = is_dark ? (1.0 - brightTSaved) : darkMixSaved;\n"
     "        float extRimCoreMask = 1.0 - smoothstep(0.55, 0.95, inward);\n"
     "        float3 rimSrc = lerp(refractColor, extRimEnv, extRimValid * extRimCoreMask * (1.0 - tintChroma));\n"
@@ -1470,13 +1562,29 @@ static const char *shader_src =
     "          gaRim = lerp(gaRim, 1.0, extMixW);\n"
     "        }\n"
     "        if (tintChroma > 0.001) {\n"
+    "          float stainedT = isTailBubble ? (1.0 - smoothstep(0.81, 0.85, col.a)) : 0.0;\n"
+    "          float lightEnv = smoothstep(0.45, 0.85, Y) * stainedT;\n"
     "          float tintCore = exp(-inward / 0.80);\n"
     "          float tintTail = exp(-inward / 3.2);\n"
-    "          float tintRimAmt = saturate(regRimGain * regLobe * (0.95 * tintCore + 0.12 * tintTail) * solidFade * regMix);\n"
+    "          float lightRimMask = lerp(1.0, smoothstep(0.38, 0.65, inward) * 0.40, lightEnv);\n"
+    "          float tintRimAmt = saturate(regRimGain * regLobe * (0.95 * tintCore + 0.12 * tintTail) * solidFade * regMix * tailShort * lightRimMask);\n"
     "          float3 rLin = pow(max(result, float3(0.0, 0.0, 0.0)), float3(2.2, 2.2, 2.2));\n"
     "          float brightTint = smoothstep(0.40, 0.70, resY);\n"
     "          float tintAdd = lerp(0.007, 0.002, brightTint) * tintRimAmt;\n"
     "          float3 tintLit = pow(saturate(rLin * (1.0 + lerp(1.05, 0.65, brightTint) * tintRimAmt) + tintAdd.xxx), float3(1.0 / 2.2, 1.0 / 2.2, 1.0 / 2.2));\n"
+    "          if (stainedT > 0.001) {\n"
+    "            float tReg = smoothstep(0.54, 0.62, col.a);\n"
+    "            float outerDarkW = (1.0 - smoothstep(0.28, 0.58, inward)) * lightEnv * solidFade * regMix;\n"
+    "            tintLit *= lerp(1.0, 0.86, outerDarkW);\n"
+    "            float tintPeak = smoothstep(0.38, 0.62, inward) * exp(-max(0.0, inward - 0.65) / 0.55);\n"
+    "            float tintEdge = exp(-inward / 0.55);\n"
+    "            float rimProfile = lerp(tintEdge, tintPeak, lightEnv);\n"
+    "            float rimStrength = lerp(1.0, 0.82, lightEnv);\n"
+    "            float rimAmt = clamp(regRimGain * (regLobe * 0.68 + 0.10) * rimProfile * rimStrength * solidFade * regMix * stainedT * tailShort, 0.0, 0.68);\n"
+    "            float specAdd = lerp(0.24, 0.12, tReg);\n"
+    "            float3 specCol = saturate(col.rgb * lerp(1.65, 1.45, tReg) + specAdd.xxx);\n"
+    "            tintLit = lerp(tintLit, specCol, rimAmt);\n"
+    "          }\n"
     "          result = lerp(neutralRimRes, tintLit, tintChroma);\n"
     "          ga = lerp(gaRim, lerp(ga, 1.0, tintRimAmt), tintChroma);\n"
     "        } else {\n"
@@ -1620,7 +1728,8 @@ static const char *shader_src =
     "      extUseCov = lerp(ext_cov, regExtCov, regMix);\n"
     "      contourDir = lerp(contourDir, extRegDir, regMix);\n"
     "    }\n"
-    "    float extA = extUseCov * contourStr * contourDir * I.c2.w;\n"
+    "    float extTintSuppress = isTailBubble ? lerp(1.0 - smoothstep(0.08, 0.16, colChroma), 1.0, prominentT) : 1.0;\n"
+    "    float extA = extUseCov * contourStr * contourDir * extTintSuppress * I.c2.w;\n"
     "    float visA = materialAlpha * I.c2.w;\n"
     "    if (gmisc.y > 0.5) ga = max(ga, max(result.r, max(result.g, result.b)));\n"
     "    return float4(result * visA, saturate(visA * ga + extA)) * cover;\n"
@@ -1665,7 +1774,13 @@ static const char *shader_src =
     "  // (its corner by p: rr, each its own)\n"
     "  float rad = mb_corner_of(p - c, I.rr);\n"
     "  float d = mb_sd_box(p - c, hs, rad, band);\n"
-    "  if ((kind == 0 && I.pd.w >= 0.0) || kind == 5) d = notch_cut(d, p, I.rect, I.pd);\n"
+    "  bool tail_05 = (kind == 0 || kind == 5) && I.pd.w < -0.5 && I.pd.w > -2.5 && I.pd.y == 0.0 && I.pd.z == 0.0;\n"
+    "  float4 s_rr0 = max(max(I.rr.x, I.rr.y), max(I.rr.z, I.rr.w)) > 0.0 ? I.rr : float4(I.prm.x, I.prm.x, I.prm.x, I.prm.x);\n"
+    "  if (tail_05) {\n"
+    "    d = sd_bubble_shape(p, I.rect, s_rr0, I.pd.w);\n"
+    "  } else if ((kind == 0 && I.pd.w >= 0.0) || kind == 5) {\n"
+    "    d = notch_cut(d, p, I.rect, I.pd);\n"
+    "  }\n"
     "  if (kind == 4) {\n"
     "    float2 uv = I.c2.xy + saturate((p - I.rect.xy) / I.rect.zw) * I.c2.zw;\n"
     "    float2 dudx = ddx(p) / max(I.rect.zw, 1e-6) * I.c2.zw;\n"
@@ -1714,8 +1829,12 @@ static const char *shader_src =
     "    g3 = g3 * (1.0 - ta) + col.rgb * ta;\n"
     "    if (I.c2.x + I.c2.y + I.c2.z > 0.0) {\n"
     "      float edge = saturate(0.5 + (d + 0.5) * scale);\n"
-    "      float lit = saturate(0.5 + notch_cut(sd_rr(p - 0.5, I.rect, I.rr), p - 0.5, I.rect, I.pd) * scale);\n"
-    "      float back = saturate(0.5 + notch_cut(sd_rr(p + 0.5, I.rect, I.rr), p + 0.5, I.rect, I.pd) * scale);\n"
+    "      float lit = 0.0, back = 0.0;\n"
+    "      [loop] for (int ri = 0; ri < 2; ri++) {\n"
+    "        float2 rp = (ri == 0) ? (p - 0.5) : (p + 0.5);\n"
+    "        float rv = saturate(0.5 + (tail_05 ? sd_bubble_shape(rp, I.rect, s_rr0, I.pd.w) : notch_cut(sd_rr(rp, I.rect, I.rr), rp, I.rect, I.pd)) * scale);\n"
+    "        if (ri == 0) lit = rv; else back = rv;\n"
+    "      }\n"
     "      g3 = lerp(g3, float3(1.0, 1.0, 1.0), I.c2.x * edge);\n"
     "      g3 = lerp(g3, float3(1.0, 1.0, 1.0), I.c2.y * lit);\n"
     "      g3 = lerp(g3, float3(1.0, 1.0, 1.0), I.c2.z * back);\n"
@@ -1725,7 +1844,7 @@ static const char *shader_src =
     "    float edge_a = prog_glass ? smoothstep(0.0, 0.04, fade_r) : 1.0;\n"
     "    return (float4(g3, 1.0) * (a * I.c2.w * edge_a)) * cover;\n"
     "  }\n"
-    "  [branch] if (kind == 0 && I.pd.w < 0.0) {\n"
+    "  [branch] if (kind == 0 && I.pd.w < 0.0 && !tail_05) {\n"
     "    float ch = max(max(col.r, col.g), col.b) - min(min(col.r, col.g), col.b);\n"
     "    float3 cap = ad_sample_ink(I.pd.yz, -I.pd.w * 0.5);\n"
     "    int code = int(floor(saturate(cap.z) * 255.0 + 0.5));\n"
@@ -3747,7 +3866,7 @@ static int capture(ID3D11RenderTargetView *target, int pw, int ph, const float *
     float bx0 = b[0] > b[16] ? b[0] : b[16], by0 = b[1] > b[17] ? b[1] : b[17];
     float bx1 = b[0] + b[2] < b[18] ? b[0] + b[2] : b[18], by1 = b[1] + b[3] < b[19] ? b[1] + b[3] : b[19];
     if (kind == 6) {
-      float m23 = fmaxf(unmerged_liquid ? b[23] : a[23], 0.0f);
+      float m23 = fmaxf(unmerged_liquid ? b[23] : a[23], 0.0f) + ((unmerged_liquid && b[23] < -0.5f) ? 8.0f : 0.0f);
       bx0 = b[0] - m23; by0 = b[1] - m23; bx1 = b[0] + b[2] + m23; by1 = b[1] + b[3] + m23;
       if (merged_liquid && n < 8) {
         for (int k = 0; k < 4; k++) gu.shape[n][k] = b[k];
@@ -3759,9 +3878,14 @@ static int capture(ID3D11RenderTargetView *target, int pw, int ph, const float *
         n++;
       }
       if (unmerged_liquid) {
-        float bm = 3.0f * blur_r + b[21] * clear_refract_scale * (1.0f + fabsf(b[22])) + m23 + 2.0f;
+        float bm = 3.0f * blur_r + b[21] * clear_refract_scale * (1.0f + fabsf(b[22])) + fmaxf(b[23], 0.0f) + 2.0f;
         if (bm > margin) margin = bm;
       }
+    } else if (kind == 5 && b[21] == 0.0f && b[22] == 0.0f && b[23] < -0.5f && b[23] > -2.5f) {
+      bx0 = (b[0] - 8.0f) > b[16] ? (b[0] - 8.0f) : b[16];
+      by0 = (b[1] - 8.0f) > b[17] ? (b[1] - 8.0f) : b[17];
+      bx1 = (b[0] + b[2] + 8.0f) < b[18] ? (b[0] + b[2] + 8.0f) : b[18];
+      by1 = (b[1] + b[3] + 8.0f) < b[19] ? (b[1] + b[3] + 8.0f) : b[19];
     }
     if (bx0 < x0) x0 = bx0;
     if (by0 < y0) y0 = by0;
@@ -3773,15 +3897,16 @@ static int capture(ID3D11RenderTargetView *target, int pw, int ph, const float *
     if (b[20] != a[20]) continue;
     float bx0, by0, bx1, by1;
     if (unmerged_liquid) {
-      float m23 = fmaxf(b[23], 0.0f);
+      float m23 = fmaxf(b[23], 0.0f) + (b[23] < -0.5f ? 8.0f : 0.0f);
       bx0 = b[0] - m23; by0 = b[1] - m23; bx1 = b[0] + b[2] + m23; by1 = b[1] + b[3] + m23;
       {
-        float bm = 3.0f * blur_r + b[21] * clear_refract_scale * (1.0f + fabsf(b[22])) + m23 + 2.0f;
+        float bm = 3.0f * blur_r + b[21] * clear_refract_scale * (1.0f + fabsf(b[22])) + fmaxf(b[23], 0.0f) + 2.0f;
         if (bm > margin) margin = bm;
       }
     } else {
-      bx0 = b[0] > b[16] ? b[0] : b[16]; by0 = b[1] > b[17] ? b[1] : b[17];
-      bx1 = b[0] + b[2] < b[18] ? b[0] + b[2] : b[18]; by1 = b[1] + b[3] < b[19] ? b[1] + b[3] : b[19];
+      float t5 = (b[21] == 0.0f && b[22] == 0.0f && b[23] < -0.5f && b[23] > -2.5f) ? 8.0f : 0.0f;
+      bx0 = (b[0] - t5) > b[16] ? (b[0] - t5) : b[16]; by0 = (b[1] - t5) > b[17] ? (b[1] - t5) : b[17];
+      bx1 = (b[0] + b[2] + t5) < b[18] ? (b[0] + b[2] + t5) : b[18]; by1 = (b[1] + b[3] + t5) < b[19] ? (b[1] + b[3] + t5) : b[19];
     }
     if (bx0 < x0) x0 = bx0;
     if (by0 < y0) y0 = by0;
@@ -4111,8 +4236,10 @@ static int inst_in_px_rect(const float *b, float sx, float sy, int rx0, int ry0,
   int kind = (int)(b[5] + 0.5f);
   if (kind == 12) return 0;
   if (b[32] != 0.0f) return 1;
+  int tail_05 = (kind == 0 || kind == 5) && b[21] == 0.0f && b[22] == 0.0f && b[23] < -0.5f && b[23] > -2.5f;
   float grow = kind == 2 ? fabsf(b[7]) * 3.0f + 2.0f
-             : (kind == 6 && b[23] <= 0.0f) ? 2.0f
+             : (kind == 6 && b[23] <= 0.0f) ? ((b[23] < -0.5f) ? 9.0f : 2.0f)
+             : tail_05 ? 9.0f
              : ((kind == 0 || kind == 4 || kind == 5 || kind == 8) ? 1.0f : 0.0f);
   float x0 = fminf(b[0], b[0] + b[2]) - grow;
   float x1 = fmaxf(b[0], b[0] + b[2]) + grow;

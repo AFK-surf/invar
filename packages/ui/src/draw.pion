@@ -1274,12 +1274,16 @@ fn Ctx::transform_insts(self : Ctx, i0 : Int, i1 : Int, ox : Double, oy : Double
         a[b + 7] = a[b + 7] * sm
       }
       // a rect's or frosted glass's notch (scene.pion); preserve progressive blur marker (kind 5, slot 22 < 0)
+      // and solid/frosted bubble-tail marker (kind 0 or 5, slots 21..22 == 0, slot 23 in (-2.5, -0.5))
       if a[b + 5] == 0.0 || a[b + 5] == 5.0 {
+        let is_bubble_tail = a[b + 21] == 0.0 && a[b + 22] == 0.0 && a[b + 23] < -0.5 && a[b + 23] > -2.5
         a[b + 21] = a[b + 21] * sm
         if !(a[b + 5] == 5.0 && a[b + 22] < 0.0) {
           a[b + 22] = a[b + 22] * sm
         }
-        a[b + 23] = a[b + 23] * sm
+        if !is_bubble_tail {
+          a[b + 23] = a[b + 23] * sm
+        }
       }
     }
     if a[b + 16] != c0 || a[b + 17] != c1 || a[b + 18] != c2 || a[b + 19] != c3 {

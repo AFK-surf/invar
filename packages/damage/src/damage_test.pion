@@ -379,3 +379,59 @@ test "damage + occlude: blur_layer (kind 14/15) expands reach by 3*sigma+2, dirt
   occ2[60 + 7] = 3.0
   debug_assert(kept_count(docc, occ2) == 3, "kind=14 and kind=15 are not hideable")
 }
+
+test "bubble tail instances (kind 0, 5, 6) expand damage reach by at least 8pt past x1" {
+  // 1. Solid bubble tail (kind 0, slots 21..22 == 0, slot 23 == -1.0)
+  let a0 = mk_frame([(0.0, 0.0, 400.0, 300.0, 0), (100.0, 80.0, 80.0, 40.0, 0)])
+  a0[60 + 23] = -1.0
+  let d0 = seen_frame(a0)
+  let b0 = copy_frame(a0)
+  b0[60 + 8] = 0.5
+  let r0 = next_frame(d0, b0)
+  debug_assert(r0.length() == 1, "kind 0 tail must produce 1 dirty rect")
+  debug_assert(r0[0].0 + r0[0].2 >= 188.0, "kind 0 tail reach must cover x1+8")
+
+  // 2. Frosted bubble tail (kind 5, slots 21..22 == 0, slot 23 == -1.0)
+  let a5 = mk_frame([(0.0, 0.0, 400.0, 300.0, 0), (100.0, 80.0, 80.0, 40.0, 5)])
+  a5[60 + 7] = 2.0
+  a5[60 + 20] = -1.0
+  a5[60 + 23] = -1.0
+  let d5 = seen_frame(a5)
+  let b5 = copy_frame(a5)
+  b5[60 + 8] = 0.5
+  let r5 = next_frame(d5, b5)
+  debug_assert(r5.length() == 1, "kind 5 tail must produce 1 dirty rect")
+  debug_assert(r5[0].0 + r5[0].2 >= 188.0, "kind 5 tail reach must cover x1+8")
+
+  // 3. Liquid bubble tail (kind 6, slot 23 == -1.0)
+  let a6 = mk_frame([(0.0, 0.0, 400.0, 300.0, 0), (100.0, 80.0, 80.0, 40.0, 6)])
+  a6[60 + 7] = 2.0
+  a6[60 + 20] = -1.0
+  a6[60 + 21] = 22.0
+  a6[60 + 22] = 0.05
+  a6[60 + 23] = -1.0
+  let d6 = seen_frame(a6)
+  let b6 = copy_frame(a6)
+  b6[60 + 8] = 0.5
+  let r6 = next_frame(d6, b6)
+  debug_assert(r6.length() == 1, "kind 6 tail must produce 1 dirty rect")
+  debug_assert(r6[0].0 + r6[0].2 >= 188.0, "kind 6 tail reach must cover x1+8")
+
+  // 4. Frosted bubble tail (kind 5) respects clip rect when cut=true in glass_box
+  let a5c = mk_frame([(0.0, 0.0, 400.0, 300.0, 0), (100.0, 80.0, 80.0, 40.0, 5)])
+  a5c[60 + 7] = 2.0
+  a5c[60 + 20] = -1.0
+  a5c[60 + 23] = -1.0
+  // Clip x1 to 182.0 (tighter than x1 + 8 = 188.0)
+  a5c[60 + 16] = 100.0
+  a5c[60 + 17] = 80.0
+  a5c[60 + 18] = 182.0
+  a5c[60 + 19] = 120.0
+  let g_cut = Rect::none()
+  glass_box(a5c, 1, g_cut, cut=true)
+  debug_assert(g_cut.x1 == 182.0, "kind 5 tail glass_box(cut=true) must intersect with clip x1")
+  debug_assert(g_cut.x0 == 100.0, "kind 5 tail glass_box(cut=true) must intersect with clip x0")
+  let g_uncut = Rect::none()
+  glass_box(a5c, 1, g_uncut, cut=false)
+  debug_assert(g_uncut.x1 == 188.0, "kind 5 tail glass_box(cut=false) must keep full +8pt tail reach")
+}

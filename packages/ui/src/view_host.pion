@@ -3553,7 +3553,17 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, c : view::Content, edge_after? 
   // bones.pion, as an old view's are)
   let bones = c.bones
   let bone_whole = bones != 0L && c.bone_as == 1
-  let ground_c = if bones != 0L { self.bone_ground(c.ground, bones) } else { c.ground }
+  let ground_c = {
+    let g = if bones != 0L { self.bone_ground(c.ground, bones) } else { c.ground }
+    if bones != 0L && !bone_whole && (g & 0xFFL) == 0L {
+      match c.glass {
+        Some(gl) if gl.strength > 0.001 => self.bone_ground(gl.solid, bones)
+        _ => g
+      }
+    } else {
+      g
+    }
+  }
   let edge_c = if bones != 0L { self.bone_ground(c.edge.1, bones) } else { c.edge.1 }
   // (the shadow it casts, as a box with a shadow casts it, Ctx::paint's and paint_glass's: under its ground; glass's
   // solid ground over it; glass's, frosted or liquid, after the glass, outside it only, so the glass neither frosts nor
@@ -3575,7 +3585,7 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, c : view::Content, edge_after? 
       self.notch_last_at(ny, nr, nf)
     }
   }
-  let eff_glass = match (if bone_whole { None } else { c.glass }) {
+  let eff_glass = match (if bones != 0L { Option::None } else { c.glass }) {
     Some(gl) if gl.strength > 0.001 => Some(material_glass(gl, glass_paint.material))
     _ => Option::None
   }
@@ -3588,6 +3598,12 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, c : view::Content, edge_after? 
       self.emit_rect(0.0, 0.0, c.w, c.h, c.radius, gl.solid, 0.0, 0L, gl.strength)
       notched()
       each()
+      if gl.tail != 0 {
+        let b = (self.ninst - 1) * inst_size
+        self.inst[b + 21] = 0.0
+        self.inst[b + 22] = 0.0
+        self.inst[b + 23] = if gl.tail > 0 { -1.0 } else { -2.0 }
+      }
     }
     Some(gl) => {
       glass_at = self.ninst - start
@@ -3610,6 +3626,9 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, c : view::Content, edge_after? 
         Some(said) if frosted_made(said, gl) && (c.edge.0 <= 0.0 || (edge_c & 0xFFL) == 0L) => {
           self.emit_rect(0.0, 0.0, c.w, c.h, c.radius, 0L, frosted_ring_w, frosted_ring(gl), gl.strength)
           notched()
+          if gl.tail != 0 {
+            self.notch_last_at(0.0, 0.0, if gl.tail > 0 { -1.0 } else { -2.0 })
+          }
           each()
         }
         _ => ()

@@ -3,10 +3,10 @@
 // target: native
 // mbt2pion_commit: 56d114a36012e822fbda8938ddcf998f3eca5211
 // toolchain_lock: unpinned
-// source_commit: 06b51f9732f0ca4a02f08024378c4d36c4104483
+// source_commit: df641787cef5213b627b09cce6a26535e7589ad4
 // api_map_sha256: none
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 0326296298c1ec64c31304b89295d0beb79f83f6fa64e164d9f968d8fe525200
+// abi-sha256: 2f6c2c921f00074fa948eb6b23434b2743b33b5a86056cb45f0df6248d78a4e7
 
 import "signals"
 import "view"
@@ -40,6 +40,9 @@ pub let merge_break_gap : Double = 9.5
 
 // origin: liquid_merge.mbt:42:5:38:38
 pub let merge_contact_gap : Double = 1.5
+
+// origin: liquid_message_bubble.mbt:18:5:34:34
+pub let bubble_radius : Double = 18.0
 
 // origin: liquid_morph_physics.mbt:9:5:40:40
 pub let lm_open_duration_ms : Double = 420.0

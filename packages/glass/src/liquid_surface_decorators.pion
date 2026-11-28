@@ -3,10 +3,10 @@
 // target: native
 // mbt2pion_commit: 56d114a36012e822fbda8938ddcf998f3eca5211
 // toolchain_lock: unpinned
-// source_commit: 06b51f9732f0ca4a02f08024378c4d36c4104483
+// source_commit: df641787cef5213b627b09cce6a26535e7589ad4
 // api_map_sha256: none
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 0326296298c1ec64c31304b89295d0beb79f83f6fa64e164d9f968d8fe525200
+// abi-sha256: 2f6c2c921f00074fa948eb6b23434b2743b33b5a86056cb45f0df6248d78a4e7
 
 import "paint"
 import "view"
@@ -14,12 +14,12 @@ import "view"
 // Single-layer Liquid Glass surface decorators and shells for panels, popovers, tooltips,
 // side drawers, bottom sheets, dialogs, and toasts.
 // Enforces zero hidden glass instances when `active()` is false, `shadow_outside(Is(true))`,
-// and `MBUI_GLASS=solid` 1pt hairline fallback.
+// and `INVAR_GLASS=solid` 1pt hairline fallback.
 
 ///|
 /// Decorates an existing panel container node `v` in place (zero wrapper nodes) with single-layer
 /// `liquid_panel_glass`, optional capillary `merge`, `active` gating (submits `None` glass, zero edge,
-/// and zero shadow when inactive), `shadow_outside(Is(true))`, `MBUI_GLASS=solid` hairline fallback,
+/// and zero shadow when inactive), `shadow_outside(Is(true))`, `INVAR_GLASS=solid` hairline fallback,
 /// and optional `radius` / `clips`. Returns `v` for chaining.
 pub fn liquid_panel_surface_decorate(v : view::View, radius? : Double, solid? : () -> Int64, merge? : () -> Double, active? : () -> Bool, shadow? : () -> (Double, Double, Int64), solid_edge? : () -> (Double, Int64), clips? : Bool) -> view::View {
   let active = match active { Some(__mbt_v) => __mbt_v, None => fn() { true } }
@@ -99,7 +99,7 @@ fn popover_fade_ink(c : Int64, share : Double) -> Int64 {
 ///|
 /// Decorates an existing anchored popover container node `p` in place (zero wrapper nodes) in either:
 /// 1. Standard anchored overlay mode (when `morph` is `None`):
-///    binds `liquid_panel_glass(solid=...)`, `shadow`, `shadow_outside(Is(true))`, `MBUI_GLASS=solid` hairline
+///    binds `liquid_panel_glass(solid=...)`, `shadow`, `shadow_outside(Is(true))`, `INVAR_GLASS=solid` hairline
 ///    fallback, and optional `alpha` / `scale`.
 /// 2. iOS 27.0 liquid-bridge morph mode (when `morph` is `Some(eval)`, whatever the window's glass material: solid glass
 ///    morphs as its solid ground):
@@ -195,7 +195,7 @@ pub fn liquid_popover_surface_decorate(p : view::View, radius? : Double, solid? 
           if unlaid_opening(t, closing, w, h) {
             paint::ContentLens::none()
           } else if f.content_opacity > 0.01 && f.content_blur > 0.05 {
-            paint::ContentLens::{
+            {
               blur: f.content_blur,
               refraction: 6.0 * clamp(f.content_blur / 8.0, 0.0, 1.0),
               bezel: 24.0,
@@ -233,7 +233,7 @@ pub fn liquid_popover_surface_decorate(p : view::View, radius? : Double, solid? 
             view::ground_as_laid
           } else {
             let r = f.radius
-            view::GroundShape::{ dx: f.mx, dy: f.my, dw: f.cur_w - w, dh: f.cur_h - h, corners: Some((r, r, r, r)) }
+            { dx: f.mx, dy: f.my, dw: f.cur_w - w, dh: f.cur_h - h, corners: Some((r, r, r, r)) }
           }
           Option::None => view::ground_as_laid
         }
@@ -257,7 +257,7 @@ pub fn liquid_popover_surface_decorate(p : view::View, radius? : Double, solid? 
 ///|
 /// Decorates an existing tooltip node `v` in place (zero wrapper nodes) with `points(Is(false))` click-through,
 /// `active` gating (submits `None` glass, zero edge, and zero shadow when inactive), `shadow_outside(Is(true))`,
-/// `MBUI_GLASS=solid` hairline fallback, and single-layer liquid glass (`liquid_capsule_glass` by default, or
+/// `INVAR_GLASS=solid` hairline fallback, and single-layer liquid glass (`liquid_capsule_glass` by default, or
 /// `liquid_panel_glass` when `panel=true`). Returns `v` for chaining.
 pub fn liquid_tooltip_surface_decorate(v : view::View, radius? : Double, active? : () -> Bool, solid? : () -> Int64, shadow? : () -> (Double, Double, Int64), solid_edge? : () -> (Double, Int64), panel? : Bool) -> view::View {
   let active = match active { Some(__mbt_v) => __mbt_v, None => fn() { true } }
@@ -305,7 +305,7 @@ pub fn liquid_tooltip_surface_decorate(v : view::View, radius? : Double, active?
 ///|
 /// Decorates an existing side-drawer container node `v` in place (zero wrapper nodes) with single-layer
 /// `liquid_drawer_glass`, `active` gating (zero hidden glass when inactive), `shadow_outside(Is(true))`,
-/// `MBUI_GLASS=solid` hairline fallback, and optional `radius` / `clips`. Returns `v` for chaining.
+/// `INVAR_GLASS=solid` hairline fallback, and optional `radius` / `clips`. Returns `v` for chaining.
 pub fn liquid_drawer_surface_decorate(v : view::View, radius? : Double, active? : () -> Bool, strength? : () -> Double, solid? : () -> Int64, shadow? : () -> (Double, Double, Int64), solid_edge? : () -> (Double, Int64), clips? : Bool) -> view::View {
   let active = match active { Some(__mbt_v) => __mbt_v, None => fn() { true } }
   let shadow = match shadow { Some(__mbt_v) => __mbt_v, None => fn() { shadow_default } }
@@ -362,8 +362,8 @@ pub fn liquid_drawer_surface_decorate(v : view::View, radius? : Double, active? 
 ///|
 /// Decorates an existing bottom-sheet glass layer node `g` in place (zero wrapper nodes) with single-layer
 /// `liquid_sheet_glass`, `active` gating (returns `None` glass, zero edge, and zero shadow when vanished/inactive),
-/// dynamic `solid` fallback (e.g. scrim-composited solid under `MBUI_GLASS=solid`), `shadow_outside(Is(true))`,
-/// `MBUI_GLASS=solid` hairline fallback, and optional `radius`. Returns `g` for chaining.
+/// dynamic `solid` fallback (e.g. scrim-composited solid under `INVAR_GLASS=solid`), `shadow_outside(Is(true))`,
+/// `INVAR_GLASS=solid` hairline fallback, and optional `radius`. Returns `g` for chaining.
 pub fn liquid_sheet_surface_decorate(g : view::View, radius? : Double, active? : () -> Bool, solid? : () -> Int64, shadow? : () -> (Double, Double, Int64), solid_edge? : () -> (Double, Int64)) -> view::View {
   let active = match active { Some(__mbt_v) => __mbt_v, None => fn() { true } }
   let shadow = match shadow { Some(__mbt_v) => __mbt_v, None => fn() { shadow_default } }
@@ -404,7 +404,7 @@ pub fn liquid_sheet_surface_decorate(g : view::View, radius? : Double, active? :
 ///|
 /// Decorates an existing dialog container node `shell` in place (zero wrapper nodes) with symmetric dense
 /// `liquid_dialog_glass`, an optional light-mode tint override (`tint_light`: kept for callers outside; the library's
-/// dialogs take the unified 50% recipe as it is), `shadow_outside(Is(true))`, `MBUI_GLASS=solid` 1pt hairline
+/// dialogs take the unified 50% recipe as it is), `shadow_outside(Is(true))`, `INVAR_GLASS=solid` 1pt hairline
 /// fallback, and optional `radius` / `clips`. Returns `shell` for chaining.
 pub fn liquid_dialog_surface_decorate(shell : view::View, radius? : Double, solid? : () -> Int64, tint_light? : Int64, shadow? : () -> (Double, Double, Int64), solid_edge? : () -> (Double, Int64), clips? : Bool) -> view::View {
   let shadow = match shadow { Some(__mbt_v) => __mbt_v, None => fn() { shadow_default } }
@@ -438,7 +438,7 @@ pub fn liquid_dialog_surface_decorate(shell : view::View, radius? : Double, soli
 ///|
 /// Decorates an existing toast capsule node `v` in place (zero wrapper nodes) with single-layer
 /// `liquid_toast_glass`, `active` gating (zero hidden glass when inactive), `shadow_outside(Is(true))`,
-/// `MBUI_GLASS=solid` hairline fallback, and optional `radius`. Returns `v` for chaining.
+/// `INVAR_GLASS=solid` hairline fallback, and optional `radius`. Returns `v` for chaining.
 pub fn liquid_toast_surface_decorate(v : view::View, radius? : Double, active? : () -> Bool, solid? : () -> Int64, shadow? : () -> (Double, Double, Int64), solid_edge? : () -> (Double, Int64)) -> view::View {
   let active = match active { Some(__mbt_v) => __mbt_v, None => fn() { true } }
   let shadow = match shadow { Some(__mbt_v) => __mbt_v, None => fn() { shadow_default } }
