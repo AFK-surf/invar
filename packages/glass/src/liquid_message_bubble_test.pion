@@ -1,0 +1,195 @@
+// Unit tests for `liquid_message_bubble_glass`, `liquid_message_bubble_corners`,
+// `liquid_neutral_bubble_glass`, `liquid_neutral_bubble_decorate`, and `liquid_message_bubble_node`:
+// - Tail slot 23 packing (-1.0 trailing right, -2.0 leading left, 0.0 tailless)
+// - Single-layer liquid glass (no nested glass-on-glass)
+// - INVAR_GLASS=solid degradation preserves tail slot 23 on kind == 0 solid rect with zero kind == 6 glass
+// - Symmetric 18pt corner radii across all BubbleGroup positions
+
+import "paint"
+import "ui"
+import "view"
+
+test "liquid_message_bubble_corners returns symmetric 18pt corners" {
+  debug_assert(liquid_message_bubble_corners(outgoing=true, tail=true, group=BubbleGroup::Solo) == (18.0, 18.0, 18.0, 18.0), "Solo outgoing")
+  debug_assert(liquid_message_bubble_corners(outgoing=true, tail=false, group=BubbleGroup::First) == (18.0, 18.0, 18.0, 18.0), "First outgoing")
+  debug_assert(liquid_message_bubble_corners(outgoing=true, tail=true, group=BubbleGroup::Last) == (18.0, 18.0, 18.0, 18.0), "Last outgoing")
+  debug_assert(liquid_message_bubble_corners(outgoing=true, tail=false, group=BubbleGroup::Middle) == (18.0, 18.0, 18.0, 18.0), "Middle outgoing")
+  debug_assert(liquid_message_bubble_corners(outgoing=false, tail=true, group=BubbleGroup::Solo) == (18.0, 18.0, 18.0, 18.0), "Solo incoming")
+  debug_assert(liquid_message_bubble_corners(outgoing=false, tail=false, group=BubbleGroup::First) == (18.0, 18.0, 18.0, 18.0), "First incoming")
+  debug_assert(liquid_message_bubble_corners(outgoing=false, tail=true, group=BubbleGroup::Last) == (18.0, 18.0, 18.0, 18.0), "Last incoming")
+  debug_assert(liquid_message_bubble_corners(outgoing=false, tail=true, group=BubbleGroup::First) == (18.0, 18.0, 18.0, 18.0), "First incoming tail")
+}
+
+test "liquid_message_bubble_glass sets tail polarity and optical parameters" {
+  set_dark(Some(false))
+  let out_tail = liquid_message_bubble_glass(outgoing=true, tail=true)
+  check_eq_i(out_tail.tail, 1, "outgoing tail == 1")
+  check_eq_b(out_tail.liquid, true, "outgoing liquid == true")
+  check_eq_b(out_tail.adaptive, false, "outgoing adaptive == false")
+  check_eq_f(out_tail.merge, 0.0, "outgoing merge == 0.0")
+  check_eq_f(out_tail.blur, 2.4, "outgoing blur == 2.4")
+
+  let out_no_tail = liquid_message_bubble_glass(outgoing=true, tail=false)
+  check_eq_i(out_no_tail.tail, 0, "outgoing no-tail == 0")
+
+  let in_tail = liquid_message_bubble_glass(outgoing=false, tail=true)
+  check_eq_i(in_tail.tail, -1, "incoming tail == -1")
+  check_eq_b(in_tail.adaptive, true, "incoming adaptive == true")
+  check_eq_f(in_tail.blur, 2.0, "incoming blur == 2.0")
+  set_dark(None)
+}
+
+test "liquid_neutral_bubble_glass uses deterministic non-adaptive neutral tint in light and dark" {
+  set_dark(Some(false))
+  let light_out = liquid_neutral_bubble_glass(outgoing=true, tail=true)
+  check_eq_b(light_out.liquid, true, "light neutral liquid")
+  check_eq_b(light_out.adaptive, false, "light neutral adaptive")
+  check_eq_i(light_out.tail, 1, "light neutral tail")
+  check_eq_i64(light_out.tint, 0xDFDEDAD0L, "light neutral tint")
+  check_eq_i64(light_out.solid, 0xEAE8E4FFL, "light neutral solid")
+  check_eq_i(liquid_neutral_bubble_glass(outgoing=true, tail=false).tail, 0, "light neutral no-tail")
+  check_eq_i(liquid_neutral_bubble_glass(outgoing=false, tail=true).tail, -1, "light neutral incoming tail")
+
+  set_dark(Some(true))
+  let dark_out = liquid_neutral_bubble_glass(outgoing=true, tail=true)
+  check_eq_b(dark_out.liquid, true, "dark neutral liquid")
+  check_eq_b(dark_out.adaptive, false, "dark neutral adaptive")
+  check_eq_i(dark_out.tail, 1, "dark neutral tail")
+  check_eq_i64(dark_out.tint, 0x2E2F34C8L, "dark neutral tint")
+  check_eq_i64(dark_out.solid, 0x2D2E32FFL, "dark neutral solid")
+  set_dark(None)
+}
+
+test "liquid_message_bubble_node packs slot 23 tail markers in liquid mode, frosted mode, and INVAR_GLASS=solid fallback" {
+  // 1. Liquid mode: 3 bubbles -> exactly 3 kind==6 single-layer liquid glass instances with slot 23 = -1.0, -2.0, 0.0
+  let t = glass_test_case(true, false, fn(page : view::View) {
+    let _ = liquid_message_bubble_node(page, fn(b : view::View) {
+      let _ = b.box(fn(w : view::View) { let _ = w.words(view::Live::Is("Outgoing tail"), look=words_at(16.0)).ink(view::Live::Is(white)) })
+    }, outgoing=true, tail=true, accent=0x0055CCFFL)
+    let _ = liquid_message_bubble_node(page, fn(b : view::View) {
+      let _ = b.box(fn(w : view::View) { let _ = w.words(view::Live::Is("Incoming tail"), look=words_at(16.0)).ink(view::Live::Is(white)) })
+    }, outgoing=false, tail=true)
+    let _ = liquid_message_bubble_node(page, fn(b : view::View) {
+      let _ = b.box(fn(w : view::View) { let _ = w.words(view::Live::Is("Grouped no tail"), look=words_at(16.0)).ink(view::Live::Is(white)) })
+    }, outgoing=true, tail=false, group=BubbleGroup::First, accent=0x0055CCFFL)
+  })
+  t.run_for(glass_test_settle_ms)
+  let insts = t.drawn_instances()
+  let liq : Array[Array[Double]] = []
+  for a in insts {
+    if a.length() > 23 && a[5] == 6.0 {
+      liq.push(a)
+    }
+  }
+  check_eq_i(liq.length(), 3, "must emit exactly 3 single-layer liquid glass bubbles")
+  check_eq_f(liq[0][23], -1.0, "outgoing tail must pack slot 23 == -1.0")
+  check_eq_f(liq[1][23], -2.0, "incoming tail must pack slot 23 == -2.0")
+  check_eq_f(liq[2][23], 0.0, "tailless grouped bubble must pack slot 23 == 0.0")
+  debug_assert((liq[2][36], liq[2][37], liq[2][38], liq[2][39]) == (18.0, 18.0, 18.0, 18.0), "grouped bubble keeps 18pt corners")
+  check_eq_i(t.audit().length(), 0, "liquid mode audit clean")
+
+  // 2. Frosted material mode: kind==5 frosted glass instances preserve tail slot 23 (-1.0, -2.0),
+  //    and fallback frosted_ring (kind==0, border_w==0.5) also propagates tail slot 23.
+  ui::set_glass_material(ui::GlassMaterial::Frosted)
+  t.draw()
+  let frosted_insts = t.drawn_instances()
+  let frosted_audit = t.audit()
+  ui::set_glass_material(ui::GlassMaterial::Liquid)
+  let frosted_tails : Array[Array[Double]] = []
+  let frosted_rings : Array[Array[Double]] = []
+  for a in frosted_insts {
+    if a.length() > 23 && a[5] == 5.0 && a[21] == 0.0 && a[22] == 0.0 && a[23] < -0.5 && a[23] > -2.5 {
+      frosted_tails.push(a)
+    }
+    if a.length() > 23 && a[5] == 0.0 && a[6] == 0.5 && a[21] == 0.0 && a[22] == 0.0 && a[23] < -0.5 && a[23] > -2.5 {
+      frosted_rings.push(a)
+    }
+  }
+  check_eq_i(frosted_tails.length(), 2, "frosted mode must emit 2 tailed kind==5 instances")
+  check_eq_f(frosted_tails[0][23], -1.0, "frosted outgoing tail")
+  check_eq_f(frosted_tails[1][23], -2.0, "frosted incoming tail")
+  check_eq_i(frosted_rings.length(), 2, "frosted_ring fallback must propagate tail slot 23")
+  check_eq_f(frosted_rings[0][23], -1.0, "frosted ring outgoing tail")
+  check_eq_f(frosted_rings[1][23], -2.0, "frosted ring incoming tail")
+  check_eq_i(frosted_audit.length(), 0, "frosted mode audit clean")
+
+  // 3. INVAR_GLASS=solid mode: 0 kind==6 glass instances, kind==0 solid rects carry tail slot 23 (-1.0, -2.0)
+  ui::set_glass_solid(Some(true))
+  t.draw()
+  let solid_insts = t.drawn_instances()
+  let solid_audit = t.audit()
+  ui::set_glass_solid(None)
+  set_dark(None)
+  let mut liq_solid = 0
+  let solid_tails : Array[Array[Double]] = []
+  for a in solid_insts {
+    if a.length() > 23 && a[5] == 6.0 {
+      liq_solid += 1
+    }
+    if a.length() > 23 && a[5] == 0.0 && a[21] == 0.0 && a[22] == 0.0 && a[23] < -0.5 && a[23] > -2.5 {
+      solid_tails.push(a)
+    }
+  }
+  check_eq_i(liq_solid, 0, "solid mode must emit 0 liquid glass instances")
+  check_eq_i(solid_tails.length(), 2, "solid mode must emit 2 tailed kind==0 rects")
+  check_eq_f(solid_tails[0][23], -1.0, "solid outgoing tail")
+  check_eq_f(solid_tails[1][23], -2.0, "solid incoming tail")
+  check_eq_i(solid_audit.length(), 0, "solid mode audit clean")
+}
+
+test "liquid_neutral_bubble_glass in Frosted mode emits borderless kind==5 with tail and zero frosted_ring" {
+  let t = glass_test_case(false, false, fn(page : view::View) {
+    let _ = page.box(fn(b : view::View) {
+      let _ = b
+        .radius(view::Live::Is(18.0))
+        .glass(view::Live::By(fn() { Some(liquid_neutral_bubble_glass(outgoing=true, tail=true)) }))
+        .box(fn(w : view::View) { let _ = w.words(view::Live::Is("Neutral frosted tail"), look=words_at(16.0)).ink(view::Live::Is(0x1D1F21FFL)) })
+    })
+  })
+  ui::set_glass_material(ui::GlassMaterial::Frosted)
+  t.run_for(glass_test_settle_ms)
+  let insts = t.drawn_instances()
+  let audit = t.audit()
+  ui::set_glass_material(ui::GlassMaterial::Liquid)
+  set_dark(None)
+  let mut frosted_tails = 0
+  let mut rings = 0
+  for a in insts {
+    if a.length() > 23 && a[5] == 5.0 && a[21] == 0.0 && a[22] == 0.0 && a[23] == -1.0 {
+      frosted_tails += 1
+    }
+    if a.length() > 6 && a[5] == 0.0 && a[6] == 0.5 {
+      rings += 1
+    }
+  }
+  check_eq_i(frosted_tails, 1, "neutral bubble in Frosted mode must emit 1 tailed kind==5 instance")
+  check_eq_i(rings, 0, "neutral bubble in Frosted mode must emit zero frosted_ring borders")
+  check_eq_i(audit.length(), 0, "neutral frosted audit clean")
+}
+
+test "liquid_neutral_bubble_decorate under bones suppresses live glass and emits bone solid rect" {
+  let t = glass_test_case(false, false, fn(page : view::View) {
+    let _ = page.box(fn(host : view::View) {
+      let _ = host.bones(view::Live::Is(0xCCCCCCFFL))
+      let _ = host.box(fn(b : view::View) {
+        let _ = liquid_neutral_bubble_decorate(b, outgoing=true, fn() { true }, sharing=true)
+        let _ = b.box(fn(w : view::View) { let _ = w.words(view::Live::Is("Loading placeholder"), look=words_at(16.0)).ink(view::Live::Is(0x1D1F21FFL)) })
+      })
+    })
+  })
+  t.run_for(glass_test_settle_ms)
+  let insts = t.drawn_instances()
+  let mut glass_insts = 0
+  let mut bone_rects = 0
+  for a in insts {
+    if a.length() > 5 && (a[5] == 5.0 || a[5] == 6.0) {
+      glass_insts += 1
+    }
+    if a.length() > 8 && a[5] == 0.0 && a[4] == 18.0 {
+      bone_rects += 1
+    }
+  }
+  check_eq_i(glass_insts, 0, "bones skeleton must emit 0 kind 5/6 glass instances")
+  check_eq_i(bone_rects, 1, "bones skeleton must emit 1 kind 0 bone-colored bubble rect")
+  check_eq_i(t.audit().length(), 0, "bones audit clean")
+}

@@ -3,10 +3,10 @@
 // target: native
 // mbt2pion_commit: 56d114a36012e822fbda8938ddcf998f3eca5211
 // toolchain_lock: unpinned
-// source_commit: 06b51f9732f0ca4a02f08024378c4d36c4104483
+// source_commit: df641787cef5213b627b09cce6a26535e7589ad4
 // api_map_sha256: none
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 0326296298c1ec64c31304b89295d0beb79f83f6fa64e164d9f968d8fe525200
+// abi-sha256: 2f6c2c921f00074fa948eb6b23434b2743b33b5a86056cb45f0df6248d78a4e7
 
 import "headless"
 import "mbt_compat"
@@ -210,7 +210,7 @@ fn liquid_slider_look_core(parent : view::View, progress : (view::View) -> Doubl
           view::ground_as_laid
         } else {
           let rr = (look.track_h + dh) / 2.0
-          view::GroundShape::{ dx: 0.0, dy: -dh / 2.0, dw: 0.0, dh: dh, corners: Some((rr, rr, rr, rr)) }
+          { dx: 0.0, dy: -dh / 2.0, dw: 0.0, dh: dh, corners: Some((rr, rr, rr, rr)) }
         }
       }))
       |> ignore
@@ -243,10 +243,10 @@ fn liquid_slider_look_core(parent : view::View, progress : (view::View) -> Doubl
           let shown = buf_shown()
           let dh = look.track_held_grow * dmax(0.0, pressed(buf))
           if dh.abs() < 0.001 {
-            { let __mbt_su_b_3 : view::GroundShape = view::ground_as_laid; view::GroundShape::{ dx: __mbt_su_b_3.dx, dy: __mbt_su_b_3.dy, dw: shown - along(), dh: __mbt_su_b_3.dh, corners: __mbt_su_b_3.corners } }
+            view::GroundShape::{ ..view::ground_as_laid, dw: shown - along() }
           } else {
             let rr = (look.track_h + dh) / 2.0
-            view::GroundShape::{ dx: 0.0, dy: -dh / 2.0, dw: shown - along(), dh: dh, corners: Some((rr, rr, rr, rr)) }
+            { dx: 0.0, dy: -dh / 2.0, dw: shown - along(), dh: dh, corners: Some((rr, rr, rr, rr)) }
           }
         }))
         |> ignore
@@ -271,10 +271,10 @@ fn liquid_slider_look_core(parent : view::View, progress : (view::View) -> Doubl
             let shown = filled(fill)
             let dh = look.track_held_grow * dmax(0.0, pressed(fill))
             if dh.abs() < 0.001 {
-              { let __mbt_su_b_4 : view::GroundShape = view::ground_as_laid; view::GroundShape::{ dx: __mbt_su_b_4.dx, dy: __mbt_su_b_4.dy, dw: shown - along(), dh: __mbt_su_b_4.dh, corners: __mbt_su_b_4.corners } }
+              view::GroundShape::{ ..view::ground_as_laid, dw: shown - along() }
             } else {
               let rr = (look.track_h + dh) / 2.0
-              view::GroundShape::{ dx: 0.0, dy: -dh / 2.0, dw: shown - along(), dh: dh, corners: Some((rr, rr, rr, rr)) }
+              { dx: 0.0, dy: -dh / 2.0, dw: shown - along(), dh: dh, corners: Some((rr, rr, rr, rr)) }
             }
           }))
           |> ignore
@@ -313,7 +313,7 @@ fn liquid_slider_look_core(parent : view::View, progress : (view::View) -> Doubl
         }
         let x = thumb_x(cur_tw, progress(n))
         let r = th / 2.0
-        view::GroundShape::{
+        {
           dx: x + (cur_tw - tw) / 2.0,
           dy: (look.thumb_h - th) / 2.0,
           dw: tw - look.thumb_w,

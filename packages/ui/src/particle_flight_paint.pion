@@ -774,6 +774,9 @@ fn Ctx::particle_apply(self : Ctx, at : ParticleAt, from_k : Int, till_k : Int) 
               { a[b + 6] = 0.0 }
               { a[b + 11] = dust_a }
               { a[b + 15] = 0.0 }
+              { a[b + 21] = 0.0 }
+              { a[b + 22] = 0.0 }
+              { a[b + 23] = 0.0 }
               { a[b + 36] = sz * 0.5 }
               { a[b + 37] = sz * 0.5 }
               { a[b + 38] = sz * 0.5 }
@@ -861,12 +864,64 @@ fn Ctx::particle_apply(self : Ctx, at : ParticleAt, from_k : Int, till_k : Int) 
             { a[b + 6] = 0.0 }
             { a[b + 11] = icon_dust_a }
             { a[b + 15] = 0.0 }
+            { a[b + 21] = 0.0 }
+            { a[b + 22] = 0.0 }
+            { a[b + 23] = 0.0 }
             { a[b + 32] = 0.0 }
             { a[b + 35] = 0.0 }
             { a[b + 36] = sz * 0.5 }
             { a[b + 37] = sz * 0.5 }
             { a[b + 38] = sz * 0.5 }
             { a[b + 39] = sz * 0.5 }
+            particle_set_outer_clip(a, b, at.outer_clip)
+          }
+        }
+      }
+    } else if kind == 5.0 || kind == 6.0 {
+      glass_run_break()
+      let orig_glass_alpha = snap[o + 15]
+      if pf.bare {
+        let m = particle_smoothstep(0.32, 0.92, t)
+        if m > 0.001 {
+          let b = self.particle_emit_copy(snap, o, keep_owners, ow, cel, tre, mar)
+          let a = self.inst
+          { a[b] = ex }
+          { a[b + 1] = ey }
+          { a[b + 15] = dmin(orig_glass_alpha * m * box_fade, 1.0) }
+          particle_set_outer_clip(a, b, at.outer_clip)
+        }
+      } else {
+        if !pf.shared_box || pf.old || !pf.has_old {
+          let fade_out = 1.0 - particle_smoothstep(0.0, 0.32, t)
+          if fade_out > 0.001 {
+            let b = self.particle_emit_copy(snap, o, keep_owners, ow, cel, tre, mar)
+            let a = self.inst
+            if !pf.old && !pf.has_old {
+              { a[b] = pf.from_x }
+              { a[b + 1] = pf.from_y }
+              { a[b + 2] = pf.from_w }
+              { a[b + 3] = pf.from_h }
+            } else if pf.shared_box {
+              { a[b] = sx }
+              { a[b + 1] = sy }
+            } else {
+              { a[b] = pf.from_x + rx * kx }
+              { a[b + 1] = pf.from_y + ry * ky }
+              { a[b + 2] = gw * kx }
+              { a[b + 3] = gh * ky }
+            }
+            { a[b + 15] = dmin(orig_glass_alpha * fade_out * box_fade, 1.0) }
+            particle_set_outer_clip(a, b, at.outer_clip)
+          }
+        }
+        if !pf.shared_box || !pf.old {
+          let fade_in = particle_smoothstep(0.62, 0.96, t)
+          if fade_in > 0.001 {
+            let b = self.particle_emit_copy(snap, o, keep_owners, ow, cel, tre, mar)
+            let a = self.inst
+            { a[b] = ex }
+            { a[b + 1] = ey }
+            { a[b + 15] = dmin(orig_glass_alpha * fade_in * box_fade, 1.0) }
             particle_set_outer_clip(a, b, at.outer_clip)
           }
         }

@@ -3,10 +3,10 @@
 // target: native
 // mbt2pion_commit: 56d114a36012e822fbda8938ddcf998f3eca5211
 // toolchain_lock: unpinned
-// source_commit: 06b51f9732f0ca4a02f08024378c4d36c4104483
+// source_commit: df641787cef5213b627b09cce6a26535e7589ad4
 // api_map_sha256: none
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: e24dc6b650c57467a41a3587a4a089ccaef70ec09556f0f28df9e243d375e5e4
+// abi-sha256: feea0dbd7d12547f5299ea6758b8c054cc24d101810f10e6eed2606e053cfa12
 
 import "mbt_compat"
 
@@ -43,14 +43,15 @@ pub struct Glass {
   pub layer : Int
   pub break_gap : Double
   pub droplet_role : Int
+  pub tail : Int
 }
 pub fn Glass::__mbt_debug_repr(self : Glass) -> mbt_compat::MbtDebugRepr {
-  mbt_compat::mbt_debug_struct("Glass", [("blur", mbt_compat::mbt_debug_double(self.blur)), ("tint", mbt_compat::mbt_debug_int64(self.tint)), ("saturation", mbt_compat::mbt_debug_double(self.saturation)), ("solid", mbt_compat::mbt_debug_int64(self.solid)), ("rim_edge", mbt_compat::mbt_debug_double(self.rim_edge)), ("rim_lit", mbt_compat::mbt_debug_double(self.rim_lit)), ("rim_back", mbt_compat::mbt_debug_double(self.rim_back)), ("liquid", mbt_compat::mbt_debug_bool(self.liquid)), ("rim", mbt_compat::mbt_debug_double(self.rim)), ("bezel", mbt_compat::mbt_debug_double(self.bezel)), ("refraction", mbt_compat::mbt_debug_double(self.refraction)), ("chroma", mbt_compat::mbt_debug_double(self.chroma)), ("merge", mbt_compat::mbt_debug_double(self.merge)), ("adaptive", mbt_compat::mbt_debug_bool(self.adaptive)), ("shares_capture", mbt_compat::mbt_debug_bool(self.shares_capture)), ("contained", mbt_compat::mbt_debug_bool(self.contained)), ("spot", match (self.spot) { Some(__mbt_dr_o_0) => mbt_compat::mbt_debug_some({ let __mbt_dr_t_1 = __mbt_dr_o_0; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_double(__mbt_dr_t_1.0), mbt_compat::mbt_debug_double(__mbt_dr_t_1.1)]) }), None => mbt_compat::mbt_debug_none() }), ("zoom", mbt_compat::mbt_debug_double(self.zoom)), ("strength", mbt_compat::mbt_debug_double(self.strength)), ("progressive", mbt_compat::mbt_debug_bool(self.progressive)), ("layer", mbt_compat::mbt_debug_int(self.layer)), ("break_gap", mbt_compat::mbt_debug_double(self.break_gap)), ("droplet_role", mbt_compat::mbt_debug_int(self.droplet_role))])
+  mbt_compat::mbt_debug_struct("Glass", [("blur", mbt_compat::mbt_debug_double(self.blur)), ("tint", mbt_compat::mbt_debug_int64(self.tint)), ("saturation", mbt_compat::mbt_debug_double(self.saturation)), ("solid", mbt_compat::mbt_debug_int64(self.solid)), ("rim_edge", mbt_compat::mbt_debug_double(self.rim_edge)), ("rim_lit", mbt_compat::mbt_debug_double(self.rim_lit)), ("rim_back", mbt_compat::mbt_debug_double(self.rim_back)), ("liquid", mbt_compat::mbt_debug_bool(self.liquid)), ("rim", mbt_compat::mbt_debug_double(self.rim)), ("bezel", mbt_compat::mbt_debug_double(self.bezel)), ("refraction", mbt_compat::mbt_debug_double(self.refraction)), ("chroma", mbt_compat::mbt_debug_double(self.chroma)), ("merge", mbt_compat::mbt_debug_double(self.merge)), ("adaptive", mbt_compat::mbt_debug_bool(self.adaptive)), ("shares_capture", mbt_compat::mbt_debug_bool(self.shares_capture)), ("contained", mbt_compat::mbt_debug_bool(self.contained)), ("spot", match (self.spot) { Some(__mbt_dr_o_0) => mbt_compat::mbt_debug_some({ let __mbt_dr_t_1 = __mbt_dr_o_0; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_double(__mbt_dr_t_1.0), mbt_compat::mbt_debug_double(__mbt_dr_t_1.1)]) }), None => mbt_compat::mbt_debug_none() }), ("zoom", mbt_compat::mbt_debug_double(self.zoom)), ("strength", mbt_compat::mbt_debug_double(self.strength)), ("progressive", mbt_compat::mbt_debug_bool(self.progressive)), ("layer", mbt_compat::mbt_debug_int(self.layer)), ("break_gap", mbt_compat::mbt_debug_double(self.break_gap)), ("droplet_role", mbt_compat::mbt_debug_int(self.droplet_role)), ("tail", mbt_compat::mbt_debug_int(self.tail))])
 }
 
 ///|
 /// Frosted glass: what is under it blurred by `blur` (CSS px), `tint` over it.
-pub fn Glass::frosted(blur~ : Double, tint~ : Int64, solid~ : Int64, saturation? : Double, rim_edge? : Double, rim_lit? : Double, rim_back? : Double, shares_capture? : Bool, contained? : Bool, progressive? : Bool, strength? : Double) -> Glass {
+pub fn Glass::frosted(blur~ : Double, tint~ : Int64, solid~ : Int64, saturation? : Double, rim_edge? : Double, rim_lit? : Double, rim_back? : Double, shares_capture? : Bool, contained? : Bool, progressive? : Bool, strength? : Double, tail? : Int) -> Glass {
   let saturation = match saturation { Some(__mbt_v) => __mbt_v, None => 1.0 }
   let rim_edge = match rim_edge { Some(__mbt_v) => __mbt_v, None => 0.0 }
   let rim_lit = match rim_lit { Some(__mbt_v) => __mbt_v, None => 0.0 }
@@ -59,6 +60,7 @@ pub fn Glass::frosted(blur~ : Double, tint~ : Int64, solid~ : Int64, saturation?
   let contained = match contained { Some(__mbt_v) => __mbt_v, None => false }
   let progressive = match progressive { Some(__mbt_v) => __mbt_v, None => false }
   let strength = match strength { Some(__mbt_v) => __mbt_v, None => 1.0 }
+  let tail = match tail { Some(__mbt_v) => __mbt_v, None => 0 }
 
   Glass::{
     blur: blur,
@@ -84,6 +86,7 @@ pub fn Glass::frosted(blur~ : Double, tint~ : Int64, solid~ : Int64, saturation?
     layer: 0,
     break_gap: 0.0,
     droplet_role: 0,
+    tail: tail,
   }
 }
 
@@ -101,7 +104,7 @@ pub fn Glass::sharing(self : Glass) -> Glass {
 /// contour; text in it inked by what is under it (`adaptive`); shapes of one `glass_group` within `merge` of each
 /// other flow into one; `spot`, where the pointer is over it (points from its top left), lights its rim and face round
 /// that point.
-pub fn Glass::liquid(blur? : Double, tint? : Int64, solid? : Int64, saturation? : Double, rim? : Double, bezel? : Double, refraction? : Double, chroma? : Double, merge? : Double, adaptive? : Bool, spot? : Option[(Double, Double)], zoom? : Double, strength? : Double, layer? : Int, break_gap? : Double, droplet_role? : Int) -> Glass {
+pub fn Glass::liquid(blur? : Double, tint? : Int64, solid? : Int64, saturation? : Double, rim? : Double, bezel? : Double, refraction? : Double, chroma? : Double, merge? : Double, adaptive? : Bool, spot? : Option[(Double, Double)], zoom? : Double, strength? : Double, layer? : Int, break_gap? : Double, droplet_role? : Int, tail? : Int) -> Glass {
   let blur = match blur { Some(__mbt_v) => __mbt_v, None => 1.0 }
   let tint = match tint { Some(__mbt_v) => __mbt_v, None => 0xFFFFFF1AL }
   let solid = match solid { Some(__mbt_v) => __mbt_v, None => 0xECECF0FFL }
@@ -118,6 +121,7 @@ pub fn Glass::liquid(blur? : Double, tint? : Int64, solid? : Int64, saturation? 
   let layer = match layer { Some(__mbt_v) => __mbt_v, None => 0 }
   let break_gap = match break_gap { Some(__mbt_v) => __mbt_v, None => 0.0 }
   let droplet_role = match droplet_role { Some(__mbt_v) => __mbt_v, None => 0 }
+  let tail = match tail { Some(__mbt_v) => __mbt_v, None => 0 }
 
   Glass::{
     blur: blur,
@@ -143,6 +147,7 @@ pub fn Glass::liquid(blur? : Double, tint? : Int64, solid? : Int64, saturation? 
     layer: layer,
     break_gap: break_gap,
     droplet_role: droplet_role,
+    tail: tail,
   }
 }
 
@@ -155,14 +160,14 @@ pub fn Glass::at_strength(self : Glass, t : Double) -> Glass {
   if t >= 0.9999 {
     return self
   }
-  { let __mbt_su_b_19 = self; let __mbt_su_f_20 : Double = self.blur * t; let __mbt_su_f_21 : Double = self.refraction * t; let __mbt_su_f_22 : Double = self.rim * t; let __mbt_su_f_23 : Double = self.chroma * t; let __mbt_su_f_24 : Double = self.rim_edge * t; let __mbt_su_f_25 : Double = self.rim_lit * t; let __mbt_su_f_26 : Double = self.rim_back * t; let __mbt_su_f_27 : Double = 1.0 + (self.saturation - 1.0) * t; let __mbt_su_f_28 : Double = 1.0 + (self.zoom - 1.0) * t; let __mbt_su_f_29 : Double = self.strength * t; Glass::{ ..__mbt_su_b_19, blur: __mbt_su_f_20, refraction: __mbt_su_f_21, rim: __mbt_su_f_22, chroma: __mbt_su_f_23, rim_edge: __mbt_su_f_24, rim_lit: __mbt_su_f_25, rim_back: __mbt_su_f_26, saturation: __mbt_su_f_27, zoom: __mbt_su_f_28, strength: __mbt_su_f_29 } }
+  { let __mbt_su_b_1 = self; let __mbt_su_f_2 : Double = self.blur * t; let __mbt_su_f_3 : Double = self.refraction * t; let __mbt_su_f_4 : Double = self.rim * t; let __mbt_su_f_5 : Double = self.chroma * t; let __mbt_su_f_6 : Double = self.rim_edge * t; let __mbt_su_f_7 : Double = self.rim_lit * t; let __mbt_su_f_8 : Double = self.rim_back * t; let __mbt_su_f_9 : Double = 1.0 + (self.saturation - 1.0) * t; let __mbt_su_f_10 : Double = 1.0 + (self.zoom - 1.0) * t; let __mbt_su_f_11 : Double = self.strength * t; Glass::{ ..__mbt_su_b_1, blur: __mbt_su_f_2, refraction: __mbt_su_f_3, rim: __mbt_su_f_4, chroma: __mbt_su_f_5, rim_edge: __mbt_su_f_6, rim_lit: __mbt_su_f_7, rim_back: __mbt_su_f_8, saturation: __mbt_su_f_9, zoom: __mbt_su_f_10, strength: __mbt_su_f_11 } }
 }
 
 ///|
 /// Clear liquid glass (iOS 27 standalone translucent variant over media/photos): zero backdrop blur with a subtle
 /// +0.126 white micro-veil (`tint` alpha ≈ 0.102) and pronounced edge refraction (`refraction=16.0`), distinct from
 /// pure zero-veil optical lenses (`tint=0xFFFFFF00L`).
-pub fn Glass::clear(blur? : Double, tint? : Int64, solid? : Int64, saturation? : Double, rim? : Double, bezel? : Double, refraction? : Double, chroma? : Double, merge? : Double, adaptive? : Bool, spot? : Option[(Double, Double)], zoom? : Double, strength? : Double) -> Glass {
+pub fn Glass::clear(blur? : Double, tint? : Int64, solid? : Int64, saturation? : Double, rim? : Double, bezel? : Double, refraction? : Double, chroma? : Double, merge? : Double, adaptive? : Bool, spot? : Option[(Double, Double)], zoom? : Double, strength? : Double, tail? : Int) -> Glass {
   let blur = match blur { Some(__mbt_v) => __mbt_v, None => 0.0 }
   let tint = match tint { Some(__mbt_v) => __mbt_v, None => 0xFFFFFF1AL }
   let solid = match solid { Some(__mbt_v) => __mbt_v, None => 0xECECF0FFL }
@@ -176,8 +181,9 @@ pub fn Glass::clear(blur? : Double, tint? : Int64, solid? : Int64, saturation? :
   let spot = match spot { Some(__mbt_v) => __mbt_v, None => Option::None }
   let zoom = match zoom { Some(__mbt_v) => __mbt_v, None => 1.0 }
   let strength = match strength { Some(__mbt_v) => __mbt_v, None => 1.0 }
+  let tail = match tail { Some(__mbt_v) => __mbt_v, None => 0 }
 
-  Glass::liquid(blur=blur, tint=tint, solid=solid, saturation=saturation, rim=rim, bezel=bezel, refraction=refraction, chroma=chroma, merge=merge, adaptive=adaptive, spot=spot, zoom=zoom, strength=strength)
+  Glass::liquid(blur=blur, tint=tint, solid=solid, saturation=saturation, rim=rim, bezel=bezel, refraction=refraction, chroma=chroma, merge=merge, adaptive=adaptive, spot=spot, zoom=zoom, strength=strength, tail=tail)
 }
 
 ///|

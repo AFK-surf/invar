@@ -419,7 +419,13 @@ fn Ctx::glass_inst(self : Ctx, x : Double, y : Double, w : Double, h : Double, r
   } else {
     0.0
   }
-  a[b + 23] = gl.merge
+  a[b + 23] = if gl.liquid && gl.merge <= 0.0 && gl.tail != 0 {
+    if gl.tail > 0 { -1.0 } else { -2.0 }
+  } else if !gl.liquid && gl.tail != 0 && a[b + 21] == 0.0 && a[b + 22] == 0.0 {
+    if gl.tail > 0 { -1.0 } else { -2.0 }
+  } else {
+    gl.merge
+  }
 }
 
 ///|
@@ -471,10 +477,11 @@ fn glass_ride_blocks(group : Int, first : Int, count : Int, dx : Double, dy : Do
           continue
         }
         if ik != 2.0 && ik != 12.0 && ra[p + 2] > 0.0 && ra[p + 3] > 0.0 {
-          let ix0 = ra[p] + dx
-          let iy0 = ra[p + 1] + dy
-          let ix1 = ix0 + ra[p + 2]
-          let iy1 = iy0 + ra[p + 3]
+          let tp = inst_tail_pad(ra, p)
+          let ix0 = ra[p] + dx - tp
+          let iy0 = ra[p + 1] + dy - tp
+          let ix1 = ra[p] + dx + ra[p + 2] + tp
+          let iy1 = ra[p + 1] + dy + ra[p + 3] + tp
           if ix0 < kx1 && kx0 < ix1 && iy0 < ky1 && ky0 < iy1 {
             return true
           }
@@ -486,16 +493,38 @@ fn glass_ride_blocks(group : Int, first : Int, count : Int, dx : Double, dy : Do
   }
 }
 
+fn inst_tail_pad(a : FixedArray[Double], p : Int) -> Double {
+  let ik = a[p + 5]
+  if (ik == 6.0 && a[p + 23] < -0.5) || ((ik == 0.0 || ik == 5.0) && a[p + 21] == 0.0 && a[p + 22] == 0.0 && a[p + 23] < -0.5 && a[p + 23] > -2.5) {
+    8.0
+  } else {
+    0.0
+  }
+}
+
+fn glass_tail_overlaps(a : FixedArray[Double], j : Int, k : Int, pad : Double) -> Bool {
+  let pj = j * inst_size
+  let pk = k * inst_size
+  let jp = pad + inst_tail_pad(a, pj)
+  let kp = pad + inst_tail_pad(a, pk)
+  (a[pj] - jp) < (a[pk] + a[pk + 2] + kp) &&
+  (a[pk] - kp) < (a[pj] + a[pj + 2] + jp) &&
+  (a[pj + 1] - jp) < (a[pk + 1] + a[pk + 3] + kp) &&
+  (a[pk + 1] - kp) < (a[pj + 1] + a[pj + 3] + jp)
+}
+
 ///|
 /// Whether glass instance `k` can safely reuse an earlier capture run starting at `first` (tagged `run_tag`, spanning
 /// vertical range `[y0, y1]`): within 64pt vertically and not occluded by any non-shadow geometry drawn between `first`
 /// and `k`.
 fn glass_local_share_ok(a : FixedArray[Double], k : Int, first : Int, run_tag : Double, y0 : Double, y1 : Double) -> Bool {
   let b = k * inst_size
-  let kx0 = a[b]
-  let ky0 = a[b + 1]
-  let kx1 = kx0 + a[b + 2]
-  let ky1 = ky0 + a[b + 3]
+  let kp = inst_tail_pad(a, b)
+  let same_pad = if a[b + 5] == 6.0 && a[b + 23] <= 0.0 { 2.0 } else { 0.0 }
+  let kx0 = a[b] - kp
+  let ky0 = a[b + 1] - kp
+  let kx1 = a[b] + a[b + 2] + kp
+  let ky1 = a[b + 1] + a[b + 3] + kp
   let dy_gap = dmax(0.0, dmax(ky0 - y1, y0 - ky1))
   if dy_gap > 64.0 {
     return false
@@ -514,11 +543,15 @@ fn glass_local_share_ok(a : FixedArray[Double], k : Int, first : Int, run_tag : 
     }
     if jk != 2.0 &&
     jk != 12.0 &&
-    a[pj + 20] != run_tag &&
     a[pj + 2] > 0.0 &&
-    a[pj + 3] > 0.0 &&
-    rects_meet_by(j, k, a, 0.0) {
-      return false
+    a[pj + 3] > 0.0 {
+      if a[pj + 20] != run_tag {
+        if glass_tail_overlaps(a, j, k, 0.0) {
+          return false
+        }
+      } else if (kp > 0.0 || inst_tail_pad(a, pj) > 0.0) && glass_tail_overlaps(a, j, k, same_pad) {
+        return false
+      }
     }
     j = j + 1
   }
@@ -553,9 +586,28 @@ fn Ctx::glass_capture(self : Ctx, k : Int, liquid : Bool, shares : Bool) -> Unit
         }
       }
     } else {
-      // explicit Glass::frosted().sharing() in Liquid mode: takes the last frosted capture as before
-      a[b + 20] = -glass_paint.frost_run.to_double()
-      return
+      // explicit Glass::frosted().sharing() in Liquid mode: takes the last frosted capture unless tailed bubbles overlap
+      let mut tail_conflict = false
+      if glass_paint.frost_first >= 0 {
+        let kp = inst_tail_pad(a, b)
+        for j in glass_paint.frost_first..<k {
+          let pj = j * inst_size
+          let jk = a[pj + 5]
+          if jk != 2.0 &&
+          jk != 12.0 &&
+          a[pj + 2] > 0.0 &&
+          a[pj + 3] > 0.0 &&
+          (kp > 0.0 || inst_tail_pad(a, pj) > 0.0) &&
+          glass_tail_overlaps(a, j, k, 0.0) {
+            tail_conflict = true
+            break
+          }
+        }
+      }
+      if !tail_conflict {
+        a[b + 20] = -glass_paint.frost_run.to_double()
+        return
+      }
     }
   }
   if shares &&
@@ -606,7 +658,7 @@ fn Ctx::glass_capture(self : Ctx, k : Int, liquid : Bool, shares : Bool) -> Unit
     }
     if same {
       for j in glass_paint.run_start..<k {
-        if rects_meet_by(j, k, a, pad) {
+        if glass_tail_overlaps(a, j, k, pad) {
           same = false
           break
         }
@@ -665,9 +717,11 @@ fn Ctx::emit_group_glass(self : Ctx, i : Int, alpha_in : Double) -> Unit {
     let n = self.nodes[c]
     let alpha = alpha_in * n.opacity
     if alpha > 0.002 {
-      match mbt_compat::opt_map(n.glass, fn(gl) { material_glass(gl, glass_paint.material) }) {
-        Some(gl) if gl.liquid => self.emit_glass(n, gl, alpha)
-        _ => ()
+      if n.bones == 0L {
+        match mbt_compat::opt_map(n.glass, fn(gl) { material_glass(gl, glass_paint.material) }) {
+          Some(gl) if gl.liquid => self.emit_glass(n, gl, alpha)
+          _ => ()
+        }
       }
       self.emit_group_glass(c, alpha)
     }
@@ -695,6 +749,12 @@ fn Ctx::paint_glass(self : Ctx, n : Node, gl : paint::Glass, alpha : Double) -> 
     self.emit_rect(n.x, n.y, n.fw, n.fh, n.radius, gl.solid, 0.0, 0L, alpha * gl.strength)
     self.notch_last(n)
     self.corners_last(n)
+    if gl.tail != 0 {
+      let b = (self.ninst - 1) * inst_size
+      self.inst[b + 21] = 0.0
+      self.inst[b + 22] = 0.0
+      self.inst[b + 23] = if gl.tail > 0 { -1.0 } else { -2.0 }
+    }
     return
   }
   if !gl.liquid || glass_paint.in_group == 0 {

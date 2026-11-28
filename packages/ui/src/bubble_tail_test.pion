@@ -1,0 +1,214 @@
+// Regression tests for bubble-tail capture sharing, legacy glass_group bones suppression,
+// and solid-bubble particle flight dust tail clearing.
+
+import "paint"
+import "signals"
+import "view"
+
+test "staggered tailed liquid bubbles 4.5pt apart do not share one capture run" {
+  set_glass_solid(None)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.box(fn(page : view::View) {
+        let _ = page.width(view::Live::Is(Some(400.0))).height(view::Live::Is(Some(200.0)))
+        let _ = page.box(fn(b0 : view::View) {
+          let _ = b0
+            .over(view::Live::Is(true))
+            .offset(view::Live::Is((20.0, 40.0)))
+            .width(view::Live::Is(Some(80.0)))
+            .height(view::Live::Is(Some(40.0)))
+            .radius(view::Live::Is(18.0))
+            .glass(view::Live::Is(Some(paint::Glass::liquid(blur=2.0, merge=0.0, tail=1))))
+        })
+        let _ = page.box(fn(b1 : view::View) {
+          let _ = b1
+            .over(view::Live::Is(true))
+            .offset(view::Live::Is((104.5, 40.0)))
+            .width(view::Live::Is(Some(80.0)))
+            .height(view::Live::Is(Some(40.0)))
+            .radius(view::Live::Is(18.0))
+            .glass(view::Live::Is(Some(paint::Glass::liquid(blur=2.0, merge=0.0, tail=-1))))
+        })
+      })
+    },
+    w=400.0,
+    h=200.0,
+  )
+  t.draw()
+  let liq : Array[Array[Double]] = []
+  for a in t.drawn_instances() {
+    if a.length() > 23 && a[5] == 6.0 {
+      liq.push(a)
+    }
+  }
+  debug_assert(liq.length() == 2, "must emit 2 liquid bubble instances")
+  debug_assert(liq[0][23] == -1.0 && liq[1][23] == -2.0, "bubbles must carry opposite tail markers")
+  debug_assert(liq[0][20] != liq[1][20], "tailed liquid bubbles 4.5pt apart must not share capture run tag")
+}
+
+test "legacy glass_group suppresses kind==6 liquid glass when child is under bones" {
+  set_glass_solid(None)
+  let t = Tester::new(fn(c : Ctx) {
+    let _ = c.box(w=Size::Px(300.0), h=Size::Px(200.0), glass_group=true, fn() {
+      c.bones(0xCCCCCCFFL, fn() {
+        let _ = c.box(
+          w=Size::Px(80.0),
+          h=Size::Px(40.0),
+          radius=18.0,
+          glass=paint::Glass::liquid(blur=2.0, merge=8.0, tail=1),
+          fn() { () },
+        )
+      })
+    })
+  }, w=300.0, h=200.0, dark=false, platform=0)
+  t.draw()
+  let mut liq_count = 0
+  for a in t.drawn_instances() {
+    if a.length() > 5 && a[5] == 6.0 {
+      liq_count += 1
+    }
+  }
+  debug_assert(liq_count == 0, "legacy glass_group under bones must emit 0 kind==6 liquid glass instances")
+}
+
+test "solid bubble particle flight dust clears tail markers in slots 21..23" {
+  let show_sig = signals::signal(false)
+  set_glass_solid(Some(true))
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.box(fn(page : view::View) {
+        let _ = page.width(view::Live::Is(Some(400.0))).height(view::Live::Is(Some(300.0)))
+        page.show(fn() { show_sig.get() }, fn(host : view::View) {
+          let _ = host.box(fn(b : view::View) {
+            let _ = b
+              .over(view::Live::Is(true))
+              .offset(view::Live::Is((200.0, 60.0)))
+              .width(view::Live::Is(Some(90.0)))
+              .height(view::Live::Is(Some(44.0)))
+              .radius(view::Live::Is(18.0))
+              .glass(view::Live::Is(Some(paint::Glass::liquid(blur=2.0, solid=0x0088FFFFL, merge=0.0, tail=1))))
+              .flies_in(
+                view::Flight::{ way: fn(_far : Double) { (300.0, fn(ms : Double) { dclamp(ms / 300.0, 0.0, 1.0) }) } },
+                fn(_) { Some((40.0, 220.0, 90.0, 44.0)) },
+                particle=true,
+              )
+          })
+        })
+      })
+    },
+    w=400.0,
+    h=300.0,
+  )
+  t.draw()
+  show_sig.set(true)
+  t.draw()
+  t.run_for(120.0)
+  let insts = t.drawn_instances()
+  set_glass_solid(None)
+  let mut dust_count = 0
+  for a in insts {
+    // Solid dust particles are small ~2-3pt circular kind==0 rects emitted during particle flight
+    if a.length() > 23 && a[5] == 0.0 && a[2] > 0.0 && a[2] <= 4.0 && a[3] > 0.0 && a[3] <= 4.0 {
+      dust_count += 1
+      debug_assert(a[21] == 0.0 && a[22] == 0.0 && a[23] == 0.0, "dust particle must clear tail slots 21..23")
+    }
+  }
+  debug_assert(dust_count > 0, "expected solid bubble particle flight to emit dust particles")
+}
+
+test "explicit .sharing() staggered tailed liquid bubbles get distinct capture run tags" {
+  set_glass_solid(None)
+  set_glass_material(GlassMaterial::Liquid)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.box(fn(page : view::View) {
+        let _ = page.width(view::Live::Is(Some(400.0))).height(view::Live::Is(Some(200.0)))
+        let _ = page.box(fn(b0 : view::View) {
+          let _ = b0
+            .over(view::Live::Is(true))
+            .offset(view::Live::Is((20.0, 40.0)))
+            .width(view::Live::Is(Some(80.0)))
+            .height(view::Live::Is(Some(40.0)))
+            .radius(view::Live::Is(18.0))
+            .glass(view::Live::Is(Some(paint::Glass::liquid(blur=2.0, merge=0.0, tail=1).sharing())))
+        })
+        let _ = page.box(fn(b1 : view::View) {
+          let _ = b1
+            .over(view::Live::Is(true))
+            .offset(view::Live::Is((104.5, 60.0)))
+            .width(view::Live::Is(Some(80.0)))
+            .height(view::Live::Is(Some(40.0)))
+            .radius(view::Live::Is(18.0))
+            .glass(view::Live::Is(Some(paint::Glass::liquid(blur=2.0, merge=0.0, tail=-1).sharing())))
+        })
+      })
+    },
+    w=400.0,
+    h=200.0,
+  )
+  t.draw()
+  let liq : Array[Array[Double]] = []
+  for a in t.drawn_instances() {
+    if a.length() > 23 && a[5] == 6.0 {
+      liq.push(a)
+    }
+  }
+  debug_assert(liq.length() == 2, "must emit 2 sharing liquid bubble instances")
+  debug_assert(liq[0][23] == -1.0 && liq[1][23] == -2.0, "sharing bubbles must carry tail markers")
+  debug_assert(liq[0][20] != liq[1][20], "explicit .sharing() staggered tailed liquid bubbles must get distinct capture tags")
+}
+
+test "explicit .sharing() staggered tailed frosted bubbles get distinct capture run tags in Frosted and Liquid modes" {
+  set_glass_solid(None)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.box(fn(page : view::View) {
+        let _ = page.width(view::Live::Is(Some(400.0))).height(view::Live::Is(Some(200.0)))
+        let _ = page.box(fn(b0 : view::View) {
+          let _ = b0
+            .over(view::Live::Is(true))
+            .offset(view::Live::Is((20.0, 40.0)))
+            .width(view::Live::Is(Some(80.0)))
+            .height(view::Live::Is(Some(40.0)))
+            .radius(view::Live::Is(18.0))
+            .glass(view::Live::Is(Some(paint::Glass::frosted(blur=14.0, tint=0xE1E0DDD7L, solid=0xEAE8E4FFL, tail=1).sharing())))
+        })
+        let _ = page.box(fn(b1 : view::View) {
+          let _ = b1
+            .over(view::Live::Is(true))
+            .offset(view::Live::Is((104.5, 60.0)))
+            .width(view::Live::Is(Some(80.0)))
+            .height(view::Live::Is(Some(40.0)))
+            .radius(view::Live::Is(18.0))
+            .glass(view::Live::Is(Some(paint::Glass::frosted(blur=14.0, tint=0xE1E0DDD7L, solid=0xEAE8E4FFL, tail=-1).sharing())))
+        })
+      })
+    },
+    w=400.0,
+    h=200.0,
+  )
+
+  // 1. Frosted material mode
+  set_glass_material(GlassMaterial::Frosted)
+  t.draw()
+  let frosted_in_frosted : Array[Array[Double]] = []
+  for a in t.drawn_instances() {
+    if a.length() > 23 && a[5] == 5.0 {
+      frosted_in_frosted.push(a)
+    }
+  }
+  debug_assert(frosted_in_frosted.length() == 2, "must emit 2 frosted bubbles in Frosted mode")
+  debug_assert(frosted_in_frosted[0][20] != frosted_in_frosted[1][20], "explicit .sharing() tailed frosted bubbles must get distinct capture tags in Frosted mode")
+
+  // 2. Liquid material mode (explicit Glass::frosted().sharing() else branch)
+  set_glass_material(GlassMaterial::Liquid)
+  t.draw()
+  let frosted_in_liquid : Array[Array[Double]] = []
+  for a in t.drawn_instances() {
+    if a.length() > 23 && a[5] == 5.0 {
+      frosted_in_liquid.push(a)
+    }
+  }
+  debug_assert(frosted_in_liquid.length() == 2, "must emit 2 frosted bubbles in Liquid mode")
+  debug_assert(frosted_in_liquid[0][20] != frosted_in_liquid[1][20], "explicit .sharing() tailed frosted bubbles must get distinct capture tags in Liquid mode")
+}
