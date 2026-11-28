@@ -1263,6 +1263,33 @@ fn Ctx::transform_insts(self : Ctx, i0 : Int, i1 : Int, ox : Double, oy : Double
         a[b + 2] = dmax(0.0, a[b + 2] - 2.0 * (sx - 1.0))
         a[b + 3] = dmax(0.0, a[b + 3] - 2.0 * (sy - 1.0))
       }
+      // INVAR-EXT: preserve >= 1pt screen-space AA margin on shrunk kind=10 line segments without moving endpoints
+      if a[b + 5] == 10.0 && a[b + 6] < 0.5 && (sx < 1.0 || sy < 1.0) {
+        let old_x = a[b]
+        let old_y = a[b + 1]
+        let old_w = a[b + 2]
+        let old_h = a[b + 3]
+        let px = dmax(0.0, 1.0 - sx)
+        let py = dmax(0.0, 1.0 - sy)
+        let new_x = old_x - px
+        let new_y = old_y - py
+        let new_w = old_w + 2.0 * px
+        let new_h = old_h + 2.0 * py
+        if new_w > 0.0 && new_h > 0.0 {
+          let ax = old_x + a[b + 12] * old_w
+          let ay = old_y + a[b + 13] * old_h
+          let bx = old_x + a[b + 14] * old_w
+          let by = old_y + a[b + 15] * old_h
+          a[b] = new_x
+          a[b + 1] = new_y
+          a[b + 2] = new_w
+          a[b + 3] = new_h
+          a[b + 12] = (ax - new_x) / new_w
+          a[b + 13] = (ay - new_y) / new_h
+          a[b + 14] = (bx - new_x) / new_w
+          a[b + 15] = (by - new_y) / new_h
+        }
+      }
       a[b + 4] = a[b + 4] * sm
       for j in 36..<40 {
         a[b + j] = a[b + j] * sm
