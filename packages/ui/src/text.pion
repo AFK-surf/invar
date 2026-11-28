@@ -2724,9 +2724,7 @@ fn layout_text(text : String, size : Double, weight : Int, max_w : Double, wrap 
     Some((_, sc, _)) => sc > 1.0
     Option::None => false
   }
-  let (line_h, ascent, extra) = set_line(if trim && line <= 0.0 {
-    asc + desc
-  } else if line > 0.0 {
+  let (line_h, ascent, extra) = set_line(if line > 0.0 {
     line
   } else {
     own_h
