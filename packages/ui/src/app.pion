@@ -2597,7 +2597,11 @@ fn key_in(code : Int, mods : Int) -> Unit {
   // not its; that layer's to read as the frame takes them, Ctx::key_pressed)
   let under = c.editors.contains(focus) && !c.keys_reach(focus)
   let focus = if under { 0 } else { focus }
-  let code = if c.editors.contains(focus) && (mods & (mod_cmd | mod_ctrl)) != 0 && (mods & mod_alt) == 0 {
+  // INVAR-EXT: normalize raw platform copy/cut/select-all chords for headless Tester key input
+  let is_apple_keys = h_keys() == 0 || h_keys() == 1
+  let primary_mod = if is_apple_keys { mod_cmd } else { mod_ctrl }
+  let forbid_mod = if is_apple_keys { mod_ctrl | mod_alt } else { mod_cmd | mod_alt }
+  let code = if c.editors.contains(focus) && (mods & primary_mod) != 0 && (mods & forbid_mod) == 0 {
     if code == key_of_char('c') {
       key_copy
     } else if code == key_of_char('x') {
