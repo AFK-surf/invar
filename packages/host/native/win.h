@@ -6,6 +6,7 @@
 #ifndef MB_NO_MOONBIT_H
 #include "moonbit.h"
 #else
+// INVAR-EXT: standalone compilation without MoonBit runtime header
 typedef const uint16_t *moonbit_string_t;
 typedef uint8_t *moonbit_bytes_t;
 #endif
@@ -97,6 +98,7 @@ int32_t mb_render_pixels_of(const double *inst, int32_t count, double r, double 
 // what the screen shows of the window's client area, as a PNG
 int mb_screen_snapshot(void *hwnd, const wchar_t *path);
 void mb_atlas_upload(int x, int y, int w, int h, const void *rgba);
+// INVAR-EXT: multi-page glyph atlas bounds check and device-lost notification
 // whether x, y, w × h lies in one page of the atlas (y: page * mb_atlas_size + where on it)
 int mb_atlas_fits(int x, int y, int w, int h);
 // what the atlas held is gone: its generation moves on (win_text.cpp)
@@ -130,6 +132,7 @@ HGLOBAL mb_dib_of_png(const void *png, size_t n);
 // streams (win_stream.cpp): what stream id is drawn with now (ID3D11ShaderResourceView *), NULL before a frame shows;
 // an instance's image MB_STREAM_TEX + id is it (src/hostapi/stream.mbt)
 #define MB_STREAM_TEX 4194304
+// INVAR-EXT: offscreen retained layer textures
 #define MB_LAYER_TEX 12582912
 int32_t mb_host_layer_supported(void);
 int32_t mb_host_layer_render(int32_t id, int32_t pw, int32_t ph, double scale, const double *inst, int32_t count);
@@ -151,8 +154,9 @@ void mb_app_told(int kind, int id);
 // stream id, shown by its system video layer, said something (win_stream.cpp), from any thread: the app told between
 // frames (MB_OUTSIDE_STREAMED: ui's streams_said), a frame asked for only where what it said changes what is drawn
 void mb_app_streamed(int id);
-// fn(arg) run on the window's thread between frames, from any thread (a stream's routed frame shown: win_stream.cpp)
-void mb_app_call(void (*fn)(void *), void *arg);
+// fn(arg) run on the window's thread between frames, from any thread (a stream's routed frame shown: win_stream.cpp);
+// returns 1 when posted, 0 on failure
+int mb_app_call(void (*fn)(void *), void *arg);
 // the app's identity and its name ("" none: win_life.h), and the window's message that a notification was tapped
 // (win_notify.cpp: the window brought back)
 const wchar_t *mb_win_app_id(void);
@@ -160,12 +164,21 @@ const wchar_t *mb_win_app_name(void);
 // a name of the program's environment as the process's says it, else as the program's own (win_life.h): NULL none
 const wchar_t *mb_win_env(const wchar_t *name);
 #define WM_MB_TAPPED (0x8000 + 4)  /* WM_APP + 4 */
-// notifications (win_notify.cpp): a scripted run's tap (1) or look (0) at the one whose words hold `text`: 1 found
+// notifications (win_notify.cpp): worker startup/refresh, and a scripted run's tap (1) or look (0) at the one whose
+// words hold `text`: 1 found
+void mb_win_notify_start(void);
+void mb_win_notify_refresh(void);
 int32_t mb_notice_drive(int32_t tap, const wchar_t *text);
-// the number on the window's taskbar button (win_notify.cpp: its overlay; 0 none), and put on again as the taskbar
-// makes the button anew
+// background shell launch queue (win_notify.cpp, unrelated to notifications: lives there to reuse the existing
+// Windows C++17 translation unit without changing build scripts): opens URLs and reveals files on a dedicated STA thread
+int32_t mb_win_launch_url(const wchar_t *url);
+int32_t mb_win_reveal_file(const wchar_t *path);
+// the number on a window's taskbar button (win_notify.cpp: its overlay; 0 none), ready on TaskbarButtonCreated,
+// rescaled on WM_DPICHANGED, and forgotten on window close
 void mb_win_badge(void *hwnd, int n);
-void mb_win_badge_again(void *hwnd);
+void mb_win_badge_ready(void *hwnd, int n);
+void mb_win_badge_dpi(void *hwnd, int n, unsigned dpi);
+void mb_win_badge_closed(void *hwnd);
 // the run's first window (HWND: its life, its notifications), and the scale (pixels per point) of the window in place
 void *mb_app_hwnd(void);
 double mb_app_scale(void);
@@ -206,6 +219,8 @@ void mb_views_draw_under(uint8_t *out, int w, int h, double scale);
 int mb_stream_layers_here(void);
 void mb_stream_attach(int sid, void *content);
 void mb_stream_placed(int sid, double w, double h, double scale);
+void mb_stream_route_acks(int (*ack)(double route, double ts));
+void mb_stream_route_acks_wait(int (*ack)(double route, double ts, uint32_t wait_us));
 
 // text (win_text.cpp)
 // rasterize at this many pixels per point; a change starts a new atlas

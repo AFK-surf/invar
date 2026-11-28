@@ -97,7 +97,16 @@ pub fn native_host() -> hostapi::Host {
   h.face_add_bytes = face_add_bytes
   h.face_clear = face_clear
   h.face_add_family = face_add_family
+  h.face_set_ligatures = face_set_ligatures
   h.local_font_families = local_font_families
+  h.local_font_info = local_font_info
+  h.has_local_fonts = fn() -> Bool {
+    let p = said_once(platform_said, platform)
+    p == 0 || p == 3 || p == 5
+  }
+  h.has_async_local_font_info = fn() -> Bool {
+    said_once(platform_said, platform) == 3
+  }
   h.atlas_generation = atlas_generation
   h.present = present
   h.groups_here = groups_here

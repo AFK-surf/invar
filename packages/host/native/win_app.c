@@ -23,6 +23,7 @@
 #include <dwmapi.h>
 #include "post.h"
 #include "frame_late.h"
+#include "frame_pace.h"
 #include "win_reveal.h"
 #include "term.h"
 #include "app_calls.h"  // the app's own calls
@@ -50,6 +51,11 @@ static int go_back(void);
 // what is posted to the run's thread
 static HWND hwnd;
 static double wake_at = -1;  // mb_now_ms() of the earliest wake_after, or -1
+static double building_for = -1.0;  // mb_now_ms() of the visible frame currently building, or -1
+#ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
+#define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x00000002
+#endif
+static HANDLE wake_timer;
 
 // ---- the windows of one run (@hostapi.windows_in_process: mb_host_windows) ----
 // Each window the app opens beside its first is a window of this run: its own HWND, its swap chain, composition target
@@ -68,6 +74,7 @@ typedef struct WinSlot {
   // the input method: a field taking it, its caret (x, y, w, h in points, from set_ime), what is composed, a key's
   // first half
   int ime_active;
+  int key_catching;
   double caret[4];
   int marked_len;
   WCHAR high_surrogate;
@@ -78,7 +85,7 @@ typedef struct WinSlot {
   // the pointer's shape (@hostapi.set_cursor), whether its leaving is asked to be told (TrackMouseEvent), whether the
   // right button is down
   int cursor_kind, tracking_leave, right_down;
-  // an inset window's maximize button where the app says (window_snap, in logical points) hit as the title bar's
+  // INVAR-EXT: an inset window's maximize button where the app says (window_snap, in logical points) hit as the title bar's
   // own, so Windows 11's Snap Layouts open from it (converted to client pixels on demand at the live DPI); how the
   // pointer stands on it (0 off, 1 on, 2 pressing it, its press held: snap_held), the non-client area's leaving asked
   // to be told
@@ -112,28 +119,47 @@ typedef struct WinSlot {
   // app's handling of the press is over (WM_MB_DRAG: Windows' move is a loop of its own, which draws frames as it goes)
   DWORD drag_time;
   POINT drag_at;
+  // INVAR-EXT: per-window back navigation enabled state
   int back_on;
   // when this window's previous continuous app frame began (-1: none)
   double last_begin;
+  // mb_now_ms() of this window's next paced frame (-1: none) and its idle timer sleep margin (ms)
+  double paced_at;
+  double paced_margin;
   // whether this window visibly presented (S_OK) or succeeded in submitting (incl. OCCLUDED) in this frames_round()
   int presented_this;
   int submitted_this;
   int present_retries;
 } WinSlot;
 // (each beside the first made fresh as it opens: win_slot_fresh)
-static WinSlot win_slots[MB_WINS] = {{.scale = 1, .window_content_zoom = 1.0, .last_begin = -1.0}};
+static WinSlot win_slots[MB_WINS] = {{.scale = 1, .window_content_zoom = 1.0, .last_begin = -1.0, .paced_at = -1.0, .paced_margin = 0.0}};
 static WinSlot *ws = &win_slots[0];
 static int win_active;  // the window in place (0, the first, between frames and input)
+// INVAR-EXT: per-window back navigation
 static int go_back(void) {
   if (!back_cb || !ws || !ws->back_on) return 0;
   back_cb(2, 0, 1, 0);
   return 1;
+}
+static int badge_now_app = 0;
+static int badge_worker_started = 0;
+static UINT taskbar_button_made = 0;
+static int win_has_taskbar_button(int wid, HWND h) {
+  if (!h) return 0;
+  if (wid >= 0 && wid < MB_WINS && win_slots[wid].clear) return 0;
+  if (GetWindowLongW(h, GWL_EXSTYLE) & WS_EX_TOOLWINDOW) return 0;
+  return 1;
+}
+static void allow_taskbar_button_msg(HWND h) {
+  if (h && taskbar_button_made) ChangeWindowMessageFilterEx(h, taskbar_button_made, MSGFLT_ALLOW, NULL);
 }
 static void win_slot_fresh(WinSlot *w) {
   memset(w, 0, sizeof *w);
   w->scale = 1;
   w->window_content_zoom = 1.0;
   w->last_begin = -1.0;
+  w->paced_at = -1.0;
+  w->paced_margin = 0.0;
 }
 static void reset_all_last_begin(void) {
   for (int k = 0; k < MB_WINS; k++) win_slots[k].last_begin = -1.0;
@@ -145,6 +171,7 @@ static int win_of(HWND h) {
   return -1;
 }
 void mb_host_request_frame(void);
+static void win_sr_invalidate(void);
 // Window `wid` put in place: its slot and its drawing.
 static void win_use(int wid) {
   if (wid == win_active || wid < 0 || wid >= MB_WINS || (wid > 0 && !win_slots[wid].h)) return;
@@ -159,6 +186,7 @@ static void win_put_back(int wid) {
 }
 // the window being made (CreateWindowExW: its first messages, before its HWND is known), -1 none; the windows' class
 static int win_making = -1;
+// INVAR-EXT: guard focus callbacks before renderer is ready
 static int render_ready;
 static WCHAR win_class[300];
 static int32_t (*window_key)(int32_t, int32_t);
@@ -273,6 +301,7 @@ static void told_between(int kind, int id) {
   int was = ws->want_frame;
   ws->want_frame = 0;
   outside_cb(kind, id, 0);
+  // INVAR-EXT: re-arm frame if posted events remain pending
   if (kind == MB_OUTSIDE_POSTED && mb_post_pending()) {
     ws->want_frame = 1;
     outside_asked = 1;
@@ -317,6 +346,8 @@ static void draw_frame(void) {
   RECT rc;
   GetClientRect(ws->h, &rc);
   ws->want_frame = 0;
+  ws->paced_at = -1.0;
+  ws->paced_margin = 0.0;
   int outside = outside_asked;
   outside_asked = 0;
   mb_images_tell(outside_cb);
@@ -351,7 +382,10 @@ static void draw_frame(void) {
                      ws->scale * ws->window_content_zoom);
   double begins = mb_now_ms();
   frame_late = ws->last_begin >= 0.0 && !script ? mb_frame_late_from_begin(ws->last_begin, begins, display_period(), 0) : 0.0;
+  double prev_building = building_for;
+  building_for = begins;
   mb_cb.frame(ws->frame_w, ws->frame_h, ws->scale, begins);
+  building_for = prev_building;
   ws->last_begin = mb_frame_late_next(ws->want_frame, begins);
   frame_counted();
 }
@@ -363,6 +397,7 @@ static void draw_frame(void) {
 // its first frame is (win_open: held).
 static int window_held, window_shown, window_to_show;
 static int win0_reveal;
+// INVAR-EXT: window center, hide, and close-interception hooks
 static int window_center_pending = 0;
 static int window_hidden = 0;
 typedef int32_t (*mb_window_close_fn)(void);
@@ -388,6 +423,7 @@ void mb_app_window_keep_cloaked(int wid, int on) {
   if (wid >= 0 && wid < MB_WINS) win_slots[wid].keep_cloaked = on != 0;
 }
 
+// INVAR-EXT: window center, hide, show-from-hidden, and close callback
 static void center_hwnd(HWND h) {
   if (!h) return;
   HMONITOR mon = MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST);
@@ -507,14 +543,13 @@ static int frames_round(void) {
 // ---- input method ----
 
 static void ime_compose(const WCHAR *s, int n, int cursor);
-static int key_catching;  // (win_keys.h: a key catcher has the focus, whatever field had it before)
 
 // The system's input method given the window while a field takes the keys, but one of digits (a code) or a secret (a
 // password; @hostapi.ime_action_number, ime_action_secret): an input method there catches the digits and letters
 // typed (a Chinese one, on by default, turned 1 into a candidate), and a secret's words would go through it. Without
 // one the keys still come as WM_CHAR, as a keyboard's own. Taken away, what it was composing is let go.
 static void ime_sync(void) {
-  int want = ws->ime_active && (key_catching || (ws->ime_action != 3 && ws->ime_action != 4));
+  int want = ws->ime_active && (ws->key_catching || (ws->ime_action != 3 && ws->ime_action != 4));
   if (want == ws->ime_associated) return;
   if (want) {
     ImmAssociateContextEx(ws->h, NULL, IACE_DEFAULT);
@@ -536,6 +571,17 @@ static void ime_sync(void) {
 void mb_host_ime_action(int32_t kind) {
   ws->ime_action = kind;
   ime_sync();
+}
+
+// What the input method was composing let go by the field itself (@hostapi.ime_let_go: its words sent or set): the
+// system's composition cancelled, so that it does not go on in words that are gone.
+void mb_host_ime_let_go(void) {
+  if (!ws->marked_len) return;
+  ws->marked_len = 0;
+  HIMC imc = ImmGetContext(ws->h);
+  if (!imc) return;
+  ImmNotifyIME(imc, NI_COMPOSITIONSTR, CPS_CANCEL, 0);
+  ImmReleaseContext(ws->h, imc);
 }
 
 static void ime_place(void) {
@@ -627,8 +673,15 @@ static int keys_typing(HWND h) {
   int k = win_of(h);
   return k >= 0 && win_slots[k].ime_active && !win_slots[k].marked_len;
 }
+static int keys_catching(HWND h) {
+  int k = win_of(h);
+  return k >= 0 && win_slots[k].key_catching;
+}
+static void keys_set_catching(int on) { ws->key_catching = on != 0; }
 #define KEYS_OURS(h) (win_of(h) >= 0)
 #define KEYS_TYPING(h) keys_typing(h)
+#define KEYS_CATCHING(h) keys_catching(h)
+#define KEYS_SET_CATCHING(on) keys_set_catching(on)
 // (its frame the window in place's, as a test of it has its one)
 #define want_frame ws->want_frame
 #include "win_device.h"
@@ -655,7 +708,7 @@ static void paste_key(int mods) {
 
 static void key_down(WPARAM vk) {
   // a key catcher's focus (win_device.h): its keys (a composition under way keeps them)
-  if (key_catching && ws->ime_active && ws->marked_len == 0 && catch_vk(vk)) return;
+  if (ws->key_catching && ws->ime_active && ws->marked_len == 0 && catch_vk(vk)) return;
   int mods = mods_now(), code = 0;
   // Shift+Insert: the system's other key for a paste, what a clipboard manager may press for one (Raycast does): as
   // Ctrl+V
@@ -978,6 +1031,7 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
   return r;
 }
 
+// INVAR-EXT: live DPI conversion for snap maximize button rect
 static int snap_rect_px(HWND h, RECT *out) {
   if (ws->snap_pt[2] <= 0 || ws->snap_pt[3] <= 0) return 0;
   double s = h ? win_scale(h) : ws->scale;
@@ -1029,10 +1083,12 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     return taken;
   }
   // the taskbar's button made anew (the window shown again from its tray): its number put on it again
-  static UINT button_made;
-  if (!button_made) button_made = RegisterWindowMessageW(L"TaskbarButtonCreated");
-  if (msg == button_made) {
-    mb_win_badge_again(h);
+  if (taskbar_button_made && msg == taskbar_button_made) {
+    int k = win_of(h);
+    if (win_has_taskbar_button(k, h)) {
+      if (badge_now_app > 0) badge_worker_started = 1;
+      mb_win_badge_ready(h, badge_now_app);
+    }
     return 0;
   }
   switch (msg) {
@@ -1161,6 +1217,11 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         wake_at = -1;
         mb_host_request_frame();
       }
+      if (ws->paced_at >= 0.0 && mb_now_ms() >= ws->paced_at) {
+        ws->paced_at = -1.0;
+        ws->paced_margin = 0.0;
+        ws->want_frame = 1;
+      }
       if (ws->want_frame) {
         reset_all_last_begin();
         mb_render_mark_gap(-1);
@@ -1172,6 +1233,11 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       RECT *r = (RECT *)lp;
       SetWindowPos(h, NULL, r->left, r->top, r->right - r->left, r->bottom - r->top,
                    SWP_NOZORDER | SWP_NOACTIVATE);
+      int k = win_of(h);
+      if (badge_now_app > 0 && win_has_taskbar_button(k, h)) {
+        badge_worker_started = 1;
+        mb_win_badge_dpi(h, badge_now_app, (unsigned)HIWORD(wp));
+      }
       ws->want_frame = 1;
       return 0;
     }
@@ -1255,7 +1321,7 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_SYSKEYDOWN:
       if (wp == VK_SHIFT || wp == VK_CONTROL || wp == VK_MENU) mb_cb.key(0, mods_now());
       // Alt with a key: a key catcher's shortcut (win_device.h)
-      if (key_catching && ws->ime_active && catch_vk(wp)) return 0;
+      if (ws->key_catching && ws->ime_active && ws->marked_len == 0 && catch_vk(wp)) return 0;
       if (wp == VK_LEFT && go_back()) return 0;
       // Alt+Right: forward, the app's key (key_forward)
       if (wp == VK_RIGHT) {
@@ -1411,6 +1477,7 @@ void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointe
   SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
   // (OLE's, for the drop target: COM's single-threaded apartment with it)
   OleInitialize(NULL);
+  taskbar_button_made = RegisterWindowMessageW(L"TaskbarButtonCreated");
 
   WCHAR *cls = win_class;
   window_class(cls, 300);
@@ -1442,6 +1509,7 @@ void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointe
   hwnd = CreateWindowExW(0, cls, t, style, CW_USEDEFAULT, CW_USEDEFAULT, (int)ww, (int)wh, NULL, NULL,
                          wc.hInstance, NULL);
   win_making = -1;
+  allow_taskbar_button_msg(hwnd);
   win_slots[0].h = hwnd;
   title_dark_of(hwnd);
   // that client area at the monitor's scale
@@ -1454,6 +1522,7 @@ void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointe
   ImmAssociateContextEx(hwnd, NULL, 0);  // no input method until an editor has focus
   // (where it was last left, an app's: win_life.h place_put_back)
   int show = place_put_back();
+  // INVAR-EXT: apply deferred window centering and hidden startup state
   if (window_center_pending) {
     window_center_pending = 0;
     center_hwnd(hwnd);
@@ -1467,6 +1536,8 @@ void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointe
   drop_start(0);
   free(given);
   ws->want_frame = 1;
+  wake_timer = CreateWaitableTimerExW(NULL, NULL, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+                                      TIMER_MODIFY_STATE | SYNCHRONIZE);
 
   for (;;) {
     MSG m, move_msg;
@@ -1500,21 +1571,67 @@ void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointe
       DispatchMessageW(&move_msg);
     }
     double now = mb_now_ms();
-    if (wake_at >= 0 && now >= wake_at) {
-      wake_at = -1;
+    if (wake_at >= 0.0 && now >= wake_at) {
+      wake_at = -1.0;
       mb_host_request_frame();
+    }
+    for (int k = 0; k < MB_WINS; k++) {
+      if (win_slots[k].h && win_slots[k].paced_at >= 0.0 && now >= win_slots[k].paced_at) {
+        win_slots[k].paced_at = -1.0;
+        win_slots[k].paced_margin = 0.0;
+        win_slots[k].want_frame = 1;
+      }
     }
     // (each window's that wants one, then the display waited for: win_render.cpp mb_render_pace)
     if (frames_round()) continue;
+    // INVAR-EXT: drain pending posted callbacks before sleeping
     if (mb_post_pending()) {
       told_between(MB_OUTSIDE_POSTED, 0);
       if (any_want_frame()) continue;
     }
-    DWORD timeout = wake_at < 0 ? INFINITE : (DWORD)ceil(wake_at - now);
     // (the frames stopped: the next is no later than its time for what the one before took)
     reset_all_last_begin();
     mb_render_mark_gap(-1);
-    MsgWaitForMultipleObjectsEx(0, NULL, timeout, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+    double next_wake = wake_at;
+    for (int k = 0; k < MB_WINS; k++) {
+      if (win_slots[k].h && win_slots[k].paced_at >= 0.0) {
+        double sleep_at = win_slots[k].paced_at + win_slots[k].paced_margin;
+        if (next_wake < 0.0 || sleep_at < next_wake) next_wake = sleep_at;
+      }
+    }
+    if (next_wake < 0.0) {
+      MsgWaitForMultipleObjectsEx(0, NULL, INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+    } else {
+      double rem = next_wake - mb_now_ms();
+      if (rem <= 0.0) continue;
+      double clamped_ms = mb_frame_pace_clamp_wait_ms(rem, 86400000.0);
+      if (wake_timer != NULL && clamped_ms < 200.0) {
+        LARGE_INTEGER due;
+        LONGLONG ticks = (LONGLONG)ceil(clamped_ms * 10000.0);
+        if (ticks < 1) ticks = 1;
+        due.QuadPart = -ticks;
+        if (SetWaitableTimer(wake_timer, &due, 0, NULL, NULL, FALSE)) {
+          DWORD wr = MsgWaitForMultipleObjectsEx(1, &wake_timer, INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+          if (wr == WAIT_FAILED) {
+            CloseHandle(wake_timer);
+            wake_timer = NULL;
+            DWORD timeout = (DWORD)ceil(clamped_ms);
+            if (timeout >= INFINITE) timeout = INFINITE - 1;
+            MsgWaitForMultipleObjectsEx(0, NULL, timeout, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+          }
+        } else {
+          CloseHandle(wake_timer);
+          wake_timer = NULL;
+          DWORD timeout = (DWORD)ceil(clamped_ms);
+          if (timeout >= INFINITE) timeout = INFINITE - 1;
+          MsgWaitForMultipleObjectsEx(0, NULL, timeout, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+        }
+      } else {
+        DWORD timeout = (DWORD)ceil(clamped_ms);
+        if (timeout >= INFINITE) timeout = INFINITE - 1;
+        MsgWaitForMultipleObjectsEx(0, NULL, timeout, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+      }
+    }
   }
 }
 
@@ -1553,6 +1670,7 @@ void mb_host_request_frame(void) {
 
 void mb_app_wake(void) { PostMessageW(hwnd, WM_APP, 0, 0); }
 
+// INVAR-EXT: immediate wake entry point for ui::wake_now()
 void mb_host_wake_now(void) { mb_app_wake(); }
 
 // A message posted from outside the frames (post.h), on whatever thread: the app told on the window's thread
@@ -1563,7 +1681,7 @@ void mb_app_streamed(int id) { PostMessageW(hwnd, WM_MB_STREAMED, (WPARAM)id, 0)
 static void mb_app_picked(void) { PostMessageW(hwnd, WM_MB_PICKED, 0, 0); }
 void mb_app_told(int kind, int id) { PostMessageW(hwnd, WM_MB_TOLD, (WPARAM)kind, (LPARAM)id); }
 
-void mb_app_call(void (*fn)(void *), void *arg) { PostMessageW(hwnd, WM_MB_CALL, (WPARAM)fn, (LPARAM)arg); }
+int mb_app_call(void (*fn)(void *), void *arg) { return PostMessageW(hwnd, WM_MB_CALL, (WPARAM)fn, (LPARAM)arg) != 0; }
 
 void *mb_app_hwnd(void) { return hwnd; }
 int mb_app_wid(void) { return win_active; }
@@ -1615,11 +1733,13 @@ static const RECT *role_kept(const char *role) {
 
 static void win_closed(int wid) {
   if (wid <= 0 || wid >= MB_WINS || !win_slots[wid].h) return;
+  HWND closed_h = win_slots[wid].h;
   if (win_active == wid) win_use(0);
   role_keep(&win_slots[wid]);
   drop_stop(wid);
   mb_views_forget(wid);
   mb_render_forget(wid);
+  mb_win_badge_closed(closed_h);
   win_slot_fresh(&win_slots[wid]);
   // (a bare run whose first was hidden as it closed ends as the last window beside it closes: none is left to be seen)
   int beside = 0;
@@ -1746,6 +1866,7 @@ static int win_open(moonbit_string_t what) {
   }
   w->h = h;
   w->clear = clear;
+  if (!clear) allow_taskbar_button_msg(h);
   w->scale = GetDpiForWindow(h) / 96.0;
   // (an inset window's frame without the title bar, as the first's: WM_NCCALCSIZE)
   if (!clear) SetWindowPos(h, NULL, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
@@ -1800,21 +1921,69 @@ int32_t mb_host_windows(int32_t op, int32_t wid, moonbit_string_t what) {
       free(title);
       return 1;
     }
+    case 6:
+      ws->want_frame = 1;
+      return 1;
+    case 7:
+      return !presenting;
     default: return 0;
   }
 }
 
 double mb_app_scale(void) { return ws->scale; }
 
-// A frame for what moves on by the clock that needs fewer (@hostapi.frames_paced): not paced here, the next drawn.
+// Scripted, driven, benched, recorded, or shot-taking runs stay unpaced so every frame advances deterministically.
+static int looked_at_run(void) {
+  static int cached = -1;
+  if (cached >= 0) return cached;
+  cached = (script || shot_dir || getenv("MBUI_SCRIPT") || getenv("MBUI_DRIVE") || getenv("MBUI_DRIVE_B64") ||
+            getenv("MBUI_BENCH") || getenv("MBUI_SHOT_DIR") || getenv("MBUI_WIN") || getenv("MBUI_RECORD"))
+               ? 1
+               : 0;
+  return cached;
+}
+
+// A frame for what moves on by the clock that needs fewer (@hostapi.frames_paced): scheduled on this window's
+// vblank grid via high-resolution waitable timer when display timing is available, else drawn on the next beat.
+// On pre-Win10-1803 where high-resolution waitable timers are unavailable, hz <= 30 falls back to system ms sleep.
 void mb_host_frames_paced(double hz) {
-  (void)hz;
-  mb_host_request_frame();
+  if (ws->want_frame) return;
+  if (looked_at_run() || building_for < 0.0 || (wake_timer == NULL && hz > 30.0)) {
+    ws->want_frame = 1;
+    return;
+  }
+  DWM_TIMING_INFO ti;
+  memset(&ti, 0, sizeof ti);
+  ti.cbSize = sizeof ti;
+  if (FAILED(DwmGetCompositionTimingInfo(NULL, &ti)) || !ti.qpcRefreshPeriod) {
+    ws->want_frame = 1;
+    return;
+  }
+  double refresh_ms = qpc_ms((LONGLONG)ti.qpcRefreshPeriod);
+  double period_ms = refresh_ms * (double)mb_frame_beats();
+  double top_hz = period_ms > 0.0 ? 1000.0 / period_ms : 0.0;
+  int every = mb_frame_pace_every(top_hz, hz);
+  if (every <= 1) {
+    ws->want_frame = 1;
+    return;
+  }
+  double target = mb_frame_pace_grid_target_ms(building_for, period_ms, every, 1, qpc_ms((LONGLONG)ti.qpcVBlank), refresh_ms);
+  if (target < 0.0) {
+    ws->want_frame = 1;
+    return;
+  }
+  if (ws->paced_at < 0.0 || target < ws->paced_at) {
+    ws->paced_at = target;
+    ws->paced_margin = mb_frame_pace_timer_margin_ms(refresh_ms);
+  }
 }
 
 void mb_host_wake_after(double ms) {
-  double t = mb_now_ms() + ms;
-  if (wake_at < 0 || t < wake_at) wake_at = t;
+  if (!isfinite(ms)) return;
+  if (ms < 0.0) ms = 0.0;
+  double base = building_for >= 0.0 ? building_for : mb_now_ms();
+  double t = base + ms;
+  if (isfinite(t) && (wake_at < 0.0 || t < wake_at)) wake_at = t;
 }
 
 // (the frame as the app gave it, its groups' headers drawn out by the renderer as it takes it: groups.h)
@@ -1822,15 +1991,12 @@ void mb_host_present(double *buf, int32_t count, double r, double g, double b) {
   // (a frame built while the window is not shown: nothing of it on the screen)
   if (!presenting) return;
   // (a window held whose frame this is: shown once the compositor has it, held_shown_now)
-  double retry_at = -1.0, retry_margin = 0.0;
   int must_present = mb_win_must_present(ws->held, win_active == 0, win0_reveal, window_to_show, window_shown);
   int presented = mb_render_present_opts(buf, count, r, g, b, must_present);
   mb_win_on_present_result(must_present, presented, mb_render_last_presented(win_active), win_active == 0,
                            mb_render_pictures_missing(), ws->frame_w, ws->frame_h, mb_now_ms(),
                            &ws->held, &win0_reveal, &ws->submitted_this, &ws->presented_this,
-                           &ws->present_retries, &ws->want_frame, &retry_at, &retry_margin);
-  // (fast retries spent: the next try on the loop's wake timer, mb_host_wake_after, so it never spins at the beat)
-  if (retry_at >= 0.0 && (wake_at < 0 || retry_at < wake_at)) wake_at = retry_at;
+                           &ws->present_retries, &ws->want_frame, &ws->paced_at, &ws->paced_margin);
 }
 
 void mb_host_set_ime(int32_t active, double x, double y, double w, double h, moonbit_string_t text,
@@ -1873,20 +2039,41 @@ static void clipboard_dword(const WCHAR *format, DWORD v) {
   if (!SetClipboardData(f, h)) GlobalFree(h);
 }
 
-// words on the clipboard; a secret's kept out of the clipboard's history and of the cloud's (Win+V, its sync to the
-// person's other devices: the formats Windows reads for that, which other programs' secrets carry too). 1: put there
-static int clipboard_words(moonbit_string_t s, int secret) {
-  int n = Moonbit_array_length(s), k = 0;
-  // other Windows programs expect CR LF
-  HGLOBAL h = GlobalAlloc(GMEM_MOVEABLE, ((size_t)n * 2 + 1) * sizeof(WCHAR));
-  if (!h) return 0;
-  WCHAR *p = (WCHAR *)GlobalLock(h);
-  for (int i = 0; i < n; i++) {
-    if (s[i] == '\n' && (i == 0 || s[i - 1] != '\r')) p[k++] = '\r';
-    p[k++] = s[i];
+// `html` (UTF-8, a fragment) on the open clipboard as "HTML Format" (CF_HTML): a header of byte offsets, then the
+// fragment between its marks in a page of its own, as browsers put what is copied of a page
+static void clipboard_html(const char *html) {
+  static const char pre[] = "<html><head><meta charset=\"utf-8\"></head><body>\r\n<!--StartFragment-->";
+  static const char post[] = "<!--EndFragment-->\r\n</body></html>";
+  static const char head[] = "Version:0.9\r\nStartHTML:%010d\r\nEndHTML:%010d\r\nStartFragment:%010d\r\nEndFragment:%010d\r\n";
+  // (the header as long whatever its numbers: ten digits each)
+  int head_len = (int)strlen(head) - 4 * (int)strlen("%010d") + 4 * 10;
+  int frag_from = head_len + (int)(sizeof pre - 1);
+  int frag_to = frag_from + (int)strlen(html);
+  int end = frag_to + (int)(sizeof post - 1);
+  UINT f = RegisterClipboardFormatW(L"HTML Format");
+  HGLOBAL h = f ? GlobalAlloc(GMEM_MOVEABLE, (size_t)end + 1) : NULL;
+  if (!h) return;
+  char *p = (char *)GlobalLock(h);
+  if (!p) {
+    GlobalFree(h);
+    return;
   }
-  p[k] = 0;
+  snprintf(p, (size_t)head_len + 1, head, head_len, end, frag_from, frag_to);
+  memcpy(p + head_len, pre, sizeof pre - 1);
+  memcpy(p + frag_from, html, (size_t)(frag_to - frag_from));
+  memcpy(p + frag_to, post, sizeof post - 1);
+  p[end] = 0;
   GlobalUnlock(h);
+  if (!SetClipboardData(f, h)) GlobalFree(h);
+}
+
+// words on the clipboard (and their HTML, where `html` is given: clipboard_html); a secret's kept out of the
+// clipboard's history and of the cloud's (Win+V, its sync to the person's other devices: the formats Windows reads
+// for that, which other programs' secrets carry too). 1: put there
+static int clipboard_words_html(moonbit_string_t s, int secret, const char *html) {
+  // other Windows programs expect CR LF
+  HGLOBAL h = clipboard_utf16_crlf((const WCHAR *)s, Moonbit_array_length(s));
+  if (!h) return 0;
   if (!OpenClipboard(hwnd)) {
     GlobalFree(h);
     return 0;
@@ -1899,11 +2086,22 @@ static int clipboard_words(moonbit_string_t s, int secret) {
     clipboard_dword(L"CanIncludeInClipboardHistory", 0);
     clipboard_dword(L"CanUploadToCloudClipboard", 0);
   }
+  if (put && html) clipboard_html(html);
   CloseClipboard();
   return put;
 }
 
+static int clipboard_words(moonbit_string_t s, int secret) { return clipboard_words_html(s, secret, NULL); }
+
 void mb_host_clipboard_set(moonbit_string_t s) { clipboard_words(s, 0); }
+
+// Words on the clipboard with their HTML (@hostapi.clipboard_set_html): as text, and as "HTML Format" for what pastes
+// them with their shape (Word, Outlook, a browser's editors).
+void mb_host_clipboard_set_html(moonbit_string_t text, moonbit_string_t html) {
+  char *u = utf8_of((const WCHAR *)html, Moonbit_array_length(html));
+  clipboard_words_html(text, 0, u);
+  free(u);
+}
 
 // The secret this app put on the clipboard, to be taken off: the clipboard's sequence number just after (another
 // copy since, the app's or another program's, changes it), 0 for none
@@ -1972,17 +2170,24 @@ void mb_host_hold_words(moonbit_string_t channel, moonbit_string_t title, moonbi
   (void)body;
 }
 
-// A URL handed to the system (@hostapi.open_url): ShellExecute, the default browser or the app that takes it; only
-// http, https and mailto (nothing ShellExecute would run as a program).
+// A URL handed to the system (@hostapi.open_url): validates the scheme synchronously (only http, https and mailto;
+// nothing ShellExecute would run as a program), then dispatches ShellExecuteExW asynchronously on the background STA
+// launch worker so the UI thread never blocks. Returns 1 when accepted by the launch queue; asynchronous Shell launch
+// failures are logged only.
 int32_t mb_host_open_url(moonbit_string_t s) {
   int n = Moonbit_array_length(s);
   WCHAR *w = (WCHAR *)malloc(((size_t)n + 1) * sizeof(WCHAR));
   memcpy(w, s, (size_t)n * sizeof(WCHAR));
   w[n] = 0;
+  int allowed = _wcsnicmp(w, L"http://", 7) == 0 || _wcsnicmp(w, L"https://", 8) == 0 || _wcsnicmp(w, L"mailto:", 7) == 0;
   int ok = 0;
-  if (_wcsnicmp(w, L"http://", 7) == 0 || _wcsnicmp(w, L"https://", 8) == 0 || _wcsnicmp(w, L"mailto:", 7) == 0) {
+  if (allowed) {
     mb_host_log(s);
-    ok = (INT_PTR)ShellExecuteW(NULL, L"open", w, NULL, NULL, SW_SHOWNORMAL) > 32;
+    if (getenv("MBUI_SCRIPT") || getenv("MBUI_DRIVE") || getenv("MBUI_DRIVE_B64")) {
+      ok = 1;
+    } else {
+      ok = mb_win_launch_url(w);
+    }
   }
   free(w);
   return ok;
@@ -2026,6 +2231,7 @@ int32_t mb_host_bench_mode(void) {
 void mb_host_exit(int32_t code) { exit(code); }
 
 void mb_host_set_back(mb_back_fn f) { back_cb = f; }
+// INVAR-EXT: per-window back navigation toggle
 void mb_host_back_enabled(int32_t on) { if (ws) ws->back_on = on ? 1 : 0; }
 void mb_host_back_enabled_for(int32_t wid, int32_t on) {
   if (wid >= 0 && wid < MB_WINS && (wid == 0 || win_slots[wid].h)) {
@@ -2305,7 +2511,16 @@ int32_t mb_host_window_snap_state(void) { return ws->snap_state; }
 
 // The pointer's shape (@hostapi.set_cursor), shown at once where it is over the window.
 // The number on the app's icon (@hostapi.set_badge): its taskbar button's overlay (win_notify.cpp).
-void mb_host_set_badge(int32_t n) { mb_win_badge(hwnd, n); }
+void mb_host_set_badge(int32_t n) {
+  int clamped = n > 0 ? n : 0;
+  badge_now_app = clamped;
+  if (clamped == 0 && !badge_worker_started) return;
+  badge_worker_started = 1;
+  for (int k = 0; k < MB_WINS; k++) {
+    HWND h = win_slots[k].h;
+    if (win_has_taskbar_button(k, h)) mb_win_badge(h, clamped);
+  }
+}
 // The keys held now (@hostapi.mods_held), as a key's are told.
 int32_t mb_host_mods_held(void) { return mods_now(); }
 
@@ -2331,6 +2546,165 @@ int32_t mb_host_increase_contrast(void) {
   return (hc.dwFlags & HCF_HIGHCONTRASTON) ? 1 : 0;
 }
 
+// Narrator registry watch & cached screen-reader state (zero per-frame syscalls when armed):
+// Level 0 = unarmed, 1 = HKCU\Software\Microsoft (NAME only, non-recursive),
+// 2 = HKCU\Software\Microsoft\Narrator (NAME|LAST_SET, subtree),
+// 3 = HKCU\Software\Microsoft\Narrator\NoRoam (NAME|LAST_SET, non-recursive).
+static HKEY win_narrator_key = NULL;
+static int win_narrator_level = 0;
+static int win_narrator_armed = 0;
+static volatile LONG win_narrator_fired = 0;
+static int win_sr_cached = -1;
+static uintptr_t win_narrator_gen = 0;
+static HANDLE win_narrator_event = NULL;
+static HANDLE win_narrator_wait = NULL;
+
+static void win_sr_invalidate(void) { win_sr_cached = -1; }
+static void win_sr_refresh(int rearm_watch);
+
+static int win_narrator_claim_ui(void) {
+  if (InterlockedCompareExchange(&win_narrator_fired, 0, 1) != 1) return 0;
+  win_narrator_armed = 0;
+  win_sr_refresh(1);
+  return 1;
+}
+
+static void win_sr_wake(void *arg) {
+  // Drop stale callbacks queued from a previously closed ancestor key generation.
+  if ((uintptr_t)arg != win_narrator_gen) return;
+  if (win_narrator_claim_ui()) {
+    mb_host_request_frame();
+  }
+}
+
+static void CALLBACK win_narrator_cb(PVOID param, BOOLEAN timed_out) {
+  (void)timed_out;
+  InterlockedExchange(&win_narrator_fired, 1);
+  mb_app_call(win_sr_wake, param);
+}
+
+static void win_narrator_close_key(void) {
+  win_narrator_gen++;
+  if (win_narrator_wait) {
+    UnregisterWaitEx(win_narrator_wait, INVALID_HANDLE_VALUE);
+    win_narrator_wait = NULL;
+  }
+  if (win_narrator_key) {
+    RegCloseKey(win_narrator_key);
+    win_narrator_key = NULL;
+  }
+  if (win_narrator_event) {
+    CloseHandle(win_narrator_event);
+    win_narrator_event = NULL;
+  }
+  win_narrator_level = 0;
+  win_narrator_armed = 0;
+  InterlockedExchange(&win_narrator_fired, 0);
+}
+
+static int win_narrator_probe_key(HKEY *out_key) {
+  HKEY k = NULL;
+  if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Narrator\\NoRoam", 0, KEY_NOTIFY, &k) ==
+      ERROR_SUCCESS) {
+    *out_key = k;
+    return 3;
+  }
+  if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Narrator", 0, KEY_NOTIFY, &k) == ERROR_SUCCESS) {
+    *out_key = k;
+    return 2;
+  }
+  if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\Microsoft", 0, KEY_NOTIFY, &k) == ERROR_SUCCESS) {
+    *out_key = k;
+    return 1;
+  }
+  *out_key = NULL;
+  return 0;
+}
+
+// Always called on the persistent UI main thread (MSDN binds async RegNotifyChangeKeyValue to the calling thread).
+// Loops up to 4 steps to close any TOCTOU gap between probing and arming when Narrator keys are created mid-arm.
+static void win_narrator_arm_on_ui(void) {
+  for (int step = 0; step < 4; step++) {
+    HKEY cand = NULL;
+    int target_level = win_narrator_probe_key(&cand);
+    if (target_level == 0) {
+      win_narrator_close_key();
+      return;
+    }
+    if (!win_narrator_key || target_level != win_narrator_level) {
+      win_narrator_close_key();
+      win_narrator_key = cand;
+      win_narrator_level = target_level;
+    } else {
+      RegCloseKey(cand);
+    }
+    if (!win_narrator_event) {
+      win_narrator_event = CreateEventW(NULL, FALSE, FALSE, NULL);
+      if (!win_narrator_event) {
+        win_narrator_close_key();
+        return;
+      }
+    }
+    if (!win_narrator_wait) {
+      if (!RegisterWaitForSingleObject(&win_narrator_wait, win_narrator_event, win_narrator_cb,
+                                       (PVOID)win_narrator_gen, INFINITE, WT_EXECUTEDEFAULT)) {
+        win_narrator_wait = NULL;
+        win_narrator_close_key();
+        return;
+      }
+    }
+    BOOL subtree = (win_narrator_level == 2) ? TRUE : FALSE;
+    DWORD filter = (win_narrator_level == 1) ? REG_NOTIFY_CHANGE_NAME
+                                             : (REG_NOTIFY_CHANGE_LAST_SET | REG_NOTIFY_CHANGE_NAME);
+    InterlockedExchange(&win_narrator_fired, 0);
+    if (RegNotifyChangeKeyValue(win_narrator_key, subtree, filter, win_narrator_event, TRUE) != ERROR_SUCCESS) {
+      win_narrator_close_key();
+      return;
+    }
+    // Re-probe immediately after arming to close any TOCTOU window where a deeper key appeared before arming.
+    if (win_narrator_level < 3) {
+      HKEY deeper = NULL;
+      int deeper_level = win_narrator_probe_key(&deeper);
+      if (deeper) RegCloseKey(deeper);
+      if (deeper_level > win_narrator_level) {
+        win_narrator_close_key();
+        continue;
+      }
+    }
+    win_narrator_armed = 1;
+    return;
+  }
+  win_narrator_armed = (win_narrator_key != NULL) ? 1 : 0;
+}
+
+static void win_sr_refresh(int rearm_watch) {
+  if (rearm_watch || !win_narrator_armed) {
+    win_narrator_arm_on_ui();
+  }
+  BOOL sr = FALSE;
+  if (SystemParametersInfoW(SPI_GETSCREENREADER, 0, &sr, 0) && sr) {
+    win_sr_cached = 1;
+    return;
+  }
+  DWORD running = 0, n = sizeof running;
+  if (RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Narrator\\NoRoam", L"RunningState", RRF_RT_REG_DWORD, NULL,
+                   &running, &n) == ERROR_SUCCESS &&
+      running != 0) {
+    win_sr_cached = 1;
+    return;
+  }
+  win_sr_cached = 0;
+}
+
+// Whether a Windows screen reader is active (@hostapi.screen_reader_on): checks SPI_GETSCREENREADER (NVDA/JAWS)
+// or Narrator's NoRoam\RunningState DWORD; cached for zero per-frame overhead when armed, with self-healing fallback.
+int32_t mb_host_screen_reader_on(void) {
+  if (!win_narrator_claim_ui() && (!win_narrator_armed || win_sr_cached < 0)) {
+    win_sr_refresh(0);
+  }
+  return win_sr_cached > 0 ? 1 : 0;
+}
+
 // (no heat of the machine Windows tells an app of: never slowed)
 int32_t mb_host_thermal_throttled(void) { return 0; }
 
@@ -2350,6 +2724,12 @@ double mb_host_thread_cpu_ms(void) {
   ULARGE_INTEGER k = {.LowPart = kernel.dwLowDateTime, .HighPart = kernel.dwHighDateTime};
   ULARGE_INTEGER u = {.LowPart = user.dwLowDateTime, .HighPart = user.dwHighDateTime};
   return (double)(k.QuadPart + u.QuadPart) / 10000.0;
+}
+
+// The display's refresh rate in Hz (@hostapi.display_hz; 0: unknown).
+double mb_host_display_hz(void) {
+  double period = display_period();
+  return period > 0.0 ? 1000.0 / period : 0.0;
 }
 
 double mb_host_mem_bytes(void) {
@@ -2386,8 +2766,10 @@ int32_t mb_host_save_file(moonbit_string_t name, moonbit_bytes_t data);  // belo
 #pragma comment(lib, "shell32.lib")
 #pragma comment(lib, "uuid.lib")
 
-// A file shown chosen in its folder in Explorer (@hostapi.reveal_file: 在资源管理器中显示), or whether that can be
-// done here (go 0): it can. Only a file that is there; a scripted run (MBUI_SCRIPT) says it on the log alone.
+// A file shown chosen in its folder in Explorer (@hostapi.reveal_file: Reveal in Explorer), or whether that can be
+// done here (go 0): it can. Synchronous existence check stays by contract so missing files return 0 immediately; the
+// Explorer/Shell COM work runs on the shared serial STA launch worker (with URL launches) so the UI thread never
+// blocks. Scripted runs (MBUI_SCRIPT, MBUI_DRIVE, MBUI_DRIVE_B64) log alone.
 int32_t mb_host_reveal_file(moonbit_string_t s, int32_t go) {
   if (!go) return 1;
   int n = Moonbit_array_length(s);
@@ -2399,17 +2781,10 @@ int32_t mb_host_reveal_file(moonbit_string_t s, int32_t go) {
   int ok = 0;
   if (GetFileAttributesW(w) != INVALID_FILE_ATTRIBUTES) {
     mb_host_log(s);
-    if (getenv("MBUI_SCRIPT")) {
+    if (getenv("MBUI_SCRIPT") || getenv("MBUI_DRIVE") || getenv("MBUI_DRIVE_B64")) {
       ok = 1;
     } else {
-      PIDLIST_ABSOLUTE item = ILCreateFromPathW(w);
-      if (item) {
-        // (COM on this thread for the shell, as it may not be yet; a mode it already has is kept)
-        HRESULT com = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
-        ok = SUCCEEDED(SHOpenFolderAndSelectItems(item, 0, NULL, 0));
-        if (SUCCEEDED(com)) CoUninitialize();
-        ILFree(item);
-      }
+      ok = mb_win_reveal_file(w);
     }
   }
   free(w);
