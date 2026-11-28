@@ -1180,12 +1180,11 @@ fn FieldLaid::size_set(self : FieldLaid, w : Option[Double], set : Array[WordsSe
   let (tw, th) = editor_words_laid(self.words, z.font_size, Node::new().weight, match w {
     Some(w) => w
     Option::None => 1.0e9
-  }, z.wrap, if self.trim { 0.0 } else { z.line }, self.trim, set=set)
-  let min_h = if self.trim && self.min_lines <= 1 { 0.0 } else { z.least_h(self.min_lines, self.max_lines) }
+  }, z.wrap, z.line, self.trim, set=set)
   (match w {
     Some(w) => w
     Option::None => tw
-  }, dclamp(th, min_h, z.max_h))
+  }, dclamp(th, z.least_h(self.min_lines, self.max_lines), z.max_h))
 }
 
 ///|

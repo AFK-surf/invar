@@ -666,19 +666,24 @@ test "field_prod 01: colors_by reactively updates all 4 coloring points" {
   t.dispose()
 }
 
-test "field_prod 02: trim trims line-box height while preserving raw submitted value" {
+test "field_prod 02: trim preserves requested line height without spurious bottom fade and keeps raw value" {
   let fld_norm = Field::new(text="  keep spaces  ")
   let fld_trim = Field::new(text="  keep spaces  ")
   let got_sub = ref_new("")
+  let c_ink = c64(0x1122, 0x33FF)
+  let c_ph = c64(0x4455, 0x66FF)
+  let c_car = c64(0x00AA, 0xEEFF)
   let t = Tester::tree(
     fn(root : view::View) {
-      let _ = field(root, fld_norm, font_size=15.0, max_lines=1, trim=false, label="Norm")
+      let _ = field(root, fld_norm, font_size=15.0, line=24.0, max_lines=1, trim=false, label="Norm")
       let _ = field(
         root,
         fld_trim,
         font_size=15.0,
+        line=24.0,
         max_lines=1,
         trim=true,
+        colors_by=fn() { (c_ink, c_ph, c_car) },
         submitted=fn(s : String) { got_sub.v = s },
         label="Trim",
       )
@@ -688,11 +693,33 @@ test "field_prod 02: trim trims line-box height while preserving raw submitted v
   )
   let h_norm = field_drawn_h(fld_norm)
   let h_trim = field_drawn_h(fld_trim)
-  debug_assert(h_trim < h_norm, "trim=true produces tighter line-box height (\{h_trim} < \{h_norm})")
+  debug_assert(h_trim == h_norm, "trim=true preserves explicit line height >= asc+desc (\{h_trim} == \{h_norm})")
   fld_trim.focus()
+  t.frame(ms=16.0)
+  let sc = t.scene()
+  let car_idx = find_rect_index_by_rgb(sc, c_car)
+  debug_assert(car_idx >= 0, "focused trim=true field emits caret rect")
+  let car_b = car_idx * inst_size
+  debug_assert(sc.inst[car_b + 55] == 0.0, "caret bottom fade length must be 0.0 (got \{sc.inst[car_b + 55]})")
+  let mut k = 0
+  while k < sc.ninst {
+    let b = k * inst_size
+    debug_assert(sc.inst[b + 53] == 0.0 && sc.inst[b + 55] == 0.0, "no vertical fade on non-overflowing field instance \{k}")
+    k += 1
+  }
   let _ = view_key(key_enter, 0)
   debug_assert(got_sub.v == "  keep spaces  ", "trim preserves raw submitted whitespace verbatim")
   t.dispose()
+
+  // Direct set_line check: when line < asc+desc with px=true, trim=true keeps exact font reach
+  // (pitch + extra == asc + desc) without symmetric odd-pixel padding; when line >= asc+desc,
+  // trim=true preserves the requested line height with extra == 0.0.
+  let (lh_fit, _, extra_fit) = set_line(24.0, 14.0, 4.0, 2.0, true, trim=true)
+  debug_assert(lh_fit == 24.0 && extra_fit == 0.0, "trim=true preserves line >= asc+desc (\{lh_fit}, extra=\{extra_fit})")
+  let (lh_norm, _, extra_norm) = set_line(14.5, 14.0, 4.0, 2.0, true, trim=false)
+  let (lh_trim, _, extra_trim) = set_line(14.5, 14.0, 4.0, 2.0, true, trim=true)
+  debug_assert(lh_trim == lh_norm && lh_trim + extra_trim == 18.0, "trim=true caps overflow height to asc+desc (\{lh_trim} + \{extra_trim})")
+  debug_assert(extra_norm > extra_trim, "px=true trim=false pads odd missing pixels beyond trim=true (\{extra_norm} > \{extra_trim})")
 }
 
 test "field_prod 03: words=true uses runs path with face_text" {
