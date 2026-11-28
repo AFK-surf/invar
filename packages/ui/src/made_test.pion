@@ -1,0 +1,461 @@
+// Regression tests for made_each O(1) map reconciliation, platform-gated editor shortcuts,
+// and frosted sharing tail tracking.
+
+import "paint"
+import "signals"
+import "view"
+
+test "made_each: add, in-place signal update without rebuild, reorder, and removal cleanup" {
+  let items = signals::signal([(1, "alpha"), (2, "beta")])
+  let created : Array[Int] = []
+  let row_signals : Array[(Int, signals::Signal[(Int, String)])] = []
+  let make_kids = made_each(
+    fn() { items.get() },
+    fn(it : (Int, String)) { it.0 },
+    fn(sig : signals::Signal[(Int, String)]) {
+      let init = sig.untracked()
+      created.push(init.0)
+      row_signals.push((init.0, sig))
+      made_box(fn(c : Ctx) {
+        let cur = sig.get()
+        c.text(cur.1)
+      })
+    },
+  )
+
+  // Initial creation
+  let kids1 = make_kids()
+  debug_assert(kids1.length() == 2, "initial made_each produces 2 rows")
+  debug_assert(created.length() == 2 && created[0] == 1 && created[1] == 2, "created keys [1, 2]")
+  let m1 = kids1[0]
+  let m2 = kids1[1]
+
+  // In-place update + add key 3: existing Made instances must be reused, signals updated
+  items.set([(1, "alpha-v2"), (2, "beta-v2"), (3, "gamma")])
+  let kids2 = make_kids()
+  debug_assert(kids2.length() == 3, "after add produces 3 rows")
+  debug_assert(created.length() == 3 && created[2] == 3, "only key 3 created")
+  debug_assert(physical_equal(kids2[0], m1), "key 1 Made reused in place")
+  debug_assert(physical_equal(kids2[1], m2), "key 2 Made reused in place")
+  debug_assert(row_signals[0].1.untracked().1 == "alpha-v2", "key 1 signal updated in place")
+  debug_assert(row_signals[1].1.untracked().1 == "beta-v2", "key 2 signal updated in place")
+  let m3 = kids2[2]
+
+  // Reorder [3, 1] and remove key 2: order follows items(), removed row is let_go
+  items.set([(3, "gamma-v2"), (1, "alpha-v3")])
+  let kids3 = make_kids()
+  debug_assert(kids3.length() == 2, "after remove produces 2 rows")
+  debug_assert(created.length() == 3, "reorder/remove creates no new rows")
+  debug_assert(physical_equal(kids3[0], m3), "first row is now key 3")
+  debug_assert(physical_equal(kids3[1], m1), "second row is now key 1")
+  debug_assert(row_signals[0].1.untracked().1 == "alpha-v3", "key 1 signal updated after reorder")
+  debug_assert(row_signals[2].1.untracked().1 == "gamma-v2", "key 3 signal updated after reorder")
+
+  // Re-adding removed key 2 creates a fresh Made instance (old entry was removed)
+  items.set([(2, "beta-new")])
+  let kids4 = make_kids()
+  debug_assert(kids4.length() == 1, "single re-added row")
+  debug_assert(created.length() == 4 && created[3] == 2, "re-added key 2 creates fresh row")
+  debug_assert(!physical_equal(kids4[0], m2), "re-added key 2 does not reuse removed Made")
+
+  // Clean up remaining
+  items.set([])
+  let kids5 = make_kids()
+  debug_assert(kids5.length() == 0, "empty items yields 0 rows")
+}
+
+test "editor: platform-gated shortcuts preserve Apple Ctrl+A and support Cmd+A / Ctrl+A" {
+  // Apple macOS (platform=0): Ctrl+A must NOT hijack into select-all; Cmd+A selects all
+  let fld_mac = Field::new(text="Hello World")
+  let t_mac = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.box(fn(b : view::View) {
+        let _ = b.width(view::Live::Is(Some(240.0)))
+        let _ = field(b, fld_mac, max_lines=2, font_size=15.0, line=22.0, label="MacField")
+      })
+    },
+    platform=0,
+  )
+  fld_mac.focus()
+  fld_mac.pick(5, 5)
+  t_mac.frame(ms=16.0)
+  // Raw Ctrl+A on macOS must not trigger select-all
+  t_mac.key(key_of_char('a'), mods=mod_ctrl)
+  let (ca, cb) = fld_mac.selection()
+  debug_assert(!(ca == 0 && cb == 11), "macOS Ctrl+A must not hijack into select-all, got (\{ca}, \{cb})")
+  // Cocoa-translated Ctrl+A (key_code_paragraph_start) moves caret to start of line without selecting
+  t_mac.key(key_code_paragraph_start, mods=0)
+  let (pa, pb) = fld_mac.selection()
+  debug_assert(pa == 0 && pb == 0, "macOS paragraph-start moves caret to 0 without selecting, got (\{pa}, \{pb})")
+  // Cmd+A on macOS selects all
+  t_mac.key(key_of_char('a'), mods=mod_cmd)
+  let (ma, mb) = fld_mac.selection()
+  debug_assert(ma == 0 && mb == 11, "macOS Cmd+A selects all (0, 11), got (\{ma}, \{mb})")
+  // Cmd+Ctrl+A on macOS is forbidden and must not select all
+  fld_mac.pick(3, 3)
+  t_mac.key(key_of_char('a'), mods=mod_cmd | mod_ctrl)
+  let (fa, fb) = fld_mac.selection()
+  debug_assert(fa == 3 && fb == 3, "macOS Cmd+Ctrl+A must not select all, got (\{fa}, \{fb})")
+  t_mac.dispose()
+
+  // Apple iOS (platform=1): Ctrl+A must NOT select all; Cmd+A selects all
+  let fld_ios = Field::new(text="Hello World")
+  let t_ios = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.box(fn(b : view::View) {
+        let _ = b.width(view::Live::Is(Some(240.0)))
+        let _ = field(b, fld_ios, max_lines=2, font_size=15.0, line=22.0, label="IosField")
+      })
+    },
+    platform=1,
+  )
+  fld_ios.focus()
+  fld_ios.pick(5, 5)
+  t_ios.frame(ms=16.0)
+  t_ios.key(key_of_char('a'), mods=mod_ctrl)
+  let (ia, ib) = fld_ios.selection()
+  debug_assert(!(ia == 0 && ib == 11), "iOS Ctrl+A must not hijack into select-all")
+  t_ios.key(key_of_char('a'), mods=mod_cmd)
+  let (ima, imb) = fld_ios.selection()
+  debug_assert(ima == 0 && imb == 11, "iOS Cmd+A selects all (0, 11)")
+  t_ios.dispose()
+
+  // Non-Apple Windows (platform=3): Ctrl+A selects all; Cmd+A does not
+  let fld_win = Field::new(text="Hello World")
+  let t_win = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.box(fn(b : view::View) {
+        let _ = b.width(view::Live::Is(Some(240.0)))
+        let _ = field(b, fld_win, max_lines=2, font_size=15.0, line=22.0, label="WinField")
+      })
+    },
+    platform=3,
+  )
+  fld_win.focus()
+  fld_win.pick(5, 5)
+  t_win.frame(ms=16.0)
+  t_win.key(key_of_char('a'), mods=mod_cmd)
+  let (wma, wmb) = fld_win.selection()
+  debug_assert(wma == 5 && wmb == 5, "Windows Cmd+A must not select all, got (\{wma}, \{wmb})")
+  t_win.key(key_of_char('a'), mods=mod_ctrl)
+  let (wca, wcb) = fld_win.selection()
+  debug_assert(wca == 0 && wcb == 11, "Windows Ctrl+A selects all (0, 11), got (\{wca}, \{wcb})")
+  t_win.dispose()
+}
+
+test "glass: frosted sharing in liquid mode tracks frost_has_tail" {
+  let base_frost = paint::Glass::frosted(blur=12.0, tint=0xFFFFFF80L, solid=0xFFFFFFFFL)
+  let shared_frost = paint::Glass::frosted(blur=12.0, tint=0xFFFFFF80L, solid=0xFFFFFFFFL, shares_capture=true)
+  let t = Tester::tree(fn(root : view::View) {
+    let _ = root.box(fn(b : view::View) {
+      let _ = b.width(view::Live::Is(Some(300.0))).height(view::Live::Is(Some(200.0)))
+      let _ = b.box(fn(g1 : view::View) {
+        let _ = g1.width(view::Live::Is(Some(100.0))).height(view::Live::Is(Some(40.0)))
+          .glass(view::Live::Is(Some(base_frost)))
+      })
+      // Intervening solid box breaks adjacent run so g2 must take the explicit sharing branch
+      let _ = b.box(fn(sep : view::View) {
+        let _ = sep.width(view::Live::Is(Some(10.0))).height(view::Live::Is(Some(10.0)))
+          .bg(0x00000010L)
+      })
+      let _ = b.box(fn(g2 : view::View) {
+        let _ = g2.width(view::Live::Is(Some(100.0))).height(view::Live::Is(Some(40.0)))
+          .glass(view::Live::Is(Some(shared_frost)))
+      })
+    })
+  })
+  t.frame(ms=16.0)
+  let sc = t.scene()
+  let caps : Array[Double] = []
+  let mut i = 0
+  while i < sc.ninst {
+    let base = i * inst_size
+    if sc.inst[base + 5] == 5.0 {
+      caps.push(sc.inst[base + 20])
+    }
+    i += 1
+  }
+  debug_assert(caps.length() == 2, "expected 2 frosted glass instances, got \{caps.length()}")
+  debug_assert(caps[0] < 0.0 && caps[0] == caps[1], "non-tailed frosted sharing reuses capture (\{caps[0]} vs \{caps[1]})")
+  t.dispose()
+}
+
+test "glass: tailed intervening liquid bubble blocks explicit frosted sharing" {
+  let base_frost = paint::Glass::frosted(blur=12.0, tint=0xFFFFFF80L, solid=0xFFFFFFFFL)
+  let tailed_liquid = paint::Glass::liquid(blur=2.0, merge=0.0, tail=1)
+  let shared_frost = paint::Glass::frosted(blur=12.0, tint=0xFFFFFF80L, solid=0xFFFFFFFFL, shares_capture=true)
+  let t = Tester::tree(fn(root : view::View) {
+    let _ = root.box(fn(b : view::View) {
+      let _ = b.width(view::Live::Is(Some(300.0))).height(view::Live::Is(Some(240.0)))
+      let _ = b.box(fn(g1 : view::View) {
+        let _ = g1.over_at(view::Live::Is((Some(20.0), Some(0.0), None, None)))
+          .width(view::Live::Is(Some(100.0))).height(view::Live::Is(Some(40.0)))
+          .glass(view::Live::Is(Some(base_frost)))
+      })
+      // Tailed liquid bubble 4pt above g2; its +8pt tail pad overlaps g2
+      let _ = b.box(fn(mid : view::View) {
+        let _ = mid.over_at(view::Live::Is((Some(20.0), Some(40.0), None, None)))
+          .width(view::Live::Is(Some(100.0))).height(view::Live::Is(Some(40.0)))
+          .glass(view::Live::Is(Some(tailed_liquid)))
+      })
+      let _ = b.box(fn(g2 : view::View) {
+        let _ = g2.over_at(view::Live::Is((Some(20.0), Some(84.0), None, None)))
+          .width(view::Live::Is(Some(100.0))).height(view::Live::Is(Some(40.0)))
+          .glass(view::Live::Is(Some(shared_frost)))
+      })
+    })
+  })
+  t.frame(ms=16.0)
+  let sc = t.scene()
+  let caps : Array[Double] = []
+  let mut i = 0
+  while i < sc.ninst {
+    let base = i * inst_size
+    if sc.inst[base + 5] == 5.0 {
+      caps.push(sc.inst[base + 20])
+    }
+    i += 1
+  }
+  debug_assert(caps.length() == 2, "expected 2 frosted glass instances, got \{caps.length()}")
+  debug_assert(caps[0] != caps[1], "tailed intervening liquid bubble must block frosted sharing (\{caps[0]} vs \{caps[1]})")
+  t.dispose()
+}
+
+test "glass: raise_ranges moving earlier tailed bubble into frost_run blocks later sharing" {
+  let c = Ctx::new()
+  reset_glass()
+  c.glass_frame()
+  let tailed_liquid = paint::Glass::liquid(blur=2.0, merge=0.0, tail=1)
+  let base_frost = paint::Glass::frosted(blur=12.0, tint=0xFFFFFF80L, solid=0xFFFFFFFFL)
+  let shared_frost = paint::Glass::frosted(blur=12.0, tint=0xFFFFFF80L, solid=0xFFFFFFFFL, shares_capture=true)
+
+  // index 0: tailed liquid bubble at y=40..80 (initially before frost_first)
+  c.glass_inst(20.0, 40.0, 100.0, 40.0, 12.0, tailed_liquid, 1.0)
+  c.glass_capture(0, true, false)
+  // index 1: base frost at y=0..40 (starts frost_run at frost_first=1)
+  c.glass_inst(20.0, 0.0, 100.0, 40.0, 12.0, base_frost, 1.0)
+  c.glass_capture(1, false, false)
+  // index 2: non-overlapping sharing frost at y=140..180 (reuses frost_run)
+  c.glass_inst(20.0, 140.0, 100.0, 40.0, 12.0, shared_frost, 1.0)
+  c.glass_capture(2, false, true)
+  debug_assert(c.inst[1 * inst_size + 20] == c.inst[2 * inst_size + 20], "first two frosts share capture before raise_ranges")
+
+  // Reorder: lift index 0's tailed bubble to index 2 (after frosts, inside [frost_first, 3))
+  c.raise_ranges([(0, 1)])
+  // index 3: sharing frost at y=84..124 (4pt below lifted tailed bubble; +8pt tail overlaps!)
+  c.glass_inst(20.0, 84.0, 100.0, 40.0, 12.0, shared_frost, 1.0)
+  c.glass_capture(3, false, true)
+  debug_assert(c.inst[3 * inst_size + 20] != c.inst[0 * inst_size + 20], "lifted tailed bubble must block sharing for index 3")
+  reset_glass()
+}
+
+test "glass: draw_drawing replaying tailed bubble blocks subsequent sharing frost" {
+  let c = Ctx::new()
+  c.nodes.push(Node::new())
+  let _ = push_clip_r(0.0, 0.0, 300.0, 260.0, (0.0, 0.0, 0.0, 0.0), (0.0, 0.0, 0.0, 0.0))
+  reset_glass()
+  c.glass_frame()
+  let tailed_liquid = paint::Glass::liquid(blur=2.0, merge=0.0, tail=1)
+  let base_frost = paint::Glass::frosted(blur=12.0, tint=0xFFFFFF80L, solid=0xFFFFFFFFL)
+  let shared_frost = paint::Glass::frosted(blur=12.0, tint=0xFFFFFF80L, solid=0xFFFFFFFFL, shares_capture=true)
+
+  // Record a tailed liquid bubble into a saved Drawing (y=70..110)
+  c.glass_inst(20.0, 70.0, 100.0, 40.0, 12.0, tailed_liquid, 1.0)
+  c.glass_capture(0, true, false)
+  let saved = Drawing::new()
+  for q in 0..<inst_size {
+    saved.insts.push(c.inst[q])
+  }
+  saved.x = 20.0
+  saved.y = 70.0
+  saved.w = 100.0
+  saved.h = 40.0
+
+  // New frame: base frost (index 0, y=10..50) -> replayed tailed Drawing (index 1, y=70..110) -> sharing frost (index 2, y=114..154)
+  c.ninst = 0
+  c.glass_frame()
+  c.glass_inst(20.0, 10.0, 100.0, 40.0, 12.0, base_frost, 1.0)
+  c.glass_capture(0, false, false)
+  c.draw_drawing(saved, 0, look())
+  c.glass_inst(20.0, 114.0, 100.0, 40.0, 12.0, shared_frost, 1.0)
+  c.glass_capture(2, false, true)
+  debug_assert(inst_tail_pad(c.inst, inst_size) == 8.0, "replayed Drawing instance preserves 8pt tail pad")
+  debug_assert(c.inst[20] != c.inst[2 * inst_size + 20], "draw_drawing replayed tailed bubble must block sharing for index 2")
+  pop_clip()
+  reset_glass()
+}
+
+test "glass: over_scrim lifting tailed liquid bubble blocks subsequent sharing frost" {
+  let tailed_liquid = paint::Glass::liquid(blur=2.0, merge=0.0, tail=1)
+  let base_frost = paint::Glass::frosted(blur=12.0, tint=0xFFFFFF80L, solid=0xFFFFFFFFL)
+  let shared_frost = paint::Glass::frosted(blur=12.0, tint=0xFFFFFF80L, solid=0xFFFFFFFFL, shares_capture=true)
+  let t = Tester::tree(fn(root : view::View) {
+    let _ = root.box(fn(b : view::View) {
+      let _ = b.width(view::Live::Is(Some(300.0))).height(view::Live::Is(Some(260.0)))
+      // Earlier over_scrim tailed liquid bubble (lifted above scrim_under)
+      let _ = b.box(fn(lifted : view::View) {
+        let _ = lifted.over_at(view::Live::Is((Some(20.0), Some(40.0), None, None)))
+          .width(view::Live::Is(Some(100.0))).height(view::Live::Is(Some(40.0)))
+          .over_scrim(view::Live::Is(true))
+          .glass(view::Live::Is(Some(tailed_liquid)))
+        let _ = lifted.box(fn(child : view::View) {
+          let _ = child.width(view::Live::Is(Some(20.0))).height(view::Live::Is(Some(20.0)))
+        })
+      })
+      // Two non-overlapping frosts below scrim
+      let _ = b.box(fn(g1 : view::View) {
+        let _ = g1.over_at(view::Live::Is((Some(20.0), Some(0.0), None, None)))
+          .width(view::Live::Is(Some(100.0))).height(view::Live::Is(Some(40.0)))
+          .glass(view::Live::Is(Some(base_frost)))
+      })
+      let _ = b.box(fn(g2 : view::View) {
+        let _ = g2.over_at(view::Live::Is((Some(20.0), Some(150.0), None, None)))
+          .width(view::Live::Is(Some(100.0))).height(view::Live::Is(Some(40.0)))
+          .glass(view::Live::Is(Some(shared_frost)))
+      })
+      // scrim_under container with a 3rd sharing frost 4pt below the lifted tailed bubble
+      let _ = b.box(fn(scrim : view::View) {
+        let _ = scrim.over(view::Live::Is(true))
+          .scrim_under()
+          .ground(view::Live::Is(0x00000040L))
+        let _ = scrim.box(fn(g3 : view::View) {
+          let _ = g3.over_at(view::Live::Is((Some(20.0), Some(84.0), None, None)))
+            .width(view::Live::Is(Some(100.0))).height(view::Live::Is(Some(40.0)))
+            .glass(view::Live::Is(Some(shared_frost)))
+        })
+      })
+    })
+  })
+  t.frame(ms=16.0)
+  let sc = t.scene()
+  let caps : Array[Double] = []
+  let mut i = 0
+  while i < sc.ninst {
+    let base = i * inst_size
+    if sc.inst[base + 5] == 5.0 {
+      caps.push(sc.inst[base + 20])
+    }
+    i += 1
+  }
+  debug_assert(caps.length() == 3, "expected 3 frosted glass instances, got \{caps.length()}")
+  debug_assert(caps[0] == caps[1], "first two frosts share capture (\{caps[0]} vs \{caps[1]})")
+  debug_assert(caps[1] != caps[2], "over_scrim lifted tailed bubble must block sharing for 3rd frost (\{caps[1]} vs \{caps[2]})")
+  t.dispose()
+}
+
+test "made_each: reverse let_go order, NaN non-reflexive key eviction, and removal cleanup" {
+  // 1. [1, 2, 3] -> [] must run let_go in reverse order [3, 2, 1]
+  let rev_items = signals::signal([1, 2, 3])
+  let disposed : Array[Int] = []
+  let t_rev = Tester::new(fn(c : Ctx) {
+    c.made("rev_cleanup", fn() {
+      made_holding(
+        fn(c2 : Ctx) { c2.box(style=css("w=Full"), fn() { () }) },
+        made_each(
+          fn() { rev_items.get() },
+          fn(k : Int) { k },
+          fn(sig : signals::Signal[Int]) {
+            let k = sig.untracked()
+            sig.on_unwatched(fn() { disposed.push(k) })
+            made_box(fn(c3 : Ctx) {
+              let v = sig.get()
+              c3.box(id=c3.id("rev-\{v}"), fn() { () })
+            })
+          },
+        ),
+      )
+    })
+  })
+  t_rev.frame(ms=16.0)
+  debug_assert(disposed.length() == 0, "no rows disposed while active")
+  rev_items.set([])
+  t_rev.frame(ms=16.0)
+  debug_assert(
+    disposed.length() == 3 && disposed[0] == 3 && disposed[1] == 2 && disposed[2] == 1,
+    "made_each let_go order must be [3, 2, 1], got len=\{disposed.length()}",
+  )
+  t_rev.dispose()
+
+  // 2. Single and full removal release watches & press handlers cleanly
+  let items = signals::signal([1, 2, 3])
+  let created_mades : Array[Made] = []
+  let t = Tester::new(fn(c : Ctx) {
+    c.made("nan_and_cleanup", fn() {
+      made_holding(
+        fn(c2 : Ctx) { c2.box(style=css("w=Full"), fn() { () }) },
+        made_each(
+          fn() { items.get() },
+          fn(k : Int) { k },
+          fn(sig : signals::Signal[Int]) {
+            let m = made_box(fn(c3 : Ctx) {
+              let v = sig.get()
+              c3.box(id=c3.id("row-\{v}"), fn() { () })
+            }).on_press(fn() { () })
+            created_mades.push(m)
+            m
+          },
+        ),
+      )
+    })
+  })
+  t.frame(ms=16.0)
+  debug_assert(created_mades.length() == 3, "created 3 rows")
+  debug_assert(made_presses.length() == 3, "3 press handlers registered")
+
+  // Remove single middle item [1, 3]
+  items.set([1, 3])
+  t.frame(ms=16.0)
+  debug_assert(created_mades[1].node is Option::None, "removed row 2 unlinked immediately")
+  debug_assert(made_presses.length() == 2, "removed row 2 press handler cleared")
+
+  // Remove all remaining [1, 3] -> []
+  items.set([])
+  t.frame(ms=16.0)
+  debug_assert(created_mades[0].node is Option::None && created_mades[2].node is Option::None, "all removed rows unlinked")
+  debug_assert(made_presses.length() == 0, "all press handlers cleared on empty")
+  t.dispose()
+
+  // 2. Double::NaN (k != k) must evict previous entry each run without accumulating
+  let nan = Double::from_bits(0x7ff8000000000000L)
+  let nan_items : signals::Signal[Array[(Double, Int)]] = signals::signal([(nan, 1)])
+  let nan_mades : Array[Made] = []
+  let t2 = Tester::new(fn(c : Ctx) {
+    c.made("nan_keys", fn() {
+      made_holding(
+        fn(c2 : Ctx) { c2.box(style=css("w=Full"), fn() { () }) },
+        made_each(
+          fn() { nan_items.get() },
+          fn(it : (Double, Int)) { it.0 },
+          fn(sig : signals::Signal[(Double, Int)]) {
+            let m = made_box(fn(c3 : Ctx) {
+              let v = sig.get()
+              c3.box(id=c3.id("nan-\{v.1}"), fn() { () })
+            }).on_press(fn() { () })
+            nan_mades.push(m)
+            m
+          },
+        ),
+      )
+    })
+  })
+  t2.frame(ms=16.0)
+  debug_assert(nan_mades.length() == 1 && made_presses.length() == 1, "NaN round 1: 1 active row")
+
+  nan_items.set([(nan, 2)])
+  t2.frame(ms=16.0)
+  debug_assert(nan_mades.length() == 2, "NaN round 2 created 1 new row")
+  debug_assert(nan_mades[0].node is Option::None, "NaN round 1 row evicted immediately")
+  debug_assert(made_presses.length() == 1, "NaN round 2 keeps only 1 live press handler (no leak)")
+
+  nan_items.set([(nan, 3)])
+  t2.frame(ms=16.0)
+  debug_assert(nan_mades.length() == 3, "NaN round 3 created 1 new row")
+  debug_assert(nan_mades[1].node is Option::None, "NaN round 2 row evicted immediately")
+  debug_assert(made_presses.length() == 1, "NaN round 3 keeps only 1 live press handler (no leak)")
+
+  nan_items.set([])
+  t2.frame(ms=16.0)
+  debug_assert(nan_mades[2].node is Option::None, "NaN round 3 row evicted on empty")
+  debug_assert(made_presses.length() == 0, "all NaN rows cleaned up on empty")
+  t2.dispose()
+}

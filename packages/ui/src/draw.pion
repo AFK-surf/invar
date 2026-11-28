@@ -1256,6 +1256,7 @@ fn Ctx::transform_insts(self : Ctx, i0 : Int, i1 : Int, ox : Double, oy : Double
     if scales {
       a[b + 2] = a[b + 2] * sx
       a[b + 3] = a[b + 3] * sy
+      // INVAR-EXT: inset scaled vector-path bounds (kind 11) by 1px per unit scale delta to preserve AA edge alignment
       if a[b + 5] == 11.0 {
         a[b] = a[b] + (sx - 1.0)
         a[b + 1] = a[b + 1] + (sy - 1.0)
@@ -1271,6 +1272,7 @@ fn Ctx::transform_insts(self : Ctx, i0 : Int, i1 : Int, ox : Double, oy : Double
         a[b + 6] = a[b + 6] * sm
         a[b + 7] = a[b + 7] * sm
       } else if a[b + 5] == 6.0 && a[b + 7] > 0.0 {
+        // INVAR-EXT: scale positive liquid-glass blur radius (kind 6) proportionally with transform scale
         a[b + 7] = a[b + 7] * sm
       }
       // a rect's or frosted glass's notch (scene.pion); preserve progressive blur marker (kind 5, slot 22 < 0)
@@ -1390,6 +1392,7 @@ fn turn_insts(a : FixedArray[Double], i0 : Int, i1 : Int, rot : Double, px : Dou
     // p ↦ R(rot)(R(was)(p - q) + q - c) + c = R(all) p + t: about the point that leaves where it is
     let (qx, qy) = (a[b + 33], a[b + 34])
     let all = was + rot
+    // INVAR-EXT: compose pre-rotated rect instances (kind 0, Drawn::turn) by rotating their pivot and translating directly
     if a[b + 5] == 0.0 {
       let (cb, sb) = (dmath::cos(rot), dmath::sin(rot))
       let nx = px + cb * (qx - px) - sb * (qy - py)

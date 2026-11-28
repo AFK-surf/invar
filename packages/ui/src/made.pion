@@ -142,47 +142,83 @@ pub fn Made::on_press(self : Made, f : () -> Unit) -> Made {
 /// What `items` holds, a node each made by `row` from its item as a signal of its own: made as its key (`key`) comes,
 /// kept while it stays (its item set anew there: what reads it filled anew), let go as it goes; in `items`' order.
 pub fn made_each[T : Eq, K : mbt_compat::MbtHash + Eq + mbt_compat::MapKey](items : () -> Array[T], key : (T) -> K, row : (signals::Signal[T]) -> Made) -> () -> Array[Made] {
-  let kept : Array[(K, signals::Signal[T], Made)] = []
+  let kept_list : mbt_compat::Ref[Array[(K, signals::Signal[T], Made)]] = mbt_compat::ref_new([])
+  let kept_idx : mbt_compat::Ref[mbt_compat::OrderedMap[K, Int]] = mbt_compat::ref_new(mbt_compat::ordered_map_new())
   fn() {
     let now = items()
-    let seen : Array[K] = []
+    let cur = kept_list.v
+    let old_len = cur.length()
+    let used : FixedArray[Bool] = FixedArray::make(old_len, false)
     let out : Array[Made] = []
     signals::untracked(fn() {
       for item in now {
         let k = key(item)
-        seen.push(k)
-        let mut found = false
-        for entry in kept {
-          if entry.0 == k {
-            entry.1.set(item)
-            out.push(entry.2)
-            found = true
-            break
+        let reflexive = k == k
+        let idx = if reflexive {
+          match kept_idx.v.get(k) {
+            Some(i) => i
+            Option::None => -1
           }
+        } else {
+          -1
         }
-        if !found {
+        if idx >= 0 {
+          let (_, s, m) = cur[idx]
+          s.set(item)
+          if idx < old_len {
+            used[idx] = true
+          }
+          out.push(m)
+        } else {
           let s = signals::signal(item)
           let m = row(s)
-          kept.push((k, s, m))
+          let ni = cur.length()
+          cur.push((k, s, m))
+          if reflexive {
+            kept_idx.v.set(k, ni)
+          }
           out.push(m)
         }
       }
     })
-    let mut i = kept.length() - 1
-    while i >= 0 {
-      let mut alive = false
-      for sk in seen {
-        if sk == kept[i].0 {
-          alive = true
-          break
+    let mut any_gone = false
+    for i in 0..<old_len {
+      if !used[i] {
+        any_gone = true
+        break
+      }
+    }
+    if any_gone {
+      let next_list : Array[(K, signals::Signal[T], Made)] = []
+      let next_idx : mbt_compat::OrderedMap[K, Int] = mbt_compat::ordered_map_new()
+      let gone : Array[Made] = []
+      for i in 0..<old_len {
+        let entry = cur[i]
+        if used[i] {
+          let ni = next_list.length()
+          next_list.push(entry)
+          if entry.0 == entry.0 {
+            next_idx.set(entry.0, ni)
+          }
+        } else {
+          gone.push(entry.2)
         }
       }
-      if !alive {
-        let gone_m = kept[i].2
-        let _ = mbt_compat::arr_remove(kept, i)
-        gone_m.let_go()
+      for i in old_len..<cur.length() {
+        let entry = cur[i]
+        let ni = next_list.length()
+        next_list.push(entry)
+        if entry.0 == entry.0 {
+          next_idx.set(entry.0, ni)
+        }
       }
-      i -= 1
+      kept_list.v = next_list
+      kept_idx.v = next_idx
+      let mut gi = gone.length() - 1
+      while gi >= 0 {
+        gone[gi].let_go()
+        gi = gi - 1
+      }
     }
     out
   }
