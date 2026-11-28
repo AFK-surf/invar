@@ -255,6 +255,24 @@ fn push_clip(x0 : Double, y0 : Double, x1 : Double, y1 : Double) -> Unit {
 }
 
 ///|
+/// Intersect `(x0, y0, x1, y1)` with the top clip on `clip_stack` and push the result.
+/// Empty or touching intersections (`nx1 <= nx0 || ny1 <= ny0`) push a strictly inverted
+/// square clip `(0, 0, -1, -1)` with zero corner radii so rounded-clip SDFs never paint a
+/// 1px seam along a degenerate edge while preserving `push_clip`/`pop_clip` pairing.
+fn push_clip_intersect(x0 : Double, y0 : Double, x1 : Double, y1 : Double) -> Unit {
+  let k = clip_top()
+  let nx0 = dmax(x0, clip_stack[k])
+  let ny0 = dmax(y0, clip_stack[k + 1])
+  let nx1 = dmin(x1, clip_stack[k + 2])
+  let ny1 = dmin(y1, clip_stack[k + 3])
+  if nx1 <= nx0 || ny1 <= ny0 {
+    push_clip_r(0.0, 0.0, -1.0, -1.0, (0.0, 0.0, 0.0, 0.0), (0.0, 0.0, 0.0, 0.0))
+  } else {
+    push_clip(nx0, ny0, nx1, ny1)
+  }
+}
+
+///|
 /// A clip pushed: its rect (x0 y0 x1 y1), its corners' radii and how smooth each is (top left, then clockwise); its
 /// outer, of the clip it is in and that one's outer, the one whose curves cut into it (the most of it: clip_cutting),
 /// none where neither does: what does not reach it is no outer of it, however far out it is. `outer_kept`: the clip it
@@ -262,10 +280,23 @@ fn push_clip(x0 : Double, y0 : Double, x1 : Double, y1 : Double) -> Unit {
 /// draw.pion; that outer is where it is drawn, apart from it). `outer_whole`: the clip it is in, whole, its outer (a
 /// circle reaching past it: push_circle_clip).
 fn push_clip_r(x0 : Double, y0 : Double, x1 : Double, y1 : Double, r : (Double, Double, Double, Double), sm : (Double, Double, Double, Double), outer_kept? : Bool, outer_whole? : Bool) -> Unit {
+  let k = clip_top()
+  let parent_empty = k >= 0 && (clip_stack[k + 2] <= clip_stack[k] || clip_stack[k + 3] <= clip_stack[k + 1])
+  if parent_empty || x1 <= x0 || y1 <= y0 {
+    clip_stack.push(0.0)
+    clip_stack.push(0.0)
+    clip_stack.push(-1.0)
+    clip_stack.push(-1.0)
+    for _ in 0..<20 {
+      clip_stack.push(0.0)
+    }
+    clip_say_apart(false)
+    clip_say_window(false)
+    return
+  }
   let outer_kept = match outer_kept { Some(__mbt_v) => __mbt_v, None => false }
   let outer_whole = match outer_whole { Some(__mbt_v) => __mbt_v, None => false }
 
-  let k = clip_top()
   let has_outer = clip_has_outer(k)
   // (an outer apart from the clip it is in, where that is laid out (clip_apart): not measured against it, kept unless
   // the clip it is in cuts it; the look's own transform_insts chooses again where it is drawn)

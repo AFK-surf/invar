@@ -125,6 +125,7 @@ typedef struct {
   float *fbuf;
   size_t fcap;
   int32_t kept_count;
+  int kept_presented;
   double kept_r, kept_g, kept_b;
   GLuint ad_tex[2], ad_fb[2];
   int ad_cur, ad_settling;
@@ -134,6 +135,7 @@ typedef struct {
 } RenderWin;
 static RenderWin render_wins[MB_WINS];
 static int render_at;  // the window whose frame gles_render.h holds now
+static int kept_presented;
 
 static void render_take(RenderWin *w) {
   w->fb_w = fb_w, w->fb_h = fb_h, w->cur_w = cur_w, w->cur_h = cur_h, w->cur_scale = cur_scale;
@@ -143,7 +145,7 @@ static void render_take(RenderWin *w) {
   w->dirty_n = dirty_n, w->dirty_whole = dirty_whole, w->dirty_told = dirty_told;
   w->pictures_missing = pictures_missing;
   w->fbuf = fbuf, w->fcap = fcap;
-  w->kept_count = kept_count, w->kept_r = kept_r, w->kept_g = kept_g, w->kept_b = kept_b;
+  w->kept_count = kept_count, w->kept_presented = kept_presented, w->kept_r = kept_r, w->kept_g = kept_g, w->kept_b = kept_b;
   memcpy(w->ad_tex, ad_tex, sizeof ad_tex);
   memcpy(w->ad_fb, ad_fb, sizeof ad_fb);
   w->ad_cur = ad_cur, w->ad_settling = ad_settling;
@@ -159,7 +161,7 @@ static void render_put(const RenderWin *w) {
   dirty_n = w->dirty_n, dirty_whole = w->dirty_whole, dirty_told = w->dirty_told;
   pictures_missing = w->pictures_missing;
   fbuf = w->fbuf, fcap = w->fcap;
-  kept_count = w->kept_count, kept_r = w->kept_r, kept_g = w->kept_g, kept_b = w->kept_b;
+  kept_count = w->kept_count, kept_presented = w->kept_presented, kept_r = w->kept_r, kept_g = w->kept_g, kept_b = w->kept_b;
   memcpy(ad_tex, w->ad_tex, sizeof ad_tex);
   memcpy(ad_fb, w->ad_fb, sizeof ad_fb);
   ad_cur = w->ad_cur, ad_settling = w->ad_settling;
@@ -244,6 +246,7 @@ void mb_render_present(const double *inst, int32_t count, double r, double g, do
   mb_images_upload();
   mb_streams_upload();
   gl_present((double *)inst, count, r, g, b);
+  kept_presented = 1;
 }
 
 void mb_render_set_fixed_dt(double dt) { gl_set_fixed_dt(dt); }
@@ -268,7 +271,7 @@ void mb_host_layer_destroy(int32_t id) {
 
 // (the window's frame is GTK's once drawn: drawn again into a framebuffer of its own)
 int mb_render_snapshot(const char *path) {
-  if (!ready || kept_count <= 0) return 0;
+  if (!ready || !kept_presented || fb_w <= 0 || fb_h <= 0 || kept_count < 0) return 0;
   GLint was = 0;
   glGetIntegerv(GL_FRAMEBUFFER_BINDING, &was);
   draw_kept_read();
@@ -278,7 +281,7 @@ int mb_render_snapshot(const char *path) {
 }
 
 int mb_render_snapshot_transparent(const char *path) {
-  if (!ready || kept_count <= 0) return 0;
+  if (!ready || !kept_presented || fb_w <= 0 || fb_h <= 0 || kept_count < 0) return 0;
   GLint was = 0;
   glGetIntegerv(GL_FRAMEBUFFER_BINDING, &was);
   int prev_over = over_other;

@@ -1127,3 +1127,313 @@ test "film_picture_skips_effect_in_view_held_while_tester_tree_keeps_default" {
   )
   t_default.dispose()
 }
+
+test "film_cut_across_disjoint_and_touching_clip_paints_zero_seam_pixels" {
+  // Disjoint or boundary-touching cut_across under rounded or square ancestor clips must
+  // emit an inverted square clip (zero corner radii) and paint 0 red seam pixels at x=60.
+  host::install()
+  let rounded_cases : Array[Bool] = [false, true]
+  let separated_cases : Array[Bool] = [false, true]
+  let w = 200
+  let h = 140
+  for rounded in rounded_cases {
+    for separated in separated_cases {
+      let cut_end = if separated { 40.0 } else { 60.0 }
+      let path = "/tmp/invar_film_clip_seam_\{process_id()}_\{if rounded { 1 } else { 0 }}_\{if separated { 1 } else { 0 }}.png"
+      // Disable CPU cull so the red leaf instance is actually emitted to the GPU shader with the
+      // intersected clip, proving the shader paints 0 seam pixels on both rounded and square paths.
+      ui::set_view_cull_enabled(false)
+      let ok = picture(
+        fn(root : view::View) -> Unit {
+          let _ = root.box(fn(parent : view::View) -> Unit {
+            let _ = parent
+              .offset(view::Live::Is((60.5, 20.0)))
+              .width(view::Live::Is(Some(80.0)))
+              .height(view::Live::Is(Some(100.0)))
+              .clips(view::Live::Is(true))
+              .ground(view::Live::Is(0x141414FFL))
+            if rounded {
+              let _ = parent.corners(view::Live::Is(Some((10.0, 10.0, 10.0, 10.0))))
+            }
+            let _ = parent.box(fn(child : view::View) -> Unit {
+              let _ = child
+                .offset(view::Live::Is((-60.0, 0.0)))
+                .width(view::Live::Is(Some(80.0)))
+                .height(view::Live::Is(Some(100.0)))
+                .clips(view::Live::Is(true))
+                .cut_across(view::Live::Is(Some((0.0, cut_end))))
+              let _ = child.box(fn(leaf : view::View) -> Unit {
+                let _ = leaf
+                  .width(view::Live::Is(Some(80.0)))
+                  .height(view::Live::Is(Some(100.0)))
+                  .ground(view::Live::Is(0xFF0000FFL))
+              })
+            })
+          })
+        },
+        path=path,
+        w=200.0,
+        h=140.0,
+        scale=1.0,
+        dark=true,
+      )
+      ui::set_view_cull_enabled(true)
+      debug_assert(ok, "film::picture must succeed for rounded=\{rounded} separated=\{separated}")
+      let img_id = hostapi::image_load(path, 256)
+      debug_assert(img_id > 0, "image_load must return positive id")
+      let info = FixedArray::make(4, 0.0)
+      let mut st = hostapi::image_info(img_id, info)
+      let mut tries = 0
+      while st == 0 && tries < 100 {
+        host::pump_main_loop(10.0)
+        st = hostapi::image_info(img_id, info)
+        tries += 1
+      }
+      debug_assert(st == 1, "decoded PNG must reach ready state")
+      let px = FixedArray::make(w * h * 4, 0 as Byte)
+      debug_assert(hostapi::image_pixels(img_id, px), "image_pixels must read back RGBA pixels")
+      hostapi::image_free(img_id)
+      let _ = remove_file(path)
+
+      let mut red_seam = 0
+      let mut y = 40
+      while y < 100 {
+        let off = (y * w + 60) * 4
+        let r = px[off].to_int()
+        let g = px[off + 1].to_int()
+        let b = px[off + 2].to_int()
+        if r > g + 20 && r > b + 20 {
+          red_seam += 1
+        }
+        y += 1
+      }
+      debug_assert(
+        red_seam == 0,
+        "expected 0 red seam pixels at x=60, y=40..<100 for rounded=\{rounded} separated=\{separated}, got \{red_seam}",
+      )
+    }
+  }
+}
+
+test "film_nested_rounded_clip_under_zero_width_cut_across_paints_zero_alpha" {
+  // A nested rounded child clip inside a zero-width cut_across must not resurrect
+  // the empty outer clip via push_box_clip corner radii (pixel (0, 0) alpha must be 0).
+  host::install()
+  let rounded_cases : Array[Bool] = [false, true]
+  let w = 64
+  let h = 64
+  for rounded in rounded_cases {
+    let path = "/tmp/invar_film_nested_empty_clip_\{process_id()}_\{if rounded { 1 } else { 0 }}.png"
+    ui::set_view_cull_enabled(false)
+    let ok = picture(
+      fn(root : view::View) -> Unit {
+        let _ = root.box(fn(outer : view::View) -> Unit {
+          let _ = outer
+            .width(view::Live::Is(Some(64.0)))
+            .height(view::Live::Is(Some(64.0)))
+            .clips(view::Live::Is(true))
+            .cut_across(view::Live::Is(Some((10.0, 10.0))))
+          let _ = outer.box(fn(inner : view::View) -> Unit {
+            let _ = inner
+              .offset(view::Live::Is((0.5, 0.5)))
+              .width(view::Live::Is(Some(64.0)))
+              .height(view::Live::Is(Some(64.0)))
+              .clips(view::Live::Is(true))
+            if rounded {
+              let _ = inner.corners(view::Live::Is(Some((0.25, 0.25, 0.25, 0.25))))
+            }
+            let _ = inner.box(fn(leaf : view::View) -> Unit {
+              let _ = leaf
+                .width(view::Live::Is(Some(64.0)))
+                .height(view::Live::Is(Some(64.0)))
+                .ground(view::Live::Is(0xFF0000FFL))
+            })
+          })
+        })
+      },
+      path=path,
+      w=64.0,
+      h=64.0,
+      scale=1.0,
+      transparent=true,
+    )
+    ui::set_view_cull_enabled(true)
+    debug_assert(ok, "film::picture transparent must succeed for nested rounded=\{rounded}")
+    let img_id = hostapi::image_load(path, 256)
+    debug_assert(img_id > 0, "image_load must return positive id")
+    let info = FixedArray::make(4, 0.0)
+    let mut st = hostapi::image_info(img_id, info)
+    let mut tries = 0
+    while st == 0 && tries < 100 {
+      host::pump_main_loop(10.0)
+      st = hostapi::image_info(img_id, info)
+      tries += 1
+    }
+    debug_assert(st == 1, "decoded PNG must reach ready state")
+    let px = FixedArray::make(w * h * 4, 0 as Byte)
+    debug_assert(hostapi::image_pixels(img_id, px), "image_pixels must read back RGBA pixels")
+    hostapi::image_free(img_id)
+    let _ = remove_file(path)
+
+    let a00 = px[3].to_int()
+    debug_assert(
+      a00 == 0,
+      "nested clip under zero-width cut_across must paint alpha=0 at (0,0) for rounded=\{rounded}, got \{a00}",
+    )
+  }
+}
+
+test "film_fully_culled_empty_scene_exports_transparent_frame_with_zero_seam" {
+  // With default CPU culling enabled and no ancestor background, a sole leaf culled by an
+  // empty clip produces kept_count == 0; offscreen snapshot must still succeed and paint 0 seam pixels.
+  host::install()
+  ui::set_view_cull_enabled(true)
+  let rounded_cases : Array[Bool] = [false, true]
+  let separated_cases : Array[Bool] = [false, true]
+  let w = 200
+  let h = 140
+  for rounded in rounded_cases {
+    for separated in separated_cases {
+      let cut_end = if separated { 40.0 } else { 60.0 }
+      let path = "/tmp/invar_film_empty_culled_\{process_id()}_\{if rounded { 1 } else { 0 }}_\{if separated { 1 } else { 0 }}.png"
+      let ok = picture(
+        fn(root : view::View) -> Unit {
+          let _ = root.box(fn(parent : view::View) -> Unit {
+            let _ = parent
+              .offset(view::Live::Is((60.5, 20.0)))
+              .width(view::Live::Is(Some(80.0)))
+              .height(view::Live::Is(Some(100.0)))
+              .clips(view::Live::Is(true))
+            if rounded {
+              let _ = parent.corners(view::Live::Is(Some((10.0, 10.0, 10.0, 10.0))))
+            }
+            let _ = parent.box(fn(child : view::View) -> Unit {
+              let _ = child
+                .offset(view::Live::Is((-60.0, 0.0)))
+                .width(view::Live::Is(Some(80.0)))
+                .height(view::Live::Is(Some(100.0)))
+                .clips(view::Live::Is(true))
+                .cut_across(view::Live::Is(Some((0.0, cut_end))))
+              let _ = child.box(fn(leaf : view::View) -> Unit {
+                let _ = leaf
+                  .width(view::Live::Is(Some(80.0)))
+                  .height(view::Live::Is(Some(100.0)))
+                  .ground(view::Live::Is(0xFF0000FFL))
+              })
+            })
+          })
+        },
+        path=path,
+        w=200.0,
+        h=140.0,
+        scale=1.0,
+        transparent=true,
+      )
+      debug_assert(ok, "film::picture transparent must succeed for empty culled scene rounded=\{rounded} separated=\{separated}")
+      let img_id = hostapi::image_load(path, 256)
+      debug_assert(img_id > 0, "image_load must return positive id")
+      let info = FixedArray::make(4, 0.0)
+      let mut st = hostapi::image_info(img_id, info)
+      let mut tries = 0
+      while st == 0 && tries < 100 {
+        host::pump_main_loop(10.0)
+        st = hostapi::image_info(img_id, info)
+        tries += 1
+      }
+      debug_assert(st == 1, "decoded PNG must reach ready state")
+      let px = FixedArray::make(w * h * 4, 0 as Byte)
+      debug_assert(hostapi::image_pixels(img_id, px), "image_pixels must read back RGBA pixels")
+      hostapi::image_free(img_id)
+      let _ = remove_file(path)
+
+      let mut red_seam = 0
+      let mut y = 40
+      while y < 100 {
+        let off = (y * w + 60) * 4
+        let r = px[off].to_int()
+        let g = px[off + 1].to_int()
+        let b = px[off + 2].to_int()
+        let a = px[off + 3].to_int()
+        if a > 0 && r > g + 20 && r > b + 20 {
+          red_seam += 1
+        }
+        y += 1
+      }
+      debug_assert(
+        red_seam == 0,
+        "expected 0 red seam pixels for empty culled scene rounded=\{rounded} separated=\{separated}, got \{red_seam}",
+      )
+    }
+  }
+}
+
+test "film_hosted_circle_clip_respects_empty_ancestor_cut" {
+  // Hosted legacy `ui::old` with `look(circle=16.0)` pushes a circle clip via `push_clip_r(..., outer_whole=true)`.
+  // Under a non-empty cut_across (`hidden=false`) it paints the red circle (`opaque > 0`); under a zero-width
+  // empty ancestor cut_across (`hidden=true`), `push_clip_r` propagates the empty ancestor so `opaque == 0`.
+  host::install()
+  let cases : Array[Bool] = [false, true]
+  let w = 64
+  let h = 64
+  for hidden in cases {
+    let path = "/tmp/invar_film_circle_empty_anc_\{process_id()}_\{if hidden { 1 } else { 0 }}.png"
+    let cut_end = if hidden { 10.0 } else { 64.0 }
+    let ok = picture(
+      fn(root : view::View) -> Unit {
+        let _ = root.box(fn(outer : view::View) -> Unit {
+          let _ = outer
+            .width(view::Live::Is(Some(64.0)))
+            .height(view::Live::Is(Some(64.0)))
+            .clips(view::Live::Is(true))
+            .cut_across(view::Live::Is(Some((10.0, cut_end))))
+          let _ = ui::old(outer, fn(c : ui::Ctx) -> Unit {
+            let b = c.box(
+              w=ui::Size::Px(48.0),
+              h=ui::Size::Px(48.0),
+              bg=0xFF0000FFL,
+              fn() -> Unit { () },
+            )
+            c.look_by(b, fn() -> ui::Look { ui::look(circle=16.0) })
+          })
+            .width(view::Live::Is(Some(48.0)))
+            .height(view::Live::Is(Some(48.0)))
+        })
+      },
+      path=path,
+      w=64.0,
+      h=64.0,
+      scale=1.0,
+      transparent=true,
+    )
+    debug_assert(ok, "film::picture transparent must succeed for hosted circle hidden=\{hidden}")
+    let img_id = hostapi::image_load(path, 256)
+    debug_assert(img_id > 0, "image_load must return positive id")
+    let info = FixedArray::make(4, 0.0)
+    let mut st = hostapi::image_info(img_id, info)
+    let mut tries = 0
+    while st == 0 && tries < 100 {
+      host::pump_main_loop(10.0)
+      st = hostapi::image_info(img_id, info)
+      tries += 1
+    }
+    debug_assert(st == 1, "decoded PNG must reach ready state")
+    let px = FixedArray::make(w * h * 4, 0 as Byte)
+    debug_assert(hostapi::image_pixels(img_id, px), "image_pixels must read back RGBA pixels")
+    hostapi::image_free(img_id)
+    let _ = remove_file(path)
+
+    let mut opaque = 0
+    let mut idx = 0
+    while idx < w * h * 4 {
+      if px[idx + 3].to_int() > 0 {
+        opaque += 1
+      }
+      idx += 4
+    }
+    if hidden {
+      debug_assert(opaque == 0, "hosted circle under empty ancestor cut_across must paint 0 opaque pixels, got \{opaque}")
+    } else {
+      debug_assert(opaque > 0, "hosted circle under non-empty cut_across must paint visible circle pixels, got \{opaque}")
+    }
+  }
+}
