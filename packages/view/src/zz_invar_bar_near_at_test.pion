@@ -1,0 +1,105 @@
+// Regression tests for Tree::bar_near_at:
+// 1. A nested full-width horizontal (`across`) scroller inside a vertical column
+//    never shadows its ancestor's right-edge scrollbar hover trigger off its foot,
+//    while an upper `over` vertical overlay still occludes the horizontal foot.
+// 2. A sibling upper `across` overlay still occludes a lower vertical column's
+//    right-edge scrollbar hover trigger, wakes on its own foot, and leaves the
+//    vertical right edge outside the overlay working normally.
+
+import "mbt_compat"
+import "signals"
+
+test "bar_near_at: full-width across scroller inside vertical column never shadows right edge off its foot" {
+  let show_overlay = signals::signal(false)
+  let vert_near = mbt_compat::ref_new(false)
+  let across_near = mbt_compat::ref_new(false)
+  let overlay_near = mbt_compat::ref_new(false)
+
+  let t = Tree::new(fn(root : View) {
+    let _ = root.width(Live::Is(Some(300.0))).height(Live::Is(Some(200.0)))
+    // Outer vertical list (0..300, 0..200), right edge [284, 300)
+    let _ = root.box(fn(vert : View) {
+      let _ = vert.width(Live::Is(Some(300.0))).height(Live::Is(Some(200.0)))
+      vert.reacts(fn() { vert.bar_near(16.0) }, fn(v : Bool) { vert_near.v = v })
+      // Inner full-width horizontal table scroller (0..300, 0..100), foot edge [84, 100)
+      let _ = vert.box(fn(across : View) {
+        let _ = across.width(Live::Is(Some(300.0))).height(Live::Is(Some(100.0)))
+        across.reacts(fn() { across.bar_near(16.0, across=true) }, fn(v : Bool) { across_near.v = v })
+      })
+    })
+    // Upper vertical overlay drawn over the horizontal scroller (0..300, 0..200)
+    root.show(
+      fn() { show_overlay.get() },
+      fn(ov : View) {
+        let _ = ov.over(Live::Is(true), edges=(Some(0.0), None, None, Some(0.0)))
+        let _ = ov.width(Live::Is(Some(300.0))).height(Live::Is(Some(200.0)))
+        ov.reacts(fn() { ov.bar_near(16.0) }, fn(v : Bool) { overlay_near.v = v })
+      },
+      at_once=true,
+    )
+  })
+
+  let _ = t.frame(300.0, 200.0, now=10.0)
+
+  // Right edge over the middle of the horizontal scroller: vertical scrollbar still wakes.
+  t.point_at(292.0, 50.0)
+  let _ = t.frame(300.0, 200.0, now=20.0)
+  debug_assert(vert_near.v, "vertical bar_near must not be shadowed by full-width across scroller")
+  debug_assert(!across_near.v, "across bar_near must stay false off its foot")
+
+  // Foot edge of the horizontal scroller: horizontal bar wakes.
+  t.point_at(150.0, 92.0)
+  let _ = t.frame(300.0, 200.0, now=30.0)
+  debug_assert(across_near.v, "across bar_near should wake on its foot")
+  debug_assert(!vert_near.v, "vertical bar_near must stay false away from right edge")
+
+  // Upper vertical overlay covers the horizontal scroller: horizontal foot must not leak through.
+  show_overlay.set(true)
+  let _ = t.frame(300.0, 200.0, now=40.0)
+  debug_assert(!across_near.v, "upper vertical overlay must occlude lower across foot")
+  debug_assert(!overlay_near.v, "overlay bar_near must stay false away from right edge")
+
+  t.dispose()
+}
+
+test "bar_near_at: sibling upper across overlay still occludes lower vertical right edge" {
+  let vert_near = mbt_compat::ref_new(false)
+  let across_near = mbt_compat::ref_new(false)
+
+  let t = Tree::new(fn(root : View) {
+    let _ = root.width(Live::Is(Some(300.0))).height(Live::Is(Some(200.0)))
+    // Lower vertical list (0..300, 0..200), right edge [284, 300)
+    let _ = root.box(fn(vert : View) {
+      let _ = vert.width(Live::Is(Some(300.0))).height(Live::Is(Some(200.0)))
+      vert.reacts(fn() { vert.bar_near(16.0) }, fn(v : Bool) { vert_near.v = v })
+    })
+    // Sibling upper horizontal overlay (0..300, 0..100), foot edge [84, 100) -- NOT a descendant of `vert`
+    let _ = root.box(fn(ov_h : View) {
+      let _ = ov_h.over(Live::Is(true), edges=(Some(0.0), Some(0.0), None, None))
+      let _ = ov_h.width(Live::Is(Some(300.0))).height(Live::Is(Some(100.0)))
+      ov_h.reacts(fn() { ov_h.bar_near(16.0, across=true) }, fn(v : Bool) { across_near.v = v })
+    })
+  })
+
+  let _ = t.frame(300.0, 200.0, now=10.0)
+
+  // Pointer at lower vertical's right edge under sibling horizontal overlay (off overlay's foot): occluded.
+  t.point_at(292.0, 50.0)
+  let _ = t.frame(300.0, 200.0, now=20.0)
+  debug_assert(!vert_near.v, "sibling across overlay must still occlude lower vertical right edge")
+  debug_assert(!across_near.v, "sibling across overlay must stay false off its foot")
+
+  // Pointer on the sibling horizontal overlay's foot at the right corner: upper overlay's across bar wins.
+  t.point_at(292.0, 92.0)
+  let _ = t.frame(300.0, 200.0, now=25.0)
+  debug_assert(across_near.v, "sibling across overlay should wake on its foot")
+  debug_assert(!vert_near.v, "lower vertical must stay false when upper sibling across foot wins")
+
+  // Pointer below the overlay at vertical's right edge: vertical bar wakes normally.
+  t.point_at(292.0, 150.0)
+  let _ = t.frame(300.0, 200.0, now=30.0)
+  debug_assert(vert_near.v, "vertical right edge outside sibling overlay should wake")
+  debug_assert(!across_near.v, "sibling across overlay must stay false outside its bounds")
+
+  t.dispose()
+}

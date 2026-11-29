@@ -3,7 +3,7 @@
 // target: native
 // mbt2pion_commit: 4937504e1defa74d5f911b09eb801fc94a509b56
 // toolchain_lock: pion-4937504e1d
-// source_commit: d42211e9a85ff0148dde83f7b02ba1d9e8e2cf3c
+// source_commit: 75a477a220da648769bcf98d60c3ec334e54fb58
 // api_map_sha256: none
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: 4edb830c27746082f050f505e9aa4369e03a9f1a47ef7ef455a4eb38be4da570
@@ -18462,11 +18462,12 @@ fn Tree::withins_told(self : Tree) -> Bool {
 
 ///|
 /// Whether the pointer is along its right edge, `near` in from it (0: it has no bar to come out now, nothing to scroll),
-/// as what scrolls the bar of comes out there (a column that scrolls, its bar: scroll_bar.mbt), followed: of all those, the last drawn the pointer is in (the innermost of
-/// those holding one another, the upper of those over one another; where what holds it lets it be found, taking input:
-/// Tree::input_bounds), if the pointer is along its edge; none where that one's is not (as an old view's bar_near_at
-/// takes the innermost box that scrolls there). Told as the pointer moves, as the frame places what changed, and as
-/// what is drawn or found there changes otherwise.
+/// as what scrolls the bar of comes out there (a column that scrolls, its bar: scroll_bar.mbt), followed: of all those,
+/// the last drawn the pointer is in (the innermost of those holding one another, the upper of those over one another;
+/// where what holds it lets it be found, taking input: Tree::input_bounds), if the pointer is along its edge; none
+/// where that one's is not, except that a horizontal (`across`) scroller nested inside a vertical column does not
+/// shadow that ancestor's right edge while the pointer is off the horizontal scroller's foot. Told as the pointer
+/// moves, as the frame places what changed, and as what is drawn or found there changes otherwise.
 pub fn View::bar_near(self : View, near : Double, across? : Bool) -> Bool {
   let across = match across { Some(__mbt_v) => __mbt_v, None => false }
 
@@ -18498,9 +18499,13 @@ fn Tree::bar_near_at(self : Tree) -> Option[Int] {
   guard px >= 0.0 && self.nodes.length() > 0 else { return Option::None }
   // (of the columns whose bars come out so, the last drawn the pointer is in, found there within what holds it and
   // taking input: the innermost of those holding one another, the upper of those over one another; nothing else drawn
-  // counts, its bar's own room over it none of it)
-  let mut top = -1
-  let mut top_ord = -1
+  // counts, its bar's own room over it none of it. Vertical and horizontal (bar_across) scrollers track independently so
+  // a full-width horizontal scroller inside a vertical list never shadows the list's right edge while the pointer is
+  // off the horizontal scroller's foot.)
+  let mut top_v = -1
+  let mut top_v_ord = -1
+  let mut top_h = -1
+  let mut top_h_ord = -1
   for e in self.bar_cols {
     let (at, gen) = e
     guard at >= 0 && at < self.nodes.length() else { continue }
@@ -18509,30 +18514,59 @@ fn Tree::bar_near_at(self : Tree) -> Option[Int] {
       continue
     }
     match self.drawn_one(NodeId::{ at: at, gen: gen }) {
-      Some((c, cx, cy, _, s, _, _, ord)) if ord > top_ord && px >= cx && py >= cy && px < cx + c.w * s && py < cy + c.h * s => {
-        let (bx0, by0, bx1, by1) = self.input_bounds(NodeId::{ at: at, gen: gen })
-        if px >= bx0 && py >= by0 && px < bx1 && py < by1 {
-          top = at
-          top_ord = ord
+      Some((c, cx, cy, _, s, _, _, ord)) if px >= cx && py >= cy && px < cx + c.w * s && py < cy + c.h * s => {
+        let best = if n.bar_across { top_h_ord } else { top_v_ord }
+        if ord > best {
+          let (bx0, by0, bx1, by1) = self.input_bounds(NodeId::{ at: at, gen: gen })
+          if px >= bx0 && py >= by0 && px < bx1 && py < by1 {
+            if n.bar_across {
+              top_h = at
+              top_h_ord = ord
+            } else {
+              top_v = at
+              top_v_ord = ord
+            }
+          }
         }
       }
       _ => ()
     }
   }
-  let i = top
-  if i >= 0 {
-    let n = self.nodes[i]
-    let (x, y, sc) = self.placed(i)
-    // (how near its edge in the window's points, the hand's, whatever it is drawn as big as: its right, or its foot
-    // where its bar is along that, View::bar_near's `across`)
-    if n.bar_across {
-      let foot = y + n.flex.height * sc
-      return if py >= foot - n.bar_near && py < foot { Some(i) } else { Option::None }
-    }
-    let right = x + n.flex.width * sc
-    return if px >= right - n.bar_near && px < right { Some(i) } else { Option::None }
+  let near_h = if top_h >= 0 {
+    let n = self.nodes[top_h]
+    let (_, y, sc) = self.placed(top_h)
+    let foot = y + n.flex.height * sc
+    py >= foot - n.bar_near && py < foot
+  } else {
+    false
   }
-  Option::None
+  let near_v = if top_v >= 0 {
+    let n = self.nodes[top_v]
+    let (x, _, sc) = self.placed(top_v)
+    let right = x + n.flex.width * sc
+    px >= right - n.bar_near && px < right
+  } else {
+    false
+  }
+  let is_descendant = fn(child : Int, ancestor : Int) -> Bool {
+    let mut p = self.nodes[child].parent
+    while p >= 0 {
+      if p == ancestor {
+        return true
+      }
+      p = self.nodes[p].parent
+    }
+    false
+  }
+  if near_h && near_v {
+    Some(if top_h_ord > top_v_ord { top_h } else { top_v })
+  } else if near_h && top_h_ord > top_v_ord {
+    Some(top_h)
+  } else if near_v && (top_h < 0 || top_v_ord > top_h_ord || is_descendant(top_h, top_v)) {
+    Some(top_v)
+  } else {
+    Option::None
+  }
 }
 
 ///|
@@ -18763,7 +18797,7 @@ pub fn Tree::hand_at_end(self : Tree, at : Double) -> Unit {
 /// no logic reads whether a motion runs).
 pub fn Tree::ways_end(self : Tree) -> Double {
   let mut end = -1.0
-  { let __mbt_sit_18501 = (self.hand_ends).iter(); while true { match (__mbt_sit_18501.next)() { Some(e) => {
+  { let __mbt_sit_18535 = (self.hand_ends).iter(); while true { match (__mbt_sit_18535.next)() { Some(e) => {
     if e > end {
       end = e
     }
@@ -18846,7 +18880,7 @@ fn Tree::sights_now(self : Tree) -> Unit {
   self.sight_owed_at = -1.0
   self.sights_telling = true
   self.event(at, fn() {
-    { let __mbt_mit_18584 = mbt_compat::ordered_map_iter_lazy(self.sight_tellers); while true { match (__mbt_mit_18584.next)() { Some((_, t)) => {
+    { let __mbt_mit_18618 = mbt_compat::ordered_map_iter_lazy(self.sight_tellers); while true { match (__mbt_mit_18618.next)() { Some((_, t)) => {
       t()
     }, None => break } } }
   })
