@@ -435,6 +435,9 @@ struct RichPrep {
   cu : Array[Int]
   mut brk : Array[Int]
   run_of : Array[Int]
+  // what a line's edge leaves out of each cluster, after its ink and before it (Shaped's trail and lead; sparse_at)
+  trail : Array[Double]
+  lead : Array[Double]
   len : Int
   base_asc : Double
   base_desc : Double
@@ -680,6 +683,48 @@ fn rich_spaced_run(r : Rich, run : text::Run, style : Int) -> Bool {
 }
 
 ///|
+/// Whether run `run` of paragraph `r` is code on no ground of its own (a table's): a grid that nothing parts within, but
+/// that an eighth of an em parts from the words of the run beside it (rich_spaced_run's) where a Han character or kana
+/// meets a Latin letter or a digit at its edge, as one word of them, the eighth of the words' size.
+fn rich_bare_code(r : Rich, run : text::Run) -> Bool {
+  run.code &&
+  run.drawing is Option::None &&
+  run.ground is Option::None &&
+  r.run_bg(run) == 0L &&
+  cjk_autospace_on.v &&
+  spaced_now() != hostapi::words_spaced_none
+}
+
+///|
+/// Where the runs of words before and after meet (rich_spaced_run's both), full-width marks set closer as
+/// words_spaced_in sets them within one run, the way the room a line's edge leaves out of each says (RichPrep's trail
+/// and lead: a mark still a whole em wide): `c` the last cluster of the run before (its first code unit `ca`), `d` the
+/// first of this one (`cb`). A closing mark before an ASCII stop, or before any mark where its own second half is
+/// empty, its half narrower; an opening one after another, its empty first half closed up.
+fn rich_marks_meet(adv : Array[Double], pre : Array[Double], trail : Array[Double], lead : Array[Double], c : Int, ca : Int, d : Int, cb : Int) -> Unit {
+  let ma = spaced_mark(ca)
+  let mb = spaced_mark(cb)
+  if ma == 2 {
+    let half = sparse_at(lead, d)
+    if mb == 2 && sparse_at(lead, c) != 0.0 && half != 0.0 {
+      adv[d] = adv[d] - half
+      pre[d] = pre[d] - half
+      lead[d] = 0.0
+    }
+    return
+  }
+  let half = sparse_at(trail, c)
+  if ma == 0 || half == 0.0 {
+    return
+  }
+  if (ma == 1 && spaced_ascii_stop(cb)) ||
+  (mb != 0 && (adv[d] - half * 2.0).abs() <= half * 0.1) {
+    adv[c] = adv[c] - half
+    trail[c] = 0.0
+  }
+}
+
+///|
 /// Whether `run` in paragraph `r` (with resolved `style`) can be concatenated with adjacent mono/code runs sharing the
 /// same `(size, weight, style)` for batched shaping: no inline drawing, no background room, no cross-run CJK/Latin
 /// spacing, and no digit-dependent `style_tabular` toggle.
@@ -760,14 +805,17 @@ fn rich_prep(r : Rich, one? : Bool, batch? : Bool) -> RichPrep {
   let keys : Array[Int] = { mbt_compat::arr_capacity_check(est_clusters); Array::with_capacity(est_clusters) }
   let cu : Array[Int] = { mbt_compat::arr_capacity_check(est_clusters); Array::with_capacity(est_clusters) }
   let run_of : Array[Int] = { mbt_compat::arr_capacity_check(est_clusters); Array::with_capacity(est_clusters) }
+  let trail : Array[Double] = []
+  let lead : Array[Double] = []
   let mut off = 0
   let mut all_simple_ltr = true
   // 1-slot per-run metrics cache for push_single: (size, weight, style, ov, run_cjk, a, d, lasc, ldesc, rx_val)
   let mut last_metrics : Option[(Double, Int, Int, Option[view::CjkOverride], Bool, Double, Double, Double, Double, Double)] = Option::None
-  // the last cluster of the run of words before (its index, its first code unit, the run's size), where an eighth of
-  // an em may part it from this run's first (rich_spaced_run): each run is shaped on its own, so neither the host's
-  // shaper nor words_spaced_in sees where two runs meet
-  let mut spaced_before : Option[(Int, Int, Double)] = Option::None
+  // the last cluster of the run of words before (its index, its first code unit, the run's size, whether it is code
+  // on no ground), where an eighth of an em may part it from this run's first (rich_spaced_run, rich_bare_code), or
+  // marks meeting there be set closer (rich_marks_meet): each run is shaped on its own, so neither the host's shaper
+  // nor words_spaced_in sees where two runs meet
+  let mut spaced_before : Option[(Int, Int, Double, Bool)] = Option::None
   let push_single = fn(k : Int) {
     let run = r.runs[k]
     let size = r.run_size(run)
@@ -807,15 +855,8 @@ fn rich_prep(r : Rich, one? : Bool, batch? : Bool) -> RichPrep {
     let n = s.starts.length()
     let (room, after) = r.run_room(run, size)
     let spaced = rich_spaced_run(r, run, style)
-    if spaced && n > 0 {
-      match spaced_before {
-        Some((c, before, before_size)) if spaced_pair(before, s.cu[0]) => {
-          let bs : Double = before_size
-          adv[c] = adv[c] + bs * 0.125
-        }
-        _ => ()
-      }
-    }
+    let bare_code = !spaced && rich_bare_code(r, run)
+    let d = starts.length()
     let off_now : Int = off
     for i in 0..<n {
       starts.push(s.starts[i] + off_now)
@@ -835,8 +876,37 @@ fn rich_prep(r : Rich, one? : Bool, batch? : Bool) -> RichPrep {
       cu.push(s.cu[i])
       run_of.push(k)
     }
+    // (what a line's edge leaves out of its clusters, where no ground is round them)
+    if room == 0.0 && after == 0.0 {
+      for i, v in s.trail {
+        if v != 0.0 {
+          sparse_put(trail, d + i, v)
+        }
+      }
+      for i, v in s.lead {
+        if v != 0.0 {
+          sparse_put(lead, d + i, v)
+        }
+      }
+    }
     if n > 0 {
-      spaced_before = if spaced { Some((starts.length() - 1, s.cu[n - 1], size)) } else { None }
+      match spaced_before {
+        Some((c, before, before_size, before_code)) if spaced || (bare_code && !before_code) =>
+        if spaced_pair(before, s.cu[0]) {
+          // (code keeps its grid: the eighth after it, of the words' size)
+          let gap = (if before_code { size } else { before_size }) * 0.125
+          adv[c] = adv[c] + gap
+          sparse_put(trail, c, gap)
+        } else if spaced && !before_code {
+          rich_marks_meet(adv, pre, trail, lead, c, before, d, s.cu[0])
+        }
+        _ => ()
+      }
+      spaced_before = if spaced || bare_code {
+        Some((starts.length() - 1, s.cu[n - 1], size, bare_code))
+      } else {
+        None
+      }
     }
     run_c1.push(starts.length())
     sb.write_string(run.text)
@@ -1067,6 +1137,8 @@ fn rich_prep(r : Rich, one? : Bool, batch? : Bool) -> RichPrep {
     cu: cu,
     brk: brk,
     run_of: run_of,
+    trail: trail,
+    lead: lead,
     len: off,
     base_asc: base_asc,
     base_desc: base_desc,
@@ -1128,6 +1200,8 @@ fn rich_prep_one(r : Rich, run : text::Run, run_cjk : Bool, lh : Double, sc : Do
     cu: s.cu,
     brk: [],
     run_of: Array::make(n, 0),
+    trail: if room == 0.0 && after == 0.0 { s.trail } else { [] },
+    lead: if room == 0.0 && after == 0.0 { s.lead } else { [] },
     len: mbt_compat::utf16_len(run.text),
     base_asc: base_asc,
     base_desc: base_desc,
@@ -1225,14 +1299,33 @@ fn rich_lines(r : Rich, p : RichPrep, max_w : Double) -> RichLayout {
     w: 0.0,
     h: 0.0,
   }
+  // (a wrapped line starting with an opening mark leaves out its empty first half, the mark's cell that much narrower
+  // and its glyph that much further left: in this layout's own advances, copied from what every width shares once one
+  // line does)
+  let trail = p.trail
+  let lead = p.lead
+  let mut adv_laid = adv
+  let mut pre_laid = pre
+  let mut own_adv = false
   let mut w_max = 0.0
-  let finish = fn(start : Int, end : Int) {
-    // its width without the spaces it ends in
+  let finish = fn(start : Int, end : Int, wraps : Bool) {
+    // its width without the spaces it ends in, nor the room its end leaves out of its last cluster where it wraps or
+    // fits only so (CSS Text 4's allow-end)
     let mut e = end
     while e > start && (cu[e - 1] == 32 || is_nl(cu[e - 1])) {
       e = e - 1
     }
-    let lw = if e > start { xs[e - 1] + adv[e - 1] } else { 0.0 }
+    let lw = if e > start {
+      let full = xs[e - 1] + adv_laid[e - 1]
+      let t = sparse_at(trail, e - 1)
+      if t != 0.0 && r.wrap && (wraps || full > max_w + 0.01) {
+        full - t
+      } else {
+        full
+      }
+    } else {
+      0.0
+    }
     line_start.push(start)
     line_end.push(end)
     line_w.push(lw)
@@ -1254,17 +1347,20 @@ fn rich_lines(r : Rich, p : RichPrep, max_w : Double) -> RichLayout {
   let mut i = 0
   let mut x = 0.0
   let mut last_break = -1
+  // (whether the line being set goes on from the one before it, wrapped)
+  let mut wrapped = false
   while i < n {
     let c = cu[i]
     if lay.hard_end(i) {
       xs[i] = x
       line_of[i] = line_start.length()
-      finish(ls, i + 1)
+      finish(ls, i + 1, false)
       ls = i + 1
       i = i + 1
       x = 0.0
       hang = 0.0
       last_break = -1
+      wrapped = false
       continue
     }
     if !hang_at.is_empty() && hang_at.contains(i) && x < max_w / 2.0 {
@@ -1274,7 +1370,7 @@ fn rich_lines(r : Rich, p : RichPrep, max_w : Double) -> RichLayout {
       last_break = i
     }
     let a = adv[i]
-    if r.wrap && x + a > max_w + 0.01 && i > ls && c != 32 {
+    if r.wrap && x + a - sparse_at(trail, i) > max_w + 0.01 && i > ls && c != 32 {
       if brk.is_empty() {
         brk = p.breaks()
         let mut j = i
@@ -1286,22 +1382,44 @@ fn rich_lines(r : Rich, p : RichPrep, max_w : Double) -> RichLayout {
           j = j - 1
         }
       }
-      let b = if last_break > ls { last_break } else { i }
+      // (nowhere UAX #14 lets it break: where text::emergency_break_at says, unless that is within a run on a ground of
+      // its own, kept whole)
+      let b = if last_break > ls {
+        last_break
+      } else {
+        let e = text::emergency_break_at(text, starts, ls, i)
+        if e < i && rich_within_ground(r, p, e) {
+          i
+        } else {
+          e
+        }
+      }
       let b = if !whole.is_empty() && whole[b] > ls { whole[b] } else { b }
-      finish(ls, b)
+      finish(ls, b, true)
       ls = b
       i = b
       x = hang
       last_break = -1
+      wrapped = true
       continue
+    }
+    let ld = if wrapped && i == ls && hang == 0.0 && p.bidi is Option::None { sparse_at(lead, i) } else { 0.0 }
+    if ld != 0.0 {
+      if !own_adv {
+        adv_laid = adv.copy()
+        pre_laid = pre.copy()
+        own_adv = true
+      }
+      adv_laid[i] = a - ld
+      pre_laid[i] = pre[i] - ld
     }
     xs[i] = x
     line_of[i] = line_start.length()
-    x = x + a
+    x = x + a - ld
     i = i + 1
   }
   if ls < n || line_start.length() == 0 || (n > 0 && lay.hard_end(n - 1)) {
-    finish(ls, n)
+    finish(ls, n, false)
   }
   // right to left: each line's clusters in their visual order
   // right to left: each line's clusters in their visual order
@@ -1381,7 +1499,7 @@ fn rich_lines(r : Rich, p : RichPrep, max_w : Double) -> RichLayout {
       y = y + asc + desc
     }
   }
-  { let __mbt_su_b_115 : RichLayout = lay; RichLayout::{ text: __mbt_su_b_115.text, run_start: __mbt_su_b_115.run_start, run_c0: __mbt_su_b_115.run_c0, run_c1: __mbt_su_b_115.run_c1, run_size: __mbt_su_b_115.run_size, run_a: __mbt_su_b_115.run_a, run_d: __mbt_su_b_115.run_d, run_lasc: __mbt_su_b_115.run_lasc, run_ldesc: __mbt_su_b_115.run_ldesc, run_extra: __mbt_su_b_115.run_extra, drawings: __mbt_su_b_115.drawings, starts: __mbt_su_b_115.starts, lens: __mbt_su_b_115.lens, adv: __mbt_su_b_115.adv, pre: __mbt_su_b_115.pre, keys: __mbt_su_b_115.keys, cu: __mbt_su_b_115.cu, brk: brk, run_of: __mbt_su_b_115.run_of, xs: __mbt_su_b_115.xs, line_of: __mbt_su_b_115.line_of, line_start: __mbt_su_b_115.line_start, line_end: __mbt_su_b_115.line_end, line_w: __mbt_su_b_115.line_w, line_y: __mbt_su_b_115.line_y, line_h: __mbt_su_b_115.line_h, line_base: __mbt_su_b_115.line_base, lv: __mbt_su_b_115.lv, len: __mbt_su_b_115.len, w: w_max, h: y + last_extra } }
+  { let __mbt_su_b_115 : RichLayout = lay; RichLayout::{ text: __mbt_su_b_115.text, run_start: __mbt_su_b_115.run_start, run_c0: __mbt_su_b_115.run_c0, run_c1: __mbt_su_b_115.run_c1, run_size: __mbt_su_b_115.run_size, run_a: __mbt_su_b_115.run_a, run_d: __mbt_su_b_115.run_d, run_lasc: __mbt_su_b_115.run_lasc, run_ldesc: __mbt_su_b_115.run_ldesc, run_extra: __mbt_su_b_115.run_extra, drawings: __mbt_su_b_115.drawings, starts: __mbt_su_b_115.starts, lens: __mbt_su_b_115.lens, adv: adv_laid, pre: pre_laid, keys: __mbt_su_b_115.keys, cu: __mbt_su_b_115.cu, brk: brk, run_of: __mbt_su_b_115.run_of, xs: __mbt_su_b_115.xs, line_of: __mbt_su_b_115.line_of, line_start: __mbt_su_b_115.line_start, line_end: __mbt_su_b_115.line_end, line_w: __mbt_su_b_115.line_w, line_y: __mbt_su_b_115.line_y, line_h: __mbt_su_b_115.line_h, line_base: __mbt_su_b_115.line_base, lv: __mbt_su_b_115.lv, len: __mbt_su_b_115.len, w: w_max, h: y + last_extra } }
 }
 
 ///|
@@ -1473,10 +1591,33 @@ pub fn RichLayout::caret(self : RichLayout, off : Int) -> (Double, Double, Doubl
 }
 
 ///|
-/// The rectangles (x, y, w, h; one a line) the text from `a` until `b`
-/// covers: a selection's, a link's.
+/// The rectangles (x, y, w, h; one a line, or where a line holds right-to-left text, one each stretch of it seen
+/// together: text::visual_selection_spans) the text from `a` until `b` covers: a selection's, a link's.
 pub fn RichLayout::rects(self : RichLayout, a : Int, b : Int) -> Array[(Double, Double, Double, Double)] {
   let out = []
+  if self.lv.length() > 0 {
+    for l in 0..<self.line_start.length() {
+      let (la, lb) = self.line_range(l)
+      if la >= b || lb <= a {
+        continue
+      }
+      let spans = text::visual_selection_spans(
+        self.starts,
+        self.adv,
+        self.xs,
+        self.lv,
+        self.cu,
+        self.line_start[l],
+        self.line_end[l],
+        a,
+        b,
+      )
+      for sp in spans {
+        out.push((sp.0, self.line_y[l], sp.1 - sp.0, self.line_h[l]))
+      }
+    }
+    return out
+  }
   let n = self.starts.length()
   let mut l = -1
   let mut x0 = 0.0
@@ -1495,7 +1636,6 @@ pub fn RichLayout::rects(self : RichLayout, a : Int, b : Int) -> Array[(Double, 
       x0 = self.xs[c]
       x1 = x0
     }
-    // a line's clusters may be out of order (right to left): the box around them
     if self.xs[c] < x0 {
       x0 = self.xs[c]
     }
@@ -2037,6 +2177,17 @@ fn Ctx::paint_run_lines(self : Ctx, r : Rich, lay : RichLayout, ox0 : Double, oy
     // a code run's room either side is not under the line, nor a label's after it
     let (ground_room, after) = r.run_room(run, size)
     let room = ground_room + r.spacing / 2.0
+    // (through Chinese or Japanese words: the middle of their body, as their face's ascent and descent say (a Latin
+    // x-height's 0.27 em cuts their lower half); under them, clear of their bottom strokes)
+    let cjk = words_cjk(run.text)
+    let strike_up = if !cjk {
+      size * 0.27
+    } else if lay.run_a[k] > 0.0 && lay.run_d[k] >= 0.0 {
+      dmin(dmax((lay.run_a[k] - lay.run_d[k]) * 0.5, size * 0.35), size * 0.42)
+    } else {
+      size * 0.35
+    }
+    let under_down = if cjk { size * 0.18 } else { size * 0.12 }
     for p in lay.pieces(k) {
       let (l, c0, c1) = p
       let ox = rich_line_x(lay, l, ox0, center_in)
@@ -2045,11 +2196,11 @@ fn Ctx::paint_run_lines(self : Ctx, r : Rich, lay : RichLayout, ox0 : Double, oy
       let x0 = ox + sx0 + (if c0 == lay.run_c0[k] { room } else { 0.0 })
       let x1 = ox + sx1 - (if c1 == lay.run_c1[k] { room + after } else { 0.0 })
       if run.strike {
-        let y = glyph_y(base - size * 0.27 - t / 2.0, sc)
+        let y = glyph_y(base - strike_up - t / 2.0, sc)
         self.emit_rect(x0, y, x1 - x0, t, 0.0, colors[k], 0.0, 0L, alpha)
       }
       if run.underline {
-        let y = glyph_y(base + size * 0.12, sc)
+        let y = glyph_y(base + under_down, sc)
         self.emit_rect(x0, y, x1 - x0, t, 0.0, colors[k], 0.0, 0L, alpha)
       }
     }

@@ -2583,29 +2583,7 @@ fn EditorState::pick_word(self : EditorState, x : Double, y : Double, now : Doub
   if lx < -2.0 || lx > tl.line_w[line] {
     return place_only()
   }
-  let s = tl.shaped
-  let mut char_off = -1
-  if tl.lv.length() > 0 {
-    // (the cluster under the finger, whichever way it reads: the caret's place nearest it is past it on its far half,
-    // the word after it; nearest only where it is over none)
-    for c in tl.line_start[line]..<tl.line_end[line] {
-      if char_off < 0 && !is_nl(s.cu[c]) && lx >= tl.xs[c] && lx < tl.xs[c] + s.adv[c] {
-        char_off = s.starts[c]
-      }
-    }
-    if char_off < 0 {
-      let off = tl.offset_at(lx, ly)
-      if off < mbt_compat::utf16_len(self.text) {
-        char_off = off
-      }
-    }
-  } else {
-    for c in tl.line_start[line]..<tl.line_end[line] {
-      if char_off < 0 && !is_nl(s.cu[c]) && lx <= tl.xs[c] + s.adv[c] {
-        char_off = s.starts[c]
-      }
-    }
-  }
+  let char_off = tl.picked_at(lx, line, mbt_compat::utf16_len(self.text))
   if char_off < 0 {
     return place_only()
   }

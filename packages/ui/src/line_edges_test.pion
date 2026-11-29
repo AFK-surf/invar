@@ -1,0 +1,255 @@
+// Regression tests for CJK line-edge spacing trim (allow-end and space-first),
+// cross-run punctuation closure, unboxed inline code CJK autospace, emergency word
+// breaks, BiDi rich selection spans, and CJK strikethrough / underline placement.
+
+fn edges_spaced() -> Tester {
+  let t = Tester::new(fn(_) { () }, w=300.0, h=300.0)
+  t.words_spaced_here()
+  t
+}
+
+fn edges_lines(tl : TextLayout) -> Array[String] {
+  let out : Array[String] = []
+  for l in 0..<tl.line_start.length() {
+    let (a, b) = tl.line_range(l)
+    out.push(mbt_compat::str_unsafe_substring(tl.text, start=a, end=b))
+  }
+  out
+}
+
+fn edges_str_arr_eq(a : Array[String], b : Array[String]) -> Bool {
+  if a.length() != b.length() {
+    return false
+  }
+  for i in 0..<a.length() {
+    if a[i] != b[i] {
+      return false
+    }
+  }
+  true
+}
+
+fn edges_one_rich(runs : Array[text::Run], code_bg? : Int64) -> Rich {
+  let code_bg = match code_bg { Some(v) => v, None => 0x7676801FL }
+  Rich::{
+    runs: runs,
+    size: 10.0,
+    weight: 400,
+    color: 0xFF000000L,
+    line: 0.0,
+    trim: false,
+    wrap: true,
+    link_color: 0xFF0000FFL,
+    pressed_bg: 0L,
+    code_color: 0L,
+    code_bg: code_bg,
+    code_scale: 1.0,
+    spacing: 0.0,
+    base: 0,
+    select: false,
+    max_lines: 0,
+    faces: 0,
+    shaped_in: words_shaped_in.get(),
+    cjk_override: Option::None,
+    code_cjk_override: Option::None,
+  }
+}
+
+fn edges_bare_rich(runs : Array[text::Run]) -> Rich {
+  edges_one_rich(runs, code_bg=0L)
+}
+
+fn edges_spaced_rich(runs : Array[text::Run]) -> Array[Double] {
+  rich_prep(edges_one_rich(runs), one=false).adv
+}
+
+test "a closing mark fits at a line's end without its empty half, the line as wide as its ink" {
+  let t = edges_spaced()
+  let s = "\u{4E00}\u{4E8C}\u{4E09}\u{3002}\u{56DB}\u{4E94}"
+  let tl = layout_text(s, 16.0, 400, 56.0, true)
+  debug_assert(edges_str_arr_eq(edges_lines(tl), ["\u{4E00}\u{4E8C}\u{4E09}\u{3002}", "\u{56DB}\u{4E94}"]), "allow-end closing stop lines mismatch")
+  debug_assert((tl.line_w[0] - 56.0).abs() < 1.0e-6 && (tl.w - 56.0).abs() < 1.0e-6, "allow-end line width mismatch")
+  t.words_spaced_here(none=true)
+  let bare = layout_text(s, 16.0, 400, 56.0, true)
+  debug_assert(edges_str_arr_eq(edges_lines(bare), ["\u{4E00}\u{4E8C}", "\u{4E09}\u{3002}\u{56DB}", "\u{4E94}"]), "unspaced lines mismatch")
+}
+
+test "words on one line that fit keep their width; a label's closing mark is its own" {
+  let _ = edges_spaced()
+  debug_assert((layout_text("\u{4F60}\u{597D}\u{3002}", 16.0, 400, 300.0, true).w - 48.0).abs() < 1.0e-6, "single line wrapped width mismatch")
+  debug_assert((layout_text("\u{4F60}\u{597D}\u{3002}", 16.0, 400, 300.0, false).w - 48.0).abs() < 1.0e-6, "single line nowrap width mismatch")
+  debug_assert((layout_text("\u{FF08}\u{597D}\u{FF09}", 16.0, 400, 300.0, true).w - 48.0).abs() < 1.0e-6, "bracketed label width mismatch")
+  let tight = layout_text("\u{4F60}\u{597D}\u{3002}", 16.0, 400, 40.0, true)
+  debug_assert(tight.line_start.length() == 1 && (tight.w - 40.0).abs() < 1.0e-6, "tight single line allow-end width mismatch")
+}
+
+test "the eighth of an em before a Latin letter is not at a line's end" {
+  let _ = edges_spaced()
+  let tl = layout_text("\u{4E00}\u{4E8C}\u{4E09}ab", 16.0, 400, 48.0, true)
+  debug_assert(edges_str_arr_eq(edges_lines(tl), ["\u{4E00}\u{4E8C}\u{4E09}", "ab"]), "CJK-Latin trail wrap mismatch")
+  debug_assert((tl.line_w[0] - 48.0).abs() < 1.0e-6, "CJK-Latin line 0 width mismatch")
+}
+
+test "a wrapped line starting with an opening mark starts with its ink, its cell inside the line" {
+  let _ = edges_spaced()
+  let tl = layout_text("\u{4E00}\u{4E8C}\u{4E09}\u{56DB}\u{FF08}\u{4E94}\u{FF09}", 16.0, 400, 64.0, true)
+  debug_assert(edges_str_arr_eq(edges_lines(tl), ["\u{4E00}\u{4E8C}\u{4E09}\u{56DB}", "\u{FF08}\u{4E94}\u{FF09}"]), "space-first wrapped lines mismatch")
+  debug_assert((tl.xs[4] - 0.0).abs() < 1.0e-6, "opening mark xs mismatch")
+  debug_assert((tl.adv_at(4) - 8.0).abs() < 1.0e-6, "opening mark adv_at mismatch")
+  debug_assert((tl.pen_x(4) - (-8.0)).abs() < 1.0e-6, "opening mark pen_x mismatch")
+  debug_assert((tl.xs[5] - 8.0).abs() < 1.0e-6, "cluster after opening mark xs mismatch")
+  debug_assert((tl.line_w[1] - 40.0).abs() < 1.0e-6, "wrapped line width mismatch")
+  let (cx, cl) = tl.caret(5)
+  debug_assert((cx - 8.0).abs() < 1.0e-6 && cl == 1, "caret after opening mark mismatch")
+  debug_assert(tl.offset_at(3.0, tl.line_h * 1.5) == 4, "offset_at first half of opening mark mismatch")
+  debug_assert(tl.offset_at(6.0, tl.line_h * 1.5) == 5, "offset_at second half of opening mark mismatch")
+  debug_assert(count_text_lines(tl.shaped, tl.text, 64.0, 0.0, []) == 2, "count_text_lines mismatch")
+}
+
+test "a finger on the left half of the character after a wrapped line's opening mark picks that character's word" {
+  let _ = edges_spaced()
+  let tl = layout_text("\u{4E00}\u{4E8C}\u{4E09}\u{56DB}\u{FF08}\u{4E94}\u{FF09}", 16.0, 400, 64.0, true)
+  let len = mbt_compat::utf16_len(tl.text)
+  debug_assert(tl.picked_at(12.0, 1, len) == 5, "picked_at(12.0) should pick character after opening mark")
+  debug_assert(tl.picked_at(4.0, 1, len) == 4, "picked_at(4.0) should pick opening mark")
+}
+
+test "an opening mark starting a text or a line after a line break keeps its empty half" {
+  let _ = edges_spaced()
+  let first = layout_text("\u{FF08}\u{4E00}\u{FF09}", 16.0, 400, 300.0, true)
+  debug_assert((first.xs[1] - 16.0).abs() < 1.0e-6 && (first.pen_x(0) - 0.0).abs() < 1.0e-6, "start-of-text opening mark must keep full em")
+  let after_break = layout_text("\u{4E00}\n\u{FF08}\u{4E8C}\u{FF09}", 16.0, 400, 300.0, true)
+  debug_assert((after_break.xs[3] - 16.0).abs() < 1.0e-6 && after_break.lead.is_empty(), "after-newline opening mark must keep full em")
+}
+
+test "a closing bracket before an ASCII stop its empty half narrower" {
+  let _ = edges_spaced()
+  debug_assert(opt_dbl_arr_eq(shape("\u{FF08}\u{597D}\u{FF09},", 16.0, 400).adv, [16.0, 16.0, 8.0, 8.0]), "closing paren before comma mismatch")
+  debug_assert(opt_dbl_arr_eq(shape("\u{300D}.", 16.0, 400).adv, [8.0, 8.0]), "closing corner bracket before period mismatch")
+  debug_assert(opt_dbl_arr_eq(shape("\u{597D}\u{FF09}!", 16.0, 400).adv, [16.0, 8.0, 8.0]), "closing paren before bang mismatch")
+  debug_assert(opt_dbl_arr_eq(shape("\u{597D}\u{FF09}a", 16.0, 400).adv, [16.0, 16.0, 8.0]), "closing paren before letter must stay full em")
+  debug_assert(opt_dbl_arr_eq(shape("\u{FF08},", 16.0, 400).adv, [16.0, 8.0]), "opening paren before comma must stay full em")
+}
+
+test "marks where two runs meet are set closer as within one run" {
+  let _ = edges_spaced()
+  let split_adv = edges_spaced_rich([text::plain("\u{300C}\u{597D}\u{300D}"), text::plain("\u{FF0C}\u{518D}")])
+  let joined_adv = edges_spaced_rich([text::plain("\u{300C}\u{597D}\u{300D}\u{FF0C}\u{518D}")])
+  debug_assert(opt_dbl_arr_eq(split_adv, joined_adv), "cross-run closing+stop must match single run")
+  debug_assert(opt_dbl_arr_eq(split_adv, [10.0, 10.0, 5.0, 10.0, 10.0]), "cross-run closing+stop advances mismatch")
+  let two = rich_prep(edges_one_rich([text::plain("\u{300A}"), text::plain("\u{300C}\u{4E66}\u{300D}")]), one=false)
+  debug_assert(opt_dbl_arr_eq(two.adv, [10.0, 5.0, 10.0, 10.0]), "cross-run opening+opening adv mismatch")
+  debug_assert(opt_dbl_arr_eq(two.pre, [0.0, -5.0, 0.0, 0.0]), "cross-run opening+opening pre mismatch")
+  debug_assert(opt_dbl_arr_eq(edges_spaced_rich([text::plain("\u{FF08}\u{597D}\u{FF09}"), text::plain(".")]), [10.0, 10.0, 5.0, 5.0]), "cross-run closing+ASCII period mismatch")
+}
+
+test "code on no ground parted from Han beside it by an eighth of the words' em, its own columns a grid" {
+  let t = edges_spaced()
+  t.words_spaced_here(none=true)
+  let bare = rich_prep(edges_bare_rich([text::plain("\u{8FD0}\u{884C}"), text::code("pnpm"), text::plain("\u{5B89}\u{88C5}")]), one=false).adv
+  t.words_spaced_here()
+  let now = rich_prep(edges_bare_rich([text::plain("\u{8FD0}\u{884C}"), text::code("pnpm"), text::plain("\u{5B89}\u{88C5}")]), one=false)
+  let added : Array[Double] = []
+  for k in 0..<now.adv.length() {
+    added.push(now.adv[k] - bare[k])
+  }
+  debug_assert(opt_dbl_arr_eq(added, [0.0, 1.25, 0.0, 0.0, 0.0, 1.25, 0.0, 0.0]), "unboxed inline code CJK autospace mismatch")
+  debug_assert((now.trail[1] - 1.25).abs() < 1.0e-6 && (now.trail[5] - 1.25).abs() < 1.0e-6, "unboxed inline code trail entries mismatch")
+  let boxed = rich_prep(edges_one_rich([text::plain("\u{8FD0}\u{884C}"), text::code("pnpm"), text::plain("\u{5B89}\u{88C5}")]), one=false)
+  debug_assert((boxed.adv[1] - 10.0).abs() < 1.0e-6, "boxed inline code must not get extra autospace")
+}
+
+test "a paragraph of runs fits a closing mark at its line's end without its empty half, and starts a wrapped line with an opening mark's ink" {
+  let _ = edges_spaced()
+  let r = edges_one_rich([text::plain("\u{4E00}\u{4E8C}\u{4E09}"), text::plain("\u{3002}\u{56DB}\u{4E94}\u{516D}\u{FF08}\u{4E03}\u{FF09}")])
+  let lay = rich_lines(r, rich_prep(r, one=false), 35.0)
+  debug_assert(opt_int_arr_eq(lay.line_start, [0, 4, 7]), "rich allow-end/space-first line_start mismatch")
+  debug_assert((lay.line_w[0] - 35.0).abs() < 1.0e-6, "rich line 0 width mismatch")
+  debug_assert((lay.xs[7] - 0.0).abs() < 1.0e-6, "rich wrapped opening mark xs mismatch")
+  debug_assert((lay.adv[7] - 5.0).abs() < 1.0e-6, "rich wrapped opening mark adv mismatch")
+  debug_assert((lay.pre[7] - (-5.0)).abs() < 1.0e-6, "rich wrapped opening mark pre mismatch")
+  debug_assert((lay.xs[8] - 5.0).abs() < 1.0e-6, "rich cluster after opening mark xs mismatch")
+  debug_assert((rich_prep(r, one=false).adv[7] - 10.0).abs() < 1.0e-6, "shared RichPrep adv must remain untouched")
+}
+
+test "a line with nowhere to break is cut after a delimiter, then between a word's parts, not mid-letter" {
+  let _ = Tester::new(fn(_) { () }, w=300.0, h=300.0)
+  let tl = layout_text("aaaa_bbbbCcc", 10.0, 400, 50.0, true)
+  debug_assert(edges_str_arr_eq(edges_lines(tl), ["aaaa_", "bbbbCcc"]), "delimiter emergency break mismatch")
+  let camel = layout_text("aaaaaabbbbCcc", 10.0, 400, 50.0, true)
+  debug_assert(edges_str_arr_eq(edges_lines(camel), ["aaaaaabbbb", "Ccc"]), "camelCase emergency break mismatch")
+  let spaced = layout_text("aaaa bbbb_cccc", 10.0, 400, 50.0, true)
+  debug_assert(edges_str_arr_eq(edges_lines(spaced), ["aaaa ", "bbbb_cccc"]), "UAX break opportunity must take precedence")
+  let r = edges_one_rich([text::plain("aaaa_"), text::plain("bbbbCcc")])
+  let lay = rich_lines(r, rich_prep(r, one=false), 50.0)
+  debug_assert(opt_int_arr_eq(lay.line_start, [0, 5]), "rich emergency break mismatch")
+}
+
+test "a selection across a right-to-left word's edge: a rect for each stretch of it seen together" {
+  let t = Tester::new(
+    fn(c : Ctx) { c.column(w=Size::Px(300.0), fn() { c.rich([text::plain("ab \u{05D0}\u{05D1}\u{05D2}")], size=10.0) |> ignore }) |> ignore },
+    w=300.0,
+    h=300.0,
+  )
+  let (lay, _, _) = match t.rich_of("ab") {
+    Some(v) => v
+    Option::None => { debug_assert(false, "missing rich_of ab"); return }
+  }
+  let rs = lay.rects(1, 4)
+  debug_assert(rs.length() == 2, "expected 2 visual selection rects on BiDi rich line")
+  debug_assert((rs[0].0 - 5.0).abs() < 1.0e-6 && (rs[0].2 - 10.0).abs() < 1.0e-6, "first BiDi rich selection rect mismatch")
+  debug_assert((rs[1].0 - 25.0).abs() < 1.0e-6 && (rs[1].2 - 5.0).abs() < 1.0e-6, "second BiDi rich selection rect mismatch")
+  let lt = Tester::new(
+    fn(c : Ctx) { c.column(w=Size::Px(300.0), fn() { c.rich([text::plain("abcd")], size=10.0) |> ignore }) |> ignore },
+    w=300.0,
+    h=300.0,
+  )
+  let (ll, _, _) = match lt.rich_of("abcd") {
+    Some(v) => v
+    Option::None => { debug_assert(false, "missing rich_of abcd"); return }
+  }
+  let lr = ll.rects(1, 3)
+  debug_assert(lr.length() == 1 && (lr[0].0 - 5.0).abs() < 1.0e-6 && (lr[0].2 - 10.0).abs() < 1.0e-6, "LTR rich selection rect mismatch")
+}
+
+test "a line through Chinese words is through their body's middle, a line under them clear of their strokes" {
+  let t = Tester::new(
+    fn(c : Ctx) {
+      c.column(w=Size::Px(300.0), fn() {
+        c.rich(
+          [
+            text::span("\u{5220}\u{9664}", strike=true),
+            text::plain(" "),
+            text::span("ab", strike=true),
+            text::plain(" "),
+            text::span("\u{4E0B}\u{5212}", underline=true),
+            text::plain(" "),
+            text::span("cd", underline=true),
+          ],
+          size=20.0,
+        ) |> ignore
+      }) |> ignore
+    },
+    w=300.0,
+    h=300.0,
+  )
+  t.draw()
+  let sc = g().scale
+  let (lay, _, oy) = match t.rich_of("\u{5220}\u{9664}") {
+    Some(v) => v
+    Option::None => { debug_assert(false, "missing rich_of CJK strike"); return }
+  }
+  let base = oy + lay.line_base[0]
+  let th = dmax(1.0, (20.0 / 15.0 * sc).round() / sc)
+  let lines = mbt_compat::arr_filter(t.drawn_rects(), fn(r) { (r.3 - th).abs() < 1.0e-6 && r.2 > 0.0 })
+  mbt_compat::arr_sort_by(lines, fn(p, q) { if p.0 < q.0 { -1 } else if p.0 > q.0 { 1 } else { 0 } })
+  debug_assert(lines.length() == 4, "expected 4 strike/underline rects")
+  let (a, d) = (lay.run_a[0], lay.run_d[0])
+  let mid = dmin(dmax((a - d) * 0.5, 7.0), 8.4)
+  debug_assert((lines[0].1 - glyph_y(base - mid - th / 2.0, sc)).abs() < 1.0e-6, "CJK strike y mismatch")
+  debug_assert((lines[1].1 - glyph_y(base - 20.0 * 0.27 - th / 2.0, sc)).abs() < 1.0e-6, "Latin strike y mismatch")
+  debug_assert(lines[0].1 < lines[1].1, "CJK strike must be higher than Latin strike")
+  debug_assert((lines[2].1 - glyph_y(base + 20.0 * 0.18, sc)).abs() < 1.0e-6, "CJK underline y mismatch")
+  debug_assert((lines[3].1 - glyph_y(base + 20.0 * 0.12, sc)).abs() < 1.0e-6, "Latin underline y mismatch")
+  debug_assert(lines[2].1 > lines[3].1, "CJK underline must be lower than Latin underline")
+}
