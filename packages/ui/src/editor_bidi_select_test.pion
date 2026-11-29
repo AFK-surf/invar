@@ -1,0 +1,169 @@
+// Regression tests for BiDi selection highlight spans and BiDi cluster-first word picking in EditorState.
+
+fn bidi_keys_field(words : String, caret : Int) -> (Field, Tester) {
+  let f = Field::new(text=words)
+  let t = Tester::new(
+    fn(c : Ctx) { let _ = c.editor("e", field=f, font_size=10.0, enter_sends=false) },
+    w=300.0,
+    h=200.0,
+    platform=0,
+  )
+  t.draw()
+  t.tap(14.0, 14.0)
+  f.set(words, caret=caret)
+  t.draw()
+  (f, t)
+}
+
+fn bidi_android_field(words : String) -> (Field, Tester) {
+  let f = Field::new(text=words)
+  let t = Tester::new(
+    fn(c : Ctx) { let _ = c.editor("e", field=f, font_size=10.0) },
+    w=300.0,
+    h=100.0,
+    platform=2,
+  )
+  t.draw()
+  (f, t)
+}
+
+fn bidi_picked_boxes(t : Tester) -> Array[(Double, Double, Double, Double)] {
+  let out : Array[(Double, Double, Double, Double)] = []
+  for r in t.drawn_rects() {
+    if r.4 == 0x0A84FF40L {
+      out.push((r.0, r.1, r.2, r.3))
+    }
+  }
+  out
+}
+
+fn bidi_words_origin(f : Field) -> (Double, Double, Double) {
+  let (ox, oy) = match f.words_at() {
+    Some((orig, _)) => orig
+    Option::None => (0.0, 0.0)
+  }
+  let lh = match f.lines() {
+    Some(fl) => fl.layout.line_h
+    Option::None => 0.0
+  }
+  (ox, oy, lh)
+}
+
+fn bidi_near(a : Double, b : Double) -> Bool {
+  (a - b).abs() < 0.01
+}
+
+fn bidi_xs_eq(got : Array[Double], want : Array[Double]) -> Bool {
+  if got.length() != want.length() {
+    return false
+  }
+  for i in 0..<got.length() {
+    if !bidi_near(got[i], want[i]) {
+      return false
+    }
+  }
+  true
+}
+
+fn bidi_boxes_eq(got : Array[(Double, Double, Double, Double)], want : Array[(Double, Double, Double, Double)]) -> Bool {
+  if got.length() != want.length() {
+    return false
+  }
+  for i in 0..<got.length() {
+    if !bidi_near(got[i].0, want[i].0) ||
+      !bidi_near(got[i].1, want[i].1) ||
+      !bidi_near(got[i].2, want[i].2) ||
+      !bidi_near(got[i].3, want[i].3) {
+      return false
+    }
+  }
+  true
+}
+
+test "bidi editor: right to left words picked draw one box over all picked clusters, never a 2px sliver" {
+  // Hebrew U+05D0..U+05D3 (alef, bet, gimel, dalet): alef rightmost, dalet leftmost
+  let hebrew = "\xD7\x90\xD7\x91\xD7\x92\xD7\x93"
+  let (f, t) = bidi_keys_field(hebrew, 0)
+  let (ox, oy, lh) = bidi_words_origin(f)
+  let xs = match f.lines() {
+    Some(fl) => fl.layout.xs
+    Option::None => []
+  }
+  debug_assert(bidi_xs_eq(xs, [15.0, 10.0, 5.0, 0.0]), "RTL layout xs")
+  // alef, bet, gimel: 5..20
+  f.pick(0, 3)
+  t.draw()
+  let boxes = bidi_picked_boxes(t)
+  debug_assert(bidi_boxes_eq(boxes, [(ox + 5.0, oy, 15.0, lh)]), "RTL selection box must span 15pt, not a 2px sliver")
+  debug_assert(boxes.length() == 1 && boxes[0].2 > 10.0, "RTL selection width > 10")
+  t.dispose()
+}
+
+test "bidi editor: selection across RTL word edge draws two boxes leaving unselected clusters uncovered" {
+  // "ab " + U+05D0 U+05D1 U+05D2
+  let mixed = "ab \xD7\x90\xD7\x91\xD7\x92"
+  let (f, t) = bidi_keys_field(mixed, 0)
+  let (ox, oy, lh) = bidi_words_origin(f)
+  let xs = match f.lines() {
+    Some(fl) => fl.layout.xs
+    Option::None => []
+  }
+  debug_assert(bidi_xs_eq(xs, [0.0, 5.0, 10.0, 25.0, 20.0, 15.0]), "mixed LTR/RTL layout xs")
+  // b, space, alef: bet and gimel (15..25) must remain uncovered
+  f.pick(1, 4)
+  t.draw()
+  debug_assert(
+    bidi_boxes_eq(bidi_picked_boxes(t), [(ox + 5.0, oy, 10.0, lh), (ox + 25.0, oy, 5.0, lh)]),
+    "disjoint visual selection spans",
+  )
+  t.dispose()
+}
+
+test "bidi editor: selection across line break in mixed RTL text extends first line box by 4pt" {
+  // "ab " + U+05D0 + "\n" + U+05D1
+  let lines_txt = "ab \xD7\x90\n\xD7\x91"
+  let (f, t) = bidi_keys_field(lines_txt, 0)
+  let (ox, oy, lh) = bidi_words_origin(f)
+  let w0 = match f.lines() {
+    Some(fl) => fl.layout.line_w[0]
+    Option::None => 0.0
+  }
+  debug_assert(bidi_near(w0, 20.0), "first line width is 20")
+  t.key(key_code_select_all)
+  t.draw()
+  debug_assert(
+    bidi_boxes_eq(bidi_picked_boxes(t), [(ox, oy, 24.0, lh), (ox, oy + lh, 5.0, lh)]),
+    "multiline RTL select-all spans with 4pt line-break extension",
+  )
+  t.dispose()
+}
+
+test "bidi editor: long press on far half of word last letter on mixed RTL line picks that word" {
+  // "hello " + U+05D0 U+05D1
+  let words = "hello \xD7\x90\xD7\x91"
+  let (f, t) = bidi_android_field(words)
+  let (ox, oy, lh) = bidi_words_origin(f)
+  let xs = match f.lines() {
+    Some(fl) => fl.layout.xs
+    Option::None => []
+  }
+  debug_assert(bidi_xs_eq(xs, [0.0, 5.0, 10.0, 15.0, 20.0, 25.0, 35.0, 30.0]), "mixed hello + RTL layout xs")
+  // 'o' right half: picks "hello" (0..5), not the trailing space
+  t.press_at(ox + 24.0, oy + lh / 2.0)
+  t.run_for(long_press_ms)
+  t.release(ox + 24.0, oy + lh / 2.0)
+  let s1 = f.selection()
+  debug_assert(s1.0 == 0 && s1.1 == 5, "long press on right half of 'o' picks hello, got (\{s1.0}, \{s1.1})")
+  t.dispose()
+
+  // bet's left half (far half in RTL): picks the RTL word rather than collapsing to trailing caret
+  let (f2, t2) = bidi_android_field(words)
+  let (ox2, oy2, lh2) = bidi_words_origin(f2)
+  t2.press_at(ox2 + 31.0, oy2 + lh2 / 2.0)
+  t2.run_for(long_press_ms)
+  t2.release(ox2 + 31.0, oy2 + lh2 / 2.0)
+  let s2 = f2.selection()
+  let want = word_at(words, 7)
+  debug_assert(s2.0 == want.0 && s2.1 == want.1 && s2.0 < s2.1, "long press on RTL last-letter far half picks RTL word, got (\{s2.0}, \{s2.1})")
+  t2.dispose()
+}
