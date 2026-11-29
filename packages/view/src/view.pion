@@ -16649,9 +16649,13 @@ pub fn Tree::drawn_held(self : Tree, scales? : Array[Double], cull? : (Double, D
     Option::None => (0.0, 0.0, 0.0, 0.0)
   }
   self.each_drawn_in_order(fn(i, c, x, y, a, s, _, _) {
+    let mut h = self.order_holder[i]
+    while h >= 0 && at_out[h] < 0 {
+      h = self.order_holder[h]
+    }
     let cut = self.grown_cut_of(c.id)
-    let dw = c.w * s
-    let dh = if cut > 0.0 { dmax(0.0, c.h - cut) * s } else { c.h * s }
+    let d0 = self.unfolded(c, x, y, a, s)
+    let d = Drawn::{ ..d0, h: if cut > 0.0 { dmax(0.0, c.h - cut) * s } else { c.h * s }, radius: c.radius * s, corners: mbt_compat::opt_map(c.corners, fn(k) { (k.0 * s, k.1 * s, k.2 * s, k.3 * s) }) }
     if culling {
       let mut ch = self.order_holder[i]
       while ch >= 0 && !clip_set[ch] {
@@ -16662,11 +16666,10 @@ pub fn Tree::drawn_held(self : Tree, scales? : Array[Double], cull? : (Double, D
       } else {
         (vx0, vy0, vx1, vy1)
       }
-      let turn = if self.alive_id(c.id) { self.nodes[c.id.at].look.turn } else { c.turn }
-      let (mx0, my0, mx1, my1) = content_reach(c, x, y, dw, dh, turn)
+      let (mx0, my0, mx1, my1) = drawn_reach(d)
       let seen = mx1 > cx0 && mx0 < cx1 && my1 > cy0 && my0 < cy1
-      let (nx0, ny0, nx1, ny1) = if c.clips && turn == 0.0 {
-        (dmax(cx0, x), dmax(cy0, y), dmin(cx1, x + dw), dmin(cy1, y + dh))
+      let (nx0, ny0, nx1, ny1) = if d.clips && d.turn == 0.0 {
+        (dmax(cx0, d.x), dmax(cy0, d.y), dmin(cx1, d.x + d.w), dmin(cy1, d.y + d.h))
       } else {
         (cx0, cy0, cx1, cy1)
       }
@@ -16679,12 +16682,6 @@ pub fn Tree::drawn_held(self : Tree, scales? : Array[Double], cull? : (Double, D
         return nx1 <= nx0 || ny1 <= ny0
       }
     }
-    let mut h = self.order_holder[i]
-    while h >= 0 && at_out[h] < 0 {
-      h = self.order_holder[h]
-    }
-    let d0 = self.unfolded(c, x, y, a, s)
-    let d = Drawn::{ ..d0, h: dh, radius: c.radius * s, corners: mbt_compat::opt_map(c.corners, fn(k) { (k.0 * s, k.1 * s, k.2 * s, k.3 * s) }) }
     at_out[i] = out.length()
     out.push((d, if h >= 0 { at_out[h] } else { -1 }, self.presses_said(c.id.at)))
     match scales {
@@ -16698,20 +16695,20 @@ pub fn Tree::drawn_held(self : Tree, scales? : Array[Double], cull? : (Double, D
 
 pub let drawn_reach_least : Double = 48.0
 
-fn content_reach(c : Content, x : Double, y : Double, dw : Double, dh : Double, turn : Double) -> (Double, Double, Double, Double) {
-  let (sb, sy, sc) = c.shadow
+fn drawn_reach(d : Drawn) -> (Double, Double, Double, Double) {
+  let (sb, sy, sc) = d.shadow
   let shadow = if sc != 0L && sb > 0.0 { sb * 3.0 + sy.abs() } else { 0.0 }
-  let ring = if c.ring.0 != 0.0 { c.ring.0.abs() + c.ring.1.abs() + 4.0 } else { 0.0 }
-  let glass = if c.glass.is_some() { 96.0 } else { 0.0 }
-  let blur = c.blur * 3.0
+  let ring = if d.ring.0 != 0.0 { d.ring.0.abs() + d.ring.1.abs() + 4.0 } else { 0.0 }
+  let glass = if d.glass.is_some() { 96.0 } else { 0.0 }
+  let blur = d.blur * 3.0
   let m = drawn_reach_least + dmax(dmax(shadow, ring), dmax(glass, blur))
-  if turn != 0.0 {
-    let r = (dw * dw + dh * dh).sqrt() * 0.5
-    let cx = x + dw * 0.5
-    let cy = y + dh * 0.5
+  if d.turn != 0.0 {
+    let r = (d.w * d.w + d.h * d.h).sqrt() * 0.5
+    let cx = d.x + d.w * 0.5
+    let cy = d.y + d.h * 0.5
     (cx - r - m, cy - r - m, cx + r + m, cy + r + m)
   } else {
-    (x - m, y - m, x + dw + m, y + dh + m)
+    (d.x - m, d.y - m, d.x + d.w + m, d.y + d.h + m)
   }
 }
 

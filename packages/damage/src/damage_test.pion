@@ -437,10 +437,9 @@ test "bubble tail instances (kind 0, 5, 6) expand damage reach by at least 8pt p
 }
 
 test "damage: unhashed tail slots still trigger exact dirty rect via full 60-slot same_pair" {
+  // 1. Insertion + mutation solely in unhashed fade slot 53 at a separate non-overlapping rect
   let a = mk_frame([(0.0, 0.0, 400.0, 300.0, 0), (40.0, 50.0, 60.0, 30.0, 0), (200.0, 200.0, 50.0, 20.0, 0)])
   let d = seen_frame(a)
-  // Insert an extra instance at index 1 so head/tail matching stops and Myers hash matching runs,
-  // while also mutating ONLY an unhashed fade slot (slot 53) on the third instance.
   let b = mk_frame([
     (0.0, 0.0, 400.0, 300.0, 0),
     (10.0, 10.0, 20.0, 20.0, 0),
@@ -449,11 +448,43 @@ test "damage: unhashed tail slots still trigger exact dirty rect via full 60-slo
   ])
   b[3 * 60 + 53] = 12.0
   let rects = next_frame(d, b)
+  debug_assert(rects.length() == 2, "expected exactly 2 dirty rects (inserted + slot-53 mutated), got " + rects.length().to_string())
+  let mut covers_ins = false
   let mut covers_mutated = false
   for r in rects {
+    if r.0 <= 10.0 && r.1 <= 10.0 && r.0 + r.2 >= 30.0 && r.1 + r.3 >= 30.0 {
+      covers_ins = true
+    }
     if r.0 <= 200.0 && r.1 <= 200.0 && r.0 + r.2 >= 250.0 && r.1 + r.3 >= 220.0 {
       covers_mutated = true
     }
   }
-  debug_assert(covers_mutated, "change solely in unhashed slot 53 must still be marked dirty")
+  debug_assert(covers_ins && covers_mutated, "both inserted rect and unhashed slot-53 mutated rect must be dirty")
+
+  // 2. Same-hash shift/deletion: all middle instances share identical hashed slots (0..20, 32, 36..39)
+  //    and differ ONLY in unhashed slot 53. Deleting one forces Myers to pair colliding hashes;
+  //    full 60-slot same_pair verification must still dirty the affected box.
+  let c = mk_frame([
+    (0.0, 0.0, 400.0, 300.0, 0),
+    (100.0, 100.0, 40.0, 30.0, 0),
+    (100.0, 100.0, 40.0, 30.0, 0),
+    (100.0, 100.0, 40.0, 30.0, 0),
+  ])
+  c[1 * 60 + 53] = 4.0
+  c[2 * 60 + 53] = 8.0
+  c[3 * 60 + 53] = 16.0
+  let dc = seen_frame(c)
+  let c2 = mk_frame([
+    (0.0, 0.0, 400.0, 300.0, 0),
+    (100.0, 100.0, 40.0, 30.0, 0),
+    (100.0, 100.0, 40.0, 30.0, 0),
+  ])
+  c2[1 * 60 + 53] = 8.0
+  c2[2 * 60 + 53] = 16.0
+  let r2 = next_frame(dc, c2)
+  debug_assert(r2.length() == 1, "same-hash deletion differing only in slot 53 must produce 1 dirty rect")
+  debug_assert(
+    r2[0].0 <= 100.0 && r2[0].1 <= 100.0 && r2[0].0 + r2[0].2 >= 140.0 && r2[0].1 + r2[0].3 >= 130.0,
+    "dirty rect must cover the colliding-hash box at (100,100,40,30)",
+  )
 }
