@@ -1356,8 +1356,10 @@ fn tree_field_asked(id : view::NodeId, action : view::Action) -> Bool {
       st.anchor = 0
       st.caret = mbt_compat::utf16_len(st.text)
       st.text_input(0, t, 0, 0, view_moment())
+      st.bump_app_edit()
       // (what it gave up by them (a paste's limit reached), told it at this input's moment)
       tree_field_told(tf)
+      sync_ime_if_focused_outside_build(st)
       tree_field_redraw()
       true
     }
@@ -1383,8 +1385,11 @@ fn tree_fields_pasting(now : Double) -> Unit {
           (Some(told), __mbt_ap_165, Png(png)) if __mbt_ap_165.length() == 0 => told([(pasted_picture_name, png)])
           _ =>
           if got.text != "" {
+            tf.st.ime_let_go_owed()
             tf.st.text_input(text_paste, got.text, 0, 0, now)
+            tf.st.bump_app_edit()
             tree_field_told(tf)
+            sync_ime_if_focused_outside_build(tf.st)
             tree_field_redraw()
           }
         }

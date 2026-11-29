@@ -664,7 +664,9 @@ fn Ctx::focus_moved(self : Ctx, id : Int, visible? : Bool, returned? : Bool) -> 
         Some(id) => tree_fields.contains(id)
         None => self.editors.contains(self.focus)
       }
-      if was_field || now_field {
+      let was_catcher = self.dev.catchers.contains(was)
+      let now_catcher = self.dev.catchers.contains(self.focus)
+      if was_field || now_field || was_catcher || now_catcher {
         self.sync_ime()
       }
     }

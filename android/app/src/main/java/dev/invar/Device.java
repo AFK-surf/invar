@@ -12,7 +12,6 @@ import android.os.Build;
 import android.view.HapticFeedbackConstants;
 import android.view.KeyEvent;
 import android.view.WindowManager;
-import android.view.inputmethod.InputMethodManager;
 
 import java.io.ByteArrayOutputStream;
 import java.io.File;
@@ -41,15 +40,7 @@ final class Device {
     static final int NONE = 0, PNG = 1, TOO_LARGE = 2, UNREADABLE = 3;
 
     static void keyCatch(boolean on) {
-        if (catching == on) return;
         catching = on;
-        // the input method's connection made again, as the catcher's (or the field's) now
-        if (Host.imeActive) Host.main.post(() -> {
-            MBView v = Host.view;
-            if (v == null) return;
-            InputMethodManager imm = (InputMethodManager) v.getContext().getSystemService(Context.INPUT_METHOD_SERVICE);
-            imm.restartInput(v);
-        });
     }
 
     /** The soft keyboard over the view's foot, in points (MainActivity's keyboardAt). */
@@ -355,14 +346,7 @@ final class Device {
     static volatile int imeAction;
 
     static void imeAction(int kind) {
-        if (kind == imeAction) return;
         imeAction = kind;
-        Host.main.post(() -> {
-            MBView v = Host.view;
-            if (v == null) return;
-            InputMethodManager imm = (InputMethodManager) v.getContext().getSystemService(Context.INPUT_METHOD_SERVICE);
-            imm.restartInput(v);
-        });
     }
 
     /** device.mbt's haptic_* as the constants Compose's AndroidHapticFeedback performs for them. */

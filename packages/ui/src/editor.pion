@@ -136,6 +136,28 @@ fn EditorState::ime_let_go_owed(self : EditorState) -> Unit {
 }
 
 ///|
+/// Marks an authoritative app-side mutation so the next IME sync advances the causal edit epoch.
+fn EditorState::bump_app_edit(self : EditorState) -> Unit {
+  self.app_edit_rev += 1
+  self.retell = true
+}
+
+///|
+/// Flushes IME sync immediately when an authoritative app-side edit mutates the focused field outside build.
+fn sync_ime_if_focused_outside_build(st : EditorState) -> Unit {
+  if !building.v {
+    let c = g()
+    match c.editors.get(c.focus) {
+      Some(cur) if physical_equal(cur, st) => {
+        c.sync_ime()
+        c.sync_text_menu()
+      }
+      _ => ()
+    }
+  }
+}
+
+///|
 fn EditorState::insert(self : EditorState, s : String) -> Unit {
   self.delete_selection() |> ignore
   self.put_words(sub(self.text, 0, self.caret) + s + sub(self.text, self.caret, mbt_compat::utf16_len(self.text)))
@@ -926,7 +948,11 @@ pub fn Ctx::editor(self : Ctx, key : String, placeholder? : String, shorter? : A
             desk.pasted.set(id, [(pasted_picture_name, png)])
             self.read_changed("a picture pasted")
           }
-          _ => if got.text != "" { st.text_input(text_paste, got.text, 0, 0, self.clock) }
+          _ => if got.text != "" {
+            st.ime_let_go_owed()
+            st.text_input(text_paste, got.text, 0, 0, self.clock)
+            st.bump_app_edit()
+          }
         }
       }
       None => ()
@@ -940,6 +966,7 @@ pub fn Ctx::editor(self : Ctx, key : String, placeholder? : String, shorter? : A
       st.anchor = 0
       st.caret = mbt_compat::utf16_len(st.text)
       st.text_input(0, t, 0, 0, self.clock)
+      st.bump_app_edit()
     }
     Option::None => ()
   }
@@ -1772,6 +1799,54 @@ fn Ctx::paint_field(self : Ctx, fb : FieldBox, bar : () -> Option[BarAt], alpha 
 }
 
 ///|
+/// Forces an immediate IME state emission to the host (used after Android view-switch round-trip resync).
+/// Commits any visible composing text first so the new InputConnection starts from clean committed state,
+/// and guarantees a terminal `h_set_ime` emission even when the focused editor is not yet laid out.
+fn Ctx::sync_ime_resync(self : Ctx) -> Unit {
+  match self.editors.get(self.typing_allowed()) {
+    Some(st) if mbt_compat::utf16_len(st.marked) > 0 => {
+      let old_text = st.text
+      let old_a = st.anchor
+      let old_b = st.caret
+      st.let_go = true
+      st.put_text(2, "", 0, 0, 0.0)
+      st.typed = Option::None
+      st.bump_app_edit()
+      st.edited(old_text, old_a, old_b, true, 0.0, composing=true)
+      st.typed = Option::None
+      signals::start_batch()
+      st.words_told()
+      st.written.set(st.written.untracked() + 1)
+      signals::end_batch()
+      st.typed_told(old_text, old_a, old_b, FieldEditBy::Typed)
+    }
+    _ => ()
+  }
+  self.ime_sig = "-"
+  match self.editors.get(self.typing_allowed()) {
+    Some(st) => st.retell = true
+    Option::None => ()
+  }
+  self.sync_ime()
+  if !standalone_encode.v && self.ime_sig == "-" {
+    self.ime_session_focus = 0
+    self.ime_session_editor = Option::None
+    self.ime_session_editor_rev = 0
+    self.ime_session_was_secret = false
+    if self.ime_session_told != 0 {
+      self.ime_session_told = 0
+      h_ime_field_session(0)
+    }
+    self.ime_sig = ""
+    h_set_ime(false, 0.0, 0.0, 0.0, 0.0, "", 0, 0)
+  }
+  if self.menu_sig != "" {
+    self.menu_sig = ""
+  }
+  self.sync_text_menu()
+}
+
+///|
 /// Tells the host where the caret is, so the input method's candidate
 /// window follows it, and what text surrounds it.
 fn Ctx::sync_ime(self : Ctx) -> Unit {
@@ -1805,11 +1880,35 @@ fn Ctx::sync_ime(self : Ctx) -> Unit {
       self.ime_sig = "-"
     }
   }
+  let next_ime_seq = fn() -> Int {
+    let mut n = self.ime_session_seq + 1
+    if n <= 0 {
+      n = 1
+    }
+    self.ime_session_seq = n
+    n
+  }
   if catch_mode > 0 {
+    let need_new_epoch = self.ime_session_told >= 0 || focus != self.ime_session_focus
+    let mut action_changed = false
+    if self.ime_action_told != 0 {
+      self.ime_action_told = 0
+      h_ime_action(0)
+      action_changed = true
+    }
+    if need_new_epoch {
+      let next_sess = -next_ime_seq()
+      self.ime_session_told = next_sess
+      self.ime_session_focus = focus
+      self.ime_session_editor = Option::None
+      self.ime_session_editor_rev = 0
+      self.ime_session_was_secret = false
+      h_ime_field_session(next_sess)
+    }
     let (x, y, h) = mbt_compat::opt_unwrap(self.dev.catchers.get(focus)).place.unwrap_or((0.0, self.height, 1.0))
     let tag = if catch_mode == 2 { "catch2" } else { "catch" }
     let sig = "\{tag} \{focus} \{mbt_compat::double_to_string(x)} \{mbt_compat::double_to_string(y)} \{mbt_compat::double_to_string(h)}"
-    if sig != self.ime_sig {
+    if sig != self.ime_sig || need_new_epoch || action_changed {
       self.ime_sig = sig
       h_set_ime(true, x, y, 1.0, h, "", 0, 0)
     }
@@ -1822,9 +1921,29 @@ fn Ctx::sync_ime(self : Ctx) -> Unit {
         // its input method's action said before the field takes it (the host starts the input method anew)
         // (a secret's whatever its own: the keyboard told to learn and suggest nothing of what is typed in it)
         let action = if st.secret { hostapi::ime_action_secret } else { st.ime_action }
-        if action != self.ime_action_told {
+        let is_secret = action == hostapi::ime_action_secret
+        let action_changed = action != self.ime_action_told
+        if action_changed {
           self.ime_action_told = action
           h_ime_action(action)
+        }
+        let editor_changed = match self.ime_session_editor {
+          Some(prev) => !physical_equal(prev, st)
+          Option::None => true
+        }
+        let need_new_epoch = self.ime_session_told <= 0 ||
+          focus != self.ime_session_focus ||
+          editor_changed ||
+          st.app_edit_rev != self.ime_session_editor_rev ||
+          self.ime_session_was_secret != is_secret
+        if need_new_epoch {
+          let next_sess = next_ime_seq()
+          self.ime_session_told = next_sess
+          self.ime_session_focus = focus
+          self.ime_session_editor = Some(st)
+          self.ime_session_editor_rev = st.app_edit_rev
+          self.ime_session_was_secret = is_secret
+          h_ime_field_session(next_sess)
         }
         let coff = if mbt_compat::utf16_len(st.marked) > 0 { st.caret + st.msel_a } else { st.caret }
         let (cx, cl) = st.place_of(tl, coff)
@@ -1834,7 +1953,7 @@ fn Ctx::sync_ime(self : Ctx) -> Unit {
         let (x, y, w, h) = st.drawn_box(x, y, 2.0, tl.line_h)
         let (a, b) = st.sel()
         let sig = "\{x.to_int()},\{y.to_int()},\{mbt_compat::double_to_string(w)},\{mbt_compat::double_to_string(h)},\{a},\{b},\{mbt_compat::utf16_len(st.text)},\{stable_hash(st.text)}"
-        if sig != self.ime_sig || st.retell || st.let_go || in_frame.v {
+        if sig != self.ime_sig || st.retell || st.let_go || in_frame.v || need_new_epoch || action_changed {
           self.ime_sig = sig
           st.retell = false
           if st.let_go {
@@ -1844,10 +1963,38 @@ fn Ctx::sync_ime(self : Ctx) -> Unit {
           h_set_ime(true, x, y, w, h, st.text, a, b)
         }
       }
-      Option::None => ()
+      Option::None => {
+        let action = if st.secret { hostapi::ime_action_secret } else { st.ime_action }
+        let is_secret = action == hostapi::ime_action_secret
+        let editor_changed = match self.ime_session_editor {
+          Some(prev) => !physical_equal(prev, st)
+          Option::None => true
+        }
+        let stale_epoch = self.ime_session_told < 0 ||
+          focus != self.ime_session_focus ||
+          editor_changed ||
+          st.app_edit_rev != self.ime_session_editor_rev ||
+          self.ime_session_was_secret != is_secret
+        if self.ime_session_told != 0 && stale_epoch {
+          self.ime_session_told = 0
+          self.ime_session_focus = 0
+          self.ime_session_editor = Option::None
+          self.ime_session_editor_rev = 0
+          self.ime_session_was_secret = false
+          h_ime_field_session(0)
+        }
+      }
     }
     Option::None =>
-    if self.ime_sig != "" {
+    if self.ime_sig != "" || self.ime_session_told != 0 || self.ime_action_told != 0 {
+      self.ime_session_focus = 0
+      self.ime_session_editor = Option::None
+      self.ime_session_editor_rev = 0
+      self.ime_session_was_secret = false
+      if self.ime_session_told != 0 {
+        self.ime_session_told = 0
+        h_ime_field_session(0)
+      }
       self.ime_sig = ""
       h_set_ime(false, 0.0, 0.0, 0.0, 0.0, "", 0, 0)
       if self.ime_action_told != 0 {
@@ -1924,6 +2071,7 @@ fn EditorState::fresh(text : String, now : Double) -> EditorState {
     pasted: Option::None,
     retell: false,
     let_go: false,
+    app_edit_rev: 0,
     limit: 0,
     enter_sends: true,
     command_sends: false,
@@ -2101,7 +2249,7 @@ pub fn Field::selection(self : Field) -> (Int, Int) {
 /// `text` in place of what it holds, the caret at `caret` (its end when not said), nothing selected: an app's own edit
 /// (words kept put back, a mark put in, a word taken out whole). What the input method was composing is let go; new
 /// words let go of the person's edits kept to undo.
-pub fn Field::set(self : Field, text : String, caret? : Int) -> Unit {
+fn Field::set_inner(self : Field, text : String, caret : Option[Int], flush : Bool) -> Unit {
   let st = self.st
   st.submitted = Option::None
   let at = match caret {
@@ -2109,6 +2257,10 @@ pub fn Field::set(self : Field, text : String, caret? : Int) -> Unit {
     Option::None => mbt_compat::utf16_len(text)
   }
   if st.text == text && st.marked == "" && st.caret == at && st.anchor == at {
+    st.bump_app_edit()
+    if flush {
+      sync_ime_if_focused_outside_build(st)
+    }
     return
   }
   if st.text != text {
@@ -2127,10 +2279,22 @@ pub fn Field::set(self : Field, text : String, caret? : Int) -> Unit {
   // the caret shown at once where it is put; and a frame to draw it, written from wherever it was (an answer between
   // frames, a fiber, a timer), as the input's own changes have
   st.blink_again = true
+  st.bump_app_edit()
   // (told as the whole of it is so: its words, its caret, nothing composed)
   st.words_told()
   st.written.set(st.written.untracked() + 1)
   field_written()
+  if flush {
+    sync_ime_if_focused_outside_build(st)
+  }
+}
+
+///|
+/// `text` in place of what it holds, the caret at `caret` (its end when not said), nothing selected: an app's own edit
+/// (words kept put back, a mark put in, a word taken out whole). What the input method was composing is let go; new
+/// words let go of the person's edits kept to undo.
+pub fn Field::set(self : Field, text : String, caret? : Int) -> Unit {
+  self.set_inner(text, caret, true)
 }
 
 ///|
@@ -2173,20 +2337,45 @@ fn EditorState::ph_shown(self : EditorState) -> Int64 {
 /// changed in place picks it but its extension.
 pub fn Field::pick(self : Field, from : Int, to : Int) -> Unit {
   let st = self.st
-  st.anchor = imin(imax(from, 0), mbt_compat::utf16_len(st.text))
-  st.caret = imin(imax(to, 0), mbt_compat::utf16_len(st.text))
+  let old_text = st.text
+  let old_a = st.anchor
+  let old_b = st.caret
+  let cur_len = mbt_compat::utf16_len(old_text)
+  let want_a = imin(imax(from, 0), cur_len)
+  let want_b = imin(imax(to, 0), cur_len)
+  if want_a == old_a && want_b == old_b {
+    return
+  }
+  let had_marked = mbt_compat::utf16_len(st.marked) > 0
+  if had_marked {
+    st.let_go = true
+    st.put_text(2, "", 0, 0, 0.0)
+  }
+  let new_len = mbt_compat::utf16_len(st.text)
+  st.anchor = imin(imax(from, 0), new_len)
+  st.caret = imin(imax(to, 0), new_len)
   st.pref_x = -1.0
   st.upstream = -1
   st.blink_again = true
+  st.bump_app_edit()
+  if had_marked {
+    st.edited(old_text, old_a, old_b, true, 0.0, composing=true)
+    st.typed = Option::None
+  }
+  signals::start_batch()
   // (what is composed shown at the caret where it is now: told so, Field::composed_said)
   st.words_told()
   st.written.set(st.written.untracked() + 1)
+  signals::end_batch()
   field_written()
+  sync_ime_if_focused_outside_build(st)
+  if had_marked {
+    st.typed_told(old_text, old_a, old_b, FieldEditBy::Typed)
+  }
 }
 
 ///|
-/// What the input method is composing put in as words (and the input method told it was let go); its words now.
-pub fn Field::commit_composing(self : Field) -> String {
+fn Field::commit_composing_inner(self : Field, flush : Bool) -> String {
   let st = self.st
   if mbt_compat::utf16_len(st.marked) > 0 {
     signals::start_batch()
@@ -2200,7 +2389,17 @@ pub fn Field::commit_composing(self : Field) -> String {
     field_written()
     signals::end_batch()
   }
+  st.bump_app_edit()
+  if flush {
+    sync_ime_if_focused_outside_build(st)
+  }
   st.text
+}
+
+///|
+/// What the input method is composing put in as words (and the input method told it was let go); its words now.
+pub fn Field::commit_composing(self : Field) -> String {
+  self.commit_composing_inner(true)
 }
 
 ///|
@@ -2208,9 +2407,10 @@ pub fn Field::commit_composing(self : Field) -> String {
 pub fn Field::take(self : Field) -> String {
   // (one edit: what was composed put in and all of it taken, told once as it is left)
   signals::start_batch()
-  let t = self.commit_composing()
-  self.set("")
+  let t = self.commit_composing_inner(false)
+  self.set_inner("", Option::None, false)
   signals::end_batch()
+  sync_ime_if_focused_outside_build(self.st)
   t
 }
 
@@ -2230,8 +2430,10 @@ fn Ctx::put_editor_text(self : Ctx, key : String, text : String) -> Unit {
       st.anchor = st.caret
       st.upstream = -1
       st.blink0 = self.clock
+      st.bump_app_edit()
       // (told as the whole of it is so, where its words are followed: a Field taken of it, Ctx::editor_field)
       st.words_told()
+      sync_ime_if_focused_outside_build(st)
     }
     Option::None => {
       let st = EditorState::fresh(text, self.clock)
@@ -2570,18 +2772,31 @@ pub fn Ctx::field_edit(self : Ctx, id : Int, what : Int, paste? : String) -> Uni
 
   match self.editors.get(id) {
     Some(st) => {
+      let mut edited = false
       if what == hostapi::text_menu_paste {
         if paste != "" {
+          st.ime_let_go_owed()
           st.text_input(text_paste, paste, 0, 0, self.clock)
+          edited = true
         }
       } else if what == hostapi::text_menu_cut {
+        st.ime_let_go_owed()
         st.key(key_cut, 0, self.clock)
+        edited = true
       } else if what == hostapi::text_menu_copy {
         st.key(key_copy, 0, self.clock)
       } else if what == hostapi::text_menu_select_all {
+        st.ime_let_go_owed()
         st.key(key_select_all, 0, self.clock)
+        edited = true
+      }
+      if edited {
+        st.bump_app_edit()
       }
       self.focus_on(id)
+      if edited {
+        sync_ime_if_focused_outside_build(st)
+      }
       self.read_changed("a field edited")
       match tree_said_ids.get(id) {
         Some(nid) =>
@@ -2629,11 +2844,15 @@ fn Ctx::sync_edit_can(self : Ctx) -> Unit {
 /// unless all is picked; each frame, said again only when it changed.
 fn Ctx::sync_text_menu(self : Ctx) -> Unit {
   let (field_want, own_bar) = self.field_menu_compute()
+  let mut is_static = false
   let want = match field_want {
     Some(m) => if own_bar { Option::None } else { Some((m.x, m.y, m.w, m.h, m.can)) }
     // (words a finger picked with the pointer, let go of: finger_select.pion)
     // (words a finger picked with the pointer, let go of: finger_select.pion)
-    Option::None => finger_menu()
+    Option::None => {
+      is_static = true
+      finger_menu()
+    }
   }
   // (the words of the app's own items where it offers some, a line each: told before the menu, picked_menu)
   let own = match want {
@@ -2641,8 +2860,12 @@ fn Ctx::sync_text_menu(self : Ctx) -> Unit {
     mbt_compat::arr_map(picked_menu_own(), fn(i) { i.0 }).join("\n")
     _ => ""
   }
+  let menu_epoch = match field_want {
+    Some(_) if !own_bar => self.ime_session_told
+    _ => 0
+  }
   let sig = match want {
-    Some((x, y, w, h, can)) => "\{x.to_int()},\{y.to_int()},\{w.to_int()},\{h.to_int()},\{can},\{own}"
+    Some((x, y, w, h, can)) => "\{menu_epoch},\{x.to_int()},\{y.to_int()},\{w.to_int()},\{h.to_int()},\{can},\{own}"
     Option::None => ""
   }
   if sig == self.menu_sig {
@@ -2654,7 +2877,7 @@ fn Ctx::sync_text_menu(self : Ctx) -> Unit {
       if own != "" {
         h_text_menu_own(own)
       }
-      h_text_menu(true, x, y, w, h, can)
+      h_text_menu(true, x, y, w, h, if is_static { can | 128 } else { can })
     }
     Option::None => h_text_menu(false, 0.0, 0.0, 0.0, 0.0, 0)
   }

@@ -30,18 +30,33 @@ final class Script {
             v.toApp(() -> Native.pointer(0, x, y, t));
             v.toApp(() -> Native.pointer(2, x, y, t));
         }, 2000);
-        Host.main.postDelayed(() -> ic(Host.view).setComposingText("ni'hao", 1), 3500);
         Host.main.postDelayed(() -> {
-            InputConnection c = ic(Host.view);
+            MBView v = Host.view;
+            if (v == null) return;
+            InputConnection c = ic(v);
+            if (c != null) c.setComposingText("ni'hao", 1);
+        }, 3500);
+        Host.main.postDelayed(() -> {
+            MBView v = Host.view;
+            if (v == null) return;
+            InputConnection c = ic(v);
+            if (c == null) return;
             c.commitText("你好", 1);
             c.setComposingText("shi'jie", 1);
             c.commitText("世界，MoonBit 👋", 1);
         }, 6000);
-        Host.main.postDelayed(() -> ic(Host.view).performEditorAction(0), 8500);
+        Host.main.postDelayed(() -> {
+            MBView v = Host.view;
+            if (v == null) return;
+            InputConnection c = ic(v);
+            if (c != null) c.performEditorAction(0);
+        }, 8500);
     }
 
     static InputConnection ic(MBView v) {
-        return v.input != null ? v.input : v.onCreateInputConnection(new android.view.inputmethod.EditorInfo());
+        if (v.input != null) return v.input;
+        if (v.catchInput != null) return v.catchInput;
+        return v.onCreateInputConnection(new android.view.inputmethod.EditorInfo());
     }
 
     static void frameDrawn() {

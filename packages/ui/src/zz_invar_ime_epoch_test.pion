@@ -1,0 +1,595 @@
+// Regression tests for IME causal edit epoch emission and Tester hooks.
+
+import "hostapi"
+import "signals"
+import "view"
+
+test "ime causal epoch: switching between identical-text fields emits strictly increasing positive epochs before set_ime" {
+  let a = Field::new(text="same")
+  let b = Field::new(text="same")
+  let t = Tester::tree(fn(r : view::View) {
+    let _ = r.box(fn(col : view::View) {
+      let _ = col.width(view::Live::Is(Some(320.0))).height(view::Live::Is(Some(200.0)))
+      let _ = field(col, a, label="FieldA", max_lines=1)
+      let _ = field(col, b, label="FieldB", max_lines=1)
+    })
+  })
+  t.frame()
+  debug_assert(t.ime_field_session() == 0, "unfocused starts at epoch 0")
+
+  let trace_before = t.fake.ime_trace.length()
+  let order_before = t.ime_event_order().length()
+  a.focus()
+  let e1 = t.ime_field_session()
+  debug_assert(e1 > 0, "focusing field A emits positive epoch")
+  debug_assert(t.fake.ime_trace.length() > trace_before, "set_ime emitted on focus A")
+  let ord1 = t.ime_event_order()
+  debug_assert(
+    ord1.length() >= order_before + 2 &&
+      ord1[order_before] == "session:\{e1}" &&
+      ord1[order_before + 1] == "set_ime:1",
+    "session:\{e1} must strictly precede set_ime:1 on focus A",
+  )
+  t.frame()
+  debug_assert(t.ime_field_session() == e1, "per-frame sync does not bump epoch")
+
+  let order_before_b = t.ime_event_order().length()
+  b.focus()
+  let e2 = t.ime_field_session()
+  debug_assert(e2 > e1, "switching to identical-text field B emits strictly larger epoch")
+  let ord2 = t.ime_event_order()
+  debug_assert(
+    ord2.length() >= order_before_b + 2 &&
+      ord2[order_before_b] == "session:\{e2}" &&
+      ord2[order_before_b + 1] == "set_ime:1",
+    "session:\{e2} must strictly precede set_ime:1 on focus B",
+  )
+  let hist = t.ime_field_sessions()
+  debug_assert(hist.length() == 2 && hist[0] == e1 && hist[1] == e2, "epoch history records e1 then e2")
+
+  b.let_go()
+  debug_assert(t.ime_field_session() == 0, "blurring resets epoch to 0")
+  t.dispose()
+}
+
+test "ime causal epoch: key catcher emits negative epoch immediately outside build and restores positive epoch on editor" {
+  let a = Field::new(text="hello")
+  let t = Tester::tree(fn(r : view::View) {
+    let _ = r.box(fn(col : view::View) {
+      let _ = col.width(view::Live::Is(Some(320.0))).height(view::Live::Is(Some(200.0)))
+      let _ = field(col, a, label="Editor", max_lines=1)
+    })
+  })
+  t.frame()
+
+  a.focus()
+  let e_ed1 = t.ime_field_session()
+  debug_assert(e_ed1 > 0, "editor epoch is positive")
+
+  // Focus key catcher outside build: must sync immediately with negative epoch.
+  g().catch_keys("term1", true)
+  let e_catch1 = t.ime_field_session()
+  debug_assert(e_catch1 < 0, "key catcher epoch is negative")
+  debug_assert(t.key_catching(), "key_catching is true immediately outside build")
+
+  // Switch to another key catcher outside build: emits a distinct negative epoch.
+  g().catch_keys("term2", true)
+  let e_catch2 = t.ime_field_session()
+  debug_assert(e_catch2 < 0 && e_catch2 != e_catch1, "second key catcher emits new negative epoch")
+
+  // Return to editor outside build: emits a new positive epoch.
+  a.focus()
+  let e_ed2 = t.ime_field_session()
+  debug_assert(e_ed2 > e_ed1, "returning to editor emits larger positive epoch")
+
+  // Blur key catcher outside build: emits 0 immediately.
+  g().catch_keys("term2", true)
+  let e_catch3 = t.ime_field_session()
+  debug_assert(e_catch3 < 0, "re-entering catcher emits negative epoch")
+  g().catch_keys("term2", false)
+  debug_assert(t.ime_field_session() == 0, "leaving key catcher emits 0 immediately outside build")
+  t.dispose()
+}
+
+test "ime causal epoch: replacing EditorState under same focus id advances epoch" {
+  let a = Field::new(text="v1")
+  let t = Tester::tree(fn(r : view::View) {
+    let _ = r.box(fn(col : view::View) {
+      let _ = col.width(view::Live::Is(Some(320.0))).height(view::Live::Is(Some(200.0)))
+      let _ = field(col, a, label="Swap", max_lines=1)
+    })
+  })
+  t.frame()
+  a.focus()
+  let e1 = t.ime_field_session()
+  debug_assert(e1 > 0, "initial editor epoch positive")
+
+  let fid = g().focus
+  let replacement = EditorState::fresh("v1", 0.0)
+  replacement.tl = a.st.tl
+  g().editors.set(fid, replacement)
+  g().sync_ime()
+  let e2 = t.ime_field_session()
+  debug_assert(e2 > e1, "replacing underlying EditorState advances epoch")
+  t.dispose()
+}
+
+test "ime causal epoch: authoritative app edits advance epoch outside build and preserve ime_let_go contract" {
+  let f = Field::new(text="abc")
+  let t = Tester::tree(fn(r : view::View) {
+    let _ = r.box(fn(col : view::View) {
+      let _ = col.width(view::Live::Is(Some(320.0))).height(view::Live::Is(Some(200.0)))
+      let _ = field(col, f, label="Compose", max_lines=3)
+    })
+  })
+  t.frame()
+  f.focus()
+  let mut prev = t.ime_field_session()
+  debug_assert(prev > 0, "focused editor starts with positive epoch")
+  debug_assert(t.ime_let_go() == 0, "no ime_let_go without composing")
+
+  // Field::set with identical text still advances epoch outside build and does not fire ime_let_go.
+  f.set("abc")
+  let e_same = t.ime_field_session()
+  debug_assert(e_same > prev, "Field::set with identical text advances epoch")
+  debug_assert(t.ime_let_go() == 0, "Field::set without marked text keeps ime_let_go at 0")
+  prev = e_same
+
+  // Field::pick advances epoch outside build.
+  f.pick(0, 2)
+  let e_pick = t.ime_field_session()
+  debug_assert(e_pick > prev, "Field::pick advances epoch")
+  prev = e_pick
+
+  // Field::insert advances epoch outside build.
+  f.insert("!")
+  let e_ins = t.ime_field_session()
+  debug_assert(e_ins > prev, "Field::insert advances epoch")
+  prev = e_ins
+
+  // Field::commit_composing without marked text still advances epoch and does not fire ime_let_go.
+  let _ = f.commit_composing()
+  let e_cc = t.ime_field_session()
+  debug_assert(e_cc > prev, "Field::commit_composing without marked text advances epoch")
+  debug_assert(t.ime_let_go() == 0, "commit_composing without marked text keeps ime_let_go at 0")
+  prev = e_cc
+
+  // Field::take flushes once cleanly; with active composition it also triggers ime_let_go once.
+  t.ime_state("hello", 5, 5, ca=2, cb=5)
+  let before_take_len = t.ime_field_sessions().length()
+  let taken = f.take()
+  debug_assert(taken == "hello", "Field::take commits composing text")
+  let e_take = t.ime_field_session()
+  debug_assert(e_take > prev, "Field::take advances epoch")
+  debug_assert(t.ime_field_sessions().length() == before_take_len + 1, "Field::take emits exactly one epoch")
+  debug_assert(t.ime_let_go() == 1, "Field::take with marked text increments ime_let_go once")
+  prev = e_take
+
+  // Field::set("") on already empty field still advances epoch.
+  f.set("")
+  let e_empty = t.ime_field_session()
+  debug_assert(e_empty > prev, "Field::set empty on empty field advances epoch")
+  prev = e_empty
+
+  // tree_field_asked(.SetText) advances epoch outside build.
+  match f.st.tree_node {
+    Some(nid) => {
+      let ok = tree_field_asked(nid, view::Action::SetText("a11y"))
+      debug_assert(ok, "tree_field_asked handled SetText")
+      let e_a11y = t.ime_field_session()
+      debug_assert(e_a11y > prev, "tree_field_asked(.SetText) advances epoch")
+      prev = e_a11y
+    }
+    None => debug_assert(false, "expected mounted tree_node")
+  }
+
+  t.dispose()
+
+  // Ctx::put_editor_text advances epoch outside build.
+  let t2 = Tester::new(fn(c : Ctx) {
+    let _ = c.editor("legacy")
+  })
+  t2.frame()
+  let lid = g().id("legacy")
+  g().focus_on(lid)
+  let le1 = t2.ime_field_session()
+  debug_assert(le1 > 0, "legacy editor focused")
+  g().put_editor_text("legacy", "updated")
+  let le2 = t2.ime_field_session()
+  debug_assert(le2 > le1, "Ctx::put_editor_text advances epoch")
+  t2.dispose()
+}
+
+test "ime causal epoch: secret boundary bumps epoch; normal IME input and normal action change do not" {
+  let secret_flag = signals::signal(false)
+  let action_sig = signals::signal(hostapi::ime_action_none)
+  let f = Field::new(text="tok")
+  let t = Tester::tree(fn(r : view::View) {
+    let _ = r.box(fn(col : view::View) {
+      let _ = col.width(view::Live::Is(Some(320.0))).height(view::Live::Is(Some(200.0)))
+      let _ = field(col, f, label="Input", secret=false, max_lines=1)
+    })
+  })
+  t.frame()
+  f.focus()
+  let e1 = t.ime_field_session()
+  debug_assert(e1 > 0, "initial epoch positive")
+
+  // Normal IME text input and composition must NOT bump epoch.
+  t.ime_state("toka", 4, 4, ca=3, cb=4)
+  debug_assert(t.ime_field_session() == e1, "IME composing input does not bump epoch")
+  t.ime_state("tokab", 5, 5, ca=-1, cb=-1)
+  debug_assert(t.ime_field_session() == e1, "IME commit does not bump epoch")
+
+  // Normal ime_action change (0 -> 1) must NOT bump epoch.
+  let _ = action_sig
+  f.st.ime_action = hostapi::ime_action_search
+  g().sync_ime()
+  debug_assert(t.ime_action() == hostapi::ime_action_search, "normal action updated")
+  debug_assert(t.ime_field_session() == e1, "normal action change 0 -> 1 does not bump epoch")
+
+  // Entering secret mode (ime_action == 4) MUST bump epoch.
+  let _ = secret_flag
+  f.st.secret = true
+  g().sync_ime()
+  let e2 = t.ime_field_session()
+  debug_assert(t.ime_action() == hostapi::ime_action_secret, "secret action active")
+  debug_assert(e2 > e1, "entering secret mode bumps epoch")
+
+  // Exiting secret mode MUST bump epoch.
+  f.st.secret = false
+  g().sync_ime()
+  let e3 = t.ime_field_session()
+  debug_assert(e3 > e2, "exiting secret mode bumps epoch")
+  t.dispose()
+}
+
+test "ime causal epoch: switching to unlaid EditorState fences old epoch with 0 immediately without set_ime(false)" {
+  let a = Field::new(text="laid")
+  let t = Tester::tree(fn(r : view::View) {
+    let _ = r.box(fn(col : view::View) {
+      let _ = col.width(view::Live::Is(Some(320.0))).height(view::Live::Is(Some(200.0)))
+      let _ = field(col, a, label="Laid", max_lines=1)
+    })
+  })
+  t.frame()
+  a.focus()
+  let e1 = t.ime_field_session()
+  debug_assert(e1 > 0, "laid editor focused with positive epoch")
+
+  let fid = g().focus
+  let unlaid = EditorState::fresh("fresh", 0.0)
+  // unlaid.tl is Option::None
+  let ord_before = t.ime_event_order().length()
+  g().editors.set(fid, unlaid)
+  g().sync_ime()
+  debug_assert(t.ime_field_session() == 0, "unlaid replacement immediately fences old epoch with 0")
+  let ord_after = t.ime_event_order()
+  debug_assert(
+    ord_after.length() == ord_before + 1 && ord_after[ord_before] == "session:0",
+    "unlaid fence emits only session:0 without set_ime:0",
+  )
+
+  // Once layout completes, sync_ime emits a new positive epoch and set_ime:1.
+  unlaid.tl = a.st.tl
+  let ord_before2 = t.ime_event_order().length()
+  g().sync_ime()
+  let e2 = t.ime_field_session()
+  debug_assert(e2 > e1, "laid-out replacement emits strictly larger positive epoch")
+  let ord_after2 = t.ime_event_order()
+  debug_assert(
+    ord_after2.length() >= ord_before2 + 2 &&
+      ord_after2[ord_before2] == "session:\{e2}" &&
+      ord_after2[ord_before2 + 1] == "set_ime:1",
+    "laid-out replacement emits session before set_ime:1",
+  )
+  t.dispose()
+}
+
+test "ime causal epoch: Field::pick clears marked text and edit actions, handle_key, and clipboard paste advance epoch" {
+  let f = Field::new(text="hello world")
+  let t = Tester::tree(fn(r : view::View) {
+    let _ = r.box(fn(col : view::View) {
+      let _ = col.width(view::Live::Is(Some(320.0))).height(view::Live::Is(Some(200.0)))
+      let _ = field(col, f, label="Box", max_lines=2)
+    })
+  })
+  t.frame()
+  f.focus()
+  let mut prev = t.ime_field_session()
+  debug_assert(prev > 0, "focused field starts positive")
+
+  // Field::pick at same position while composing preserves st.marked without let_go or epoch bump.
+  f.set("hi")
+  prev = t.ime_field_session()
+  t.ime_state("hini", 4, 4, ca=2, cb=4)
+  debug_assert(f.st.marked == "ni", "composing state active before Field::pick")
+  let lg0 = t.ime_let_go()
+  f.pick(2, 2)
+  debug_assert(f.st.marked == "ni", "same-position Field::pick preserves visible composing text")
+  debug_assert(t.ime_let_go() == lg0, "same-position Field::pick does not fire ime_let_go")
+  debug_assert(t.ime_field_session() == prev, "same-position Field::pick does not bump epoch")
+
+  // Field::pick that moves selection while composing commits visible composing text, fires ime_let_go, and advances epoch.
+  f.pick(0, 0)
+  let e_pick = t.ime_field_session()
+  debug_assert(f.text() == "hini", "moving Field::pick commits visible composing text")
+  debug_assert(f.st.marked == "", "moving Field::pick clears marked state after commit")
+  debug_assert(f.caret() == 0 && f.selection_range() == (0, 0), "moving Field::pick places caret at (0, 0)")
+  debug_assert(t.ime_let_go() == lg0 + 1, "moving Field::pick fires ime_let_go once")
+  debug_assert(e_pick > prev, "moving Field::pick advances epoch")
+  t.ime_state("xhini", 1, 1, ca=-1, cb=-1)
+  debug_assert(f.text() == "xhini", "subsequent IME input preserves committed composing text")
+  prev = e_pick
+
+  // Field::perform_edit_action(SelectAll) advances epoch.
+  f.perform_edit_action(EditAction::SelectAll)
+  let e_sel = t.ime_field_session()
+  debug_assert(e_sel > prev, "perform_edit_action(SelectAll) advances epoch")
+  prev = e_sel
+
+  // Field::perform_edit_action(Cut) advances epoch.
+  f.perform_edit_action(EditAction::Cut)
+  let e_cut = t.ime_field_session()
+  debug_assert(e_cut > prev, "perform_edit_action(Cut) advances epoch")
+  prev = e_cut
+
+  // Field::handle_key advances epoch when it mutates text/selection.
+  f.set("abc")
+  prev = t.ime_field_session()
+  let handled = f.handle_key(1, 0) // Backspace
+  debug_assert(handled, "Field::handle_key(Backspace) handled")
+  let e_key = t.ime_field_session()
+  debug_assert(e_key > prev, "Field::handle_key mutation advances epoch")
+  prev = e_key
+
+  // Async clipboard paste advances epoch.
+  t.clipboard_gives("XYZ")
+  g().field_paste(g().focus)
+  t.draw()
+  let e_paste = t.ime_field_session()
+  debug_assert(e_paste > prev, "async clipboard paste advances epoch")
+  t.dispose()
+}
+
+test "ime causal epoch: text_ime_resync forces immediate set_ime emission for focused and unfocused states" {
+  let f = Field::new(text="synced")
+  let t = Tester::tree(fn(r : view::View) {
+    let _ = r.box(fn(col : view::View) {
+      let _ = col.width(view::Live::Is(Some(320.0))).height(view::Live::Is(Some(200.0)))
+      let _ = field(col, f, label="Resync", max_lines=1)
+    })
+  })
+  t.frame()
+  f.focus()
+  let e1 = t.ime_field_session()
+  debug_assert(e1 > 0, "focused before resync")
+
+  // Focused resync forces set_ime:1 without changing epoch.
+  let ord0 = t.ime_event_order().length()
+  on_text_now(text_ime_resync, "", 2, 0)
+  let ord1 = t.ime_event_order()
+  debug_assert(t.ime_field_session() == e1, "resync does not bump epoch")
+  debug_assert(
+    ord1.length() == ord0 + 1 && ord1[ord0] == "set_ime:1",
+    "focused text_ime_resync forces immediate set_ime:1",
+  )
+
+  // Unfocused resync forces set_ime:0.
+  f.let_go()
+  let ord2 = t.ime_event_order().length()
+  on_text_now(text_ime_resync, "", 3, 0)
+  let ord3 = t.ime_event_order()
+  debug_assert(
+    ord3.length() == ord2 + 1 && ord3[ord2] == "set_ime:0",
+    "unfocused text_ime_resync forces immediate set_ime:0",
+  )
+  t.dispose()
+}
+
+test "ime causal epoch: text_ime_resync commits composing handover cleanly and emits terminal set_ime:0 on unlaid editor" {
+  let f = Field::new(text="hi")
+  let t = Tester::tree(fn(r : view::View) {
+    let _ = r.box(fn(col : view::View) {
+      let _ = col.width(view::Live::Is(Some(320.0))).height(view::Live::Is(Some(200.0)))
+      let _ = field(col, f, label="Handover", max_lines=1)
+    })
+  })
+  t.frame()
+  f.focus()
+  let e1 = t.ime_field_session()
+  t.ime_state("hini", 4, 4, ca=2, cb=4)
+  debug_assert(f.st.marked == "ni", "composing active before view handover")
+  let lg0 = t.ime_let_go()
+  let ord0 = t.ime_event_order().length()
+
+  on_text_now(text_ime_resync, "", 2, 0)
+  let e2 = t.ime_field_session()
+  debug_assert(f.text() == "hini", "handover commits visible composing text")
+  debug_assert(f.st.marked == "", "handover clears marked composing state")
+  debug_assert(t.ime_let_go() == lg0 + 1, "handover fires ime_let_go once")
+  debug_assert(e2 > e1, "handover composing commit advances epoch")
+  let ord1 = t.ime_event_order()
+  debug_assert(
+    ord1.length() >= ord0 + 2 &&
+      ord1[ord0] == "session:\{e2}" &&
+      ord1[ord0 + 1] == "set_ime:1",
+    "handover emits new session then set_ime:1",
+  )
+  // First input on new connection continues from committed "hini".
+  t.ime_state("hiniw", 5, 5, ca=-1, cb=-1)
+  debug_assert(f.text() == "hiniw", "new connection input appends cleanly to committed text")
+
+  // Unlaid EditorState under focus must still emit terminal set_ime:0 on resync.
+  let fid = g().focus
+  let unlaid = EditorState::fresh("pending", 0.0)
+  g().editors.set(fid, unlaid)
+  let ord_u0 = t.ime_event_order().length()
+  on_text_now(text_ime_resync, "", 3, 0)
+  let ord_u1 = t.ime_event_order()
+  debug_assert(t.ime_field_session() == 0, "unlaid resync resets session to 0")
+  debug_assert(
+    ord_u1.length() >= ord_u0 + 2 &&
+      ord_u1[ord_u0] == "session:0" &&
+      ord_u1[ord_u0 + 1] == "set_ime:0",
+    "unlaid resync emits terminal set_ime:0 so viewSync fence never stalls",
+  )
+  t.dispose()
+}
+
+test "ime causal epoch: Field::pick delivers final selection and text to edit callback and respects reentrant Field::set" {
+  let seen_now : Array[String] = []
+  let seen_sel : Array[(Int, Int)] = []
+  let f = Field::new(text="hi")
+  let t = Tester::tree(fn(r : view::View) {
+    let _ = r.box(fn(col : view::View) {
+      let _ = col.width(view::Live::Is(Some(320.0))).height(view::Live::Is(Some(200.0)))
+      let _ = field(col, f, label="PickCb", max_lines=1, edit=fn(ev : FieldEdit) {
+        seen_now.push(ev.now)
+        seen_sel.push(ev.selection)
+      })
+    })
+  })
+  t.frame()
+  f.focus()
+  t.ime_state("hini", 4, 4, ca=2, cb=4)
+  seen_now.clear()
+  seen_sel.clear()
+
+  f.pick(0, 0)
+  debug_assert(seen_now.length() == 1 && seen_now[0] == "hini", "edit callback receives committed text hini")
+  debug_assert(seen_sel.length() == 1 && seen_sel[0] == (0, 0), "edit callback receives final selection (0, 0)")
+  t.dispose()
+
+  // Reentrant Field::set inside edit callback must not be overwritten by Field::pick.
+  let f2 = Field::new(text="hi")
+  let t2 = Tester::tree(fn(r : view::View) {
+    let _ = r.box(fn(col : view::View) {
+      let _ = col.width(view::Live::Is(Some(320.0))).height(view::Live::Is(Some(200.0)))
+      let _ = field(col, f2, label="PickReentrant", max_lines=1, edit=fn(ev : FieldEdit) {
+        if ev.now == "hini" {
+          f2.set("override")
+        }
+      })
+    })
+  })
+  t2.frame()
+  f2.focus()
+  t2.ime_state("hini", 4, 4, ca=2, cb=4)
+  f2.pick(0, 0)
+  debug_assert(f2.text() == "override", "reentrant Field::set inside edit callback is preserved")
+  debug_assert(f2.caret() == 8, "reentrant Field::set caret is preserved")
+  t2.dispose()
+}
+
+test "ime causal epoch: same-text Field::set with open floating text menu re-emits menu for new epoch" {
+  let f = Field::new(text="abc")
+  let t = Tester::tree(fn(r : view::View) {
+    let _ = r.box(fn(col : view::View) {
+      let _ = col.width(view::Live::Is(Some(320.0))).height(view::Live::Is(Some(200.0)))
+      let _ = field(col, f, label="MenuField", max_lines=1)
+    })
+  })
+  t.frame()
+  f.focus()
+  f.set_menu_open(true)
+  g().sync_text_menu()
+  let shows0 = t.fake.dev.text_menu_shows
+  debug_assert(shows0 >= 1 && t.fake.text_menu.0, "floating text menu shown before same-text Field::set")
+
+  let e1 = t.ime_field_session()
+  f.set("abc")
+  let e2 = t.ime_field_session()
+  debug_assert(e2 > e1, "same-text Field::set advances epoch")
+  debug_assert(
+    t.fake.dev.text_menu_shows == shows0 + 1 && t.fake.text_menu.0,
+    "floating text menu re-emitted for new epoch",
+  )
+  debug_assert(!t.fake.dev.text_menu_static, "field menu is not marked static")
+  t.dispose()
+}
+
+test "ime causal epoch: static text selection menu carries static bit without leaking into Tester::text_menu().5 and survives field epoch bumps" {
+  let f = Field::new(text="draft")
+  let t = Tester::tree(fn(r : view::View) {
+    let _ = r.box(fn(col : view::View) {
+      let _ = col.width(view::Live::Is(Some(320.0))).height(view::Live::Is(Some(240.0)))
+      words_picked(col)
+      let _ = col.box(fn(p : view::View) {
+        let _ = p.words_runs(
+          view::Live::Is([text::plain("Static paragraph text")]),
+          look=view::WordsLook::of(15.0, line=22.0),
+        )
+      })
+      let _ = field(col, f, label="Composer", max_lines=1)
+    })
+  })
+  t.frame()
+  f.focus()
+  let e1 = t.ime_field_session()
+  debug_assert(e1 > 0, "composer focused")
+
+  // Simulate finger selection on the static paragraph while composer keeps focus (field menu closed).
+  let sels = tree_sels(finger=true)
+  debug_assert(sels.length() > 0, "static selectable paragraph registered")
+  let target = sels[0]
+  g().finger_pick(target, (target.hx0 + target.hx1) * 0.5, (target.hy0 + target.hy1) * 0.5)
+  picked.dragging = false
+  g().sync_text_menu()
+  debug_assert(t.fake.text_menu.0, "static selection menu shown while field is focused")
+  debug_assert(t.fake.dev.text_menu_static, "static selection menu sets internal static flag")
+  debug_assert((t.fake.text_menu.5 & 128) == 0, "Tester::text_menu().5 strips internal 128 bit")
+  let shows_before = t.fake.dev.text_menu_shows
+
+  // Advancing field epoch via Field::set must keep the static menu intact and not spuriously re-emit it.
+  f.set("draft")
+  let e2 = t.ime_field_session()
+  debug_assert(e2 > e1, "Field::set advanced field epoch")
+  debug_assert(t.fake.text_menu.0 && t.fake.dev.text_menu_static, "static menu stays active after field epoch bump")
+  debug_assert(t.fake.dev.text_menu_shows == shows_before, "static menu sig is independent of field epoch")
+  select_none()
+  t.dispose()
+}
+
+test "ime causal epoch: text_static_menu_action copies static selection without bleeding into focused editor and drops once cleared" {
+  let f = Field::new(text="field")
+  let t = Tester::tree(fn(r : view::View) {
+    let _ = r.box(fn(col : view::View) {
+      let _ = col.width(view::Live::Is(Some(320.0))).height(view::Live::Is(Some(240.0)))
+      words_picked(col)
+      let _ = col.box(fn(p : view::View) {
+        let _ = p.words_runs(
+          view::Live::Is([text::plain("Static paragraph text")]),
+          look=view::WordsLook::of(15.0, line=22.0),
+        )
+      })
+      let _ = field(col, f, label="Composer", max_lines=1)
+    })
+  })
+  t.frame()
+
+  // Select a word from the static paragraph and display its floating menu.
+  let sels = tree_sels(finger=true)
+  debug_assert(sels.length() > 0, "static selectable paragraph registered")
+  let target = sels[0]
+  g().finger_pick(target, (target.hx0 + target.hx1) * 0.5, (target.hy0 + target.hy1) * 0.5)
+  picked.dragging = false
+  let picked_text = selected_words()
+  debug_assert(picked_text != "" && picked_text != "field", "static paragraph word picked")
+  g().sync_text_menu()
+  debug_assert(t.fake.text_menu.0 && t.fake.dev.text_menu_static, "static menu shown")
+
+  // Focus the editor and select "field"; dedicated text_static_menu_action must copy the static paragraph, not "field".
+  f.focus()
+  f.pick(0, 5)
+  on_text_now(text_static_menu_action, "", key_copy, 0)
+  debug_assert(t.clipboard() == picked_text, "static menu action copied static paragraph instead of focused field")
+
+  // Once static selection is gone, text_static_menu_action must drop silently and never fall through to the focused field.
+  select_none()
+  h_clipboard_set("sentinel")
+  f.pick(0, 5)
+  on_text_now(text_static_menu_action, "", key_copy, 0)
+  debug_assert(t.clipboard() == "sentinel", "stale static menu action dropped instead of copying focused field")
+  t.dispose()
+}

@@ -144,6 +144,7 @@ pub struct EditorState {
   priv mut pasted : Option[String]
   priv mut retell : Bool
   priv mut let_go : Bool
+  priv mut app_edit_rev : Int
   priv mut limit : Int
   priv mut enter_sends : Bool
   priv mut command_sends : Bool
@@ -410,6 +411,12 @@ pub struct Ctx {
   mut segs : Array[Double]
   mut ime_sig : String
   mut ime_action_told : Int
+  mut ime_session_seq : Int
+  mut ime_session_told : Int
+  mut ime_session_focus : Int
+  mut ime_session_editor : Option[EditorState]
+  mut ime_session_editor_rev : Int
+  mut ime_session_was_secret : Bool
   mut t_build : Double
   mut t_layout : Double
   mut t_paint : Double
@@ -652,6 +659,12 @@ fn Ctx::new() -> Ctx {
     segs: [],
     ime_sig: "",
     ime_action_told: 0,
+    ime_session_seq: 0,
+    ime_session_told: 0,
+    ime_session_focus: 0,
+    ime_session_editor: Option::None,
+    ime_session_editor_rev: 0,
+    ime_session_was_secret: false,
     t_build: 0.0,
     t_layout: 0.0,
     t_paint: 0.0,
@@ -678,6 +691,7 @@ fn Ctx::let_go(self : Ctx) -> Unit {
   self.back_held = Option::None
   self.forward_held = Option::None
   self.forward_off = false
+  self.ime_session_editor = Option::None
   // (not its corner_ladder: its theme's own, Ctx::set_theme)
   for n in self.nodes {
     n.unlinked()

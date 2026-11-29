@@ -312,7 +312,9 @@ pub fn Field::set_selection(self : Field, from : Int, to : Int) -> Unit {
 
 pub fn Field::insert(self : Field, ins : String) -> Unit {
   self.st.insert(ins)
+  self.st.bump_app_edit()
   self.st.words_told()
+  sync_ime_if_focused_outside_build(self.st)
 }
 
 pub fn Field::handle_key(self : Field, code : Int, mods : Int) -> Bool {
@@ -334,8 +336,15 @@ pub fn Field::handle_key(self : Field, code : Int, mods : Int) -> Bool {
   let before_text = self.st.text
   let before_caret = self.st.caret
   let before_anchor = self.st.anchor
+  let before_marked = self.st.marked
   self.st.key(code, mods, h_now())
-  self.st.text != before_text || self.st.caret != before_caret || self.st.anchor != before_anchor
+  let changed = self.st.text != before_text || self.st.caret != before_caret || self.st.anchor != before_anchor || self.st.marked != before_marked
+  if changed {
+    self.st.ime_let_go_owed()
+    self.st.bump_app_edit()
+    sync_ime_if_focused_outside_build(self.st)
+  }
+  changed
 }
 
 pub fn Field::is_focus_asked(self : Field) -> Bool {
@@ -424,8 +433,14 @@ pub fn Field::perform_edit_action(self : Field, action : EditAction) -> Unit {
         self.st.sel_handles = false
       }
       EditAction::Copy => {
+        let before_anchor = self.st.anchor
+        let before_caret = self.st.caret
         c.field_edit(said_id, hostapi::text_menu_copy)
         self.st.anchor = self.st.caret
+        if self.st.anchor != before_anchor || self.st.caret != before_caret {
+          self.st.bump_app_edit()
+          sync_ime_if_focused_outside_build(self.st)
+        }
         self.st.menu = false
         self.st.sel_handles = false
       }
@@ -454,14 +469,23 @@ pub fn Field::perform_edit_action(self : Field, action : EditAction) -> Unit {
   // Standalone (unmounted) Field fallback: execute directly on EditorState.
   match action {
     EditAction::Cut => {
+      self.st.ime_let_go_owed()
       self.st.key(key_cut, 0, now)
+      self.st.bump_app_edit()
       self.st.words_told()
+      sync_ime_if_focused_outside_build(self.st)
       self.st.menu = false
       self.st.sel_handles = false
     }
     EditAction::Copy => {
+      let before_anchor = self.st.anchor
+      let before_caret = self.st.caret
       self.st.key(key_copy, 0, now)
       self.st.anchor = self.st.caret
+      if self.st.anchor != before_anchor || self.st.caret != before_caret {
+        self.st.bump_app_edit()
+        sync_ime_if_focused_outside_build(self.st)
+      }
       self.st.menu = false
       self.st.sel_handles = false
     }
@@ -470,8 +494,11 @@ pub fn Field::perform_edit_action(self : Field, action : EditAction) -> Unit {
         Some(r) =>
           match r.got() {
             Some(got) if got.text != "" => {
+              self.st.ime_let_go_owed()
               self.st.text_input(text_paste, got.text, 0, 0, now)
+              self.st.bump_app_edit()
               self.st.words_told()
+              sync_ime_if_focused_outside_build(self.st)
             }
             _ => ()
           }
@@ -481,7 +508,10 @@ pub fn Field::perform_edit_action(self : Field, action : EditAction) -> Unit {
       self.st.sel_handles = false
     }
     EditAction::SelectAll => {
+      self.st.ime_let_go_owed()
       self.st.key(key_select_all, 0, now)
+      self.st.bump_app_edit()
+      sync_ime_if_focused_outside_build(self.st)
       self.st.menu = false
     }
   }
@@ -1448,6 +1478,7 @@ pub fn FakeHost::install(self : FakeHost) -> hostapi::Host {
   let ext = hostapi::HostExt::noop()
   ext.wake_now = fn() { self.wants = true }
   self.atlas_pages_ext(ext)
+  self.ime_ext(ext)
   hostapi::set_host_ext(ext)
   prev
 }

@@ -16,6 +16,7 @@ pub struct HostExt {
   pub mut atlas_pages_most : (Bool) -> Int
   pub mut atlas_pages_now : (Bool) -> Int
   pub mut atlas_pages : (Bool, Int) -> Bool
+  pub mut ime_field_session : (Int) -> Unit
 }
 
 /// Default no-op extension callbacks.
@@ -41,6 +42,7 @@ pub fn HostExt::noop() -> HostExt {
     atlas_pages_most: fn(_colour : Bool) -> Int { 1 },
     atlas_pages_now: fn(_colour : Bool) -> Int { 1 },
     atlas_pages: fn(_colour : Bool, n : Int) -> Bool { n == 1 },
+    ime_field_session: fn(_session : Int) -> Unit { () },
   }
 }
 
@@ -173,6 +175,11 @@ pub fn atlas_pages_now(colour : Bool) -> Int {
 /// as it had, keep their pixels, a page more starts empty. Whether it has them.
 pub fn atlas_pages(colour : Bool, n : Int) -> Bool {
   (current_host_ext.ext.atlas_pages)(colour, n)
+}
+
+/// Reports the active IME causal edit epoch to the host (0: unfocused, >0: editor epoch, <0: key catcher epoch).
+pub fn ime_field_session(session : Int) -> Unit {
+  (current_host_ext.ext.ime_field_session)(session)
 }
 
 ///|

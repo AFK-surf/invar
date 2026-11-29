@@ -148,8 +148,13 @@ public class MainActivity extends Activity {
             // comes back (the app's own hiding comes after its focus went: Host.imeActive is off by then; a hiding seen
             // after the app asked for it again, the app's still under way: Host.imeAwaited)
             boolean shown = insets.isVisible(WindowInsets.Type.ime());
-            if (imeShown && !shown && Host.imeActive && !Host.imeAwaited && mbView.hasWindowFocus()) {
-                mbView.toApp(() -> Native.text(7, "", 0, 0));
+            final int epoch = Host.imeSession.mainSession;
+            final int vgen = mbView.viewGen;
+            if (imeShown && !shown && Host.imeSession.mainActive && !Host.imeAwaited && mbView.hasWindowFocus() && epoch != 0) {
+                mbView.toApp(() -> {
+                    if (Host.appImeEpoch != epoch || Host.activeViewGen != vgen) return;
+                    Native.text(7, "", 0, 0);
+                });
             }
             // a keyboard the system brought back with no field of the app's wanting it: put away, unless a native
             // view's field (a page's) has the focus. (The app sent behind with the keyboard up, its field let go of as
@@ -222,8 +227,7 @@ public class MainActivity extends Activity {
                     | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
             c.setSystemBarsAppearance(dark ? 0 : bars, bars);
         }
-        Host.activity = this;
-        Host.view = view;
+        Host.attachView(this, view);
         Host.systemDark = night(getResources().getConfiguration());
         Host.fontScale = getResources().getConfiguration().fontScale;
         if (Host.script != null) Script.start(view);
@@ -446,8 +450,7 @@ public class MainActivity extends Activity {
 
     /** This activity's host again before `onResume` runs (a system answer arrives ahead of `onResume`). */
     private void takeHost() {
-        Host.activity = this;
-        if (mbView != null) Host.view = mbView;
+        Host.attachView(this, mbView);
     }
 
     /** A picker's answer (Picks: the photo picker, the documents UI, the camera). */
@@ -511,8 +514,7 @@ public class MainActivity extends Activity {
     protected void onResume() {
         super.onResume();
         // the host's this activity's again (the app over another app, OverActivity, came and went meanwhile)
-        Host.activity = this;
-        Host.view = mbView;
+        Host.attachView(this, mbView);
         NativeViews.moveTo(layer);
         // (the streams' layers under this activity's surface, where it has one)
         StreamLayer.parentFrom(mbView);

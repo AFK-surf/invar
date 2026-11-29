@@ -212,6 +212,13 @@ jobs:
               java -cp target/frame_pacer_java dev.invar.FramePacerTest
               java -cp target/frame_pacer_java dev.invar.FrameSchedulerPropertyTest
             ) & PIDS+=($!)
+            (
+              set -euo pipefail
+              mkdir -p target/ime_java
+              javac -d target/ime_java android/app/src/main/java/dev/invar/ImeRequest.java android/app/src/main/java/dev/invar/ImeSession.java android/ime/ImeRequestTest.java android/ime/ImeSessionTest.java
+              java -cp target/ime_java dev.invar.ImeRequestTest
+              java -cp target/ime_java dev.invar.ImeSessionTest
+            ) & PIDS+=($!)
             WJ_FAIL=0
             for p in "${PIDS[@]}"; do wait "$p" || WJ_FAIL=1; done
             exit "$WJ_FAIL"
@@ -720,6 +727,13 @@ jobs:
               javac -d target/frame_pacer_java android/app/src/main/java/dev/invar/FramePacer.java android/app/src/main/java/dev/invar/FrameScheduler.java android/app/src/main/java/dev/invar/RateVoter.java android/app/src/main/java/dev/invar/FrameTelemetry.java android/pacer/FramePacerTest.java android/pacer/FrameSchedulerPropertyTest.java
               java -cp target/frame_pacer_java dev.invar.FramePacerTest
               java -cp target/frame_pacer_java dev.invar.FrameSchedulerPropertyTest
+            ) & PIDS+=($!)
+            (
+              set -euo pipefail
+              mkdir -p target/ime_java
+              javac -d target/ime_java android/app/src/main/java/dev/invar/ImeRequest.java android/app/src/main/java/dev/invar/ImeSession.java android/ime/ImeRequestTest.java android/ime/ImeSessionTest.java
+              java -cp target/ime_java dev.invar.ImeRequestTest
+              java -cp target/ime_java dev.invar.ImeSessionTest
             ) & PIDS+=($!)
             WJ_FAIL=0
             for p in "${PIDS[@]}"; do wait "$p" || WJ_FAIL=1; done
