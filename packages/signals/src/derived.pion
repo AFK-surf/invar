@@ -218,16 +218,16 @@ pub fn Optimistic::read[T](self : Optimistic[T]) -> ReadSignal[T] {
   self.value.read()
 }
 
-fn Optimistic::bump[T](self : Optimistic[T]) -> Unit {
-  self.revision.set(self.revision.state.pending + 1.to_int64())
+fn Optimistic::bump[T](self : Optimistic[T], loc~ : String = "") -> Unit {
+  self.revision.set(self.revision.state.pending + 1.to_int64(), loc=loc)
 }
 
-pub fn Optimistic::push[T](self : Optimistic[T], apply : (T) -> T) -> () -> Unit {
+pub fn Optimistic::push[T](self : Optimistic[T], apply : (T) -> T, loc~ : String = "") -> () -> Unit {
   let id = self.next_id
   self.next_id += 1
   let entry = EditEntry::{ id, apply: Some(apply) }
   self.edits.push(entry)
-  self.bump()
+  self.bump(loc=loc)
   fn() -> Unit {
     if entry.apply.is_some() {
       entry.apply = None
@@ -242,13 +242,13 @@ pub fn Optimistic::push[T](self : Optimistic[T], apply : (T) -> T) -> () -> Unit
       for e in kept {
         self.edits.push(e)
       }
-      self.bump()
+      self.bump(loc=loc)
     }
   }
 }
 
-pub fn Optimistic::set_value[T](self : Optimistic[T], value : T) -> () -> Unit {
-  self.push(fn(_prev : T) -> T { value })
+pub fn Optimistic::set_value[T](self : Optimistic[T], value : T, loc~ : String = "") -> () -> Unit {
+  self.push(fn(_prev : T) -> T { value }, loc=loc)
 }
 
 pub fn Optimistic::clear[T](self : Optimistic[T]) -> Unit {
@@ -259,7 +259,7 @@ pub fn Optimistic::clear[T](self : Optimistic[T]) -> Unit {
     entry.apply = None
   }
   self.edits.clear()
-  self.bump()
+  self.bump(loc=self.value.made_at())
 }
 
 // ── Keyed (Generic per-member selector) ──────────────────────────────────────

@@ -402,3 +402,47 @@ test "action callbacks see decremented in_flight so begin_if_idle succeeds insid
   debug_assert(act.in_flight().get() == 0 && act.active.length() == 0, "active list matches in_flight")
   act.dispose()
 }
+
+test "Optimistic: push, set_value, undo and clear pass loc through to the revision set" {
+  let authority = signal(10)
+  let o = optimistic(fn() -> Int { authority.get() }, loc="opt.made")
+  debug_assert(o.get() == 10, "initial projection")
+
+  let undo_push = o.push(fn(v : Int) -> Int { v + 1 }, loc="opt.push")
+  debug_assert(o.get() == 11, "push applies")
+  debug_assert(o.is_pending(), "push is pending")
+  debug_assert(last_set_at() == "opt.push", "push passes loc")
+
+  let undo_set = o.set_value(42, loc="opt.set_value")
+  debug_assert(o.get() == 42, "set_value applies")
+  debug_assert(last_set_at() == "opt.set_value", "set_value passes loc")
+
+  undo_set()
+  debug_assert(o.get() == 11, "set_value undo restores push")
+  debug_assert(last_set_at() == "opt.set_value", "set_value undo passes loc")
+  let sets_before = sets_said()
+  undo_set()
+  debug_assert(sets_said() == sets_before, "second undo is a no-op")
+
+  undo_push()
+  debug_assert(o.get() == 10, "push undo restores authority")
+  debug_assert(!o.is_pending(), "nothing pending after undo")
+  debug_assert(last_set_at() == "opt.push", "push undo passes loc")
+
+  let _ = o.push(fn(v : Int) -> Int { v * 2 })
+  debug_assert(o.get() == 20, "default-loc push applies")
+  debug_assert(last_set_at() == "", "default-loc push passes empty loc")
+  let _ = o.push(fn(v : Int) -> Int { v + 1 }, loc="opt.before_default_set")
+  debug_assert(last_set_at() == "opt.before_default_set", "push before default set_value passes loc")
+  let _ = o.set_value(7)
+  debug_assert(o.get() == 7, "default-loc set_value applies")
+  debug_assert(last_set_at() == "", "default-loc set_value passes empty loc")
+
+  o.clear()
+  debug_assert(o.get() == 10, "clear restores authority")
+  debug_assert(!o.is_pending(), "nothing pending after clear")
+  debug_assert(last_set_at() == "opt.made", "clear uses the optimistic made_at loc")
+  let sets_after_clear = sets_said()
+  o.clear()
+  debug_assert(sets_said() == sets_after_clear, "clear on empty is a no-op")
+}
