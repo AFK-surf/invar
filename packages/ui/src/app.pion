@@ -196,6 +196,9 @@ fn frame_afters_run() -> Unit {
     frame_afters.v = []
     for f in pending { f() }
   }
+  if !frame_afters.v.is_empty() {
+    h_request_frame()
+  }
 }
 
 ///|

@@ -1,0 +1,134 @@
+// Regression tests for:
+// 1. Empty windows_reset() / run_let_go() during initial set_view_app tree build must not cancel the primary tree.
+// 2. Nested set_view_app() during primary tree build must cancel the outer stale tree and keep the inner tree.
+// 3. Focused Field field_own keys (e.g. Enter) dispatch to scoped focus-chain keymap bindings without Always hijack.
+// 4. frame_afters_run() hitting its 64-pass cap requests a follow-up frame so production ui::run never stalls.
+
+import "signals"
+import "view"
+
+test "empty run_let_go inside initial primary tree builder does not cancel set_view_app" {
+  let mut inited = false
+  let t = Tester::new(
+    fn(_c : Ctx) { () },
+    tree=fn(root : view::View) {
+      if !inited {
+        inited = true
+        run_let_go()
+      }
+      let _ = root.box(fn(b : view::View) {
+        let _ = b.width(view::Live::Is(Some(240.0))).height(view::Live::Is(Some(48.0)))
+        let _ = b.words(view::Live::Is("LazyReady"))
+      })
+    },
+    w=360.0,
+    h=200.0,
+  )
+  debug_assert(t.rect_of("LazyReady").is_some(), "primary tree built after no-op run_let_go must remain mounted and visible")
+  t.dispose()
+}
+
+test "nested set_view_app inside primary tree builder cancels outer tree and keeps inner tree" {
+  let outer_disposed = ref_new(0)
+  let inner_disposed = ref_new(0)
+  let mut replaced = false
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.owns(fn() { outer_disposed.v = outer_disposed.v + 1 })
+      let _ = root.box(fn(b : view::View) {
+        let _ = b.width(view::Live::Is(Some(200.0))).height(view::Live::Is(Some(40.0)))
+        let _ = b.words(view::Live::Is("OuterStale"))
+      })
+      if !replaced {
+        replaced = true
+        set_view_app(fn(inner : view::View) {
+          let _ = inner.owns(fn() { inner_disposed.v = inner_disposed.v + 1 })
+          let _ = inner.box(fn(b : view::View) {
+            let _ = b.width(view::Live::Is(Some(200.0))).height(view::Live::Is(Some(40.0)))
+            let _ = b.words(view::Live::Is("InnerWinner"))
+          })
+        })
+      }
+    },
+    w=360.0,
+    h=200.0,
+  )
+  debug_assert(outer_disposed.v == 1, "outer cancelled tree must be disposed once, got \{outer_disposed.v}")
+  debug_assert(inner_disposed.v == 0, "inner winning tree must remain alive")
+  debug_assert(t.rect_of("InnerWinner").is_some() && t.rect_of("OuterStale").is_none(), "inner tree must win over cancelled outer tree")
+  t.dispose()
+  debug_assert(inner_disposed.v == 1, "inner tree disposed on Tester::dispose")
+}
+
+test "focused single-line Field Enter dispatches to scoped In(\"Offers\") before submit without Always hijack" {
+  let offers_take = ref_new(0)
+  let always_enter = ref_new(0)
+  let submitted = ref_new(0)
+  let default_pressed = ref_new(0)
+  let offers_open = signals::signal(true)
+  let fld = Field::new(text="@al")
+  let km = view::Keymap::new([
+    view::Binding::{ keys: [view::Stroke::{ code: key_code_enter, mods: 0 }], action: "global.enter", when: view::KeyWhen::Always },
+    view::Binding::{ keys: [view::Stroke::{ code: key_code_enter, mods: 0 }], action: "offers.take", when: view::KeyWhen::In("Offers") },
+  ])
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.keymap(view::Live::Is(km))
+        .on_action("global.enter", fn(_a : view::ActionAt) { always_enter.v = always_enter.v + 1; true })
+      let _ = root.box(fn(wrap : view::View) {
+        let _ = wrap.width(view::Live::Is(Some(300.0))).height(view::Live::Is(Some(80.0)))
+          .key_context("Offers")
+          .on_action("offers.take", fn(_a : view::ActionAt) { offers_take.v = offers_take.v + 1; true }, can=fn() { offers_open.get() })
+        let _ = field(wrap, fld, label="Mention", max_lines=1, submitted=fn(_ : String) { submitted.v = submitted.v + 1 })
+        let _ = wrap.box(fn(btn : view::View) {
+          let _ = btn.width(view::Live::Is(Some(80.0))).height(view::Live::Is(Some(32.0)))
+            .says(view::Live::Is(Some(view::said(view::Role::Button, label="Send"))))
+            .default_press(view::Live::Is(true))
+            .on_press(fn() { default_pressed.v = default_pressed.v + 1 })
+        })
+      })
+    },
+    w=360.0,
+    h=200.0,
+  )
+  fld.focus()
+  t.frame()
+  // 1. With Offers open: Enter triggers offers.take, never submitted/default_press/global Always.
+  t.key(key_code_enter)
+  debug_assert(offers_take.v == 1 && submitted.v == 0 && default_pressed.v == 0 && always_enter.v == 0,
+    "scoped Offers Enter must win over submit/default/Always: take=\{offers_take.v} sub=\{submitted.v} def=\{default_pressed.v} always=\{always_enter.v}")
+  // 2. With Offers closed: Enter falls through to Field submitted, never hijacked by Always.
+  offers_open.set(false)
+  t.draw()
+  t.key(key_code_enter)
+  debug_assert(offers_take.v == 1 && submitted.v == 1 && always_enter.v == 0,
+    "closed Offers Enter must submit Field without Always hijack: take=\{offers_take.v} sub=\{submitted.v} always=\{always_enter.v}")
+  t.dispose()
+}
+
+test "frame_afters_run pass-cap overflow requests follow-up frame for production liveness" {
+  let t = Tester::tree(fn(_ : view::View) { () }, w=200.0, h=100.0)
+  let remaining = ref_new(70)
+  let chain : signals::Ref[() -> Unit] = ref_new(fn() { () })
+  chain.v = fn() {
+    if remaining.v > 0 {
+      remaining.v = remaining.v - 1
+      after_frame(fn() { (chain.v)() })
+    }
+  }
+  let armed = ref_new(true)
+  let h = on_before_frame(fn() {
+    if armed.v {
+      armed.v = false
+      after_frame(fn() { (chain.v)() })
+    }
+  })
+  t.frame()
+  remove_before_frame(h)
+  // 64 passes ran in frame 1; 6 remain pending, and h_request_frame() must have been called so frame 2 runs.
+  debug_assert(remaining.v == 6, "expected 6 remaining after 64-pass cap, got \{remaining.v}")
+  debug_assert(t.fake.wants, "pass-cap overflow must call h_request_frame() to preserve liveness")
+  t.frame()
+  debug_assert(remaining.v == 0, "remaining 6 callbacks must drain on follow-up frame, got \{remaining.v}")
+  t.dispose()
+}

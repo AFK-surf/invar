@@ -612,7 +612,7 @@ pub fn view_painted() -> ViewPaintWork {
 ///|
 /// As a run begins: no tree, its nodes let go. What took back by the old views no more held (what calls it and what it
 /// was said in): none takes back till a frame of the next says what does; nothing held of them.
-fn view_forget_inner(clear_hooks : Bool) -> Bool {
+fn view_forget_inner(clear_hooks : Bool, preserve_primary_build~ : Bool = false) -> Bool {
   let prev_replacing = replacing_app.v
   replacing_app.v = prev_replacing || clear_hooks
   let start_epoch = ui_ctx_epoch.v
@@ -629,9 +629,14 @@ fn view_forget_inner(clear_hooks : Bool) -> Bool {
     replacing_app.v = prev_replacing
     return false
   }
-  if !windows_reset() {
-    replacing_app.v = prev_replacing
-    return false
+  let skip_empty_window_reset = preserve_primary_build &&
+    old_tree is Option::None &&
+    !windows_has_any_active_state()
+  if !skip_empty_window_reset {
+    if !windows_reset() {
+      replacing_app.v = prev_replacing
+      return false
+    }
   }
   let my_epoch = ui_ctx_epoch.v
   if clear_hooks {
@@ -6991,6 +6996,13 @@ fn view_key(code : Int, mods : Int) -> Bool {
           return true
         }
         if held is Some(_) && tree.key_at(code, mods, view_moment(), above=old_keys, within=held) {
+          return true
+        }
+      } else if field_own {
+        if view::Tree::stroke(tree, code, mods, view_moment(), from=held, facts=facts, scoped_only=true, focus_only=true) {
+          return true
+        }
+        if tree.has_pending_keys() && view::Tree::stroke(tree, code, mods, view_moment(), from=held, facts=facts, pending_only=true) {
           return true
         }
       } else if tree.has_pending_keys() {

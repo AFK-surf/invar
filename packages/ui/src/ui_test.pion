@@ -4755,12 +4755,22 @@ test "view_key dispatches focused context-scoped keymap bindings before Field::h
   t.dispose()
 }
 
-test "view_key preserves multiline Field editing keys despite ancestor context bindings" {
+test "view_key preserves multiline Field editing keys against Always and Not(Field) bindings while allowing explicit scoped bindings" {
   let app_hits = ref_new(0)
+  let offers_down = ref_new(0)
+  let offers_take = ref_new(0)
+  let submitted = ref_new(0)
+  let offers_open = signals::signal(false)
   let multi_fld = Field::new(text="ab\ncd")
   let km = view::Keymap::new([
-    view::Binding::{ keys: [view::Stroke::{ code: key_code_down, mods: 0 }], action: "app.down", when: view::KeyWhen::In("App") },
-    view::Binding::{ keys: [view::Stroke::{ code: key_code_backspace, mods: 0 }], action: "app.bs", when: view::KeyWhen::In("App") },
+    view::Binding::{ keys: [view::Stroke::{ code: key_code_down, mods: 0 }], action: "app.down", when: view::KeyWhen::Always },
+    view::Binding::{
+      keys: [view::Stroke::{ code: key_code_backspace, mods: 0 }],
+      action: "app.bs",
+      when: view::KeyWhen::All([view::KeyWhen::In("App"), view::KeyWhen::Not(view::KeyWhen::In("Field"))]),
+    },
+    view::Binding::{ keys: [view::Stroke::{ code: key_code_down, mods: 0 }], action: "offers.down", when: view::KeyWhen::In("Offers") },
+    view::Binding::{ keys: [view::Stroke::{ code: key_code_enter, mods: 0 }], action: "offers.take", when: view::KeyWhen::In("Offers") },
   ])
   let t = Tester::tree(fn(root : view::View) {
     let _ = root.keymap(view::Live::Is(km)).key_context("App")
@@ -4768,17 +4778,26 @@ test "view_key preserves multiline Field editing keys despite ancestor context b
       .on_action("app.bs", fn(_a : view::ActionAt) { app_hits.v = app_hits.v + 100; true })
     let _ = root.box(fn(mw : view::View) {
       let _ = mw.width(view::Live::Is(Some(300.0))).height(view::Live::Is(Some(120.0)))
-      let _ = field(mw, multi_fld, label="Multi Field", max_lines=5)
+        .key_context("Offers")
+        .on_action("offers.down", fn(_a : view::ActionAt) { offers_down.v = offers_down.v + 1; true }, can=fn() { offers_open.get() })
+        .on_action("offers.take", fn(_a : view::ActionAt) { offers_take.v = offers_take.v + 1; true }, can=fn() { offers_open.get() })
+      let _ = field(mw, multi_fld, label="Multi Field", max_lines=5, enter_sends=true, submitted=fn(_ : String) { submitted.v = submitted.v + 1 })
     })
   })
   multi_fld.focus()
   t.frame()
   multi_fld.pick(1, 1)
   t.key(key_code_down)
-  debug_assert(app_hits.v == 0 && multi_fld.selection().1 > 2, "multiline Field kept ArrowDown: app=\{app_hits.v} caret=\{multi_fld.selection().1}")
+  debug_assert(app_hits.v == 0 && offers_down.v == 0 && multi_fld.selection().1 > 2, "multiline Field kept ArrowDown: app=\{app_hits.v} caret=\{multi_fld.selection().1}")
   multi_fld.pick(5, 5)
   t.key(key_code_backspace)
   debug_assert(app_hits.v == 0 && multi_fld.text() == "ab\nc", "multiline Field kept Backspace: app=\{app_hits.v} text=\{multi_fld.text()}")
+  // When In("Offers") is active on the focus chain, ArrowDown and Enter dispatch to offers before Field submission.
+  offers_open.set(true)
+  t.draw()
+  t.key(key_code_down)
+  t.key(key_code_enter)
+  debug_assert(offers_down.v == 1 && offers_take.v == 1 && submitted.v == 0, "active In(\"Offers\") took ArrowDown/Enter without submitting: down=\{offers_down.v} take=\{offers_take.v} sub=\{submitted.v}")
   t.dispose()
 }
 

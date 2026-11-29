@@ -980,6 +980,16 @@ fn windows_reset_checked() -> Bool {
   true
 }
 
+fn windows_has_any_active_state() -> Bool {
+  window_now.now != 0 ||
+  window_active_gen.v != 0 ||
+  windows_beside.length() > 0 ||
+  window_slots.length() > 0 ||
+  window_live_gen.length() > 0 ||
+  window_closing_gen.length() > 0 ||
+  window_opening_closed.length() > 0
+}
+
 pub fn window_tree_of(wid : Int) -> Option[view::Tree] {
   if wid == 0 {
     window_zero_tree.v
