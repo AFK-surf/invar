@@ -3,10 +3,10 @@
 // target: native
 // mbt2pion_commit: 4937504e1defa74d5f911b09eb801fc94a509b56
 // toolchain_lock: pion-4937504e1d
-// source_commit: 75a477a220da648769bcf98d60c3ec334e54fb58
+// source_commit: d536ee5d02ecf50c56bc60c39e79b8e6f219ca10
 // api_map_sha256: none
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 4edb830c27746082f050f505e9aa4369e03a9f1a47ef7ef455a4eb38be4da570
+// abi-sha256: 9087d7c9f385fc3dba2d0c2b408d03f5b6f9ca4678117374be4afa5404c4812c
 
 import "flex"
 import "halt"
@@ -383,6 +383,7 @@ pub struct Node {
   priv look : Look
   priv mut parent : Int
   priv mut allow_ellipsis : Bool
+  priv mut cut_middle : Bool
   priv mut offset_snap : Bool
   priv mut words_as_said : Bool
   priv kids : Array[Int]
@@ -1484,6 +1485,7 @@ fn Tree::made(self : Tree, parent : Int, words_as_said? : Bool, loc? : String) -
       n.went = Option::None
       n.parent = parent
       n.allow_ellipsis = false
+      n.cut_middle = false
       n.offset_snap = false
       n.words_as_said = words_as_said
       n.slot = false
@@ -1649,6 +1651,7 @@ fn Tree::made(self : Tree, parent : Int, words_as_said? : Bool, loc? : String) -
         look: Look::{ ground: 0L, ground_over: 0L, ink: 0L, words: "", words_drawn: Option::None, words_look: words_plain, runs: [], runs_look: runs_plain, runs_pressed: -1, runs_picked: (0, 0), runs_marks: [], shadow: (0.0, 0.0, 0L), halo: (0.0, 0L), rects: [], shapes: [], tint: 0L, lines: [], edge: (0.0, 0L), ring: (0.0, 0.0, 0L), focus_ring: Option::None, image: Option::None, image_for: (0.0, 0.0), image_cover: false, image_contain: false, image_cover_at: Option::None, image_fade: false, stretch: 0.0, image_in: Option::None, radius: 0.0, corners: Option::None, glass: Option::None, blur: 0.0, adaptive_ink: false, content_lens: paint::ContentLens::none(), alpha: 1.0, dx: 0.0, dy: 0.0, sx: 0.0, sy: 0.0, scale: 1.0, pivot: Pivot::At(0.5, 0.5), scale_shift: 0.0, scale_peak: 0.0, scale_for_beside: true, turn: 0.0, turn_drawn: false, fades: (0.0, 0.0, 0.0, 0.0), drawn_off: (0.0, 0.0), drawn_exact: false, ground_drawn: ground_as_laid, cut_soft: false, drawn_as: "", clips: false, clips_past: 0.0, fades_past_in: Option::None, fades_past: 0.0, words_center: false, words_breaks: false, words_optical: false, words_tabular: Option::None, glyphs_said: 0, ellipsis_past: false, picture: Option::None },
         parent: parent,
         allow_ellipsis: false,
+        cut_middle: false,
         offset_snap: false,
         words_as_said: words_as_said,
         kids: [],
@@ -2274,7 +2277,7 @@ fn Tree::resident_visible(self : Tree, at : Int) -> Bool {
 fn Tree::resident_found(self : Tree, now : Double) -> Bool {
   // (those let go, or no longer reading it (the step they last read not this one: a mark that stopped), dropped)
   let gone = []
-  { let __mbt_mit_2205 = mbt_compat::ordered_map_iter_lazy(self.resident_readers); while true { match (__mbt_mit_2205.next)() { Some((at, r)) => {
+  { let __mbt_mit_2208 = mbt_compat::ordered_map_iter_lazy(self.resident_readers); while true { match (__mbt_mit_2208.next)() { Some((at, r)) => {
     let (gen, read) = r
     if !self.alive_id(({ let __mbt_asc_67 : NodeId = NodeId::{ at: at, gen: gen }; __mbt_asc_67 })) || read != now {
       gone.push(at)
@@ -2291,14 +2294,14 @@ fn Tree::resident_found(self : Tree, now : Double) -> Bool {
   // is in the order, nothing else of the tree gone through. A reader not in the order itself (a slot's) found the long
   // way, as each drawn is found)
   let mut plain = true
-  { let __mbt_mit_2222 = mbt_compat::ordered_map_iter_lazy(self.resident_readers); while true { match (__mbt_mit_2222.next)() { Some((at, _)) => {
+  { let __mbt_mit_2225 = mbt_compat::ordered_map_iter_lazy(self.resident_readers); while true { match (__mbt_mit_2225.next)() { Some((at, _)) => {
     if at >= self.order_of.length() || self.order_of[at] < 0 {
       plain = false
     }
   }, None => break } } }
   if plain {
     let len = self.order.length()
-    { let __mbt_mit_2229 = mbt_compat::ordered_map_iter_lazy(self.resident_readers); while true { match (__mbt_mit_2229.next)() { Some((at, _)) => {
+    { let __mbt_mit_2232 = mbt_compat::ordered_map_iter_lazy(self.resident_readers); while true { match (__mbt_mit_2232.next)() { Some((at, _)) => {
       let p = self.order_of[at]
       if p >= len || self.order[p] != at {
         plain = false
@@ -2378,7 +2381,7 @@ pub fn Tree::cycle_read(self : Tree) -> Bool {
   let now = self.beat.untracked()
   let settled = self.looks_due.is_empty() && self.places_due.is_empty() && self.bindings_due.is_empty()
   let gone = []
-  { let __mbt_mit_2309 = mbt_compat::ordered_map_iter_lazy(readers); while true { match (__mbt_mit_2309.next)() { Some((at, r)) => {
+  { let __mbt_mit_2312 = mbt_compat::ordered_map_iter_lazy(readers); while true { match (__mbt_mit_2312.next)() { Some((at, r)) => {
     let (gen, read) = r
     if !self.alive_id(({ let __mbt_asc_68 : NodeId = NodeId::{ at: at, gen: gen }; __mbt_asc_68 })) || (settled && read != now) {
       gone.push(at)
@@ -2390,7 +2393,7 @@ pub fn Tree::cycle_read(self : Tree) -> Bool {
   if readers.is_empty() {
     return false
   }
-  { let __mbt_mit_2321 = mbt_compat::ordered_map_iter_lazy(readers); while true { match (__mbt_mit_2321.next)() { Some((at, _)) => {
+  { let __mbt_mit_2324 = mbt_compat::ordered_map_iter_lazy(readers); while true { match (__mbt_mit_2324.next)() { Some((at, _)) => {
     if self.node_visible(at, allow_self_alpha_zero=true) {
       return true
     }
@@ -3919,6 +3922,7 @@ enum Prop {
   WordsOptical
   WordsTabular
   ContentLens
+  CutMiddle
 }
 
 ///|
@@ -4042,6 +4046,7 @@ pub fn Prop::to_string(self : Prop) -> String {
       .WordsOptical => "WordsOptical"
       .WordsTabular => "WordsTabular"
       .ContentLens => "ContentLens"
+      .CutMiddle => "CutMiddle"
     })
   }
   __mbt_show_run()
@@ -4201,6 +4206,7 @@ fn Prop::ord(self : Prop) -> Int {
     .AdaptiveInk => 109
     .FitKeeps => 110
     .Blur => 111
+    .CutMiddle => 112
   }
 }
 
@@ -8698,7 +8704,7 @@ fn Tree::takes_rects(self : Tree, n : Node, w : Double, h : Double, at : Double)
   let u = match unit.v {
     Some(u) => u
     Option::None => {
-      let u = signals::computed(fn(_) { f(w, h, at) }, loc="ui/src/view/view.mbt:9466:15")
+      let u = signals::computed(fn(_) { f(w, h, at) }, loc="ui/src/view/view.mbt:9474:15")
       n.takes_units.push((u, w, h, at))
       u
     }
@@ -8722,7 +8728,7 @@ pub fn View::takes(self : View, areas : (Double, Double, Double) -> Array[(Doubl
 pub fn View::hosted_takes(self : View, f : (Double, Double, Double) -> Bool) -> View {
   // (a node of the tree's own says where it takes one as rects, View::takes: what a host under it is told the same)
   if self.live() is Some(n) && !n.hosted {
-    halt::saying("hosted_takes of a node hosting nothing: View::takes", loc="ui/src/view/view.mbt:9493:5")
+    halt::saying("hosted_takes of a node hosting nothing: View::takes", loc="ui/src/view/view.mbt:9501:5")
   }
   self.takes_so(Takes::AsHosted(f))
 }
@@ -9110,7 +9116,7 @@ pub fn View::gesture(self : View, slop : Double, press? : (Drag) -> Unit, tap? :
   let hold_ms = match (hold, through) {
     (Some((ms, _)), None) | (None, Some(ms)) => Some(ms)
     (None, None) => None
-    _ => halt::saying("a gesture's hold told or handed through, not both", loc="ui/src/view/view.mbt:9900:10")
+    _ => halt::saying("a gesture's hold told or handed through, not both", loc="ui/src/view/view.mbt:9908:10")
   }
   // (where the finger is, within the slop: where a hold handed through is handed)
   let last = mbt_compat::ref_new((0.0, 0.0))
@@ -11918,7 +11924,7 @@ fn each_change[T : Eq, K : mbt_compat::MbtHash + Eq + mbt_compat::MapKey](slot :
   }
   signals::end_batch()
   let gone : Array[K] = []
-  { let __mbt_mit_11799 = mbt_compat::ordered_map_iter_lazy(rows); while true { match (__mbt_mit_11799.next)() { Some((k, r)) => {
+  { let __mbt_mit_11805 = mbt_compat::ordered_map_iter_lazy(rows); while true { match (__mbt_mit_11805.next)() { Some((k, r)) => {
     if !seen.contains(k) {
       gone.push(k)
       // (said to leave out of the flow: from where it stands, never come back to: pop_leave.mbt)
@@ -14868,7 +14874,7 @@ fn Tree::scrolls_shown_at(self : Tree, t : Double) -> Unit {
   // (laid out inside a change (Tree::laid_now as it is told: a list at its foot laid out as far as the keys it brings are
   // counted, before it takes them): none of that drawn, where it stood as the change came kept)
   guard !self.in_change() else { return }
-  { let __mbt_mit_14728 = mbt_compat::ordered_map_iter_lazy(self.lists_scrolled); while true { match (__mbt_mit_14728.next)() { Some((at, _)) => {
+  { let __mbt_mit_14734 = mbt_compat::ordered_map_iter_lazy(self.lists_scrolled); while true { match (__mbt_mit_14734.next)() { Some((at, _)) => {
     let n = self.nodes[at]
     guard n.live && n.scroll_held >= 0 && n.scroll_held < self.nodes.length() else { continue }
     let h = self.nodes[n.scroll_held]
@@ -15153,8 +15159,8 @@ fn Tree::walk(self : Tree, at : Int, gen : Int, holder_laid : Bool) -> Unit {
       n.drawn_stale = true
     }
   }
-  // (where it says shorter words, or drew some: what it draws decided anew, its own where it says none now)
-  if laid && (n.shorter.length() > 0 || n.look.words_drawn is Some(_)) {
+  // (where it says shorter words, cuts in the middle, or drew some: what it draws decided anew, its own where it says none now)
+  if laid && (n.shorter.length() > 0 || n.cut_middle || n.look.words_drawn is Some(_)) {
     self.shorter_in(at)
   }
   self.place(at)
@@ -15502,24 +15508,124 @@ fn shorter_w_by(measure : (String, WordsLook, Double, Double) -> (Double, Double
 }
 
 ///|
-/// What node `at` shows where it says shorter words (View::shorter), as it is laid out: its words where they have the
-/// room it is laid out in, else the first of the shorter ones that has, else the last (cut short there where it lets
-/// its words be: View::allow_ellipsis), as an old view's one-line words are (said_in): drawn so, read out, found and
-/// measured as its words.
+/// Middle-truncate `s` to fit within the laid-out width predicate `fits`, splitting strictly on UAX #29 extended
+/// grapheme cluster boundaries (`@text.graphemes`) so combining marks, Hangul Jamo, and emoji sequences are never torn.
+/// When `s` ends with a file extension (a dot within the last 12 clusters, excluding a leading dotfile prefix), keeps
+/// the extension and trailing stem clusters while binary-searching the widest fitting head prefix so the result fits
+/// with a single ellipsis and never triggers a second tail ellipsis at paint time.
+fn words_middle_cut(s : String, fits : (String) -> Bool) -> String {
+  let g = text::graphemes(s)
+  let k = g.length() - 1
+  if k <= 1 {
+    return s
+  }
+  let slice = fn(a : Int, b : Int) -> String {
+    if a >= b { "" } else { mbt_compat::str_unsafe_substring(s, start=g[a], end=g[b]) }
+  }
+  let mut dot = -1
+  let scan_from = if k > 12 { k - 12 } else { 1 }
+  for let mut i = k - 1; i >= scan_from; i = i - 1 {
+    if g[i + 1] - g[i] == 1 && mbt_compat::str_unsafe_substring(s, start=g[i], end=g[i + 1]) == "." {
+      dot = i
+      break
+    }
+  }
+  let best_head = fn(max_head : Int, tail : String) -> Int {
+    if max_head < 1 {
+      return 0
+    }
+    if !fits(slice(0, 1) + "…" + tail) {
+      return 0
+    }
+    let mut lo = 1
+    let mut hi = max_head
+    while lo < hi {
+      let mid = (lo + hi + 1) / 2
+      if fits(slice(0, mid) + "…" + tail) {
+        lo = mid
+      } else {
+        hi = mid - 1
+      }
+    }
+    lo
+  }
+  // 1. Extension-preserving path: keep `.ext` plus up to 6 trailing stem clusters before the dot while preserving
+  //    a readable head prefix (`>= 3` clusters when room allows, never letting tail stem exceed head), in a single pass.
+  if dot > 0 && dot < k - 1 {
+    let ext = slice(dot, k)
+    let ext_h = best_head(dot, ext)
+    if ext_h >= 1 {
+      let mut best_h = ext_h
+      let mut best_tail = ext
+      let min_stem_before = if dot > 6 { dot - 6 } else { 1 }
+      let want_head = if dot >= 4 { 3 } else { 1 }
+      let mut probe = dot - 1
+      while probe >= min_stem_before && probe >= want_head {
+        let cand_tail = slice(probe, k)
+        let h = best_head(probe, cand_tail)
+        let stem = dot - probe
+        if h >= want_head && h + (k - probe) < k && (h >= stem || stem <= 2) {
+          best_h = h
+          best_tail = cand_tail
+          probe -= 1
+        } else {
+          break
+        }
+      }
+      return slice(0, best_h) + "…" + best_tail
+    }
+  }
+  // 2. Balanced middle-cut fallback (no extension, hidden dotfile, or extension wider than available width).
+  let make_balanced = fn(kept : Int) -> String {
+    let head_n = (kept * 3 + 2) / 5
+    let head_n = if head_n < 1 { 1 } else { head_n }
+    let tail_n = kept - head_n
+    let tail_n = if tail_n < 1 { 1 } else { tail_n }
+    slice(0, head_n) + "…" + slice(k - tail_n, k)
+  }
+  if k >= 3 && fits(make_balanced(2)) {
+    let mut lo = 2
+    let mut hi = k - 1
+    while lo < hi {
+      let mid = (lo + hi + 1) / 2
+      if fits(make_balanced(mid)) {
+        lo = mid
+      } else {
+        hi = mid - 1
+      }
+    }
+    return make_balanced(lo)
+  }
+  // 3. Extremely narrow fallback: first cluster + ellipsis, or bare ellipsis.
+  if fits(slice(0, 1) + "…") {
+    return slice(0, 1) + "…"
+  }
+  "…"
+}
+
+///|
+/// What node `at` shows where it says shorter words (View::shorter) or middle-truncates (View::cut_middle), as it is
+/// laid out: its words where they have the room it is laid out in, else the first of the shorter ones that has (or the
+/// middle-truncated string fitted to its laid-out width), else the last (cut short there where it lets its words be:
+/// View::allow_ellipsis), as an old view's one-line words are (said_in): drawn so, read out, found and measured as its
+/// words.
 fn Tree::shorter_in(self : Tree, at : Int) -> Unit {
   let n = self.nodes[at]
   let w = n.flex.width
   let fits = fn(s : String) { (self.measure)(s, n.look.words_look, -1.0, self.words_scale_at(at)).0 <= w + 0.5 }
   let mut shown : Option[String] = Option::None
-  // (one line's words alone, saying shorter ones: words that wrap have the room of their lines, as an old view's do;
-  // none said now, its own)
-  if n.look.runs.is_empty() && !n.look.words_look.wrap && n.shorter.length() > 0 && !fits(n.look.words) {
-    shown = Some(n.shorter[n.shorter.length() - 1])
-    for alt in n.shorter {
-      if fits(alt) {
-        shown = Some(alt)
-        break
+  // (one line's words alone: words that wrap have the room of their lines, as an old view's do; none said now, its own)
+  if n.look.runs.is_empty() && !n.look.words_look.wrap && !fits(n.look.words) {
+    if n.shorter.length() > 0 {
+      shown = Some(n.shorter[n.shorter.length() - 1])
+      for alt in n.shorter {
+        if fits(alt) {
+          shown = Some(alt)
+          break
+        }
       }
+    } else if n.cut_middle && n.look.words != "" {
+      shown = Some(words_middle_cut(n.look.words, fits))
     }
   }
   if shown != n.look.words_drawn {
@@ -18797,7 +18903,7 @@ pub fn Tree::hand_at_end(self : Tree, at : Double) -> Unit {
 /// no logic reads whether a motion runs).
 pub fn Tree::ways_end(self : Tree) -> Double {
   let mut end = -1.0
-  { let __mbt_sit_18535 = (self.hand_ends).iter(); while true { match (__mbt_sit_18535.next)() { Some(e) => {
+  { let __mbt_sit_18641 = (self.hand_ends).iter(); while true { match (__mbt_sit_18641.next)() { Some(e) => {
     if e > end {
       end = e
     }
@@ -18880,7 +18986,7 @@ fn Tree::sights_now(self : Tree) -> Unit {
   self.sight_owed_at = -1.0
   self.sights_telling = true
   self.event(at, fn() {
-    { let __mbt_mit_18618 = mbt_compat::ordered_map_iter_lazy(self.sight_tellers); while true { match (__mbt_mit_18618.next)() { Some((_, t)) => {
+    { let __mbt_mit_18724 = mbt_compat::ordered_map_iter_lazy(self.sight_tellers); while true { match (__mbt_mit_18724.next)() { Some((_, t)) => {
       t()
     }, None => break } } }
   })

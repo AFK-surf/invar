@@ -1,0 +1,142 @@
+// Regression tests for View::cut_middle and words_middle_cut:
+// - Tiny strings, hidden dotfiles, no-extension balanced cuts, wide extensions,
+//   and UAX #29 grapheme cluster preservation (emoji ZWJ, NFD combining marks, CJK).
+// - End-to-end Tree::shorter_in layout integration via View::cut_middle(Live[Bool]).
+
+import "signals"
+import "text"
+
+fn cluster_count(s : String) -> Int {
+  let g = text::graphemes(s)
+  if g.length() <= 1 { 0 } else { g.length() - 1 }
+}
+
+test "words_middle_cut: tiny strings, dotfiles, no extension, wide extensions, and emoji ZWJ clusters" {
+  let fit_clusters = fn(max_k : Int) -> (String) -> Bool {
+    fn(s : String) { cluster_count(s) <= max_k }
+  }
+
+  // 1-2 clusters
+  debug_assert(words_middle_cut("a", fit_clusters(1)) == "a", "single cluster must stay intact")
+  debug_assert(words_middle_cut("ab", fit_clusters(1)) == "\u{2026}", "two clusters with budget 1 must yield ellipsis")
+
+  // Hidden dotfile: dot at cluster 0 is not treated as an extension
+  let dot = words_middle_cut(".gitignore", fit_clusters(7))
+  debug_assert(
+    dot.starts_with(".g") && dot.contains("\u{2026}") && dot.ends_with("re") && cluster_count(dot) <= 7,
+    "dotfile middle cut failed: " + dot,
+  )
+
+  // No extension: balanced 60/40 middle truncation
+  let no_ext = words_middle_cut("very_long_filename_without_extension", fit_clusters(14))
+  debug_assert(
+    no_ext.starts_with("very_") && no_ext.contains("\u{2026}") && no_ext.ends_with("sion") && cluster_count(no_ext) <= 14,
+    "no-extension middle cut failed: " + no_ext,
+  )
+
+  // Extension wider than budget: falls back cleanly without breaking budget
+  let wide_ext = words_middle_cut("a.superlongextensionname", fit_clusters(8))
+  debug_assert(
+    wide_ext.contains("\u{2026}") && cluster_count(wide_ext) <= 8,
+    "wide-extension fallback failed: " + wide_ext,
+  )
+
+  // Emoji ZWJ sequence: never torn mid-cluster
+  let fam = "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}\u{200D}\u{1F466}"
+  let emoji_name = "a" + fam + fam + fam + "_2026_photo.png"
+  let emoji_cut = words_middle_cut(emoji_name, fit_clusters(14))
+  debug_assert(
+    emoji_cut.ends_with(".png") && emoji_cut.contains("\u{2026}") && emoji_cut.contains(fam) && cluster_count(emoji_cut) <= 14,
+    "emoji middle cut failed: " + emoji_cut,
+  )
+  debug_assert(
+    !emoji_cut.contains("\u{200D}\u{2026}") && !emoji_cut.contains("\u{2026}\u{200D}"),
+    "ZWJ sequence torn: " + emoji_cut,
+  )
+}
+
+test "words_middle_cut: preserves file extensions and non-ASCII CJK / NFD combining clusters" {
+  let fit_clusters = fn(max_k : Int) -> (String) -> Bool {
+    fn(s : String) { cluster_count(s) <= max_k }
+  }
+
+  // Standard file extension preservation with readable head + trailing stem
+  let doc = words_middle_cut("quarterly_financial_report_2026_final.pdf", fit_clusters(16))
+  debug_assert(
+    doc.starts_with("qua") && doc.contains("\u{2026}") && doc.ends_with(".pdf") && cluster_count(doc) <= 16,
+    "extension preservation failed: " + doc,
+  )
+
+  // CJK multi-byte UTF-8 characters (constructed via escapes) must never tear mid-codepoint
+  let cjk = "\u{6771}\u{4EAC}\u{5927}\u{962A}\u{4EAC}\u{90FD}\u{540D}\u{53E4}\u{5C4B}\u{6A2A}\u{6D5C}_2026.png"
+  let cjk_cut = words_middle_cut(cjk, fit_clusters(10))
+  debug_assert(
+    cjk_cut.starts_with("\u{6771}\u{4EAC}") && cjk_cut.contains("\u{2026}") && cjk_cut.ends_with(".png") && cluster_count(cjk_cut) <= 10,
+    "CJK middle cut failed: " + cjk_cut,
+  )
+
+  // NFD combining marks (e + U+0301): combining mark must never be separated from base letter
+  let e_acute = "e\u{0301}"
+  let nfd = "r" + e_acute + "sum" + e_acute + "_draft_archive_v12.txt"
+  let nfd_cut = words_middle_cut(nfd, fit_clusters(12))
+  debug_assert(
+    nfd_cut.starts_with("r" + e_acute) && nfd_cut.contains("\u{2026}") && nfd_cut.ends_with(".txt") && cluster_count(nfd_cut) <= 12,
+    "NFD combining cluster middle cut failed: " + nfd_cut,
+  )
+  debug_assert(
+    !nfd_cut.contains("\u{2026}\u{0301}"),
+    "NFD combining mark torn from base letter: " + nfd_cut,
+  )
+}
+
+test "View::cut_middle: Tree::shorter_in computes middle truncation from laid-out width and reacts to signal" {
+  let enable = signals::signal(true)
+  let box_w = signals::signal(140.0)
+  let mut label_at = -1
+
+  let mono_measure = fn(s : String, _look : WordsLook, _max_w : Double, _scale : Double) -> (Double, Double) {
+    (cluster_count(s).to_double() * 10.0, 20.0)
+  }
+
+  let t = Tree::new(
+    fn(root : View) {
+      let _ = root.width(Live::By(fn() { Some(box_w.get()) })).height(Live::Is(Some(40.0)))
+      let w = root.words(Live::Is("quarterly_report_2026_final.png"), look=WordsLook::of(15.0, wrap=false))
+        .width(Live::By(fn() { Some(box_w.get()) }))
+        .cut_middle(Live::By(fn() { enable.get() }))
+      label_at = w.at
+    },
+    measure=mono_measure,
+  )
+
+  // Narrow layout (140px = 14 clusters): middle-truncated preserving `.png`
+  let _ = t.frame(140.0, 40.0, now=10.0)
+  match t.nodes[label_at].look.words_drawn {
+    Some(shown) => {
+      debug_assert(
+        shown.starts_with("qua") && shown.contains("\u{2026}") && shown.ends_with(".png") && cluster_count(shown) <= 14,
+        "View::cut_middle narrow frame produced unexpected string: " + shown,
+      )
+    }
+    None => debug_assert(false, "View::cut_middle must populate words_drawn when narrower than full width")
+  }
+
+  // Disabling cut_middle clears words_drawn
+  enable.set(false)
+  let _ = t.frame(140.0, 40.0, now=20.0)
+  match t.nodes[label_at].look.words_drawn {
+    None => ()
+    Some(s) => debug_assert(false, "disabling cut_middle must clear words_drawn, got: " + s)
+  }
+
+  // Re-enabling and widening beyond full width (400px = 40 clusters) leaves words_drawn as None
+  enable.set(true)
+  box_w.set(400.0)
+  let _ = t.frame(400.0, 40.0, now=30.0)
+  match t.nodes[label_at].look.words_drawn {
+    None => ()
+    Some(s) => debug_assert(false, "wide layout fitting full words must not truncate, got: " + s)
+  }
+
+  t.dispose()
+}
