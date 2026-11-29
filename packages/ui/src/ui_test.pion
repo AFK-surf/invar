@@ -208,7 +208,9 @@ test "08 add_image, add_vector_image, forget_image, host_image_bytes_known" {
   debug_assert(has_image("mem:icon"), "vector image registered")
   image_decode_ahead("mem:icon", 32.0)
   debug_assert(vec_px.v >= 32, "vector rasterized at requested px")
-  debug_assert(image_any_ready("mem:icon"), "vector image decoded ready")
+  debug_assert(!image_any_ready("mem:icon"), "vector image stays pending until host finishes decode")
+  t.finish_all()
+  debug_assert(image_any_ready("mem:icon"), "vector image decoded ready after host finish")
   host_image_bytes_known([("avatar", 4096), ("banner", 65536)])
   debug_assert(has_image("mem:avatar"), "avatar still registered before forget")
   forget_image("mem:avatar")
@@ -1074,7 +1076,9 @@ test "39 image_resolve rasterizes add_vector_image via image_vector_drawers to P
     png[3].to_int() == 0x47,
     "image_load_bytes received valid PNG header (89 50 4E 47)",
   )
-  debug_assert(image_any_ready("vec:ok"), "vector image became ready")
+  debug_assert(!image_any_ready("vec:ok"), "vector image stays pending until host finish")
+  t.finish_all()
+  debug_assert(image_any_ready("vec:ok"), "vector image became ready after host finish")
   let none_calls = ref_new(0)
   add_vector_image("vec:none", svg_bytes, fn(_data : Bytes, _req_px : Int) {
     none_calls.v = none_calls.v + 1

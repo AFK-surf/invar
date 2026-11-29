@@ -1277,11 +1277,6 @@ fn FakeHost::image_load_bytes(self : FakeHost, data : Bytes, max_px : Int) -> In
         _ => ()
       }
       self.fail_images.set(id, true)
-    } else if self.auto_finish && self.live is Option::None && !self.fail_images.contains(id) {
-      match self.images.get(id) {
-        Some(im) if im.state == 0 => im.state = 1
-        _ => ()
-      }
     }
   }
   self.image_bytes.set(id, data.length())

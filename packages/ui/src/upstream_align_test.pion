@@ -46,6 +46,7 @@ test "focus_opens_first with reactive says waits for view_layers_first instead o
           .width(view::Live::Is(Some(280.0)))
           .height(view::Live::Is(Some(160.0)))
           .modal(view::Live::Is(true))
+          .focusable(view::Live::Is(true), tab=false)
           .focus_opens_first(takes=fn(s : view::Said) { s.role is view::Role::Radio || s.role is view::Role::TextField })
         let _ = dlg.box(fn(rad : view::View) {
           radio_id.v = Some(rad.id())
@@ -72,6 +73,133 @@ test "focus_opens_first with reactive says waits for view_layers_first instead o
   }
   debug_assert(focused == Some(want), "focus_opens_first must focus reactive Radio via view_layers_first, not skip to Field")
   debug_assert(!name_fld.focused(), "later Field must not steal focus from reactive Radio")
+  t.dispose()
+}
+
+test "pending_focus_field does not focus a Field inside an inert layer in encode_tree_scene" {
+  let t = Tester::tree(fn(_ : view::View) { () }, w=320.0, h=120.0)
+  let fld = Field::new(text="")
+  fld.focus()
+  let off = view::Tree::new(fn(root : view::View) {
+    let _ = root.box(fn(b : view::View) {
+      let _ = b.width(view::Live::Is(Some(320.0))).height(view::Live::Is(Some(120.0))).presses(view::Live::Is(false))
+      let _ = field(b, fld, label="InertField", placeholder="disabled", max_lines=1)
+    })
+  })
+  let _ = off.frame(320.0, 120.0, now=0.0)
+  let saw_ctx_focus = ref_new(false)
+  let h = on_before_frame(fn() {
+    if g().focus != 0 {
+      saw_ctx_focus.v = true
+    }
+  })
+  let _ = encode_tree_scene(off, 320.0, 120.0, 1.0, 16.0)
+  remove_before_frame(h)
+  debug_assert(off.focused_now().0.is_none() && !saw_ctx_focus.v, "encode_tree_scene must not set tree or Ctx focus for pending_focus_field when tree.can_focus(fnid) is false")
+  off.dispose()
+  t.dispose()
+}
+
+test "window_open_here and window_open_spec build secondary trees lazily on first frame or entry" {
+  let t = Tester::tree(fn(_ : view::View) { () })
+  let show_map : Map[Int, String] = Map::new()
+  let observed : Array[(Int, String, String)] = []
+  set_window_tree(fn(wid : Int, what : String) -> (view::View) -> Unit {
+    let mapped = match show_map.get(wid) {
+      Some(v) => v
+      None => "<missing>"
+    }
+    observed.push((wid, what, mapped))
+    fn(root : view::View) {
+      let _ = root.words(view::Live::Is(mapped))
+    }
+  })
+  let w1 = window_open_here("panel:1")
+  debug_assert(w1 > 0, "window_open_here returns wid > 0")
+  debug_assert(window_tree_of(w1).is_none(), "window_open_here must NOT build tree eagerly")
+  debug_assert(observed.length() == 0, "maker must not run before caller populates wid map")
+  show_map[w1] = "mapped-1"
+  debug_assert(window_frame(w1, 320.0, 200.0, 1.0, 16.0), "first window_frame builds and renders w1")
+  debug_assert(window_tree_of(w1).is_some(), "w1 tree exists after first frame")
+  debug_assert(observed.length() == 1 && observed[0].0 == w1 && observed[0].2 == "mapped-1", "w1 maker saw caller map entry")
+
+  let w2 = window_open_spec(WindowSpec::new(what="panel:2", title="Inspector", w=400.0, h=300.0))
+  debug_assert(w2 > 0 && w2 != w1, "window_open_spec returns distinct wid > 0")
+  debug_assert(window_tree_of(w2).is_none(), "window_open_spec must NOT build tree eagerly")
+  show_map[w2] = "mapped-2"
+  debug_assert(window_frame(w2, 400.0, 300.0, 1.0, 32.0), "first window_frame builds and renders w2")
+  debug_assert(window_tree_of(w2).is_some(), "w2 tree exists after first frame")
+  debug_assert(observed.length() == 2 && observed[1].0 == w2 && observed[1].2 == "mapped-2", "w2 maker saw caller map entry")
+
+  window_close_here(w2)
+  window_close_here(w1)
+  t.dispose()
+}
+
+test "in_window re-entering same secondary window during lazy tree build does not double-build" {
+  let makes = ref_new(0)
+  let drops = ref_new(0)
+  let reentered = ref_new(false)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.box(fn(v : view::View) {
+        let _ = v.width(view::Live::Is(Some(100.0))).height(view::Live::Is(Some(40.0)))
+      })
+    },
+    w=320.0,
+    h=200.0,
+    windows_beside=true,
+  )
+  set_window_tree(fn(wid : Int, _what : String) {
+    makes.v = makes.v + 1
+    fn(root : view::View) {
+      root.owns(fn() { drops.v = drops.v + 1 })
+      if !reentered.v {
+        reentered.v = true
+        in_window(0, fn() {
+          in_window(wid, fn() {
+            let _ = window_now.now
+          })
+        })
+      }
+      let _ = root.box(fn(v : view::View) {
+        let _ = v.width(view::Live::Is(Some(80.0))).height(view::Live::Is(Some(30.0)))
+      })
+    }
+  })
+  let wid = window_open_here("reenter:1")
+  debug_assert(wid > 0 && window_tree_of(wid).is_none(), "window registered lazily")
+  debug_assert(window_frame(wid, 240.0, 160.0, 1.0, 16.0), "first frame builds once")
+  debug_assert(reentered.v, "maker performed cross-window re-entry back into wid")
+  debug_assert(makes.v == 1, "maker must run exactly once despite re-entry, got \{makes.v}")
+  debug_assert(window_tree_of(wid).is_some(), "secondary tree registered")
+  debug_assert(drops.v == 0, "secondary tree still alive before close")
+  window_close_here(wid)
+  debug_assert(drops.v == 1, "secondary tree disposed exactly once on close, got \{drops.v}")
+  t.dispose()
+}
+
+test "FakeHost image_load_bytes stays pending during first frame and settles on next frame with finish=true" {
+  let key = "mem:async-load-bytes-align.png"
+  let bs : Array[Byte] = [
+    (0x89).to_byte(), (0x50).to_byte(), (0x4E).to_byte(), (0x47).to_byte(),
+    (0x0D).to_byte(), (0x0A).to_byte(), (0x1A).to_byte(), (0x0A).to_byte(),
+    (0x00).to_byte(), (0x01).to_byte(), (0x02).to_byte(), (0x03).to_byte(),
+  ]
+  let t = Tester::new(
+    fn(c) {
+      let _ = c.image(key, w=Size::Px(80.0), h=Size::Px(60.0), fade=false)
+    },
+    w=200.0,
+    h=120.0,
+    finish=true,
+  )
+  add_image(key, mbt_compat::bytes_from_array(bs))
+  t.frame(ms=16.0)
+  debug_assert(t.pending().length() == 1, "image_load_bytes must stay pending until next frame auto-finish, got \{t.pending().length()}")
+  t.frame(ms=16.0)
+  debug_assert(t.pending().length() == 0, "auto-finish drains pending image_load_bytes on next frame")
+  debug_assert(t.drawn_images().length() > 0, "decoded image is drawn after auto-finish")
   t.dispose()
 }
 

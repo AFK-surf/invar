@@ -1024,6 +1024,18 @@ test "secondary app replacement resets primary narrow policy" {
 }
 
 
+/// Open a secondary window and materialize its lazy tree immediately via first `in_window` entry,
+/// returning `0` if the factory/builder cancelled the window (replaced the app or closed itself).
+fn open_and_mount_window(what : String) -> Int {
+  let w = window_open_here(what)
+  if w <= 0 {
+    return 0
+  }
+  let mut mounted = false
+  in_window(w, fn() { mounted = true })
+  if mounted && windows_beside.contains(w) { w } else { 0 }
+}
+
 test "reset disposes multiple secondary trees with isolated multi-owner cleanups" {
   let t = Tester::tree(fn(_ : view::View) { () })
   let draft = signals::ref_new("primary")
@@ -1045,8 +1057,8 @@ test "reset disposes multiple secondary trees with isolated multi-owner cleanups
       })
     }
   })
-  let a = window_open_here("A")
-  let b = window_open_here("B")
+  let a = open_and_mount_window("A")
+  let b = open_and_mount_window("B")
   guard a > 0 && b > 0 && a != b else { panic("two windows required") }
   let first = match window_tree_of(a) { Some(tr) => tr; None => panic("missing secondary tree") }
   let second = match window_tree_of(b) { Some(tr) => tr; None => panic("missing secondary tree") }
@@ -1180,7 +1192,7 @@ test "secondary builder app replacement never publishes stale tree" {
       set_view_app(fn(_ : view::View) { built.v = true })
     }
   })
-  let ret = window_open_here("old secondary")
+  let ret = open_and_mount_window("old secondary")
   debug_assert(ret == 0, "superseded window_open_here must return 0")
   debug_assert(opened.v > 0 && built.v && window_shows(opened.v).is_none(), "new app active and old window listing cleared")
   debug_assert(window_tree_of(opened.v).is_none() && dropped.v == 1, "old window present in tree registry: " + window_tree_of(opened.v).is_some().to_string() + ", cleanup count: " + dropped.v.to_string())
@@ -1207,7 +1219,7 @@ fn verify_window_open_cancellation(phase : Int) -> Unit {
       if phase != 2 { replace() }
     }
   })
-  let ret = window_open_here("withdrawn")
+  let ret = open_and_mount_window("withdrawn")
   let wid = allocated.v
   debug_assert(wid > 0, "host allocated window")
   debug_assert(built.v == (phase != 0) && replaced.v == (phase != 2), "expected callbacks")
@@ -1284,11 +1296,11 @@ fn check_reopen_during_open(reuse : Bool, check_value~ : Bool = false) -> Unit {
         old_id.v = wid
         let _ = root.owns(fn() { releases.v = releases.v + 1 })
         window_close_here(wid)
-        replacement.v = window_open_here("new")
+        replacement.v = open_and_mount_window("new")
       } else { inner_value.v = local.v }
     }
   })
-  let result = window_open_here("old")
+  let result = open_and_mount_window("old")
   let w = replacement.v
   debug_assert(result == 0 && w > 0 && (w == old_id.v) == reuse && releases.v == 1, "open and ownership controls")
   debug_assert(window_tree_of(w).is_some(), "replacement has a tree")
@@ -1315,7 +1327,7 @@ test "cancelled builder releases native handle once" {
       set_view_app(fn(_ : view::View) { () })
     }
   })
-  let result = window_open_here("cancelled")
+  let result = open_and_mount_window("cancelled")
   let w = allocated.v
   let mut closes = 0
   for entry in t.fake.lifecycle_log {
@@ -1350,7 +1362,7 @@ test "old effect cannot poll replacement host at same numeric id" {
   let t = Tester::tree(fn(_ : view::View) { () })
   let reset_host = setup_recycled_window_host(t)
   set_window_tree(fn(_ : Int, _ : String) -> (view::View) -> Unit { fn(_ : view::View) { () } })
-  let a = window_open_here("old")
+  let a = open_and_mount_window("old")
   let tick = signals::signal(0)
   let observed = signals::ref_new(false)
   let stop = signals::ref_new(fn() { () })
@@ -1360,7 +1372,7 @@ test "old effect cannot poll replacement host at same numeric id" {
   })
   debug_assert(a > 0 && observed.v, "old owner was zoomed")
   window_close_here(a)
-  let b = window_open_here("new")
+  let b = open_and_mount_window("new")
   debug_assert(a == b && window_tree_of(b).is_some(), "host reused id after prior close returned")
   in_window(b, fn() {
     t.fake.zoomed = false
@@ -1384,13 +1396,13 @@ test "disposing withdrawn secondary root preserves recycled successor" {
       if name == "old" {
         let _ = root.owns(fn() { () })
         window_close_here(w)
-        new_id.v = window_open_here("new")
+        new_id.v = open_and_mount_window("new")
       } else {
         let _ = root.owns(fn() { releases.v = releases.v + 1 })
       }
     }
   })
-  let ret = window_open_here("old")
+  let ret = open_and_mount_window("old")
   let b = new_id.v
   debug_assert(ret == 0 && b > 0, "old cancelled, successor opened")
   debug_assert(window_tree_of(b).is_some() && window_shows(b).is_some() && releases.v == 0,
@@ -1414,7 +1426,7 @@ fn check_fresh_room_for_instance(reuse : Bool) -> Unit {
           root.reacts(fn() { window_size_now().0 }, fn(width) {
             if width == 400.0 {
               window_close_here(w)
-              replacement.v = window_open_here("new")
+              replacement.v = open_and_mount_window("new")
             }
           })
         })
@@ -1423,7 +1435,7 @@ fn check_fresh_room_for_instance(reuse : Bool) -> Unit {
       } else { seen.v = captured.v }
     }
   })
-  let result = window_open_here("old")
+  let result = open_and_mount_window("old")
   debug_assert(result == 0 && replacement.v > 0 && window_tree_of(replacement.v).is_some(), "new instance was published")
   debug_assert(seen.v == 0.0, "new window initializer captured old tree width " + seen.v.to_string())
   window_close_here(replacement.v)
@@ -1455,12 +1467,12 @@ test "close listener replacement survives outer close" {
   set_window_tree(fn(_w : Int, _name : String) -> (view::View) -> Unit {
     fn(_root : view::View) { () }
   })
-  let a = window_open_here("old")
+  let a = open_and_mount_window("old")
   debug_assert(a > 0 && window_tree_of(a).is_some(), "old open completed")
   when_window_closed(fn(w : Int) {
     if w == a {
       closed.v = closed.v + 1
-      if closed.v == 1 { successor.v = window_open_here("new") }
+      if closed.v == 1 { successor.v = open_and_mount_window("new") }
     }
   })
   window_close_here(a)
@@ -1485,14 +1497,14 @@ test "stale owner outside disposal preserves successor" {
   set_window_tree(fn(_w : Int, _name : String) -> (view::View) -> Unit {
     fn(_root : view::View) { () }
   })
-  let a = window_open_here("old")
+  let a = open_and_mount_window("old")
   in_window(a, fn() {
     stop.v = signals::effect(fn() {
       if tick.get() { attempts.v = attempts.v + 1; window_close_here(a) }
     })
   })
   window_close_here(a)
-  let b = window_open_here("new")
+  let b = open_and_mount_window("new")
   debug_assert(a > 0 && b == a, "new instance reused id")
   tick.set(true)
   debug_assert(attempts.v == 1, "one stale owner attempted close")
@@ -1515,7 +1527,7 @@ test "close from inside secondary window disposes with kept state without runnin
       let _ = root.owns(fn() { seen.v = draft.v })
     }
   })
-  let wid = window_open_here("W")
+  let wid = open_and_mount_window("W")
   guard wid > 0 else { panic("window required") }
   let fresh_before = fresh_runs.v
   in_window(wid, fn() { window_close_here(wid) })
@@ -1536,7 +1548,7 @@ test "close from main window disposes secondary with its kept state" {
       let _ = root.owns(fn() { seen.v = draft.v })
     }
   })
-  let wid = window_open_here("W")
+  let wid = open_and_mount_window("W")
   guard wid > 0 else { panic("window required") }
   window_close_here(wid)
   debug_assert(seen.v == "typed in secondary", "dispose saw draft '\{seen.v}'")
@@ -1555,7 +1567,7 @@ fn check_close_owner_context(from_inside : Bool) -> Unit {
       let _ = root.owns(fn() { cleanup.v = value.v })
     }
   })
-  let w = window_open_here("test")
+  let w = open_and_mount_window("test")
   debug_assert(w > 0 && value.v == 5, "primary restored after open")
   if from_inside {
     in_window(w, fn() {
@@ -1588,7 +1600,7 @@ fn check_normal_close_isolation(check_read : Bool) -> Unit {
       })
     }
   })
-  let w = window_open_here("test")
+  let w = open_and_mount_window("test")
   debug_assert(w > 0 && draft.v == "primary", "secondary was initialized and primary restored")
   window_close_here(w)
   debug_assert(drops.v == 1 && window_tree_of(w).is_none(), "disposal control")
@@ -1621,7 +1633,7 @@ test "reset secondary teardown reads its cached host state" {
       })
     }
   })
-  let w = window_open_here("old")
+  let w = open_and_mount_window("old")
   t.fake.snap_state = 0
   t.fake.zoomed = false
   debug_assert(w > 0 && window_snap_state() == 0 && !window_zoomed(), "main native state is different")
@@ -1635,7 +1647,7 @@ test "reset secondary teardown reads its cached host state" {
 test "detached secondary effect stays detached after calling in_window(0)" {
   let t = Tester::tree(fn(_ : view::View) { () })
   set_window_tree(fn(_ : Int, _ : String) -> (view::View) -> Unit { fn(_ : view::View) { () } })
-  let w = window_open_here("sec")
+  let w = open_and_mount_window("sec")
   let tick = signals::signal(0)
   let before_snap = signals::ref_new(-1)
   let before_zoomed = signals::ref_new(false)
@@ -1713,7 +1725,7 @@ fn check_teardown_nested_in_window(which : Int) -> Unit {
       })
     }
   })
-  let w = window_open_here("secondary")
+  let w = open_and_mount_window("secondary")
   t.fake.snap_state = 0
   debug_assert(w > 0 && window_snap_state() == 0, "main host active")
   set_view_app(fn(_ : view::View) { () })
@@ -1749,7 +1761,7 @@ fn check_reset_preserves_owners(replace : Bool) -> Unit {
       })
     }
   })
-  let w = window_open_here("secondary")
+  let w = open_and_mount_window("secondary")
   debug_assert(w > 0 && draft.v == "primary", "main owns its original draft")
   if !replace { window_close_here(w) }
   set_view_app(fn(_ : view::View) { next.v = draft.v })
@@ -1784,7 +1796,7 @@ fn check_disposing_instance_roundtrip(via_main : Bool) -> Unit {
       })
     }
   })
-  let w = window_open_here("secondary")
+  let w = open_and_mount_window("secondary")
   debug_assert(w > 0, "secondary opened")
   t.fake.snap_state = 0
   set_view_app(fn(_ : view::View) { () })
@@ -1817,7 +1829,7 @@ fn check_primary_and_secondary_disposal(from_secondary : Bool) -> Unit {
       let _ = root.owns(fn() { secondary.v = draft.v })
     }
   })
-  let w = window_open_here("secondary")
+  let w = open_and_mount_window("secondary")
   debug_assert(w > 0 && draft.v == "primary", "initial primary")
   let replace = fn() { set_view_app(fn(_ : view::View) { next.v = draft.v }) }
   if from_secondary { in_window(w, replace) } else { replace() }
@@ -1840,7 +1852,7 @@ fn check_overlay_reset_main_signal(via_effect : Bool) -> Unit {
       let _ = root.owns(fn() { in_window(0, fn() { width.v = window_size_now().0 }) })
     }
   })
-  let w = window_open_here("secondary")
+  let w = open_and_mount_window("secondary")
   in_window(w, fn() {
     stop.v = signals::effect(fn() { if tick.get() > 0 { replace() } })
   })
@@ -1873,7 +1885,7 @@ test "cancelled secondary builder cleanup preserves new main" {
       set_view_app(fn(_ : view::View) { draft.v = "replacement" })
     }
   })
-  let w = window_open_here("cancelled")
+  let w = open_and_mount_window("cancelled")
   debug_assert(w == 0 && owner.v > 0, "open cancelled")
   debug_assert(who.v == owner.v && seen.v == "secondary" && draft.v == "replacement",
     "cancelled builder cleanup owner=" + who.v.to_string() + " read=" + seen.v + " main=" + draft.v)
@@ -1897,7 +1909,7 @@ test "uninterrupted main restore preserves primary cleanup write" {
   set_window_tree(fn(_ : Int, _ : String) -> (view::View) -> Unit {
     fn(_ : view::View) { () }
   })
-  let w = window_open_here("secondary")
+  let w = open_and_mount_window("secondary")
   in_window(w, fn() {
     set_view_app(fn(_ : view::View) { outer.v = outer.v + 1 })
   })
@@ -1923,7 +1935,7 @@ fn check_active_secondary_disposal_width(from_main_effect : Bool) -> Unit {
       })
     }
   })
-  let w = window_open_here("secondary")
+  let w = open_and_mount_window("secondary")
   let _ = window_frame(w, 400.0, 600.0, 1.0, 10.0)
   in_window(w, fn() {
     debug_assert(window_size_now().0 == 400.0, "secondary starts at 400")
@@ -1975,8 +1987,8 @@ test "window_lifecycle_guard_error blocks lifecycle mutations during primary, cl
     }
   })
   check_clear("initial")
-  let w_close = window_open_here("close")
-  let w_reset = window_open_here("reset")
+  let w_close = open_and_mount_window("close")
+  let w_reset = open_and_mount_window("reset")
   debug_assert(w_close > 0 && w_reset > 0, "two secondary windows opened")
   window_close_here(w_close)
   check_clear("after window_close_here")
@@ -2008,7 +2020,7 @@ fn check_superseded_builder_retains_state(secondary : Bool) -> Unit {
   }
   if secondary {
     set_window_tree(fn(_ : Int, _ : String) -> (view::View) -> Unit { builder })
-    debug_assert(window_open_here("cancelled") == 0, "open cancelled")
+    debug_assert(open_and_mount_window("cancelled") == 0, "open cancelled")
   } else { set_view_app(builder) }
   debug_assert(cleaned.v == 1 && installs.v == 1, "one release and one new builder")
   debug_assert(read.v == "superseded" && draft.v == "new primary",
@@ -2071,7 +2083,7 @@ fn check_superseded_builtin_snapshot(secondary : Bool, check_policy : Bool) -> U
   }
   if secondary {
     set_window_tree(fn(_ : Int, _ : String) -> (view::View) -> Unit { builder })
-    debug_assert(window_open_here("old") == 0, "cancelled open")
+    debug_assert(open_and_mount_window("old") == 0, "cancelled open")
   } else { set_view_app(builder) }
   debug_assert(cleaned.v == 1 && installs.v == 1, "single dispose and replacement")
   if check_policy {
@@ -2175,7 +2187,7 @@ test "secondary triggered app replacement preserves superseded primary host stat
       seen_zoom.v = window_zoomed()
       set_narrow_enabled(false)
     })
-    debug_assert(window_open_here("trigger") == 0, "secondary open cancelled by app replacement")
+    debug_assert(open_and_mount_window("trigger") == 0, "secondary open cancelled by app replacement")
   })
   debug_assert(cleaned.v == 1 && installs.v == 1, "single dispose and replacement")
   debug_assert(seen_snap.v == 3 && seen_zoom.v, "old primary cleanup reads old host state")
@@ -2246,7 +2258,7 @@ test "superseded primary builder cleanup calling in_window preserves new primary
     })
     set_view_app(fn(_ : view::View) {
       draft.v = "new_primary"
-      sec_wid.v = window_open_here("sec")
+      sec_wid.v = open_and_mount_window("sec")
       debug_assert(sec_wid.v != 0, "new primary opened secondary window")
       debug_assert(draft.v == "new_primary", "new primary kept its draft after opening secondary")
     })
@@ -2345,7 +2357,7 @@ test "secondary triggered set_view_app disposes primary tree once and window_tre
       let _ = sec.owns(fn() { secondary_disposed.v = secondary_disposed.v + 1 })
     }
   })
-  let w1 = window_open_here("panel")
+  let w1 = open_and_mount_window("panel")
   debug_assert(w1 > 0 && saw_primary_tree_in_secondary.v, "window_tree_of(0) returns primary tree inside secondary")
   in_window(w1, fn() {
     set_view_app(fn(_ : view::View) { () })
@@ -2354,7 +2366,7 @@ test "secondary triggered set_view_app disposes primary tree once and window_tre
   debug_assert(secondary_disposed.v == 1, "secondary tree disposed once, got=" + secondary_disposed.v.to_string())
   debug_assert(window_tree_of(0).is_some(), "new primary tree installed")
   saw_primary_tree_in_secondary.v = false
-  let w2 = window_open_here("panel2")
+  let w2 = open_and_mount_window("panel2")
   debug_assert(w2 > 0 && saw_primary_tree_in_secondary.v, "window_tree_of(0) returns new primary tree inside new secondary")
   t.dispose()
 }
@@ -2376,7 +2388,7 @@ test "window_closed_by_host disposes secondary tree and notifies listeners witho
       let _ = sec.owns(fn() { disposed.v = disposed.v + 1 })
     }
   })
-  let w = window_open_here("hosted")
+  let w = open_and_mount_window("hosted")
   debug_assert(w > 0 && window_tree_of(w).is_some(), "secondary opened")
   window_closed_by_host(w)
   debug_assert(disposed.v == 1, "window_closed_by_host disposed tree once")

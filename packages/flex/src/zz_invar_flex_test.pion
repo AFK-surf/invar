@@ -448,3 +448,35 @@ test "flex 28: NoWrap column with rows_grid=1.0 skips pre-pass reuse and matches
   debug_assert(near_f(c1.height, ref_c1.height), "child 1 height matches reference: \{c1.height} vs \{ref_c1.height}")
   debug_assert(near_f(c2.top, ref_c2.top) && near_f(c2.height, ref_c2.height), "child 2 matches reference")
 }
+
+test "flex 29: layout_static_absolute handles re-entrant shrink of node.children during place_absolute measure" {
+  let root = Node::new()
+  root.style.set_width(pt(300.0))
+  root.style.set_height(pt(200.0))
+
+  let first = Node::new()
+  first.style.position = PositionType::Absolute
+  first.style.set_inset_left(pt(10.0))
+  first.style.set_inset_top(pt(10.0))
+
+  let second = Node::new()
+  second.style.position = PositionType::Absolute
+  second.style.set_width(pt(40.0))
+  second.style.set_height(pt(20.0))
+
+  let mut shrunk = false
+  first.measure = Some(fn(_w : Double, _wm : MeasureMode, _h : Double, _hm : MeasureMode) -> (Double, Double) {
+    if !shrunk {
+      shrunk = true
+      let _ = root.children.pop()
+    }
+    (80.0, 30.0)
+  })
+
+  root.add(first)
+  root.add(second)
+  compute(root)
+  debug_assert(shrunk, "measure callback must have run and shrunk root.children")
+  debug_assert(root.children.length() == 1, "root.children shrunk to 1")
+  check_rect(first, 10.0, 10.0, 80.0, 30.0, "first absolute child laid out cleanly")
+}

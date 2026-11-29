@@ -1,5 +1,5 @@
 // INVAR-EXT: Secondary-window reactive context isolation (`signals::register_reactive_context`),
-// per-window lifecycle guards, eager secondary-window tree build/cancellation, and narrow/size helpers.
+// per-window lifecycle guards, lazy secondary-window tree build/cancellation, and narrow/size helpers.
 
 import "halt"
 import "hostapi"
@@ -348,6 +348,93 @@ fn with_room_for(
   }
 }
 
+fn window_is_building(wid : Int, open_gen : Int) -> Bool {
+  match window_opening_closed.get(wid) {
+    Some(arr) => {
+      for entry in arr {
+        if entry.0 == open_gen {
+          return true
+        }
+      }
+      false
+    }
+    None => false
+  }
+}
+
+fn build_secondary_tree_here(
+  wid : Int,
+  open_gen : Int,
+  make_for : (Int, String) -> (view::View) -> Unit,
+  what : String,
+) -> Bool {
+  let open_epoch = ui_ctx_epoch.v
+  let closed_during_open : mbt_compat::Ref[Bool] = mbt_compat::ref_new(false)
+  match window_opening_closed.get(wid) {
+    Some(arr) => arr.push((open_gen, closed_during_open))
+    None => window_opening_closed[wid] = [(open_gen, closed_during_open)]
+  }
+  let mut failed = false
+  let builder = make_for(wid, what)
+  if ui_ctx_epoch.v != open_epoch || closed_during_open.v || !window_gen_is(wid, open_gen) {
+    failed = true
+  } else {
+    let tree = view_build_tree(builder)
+    if ui_ctx_epoch.v != open_epoch {
+      let saved_open_slot = window_opening_saved_slot.get(open_gen)
+      window_opening_saved_slot.remove(open_gen)
+      dispose_detached_tree(wid, open_gen, tree, saved_open_slot)
+      failed = true
+    } else if closed_during_open.v || !window_gen_is(wid, open_gen) {
+      let prev_disp = disposing_window_instance.v
+      disposing_window_instance.v = Some((wid, open_gen))
+      disposing_window_detached[open_gen] = window_host_detached.v
+      tree.dispose()
+      disposing_window_instance.v = prev_disp
+      disposing_window_detached.remove(open_gen)
+      disposing_window_slots.remove(open_gen)
+      failed = true
+    } else {
+      view_wire_tree(tree, wid)
+      window_trees.set(wid, tree)
+      { let __mbt_r = g_view; __mbt_r.v = (match window_tree_around.v {
+        Some(f) => f
+        Option::None => old_frame
+      }) }
+      old_around.v = window_tree_around.v is Some(_)
+    }
+  }
+  match window_opening_closed.get(wid) {
+    Some(arr) => {
+      let kept : Array[(Int, mbt_compat::Ref[Bool])] = []
+      for entry in arr {
+        if entry.0 != open_gen {
+          kept.push(entry)
+        }
+      }
+      if kept.length() == 0 {
+        window_opening_closed.remove(wid)
+      } else {
+        window_opening_closed[wid] = kept
+      }
+    }
+    None => ()
+  }
+  window_opening_saved_slot.remove(open_gen)
+  if failed {
+    if ui_ctx_epoch.v == open_epoch && window_gen_is(wid, open_gen) {
+      window_live_gen.remove(wid)
+      windows_beside.remove(wid)
+      window_slots.remove(wid)
+    }
+    if !closed_during_open.v {
+      hostapi::window_close_id(wid)
+    }
+    return false
+  }
+  true
+}
+
 pub fn in_window(wid : Int, body : () -> Unit) -> Unit {
   match window_switch_guard_error("in_window") {
     Some(msg) => {
@@ -454,7 +541,24 @@ pub fn in_window(wid : Int, body : () -> Unit) -> Unit {
         }
       }
       window_switching.v = false
-      body()
+      let mut built_ok = true
+      if wid > 0 && !target_is_disposing && window_trees.get(wid) is None && window_gen_is(wid, target_gen) {
+        match (window_tree_maker.v, windows_beside.get(wid)) {
+          (Some(make_for), Some(what)) => {
+            if !window_is_building(wid, target_gen) {
+              built_ok = build_secondary_tree_here(wid, target_gen, make_for, what)
+            }
+          }
+          _ => ()
+        }
+      }
+      if ui_ctx_epoch.v != entered_epoch {
+        window_switching.v = false
+        return
+      }
+      if built_ok {
+        body()
+      }
       if ui_ctx_epoch.v != entered_epoch {
         window_switching.v = false
         return
@@ -1003,11 +1107,13 @@ pub fn window_frame(wid : Int, w : Double, h : Double, scale : Double, now : Dou
   if wid < 0 || (wid > 0 && !windows_beside.contains(wid)) {
     return false
   }
+  let mut ran = false
   in_window(wid, fn() {
+    ran = true
     tree_window_size_sig.v.set((w, h))
     on_frame(w, h, scale, now)
   })
-  true
+  ran
 }
 
 pub fn window_kept_sref[T](r : signals::Ref[T], fresh : () -> T) -> Unit {

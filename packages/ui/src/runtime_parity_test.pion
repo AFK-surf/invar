@@ -502,11 +502,12 @@ test "d3: multi_window isolation builds secondary window trees and cleans up on 
   let w1 = window_open_here("inspector")
   let w2 = window_open_here("preview")
   debug_assert(w1 > 0 && w2 > 0 && w1 != w2, "distinct secondary window ids")
-  debug_assert(window_tree_of(w1).is_some() && window_tree_of(w2).is_some(), "each window owns its view::Tree")
+  debug_assert(window_tree_of(w1).is_none() && window_tree_of(w2).is_none(), "trees build lazily on first entry or frame")
 
-  // Per-window signal isolation: set glass_solid override only in w1
+  // Per-window signal isolation: set glass_solid override only in w1 (first in_window materializes each tree)
   in_window(w1, fn() { set_glass_solid(Some(true)) })
   in_window(w2, fn() { set_glass_solid(Some(false)) })
+  debug_assert(window_tree_of(w1).is_some() && window_tree_of(w2).is_some(), "each window owns its view::Tree after first entry")
   let mut w1_solid = false
   let mut w2_solid = true
   in_window(w1, fn() { w1_solid = glass_solid() })
@@ -524,8 +525,9 @@ test "d3: multi_window isolation builds secondary window trees and cleans up on 
 
   // Host-initiated window close (MB_OUTSIDE_WINDOW = 17) disposes tree and notifies listeners without re-calling close
   let w3 = window_open_here("popup")
-  debug_assert(w3 > 0 && window_tree_of(w3).is_some(), "w3 opened with tree")
-  debug_assert(window_frame(w3, 320.0, 180.0, 2.0, 32.0), "window_frame renders and presents w3 via view_frame")
+  debug_assert(w3 > 0 && window_tree_of(w3).is_none(), "w3 opened lazily without eager tree")
+  debug_assert(window_frame(w3, 320.0, 180.0, 2.0, 32.0), "window_frame builds, renders, and presents w3 via view_frame")
+  debug_assert(window_tree_of(w3).is_some(), "w3 tree materialized on first frame")
   window_closed_by_host(w3)
   debug_assert(window_tree_of(w3).is_none(), "window_closed_by_host disposes tree")
   debug_assert(closed_ids.length() == 3, "window_closed_by_host fires window_closed callback")
@@ -642,7 +644,9 @@ test "image_ready_at and keys_system fallback work on reactive trees" {
   add_image(key, Bytes::new(4))
   debug_assert(!image_any_ready(key), "image not ready before load")
   image_decode_ahead(key, 64.0)
-  debug_assert(image_any_ready(key), "image_any_ready sees decoded image after image_decode_ahead")
+  debug_assert(!image_any_ready(key), "image stays pending until host finishes decode")
+  t.finish_all()
+  debug_assert(image_any_ready(key), "image_any_ready sees decoded image after host finish")
   forget_image(key)
   t.dispose()
 }

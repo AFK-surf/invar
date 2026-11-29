@@ -361,6 +361,7 @@ test "frame_settings: windows' overrides stay their own within their frames" {
   let w3 = window_open_here("system")
   in_window(w1, fn() { set_glass_solid(Some(true)) })
   in_window(w2, fn() { set_glass_solid(Some(false)) })
+  in_window(w3, fn() { () })
   let asks = count_host_asks()
   let mut k = 0
   while k < 2 {

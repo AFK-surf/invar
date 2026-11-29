@@ -149,6 +149,7 @@ test "run_let_go inside initial primary build still resets when secondary window
         }
       })
       sec_wid.v = window_open_here("Aux")
+      in_window(sec_wid.v, fn() { () })
       epoch_before.v = ui_ctx_epoch.v
       run_let_go()
       epoch_after.v = ui_ctx_epoch.v

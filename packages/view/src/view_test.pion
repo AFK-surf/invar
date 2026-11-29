@@ -730,15 +730,46 @@ test "covered_under enforces paint order, nested absolute shell, and full part c
   let over_half_id : signals::Ref[Option[NodeId]] = ref_new(None)
   let over_nested_id : signals::Ref[Option[NodeId]] = ref_new(None)
 
-  // Case 1: Absolute background drawn BEFORE `under` must NOT count as covering `under`.
+  // Case 1: Opaque sibling drawn AFTER `over` must NOT count as covering `under` (seen_over stops scan at `over`),
+  // while an opaque layer sibling drawn BEFORE `over` in `top_id` with `covers_over(under, cover)` DOES cover `under`
+  // even when `top_id` precedes `under` in tree order.
   let t1 = Tree::new(fn(root : View) {
-    let _ = root.over(Is(false))
-    let _ = root.box(fn(bg_host : View) {
-      let _ = bg_host.over(Is(true))
-      let _ = bg_host.box(fn(bg : View) {
-        let _ = bg.over(Is(true)).ground(Is(0x112233FFL))
+    let u = root.box(fn(v : View) {
+      let _ = v.width(Is(Some(100.0))).height(Is(Some(40.0))).on_press(fn() {})
+    })
+    under_id.v = Some(u.id())
+    let _ = root.box(fn(ov_host : View) {
+      let _ = ov_host.over(Is(true))
+      let ov = ov_host.box(fn(v : View) {
+        let _ = v.width(Is(Some(100.0))).height(Is(Some(40.0))).on_press(fn() {})
       })
-      let ov = bg_host.box(fn(v : View) {
+      over_after_id.v = Some(ov.id())
+      // Drawn AFTER `over`: must not count as covering `under` for `over`.
+      let _ = ov_host.box(fn(after_bg : View) {
+        let _ = after_bg.over(Is(true)).width(Is(Some(100.0))).height(Is(Some(40.0))).ground(Is(0x112233FFL))
+      })
+    })
+  })
+  let _ = t1.frame(300.0, 200.0, now=0.0)
+  match (under_id.v, over_after_id.v) {
+    (Some(uid), Some(oid)) => {
+      debug_assert(!t1.covered_under(uid, oid, (0.0, 0.0, 100.0, 40.0)), "opaque sibling drawn after over must not cover under")
+    }
+    _ => debug_assert(false, "case 1 ids must be set")
+  }
+  t1.dispose()
+
+  // Case 1b: Layer subtree (`over(true)`) placed before `under` in tree order with opaque backdrop before `over`
+  // still covers `under` via `covers_over` (no `seen_under` rejection).
+  under_id.v = None
+  over_after_id.v = None
+  let t1b = Tree::new(fn(root : View) {
+    let _ = root.box(fn(bar_host : View) {
+      let _ = bar_host.over(Is(true))
+      let _ = bar_host.box(fn(bg : View) {
+        let _ = bg.over(Is(true)).width(Is(Some(100.0))).height(Is(Some(40.0))).ground(Is(0x112233FFL))
+      })
+      let ov = bar_host.box(fn(v : View) {
         let _ = v.width(Is(Some(100.0))).height(Is(Some(40.0))).on_press(fn() {})
       })
       over_after_id.v = Some(ov.id())
@@ -748,14 +779,14 @@ test "covered_under enforces paint order, nested absolute shell, and full part c
     })
     under_id.v = Some(u.id())
   })
-  let _ = t1.frame(300.0, 200.0, now=0.0)
+  let _ = t1b.frame(300.0, 200.0, now=0.0)
   match (under_id.v, over_after_id.v) {
     (Some(uid), Some(oid)) => {
-      debug_assert(!t1.covered_under(uid, oid, (0.0, 0.0, 100.0, 40.0)), "backdrop drawn before under must not cover under")
+      debug_assert(t1b.covered_under(uid, oid, (0.0, 0.0, 100.0, 40.0)), "overlay cover drawn before over must cover under regardless of under tree order")
     }
-    _ => debug_assert(false, "case 1 ids must be set")
+    _ => debug_assert(false, "case 1b ids must be set")
   }
-  t1.dispose()
+  t1b.dispose()
 
   // Case 2: Nested `absolute wrapper > opaque shell` drawn AFTER `under` MUST cover `under`.
   under_id.v = None
