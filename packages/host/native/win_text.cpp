@@ -94,6 +94,7 @@ static int held_key = -1, held_w, held_h;
 static uint8_t *held_px;
 static struct { double size; int weight; int style; IDWriteTextFormat *f; } formats[128];
 static int n_formats;
+static int format_evict;
 
 // Whether a monitor's EDID friendly name names an OLED panel (or a known QD-OLED / WOLED model whose EDID omits
 // "OLED"), whose triangular or RWBG subpixels do not match ClearType's horizontal RGB stripes.
@@ -651,14 +652,18 @@ static IDWriteTextFormat *format_for(double size, int weight, int style) {
   // (No font axis is said on the format, the optical size made automatic either: DirectWrite then matches the fallback
   // by its axes too, and Microsoft YaHei UI, which has none, is taken at its 400 whatever the weight, a Bold title's Han
   // drawn Regular.)
-  if (n_formats == 128) {
-    formats[0].f->Release();
-    formats[0] = formats[--n_formats];
+  int slot;
+  if (n_formats < 128) {
+    slot = n_formats++;
+  } else {
+    slot = format_evict;
+    format_evict = (format_evict + 1) & 127;
+    formats[slot].f->Release();
   }
-  formats[n_formats].size = size;
-  formats[n_formats].weight = weight;
-  formats[n_formats].style = fkey;
-  formats[n_formats++].f = f;
+  formats[slot].size = size;
+  formats[slot].weight = weight;
+  formats[slot].style = fkey;
+  formats[slot].f = f;
   return f;
 }
 
@@ -1143,6 +1148,7 @@ static void face_changed(int32_t f) {
   layout_cache_clear();
   for (int i = 0; i < n_formats; i++) formats[i].f->Release();
   n_formats = 0;
+  format_evict = 0;
   ahead_forget();
   if (f >= MB_FACE_TRY && f < MB_FACES) {
     face_gen[f]++;
