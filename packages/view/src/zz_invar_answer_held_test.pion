@@ -1,0 +1,348 @@
+// Regression tests for scoped (Tree, node) answer_held, Tree::with_answer_held propagation
+// into View::reacts, waking parked View::each / View::pick branches via answering(within=...),
+// and list_window quiet/FLIP gating on answering_now() || answer_holds.
+
+import "mbt_compat"
+import "signals"
+
+fn drawn_word_rows(tree : Tree) -> Array[(String, Double, Double)] {
+  let out : Array[(String, Double, Double)] = []
+  for d in tree.drawn() {
+    if d.words != "" {
+      out.push((d.words, d.y, d.h))
+    }
+  }
+  out
+}
+
+fn assert_word_rows_eq(
+  got : Array[(String, Double, Double)],
+  want : Array[(String, Double, Double)],
+  label : String,
+) -> Unit {
+  debug_assert(
+    got.length() == want.length(),
+    "\{label}: row count mismatch (got \{got.length()}, want \{want.length()})",
+  )
+  let mut i = 0
+  while i < got.length() {
+    let g = got[i]
+    let w = want[i]
+    debug_assert(
+      g.0 == w.0 && (g.1 - w.1).abs() <= 0.01 && (g.2 - w.2).abs() <= 0.01,
+      "\{label}: row \{i} mismatch (got (\{g.0}, \{g.1}, \{g.2}), want (\{w.0}, \{w.1}, \{w.2}))",
+    )
+    i = i + 1
+  }
+}
+
+test "waking a kept branch settles scrolls_reused removals, reacts propagation, pick_kept, and answering re-additions with zero row animations" {
+  let active = signals::signal("a")
+  let rows = signals::signal(["r1", "r2", "r3"])
+  let after_wake = signals::signal(0)
+  let react_saw_answering : mbt_compat::Ref[Option[Bool]] = mbt_compat::ref_new(None)
+  let post_wake_saw_answering : mbt_compat::Ref[Option[Bool]] = mbt_compat::ref_new(None)
+  let now = mbt_compat::ref_new(0.0)
+  let tree = Tree::new(
+    fn(root : View) {
+      let _ = root.box(fn(col : View) {
+        let _ = col.width(Live::Is(Some(260.0))).height(Live::Is(Some(400.0)))
+        col.each(
+          fn() { [active.get()] },
+          fn(k : String) { k },
+          fn(slot : View, k : signals::Signal[String]) {
+            let _ = slot.width(Live::Is(Some(260.0))).height(Live::Is(Some(400.0)))
+            if signals::untracked(fn() { k.get() }) == "a" {
+              slot.reacts(fn() { rows.get().length() }, fn(_ : Int) {
+                react_saw_answering.v = Some(answering_now())
+              }, at_start=false)
+              slot.reacts(fn() { after_wake.get() }, fn(_ : Int) {
+                post_wake_saw_answering.v = Some(answering_now())
+              }, at_start=false)
+              let _ = slot.scrolls_reused(
+                Scroll::list(),
+                fn() { rows.get() },
+                fn(b : View, key : () -> String) {
+                  let _ = b.width(Live::Is(Some(260.0))).height(Live::Is(Some(40.0))).words(Live::By(fn() { key() }))
+                },
+                shape=fn(_ : String) { 0 },
+                est=40.0,
+                comes=fn(_ : String) { true },
+                goes=fn(_ : String) { true },
+              )
+            } else {
+              let _ = slot.box(fn(other : View) {
+                let _ = other.width(Live::Is(Some(260.0))).height(Live::Is(Some(40.0))).words(Live::Is("other"))
+              })
+            }
+          },
+          keeps=fn() { ["a", "b"] },
+          at_once=true,
+        )
+      })
+    },
+    time=fn() { now.v },
+  )
+
+  // 1. Initial render on "a": all 3 rows laid out at rest.
+  tree.at(0.0)
+  let _ = tree.frame(260.0, 400.0, now=0.0)
+  assert_word_rows_eq(
+    drawn_word_rows(tree),
+    [("r1", 0.0, 40.0), ("r2", 40.0, 40.0), ("r3", 80.0, 40.0)],
+    "initial render",
+  )
+
+  // 2. Switch to "b" (parks "a"), and drop "r2" while parked.
+  now.v = 100.0
+  active.set("b")
+  tree.at(100.0)
+  let _ = tree.frame(260.0, 400.0, now=100.0)
+  rows.set(["r1", "r3"])
+
+  // 3. Switch back to "a" inside at_cause and mutate a sibling signal in the same cause
+  //    after waking: "r2" must vanish immediately with zero leave motion, and both reacts
+  //    must observe answering_now() == true.
+  react_saw_answering.v = None
+  post_wake_saw_answering.v = None
+  now.v = 200.0
+  tree.at_cause(fn() {
+    active.set("a")
+    after_wake.set(1)
+    true
+  })
+  tree.at(200.0)
+  let _ = tree.frame(260.0, 400.0, now=200.0)
+  assert_word_rows_eq(
+    drawn_word_rows(tree),
+    [("r1", 0.0, 40.0), ("r3", 40.0, 40.0)],
+    "wake parked each branch",
+  )
+  debug_assert(
+    react_saw_answering.v == Some(true),
+    "reacts inside woken kept branch must observe answering_now() == true",
+  )
+  debug_assert(
+    post_wake_saw_answering.v == Some(true),
+    "reacts fired later in the same cause after wake must observe answering_now() == true via answer_holds",
+  )
+  debug_assert(
+    tree.wake() is None,
+    "waking parked branch must not start row leave animation: " + tree.wake_by(),
+  )
+  now.v = 216.0
+  tree.at(216.0)
+  debug_assert(!tree.frame(260.0, 400.0, now=216.0), "no follow-up animation frame after quiet wake")
+  debug_assert(!answer_marks_left(), "answer marks left set after wake")
+
+  // 4. Re-add "r2" in the middle via answering(...):
+  //    "r2" must appear at full height (40pt) and "r3" at y=80 immediately on frame 0 with zero enter motion.
+  now.v = 232.0
+  answering(fn() { rows.set(["r1", "r2", "r3"]) })
+  tree.at(232.0)
+  let _ = tree.frame(260.0, 400.0, now=232.0)
+  assert_word_rows_eq(
+    drawn_word_rows(tree),
+    [("r1", 0.0, 40.0), ("r2", 40.0, 40.0), ("r3", 80.0, 40.0)],
+    "answering re-addition",
+  )
+  debug_assert(
+    tree.wake() is None,
+    "answering re-addition must not start row enter animation: " + tree.wake_by(),
+  )
+  now.v = 248.0
+  tree.at(248.0)
+  debug_assert(!tree.frame(260.0, 400.0, now=248.0), "no follow-up animation frame after answering re-addition")
+  debug_assert(!answer_marks_left(), "answer marks left set after answering re-addition")
+
+  // 5. Same quiet-wake invariant for View::pick(keeps=true, keeps_max=2): waking a parked pick branch
+  //    propagates answer_holds into both reacts and scrolls_reused without starting row animations.
+  let pick_key = signals::signal("p1")
+  let pick_rows = signals::signal(["a1", "a2", "a3"])
+  let pick_react_answering : mbt_compat::Ref[Option[Bool]] = mbt_compat::ref_new(None)
+  let now2 = mbt_compat::ref_new(0.0)
+  let tree2 = Tree::new(
+    fn(root : View) {
+      let _ = root.box(fn(col : View) {
+        let _ = col.width(Live::Is(Some(260.0))).height(Live::Is(Some(400.0)))
+        col.pick(
+          fn() { pick_key.get() },
+          fn(slot : View, k : String) {
+            let _ = slot.width(Live::Is(Some(260.0))).height(Live::Is(Some(400.0)))
+            if k == "p1" {
+              slot.reacts(fn() { pick_rows.get().length() }, fn(_ : Int) {
+                pick_react_answering.v = Some(answering_now())
+              }, at_start=false)
+              let _ = slot.scrolls_reused(
+                Scroll::list(),
+                fn() { pick_rows.get() },
+                fn(b : View, key : () -> String) {
+                  let _ = b.width(Live::Is(Some(260.0))).height(Live::Is(Some(40.0))).words(Live::By(fn() { key() }))
+                },
+                shape=fn(_ : String) { 0 },
+                est=40.0,
+                comes=fn(_ : String) { true },
+                goes=fn(_ : String) { true },
+              )
+            } else {
+              let _ = slot.box(fn(o : View) {
+                let _ = o.width(Live::Is(Some(260.0))).height(Live::Is(Some(40.0))).words(Live::Is("p2"))
+              })
+            }
+          },
+          at_once=true,
+          keeps=true,
+          keeps_max=2,
+        )
+      })
+    },
+    time=fn() { now2.v },
+  )
+  tree2.at(0.0)
+  let _ = tree2.frame(260.0, 400.0, now=0.0)
+  now2.v = 100.0
+  pick_key.set("p2")
+  tree2.at(100.0)
+  let _ = tree2.frame(260.0, 400.0, now=100.0)
+  pick_rows.set(["a1", "a3"])
+  pick_react_answering.v = None
+  now2.v = 200.0
+  tree2.at_cause(fn() {
+    pick_key.set("p1")
+    true
+  })
+  tree2.at(200.0)
+  let _ = tree2.frame(260.0, 400.0, now=200.0)
+  assert_word_rows_eq(
+    drawn_word_rows(tree2),
+    [("a1", 0.0, 40.0), ("a3", 40.0, 40.0)],
+    "wake parked pick branch",
+  )
+  debug_assert(
+    pick_react_answering.v == Some(true),
+    "reacts inside woken pick_kept branch must observe answering_now() == true",
+  )
+  debug_assert(
+    tree2.wake() is None,
+    "waking parked pick_kept branch must not start row leave animation: " + tree2.wake_by(),
+  )
+  debug_assert(!answer_marks_left(), "answer marks left set after pick_kept wake")
+}
+
+test "answer_held is scoped by (Tree, node) and never leaks across independent trees" {
+  let held_view : mbt_compat::Ref[Option[View]] = mbt_compat::ref_new(None)
+  let other_view : mbt_compat::Ref[Option[View]] = mbt_compat::ref_new(None)
+  let tree_a = Tree::new(fn(root : View) {
+    let _ = root.box(fn(b : View) {
+      held_view.v = Some(b)
+    })
+  })
+  let tree_b = Tree::new(fn(root : View) {
+    let _ = root.box(fn(b : View) {
+      other_view.v = Some(b)
+    })
+  })
+  let va = match held_view.v {
+    Some(v) => v
+    None => { debug_assert(false, "tree_a box missing"); return }
+  }
+  let vb = match other_view.v {
+    Some(v) => v
+    None => { debug_assert(false, "tree_b box missing"); return }
+  }
+  // Both boxes have the same numeric node index on their respective trees.
+  debug_assert(va.at == vb.at, "expected matching node index across identical trees")
+
+  let saw_a = mbt_compat::ref_new(false)
+  let saw_b = mbt_compat::ref_new(false)
+  let saw_with_a = mbt_compat::ref_new(false)
+  let saw_with_b = mbt_compat::ref_new(false)
+  tree_a.at_cause(fn() {
+    answering(fn() { () }, within=va)
+    saw_a.v = tree_a.answer_holds(va.at)
+    saw_b.v = tree_b.answer_holds(vb.at)
+    tree_a.with_answer_held(va.at, fn() { saw_with_a.v = answering_now() })
+    tree_b.with_answer_held(vb.at, fn() { saw_with_b.v = answering_now() })
+    true
+  })
+  debug_assert(saw_a.v, "tree_a must hold its own answered node inside at_cause")
+  debug_assert(!saw_b.v, "tree_b must not observe answer_held from tree_a at the same node index")
+  debug_assert(saw_with_a.v, "Tree::with_answer_held must set answering_now() on held tree_a")
+  debug_assert(!saw_with_b.v, "Tree::with_answer_held must keep answering_now() false on unheld tree_b")
+  debug_assert(!tree_a.answer_holds(va.at), "answer_held must clear after at_cause completes")
+}
+
+test "waking parked branch with flips=true settles reordered list_window quietly" {
+  let active = signals::signal("a")
+  let rows = signals::signal(["f1", "f2", "f3"])
+  let now = mbt_compat::ref_new(0.0)
+  let tree = Tree::new(
+    fn(root : View) {
+      let _ = root.box(fn(col : View) {
+        let _ = col.width(Live::Is(Some(260.0))).height(Live::Is(Some(400.0)))
+        col.each(
+          fn() { [active.get()] },
+          fn(k : String) { k },
+          fn(slot : View, k : signals::Signal[String]) {
+            let _ = slot.width(Live::Is(Some(260.0))).height(Live::Is(Some(400.0)))
+            if signals::untracked(fn() { k.get() }) == "a" {
+              let _ = slot.scrolls_reused(
+                Scroll::list(),
+                fn() { rows.get() },
+                fn(b : View, key : () -> String) {
+                  let _ = b.width(Live::Is(Some(260.0))).height(Live::Is(Some(40.0))).words(Live::By(fn() { key() }))
+                },
+                shape=fn(_ : String) { 0 },
+                est=40.0,
+                comes=fn(_ : String) { true },
+                goes=fn(_ : String) { true },
+                flips=true,
+              )
+            } else {
+              let _ = slot.box(fn(o : View) {
+                let _ = o.width(Live::Is(Some(260.0))).height(Live::Is(Some(40.0))).words(Live::Is("other"))
+              })
+            }
+          },
+          keeps=fn() { ["a", "b"] },
+          at_once=true,
+        )
+      })
+    },
+    time=fn() { now.v },
+  )
+
+  tree.at(0.0)
+  let _ = tree.frame(260.0, 400.0, now=0.0)
+  assert_word_rows_eq(
+    drawn_word_rows(tree),
+    [("f1", 0.0, 40.0), ("f2", 40.0, 40.0), ("f3", 80.0, 40.0)],
+    "flips initial",
+  )
+
+  now.v = 100.0
+  active.set("b")
+  tree.at(100.0)
+  let _ = tree.frame(260.0, 400.0, now=100.0)
+  rows.set(["f3", "f1"])
+
+  now.v = 200.0
+  tree.at_cause(fn() {
+    active.set("a")
+    true
+  })
+  tree.at(200.0)
+  let _ = tree.frame(260.0, 400.0, now=200.0)
+  assert_word_rows_eq(
+    drawn_word_rows(tree),
+    [("f3", 0.0, 40.0), ("f1", 40.0, 40.0)],
+    "flips quiet wake",
+  )
+  debug_assert(
+    tree.wake() is None,
+    "waking parked flips=true branch must not start FLIP animation: " + tree.wake_by(),
+  )
+  now.v = 216.0
+  tree.at(216.0)
+  debug_assert(!tree.frame(260.0, 400.0, now=216.0), "no follow-up FLIP frame after quiet wake")
+}

@@ -3,10 +3,10 @@
 // target: native
 // mbt2pion_commit: 4937504e1defa74d5f911b09eb801fc94a509b56
 // toolchain_lock: pion-4937504e1d
-// source_commit: 48e699e58ae1ae8a3cad5b34077b511b362d3939
+// source_commit: d42211e9a85ff0148dde83f7b02ba1d9e8e2cf3c
 // api_map_sha256: none
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 792e56e3b5e63c630725fa5856130eaec2996f70734948ed1affd8b4eaf4cc6f
+// abi-sha256: 4edb830c27746082f050f505e9aa4369e03a9f1a47ef7ef455a4eb38be4da570
 
 import "flex"
 import "mbt_compat"
@@ -912,7 +912,9 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     }
     // (the last gone, said to leave its room, at its foot, as laid out once: fading, or gone at once where one came in
     // its place)
-    let can_fade = !flips || (self.tree.transition_gate(self.at) && !answering_now())
+    let can_fade = !answering_now() &&
+    !self.tree.answer_holds(self.at) &&
+    (!flips || self.tree.transition_gate(self.at))
     if fading.v is Option::None && !at_once && can_fade && was.length() > 0 && !physical_equal(ks, was) {
       let k = was[was.length() - 1]
       if signals::untracked(fn() { s.seen.get() is Some(_) && s.at_foot() && leaves_room(k) }) && !ks.contains(k) {
@@ -944,7 +946,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       Some(prev) if rested_once.v && (physical_equal(prev, res) || prev == res) => prev
       _ => res
     }
-  }, loc="ui/src/view/list_window.mbt:1089:15")
+  }, loc="ui/src/view/list_window.mbt:1091:15")
   let keys = fn() { keyed.get() }
   // (how tall each was laid out while it showed, by its key, told as each is laid out (`told` counting each change of
   // it); forgotten as the column is laid out at another width, or as all words are measured anew (the system's size of
@@ -1093,7 +1095,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     match (keep_first, slice_ends) {
       (Some(kf), Some(ends)) => {
         let ready : Array[(Int, () -> Unit)] = []
-        { let __mbt_mit_1086 = mbt_compat::ordered_map_iter_lazy(sticky_unbound); while true { match (__mbt_mit_1086.next)() { Some((at, entry)) => {
+        { let __mbt_mit_1088 = mbt_compat::ordered_map_iter_lazy(sticky_unbound); while true { match (__mbt_mit_1088.next)() { Some((at, entry)) => {
           let (key, bind) = entry
           let i = signals::untracked(key)
           let (s0, last) = ends(i)
@@ -1136,7 +1138,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     ensure_sticky_at(v.at)
   }
   let spare_let_go = fn() {
-    { let __mbt_mit_1129 = mbt_compat::ordered_map_iter_lazy(spare); while true { match (__mbt_mit_1129.next)() { Some((_, all)) => {
+    { let __mbt_mit_1131 = mbt_compat::ordered_map_iter_lazy(spare); while true { match (__mbt_mit_1131.next)() { Some((_, all)) => {
       for b in all {
         parked_blocks.remove(b.0.at)
         superseded.remove(b.0.at)
@@ -1166,7 +1168,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
         }
       }
       // (a block put by in a slot whose height is forgotten: taken out of it so a taller block cannot overflow est)
-      { let __mbt_mit_1159 = mbt_compat::ordered_map_iter_lazy(spare); while true { match (__mbt_mit_1159.next)() { Some((_, those)) => {
+      { let __mbt_mit_1161 = mbt_compat::ordered_map_iter_lazy(spare); while true { match (__mbt_mit_1161.next)() { Some((_, those)) => {
         for sp in those.copy() {
           match sp {
             (v, key, _, Some(was_in), stale, needs_back) => {
@@ -1300,7 +1302,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       if going && !flip_unbound.is_empty() {
         let all = flip_unbound.copy()
         flip_unbound.clear()
-        { let __mbt_mit_1293 = mbt_compat::ordered_map_iter_lazy(all); while true { match (__mbt_mit_1293.next)() { Some((_, bind)) => {
+        { let __mbt_mit_1295 = mbt_compat::ordered_map_iter_lazy(all); while true { match (__mbt_mit_1295.next)() { Some((_, bind)) => {
           bind()
         }, None => break } } }
       }
@@ -1463,13 +1465,13 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       if came_by_data.v.length() > 0 {
         came_by_data.v = mbt_compat::ordered_map_new()
       }
+      let quiet_answer = answering_now() || self.tree.answer_holds(self.at)
       let came_curtain : mbt_compat::OrderedMap[Int, Bool] = mbt_compat::ordered_map_new()
       let curtain_ok = laid_once &&
       !at_once &&
       !flips &&
       gate &&
-      !answering_now() &&
-      !self.tree.answer_holds(self.at) &&
+      !quiet_answer &&
       !signals::untracked(self.tree.motion_reduced)
       for i in p..<ks.length() {
         let k = ks[i]
@@ -1477,14 +1479,14 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
         // once, now, whether it comes. Not before it was first laid out: what it is made with is there at once)
         if laid_once && !at_once && !mbt_compat::ordered_map_contains_mapkey(laid_at, k) && signals::untracked(fn() { comes(k) }) {
           if !flips {
-            if gate {
+            if gate && !quiet_answer {
               if curtain_ok && signals::untracked(fn() { (place_at.curtain)(k) }) {
                 came_curtain.set(k, true)
               } else {
                 came_by_data.v.set(k, true)
               }
             }
-          } else if !answering_now() {
+          } else if !quiet_answer {
             flip_came.set(k, true)
           }
         }
@@ -1559,8 +1561,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       gate &&
       p < was.length() &&
       p < ks.length() &&
-      !answering_now() &&
-      !self.tree.answer_holds(self.at) &&
+      !quiet_answer &&
       !signals::untracked(self.tree.motion_reduced) {
         let was_index : mbt_compat::OrderedMap[Int, Int] = mbt_compat::ordered_map_new()
         for j in p..<was.length() {
@@ -1650,6 +1651,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
         let (k, j, off) = e
         guard !at_once &&
         gate &&
+        !quiet_answer &&
         !mbt_compat::ordered_map_contains_mapkey(laid_at, k) &&
         !mbt_compat::ordered_map_contains_mapkey(gone_quiet, k) &&
         !mbt_compat::ordered_map_contains_mapkey(section_removed_above, k) &&
@@ -1894,7 +1896,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
           }
         }
       }
-      if !flips && laid_once && !at_once && !gate && keys_diff && !self.tree.nowhere_at(self.at) {
+      if !flips && laid_once && !at_once && (!gate || quiet_answer) && keys_diff && !self.tree.nowhere_at(self.at) {
         self.tree.answer_mark(self.at)
       }
       // (one come at its foot by this change, seen, at its foot: the stretch from the last key there before that stays held
@@ -2019,7 +2021,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     let kept = rested_once.v && !laid_changed.v
     rested_once.v = false
     kept
-  }, loc="ui/src/view/list_window.mbt:1533:14")
+  }, loc="ui/src/view/list_window.mbt:1535:14")
   // (the rows made or let go by a change of its keys that make their way in or out (View::scrolls_window's way_of),
   // each with its key and, going, the key it stands over among them (none: at their foot), till the end its way
   // declares (ways_due, below); and what ends that wait)
@@ -2702,7 +2704,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     guard s.seen.get() is Some((_, vh)) else { return false }
     let all = places(laid.get())
     top_now(all, at()) >= foot_top(all, vh) - 0.5 && s.rest_now() is Option::None && s.glides_till() is Option::None
-  }, same=fn(a, b) { a == b }, loc="ui/src/view/list_window.mbt:2881:17")
+  }, same=fn(a, b) { a == b }, loc="ui/src/view/list_window.mbt:2883:17")
   // (at its foot as Scroll::at_foot_now tells it, told only as that changes: following it there, however far that comes
   // to be; else where the top of what shows is by its anchor, as its blocks are counted now, within half a point of
   // where it would be at its foot. By its own blocks, so in the same layout as one measured anew or grown there, as
@@ -2720,7 +2722,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     guard s.seen.get() is Some((_, vh)) else { return false }
     let all = places(laid.get())
     top_now(all, at()) >= foot_top(all, vh) - 0.5
-  }, same=fn(a, b) { a == b }, loc="ui/src/view/list_window.mbt:2894:21")
+  }, same=fn(a, b) { a == b }, loc="ui/src/view/list_window.mbt:2896:21")
   s.at_foot_said = Some(fn() { at_foot_now.get() })
   // (what its foot covers of what shows, for what is brought into sight: the room it keeps under its last block; and of
   // that its top that hides nothing, the rows showing through it (`foot_clear`: a chat's room under its last message
@@ -2754,7 +2756,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
         (Some(_), None) => s.is_notch_landed()
         _ => false
     }))
-  }, same=fn(a, b) { a == b }, loc="ui/src/view/list_window.mbt:2929:21")
+  }, same=fn(a, b) { a == b }, loc="ui/src/view/list_window.mbt:2931:21")
   s.set_follows_said(Some(fn() { follows_now.get() }))
   // (on its glide back to its foot, not stopped by another way: Scroll::glides_to_foot. Scoped as at_foot_now is)
   let glides_foot = signals::computed_scoped(fn(_) {
@@ -2763,7 +2765,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       (Some(g), Some(n)) => physical_equal(g, n)
       _ => false
     })
-  }, same=fn(a, b) { a == b }, loc="ui/src/view/list_window.mbt:2941:21")
+  }, same=fn(a, b) { a == b }, loc="ui/src/view/list_window.mbt:2943:21")
   s.set_glides_foot_said(Some(fn() { glides_foot.get() }))
   // (come to its foot by that glide since its last fill: what the next fill finds the scroll moved by since then is
   // the glide's, not the hand's, and lets go of nothing the hand would (a limit said at its foot from then stands))
@@ -2806,7 +2808,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
         guard s.seen.get() is Some((_, vh)) && vh > 0.0 else { return false }
         let foot = counted(laid.get()).foot()
         foot + room_under() + s.tuck_room.get() + foot_room.get() - vh - at() < screens * vh
-      }, same=fn(a, b) { a == b }, loc="ui/src/view/list_window.mbt:2986:18")
+      }, same=fn(a, b) { a == b }, loc="ui/src/view/list_window.mbt:2988:18")
       // (told while this list measures its blocks in its own layout (a block found shorter than `est` told in the
       // fill, the list's room being worked out): asked once that layout is done, never in its midst, where keys come
       // in over what it holds by its place among them and it puts its anchor by places that moved meanwhile)
@@ -2853,7 +2855,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
         } else {
           top_now(all, x) - all.col.start < screens * vh
         }
-      }, same=fn(a, b) { a == b }, loc="ui/src/view/list_window.mbt:3027:18")
+      }, same=fn(a, b) { a == b }, loc="ui/src/view/list_window.mbt:3029:18")
       // (told while this list measures its blocks in its own layout (a block found shorter than `est` told in the
       // fill, the list's room being worked out): asked once that layout is done, never in its midst, where keys come
       // in over what it holds by its place among them and it puts its anchor by places that moved meanwhile)
@@ -3043,14 +3045,14 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
             if ends > t { Some(q) } else { None }
           })
           // (`flips`: those come by its way, till it ends, and those come by a change not set out yet)
-          { let __mbt_mit_3036 = mbt_compat::ordered_map_iter_lazy(flip_came); while true { match (__mbt_mit_3036.next)() { Some((k, _)) => {
+          { let __mbt_mit_3038 = mbt_compat::ordered_map_iter_lazy(flip_came); while true { match (__mbt_mit_3038.next)() { Some((k, _)) => {
             if mbt_compat::ordered_map_get_mapkey(laid_at, k) is Some(q) {
               coming.push(q)
             }
           }, None => break } } }
           match flip_way.untracked() {
             Some(w) if w.ends() > t =>
-            { { let __mbt_mit_3043 = mbt_compat::ordered_map_iter_lazy(flip_new); while true { match (__mbt_mit_3043.next)() { Some((k, _)) => {
+            { { let __mbt_mit_3045 = mbt_compat::ordered_map_iter_lazy(flip_new); while true { match (__mbt_mit_3045.next)() { Some((k, _)) => {
               if mbt_compat::ordered_map_get_mapkey(laid_at, k) is Some(q) {
                 coming.push(q)
               }
@@ -3712,7 +3714,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       _ => (a, b)
     }
     // (a block put by in a slot that leaves them: taken out of it, held by no node, as it is let go)
-    { let __mbt_mit_3705 = mbt_compat::ordered_map_iter_lazy(spare); while true { match (__mbt_mit_3705.next)() { Some((_, those)) => {
+    { let __mbt_mit_3707 = mbt_compat::ordered_map_iter_lazy(spare); while true { match (__mbt_mit_3707.next)() { Some((_, those)) => {
       for sp in those.copy() {
         match sp {
           (v, key, _, Some(was_in), stale, needs_back) => {
@@ -3986,7 +3988,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     let all = laid.get()
     let top = signals::untracked(fn() { window_top(places(all), x, vh) })
     if past_made_at(top, vh, bounds) { Some(top) } else { None }
-  }, loc="ui/src/view/list_window.mbt:4168:19")
+  }, loc="ui/src/view/list_window.mbt:4170:19")
   let row_ready = fn(k : Int) { mbt_compat::ordered_map_contains_mapkey(showing, k) && mbt_compat::ordered_map_contains_mapkey(heights, k) }
   let coverage_due = mbt_compat::ref_new(false)
   // The fill normally measures its way out to both edges in one pass. Bound retries if it cannot make progress.
@@ -5539,7 +5541,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
   // (those a flight carries drawn over the rest of the list (its foot too) while they go: the paint's, Tree::raise_in_list)
   let flip_raise = fn() {
     let ids = []
-    { let __mbt_mit_5532 = mbt_compat::ordered_map_iter_lazy(flip_whole); while true { match (__mbt_mit_5532.next)() { Some((k, _)) => {
+    { let __mbt_mit_5534 = mbt_compat::ordered_map_iter_lazy(flip_whole); while true { match (__mbt_mit_5534.next)() { Some((k, _)) => {
       match mbt_compat::ordered_map_get_mapkey(slot_views, k) {
         Some(v) if v.alive() => ids.push(v.id())
         _ => ()
@@ -5700,7 +5702,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       let base_was = if pending_at.v == at { pending_was.v } else { was }
       // (what a block holds or its foot changing inside it (`inner`) was judged where it changed (View::comes, View::resizes):
       // the list sets out what that told it as it comes)
-      let quiet = !inner && !self.tree.transition_gate(self.at)
+      let quiet = !inner && (!self.tree.transition_gate(self.at) || answering_now() || self.tree.answer_holds(self.at))
       let mut had_settled = false
       // (at its foot what goes from its end said to leave its room (`leaves_room`) leaves it under the last block: what
       // is over it never comes down for it (a turn that ends with no answer carries nothing up to
@@ -5726,7 +5728,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
             }
           } else {
             let active_ends = mbt_compat::opt_map_or(flip_way.untracked(), -1.0, fn(w) { w.ends() })
-            if classify_flip_quiet(active_ends, at, answering_now(), showing, was, ks) is .QuietReset {
+            if classify_flip_quiet(active_ends, at, answering_now() || self.tree.answer_holds(self.at), showing, was, ks) is .QuietReset {
               gave_back.v = true
             }
           }
@@ -5772,7 +5774,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       // (how far off its foot it was as the change came: brought to its foot at once by it (words sent read up the
       // list: a go-to, no motion), where each was is counted as it would have been there)
       let off_foot = signals::untracked(fn() { if s.at_foot() { 0.0 } else { dmax(0.0, s.most() - s.at(self.tree)) } })
-      { let __mbt_mit_5765 = mbt_compat::ordered_map_iter_lazy(flip_in_of); while true { match (__mbt_mit_5765.next)() { Some((k, _)) => {
+      { let __mbt_mit_5767 = mbt_compat::ordered_map_iter_lazy(flip_in_of); while true { match (__mbt_mit_5767.next)() { Some((k, _)) => {
         flip_in_take(k, at)
       }, None => break } } }
       let g_near = signals::untracked(fn() { self.tree.rows_grid_now() })
@@ -5805,7 +5807,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
         before_list_h = lh
         // (only one whose block showed as the change came: a slot in the slots' margin alone holds no block, as tall
         // as it is counted, drawn nowhere, so it has no place to come from)
-        { let __mbt_mit_5798 = mbt_compat::ordered_map_iter_lazy(slot_views); while true { match (__mbt_mit_5798.next)() { Some((k, v)) => {
+        { let __mbt_mit_5800 = mbt_compat::ordered_map_iter_lazy(slot_views); while true { match (__mbt_mit_5800.next)() { Some((k, v)) => {
           guard mbt_compat::ordered_map_contains_mapkey(showing, k) && v.alive() && v.was_placed() && !self.tree.out_at(v.at) else { continue }
           let (x, y, w, h) = v.placed_window_now()
           // (one a flight carries: drawn off as its slot is (where a change before moved it), open all the way; within a
@@ -5823,7 +5825,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       let speed : mbt_compat::OrderedMap[Int, (Double, Double, Double, Double)] = mbt_compat::ordered_map_new()
       match flip_way.untracked() {
         Some(w) =>
-        { { let __mbt_mit_5816 = mbt_compat::ordered_map_iter_lazy(flip_items); while true { match (__mbt_mit_5816.next)() { Some((k, i)) => {
+        { { let __mbt_mit_5818 = mbt_compat::ordered_map_iter_lazy(flip_items); while true { match (__mbt_mit_5818.next)() { Some((k, i)) => {
           let (oa, ob, _, od) = flip_at(k, at)
           let near_k = if od > 0.0 && mbt_compat::ordered_map_contains_mapkey(flip_new, k) && !mbt_compat::ordered_map_contains_mapkey(flip_whole, k) { 0.0 } else { near }
           let (va, vb, vc, vd) = w.drawn(i, at).1
@@ -5898,7 +5900,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
             // QuietReset skips synchronous laid_now() unless foot_room deduction or fade_settled handoff needs it)
             if quiet_once.v {
               let active_ends = mbt_compat::opt_map_or(flip_way.untracked(), -1.0, fn(w) { w.ends() })
-              let quiet_kind = classify_flip_quiet(active_ends, at, answering_now(), showing, was, ks)
+              let quiet_kind = classify_flip_quiet(active_ends, at, answering_now() || self.tree.answer_holds(self.at), showing, was, ks)
               match (quiet_kind, flip_way.untracked()) {
                 (QuietDelta, Some(_)) => {
                   if !fix && foot_room.untracked() > 0.0 && flip_takes.v.length() > 0 {
@@ -5961,13 +5963,13 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
               }
             }
             let after : mbt_compat::OrderedMap[Int, (Double, Double, Double, Double)] = mbt_compat::ordered_map_new()
-            { let __mbt_mit_5954 = mbt_compat::ordered_map_iter_lazy(slot_views); while true { match (__mbt_mit_5954.next)() { Some((k, v)) => {
+            { let __mbt_mit_5956 = mbt_compat::ordered_map_iter_lazy(slot_views); while true { match (__mbt_mit_5956.next)() { Some((k, v)) => {
               if v.alive() {
                 after.set(k, v.laid_window_now())
               }
             }, None => break } } }
             if !fix && jumped_at.v == at && off_foot > 0.0 && signals::untracked(fn() { s.at_foot() }) {
-              { let __mbt_mit_5960 = mbt_compat::ordered_map_iter_lazy(before); while true { match (__mbt_mit_5960.next)() { Some((k, b)) => {
+              { let __mbt_mit_5962 = mbt_compat::ordered_map_iter_lazy(before); while true { match (__mbt_mit_5962.next)() { Some((k, b)) => {
                 before.set(k, (b.0, b.1 - off_foot, b.2, b.3))
               }, None => break } } }
             }
@@ -5981,7 +5983,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
             !(jumped_at.v == at && off_foot > 0.0) &&
             signals::untracked(fn() { s.at_foot() && follows() }) {
               let mut down = 0.0
-              { let __mbt_mit_5974 = mbt_compat::ordered_map_iter_lazy(before); while true { match (__mbt_mit_5974.next)() { Some((k, b)) => {
+              { let __mbt_mit_5976 = mbt_compat::ordered_map_iter_lazy(before); while true { match (__mbt_mit_5976.next)() { Some((k, b)) => {
                 match mbt_compat::ordered_map_get_mapkey(after, k) {
                   Some(a) if ks_has(k) && was_has(k) && b.1 + b.3 > before_list_y && b.1 < before_list_y + before_list_h => down = dmax(down, a.1 - b.1)
                   _ => ()
@@ -5990,7 +5992,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
               if down > 0.001 {
                 foot_room.set(foot_room.untracked() + down)
                 self.tree.laid_now() |> ignore
-                { let __mbt_mit_5983 = mbt_compat::ordered_map_iter_lazy(slot_views); while true { match (__mbt_mit_5983.next)() { Some((k, v)) => {
+                { let __mbt_mit_5985 = mbt_compat::ordered_map_iter_lazy(slot_views); while true { match (__mbt_mit_5985.next)() { Some((k, v)) => {
                   if v.alive() {
                     after.set(k, v.laid_window_now())
                   }
@@ -6107,14 +6109,14 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
                   Option::None => false
               }))
             }
-            { let __mbt_mit_6100 = mbt_compat::ordered_map_iter_lazy(fresh); while true { match (__mbt_mit_6100.next)() { Some((k, _)) => {
+            { let __mbt_mit_6102 = mbt_compat::ordered_map_iter_lazy(fresh); while true { match (__mbt_mit_6102.next)() { Some((k, _)) => {
               if carried_in(k) && mbt_compat::ordered_map_get_mapkey(after, k) is Some(a) {
                 items.set(k, flex::FlipItem::{ off: (0.0, 0.0, 0.0, a.3), v: (0.0, 0.0, 0.0, 0.0) })
               }
             }, None => break } } }
             // (one come that reveals what it holds as it comes (View::spatial_reveal): going with the one before it, under
             // its foot all the way, but at its own size, none grown in over its reveal)
-            { let __mbt_mit_6107 = mbt_compat::ordered_map_iter_lazy(fresh); while true { match (__mbt_mit_6107.next)() { Some((k, _)) => {
+            { let __mbt_mit_6109 = mbt_compat::ordered_map_iter_lazy(fresh); while true { match (__mbt_mit_6109.next)() { Some((k, _)) => {
               guard !carried_in(k) && mbt_compat::ordered_map_get_mapkey(slot_views, k) is Some(sv) && sv.alive() else { continue }
               guard self.tree.reveal_in(sv.id(), self.tree.clock.untracked()) else { continue }
               match mbt_compat::ordered_map_get_mapkey(items, k) {
@@ -6205,7 +6207,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
             // (what changed inside a block: each of its nodes off where it is laid out now by how far it was drawn from
             // there, against what holds it; one come grown from none, from its top)
             let inner_now : Array[Int] = []
-            { let __mbt_mit_6198 = mbt_compat::ordered_map_iter_lazy(flip_in_before); while true { match (__mbt_mit_6198.next)() { Some((k, b)) => {
+            { let __mbt_mit_6200 = mbt_compat::ordered_map_iter_lazy(flip_in_before); while true { match (__mbt_mit_6200.next)() { Some((k, b)) => {
               guard b.0 == at && !mbt_compat::ordered_map_contains_mapkey(fresh, k) && mbt_compat::ordered_map_get_mapkey(slot_views, k) is Some(v) && v.alive() else { continue }
               match mbt_compat::ordered_map_get_mapkey(flip_in_of, k) {
                 Some(ats) => { for a in ats {
@@ -6284,7 +6286,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
             // change ends, its pinned foot at its height then; the way as it was set out)
             if fix {
               flip_items.clear()
-              { let __mbt_mit_6277 = mbt_compat::ordered_map_iter_lazy(items); while true { match (__mbt_mit_6277.next)() { Some((key, i)) => {
+              { let __mbt_mit_6279 = mbt_compat::ordered_map_iter_lazy(items); while true { match (__mbt_mit_6279.next)() { Some((key, i)) => {
                 flip_items.set(key, i)
               }, None => break } } }
               return
@@ -6329,7 +6331,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
                   flip_whole.clear()
                   flip_whole.set(k, true)
                   flip_new.remove(k)
-                  { let __mbt_mit_6322 = mbt_compat::ordered_map_iter_lazy(was_whole); while true { match (__mbt_mit_6322.next)() { Some((prev, _)) => {
+                  { let __mbt_mit_6324 = mbt_compat::ordered_map_iter_lazy(was_whole); while true { match (__mbt_mit_6324.next)() { Some((prev, _)) => {
                     if prev != k {
                       ever_whole.set(prev, true)
                       flip_new.remove(prev)
@@ -6346,16 +6348,16 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
                   place_fresh_runs()
                   let list : Array[flex::FlipItem] = []
                   flip_items.clear()
-                  { let __mbt_mit_6339 = mbt_compat::ordered_map_iter_lazy(items); while true { match (__mbt_mit_6339.next)() { Some((key, i)) => {
+                  { let __mbt_mit_6341 = mbt_compat::ordered_map_iter_lazy(items); while true { match (__mbt_mit_6341.next)() { Some((key, i)) => {
                     flip_items.set(key, i)
                     list.push(i)
                   }, None => break } } }
-                  { let __mbt_mit_6343 = mbt_compat::ordered_map_iter_lazy(fresh); while true { match (__mbt_mit_6343.next)() { Some((key, _)) => {
+                  { let __mbt_mit_6345 = mbt_compat::ordered_map_iter_lazy(fresh); while true { match (__mbt_mit_6345.next)() { Some((key, _)) => {
                     if !mbt_compat::ordered_map_contains_mapkey(flip_whole, key) && !mbt_compat::ordered_map_contains_mapkey(was_whole, key) && !mbt_compat::ordered_map_contains_mapkey(ever_whole, key) {
                       flip_new.set(key, true)
                     }
                   }, None => break } } }
-                  { let __mbt_mit_6348 = mbt_compat::ordered_map_iter_lazy(amts_now); while true { match (__mbt_mit_6348.next)() { Some((a, amt)) => {
+                  { let __mbt_mit_6350 = mbt_compat::ordered_map_iter_lazy(amts_now); while true { match (__mbt_mit_6350.next)() { Some((a, amt)) => {
                     flip_in_amts.set(a, amt)
                   }, None => break } } }
                   let way = flex::FlipWay::new(t, list, said=w)
@@ -6378,13 +6380,13 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
                 let (k, _) = prev.left(at)
                 let list : Array[flex::FlipItem] = []
                 flip_items.clear()
-                { let __mbt_mit_6371 = mbt_compat::ordered_map_iter_lazy(items); while true { match (__mbt_mit_6371.next)() { Some((key, i)) => {
+                { let __mbt_mit_6373 = mbt_compat::ordered_map_iter_lazy(items); while true { match (__mbt_mit_6373.next)() { Some((key, i)) => {
                   let (a, b, c, d) = i.off
                   let it : flex::FlipItem = flex::FlipItem::{ off: (a / k, b / k, c / k, d / k), v: (0.0, 0.0, 0.0, 0.0) }
                   flip_items.set(key, it)
                   list.push(it)
                 }, None => break } } }
-                { let __mbt_mit_6377 = mbt_compat::ordered_map_iter_lazy(fresh); while true { match (__mbt_mit_6377.next)() { Some((key, _)) => {
+                { let __mbt_mit_6379 = mbt_compat::ordered_map_iter_lazy(fresh); while true { match (__mbt_mit_6379.next)() { Some((key, _)) => {
                   if !mbt_compat::ordered_map_contains_mapkey(flip_whole, key) {
                     flip_new.set(key, true)
                   }
@@ -6407,13 +6409,13 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
               _ => Option::None
             }
             let was_whole = flip_whole.copy()
-            { let __mbt_mit_6400 = mbt_compat::ordered_map_iter_lazy(was_whole); while true { match (__mbt_mit_6400.next)() { Some((prev, _)) => {
+            { let __mbt_mit_6402 = mbt_compat::ordered_map_iter_lazy(was_whole); while true { match (__mbt_mit_6402.next)() { Some((prev, _)) => {
               if Option::Some(prev) != next_whole && mbt_compat::ordered_map_contains_mapkey(fresh, prev) && mbt_compat::ordered_map_get_mapkey(items, prev) is Some(it) {
                 items.set(prev, flex::FlipItem::{ ..it, off: (it.off.0, it.off.1, it.off.2, 0.0) })
               }
             }, None => break } } }
             let list : Array[flex::FlipItem] = []
-            { let __mbt_mit_6406 = mbt_compat::ordered_map_iter_lazy(items); while true { match (__mbt_mit_6406.next)() { Some((_, i)) => {
+            { let __mbt_mit_6408 = mbt_compat::ordered_map_iter_lazy(items); while true { match (__mbt_mit_6408.next)() { Some((_, i)) => {
               list.push(i)
             }, None => break } } }
             // (what changed inside a block across (a pill opened as wide again, its corners rounder): as far as that goes,
@@ -6444,20 +6446,20 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
             }
             flip_raise()
             let kept_new : Array[Int] = []
-            { let __mbt_mit_6437 = mbt_compat::ordered_map_iter_lazy(flip_new); while true { match (__mbt_mit_6437.next)() { Some((k, _)) => {
+            { let __mbt_mit_6439 = mbt_compat::ordered_map_iter_lazy(flip_new); while true { match (__mbt_mit_6439.next)() { Some((k, _)) => {
               if !mbt_compat::ordered_map_contains_mapkey(flip_whole, k) && !mbt_compat::ordered_map_contains_mapkey(was_whole, k) && mbt_compat::ordered_map_get_mapkey(items, k) is Some(i) && i.off.3 > 0.5 {
                 kept_new.push(k)
               }
             }, None => break } } }
             flip_items.clear()
             flip_new.clear()
-            { let __mbt_mit_6444 = mbt_compat::ordered_map_iter_lazy(items); while true { match (__mbt_mit_6444.next)() { Some((k, i)) => {
+            { let __mbt_mit_6446 = mbt_compat::ordered_map_iter_lazy(items); while true { match (__mbt_mit_6446.next)() { Some((k, i)) => {
               flip_items.set(k, i)
             }, None => break } } }
             for k in kept_new {
               flip_new.set(k, true)
             }
-            { let __mbt_mit_6450 = mbt_compat::ordered_map_iter_lazy(fresh); while true { match (__mbt_mit_6450.next)() { Some((k, _)) => {
+            { let __mbt_mit_6452 = mbt_compat::ordered_map_iter_lazy(fresh); while true { match (__mbt_mit_6452.next)() { Some((k, _)) => {
               if !mbt_compat::ordered_map_contains_mapkey(flip_whole, k) && !mbt_compat::ordered_map_contains_mapkey(was_whole, k) {
                 flip_new.set(k, true)
               }
@@ -6504,7 +6506,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
             self.tree.laid_now() |> ignore
             let held : Array[flex::FlipItem] = []
             flip_items.clear()
-            { let __mbt_mit_6497 = mbt_compat::ordered_map_iter_lazy(slot_views); while true { match (__mbt_mit_6497.next)() { Some((k, v)) => {
+            { let __mbt_mit_6499 = mbt_compat::ordered_map_iter_lazy(slot_views); while true { match (__mbt_mit_6499.next)() { Some((k, v)) => {
               guard v.alive() && mbt_compat::ordered_map_get_mapkey(before, k) is Some((bx, by, bw, bh)) else { continue }
               let (ax, ay, aw, ah) = v.laid_window_now()
               let it : flex::FlipItem = flex::FlipItem::{ off: (bx - ax, by - ay, -(bw - aw), -(bh - ah)), v: (0.0, 0.0, 0.0, 0.0) }
@@ -6516,7 +6518,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
             // change having found what shows by where all goes already)
             let (_, ly, _, lh) = self.placed_window_now()
             let back = shown_now.copy()
-            { let __mbt_mit_6509 = mbt_compat::ordered_map_iter_lazy(before); while true { match (__mbt_mit_6509.next)() { Some((k, b)) => {
+            { let __mbt_mit_6511 = mbt_compat::ordered_map_iter_lazy(before); while true { match (__mbt_mit_6511.next)() { Some((k, b)) => {
               if !back.contains(k) && mbt_compat::ordered_map_contains_mapkey(flip_items, k) && b.1 + b.3 > ly && b.1 < ly + lh {
                 back.push(k)
               }
@@ -6548,7 +6550,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       let at = self.tree.cause_now()
       // (the block it is in: where all of it was drawn, before it is laid out again)
       let blocks : mbt_compat::OrderedMap[Int, Int] = mbt_compat::ordered_map_new()
-      { let __mbt_mit_6541 = mbt_compat::ordered_map_iter_lazy(slot_views); while true { match (__mbt_mit_6541.next)() { Some((k, v)) => {
+      { let __mbt_mit_6543 = mbt_compat::ordered_map_iter_lazy(slot_views); while true { match (__mbt_mit_6543.next)() { Some((k, v)) => {
         if v.alive() {
           blocks.set(v.at, k)
         }
@@ -6875,7 +6877,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
               let on = fn(y : Double) { if g > 0.0 && scale == 1.0 { row_on_grid(base.v + y, g) - base.v } else { y } }
               // (how far the slots are laid out off where they are counted: the room over them a short list leaves)
               let mut off = 0.0
-              { let __mbt_mit_6868 = mbt_compat::ordered_map_iter_lazy(slot_views); while true { match (__mbt_mit_6868.next)() { Some((k, sv)) => {
+              { let __mbt_mit_6870 = mbt_compat::ordered_map_iter_lazy(slot_views); while true { match (__mbt_mit_6870.next)() { Some((k, sv)) => {
                 match mbt_compat::ordered_map_get_mapkey(laid_at, k) {
                   Some(at) if sv.alive() && at < n => {
                     off = nodes[sv.at].ly - all.top(at)
