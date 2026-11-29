@@ -470,6 +470,7 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
         double t = shotClock;
         takeBacks(Long.MAX_VALUE);
         Native.frame(w, h, density, t, 0);
+        MBText.flushAhead();
         // (a run to a moment: the native views' frames put where they show at once)
         NativeViews.framed(false);
         Script.frameDrawn();
@@ -571,6 +572,7 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
         pacedRate = 0;
         boolean more = Native.frame(w, h, density, b.now, b.late);
         buildingFor = -1;
+        MBText.flushAhead();
         glSettling = Native.adaptiveSettling();
         // (a stream's frame shown in it whose view did not move: put on its layer now, StreamLayer.show)
         StreamLayer.frameEnded();
@@ -614,6 +616,7 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
         pacedRate = 0;
         boolean more = Native.frame(w, h, density, b.now, b.late);
         buildingFor = -1;
+        MBText.flushAhead();
         // (a stream's frame shown in it whose view did not move: put on its layer now, StreamLayer.show)
         StreamLayer.frameEnded();
         handOver(b.shows);

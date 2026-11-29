@@ -218,6 +218,13 @@ jobs:
               java -cp target/ime_java dev.invar.ImeRequestTest
               java -cp target/ime_java dev.invar.ImeSessionTest
             ) & PIDS+=($!)
+            (
+              set -euo pipefail
+              mkdir -p target/text_java
+              javac -d target/text_java android/app/src/main/java/dev/invar/GlyphsAhead.java android/app/src/main/java/dev/invar/TextPieces.java android/text/GlyphsAheadTest.java android/text/TextPiecesTest.java
+              java -cp target/text_java dev.invar.GlyphsAheadTest
+              java -cp target/text_java dev.invar.TextPiecesTest
+            ) & PIDS+=($!)
             WJ_FAIL=0
             for p in "${PIDS[@]}"; do wait "$p" || WJ_FAIL=1; done
             exit "$WJ_FAIL"
@@ -762,6 +769,13 @@ jobs:
               javac -d target/ime_java android/app/src/main/java/dev/invar/ImeRequest.java android/app/src/main/java/dev/invar/ImeSession.java android/ime/ImeRequestTest.java android/ime/ImeSessionTest.java
               java -cp target/ime_java dev.invar.ImeRequestTest
               java -cp target/ime_java dev.invar.ImeSessionTest
+            ) & PIDS+=($!)
+            (
+              set -euo pipefail
+              mkdir -p target/text_java
+              javac -d target/text_java android/app/src/main/java/dev/invar/GlyphsAhead.java android/app/src/main/java/dev/invar/TextPieces.java android/text/GlyphsAheadTest.java android/text/TextPiecesTest.java
+              java -cp target/text_java dev.invar.GlyphsAheadTest
+              java -cp target/text_java dev.invar.TextPiecesTest
             ) & PIDS+=($!)
             WJ_FAIL=0
             for p in "${PIDS[@]}"; do wait "$p" || WJ_FAIL=1; done
