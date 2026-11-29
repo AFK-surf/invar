@@ -61,7 +61,10 @@ test "jsx: Box, Row, Col, Spacer, Text, Show, Scroll, Image full layout, reactiv
             blur_by=>{badge_blur.get()}
             cursor={.Hand}
             on_press=>{clicks.set(clicks.untracked() + 1)}
-            ref_view={fn(v : view::View) { badge_ref.v = Some(v.id()) }}
+            ref_view={fn(v : view::View) {
+              let _ = v.says(view::Live::Is(Some(view::said(view::Role::Button, label="Status badge"))))
+              badge_ref.v = Some(v.id())
+            }}
           />
         </Show>
         <Box

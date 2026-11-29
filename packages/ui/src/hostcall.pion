@@ -1247,11 +1247,16 @@ fn h_image_load(src : String, max_px : Int) -> Int {
 }
 
 ///|
-/// A decode asked for waited on (outside_image) unless it failed at once (one the host does not know): nothing of it
-/// is left to wait for.
+/// A decode asked for waited on (outside_image) unless it already settled (failed at once, or decoded synchronously:
+/// record an immediate start+end with wake=false so `outside_ended_since` / `decoded SRC` sees it without leaking a
+/// pending ticket into `Tester::assert_idle` / `at_rest`).
 fn outside_waits_image(id : Int, what : String) -> Unit {
-  if hostapi::image_info(id, FixedArray::make(4, 0.0)) >= 0 {
+  let st = hostapi::image_info(id, FixedArray::make(4, 0.0))
+  if st == 0 {
     outside_start(outside_image, id, what)
+  } else if st == 1 {
+    outside_start(outside_image, id, what)
+    outside_end(outside_image, id, wake=false)
   }
 }
 

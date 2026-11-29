@@ -1,0 +1,142 @@
+///|
+fn image_bytes_idle_png_fixture() -> Bytes {
+  // Minimal fake PNG payload (not SVG, not raw premul); FakeHost decodes it via image_load_bytes.
+  let bs : Array[Byte] = [
+    (0x89).to_byte(),
+    (0x50).to_byte(),
+    (0x4E).to_byte(),
+    (0x47).to_byte(),
+    (0x0D).to_byte(),
+    (0x0A).to_byte(),
+    (0x1A).to_byte(),
+    (0x0A).to_byte(),
+    (0x00).to_byte(),
+    (0x01).to_byte(),
+    (0x02).to_byte(),
+    (0x03).to_byte(),
+  ]
+  mbt_compat::bytes_from_array(bs)
+}
+
+///|
+fn image_bytes_idle_svg_fixture() -> Bytes {
+  // "<svg></svg>"
+  let bs : Array[Byte] = [
+    (0x3C).to_byte(),
+    (0x73).to_byte(),
+    (0x76).to_byte(),
+    (0x67).to_byte(),
+    (0x3E).to_byte(),
+    (0x3C).to_byte(),
+    (0x2F).to_byte(),
+    (0x73).to_byte(),
+    (0x76).to_byte(),
+    (0x67).to_byte(),
+    (0x3E).to_byte(),
+  ]
+  mbt_compat::bytes_from_array(bs)
+}
+
+///|
+test "Tester finish=true settles image_load_bytes without leaking outside_image ticket" {
+  let key = "mem:auto-finish-idle-fixture.png"
+  let t = Tester::new(
+    fn(c) {
+      let _ = c.image(key, w=Size::Px(120.0), h=Size::Px(80.0), fade=false)
+    },
+    w=320.0,
+    h=200.0,
+    finish=true,
+  )
+  let mark = runtime().outside_ended()
+  add_image(key, image_bytes_idle_png_fixture())
+  t.draw()
+  t.frame(ms=16.0)
+  debug_assert(t.pending().length() == 0, "auto-finish must leave no pending image_load_bytes")
+  debug_assert(t.drawn_images().length() > 0, "decoded image_load_bytes must be drawn")
+  let ended = runtime().outside_ended_since(mark)
+  let mut saw_key = false
+  for w in ended {
+    if w.contains(key) {
+      saw_key = true
+    }
+  }
+  debug_assert(saw_key, "synchronously decoded image_load_bytes must still record outside_ended_since for decoded SRC")
+  debug_assert(t.at_rest(), "Tester must reach at_rest after auto-finishing image_load_bytes")
+  t.assert_idle()
+}
+
+///|
+test "Tester finish=true settles synchronous image_load without leaking outside_image ticket" {
+  let key = "async:sync-ready-idle-fixture.png"
+  let show = mbt_compat::ref_new(false)
+  let t = Tester::new(
+    fn(c) {
+      if show.v {
+        let _ = c.image(key, w=Size::Px(120.0), h=Size::Px(80.0), fade=false)
+      }
+    },
+    w=320.0,
+    h=200.0,
+    finish=true,
+  )
+  let mark = runtime().outside_ended()
+  show.v = true
+  t.draw()
+  t.frame(ms=16.0)
+  debug_assert(t.pending().length() == 0, "synchronous image_load must leave no pending decodes")
+  debug_assert(t.drawn_images().length() > 0, "synchronous image_load must be drawn")
+  let ended = runtime().outside_ended_since(mark)
+  let mut saw_key = false
+  for w in ended {
+    if w.contains(key) {
+      saw_key = true
+    }
+  }
+  debug_assert(saw_key, "synchronously decoded image_load must record outside_ended_since")
+  debug_assert(t.at_rest(), "Tester must reach at_rest after synchronous image_load")
+  t.assert_idle()
+}
+
+///|
+test "Tester finish=true keeps SVG failure path clean without leaking outside_image ticket" {
+  let key = "mem:auto-finish-svg-fixture.svg"
+  let t = Tester::new(
+    fn(c) {
+      let _ = c.image(key, w=Size::Px(120.0), h=Size::Px(80.0), fade=false)
+    },
+    w=320.0,
+    h=200.0,
+    finish=true,
+  )
+  add_image(key, image_bytes_idle_svg_fixture())
+  t.draw()
+  t.frame(ms=16.0)
+  debug_assert(t.pending().length() == 0, "failed SVG must not remain pending")
+  debug_assert(t.at_rest(), "Tester must reach at_rest when SVG decode fails")
+  t.assert_idle()
+}
+
+///|
+test "Tester finish=false holds image_load_bytes pending until explicit finish and then idles" {
+  let key = "mem:manual-finish-idle-fixture.png"
+  let t = Tester::new(
+    fn(c) {
+      let _ = c.image(key, w=Size::Px(120.0), h=Size::Px(80.0), fade=false)
+    },
+    w=320.0,
+    h=200.0,
+    finish=false,
+  )
+  add_image(key, image_bytes_idle_png_fixture())
+  t.draw()
+  let pend = t.pending()
+  debug_assert(pend.length() == 1 && pend[0].0 == 1, "finish=false must leave image_load_bytes pending")
+  debug_assert(!t.at_rest(), "Tester must not be at_rest while image_load_bytes ticket is pending")
+  t.finish(pend[0].0, pend[0].1)
+  t.frame(ms=16.0)
+  debug_assert(t.pending().length() == 0, "explicit finish must drain pending image_load_bytes")
+  debug_assert(t.drawn_images().length() > 0, "manually finished image_load_bytes must be drawn")
+  debug_assert(t.at_rest(), "Tester must reach at_rest after explicit finish")
+  t.assert_idle()
+}
