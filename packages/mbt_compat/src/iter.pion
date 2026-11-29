@@ -328,6 +328,32 @@ pub fn MbtIter::filter_map[T, U](self : MbtIter[T], f : (T) -> Option[U]) -> Mbt
   }
 }
 
+pub fn MbtIter::flat_map[T, U](self : MbtIter[T], f : (T) -> MbtIter[U]) -> MbtIter[U] {
+  let inner = self.next
+  let cur : Array[Option[MbtIter[U]]] = [None]
+  MbtIter::{
+    next: fn() -> Option[U] {
+      while true {
+        match cur[0] {
+          Some(sub) => {
+            let sub_next = sub.next
+            match sub_next() {
+              Some(u) => return Some(u)
+              None => cur[0] = None
+            }
+          }
+          None =>
+          match inner() {
+            Some(x) => cur[0] = Some(f(x))
+            None => return None
+          }
+        }
+      }
+      None
+    },
+  }
+}
+
 pub fn MbtIter::take[T](self : MbtIter[T], n : Int) -> MbtIter[T] {
   let inner = self.next
   let rem = IterIntCell::{ v: if n < 0 { 0 } else { n } }

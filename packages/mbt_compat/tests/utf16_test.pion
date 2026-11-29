@@ -294,3 +294,31 @@ test "int*_to_string_radix matches MoonBit radix formatting" {
   debug_assert(uint_to_string_radix(255U, radix=16) == "ff", "uint hex")
   debug_assert(uint64_to_string_radix(255UL, radix=16) == "ff", "uint64 hex")
 }
+
+test "sb_write_substring uses UTF-16 (start, len) semantics for CJK, astral, and bounds" {
+  let sb = StringBuilder()
+  // CJK multi-byte UTF-8: each CJK char is 1 UTF-16 code unit (3 UTF-8 bytes)
+  let cjk = "\u{4F60}\u{597D}\u{4E16}\u{754C}\u{6D4B}\u{8BD5}\u{6587}\u{672C}"
+  sb_write_substring(sb, cjk, 0, 2)
+  sb.write_string("|")
+  sb_write_substring(sb, cjk, 2, 2)
+  sb.write_string("|")
+  // start > len (e.g. start=5, len=2) MUST NOT become empty like UTF-8 [start, end)
+  sb_write_substring(sb, cjk, 5, 2)
+  debug_assert(sb.to_string() == "\u{4F60}\u{597D}|\u{4E16}\u{754C}|\u{8BD5}\u{6587}", "cjk segments: " + sb.to_string())
+
+  // Astral emoji is 2 UTF-16 code units; full-pair and zero-length boundary slices succeed
+  let sb2 = StringBuilder()
+  let mixed = "a\u{1F600}b"
+  sb_write_substring(sb2, mixed, 1, 2)
+  sb2.write_string("|")
+  sb_write_substring(sb2, mixed, 3, 1)
+  sb2.write_string("|")
+  sb_write_substring(sb2, mixed, 0, 4)
+  // Valid zero-length slices at start, interior boundary, exact end, and on empty string
+  sb_write_substring(sb2, mixed, 0, 0)
+  sb_write_substring(sb2, mixed, 1, 0)
+  sb_write_substring(sb2, mixed, 4, 0)
+  sb_write_substring(sb2, "", 0, 0)
+  debug_assert(sb2.to_string() == "\u{1F600}|b|a\u{1F600}b", "astral segments: " + sb2.to_string())
+}
