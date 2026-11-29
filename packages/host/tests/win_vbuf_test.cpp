@@ -447,6 +447,7 @@ static void test_partial_redraw_cull(void) {
       fill_p0_rect(lc + 1 * MB_INST, 40.0, 40.0, 30.0, 30.0, 8.0, 1.0, 1.0, 1.0, 1.0, 0.0);
       lc[1 * MB_INST + 7] = 2.0;
       lc[1 * MB_INST + 12] = 1.0;
+      lc[1 * MB_INST + 14] = 1.0;
       lc[1 * MB_INST + 15] = 1.0;
       fill_p0_rect(lc + 2 * MB_INST, -3000.0, 45.0, 3020.0, 10.0, 0.0, 0.95, 0.35, 0.15, 1.0, 0.0);
       // 3-4: lens B, head (96, 96, 24, 24), child (100, 100, 16, 16)
