@@ -147,6 +147,7 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
     public void surfaceDestroyed(android.view.SurfaceHolder holder) {
         glAlive = false;
         glSettling = false;
+        trimPending = true;
         postToApp(pacer::surfaceReset);
         StreamLayer.parentGone(this);
         super.surfaceDestroyed(holder);
@@ -186,15 +187,23 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
         wantFrame();
     }
 
+    /** Deferred trim requested while no GL context was current (e.g. after surfaceDestroyed before onStop). */
+    private volatile boolean trimPending;
+
     /**
      * What drawing holds beyond its frames given back on the GL thread (android_host.c's mb_render_trim: glass's
-     * textures, the read back's framebuffer), made again as a frame needs them. Only with the context current there:
-     * paused, the GL thread lets its surface go and nothing is current (the context, kept, keeps them till then).
+     * textures, the canvas and read back's framebuffers), made again as a frame needs them. If the surface was already
+     * destroyed and no context is current yet, trimPending runs Native.trim() as soon as the preserved context is
+     * current again on wakeup (onSurfaceChanged / drawOnGl).
      */
     void trim() {
         glSettling = false;
+        trimPending = true;
         queueEvent(() -> {
-            if (android.opengl.EGL14.eglGetCurrentContext() != android.opengl.EGL14.EGL_NO_CONTEXT) Native.trim();
+            if (glCurrent()) {
+                trimPending = false;
+                Native.trim();
+            }
         });
     }
 
@@ -314,6 +323,7 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
     public void onSurfaceCreated(GL10 gl, EGLConfig config) {
         drawingThread();
         boolean lost = Native.surfaceCreated();
+        trimPending = false;
         NativeViews.textureMostReset();
         NativeViews.textureMostRead();
         mine = ++setUp;
@@ -366,7 +376,12 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
     public void onSurfaceChanged(GL10 gl, int w, int h) {
         // a surface again, its context kept from before it went (setPreserveEGLContextOnPause: onSurfaceCreated is not
         // told again as the app comes back from the background), so the GL thread draws again from here
+        boolean wasAlive = glAlive;
         glAlive = true;
+        if (!wasAlive || trimPending) {
+            trimPending = false;
+            Native.trim();
+        }
         Native.resize(w, h);
         // (a new surface, told after it is made, or the same at another size: whatever was said of the rate, nothing said)
         if (ONE) {
@@ -713,10 +728,14 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
             // another view set the drawing up in its own context since this one did (an OverActivity came and went):
             // set up again here, at this view's size, and the app's frame made for it
             Native.surfaceCreated();
+            trimPending = false;
             Native.resize(getWidth(), getHeight());
             mine = ++setUp;
             contextMade(true);
             fresh = Math.max(fresh, 100);
+        } else if (glAlive && trimPending) {
+            trimPending = false;
+            Native.trim();
         }
         long t0 = System.nanoTime();
         mail.awaitFresh(fresh);
