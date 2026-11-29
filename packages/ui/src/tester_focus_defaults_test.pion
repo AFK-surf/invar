@@ -132,3 +132,140 @@ test "Field::focus blocked by modal overlay does not blur modal or report focuse
   debug_assert(unmounted_field.text() == "unm", "text must not route to unmounted field during modal, got \{unmounted_field.text()}")
   t.dispose()
 }
+
+test "kept-asked Field blocked by opening modal clears pending_focus_field and takes no text or keys" {
+  let r = focus_sync_made()
+  r.input_on.set(false)
+  r.t.frame()
+  r.a.focus()
+  debug_assert(r.a.focused(), "A waits out of use")
+  r.modal.set(true)
+  r.t.frame()
+  // Even before input_on flips back to true, modal blocks pending focus immediately.
+  debug_assert(!r.a.focused(), "A behind open modal must report focused() == false immediately")
+  debug_assert(pending_focus_field.v is Option::None, "pending_focus_field cleared when modal blocks it")
+  view_text(0, "z")
+  let _ = view_key(key_code_backspace, 0)
+  debug_assert(r.a.text() == "abc", "A behind modal must not receive text/keys before in_use returns, got \{r.a.text()}")
+
+  // Once input_on becomes true while modal stays open, tree_fields_asked_told drops focus_asked cleanly too.
+  r.input_on.set(true)
+  r.t.frame()
+  debug_assert(!r.a.focused(), "A still unfocused after input_on returns under modal")
+  debug_assert(!r.a.st.focus_asked, "focus_asked dropped by tree_fields_asked_told under modal")
+  debug_assert(pending_focus_field.v is Option::None, "pending_focus_field remains None")
+  view_text(0, "q")
+  let _ = view_key(key_code_backspace, 0)
+  debug_assert(r.a.text() == "abc", "A behind modal must still take no text/keys, got \{r.a.text()}")
+  r.t.dispose()
+}
+
+test "stale pending_focus_field with focus_asked false is ignored and cleared by focused and view_text" {
+  let fld = Field::new(text="base")
+  let t = Tester::tree(fn(root : view::View) {
+    let _ = field(root, fld, label="Stale", max_lines=1)
+  })
+  fld.st.focus_asked = false
+  pending_focus_field.v = Some(fld.st)
+  debug_assert(!fld.focused(), "pending_focus_field with focus_asked=false must NOT report focused")
+  debug_assert(pending_focus_field.v is Option::None, "stale pending_focus_field cleared on read")
+  pending_focus_field.v = Some(fld.st)
+  view_text(0, "x")
+  debug_assert(fld.text() == "base", "view_text must not route to stale pending_focus_field, got \{fld.text()}")
+  debug_assert(pending_focus_field.v is Option::None, "stale pending_focus_field cleared by view_text")
+  t.dispose()
+}
+
+test "old-frame modal overlay blocks unmounted Field::focus from blurring or swallowing Escape" {
+  let open = ref_new(true)
+  let unmounted = Field::new(text="u")
+  let escaped = ref_new(false)
+  let t = Tester::new(
+    fn(c : Ctx) {
+      if open.v {
+        let ov = c.overlay(
+          "old_modal",
+          modal=true,
+          trap=true,
+          escape=true,
+          on_escape=fn() {
+            escaped.v = true
+            open.v = false
+            true
+          },
+          fn() {
+            let _ = c.text("Dialog")
+          },
+        )
+        let _ = ov
+      }
+    },
+    w=320.0,
+    h=200.0,
+  )
+  t.frame()
+  debug_assert(g().trapping_layer() != 0, "old-frame modal trapping_layer is active")
+  unmounted.focus()
+  debug_assert(!unmounted.focused(), "unmounted Field must not report focused while old-frame modal is open")
+  debug_assert(pending_focus_field.v is Option::None, "pending_focus_field must not be set under old-frame modal")
+  view_text(0, "x")
+  debug_assert(unmounted.text() == "u", "old-frame modal blocks text routing to unmounted Field")
+  let _ = view_key(key_escape, 0)
+  t.frame()
+  debug_assert(escaped.v && !open.v, "Escape must reach old-frame modal rather than being swallowed by unmounted Field")
+  t.dispose()
+}
+
+test "kept-asked Field::focus uses focus_moved(0) without wiping non-modal popover return focus" {
+  let pop_open = signals::signal(false)
+  let input_on = signals::signal(true)
+  let waiting = Field::new(text="wait")
+  let trigger_id : signals::Ref[Option[view::NodeId]] = ref_new(Option::None)
+  let pop_btn_id : signals::Ref[Option[view::NodeId]] = ref_new(Option::None)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.box(fn(trig : view::View) {
+        trigger_id.v = Some(trig.id())
+        let _ = trig.width(view::Live::Is(Some(80.0)))
+          .height(view::Live::Is(Some(36.0)))
+          .focusable(view::Live::Is(true))
+          .says(view::Live::Is(Some(view::said(view::Role::Button, label="Trigger"))))
+      })
+      let _ = root.box(fn(holder : view::View) {
+        let _ = holder.in_use(view::Live::By(fn() { input_on.get() }))
+        let _ = field(holder, waiting, label="Waiting", max_lines=1)
+      })
+      root.show(fn() { pop_open.get() }, fn(pop : view::View) {
+        let _ = pop.over(view::Live::Is(true))
+          .width(view::Live::Is(Some(180.0)))
+          .height(view::Live::Is(Some(90.0)))
+        let pbtn = pop.box(fn(b : view::View) {
+          pop_btn_id.v = Some(b.id())
+          let _ = b.width(view::Live::Is(Some(80.0)))
+            .height(view::Live::Is(Some(36.0)))
+            .focusable(view::Live::Is(true))
+            .says(view::Live::Is(Some(view::said(view::Role::Button, label="PopBtn"))))
+        })
+        let _ = pop.focus_opens(pbtn)
+      })
+    },
+    w=360.0,
+    h=240.0,
+  )
+  let tr = match view_tree() {
+    Some(tree) => tree
+    Option::None => { debug_assert(false, "tree"); return }
+  }
+  let _ = tr.focus_to(trigger_id.v)
+  pop_open.set(true)
+  input_on.set(false)
+  t.frame()
+  debug_assert(tr.focused_now().0 == pop_btn_id.v, "popover button focused")
+  debug_assert(layer_focus_open.length() > 0 && layer_focus_open[0].back != 0, "popover recorded return focus")
+  let saved_back = layer_focus_open[0].back
+
+  waiting.focus()
+  debug_assert(waiting.focused(), "waiting field pending while out of use")
+  debug_assert(layer_focus_open.length() > 0 && layer_focus_open[0].back == saved_back, "kept-asked Field::focus must not wipe popover return focus")
+  t.dispose()
+}

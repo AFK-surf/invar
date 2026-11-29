@@ -602,7 +602,7 @@ pub fn encode_tree_scene(tree : view::Tree, w : Double, h : Double, scale : Doub
         g().focus = tree_said_id(fnid)
       }
       Option::None =>
-      match pending_focus_field.v {
+      match active_pending_focus_field() {
         Some(pst) =>
         match pst.tree_node {
           Some(fnid) =>
@@ -1538,8 +1538,36 @@ fn same_focus(a : Option[view::NodeId], b : Option[view::NodeId]) -> Bool {
 
 let pending_focus_field : mbt_compat::Ref[Option[EditorState]] = mbt_compat::ref_new(Option::None)
 
-pub fn view_text(kind : Int, s : String, a~ : Int = 0, b~ : Int = 0) -> Unit {
+fn clear_pending_focus_field(st : EditorState) -> Unit {
   match pending_focus_field.v {
+    Some(p) if physical_equal(p, st) => pending_focus_field.v = Option::None
+    _ => ()
+  }
+}
+
+fn no_modal_blocks_pending_focus() -> Bool {
+  if g().trapping_layer() != 0 {
+    return false
+  }
+  match view_app.v {
+    Some(t) => t.modal_top() is Option::None
+    Option::None => true
+  }
+}
+
+fn active_pending_focus_field() -> Option[EditorState] {
+  match pending_focus_field.v {
+    Some(st) if st.focus_asked && no_modal_blocks_pending_focus() => Some(st)
+    Some(_) => {
+      pending_focus_field.v = Option::None
+      Option::None
+    }
+    Option::None => Option::None
+  }
+}
+
+pub fn view_text(kind : Int, s : String, a~ : Int = 0, b~ : Int = 0) -> Unit {
+  match active_pending_focus_field() {
     Some(st) => {
       if kind == 2 {
         st.marked = ""
