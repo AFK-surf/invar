@@ -122,6 +122,10 @@ test "str_rev_find, str_lexical_compare, str_from_char_array, char/int helpers, 
   debug_assert(str_from_char_array(chars) == "A中😀B", "str_from_char_array")
   debug_assert(char_is_ascii_digit('0') && char_is_ascii_digit('9') && !char_is_ascii_digit('a'), "char_is_ascii_digit")
   debug_assert(char_to_ascii_lowercase('Z') == 'z' && char_to_ascii_lowercase('a') == 'a', "char_to_ascii_lowercase")
+  debug_assert(
+    char_to_uint('\u{0}') == 0U && char_to_uint('A') == 65U && char_to_uint('中') == 0x4E2DU && char_to_uint('😀') == 0x1F600U,
+    "char_to_uint",
+  )
   debug_assert(int_unsafe_to_char(65) == 'A' && int_unsafe_to_char(0x1F600) == '😀', "int_unsafe_to_char")
   let s = "A中😀B"
   let mut pos = 0

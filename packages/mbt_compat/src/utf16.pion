@@ -784,6 +784,11 @@ pub fn char_to_ascii_lowercase(c : Char) -> Char {
   }
 }
 
+/// MoonBit `Char::to_uint`.
+pub fn char_to_uint(c : Char) -> UInt {
+  c.to_int().reinterpret_as_uint()
+}
+
 /// MoonBit `Int::unsafe_to_char`.
 pub fn int_unsafe_to_char(n : Int) -> Char {
   n.unsafe_to_char()
