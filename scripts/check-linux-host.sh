@@ -73,8 +73,24 @@ C_SOURCES=(
 
 OBJS=()
 CC_PIDS=()
-echo "==> Linux host CC=$CC ($(uname -m)) (parallel)"
+CC_FAIL=0
+MAX_JOBS="${INVAR_LINUX_CC_JOBS:-0}"
+wait_linux_slot() {
+  if [ "$MAX_JOBS" -gt 0 ]; then
+    while [ "${#CC_PIDS[@]}" -ge "$MAX_JOBS" ]; do
+      local first="${CC_PIDS[0]}"
+      CC_PIDS=("${CC_PIDS[@]:1}")
+      wait "$first" || CC_FAIL=1
+    done
+  fi
+}
+if [ "$MAX_JOBS" -gt 0 ]; then
+  echo "==> Linux host CC=$CC ($(uname -m)) (parallel, max=$MAX_JOBS)"
+else
+  echo "==> Linux host CC=$CC ($(uname -m)) (parallel)"
+fi
 for src in "${C_SOURCES[@]}"; do
+  wait_linux_slot
   base="$(basename "$src" .c)"
   obj="$OBJ_DIR/${base}.o"
   echo "  CC   $src"
@@ -87,7 +103,6 @@ for src in "${C_SOURCES[@]}"; do
   OBJS+=("$obj")
 done
 
-CC_FAIL=0
 for pid in "${CC_PIDS[@]}"; do
   if ! wait "$pid"; then
     CC_FAIL=1

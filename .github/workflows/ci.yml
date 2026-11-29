@@ -184,15 +184,43 @@ jobs:
             ${{ steps.pion-env.outputs.cas_base }}
             ${{ steps.pion-env.outputs.cas_prefix }}-
 
-      - name: Doctor, static audit, workspace type-check, reactive audit, web check & Web/Java/iOS/Apple native checks (parallel)
+      - name: Run checks, audits, unit tests, Apple native, MT stress & CLI E2E (pipelined)
         run: |
           set -euo pipefail
           mkdir -p "${{ runner.temp }}/ci-logs" target
 
           (
             set -euo pipefail
+            SECONDS=0; trap 'echo "ws-test ${SECONDS}s rc=$?" >> "$RUNNER_TEMP/timings.txt"' EXIT
+            python3 scripts/invar test --json > "$CI_JSON_DIR/ws_test.json" 2> "${{ runner.temp }}/ci-logs/ws-test.err"
+          ) &
+          PID_WS_TEST=$!
+
+          (
+            set -euo pipefail
+            SECONDS=0; trap 'echo "aux-checks ${SECONDS}s rc=$?" >> "$RUNNER_TEMP/timings.txt"' EXIT
+            AUX_LOGS="${{ runner.temp }}/ci-logs/aux-checks"
+            mkdir -p "$AUX_LOGS"
+            RUNS=3 bash examples/worker_app/scripts/verify-mt.sh > "$AUX_LOGS/mt.log" 2>&1 &
+            PID_AUX_MT=$!
+            (
+              set -euo pipefail
+              "$PIONC" build -o /tmp/jsx_app examples/jsx_app
+              rm -f /tmp/jsx_app
+            ) > "$AUX_LOGS/jsx.log" 2>&1 &
+            PID_AUX_JSX=$!
+            AUX_FAIL=0
+            wait "$PID_AUX_MT" || AUX_FAIL=1
+            wait "$PID_AUX_JSX" || AUX_FAIL=1
+            cat "$AUX_LOGS/mt.log" "$AUX_LOGS/jsx.log"
+            exit "$AUX_FAIL"
+          ) > "${{ runner.temp }}/ci-logs/aux-checks.log" 2>&1 &
+          PID_AUX=$!
+
+          (
+            set -euo pipefail
             SECONDS=0; trap 'echo "web-java ${SECONDS}s rc=$?" >> "$RUNNER_TEMP/timings.txt"' EXIT
-            mkdir -p target/raw_premul_java target/frame_pacer_java
+            mkdir -p target/android_java
             PIDS=()
             node scripts/check-web-shaders.mjs & PIDS+=($!)
             node scripts/test-a11y-bridge.mjs & PIDS+=($!)
@@ -202,28 +230,19 @@ jobs:
             node scripts/test-host-shader-prewarm.mjs & PIDS+=($!)
             (
               set -euo pipefail
-              javac -d target/raw_premul_java android/app/src/main/java/dev/invar/RawPremul.java android/mail/RawPremulTest.java
-              java -cp target/raw_premul_java dev.invar.RawPremulTest
-            ) & PIDS+=($!)
-            (
-              set -euo pipefail
-              javac -d target/frame_pacer_java android/app/src/main/java/dev/invar/FramePacer.java android/app/src/main/java/dev/invar/FrameScheduler.java android/app/src/main/java/dev/invar/RateVoter.java android/app/src/main/java/dev/invar/FrameTelemetry.java android/pacer/FramePacerTest.java android/pacer/FrameSchedulerPropertyTest.java
-              java -cp target/frame_pacer_java dev.invar.FramePacerTest
-              java -cp target/frame_pacer_java dev.invar.FrameSchedulerPropertyTest
-            ) & PIDS+=($!)
-            (
-              set -euo pipefail
-              mkdir -p target/ime_java
-              javac -d target/ime_java android/app/src/main/java/dev/invar/ImeRequest.java android/app/src/main/java/dev/invar/ImeSession.java android/ime/ImeRequestTest.java android/ime/ImeSessionTest.java
-              java -cp target/ime_java dev.invar.ImeRequestTest
-              java -cp target/ime_java dev.invar.ImeSessionTest
-            ) & PIDS+=($!)
-            (
-              set -euo pipefail
-              mkdir -p target/text_java
-              javac -d target/text_java android/app/src/main/java/dev/invar/GlyphsAhead.java android/app/src/main/java/dev/invar/TextPieces.java android/text/GlyphsAheadTest.java android/text/TextPiecesTest.java
-              java -cp target/text_java dev.invar.GlyphsAheadTest
-              java -cp target/text_java dev.invar.TextPiecesTest
+              javac -d target/android_java \
+                android/app/src/main/java/dev/invar/RawPremul.java android/mail/RawPremulTest.java \
+                android/app/src/main/java/dev/invar/FramePacer.java android/app/src/main/java/dev/invar/FrameScheduler.java android/app/src/main/java/dev/invar/RateVoter.java android/app/src/main/java/dev/invar/FrameTelemetry.java android/pacer/FramePacerTest.java android/pacer/FrameSchedulerPropertyTest.java \
+                android/app/src/main/java/dev/invar/ImeRequest.java android/app/src/main/java/dev/invar/ImeSession.java android/ime/ImeRequestTest.java android/ime/ImeSessionTest.java \
+                android/app/src/main/java/dev/invar/GlyphsAhead.java android/app/src/main/java/dev/invar/TextPieces.java android/text/GlyphsAheadTest.java android/text/TextPiecesTest.java
+              JPIDS=()
+              java -cp target/android_java dev.invar.RawPremulTest & JPIDS+=($!)
+              (java -cp target/android_java dev.invar.FramePacerTest && java -cp target/android_java dev.invar.FrameSchedulerPropertyTest) & JPIDS+=($!)
+              (java -cp target/android_java dev.invar.ImeRequestTest && java -cp target/android_java dev.invar.ImeSessionTest) & JPIDS+=($!)
+              (java -cp target/android_java dev.invar.GlyphsAheadTest && java -cp target/android_java dev.invar.TextPiecesTest) & JPIDS+=($!)
+              JFAIL=0
+              for jp in "${JPIDS[@]}"; do wait "$jp" || JFAIL=1; done
+              exit "$JFAIL"
             ) & PIDS+=($!)
             WJ_FAIL=0
             for p in "${PIDS[@]}"; do wait "$p" || WJ_FAIL=1; done
@@ -328,6 +347,7 @@ jobs:
           PID_WEB_CHECK=$!
 
           FAIL=0
+          CLI_PREREQ_OK=1
           wait "$PID_AUDIT" || {
             echo "::error::Doctor / check-generated / static audit failed"
             if [ -s "$CI_JSON_DIR/audit.json" ]; then
@@ -335,6 +355,7 @@ jobs:
               cat "$CI_JSON_DIR/audit.json"
             fi
             FAIL=1
+            CLI_PREREQ_OK=0
           }
           wait "$PID_CHECK" || {
             echo "::error::Workspace type-check failed"
@@ -343,8 +364,8 @@ jobs:
               cat "$CI_JSON_DIR/ws_check.json"
             fi
             FAIL=1
+            CLI_PREREQ_OK=0
           }
-          wait "$PID_REACTIVE" || { echo "::error::Reactive audit tests failed"; FAIL=1; }
           wait "$PID_WEB_CHECK" || {
             echo "::error::Web check (lg_web) failed"
             if [ -s "$CI_JSON_DIR/web_check.json" ]; then
@@ -352,69 +373,25 @@ jobs:
               cat "$CI_JSON_DIR/web_check.json"
             fi
             FAIL=1
+            CLI_PREREQ_OK=0
           }
-          wait "$PID_WEB_JAVA" || { echo "::error::Web/Java checks failed"; FAIL=1; }
-          wait "$PID_APPLE" || { echo "::error::iOS/Apple native checks failed"; FAIL=1; }
 
-          echo "=== Doctor, check-generated & static audit ==="
-          cat "${{ runner.temp }}/ci-logs/audit-gen.log"
-          echo "=== Workspace type-check ==="
-          cat "${{ runner.temp }}/ci-logs/ws-check.log"
-          echo "=== Reactive audit tests ==="
-          cat "${{ runner.temp }}/ci-logs/reactive-audit.log"
-          echo "=== Web check (lg_web) ==="
-          cat "${{ runner.temp }}/ci-logs/web-check.log"
-          echo "=== Web & Java checks ==="
-          cat "${{ runner.temp }}/ci-logs/web-java.log"
-          echo "=== iOS & Apple native checks ==="
-          cat "${{ runner.temp }}/ci-logs/apple-native.log"
-          exit "$FAIL"
-
-      - name: Run unit tests, CLI E2E, MT stress & JSX example (parallel)
-        run: |
-          set -euo pipefail
-          (
-            set -euo pipefail
-            SECONDS=0; trap 'echo "ws-test ${SECONDS}s rc=$?" >> "$RUNNER_TEMP/timings.txt"' EXIT
-            python3 scripts/invar test --json > "$CI_JSON_DIR/ws_test.json" 2> "${{ runner.temp }}/ci-logs/ws-test.err"
-          ) &
-          PID_WS_TEST=$!
-
-          (
-            set -euo pipefail
-            SECONDS=0; trap 'echo "aux-checks ${SECONDS}s rc=$?" >> "$RUNNER_TEMP/timings.txt"' EXIT
-            AUX_LOGS="${{ runner.temp }}/ci-logs/aux-checks"
-            mkdir -p "$AUX_LOGS"
-            RUNS=3 bash examples/worker_app/scripts/verify-mt.sh > "$AUX_LOGS/mt.log" 2>&1 &
-            PID_AUX_MT=$!
+          # Launch CLI E2E as soon as its JSON/wasm inputs exist, without waiting on apple-native / web-java / ws-test.
+          PID_CLI=""
+          if [ "$CLI_PREREQ_OK" -eq 1 ]; then
             (
               set -euo pipefail
-              "$PIONC" build -o /tmp/jsx_app examples/jsx_app
-              rm -f /tmp/jsx_app
-            ) > "$AUX_LOGS/jsx.log" 2>&1 &
-            PID_AUX_JSX=$!
-            AUX_FAIL=0
-            wait "$PID_AUX_MT" || AUX_FAIL=1
-            wait "$PID_AUX_JSX" || AUX_FAIL=1
-            cat "$AUX_LOGS/mt.log" "$AUX_LOGS/jsx.log"
-            exit "$AUX_FAIL"
-          ) > "${{ runner.temp }}/ci-logs/aux-checks.log" 2>&1 &
-          PID_AUX=$!
+              SECONDS=0; trap 'echo "cli-e2e ${SECONDS}s rc=$?" >> "$RUNNER_TEMP/timings.txt"' EXIT
+              INVAR_CLI_TEST_AUDIT_JSON="$CI_JSON_DIR/audit.json" \
+              INVAR_CLI_TEST_WS_CHECK_JSON="$CI_JSON_DIR/ws_check.json" \
+              INVAR_CLI_TEST_SKIP_WS_TEST_JSON=1 \
+              INVAR_CLI_TEST_WEB_CHECK_JSON="$CI_JSON_DIR/web_check.json" \
+              INVAR_CLI_TEST_LG_WASM="$CI_JSON_DIR/lg_web.wasm" \
+                bash scripts/test-invar-cli.sh
+            ) > "${{ runner.temp }}/ci-logs/cli-e2e.log" 2>&1 &
+            PID_CLI=$!
+          fi
 
-          # ws_test.json is validated below once ws-test ends, so the CLI E2E need not wait for it.
-          (
-            set -euo pipefail
-            SECONDS=0; trap 'echo "cli-e2e ${SECONDS}s rc=$?" >> "$RUNNER_TEMP/timings.txt"' EXIT
-            INVAR_CLI_TEST_AUDIT_JSON="$CI_JSON_DIR/audit.json" \
-            INVAR_CLI_TEST_WS_CHECK_JSON="$CI_JSON_DIR/ws_check.json" \
-            INVAR_CLI_TEST_SKIP_WS_TEST_JSON=1 \
-            INVAR_CLI_TEST_WEB_CHECK_JSON="$CI_JSON_DIR/web_check.json" \
-            INVAR_CLI_TEST_LG_WASM="$CI_JSON_DIR/lg_web.wasm" \
-              bash scripts/test-invar-cli.sh
-          ) > "${{ runner.temp }}/ci-logs/cli-e2e.log" 2>&1 &
-          PID_CLI=$!
-
-          FAIL=0
           WS_TEST_OK=1
           wait "$PID_WS_TEST" || { echo "::error::Workspace unit tests failed"; FAIL=1; WS_TEST_OK=0; }
           if [ "$WS_TEST_OK" -eq 1 ]; then
@@ -432,13 +409,33 @@ jobs:
           if [ -s "${{ runner.temp }}/ci-logs/ws-test-json.log" ]; then
             cat "${{ runner.temp }}/ci-logs/ws-test-json.log"
           fi
-          wait "$PID_CLI" || { echo "::error::invar CLI E2E tests failed"; FAIL=1; }
-          wait "$PID_AUX" || { echo "::error::MT stress / JSX example failed"; FAIL=1; }
 
-          echo "=== invar CLI E2E ==="
-          cat "${{ runner.temp }}/ci-logs/cli-e2e.log"
+          wait "$PID_REACTIVE" || { echo "::error::Reactive audit tests failed"; FAIL=1; }
+          wait "$PID_WEB_JAVA" || { echo "::error::Web/Java checks failed"; FAIL=1; }
+          wait "$PID_APPLE" || { echo "::error::iOS/Apple native checks failed"; FAIL=1; }
+          wait "$PID_AUX" || { echo "::error::MT stress / JSX example failed"; FAIL=1; }
+          if [ -n "$PID_CLI" ]; then
+            wait "$PID_CLI" || { echo "::error::invar CLI E2E tests failed"; FAIL=1; }
+          fi
+
+          echo "=== Doctor, check-generated & static audit ==="
+          cat "${{ runner.temp }}/ci-logs/audit-gen.log"
+          echo "=== Workspace type-check ==="
+          cat "${{ runner.temp }}/ci-logs/ws-check.log"
+          echo "=== Reactive audit tests ==="
+          cat "${{ runner.temp }}/ci-logs/reactive-audit.log"
+          echo "=== Web check (lg_web) ==="
+          cat "${{ runner.temp }}/ci-logs/web-check.log"
+          echo "=== Web & Java checks ==="
+          cat "${{ runner.temp }}/ci-logs/web-java.log"
+          echo "=== iOS & Apple native checks ==="
+          cat "${{ runner.temp }}/ci-logs/apple-native.log"
           echo "=== MT stress & JSX example ==="
           cat "${{ runner.temp }}/ci-logs/aux-checks.log"
+          if [ -f "${{ runner.temp }}/ci-logs/cli-e2e.log" ]; then
+            echo "=== invar CLI E2E ==="
+            cat "${{ runner.temp }}/ci-logs/cli-e2e.log"
+          fi
           exit "$FAIL"
 
       - name: Save pion CAS cache
@@ -706,8 +703,8 @@ jobs:
             ${{ steps.pion-env.outputs.cas_base }}
             ${{ steps.pion-env.outputs.cas_prefix }}-
 
-      - name: Doctor, static audit, workspace type-check, reactive audit, web check, Web/Java & Linux apt deps (parallel)
-        id: linux-stage1
+      - name: Run apt deps, checks, audits, unit tests, Linux host, MT stress & CLI E2E (pipelined)
+        id: linux-ci
         run: |
           set -euo pipefail
           mkdir -p "${{ runner.temp }}/ci-logs" target
@@ -752,8 +749,15 @@ jobs:
 
           (
             set -euo pipefail
+            SECONDS=0; trap 'echo "mt-stress ${SECONDS}s rc=$?" >> "$RUNNER_TEMP/timings.txt"' EXIT
+            RUNS=3 bash examples/worker_app/scripts/verify-mt.sh
+          ) > "${{ runner.temp }}/ci-logs/mt-stress.log" 2>&1 &
+          PID_MT=$!
+
+          (
+            set -euo pipefail
             SECONDS=0; trap 'echo "web-java ${SECONDS}s rc=$?" >> "$RUNNER_TEMP/timings.txt"' EXIT
-            mkdir -p target/raw_premul_java target/frame_pacer_java
+            mkdir -p target/android_java
             PIDS=()
             node scripts/check-web-shaders.mjs & PIDS+=($!)
             node scripts/test-a11y-bridge.mjs & PIDS+=($!)
@@ -763,28 +767,19 @@ jobs:
             node scripts/test-host-shader-prewarm.mjs & PIDS+=($!)
             (
               set -euo pipefail
-              javac -d target/raw_premul_java android/app/src/main/java/dev/invar/RawPremul.java android/mail/RawPremulTest.java
-              java -cp target/raw_premul_java dev.invar.RawPremulTest
-            ) & PIDS+=($!)
-            (
-              set -euo pipefail
-              javac -d target/frame_pacer_java android/app/src/main/java/dev/invar/FramePacer.java android/app/src/main/java/dev/invar/FrameScheduler.java android/app/src/main/java/dev/invar/RateVoter.java android/app/src/main/java/dev/invar/FrameTelemetry.java android/pacer/FramePacerTest.java android/pacer/FrameSchedulerPropertyTest.java
-              java -cp target/frame_pacer_java dev.invar.FramePacerTest
-              java -cp target/frame_pacer_java dev.invar.FrameSchedulerPropertyTest
-            ) & PIDS+=($!)
-            (
-              set -euo pipefail
-              mkdir -p target/ime_java
-              javac -d target/ime_java android/app/src/main/java/dev/invar/ImeRequest.java android/app/src/main/java/dev/invar/ImeSession.java android/ime/ImeRequestTest.java android/ime/ImeSessionTest.java
-              java -cp target/ime_java dev.invar.ImeRequestTest
-              java -cp target/ime_java dev.invar.ImeSessionTest
-            ) & PIDS+=($!)
-            (
-              set -euo pipefail
-              mkdir -p target/text_java
-              javac -d target/text_java android/app/src/main/java/dev/invar/GlyphsAhead.java android/app/src/main/java/dev/invar/TextPieces.java android/text/GlyphsAheadTest.java android/text/TextPiecesTest.java
-              java -cp target/text_java dev.invar.GlyphsAheadTest
-              java -cp target/text_java dev.invar.TextPiecesTest
+              javac -d target/android_java \
+                android/app/src/main/java/dev/invar/RawPremul.java android/mail/RawPremulTest.java \
+                android/app/src/main/java/dev/invar/FramePacer.java android/app/src/main/java/dev/invar/FrameScheduler.java android/app/src/main/java/dev/invar/RateVoter.java android/app/src/main/java/dev/invar/FrameTelemetry.java android/pacer/FramePacerTest.java android/pacer/FrameSchedulerPropertyTest.java \
+                android/app/src/main/java/dev/invar/ImeRequest.java android/app/src/main/java/dev/invar/ImeSession.java android/ime/ImeRequestTest.java android/ime/ImeSessionTest.java \
+                android/app/src/main/java/dev/invar/GlyphsAhead.java android/app/src/main/java/dev/invar/TextPieces.java android/text/GlyphsAheadTest.java android/text/TextPiecesTest.java
+              JPIDS=()
+              java -cp target/android_java dev.invar.RawPremulTest & JPIDS+=($!)
+              (java -cp target/android_java dev.invar.FramePacerTest && java -cp target/android_java dev.invar.FrameSchedulerPropertyTest) & JPIDS+=($!)
+              (java -cp target/android_java dev.invar.ImeRequestTest && java -cp target/android_java dev.invar.ImeSessionTest) & JPIDS+=($!)
+              (java -cp target/android_java dev.invar.GlyphsAheadTest && java -cp target/android_java dev.invar.TextPiecesTest) & JPIDS+=($!)
+              JFAIL=0
+              for jp in "${JPIDS[@]}"; do wait "$jp" || JFAIL=1; done
+              exit "$JFAIL"
             ) & PIDS+=($!)
             WJ_FAIL=0
             for p in "${PIDS[@]}"; do wait "$p" || WJ_FAIL=1; done
@@ -841,12 +836,31 @@ jobs:
               APT_STAGE_OK=0
             fi
           fi
+
+          # Launch apt-dependent heavy work immediately instead of waiting on web-java / reactive-audit / web-check.
           PID_DOCTOR=""
+          PID_WS_TEST=""
+          PID_HOST=""
           if [ "$APT_STAGE_OK" -eq 1 ]; then
             python3 scripts/invar doctor --json > "${{ runner.temp }}/ci-logs/doctor.log" 2>&1 &
             PID_DOCTOR=$!
+
+            (
+              set -euo pipefail
+              SECONDS=0; trap 'echo "ws-test ${SECONDS}s rc=$?" >> "$RUNNER_TEMP/timings.txt"' EXIT
+              python3 scripts/invar test --json > "$CI_JSON_DIR/ws_test.json" 2> "${{ runner.temp }}/ci-logs/ws-test.err"
+            ) &
+            PID_WS_TEST=$!
+
+            (
+              set -euo pipefail
+              SECONDS=0; trap 'echo "linux-host ${SECONDS}s rc=$?" >> "$RUNNER_TEMP/timings.txt"' EXIT
+              INVAR_LINUX_CC_JOBS=2 bash scripts/check-linux-host.sh --skip-workspace-pion-tests
+            ) > "${{ runner.temp }}/ci-logs/linux-host.log" 2>&1 &
+            PID_HOST=$!
           fi
 
+          CLI_PREREQ_OK="$APT_STAGE_OK"
           wait "$PID_AUDIT" || {
             echo "::error::check-generated / static audit failed"
             if [ -s "$CI_JSON_DIR/audit.json" ]; then
@@ -854,6 +868,7 @@ jobs:
               cat "$CI_JSON_DIR/audit.json"
             fi
             FAIL=1
+            CLI_PREREQ_OK=0
           }
           wait "$PID_CHECK" || {
             echo "::error::Workspace type-check failed"
@@ -862,8 +877,8 @@ jobs:
               cat "$CI_JSON_DIR/ws_check.json"
             fi
             FAIL=1
+            CLI_PREREQ_OK=0
           }
-          wait "$PID_REACTIVE" || { echo "::error::Reactive audit tests failed"; FAIL=1; }
           wait "$PID_WEB_CHECK" || {
             echo "::error::Web check (lg_web) failed"
             if [ -s "$CI_JSON_DIR/web_check.json" ]; then
@@ -871,10 +886,56 @@ jobs:
               cat "$CI_JSON_DIR/web_check.json"
             fi
             FAIL=1
+            CLI_PREREQ_OK=0
           }
+
+          # Launch CLI E2E as soon as apt + JSON/wasm inputs are ready (ws_test.json is validated after ws-test ends).
+          PID_CLI=""
+          if [ "$CLI_PREREQ_OK" -eq 1 ]; then
+            (
+              set -euo pipefail
+              SECONDS=0; trap 'echo "cli-e2e ${SECONDS}s rc=$?" >> "$RUNNER_TEMP/timings.txt"' EXIT
+              INVAR_CLI_TEST_AUDIT_JSON="$CI_JSON_DIR/audit.json" \
+              INVAR_CLI_TEST_WS_CHECK_JSON="$CI_JSON_DIR/ws_check.json" \
+              INVAR_CLI_TEST_SKIP_WS_TEST_JSON=1 \
+              INVAR_CLI_TEST_WEB_CHECK_JSON="$CI_JSON_DIR/web_check.json" \
+              INVAR_CLI_TEST_LG_WASM="$CI_JSON_DIR/lg_web.wasm" \
+                bash scripts/test-invar-cli.sh
+            ) > "${{ runner.temp }}/ci-logs/cli-e2e.log" 2>&1 &
+            PID_CLI=$!
+          fi
+
+          if [ -n "$PID_WS_TEST" ]; then
+            WS_TEST_OK=1
+            wait "$PID_WS_TEST" || { echo "::error::Workspace unit tests failed"; FAIL=1; WS_TEST_OK=0; }
+            if [ "$WS_TEST_OK" -eq 1 ]; then
+              bash scripts/test-invar-cli.sh --only-ws-test-json "$CI_JSON_DIR/ws_test.json" > "${{ runner.temp }}/ci-logs/ws-test-json.log" 2>&1 \
+                || { echo "::error::Workspace test JSON validation failed"; FAIL=1; }
+            fi
+            # Print the workspace test logs now, before waiting on the rest, so a later timeout cannot hide them.
+            echo "=== Workspace unit tests ==="
+            if [ -s "$CI_JSON_DIR/ws_test.json" ]; then
+              cat "$CI_JSON_DIR/ws_test.json"
+            fi
+            if [ -s "${{ runner.temp }}/ci-logs/ws-test.err" ]; then
+              cat "${{ runner.temp }}/ci-logs/ws-test.err"
+            fi
+            if [ -s "${{ runner.temp }}/ci-logs/ws-test-json.log" ]; then
+              cat "${{ runner.temp }}/ci-logs/ws-test-json.log"
+            fi
+          fi
+
+          wait "$PID_REACTIVE" || { echo "::error::Reactive audit tests failed"; FAIL=1; }
           wait "$PID_WEB_JAVA" || { echo "::error::Web/Java checks failed"; FAIL=1; }
+          wait "$PID_MT" || { echo "::error::MT stress failed"; FAIL=1; }
           if [ -n "$PID_DOCTOR" ]; then
             wait "$PID_DOCTOR" || { echo "::error::invar doctor failed"; FAIL=1; }
+          fi
+          if [ -n "$PID_HOST" ]; then
+            wait "$PID_HOST" || { echo "::error::Linux host check failed"; FAIL=1; }
+          fi
+          if [ -n "$PID_CLI" ]; then
+            wait "$PID_CLI" || { echo "::error::invar CLI E2E tests failed"; FAIL=1; }
           fi
 
           if [ -n "$PID_APT" ] && [ -f "${{ runner.temp }}/ci-logs/apt.log" ]; then
@@ -895,81 +956,24 @@ jobs:
           cat "${{ runner.temp }}/ci-logs/web-check.log"
           echo "=== Web & Java checks ==="
           cat "${{ runner.temp }}/ci-logs/web-java.log"
+          echo "=== MT stress ==="
+          cat "${{ runner.temp }}/ci-logs/mt-stress.log"
+          if [ -f "${{ runner.temp }}/ci-logs/linux-host.log" ]; then
+            echo "=== Linux host check ==="
+            cat "${{ runner.temp }}/ci-logs/linux-host.log"
+          fi
+          if [ -f "${{ runner.temp }}/ci-logs/cli-e2e.log" ]; then
+            echo "=== invar CLI E2E ==="
+            cat "${{ runner.temp }}/ci-logs/cli-e2e.log"
+          fi
           exit "$FAIL"
 
       - name: Save Linux apt .deb cache
-        if: ${{ !cancelled() && steps.apt-cache.outputs.cache-hit != 'true' && (steps.linux-boot.outputs.apt_ready == 'true' || steps.linux-stage1.outputs.apt_ready == 'true') }}
+        if: ${{ !cancelled() && steps.apt-cache.outputs.cache-hit != 'true' && (steps.linux-boot.outputs.apt_ready == 'true' || steps.linux-ci.outputs.apt_ready == 'true') }}
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: /tmp/apt-debs
           key: linux-apt-debs-v2-${{ steps.job-meta.outputs.os_fp }}-gtk4-soup3-epoxy-mesa-ffmpeg
-
-      - name: Run unit tests, Linux host, MT stress & CLI E2E (parallel)
-        run: |
-          set -euo pipefail
-          (
-            set -euo pipefail
-            SECONDS=0; trap 'echo "ws-test ${SECONDS}s rc=$?" >> "$RUNNER_TEMP/timings.txt"' EXIT
-            python3 scripts/invar test --json > "$CI_JSON_DIR/ws_test.json" 2> "${{ runner.temp }}/ci-logs/ws-test.err"
-          ) &
-          PID_WS_TEST=$!
-
-          (
-            set -euo pipefail
-            SECONDS=0; trap 'echo "linux-host ${SECONDS}s rc=$?" >> "$RUNNER_TEMP/timings.txt"' EXIT
-            bash scripts/check-linux-host.sh --skip-workspace-pion-tests
-          ) > "${{ runner.temp }}/ci-logs/linux-host.log" 2>&1 &
-          PID_HOST=$!
-
-          (
-            set -euo pipefail
-            SECONDS=0; trap 'echo "mt-stress ${SECONDS}s rc=$?" >> "$RUNNER_TEMP/timings.txt"' EXIT
-            RUNS=3 bash examples/worker_app/scripts/verify-mt.sh
-          ) > "${{ runner.temp }}/ci-logs/mt-stress.log" 2>&1 &
-          PID_MT=$!
-
-          # ws_test.json is validated below once ws-test ends, so the CLI E2E need not wait for it.
-          (
-            set -euo pipefail
-            SECONDS=0; trap 'echo "cli-e2e ${SECONDS}s rc=$?" >> "$RUNNER_TEMP/timings.txt"' EXIT
-            INVAR_CLI_TEST_AUDIT_JSON="$CI_JSON_DIR/audit.json" \
-            INVAR_CLI_TEST_WS_CHECK_JSON="$CI_JSON_DIR/ws_check.json" \
-            INVAR_CLI_TEST_SKIP_WS_TEST_JSON=1 \
-            INVAR_CLI_TEST_WEB_CHECK_JSON="$CI_JSON_DIR/web_check.json" \
-            INVAR_CLI_TEST_LG_WASM="$CI_JSON_DIR/lg_web.wasm" \
-              bash scripts/test-invar-cli.sh
-          ) > "${{ runner.temp }}/ci-logs/cli-e2e.log" 2>&1 &
-          PID_CLI=$!
-
-          FAIL=0
-          WS_TEST_OK=1
-          wait "$PID_WS_TEST" || { echo "::error::Workspace unit tests failed"; FAIL=1; WS_TEST_OK=0; }
-          if [ "$WS_TEST_OK" -eq 1 ]; then
-            bash scripts/test-invar-cli.sh --only-ws-test-json "$CI_JSON_DIR/ws_test.json" > "${{ runner.temp }}/ci-logs/ws-test-json.log" 2>&1 \
-              || { echo "::error::Workspace test JSON validation failed"; FAIL=1; }
-          fi
-          # Print the workspace test logs now, before waiting on the rest, so a later timeout cannot hide them.
-          echo "=== Workspace unit tests ==="
-          if [ -s "$CI_JSON_DIR/ws_test.json" ]; then
-            cat "$CI_JSON_DIR/ws_test.json"
-          fi
-          if [ -s "${{ runner.temp }}/ci-logs/ws-test.err" ]; then
-            cat "${{ runner.temp }}/ci-logs/ws-test.err"
-          fi
-          if [ -s "${{ runner.temp }}/ci-logs/ws-test-json.log" ]; then
-            cat "${{ runner.temp }}/ci-logs/ws-test-json.log"
-          fi
-          wait "$PID_HOST" || { echo "::error::Linux host check failed"; FAIL=1; }
-          wait "$PID_MT" || { echo "::error::MT stress failed"; FAIL=1; }
-          wait "$PID_CLI" || { echo "::error::invar CLI E2E tests failed"; FAIL=1; }
-
-          echo "=== Linux host check ==="
-          cat "${{ runner.temp }}/ci-logs/linux-host.log"
-          echo "=== MT stress ==="
-          cat "${{ runner.temp }}/ci-logs/mt-stress.log"
-          echo "=== invar CLI E2E ==="
-          cat "${{ runner.temp }}/ci-logs/cli-e2e.log"
-          exit "$FAIL"
 
       - name: Save pion CAS cache
         if: ${{ !startsWith(steps.cas-cache.outputs.cache-matched-key, format('{0}-full-', steps.pion-env.outputs.cas_base)) }}
