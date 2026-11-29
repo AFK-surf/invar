@@ -6,7 +6,7 @@
 // source_commit: 3f5b2e6d88fbe10f8551ffdf6e2b95558df3a4e5
 // api_map_sha256: none
 // recipes_sha256: 542af66d4db6e0834e6ad19b24e0016d002ce17675fd95a54e0781ba86febacb
-// abi-sha256: c8df8bea3e240fedcf1bb09619cf13760031e5dec7d6ae57f4e1eaabe88b6e25
+// abi-sha256: 9b1e04c90d13a02c4bef80d526b7c50b74b6891eb7665c7567a34c4563300ee8
 
 enum MbtFailure {
   Failure(String)

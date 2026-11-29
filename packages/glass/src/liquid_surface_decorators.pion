@@ -6,7 +6,7 @@
 // source_commit: c343932c9a95314b31aa3a6197e304ebbf4e1502
 // api_map_sha256: none
 // recipes_sha256: 9a253f65af5c043bfe94f7f3099540b1ebc27932d749d534cc87d92f6f07c99f
-// abi-sha256: 61edc4471b94e8b40c8683ccfdd404b42f66e1deaa5285740d17d60ae110885d
+// abi-sha256: bc952eba9e400346edc58f8247f3593bf61a932891f233c36ee987b4c002f2d9
 
 import "paint"
 import "view"

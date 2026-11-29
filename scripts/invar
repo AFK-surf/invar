@@ -2025,6 +2025,192 @@ def _discover_analyze_targets(target_dir):
     return targets
 
 
+def _split_top_semi(body):
+    parts, cur, depth = [], [], 0
+    for ch in body:
+        if ch in "([{":
+            depth += 1
+        elif ch in ")]}":
+            depth -= 1
+        if ch == ";" and depth == 0:
+            parts.append("".join(cur).strip())
+            cur = []
+        else:
+            cur.append(ch)
+    if "".join(cur).strip():
+        parts.append("".join(cur).strip())
+    return parts
+
+
+_DOC_ATTR_RE = r"(?:#[A-Za-z0-9_]+(?:\([^)]*\))?\s*)*"
+
+
+def _parse_doc_struct_sig(sig):
+    m = re.match(
+        rf"^{_DOC_ATTR_RE}(?:pub\s+)?(?:val\s+)?struct\s+[A-Za-z0-9_]+(?:\[[^\]]*\])?\s*\{{(.*)\}}\s*$",
+        sig.strip(),
+    )
+    if not m:
+        return None
+    body = m.group(1).strip()
+    if not body:
+        return []
+    fields = []
+    for p in _split_top_semi(body):
+        vis = "pub"
+        if p.startswith("priv "):
+            vis = "priv"
+            p = p[5:].strip()
+        is_mut = False
+        if p.startswith("mut "):
+            is_mut = True
+            p = p[4:].strip()
+        if ":" in p:
+            fname, fty = p.split(":", 1)
+            fields.append((fname.strip(), vis, is_mut, fty.strip()))
+    return fields
+
+
+def _parse_doc_enum_sig(sig):
+    m = re.match(
+        rf"^{_DOC_ATTR_RE}(?:pub\s+)?enum\s+[A-Za-z0-9_]+(?:\[[^\]]*\])?\s*\{{(.*)\}}\s*$",
+        sig.strip(),
+    )
+    if not m:
+        return None
+    body = m.group(1).strip()
+    if not body:
+        return []
+    variants = []
+    for p in _split_top_semi(body):
+        vm = re.match(r"^([A-Za-z0-9_]+)", p)
+        if vm:
+            variants.append(vm.group(1))
+    return variants
+
+
+def _run_abi_sidecar_audit(target_dir, no_reactive, add_diag):
+    if no_reactive:
+        return {"ran": False, "reason": "disabled via --no-reactive"}
+    base_dir = target_dir or INVAR_ROOT
+    pkgs_dir = os.path.join(base_dir, "packages")
+    if not os.path.isdir(pkgs_dir):
+        return {"ran": False, "reason": "no packages/ directory"}
+    sidecar_pkgs = []
+    for pkg in sorted(os.listdir(pkgs_dir)):
+        pkg_dir = os.path.join(pkgs_dir, pkg)
+        abi_path = os.path.join(pkg_dir, "src", "mbt2pion_abi.json")
+        if os.path.isfile(abi_path) and os.path.isfile(os.path.join(pkg_dir, "pion.toml")):
+            sidecar_pkgs.append((pkg, pkg_dir, abi_path))
+    if not sidecar_pkgs:
+        return {"ran": False, "reason": "no mbt2pion_abi.json sidecars"}
+
+    pionc = resolve_pionc()
+    if not pionc["found"]:
+        return {"ran": False, "reason": "pionc not found"}
+    pionc_bin = pionc["path"]
+    env = build_pion_env(pionc)
+
+    def _check_one(item):
+        pkg, pkg_dir, abi_path = item
+        rel_abi = f"packages/{pkg}/src/mbt2pion_abi.json"
+        findings = []
+        try:
+            with open(abi_path, "r", encoding="utf-8") as fh:
+                abi = json.load(fh)
+            payload = abi.get("payload", {})
+        except Exception as exc:
+            findings.append((rel_abi, f"Cannot parse ABI sidecar JSON: {exc}", "Fix or republish src/mbt2pion_abi.json."))
+            return (0, 0, findings)
+        rc, out, err, _ = run_cmd([pionc_bin, "doc", "--json", pkg_dir], cwd=base_dir, env=env)
+        if rc != 0:
+            findings.append((rel_abi, f"`pionc doc --json packages/{pkg}` failed (rc={rc}): {(err or out).strip()[:160]}", "Fix compile errors in package before auditing ABI sidecar."))
+            return (0, 0, findings)
+        try:
+            doc = json.loads(out)
+        except Exception as exc:
+            findings.append((rel_abi, f"Invalid JSON from `pionc doc --json packages/{pkg}`: {exc}", "Verify pionc doc output."))
+            return (0, 0, findings)
+        pkg_src = os.path.realpath(os.path.join(pkg_dir, "src")) + os.sep
+        comp_set = {c.get("path", "") for c in payload.get("companion_files", [])}
+        doc_structs = {}
+        doc_enums = {}
+        for pdoc in doc.get("packages", []):
+            for it in pdoc.get("items", []):
+                fp = os.path.realpath(it.get("file", ""))
+                if not fp.startswith(pkg_src):
+                    continue
+                rel = fp[len(pkg_src):]
+                if rel.endswith("_test.pion") or rel in comp_set:
+                    continue
+                if it.get("kind") == "struct":
+                    doc_structs[it["name"]] = _parse_doc_struct_sig(it.get("sig", ""))
+                elif it.get("kind") == "enum":
+                    doc_enums[it["name"]] = _parse_doc_enum_sig(it.get("sig", ""))
+        structs = payload.get("structs", [])
+        enums = payload.get("enums", [])
+        for st in structs:
+            sn = st.get("name", "")
+            if sn not in doc_structs or doc_structs[sn] is None:
+                findings.append((
+                    rel_abi,
+                    f"ABI sidecar struct `{pkg}::{sn}` missing or unparseable in `pionc doc --json`",
+                    f"Republish `packages/{pkg}` via `mbt2pion --mode publish` (never copy `actual=` hashes after pub type edits).",
+                ))
+                continue
+            df = [(n, m) for n, _, m, _ in doc_structs[sn]]
+            af = [(f.get("emit_name"), f.get("is_mut")) for f in st.get("fields", [])]
+            if df != af:
+                findings.append((
+                    rel_abi,
+                    f"ABI sidecar struct `{pkg}::{sn}` fields drifted from source (source={df} != sidecar={af})",
+                    f"Republish `packages/{pkg}` via `mbt2pion --mode publish` to keep struct ABI metadata in sync.",
+                ))
+            elif st.get("can_construct") or st.get("can_update"):
+                priv_disk = [n for n, v, _, _ in doc_structs[sn] if v != "pub"]
+                if priv_disk:
+                    findings.append((
+                        rel_abi,
+                        f"ABI sidecar constructible struct `{pkg}::{sn}` has `priv` fields on disk: {priv_disk}",
+                        f"Republish `packages/{pkg}` via `mbt2pion --mode publish`.",
+                    ))
+        for en in enums:
+            en_name = en.get("name", "")
+            if en_name not in doc_enums or doc_enums[en_name] is None:
+                findings.append((
+                    rel_abi,
+                    f"ABI sidecar enum `{pkg}::{en_name}` missing or unparseable in `pionc doc --json`",
+                    f"Republish `packages/{pkg}` via `mbt2pion --mode publish`.",
+                ))
+                continue
+            dv = doc_enums[en_name]
+            av = [v.get("name") for v in en.get("variants", [])]
+            if dv != av:
+                findings.append((
+                    rel_abi,
+                    f"ABI sidecar enum `{pkg}::{en_name}` variants drifted from source (source={dv} != sidecar={av})",
+                    f"Republish `packages/{pkg}` via `mbt2pion --mode publish`.",
+                ))
+        return (len(structs), len(enums), findings)
+
+    total_structs = 0
+    total_enums = 0
+    max_w = min(len(sidecar_pkgs), max(1, (os.cpu_count() or 4)))
+    with ThreadPoolExecutor(max_workers=max_w) as pool:
+        results = list(pool.map(_check_one, sidecar_pkgs))
+    for sc, ec, findings in results:
+        total_structs += sc
+        total_enums += ec
+        for rel_abi, msg, fixit in findings:
+            add_diag("INVAR_E011_ABI_SIDECAR_DRIFT", "error", rel_abi, 1, msg, fixit)
+    return {
+        "ran": True,
+        "packages_checked": len(sidecar_pkgs),
+        "structs_checked": total_structs,
+        "enums_checked": total_enums,
+    }
+
+
 def _run_reactive_audit(target_dir, no_reactive, add_diag):
     if no_reactive:
         return {"ran": False, "reason": "disabled via --no-reactive"}
@@ -2805,6 +2991,13 @@ def cmd_audit(args):
             "Ensure pionc supports `query analyze`, omit `--no-reactive`, and fix any analyze errors.",
         )
 
+    # E011: Continuous generated-package ABI sidecar drift check via `pionc doc --json`
+    abi_sidecar_report = _run_abi_sidecar_audit(
+        target_dir,
+        bool(getattr(args, "no_reactive", False)),
+        add_diag,
+    )
+
     err_cnt = sum(1 for d in diags if d["severity"] == "error")
     warn_cnt = sum(1 for d in diags if d["severity"] == "warning")
     ok = err_cnt == 0
@@ -2814,6 +3007,7 @@ def cmd_audit(args):
         "warning_count": warn_cnt,
         "diagnostics": diags,
         "reactive_audit": reactive_report,
+        "abi_sidecar_audit": abi_sidecar_report,
     }
     if wasm_imports_report is not None:
         res["wasm_imports"] = wasm_imports_report
