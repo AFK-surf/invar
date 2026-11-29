@@ -92,7 +92,7 @@ static int generation;
 // the glyph drawn last (mb_host_glyph), its picture until it is put in the atlas (mb_host_glyph_put)
 static int held_key = -1, held_w, held_h;
 static uint8_t *held_px;
-static struct { double size; int weight; int style; IDWriteTextFormat *f; } formats[32];
+static struct { double size; int weight; int style; IDWriteTextFormat *f; } formats[128];
 static int n_formats;
 
 // Whether a monitor's EDID friendly name names an OLED panel (or a known QD-OLED / WOLED model whose EDID omits
@@ -651,7 +651,7 @@ static IDWriteTextFormat *format_for(double size, int weight, int style) {
   // (No font axis is said on the format, the optical size made automatic either: DirectWrite then matches the fallback
   // by its axes too, and Microsoft YaHei UI, which has none, is taken at its 400 whatever the weight, a Bold title's Han
   // drawn Regular.)
-  if (n_formats == 32) {
+  if (n_formats == 128) {
     formats[0].f->Release();
     formats[0] = formats[--n_formats];
   }
