@@ -4266,14 +4266,6 @@ static float *next_room(int32_t count) {
   return next_inst;
 }
 
-// Instances `inst` into next_inst as they are (no header of a group among them drawn out: a frame drawn offscreen, as
-// it always was).
-static void next_as_is(const double *inst, int32_t count) {
-  float *f = next_room(count);
-  size_t n = (size_t)(count > 0 ? count : 0) * MB_INST;
-  for (size_t i = 0; i < n; i++) f[i] = (float)inst[i];
-}
-
 // The frame in next_inst (`count` instances) kept as the window's last (for snapshots, and what the next is compared
 // with): next_inst and the last swapped, nothing copied.
 static void keep_last(int32_t count, double r, double g, double b) {
@@ -4949,7 +4941,8 @@ static uint8_t *read_last(int *pw, int *ph) {
 uint8_t *mb_render_read(const double *inst, int32_t count, double r, double g, double b, int *pw, int *ph) {
   @autoreleasepool {
     present_drain();
-    next_as_is(inst, count);
+    float *f = next_room(count);
+    mb_groups_floats(f, inst, count);
     keep_last(count, r, g, b);
     return read_of(last_inst, last_count, last_bg, 1, vw, vh, vscale, 1, pw, ph);
   }
@@ -5358,7 +5351,8 @@ void mb_render_draw_timed(const double *inst, int32_t count, double r, double g,
     present_drain();
     dispatch_semaphore_wait(inflight, DISPATCH_TIME_FOREVER);
     double t0 = CACurrentMediaTime();
-    next_as_is(inst, count);
+    float *f = next_room(count);
+    mb_groups_floats(f, inst, count);
     keep_last(count, r, g, b);
     atlas_flush(UINT64_MAX);
     at_w = vw;
