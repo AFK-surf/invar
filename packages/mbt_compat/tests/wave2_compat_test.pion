@@ -51,6 +51,7 @@ test "str_make and str_strip_suffix" {
   debug_assert(str_make(0, 'x') == "", "str_make 0")
   debug_assert(str_make(4, 'a') == "aaaa", "str_make ascii")
   debug_assert(str_make(2, 'λ') == "λλ", "str_make unicode")
+  debug_assert(str_make(2, int_unsafe_to_char(0xD800)) == "\u{FFFD}\u{FFFD}", "str_make lone surrogate normalized")
   debug_assert(str_strip_suffix("hello.pion", ".pion") == Some("hello"), "strip_suffix match")
   debug_assert(str_strip_suffix("hello.pion", ".rs") == None, "strip_suffix miss")
   debug_assert(str_strip_suffix("abc", "") == Some("abc"), "strip_suffix empty")
@@ -76,4 +77,8 @@ test "KeyAtom, TupleKey2, TupleKey3 OrderedMap roundtrip" {
   debug_assert(ordered_map_get_mapkey(m3, t1) == Some("yes"), "TupleKey3 t1")
   debug_assert(ordered_map_get_mapkey(m3, t2) == Some("no"), "TupleKey3 t2")
   debug_assert(t1 != t2, "TupleKey3 inequality")
+  debug_assert(
+    mbt_hash(TupleKey2::{ a: KeyAtom::KInt(1), b: KeyAtom::KInt(2) }) == mbt_hash_pair((1, 2)),
+    "TupleKey2 MbtHash matches mbt_hash_pair",
+  )
 }

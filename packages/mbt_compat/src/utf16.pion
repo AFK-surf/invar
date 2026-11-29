@@ -1267,17 +1267,24 @@ pub fn utf8_decode_strict(b : Bytes, ignore_bom~ : Bool = false) -> Result[Strin
 }
 
 /// MoonBit `String::make(length, value)` repeating `ch` `len` times (panics on negative `len`, matching MoonBit core).
+/// Normalizes invalid surrogate/out-of-range code points to U+FFFD for native/Web UTF-8 parity.
 pub fn str_make(len : Int, ch : Char) -> String {
   if len < 0 {
-    panic("invalid length")
+    panic("abort: invalid length")
   }
   if len == 0 {
     return ""
   }
+  let cp = ch.to_int()
+  let safe_ch = if cp < 0 || cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF) {
+    '\u{FFFD}'
+  } else {
+    ch
+  }
   let sb = StringBuilder()
   let mut i = 0
   while i < len {
-    sb.write_char(ch)
+    sb.write_char(safe_ch)
     i = i + 1
   }
   sb.to_string()
