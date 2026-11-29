@@ -920,6 +920,7 @@ fn looks_frame(c : Ctx, t : Double) -> Double {
     // again and the next never)
     looks_apply(c)
   }
+  probe_msgs_ms.v = 0.0
   c.t_build = 0.0
   c.t_layout = 0.0
   c.t_paint = work_now() - t0
@@ -949,6 +950,7 @@ fn paint_frame(c : Ctx, t : Double) -> Double {
   dues_wake(c)
   text_frame_step()
   paint_watch_of().read(fn() { frame_paint(c, paint_base.root, alone=true) })
+  probe_msgs_ms.v = 0.0
   c.t_build = 0.0
   c.t_layout = 0.0
   c.t_paint = work_now() - t0
