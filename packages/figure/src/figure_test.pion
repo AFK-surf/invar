@@ -1,4 +1,4 @@
-// Unit tests for `packages/figure`: canvas, panel coordinates & radius, nesting, divider, and badge.
+// Unit tests for `packages/figure`: canvas, panel, nesting, divider, badge, and the retained-mode node builders.
 
 import "ui"
 import "view"
@@ -44,5 +44,202 @@ test "figure_canvas_nested_panel_divider_and_badge" {
     }
   }
   debug_assert(saw_panel && saw_title && saw_divider && saw_badge, "all figure primitives rendered at expected coords")
+  t.dispose()
+}
+
+fn f_tree() -> view::Tree {
+  match ui::view_tree() {
+    Some(tr) => tr
+    None => panic("tester has a tree")
+  }
+}
+
+test "figure_canvas_node_fixed_size_no_default_clip_and_loc" {
+  let t = ui::Tester::tree(
+    fn(root : view::View) {
+      canvas_node(root, 320.0, 180.0, ui::rgba(10, 20, 30, 255), fn(c : view::View) {
+        words_node(c, 300.0, 170.0, "Overflow", 14.0, ui::rgba(0, 0, 0, 255))
+      }, loc="app/src/fig.pion:7")
+    },
+    w=400.0,
+    h=300.0,
+  )
+  let tr = f_tree()
+  let mut saw_canvas = false
+  let mut saw_overflow = false
+  for d in t.drawn() {
+    if d.ground == ui::rgba(10, 20, 30, 255) {
+      saw_canvas = true
+      debug_assert(f_approx(d.w, 320.0, 0.5) && f_approx(d.h, 180.0, 0.5), "canvas_node keeps its fixed size")
+      debug_assert(!d.clips, "canvas_node does not clip by default")
+      let (_, part) = tr.source_of(d.id)
+      debug_assert(part == view::source_place("app/src/fig.pion:7"), "canvas_node says the caller's place")
+    }
+    if d.words == "Overflow" {
+      saw_overflow = true
+      debug_assert(f_approx(d.x, 300.0, 0.5) && f_approx(d.y, 170.0, 0.5), "overflowing words stay where placed")
+      debug_assert(!d.clips, "words node does not clip")
+      let (_, part) = tr.source_of(d.id)
+      debug_assert(part == view::source_place("app/src/fig.pion:7"), "empty loc keeps the enclosing canvas_node's place")
+    }
+  }
+  debug_assert(saw_canvas && saw_overflow, "canvas_node and overflowing words rendered")
+  t.dispose()
+}
+
+test "figure_panel_node_position_size_radius_transparent_ground_no_clip" {
+  let transparent_ids : Array[view::NodeId] = []
+  let t = ui::Tester::tree(
+    fn(root : view::View) {
+      canvas_node(root, 400.0, 300.0, ui::rgba(248, 249, 252, 255), fn(c : view::View) {
+        panel_node(c, 24.0, 16.0, 200.0, 120.0, ui::rgba(255, 0, 0, 255), 18.0, fn(p : view::View) {
+          words_node(p, 10.0, 12.0, "Inside", 13.0, ui::rgba(0, 0, 0, 255))
+        })
+        panel_node(c, 40.0, 160.0, 100.0, 60.0, 0L, 8.0, fn(p : view::View) {
+          transparent_ids.push(p.id())
+          words_node(p, 120.0, 70.0, "Spill", 13.0, ui::rgba(0, 0, 0, 255))
+        })
+      })
+    },
+    w=500.0,
+    h=400.0,
+  )
+  let mut saw_panel = false
+  let mut saw_inside = false
+  let mut saw_spill = false
+  let mut saw_transparent = false
+  debug_assert(transparent_ids.length() == 1, "transparent panel_node built once")
+  let transparent_id = transparent_ids[0]
+  for d in t.drawn() {
+    if d.ground == ui::rgba(255, 0, 0, 255) {
+      saw_panel = true
+      debug_assert(f_approx(d.x, 24.0, 0.5) && f_approx(d.y, 16.0, 0.5), "panel_node at (x, y)")
+      debug_assert(f_approx(d.w, 200.0, 0.5) && f_approx(d.h, 120.0, 0.5), "panel_node keeps w x h")
+      debug_assert(f_approx(d.radius, 18.0, 0.1), "panel_node radius")
+      debug_assert(!d.clips, "panel_node does not clip by default")
+    }
+    if d.id == transparent_id {
+      saw_transparent = true
+      debug_assert(f_approx(d.x, 40.0, 0.5) && f_approx(d.y, 160.0, 0.5), "transparent panel_node at (x, y)")
+      debug_assert(f_approx(d.w, 100.0, 0.5) && f_approx(d.h, 60.0, 0.5), "transparent panel_node keeps w x h")
+      debug_assert(f_approx(d.radius, 8.0, 0.1), "transparent panel_node radius")
+      debug_assert(d.ground == 0L, "zero ground leaves the panel transparent")
+      debug_assert(!d.clips, "transparent panel_node does not clip")
+    }
+    if d.words == "Inside" {
+      saw_inside = true
+      debug_assert(f_approx(d.x, 34.0, 0.5) && f_approx(d.y, 28.0, 0.5), "children placed from the panel's origin")
+    }
+    if d.words == "Spill" {
+      saw_spill = true
+      debug_assert(f_approx(d.x, 160.0, 0.5) && f_approx(d.y, 230.0, 0.5), "children may spill past the panel")
+    }
+  }
+  debug_assert(saw_panel && saw_inside && saw_spill, "panel_node children rendered")
+  debug_assert(saw_transparent, "transparent panel_node matched by its node id")
+  t.dispose()
+}
+
+test "figure_auto_panel_node_fixed_width_height_follows_contents" {
+  let t = ui::Tester::tree(
+    fn(root : view::View) {
+      canvas_node(root, 400.0, 300.0, ui::rgba(248, 249, 252, 255), fn(c : view::View) {
+        auto_panel_node(c, 20.0, 30.0, 180.0, ui::rgba(0, 128, 0, 255), 12.0, fn(p : view::View) {
+          let _ = p.box(fn(b : view::View) {
+            let _ = b.height(view::Live::Is(Some(44.0)))
+          })
+          let _ = p.box(fn(b : view::View) {
+            let _ = b.height(view::Live::Is(Some(30.0)))
+          })
+        }, loc="app/src/fig.pion:21")
+      })
+    },
+    w=500.0,
+    h=400.0,
+  )
+  let tr = f_tree()
+  let mut saw_panel = false
+  for d in t.drawn() {
+    if d.ground == ui::rgba(0, 128, 0, 255) {
+      saw_panel = true
+      debug_assert(f_approx(d.x, 20.0, 0.5) && f_approx(d.y, 30.0, 0.5), "auto_panel_node at (x, y)")
+      debug_assert(f_approx(d.w, 180.0, 0.5), "auto_panel_node keeps its width")
+      debug_assert(f_approx(d.h, 74.0, 0.5), "auto_panel_node height follows its contents")
+      debug_assert(f_approx(d.radius, 12.0, 0.1), "auto_panel_node radius")
+      debug_assert(!d.clips, "auto_panel_node does not clip by default")
+      let (_, part) = tr.source_of(d.id)
+      debug_assert(part == view::source_place("app/src/fig.pion:21"), "auto_panel_node says the caller's place")
+    }
+  }
+  debug_assert(saw_panel, "auto_panel_node rendered")
+  t.dispose()
+}
+
+test "figure_words_node_defaults_wrap_and_optional_forwarding" {
+  let fwd_weight : Option[Int] = Some(650)
+  let fwd_width : Option[Double] = None
+  let fwd_line : Option[Double] = Some(30.0)
+  let t = ui::Tester::tree(
+    fn(root : view::View) {
+      canvas_node(root, 400.0, 300.0, ui::rgba(248, 249, 252, 255), fn(c : view::View) {
+        words_node(c, 8.0, 10.0, "Plain", 16.0, ui::rgba(1, 2, 3, 255))
+        words_node(c, 8.0, 60.0, "Wrapped words", 12.0, ui::rgba(4, 5, 6, 255), weight=650, width=140.0, line=20.0)
+        words_node(c, 8.0, 180.0, "the quick brown fox jumps over the lazy dog", 12.0, ui::rgba(0, 0, 0, 255))
+        words_node(c, 8.0, 210.0, "the quick brown fox jumps over the lazy dog", 12.0, ui::rgba(0, 0, 1, 255), width?=Some(48.0))
+        words_node(c, 8.0, 120.0, "Forwarded", 14.0, ui::rgba(7, 8, 9, 255), weight?=fwd_weight, width?=fwd_width, line?=fwd_line)
+      })
+    },
+    w=500.0,
+    h=400.0,
+  )
+  let mut saw_plain = false
+  let mut saw_wrapped = false
+  let mut saw_fwd = false
+  for d in t.drawn() {
+    if d.words == "Plain" {
+      saw_plain = true
+      debug_assert(f_approx(d.x, 8.0, 0.5) && f_approx(d.y, 10.0, 0.5), "words_node at (x, y)")
+      debug_assert(d.ink == ui::rgba(1, 2, 3, 255), "words_node ink")
+      debug_assert(f_approx(d.words_look.size, 16.0, 0.01), "words_node size")
+      debug_assert(d.words_look.weight == 400, "default weight 400")
+      debug_assert(f_approx(d.words_look.line, 20.0, 0.01), "default line is size * 1.25")
+      debug_assert(!d.words_look.wrap, "no width stays on one line")
+      debug_assert(!d.words_look.balance && d.words_look.max_lines == 0, "no balance, no line cap")
+      debug_assert(d.words_look.tracking == view::letters_own, "words_node keeps the font's own tracking")
+    }
+    if d.words == "Wrapped words" {
+      saw_wrapped = true
+      debug_assert(d.words_look.weight == 650, "explicit weight")
+      debug_assert(f_approx(d.words_look.line, 20.0, 0.01), "explicit line")
+      debug_assert(d.words_look.wrap, "positive width wraps")
+      debug_assert(d.w <= 140.5, "wrapped words stay within width")
+    }
+    if d.words == "Forwarded" {
+      saw_fwd = true
+      debug_assert(d.words_look.weight == 650, "forwarded weight")
+      debug_assert(f_approx(d.words_look.line, 30.0, 0.01), "forwarded line")
+      debug_assert(!d.words_look.wrap, "forwarded None width stays on one line")
+    }
+  }
+  let mut single_h = -1.0
+  let mut narrow_w = -1.0
+  let mut narrow_h = -1.0
+  for d in t.drawn() {
+    if d.words == "the quick brown fox jumps over the lazy dog" {
+      debug_assert(d.words_look.tracking == view::letters_own, "long words keep the font's own tracking")
+      if d.ink == ui::rgba(0, 0, 0, 255) {
+        debug_assert(!d.words_look.wrap, "long words without width stay on one line")
+        single_h = d.h
+      } else {
+        debug_assert(d.words_look.wrap, "long words with width wrap")
+        narrow_w = d.w
+        narrow_h = d.h
+      }
+    }
+  }
+  debug_assert(single_h > 0.0 && narrow_h > 0.0, "both long words nodes rendered")
+  debug_assert(narrow_w <= 48.5, "narrow words stay within their width")
+  debug_assert(narrow_h > single_h + 10.0, "narrow words wrap onto several lines")
+  debug_assert(saw_plain && saw_wrapped && saw_fwd, "all words nodes rendered")
   t.dispose()
 }

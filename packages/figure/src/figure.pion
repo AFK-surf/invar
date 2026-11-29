@@ -1,5 +1,6 @@
 // Pure-node-tree social & documentation figure canvas primitives:
-// `canvas`, `panel`, `words`, `divider`, `badge`.
+// `canvas`, `panel`, `words`, `divider`, `badge`, and the retained-mode node builders
+// `canvas_node`, `panel_node`, `auto_panel_node`, `words_node` (no default clip; children may overflow).
 
 import "view"
 
@@ -119,4 +120,112 @@ pub fn badge(
     let look = view::WordsLook::of(size, weight=600)
     let _ = v.words(view::Live::Is(text), ink=fg, look=look, loc=loc)
   })
+}
+
+/// The part `loc` asked for, or none where the caller gave no place (an empty place would hide an outer part's).
+fn made_for_of(loc : String) -> Option[String] {
+  if loc == "" { None } else { Some(loc) }
+}
+
+/// A fixed-size canvas as a tree node. The builder may place panels and words with `panel_node`,
+/// `auto_panel_node` and `words_node`, and may use any other Invar node components inside it.
+/// Unlike `canvas`, it does not clip its children.
+pub fn canvas_node(
+  parent : view::View,
+  w : Double,
+  h : Double,
+  ground : Int64,
+  body : (view::View) -> Unit,
+  loc~ : String = "",
+) -> Unit {
+  let _ = parent.box(fn(v : view::View) {
+    let _ = v
+    .width(view::Live::Is(Some(w)))
+    .height(view::Live::Is(Some(h)))
+    .ground(view::Live::Is(ground))
+    body(v)
+  }, made_for?=made_for_of(loc))
+}
+
+/// A panel node at (`x`, `y`) within its parent, with a smooth corner of `radius`. Its children are positioned
+/// from this panel's own top left. A zero ground leaves it transparent. It does not clip its children.
+pub fn panel_node(
+  parent : view::View,
+  x : Double,
+  y : Double,
+  w : Double,
+  h : Double,
+  ground : Int64,
+  radius : Double,
+  body : (view::View) -> Unit,
+  loc~ : String = "",
+) -> Unit {
+  let _ = parent.box(fn(v : view::View) {
+    let _ = v
+    .over(view::Live::Is(true), edges=(Some(x), Some(y), None, None))
+    .width(view::Live::Is(Some(w)))
+    .height(view::Live::Is(Some(h)))
+    .ground(view::Live::Is(ground))
+    .radius(view::Live::Is(radius))
+    body(v)
+  }, made_for?=made_for_of(loc))
+}
+
+/// A panel node as wide as `w`, whose height follows its contents. Like `panel_node`, its children are
+/// positioned within it, and it does not clip them.
+pub fn auto_panel_node(
+  parent : view::View,
+  x : Double,
+  y : Double,
+  w : Double,
+  ground : Int64,
+  radius : Double,
+  body : (view::View) -> Unit,
+  loc~ : String = "",
+) -> Unit {
+  let _ = parent.box(fn(v : view::View) {
+    let _ = v
+    .over(view::Live::Is(true), edges=(Some(x), Some(y), None, None))
+    .width(view::Live::Is(Some(w)))
+    .ground(view::Live::Is(ground))
+    .radius(view::Live::Is(radius))
+    body(v)
+  }, made_for?=made_for_of(loc))
+}
+
+/// Words node at (`x`, `y`) within its parent. With a positive `width` they wrap within it; otherwise they stay
+/// on one line. `weight` defaults to 400 and `line` (when not positive) to `size * 1.25`.
+pub fn words_node(
+  parent : view::View,
+  x : Double,
+  y : Double,
+  s : String,
+  size : Double,
+  ink : Int64,
+  weight? : Int,
+  width? : Double,
+  line? : Double,
+  loc~ : String = "",
+) -> Unit {
+  let weight = match weight { Some(v) => v, None => 400 }
+  let width = match width { Some(v) => v, None => 0.0 }
+  let line = match line { Some(v) => v, None => 0.0 }
+  let _ = parent.box(fn(v : view::View) {
+    let _ = v.over(view::Live::Is(true), edges=(Some(x), Some(y), None, None))
+    if width > 0.0 {
+      let _ = v.width(view::Live::Is(Some(width)))
+    }
+    let _ = v.box(fn(t : view::View) {
+      let look = view::WordsLook::of(
+        size,
+        weight=weight,
+        line=if line > 0.0 { line } else { size * 1.25 },
+        wrap=width > 0.0,
+        tracking=view::letters_own,
+        balance=false,
+        max_lines=0,
+      )
+      let _ = t.words(view::Live::Is(s), ink=ink, look=look)
+    })
+  }, made_for?=made_for_of(loc))
 }
