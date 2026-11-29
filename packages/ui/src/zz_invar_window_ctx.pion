@@ -390,6 +390,9 @@ fn build_secondary_tree_here(
       disposing_window_instance.v = Some((wid, open_gen))
       disposing_window_detached[open_gen] = window_host_detached.v
       tree.dispose()
+      if ui_ctx_epoch.v == open_epoch {
+        dispose_secondary_window_runtime()
+      }
       disposing_window_instance.v = prev_disp
       disposing_window_detached.remove(open_gen)
       disposing_window_slots.remove(open_gen)
@@ -423,6 +426,7 @@ fn build_secondary_tree_here(
   window_opening_saved_slot.remove(open_gen)
   if failed {
     if ui_ctx_epoch.v == open_epoch && window_gen_is(wid, open_gen) {
+      dispose_secondary_window_runtime()
       window_live_gen.remove(wid)
       windows_beside.remove(wid)
       window_slots.remove(wid)
@@ -620,6 +624,16 @@ pub fn in_window(wid : Int, body : () -> Unit) -> Unit {
   }
 }
 
+fn dispose_secondary_window_runtime() -> Unit {
+  made_forget()
+  targets_forget()
+  nodes_forget()
+  list_hand_forget()
+  island_watches_clear()
+  frame_watches_let_go()
+  the_ctx.v.let_go()
+}
+
 fn dispose_detached_tree(
   wid : Int,
   gen : Int,
@@ -657,6 +671,9 @@ fn dispose_detached_tree(
       disposing_window_detached[gen] = window_host_detached.v
     }
     view::without_tree_room(fn() -> Unit { t.dispose() })
+    if wid > 0 && ui_ctx_epoch.v == fallback_epoch {
+      dispose_secondary_window_runtime()
+    }
     disposing_window_instance.v = prev_disp
     disposing_primary_epoch.v = prev_disp_primary_ep
     disposing_primary_prev_live0.v = prev_disp_primary_live0
@@ -710,6 +727,9 @@ fn dispose_detached_tree(
     disposing_window_detached[gen] = true
   }
   view::without_tree_room(fn() -> Unit { t.dispose() })
+  if wid > 0 && ui_ctx_epoch.v == fallback_epoch {
+    dispose_secondary_window_runtime()
+  }
   disposing_window_instance.v = prev_disp
   disposing_primary_epoch.v = prev_disp_primary_ep
   disposing_primary_prev_live0.v = prev_disp_primary_live0
@@ -929,6 +949,9 @@ fn window_close_inner(wid : Int, notify_host : Bool, caller : String) -> Unit {
         }
         t.dispose()
         view_app.v = None
+        if ui_ctx_epoch.v == close_epoch {
+          dispose_secondary_window_runtime()
+        }
         disposing_window_instance.v = prev_disp
         if live_gen > 0 {
           disposing_window_detached.remove(live_gen)
@@ -936,7 +959,15 @@ fn window_close_inner(wid : Int, notify_host : Bool, caller : String) -> Unit {
         }
       })
     }
-    None => ()
+    None => {
+      if window_slots.contains(wid) || window_now.now == wid {
+        in_window(wid, fn() -> Unit {
+          if ui_ctx_epoch.v == close_epoch {
+            dispose_secondary_window_runtime()
+          }
+        })
+      }
+    }
   }
   match driver.v {
     Some(d) if d.wid == wid => d.wid = 0
@@ -1000,30 +1031,35 @@ fn windows_reset_checked() -> Bool {
     None => ()
   }
   let was_secondary = window_now.now != 0
+  let mut active_is_opening = false
   if was_secondary && window_active_gen.v > 0 {
     let active_gen = window_active_gen.v
-    let mut is_opening = false
     match window_opening_closed.get(window_now.now) {
       Some(arr) => {
         for entry in arr {
           if entry.0 == active_gen {
-            is_opening = true
+            active_is_opening = true
             break
           }
         }
       }
       None => ()
     }
-    if is_opening && window_opening_saved_slot.get(active_gen).is_none() {
+    if active_is_opening && window_opening_saved_slot.get(active_gen).is_none() {
       window_switching.v = true
       let snap = take_all_window_slots()
       window_switching.v = false
       window_opening_saved_slot[active_gen] = snap
     }
   }
+  if was_secondary && !active_is_opening {
+    dispose_secondary_window_runtime()
+  }
+  let mut saved_opening_wids : Array[Int] = []
   for ow in window_opening_closed.keys() {
     match window_live_gen.get(ow) {
       Some(og) => {
+        saved_opening_wids.push(ow)
         if window_opening_saved_slot.get(og).is_none() {
           match window_slots.get(ow) {
             Some(slot) => window_opening_saved_slot[og] = slot
@@ -1033,6 +1069,39 @@ fn windows_reset_checked() -> Bool {
       }
       None => ()
     }
+  }
+  // Stop any per-window watches/made/ctx left in secondary slots whose trees were never built or already cleared.
+  let leftover_sec_slots : Array[Array[() -> Unit]] = []
+  let rem_keys = mbt_compat::ordered_map_keys_iter(window_slots).collect()
+  for rk in rem_keys {
+    if rk > 0 {
+      let mut is_saved_open = false
+      for ow in saved_opening_wids {
+        if ow == rk {
+          is_saved_open = true
+          break
+        }
+      }
+      if !is_saved_open {
+        match window_slots.get(rk) {
+          Some(slot) => leftover_sec_slots.push(slot)
+          None => ()
+        }
+      }
+    }
+  }
+  if leftover_sec_slots.length() > 0 {
+    window_switching.v = true
+    let saved_cur_for_leftover = if !was_secondary { Some(take_all_window_slots()) } else { None }
+    for slot in leftover_sec_slots {
+      run_window_restores(slot)
+      dispose_secondary_window_runtime()
+    }
+    match saved_cur_for_leftover {
+      Some(cur0) => run_window_restores(cur0)
+      None => ()
+    }
+    window_switching.v = false
   }
   let restore0 = if was_secondary { window_slots.get(0) } else { None }
   windows_beside.clear()

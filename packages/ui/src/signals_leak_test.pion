@@ -137,3 +137,75 @@ test "signals leak: dynamic subtree page switching and full tree dispose return 
     )
   }
 }
+
+test "signals leak: secondary window open, draw, close and reset leave zero leaked watches or links" {
+  let warm = Tester::tree(fn(_root : view::View) { () }, w=400.0, h=300.0, windows_beside=true)
+  warm.draw()
+  warm.dispose()
+
+  let base_nodes = signals::live_node_count()
+  let base_links = signals::live_link_count()
+  debug_assert(base_links == 0, "baseline links before secondary window test: \{base_links}")
+  debug_assert(base_nodes == 0, "baseline nodes before secondary window test: \{base_nodes}")
+
+  let label = signals::signal("init")
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.words(view::Live::Is("main"), look=view::words_plain)
+    },
+    w=400.0,
+    h=300.0,
+    windows_beside=true,
+  )
+  set_window_tree(fn(_wid : Int, what : String) -> (view::View) -> Unit {
+    fn(root : view::View) {
+      let _ = root.box(fn(b : view::View) {
+        let _ = b.words(view::Live::By(fn() { what + ":" + label.get() }), look=view::words_plain)
+      })
+    }
+  })
+  t.draw()
+  let main_nodes = signals::live_node_count()
+  let main_links = signals::live_link_count()
+
+  // Path 1: Explicit window_close_here and host-initiated window_closed_by_host across rounds
+  for round in 0..<4 {
+    let wid = window_open_here("sec-\{round}")
+    debug_assert(wid > 0, "secondary window opened")
+    debug_assert(window_frame(wid, 320.0, 240.0, 2.0, 16.0 + round.to_double() * 32.0), "secondary frame 1")
+    label.set("updated-\{round}")
+    debug_assert(window_frame(wid, 320.0, 240.0, 2.0, 32.0 + round.to_double() * 32.0), "secondary frame 2")
+    if round % 2 == 0 {
+      window_close_here(wid)
+    } else {
+      window_closed_by_host(wid)
+    }
+    let n = signals::live_node_count()
+    let l = signals::live_link_count()
+    debug_assert(
+      l == main_links,
+      "after secondary close round \{round}: live_link_count=\{l} != main_links=\{main_links}",
+    )
+    debug_assert(
+      n == main_nodes,
+      "after secondary close round \{round}: live_node_count=\{n} != main_nodes=\{main_nodes}",
+    )
+  }
+
+  // Path 2: Secondary window still open when Tester::dispose() triggers windows_reset
+  let wid_open = window_open_here("still-open")
+  debug_assert(wid_open > 0, "second open window created")
+  debug_assert(window_frame(wid_open, 320.0, 240.0, 2.0, 200.0), "open window frame")
+  t.dispose()
+
+  let after_nodes = signals::live_node_count()
+  let after_links = signals::live_link_count()
+  debug_assert(
+    after_links == 0,
+    "after Tester::dispose with open secondary window: live_link_count=\{after_links} (expected 0)",
+  )
+  debug_assert(
+    after_nodes == 0,
+    "after Tester::dispose with open secondary window: live_node_count=\{after_nodes} (expected 0)",
+  )
+}
