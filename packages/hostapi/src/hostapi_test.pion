@@ -169,9 +169,12 @@ test "system_said JSON decoding and NavBar JSON serialization + dedup" {
             id: "home",
             title: "Home",
             icon: "M0 0",
-            dot: true,
+            dot: false,
             prominent: false,
-            menu: [("m1", "Menu 1", true, "")],
+            menu: [
+              ("m1", "Menu 1", true, "", true),
+              ("m2", "Menu 2", false, "", false),
+            ],
           },
         ],
         foot: false,
@@ -188,7 +191,54 @@ test "system_said JSON decoding and NavBar JSON serialization + dedup" {
   debug_assert(nav_bar(bar), "first nav_bar returns true")
   debug_assert(nav_bar(bar), "second identical nav_bar deduped")
   debug_assert(sent.length() == 1, "nv_bar called once due to dedup")
-  debug_assert(json_parse(sent[0]).is_some(), "serialized NavBar is valid JSON")
+  let parsed = json_parse(sent[0])
+  debug_assert(parsed.is_some(), "serialized NavBar is valid JSON")
+  let mut checked_dots = false
+  match parsed {
+    Some(JsonValue::JObject(root_obj)) => match root_obj.get("groups") {
+      Some(JsonValue::JArray(groups)) if groups.length() == 1 => match groups[0] {
+        JsonValue::JObject(g0) => match g0.get("items") {
+          Some(JsonValue::JArray(items)) if items.length() == 1 => match items[0] {
+            JsonValue::JObject(item0) => {
+              let item_dot_ok = match item0.get("dot") {
+                Some(JsonValue::JBool(b)) => !b
+                _ => false
+              }
+              debug_assert(item_dot_ok, "groups[0].items[0].dot must be false")
+              match item0.get("menu") {
+                Some(JsonValue::JArray(menu)) if menu.length() == 2 => {
+                  let m0_dot_ok = match menu[0] {
+                    JsonValue::JObject(m0) => match m0.get("dot") {
+                      Some(JsonValue::JBool(b)) => b
+                      _ => false
+                    }
+                    _ => false
+                  }
+                  let m1_dot_ok = match menu[1] {
+                    JsonValue::JObject(m1) => match m1.get("dot") {
+                      Some(JsonValue::JBool(b)) => !b
+                      _ => false
+                    }
+                    _ => false
+                  }
+                  debug_assert(m0_dot_ok, "groups[0].items[0].menu[0].dot must be true")
+                  debug_assert(m1_dot_ok, "groups[0].items[0].menu[1].dot must be false")
+                  checked_dots = item_dot_ok && m0_dot_ok && m1_dot_ok
+                }
+                _ => ()
+              }
+            }
+            _ => ()
+          }
+          _ => ()
+        }
+        _ => ()
+      }
+      _ => ()
+    }
+    _ => ()
+  }
+  debug_assert(checked_dots, "verified groups[0].items[0].dot and menu[0..1].dot JSON paths")
   nav_bar_again()
   let _ = nav_bar(bar)
   debug_assert(sent.length() == 2, "nav_bar_again forces resend")

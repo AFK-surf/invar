@@ -3,10 +3,10 @@
 // target: native
 // mbt2pion_commit: 56d114a36012e822fbda8938ddcf998f3eca5211
 // toolchain_lock: unpinned
-// source_commit: 06b51f9732f0ca4a02f08024378c4d36c4104483
+// source_commit: 774921c64ed4d9846cb87148d636bede9764ba46
 // api_map_sha256: none
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 4c3af0e954cd2baa4ab9a30b5a1a601ef8501ba3058893a483b84367f62e2586
+// abi-sha256: 679d67531a916f27d6730b9a0c1ca628305f73b1d0b3f6fb168023275d66cce4
 
 import "mbt_compat"
 import "signals"
@@ -184,6 +184,27 @@ pub let liquid_wall_flex_in_spring : Spec = spring(ratio=0.70, stiffness=180.0, 
 
 // origin: liquid_bond.mbt:334:5:46:46
 pub let liquid_wall_flex_out_spring : Spec = spring(ratio=0.62, stiffness=180.0, threshold=0.001)
+
+// origin: liquid_bond.mbt:340:5:39:39
+pub let tab_menu_open_spring : Spec = spring(ratio=0.72, stiffness=322.272797, threshold=0.03)
+
+// origin: liquid_bond.mbt:344:5:40:40
+pub let tab_menu_close_spring : Spec = spring(ratio=0.94, stiffness=503.551245, threshold=0.03)
+
+// origin: liquid_bond.mbt:351:5:45:45
+pub let tab_menu_pinch_open_spring : Spec = spring(ratio=1.0, stiffness=157.913670, threshold=0.0001)
+
+// origin: liquid_bond.mbt:355:5:46:46
+pub let tab_menu_pinch_close_spring : Spec = spring(ratio=1.0, stiffness=304.617420, threshold=0.0001)
+
+// origin: liquid_bond.mbt:360:5:38:38
+pub let tab_menu_row_spring : Spec = spring(ratio=0.58, stiffness=273.396244, threshold=0.01)
+
+// origin: liquid_bond.mbt:365:5:40:40
+pub let tab_press_down_spring : Spec = spring(ratio=0.9, stiffness=520.0, threshold=0.002)
+
+// origin: liquid_bond.mbt:371:5:37:37
+pub let tab_pill_in_spring : Spec = spring(ratio=1.0, stiffness=246.740110, threshold=0.001)
 
 // origin: presets.mbt:7:5:35:35
 pub let presence_in_ms : Double = 150.0

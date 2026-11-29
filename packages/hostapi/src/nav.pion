@@ -3,10 +3,10 @@
 // target: native
 // mbt2pion_commit: 56d114a36012e822fbda8938ddcf998f3eca5211
 // toolchain_lock: unpinned
-// source_commit: 06b51f9732f0ca4a02f08024378c4d36c4104483
+// source_commit: 774921c64ed4d9846cb87148d636bede9764ba46
 // api_map_sha256: none
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: dc406a0d50e8b4f5c80a28adddd10efec2f15ef6e43707ef77a7a0f0eef85a88
+// abi-sha256: 2f08d4367ad2158619b30861c30061564d2745fd062bafde7be3a63b0d498bf1
 
 import "mbt_compat"
 
@@ -20,8 +20,8 @@ import "mbt_compat"
 ///|
 /// An item: a place to go or an action (`id`), its words and its icon (`icon`: an icon's shapes as the app's icon
 /// data has them, a 24 grid's strokes, sf's icon_data; none: its words' first letter), a dot over it (`dot`), set off in
-/// the accent (`prominent`: the one action most wanted); with `menu`, a menu of others (id, words, checked, icon as `icon` is; id "-": a line between rows) opened from
-/// it instead.
+/// the accent (`prominent`: the one action most wanted); with `menu`, a menu of others (id, words, checked, icon as
+/// `icon` is, a dot beside it; id "-": a line between rows) opened from it instead.
 
 #derive(Eq)
 pub struct NavItem {
@@ -30,7 +30,7 @@ pub struct NavItem {
   pub icon : String
   pub dot : Bool
   pub prominent : Bool
-  pub menu : Array[(String, String, Bool, String)]
+  pub menu : Array[(String, String, Bool, String, Bool)]
 }
 
 ///|
@@ -79,7 +79,7 @@ pub struct NavBar {
 ///|
 fn nav_item_json(i : NavItem) -> mbt_compat::MbtJson {
   let menu : Array[mbt_compat::MbtJson] = mbt_compat::arr_map(i.menu, fn(m) {
-    mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::string(m.0)), ("title", mbt_compat::MbtJson::string(m.1)), ("checked", mbt_compat::MbtJson::boolean(m.2)), ("icon", mbt_compat::MbtJson::string(m.3))]))
+    mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::string(m.0)), ("title", mbt_compat::MbtJson::string(m.1)), ("checked", mbt_compat::MbtJson::boolean(m.2)), ("icon", mbt_compat::MbtJson::string(m.3)), ("dot", mbt_compat::MbtJson::boolean(m.4))]))
   })
   mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::string(i.id)), ("title", mbt_compat::MbtJson::string(i.title)), ("icon", mbt_compat::MbtJson::string(i.icon)), ("dot", mbt_compat::MbtJson::boolean(i.dot)), ("prominent", mbt_compat::MbtJson::boolean(i.prominent)), ("menu", mbt_compat::MbtJson::array(menu))]))
 }
@@ -118,7 +118,7 @@ pub fn nav_bar(bar : NavBar) -> Bool {
 /// The host's bars to be handed again whole at the next nav_bar, as if never handed (a fake host's that now has them,
 /// or has them no longer: Tester::set_nav_able).
 pub fn nav_bar_again() -> Unit {
-  nav_said.v = None
+  nav_said.v = Option::None
 }
 
 ///|

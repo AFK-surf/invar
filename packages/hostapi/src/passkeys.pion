@@ -3,10 +3,10 @@
 // target: native
 // mbt2pion_commit: 56d114a36012e822fbda8938ddcf998f3eca5211
 // toolchain_lock: unpinned
-// source_commit: 06b51f9732f0ca4a02f08024378c4d36c4104483
+// source_commit: 774921c64ed4d9846cb87148d636bede9764ba46
 // api_map_sha256: none
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: dc406a0d50e8b4f5c80a28adddd10efec2f15ef6e43707ef77a7a0f0eef85a88
+// abi-sha256: 2f08d4367ad2158619b30861c30061564d2745fd062bafde7be3a63b0d498bf1
 
 import "mbt_compat"
 
@@ -117,7 +117,7 @@ pub fn b64url_of_hex(hex : String) -> String {
   if cs.length() % 2 != 0 {
     return ""
   }
-  for i = 0; i < cs.length(); i = i + 2 {
+  for let mut i = 0; i < cs.length(); i = i + 2 {
     let hi = digit(cs[i])
     let lo = digit(cs[i + 1])
     if hi < 0 || lo < 0 {
@@ -127,7 +127,7 @@ pub fn b64url_of_hex(hex : String) -> String {
   }
   let out = StringBuilder()
   let alphabet = mbt_compat::str_scalars(b64url_chars)
-  for i = 0; i < bytes.length(); i = i + 3 {
+  for let mut i = 0; i < bytes.length(); i = i + 3 {
     let n = bytes.length() - i
     let b0 = bytes[i]
     let b1 = if n > 1 { bytes[i + 1] } else { 0 }
@@ -151,7 +151,7 @@ pub fn hex_of_b64url(s : String) -> String {
   let bits = StringBuilder()
   let mut acc = 0
   let mut held = 0
-  { let __mbt_s_139 = s; let __mbt_sn_139 = mbt_compat::str_byte_len(__mbt_s_139); let mut __mbt_sp_139 = 0; while __mbt_sp_139 < __mbt_sn_139 { let (__mbt_ch_139, __mbt_spn_139) = mbt_compat::str_cursor_step(__mbt_s_139, __mbt_sp_139); __mbt_sp_139 = __mbt_spn_139; let c = __mbt_ch_139;
+  { let __mbt_s_143 = s; let __mbt_sn_143 = mbt_compat::str_byte_len(__mbt_s_143); let mut __mbt_sp_143 = 0; while __mbt_sp_143 < __mbt_sn_143 { let (__mbt_ch_143, __mbt_spn_143) = mbt_compat::str_cursor_step(__mbt_s_143, __mbt_sp_143); __mbt_sp_143 = __mbt_spn_143; let c = __mbt_ch_143;
     if c == '=' {
       continue
     }

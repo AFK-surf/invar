@@ -3,10 +3,10 @@
 // target: native
 // mbt2pion_commit: 56d114a36012e822fbda8938ddcf998f3eca5211
 // toolchain_lock: unpinned
-// source_commit: df641787cef5213b627b09cce6a26535e7589ad4
+// source_commit: 774921c64ed4d9846cb87148d636bede9764ba46
 // api_map_sha256: none
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 2f6c2c921f00074fa948eb6b23434b2743b33b5a86056cb45f0df6248d78a4e7
+// abi-sha256: 16051925075f8224abb3450d323e45e0bb6d49d061ab8d800d2fd25309d6629a
 
 import "mbt_compat"
 import "motion"
@@ -131,7 +131,7 @@ pub fn liquid_capsule_decorate(v : view::View, tone? : LiquidCapsuleTone, min_he
       Some(bf) => {
         let db = bf()
         if db > 0.0 {
-          paint::Glass::{ ..base, blur: base.blur + db }
+          { let __mbt_su_b_1 : paint::Glass = base; paint::Glass::{ blur: base.blur + db, tint: __mbt_su_b_1.tint, saturation: __mbt_su_b_1.saturation, solid: __mbt_su_b_1.solid, rim_edge: __mbt_su_b_1.rim_edge, rim_lit: __mbt_su_b_1.rim_lit, rim_back: __mbt_su_b_1.rim_back, liquid: __mbt_su_b_1.liquid, rim: __mbt_su_b_1.rim, bezel: __mbt_su_b_1.bezel, refraction: __mbt_su_b_1.refraction, chroma: __mbt_su_b_1.chroma, merge: __mbt_su_b_1.merge, adaptive: __mbt_su_b_1.adaptive, shares_capture: __mbt_su_b_1.shares_capture, contained: __mbt_su_b_1.contained, spot: __mbt_su_b_1.spot, zoom: __mbt_su_b_1.zoom, strength: __mbt_su_b_1.strength, progressive: __mbt_su_b_1.progressive, layer: __mbt_su_b_1.layer, break_gap: __mbt_su_b_1.break_gap, droplet_role: __mbt_su_b_1.droplet_role, tail: __mbt_su_b_1.tail } }
         } else {
           base
         }
@@ -354,7 +354,7 @@ pub fn liquid_lift_shell_decorate(v : view::View, lift : () -> Double, flat_grou
     } else {
       let base = glass()
       let resolved = match solid {
-        Some(sf) => paint::Glass::{ ..base, solid: sf() }
+        Some(sf) => { let __mbt_su_b_2 : paint::Glass = base; paint::Glass::{ blur: __mbt_su_b_2.blur, tint: __mbt_su_b_2.tint, saturation: __mbt_su_b_2.saturation, solid: sf(), rim_edge: __mbt_su_b_2.rim_edge, rim_lit: __mbt_su_b_2.rim_lit, rim_back: __mbt_su_b_2.rim_back, liquid: __mbt_su_b_2.liquid, rim: __mbt_su_b_2.rim, bezel: __mbt_su_b_2.bezel, refraction: __mbt_su_b_2.refraction, chroma: __mbt_su_b_2.chroma, merge: __mbt_su_b_2.merge, adaptive: __mbt_su_b_2.adaptive, shares_capture: __mbt_su_b_2.shares_capture, contained: __mbt_su_b_2.contained, spot: __mbt_su_b_2.spot, zoom: __mbt_su_b_2.zoom, strength: __mbt_su_b_2.strength, progressive: __mbt_su_b_2.progressive, layer: __mbt_su_b_2.layer, break_gap: __mbt_su_b_2.break_gap, droplet_role: __mbt_su_b_2.droplet_role, tail: __mbt_su_b_2.tail } }
         Option::None => base
       }
       let g = resolved.at_strength(k)

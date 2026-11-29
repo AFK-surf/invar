@@ -3,10 +3,10 @@
 // target: native
 // mbt2pion_commit: 56d114a36012e822fbda8938ddcf998f3eca5211
 // toolchain_lock: unpinned
-// source_commit: df641787cef5213b627b09cce6a26535e7589ad4
+// source_commit: 774921c64ed4d9846cb87148d636bede9764ba46
 // api_map_sha256: none
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 2f6c2c921f00074fa948eb6b23434b2743b33b5a86056cb45f0df6248d78a4e7
+// abi-sha256: 16051925075f8224abb3450d323e45e0bb6d49d061ab8d800d2fd25309d6629a
 
 import "paint"
 import "view"
@@ -195,7 +195,7 @@ pub fn liquid_popover_surface_decorate(p : view::View, radius? : Double, solid? 
           if unlaid_opening(t, closing, w, h) {
             paint::ContentLens::none()
           } else if f.content_opacity > 0.01 && f.content_blur > 0.05 {
-            {
+            paint::ContentLens::{
               blur: f.content_blur,
               refraction: 6.0 * clamp(f.content_blur / 8.0, 0.0, 1.0),
               bezel: 24.0,
@@ -233,7 +233,7 @@ pub fn liquid_popover_surface_decorate(p : view::View, radius? : Double, solid? 
             view::ground_as_laid
           } else {
             let r = f.radius
-            { dx: f.mx, dy: f.my, dw: f.cur_w - w, dh: f.cur_h - h, corners: Some((r, r, r, r)) }
+            view::GroundShape::{ dx: f.mx, dy: f.my, dw: f.cur_w - w, dh: f.cur_h - h, corners: Some((r, r, r, r)) }
           }
           Option::None => view::ground_as_laid
         }
@@ -488,7 +488,7 @@ pub fn liquid_tab_bar_surface_decorate(v : view::View, glass_spec : () -> (Optio
   v
   .glass(.By(fn() {
     let (spot, merge) = glass_spec()
-    let g = liquid_tab_bar_glass(spot=spot, merge=merge, adaptive=true)
+    let g = liquid_tab_bar_glass(spot=spot, merge=merge, adaptive=false)
     Some(if share_when_unmerged && !(merge > 0.0) { g.sharing() } else { g })
   }))
   .edge(.By(fn() { if v.glass_solid() { solid_edge() } else { (0.0, clear) } }))
@@ -512,4 +512,33 @@ pub fn liquid_tab_lens_surface_decorate(v : view::View, press : () -> Double, so
     Some(s) => v.shadow(.Is(s)).shadow_outside(.Is(true))
     Option::None => v
   }
+}
+
+///|
+/// `liquid_tab_bar_surface_decorate`'s, the glass on its way to the bar's menu as far as `glass_spec` says third
+/// (`liquid_tab_bar_menu_glass`'s share): the press `spot`, the capillary `merge`, the menu's share, read once per
+/// evaluation inside the binding.
+pub fn liquid_tab_bar_menu_surface_decorate(v : view::View, glass_spec : () -> (Option[(Double, Double)], Double, Double), share_when_unmerged? : Bool, solid_edge? : () -> (Double, Int64)) -> view::View {
+  let share_when_unmerged = match share_when_unmerged { Some(__mbt_v) => __mbt_v, None => false }
+  let solid_edge = match solid_edge { Some(__mbt_v) => __mbt_v, None => liquid_solid_edge }
+
+  v
+  .glass(.By(fn() {
+    let (spot, merge, share) = glass_spec()
+    let g = liquid_tab_bar_menu_glass(share, spot=spot, merge=merge)
+    Some(if share_when_unmerged && !(merge > 0.0) { g.sharing() } else { g })
+  }))
+  .edge(.By(fn() { if v.glass_solid() { solid_edge() } else { (0.0, clear) } }))
+}
+
+///|
+/// `liquid_tab_lens_surface_decorate`'s with the lens that magnifies nothing itself (`liquid_tab_lens_still_glass`).
+pub fn liquid_tab_lens_still_surface_decorate(v : view::View, press : () -> Double, solid? : () -> Int64) -> view::View {
+  v.glass(.By(fn() {
+    let s = match solid {
+      Some(f) => f()
+      Option::None => clear
+    }
+    Some(liquid_tab_lens_still_glass(press(), solid=s))
+  }))
 }

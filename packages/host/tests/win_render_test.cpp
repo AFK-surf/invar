@@ -452,6 +452,63 @@ static int run_v8_v9_2d_roi(void) {
     ok &= dk_ok;
   }
 
+  // V9-Tab-Wide-Dispersion: Role 4 over vertical dark strokes reaching under its top lip. At chroma 0.04 the lip parts
+  // colours by a hair; at 0.16 (tab_lens_dispersion) it enters the lifted-lens dispersion branch: many times more
+  // coloured pixels along the top lip, zero in the lens interior, zero outside the lens, and a single stroke's yellow
+  // copies appear only to its left while cyan copies appear only to its right.
+  {
+    static uint8_t pxw[3][480 * 300 * 4];
+    for (int pass = 0; pass < 3; pass++) {
+      int n = 0;
+      push_inst(inst, &n, 0.0, 0.0, 160.0, 100.0, 0.0, 0.0, 0.0, 0.0, 246.0/255.0, 244.0/255.0, 240.0/255.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+      for (int k = 0; k < (pass < 2 ? 12 : 1); k++) {
+        push_inst(inst, &n, pass < 2 ? 45.0 + k * 6.0 : 80.0, 1.5, 1.0, 10.5, 0.0, 0.0, 0.0, 0.0, 26.0/255.0, 26.0/255.0, 26.0/255.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+      }
+      push_inst(inst, &n, 35.0, 9.0, 90.0, 62.0, 31.0, 6.0, 1.0, -64.0, 1.0, 1.0, 1.0, 0.0, 1.0, 13.5, 0.0, 1.0, -572.0 - pass, 13.5, pass == 0 ? 0.04 : 0.16, 0.0);
+      if (!render_rgba(inst, n, 246.0/255.0, 244.0/255.0, 240.0/255.0, S3, W3, H3, pxw[pass])) return 0;
+    }
+    int lip[2] = {0, 0}, mid[2] = {0, 0}, out_diff = 0, mid_diff = 0;
+    for (int pass = 0; pass < 2; pass++) {
+      for (int py = 27; py < 156; py++) {
+        if (py >= 45 && py < 84) continue;
+        int x0 = py < 45 ? 126 : 180, x1 = py < 45 ? 354 : 300;
+        for (int px_x = x0; px_x < x1; px_x++) {
+          const uint8_t *c = pxw[pass] + ((size_t)py * W3 + (size_t)px_x) * 4;
+          int mx = c[0] > c[1] ? (c[0] > c[2] ? c[0] : c[2]) : (c[1] > c[2] ? c[1] : c[2]);
+          int mn = c[0] < c[1] ? (c[0] < c[2] ? c[0] : c[2]) : (c[1] < c[2] ? c[1] : c[2]);
+          if (mx - mn >= 48) (py < 45 ? lip : mid)[pass]++;
+        }
+      }
+    }
+    for (int py = 84; py < 156; py++)
+      for (int px_x = 180; px_x < 300; px_x++)
+        for (int ch = 0; ch < 3; ch++) {
+          int d = abs((int)pxw[0][((size_t)py * W3 + (size_t)px_x) * 4 + ch] - (int)pxw[1][((size_t)py * W3 + (size_t)px_x) * 4 + ch]);
+          if (d > mid_diff) mid_diff = d;
+        }
+    for (int py = 0; py < 21; py++)
+      for (int px_x = 0; px_x < W3; px_x++)
+        for (int ch = 0; ch < 3; ch++) {
+          int d = abs((int)pxw[0][((size_t)py * W3 + (size_t)px_x) * 4 + ch] - (int)pxw[1][((size_t)py * W3 + (size_t)px_x) * 4 + ch]);
+          if (d > out_diff) out_diff = d;
+        }
+    int side[4] = {0, 0, 0, 0};
+    for (int py = 33; py < 42; py++)
+      for (int px_x = 222; px_x < 261; px_x++) {
+        const uint8_t *c = pxw[2] + ((size_t)py * W3 + (size_t)px_x) * 4;
+        int yellow = c[2] + 30 <= (c[0] < c[1] ? c[0] : c[1]);
+        int cyan = c[0] + 30 <= (c[1] < c[2] ? c[1] : c[2]);
+        side[px_x < 241 ? 0 : 2] += yellow;
+        side[px_x < 241 ? 1 : 3] += cyan;
+      }
+    int disp_ok = (lip[1] >= 150) && (lip[1] >= 3 * lip[0]) && (mid[0] == 0) && (mid[1] == 0) &&
+                  (mid_diff <= 2) && (out_diff == 0) &&
+                  (side[0] >= 20) && (side[1] == 0) && (side[2] == 0) && (side[3] >= 20);
+    printf("  [%s] V9-Tab-Wide-Dispersion Role 4: lip=(%d,%d) mid=(%d,%d) mid_diff=%d out_diff=%d sides=(%d,%d,%d,%d)\n",
+           disp_ok ? "PASS" : "FAIL", lip[0], lip[1], mid[0], mid[1], mid_diff, out_diff, side[0], side[1], side[2], side[3]);
+    ok &= disp_ok;
+  }
+
   // V9-E: Switch half-press p = 0.5 / 0.6 / 1.0 (no pinchWeight collapse at p=0.5)
   {
     const double ps[3] = { 0.5, 0.6, 1.0 };

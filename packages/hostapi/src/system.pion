@@ -3,10 +3,10 @@
 // target: native
 // mbt2pion_commit: 56d114a36012e822fbda8938ddcf998f3eca5211
 // toolchain_lock: unpinned
-// source_commit: 06b51f9732f0ca4a02f08024378c4d36c4104483
+// source_commit: 774921c64ed4d9846cb87148d636bede9764ba46
 // api_map_sha256: none
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: dc406a0d50e8b4f5c80a28adddd10efec2f15ef6e43707ef77a7a0f0eef85a88
+// abi-sha256: 2f08d4367ad2158619b30861c30061564d2745fd062bafde7be3a63b0d498bf1
 
 import "mbt_compat"
 
@@ -159,14 +159,12 @@ pub fn Hinge::__mbt_debug_repr(self : Hinge) -> mbt_compat::MbtDebugRepr {
 pub fn Hinge::to_string(self : Hinge) -> String {
   let logger = StringBuilder()
   let __mbt_show_run : () -> Unit = fn() -> Unit {
-    logger.write_string(
-      match self {
-        Hinge::NoHinge => "NoHinge"
-        Hinge::Closed => "Closed"
-        Hinge::Half => "Half"
-        Hinge::Open => "Open"
-      },
-    )
+    logger.write_string(match self {
+      Hinge::NoHinge => "NoHinge"
+      Hinge::Closed => "Closed"
+      Hinge::Half => "Half"
+      Hinge::Open => "Open"
+    })
   }
   __mbt_show_run()
   logger.to_string()
@@ -187,7 +185,7 @@ pub fn system_said(json : String) -> Array[SystemSaid] {
   }
   let text = fn(o : mbt_compat::OrderedMap[String, mbt_compat::MbtJson], k : String) {
     match o.get(k) {
-      Some(.String(s)) => s
+      Some(mbt_compat::MbtJson::String(s)) => s
       _ => ""
     }
   }
@@ -227,7 +225,7 @@ pub fn system_said(json : String) -> Array[SystemSaid] {
         _ => NoHinge
       }
       let divisions = []
-      if f.get("divisions") is Option::Some(Array(list)) {
+      if f.get("divisions") is Some(.Array(list)) {
         for d in list {
           if d is .Object(r) {
             divisions.push((number(r, "x"), number(r, "y"), number(r, "w"), number(r, "h")))
@@ -243,7 +241,7 @@ pub fn system_said(json : String) -> Array[SystemSaid] {
     _ => ()
   }
   match m.get("install") {
-    Option::Some(.Object(i)) if i.get("allow") is Option::Some(.True) => out.push(SystemSaid::InstallAllow(text(i, "name")))
+    Option::Some(.Object(i)) if i.get("allow") is Some(.True) => out.push(SystemSaid::InstallAllow(text(i, "name")))
     Option::Some(.Object(i)) => out.push(SystemSaid::InstallFailed(text(i, "name"), text(i, "error")))
     _ => ()
   }
@@ -266,12 +264,12 @@ pub fn system_said(json : String) -> Array[SystemSaid] {
   match m.get("nav") {
     Option::Some(String(id)) => {
       match m.get("at") {
-        __mbt_mc_14 => match __mbt_mc_14 { Option::Some(mbt_compat::MbtJson::Array(__mbt_ap_13)) => if __mbt_ap_13.length() == 4 { let __mbt_el_15 = __mbt_ap_13[0]; let __mbt_el_16 = __mbt_ap_13[1]; let __mbt_el_17 = __mbt_ap_13[2]; let __mbt_el_18 = __mbt_ap_13[3]; match (__mbt_el_15, __mbt_el_16, __mbt_el_17, __mbt_el_18) { (mbt_compat::MbtJson::Number(__mbt_pb_x_9, _), mbt_compat::MbtJson::Number(__mbt_pb_y_10, _), mbt_compat::MbtJson::Number(__mbt_pb_w_11, _), mbt_compat::MbtJson::Number(__mbt_pb_h_12, _)) => { let x = __mbt_pb_x_9; let y = __mbt_pb_y_10; let w = __mbt_pb_w_11; let h = __mbt_pb_h_12; {
+        __mbt_mc_15 => match __mbt_mc_15 { Option::Some(mbt_compat::MbtJson::Array(__mbt_ap_14)) => if __mbt_ap_14.length() == 4 { let __mbt_el_16 = __mbt_ap_14[0]; let __mbt_el_17 = __mbt_ap_14[1]; let __mbt_el_18 = __mbt_ap_14[2]; let __mbt_el_19 = __mbt_ap_14[3]; match (__mbt_el_16, __mbt_el_17, __mbt_el_18, __mbt_el_19) { (mbt_compat::MbtJson::Number(__mbt_pb_x_10, _), mbt_compat::MbtJson::Number(__mbt_pb_y_11, _), mbt_compat::MbtJson::Number(__mbt_pb_w_12, _), mbt_compat::MbtJson::Number(__mbt_pb_h_13, _)) => { let x = __mbt_pb_x_10; let y = __mbt_pb_y_11; let w = __mbt_pb_w_12; let h = __mbt_pb_h_13; {
           nav_tapped_at[0] = x
           nav_tapped_at[1] = y
           nav_tapped_at[2] = w
           nav_tapped_at[3] = h
-        } }, _ => match __mbt_mc_14 { _ => () } } } else { match __mbt_mc_14 { _ => () } }, _ => match __mbt_mc_14 { _ => () } }
+        } }, _ => match __mbt_mc_15 { _ => () } } } else { match __mbt_mc_15 { _ => () } }, _ => match __mbt_mc_15 { _ => () } }
       }
       out.push(SystemSaid::NavTapped(id))
     }

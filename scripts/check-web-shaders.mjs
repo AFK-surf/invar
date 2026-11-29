@@ -991,6 +991,55 @@ function buildHtmlPage(programs) {
           'edgeDiff==0, barMin<120, span1>=1.08*span0');
       }
 
+      // V9-Tab-Wide-Dispersion: Role 4 over vertical dark strokes reaching under its top lip. At chroma 0.04 the lip
+      // parts colours by a hair; at 0.16 (tab_lens_dispersion) it enters the lifted-lens dispersion branch: many times
+      // more coloured pixels along the top lip, zero in the lens interior, zero outside the lens, and a single stroke's
+      // yellow copies appear only to its left while cyan copies appear only to its right.
+      {
+        const bgStrokes = (x, y) => {
+          if (y >= 1.5 && y <= 12.0) {
+            for (let k = 0; k < 12; k++) {
+              const sx = 45.0 + k * 6.0;
+              if (x >= sx && x <= sx + 1.0) return [26, 26, 26];
+            }
+          }
+          return [246, 244, 240];
+        };
+        const bgSingle = (x, y) => (y >= 1.5 && y <= 12.0 && x >= 80.0 && x <= 81.0) ? [26, 26, 26] : [246, 244, 240];
+        const mkGlass = (chroma) => ({ x: 35, y: 9, w: 90, h: 62, r: 31, blurSlot: -64.0, rim: 1, bezel: 13.5, refract: 13.5, chroma });
+        const d0 = run2D(160, 100, 3, bgStrokes, mkGlass(0.04));
+        const d1 = run2D(160, 100, 3, bgStrokes, mkGlass(0.16));
+        const d2 = run2D(160, 100, 3, bgSingle, mkGlass(0.16));
+        const spread = (c) => Math.max(c[0], c[1], c[2]) - Math.min(c[0], c[1], c[2]);
+        const lip = [0, 0], mid = [0, 0];
+        let midDiff = 0, outDiff = 0;
+        for (const [idx, img] of [[0, d0], [1, d1]]) {
+          for (let py = 27; py < 45; py++) for (let px = 126; px < 354; px++) if (spread(img.at(px, py)) >= 48) lip[idx]++;
+          for (let py = 84; py < 156; py++) for (let px = 180; px < 300; px++) if (spread(img.at(px, py)) >= 48) mid[idx]++;
+        }
+        for (let py = 84; py < 156; py++) for (let px = 180; px < 300; px++) {
+          const a = d0.at(px, py), b = d1.at(px, py);
+          for (let ch = 0; ch < 3; ch++) midDiff = Math.max(midDiff, Math.abs(a[ch] - b[ch]));
+        }
+        for (let py = 0; py < 21; py++) for (let px = 0; px < d0.w; px++) {
+          const a = d0.at(px, py), b = d1.at(px, py);
+          for (let ch = 0; ch < 3; ch++) outDiff = Math.max(outDiff, Math.abs(a[ch] - b[ch]));
+        }
+        const side = [0, 0, 0, 0];
+        for (let py = 33; py < 42; py++) for (let px = 222; px < 261; px++) {
+          const c = d2.at(px, py);
+          const yellow = c[2] + 30 <= Math.min(c[0], c[1]) ? 1 : 0;
+          const cyan = c[0] + 30 <= Math.min(c[1], c[2]) ? 1 : 0;
+          side[px < 241 ? 0 : 2] += yellow;
+          side[px < 241 ? 1 : 3] += cyan;
+        }
+        const dispOk = lip[1] >= 150 && lip[1] >= 3 * lip[0] && mid[0] === 0 && mid[1] === 0 &&
+          midDiff <= 2 && outDiff === 0 && side[0] >= 20 && side[1] === 0 && side[2] === 0 && side[3] >= 20;
+        pushVec('V9-Tab-Wide-Dispersion (role4 chroma=0.16: lip prism, crystal interior, yellow-left/cyan-right)', dispOk,
+          [lip[0], lip[1], mid[0], mid[1], midDiff, outDiff, ...side],
+          'lip1>=150 & >=3*lip0, mid==0, midDiff<=2, outDiff==0, side=[>=20,0,0,>=20]');
+      }
+
       // V10: Regular Glass Light AA & Dark Rim Gate (@2x, R=24pt)
       {
         gl.uniform2f(u('u_glight'), 1.0, 0.0);
@@ -1672,7 +1721,7 @@ function buildHtmlPage(programs) {
     }
 
     report = {
-      ok: passed === programs.length && drawPassed === drawChecks.length && drawChecks.length > 0 && vectorsPassed === vectorResults.length && vectorResults.length === 17,
+      ok: passed === programs.length && drawPassed === drawChecks.length && drawChecks.length > 0 && vectorsPassed === vectorResults.length && vectorResults.length === 18,
       passed,
       total: programs.length,
       drawPassed,

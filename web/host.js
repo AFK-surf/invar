@@ -1563,6 +1563,7 @@
       float dropHairline = 0.0;
       float pressAmt = 0.0;
       float menAA = 0.0;
+      float tabRimS = 0.0;
       if (is_drop) {
         pressAmt = clamp(v_c2.x, 0.0, 1.0);
         dropHairline = (1.0 - smoothstep(0.18, 0.62, inward)) * pressAmt;
@@ -1586,7 +1587,59 @@
       }
       vec3 refractColor;
       if (isModernDrop) {
-        if (abs(v_pad.z) > 0.001 && snellSLip > 0.15 && pressAmt > 0.001) {
+        // Lifted tab-bar lens (role 4, chroma > 0.04), fitted directly to real iOS 27.0 _UILiquidLensView 3x captures:
+        // - Backdrop pass (ClearGlassView) uses pure isotropic zero-at-boundary strictly-monotonic bell magBell
+        //   (0 at rimD=0 -> +5.3pt peak at rimD=7.8pt -> 0 at rimD=17.5pt; max slope < 1.0): guarantees C0 zero-gap
+        //   upward/downward tab-bar border junction and exact 0.000pt flat crystal interior (rimD >= 17.5pt). Active
+        //   icons sit above in their own content_lens (kind == 8) pass for pure outward contour magnification.
+        // - Refined subtle chromatic dispersion: silky pastel prism on top/bottom lips, whisper-light on curved sides.
+        float rimS = isRoleTab ? clamp((abs(v_pad.z) - 0.04) / 0.12, 0.0, 1.0) * droplet : 0.0;
+        tabRimS = rimS;
+        float rimW = (rimS > 0.0 && pressAmt > 0.001 && d < 0.25) ? 1.0 - smoothstep(-0.25, 0.25, d) : 0.0;
+        if (rimW > 0.0) {
+          float rimHs = halfMinor / 36.6;
+          float rimD = inward / max(rimHs, 0.001);
+          #if ONE_KIND == 13
+          vec2 rimLo = v_rect.xy;
+          vec2 rimHi = v_rect.xy + v_rect.zw;
+          #else
+          vec2 rimLo = (k <= 0.0) ? v_rect.xy : u_gb.xy;
+          vec2 rimHi = (k <= 0.0) ? (v_rect.xy + v_rect.zw) : u_gb.zw;
+          #endif
+          vec2 rimOut = p - (rimLo + rimHi) * 0.5;
+          float rimOutL = length(rimOut);
+          vec2 rimNv = rimOutL > 0.001 ? normalize(mix(surfaceNormal, rimOut / rimOutL, 0.3)) : surfaceNormal;
+          vec2 rimT = vec2(rimNv.y, -rimNv.x);
+          float uRim = clamp(rimD / 17.5, 0.0, 1.0);
+          float magBell = (uRim > 0.0 && uRim < 1.0) ? (39.0 * pow(uRim, 1.30) * pow(1.0 - uRim, 1.60)) : 0.0;
+          vec2 rimDisp = rimNv * (magBell * rimHs * pressAmt);
+          float rimM = clamp(0.115 * rimD - 0.08, 0.0, 1.0);
+          vec2 rimQ0 = p + rimDisp;
+          vec3 rimMid = backdrop(mix(sampleBase + disp, rimQ0, rimS));
+          refractColor = rimMid;
+          if (rimM < 1.0) {
+            float sideScale = 0.20 + 0.80 * rimNv.y * rimNv.y;
+            float wR0 = 0.085; float wG0 = 0.380; float wB0 = 0.085;
+            vec3 rimAcc = rimMid * vec3(wR0, wG0, wB0);
+            float sumR = wR0; float sumG = wG0; float sumB = wB0;
+            for (int rk = 1; rk <= 6; rk++) {
+              float u = float(rk) / 6.0;
+              float wO = 0.05 + 0.36 * u;
+              float wG = max(0.0, 0.24 * (1.0 - u / 0.72));
+              float tOff = u * 4.9 * sideScale * rimHs * pressAmt;
+              float nOff = u * 0.42 * sideScale * rimHs * pressAmt;
+              vec2 qA = p + rimDisp + rimNv * nOff + rimT * tOff;
+              vec2 qB = p + rimDisp - rimNv * nOff - rimT * tOff;
+              vec3 cA = backdrop(mix(sampleBase + disp, qA, rimS));
+              vec3 cB = backdrop(mix(sampleBase + disp, qB, rimS));
+              rimAcc += vec3(cA.r * wO, (cA.g + cB.g) * wG, cB.b * wO);
+              sumR += wO; sumG += 2.0 * wG; sumB += wO;
+            }
+            rimAcc /= vec3(sumR, sumG, sumB);
+            refractColor = mix(rimAcc, rimMid, rimM);
+          }
+          if (rimW < 1.0) refractColor = mix(backdrop(sampleBase + disp), refractColor, rimW);
+        } else if (abs(v_pad.z) > 0.001 && snellSLip > 0.15 && pressAmt > 0.001) {
           float dispR = mb_droplet_snell(inward, rawAmount, halfMinor, dropRole, 1.47).x * shortening;
           float dispB = mb_droplet_snell(inward, rawAmount, halfMinor, dropRole, 1.58).x * shortening;
           float caW = smoothstep(0.15, 1.20, snellSLip) * clamp(abs(v_pad.z) / 0.04, 0.0, 1.0) * droplet;
@@ -2014,7 +2067,12 @@
                            clearVeilC);
         float dirLobe = pow(max(1.0 - tangency, 0.0), mix(0.85, 1.35, clearVeilC));
         float lobe = mix(mix(0.30, 0.08, clearVeilC), 1.0, dirLobe);
+        #if MB_HAS_DROPLET
+        float tabRimAmt = droplet * (isRoleTab ? clamp((abs(v_pad.z) - 0.04) / 0.12, 0.0, 1.0) : 0.0);
+        float glintGain = max(0.58 * clearVeilC, 0.44 * tabRimAmt);
+        #else
         float glintGain = 0.58 * clearVeilC;
+        #endif
         float glint = clamp(v_c2.x * glintGain * lobe * glintProfile + spot * 0.08 * glintProfile, 0.0, 1.0) * (1.0 - regMix);
         float resLum = luma(result);
         vec3 glintTarget = vec3(glintLum) + result * glintFaceGain + (result - vec3(resLum)) * glintVib;
@@ -2145,39 +2203,51 @@
         vec3 dropRes = clamp(refractColor + vec3(liftGain * pressAmt * (1.0 - backdropLuma)), 0.0, 1.0);
         float domeScale = clamp(v_rect.w / 38.4, 0.80, 1.35);
         float sizeGate = smoothstep(28.0, 36.0, v_rect.w);
-        float roleVol = isRoleSeg ? 0.65 : (isRoleTab ? mix(0.35, 0.90, brightBg) : 1.0);
+        float roleVol = isRoleSeg ? 0.65 : (isRoleTab ? mix(0.32, 0.30, brightBg) : 1.0);
         float upperFace = smoothstep(-0.15, 0.85, -surfaceNormal.y);
         float qTop = (inward - 8.5 * domeScale) / (6.2 * domeScale);
         float topEnv = exp(-qTop * qTop) * upperFace * smoothstep(0.55, 1.80, inward);
         dropRes *= (1.0 - mix(0.20, 0.082, brightBg) * roleVol * sizeGate * pressAmt * topEnv);
         float sideArc = pow(max(abs(surfaceNormal.x), 0.0), 1.6);
         float sideEnv = exp(-max(inward - 1.5, 0.0) / 4.2) * smoothstep(0.25, 1.20, inward);
-        dropRes *= (1.0 - mix(0.16, 0.065, brightBg) * (isRoleSeg ? 0.55 : (isRoleTab ? mix(0.25, 0.70, brightBg) : 1.0)) * sizeGate * pressAmt * sideArc * sideEnv);
+        dropRes *= (1.0 - mix(0.16, 0.065, brightBg) * (isRoleSeg ? 0.55 : (isRoleTab ? mix(0.25, 0.28, brightBg) : 1.0)) * sizeGate * pressAmt * sideArc * sideEnv);
         float lowerFace = smoothstep(0.10, 0.85, surfaceNormal.y);
         float lowEnv = exp(-max(inward - 2.0, 0.0) / 5.5) * smoothstep(0.50, 1.60, inward);
         dropRes = clamp(dropRes + vec3(mix(0.032, 0.025, brightBg) * lowerFace * lowEnv * (isRoleSeg ? 0.45 : (isRoleTab ? mix(0.30, 0.60, brightBg) : 1.0)) * sizeGate * pressAmt), 0.0, 1.0);
-        // Stage A: Razor-sharp inner 3D specular rim
+        // iOS 27 3D crystal dome volume for lifted tab lens (1.4..13.5pt bevel wall + lower caustic; flat center >= 18pt):
+        // silky translucent thickness shading strictly in the 1.4..13.5pt bevel wall + luminous lower caustic bounce;
+        // flat center plateau (>= 18pt) stays 100% pure optical transparent glass (zero brightness shift, midDiff == 0).
+        if (isRoleTab && tabRimS > 0.001 && pressAmt > 0.001 && inward < 14.0) {
+          float wallBand = smoothstep(1.4, 4.2, inward) * (1.0 - smoothstep(8.2, 13.5, inward));
+          float dirShade = mix(0.38, 1.0, smoothstep(-0.55, 0.75, -surfaceNormal.y) * 0.62 + 0.38 * abs(surfaceNormal.x));
+          dropRes *= (1.0 - mix(0.14, 0.036, brightBg) * wallBand * dirShade * pressAmt * tabRimS);
+          float botGlow = smoothstep(0.15, 0.90, surfaceNormal.y) * smoothstep(0.8, 2.6, inward) * (1.0 - smoothstep(5.0, 11.0, inward));
+          dropRes = clamp(dropRes + vec3(mix(0.044, 0.026, brightBg) * botGlow * pressAmt * tabRimS), 0.0, 1.0);
+        }
+        // Stage A: Razor-thin inner 3D crystal specular rim (0.9pt crisp white crescent)
         if (pressAmt > 0.001 && inward < 12.0) {
           float litTop = max(-surfaceNormal.y, 0.0);
           float litBot = max(surfaceNormal.y, 0.0);
-          float lobeFloor = isRoleTab ? 0.10 : 0.05;
+          float lobeFloor = isRoleTab ? mix(0.10, 0.28, tabRimS) : 0.05;
           float dirLobe = 0.96 * (litTop * litTop * litTop) + 1.00 * (litBot * litBot * litBot) + lobeFloor;
           float rimStart = isRoleSw ? 0.60 : 0.45;
           float rimPeak  = isRoleSw ? 0.95 : 0.75;
           float rimRise = smoothstep(rimStart, rimPeak, inward);
           float rimInset = max(inward - rimPeak, 0.0);
-          float rimEnv = rimRise * (0.90 * exp(-rimInset / 0.38) + 0.14 * exp(-rimInset / 1.50));
-          float rimStr = (isRoleTab ? mix(0.28, 0.34, brightBg) : mix(0.24, 0.14, brightBg)) * dirLobe * rimEnv * pressAmt;
+          float rimEnv = rimRise * (0.90 * exp(-rimInset / 0.36) + 0.12 * exp(-rimInset / 1.15));
+          float tabRimBoost = isRoleTab ? mix(0.28, 0.52, tabRimS) : 0.24;
+          float tabRimBright = isRoleTab ? mix(0.34, 0.58, tabRimS) : 0.14;
+          float rimStr = mix(tabRimBoost, tabRimBright, brightBg) * dirLobe * rimEnv * pressAmt;
           dropRes = mix(dropRes, vec3(1.0), clamp(rimStr, 0.0, 1.0));
         }
-        // Stage B: Slim Apple-exact closed-form analytic 3D bevel wall
+        // Stage B: Slim Apple-exact closed-form analytic 3D bevel wall (precision pearl-silver lip Y~214 on light, never thick black border)
         float across = pow(max(1.0 - surfaceNormal.y * surfaceNormal.y, 0.0), 1.35);
         float invS = 1.0 / max(u_scale, 1.0);
         float hsWall = clamp(halfMinor / 19.2, 0.72, 1.25);
-        float w0_top = (isRoleSw ? 0.30 : (isRoleTab ? mix(0.18, 0.26, brightBg) : 0.24)) * hsWall;
-        float w0_side = isRoleTab ? max(0.30 * hsWall, 1.10 * invS) : max(0.52 * hsWall, 1.55 * invS);
+        float w0_top = (isRoleSw ? 0.30 : (isRoleTab ? mix(0.18, 0.20, brightBg) : 0.24)) * hsWall;
+        float w0_side = isRoleTab ? max(0.24 * hsWall, 0.95 * invS) : max(0.52 * hsWall, 1.55 * invS);
         float w0_eff = mix(w0_top, w0_side, across);
-        float L_eff  = (isRoleTab ? mix(mix(0.08, 0.16, across), mix(0.13, 0.16, across), brightBg) : mix(0.12, 0.42, across)) * hsWall;
+        float L_eff  = (isRoleTab ? mix(mix(0.08, 0.13, across), mix(0.10, 0.13, across), brightBg) : mix(0.12, 0.42, across)) * hsWall;
         float wallCov = mb_bevel_cov(sd_px, u_scale, w0_eff, L_eff);
         float wallRaw = clamp(wallCov / max(materialAlpha, 0.001), 0.0, 1.0);
         float wallBlend = wallRaw * (isRoleTab ? 0.82 : 0.94) * pressAmt;
@@ -2187,16 +2257,18 @@
           float envChroma = max(envBg.r, max(envBg.g, envBg.b)) - min(envBg.r, min(envBg.g, envBg.b));
           float brightEnv = smoothstep(0.35, 0.75, envY);
           float satEnv = smoothstep(0.10, 0.35, envChroma);
-          float wallMix = isRoleTab ? (wallRaw * mix(0.62, 0.92, brightEnv) * pressAmt) : wallBlend;
-          float neutralMul = isRoleTab ? mix(0.50, mix(0.79, 0.72, across), brightEnv) : mix(0.26, mix(0.80, 0.72, across), brightEnv);
+          float wallMix = isRoleTab ? (wallRaw * mix(mix(0.62, 0.56, tabRimS), mix(0.92, 0.76, tabRimS), brightEnv) * pressAmt) : wallBlend;
+          float tabMulDark = mix(0.50, 0.62, tabRimS);
+          float tabMulBright = mix(mix(0.79, 0.72, across), mix(0.84, 0.79, across), tabRimS);
+          float neutralMul = isRoleTab ? mix(tabMulDark, tabMulBright, brightEnv) : mix(0.26, mix(0.80, 0.72, across), brightEnv);
           vec3 neutralTint = envBg * neutralMul;
-          vec3 satTint = pow(max(envBg, vec3(0.0001)), vec3(1.25)) * 0.72;
+          vec3 satTint = pow(max(envBg, vec3(0.0001)), vec3(1.25)) * mix(0.72, 0.84, isRoleTab ? tabRimS : 0.0);
           dropRes = mix(dropRes, mix(neutralTint, satTint, satEnv), wallMix);
         }
         // Stage C: Segmented prismatic edge dispersion AFTER Stage B
         if (pressAmt > 0.001 && inward < 12.0 && abs(v_pad.z) > 0.005) {
           float chromaGate = smoothstep(0.005, 0.04, abs(v_pad.z));
-          float pBand = smoothstep(0.45, 0.75, inward) * (1.0 - smoothstep(1.35, 2.20, inward)) * pressAmt * chromaGate;
+          float pBand = smoothstep(0.45, 0.75, inward) * (1.0 - smoothstep(1.35, 2.20, inward)) * pressAmt * chromaGate * (1.0 - tabRimS);
           float hw = smoothstep(0.35, 0.85, abs(surfaceNormal.x));
           vec3 pDark = mix(vec3(-0.025, 0.015, 0.045), vec3(0.048, 0.012, -0.032), hw);
           vec3 pLight = mix(vec3(-0.085, 0.0, 0.0), vec3(-0.015, -0.075, -0.135), hw);
@@ -2303,7 +2375,11 @@
         vec2 surfaceNormal = gradLen > 0.0001 ? grad / gradLen : vec2(0.0, 0.0);
         float shortening = sqrt(clamp(gradLen, 0.0, 1.0));
         float bevelX = 1.0 - clamp(inward / bevel, 0.0, 1.0);
-        float mag = amount * (1.0 - sqrt(max(1.0 - bevelX * bevelX, 0.0))) * shortening;
+        // Sharp optical contour lenses (blur == 0, e.g. lifted tab lens icons) use a strictly monotonic quadratic
+        // profile (max |dmag/dinw| = 2*amount/bevel < 1) so thin icon strokes magnify smoothly along the glass contour
+        // without ever folding backwards or detaching at inward -> 0; defocused morph lenses keep the spherical curve.
+        float curve = (v_p.w <= 0.05) ? (bevelX * bevelX) : (1.0 - sqrt(max(1.0 - bevelX * bevelX, 0.0)));
+        float mag = amount * curve * shortening;
         disp = surfaceNormal * (-mag);
       }
       vec2 uv = (p + disp) * u_map.xy + u_map.zw;
