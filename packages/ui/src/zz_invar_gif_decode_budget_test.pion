@@ -1,0 +1,1298 @@
+// Regression tests for animated GIF decode storm elimination, per-frame catch-up pixel budgeting,
+// disposal-2/3 bit-exact skipping, multi-GIF fairness, fail-open intermediate publishing, and LZW/MBRAWPRE parity.
+
+import "mbt_compat"
+import "signals"
+import "view"
+
+///|
+fn gif_test_assert_opt_bytes_eq(got : Option[Bytes], want : Bytes, label : String) -> Unit {
+  match got {
+    Some(b) => debug_assert(mbt_compat::bytes_eq(b, want), "\{label}: bytes mismatch")
+    Option::None => debug_assert(false, "\{label}: expected Some(bytes), got None")
+  }
+}
+
+///|
+fn gif_test_lzw_coded(indices : Array[Int], min_code : Int, out : Array[Byte]) -> Unit {
+  let clear = 1 << min_code
+  let end = clear + 1
+  let table : mbt_compat::OrderedMap[Int, Int] = mbt_compat::ordered_map_new()
+  let mut size = min_code + 1
+  let mut next = end + 1
+  let mut acc = 0
+  let mut bits = 0
+  let bytes : Array[Byte] = []
+  let emit = fn(code : Int) {
+    acc = acc | (code << bits)
+    bits = bits + size
+    while bits >= 8 {
+      bytes.push((acc & 0xFF).to_byte())
+      acc = acc >> 8
+      bits = bits - 8
+    }
+  }
+  emit(clear)
+  let mut cur = indices[0]
+  for i in 1..<indices.length() {
+    let k = indices[i]
+    let key = cur * 256 + k
+    match table.get(key) {
+      Some(c) => cur = c
+      Option::None => {
+        emit(cur)
+        if next < 4096 {
+          table.set(key, next)
+          next = next + 1
+          if next > (1 << size) && size < 12 {
+            size = size + 1
+          }
+        } else {
+          emit(clear)
+          table.clear()
+          size = min_code + 1
+          next = end + 1
+        }
+        cur = k
+      }
+    }
+  }
+  emit(cur)
+  emit(end)
+  if bits > 0 {
+    bytes.push((acc & 0xFF).to_byte())
+  }
+  let mut at = 0
+  while at < bytes.length() {
+    let n = imin(255, bytes.length() - at)
+    out.push(n.to_byte())
+    for i in at..<(at + n) {
+      out.push(bytes[i])
+    }
+    at = at + n
+  }
+  out.push(0.to_byte())
+}
+
+///|
+struct GifTestMadeFrame {
+  x : Int
+  y : Int
+  w : Int
+  h : Int
+  disposal : Int
+  transparent : Int
+  delay : Int
+  local_colors : Int
+  interlaced : Bool
+  index : (Int, Int) -> Int
+}
+
+///|
+fn gif_test_many_ways_gif() -> Bytes {
+  let frames : Array[GifTestMadeFrame] = [
+    GifTestMadeFrame::{ x: 0, y: 0, w: 8, h: 6, disposal: 1, transparent: -1, delay: 10, local_colors: 0, interlaced: false, index: fn(x, y) { (x + y) % 4 } },
+    GifTestMadeFrame::{ x: 2, y: 1, w: 4, h: 3, disposal: 2, transparent: 0, delay: 5, local_colors: 0, interlaced: false, index: fn(x, y) { (x * y) % 4 } },
+    GifTestMadeFrame::{ x: 1, y: 2, w: 5, h: 3, disposal: 3, transparent: -1, delay: 7, local_colors: 8, interlaced: true, index: fn(x, y) { (x + 2 * y) % 8 } },
+    GifTestMadeFrame::{ x: 0, y: 0, w: 3, h: 6, disposal: 0, transparent: 1, delay: 3, local_colors: 0, interlaced: true, index: fn(x, y) { (x + 3 * y) % 4 } },
+    GifTestMadeFrame::{ x: 6, y: 3, w: 4, h: 3, disposal: 3, transparent: -1, delay: 1, local_colors: 0, interlaced: false, index: fn(x, y) { (3 * x + y) % 4 } },
+    GifTestMadeFrame::{ x: 3, y: 0, w: 2, h: 2, disposal: 2, transparent: -1, delay: 8, local_colors: 2, interlaced: false, index: fn(x, y) { (x + y) % 2 } },
+  ]
+  let out : Array[Byte] = []
+  for b in [71.to_byte(), 73.to_byte(), 70.to_byte(), 56.to_byte(), 57.to_byte(), 97.to_byte()] {
+    out.push(b)
+  }
+  let u16 = fn(v : Int) {
+    out.push((v & 0xFF).to_byte())
+    out.push((v >> 8).to_byte())
+  }
+  u16(8)
+  u16(6)
+  out.push(0x81.to_byte())
+  out.push(0.to_byte())
+  out.push(0.to_byte())
+  for c in [0x102030, 0xF04010, 0x20C040, 0x3050E0] {
+    out.push((c >> 16).to_byte())
+    out.push(((c >> 8) & 0xFF).to_byte())
+    out.push((c & 0xFF).to_byte())
+  }
+  for f in frames {
+    out.push(0x21.to_byte())
+    out.push(0xF9.to_byte())
+    out.push(0x04.to_byte())
+    out.push(((f.disposal << 2) | (if f.transparent >= 0 { 1 } else { 0 })).to_byte())
+    u16(f.delay)
+    out.push((if f.transparent >= 0 { f.transparent } else { 0 }).to_byte())
+    out.push(0.to_byte())
+    out.push(0x2C.to_byte())
+    u16(f.x)
+    u16(f.y)
+    u16(f.w)
+    u16(f.h)
+    let bits = if f.local_colors == 8 { 3 } else if f.local_colors == 4 { 2 } else { 1 }
+    let lf = (if f.local_colors > 0 { 0x80 | (bits - 1) } else { 0 }) | (if f.interlaced { 0x40 } else { 0 })
+    out.push(lf.to_byte())
+    for c in 0..<f.local_colors {
+      out.push(((c * 37 + 11) & 0xFF).to_byte())
+      out.push(((c * 91 + 5) & 0xFF).to_byte())
+      out.push(((200 - c * 23) & 0xFF).to_byte())
+    }
+    let min_code = if f.local_colors == 8 { 3 } else { 2 }
+    out.push(min_code.to_byte())
+    let indices : Array[Int] = []
+    for y in interlace_rows(f.h, f.interlaced) {
+      for x in 0..<f.w {
+        indices.push((f.index)(x, y))
+      }
+    }
+    gif_test_lzw_coded(indices, min_code, out)
+  }
+  out.push(0x3B.to_byte())
+  mbt_compat::bytes_from_array(out)
+}
+
+///|
+fn gif_test_many_frames_gif(w : Int, h : Int, count : Int) -> Bytes {
+  let out : Array[Byte] = [
+    71.to_byte(), 73.to_byte(), 70.to_byte(), 56.to_byte(), 57.to_byte(), 97.to_byte(),
+    (w & 0xFF).to_byte(), ((w >> 8) & 0xFF).to_byte(),
+    (h & 0xFF).to_byte(), ((h >> 8) & 0xFF).to_byte(),
+    0x80.to_byte(), 0.to_byte(), 0.to_byte(),
+    0xFF.to_byte(), 0.to_byte(), 0.to_byte(), 0.to_byte(), 0.to_byte(), 0xFF.to_byte(),
+  ]
+  for k in 0..<count {
+    let code = if k % 2 == 0 { 0x44.to_byte() } else { 0x4C.to_byte() }
+    for b in [
+      0x21.to_byte(), 0xF9.to_byte(), 0x04.to_byte(), 0.to_byte(), 0x0A.to_byte(), 0.to_byte(), 0.to_byte(), 0.to_byte(),
+      0x2C.to_byte(), 0.to_byte(), 0.to_byte(), 0.to_byte(), 0.to_byte(), 0x01.to_byte(), 0.to_byte(), 0x01.to_byte(), 0.to_byte(), 0.to_byte(),
+      0x02.to_byte(), 0x02.to_byte(), code, 0x01.to_byte(), 0.to_byte(),
+    ] {
+      out.push(b)
+    }
+  }
+  out.push(0x3B.to_byte())
+  mbt_compat::bytes_from_array(out)
+}
+
+///|
+/// A GIF of `w` by `h` with `count` full-canvas frames (100 ms each, disposal 1) so each frame has `cost_px = w * h`.
+fn gif_test_full_rect_frames_gif(w : Int, h : Int, count : Int) -> Bytes {
+  let out : Array[Byte] = [
+    71.to_byte(), 73.to_byte(), 70.to_byte(), 56.to_byte(), 57.to_byte(), 97.to_byte(),
+    (w & 0xFF).to_byte(), ((w >> 8) & 0xFF).to_byte(),
+    (h & 0xFF).to_byte(), ((h >> 8) & 0xFF).to_byte(),
+    0x80.to_byte(), 0.to_byte(), 0.to_byte(),
+    0xFF.to_byte(), 0.to_byte(), 0.to_byte(), 0.to_byte(), 0.to_byte(), 0xFF.to_byte(),
+  ]
+  for k in 0..<count {
+    let idx = mbt_compat::arr_makei(w * h, fn(i) { (i + k) & 1 })
+    for b in [
+      0x21.to_byte(), 0xF9.to_byte(), 0x04.to_byte(), 0x04.to_byte(), 0x0A.to_byte(), 0.to_byte(), 0.to_byte(), 0.to_byte(),
+      0x2C.to_byte(), 0.to_byte(), 0.to_byte(), 0.to_byte(), 0.to_byte(),
+      (w & 0xFF).to_byte(), ((w >> 8) & 0xFF).to_byte(),
+      (h & 0xFF).to_byte(), ((h >> 8) & 0xFF).to_byte(),
+      0.to_byte(), 0x02.to_byte(),
+    ] {
+      out.push(b)
+    }
+    gif_test_lzw_coded(idx, 2, out)
+  }
+  out.push(0x3B.to_byte())
+  mbt_compat::bytes_from_array(out)
+}
+
+///|
+fn gif_test_lzw_decode_ref(data : Array[Byte], min_code : Int, most : Int) -> Array[Int] {
+  let out : Array[Int] = []
+  if min_code < 2 || min_code > 11 {
+    return out
+  }
+  let clear = 1 << min_code
+  let end = clear + 1
+  let prefix = FixedArray::make(4096, -1)
+  let suffix = FixedArray::make(4096, 0)
+  let first = FixedArray::make(4096, 0)
+  for k in 0..<clear {
+    suffix[k] = k
+    first[k] = k
+  }
+  let mut size = min_code + 1
+  let mut next = end + 1
+  let mut prev = -1
+  let mut bits = 0
+  let mut acc = 0
+  let stack = FixedArray::make(4097, 0)
+  let mut i = 0
+  while i < data.length() && out.length() < most {
+    acc = acc | (data[i].to_int() << bits)
+    bits = bits + 8
+    i = i + 1
+    while bits >= size && out.length() < most {
+      let code = acc & ((1 << size) - 1)
+      acc = acc >> size
+      bits = bits - size
+      if code == clear {
+        size = min_code + 1
+        next = end + 1
+        prev = -1
+        continue
+      }
+      if code == end {
+        return out
+      }
+      let known = code < next
+      if !known && (code != next || prev < 0) {
+        return out
+      }
+      let mut c = if known { code } else { prev }
+      let mut top = 0
+      if !known {
+        stack[top] = first[prev]
+        top = top + 1
+      }
+      while c >= 0 && top < 4097 {
+        stack[top] = suffix[c]
+        top = top + 1
+        c = prefix[c]
+      }
+      let head = stack[top - 1]
+      while top > 0 && out.length() < most {
+        top = top - 1
+        out.push(stack[top])
+      }
+      if prev >= 0 && next < 4096 {
+        prefix[next] = prev
+        suffix[next] = head
+        first[next] = first[prev]
+        next = next + 1
+        if next == (1 << size) && size < 12 {
+          size = size + 1
+        }
+      }
+      prev = code
+    }
+  }
+  out
+}
+
+///|
+/// Reference GIF decoder matching the naive full-copy decoder for bit-exact parity verification.
+fn gif_test_frames_ref(data : Bytes) -> Option[GifFrames] {
+  guard gif_screen(data) is Some((w, h, start)) else { return Option::None }
+  let count = gif_frame_count(data)
+  if count == 0 || count > mbt_compat::div_checked_i32(gif_moving_most, w * h) {
+    return Option::None
+  }
+  let n = data.length()
+  let u8 = fn(i : Int) { gif_u8(data, i) }
+  let u16 = fn(i : Int) { u8(i) | (u8(i + 1) << 8) }
+  let global : Array[Int] = []
+  if (u8(10) & 0x80) != 0 {
+    for k in 0..<((start - 13) / 3) {
+      global.push((u8(13 + 3 * k) << 16) | (u8(13 + 3 * k + 1) << 8) | u8(13 + 3 * k + 2))
+    }
+  }
+  let canvas = FixedArray::make(w * h * 4, 0.to_byte())
+  let frames : Array[FixedArray[Byte]] = []
+  let delays : Array[Double] = []
+  let mut delay = 0.0
+  let mut transparent = -1
+  let mut disposal = 0
+  let sub_blocks = fn(p : Int, each : (Int, Int) -> Unit) -> Int {
+    let mut p = p
+    while p < n && data[p] != 0.to_byte() {
+      let len = data[p].to_int()
+      each(p + 1, len)
+      p = p + len + 1
+    }
+    p + 1
+  }
+  let extension = fn(at : Int) {
+    let p = at + 1
+    if u8(at) == 0xF9 && u8(p) >= 4 {
+      let f = u8(p + 1)
+      disposal = (f >> 2) & 7
+      delay = u16(p + 2).to_double() * 10.0
+      transparent = if (f & 1) != 0 { u8(p + 4) } else { -1 }
+    }
+  }
+  let image = fn(at : Int) {
+    let fx = u16(at + 1)
+    let fy = u16(at + 3)
+    let fw = u16(at + 5)
+    let fh = u16(at + 7)
+    let lf = u8(at + 9)
+    let mut p = at + 10
+    let table = if (lf & 0x80) != 0 {
+      let size = 1 << ((lf & 7) + 1)
+      let t : Array[Int] = []
+      for k in 0..<size {
+        t.push((u8(p + 3 * k) << 16) | (u8(p + 3 * k + 1) << 8) | u8(p + 3 * k + 2))
+      }
+      p = p + 3 * size
+      t
+    } else {
+      global
+    }
+    let interlaced = (lf & 0x40) != 0
+    let min_code = u8(p)
+    let lzw : Array[Byte] = []
+    sub_blocks(p + 1, fn(s, len) {
+      for k in 0..<len {
+        if s + k < n {
+          lzw.push(data[s + k])
+        }
+      }
+    }) |> ignore
+    let indices = gif_test_lzw_decode_ref(lzw, min_code, fw * fh)
+    let before : Option[FixedArray[Byte]] = if disposal == 3 { Some(canvas.copy()) } else { Option::None }
+    let rows = interlace_rows(fh, interlaced)
+    for r in 0..<fh {
+      let y = fy + rows[r]
+      if y >= h {
+        continue
+      }
+      for x in 0..<fw {
+        let k = r * fw + x
+        if k >= indices.length() {
+          break
+        }
+        let ci = indices[k]
+        if ci == transparent || ci >= table.length() || fx + x >= w {
+          continue
+        }
+        let rgb = table[ci]
+        let o = (y * w + fx + x) * 4
+        canvas[o] = ((rgb >> 16) & 0xFF).to_byte()
+        canvas[o + 1] = ((rgb >> 8) & 0xFF).to_byte()
+        canvas[o + 2] = (rgb & 0xFF).to_byte()
+        canvas[o + 3] = 255.to_byte()
+      }
+    }
+    frames.push(canvas.copy())
+    delays.push(if delay < 20.0 { gif_least_ms } else { delay })
+    if disposal == 2 {
+      for y in fy..<imin(fy + fh, h) {
+        for x in fx..<imin(fx + fw, w) {
+          let o = (y * w + x) * 4
+          for c in 0..<4 {
+            canvas[o + c] = 0.to_byte()
+          }
+        }
+      }
+    } else if before is Some(was) {
+      was.blit_to(canvas, len=canvas.length())
+    }
+    delay = 0.0
+    transparent = -1
+    disposal = 0
+  }
+  gif_blocks(data, start, extension, image)
+  Some(GifFrames::{ w: w, h: h, frames: frames, delays: delays })
+}
+
+///|
+fn gif_test_made_all(m : GifCycle) -> Bool {
+  for i in 0..<m.made.length() {
+    if !m.made[i] {
+      return false
+    }
+  }
+  true
+}
+
+///|
+fn gif_test_shown_twice(key : String, shown : mbt_compat::Ref[Bool]) -> Tester {
+  Tester::new(
+    fn(c) {
+      if shown.v {
+        c.image(key, w=Size::Px(16.0), h=Size::Px(12.0), fade=false) |> ignore
+        c.image(key, w=Size::Px(40.0), h=Size::Px(30.0), fade=false) |> ignore
+      }
+    },
+    w=100.0,
+    h=100.0,
+  )
+}
+
+///|
+fn gif_test_run_to_frame(t : Tester, m : GifCycle, k : Int, short : Double) -> Unit {
+  let length = m.ends[m.ends.length() - 1]
+  let from = if k == 0 { 0.0 } else { m.ends[k - 1] }
+  let mid = (from + m.ends[k]) / 2.0 - short
+  let at = t.time() - (t.time() / length).floor() * length
+  let mut d = mid - at
+  while d <= 0.0 {
+    d = d + length
+  }
+  t.run_for(d)
+}
+
+///|
+fn gif_test_frame_encoded(w : Int, h : Int, rgba : FixedArray[Byte]) -> Bytes {
+  match raw_premul_of(w, h, rgba) {
+    Some(raw) => raw
+    Option::None => png_of(w, h, rgba)
+  }
+}
+
+///|
+test "re-handing identical GIF bytes via add_image or image_bytes preserves decoded frames and textures" {
+  let data = gif_test_many_ways_gif()
+  let shown = mbt_compat::ref_new(true)
+  let t = gif_test_shown_twice("mem:same-gif", shown)
+  add_image("mem:same-gif", data)
+  t.draw()
+  let m = mbt_compat::opt_unwrap(moving_images.get("mem:same-gif"))
+  for k in [0, 1, 2, 3, 4, 5] {
+    gif_test_run_to_frame(t, m, k, 0.0)
+  }
+  debug_assert(gif_test_made_all(m), "all 6 frames should be made")
+  let loads_before = t.image_loads().length()
+  let expanded_before = gif_expanded_bytes.v
+  debug_assert(expanded_before > 0, "expanded bytes should be > 0")
+  // Fresh Bytes copy with identical contents (exercises content equality, not just physical_equal)
+  let copy = copy_bytes(data)
+  add_image("mem:same-gif", copy)
+  t.draw()
+  debug_assert(gif_test_made_all(mbt_compat::opt_unwrap(moving_images.get("mem:same-gif"))), "frames preserved on identical add_image re-handover")
+  debug_assert(gif_expanded_bytes.v == expanded_before, "expanded bytes unchanged after add_image")
+  debug_assert(t.image_loads().length() == loads_before, "no extra host loads on identical add_image re-handover")
+  // Also cover Ctx::image_bytes entry point with another fresh identical copy
+  let copy2 = copy_bytes(data)
+  t.ctx().image_bytes("mem:same-gif", copy2)
+  t.draw()
+  debug_assert(gif_test_made_all(mbt_compat::opt_unwrap(moving_images.get("mem:same-gif"))), "frames preserved on identical Ctx::image_bytes re-handover")
+  debug_assert(gif_expanded_bytes.v == expanded_before, "expanded bytes unchanged after Ctx::image_bytes")
+  debug_assert(t.image_loads().length() == loads_before, "no extra host loads on identical Ctx::image_bytes re-handover")
+  // Different bytes still replace and invalidate
+  add_image("mem:same-gif", str_to_ascii_bytes("PNG still"))
+  debug_assert(!moving_images.contains("mem:same-gif"), "different bytes should evict GifCycle")
+  debug_assert(gif_expanded_bytes.v == 0, "expanded bytes reset after eviction")
+}
+
+///|
+fn gif_test_drawn_frame(t : Tester, key : String, count : Int) -> Int {
+  for item in t.drawlist_images() {
+    let src = item.1
+    let mut k = count - 1
+    while k >= 0 {
+      if src == "\{key}#\{k}" {
+        return k
+      }
+      k = k - 1
+    }
+  }
+  -1
+}
+
+///|
+test "moving_key bucket change requests host decodes only for want and next (no N-frame decode storm or fallback 3rd decode)" {
+  let data = gif_test_many_frames_gif(4, 4, 20)
+  let box_px = mbt_compat::ref_new(16.0)
+  let t = Tester::new(
+    fn(c) { c.image("mem:storm", w=Size::Px(box_px.v), h=Size::Px(box_px.v), fade=false) |> ignore },
+    w=300.0,
+    h=300.0,
+    finish=false,
+  )
+  add_image("mem:storm", data)
+  t.draw()
+  let m = mbt_compat::opt_unwrap(moving_images.get("mem:storm"))
+  // Decode and finish every frame at the initial small bucket (16pt * 2 = 32px)
+  for k in 0..<20 {
+    gif_test_run_to_frame(t, m, k, 0.0)
+    match image_cache.get(m.keys[k]) {
+      Some(list) => {
+        for e in list {
+          if e.state == 0 {
+            t.finish(1, e.id)
+          }
+        }
+      }
+      Option::None => ()
+    }
+    let next = (k + 1) % 20
+    match image_cache.get(m.keys[next]) {
+      Some(list) => {
+        for e in list {
+          if e.state == 0 {
+            t.finish(1, e.id)
+          }
+        }
+      }
+      Option::None => ()
+    }
+  }
+  debug_assert(gif_test_made_all(m), "all 20 frames should be made")
+  // Jump to frame 10 and jump display size into a larger bucket (150pt * 2 = 300px)
+  gif_test_run_to_frame(t, m, 10, 5.0)
+  let loads_before = t.image_loads().length()
+  box_px.v = 150.0
+  t.draw()
+  let added_loads = t.image_loads().length() - loads_before
+  // Must only issue host decodes for want (10) and next (11), never all 20 frames
+  debug_assert(added_loads <= 2, "expected <= 2 host loads on bucket resize, got \{added_loads}")
+  // Every non-(10, 11) frame must have zero pending (state == 0) decodes
+  for i in 0..<20 {
+    if i != 10 && i != 11 {
+      let mut pending = 0
+      match image_cache.get(m.keys[i]) {
+        Some(list) => {
+          for e in list {
+            if e.state == 0 {
+              pending = pending + 1
+            }
+          }
+        }
+        Option::None => ()
+      }
+      debug_assert(pending == 0, "unexpected decode started for frame \{i}")
+    }
+  }
+
+  // Fallback branch: only frame 0 is ready in the old small bucket; want (frame 10) is NOT decoded in any bucket.
+  // Scaling up to a larger bucket must draw fallback frame 0 read-only (cached_only=true) and issue strictly 2 new
+  // host decodes (want=10 and next=11), never a 3rd decode for fallback frame 0.
+  let fb_box = mbt_compat::ref_new(16.0)
+  let fb_shown = mbt_compat::ref_new(false)
+  let tfb = Tester::new(
+    fn(c) {
+      if fb_shown.v {
+        c.image("mem:storm-fb", w=Size::Px(fb_box.v), h=Size::Px(fb_box.v), fade=false) |> ignore
+      }
+    },
+    w=300.0,
+    h=300.0,
+    finish=false,
+  )
+  add_image("mem:storm-fb", data)
+  tfb.draw()
+  let mfb = mbt_compat::opt_unwrap(moving_images.get("mem:storm-fb"))
+  // Advance to frame 0's midpoint while hidden, then show and finish ONLY frame 0 at the small bucket (32px).
+  gif_test_run_to_frame(tfb, mfb, 0, 0.0)
+  fb_shown.v = true
+  tfb.draw()
+  let mut fb0_finished = 0
+  match image_cache.get(mfb.keys[0]) {
+    Some(list) => {
+      for e in list {
+        if e.state == 0 {
+          tfb.finish(1, e.id)
+          fb0_finished = fb0_finished + 1
+        }
+      }
+    }
+    Option::None => ()
+  }
+  debug_assert(fb0_finished == 1, "expected 1 pending decode for frame 0, got \{fb0_finished}")
+  tfb.draw()
+  let init_drawn = gif_test_drawn_frame(tfb, "mem:storm-fb", 20)
+  debug_assert(init_drawn == 0, "frame 0 should be drawn initially, got \{init_drawn}")
+  // Hide while advancing clock by 1000ms (10 frames) to frame 10's turn so frames 2..10 stay undecoded
+  fb_shown.v = false
+  tfb.stepped()
+  let target_at = tfb.time() + 1000.0
+  tfb.frame_at(target_at)
+  // Now show at a larger bucket (150pt * 2 = 300px) and paint 1 frame via draw_image
+  let fb_loads_before = tfb.image_loads().length()
+  fb_box.v = 150.0
+  fb_shown.v = true
+  tfb.stepped()
+  tfb.frame_at(target_at + 1.0)
+  let fb_added_loads = tfb.image_loads().length() - fb_loads_before
+  let fb_drawn = gif_test_drawn_frame(tfb, "mem:storm-fb", 20)
+  debug_assert(fb_drawn == 0, "must draw cached fallback frame 0 while frame 10 decodes, got \{fb_drawn}")
+  debug_assert(fb_added_loads == 2, "expected strictly 2 host loads (want=10, next=11) with 0 extra decode for fallback frame 0, got \{fb_added_loads}")
+  let mut fb0_pending = 0
+  match image_cache.get(mfb.keys[0]) {
+    Some(list) => {
+      for e in list {
+        if e.state == 0 {
+          fb0_pending = fb0_pending + 1
+        }
+      }
+    }
+    Option::None => ()
+  }
+  debug_assert(fb0_pending == 0, "fallback frame 0 must not start a new-bucket decode")
+
+  // Still-to-animated fallback branch: render with `still=true` first so the base key `src` is cached at the small
+  // bucket, then switch to animated + larger bucket jumping to frame 10 with no numbered frames ready.
+  // `draw_image` must draw cached `src` read-only (`cached_only=true`) and issue strictly 2 host decodes (`#10`, `#11`).
+  let sa_box = mbt_compat::ref_new(16.0)
+  let sa_shown = mbt_compat::ref_new(true)
+  let sa_still = mbt_compat::ref_new(true)
+  let tsa = Tester::new(
+    fn(c) {
+      if sa_shown.v {
+        c.image("mem:still-to-anim", w=Size::Px(sa_box.v), h=Size::Px(sa_box.v), fade=false, still=sa_still.v) |> ignore
+      }
+    },
+    w=300.0,
+    h=300.0,
+    finish=false,
+  )
+  add_image("mem:still-to-anim", data)
+  tsa.draw()
+  let msa = mbt_compat::opt_unwrap(moving_images.get("mem:still-to-anim"))
+  let mut src_finished = 0
+  match image_cache.get("mem:still-to-anim") {
+    Some(list) => {
+      for e in list {
+        if e.state == 0 {
+          tsa.finish(1, e.id)
+          src_finished = src_finished + 1
+        }
+      }
+    }
+    Option::None => ()
+  }
+  debug_assert(src_finished == 1, "expected 1 pending decode for still base key, got \{src_finished}")
+  tsa.draw()
+  let mut drew_base_init = false
+  for item in tsa.drawlist_images() {
+    if item.1 == "mem:still-to-anim" {
+      drew_base_init = true
+    }
+  }
+  debug_assert(drew_base_init, "still=true must draw base key mem:still-to-anim")
+  // Hide while advancing clock to frame 10's midpoint (no numbered frames decoded yet)
+  sa_shown.v = false
+  tsa.stepped()
+  gif_test_run_to_frame(tsa, msa, 10, 5.0)
+  let sa_loads_before = tsa.image_loads().length()
+  sa_still.v = false
+  sa_box.v = 150.0
+  sa_shown.v = true
+  tsa.stepped()
+  tsa.frame_at(tsa.time() + 1.0)
+  let sa_added_loads = tsa.image_loads().length() - sa_loads_before
+  let mut drew_base_fallback = false
+  for item in tsa.drawlist_images() {
+    if item.1 == "mem:still-to-anim" {
+      drew_base_fallback = true
+    }
+  }
+  debug_assert(drew_base_fallback, "still->animated jump must draw cached base key fallback texture")
+  debug_assert(sa_added_loads == 2, "expected strictly 2 host loads (#10, #11) with 0 decode for base key, got \{sa_added_loads}")
+  let pending_for = fn(k : String) -> Int {
+    let mut c = 0
+    match image_cache.get(k) {
+      Some(list) => {
+        for e in list {
+          if e.state == 0 {
+            c = c + 1
+          }
+        }
+      }
+      Option::None => ()
+    }
+    c
+  }
+  debug_assert(pending_for(msa.keys[10]) == 1, "expected pending decode for frame #10")
+  debug_assert(pending_for(msa.keys[11]) == 1, "expected pending decode for frame #11")
+  debug_assert(pending_for("mem:still-to-anim") == 0, "base key must not start a 3rd host decode on fallback")
+
+  // Cold mid-loop start: never decoded any frame before; first animated paint lands directly on frame 10.
+  // Must issue strictly 2 host decodes: `want` (#10) and base key `src` (frame-0 fallback), deferring `#11`.
+  let cold_shown = mbt_compat::ref_new(false)
+  let tcold = Tester::new(
+    fn(c) {
+      if cold_shown.v {
+        c.image("mem:cold-mid", w=Size::Px(150.0), h=Size::Px(150.0), fade=false) |> ignore
+      }
+    },
+    w=300.0,
+    h=300.0,
+    finish=false,
+  )
+  add_image("mem:cold-mid", data)
+  tcold.draw()
+  let mcold = mbt_compat::opt_unwrap(moving_images.get("mem:cold-mid"))
+  gif_test_run_to_frame(tcold, mcold, 10, 5.0)
+  let cold_loads_before = tcold.image_loads().length()
+  cold_shown.v = true
+  tcold.stepped()
+  tcold.frame_at(tcold.time() + 1.0)
+  let cold_added_loads = tcold.image_loads().length() - cold_loads_before
+  debug_assert(cold_added_loads == 2, "cold mid-loop start must issue strictly 2 host loads (#10 + base key), got \{cold_added_loads}")
+  debug_assert(pending_for(mcold.keys[10]) == 1, "cold mid-loop start must request frame #10")
+  debug_assert(pending_for("mem:cold-mid") == 1, "cold mid-loop start must request base key fallback")
+  debug_assert(pending_for(mcold.keys[11]) == 0, "cold mid-loop start must defer frame #11 prefetch")
+}
+
+///|
+test "View::image_for and stand_in align moving_key_pick decode size and avoid redundant base-key upgrade decodes" {
+  let data = gif_test_many_frames_gif(4, 4, 20)
+
+  // Scenario A: async host, 16x16 layout with View::image_for(150, 150) at scale=1.0 (bucket 256 vs layout bucket 64).
+  // Cold start on frame 0 must issue strictly 2 host decodes: #0 @256 and #1 @256 (zero @64 requests).
+  let ta = Tester::new(fn(_c) { () }, w=300.0, h=300.0, scale=1.0, finish=false)
+  let show_a = signals::signal(false)
+  set_view_app(fn(root) {
+    let _ = root.box(fn(p) {
+      let _ = p.width(view::Live::Is(Some(16.0))).height(view::Live::Is(Some(16.0)))
+        .image(view::Live::By(fn() { if show_a.get() { Some(("mem:view-for", "", 8192)) } else { Option::None } }))
+        .image_for(view::Live::Is((150.0, 150.0)))
+        .image_fades(view::Live::Is(false))
+    })
+  })
+  add_image("mem:view-for", data)
+  ta.draw()
+  let ma = mbt_compat::opt_unwrap(moving_images.get("mem:view-for"))
+  gif_test_run_to_frame(ta, ma, 0, 5.0)
+  let loads_a_before = ta.image_loads().length()
+  show_a.set(true)
+  ta.frame_at(ta.time() + 1.0)
+  let added_a = ta.image_loads().length() - loads_a_before
+  debug_assert(added_a == 2, "View::image_for cold frame 0 must issue strictly 2 host loads, got \{added_a}")
+  let check_bucket = fn(k : String, expect_px : Int, label : String) -> Unit {
+    match image_cache.get(k) {
+      Some(list) => {
+        debug_assert(list.length() == 1, "\{label}: expected 1 entry for \{k}, got \{list.length()}")
+        debug_assert(list[0].px == expect_px, "\{label}: expected bucket \{expect_px} for \{k}, got \{list[0].px}")
+      }
+      Option::None => debug_assert(false, "\{label}: missing image_cache entry for \{k}")
+    }
+  }
+  check_bucket(ma.keys[0], 256, "Scenario A #0")
+  check_bucket(ma.keys[1], 256, "Scenario A #1")
+  debug_assert(image_cache.get("mem:view-for") is Option::None, "Scenario A must not request duplicate base key")
+
+  // Scenario B: base key `src` already has a ready small-bucket (64) texture, rendered in a large View (150x150,
+  // bucket 256) with a non-empty `stand_in`. Must NOT issue an upgrade decode for `src`; strictly 2 host loads
+  // (`want @256` and `next @256`).
+  let tb = Tester::new(fn(_c) { () }, w=300.0, h=300.0, scale=1.0, finish=false)
+  let box_b = signals::signal(16.0)
+  let use_stand_in = signals::signal(false)
+  let show_b = signals::signal(true)
+  set_view_app(fn(root) {
+    let _ = root.box(fn(p) {
+      let _ = p.width(view::Live::By(fn() { Some(box_b.get()) }))
+        .height(view::Live::By(fn() { Some(box_b.get()) }))
+        .image(view::Live::By(fn() {
+          if !show_b.get() {
+            Option::None
+          } else if use_stand_in.get() {
+            Some(("mem:view-standin", "mem:standin-fallback", 8192))
+          } else {
+            Some(("mem:view-standin", "", 8192))
+          }
+        }))
+        .image_fades(view::Live::Is(false))
+    })
+  })
+  add_image("mem:view-standin", data)
+  // Seed base key `mem:view-standin` with a ready bucket-64 entry (as if rendered still first)
+  let seed_id = h_image_load_bytes(mbt_compat::opt_unwrap(image_data.get("mem:view-standin")), 64, "mem:view-standin")
+  let seed_entry = ImageEntry::{
+    id: seed_id,
+    px: 64,
+    state: 0,
+    w: 0.0,
+    h: 0.0,
+    ow: 0.0,
+    oh: 0.0,
+    used: 0,
+    ready_at: 0.0,
+    follows: Option::None,
+    mover: Mover::new(),
+    fade_told: false,
+  }
+  image_cache.set("mem:view-standin", [seed_entry])
+  image_added("mem:view-standin", seed_entry)
+  tb.finish(1, seed_id)
+  seed_entry.poll(tb.time())
+  debug_assert(seed_entry.state == 1, "seed base-key entry must be ready at bucket 64")
+  show_b.set(false)
+  tb.draw()
+  let mb = mbt_compat::opt_unwrap(moving_images.get("mem:view-standin"))
+  gif_test_run_to_frame(tb, mb, 10, 5.0)
+  let loads_b_before = tb.image_loads().length()
+  box_b.set(150.0)
+  use_stand_in.set(true)
+  show_b.set(true)
+  tb.frame_at(tb.time() + 1.0)
+  let added_b = tb.image_loads().length() - loads_b_before
+  debug_assert(added_b == 2, "View with cached base key + stand_in must issue strictly 2 host loads (#10, #11), got \{added_b}")
+  check_bucket(mb.keys[10], 256, "Scenario B #10")
+  check_bucket(mb.keys[11], 256, "Scenario B #11")
+  match image_cache.get("mem:view-standin") {
+    Some(list) => {
+      debug_assert(list.length() == 1 && list[0].px == 64 && list[0].state == 1, "Scenario B must not upgrade-decode base key")
+    }
+    Option::None => debug_assert(false, "Scenario B base key entry missing")
+  }
+}
+
+///|
+test "GifCycle::make_budgeted disposal-2 full-canvas jump (incl oversized rect + prior leaves==3) and disposal-3 skip are bit-exact" {
+  let (w, h) = (64, 48)
+  let data = rich_lzw_gif(w, h)
+  let eager = mbt_compat::opt_unwrap(gif_frames(data))
+  debug_assert(eager.frames.length() == 6, "rich_lzw_gif should have 6 frames")
+  // Verify every frame target k=0..5 from a fresh GifCycle matches eager byte-for-byte
+  for target in 0..<6 {
+    forget_image("mem:jump")
+    debug_assert(add_gif("mem:jump", data), "add_gif jump")
+    let m = mbt_compat::opt_unwrap(moving_images.get("mem:jump"))
+    let spent = mbt_compat::ref_new(0)
+    debug_assert(m.make_budgeted(target, spent, 1_000_000, false) == target, "make_budgeted target=\{target}")
+    gif_test_assert_opt_bytes_eq(
+      image_data.get(m.keys[target]),
+      gif_test_frame_encoded(eager.w, eager.h, eager.frames[target]),
+      "target=\{target}",
+    )
+    // In rich_lzw_gif: frame 2 is disposal 3 (skipped when target > 2) and frame 3 is disposal 2 full-canvas clear
+    // (so jumping to target 4 or 5 jumps directly to frame 4, skipping frames 1, 2, 3!).
+    if target == 3 {
+      debug_assert(
+        spent.v == m.frame_meta[1].cost_px + m.frame_meta[3].cost_px,
+        "expected disposal-3 frame 2 to be skipped",
+      )
+    } else if target == 4 {
+      debug_assert(spent.v == m.frame_meta[4].cost_px, "expected disposal-2 full-canvas jump past frame 3")
+    } else if target == 5 {
+      debug_assert(
+        spent.v == m.frame_meta[4].cost_px + m.frame_meta[5].cost_px,
+        "expected disposal-2 full-canvas jump to frame 4..5",
+      )
+    }
+    // Verify decoder `at` stays synchronized with `next_at` after direct decode / skip / jump
+    match m.decoder {
+      Some(d) => debug_assert(d.at == m.frame_meta[target].next_at, "d.at sync target=\{target}")
+      Option::None => ()
+    }
+    forget_image("mem:jump")
+  }
+  // Edge case: frame 0 leaves==3, frame 1 has oversized disposal-2 rect (fw > w, fh > h), jump straight to frame 2.
+  let out : Array[Byte] = [
+    71.to_byte(), 73.to_byte(), 70.to_byte(), 56.to_byte(), 57.to_byte(), 97.to_byte(),
+    4.to_byte(), 0.to_byte(), 4.to_byte(), 0.to_byte(),
+    0x80.to_byte(), 0.to_byte(), 0.to_byte(),
+    0xFF.to_byte(), 0.to_byte(), 0.to_byte(), 0.to_byte(), 0xFF.to_byte(), 0.to_byte(),
+  ]
+  let emit = fn(fx : Int, fy : Int, fw : Int, fh : Int, disp : Int, fill : Int) {
+    for b in [
+      0x21.to_byte(), 0xF9.to_byte(), 0x04.to_byte(), ((disp & 7) << 2).to_byte(), 0x0A.to_byte(), 0.to_byte(), 0.to_byte(), 0.to_byte(),
+      0x2C.to_byte(),
+      (fx & 0xFF).to_byte(), ((fx >> 8) & 0xFF).to_byte(),
+      (fy & 0xFF).to_byte(), ((fy >> 8) & 0xFF).to_byte(),
+      (fw & 0xFF).to_byte(), ((fw >> 8) & 0xFF).to_byte(),
+      (fh & 0xFF).to_byte(), ((fh >> 8) & 0xFF).to_byte(),
+      0.to_byte(), 0x02.to_byte(),
+    ] {
+      out.push(b)
+    }
+    gif_test_lzw_coded(mbt_compat::arr_makei(fw * fh, fn(_) { fill }), 2, out)
+  }
+  emit(0, 0, 4, 4, 3, 0) // frame 0: disposal 3 (sets leaves == 3)
+  emit(0, 0, 6, 7, 2, 1) // frame 1: oversized disposal 2 (fw=6 > w=4, fh=7 > h=4) -> clears_canvas == true
+  emit(1, 1, 2, 2, 1, 1) // frame 2: small rect over cleared canvas
+  out.push(0x3B.to_byte())
+  let edge_data = mbt_compat::bytes_from_array(out)
+  let edge_eager = mbt_compat::opt_unwrap(gif_test_frames_ref(edge_data))
+  debug_assert(add_gif("mem:jump-edge", edge_data), "add_gif jump-edge")
+  let me = mbt_compat::opt_unwrap(moving_images.get("mem:jump-edge"))
+  debug_assert(me.frame_meta[1].clears_canvas, "oversized disposal-2 rect must set clears_canvas")
+  let edge_spent = mbt_compat::ref_new(0)
+  debug_assert(me.make_budgeted(2, edge_spent, 1_000_000, false) == 2, "edge make_budgeted")
+  debug_assert(edge_spent.v == 4, "only 2x2 frame 2 decoded, skipped frame 1 despite prior leaves == 3")
+  gif_test_assert_opt_bytes_eq(
+    image_data.get(me.keys[2]),
+    gif_test_frame_encoded(edge_eager.w, edge_eager.h, edge_eager.frames[2]),
+    "edge frame 2",
+  )
+  forget_image("mem:jump-edge")
+}
+
+///|
+test "per-frame GIF decode pixel budget spreads catch-up, publishes intermediate frame fail-open, and prices sub-rects" {
+  // Small 1x1 sub-rect GIF on 8x8 canvas is priced by clipped rect area (1 px), not full canvas (64 px)
+  let sub_data = gif_test_many_frames_gif(8, 8, 4)
+  debug_assert(add_gif("mem:sub-cost", sub_data), "add_gif sub-cost")
+  debug_assert(mbt_compat::opt_unwrap(moving_images.get("mem:sub-cost")).frame_meta[1].cost_px == 1, "sub-rect cost_px == 1")
+  forget_image("mem:sub-cost")
+
+  let data = gif_test_full_rect_frames_gif(8, 8, 12)
+  let eager = mbt_compat::opt_unwrap(gif_frames(data))
+  let playing = mbt_compat::ref_new(false)
+  let t = Tester::new(
+    fn(c) {
+      c.image("mem:budget", w=Size::Px(16.0), h=Size::Px(16.0), fade=false, still=!playing.v) |> ignore
+    },
+    w=100.0,
+    h=100.0,
+  )
+  add_image("mem:budget", data)
+  // Warm up frame 0 as a still image so the first animated draw runs strictly 1 frame without an owed image_done frame.
+  t.draw()
+  let m = mbt_compat::opt_unwrap(moving_images.get("mem:budget"))
+  debug_assert(mbt_compat::opt_unwrap(m.decoder).decoded == 1, "initial decoded == 1")
+  // Budget = 128 px (2 frames of 8x8 = 64 px per paint). Jump mid-loop to frame 9 (10 frames away).
+  gif_frame_pixel_budget.v = 128
+  gif_test_run_to_frame(t, m, 9, 5.0)
+  let frame_before = t.ctx().frame_no
+  playing.v = true
+  t.draw()
+  // Each drawn frame decodes only 2 frames (budget=128 / 64 px), publishes its intermediate frame fail-open, and
+  // leaves frame 9 unmade while scheduling the next catch-up wake.
+  let frames_drawn = t.ctx().frame_no - frame_before
+  debug_assert(frames_drawn >= 1 && frames_drawn <= 3, "frames_drawn in 1..3")
+  debug_assert(!m.made[9], "frame 9 should still be unmade")
+  debug_assert(m.made[2], "intermediate frame 2 should be published fail-open")
+  gif_test_assert_opt_bytes_eq(
+    image_data.get(m.keys[2]),
+    gif_test_frame_encoded(eager.w, eager.h, eager.frames[2]),
+    "intermediate frame 2",
+  )
+  debug_assert(mbt_compat::opt_unwrap(m.decoder).decoded == 1 + 2 * frames_drawn, "decoded count matches budget")
+  debug_assert(t.ctx().wake_at > t.time(), "catch-up wake scheduled")
+  // Subsequent frames finish catching up and render exact bytes of frame 9
+  for _ in 0..<8 {
+    if m.made[9] {
+      break
+    }
+    t.run_for(gif_budget_wake_ms)
+  }
+  debug_assert(m.made[9], "frame 9 eventually made")
+  gif_test_assert_opt_bytes_eq(
+    image_data.get(m.keys[9]),
+    gif_test_frame_encoded(eager.w, eager.h, eager.frames[9]),
+    "frame 9",
+  )
+}
+
+///|
+test "per-frame GIF budget guarantees forward progress on single frame > budget without wake spin and yields to shooting through moving_key" {
+  let data = gif_test_full_rect_frames_gif(8, 8, 6)
+  let shown = mbt_compat::ref_new(false)
+  let t = Tester::new(
+    fn(c) {
+      if shown.v {
+        c.image("mem:oversize-budget", w=Size::Px(16.0), h=Size::Px(16.0), fade=false) |> ignore
+      }
+    },
+    w=100.0,
+    h=100.0,
+  )
+  add_image("mem:oversize-budget", data)
+  t.draw()
+  let m = mbt_compat::opt_unwrap(moving_images.get("mem:oversize-budget"))
+  gif_frame_pixel_budget.v = 32
+  gif_test_run_to_frame(t, m, 2, 5.0)
+  shown.v = true
+  t.draw()
+  // Advance frames until both frame 2 (want) and frame 3 (next) are made
+  for _ in 0..<6 {
+    if m.made[2] && m.made[3] {
+      break
+    }
+    t.run_for(gif_budget_wake_ms)
+  }
+  debug_assert(m.made[2] && m.made[3], "single-frame > budget must still make want and next")
+  // Once want and next are made, wake_at must match the frame turn end (not a 1ms catch-up spin)
+  t.draw()
+  debug_assert(t.ctx().wake_at - t.time() > 2.0, "unexpected catch-up wake spin after want+next made")
+  // Deterministic snapshot (`shooting.v = true`) through `moving_key` bypasses budget without polluting `gif_pixels_spent`
+  let data3 = gif_test_full_rect_frames_gif(8, 8, 12)
+  let shoot_shown = mbt_compat::ref_new(false)
+  let t3 = Tester::new(
+    fn(c) {
+      if shoot_shown.v {
+        c.image("mem:shoot-budget", w=Size::Px(16.0), h=Size::Px(16.0), fade=false) |> ignore
+      }
+    },
+    w=100.0,
+    h=100.0,
+  )
+  add_image("mem:shoot-budget", data3)
+  t3.draw()
+  let m3 = mbt_compat::opt_unwrap(moving_images.get("mem:shoot-budget"))
+  gif_frame_pixel_budget.v = 32
+  gif_test_run_to_frame(t3, m3, 10, 5.0)
+  shoot_shown.v = true
+  shooting.v = true
+  t3.draw()
+  shooting.v = false
+  debug_assert(m3.made[10], "shooting through moving_key must bypass budget cap")
+  debug_assert(t3.ctx().gif_pixels_spent == 0, "shooting must not pollute ctx.gif_pixels_spent")
+}
+
+///|
+test "decode slower than playback advances displayed frame fail-open without freezing and converges across wrap-around" {
+  let data = gif_test_full_rect_frames_gif(8, 8, 10)
+  let eager = mbt_compat::opt_unwrap(gif_frames(data))
+  let playing = mbt_compat::ref_new(false)
+  let t = Tester::new(
+    fn(c) {
+      c.image("mem:slow-cpu", w=Size::Px(16.0), h=Size::Px(16.0), fade=false, still=!playing.v) |> ignore
+    },
+    w=100.0,
+    h=100.0,
+  )
+  add_image("mem:slow-cpu", data)
+  t.draw()
+  let m = mbt_compat::opt_unwrap(moving_images.get("mem:slow-cpu"))
+  // Budget = 64 px (strictly 1 frame per paint). Playback steps 150ms (> 100ms frame delay) via controlled single-frame
+  // `frame_at` paints (without `run_for` consuming intermediate wakes) so `want` advances faster than decode:
+  // fail-open publishing must keep advancing the actually drawn drawlist frame key instead of freezing on frame 0
+  // or catching up all at once on the first paint.
+  gif_frame_pixel_budget.v = 64
+  let start_t = (m.ends[5] + m.ends[6]) / 2.0
+  playing.v = true
+  t.stepped()
+  let slow_step_ms = m.ends[0] * 1.5
+  let mut cur_t = start_t
+  t.frame_at(cur_t)
+  // First animated paint must NOT catch up to frame 6 in one frame; it publishes intermediate frame 1 fail-open.
+  debug_assert(!m.made[6], "first paint must stay bounded and not catch up to frame 6")
+  debug_assert(m.made[1], "first paint must publish intermediate frame 1 fail-open")
+  let mut max_drawn = gif_test_drawn_frame(t, "mem:slow-cpu", 10)
+  debug_assert(max_drawn >= 1 && max_drawn < 6, "first paint should draw intermediate frame 1, got \{max_drawn}, imgs=\{t.drawlist_images().length()}")
+  let mut prev_drawn = max_drawn
+  let mut advances = 0
+  for _ in 0..<11 {
+    cur_t = cur_t + slow_step_ms
+    t.frame_at(cur_t)
+    let drawn = gif_test_drawn_frame(t, "mem:slow-cpu", 10)
+    if drawn > max_drawn {
+      max_drawn = drawn
+    }
+    if drawn != prev_drawn && drawn > 0 {
+      advances = advances + 1
+      prev_drawn = drawn
+    }
+  }
+  debug_assert(advances >= 5, "drawn drawlist frame key must keep advancing across paints, got \{advances} advances")
+  debug_assert(max_drawn >= 6, "slow-decode GIF froze instead of progressing in drawlist: max_drawn=\{max_drawn}")
+  // Every published frame matches eager decode bit-for-bit
+  for k in 0..<10 {
+    if m.made[k] {
+      gif_test_assert_opt_bytes_eq(
+        image_data.get(m.keys[k]),
+        gif_test_frame_encoded(eager.w, eager.h, eager.frames[k]),
+        "slow-cpu frame \{k}",
+      )
+    }
+  }
+}
+
+///|
+test "multiple animated GIFs sharing frame budget never starve later GIFs" {
+  let data_a = gif_test_full_rect_frames_gif(8, 8, 10)
+  let data_b = gif_test_full_rect_frames_gif(8, 8, 10)
+  let playing = mbt_compat::ref_new(false)
+  let t = Tester::new(
+    fn(c) {
+      c.image("mem:fair-a", w=Size::Px(16.0), h=Size::Px(16.0), fade=false, still=!playing.v) |> ignore
+      c.image("mem:fair-b", w=Size::Px(16.0), h=Size::Px(16.0), fade=false, still=!playing.v) |> ignore
+    },
+    w=100.0,
+    h=100.0,
+  )
+  add_image("mem:fair-a", data_a)
+  add_image("mem:fair-b", data_b)
+  t.draw()
+  let ma = mbt_compat::opt_unwrap(moving_images.get("mem:fair-a"))
+  let mb = mbt_compat::opt_unwrap(moving_images.get("mem:fair-b"))
+  // Tight 64 px budget (1 frame total): GIF A exhausts budget on every paint, yet GIF B must still decode 1 frame/paint.
+  gif_frame_pixel_budget.v = 64
+  gif_test_run_to_frame(t, ma, 8, 5.0)
+  let frame_before = t.ctx().frame_no
+  playing.v = true
+  t.draw()
+  let frames_drawn = t.ctx().frame_no - frame_before
+  debug_assert(frames_drawn >= 1 && frames_drawn <= 3, "frames_drawn in 1..3")
+  debug_assert(mbt_compat::opt_unwrap(ma.decoder).decoded == 1 + frames_drawn, "GIF A decoded count")
+  debug_assert(mbt_compat::opt_unwrap(mb.decoder).decoded == 1 + frames_drawn, "GIF B decoded count")
+  debug_assert(ma.made[1], "GIF A must publish its guaranteed frame")
+  debug_assert(mb.made[1], "GIF B must not be starved by GIF A exhausting the shared budget")
+}
+
+///|
+test "GifCycle::make_budgeted matches gif_test_frames_ref byte-for-byte across all truncation lengths" {
+  let data = gif_test_many_ways_gif()
+  let mut l = 0
+  while l <= data.length() {
+    let cut = mbt_compat::bytes_makei(l, fn(i) { data[i] })
+    let before = gif_test_frames_ref(cut)
+    forget_image("mem:trunc")
+    let added = add_gif("mem:trunc", cut)
+    match before {
+      Option::None => debug_assert(!added, "trunc \{l}: expected non-GIF / <2 frames")
+      Some(b) =>
+        if b.frames.length() < 2 {
+          debug_assert(!added, "trunc \{l}: <2 frames should not register GifCycle")
+        } else {
+          debug_assert(added, "trunc \{l}: expected GifCycle")
+          let m = mbt_compat::opt_unwrap(moving_images.get("mem:trunc"))
+          debug_assert(m.keys.length() == b.frames.length(), "trunc \{l}: frame count mismatch")
+          // Cross-check independent sequential `gif_frames` pixel-for-pixel across every frame against reference
+          let seq = mbt_compat::opt_unwrap(gif_frames(cut))
+          debug_assert(seq.frames.length() == b.frames.length(), "trunc \{l}: seq frame count mismatch")
+          for k in 0..<b.frames.length() {
+            debug_assert(
+              mbt_compat::bytes_eq(
+                gif_test_frame_encoded(seq.w, seq.h, seq.frames[k]),
+                gif_test_frame_encoded(b.w, b.h, b.frames[k]),
+              ),
+              "trunc \{l}: sequential frame \{k} pixel mismatch",
+            )
+          }
+          // (a) Verify sequential `make_budgeted` matches independent `gif_test_frames_ref` & `gif_frames` on EVERY frame
+          for k in 0..<b.frames.length() {
+            let spent = mbt_compat::ref_new(0)
+            debug_assert(m.make_budgeted(k, spent, 1_000_000, false) == k, "trunc \{l}: make_budgeted frame \{k}")
+            gif_test_assert_opt_bytes_eq(
+              image_data.get(m.keys[k]),
+              gif_test_frame_encoded(seq.w, seq.h, seq.frames[k]),
+              "trunc \{l}: make_budgeted vs gif_frames frame \{k}",
+            )
+            gif_test_assert_opt_bytes_eq(
+              image_data.get(m.keys[k]),
+              gif_test_frame_encoded(b.w, b.h, b.frames[k]),
+              "trunc \{l}: make_budgeted vs ref frame \{k}",
+            )
+          }
+          // (b) Fresh GifCycle jumping straight to the last frame (exercises disposal-2/3 skipping on truncated input)
+          forget_image("mem:trunc")
+          debug_assert(add_gif("mem:trunc", cut), "trunc \{l}: fresh add_gif")
+          let m_jump = mbt_compat::opt_unwrap(moving_images.get("mem:trunc"))
+          let last = b.frames.length() - 1
+          let jump_spent = mbt_compat::ref_new(0)
+          debug_assert(m_jump.make_budgeted(last, jump_spent, 1_000_000, false) == last, "trunc \{l}: direct jump to last")
+          gif_test_assert_opt_bytes_eq(
+            image_data.get(m_jump.keys[last]),
+            gif_test_frame_encoded(b.w, b.h, b.frames[last]),
+            "trunc \{l}: direct jump last frame pixel mismatch vs independent ref",
+          )
+        }
+    }
+    forget_image("mem:trunc")
+    l = l + 1
+  }
+}
+
+///|
+test "mutated and rich LZW GIFs match independent gif_test_frames_ref pixel-for-pixel through gif_frames and budgeted make_budgeted" {
+  let base = rich_lzw_gif(64, 48)
+  // Build a mutated copy flipping LZW payload bytes inside frame 1 and frame 5 while keeping GIF structure valid.
+  let mutated = copy_bytes(base)
+  let mut flips = 0
+  let mut pos = 13 + 256 * 3
+  while pos < mutated.length() {
+    let end = gif_block_end(mutated, pos)
+    if end < 0 {
+      break
+    }
+    if mutated[pos] == 0x2C.to_byte() {
+      let mid = pos + (end - pos) / 2
+      if mid > pos + 12 && mid + 1 < end {
+        mutated[mid] = (mutated[mid].to_int() ^ 0x5A).to_byte()
+        flips = flips + 1
+      }
+    }
+    pos = end
+  }
+  debug_assert(flips >= 2, "expected mutated LZW payload bytes")
+  for sample in [("mem:rich-parity", base), ("mem:mutated-parity", mutated)] {
+    let key = sample.0
+    let data = sample.1
+    // Independent reference decoder (does NOT share GifDecoder::lzw_draw)
+    let ref_frames = mbt_compat::opt_unwrap(gif_test_frames_ref(data))
+    let seq = mbt_compat::opt_unwrap(gif_frames(data))
+    debug_assert(ref_frames.frames.length() >= 2, "\{key}: expected >= 2 frames")
+    debug_assert(seq.frames.length() == ref_frames.frames.length(), "\{key}: gif_frames count mismatch vs ref")
+    // Verify `gif_frames` matches independent reference pixel-for-pixel across every frame
+    for k in 0..<ref_frames.frames.length() {
+      debug_assert(
+        mbt_compat::bytes_eq(
+          gif_test_frame_encoded(seq.w, seq.h, seq.frames[k]),
+          gif_test_frame_encoded(ref_frames.w, ref_frames.h, ref_frames.frames[k]),
+        ),
+        "\{key}: gif_frames frame \{k} mismatch vs independent ref",
+      )
+    }
+    // Verify tight-budget `make_budgeted` jumping to every target frame matches independent reference pixel-for-pixel
+    for target in 0..<ref_frames.frames.length() {
+      forget_image(key)
+      debug_assert(add_gif(key, data), "\{key}: add_gif")
+      let m = mbt_compat::opt_unwrap(moving_images.get(key))
+      let mut got = -1
+      for _ in 0..<16 {
+        got = m.make_budgeted(target, mbt_compat::ref_new(0), 64 * 48, false)
+        if got == target {
+          break
+        }
+      }
+      debug_assert(got == target, "\{key}: failed to reach target \{target}")
+      gif_test_assert_opt_bytes_eq(
+        image_data.get(m.keys[target]),
+        gif_test_frame_encoded(ref_frames.w, ref_frames.h, ref_frames.frames[target]),
+        "\{key}: make_budgeted frame \{target} mismatch vs independent ref",
+      )
+      forget_image(key)
+    }
+  }
+}
+
+///|
+test "alternating normal and disposal-3 frames with 1.5x frame budget still publish intermediate frames fail-open" {
+  // 8x8 full-canvas frames (64 px each): odd frames disposal 1, even frames (>0) disposal 3; budget = 96 (1.5 frames).
+  let (w, h) = (8, 8)
+  let out : Array[Byte] = [
+    71.to_byte(), 73.to_byte(), 70.to_byte(), 56.to_byte(), 57.to_byte(), 97.to_byte(),
+    w.to_byte(), 0.to_byte(), h.to_byte(), 0.to_byte(),
+    0x80.to_byte(), 0.to_byte(), 0.to_byte(),
+    0xFF.to_byte(), 0.to_byte(), 0.to_byte(), 0.to_byte(), 0.to_byte(), 0xFF.to_byte(),
+  ]
+  for k in 0..<8 {
+    let disp = if k > 0 && k % 2 == 0 { 3 } else { 1 }
+    let idx = mbt_compat::arr_makei(w * h, fn(i) { (i + k) & 1 })
+    for b in [
+      0x21.to_byte(), 0xF9.to_byte(), 0x04.to_byte(), ((disp & 7) << 2).to_byte(), 0x0A.to_byte(), 0.to_byte(), 0.to_byte(), 0.to_byte(),
+      0x2C.to_byte(), 0.to_byte(), 0.to_byte(), 0.to_byte(), 0.to_byte(),
+      w.to_byte(), 0.to_byte(), h.to_byte(), 0.to_byte(),
+      0.to_byte(), 0x02.to_byte(),
+    ] {
+      out.push(b)
+    }
+    gif_test_lzw_coded(idx, 2, out)
+  }
+  out.push(0x3B.to_byte())
+  let data = mbt_compat::bytes_from_array(out)
+  let eager = mbt_compat::opt_unwrap(gif_test_frames_ref(data))
+  debug_assert(add_gif("mem:alt-disp3", data), "add_gif alt-disp3")
+  let m = mbt_compat::opt_unwrap(moving_images.get("mem:alt-disp3"))
+  // Paint 1: decodes frame 1 (64 px <= 96), looks ahead past disposal-3 frame 2 to frame 3 (64 > remaining 32),
+  // breaks BEFORE apply_leaves(), and publishes frame 1 bit-exact!
+  let got1 = m.make_budgeted(7, mbt_compat::ref_new(0), 96, false)
+  debug_assert(got1 == 1, "got1 == 1")
+  debug_assert(m.made[1], "frame 1 made")
+  gif_test_assert_opt_bytes_eq(
+    image_data.get(m.keys[1]),
+    gif_test_frame_encoded(w, h, eager.frames[1]),
+    "alt-disp3 frame 1",
+  )
+  // Paint 2: skips disposal-3 frame 2, decodes frame 3, publishes frame 3 bit-exact!
+  let got2 = m.make_budgeted(7, mbt_compat::ref_new(0), 96, false)
+  debug_assert(got2 == 3, "got2 == 3")
+  debug_assert(m.made[3], "frame 3 made")
+  gif_test_assert_opt_bytes_eq(
+    image_data.get(m.keys[3]),
+    gif_test_frame_encoded(w, h, eager.frames[3]),
+    "alt-disp3 frame 3",
+  )
+  // Paint 3 & 4: reaches frame 5 then target frame 7 bit-exact!
+  debug_assert(m.make_budgeted(7, mbt_compat::ref_new(0), 96, false) == 5, "got3 == 5")
+  debug_assert(m.make_budgeted(7, mbt_compat::ref_new(0), 96, false) == 7, "got4 == 7")
+  debug_assert(m.made[7], "frame 7 made")
+  gif_test_assert_opt_bytes_eq(
+    image_data.get(m.keys[7]),
+    gif_test_frame_encoded(w, h, eager.frames[7]),
+    "alt-disp3 frame 7",
+  )
+  forget_image("mem:alt-disp3")
+}

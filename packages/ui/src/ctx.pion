@@ -194,6 +194,8 @@ pub struct Ctx {
   mut dt : Double
   mut last_now : Double
   mut frame_no : Int
+  /// pixels decoded on the UI thread for animated GIF catch-up during this frame (gif.pion)
+  mut gif_pixels_spent : Int
   mut words_k : Double
   mut build_no : Int
   mut sideways_depth : Int
@@ -442,6 +444,7 @@ fn Ctx::new() -> Ctx {
     dt: 16.0,
     last_now: -1.0,
     frame_no: 0,
+    gif_pixels_spent: 0,
     words_k: 1.0,
     build_no: 0,
     sideways_depth: 0,
