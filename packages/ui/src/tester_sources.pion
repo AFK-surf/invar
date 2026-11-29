@@ -153,10 +153,40 @@ pub fn Tester::audit(self : Tester) -> Array[String] {
   for f in self.unasked_faults() {
     out.push(f)
   }
-  for f in self.ui_craft_audit() {
+  for f in self.room_faults() {
+    out.push(f)
+  }
+  for f in self.tree_room_faults() {
+    out.push(f)
+  }
+  for f in self.squeeze_faults() {
+    out.push(f)
+  }
+  for f in self.gap_faults() {
+    out.push(f)
+  }
+  for f in self.corner_faults() {
+    out.push(f)
+  }
+  for f in self.height_faults() {
+    out.push(f)
+  }
+  for f in self.first_line_faults() {
+    out.push(f)
+  }
+  for f in self.line_start_faults() {
     out.push(f)
   }
   for f in self.contrast_faults() {
+    out.push(f)
+  }
+  for f in self.unseen_press_faults() {
+    out.push(f)
+  }
+  for f in self.fixed_outgrown() {
+    out.push(f)
+  }
+  for f in self.window_keys_faults() {
     out.push(f)
   }
   out

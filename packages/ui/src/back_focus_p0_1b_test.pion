@@ -336,10 +336,11 @@ test "p0-1b: frozen P0-2 hooks (bones_of, non_clock_requested, DamageReport, byp
   // 3. FakeHost.non_clock_requested vs request_frame_on
   t.fake.wants = false
   t.fake.non_clock_requested = false
+  t.fake.clock_frame_wanted = false
   hostapi::request_frame_on()
-  debug_assert(t.fake.wants && !t.fake.non_clock_requested, "request_frame_on must NOT set non_clock_requested")
+  debug_assert(!t.fake.wants && !t.fake.non_clock_requested && t.fake.clock_frame_wanted, "request_frame_on must set clock_frame_wanted without polluting wants or non_clock_requested")
   hostapi::request_frame()
-  debug_assert(t.fake.non_clock_requested, "request_frame must set non_clock_requested")
+  debug_assert(t.fake.wants && t.fake.non_clock_requested, "request_frame must set wants and non_clock_requested")
 
   // 4. DamageReport normalization + in_frame_looks_hook + single underlay_painter + bypass_blocks zero work side effects
   debug_assert(view_last_damage_report() is DamageReport::Full, "frame 1 must normalize to Full")

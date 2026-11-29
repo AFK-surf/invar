@@ -400,7 +400,7 @@ fn FakeHost::request_frame(self : FakeHost) -> Unit {
 /// A frame for what moves on by the clock: owed none at this moment (its time goes by run_for), counted
 /// (Tester::frames_on).
 fn FakeHost::request_frame_on(self : FakeHost) -> Unit {
-  self.wants = true
+  self.clock_frame_wanted = true
   self.paced = 0.0
 }
 

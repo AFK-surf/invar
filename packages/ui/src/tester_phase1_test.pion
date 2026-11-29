@@ -2,8 +2,8 @@
 // - check_looks: 5 poison counter-proofs, pure vector underlay, off->change->on->unchanged,
 //   resize (0,0,-1,-1) sentinel, drain_after_frame, multi-rect union coverage (exact & 1px gap),
 //   and zero side effects on view_paint_work / glyph atlas / host callbacks
-// - draw(): 1-frame, 2-3 frame convergence, clock animation non-looping, 3rd-round halt with flags
-// - audit(): exact unasked_faults ++ ui_craft_audit ++ contrast_faults without deduplication
+// - draw(): 1-frame, 2-3 frame convergence, clock animation non-looping, 3-frame cap & unbounded after_frame halt
+// - audit(): exact 13-gate upstream concatenation without deduplication, single shadow_clip in ui_craft_audit
 // - touch(): Option[Pointing] (None vs Some(Mouse)) restore on up/cancel/dispose, no auto-frame
 // - rect_of / tap_text: words, runs, field (value/secret/IME/placeholder), skip alpha<=0/zero-size/
 //   bones/clipped, unclipped coordinates, exact missing-text halt
@@ -201,9 +201,16 @@ test "phase1 check_looks: vector underlay, off->change->on->unchanged, resize se
   debug_assert(h_res.length() == 0, "resize sentinel (0,0,-1,-1) must normalize to Full")
   set_damage_report_poison(None)
 
-  // 4. after_frame post-frame tree mutation must not false-positive
-  after_frame(fn() { c_sig.set(rgba(90, 40, 210, 255)) })
+  // 4. after_frame post-frame tree mutation scheduled in-frame must not false-positive
+  let mut af_armed = true
+  let af_hook = on_before_frame(fn() {
+    if af_armed {
+      af_armed = false
+      after_frame(fn() { c_sig.set(rgba(90, 40, 210, 255)) })
+    }
+  })
   let h_af1 = tester_capture_halts(fn() { t2.frame() })
+  remove_before_frame(af_hook)
   debug_assert(h_af1.length() == 0, "frame running after_frame mutation must pass")
   let h_af2 = tester_capture_halts(fn() { t2.frame() })
   debug_assert(h_af2.length() == 0, "next frame rendering after_frame mutation must pass")
@@ -268,39 +275,65 @@ test "phase1 draw: single-frame, 2-3 frame convergence, clock animation non-loop
   t.draw()
   debug_assert(t.fake.frames_on == fc0 + 1, "idle draw() must run exactly 1 frame")
 
-  // 2. 2-frame convergence via after_frame
+  // 1b. after_frame called between frames runs immediately
+  let immediate = ref_new(0)
+  after_frame(fn() { immediate.v = immediate.v + 1 })
+  debug_assert(immediate.v == 1, "between-frame after_frame must run immediately")
+
+  // 2. 2-frame convergence via in-frame after_frame requesting a follow-up frame
   let step2 = ref_new(0)
-  after_frame(fn() {
-    step2.v = step2.v + 1
-    hostapi::request_frame()
+  let h2 = on_before_frame(fn() {
+    if step2.v == 0 {
+      after_frame(fn() {
+        step2.v = step2.v + 1
+        hostapi::request_frame()
+      })
+    }
   })
   let fc1 = t.fake.frames_on
   t.draw()
+  remove_before_frame(h2)
   debug_assert(step2.v == 1 && t.fake.frames_on == fc1 + 2, "1-step after_frame request must settle in 2 frames")
 
-  // 3. 3-frame convergence via chained after_frame
+  // 2b. FakeHost.wants without non_clock_requested also owes a frame in draw()
+  let wants_armed = ref_new(true)
+  let hw = on_before_frame(fn() {
+    if wants_armed.v {
+      wants_armed.v = false
+      t.fake.wants = true
+    }
+  })
+  let fcw = t.fake.frames_on
+  t.draw()
+  remove_before_frame(hw)
+  debug_assert(t.fake.frames_on == fcw + 2, "FakeHost.wants must trigger an owed frame in draw()")
+
+  // 3. 3-frame convergence via 2-step in-frame request_frame -> wake_frame chain
   let step3 = ref_new(0)
-  after_frame(fn() {
-    step3.v = step3.v + 1
-    hostapi::request_frame()
-    after_frame(fn() {
-      step3.v = step3.v + 1
-      wake_frame()
-    })
+  let h3 = on_before_frame(fn() {
+    if step3.v == 0 {
+      after_frame(fn() {
+        step3.v = step3.v + 1
+        hostapi::request_frame()
+      })
+    } else if step3.v == 1 {
+      after_frame(fn() {
+        step3.v = step3.v + 1
+        wake_frame()
+      })
+    }
   })
   let fc2 = t.fake.frames_on
   t.draw()
+  remove_before_frame(h3)
   debug_assert(step3.v == 2 && t.fake.frames_on == fc2 + 3, "2-step chained work must settle in 3 frames")
 
-  // 4. Persistent non-clock work caps at 3 frames via draw_said
+  // 4. Persistent non-clock request_frame caps at 3 frames without panicking (draw_said returns None)
   let hook_id = on_before_frame(fn() {
     hostapi::request_frame()
   })
   let fc3 = t.fake.frames_on
-  match t.draw_said() {
-    Some(msg) => debug_assert(msg.length() > 0, "3rd-round halt must report a reason")
-    None => debug_assert(false, "persistent non-clock work must return Some reason on 3rd-round halt")
-  }
+  debug_assert(t.draw_said() is Option::None, "persistent request_frame caps at 3 frames without panicking")
   remove_before_frame(hook_id)
   debug_assert(t.fake.frames_on == fc3 + 3, "unsettled draw() must stop after 3 frames")
   t.dispose()
@@ -341,15 +374,22 @@ test "phase1 draw: single-frame, 2-3 frame convergence, clock animation non-loop
 
   // Clock animation active + real non-clock work (wake_frame) must NOT be masked by clock_read()
   let woke = ref_new(0)
+  let wake_armed = ref_new(true)
   on_frame_take(fn() { woke.v = woke.v + 1 })
-  after_frame(fn() { wake_frame() })
+  let h_clk = on_before_frame(fn() {
+    if wake_armed.v {
+      wake_armed.v = false
+      after_frame(fn() { wake_frame() })
+    }
+  })
   let fc_clk1 = t_clk.fake.frames_on
   t_clk.draw()
+  remove_before_frame(h_clk)
   debug_assert(woke.v == 1 && t_clk.fake.frames_on == fc_clk1 + 2, "clock_read() must not mask real non-clock wake_frame")
   t_clk.dispose()
 }
 
-test "phase1 audit: exact concatenation unasked_faults ++ ui_craft_audit ++ contrast_faults without dedup" {
+test "phase1 audit: exact 13-gate concatenation without dedup and single shadow_clip in ui_craft_audit" {
   let t = Tester::tree(
     fn(root : view::View) {
       let _ = root.ground(view::Live::Is(rgba(255, 255, 255, 255)))
@@ -372,27 +412,71 @@ test "phase1 audit: exact concatenation unasked_faults ++ ui_craft_audit ++ cont
     h=300.0,
     unseen_press_held=false,
   )
-  let u = t.unasked_faults()
-  let c = t.ui_craft_audit()
+  let expected : Array[String] = []
+  for f in t.unasked_faults() { expected.push(f) }
+  for f in t.room_faults() { expected.push(f) }
+  for f in t.tree_room_faults() { expected.push(f) }
+  for f in t.squeeze_faults() { expected.push(f) }
+  for f in t.gap_faults() { expected.push(f) }
+  for f in t.corner_faults() { expected.push(f) }
+  for f in t.height_faults() { expected.push(f) }
+  for f in t.first_line_faults() { expected.push(f) }
+  for f in t.line_start_faults() { expected.push(f) }
   let k = t.contrast_faults()
-  debug_assert(c.length() >= 1, "must have at least 1 ui_craft_audit fault")
   debug_assert(k.length() == 2 && k[0] == k[1], "must have 2 identical contrast faults")
+  for f in k { expected.push(f) }
+  let u_press = t.unseen_press_faults()
+  debug_assert(u_press.length() >= 1, "must have at least 1 unseen_press fault")
+  for f in u_press { expected.push(f) }
+  for f in t.fixed_outgrown() { expected.push(f) }
+  for f in t.window_keys_faults() { expected.push(f) }
   let all = t.audit()
-  debug_assert(all.length() == u.length() + c.length() + k.length(), "audit() must concatenate without deduplication")
+  debug_assert(all.length() == expected.length(), "audit() must concatenate all 13 gates without deduplication")
   let mut idx = 0
-  for f in u {
-    debug_assert(all[idx] == f, "unasked fault order mismatch at \{idx}")
-    idx += 1
-  }
-  for f in c {
-    debug_assert(all[idx] == f, "ui_craft_audit fault order mismatch at \{idx}")
-    idx += 1
-  }
-  for f in k {
-    debug_assert(all[idx] == f, "contrast fault order mismatch at \{idx}")
+  for f in expected {
+    debug_assert(all[idx] == f, "audit fault order mismatch at \{idx}")
     idx += 1
   }
   t.dispose()
+
+  // Clipped shadow must appear once (never duplicated) in ui_craft_audit() and not in Tester::audit()
+  let t_sh = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.box(fn(clip : view::View) {
+        let _ = clip
+        .over_at(view::Live::Is((Some(40.0), Some(40.0), None, None)))
+        .width(view::Live::Is(Some(200.0)))
+        .height(view::Live::Is(Some(100.0)))
+        .pad(view::Live::Is(4.0))
+        .clips(view::Live::Is(true))
+        .says(view::Live::Is(Some(view::said(view::Role::Group, label="TightFrame"))))
+        let _ = clip.box(fn(card : view::View) {
+          let _ = card
+          .width(view::Live::Is(Some(120.0)))
+          .height(view::Live::Is(Some(40.0)))
+          .radius(view::Live::Is(8.0))
+          .ground(view::Live::Is(rgba(30, 32, 38, 255)))
+          .shadow(view::Live::Is((12.0, 4.0, rgba(0, 0, 0, 120))))
+          .says(view::Live::Is(Some(view::said(view::Role::Group, label="FloatingCard"))))
+        })
+      })
+    },
+    w=400.0,
+    h=300.0,
+  )
+  let sh_direct = t_sh.shadow_clip_faults(sigma=2.0, include_viewport=false)
+  debug_assert(sh_direct.length() >= 1, "expected at least 1 shadow_clip fault")
+  let mut craft_sh = 0
+  for f in t_sh.ui_craft_audit() {
+    if str_contains(f, "shadow_clip:") { craft_sh += 1 }
+  }
+  debug_assert(craft_sh == sh_direct.length(), "ui_craft_audit must emit shadow_clip once, never duplicated")
+  let mut audit_sh = 0
+  for f in t_sh.audit() {
+    if str_contains(f, "shadow_clip:") { audit_sh += 1 }
+  }
+  debug_assert(audit_sh == 0, "Tester::audit must not include ui_craft_audit shadow_clip gate")
+  t_sh.dispose()
 }
 
 test "phase1 touch: restores None and Some(Mouse) on up/cancel/dispose without advancing frame" {
@@ -817,19 +901,26 @@ test "phase1 rect_of and tap_text: secondary window viewport clipping and clippe
   t2.dispose()
 }
 
-test "phase1 draw: drains nested after_frame callbacks without explicit wake" {
+test "phase1 draw: drains nested in-frame after_frame in same frame and bounds unbounded requeue" {
   let t = Tester::tree(fn(_ : view::View) { () }, w=200.0, h=100.0)
   let ran = ref_new(0)
-  let before = t.fake.frames_on
-  after_frame(fn() {
-    after_frame(fn() {
-      ran.v = ran.v + 1
-    })
+  let nested_armed = ref_new(true)
+  let h_nest = on_before_frame(fn() {
+    if nested_armed.v {
+      nested_armed.v = false
+      after_frame(fn() {
+        after_frame(fn() {
+          ran.v = ran.v + 1
+        })
+      })
+    }
   })
+  let before = t.fake.frames_on
   t.draw()
-  debug_assert(ran.v == 1 && t.fake.frames_on == before + 2, "nested after_frame must drain in 2 frames")
+  remove_before_frame(h_nest)
+  debug_assert(ran.v == 1 && t.fake.frames_on == before + 1, "nested in-frame after_frame must drain within the same frame")
 
-  // Unbounded self-requeueing after_frame must halt after 3 frames naming after_frame_cbs
+  // Unbounded self-requeueing after_frame inside a frame hits pass cap and reports after_frame_cbs
   let keep_requeue = ref_new(true)
   let self_cb : signals::Ref[() -> Unit] = ref_new(fn() { () })
   self_cb.v = fn() {
@@ -837,11 +928,18 @@ test "phase1 draw: drains nested after_frame callbacks without explicit wake" {
       after_frame(fn() { (self_cb.v)() })
     }
   }
-  after_frame(fn() { (self_cb.v)() })
+  let loop_armed = ref_new(true)
+  let h_loop = on_before_frame(fn() {
+    if loop_armed.v {
+      loop_armed.v = false
+      after_frame(fn() { (self_cb.v)() })
+    }
+  })
   match t.draw_said() {
-    Some(msg) => debug_assert(msg.length() > 0, "unbounded after_frame must report a reason")
+    Some(msg) => debug_assert(str_contains(msg, "after_frame_cbs"), "unbounded after_frame must report after_frame_cbs")
     None => debug_assert(false, "unbounded self-requeueing after_frame must return Some reason")
   }
+  remove_before_frame(h_loop)
   keep_requeue.v = false
   t.frame()
   t.dispose()

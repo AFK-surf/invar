@@ -226,6 +226,7 @@ pub struct FakeHost {
   priv back_on_by_wid : Map[Int, Bool]
   priv mut cursor_id : Int
   priv mut non_clock_requested : Bool
+  priv mut clock_frame_wanted : Bool
   priv mut last_shape_style : Int
   priv mut back_enabled_calls : Int
   priv mut wake_count : Int
