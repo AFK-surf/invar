@@ -55,6 +55,7 @@ if [ -n "$JAVAC_BIN" ]; then
     android/app/src/main/java/dev/invar/RawPremul.java \
     android/app/src/main/java/dev/invar/GlyphsAhead.java \
     android/app/src/main/java/dev/invar/TextPieces.java \
+    android/app/src/main/java/dev/invar/UrlOpener.java \
     android/pacer/FramePacerTest.java \
     android/pacer/FrameSchedulerPropertyTest.java \
     android/ime/ImeRequestTest.java \
@@ -63,7 +64,8 @@ if [ -n "$JAVAC_BIN" ]; then
     android/touch/TouchMovesTest.java \
     android/mail/RawPremulTest.java \
     android/text/GlyphsAheadTest.java \
-    android/text/TextPiecesTest.java
+    android/text/TextPiecesTest.java \
+    android/url/UrlOpenerTest.java
   "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.FramePacerTest
   "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.FrameSchedulerPropertyTest
   "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.ImeRequestTest
@@ -73,6 +75,7 @@ if [ -n "$JAVAC_BIN" ]; then
   "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.RawPremulTest
   "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.GlyphsAheadTest
   "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.TextPiecesTest
+  "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.UrlOpenerTest
 else
   echo "  SKIP: javac/java not found on this machine"
 fi
