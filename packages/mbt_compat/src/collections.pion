@@ -1477,7 +1477,7 @@ pub fn opt_unwrap_or_else[T](o : Option[T], f : () -> T) -> T {
 pub fn result_unwrap[T, E](r : Result[T, E]) -> T {
   match r {
     Ok(v) => v
-    Err(_) => panic("Result::unwrap() on Err")
+    Err(_) => panic("abort: Result::unwrap() on Err")
   }
 }
 

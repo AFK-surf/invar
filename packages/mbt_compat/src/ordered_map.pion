@@ -292,6 +292,19 @@ pub enum KeyAtom {
   KStr(String)
 }
 
+fn KeyAtom::hash_value(self : KeyAtom, hasher : MbtHasher) -> Unit {
+  match self {
+    KeyAtom::KInt(v) => hasher.combine_int(v)
+    KeyAtom::KInt64(v) => hasher.combine_int64(v)
+    KeyAtom::KUInt(v) => hasher.combine_uint(v)
+    KeyAtom::KUInt64(v) => hasher.combine_uint64(v)
+    KeyAtom::KBool(v) => hasher.combine_bool(v)
+    KeyAtom::KChar(v) => hasher.combine_char(v)
+    KeyAtom::KByte(v) => hasher.combine_byte(v)
+    KeyAtom::KStr(v) => hasher.combine_string(v)
+  }
+}
+
 impl MbtHash for KeyAtom {
   fn hash_combine(self : KeyAtom, hasher : MbtHasher) -> Unit {
     match self {
@@ -332,8 +345,8 @@ pub struct TupleKey3 {
 
 impl MbtHash for TupleKey2 {
   fn hash_combine(self : TupleKey2, hasher : MbtHasher) -> Unit {
-    self.a.hash_combine(hasher)
-    self.b.hash_combine(hasher)
+    self.a.hash_value(hasher)
+    self.b.hash_value(hasher)
   }
 }
 
@@ -349,9 +362,9 @@ impl MapKey for TupleKey2 {
 
 impl MbtHash for TupleKey3 {
   fn hash_combine(self : TupleKey3, hasher : MbtHasher) -> Unit {
-    self.a.hash_combine(hasher)
-    self.b.hash_combine(hasher)
-    self.c.hash_combine(hasher)
+    self.a.hash_value(hasher)
+    self.b.hash_value(hasher)
+    self.c.hash_value(hasher)
   }
 }
 
