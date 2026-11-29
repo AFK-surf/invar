@@ -588,6 +588,15 @@ pub fn str_has_suffix(s : String, suffix : String) -> Bool {
   s.ends_with(suffix)
 }
 
+/// MoonBit `String::strip_suffix`.
+pub fn str_strip_suffix(s : String, suffix : String) -> Option[String] {
+  if s.ends_with(suffix) {
+    Some(s.slice(0, s.length() - suffix.length()))
+  } else {
+    None
+  }
+}
+
 /// MoonBit `String::to_lower`: ASCII `A`-`Z` only, every other character
 /// (including non-ASCII letters such as `Ä`) is kept as is.
 pub fn str_to_lower(s : String) -> String {
@@ -1255,6 +1264,23 @@ pub fn utf8_decode_strict(b : Bytes, ignore_bom~ : Bool = false) -> Result[Strin
     i = i + want
   }
   Ok(sb.to_string())
+}
+
+/// MoonBit `String::make(length, value)` repeating `ch` `len` times (panics on negative `len`, matching MoonBit core).
+pub fn str_make(len : Int, ch : Char) -> String {
+  if len < 0 {
+    panic("invalid length")
+  }
+  if len == 0 {
+    return ""
+  }
+  let sb = StringBuilder()
+  let mut i = 0
+  while i < len {
+    sb.write_char(ch)
+    i = i + 1
+  }
+  sb.to_string()
 }
 
 /// MoonBit `String::clamped_view(start~, end~)` lowered to clamped UTF-16 slice
