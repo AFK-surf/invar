@@ -197,50 +197,37 @@ fn Tree::covers_over(self : Tree, under : NodeId, cover : NodeId) -> Bool {
 /// Unlike pointer hit-testing (`Tree::covers_at`, which uses a `0.38` fade-ramp threshold so extended `.soft` feather
 /// tails pass clicks through), `covered_under` keeps an independent `0.20` fade-ramp coverage threshold for layout
 /// overlap checks (ui's `tree_room_faults` `apart:`).
-// INVAR-EXT: enforce paint order (seen_under) and nested absolute shell coverage
+// INVAR-EXT: enforce paint order (seen_under) while keeping top_id subtree coverage
 pub fn Tree::covered_under(self : Tree, under : NodeId, over : NodeId, part : (Double, Double, Double, Double)) -> Bool {
   guard self.alive_id(under) && self.alive_id(over) else { return false }
-  let on : Map[Int, Bool] = Map::new()
+  let mut top = -1
   let mut i = over.at
   while i >= 0 && !self.holds(NodeId::{ at: i, gen: self.nodes[i].gen }, under) {
-    on[i] = true
+    top = i
     i = self.nodes[i].parent
   }
+  guard top >= 0 else { return false }
+  let top_id = NodeId::{ at: top, gen: self.nodes[top].gen }
   let (px0, py0, px1, py1) = part
   let found = mbt_compat::ref_new(false)
   let seen_under = mbt_compat::ref_new(false)
+  let seen_over = mbt_compat::ref_new(false)
   self.each_drawn_scaled(fn(c, x, y, a, s) {
-    if found.v {
+    if found.v || seen_over.v {
       return
     }
     if c.id == under {
       seen_under.v = true
       return
     }
+    if c.id == over {
+      seen_over.v = true
+    }
     if !seen_under.v {
       return
     }
-    if !on.contains(c.id.at) {
-      let mut p = c.id.at
-      let mut has_abs = false
-      let mut under_on = false
-      while p >= 0 {
-        if on.contains(p) {
-          under_on = true
-          break
-        }
-        let pn = self.nodes[p]
-        if pn.flex.style.position is flex::Absolute {
-          if self.holds(NodeId::{ at: p, gen: pn.gen }, over) {
-            break
-          }
-          has_abs = true
-        }
-        p = pn.parent
-      }
-      guard under_on && has_abs && !self.holds(c.id, over) else {
-        return
-      }
+    if c.id != top_id && !self.holds(top_id, c.id) {
+      return
     }
     if self.nodes[c.id.at].covers(a) &&
     self.fades_ramp_at(c.id, (px0 + px1) * 0.5, (py0 + py1) * 0.5) >= 0.2 &&

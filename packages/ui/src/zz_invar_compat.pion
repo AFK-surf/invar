@@ -607,7 +607,7 @@ pub fn encode_tree_scene(tree : view::Tree, w : Double, h : Double, scale : Doub
         match pst.tree_node {
           Some(fnid) =>
           match tree_fields.get(fnid) {
-            Some(tf) if physical_equal(tf.view.tree, tree) => {
+            Some(tf) if physical_equal(tf.view.tree, tree) && tree.can_focus(fnid) => {
               let _ = tree.focus_to(Some(fnid))
               g().focus = tree_said_id(fnid)
             }

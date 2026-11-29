@@ -1,0 +1,112 @@
+// Regression tests for upstream alignment of view_layers_focus, view_words_found, Tester::rect_of, and key_reaches_node.
+
+import "signals"
+import "view"
+
+test "non-modal layer with explicit focus_opens target moves focus away from focused Field" {
+  let pop_open = signals::signal(false)
+  let composer = Field::new(text="draft")
+  let search = Field::new(text="")
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.box(fn(page : view::View) {
+        let _ = page.width(view::Live::Is(Some(360.0))).height(view::Live::Is(Some(200.0)))
+        let _ = field(page, composer, label="Composer", max_lines=3)
+      })
+      root.show(fn() { pop_open.get() }, fn(pop : view::View) {
+        let _ = pop.over(view::Live::Is(true))
+          .width(view::Live::Is(Some(240.0)))
+          .height(view::Live::Is(Some(120.0)))
+        let search_node = field(pop, search, label="SearchModel", placeholder="Search model", max_lines=1)
+        let _ = pop.focus_opens(search_node)
+      })
+    },
+    w=360.0,
+    h=200.0,
+  )
+  composer.focus()
+  t.frame()
+  debug_assert(composer.focused(), "composer holds focus before popover opens")
+  pop_open.set(true)
+  t.frame()
+  debug_assert(search.focused(), "non-modal popover explicit focus_opens must focus SearchModel over focused Field")
+  debug_assert(!composer.focused(), "composer must lose focus to popover explicit target")
+  t.dispose()
+}
+
+test "focus_opens_first with reactive says waits for view_layers_first instead of skipping to later Field" {
+  let dlg_open = signals::signal(false)
+  let radio_label = signals::signal("NewMachine")
+  let radio_id : signals::Ref[Option[view::NodeId]] = ref_new(None)
+  let name_fld = Field::new(text="")
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.show(fn() { dlg_open.get() }, fn(dlg : view::View) {
+        let _ = dlg.over(view::Live::Is(true))
+          .width(view::Live::Is(Some(280.0)))
+          .height(view::Live::Is(Some(160.0)))
+          .modal(view::Live::Is(true))
+          .focus_opens_first(takes=fn(s : view::Said) { s.role is view::Role::Radio || s.role is view::Role::TextField })
+        let _ = dlg.box(fn(rad : view::View) {
+          radio_id.v = Some(rad.id())
+          let _ = rad.width(view::Live::Is(Some(120.0)))
+            .height(view::Live::Is(Some(36.0)))
+            .focusable(view::Live::Is(true))
+            .says(view::Live::By(fn() { Some(view::said(view::Role::Radio, label=radio_label.get())) }))
+        })
+        let _ = field(dlg, name_fld, label="HostName", placeholder="e.g. willow", max_lines=1)
+      })
+    },
+    w=360.0,
+    h=240.0,
+  )
+  dlg_open.set(true)
+  t.frame()
+  let focused = match view_tree() {
+    Some(tr) => tr.focused_now().0
+    Option::None => Option::None
+  }
+  let want = match radio_id.v {
+    Some(id) => id
+    Option::None => { debug_assert(false, "radio id set"); return }
+  }
+  debug_assert(focused == Some(want), "focus_opens_first must focus reactive Radio via view_layers_first, not skip to Field")
+  debug_assert(!name_fld.focused(), "later Field must not steal focus from reactive Radio")
+  t.dispose()
+}
+
+test "key_reaches_node returns true for leaves_typing modal panel over focused Field" {
+  let dlg_open = signals::signal(false)
+  let fld = Field::new(text="hi")
+  let reaches = ref_new(false)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.box(fn(page : view::View) {
+        let _ = page.width(view::Live::Is(Some(360.0))).height(view::Live::Is(Some(200.0)))
+        let _ = field(page, fld, label="Composer", max_lines=3).on_key(fn(_k : view::Key) { false })
+      })
+      root.show(fn() { dlg_open.get() }, fn(dlg : view::View) {
+        let _ = dlg.over(view::Live::Is(true))
+          .width(view::Live::Is(Some(200.0)))
+          .height(view::Live::Is(Some(100.0)))
+          .leaves_typing()
+          .modal(view::Live::Is(true))
+        let _ = dlg.box(fn(inner : view::View) {
+          let _ = inner.width(view::Live::Is(Some(100.0))).height(view::Live::Is(Some(40.0)))
+          let _ = inner.words(view::Live::By(fn() {
+            reaches.v = key_reaches_node(inner, key_space, 0, in_field=true)
+            "Panel"
+          }))
+        })
+      })
+    },
+    w=360.0,
+    h=200.0,
+  )
+  fld.focus()
+  t.frame()
+  dlg_open.set(true)
+  t.frame()
+  debug_assert(reaches.v, "key_reaches_node must return true for leaves_typing modal panel over focused Field")
+  t.dispose()
+}

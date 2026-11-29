@@ -64,6 +64,10 @@ fn drawn_has_visible_text(d : view::Drawn) -> Bool {
   if !is_blank_text(view_words_found(d)) {
     return true
   }
+  match field_display_or_hint(d.id) {
+    Some(s) if !is_blank_text(s) => return true
+    _ => ()
+  }
   for r in d.runs {
     if !is_blank_text(r.text) {
       return true

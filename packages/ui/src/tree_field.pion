@@ -90,8 +90,8 @@ fn tree_field_kept_asked(tree : view::Tree, id : view::NodeId) -> Bool {
 /// The words by which a drawn node is found in tests and drives. An editor is found by its hint as an old editor's
 /// Node.text is; its glyphs are painted by the editor, so Drawn.words is deliberately empty.
 fn view_words_found(d : view::Drawn) -> String {
-  match field_display_or_hint(d.id) {
-    Some(s) => s
+  match tree_fields.get(d.id) {
+    Some(tf) => (tf.hint)()
     Option::None =>
     match tree_terminals.get(d.id) {
       Some(tt) => tt.visible_text()

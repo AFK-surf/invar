@@ -2198,32 +2198,9 @@ pub fn Tester::rect_of(self : Tester, s : String) -> Option[(Double, Double, Dou
   // (or the words of a node of the window's tree, where it is drawn, as Tester::find finds them)
   match view_tree() {
     Some(tree) => {
-      let held = tree.drawn_held()
-      for i, h in held {
-        let d = h.0
+      for d in tree.drawn() {
         if d.bones == 0L && d.alpha > 0.0 && d.w > 0.0 && d.h > 0.0 && view_words_found(d).contains(s) {
-          let mut vx0 = dmax(0.0, d.x)
-          let mut vy0 = dmax(0.0, d.y)
-          let mut vx1 = dmin(c.width, d.x + d.w)
-          let mut vy1 = dmin(c.height, d.y + d.h)
-          let mut p = h.1
-          while p >= 0 {
-            let anc = held[p].0
-            if anc.clips || anc.clips_self {
-              if anc.clips_way != 1 {
-                vx0 = dmax(vx0, anc.x)
-                vx1 = dmin(vx1, anc.x + anc.w)
-              }
-              if anc.clips_way != 2 {
-                vy0 = dmax(vy0, anc.y)
-                vy1 = dmin(vy1, anc.y + anc.h)
-              }
-            }
-            p = held[p].1
-          }
-          if vx1 > vx0 && vy1 > vy0 {
-            return Some((d.x, d.y, d.w, d.h))
-          }
+          return Some((d.x, d.y, d.w, d.h))
         }
       }
     }
