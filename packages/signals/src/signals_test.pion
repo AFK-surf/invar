@@ -849,3 +849,406 @@ test "signals: computed_scoped_ref, computed_following_by, and rest drop_holds=f
   debug_assert(unwatched[0] == 1, "stop_scope drops holds")
   debug_assert(live_node_count() == base_nodes && live_link_count() == base_links, "zero leaks in scoped/rest regression test")
 }
+
+test "re-entrant watch stop during check_dirty and Watch::read has zero panic and zero leaks" {
+  let base_nodes = live_node_count()
+  let base_links = live_link_count()
+
+  // 1. Deep chain Signal -> Computed1 -> Computed2 -> Watch: Computed1 synchronously stops Watch during check_dirty.
+  let src = signal(0)
+  let notified = [0]
+  let w_box : TestBox[Watch] = TestBox::{ item: None }
+  let c1 = computed(fn(_prev : Option[Int]) -> Int {
+    let v = src.get()
+    if v == 1 {
+      match w_box.item {
+        Some(w) => w.stop()
+        None => ()
+      }
+    }
+    v * 2
+  })
+  let c2 = computed(fn(_prev : Option[Int]) -> Int { c1.get() + 1 })
+  let w1 = watch(fn() -> Unit { notified[0] += 1 })
+  w_box.item = Some(w1)
+  let init_v = w1.read(fn() -> Int { c2.get() })
+  debug_assert(init_v == 1, "initial chain read")
+  // Updating src marks c1 dirty, c2 pending, w1 pending -> flush -> run_effect -> check_dirty -> update_node(c1) -> w1.stop()!
+  src.set(1)
+  debug_assert(notified[0] == 0, "stopped watch must not fire watch_told after check_dirty")
+  c2.dispose()
+  c1.dispose()
+  debug_assert(live_node_count() == base_nodes && live_link_count() == base_links, "zero leaks after check_dirty watch stop: nodes=\{live_node_count()} vs \{base_nodes}, links=\{live_link_count()} vs \{base_links}")
+
+  // 2. Watch::read synchronously stops itself mid-read, another watch is allocated and becomes watching, and the read continues.
+  let extra = signal(10)
+  let other = signal(1)
+  let notified2 = [0]
+  let reused_notified = [0]
+  let w2_box : TestBox[Watch] = TestBox::{ item: None }
+  let w_reuse_box : TestBox[Watch] = TestBox::{ item: None }
+  let w2 = watch(fn() -> Unit { notified2[0] += 1 })
+  w2_box.item = Some(w2)
+  let r2 = w2.read(fn() -> Int {
+    let a = src.get()
+    match w2_box.item {
+      Some(w) => {
+        w.stop()
+        debug_assert(w.gone(), "Watch::gone must be true immediately after stop inside Watch::read")
+      }
+      None => ()
+    }
+    // Deferred free prevents this new watch from stealing w2's in-flight node slot while g.active_sub still equals w2.node_id.
+    let wr = watch(fn() -> Unit { reused_notified[0] += 1 })
+    let _ = wr.read(fn() -> Int { other.get() })
+    w_reuse_box.item = Some(wr)
+    let b = extra.get()
+    // Must check inside w2.read before deferred finalize runs so has_live_active_sub rejecting flag_dispose_after_update is verified.
+    debug_assert(!extra.watched(), "extra must not link to deferred-disposal w2 during w2.read")
+    a + b
+  })
+  debug_assert(r2 == 11, "Watch::read returns value when stopped mid-read")
+  debug_assert(!extra.watched(), "extra must not be subscribed to stopped w2 or newly allocated wr")
+  extra.set(20)
+  debug_assert(notified2[0] == 0 && reused_notified[0] == 0, "stopped watch must not link reads after stop or corrupt newly allocated watch")
+  match w_reuse_box.item {
+    Some(wr) => wr.stop()
+    None => ()
+  }
+  debug_assert(live_node_count() == base_nodes && live_link_count() == base_links, "zero leaks after mid-read watch stop: nodes=\{live_node_count()} vs \{base_nodes}")
+
+  // 3. Watch::changed_now triggers check_dirty that synchronously stops the watch.
+  let s3 = signal(0)
+  let w3_box : TestBox[Watch] = TestBox::{ item: None }
+  let c3 = computed(fn(_prev : Option[Int]) -> Int {
+    let v = s3.get()
+    if v == 1 {
+      match w3_box.item {
+        Some(w) => w.stop()
+        None => ()
+      }
+    }
+    v
+  })
+  let w3 = watch(fn() -> Unit { () })
+  w3_box.item = Some(w3)
+  let _ = w3.read(fn() -> Int { c3.get() })
+  start_batch()
+  s3.set(1)
+  let ch = w3.changed_now()
+  end_batch()
+  debug_assert(ch, "changed_now returns true when watch stopped during check_dirty")
+  c3.dispose()
+
+  // 4. Effect synchronously disposes itself during its own body (deferred while flag_recursed_check is set),
+  //    both on re-run and on initial run (effect_of), and still runs the cleanup returned by the self-disposing body.
+  let s4 = signal(0)
+  let eff_runs = [0]
+  let eff_cleanups = [0]
+  let stop_box : TestBox[() -> Unit] = TestBox::{ item: None }
+  let stop_eff = effect_cleanup(fn() -> (() -> Unit) {
+    eff_runs[0] += 1
+    let v = s4.get()
+    if v == 1 {
+      match stop_box.item {
+        Some(stop) => stop()
+        None => ()
+      }
+      return fn() -> Unit { eff_cleanups[0] += 1 }
+    }
+    fn() -> Unit { () }
+  })
+  stop_box.item = Some(stop_eff)
+  s4.set(1)
+  s4.set(2)
+  debug_assert(eff_runs[0] == 2, "self-disposed effect must not run after stopping itself, got \{eff_runs[0]}")
+  debug_assert(eff_cleanups[0] == 1, "cleanup returned by self-disposing effect re-run must run once, got \{eff_cleanups[0]}")
+
+  // Also test effect_scope disposing a child effect during the child effect_of initial run:
+  let init_cleanups = [0]
+  let scope_owner_box : TestBox[ReactiveNode] = TestBox::{ item: None }
+  let scope_stop_box : TestBox[() -> Unit] = TestBox::{ item: None }
+  let stop_scope = effect_scope(fn() -> Unit {
+    let prev = set_owner(None)
+    scope_owner_box.item = prev
+    let _ = set_owner(prev)
+  })
+  scope_stop_box.item = Some(stop_scope)
+  let prev_o = set_owner(scope_owner_box.item)
+  let _ = effect_cleanup(fn() -> (() -> Unit) {
+    match scope_stop_box.item {
+      Some(stop_s) => stop_s()
+      None => ()
+    }
+    fn() -> Unit { init_cleanups[0] += 1 }
+  })
+  let _ = set_owner(prev_o)
+  debug_assert(init_cleanups[0] == 1, "cleanup returned by child effect_of when parent scope disposes during initial run must run once, got \{init_cleanups[0]}")
+
+  // 5. Watch::on_marked synchronously stops itself during propagate and shallow_propagate without dropping sibling watch notifications.
+  let s5 = signal(0)
+  let c5 = computed(fn(_prev : Option[Int]) -> Int { s5.get() * 3 })
+  let sib_direct_notified = [0]
+  let sib_shallow_notified = [0]
+  let wm1_box : TestBox[Watch] = TestBox::{ item: None }
+  let wm1 = watch(fn() -> Unit { () })
+  wm1_box.item = Some(wm1)
+  wm1.on_marked(fn() -> Unit {
+    match wm1_box.item {
+      Some(w) => w.stop()
+      None => ()
+    }
+  })
+  let wm2 = watch(fn() -> Unit { sib_direct_notified[0] += 1 })
+  let _ = wm1.read(fn() -> Int { s5.get() })
+  let _ = wm2.read(fn() -> Int { s5.get() })
+
+  let ws1_box : TestBox[Watch] = TestBox::{ item: None }
+  let ws1 = watch(fn() -> Unit { () })
+  ws1_box.item = Some(ws1)
+  let ws1_arm = [false]
+  ws1.on_marked(fn() -> Unit {
+    if ws1_arm[0] {
+      match ws1_box.item {
+        Some(w) => w.stop()
+        None => ()
+      }
+    }
+  })
+  let ws2 = watch(fn() -> Unit { sib_shallow_notified[0] += 1 })
+  let _ = ws1.read(fn() -> Int { c5.get() })
+  let _ = ws2.read(fn() -> Int { c5.get() })
+
+  ws1_arm[0] = true
+  s5.set(1)
+  debug_assert(sib_direct_notified[0] == 1, "sibling watch on direct signal must still be notified when earlier watch stops in on_marked, got \{sib_direct_notified[0]}")
+  debug_assert(sib_shallow_notified[0] == 1, "sibling watch on computed must still be notified when earlier watch stops in on_marked, got \{sib_shallow_notified[0]}")
+  wm2.stop()
+  ws2.stop()
+  c5.dispose()
+  debug_assert(live_node_count() == base_nodes && live_link_count() == base_links, "zero node/link leaks across all re-entrant disposal tests: nodes=\{live_node_count()} vs \{base_nodes}, links=\{live_link_count()} vs \{base_links}")
+}
+
+test "untracked Computed::get recomputes when check_dirty tears down its only watcher" {
+  let base_nodes = live_node_count()
+  let base_links = live_link_count()
+  let s = signal(0)
+  let s2 = signal(0)
+  let wb : TestBox[Watch] = TestBox::{ item: None }
+  let b = computed(fn(_p : Option[Int]) -> Int {
+    let v = s.get()
+    if v == 1 {
+      match wb.item {
+        Some(w) => w.stop()
+        None => ()
+      }
+    }
+    v
+  })
+  let x = computed(fn(_p : Option[Int]) -> Int { b.get() * 10 + s2.get() })
+  let w = watch(fn() -> Unit { () })
+  wb.item = Some(w)
+  let _ = w.read(fn() -> Int { x.get() })
+  start_batch()
+  s.set(1)
+  let got = x.get()
+  end_batch()
+  debug_assert(got == 10, "untracked x.get() after s=1 returned \{got}, expected 10")
+  x.dispose()
+  b.dispose()
+
+  // Also test check_dirty post-update_node sub-alive guard when dep returns unchanged value and tears down sub (with 2 deps):
+  let su = signal(0)
+  let su2 = signal(0)
+  let su2_reads = [0]
+  let wu_box : TestBox[Watch] = TestBox::{ item: None }
+  let bu = computed(fn(_p : Option[Int]) -> Int {
+    let v = su.get()
+    if v == 1 {
+      match wu_box.item {
+        Some(w2) => w2.stop()
+        None => ()
+      }
+    }
+    0 // unchanged value so update_node(bu) returns false!
+  })
+  let bu2 = computed(fn(_p : Option[Int]) -> Int {
+    su2_reads[0] += 1
+    su2.get()
+  })
+  let xu = computed(fn(_p : Option[Int]) -> Int { bu.get() + bu2.get() })
+  let wu = watch(fn() -> Unit { () })
+  wu_box.item = Some(wu)
+  let _ = wu.read(fn() -> Int { xu.get() })
+  let reads_before = su2_reads[0]
+  start_batch()
+  su.set(1)
+  su2.set(5)
+  let got_u = xu.get()
+  end_batch()
+  debug_assert(got_u == 5 && su2_reads[0] > reads_before, "unchanged dep tearing down sub must still recompute xu to 5, got \{got_u}")
+  xu.dispose()
+  bu2.dispose()
+  bu.dispose()
+  debug_assert(live_node_count() == base_nodes && live_link_count() == base_links, "zero leaks in untracked Computed::get teardown test")
+}
+
+test "self-disposing effect_cleanup runs both previous and final cleanup without resurrection" {
+  let base_nodes = live_node_count()
+  let base_links = live_link_count()
+
+  // 1. Self-disposing effect_cleanup runs run-0 cleanup before rerun and run-1 cleanup on deferred dispose.
+  let s = signal(0)
+  let cleaned = [0]
+  let sb : TestBox[() -> Unit] = TestBox::{ item: None }
+  let stop = effect_cleanup(fn() -> () -> Unit {
+    let v = s.get()
+    if v == 1 {
+      match sb.item {
+        Some(f) => f()
+        None => ()
+      }
+    }
+    fn() -> Unit { cleaned[0] += 1 }
+  })
+  sb.item = Some(stop)
+  s.set(1)
+  debug_assert(cleaned[0] == 2, "cleanups run = \{cleaned[0]}, expected 2")
+
+  // 2. Deferred self-disposed effect re-queued via its child effect inside batch must NOT be resurrected.
+  let s2 = signal(0)
+  let t2 = signal(0)
+  let runs = [0]
+  let sb2 : TestBox[() -> Unit] = TestBox::{ item: None }
+  let stop2 = effect(fn() -> Unit {
+    runs[0] += 1
+    let v = s2.get()
+    let _ = effect(fn() -> Unit { let _ = t2.get() })
+    if v == 1 {
+      start_batch()
+      t2.set(untracked(fn() -> Int { t2.get() }) + 1)
+      match sb2.item {
+        Some(f) => f()
+        None => ()
+      }
+      end_batch()
+    }
+  })
+  sb2.item = Some(stop2)
+  s2.set(1)
+  s2.set(2)
+  debug_assert(runs[0] == 2, "stopped effect ran \{runs[0]} times, expected 2")
+
+  // 3. Watch stopped mid-read with a child effect created after stop leaks nothing.
+  let s3 = signal(0)
+  let wb : TestBox[Watch] = TestBox::{ item: None }
+  let w = watch(fn() -> Unit { () })
+  wb.item = Some(w)
+  let child_runs = [0]
+  let _ = w.read(fn() -> Int {
+    let _ = s3.get()
+    match wb.item {
+      Some(x) => x.stop()
+      None => ()
+    }
+    let _ = effect(fn() -> Unit { child_runs[0] += 1; let _ = s3.get() })
+    0
+  })
+  s3.set(1)
+  debug_assert(child_runs[0] == 1, "child effect of stopped watch ran \{child_runs[0]}, expected 1")
+  debug_assert(live_node_count() == base_nodes && live_link_count() == base_links, "zero leaks: nodes=\{live_node_count()} base=\{base_nodes}, links=\{live_link_count()} base=\{base_links}")
+}
+
+test "parent effect and watch stay subscribed when child effect is notified during parent run" {
+  let base_nodes = live_node_count()
+  let base_links = live_link_count()
+
+  // 1. Parent effect creates child effect and notifies it synchronously during parent run.
+  let s = signal(0)
+  let t = signal(0)
+  let runs = [0]
+  let stop = effect(fn() -> Unit {
+    runs[0] += 1
+    let _ = s.get()
+    let _ = effect(fn() -> Unit { let _ = t.get() })
+    t.set(untracked(fn() -> Int { t.get() }) + 1)
+  })
+  debug_assert(runs[0] == 1, "initial runs=\{runs[0]}")
+  s.set(1)
+  debug_assert(runs[0] == 2, "after s=1 runs=\{runs[0]}, expected 2 (parent effect must not go deaf)")
+  s.set(2)
+  debug_assert(runs[0] == 3, "after s=2 runs=\{runs[0]}, expected 3")
+  stop()
+
+  // 2. Watch creates child effect and notifies it synchronously during Watch::read.
+  let sw = signal(0)
+  let tw = signal(0)
+  let told = [0]
+  let w = watch(fn() -> Unit { told[0] += 1 })
+  let _ = w.read(fn() -> Int {
+    let v = sw.get()
+    let _ = effect(fn() -> Unit { let _ = tw.get() })
+    tw.set(untracked(fn() -> Int { tw.get() }) + 1)
+    v
+  })
+  sw.set(1)
+  debug_assert(told[0] == 1, "watch told=\{told[0]} after sw=1, expected 1 (watch must not go deaf)")
+  w.stop()
+
+  // 3. abort_check_dirty fails open when start_sub stays alive while an intermediate computed link is disposed mid-check.
+  let sa = signal(0)
+  let sb = signal(0)
+  let mid_box : TestBox[Computed[Int]] = TestBox::{ item: None }
+  let leaf = computed(fn(_p : Option[Int]) -> Int {
+    let v = sa.get()
+    if v == 1 {
+      match mid_box.item {
+        Some(m) => m.dispose()
+        None => ()
+      }
+    }
+    0 // unchanged so dirty stays false and check_dirty hits !g.links[link_id].alive
+  })
+  let mid = computed(fn(_p : Option[Int]) -> Int { leaf.get() })
+  mid_box.item = Some(mid)
+  let top = computed(fn(_p : Option[Int]) -> Int { mid.get() + sb.get() })
+  let w_top = watch(fn() -> Unit { () })
+  let _ = w_top.read(fn() -> Int { top.get() })
+  start_batch()
+  sa.set(1)
+  sb.set(7)
+  let got_top = top.get()
+  end_batch()
+  debug_assert(got_top == 7, "abort_check_dirty must fail open while top is alive, got \{got_top}")
+  w_top.stop()
+  top.dispose()
+  mid.dispose()
+  leaf.dispose()
+
+  // 4. flush generation guard ignores stale queued entry after slot reuse by a new effect.
+  let sq1 = signal(0)
+  let sq2 = signal(0)
+  let sq_mid = signal(0)
+  let order : Array[String] = []
+  let stop_e2 = effect(fn() -> Unit { let _ = sq1.get() })
+  let stop_mid = effect(fn() -> Unit {
+    if sq_mid.get() > 0 {
+      order.push("mid")
+    }
+  })
+  start_batch()
+  sq1.set(1) // queues (e2_id, e2_gen)
+  sq_mid.set(1) // queues (mid_id, mid_gen) after e2
+  stop_e2() // frees e2_id
+  let stop_e3 = effect(fn() -> Unit {
+    if sq2.get() > 0 {
+      order.push("e3")
+    }
+  }) // reuses e2_id with e2_gen + 1
+  sq2.set(1) // marks e3 dirty and queues (e2_id, e2_gen + 1) AFTER mid
+  end_batch()
+  debug_assert(order.length() == 2 && order[0] == "mid" && order[1] == "e3", "stale queued slot must not fire new effect early: order=\{order.length()}")
+  stop_e3()
+  stop_mid()
+  debug_assert(live_node_count() == base_nodes && live_link_count() == base_links, "zero leaks: nodes=\{live_node_count()} base=\{base_nodes}, links=\{live_link_count()} base=\{base_links}")
+}

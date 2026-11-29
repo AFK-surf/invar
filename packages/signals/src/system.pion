@@ -36,6 +36,7 @@ pub struct ReactiveNode {
 }
 
 struct LinkSlot {
+  mut gen : Int
   mut version : Int
   mut dep : Int
   mut sub : Int
@@ -83,9 +84,9 @@ struct GraphState {
   free_nodes : Array[Int]
   free_links : Array[Int]
   free_watches : Array[Int]
-  check_frames : Array[Int]
-  propagate_frames : Array[Int]
-  inner_recursed : Array[Int]
+  check_frames : Array[(Int, Int, Int, Int)]
+  propagate_frames : Array[(Int, Int)]
+  inner_recursed : Array[(Int, Int)]
   computed_extra_reads : Array[Int]
   mut cycle : Int
   mut run_depth : Int
@@ -95,7 +96,7 @@ struct GraphState {
   mut active_sub : Int
   mut untracked_depth : Int
   mut owner : Int
-  queued : Array[Int]
+  queued : Array[(Int, Int)]
   mut flushing : Int
   afters : Array[Option[() -> Unit]]
   mut draining : Bool
@@ -262,6 +263,7 @@ fn alloc_link(
   match g.free_links.pop() {
     Some(id) => {
       let l = g.links[id]
+      l.gen += 1
       l.version = version
       l.dep = dep
       l.sub = sub
@@ -275,6 +277,7 @@ fn alloc_link(
     None => {
       let id = g.links.length()
       g.links.push(LinkSlot::{
+        gen: 1,
         version,
         dep,
         sub,
@@ -361,6 +364,9 @@ fn holds_up(node_id : Int) -> Unit {
 }
 
 fn unlink_edge(link_id : Int, sub : Int) -> Int {
+  if link_id < 0 || !g.links[link_id].alive {
+    return -1
+  }
   let l = g.links[link_id]
   let dep = l.dep
   let prev_dep = l.prev_dep
@@ -369,98 +375,137 @@ fn unlink_edge(link_id : Int, sub : Int) -> Int {
   let prev_sub = l.prev_sub
   free_link(link_id)
 
-  let sub_slot = g.nodes[sub]
-  if next_dep >= 0 {
-    g.links[next_dep].prev_dep = prev_dep
-  } else {
-    sub_slot.deps_tail = prev_dep
-  }
-  if prev_dep >= 0 {
-    g.links[prev_dep].next_dep = next_dep
-  } else {
-    sub_slot.deps = next_dep
+  if sub >= 0 && g.nodes[sub].alive {
+    let sub_slot = g.nodes[sub]
+    if next_dep >= 0 {
+      debug_assert(g.links[next_dep].alive, "unlink_edge: next_dep link must be alive")
+      g.links[next_dep].prev_dep = prev_dep
+    } else {
+      sub_slot.deps_tail = prev_dep
+    }
+    if prev_dep >= 0 {
+      debug_assert(g.links[prev_dep].alive, "unlink_edge: prev_dep link must be alive")
+      g.links[prev_dep].next_dep = next_dep
+    } else {
+      sub_slot.deps = next_dep
+    }
   }
 
-  let dep_slot = g.nodes[dep]
-  if next_sub >= 0 {
-    g.links[next_sub].prev_sub = prev_sub
-  } else {
-    dep_slot.subs_tail = prev_sub
-  }
-  if prev_sub >= 0 {
-    g.links[prev_sub].next_sub = next_sub
-  } else {
-    dep_slot.subs = next_sub
-    if next_sub < 0 {
-      unwatched_node(dep)
+  if dep >= 0 && g.nodes[dep].alive {
+    let dep_slot = g.nodes[dep]
+    if next_sub >= 0 {
+      debug_assert(g.links[next_sub].alive, "unlink_edge: next_sub link must be alive")
+      g.links[next_sub].prev_sub = prev_sub
+    } else {
+      dep_slot.subs_tail = prev_sub
+    }
+    if prev_sub >= 0 {
+      debug_assert(g.links[prev_sub].alive, "unlink_edge: prev_sub link must be alive")
+      g.links[prev_sub].next_sub = next_sub
+    } else {
+      dep_slot.subs = next_sub
+      if next_sub < 0 {
+        unwatched_node(dep)
+      }
     }
   }
   next_dep
 }
 
 fn propagate(start : Int, inner_write : Bool) -> Unit {
+  if start < 0 || !g.links[start].alive {
+    return
+  }
   let first_inserted = g.queued_length
   let mut link_id = start
-  let mut next = g.links[link_id].next_sub
+  let mut link_gen = g.links[start].gen
+  let mut next = g.links[start].next_sub
+  let mut next_gen = if next >= 0 { g.links[next].gen } else { 0 }
   let base = g.propagate_frames.length()
   let rec_base = g.inner_recursed.length()
   while true {
-    let sub = g.links[link_id].sub
-    let sub_slot = g.nodes[sub]
-    let mut flags = sub_slot.flags
-    if (flags & (flag_recursed_check | flag_recursed | flag_dirty | flag_pending)) == 0 {
-      sub_slot.flags = flags | flag_pending
-      if inner_write && (flags & flag_mutable) != 0 {
-        g.inner_recursed.push(sub)
-      }
-    } else if (flags & (flag_recursed_check | flag_recursed)) == 0 {
-      flags = flag_none
-    } else if (flags & flag_recursed_check) == 0 {
-      sub_slot.flags = (flags & bit_not(flag_recursed)) | flag_pending
-      if inner_write && (flags & flag_mutable) != 0 {
-        g.inner_recursed.push(sub)
-      }
-    } else if (flags & (flag_dirty | flag_pending)) == 0 && is_valid_link(link_id, sub) {
-      sub_slot.flags = flags | (flag_recursed | flag_pending)
-      flags = flags & flag_mutable
-    } else {
-      flags = flag_none
-    }
-    if (flags & flag_watching) != 0 {
-      notify_node(sub)
-    }
-    if (flags & flag_mutable) != 0 {
-      let sub_subs = sub_slot.subs
-      if sub_subs >= 0 {
-        link_id = sub_subs
-        let next_sub = g.links[sub_subs].next_sub
-        if next_sub >= 0 {
-          if next >= 0 {
-            g.propagate_frames.push(next)
+    if link_id >= 0 && g.links[link_id].alive && g.links[link_id].gen == link_gen {
+      let sub = g.links[link_id].sub
+      if sub >= 0 && g.nodes[sub].alive {
+        let sub_slot = g.nodes[sub]
+        let sub_gen = sub_slot.gen
+        let mut flags = sub_slot.flags
+        if (flags & (flag_recursed_check | flag_recursed | flag_dirty | flag_pending)) == 0 {
+          sub_slot.flags = flags | flag_pending
+          if inner_write && (flags & flag_mutable) != 0 {
+            g.inner_recursed.push((sub, sub_gen))
           }
-          next = next_sub
+        } else if (flags & (flag_recursed_check | flag_recursed)) == 0 {
+          flags = flag_none
+        } else if (flags & flag_recursed_check) == 0 {
+          sub_slot.flags = (flags & bit_not(flag_recursed)) | flag_pending
+          if inner_write && (flags & flag_mutable) != 0 {
+            g.inner_recursed.push((sub, sub_gen))
+          }
+        } else if (flags & (flag_dirty | flag_pending)) == 0 && is_valid_link(link_id, sub) {
+          sub_slot.flags = flags | (flag_recursed | flag_pending)
+          flags = flags & flag_mutable
+        } else {
+          flags = flag_none
         }
-        continue
+        if (flags & flag_watching) != 0 {
+          notify_node(sub)
+        }
+        if (flags & flag_mutable) != 0 && g.nodes[sub].alive && g.nodes[sub].gen == sub_gen {
+          let sub_subs = g.nodes[sub].subs
+          if sub_subs >= 0 && g.links[sub_subs].alive {
+            link_id = sub_subs
+            link_gen = g.links[sub_subs].gen
+            let next_sub = g.links[sub_subs].next_sub
+            if next_sub >= 0 && g.links[next_sub].alive {
+              if next >= 0 && g.links[next].alive && g.links[next].gen == next_gen {
+                g.propagate_frames.push((next, next_gen))
+              }
+              next = next_sub
+              next_gen = g.links[next_sub].gen
+            }
+            continue
+          }
+        }
       }
     }
-    if next >= 0 {
+    if next >= 0 && g.links[next].alive && g.links[next].gen == next_gen {
       link_id = next
-      next = g.links[next].next_sub
+      link_gen = next_gen
+      next = g.links[link_id].next_sub
+      next_gen = if next >= 0 { g.links[next].gen } else { 0 }
       continue
     }
-    if g.propagate_frames.length() > base {
-      let popped = g.propagate_frames.pop().unwrap_or(-1)
-      link_id = popped
-      next = g.links[popped].next_sub
+    let mut resumed = false
+    while g.propagate_frames.length() > base {
+      let (popped, popped_gen) = match g.propagate_frames.pop() {
+        Some(f) => f
+        None => (-1, 0)
+      }
+      if popped >= 0 && g.links[popped].alive && g.links[popped].gen == popped_gen {
+        link_id = popped
+        link_gen = popped_gen
+        next = g.links[popped].next_sub
+        next_gen = if next >= 0 { g.links[next].gen } else { 0 }
+        resumed = true
+        break
+      }
+    }
+    if resumed {
       continue
     }
     break
   }
   while g.inner_recursed.length() > rec_base {
-    let n = g.inner_recursed.pop().unwrap_or(-1)
-    let ns = g.nodes[n]
-    if (ns.flags & (flag_pending | flag_dirty)) != 0 {
-      ns.flags = ns.flags | flag_recursed
+    let (n, n_gen) = match g.inner_recursed.pop() {
+      Some(f) => f
+      None => (-1, 0)
+    }
+    if n >= 0 && g.nodes[n].alive && g.nodes[n].gen == n_gen {
+      let ns = g.nodes[n]
+      if (ns.flags & (flag_pending | flag_dirty)) != 0 {
+        ns.flags = ns.flags | flag_recursed
+      }
     }
   }
   if fanout_limit.v > 0 {
@@ -474,61 +519,122 @@ fn propagate(start : Int, inner_write : Bool) -> Unit {
   }
 }
 
+fn unwind_check_frames(depth : Int) -> Unit {
+  let mut rem = depth
+  while rem > 0 {
+    let _ = g.check_frames.pop()
+    rem -= 1
+  }
+}
+
+fn abort_check_dirty(depth : Int, start_sub : Int, start_sub_gen : Int) -> Bool {
+  unwind_check_frames(depth)
+  // Fail-open when start_sub is still alive (graph mutated mid-check); return false if start_sub itself was disposed.
+  start_sub >= 0 && g.nodes[start_sub].alive && g.nodes[start_sub].gen == start_sub_gen &&
+    (g.nodes[start_sub].flags & flag_dispose_after_update) == 0 && g.nodes[start_sub].flags != 0
+}
+
 fn check_dirty(start : Int, start_sub : Int) -> Bool {
+  if start < 0 || start_sub < 0 || !g.links[start].alive || !g.nodes[start_sub].alive {
+    return false
+  }
+  let start_sub_gen = g.nodes[start_sub].gen
   let mut link_id = start
+  let mut link_gen = g.links[start].gen
   let mut sub = start_sub
+  let mut sub_gen = start_sub_gen
   let mut check_depth = 0
   let mut dirty = false
   while true {
+    if link_id < 0 || !g.links[link_id].alive || g.links[link_id].gen != link_gen ||
+      sub < 0 || !g.nodes[sub].alive || g.nodes[sub].gen != sub_gen || g.links[link_id].sub != sub {
+      return abort_check_dirty(check_depth, start_sub, start_sub_gen)
+    }
     let dep = g.links[link_id].dep
+    if dep < 0 || !g.nodes[dep].alive {
+      return abort_check_dirty(check_depth, start_sub, start_sub_gen)
+    }
+    let dep_gen = g.nodes[dep].gen
     let flags = g.nodes[dep].flags
     if (g.nodes[sub].flags & flag_dirty) != 0 {
       dirty = true
     } else if (flags & (flag_mutable | flag_dirty)) == (flag_mutable | flag_dirty) {
-      let subs = g.nodes[dep].subs
       if update_node(dep) {
-        if subs >= 0 && g.links[subs].next_sub >= 0 {
+        let subs = if g.nodes[dep].alive && g.nodes[dep].gen == dep_gen { g.nodes[dep].subs } else { -1 }
+        if subs >= 0 && g.links[subs].alive && g.links[subs].next_sub >= 0 {
           shallow_propagate(subs)
         }
         dirty = true
       }
+      if !g.nodes[sub].alive || g.nodes[sub].gen != sub_gen {
+        return abort_check_dirty(check_depth, start_sub, start_sub_gen)
+      }
     } else if (flags & (flag_mutable | flag_pending)) == (flag_mutable | flag_pending) {
-      g.check_frames.push(link_id)
-      link_id = g.nodes[dep].deps
-      sub = dep
-      check_depth += 1
-      continue
+      let dep_first = g.nodes[dep].deps
+      if dep_first >= 0 && g.links[dep_first].alive {
+        g.check_frames.push((link_id, link_gen, sub, sub_gen))
+        link_id = dep_first
+        link_gen = g.links[dep_first].gen
+        sub = dep
+        sub_gen = dep_gen
+        check_depth += 1
+        continue
+      } else {
+        g.nodes[dep].flags = flags & bit_not(flag_pending)
+      }
     }
     if !dirty {
+      if !g.links[link_id].alive || g.links[link_id].gen != link_gen {
+        return abort_check_dirty(check_depth, start_sub, start_sub_gen)
+      }
       let nd = g.links[link_id].next_dep
-      if nd >= 0 {
+      if nd >= 0 && g.links[nd].alive {
         link_id = nd
+        link_gen = g.links[nd].gen
         continue
       }
     }
     let mut to_top = false
     while check_depth > 0 {
       check_depth -= 1
-      link_id = g.check_frames.pop().unwrap_or(-1)
+      let (pl, pl_gen, psub, psub_gen) = match g.check_frames.pop() {
+        Some(f) => f
+        None => return false
+      }
       if dirty {
-        let subs = g.nodes[sub].subs
+        let subs = if sub >= 0 && g.nodes[sub].alive && g.nodes[sub].gen == sub_gen { g.nodes[sub].subs } else { -1 }
         if subs < 0 {
           dirty = false
         } else if update_node(sub) {
-          if subs >= 0 && g.links[subs].next_sub >= 0 {
-            shallow_propagate(subs)
+          let subs_after = if g.nodes[sub].alive && g.nodes[sub].gen == sub_gen { g.nodes[sub].subs } else { -1 }
+          if subs_after >= 0 && g.links[subs_after].alive && g.links[subs_after].next_sub >= 0 {
+            shallow_propagate(subs_after)
           }
-          sub = g.links[link_id].sub
+          if psub < 0 || !g.nodes[psub].alive || g.nodes[psub].gen != psub_gen {
+            return abort_check_dirty(check_depth, start_sub, start_sub_gen)
+          }
+          link_id = pl
+          link_gen = pl_gen
+          sub = psub
+          sub_gen = psub_gen
           continue
         }
         dirty = false
-      } else {
+      } else if sub >= 0 && g.nodes[sub].alive && g.nodes[sub].gen == sub_gen {
         g.nodes[sub].flags = g.nodes[sub].flags & bit_not(flag_pending)
       }
-      sub = g.links[link_id].sub
+      if pl < 0 || !g.links[pl].alive || g.links[pl].gen != pl_gen ||
+        psub < 0 || !g.nodes[psub].alive || g.nodes[psub].gen != psub_gen {
+        return abort_check_dirty(check_depth, start_sub, start_sub_gen)
+      }
+      link_id = pl
+      link_gen = pl_gen
+      sub = psub
+      sub_gen = psub_gen
       let nd = g.links[link_id].next_dep
-      if nd >= 0 {
+      if nd >= 0 && g.links[nd].alive {
         link_id = nd
+        link_gen = g.links[nd].gen
         to_top = true
         break
       }
@@ -536,23 +642,32 @@ fn check_dirty(start : Int, start_sub : Int) -> Bool {
     if to_top {
       continue
     }
-    return dirty && g.nodes[sub].flags != 0
+    return dirty && sub >= 0 && g.nodes[sub].alive && g.nodes[sub].gen == start_sub_gen && g.nodes[sub].flags != 0
   }
   false
 }
 
 fn shallow_propagate(start : Int) -> Unit {
+  if start < 0 || !g.links[start].alive {
+    return
+  }
   let mut link_id = start
-  while link_id >= 0 {
+  let mut link_gen = g.links[start].gen
+  while link_id >= 0 && g.links[link_id].alive && g.links[link_id].gen == link_gen {
+    let next_id = g.links[link_id].next_sub
+    let next_gen = if next_id >= 0 { g.links[next_id].gen } else { 0 }
     let sub = g.links[link_id].sub
-    let flags = g.nodes[sub].flags
-    if (flags & (flag_pending | flag_dirty)) == flag_pending {
-      g.nodes[sub].flags = flags | flag_dirty
-      if (flags & (flag_watching | flag_recursed_check)) == flag_watching {
-        notify_node(sub)
+    if sub >= 0 && g.nodes[sub].alive {
+      let flags = g.nodes[sub].flags
+      if (flags & (flag_pending | flag_dirty)) == flag_pending {
+        g.nodes[sub].flags = flags | flag_dirty
+        if (flags & (flag_watching | flag_recursed_check)) == flag_watching {
+          notify_node(sub)
+        }
       }
     }
-    link_id = g.links[link_id].next_sub
+    link_id = next_id
+    link_gen = next_gen
   }
 }
 
