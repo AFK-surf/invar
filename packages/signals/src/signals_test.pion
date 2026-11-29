@@ -1158,3 +1158,97 @@ test "self-disposing effect_cleanup runs both previous and final cleanup without
   debug_assert(child_runs[0] == 1, "child effect of stopped watch ran \{child_runs[0]}, expected 1")
   debug_assert(live_node_count() == base_nodes && live_link_count() == base_links, "zero leaks: nodes=\{live_node_count()} base=\{base_nodes}, links=\{live_link_count()} base=\{base_links}")
 }
+
+test "parent effect and watch stay subscribed when child effect is notified during parent run" {
+  let base_nodes = live_node_count()
+  let base_links = live_link_count()
+
+  // 1. Parent effect creates child effect and notifies it synchronously during parent run.
+  let s = signal(0)
+  let t = signal(0)
+  let runs = [0]
+  let stop = effect(fn() -> Unit {
+    runs[0] += 1
+    let _ = s.get()
+    let _ = effect(fn() -> Unit { let _ = t.get() })
+    t.set(untracked(fn() -> Int { t.get() }) + 1)
+  })
+  debug_assert(runs[0] == 1, "initial runs=\{runs[0]}")
+  s.set(1)
+  debug_assert(runs[0] == 2, "after s=1 runs=\{runs[0]}, expected 2 (parent effect must not go deaf)")
+  s.set(2)
+  debug_assert(runs[0] == 3, "after s=2 runs=\{runs[0]}, expected 3")
+  stop()
+
+  // 2. Watch creates child effect and notifies it synchronously during Watch::read.
+  let sw = signal(0)
+  let tw = signal(0)
+  let told = [0]
+  let w = watch(fn() -> Unit { told[0] += 1 })
+  let _ = w.read(fn() -> Int {
+    let v = sw.get()
+    let _ = effect(fn() -> Unit { let _ = tw.get() })
+    tw.set(untracked(fn() -> Int { tw.get() }) + 1)
+    v
+  })
+  sw.set(1)
+  debug_assert(told[0] == 1, "watch told=\{told[0]} after sw=1, expected 1 (watch must not go deaf)")
+  w.stop()
+
+  // 3. abort_check_dirty fails open when start_sub stays alive while an intermediate computed link is disposed mid-check.
+  let sa = signal(0)
+  let sb = signal(0)
+  let mid_box : TestBox[Computed[Int]] = TestBox::{ item: None }
+  let leaf = computed(fn(_p : Option[Int]) -> Int {
+    let v = sa.get()
+    if v == 1 {
+      match mid_box.item {
+        Some(m) => m.dispose()
+        None => ()
+      }
+    }
+    0 // unchanged so dirty stays false and check_dirty hits !g.links[link_id].alive
+  })
+  let mid = computed(fn(_p : Option[Int]) -> Int { leaf.get() })
+  mid_box.item = Some(mid)
+  let top = computed(fn(_p : Option[Int]) -> Int { mid.get() + sb.get() })
+  let w_top = watch(fn() -> Unit { () })
+  let _ = w_top.read(fn() -> Int { top.get() })
+  start_batch()
+  sa.set(1)
+  sb.set(7)
+  let got_top = top.get()
+  end_batch()
+  debug_assert(got_top == 7, "abort_check_dirty must fail open while top is alive, got \{got_top}")
+  w_top.stop()
+  top.dispose()
+  mid.dispose()
+  leaf.dispose()
+
+  // 4. flush generation guard ignores stale queued entry after slot reuse by a new effect.
+  let sq1 = signal(0)
+  let sq2 = signal(0)
+  let sq_mid = signal(0)
+  let order : Array[String] = []
+  let stop_e2 = effect(fn() -> Unit { let _ = sq1.get() })
+  let stop_mid = effect(fn() -> Unit {
+    if sq_mid.get() > 0 {
+      order.push("mid")
+    }
+  })
+  start_batch()
+  sq1.set(1) // queues (e2_id, e2_gen)
+  sq_mid.set(1) // queues (mid_id, mid_gen) after e2
+  stop_e2() // frees e2_id
+  let stop_e3 = effect(fn() -> Unit {
+    if sq2.get() > 0 {
+      order.push("e3")
+    }
+  }) // reuses e2_id with e2_gen + 1
+  sq2.set(1) // marks e3 dirty and queues (e2_id, e2_gen + 1) AFTER mid
+  end_batch()
+  debug_assert(order.length() == 2 && order[0] == "mid" && order[1] == "e3", "stale queued slot must not fire new effect early: order=\{order.length()}")
+  stop_e3()
+  stop_mid()
+  debug_assert(live_node_count() == base_nodes && live_link_count() == base_links, "zero leaks: nodes=\{live_node_count()} base=\{base_nodes}, links=\{live_link_count()} base=\{base_links}")
+}

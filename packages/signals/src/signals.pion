@@ -780,7 +780,12 @@ fn run_effect(e : Int) -> Unit {
   }
   let e_gen = g.nodes[e].gen
   let flags = g.nodes[e].flags
-  if (flags & (flag_dispose_after_update | flag_recursed_check)) != 0 {
+  if (flags & flag_dispose_after_update) != 0 {
+    return
+  }
+  if (flags & flag_recursed_check) != 0 {
+    // Still running on an outer frame; restore flag_watching cleared by notify_node so it stays subscribed.
+    g.nodes[e].flags = flags | flag_watching
     return
   }
   if g.nodes[e].kind == kind_watch {
