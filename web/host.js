@@ -3514,8 +3514,17 @@
   function ensureLensLevels(w, h) {
     if (lensLv && lensW >= w && lensH >= h) return;
     if (lensLv) for (const l of lensLv) { gl.deleteTexture(l.t); gl.deleteFramebuffer(l.fb); }
-    lensW = Math.max(w, lensW); lensH = Math.max(h, lensH);
-    lensLv = [levelTex(gl.RGBA8, lensW, lensH), levelTex(gl.RGBA8, lensW, lensH)];
+    const maxW = Math.max(rtW(), 2048);
+    const maxH = Math.max(rtH(), 2048);
+    const nw = Math.max(w, Math.min(maxW, (w + 255) & ~255));
+    const nh = Math.max(h, Math.min(maxH, (h + 255) & ~255));
+    lensW = Math.max(nw, lensW); lensH = Math.max(nh, lensH);
+    lensLv = [
+      levelTex(gl.RGBA8, lensW, lensH),
+      levelTex(gl.RGBA8, (lensW + 1) >> 1, (lensH + 1) >> 1),
+      levelTex(gl.RGBA8, (lensW + 3) >> 2, (lensH + 3) >> 2),
+      levelTex(gl.RGBA8, lensW, lensH),
+    ];
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
   }
   function postPass(src, sw, sh, dst, w, h, mode, sg, dx, dy, clear) {
@@ -5001,14 +5010,41 @@
         const refrPt = Math.max(f32[hb + 14], 0);
         const margin = blurPt * 3 + refrPt + 4;
         let x0 = f32[hb], y0 = f32[hb + 1], x1 = f32[hb] + f32[hb + 2], y1 = f32[hb + 1] + f32[hb + 3];
+        let cx0 = 1e9, cy0 = 1e9, cx1 = -1e9, cy1 = -1e9, cHasRot = false, cAny = false;
         for (let ci = start + 1; ci < start + 1 + childN; ci++) {
           const cb = ci * INST;
           const ck = Math.round(f32[cb + 5]);
           if (ck === 12 || f32[cb + 2] <= 0 || f32[cb + 3] <= 0) continue;
-          if (f32[cb] < x0) x0 = f32[cb];
-          if (f32[cb + 1] < y0) y0 = f32[cb + 1];
-          if (f32[cb] + f32[cb + 2] > x1) x1 = f32[cb] + f32[cb + 2];
-          if (f32[cb + 1] + f32[cb + 3] > y1) y1 = f32[cb + 1] + f32[cb + 3];
+          if (f32[cb + 32] !== 0) cHasRot = true;
+          const hasTail = ck === 0 && f32[cb + 23] < -0.5 && f32[cb + 23] > -2.5 && f32[cb + 21] === 0 && f32[cb + 22] === 0;
+          const grow = ck === 2 ? Math.abs(f32[cb + 7]) * 3 + 2 : (hasTail ? 9 : 1);
+          const bx0 = f32[cb] - grow, by0 = f32[cb + 1] - grow;
+          const bx1 = f32[cb] + f32[cb + 2] + grow, by1 = f32[cb + 1] + f32[cb + 3] + grow;
+          if (bx0 < x0) x0 = bx0;
+          if (by0 < y0) y0 = by0;
+          if (bx1 > x1) x1 = bx1;
+          if (by1 > y1) y1 = by1;
+          if (bx0 < cx0) cx0 = bx0;
+          if (by0 < cy0) cy0 = by0;
+          if (bx1 > cx1) cx1 = bx1;
+          if (by1 > cy1) cy1 = by1;
+          cAny = true;
+        }
+        if (!cAny) {
+          start += 1 + childN;
+          continue;
+        }
+        if (refrPt <= 0.001 && !cHasRot) {
+          const reach = blurPt * 3 + 2;
+          const hx0 = f32[hb] - reach, hy0 = f32[hb + 1] - reach;
+          const hx1 = f32[hb] + f32[hb + 2] + reach, hy1 = f32[hb + 1] + f32[hb + 3] + reach;
+          cx0 = Math.max(cx0, hx0); cy0 = Math.max(cy0, hy0);
+          cx1 = Math.min(cx1, hx1); cy1 = Math.min(cy1, hy1);
+          if (cx1 <= cx0 || cy1 <= cy0) {
+            start += 1 + childN;
+            continue;
+          }
+          x0 = cx0; y0 = cy0; x1 = cx1; y1 = cy1;
         }
         const ox = Math.floor((x0 - margin) * scF) / scF;
         const oy = Math.floor((y0 - margin) * scF) / scF;
@@ -5022,9 +5058,11 @@
         gl.activeTexture(gl.TEXTURE2);
         gl.bindTexture(gl.TEXTURE_2D, standTex);
         gl.viewport(0, 0, pw, ph);
-        gl.disable(gl.SCISSOR_TEST);
+        gl.enable(gl.SCISSOR_TEST);
+        gl.scissor(0, 0, pw, ph);
         gl.clearColor(0, 0, 0, 0);
         gl.clear(gl.COLOR_BUFFER_BIT);
+        gl.disable(gl.SCISSOR_TEST);
         gl.enable(gl.BLEND);
         lensOx = ox; lensOy = oy; lensVpW = pw / scF; lensVpH = ph / scF; lensPh = ph;
         progGen++;
@@ -5061,23 +5099,37 @@
           drawRun(cs, ce - cs);
           cs = ce;
         }
-        // Pass 2: separable Gaussian blur in RGBA8
+        // Pass 2: optional downsample + separable Gaussian blur in RGBA8 (matching apple_render.m)
+        const lw = [pw, (pw + 1) >> 1, (((pw + 1) >> 1) + 1) >> 1];
+        const lh = [ph, (ph + 1) >> 1, (((ph + 1) >> 1) + 1) >> 1];
         const sp = blurPt * scF;
+        let lk = 0;
+        while (lk < 2 && sp / (1 << (lk + 1)) >= 2) lk++;
+        const skF = sp / (1 << lk);
+        const pre = lk > 0 ? 0.75 * (1 - Math.pow(0.25, lk)) / 3 + 1 / 6 : 0;
+        const sg = Math.sqrt(Math.max(skF * skF - pre, 0));
         if (sp > 0.25) {
           gl.disable(gl.BLEND);
           gl.useProgram(post);
           unbindPostExtra();
-          postPass(lensLv[0], pw, ph, lensLv[1], pw, ph, 2, sp, 1, 0);
-          postPass(lensLv[1], pw, ph, lensLv[0], pw, ph, 2, sp, 0, 1);
+          for (let j = 1; j <= lk; j++) {
+            postPass(lensLv[j - 1], lw[j - 1], lh[j - 1], lensLv[j], lw[j], lh[j], 1, 0, 0, 0);
+          }
+          if (sg > 0.3) {
+            postPass(lensLv[lk], lw[lk], lh[lk], lensLv[3], lw[lk], lh[lk], 2, sg, 1, 0);
+            postPass(lensLv[3], lw[lk], lh[lk], lensLv[lk], lw[lk], lh[lk], 2, sg, 0, 1);
+          }
+        } else {
+          lk = 0;
         }
         // Pass 3: composite refracted & SDF-clipped foreground lens onto target
         lensOx = 0; lensOy = 0; lensVpW = 0; lensVpH = 0; lensPh = 0;
-        bdTex = lensLv[0].t;
-        const W = lensLv[0].w, H = lensLv[0].h;
-        gmap[0] = scF / W; gmap[1] = -scF / H;
-        gmap[2] = -(ox * scF) / W; gmap[3] = (ph + oy * scF) / H;
+        bdTex = lensLv[lk].t;
+        const W = lensLv[lk].w, H = lensLv[lk].h, dLv = 1 << lk;
+        gmap[0] = scF / dLv / W; gmap[1] = -scF / dLv / H;
+        gmap[2] = -(ox * scF) / dLv / W; gmap[3] = (ph + oy * scF) / dLv / H;
         guvc[0] = 0.5 / W; guvc[1] = 0.5 / H;
-        guvc[2] = (pw - 0.5) / W; guvc[3] = (ph - 0.5) / H;
+        guvc[2] = (lw[lk] - 0.5) / W; guvc[3] = (lh[lk] - 0.5) / H;
         mainState();
         useProg(8);
         drawRun(start, 1);

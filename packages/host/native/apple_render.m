@@ -3994,14 +3994,44 @@ static void encode(id<MTLCommandBuffer> cb, id<MTLTexture> target, id<MTLRenderP
       float refr_pt = fmaxf(hb[14], 0.0f);
       float margin = blur_pt * 3.0f + refr_pt + 4.0f;
       float x0 = hb[0], y0 = hb[1], x1 = hb[0] + hb[2], y1 = hb[1] + hb[3];
+      float cx0 = 1e9f, cy0 = 1e9f, cx1 = -1e9f, cy1 = -1e9f;
+      int c_has_rot = 0, c_any = 0;
       for (int32_t ci = start + 1; ci < start + 1 + child_n; ci++) {
         const float *cb_f = f + (size_t)ci * MB_INST;
         int ck = (int)(cb_f[5] + 0.5f);
         if (ck == 12 || cb_f[2] <= 0.0f || cb_f[3] <= 0.0f) continue;
-        if (cb_f[0] < x0) x0 = cb_f[0];
-        if (cb_f[1] < y0) y0 = cb_f[1];
-        if (cb_f[0] + cb_f[2] > x1) x1 = cb_f[0] + cb_f[2];
-        if (cb_f[1] + cb_f[3] > y1) y1 = cb_f[1] + cb_f[3];
+        if (cb_f[32] != 0.0f) c_has_rot = 1;
+        int has_tail = (ck == 0 && cb_f[23] < -0.5f && cb_f[23] > -2.5f && cb_f[21] == 0.0f && cb_f[22] == 0.0f);
+        float grow = (ck == 2) ? (fabsf(cb_f[7]) * 3.0f + 2.0f) : (has_tail ? 9.0f : 1.0f);
+        float bx0 = cb_f[0] - grow, by0 = cb_f[1] - grow;
+        float bx1 = cb_f[0] + cb_f[2] + grow, by1 = cb_f[1] + cb_f[3] + grow;
+        if (bx0 < x0) x0 = bx0;
+        if (by0 < y0) y0 = by0;
+        if (bx1 > x1) x1 = bx1;
+        if (by1 > y1) y1 = by1;
+        if (bx0 < cx0) cx0 = bx0;
+        if (by0 < cy0) cy0 = by0;
+        if (bx1 > cx1) cx1 = bx1;
+        if (by1 > cy1) cy1 = by1;
+        c_any = 1;
+      }
+      if (!c_any) {
+        start += 1 + child_n;
+        continue;
+      }
+      // For pure defocus (zero refraction, unrotated children), tight child bounds clamped to header+blur reach
+      // avoid blurring empty air on wide rows and avoid oversized clipped children inflating the offscreen buffer.
+      if (refr_pt <= 0.001f && !c_has_rot) {
+        float reach = blur_pt * 3.0f + 2.0f;
+        float hx0 = hb[0] - reach, hy0 = hb[1] - reach;
+        float hx1 = hb[0] + hb[2] + reach, hy1 = hb[1] + hb[3] + reach;
+        cx0 = fmaxf(cx0, hx0); cy0 = fmaxf(cy0, hy0);
+        cx1 = fminf(cx1, hx1); cy1 = fminf(cy1, hy1);
+        if (cx1 <= cx0 || cy1 <= cy0) {
+          start += 1 + child_n;
+          continue;
+        }
+        x0 = cx0; y0 = cy0; x1 = cx1; y1 = cy1;
       }
       float ox = floorf((x0 - margin) * sc_f) / sc_f;
       float oy = floorf((y0 - margin) * sc_f) / sc_f;

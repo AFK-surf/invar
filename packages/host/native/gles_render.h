@@ -2430,12 +2430,12 @@ static void gl_setup(void) {
 typedef struct { GLuint t, fb; int w, h; GLenum format; } level;
 static level lv[5];
 static int lv_w, lv_h;
-static level lens_lv[2];
+static level lens_lv[4];
 static int lens_w, lens_h, cur_lens_ph;
 static float cur_ox, cur_oy, cur_vpw, cur_vph;
 static int lv_shrink_frames, lv_win_max_w, lv_win_max_h;
 static int lv_frame_max_w, lv_frame_max_h;
-static int levels_rebuilt;
+static int levels_rebuilt, lens_levels_rebuilt;
 static GLuint bd_tex;
 static float gmap[4], guvc[4], ggb[4], gshape[32], grad[32];
 static int gn;
@@ -2493,14 +2493,25 @@ static void ensure_levels(int w, int h) {
 
 static void ensure_lens_levels(int w, int h) {
   if (lens_lv[0].t && lens_w >= w && lens_h >= h) return;
-  for (int j = 0; j < 2; j++)
+  for (int j = 0; j < 4; j++)
     if (lens_lv[j].t) {
       glDeleteTextures(1, &lens_lv[j].t);
       glDeleteFramebuffers(1, &lens_lv[j].fb);
     }
-  lens_w = w > lens_w ? w : lens_w;
-  lens_h = h > lens_h ? h : lens_h;
-  for (int j = 0; j < 2; j++) lens_lv[j] = level_tex(GL_RGBA8, lens_w, lens_h);
+  int nw = (w + 255) & ~255;
+  int nh = (h + 255) & ~255;
+  int max_w = fb_w > 2048 ? fb_w : 2048;
+  int max_h = fb_h > 2048 ? fb_h : 2048;
+  if (nw > max_w) nw = max_w;
+  if (nh > max_h) nh = max_h;
+  if (nw < w) nw = w;
+  if (nh < h) nh = h;
+  lens_w = nw > lens_w ? nw : lens_w;
+  lens_h = nh > lens_h ? nh : lens_h;
+  lens_levels_rebuilt++;
+  for (int j = 0; j < 3; j++)
+    lens_lv[j] = level_tex(GL_RGBA8, (lens_w + (1 << j) - 1) >> j, (lens_h + (1 << j) - 1) >> j);
+  lens_lv[3] = level_tex(GL_RGBA8, lens_w, lens_h);
   glBindFramebuffer(GL_FRAMEBUFFER, target_fb);
 }
 
@@ -3617,7 +3628,7 @@ static void glass_free(void) {
       glDeleteTextures(1, &lv[j].t);
       glDeleteFramebuffers(1, &lv[j].fb);
     }
-  for (int j = 0; j < 2; j++)
+  for (int j = 0; j < 4; j++)
     if (lens_lv[j].t) {
       glDeleteTextures(1, &lens_lv[j].t);
       glDeleteFramebuffers(1, &lens_lv[j].fb);
@@ -5341,14 +5352,44 @@ static void draw_into(GLuint fb, int part) {
       float refr_pt = fmaxf(hb[14], 0.0f);
       float margin = blur_pt * 3.0f + refr_pt + 4.0f;
       float x0 = hb[0], y0 = hb[1], x1 = hb[0] + hb[2], y1 = hb[1] + hb[3];
+      float cx0 = 1e9f, cy0 = 1e9f, cx1 = -1e9f, cy1 = -1e9f;
+      int c_has_rot = 0, c_any = 0;
       for (int32_t ci = start + 1; ci < start + 1 + child_n; ci++) {
         const float *cb_f = fbuf + (size_t)ci * MB_INST;
         int ck = (int)(cb_f[5] + 0.5f);
         if (ck == 12 || cb_f[2] <= 0.0f || cb_f[3] <= 0.0f) continue;
-        if (cb_f[0] < x0) x0 = cb_f[0];
-        if (cb_f[1] < y0) y0 = cb_f[1];
-        if (cb_f[0] + cb_f[2] > x1) x1 = cb_f[0] + cb_f[2];
-        if (cb_f[1] + cb_f[3] > y1) y1 = cb_f[1] + cb_f[3];
+        if (cb_f[32] != 0.0f) c_has_rot = 1;
+        int has_tail = (ck == 0 && cb_f[23] < -0.5f && cb_f[23] > -2.5f && cb_f[21] == 0.0f && cb_f[22] == 0.0f);
+        float grow = (ck == 2) ? (fabsf(cb_f[7]) * 3.0f + 2.0f) : (has_tail ? 9.0f : 1.0f);
+        float bx0 = cb_f[0] - grow, by0 = cb_f[1] - grow;
+        float bx1 = cb_f[0] + cb_f[2] + grow, by1 = cb_f[1] + cb_f[3] + grow;
+        if (bx0 < x0) x0 = bx0;
+        if (by0 < y0) y0 = by0;
+        if (bx1 > x1) x1 = bx1;
+        if (by1 > y1) y1 = by1;
+        if (bx0 < cx0) cx0 = bx0;
+        if (by0 < cy0) cy0 = by0;
+        if (bx1 > cx1) cx1 = bx1;
+        if (by1 > cy1) cy1 = by1;
+        c_any = 1;
+      }
+      if (!c_any) {
+        start += 1 + child_n;
+        continue;
+      }
+      // For pure defocus (zero refraction, unrotated children), tight child bounds clamped to header+blur reach
+      // avoid blurring empty air on wide rows and avoid oversized clipped children inflating the offscreen buffer.
+      if (refr_pt <= 0.001f && !c_has_rot) {
+        float reach = blur_pt * 3.0f + 2.0f;
+        float hx0 = hb[0] - reach, hy0 = hb[1] - reach;
+        float hx1 = hb[0] + hb[2] + reach, hy1 = hb[1] + hb[3] + reach;
+        cx0 = fmaxf(cx0, hx0); cy0 = fmaxf(cy0, hy0);
+        cx1 = fminf(cx1, hx1); cy1 = fminf(cy1, hy1);
+        if (cx1 <= cx0 || cy1 <= cy0) {
+          start += 1 + child_n;
+          continue;
+        }
+        x0 = cx0; y0 = cy0; x1 = cx1; y1 = cy1;
       }
       float ox = floorf((x0 - margin) * sc_f) / sc_f;
       float oy = floorf((y0 - margin) * sc_f) / sc_f;
@@ -5364,13 +5405,21 @@ static void draw_into(GLuint fb, int part) {
       GLuint prev_bd = bd_tex;
       // Pass 1: render children into lens_lv[0]
       glBindFramebuffer(GL_FRAMEBUFFER, lens_lv[0].fb);
+#ifdef GL_ES_VERSION_3_0
+      {
+        const GLenum att = GL_COLOR_ATTACHMENT0;
+        glInvalidateFramebuffer(GL_FRAMEBUFFER, 1, &att);
+      }
+#endif
       // (u_bd off any lens level: one bound there by a lens before is drawn into now)
       glActiveTexture(GL_TEXTURE2);
       glBindTexture(GL_TEXTURE_2D, stand_tex);
       glViewport(0, 0, pw, ph);
-      glDisable(GL_SCISSOR_TEST);
+      glEnable(GL_SCISSOR_TEST);
+      glScissor(0, 0, pw, ph);
       glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
       glClear(GL_COLOR_BUFFER_BIT);
+      glDisable(GL_SCISSOR_TEST);
       glEnable(GL_BLEND);
       cur_ox = ox; cur_oy = oy; cur_vpw = (float)pw / sc_f; cur_vph = (float)ph / sc_f; cur_lens_ph = ph;
       prog_gen++;
@@ -5400,23 +5449,38 @@ static void draw_into(GLuint fb, int part) {
         draw_run(cs, ce - cs);
         cs = ce;
       }
-      // Pass 2: separable Gaussian blur in RGBA8
+      // Pass 2: optional downsample + separable Gaussian blur in RGBA8 (matching apple_render.m)
+      int lw[3], lh[3];
+      lw[0] = pw; lh[0] = ph;
+      for (int j = 1; j <= 2; j++) { lw[j] = (lw[j - 1] + 1) / 2; lh[j] = (lh[j - 1] + 1) / 2; }
       float sp = blur_pt * sc_f;
+      int lk = 0;
+      while (lk < 2 && sp / (float)(1 << (lk + 1)) >= 2.0f) lk++;
+      float sk_f = sp / (float)(1 << lk);
+      float pre = lk > 0 ? 0.75f * (1.0f - powf(0.25f, (float)lk)) / 3.0f + 1.0f / 6.0f : 0.0f;
+      float sg = sqrtf(fmaxf(sk_f * sk_f - pre, 0.0f));
       if (sp > 0.25f) {
         glDisable(GL_BLEND);
         glUseProgram(post);
         unbind_post_extra();
-        post_pass(&lens_lv[0], pw, ph, &lens_lv[1], pw, ph, 2, sp, 1.0f, 0.0f);
-        post_pass(&lens_lv[1], pw, ph, &lens_lv[0], pw, ph, 2, sp, 0.0f, 1.0f);
+        for (int j = 1; j <= lk; j++) {
+          post_pass(&lens_lv[j - 1], lw[j - 1], lh[j - 1], &lens_lv[j], lw[j], lh[j], 1, 0.0f, 0.0f, 0.0f);
+        }
+        if (sg > 0.3f) {
+          post_pass(&lens_lv[lk], lw[lk], lh[lk], &lens_lv[3], lw[lk], lh[lk], 2, sg, 1.0f, 0.0f);
+          post_pass(&lens_lv[3], lw[lk], lh[lk], &lens_lv[lk], lw[lk], lh[lk], 2, sg, 0.0f, 1.0f);
+        }
+      } else {
+        lk = 0;
       }
       // Pass 3: composite refracted & SDF-clipped foreground lens onto target
       cur_ox = 0.0f; cur_oy = 0.0f; cur_vpw = 0.0f; cur_vph = 0.0f; cur_lens_ph = 0;
-      bd_tex = lens_lv[0].t;
-      float W = (float)lens_lv[0].w, H = (float)lens_lv[0].h;
-      gmap[0] = sc_f / W; gmap[1] = -sc_f / H;
-      gmap[2] = -(ox * sc_f) / W; gmap[3] = ((float)ph + oy * sc_f) / H;
+      bd_tex = lens_lv[lk].t;
+      float W = (float)lens_lv[lk].w, H = (float)lens_lv[lk].h, d_lv = (float)(1 << lk);
+      gmap[0] = sc_f / d_lv / W; gmap[1] = -sc_f / d_lv / H;
+      gmap[2] = -(ox * sc_f) / d_lv / W; gmap[3] = ((float)ph + oy * sc_f) / d_lv / H;
       guvc[0] = 0.5f / W; guvc[1] = 0.5f / H;
-      guvc[2] = ((float)pw - 0.5f) / W; guvc[3] = ((float)ph - 0.5f) / H;
+      guvc[2] = ((float)lw[lk] - 0.5f) / W; guvc[3] = ((float)lh[lk] - 0.5f) / H;
       main_state();
       use_prog(8);
       draw_run(start, 1);

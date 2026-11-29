@@ -1025,6 +1025,106 @@ int main(void) {
     target_fb = saved_target;
   }
 
+  // Content lens (kind == 8) 2-level downsample pyramid + 256px aligned pool + tight defocus bounds:
+  // verifies large-blur pyramid output stays centered, blurred, feedback-free, and avoids per-frame FBO churn.
+  {
+    int saved_w = fb_w, saved_h = fb_h;
+    double saved_cur_w = cur_w, saved_cur_h = cur_h, saved_scale = cur_scale;
+    GLuint saved_target = target_fb;
+    const int LW = 100, LH = 80, LS = 2;
+    fb_w = LW * LS;
+    fb_h = LH * LS;
+    cur_w = LW;
+    cur_h = LH;
+    cur_scale = (double)LS;
+    GLuint ltex = 0, lfb = 0;
+    glGenTextures(1, &ltex);
+    glBindTexture(GL_TEXTURE_2D, ltex);
+    glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, fb_w, fb_h);
+    glGenFramebuffers(1, &lfb);
+    glBindFramebuffer(GL_FRAMEBUFFER, lfb);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, ltex, 0);
+    CHECK(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
+    target_fb = lfb;
+
+    glass_free();
+    lens_levels_rebuilt = 0;
+    double frames[8 * MB_INST];
+    // Sweep blur from 2.0 -> 7.1 pt (at 2x scale: sp = 4..14.2 px -> lk = 1..2): aligned pool allocates once.
+    for (int step = 0; step < 6; step++) {
+      double blur = 2.0 + step * 1.02;
+      int n = 0;
+      rect_at(frames + n * MB_INST, 0, 0, LW, LH, 0, 0.95, 0.95, 0.95, 0, LW, LH); n++;
+      rect_at(frames + n * MB_INST, 4, 16, 92, 48, 8, 1.0, 1.0, 1.0, 0, LW, LH);
+      frames[n * MB_INST + 4] = 16.0;
+      frames[n * MB_INST + 7] = blur;
+      frames[n * MB_INST + 11] = 1.0;
+      frames[n * MB_INST + 12] = 1.0;
+      frames[n * MB_INST + 13] = 0.0;
+      frames[n * MB_INST + 14] = 0.0;
+      frames[n * MB_INST + 15] = 1.0;
+      n++;
+      // Small dark square icon centered at x=30, y=38 (remaining right side is empty air)
+      rect_at(frames + n * MB_INST, 20, 28, 20, 20, 0, 0.05, 0.05, 0.05, 0, LW, LH); n++;
+      gl_present(frames, n, 0.95, 0.95, 0.95);
+    }
+    CHECK(lens_levels_rebuilt == 1);
+    CHECK(feedback_loops == 0);
+    CHECK(glGetError() == GL_NO_ERROR);
+    unsigned char *pix = pixels_of_fb(target_fb);
+    // Center of icon (30, 38) darkened; left/right halos mirrored across x = 30.0 pt (pixel centers 28.5 and 91.5,
+    // both 11.5 px outside [40, 80)) must be symmetric (catches any sub-pixel pyramid UV shift at lk = 2);
+    // far right empty area (84, 38) stays clean background.
+    int cx = 30 * LS, cy = (LH - 38) * LS;
+    int hlx = 14 * LS, hrx = 46 * LS - 1, rx = 84 * LS;
+    int c_r = pix[(cy * fb_w + cx) * 4];
+    int hl_r = pix[(cy * fb_w + hlx) * 4];
+    int hr_r = pix[(cy * fb_w + hrx) * 4];
+    int r_r = pix[(cy * fb_w + rx) * 4];
+    CHECK(c_r < 200);
+    CHECK(hr_r < r_r - 3 && hr_r > c_r);
+    CHECK(hl_r < r_r - 3 && hl_r > c_r);
+    CHECK(abs(hl_r - hr_r) <= 2);
+    CHECK(r_r >= 240);
+    free(pix);
+    // Odd-dimension child at lk = 2 (odd pw/ph after 1/2 & 1/4 ceiling halving) must also stay symmetric and clean.
+    {
+      int n = 0;
+      rect_at(frames + n * MB_INST, 0, 0, LW, LH, 0, 0.95, 0.95, 0.95, 0, LW, LH); n++;
+      rect_at(frames + n * MB_INST, 4, 15, 91, 49, 8, 1.0, 1.0, 1.0, 0, LW, LH);
+      frames[n * MB_INST + 4] = 16.0;
+      frames[n * MB_INST + 7] = 6.5;
+      frames[n * MB_INST + 11] = 1.0;
+      frames[n * MB_INST + 12] = 1.0;
+      frames[n * MB_INST + 13] = 0.0;
+      frames[n * MB_INST + 14] = 0.0;
+      frames[n * MB_INST + 15] = 1.0;
+      n++;
+      rect_at(frames + n * MB_INST, 20.5, 27.5, 19.0, 19.0, 0, 0.05, 0.05, 0.05, 0, LW, LH); n++;
+      gl_present(frames, n, 0.95, 0.95, 0.95);
+      CHECK(lens_levels_rebuilt == 1);
+      CHECK(feedback_loops == 0);
+      CHECK(glGetError() == GL_NO_ERROR);
+      unsigned char *opix = pixels_of_fb(target_fb);
+      int ocy = (LH - 37) * LS;
+      int ohl = opix[(ocy * fb_w + 15 * LS) * 4];
+      int ohr = opix[(ocy * fb_w + (45 * LS - 1)) * 4];
+      CHECK(ohl < 238 && ohr < 238 && abs(ohl - ohr) <= 2);
+      free(opix);
+    }
+    printf("gles_render: content_lens pyramid + aligned pool ok (center=%d haloL=%d haloR=%d bg=%d rebuilds=%d)\n",
+           c_r, hl_r, hr_r, r_r, lens_levels_rebuilt);
+    glass_free();
+    glDeleteFramebuffers(1, &lfb);
+    glDeleteTextures(1, &ltex);
+    fb_w = saved_w;
+    fb_h = saved_h;
+    cur_w = saved_cur_w;
+    cur_h = saved_cur_h;
+    cur_scale = saved_scale;
+    target_fb = saved_target;
+  }
+
   glass_free();
   glDeleteFramebuffers(1, &test_fb);
   glDeleteTextures(1, &test_tex);

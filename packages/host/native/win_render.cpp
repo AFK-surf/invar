@@ -3237,21 +3237,31 @@ static level level_tex(DXGI_FORMAT format, int w, int h) {
 }
 
 static void glass_free(void);
-static level lens_lv[2];
+static level lens_lv[4];
 static int lens_w, lens_h;
 
 static int ensure_lens_levels(int w, int h) {
   if (lens_lv[0].t && lens_w >= w && lens_h >= h) return 1;
-  for (int j = 0; j < 2; j++) {
+  for (int j = 0; j < 4; j++) {
     if (lens_lv[j].srv) lens_lv[j].srv->Release();
     if (lens_lv[j].rt) lens_lv[j].rt->Release();
     if (lens_lv[j].t) lens_lv[j].t->Release();
     lens_lv[j] = level{};
   }
-  lens_w = w > lens_w ? w : lens_w;
-  lens_h = h > lens_h ? h : lens_h;
-  for (int j = 0; j < 2; j++) {
-    lens_lv[j] = level_tex(DXGI_FORMAT_B8G8R8A8_UNORM, lens_w, lens_h);
+  int nw = (w + 255) & ~255;
+  int nh = (h + 255) & ~255;
+  int max_w = fb_w > 2048 ? fb_w : 2048;
+  int max_h = fb_h > 2048 ? fb_h : 2048;
+  if (nw > max_w) nw = max_w;
+  if (nh > max_h) nh = max_h;
+  if (nw < w) nw = w;
+  if (nh < h) nh = h;
+  lens_w = nw > lens_w ? nw : lens_w;
+  lens_h = nh > lens_h ? nh : lens_h;
+  for (int j = 0; j < 4; j++) {
+    int lw = j < 3 ? ((lens_w + (1 << j) - 1) >> j) : lens_w;
+    int lh = j < 3 ? ((lens_h + (1 << j) - 1) >> j) : lens_h;
+    lens_lv[j] = level_tex(DXGI_FORMAT_B8G8R8A8_UNORM, lw, lh);
     if (!lens_lv[j].t || !lens_lv[j].rt || !lens_lv[j].srv) {
       glass_free();
       return 0;
@@ -3589,7 +3599,7 @@ static void glass_free(void) {
     ad_forget(&render_wins[k]);
   }
   lv_w = lv_h = 0;
-  for (int j = 0; j < 2; j++) {
+  for (int j = 0; j < 4; j++) {
     if (lens_lv[j].srv) lens_lv[j].srv->Release();
     if (lens_lv[j].rt) lens_lv[j].rt->Release();
     if (lens_lv[j].t) lens_lv[j].t->Release();
@@ -4564,14 +4574,42 @@ static void encode_rects(ID3D11RenderTargetView *target, int pw, int ph, int32_t
         float refr_pt = fmaxf(hb[14], 0.0f);
         float margin = blur_pt * 3.0f + refr_pt + 4.0f;
         float x0 = hb[0], y0 = hb[1], x1 = hb[0] + hb[2], y1 = hb[1] + hb[3];
+        float cx0 = 1e9f, cy0 = 1e9f, cx1 = -1e9f, cy1 = -1e9f;
+        int c_has_rot = 0, c_any = 0;
         for (int32_t ci = start + 1; ci < start + 1 + child_n; ci++) {
           const float *cb_f = f + (size_t)ci * MB_INST;
           int ck = (int)(cb_f[5] + 0.5f);
           if (ck == 12 || cb_f[2] <= 0.0f || cb_f[3] <= 0.0f) continue;
-          if (cb_f[0] < x0) x0 = cb_f[0];
-          if (cb_f[1] < y0) y0 = cb_f[1];
-          if (cb_f[0] + cb_f[2] > x1) x1 = cb_f[0] + cb_f[2];
-          if (cb_f[1] + cb_f[3] > y1) y1 = cb_f[1] + cb_f[3];
+          if (cb_f[32] != 0.0f) c_has_rot = 1;
+          int has_tail = (ck == 0 && cb_f[23] < -0.5f && cb_f[23] > -2.5f && cb_f[21] == 0.0f && cb_f[22] == 0.0f);
+          float grow = (ck == 2) ? (fabsf(cb_f[7]) * 3.0f + 2.0f) : (has_tail ? 9.0f : 1.0f);
+          float bx0 = cb_f[0] - grow, by0 = cb_f[1] - grow;
+          float bx1 = cb_f[0] + cb_f[2] + grow, by1 = cb_f[1] + cb_f[3] + grow;
+          if (bx0 < x0) x0 = bx0;
+          if (by0 < y0) y0 = by0;
+          if (bx1 > x1) x1 = bx1;
+          if (by1 > y1) y1 = by1;
+          if (bx0 < cx0) cx0 = bx0;
+          if (by0 < cy0) cy0 = by0;
+          if (bx1 > cx1) cx1 = bx1;
+          if (by1 > cy1) cy1 = by1;
+          c_any = 1;
+        }
+        if (!c_any) {
+          start += 1 + child_n;
+          continue;
+        }
+        if (refr_pt <= 0.001f && !c_has_rot) {
+          float reach = blur_pt * 3.0f + 2.0f;
+          float hx0 = hb[0] - reach, hy0 = hb[1] - reach;
+          float hx1 = hb[0] + hb[2] + reach, hy1 = hb[1] + hb[3] + reach;
+          cx0 = fmaxf(cx0, hx0); cy0 = fmaxf(cy0, hy0);
+          cx1 = fminf(cx1, hx1); cy1 = fminf(cy1, hy1);
+          if (cx1 <= cx0 || cy1 <= cy0) {
+            start += 1 + child_n;
+            continue;
+          }
+          x0 = cx0; y0 = cy0; x1 = cx1; y1 = cy1;
         }
         float ox = floorf((x0 - margin) * sc_f) / sc_f;
         float oy = floorf((y0 - margin) * sc_f) / sc_f;
@@ -4659,25 +4697,40 @@ static void encode_rects(ID3D11RenderTargetView *target, int pw, int ph, int32_t
           ctx->DrawInstanced(6, (UINT)(ce - cs), 0, (UINT)cs);
           cs = ce;
         }
-        // Pass 2: separable Gaussian blur in BGRA8
+        // Pass 2: optional downsample + separable Gaussian blur in BGRA8 (matching apple_render.m)
+        int llw[3], llh[3];
+        llw[0] = lpw; llh[0] = lph;
+        for (int j = 1; j <= 2; j++) { llw[j] = (llw[j - 1] + 1) / 2; llh[j] = (llh[j - 1] + 1) / 2; }
         float sp = blur_pt * sc_f;
+        int lk = 0;
+        while (lk < 2 && sp / (float)(1 << (lk + 1)) >= 2.0f) lk++;
+        float sk_f = sp / (float)(1 << lk);
+        float pre = lk > 0 ? 0.75f * (1.0f - powf(0.25f, (float)lk)) / 3.0f + 1.0f / 6.0f : 0.0f;
+        float sg = sqrtf(fmaxf(sk_f * sk_f - pre, 0.0f));
         if (sp > 0.25f) {
           ctx->OMSetBlendState(NULL, NULL, 0xffffffff);
           ctx->IASetInputLayout(NULL);
           ctx->VSSetShader(pvs, NULL, 0);
           ctx->PSSetShader(pps, NULL, 0);
-          post_pass(&lens_lv[0], lpw, lph, &lens_lv[1], lpw, lph, 2, sp, 1.0f, 0.0f);
-          post_pass(&lens_lv[1], lpw, lph, &lens_lv[0], lpw, lph, 2, sp, 0.0f, 1.0f);
+          for (int j = 1; j <= lk; j++) {
+            post_pass(&lens_lv[j - 1], llw[j - 1], llh[j - 1], &lens_lv[j], llw[j], llh[j], 1, 0.0f, 0.0f, 0.0f);
+          }
+          if (sg > 0.3f) {
+            post_pass(&lens_lv[lk], llw[lk], llh[lk], &lens_lv[3], llw[lk], llh[lk], 2, sg, 1.0f, 0.0f);
+            post_pass(&lens_lv[3], llw[lk], llh[lk], &lens_lv[lk], llw[lk], llh[lk], 2, sg, 0.0f, 1.0f);
+          }
+        } else {
+          lk = 0;
         }
         // Pass 3: composite refracted & SDF-clipped foreground lens onto cur_rtv
         ctx->UpdateSubresource(ubuf, 0, NULL, &u, 0, 0);
         memset(&gu, 0, sizeof gu);
-        float W = (float)lens_lv[0].w, H = (float)lens_lv[0].h;
-        gu.map[0] = sc_f / W; gu.map[1] = sc_f / H;
-        gu.map[2] = -(ox * sc_f) / W; gu.map[3] = -(oy * sc_f) / H;
+        float W = (float)lens_lv[lk].w, H = (float)lens_lv[lk].h, d_lv = (float)(1 << lk);
+        gu.map[0] = sc_f / d_lv / W; gu.map[1] = sc_f / d_lv / H;
+        gu.map[2] = -(ox * sc_f) / d_lv / W; gu.map[3] = -(oy * sc_f) / d_lv / H;
         gu.uvc[0] = 0.5f / W; gu.uvc[1] = 0.5f / H;
-        gu.uvc[2] = ((float)lpw - 0.5f) / W; gu.uvc[3] = ((float)lph - 0.5f) / H;
-        gsrv = lens_lv[0].srv;
+        gu.uvc[2] = ((float)llw[lk] - 0.5f) / W; gu.uvc[3] = ((float)llh[lk] - 0.5f) / H;
+        gsrv = lens_lv[lk].srv;
         main_state(cur_rtv, pw, ph);
         ctx->PSSetShader(kind_ps(8), NULL, 0);
         ctx->DrawInstanced(6, 1, 0, (UINT)start);
