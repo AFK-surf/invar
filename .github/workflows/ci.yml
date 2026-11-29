@@ -181,7 +181,6 @@ jobs:
           key: ${{ steps.pion-env.outputs.cas_base }}-full
           restore-keys: |
             ${{ steps.pion-env.outputs.cas_base }}-full-
-            ${{ steps.pion-env.outputs.cas_base }}-ws-
             ${{ steps.pion-env.outputs.cas_base }}
             ${{ steps.pion-env.outputs.cas_prefix }}-
 
@@ -355,22 +354,16 @@ jobs:
           cat "${{ runner.temp }}/ci-logs/apple-native.log"
           exit "$FAIL"
 
-      - name: Run unit tests (manifest-discovered, including host & film)
+      - name: Run unit tests, CLI E2E, MT stress & JSX example (parallel)
         run: |
           set -euo pipefail
-          SECONDS=0; trap 'echo "ws-test ${SECONDS}s rc=$?" >> "$RUNNER_TEMP/timings.txt"' EXIT
-          python3 scripts/invar test --json | tee "$CI_JSON_DIR/ws_test.json"
+          (
+            set -euo pipefail
+            SECONDS=0; trap 'echo "ws-test ${SECONDS}s rc=$?" >> "$RUNNER_TEMP/timings.txt"' EXIT
+            python3 scripts/invar test --json > "$CI_JSON_DIR/ws_test.json" 2> "${{ runner.temp }}/ci-logs/ws-test.err"
+          ) &
+          PID_WS_TEST=$!
 
-      - name: Save pion CAS cache (cold-CAS workspace checkpoint)
-        if: ${{ steps.cas-cache.outputs.cache-matched-key == '' }}
-        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        with:
-          path: ${{ runner.temp }}/pion-cas
-          key: ${{ steps.pion-env.outputs.cas_base }}-ws-${{ github.run_id }}-${{ github.run_attempt }}
-
-      - name: invar CLI E2E, MT stress & JSX example (parallel)
-        run: |
-          set -euo pipefail
           (
             set -euo pipefail
             SECONDS=0; trap 'echo "aux-checks ${SECONDS}s rc=$?" >> "$RUNNER_TEMP/timings.txt"' EXIT
@@ -392,21 +385,42 @@ jobs:
           ) > "${{ runner.temp }}/ci-logs/aux-checks.log" 2>&1 &
           PID_AUX=$!
 
+          # ws_test.json is validated below once ws-test ends, so the CLI E2E need not wait for it.
           (
             set -euo pipefail
             SECONDS=0; trap 'echo "cli-e2e ${SECONDS}s rc=$?" >> "$RUNNER_TEMP/timings.txt"' EXIT
             INVAR_CLI_TEST_AUDIT_JSON="$CI_JSON_DIR/audit.json" \
             INVAR_CLI_TEST_WS_CHECK_JSON="$CI_JSON_DIR/ws_check.json" \
-            INVAR_CLI_TEST_WS_TEST_JSON="$CI_JSON_DIR/ws_test.json" \
+            INVAR_CLI_TEST_SKIP_WS_TEST_JSON=1 \
             INVAR_CLI_TEST_WEB_CHECK_JSON="$CI_JSON_DIR/web_check.json" \
             INVAR_CLI_TEST_LG_WASM="$CI_JSON_DIR/lg_web.wasm" \
               bash scripts/test-invar-cli.sh
-          ) &
+          ) > "${{ runner.temp }}/ci-logs/cli-e2e.log" 2>&1 &
           PID_CLI=$!
 
           FAIL=0
+          WS_TEST_OK=1
+          wait "$PID_WS_TEST" || { echo "::error::Workspace unit tests failed"; FAIL=1; WS_TEST_OK=0; }
+          if [ "$WS_TEST_OK" -eq 1 ]; then
+            bash scripts/test-invar-cli.sh --only-ws-test-json "$CI_JSON_DIR/ws_test.json" > "${{ runner.temp }}/ci-logs/ws-test-json.log" 2>&1 \
+              || { echo "::error::Workspace test JSON validation failed"; FAIL=1; }
+          fi
+          # Print the workspace test logs now, before waiting on the rest, so a later timeout cannot hide them.
+          echo "=== Workspace unit tests ==="
+          if [ -s "$CI_JSON_DIR/ws_test.json" ]; then
+            cat "$CI_JSON_DIR/ws_test.json"
+          fi
+          if [ -s "${{ runner.temp }}/ci-logs/ws-test.err" ]; then
+            cat "${{ runner.temp }}/ci-logs/ws-test.err"
+          fi
+          if [ -s "${{ runner.temp }}/ci-logs/ws-test-json.log" ]; then
+            cat "${{ runner.temp }}/ci-logs/ws-test-json.log"
+          fi
           wait "$PID_CLI" || { echo "::error::invar CLI E2E tests failed"; FAIL=1; }
           wait "$PID_AUX" || { echo "::error::MT stress / JSX example failed"; FAIL=1; }
+
+          echo "=== invar CLI E2E ==="
+          cat "${{ runner.temp }}/ci-logs/cli-e2e.log"
           echo "=== MT stress & JSX example ==="
           cat "${{ runner.temp }}/ci-logs/aux-checks.log"
           exit "$FAIL"
@@ -673,7 +687,6 @@ jobs:
           key: ${{ steps.pion-env.outputs.cas_base }}-full
           restore-keys: |
             ${{ steps.pion-env.outputs.cas_base }}-full-
-            ${{ steps.pion-env.outputs.cas_base }}-ws-
             ${{ steps.pion-env.outputs.cas_base }}
             ${{ steps.pion-env.outputs.cas_prefix }}-
 
@@ -868,7 +881,7 @@ jobs:
           path: /tmp/apt-debs
           key: linux-apt-debs-v2-${{ steps.job-meta.outputs.os_fp }}-gtk4-soup3-epoxy-mesa-ffmpeg
 
-      - name: Run unit tests, Linux host & MT stress (parallel)
+      - name: Run unit tests, Linux host, MT stress & CLI E2E (parallel)
         run: |
           set -euo pipefail
           (
@@ -892,11 +905,27 @@ jobs:
           ) > "${{ runner.temp }}/ci-logs/mt-stress.log" 2>&1 &
           PID_MT=$!
 
-          FAIL=0
-          wait "$PID_WS_TEST" || { echo "::error::Workspace unit tests failed"; FAIL=1; }
-          wait "$PID_HOST" || { echo "::error::Linux host check failed"; FAIL=1; }
-          wait "$PID_MT" || { echo "::error::MT stress failed"; FAIL=1; }
+          # ws_test.json is validated below once ws-test ends, so the CLI E2E need not wait for it.
+          (
+            set -euo pipefail
+            SECONDS=0; trap 'echo "cli-e2e ${SECONDS}s rc=$?" >> "$RUNNER_TEMP/timings.txt"' EXIT
+            INVAR_CLI_TEST_AUDIT_JSON="$CI_JSON_DIR/audit.json" \
+            INVAR_CLI_TEST_WS_CHECK_JSON="$CI_JSON_DIR/ws_check.json" \
+            INVAR_CLI_TEST_SKIP_WS_TEST_JSON=1 \
+            INVAR_CLI_TEST_WEB_CHECK_JSON="$CI_JSON_DIR/web_check.json" \
+            INVAR_CLI_TEST_LG_WASM="$CI_JSON_DIR/lg_web.wasm" \
+              bash scripts/test-invar-cli.sh
+          ) > "${{ runner.temp }}/ci-logs/cli-e2e.log" 2>&1 &
+          PID_CLI=$!
 
+          FAIL=0
+          WS_TEST_OK=1
+          wait "$PID_WS_TEST" || { echo "::error::Workspace unit tests failed"; FAIL=1; WS_TEST_OK=0; }
+          if [ "$WS_TEST_OK" -eq 1 ]; then
+            bash scripts/test-invar-cli.sh --only-ws-test-json "$CI_JSON_DIR/ws_test.json" > "${{ runner.temp }}/ci-logs/ws-test-json.log" 2>&1 \
+              || { echo "::error::Workspace test JSON validation failed"; FAIL=1; }
+          fi
+          # Print the workspace test logs now, before waiting on the rest, so a later timeout cannot hide them.
           echo "=== Workspace unit tests ==="
           if [ -s "$CI_JSON_DIR/ws_test.json" ]; then
             cat "$CI_JSON_DIR/ws_test.json"
@@ -904,29 +933,20 @@ jobs:
           if [ -s "${{ runner.temp }}/ci-logs/ws-test.err" ]; then
             cat "${{ runner.temp }}/ci-logs/ws-test.err"
           fi
+          if [ -s "${{ runner.temp }}/ci-logs/ws-test-json.log" ]; then
+            cat "${{ runner.temp }}/ci-logs/ws-test-json.log"
+          fi
+          wait "$PID_HOST" || { echo "::error::Linux host check failed"; FAIL=1; }
+          wait "$PID_MT" || { echo "::error::MT stress failed"; FAIL=1; }
+          wait "$PID_CLI" || { echo "::error::invar CLI E2E tests failed"; FAIL=1; }
+
           echo "=== Linux host check ==="
           cat "${{ runner.temp }}/ci-logs/linux-host.log"
           echo "=== MT stress ==="
           cat "${{ runner.temp }}/ci-logs/mt-stress.log"
+          echo "=== invar CLI E2E ==="
+          cat "${{ runner.temp }}/ci-logs/cli-e2e.log"
           exit "$FAIL"
-
-      - name: Save pion CAS cache (cold-CAS workspace checkpoint)
-        if: ${{ steps.cas-cache.outputs.cache-matched-key == '' }}
-        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        with:
-          path: ${{ runner.temp }}/pion-cas
-          key: ${{ steps.pion-env.outputs.cas_base }}-ws-${{ github.run_id }}-${{ github.run_attempt }}
-
-      - name: invar CLI E2E (parallel)
-        run: |
-          set -euo pipefail
-          SECONDS=0; trap 'echo "cli-e2e ${SECONDS}s rc=$?" >> "$RUNNER_TEMP/timings.txt"' EXIT
-          INVAR_CLI_TEST_AUDIT_JSON="$CI_JSON_DIR/audit.json" \
-          INVAR_CLI_TEST_WS_CHECK_JSON="$CI_JSON_DIR/ws_check.json" \
-          INVAR_CLI_TEST_WS_TEST_JSON="$CI_JSON_DIR/ws_test.json" \
-          INVAR_CLI_TEST_WEB_CHECK_JSON="$CI_JSON_DIR/web_check.json" \
-          INVAR_CLI_TEST_LG_WASM="$CI_JSON_DIR/lg_web.wasm" \
-            bash scripts/test-invar-cli.sh
 
       - name: Save pion CAS cache
         if: ${{ !startsWith(steps.cas-cache.outputs.cache-matched-key, format('{0}-full-', steps.pion-env.outputs.cas_base)) }}
