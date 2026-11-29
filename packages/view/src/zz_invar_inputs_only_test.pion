@@ -1,0 +1,377 @@
+// Regression tests for inputs_in detachment during View::let_go / View::retire_parked,
+// Tree::order_spliced ancestor teardown, Tree::inherit_ancestor_sleep, shared to_stays
+// detachment, and View::park parent/double-park guards.
+
+import "mbt_compat"
+import "signals"
+
+fn targets_whole(t : Tree) -> Array[Target] {
+  let out : Array[Target] = []
+  let mut y = 5.0
+  while y < 400.0 {
+    let mut x = 5.0
+    while x < 390.0 {
+      let at = t.logic_at()
+      let found : Array[Target] = []
+      t.each_drawn_scaled(fn(c : Content, cx : Double, cy : Double, _o : Double, s : Double) {
+        if t.finger_on(c, cx, cy, s, x, y, at, tracked=false) {
+          let n = t.nodes[c.id.at]
+          if n.on_drag is Some(_) && n.claims is None {
+            found.push(Target::Dragged(c.id))
+          } else if n.on_press is Some(_) {
+            found.push(Target::Pressed(c.id))
+          } else if n.hosted {
+            found.push(Target::Hosted(c.id))
+          } else if n.top_row {
+            found.push(Target::TopRow(c.id))
+          }
+        }
+      })
+      out.push(t.chosen(found, x, y))
+      x = x + 30.0
+    }
+    y = y + 10.0
+  }
+  out
+}
+
+fn targets_found(t : Tree) -> Array[Target] {
+  let out : Array[Target] = []
+  let mut y = 5.0
+  while y < 400.0 {
+    let mut x = 5.0
+    while x < 390.0 {
+      out.push(t.target_at(x, y))
+      x = x + 30.0
+    }
+    y = y + 10.0
+  }
+  out
+}
+
+fn assert_targets_eq(a : Array[Target], b : Array[Target], label : String) -> Unit {
+  debug_assert(a.length() == b.length(), "\{label}: target grid length mismatch")
+  let mut i = 0
+  while i < a.length() {
+    debug_assert(a[i] == b[i], "\{label}: target mismatch at grid index \{i}")
+    i = i + 1
+  }
+}
+
+fn count_inputs_in(t : Tree, at : Int) -> Int {
+  let n = t.nodes[at]
+  let mut c = if n.inputs_own { 1 } else { 0 }
+  for k in n.kids {
+    c = c + count_inputs_in(t, k)
+  }
+  c
+}
+
+fn inputs_miscounted(t : Tree) -> Array[String] {
+  let out : Array[String] = []
+  let mut i = 0
+  while i < t.nodes.length() {
+    let n = t.nodes[i]
+    if n.live && (n.parent >= 0 || i == 0) {
+      let want = count_inputs_in(t, i)
+      if n.inputs_in != want {
+        out.push("node \{i}: \{n.inputs_in} against \{want}")
+      }
+    }
+    i = i + 1
+  }
+  out
+}
+
+fn assert_no_dup_free(t : Tree) -> Unit {
+  let seen : Map[Int, Bool] = Map::new()
+  for f in t.free {
+    debug_assert(!seen.contains(f), "duplicate free index \{f}")
+    seen.set(f, true)
+    debug_assert(!t.nodes[f].live, "free index \{f} still marked live")
+  }
+}
+
+fn join_strings(xs : Array[String], sep : String) -> String {
+  let mut out = ""
+  let mut i = 0
+  while i < xs.length() {
+    if i > 0 {
+      out = out + sep
+    }
+    out = out + xs[i]
+    i = i + 1
+  }
+  out
+}
+
+test "let_go detaches inputs_in before drops so recycling the parent into a live row never zeroes the row's inputs_in" {
+  // Reproduces slot reuse during synchronous teardown: `inner.owns` drops `outer` (pushing `outer.at` onto `t.free`)
+  // and allocates a new child inside an unrelated live `row` that pops that exact `outer.at` index.
+  // Detaching `inputs_in` before `drops` ensures `row.inputs_in` stays accurate and `target_at` still hits `row`.
+  let t = Tree::new(
+    fn(root : View) {
+      let _ = root.box(fn(row : View) {
+        let _ = row.width(Is(Some(240.0))).height(Is(Some(50.0))).on_press(fn() { () })
+      })
+      let _ = root.box(fn(outer : View) {
+        let _ = outer.box(fn(inner : View) {
+          let _ = inner.width(Is(Some(10.0))).height(Is(Some(10.0))).on_press(fn() { () })
+        })
+      })
+    },
+    time=fn() { 0.0 },
+  )
+  let _ = t.frame(390.0, 844.0)
+  let row = t.handle(t.nodes[0].kids[0])
+  let outer = t.handle(t.nodes[0].kids[1])
+  let inner = t.handle(t.nodes[outer.at].kids[0])
+  let recycled = mbt_compat::ref_new(false)
+  let _ = inner.owns(fn() {
+    t.root().drop(outer)
+    let b = row.box(fn(b : View) { let _ = b.points(Is(true)) })
+    recycled.v = b.at == outer.at
+  })
+  outer.drop(inner)
+  let _ = t.frame(390.0, 844.0)
+  debug_assert(recycled.v, "expected row child to recycle freed outer.at index")
+  debug_assert(inputs_miscounted(t).length() == 0, "expected zero miscounted inputs_in")
+  debug_assert(t.nodes[row.at].inputs_in == 2, "expected row.inputs_in == 2, got \{t.nodes[row.at].inputs_in}")
+  assert_targets_eq(targets_found(t), targets_whole(t), "let_go recycle")
+  debug_assert(t.target_at(120.0, 25.0) == Target::Pressed(row.id()), "expected target_at(120, 25) to hit Pressed(row.id())")
+  assert_no_dup_free(t)
+  t.dispose()
+}
+
+test "re-entrant let_go on parent during child teardown does not double-free or miscount inputs_in" {
+  let t = Tree::new(
+    fn(root : View) {
+      let _ = root.box(fn(outer : View) {
+        let _ = outer.box(fn(child : View) {
+          let _ = child.on_press(fn() { () }).owns(fn() { root.drop(outer) })
+        })
+      })
+    },
+    time=fn() { 0.0 },
+  )
+  let _ = t.frame(390.0, 844.0)
+  let outer = t.handle(t.nodes[0].kids[0])
+  t.root().drop(outer)
+  let _ = t.frame(390.0, 844.0)
+  debug_assert(inputs_miscounted(t).length() == 0, "expected zero miscounted inputs_in")
+  debug_assert(t.nodes[0].inputs_in == 0, "expected root inputs_in == 0, got \{t.nodes[0].inputs_in}")
+  assert_no_dup_free(t)
+  t.dispose()
+}
+
+test "order_spliced handles sibling lives_with tip dropped mid-ancestor teardown and outer dropped in inner drop" {
+  // Order 1: ancestor `n` queued in `order_outs` before sibling `lives_with` tip dropped during `row`'s teardown.
+  let on = signals::signal(true)
+  let t1 = Tree::new(
+    fn(root : View) {
+      let _ = root.box(fn(page : View) {
+        let _ = page.box(fn(x : View) { let _ = x.width(Is(Some(10.0))).height(Is(Some(10.0))) })
+        page.show(fn() { on.get() }, fn(n : View) {
+          let row = n.box(fn(a : View) { let _ = a.width(Is(Some(5.0))).height(Is(Some(5.0))) })
+          let _ = n.box(fn(tips : View) {
+            let tip = tips.box(fn(k : View) { let _ = k.width(Is(Some(5.0))).height(Is(Some(5.0))).on_press(fn() { () }) })
+            let _ = tip.lives_with(row)
+          })
+        }, at_once=true)
+      })
+    },
+    time=fn() { 0.0 },
+  )
+  let _ = t1.frame(390.0, 844.0)
+  on.set(false)
+  let _ = t1.frame(390.0, 844.0)
+  debug_assert(inputs_miscounted(t1).length() == 0, "t1: expected zero miscounted inputs_in")
+  assert_no_dup_free(t1)
+  t1.dispose()
+
+  // Order 2: `inner` queued in `order_outs` before `outer` dropped from `inner`'s `owns` callback.
+  let t2 = Tree::new(
+    fn(root : View) {
+      let _ = root.box(fn(page : View) {
+        let _ = page.box(fn(x : View) { let _ = x.width(Is(Some(10.0))) })
+        let _ = page.box(fn(outer : View) {
+          let _ = outer.box(fn(inner : View) { let _ = inner.owns(fn() { page.drop(outer) }) })
+        })
+      })
+    },
+    time=fn() { 0.0 },
+  )
+  let _ = t2.frame(390.0, 844.0)
+  let page = t2.handle(t2.nodes[0].kids[0])
+  let outer = t2.handle(t2.nodes[page.at].kids[1])
+  outer.drop(t2.handle(t2.nodes[outer.at].kids[0]))
+  let _ = t2.frame(390.0, 844.0)
+  debug_assert(inputs_miscounted(t2).length() == 0, "t2: expected zero miscounted inputs_in")
+  assert_no_dup_free(t2)
+  t2.dispose()
+}
+
+test "tearing down a sleeping or ancestor-sleeping subtree does not spuriously wake inner when_active hooks" {
+  // Parked subtree root `n` with inner `wake` called from sibling `a`'s drop.
+  let log1 : Array[String] = []
+  let held : mbt_compat::Ref[Option[View]] = mbt_compat::ref_new(None)
+  let slot : mbt_compat::Ref[Option[View]] = mbt_compat::ref_new(None)
+  let t1 = Tree::new(
+    fn(root : View) {
+      slot.v = Some(root.box(fn(s : View) {
+        held.v = Some(s.box(fn(n : View) {
+          let wake : mbt_compat::Ref[() -> Unit] = mbt_compat::ref_new(fn() { () })
+          let _ = n.box(fn(a : View) { let _ = a.width(Is(Some(5.0))).owns(fn() { (wake.v)() }) })
+          let _ = n.box(fn(b : View) {
+            let _ = b.when_active(fn() {
+              log1.push("enter")
+              fn() { log1.push("leave") }
+            })
+            wake.v = b.rests()
+          })
+        }))
+      }))
+    },
+    time=fn() { 0.0 },
+  )
+  let _ = t1.frame(390.0, 844.0)
+  match (slot.v, held.v) {
+    (Some(s), Some(h)) => {
+      let _ = s.park(h)
+      log1.push("--")
+      h.let_go()
+    }
+    _ => debug_assert(false, "slot and held must be set")
+  }
+  let got1 = join_strings(log1, ",")
+  debug_assert(got1 == "enter,leave,--", "expected enter,leave,-- got \{got1}")
+  t1.dispose()
+
+  // Child subtree `n` torn down while its enclosing ancestor `anc` is resting.
+  let log2 : Array[String] = []
+  let anc_ref : mbt_compat::Ref[Option[View]] = mbt_compat::ref_new(None)
+  let sub_ref : mbt_compat::Ref[Option[View]] = mbt_compat::ref_new(None)
+  let t2 = Tree::new(
+    fn(root : View) {
+      anc_ref.v = Some(root.box(fn(anc : View) {
+        sub_ref.v = Some(anc.box(fn(n : View) {
+          let wake : mbt_compat::Ref[() -> Unit] = mbt_compat::ref_new(fn() { () })
+          let _ = n.box(fn(a : View) { let _ = a.width(Is(Some(5.0))).owns(fn() { (wake.v)() }) })
+          let _ = n.box(fn(b : View) {
+            let _ = b.when_active(fn() {
+              log2.push("enter")
+              fn() { log2.push("leave") }
+            })
+            wake.v = b.rests()
+          })
+        }))
+      }))
+    },
+    time=fn() { 0.0 },
+  )
+  let _ = t2.frame(390.0, 844.0)
+  match (anc_ref.v, sub_ref.v) {
+    (Some(anc), Some(sub)) => {
+      let anc_wake = anc.rests()
+      log2.push("--")
+      anc.drop(sub)
+      anc_wake()
+    }
+    _ => debug_assert(false, "anc and sub must be set")
+  }
+  let got2 = join_strings(log2, ",")
+  debug_assert(got2 == "enter,leave,--", "expected enter,leave,-- got \{got2}")
+  t2.dispose()
+}
+
+test "shared to_stays detaching an input node from a leaving parent keeps inputs_in balanced" {
+  let open = signals::signal("")
+  let now = mbt_compat::ref_new(0.0)
+  let flight = Flight::{ way: fn(_d : Double) { (200.0, fn(ms : Double) { ms / 200.0 }) } }
+  let t = Tree::new(
+    fn(root : View) {
+      let _ = root.box(fn(p : View) {
+        let _ = p.grow(Is(1.0))
+        let _ = p.box(fn(thumb : View) {
+          let _ = thumb.width(Is(Some(40.0))).height(Is(Some(40.0))).shared(Is("k"), flight, stays=true)
+        })
+        p.show(fn() { open.get() != "" }, fn(o : View) {
+          let _ = o.over(Is(true))
+          let _ = o.box(fn(b : View) {
+            let _ = b
+              .offset(Is((50.0, 200.0)))
+              .width(Is(Some(120.0)))
+              .height(Is(Some(120.0)))
+              .on_press(fn() { () })
+              .shared(By(fn() { open.get() }), flight)
+          })
+        }, leave=120.0)
+      })
+    },
+    time=fn() { now.v },
+  )
+  let _ = t.frame(390.0, 844.0)
+  t.event(0.0, fn() { open.set("k") })
+  let _ = t.frame(390.0, 844.0)
+  now.v = 300.0
+  let _ = t.frame(390.0, 844.0)
+  // Close while `o` stays leaving (leave=120.0): `to_stays` detaches `b` (with `on_press`) from still-live `o`.
+  t.event(300.0, fn() { open.set("") })
+  let _ = t.frame(390.0, 844.0)
+  debug_assert(inputs_miscounted(t).length() == 0, "mid-leave: expected zero miscounted inputs_in")
+  now.v = 600.0
+  let _ = t.frame(390.0, 844.0)
+  debug_assert(inputs_miscounted(t).length() == 0, "post-leave: expected zero miscounted inputs_in")
+  debug_assert(t.nodes[0].inputs_in == 0, "expected root inputs_in == 0, got \{t.nodes[0].inputs_in}")
+  t.dispose()
+}
+
+test "parking an already-parked or mismatched-parent node does not double-subtract inputs_in" {
+  let t = Tree::new(
+    fn(root : View) {
+      let _ = root.box(fn(a : View) {
+        let _ = a.on_press(fn() { () })
+        let _ = a.box(fn(b : View) {
+          let _ = b.width(Is(Some(50.0))).height(Is(Some(50.0))).on_press(fn() { () })
+        })
+      })
+      let _ = root.box(fn(other : View) { let _ = other.on_press(fn() { () }) })
+    },
+    time=fn() { 0.0 },
+  )
+  let _ = t.frame(390.0, 844.0)
+  let a = t.handle(t.nodes[0].kids[0])
+  let other = t.handle(t.nodes[0].kids[1])
+  let b = t.handle(t.nodes[a.at].kids[0])
+  debug_assert(
+    t.nodes[a.at].inputs_in == 2 && t.nodes[other.at].inputs_in == 1 && t.nodes[0].inputs_in == 3,
+    "initial inputs_in should be (2, 1, 3)",
+  )
+  // Mismatched parent: `other` does not hold `b` -> must be a no-op
+  let _ = other.park(b)
+  debug_assert(
+    t.nodes[a.at].inputs_in == 2 && t.nodes[other.at].inputs_in == 1 && t.nodes[0].inputs_in == 3,
+    "mismatched-parent park must be a no-op",
+  )
+  // First valid park
+  let wake = a.park(b)
+  debug_assert(
+    t.nodes[a.at].inputs_in == 1 && t.nodes[other.at].inputs_in == 1 && t.nodes[0].inputs_in == 2,
+    "first valid park should yield (1, 1, 2)",
+  )
+  // Double-park of already-parked `b`: must be a no-op
+  let _ = a.park(b)
+  debug_assert(
+    t.nodes[a.at].inputs_in == 1 && t.nodes[other.at].inputs_in == 1 && t.nodes[0].inputs_in == 2,
+    "double-park must be a no-op",
+  )
+  other.take_in(b)
+  wake()
+  let _ = t.frame(390.0, 844.0)
+  debug_assert(inputs_miscounted(t).length() == 0, "expected zero miscounted inputs_in")
+  debug_assert(
+    t.nodes[a.at].inputs_in == 1 && t.nodes[other.at].inputs_in == 2 && t.nodes[0].inputs_in == 3,
+    "after take_in inputs_in should be (1, 2, 3)",
+  )
+  t.dispose()
+}

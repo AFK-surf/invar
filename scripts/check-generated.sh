@@ -188,8 +188,8 @@ INVAR_EXT_GUARDS = {
         "signals::untracked(ui::reduced_motion)",
     ],
     "packages/view/src/perf_aux.pion": [
-        "// INVAR-EXT: reserve epoch 0 for unset stamps and clear stamp arrays on rollover",
-        "fn bump_ox_epoch(aux : PerfAux) -> Unit",
+        "fn next_epoch(cur : Int, stamps : Array[Int]) -> Int",
+        "fn next_epoch_pair(cur : Int, stamps_a : Array[Int], stamps_b : Array[Int]) -> Int",
     ],
 }
 

@@ -145,9 +145,13 @@ pub fn layout_ext(rows_g : Double, ok : Bool) -> Bool {
 }
 EOF
   cat > "$dir/packages/view/src/perf_aux.pion" <<'EOF'
-// INVAR-EXT: reserve epoch 0 for unset stamps and clear stamp arrays on rollover
-fn bump_ox_epoch(aux : PerfAux) -> Unit {
-  let _ = aux
+fn next_epoch(cur : Int, stamps : Array[Int]) -> Int {
+  let _ = stamps
+  cur + 1
+}
+fn next_epoch_pair(cur : Int, stamps_a : Array[Int], stamps_b : Array[Int]) -> Int {
+  let _ = (stamps_a, stamps_b)
+  cur + 1
 }
 EOF
 }
