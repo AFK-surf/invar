@@ -1,11 +1,17 @@
 #!/usr/bin/env bash
 # End-to-end regression test suite for the unified `invar` CLI (`scripts/invar`) and `scripts/install.sh`.
+#
+# Usage:
+#   bash scripts/test-invar-cli.sh                              # full suite
+#   bash scripts/test-invar-cli.sh --only-ws-test-json <path>    # only validate a saved `invar test --json`
+#
+# INVAR_CLI_TEST_SKIP_WS_TEST_JSON=1 skips the workspace `invar test --json` validation in step 5b so a
+# caller can run the suite alongside its own workspace test run and validate that run's JSON afterwards
+# with --only-ws-test-json (default 0: step 5b validates it as before).
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 INVAR="$ROOT/scripts/invar"
-TMP="$(mktemp -d "${TMPDIR:-/tmp}/invar_cli_test.XXXXXX")"
-trap 'rm -rf "$TMP"' EXIT
 
 assert_py() {
   local code="$1"
@@ -13,9 +19,35 @@ assert_py() {
   python3 -B -c "$code" "$@"
 }
 
+check_ws_test_json() {
+  assert_py "
+import json, sys
+d = json.loads(sys.argv[1])
+assert d['ok'] is True and d['total_failed'] == 0 and len(d['packages']) >= 40, f'workspace test failed: {d}'
+zero_pkgs = [p['pkg'] for p in d['packages'] if p['passed'] <= 0]
+assert not zero_pkgs, f'workspace test package name mapping mismatch (0 passed): {zero_pkgs}'
+print('OK: workspace test (%d packages, %d passed, %d ms)' % (len(d['packages']), d['total_passed'], d['elapsed_ms']))
+" "$1"
+}
+
+if [ "${1:-}" = "--only-ws-test-json" ]; then
+  if [ "$#" -ne 2 ] || [ ! -f "$2" ]; then
+    echo "usage: $0 --only-ws-test-json <existing ws_test.json>" >&2
+    exit 2
+  fi
+  check_ws_test_json "$(cat -- "$2")"
+  exit 0
+elif [ "$#" -ne 0 ]; then
+  echo "usage: $0 [--only-ws-test-json <path>]" >&2
+  exit 2
+fi
+
+TMP="$(mktemp -d "${TMPDIR:-/tmp}/invar_cli_test.XXXXXX")"
+trap 'rm -rf "$TMP"' EXIT
+
 # Run all independent E2E groups in parallel:
 #   1-5b: help/doctor/audit/view-check/damage-test/workspace-sync/multi-pkg/filter
-#   6:    jsx-app scaffold + parallel check/test/audit + fail propagation
+#   6:    jsx-app scaffold + parallel check/test/audit + dependency-free fail propagation
 #   7-8b: web-app build + lg_web check + stale-file reconciliation
 #   9,10,12: diff + install.sh + compare
 #   11:   invar shot (--list, unknown preset, ios27-parity-light, prebuilt-bin)
@@ -121,19 +153,16 @@ assert d['ok'] is True and len(d['packages']) >= 40, f'workspace check failed: {
 print('OK: workspace check (%d packages, %d ms)' % (len(d['packages']), d['elapsed_ms']))
 " "$WS_CHK_JSON"
 
-  if [ -n "${INVAR_CLI_TEST_WS_TEST_JSON:-}" ] && [ -f "$INVAR_CLI_TEST_WS_TEST_JSON" ]; then
-    WS_TST_JSON="$(cat "$INVAR_CLI_TEST_WS_TEST_JSON")"
+  if [ "${INVAR_CLI_TEST_SKIP_WS_TEST_JSON:-0}" = "1" ]; then
+    echo "SKIP: workspace test JSON (INVAR_CLI_TEST_SKIP_WS_TEST_JSON=1; caller runs --only-ws-test-json)"
   else
-    WS_TST_JSON="$("$INVAR" test --json)"
+    if [ -n "${INVAR_CLI_TEST_WS_TEST_JSON:-}" ] && [ -f "$INVAR_CLI_TEST_WS_TEST_JSON" ]; then
+      WS_TST_JSON="$(cat "$INVAR_CLI_TEST_WS_TEST_JSON")"
+    else
+      WS_TST_JSON="$("$INVAR" test --json)"
+    fi
+    check_ws_test_json "$WS_TST_JSON"
   fi
-  assert_py "
-import json, sys
-d = json.loads(sys.argv[1])
-assert d['ok'] is True and d['total_failed'] == 0 and len(d['packages']) >= 40, f'workspace test failed: {d}'
-zero_pkgs = [p['pkg'] for p in d['packages'] if p['passed'] <= 0]
-assert not zero_pkgs, f'workspace test package name mapping mismatch (0 passed): {zero_pkgs}'
-print('OK: workspace test (%d packages, %d passed, %d ms)' % (len(d['packages']), d['total_passed'], d['elapsed_ms']))
-" "$WS_TST_JSON"
 ) > "$TMP/log_s5b_ws.txt" 2>&1 &
 PID_S5B_WS=$!
 
@@ -233,31 +262,38 @@ print('OK: jsx-app audit (0 errors, 0 warnings)')
 ) > "$TMP/log_step6_aud.txt" 2>&1 &
 PID_S6_AUD=$!
 
-S6_PAR_FAIL=0
-wait "$PID_S6_CHK" || S6_PAR_FAIL=1
-wait "$PID_S6_TST" || S6_PAR_FAIL=1
-wait "$PID_S6_AUD" || S6_PAR_FAIL=1
-cat "$TMP/log_step6_chk.txt" "$TMP/log_step6_tst.txt" "$TMP/log_step6_aud.txt"
-if [ "$S6_PAR_FAIL" -ne 0 ]; then
-  exit 1
-fi
-
-# Verify failing test propagation in JSON output
-printf '\ntest "intentional_cli_fail" {\n  debug_assert(false, "cli_fail_sentinel")\n}\n' >> "$JSX_DIR/src/main_test.pion"
-FAIL_RC=0
-FAIL_TST="$("$INVAR" test --pkg "$JSX_DIR" --json)" || FAIL_RC=$?
-if [ "$FAIL_RC" -eq 0 ]; then
-  echo "FAIL: invar test should exit non-zero on failing test" >&2
-  exit 1
-fi
-assert_py "
+# Verify failing test propagation in JSON output on a dependency-free package, so it runs alongside
+# the jsx-app check/test/audit instead of relinking packages/ui after them.
+(
+  set -euo pipefail
+  FAIL_DIR="$TMP/cli_fail_pkg"
+  mkdir -p "$FAIL_DIR/src"
+  printf '[package]\nname = "cli_fail_pkg"\nversion = "0.1.0"\n' > "$FAIL_DIR/pion.toml"
+  printf 'test "intentional_cli_fail" {\n  debug_assert(false, "cli_fail_sentinel")\n}\n' > "$FAIL_DIR/src/main_test.pion"
+  FAIL_RC=0
+  FAIL_TST="$("$INVAR" test --pkg "$FAIL_DIR" --json)" || FAIL_RC=$?
+  if [ "$FAIL_RC" -eq 0 ]; then
+    echo "FAIL: invar test should exit non-zero on failing test" >&2
+    exit 1
+  fi
+  assert_py "
 import json, sys
 d = json.loads(sys.argv[1])
 assert d['ok'] is False and d['total_failed'] == 1, f'expected 1 failure: {d}'
 err = d['packages'][0]['error']
 assert 'intentional_cli_fail' in err and 'cli_fail_sentinel' in err, f'missing fail details: {err}'
-print('OK: jsx-app failing test properly reported')
+print('OK: failing test properly reported')
 " "$FAIL_TST"
+) > "$TMP/log_step6_fail.txt" 2>&1 &
+PID_S6_FAIL=$!
+
+S6_PAR_FAIL=0
+wait "$PID_S6_CHK" || S6_PAR_FAIL=1
+wait "$PID_S6_TST" || S6_PAR_FAIL=1
+wait "$PID_S6_AUD" || S6_PAR_FAIL=1
+wait "$PID_S6_FAIL" || S6_PAR_FAIL=1
+cat "$TMP/log_step6_chk.txt" "$TMP/log_step6_tst.txt" "$TMP/log_step6_aud.txt" "$TMP/log_step6_fail.txt"
+exit "$S6_PAR_FAIL"
 ) > "$TMP/log_step6.txt" 2>&1 &
 PID_STEP6=$!
 
