@@ -111,7 +111,9 @@ static CGFloat nav_right(void);
 static int32_t menu_can;  // what the menu offers (hostapi text_menu_*: 1 cut, 2 copy, 4 paste, 8 select all, 64 own)
 static NSArray<NSString *> *menu_own;  // the words of the app's own items in their order (@hostapi.text_menu_own)
 
-@interface MBView : UIView <UITextInput, UIEditMenuInteractionDelegate>
+#include "ios_ime.h"
+
+@interface MBView : UIView <UITextInput, UIEditMenuInteractionDelegate, MBImeView>
 @property(nonatomic, strong) CADisplayLink *link;
 // the system's floating edit menu over a field's words (mb_host_text_menu), and where they are
 @property(nonatomic, strong) UIEditMenuInteraction *editMenu;
@@ -119,6 +121,7 @@ static NSArray<NSString *> *menu_own;  // the words of the app's own items in th
 @property(nonatomic) BOOL menuShown;
 @property(nonatomic) BOOL wantFrame;
 @property(nonatomic) BOOL imeActive;
+@property(nonatomic) BOOL kbShown;
 @property(nonatomic) CGRect caretRect;
 // the field's text as the input method sees it, composition included
 @property(nonatomic, copy) NSString *doc;
@@ -447,7 +450,9 @@ static void touches_sent(int kind, NSSet<UITouch *> *t, UIEvent *e, UIView *v) {
 - (void)pressesBegan:(NSSet<UIPress *> *)presses withEvent:(UIPressesEvent *)event {
   BOOL handled = NO;
   for (UIPress *p in presses) {
-    if (!p.key || !self.imeActive || self.marked.location != NSNotFound) continue;
+    if (!p.key || !self.imeActive) continue;
+    mb_ime_hardware_key_active(self);
+    if (self.marked.location != NSNotFound) continue;
     // a key catcher's focus (apple_device.h): its keys
     if (key_catching) {
       if (catch_press(p)) handled = YES;
@@ -475,7 +480,8 @@ static void touches_sent(int kind, NSSet<UITouch *> *t, UIEvent *e, UIView *v) {
 
 // ---- UITextInput ----
 
-- (BOOL)canBecomeFirstResponder { return self.imeActive; }
+- (id<MBImeDelegate>)imeInputDelegate { return (id<MBImeDelegate>)self.inputDelegate; }
+- (BOOL)canBecomeFirstResponder { return mb_ime_can_become_first_responder(self); }
 // (a key catcher has none, but says it has: the keyboard's delete then deletes, as Backspace, on the screen it types into)
 - (BOOL)hasText { return key_catching || self.doc.length > 0; }
 
@@ -1033,6 +1039,17 @@ static MBController *the_controller;
 // mark at 678, the composer under the keyboard till the app was started again).
 static double kb_said_y = -1;
 
+static double kb_safe_foot(MBController *c) {
+  UIView *root = c.view;
+  if (!root) return 0;
+  double foot = root.safeAreaInsets.bottom;
+#ifdef __IPHONE_27_1
+  if (@available(iOS 27.1, *))
+    if (c.traitCollection.verticalBarEdge != UIVerticalBarEdgeUnspecified) foot = 0;
+#endif
+  return foot;
+}
+
 static double ime_over(void) {
   MBController *c = the_controller;
   UIView *root = c.view;
@@ -1042,11 +1059,7 @@ static double ime_over(void) {
     return over > 0 ? over : 0;
   }
   CALayer *mark = c.kbMark.layer.presentationLayer ?: c.kbMark.layer;
-  double foot = root.safeAreaInsets.bottom;
-#ifdef __IPHONE_27_1
-  if (@available(iOS 27.1, *))
-    if (c.traitCollection.verticalBarEdge != UIVerticalBarEdgeUnspecified) foot = 0;
-#endif
+  double foot = kb_safe_foot(c);
   double top = kb_said_y >= 0 ? MIN(kb_said_y, mark.frame.origin.y) : mark.frame.origin.y;
   double over = root.bounds.size.height - top - foot;
   return over > 0 ? over : 0;
@@ -1780,15 +1793,6 @@ void mb_host_present(double *buf, int32_t count, double r, double g, double b) {
   mb_render_present(buf, count, r, g, b);
 }
 
-#include "ios_ime.h"
-
-@interface MBView (IME) <MBImeView>
-@end
-
-@implementation MBView (IME)
-- (id<MBImeDelegate>)imeInputDelegate { return (id<MBImeDelegate>)self.inputDelegate; }
-@end
-
 static void ime_resign_if_idle(void) { mb_ime_resign_if_idle(the_view); }
 
 void mb_host_ime_let_go(void) { mb_ime_let_go(the_view); }
@@ -2048,7 +2052,28 @@ static void kb_rested(CGRect end) {
   kb_said(over && fabs(c.kbMark.frame.origin.y - at.origin.y) > 2 ? at.origin.y : -1);
 }
 
+static BOOL kb_is_local(NSDictionary *info) {
+  NSNumber *local = info[UIKeyboardIsLocalUserInfoKey];
+  return !local || local.boolValue;
+}
+
+static CGRect kb_in_root(UIView *root, NSDictionary *info, NSString *key) {
+  NSValue *val = info[key];
+  if (!val || !root.window) return CGRectNull;
+  CGRect r = val.CGRectValue;
+  if (CGRectIsNull(r) || CGRectEqualToRect(r, CGRectZero) || CGRectIsInfinite(r)) return r;
+  return [root convertRect:r fromCoordinateSpace:root.window.screen.coordinateSpace];
+}
+
 static void watch_keyboard(void) {
+  if (@available(iOS 14.0, *)) {
+    [NSNotificationCenter.defaultCenter addObserverForName:GCKeyboardDidConnectNotification object:nil
+                                                     queue:NSOperationQueue.mainQueue
+                                                usingBlock:^(NSNotification *n) {
+      (void)n;
+      mb_ime_hardware_key_active(the_view);
+    }];
+  }
   [NSNotificationCenter.defaultCenter addObserverForName:UIKeyboardWillShowNotification object:nil
                                                    queue:NSOperationQueue.mainQueue
                                               usingBlock:^(NSNotification *n) {
@@ -2060,30 +2085,52 @@ static void watch_keyboard(void) {
                                               usingBlock:^(NSNotification *n) {
     if (n.object == the_view.window) ime_resign_if_idle();
   }];
-  [NSNotificationCenter.defaultCenter addObserverForName:UIKeyboardWillHideNotification object:nil
-                                                   queue:NSOperationQueue.mainQueue
-                                              usingBlock:^(NSNotification *n) {
-    kb_said(-1);
-  }];
   // (its height changed, the window turned: where it rests now)
   [NSNotificationCenter.defaultCenter addObserverForName:UIKeyboardDidChangeFrameNotification object:nil
                                                    queue:NSOperationQueue.mainQueue
                                               usingBlock:^(NSNotification *n) {
+    MBController *c = the_controller;
+    UIView *root = c.view;
+    if (root.window) {
+      mb_ime_keyboard_settled(the_view, kb_is_local(n.userInfo),
+                              kb_in_root(root, n.userInfo, UIKeyboardFrameEndUserInfoKey),
+                              root.bounds, kb_safe_foot(c));
+    }
     kb_rested([n.userInfo[UIKeyboardFrameEndUserInfoKey] CGRectValue]);
     ime_resign_if_idle();
   }];
-  // The soft keyboard put away by the person (an iPad's key, a hardware keyboard come, dragged down), not by the app:
-  // what was typed into lets go of the focus, as Android's (MainActivity: Native.text 7); the app's own hiding comes
-  // after its focus went (imeActive off by then), and one as the app leaves the front, or as something of the system's
-  // comes over it (a picker, Safari's view, the share sheet: Android's window losing its focus), is the system's.
+  // The on-screen soft keyboard put away by the person (an iPad's dismiss key, dragged down) when no hardware keyboard
+  // is attached: what was typed into lets go of the focus, as Android's (MainActivity: Native.text 7). Off-screen or
+  // shortcut-bar hides when a hardware or Continuity keyboard is active (such as macOS iPhone Mirroring, where
+  // becomeFirstResponder immediately posts UIKeyboardWillHideNotification with an empty/off-screen frame), the app's
+  // own hiding after focus left, leaving the front, or a system sheet coming over it keep focus.
   [NSNotificationCenter.defaultCenter addObserverForName:UIKeyboardWillHideNotification object:nil
                                                    queue:NSOperationQueue.mainQueue
                                               usingBlock:^(NSNotification *n) {
+    kb_said(-1);
     MBView *v = the_view;
-    if (!v.imeActive || key_catching || UIApplication.sharedApplication.applicationState != UIApplicationStateActive) return;
-    if (the_controller.presentedViewController || !v.isFirstResponder) return;
+    MBController *c = the_controller;
+    UIView *root = c.view;
+    BOOL active = UIApplication.sharedApplication.applicationState == UIApplicationStateActive;
+    BOOL presented = c.presentedViewController != nil || (the_root && the_root.presentedViewController != nil);
+#if TARGET_OS_SIMULATOR
+    BOOL hw_kb = NO;
+#else
+    BOOL hw_kb = NO;
+    if (@available(iOS 14.0, *)) hw_kb = v.kbShown && GCKeyboard.coalescedKeyboard != nil;
+#endif
+    if (!mb_ime_should_blur_on_keyboard_hide(v, kb_is_local(n.userInfo), key_catching != 0, active, presented, hw_kb,
+                                             kb_in_root(root, n.userInfo, UIKeyboardFrameBeginUserInfoKey),
+                                             kb_in_root(root, n.userInfo, UIKeyboardFrameEndUserInfoKey),
+                                             root ? root.bounds : CGRectZero, kb_safe_foot(c)))
+      return;
     send_text(7, @"", 0, 0);
     [v requestFrame];
+  }];
+  [NSNotificationCenter.defaultCenter addObserverForName:UIKeyboardDidHideNotification object:nil
+                                                   queue:NSOperationQueue.mainQueue
+                                              usingBlock:^(NSNotification *n) {
+    if (kb_is_local(n.userInfo)) the_view.kbShown = NO;
   }];
   // the keyboard come to rest: where the system says it is, and where the keyboard's guide (what the app is laid out
   // above, ime_over) has it, into the performance record when they differ (2026-11-01: once in a while on an iPhone
@@ -2096,6 +2143,9 @@ static void watch_keyboard(void) {
     UIView *root = c.view;
     if (!root.window) return;
     CGRect end = [n.userInfo[UIKeyboardFrameEndUserInfoKey] CGRectValue];
+    mb_ime_keyboard_settled(the_view, kb_is_local(n.userInfo),
+                            kb_in_root(root, n.userInfo, UIKeyboardFrameEndUserInfoKey),
+                            root.bounds, kb_safe_foot(c));
     kb_rested(end);
     CGRect at = [root convertRect:end fromCoordinateSpace:root.window.screen.coordinateSpace];
     double guide = root.keyboardLayoutGuide.layoutFrame.origin.y;

@@ -254,11 +254,19 @@ jobs:
               target/raw_premul_test
             ) > "$AN_LOGS/raw-premul.log" 2>&1 &
             PID_PREMUL=$!
+            (
+              set -euo pipefail
+              cc -Wall -Werror -fobjc-arc -Ipackages/host/native packages/host/tests/ios_ime_test.m \
+                -framework Foundation -framework CoreGraphics -o target/ios_ime_test
+              target/ios_ime_test
+            ) > "$AN_LOGS/ios-ime.log" 2>&1 &
+            PID_IME=$!
             AN_FAIL=0
             wait "$PID_GRAB" || AN_FAIL=1
             wait "$PID_TEXT" || AN_FAIL=1
             wait "$PID_PREMUL" || AN_FAIL=1
-            cat "$AN_LOGS/grab-nav.log" "$AN_LOGS/text.log" "$AN_LOGS/raw-premul.log"
+            wait "$PID_IME" || AN_FAIL=1
+            cat "$AN_LOGS/grab-nav.log" "$AN_LOGS/text.log" "$AN_LOGS/raw-premul.log" "$AN_LOGS/ios-ime.log"
             exit "$AN_FAIL"
           ) > "${{ runner.temp }}/ci-logs/apple-native.log" 2>&1 &
           PID_APPLE=$!

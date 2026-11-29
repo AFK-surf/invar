@@ -1,0 +1,235 @@
+// packages/host/native/ios_ime.h tests: iOS IME responder gating, marked-text teardown on blur and on the field's let go, and idle
+// resign guards.
+//   cc -Wall -Werror -fobjc-arc -Ipackages/host/native packages/host/tests/ios_ime_test.m -framework Foundation \
+//     -framework CoreGraphics -o target/ios_ime_test && target/ios_ime_test
+#import <Foundation/Foundation.h>
+#import <CoreGraphics/CoreGraphics.h>
+#include <stdio.h>
+#import "ios_ime.h"
+
+@interface FakeImeDelegate : NSObject <MBImeDelegate>
+@property(nonatomic, strong) NSMutableArray<NSString *> *events;
+@end
+
+@implementation FakeImeDelegate
+- (instancetype)init {
+  if (!(self = [super init])) return nil;
+  _events = [NSMutableArray array];
+  return self;
+}
+- (void)textWillChange:(id)textInput { (void)textInput; [self.events addObject:@"textWillChange"]; }
+- (void)textDidChange:(id)textInput { (void)textInput; [self.events addObject:@"textDidChange"]; }
+- (void)selectionWillChange:(id)textInput { (void)textInput; [self.events addObject:@"selectionWillChange"]; }
+- (void)selectionDidChange:(id)textInput { (void)textInput; [self.events addObject:@"selectionDidChange"]; }
+@end
+
+@interface FakeImeView : NSObject <MBImeView>
+@property(nonatomic) BOOL imeActive;
+@property(nonatomic) BOOL kbShown;
+@property(nonatomic) CGRect caretRect;
+@property(nonatomic) NSRange marked;
+@property(nonatomic, copy) NSString *doc;
+@property(nonatomic) NSRange sel;
+@property(nonatomic) BOOL isFirstResponder;
+@property(nonatomic) BOOL deferResign;
+@property(nonatomic) int becomeCalls;
+@property(nonatomic) int resignCalls;
+@property(nonatomic, strong) FakeImeDelegate *delegate;
+@end
+
+@implementation FakeImeView
+- (instancetype)init {
+  if (!(self = [super init])) return nil;
+  _marked = NSMakeRange(NSNotFound, 0);
+  _doc = @"";
+  _sel = NSMakeRange(0, 0);
+  _delegate = [FakeImeDelegate new];
+  return self;
+}
+- (id<MBImeDelegate>)imeInputDelegate { return self.delegate; }
+- (BOOL)becomeFirstResponder {
+  self.becomeCalls++;
+  if (!mb_ime_can_become_first_responder(self)) return NO;
+  self.isFirstResponder = YES;
+  return YES;
+}
+- (BOOL)resignFirstResponder {
+  self.resignCalls++;
+  if (self.deferResign) return NO;
+  [self.delegate.events addObject:(self.marked.location == NSNotFound ? @"resignClean" : @"resignWithMarked")];
+  self.isFirstResponder = NO;
+  return YES;
+}
+@end
+
+static int failed;
+
+#define CHECK(c)                                                      \
+  do {                                                                \
+    if (!(c)) {                                                       \
+      fprintf(stderr, "%s:%d: failed: %s\n", __FILE__, __LINE__, #c); \
+      failed = 1;                                                     \
+    }                                                                 \
+  } while (0)
+
+int main(void) {
+  @autoreleasepool {
+    FakeImeView *v = [FakeImeView new];
+
+    // 1. Idle view cannot become first responder (blocks UIKit modal/tab/window auto-restore).
+    CHECK(!mb_ime_can_become_first_responder(v));
+    CHECK(![v becomeFirstResponder]);
+    CHECK(!v.isFirstResponder);
+
+    // 2. Activating IME enables becoming first responder cleanly.
+    mb_ime_set(v, YES, CGRectMake(10, 20, 2, 18), @"hello", 5, 5);
+    CHECK(v.imeActive && v.isFirstResponder);
+    CHECK(mb_ime_can_become_first_responder(v));
+    CHECK([v.doc isEqualToString:@"hello"] && NSEqualRanges(v.sel, NSMakeRange(5, 0)));
+
+    // 3. Ongoing Chinese Pinyin composition in the same focused field keeps marked text intact.
+    v.doc = @"nihao";
+    v.marked = NSMakeRange(0, 5);
+    v.sel = NSMakeRange(5, 0);
+    [v.delegate.events removeAllObjects];
+    mb_ime_set(v, YES, CGRectMake(14, 20, 2, 18), @"nihao", 5, 5);
+    CHECK(NSEqualRanges(v.marked, NSMakeRange(0, 5)));
+    CHECK(v.delegate.events.count == 0);
+    // While active, idle resign guard must be a no-op.
+    mb_ime_resign_if_idle(v);
+    CHECK(v.isFirstResponder);
+
+    // 4. Leaving IME with open Pinyin marked text clears marked + notifies delegate before resigning.
+    mb_ime_set(v, NO, CGRectZero, @"", 0, 0);
+    CHECK(!v.imeActive && !v.isFirstResponder);
+    CHECK(v.marked.location == NSNotFound);
+    CHECK([v.doc isEqualToString:@""] && NSEqualRanges(v.sel, NSMakeRange(0, 0)));
+    CHECK(([v.delegate.events isEqualToArray:@[@"textWillChange", @"textDidChange", @"resignClean"]]));
+
+    // 5. Wedged first responder (was == NO while isFirstResponder == YES) must still resign on mb_ime_set(NO).
+    mb_ime_set(v, YES, CGRectMake(0, 0, 2, 18), @"a", 1, 1);
+    v.deferResign = YES;
+    mb_ime_set(v, NO, CGRectZero, @"", 0, 0);
+    CHECK(!v.imeActive && v.isFirstResponder);
+    v.deferResign = NO;
+    int resignsBefore = v.resignCalls;
+    mb_ime_set(v, NO, CGRectZero, @"", 0, 0);
+    CHECK(v.resignCalls == resignsBefore + 1 && !v.isFirstResponder);
+
+    // 6. Idle resign helper (called on keyboard show/frame/window key/app active/nav_put) clears any wedged responder.
+    v.imeActive = NO;
+    v.isFirstResponder = YES;
+    v.doc = @"ni";
+    v.marked = NSMakeRange(0, 2);
+    v.sel = NSMakeRange(2, 0);
+    [v.delegate.events removeAllObjects];
+    mb_ime_resign_if_idle(v);
+    CHECK(!v.isFirstResponder && v.marked.location == NSNotFound);
+    CHECK(([v.delegate.events isEqualToArray:@[@"textWillChange", @"textDidChange", @"resignClean"]]));
+
+    // 7. A dictation into an empty field sent while its live result is still marked: the field's words (what is
+    // composed left out) are "" before and after, so set_ime alone keeps the composition and the dictation puts its
+    // settled result back in; the field's ime_let_go before it drops it and tells the keyboard the text changed.
+    mb_ime_set(v, YES, CGRectMake(0, 0, 2, 18), @"", 0, 0);
+    v.doc = @"\u80fd\u505a\u5230\u5417";
+    v.marked = NSMakeRange(0, 4);
+    v.sel = NSMakeRange(4, 0);
+    [v.delegate.events removeAllObjects];
+    mb_ime_set(v, YES, CGRectMake(0, 0, 2, 18), @"", 0, 0);
+    CHECK(NSEqualRanges(v.marked, NSMakeRange(0, 4)) && v.delegate.events.count == 0);
+    mb_ime_let_go(v);
+    mb_ime_set(v, YES, CGRectMake(0, 0, 2, 18), @"", 0, 0);
+    CHECK(v.marked.location == NSNotFound && v.isFirstResponder);
+    CHECK([v.doc isEqualToString:@""] && NSEqualRanges(v.sel, NSMakeRange(0, 0)));
+    CHECK(([v.delegate.events isEqualToArray:@[@"textWillChange", @"textDidChange", @"textWillChange", @"textDidChange"]]));
+    // with nothing composed it does nothing
+    [v.delegate.events removeAllObjects];
+    mb_ime_let_go(v);
+    CHECK(v.delegate.events.count == 0);
+    mb_ime_set(v, NO, CGRectZero, @"", 0, 0);
+
+    // 8. Out-of-bounds selection indices clamp cleanly.
+    mb_ime_set(v, NO, CGRectZero, @"xy", -3, 999);
+    CHECK(NSEqualRanges(v.sel, NSMakeRange(0, 2)));
+
+    // 9. iPhone Mirroring / Continuity / hardware-keyboard focus: UIKit posts UIKeyboardWillHideNotification right on
+    // becomeFirstResponder and reloadInputViews with CGRectZero or off-screen frames while no soft keyboard ever rose.
+    // Focus MUST stay active (never send text_keyboard_gone).
+    CGRect phoneRoot = CGRectMake(0, 0, 402, 874);
+    CGFloat phoneSafeB = 34.0;
+    CGRect softUp = CGRectMake(0, 546, 402, 328);
+    CGRect softDown = CGRectMake(0, 874, 402, 270);
+    mb_ime_set(v, YES, CGRectMake(16, 800, 2, 18), @"", 0, 0);
+    CHECK(v.imeActive && v.isFirstResponder && !v.kbShown);
+    CHECK(!mb_ime_should_blur_on_keyboard_hide(v, YES, NO, YES, NO, NO, CGRectZero, softDown, phoneRoot, phoneSafeB));
+    CHECK(!mb_ime_should_blur_on_keyboard_hide(v, YES, NO, YES, NO, NO, softDown, CGRectMake(0, 874, 402, 0), phoneRoot, phoneSafeB));
+    // Even if kbShown were somehow stale YES before suspension, an empty/off-screen begin frame clears kbShown and never blurs.
+    v.kbShown = YES;
+    CHECK(!mb_ime_should_blur_on_keyboard_hide(v, YES, NO, YES, NO, NO, CGRectZero, softDown, phoneRoot, phoneSafeB));
+    CHECK(!v.kbShown);
+
+    // 10. Continuity / hardware keyboard cancelling a rising soft keyboard mid-animation before DidShow settled kbShown,
+    // or compact 55-69pt hardware-keyboard shortcut bar showing/hiding, must NOT blur.
+    CHECK(!mb_ime_should_blur_on_keyboard_hide(v, YES, NO, YES, NO, NO, CGRectMake(0, 620, 402, 328), softDown, phoneRoot, phoneSafeB));
+    CGRect barFrame = CGRectMake(0, 805, 402, 69);  // 69 - 34 = 35pt above safe area (< 120pt)
+    CHECK(!mb_ime_frame_covers_foot(barFrame, phoneRoot, phoneSafeB));
+    mb_ime_keyboard_settled(v, YES, barFrame, phoneRoot, phoneSafeB);
+    CHECK(!v.kbShown);
+    CHECK(!mb_ime_should_blur_on_keyboard_hide(v, YES, NO, YES, NO, NO, barFrame, softDown, phoneRoot, phoneSafeB));
+
+    // 11. Non-local keyboard transitions (another app in Split View) or keyboards horizontally beside rootBounds are ignored.
+    mb_ime_keyboard_settled(v, NO, softUp, phoneRoot, phoneSafeB);
+    CHECK(!v.kbShown);
+    mb_ime_keyboard_settled(v, YES, CGRectMake(-500, 546, 480, 328), phoneRoot, phoneSafeB);
+    CHECK(!v.kbShown);
+
+    // 12. Genuine user dismissal of a settled on-screen soft keyboard blurs once and clears kbShown; in-field updates
+    // while active preserve kbShown.
+    mb_ime_keyboard_settled(v, YES, softUp, phoneRoot, phoneSafeB);
+    CHECK(v.kbShown);
+    mb_ime_set(v, YES, CGRectMake(24, 500, 2, 18), @"a", 1, 1);
+    CHECK(v.kbShown);
+    // Non-local WillHide in Split View neither clears local kbShown nor blurs.
+    CHECK(!mb_ime_should_blur_on_keyboard_hide(v, NO, NO, YES, NO, NO, softUp, softDown, phoneRoot, phoneSafeB));
+    CHECK(v.kbShown);
+    // Real local user dismissal off the bottom edge returns YES and clears kbShown (both height>0 and height==0 end rects).
+    CHECK(mb_ime_should_blur_on_keyboard_hide(v, YES, NO, YES, NO, NO, softUp, softDown, phoneRoot, phoneSafeB));
+    CHECK(!v.kbShown);
+    CHECK(!mb_ime_should_blur_on_keyboard_hide(v, YES, NO, YES, NO, NO, softUp, softDown, phoneRoot, phoneSafeB));
+    mb_ime_keyboard_settled(v, YES, softUp, phoneRoot, phoneSafeB);
+    CHECK(mb_ime_should_blur_on_keyboard_hide(v, YES, NO, YES, NO, NO, softUp, CGRectMake(0, 874, 402, 0), phoneRoot, phoneSafeB));
+
+    // 13. Hardware keyboard attached (hasHardwareKeyboard) or physical key press (mb_ime_hardware_key_active) before
+    // UIKit hides the on-screen soft keyboard keeps focus.
+    mb_ime_keyboard_settled(v, YES, softUp, phoneRoot, phoneSafeB);
+    CHECK(!mb_ime_should_blur_on_keyboard_hide(v, YES, NO, YES, NO, YES, softUp, softDown, phoneRoot, phoneSafeB));
+    CHECK(!v.kbShown);
+    mb_ime_keyboard_settled(v, YES, softUp, phoneRoot, phoneSafeB);
+    mb_ime_hardware_key_active(v);
+    CHECK(!v.kbShown);
+    CHECK(!mb_ime_should_blur_on_keyboard_hide(v, YES, NO, YES, NO, NO, softUp, softDown, phoneRoot, phoneSafeB));
+
+    // 14. iPad docked keyboard pinched into floating mode, modal sheet presentation, backgrounding, or key catcher keep focus.
+    CGRect padRoot = CGRectMake(0, 0, 1024, 1366);
+    CGRect padSoftUp = CGRectMake(0, 1022, 1024, 344);
+    CGRect padFloating = CGRectMake(220, 520, 320, 254);
+    CGRect padSoftDown = CGRectMake(0, 1366, 1024, 344);
+    mb_ime_keyboard_settled(v, YES, padSoftUp, padRoot, 20.0);
+    CHECK(v.kbShown);
+    CHECK(!mb_ime_should_blur_on_keyboard_hide(v, YES, NO, YES, NO, NO, padSoftUp, padFloating, padRoot, 20.0));
+    CHECK(!v.kbShown);
+    mb_ime_keyboard_settled(v, YES, padSoftUp, padRoot, 20.0);
+    CHECK(!mb_ime_should_blur_on_keyboard_hide(v, YES, NO, YES, YES, NO, padSoftUp, padSoftDown, padRoot, 20.0));
+    mb_ime_keyboard_settled(v, YES, padSoftUp, padRoot, 20.0);
+    CHECK(!mb_ime_should_blur_on_keyboard_hide(v, YES, NO, NO, NO, NO, padSoftUp, padSoftDown, padRoot, 20.0));
+    mb_ime_keyboard_settled(v, YES, padSoftUp, padRoot, 20.0);
+    CHECK(!mb_ime_should_blur_on_keyboard_hide(v, YES, YES, YES, NO, NO, padSoftUp, padSoftDown, padRoot, 20.0));
+    // Leaving IME clears kbShown.
+    mb_ime_keyboard_settled(v, YES, padSoftUp, padRoot, 20.0);
+    CHECK(v.kbShown);
+    mb_ime_set(v, NO, CGRectZero, @"", 0, 0);
+    CHECK(!v.kbShown);
+  }
+  if (!failed) printf("ios_ime: ok\n");
+  return failed;
+}
