@@ -405,3 +405,46 @@ test "flex 27: gone_empty collapses empty container" {
   compute(root)
   check_rect(root, 0.0, 0.0, 100.0, 0.0, "gone_empty collapsed")
 }
+
+test "flex 28: NoWrap column with rows_grid=1.0 skips pre-pass reuse and matches fresh layout" {
+  let make_col = fn() -> (Node, Node, Node) {
+    let col = Node::new()
+    col.style.direction = FlexDirection::Column
+    col.style.wrap = FlexWrap::NoWrap
+    col.style.set_width(pt(100.0))
+    col.style.rows_grid = 1.0
+
+    let c1 = Node::new()
+    c1.style.set_height(pt(20.0))
+    c1.style.set_max_height(pt(10.5))
+    c1.style.shrink = 1.0
+    col.add(c1)
+
+    let c2 = Node::new()
+    c2.style.set_height(pt(10.0))
+    c2.style.shrink = 1.0
+    col.add(c2)
+
+    (col, c1, c2)
+  }
+
+  // Wrap inside a root so the column is first measured at known width / unknown height,
+  // then laid out at its intrinsic height (triggering the pre-pass reuse check).
+  let root = Node::new()
+  root.style.direction = FlexDirection::Column
+  root.style.set_width(pt(100.0))
+  let (col, c1, c2) = make_col()
+  root.add(col)
+  compute(root)
+
+  // Baseline: compute the column directly at its definite height with no prior pre-pass
+  let (ref_col, ref_c1, ref_c2) = make_col()
+  ref_col.style.set_height(pt(col.height))
+  compute(ref_col)
+
+  debug_assert(near_f(col.height, 21.0), "column height expected 21.0, got \{col.height}")
+  debug_assert(near_f(c2.top, 11.0), "child 2 top expected 11.0, got \{c2.top}")
+  debug_assert(near_f(c2.height, 11.0), "child 2 height expected 11.0, got \{c2.height}")
+  debug_assert(near_f(c1.height, ref_c1.height), "child 1 height matches reference: \{c1.height} vs \{ref_c1.height}")
+  debug_assert(near_f(c2.top, ref_c2.top) && near_f(c2.height, ref_c2.height), "child 2 matches reference")
+}

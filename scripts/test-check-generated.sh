@@ -19,12 +19,6 @@ SOURCE_B="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 ABI_A="0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 ABI_B="fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
 
-PAINT_MBT="56d114a36012e822fbda8938ddcf998f3eca5211"
-PAINT_SRC_1="06b51f9732f0ca4a02f08024378c4d36c4104483"
-PAINT_SRC_2="df641787cef5213b627b09cce6a26535e7589ad4"
-PAINT_ABI_1="e24dc6b650c57467a41a3587a4a089ccaef70ec09556f0f28df9e243d375e5e4"
-PAINT_ABI_2="feea0dbd7d12547f5299ea6758b8c054cc24d101810f10e6eed2606e053cfa12"
-
 PASS_COUNT=0
 
 write_gen_file() {
@@ -100,13 +94,17 @@ pub fn app_keys() -> Bool {
 }
 EOF
   cat > "$dir/packages/ui/src/draw.pion" <<'EOF'
-pub fn draw_ext(a : Array[Double], b : Int, rot : Double, nx : Double, qx : Double) -> Unit {
+pub fn draw_ext(a : Array[Double], b : Int, sx : Double, sy : Double, rot : Double, nx : Double, qx : Double) -> Unit {
   // INVAR-EXT: inset scaled vector-path bounds
   if a[b + 5] == 11.0 {
     let _ = 1
   }
+  // INVAR-EXT: preserve >= 1pt screen-space AA margin
+  if a[b + 5] == 10.0 && a[b + 6] < 0.5 && (sx < 1.0 || sy < 1.0) {
+    let _ = 3
+  }
   // INVAR-EXT: scale positive liquid-glass blur radius
-  else if a[b + 5] == 6.0 && a[b + 7] > 0.0 {
+  if a[b + 5] == 6.0 && a[b + 7] > 0.0 {
     let _ = 2
   }
   // INVAR-EXT: compose pre-rotated rect instances
@@ -125,6 +123,19 @@ pub fn glass_ext(glass_paint : GlassPaint) -> Double {
   // INVAR-EXT: continuous frost-level modulation
   let frost = glass_frost_said.v.untracked()
   frost
+}
+EOF
+  mkdir -p "$dir/packages/flex/src" "$dir/packages/view/src"
+  cat > "$dir/packages/flex/src/layout.pion" <<'EOF'
+pub fn layout_ext(rows_g : Double, ok : Bool) -> Bool {
+  // INVAR-EXT: skip NoWrap column pre-pass reuse when rows_grid snaps hypothetical heights
+  rows_g <= 0.0 && ok
+}
+EOF
+  cat > "$dir/packages/view/src/perf_aux.pion" <<'EOF'
+// INVAR-EXT: reserve epoch 0 for unset stamps and clear stamp arrays on rollover
+fn bump_ox_epoch(aux : PerfAux) -> Unit {
+  let _ = aux
 }
 EOF
 }
@@ -330,6 +341,16 @@ expect_fail_rc1_json "8h. string literal cannot spoof INVAR-EXT comment marker" 
   'assert any(g["file"] == "packages/ui/src/draw.pion" and g["anchor"] == "// INVAR-EXT: scale positive liquid-glass blur radius" for g in data["missing_ext_guards"])' \
   bash "$SCRIPT" --root "$F8H" --strict
 
+F8I="$TMP/case8i_deleted_shrunk_aa_guard"
+populate_ext_guards "$F8I"
+write_gen_file "$F8I/packages/foo/src/a.pion" "$MBT2PION_A" "$SOURCE_A" "$ABI_A"
+grep -v -e 'INVAR-EXT: preserve >= 1pt screen-space AA margin' -e 'a\[b + 5\] == 10.0 && a\[b + 6\] < 0.5 && (sx < 1.0 || sy < 1.0)' \
+  "$F8I/packages/ui/src/draw.pion" > "$F8I/packages/ui/src/draw.pion.tmp"
+mv "$F8I/packages/ui/src/draw.pion.tmp" "$F8I/packages/ui/src/draw.pion"
+expect_fail_rc1_json "8i. deleted shrunk AA margin guard in draw.pion" \
+  'assert any(g["file"] == "packages/ui/src/draw.pion" and g["anchor"] == "// INVAR-EXT: preserve >= 1pt screen-space AA margin" for g in data["missing_ext_guards"]) and any(g["file"] == "packages/ui/src/draw.pion" and g["anchor"] == "a[b + 5] == 10.0 && a[b + 6] < 0.5 && (sx < 1.0 || sy < 1.0)" for g in data["missing_ext_guards"])' \
+  bash "$SCRIPT" --root "$F8I" --strict
+
 # Case 9: Invalid --root arguments -> exit 2, plus dash-prefixed real directory handling
 REGULAR_FILE="$TMP/not_a_dir.txt"
 printf 'hello\n' > "$REGULAR_FILE"
@@ -347,14 +368,27 @@ expect_pass "9f. --root accepts ./--require-single-commit" \
 expect_pass "9g. --root=--require-single-commit accepted" \
   bash -c 'cd "$1" && bash "$2" --root=--require-single-commit --strict --skip-ext-guards' _ "$DASH_CWD" "$SCRIPT"
 
-# Case 10: Ratchet mode rejects new mbt2pion_commit skew inside baselined paint package
-F10="$TMP/case10_paint_new_skew"
-write_gen_file "$F10/packages/paint/src/a.pion" "$PAINT_MBT" "$PAINT_SRC_1" "$PAINT_ABI_1"
-write_gen_file "$F10/packages/paint/src/b.pion" "$PAINT_MBT" "$PAINT_SRC_2" "$PAINT_ABI_2"
-write_gen_file "$F10/packages/paint/src/c.pion" "$MBT2PION_B" "$PAINT_SRC_1" "$PAINT_ABI_1"
-expect_fail_rc1_json "10. new mbt2pion_commit in baselined paint package" \
+# Case 10: Default mode (with BASELINE_PKG_SKEW = {}) rejects any skew in paint package without --strict
+F10A="$TMP/case10a_paint_source_skew"
+write_gen_file "$F10A/packages/paint/src/a.pion" "$MBT2PION_A" "$SOURCE_A" "$ABI_A"
+write_gen_file "$F10A/packages/paint/src/b.pion" "$MBT2PION_A" "$SOURCE_B" "$ABI_A"
+expect_fail_rc1_json "10a. paint source_commit skew rejected in default mode" \
   'assert data["new_pkg_skew_count"] == 1 and data["new_pkg_skew"][0]["pkg"] == "paint"' \
-  bash "$SCRIPT" --root "$F10" --skip-ext-guards
+  bash "$SCRIPT" --root "$F10A" --skip-ext-guards
+
+F10B="$TMP/case10b_paint_mbt2pion_skew"
+write_gen_file "$F10B/packages/paint/src/a.pion" "$MBT2PION_A" "$SOURCE_A" "$ABI_A"
+write_gen_file "$F10B/packages/paint/src/b.pion" "$MBT2PION_B" "$SOURCE_A" "$ABI_A"
+expect_fail_rc1_json "10b. paint mbt2pion_commit skew rejected in default mode" \
+  'assert data["new_pkg_skew_count"] == 1 and data["new_pkg_skew"][0]["pkg"] == "paint"' \
+  bash "$SCRIPT" --root "$F10B" --skip-ext-guards
+
+F10C="$TMP/case10c_paint_abi_skew"
+write_gen_file "$F10C/packages/paint/src/a.pion" "$MBT2PION_A" "$SOURCE_A" "$ABI_A"
+write_gen_file "$F10C/packages/paint/src/b.pion" "$MBT2PION_A" "$SOURCE_A" "$ABI_B"
+expect_fail_rc1_json "10c. paint abi-sha256 skew rejected in default mode" \
+  'assert data["new_pkg_skew_count"] == 1 and data["new_pkg_skew"][0]["pkg"] == "paint"' \
+  bash "$SCRIPT" --root "$F10C" --skip-ext-guards
 
 # Case 11: Dangling .pion symlink reports structured bad_headers entry instead of traceback
 F11="$TMP/case11_dangling_pion_symlink"
@@ -364,20 +398,24 @@ expect_fail_rc1_json "11. dangling .pion symlink" \
   'assert any(h["file"] == "packages/foo/src/dangling.pion" and h["field"] == "file" for h in data["new_bad_headers"])' \
   bash "$SCRIPT" --root "$F11" --strict --skip-ext-guards
 
-# Case 12: Real repository passes default check and JSON output invariants
+# Case 12: Real repository passes both default and --strict checks with zero baseline exemptions
 expect_pass "12a. real repo default check" bash "$SCRIPT"
-JSON_PAYLOAD="$(bash "$SCRIPT" --json)"
-python3 - "$JSON_PAYLOAD" <<'PY'
+expect_pass "12b. real repo --strict check" bash "$SCRIPT" --strict
+JSON_DEFAULT="$(bash "$SCRIPT" --json)"
+JSON_STRICT="$(bash "$SCRIPT" --strict --json)"
+python3 - "$JSON_DEFAULT" "$JSON_STRICT" <<'PY'
 import json
 import sys
 
-data = json.loads(sys.argv[1])
-assert data.get("ok") is True, f"expected ok=true, got {data.get('ok')}"
-assert data.get("abi_json_files") == [], f"expected abi_json_files=[], got {data.get('abi_json_files')}"
-assert data.get("missing_ext_guards") == [], f"expected missing_ext_guards=[], got {data.get('missing_ext_guards')}"
-assert data.get("new_pkg_skew_count") == 0, f"expected new_pkg_skew_count=0, got {data.get('new_pkg_skew_count')}"
+for label, raw in (("default", sys.argv[1]), ("strict", sys.argv[2])):
+    data = json.loads(raw)
+    assert data.get("ok") is True, f"[{label}] expected ok=true, got {data.get('ok')}"
+    assert data.get("stale_baseline") == [], f"[{label}] expected stale_baseline=[], got {data.get('stale_baseline')}"
+    assert data.get("new_pkg_skew") == [], f"[{label}] expected new_pkg_skew=[], got {data.get('new_pkg_skew')}"
+    assert data.get("abi_json_files") == [], f"[{label}] expected abi_json_files=[], got {data.get('abi_json_files')}"
+    assert data.get("missing_ext_guards") == [], f"[{label}] expected missing_ext_guards=[], got {data.get('missing_ext_guards')}"
 PY
 PASS_COUNT=$((PASS_COUNT + 1))
-echo "PASS [12b. real repo --json invariants]"
+echo "PASS [12c. real repo default + --strict --json invariants]"
 
 echo "All $PASS_COUNT check-generated self-tests passed."

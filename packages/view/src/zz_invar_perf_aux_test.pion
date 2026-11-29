@@ -1,0 +1,79 @@
+// Regression tests for PerfAux epoch rollover safety (epoch 0 reserved for unset stamps).
+
+test "perf_aux epoch rollover avoids 0 and clears stamp arrays for all 4 epochs" {
+  let mid_at = mbt_compat::ref_new(-1)
+  let child_at = mbt_compat::ref_new(-1)
+  let tree = Tree::new(fn(root : View) {
+    let _ = root.padding(Live::Is((17.0, 17.0, 17.0, 17.0)))
+    let _ = root.box(fn(mid : View) {
+      mid_at.v = mid.at
+      let _ = mid.box(fn(c : View) {
+        child_at.v = c.at
+        let _ = c.width(Live::Is(Some(20.0))).height(Live::Is(Some(10.0)))
+      })
+    })
+  })
+  let _ = tree.frame(200.0, 100.0, now=0.0)
+  let mid = mid_at.v
+  let at = child_at.v
+  debug_assert(mid > 0 && at > mid, "expected mid and child node indices > 0")
+  let aux = tree.perf_aux()
+
+  // 1. layout_mark_epoch rollover from INT_MAX and -1 -> 1 (never 0) and root dirty propagation
+  for start_ep in [2147483647, -1] {
+    ensure_int_slot(aux.layout_mark_seen, at)
+    aux.layout_mark_seen[at] = 1
+    aux.layout_mark_epoch = start_ep
+    tree.layout_marks_invalidate()
+    debug_assert(aux.layout_mark_epoch == 1, "layout_mark_epoch must roll over to 1, got \{aux.layout_mark_epoch}")
+    debug_assert(aux.layout_mark_seen[at] == 0, "layout_mark_seen must be cleared on rollover")
+    tree.nodes[0].flex.dirty = false
+    tree.nodes[at].flex.dirty = false
+    tree.layout_marked_at(at)
+    debug_assert(tree.nodes[0].flex.dirty, "root flex must be marked dirty after layout_mark_epoch rollover")
+  }
+
+  // 2. alone_epoch rollover from INT_MAX and -1 -> 1 (never 0) and alone_due_push enqueues node
+  for start_ep in [2147483647, -1] {
+    ensure_int_slot(aux.alone_queued_epoch, at)
+    aux.alone_queued_epoch[at] = 1
+    aux.alone_epoch = start_ep
+    tree.alone_due.clear()
+    tree.alone_marks_invalidate()
+    debug_assert(aux.alone_epoch == 1, "alone_epoch must roll over to 1, got \{aux.alone_epoch}")
+    debug_assert(aux.alone_queued_epoch[at] == 0, "alone_queued_epoch must be cleared on rollover")
+    tree.alone_due_push(aux, at)
+    debug_assert(tree.alone_due.length() == 1 && tree.alone_due[0] == at, "alone_due_push must enqueue node after rollover")
+  }
+
+  // 3. ox_cache_epoch rollover from INT_MAX and -1 -> 1 (never 0) and estimate_origin_x_with_aux returns 17.0
+  for start_ep in [2147483647, -1] {
+    ensure_ox_slot(aux.ox_unplaced_epoch, aux.ox_unplaced_val, at)
+    ensure_ox_slot(aux.ox_placed_epoch, aux.ox_placed_val, at)
+    aux.ox_unplaced_epoch[at] = 1
+    aux.ox_unplaced_val[at] = 0.0
+    aux.ox_placed_epoch[at] = 1
+    aux.ox_placed_val[at] = 0.0
+    aux.ox_cache_epoch = start_ep
+    aux.ox_rev = aux.ox_cache_rev + 1
+    let ox = tree.estimate_origin_x_with_aux(aux, at)
+    debug_assert(aux.ox_cache_epoch == 1, "ox_cache_epoch must roll over to 1, got \{aux.ox_cache_epoch}")
+    debug_assert((ox - 17.0).abs() < 1.0e-5, "estimate_origin_x_with_aux expected 17.0 after rollover, got \{ox}")
+  }
+
+  // 4. kids_seek_epoch rollover from INT_MAX and -1 -> 1 (never 0) and semantic ancestor kids_rev updates
+  for start_ep in [2147483647, -1] {
+    ensure_int_slot(aux.kids_seek_seen, mid)
+    aux.kids_seek_seen[mid] = 1
+    aux.kids_seek_epoch = start_ep
+    tree.kids_seek_invalidate()
+    debug_assert(aux.kids_seek_epoch == 1, "kids_seek_epoch must roll over to 1, got \{aux.kids_seek_epoch}")
+    debug_assert(aux.kids_seek_seen[mid] == 0, "kids_seek_seen must be cleared on rollover")
+    tree.said_revs = tree.said_revs + 1
+    let want_rev = tree.said_revs
+    tree.marked_up(at, false, false, false, true, false)
+    debug_assert(tree.nodes[0].kids_rev == want_rev, "root semantic ancestor kids_rev must update to \{want_rev}, got \{tree.nodes[0].kids_rev}")
+  }
+
+  tree.dispose()
+}

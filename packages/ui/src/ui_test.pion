@@ -2416,12 +2416,12 @@ test "56 ellipsize_text re-measures CJK full-width punctuation pairs and truncat
         orig_shape(s, size, weight, style, out)
       }
     }
-    // Rounded clipping card (r=18) containing a narrow unwrapped text box (w=40) that truncates
+    // Rounded clipping card (r=18) containing a narrow unwrapped text box (w=4, narrower than ellipsis) that clips
     let _ = root.box(fn(card : view::View) {
       let _ = card.over_xy(20.0, 20.0).size(200.0, 60.0).r(18.0).clip().pad_xy(10.0, 8.0)
       let _ = card.box(fn(v : view::View) {
         let _ = v
-        .width(view::Live::Is(Some(40.0)))
+        .width(view::Live::Is(Some(4.0)))
         .words(
           view::Live::Is("abcdefghijklmnopqrstuvwxyz"),
           look=view::WordsLook::{ size: 13.0, weight: 400, line: 18.0, wrap: false, tracking: view::Spacing::Points(0.0), balance: false, max_lines: 0, tabular: None, diagonal_fractions: false },

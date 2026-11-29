@@ -7,7 +7,7 @@
 #include "moonbit.h"
 #ifdef __APPLE__
 #include <CoreFoundation/CoreFoundation.h>
-#elif defined(__linux__)
+#elif defined(__linux__) && !defined(__ANDROID__)
 #include <time.h>
 extern void mb_images_upload(void);
 extern void mb_images_wait_decoded(double ms);
@@ -409,7 +409,7 @@ void pion_host_pump_main_loop(double ms) {
 #ifdef __APPLE__
   double sec = ms > 0.0 ? ms / 1000.0 : 0.001;
   CFRunLoopRunInMode(kCFRunLoopDefaultMode, sec, true);
-#elif defined(__linux__)
+#elif defined(__linux__) && !defined(__ANDROID__)
   if (pion_offscreen_active) {
     mb_images_wait_decoded(ms > 0.0 ? ms : 1.0);
     mb_images_upload();
