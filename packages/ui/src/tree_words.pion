@@ -58,22 +58,22 @@ pub fn style_ink(style : TextStyle) -> Int64 {
 ///|
 /// Whether words of `style` are cut short on their line (`w=Cut`), sampled when declaring the node's sizing.
 pub fn style_cut(style : TextStyle) -> Bool {
-  let dark = signals::untracked(fn() { tree_theme().dark })
-  style.resolve(tree_narrow(), dark).w is Some(Len::Cut)
+  let (narrow, dark) = signals::untracked(fn() { (tree_narrow(), tree_theme().dark) })
+  style.resolve(narrow, dark).w is Some(Len::Cut)
 }
 
 ///|
 /// Whether words of `style` say they fill their line (`w=Full`, `w=Grow(k)`: an old view's Fill, which its squeeze
 /// takes as the words saying they may be cut on it: Ctx::squeeze_cut_said), sampled when declaring sizing.
 pub fn style_fills(style : TextStyle) -> Bool {
-  let dark = signals::untracked(fn() { tree_theme().dark })
-  (match style.resolve(tree_narrow(), dark).w { Option::Some(Len::Full) | Option::Some(Grow(_)) => true, _ => false })
+  let (narrow, dark) = signals::untracked(fn() { (tree_narrow(), tree_theme().dark) })
+  (match style.resolve(narrow, dark).w { Option::Some(Len::Full) | Option::Some(Grow(_)) => true, _ => false })
 }
 
 ///|
 /// Whether words of `style` explicitly set tabular digits (`Some(true)` / `Some(false)`), or follow the theme (`None`),
 /// sampled when declaring the node.
 pub fn style_tabular(style : TextStyle) -> Option[Bool] {
-  let dark = signals::untracked(fn() { tree_theme().dark })
-  style.resolve(tree_narrow(), dark).tabular
+  let (narrow, dark) = signals::untracked(fn() { (tree_narrow(), tree_theme().dark) })
+  style.resolve(narrow, dark).tabular
 }

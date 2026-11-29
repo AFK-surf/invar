@@ -1873,8 +1873,8 @@ pub fn drop_host_pick(pick : Int, x~ : Double = 0.0, y~ : Double = 0.0, wid~ : I
 }
 
 pub fn style_centered(st : TextStyle) -> Bool {
-  let dark = signals::untracked(fn() { tree_theme().dark })
-  st.resolve(tree_narrow(), dark).center.unwrap_or(false)
+  let (narrow, dark) = signals::untracked(fn() { (tree_narrow(), tree_theme().dark) })
+  st.resolve(narrow, dark).center.unwrap_or(false)
 }
 
 pub fn concentric(outer : Double, inset : Double) -> Double {
