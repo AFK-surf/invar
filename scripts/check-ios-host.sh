@@ -22,7 +22,14 @@ else
   MIN_FLAG="-mios-simulator-version-min=$MIN_VER"
 fi
 
+IOS_SDK_PATH="$(xcrun --sdk "$SDK" --show-sdk-path)"
+IOS_SDK_VER="$(xcrun --sdk "$SDK" --show-sdk-version)"
+IOS_CLANG="$(xcrun --sdk "$SDK" -f clang)"
+IOS_AR="$(xcrun --sdk "$SDK" -f ar)"
+IOS_RANLIB="$(xcrun --sdk "$SDK" -f ranlib)"
+
 COMMON_FLAGS=(
+  -isysroot "$IOS_SDK_PATH"
   -arch "$ARCH"
   "$MIN_FLAG"
   -O2
@@ -63,13 +70,13 @@ wait_ios_slot() {
 }
 
 CC_FAIL=0
-echo "==> iOS SDK: $SDK ($(xcrun --sdk "$SDK" --show-sdk-version)) (parallel -j$MAX_JOBS)"
+echo "==> iOS SDK: $SDK ($IOS_SDK_VER) (parallel -j$MAX_JOBS)"
 for src in "${C_SOURCES[@]}"; do
   base="$(basename "$src" .c)"
   obj="$OBJ_DIR/${base}.o"
   echo "  CC   $src"
   wait_ios_slot
-  xcrun --sdk "$SDK" clang "${COMMON_FLAGS[@]}" -Wall -Wextra -Wno-unused-parameter -c "$src" -o "$obj" &
+  "$IOS_CLANG" "${COMMON_FLAGS[@]}" -Wall -Wextra -Wno-unused-parameter -c "$src" -o "$obj" &
   CC_PIDS+=($!)
   OBJS+=("$obj")
 done
@@ -79,7 +86,7 @@ for src in "${OBJC_SOURCES[@]}"; do
   obj="$OBJ_DIR/${base}.o"
   echo "  OBJC $src"
   wait_ios_slot
-  xcrun --sdk "$SDK" clang "${COMMON_FLAGS[@]}" -fobjc-arc -c "$src" -o "$obj" &
+  "$IOS_CLANG" "${COMMON_FLAGS[@]}" -fobjc-arc -c "$src" -o "$obj" &
   CC_PIDS+=($!)
   OBJS+=("$obj")
 done
@@ -95,8 +102,8 @@ if [ "$CC_FAIL" -ne 0 ]; then
 fi
 
 echo "==> Archiving ${#OBJS[@]} objects into $LIB"
-xcrun --sdk "$SDK" ar rcs "$LIB" "${OBJS[@]}"
-xcrun --sdk "$SDK" ranlib "$LIB"
+"$IOS_AR" rcs "$LIB" "${OBJS[@]}"
+"$IOS_RANLIB" "$LIB"
 
 echo "==> Verifying exported core symbols in $LIB"
 NM_OUT="$(nm -gU "$LIB")"

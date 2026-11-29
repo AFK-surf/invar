@@ -140,61 +140,7 @@ fn bump_ox_epoch(aux : PerfAux) -> Unit {
 EOF
 }
 
-expect_pass() {
-  local name="$1"
-  shift
-  local out rc=0
-  out=$("$@" 2>&1) || rc=$?
-  if [ "$rc" -ne 0 ]; then
-    echo "FAIL [$name]: expected exit 0, got $rc" >&2
-    echo "$out" >&2
-    exit 1
-  fi
-  PASS_COUNT=$((PASS_COUNT + 1))
-  echo "PASS [$name]"
-}
-
-expect_fail_rc1_json() {
-  local name="$1"
-  local py_check="$2"
-  shift 2
-  local out rc=0
-  out=$("$@" --json 2>&1) || rc=$?
-  if [ "$rc" -ne 1 ]; then
-    echo "FAIL [$name]: expected exit 1, got $rc" >&2
-    echo "$out" >&2
-    exit 1
-  fi
-  if ! python3 - "$out" "$py_check" <<'PY'
-import json
-import sys
-
-data = json.loads(sys.argv[1])
-assert data.get("ok") is False, f"expected ok=false, got {data.get('ok')}"
-exec(sys.argv[2], {"data": data})
-PY
-  then
-    echo "FAIL [$name]: JSON assertion failed" >&2
-    echo "$out" >&2
-    exit 1
-  fi
-  PASS_COUNT=$((PASS_COUNT + 1))
-  echo "PASS [$name]"
-}
-
-expect_fail_rc2() {
-  local name="$1"
-  shift
-  local out rc=0
-  out=$("$@" 2>&1) || rc=$?
-  if [ "$rc" -ne 2 ]; then
-    echo "FAIL [$name]: expected exit 2, got $rc" >&2
-    echo "$out" >&2
-    exit 1
-  fi
-  PASS_COUNT=$((PASS_COUNT + 1))
-  echo "PASS [$name]"
-}
+# Construct all synthetic fixture directories first, then execute all checks in parallel.
 
 # Case 1: Clean synthetic repo with all INVAR-EXT guards and uniform headers -> --strict passes
 F1="$TMP/case1_clean"
@@ -203,67 +149,42 @@ write_gen_file "$F1/packages/foo/src/a.pion" "$MBT2PION_A" "$SOURCE_A" "$ABI_A"
 write_gen_file "$F1/packages/foo/src/b.pion" "$MBT2PION_A" "$SOURCE_A" "$ABI_A"
 write_gen_file "$F1/packages/foo/src/a_test.pion" "$MBT2PION_A" "$SOURCE_B" "$ABI_B"
 printf 'pub fn ext() -> Int { 1 }\n' > "$F1/packages/foo/src/invar_ext.pion"
-expect_pass "1. clean synthetic repo (--strict)" bash "$SCRIPT" --root "$F1" --strict
 
 # Case 2: Invalid source_commit: working-tree -> rc 1 + new_bad_headers
 F2="$TMP/case2_bad_source_commit"
 write_gen_file "$F2/packages/foo/src/a.pion" "$MBT2PION_A" "working-tree" "$ABI_A"
-expect_fail_rc1_json "2. invalid source_commit working-tree" \
-  'assert any(h["field"] == "source_commit" and h["value"] == "working-tree" for h in data["new_bad_headers"])' \
-  bash "$SCRIPT" --root "$F2" --strict --skip-ext-guards
 
 # Case 3: Missing or invalid abi-sha256 -> rc 1 + new_bad_headers
 F3A="$TMP/case3a_missing_abi"
 write_gen_file "$F3A/packages/foo/src/a.pion" "$MBT2PION_A" "$SOURCE_A" ""
-expect_fail_rc1_json "3a. missing abi-sha256" \
-  'assert any(h["field"] == "abi-sha256" and h["value"] == "<missing>" for h in data["new_bad_headers"])' \
-  bash "$SCRIPT" --root "$F3A" --strict --skip-ext-guards
 
 F3B="$TMP/case3b_invalid_abi"
 write_gen_file "$F3B/packages/foo/src/a.pion" "$MBT2PION_A" "$SOURCE_A" "not-a-valid-sha256"
-expect_fail_rc1_json "3b. invalid abi-sha256" \
-  'assert any(h["field"] == "abi-sha256" and h["value"] == "not-a-valid-sha256" for h in data["new_bad_headers"])' \
-  bash "$SCRIPT" --root "$F3B" --strict --skip-ext-guards
 
 # Case 4: Intra-package source_commit skew across non-test generated files -> rc 1 + new_pkg_skew
 F4="$TMP/case4_source_skew"
 write_gen_file "$F4/packages/foo/src/a.pion" "$MBT2PION_A" "$SOURCE_A" "$ABI_A"
 write_gen_file "$F4/packages/foo/src/b.pion" "$MBT2PION_A" "$SOURCE_B" "$ABI_A"
-expect_fail_rc1_json "4. intra-package source_commit skew" \
-  'assert data["new_pkg_skew_count"] == 1 and data["new_pkg_skew"][0]["pkg"] == "foo"' \
-  bash "$SCRIPT" --root "$F4" --strict --skip-ext-guards
 
 # Case 5: Intra-package abi-sha256 skew across non-test generated files -> rc 1 + new_pkg_skew
 F5="$TMP/case5_abi_skew"
 write_gen_file "$F5/packages/foo/src/a.pion" "$MBT2PION_A" "$SOURCE_A" "$ABI_A"
 write_gen_file "$F5/packages/foo/src/b.pion" "$MBT2PION_A" "$SOURCE_A" "$ABI_B"
-expect_fail_rc1_json "5. intra-package abi-sha256 skew" \
-  'assert data["new_pkg_skew_count"] == 1 and data["new_pkg_skew"][0]["pkg"] == "foo"' \
-  bash "$SCRIPT" --root "$F5" --strict --skip-ext-guards
 
 # Case 6: Stray mbt2pion_abi.json file and directory symlink -> rc 1 + abi_json_files
 F6A="$TMP/case6a_abi_json_file"
 write_gen_file "$F6A/packages/foo/src/a.pion" "$MBT2PION_A" "$SOURCE_A" "$ABI_A"
 printf '{}\n' > "$F6A/packages/foo/mbt2pion_abi.json"
-expect_fail_rc1_json "6a. forbidden mbt2pion_abi.json file" \
-  'assert "packages/foo/mbt2pion_abi.json" in data["abi_json_files"]' \
-  bash "$SCRIPT" --root "$F6A" --strict --skip-ext-guards
 
 F6B="$TMP/case6b_abi_json_dir_symlink"
 write_gen_file "$F6B/packages/foo/src/a.pion" "$MBT2PION_A" "$SOURCE_A" "$ABI_A"
 mkdir -p "$TMP/case6b_target_dir"
 ln -s "$TMP/case6b_target_dir" "$F6B/packages/foo/mbt2pion_abi.json"
-expect_fail_rc1_json "6b. forbidden mbt2pion_abi.json dir symlink" \
-  'assert "packages/foo/mbt2pion_abi.json" in data["abi_json_files"]' \
-  bash "$SCRIPT" --root "$F6B" --strict --skip-ext-guards
 
 # Case 7: Rogue hand-written file in generated package -> rc 1 + new_rogue_files
 F7="$TMP/case7_rogue_file"
 write_gen_file "$F7/packages/foo/src/a.pion" "$MBT2PION_A" "$SOURCE_A" "$ABI_A"
 printf 'pub fn rogue() -> Int { 0 }\n' > "$F7/packages/foo/src/rogue.pion"
-expect_fail_rc1_json "7. rogue hand-written file in generated package" \
-  'assert "packages/foo/src/rogue.pion" in data["new_rogue_files"]' \
-  bash "$SCRIPT" --root "$F7" --strict --skip-ext-guards
 
 # Case 8: Missing INVAR-EXT anchors, missing file, commented-out code, and partial draw.pion loss -> rc 1
 F8A="$TMP/case8a_missing_anchor"
@@ -271,17 +192,11 @@ populate_ext_guards "$F8A"
 write_gen_file "$F8A/packages/foo/src/a.pion" "$MBT2PION_A" "$SOURCE_A" "$ABI_A"
 grep -v "MB_NO_MOONBIT_H" "$F8A/packages/host/native/win.h" > "$F8A/packages/host/native/win.h.tmp"
 mv "$F8A/packages/host/native/win.h.tmp" "$F8A/packages/host/native/win.h"
-expect_fail_rc1_json "8a. missing #ifndef MB_NO_MOONBIT_H in win.h" \
-  'assert any(g["file"] == "packages/host/native/win.h" and g["anchor"] == "#ifndef MB_NO_MOONBIT_H" for g in data["missing_ext_guards"])' \
-  bash "$SCRIPT" --root "$F8A" --strict
 
 F8B="$TMP/case8b_missing_file"
 populate_ext_guards "$F8B"
 write_gen_file "$F8B/packages/foo/src/a.pion" "$MBT2PION_A" "$SOURCE_A" "$ABI_A"
 rm -f "$F8B/packages/host/native/win.h"
-expect_fail_rc1_json "8b. missing win.h guarded file" \
-  'assert any(g["file"] == "packages/host/native/win.h" and g["anchor"] == "<file missing>" for g in data["missing_ext_guards"])' \
-  bash "$SCRIPT" --root "$F8B" --strict
 
 F8C="$TMP/case8c_commented_anchor"
 populate_ext_guards "$F8C"
@@ -289,18 +204,12 @@ write_gen_file "$F8C/packages/foo/src/a.pion" "$MBT2PION_A" "$SOURCE_A" "$ABI_A"
 sed 's|h.face_set_ligatures = face_set_ligatures|// h.face_set_ligatures = face_set_ligatures|' \
   "$F8C/packages/host/src/native_host.pion" > "$F8C/packages/host/src/native_host.pion.tmp"
 mv "$F8C/packages/host/src/native_host.pion.tmp" "$F8C/packages/host/src/native_host.pion"
-expect_fail_rc1_json "8c. commented-out anchor in native_host.pion" \
-  'assert any(g["file"] == "packages/host/src/native_host.pion" and g["anchor"] == "h.face_set_ligatures = face_set_ligatures" for g in data["missing_ext_guards"])' \
-  bash "$SCRIPT" --root "$F8C" --strict
 
 F8D="$TMP/case8d_partial_draw_loss"
 populate_ext_guards "$F8D"
 write_gen_file "$F8D/packages/foo/src/a.pion" "$MBT2PION_A" "$SOURCE_A" "$ABI_A"
 grep -v 'a\[b + 5\] == 6.0 && a\[b + 7\] > 0.0' "$F8D/packages/ui/src/draw.pion" > "$F8D/packages/ui/src/draw.pion.tmp"
 mv "$F8D/packages/ui/src/draw.pion.tmp" "$F8D/packages/ui/src/draw.pion"
-expect_fail_rc1_json "8d. deleted single hook in draw.pion" \
-  'assert any(g["file"] == "packages/ui/src/draw.pion" and g["anchor"] == "a[b + 5] == 6.0 && a[b + 7] > 0.0" for g in data["missing_ext_guards"])' \
-  bash "$SCRIPT" --root "$F8D" --strict
 
 F8E="$TMP/case8e_deleted_prerotated_rect"
 populate_ext_guards "$F8E"
@@ -308,18 +217,12 @@ write_gen_file "$F8E/packages/foo/src/a.pion" "$MBT2PION_A" "$SOURCE_A" "$ABI_A"
 grep -v -e 'INVAR-EXT: compose pre-rotated rect instances' -e 'a\[b\] = a\[b\] + (nx - qx)' \
   "$F8E/packages/ui/src/draw.pion" > "$F8E/packages/ui/src/draw.pion.tmp"
 mv "$F8E/packages/ui/src/draw.pion.tmp" "$F8E/packages/ui/src/draw.pion"
-expect_fail_rc1_json "8e. deleted pre-rotated rect branch (fallback let (cb, sb) kept)" \
-  'assert any(g["file"] == "packages/ui/src/draw.pion" and g["anchor"] == "a[b] = a[b] + (nx - qx)" for g in data["missing_ext_guards"]) and any(g["file"] == "packages/ui/src/draw.pion" and g["anchor"] == "// INVAR-EXT: compose pre-rotated rect instances" for g in data["missing_ext_guards"])' \
-  bash "$SCRIPT" --root "$F8E" --strict
 
 F8F="$TMP/case8f_deleted_blur_marker"
 populate_ext_guards "$F8F"
 write_gen_file "$F8F/packages/foo/src/a.pion" "$MBT2PION_A" "$SOURCE_A" "$ABI_A"
 grep -v 'INVAR-EXT: scale positive liquid-glass blur radius' "$F8F/packages/ui/src/draw.pion" > "$F8F/packages/ui/src/draw.pion.tmp"
 mv "$F8F/packages/ui/src/draw.pion.tmp" "$F8F/packages/ui/src/draw.pion"
-expect_fail_rc1_json "8f. deleted blur INVAR-EXT marker only" \
-  'assert any(g["file"] == "packages/ui/src/draw.pion" and g["anchor"] == "// INVAR-EXT: scale positive liquid-glass blur radius" for g in data["missing_ext_guards"])' \
-  bash "$SCRIPT" --root "$F8F" --strict
 
 F8G="$TMP/case8g_string_literal_spoof_code"
 populate_ext_guards "$F8G"
@@ -327,9 +230,6 @@ write_gen_file "$F8G/packages/foo/src/a.pion" "$MBT2PION_A" "$SOURCE_A" "$ABI_A"
 sed 's|h.face_set_ligatures = face_set_ligatures|let _ = "h.face_set_ligatures = face_set_ligatures"|' \
   "$F8G/packages/host/src/native_host.pion" > "$F8G/packages/host/src/native_host.pion.tmp"
 mv "$F8G/packages/host/src/native_host.pion.tmp" "$F8G/packages/host/src/native_host.pion"
-expect_fail_rc1_json "8g. string literal cannot spoof code anchor" \
-  'assert any(g["file"] == "packages/host/src/native_host.pion" and g["anchor"] == "h.face_set_ligatures = face_set_ligatures" for g in data["missing_ext_guards"])' \
-  bash "$SCRIPT" --root "$F8G" --strict
 
 F8H="$TMP/case8h_string_literal_spoof_marker"
 populate_ext_guards "$F8H"
@@ -337,9 +237,6 @@ write_gen_file "$F8H/packages/foo/src/a.pion" "$MBT2PION_A" "$SOURCE_A" "$ABI_A"
 sed 's|// INVAR-EXT: scale positive liquid-glass blur radius|let _ = "// INVAR-EXT: scale positive liquid-glass blur radius"|' \
   "$F8H/packages/ui/src/draw.pion" > "$F8H/packages/ui/src/draw.pion.tmp"
 mv "$F8H/packages/ui/src/draw.pion.tmp" "$F8H/packages/ui/src/draw.pion"
-expect_fail_rc1_json "8h. string literal cannot spoof INVAR-EXT comment marker" \
-  'assert any(g["file"] == "packages/ui/src/draw.pion" and g["anchor"] == "// INVAR-EXT: scale positive liquid-glass blur radius" for g in data["missing_ext_guards"])' \
-  bash "$SCRIPT" --root "$F8H" --strict
 
 F8I="$TMP/case8i_deleted_shrunk_aa_guard"
 populate_ext_guards "$F8I"
@@ -347,75 +244,213 @@ write_gen_file "$F8I/packages/foo/src/a.pion" "$MBT2PION_A" "$SOURCE_A" "$ABI_A"
 grep -v -e 'INVAR-EXT: preserve >= 1pt screen-space AA margin' -e 'a\[b + 5\] == 10.0 && a\[b + 6\] < 0.5 && (sx < 1.0 || sy < 1.0)' \
   "$F8I/packages/ui/src/draw.pion" > "$F8I/packages/ui/src/draw.pion.tmp"
 mv "$F8I/packages/ui/src/draw.pion.tmp" "$F8I/packages/ui/src/draw.pion"
-expect_fail_rc1_json "8i. deleted shrunk AA margin guard in draw.pion" \
-  'assert any(g["file"] == "packages/ui/src/draw.pion" and g["anchor"] == "// INVAR-EXT: preserve >= 1pt screen-space AA margin" for g in data["missing_ext_guards"]) and any(g["file"] == "packages/ui/src/draw.pion" and g["anchor"] == "a[b + 5] == 10.0 && a[b + 6] < 0.5 && (sx < 1.0 || sy < 1.0)" for g in data["missing_ext_guards"])' \
-  bash "$SCRIPT" --root "$F8I" --strict
 
 # Case 9: Invalid --root arguments -> exit 2, plus dash-prefixed real directory handling
 REGULAR_FILE="$TMP/not_a_dir.txt"
 printf 'hello\n' > "$REGULAR_FILE"
-expect_fail_rc2 "9a. --root nonexistent path" bash "$SCRIPT" --root "$TMP/does_not_exist"
-expect_fail_rc2 "9b. --root= empty" bash "$SCRIPT" --root=
-expect_fail_rc2 "9c. --root regular file" bash "$SCRIPT" --root "$REGULAR_FILE"
-expect_fail_rc2 "9d. --root followed by flag" bash "$SCRIPT" --root --strict
-
 DASH_CWD="$TMP/case9e_dash_cwd"
 mkdir -p "$DASH_CWD/--require-single-commit"
-expect_fail_rc2 "9e. --root rejects bare dash-prefixed existing dir" \
-  bash -c 'cd "$1" && bash "$2" --root --require-single-commit --strict --skip-ext-guards' _ "$DASH_CWD" "$SCRIPT"
-expect_pass "9f. --root accepts ./--require-single-commit" \
-  bash -c 'cd "$1" && bash "$2" --root ./--require-single-commit --strict --skip-ext-guards' _ "$DASH_CWD" "$SCRIPT"
-expect_pass "9g. --root=--require-single-commit accepted" \
-  bash -c 'cd "$1" && bash "$2" --root=--require-single-commit --strict --skip-ext-guards' _ "$DASH_CWD" "$SCRIPT"
 
 # Case 10: Default mode (with BASELINE_PKG_SKEW = {}) rejects any skew in paint package without --strict
 F10A="$TMP/case10a_paint_source_skew"
 write_gen_file "$F10A/packages/paint/src/a.pion" "$MBT2PION_A" "$SOURCE_A" "$ABI_A"
 write_gen_file "$F10A/packages/paint/src/b.pion" "$MBT2PION_A" "$SOURCE_B" "$ABI_A"
-expect_fail_rc1_json "10a. paint source_commit skew rejected in default mode" \
-  'assert data["new_pkg_skew_count"] == 1 and data["new_pkg_skew"][0]["pkg"] == "paint"' \
-  bash "$SCRIPT" --root "$F10A" --skip-ext-guards
 
 F10B="$TMP/case10b_paint_mbt2pion_skew"
 write_gen_file "$F10B/packages/paint/src/a.pion" "$MBT2PION_A" "$SOURCE_A" "$ABI_A"
 write_gen_file "$F10B/packages/paint/src/b.pion" "$MBT2PION_B" "$SOURCE_A" "$ABI_A"
-expect_fail_rc1_json "10b. paint mbt2pion_commit skew rejected in default mode" \
-  'assert data["new_pkg_skew_count"] == 1 and data["new_pkg_skew"][0]["pkg"] == "paint"' \
-  bash "$SCRIPT" --root "$F10B" --skip-ext-guards
 
 F10C="$TMP/case10c_paint_abi_skew"
 write_gen_file "$F10C/packages/paint/src/a.pion" "$MBT2PION_A" "$SOURCE_A" "$ABI_A"
 write_gen_file "$F10C/packages/paint/src/b.pion" "$MBT2PION_A" "$SOURCE_A" "$ABI_B"
-expect_fail_rc1_json "10c. paint abi-sha256 skew rejected in default mode" \
-  'assert data["new_pkg_skew_count"] == 1 and data["new_pkg_skew"][0]["pkg"] == "paint"' \
-  bash "$SCRIPT" --root "$F10C" --skip-ext-guards
 
 # Case 11: Dangling .pion symlink reports structured bad_headers entry instead of traceback
 F11="$TMP/case11_dangling_pion_symlink"
 write_gen_file "$F11/packages/foo/src/a.pion" "$MBT2PION_A" "$SOURCE_A" "$ABI_A"
 ln -s "$TMP/missing_target.pion" "$F11/packages/foo/src/dangling.pion"
-expect_fail_rc1_json "11. dangling .pion symlink" \
-  'assert any(h["file"] == "packages/foo/src/dangling.pion" and h["field"] == "file" for h in data["new_bad_headers"])' \
-  bash "$SCRIPT" --root "$F11" --strict --skip-ext-guards
 
-# Case 12: Real repository passes both default and --strict checks with zero baseline exemptions
-expect_pass "12a. real repo default check" bash "$SCRIPT"
-expect_pass "12b. real repo --strict check" bash "$SCRIPT" --strict
-JSON_DEFAULT="$(bash "$SCRIPT" --json)"
-JSON_STRICT="$(bash "$SCRIPT" --strict --json)"
-python3 - "$JSON_DEFAULT" "$JSON_STRICT" <<'PY'
+python3 - "$SCRIPT" "$TMP" "$REPO_ROOT" <<'PY'
+import concurrent.futures
 import json
+import os
+import subprocess
 import sys
 
-for label, raw in (("default", sys.argv[1]), ("strict", sys.argv[2])):
-    data = json.loads(raw)
-    assert data.get("ok") is True, f"[{label}] expected ok=true, got {data.get('ok')}"
-    assert data.get("stale_baseline") == [], f"[{label}] expected stale_baseline=[], got {data.get('stale_baseline')}"
-    assert data.get("new_pkg_skew") == [], f"[{label}] expected new_pkg_skew=[], got {data.get('new_pkg_skew')}"
-    assert data.get("abi_json_files") == [], f"[{label}] expected abi_json_files=[], got {data.get('abi_json_files')}"
-    assert data.get("missing_ext_guards") == [], f"[{label}] expected missing_ext_guards=[], got {data.get('missing_ext_guards')}"
-PY
-PASS_COUNT=$((PASS_COUNT + 1))
-echo "PASS [12c. real repo default + --strict --json invariants]"
+script, tmp, repo_root = sys.argv[1:4]
+regular_file = os.path.join(tmp, "not_a_dir.txt")
+dash_cwd = os.path.join(tmp, "case9e_dash_cwd")
 
-echo "All $PASS_COUNT check-generated self-tests passed."
+def p(rel):
+    return os.path.join(tmp, rel)
+
+# (name, kind, cmd, cwd, check_fn)
+# kind: "pass" (rc==0), "rc1_json" (rc==1 + ok==False + check_fn), "rc2" (rc==2)
+cases = [
+    ("1. clean synthetic repo (--strict)", "pass",
+     ["bash", script, "--root", p("case1_clean"), "--strict"], None, None),
+    ("2. invalid source_commit working-tree", "rc1_json",
+     ["bash", script, "--root", p("case2_bad_source_commit"), "--strict", "--skip-ext-guards", "--json"], None,
+     lambda data: any(h["field"] == "source_commit" and h["value"] == "working-tree" for h in data["new_bad_headers"])),
+    ("3a. missing abi-sha256", "rc1_json",
+     ["bash", script, "--root", p("case3a_missing_abi"), "--strict", "--skip-ext-guards", "--json"], None,
+     lambda data: any(h["field"] == "abi-sha256" and h["value"] == "<missing>" for h in data["new_bad_headers"])),
+    ("3b. invalid abi-sha256", "rc1_json",
+     ["bash", script, "--root", p("case3b_invalid_abi"), "--strict", "--skip-ext-guards", "--json"], None,
+     lambda data: any(h["field"] == "abi-sha256" and h["value"] == "not-a-valid-sha256" for h in data["new_bad_headers"])),
+    ("4. intra-package source_commit skew", "rc1_json",
+     ["bash", script, "--root", p("case4_source_skew"), "--strict", "--skip-ext-guards", "--json"], None,
+     lambda data: data["new_pkg_skew_count"] == 1 and data["new_pkg_skew"][0]["pkg"] == "foo"),
+    ("5. intra-package abi-sha256 skew", "rc1_json",
+     ["bash", script, "--root", p("case5_abi_skew"), "--strict", "--skip-ext-guards", "--json"], None,
+     lambda data: data["new_pkg_skew_count"] == 1 and data["new_pkg_skew"][0]["pkg"] == "foo"),
+    ("6a. forbidden mbt2pion_abi.json file", "rc1_json",
+     ["bash", script, "--root", p("case6a_abi_json_file"), "--strict", "--skip-ext-guards", "--json"], None,
+     lambda data: "packages/foo/mbt2pion_abi.json" in data["abi_json_files"]),
+    ("6b. forbidden mbt2pion_abi.json dir symlink", "rc1_json",
+     ["bash", script, "--root", p("case6b_abi_json_dir_symlink"), "--strict", "--skip-ext-guards", "--json"], None,
+     lambda data: "packages/foo/mbt2pion_abi.json" in data["abi_json_files"]),
+    ("7. rogue hand-written file in generated package", "rc1_json",
+     ["bash", script, "--root", p("case7_rogue_file"), "--strict", "--skip-ext-guards", "--json"], None,
+     lambda data: "packages/foo/src/rogue.pion" in data["new_rogue_files"]),
+    ("8a. missing #ifndef MB_NO_MOONBIT_H in win.h", "rc1_json",
+     ["bash", script, "--root", p("case8a_missing_anchor"), "--strict", "--json"], None,
+     lambda data: any(g["file"] == "packages/host/native/win.h" and g["anchor"] == "#ifndef MB_NO_MOONBIT_H" for g in data["missing_ext_guards"])),
+    ("8b. missing win.h guarded file", "rc1_json",
+     ["bash", script, "--root", p("case8b_missing_file"), "--strict", "--json"], None,
+     lambda data: any(g["file"] == "packages/host/native/win.h" and g["anchor"] == "<file missing>" for g in data["missing_ext_guards"])),
+    ("8c. commented-out anchor in native_host.pion", "rc1_json",
+     ["bash", script, "--root", p("case8c_commented_anchor"), "--strict", "--json"], None,
+     lambda data: any(g["file"] == "packages/host/src/native_host.pion" and g["anchor"] == "h.face_set_ligatures = face_set_ligatures" for g in data["missing_ext_guards"])),
+    ("8d. deleted single hook in draw.pion", "rc1_json",
+     ["bash", script, "--root", p("case8d_partial_draw_loss"), "--strict", "--json"], None,
+     lambda data: any(g["file"] == "packages/ui/src/draw.pion" and g["anchor"] == "a[b + 5] == 6.0 && a[b + 7] > 0.0" for g in data["missing_ext_guards"])),
+    ("8e. deleted pre-rotated rect branch (fallback let (cb, sb) kept)", "rc1_json",
+     ["bash", script, "--root", p("case8e_deleted_prerotated_rect"), "--strict", "--json"], None,
+     lambda data: (
+         any(g["file"] == "packages/ui/src/draw.pion" and g["anchor"] == "a[b] = a[b] + (nx - qx)" for g in data["missing_ext_guards"])
+         and any(g["file"] == "packages/ui/src/draw.pion" and g["anchor"] == "// INVAR-EXT: compose pre-rotated rect instances" for g in data["missing_ext_guards"])
+     )),
+    ("8f. deleted blur INVAR-EXT marker only", "rc1_json",
+     ["bash", script, "--root", p("case8f_deleted_blur_marker"), "--strict", "--json"], None,
+     lambda data: any(g["file"] == "packages/ui/src/draw.pion" and g["anchor"] == "// INVAR-EXT: scale positive liquid-glass blur radius" for g in data["missing_ext_guards"])),
+    ("8g. string literal cannot spoof code anchor", "rc1_json",
+     ["bash", script, "--root", p("case8g_string_literal_spoof_code"), "--strict", "--json"], None,
+     lambda data: any(g["file"] == "packages/host/src/native_host.pion" and g["anchor"] == "h.face_set_ligatures = face_set_ligatures" for g in data["missing_ext_guards"])),
+    ("8h. string literal cannot spoof INVAR-EXT comment marker", "rc1_json",
+     ["bash", script, "--root", p("case8h_string_literal_spoof_marker"), "--strict", "--json"], None,
+     lambda data: any(g["file"] == "packages/ui/src/draw.pion" and g["anchor"] == "// INVAR-EXT: scale positive liquid-glass blur radius" for g in data["missing_ext_guards"])),
+    ("8i. deleted shrunk AA margin guard in draw.pion", "rc1_json",
+     ["bash", script, "--root", p("case8i_deleted_shrunk_aa_guard"), "--strict", "--json"], None,
+     lambda data: (
+         any(g["file"] == "packages/ui/src/draw.pion" and g["anchor"] == "// INVAR-EXT: preserve >= 1pt screen-space AA margin" for g in data["missing_ext_guards"])
+         and any(g["file"] == "packages/ui/src/draw.pion" and g["anchor"] == "a[b + 5] == 10.0 && a[b + 6] < 0.5 && (sx < 1.0 || sy < 1.0)" for g in data["missing_ext_guards"])
+     )),
+    ("9a. --root nonexistent path", "rc2",
+     ["bash", script, "--root", p("does_not_exist")], None, None),
+    ("9b. --root= empty", "rc2",
+     ["bash", script, "--root="], None, None),
+    ("9c. --root regular file", "rc2",
+     ["bash", script, "--root", regular_file], None, None),
+    ("9d. --root followed by flag", "rc2",
+     ["bash", script, "--root", "--strict"], None, None),
+    ("9e. --root rejects bare dash-prefixed existing dir", "rc2",
+     ["bash", script, "--root", "--require-single-commit", "--strict", "--skip-ext-guards"], dash_cwd, None),
+    ("9f. --root accepts ./--require-single-commit", "pass",
+     ["bash", script, "--root", "./--require-single-commit", "--strict", "--skip-ext-guards"], dash_cwd, None),
+    ("9g. --root=--require-single-commit accepted", "pass",
+     ["bash", script, "--root=--require-single-commit", "--strict", "--skip-ext-guards"], dash_cwd, None),
+    ("10a. paint source_commit skew rejected in default mode", "rc1_json",
+     ["bash", script, "--root", p("case10a_paint_source_skew"), "--skip-ext-guards", "--json"], None,
+     lambda data: data["new_pkg_skew_count"] == 1 and data["new_pkg_skew"][0]["pkg"] == "paint"),
+    ("10b. paint mbt2pion_commit skew rejected in default mode", "rc1_json",
+     ["bash", script, "--root", p("case10b_paint_mbt2pion_skew"), "--skip-ext-guards", "--json"], None,
+     lambda data: data["new_pkg_skew_count"] == 1 and data["new_pkg_skew"][0]["pkg"] == "paint"),
+    ("10c. paint abi-sha256 skew rejected in default mode", "rc1_json",
+     ["bash", script, "--root", p("case10c_paint_abi_skew"), "--skip-ext-guards", "--json"], None,
+     lambda data: data["new_pkg_skew_count"] == 1 and data["new_pkg_skew"][0]["pkg"] == "paint"),
+    ("11. dangling .pion symlink", "rc1_json",
+     ["bash", script, "--root", p("case11_dangling_pion_symlink"), "--strict", "--skip-ext-guards", "--json"], None,
+     lambda data: any(h["file"] == "packages/foo/src/dangling.pion" and h["field"] == "file" for h in data["new_bad_headers"])),
+]
+
+def run_synthetic(item):
+    name, kind, cmd, cwd, check_fn = item
+    proc = subprocess.run(cmd, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    out = proc.stdout
+    rc = proc.returncode
+    if kind == "pass":
+        if rc != 0:
+            return False, f"FAIL [{name}]: expected exit 0, got {rc}\n{out}"
+        return True, f"PASS [{name}]"
+    if kind == "rc2":
+        if rc != 2:
+            return False, f"FAIL [{name}]: expected exit 2, got {rc}\n{out}"
+        return True, f"PASS [{name}]"
+    if rc != 1:
+        return False, f"FAIL [{name}]: expected exit 1, got {rc}\n{out}"
+    try:
+        data = json.loads(out)
+        assert data.get("ok") is False, f"expected ok=false, got {data.get('ok')}"
+        assert check_fn(data), "JSON predicate returned False"
+    except Exception as e:
+        return False, f"FAIL [{name}]: JSON assertion failed ({e})\n{out}"
+    return True, f"PASS [{name}]"
+
+def run_real_repo(extra_args):
+    proc = subprocess.run(["bash", script, *extra_args], cwd=repo_root, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    return proc.returncode, proc.stdout, proc.stderr
+
+max_workers = min(6, os.cpu_count() or 4)
+with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as ex:
+    # Start all four real-repo scans (text default, text --strict, --json, --strict --json) first
+    # so they overlap with synthetic cases while preserving full text + JSON coverage.
+    fut_real_text_default = ex.submit(run_real_repo, [])
+    fut_real_text_strict = ex.submit(run_real_repo, ["--strict"])
+    fut_real_json_default = ex.submit(run_real_repo, ["--json"])
+    fut_real_json_strict = ex.submit(run_real_repo, ["--strict", "--json"])
+    syn_futs = [ex.submit(run_synthetic, item) for item in cases]
+
+    pass_count = 0
+    for fut in syn_futs:
+        ok, msg = fut.result()
+        if not ok:
+            print(msg, file=sys.stderr)
+            sys.exit(1)
+        pass_count += 1
+        print(msg)
+
+    # Case 12: Real repository passes both default and --strict checks (text & JSON) with zero baseline exemptions
+    rc_tdef, out_tdef, err_tdef = fut_real_text_default.result()
+    if rc_tdef != 0:
+        print(f"FAIL [12a. real repo default check]: expected exit 0, got {rc_tdef}\n{out_tdef}{err_tdef}", file=sys.stderr)
+        sys.exit(1)
+    pass_count += 1
+    print("PASS [12a. real repo default check]")
+
+    rc_tstr, out_tstr, err_tstr = fut_real_text_strict.result()
+    if rc_tstr != 0:
+        print(f"FAIL [12b. real repo --strict check]: expected exit 0, got {rc_tstr}\n{out_tstr}{err_tstr}", file=sys.stderr)
+        sys.exit(1)
+    pass_count += 1
+    print("PASS [12b. real repo --strict check]")
+
+    rc_def, out_def, err_def = fut_real_json_default.result()
+    if rc_def != 0:
+        print(f"FAIL [12c. real repo --json]: expected exit 0, got {rc_def}\n{out_def}{err_def}", file=sys.stderr)
+        sys.exit(1)
+    rc_str, out_str, err_str = fut_real_json_strict.result()
+    if rc_str != 0:
+        print(f"FAIL [12c. real repo --strict --json]: expected exit 0, got {rc_str}\n{out_str}{err_str}", file=sys.stderr)
+        sys.exit(1)
+
+    for label, raw in (("default", out_def), ("strict", out_str)):
+        data = json.loads(raw)
+        assert data.get("ok") is True, f"[{label}] expected ok=true, got {data.get('ok')}"
+        assert data.get("stale_baseline") == [], f"[{label}] expected stale_baseline=[], got {data.get('stale_baseline')}"
+        assert data.get("new_pkg_skew") == [], f"[{label}] expected new_pkg_skew=[], got {data.get('new_pkg_skew')}"
+        assert data.get("abi_json_files") == [], f"[{label}] expected abi_json_files=[], got {data.get('abi_json_files')}"
+        assert data.get("missing_ext_guards") == [], f"[{label}] expected missing_ext_guards=[], got {data.get('missing_ext_guards')}"
+    pass_count += 1
+    print("PASS [12c. real repo default + --strict --json invariants]")
+    print(f"All {pass_count} check-generated self-tests passed.")
+PY

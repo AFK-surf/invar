@@ -34,8 +34,8 @@ EOF
 
 NEG_PKG="$(init_multi_pkg "neg_all_clean")"
 POS_PKG="$(init_multi_pkg "pos_all_errors")"
-NEG_EXPECT_FILE="$TMP_DIR/neg_expect.jsonl"
-POS_EXPECT_FILE="$TMP_DIR/pos_expect.jsonl"
+NEG_EXPECT_FILE="$TMP_DIR/neg_expect.nul"
+POS_EXPECT_FILE="$TMP_DIR/pos_expect.nul"
 : > "$NEG_EXPECT_FILE"
 : > "$POS_EXPECT_FILE"
 
@@ -43,12 +43,7 @@ add_clean_case() {
   local label="$1"
   local body="$2"
   printf '%s\n' "$body" > "$NEG_PKG/src/${label}.pion"
-  python3 - "$NEG_EXPECT_FILE" "$label" <<'PY'
-import json, sys
-p, label = sys.argv[1:3]
-with open(p, "a", encoding="utf-8") as f:
-    f.write(json.dumps({"label": label}) + "\n")
-PY
+  printf '%s\0' "$label" >> "$NEG_EXPECT_FILE"
 }
 
 add_error_case() {
@@ -56,12 +51,7 @@ add_error_case() {
   local expected="$2"
   local body="$3"
   printf '%s\n' "$body" > "$POS_PKG/src/${label}.pion"
-  python3 - "$POS_EXPECT_FILE" "$label" "$expected" <<'PY'
-import json, sys
-p, label, expected = sys.argv[1:4]
-with open(p, "a", encoding="utf-8") as f:
-    f.write(json.dumps({"label": label, "expected": expected}) + "\n")
-PY
+  printf '%s\0%s\0' "$label" "$expected" >> "$POS_EXPECT_FILE"
 }
 
 echo "=== Track I2 Typed Reactive Static Audit Test Suite ==="
@@ -496,8 +486,8 @@ EOF
 
 GLASS_POS_PKG="$(init_glass_multi_pkg "glass_pos_all")"
 GLASS_NEG_PKG="$(init_glass_multi_pkg "glass_neg_all")"
-GLASS_POS_EXPECT_FILE="$TMP_DIR/glass_pos_expect.jsonl"
-GLASS_NEG_EXPECT_FILE="$TMP_DIR/glass_neg_expect.jsonl"
+GLASS_POS_EXPECT_FILE="$TMP_DIR/glass_pos_expect.nul"
+GLASS_NEG_EXPECT_FILE="$TMP_DIR/glass_neg_expect.nul"
 : > "$GLASS_POS_EXPECT_FILE"
 : > "$GLASS_NEG_EXPECT_FILE"
 
@@ -506,24 +496,14 @@ add_glass_error_case() {
   local expected="$2"
   local body="$3"
   printf '%s\n' "$body" > "$GLASS_POS_PKG/src/${label}.pion"
-  python3 - "$GLASS_POS_EXPECT_FILE" "$label" "$expected" <<'PY'
-import json, sys
-p, label, expected = sys.argv[1:4]
-with open(p, "a", encoding="utf-8") as f:
-    f.write(json.dumps({"label": label, "expected": expected}) + "\n")
-PY
+  printf '%s\0%s\0' "$label" "$expected" >> "$GLASS_POS_EXPECT_FILE"
 }
 
 add_glass_clean_case() {
   local label="$1"
   local body="$2"
   printf '%s\n' "$body" > "$GLASS_NEG_PKG/src/${label}.pion"
-  python3 - "$GLASS_NEG_EXPECT_FILE" "$label" <<'PY'
-import json, sys
-p, label = sys.argv[1:3]
-with open(p, "a", encoding="utf-8") as f:
-    f.write(json.dumps({"label": label}) + "\n")
-PY
+  printf '%s\0' "$label" >> "$GLASS_NEG_EXPECT_FILE"
 }
 
 # 22. Positive E008: partial handle `glass::DampedDrag` calling non-reactive `host_node()` must fail E008
@@ -813,14 +793,24 @@ import sys
 invar_cli = os.path.join(root_dir, "scripts", "invar")
 REACTIVE_PREFIXES = ("INVAR_E007", "INVAR_E008", "INVAR_E009", "INVAR_E010")
 
-with open(neg_expect_file, "r", encoding="utf-8") as f:
-    neg_cases = [json.loads(line) for line in f if line.strip()]
-with open(pos_expect_file, "r", encoding="utf-8") as f:
-    pos_cases = [json.loads(line) for line in f if line.strip()]
-with open(glass_pos_expect_file, "r", encoding="utf-8") as f:
-    glass_pos_cases = [json.loads(line) for line in f if line.strip()]
-with open(glass_neg_expect_file, "r", encoding="utf-8") as f:
-    glass_neg_cases = [json.loads(line) for line in f if line.strip()]
+def load_clean_cases(path):
+    with open(path, "r", encoding="utf-8", newline="") as f:
+        raw = f.read()
+    return [{"label": item} for item in raw.split("\0") if item]
+
+def load_error_cases(path):
+    with open(path, "r", encoding="utf-8", newline="") as f:
+        raw = f.read()
+    parts = raw.split("\0")
+    if parts and parts[-1] == "":
+        parts.pop()
+    assert len(parts) % 2 == 0, f"malformed NUL expectation file {path}: odd field count {len(parts)}"
+    return [{"label": parts[i], "expected": parts[i + 1]} for i in range(0, len(parts), 2)]
+
+neg_cases = load_clean_cases(neg_expect_file)
+pos_cases = load_error_cases(pos_expect_file)
+glass_pos_cases = load_error_cases(glass_pos_expect_file)
+glass_neg_cases = load_clean_cases(glass_neg_expect_file)
 
 def run_pionc_check(label, pkg_dir):
     proc = subprocess.run([pionc_bin, "check", "--json", pkg_dir], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
@@ -930,7 +920,6 @@ def check_pos_all():
     return lines
 
 def check_glass_pos_all():
-    run_pionc_check("glass_pos_all", glass_pos_pkg)
     rc, data = run_audit(glass_pos_pkg, ["--require-reactive"])
     err_diags = [
         d for d in data.get("diagnostics", [])
@@ -968,7 +957,6 @@ def check_glass_pos_all():
     return lines
 
 def check_glass_neg_all():
-    run_pionc_check("glass_neg_all", glass_neg_pkg)
     capture_file, wrap_bin = make_query_capture_wrapper("glass_neg")
     rc, data = run_audit(glass_neg_pkg, ["--require-reactive"], pionc_override=wrap_bin)
     err_diags = [
@@ -994,7 +982,6 @@ def check_glass_neg_all():
     return [f"[PASS] glass_neg_all ({len(glass_neg_cases)} files): ok=True reactive_errors=0 closures_checked={ra.get('closures_checked')} per_file={per_file_counts}"]
 
 def check_glass_whitebox():
-    run_pionc_check("glass_whitebox_all", glass_wb_pkg)
     capture_file, wrap_bin = make_query_capture_wrapper("glass_wb")
     rc, data = run_audit(glass_wb_pkg, ["--require-reactive"], pionc_override=wrap_bin)
     err_diags = [
@@ -1045,19 +1032,28 @@ def check_degraded(label, extra_args, mode, pionc_override=None):
         assert mode in codes, f"{label}: expected {mode}, got {codes}"
     return [f"[PASS] {label}: ok={data.get('ok')} errors={data.get('error_count')} codes={codes} reactive={ra}"]
 
+def check_pionc_task(label, pkg_dir):
+    run_pionc_check(label, pkg_dir)
+    return [f"[PASS] {label}: pionc check"]
+
+# Submit heavy glass & reactive audit tasks first (LPT) and overlap pionc check with invar audit.
 tasks = [
-    ("pos_all", check_pos_all),
-    ("neg_all", check_neg_all),
+    ("glass_whitebox_all", check_glass_whitebox),
     ("glass_pos_all", check_glass_pos_all),
     ("glass_neg_all", check_glass_neg_all),
-    ("glass_whitebox_all", check_glass_whitebox),
+    ("glass_whitebox_pionc_check", lambda: check_pionc_task("glass_whitebox_all", glass_wb_pkg)),
+    ("glass_pos_pionc_check", lambda: check_pionc_task("glass_pos_all", glass_pos_pkg)),
+    ("glass_neg_pionc_check", lambda: check_pionc_task("glass_neg_all", glass_neg_pkg)),
+    ("pos_all", check_pos_all),
+    ("neg_all", check_neg_all),
     ("degrade_no_reactive_flag", lambda: check_degraded("degrade_no_reactive_flag", ["--no-reactive"], "degraded")),
     ("degrade_legacy_pionc", lambda: check_degraded("degrade_legacy_pionc", [], "degraded", pionc_override=fake_pionc)),
     ("require_reactive_no_reactive", lambda: check_degraded("require_reactive_no_reactive", ["--no-reactive", "--require-reactive"], "INVAR_E007_REACTIVE_AUDIT_SKIPPED")),
     ("require_reactive_legacy_pionc", lambda: check_degraded("require_reactive_legacy_pionc", ["--require-reactive"], "INVAR_E007_REACTIVE_AUDIT_SKIPPED", pionc_override=fake_pionc)),
 ]
 
-with concurrent.futures.ThreadPoolExecutor(max_workers=4) as ex:
+max_workers = max(1, min(6, os.cpu_count() or 4))
+with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as ex:
     futs = [(name, ex.submit(fn)) for name, fn in tasks]
     failed = 0
     for name, fut in futs:

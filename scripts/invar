@@ -29,6 +29,23 @@ INVAR_ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 
 WASM32_ONLY_PKGS = {"host_web", "lg_web"}
 GPU_DISPLAY_TEST_PKGS = {"host", "film"}
+_LPT_HEAVY_TEST_PKGS = (
+    "film",
+    "host",
+    "examples/atlas_pages_check",
+    "ui",
+    "examples/jsx_app",
+    "examples/worker_app",
+    "bench",
+    "lg_pages",
+    "lg",
+    "code_field",
+    "figure",
+    "view",
+    "glass",
+    "kit",
+)
+_LPT_TEST_RANK = {spec: rank for rank, spec in enumerate(_LPT_HEAVY_TEST_PKGS)}
 
 
 def _pkg_has_tests(pkg_dir):
@@ -1315,8 +1332,12 @@ def cmd_test(args):
                     if r["error"]:
                         print(r["error"], flush=True)
         else:
+            submit_order = sorted(
+                enumerate(pkgs),
+                key=lambda pair: (_LPT_TEST_RANK.get(pair[1], len(_LPT_HEAVY_TEST_PKGS)), pair[0]),
+            )
             with ThreadPoolExecutor(max_workers=outer_workers) as ex:
-                futs = {ex.submit(_test_one, spec): idx for idx, spec in enumerate(pkgs)}
+                futs = {ex.submit(_test_one, spec): idx for idx, spec in submit_order}
                 for fut in as_completed(futs):
                     idx = futs[fut]
                     r = fut.result()

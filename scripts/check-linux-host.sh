@@ -33,8 +33,29 @@ fi
 
 PKG_CFLAGS="$(pkg-config --cflags $PKG_LIBS)"
 
-mkdir -p "$OBJ_DIR"
+TEST_LOG_DIR="$OUT_DIR/test-logs"
+mkdir -p "$OBJ_DIR" "$TEST_LOG_DIR"
 rm -f "$OBJ_DIR"/*.o "$LIB"
+
+PIONC="${PIONC:-$(command -v pionc2 || true)}"
+PID_PARITY=""
+PARITY_WAITED=0
+cleanup_parity() {
+  local rc=$?
+  if [ -n "${PID_PARITY:-}" ] && [ "$PARITY_WAITED" -eq 0 ]; then
+    wait "$PID_PARITY" 2>/dev/null || true
+  fi
+  return "$rc"
+}
+trap cleanup_parity EXIT
+if [ -n "$PIONC" ]; then
+  (
+    set -euo pipefail
+    echo "==> Running $PIONC test packages/damage/parity (groups.h against damage::Groups)"
+    "$PIONC" test packages/damage/parity
+  ) > "$TEST_LOG_DIR/damage_parity.log" 2>&1 &
+  PID_PARITY=$!
+fi
 
 C_SOURCES=(
   "packages/hostapi/native/wake_bridge.c"
@@ -127,8 +148,6 @@ echo "==> Linux EGL/GLES3 host archive check PASSED (${#OBJS[@]} objects)"
 
 echo "==> Building & running Linux native C tests in parallel"
 EPOXY_ZLIB_FLAGS="$(pkg-config --cflags --libs epoxy zlib)"
-TEST_LOG_DIR="$OUT_DIR/test-logs"
-mkdir -p "$TEST_LOG_DIR"
 
 (
   set -euo pipefail
@@ -163,15 +182,24 @@ wait "$PID_GROUPS" || C_TEST_FAIL=1
 wait "$PID_PREMUL" || C_TEST_FAIL=1
 wait "$PID_GLES" || C_TEST_FAIL=1
 cat "$TEST_LOG_DIR/groups_test.log" "$TEST_LOG_DIR/raw_premul_test.log" "$TEST_LOG_DIR/gles_render_test.log"
+
+PARITY_FAIL=0
+if [ -n "$PID_PARITY" ]; then
+  wait "$PID_PARITY" || PARITY_FAIL=1
+  PARITY_WAITED=1
+  cat "$TEST_LOG_DIR/damage_parity.log"
+fi
+
 if [ "$C_TEST_FAIL" -ne 0 ]; then
   echo "ERROR: One or more Linux native C unit tests failed!" >&2
   exit 1
 fi
+if [ "$PARITY_FAIL" -ne 0 ]; then
+  echo "ERROR: packages/damage/parity test failed!" >&2
+  exit 1
+fi
 
-PIONC="${PIONC:-$(command -v pionc2 || true)}"
 if [ -n "$PIONC" ]; then
-  echo "==> Running $PIONC test packages/damage/parity (groups.h against damage::Groups)"
-  "$PIONC" test packages/damage/parity
   if [ "$SKIP_WS_PION_TESTS" != "1" ]; then
     echo "==> Running $PIONC check packages/host"
     "$PIONC" check packages/host

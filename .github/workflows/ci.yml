@@ -221,28 +221,58 @@ jobs:
           (
             set -euo pipefail
             SECONDS=0; trap 'echo "apple-native ${SECONDS}s rc=$?" >> "$RUNNER_TEMP/timings.txt"' EXIT
+            AN_LOGS="${{ runner.temp }}/ci-logs/apple-native"
+            mkdir -p "$AN_LOGS"
             INVAR_IOS_CC_JOBS=2 bash scripts/check-ios-host.sh
-            cc -Wall -Werror -fobjc-arc packages/host/tests/apple_grab_nav_test.m \
-              -framework Foundation -framework CoreGraphics -framework CoreVideo -framework ImageIO \
-              -o target/apple_grab_nav_test
-            cc -Wall -Werror -fobjc-arc -Ipackages/host/compat -Ipackages/host/native packages/host/tests/apple_text_test.m \
-              -framework Foundation -framework AppKit -framework CoreText -framework CoreGraphics -framework ImageIO \
-              -o target/apple_text_test
-            cc -Wall -Wextra -Werror -O2 -Ipackages/host/native packages/host/tests/raw_premul_test.c \
-              -lm -o target/raw_premul_test
-            target/apple_grab_nav_test
-            target/apple_text_test
-            target/raw_premul_test
+            (
+              set -euo pipefail
+              cc -Wall -Werror -fobjc-arc packages/host/tests/apple_grab_nav_test.m \
+                -framework Foundation -framework CoreGraphics -framework CoreVideo -framework ImageIO \
+                -o target/apple_grab_nav_test
+              target/apple_grab_nav_test
+            ) > "$AN_LOGS/grab-nav.log" 2>&1 &
+            PID_GRAB=$!
+            (
+              set -euo pipefail
+              cc -Wall -Werror -fobjc-arc -Ipackages/host/compat -Ipackages/host/native packages/host/tests/apple_text_test.m \
+                -framework Foundation -framework AppKit -framework CoreText -framework CoreGraphics -framework ImageIO \
+                -o target/apple_text_test
+              target/apple_text_test
+            ) > "$AN_LOGS/text.log" 2>&1 &
+            PID_TEXT=$!
+            (
+              set -euo pipefail
+              cc -Wall -Wextra -Werror -O2 -Ipackages/host/native packages/host/tests/raw_premul_test.c \
+                -lm -o target/raw_premul_test
+              target/raw_premul_test
+            ) > "$AN_LOGS/raw-premul.log" 2>&1 &
+            PID_PREMUL=$!
+            AN_FAIL=0
+            wait "$PID_GRAB" || AN_FAIL=1
+            wait "$PID_TEXT" || AN_FAIL=1
+            wait "$PID_PREMUL" || AN_FAIL=1
+            cat "$AN_LOGS/grab-nav.log" "$AN_LOGS/text.log" "$AN_LOGS/raw-premul.log"
+            exit "$AN_FAIL"
           ) > "${{ runner.temp }}/ci-logs/apple-native.log" 2>&1 &
           PID_APPLE=$!
 
           (
             set -euo pipefail
             SECONDS=0; trap 'echo "audit-gen ${SECONDS}s rc=$?" >> "$RUNNER_TEMP/timings.txt"' EXIT
-            python3 scripts/invar doctor --json
-            bash scripts/check-generated.sh
-            bash scripts/test-check-generated.sh
-            python3 scripts/invar audit --json --require-reactive > "$CI_JSON_DIR/audit.json"
+            AG_LOGS="${{ runner.temp }}/ci-logs/audit-gen"
+            mkdir -p "$AG_LOGS"
+            python3 scripts/invar doctor --json > "$AG_LOGS/doctor.log" 2>&1 &
+            PID_AG_DOC=$!
+            bash scripts/test-check-generated.sh > "$AG_LOGS/check-gen.log" 2>&1 &
+            PID_AG_GEN=$!
+            python3 scripts/invar audit --json --require-reactive > "$CI_JSON_DIR/audit.json" 2> "$AG_LOGS/audit.err" &
+            PID_AG_AUD=$!
+            AG_FAIL=0
+            wait "$PID_AG_DOC" || AG_FAIL=1
+            wait "$PID_AG_GEN" || AG_FAIL=1
+            wait "$PID_AG_AUD" || AG_FAIL=1
+            cat "$AG_LOGS/doctor.log" "$AG_LOGS/check-gen.log" "$AG_LOGS/audit.err"
+            exit "$AG_FAIL"
           ) > "${{ runner.temp }}/ci-logs/audit-gen.log" 2>&1 &
           PID_AUDIT=$!
 
@@ -313,14 +343,8 @@ jobs:
       - name: Run unit tests (manifest-discovered, including host & film)
         run: |
           set -euo pipefail
+          SECONDS=0; trap 'echo "ws-test ${SECONDS}s rc=$?" >> "$RUNNER_TEMP/timings.txt"' EXIT
           python3 scripts/invar test --json | tee "$CI_JSON_DIR/ws_test.json"
-
-      - name: Save pion CAS cache (workspace checkpoint)
-        if: ${{ !startsWith(steps.cas-cache.outputs.cache-matched-key, format('{0}-', steps.pion-env.outputs.cas_base)) }}
-        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        with:
-          path: ${{ runner.temp }}/pion-cas
-          key: ${{ steps.pion-env.outputs.cas_base }}-ws-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: invar CLI E2E, MT stress & JSX example (parallel)
         run: |
@@ -328,9 +352,21 @@ jobs:
           (
             set -euo pipefail
             SECONDS=0; trap 'echo "aux-checks ${SECONDS}s rc=$?" >> "$RUNNER_TEMP/timings.txt"' EXIT
-            RUNS=3 bash examples/worker_app/scripts/verify-mt.sh
-            "$PIONC" build -o /tmp/jsx_app examples/jsx_app
-            rm -f /tmp/jsx_app
+            AUX_LOGS="${{ runner.temp }}/ci-logs/aux-checks"
+            mkdir -p "$AUX_LOGS"
+            RUNS=3 bash examples/worker_app/scripts/verify-mt.sh > "$AUX_LOGS/mt.log" 2>&1 &
+            PID_AUX_MT=$!
+            (
+              set -euo pipefail
+              "$PIONC" build -o /tmp/jsx_app examples/jsx_app
+              rm -f /tmp/jsx_app
+            ) > "$AUX_LOGS/jsx.log" 2>&1 &
+            PID_AUX_JSX=$!
+            AUX_FAIL=0
+            wait "$PID_AUX_MT" || AUX_FAIL=1
+            wait "$PID_AUX_JSX" || AUX_FAIL=1
+            cat "$AUX_LOGS/mt.log" "$AUX_LOGS/jsx.log"
+            exit "$AUX_FAIL"
           ) > "${{ runner.temp }}/ci-logs/aux-checks.log" 2>&1 &
           PID_AUX=$!
 
@@ -442,6 +478,8 @@ jobs:
           persist-credentials: false
 
       - name: Install Linux dependencies & bootstrap pionc2 (parallel)
+        id: linux-boot
+        if: env.PION_RELEASE_URL == '' && steps.pion-cache.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
           mkdir -p "${{ runner.temp }}/ci-logs"
@@ -477,93 +515,85 @@ jobs:
               sudo rm -rf /tmp/apt-debs/lock /tmp/apt-debs/partial
               sudo chmod -R a+rX /tmp/apt-debs
             fi
+            touch "${{ runner.temp }}/apt-installed"
           ) > "${{ runner.temp }}/ci-logs/apt.log" 2>&1 &
           PID_APT=$!
 
-          PID_BOOT=""
-          if [ -z "${PION_RELEASE_URL:-}" ] && [ "${{ steps.pion-cache.outputs.cache-hit }}" != "true" ]; then
-            (
-              set -eu
-              OUT_DIR="$PWD/.pion/out"
-              COMPILER_DIR="$PWD/.pion/compiler"
-              TMP_DIR="$(mktemp -d)"
-              trap 'rm -rf "$TMP_DIR"' EXIT
-              mkdir -p "$OUT_DIR"
-              export PION_QBE="$OUT_DIR/qbe"
-              export PION_RT_LIB="$OUT_DIR/libpionrt.a"
-              PION_RT_CLI_LIB="$OUT_DIR/libpionrt_cli.a"
+          (
+            set -eu
+            OUT_DIR="$PWD/.pion/out"
+            COMPILER_DIR="$PWD/.pion/compiler"
+            TMP_DIR="$(mktemp -d)"
+            trap 'rm -rf "$TMP_DIR"' EXIT
+            mkdir -p "$OUT_DIR"
+            export PION_QBE="$OUT_DIR/qbe"
+            export PION_RT_LIB="$OUT_DIR/libpionrt.a"
+            PION_RT_CLI_LIB="$OUT_DIR/libpionrt_cli.a"
 
-              echo "=== [1/5] Build QBE + libpionrt.a + libpionrt_cli.a ==="
-              sh .pion/scripts/build-qbe.sh "$PION_QBE"
-              cc -std=c11 -O2 -fno-asynchronous-unwind-tables -Wall -Wextra -Werror \
-                -c .pion/runtime/pion_rt.c -o "$OUT_DIR/pion_rt.o"
-              ar rcs "$PION_RT_LIB" "$OUT_DIR/pion_rt.o"
-              cc -std=c11 -O2 -fno-asynchronous-unwind-tables -Wall -Wextra -Werror \
-                -c .pion/runtime/pion_cli.c -o "$OUT_DIR/pion_cli.o"
-              ar rcs "$PION_RT_CLI_LIB" "$OUT_DIR/pion_rt.o" "$OUT_DIR/pion_cli.o"
+            echo "=== [1/5] Build QBE + libpionrt.a + libpionrt_cli.a ==="
+            sh .pion/scripts/build-qbe.sh "$PION_QBE"
+            cc -std=c11 -O2 -fno-asynchronous-unwind-tables -Wall -Wextra -Werror \
+              -c .pion/runtime/pion_rt.c -o "$OUT_DIR/pion_rt.o"
+            ar rcs "$PION_RT_LIB" "$OUT_DIR/pion_rt.o"
+            cc -std=c11 -O2 -fno-asynchronous-unwind-tables -Wall -Wextra -Werror \
+              -c .pion/runtime/pion_cli.c -o "$OUT_DIR/pion_cli.o"
+            ar rcs "$PION_RT_CLI_LIB" "$OUT_DIR/pion_rt.o" "$OUT_DIR/pion_cli.o"
 
-              echo "=== [2/5] Stage 0: Seed -> pionc0 (amd64_sysv --obj) ==="
-              gzip -dc .pion/bootstrap/pionc-seed.ssa.gz > "$TMP_DIR/pionc-seed.ssa"
-              "$PION_QBE" -t amd64_sysv --obj -o "$TMP_DIR/pionc0.o" "$TMP_DIR/pionc-seed.ssa"
-              cc "$TMP_DIR/pionc0.o" "$PION_RT_CLI_LIB" -lm -lpthread -o "$OUT_DIR/pionc0"
+            echo "=== [2/5] Stage 0: Seed -> pionc0 (amd64_sysv --obj) ==="
+            gzip -dc .pion/bootstrap/pionc-seed.ssa.gz > "$TMP_DIR/pionc-seed.ssa"
+            "$PION_QBE" -t amd64_sysv --obj -o "$TMP_DIR/pionc0.o" "$TMP_DIR/pionc-seed.ssa"
+            cc "$TMP_DIR/pionc0.o" "$PION_RT_CLI_LIB" -lm -lpthread -o "$OUT_DIR/pionc0"
 
-              echo "=== [3/5] Stage 1: pionc0 -> pionc1 ==="
-              mkdir -p "$TMP_DIR/cas_s1"
-              PION_RT_LIB="$PION_RT_CLI_LIB" PION_CACHE_DIR="$TMP_DIR/cas_s1" "$OUT_DIR/pionc0" build \
-                --emit-ssa "$OUT_DIR/stage1.ssa" \
-                --emit-asm "$OUT_DIR/stage1.s" \
-                -o "$OUT_DIR/pionc1" \
+            echo "=== [3/5] Stage 1: pionc0 -> pionc1 ==="
+            mkdir -p "$TMP_DIR/cas_s1"
+            PION_RT_LIB="$PION_RT_CLI_LIB" PION_CACHE_DIR="$TMP_DIR/cas_s1" "$OUT_DIR/pionc0" build \
+              --emit-ssa "$OUT_DIR/stage1.ssa" \
+              --emit-asm "$OUT_DIR/stage1.s" \
+              -o "$OUT_DIR/pionc1" \
+              "$COMPILER_DIR/src/core" \
+              "$COMPILER_DIR/src/cli/main.pion"
+
+            echo "=== [4/5] Stage 2: pionc1 -> pionc2 ==="
+            mkdir -p "$TMP_DIR/cas_s2"
+            PION_RT_LIB="$PION_RT_CLI_LIB" PION_CACHE_DIR="$TMP_DIR/cas_s2" "$OUT_DIR/pionc1" build \
+              --emit-ssa "$OUT_DIR/stage2.ssa" \
+              --emit-asm "$OUT_DIR/stage2.s" \
+              -o "$OUT_DIR/pionc2" \
+              "$COMPILER_DIR/src/core" \
+              "$COMPILER_DIR/src/cli/main.pion"
+
+            echo "=== [5/5] Fixed-point proof ==="
+            if cmp -s "$OUT_DIR/stage1.ssa" "$OUT_DIR/stage2.ssa"; then
+              cmp "$OUT_DIR/stage1.s" "$OUT_DIR/stage2.s"
+              echo "Fixed-point (Stage 1 == Stage 2): BIT-FOR-BIT IDENTICAL"
+            else
+              mkdir -p "$TMP_DIR/cas_s3"
+              PION_RT_LIB="$PION_RT_CLI_LIB" PION_CACHE_DIR="$TMP_DIR/cas_s3" "$OUT_DIR/pionc2" build \
+                --emit-ssa "$OUT_DIR/stage3.ssa" \
+                --emit-asm "$OUT_DIR/stage3.s" \
+                -o "$OUT_DIR/pionc3" \
                 "$COMPILER_DIR/src/core" \
                 "$COMPILER_DIR/src/cli/main.pion"
-
-              echo "=== [4/5] Stage 2: pionc1 -> pionc2 ==="
-              mkdir -p "$TMP_DIR/cas_s2"
-              PION_RT_LIB="$PION_RT_CLI_LIB" PION_CACHE_DIR="$TMP_DIR/cas_s2" "$OUT_DIR/pionc1" build \
-                --emit-ssa "$OUT_DIR/stage2.ssa" \
-                --emit-asm "$OUT_DIR/stage2.s" \
-                -o "$OUT_DIR/pionc2" \
-                "$COMPILER_DIR/src/core" \
-                "$COMPILER_DIR/src/cli/main.pion"
-
-              echo "=== [5/5] Fixed-point proof ==="
-              if cmp -s "$OUT_DIR/stage1.ssa" "$OUT_DIR/stage2.ssa"; then
-                cmp "$OUT_DIR/stage1.s" "$OUT_DIR/stage2.s"
-                echo "Fixed-point (Stage 1 == Stage 2): BIT-FOR-BIT IDENTICAL"
-              else
-                mkdir -p "$TMP_DIR/cas_s3"
-                PION_RT_LIB="$PION_RT_CLI_LIB" PION_CACHE_DIR="$TMP_DIR/cas_s3" "$OUT_DIR/pionc2" build \
-                  --emit-ssa "$OUT_DIR/stage3.ssa" \
-                  --emit-asm "$OUT_DIR/stage3.s" \
-                  -o "$OUT_DIR/pionc3" \
-                  "$COMPILER_DIR/src/core" \
-                  "$COMPILER_DIR/src/cli/main.pion"
-                cmp "$OUT_DIR/stage2.ssa" "$OUT_DIR/stage3.ssa"
-                cmp "$OUT_DIR/stage2.s" "$OUT_DIR/stage3.s"
-                echo "Fixed-point (Stage 2 == Stage 3): BIT-FOR-BIT IDENTICAL"
-              fi
-            ) > "${{ runner.temp }}/ci-logs/bootstrap.log" 2>&1 &
-            PID_BOOT=$!
-          fi
+              cmp "$OUT_DIR/stage2.ssa" "$OUT_DIR/stage3.ssa"
+              cmp "$OUT_DIR/stage2.s" "$OUT_DIR/stage3.s"
+              echo "Fixed-point (Stage 2 == Stage 3): BIT-FOR-BIT IDENTICAL"
+            fi
+          ) > "${{ runner.temp }}/ci-logs/bootstrap.log" 2>&1 &
+          PID_BOOT=$!
 
           FAIL=0
-          wait "$PID_APT" || { echo "::error::Linux apt dependency install failed"; FAIL=1; }
-          if [ -n "$PID_BOOT" ]; then
-            wait "$PID_BOOT" || { echo "::error::Bootstrap pionc2 failed"; FAIL=1; }
+          if wait "$PID_APT"; then
+            echo "apt_ready=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::error::Linux apt dependency install failed"
+            FAIL=1
           fi
+          wait "$PID_BOOT" || { echo "::error::Bootstrap pionc2 failed"; FAIL=1; }
           echo "=== Linux apt dependencies ==="
           cat "${{ runner.temp }}/ci-logs/apt.log"
-          if [ -f "${{ runner.temp }}/ci-logs/bootstrap.log" ]; then
-            echo "=== Bootstrap pionc2 ==="
-            cat "${{ runner.temp }}/ci-logs/bootstrap.log"
-          fi
+          echo "=== Bootstrap pionc2 ==="
+          cat "${{ runner.temp }}/ci-logs/bootstrap.log"
           exit "$FAIL"
-
-      - name: Save Linux apt .deb cache
-        if: steps.apt-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        with:
-          path: /tmp/apt-debs
-          key: linux-apt-debs-v2-${{ steps.job-meta.outputs.os_fp }}-gtk4-soup3-epoxy-mesa-ffmpeg
 
       - name: Save pion toolchain cache
         if: env.PION_RELEASE_URL == '' && steps.pion-cache.outputs.cache-hit != 'true'
@@ -625,10 +655,49 @@ jobs:
             ${{ steps.pion-env.outputs.cas_base }}
             ${{ steps.pion-env.outputs.cas_prefix }}-
 
-      - name: Doctor, static audit, workspace type-check, reactive audit, web check & Web/Java checks (parallel)
+      - name: Doctor, static audit, workspace type-check, reactive audit, web check, Web/Java & Linux apt deps (parallel)
+        id: linux-stage1
         run: |
           set -euo pipefail
           mkdir -p "${{ runner.temp }}/ci-logs" target
+
+          PID_APT=""
+          if [ ! -f "${{ runner.temp }}/apt-installed" ]; then
+            (
+              set -eu
+              SECONDS=0; trap 'echo "apt ${SECONDS}s rc=$?" >> "$RUNNER_TEMP/timings.txt"' EXIT
+              APT_PKGS="libgtk-4-dev libsoup-3.0-dev libepoxy-dev libpango1.0-dev libfontconfig1-dev libgdk-pixbuf-2.0-dev zlib1g-dev pkg-config mesa-utils libgl1-mesa-dri ffmpeg"
+              if [ "${{ steps.apt-cache.outputs.cache-hit }}" = "true" ] && ls /tmp/apt-debs/*.deb >/dev/null 2>&1; then
+                echo "Installing cached .deb packages from /tmp/apt-debs"
+                DPKG_OK=1
+                sudo dpkg -i --force-unsafe-io --force-confold /tmp/apt-debs/*.deb || DPKG_OK=0
+                APT_OK=1
+                for pkg in $APT_PKGS; do
+                  if [ "$(dpkg-query -W -f='${Status}' "$pkg" 2>/dev/null || true)" != "install ok installed" ]; then
+                    APT_OK=0
+                    break
+                  fi
+                done
+                if [ "$DPKG_OK" -ne 1 ] || [ "$APT_OK" -ne 1 ]; then
+                  echo "Cached .deb install incomplete; falling back to online apt-get install"
+                  sudo apt-get update -q
+                  # shellcheck disable=SC2086
+                  sudo apt-get install -y -q --no-install-recommends $APT_PKGS
+                fi
+              else
+                mkdir -p /tmp/apt-debs
+                sudo apt-get update -q
+                # shellcheck disable=SC2086
+                sudo apt-get install -y -q --no-install-recommends \
+                  -o Dir::Cache::Archives=/tmp/apt-debs \
+                  $APT_PKGS
+                sudo rm -rf /tmp/apt-debs/lock /tmp/apt-debs/partial
+                sudo chmod -R a+rX /tmp/apt-debs
+              fi
+              touch "${{ runner.temp }}/apt-installed"
+            ) > "${{ runner.temp }}/ci-logs/apt.log" 2>&1 &
+            PID_APT=$!
+          fi
 
           (
             set -euo pipefail
@@ -661,10 +730,17 @@ jobs:
           (
             set -euo pipefail
             SECONDS=0; trap 'echo "audit-gen ${SECONDS}s rc=$?" >> "$RUNNER_TEMP/timings.txt"' EXIT
-            python3 scripts/invar doctor --json
-            bash scripts/check-generated.sh
-            bash scripts/test-check-generated.sh
-            python3 scripts/invar audit --json --require-reactive > "$CI_JSON_DIR/audit.json"
+            AG_LOGS="${{ runner.temp }}/ci-logs/audit-gen"
+            mkdir -p "$AG_LOGS"
+            bash scripts/test-check-generated.sh > "$AG_LOGS/check-gen.log" 2>&1 &
+            PID_AG_GEN=$!
+            python3 scripts/invar audit --json --require-reactive > "$CI_JSON_DIR/audit.json" 2> "$AG_LOGS/audit.err" &
+            PID_AG_AUD=$!
+            AG_FAIL=0
+            wait "$PID_AG_GEN" || AG_FAIL=1
+            wait "$PID_AG_AUD" || AG_FAIL=1
+            cat "$AG_LOGS/check-gen.log" "$AG_LOGS/audit.err"
+            exit "$AG_FAIL"
           ) > "${{ runner.temp }}/ci-logs/audit-gen.log" 2>&1 &
           PID_AUDIT=$!
 
@@ -690,8 +766,24 @@ jobs:
           PID_WEB_CHECK=$!
 
           FAIL=0
+          APT_STAGE_OK=1
+          if [ -n "$PID_APT" ]; then
+            if wait "$PID_APT"; then
+              echo "apt_ready=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "::error::Linux apt dependency install failed"
+              FAIL=1
+              APT_STAGE_OK=0
+            fi
+          fi
+          PID_DOCTOR=""
+          if [ "$APT_STAGE_OK" -eq 1 ]; then
+            python3 scripts/invar doctor --json > "${{ runner.temp }}/ci-logs/doctor.log" 2>&1 &
+            PID_DOCTOR=$!
+          fi
+
           wait "$PID_AUDIT" || {
-            echo "::error::Doctor / check-generated / static audit failed"
+            echo "::error::check-generated / static audit failed"
             if [ -s "$CI_JSON_DIR/audit.json" ]; then
               echo "=== audit.json ==="
               cat "$CI_JSON_DIR/audit.json"
@@ -716,8 +808,19 @@ jobs:
             FAIL=1
           }
           wait "$PID_WEB_JAVA" || { echo "::error::Web/Java checks failed"; FAIL=1; }
+          if [ -n "$PID_DOCTOR" ]; then
+            wait "$PID_DOCTOR" || { echo "::error::invar doctor failed"; FAIL=1; }
+          fi
 
-          echo "=== Doctor, check-generated & static audit ==="
+          if [ -n "$PID_APT" ] && [ -f "${{ runner.temp }}/ci-logs/apt.log" ]; then
+            echo "=== Linux apt dependencies ==="
+            cat "${{ runner.temp }}/ci-logs/apt.log"
+          fi
+          if [ -f "${{ runner.temp }}/ci-logs/doctor.log" ]; then
+            echo "=== invar doctor ==="
+            cat "${{ runner.temp }}/ci-logs/doctor.log"
+          fi
+          echo "=== check-generated & static audit ==="
           cat "${{ runner.temp }}/ci-logs/audit-gen.log"
           echo "=== Workspace type-check ==="
           cat "${{ runner.temp }}/ci-logs/ws-check.log"
@@ -729,27 +832,22 @@ jobs:
           cat "${{ runner.temp }}/ci-logs/web-java.log"
           exit "$FAIL"
 
-      - name: Run unit tests (manifest-discovered, including host & film)
-        run: |
-          set -euo pipefail
-          python3 scripts/invar test --json | tee "$CI_JSON_DIR/ws_test.json"
-
-      - name: Save pion CAS cache (workspace checkpoint)
-        if: ${{ !startsWith(steps.cas-cache.outputs.cache-matched-key, format('{0}-', steps.pion-env.outputs.cas_base)) }}
+      - name: Save Linux apt .deb cache
+        if: ${{ !cancelled() && steps.apt-cache.outputs.cache-hit != 'true' && (steps.linux-boot.outputs.apt_ready == 'true' || steps.linux-stage1.outputs.apt_ready == 'true') }}
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
-          path: ${{ runner.temp }}/pion-cas
-          key: ${{ steps.pion-env.outputs.cas_base }}-ws-${{ github.run_id }}-${{ github.run_attempt }}
+          path: /tmp/apt-debs
+          key: linux-apt-debs-v2-${{ steps.job-meta.outputs.os_fp }}-gtk4-soup3-epoxy-mesa-ffmpeg
 
-      - name: WebAssembly showcase, invar CLI E2E, MT stress & Linux host (parallel)
+      - name: Run unit tests, Linux host & MT stress (parallel)
         run: |
           set -euo pipefail
           (
             set -euo pipefail
-            SECONDS=0; trap 'echo "mt-stress ${SECONDS}s rc=$?" >> "$RUNNER_TEMP/timings.txt"' EXIT
-            RUNS=3 bash examples/worker_app/scripts/verify-mt.sh
-          ) > "${{ runner.temp }}/ci-logs/mt-stress.log" 2>&1 &
-          PID_MT=$!
+            SECONDS=0; trap 'echo "ws-test ${SECONDS}s rc=$?" >> "$RUNNER_TEMP/timings.txt"' EXIT
+            python3 scripts/invar test --json > "$CI_JSON_DIR/ws_test.json" 2> "${{ runner.temp }}/ci-logs/ws-test.err"
+          ) &
+          PID_WS_TEST=$!
 
           (
             set -euo pipefail
@@ -760,25 +858,39 @@ jobs:
 
           (
             set -euo pipefail
-            SECONDS=0; trap 'echo "cli-e2e ${SECONDS}s rc=$?" >> "$RUNNER_TEMP/timings.txt"' EXIT
-            INVAR_CLI_TEST_AUDIT_JSON="$CI_JSON_DIR/audit.json" \
-            INVAR_CLI_TEST_WS_CHECK_JSON="$CI_JSON_DIR/ws_check.json" \
-            INVAR_CLI_TEST_WS_TEST_JSON="$CI_JSON_DIR/ws_test.json" \
-            INVAR_CLI_TEST_WEB_CHECK_JSON="$CI_JSON_DIR/web_check.json" \
-            INVAR_CLI_TEST_LG_WASM="$CI_JSON_DIR/lg_web.wasm" \
-              bash scripts/test-invar-cli.sh
-          ) &
-          PID_CLI=$!
+            SECONDS=0; trap 'echo "mt-stress ${SECONDS}s rc=$?" >> "$RUNNER_TEMP/timings.txt"' EXIT
+            RUNS=3 bash examples/worker_app/scripts/verify-mt.sh
+          ) > "${{ runner.temp }}/ci-logs/mt-stress.log" 2>&1 &
+          PID_MT=$!
 
           FAIL=0
-          wait "$PID_CLI" || { echo "::error::invar CLI E2E (incl. web check) failed"; FAIL=1; }
-          wait "$PID_MT" || { echo "::error::MT stress failed"; FAIL=1; }
+          wait "$PID_WS_TEST" || { echo "::error::Workspace unit tests failed"; FAIL=1; }
           wait "$PID_HOST" || { echo "::error::Linux host check failed"; FAIL=1; }
-          echo "=== MT stress ==="
-          cat "${{ runner.temp }}/ci-logs/mt-stress.log"
+          wait "$PID_MT" || { echo "::error::MT stress failed"; FAIL=1; }
+
+          echo "=== Workspace unit tests ==="
+          if [ -s "$CI_JSON_DIR/ws_test.json" ]; then
+            cat "$CI_JSON_DIR/ws_test.json"
+          fi
+          if [ -s "${{ runner.temp }}/ci-logs/ws-test.err" ]; then
+            cat "${{ runner.temp }}/ci-logs/ws-test.err"
+          fi
           echo "=== Linux host check ==="
           cat "${{ runner.temp }}/ci-logs/linux-host.log"
+          echo "=== MT stress ==="
+          cat "${{ runner.temp }}/ci-logs/mt-stress.log"
           exit "$FAIL"
+
+      - name: invar CLI E2E (parallel)
+        run: |
+          set -euo pipefail
+          SECONDS=0; trap 'echo "cli-e2e ${SECONDS}s rc=$?" >> "$RUNNER_TEMP/timings.txt"' EXIT
+          INVAR_CLI_TEST_AUDIT_JSON="$CI_JSON_DIR/audit.json" \
+          INVAR_CLI_TEST_WS_CHECK_JSON="$CI_JSON_DIR/ws_check.json" \
+          INVAR_CLI_TEST_WS_TEST_JSON="$CI_JSON_DIR/ws_test.json" \
+          INVAR_CLI_TEST_WEB_CHECK_JSON="$CI_JSON_DIR/web_check.json" \
+          INVAR_CLI_TEST_LG_WASM="$CI_JSON_DIR/lg_web.wasm" \
+            bash scripts/test-invar-cli.sh
 
       - name: Save pion CAS cache
         if: ${{ !startsWith(steps.cas-cache.outputs.cache-matched-key, format('{0}-full-', steps.pion-env.outputs.cas_base)) }}
