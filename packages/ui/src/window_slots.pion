@@ -112,11 +112,8 @@ pub fn windows_here() -> Bool {
   window_tree_maker.v is Some(_) && hostapi::windows_in_process()
 }
 
-///|
-/// A window of this run opened beside its first for `what` (windows_here): its id, 0 where none opened. Its tree is
-/// made as its first frame is drawn, by what set_window_tree said.
-pub fn window_open_here(what : String) -> Int {
-  match window_lifecycle_guard_error("window_open_here") {
+fn window_open_register(open_arg : String, shows : String, caller : String) -> Int {
+  match window_lifecycle_guard_error(caller) {
     Some(msg) => {
       let _ : Unit = halt::saying(msg)
     }
@@ -124,7 +121,7 @@ pub fn window_open_here(what : String) -> Int {
   }
   guard windows_here() else { return 0 }
   let open_epoch = ui_ctx_epoch.v
-  let wid = hostapi::window_open_id(what)
+  let wid = hostapi::window_open_id(open_arg)
   if wid <= 0 {
     return wid
   }
@@ -135,85 +132,15 @@ pub fn window_open_here(what : String) -> Int {
   window_open_seq.v = window_open_seq.v + 1
   let open_gen = window_open_seq.v
   window_live_gen[wid] = open_gen
-  let closed_during_open : mbt_compat::Ref[Bool] = mbt_compat::ref_new(false)
-  match window_opening_closed.get(wid) {
-    Some(arr) => arr.push((open_gen, closed_during_open))
-    None => window_opening_closed[wid] = [(open_gen, closed_during_open)]
-  }
-  let mut failed = false
-  windows_beside.set(wid, what)
-  match window_tree_maker.v {
-    Some(make_for) => {
-      let mut body_ran = false
-      in_window(wid, fn() -> Unit {
-        body_ran = true
-        let builder = make_for(wid, what)
-        if ui_ctx_epoch.v != open_epoch || closed_during_open.v {
-          failed = true
-          return
-        }
-        let tree = view_build_tree(builder)
-        if ui_ctx_epoch.v != open_epoch {
-          let saved_open_slot = window_opening_saved_slot.get(open_gen)
-          window_opening_saved_slot.remove(open_gen)
-          dispose_detached_tree(wid, open_gen, tree, saved_open_slot)
-          failed = true
-          return
-        }
-        if closed_during_open.v {
-          let prev_disp = disposing_window_instance.v
-          disposing_window_instance.v = Some((wid, open_gen))
-          disposing_window_detached[open_gen] = window_host_detached.v
-          tree.dispose()
-          disposing_window_instance.v = prev_disp
-          disposing_window_detached.remove(open_gen)
-          disposing_window_slots.remove(open_gen)
-          failed = true
-          return
-        }
-        view_wire_tree(tree, wid)
-        window_trees.set(wid, tree)
-        { let __mbt_r = g_view; __mbt_r.v = (match window_tree_around.v {
-          Some(f) => f
-          Option::None => old_frame
-        }) }
-        old_around.v = window_tree_around.v is Some(_)
-      })
-      if !body_ran || ui_ctx_epoch.v != open_epoch || closed_during_open.v {
-        failed = true
-      }
-    }
-    Option::None => ()
-  }
-  match window_opening_closed.get(wid) {
-    Some(arr) => {
-      let kept : Array[(Int, mbt_compat::Ref[Bool])] = []
-      for entry in arr {
-        if entry.0 != open_gen {
-          kept.push(entry)
-        }
-      }
-      if kept.length() == 0 {
-        window_opening_closed.remove(wid)
-      } else {
-        window_opening_closed[wid] = kept
-      }
-    }
-    None => ()
-  }
-  window_opening_saved_slot.remove(open_gen)
-  if failed {
-    if ui_ctx_epoch.v == open_epoch && window_gen_is(wid, open_gen) {
-      window_live_gen.remove(wid)
-      windows_beside.remove(wid)
-      window_slots.remove(wid)
-    }
-    if !closed_during_open.v {
-      hostapi::window_close_id(wid)
-    }
-    return 0
-  }
+  windows_beside.set(wid, shows)
   wid
+}
+
+///|
+/// A window of this run opened beside its first for `what` (windows_here): its id, 0 where none opened. Its tree is
+/// made as its first frame is drawn, by what set_window_tree said.
+pub fn window_open_here(what : String) -> Int {
+  window_open_register(what, what, "window_open_here")
 }
 
 ///|
@@ -286,13 +213,9 @@ pub fn WindowSpec::to_json_string(self : WindowSpec) -> String {
 /// shows (set_window_tree's maker, window_shows) is the spec's `what`, or the spec itself as the host was told it where
 /// it says none.
 pub fn window_open_spec(spec : WindowSpec) -> Int {
-  guard windows_here() else { return 0 }
   let said = spec.to_json_string()
-  let wid = hostapi::window_open_id(said)
-  if wid > 0 {
-    windows_beside.set(wid, if spec.what != "" { spec.what } else { said })
-  }
-  wid
+  let shows = if spec.what != "" { spec.what } else { said }
+  window_open_register(said, shows, "window_open_spec")
 }
 
 ///|

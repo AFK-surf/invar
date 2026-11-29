@@ -643,7 +643,7 @@ test "phase1 rect_of and tap_text: words, runs, field, visibility filtering, unc
   debug_assert(p1_opt_rect_near(t.rect_of("ClippedOut"), 350.0, 140.0, 60.0, 30.0), "rect_of returns unclipped rect even for clipped-out child")
   match t.shown_of("ClippedOut") {
     Some((_, _, sw, sh)) => debug_assert(sw == 0.0 || sh == 0.0, "shown_of reports zero visible size for ClippedOut")
-    Option::None => ()
+    Option::None => debug_assert(false, "shown_of must return Some with zero visible size for ClippedOut")
   }
   // Partially clipped returns UNCLIPPED (350, 200, 100, 40) even though viewport width is 400
   debug_assert(p1_opt_rect_near(t.rect_of("HalfEdge"), 350.0, 200.0, 100.0, 40.0), "partially clipped must return unclipped rect")
