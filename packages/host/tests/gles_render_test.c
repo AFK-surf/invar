@@ -1196,7 +1196,7 @@ int main(void) {
     gl_present(sc, 5, bg[0], bg[1], bg[2]);
     for (int i = 0; i < MB_GLASS_SLOTS; i++) CHECK(slots[i].valid == 0);
     CHECK(pictures_missing == 1);
-    while (glGetError() != GL_NO_ERROR) {}
+    for (int i = 0; i < 16 && glGetError() != GL_NO_ERROR; i++) {}
 
     target_fb = test_fb;
     glDeleteFramebuffers(1, &bad_fb);

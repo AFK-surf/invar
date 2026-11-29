@@ -2287,8 +2287,7 @@ static int gl_atlas_pages(int colour, int n) {
   GLuint *tex = c ? &catlas : &atlas;
   if (n == gl_atlas_have[c]) return 1;
   if (n < 1) return 0;
-  while (glGetError() != GL_NO_ERROR) {
-  }
+  for (int i = 0; i < 16 && glGetError() != GL_NO_ERROR; i++) {}
   GLuint t = gl_atlas_make(c, n);
   if (glGetError() != GL_NO_ERROR) {
     glDeleteTextures(1, &t);
@@ -2979,7 +2978,12 @@ static int blur_into(const Grab *m, level *out) {
     glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
     return 0;
   }
-  for (int i = 0; i < 16 && glGetError() != GL_NO_ERROR; i++) {}
+  GLenum pre_err = GL_NO_ERROR;
+  for (int i = 0; i < 16 && (pre_err = glGetError()) != GL_NO_ERROR; i++) {}
+  if (pre_err != GL_NO_ERROR) {
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
+    return 0;
+  }
   glBindFramebuffer(GL_DRAW_FRAMEBUFFER, raw_copy ? out->fb : lv[0].fb);
 #ifdef GL_ES_VERSION_3_0
   {
