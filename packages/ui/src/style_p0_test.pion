@@ -534,10 +534,133 @@ test "p0-2a: secondary dark window callbacks and offscreen tree retain owner the
   dark_sig.set(true)
   debug_assert(layout_runs.v == 1, "theme change must not re-trigger untracked layout helpers")
 
+  dark_sig.set(false)
+  debug_assert(layout_runs.v == 1, "theme change back must not re-trigger untracked layout helpers")
+
+  // ...and sample the window's narrowness untracked too: neither turning the narrow policy on nor a resize across
+  // the narrow threshold re-runs them, while style_words/style_ink keep following both.
+  // style_words and style_ink each in an effect of its own, so neither hides the other losing its subscription.
+  let look_runs = signals::ref_new(0)
+  let stop_look = signals::effect(fn() {
+    let _ = style_words(st)
+    look_runs.v = look_runs.v + 1
+  })
+  let ink_runs = signals::ref_new(0)
+  let inks : Array[Int64] = []
+  let stop_ink = signals::effect(fn() {
+    inks.push(style_ink(st))
+    ink_runs.v = ink_runs.v + 1
+  })
+  let light_fg = Theme::light().fg
+  debug_assert(look_runs.v == 1 && ink_runs.v == 1, "tracked look/ink effects run once initially")
+  set_narrow_enabled(true)
+  debug_assert(layout_runs.v == 1, "narrow policy change must not re-trigger untracked layout helpers")
+  debug_assert(look_runs.v == 2, "narrow policy change re-triggers style_words: \{look_runs.v}")
+  debug_assert(ink_runs.v == 2 && inks[1] == light_fg, "narrow policy change re-triggers style_ink: \{ink_runs.v}")
+  debug_assert(!tree_narrow(), "1000px main window is wide")
+
+  // Registered with the narrow policy on, so the old tracked tree_narrow() would read the window's width here.
+  let layout_enabled_runs = signals::ref_new(0)
+  let stop_layout_enabled = signals::effect(fn() {
+    let _ = style_cut(st)
+    let _ = style_fills(st)
+    let _ = style_tabular(st)
+    let _ = style_centered(st)
+    layout_enabled_runs.v = layout_enabled_runs.v + 1
+  })
+  debug_assert(layout_enabled_runs.v == 1, "layout effect with narrow policy on runs once initially")
+
+  w0.resize(400.0, 600.0)
+  debug_assert(tree_narrow(), "400px main window is narrow")
+  debug_assert(layout_runs.v == 1, "resize into narrow must not re-trigger untracked layout helpers")
+  debug_assert(layout_enabled_runs.v == 1, "resize into narrow must not re-trigger layout helpers (policy on)")
+  debug_assert(look_runs.v == 3, "resize into narrow re-triggers style_words: \{look_runs.v}")
+  debug_assert(ink_runs.v == 3 && inks[2] == light_fg, "resize into narrow re-triggers style_ink: \{ink_runs.v}")
+  debug_assert(style_cut(st) && !style_fills(st), "layout helpers sample narrow when called again")
+  w0.resize(1000.0, 600.0)
+  debug_assert(!tree_narrow(), "1000px main window is wide again")
+  debug_assert(layout_runs.v == 1, "resize back to wide must not re-trigger untracked layout helpers")
+  debug_assert(layout_enabled_runs.v == 1, "resize back to wide must not re-trigger layout helpers (policy on)")
+  debug_assert(look_runs.v == 4, "resize back to wide re-triggers style_words: \{look_runs.v}")
+  debug_assert(ink_runs.v == 4 && inks[3] == light_fg, "resize back to wide re-triggers style_ink: \{ink_runs.v}")
+  debug_assert(!style_cut(st) && style_fills(st), "layout helpers sample wide when called again")
+
+  // The theme turning dark re-runs style_ink with the dark patch's color, never the layout helpers.
+  dark_sig.set(true)
+  debug_assert(ink_runs.v == 5 && inks[4] == Theme::dark().accent, "dark theme re-triggers style_ink with accent: \{ink_runs.v}")
+  debug_assert(layout_runs.v == 1 && layout_enabled_runs.v == 1, "dark theme must not re-trigger layout helpers")
+
+  stop_layout_enabled()
+  stop_ink()
+  stop_look()
   stop_layout()
   (stop.v)()
   off.dispose()
   clear_tree_theme()
   w0.dispose()
+  let _ = windows_reset()
+}
+
+test "p0-2a: layout-time style helpers read narrow and theme untracked while a box is made (strict read)" {
+  let _ = windows_reset()
+  let st = text_style(
+    w=Len::Full,
+    weight=Weight::Normal,
+    tabular=false,
+    narrow=text_patch(w=Len::Cut, weight=Weight::Bold, center=true, tabular=true),
+  )
+  let helpers = fn() -> String {
+    "\{style_cut(st)}/\{style_fills(st)}/\{p0_2a_bool_eq(style_tabular(st), true)}/\{style_centered(st)}"
+  }
+  let narrow_helpers = "true/false/true/true"
+  let wide_helpers = "false/true/false/false"
+  // A box of the root is made with read diagnostics on: a reactive read in it is a [STRICT_READ_UNTRACKED] fault.
+  let first : Array[(Bool, String)] = []
+  // A box shown once the window is laid out at its size samples its narrowness (a structure makes it untracked).
+  let later : Array[String] = []
+  let open = signals::signal(false)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.box(fn(b : view::View) {
+        first.push((signals::untracked(fn() { tree_narrow() }), helpers()))
+        let _ = b.words(view::Live::By(fn() { "w\{style_words(st).weight}" }))
+      })
+      root.show(fn() { open.get() }, fn(slot : view::View) {
+        let _ = slot.box(fn(_ : view::View) { later.push(helpers()) })
+      })
+    },
+    w=400.0,
+    h=300.0,
+    theme=fn() { Theme::light() },
+    begun=fn() {
+      set_narrow_enabled(true)
+      set_narrow_below(700.0)
+    },
+  )
+  t.frame()
+  let faults = t.untracked_read_faults().join(" | ")
+  debug_assert(faults == "", "layout-time helpers must not read untracked as the box is made: \{faults}")
+  debug_assert(first.length() == 1, "root box made once: \{first.length()}")
+  let (narrow_then, said_then) = first[0]
+  let want_then = if narrow_then { narrow_helpers } else { wide_helpers }
+  debug_assert(said_then == want_then, "helpers follow the narrowness sampled as the box is made: \{said_then}")
+  debug_assert(tree_narrow(), "400px window is narrow")
+  debug_assert(t.find("w700") is Some(_), "narrow style_words drawn at 400px")
+
+  open.set(true)
+  t.frame()
+  let later_said = later.join(",")
+  debug_assert(later_said == narrow_helpers, "helpers sample narrow at 400px: \{later_said}")
+
+  // style_words still follows the window's narrowness; neither box is made again for it.
+  t.resize(1000.0, 300.0)
+  t.frame()
+  debug_assert(t.find("w400") is Some(_), "wide style_words drawn at 1000px")
+  debug_assert(first.length() == 1 && later.length() == 1, "boxes made once: \{first.length()}, \{later.length()}")
+  debug_assert(t.untracked_read_faults().length() == 0, "no untracked reads after resize")
+
+  t.dispose()
+  clear_tree_theme()
+  set_narrow_enabled(false)
   let _ = windows_reset()
 }
