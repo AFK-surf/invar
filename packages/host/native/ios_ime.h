@@ -1,5 +1,7 @@
-// iOS soft keyboard responder and marked-text transitions (ios_app.m, scripts/ios_ime_test.m).
-// Keeps UIKit firstResponder synchronized with MBView.imeActive and clears marked composition before resigning.
+// iOS soft keyboard responder and marked-text transitions (ios_app.m, packages/host/tests/ios_ime_test.m).
+// Keeps UIKit firstResponder synchronized with MBView.imeActive, clears marked composition before resigning, and
+// distinguishes user dismissal of a settled on-screen soft keyboard from off-screen / hardware-keyboard / Continuity
+// WillHide notifications (such as macOS iPhone Mirroring).
 
 @protocol MBImeDelegate <NSObject>
 - (void)textWillChange:(id)textInput;
@@ -10,6 +12,7 @@
 
 @protocol MBImeView <NSObject>
 @property(nonatomic) BOOL imeActive;
+@property(nonatomic) BOOL kbShown;
 @property(nonatomic) CGRect caretRect;
 @property(nonatomic) NSRange marked;
 @property(nonatomic, copy) NSString *doc;
@@ -49,7 +52,9 @@ static inline BOOL mb_ime_can_become_first_responder(id<MBImeView> v) {
 }
 
 static inline void mb_ime_resign_if_idle(id<MBImeView> v) {
-  if (!v || v.imeActive || !v.isFirstResponder) return;
+  if (!v || v.imeActive) return;
+  v.kbShown = NO;
+  if (!v.isFirstResponder) return;
   if (v.marked.location != NSNotFound) {
     NSString *doc = v.doc ?: @"";
     mb_ime_clear_marked(v, doc, mb_ime_clamp_sel(doc, (NSInteger)v.sel.location, (NSInteger)(v.sel.location + v.sel.length)));
@@ -81,6 +86,56 @@ static inline void mb_ime_set(id<MBImeView> v, BOOL active, CGRect caret, NSStri
       [d selectionDidChange:v];
     }
   }
+  if (!v.imeActive || !was) v.kbShown = NO;
   if (v.imeActive && !was) [v becomeFirstResponder];
   if (!v.imeActive && (was || v.isFirstResponder)) [v resignFirstResponder];
+}
+
+// Minimum height (in points) above the bottom safe area for a docked keyboard frame to count as a full on-screen
+// software keyboard rather than an off-screen frame or a hardware-keyboard shortcut bar (~35-69 pt).
+#define MB_IME_SOFT_KB_MIN_OVER 120.0
+
+// Whether `kbInRoot` (in the root view's coordinates) is a docked on-screen software keyboard covering the foot of
+// `rootBounds` above `safeBottom` (not empty, off-screen, beside the window, floating, or a compact shortcut bar).
+static inline BOOL mb_ime_frame_covers_foot(CGRect kbInRoot, CGRect rootBounds, CGFloat safeBottom) {
+  if (rootBounds.size.width <= 0.0 || rootBounds.size.height <= 0.0) return NO;
+  if (CGRectIsNull(kbInRoot) || CGRectIsEmpty(kbInRoot) || CGRectIsInfinite(kbInRoot)) return NO;
+  if (CGRectGetMaxX(kbInRoot) <= CGRectGetMinX(rootBounds) + 1.0 ||
+      CGRectGetMinX(kbInRoot) >= CGRectGetMaxX(rootBounds) - 1.0)
+    return NO;
+  CGFloat foot = CGRectGetMaxY(rootBounds);
+  if (CGRectGetMaxY(kbInRoot) < foot - 1.0) return NO;
+  CGFloat over = foot - CGRectGetMinY(kbInRoot) - MAX(0.0, safeBottom);
+  return over >= MB_IME_SOFT_KB_MIN_OVER;
+}
+
+// Record where the keyboard settled (`UIKeyboardDidShowNotification`, `UIKeyboardDidChangeFrameNotification`).
+static inline void mb_ime_keyboard_settled(id<MBImeView> v, BOOL isLocal, CGRect endInRoot, CGRect rootBounds,
+                                           CGFloat safeBottom) {
+  if (!v || !isLocal) return;
+  v.kbShown = v.imeActive && mb_ime_frame_covers_foot(endInRoot, rootBounds, safeBottom);
+}
+
+// Clear soft-keyboard shown tracking when a physical key is pressed or a hardware keyboard connects, so UIKit
+// subsequently hiding the on-screen soft keyboard keeps the active field focused.
+static inline void mb_ime_hardware_key_active(id<MBImeView> v) {
+  if (v) v.kbShown = NO;
+}
+
+// Handle `UIKeyboardWillHideNotification`: clears `kbShown` (for local transitions) and returns YES only when a
+// settled on-screen software keyboard was dismissed off the bottom of `rootBounds` by the person while no hardware
+// keyboard is attached and the app is active in front with no presented controller.
+static inline BOOL mb_ime_should_blur_on_keyboard_hide(id<MBImeView> v, BOOL isLocal, BOOL keyCatching, BOOL appActive,
+                                                       BOOL hasPresentedController, BOOL hasHardwareKeyboard,
+                                                       CGRect beginInRoot, CGRect endInRoot, CGRect rootBounds,
+                                                       CGFloat safeBottom) {
+  if (!v || !isLocal) return NO;
+  BOOL wasShown = v.kbShown;
+  v.kbShown = NO;
+  if (!wasShown || !v.imeActive || keyCatching || !appActive || hasPresentedController || !v.isFirstResponder) return NO;
+  if (hasHardwareKeyboard) return NO;
+  if (!mb_ime_frame_covers_foot(beginInRoot, rootBounds, safeBottom)) return NO;
+  if (CGRectIsNull(endInRoot) || CGRectIsInfinite(endInRoot) || CGRectEqualToRect(endInRoot, CGRectZero)) return NO;
+  if (mb_ime_frame_covers_foot(endInRoot, rootBounds, safeBottom)) return NO;
+  return CGRectGetMinY(endInRoot) >= CGRectGetMaxY(rootBounds) - 1.0;
 }

@@ -2346,6 +2346,24 @@ pub fn Tester::lines_of(self : Tester, s : String) -> Array[String] {
       let found : mbt_compat::Ref[Option[Array[String]]] = mbt_compat::ref_new(None)
       tree.each_drawn(fn(d, _, _, alpha) {
         guard found.v is Option::None && d.bones == 0L && alpha > 0.0 && d.words.contains(s) else { return }
+        if !d.runs.is_empty() {
+          let (_, lay, _) = view_runs_laid(
+            d.runs,
+            d.words_look,
+            d.runs_look,
+            d.w,
+            tree.words_scale_of(d.id),
+            kept=d.words_breaks,
+            tabular=d.words_tabular,
+          )
+          found.v = Some(
+            mbt_compat::arr_makei(lay.line_count(), fn(l) {
+              let (a, b) = lay.line_range(l)
+              mbt_compat::str_unsafe_substring(lay.text, start=a, end=b)
+            }),
+          )
+          return
+        }
         let shown = d.words_drawn.unwrap_or(d.words)
         if shown == "" {
           found.v = Some([])
