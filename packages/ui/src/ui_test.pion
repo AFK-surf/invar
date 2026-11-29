@@ -660,10 +660,15 @@ test "28 view_frame presents theme background RGB to hostapi::present" {
   t.dispose()
 }
 
-test "29 view_key dispatches Keymap binding before catch-all node on_key" {
+test "29 view_key dispatches node on_key before Keymap action and falls through when declined" {
   let action_fired : signals::Ref[String] = ref_new("")
-  let fallback_codes : Array[Int] = []
+  let panel_keys : Array[Int] = []
   let km = view::Keymap::new([
+    view::Binding::{
+      keys: [view::Stroke::{ code: key_escape, mods: 0 }],
+      action: "global.escape",
+      when: view::Always,
+    },
     view::Binding::{
       keys: [view::Stroke::{ code: 107, mods: mod_cmd }],
       action: "palette.open",
@@ -672,22 +677,30 @@ test "29 view_key dispatches Keymap binding before catch-all node on_key" {
   ])
   let t = Tester::tree(fn(root : view::View) {
     let _ = root.keymap(view::Live::Is(km))
+    .on_action("global.escape", fn(a : view::ActionAt) {
+      action_fired.v = a.action
+      true
+    })
     .on_action("palette.open", fn(a : view::ActionAt) {
       action_fired.v = a.action
       true
     })
     .on_key(fn(k : view::Key) {
-      fallback_codes.push(k.code)
-      true
+      if k.code == key_escape {
+        panel_keys.push(k.code)
+        true
+      } else {
+        false
+      }
     })
   })
-  // Same key listened by both Keymap and catch-all on_key -> Keymap wins
-  t.key(107, mods=mod_cmd)
-  debug_assert(action_fired.v == "palette.open", "Keymap action fired before catch-all on_key")
-  debug_assert(fallback_codes.length() == 0, "catch-all on_key must not receive Keymap-handled key")
-  // Unbound key falls through to on_key
+  // Node on_key taking Escape wins over fallback Keymap action on the same key
   t.key(key_escape)
-  debug_assert(fallback_codes.length() == 1 && fallback_codes[0] == key_escape, "unbound key falls through to on_key")
+  debug_assert(panel_keys.length() == 1 && panel_keys[0] == key_escape, "node on_key handled Escape before Keymap")
+  debug_assert(action_fired.v == "", "Keymap must not steal key already handled by node on_key")
+  // Key declined by on_key falls through to Keymap action
+  t.key(107, mods=mod_cmd)
+  debug_assert(action_fired.v == "palette.open", "declined key fell through to Keymap action")
   t.dispose()
 }
 
@@ -4755,30 +4768,64 @@ test "view_key dispatches focused context-scoped keymap bindings before Field::h
   t.dispose()
 }
 
-test "view_key preserves multiline Field editing keys despite ancestor context bindings" {
+test "view_key Field contract: Always and Not(Field) yield to editing, while explicit In(X) dispatches before Field" {
   let app_hits = ref_new(0)
+  let app_scoped_bs = ref_new(0)
+  let offers_down = ref_new(0)
+  let offers_take = ref_new(0)
+  let submitted = ref_new(0)
+  let app_scoped_open = signals::signal(false)
+  let offers_open = signals::signal(false)
   let multi_fld = Field::new(text="ab\ncd")
   let km = view::Keymap::new([
-    view::Binding::{ keys: [view::Stroke::{ code: key_code_down, mods: 0 }], action: "app.down", when: view::KeyWhen::In("App") },
-    view::Binding::{ keys: [view::Stroke::{ code: key_code_backspace, mods: 0 }], action: "app.bs", when: view::KeyWhen::In("App") },
+    view::Binding::{ keys: [view::Stroke::{ code: key_code_down, mods: 0 }], action: "app.down", when: view::KeyWhen::Always },
+    view::Binding::{
+      keys: [view::Stroke::{ code: key_code_backspace, mods: 0 }],
+      action: "app.bs",
+      when: view::KeyWhen::All([view::KeyWhen::In("App"), view::KeyWhen::Not(view::KeyWhen::In("Field"))]),
+    },
+    view::Binding::{
+      keys: [view::Stroke::{ code: key_code_backspace, mods: 0 }],
+      action: "app.scoped_bs",
+      when: view::KeyWhen::In("App"),
+    },
+    view::Binding::{ keys: [view::Stroke::{ code: key_code_down, mods: 0 }], action: "offers.down", when: view::KeyWhen::In("Offers") },
+    view::Binding::{ keys: [view::Stroke::{ code: key_code_enter, mods: 0 }], action: "offers.take", when: view::KeyWhen::In("Offers") },
   ])
   let t = Tester::tree(fn(root : view::View) {
     let _ = root.keymap(view::Live::Is(km)).key_context("App")
       .on_action("app.down", fn(_a : view::ActionAt) { app_hits.v = app_hits.v + 1; true })
       .on_action("app.bs", fn(_a : view::ActionAt) { app_hits.v = app_hits.v + 100; true })
+      .on_action("app.scoped_bs", fn(_a : view::ActionAt) { app_scoped_bs.v = app_scoped_bs.v + 1; true }, can=fn() { app_scoped_open.get() })
     let _ = root.box(fn(mw : view::View) {
       let _ = mw.width(view::Live::Is(Some(300.0))).height(view::Live::Is(Some(120.0)))
-      let _ = field(mw, multi_fld, label="Multi Field", max_lines=5)
+        .key_context("Offers")
+        .on_action("offers.down", fn(_a : view::ActionAt) { offers_down.v = offers_down.v + 1; true }, can=fn() { offers_open.get() })
+        .on_action("offers.take", fn(_a : view::ActionAt) { offers_take.v = offers_take.v + 1; true }, can=fn() { offers_open.get() })
+      let _ = field(mw, multi_fld, label="Multi Field", max_lines=5, enter_sends=true, submitted=fn(_ : String) { submitted.v = submitted.v + 1 })
     })
   })
   multi_fld.focus()
   t.frame()
   multi_fld.pick(1, 1)
   t.key(key_code_down)
-  debug_assert(app_hits.v == 0 && multi_fld.selection().1 > 2, "multiline Field kept ArrowDown: app=\{app_hits.v} caret=\{multi_fld.selection().1}")
+  debug_assert(app_hits.v == 0 && offers_down.v == 0 && multi_fld.selection().1 > 2, "Always must not hijack multiline ArrowDown: app=\{app_hits.v} caret=\{multi_fld.selection().1}")
   multi_fld.pick(5, 5)
   t.key(key_code_backspace)
-  debug_assert(app_hits.v == 0 && multi_fld.text() == "ab\nc", "multiline Field kept Backspace: app=\{app_hits.v} text=\{multi_fld.text()}")
+  debug_assert(app_hits.v == 0 && app_scoped_bs.v == 0 && multi_fld.text() == "ab\nc", "All(App, Not(Field)) must not hijack Backspace: text=\{multi_fld.text()}")
+  // Positive contract: an explicit ancestor In("App") binding without Not(In("Field")) dispatches before Field::handle_key.
+  app_scoped_open.set(true)
+  t.draw()
+  t.key(key_code_backspace)
+  debug_assert(app_scoped_bs.v == 1 && multi_fld.text() == "ab\nc", "explicit In(\"App\") Backspace dispatches before Field: hits=\{app_scoped_bs.v} text=\{multi_fld.text()}")
+  app_scoped_open.set(false)
+  t.draw()
+  // When In("Offers") is active on the focus chain, ArrowDown and Enter dispatch to offers before Field submission.
+  offers_open.set(true)
+  t.draw()
+  t.key(key_code_down)
+  t.key(key_code_enter)
+  debug_assert(offers_down.v == 1 && offers_take.v == 1 && submitted.v == 0, "active In(\"Offers\") took ArrowDown/Enter without submitting: down=\{offers_down.v} take=\{offers_take.v} sub=\{submitted.v}")
   t.dispose()
 }
 

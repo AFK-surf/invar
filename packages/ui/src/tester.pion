@@ -39,7 +39,11 @@ pub struct Tester {
 /// run before), and as a Tester starts.
 pub fn run_let_go() -> Unit {
   made_forget()
-  let _ = view_forget_inner(window_zero_tree.v is Some(_) || replacing_app.v)
+  let has_app = window_zero_tree.v is Some(_) || replacing_app.v
+  let _ = view_forget_inner(
+    has_app,
+    preserve_primary_build=!has_app && primary_building_epochs.length() > 0,
+  )
   frame_watches_let_go()
   modifiers_said.v.set(0)
 }
