@@ -14,8 +14,16 @@
 #   3. Intra-package provenance uniformity: within each generated package, all non-test
 #      generated `.pion` files must share a single `source_commit`, a single `mbt2pion_commit`,
 #      and a single `abi-sha256` (exact-set ratcheted via BASELINE_PKG_SKEW; disabled under `--strict`).
-#   4. Zero `mbt2pion_abi.json` artifacts (files, dirs, or symlinks) anywhere in the repository
-#      (skipping `.git`, `target`, `node_modules`, `.pion`, and `build_*` directories).
+#   4. Bidirectional ABI sidecar contract (`packages/<pkg>/src/mbt2pion_abi.json`):
+#      - Every generated package must have a regular file (no symlink/dir) at
+#        `packages/<pkg>/src/mbt2pion_abi.json`; any `mbt2pion_abi.json` anywhere else
+#        in the repository (non-generated packages, package root, repo root, etc.) is forbidden.
+#      - Enforces schema_version == 2, publishable == true, exact package name, strict JSON
+#        (no duplicate keys), canonical payload ordering & SHA-256 == abi_sha256 == every
+#        non-test generated `.pion` file's `// abi-sha256:` header, bidirectional byte-exact
+#        `companion_files` parity with all non-test non-generated `.pion` files, exact
+#        `files_sha256` over all non-test generated `.pion` files (UTF-8 byte lengths),
+#        and public-repo brand/hygiene cleanliness (0 forbidden hits).
 #   5. Critical `INVAR-EXT` hook integrity guards: verifies required code anchors exist in
 #      comment-stripped host and UI source files (enabled by default and under `--strict`;
 #      pass `--skip-ext-guards` only for synthetic provenance-only fixtures).
@@ -25,6 +33,7 @@
 #
 # Usage:
 #   bash scripts/check-generated.sh [--root <dir>] [--strict] [--report-only] [--require-single-commit] [--skip-ext-guards] [--json]
+#   bash scripts/check-generated.sh [--root <dir>] --reseal <pkg>
 
 set -euo pipefail
 
@@ -34,6 +43,7 @@ REPORT_ONLY=0
 REQUIRE_SINGLE=0
 SKIP_EXT_GUARDS=0
 JSON_OUT=0
+RESEAL_PKG=""
 
 while [ "$#" -gt 0 ]; do
   case "$1" in
@@ -55,13 +65,25 @@ while [ "$#" -gt 0 ]; do
       ROOT_DIR="${1#--root=}"
       shift
       ;;
+    --reseal)
+      if [ "$#" -lt 2 ] || [ -z "$2" ]; then
+        echo "Missing package name for --reseal" >&2
+        exit 2
+      fi
+      RESEAL_PKG="$2"
+      shift 2
+      ;;
+    --reseal=*)
+      RESEAL_PKG="${1#--reseal=}"
+      shift
+      ;;
     --strict) STRICT=1; shift ;;
     --report-only) REPORT_ONLY=1; shift ;;
     --require-single-commit) REQUIRE_SINGLE=1; shift ;;
     --skip-ext-guards) SKIP_EXT_GUARDS=1; shift ;;
     --json) JSON_OUT=1; shift ;;
     -h|--help)
-      sed -n '2,27p' "$0"
+      awk 'NR>1 && /^#/{print; next} NR>1{exit}' "$0"
       exit 0
       ;;
     *)
@@ -76,10 +98,13 @@ if [ -z "$ROOT_DIR" ] || [ ! -d "$ROOT_DIR" ]; then
   exit 2
 fi
 
-python3 - "$ROOT_DIR" "$STRICT" "$REPORT_ONLY" "$REQUIRE_SINGLE" "$SKIP_EXT_GUARDS" "$JSON_OUT" <<'PY'
+python3 - "$ROOT_DIR" "$STRICT" "$REPORT_ONLY" "$REQUIRE_SINGLE" "$SKIP_EXT_GUARDS" "$JSON_OUT" "$RESEAL_PKG" <<'PY'
+import hashlib
 import json
 import os
 import re
+import shutil
+import subprocess
 import sys
 
 root = sys.argv[1]
@@ -88,6 +113,7 @@ report_only = sys.argv[3] == "1"
 require_single = sys.argv[4] == "1"
 skip_ext_guards = sys.argv[5] == "1"
 json_out = sys.argv[6] == "1"
+reseal_pkg = sys.argv[7]
 
 if not root or not os.path.isdir(root):
     print(f"Invalid --root directory: {root!r}", file=sys.stderr)
@@ -97,6 +123,695 @@ HEX40 = re.compile(r"^[0-9a-f]{40}$")
 HEX64 = re.compile(r"^[0-9a-f]{64}$")
 ALLOWED_HAND_EXACT = {"00_init_order.pion", "invar_ext.pion"}
 SKIP_WALK_DIRS = {".git", "target", "node_modules", ".pion"}
+ABI_HYGIENE_RE = re.compile(
+    "|".join([
+        "still" + r"\.?" + "fail",
+        "ui" + r"\." + "mon" + "oid",
+        r"\b" + "mon" + "oid" + r"\b",
+        r"\b" + "mb" + "ui" + r"\b",
+        "youdid" + r"\." + "wtf",
+        "dev" + r"\." + "mb" + "ui",
+        "lib" + "mb" + "ui",
+        "cue" + r"\." + "surf",
+        r"\." + "agents/" + "skills/",
+        r"/(?:Users|home|data/station)/",
+    ]),
+    re.IGNORECASE,
+)
+
+def sha256_bytes(b: bytes) -> str:
+    return hashlib.sha256(b).hexdigest()
+
+def is_abi_library_pion(rel_path: str) -> bool:
+    # Exact match of tools/mbt2pion/src/abi.pion:is_abi_library_pion
+    return rel_path.endswith(".pion") and not rel_path.endswith("_test.pion")
+
+def is_valid_companion_name(name: str) -> bool:
+    if not name or not is_abi_library_pion(name):
+        return False
+    if "/" in name or "\\" in name or ".." in name or name == ".":
+        return False
+    return True
+
+def extract_header_abi_sha256(content: str):
+    # Exact match of tools/mbt2pion/src/abi.pion:extract_header_abi_sha256
+    prefix = "// abi-sha256: "
+    for raw in content.split("\n"):
+        ln = raw.strip()
+        if not ln:
+            continue
+        if not ln.startswith("//"):
+            break
+        if ln.startswith(prefix):
+            return ln[len(prefix):].strip()
+    return None
+
+def pion_json_stringify(val) -> str:
+    # Byte-for-byte match of std/json/json.pion:stringify
+    if val is None:
+        return "null"
+    if type(val) is bool:
+        return "true" if val else "false"
+    if type(val) is int:
+        return str(val)
+    if type(val) is float:
+        raise ValueError("unexpected float in ABI payload")
+    if isinstance(val, str):
+        out = ['"']
+        for ch in val:
+            o = ord(ch)
+            if o == 34:
+                out.append('\\"')
+            elif o == 92:
+                out.append('\\\\')
+            elif o == 10:
+                out.append('\\n')
+            elif o == 13:
+                out.append('\\r')
+            elif o == 9:
+                out.append('\\t')
+            elif o == 8:
+                out.append('\\b')
+            elif o == 12:
+                out.append('\\f')
+            elif o < 0x20:
+                out.append(f'\\u00{o:02x}')
+            else:
+                out.append(ch)
+        out.append('"')
+        return "".join(out)
+    if isinstance(val, list):
+        return "[" + ",".join(pion_json_stringify(x) for x in val) + "]"
+    if isinstance(val, dict):
+        return "{" + ",".join(
+            f"{pion_json_stringify(k)}:{pion_json_stringify(v)}"
+            for k, v in val.items()
+        ) + "}"
+    raise ValueError(f"unsupported JSON value type: {type(val).__name__}")
+
+def parse_json_no_dup_keys(raw: str):
+    def _hook(pairs):
+        d = {}
+        for k, v in pairs:
+            if k in d:
+                raise ValueError(f"duplicate JSON key: {k!r}")
+            d[k] = v
+        return d
+    return json.loads(raw, object_pairs_hook=_hook)
+
+def compute_abi_files_sha256_v2(files: list[tuple[str, bytes]]) -> str:
+    # Exact match of tools/mbt2pion/src/abi.pion:compute_abi_files_sha256_v(files, 2)
+    # Pion String::length() is UTF-8 byte length.
+    kept = [(rel, data) for rel, data in files if is_abi_library_pion(rel)]
+    kept.sort(key=lambda x: x[0])
+    parts = [f"{rel}:{len(data)}:{sha256_bytes(data)}\n" for rel, data in kept]
+    return sha256_bytes("".join(parts).encode("utf-8"))
+
+ALLOWED_PAYLOAD_KEYS = {
+    "schema_version",
+    "package",
+    "enums",
+    "struct_val_fields",
+    "structs",
+    "companion_files",
+    "op_impls",
+    "reexports",
+    "values",
+    "raising_fns",
+    "fn_mutation_summaries",
+    "debug_repr_types",
+    "derive_eq_types",
+    "ffi_shim_prefix",
+    "publishable",
+    "empty_target_pkg",
+    "empty_target",
+}
+
+def _req_str(obj: dict, key: str, ctx: str) -> str:
+    v = obj.get(key)
+    if not isinstance(v, str):
+        raise ValueError(f"{ctx}.{key} must be string")
+    return v
+
+def _req_bool(obj: dict, key: str, ctx: str) -> bool:
+    v = obj.get(key)
+    if type(v) is not bool:
+        raise ValueError(f"{ctx}.{key} must be bool")
+    return v
+
+def _req_exact_keys(obj, allowed: set[str], ctx: str):
+    if not isinstance(obj, dict):
+        raise ValueError(f"{ctx} must be JSON object")
+    if set(obj.keys()) != allowed:
+        raise ValueError(f"{ctx} keys {sorted(obj.keys())} != expected {sorted(allowed)}")
+
+VALID_OP_IMPL_OPS = {"add", "sub", "mul", "neg", "div", "index_set", "index_get"}
+
+def canonicalize_abi_payload_v2(payload: dict) -> dict:
+    # Parity with tools/mbt2pion/src/abi.pion:abi_payload_to_json_opts & verify_and_parse_dep_abi_for_target (schema v2)
+    if not isinstance(payload, dict):
+        raise ValueError("payload must be JSON object")
+    unknown = sorted(set(payload.keys()) - ALLOWED_PAYLOAD_KEYS)
+    if unknown:
+        raise ValueError(f"unknown payload keys: {unknown}")
+
+    sv = payload.get("schema_version")
+    if type(sv) is not int or sv != 2:
+        raise ValueError(f"payload.schema_version must be 2, got {sv!r}")
+    pkg_name = _req_str(payload, "package", "payload")
+    if not pkg_name:
+        raise ValueError("payload.package must be non-empty")
+
+    raw_enums = payload.get("enums")
+    if not isinstance(raw_enums, list):
+        raise ValueError("payload.enums must be list")
+    canon_enums = []
+    seen_enums = set()
+    for en in raw_enums:
+        _req_exact_keys(en, {"name", "can_match", "can_construct", "variants"}, "payload.enums[]")
+        ename = _req_str(en, "name", "payload.enums[]")
+        if not ename or ename in seen_enums:
+            raise ValueError(f"invalid or duplicate enum name {ename!r}")
+        seen_enums.add(ename)
+        can_match = _req_bool(en, "can_match", f"enum {ename}")
+        can_construct = _req_bool(en, "can_construct", f"enum {ename}")
+        if can_construct and not can_match:
+            raise ValueError(f"enum {ename!r} declares can_construct: true with can_match: false")
+        raw_vars = en.get("variants")
+        if not isinstance(raw_vars, list):
+            raise ValueError(f"enum {ename}.variants must be list")
+        canon_vars = []
+        seen_vars = set()
+        for var in raw_vars:
+            _req_exact_keys(var, {"name", "fields"}, f"enum {ename}.variants[]")
+            vname = _req_str(var, "name", f"enum {ename}.variants[]")
+            if not vname or vname in seen_vars:
+                raise ValueError(f"invalid or duplicate variant {vname!r} on enum {ename!r}")
+            seen_vars.add(vname)
+            raw_vfields = var.get("fields")
+            if not isinstance(raw_vfields, list):
+                raise ValueError(f"enum {ename}.{vname}.fields must be list")
+            canon_vfields = []
+            seen_labels = set()
+            for vf in raw_vfields:
+                _req_exact_keys(vf, {"label", "ty"}, f"enum {ename}.{vname}.fields[]")
+                flbl = _req_str(vf, "label", f"enum {ename}.{vname}.fields[]")
+                if flbl:
+                    if flbl in seen_labels:
+                        raise ValueError(f"duplicate label {flbl!r} on variant {ename}::{vname}")
+                    seen_labels.add(flbl)
+                canon_vfields.append({
+                    "label": flbl,
+                    "ty": _req_str(vf, "ty", f"enum {ename}.{vname}.fields[]"),
+                })
+            canon_vars.append({"name": vname, "fields": canon_vfields})
+        canon_enums.append({
+            "name": ename,
+            "can_match": can_match,
+            "can_construct": can_construct,
+            "variants": canon_vars,
+        })
+    canon_enums.sort(key=lambda x: x["name"])
+
+    raw_svfs = payload.get("struct_val_fields")
+    if not isinstance(raw_svfs, list):
+        raise ValueError("payload.struct_val_fields must be list")
+    canon_svfs = []
+    sval_map = {}
+    for svf in raw_svfs:
+        _req_exact_keys(svf, {"struct_name", "renamed_field"}, "payload.struct_val_fields[]")
+        sv_s = _req_str(svf, "struct_name", "payload.struct_val_fields[]")
+        sv_f = _req_str(svf, "renamed_field", "payload.struct_val_fields[]")
+        if not sv_s or not sv_f or sv_s in sval_map:
+            raise ValueError(f"invalid or duplicate struct_val_fields entry {sv_s!r}")
+        sval_map[sv_s] = sv_f
+        canon_svfs.append({
+            "struct_name": sv_s,
+            "renamed_field": sv_f,
+        })
+    canon_svfs.sort(key=lambda x: x["struct_name"])
+
+    canon = {
+        "schema_version": 2,
+        "package": pkg_name,
+        "enums": canon_enums,
+        "struct_val_fields": canon_svfs,
+    }
+
+    if "structs" in payload:
+        raw_sts = payload["structs"]
+        if not isinstance(raw_sts, list):
+            raise ValueError("payload.structs must be list")
+        canon_sts = []
+        seen_sts = set()
+        for st in raw_sts:
+            _req_exact_keys(
+                st,
+                {"name", "type_params", "can_construct", "can_update", "complete", "fields"},
+                "payload.structs[]",
+            )
+            sname = _req_str(st, "name", "payload.structs[]")
+            if not sname or sname in seen_sts:
+                raise ValueError(f"invalid or duplicate struct name {sname!r}")
+            seen_sts.add(sname)
+            tps = st.get("type_params")
+            if not isinstance(tps, list):
+                raise ValueError(f"struct {sname}.type_params must be list[str]")
+            seen_tp = set()
+            for tp in tps:
+                if not isinstance(tp, str) or not tp or tp in seen_tp:
+                    raise ValueError(f"invalid or duplicate type_param {tp!r} on struct {sname!r}")
+                seen_tp.add(tp)
+            s_can_construct = _req_bool(st, "can_construct", f"struct {sname}")
+            s_can_update = _req_bool(st, "can_update", f"struct {sname}")
+            s_complete = _req_bool(st, "complete", f"struct {sname}")
+            raw_sfs = st.get("fields")
+            if not isinstance(raw_sfs, list):
+                raise ValueError(f"struct {sname}.fields must be list")
+            canon_sfs = []
+            seen_src = set()
+            seen_emit = set()
+            has_priv = False
+            for sf in raw_sfs:
+                _req_exact_keys(
+                    sf,
+                    {"src_name", "emit_name", "is_mut", "visibility", "ty"},
+                    f"struct {sname}.fields[]",
+                )
+                src_n = _req_str(sf, "src_name", f"struct {sname}.fields[]")
+                emit_n = _req_str(sf, "emit_name", f"struct {sname}.fields[]")
+                is_m = _req_bool(sf, "is_mut", f"struct {sname}.fields[]")
+                vis = _req_str(sf, "visibility", f"struct {sname}.fields[]")
+                fty = _req_str(sf, "ty", f"struct {sname}.fields[]")
+                if not src_n or not emit_n or src_n in seen_src or emit_n in seen_emit:
+                    raise ValueError(f"invalid or duplicate field {src_n!r}/{emit_n!r} on struct {sname!r}")
+                if vis not in ("pub", "priv"):
+                    raise ValueError(f"invalid visibility {vis!r} on field {src_n!r} of struct {sname!r}")
+                if s_complete and not fty:
+                    raise ValueError(f"empty field type on complete struct {sname!r} field {src_n!r}")
+                if vis == "priv":
+                    has_priv = True
+                if src_n == "val" and sname in sval_map and sval_map[sname] != emit_n:
+                    raise ValueError(
+                        f"struct {sname!r} val emit_name {emit_n!r} conflicts with struct_val_fields {sval_map[sname]!r}"
+                    )
+                seen_src.add(src_n)
+                seen_emit.add(emit_n)
+                canon_sfs.append({
+                    "src_name": src_n,
+                    "emit_name": emit_n,
+                    "is_mut": is_m,
+                    "visibility": vis,
+                    "ty": fty,
+                })
+            if (s_can_construct or s_can_update) and (not s_complete or has_priv):
+                raise ValueError(
+                    f"struct {sname!r} claims external construct/update despite incomplete metadata or priv fields"
+                )
+            canon_sts.append({
+                "name": sname,
+                "type_params": list(tps),
+                "can_construct": s_can_construct,
+                "can_update": s_can_update,
+                "complete": s_complete,
+                "fields": canon_sfs,
+            })
+        canon_sts.sort(key=lambda x: x["name"])
+        canon["structs"] = canon_sts
+
+    if "companion_files" in payload:
+        raw_cfs = payload["companion_files"]
+        if not isinstance(raw_cfs, list) or len(raw_cfs) == 0:
+            raise ValueError("payload.companion_files must be a non-empty list when present")
+        canon_cfs = []
+        seen_cfs = set()
+        for cf in raw_cfs:
+            _req_exact_keys(cf, {"path", "sha256"}, "payload.companion_files[]")
+            cpath = _req_str(cf, "path", "payload.companion_files[]")
+            csha = _req_str(cf, "sha256", "payload.companion_files[]")
+            if not is_valid_companion_name(cpath) or cpath in seen_cfs:
+                raise ValueError(f"invalid or duplicate companion path {cpath!r}")
+            if not HEX64.match(csha):
+                raise ValueError(f"invalid companion sha256 for {cpath!r}")
+            seen_cfs.add(cpath)
+            canon_cfs.append({"path": cpath, "sha256": csha})
+        canon_cfs.sort(key=lambda x: x["path"])
+        canon["companion_files"] = canon_cfs
+
+    if "op_impls" in payload:
+        raw_ops = payload["op_impls"]
+        if not isinstance(raw_ops, list) or len(raw_ops) == 0:
+            raise ValueError("payload.op_impls must be a non-empty list when present")
+        canon_ops = []
+        seen_ops = set()
+        for op in raw_ops:
+            _req_exact_keys(op, {"type_name", "op", "fn_name"}, "payload.op_impls[]")
+            tname = _req_str(op, "type_name", "payload.op_impls[]")
+            op_name = _req_str(op, "op", "payload.op_impls[]")
+            fn_name = _req_str(op, "fn_name", "payload.op_impls[]")
+            okey = (tname, op_name)
+            if not tname or op_name not in VALID_OP_IMPL_OPS or not fn_name or okey in seen_ops:
+                raise ValueError(f"invalid or duplicate op_impls entry {tname}::{op_name}")
+            seen_ops.add(okey)
+            canon_ops.append({
+                "type_name": tname,
+                "op": op_name,
+                "fn_name": fn_name,
+            })
+        canon_ops.sort(key=lambda x: (x["type_name"], x["op"]))
+        canon["op_impls"] = canon_ops
+
+    if "reexports" in payload:
+        raw_res = payload["reexports"]
+        if not isinstance(raw_res, list):
+            raise ValueError("payload.reexports must be list")
+        canon_res = []
+        seen_res = set()
+        for r in raw_res:
+            _req_exact_keys(r, {"name", "kind", "target_pkg", "target_name"}, "payload.reexports[]")
+            rn = _req_str(r, "name", "payload.reexports[]")
+            rk = _req_str(r, "kind", "payload.reexports[]")
+            rp = _req_str(r, "target_pkg", "payload.reexports[]")
+            rt = _req_str(r, "target_name", "payload.reexports[]")
+            rkey = (rk, rn)
+            if not rn or rk not in ("type", "value") or not rp or not rt or rkey in seen_res:
+                raise ValueError(f"invalid or duplicate reexports entry {rn!r} ({rk!r})")
+            seen_res.add(rkey)
+            canon_res.append({
+                "name": rn,
+                "kind": rk,
+                "target_pkg": rp,
+                "target_name": rt,
+            })
+        canon_res.sort(key=lambda x: (x["name"], x["kind"]))
+        canon["reexports"] = canon_res
+
+    if "values" in payload:
+        raw_vals = payload["values"]
+        if not isinstance(raw_vals, list):
+            raise ValueError("payload.values must be list")
+        canon_vals = []
+        seen_vals = set()
+        for v in raw_vals:
+            _req_exact_keys(v, {"name", "ty"}, "payload.values[]")
+            vn = _req_str(v, "name", "payload.values[]")
+            vt = _req_str(v, "ty", "payload.values[]")
+            if not vn or not vt or vn in seen_vals:
+                raise ValueError(f"invalid or duplicate values entry {vn!r}")
+            seen_vals.add(vn)
+            canon_vals.append({
+                "name": vn,
+                "ty": vt,
+            })
+        canon_vals.sort(key=lambda x: x["name"])
+        canon["values"] = canon_vals
+
+    if "raising_fns" in payload:
+        raw_rfs = payload["raising_fns"]
+        if not isinstance(raw_rfs, list):
+            raise ValueError("payload.raising_fns must be list")
+        canon_rfs = []
+        seen_rfs = set()
+        for rf in raw_rfs:
+            _req_exact_keys(rf, {"name", "err_ty"}, "payload.raising_fns[]")
+            rfn = _req_str(rf, "name", "payload.raising_fns[]")
+            rfe = _req_str(rf, "err_ty", "payload.raising_fns[]")
+            if not rfn or not rfe or rfn in seen_rfs:
+                raise ValueError(f"invalid or duplicate raising_fns entry {rfn!r}")
+            seen_rfs.add(rfn)
+            canon_rfs.append({
+                "name": rfn,
+                "err_ty": rfe,
+            })
+        canon_rfs.sort(key=lambda x: x["name"])
+        canon["raising_fns"] = canon_rfs
+
+    if "fn_mutation_summaries" in payload:
+        raw_fms = payload["fn_mutation_summaries"]
+        if not isinstance(raw_fms, list):
+            raise ValueError("payload.fn_mutation_summaries must be list")
+        canon_fms = []
+        seen_fms = set()
+        for fms in raw_fms:
+            if not isinstance(fms, dict):
+                raise ValueError("payload.fn_mutation_summaries[] must be object")
+            fms_keys = set(fms.keys())
+            base_keys = {"name", "mutates_any_array", "reaches_shrink", "unknown", "mutated_elem_types"}
+            if fms_keys != base_keys and fms_keys != (base_keys | {"returns_fresh_array"}):
+                raise ValueError(f"unexpected keys in fn_mutation_summaries[]: {sorted(fms_keys)}")
+            fname = _req_str(fms, "name", "payload.fn_mutation_summaries[]")
+            if not fname or fname in seen_fms:
+                raise ValueError(f"invalid or duplicate fn_mutation_summaries entry {fname!r}")
+            seen_fms.add(fname)
+            met = fms.get("mutated_elem_types")
+            if not isinstance(met, list) or not all(isinstance(x, str) and len(x) > 0 for x in met):
+                raise ValueError("fn_mutation_summaries[].mutated_elem_types must be list[non-empty str]")
+            entry = {
+                "name": fname,
+                "mutates_any_array": _req_bool(fms, "mutates_any_array", "payload.fn_mutation_summaries[]"),
+                "reaches_shrink": _req_bool(fms, "reaches_shrink", "payload.fn_mutation_summaries[]"),
+                "unknown": _req_bool(fms, "unknown", "payload.fn_mutation_summaries[]"),
+                "mutated_elem_types": sorted(set(met)),
+            }
+            if "returns_fresh_array" in fms:
+                rfa = _req_bool(fms, "returns_fresh_array", "payload.fn_mutation_summaries[]")
+                if not rfa:
+                    raise ValueError("fn_mutation_summaries[].returns_fresh_array must only be emitted when true")
+                entry["returns_fresh_array"] = True
+            canon_fms.append(entry)
+        canon_fms.sort(key=lambda x: x["name"])
+        canon["fn_mutation_summaries"] = canon_fms
+
+    if "debug_repr_types" in payload:
+        raw_drt = payload["debug_repr_types"]
+        if not isinstance(raw_drt, list) or not all(isinstance(x, str) and len(x) > 0 for x in raw_drt):
+            raise ValueError("payload.debug_repr_types must be list[non-empty str]")
+        if len(set(raw_drt)) != len(raw_drt):
+            raise ValueError("payload.debug_repr_types contains duplicate entries")
+        canon["debug_repr_types"] = sorted(raw_drt)
+
+    if "derive_eq_types" in payload:
+        raw_deq = payload["derive_eq_types"]
+        if not isinstance(raw_deq, list) or not all(isinstance(x, str) and len(x) > 0 for x in raw_deq):
+            raise ValueError("payload.derive_eq_types must be list[non-empty str]")
+        if len(set(raw_deq)) != len(raw_deq):
+            raise ValueError("payload.derive_eq_types contains duplicate entries")
+        canon["derive_eq_types"] = sorted(raw_deq)
+
+    if "ffi_shim_prefix" in payload:
+        fsp = _req_str(payload, "ffi_shim_prefix", "payload")
+        if not fsp:
+            raise ValueError("payload.ffi_shim_prefix must be non-empty when present")
+        canon["ffi_shim_prefix"] = fsp
+
+    pub = _req_bool(payload, "publishable", "payload")
+    canon["publishable"] = pub
+
+    if "empty_target_pkg" in payload:
+        canon["empty_target_pkg"] = _req_bool(payload, "empty_target_pkg", "payload")
+    if "empty_target" in payload:
+        canon["empty_target"] = _req_str(payload, "empty_target", "payload")
+
+    return canon
+
+def render_abi_json_v2(pkg: str, abi_sha: str, files_sha: str, canon_payload: dict) -> str:
+    return pion_json_stringify({
+        "schema_version": 2,
+        "package": pkg,
+        "abi_sha256": abi_sha,
+        "files_sha256": files_sha,
+        "payload": canon_payload,
+    }) + "\n"
+
+DOC_ATTR_RE = r"(?:#[A-Za-z0-9_]+(?:\([^)]*\))?\s*)*"
+
+def _split_top_semi(body: str) -> list[str]:
+    parts, cur, depth = [], [], 0
+    for ch in body:
+        if ch in "([{":
+            depth += 1
+        elif ch in ")]}":
+            depth -= 1
+        if ch == ";" and depth == 0:
+            parts.append("".join(cur).strip())
+            cur = []
+        else:
+            cur.append(ch)
+    if "".join(cur).strip():
+        parts.append("".join(cur).strip())
+    return parts
+
+def _parse_doc_struct_sig(sig: str):
+    m = re.match(rf"^{DOC_ATTR_RE}(?:pub\s+)?(?:val\s+)?struct\s+[A-Za-z0-9_]+(?:\[[^\]]*\])?\s*\{{(.*)\}}\s*$", sig.strip())
+    if not m:
+        return None
+    body = m.group(1).strip()
+    if not body:
+        return []
+    fields = []
+    for p in _split_top_semi(body):
+        vis = "pub"
+        if p.startswith("priv "):
+            vis = "priv"
+            p = p[5:].strip()
+        is_mut = False
+        if p.startswith("mut "):
+            is_mut = True
+            p = p[4:].strip()
+        if ":" in p:
+            fname, fty = p.split(":", 1)
+            fields.append((fname.strip(), vis, is_mut, fty.strip()))
+    return fields
+
+def _parse_doc_enum_sig(sig: str):
+    m = re.match(rf"^{DOC_ATTR_RE}(?:pub\s+)?enum\s+[A-Za-z0-9_]+(?:\[[^\]]*\])?\s*\{{(.*)\}}\s*$", sig.strip())
+    if not m:
+        return None
+    body = m.group(1).strip()
+    if not body:
+        return []
+    variants = []
+    for p in _split_top_semi(body):
+        vm = re.match(r"^([A-Za-z0-9_]+)", p)
+        if vm:
+            variants.append(vm.group(1))
+    return variants
+
+def check_abi_against_pionc_doc(pkg: str, pkg_dir: str, payload: dict, pionc_bin: str) -> list[str]:
+    errs = []
+    pkg_src = os.path.realpath(os.path.join(pkg_dir, "src")) + os.sep
+    comp_set = {c["path"] for c in payload.get("companion_files", [])}
+    proc = subprocess.run([pionc_bin, "doc", "--json", pkg_dir], capture_output=True, text=True)
+    if proc.returncode != 0:
+        return [f"pionc doc --json {pkg_dir} failed (rc={proc.returncode}): {proc.stderr.strip()[:200]}"]
+    try:
+        doc = json.loads(proc.stdout)
+    except Exception as exc:
+        return [f"pionc doc --json {pkg_dir} returned invalid JSON: {exc}"]
+    doc_structs = {}
+    doc_enums = {}
+    for pdoc in doc.get("packages", []):
+        for it in pdoc.get("items", []):
+            fp = os.path.realpath(it.get("file", ""))
+            if not fp.startswith(pkg_src):
+                continue
+            rel = fp[len(pkg_src):]
+            if rel.endswith("_test.pion") or rel in comp_set:
+                continue
+            if it.get("kind") == "struct":
+                doc_structs[it["name"]] = _parse_doc_struct_sig(it.get("sig", ""))
+            elif it.get("kind") == "enum":
+                doc_enums[it["name"]] = _parse_doc_enum_sig(it.get("sig", ""))
+    for st in payload.get("structs", []):
+        sn = st["name"]
+        if sn not in doc_structs or doc_structs[sn] is None:
+            errs.append(f"struct `{pkg}::{sn}` declared in mbt2pion_abi.json is missing/unparseable in `pionc doc --json`")
+            continue
+        df = [(n, m) for n, _, m, _ in doc_structs[sn]]
+        af = [(f["emit_name"], f["is_mut"]) for f in st["fields"]]
+        if df != af:
+            errs.append(f"struct `{pkg}::{sn}` fields drifted from source (disk={df} != abi={af}); republish via `mbt2pion --mode publish`")
+        elif st.get("can_construct") or st.get("can_update"):
+            priv_disk = [n for n, v, _, _ in doc_structs[sn] if v != "pub"]
+            if priv_disk:
+                errs.append(f"constructible struct `{pkg}::{sn}` has priv fields on disk: {priv_disk}")
+    for en in payload.get("enums", []):
+        en_name = en["name"]
+        if en_name not in doc_enums or doc_enums[en_name] is None:
+            errs.append(f"enum `{pkg}::{en_name}` declared in mbt2pion_abi.json is missing/unparseable in `pionc doc --json`")
+            continue
+        dv = doc_enums[en_name]
+        av = [v["name"] for v in en["variants"]]
+        if dv != av:
+            errs.append(f"enum `{pkg}::{en_name}` variants drifted from source (disk={dv} != abi={av}); republish via `mbt2pion --mode publish`")
+    return errs
+
+if reseal_pkg:
+    pkg_dir = os.path.join(root, "packages", reseal_pkg)
+    src_dir = os.path.join(pkg_dir, "src")
+    abi_path = os.path.join(src_dir, "mbt2pion_abi.json")
+    if not os.path.isdir(src_dir) or not os.path.isfile(abi_path) or os.path.islink(abi_path):
+        print(f"FAIL: --reseal requires existing generated package with regular src/mbt2pion_abi.json: packages/{reseal_pkg}", file=sys.stderr)
+        sys.exit(1)
+    try:
+        raw_txt = open(abi_path, "r", encoding="utf-8").read()
+        root_obj = parse_json_no_dup_keys(raw_txt)
+        payload = root_obj["payload"]
+    except Exception as exc:
+        print(f"FAIL: cannot parse {abi_path}: {exc}", file=sys.stderr)
+        sys.exit(1)
+    if os.path.isfile(os.path.join(pkg_dir, "pion.toml")):
+        pionc_bin = os.environ.get("PIONC") or shutil.which("pionc") or shutil.which("pionc2")
+        if not pionc_bin or not os.path.isfile(pionc_bin):
+            print("FAIL: --reseal requires PIONC (or pionc on PATH) to verify struct/enum ABI parity via `pionc doc --json` before resealing.", file=sys.stderr)
+            sys.exit(1)
+        doc_errs = check_abi_against_pionc_doc(reseal_pkg, pkg_dir, payload, pionc_bin)
+        if doc_errs:
+            print(f"FAIL: refusing to --reseal `{reseal_pkg}` because public struct/enum surface drifted from mbt2pion_abi.json:", file=sys.stderr)
+            for de in doc_errs:
+                print(f"  - {de}", file=sys.stderr)
+            print("Re-publish via `mbt2pion --mode publish` instead of resealing.", file=sys.stderr)
+            sys.exit(1)
+    gen_entries = []
+    comp_entries = []
+    for dirpath, dirnames, filenames in os.walk(src_dir):
+        for d in dirnames:
+            if os.path.islink(os.path.join(dirpath, d)):
+                print(f"FAIL: symlink directory inside packages/{reseal_pkg}/src is forbidden: {d}", file=sys.stderr)
+                sys.exit(1)
+        for fn in sorted(filenames):
+            if not fn.endswith(".pion"):
+                continue
+            fp = os.path.join(dirpath, fn)
+            rel = os.path.relpath(fp, src_dir).replace(os.sep, "/")
+            if not is_abi_library_pion(rel):
+                continue
+            raw_b = open(fp, "rb").read()
+            txt = raw_b.decode("utf-8")
+            if txt.startswith("// GENERATED BY mbt2pion"):
+                gen_entries.append((rel, fp, txt))
+            else:
+                comp_entries.append((rel, sha256_bytes(raw_b)))
+    if not gen_entries:
+        print(f"FAIL: packages/{reseal_pkg}/src has no non-test generated `.pion` files", file=sys.stderr)
+        sys.exit(1)
+    comp_entries.sort(key=lambda x: x[0])
+    if comp_entries:
+        payload["companion_files"] = [{"path": p, "sha256": s} for p, s in comp_entries]
+    else:
+        payload.pop("companion_files", None)
+    try:
+        canon_payload = canonicalize_abi_payload_v2(payload)
+    except Exception as exc:
+        print(f"FAIL: invalid payload in {abi_path}: {exc}", file=sys.stderr)
+        sys.exit(1)
+    new_abi_sha = sha256_bytes(pion_json_stringify(canon_payload).encode("utf-8"))
+    gen_lib_bytes = []
+    for rel, fp, txt in sorted(gen_entries, key=lambda x: x[0]):
+        cur_hdr = extract_header_abi_sha256(txt)
+        if cur_hdr != new_abi_sha:
+            new_txt, nrep = re.subn(
+                r"^// abi-sha256: [0-9a-f]{64}$",
+                f"// abi-sha256: {new_abi_sha}",
+                txt,
+                count=1,
+                flags=re.M,
+            )
+            if nrep != 1:
+                print(f"FAIL: cannot update // abi-sha256: header in packages/{reseal_pkg}/src/{rel}", file=sys.stderr)
+                sys.exit(1)
+            open(fp, "w", encoding="utf-8").write(new_txt)
+            txt = new_txt
+        gen_lib_bytes.append((rel, txt.encode("utf-8")))
+    new_files_sha = compute_abi_files_sha256_v2(gen_lib_bytes)
+    rendered = render_abi_json_v2(reseal_pkg, new_abi_sha, new_files_sha, canon_payload)
+    hyg_m = ABI_HYGIENE_RE.search(rendered)
+    if hyg_m:
+        print(f"FAIL: forbidden brand/internal term in resealed sidecar: {hyg_m.group(0)!r}", file=sys.stderr)
+        sys.exit(1)
+    open(abi_path, "w", encoding="utf-8").write(rendered)
+    print(f"RESEALED packages/{reseal_pkg}/src/mbt2pion_abi.json: abi_sha256={new_abi_sha} files_sha256={new_files_sha} ({len(gen_lib_bytes)} gen, {len(comp_entries)} companion)")
+    sys.exit(0)
 
 COMMENT_OR_STR_RE = re.compile(
     r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|/\*.*?\*/|//[^\n]*',
@@ -209,6 +924,7 @@ pkg_commits = {}
 pkg_skew = []
 gen_packages = 0
 gen_files_total = 0
+gen_pkg_inventory = {}
 
 if os.path.isdir(packages_dir):
     for pkg in sorted(os.listdir(packages_dir)):
@@ -216,7 +932,13 @@ if os.path.isdir(packages_dir):
         if not os.path.isdir(src_dir):
             continue
         pion_files = []
-        for dirpath, _, filenames in os.walk(src_dir):
+        symlink_dirs_in_src = []
+        for dirpath, dirnames, filenames in os.walk(src_dir):
+            for d in sorted(dirnames):
+                dp_full = os.path.join(dirpath, d)
+                if os.path.islink(dp_full):
+                    rel_d = os.path.relpath(dp_full, src_dir).replace(os.sep, "/")
+                    symlink_dirs_in_src.append(rel_d)
             for fn in sorted(filenames):
                 if fn.endswith(".pion"):
                     rel_in_src = os.path.relpath(os.path.join(dirpath, fn), src_dir).replace(os.sep, "/")
@@ -225,6 +947,8 @@ if os.path.isdir(packages_dir):
 
         gen_in_pkg = []
         hand_in_pkg = []
+        gen_lib_files = []
+        hand_lib_files = {}
         commits = set()
         non_test_source_commits = set()
         non_test_mbt2pion_commits = set()
@@ -240,8 +964,10 @@ if os.path.isdir(packages_dir):
                 })
                 continue
             try:
-                with open(fpath, "r", encoding="utf-8", errors="replace") as fh:
-                    head_lines = [fh.readline().strip() for _ in range(16)]
+                with open(fpath, "rb") as fh:
+                    raw_bytes = fh.read()
+                text_content = raw_bytes.decode("utf-8", errors="replace")
+                head_lines = [ln.strip() for ln in text_content.splitlines()[:16]]
             except OSError:
                 bad_headers.append({
                     "pkg": pkg,
@@ -255,14 +981,13 @@ if os.path.isdir(packages_dir):
                 gen_files_total += 1
                 mbt2pion_c = None
                 source_c = None
-                abi_sha = None
                 for ln in head_lines:
-                    if ln.startswith("// mbt2pion_commit:"):
+                    if ln.startswith("// mbt2pion_commit:") and mbt2pion_c is None:
                         mbt2pion_c = ln.split(":", 1)[1].strip()
-                    elif ln.startswith("// source_commit:"):
+                    elif ln.startswith("// source_commit:") and source_c is None:
                         source_c = ln.split(":", 1)[1].strip()
-                    elif ln.startswith("// abi-sha256:"):
-                        abi_sha = ln.split(":", 1)[1].strip()
+                # Match upstream tools/mbt2pion/src/abi.pion:extract_header_abi_sha256 (first match in leading comment block)
+                abi_sha = extract_header_abi_sha256(text_content)
                 if not mbt2pion_c or not HEX40.match(mbt2pion_c):
                     bad_headers.append({
                         "pkg": pkg,
@@ -286,7 +1011,8 @@ if os.path.isdir(packages_dir):
                     })
                 if source_c:
                     commits.add(source_c)
-                if not fname.endswith("_test.pion"):
+                if is_abi_library_pion(rel_in_src):
+                    gen_lib_files.append((rel_in_src, raw_bytes, abi_sha))
                     if source_c:
                         non_test_source_commits.add(source_c)
                     if mbt2pion_c:
@@ -295,10 +1021,18 @@ if os.path.isdir(packages_dir):
                         non_test_abi_sha256s.add(abi_sha)
             else:
                 hand_in_pkg.append((rel_in_src, fname))
+                if is_abi_library_pion(rel_in_src):
+                    hand_lib_files[rel_in_src] = (raw_bytes, text_content)
 
         if gen_in_pkg:
             gen_packages += 1
             pkg_commits[pkg] = sorted(commits)
+            gen_pkg_inventory[pkg] = {
+                "src_dir": src_dir,
+                "gen_lib_files": gen_lib_files,
+                "hand_lib_files": hand_lib_files,
+                "symlink_dirs": symlink_dirs_in_src,
+            }
             for rel_in_src, fname in hand_in_pkg:
                 if not is_allowed_overlay(fname):
                     rogue_files.append(f"packages/{pkg}/src/{rel_in_src}")
@@ -317,14 +1051,18 @@ if os.path.isdir(packages_dir):
 distinct_commits = sorted({c for cs in pkg_commits.values() for c in cs})
 skew_error = require_single and len(distinct_commits) > 1
 
-# Rule 4: zero mbt2pion_abi.json artifacts (files, dirs, or symlinks) anywhere under root
+# Rule 4: bidirectional ABI sidecar contract (`packages/<pkg>/src/mbt2pion_abi.json`)
+# - Only generated packages may carry `packages/<pkg>/src/mbt2pion_abi.json` (regular file).
+# - Any `mbt2pion_abi.json` elsewhere in the repository is forbidden.
+expected_abi_rel_paths = {f"packages/{pkg}/src/mbt2pion_abi.json" for pkg in gen_pkg_inventory}
 abi_json_files = []
 for dirpath, dirnames, filenames in os.walk(root):
     keep_dirs = []
     for d in sorted(dirnames):
         if d == "mbt2pion_abi.json":
             rel = os.path.relpath(os.path.join(dirpath, d), root).replace(os.sep, "/")
-            abi_json_files.append(rel)
+            if rel not in expected_abi_rel_paths:
+                abi_json_files.append(rel)
             continue
         if d in SKIP_WALK_DIRS or d.startswith("build_"):
             continue
@@ -333,8 +1071,145 @@ for dirpath, dirnames, filenames in os.walk(root):
     for fn in sorted(filenames):
         if fn == "mbt2pion_abi.json":
             rel = os.path.relpath(os.path.join(dirpath, fn), root).replace(os.sep, "/")
-            abi_json_files.append(rel)
+            if rel not in expected_abi_rel_paths:
+                abi_json_files.append(rel)
 abi_json_files.sort()
+
+abi_sidecar_errors = []
+for pkg in sorted(gen_pkg_inventory):
+    inv = gen_pkg_inventory[pkg]
+    rel_abi = f"packages/{pkg}/src/mbt2pion_abi.json"
+    abi_path = os.path.join(inv["src_dir"], "mbt2pion_abi.json")
+
+    def _abi_err(reason: str):
+        abi_sidecar_errors.append({"pkg": pkg, "file": rel_abi, "reason": reason})
+
+    # Check 1: must exist as a regular file (reject missing, symlink, or directory)
+    if not os.path.lexists(abi_path):
+        _abi_err("missing required src/mbt2pion_abi.json for generated package")
+        continue
+    if os.path.islink(abi_path) or not os.path.isfile(abi_path):
+        _abi_err("src/mbt2pion_abi.json must be a regular file (not a symlink or directory)")
+        continue
+
+    try:
+        with open(abi_path, "rb") as fh:
+            raw_abi_bytes = fh.read()
+        raw_abi_text = raw_abi_bytes.decode("utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        _abi_err(f"unreadable or invalid UTF-8: {exc}")
+        continue
+
+    # Check 6: public-repo brand/hygiene cleanliness (0 forbidden hits)
+    hyg_m = ABI_HYGIENE_RE.search(raw_abi_text)
+    if hyg_m:
+        _abi_err(f"forbidden brand/internal term in src/mbt2pion_abi.json: {hyg_m.group(0)!r}")
+
+    # Check 2: strict JSON (no duplicate keys), schema_version == 2, package == pkg, publishable == true
+    try:
+        root_obj = parse_json_no_dup_keys(raw_abi_text)
+    except Exception as exc:
+        _abi_err(f"invalid JSON: {exc}")
+        continue
+
+    if not isinstance(root_obj, dict):
+        _abi_err("top-level JSON must be an object")
+        continue
+    expected_top_keys = {"schema_version", "package", "abi_sha256", "files_sha256", "payload"}
+    if set(root_obj.keys()) != expected_top_keys:
+        _abi_err(f"unexpected top-level keys {sorted(root_obj.keys())} (expected {sorted(expected_top_keys)})")
+        continue
+
+    sv = root_obj.get("schema_version")
+    if type(sv) is not int or sv != 2:
+        _abi_err(f"schema_version must be 2, got {sv!r}")
+        continue
+    top_pkg = root_obj.get("package")
+    if top_pkg != pkg:
+        _abi_err(f"top-level package {top_pkg!r} != expected {pkg!r}")
+        continue
+    decl_abi_sha = root_obj.get("abi_sha256")
+    decl_files_sha = root_obj.get("files_sha256")
+    if not isinstance(decl_abi_sha, str) or not HEX64.match(decl_abi_sha):
+        _abi_err(f"invalid abi_sha256: {decl_abi_sha!r}")
+        continue
+    if not isinstance(decl_files_sha, str) or not HEX64.match(decl_files_sha):
+        _abi_err(f"invalid files_sha256: {decl_files_sha!r}")
+        continue
+
+    payload = root_obj.get("payload")
+    try:
+        canon_payload = canonicalize_abi_payload_v2(payload)
+    except Exception as exc:
+        _abi_err(f"invalid schema v2 payload: {exc}")
+        continue
+
+    if canon_payload["package"] != pkg:
+        _abi_err(f"payload.package {canon_payload['package']!r} != expected {pkg!r}")
+    if canon_payload.get("publishable") is not True:
+        _abi_err(f"payload.publishable must be true (reject --mode audit artifacts), got {canon_payload.get('publishable')!r}")
+    if canon_payload.get("empty_target_pkg") is True:
+        _abi_err("payload.empty_target_pkg must not be true for package with generated library files")
+
+    # Check 3: sha256(canonical(payload)) == abi_sha256 == every non-test generated `.pion` header
+    try:
+        raw_payload_json = pion_json_stringify(payload)
+        canon_payload_json = pion_json_stringify(canon_payload)
+    except Exception as exc:
+        _abi_err(f"cannot serialize payload: {exc}")
+        continue
+
+    if raw_payload_json != canon_payload_json:
+        _abi_err("payload JSON is not in canonical mbt2pion schema v2 key/sort order")
+    actual_abi_sha = sha256_bytes(canon_payload_json.encode("utf-8"))
+    if actual_abi_sha != decl_abi_sha:
+        _abi_err(f"payload canonical sha256 mismatch: actual={actual_abi_sha} != declared={decl_abi_sha}")
+
+    gen_lib_files = inv["gen_lib_files"]
+    if not gen_lib_files:
+        _abi_err("generated package has no non-test generated library `.pion` files")
+    else:
+        for rel_in_src, _, hdr_abi_sha in gen_lib_files:
+            if hdr_abi_sha != decl_abi_sha:
+                _abi_err(
+                    f"generated file `{rel_in_src}` header abi-sha256={hdr_abi_sha or '<missing>'} "
+                    f"!= sidecar abi_sha256={decl_abi_sha}"
+                )
+
+    # Check 4: bidirectional companion_files parity + byte-exact sha256
+    hand_lib_files = inv["hand_lib_files"]
+    declared_comps = {cf["path"]: cf["sha256"] for cf in canon_payload.get("companion_files", [])}
+    disk_comp_names = set(hand_lib_files.keys())
+    decl_comp_names = set(declared_comps.keys())
+    for missing_in_abi in sorted(disk_comp_names - decl_comp_names):
+        _abi_err(f"undeclared non-test companion file on disk: `{missing_in_abi}`")
+    for missing_on_disk in sorted(decl_comp_names - disk_comp_names):
+        _abi_err(f"declared companion file missing on disk: `{missing_on_disk}`")
+    for cname in sorted(disk_comp_names & decl_comp_names):
+        raw_cb, txt_cb = hand_lib_files[cname]
+        actual_csha = sha256_bytes(raw_cb)
+        if actual_csha != declared_comps[cname]:
+            _abi_err(f"companion `{cname}` sha256 mismatch: actual={actual_csha} != declared={declared_comps[cname]}")
+        comp_hdr = extract_header_abi_sha256(txt_cb)
+        if comp_hdr is not None and comp_hdr != decl_abi_sha:
+            _abi_err(f"companion `{cname}` carries mismatched // abi-sha256: header ({comp_hdr} != {decl_abi_sha})")
+
+    # Check 1b: forbid symlink directories inside generated package src/ (prevents walk/collect skew)
+    for sd in inv.get("symlink_dirs", []):
+        _abi_err(f"symlink directory inside generated package src/ is forbidden: `{sd}`")
+
+    # Check 5: files_sha256 == compute_abi_files_sha256_v(gen_lib_files, 2)
+    actual_files_sha = None
+    if gen_lib_files:
+        actual_files_sha = compute_abi_files_sha256_v2([(rel, raw_b) for rel, raw_b, _ in gen_lib_files])
+        if actual_files_sha != decl_files_sha:
+            _abi_err(f"files_sha256 mismatch: actual={actual_files_sha} != declared={decl_files_sha}")
+
+    # Check 5b: exact top-level byte-for-byte parity with mbt2pion render_abi_json (compact JSON + trailing \n)
+    if actual_files_sha is not None and actual_abi_sha == decl_abi_sha and actual_files_sha == decl_files_sha:
+        expected_raw = render_abi_json_v2(pkg, actual_abi_sha, actual_files_sha, canon_payload).encode("utf-8")
+        if raw_abi_bytes != expected_raw:
+            _abi_err("top-level mbt2pion_abi.json bytes differ from canonical compact render_abi_json output")
 
 # Rule 5: critical INVAR-EXT hook integrity guards
 missing_ext_guards = []
@@ -414,6 +1289,7 @@ ok = (
     and len(new_rogue_files) == 0
     and len(new_pkg_skew) == 0
     and len(abi_json_files) == 0
+    and len(abi_sidecar_errors) == 0
     and len(missing_ext_guards) == 0
     and len(stale_baseline) == 0
     and (not skew_error)
@@ -437,6 +1313,8 @@ report = {
     "new_pkg_skew": new_pkg_skew,
     "abi_json_files_count": len(abi_json_files),
     "abi_json_files": abi_json_files,
+    "abi_sidecar_errors_count": len(abi_sidecar_errors),
+    "abi_sidecar_errors": abi_sidecar_errors,
     "skip_ext_guards": skip_ext_guards,
     "missing_ext_guards_count": len(missing_ext_guards),
     "missing_ext_guards": missing_ext_guards,
@@ -469,9 +1347,15 @@ else:
                 f"abi-sha256={len(s['abi_sha256s'])}"
             )
     if abi_json_files:
-        print(f"\nFAIL: {len(abi_json_files)} forbidden mbt2pion_abi.json artifact(s) found:")
+        print(f"\nFAIL: {len(abi_json_files)} forbidden stray mbt2pion_abi.json artifact(s) found:")
         for af in abi_json_files:
             print(f"  {af}")
+    if abi_sidecar_errors:
+        print(f"\nFAIL: {len(abi_sidecar_errors)} generated-package ABI sidecar violation(s):")
+        for ae in abi_sidecar_errors[:30]:
+            print(f"  {ae['file']}: {ae['reason']}")
+        if len(abi_sidecar_errors) > 30:
+            print(f"  ... and {len(abi_sidecar_errors) - 30} more")
     if missing_ext_guards:
         print(f"\nFAIL: {len(missing_ext_guards)} missing INVAR-EXT hook guard anchor(s):")
         for g in missing_ext_guards:
@@ -489,7 +1373,7 @@ else:
                 f"(legacy baseline: {len(bad_headers)} header(s), {len(rogue_files)} rogue file(s), {len(pkg_skew)} skewed package(s))."
             )
         else:
-            print("\nPASS: generated-package provenance, overlay boundaries, ABI artifacts, and INVAR-EXT hooks clean.")
+            print("\nPASS: generated-package provenance, overlay boundaries, ABI sidecars, and INVAR-EXT hooks clean.")
 
 if not report_only and not ok:
     sys.exit(1)

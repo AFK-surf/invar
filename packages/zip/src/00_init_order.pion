@@ -6,7 +6,7 @@
 // source_commit: 83640c3cc46c4a2313039a2f29cbafcf31d7f069
 // api_map_sha256: none
 // recipes_sha256: none
-// abi-sha256: 592296e9438d553fef8e995f8cb55a233259aecac0f1e266927199a40ed36222
+// abi-sha256: f8c43c4ea710a197e62d37b6016d1d4644e037fa951b9b09a4990895de7889e5
 
 import "mbt_compat"
 
