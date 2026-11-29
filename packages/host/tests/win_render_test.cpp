@@ -7,10 +7,10 @@
 //     /Fe:win_render_test.exe
 //
 // Modes:
-//   --pass1 : expects INVAR_IGNORE_BAKED=1 + empty MBUI_SHADERS=<gen_dir>; compiles all 21
+//   --pass1 : expects INVAR_IGNORE_BAKED=1 + empty MBUI_SHADERS=<gen_dir>; compiles all 22
 //             shaders via D3DCompile -> writes <key>.cso to <gen_dir> & runs 5-vector WARP smoke.
 //   --pass2 : expects INVAR_IGNORE_BAKED unset + empty MBUI_SHADERS=<verify_dir>; asserts
-//             baked_hits == 21, disk_hits == 0, runtime_compiles == 0 & runs 5-vector WARP smoke.
+//             baked_hits == 22, disk_hits == 0, runtime_compiles == 0 & runs 5-vector WARP smoke.
 
 #ifndef MB_NO_MOONBIT_H
 #define MB_NO_MOONBIT_H
@@ -58,9 +58,11 @@ uint64_t mb_image_free_generation(void) { return 0; }
 int32_t mb_atlas_gen_now(void) { return 0; }
 void mb_atlas_lost(void) {}
 void *mb_stream_srv(int id) { (void)id; return NULL; }
+uint64_t mb_stream_frame_seq(int id) { (void)id; return 0; }
 void mb_text_set_scale(double scale) { (void)scale; }
 void mb_text_flush_ahead(void) {}
 int mb_views_count(void) { return 0; }
+int mb_views_stream_of(int vid) { (void)vid; return 0; }
 void mb_views_draw_under(uint8_t *out, int w, int h, double scale) {
   (void)out; (void)w; (void)h; (void)scale;
 }
@@ -69,7 +71,7 @@ void mb_host_request_frame(void) {}
 }
 
 static const int INST_SIZE = 60;
-static const int EXPECTED_SHADER_KEYS = 21;
+static const int EXPECTED_SHADER_KEYS = 22;
 
 static void push_inst(
     double *buf, int *count,

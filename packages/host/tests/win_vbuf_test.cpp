@@ -61,6 +61,20 @@ static int32_t test_atlas_gen = 0;
 static uint64_t test_image_gen = 0;
 static uint64_t test_image_free_gen = 0;
 
+struct TestStreamHook {
+  int vid;
+  int sid;
+  ID3D11ShaderResourceView *srv;
+  uint64_t seq;
+};
+static TestStreamHook test_stream_hooks[24];
+static int test_stream_hook_n = 0;
+
+static void test_stream_hooks_reset(void) {
+  test_stream_hook_n = 0;
+  memset(test_stream_hooks, 0, sizeof test_stream_hooks);
+}
+
 extern "C" {
 size_t invar_test_array_length(const void *) { return test_out_bytes_len; }
 const wchar_t *mb_win_env(const wchar_t *name) {
@@ -76,12 +90,29 @@ void mb_host_request_frame(void) {}
 void *mb_image_srv(int) { return NULL; }
 uint64_t mb_image_generation(void) { return test_image_gen; }
 uint64_t mb_image_free_generation(void) { return test_image_free_gen; }
-void *mb_stream_srv(int) { return NULL; }
+void *mb_stream_srv(int id) {
+  for (int i = 0; i < test_stream_hook_n; i++) {
+    if (test_stream_hooks[i].sid == id) return test_stream_hooks[i].srv;
+  }
+  return NULL;
+}
+uint64_t mb_stream_frame_seq(int id) {
+  for (int i = 0; i < test_stream_hook_n; i++) {
+    if (test_stream_hooks[i].sid == id) return test_stream_hooks[i].seq;
+  }
+  return 0;
+}
 void mb_text_set_scale(double) {}
 void mb_text_flush_ahead(void) {}
 int32_t mb_atlas_gen_now(void) { return test_atlas_gen; }
 void mb_atlas_lost(void) { test_atlas_gen++; }
 int mb_views_count(void) { return 0; }
+int mb_views_stream_of(int vid) {
+  for (int i = 0; i < test_stream_hook_n; i++) {
+    if (test_stream_hooks[i].vid == vid) return test_stream_hooks[i].sid;
+  }
+  return 0;
+}
 void mb_views_draw_under(uint8_t *, int, int, double) {}
 double mb_app_scale(void) { return 1.0; }
 }
@@ -499,6 +530,476 @@ static void test_partial_redraw_cull(void) {
   vscale = saved_vscale;
   fb_w = saved_fb_w;
   fb_h = saved_fb_h;
+}
+
+static ID3D11ShaderResourceView *make_bgra_srv(int w, int h, const uint8_t *bgra, ID3D11Texture2D **out_tex) {
+  *out_tex = NULL;
+  if (!dev || w <= 0 || h <= 0 || !bgra) return NULL;
+  D3D11_TEXTURE2D_DESC td = {};
+  td.Width = (UINT)w;
+  td.Height = (UINT)h;
+  td.MipLevels = 1;
+  td.ArraySize = 1;
+  td.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+  td.SampleDesc.Count = 1;
+  td.Usage = D3D11_USAGE_IMMUTABLE;
+  td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+  D3D11_SUBRESOURCE_DATA init = {};
+  init.pSysMem = bgra;
+  init.SysMemPitch = (UINT)(w * 4);
+  ID3D11Texture2D *tex = NULL;
+  if (FAILED(dev->CreateTexture2D(&td, &init, &tex)) || !tex) return NULL;
+  ID3D11ShaderResourceView *srv = NULL;
+  if (FAILED(dev->CreateShaderResourceView(tex, NULL, &srv)) || !srv) {
+    tex->Release();
+    return NULL;
+  }
+  *out_tex = tex;
+  return srv;
+}
+
+static uint8_t *render_rgba_pixels_of(const double *inst, int32_t count, double r, double g, double b, double scale,
+                                      int pw, int ph) {
+  size_t bytes = (size_t)pw * (size_t)ph * 4u;
+  uint8_t *out = (uint8_t *)calloc(1, bytes);
+  if (!out) return NULL;
+  test_out_bytes_len = bytes;
+  if (!mb_render_pixels_of(inst, count, r, g, b, scale, pw, ph, out)) {
+    free(out);
+    return NULL;
+  }
+  return out;
+}
+
+static void test_stream_hole_glass_blur(void) {
+  const int VW = 400, VH = 300;
+  const int PW = VW * 2, PH = VH * 2;
+  const size_t tex_bytes = (size_t)VW * (size_t)VH * 4u;
+  uint8_t *stripe_bgra = (uint8_t *)malloc(tex_bytes);
+  uint8_t *red_bgra = (uint8_t *)malloc(tex_bytes);
+  uint8_t *green_bgra = (uint8_t *)malloc(tex_bytes);
+  uint8_t *split_rb_bgra = (uint8_t *)malloc(tex_bytes);
+  uint8_t *step_bgra = (uint8_t *)malloc(tex_bytes);
+  CHECK(stripe_bgra != NULL && red_bgra != NULL && green_bgra != NULL && split_rb_bgra != NULL && step_bgra != NULL);
+  if (!stripe_bgra || !red_bgra || !green_bgra || !split_rb_bgra || !step_bgra) {
+    free(stripe_bgra);
+    free(red_bgra);
+    free(green_bgra);
+    free(split_rb_bgra);
+    free(step_bgra);
+    return;
+  }
+  for (int y = 0; y < VH; y++) {
+    for (int x = 0; x < VW; x++) {
+      size_t off = ((size_t)y * (size_t)VW + (size_t)x) * 4u;
+      if (((x / 4) & 1) == 0) {
+        stripe_bgra[off + 0] = 0;
+        stripe_bgra[off + 1] = 0;
+        stripe_bgra[off + 2] = 0;
+        stripe_bgra[off + 3] = 255;
+      } else {
+        // Bright blue RGB(35, 158, 207) -> BGRA(207, 158, 35, 255)
+        stripe_bgra[off + 0] = 207;
+        stripe_bgra[off + 1] = 158;
+        stripe_bgra[off + 2] = 35;
+        stripe_bgra[off + 3] = 255;
+      }
+      // Solid bright red RGB(230, 40, 40) -> BGRA(40, 40, 230, 255)
+      red_bgra[off + 0] = 40;
+      red_bgra[off + 1] = 40;
+      red_bgra[off + 2] = 230;
+      red_bgra[off + 3] = 255;
+      // Solid green RGB(30, 220, 40) -> BGRA(40, 220, 30, 255)
+      green_bgra[off + 0] = 40;
+      green_bgra[off + 1] = 220;
+      green_bgra[off + 2] = 30;
+      green_bgra[off + 3] = 255;
+      // Left red / right blue for c2 UV sub-rect check; left black / right blue for step-edge blur width check
+      if (x < VW / 2) {
+        split_rb_bgra[off + 0] = 40;
+        split_rb_bgra[off + 1] = 40;
+        split_rb_bgra[off + 2] = 230;
+        split_rb_bgra[off + 3] = 255;
+        step_bgra[off + 0] = 0;
+        step_bgra[off + 1] = 0;
+        step_bgra[off + 2] = 0;
+        step_bgra[off + 3] = 255;
+      } else {
+        split_rb_bgra[off + 0] = 207;
+        split_rb_bgra[off + 1] = 158;
+        split_rb_bgra[off + 2] = 35;
+        split_rb_bgra[off + 3] = 255;
+        step_bgra[off + 0] = 207;
+        step_bgra[off + 1] = 158;
+        step_bgra[off + 2] = 35;
+        step_bgra[off + 3] = 255;
+      }
+    }
+  }
+
+  ID3D11Texture2D *stripe_tex = NULL, *red_tex = NULL, *green_tex = NULL, *split_rb_tex = NULL, *step_tex = NULL;
+  ID3D11ShaderResourceView *stripe_srv = make_bgra_srv(VW, VH, stripe_bgra, &stripe_tex);
+  ID3D11ShaderResourceView *red_srv = make_bgra_srv(VW, VH, red_bgra, &red_tex);
+  ID3D11ShaderResourceView *green_srv = make_bgra_srv(VW, VH, green_bgra, &green_tex);
+  ID3D11ShaderResourceView *split_rb_srv = make_bgra_srv(VW, VH, split_rb_bgra, &split_rb_tex);
+  ID3D11ShaderResourceView *step_srv = make_bgra_srv(VW, VH, step_bgra, &step_tex);
+  free(stripe_bgra);
+  free(red_bgra);
+  free(green_bgra);
+  free(split_rb_bgra);
+  free(step_bgra);
+  CHECK(stripe_srv != NULL && red_srv != NULL && green_srv != NULL && split_rb_srv != NULL && step_srv != NULL);
+  if (!stripe_srv || !red_srv || !green_srv || !split_rb_srv || !step_srv) {
+    if (stripe_srv) stripe_srv->Release();
+    if (red_srv) red_srv->Release();
+    if (green_srv) green_srv->Release();
+    if (split_rb_srv) split_rb_srv->Release();
+    if (step_srv) step_srv->Release();
+    if (stripe_tex) stripe_tex->Release();
+    if (red_tex) red_tex->Release();
+    if (green_tex) green_tex->Release();
+    if (split_rb_tex) split_rb_tex->Release();
+    if (step_tex) step_tex->Release();
+    return;
+  }
+
+  // 1. 14pt Gaussian blur over vid=7 -> sid=1 (Light liquid, Dark liquid, and Frosted kind==5).
+  test_stream_hooks_reset();
+  test_stream_hooks[0] = {7, 1, stripe_srv, 1ULL};
+  test_stream_hook_n = 1;
+  glass_free();
+
+  double lh[2 * MB_INST];
+  fill_p0_rect(lh, 0, 0, VW, VH, 9, 0, 0, 0, 0, (double)MB_VIEW_TEX + 7.0);
+  lh[12] = 0.0; lh[13] = 0.0; lh[14] = 1.0; lh[15] = 1.0;
+  // Light liquid panel glass (blur = 14.0)
+  fill_p0_rect(lh + MB_INST, 40, 80, 320, 120, 6, 253.0 / 255.0, 252.0 / 255.0, 253.0 / 255.0, 128.0 / 255.0, -501.0);
+  lh[MB_INST + 4] = 26.0; lh[MB_INST + 6] = 1.0; lh[MB_INST + 7] = 14.0;
+  lh[MB_INST + 12] = 0.55; lh[MB_INST + 13] = 14.0; lh[MB_INST + 15] = 1.0;
+  lh[MB_INST + 21] = 14.0; lh[MB_INST + 22] = 0.08;
+
+  auto check_blurred_blue_stripes = [&](const uint8_t *px, const char *label) {
+    int min_b = 255, max_b = 0;
+    int sum_r = 0, sum_b = 0, n = 0;
+    for (int x = 368; x < 432; x++) {
+      const uint8_t *c = px + ((size_t)280 * (size_t)PW + (size_t)x) * 4u;
+      CHECK(c[3] == 255);
+      if (c[2] < min_b) min_b = c[2];
+      if (c[2] > max_b) max_b = c[2];
+      sum_r += c[0];
+      sum_b += c[2];
+      n++;
+    }
+    double avg_r = (double)sum_r / (double)n;
+    double avg_b = (double)sum_b / (double)n;
+    int span_b = max_b - min_b;
+    printf("win_vbuf: stream-glass %s spanB=%d avgR=%.1f avgB=%.1f\n", label, span_b, avg_r, avg_b);
+    CHECK(span_b <= 15);
+    CHECK(avg_b > avg_r + 8.0);
+  };
+
+  uint8_t *px_light = render_rgba_pixels_of(lh, 2, 0.0, 0.0, 0.0, 2.0, PW, PH);
+  CHECK(px_light != NULL);
+  if (px_light) {
+    check_blurred_blue_stripes(px_light, "light-liquid");
+    free(px_light);
+  }
+
+  // 2. Updated stream frame (seq 2, red) reflects immediately in the blurred glass output.
+  test_stream_hooks[0].srv = red_srv;
+  test_stream_hooks[0].seq = 2ULL;
+  uint8_t *px_red = render_rgba_pixels_of(lh, 2, 0.0, 0.0, 0.0, 2.0, PW, PH);
+  CHECK(px_red != NULL);
+  if (px_red) {
+    const uint8_t *c = px_red + ((size_t)280 * (size_t)PW + 400u) * 4u;
+    printf("win_vbuf: stream-glass seq2-red=(%u,%u,%u,a=%u)\n", c[0], c[1], c[2], c[3]);
+    CHECK(c[3] == 255);
+    CHECK((int)c[0] > (int)c[2] + 40);
+    free(px_red);
+  }
+
+  // Restore blue stripes for Dark liquid and Frosted kind==5 checks.
+  test_stream_hooks[0].srv = stripe_srv;
+  test_stream_hooks[0].seq = 3ULL;
+
+  // Dark liquid panel glass (blur = 14.0)
+  lh[MB_INST + 8] = 32.0 / 255.0; lh[MB_INST + 9] = 32.0 / 255.0; lh[MB_INST + 10] = 32.0 / 255.0;
+  lh[MB_INST + 11] = 128.0 / 255.0; lh[MB_INST + 20] = -502.0;
+  uint8_t *px_dark = render_rgba_pixels_of(lh, 2, 0.0, 0.0, 0.0, 2.0, PW, PH);
+  CHECK(px_dark != NULL);
+  if (px_dark) {
+    check_blurred_blue_stripes(px_dark, "dark-liquid");
+    free(px_dark);
+  }
+
+  // Frosted glass (kind == 5, blur = 14.0)
+  fill_p0_rect(lh + MB_INST, 40, 80, 320, 120, 5, 253.0 / 255.0, 252.0 / 255.0, 253.0 / 255.0, 0.40, -503.0);
+  lh[MB_INST + 4] = 26.0; lh[MB_INST + 6] = 1.0; lh[MB_INST + 7] = 14.0;
+  lh[MB_INST + 15] = 1.0;
+  uint8_t *px_frost = render_rgba_pixels_of(lh, 2, 0.0, 0.0, 0.0, 2.0, PW, PH);
+  CHECK(px_frost != NULL);
+  if (px_frost) {
+    check_blurred_blue_stripes(px_frost, "frosted-kind5");
+    free(px_frost);
+  }
+
+  // 3. Dual-layer part-over-whole reverse DST_OVER compositing:
+  //    bottom whole hole (vid=3 -> sid=2, green) + top part hole (vid=5 -> sid=3, red).
+  test_stream_hooks_reset();
+  test_stream_hooks[0] = {3, 2, green_srv, 1ULL};
+  test_stream_hooks[1] = {5, 3, red_srv, 1ULL};
+  test_stream_hook_n = 2;
+  glass_free();
+
+  double dual[3 * MB_INST];
+  fill_p0_rect(dual + 0 * MB_INST, 0, 0, VW, VH, 9, 0, 0, 0, 0, (double)MB_VIEW_TEX + 3.0);
+  dual[12] = 0.0; dual[13] = 0.0; dual[14] = 1.0; dual[15] = 1.0;
+  fill_p0_rect(dual + 1 * MB_INST, 40, 80, 140, 120, 9, 0, 0, 0, 0, (double)MB_VIEW_TEX + 5.0);
+  dual[MB_INST + 12] = 0.0; dual[MB_INST + 13] = 0.0; dual[MB_INST + 14] = 1.0; dual[MB_INST + 15] = 1.0;
+  fill_p0_rect(dual + 2 * MB_INST, 40, 80, 320, 120, 6, 253.0 / 255.0, 252.0 / 255.0, 253.0 / 255.0, 128.0 / 255.0, -504.0);
+  dual[2 * MB_INST + 4] = 26.0; dual[2 * MB_INST + 6] = 1.0; dual[2 * MB_INST + 7] = 14.0;
+  dual[2 * MB_INST + 12] = 0.55; dual[2 * MB_INST + 13] = 14.0; dual[2 * MB_INST + 15] = 1.0;
+  dual[2 * MB_INST + 21] = 14.0; dual[2 * MB_INST + 22] = 0.08;
+  uint8_t *px_dual = render_rgba_pixels_of(dual, 3, 0.0, 0.0, 0.0, 2.0, PW, PH);
+  CHECK(px_dual != NULL);
+  if (px_dual) {
+    const uint8_t *c_part = px_dual + ((size_t)280 * (size_t)PW + 200u) * 4u;
+    const uint8_t *c_whole = px_dual + ((size_t)280 * (size_t)PW + 600u) * 4u;
+    printf("win_vbuf: stream-glass dual part=(%u,%u,%u,a=%u) whole=(%u,%u,%u,a=%u)\n",
+           c_part[0], c_part[1], c_part[2], c_part[3], c_whole[0], c_whole[1], c_whole[2], c_whole[3]);
+    CHECK(c_part[3] == 255 && (int)c_part[0] > (int)c_part[1] + 25);
+    CHECK(c_whole[3] == 255 && (int)c_whole[1] > (int)c_whole[0] + 25);
+    free(px_dual);
+  }
+
+  // 4. Non-video hole (vid=99 -> sid=0) and NULL-SRV stream hole keep translucent through_hole output unchanged.
+  double nv[2 * MB_INST];
+  fill_p0_rect(nv, 0, 0, VW, VH, 9, 0, 0, 0, 0, (double)MB_VIEW_TEX + 99.0);
+  nv[12] = 0.0; nv[13] = 0.0; nv[14] = 1.0; nv[15] = 1.0;
+  fill_p0_rect(nv + MB_INST, 40, 80, 320, 120, 6, 253.0 / 255.0, 252.0 / 255.0, 253.0 / 255.0, 128.0 / 255.0, -505.0);
+  nv[MB_INST + 4] = 26.0; nv[MB_INST + 6] = 1.0; nv[MB_INST + 7] = 8.0;
+  nv[MB_INST + 12] = 0.55; nv[MB_INST + 13] = 14.0; nv[MB_INST + 15] = 1.0;
+  nv[MB_INST + 21] = 14.0; nv[MB_INST + 22] = 0.08;
+  uint8_t *px_nv = render_rgba_pixels_of(nv, 2, 0.0, 0.0, 0.0, 2.0, PW, PH);
+  CHECK(px_nv != NULL);
+  if (px_nv) {
+    const uint8_t *c = px_nv + ((size_t)280 * (size_t)PW + 400u) * 4u;
+    int lr = c[0], lg = c[1], lb = c[2], la = c[3];
+    printf("win_vbuf: stream-glass non-video=(%d,%d,%d,a=%d)\n", lr, lg, lb, la);
+    CHECK(la >= 132 && la <= 156);
+    CHECK(lr <= la && lg <= la && lb <= la);
+    free(px_nv);
+  }
+  test_stream_hooks_reset();
+  test_stream_hooks[0] = {7, 1, NULL, 1ULL};
+  test_stream_hook_n = 1;
+  nv[20] = (double)MB_VIEW_TEX + 7.0;
+  uint8_t *px_nosrv = render_rgba_pixels_of(nv, 2, 0.0, 0.0, 0.0, 2.0, PW, PH);
+  CHECK(px_nosrv != NULL);
+  if (px_nosrv) {
+    const uint8_t *c = px_nosrv + ((size_t)280 * (size_t)PW + 400u) * 4u;
+    CHECK(c[3] >= 132 && c[3] <= 156);
+    CHECK(c[0] <= c[3] && c[1] <= c[3] && c[2] <= c[3]);
+    free(px_nosrv);
+  }
+
+  // 4b. MB_LAYER_TEX + id on kind==9 must NOT be mistaken for a view hole (stays translucent fallback).
+  //     Register the aliased vid = (MB_LAYER_TEX + 7) - MB_VIEW_TEX so removing the < MB_LAYER_TEX guard fails immediately.
+  const int LAYER_ALIAS_VID = (MB_LAYER_TEX + 7) - MB_VIEW_TEX;
+  test_stream_hooks_reset();
+  test_stream_hooks[0] = {LAYER_ALIAS_VID, 1, stripe_srv, 1ULL};
+  test_stream_hook_n = 1;
+  nv[20] = (double)MB_LAYER_TEX + 7.0;
+  uint8_t *px_layer_hole = render_rgba_pixels_of(nv, 2, 0.0, 0.0, 0.0, 2.0, PW, PH);
+  CHECK(px_layer_hole != NULL);
+  if (px_layer_hole) {
+    const uint8_t *c = px_layer_hole + ((size_t)280 * (size_t)PW + 400u) * 4u;
+    CHECK(c[3] >= 132 && c[3] <= 156);
+    free(px_layer_hole);
+  }
+
+  // 5. c2 UV sub-rect test: left-red / right-blue texture with c2=(0.5, 0.0, 0.5, 1.0) samples right blue half.
+  test_stream_hooks_reset();
+  test_stream_hooks[0] = {7, 1, split_rb_srv, 10ULL};
+  test_stream_hook_n = 1;
+  glass_free();
+  double uv_crop[2 * MB_INST];
+  fill_p0_rect(uv_crop, 0, 0, VW, VH, 9, 0, 0, 0, 0, (double)MB_VIEW_TEX + 7.0);
+  uv_crop[12] = 0.5; uv_crop[13] = 0.0; uv_crop[14] = 0.5; uv_crop[15] = 1.0;
+  fill_p0_rect(uv_crop + MB_INST, 40, 80, 320, 120, 6, 253.0 / 255.0, 252.0 / 255.0, 253.0 / 255.0, 128.0 / 255.0, -506.0);
+  uv_crop[MB_INST + 4] = 26.0; uv_crop[MB_INST + 6] = 1.0; uv_crop[MB_INST + 7] = 14.0;
+  uv_crop[MB_INST + 12] = 0.55; uv_crop[MB_INST + 13] = 14.0; uv_crop[MB_INST + 15] = 1.0;
+  uv_crop[MB_INST + 21] = 14.0; uv_crop[MB_INST + 22] = 0.08;
+  uint8_t *px_uv = render_rgba_pixels_of(uv_crop, 2, 0.0, 0.0, 0.0, 2.0, PW, PH);
+  CHECK(px_uv != NULL);
+  if (px_uv) {
+    const uint8_t *c = px_uv + ((size_t)280 * (size_t)PW + 400u) * 4u;
+    printf("win_vbuf: stream-glass uv-crop=(%u,%u,%u,a=%u)\n", c[0], c[1], c[2], c[3]);
+    CHECK(c[3] == 255 && (int)c[2] > (int)c[0] + 25);
+    free(px_uv);
+  }
+
+  // 5b. Rounded video hole corner clipping (hb[36..39]): outside the corner arc preserves green backdrop,
+  //     inside the rounded hole composites the red stream texture.
+  test_stream_hooks_reset();
+  test_stream_hooks[0] = {7, 1, red_srv, 12ULL};
+  test_stream_hook_n = 1;
+  glass_free();
+  {
+    double rh[2 * MB_INST];
+    fill_p0_rect(rh + 0 * MB_INST, 60.0, 60.0, 280.0, 180.0, 9.0, 0.0, 0.0, 0.0, 0.0, (double)MB_VIEW_TEX + 7.0);
+    rh[4] = 40.0;
+    rh[12] = 0.0; rh[13] = 0.0; rh[14] = 1.0; rh[15] = 1.0;
+    rh[36] = 40.0; rh[37] = 40.0; rh[38] = 40.0; rh[39] = 40.0;
+    fill_p0_rect(rh + 1 * MB_INST, 40.0, 40.0, 320.0, 220.0, 5.0, 1.0, 1.0, 1.0, 0.05, -510.0);
+    rh[MB_INST + 6] = 1.0; rh[MB_INST + 7] = 1.0; rh[MB_INST + 15] = 1.0;
+    uint8_t *px_rh = render_rgba_pixels_of(rh, 2, 0.0, 0.85, 0.0, 2.0, PW, PH);
+    CHECK(px_rh != NULL);
+    if (px_rh) {
+      // (62, 62) pt -> (124, 124) px at 2x: inside hole bbox [60..340, 60..240] but outside r=40 corner arc.
+      const uint8_t *c_out = px_rh + ((size_t)124 * (size_t)PW + 124u) * 4u;
+      // (200, 150) pt -> (400, 300) px at 2x: center of the rounded hole.
+      const uint8_t *c_in = px_rh + ((size_t)300 * (size_t)PW + 400u) * 4u;
+      printf("win_vbuf: stream-glass rounded-hole out=(%u,%u,%u,a=%u) in=(%u,%u,%u,a=%u)\n",
+             c_out[0], c_out[1], c_out[2], c_out[3], c_in[0], c_in[1], c_in[2], c_in[3]);
+      CHECK(c_out[3] == 255 && (int)c_out[1] > (int)c_out[0] + 40);
+      CHECK(c_in[3] == 255 && (int)c_in[0] > (int)c_in[1] + 40);
+      free(px_rh);
+    }
+  }
+
+  // 6. True 14pt step-edge blur width test: left black / right blue half-screen step has 10%->90% width in 45..110 px at 2x.
+  test_stream_hooks[0].srv = step_srv;
+  test_stream_hooks[0].seq = 11ULL;
+  uv_crop[12] = 0.0; uv_crop[13] = 0.0; uv_crop[14] = 1.0; uv_crop[15] = 1.0;
+  uv_crop[MB_INST + 20] = -507.0;
+  uint8_t *px_step = render_rgba_pixels_of(uv_crop, 2, 0.0, 0.0, 0.0, 2.0, PW, PH);
+  CHECK(px_step != NULL);
+  if (px_step) {
+    int lo_b = px_step[((size_t)280 * (size_t)PW + 160u) * 4u + 2u];
+    int hi_b = px_step[((size_t)280 * (size_t)PW + 640u) * 4u + 2u];
+    int span = hi_b - lo_b;
+    int t10 = lo_b + (span * 10 + 50) / 100;
+    int t90 = lo_b + (span * 90 + 50) / 100;
+    int x10 = -1, x90 = -1;
+    for (int x = 160; x <= 640; x++) {
+      int b = px_step[((size_t)280 * (size_t)PW + (size_t)x) * 4u + 2u];
+      if (x10 < 0 && b >= t10) x10 = x;
+      if (x90 < 0 && b >= t90) { x90 = x; break; }
+    }
+    int width_px = (x10 >= 0 && x90 >= x10) ? (x90 - x10) : 0;
+    printf("win_vbuf: stream-glass step-edge loB=%d hiB=%d x10=%d x90=%d width=%dpx\n", lo_b, hi_b, x10, x90, width_px);
+    CHECK(span >= 40 && width_px >= 45 && width_px <= 110);
+    free(px_step);
+  }
+
+  // 7. Per-glass-run tracking, dirty-rect extraction, rollback/commit, staleness, wildcard overflow, and MB_LAYER_TEX isolation.
+  {
+    double tr[3 * MB_INST];
+    fill_p0_rect(tr + 0 * MB_INST, 0, 0, VW, VH, 9, 0, 0, 0, 0, (double)MB_VIEW_TEX + 7.0);
+    fill_p0_rect(tr + 1 * MB_INST, 40, 20, 320, 48, 6, 1.0, 1.0, 1.0, 0.5, -508.0);
+    tr[1 * MB_INST + 7] = 14.0;
+    fill_p0_rect(tr + 2 * MB_INST, 40, 220, 320, 48, 6, 1.0, 1.0, 1.0, 0.5, -509.0);
+    tr[2 * MB_INST + 7] = 14.0;
+    float ftr[3 * MB_INST];
+    for (int i = 0; i < 3 * MB_INST; i++) ftr[i] = (float)tr[i];
+    mb_render_use(0);
+    render_wins[0].ad_settling = 0;
+    render_wins[1].ad_settling = 0;
+    render_wins[0].stream_glass_dirty_mask = 0;
+    render_wins[1].stream_glass_dirty_mask = 0;
+    win_track_stream_glass(&render_wins[0], ftr, 3);
+    win_track_stream_glass(&render_wins[1], NULL, 0);
+    CHECK(render_wins[0].stream_glass_n == 2);
+    CHECK(render_wins[0].stream_glass_rects[0][3] <= 70.0f && render_wins[0].stream_glass_rects[1][1] >= 218.0f);
+    CHECK(mb_render_adaptive_settling(0) == 0 && mb_render_adaptive_settling(1) == 0);
+    mb_render_stream_presented(1);
+    CHECK(mb_render_adaptive_settling(0) == 1 && mb_render_adaptive_settling(1) == 0);
+
+    // take_dirty emits 2 disjoint dirty rects; rollback keeps settling==1; commit clears settling==0 (no OCCLUDED spin).
+    dirty_told = dirty_whole = dirty_n = 0;
+    LONG sbits = win_stream_glass_take_dirty(&render_wins[0]);
+    CHECK(sbits == 3L && dirty_n == 2 && !dirty_whole);
+    win_stream_glass_finish_step(&render_wins[0], sbits, 0);
+    CHECK(mb_render_adaptive_settling(0) == 1);
+    dirty_told = dirty_whole = dirty_n = 0;
+    sbits = win_stream_glass_take_dirty(&render_wins[0]);
+    CHECK(sbits == 3L && dirty_n == 2);
+    win_stream_glass_finish_step(&render_wins[0], sbits, 1);
+    CHECK(mb_render_adaptive_settling(0) == 0);
+
+    // MB_LAYER_TEX + id is never mistaken for a view hole in win_track_stream_glass (even with aliased vid registered).
+    test_stream_hooks_reset();
+    test_stream_hooks[0] = {LAYER_ALIAS_VID, 1, stripe_srv, 1ULL};
+    test_stream_hook_n = 1;
+    ftr[20] = (float)(MB_LAYER_TEX + 7);
+    win_track_stream_glass(&render_wins[0], ftr, 3);
+    CHECK(render_wins[0].stream_glass_n == 0);
+
+    // Staleness check: pictures_missing, atlas gen, atlas overwrite, or freed image invalidates adaptive step.
+    pictures_missing = 0;
+    render_wins[0].last_atlas_gen = mb_atlas_gen_now();
+    render_wins[0].last_atlas_overwrite_seq = g_atlas_overwrite_seq;
+    render_wins[0].last_image_free_seq = test_image_free_gen;
+    render_wins[0].last_has_images = 1;
+    CHECK(win_adaptive_step_stale(&render_wins[0]) == 0);
+    pictures_missing = 1;
+    CHECK(win_adaptive_step_stale(&render_wins[0]) == 1);
+    pictures_missing = 0;
+    render_wins[0].last_atlas_gen = mb_atlas_gen_now() + 1;
+    CHECK(win_adaptive_step_stale(&render_wins[0]) == 1);
+    render_wins[0].last_atlas_gen = mb_atlas_gen_now();
+    render_wins[0].last_atlas_overwrite_seq = g_atlas_overwrite_seq + 1ULL;
+    CHECK(win_adaptive_step_stale(&render_wins[0]) == 1);
+    render_wins[0].last_atlas_overwrite_seq = g_atlas_overwrite_seq;
+    test_image_free_gen++;
+    CHECK(win_adaptive_step_stale(&render_wins[0]) == 1);
+    render_wins[0].last_image_free_seq = test_image_free_gen;
+    CHECK(win_adaptive_step_stale(&render_wins[0]) == 0);
+    test_image_free_gen = 0;
+    render_wins[0].last_image_free_seq = 0;
+    render_wins[0].last_has_images = 0;
+
+    // Overflow past MB_STREAM_GLASS_MAX (16 distinct streams + 17th new stream -> wildcard slot 15).
+    test_stream_hooks_reset();
+    for (int k = 0; k < 17; k++) {
+      test_stream_hooks[k] = {100 + k, 200 + k, stripe_srv, 1ULL};
+    }
+    test_stream_hook_n = 17;
+    double ov[34 * MB_INST];
+    for (int k = 0; k < 17; k++) {
+      double x = (double)(k * 16);
+      fill_p0_rect(ov + (size_t)(k * 2) * MB_INST, x, 0.0, 12.0, 12.0, 9, 0, 0, 0, 0, (double)MB_VIEW_TEX + (double)(100 + k));
+      fill_p0_rect(ov + (size_t)(k * 2 + 1) * MB_INST, x, 0.0, 12.0, 12.0, 6, 1.0, 1.0, 1.0, 0.5, (double)(-600 - k));
+      ov[(size_t)(k * 2 + 1) * MB_INST + 7] = 2.0;
+    }
+    float fov[34 * MB_INST];
+    for (int i = 0; i < 34 * MB_INST; i++) fov[i] = (float)ov[i];
+    render_wins[0].stream_glass_dirty_mask = 0;
+    win_track_stream_glass(&render_wins[0], fov, 34);
+    CHECK(render_wins[0].stream_glass_n == MB_STREAM_GLASS_MAX);
+    CHECK(render_wins[0].stream_glass_sids[MB_STREAM_GLASS_MAX - 1] == 0);
+    CHECK(mb_render_adaptive_settling(0) == 0);
+    mb_render_stream_presented(216);
+    CHECK(mb_render_adaptive_settling(0) == 1);
+
+    dirty_told = dirty_whole = dirty_n = 0;
+    render_wins[0].stream_glass_n = 0;
+    render_wins[0].stream_glass_dirty_mask = 0;
+  }
+
+  test_stream_hooks_reset();
+  glass_free();
+  stripe_srv->Release();
+  red_srv->Release();
+  green_srv->Release();
+  split_rb_srv->Release();
+  step_srv->Release();
+  stripe_tex->Release();
+  red_tex->Release();
+  green_tex->Release();
+  split_rb_tex->Release();
+  step_tex->Release();
 }
 
 int main(void) {
@@ -1157,6 +1658,158 @@ int main(void) {
   CHECK(submit(inst, 16, 0.9, 0.8, 0.7) == 1);
   CHECK(vbuf != NULL && vbuf_cap > 0);
 
+  // 18b. MB_VIEW_TEX hole and MB_LAYER_TEX kind==4 layer do not pollute shown_streams or last_has_images;
+  //      stream-glass same_as_shown skips while seq is steady and wakes on mb_render_stream_presented.
+  {
+    double lrect[MB_INST];
+    fill_p0_rect(lrect, 0.0, 0.0, 16.0, 16.0, 0.0, 0.9, 0.1, 0.1, 1.0, 0.0);
+    CHECK(mb_host_layer_render(41, 16, 16, 1.0, lrect, 1) == 1);
+    test_stream_hooks_reset();
+    test_stream_hooks[0] = {7, 1, NULL, 1ULL};
+    test_stream_hook_n = 1;
+    static double vh_scene[3 * MB_INST];
+    fill_p0_rect(vh_scene + 0 * MB_INST, 0.0, 0.0, 128.0, 128.0, 9.0, 0.0, 0.0, 0.0, 0.0, (double)MB_VIEW_TEX + 7.0);
+    fill_p0_rect(vh_scene + 1 * MB_INST, 10.0, 10.0, 80.0, 40.0, 5.0, 1.0, 1.0, 1.0, 0.35, -520.0);
+    vh_scene[1 * MB_INST + 6] = 1.0;
+    vh_scene[1 * MB_INST + 7] = 4.0;
+    vh_scene[1 * MB_INST + 15] = 1.0;
+    fill_p0_rect(vh_scene + 2 * MB_INST, 96.0, 96.0, 16.0, 16.0, 4.0, 1.0, 1.0, 1.0, 1.0, (double)MB_LAYER_TEX + 41.0);
+    vh_scene[2 * MB_INST + 12] = 0.0; vh_scene[2 * MB_INST + 13] = 0.0;
+    vh_scene[2 * MB_INST + 14] = 1.0; vh_scene[2 * MB_INST + 15] = 1.0;
+    CHECK(mb_render_present_opts(vh_scene, 3, 0.1, 0.1, 0.1, 1) == 1);
+    CHECK(rw->shown_streams == 0 && rw->shown_has_images == 0 && rw->last_has_images == 0);
+    CHECK(rw->stream_glass_n == 1 && rw->stream_glass_sids[0] == 1);
+    CHECK(mb_render_present_opts(vh_scene, 3, 0.1, 0.1, 0.1, 0) == 0);
+    mb_render_stream_presented(1);
+    CHECK(mb_render_present_opts(vh_scene, 3, 0.1, 0.1, 0.1, 0) == 1);
+    mb_host_layer_destroy(41);
+    rw->stream_glass_n = 0;
+    rw->stream_glass_dirty_mask = 0;
+    test_stream_hooks_reset();
+  }
+
+  // 18c. Retained offscreen layer in-place re-render and destroy invalidate shown_ok/canvas_ok/off_ok
+  //      so identical kind==4 + MB_LAYER_TEX instances never hit stale same_as_shown skip.
+  {
+    double lrect[MB_INST];
+    fill_p0_rect(lrect, 0.0, 0.0, 16.0, 16.0, 0.0, 0.95, 0.05, 0.05, 1.0, 0.0);
+    CHECK(mb_host_layer_render(42, 16, 16, 1.0, lrect, 1) == 1);
+    static double layer_scene[MB_INST];
+    fill_p0_rect(layer_scene, 8.0, 8.0, 48.0, 48.0, 4.0, 1.0, 1.0, 1.0, 1.0, (double)MB_LAYER_TEX + 42.0);
+    layer_scene[12] = 0.0; layer_scene[13] = 0.0; layer_scene[14] = 1.0; layer_scene[15] = 1.0;
+    CHECK(mb_render_present_opts(layer_scene, 1, 0.0, 0.0, 0.0, 1) == 1);
+    CHECK(rw->shown_ok == 1);
+    uint8_t px_la[4] = {}, px_lb[4] = {};
+    CHECK(read_tex_bgra(off_target, 32, 32, px_la) == 1);
+    CHECK(px_la[2] > 200 && px_la[0] < 30);
+
+    // Re-render same layer id=42 with solid blue -> must invalidate shown_ok/canvas_ok/off_ok.
+    fill_p0_rect(lrect, 0.0, 0.0, 16.0, 16.0, 0.0, 0.05, 0.10, 0.95, 1.0, 0.0);
+    canvas_ok = 1;
+    off_ok = 1;
+    CHECK(mb_host_layer_render(42, 16, 16, 1.0, lrect, 1) == 1);
+    CHECK(rw->shown_ok == 0 && canvas_ok == 0 && off_ok == 0);
+    // Identical scene with must_present=0 must present (not skip) and draw blue.
+    CHECK(mb_render_present_opts(layer_scene, 1, 0.0, 0.0, 0.0, 0) == 1);
+    CHECK(read_tex_bgra(off_target, 32, 32, px_lb) == 1);
+    printf("win_vbuf: layer-rerender before=(%u,%u,%u) after=(%u,%u,%u)\n",
+           px_la[2], px_la[1], px_la[0], px_lb[2], px_lb[1], px_lb[0]);
+    CHECK(px_lb[0] > 200 && px_lb[2] < 30);
+
+    // Destroying the layer must also invalidate shown_ok/canvas_ok/off_ok.
+    canvas_ok = 1;
+    off_ok = 1;
+    mb_host_layer_destroy(42);
+    CHECK(rw->shown_ok == 0 && canvas_ok == 0 && off_ok == 0);
+  }
+
+  // 18d. Real mb_render_adaptive_step(0) over a layered video stream:
+  //      black frame settled -> white frame + seq++ -> adaptive step updates ad_tex bgL & settle_left > 0;
+  //      stale atlas overwrite returns -1 from mb_render_adaptive_step(0).
+  {
+    const int SW = 128, SH = 128;
+    const size_t sbytes = (size_t)SW * (size_t)SH * 4u;
+    uint8_t *blk = (uint8_t *)malloc(sbytes);
+    uint8_t *wht = (uint8_t *)malloc(sbytes);
+    CHECK(blk != NULL && wht != NULL);
+    if (blk && wht) {
+      for (size_t i = 0; i < (size_t)SW * (size_t)SH; i++) {
+        blk[i * 4 + 0] = 0;   blk[i * 4 + 1] = 0;   blk[i * 4 + 2] = 0;   blk[i * 4 + 3] = 255;
+        wht[i * 4 + 0] = 255; wht[i * 4 + 1] = 255; wht[i * 4 + 2] = 255; wht[i * 4 + 3] = 255;
+      }
+      ID3D11Texture2D *blk_tex = NULL, *wht_tex = NULL;
+      ID3D11ShaderResourceView *blk_srv = make_bgra_srv(SW, SH, blk, &blk_tex);
+      ID3D11ShaderResourceView *wht_srv = make_bgra_srv(SW, SH, wht, &wht_tex);
+      CHECK(blk_srv != NULL && wht_srv != NULL);
+      if (blk_srv && wht_srv) {
+        test_stream_hooks_reset();
+        test_stream_hooks[0] = {7, 1, blk_srv, 1ULL};
+        test_stream_hook_n = 1;
+        mb_render_adaptive_reset();
+        static double ad_scene[2 * MB_INST];
+        fill_p0_rect(ad_scene + 0 * MB_INST, 0.0, 0.0, 128.0, 128.0, 9.0, 0.0, 0.0, 0.0, 0.0, (double)MB_VIEW_TEX + 7.0);
+        ad_scene[12] = 0.0; ad_scene[13] = 0.0; ad_scene[14] = 1.0; ad_scene[15] = 1.0;
+        fill_p0_rect(ad_scene + 1 * MB_INST, 20.0, 20.0, 88.0, 60.0, 6.0,
+                     32.0 / 255.0, 32.0 / 255.0, 32.0 / 255.0, 103.0 / 255.0, -530.0);
+        ad_scene[1 * MB_INST + 4] = 18.0;
+        ad_scene[1 * MB_INST + 6] = 1.0;
+        ad_scene[1 * MB_INST + 7] = 6.0;
+        ad_scene[1 * MB_INST + 12] = 0.6;
+        ad_scene[1 * MB_INST + 13] = 14.0;
+        ad_scene[1 * MB_INST + 14] = -1.0;  // adaptive liquid glass
+        ad_scene[1 * MB_INST + 15] = 1.0;
+        ad_scene[1 * MB_INST + 21] = 14.0;
+        ad_scene[1 * MB_INST + 22] = 0.06;
+
+        CHECK(mb_render_present_opts(ad_scene, 2, 0.0, 0.0, 0.0, 1) == 1);
+        int ad_slot = -1;
+        for (int i = 0; i < MB_ADAPTIVE_MAX; i++) {
+          if (rw->ad_slots[i].active) { ad_slot = i; break; }
+        }
+        CHECK(ad_slot >= 0);
+        if (ad_slot >= 0) {
+          // Simulate UI settled past 0.42s on black video frame.
+          rw->ad_slots[ad_slot].settle_left = 0.0;
+          rw->ad_settling = 0;
+          uint8_t ad_blk[4] = {}, ad_wht[4] = {};
+          CHECK(rw->ad_tex[rw->ad_cur].t != NULL);
+          CHECK(read_tex_bgra(rw->ad_tex[rw->ad_cur].t, ad_slot, 0, ad_blk) == 1);
+
+          // Video switches black -> white, seq++, notify renderer, run real mb_render_adaptive_step(0).
+          test_stream_hooks[0].srv = wht_srv;
+          test_stream_hooks[0].seq = 2ULL;
+          mb_render_stream_presented(1);
+          CHECK(mb_render_adaptive_settling(0) == 1);
+          CHECK(mb_render_adaptive_step(0) == 1);
+          CHECK(rw->ad_slots[ad_slot].settle_left > 0.0);
+          CHECK(read_tex_bgra(rw->ad_tex[rw->ad_cur].t, ad_slot, 0, ad_wht) == 1);
+          printf("win_vbuf: adaptive-stream-step bgL black=%u -> white=%u settle=%.3f\n",
+                 ad_blk[3], ad_wht[3], rw->ad_slots[ad_slot].settle_left);
+          CHECK(ad_blk[3] < 30 && ad_wht[3] > 200);
+
+          // Stale atlas overwrite returns -1 from real mb_render_adaptive_step(0).
+          test_stream_hooks[0].seq = 3ULL;
+          mb_render_stream_presented(1);
+          uint64_t saved_ow = g_atlas_overwrite_seq;
+          g_atlas_overwrite_seq = saved_ow + 1ULL;
+          CHECK(mb_render_adaptive_step(0) == -1);
+          g_atlas_overwrite_seq = saved_ow;
+        }
+        rw->stream_glass_n = 0;
+        rw->stream_glass_dirty_mask = 0;
+        rw->ad_settling = 0;
+        mb_render_adaptive_reset();
+        test_stream_hooks_reset();
+      }
+      if (blk_srv) blk_srv->Release();
+      if (wht_srv) wht_srv->Release();
+      if (blk_tex) blk_tex->Release();
+      if (wht_tex) wht_tex->Release();
+    }
+    free(blk);
+    free(wht);
+  }
+
   // Clean up mock swapchain/dcomp before mb_render_forget(1).
   mb_render_use(1);
   chain = NULL;
@@ -1169,6 +1822,9 @@ int main(void) {
 
   // 19. Partial redraws cull on the CPU what cannot reach their parts and draw the same pixels as a whole frame.
   test_partial_redraw_cull();
+
+  // 20. Layered video streams under kind == 9 holes composite into glass captures before blur.
+  test_stream_hole_glass_blur();
 
   if (failed) return 1;
   printf("win_vbuf: ok\n");
