@@ -839,7 +839,6 @@ fn tree_field_gone(id : view::NodeId) -> Unit {
       }
       if tf.st.tree_node == Some(id) {
         tf.st.tree_node = Option::None
-        tf.st.focus_asked = false
         clear_pending_focus_field(tf.st)
         // (what it told of the person's edits, sends and looks let go with it)
         tf.st.clear_handlers()

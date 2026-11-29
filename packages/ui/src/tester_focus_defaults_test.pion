@@ -269,3 +269,39 @@ test "kept-asked Field::focus uses focus_moved(0) without wiping non-modal popov
   debug_assert(layer_focus_open.length() > 0 && layer_focus_open[0].back == saved_back, "kept-asked Field::focus must not wipe popover return focus")
   t.dispose()
 }
+
+test "unmounted kept-asked Field clears pending_focus_field on teardown but preserves focus_asked across rebuild" {
+  let a = Field::new(text="abc")
+  let shown = signals::signal(true)
+  let input_on = signals::signal(false)
+  let t = Tester::tree(fn(root : view::View) {
+    let _ = root.box(fn(v : view::View) {
+      let _ = v.in_use(view::Live::By(fn() { input_on.get() }))
+      v.show(fn() { shown.get() }, fn(p : view::View) {
+        let _ = field(p, a, max_lines=1, label="A")
+      })
+    })
+  })
+  t.frame()
+  a.focus()
+  debug_assert(a.focused() && a.st.focus_asked, "A waiting out of use")
+
+  // Unmounting the node clears pending_focus_field so text does not write into a gone node,
+  // while preserving focus_asked so rebuilding the node re-acquires focus once in_use returns.
+  shown.set(false)
+  t.frame()
+  debug_assert(pending_focus_field.v is Option::None, "tree_field_gone must clear pending_focus_field")
+  debug_assert(!a.focused(), "unmounted Field must not report focused")
+  debug_assert(a.st.focus_asked, "tree_field_gone must preserve focus_asked for rebuild")
+  view_text(0, "z")
+  debug_assert(a.text() == "abc", "text must not route to unmounted Field, got \{a.text()}")
+
+  shown.set(true)
+  t.frame()
+  input_on.set(true)
+  t.frame()
+  debug_assert(a.focused(), "rebuilt Field must acquire focus once in_use returns")
+  t.type_text("!")
+  debug_assert(a.text() == "abc!", "rebuilt focused Field receives typing, got \{a.text()}")
+  t.dispose()
+}
