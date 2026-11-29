@@ -15,16 +15,48 @@ import android.view.inputmethod.InputMethodManager;
 final class Host {
     static MainActivity activity;
     static MBView view;
+    /** Monotonic generation of the active MBView (main thread write, app thread read for gating). */
+    static volatile int activeViewGen = 1;
+    private static final Object appViewGenLock = new Object();
+    /** View generation last acknowledged on the app thread (synchronized monotonic update). */
+    private static volatile int appHandledViewGen = 1;
+
+    static void attachView(MainActivity a, MBView v) {
+        activity = a;
+        if (v == null) return;
+        MBView prev = view;
+        if (prev == v) {
+            if (v.viewGen != activeViewGen) v.viewGen = activeViewGen;
+            return;
+        }
+        if (prev == null) {
+            v.viewGen = activeViewGen;
+            view = v;
+            return;
+        }
+        prev.invalidateInputConnections();
+        final int next = activeViewGen + 1 <= 0 ? 1 : activeViewGen + 1;
+        activeViewGen = next;
+        v.viewGen = next;
+        view = v;
+        imeSession.onViewSwitched(next, imeSent);
+        v.toApp(() -> {
+            synchronized (appViewGenLock) {
+                if (next < appHandledViewGen) return;
+                appHandledViewGen = next;
+            }
+            Native.text(12, "", next, 0);
+        });
+    }
     static String script;
     static int bench;
     /** A picture at a declared moment (--ei shot_at MS; -1: none): MBView's frames on a clock of their own. */
     static int shotAt = -1;
     static final Handler main = new Handler(Looper.getMainLooper());
 
-    // the focused field's text and selection, for the input method
+    // the focused field's active flag (read by MBView.typing and MainActivity) and main-thread IME state machine
     static volatile boolean imeActive;
-    static volatile String imeText = "";
-    static volatile int selStart, selEnd;
+    static final ImeSession imeSession = new ImeSession();
     /** The soft keyboard's height over the app's view, in px, as it moves (MainActivity): MBView lays out above it. */
     static volatile int imeBottom;
 
@@ -357,70 +389,136 @@ final class Host {
         return periodMs > 0.0 ? 1000.0 / periodMs : 0.0;
     }
 
-    /** The input method's edits sent to MoonBit (MBView.MBInput.edited, main thread) and taken by it (its thread). */
+    /** The input method's edits sent to the app (MBView.MBInput.edited, main thread) and taken by it (its thread). */
     static int imeSent;
     static volatile int imeTaken;
-    private static int imeTakenSeen;
+    /** Authoritative causal edit epoch on the app thread (0: unfocused, >0: editor, <0: key catcher). */
+    static volatile int appImeEpoch;
+    private static boolean appPendingLetGo;
+    private static boolean lastActive, lastCatching;
+    private static int lastImeAction, lastSession, lastViewGen, lastSelStart, lastSelEnd, lastTaken, lastLifts;
+    private static String lastText = "";
+
+    static void imeFieldSession(int epoch) {
+        appImeEpoch = epoch;
+    }
+
+    static void imeLetGo() {
+        appPendingLetGo = true;
+    }
 
     static void setIme(boolean active, double x, double y, double w, double h,
                        String text, int a, int b) {
-        boolean was = imeActive;
-        // the input method's edits MoonBit had taken when it said this: said before it took them all, it is not its
-        // own change but what it had before them (the field's state here is newer)
+        final boolean letGo = appPendingLetGo;
+        appPendingLetGo = false;
         final int taken = imeTaken;
-        if (!active && !was) {
-            imeText = text;
-            selStart = a;
-            selEnd = b;
-            imeTakenSeen = taken;
+        final int liftsNow = lifts;
+        final int viewGen = appHandledViewGen;
+        final boolean catching = active && Device.catching;
+        final int action = active ? Device.imeAction : 0;
+        final int session = active ? appImeEpoch : 0;
+        final String safeText = (!active || catching || text == null) ? "" : text;
+        final int sa = (!active || catching) ? 0 : a;
+        final int sb = (!active || catching) ? 0 : b;
+        if (!active && !lastActive && !letGo && lastSession == 0 && lastImeAction == 0 && !lastCatching
+                && viewGen == lastViewGen) {
+            lastTaken = taken;
+            lastLifts = liftsNow;
             return;
         }
-        if (active == was && lifts == liftsSeen && taken == imeTakenSeen
-                && a == selStart && b == selEnd && java.util.Objects.equals(text, imeText)) {
+        if (active == lastActive && catching == lastCatching && action == lastImeAction
+                && session == lastSession && viewGen == lastViewGen && !letGo
+                && liftsNow == lastLifts && taken == lastTaken
+                && sa == lastSelStart && sb == lastSelEnd && java.util.Objects.equals(safeText, lastText)) {
             return;
         }
-        boolean cleared = text.isEmpty() && !imeText.isEmpty();
-        // (MoonBit's words, what is composed left out: what a connection made anew starts from, MBView.MBInput)
+        boolean wasActive = lastActive;
+        lastActive = active;
+        lastCatching = catching;
+        lastImeAction = action;
+        lastSession = session;
+        lastViewGen = viewGen;
+        lastText = safeText;
+        lastSelStart = sa;
+        lastSelEnd = sb;
+        lastTaken = taken;
+        lastLifts = liftsNow;
         imeActive = active;
-        if (active != was) imeAwaited = active;
-        imeText = text;
-        selStart = a;
-        selEnd = b;
-        imeTakenSeen = taken;
+        if (active != wasActive) imeAwaited = active;
+        final ImeSession.Snapshot snap = new ImeSession.Snapshot(
+                active, catching, action, session, letGo, safeText, sa, sb, taken, viewGen
+        );
         main.post(() -> {
-            InputMethodManager imm = (InputMethodManager)
-                    activity.getSystemService(Context.INPUT_METHOD_SERVICE);
+            if (imeSession.isStaleViewSnapshot(snap)) return;
+            MBView v = view;
+            MainActivity aAct = activity;
             boolean lifted = lifts != liftsSeen;
             liftsSeen = lifts;
-            if (active && !was) {
-                view.requestFocus();
-                imm.restartInput(view);
-                view.imeMovingStarted();
-                imeOwed = true;
-                showOwedIme();
-            } else if (!active && was) {
-                imeOwed = false;
-                if (imeVisible) view.imeMovingStarted();
-                imm.hideSoftInputFromWindow(view.getWindowToken(), 0);
-            } else if (active) {
-                // the field it has tapped again with no keyboard up (one that did not come, or went): asked for again,
-                // as Compose's tap on a focused field shows it (the app says its field anew on such a tap)
-                if (ImeRequest.retryOnTap(lifted, imeVisible, imeOwed, activity.isInMultiWindowMode())) {
-                    view.imeMovingStarted();
+            boolean multiWindow = aAct != null && aAct.isInMultiWindowMode();
+            boolean hasEditorConn = v != null && v.input != null && !v.input.isStale();
+            boolean editableDiffers = hasEditorConn && !v.input.matchesAppState(snap.text, snap.selStart, snap.selEnd);
+            boolean editableCleared = editableDiffers && snap.text.isEmpty() && !v.input.saidText.isEmpty();
+            boolean preserveLocalOnActionChange = false;
+            if (hasEditorConn && imeSession.willRestartSameEpochEditorForActionChange(snap)
+                    && (imeSession.isInFlightInEpoch(imeSent, snap.taken) || v.input.hasOpenBatchOrComposing())) {
+                preserveLocalOnActionChange = true;
+                v.input.flushForReconnect(imeSession);
+            }
+            ImeSession.Decision d = imeSession.apply(
+                    snap, imeSent, hasEditorConn, editableDiffers, editableCleared,
+                    preserveLocalOnActionChange, lifted, imeVisible, imeOwed, multiWindow
+            );
+            if (d.invalidateConnection && v != null) {
+                v.invalidateInputConnections();
+                v.dismissStaleFieldTextMenu(imeSession.mainSession);
+            }
+            if (d.syncEditableInPlace && v != null && v.input != null) {
+                v.input.acceptAppEdit(snap.text, snap.selStart, snap.selEnd);
+            }
+            if (v == null || aAct == null) return;
+            InputMethodManager imm = (InputMethodManager)
+                    aAct.getSystemService(Context.INPUT_METHOD_SERVICE);
+            if (imm == null) return;
+            switch (d.action) {
+                case SHOW_KEYBOARD:
+                    v.requestFocus();
+                    imm.restartInput(v);
+                    v.imeMovingStarted();
                     imeOwed = true;
-                    imeAwaited = true;
                     showOwedIme();
-                }
-                MBView.MBInput in = view.input;
-                if (in == null || taken != imeSent || !in.took(text, a, b)) return;
-                // MoonBit changed the field itself: its words cleared (sent) as a TextView's set anew, the input
-                // method started over; else told where the selection is now
-                if (cleared) {
-                    imm.restartInput(view);
-                } else {
-                    if (imeLog()) log("ime: updateSelection " + a + "," + b + " (the app's)");
-                    imm.updateSelection(view, a, b, -1, -1);
-                }
+                    break;
+                case HIDE_KEYBOARD:
+                    imeOwed = false;
+                    if (imeVisible) v.imeMovingStarted();
+                    imm.hideSoftInputFromWindow(v.getWindowToken(), 0);
+                    break;
+                case RESTART_INPUT:
+                    if (d.retryShowOnTap) {
+                        v.imeMovingStarted();
+                        imeOwed = true;
+                        imeAwaited = true;
+                        showOwedIme();
+                    }
+                    imm.restartInput(v);
+                    break;
+                case UPDATE_SELECTION:
+                    if (d.retryShowOnTap) {
+                        v.imeMovingStarted();
+                        imeOwed = true;
+                        imeAwaited = true;
+                        showOwedIme();
+                    }
+                    if (imeLog()) log("ime: updateSelection " + snap.selStart + "," + snap.selEnd + " (the app's)");
+                    imm.updateSelection(v, snap.selStart, snap.selEnd, -1, -1);
+                    break;
+                case NONE:
+                    if (d.retryShowOnTap) {
+                        v.imeMovingStarted();
+                        imeOwed = true;
+                        imeAwaited = true;
+                        showOwedIme();
+                    }
+                    break;
             }
         });
     }
@@ -430,8 +528,13 @@ final class Host {
      * rectangle given in dp, offering what {@code can} says (1 cut, 2 copy, 4 paste, 8 select all); or put away.
      */
     static void textMenu(boolean shown, double x, double y, double w, double h, int can) {
+        final boolean isStatic = (can & 128) != 0;
+        final int menuCan = can & 127;
+        final int targetEpoch = (shown && !isStatic) ? appImeEpoch : 0;
+        final int vgen = appHandledViewGen;
         main.post(() -> {
-            if (view != null) view.textMenu(shown, x, y, w, h, can);
+            MBView v = view;
+            if (v != null && v.viewGen == vgen) v.textMenu(shown, x, y, w, h, menuCan, targetEpoch);
         });
     }
 
@@ -629,6 +732,7 @@ final class Host {
             MBView v = view;
             if (v == null) return;
             android.view.inputmethod.InputConnection ic = Script.ic(v);
+            if (ic == null) return;
             switch (kind) {
                 case 0: ic.commitText(text, 1); break;
                 case 1: ic.setComposingText(text, 1); break;

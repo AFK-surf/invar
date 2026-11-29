@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Verify the Android 6th-platform host layer:
-#   1. Compile & run pure-JDK unit tests (FramePacerTest, FrameSchedulerPropertyTest, ImeRequestTest, FrameMailTest, TouchMovesTest, RawPremulTest)
+#   1. Compile & run pure-JDK unit tests (FramePacerTest, FrameSchedulerPropertyTest, ImeRequestTest, ImeSessionTest, FrameMailTest, TouchMovesTest, RawPremulTest)
 #   2. Compile android_host.c (+ film_none.c + pion_mb_compat.c + wake_bridge.c) via Android NDK
 #      aarch64-linux-android26-clang (or host clang -fsyntax-only with temp stubs)
 #   3. Verify 100% 1-to-1 bidirectional JNI parity across ALL dev/invar/*.java classes <-> android_host.c
@@ -16,7 +16,9 @@ cd "$ROOT"
 TMP_DIRS=()
 cleanup() {
   for d in "${TMP_DIRS[@]:-}"; do
-    [ -n "$d" ] && rm -rf "$d"
+    if [ -n "$d" ]; then
+      rm -rf "$d"
+    fi
   done
 }
 trap cleanup EXIT
@@ -47,18 +49,21 @@ if [ -n "$JAVAC_BIN" ]; then
     android/app/src/main/java/dev/invar/RateVoter.java \
     android/app/src/main/java/dev/invar/FrameTelemetry.java \
     android/app/src/main/java/dev/invar/ImeRequest.java \
+    android/app/src/main/java/dev/invar/ImeSession.java \
     android/app/src/main/java/dev/invar/FrameMail.java \
     android/app/src/main/java/dev/invar/TouchMoves.java \
     android/app/src/main/java/dev/invar/RawPremul.java \
     android/pacer/FramePacerTest.java \
     android/pacer/FrameSchedulerPropertyTest.java \
     android/ime/ImeRequestTest.java \
+    android/ime/ImeSessionTest.java \
     android/mail/FrameMailTest.java \
     android/touch/TouchMovesTest.java \
     android/mail/RawPremulTest.java
   "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.FramePacerTest
   "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.FrameSchedulerPropertyTest
   "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.ImeRequestTest
+  "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.ImeSessionTest
   "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.FrameMailTest
   "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.TouchMovesTest
   "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.RawPremulTest
@@ -132,6 +137,8 @@ if [ -n "$NDK_CC" ]; then
     mb_host_wake_now
     mb_host_wake_now_ptr
     mb_host_set_ime
+    mb_host_ime_field_session
+    mb_host_ime_let_go
     mb_host_shape
     mb_host_image_load
     mb_host_clipboard_set
@@ -166,7 +173,7 @@ if [ -n "$NDK_CC" ]; then
   )
   MISSING=0
   for sym in "${REQUIRED_SYMS[@]}"; do
-    if printf '%s\n' "$NM_OUT" | grep -q " T ${sym}$"; then
+    if grep -q " T ${sym}$" <<< "$NM_OUT"; then
       echo "  OK   $sym"
     else
       echo "  MISS $sym" >&2
@@ -182,8 +189,8 @@ else
 fi
 
 echo "==> [3/5] Static bidirectional JNI parity & mb_* symbol coverage check"
-python3 - <<'PY'
-import glob, os, re, sys
+NDK_CC="$NDK_CC" python3 - <<'PY'
+import glob, os, re, shutil, subprocess, sys
 
 java_natives = set()
 for p in sorted(glob.glob("android/app/src/main/java/dev/invar/*.java")):
@@ -202,12 +209,85 @@ if missing_in_c or extra_in_c:
     sys.exit(1)
 print(f"  OK   dev/invar/*.java <-> android_host.c bidirectional JNI 1:1 parity ({len(java_natives)} methods)")
 
+def read_android_compat():
+    cc = os.environ.get("NDK_CC", "").strip()
+    if not cc or not os.path.isfile(cc):
+        cc = shutil.which("clang") or shutil.which("cc") or ""
+    if cc and os.environ.get("INVAR_TEST_NO_CC", "") != "1":
+        proc = subprocess.run(
+            [
+                cc, "-E", "-P", "-D__ANDROID__", "-U_WIN32", "-U__APPLE__",
+                "-Ipackages/host/compat", "-Ipackages/host/native",
+                "packages/host/compat/pion_mb_compat.c",
+            ],
+            capture_output=True,
+            text=True,
+        )
+        if proc.returncode == 0 and proc.stdout:
+            return proc.stdout
+    raw = open("packages/host/compat/pion_mb_compat.c", encoding="utf-8").read()
+    # Fallback when no C preprocessor is installed: evaluate #if/#ifdef/#ifndef/#elif/#else/#endif
+    # for Android (__ANDROID__=1, __linux__=1, _WIN32=0, __APPLE__=0).
+    macros = {"__ANDROID__": 1, "__linux__": 1, "_WIN32": 0, "__APPLE__": 0}
+
+    def eval_cond(expr):
+        expr = re.sub(r"//.*", "", expr)
+        expr = re.sub(r"/\*.*?\*/", "", expr)
+        expr = re.sub(r"\bdefined\s*\(\s*([A-Za-z_][A-Za-z0-9_]*)\s*\)",
+                      lambda m: "1" if macros.get(m.group(1), 0) else "0", expr)
+        expr = re.sub(r"\bdefined\s+([A-Za-z_][A-Za-z0-9_]*)",
+                      lambda m: "1" if macros.get(m.group(1), 0) else "0", expr)
+        expr = re.sub(r"\b([A-Za-z_][A-Za-z0-9_]*)\b",
+                      lambda m: str(macros.get(m.group(1), 0)), expr)
+        expr = expr.replace("&&", " and ").replace("||", " or ")
+        expr = re.sub(r"!(?!=)", " not ", expr)
+        try:
+            return bool(eval(expr, {"__builtins__": {}}, {}))
+        except Exception:
+            return False
+
+    out = []
+    # Stack entries: [parent_active, any_branch_taken, current_active]
+    stack = []
+    for line in raw.splitlines(True):
+        s = line.strip()
+        m = re.match(r"#\s*(ifdef|ifndef|if|elif|else|endif)\b(.*)", s)
+        if m:
+            kw, rest = m.group(1), m.group(2).strip()
+            parent = stack[-1][2] if stack else True
+            if kw == "ifdef":
+                cond = bool(macros.get(rest.split()[0], 0)) if rest else False
+                cur = parent and cond
+                stack.append([parent, cur, cur])
+            elif kw == "ifndef":
+                cond = not bool(macros.get(rest.split()[0], 0)) if rest else True
+                cur = parent and cond
+                stack.append([parent, cur, cur])
+            elif kw == "if":
+                cond = eval_cond(rest)
+                cur = parent and cond
+                stack.append([parent, cur, cur])
+            elif kw == "elif" and stack:
+                p, taken, _ = stack[-1]
+                cur = p and (not taken) and eval_cond(rest)
+                stack[-1] = [p, taken or cur, cur]
+            elif kw == "else" and stack:
+                p, taken, _ = stack[-1]
+                cur = p and (not taken)
+                stack[-1] = [p, True, cur]
+            elif kw == "endif" and stack:
+                stack.pop()
+            continue
+        if not stack or stack[-1][2]:
+            out.append(line)
+    return "".join(out)
+
 # Collect every mb_* symbol required by packages/host/src/*.pion and pion_mb_compat.c
 required = set()
 for p in glob.glob("packages/host/src/*.pion"):
     s = open(p, encoding="utf-8").read()
     required.update(re.findall(r'extern "C"[^\n]*=\s*"(mb_[^"]+)"', s))
-compat = open("packages/host/compat/pion_mb_compat.c", encoding="utf-8").read()
+compat = read_android_compat()
 required.update(re.findall(r"extern\s+[^;]*\b(mb_[a-zA-Z0-9_]+)\s*\(", compat))
 
 # Collect all defined mb_* symbols in android_host.c + included headers + pion_mb_compat.c

@@ -1547,6 +1547,10 @@ void mb_host_ime_let_go(void) {
   ws->marked_len = 0;
 }
 
+void mb_host_ime_field_session(int32_t session) {
+  (void)session;
+}
+
 void mb_host_set_ime(int32_t active, double x, double y, double w, double h, moonbit_string_t text, int32_t a,
                      int32_t b) {
   int was = ws->ime_active;

@@ -661,6 +661,9 @@ let text_float_move : Int = 10
 // origin: device.pion:451:1:22:28
 let text_float_end : Int = 11
 
+let text_ime_resync : Int = 12
+let text_static_menu_action : Int = 13
+
 // origin: device.pion:456:1:32:32
 let text_float_unit : Double = 64.0
 

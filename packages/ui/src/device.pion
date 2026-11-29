@@ -160,6 +160,11 @@ struct FakeDevice {
   mut key_catch : Bool
   mut ime_action : Int
   mut ime_let_go : Int
+  mut ime_field_session : Int
+  ime_field_sessions : Array[Int]
+  ime_event_order : Array[String]
+  mut text_menu_shows : Int
+  mut text_menu_static : Bool
   reads : Array[FakeClipRead]
   held : Array[Clipboard]
   natives : Array[FakeNative]
@@ -181,6 +186,11 @@ fn FakeDevice::new(copy_shown : Bool) -> FakeDevice {
     key_catch: false,
     ime_action: 0,
     ime_let_go: 0,
+    ime_field_session: 0,
+    ime_field_sessions: [],
+    ime_event_order: [],
+    text_menu_shows: 0,
+    text_menu_static: false,
     reads: [],
     held: [],
     natives: [],
@@ -478,6 +488,11 @@ fn h_ime_action(kind : Int) -> Unit {
 ///|
 fn h_ime_let_go() -> Unit {
   hostapi::ime_let_go()
+}
+
+///|
+fn h_ime_field_session(session : Int) -> Unit {
+  hostapi::ime_field_session(session)
 }
 
 ///|
@@ -864,4 +879,22 @@ pub fn Tester::ime_action(self : Tester) -> Int {
 /// (@hostapi.ime_let_go).
 pub fn Tester::ime_let_go(self : Tester) -> Int {
   self.fake.dev.ime_let_go
+}
+
+///|
+/// The latest IME causal edit epoch reported to the host (0: unfocused, >0: editor, <0: key catcher).
+pub fn Tester::ime_field_session(self : Tester) -> Int {
+  self.fake.dev.ime_field_session
+}
+
+///|
+/// All IME causal edit epochs reported to the host, oldest first.
+pub fn Tester::ime_field_sessions(self : Tester) -> Array[Int] {
+  self.fake.dev.ime_field_sessions.copy()
+}
+
+///|
+/// Interleaved order of `session:<id>` and `set_ime:<0|1>` events sent to the host, oldest first.
+pub fn Tester::ime_event_order(self : Tester) -> Array[String] {
+  self.fake.dev.ime_event_order.copy()
 }

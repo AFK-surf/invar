@@ -2717,6 +2717,34 @@ fn on_text(kind : Int, s : String, a : Int, b : Int) -> Unit {
 
 ///|
 fn on_text_now(kind : Int, s : String, a : Int, b : Int) -> Unit {
+  if kind == text_ime_resync {
+    g().sync_ime_resync()
+    return
+  }
+  if kind == text_static_menu_action {
+    if picked.finger && selected_words() != "" {
+      if a == key_copy {
+        let html = picked_html()
+        if html == "" {
+          h_clipboard_set(selected_words())
+        } else {
+          h_clipboard_set_html(selected_words(), html)
+        }
+        select_none()
+        h_request_frame()
+      } else if a == key_select_all {
+        g().finger_select_all()
+      } else if a >= hostapi::key_menu_own && a < hostapi::key_menu_own + hostapi::text_menu_own_most {
+        let items = picked_menu_own()
+        let k = a - hostapi::key_menu_own
+        if k < items.length() {
+          (items[k].1)()
+          h_request_frame()
+        }
+      }
+    }
+    return
+  }
   match pending_focus_field.v {
     Some(st) => {
       st.text_input(kind, s, a, b, h_now())

@@ -584,6 +584,10 @@ void mb_host_ime_let_go(void) {
   ImmReleaseContext(ws->h, imc);
 }
 
+void mb_host_ime_field_session(int32_t session) {
+  (void)session;
+}
+
 static void ime_place(void) {
   if (!ws->ime_active) return;
   int x = (int)lround(ws->caret[0] * ws->scale), y = (int)lround(ws->caret[1] * ws->scale);

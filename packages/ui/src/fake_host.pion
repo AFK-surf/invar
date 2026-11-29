@@ -785,6 +785,16 @@ fn FakeHost::atlas_pages_ext(self : FakeHost, ext : hostapi::HostExt) -> Unit {
 }
 
 ///|
+/// Records IME causal edit epochs on `HostExt` without altering `ime_trace`.
+fn FakeHost::ime_ext(self : FakeHost, ext : hostapi::HostExt) -> Unit {
+  ext.ime_field_session = fn(s : Int) -> Unit {
+    self.dev.ime_field_session = s
+    self.dev.ime_field_sessions.push(s)
+    self.dev.ime_event_order.push("session:\{s}")
+  }
+}
+
+///|
 /// Its glyphs' generation (each ask counted: Tester's): a live host's, else its own.
 fn FakeHost::atlas_generation(self : FakeHost) -> Int {
   self.generation_asks += 1
@@ -880,11 +890,16 @@ fn FakeHost::set_ime(self : FakeHost, active : Bool, x : Double, y : Double, w :
   self.ime_told = self.ime_told + 1
   let a_bit = if active { 1 } else { 0 }
   self.ime_trace.push("ime:\{a_bit}:\{self.ime_kind}:\{text}")
+  self.dev.ime_event_order.push("set_ime:\{a_bit}")
 }
 
 ///|
 fn FakeHost::text_menu(self : FakeHost, shown : Bool, x : Double, y : Double, w : Double, h : Double, can : Int) -> Unit {
-  self.text_menu = (shown, x, y, w, h, can)
+  self.text_menu = (shown, x, y, w, h, can & 127)
+  self.dev.text_menu_static = shown && (can & 128) != 0
+  if shown {
+    self.dev.text_menu_shows += 1
+  }
 }
 
 ///|

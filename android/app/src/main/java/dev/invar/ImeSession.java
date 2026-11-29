@@ -1,0 +1,280 @@
+package dev.invar;
+
+/**
+ * Pure-JDK main-thread IME state machine for Android.
+ * Owns the sole main-thread snapshot of active input target, causal edit epoch,
+ * key-catcher mode, IME action, authoritative app baseline, live local edit buffer,
+ * in-flight edit boundary, and view-switch round-trip synchronization fence.
+ */
+final class ImeSession {
+    enum Action {
+        NONE,
+        SHOW_KEYBOARD,
+        HIDE_KEYBOARD,
+        RESTART_INPUT,
+        UPDATE_SELECTION
+    }
+
+    static final class Snapshot {
+        final boolean active;
+        final boolean catching;
+        final int imeAction;
+        final int session;
+        final boolean letGo;
+        final String text;
+        final int selStart;
+        final int selEnd;
+        final int taken;
+        final int viewGen;
+
+        Snapshot(boolean active, boolean catching, int imeAction, int session, boolean letGo,
+                 String text, int selStart, int selEnd, int taken) {
+            this(active, catching, imeAction, session, letGo, text, selStart, selEnd, taken, 1);
+        }
+
+        Snapshot(boolean active, boolean catching, int imeAction, int session, boolean letGo,
+                 String text, int selStart, int selEnd, int taken, int viewGen) {
+            this.active = active;
+            this.catching = catching;
+            this.imeAction = imeAction;
+            this.session = session;
+            this.letGo = letGo;
+            this.text = text == null ? "" : text;
+            this.selStart = selStart;
+            this.selEnd = selEnd;
+            this.taken = taken;
+            this.viewGen = viewGen;
+        }
+    }
+
+    static final class Decision {
+        final Action action;
+        final boolean retryShowOnTap;
+        final boolean invalidateConnection;
+        final boolean syncEditableInPlace;
+
+        Decision(Action action, boolean retryShowOnTap, boolean invalidateConnection, boolean syncEditableInPlace) {
+            this.action = action;
+            this.retryShowOnTap = retryShowOnTap;
+            this.invalidateConnection = invalidateConnection;
+            this.syncEditableInPlace = syncEditableInPlace;
+        }
+    }
+
+    boolean mainActive;
+    boolean mainCatching;
+    int mainImeAction;
+    int mainSession;
+    int mainCatcherGen;
+    /** Authoritative app-confirmed text and selection for the current epoch. */
+    String appText = "";
+    int appSelStart;
+    int appSelEnd;
+    /** Live local edit buffer for the current MBView in the current epoch. */
+    String mainText = "";
+    int mainSelStart;
+    int mainSelEnd;
+    int epochSentBase;
+    /** Active view generation on the main thread (rejects late out-of-order snapshots from older views). */
+    int currentViewGen = 1;
+    /** Non-zero while awaiting an app-thread resync snapshot matching this viewGen after switching MBView. */
+    int pendingViewSyncGen;
+
+    boolean isAwaitingViewSync() {
+        return pendingViewSyncGen != 0;
+    }
+
+    boolean isStaleViewSnapshot(Snapshot snap) {
+        return snap.viewGen != currentViewGen;
+    }
+
+    static boolean allowsTextMenuAction(int activeViewGen, int vgen, int appImeEpoch, int targetEpoch) {
+        return activeViewGen == vgen && (targetEpoch == 0 || appImeEpoch == targetEpoch);
+    }
+
+    boolean isInFlightInEpoch(int imeSent, int taken) {
+        return imeSent != epochSentBase && taken != imeSent;
+    }
+
+    boolean willRestartSameEpochEditorForActionChange(Snapshot snap) {
+        if (snap.viewGen != currentViewGen) return false;
+        if (pendingViewSyncGen != 0) return false;
+        if (!snap.active || !mainActive || snap.catching || mainCatching) return false;
+        if (snap.session != mainSession || snap.letGo) return false;
+        boolean secretBoundary = (mainImeAction == 4) != (snap.imeAction == 4);
+        return !secretBoundary && snap.imeAction != mainImeAction;
+    }
+
+    void syncFromEditable(String text, int selStart, int selEnd) {
+        String t = text == null ? "" : text;
+        int n = t.length();
+        mainText = t;
+        mainSelStart = Math.max(0, Math.min(selStart, n));
+        mainSelEnd = Math.max(0, Math.min(selEnd, n));
+    }
+
+    void recordLocalEdit(int epoch, String text, int selStart, int selEnd) {
+        if (mainActive && !mainCatching && mainSession == epoch) {
+            syncFromEditable(text, selStart, selEnd);
+        }
+    }
+
+    void onViewSwitched(int nextViewGen, int imeSent) {
+        currentViewGen = nextViewGen;
+        pendingViewSyncGen = nextViewGen;
+        epochSentBase = imeSent;
+    }
+
+    Decision apply(Snapshot snap, int imeSent, boolean hasEditorConnection, boolean editableDiffers,
+                   boolean editableCleared, boolean preserveLocalOnActionChange, boolean lifted,
+                   boolean imeVisible, boolean imeOwed, boolean multiWindow) {
+        if (pendingViewSyncGen != 0) {
+            if (snap.viewGen != pendingViewSyncGen) {
+                if (snap.active && !snap.catching && snap.session == mainSession) {
+                    appText = snap.text;
+                    appSelStart = snap.selStart;
+                    appSelEnd = snap.selEnd;
+                }
+                return new Decision(Action.NONE, false, false, false);
+            }
+            pendingViewSyncGen = 0;
+            epochSentBase = imeSent;
+            boolean wasActive = mainActive;
+            if (!snap.active) {
+                mainActive = false;
+                mainCatching = false;
+                mainImeAction = 0;
+                mainSession = 0;
+                appText = "";
+                appSelStart = 0;
+                appSelEnd = 0;
+                mainText = "";
+                mainSelStart = 0;
+                mainSelEnd = 0;
+                return wasActive
+                        ? new Decision(Action.HIDE_KEYBOARD, false, true, false)
+                        : new Decision(Action.NONE, false, false, false);
+            }
+            mainActive = true;
+            mainCatching = snap.catching;
+            mainImeAction = snap.imeAction;
+            mainSession = snap.session;
+            if (snap.catching) {
+                appText = "";
+                appSelStart = 0;
+                appSelEnd = 0;
+                mainText = "";
+                mainSelStart = 0;
+                mainSelEnd = 0;
+                mainCatcherGen++;
+            } else {
+                appText = snap.text;
+                appSelStart = snap.selStart;
+                appSelEnd = snap.selEnd;
+                mainText = snap.text;
+                mainSelStart = snap.selStart;
+                mainSelEnd = snap.selEnd;
+            }
+            return new Decision(
+                    !wasActive ? Action.SHOW_KEYBOARD : Action.RESTART_INPUT,
+                    false,
+                    true,
+                    false
+            );
+        }
+
+        if (snap.viewGen != currentViewGen) {
+            return new Decision(Action.NONE, false, false, false);
+        }
+
+        if (!snap.active) {
+            boolean wasActive = mainActive;
+            mainActive = false;
+            mainCatching = false;
+            mainImeAction = 0;
+            mainSession = 0;
+            appText = "";
+            appSelStart = 0;
+            appSelEnd = 0;
+            mainText = "";
+            mainSelStart = 0;
+            mainSelEnd = 0;
+            epochSentBase = imeSent;
+            if (wasActive) {
+                return new Decision(Action.HIDE_KEYBOARD, false, true, false);
+            }
+            return new Decision(Action.NONE, false, false, false);
+        }
+
+        boolean wasActive = mainActive;
+        boolean sessionChanged = snap.session != mainSession;
+        boolean catchingChanged = snap.catching != mainCatching;
+        boolean actionChanged = snap.imeAction != mainImeAction;
+        boolean secretBoundary = (mainImeAction == 4) != (snap.imeAction == 4);
+        boolean retryShowOnTap = wasActive && ImeRequest.retryOnTap(lifted, imeVisible, imeOwed, multiWindow);
+
+        if (!wasActive || sessionChanged || catchingChanged || secretBoundary || snap.letGo) {
+            mainActive = true;
+            mainCatching = snap.catching;
+            mainImeAction = snap.imeAction;
+            mainSession = snap.session;
+            if (snap.catching) {
+                appText = "";
+                appSelStart = 0;
+                appSelEnd = 0;
+                mainText = "";
+                mainSelStart = 0;
+                mainSelEnd = 0;
+                mainCatcherGen++;
+            } else {
+                appText = snap.text;
+                appSelStart = snap.selStart;
+                appSelEnd = snap.selEnd;
+                mainText = snap.text;
+                mainSelStart = snap.selStart;
+                mainSelEnd = snap.selEnd;
+            }
+            if (!wasActive || sessionChanged) {
+                epochSentBase = imeSent;
+            }
+            return new Decision(
+                    !wasActive ? Action.SHOW_KEYBOARD : Action.RESTART_INPUT,
+                    retryShowOnTap,
+                    true,
+                    false
+            );
+        }
+
+        if (!snap.catching) {
+            appText = snap.text;
+            appSelStart = snap.selStart;
+            appSelEnd = snap.selEnd;
+        }
+
+        boolean inFlightInEpoch = isInFlightInEpoch(imeSent, snap.taken);
+        if (actionChanged) {
+            mainImeAction = snap.imeAction;
+            if (!snap.catching && !preserveLocalOnActionChange) {
+                mainText = snap.text;
+                mainSelStart = snap.selStart;
+                mainSelEnd = snap.selEnd;
+            }
+            return new Decision(Action.RESTART_INPUT, retryShowOnTap, true, false);
+        }
+
+        if (inFlightInEpoch || snap.catching) {
+            return new Decision(Action.NONE, retryShowOnTap, false, false);
+        }
+
+        mainText = snap.text;
+        mainSelStart = snap.selStart;
+        mainSelEnd = snap.selEnd;
+        if (!hasEditorConnection || !editableDiffers) {
+            return new Decision(Action.NONE, retryShowOnTap, false, false);
+        }
+        if (editableCleared) {
+            return new Decision(Action.RESTART_INPUT, retryShowOnTap, true, false);
+        }
+        return new Decision(Action.UPDATE_SELECTION, retryShowOnTap, false, true);
+    }
+}
