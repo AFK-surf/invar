@@ -6,6 +6,11 @@ struct RefBox {
   num : Int
 }
 
+struct RefPair {
+  a : Int
+  b : Int
+}
+
 fn words_anew(s : String) -> String {
   let b = StringBuilder::new()
   b.write_string(s)
@@ -130,6 +135,59 @@ test "derived_signal_ref and optimistic_ref use physical_equal and DerivedSignal
   debug_assert(opt_runs[0] == 1, "initial optimistic_ref")
   opt_tick.set(1)
   debug_assert(opt_runs[0] == 1, "optimistic_ref returning same object must not notify")
+  stop_opt()
+}
+
+test "plain immutable struct in Array preserves physical_equal and ref-signal identity" {
+  // 2-field plain (non-val) immutable struct: must stay pointer-stored in Array[T]
+  // rather than flat-inline copied, preserving physical_equal identity.
+  let item = RefPair::{ a: 42, b: 7 }
+  let other = RefPair::{ a: 42, b: 7 }
+  let arr : Array[RefPair] = [item]
+
+  debug_assert(physical_equal(arr[0], item), "Array element must preserve heap identity with original item")
+  debug_assert(!physical_equal(arr[0], other), "Array element must not alias distinct equal-field allocation")
+  debug_assert(same_ref(arr[0], item), "same_ref true for Array element and original item")
+  debug_assert(!same_ref(arr[0], other), "same_ref false for Array element and distinct allocation")
+
+  let tick = signal(0)
+  let ds = derived_signal_ref(fn(_p : Option[RefPair]) -> RefPair {
+    let _ = tick.get()
+    arr[0]
+  })
+  let ds_runs = [0]
+  let stop_ds = effect(fn() -> Unit {
+    let _ = ds.get()
+    ds_runs[0] += 1
+  })
+  debug_assert(ds_runs[0] == 1, "derived_signal_ref initial run")
+  tick.set(1)
+  debug_assert(ds_runs[0] == 1, "derived_signal_ref re-reading same Array element must not notify")
+  ds.set(item)
+  debug_assert(ds_runs[0] == 1, "derived_signal_ref set to same item must not notify")
+  ds.set(other)
+  debug_assert(ds_runs[0] == 2, "derived_signal_ref set to distinct equal-field item must notify")
+  stop_ds()
+
+  let opt_tick = signal(0)
+  let opt = optimistic_ref(fn() -> RefPair {
+    let _ = opt_tick.get()
+    arr[0]
+  })
+  let opt_runs = [0]
+  let stop_opt = effect(fn() -> Unit {
+    let _ = opt.get()
+    opt_runs[0] += 1
+  })
+  debug_assert(opt_runs[0] == 1, "optimistic_ref initial run")
+  opt_tick.set(1)
+  debug_assert(opt_runs[0] == 1, "optimistic_ref re-reading same Array element must not notify")
+  let undo = opt.set_value(other)
+  debug_assert(opt_runs[0] == 2, "optimistic_ref set_value with distinct equal-field item must notify")
+  undo()
+  debug_assert(opt_runs[0] == 3, "optimistic_ref undo back to Array element must notify")
+  opt_tick.set(2)
+  debug_assert(opt_runs[0] == 3, "optimistic_ref re-reading Array element after undo must not notify")
   stop_opt()
 }
 
