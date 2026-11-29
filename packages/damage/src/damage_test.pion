@@ -435,3 +435,25 @@ test "bubble tail instances (kind 0, 5, 6) expand damage reach by at least 8pt p
   glass_box(a5c, 1, g_uncut, cut=false)
   debug_assert(g_uncut.x1 == 188.0, "kind 5 tail glass_box(cut=false) must keep full +8pt tail reach")
 }
+
+test "damage: unhashed tail slots still trigger exact dirty rect via full 60-slot same_pair" {
+  let a = mk_frame([(0.0, 0.0, 400.0, 300.0, 0), (40.0, 50.0, 60.0, 30.0, 0), (200.0, 200.0, 50.0, 20.0, 0)])
+  let d = seen_frame(a)
+  // Insert an extra instance at index 1 so head/tail matching stops and Myers hash matching runs,
+  // while also mutating ONLY an unhashed fade slot (slot 53) on the third instance.
+  let b = mk_frame([
+    (0.0, 0.0, 400.0, 300.0, 0),
+    (10.0, 10.0, 20.0, 20.0, 0),
+    (40.0, 50.0, 60.0, 30.0, 0),
+    (200.0, 200.0, 50.0, 20.0, 0),
+  ])
+  b[3 * 60 + 53] = 12.0
+  let rects = next_frame(d, b)
+  let mut covers_mutated = false
+  for r in rects {
+    if r.0 <= 200.0 && r.1 <= 200.0 && r.0 + r.2 >= 250.0 && r.1 + r.3 >= 220.0 {
+      covers_mutated = true
+    }
+  }
+  debug_assert(covers_mutated, "change solely in unhashed slot 53 must still be marked dirty")
+}

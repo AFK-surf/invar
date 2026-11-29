@@ -789,7 +789,10 @@ fn Damage::pair_step(self : Damage, a : FixedArray[Double], ka : Int, b : FixedA
 fn same_pair(a : FixedArray[Double], ka : Int, b : FixedArray[Double], kb : Int) -> Bool {
   let oa = ka * inst_size
   let ob = kb * inst_size
-  for j in 0..<inst_size {
+  if a[oa + 1] != b[ob + 1] || a[oa] != b[ob] {
+    return false
+  }
+  for j in 2..<inst_size {
     if a[oa + j] != b[ob + j] {
       return false
     }
@@ -843,9 +846,14 @@ fn inst_hash(a : FixedArray[Double], k : Int) -> Int64 {
   guard o + inst_size <= a.length() else {
     halt::saying("damage: an instance past its frame", loc="damage.pion:inst_hash")
   }
-  for j in 0..<inst_size {
+  for j in 0..<21 {
     h = (h ^ a[o + j].to_bits()) * prime
   }
+  h = (h ^ a[o + 32].to_bits()) * prime
+  h = (h ^ a[o + 36].to_bits()) * prime
+  h = (h ^ a[o + 37].to_bits()) * prime
+  h = (h ^ a[o + 38].to_bits()) * prime
+  h = (h ^ a[o + 39].to_bits()) * prime
   h
 }
 
