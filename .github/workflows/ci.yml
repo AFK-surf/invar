@@ -269,7 +269,7 @@ jobs:
             PID_IME=$!
             (
               set -euo pipefail
-              cc -Wall -Werror -fobjc-arc -Ipackages/host/compat -Ipackages/host/native packages/host/tests/apple_render_sleep_test.m \
+              cc -Wall -Werror -O2 -fobjc-arc -Ipackages/host/compat -Ipackages/host/native packages/host/tests/apple_render_sleep_test.m \
                 -framework Foundation -framework QuartzCore -framework Metal -framework CoreGraphics -framework ImageIO -lz \
                 -o target/apple_render_sleep_test
               target/apple_render_sleep_test

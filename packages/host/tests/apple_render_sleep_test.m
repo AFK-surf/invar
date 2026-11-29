@@ -1,5 +1,5 @@
 // Metal renderer sleep/background lifecycle & aborted GPU command buffer recovery regression test:
-//   cc -Wall -Werror -fobjc-arc -Ipackages/host/compat -Ipackages/host/native \
+//   cc -Wall -Werror -O2 -fobjc-arc -Ipackages/host/compat -Ipackages/host/native \
 //     packages/host/tests/apple_render_sleep_test.m \
 //     -framework Foundation -framework QuartzCore -framework Metal -framework CoreGraphics -framework ImageIO -lz \
 //     -o target/apple_render_sleep_test && target/apple_render_sleep_test
@@ -211,8 +211,10 @@ int main(void) {
     CHECK(canvas_ok == 1);
     CHECK(canvas_as_whole());
 
-    // Pending frame dropped during mb_render_background(): releasing the sole strong reference to MBFrame must happen
-    // outside present_mu so -[MBFrame dealloc] -> pool_give() never recursively re-locks present_mu.
+    // Pending frame overwrite & drop under -fobjc-arc -O2: replacing pending in mb_render_present() /
+    // mb_render_adaptive_step() and dropping pending in mb_render_background() must release the displaced MBFrame
+    // outside present_mu (guarded by objc_precise_lifetime) so -[MBFrame dealloc] -> pool_give() never recursively
+    // re-locks present_mu.
     {
       dispatch_semaphore_t entered = dispatch_semaphore_create(0);
       dispatch_semaphore_t gate = dispatch_semaphore_create(0);
@@ -229,6 +231,26 @@ int main(void) {
       int had_pending = rw->pending != nil;
       os_unfair_lock_unlock(&present_mu);
       CHECK(had_pending == 1);
+
+      // Overwrite the sole-owner pending MBFrame via mb_render_present() while present_q is still blocked.
+      sc[4 * MB_INST + 8] = 0.24;
+      mb_host_render_dirty(192, 236, 16, 16);
+      mb_render_present(sc, 5, bg[0], bg[1], bg[2]);
+      os_unfair_lock_lock(&present_mu);
+      int still_pending_after_present = rw->pending != nil;
+      rw->ad_settle_dirty.told = 1;
+      rw->ad_settle_dirty.whole = 1;
+      os_unfair_lock_unlock(&present_mu);
+      CHECK(still_pending_after_present == 1);
+
+      // Overwrite the sole-owner pending MBFrame via mb_render_adaptive_step() while present_q is still blocked.
+      atomic_store(&rw->ad_settling, 1);
+      CHECK(mb_render_adaptive_step(0) == 1);
+      atomic_store(&rw->ad_settling, 0);
+      os_unfair_lock_lock(&present_mu);
+      int still_pending_after_adaptive = rw->pending != nil;
+      os_unfair_lock_unlock(&present_mu);
+      CHECK(still_pending_after_adaptive == 1);
 
       // Unblock present_q once mb_render_background() clears pending so present_drain() can finish.
       dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
