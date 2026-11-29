@@ -1004,3 +1004,13 @@ fn array_is_int(a : Array[Int], b : Array[Int]) -> Bool {
   a.length() == b.length() && (a.length() == 0 || array_data_ptr(a) == array_data_ptr(b))
 }
 
+impl mbt_compat::MbtShow for Check {
+  fn to_string(self : Check) -> String {
+    match self {
+      Check::Off => "Off"
+      Check::On => "On"
+      Check::Mixed => "Mixed"
+    }
+  }
+}
+
