@@ -134,6 +134,7 @@ static NSArray<NSString *> *menu_own;  // the words of the app's own items in th
 @property(nonatomic, copy) NSDictionary *markedTextStyle;
 // the size the last frame was drawn at (layoutSubviews: one drawn at once at a new one)
 @property(nonatomic) CGSize drawnSize;
+- (void)requestFrame;
 @end
 
 static MBView *the_view;
@@ -177,6 +178,19 @@ static void send_text(int kind, NSString *s, int a, int b) {
 
 static void run_script_step(int step);
 
+static BOOL app_in_background(void) {
+  if (script) return NO;
+  if (UIApplication.sharedApplication.applicationState == UIApplicationStateBackground) return YES;
+  UIWindowScene *sc = the_view.window.windowScene;
+  return sc != nil && sc.activationState == UISceneActivationStateBackground;
+}
+
+void mb_host_gpu_failed(void) {
+  dispatch_async(dispatch_get_main_queue(), ^{
+    [the_view requestFrame];
+  });
+}
+
 @implementation MBView
 
 + (Class)layerClass { return [CAMetalLayer class]; }
@@ -201,6 +215,10 @@ static void run_script_step(int step);
 - (void)requestFrame {
   self.wantFrame = YES;
   paced_hz = 0;
+  if (app_in_background()) {
+    self.link.paused = YES;
+    return;
+  }
   self.link.paused = NO;
 }
 
@@ -268,7 +286,7 @@ static double drawn_for;
 - (void)layoutSubviews {
   [super layoutSubviews];
   CGSize s = self.bounds.size;
-  if (self.window && frames_drawn > 0 && !script && !in_frame && !CGSizeEqualToSize(s, self.drawnSize)) {
+  if (self.window && frames_drawn > 0 && !script && !in_frame && !app_in_background() && !CGSizeEqualToSize(s, self.drawnSize)) {
     CAMetalLayer *l = (CAMetalLayer *)self.layer;
     l.presentsWithTransaction = YES;
     frame_late = 0;
@@ -287,6 +305,11 @@ static double drawn_for;
 }
 
 - (void)tick:(CADisplayLink *)l {
+  if (app_in_background()) {
+    l.paused = YES;
+    last_target = -1;
+    return;
+  }
   link_period = (l.targetTimestamp - l.timestamp) * 1000.0;
   link_rate(l);
   // a frame waited for (wake_after): the first whose time is at or past it, on the display's frames (not when a timer
@@ -318,6 +341,12 @@ static double drawn_for;
 
 // A frame for the time `target` it will be on the screen (ms, CACurrentMediaTime's clock as the touches' times are).
 - (void)drawFor:(double)target {
+  if (app_in_background()) {
+    self.wantFrame = YES;
+    mb_render_background();
+    return;
+  }
+  mb_render_foreground();
   drawn_for = target;
   CGSize s = self.bounds.size;
   self.drawnSize = s;
@@ -1089,6 +1118,8 @@ static void say_activity(NSUserActivity *a) {
   if ([a.activityType isEqualToString:NSUserActivityTypeBrowsingWeb] && a.webpageURL) say_link(a.webpageURL);
 }
 
+static void tell_state(void);
+
 @implementation MBSceneDelegate
 - (void)scene:(UIScene *)scene willConnectToSession:(UISceneSession *)session options:(UISceneConnectionOptions *)opts {
   if (![scene isKindOfClass:UIWindowScene.class]) return;
@@ -1117,6 +1148,23 @@ static void say_activity(NSUserActivity *a) {
 }
 - (void)scene:(UIScene *)scene continueUserActivity:(NSUserActivity *)a {
   say_activity(a);
+}
+- (void)sceneDidEnterBackground:(UIScene *)scene {
+  (void)scene;
+  the_view.link.paused = YES;
+  mb_render_background();
+  tell_state();
+}
+- (void)sceneWillEnterForeground:(UIScene *)scene {
+  (void)scene;
+  [the_view requestFrame];
+  dispatch_async(dispatch_get_main_queue(), ^{ tell_state(); });
+}
+- (void)sceneDidBecomeActive:(UIScene *)scene {
+  (void)scene;
+  mb_render_foreground();
+  tell_state();
+  if (the_view.wantFrame) [the_view requestFrame];
 }
 @end
 
@@ -1764,7 +1812,15 @@ void mb_host_wake_after(double ms) {
   double lead = at - mb_now_ms() - 2.0 * link_period;
   dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(MAX(lead, 0) * 1e6)), dispatch_get_main_queue(), ^{
     // (a wake asked later since, or met already: not this one's)
-    if (wake_for == at) the_view.link.paused = NO;
+    if (wake_for == at) {
+      if (app_in_background()) {
+        wake_for = -1;
+        the_view.wantFrame = YES;
+        the_view.link.paused = YES;
+      } else {
+        the_view.link.paused = NO;
+      }
+    }
   });
 }
 
@@ -1982,8 +2038,15 @@ void mb_host_back_enabled_for(int32_t wid, int32_t on) { if (wid == 0) mb_host_b
 static void (*state_cb)(int32_t);
 static void tell_state(void) {
   UIApplicationState a = UIApplication.sharedApplication.applicationState;
-  int shown = a != UIApplicationStateBackground;
-  int front = a == UIApplicationStateActive;
+  int shown = !app_in_background();
+  int front = a == UIApplicationStateActive && shown;
+  if (shown) {
+    mb_render_foreground();
+    if (the_view.wantFrame) [the_view requestFrame];
+  } else {
+    the_view.link.paused = YES;
+    mb_render_background();
+  }
   if (front) ime_resign_if_idle();
   static int told = -1;
   if (((shown ? 1 : 0) | (front ? 2 : 0)) != told) {
@@ -2013,12 +2076,22 @@ static void watch_shown(void) {
               usingBlock:^(NSNotification *n) {
     (void)n;
     last_target = -1;
+    mb_render_foreground();
+    if (the_view.wantFrame) [the_view requestFrame];
   }];
   [nc addObserverForName:UIApplicationDidEnterBackgroundNotification object:nil queue:NSOperationQueue.mainQueue
               usingBlock:^(NSNotification *n) {
+    (void)n;
     last_target = -1;
+    the_view.link.paused = YES;
+    mb_render_background();
     if (!hidden_at) hidden_at = clock_gettime_nsec_np(CLOCK_MONOTONIC);
     mb_perf_note("app: background");
+  }];
+  [nc addObserverForName:UIApplicationDidReceiveMemoryWarningNotification object:nil queue:NSOperationQueue.mainQueue
+              usingBlock:^(NSNotification *n) {
+    (void)n;
+    if (app_in_background()) mb_render_background();
   }];
   [nc addObserverForName:UIApplicationWillEnterForegroundNotification object:nil queue:NSOperationQueue.mainQueue
               usingBlock:^(NSNotification *n) {

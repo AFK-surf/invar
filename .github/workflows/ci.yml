@@ -267,12 +267,21 @@ jobs:
               target/ios_ime_test
             ) > "$AN_LOGS/ios-ime.log" 2>&1 &
             PID_IME=$!
+            (
+              set -euo pipefail
+              cc -Wall -Werror -fobjc-arc -Ipackages/host/compat -Ipackages/host/native packages/host/tests/apple_render_sleep_test.m \
+                -framework Foundation -framework QuartzCore -framework Metal -framework CoreGraphics -framework ImageIO -lz \
+                -o target/apple_render_sleep_test
+              target/apple_render_sleep_test
+            ) > "$AN_LOGS/apple-render-sleep.log" 2>&1 &
+            PID_SLEEP=$!
             AN_FAIL=0
             wait "$PID_GRAB" || AN_FAIL=1
             wait "$PID_TEXT" || AN_FAIL=1
             wait "$PID_PREMUL" || AN_FAIL=1
             wait "$PID_IME" || AN_FAIL=1
-            cat "$AN_LOGS/grab-nav.log" "$AN_LOGS/text.log" "$AN_LOGS/raw-premul.log" "$AN_LOGS/ios-ime.log"
+            wait "$PID_SLEEP" || AN_FAIL=1
+            cat "$AN_LOGS/grab-nav.log" "$AN_LOGS/text.log" "$AN_LOGS/raw-premul.log" "$AN_LOGS/ios-ime.log" "$AN_LOGS/apple-render-sleep.log"
             exit "$AN_FAIL"
           ) > "${{ runner.temp }}/ci-logs/apple-native.log" 2>&1 &
           PID_APPLE=$!
