@@ -283,6 +283,9 @@ static UIImage *nav_letter(NSString *title, CGFloat size) {
   return out;
 }
 
+// The overflow slot's menu: the bar's last slot grown into the places that did not fit (iOS 26 on).
+#include "ios_nav_overflow.h"
+
 // The system's tab bar for the app's places (iOS 18's UITabBarController with UITabs: on an iPhone Duo's inner screen on
 // its side and its outer one, iOS 27.1 lays it down the trailing edge at its foot; upright, across the view's foot), in
 // its own glass, with its own motion; the one action most wanted a tab of its own after them (pinned, iOS 27's prominent tab, set
@@ -318,32 +321,147 @@ static UIImage *nav_letter(NSString *title, CGFloat size) {
 }
 @end
 
+// The action's wash inside its tab's platter (MBTabs washAction), told when it leaves the window with a platter UIKit
+// let go of (the tabs made again as the bar's places change make the platters anew): left there, the action showed
+// its white glyph on untinted glass until something else laid the tabs out.
+@interface MBActionWash : UIView
+@property(nonatomic, copy) void (^gone)(void);
+@end
+@implementation MBActionWash
+- (void)didMoveToWindow {
+  [super didMoveToWindow];
+  if (!self.window && self.superview && self.gone) self.gone();
+}
+@end
+
+static NSString *const nav_more_id = @"__invar_more__";
+
+// Popover listing tabs that did not fit in the system tab bar, anchored to our own overflow tab so UIKit's
+// full-screen moreNavigationController never replaces the app's canvas. Before iOS 26 only (no Liquid Glass there):
+// from iOS 26 the overflow tab grows into its menu in place (ios_nav_overflow.h).
 API_AVAILABLE(ios(18.0))
-@interface MBTabs : UITabBarController <UITabBarControllerDelegate>
+@interface MBMorePopoverController : UITableViewController
+@property(nonatomic, copy) NSArray<NSDictionary *> *items;
+@property(nonatomic, copy) NSString *selectedId;
+@property(nonatomic, strong) UIColor *ink;
+@property(nonatomic, strong) UIColor *accent;
+@property(nonatomic, copy) void (^onPick)(NSString *ident);
+- (void)reloadItems:(NSArray<NSDictionary *> *)items selectedId:(NSString *)selectedId ink:(UIColor *)ink accent:(UIColor *)accent;
+@end
+
+@implementation MBMorePopoverController
+- (void)viewDidLoad {
+  [super viewDidLoad];
+  self.tableView.backgroundColor = UIColor.clearColor;
+  self.tableView.separatorStyle = UITableViewCellSeparatorStyleSingleLine;
+  self.tableView.separatorInset = UIEdgeInsetsMake(0, 16, 0, 16);
+  self.tableView.tableHeaderView = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 0, CGFLOAT_MIN)];
+  self.tableView.tableFooterView = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 0, CGFLOAT_MIN)];
+  [self updatePreferredSize];
+}
+- (void)reloadItems:(NSArray<NSDictionary *> *)items selectedId:(NSString *)selectedId ink:(UIColor *)ink accent:(UIColor *)accent {
+  self.items = items;
+  self.selectedId = selectedId;
+  self.ink = ink;
+  self.accent = accent;
+  [self updatePreferredSize];
+  if (self.isViewLoaded) [self.tableView reloadData];
+}
+- (void)updatePreferredSize {
+  UIFont *font = [UIFont systemFontOfSize:16 weight:UIFontWeightSemibold];
+  CGFloat maxW = 0;
+  for (NSDictionary *d in self.items) {
+    NSString *title = [d[@"title"] isKindOfClass:NSString.class] ? d[@"title"] : @"";
+    CGFloat w = [title sizeWithAttributes:@{NSFontAttributeName : font}].width;
+    if (w > maxW) maxW = w;
+  }
+  CGFloat width = MIN(MAX(ceil(maxW) + 16 + 24 + 12 + 36 + 16, 184), 260);
+  NSUInteger rows = MIN(self.items.count, (NSUInteger)6);
+  if (self.isViewLoaded) self.tableView.scrollEnabled = self.items.count > 6;
+  self.preferredContentSize = CGSizeMake(width, MAX(rows, (NSUInteger)1) * 48);
+}
+- (NSInteger)tableView:(UITableView *)tv numberOfRowsInSection:(NSInteger)section { return self.items.count; }
+- (CGFloat)tableView:(UITableView *)tv heightForRowAtIndexPath:(NSIndexPath *)ip { return 48; }
+- (UITableViewCell *)tableView:(UITableView *)tv cellForRowAtIndexPath:(NSIndexPath *)ip {
+  UITableViewCell *cell = [tv dequeueReusableCellWithIdentifier:@"mbmore"];
+  if (!cell) cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:@"mbmore"];
+  NSDictionary *d = self.items[ip.row];
+  NSString *ident = [d[@"id"] isKindOfClass:NSString.class] ? d[@"id"] : @"";
+  NSString *title = [d[@"title"] isKindOfClass:NSString.class] ? d[@"title"] : @"";
+  NSString *iconSpec = [d[@"icon"] isKindOfClass:NSString.class] ? d[@"icon"] : @"";
+  BOOL isSelected = self.selectedId.length && [ident isEqualToString:self.selectedId];
+  BOOL dot = [d[@"dot"] boolValue];
+  UIColor *rowInk = isSelected ? (self.accent ?: UIColor.tintColor) : (self.ink ?: UIColor.labelColor);
+  UIListContentConfiguration *cfg = [UIListContentConfiguration cellConfiguration];
+  cfg.text = title;
+  cfg.textProperties.font = [UIFont systemFontOfSize:16 weight:(isSelected ? UIFontWeightSemibold : UIFontWeightRegular)];
+  cfg.textProperties.color = rowInk;
+  cfg.image = iconSpec.length ? nav_any(iconSpec, 22) : nav_letter(title, 22);
+  cfg.imageProperties.tintColor = rowInk;
+  cfg.imageProperties.maximumSize = CGSizeMake(22, 22);
+  cfg.imageProperties.reservedLayoutSize = CGSizeMake(22, 22);
+  cfg.imageToTextPadding = 12;
+  cfg.directionalLayoutMargins = NSDirectionalEdgeInsetsMake(0, 16, 0, 16);
+  cell.contentConfiguration = cfg;
+  cell.backgroundColor = UIColor.clearColor;
+  if (isSelected || dot) {
+    UIStackView *acc = [UIStackView new];
+    acc.axis = UILayoutConstraintAxisHorizontal;
+    acc.alignment = UIStackViewAlignmentCenter;
+    acc.spacing = 8;
+    if (dot) {
+      UIView *dview = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 8, 8)];
+      dview.backgroundColor = UIColor.systemRedColor;
+      dview.layer.cornerRadius = 4;
+      [dview.widthAnchor constraintEqualToConstant:8].active = YES;
+      [dview.heightAnchor constraintEqualToConstant:8].active = YES;
+      [acc addArrangedSubview:dview];
+    }
+    if (isSelected) {
+      UIImageSymbolConfiguration *sc = [UIImageSymbolConfiguration configurationWithPointSize:14 weight:UIImageSymbolWeightSemibold];
+      UIImageView *chk = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"checkmark" withConfiguration:sc]];
+      chk.tintColor = self.accent ?: UIColor.tintColor;
+      [acc addArrangedSubview:chk];
+    }
+    CGSize fit = [acc systemLayoutSizeFittingSize:UILayoutFittingCompressedSize];
+    acc.frame = CGRectMake(0, 0, fit.width, fit.height);
+    cell.accessoryView = acc;
+  } else {
+    cell.accessoryView = nil;
+  }
+  cell.separatorInset = (ip.row + 1 == (NSInteger)self.items.count)
+                            ? UIEdgeInsetsMake(0, 0, 0, 10000)
+                            : UIEdgeInsetsMake(0, 16, 0, 16);
+  return cell;
+}
+- (void)tableView:(UITableView *)tv didSelectRowAtIndexPath:(NSIndexPath *)ip {
+  [tv deselectRowAtIndexPath:ip animated:YES];
+  NSDictionary *d = ip.row < (NSInteger)self.items.count ? self.items[ip.row] : nil;
+  NSString *ident = [d[@"id"] isKindOfClass:NSString.class] ? d[@"id"] : @"";
+  void (^cb)(NSString *) = self.onPick;
+  [self dismissViewControllerAnimated:YES completion:nil];
+  if (cb && ident.length) cb(ident);
+}
+@end
+
+API_AVAILABLE(ios(18.0))
+@interface MBTabs : UITabBarController <UITabBarControllerDelegate, UIPopoverPresentationControllerDelegate, UIGestureRecognizerDelegate>
 @property(nonatomic, copy) NSString *spec;
 @property(nonatomic, copy) NSString *tabsKey;
 @property(nonatomic, copy) NSString *action;
 // (iOS 27: the accent the action's glass is tinted with, and its tinted UIGlassEffect view inside the platter)
 @property(nonatomic, strong) UIColor *actionInk;
 @property(nonatomic, strong) UIColor *actionWashInk;
-// (whether the displayed tabs carry the action's own tab, and the accent its glyph or glass was last tinted with)
-@property(nonatomic) BOOL hasActionTab;
-@property(nonatomic) BOOL appliedActionInkValid;
-@property(nonatomic) uint64_t appliedActionInkVal;
-// (the bar's ink and accent last given to UIKit: a tint set again cascades through every view under it)
-@property(nonatomic) BOOL appliedColorsValid;
-@property(nonatomic) uint64_t appliedInkVal;
-@property(nonatomic) uint64_t appliedAccentVal;
-@property(nonatomic, strong) UIColor *appliedInk;
-@property(nonatomic, strong) UIColor *appliedAccent;
-@property(nonatomic, strong) UIView *actionWash;
+@property(nonatomic, strong) MBActionWash *actionWash;
 @property(nonatomic, strong) NSMutableDictionary<NSString *, UIButton *> *floatingButtons;
 @property(nonatomic, strong) NSMutableDictionary<NSString *, NSString *> *floatingKeys;
 @property(nonatomic) BOOL shown;
 @property(nonatomic, strong) NSMutableDictionary<NSString *, UINavigationController *> *navs;
+// Direct map from tab id to its slot so nav_put and barItems never lose the slot if UIKit rearranges a nav stack.
+@property(nonatomic, strong) NSMutableDictionary<NSString *, MBSlot *> *slotsById;
 // each id's one tab over its controller, kept as tabs come and go: a tab made again over a controller the one before
-// still had stopped the app (UIKit's assertion in -[UITab viewController], an iPhone Duo back from hours away),
-// even with the tabs before let go of first
+// still had stopped the app (UIKit's assertion in -[UITab viewController] after long background suspension),
+// even with the previous tabs released first
 @property(nonatomic, strong) NSMutableDictionary<NSString *, UITab *> *tabsById;
 // (a tab chosen by the app, not the person: not said back)
 @property(nonatomic) BOOL choosing;
@@ -352,14 +470,90 @@ API_AVAILABLE(ios(18.0))
 @property(nonatomic, copy) NSString *actsKey;
 @property(nonatomic, strong) UIColor *actsInk;
 @property(nonatomic, strong) UIColor *actsAccent;
-// the items, look and title last said: applied at once to the chosen tab's slot, to another's as it is chosen
+// the icon each tab was drawn with, by its id (drawn again only as it changes)
+@property(nonatomic, strong) NSMutableDictionary<NSString *, NSString *> *icons;
+// Full list of regular place tabs handed by the app, and any overflow folded into our own `nav_more_id` tab.
+@property(nonatomic, copy) NSArray<NSDictionary *> *allPlaces;
+@property(nonatomic, copy) NSDictionary *actSpec;
+@property(nonatomic, copy) NSString *selectedPlaceId;
+@property(nonatomic, copy) NSString *moreIconData;
+@property(nonatomic) BOOL hasActionTab;
+@property(nonatomic) BOOL appliedActionInkValid;
+@property(nonatomic) uint64_t appliedActionInkVal;
+@property(nonatomic) BOOL appliedColorsValid;
+@property(nonatomic) uint64_t appliedInkVal;
+@property(nonatomic) uint64_t appliedAccentVal;
+@property(nonatomic, strong) UIColor *barInk;
+@property(nonatomic, strong) UIColor *barAccent;
 @property(nonatomic, copy) NSArray<NSDictionary *> *lastBarItems;
 @property(nonatomic) BOOL lastBare;
 @property(nonatomic, copy) NSString *lastBarTitle;
+@property(nonatomic, copy) NSArray<NSDictionary *> *overflowPlaces;
+// Number of regular tabs shown directly alongside our own `nav_more_id` tab (0 = not collapsed, showing allPlaces).
+@property(nonatomic) NSUInteger visibleRegularCap;
+@property(nonatomic, copy) NSString *overflowLayoutKey;
+@property(nonatomic) BOOL overflowCheckProvisional;
+@property(nonatomic) BOOL reconcilingOverflow;
+@property(nonatomic) BOOL overflowCheckPending;
 @property(nonatomic) CGRect lastLayoutBounds;
-// the icon each tab was drawn with, by its id (drawn again only as it changes)
-@property(nonatomic, strong) NSMutableDictionary<NSString *, NSString *> *icons;
+@property(nonatomic, weak) MBMorePopoverController *morePopover;
+// The overflow slot's menu (an MBOverflowMenu, iOS 26 on) over the system's bar, and what MBTabs (Overflow) keeps for
+// it: the bar's geometry at rest, the finger on the bar, the system's views it put out of sight.
+@property(nonatomic, strong) UIView *overflowMenuView;
+@property(nonatomic, strong) NSMutableDictionary<NSString *, UIView *> *moreDots;
+@property(nonatomic, strong) NSPointerArray *hiddenNativeViews;
+@property(nonatomic, strong) NSMapTable<UIView *, NSArray *> *maskedChrome;
+@property(nonatomic) BOOL hasRestingPlatter;
+@property(nonatomic) CGRect restingPlatterFrame;
+@property(nonatomic, copy) NSArray<NSValue *> *restingSlotFrames;
+@property(nonatomic, copy) NSArray<NSDictionary *> *restingSlotArt;
+@property(nonatomic, copy) NSArray<NSDictionary *> *restingBadges;
+@property(nonatomic, copy) NSArray<NSDictionary *> *liveSlotArt;
+@property(nonatomic, copy) NSArray<NSValue *> *liveSlots;
+@property(nonatomic) CGRect liveMoreSlot;
+@property(nonatomic, copy) NSArray<NSDictionary *> *liveBadges;
+@property(nonatomic, copy) NSArray<NSDictionary *> *liveArt;
+@property(nonatomic) CGRect liveLens;
+@property(nonatomic) BOOL restRetryPending;
+@property(nonatomic) CFTimeInterval restRetryAt;
+@property(nonatomic, weak) UIView *followPlatter;
+@property(nonatomic) CGSize restingPillSize;
+@property(nonatomic) CGFloat restingPillEdgeInset;
+@property(nonatomic, strong) UILongPressGestureRecognizer *morePress;
+@property(nonatomic, strong) UIGestureRecognizer *moreTakeOver;
+@property(nonatomic) BOOL startedOnRegularTab;
+@property(nonatomic) BOOL openedOnTouchDown;
+@property(nonatomic) BOOL dwellArmed;
+@property(nonatomic) CFTimeInterval dwellFireAt;
+@property(nonatomic) CGPoint dwellPoint;
+@property(nonatomic) CGPoint dwellAnchor;
+// The overflow place the overflow slot shows (its icon with a chevron, its title): the one chosen in the menu last,
+// kept here only (the chosen place itself while that is in the menu; the first of the menu's till one was chosen).
+@property(nonatomic, copy) NSString *overflowShownId;
+@property(nonatomic, copy) NSString *moreArtKey;
+// The overflow slot as the app says it (a place carrying a menu of places): the place it stands for, and its menu's.
+@property(nonatomic, copy) NSDictionary *moreSpec;
+@property(nonatomic, copy) NSArray<NSDictionary *> *menuPlaces;
+// The tabs that carry a dot, drawn over the bar (the system's own badge is a far larger disc), and the views that draw
+// them.
+@property(nonatomic, copy) NSSet<NSString *> *dotTabIds;
+@property(nonatomic, strong) CADisplayLink *dotLink;
+@property(nonatomic) CFTimeInterval dotLinkUntil;
+- (void)selectWantedTab;
 @end
+
+#ifdef __IPHONE_26_0
+@interface MBTabs (Overflow)
+- (void)syncOverflowMenu;
+- (void)dismissOverflowMenu;
+- (BOOL)overflowMenuActive;
+- (void)forgetRestingBar;
+- (void)refreshOverflowLayout;
+- (void)openOverflowFromTab;
+- (void)refreshMoreTab;
+- (void)dotsSaid:(NSSet<NSString *> *)tabIds;
+@end
+#endif
 
 static void nav_invalidate_corners(void);
 
@@ -469,14 +663,26 @@ static void nav_title(UINavigationItem *item, NSString *title, UIColor *ink) {
   [super viewDidLoad];
   self.delegate = self;
   self.navs = [NSMutableDictionary dictionary];
+  self.slotsById = [NSMutableDictionary dictionary];
   self.tabsById = [NSMutableDictionary dictionary];
+  self.customizableViewControllers = @[];
   __weak MBTabs *weakSelf = self;
-  [self registerForTraitChanges:@[UITraitHorizontalSizeClass.class, UITraitVerticalSizeClass.class, UITraitUserInterfaceStyle.class]
+  NSMutableArray<UITrait> *traits = [NSMutableArray arrayWithObjects:
+      UITraitHorizontalSizeClass.class, UITraitVerticalSizeClass.class,
+      UITraitUserInterfaceStyle.class, UITraitPreferredContentSizeCategory.class, nil];
+#ifdef __IPHONE_27_1
+  if (@available(iOS 27.1, *)) [traits addObjectsFromArray:UITraitCollection.systemTraitsAffectingVerticalBarEdge];
+#endif
+  [self registerForTraitChanges:traits
                     withHandler:^(id<UITraitEnvironment> env, UITraitCollection *prev) {
     MBTabs *s = weakSelf;
     if (!s) return;
     nav_invalidate_corners();
+#ifdef __IPHONE_26_0
+    [s forgetRestingBar];
+#endif
     [s washAction];
+    [s scheduleOverflowReconcile];
     dispatch_async(dispatch_get_main_queue(), ^{ [weakSelf washAction]; });
   }];
   [self applyNone];
@@ -484,11 +690,13 @@ static void nav_title(UINavigationItem *item, NSString *title, UIColor *ink) {
 - (void)viewWillTransitionToSize:(CGSize)size withTransitionCoordinator:(id<UIViewControllerTransitionCoordinator>)coordinator {
   [super viewWillTransitionToSize:size withTransitionCoordinator:coordinator];
   nav_invalidate_corners();
+  [self dismissMorePopover];
   __weak MBTabs *weakSelf = self;
   [coordinator animateAlongsideTransition:^(id<UIViewControllerTransitionCoordinatorContext> ctx) {
     [weakSelf washAction];
   } completion:^(id<UIViewControllerTransitionCoordinatorContext> ctx) {
     nav_invalidate_corners();
+    [weakSelf reconcileOverflow];
     [weakSelf washAction];
     dispatch_async(dispatch_get_main_queue(), ^{ [weakSelf washAction]; });
   }];
@@ -501,8 +709,16 @@ static void nav_title(UINavigationItem *item, NSString *title, UIColor *ink) {
   if (!CGRectEqualToRect(self.view.bounds, self.lastLayoutBounds)) {
     self.lastLayoutBounds = self.view.bounds;
     nav_invalidate_corners();
+#ifdef __IPHONE_26_0
+    [self forgetRestingBar];
+    [self dismissOverflowMenu];
+#endif
   }
+  [self checkOverflowAfterLayout];
   [self washAction];
+#ifdef __IPHONE_26_0
+  [self refreshOverflowLayout];
+#endif
   UIView *v = the_view;
   CGRect r = CGRectZero;
   if (v && self.action.length && !self.tabBarHidden)
@@ -518,9 +734,9 @@ static void nav_title(UINavigationItem *item, NSString *title, UIColor *ink) {
 }
 // iOS 27's prominent tab, the action's, on tinted Liquid Glass matching a prominent bar button item: UITab has no API
 // for its platter's glass colour, and a plain 60% backgroundColor view inside `_UITabBarItemPlatterView` looked washed
-// out. A capsule UIVisualEffectView with UIGlassEffectStyleRegular + tintColor inserted at index 0 inside the platter
-// renders system-tinted glass with specular rim and refraction under the white glyph, and moves, presses and turns
-// with the platter (in the vertical column and across the foot alike).
+// out. A capsule UIVisualEffectView with UIGlassEffectStyleRegular + tintColor, in a wash inserted at index 0 inside the
+// platter, renders system-tinted glass with specular rim and refraction under the white glyph, and moves, presses and
+// turns with the platter (in the vertical column and across the foot alike).
 - (void)washAction {
   if (!self.actionInk || !self.action.length || self.tabBarHidden) {
     [self.actionWash removeFromSuperview];
@@ -528,66 +744,93 @@ static void nav_title(UINavigationItem *item, NSString *title, UIColor *ink) {
   }
   UITab *x = self.tabsById[self.action];
   CGRect r = x ? [x frameInView:self.view] : CGRectNull;
-  // (the wash already first in the platter still under the action, in its ink: kept, no scan of the tree for it)
-  UIView *kept = self.actionWash;
+  MBActionWash *w = self.actionWash;
   UIView *p = nil;
-  if (kept && kept.superview && kept.window && kept.superview.subviews.firstObject == kept) {
-    CGRect washInRoot = [kept.superview convertRect:kept.superview.bounds toView:self.view];
+  if (w && w.superview && w.window && w.superview.subviews.firstObject == w) {
+    CGRect washInRoot = [w.superview convertRect:w.superview.bounds toView:self.view];
     if (mb_ios_nav_wash_rect_matches(washInRoot, r)) {
       if ([self.actionWashInk isEqual:self.actionInk]) {
-        if (!CGRectEqualToRect(kept.frame, kept.superview.bounds)) kept.frame = kept.superview.bounds;
+        if (!CGRectEqualToRect(w.frame, w.superview.bounds)) w.frame = w.superview.bounds;
+#ifdef __IPHONE_26_0
+        if (@available(iOS 26.0, *)) {
+          UIView *g = w.subviews.firstObject;
+          if (g && !CGRectEqualToRect(g.frame, w.bounds)) g.frame = w.bounds;
+        }
+#endif
         return;
       }
       // Platter is unchanged; reuse it in O(1) to update the tint color without walking the view hierarchy.
-      p = kept.superview;
+      p = w.superview;
     }
   }
-  if (!p) p = CGRectIsNull(r) || CGRectIsEmpty(r) ? nil : nav_platter(self.view, self.view, r);
+  if (!p) {
+    p = CGRectIsNull(r) || CGRectIsEmpty(r) ? nil : nav_platter(self.view, self.view, r);
+    if (!p && x) {
+      [self.tabBar layoutIfNeeded];
+      r = [x frameInView:self.view];
+      p = CGRectIsNull(r) || CGRectIsEmpty(r) ? nil : nav_platter(self.view, self.view, r);
+    }
+  }
   if (!p) return;
+  if (!w) {
+    w = [MBActionWash new];
+    w.userInteractionEnabled = NO;
+    w.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    __weak MBTabs *weakSelf = self;
+    // (its platter let go of: into the one made in its place, once UIKit has laid it out)
+    w.gone = ^{ dispatch_async(dispatch_get_main_queue(), ^{ [weakSelf washAction]; }); };
+    self.actionWash = w;
+    self.actionWashInk = nil;
+  }
+  BOOL glass = NO;
 #ifdef __IPHONE_26_0
   if (@available(iOS 26.0, *)) {
-    UIVisualEffectView *w = [self.actionWash isKindOfClass:UIVisualEffectView.class] ? (UIVisualEffectView *)self.actionWash : nil;
-    if (!w) {
-      [self.actionWash removeFromSuperview];
-      w = [UIVisualEffectView new];
-      w.userInteractionEnabled = NO;
-      w.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-      w.cornerConfiguration = [UICornerConfiguration capsuleConfiguration];
-      self.actionWash = w;
+    glass = YES;
+    UIVisualEffectView *g = [w.subviews.firstObject isKindOfClass:UIVisualEffectView.class] ? (UIVisualEffectView *)w.subviews.firstObject : nil;
+    if (!g) {
+      g = [UIVisualEffectView new];
+      g.userInteractionEnabled = NO;
+      g.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+      g.cornerConfiguration = [UICornerConfiguration capsuleConfiguration];
+      g.frame = w.bounds;
+      [w addSubview:g];
       self.actionWashInk = nil;
     }
     if (![self.actionWashInk isEqual:self.actionInk]) {
       UIGlassEffect *e = [UIGlassEffect effectWithStyle:UIGlassEffectStyleRegular];
       e.tintColor = self.actionInk;
       e.interactive = YES;
-      w.effect = e;
+      g.effect = e;
       self.actionWashInk = self.actionInk;
     }
-    if (w.superview == p) {
-      if (!CGRectEqualToRect(w.frame, p.bounds)) w.frame = p.bounds;
-      return;
-    }
-    [w removeFromSuperview];
-    w.frame = p.bounds;
-    [p insertSubview:w atIndex:0];
-    return;
   }
 #endif
-  if (!self.actionWash) {
-    self.actionWash = [UIView new];
-    self.actionWash.userInteractionEnabled = NO;
-    self.actionWash.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+  if (!glass) {
     // (round as the glass is: a continuous curve as wide as half its side is no circle, it bulges at four points)
-    self.actionWash.layer.cornerCurve = kCACornerCurveCircular;
+    w.layer.cornerCurve = kCACornerCurveCircular;
+    // (the glass seen through it, the page's words bent under it: not a disc of paint)
+    w.backgroundColor = [self.actionInk colorWithAlphaComponent:0.6];
+    w.layer.cornerRadius = MIN(p.bounds.size.width, p.bounds.size.height) / 2;
+    self.actionWashInk = self.actionInk;
   }
-  UIView *w = self.actionWash;
-  // (the glass seen through it, the page's words bent under it: not a disc of paint)
-  w.backgroundColor = [self.actionInk colorWithAlphaComponent:0.6];
-  w.layer.cornerRadius = MIN(p.bounds.size.width, p.bounds.size.height) / 2;
-  self.actionWashInk = self.actionInk;
-  if (w.superview == p) return;
+  if (w.superview == p) {
+    if (!CGRectEqualToRect(w.frame, p.bounds)) w.frame = p.bounds;
+#ifdef __IPHONE_26_0
+    if (@available(iOS 26.0, *)) {
+      UIView *g = w.subviews.firstObject;
+      if (g && !CGRectEqualToRect(g.frame, w.bounds)) g.frame = w.bounds;
+    }
+#endif
+    return;
+  }
   [w removeFromSuperview];
   w.frame = p.bounds;
+#ifdef __IPHONE_26_0
+  if (@available(iOS 26.0, *)) {
+    UIView *g = w.subviews.firstObject;
+    if (g && !CGRectEqualToRect(g.frame, w.bounds)) g.frame = w.bounds;
+  }
+#endif
   [p insertSubview:w atIndex:0];
 }
 // Apply the latest navigation bar items to a single tab slot (called eagerly for the active tab, and lazily before
@@ -595,8 +838,8 @@ static void nav_title(UINavigationItem *item, NSString *title, UIColor *ink) {
 - (void)applyBarItemsToSlot:(MBSlot *)slot nav:(UINavigationController *)nav animate:(BOOL)allowAnimate {
   NSArray<NSDictionary *> *items = self.lastBarItems;
   if (!slot || !nav || !items) return;
-  UIColor *ink = self.actsInk ?: UIColor.labelColor;
-  UIColor *accent = self.actsAccent ?: UIColor.tintColor;
+  UIColor *ink = self.actsInk ?: self.barInk ?: UIColor.labelColor;
+  UIColor *accent = self.actsAccent ?: self.barAccent ?: UIColor.tintColor;
   BOOL bare = self.lastBare;
   NSString *title = self.lastBarTitle ?: @"";
   NSMutableDictionary *keptItems = [NSMutableDictionary dictionary];
@@ -604,7 +847,7 @@ static void nav_title(UINavigationItem *item, NSString *title, UIColor *ink) {
   NSMutableArray<UIBarButtonItem *> *made = [NSMutableArray array];
   // (`lead/` the bar's leading items: the workspace's, where the system puts back and close, the column's top)
   NSMutableArray<UIBarButtonItem *> *lead = [NSMutableArray array];
-  // (`act/` the toolbar's: down the side, at the column's foot over the tabs, the inbox's bell by them)
+  // (`act/` the toolbar's: down the side, at the column's foot over the tabs, persistent app action by them)
   NSMutableArray<UIBarButtonItem *> *foot = [NSMutableArray array];
   NSString *lastIdent = @"";
   // UIKit keeps an existing item's shared glass when its prominence changes; rebuild the bare viewer's group.
@@ -632,7 +875,7 @@ static void nav_title(UINavigationItem *item, NSString *title, UIColor *ink) {
 #endif
     } else {
       // (the same action said otherwise, its icon, words, menu or dot: the item there changed in place, not made anew,
-      // so the system swaps what it shows on the button there and fades none of the column's buttons, as Outlook's do;
+      // so the system swaps what it shows on the button there and fades none of the column's buttons, as native bar items do:
       // a new item, even with its identifier, is faded in for the old)
       UIBarButtonItem *was = b;
       // (a picture the host loads: drawn in once it is here, on the item, while it is shown and still said so)
@@ -659,7 +902,7 @@ static void nav_title(UINavigationItem *item, NSString *title, UIColor *ink) {
                           if (still()) drawn.image = nav_any(spec, 24);
                         })
                                       : nav_letter(d[@"title"], 24);
-      // (a chat's "…" the system's own glyph, as the "…" it folds into)
+      // (a view's "…" uses the system's own ellipsis glyph, matching the "…" it folds into)
       if ([ident hasSuffix:@"chat/more"]) icon = [UIImage systemImageNamed:@"ellipsis"] ?: icon;
       BOOL prominent = [d[@"prominent"] boolValue];
       // (said with where the item is in the app's view, for what opens from it: a popover at it)
@@ -695,7 +938,7 @@ static void nav_title(UINavigationItem *item, NSString *title, UIColor *ink) {
         }
         b.title = d[@"title"];
         // (folded into the system's "…", its rows there as they are, not a submenu of them: a submenu opened there
-        // heads its rows with its own "… More", the system's "…" opening a "…")
+        // heads its rows with its own "... More", avoiding the system's "…" opening another "…")
         if (@available(iOS 16.0, *))
           b.menuRepresentation = [UIMenu menuWithTitle:@"" image:nil identifier:nil
                                                options:UIMenuOptionsDisplayInline children:menu.children];
@@ -718,13 +961,13 @@ static void nav_title(UINavigationItem *item, NSString *title, UIColor *ink) {
           b.style = UIBarButtonItemStylePlain;
           b.tintColor = ink;
         }
-        // (the app's own, the inbox's, on a glass of its own, apart from the card's)
+        // (the app's own persistent actions on a glass of their own, apart from the card's)
         if ((bare && prominent) || [ident hasPrefix:@"act/"] || [ident hasPrefix:@"lead/"]) b.sharesBackground = NO;
 #ifdef __IPHONE_27_0
-        // (short of room in the column, what goes first: never the inbox's bell, more wanted than the
+        // (short of room in the column, what goes first: never the persistent app action, higher priority than the
         // workspace's and than any page's action; a page's first, and of a page's one that is itself a menu (a
         // chat's "…") before the rest: folded, its rows are in the system's "…" (its menuRepresentation), nothing
-        // lost, where its button left beside the system's would be two "…" in the column)
+        // lost, where leaving its button beside the system's would show two "…" in the column)
         if (@available(iOS 27.0, *)) {
           // (the bell above all: on the outer screen's short column there is room for one of the app's own)
           if ([ident hasSuffix:@"/attention"] || [ident hasSuffix:@"side/close"]) b.visibilityPriority = UIBarButtonItemVisibilityPriorityHigh;
@@ -774,15 +1017,15 @@ static void nav_title(UINavigationItem *item, NSString *title, UIColor *ink) {
   // (put away only when something is up over the whole window, its title alone: hidden with its items gone, the system's
   // column keeps showing the views of those it had, a page's actions on the next tab, the outer screen's workspace
   // button on the inner one. Shown with none it takes no room: there, its items are the column's.
-  // Nor with no title either (a remote screen's full screen): put away, the column showed the chat's actions under it;
-  // shown, it is told they are gone)
+  // Nor with no title either (fullscreen content): put away, the column showed the view's actions under it; shown,
+  // it is told they are gone)
   BOOL navHidden = (bare && made.count + lead.count == 0 && title.length > 0);
   if (nav.navigationBarHidden != navHidden) [nav setNavigationBarHidden:navHidden animated:(bare && allowAnimate)];
 }
 - (void)ensureSlotBarItemsForIdent:(NSString *)ident animate:(BOOL)allowAnimate {
   if (!ident.length) return;
   UINavigationController *nav = self.navs[ident];
-  MBSlot *slot = (MBSlot *)nav.viewControllers.firstObject;
+  MBSlot *slot = self.slotsById[ident] ?: (MBSlot *)nav.viewControllers.firstObject;
   if (!slot || !nav) return;
   if (!mb_ios_nav_slot_needs_bar_items(slot.appliedActsKey, self.actsKey, self.lastBarItems != nil)) return;
   [self applyBarItemsToSlot:slot nav:nav animate:allowAnimate];
@@ -794,25 +1037,27 @@ static void nav_title(UINavigationItem *item, NSString *title, UIColor *ink) {
   NSMutableString *key = [NSMutableString stringWithFormat:@"%d\x1f%@\x1e", bare, bare ? title : @""];
   for (NSDictionary *d in items) {
     [key appendFormat:@"%@\x1f%@\x1f%@\x1f%@\x1f%@", d[@"id"], d[@"icon"], d[@"dot"], d[@"title"], d[@"prominent"]];
-    for (NSDictionary *m in d[@"menu"]) [key appendFormat:@"\x1d%@\x1f%@\x1f%@\x1f%@", m[@"id"], m[@"title"], m[@"checked"], m[@"icon"]];
+    for (NSDictionary *m in d[@"menu"]) [key appendFormat:@"\x1d%@\x1f%@\x1f%@\x1f%@\x1f%@", m[@"id"], m[@"title"], m[@"checked"], m[@"icon"], m[@"dot"]];
     [key appendString:@"\x1e"];
   }
   [key appendFormat:@"%lu", (unsigned long)self.navs.count];
   BOOL colorsChanged = !((self.actsInk == ink) || [self.actsInk isEqual:ink]) ||
                        !((self.actsAccent == accent) || [self.actsAccent isEqual:accent]);
   if ([key isEqualToString:self.actsKey] && !colorsChanged) {
-    [self ensureSlotBarItemsForIdent:self.selectedTab.identifier animate:YES];
+    NSString *activeIdent = self.selectedTab.identifier;
+    if (activeIdent.length) [self ensureSlotBarItemsForIdent:activeIdent animate:YES];
     return;
   }
-  if (colorsChanged)
-    for (UINavigationController *n in self.navs.allValues) ((MBSlot *)n.viewControllers.firstObject).appliedActsKey = nil;
+  if (colorsChanged) {
+    for (MBSlot *s in self.slotsById.allValues) s.appliedActsKey = nil;
+  }
   self.actsKey = key;
   self.actsInk = ink;
   self.actsAccent = accent;
   self.lastBarItems = items;
   self.lastBare = bare;
   self.lastBarTitle = title ?: @"";
-  if (getenv("MBUI_NAV_LOG")) {
+  if (getenv("INVAR_NAV_LOG")) {
     NSMutableArray *ids = [NSMutableArray array];
     for (NSDictionary *d in items) {
       NSMutableArray *rows = [NSMutableArray array];
@@ -824,17 +1069,34 @@ static void nav_title(UINavigationItem *item, NSString *title, UIColor *ink) {
   UINavigationController *activeNav = [self.selectedViewController isKindOfClass:UINavigationController.class]
                                           ? (UINavigationController *)self.selectedViewController
                                           : self.navs[self.selectedTab.identifier ?: @""];
-  if (activeNav)
-    [self applyBarItemsToSlot:(MBSlot *)activeNav.viewControllers.firstObject nav:activeNav animate:YES];
+  if (activeNav) {
+    MBSlot *activeSlot = nil;
+    for (NSString *k in self.navs) {
+      if (self.navs[k] == activeNav) {
+        activeSlot = self.slotsById[k];
+        break;
+      }
+    }
+    if (!activeSlot) activeSlot = (MBSlot *)activeNav.viewControllers.firstObject;
+    if (activeSlot) [self applyBarItemsToSlot:activeSlot nav:activeNav animate:YES];
+  }
 }
 - (UINavigationController *)navFor:(NSString *)ident {
   UINavigationController *nav = self.navs[ident];
   if (!nav) {
-    nav = [[UINavigationController alloc] initWithRootViewController:[MBSlot new]];
+    MBSlot *slot = [MBSlot new];
+    self.slotsById[ident] = slot;
+    nav = [[UINavigationController alloc] initWithRootViewController:slot];
     [nav setNavigationBarHidden:YES animated:NO];
     self.navs[ident] = nav;
   }
   return nav;
+}
+- (MBSlot *)slotFor:(NSString *)ident {
+  MBSlot *slot = self.slotsById[ident ?: @""];
+  if (slot) return slot;
+  UINavigationController *nav = self.navs[ident ?: @""];
+  return (MBSlot *)nav.viewControllers.firstObject;
 }
 // The tab of `ident` (made once, over its controller), its words and picture as given.
 - (UITab *)tabFor:(NSString *)ident title:(NSString *)title image:(UIImage *)image {
@@ -956,94 +1218,134 @@ static void nav_title(UINavigationItem *item, NSString *title, UIColor *ink) {
     [self.floatingKeys removeObjectForKey:ident];
   }
 }
-// No tabs: one tab, the bar hidden, the app's controller in it.
-- (void)applyNone {
-  [self floatingItems:@[] ink:UIColor.labelColor inkVal:0 bare:NO];
-  UINavigationController *nav = [self navFor:@""];
-  if (self.tabsKey.length || !self.tabs.count) {
-    self.tabsKey = @"";
-    self.choosing = YES;
-    self.tabs = @[ [self tabFor:@"" title:@"" image:nil] ];
-    self.choosing = NO;
-  }
-  self.tabBarHidden = YES;
-  self.shown = NO;
-  self.hasActionTab = NO;
-  self.appliedActionInkValid = NO;
-  self.appliedActionInkVal = 0;
-  self.actsKey = nil;
-  self.actsInk = nil;
-  self.actsAccent = nil;
-  self.lastBarItems = nil;
-  self.lastBarTitle = nil;
-  for (UINavigationController *n in self.navs.allValues) ((MBSlot *)n.viewControllers.firstObject).appliedActsKey = nil;
-  // (nor the navigation bar's items: the app's own frame has them)
-  UIViewController *slot = nav.viewControllers.firstObject;
-  slot.navigationItem.rightBarButtonItems = nil;
-  [nav setNavigationBarHidden:YES animated:NO];
-  nav_put(slot);
+- (NSString *)currentLayoutKey {
+  CGSize sz = self.view.bounds.size;
+  NSInteger vEdge = 0;
+#ifdef __IPHONE_27_1
+  if (@available(iOS 27.1, *)) vEdge = self.traitCollection.verticalBarEdge;
+#endif
+  return [NSString stringWithFormat:@"%.0fx%.0f/%ld/%ld/%ld/%@/%lu/%d",
+          sz.width, sz.height, (long)vEdge,
+          (long)self.traitCollection.horizontalSizeClass,
+          (long)self.traitCollection.verticalSizeClass,
+          self.traitCollection.preferredContentSizeCategory ?: @"",
+          (unsigned long)self.allPlaces.count,
+          self.actSpec != nil ? 1 : 0];
 }
-- (void)apply:(NSDictionary *)b {
-  // the places: the items of the groups not folded (the card's own are its page's); the one most wanted apart
-  NSMutableArray<NSDictionary *> *places = [NSMutableArray array];
-  NSDictionary *act = nil;  // (none: what is pressed is the navigation bar's)
-  NSMutableArray<NSDictionary *> *buttons = [NSMutableArray array];
-  // (the card in use's own, before the app's own actions, on one glass with the inbox's; the action most wanted apart,
-  // last)
-  NSMutableArray<NSDictionary *> *own = [NSMutableArray array];
-  // (something up over the whole window: the tabs put away, its own items alone)
-  BOOL bare = [b[@"bare"] boolValue];
-  for (NSDictionary *g in b[@"groups"]) {
-    if ([g[@"foldable"] boolValue]) {
-      [own addObjectsFromArray:g[@"items"]];
-      continue;
-    }
-    for (NSDictionary *d in g[@"items"]) {
-      // (the one most wanted the tab bar's own action at its end, set apart as the system sets search apart; what opens
-      // over the page the navigation bar's item)
-      if ([d[@"prominent"] boolValue]) act = d;
-      else if ([d[@"id"] hasPrefix:@"act/"] || [d[@"id"] hasPrefix:@"lead/"]) [buttons addObject:d];
-      else [places addObject:d];
-    }
-  }
-  if (!places.count) {
-    [self applyNone];
+- (BOOL)isOverflowPlaceId:(NSString *)ident {
+  if (!ident.length) return NO;
+  for (NSDictionary *d in self.overflowPlaces)
+    if ([d[@"id"] isEqualToString:ident]) return YES;
+  return NO;
+}
+- (void)dismissMorePopover {
+#ifdef __IPHONE_26_0
+  [self dismissOverflowMenu];
+#endif
+  MBMorePopoverController *pop = self.morePopover;
+  if (pop && pop.presentingViewController) [pop dismissViewControllerAnimated:NO completion:nil];
+  self.morePopover = nil;
+}
+- (void)toggleMorePopover:(UITab *)tab {
+#ifdef __IPHONE_26_0
+  // (iOS 26 on: the overflow tab grows into its menu where it is)
+  if (@available(iOS 26.0, *)) {
+    [self openOverflowFromTab];
     return;
   }
-  uint64_t inkVal = [b[@"ink"] unsignedLongLongValue];
-  uint64_t accentVal = [b[@"chosen_ink"] unsignedLongLongValue];
-  BOOL inkChanged = mb_ios_nav_color_changed(self.appliedColorsValid, self.appliedInkVal, inkVal);
-  BOOL accentChanged = mb_ios_nav_color_changed(self.appliedColorsValid, self.appliedAccentVal, accentVal);
-  UIColor *ink = inkChanged ? (inkVal ? nav_rgba(b[@"ink"]) : UIColor.labelColor) : (self.appliedInk ?: UIColor.labelColor);
-  UIColor *accent =
-      accentChanged ? (accentVal ? nav_rgba(b[@"chosen_ink"]) : UIColor.tintColor) : (self.appliedAccent ?: UIColor.tintColor);
-  if (accentChanged) {
-    self.tabBar.tintColor = accent;
-    self.view.tintColor = accent;
-    self.appliedAccentVal = accentVal;
-    self.appliedAccent = accent;
+#endif
+  MBMorePopoverController *existing = self.morePopover;
+  if (existing && existing.presentingViewController) {
+    [existing dismissViewControllerAnimated:YES completion:nil];
+    self.morePopover = nil;
+    return;
   }
-  if (inkChanged) {
-    self.tabBar.unselectedItemTintColor = ink;
-    self.appliedInkVal = inkVal;
-    self.appliedInk = ink;
+  if (!self.overflowPlaces.count || !tab) return;
+  MBMorePopoverController *pop = [[MBMorePopoverController alloc] initWithStyle:UITableViewStylePlain];
+  pop.items = self.overflowPlaces;
+  pop.selectedId = self.selectedPlaceId;
+  pop.ink = self.barInk ?: UIColor.labelColor;
+  pop.accent = self.barAccent ?: UIColor.tintColor;
+  pop.onPick = ^(NSString *ident) {
+    say_system(@{@"nav" : ident});
+  };
+  pop.modalPresentationStyle = UIModalPresentationPopover;
+  UIPopoverPresentationController *ppc = pop.popoverPresentationController;
+  ppc.delegate = self;
+  ppc.sourceItem = tab;
+  UIPopoverArrowDirection dirs = UIPopoverArrowDirectionDown;
+#ifdef __IPHONE_27_1
+  if (@available(iOS 27.1, *)) {
+    if (self.traitCollection.verticalBarEdge == UIVerticalBarEdgeTrailing) dirs = UIPopoverArrowDirectionRight;
+    else if (self.traitCollection.verticalBarEdge == UIVerticalBarEdgeLeading) dirs = UIPopoverArrowDirectionLeft;
   }
-  self.appliedColorsValid = YES;
-  [self floatingItems:b[@"floating"] ink:ink inkVal:inkVal bare:bare];
-  // the tabs again only as they change (their ids, words and icons)
-  // (an icon that changes, the stations' at a glance, drawn again in place: below)
-  // (and words that change, the workspace's name on the profile tab: set in place too. A tab made again over its
-  // controller, while the one before still has it, is refused: UIKit's "cannot be shared between multiple UITab", the
-  // app stopped)
-  // (the accent not in it: a new accent tints the action's tab in place, below, not by making the tabs again)
-  NSString *key = mb_ios_nav_tabs_key(places, NO, nil, act);
+#endif
+  ppc.permittedArrowDirections = dirs;
+  self.morePopover = pop;
+  [self presentViewController:pop animated:YES completion:nil];
+}
+- (UIModalPresentationStyle)adaptivePresentationStyleForPresentationController:(UIPresentationController *)controller
+                                                               traitCollection:(UITraitCollection *)traitCollection {
+  return UIModalPresentationNone;
+}
+- (void)syncNavToolbars {
+  UINavigationController *active = self.navs[self.selectedTab.identifier ?: @""];
+  for (NSString *k in self.navs) {
+    UINavigationController *n = self.navs[k];
+    MBSlot *slot = [self slotFor:k];
+    BOOL hidden = (n != active || !slot.toolbarItems.count);
+    if (n.toolbarHidden != hidden) [n setToolbarHidden:hidden animated:NO];
+  }
+}
+- (void)selectWantedTab {
+  UITab *want = nil;
+  if (self.selectedPlaceId.length) {
+    if ([self isOverflowPlaceId:self.selectedPlaceId]) {
+      for (UITab *tab in self.tabs)
+        if ([tab.identifier isEqualToString:nav_more_id]) want = tab;
+    } else {
+      for (UITab *tab in self.tabs)
+        if ([tab.identifier isEqualToString:self.selectedPlaceId]) want = tab;
+    }
+  }
+  // (none said: keep the tab it was opened over, unless that tab is gone)
+  if (!want && !self.selectedPlaceId.length && self.selectedTab && [self.tabs containsObject:self.selectedTab])
+    want = self.selectedTab;
+  if (!want || (self.action.length && [want.identifier isEqualToString:self.action]))
+    want = self.tabs.firstObject;
+  if (want) [self ensureSlotBarItemsForIdent:want.identifier animate:NO];
+  if (want && self.selectedTab != want) {
+    self.choosing = YES;
+    self.selectedTab = want;
+    self.choosing = NO;
+  }
+  [self ensureSlotBarItemsForIdent:self.selectedTab.identifier animate:NO];
+  MBSlot *slot = [self slotFor:self.selectedTab.identifier];
+  if (slot) nav_put(slot);
+  [self syncNavToolbars];
+}
+- (BOOL)rebuildDisplayedTabs {
+  NSArray<NSDictionary *> *places = self.allPlaces ?: @[];
+  NSArray<NSDictionary *> *visible = places;
+  NSArray<NSDictionary *> *overflow = @[];
+  if (self.visibleRegularCap > 0 && self.visibleRegularCap < places.count) {
+    visible = [places subarrayWithRange:NSMakeRange(0, self.visibleRegularCap)];
+    overflow = [places subarrayWithRange:NSMakeRange(self.visibleRegularCap, places.count - self.visibleRegularCap)];
+  }
+  // (the app's own overflow slot: its menu's places after any of the bar's own the system had no room for, which
+  // come first; the slot is there whatever fits)
+  if (self.moreSpec) overflow = [overflow arrayByAddingObjectsFromArray:self.menuPlaces ?: @[]];
+  NSDictionary *act = self.actSpec;
+  UIColor *accent = self.barAccent ?: UIColor.tintColor;
+  NSString *key = mb_ios_nav_tabs_key(visible, overflow.count > 0, nav_more_id, act);
   BOOL tabsChanged = ![key isEqualToString:self.tabsKey];
+  self.overflowPlaces = overflow;
   if (tabsChanged) {
     self.tabsKey = key;
     NSMutableArray<UITab *> *made = [NSMutableArray array];
     // (an id twice one tab: one controller is never two tabs')
     NSMutableSet<NSString *> *seen = [NSMutableSet set];
-    for (NSDictionary *t in places) {
+    for (NSDictionary *t in visible) {
       if ([seen containsObject:t[@"id"]]) continue;
       [seen addObject:t[@"id"]];
       UITab *tab = [self tabFor:t[@"id"] title:t[@"title"] image:nav_any(t[@"icon"], 26)];
@@ -1051,9 +1353,16 @@ static void nav_title(UINavigationItem *item, NSString *title, UIColor *ink) {
       tab.preferredPlacement = UITabPlacementDefault;
       [made addObject:tab];
     }
-    // (the action a tab of its own the system sets apart at the bar's end, as a social app's post button is, on the
-    // system's glass, with an accent glyph (iOS 27: white on its glass washed with the accent, washAction): never
-    // chosen, shouldSelectTab says it)
+    if (overflow.count) {
+      NSString *moreTitle = [NSLocale.preferredLanguages.firstObject hasPrefix:@"zh"] ? @"\u66F4\u591A" : @"More";
+      UIImage *moreImage = [UIImage systemImageNamed:@"ellipsis"] ?: (self.moreIconData.length ? nav_icon(self.moreIconData, 26) : nil);
+      UITab *moreTab = [self tabFor:nav_more_id title:moreTitle image:moreImage];
+      moreTab.preferredPlacement = UITabPlacementDefault;
+      [made addObject:moreTab];
+      [seen addObject:nav_more_id];
+    }
+    // (the action a tab of its own the system sets apart at the bar's end, on the system's glass, with an accent
+    // glyph (iOS 27: white on its glass washed with the accent, washAction): never chosen, shouldSelectTab says it)
     self.action = act[@"id"];
     self.actionInk = nil;
     self.hasActionTab = NO;
@@ -1082,6 +1391,7 @@ static void nav_title(UINavigationItem *item, NSString *title, UIColor *ink) {
 #ifdef __IPHONE_27_0
     if (@available(iOS 27.0, *)) self.prominentTabIdentifier = act[@"id"];
 #endif
+    self.customizableViewControllers = @[];
     self.choosing = NO;
   } else if (self.hasActionTab && act &&
              mb_ios_nav_color_changed(self.appliedActionInkValid, self.appliedActionInkVal, self.appliedAccentVal)) {
@@ -1100,10 +1410,27 @@ static void nav_title(UINavigationItem *item, NSString *title, UIColor *ink) {
     self.appliedActionInkValid = YES;
   }
   if (!self.icons) self.icons = [NSMutableDictionary dictionary];
-  for (UITab *tab in self.tabs)
-    for (NSDictionary *t in places)
+  // (a tab's dot: on the systems with the overflow menu a small dot drawn over the bar, the system's badge before them)
+  NSMutableSet<NSString *> *dotted = [NSMutableSet set];
+  BOOL ownDots = NO;
+#ifdef __IPHONE_26_0
+  if (@available(iOS 26.0, *)) ownDots = YES;
+#endif
+  for (UITab *tab in self.tabs) {
+    if ([tab.identifier isEqualToString:nav_more_id]) {
+      BOOL anyDot = [self.moreSpec[@"dot"] boolValue];
+      for (NSDictionary *d in overflow)
+        if ([d[@"dot"] boolValue]) anyDot = YES;
+      if (ownDots && anyDot) [dotted addObject:tab.identifier];
+      NSString *wantBadge = anyDot && !ownDots ? @"" : nil;
+      if (tab.badgeValue != wantBadge && ![tab.badgeValue isEqualToString:wantBadge]) tab.badgeValue = wantBadge;
+      continue;
+    }
+    for (NSDictionary *t in visible)
       if ([t[@"id"] isEqualToString:tab.identifier]) {
-        NSString *wantBadge = [t[@"dot"] boolValue] ? @"" : nil;
+        BOOL dot = [t[@"dot"] boolValue];
+        if (ownDots && dot) [dotted addObject:tab.identifier];
+        NSString *wantBadge = dot && !ownDots ? @"" : nil;
         if (tab.badgeValue != wantBadge && ![tab.badgeValue isEqualToString:wantBadge]) tab.badgeValue = wantBadge;
         if (![tab.title isEqualToString:t[@"title"]]) tab.title = t[@"title"];
         if (![self.icons[tab.identifier] isEqualToString:t[@"icon"]]) {
@@ -1117,42 +1444,305 @@ static void nav_title(UINavigationItem *item, NSString *title, UIColor *ink) {
           });
         }
       }
-  BOOL hiddenChanged = self.tabBarHidden != bare;
-  if (hiddenChanged) [self setTabBarHidden:bare animated:YES];
-  BOOL washInWindow = self.actionWash.window != nil;
-  BOOL washInkMatches = (self.actionWashInk == self.actionInk) || [self.actionWashInk isEqual:self.actionInk];
-  // (a reveal with the same tabs washed at once too: no transaction here waits for the bar to come back)
-  BOOL revealWash = hiddenChanged && !bare && !tabsChanged;
-  if (revealWash ||
-      mb_ios_nav_wash_needed(tabsChanged, hiddenChanged, bare, self.actionInk != nil, washInWindow, washInkMatches)) {
+  }
+#ifdef __IPHONE_26_0
+  [self dotsSaid:dotted];
+#endif
+  if (!overflow.count) {
+    [self dismissMorePopover];
+  } else if (self.morePopover && self.morePopover.presentingViewController) {
+    [self.morePopover reloadItems:overflow selectedId:self.selectedPlaceId ink:self.barInk accent:self.barAccent];
+  }
+#ifdef __IPHONE_26_0
+  if (tabsChanged) {
+    [self forgetRestingBar];
+    [self dismissOverflowMenu];
+    self.moreArtKey = nil;
+  }
+  [self refreshMoreTab];
+  [self syncOverflowMenu];
+#endif
+  return tabsChanged;
+}
+- (void)scheduleOverflowReconcile {
+  if (self.overflowCheckPending) return;
+  self.overflowCheckPending = YES;
+  __weak MBTabs *weakSelf = self;
+  dispatch_async(dispatch_get_main_queue(), ^{
+    MBTabs *s = weakSelf;
+    if (!s) return;
+    s.overflowCheckPending = NO;
+    [s reconcileOverflow];
+  });
+}
+- (void)collapseIfUIKitOverflowed:(NSString *)lkey {
+  if (self.visibleRegularCap != 0) return;
+  NSUInteger itemCount = self.tabBar.items.count;
+  NSUInteger tabCount = self.tabs.count;
+  if (itemCount == 0 || itemCount >= tabCount) {
+    self.overflowLayoutKey = lkey;
+    self.overflowCheckProvisional = NO;
+    return;
+  }
+  NSUInteger vis = 0;
+  for (NSDictionary *p in self.allPlaces) {
+    UITab *t = self.tabsById[p[@"id"]];
+    CGRect r = t ? [t frameInView:self.view] : CGRectZero;
+    if (!CGRectIsNull(r) && !CGRectIsInfinite(r) && r.size.width > 0 && r.size.height > 0) vis++;
+  }
+  MBIosNavOverflowAction action = mb_ios_nav_overflow_action(itemCount, tabCount, vis, self.allPlaces.count);
+  if (action == MBIosNavOverflowActionNoOverflowCache) {
+    self.overflowLayoutKey = lkey;
+    return;
+  }
+  if (action == MBIosNavOverflowActionNotLaidOut) {
+    self.overflowLayoutKey = nil;
+    self.overflowCheckProvisional = NO;
+    return;
+  }
+  self.visibleRegularCap = vis;
+  self.overflowLayoutKey = lkey;
+  self.overflowCheckProvisional = NO;
+  [self rebuildDisplayedTabs];
+  for (MBSlot *s in self.slotsById.allValues) s.appliedActsKey = nil;
+  if (self.lastBarItems) {
+    self.actsKey = nil;
+    [self barItems:self.lastBarItems ink:self.barInk ?: UIColor.labelColor accent:self.barAccent ?: UIColor.tintColor
+              bare:self.lastBare title:self.lastBarTitle ?: @""];
+  }
+  [self selectWantedTab];
+  [self washAction];
+}
+- (void)checkOverflowAfterLayout {
+  if (self.reconcilingOverflow || !self.shown || self.tabBarHidden || !self.view.window) return;
+  if (self.allPlaces.count <= 1) return;
+  CGSize sz = self.view.bounds.size;
+  if (sz.width <= 0 || sz.height <= 0) return;
+  NSString *lkey = [self currentLayoutKey];
+  if (self.visibleRegularCap > 0) {
+    if (![lkey isEqualToString:self.overflowLayoutKey]) [self scheduleOverflowReconcile];
+    return;
+  }
+  NSUInteger itemCount = self.tabBar.items.count;
+  NSUInteger tabCount = self.tabs.count;
+  if (mb_ios_nav_should_check_overflow_after_layout(self.visibleRegularCap, lkey, self.overflowLayoutKey,
+                                                    self.overflowCheckProvisional, itemCount, tabCount)) {
+    self.reconcilingOverflow = YES;
+    self.overflowCheckProvisional = NO;
+    [self collapseIfUIKitOverflowed:lkey];
+    self.reconcilingOverflow = NO;
+  } else if (itemCount > 0 && itemCount >= tabCount) {
+    self.overflowCheckProvisional = NO;
+    if (![lkey isEqualToString:self.overflowLayoutKey]) self.overflowLayoutKey = lkey;
+  }
+}
+- (void)reconcileOverflow {
+  if (self.reconcilingOverflow || !self.shown || self.tabBarHidden || !self.view.window) return;
+  if (self.allPlaces.count <= 1) return;
+  CGSize sz = self.view.bounds.size;
+  if (sz.width <= 0 || sz.height <= 0) return;
+  NSString *lkey = [self currentLayoutKey];
+  // Trait changes that leave lkey unchanged (e.g. Light/Dark) already call washAction in the trait handler and do not
+  // affect tab selection or overflow layout.
+  if (self.visibleRegularCap == 0 && !self.overflowCheckProvisional && [lkey isEqualToString:self.overflowLayoutKey]) return;
+  self.reconcilingOverflow = YES;
+  self.overflowCheckProvisional = NO;
+  if (self.visibleRegularCap > 0 && ![lkey isEqualToString:self.overflowLayoutKey]) {
+    self.visibleRegularCap = 0;
+    [self rebuildDisplayedTabs];
+    // Keep selection on the first tab during the probe so UIKit never pushes a trailing tab onto moreNavigationController.
+    if (self.tabs.firstObject) [self ensureSlotBarItemsForIdent:self.tabs.firstObject.identifier animate:NO];
+    if (self.tabs.firstObject && self.selectedTab != self.tabs.firstObject) {
+      self.choosing = YES;
+      self.selectedTab = self.tabs.firstObject;
+      self.choosing = NO;
+    }
+    [self.view layoutIfNeeded];
+  }
+  [self collapseIfUIKitOverflowed:lkey];
+  if (self.visibleRegularCap == 0) {
+    [self selectWantedTab];
     [self washAction];
-    if (mb_ios_nav_wash_async_needed(tabsChanged, hiddenChanged, bare, self.actionInk != nil, washInWindow)) {
+  }
+  self.reconcilingOverflow = NO;
+}
+// No tabs: one tab, the bar hidden, the app's controller in it.
+- (void)applyNone {
+  [self dismissMorePopover];
+  [self floatingItems:@[] ink:UIColor.labelColor inkVal:0 bare:NO];
+  self.allPlaces = nil;
+  self.moreSpec = nil;
+  self.menuPlaces = nil;
+  self.actSpec = nil;
+  self.action = nil;
+  self.actionInk = nil;
+  self.hasActionTab = NO;
+  self.appliedActionInkValid = NO;
+  self.appliedActionInkVal = 0;
+  [self.actionWash removeFromSuperview];
+  self.selectedPlaceId = nil;
+  self.overflowPlaces = @[];
+  self.visibleRegularCap = 0;
+  self.overflowLayoutKey = nil;
+  self.overflowCheckProvisional = NO;
+  UINavigationController *nav = [self navFor:@""];
+  if (self.tabsKey.length || !self.tabs.count) {
+    self.tabsKey = @"";
+    self.choosing = YES;
+    self.tabs = @[ [self tabFor:@"" title:@"" image:nil] ];
+    self.choosing = NO;
+  }
+  self.tabBarHidden = YES;
+  self.shown = NO;
+  self.actsKey = nil;
+  self.actsInk = nil;
+  self.actsAccent = nil;
+  self.lastBarItems = nil;
+  self.lastBarTitle = nil;
+  for (MBSlot *s in self.slotsById.allValues) s.appliedActsKey = nil;
+  // (nor the navigation bar's items: the app's own frame has them)
+  MBSlot *slot = [self slotFor:@""];
+  slot.navigationItem.rightBarButtonItems = nil;
+  [nav setNavigationBarHidden:YES animated:NO];
+  if (slot) nav_put(slot);
+}
+- (void)apply:(NSDictionary *)b {
+  // the places: the items of the groups not folded (the card's own are its page's); the one most wanted apart
+  NSMutableArray<NSDictionary *> *places = [NSMutableArray array];
+  NSDictionary *more = nil;  // (the overflow slot the app says, where it says one)
+  NSDictionary *act = nil;  // (none: what is pressed is the navigation bar's)
+  NSMutableArray<NSDictionary *> *buttons = [NSMutableArray array];
+  // (the active card's own, before the app's own actions, on one glass together; the prominent action apart, last)
+  NSMutableArray<NSDictionary *> *own = [NSMutableArray array];
+  // (something up over the whole window: the tabs put away, its own items alone)
+  BOOL bare = [b[@"bare"] boolValue];
+  for (NSDictionary *g in b[@"groups"]) {
+    if ([g[@"foldable"] boolValue]) {
+      [own addObjectsFromArray:g[@"items"]];
+      continue;
+    }
+    for (NSDictionary *d in g[@"items"]) {
+      // (the one most wanted the tab bar's own action at its end, set apart as the system sets search apart; what opens
+      // over the page the navigation bar's item)
+      if ([d[@"prominent"] boolValue]) act = d;
+      else if ([d[@"id"] hasPrefix:@"act/"] || [d[@"id"] hasPrefix:@"lead/"]) [buttons addObject:d];
+      // (a place with a menu of places: the overflow slot as the app says it, itself the place the slot stands for
+      // now, its rows the places in its menu; the places before it are the bar's own, whether or not more would fit)
+      else if (!more && [d[@"id"] hasPrefix:@"place/"] && [d[@"menu"] isKindOfClass:NSArray.class] && [d[@"menu"] count]) more = d;
+      else [places addObject:d];
+    }
+  }
+  if (!places.count) {
+    [self applyNone];
+    return;
+  }
+  self.moreSpec = more;
+  NSMutableArray<NSDictionary *> *menuPlaces = [NSMutableArray array];
+  for (NSDictionary *m in more[@"menu"]) {
+    if (![m isKindOfClass:NSDictionary.class] || ![m[@"id"] isKindOfClass:NSString.class] || [m[@"id"] isEqual:@"-"]) continue;
+    [menuPlaces addObject:@{@"id" : m[@"id"], @"title" : m[@"title"] ?: @"", @"icon" : m[@"icon"] ?: @"", @"dot" : @([m[@"dot"] boolValue])}];
+  }
+  self.menuPlaces = menuPlaces;
+  // (the app says which place the slot stands for: what was shown ahead of its answer is let go)
+  if (more) self.overflowShownId = nil;
+  uint64_t inkVal = [b[@"ink"] unsignedLongLongValue];
+  uint64_t accentVal = [b[@"chosen_ink"] unsignedLongLongValue];
+  BOOL inkChanged = mb_ios_nav_color_changed(self.appliedColorsValid, self.appliedInkVal, inkVal);
+  BOOL accentChanged = mb_ios_nav_color_changed(self.appliedColorsValid, self.appliedAccentVal, accentVal);
+  UIColor *ink = inkChanged ? (inkVal ? nav_rgba(b[@"ink"]) : UIColor.labelColor) : (self.barInk ?: UIColor.labelColor);
+  UIColor *accent = accentChanged ? (accentVal ? nav_rgba(b[@"chosen_ink"]) : UIColor.tintColor) : (self.barAccent ?: UIColor.tintColor);
+  if (accentChanged) {
+    self.tabBar.tintColor = accent;
+    self.view.tintColor = accent;
+    self.appliedAccentVal = accentVal;
+  }
+  if (inkChanged) {
+    self.tabBar.unselectedItemTintColor = ink;
+    self.appliedInkVal = inkVal;
+  }
+  self.appliedColorsValid = YES;
+  self.barInk = ink;
+  self.barAccent = accent;
+  self.moreIconData = [b[@"more_icon"] isKindOfClass:NSString.class] ? b[@"more_icon"] : @"";
+  self.selectedPlaceId = [b[@"selected"] isKindOfClass:NSString.class] ? b[@"selected"] : @"";
+  NSUInteger prevPlacesCount = self.allPlaces.count;
+  BOOL prevHadAct = self.actSpec != nil;
+  self.allPlaces = places;
+  self.actSpec = act;
+  if (bare) [self dismissMorePopover];
+  // Re-probe overflow whenever the tab count or layout signature changes.
+  NSString *lkey = [self currentLayoutKey];
+  if (self.visibleRegularCap > 0 &&
+      (prevPlacesCount != places.count || prevHadAct != (act != nil) || ![lkey isEqualToString:self.overflowLayoutKey])) {
+    self.visibleRegularCap = 0;
+  }
+  [self floatingItems:b[@"floating"] ink:ink inkVal:inkVal bare:bare];
+  BOOL tabsChanged = [self rebuildDisplayedTabs];
+  BOOL hiddenChanged = self.tabBarHidden != bare;
+  if (hiddenChanged) {
+    if (!bare) {
       __weak MBTabs *weakSelf = self;
-      dispatch_async(dispatch_get_main_queue(), ^{ [weakSelf washAction]; });
+      [CATransaction begin];
+      [CATransaction setCompletionBlock:^{
+        [weakSelf washAction];
+        dispatch_async(dispatch_get_main_queue(), ^{ [weakSelf washAction]; });
+      }];
+      [self setTabBarHidden:NO animated:YES];
+      [CATransaction commit];
+    } else {
+      [self setTabBarHidden:YES animated:YES];
     }
   }
   self.shown = YES;
   if (bare) [buttons removeAllObjects];
   [buttons insertObjects:own atIndexes:[NSIndexSet indexSetWithIndexesInRange:NSMakeRange(0, own.count)]];
   NSString *title = [b[@"title"] isKindOfClass:NSString.class] ? b[@"title"] : @"";
+  self.lastBarItems = buttons;
+  self.lastBare = bare;
+  self.lastBarTitle = title;
   [self barItems:buttons ink:ink accent:accent bare:bare title:title];
-  UITab *want = nil;
-  for (UITab *tab in self.tabs)
-    if ([tab.identifier isEqualToString:b[@"selected"]]) want = tab;
-  // (none said, a page of no tab's (the settings): in the tab it was opened over)
-  if (!want && ![b[@"selected"] length]) want = self.selectedTab;
-  if (!want) want = self.tabs.firstObject;
-  if (want) [self ensureSlotBarItemsForIdent:want.identifier animate:NO];
-  if (want && self.selectedTab != want) {
-    self.choosing = YES;
-    self.selectedTab = want;
-    self.choosing = NO;
+  self.overflowLayoutKey = mb_ios_nav_next_overflow_layout_key(bare, tabsChanged, self.overflowLayoutKey);
+  if (tabsChanged && !self.view.window) self.overflowLayoutKey = nil;
+  if (mb_ios_nav_needs_overflow_probe(bare, self.view.window != nil, self.visibleRegularCap, places.count,
+                                      tabsChanged, lkey, self.overflowLayoutKey)) {
+    if (getenv("INVAR_NAV_LOG")) {
+      say([NSString stringWithFormat:@"NAVLOG overflow probe tabsChanged=%d lkey=%@ prev=%@",
+                                     tabsChanged ? 1 : 0, lkey, self.overflowLayoutKey ?: @"nil"]);
+    }
+    self.reconcilingOverflow = YES;
+    // Allow one O(n) post-layout confirmation pass after tabsChanged in case UIKit defers prominent-bar layout.
+    self.overflowCheckProvisional = tabsChanged;
+    if (self.tabs.firstObject) [self ensureSlotBarItemsForIdent:self.tabs.firstObject.identifier animate:NO];
+    if (self.tabs.firstObject && self.selectedTab != self.tabs.firstObject) {
+      self.choosing = YES;
+      self.selectedTab = self.tabs.firstObject;
+      self.choosing = NO;
+    }
+    [self.view layoutIfNeeded];
+    [self collapseIfUIKitOverflowed:lkey];
+    self.reconcilingOverflow = NO;
+    if (self.overflowCheckProvisional) {
+      __weak MBTabs *weakSelf = self;
+      dispatch_async(dispatch_get_main_queue(), ^{ [weakSelf checkOverflowAfterLayout]; });
+    }
   }
-  [self ensureSlotBarItemsForIdent:self.selectedTab.identifier animate:NO];
-  UINavigationController *nav = self.navs[self.selectedTab.identifier ?: @""];
-  if (nav) nav_put(nav.viewControllers.firstObject);
+  BOOL washInWindow = self.actionWash.window != nil;
+  BOOL washInkMatches = (self.actionWashInk == self.actionInk) || [self.actionWashInk isEqual:self.actionInk];
+  if (mb_ios_nav_wash_needed(tabsChanged, hiddenChanged, bare, self.actionInk != nil, washInWindow, washInkMatches)) {
+    [self washAction];
+    if (mb_ios_nav_wash_async_needed(tabsChanged, hiddenChanged, bare, self.actionInk != nil, washInWindow)) {
+      __weak MBTabs *weakSelf = self;
+      dispatch_async(dispatch_get_main_queue(), ^{ [weakSelf washAction]; });
+    }
+  }
+  [self selectWantedTab];
 }
 - (BOOL)tabBarController:(UITabBarController *)c shouldSelectTab:(UITab *)tab {
+  // Our own overflow tab opens a native popover listing the hidden places instead of UIKit's full-screen More table.
+  if ([tab.identifier isEqualToString:nav_more_id]) {
+    if (!self.choosing) [self toggleMorePopover:tab];
+    return NO;
+  }
   // the action, and a tab that opens something over the page (`act/`): done, not chosen
   if (self.action && [tab.identifier isEqualToString:self.action]) {
     if (!self.choosing) say_system(@{@"nav" : self.action});
@@ -1174,19 +1764,31 @@ static void nav_title(UINavigationItem *item, NSString *title, UIColor *ink) {
   [self ensureSlotBarItemsForIdent:tab.identifier animate:NO];
   return YES;
 }
-- (void)tabBarController:(UITabBarController *)c didSelectTab:(UITab *)tab previousTab:(UITab *)was {
-  [self ensureSlotBarItemsForIdent:tab.identifier animate:NO];
-  UINavigationController *nav = self.navs[tab.identifier ?: @""];
-  if (nav) nav_put(nav.viewControllers.firstObject);
-  // (the toolbar the chosen tab's alone: shown on two, the column shows its items twice)
-  for (NSString *k in self.navs) {
-    UINavigationController *n = self.navs[k];
-    BOOL hidden = (n != nav || !n.viewControllers.firstObject.toolbarItems.count);
-    if (n.toolbarHidden != hidden) [n setToolbarHidden:hidden animated:NO];
+- (BOOL)tabBarController:(UITabBarController *)c shouldSelectViewController:(UIViewController *)vc {
+  if (vc == self.moreNavigationController) {
+    self.overflowLayoutKey = nil;
+    [self reconcileOverflow];
+    UITab *moreTab = self.tabsById[nav_more_id];
+    if (moreTab && !self.choosing) [self toggleMorePopover:moreTab];
+    return NO;
   }
+  return YES;
+}
+- (void)tabBarController:(UITabBarController *)c didSelectTab:(UITab *)tab previousTab:(UITab *)was {
+  if ([tab.identifier isEqualToString:nav_more_id]) {
+    if (!self.choosing) [self toggleMorePopover:tab];
+    return;
+  }
+  [self ensureSlotBarItemsForIdent:tab.identifier animate:NO];
+  MBSlot *slot = [self slotFor:tab.identifier];
+  if (slot) nav_put(slot);
+  [self syncNavToolbars];
   if (!self.choosing && tab.identifier.length) say_system(@{@"nav" : tab.identifier});
 }
 @end
+
+// MBTabs' side of the overflow slot's menu (iOS 26 on).
+#include "ios_nav_overflow_host.h"
 
 
 // No room the app keeps at the trailing edge for its own (the system's tab bar is in the safe area it says).
@@ -1270,17 +1872,14 @@ double mb_host_window_corner_at(int k) {
     static const UIRectCorner which[4] = {UIRectCornerTopLeft, UIRectCornerTopRight, UIRectCornerBottomRight,
                                           UIRectCornerBottomLeft};
     double vals[4];
-    BOOL laidOut = NO;
     for (int i = 0; i < 4; i++) {
       vals[i] = [corner_probe effectiveRadiusForCorner:which[i]];
       if (vals[i] != corner_said[i]) {
         corner_said[i] = vals[i];
         say([NSString stringWithFormat:@"ios: the screen's corner %d %.1f", i, vals[i]]);
       }
-      if (vals[i] > 0) laidOut = YES;
     }
-    // (kept only once the probe has a radius: none yet before its first layout, probed again on the next frame)
-    if (laidOut) mb_corner_cache_store(&corner_cache, winTag, win.bounds, vals);
+    mb_corner_cache_store(&corner_cache, winTag, win.bounds, vals);
     corner_win = win;
     return vals[k & 3];
   }

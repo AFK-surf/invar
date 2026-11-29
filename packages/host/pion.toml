@@ -72,6 +72,7 @@ frameworks = [
   "QuartzCore",
   "CoreText",
   "CoreGraphics",
+  "CoreImage",
   "ImageIO",
   "CoreFoundation",
   "AVFoundation",

@@ -3,10 +3,10 @@
 // target: native
 // mbt2pion_commit: 56d114a36012e822fbda8938ddcf998f3eca5211
 // toolchain_lock: unpinned
-// source_commit: df641787cef5213b627b09cce6a26535e7589ad4
+// source_commit: 774921c64ed4d9846cb87148d636bede9764ba46
 // api_map_sha256: none
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 2f6c2c921f00074fa948eb6b23434b2743b33b5a86056cb45f0df6248d78a4e7
+// abi-sha256: 16051925075f8224abb3450d323e45e0bb6d49d061ab8d800d2fd25309d6629a
 
 import "paint"
 
@@ -172,13 +172,15 @@ pub fn liquid_floating_glass(tint? : Option[Int64], solid? : Int64, spot? : Opti
 }
 
 ///|
-/// Calibrated iOS 27 regular Liquid Glass for bottom tab bars (56pt controls) with optional capillary merge.
+/// Calibrated iOS 27 regular Liquid Glass for bottom tab bars (62pt controls) with optional capillary merge:
+/// `blur=0.60` yields the real iOS 27 ~52%/48% wide-ambient/sharp-refracted split (`sp=0`) so fine page detail
+/// and quarter-circle end-bevel refraction stay razor-sharp without milky fogging.
 pub fn liquid_tab_bar_glass(spot? : Option[(Double, Double)], merge? : Double, solid? : Int64, sharing? : Bool, adaptive? : Bool) -> paint::Glass {
   let spot = match spot { Some(__mbt_v) => __mbt_v, None => Option::None }
   let merge = match merge { Some(__mbt_v) => __mbt_v, None => 0.0 }
   let solid = match solid { Some(__mbt_v) => __mbt_v, None => clear }
   let sharing = match sharing { Some(__mbt_v) => __mbt_v, None => false }
-  let adaptive = match adaptive { Some(__mbt_v) => __mbt_v, None => true }
+  let adaptive = match adaptive { Some(__mbt_v) => __mbt_v, None => false }
 
   let d = is_dark()
   let tint = if d { 0x20202067L } else { 0xFDFCFD67L }
@@ -189,7 +191,7 @@ pub fn liquid_tab_bar_glass(spot? : Option[(Double, Double)], merge? : Double, s
   } else {
     0xFAFAFAFFL
   }
-  maybe_sharing(paint::Glass::liquid(blur=1.2, tint=tint, solid=sol, saturation=1.0, rim=0.6, bezel=20.0, refraction=28.0, chroma=0.06, merge=merge, adaptive=adaptive, spot=spot), sharing)
+  maybe_sharing(paint::Glass::liquid(blur=0.60, tint=tint, solid=sol, saturation=1.0, rim=0.65, bezel=20.0, refraction=32.0, chroma=0.06, merge=merge, adaptive=adaptive, spot=spot), sharing)
 }
 
 ///|
@@ -289,4 +291,47 @@ fn ctrl_segmented_compact_lens_glass(p : Double) -> paint::Glass {
   let p = clamp(p, 0.0, 1.0)
   let c = colors()
   paint::Glass::liquid(blur=0.0, tint=0xFFFFFF00L, solid=alpha(c.container, 1.0 / 0.4), saturation=1.0, rim=1.0 * p, bezel=9.0 * p, refraction=9.0 * p, chroma=0.04 * p, merge=0.0, adaptive=false, spot=Option::None, zoom=1.0, droplet_role=3)
+}
+
+///|
+/// The bottom tab bar's glass on its way to the menu its last slot opens and back (`share` 0: `liquid_tab_bar_glass`
+/// to the bit; 1: the menu's): only what hides the page so the menu's rows read changes, the backdrop's blur
+/// (1.2 to 14, `liquid_panel_glass`'s) and the tint's weight (40 % to 50 %); the bezel, its refraction, the rim light
+/// and the dispersion stay the bar's all the way, so the edge never goes flat as it grows.
+pub fn liquid_tab_bar_menu_glass(share : Double, spot? : Option[(Double, Double)], merge? : Double, solid? : Int64) -> paint::Glass {
+  let spot = match spot { Some(__mbt_v) => __mbt_v, None => Option::None }
+  let merge = match merge { Some(__mbt_v) => __mbt_v, None => 0.0 }
+  let solid = match solid { Some(__mbt_v) => __mbt_v, None => clear }
+
+  let g = liquid_tab_bar_glass(spot=spot, merge=merge, solid=solid, adaptive=false)
+  let s = clamp(share, 0.0, 1.0)
+  if s <= 0.0 {
+    return g
+  }
+  let a = (103.0 + (128.0 - 103.0) * s).round().to_int64() & 0xFFL
+  { let __mbt_su_b_6 : paint::Glass = g; paint::Glass::{ blur: g.blur + (14.0 - g.blur) * s, tint: (g.tint & 0xFFFFFF00L) | a, saturation: __mbt_su_b_6.saturation, solid: __mbt_su_b_6.solid, rim_edge: __mbt_su_b_6.rim_edge, rim_lit: __mbt_su_b_6.rim_lit, rim_back: __mbt_su_b_6.rim_back, liquid: __mbt_su_b_6.liquid, rim: __mbt_su_b_6.rim, bezel: __mbt_su_b_6.bezel, refraction: __mbt_su_b_6.refraction, chroma: __mbt_su_b_6.chroma, merge: __mbt_su_b_6.merge, adaptive: __mbt_su_b_6.adaptive, shares_capture: __mbt_su_b_6.shares_capture, contained: __mbt_su_b_6.contained, spot: __mbt_su_b_6.spot, zoom: __mbt_su_b_6.zoom, strength: __mbt_su_b_6.strength, progressive: __mbt_su_b_6.progressive, layer: __mbt_su_b_6.layer, break_gap: __mbt_su_b_6.break_gap, droplet_role: __mbt_su_b_6.droplet_role, tail: __mbt_su_b_6.tail } }
+}
+
+///|
+/// How far a lifted bottom bar's lens parts the colours of what crosses its lip (a role 4 glass's `chroma`): over 0.04
+/// the renderers draw the rim of the system's lifted lens (iOS 27.0's, measured: `rimS` in each host's droplet shader,
+/// whole at 0.16), its outer 8 pt showing the ground seven times over along the edge, parted into the colours; where
+/// `liquid_tab_lens_glass`'s 0.04 is a hair's fringe.
+// moved to 00_init_order.pion: tab_lens_dispersion
+
+///|
+/// The clear glass a bottom tab bar's selection lifts into (`liquid_tab_lens_glass`'s, role 4) with no magnifying of
+/// its own: the bar zooms each glyph in place as the lens comes over it, so nothing under the lens is moved by it.
+/// `press`: how far it is lifted (its bezel, bending, rim light and dispersion, `tab_lens_dispersion` lifted whole, come
+/// in with it); it is glass by half its lift (`strength`), and at none it draws nothing: flat, it is the selection
+/// under it.
+pub fn liquid_tab_lens_still_glass(press : Double, solid? : Int64) -> paint::Glass {
+  let solid = match solid { Some(__mbt_v) => __mbt_v, None => clear }
+
+  let p = clamp(press, 0.0, 1.0)
+  let g = liquid_tab_lens_glass(p, solid=solid)
+  // Keep chroma at `tab_lens_dispersion` whenever lifted (`p > 0.001`) so the shader stays strictly on the continuous
+  // lifted-lens branch (`rimS = 1`) across the entire `0 -> 1` transition with zero optical snap at `p = 0.25`;
+  // refraction, dispersion, 3D rim shading, and glass alpha (`strength`) all scale smoothly by `p`.
+  { let __mbt_su_b_7 = g; let __mbt_su_f_8 : Double = 1.0; let __mbt_su_f_9 : Double = p; let __mbt_su_f_10 : Double = if p > 0.001 { tab_lens_dispersion } else { 0.0 }; paint::Glass::{ ..__mbt_su_b_7, zoom: __mbt_su_f_8, strength: __mbt_su_f_9, chroma: __mbt_su_f_10 } }
 }

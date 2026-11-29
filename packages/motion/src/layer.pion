@@ -3,10 +3,10 @@
 // target: native
 // mbt2pion_commit: 56d114a36012e822fbda8938ddcf998f3eca5211
 // toolchain_lock: unpinned
-// source_commit: 06b51f9732f0ca4a02f08024378c4d36c4104483
+// source_commit: 774921c64ed4d9846cb87148d636bede9764ba46
 // api_map_sha256: none
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 4c3af0e954cd2baa4ab9a30b5a1a601ef8501ba3058893a483b84367f62e2586
+// abi-sha256: 679d67531a916f27d6730b9a0c1ca628305f73b1d0b3f6fb168023275d66cce4
 
 import "mbt_compat"
 import "signals"
@@ -1441,6 +1441,7 @@ pub fn reveal(c : ui::Ctx, key : String, share : Double, from_top? : Bool, clip?
     // (as big as its room is open and gone by half, as a list's row coming and going where it is: what a card under a
     // post holds not cut by its room as it closes, avoiding abrupt clipping on tall rows such as decision cards)
     // (read where it is as it is painted: a list's row it is in, kept as its nodes, put back elsewhere among the frame's)
+    // (read where it is as it is painted: a list's row it is in, kept as its nodes, put back elsewhere among the frame's)
     let held = c.node_held(inner)
     c.look_by(inner, fn() {
       match held.at() {
@@ -1686,8 +1687,8 @@ fn rows_drawn(c : ui::Ctx, list : Int) -> Array[(Double, Double)] {
 /// words): a row in its place (one new to the list, or one a row closes over) is not drawn where a row of the same
 /// list on its way to its place still is, as that one goes there (an agent's line gliding down from where a message
 /// came in, the rows closing up over one gone). The row on its way is drawn whole, over its old place; the one in its
-/// place is cut back to the room left it, shown more as that one goes, never two rows' words in one place (fading smoothly
 /// without flashing out and then in). What the two move by together (words sent flying, the rows over them going
+/// up with them) changes nothing of that: of two rows that meet, the one further from its place is drawn whole, the
 /// up with them) changes nothing of that: of two rows that meet, the one further from its place is drawn whole, the
 /// other cut, as when that one stood still.
 fn makes_room(c : ui::Ctx) -> Unit {
@@ -2096,15 +2097,15 @@ fn layout_entry(c : ui::Ctx, e : Moving, still : Bool, frame : Int, scrolled : m
     // grown for its cause (its words a line more), not in a list (whose rows make room for each other: makes_room):
     // what it holds is laid out as tall as it ends at once, but shows only as tall as it showed, going to as tall as
     // it is laid out with its move, so that what it has more comes out as it gets there, not drawn over what stands
-    // by it that it moves away from or towards (the composer's field over its send button so growth never
     // overlaps the send button). Shut for its cause (laid out as nothing), cut so too (`cut`): it shows as tall as it showed,
+    // going to nothing with its move, so that what it holds past its room (what goes, built till its declared end: a
     // going to nothing with its move, so that what it holds past its room (what goes, built till its declared end: a
     // collapsible's content as it closes) goes in under its foot as what is under it comes up, not drawn whole over
     // it. Shrunk to less with what it holds laid in it (its words a line less), shrunk with what it holds drawn whole
     // (not `cut`), or resized by nothing it moves for, it shows whole (a growth on its way going on, as far off its new height as it
     // was off its old). What comes out (or goes in) fades to the cut, each pixel by where it is (half a line out
-    // shows its half with edge fade rather than fading the whole line), over no more than it has gone (none as it sets off:
     // what showed is not faded then, so the last line neither dims nor flashes on wrap)
+    // and no more than it has to go (none as it ends: nothing lit or put out at once).
     // and no more than it has to go (none as it ends: nothing lit or put out at once).
     r.shown_h = nh
     if e.flip && li < 0 {
@@ -2209,10 +2210,10 @@ fn layout_entry(c : ui::Ctx, e : Moving, still : Bool, frame : Int, scrolled : m
           cause_at.set(group, e.at)
         }
         // (set off again while it went: a Move on from that speed (move_path), past its new shape a little where it
-        // went toward it fast and back, not from rest on its curve, stopped dead (slight overshoot then spring settle))
         // (turned back too: on from its speed the other way, slowing on its Move's way past where it was a little, then
-        // back to its new shape, not from rest, stopped dead as it turned (sizes_steady); e.g. a composer
-        // growing a line released by words sent from it before it has finished growing)
+        // (turned back too: on from its speed the other way, slowing on its Move's way past where it was a little, then
+        // back to its new shape, not from rest, stopped dead as it turned (sizes_steady); e.g. a composer growing a
+        // line let go of by words sent from it before it has grown)
         let spec = if sets_out_from_rest(spec) && v.abs() > reshape_moving {
           let way = ground_way(r, laid)
           moved(points=way, over=carried_way(-way, v * way, 0.0, 0.0))
