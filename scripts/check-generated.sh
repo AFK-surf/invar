@@ -122,21 +122,7 @@ def split_code_and_comments(text: str) -> tuple[str, str]:
 # Remove or tighten each entry as soon as its package/file is aligned.
 BASELINE_BAD_HEADER_FILES = set()
 BASELINE_ROGUE_FILES = set()
-BASELINE_PKG_SKEW = {
-    "paint": {
-        "source_commits": frozenset([
-            "06b51f9732f0ca4a02f08024378c4d36c4104483",
-            "df641787cef5213b627b09cce6a26535e7589ad4",
-        ]),
-        "mbt2pion_commits": frozenset([
-            "56d114a36012e822fbda8938ddcf998f3eca5211",
-        ]),
-        "abi_sha256s": frozenset([
-            "e24dc6b650c57467a41a3587a4a089ccaef70ec09556f0f28df9e243d375e5e4",
-            "feea0dbd7d12547f5299ea6758b8c054cc24d101810f10e6eed2606e053cfa12",
-        ]),
-    },
-}
+BASELINE_PKG_SKEW = {}
 
 # Declarative guards protecting critical INVAR-EXT extension hooks from accidental overwrite.
 # Non-`//` anchors match comment-stripped, literal-masked code; `//` anchors match line comments only.
@@ -176,6 +162,8 @@ INVAR_EXT_GUARDS = {
     "packages/ui/src/draw.pion": [
         "// INVAR-EXT: inset scaled vector-path bounds",
         "a[b + 5] == 11.0",
+        "// INVAR-EXT: preserve >= 1pt screen-space AA margin",
+        "a[b + 5] == 10.0 && a[b + 6] < 0.5 && (sx < 1.0 || sy < 1.0)",
         "// INVAR-EXT: scale positive liquid-glass blur radius",
         "a[b + 5] == 6.0 && a[b + 7] > 0.0",
         "// INVAR-EXT: compose pre-rotated rect instances",
@@ -186,6 +174,14 @@ INVAR_EXT_GUARDS = {
         "glass_paint.forced = glass_forced_said.v.untracked()",
         "// INVAR-EXT: continuous frost-level modulation",
         "let frost = glass_frost_said.v.untracked()",
+    ],
+    "packages/flex/src/layout.pion": [
+        "// INVAR-EXT: skip NoWrap column pre-pass reuse when rows_grid snaps hypothetical heights",
+        "rows_g <= 0.0 &&",
+    ],
+    "packages/view/src/perf_aux.pion": [
+        "// INVAR-EXT: reserve epoch 0 for unset stamps and clear stamp arrays on rollover",
+        "fn bump_ox_epoch(aux : PerfAux) -> Unit",
     ],
 }
 

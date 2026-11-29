@@ -152,3 +152,115 @@ test "View::scale(0.25) preserves >= 1pt AA margin on kind=10 line segments with
   debug_assert(found, "Scene must contain a kind=10 instance for scaled View::lines")
   t.dispose()
 }
+
+test "single-line ellipsized words leave glyphs unclipped when fitting box and clip only when narrower than ellipsis" {
+  let look = view::WordsLook::of(20.0, wrap=false)
+  // Case A: box width 60pt truncates "ABCDEFGHIJKLMNOP" with ellipsis, whose ellipsized width <= 60.5 -> unclipped
+  let t_fit = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.box(fn(v : view::View) {
+        let _ = v
+          .over(view::Live::Is(true))
+          .offset(view::Live::Is((10.0, 20.0)))
+          .width(view::Live::Is(Some(60.0)))
+          .height(view::Live::Is(Some(28.0)))
+          .cuts(view::Live::Is(true))
+          .words(view::Live::Is("ABCDEFGHIJKLMNOP"), look=look)
+      })
+    },
+    w=300.0,
+    h=200.0,
+  )
+  let sc_fit = t_fit.scene()
+  let mut fit_glyphs = 0
+  for i in 0..<sc_fit.ninst {
+    let b = i * inst_size
+    if (sc_fit.inst[b + 5] - 1.0).abs() < 1.0e-6 {
+      fit_glyphs += 1
+      let cx0 = sc_fit.inst[b + 16]
+      let cy0 = sc_fit.inst[b + 17]
+      let cx1 = sc_fit.inst[b + 18]
+      let cy1 = sc_fit.inst[b + 19]
+      debug_assert(
+        cx0.abs() < 1.0e-5 && cy0.abs() < 1.0e-5 && cx1 >= 1.0e8 && cy1 >= 1.0e8,
+        "ellipsized glyph that fits box must stay unclipped (0,0,1e9,1e9), got (\{cx0},\{cy0},\{cx1},\{cy1})",
+      )
+    }
+  }
+  debug_assert(fit_glyphs > 0, "expected glyph instances for ellipsized text")
+  t_fit.dispose()
+
+  // Case B: box width 4pt is narrower than even the ellipsis (tl.w > c.w + 0.5) without ellipsis_past -> clipped to box
+  let t_tight = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.box(fn(v : view::View) {
+        let _ = v
+          .over(view::Live::Is(true))
+          .offset(view::Live::Is((10.0, 20.0)))
+          .width(view::Live::Is(Some(4.0)))
+          .height(view::Live::Is(Some(28.0)))
+          .cuts(view::Live::Is(true))
+          .words(view::Live::Is("ABCDEFGHIJKLMNOP"), look=look)
+      })
+    },
+    w=300.0,
+    h=200.0,
+  )
+  let sc_tight = t_tight.scene()
+  let mut tight_glyphs = 0
+  for i in 0..<sc_tight.ninst {
+    let b = i * inst_size
+    if (sc_tight.inst[b + 5] - 1.0).abs() < 1.0e-6 {
+      tight_glyphs += 1
+      let cx0 = sc_tight.inst[b + 16]
+      let cy0 = sc_tight.inst[b + 17]
+      let cx1 = sc_tight.inst[b + 18]
+      let cy1 = sc_tight.inst[b + 19]
+      debug_assert(
+        (cx0 - 10.0).abs() < 1.0e-5 &&
+        (cy0 - 20.0).abs() < 1.0e-5 &&
+        (cx1 - 14.0).abs() < 1.0e-5 &&
+        (cy1 - 48.0).abs() < 1.0e-5,
+        "glyph narrower than ellipsis must clip to box (10,20,14,48), got (\{cx0},\{cy0},\{cx1},\{cy1})",
+      )
+    }
+  }
+  debug_assert(tight_glyphs > 0, "expected glyph instances for tight-clipped text")
+  t_tight.dispose()
+
+  // Case C: box width 4pt with ellipsis_past(true) -> remains unclipped (0, 0, 1e9, 1e9)
+  let t_past = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.box(fn(v : view::View) {
+        let _ = v
+          .over(view::Live::Is(true))
+          .offset(view::Live::Is((10.0, 20.0)))
+          .width(view::Live::Is(Some(4.0)))
+          .height(view::Live::Is(Some(28.0)))
+          .cuts(view::Live::Is(true))
+          .ellipsis_past(view::Live::Is(true))
+          .words(view::Live::Is("ABCDEFGHIJKLMNOP"), look=look)
+      })
+    },
+    w=300.0,
+    h=200.0,
+  )
+  let sc_past = t_past.scene()
+  let mut past_glyphs = 0
+  for i in 0..<sc_past.ninst {
+    let b = i * inst_size
+    if (sc_past.inst[b + 5] - 1.0).abs() < 1.0e-6 {
+      past_glyphs += 1
+      let cx0 = sc_past.inst[b + 16]
+      let cy0 = sc_past.inst[b + 17]
+      let cx1 = sc_past.inst[b + 18]
+      let cy1 = sc_past.inst[b + 19]
+      debug_assert(
+        cx0.abs() < 1.0e-5 && cy0.abs() < 1.0e-5 && cx1 >= 1.0e8 && cy1 >= 1.0e8,
+        "ellipsis_past(true) glyph must stay unclipped (0,0,1e9,1e9), got (\{cx0},\{cy0},\{cx1},\{cy1})",
+      )
+    }
+  }
+  debug_assert(past_glyphs > 0, "expected glyph instances for ellipsis_past text")
+  t_past.dispose()
+}
