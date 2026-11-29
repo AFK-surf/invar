@@ -719,7 +719,7 @@ static int32_t shape_line(moonbit_string_t text, int32_t len, double size, int32
       uint8_t tag = 1;
       if (r < 254 && rr.length >= 2 && u[rr.location] >= 0x20 && u[rr.location] <= 0x7E) {
         CTFontRef rf = (CTFontRef)CFDictionaryGetValue(CTRunGetAttributes(run), kCTFontAttributeName);
-        if (rf == f) {
+        if (rf == f || (rf && CFEqual(rf, f))) {
           tag = (uint8_t)(r + 2);
           if (nom) {
             const CGGlyph *gs = CTRunGetGlyphsPtr(run);

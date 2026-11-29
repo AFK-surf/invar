@@ -737,6 +737,43 @@ static void unit_fastpath(void) {
   printf("unit_fastpath: %d cases matched reference\n", cases);
 }
 
+// A named face's ASCII runs come back from Core Text in a font equal to, but not the same object as, the line's own
+// (font_for's): they are still tagged primary-font runs (simple[j] >= 2, eligible for the ASCII caret fast path), and
+// still shaped as shape_line_ref shapes them.
+static void named_face_fastpath(void) {
+  NSString *s = @"The quick brown fox jumps over the lazy dog.";
+  NSArray<NSString *> *families = @[ @"Helvetica Neue", @"Georgia" ];
+  int styles[] = {2, 4, 16, 32, 64};
+  unichar buf[64];
+  NSUInteger n = s.length;
+  [s getCharacters:buf range:NSMakeRange(0, n)];
+  double got[4 * 64], want[4 * 64];
+  int cases = 0;
+  mb_host_set_host_autospace(1);
+  for (NSString *family in families) {
+    if (!face_family(7, family)) continue;
+    for (int si = 0; si < (int)(sizeof(styles) / sizeof(styles[0])); si++) {
+      int st = styles[si] | (7 << 8);
+      int32_t k_ref = shape_line_ref(buf, (int32_t)n, 15.0, 400, st, want, 64);
+      int32_t k_got = shape_line((moonbit_string_t)buf, (int32_t)n, 15.0, 400, st, got, 64);
+      int primary = 0;
+      for (NSUInteger j = 0; j < n; j++) primary += shape_simple[j] >= 2;
+      CHECK(primary == (int)n, "primary-font fast path not taken (%d of %d) face=%s st=%d", primary, (int)n,
+            family.UTF8String, styles[si]);
+      CHECK(k_got == k_ref, "cluster count %d != %d face=%s st=%d", k_got, k_ref, family.UTF8String, styles[si]);
+      if (k_got != k_ref) continue;
+      for (int32_t c = 0; c < k_ref; c++) {
+        CHECK(fabs(got[c * 4 + 2] - want[c * 4 + 2]) < 1e-5, "adv mismatch at %d (%.6f != %.6f) face=%s st=%d", c,
+              got[c * 4 + 2], want[c * 4 + 2], family.UTF8String, styles[si]);
+      }
+      cases++;
+    }
+    mb_host_face_clear(7);
+  }
+  CHECK(cases == 10, "%d of 10 named-face cases run", cases);
+  printf("named_face_fastpath: %d cases matched reference on the primary-font path\n", cases);
+}
+
 static void stalled(int sig) {
   (void)sig;
   static const char msg[] = "apple_text_test: stalled (deadlock?)\n";
@@ -756,6 +793,7 @@ int main(void) {
     shape_parity();
     shape_parity_fonts();
     unit_fastpath();
+    named_face_fastpath();
     fractions();
     ascii_nominal();
   }
