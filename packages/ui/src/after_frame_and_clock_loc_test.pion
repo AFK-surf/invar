@@ -1,0 +1,141 @@
+// Regression tests for:
+// 1. on_frame draining frame_afters_run / drawn_frame_afters_run immediately after view_frame_end(c)
+//    (before a11y_after_paint / drive_frame_hook / at_rest / h_request_frame) while preserving the
+//    per-frame 64-pass cap and draining nested after_frame queued inside after_drawn_frame.
+// 2. Empty default loc normalization in clock_read_by ("<clock>") and Ctx::wake_at_time ("<wake>")
+//    so non-empty string sentinels in frame_watch and tester_unasked never silently break.
+
+test "on_frame drains after_frame and after_drawn_frame before drive_frame_hook" {
+  let order : Array[String] = []
+  let armed = ref_new(true)
+  let saved_hook = drive_frame_hook.v
+  drive_frame_hook.v = Some(fn(_c : Ctx) {
+    order.push("drive")
+    match saved_hook {
+      Some(f) => f(_c)
+      Option::None => ()
+    }
+  })
+  let t = Tester::new(
+    fn(_c : Ctx) {
+      if armed.v {
+        armed.v = false
+        after_frame(fn() { order.push("after_frame") })
+        after_drawn_frame(fn() { order.push("after_drawn") })
+      }
+    },
+    w=200.0,
+    h=100.0,
+  )
+  t.frame()
+  drive_frame_hook.v = saved_hook
+  let mut idx_af = -1
+  let mut idx_ad = -1
+  let mut idx_dr = -1
+  for i, s in order {
+    if s == "after_frame" && idx_af < 0 { idx_af = i }
+    if s == "after_drawn" && idx_ad < 0 { idx_ad = i }
+    if s == "drive" && idx_dr < 0 { idx_dr = i }
+  }
+  debug_assert(idx_af >= 0 && idx_ad >= 0 && idx_dr >= 0, "expected all three callbacks to run")
+  debug_assert(idx_af < idx_dr && idx_ad < idx_dr, "after_frame and after_drawn_frame must run before drive_frame_hook")
+  t.dispose()
+}
+
+test "after_drawn_frame queueing after_frame drains in the same frame and converges under Tester::draw" {
+  let ran_drawn = ref_new(0)
+  let ran_nested = ref_new(0)
+  let armed = ref_new(true)
+  let t = Tester::new(
+    fn(_c : Ctx) {
+      if armed.v {
+        armed.v = false
+        after_drawn_frame(fn() {
+          ran_drawn.v = ran_drawn.v + 1
+          after_frame(fn() {
+            ran_nested.v = ran_nested.v + 1
+          })
+        })
+      }
+    },
+    w=200.0,
+    h=100.0,
+  )
+  debug_assert(t.draw_said() is Option::None, "after_drawn_frame -> after_frame must converge without non-convergence error")
+  debug_assert(ran_drawn.v == 1 && ran_nested.v == 1, "both after_drawn_frame and nested after_frame must run")
+  debug_assert(frame_afters.v.is_empty(), "frame_afters must be empty after frame completes")
+  t.dispose()
+}
+
+test "tail after_drawn_frame queued by drive_frame_hook also drains nested after_frame in same frame" {
+  let nested_ran = ref_new(0)
+  let armed = ref_new(false)
+  let t = Tester::new(fn(_c : Ctx) { () }, w=200.0, h=100.0)
+  let saved_hook = drive_frame_hook.v
+  drive_frame_hook.v = Some(fn(c : Ctx) {
+    if armed.v {
+      armed.v = false
+      after_drawn_frame(fn() {
+        after_frame(fn() {
+          nested_ran.v = nested_ran.v + 1
+        })
+      })
+    }
+    match saved_hook {
+      Some(f) => f(c)
+      Option::None => ()
+    }
+  })
+  armed.v = true
+  t.frame()
+  drive_frame_hook.v = saved_hook
+  debug_assert(nested_ran.v == 1, "nested after_frame from tail after_drawn_frame must run in same frame")
+  debug_assert(frame_afters.v.is_empty(), "frame_afters must not remain pending after tail drain")
+  t.dispose()
+}
+
+test "clock_read_by normalizes empty loc across build, layout, and paint sentinels" {
+  let t = Tester::new(fn(_c : Ctx) { () }, w=200.0, h=100.0)
+  t.frame()
+
+  // Build phase sentinel
+  paint_phase.v = 0
+  laying.v = false
+  clock_read_at.v = ""
+  clock_read_by("", Option::None)
+  debug_assert(clock_read_at.v == "<clock>", "build clock_read_at must normalize empty loc to <clock>")
+
+  // Layout phase sentinel
+  paint_phase.v = 0
+  laying.v = true
+  layout_clock_at.v = ""
+  clock_read_by("", Option::None)
+  laying.v = false
+  debug_assert(layout_clock_at.v == "<clock>", "layout_clock_at must normalize empty loc to <clock>")
+
+  // Paint phase sentinel (prevents tester_unasked false unasked-frame during paint-phase clock reads)
+  paint_clock_at.v = ""
+  clock_read_at.v = ""
+  layout_clock_at.v = ""
+  debug_assert(t.unasked_before(t.fake.time + 16.0) is Some(_), "at-rest frame with empty clock sentinels must produce Some(unasked_before)")
+  paint_phase.v = 1
+  clock_read_by("", Option::None)
+  paint_phase.v = 0
+  debug_assert(paint_clock_at.v == "<clock>", "paint_clock_at must normalize empty loc to <clock>")
+  debug_assert(t.unasked_before(t.fake.time + 16.0) is Option::None, "non-empty paint_clock_at must keep unasked_before None")
+  t.dispose()
+}
+
+test "Ctx::wake_at_time normalizes empty loc for wake_at_loc and looks_base.wake_by" {
+  let t = Tester::new(
+    fn(c : Ctx) {
+      c.wake_at_time(c.clock + 50.0)
+    },
+    w=200.0,
+    h=100.0,
+  )
+  t.frame()
+  debug_assert(wake_at_loc.v == "<wake>", "wake_at_loc must normalize empty loc to <wake>")
+  debug_assert(prev_frame_wake.v == "wake at <wake>", "prev_frame_wake must reflect normalized <wake> loc")
+  t.dispose()
+}

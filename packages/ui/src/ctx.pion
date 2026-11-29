@@ -2409,7 +2409,7 @@ pub fn Ctx::spring(self : Ctx, key : String, target : Double, from? : Double, st
   if target != s.target() {
     s.go(self.clock, target, what="c.spring \"" + key + "\"", loc=loc)
   }
-  s.value(self.now_before(s.end()))
+  s.value(self.now_before(s.end(), loc=if loc == "" { "ctx.pion:spring" } else { loc }))
 }
 
 ///|
@@ -2426,6 +2426,7 @@ pub fn Ctx::spring_rest(self : Ctx, key : String) -> Double {
 
 fn Ctx::wake_at_time(self : Ctx, t : Double, later? : Bool, loc~ : String = "") -> Unit {
   let later = match later { Some(__mbt_v) => __mbt_v, None => false }
+  let loc = if loc == "" { "<wake>" } else { loc }
 
   part_wake(self.clock, t, later)
   // (asked as a list's row is built: the row's, built again as it comes by what it read of it, kept_part.pion's
@@ -2435,7 +2436,7 @@ fn Ctx::wake_at_time(self : Ctx, t : Double, later? : Bool, loc~ : String = "") 
   }
   if self.wake_at < 0.0 || t < self.wake_at {
     self.wake_at = t
-    wake_at_loc.v = loc.to_string()
+    wake_at_loc.v = loc
   }
   if !later && (self.wake_waited < 0.0 || t < self.wake_waited) {
     self.wake_waited = t

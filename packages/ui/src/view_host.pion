@@ -1966,7 +1966,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
       offsets_flat.push(by)
       // (its column going on by itself: painted anew each frame till that ends, as it is drawn moved so)
       match tree.glide_end_of(by) {
-        Some(end) => self.now_before(end) |> ignore
+        Some(end) => self.now_before(end, loc="view_host.pion:1969") |> ignore
         None => ()
       }
       true
@@ -2162,7 +2162,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
     // asked for till its way is over, so that it is drawn as it begins)
     if reveals && a <= 0.002 {
       match tree.spatial_reveal_of(c.id, self.clock) {
-        Some(r) if self.clock <= r.start_at => self.now_before(r.end_at) |> ignore
+        Some(r) if self.clock <= r.start_at => self.now_before(r.end_at, loc="view_host.pion:2165") |> ignore
         _ => ()
       }
     }

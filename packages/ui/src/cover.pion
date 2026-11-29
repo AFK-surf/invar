@@ -133,7 +133,7 @@ pub fn Ctx::cover(self : Ctx, key : String, holder : Int, items : Array[Int], at
   s.seen = self.frame_no
   if at != s.to {
     // where it is now, as a blend: what it set out from by 1 - p, the item it went to by p; from there to `at`
-    let p = s.path.value(self.now_before(s.path.end()))
+    let p = s.path.value(self.now_before(s.path.end(), loc="cover.pion:136"))
     s.from = cover_set_out(s.from, s.to, p)
     s.to = at
     s.path.put(0.0)
@@ -147,7 +147,7 @@ pub fn Ctx::cover(self : Ctx, key : String, holder : Int, items : Array[Int], at
     items: items,
     from: s.from,
     to: s.to,
-    p: s.path.value(self.now_before(s.path.end())),
+    p: s.path.value(self.now_before(s.path.end(), loc="cover.pion:150")),
     look: look,
     theme: self.theme,
     direction: self.direction,

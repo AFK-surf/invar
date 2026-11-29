@@ -1438,7 +1438,7 @@ fn Ctx::paint_float_caret(self : Ctx, st : EditorState, f : FloatCaret, tl : Tex
   let k = if f.let_go < 0.0 {
     0.0
   } else {
-    let now = self.now_before(f.let_go + float_caret_back_ms)
+    let now = self.now_before(f.let_go + float_caret_back_ms, loc="editor.pion:1441")
     Ease::Out.at(dmin(1.0, dmax(0.0, (now - f.let_go) / float_caret_back_ms)))
   }
   if k >= 1.0 {

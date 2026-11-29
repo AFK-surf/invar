@@ -1441,7 +1441,7 @@ fn Ctx::list_ride_end(self : Ctx) -> Unit {
     match view_app.v {
       Some(tree) =>
       match tree.glide_end_of(l.by) {
-        Some(end) => self.now_before(end) |> ignore
+        Some(end) => self.now_before(end, loc="view_ride.pion:1444") |> ignore
         Option::None => ()
       }
       Option::None => ()
