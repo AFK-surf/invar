@@ -1583,10 +1583,41 @@ fn Ctx::paint_field(self : Ctx, fb : FieldBox, bar : () -> Option[BarAt], alpha 
   if (focused || self.focus_parked(fb.id)) && a != b && ml == 0 {
     let (x0, l0) = st.place_of(tl, a)
     let (x1, l1) = st.place_of(tl, b)
+    let s = tl.shaped
     for l in l0..=l1 {
+      let y = st.oy + l.to_double() * tl.line_h
+      if tl.lv.length() > 0 {
+        // (some of it right to left: what is picked where it is drawn, a stretch each run of it seen together, never
+        // the caret's places at its ends, which may be the wrong way round or hold what is not picked between them;
+        // where it goes on past the line, 4 more at its end as a left-to-right line's)
+        let spans = text::visual_selection_spans(
+          s.starts,
+          s.adv,
+          tl.xs,
+          tl.lv,
+          s.cu,
+          tl.line_start[l],
+          tl.line_end[l],
+          a,
+          b,
+        )
+        let past = l < l1
+        let ends = tl.line_w[l]
+        let mut i = 0
+        while i < spans.length() {
+          let (sx, ex_raw) = spans[i]
+          let ex = if past && i == spans.length() - 1 && ex_raw >= ends - 0.01 { ex_raw + 4.0 } else { ex_raw }
+          self.emit_rect(st.ox + sx, y, ex - sx, tl.line_h, 2.0, st.sel_color, 0.0, 0L, alpha)
+          i = i + 1
+        }
+        if past && (spans.is_empty() || spans[spans.length() - 1].1 < ends - 0.01) {
+          self.emit_rect(st.ox + ends, y, 4.0, tl.line_h, 2.0, st.sel_color, 0.0, 0L, alpha)
+        }
+        continue
+      }
       let sx = if l == l0 { x0 } else { 0.0 }
       let ex = if l == l1 { x1 } else { tl.line_w[l] + 4.0 }
-      self.emit_rect(st.ox + sx, st.oy + l.to_double() * tl.line_h, dmax(ex - sx, 2.0), tl.line_h, 2.0, st.sel_color, 0.0, 0L, alpha)
+      self.emit_rect(st.ox + sx, y, dmax(ex - sx, 2.0), tl.line_h, 2.0, st.sel_color, 0.0, 0L, alpha)
     }
   }
   if mbt_compat::utf16_len(st.text) == 0 && ml == 0 && mbt_compat::utf16_len(fb.hint) > 0 {
@@ -2555,9 +2586,18 @@ fn EditorState::pick_word(self : EditorState, x : Double, y : Double, now : Doub
   let s = tl.shaped
   let mut char_off = -1
   if tl.lv.length() > 0 {
-    let off = tl.offset_at(lx, ly)
-    if off < mbt_compat::utf16_len(self.text) {
-      char_off = off
+    // (the cluster under the finger, whichever way it reads: the caret's place nearest it is past it on its far half,
+    // the word after it; nearest only where it is over none)
+    for c in tl.line_start[line]..<tl.line_end[line] {
+      if char_off < 0 && !is_nl(s.cu[c]) && lx >= tl.xs[c] && lx < tl.xs[c] + s.adv[c] {
+        char_off = s.starts[c]
+      }
+    }
+    if char_off < 0 {
+      let off = tl.offset_at(lx, ly)
+      if off < mbt_compat::utf16_len(self.text) {
+        char_off = off
+      }
     }
   } else {
     for c in tl.line_start[line]..<tl.line_end[line] {
