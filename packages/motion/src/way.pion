@@ -129,8 +129,8 @@ pub fn Way::go(self : Way, target : Double, spec : Spec, at~ : Double, velocity?
   self.spec = spec
   self.start = at
   ways_said_count.v += 1
-  // (motion reduced: there at once, the setting's, whoever tells it)
-  self.dur = if ui::reduced_motion() { 0.0 } else { spec.duration(x, target, self.v0) }
+  // INVAR-EXT: sample reduced_motion untracked in imperative Way::go
+  self.dur = if signals::untracked(ui::reduced_motion) { 0.0 } else { spec.duration(x, target, self.v0) }
   self.mover.changed()
   // (who it is for the performance record: who sent it, not where to)
   self.mover.told_as("a Way", loc)
