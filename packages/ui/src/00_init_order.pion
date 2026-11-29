@@ -775,6 +775,8 @@ let motion_chosen : mbt_compat::Ref[Option[Bool]] = mbt_compat::ref_new(None)
 
 // origin: drive.pion:216:1:29:48
 let driver : mbt_compat::Ref[Option[Driver]] = mbt_compat::ref_new(None)
+let drive_init_hook : mbt_compat::Ref[Option[() -> Unit]] = mbt_compat::ref_new(None)
+let drive_frame_hook : mbt_compat::Ref[Option[(Ctx) -> Unit]] = mbt_compat::ref_new(None)
 
 // origin: drive.pion:220:1:32:32
 let app_said : Array[String] = []

@@ -117,6 +117,21 @@ pub fn run_tree(title : String, tree : (view::View) -> Unit, theme? : () -> Them
   run(title, tree, theme?=theme, transitions_only=transitions_only)
 }
 
+fn drive_init_or_fail_with(script : String, on_exit : (Int) -> Unit) -> Unit {
+  match drive_init_hook.v {
+    Some(f) => f()
+    None =>
+      if script != "" {
+        h_log("DRIVE END 1: MBUI_DRIVE set but ui::enable_drive() was not called")
+        on_exit(1)
+      }
+  }
+}
+
+fn drive_init_or_fail() -> Unit {
+  drive_init_or_fail_with(hostapi::env_text("MBUI_DRIVE"), fn(code) { hostapi::exit(code) })
+}
+
 ///|
 /// The window `title` opened on the host, its frames and inputs handed to what was set to run in it (run, run_tree,
 /// run_legacy_ctx).
@@ -124,7 +139,7 @@ fn start_host_window(title : String) -> Unit {
   bench.host = hostapi::bench_mode()
   // (the app's own bench, bench_app: the framework's does not run beside it)
   bench.mode = if bench.host == bench_app { 0 } else { bench.host }
-  drive_init()
+  drive_init_or_fail()
   hostapi::set_back(fn(k, x, p, e) { in_host_window(fn() { on_back(k, x, p, e) }) })
   hostapi::set_window_key(fn(code, mods) {
     let taken = mbt_compat::ref_new(false)
@@ -341,7 +356,10 @@ fn on_frame(w : Double, h : Double, scale : Double, t : Double) -> Unit {
   // as an input does (input_came); what it waits for in time, a wake at that time, before what the frame asks for next
   // is said
   let td = work_now()
-  drive_frame(c)
+  match drive_frame_hook.v {
+    Some(f) => f(c)
+    None => ()
+  }
   // (what its steps handed the app took: the next frame's input, perf.pion)
   perf_input_taken(work_now() - td)
   // (a layout read back that moved: what was placed from it, placed again)

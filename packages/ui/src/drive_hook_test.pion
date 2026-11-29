@@ -1,0 +1,66 @@
+///|
+test "drive_hook: opt-in enable_drive wires hooks, Tester::drive runs to DRIVE PASS, and unset hook fails fast on MBUI_DRIVE" {
+  let prev_init = drive_init_hook.v
+  let prev_frame = drive_frame_hook.v
+  drive_init_hook.v = None
+  drive_frame_hook.v = None
+
+  // 1. Tester::drive auto-wires drive_frame_hook and executes the script to DRIVE PASS.
+  let t = Tester::new(fn(c) {
+    let _ = c.text("ready")
+  })
+  let logs = t.drive("until ready\nexit", max=10)
+  let mut saw_pass = false
+  for line in logs {
+    if line == "DRIVE PASS" {
+      saw_pass = true
+    }
+  }
+  if !saw_pass {
+    panic("expected DRIVE PASS in Tester::drive logs")
+  }
+  if driver.v is Some(_) {
+    panic("expected driver to finish cleanly (None)")
+  }
+  if drive_frame_hook.v is None {
+    panic("expected drive_frame_hook to be wired by drive_start")
+  }
+  if drive_init_hook.v is Some(_) {
+    panic("expected drive_init_hook to stay None until enable_drive()")
+  }
+
+  // 2. When MBUI_DRIVE is non-empty without enable_drive(), fail fast instead of silently hanging.
+  t.fake.logs.clear()
+  let exited : mbt_compat::Ref[Option[Int]] = mbt_compat::ref_new(None)
+  drive_init_or_fail_with("exit", fn(code) { exited.v = Some(code) })
+  let mut saw_fail_msg = false
+  for line in t.fake.logs {
+    if line.contains("ui::enable_drive() was not called") {
+      saw_fail_msg = true
+    }
+  }
+  if !saw_fail_msg || exited.v != Some(1) {
+    panic("expected fail-fast log and exit(1) when MBUI_DRIVE is set without enable_drive()")
+  }
+
+  // 3. When MBUI_DRIVE is empty without enable_drive(), startup is a no-op.
+  exited.v = None
+  drive_init_or_fail_with("", fn(code) { exited.v = Some(code) })
+  if exited.v is Some(_) {
+    panic("expected no exit when MBUI_DRIVE is empty")
+  }
+
+  // 4. After enable_drive(), both hooks are wired and drive_init_or_fail_with delegates without failing.
+  enable_drive()
+  if drive_init_hook.v is None || drive_frame_hook.v is None {
+    panic("expected enable_drive() to wire both hooks")
+  }
+  exited.v = None
+  drive_init_or_fail_with("exit", fn(code) { exited.v = Some(code) })
+  if exited.v is Some(_) {
+    panic("expected enable_drive() to handle init without fail-fast exit")
+  }
+
+  drive_init_hook.v = prev_init
+  drive_frame_hook.v = prev_frame
+}
