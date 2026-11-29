@@ -6533,10 +6533,16 @@
   // ---- text ----
   const seg = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
   const mctx = document.createElement('canvas').getContext('2d');
-  // widths the canvas measured (width), at most ADV_MOST of them: past it forgotten all at once and measured again
+  // widths the canvas measured, at most ADV_MOST across fontStates: bounded so long-lived pages never leak
   const ADV_MOST = 16384;
-  const advCache = new Map();
-  const keys = new Map();
+  const FONT_STATES_MOST = 512;
+  const WORD_CACHE_MAX = 64;
+  const fontStates = new Map();
+  const faceColorState = new Map();
+  let advTotal = 0;
+  let boundsGen = 0;
+  const styleKeys = new Map();
+  const ASCII_STRS = Array.from({ length: 128 }, (_, i) => String.fromCharCode(i));
   const entries = [];
   let generation = 0;
   // the glyph drawn last (H.glyph), its picture until it is put in the atlas (H.glyphPut)
@@ -6615,7 +6621,10 @@
   let generationRead = false;
   const textChanged = () => {
     mctxFont = rctxFont = '';
-    advCache.clear();
+    fontStates.clear();
+    faceColorState.clear();
+    advTotal = 0;
+    boundsGen++;
     held = null;
     generation++;
     generationRead = false;
@@ -6633,7 +6642,7 @@
     if (inFrame) return;
     if (!keysStale && entries.length <= KEYS_MOST) return;
     if (!keysStale || generationRead) textChanged();
-    keys.clear();
+    styleKeys.clear();
     entries.length = 0;
     keysStale = false;
   }
@@ -6778,96 +6787,476 @@
     out[5] = 0;
   };
 
-  const textKey = (c, size, weight, style) => {
-    const kk = c + '\x01' + size + '\x01' + weight + '\x01' + style;
-    let key = keys.get(kk);
-    if (key === undefined) {
+  const getStyleKeys = (size, weight, style) => {
+    const skKey = size + '\x01' + weight + '\x01' + style;
+    let sk = styleKeys.get(skKey);
+    if (sk === undefined) {
+      sk = { ascii: new Int32Array(128).fill(-1), other: new Map() };
+      styleKeys.set(skKey, sk);
+    }
+    return sk;
+  };
+  const textKeyAscii = (sk, cu, size, weight, style) => {
+    let key = sk.ascii[cu];
+    if (key < 0) {
       key = entries.length;
-      entries.push({ c, size, weight, style });
-      keys.set(kk, key);
+      entries.push({ c: ASCII_STRS[cu], size, weight, style });
+      sk.ascii[cu] = key;
     }
     return key;
   };
+  const textKeyOther = (sk, c, size, weight, style) => {
+    let key = sk.other.get(c);
+    if (key === undefined) {
+      key = entries.length;
+      entries.push({ c, size, weight, style });
+      sk.other.set(c, key);
+    }
+    return key;
+  };
+  const textKey = (c, size, weight, style) => {
+    const sk = getStyleKeys(size, weight, style);
+    if (c.length === 1) {
+      const cu = c.charCodeAt(0);
+      if (cu < 128) return textKeyAscii(sk, cu, size, weight, style);
+    }
+    return textKeyOther(sk, c, size, weight, style);
+  };
   H.textKey = textKey;
-  // a width the canvas measures, kept
-  const width = (f, s) => {
-    const ak = f + '\x01' + s;
-    let w = advCache.get(ak);
+
+  const getFontState = (f) => {
+    let fs = fontStates.get(f);
+    if (fs !== undefined) {
+      if (fontStates.size > 64) {
+        fontStates.delete(f);
+        fontStates.set(f, fs);
+      }
+      return fs;
+    }
+    if (fontStates.size >= FONT_STATES_MOST) {
+      const oldKey = fontStates.keys().next().value;
+      const old = fontStates.get(oldKey);
+      fontStates.delete(oldKey);
+      advTotal -= old.count;
+    }
+    fs = {
+      asciiAdv: new Float64Array(128).fill(-1),
+      charAdv: new Map(),
+      pairAdv: new Map(),
+      pairAdvNoLig: new Map(),
+      wordAdv: new Map(),
+      wordAdvNoLig: new Map(),
+      prefixAdv: new Map(),
+      prefixAdvNoLig: new Map(),
+      tabW: -1,
+      count: 0,
+    };
+    fontStates.set(f, fs);
+    return fs;
+  };
+  const advReserve = (fs) => {
+    if (advTotal < ADV_MOST) return;
+    for (const [k, old] of fontStates) {
+      if (old === fs) continue;
+      fontStates.delete(k);
+      advTotal -= old.count;
+      if (advTotal < ADV_MOST) return;
+    }
+    const dropped = fs.wordAdv.size + fs.wordAdvNoLig.size + fs.prefixAdv.size + fs.prefixAdvNoLig.size;
+    if (dropped > 0) {
+      fs.wordAdv.clear();
+      fs.wordAdvNoLig.clear();
+      fs.prefixAdv.clear();
+      fs.prefixAdvNoLig.clear();
+      fs.count -= dropped;
+      advTotal -= dropped;
+      if (advTotal < ADV_MOST) return;
+    }
+    fs.asciiAdv.fill(-1);
+    fs.charAdv.clear();
+    fs.pairAdv.clear();
+    fs.pairAdvNoLig.clear();
+    fs.tabW = -1;
+    advTotal -= fs.count;
+    fs.count = 0;
+  };
+  const asciiWidth = (fs, cu) => {
+    let w = fs.asciiAdv[cu];
+    if (w < 0) {
+      w = mctx.measureText(ASCII_STRS[cu]).width;
+      advReserve(fs);
+      fs.asciiAdv[cu] = w;
+      fs.count++;
+      advTotal++;
+    }
+    return w;
+  };
+  const charWidth = (fs, c) => {
+    if (c.length === 1) {
+      const cu = c.charCodeAt(0);
+      if (cu < 128) return asciiWidth(fs, cu);
+    }
+    let w = fs.charAdv.get(c);
+    if (w === undefined) {
+      w = mctx.measureText(c).width;
+      advReserve(fs);
+      fs.charAdv.set(c, w);
+      fs.count++;
+      advTotal++;
+    }
+    return w;
+  };
+  const pairWidth = (fs, a, b, noLig) => {
+    const map = noLig ? fs.pairAdvNoLig : fs.pairAdv;
+    const pk = (a << 7) | b;
+    let w = map.get(pk);
+    if (w === undefined) {
+      w = mctx.measureText(noLig ? String.fromCharCode(a, 0x200C, b) : String.fromCharCode(a, b)).width;
+      advReserve(fs);
+      map.set(pk, w);
+      fs.count++;
+      advTotal++;
+    }
+    return w;
+  };
+  const prefixWidth = (fs, s, noLig) => {
+    const map = noLig ? fs.prefixAdvNoLig : fs.prefixAdv;
+    let w = map.get(s);
     if (w === undefined) {
       w = mctx.measureText(s).width;
-      if (advCache.size >= ADV_MOST) advCache.clear();
-      advCache.set(ak, w);
+      advReserve(fs);
+      map.set(s, w);
+      fs.count++;
+      advTotal++;
     }
     return w;
   };
 
-  // digits all one width (style & 32, style.mbt style_tabular): a canvas has no font-variant-numeric, so each digit
+  // digits all one width (style & 32, style_tabular): a canvas has no font-variant-numeric, so each digit
   // advances as the widest of the ten and is drawn centred in it (rasterize)
   // (diagonal fractions, style & 128, hostapi style_diagonal_fractions: nothing a canvas can ask for, so its digits are
   // set as they are; its keys (textKey, with the whole style) stay apart from the same words' without it)
   const isDigit = (c) => c.length === 1 && c >= '0' && c <= '9';
-  const tabWidth = (f) => Math.max(...'0123456789'.split('').map((d) => width(f, d)));
+  const tabWidth = (fs) => {
+    if (fs.tabW < 0) {
+      let m = 0;
+      for (let d = 48; d <= 57; d++) {
+        const w = asciiWidth(fs, d);
+        if (w > m) m = w;
+      }
+      fs.tabW = m;
+    }
+    return fs.tabW;
+  };
   // a cluster that is a CJK unified ideograph (its first code point: the basic block and extension A, the
   // compatibility ideographs, the supplementary planes' extensions)
   const han = (c) => {
     const cp = c.codePointAt(0);
     return (cp >= 0x3400 && cp <= 0x9FFF) || (cp >= 0xF900 && cp <= 0xFAFF) || (cp >= 0x20000 && cp <= 0x323AF);
   };
+  // Verified against UAX #29 / V8 Intl.Segmenter: every code unit here is always a standalone grapheme cluster.
+  const isSafeSingleCluster = (cu) =>
+    (cu >= 0x20 && cu <= 0x7E) || cu === 0x0A || cu === 0x09 ||
+    (cu >= 0x4E00 && cu <= 0x9FFF) || (cu >= 0x3400 && cu <= 0x4DBF) ||
+    (cu >= 0x3000 && cu <= 0x3029) || (cu >= 0x3030 && cu <= 0x303F) ||
+    (cu >= 0xFF01 && cu <= 0xFF60);
+  const isSafeBlank = (cu) => cu === 0x20 || cu === 0x09 || cu === 0x0A || cu === 0x3000;
+  // Verified against Unicode Emoji_Presentation / Extended_Pictographic: single BMP chars guaranteed monochrome.
+  const mayBeColour = (c) => {
+    if (c.length !== 1) return true;
+    const cu = c.charCodeAt(0);
+    if (cu >= 0x20 && cu <= 0x7E) return false;
+    if (cu >= 0x3400 && cu <= 0x9FFF) return false;
+    if (cu >= 0x3000 && cu <= 0x303F) return cu === 0x3030 || cu === 0x303D;
+    if (cu >= 0x3041 && cu <= 0x30FF) return false;
+    if (cu >= 0xFF01 && cu <= 0xFF60) return false;
+    if (cu >= 0x00A0 && cu <= 0x024F) return cu === 0x00A9 || cu === 0x00AE;
+    if (cu >= 0x2500 && cu <= 0x257F) return false;
+    if (cu >= 0xAC00 && cu <= 0xD7A3) return false;
+    return true;
+  };
+
+  let scratchCap = 256;
+  let scratchCodes = new Uint16Array(scratchCap);
+  let scratchCw = new Float64Array(scratchCap);
+  let scratchXs = new Float64Array(scratchCap);
+  let scratchAdvs = new Float64Array(scratchCap);
+  const ensureScratch = (n) => {
+    if (n <= scratchCap) return;
+    while (scratchCap < n) scratchCap <<= 1;
+    scratchCodes = new Uint16Array(scratchCap);
+    scratchCw = new Float64Array(scratchCap);
+    scratchXs = new Float64Array(scratchCap);
+    scratchAdvs = new Float64Array(scratchCap);
+  };
+  // O(L) pairwise + whole-word-verified shaping for pure printable ASCII words (0x21..0x7E), falling back to exact
+  // prefix measurement when a 3+-char ligature or contextual alternate makes wholeW diverge from pairwise sum.
+  // Exact whenever no opposite-sign 3+-char contextual width deltas cancel to within tol inside a single ASCII token
+  // (holds for standard kerning, Latin ligatures like fi/fl/ffi/ffl, and monospace programming ligatures).
+  const shapeAsciiWord = (fs, wordStr, L, noLig, store) => {
+    ensureScratch(L);
+    for (let j = 0; j < L; j++) {
+      const cu = wordStr.charCodeAt(j);
+      scratchCodes[j] = cu;
+      scratchCw[j] = asciiWidth(fs, cu);
+    }
+    const measStr = noLig ? wordStr.split('').join('\u200C') : wordStr;
+    const wholeW = mctx.measureText(measStr).width;
+    let acc = scratchCw[0];
+    scratchXs[0] = 0;
+    for (let j = 1; j < L; j++) {
+      const pw = pairWidth(fs, scratchCodes[j - 1], scratchCodes[j], noLig);
+      acc += pw - scratchCw[j - 1];
+      scratchXs[j] = acc - scratchCw[j];
+    }
+    const tol = Math.max(1e-3, Math.abs(wholeW) * 1e-5);
+    if (Math.abs(wholeW - acc) > tol) {
+      scratchXs[0] = 0;
+      for (let j = 1; j < L - 1; j++) {
+        const pref = noLig ? measStr.slice(0, j * 2 + 1) : wordStr.slice(0, j + 1);
+        scratchXs[j] = prefixWidth(fs, pref, noLig) - scratchCw[j];
+      }
+      scratchXs[L - 1] = wholeW - scratchCw[L - 1];
+    }
+    const dst = store ? new Float64Array(L) : scratchAdvs;
+    for (let j = 0; j < L; j++) {
+      const end = j + 1 < L ? scratchXs[j + 1] : wholeW;
+      const d = end - scratchXs[j];
+      dst[j] = d > 0 ? d : 0;
+    }
+    return dst;
+  };
+  const shapeSafeMixedWord = (fs, wordStr, L, noLig, store) => {
+    ensureScratch(L);
+    for (let j = 0; j < L; j++) {
+      const cu = wordStr.charCodeAt(j);
+      scratchCw[j] = cu < 128 ? asciiWidth(fs, cu) : charWidth(fs, wordStr[j]);
+    }
+    const measStr = noLig ? wordStr.split('').join('\u200C') : wordStr;
+    scratchXs[0] = 0;
+    let lastW = scratchCw[0];
+    for (let j = 1; j < L; j++) {
+      const pref = noLig ? measStr.slice(0, j * 2 + 1) : wordStr.slice(0, j + 1);
+      lastW = prefixWidth(fs, pref, noLig);
+      scratchXs[j] = lastW - scratchCw[j];
+    }
+    const dst = store ? new Float64Array(L) : scratchAdvs;
+    for (let j = 0; j < L; j++) {
+      const end = j + 1 < L ? scratchXs[j + 1] : lastW;
+      const d = end - scratchXs[j];
+      dst[j] = d > 0 ? d : 0;
+    }
+    return dst;
+  };
 
   H.shape = (text, size, weight, style, out) => {
+    const len = text.length;
+    if (len === 0) return 0;
     const f = font(size, weight, style);
     setMFont(f);
+    const fs = getFontState(f);
+    const sk = getStyleKeys(size, weight, style);
     const cap = out.length / 4;
+    const noLig = (style & 8) !== 0;
+    const tab = (style & 32) !== 0;
+    const tabW = tab ? tabWidth(fs) : 0;
+
+    let allSafe = true;
+    for (let i = 0; i < len; i++) {
+      if (!isSafeSingleCluster(text.charCodeAt(i))) { allSafe = false; break; }
+    }
+    if (allSafe) {
+      const wMap = noLig ? fs.wordAdvNoLig : fs.wordAdv;
+      let k = 0;
+      let i = 0;
+      while (i < len && k < cap) {
+        const cu = text.charCodeAt(i);
+        if (isSafeBlank(cu)) {
+          let adv = 0;
+          let key = -1;
+          if (cu !== 0x0A) {
+            adv = cu < 128 ? asciiWidth(fs, cu) : charWidth(fs, text[i]);
+            if (cu !== 0x20 && cu !== 0x09) key = textKeyOther(sk, text[i], size, weight, style);
+          }
+          const o = k * 4;
+          out[o] = i;
+          out[o + 1] = 1;
+          out[o + 2] = adv;
+          out[o + 3] = key;
+          k++;
+          i++;
+          continue;
+        }
+        const w = i;
+        let allAscii = cu >= 0x21 && cu <= 0x7E;
+        let prevHan = cu >= 0x3400 && cu <= 0x9FFF;
+        let j = i + 1;
+        while (j < len) {
+          const cj = text.charCodeAt(j);
+          if (isSafeBlank(cj)) break;
+          const curHan = cj >= 0x3400 && cj <= 0x9FFF;
+          if (prevHan && curHan) break;
+          if (cj < 0x21 || cj > 0x7E) allAscii = false;
+          prevHan = curHan;
+          j++;
+        }
+        const L = j - w;
+        if (L === 1) {
+          let adv = cu < 128 ? asciiWidth(fs, cu) : charWidth(fs, text[w]);
+          if (adv < 0) adv = 0;
+          if (tab && cu >= 48 && cu <= 57) adv = tabW;
+          const key = cu < 128 ? textKeyAscii(sk, cu, size, weight, style) : textKeyOther(sk, text[w], size, weight, style);
+          const o = k * 4;
+          out[o] = w;
+          out[o + 1] = 1;
+          out[o + 2] = adv;
+          out[o + 3] = key;
+          k++;
+          i = j;
+          continue;
+        }
+        const wordStr = text.slice(w, j);
+        const cacheable = L <= WORD_CACHE_MAX;
+        let advs = cacheable ? wMap.get(wordStr) : undefined;
+        if (advs === undefined) {
+          advs = allAscii
+            ? shapeAsciiWord(fs, wordStr, L, noLig, cacheable)
+            : shapeSafeMixedWord(fs, wordStr, L, noLig, cacheable);
+          if (cacheable) {
+            advReserve(fs);
+            wMap.set(wordStr, advs);
+            fs.count++;
+            advTotal++;
+          }
+        }
+        const emitN = Math.min(L, cap - k);
+        for (let m = 0; m < emitN; m++) {
+          const cm = text.charCodeAt(w + m);
+          let adv = advs[m];
+          if (tab && cm >= 48 && cm <= 57) adv = tabW;
+          const key = cm < 128 ? textKeyAscii(sk, cm, size, weight, style) : textKeyOther(sk, text[w + m], size, weight, style);
+          const o = k * 4;
+          out[o] = w + m;
+          out[o + 1] = 1;
+          out[o + 2] = adv;
+          out[o + 3] = key;
+          k++;
+        }
+        i = j;
+      }
+      return k;
+    }
+
     const segs = [...seg.segment(text)];
     // the canvas says no more of a cluster than its width alone; within a word, a cluster starts where the word up
     // to and with it ends, less its own width: kerning moves it as the browser does, the spacing the browser trims
     // between CJK punctuation is trimmed, and the word ends where the canvas ends it (letters that join)
     const blank = (c) => /^\s+$/.test(c);
-    // no ligatures (style & 8, words with letter spacing): a canvas has no font-variant-ligatures, so the word is
-    // measured with a zero width non-joiner between its clusters, which keeps the browser from making one
-    const upTo = style & 8
-      ? (w, i) => segs.slice(w, i + 1).map((s) => s.segment).join('\u200C')
-      : (w, i) => text.slice(segs[w].index, segs[i].index + segs[i].segment.length);
-    // A Han character after a Han character starts a word of its own: no kerning pair joins two of them, so it
-    // advances by its own width, and a paragraph with no spaces is measured cluster by cluster, not as a prefix
-    // growing to its end at each (500 characters were 125,000 measured, a frame of 70-110 ms). Punctuation beside Han
-    // stays in its word, the spacing the browser trims there trimmed as before.
-    const starts = new Uint8Array(segs.length);
-    for (let i = 0; i < segs.length; i++) {
-      const c = segs[i].segment;
-      starts[i] = i === 0 || blank(segs[i - 1].segment) || (han(c) && han(segs[i - 1].segment)) ? 1 : 0;
-    }
-    const xs = new Array(segs.length);
-    let word = 0;
-    for (let i = 0; i < segs.length; i++) {
-      const c = segs[i].segment;
-      if (blank(c)) continue;
-      if (starts[i]) word = i;
-      xs[i] = width(f, upTo(word, i)) - width(f, c);
-    }
+    const wMap = noLig ? fs.wordAdvNoLig : fs.wordAdv;
     let k = 0;
-    word = 0;
-    for (let i = 0; i < segs.length && k < cap; i++) {
+    let i = 0;
+    while (i < segs.length && k < cap) {
       const s = segs[i];
       const c = s.segment;
-      let adv;
       if (blank(c)) {
-        adv = width(f, c);
-      } else {
-        if (starts[i]) word = i;
-        const last = i + 1 >= segs.length || blank(segs[i + 1].segment) || starts[i + 1];
-        const end = last ? width(f, upTo(word, i)) : xs[i + 1];
-        adv = Math.max(0, end - xs[i]);
+        let adv = 0;
+        let key = -1;
+        if (c !== '\n') {
+          adv = charWidth(fs, c);
+          if (c !== ' ' && c !== '\t') {
+            key = (c.length === 1 && c.charCodeAt(0) < 128)
+              ? textKeyAscii(sk, c.charCodeAt(0), size, weight, style)
+              : textKeyOther(sk, c, size, weight, style);
+          }
+        }
+        const o = k * 4;
+        out[o] = s.index;
+        out[o + 1] = c.length;
+        out[o + 2] = adv;
+        out[o + 3] = key;
+        k++;
+        i++;
+        continue;
       }
-      if (style & 32 && isDigit(c)) adv = tabWidth(f);
-      let key = -1;
-      if (c === '\n') adv = 0;
-      else if (c !== ' ' && c !== '\t') key = textKey(c, size, weight, style);
-      out[k * 4] = s.index;
-      out[k * 4 + 1] = c.length;
-      out[k * 4 + 2] = adv;
-      out[k * 4 + 3] = key;
-      k++;
+      const w = i;
+      let allAscii = c.length === 1 && c.charCodeAt(0) >= 0x21 && c.charCodeAt(0) <= 0x7E;
+      let prevHan = han(c);
+      let j = i + 1;
+      while (j < segs.length) {
+        const cj = segs[j].segment;
+        if (blank(cj)) break;
+        const curHan = han(cj);
+        if (prevHan && curHan) break;
+        if (cj.length !== 1 || cj.charCodeAt(0) < 0x21 || cj.charCodeAt(0) > 0x7E) allAscii = false;
+        prevHan = curHan;
+        j++;
+      }
+      const L = j - w;
+      if (L === 1) {
+        let adv = charWidth(fs, c);
+        if (adv < 0) adv = 0;
+        if (tab && isDigit(c)) adv = tabW;
+        const key = (c.length === 1 && c.charCodeAt(0) < 128)
+          ? textKeyAscii(sk, c.charCodeAt(0), size, weight, style)
+          : textKeyOther(sk, c, size, weight, style);
+        const o = k * 4;
+        out[o] = s.index;
+        out[o + 1] = c.length;
+        out[o + 2] = adv;
+        out[o + 3] = key;
+        k++;
+        i = j;
+        continue;
+      }
+      const wordStr = text.slice(segs[w].index, segs[j - 1].index + segs[j - 1].segment.length);
+      const cacheable = L <= WORD_CACHE_MAX;
+      let advs = cacheable ? wMap.get(wordStr) : undefined;
+      if (advs === undefined) {
+        if (allAscii) {
+          advs = shapeAsciiWord(fs, wordStr, L, noLig, cacheable);
+        } else {
+          ensureScratch(L);
+          for (let m = 0; m < L; m++) scratchCw[m] = charWidth(fs, segs[w + m].segment);
+          scratchXs[0] = 0;
+          let lastW = scratchCw[0];
+          let prefStr = segs[w].segment;
+          for (let m = 1; m < L; m++) {
+            prefStr = noLig ? prefStr + '\u200C' + segs[w + m].segment : text.slice(segs[w].index, segs[w + m].index + segs[w + m].segment.length);
+            lastW = prefixWidth(fs, prefStr, noLig);
+            scratchXs[m] = lastW - scratchCw[m];
+          }
+          const dst = cacheable ? new Float64Array(L) : scratchAdvs;
+          for (let m = 0; m < L; m++) {
+            const end = m + 1 < L ? scratchXs[m + 1] : lastW;
+            const d = end - scratchXs[m];
+            dst[m] = d > 0 ? d : 0;
+          }
+          advs = dst;
+        }
+        if (cacheable) {
+          advReserve(fs);
+          wMap.set(wordStr, advs);
+          fs.count++;
+          advTotal++;
+        }
+      }
+      const emitN = Math.min(L, cap - k);
+      for (let m = 0; m < emitN; m++) {
+        const sm = segs[w + m];
+        const cm = sm.segment;
+        let adv = advs[m];
+        if (tab && isDigit(cm)) adv = tabW;
+        const key = (cm.length === 1 && cm.charCodeAt(0) < 128)
+          ? textKeyAscii(sk, cm.charCodeAt(0), size, weight, style)
+          : textKeyOther(sk, cm, size, weight, style);
+        const o = k * 4;
+        out[o] = sm.index;
+        out[o + 1] = cm.length;
+        out[o + 2] = adv;
+        out[o + 3] = key;
+        k++;
+      }
+      i = j;
     }
     return k;
   };
@@ -6892,21 +7281,28 @@
     held = null;
     const sc = dpr;
     const sub = (fullKey >>> 26) & 7;
-    setMFont(font(e.size, e.weight, e.style));
-    const m = mctx.measureText(e.c);
-    const left = m.actualBoundingBoxLeft, right = m.actualBoundingBoxRight;
-    const asc = m.actualBoundingBoxAscent, desc = m.actualBoundingBoxDescent;
-    let tabShift = 0;
-    if (e.style & 32 && isDigit(e.c)) {
+    if (e.bgen !== boundsGen) {
       const f = font(e.size, e.weight, e.style);
-      tabShift = (tabWidth(f) - width(f, e.c)) / 2;
+      setMFont(f);
+      const m = mctx.measureText(e.c);
+      e.bl = m.actualBoundingBoxLeft;
+      e.br = m.actualBoundingBoxRight;
+      e.ba = m.actualBoundingBoxAscent;
+      e.bd = m.actualBoundingBoxDescent;
+      if (e.style & 32 && isDigit(e.c)) {
+        const fs = getFontState(f);
+        e.tabShift = (tabWidth(fs) - asciiWidth(fs, e.c.charCodeAt(0))) / 2;
+      } else {
+        e.tabShift = 0;
+      }
+      e.bgen = boundsGen;
     }
-    const shiftPx = tabShift * sc + (sub < 4 ? subDx(sub) : 0);
+    const shiftPx = e.tabShift * sc + (sub < 4 ? subDx(sub) : 0);
     // whole pixels each way from the baseline, so every glyph's baseline is
     // on a pixel row of its bitmap and glyphs on one line line up
     const pad = 1;
-    const x0 = Math.floor(-left * sc + shiftPx) - pad, x1 = Math.ceil(right * sc + shiftPx) + pad;
-    const a = Math.ceil(asc * sc), d = Math.ceil(desc * sc);
+    const x0 = Math.floor(-e.bl * sc + shiftPx) - pad, x1 = Math.ceil(e.br * sc + shiftPx) + pad;
+    const a = Math.ceil(e.ba * sc), d = Math.ceil(e.bd * sc);
     const pw = x1 - x0, ph = a + d + 2 * pad;
     e.w = 0;
     if (pw <= 2 || ph <= 2 || pw > 512 || ph > 512) return;
@@ -6925,12 +7321,35 @@
     const rf = font(e.size * sc, e.weight, e.style);
     if (rf !== rctxFont) { rctx.font = rf; rctxFont = rf; }
     rctx.fillText(e.c, -x0 + shiftPx, pad + a);
-    const img = rctx.getImageData(0, 0, pw, ph);
-    // drawn in black: a cluster with colours of its own (grey ones too: any pixel of some opacity not black) is an
-    // emoji's
+    let img = null;
     let color = 0;
-    for (let i = 0; i < img.data.length && !color; i += 4) {
-      if (img.data[i + 3] > 64 && Math.max(img.data[i], img.data[i + 1], img.data[i + 2]) > 32) color = 1;
+    let needScan = mayBeColour(e.c);
+    let colorFace = 0, colorBit = 0;
+    if (!needScan) {
+      colorFace = faceOf(e.style);
+      if (colorFace > 0) {
+        const st = faceColorState.get(colorFace) || 0;
+        const cu = e.c.charCodeAt(0);
+        const isAlnum = (cu >= 48 && cu <= 57) || (cu >= 65 && cu <= 90) || (cu >= 97 && cu <= 122);
+        colorBit = isAlnum ? 1 : (cu >= 0x21 && cu <= 0x7E ? 0 : 2);
+        if ((st & 4) !== 0 || (st & (colorBit || 1)) === 0) needScan = true;
+      }
+    }
+    if (needScan) {
+      img = rctx.getImageData(0, 0, pw, ph);
+      // drawn in black: a cluster with colours of its own (grey ones too: any pixel of some opacity not black) is an
+      // emoji's
+      const data = img.data;
+      for (let i = 0; i < data.length; i += 4) {
+        if (data[i + 3] > 64 && (data[i] > 32 || data[i + 1] > 32 || data[i + 2] > 32)) {
+          color = 1;
+          break;
+        }
+      }
+      if (colorFace > 0) {
+        const prev = faceColorState.get(colorFace) || 0;
+        faceColorState.set(colorFace, prev | colorBit | (color ? 4 : 0));
+      }
     }
     held = { key: fullKey, img, pw, ph };
     e.w = pw / sc;
@@ -6951,12 +7370,12 @@
   // the glyph drawn last put in the atlas, its top left at x, y (y: its page, ATLAS down for each, and where on it)
   // (the atlas is the run's, one for every window: put in each open window's texture of it, and how far each page is
   // filled kept, for a window opened later to copy that much of the page's: slotAtlas)
-  const putGlyph = (g, tex, x, y) => {
+  const putGlyph = (g, tex, x, y, src) => {
     const page = Math.floor(y / ATLAS);
     g.bindTexture(g.TEXTURE_2D_ARRAY, tex);
     g.pixelStorei(g.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
     g.texSubImage3D(g.TEXTURE_2D_ARRAY, 0, x, y - page * ATLAS, page, held.pw, held.ph, 1, g.RGBA, g.UNSIGNED_BYTE,
-      held.img);
+      src);
     // (back as every other upload takes it: left on, it premultiplies the shapes' pieces too, segsUpload's floats
     // each times its four's last, and every icon after the first glyph drawn came out torn)
     g.pixelStorei(g.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
@@ -6968,11 +7387,15 @@
       held = null;
       return;
     }
-    putGlyph(gl, atlasTex, x, y);
+    putGlyph(gl, atlasTex, x, y, held.img || rc);
     if (winsOpen) {
+      let popSrc = held.img;
       for (let i = 0; i < MB_WINS; i++) {
         const s = wins[i];
-        if (i !== winActive && s && !s.closed && s.gl) putGlyph(s.gl, s.atlasTex, x, y);
+        if (i !== winActive && s && !s.closed && s.gl) {
+          if (!popSrc) popSrc = rctx.getImageData(0, 0, held.pw, held.ph);
+          putGlyph(s.gl, s.atlasTex, x, y, popSrc);
+        }
       }
     }
     const used = atlasUsed[page];
