@@ -59,6 +59,7 @@ int32_t mb_atlas_gen_now(void) { return 0; }
 void mb_atlas_lost(void) {}
 void *mb_stream_srv(int id) { (void)id; return NULL; }
 void mb_text_set_scale(double scale) { (void)scale; }
+void mb_text_flush_ahead(void) {}
 int mb_views_count(void) { return 0; }
 void mb_views_draw_under(uint8_t *out, int w, int h, double scale) {
   (void)out; (void)w; (void)h; (void)scale;

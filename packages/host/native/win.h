@@ -226,6 +226,8 @@ void mb_stream_route_acks_wait(int (*ack)(double route, double ts, uint32_t wait
 // text (win_text.cpp)
 // rasterize at this many pixels per point; a change starts a new atlas
 void mb_text_set_scale(double scale);
+// flush deferred foreground subpixel prewarm and exit active-paint mode at frame end
+void mb_text_flush_ahead(void);
 // side-effect-free read of the current atlas generation (does not sweep glyph keys)
 int32_t mb_atlas_gen_now(void);
 

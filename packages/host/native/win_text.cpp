@@ -733,7 +733,7 @@ static uint32_t code_at(const WCHAR *s, int len, int i, int *n) {
 // that goes on from it (❤️‍🔥), set in Segoe UI Emoji, as Edge and Chrome set it; one its base is not in falls back as
 // any other text.
 static void emoji_sequences(IDWriteTextLayout *l, const WCHAR *s, int len) {
-  if (!has_emoji_face) return;
+  if (!has_emoji_face || len <= 1) return;
   for (int i = 0; i < len;) {
     int bn;
     uint32_t b = code_at(s, len, i, &bn);
@@ -1118,6 +1118,9 @@ extern "C" int32_t mb_atlas_gen_now(void) {
 }
 
 extern "C" int32_t mb_host_atlas_generation(void) {
+  // Frame-start fallback: exit active-paint mode and flush any deferred foreground prewarm (e.g. if an earlier
+  // off-paint glyph probe ran or present was skipped).
+  mb_text_flush_ahead();
   keys_sweep();
   return generation;
 }
@@ -1279,10 +1282,6 @@ static void measure_bounds(IDWriteTextLayout *l, int weight, ClusterBounds *cb) 
     if (l->GetMaxHeight() != (FLOAT)cb->box_h) l->SetMaxHeight((FLOAT)cb->box_h);
     return;
   }
-  bool check_weight = (weight > 400 && weight < 700);
-  ColorProbe probe;
-  probe.check_weight = check_weight;
-  l->Draw(NULL, &probe, 0, 0);
   DWRITE_TEXT_METRICS tm;
   DWRITE_LINE_METRICS lm;
   UINT32 nl = 0;
@@ -1292,6 +1291,10 @@ static void measure_bounds(IDWriteTextLayout *l, int weight, ClusterBounds *cb) 
   l->SetMaxHeight(tm.height);
   DWRITE_OVERHANG_METRICS om;
   l->GetOverhangMetrics(&om);
+  bool check_weight = (weight > 400 && weight < 700);
+  ColorProbe probe;
+  probe.check_weight = check_weight;
+  l->Draw(NULL, &probe, 0, 0);
   // the ink box in layout coordinates (y down, the baseline at lm.baseline);
   // color glyphs and blanks use the typographic box
   double x0 = -om.left, y0 = -om.top;
@@ -1377,17 +1380,19 @@ static inline uint8_t fine_cover_from_sum(int sum) {
 }
 
 static void fine_downsample_nogrow(const uint8_t *src, UINT stride, int pw, int ph, uint8_t *px) {
+  static_assert(FINE == 4, "fine_downsample_nogrow assumes FINE == 4");
   for (int y = 0; y < ph; y++) {
-    const uint8_t *row0 = src + (size_t)(y * FINE) * stride;
-    for (int x = 0; x < pw; x++) {
-      int inv = 0;
-      const uint8_t *cell = row0 + (size_t)(x * FINE) * 4;
-      for (int j = 0; j < FINE; j++) {
-        const uint8_t *s = cell + (size_t)j * stride;
-        for (int k = 0; k < FINE; k++) inv += s[k * 4 + 1];
-      }
-      uint8_t c = fine_cover_from_sum(255 * FINE * FINE - inv);
-      uint8_t *o = px + ((size_t)y * pw + x) * 4;
+    const uint8_t *r0 = src + (size_t)(y * 4) * stride;
+    const uint8_t *r1 = r0 + stride;
+    const uint8_t *r2 = r1 + stride;
+    const uint8_t *r3 = r2 + stride;
+    uint8_t *o = px + (size_t)y * pw * 4;
+    for (int x = 0; x < pw; x++, r0 += 16, r1 += 16, r2 += 16, r3 += 16, o += 4) {
+      int inv = r0[1] + r0[5] + r0[9] + r0[13] +
+                r1[1] + r1[5] + r1[9] + r1[13] +
+                r2[1] + r2[5] + r2[9] + r2[13] +
+                r3[1] + r3[5] + r3[9] + r3[13];
+      uint8_t c = fine_cover_from_sum(255 * 16 - inv);
       o[0] = o[1] = o[2] = o[3] = c;
     }
   }
@@ -1613,6 +1618,7 @@ struct Ahead {
   ClusterBounds bounds;
   uint8_t want_mask;
   uint8_t first_mask;
+  uint8_t paint_mask;
   uint8_t drawing_mask;
   uint8_t skip_mask;
   uint8_t have_mask;
@@ -1622,25 +1628,57 @@ struct Ahead {
   Drawn drawn[SUB_COUNT];
 };
 
+// One queued slot for the ahead workers: carries the specific phase bit (1 << s) for ahead_paint / ahead_first
+// (preserving exact dispatch order even when the same glyph appears multiple times at different phases), or 0 for ahead_rest.
+struct AheadSlot {
+  Ahead *a;
+  uint8_t phase_bit;
+};
+
 // A queue of glyphs for the threads ahead, oldest first (under ahead_lock).
 struct AheadQueue {
-  Ahead **at;
+  AheadSlot *at;
   int head, n, cap;
 };
 
 // The most glyph clusters asked for or drawn ahead and not all placed yet (the oldest drawn let go past it).
 #define AHEAD_MOST 2048
+// During active frame_paint misses, workers look this many live items ahead of ahead_first's head so they neither
+// collide in FIFO lockstep with the UI thread's head-scan nor jump over visible glyphs to offscreen tail items.
+#define PAINT_LOOKAHEAD 8
+// Optional flag bit set on phased keys dispatched by mid-paint block prewarm so the first missing block routes
+// directly to ahead_paint and pauses ahead_rest even before glyph 0 triggers a foreground rasterize() miss.
+static const int32_t MB_AHEAD_PAINT_BIT = (1 << 29);
 static CRITICAL_SECTION ahead_lock;
 static CONDITION_VARIABLE ahead_more;
 static int ahead_started;
-// (under ahead_lock) what the threads are to draw: each glyph's first phases, an item a phase, before any of the rest
-// (an item a glyph)
-static AheadQueue ahead_first, ahead_rest;
+// (under ahead_lock) true while the frames' thread is actively rasterizing misses in frame_paint: workers look ahead
+// in ahead_first and pause ahead_rest until mb_text_flush_ahead runs at frame end / start.
+static bool ahead_in_paint;
+// (the frames' thread's mirror of ahead_in_paint, and deferred remaining-phase keys flushed in one batch at frame end)
+static bool ahead_in_paint_local;
+static int *fg_pending;
+static int n_fg_pending, cap_fg_pending;
+// (under ahead_lock) what the threads are to draw: mid-paint visible block batches (ahead_paint, dispatched in reverse
+// block order by the UI layer so FIFO pops meet the UI thread in the middle), then layout-dispatched first phases
+// (ahead_first), then remaining phases (ahead_rest, paused during active paint).
+static AheadQueue ahead_paint, ahead_first, ahead_rest;
 // (the frames' thread's) what was asked for and not placed yet, by key, and in the order asked
 static Ahead **ahead_of;  // by key, n_entries' room
 static int ahead_of_cap;
 static Ahead **ahead_order;
 static int order_head, order_n, order_cap;
+
+static void fg_pending_push(int key) {
+  if (n_fg_pending == cap_fg_pending) {
+    int cap = cap_fg_pending ? cap_fg_pending * 2 : 64;
+    int *next = (int *)realloc(fg_pending, (size_t)cap * sizeof(int));
+    if (!next) return;
+    fg_pending = next;
+    cap_fg_pending = cap;
+  }
+  fg_pending[n_fg_pending++] = key;
+}
 
 static void ahead_free(Ahead *a) {
   if (a->format) a->format->Release();
@@ -1650,27 +1688,46 @@ static void ahead_free(Ahead *a) {
   free(a);
 }
 
-// `a` put last in `q`, which holds it (under ahead_lock).
-static void queue_push(AheadQueue *q, Ahead *a) {
+// `a` (with `phase_bit`: `1 << s` for ahead_paint / ahead_first, 0 for ahead_rest) put last in `q`, which holds it
+// (under ahead_lock).
+static void queue_push(AheadQueue *q, Ahead *a, uint8_t phase_bit = 0) {
   if (q->n + 1 > q->cap) {
     int cap = q->cap ? q->cap * 2 : 256;
-    Ahead **next = (Ahead **)malloc((size_t)cap * sizeof *next);
+    AheadSlot *next = (AheadSlot *)malloc((size_t)cap * sizeof *next);
     for (int j = 0; j < q->n; j++) next[j] = q->at[(q->head + j) % q->cap];
     free(q->at);
     q->at = next;
     q->head = 0;
     q->cap = cap;
   }
-  q->at[(q->head + q->n++) % q->cap] = a;
+  AheadSlot s = {a, phase_bit};
+  q->at[(q->head + q->n++) % q->cap] = s;
   a->refs++;
 }
 
-// The first of `q`, taken out with its hold (under ahead_lock; `q` not empty).
-static Ahead *queue_pop(AheadQueue *q) {
-  Ahead *a = q->at[q->head];
+// The first slot of `q`, taken out with its hold (under ahead_lock; `q` not empty).
+static AheadSlot queue_pop(AheadQueue *q) {
+  AheadSlot s = q->at[q->head];
   q->head = (q->head + 1) % q->cap;
   q->n--;
-  return a;
+  return s;
+}
+
+// The slot at offset `off` from the head of `q` (0 <= off < q->n), taken out with its hold while preserving exact
+// order of all remaining items (under ahead_lock; `q` not empty; for small bounded `off` <= PAINT_LOOKAHEAD).
+static AheadSlot queue_pop_at(AheadQueue *q, int off) {
+  if (off <= 0) return queue_pop(q);
+  if (off >= q->n - 1) {
+    q->n--;
+    return q->at[(q->head + q->n) % q->cap];
+  }
+  AheadSlot s = q->at[(q->head + off) % q->cap];
+  for (int i = off; i > 0; i--) {
+    q->at[(q->head + i) % q->cap] = q->at[(q->head + i - 1) % q->cap];
+  }
+  q->head = (q->head + 1) % q->cap;
+  q->n--;
+  return s;
 }
 
 // A hold on `a` let go (under ahead_lock): whether it was the last, `a` to be freed (outside the lock).
@@ -1703,23 +1760,89 @@ static bool ahead_begin_phase(Ahead *a, int s) {
   return !drop_now;
 }
 
-static void ahead_finish_phase(Ahead *a, int s, bool built, Drawn d) {
+static void ahead_finish_phase_ex(Ahead *a, int s, bool built, Drawn d, bool unref, bool *free_out) {
   uint8_t bit = (uint8_t)(1 << s);
   EnterCriticalSection(&ahead_lock);
   a->drawing_mask &= (uint8_t)~bit;
   bool skipped = (a->skip_mask & bit) != 0;
   a->skip_mask &= (uint8_t)~bit;
   if (built && !a->dropped && !skipped) {
+    if (d.bounds.valid && !a->bounds.valid) a->bounds = d.bounds;
     a->drawn[s] = d;
     a->have_mask |= bit;
   } else {
     free(d.px);
   }
+  if (unref && free_out) *free_out = ahead_unref(a);
   LeaveCriticalSection(&ahead_lock);
 }
 
-// A thread drawing ahead (with a target of its own, on COM's multithreaded apartment): a glyph's first phase not begun,
-// the oldest asked, else the rest of a glyph's phases, each phase given to the frames' thread as it is drawn.
+static void ahead_finish_phase(Ahead *a, int s, bool built, Drawn d) {
+  ahead_finish_phase_ex(a, s, built, d, false, NULL);
+}
+
+// Claim the next work item under ahead_lock: ahead_paint first (exact phase_bit order), then ahead_first (FIFO outside
+// paint, or PAINT_LOOKAHEAD live items ahead of head while frame_paint is active), then ahead_rest when not in paint.
+// Returns true with *out_a / *out_claim / *out_prio set; returns false either with *out_free != NULL (caller must
+// release lock, call ahead_free(*out_free), re-acquire lock and retry) or *out_free == NULL (no claimable work now).
+static bool ahead_try_claim_locked(Ahead **out_a, uint8_t *out_claim, int *out_prio, Ahead **out_free) {
+  *out_free = NULL;
+  for (;;) {
+    AheadSlot slot = {};
+    uint8_t claim = 0;
+    int prio = THREAD_PRIORITY_BELOW_NORMAL;
+    if (ahead_paint.n > 0) {
+      slot = queue_pop(&ahead_paint);
+      claim = slot.a->dropped ? 0 : (uint8_t)(slot.a->want_mask & slot.a->paint_mask & slot.phase_bit);
+      prio = THREAD_PRIORITY_NORMAL;
+    } else if (ahead_first.n > 0) {
+      if (ahead_in_paint) {
+        while (ahead_first.n > 0) {
+          AheadSlot h = ahead_first.at[ahead_first.head];
+          if (h.a->dropped || (h.a->want_mask & h.a->first_mask & h.phase_bit) == 0) {
+            queue_pop(&ahead_first);
+            if (ahead_unref(h.a)) {
+              *out_free = h.a;
+              return false;
+            }
+            continue;
+          }
+          break;
+        }
+        if (ahead_first.n == 0) continue;
+      }
+      int off = (ahead_in_paint && ahead_first.n > PAINT_LOOKAHEAD) ? PAINT_LOOKAHEAD : 0;
+      slot = queue_pop_at(&ahead_first, off);
+      claim = slot.a->dropped ? 0 : (uint8_t)(slot.a->want_mask & slot.a->first_mask & slot.phase_bit);
+      prio = THREAD_PRIORITY_NORMAL;
+    } else if (!ahead_in_paint && ahead_rest.n > 0) {
+      slot = queue_pop(&ahead_rest);
+      claim = slot.a->dropped ? 0 : (uint8_t)(slot.a->want_mask & ~(slot.a->first_mask | slot.a->paint_mask));
+      prio = THREAD_PRIORITY_BELOW_NORMAL;
+    } else {
+      return false;
+    }
+    if (claim) {
+      slot.a->want_mask &= (uint8_t)~claim;
+      slot.a->first_mask &= (uint8_t)~claim;
+      slot.a->paint_mask &= (uint8_t)~claim;
+      slot.a->drawing_mask |= claim;
+      *out_a = slot.a;
+      *out_claim = claim;
+      *out_prio = prio;
+      return true;
+    }
+    if (ahead_unref(slot.a)) {
+      *out_free = slot.a;
+      return false;
+    }
+  }
+}
+
+// A thread drawing ahead (with a target of its own, on COM's multithreaded apartment): mid-paint visible block batches
+// first (ahead_paint), then layout first phases (ahead_first: oldest outside paint, or PAINT_LOOKAHEAD live items
+// ahead of head while frame_paint is actively rasterizing misses so workers avoid FIFO lockstep collisions without
+// jumping over visible glyphs to offscreen tail items), else remaining phases (ahead_rest) when not in paint.
 static DWORD WINAPI ahead_thread(void *) {
   CoInitializeEx(NULL, COINIT_MULTITHREADED);
   Target t = {};
@@ -1732,37 +1855,29 @@ static DWORD WINAPI ahead_thread(void *) {
     uint8_t claim = 0;
     int want_prio = THREAD_PRIORITY_BELOW_NORMAL;
     for (;;) {
-      while (ahead_first.n == 0 && ahead_rest.n == 0) SleepConditionVariableCS(&ahead_more, &ahead_lock, INFINITE);
-      if (ahead_first.n) {
-        a = queue_pop(&ahead_first);
-        uint8_t f = (uint8_t)(a->want_mask & a->first_mask);
-        claim = (uint8_t)(f & -f);
-        want_prio = THREAD_PRIORITY_NORMAL;
-      } else {
-        a = queue_pop(&ahead_rest);
-        claim = (uint8_t)(a->want_mask & ~a->first_mask);
-        want_prio = THREAD_PRIORITY_BELOW_NORMAL;
-      }
-      if (a->dropped) claim = 0;
-      if (claim) break;
-      // (nothing left of it to draw: its place in the queue let go)
-      if (ahead_unref(a)) {
+      Ahead *to_free = NULL;
+      if (ahead_try_claim_locked(&a, &claim, &want_prio, &to_free)) break;
+      if (to_free) {
         LeaveCriticalSection(&ahead_lock);
-        ahead_free(a);
+        ahead_free(to_free);
         EnterCriticalSection(&ahead_lock);
+        continue;
       }
+      SleepConditionVariableCS(&ahead_more, &ahead_lock, INFINITE);
     }
-    // (its place in the queue's hold this thread's while it draws)
-    a->want_mask &= (uint8_t)~claim;
-    a->first_mask &= (uint8_t)~claim;
-    a->drawing_mask |= claim;
+    ClusterBounds cb = a->bounds;
     LeaveCriticalSection(&ahead_lock);
     if (want_prio != cur_prio) {
       if (SetThreadPriority(GetCurrentThread(), want_prio) != 0) cur_prio = want_prio;
     }
     IDWriteTextLayout *l = t.d2d && t.wic ? layout_with(a->text, a->len, a->format, a->typography) : NULL;
-    ClusterBounds cb = a->bounds;
     if (l) measure_bounds(l, a->weight, &cb);
+    int last_s = -1;
+    for (int s = 0; s < SUB_COUNT; s++) {
+      if (claim & (1 << s)) last_s = s;
+    }
+    bool unreffed = false;
+    bool free_it = false;
     for (int s = 0; s < SUB_COUNT; s++) {
       uint8_t bit = (uint8_t)(1 << s);
       if (!(claim & bit)) continue;
@@ -1770,12 +1885,16 @@ static DWORD WINAPI ahead_thread(void *) {
       Drawn d = {};
       bool built = l != NULL;
       if (built) draw_cluster(l, &cb, a->scale, sub_dx(s) / a->scale, a->size, a->weight, &t, &d);
-      ahead_finish_phase(a, s, built, d);
+      bool do_unref = (s == last_s);
+      ahead_finish_phase_ex(a, s, built, d, do_unref, &free_it);
+      if (do_unref) unreffed = true;
     }
     if (l) l->Release();
-    EnterCriticalSection(&ahead_lock);
-    bool free_it = ahead_unref(a);
-    LeaveCriticalSection(&ahead_lock);
+    if (!unreffed) {
+      EnterCriticalSection(&ahead_lock);
+      free_it = ahead_unref(a);
+      LeaveCriticalSection(&ahead_lock);
+    }
     if (free_it) ahead_free(a);
   }
 }
@@ -1787,6 +1906,7 @@ static void ahead_drop(Ahead *a) {
   a->dropped = true;
   a->want_mask = 0;
   a->first_mask = 0;
+  a->paint_mask = 0;
   bool free_it = ahead_unref(a);
   LeaveCriticalSection(&ahead_lock);
   if (free_it) ahead_free(a);
@@ -1808,6 +1928,20 @@ static void order_clear_ptr(Ahead *a) {
 
 // Everything asked for let go: the faces or the scale changed, and what is drawn with them with it.
 static void ahead_forget(void) {
+  n_fg_pending = 0;
+  if (cap_fg_pending > 1024) {
+    free(fg_pending);
+    fg_pending = NULL;
+    cap_fg_pending = 0;
+  }
+  ahead_in_paint_local = false;
+  bool wake_rest = false;
+  if (ahead_started) {
+    EnterCriticalSection(&ahead_lock);
+    wake_rest = ahead_in_paint && ahead_rest.n > 0;
+    ahead_in_paint = false;
+    LeaveCriticalSection(&ahead_lock);
+  }
   for (int i = 0; i < n_entries; i++) entries[i].subs_queued = 0;
   for (int i = 0; i < order_n; i++) {
     int slot = (order_head + i) % order_cap;
@@ -1819,6 +1953,7 @@ static void ahead_forget(void) {
     ahead_drop(a);
   }
   order_n = order_head = 0;
+  if (wake_rest) WakeAllConditionVariable(&ahead_more);
 }
 
 // The oldest asked, let go with what of it is not begun, unless a thread draws a phase of it now; false when not. What
@@ -1855,6 +1990,7 @@ static bool drawn_ahead(int key, int sub, Drawn *d) {
     // (left out of what the threads draw, which pass over it where nothing is left)
     a->want_mask &= (uint8_t)~bit;
     a->first_mask &= (uint8_t)~bit;
+    a->paint_mask &= (uint8_t)~bit;
   } else if (a->drawing_mask & bit) {
     // (a worker thread — NORMAL for ahead_first, BELOW_NORMAL for ahead_rest — is drawing this phase: never stall the
     // frames' thread on it; mark skip_mask so the worker frees its bitmap when done and draw here immediately)
@@ -1880,6 +2016,7 @@ static void ahead_ensure_started(void) {
   ahead_started = 1;
   InitializeCriticalSection(&ahead_lock);
   InitializeConditionVariable(&ahead_more);
+  ahead_in_paint = ahead_in_paint_local;
 #ifndef MB_WIN_AHEAD_NO_THREADS
   // (a page's few hundred glyphs drawn in the time a frame or two takes, over the cores there are, the frames'
   // thread's left to it)
@@ -1898,7 +2035,7 @@ static void ahead_ensure_started(void) {
 
 // Glyph `k` asked of the threads ahead at the phases of `mask`, those of `first` before any other phase of any glyph,
 // where it is not asked already (and there is room): whether it was.
-static bool ahead_enqueue_one(int k, uint8_t mask, uint8_t first) {
+static bool ahead_enqueue_one(int k, uint8_t mask, uint8_t first, bool paint_prio = false) {
   if (k < 0 || k >= n_entries || mask == 0) return false;
   ahead_ensure_started();
   if (ahead_of_cap <= k) {
@@ -1939,8 +2076,10 @@ static bool ahead_enqueue_one(int k, uint8_t mask, uint8_t first) {
   a->size = e->size;
   a->weight = e->weight;
   a->bounds = e->bounds;
+  uint8_t prio = (uint8_t)(first & mask);
   a->want_mask = mask;
-  a->first_mask = (uint8_t)(first & mask);
+  a->paint_mask = paint_prio ? prio : 0;
+  a->first_mask = paint_prio ? 0 : prio;
   // (the frames' thread's hold, till it lets go of it)
   a->refs = 1;
   a->order_slot = -1;
@@ -1948,18 +2087,21 @@ static bool ahead_enqueue_one(int k, uint8_t mask, uint8_t first) {
   int slot = (order_head + order_n++) % order_cap;
   ahead_order[slot] = a;
   a->order_slot = slot;
+  AheadQueue *first_q = paint_prio ? &ahead_paint : &ahead_first;
+  uint8_t q_mask = paint_prio ? a->paint_mask : a->first_mask;
   EnterCriticalSection(&ahead_lock);
   for (int s = 0; s < SUB_COUNT; s++) {
-    if (a->first_mask & (1 << s)) queue_push(&ahead_first, a);
+    uint8_t bit = (uint8_t)(1 << s);
+    if (q_mask & bit) queue_push(first_q, a, bit);
   }
-  if (a->want_mask & ~a->first_mask) queue_push(&ahead_rest, a);
+  if (a->want_mask & ~(a->first_mask | a->paint_mask)) queue_push(&ahead_rest, a, 0);
   LeaveCriticalSection(&ahead_lock);
   return true;
 }
 
 // Glyph `k` asked of the threads ahead at `mask` (with `first` prioritized): adds phases to an existing Ahead if one is
 // already tracked for `k`, else creates a new one.
-static bool ahead_enqueue_phases(int k, uint8_t mask, uint8_t first) {
+static bool ahead_enqueue_phases(int k, uint8_t mask, uint8_t first, bool paint_prio = false) {
   if (k < 0 || k >= n_entries || mask == 0) return false;
   ahead_ensure_started();
   if (ahead_of_cap <= k) {
@@ -1979,32 +2121,61 @@ static bool ahead_enqueue_phases(int k, uint8_t mask, uint8_t first) {
         a->skip_mask &= (uint8_t)~unskip;
       }
       uint8_t add = (uint8_t)(mask & ~(a->want_mask | a->drawing_mask | a->have_mask));
-      if (add) {
-        a->want_mask |= add;
-        entries[k].subs_queued |= add;
-        uint8_t add_first = (uint8_t)(first & add);
-        if (add_first) {
-          a->first_mask |= add_first;
-          for (int s = 0; s < SUB_COUNT; s++) {
-            if (add_first & (1 << s)) queue_push(&ahead_first, a);
+      if (paint_prio) {
+        if (add) {
+          a->want_mask |= add;
+          entries[k].subs_queued |= add;
+          uint8_t add_paint = (uint8_t)(first & add);
+          if (add_paint) {
+            a->paint_mask |= add_paint;
+            for (int s = 0; s < SUB_COUNT; s++) {
+              uint8_t bit = (uint8_t)(1 << s);
+              if (add_paint & bit) queue_push(&ahead_paint, a, bit);
+            }
           }
+          if (add & ~add_paint) queue_push(&ahead_rest, a, 0);
+          queued = true;
         }
-        if (add & ~add_first) queue_push(&ahead_rest, a);
-        queued = true;
-      }
-      uint8_t promote = (uint8_t)(first & a->want_mask & ~a->first_mask);
-      if (promote) {
-        a->first_mask |= promote;
-        for (int s = 0; s < SUB_COUNT; s++) {
-          if (promote & (1 << s)) queue_push(&ahead_first, a);
+        uint8_t promote_paint = (uint8_t)(first & a->want_mask & ~a->paint_mask);
+        if (promote_paint) {
+          a->paint_mask |= promote_paint;
+          a->first_mask &= (uint8_t)~promote_paint;
+          for (int s = 0; s < SUB_COUNT; s++) {
+            uint8_t bit = (uint8_t)(1 << s);
+            if (promote_paint & bit) queue_push(&ahead_paint, a, bit);
+          }
+          queued = true;
         }
-        queued = true;
+      } else {
+        if (add) {
+          a->want_mask |= add;
+          entries[k].subs_queued |= add;
+          uint8_t add_first = (uint8_t)(first & add);
+          if (add_first) {
+            a->first_mask |= add_first;
+            for (int s = 0; s < SUB_COUNT; s++) {
+              uint8_t bit = (uint8_t)(1 << s);
+              if (add_first & bit) queue_push(&ahead_first, a, bit);
+            }
+          }
+          if (add & ~add_first) queue_push(&ahead_rest, a, 0);
+          queued = true;
+        }
+        uint8_t promote_first = (uint8_t)(first & a->want_mask & ~(a->first_mask | a->paint_mask));
+        if (promote_first) {
+          a->first_mask |= promote_first;
+          for (int s = 0; s < SUB_COUNT; s++) {
+            uint8_t bit = (uint8_t)(1 << s);
+            if (promote_first & bit) queue_push(&ahead_first, a, bit);
+          }
+          queued = true;
+        }
       }
     }
     LeaveCriticalSection(&ahead_lock);
     return queued;
   }
-  return ahead_enqueue_one(k, mask, first);
+  return ahead_enqueue_one(k, mask, first, paint_prio);
 }
 
 // The glyphs of keys[0..n) (each with the phase to draw first: bits 26..27, where its line put it) to draw ahead at
@@ -2012,9 +2183,23 @@ static bool ahead_enqueue_phases(int k, uint8_t mask, uint8_t first) {
 // requested at a second distinct phase (horizontal subpixel motion).
 extern "C" void mb_host_glyphs_ahead(int32_t *keys, int32_t n) {
   if (n <= 0 || !dw) return;
+  if (!ahead_in_paint_local) {
+    for (int32_t i = 0; i < n; i++) {
+      if (keys[i] >= 0 && (keys[i] & MB_AHEAD_PAINT_BIT) != 0) {
+        ahead_in_paint_local = true;
+        if (ahead_started) {
+          EnterCriticalSection(&ahead_lock);
+          ahead_in_paint = true;
+          LeaveCriticalSection(&ahead_lock);
+        }
+        break;
+      }
+    }
+  }
   int asked = 0;
   for (int32_t i = 0; i < n; i++) {
     if (keys[i] < 0) continue;
+    bool paint_prio = ahead_in_paint_local || ((keys[i] & MB_AHEAD_PAINT_BIT) != 0);
     int k = keys[i] & 0x03FFFFFF;
     int sub = (keys[i] >> 26) & 3;
     if (k >= n_entries) continue;
@@ -2022,15 +2207,43 @@ extern "C" void mb_host_glyphs_ahead(int32_t *keys, int32_t n) {
     uint8_t prev = entries[k].subs_queued;
     bool moved = prev != 0 && (prev & bit) == 0;
     uint8_t want = moved ? (uint8_t)(SUB_ALL & ~prev) : bit;
-    if (ahead_enqueue_phases(k, want, bit)) asked++;
+    if (ahead_enqueue_phases(k, want, bit, paint_prio)) asked++;
   }
   if (asked) WakeAllConditionVariable(&ahead_more);
 }
 
+// Flush deferred remaining-phase prewarm keys recorded during foreground rasterize() misses and resume ahead_rest
+// once frame_paint completes (called at the start of mb_render_present_opts).
+extern "C" void mb_text_flush_ahead(void) {
+  int asked = 0;
+  if (dw && n_fg_pending > 0) {
+    for (int i = 0; i < n_fg_pending; i++) {
+      int k = fg_pending[i];
+      if (k < 0 || k >= n_entries) continue;
+      uint8_t rem = (uint8_t)(SUB_ALL & ~entries[k].subs_queued);
+      if (rem && ahead_enqueue_phases(k, rem, 0)) asked++;
+    }
+    n_fg_pending = 0;
+  } else {
+    n_fg_pending = 0;
+  }
+  bool wake_rest = false;
+  if (ahead_in_paint_local) {
+    ahead_in_paint_local = false;
+    if (ahead_started) {
+      EnterCriticalSection(&ahead_lock);
+      ahead_in_paint = false;
+      wake_rest = (ahead_rest.n > 0);
+      LeaveCriticalSection(&ahead_lock);
+    }
+  }
+  if (asked > 0 || wake_rest) WakeAllConditionVariable(&ahead_more);
+}
+
 // Glyph `full_key` drawn in white, a pixel round its bounds: its box (in its entry) and its picture, held for
-// mb_host_glyph_put (where it goes in the atlas is MoonBit's: hostapi's atlas.mbt). From what was drawn ahead of it
-// when ready, else drawn here using cached cluster bounds and layout; remaining subpixel phases are queued ahead only
-// once this glyph is actually requested at a second distinct phase.
+// mb_host_glyph_put (where it goes in the atlas is managed by hostapi). From what was drawn ahead of it
+// when ready, else drawn here using cached cluster bounds and layout; remaining subpixel phases are deferred into
+// fg_pending and flushed once per frame by mb_text_flush_ahead so workers do not contend on ahead_rest mid-paint.
 static void rasterize(int full_key) {
   int key = full_key & 0x03FFFFFF;
   int sub = (full_key >> 26) & 7;
@@ -2044,6 +2257,14 @@ static void rasterize(int full_key) {
   glyph_entry *e = &entries[key];
   bool moved = e->subs_queued != 0 && (e->subs_queued & bit) == 0;
   if (!drawn_ahead(key, sub, &d)) {
+    if (!ahead_in_paint_local) {
+      ahead_in_paint_local = true;
+      if (ahead_started) {
+        EnterCriticalSection(&ahead_lock);
+        ahead_in_paint = true;
+        LeaveCriticalSection(&ahead_lock);
+      }
+    }
     IDWriteTextLayout *l = main_layout_for(key);
     measure_bounds(l, e->weight, &e->bounds);
     draw_cluster(l, &e->bounds, text_scale, sub_dx(sub) / text_scale, e->size, e->weight, &main_target, &d);
@@ -2053,7 +2274,7 @@ static void rasterize(int full_key) {
   e->subs_queued |= bit;
   if (moved) {
     uint8_t rem = (uint8_t)(SUB_ALL & ~e->subs_queued);
-    if (rem && ahead_enqueue_phases(key, rem, 0)) WakeAllConditionVariable(&ahead_more);
+    if (rem) fg_pending_push(key);
   }
   if (d.px) {
     held_key = full_key;

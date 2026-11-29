@@ -242,6 +242,7 @@ fn glyphs_forget() -> Unit {
   if !glyphs_ahead_laid_bases.is_empty() {
     glyphs_ahead_laid_bases.clear()
   }
+  paint_ahead_clear()
   // (the atlases' pages kept: a frame that drew more than a page drew it all, and draws it again; as many as the host
   // has, one where it made its atlas anew)
   for a in [text_cache.atlas, text_cache.colour_atlas] {
@@ -1958,6 +1959,60 @@ fn laid_ahead(keys : Array[Int], x : (Int) -> Double) -> Bool {
 /// so `glyphs_ahead` does not re-dispatch them at phase 0 from `text_cache.fresh`.
 // kept across runs: emptied as each frame hands them on (glyphs_ahead) and with the glyphs (glyphs_forget)
 // moved to 00_init_order.pion: glyphs_ahead_laid_bases
+// moved to 00_init_order.pion: paint_ahead_asked
+// moved to 00_init_order.pion: paint_ahead_buf
+// moved to 00_init_order.pion: paint_ahead_min_batch
+
+///|
+/// Whether mid-paint batch glyph prewarming is active on the current host: enabled only on Windows
+/// (`hostapi::platform() == 3`), where `win_text.cpp` pairs mid-paint batches with lookahead/paint-priority workers
+/// and deferred `fg_pending` without contending with Apple's GCD/CoreText `ahead_rest_q` or no-op Linux hosts.
+fn paint_ahead_able() -> Bool {
+  words_ahead_able() && hostapi::platform() == 3
+}
+
+///|
+fn paint_ahead_clear() -> Unit {
+  if !paint_ahead_asked.is_empty() {
+    paint_ahead_asked.clear()
+  }
+  if !paint_ahead_buf.is_empty() {
+    paint_ahead_buf.clear()
+  }
+}
+
+///|
+fn paint_ahead_note(key : Int) -> Unit {
+  paint_ahead_asked.set(key, true)
+}
+
+///|
+fn paint_ahead_push(key : Int) -> Unit {
+  if key >= 0 && !text_cache.glyphs.contains(key) && !paint_ahead_asked.contains(key) {
+    paint_ahead_asked.set(key, true)
+    paint_ahead_buf.push(key)
+  }
+}
+
+///|
+fn paint_ahead_flush() -> Unit {
+  let n = paint_ahead_buf.length()
+  if n == 0 {
+    return
+  }
+  if n >= paint_ahead_min_batch {
+    // Dispatch in reverse block order so background workers popping from the front of the batch meet the UI thread's
+    // forward paint scan in the middle without lockstep collision from glyph 0.
+    let keys = FixedArray::makei(n, fn(i : Int) { paint_ahead_buf[n - 1 - i] | paint_ahead_prio_bit })
+    paint_ahead_buf.clear()
+    h_glyphs_ahead(keys, n)
+  } else {
+    for i in 0..<n {
+      paint_ahead_asked.remove(paint_ahead_buf[i])
+    }
+    paint_ahead_buf.clear()
+  }
+}
 
 ///|
 /// Flush only `glyphs_laid` to the host mid-layout without touching `text_cache.fresh`, so glyphs shaped for later
@@ -1967,6 +2022,7 @@ fn glyphs_laid_flush() -> Unit {
   if laid.is_empty() {
     return
   }
+  let track = paint_ahead_able()
   let keys = FixedArray::make(laid.length(), 0)
   let mut n = 0
   for k in laid {
@@ -1974,6 +2030,9 @@ fn glyphs_laid_flush() -> Unit {
     if !glyphs_ahead_laid_keys.contains(k) && !text_cache.glyphs.contains(k) {
       glyphs_ahead_laid_keys.set(k, true)
       glyphs_ahead_laid_bases.set(base, true)
+      if track {
+        paint_ahead_note(k)
+      }
       keys[n] = k
       n = n + 1
     }
@@ -2004,6 +2063,7 @@ fn glyphs_ahead() -> Unit {
     }
     return
   }
+  let track = paint_ahead_able()
   let keys = FixedArray::make(fresh.length() + laid.length(), 0)
   let mut n = 0
   // (each key once; a glyph laid out at a phase not asked again at phase 0 for having been shaped)
@@ -2013,6 +2073,9 @@ fn glyphs_ahead() -> Unit {
     if !glyphs_ahead_laid_keys.contains(k) && !asked.contains(k) && !text_cache.glyphs.contains(k) {
       asked.set(k, true)
       asked.set(base | (1 << 30), true)
+      if track {
+        paint_ahead_note(k)
+      }
       keys[n] = k
       n = n + 1
     }
@@ -2020,6 +2083,9 @@ fn glyphs_ahead() -> Unit {
   for k in fresh {
     if !asked.contains(k | (1 << 30)) && !glyphs_ahead_laid_bases.contains(k) && !glyph_drawn_any_sub(k) {
       asked.set(k | (1 << 30), true)
+      if track {
+        paint_ahead_note(k)
+      }
       keys[n] = k
       n = n + 1
     }

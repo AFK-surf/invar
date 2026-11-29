@@ -3241,6 +3241,16 @@ let glyphs_ahead_laid_keys : mbt_compat::OrderedMap[Int, Bool] = mbt_compat::ord
 // origin: text.pion:2061:1:48:67
 let glyphs_ahead_laid_bases : mbt_compat::OrderedMap[Int, Bool] = mbt_compat::ordered_map_new()
 
+let paint_ahead_asked : mbt_compat::OrderedMap[Int, Bool] = mbt_compat::ordered_map_new()
+
+let paint_ahead_buf : Array[Int] = []
+
+let paint_ahead_min_batch : Int = 4
+
+let paint_ahead_prio_bit : Int = 1 << 29
+
+let fake_ahead_paint_count : mbt_compat::Ref[Int] = mbt_compat::ref_new(0)
+
 // origin: text.pion:2144:1:24:24
 let no_glyph : Glyph = Glyph::{
   u: 0.0,
