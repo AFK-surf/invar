@@ -15,6 +15,7 @@
 //   - rooms.pion: over_all_of layer check, interior-clipped target recovery, window-edge slack guard
 //   - editor.pion / tree_field.pion: pure read-only Field::focused()
 //   - hostcall.pion / image.pion: outside_event_woke guard, single image_info poll on load, skip poll when looks_ref_pass
+//   - shot.pion: optional dpi parameter on take_picture / Ctx::take_shot embedding PNG pHYs via pixels::png_with_dpi
 //   - fake_host.pion: async: image default size/state, empty src skip
 
 import "hostapi"

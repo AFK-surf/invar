@@ -179,6 +179,14 @@ INVAR_EXT_GUARDS = {
         "// INVAR-EXT: skip NoWrap column pre-pass reuse when rows_grid snaps hypothetical heights",
         "rows_g <= 0.0 &&",
     ],
+    "packages/ui/src/shot.pion": [
+        "// INVAR-EXT: embed PNG pHYs DPI metadata when dpi > 0",
+        "pixels::png_with_dpi",
+    ],
+    "packages/motion/src/way.pion": [
+        "// INVAR-EXT: sample reduced_motion untracked in imperative Way::go",
+        "signals::untracked(ui::reduced_motion)",
+    ],
     "packages/view/src/perf_aux.pion": [
         "// INVAR-EXT: reserve epoch 0 for unset stamps and clear stamp arrays on rollover",
         "fn bump_ox_epoch(aux : PerfAux) -> Unit",

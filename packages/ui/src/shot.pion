@@ -25,6 +25,7 @@ pub struct Shot {
   priv asked : Int
   priv since : Double
   priv scale : Double
+  priv dpi : Double
   priv mut layer : Int
   priv mut node : Int
   priv mut inst : FixedArray[Double]
@@ -101,8 +102,9 @@ struct ShotTree {
 /// made now, laid out at each frame till the picture is taken (its words and pictures as the window's tree's are, at
 /// the shot's pixels a point), painted apart (Ctx::tree_shot_paint), let go as it is told. Taken again under the same
 /// `key` while it is, it begins again (the one before let go untold).
-pub fn take_picture(key : String, w : Double, make : (view::View) -> Unit, done : (Option[Bytes]) -> Unit, scale? : Double) -> Unit {
+pub fn take_picture(key : String, w : Double, make : (view::View) -> Unit, done : (Option[Bytes]) -> Unit, scale? : Double, dpi? : Double) -> Unit {
   let scale = match scale { Some(__mbt_v) => __mbt_v, None => 0.0 }
+  let dpi = match dpi { Some(__mbt_v) => __mbt_v, None => 0.0 }
 
   let c = g()
   let id = shot_id(key)
@@ -181,6 +183,7 @@ pub fn take_picture(key : String, w : Double, make : (view::View) -> Unit, done 
     asked: c.frame_no,
     since: c.clock,
     scale: scale,
+    dpi: dpi,
     layer: -1,
     node: -1,
     inst: FixedArray::make(0, 0.0),
@@ -228,8 +231,9 @@ fn Ctx::shots_let_go(self : Ctx) -> Unit {
 /// read what it draws back. `scale`: its pixels a point, the same on any screen (a picture to share as sharp from a
 /// screen of one pixel a point as from one of three); the window's where not said. Taken again while it is being
 /// taken, it begins again (only the later told).
-pub fn Ctx::take_shot(self : Ctx, key : String, done : (Option[Bytes]) -> Unit, scale? : Double) -> Unit {
+pub fn Ctx::take_shot(self : Ctx, key : String, done : (Option[Bytes]) -> Unit, scale? : Double, dpi? : Double) -> Unit {
   let scale = match scale { Some(__mbt_v) => __mbt_v, None => 0.0 }
+  let dpi = match dpi { Some(__mbt_v) => __mbt_v, None => 0.0 }
 
   match self.shots.get(shot_id(key)) {
     Option::Some(__mbt_sp_137) if (match __mbt_sp_137.tree { Some(st) => true, _ => false }) => match __mbt_sp_137.tree { Some(st) => st.tree.dispose(), _ => panic("unreachable") }
@@ -240,6 +244,7 @@ pub fn Ctx::take_shot(self : Ctx, key : String, done : (Option[Bytes]) -> Unit, 
     asked: self.frame_no,
     since: self.clock,
     scale: scale,
+    dpi: dpi,
     layer: -1,
     node: -1,
     inst: FixedArray::make(0, 0.0),
@@ -458,7 +463,9 @@ fn Ctx::shot_png(self : Ctx, s : Shot) -> Option[Bytes] {
     png.add(out, band)
     taken = taken + band
   }
-  Some(png.end())
+  // INVAR-EXT: embed PNG pHYs DPI metadata when dpi > 0
+  let raw = png.end()
+  Some(if s.dpi > 0.0 { pixels::png_with_dpi(raw, s.dpi) } else { raw })
 }
 
 ///|

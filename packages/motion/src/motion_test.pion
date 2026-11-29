@@ -499,3 +499,30 @@ test "derive_debug_repr_motion_text_morph_and_view_role" {
   debug_assert(morph_s.contains("from: Some(0.5)"), "TextMorph debug repr must include from: " + morph_s)
   debug_assert(morph_s == mbt_compat::mbt_debug_render(morph.__mbt_debug_repr()), "TextMorph::__mbt_debug_repr must be deterministic")
 }
+
+test "way_go_in_box_constructor_respects_reduced_motion_without_untracked_read_fault" {
+  ui::set_reduced_motion(Some(false))
+  let way_normal = NodeWay::new(0.0)
+  let t1 = ui::Tester::tree(fn(root : view::View) {
+    let _ = root.box(loc="motion_test:normal", fn(v) {
+      way_normal.go_from(v, 0.0, 1.0, tween(150.0, ease=ui::Ease::Out))
+      let _ = v.alpha(view::Live::By(fn() { way_normal.shown(v) }))
+    })
+  }, w=200.0, h=100.0, untracked_read_held=true)
+  t1.frame(ms=16.0)
+  debug_assert(way_normal.ends_at() > 0.0, "Way::go starts animation when reduced_motion is false")
+  t1.dispose()
+
+  ui::set_reduced_motion(Some(true))
+  let way_still = NodeWay::new(0.0)
+  let t2 = ui::Tester::tree(fn(root : view::View) {
+    let _ = root.box(loc="motion_test:still", fn(v) {
+      way_still.go_from(v, 0.0, 1.0, tween(150.0, ease=ui::Ease::Out))
+      let _ = v.alpha(view::Live::By(fn() { way_still.shown(v) }))
+    })
+  }, w=200.0, h=100.0, untracked_read_held=true)
+  t2.frame(ms=16.0)
+  debug_assert(way_still.ends_at() < 0.0, "Way::go snaps immediately when reduced_motion is true")
+  t2.dispose()
+  ui::set_reduced_motion(Some(false))
+}
