@@ -101,8 +101,8 @@ fn Ctx::emit_bone_text(self : Ctx, tl : TextLayout, ox : Double, oy : Double, dx
     if first < 0 {
       continue
     }
-    let x = ox + dx(l) + s.pad
-    self.emit_bone_line(x + tl.xs[first], x + tl.xs[last] + s.adv[last] - 2.0 * s.pad, top, tl.line_h, size, color, alpha)
+    let x = ox + dx(l)
+    self.emit_bone_line(x + tl.pen_x(first), x + tl.xs[last] + s.adv[last] - s.pad, top, tl.line_h, size, color, alpha)
   }
   if rec_whole.v {
     rec_line(self.ninst, 0.0, -1.0)

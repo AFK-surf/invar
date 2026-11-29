@@ -1,0 +1,328 @@
+// Regression tests for opening-bracket chws pen shift, paragraph-wide CJK line height,
+// 3-slot plain text layout LRU cache, rich geometry reuse, midpoint cache thinning,
+// zero-alloc balance line counting, and ellipsized fast paths.
+
+fn opt_kept_rich(runs : Array[text::Run]) -> Rich {
+  Rich::{
+    runs: runs,
+    size: 10.0,
+    weight: 400,
+    color: 0xFF000000L,
+    line: 0.0,
+    trim: false,
+    wrap: true,
+    link_color: 0xFF0000FFL,
+    pressed_bg: 0L,
+    code_color: 0L,
+    code_bg: 0L,
+    code_scale: 1.0,
+    spacing: 0.0,
+    base: 0,
+    select: false,
+    max_lines: 0,
+    faces: 0,
+    shaped_in: words_shaped_in.get(),
+    cjk_override: Option::None,
+    code_cjk_override: Option::None,
+  }
+}
+
+fn opt_spaced_view(words : String) -> Tester {
+  Tester::new(
+    fn(c : Ctx) {
+      c.column(align=Align::AStart, fn() {
+        if words != "" {
+          c.text(words, size=16.0) |> ignore
+        }
+      }) |> ignore
+    },
+    w=600.0,
+    h=100.0,
+  )
+}
+
+fn opt_spaced_here() -> Unit {
+  let t = opt_spaced_view("")
+  t.words_spaced_here()
+}
+
+fn opt_glyph_xs(t : Tester) -> Array[Double] {
+  ignore(t)
+  let c = g()
+  let xs : Array[Double] = []
+  for k in 0..<c.ninst {
+    let b = k * inst_size
+    if c.inst[b + 5] == 1.0 {
+      xs.push(c.inst[b])
+    }
+  }
+  xs
+}
+
+fn opt_expected_phased_keys(keys : Array[Int], x : (Int) -> Double, ox : Double, sc : Double, z : Double) -> Array[Int] {
+  let out : Array[Int] = []
+  let seen : mbt_compat::OrderedMap[Int, Bool] = mbt_compat::ordered_map_new()
+  for c, k in keys {
+    if k >= 0 {
+      let pk = glyph_sub_at(k, ox + x(c), sc, z)
+      if !seen.contains(pk) && !text_cache.glyphs.contains(pk) {
+        seen.set(pk, true)
+        out.push(pk)
+      }
+    }
+  }
+  out
+}
+
+fn opt_dbl_arr_eq(a : Array[Double], b : Array[Double]) -> Bool {
+  if a.length() != b.length() {
+    return false
+  }
+  for i in 0..<a.length() {
+    if (a[i] - b[i]).abs() > 1.0e-6 {
+      return false
+    }
+  }
+  true
+}
+
+fn opt_int_arr_eq(a : Array[Int], b : Array[Int]) -> Bool {
+  if a.length() != b.length() {
+    return false
+  }
+  for i in 0..<a.length() {
+    if a[i] != b[i] {
+      return false
+    }
+  }
+  true
+}
+
+test "opening brackets keep ink, carets and selection in the same cells" {
+  let cases : Array[(String, Array[Double], Array[Double])] = [
+    ("\u{300A}\u{300C}\u{4E66}", [16.0, 8.0, 16.0], [0.0, 8.0, 24.0]),
+    ("\u{300A}\u{300C}\u{300E}\u{4E66}", [16.0, 8.0, 8.0, 16.0], [0.0, 8.0, 16.0, 32.0]),
+  ]
+  for item in cases {
+    let (words, advances, pens) = item
+    let t = opt_spaced_view(words)
+    t.words_spaced_here()
+    t.draw()
+    debug_assert(opt_dbl_arr_eq(opt_glyph_xs(t), pens), "plain glyph xs mismatch")
+    let tl = layout_text(words, 16.0, 400, 200.0, true)
+    debug_assert(opt_dbl_arr_eq(tl.shaped.adv, advances), "shaped advances mismatch")
+    let (cx, cl) = tl.caret(1)
+    debug_assert((cx - 16.0).abs() < 1.0e-6 && cl == 0, "caret after first opening bracket mismatch")
+    debug_assert(tl.offset_at(7.0, 8.0) == 0, "offset_at(7.0) mismatch")
+    debug_assert(tl.offset_at(12.0, 8.0) == 1, "offset_at(12.0) mismatch")
+    let r = Rich::{ ..opt_kept_rich([text::plain(words)]), size: 16.0 }
+    let lay = layout_rich(r, 200.0)
+    debug_assert(opt_dbl_arr_eq(lay.adv, advances), "rich advances mismatch")
+    debug_assert((lay.rects(0, 1)[0].2 - 16.0).abs() < 1.0e-6, "rich first bracket rect width mismatch")
+    debug_assert(opt_dbl_arr_eq(lay.pre, rich_prep(r, one=false).pre), "rich one vs multi pre mismatch")
+    for c, pen in pens {
+      debug_assert((lay.xs[c] + lay.pre[c] - pen).abs() < 1.0e-6, "rich pen position mismatch")
+    }
+  }
+}
+
+test "full-width punctuation chws spacing keeps second opening bracket reduced" {
+  opt_spaced_here()
+  let a1 = shape("\u{8BF4}\u{FF1A}\u{300C}\u{597D}\u{FF09}\u{3002}", 16.0, 400).adv
+  debug_assert(opt_dbl_arr_eq(a1, [16.0, 8.0, 16.0, 16.0, 8.0, 16.0]), "mixed full-width punct advances mismatch")
+  let a2 = shape("\u{300A}\u{300C}\u{4E66}", 16.0, 400).adv
+  debug_assert(opt_dbl_arr_eq(a2, [16.0, 8.0, 16.0]), "two opening brackets advances mismatch")
+  let a3 = shape("\u{FF08}\u{FF09}", 16.0, 400).adv
+  debug_assert(opt_dbl_arr_eq(a3, [16.0, 16.0]), "open-close pair advances mismatch")
+}
+
+test "mixed lines keep the paragraph's fallback ascent when only Latin fits on the first line" {
+  let _ = Tester::new(
+    fn(_) { () },
+    w=400.0,
+    h=100.0,
+    text="{\"m\":[14,400,0],\"r\":[10,3,17,17,5,0]}",
+  )
+  let words = "Hello world \u{6B22}\u{8FCE}"
+  let wide = layout_text(words, 14.0, 400, 400.0, true)
+  let narrow = layout_text(words, 14.0, 400, 90.0, true)
+  debug_assert(wide.line_start.length() == 1, "wide should be 1 line")
+  debug_assert(opt_int_arr_eq(narrow.line_start, [0, 12]), "narrow line_start mismatch")
+  debug_assert((wide.ascent - 17.0).abs() < 1.0e-6, "wide ascent mismatch")
+  debug_assert((narrow.ascent - wide.ascent).abs() < 1.0e-6, "narrow ascent should match wide")
+  debug_assert((narrow.line_h - wide.line_h).abs() < 1.0e-6, "narrow line_h should match wide")
+}
+
+test "counting lines during balance matches laying out every probe" {
+  opt_spaced_here()
+  let samples : Array[String] = [
+    "abcdef ghijkl mnop q",
+    "\u{6211}\u{8BFB}\u{300A}\u{300C}\u{4E66}\u{300D}\u{300B}\u{7136}\u{540E}\u{518D}\u{8BFB}\u{4E00}\u{6B21}\u{3002}",
+    "Hello \u{6B22}\u{8FCE} abc   def \u{4F60}\u{597D}",
+    "one\r\ntwo three four\n\n",
+    "longwordwithoutbreaks",
+    "\u{0645}\u{0631}\u{062D}\u{0628}\u{0627} hello \u{4E16}\u{754C}",
+  ]
+  let widths : Array[Double] = [36.0, 59.5, 74.0, 111.0]
+  for words in samples {
+    for width in widths {
+      let laid = fn(w : Double) { layout_text(words, 12.0, 400, w, true) }
+      let greedy = laid(width)
+      let mut best = greedy
+      let lines = greedy.line_start.length()
+      if lines >= 2 {
+        let mut lo = greedy.w / lines.to_double()
+        let mut hi = greedy.w
+        for _ in 0..<balance_steps {
+          let mid = (lo + hi) / 2.0
+          let probe = laid(mid)
+          if probe.line_start.length() == lines {
+            hi = mid
+            best = probe
+          } else {
+            lo = mid
+          }
+          if hi - lo < 0.5 {
+            break
+          }
+        }
+      }
+      greedy.shaped.clear_lays()
+      let got = layout_words(words, 12.0, 400, width, true, balance=true, line=0.0, spacing=0.0, style=0)
+      debug_assert(opt_int_arr_eq(got.line_start, best.line_start), "balanced line_start mismatch")
+      debug_assert(opt_int_arr_eq(got.line_end, best.line_end), "balanced line_end mismatch")
+      debug_assert(opt_dbl_arr_eq(got.line_w, best.line_w), "balanced line_w mismatch")
+      debug_assert(opt_dbl_arr_eq(got.xs, best.xs), "balanced xs mismatch")
+      debug_assert((got.w - best.w).abs() < 1.0e-6 && (got.h - best.h).abs() < 1.0e-6, "balanced size mismatch")
+    }
+  }
+}
+
+test "three plain layouts stay cached and a hit moves ahead of the least recently used" {
+  opt_spaced_here()
+  let laid = fn(w : Double) { layout_text("abcdefghijklmno", 10.0, 400, w, true) }
+  let wide = laid(80.0)
+  let medium = laid(40.0)
+  let narrow = laid(25.0)
+  debug_assert(physical_equal(wide, laid(80.0)), "wide should stay cached")
+  let _ = laid(15.0)
+  debug_assert(physical_equal(wide, laid(80.0)), "recently hit wide should stay cached")
+  debug_assert(physical_equal(narrow, laid(25.0)), "narrow should stay cached")
+  debug_assert(!physical_equal(medium, laid(40.0)), "LRU medium should have been evicted")
+  clear_shapes()
+  debug_assert(wide.shaped.lays.is_empty(), "clear_shapes should release lays")
+}
+
+test "cache thinning drops old frames while keeping recent and current entries" {
+  opt_spaced_here()
+  let oldest = layout_text("old", 10.0, 400, 100.0, false)
+  let old = rich_kept_of(opt_kept_rich([text::plain("old")]))
+  text_frame()
+  let recent = rich_kept_of(opt_kept_rich([text::plain("recent")]))
+  let recent_shape = shape("recent", 10.0, 400)
+  text_frame()
+  let now = rich_kept_of(opt_kept_rich([text::plain("now")]))
+  rich_kept_thin()
+  shapes_thin()
+  debug_assert(oldest.shaped.lays.is_empty(), "oldest shape lays should be cleared on eviction")
+  debug_assert(physical_equal(shape("recent", 10.0, 400), recent_shape), "recent shape should be kept")
+  debug_assert(physical_equal(rich_kept_of(recent.r), recent), "recent rich entry should be kept")
+  debug_assert(physical_equal(rich_kept_of(now.r), now), "current-frame rich entry should be kept")
+  debug_assert(!physical_equal(rich_kept_of(old.r), old), "old rich entry should be evicted")
+}
+
+test "rich layout reuses geometry across paint changes and invalidates on geometry or opentype changes" {
+  let _ = Tester::new(fn(_) { () }, w=300.0, h=300.0)
+  rich_kept.clear()
+  let base_runs = [text::plain("one two "), text::bold("three"), text::plain(" four five six")]
+  let a = layout_rich(opt_kept_rich(base_runs), 200.0)
+  let painted = text::Run::{ ..text::bold("three"), color: 1L, link: "elsewhere", underline: true, strike: true }
+  let r = opt_kept_rich([text::plain("one two "), painted, text::plain(" four five six")])
+  debug_assert(physical_equal(layout_rich(r, 200.0), a), "paint-only changes should reuse rich layout")
+  let grounded = Rich::{ ..r, runs: [text::code("three")], code_bg: 1L }
+  let with_room = layout_rich(grounded, 200.0)
+  debug_assert(physical_equal(layout_rich(Rich::{ ..grounded, code_bg: 2L }, 200.0), with_room), "non-zero code_bg change should reuse layout")
+  debug_assert(layout_rich(Rich::{ ..grounded, code_bg: 0L }, 200.0).w < with_room.w, "removing code_bg should shrink layout width")
+  // OpenType shaping fields on Run must also affect rich_geom_eq (even on hash collision)
+  let tab_off = opt_kept_rich([text::span("1234", tabular=Some(false))])
+  let tab_on = opt_kept_rich([text::span("1234", tabular=Some(true))])
+  let frac_on = opt_kept_rich([text::span("1234", diagonal_fractions=true)])
+  debug_assert(rich_geom_eq(opt_kept_rich(base_runs), r), "paint-only diff must compare equal under rich_geom_eq")
+  debug_assert(!rich_geom_eq(tab_off, tab_on), "tabular change must compare unequal under rich_geom_eq")
+  debug_assert(!rich_geom_eq(tab_off, frac_on), "diagonal_fractions change must compare unequal under rich_geom_eq")
+  let lt_off = layout_rich(tab_off, 200.0)
+  debug_assert(!physical_equal(layout_rich(tab_on, 200.0), lt_off), "tabular change must invalidate rich layout")
+  debug_assert(!physical_equal(layout_rich(frac_on, 200.0), lt_off), "diagonal_fractions change must invalidate rich layout")
+}
+
+test "an ellipsis alone reuses its measurement and fitting words use none" {
+  opt_spaced_here()
+  let full = layout_text("hello", 16.0, 400, 100.0, false)
+  let mut calls = 0
+  let lay = fn(s : String, keep_tabular : Bool) {
+    calls = calls + 1
+    layout_text(s, 16.0, 400, 100.0, false, keep_tabular=keep_tabular)
+  }
+  debug_assert(physical_equal(ellipsized("hello", full, full.w, lay), full), "fitting words should return full layout directly")
+  debug_assert(calls == 0, "fitting words should make 0 lay calls")
+  debug_assert(ellipsized("hello", full, 1.0, lay).text == "\u{2026}", "narrow width should return ellipsis")
+  debug_assert(calls == 1, "ellipsis-only should reuse single dots measurement")
+}
+
+test "the page renderer uses the same opening bracket pens as plain text" {
+  let style = PageStyle::{ ..PageStyle::default(), size: 16.0, indent: 0.0, margin_x: 0.0 }
+  let t = Tester::new(
+    fn(c : Ctx) {
+      c.page(paginate([Block::Para("\u{300A}\u{300C}\u{300E}\u{4E66}")], 200.0, 120.0, style=style), 0) |> ignore
+    },
+    w=200.0,
+    h=120.0,
+  )
+  t.words_spaced_here()
+  t.draw()
+  debug_assert(opt_dbl_arr_eq(opt_glyph_xs(t), [0.0, 8.0, 16.0, 32.0]), "page renderer opening bracket pens mismatch")
+}
+
+test "explicit prewarming retries the shifted glyph phase at the same origin" {
+  let asked : Array[Int] = []
+  let t = Tester::new(fn(_) { () }, w=360.0, h=120.0, scale=1.0)
+  t.words_spaced_here()
+  let words = "\u{300A}\u{300C}\u{300E}\u{4E00}\u{4E8C}\u{4E09}\u{56DB}\u{4E94}\u{516D}\u{4E03}"
+  let look = view::WordsLook::{ ..view::words_plain, size: 15.0, line: 22.0, wrap: false }
+  let ox = 0.25
+  let tl = layout_words(
+    words,
+    15.0,
+    look.weight,
+    1.0e9,
+    false,
+    balance=false,
+    line=22.0,
+    spacing=view_spacing(1.0, look),
+    style=view_words_style(),
+  )
+  glyphs_ahead()
+  let want = opt_expected_phased_keys(tl.shaped.keys, fn(c) { tl.pen_x(c) }, ox, 1.0, 1.0)
+  debug_assert(want.length() >= 8, "expected at least 8 phased keys")
+  debug_assert(!opt_int_arr_eq(want, opt_expected_phased_keys(tl.shaped.keys, fn(c) { tl.xs[c] }, ox, 1.0, 1.0)), "pen_x keys must differ from unshifted xs keys")
+  fake_ahead.v = Some(asked)
+  let _ = words_ahead(words, look, ox, 1.0)
+  words_ahead_flush()
+  asked.clear()
+  let _ = words_ahead(words, look, ox, 1.0)
+  words_ahead_flush()
+  fake_ahead.v = Option::None
+  debug_assert(opt_int_arr_eq(asked, want), "explicit prewarm should ask for shifted pen_x phases")
+}
+
+test "text_runs_into uses pen_x for shifted leading bracket on wrapped line" {
+  opt_spaced_here()
+  // Line 1: first bracket alone (16pt), wrapped before second bracket which carries -8pt shift
+  let words = "\u{300A}\u{300C}\u{4E66}"
+  let tl = layout_text(words, 16.0, 400, 16.0, true)
+  let runs : Array[TextRun] = []
+  text_runs_into(runs, tl, 10.0, 0.0, fn(_) { 0.0 }, 0.0, 200.0)
+  debug_assert(runs.length() >= 2, "expected wrapped lines for narrow width")
+  let second_first = tl.line_start[1]
+  debug_assert((runs[1].x0 - (10.0 + tl.pen_x(second_first))).abs() < 1.0e-6, "second line TextRun x0 should use pen_x")
+}

@@ -3165,6 +3165,7 @@ let text_cache : TextCache = TextCache::{
   seg_last_font_0: Option::None,
   seg_last_font_1: Option::None,
   seg_shaped: 0,
+  rich_thinned: -1,
   seg_thinned: -1,
   metrics: mbt_compat::ordered_map_new(),
   glyphs: mbt_compat::ordered_map_new(),
