@@ -449,7 +449,7 @@ test "flex 28: NoWrap column with rows_grid=1.0 skips pre-pass reuse and matches
   debug_assert(near_f(c2.top, ref_c2.top) && near_f(c2.height, ref_c2.height), "child 2 matches reference")
 }
 
-test "flex 26: layout_static_absolute handles re-entrant shrink of node.children during place_absolute measure" {
+test "flex 29: layout_static_absolute handles re-entrant shrink of node.children during place_absolute measure" {
   let root = Node::new()
   root.style.set_width(pt(300.0))
   root.style.set_height(pt(200.0))

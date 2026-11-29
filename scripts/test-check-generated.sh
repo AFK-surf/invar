@@ -139,9 +139,15 @@ pub fn way_ext() -> Double {
 }
 EOF
   cat > "$dir/packages/flex/src/layout.pion" <<'EOF'
-pub fn layout_ext(rows_g : Double, ok : Bool) -> Bool {
+pub fn layout_ext(rows_g : Double, ok : Bool, n : Int) -> Bool {
   // INVAR-EXT: skip NoWrap column pre-pass reuse when rows_grid snaps hypothetical heights
-  rows_g <= 0.0 && ok
+  let keep = rows_g <= 0.0 && ok
+  // INVAR-EXT: re-check node.children.length() each step because a measure callback may mutate node.children
+  let mut i = 0
+  while i < node.children.length() {
+    i = i + 1
+  }
+  keep && i >= n
 }
 EOF
   cat > "$dir/packages/view/src/perf_aux.pion" <<'EOF'

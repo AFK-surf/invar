@@ -136,6 +136,49 @@ test "window_open_here and window_open_spec build secondary trees lazily on firs
   t.dispose()
 }
 
+test "in_window re-entering same secondary window during lazy tree build does not double-build" {
+  let makes = ref_new(0)
+  let drops = ref_new(0)
+  let reentered = ref_new(false)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.box(fn(v : view::View) {
+        let _ = v.width(view::Live::Is(Some(100.0))).height(view::Live::Is(Some(40.0)))
+      })
+    },
+    w=320.0,
+    h=200.0,
+    windows_beside=true,
+  )
+  set_window_tree(fn(wid : Int, _what : String) {
+    makes.v = makes.v + 1
+    fn(root : view::View) {
+      root.owns(fn() { drops.v = drops.v + 1 })
+      if !reentered.v {
+        reentered.v = true
+        in_window(0, fn() {
+          in_window(wid, fn() {
+            let _ = window_now.now
+          })
+        })
+      }
+      let _ = root.box(fn(v : view::View) {
+        let _ = v.width(view::Live::Is(Some(80.0))).height(view::Live::Is(Some(30.0)))
+      })
+    }
+  })
+  let wid = window_open_here("reenter:1")
+  debug_assert(wid > 0 && window_tree_of(wid).is_none(), "window registered lazily")
+  debug_assert(window_frame(wid, 240.0, 160.0, 1.0, 16.0), "first frame builds once")
+  debug_assert(reentered.v, "maker performed cross-window re-entry back into wid")
+  debug_assert(makes.v == 1, "maker must run exactly once despite re-entry, got \{makes.v}")
+  debug_assert(window_tree_of(wid).is_some(), "secondary tree registered")
+  debug_assert(drops.v == 0, "secondary tree still alive before close")
+  window_close_here(wid)
+  debug_assert(drops.v == 1, "secondary tree disposed exactly once on close, got \{drops.v}")
+  t.dispose()
+}
+
 test "FakeHost image_load_bytes stays pending during first frame and settles on next frame with finish=true" {
   let key = "mem:async-load-bytes-align.png"
   let bs : Array[Byte] = [

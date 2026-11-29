@@ -178,7 +178,7 @@ INVAR_EXT_GUARDS = {
     "packages/flex/src/layout.pion": [
         "// INVAR-EXT: skip NoWrap column pre-pass reuse when rows_grid snaps hypothetical heights",
         "rows_g <= 0.0 &&",
-        "// INVAR-EXT: re-check node.children.length() each step because place_absolute -> measure (by_room) may mutate node.children",
+        "// INVAR-EXT: re-check node.children.length() each step because a measure callback may mutate node.children",
         "while i < node.children.length()",
     ],
     "packages/ui/src/shot.pion": [

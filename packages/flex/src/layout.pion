@@ -3425,7 +3425,7 @@ fn last_resort(pool : Pool, flow : Array[Node], a : Int, b : Int, space : Double
 /// border box in cb's.
 fn layout_static_absolute(cb : Node, node : Node, ox : Double, oy : Double) -> Unit {
   let gone = node.holds_gone
-  // INVAR-EXT: re-check node.children.length() each step because place_absolute -> measure (by_room) may mutate node.children
+  // INVAR-EXT: re-check node.children.length() each step because a measure callback may mutate node.children
   let mut i = 0
   while i < node.children.length() {
     let c = node.children[i]
