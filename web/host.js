@@ -7387,14 +7387,14 @@
       held = null;
       return;
     }
-    putGlyph(gl, atlasTex, x, y, held.img || rc);
+    let popSrc = held.img;
+    const getPopSrc = () => (popSrc || (popSrc = rctx.getImageData(0, 0, held.pw, held.ph)));
+    putGlyph(gl, atlasTex, x, y, winActive === 0 ? (held.img || rc) : getPopSrc());
     if (winsOpen) {
-      let popSrc = held.img;
       for (let i = 0; i < MB_WINS; i++) {
         const s = wins[i];
         if (i !== winActive && s && !s.closed && s.gl) {
-          if (!popSrc) popSrc = rctx.getImageData(0, 0, held.pw, held.ph);
-          putGlyph(s.gl, s.atlasTex, x, y, popSrc);
+          putGlyph(s.gl, s.atlasTex, x, y, i === 0 ? (held.img || rc) : getPopSrc());
         }
       }
     }
