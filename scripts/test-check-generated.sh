@@ -125,7 +125,19 @@ pub fn glass_ext(glass_paint : GlassPaint) -> Double {
   frost
 }
 EOF
-  mkdir -p "$dir/packages/flex/src" "$dir/packages/view/src"
+  mkdir -p "$dir/packages/flex/src" "$dir/packages/motion/src" "$dir/packages/view/src"
+  cat > "$dir/packages/ui/src/shot.pion" <<'EOF'
+pub fn shot_ext(raw : Bytes, dpi : Double) -> Bytes {
+  // INVAR-EXT: embed PNG pHYs DPI metadata when dpi > 0
+  if dpi > 0.0 { pixels::png_with_dpi(raw, dpi) } else { raw }
+}
+EOF
+  cat > "$dir/packages/motion/src/way.pion" <<'EOF'
+pub fn way_ext() -> Double {
+  // INVAR-EXT: sample reduced_motion untracked in imperative Way::go
+  if signals::untracked(ui::reduced_motion) { 0.0 } else { 1.0 }
+}
+EOF
   cat > "$dir/packages/flex/src/layout.pion" <<'EOF'
 pub fn layout_ext(rows_g : Double, ok : Bool) -> Bool {
   // INVAR-EXT: skip NoWrap column pre-pass reuse when rows_grid snaps hypothetical heights
