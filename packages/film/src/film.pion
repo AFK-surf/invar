@@ -45,17 +45,25 @@ pub fn prepare_metal_instances(scene : ui::Scene) -> (FixedArray[Double], Int) {
   let src = scene.inst
   let keep = if len < src.length() { len } else { src.length() }
   let out = FixedArray::make(keep, 0.0)
-  let mut k = 0
-  while k < keep {
-    out[k] = src[k]
-    k += 1
-  }
   let mut next_glass_id = -1
   let mut i = 0
   while i < n {
     let base = i * inst_size
-    if base + 20 < out.length() {
+    if base + inst_size <= keep {
+      let mut j = 0
+      while j < inst_size {
+        out[base + j] = src[base + j]
+        j += 1
+      }
       let kind = (out[base + 5] + 0.5).to_int()
+      if kind == 13 {
+        // Ride-group header: preserve clip slots (0,0,0,0 means no header clip in groups.h),
+        // leave unwritten placeholder slots zeroed (never copy stale previous-frame doubles),
+        // and advance past the span.
+        let span = (out[base + 14] + 0.5).to_int()
+        i += if span > 1 { span } else { 1 }
+        continue
+      }
       if kind != 12 &&
         out[base + 16] == 0.0 &&
         out[base + 17] == 0.0 &&
@@ -69,6 +77,12 @@ pub fn prepare_metal_instances(scene : ui::Scene) -> (FixedArray[Double], Int) {
       if (kind == 5 || kind == 6) && out[base + 20] >= 0.0 {
         out[base + 20] = next_glass_id.to_double()
         next_glass_id -= 1
+      }
+    } else if base < keep {
+      let mut j = base
+      while j < keep {
+        out[j] = src[j]
+        j += 1
       }
     }
     i += 1
@@ -103,6 +117,9 @@ fn patch_native_text_and_images(cur : hostapi::Host) -> Unit {
   cur.image_info = native.image_info
   cur.image_free = native.image_free
   cur.image_pixels = native.image_pixels
+  cur.groups_here = native.groups_here
+  cur.group_set = native.group_set
+  cur.group_drop = native.group_drop
   hostapi::set_host(cur)
   // Pictures an earlier tree asked for are let go: this tree's are loaded anew by the native host (settle_images waits
   // for their decode), as each picture always loaded its own.
@@ -158,7 +175,9 @@ fn native_tester(
         // Screenshot/film preview renders are not interactive UI tests; skip test-only frame audits.
         corners_held=false,
         unnamed_press_held=false,
+        unseen_press_held=false,
         effect_in_view_held=false,
+        fanout_limit=0,
         keep_glyph_atlas=keep,
         begun=fn() { patch_native_text_and_images(hostapi::host()) },
       )
@@ -174,7 +193,9 @@ fn native_tester(
         window_corner=window_corner,
         corners_held=false,
         unnamed_press_held=false,
+        unseen_press_held=false,
         effect_in_view_held=false,
+        fanout_limit=0,
         keep_glyph_atlas=keep,
         begun=fn() { patch_native_text_and_images(hostapi::host()) },
       )
@@ -193,6 +214,12 @@ fn native_tester(
 /// The Tester disposed with its glyph atlas kept for the next picture or film at `scale`.
 fn dispose_keeping_atlas(t : ui::Tester, scale : Double) -> Unit {
   t.dispose(keep_glyph_atlas=true)
+  // Flush ride-groups queued for drop during dispose against the native host immediately
+  // so native mb_groups does not leak if the next Tester runs under a fake host.
+  let prev = hostapi::host()
+  hostapi::set_host(offscreen_native_host(prev))
+  ui::flush_ride_groups_gone()
+  hostapi::set_host(prev)
   film_native_atlas_ready.v = true
   film_native_atlas_gen.v = native_atlas_generation()
   film_native_atlas_scale.v = scale
@@ -243,6 +270,12 @@ fn has_live_stream_instance(inst : FixedArray[Double], count : Int) -> Bool {
   while i < count {
     let base = i * inst_size
     if base + 20 < inst.length() {
+      let kind = (inst[base + 5] + 0.5).to_int()
+      if kind == 13 {
+        let span = (inst[base + 14] + 0.5).to_int()
+        i += if span > 1 { span } else { 1 }
+        continue
+      }
       let tid = inst[base + 20]
       if tid > lo && tid <= hi {
         return true

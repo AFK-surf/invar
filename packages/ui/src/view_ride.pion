@@ -315,6 +315,12 @@ fn ride_groups_told() -> Unit {
 }
 
 ///|
+/// Immediately notify the current host of any ride-groups released since the last present.
+pub fn flush_ride_groups_gone() -> Unit {
+  ride_groups_told()
+}
+
+///|
 /// Whether a row's instances (`n` in `inst`) can be kept by the host and drawn by a header: none worked on as the
 /// frame ends (a look's tag, slot 20 below 0; a native view's hole; a stream's picture, changing under the same
 /// numbers).

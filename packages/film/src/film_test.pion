@@ -1437,3 +1437,218 @@ test "film_hosted_circle_clip_respects_empty_ancestor_cut" {
     }
   }
 }
+
+test "film_picture_skips_fanout_limit_and_unseen_press_audits" {
+  // Offscreen screenshot/film renders match upstream libs/ui/src/film/scene.mbt:82-83 by setting
+  // fanout_limit=0 and unseen_press_held=false so high-fanout reactive screens and hidden clickable
+  // overlays render cleanly without triggering test-only frame audit panics.
+  let make_scene = fn(sig : signals::Signal[Int]) -> (view::View) -> Unit {
+    fn(root : view::View) -> Unit {
+      // Mount a visible named trigger button at top so drive script "tap Trigger" fires a >64 fan-out signal write.
+      let _ = root.box(fn(btn : view::View) -> Unit {
+        let _ = btn
+          .width(view::Live::Is(Some(64.0)))
+          .height(view::Live::Is(Some(24.0)))
+          .ground(view::Live::Is(ui::rgba(40, 100, 200, 255)))
+          .on_press(fn() -> Unit { sig.set(1) })
+        let _ = btn.words(view::Live::Is("Trigger"))
+      })
+      // Mount an in-viewport alpha=0 clickable node that would trigger unseen_press_held=true in interactive tests.
+      let _ = root.box(fn(ghost : view::View) -> Unit {
+        let _ = ghost
+          .width(view::Live::Is(Some(32.0)))
+          .height(view::Live::Is(Some(24.0)))
+          .alpha(view::Live::Is(0.0))
+          .takes_unseen(view::Live::Is(true))
+          .on_press(fn() -> Unit { () })
+      })
+      // Mount 80 boxes subscribing to one signal (> default fanout_limit of 64).
+      let mut i = 0
+      while i < 80 {
+        let _ = root.box(fn(cell : view::View) -> Unit {
+          let _ = cell
+            .width(view::Live::Is(Some(2.0)))
+            .height(view::Live::Is(Some(2.0)))
+            .ground(view::Live::By(fn() -> Int64 {
+              if sig.get() > 0 { ui::rgba(60, 140, 220, 255) } else { ui::rgba(20, 40, 80, 255) }
+            }))
+        })
+        i += 1
+      }
+    }
+  }
+
+  let sig_none = signals::signal(0)
+  let png_none = picture_bytes(make_scene(sig_none), w=120.0, h=80.0, scale=1.0, script="tap Trigger")
+  debug_assert(sig_none.untracked() == 1, "high-fanout signal write must have executed (None theme)")
+  match png_none {
+    Some(b) => debug_assert(is_png_header(b), "rendered output (None theme) must be a valid PNG")
+    None => debug_assert(false, "film::picture_bytes (None theme) must succeed with >64 signal subscribers and unseen press")
+  }
+
+  let sig_themed = signals::signal(0)
+  let png_themed = picture_bytes(
+    make_scene(sig_themed),
+    w=120.0,
+    h=80.0,
+    scale=1.0,
+    script="tap Trigger",
+    theme=fn() -> ui::Theme { ui::Theme::light() },
+  )
+  debug_assert(sig_themed.untracked() == 1, "high-fanout signal write must have executed (Some theme)")
+  match png_themed {
+    Some(b) => debug_assert(is_png_header(b), "rendered output (Some theme) must be a valid PNG")
+    None => debug_assert(false, "film::picture_bytes (Some theme) must succeed with >64 signal subscribers and unseen press")
+  }
+
+  // Interactive ui::Tester::tree still detects unseen_press faults when explicitly queried.
+  let sig_audit = signals::signal(0)
+  let t_audit = ui::Tester::tree(
+    make_scene(sig_audit),
+    w=120.0,
+    h=80.0,
+    fanout_limit=0,
+    unseen_press_held=false,
+    unnamed_press_held=false,
+  )
+  debug_assert(
+    t_audit.unseen_press_faults().length() > 0,
+    "ui::Tester::tree must still record unseen_press faults for alpha=0 takes_unseen clickable node",
+  )
+  t_audit.dispose()
+}
+
+test "film_picture_renders_ride_group_cached_list_rows" {
+  // 1. prepare_metal_instances must leave kind == 13 ride-group header clip slots (0,0,0,0) intact
+  //    (meaning no extra header clip in groups.h), zero unwritten placeholder slots (never copying
+  //    stale previous-frame doubles/stream texture ids), and still expand (0,0,0,0) clip on regular
+  //    instances that follow the span. has_live_stream_instance must also ignore kind == 13 spans.
+  let sc = ui::Scene::new()
+  // Header (slot 0) spanning 2 instances (slots 0..1) + 1 regular rect (slot 2).
+  let total_insts = 3
+  sc.inst = FixedArray::make(total_insts * inst_size, 0.0)
+  sc.ninst = total_insts
+  sc.inst[5] = 13.0 // kind = ride-group header
+  sc.inst[12] = 7.0 // group id
+  sc.inst[13] = 0.0 // first
+  sc.inst[14] = 2.0 // span = 2 (header + 1 unwritten placeholder slot)
+  // Seed slot 1 (unwritten placeholder) with stale live-stream texture id and non-zero garbage.
+  sc.inst[inst_size + 0] = 99.0
+  sc.inst[inst_size + 20] = (hostapi::stream_tex_base + 5).to_double()
+  // Slot 2: regular kind == 0 rect with unset clip (0,0,0,0).
+  let b2 = 2 * inst_size
+  sc.inst[b2 + 2] = 50.0
+  sc.inst[b2 + 3] = 20.0
+  sc.inst[b2 + 5] = 0.0
+  debug_assert(
+    !has_live_stream_instance(sc.inst, total_insts),
+    "has_live_stream_instance must skip kind == 13 unwritten placeholder slots",
+  )
+  let (prep, cnt) = prepare_metal_instances(sc)
+  debug_assert(cnt == 3, "prepare_metal_instances must preserve instance count")
+  debug_assert(
+    prep[16] == 0.0 && prep[17] == 0.0 && prep[18] == 0.0 && prep[19] == 0.0,
+    "prepare_metal_instances must not overwrite kind == 13 header empty clip (0,0,0,0)",
+  )
+  let mut k = 0
+  while k < inst_size {
+    debug_assert(
+      prep[inst_size + k] == 0.0,
+      "prepare_metal_instances must zero kind == 13 unwritten placeholder slot (offset \{k})",
+    )
+    k += 1
+  }
+  debug_assert(
+    !has_live_stream_instance(prep, cnt),
+    "prepared instances must not report live stream from kind == 13 placeholder slot",
+  )
+  debug_assert(
+    prep[b2 + 18] == 1.0e9 && prep[b2 + 19] == 1.0e9,
+    "prepare_metal_instances must still expand unset clip on regular instances after kind == 13 span",
+  )
+
+  // 2. End-to-end Metal offscreen render: list_reused rows cached via hostapi::group_set must
+  //    render all 5 red cards (5 * 120 * 18 = 10,800 pixels) on both film::picture (mb_render_read_snapshot_inst)
+  //    and film::film (mbf_draw -> mb_render_read).
+  let make_list_scene = fn(pulse : signals::Signal[Int]) -> (view::View) -> Unit {
+    fn(root : view::View) -> Unit {
+      let _ = root.box(fn(c : view::View) -> Unit {
+        let _ = c.as_col().width(view::Live::Is(Some(160.0))).height(view::Live::Is(Some(180.0)))
+        let _ = c.box(fn(btn : view::View) -> Unit {
+          let _ = btn
+            .width(view::Live::Is(Some(64.0)))
+            .height(view::Live::Is(Some(20.0)))
+            .ground(view::Live::By(fn() -> Int64 {
+              if pulse.get() > 0 { ui::rgba(40, 180, 60, 255) } else { ui::rgba(40, 90, 180, 255) }
+            }))
+            .on_press(fn() -> Unit { pulse.set(1) })
+          let _ = btn.words(view::Live::Is("Pulse"))
+        })
+        let _ = c.list_reused(
+          fn() -> Array[Int] { [0, 1, 2, 3, 4] },
+          fn(row : view::View, _k : () -> Int) -> Unit {
+            let _ = row
+              .width(view::Live::Is(Some(140.0)))
+              .height(view::Live::Is(Some(24.0)))
+              .padding(view::Live::Is((2.0, 2.0, 2.0, 2.0)))
+            let _ = row.box(fn(card : view::View) -> Unit {
+              let _ = card
+                .width(view::Live::Is(Some(120.0)))
+                .height(view::Live::Is(Some(18.0)))
+                .ground(view::Live::Is(ui::rgba(220, 40, 40, 255)))
+            })
+          },
+          est=24.0,
+        ).width(view::Live::Is(Some(160.0))).height(view::Live::Is(Some(150.0)))
+      })
+    }
+  }
+
+  let count_red = fn(px : FixedArray[Byte]) -> Int {
+    let mut red = 0
+    let mut idx = 0
+    while idx + 3 < px.length() {
+      let r = px[idx].to_int()
+      let g = px[idx + 1].to_int()
+      let b = px[idx + 2].to_int()
+      if r > 180 && g < 80 && b < 80 {
+        red += 1
+      }
+      idx += 4
+    }
+    red
+  }
+
+  let pulse_pic = signals::signal(0)
+  let pic_path = "/tmp/invar_film_ride_group_pic_\{process_id()}.png"
+  let ok_pic = picture(make_list_scene(pulse_pic), path=pic_path, w=160.0, h=180.0, scale=1.0, script="tap Pulse")
+  debug_assert(ok_pic, "film::picture with list_reused ride-group rows must succeed")
+  debug_assert(pulse_pic.untracked() == 1, "Pulse button tap must have executed in picture")
+  let red_pic = count_red(decode_png_rgba(pic_path, 160, 180))
+  let _ = remove_file(pic_path)
+  debug_assert(
+    red_pic >= 10000,
+    "film::picture must render all 5 ride-group cached rows (~10800 red px, got \{red_pic})",
+  )
+
+  // 3. End-to-end film::film (mbf_draw -> mb_render_read) path: verify all 5 rows are expanded
+  //    in last_inst by mb_render_read (previously next_as_is dropped kind == 13 rows).
+  let pulse_mov = signals::signal(0)
+  let mp4_path = "/tmp/invar_film_ride_group_mov_\{process_id()}.mp4"
+  let snap_path = "/tmp/invar_film_ride_group_mov_snap_\{process_id()}.png"
+  let ok_mov = film(make_list_scene(pulse_mov), out=mp4_path, w=160.0, h=180.0, scale=1.0, script="tap Pulse")
+  debug_assert(ok_mov, "film::film with list_reused ride-group rows must succeed")
+  debug_assert(pulse_mov.untracked() == 1, "Pulse button tap must have executed in film")
+  let prev_h = hostapi::host()
+  hostapi::set_host(offscreen_native_host(prev_h))
+  let ok_snap = save_snapshot(snap_path, transparent=false)
+  hostapi::set_host(prev_h)
+  let _ = remove_file(mp4_path)
+  debug_assert(ok_snap, "save_snapshot after film::film must succeed")
+  let red_mov = count_red(decode_png_rgba(snap_path, 160, 180))
+  let _ = remove_file(snap_path)
+  debug_assert(
+    red_mov >= 10000,
+    "film::film (mb_render_read) must render all 5 ride-group cached rows (~10800 red px, got \{red_mov})",
+  )
+}
