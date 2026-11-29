@@ -43,13 +43,7 @@ final class Device {
     static void keyCatch(boolean on) {
         if (catching == on) return;
         catching = on;
-        // the input method's connection made again, as the catcher's (or the field's) now
-        if (Host.imeActive) Host.main.post(() -> {
-            MBView v = Host.view;
-            if (v == null) return;
-            InputMethodManager imm = (InputMethodManager) v.getContext().getSystemService(Context.INPUT_METHOD_SERVICE);
-            imm.restartInput(v);
-        });
+        Host.imeSession.onAppKeyCatch(on);
     }
 
     /** The soft keyboard over the view's foot, in points (MainActivity's keyboardAt). */
@@ -357,12 +351,14 @@ final class Device {
     static void imeAction(int kind) {
         if (kind == imeAction) return;
         imeAction = kind;
-        Host.main.post(() -> {
-            MBView v = Host.view;
-            if (v == null) return;
-            InputMethodManager imm = (InputMethodManager) v.getContext().getSystemService(Context.INPUT_METHOD_SERVICE);
-            imm.restartInput(v);
-        });
+    }
+
+    static void imeFieldSession(int fieldId) {
+        Host.imeSession.onAppFieldSession(fieldId);
+    }
+
+    static void imeLetGo() {
+        Host.imeSession.onAppLetGo();
     }
 
     /** device.mbt's haptic_* as the constants Compose's AndroidHapticFeedback performs for them. */

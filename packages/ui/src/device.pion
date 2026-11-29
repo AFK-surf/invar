@@ -160,6 +160,9 @@ struct FakeDevice {
   mut key_catch : Bool
   mut ime_action : Int
   mut ime_let_go : Int
+  mut ime_field_session : Int
+  ime_field_sessions : Array[Int]
+  ime_call_order : Array[String]
   reads : Array[FakeClipRead]
   held : Array[Clipboard]
   natives : Array[FakeNative]
@@ -181,6 +184,9 @@ fn FakeDevice::new(copy_shown : Bool) -> FakeDevice {
     key_catch: false,
     ime_action: 0,
     ime_let_go: 0,
+    ime_field_session: 0,
+    ime_field_sessions: [],
+    ime_call_order: [],
     reads: [],
     held: [],
     natives: [],
@@ -478,6 +484,11 @@ fn h_ime_action(kind : Int) -> Unit {
 ///|
 fn h_ime_let_go() -> Unit {
   hostapi::ime_let_go()
+}
+
+///|
+fn h_ime_field_session(session_id : Int) -> Unit {
+  hostapi::ime_field_session(session_id)
 }
 
 ///|
@@ -864,4 +875,22 @@ pub fn Tester::ime_action(self : Tester) -> Int {
 /// (@hostapi.ime_let_go).
 pub fn Tester::ime_let_go(self : Tester) -> Int {
   self.fake.dev.ime_let_go
+}
+
+///|
+/// The focused field session id last told to the host (`hostapi::ime_field_session`; 0 when unfocused or catching).
+pub fn Tester::ime_field_session(self : Tester) -> Int {
+  self.fake.dev.ime_field_session
+}
+
+///|
+/// Sequence of `hostapi::ime_field_session` calls observed by the host, oldest first.
+pub fn Tester::ime_field_sessions(self : Tester) -> Array[Int] {
+  self.fake.dev.ime_field_sessions.copy()
+}
+
+///|
+/// Ordered IME host call trace (`session:<id>`, `action:<kind>`, `let_go`, `ime:<0|1>:<text>`).
+pub fn Tester::ime_call_order(self : Tester) -> Array[String] {
+  self.fake.dev.ime_call_order.copy()
 }

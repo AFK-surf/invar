@@ -1645,4 +1645,7 @@ test "native_host wires all 8 synced hooks cleanly" {
   (h.set_host_autospace)(true)
   let _hidden = h.frame_hidden()
   (h.dv_ime_let_go)()
+  let ext = native_host_ext()
+  (ext.ime_field_session)(1)
+  (ext.ime_field_session)(0)
 }

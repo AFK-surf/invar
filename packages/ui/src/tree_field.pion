@@ -1359,6 +1359,7 @@ fn tree_field_asked(id : view::NodeId, action : view::Action) -> Bool {
       // (what it gave up by them (a paste's limit reached), told it at this input's moment)
       tree_field_told(tf)
       tree_field_redraw()
+      flush_ime_let_go(st)
       true
     }
     _ => false

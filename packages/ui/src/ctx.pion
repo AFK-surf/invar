@@ -410,6 +410,10 @@ pub struct Ctx {
   mut segs : Array[Double]
   mut ime_sig : String
   mut ime_action_told : Int
+  mut ime_focus_told : Int
+  mut ime_editor_told : Option[EditorState]
+  mut ime_field_session_seq : Int
+  mut ime_field_session_told : Int
   mut t_build : Double
   mut t_layout : Double
   mut t_paint : Double
@@ -652,6 +656,10 @@ fn Ctx::new() -> Ctx {
     segs: [],
     ime_sig: "",
     ime_action_told: 0,
+    ime_focus_told: 0,
+    ime_editor_told: Option::None,
+    ime_field_session_seq: 0,
+    ime_field_session_told: 0,
     t_build: 0.0,
     t_layout: 0.0,
     t_paint: 0.0,

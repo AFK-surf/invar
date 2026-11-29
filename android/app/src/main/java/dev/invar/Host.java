@@ -22,6 +22,7 @@ final class Host {
     static final Handler main = new Handler(Looper.getMainLooper());
 
     // the focused field's text and selection, for the input method
+    static final ImeSession imeSession = new ImeSession();
     static volatile boolean imeActive;
     static volatile String imeText = "";
     static volatile int selStart, selEnd;
@@ -365,29 +366,35 @@ final class Host {
     static void setIme(boolean active, double x, double y, double w, double h,
                        String text, int a, int b) {
         boolean was = imeActive;
+        final boolean catchingNow = Device.catching;
+        final int actionNow = Device.imeAction;
+        final String safeText = text == null ? "" : text;
+        final boolean cleared = safeText.isEmpty() && !imeText.isEmpty();
+        final ImeSession.PostDecision dec = imeSession.onAppSetIme(active, catchingNow, actionNow, cleared);
         // the input method's edits MoonBit had taken when it said this: said before it took them all, it is not its
         // own change but what it had before them (the field's state here is newer)
         final int taken = imeTaken;
-        if (!active && !was) {
-            imeText = text;
+        if (!active && !was && !dec.sessionChanged) {
+            imeText = safeText;
             selStart = a;
             selEnd = b;
             imeTakenSeen = taken;
             return;
         }
-        if (active == was && lifts == liftsSeen && taken == imeTakenSeen
-                && a == selStart && b == selEnd && java.util.Objects.equals(text, imeText)) {
+        if (active == was && !dec.sessionChanged && lifts == liftsSeen && taken == imeTakenSeen
+                && a == selStart && b == selEnd && java.util.Objects.equals(safeText, imeText)) {
             return;
         }
-        boolean cleared = text.isEmpty() && !imeText.isEmpty();
         // (MoonBit's words, what is composed left out: what a connection made anew starts from, MBView.MBInput)
         imeActive = active;
         if (active != was) imeAwaited = active;
-        imeText = text;
+        imeText = safeText;
         selStart = a;
         selEnd = b;
         imeTakenSeen = taken;
         main.post(() -> {
+            imeSession.applyMainSnapshot(active, catchingNow, actionNow, dec.session, dec.catcherGen, safeText, a, b);
+            if (activity == null || view == null) return;
             InputMethodManager imm = (InputMethodManager)
                     activity.getSystemService(Context.INPUT_METHOD_SERVICE);
             boolean lifted = lifts != liftsSeen;
@@ -399,6 +406,8 @@ final class Host {
                 imeOwed = true;
                 showOwedIme();
             } else if (!active && was) {
+                view.input = null;
+                view.catchInput = null;
                 imeOwed = false;
                 if (imeVisible) view.imeMovingStarted();
                 imm.hideSoftInputFromWindow(view.getWindowToken(), 0);
@@ -411,8 +420,22 @@ final class Host {
                     imeAwaited = true;
                     showOwedIme();
                 }
+                if (dec.forceRestart) {
+                    view.input = null;
+                    view.catchInput = null;
+                    imm.restartInput(view);
+                    return;
+                }
+                if (dec.actionChanged) {
+                    MBView.MBInput in = view.input;
+                    if (in != null && taken == imeSent) {
+                        in.took(safeText, a, b);
+                    }
+                    imm.restartInput(view);
+                    return;
+                }
                 MBView.MBInput in = view.input;
-                if (in == null || taken != imeSent || !in.took(text, a, b)) return;
+                if (in == null || taken != imeSent || !in.took(safeText, a, b)) return;
                 // MoonBit changed the field itself: its words cleared (sent) as a TextView's set anew, the input
                 // method started over; else told where the selection is now
                 if (cleared) {

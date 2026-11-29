@@ -322,6 +322,8 @@ void mb_host_ime_action(int32_t kind) {
 #endif
 }
 
+void mb_host_ime_field_session(int32_t session_id) { (void)session_id; }
+
 void mb_host_haptic(int32_t kind) {
 #if TARGET_OS_IPHONE
   switch (kind) {

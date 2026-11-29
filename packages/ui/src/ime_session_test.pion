@@ -1,0 +1,384 @@
+// Regression tests for explicit focused-field IME session IDs (`hostapi::ime_field_session`).
+
+import "hostapi"
+import "signals"
+import "view"
+
+fn ime_order_from(trace : Array[String], from : Int) -> Array[String] {
+  let out : Array[String] = []
+  let mut i = from
+  while i < trace.length() {
+    out.push(trace[i])
+    i += 1
+  }
+  out
+}
+
+fn ime_order_index(trace : Array[String], target : String) -> Int {
+  let mut i = 0
+  while i < trace.length() {
+    if trace[i] == target {
+      return i
+    }
+    i += 1
+  }
+  -1
+}
+
+test "ime_field_session: focus, same-field edit & action change, direct switch, blur, key catcher" {
+  let fld_a = Field::new(text="")
+  let fld_b = Field::new(text="")
+  let action_a = signals::signal(hostapi::ime_action_none)
+  let kc_view : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.box(fn(box_a : view::View) {
+        let _ = field(
+          box_a,
+          fld_a,
+          ime_action=hostapi::ime_action_none,
+          max_lines=1,
+          label="Field A",
+        )
+        let _ = box_a.reacts(fn() { action_a.get() }, fn(act : Int) {
+          fld_a.st.ime_action = act
+        })
+      })
+      let _ = root.box(fn(box_b : view::View) {
+        let _ = field(
+          box_b,
+          fld_b,
+          ime_action=hostapi::ime_action_search,
+          max_lines=1,
+          label="Field B",
+        )
+      })
+      let kc = key_catcher_node(
+        root,
+        "Catcher",
+        fn(_k : KeyIn) { () },
+        fn(_v : view::View) { () },
+      )
+      kc_view.v = Some(kc)
+    },
+    w=400.0,
+    h=300.0,
+  )
+
+  debug_assert(t.ime_field_session() == 0, "initial session must be 0")
+
+  // 1. Focus Field A -> session == 1, reported before set_ime
+  let o0 = t.ime_call_order().length()
+  fld_a.focus()
+  t.draw()
+  debug_assert(t.ime_field_session() == 1, "focus Field A must set session 1, got \{t.ime_field_session()}")
+  let ord1 = ime_order_from(t.ime_call_order(), o0)
+  let idx_s1 = ime_order_index(ord1, "session:1")
+  let idx_ime1 = ime_order_index(ord1, "ime:1:")
+  debug_assert(idx_s1 >= 0 && idx_ime1 > idx_s1, "session:1 must precede set_ime on first focus")
+
+  // 2. Typing in Field A and changing its ime_action keeps session == 1
+  let sess_len_before = t.ime_field_sessions().length()
+  t.type_text("hello")
+  debug_assert(fld_a.text() == "hello", "typing updates Field A")
+  debug_assert(t.ime_field_session() == 1, "typing in same field must keep session 1")
+  action_a.set(hostapi::ime_action_go)
+  t.draw()
+  debug_assert(t.ime_action() == hostapi::ime_action_go, "ime_action updated on Field A")
+  debug_assert(t.ime_field_session() == 1, "changing ime_action on same field must keep session 1")
+  debug_assert(
+    t.ime_field_sessions().length() == sess_len_before,
+    "same field edits and ime_action changes must not emit new ime_field_session",
+  )
+
+  // 3. Direct switch Field A -> Field B (no intermediate blur) -> session == 2 before action & set_ime
+  let o2 = t.ime_call_order().length()
+  fld_b.focus()
+  t.draw()
+  debug_assert(t.ime_field_session() == 2, "direct switch to Field B must set session 2, got \{t.ime_field_session()}")
+  let ord2 = ime_order_from(t.ime_call_order(), o2)
+  let idx_s2 = ime_order_index(ord2, "session:2")
+  let idx_act2 = ime_order_index(ord2, "action:\{hostapi::ime_action_search}")
+  let idx_ime2 = ime_order_index(ord2, "ime:1:")
+  debug_assert(
+    idx_s2 >= 0 && idx_act2 > idx_s2 && idx_ime2 > idx_act2,
+    "direct switch must emit session:2 before ime_action and set_ime",
+  )
+
+  // 4. Blur -> session == 0, then refocus Field A -> session == 3
+  fld_b.let_go()
+  t.draw()
+  debug_assert(t.ime_field_session() == 0, "blur must reset session to 0, got \{t.ime_field_session()}")
+  fld_a.focus()
+  t.draw()
+  debug_assert(t.ime_field_session() == 3, "refocus Field A after blur must set session 3, got \{t.ime_field_session()}")
+
+  // 5. Field A -> KeyCatcher -> Field A -> 3 -> -4 -> 5
+  match kc_view.v {
+    Some(kc) => {
+      key_catcher_focus_set(kc, true)
+      t.draw()
+      debug_assert(t.ime_field_session() == -4, "entering KeyCatcher must emit negative session -4, got \{t.ime_field_session()}")
+      debug_assert(t.key_catching(), "KeyCatcher must be active")
+      fld_a.focus()
+      t.draw()
+      debug_assert(t.ime_field_session() == 5, "returning from KeyCatcher to Field A must set session 5, got \{t.ime_field_session()}")
+    }
+    Option::None => debug_assert(false, "KeyCatcher view must be mounted")
+  }
+
+  let history = t.ime_field_sessions()
+  debug_assert(
+    history == [1, 2, 0, 3, -4, 5],
+    "expected session sequence [1, 2, 0, 3, -4, 5], got length \{history.length()}",
+  )
+  t.dispose()
+}
+
+test "ime_field_session: direct switch between identical-geometry empty fields still triggers set_ime" {
+  let fld_1 = Field::new(text="")
+  let fld_2 = Field::new(text="")
+
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.box(fn(slot1 : view::View) {
+        let _ = slot1
+          .over(view::Live::Is(true), edges=(Some(10.0), Some(10.0), None, None))
+          .width(view::Live::Is(Some(200.0)))
+          .height(view::Live::Is(Some(40.0)))
+        let _ = field(slot1, fld_1, max_lines=1, label="Empty 1")
+      })
+      let _ = root.box(fn(slot2 : view::View) {
+        let _ = slot2
+          .over(view::Live::Is(true), edges=(Some(10.0), Some(10.0), None, None))
+          .width(view::Live::Is(Some(200.0)))
+          .height(view::Live::Is(Some(40.0)))
+        let _ = field(slot2, fld_2, max_lines=1, label="Empty 2")
+      })
+    },
+    w=300.0,
+    h=200.0,
+  )
+
+  fld_1.focus()
+  t.draw()
+  debug_assert(t.ime_field_session() == 1, "first empty field gets session 1")
+  let ime_told_before = t.fake.ime_told
+  let o_before = t.ime_call_order().length()
+
+  // Switch directly to a second empty field at identical coordinates without intermediate blur
+  fld_2.focus()
+  t.draw()
+
+  debug_assert(t.ime_field_session() == 2, "second empty field must get session 2, got \{t.ime_field_session()}")
+  debug_assert(
+    t.ime_field_sessions() == [1, 2],
+    "direct switch must not emit 0 in between",
+  )
+  debug_assert(
+    t.fake.ime_told > ime_told_before,
+    "direct switch to identical-geometry empty field must still invoke set_ime",
+  )
+  let ord = ime_order_from(t.ime_call_order(), o_before)
+  let idx_s = ime_order_index(ord, "session:2")
+  let idx_ime = ime_order_index(ord, "ime:1:")
+  debug_assert(idx_s >= 0 && idx_ime > idx_s, "session:2 must precede set_ime on direct identical-field switch")
+  t.dispose()
+}
+
+test "ime_field_session: replacing Field under the same editor key advances session and triggers set_ime" {
+  let fld_a = Field::new(text="")
+  let fld_b = Field::new(text="")
+  let use_b = signals::signal(false)
+
+  let t = Tester::new(fn(ctx) {
+    let _ = ctx.editor("input", max_lines=1, field=if use_b.get() { fld_b } else { fld_a })
+  })
+
+  fld_a.focus()
+  t.draw()
+  debug_assert(fld_a.focused(), "Field A owns focus before replacement")
+  debug_assert(t.ime_field_session() == 1, "Field A gets session 1")
+  let ime_told_before = t.fake.ime_told
+
+  use_b.set(true)
+  t.draw()
+  debug_assert(fld_b.focused() && !fld_a.focused(), "Field B owns focus after replacing Field A under same key")
+  debug_assert(t.ime_field_sessions() == [1, 2], "replacing Field under same key must emit [1, 2]")
+  debug_assert(t.fake.ime_told > ime_told_before, "Field B must receive a fresh set_ime")
+  t.dispose()
+}
+
+test "ime_field_session: direct KeyCatcher A -> KeyCatcher B emits distinct negative sessions" {
+  let kc_a : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let kc_b : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let seen : Array[String] = []
+  let t = Tester::tree(
+    fn(root : view::View) {
+      kc_a.v = Some(key_catcher_node(
+        root,
+        "Catcher A",
+        fn(k : KeyIn) {
+          match k {
+            KeyIn::Text(s) => seen.push("A:" + s)
+            _ => ()
+          }
+        },
+        fn(_v : view::View) { () },
+      ))
+      kc_b.v = Some(key_catcher_node(
+        root,
+        "Catcher B",
+        fn(k : KeyIn) {
+          match k {
+            KeyIn::Text(s) => seen.push("B:" + s)
+            _ => ()
+          }
+        },
+        fn(_v : view::View) { () },
+      ))
+    },
+    w=400.0,
+    h=300.0,
+  )
+
+  match (kc_a.v, kc_b.v) {
+    (Some(a), Some(b)) => {
+      key_catcher_focus_set(a, true)
+      t.draw()
+      debug_assert(t.ime_field_session() == -1, "Catcher A must get -1, got \{t.ime_field_session()}")
+      t.type_text("one")
+      let ime_told_before = t.fake.ime_told
+      let o_before = t.ime_call_order().length()
+
+      key_catcher_focus_set(b, true)
+      t.draw()
+      debug_assert(t.ime_field_session() == -2, "Catcher B must get -2, got \{t.ime_field_session()}")
+      debug_assert(t.ime_field_sessions() == [-1, -2], "direct catcher switch must emit [-1, -2]")
+      debug_assert(t.fake.ime_told > ime_told_before, "direct catcher switch must call set_ime")
+      let ord = ime_order_from(t.ime_call_order(), o_before)
+      let idx_s = ime_order_index(ord, "session:-2")
+      let idx_ime = ime_order_index(ord, "ime:1:")
+      debug_assert(idx_s >= 0 && idx_ime > idx_s, "session:-2 must precede set_ime on catcher switch")
+
+      t.type_text("two")
+      debug_assert(seen == ["A:one", "B:two"], "events route cleanly to each catcher")
+    }
+    _ => debug_assert(false, "both catchers must be mounted")
+  }
+  t.dispose()
+}
+
+test "ime_field_session: same-field password-to-plain + clear emits action before set_ime" {
+  let fld = Field::new(text="secretval")
+  let secret = signals::signal(true)
+  let t = Tester::new(fn(ctx) {
+    let _ = ctx.editor("input", max_lines=1, field=fld, secret=secret.get())
+  })
+  fld.focus()
+  t.draw()
+  debug_assert(t.ime_action() == hostapi::ime_action_secret, "starts in secret action")
+  debug_assert(t.ime_field_session() == 1, "starts in session 1")
+
+  let o_before = t.ime_call_order().length()
+  secret.set(false)
+  fld.set("")
+  t.draw()
+  let ord = ime_order_from(t.ime_call_order(), o_before)
+  debug_assert(
+    ord.length() >= 2 && ord[0] == "action:0" && ord[1] == "ime:1:",
+    "action:0 must precede cleared set_ime in the same sync",
+  )
+  debug_assert(t.ime_field_sessions() == [1], "same-field transition keeps session 1")
+  t.dispose()
+}
+
+test "ime_field_session: KeyCatcher A -> B syncs negative session immediately before draw" {
+  let kc_a : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let kc_b : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      kc_a.v = Some(key_catcher_node(root, "Catcher A", fn(_k : KeyIn) { () }, fn(_v : view::View) { () }))
+      kc_b.v = Some(key_catcher_node(root, "Catcher B", fn(_k : KeyIn) { () }, fn(_v : view::View) { () }))
+    },
+    w=400.0,
+    h=300.0,
+  )
+  match (kc_a.v, kc_b.v) {
+    (Some(a), Some(b)) => {
+      key_catcher_focus_set(a, true)
+      // Already synced before t.draw()!
+      debug_assert(t.ime_field_session() == -1, "Catcher A must emit -1 immediately before draw, got \{t.ime_field_session()}")
+      let ime_told_before = t.fake.ime_told
+      key_catcher_focus_set(b, true)
+      // Must advance to -2 and call set_ime BEFORE t.draw()
+      debug_assert(t.ime_field_session() == -2, "Catcher B must emit -2 immediately before draw, got \{t.ime_field_session()}")
+      debug_assert(t.ime_field_sessions() == [-1, -2], "immediate catcher switch must emit [-1, -2] before draw")
+      debug_assert(t.fake.ime_told > ime_told_before, "immediate catcher switch must call set_ime before draw")
+    }
+    _ => debug_assert(false, "both catchers must be mounted")
+  }
+  t.dispose()
+}
+
+test "ime_field_session: Field::set cancels composition and flushes ime_let_go + set_ime before draw" {
+  let fld = Field::new(text="hello")
+  let t = Tester::new(fn(ctx) {
+    let _ = ctx.editor("input", max_lines=1, field=fld)
+  })
+  fld.focus()
+  t.draw()
+  t.compose("composing")
+  let let_go_before = t.ime_let_go()
+  let o_before = t.ime_call_order().length()
+
+  // Cancel composition programmatically without calling t.draw()
+  fld.set("")
+  debug_assert(t.ime_let_go() == let_go_before + 1, "Field::set must flush ime_let_go immediately before draw")
+  let ord = ime_order_from(t.ime_call_order(), o_before)
+  debug_assert(
+    ord.length() >= 2 && ord[0] == "let_go" && ord[1] == "ime:1:",
+    "Field::set must flush let_go followed by empty set_ime immediately before draw",
+  )
+  let (active, text, a, b) = t.ime()
+  debug_assert(active && text == "" && a == 0 && b == 0, "host IME state must already reflect empty text before draw")
+  t.dispose()
+}
+
+test "ime_field_session: commit_composing flushes before draw and take emits single host update" {
+  let fld = Field::new(text="hi ")
+  let t = Tester::new(fn(ctx) {
+    let _ = ctx.editor("input", max_lines=1, field=fld)
+  })
+  fld.focus()
+  t.draw()
+  t.compose("world")
+
+  // Standalone commit_composing() must flush let_go + committed text before t.draw()
+  let let_go_0 = t.ime_let_go()
+  let o_0 = t.ime_call_order().length()
+  let committed = fld.commit_composing()
+  debug_assert(committed == "hi world", "commit_composing returns committed text")
+  debug_assert(t.ime_let_go() == let_go_0 + 1, "commit_composing flushes ime_let_go before draw")
+  let ord_0 = ime_order_from(t.ime_call_order(), o_0)
+  debug_assert(
+    ord_0 == ["let_go", "ime:1:hi world"],
+    "commit_composing flushes exact [let_go, ime:1:hi world] before draw",
+  )
+
+  // Field::take() while composing must emit ONLY ONE let_go + set_ime("") host update
+  t.draw()
+  t.compose("!")
+  let let_go_1 = t.ime_let_go()
+  let o_1 = t.ime_call_order().length()
+  let taken = fld.take()
+  debug_assert(taken == "hi world!", "take returns committed text before clearing")
+  debug_assert(t.ime_let_go() == let_go_1 + 1, "take emits exactly one ime_let_go")
+  let ord_1 = ime_order_from(t.ime_call_order(), o_1)
+  debug_assert(
+    ord_1 == ["let_go", "ime:1:"],
+    "take emits a single [let_go, ime:1:] host update before draw",
+  )
+  t.dispose()
+}

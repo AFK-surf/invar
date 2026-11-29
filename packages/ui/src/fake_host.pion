@@ -874,6 +874,7 @@ fn FakeHost::set_ime(self : FakeHost, active : Bool, x : Double, y : Double, w :
   self.ime_told = self.ime_told + 1
   let a_bit = if active { 1 } else { 0 }
   self.ime_trace.push("ime:\{a_bit}:\{self.ime_kind}:\{text}")
+  self.dev.ime_call_order.push("ime:\{a_bit}:\{text}")
 }
 
 ///|
@@ -2545,11 +2546,20 @@ fn FakeHost::dv_ime_action(self : FakeHost, kind : Int) -> Unit {
   self.dev.ime_action = kind
   self.ime_kind = kind
   self.ime_trace.push("action:\{kind}")
+  self.dev.ime_call_order.push("action:\{kind}")
 }
 
 ///|
 fn FakeHost::dv_ime_let_go(self : FakeHost) -> Unit {
   self.dev.ime_let_go += 1
+  self.dev.ime_call_order.push("let_go")
+}
+
+///|
+fn FakeHost::dv_ime_field_session(self : FakeHost, session_id : Int) -> Unit {
+  self.dev.ime_field_session = session_id
+  self.dev.ime_field_sessions.push(session_id)
+  self.dev.ime_call_order.push("session:\{session_id}")
 }
 
 ///|

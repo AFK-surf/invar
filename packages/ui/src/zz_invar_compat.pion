@@ -1444,6 +1444,9 @@ pub fn FakeHost::install(self : FakeHost) -> hostapi::Host {
   let ext = hostapi::HostExt::noop()
   ext.wake_now = fn() { self.wants = true }
   self.atlas_pages_ext(ext)
+  ext.ime_field_session = fn(session_id : Int) -> Unit {
+    self.dv_ime_field_session(session_id)
+  }
   hostapi::set_host_ext(ext)
   prev
 }

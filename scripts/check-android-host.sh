@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Verify the Android 6th-platform host layer:
-#   1. Compile & run pure-JDK unit tests (FramePacerTest, FrameSchedulerPropertyTest, ImeRequestTest, FrameMailTest, TouchMovesTest, RawPremulTest)
+#   1. Compile & run pure-JDK unit tests (FramePacerTest, FrameSchedulerPropertyTest, ImeRequestTest, ImeSessionTest, FrameMailTest, TouchMovesTest, RawPremulTest)
 #   2. Compile android_host.c (+ film_none.c + pion_mb_compat.c + wake_bridge.c) via Android NDK
 #      aarch64-linux-android26-clang (or host clang -fsyntax-only with temp stubs)
 #   3. Verify 100% 1-to-1 bidirectional JNI parity across ALL dev/invar/*.java classes <-> android_host.c
@@ -47,18 +47,21 @@ if [ -n "$JAVAC_BIN" ]; then
     android/app/src/main/java/dev/invar/RateVoter.java \
     android/app/src/main/java/dev/invar/FrameTelemetry.java \
     android/app/src/main/java/dev/invar/ImeRequest.java \
+    android/app/src/main/java/dev/invar/ImeSession.java \
     android/app/src/main/java/dev/invar/FrameMail.java \
     android/app/src/main/java/dev/invar/TouchMoves.java \
     android/app/src/main/java/dev/invar/RawPremul.java \
     android/pacer/FramePacerTest.java \
     android/pacer/FrameSchedulerPropertyTest.java \
     android/ime/ImeRequestTest.java \
+    android/ime/ImeSessionTest.java \
     android/mail/FrameMailTest.java \
     android/touch/TouchMovesTest.java \
     android/mail/RawPremulTest.java
   "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.FramePacerTest
   "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.FrameSchedulerPropertyTest
   "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.ImeRequestTest
+  "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.ImeSessionTest
   "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.FrameMailTest
   "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.TouchMovesTest
   "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.RawPremulTest
@@ -132,6 +135,8 @@ if [ -n "$NDK_CC" ]; then
     mb_host_wake_now
     mb_host_wake_now_ptr
     mb_host_set_ime
+    mb_host_ime_let_go
+    mb_host_ime_field_session
     mb_host_shape
     mb_host_image_load
     mb_host_clipboard_set
@@ -166,7 +171,7 @@ if [ -n "$NDK_CC" ]; then
   )
   MISSING=0
   for sym in "${REQUIRED_SYMS[@]}"; do
-    if printf '%s\n' "$NM_OUT" | grep -q " T ${sym}$"; then
+    if grep -q " T ${sym}$" <<< "$NM_OUT"; then
       echo "  OK   $sym"
     else
       echo "  MISS $sym" >&2
@@ -182,8 +187,8 @@ else
 fi
 
 echo "==> [3/5] Static bidirectional JNI parity & mb_* symbol coverage check"
-python3 - <<'PY'
-import glob, os, re, sys
+NDK_CC="$NDK_CC" python3 - <<'PY'
+import glob, os, re, subprocess, sys
 
 java_natives = set()
 for p in sorted(glob.glob("android/app/src/main/java/dev/invar/*.java")):
@@ -202,12 +207,22 @@ if missing_in_c or extra_in_c:
     sys.exit(1)
 print(f"  OK   dev/invar/*.java <-> android_host.c bidirectional JNI 1:1 parity ({len(java_natives)} methods)")
 
-# Collect every mb_* symbol required by packages/host/src/*.pion and pion_mb_compat.c
+# Collect every mb_* symbol required by packages/host/src/*.pion and Android-preprocessed pion_mb_compat.c
 required = set()
 for p in glob.glob("packages/host/src/*.pion"):
     s = open(p, encoding="utf-8").read()
     required.update(re.findall(r'extern "C"[^\n]*=\s*"(mb_[^"]+)"', s))
-compat = open("packages/host/compat/pion_mb_compat.c", encoding="utf-8").read()
+ndk_cc = os.environ.get("NDK_CC", "")
+if ndk_cc and os.path.exists(ndk_cc):
+    compat = subprocess.check_output(
+        [ndk_cc, "-E", "-P", "-Ipackages/host/compat", "-Ipackages/host/native", "packages/host/compat/pion_mb_compat.c"],
+        text=True,
+    )
+else:
+    compat = subprocess.check_output(
+        ["cc", "-E", "-P", "-D__ANDROID__", "-Ipackages/host/compat", "-Ipackages/host/native", "packages/host/compat/pion_mb_compat.c"],
+        text=True,
+    )
 required.update(re.findall(r"extern\s+[^;]*\b(mb_[a-zA-Z0-9_]+)\s*\(", compat))
 
 # Collect all defined mb_* symbols in android_host.c + included headers + pion_mb_compat.c

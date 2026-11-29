@@ -1806,10 +1806,22 @@ fn Ctx::sync_ime(self : Ctx) -> Unit {
     }
   }
   if catch_mode > 0 {
+    let catcher_session_changed = focus != self.ime_focus_told || self.ime_field_session_told >= 0
+    if catcher_session_changed {
+      self.ime_field_session_seq = if self.ime_field_session_seq >= 2147483647 || self.ime_field_session_seq < 0 {
+        1
+      } else {
+        self.ime_field_session_seq + 1
+      }
+      self.ime_focus_told = focus
+      self.ime_editor_told = Option::None
+      self.ime_field_session_told = -self.ime_field_session_seq
+      h_ime_field_session(self.ime_field_session_told)
+    }
     let (x, y, h) = mbt_compat::opt_unwrap(self.dev.catchers.get(focus)).place.unwrap_or((0.0, self.height, 1.0))
     let tag = if catch_mode == 2 { "catch2" } else { "catch" }
     let sig = "\{tag} \{focus} \{mbt_compat::double_to_string(x)} \{mbt_compat::double_to_string(y)} \{mbt_compat::double_to_string(h)}"
-    if sig != self.ime_sig {
+    if catcher_session_changed || sig != self.ime_sig {
       self.ime_sig = sig
       h_set_ime(true, x, y, 1.0, h, "", 0, 0)
     }
@@ -1819,10 +1831,27 @@ fn Ctx::sync_ime(self : Ctx) -> Unit {
     Some(st) =>
     match st.tl {
       Some(tl) => {
+        let same_editor = match self.ime_editor_told {
+          Some(prev) => physical_equal(prev, st) && focus == self.ime_focus_told
+          Option::None => false
+        }
+        let field_session_changed = !same_editor || self.ime_field_session_told <= 0
+        if field_session_changed {
+          self.ime_field_session_seq = if self.ime_field_session_seq >= 2147483647 || self.ime_field_session_seq < 0 {
+            1
+          } else {
+            self.ime_field_session_seq + 1
+          }
+          self.ime_focus_told = focus
+          self.ime_editor_told = Some(st)
+          self.ime_field_session_told = self.ime_field_session_seq
+          h_ime_field_session(self.ime_field_session_told)
+        }
         // its input method's action said before the field takes it (the host starts the input method anew)
         // (a secret's whatever its own: the keyboard told to learn and suggest nothing of what is typed in it)
         let action = if st.secret { hostapi::ime_action_secret } else { st.ime_action }
-        if action != self.ime_action_told {
+        let action_changed = action != self.ime_action_told
+        if action_changed {
           self.ime_action_told = action
           h_ime_action(action)
         }
@@ -1834,7 +1863,7 @@ fn Ctx::sync_ime(self : Ctx) -> Unit {
         let (x, y, w, h) = st.drawn_box(x, y, 2.0, tl.line_h)
         let (a, b) = st.sel()
         let sig = "\{x.to_int()},\{y.to_int()},\{mbt_compat::double_to_string(w)},\{mbt_compat::double_to_string(h)},\{a},\{b},\{mbt_compat::utf16_len(st.text)},\{stable_hash(st.text)}"
-        if sig != self.ime_sig || st.retell || st.let_go || in_frame.v {
+        if field_session_changed || action_changed || sig != self.ime_sig || st.retell || st.let_go || in_frame.v {
           self.ime_sig = sig
           st.retell = false
           if st.let_go {
@@ -1849,6 +1878,12 @@ fn Ctx::sync_ime(self : Ctx) -> Unit {
     Option::None =>
     if self.ime_sig != "" {
       self.ime_sig = ""
+      self.ime_focus_told = 0
+      self.ime_editor_told = Option::None
+      if self.ime_field_session_told != 0 {
+        self.ime_field_session_told = 0
+        h_ime_field_session(0)
+      }
       h_set_ime(false, 0.0, 0.0, 0.0, 0.0, "", 0, 0)
       if self.ime_action_told != 0 {
         self.ime_action_told = 0
@@ -2098,6 +2133,19 @@ pub fn Field::selection(self : Field) -> (Int, Int) {
 }
 
 ///|
+/// Immediately flushes `h_ime_let_go()` + `h_set_ime(...)` when a focused field's composition is
+/// cancelled outside a frame build, so the host fences stale in-flight composition edits before the next draw.
+fn flush_ime_let_go(st : EditorState) -> Unit {
+  if !building.v && st.let_go {
+    let ctx = g()
+    match ctx.editors.get(ctx.focus) {
+      Some(cur) if physical_equal(cur, st) => ctx.sync_ime()
+      _ => ()
+    }
+  }
+}
+
+///|
 /// `text` in place of what it holds, the caret at `caret` (its end when not said), nothing selected: an app's own edit
 /// (words kept put back, a mark put in, a word taken out whole). What the input method was composing is let go; new
 /// words let go of the person's edits kept to undo.
@@ -2131,6 +2179,7 @@ pub fn Field::set(self : Field, text : String, caret? : Int) -> Unit {
   st.words_told()
   st.written.set(st.written.untracked() + 1)
   field_written()
+  flush_ime_let_go(st)
 }
 
 ///|
@@ -2182,11 +2231,10 @@ pub fn Field::pick(self : Field, from : Int, to : Int) -> Unit {
   st.words_told()
   st.written.set(st.written.untracked() + 1)
   field_written()
+  flush_ime_let_go(st)
 }
 
-///|
-/// What the input method is composing put in as words (and the input method told it was let go); its words now.
-pub fn Field::commit_composing(self : Field) -> String {
+fn Field::commit_composing_inner(self : Field, flush : Bool) -> String {
   let st = self.st
   if mbt_compat::utf16_len(st.marked) > 0 {
     signals::start_batch()
@@ -2199,8 +2247,17 @@ pub fn Field::commit_composing(self : Field) -> String {
     st.written.set(st.written.untracked() + 1)
     field_written()
     signals::end_batch()
+    if flush {
+      flush_ime_let_go(st)
+    }
   }
   st.text
+}
+
+///|
+/// What the input method is composing put in as words (and the input method told it was let go); its words now.
+pub fn Field::commit_composing(self : Field) -> String {
+  self.commit_composing_inner(true)
 }
 
 ///|
@@ -2208,9 +2265,10 @@ pub fn Field::commit_composing(self : Field) -> String {
 pub fn Field::take(self : Field) -> String {
   // (one edit: what was composed put in and all of it taken, told once as it is left)
   signals::start_batch()
-  let t = self.commit_composing()
+  let t = self.commit_composing_inner(false)
   self.set("")
   signals::end_batch()
+  flush_ime_let_go(self.st)
   t
 }
 
@@ -2232,6 +2290,7 @@ fn Ctx::put_editor_text(self : Ctx, key : String, text : String) -> Unit {
       st.blink0 = self.clock
       // (told as the whole of it is so, where its words are followed: a Field taken of it, Ctx::editor_field)
       st.words_told()
+      flush_ime_let_go(st)
     }
     Option::None => {
       let st = EditorState::fresh(text, self.clock)

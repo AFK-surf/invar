@@ -1327,6 +1327,10 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
     }
 
     void paste() {
+        pasteForSession(0);
+    }
+
+    void pasteForSession(int editSession) {
         android.content.ClipboardManager cm = (android.content.ClipboardManager)
                 getContext().getSystemService(Context.CLIPBOARD_SERVICE);
         android.content.ClipData clip = cm.getPrimaryClip();
@@ -1335,30 +1339,74 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
         if (t == null || t.length() == 0) return;
         String s = t.toString();
         // (text kind 8: put in as typed, a step of its own to undo)
-        toApp(() -> Native.text(8, s, 0, 0));
+        if (editSession > 0) {
+            toApp(() -> {
+                if (!Host.imeSession.acceptAppEdit(editSession)) return;
+                Native.text(8, s, 0, 0);
+            });
+        } else {
+            toApp(() -> Native.text(8, s, 0, 0));
+        }
+    }
+
+    void pasteForCatcher(int catcherGen) {
+        android.content.ClipboardManager cm = (android.content.ClipboardManager)
+                getContext().getSystemService(Context.CLIPBOARD_SERVICE);
+        android.content.ClipData clip = cm.getPrimaryClip();
+        if (clip == null || clip.getItemCount() == 0) return;
+        CharSequence t = clip.getItemAt(0).coerceToText(getContext());
+        if (t == null || t.length() == 0) return;
+        String s = t.toString();
+        toApp(() -> {
+            if (!Host.imeSession.acceptAppCatcher(catcherGen)) return;
+            Native.text(8, s, 0, 0);
+        });
     }
 
     /** A key with the focus a key catcher's (Device.catching): its named keys and shortcuts as keys, a character as
      * text; false for what is not the catcher's (Back). */
     boolean catchKey(KeyEvent e) {
+        return catchKeyForCatcher(e, 0);
+    }
+
+    boolean catchKeyForCatcher(KeyEvent e, int catcherGen) {
         if (e.getKeyCode() == KeyEvent.KEYCODE_BACK) return false;
         int[] k = Device.catchKey(e);
         if (k != null) {
-            toApp(() -> Native.key(k[0], k[1]));
+            if (catcherGen > 0) {
+                toApp(() -> {
+                    if (!Host.imeSession.acceptAppCatcher(catcherGen)) return;
+                    Native.key(k[0], k[1]);
+                });
+            } else {
+                toApp(() -> Native.key(k[0], k[1]));
+            }
             return true;
         }
         int ch = e.getUnicodeChar();
         if (ch <= 0) return false;
         String s = new String(Character.toChars(ch));
-        toApp(() -> Native.text(0, s, 0, 0));
+        if (catcherGen > 0) {
+            toApp(() -> {
+                if (!Host.imeSession.acceptAppCatcher(catcherGen)) return;
+                Native.text(0, s, 0, 0);
+            });
+        } else {
+            toApp(() -> Native.text(0, s, 0, 0));
+        }
         return true;
     }
 
     @Override
     public boolean onKeyDown(int code, KeyEvent e) {
-        if (Device.catching && Host.imeActive && catchKey(e)) return true;
+        boolean active = Host.imeSession.mainActive();
+        boolean catching = Host.imeSession.mainCatching();
+        if (catching && active && catchKeyForCatcher(e, Host.imeSession.mainCatcherGen())) return true;
         if (code == KeyEvent.KEYCODE_PASTE || (code == KeyEvent.KEYCODE_V && e.isCtrlPressed())) {
-            if (Host.imeActive) paste();
+            if (active) {
+                if (catching) pasteForCatcher(Host.imeSession.mainCatcherGen());
+                else pasteForSession(Host.imeSession.mainSession());
+            }
             return true;
         }
         int sk = shortcutKey(e);
@@ -1374,9 +1422,21 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
             return true;
         }
         int ch = e.getUnicodeChar();
-        if (ch != 0 && Host.imeActive) {
+        if (ch != 0 && active) {
             String s = new String(Character.toChars(ch));
-            toApp(() -> Native.text(0, s, 0, 0));
+            if (catching) {
+                final int gen = Host.imeSession.mainCatcherGen();
+                toApp(() -> {
+                    if (!Host.imeSession.acceptAppCatcher(gen)) return;
+                    Native.text(0, s, 0, 0);
+                });
+            } else {
+                final int editSession = Host.imeSession.mainSession();
+                toApp(() -> {
+                    if (!Host.imeSession.acceptAppEdit(editSession)) return;
+                    Native.text(0, s, 0, 0);
+                });
+            }
             return true;
         }
         return super.onKeyDown(code, e);
@@ -1417,15 +1477,17 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
 
     @Override
     public boolean onCheckIsTextEditor() {
-        return Host.imeActive;
+        return Host.imeSession.mainActive();
     }
 
     /** The field's input connection, the last made (null while a key catcher has the focus). */
     MBInput input;
+    /** The key catcher's input connection, the last made (null while a text field has the focus). */
+    CatchInput catchInput;
 
     @Override
     public InputConnection onCreateInputConnection(EditorInfo out) {
-        if (Device.catching) {
+        if (Host.imeSession.mainCatching()) {
             // a key catcher's (Device): no text of its own, no suggestions, the keyboard's Enter a key (as the app's
             // KeyCatcher)
             out.inputType = InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS | InputType.TYPE_TEXT_FLAG_MULTI_LINE;
@@ -1433,43 +1495,55 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
             out.initialSelStart = 0;
             out.initialSelEnd = 0;
             input = null;
-            return new CatchInput(this);
+            catchInput = new CatchInput(this, Host.imeSession.mainCatcherGen());
+            return catchInput;
         }
+        catchInput = null;
         // multi-line, with no action of the keyboard's own: its Enter is a key the field decides on (a new line in
         // the app's composer, as its Android app's field does; the demo sends)
+        int action = Host.imeSession.mainImeAction();
         out.inputType = InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE;
         out.imeOptions = EditorInfo.IME_ACTION_NONE | EditorInfo.IME_FLAG_NO_ENTER_ACTION
                 | EditorInfo.IME_FLAG_NO_EXTRACT_UI | EditorInfo.IME_FLAG_NO_FULLSCREEN;
-        if (Device.imeAction == 1) {
+        if (action == 1) {
             // a search field's (hostapi ime_action): one line, its Enter the keyboard's search key, which comes as Enter
             // (performEditorAction)
             out.inputType = InputType.TYPE_CLASS_TEXT;
             out.imeOptions = EditorInfo.IME_ACTION_SEARCH | EditorInfo.IME_FLAG_NO_EXTRACT_UI | EditorInfo.IME_FLAG_NO_FULLSCREEN;
-        } else if (Device.imeAction == 2) {
+        } else if (action == 2) {
             // an address's: the keyboard's for addresses, its Enter a go key (Compose's ImeAction.Go, KeyboardType.Uri)
             out.inputType = InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI;
             out.imeOptions = EditorInfo.IME_ACTION_GO | EditorInfo.IME_FLAG_NO_EXTRACT_UI | EditorInfo.IME_FLAG_NO_FULLSCREEN;
-        } else if (Device.imeAction == 3) {
+        } else if (action == 3) {
             // a number's: digits, its Enter a done key (Compose's ImeAction.Done, KeyboardType.Number)
             out.inputType = InputType.TYPE_CLASS_NUMBER;
             out.imeOptions = EditorInfo.IME_ACTION_DONE | EditorInfo.IME_FLAG_NO_EXTRACT_UI | EditorInfo.IME_FLAG_NO_FULLSCREEN;
-        } else if (Device.imeAction == 4) {
+        } else if (action == 4) {
             // a secret's (a token, a password): a password's keyboard, nothing of it learnt or suggested (Compose's
             // KeyboardType.Password); its Enter as the field's own
             out.inputType = InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD;
             out.imeOptions = EditorInfo.IME_ACTION_NONE | EditorInfo.IME_FLAG_NO_ENTER_ACTION
                     | EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
                     | EditorInfo.IME_FLAG_NO_EXTRACT_UI | EditorInfo.IME_FLAG_NO_FULLSCREEN;
-        } else if (Device.imeAction == 5) {
+        } else if (action == 5) {
             // an email address's: the keyboard's for addresses with @, nothing suggested; its Enter as the field's own
             out.inputType = InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS;
-        } else if (Device.imeAction == 6) {
+        } else if (action == 6) {
             // words taken as typed (a server's id, a code): nothing corrected or suggested; its Enter as the field's own
             out.inputType = InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS;
         }
-        out.initialSelStart = Host.selStart;
-        out.initialSelEnd = Host.selEnd;
-        input = new MBInput(this);
+        MBInput prev = input;
+        boolean preserve = prev != null && Host.imeSession.shouldPreserveBuffer(prev.session);
+        if (preserve) {
+            int n = prev.ed.length();
+            out.initialSelStart = Math.max(0, Math.min(Selection.getSelectionStart(prev.ed), n));
+            out.initialSelEnd = Math.max(0, Math.min(Selection.getSelectionEnd(prev.ed), n));
+            input = new MBInput(this, Host.imeSession.mainSession(), prev);
+        } else {
+            out.initialSelStart = Host.imeSession.mainSelStart();
+            out.initialSelEnd = Host.imeSession.mainSelEnd();
+            input = new MBInput(this, Host.imeSession.mainSession(), null);
+        }
         return input;
     }
 
@@ -1479,127 +1553,184 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
      */
     static class CatchInput extends BaseInputConnection {
         final MBView view;
+        final int catcherGen;
         volatile boolean composing;
         /** What is being composed (shown at the caret, not yet in MoonBit's text). */
         volatile String composingText = "";
 
-        CatchInput(MBView v) {
+        CatchInput(MBView v, int catcherGen) {
             super(v, false);
             view = v;
+            this.catcherGen = catcherGen;
+        }
+
+        boolean isStale() {
+            return view != Host.view || this != view.catchInput || !Host.imeSession.isCatcherActive(catcherGen);
         }
 
         @Override
         public boolean commitText(CharSequence text, int pos) {
+            if (isStale()) return false;
             String s = text.toString();
             if (Host.imeLog()) Host.log("ime: commitText " + s);
             composing = false;
             composingText = "";
+            final int gen = this.catcherGen;
             if (s.equals("\n")) {
-                view.toApp(() -> Native.key(7, 0));
+                view.toApp(() -> {
+                    if (!Host.imeSession.acceptAppCatcher(gen)) return;
+                    Native.key(7, 0);
+                });
             } else {
-                view.toApp(() -> Native.text(0, s, 0, 0));
+                view.toApp(() -> {
+                    if (!Host.imeSession.acceptAppCatcher(gen)) return;
+                    Native.text(0, s, 0, 0);
+                });
             }
             return true;
         }
 
         @Override
         public boolean setComposingText(CharSequence text, int pos) {
+            if (isStale()) return false;
             String s = text.toString();
             if (Host.imeLog()) Host.log("ime: setComposingText " + s);
             composingText = s;
             composing = s.length() > 0;
-            view.toApp(() -> Native.text(1, s, s.length(), 0));
+            final int gen = this.catcherGen;
+            view.toApp(() -> {
+                if (!Host.imeSession.acceptAppCatcher(gen)) return;
+                Native.text(1, s, s.length(), 0);
+            });
             return true;
         }
 
         @Override
         public boolean finishComposingText() {
+            if (isStale()) return false;
             if (Host.imeLog()) Host.log("ime: finishComposingText (composing " + composing + ")");
             if (composing) {
                 composing = false;
                 composingText = "";
-                view.toApp(() -> Native.text(2, "", 0, 0));
+                final int gen = this.catcherGen;
+                view.toApp(() -> {
+                    if (!Host.imeSession.acceptAppCatcher(gen)) return;
+                    Native.text(2, "", 0, 0);
+                });
             }
             return true;
         }
 
         @Override
+        public void closeConnection() {
+            if (isStale()) return;
+            super.closeConnection();
+        }
+
+        @Override
         public boolean setSelection(int start, int end) {
-            view.toApp(() -> Native.text(3, "", start, end));
+            if (isStale()) return false;
+            final int gen = this.catcherGen;
+            view.toApp(() -> {
+                if (!Host.imeSession.acceptAppCatcher(gen)) return;
+                Native.text(3, "", start, end);
+            });
             return true;
         }
 
         @Override
         public boolean deleteSurroundingText(int before, int after) {
+            if (isStale()) return false;
             // (a field takes it as its Backspace, its Delete; a key catcher as that many: src/ui/device.mbt)
-            if (before > 0 || after > 0) view.toApp(() -> Native.text(4, "", before, after));
+            final int gen = this.catcherGen;
+            if (before > 0 || after > 0) view.toApp(() -> {
+                if (!Host.imeSession.acceptAppCatcher(gen)) return;
+                Native.text(4, "", before, after);
+            });
             return true;
         }
 
         @Override
         public boolean sendKeyEvent(KeyEvent e) {
+            if (isStale()) return false;
             if (e.getAction() != KeyEvent.ACTION_DOWN) return true;
-            if (Device.catching) {
-                view.catchKey(e);
+            final int gen = this.catcherGen;
+            if (Host.imeSession.mainCatching()) {
+                view.catchKeyForCatcher(e, gen);
                 return true;
             }
-            if (e.getKeyCode() == KeyEvent.KEYCODE_PASTE) { view.paste(); return true; }
+            if (e.getKeyCode() == KeyEvent.KEYCODE_PASTE) { view.pasteForCatcher(gen); return true; }
             int k = keyCode(e.getKeyCode());
             if (k == 0) k = shortcutKey(e);
             if (k != 0) {
                 int kk = k, mods = Device.keyMods(e);
-                view.toApp(() -> Native.key(kk, mods));
+                view.toApp(() -> {
+                    if (!Host.imeSession.acceptAppCatcher(gen)) return;
+                    Native.key(kk, mods);
+                });
                 return true;
             }
             int ch = e.getUnicodeChar();
             if (ch != 0) {
                 String s = new String(Character.toChars(ch));
-                view.toApp(() -> Native.text(0, s, 0, 0));
+                view.toApp(() -> {
+                    if (!Host.imeSession.acceptAppCatcher(gen)) return;
+                    Native.text(0, s, 0, 0);
+                });
             }
             return true;
         }
 
         @Override
         public boolean performContextMenuAction(int id) {
+            if (isStale()) return false;
+            final int gen = this.catcherGen;
             if (id == android.R.id.paste || id == android.R.id.pasteAsPlainText) {
-                view.paste();
+                view.pasteForCatcher(gen);
                 return true;
             }
             // a key catcher has no text of its own to select, copy or cut
-            if (Device.catching) return false;
-            if (id == android.R.id.selectAll) view.toApp(() -> Native.key(12, 0));
-            else if (id == android.R.id.copy) view.toApp(() -> Native.key(13, 0));
-            else if (id == android.R.id.cut) view.toApp(() -> Native.key(14, 0));
+            if (Host.imeSession.mainCatching()) return false;
+            if (id == android.R.id.selectAll) view.toApp(() -> {
+                if (!Host.imeSession.acceptAppCatcher(gen)) return;
+                Native.key(12, 0);
+            });
+            else if (id == android.R.id.copy) view.toApp(() -> {
+                if (!Host.imeSession.acceptAppCatcher(gen)) return;
+                Native.key(13, 0);
+            });
+            else if (id == android.R.id.cut) view.toApp(() -> {
+                if (!Host.imeSession.acceptAppCatcher(gen)) return;
+                Native.key(14, 0);
+            });
             return true;
         }
 
         @Override
         public boolean performEditorAction(int action) {
+            if (isStale()) return false;
             finishComposingText();
-            view.toApp(() -> Native.key(7, 0));
+            final int gen = this.catcherGen;
+            view.toApp(() -> {
+                if (!Host.imeSession.acceptAppCatcher(gen)) return;
+                Native.key(7, 0);
+            });
             return true;
         }
 
         @Override
         public CharSequence getTextBeforeCursor(int n, int flags) {
-            String t = Host.imeText;
-            int a = Math.max(0, Math.min(Host.selStart, t.length()));
-            return t.substring(Math.max(0, a - n), a);
+            return "";
         }
 
         @Override
         public CharSequence getTextAfterCursor(int n, int flags) {
-            String t = Host.imeText;
-            int b = Math.max(0, Math.min(Host.selEnd, t.length()));
-            return t.substring(b, Math.min(t.length(), b + n));
+            return "";
         }
 
         @Override
         public CharSequence getSelectedText(int flags) {
-            String t = Host.imeText;
-            int a = Math.max(0, Math.min(Host.selStart, t.length()));
-            int b = Math.max(a, Math.min(Host.selEnd, t.length()));
-            return a == b ? null : t.substring(a, b);
+            return null;
         }
     }
 
@@ -1615,22 +1746,49 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
      */
     static final class MBInput extends BaseInputConnection {
         final MBView view;
+        final int session;
         final Editable ed;
         private int batch;
         /** What MoonBit was last told, or last told this: the state it has (once it has taken what it was sent). */
         String saidText;
         int saidA, saidB, saidCs = -1, saidCe = -1;
 
-        MBInput(MBView v) {
+        MBInput(MBView v, int session, MBInput prev) {
             super(v, true);
             view = v;
-            String t = Host.imeText;
-            ed = Editable.Factory.getInstance().newEditable(t);
-            int a = Math.max(0, Math.min(Host.selStart, t.length())), b = Math.max(0, Math.min(Host.selEnd, t.length()));
-            Selection.setSelection(ed, a, b);
-            saidText = t;
-            saidA = a;
-            saidB = b;
+            this.session = session;
+            if (prev != null) {
+                String t = prev.ed.toString();
+                ed = Editable.Factory.getInstance().newEditable(t);
+                int n = t.length();
+                int a = Math.max(0, Math.min(Selection.getSelectionStart(prev.ed), n));
+                int b = Math.max(0, Math.min(Selection.getSelectionEnd(prev.ed), n));
+                Selection.setSelection(ed, a, b);
+                int cs = getComposingSpanStart(prev.ed);
+                int ce = getComposingSpanEnd(prev.ed);
+                if (cs > ce) { int x = cs; cs = ce; ce = x; }
+                if (cs >= 0 && ce > cs && ce <= n) {
+                    super.setComposingRegion(cs, ce);
+                }
+                saidText = prev.saidText;
+                saidA = prev.saidA;
+                saidB = prev.saidB;
+                saidCs = prev.saidCs;
+                saidCe = prev.saidCe;
+            } else {
+                String t = Host.imeSession.mainText();
+                ed = Editable.Factory.getInstance().newEditable(t);
+                int a = Host.imeSession.mainSelStart();
+                int b = Host.imeSession.mainSelEnd();
+                Selection.setSelection(ed, a, b);
+                saidText = t;
+                saidA = a;
+                saidB = b;
+            }
+        }
+
+        boolean isStale() {
+            return view != Host.view || this != view.input || !Host.imeSession.isConnectionActive(session);
         }
 
         @Override
@@ -1653,7 +1811,7 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
 
         /** The field's state after the input method's edits, to MoonBit and to the input method, when it changed. */
         void edited() {
-            if (batch > 0) return;
+            if (isStale() || batch > 0) return;
             String t = ed.toString();
             int a = Selection.getSelectionStart(ed), b = Selection.getSelectionEnd(ed);
             int cs = getComposingSpanStart(ed), ce = getComposingSpanEnd(ed);
@@ -1665,12 +1823,14 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
             saidCs = cs;
             saidCe = ce;
             final int seq = ++Host.imeSent;
+            final int editSession = this.session;
             final int fa = a, fb = b, fcs = cs, fce = ce;
             if (Host.imeLog()) Host.log("ime: edited " + a + "," + b + " composing " + cs + "," + ce + " (" + t.length() + ")");
             view.toApp(() -> {
+                Host.imeTaken = seq;
+                if (!Host.imeSession.acceptAppEdit(editSession)) return;
                 Native.text(6, "", fcs, fce);
                 Native.text(5, t, fa, fb);
-                Host.imeTaken = seq;
             });
             imm().updateSelection(view, a, b, cs, ce);
         }
@@ -1710,11 +1870,16 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
 
         @Override
         public boolean commitText(CharSequence text, int pos) {
+            if (isStale()) return false;
             if (Host.imeLog()) Host.log("ime: commitText " + text);
             if (text.toString().equals("\n")) {
                 // Enter: the field's to decide (a new line, or sent), after what is composed is in
                 finishComposingText();
-                view.toApp(() -> Native.key(7, 0));
+                final int editSession = this.session;
+                view.toApp(() -> {
+                    if (!Host.imeSession.acceptAppEdit(editSession)) return;
+                    Native.key(7, 0);
+                });
                 return true;
             }
             return super.commitText(text, pos);
@@ -1722,12 +1887,14 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
 
         @Override
         public boolean setComposingText(CharSequence text, int pos) {
+            if (isStale()) return false;
             if (Host.imeLog()) Host.log("ime: setComposingText " + text);
             return super.setComposingText(text, pos);
         }
 
         @Override
         public boolean finishComposingText() {
+            if (isStale()) return false;
             if (Host.imeLog()) Host.log("ime: finishComposingText");
             boolean r = super.finishComposingText();
             edited();
@@ -1735,7 +1902,14 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
         }
 
         @Override
+        public void closeConnection() {
+            if (isStale()) return;
+            super.closeConnection();
+        }
+
+        @Override
         public boolean setComposingRegion(int start, int end) {
+            if (isStale()) return false;
             boolean r = super.setComposingRegion(start, end);
             edited();
             return r;
@@ -1743,6 +1917,7 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
 
         @Override
         public boolean setSelection(int start, int end) {
+            if (isStale()) return false;
             boolean r = super.setSelection(start, end);
             edited();
             return r;
@@ -1750,6 +1925,7 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
 
         @Override
         public boolean deleteSurroundingText(int before, int after) {
+            if (isStale()) return false;
             boolean r = super.deleteSurroundingText(before, after);
             edited();
             return r;
@@ -1757,6 +1933,7 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
 
         @Override
         public boolean deleteSurroundingTextInCodePoints(int before, int after) {
+            if (isStale()) return false;
             boolean r = super.deleteSurroundingTextInCodePoints(before, after);
             edited();
             return r;
@@ -1764,6 +1941,7 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
 
         /** Backspace (`back`) or Delete sent as a key by the input method: made here, as a TextView makes it. */
         void deleteKey(boolean back) {
+            if (isStale()) return;
             removeComposingSpans(ed);
             int a = Selection.getSelectionStart(ed), b = Selection.getSelectionEnd(ed);
             if (a > b) { int x = a; a = b; b = x; }
@@ -1786,8 +1964,10 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
 
         @Override
         public boolean sendKeyEvent(KeyEvent e) {
+            if (isStale()) return false;
             if (e.getAction() != KeyEvent.ACTION_DOWN) return true;
-            if (e.getKeyCode() == KeyEvent.KEYCODE_PASTE) { view.paste(); return true; }
+            final int editSession = this.session;
+            if (e.getKeyCode() == KeyEvent.KEYCODE_PASTE) { view.pasteForSession(editSession); return true; }
             if ((e.getKeyCode() == KeyEvent.KEYCODE_DEL || e.getKeyCode() == KeyEvent.KEYCODE_FORWARD_DEL)
                     && !e.isShiftPressed() && !e.isCtrlPressed() && !e.isAltPressed()) {
                 deleteKey(e.getKeyCode() == KeyEvent.KEYCODE_DEL);
@@ -1796,7 +1976,10 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
             int k = keyCode(e.getKeyCode());
             if (k != 0) {
                 int mods = Device.keyMods(e);
-                view.toApp(() -> Native.key(k, mods));
+                view.toApp(() -> {
+                    if (!Host.imeSession.acceptAppEdit(editSession)) return;
+                    Native.key(k, mods);
+                });
                 return true;
             }
             int ch = e.getUnicodeChar();
@@ -1806,17 +1989,33 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
 
         @Override
         public boolean performContextMenuAction(int id) {
-            if (id == android.R.id.paste || id == android.R.id.pasteAsPlainText) view.paste();
-            else if (id == android.R.id.selectAll) view.toApp(() -> Native.key(12, 0));
-            else if (id == android.R.id.copy) view.toApp(() -> Native.key(13, 0));
-            else if (id == android.R.id.cut) view.toApp(() -> Native.key(14, 0));
+            if (isStale()) return false;
+            final int editSession = this.session;
+            if (id == android.R.id.paste || id == android.R.id.pasteAsPlainText) view.pasteForSession(editSession);
+            else if (id == android.R.id.selectAll) view.toApp(() -> {
+                if (!Host.imeSession.acceptAppEdit(editSession)) return;
+                Native.key(12, 0);
+            });
+            else if (id == android.R.id.copy) view.toApp(() -> {
+                if (!Host.imeSession.acceptAppEdit(editSession)) return;
+                Native.key(13, 0);
+            });
+            else if (id == android.R.id.cut) view.toApp(() -> {
+                if (!Host.imeSession.acceptAppEdit(editSession)) return;
+                Native.key(14, 0);
+            });
             return true;
         }
 
         @Override
         public boolean performEditorAction(int action) {
+            if (isStale()) return false;
             finishComposingText();
-            view.toApp(() -> Native.key(7, 0));
+            final int editSession = this.session;
+            view.toApp(() -> {
+                if (!Host.imeSession.acceptAppEdit(editSession)) return;
+                Native.key(7, 0);
+            });
             return true;
         }
 
