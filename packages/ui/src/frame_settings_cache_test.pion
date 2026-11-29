@@ -98,11 +98,11 @@ fn settings_page(root : view::View, tick : signals::Signal[Int], rows~ : Int = 7
   }
 }
 
-fn settings_tester(tick : signals::Signal[Int]) -> Tester {
+fn settings_tester(tick : signals::Signal[Int], windows_beside~ : Bool = false) -> Tester {
   set_glass_solid(None)
   set_glass_frost(0.0)
   // Deliberately mounts 70 rows (~200 nodes) reading a single signal to benchmark per-frame settings caching, exceeding the 64-subscriber fanout guard.
-  let t = Tester::tree(fn(root : view::View) { settings_page(root, tick) }, w=400.0, h=600.0, scale=1.0, fanout_limit=0)
+  let t = Tester::tree(fn(root : view::View) { settings_page(root, tick) }, w=400.0, h=600.0, scale=1.0, fanout_limit=0, windows_beside=windows_beside)
   let n = match view_tree() {
     Some(tree) => tree.drawn_held().length()
     None => 0
@@ -342,7 +342,7 @@ fn seen_is(seen : Map[String, Bool], what : String, on : Bool) -> Bool {
 
 test "frame_settings: windows' overrides stay their own within their frames" {
   let tick = signals::signal(0)
-  let t = settings_tester(tick)
+  let t = settings_tester(tick, windows_beside=true)
   let seen : Map[String, Bool] = Map::new()
   set_window_tree(fn(_wid : Int, what : String) -> (view::View) -> Unit {
     fn(root : view::View) {

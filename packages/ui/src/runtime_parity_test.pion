@@ -490,7 +490,7 @@ test "d3: multi_window isolation builds secondary window trees and cleans up on 
   let closed_ids : Array[Int] = []
   let t = Tester::tree(fn(root : view::View) {
     let _ = root.words(view::Live::Is("MainWindow"), look=view::words_plain)
-  })
+  }, windows_beside=true)
   set_window_tree(fn(_wid : Int, what : String) -> (view::View) -> Unit {
     fn(root : view::View) {
       let _ = root.words(view::Live::Is("Sub:" + what), look=view::words_plain)
@@ -829,7 +829,7 @@ test "d3: multi-window isolates ViewBlock and View::picture caches across window
     let _ = root.box(fn(s : view::View) {
       let _ = s.width(view::Live::Is(Some(20.0))).height(view::Live::Is(Some(10.0))).ground(view::Live::By(fn() { if tick.get() == 0 { 0x111111FFL } else { 0x222222FFL } }))
     })
-  }, w=200.0, h=100.0)
+  }, w=200.0, h=100.0, windows_beside=true)
   set_window_tree(fn(_wid : Int, _what : String) {
     fn(root : view::View) {
       let _ = root.box(fn(b : view::View) {

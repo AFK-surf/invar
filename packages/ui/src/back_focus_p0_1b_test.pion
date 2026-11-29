@@ -44,6 +44,7 @@ test "p0-1b: per-window native back_on gate isolation across two windows" {
     },
     w=800.0,
     h=600.0,
+    windows_beside=true,
   )
   set_window_tree(fn(_wid : Int, _what : String) {
     fn(root : view::View) {
@@ -417,6 +418,7 @@ test "p0-1b: cross-window shared signal toggling window 1 modal does not clobber
     },
     w=800.0,
     h=600.0,
+    windows_beside=true,
   )
   set_window_tree(fn(_wid : Int, _what : String) {
     fn(root : view::View) {
@@ -583,6 +585,7 @@ test "p0-1b: field_display_or_hint masks secrets, shows IME composition, and iso
     },
     w=400.0,
     h=200.0,
+    windows_beside=true,
   )
   set_window_tree(fn(_wid : Int, _what : String) {
     fn(root : view::View) {
@@ -622,6 +625,7 @@ test "p0-1b: back_enabled deduplicates across unchanged frames and updates backg
     },
     w=400.0,
     h=200.0,
+    windows_beside=true,
   )
   set_window_tree(fn(_wid : Int, _what : String) {
     fn(root : view::View) {
@@ -788,6 +792,7 @@ test "p0-1b: secondary window room_faults uses its own width and 400-button grid
     w=800.0,
     h=600.0,
     platform=1,
+    windows_beside=true,
   )
   set_window_tree(fn(_wid : Int, _what : String) {
     fn(root : view::View) {
@@ -835,6 +840,7 @@ test "p0-1b: secondary window room_faults uses its own width and 400-button grid
     w=800.0,
     h=800.0,
     platform=0,
+    windows_beside=true,
   )
   debug_assert(t400.room_faults().length() == 0, "400-button grid must pass room_faults with 0 faults")
   t400.dispose()
@@ -852,6 +858,7 @@ test "p0-1b: reactive secondary-window field registers to its owning tree and ac
     },
     w=800.0,
     h=600.0,
+    windows_beside=true,
   )
   set_window_tree(fn(_wid : Int, _what : String) {
     fn(root : view::View) {

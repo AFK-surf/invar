@@ -156,6 +156,7 @@ test "run_let_go inside initial primary build still resets when secondary window
     },
     w=360.0,
     h=200.0,
+    windows_beside=true,
   )
   debug_assert(sec_wid.v > 0, "secondary window must have opened before run_let_go")
   debug_assert(epoch_after.v > epoch_before.v, "active secondary window state must force windows_reset epoch bump")

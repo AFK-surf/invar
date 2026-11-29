@@ -345,9 +345,8 @@ pub fn Field::focus(self : Field) -> Unit {
         }
         if in_current {
           tree_field_focus(id)
-          if !self.focused() {
+          if tf.st.focus_asked {
             g().blur()
-            self.st.focus_asked = true
             pending_focus_field.v = Some(self.st)
           }
         } else {
@@ -358,16 +357,20 @@ pub fn Field::focus(self : Field) -> Unit {
       // Mounted in another window's tree: do not move this window's focus
       Some(_) => self.st.focus_asked = true
       Option::None => {
-        g().blur()
         self.st.focus_asked = true
-        pending_focus_field.v = Some(self.st)
+        if layer_focus_open.is_empty() && tree_modal_stack() < 0 {
+          g().blur()
+          pending_focus_field.v = Some(self.st)
+        }
         g().focus_field(self)
       }
     }
     Option::None => {
-      g().blur()
       self.st.focus_asked = true
-      pending_focus_field.v = Some(self.st)
+      if layer_focus_open.is_empty() && tree_modal_stack() < 0 {
+        g().blur()
+        pending_focus_field.v = Some(self.st)
+      }
       g().focus_field(self)
     }
   }
@@ -414,7 +417,7 @@ pub fn Field::focused(self : Field) -> Bool {
   // the focus then comes to, told as it does, not left reading none)
   hand.focus_id.get() |> ignore
   match pending_focus_field.v {
-    Some(p) if physical_equal(p, self.st) => return true
+    Some(p) if physical_equal(p, self.st) && self.st.focus_asked => return true
     _ => ()
   }
   match self.st.tree_node {

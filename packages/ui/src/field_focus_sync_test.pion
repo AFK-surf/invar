@@ -361,7 +361,7 @@ test "field focus sync: View::focus_let_go lets go of a Field that waits for the
 test "field focus sync: a Field of another window moves no focus of this window's tree" {
   let here = Field::new(text="abc")
   let there = Field::new(text="xyz")
-  let t = Tester::tree(fn(root : view::View) { let _ = field(root, here, max_lines=1, label="A") })
+  let t = Tester::tree(fn(root : view::View) { let _ = field(root, here, max_lines=1, label="A") }, windows_beside=true)
   set_window_tree(fn(_wid : Int, _what : String) {
     fn(root : view::View) { let _ = field(root, there, max_lines=1, label="B") }
   })

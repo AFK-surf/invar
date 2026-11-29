@@ -3191,13 +3191,15 @@ test "63 Field focus and blur sync host IME, frame request and tree focus at onc
   debug_assert(tree.focused_now().0 is Some(_), "tree focus on B")
   t.frame()
 
-  // Press on blank space: IME off, frame requested, tree focus cleared at once.
+  // Press on blank space keeps Field focused (view_press_unfocused); Field::let_go clears IME, requests frame and clears tree focus at once.
+  on_pointer(0, 700.0, 550.0, 0)
+  on_pointer(2, 700.0, 550.0, 0)
+  debug_assert(b.focused(), "B stays focused on blank press in pure-tree view")
   t.fake.wants = false
-  let _ = view_pointer(0, 700.0, 550.0, 0)
-  let _ = view_pointer(2, 700.0, 550.0, 0)
-  debug_assert(!b.focused(), "B blurred on blank press")
-  debug_assert(!t.fake.ime_active, "host IME off right on blank press")
-  debug_assert(t.fake.wants, "frame requested on blank press")
+  b.let_go()
+  debug_assert(!b.focused(), "B blurred on Field::let_go")
+  debug_assert(!t.fake.ime_active, "host IME off right on blur")
+  debug_assert(t.fake.wants, "frame requested on blur")
   debug_assert(tree.focused_now().0 is None, "tree focus cleared")
   t.frame()
   t.dispose()
@@ -5103,7 +5105,7 @@ test "set_glass_frost aligns with effective_glass curve, auto-solids at 1.0, exe
       let _ = txt.width(view::Live::Is(Some(160.0))).height(view::Live::Is(Some(24.0)))
         .words(view::Live::Is("Cached label"), ink=rgba(20, 20, 20, 255), look=view::words_plain)
     })
-  })
+  }, windows_beside=true)
   let inspect = fn(sc : Scene) -> (Double, Double, Double, Double, Double, Double, Int, Int) {
     let mut cap_b = -999.0
     let mut cap_ref = -999.0
