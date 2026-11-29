@@ -404,6 +404,7 @@ pub fn nav_view[P](v : view::View, nav : Nav[P], page : (Ctx, P) -> Unit, bg? : 
         kept
       },
       keeps_holds=fn(k) { mbt_compat::arr_iter(nav.pages).any(fn(e) { e.serial == k }) },
+      loc="src/ui/nav_view.mbt:253:5@ui",
     )
   })
 }
