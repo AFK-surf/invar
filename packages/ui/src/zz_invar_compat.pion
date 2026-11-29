@@ -761,6 +761,8 @@ pub fn reset_glyph_atlas() -> Unit {
   glyphs_laid.clear()
   glyphs_ahead_laid_keys.clear()
   glyphs_ahead_laid_bases.clear()
+  paint_ahead_clear()
+  fake_ahead_paint_count.v = 0
   view_blocks.clear()
   ride_kept.clear()
   words_forgotten()
@@ -788,6 +790,8 @@ pub fn reset_glyph_atlas() -> Unit {
   glyphs_laid.clear()
   glyphs_ahead_laid_keys.clear()
   glyphs_ahead_laid_bases.clear()
+  paint_ahead_clear()
+  fake_ahead_paint_count.v = 0
   view_blocks.clear()
   ride_kept.clear()
   view_due.v.set(view_due.v.untracked() + 1)

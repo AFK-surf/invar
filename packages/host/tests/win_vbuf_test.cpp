@@ -78,6 +78,7 @@ uint64_t mb_image_generation(void) { return test_image_gen; }
 uint64_t mb_image_free_generation(void) { return test_image_free_gen; }
 void *mb_stream_srv(int) { return NULL; }
 void mb_text_set_scale(double) {}
+void mb_text_flush_ahead(void) {}
 int32_t mb_atlas_gen_now(void) { return test_atlas_gen; }
 void mb_atlas_lost(void) { test_atlas_gen++; }
 int mb_views_count(void) { return 0; }

@@ -5026,6 +5026,9 @@ void mb_render_pace_skipped(void) {
 }
 
 int mb_render_present_opts(const double *inst, int32_t count, double r, double g, double b, int must_present) {
+  // Frame painting is complete: exit active-paint mode and flush any deferred foreground subpixel prewarm
+  // before GPU submit / same_as_shown early return so workers run during present & inter-frame idle.
+  mb_text_flush_ahead();
   int32_t atl_gen = mb_atlas_gen_now();
   uint64_t atl_overwrite = g_atlas_overwrite_seq;
   uint64_t img_gen = mb_image_generation();

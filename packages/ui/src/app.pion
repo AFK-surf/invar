@@ -973,6 +973,7 @@ fn frame_paint(c : Ctx, root : Int, alone? : Bool) -> Unit {
   c.sync_edit_can()
   frame_hook_told(c)
   paint_glyph_flush()
+  paint_ahead_clear()
   paint_phase.v = 2
   tree_theme_paint_cache.v = None
 }

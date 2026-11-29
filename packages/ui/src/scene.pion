@@ -1178,6 +1178,26 @@ fn Ctx::emit_text(self : Ctx, tl : TextLayout, ox : Double, oy : Double, color :
       }
     }, cy0, cy1)
   }
+  if paint_phase.v == 1 && n >= paint_ahead_min_batch && !rec_whole.v && glyph_look.v is Option::None && paint_ahead_able() {
+    for c in 0..<n {
+      let base_key = keys[c]
+      if base_key < 0 {
+        continue
+      }
+      let line = tl.line_of[c]
+      let top = oy + line.to_double() * tl.line_h
+      if top > cy1 || top + tl.line_h < cy0 {
+        continue
+      }
+      let dx = if center_in >= 0.0 && line < tl.line_w.length() {
+        dmax((center_in - tl.line_w[line]) / 2.0, 0.0)
+      } else {
+        0.0
+      }
+      paint_ahead_push(glyph_sub(base_key, ox + dx + tl.xs[c] + s.pad, sc, z))
+    }
+    paint_ahead_flush()
+  }
   for c in 0..<n {
     let key = keys[c]
     if key < 0 {

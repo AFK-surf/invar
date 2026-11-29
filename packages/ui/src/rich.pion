@@ -2047,7 +2047,35 @@ fn Ctx::emit_rich_glyphs(self : Ctx, r : Rich, lay : RichLayout, ox : Double, oy
   let zoom = words_zoom.v
   let zoomed = rich_zoomed_keys(r, lay)
   let ox0 = ox
-  for c in 0..<lay.starts.length() {
+  let rn = lay.starts.length()
+  if paint_phase.v == 1 && rn >= paint_ahead_min_batch && !rec_whole.v && glyph_look.v is Option::None && paint_ahead_able() {
+    for c in 0..<rn {
+      let key = lay.keys[c]
+      if key < 0 {
+        continue
+      }
+      if (colors[lay.run_of[c]] & 0xFFL) == 0L {
+        continue
+      }
+      let l = lay.line_of[c]
+      let top = oy + lay.line_y[l]
+      if top > cy1 || top + lay.line_h[l] < cy0 {
+        continue
+      }
+      let ox = if center_in >= 0.0 && l < lay.line_w.length() {
+        ox0 + dmax((center_in - lay.line_w[l]) / 2.0, 0.0)
+      } else {
+        ox0
+      }
+      let (base_key, z) = match zoomed {
+        Some(big) if big[c] >= 0 => (big[c], zoom)
+        _ => (key, 1.0)
+      }
+      paint_ahead_push(glyph_sub(base_key, ox + lay.xs[c] + lay.pre[c], sc, z))
+    }
+    paint_ahead_flush()
+  }
+  for c in 0..<rn {
     // (each line in the middle of `center_in` where given, by its width without the spaces it ends in: as emit_text's)
     let line = lay.line_of[c]
     let ox = if center_in >= 0.0 && line < lay.line_w.length() {

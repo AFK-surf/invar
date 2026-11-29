@@ -4053,6 +4053,18 @@ fn Ctx::view_rephase(self : Ctx, b : ViewBlock, origin_x : Double) -> Bool {
   let sc = self.scale
   let n = b.glyphs.length()
   let zoom = words_zoom.v
+  if paint_phase.v == 1 && n >= paint_ahead_min_batch && paint_ahead_able() {
+    let has_kept = b.kept.length() == n
+    for i in 0..<n {
+      let gl = b.glyphs[i]
+      let key = glyph_sub_at(gl.key, origin_x + gl.x, sc, gl.z)
+      if has_kept && key == b.kept[i].0 {
+        continue
+      }
+      paint_ahead_push(key)
+    }
+    paint_ahead_flush()
+  }
   if b.kept.length() == n {
     // (one kept a glyph, in the glyphs' order: view_made's. A glyph at another phase than it was made at is taken
     // again, its slot written anew; the rest stay as they were, nothing looked up for them: as a page slides in, most
