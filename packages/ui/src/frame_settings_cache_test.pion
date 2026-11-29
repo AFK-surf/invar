@@ -404,6 +404,7 @@ test "frame_settings: encode_tree_scene of 200 nodes asks the host each setting 
   debug_assert(!glass_solid(), "read live after it")
   settings_frame(t)
   debug_assert(!drawn_solid(t), "the window draws by its own")
+  off.dispose()
   t.dispose()
 }
 
