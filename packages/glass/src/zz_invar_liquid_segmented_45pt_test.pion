@@ -1,0 +1,83 @@
+// Regression test for embedded segmented control (`glass_track=false`) lifted clear glass lens dimensions:
+// Verifies that holding a segment on a 32pt track produces the 45.0pt tall (+13pt) and +20.0pt wide
+// clear refraction lens with ~7.0pt left overhang and ~6.5pt top overhang, zero relayout, and clean settle
+// in both Light and Dark modes.
+
+import "signals"
+import "ui"
+import "view"
+
+test "liquid_segmented_node(glass_track=false): held lens matches iOS 27 45pt height (+13pt) and +20pt width overhang" {
+  let modes = [false, true]
+  let mut mi = 0
+  while mi < modes.length() {
+    let dark = modes[mi]
+    let seg_idx = signals::signal(0)
+    let t = glass_test_case(dark, false, fn(page : view::View) {
+      let _ = liquid_segmented_node(
+        page,
+        fn() { ["Day", "Week", "Month"] },
+        fn() { seg_idx.get() },
+        fn(i : Int) { seg_idx.set(i) },
+        width=330.0,
+        height=32.0,
+        glass_track=false,
+      )
+    })
+    t.run_for(glass_test_settle_ms)
+
+    // 1. Resting state: 0 glass instances, empty audit.
+    check_eq_i(t.drawn_glass().length(), 0, "rest must draw 0 glass instances")
+    check_eq_i(t.audit().length(), 0, "rest audit must be empty")
+
+    // 2. Hold "Day" to full lift: verify 45pt height (+13pt), +20pt width, 7pt left / 6.5pt top overhang, laid == 0.
+    let r0 = t.get(view::Role::Tab, label="Day").rect
+    let track_left = r0.0 - ctrl_seg_pad
+    let track_top = r0.1 - ctrl_seg_pad
+    let cx = r0.0 + r0.2 / 2.0
+    let cy = r0.1 + r0.3 / 2.0
+    t.press_at(cx, cy)
+    t.run_for(glass_test_hold_ms)
+    t.tree_frames_from_now()
+    t.run_for(glass_test_settle_ms)
+    for f in t.tree_frames() {
+      check_eq_i(f.laid, 0, "holding liquid_segmented_node must not relayout")
+    }
+    let insts = t.drawn_instances()
+    let mut last_glyph_idx = -1
+    let mut lens_idx = -1
+    let mut lens_x = 0.0
+    let mut lens_y = 0.0
+    let mut lens_w = 0.0
+    let mut lens_h = 0.0
+    let mut idx = 0
+    while idx < insts.length() {
+      let inst = insts[idx]
+      if inst[5] == 1.0 {
+        last_glyph_idx = idx
+      } else if inst[5] == 6.0 && inst[14] == 0.0 {
+        lens_idx = idx
+        lens_x = inst[0]
+        lens_y = inst[1]
+        lens_w = inst[2]
+        lens_h = inst[3]
+      }
+      idx = idx + 1
+    }
+    check(last_glyph_idx >= 0, "must draw label glyphs")
+    check(lens_idx > last_glyph_idx, "clear lens must draw AFTER text glyphs")
+    check(abs_f(lens_h - 45.0) < 0.5, "held lens height must match iOS 27 45.0pt (32 + 13)")
+    check(abs_f(lens_w - (r0.2 + 20.0)) < 0.5, "held lens width must match thumb + 20.0pt")
+    check(abs_f((track_left - lens_x) - 7.0) < 0.5, "lens left overhang past track must be ~7.0pt")
+    check(abs_f((track_top - lens_y) - 6.5) < 0.5, "lens top overhang past track must be ~6.5pt")
+    check_eq_i(t.audit().length(), 0, "held audit must be empty")
+
+    // 3. Release and settle back to 0 glass instances.
+    t.release(cx, cy)
+    t.run_for(glass_test_settle_ms)
+    check_eq_i(t.drawn_glass().length(), 0, "settled must return to 0 glass instances")
+    check_eq_i(t.audit().length(), 0, "settled audit must be empty")
+    mi = mi + 1
+  }
+  set_dark(None)
+}
