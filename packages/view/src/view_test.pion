@@ -845,6 +845,43 @@ test "covered_under enforces paint order, nested absolute shell, and full part c
     _ => debug_assert(false, "case 4 ids must be set")
   }
   t4.dispose()
+
+  // Case 5: Non-Absolute sibling cover (e.g. bar glass or sidebar ground) inside top_id drawn after `under`
+  // and before `over` MUST cover `under` when `covers_over` holds (e.g. `under` is inside a scroller).
+  under_id.v = None
+  let over_bar_id : signals::Ref[Option[NodeId]] = ref_new(None)
+  let sc5 = Scroll::new()
+  let t5 = Tree::new(fn(root : View) {
+    let _ = root.box(fn(scroll_host : View) {
+      let _ = scroll_host.width(Is(Some(300.0))).height(Is(Some(100.0))).scrolls(sc5, fn(inner : View) {
+        let u = inner.box(fn(v : View) {
+          let _ = v.width(Is(Some(100.0))).height(Is(Some(40.0))).on_press(fn() {})
+        })
+        under_id.v = Some(u.id())
+      })
+    })
+    let _ = root.box(fn(bar_wrap : View) {
+      let _ = bar_wrap.over(Is(true))
+      let _ = bar_wrap.box(fn(bar_row : View) {
+        // Non-Absolute cover sibling inside the same top_id subtree, drawn before `over`.
+        let _ = bar_row.box(fn(bg : View) {
+          let _ = bg.width(Is(Some(100.0))).height(Is(Some(40.0))).ground(Is(0x223344FFL))
+        })
+        let ov = bar_row.box(fn(v : View) {
+          let _ = v.offset(Is((-100.0, 0.0))).width(Is(Some(100.0))).height(Is(Some(40.0))).on_press(fn() {})
+        })
+        over_bar_id.v = Some(ov.id())
+      })
+    })
+  })
+  let _ = t5.frame(300.0, 200.0, now=0.0)
+  match (under_id.v, over_bar_id.v) {
+    (Some(uid), Some(oid)) => {
+      debug_assert(t5.covered_under(uid, oid, (0.0, 0.0, 100.0, 40.0)), "non-Absolute cover inside top_id drawn after under and before over must cover under")
+    }
+    _ => debug_assert(false, "case 5 ids must be set")
+  }
+  t5.dispose()
 }
 
 test "show lives_with: what is shown in a long-lived host is let go of with its owner, nothing left behind" {

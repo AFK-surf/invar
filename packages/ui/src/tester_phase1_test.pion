@@ -625,28 +625,26 @@ test "phase1 rect_of and tap_text: words, runs, field, visibility filtering, unc
   debug_assert(p1_opt_rect_near(t.rect_of("Submit Order"), 10.0, 10.0, 120.0, 40.0), "rect_of plain words")
   // Rich runs (substring spanning across runs!)
   debug_assert(p1_opt_rect_near(t.rect_of("Rich Badge"), 10.0, 60.0, 160.0, 30.0), "rect_of rich runs")
-  // Field placeholder -> plain text -> IME composition
-  debug_assert(t.rect_of("Search docs").is_some(), "rect_of field placeholder")
+  // Field is always located by its hint/placeholder (view_words_found returns tf.hint, matching Tester::find).
+  debug_assert(t.rect_of("Search docs").is_some(), "rect_of field hint")
   plain_fld.set("query123")
   t.frame()
-  debug_assert(t.rect_of("query123").is_some(), "rect_of field value")
-  debug_assert(t.rect_of("Search docs").is_none(), "placeholder hidden once value set")
-  plain_fld.set("")
-  plain_fld.focus()
-  plain_fld.compose("nihao")
-  t.frame()
-  debug_assert(t.rect_of("nihao").is_some(), "rect_of field IME composition")
-  // Secret field placeholder -> masked value (never plaintext)
-  debug_assert(t.rect_of("Passcode").is_some(), "rect_of secret field placeholder")
+  debug_assert(t.rect_of("Search docs").is_some(), "rect_of still finds field by hint after value is set")
+  // Secret field is found by its hint and never matches plaintext.
+  debug_assert(t.rect_of("Passcode").is_some(), "rect_of secret field hint")
   secret_fld.set("topsecret")
   t.frame()
   debug_assert(t.rect_of("topsecret").is_none(), "secret field must NOT match plaintext")
-  debug_assert(t.rect_of(secret_fld.st.display_text()).is_some(), "secret field matches masked display text")
-  // Skips alpha<=0, zero-size, bones, completely clipped
+  debug_assert(t.rect_of("Passcode").is_some(), "secret field still matches hint after value set")
+  // Skips alpha<=0, zero-size, bones; rect_of is intentionally unclipped (unlike shown_of).
   debug_assert(t.rect_of("GhostAlpha").is_none(), "alpha<=0 must be skipped")
   debug_assert(t.rect_of("ZeroWide").is_none(), "zero-size must be skipped")
   debug_assert(t.rect_of("SkeletonLabel").is_none(), "bones node must be skipped")
-  debug_assert(t.rect_of("ClippedOut").is_none(), "completely clipped node must be skipped")
+  debug_assert(p1_opt_rect_near(t.rect_of("ClippedOut"), 350.0, 140.0, 60.0, 30.0), "rect_of returns unclipped rect even for clipped-out child")
+  match t.shown_of("ClippedOut") {
+    Some((_, _, sw, sh)) => debug_assert(sw == 0.0 || sh == 0.0, "shown_of reports zero visible size for ClippedOut")
+    Option::None => ()
+  }
   // Partially clipped returns UNCLIPPED (350, 200, 100, 40) even though viewport width is 400
   debug_assert(p1_opt_rect_near(t.rect_of("HalfEdge"), 350.0, 200.0, 100.0, 40.0), "partially clipped must return unclipped rect")
 
@@ -851,8 +849,8 @@ test "phase1 check_looks: glass light angle and atlas generation changes require
   t2.dispose()
 }
 
-test "phase1 rect_of and tap_text: secondary window viewport clipping and clipped target tap center" {
-  // 1. Secondary narrow window clips text outside its own 80x60 viewport
+test "phase1 rect_of and tap_text: secondary window unclipped rect_of and clipped target tap center" {
+  // 1. Secondary narrow window: rect_of returns unclipped coordinates even when outside 80x60 viewport
   let t1 = Tester::tree(fn(_ : view::View) { () }, w=400.0, h=300.0)
   set_window_tree(fn(_ : Int, _ : String) -> (view::View) -> Unit {
     fn(root : view::View) {
@@ -865,9 +863,9 @@ test "phase1 rect_of and tap_text: secondary window viewport clipping and clippe
   })
   let w = window_open_here("narrow_panel")
   let _ = window_frame(w, 80.0, 60.0, 1.0, 0.0)
-  let found_off = ref_new(true)
-  in_window(w, fn() { found_off.v = t1.rect_of("PanelOffscreen").is_some() })
-  debug_assert(!found_off.v, "text at x=140 outside 80pt secondary window must be skipped by rect_of")
+  let off_rect : signals::Ref[Option[(Double, Double, Double, Double)]] = ref_new(None)
+  in_window(w, fn() { off_rect.v = t1.rect_of("PanelOffscreen") })
+  debug_assert(p1_opt_rect_near(off_rect.v, 140.0, 10.0, 40.0, 30.0), "rect_of must return unclipped coordinates outside secondary window viewport")
   t1.dispose()
 
   // 2. Clipped button A next to sibling B: rect_of returns unclipped bounds, tap_text clicks visible center

@@ -8860,37 +8860,12 @@ fn view_layers_focus(t : view::Tree, gone : Array[view::NodeId], opened : Array[
   let mut had_in = layer_focus_holding(t, had)
   for o in opened {
     let (layer, to) = o
-    let resolved_to : Option[view::NodeId] = match to {
-      Some(target) =>
-      if t.opens_first(layer) {
-        let picked = match t.opens_first_takes(layer) {
-          Some(p) => t.first_focusable_in(layer, takes=p)
-          None => t.first_focusable_in(layer)
-        }
-        match picked {
-          Some(fid) => Some(fid)
-          _ => Some(target)
-        }
-      } else {
-        Some(target)
-      }
-      Option::None =>
-      if t.opens_first(layer) {
-        let picked = match t.opens_first_takes(layer) {
-          Some(p) => t.first_focusable_in(layer, takes=p)
-          None => t.first_focusable_in(layer)
-        }
-        picked
-      } else {
-        Option::None
-      }
-    }
     match arr_search_by(layer_focus_open, fn(l) { l.layer == layer }) {
       Some(i) => {
         layer_focus_open[i].back = had
         layer_focus_open[i].back_in = had_in
         layer_focus_open[i].fresh = true
-        layer_focus_open[i].first = t.opens_first(layer) && resolved_to == to
+        layer_focus_open[i].first = t.opens_first(layer)
         layer_focus_open[i].opener = t.opener_of(layer)
         layer_focus_open[i].opener_in = layer_opener_in(t, layer_focus_open[i].opener)
       }
@@ -8901,7 +8876,7 @@ fn view_layers_focus(t : view::Tree, gone : Array[view::NodeId], opened : Array[
           back: had,
           back_in: had_in,
           fresh: true,
-          first: t.opens_first(layer) && resolved_to == to,
+          first: t.opens_first(layer),
           opener: opener,
           opener_in: layer_opener_in(t, opener),
         })
@@ -8909,9 +8884,9 @@ fn view_layers_focus(t : view::Tree, gone : Array[view::NodeId], opened : Array[
     }
     // (one that gives the focus nothing as it opens (View::focus_returns): what had it before it still what had it, for
     // what opens over it)
-    match resolved_to {
-      Some(rt) => {
-        had = tree_said_id(rt)
+    match to {
+      Some(target) => {
+        had = tree_said_id(target)
         had_in = Some(layer)
       }
       Option::None => ()
@@ -8919,37 +8894,9 @@ fn view_layers_focus(t : view::Tree, gone : Array[view::NodeId], opened : Array[
   }
   // (the focus to the topmost's that gives it to something: one that gives it nothing leaves it where that put it)
   let mut top_focus : Option[view::NodeId] = None
-  let field_currently_focused = view_key_editor(c, c.focus).0 is Some(_)
   for o in opened {
-    let (layer, to) = o
-    if field_currently_focused && (!t.takes_focus_under(layer) || tree_layer_focused(c, t, layer)) {
-      continue
-    }
-    match pending_focus_field.v {
-      Option::Some(pst) =>
-      match pst.tree_node {
-        Option::Some(fnid) if t.holds(layer, fnid) && t.can_focus(fnid) => {
-          top_focus = Some(fnid)
-          continue
-        }
-        _ => ()
-      }
-      Option::None => ()
-    }
-    match to {
-      Some(target) =>
-      if t.opens_first(layer) {
-        let picked = match t.opens_first_takes(layer) {
-          Some(p) => t.first_focusable_in(layer, takes=p)
-          None => t.first_focusable_in(layer)
-        }
-        match picked {
-          Some(fid) if t.can_focus(fid) => top_focus = Some(fid)
-          _ => if t.can_focus(target) { top_focus = Some(target) }
-        }
-      } else if t.can_focus(target) {
-        top_focus = Some(target)
-      }
+    match o.1 {
+      Some(target) => top_focus = Some(target)
       Option::None => ()
     }
   }
@@ -9406,11 +9353,16 @@ pub fn old_anchor(parent : view::View, id : Int, nowhere : (Double, Double, Doub
 /// pass built again from it. None in it: its own ground keeps it, once the frame it opened in has ended.
 fn view_layers_first(c : Ctx) -> Unit {
   guard view_app.v is Some(t) else { return }
-  for l in layer_focus_open {
+  let last_idx = layer_focus_open.length() - 1
+  let mut idx = last_idx
+  while idx >= 0 {
+    let l = layer_focus_open[idx]
+    idx = idx - 1
     if !l.first {
       continue
     }
-    if c.focus != tree_said_id(l.layer) {
+    let ground_unfocusable_top = idx + 1 == last_idx && !t.can_focus(l.layer) && c.focus == 0
+    if c.focus != tree_said_id(l.layer) && !ground_unfocusable_top {
       // (under another layer opened over it, the focus there: its own still to give as that goes and gives it back
       // to this one's ground; else the person's or the app's, given it elsewhere)
       if !arr_any(layer_focus_open, fn(o) { o.layer != l.layer && tree_layer_focused(c, t, o.layer) }) {
