@@ -1,5 +1,5 @@
 // Pion WebAssembly (wasm32) Minimal Browser Runtime (Zero Node.js Dependencies)
-// Synced from AFK-surf/pion@9ecbda462c runtime/pion_wasm_rt_web.mjs with zero-copy host bridge helpers preserved.
+// Synced from AFK-surf/pion@1267d0a8 runtime/pion_wasm_rt_web.mjs with zero-copy host bridge helpers preserved.
 export const PION_WASM_RT_ABI = 2;
 const TAG_STRING = 1, TAG_BYTES = 2, TAG_ARRAY = 3, TAG_MAP = 7, TAG_CHANNEL = 8, TAG_MUTEX = 9, TAG_ATOMIC = 10, TAG_STRBUF = 11, TAG_SCOPE = 12, TAG_WORLD = 13;
 const FLAG_FROZEN = 1, FLAG_IMMORTAL = 2, HDR = 24, PAGE = 65536;
@@ -594,6 +594,23 @@ export function createPionRuntime(opts = {}) {
     const o = pion_alloc_uninit(9 + l, TAG_STRING, 0n), d = pNum(o); sync();
     s64(d, l); if (l && dp) u8.copyWithin(d + 8, dp, dp + l); u8[d + 8 + l] = 0; return o;
   }
+  function pion_strbuf_to_bytes(sb) {
+    const p = pNum(sb); if (!p) return pion_bytes_new(0n); sync();
+    const l = Number(g64(p)), dp = Number(g64(p + 16)), o = pion_bytes_new(BigInt(l)); sync();
+    if (l > 0 && dp) u8.copyWithin(Number(g64(pNum(o) + 16)), dp, dp + l); return o;
+  }
+  function pion_strbuf_take_bytes(sb) {
+    const p = pNum(sb); if (!p) return pion_bytes_new(0n); sync();
+    const l = Number(g64(p));
+    if (l <= 0) { s64(p, 0); return pion_bytes_new(0n); }
+    const o = pion_strbuf_to_bytes(sb); sync(); s64(p, 0); return o;
+  }
+  function pion_strbuf_push_buf(sb, other) {
+    const p = pNum(sb), po = pNum(other); if (!p || !po) return; sync();
+    const n = Number(g64(po)); if (n <= 0) return; const old = Number(g64(p));
+    sbEnsure(p, n); sync(); const src = Number(g64(po + 16));
+    if (src) u8.copyWithin(Number(g64(p + 16)) + old, src, src + n); s64(p, old + n);
+  }
 
   const arrStride = (p) => { const s = g32(p + 20); return s > 0 ? s : 8; };
   function arrRcAll(dp, len, isObj, st, isInc) {
@@ -954,6 +971,7 @@ export function createPionRuntime(opts = {}) {
       cosf: (x) => Math.fround(Math.cos(x)), tanf: (x) => Math.fround(Math.tan(x)),
       atan2f: (y, x) => Math.fround(Math.atan2(y, x)), asinf: (x) => Math.fround(Math.asin(x)),
       acosf: (x) => Math.fround(Math.acos(x)), atanf: (x) => Math.fround(Math.atan(x)),
+      fflush: () => 0,
       pion_str_from_cstr, pion_str_len, pion_str_byte_at, pion_str_concat, pion_str_concat_n,
       pion_str_eq, pion_str_cmp, pion_str_slice, pion_int_to_str, pion_uint64_to_str,
       pion_double_to_str, pion_float_to_str, pion_str_to_int, pion_str_to_double,
@@ -962,7 +980,7 @@ export function createPionRuntime(opts = {}) {
       pion_bytes_new, pion_bytes_len, pion_bytes_get, pion_bytes_set,
       pion_bytes_slice, pion_bytes_concat, pion_bytes_from_ptr, pion_bytes_copy_to_ptr, pion_bytes_blit,
       pion_strbuf_new, pion_strbuf_push_str, pion_strbuf_push_slice, pion_strbuf_push_byte, pion_strbuf_push_char,
-      pion_strbuf_push_int, pion_strbuf_reset, pion_strbuf_to_str,
+      pion_strbuf_push_int, pion_strbuf_reset, pion_strbuf_to_str, pion_strbuf_to_bytes, pion_strbuf_take_bytes, pion_strbuf_push_buf,
       pion_arr_new, pion_arr_len, pion_arr_push, pion_arr_push_owned, pion_arr_push_flat_grow, pion_arr_get,
       pion_arr_set, pion_arr_pop, pion_arr_copy, pion_arr_clear, pion_arr_truncate, pion_arr_reverse,
       pion_arr_join, pion_arr_sort_int, pion_arr_sort_str,
