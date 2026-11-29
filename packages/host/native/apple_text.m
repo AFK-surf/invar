@@ -423,13 +423,18 @@ typedef struct {
   int weight, style;
   int *pages[256];
   uint8_t ascii_nom_ready;
+  uint8_t kern_mode;  // 0: unprobed, 1: half-kern split, 2: next_x, 3: fallback
+  CGGlyph ascii_glyph[128];
   double ascii_nom[128];
 } bmp_keys;
 static bmp_keys *bmp_cache;
 static int n_bmp, last_bmp = -1;
 
 static void bmp_invalidate_ascii_nom(void) {
-  for (int i = 0; i < n_bmp; i++) bmp_cache[i].ascii_nom_ready = 0;
+  for (int i = 0; i < n_bmp; i++) {
+    bmp_cache[i].ascii_nom_ready = 0;
+    bmp_cache[i].kern_mode = 0;
+  }
 }
 
 static const double *bmp_ascii_nom(bmp_keys *bk, CTFontRef f) {
@@ -437,14 +442,21 @@ static const double *bmp_ascii_nom(bmp_keys *bk, CTFontRef f) {
     UniChar chars[95];
     CGGlyph glyphs[95];
     CGSize advs[95];
-    for (int i = 0; i < 128; i++) bk->ascii_nom[i] = NAN;
+    for (int i = 0; i < 128; i++) {
+      bk->ascii_nom[i] = NAN;
+      bk->ascii_glyph[i] = 0;
+    }
     for (int i = 0; i < 95; i++) chars[i] = (UniChar)(0x20 + i);
     CTFontGetGlyphsForCharacters(f, chars, glyphs, 95);
     CTFontGetAdvancesForGlyphs(f, kCTFontOrientationHorizontal, glyphs, advs, 95);
     for (int i = 0; i < 95; i++) {
-      if (glyphs[i] != 0) bk->ascii_nom[0x20 + i] = advs[i].width;
+      if (glyphs[i] != 0) {
+        bk->ascii_glyph[0x20 + i] = glyphs[i];
+        bk->ascii_nom[0x20 + i] = advs[i].width;
+      }
     }
     bk->ascii_nom_ready = 1;
+    bk->kern_mode = 0;
   }
   return bk->ascii_nom;
 }
@@ -467,6 +479,7 @@ static bmp_keys *bmp_for(double size, int weight, int style) {
   b->style = style;
   memset(b->pages, 0, sizeof(b->pages));
   b->ascii_nom_ready = 0;
+  b->kern_mode = 0;
   last_bmp = n_bmp++;
   return b;
 }
@@ -494,6 +507,13 @@ static int takes_no_room(unichar c) {
 }
 
 static int is_han(unichar c) { return c >= 0x3400 && c <= 0x9FFF; }
+
+// Non-opening fullwidth CJK clause/sentence punctuation: adjacent to Han or ASCII space (never another CJK mark or
+// bracket), Core Text's CJK faces do not apply contextual half-width compression across these boundaries, so the caret
+// offset matches glyph_x[next_i] directly.
+static int is_cjk_trailing_punct(unichar c) {
+  return c == 0xFF0C || c == 0x3002 || c == 0x3001 || c == 0xFF1B || c == 0xFF1A || c == 0xFF01 || c == 0xFF1F;
+}
 
 // Whether every UTF-16 unit in `u[0..len)` is an extended grapheme cluster of its own (the same safe BMP ranges as
 // Android's MBText.unitClusters): none of surrogates, CR, combining marks, variation selectors, ZWJ, or takes_no_room
@@ -537,12 +557,25 @@ static double offset_at(CTLineRef line, const unichar *u, NSUInteger len, NSUInt
 // Frames'-thread scratch buffers for shape_line (never shared with the background rasterizer queues).
 static uint8_t *shape_from;
 static uint8_t *shape_simple;
+static uint8_t *shape_glyph_ok;
 static double *shape_glyph_adv;
 static double *shape_glyph_x;
+static double *shape_run_end_x;
 static size_t shape_char_cap;
 static CFIndex *shape_idx;
 static CGPoint *shape_pos;
+static CGGlyph *shape_glyphs;
 static size_t shape_glyph_cap;
+
+static void ensure_shape_glyph_cap(size_t need) {
+  if (need <= shape_glyph_cap) return;
+  size_t nc = shape_glyph_cap ? shape_glyph_cap : 256;
+  while (nc < need) nc *= 2;
+  shape_idx = realloc(shape_idx, sizeof(CFIndex) * nc);
+  shape_pos = realloc(shape_pos, sizeof(CGPoint) * nc);
+  shape_glyphs = realloc(shape_glyphs, sizeof(CGGlyph) * nc);
+  shape_glyph_cap = nc;
+}
 
 // make_line's line, its attributes built once while the font and flags stay those of the line before (last_attrs).
 static CTLineRef make_line_cached(CFStringRef s, CTFontRef f, int style) {
@@ -571,9 +604,10 @@ static CTLineRef make_line_cached(CFStringRef s, CTFontRef f, int style) {
 // system font: the "a" of "fail" 0.09 narrower than of "ail", the "v" of "hover" than of "ver"), so words laid out by
 // pairs moved by up to half a point along a line from where Core Text has them, and words that were cut with an
 // ellipsis (no longer ASCII) were laid out the other way: their letters shifted the moment they were cut. What is
-// skipped now is only the caret query where the shaped line itself already says the answer (a pair whose glyph step
-// in Core Text's own run equals the unkerned nominal advance, Han beside Han, a monospaced face's ASCII), so every
-// advance stays the line's own to within 1e-6 (tests/apple_text_test.m shape_parity).
+// skipped now is only the caret query where the shaped line itself already says the answer (1-to-1 LTR run and line
+// boundaries, Han / CJK trailing punctuation / space boundaries, the system monospaced face's ASCII, and primary-font
+// ASCII pairs via unkerned nominal advance or the font's probed kerning caret rule), so every advance stays the line's
+// own to within 1e-6 / 1e-5 (tests/apple_text_test.m shape_parity and shape_parity_fonts).
 static int32_t shape_line(moonbit_string_t text, int32_t len, double size, int32_t weight, int32_t style,
                           double *out, int32_t cap) {
   if (len <= 0 || cap <= 0) return 0;
@@ -585,44 +619,61 @@ static int32_t shape_line(moonbit_string_t text, int32_t len, double size, int32
   CTLineRef line = make_line_cached(cf_s, f, style);
   // Reusable frames'-thread scratch buffers:
   // - from[j]: whether any glyph came from character j (0 = part of a preceding ligature -> key -2)
-  // - simple[j]: whether character j is in a 1-to-1 monotonic LTR run
+  // - simple[j]: 0 = not 1-to-1 monotonic identity-matrix LTR, 1 = simple (non-ASCII/fallback/run>=254),
+  //              2..255 = simple in primary-font run r = tag - 2
+  // - glyph_ok[j]: whether character j's shaped glyph ID matches bk->ascii_glyph[u[j]]
   // - glyph_adv[j]: visual glyph advance sum (used for RTL lines)
   // - glyph_x[j]: leftmost glyph x position for character j (NAN: none)
+  // - run_end_x[j]: exact pen x after the final glyph of a 1-to-1 LTR run ending at character j (NAN: interior)
   size_t need_chars = (size_t)len + 1;
   if (need_chars > shape_char_cap) {
     size_t nc = shape_char_cap ? shape_char_cap : 256;
     while (nc < need_chars) nc *= 2;
     shape_from = realloc(shape_from, nc);
     shape_simple = realloc(shape_simple, nc);
+    shape_glyph_ok = realloc(shape_glyph_ok, nc);
     shape_glyph_adv = realloc(shape_glyph_adv, sizeof(double) * nc);
     shape_glyph_x = realloc(shape_glyph_x, sizeof(double) * nc);
+    shape_run_end_x = realloc(shape_run_end_x, sizeof(double) * nc);
     shape_char_cap = nc;
   }
   uint8_t *from = shape_from;
   uint8_t *simple = shape_simple;
+  uint8_t *glyph_ok = shape_glyph_ok;
   double *glyph_adv = shape_glyph_adv;
   double *glyph_x = shape_glyph_x;
+  double *run_end_x = shape_run_end_x;
   memset(from, 0, need_chars);
   memset(simple, 0, need_chars);
-  for (int32_t j = 0; j <= len; j++) glyph_x[j] = NAN;
+  memset(glyph_ok, 0, need_chars);
+  for (int32_t j = 0; j <= len; j++) {
+    glyph_x[j] = NAN;
+    run_end_x[j] = NAN;
+  }
+  bmp_keys *bk = bmp_for(size, weight, style);
+  // Only the system monospaced face (face_id == 0) is guaranteed fixed-width without kerning; a user-configured face
+  // slot with style & 2 may be proportional, so it goes through the nominal-advance + kern_mode path.
+  // Keep diagonal fractions (style & 128) off the ASCII nominal-advance path so fraction ligatures stay intact.
+  int mono = (style & 2) != 0 && face_id(style) == 0;
+  const double *nom = (units && !mono && !(style & 128)) ? bmp_ascii_nom(bk, f) : NULL;
   int any_rtl = 0;
+  int any_nonpos = 0;
+  int runs_contig = 1;
+  CFIndex expect_loc = 0;
+  double prev_run_end = 0.0;
   CFArrayRef runs = CTLineGetGlyphRuns(line);
   CFIndex n_runs = CFArrayGetCount(runs);
   for (CFIndex r = 0; r < n_runs; r++) {
     CTRunRef run = CFArrayGetValueAtIndex(runs, r);
     CFIndex gc = CTRunGetGlyphCount(run);
-    if (gc <= 0) continue;
+    if (gc <= 0) {
+      runs_contig = 0;
+      continue;
+    }
     const CFIndex *idx = CTRunGetStringIndicesPtr(run);
     const CGPoint *pos = CTRunGetPositionsPtr(run);
     if (!idx || !pos) {
-      size_t need = (size_t)gc;
-      if (need > shape_glyph_cap) {
-        size_t nc = shape_glyph_cap ? shape_glyph_cap : 256;
-        while (nc < need) nc *= 2;
-        shape_idx = realloc(shape_idx, sizeof(CFIndex) * nc);
-        shape_pos = realloc(shape_pos, sizeof(CGPoint) * nc);
-        shape_glyph_cap = nc;
-      }
+      ensure_shape_glyph_cap((size_t)gc);
       if (!idx) {
         CTRunGetStringIndices(run, CFRangeMake(0, 0), shape_idx);
         idx = shape_idx;
@@ -636,26 +687,63 @@ static int32_t shape_line(moonbit_string_t text, int32_t len, double size, int32
     int rtl = (status & kCTRunStatusRightToLeft) != 0;
     if (rtl) any_rtl = 1;
     CFRange rr = CTRunGetStringRange(run);
-    int run_1to1 = !rtl && !(status & kCTRunStatusNonMonotonic) && gc == rr.length;
+    if (rr.location != expect_loc || rr.length <= 0) runs_contig = 0;
+    expect_loc = rr.location + rr.length;
+    int run_1to1 = !rtl
+                   && !(status & (kCTRunStatusNonMonotonic | kCTRunStatusHasNonIdentityMatrix))
+                   && gc == rr.length;
     for (CFIndex g = 0; g < gc; g++) {
       CFIndex ci = idx[g];
       if (run_1to1 && ci != rr.location + g) run_1to1 = 0;
+      if (!rtl && g > 0 && pos[g].x <= pos[g - 1].x) any_nonpos = 1;
       if (ci < 0 || ci >= len) continue;
       from[ci] = 1;
       if (isnan(glyph_x[ci]) || pos[g].x < glyph_x[ci]) glyph_x[ci] = pos[g].x;
     }
     if (run_1to1 && rr.location >= 0 && rr.location + rr.length <= len) {
+      int run_shifted = (r > 0 && (!runs_contig || isnan(prev_run_end) || fabs(pos[0].x - prev_run_end) > 1e-5));
+      if (r > 0 && !isnan(prev_run_end) && pos[0].x < prev_run_end - 1e-5) any_nonpos = 1;
+      if (units && !any_rtl) {
+        CGSize last_adv;
+        CTRunGetAdvances(run, CFRangeMake(gc - 1, 1), &last_adv);
+        if (last_adv.width < 0.0 || (r + 1 < n_runs && last_adv.width == 0.0)) any_nonpos = 1;
+        double re = pos[gc - 1].x + last_adv.width;
+        run_end_x[rr.location + rr.length - 1] = re;
+        prev_run_end = re;
+      } else {
+        prev_run_end = NAN;
+      }
       // Encode 1-to-1 LTR run membership in simple[j]: 1 = simple (non-ASCII, fallback font, or run >= 254),
-      // 2..255 = simple and shaped with primary font `f` in run r = tag - 2 (eligible for unkerned ASCII fast path).
+      // 2..255 = simple and shaped with primary font `f` in run r = tag - 2 (eligible for ASCII caret fast path).
       // Only query CTRunGetAttributes when the run can contain a printable ASCII pair (zero overhead on CJK runs).
       uint8_t tag = 1;
       if (r < 254 && rr.length >= 2 && u[rr.location] >= 0x20 && u[rr.location] <= 0x7E) {
         CTFontRef rf = (CTFontRef)CFDictionaryGetValue(CTRunGetAttributes(run), kCTFontAttributeName);
-        if (rf == f) tag = (uint8_t)(r + 2);
+        if (rf == f) {
+          tag = (uint8_t)(r + 2);
+          if (nom) {
+            const CGGlyph *gs = CTRunGetGlyphsPtr(run);
+            if (!gs) {
+              ensure_shape_glyph_cap((size_t)gc);
+              CTRunGetGlyphs(run, CFRangeMake(0, gc), shape_glyphs);
+              gs = shape_glyphs;
+            }
+            for (CFIndex g = 0; g < gc; g++) {
+              unichar uc = u[rr.location + g];
+              if (uc >= 0x20 && uc <= 0x7E && gs[g] != 0 && gs[g] == bk->ascii_glyph[uc]) {
+                // 2 = run-start glyph shifted by autospace (unkerned fast path only; kerned falls back to Core Text).
+                glyph_ok[rr.location + g] = (g == 0 && run_shifted) ? 2 : 1;
+              }
+            }
+          }
+        }
       }
       memset(simple + rr.location, tag, (size_t)rr.length);
+    } else {
+      prev_run_end = NAN;
     }
   }
+  if (expect_loc != len) runs_contig = 0;
   if (any_rtl) {
     memset(glyph_adv, 0, sizeof(double) * need_chars);
     for (CFIndex r = 0; r < n_runs; r++) {
@@ -665,14 +753,7 @@ static int32_t shape_line(moonbit_string_t text, int32_t len, double size, int32
       const CFIndex *idx = CTRunGetStringIndicesPtr(run);
       const CGPoint *pos = CTRunGetPositionsPtr(run);
       if (!idx || !pos) {
-        size_t need = (size_t)gc;
-        if (need > shape_glyph_cap) {
-          size_t nc = shape_glyph_cap ? shape_glyph_cap : 256;
-          while (nc < need) nc *= 2;
-          shape_idx = realloc(shape_idx, sizeof(CFIndex) * nc);
-          shape_pos = realloc(shape_pos, sizeof(CGPoint) * nc);
-          shape_glyph_cap = nc;
-        }
+        ensure_shape_glyph_cap((size_t)gc);
         if (!idx) {
           CTRunGetStringIndices(run, CFRangeMake(0, 0), shape_idx);
           idx = shape_idx;
@@ -691,13 +772,10 @@ static int32_t shape_line(moonbit_string_t text, int32_t len, double size, int32
       }
     }
   }
-  bmp_keys *bk = bmp_for(size, weight, style);
   int32_t k = 0;
   NSUInteger i = 0;
   // a cluster starts where the one before it ended
-  double x0 = (units && !any_rtl) ? 0.0 : offset_at(line, u, (NSUInteger)len, 0);
-  int mono = (style & 2) != 0;
-  const double *nom = (units && !any_rtl && !mono && !(style & (32 | 64 | 128))) ? bmp_ascii_nom(bk, f) : NULL;
+  double x0 = (units && !any_rtl && !any_nonpos) ? 0.0 : offset_at(line, u, (NSUInteger)len, 0);
   while (i < (NSUInteger)len && k < cap) {
     NSRange r;
     if (units) {
@@ -710,21 +788,70 @@ static int32_t shape_line(moonbit_string_t text, int32_t len, double size, int32
     double start_x = x0;
     NSUInteger next_i = r.location + r.length;
     double x1;
-    // In a simple 1-to-1 monotonic LTR run without takes_no_room, the caret offset between two Han ideographs,
-    // two printable ASCII characters in a monospaced face, or two printable ASCII characters in the same primary-font
-    // run whose shaped step matches the font's unkerned nominal advance equals glyph_x[next_i] directly without a
-    // CTLineGetOffsetForStringIndex call.
-    if (units && !any_rtl && next_i < (NSUInteger)len && simple[r.location] && simple[next_i]
-        && !isnan(glyph_x[next_i])
-        && ((is_han(c) && is_han(u[next_i]))
-            || (c >= 0x20 && c <= 0x7E && u[next_i] >= 0x20 && u[next_i] <= 0x7E
-                && (mono
-                    || (nom && simple[r.location] >= 2 && simple[r.location] == simple[next_i]
-                        && !isnan(glyph_x[r.location]) && !isnan(nom[c])
-                        && fabs((glyph_x[next_i] - glyph_x[r.location]) - nom[c]) < 1e-6))))) {
-      x1 = glyph_x[next_i];
-    } else if (units && !any_rtl) {
-      x1 = CTLineGetOffsetForStringIndex(line, (CFIndex)next_i, NULL);
+    // Avoid CTLineGetOffsetForStringIndex on simple 1-to-1 LTR boundaries: even a single call forces Core Text to
+    // lazily construct the whole line's caret table. Run boundaries use run_end_x (preserving macOS 27 autospace dx on
+    // the following run), line end uses run_end_x / CTLineGetTypographicBounds, CJK Han/punct/space and monospaced
+    // ASCII use glyph_x[next_i], and proportional primary-font ASCII pairs use unkerned glyph_x[next_i] or the font's
+    // probed kerning caret rule (half-kern split vs next_x). Lines with any non-positive glyph step (e.g. negative
+    // kerning exceeding a glyph's width or embedded '\n' before kerned letters) fall back to Core Text so both caret
+    // offsets and kern_mode probing stay exact.
+    if (units && !any_rtl && !any_nonpos) {
+      if (next_i == (NSUInteger)len) {
+        if (runs_contig && !isnan(run_end_x[r.location])) {
+          x1 = run_end_x[r.location];
+        } else {
+          x1 = CTLineGetTypographicBounds(line, NULL, NULL, NULL);
+        }
+      } else if (runs_contig && !isnan(run_end_x[r.location])) {
+        x1 = run_end_x[r.location];
+      } else if (isnan(run_end_x[r.location]) && simple[r.location] && simple[next_i] && !isnan(glyph_x[next_i])) {
+        unichar cn = u[next_i];
+        if ((is_han(c) && (is_han(cn) || is_cjk_trailing_punct(cn) || cn == ' '))
+            || (is_cjk_trailing_punct(c) && (is_han(cn) || cn == ' '))
+            || (c == ' ' && is_han(cn))) {
+          x1 = glyph_x[next_i];
+        } else if (c >= 0x20 && c <= 0x7E && cn >= 0x20 && cn <= 0x7E) {
+          if (mono) {
+            x1 = glyph_x[next_i];
+          } else if (nom && simple[r.location] >= 2 && simple[r.location] == simple[next_i]
+                     && !isnan(glyph_x[r.location])) {
+            if (glyph_ok[r.location] && !isnan(nom[c])) {
+              double step = glyph_x[next_i] - glyph_x[r.location];
+              if (fabs(step - nom[c]) < 1e-6) {
+                x1 = glyph_x[next_i];
+              } else if (glyph_ok[r.location] == 1 && step > 0 && !((style & 32) && c >= '0' && c <= '9')) {
+                if (bk->kern_mode == 1) {
+                  x1 = 0.5 * (glyph_x[r.location] + glyph_x[next_i] + nom[c]);
+                } else if (bk->kern_mode == 2) {
+                  x1 = glyph_x[next_i];
+                } else if (bk->kern_mode == 0) {
+                  x1 = CTLineGetOffsetForStringIndex(line, (CFIndex)next_i, NULL);
+                  double half = 0.5 * (glyph_x[r.location] + glyph_x[next_i] + nom[c]);
+                  if (fabs(half - glyph_x[next_i]) > 1e-4) {
+                    if (fabs(x1 - half) < 1e-5) bk->kern_mode = 1;
+                    else if (fabs(x1 - glyph_x[next_i]) < 1e-5) bk->kern_mode = 2;
+                    else bk->kern_mode = 3;
+                  }
+                } else {
+                  x1 = CTLineGetOffsetForStringIndex(line, (CFIndex)next_i, NULL);
+                }
+              } else {
+                x1 = CTLineGetOffsetForStringIndex(line, (CFIndex)next_i, NULL);
+              }
+            } else if (bk->kern_mode == 2 && (style & 32) && c >= '0' && c <= '9') {
+              x1 = glyph_x[next_i];
+            } else {
+              x1 = CTLineGetOffsetForStringIndex(line, (CFIndex)next_i, NULL);
+            }
+          } else {
+            x1 = CTLineGetOffsetForStringIndex(line, (CFIndex)next_i, NULL);
+          }
+        } else {
+          x1 = CTLineGetOffsetForStringIndex(line, (CFIndex)next_i, NULL);
+        }
+      } else {
+        x1 = CTLineGetOffsetForStringIndex(line, (CFIndex)next_i, NULL);
+      }
     } else {
       x1 = offset_at(line, u, (NSUInteger)len, next_i);
     }
