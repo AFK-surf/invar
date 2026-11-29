@@ -1,0 +1,97 @@
+// Regression tests for hover_fade and hover_fade_keyed snapping immediately inside
+// view::answering(...) while preserving normal tween transitions outside answering.
+
+import "mbt_compat"
+import "signals"
+import "ui"
+import "view"
+
+test "tools: hover_fade and hover_fade_keyed snap immediately inside answering without animation" {
+  ui::set_reduced_motion(Some(false))
+  let active = signals::signal(false)
+  let keyed_on = signals::signal(false)
+  let seen_plain : mbt_compat::Ref[Double] = mbt_compat::ref_new(0.0)
+  let seen_keyed : mbt_compat::Ref[Double] = mbt_compat::ref_new(0.0)
+  let t = ui::Tester::tree(fn(root : view::View) -> Unit {
+    let _ = root.box(fn(b : view::View) -> Unit {
+      let p1 = hover_fade(b, fn() -> Bool { active.get() }, duration_ms=100.0)
+      let p2 = hover_fade_keyed(
+        b,
+        fn() -> String { "same" },
+        fn() -> Bool { keyed_on.get() },
+        duration_ms=100.0,
+      )
+      let _ = b.alpha(view::Live::By(fn() -> Double {
+        seen_plain.v = p1()
+        seen_keyed.v = p2()
+        1.0
+      }))
+    })
+  })
+  t.draw()
+  debug_assert(seen_plain.v == 0.0, "hover_fade must start at 0.0")
+  debug_assert(seen_keyed.v == 0.0, "hover_fade_keyed must start at 0.0")
+
+  view::answering(fn() {
+    active.set(true)
+    keyed_on.set(true)
+  })
+  t.draw()
+  debug_assert(seen_plain.v == 1.0, "hover_fade must snap to 1.0 inside answering")
+  debug_assert(seen_keyed.v == 1.0, "hover_fade_keyed must snap to 1.0 inside answering")
+  t.assert_idle()
+
+  view::answering(fn() {
+    active.set(false)
+    keyed_on.set(false)
+  })
+  t.draw()
+  debug_assert(seen_plain.v == 0.0, "hover_fade must snap to 0.0 inside answering")
+  debug_assert(seen_keyed.v == 0.0, "hover_fade_keyed must snap to 0.0 inside answering")
+  t.assert_idle()
+}
+
+test "tools: hover_fade and hover_fade_keyed still tween normally outside answering" {
+  ui::set_reduced_motion(Some(false))
+  let active = signals::signal(false)
+  let keyed_on = signals::signal(false)
+  let seen_plain : mbt_compat::Ref[Double] = mbt_compat::ref_new(0.0)
+  let seen_keyed : mbt_compat::Ref[Double] = mbt_compat::ref_new(0.0)
+  let t = ui::Tester::tree(fn(root : view::View) -> Unit {
+    let _ = root.box(fn(b : view::View) -> Unit {
+      let p1 = hover_fade(b, fn() -> Bool { active.get() }, duration_ms=120.0)
+      let p2 = hover_fade_keyed(
+        b,
+        fn() -> String { "same" },
+        fn() -> Bool { keyed_on.get() },
+        duration_ms=120.0,
+      )
+      let _ = b.alpha(view::Live::By(fn() -> Double {
+        seen_plain.v = p1()
+        seen_keyed.v = p2()
+        1.0
+      }))
+    })
+  })
+  t.draw()
+  debug_assert(seen_plain.v == 0.0, "initial plain must be 0.0")
+  debug_assert(seen_keyed.v == 0.0, "initial keyed must be 0.0")
+
+  active.set(true)
+  keyed_on.set(true)
+  t.draw()
+  t.run_for(40.0)
+  debug_assert(
+    seen_plain.v > 0.05 && seen_plain.v < 0.95,
+    "hover_fade outside answering must animate mid-tween",
+  )
+  debug_assert(
+    seen_keyed.v > 0.05 && seen_keyed.v < 0.95,
+    "hover_fade_keyed outside answering must animate mid-tween",
+  )
+
+  t.run_for(120.0)
+  debug_assert(seen_plain.v == 1.0, "hover_fade must reach 1.0 after duration")
+  debug_assert(seen_keyed.v == 1.0, "hover_fade_keyed must reach 1.0 after duration")
+  t.assert_idle()
+}
