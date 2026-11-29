@@ -187,9 +187,9 @@ fn drawn_frame_afters_run() -> Unit {
 }
 
 ///|
-fn frame_afters_run() -> Unit {
+fn frame_afters_run_passes(passes_used : Int) -> Int {
   let passes_most = 64
-  let mut passes = 0
+  let mut passes = passes_used
   while !frame_afters.v.is_empty() && passes < passes_most {
     passes = passes + 1
     let pending = frame_afters.v
@@ -199,6 +199,12 @@ fn frame_afters_run() -> Unit {
   if !frame_afters.v.is_empty() {
     h_request_frame()
   }
+  passes
+}
+
+///|
+fn frame_afters_run() -> Unit {
+  frame_afters_run_passes(0) |> ignore
 }
 
 ///|
@@ -352,6 +358,8 @@ fn on_frame(w : Double, h : Double, scale : Double, t : Double) -> Unit {
   c.motion_read = false
   // (what the window's tree has going: drawn as the clock goes; what ends at a moment, woken then: view_host.pion)
   view_frame_end(c)
+  let mut afters_passes = frame_afters_run_passes(0)
+  drawn_frame_afters_run()
   // what of the widgets changed, for a screen reader reading them, as the frame left them (its layers, its focus, where
   // what a page in the hand moved is: a11y.pion)
   c.a11y_after_paint()
@@ -451,8 +459,12 @@ fn on_frame(w : Double, h : Double, scale : Double, t : Double) -> Unit {
     let what = mbt_compat::arr_map(rt.awaited(), fn(a) { a.0 }).join(", ")
     hostapi::frame_awaiting(rt.awaiting(), what)
   }
-  frame_afters_run()
+  afters_passes = frame_afters_run_passes(afters_passes)
   drawn_frame_afters_run()
+  if !frame_afters.v.is_empty() {
+    afters_passes = frame_afters_run_passes(afters_passes)
+  }
+  ignore(afters_passes)
   journal_frame_ended(t4, c4=c4)
   // (as many as were set by its end: what is set after, a cause of the next: frame_quiet)
   frame_end_sets.v = signals::sets_said()

@@ -1189,7 +1189,7 @@ fn Ctx::draw_image(self : Ctx, src : String, bx : Double, by : Double, bw : Doub
     shot_waits.v = true
   }
   let fade = if fade && !shooting.v {
-    dclamp((self.now_before(e.ready_at + image_fade_ms) - e.ready_at) / image_fade_ms, 0.0, 1.0)
+    dclamp((self.now_before(e.ready_at + image_fade_ms, loc="image.pion:1192") - e.ready_at) / image_fade_ms, 0.0, 1.0)
   } else {
     1.0
   }

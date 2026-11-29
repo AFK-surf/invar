@@ -331,7 +331,7 @@ fn Ctx::step_scroll(self : Ctx, st : ListState) -> Unit {
       st.fling_t0 = self.clock
     }
     let end = st.fling_t0 + st.fling_length()
-    let t = dmin(self.now_before(end), end) - st.fling_t0
+    let t = dmin(self.now_before(end, loc="scroll.pion:334"), end) - st.fling_t0
     let sign = if st.fling_v < 0.0 { -1.0 } else { 1.0 }
     let (pos, vel) = match st.fling {
       1 => {

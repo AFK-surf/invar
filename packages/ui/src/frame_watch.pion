@@ -356,6 +356,7 @@ fn clock_read_here(who? : Mover) -> Unit {
 /// frame's build, of its layout or of its paint (and of the parts it built). Only a place and a mover kept: the words
 /// are worked out as the frame's why is (clock_said).
 fn clock_read_by(at : String, who : Option[Mover]) -> Unit {
+  let at = if at == "" { "<clock>" } else { at }
   clock_reads.v += 1
   if paint_phase.v == 1 {
     if paint_clock_at.v == "" {

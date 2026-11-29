@@ -1900,7 +1900,7 @@ fn Ctx::nav_layer[P](self : Ctx, nav : Nav[P], e : NavPage[P], under : Bool, ris
     let height = self.height
     self.moved_by(i, fn(w, _) {
       // (the clock read, followed, while it slides)
-      let p = nav.at(self.now_before(nav.slide_end(self)))
+      let p = nav.at(self.now_before(nav.slide_end(self), loc="nav.pion:1903"))
       if rising {
         (0.0, if under { 0.0 } else { p * height })
       } else {

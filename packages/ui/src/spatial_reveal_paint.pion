@@ -49,7 +49,7 @@ fn Ctx::reveal_begin(self : Ctx, c : view::Content, r : view::SpatialReveal, x :
   if !shooting.v {
     damage_known.push((dmax(x, clip_stack[k]), top, dmin(x + c.w * s, clip_stack[k + 2]), foot))
   }
-  self.now_before(r.end_at) |> ignore
+  self.now_before(r.end_at, loc="spatial_reveal_paint.pion:52") |> ignore
   Some(RevealAt::{ id: c.id, r: r, k0: k0, top: top, foot: foot, x0: x, w: c.w * s, s: s })
 }
 

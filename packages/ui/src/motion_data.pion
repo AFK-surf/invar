@@ -529,7 +529,7 @@ pub fn SpringPath::go_at(self : SpringPath, c : Ctx, to : Double, v? : Double, l
 ///|
 /// Where it is at this frame's time (`c`'s clock).
 pub fn SpringPath::value_at(self : SpringPath, c : Ctx) -> Double {
-  self.value(c.now_before(self.end))
+  self.value(c.now_before(self.end, loc="motion_data.pion:532"))
 }
 
 ///|
