@@ -39,40 +39,34 @@ if [ "$BUILD_FAIL" -ne 0 ]; then
   exit 1
 fi
 
-run_suite() {
-  mode="$1"
-  bin="$2"
-  echo "=== Running $mode x$RUNS (timeout=${TIMEOUT_SEC}s each) ==="
-  i=1
-  while [ "$i" -le "$RUNS" ]; do
-    python3 - "$mode" "$i" "$RUNS" "$TIMEOUT_SEC" "$bin" <<'PY'
+python3 - "$RUNS" "$TIMEOUT_SEC" "$DEBUG_BIN" "$RELEASE_BIN" <<'PY'
 import subprocess
 import sys
 import time
 
-mode, idx, total, timeout_s, bin_path = sys.argv[1], sys.argv[2], sys.argv[3], float(sys.argv[4]), sys.argv[5]
-t0 = time.monotonic()
-try:
-    proc = subprocess.run([bin_path], capture_output=True, text=True, timeout=timeout_s)
-except subprocess.TimeoutExpired:
-    elapsed_ms = (time.monotonic() - t0) * 1000.0
-    print(f"[{mode} {idx}/{total}] FAIL: timed out after {elapsed_ms:.1f} ms (>{timeout_s:.1f}s)", file=sys.stderr)
-    sys.exit(1)
+total = int(sys.argv[1])
+timeout_s = float(sys.argv[2])
+suites = [("debug", sys.argv[3]), ("release", sys.argv[4])]
 
-elapsed_ms = (time.monotonic() - t0) * 1000.0
-out = proc.stdout.strip()
-err = proc.stderr.strip()
-if proc.returncode != 0 or not out.startswith("OK rounds=500 received=500 mismatches=0 wakes="):
-    print(f"[{mode} {idx}/{total}] FAIL rc={proc.returncode} elapsed={elapsed_ms:.1f} ms stdout={out!r} stderr={err!r}", file=sys.stderr)
-    sys.exit(1)
+for mode, bin_path in suites:
+    print(f"=== Running {mode} x{total} (timeout={sys.argv[2]}s each) ===", flush=True)
+    for idx in range(1, total + 1):
+        t0 = time.monotonic()
+        try:
+            proc = subprocess.run([bin_path], capture_output=True, text=True, timeout=timeout_s)
+        except subprocess.TimeoutExpired:
+            elapsed_ms = (time.monotonic() - t0) * 1000.0
+            print(f"[{mode} {idx}/{total}] FAIL: timed out after {elapsed_ms:.1f} ms (>{timeout_s:.1f}s)", file=sys.stderr)
+            sys.exit(1)
 
-print(f"[{mode} {idx}/{total}] PASS ({elapsed_ms:.1f} ms): {out}")
+        elapsed_ms = (time.monotonic() - t0) * 1000.0
+        out = proc.stdout.strip()
+        err = proc.stderr.strip()
+        if proc.returncode != 0 or not out.startswith("OK rounds=500 received=500 mismatches=0 wakes="):
+            print(f"[{mode} {idx}/{total}] FAIL rc={proc.returncode} elapsed={elapsed_ms:.1f} ms stdout={out!r} stderr={err!r}", file=sys.stderr)
+            sys.exit(1)
+
+        print(f"[{mode} {idx}/{total}] PASS ({elapsed_ms:.1f} ms): {out}", flush=True)
 PY
-    i=$((i + 1))
-  done
-}
-
-run_suite "debug" "$DEBUG_BIN"
-run_suite "release" "$RELEASE_BIN"
 
 echo "=== worker_app/mt_stress: ALL PASSED ($RUNS/$RUNS debug + $RUNS/$RUNS release) ==="

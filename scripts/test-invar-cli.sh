@@ -10,16 +10,28 @@ trap 'rm -rf "$TMP"' EXIT
 assert_py() {
   local code="$1"
   shift
-  python3 -c "$code" "$@"
+  python3 -B -c "$code" "$@"
 }
 
-echo "=== 1. invar --help ==="
-"$INVAR" --help >/dev/null
-echo "OK: --help"
+# Run all independent E2E groups in parallel:
+#   1-5b: help/doctor/audit/view-check/damage-test/workspace-sync/multi-pkg/filter
+#   6:    jsx-app scaffold + parallel check/test/audit + fail propagation
+#   7-8b: web-app build + lg_web check + stale-file reconciliation
+#   9,10,12: diff + install.sh + compare
+#   11:   invar shot (--list, unknown preset, ios27-parity-light, prebuilt-bin)
+(
+set -euo pipefail
+SECONDS=0; trap 'rc=$?; [ -z "${RUNNER_TEMP:-}" ] || echo "cli-step1-5b ${SECONDS}s rc=$rc" >> "$RUNNER_TEMP/timings.txt"' EXIT
 
-echo "=== 2. invar doctor --json ==="
-DOC_JSON="$("$INVAR" doctor --json)"
-assert_py "
+(
+  set -euo pipefail
+  echo "=== 1. invar --help ==="
+  "$INVAR" --help >/dev/null
+  echo "OK: --help"
+
+  echo "=== 2. invar doctor --json ==="
+  DOC_JSON="$("$INVAR" doctor --json)"
+  assert_py "
 import json, sys
 d = json.loads(sys.argv[1])
 assert d['ok'] is True, f'doctor not ok: {d}'
@@ -28,23 +40,27 @@ assert d['web']['available'] is True
 print('OK: doctor (os=%s, pionc=%s)' % (d['os'], d['pionc']['path']))
 " "$DOC_JSON"
 
-echo "=== 3. invar audit --json ==="
-if [ -n "${INVAR_CLI_TEST_AUDIT_JSON:-}" ] && [ -f "$INVAR_CLI_TEST_AUDIT_JSON" ]; then
-  AUD_JSON="$(cat "$INVAR_CLI_TEST_AUDIT_JSON")"
-else
-  AUD_JSON="$("$INVAR" audit --json)"
-fi
-assert_py "
+  echo "=== 3. invar audit --json ==="
+  if [ -n "${INVAR_CLI_TEST_AUDIT_JSON:-}" ] && [ -f "$INVAR_CLI_TEST_AUDIT_JSON" ]; then
+    AUD_JSON="$(cat "$INVAR_CLI_TEST_AUDIT_JSON")"
+  else
+    AUD_JSON="$("$INVAR" audit --json)"
+  fi
+  assert_py "
 import json, sys
 d = json.loads(sys.argv[1])
 assert d['ok'] is True, f'audit failed: {d}'
 assert d['error_count'] == 0, f'audit errors: {d}'
 print('OK: audit (0 errors, %d warnings)' % d['warning_count'])
 " "$AUD_JSON"
+) > "$TMP/log_s1_3.txt" 2>&1 &
+PID_S1_3=$!
 
-echo "=== 4. invar check --pkg view --json ==="
-CHK_JSON="$("$INVAR" check --pkg view --json)"
-assert_py "
+(
+  set -euo pipefail
+  echo "=== 4. invar check --pkg view --json ==="
+  CHK_JSON="$("$INVAR" check --pkg view --json)"
+  assert_py "
 import json, sys
 d = json.loads(sys.argv[1])
 assert d['ok'] is True, f'check view failed: {d}'
@@ -52,36 +68,65 @@ assert d['fmt_checked'] is False, f'expected fmt_checked=False by default: {d}'
 assert len(d['packages']) == 1 and d['packages'][0]['ok'] is True
 print('OK: check view (%d ms)' % d['elapsed_ms'])
 " "$CHK_JSON"
+) > "$TMP/log_s4.txt" 2>&1 &
+PID_S4=$!
 
-echo "=== 5. invar test --pkg damage --json ==="
-TST_JSON="$("$INVAR" test --pkg damage --json)"
-assert_py "
+(
+  set -euo pipefail
+  echo "=== 5. invar test --pkg damage --json ==="
+  TST_JSON="$("$INVAR" test --pkg damage --json)"
+  assert_py "
 import json, sys
 d = json.loads(sys.argv[1])
 assert d['ok'] is True, f'test damage failed: {d}'
 assert d['total_passed'] > 0 and d['total_failed'] == 0
 print('OK: test damage (%d passed, %d ms)' % (d['total_passed'], d['elapsed_ms']))
 " "$TST_JSON"
+) > "$TMP/log_s5.txt" 2>&1 &
+PID_S5=$!
 
-echo "=== 5b. invar check (workspace) + parallel multi-pkg --only-pkg + filter + fail reporting ==="
-if [ -n "${INVAR_CLI_TEST_WS_CHECK_JSON:-}" ] && [ -f "$INVAR_CLI_TEST_WS_CHECK_JSON" ]; then
-  WS_CHK_JSON="$(cat "$INVAR_CLI_TEST_WS_CHECK_JSON")"
-else
-  WS_CHK_JSON="$("$INVAR" check --json)"
-fi
-assert_py "
+(
+  set -euo pipefail
+  echo "=== 5b. invar check (workspace) + parallel multi-pkg --only-pkg + filter + fail reporting ==="
+  # Guard against root pion.toml [workspace] members drifting from discover_workspace_pkgs('check')
+  # (which would silently disable the fast single-invocation workspace path).
+  assert_py "
+import importlib.machinery, importlib.util, os, sys
+loader = importlib.machinery.SourceFileLoader('invar_cli', sys.argv[1])
+spec = importlib.util.spec_from_loader('invar_cli', loader)
+mod = importlib.util.module_from_spec(spec)
+loader.exec_module(mod)
+ws_members = mod._parse_workspace_members()
+assert ws_members is not None, 'root pion.toml [workspace] members missing'
+chk_pkgs, _ = mod.discover_workspace_pkgs('check')
+chk_reals = {os.path.realpath(mod.resolve_pkg_dir(s)) for s in chk_pkgs}
+missing_from_toml = sorted(chk_reals - ws_members)
+extra_in_toml = sorted(ws_members - chk_reals)
+assert chk_reals == ws_members, (
+    f'pion.toml [workspace] members out of sync with discover_workspace_pkgs(\"check\"): '
+    f'missing_from_toml={missing_from_toml} extra_in_toml={extra_in_toml}'
+)
+print('OK: pion.toml [workspace] members matches discover_workspace_pkgs(\"check\") (%d packages)' % len(ws_members))
+" "$INVAR"
+
+  if [ -n "${INVAR_CLI_TEST_WS_CHECK_JSON:-}" ] && [ -f "$INVAR_CLI_TEST_WS_CHECK_JSON" ]; then
+    WS_CHK_JSON="$(cat "$INVAR_CLI_TEST_WS_CHECK_JSON")"
+  else
+    WS_CHK_JSON="$("$INVAR" check --json)"
+  fi
+  assert_py "
 import json, sys
 d = json.loads(sys.argv[1])
 assert d['ok'] is True and len(d['packages']) >= 40, f'workspace check failed: {d}'
 print('OK: workspace check (%d packages, %d ms)' % (len(d['packages']), d['elapsed_ms']))
 " "$WS_CHK_JSON"
 
-if [ -n "${INVAR_CLI_TEST_WS_TEST_JSON:-}" ] && [ -f "$INVAR_CLI_TEST_WS_TEST_JSON" ]; then
-  WS_TST_JSON="$(cat "$INVAR_CLI_TEST_WS_TEST_JSON")"
-else
-  WS_TST_JSON="$("$INVAR" test --json)"
-fi
-assert_py "
+  if [ -n "${INVAR_CLI_TEST_WS_TEST_JSON:-}" ] && [ -f "$INVAR_CLI_TEST_WS_TEST_JSON" ]; then
+    WS_TST_JSON="$(cat "$INVAR_CLI_TEST_WS_TEST_JSON")"
+  else
+    WS_TST_JSON="$("$INVAR" test --json)"
+  fi
+  assert_py "
 import json, sys
 d = json.loads(sys.argv[1])
 assert d['ok'] is True and d['total_failed'] == 0 and len(d['packages']) >= 40, f'workspace test failed: {d}'
@@ -89,9 +134,13 @@ zero_pkgs = [p['pkg'] for p in d['packages'] if p['passed'] <= 0]
 assert not zero_pkgs, f'workspace test package name mapping mismatch (0 passed): {zero_pkgs}'
 print('OK: workspace test (%d packages, %d passed, %d ms)' % (len(d['packages']), d['total_passed'], d['elapsed_ms']))
 " "$WS_TST_JSON"
+) > "$TMP/log_s5b_ws.txt" 2>&1 &
+PID_S5B_WS=$!
 
-MULTI_TST_JSON="$("$INVAR" test --pkg damage --pkg halt --json)"
-assert_py "
+(
+  set -euo pipefail
+  MULTI_TST_JSON="$("$INVAR" test --pkg damage --pkg halt --json)"
+  assert_py "
 import glob, json, sys
 d = json.loads(sys.argv[1])
 assert d['ok'] is True and d['total_failed'] == 0, f'multi-pkg test failed: {d}'
@@ -101,16 +150,33 @@ own_damage = sum(1 for p in glob.glob('packages/damage/src/*.pion') for ln in op
 assert d['packages'][0]['passed'] == own_damage and d['packages'][1]['passed'] >= 1, f'unexpected counts: {d} (own_damage={own_damage})'
 print('OK: parallel multi-pkg --only-pkg (%d passed, %d ms)' % (d['total_passed'], d['elapsed_ms']))
 " "$MULTI_TST_JSON"
+) > "$TMP/log_s5b_multi.txt" 2>&1 &
+PID_S5B_MULTI=$!
 
-ZERO_FLT_JSON="$("$INVAR" test --pkg damage --filter __no_such_test_xyz__ --json)"
-assert_py "
+(
+  set -euo pipefail
+  ZERO_FLT_JSON="$("$INVAR" test --pkg damage --filter __no_such_test_xyz__ --json)"
+  assert_py "
 import json, sys
 d = json.loads(sys.argv[1])
 assert d['ok'] is True and d['total_passed'] == 0 and d['total_failed'] == 0, f'zero-match filter failed: {d}'
 print('OK: zero-match filter')
 " "$ZERO_FLT_JSON"
+) > "$TMP/log_s5b_zero.txt" 2>&1 &
+PID_S5B_ZERO=$!
 
-# Run independent heavy E2E groups (6: jsx-app, 7-8b: web, 9-12: diff/install/shot/compare) in parallel.
+S1_5B_FAIL=0
+wait "$PID_S1_3" || S1_5B_FAIL=1
+wait "$PID_S4" || S1_5B_FAIL=1
+wait "$PID_S5" || S1_5B_FAIL=1
+wait "$PID_S5B_WS" || S1_5B_FAIL=1
+wait "$PID_S5B_MULTI" || S1_5B_FAIL=1
+wait "$PID_S5B_ZERO" || S1_5B_FAIL=1
+cat "$TMP/log_s1_3.txt" "$TMP/log_s4.txt" "$TMP/log_s5.txt" "$TMP/log_s5b_ws.txt" "$TMP/log_s5b_multi.txt" "$TMP/log_s5b_zero.txt"
+exit "$S1_5B_FAIL"
+) > "$TMP/log_step1_5b.txt" 2>&1 &
+PID_STEP1_5B=$!
+
 (
 set -euo pipefail
 SECONDS=0; trap 'rc=$?; [ -z "${RUNNER_TEMP:-}" ] || echo "cli-step6 ${SECONDS}s rc=$rc" >> "$RUNNER_TEMP/timings.txt"' EXIT
@@ -131,29 +197,50 @@ if "$INVAR" new --template jsx-app --json "$JSX_DIR" >/dev/null 2>&1; then
 fi
 echo "OK: new refuses overwrite"
 
-JSX_CHK="$("$INVAR" check --pkg "$JSX_DIR" --fmt --json)"
-assert_py "
+(
+  set -euo pipefail
+  JSX_CHK="$("$INVAR" check --pkg "$JSX_DIR" --fmt --json)"
+  assert_py "
 import json, sys
 d = json.loads(sys.argv[1])
 assert d['ok'] is True and d['fmt_checked'] is True, f'jsx-app check --fmt failed: {d}'
 print('OK: jsx-app check --fmt')
 " "$JSX_CHK"
+) > "$TMP/log_step6_chk.txt" 2>&1 &
+PID_S6_CHK=$!
 
-JSX_TST="$("$INVAR" test --pkg "$JSX_DIR" --json)"
-assert_py "
+(
+  set -euo pipefail
+  JSX_TST="$("$INVAR" test --pkg "$JSX_DIR" --json)"
+  assert_py "
 import json, sys
 d = json.loads(sys.argv[1])
 assert d['ok'] is True and d['total_passed'] >= 1, f'jsx-app test failed: {d}'
 print('OK: jsx-app test (%d passed)' % d['total_passed'])
 " "$JSX_TST"
+) > "$TMP/log_step6_tst.txt" 2>&1 &
+PID_S6_TST=$!
 
-JSX_AUD="$("$INVAR" audit --json "$JSX_DIR")"
-assert_py "
+(
+  set -euo pipefail
+  JSX_AUD="$("$INVAR" audit --json "$JSX_DIR")"
+  assert_py "
 import json, sys
 d = json.loads(sys.argv[1])
 assert d['ok'] is True and d['error_count'] == 0 and d['warning_count'] == 0, f'jsx-app audit failed: {d}'
 print('OK: jsx-app audit (0 errors, 0 warnings)')
 " "$JSX_AUD"
+) > "$TMP/log_step6_aud.txt" 2>&1 &
+PID_S6_AUD=$!
+
+S6_PAR_FAIL=0
+wait "$PID_S6_CHK" || S6_PAR_FAIL=1
+wait "$PID_S6_TST" || S6_PAR_FAIL=1
+wait "$PID_S6_AUD" || S6_PAR_FAIL=1
+cat "$TMP/log_step6_chk.txt" "$TMP/log_step6_tst.txt" "$TMP/log_step6_aud.txt"
+if [ "$S6_PAR_FAIL" -ne 0 ]; then
+  exit 1
+fi
 
 # Verify failing test propagation in JSON output
 printf '\ntest "intentional_cli_fail" {\n  debug_assert(false, "cli_fail_sentinel")\n}\n' >> "$JSX_DIR/src/main_test.pion"
@@ -377,7 +464,74 @@ PID_STEP7_8B=$!
 
 (
 set -euo pipefail
-SECONDS=0; trap 'rc=$?; [ -z "${RUNNER_TEMP:-}" ] || echo "cli-step9-12 ${SECONDS}s rc=$rc" >> "$RUNNER_TEMP/timings.txt"' EXIT
+SECONDS=0; trap 'rc=$?; [ -z "${RUNNER_TEMP:-}" ] || echo "cli-step11 ${SECONDS}s rc=$rc" >> "$RUNNER_TEMP/timings.txt"' EXIT
+echo "=== 11. invar shot (--list, fresh output tracking, unknown preset rejection, scale override) ==="
+SHOT_BIN="$TMP/lg_shots_bin"
+SHOT_LIST="$("$INVAR" shot --list --out-bin "$SHOT_BIN" --json)"
+assert_py "
+import json, sys
+d = json.loads(sys.argv[1])
+assert d['ok'] is True and 'ios27-parity' in d['output'], f'shot --list failed: {d}'
+print('OK: invar shot --list (build %d ms)' % d['build_ms'])
+" "$SHOT_LIST"
+
+SHOT_DIR="$TMP/shots"
+mkdir -p "$SHOT_DIR"
+# Place a stale PNG in SHOT_DIR and verify unknown --only fails and never reports stale PNG as fresh
+python3 - "$SHOT_DIR/stale_old.png" <<'PYEOF'
+import struct, sys, zlib
+def chunk(ct, body):
+    crc = zlib.crc32(body, zlib.crc32(ct)) & 0xFFFFFFFF
+    return struct.pack(">I", len(body)) + ct + body + struct.pack(">I", crc)
+data = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 6, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(b"\x00\x00\x00\x00\xff")) + chunk(b"IEND", b"")
+with open(sys.argv[1], "wb") as f:
+    f.write(data)
+PYEOF
+BOGUS_RC=0
+BOGUS_JSON="$("$INVAR" shot --only __no_such_preset__ --out "$SHOT_DIR" --prebuilt-bin "$SHOT_BIN" --json)" || BOGUS_RC=$?
+if [ "$BOGUS_RC" -eq 0 ]; then
+  echo "FAIL: invar shot --only __no_such_preset__ must exit non-zero" >&2
+  exit 1
+fi
+assert_py "
+import json, sys
+d = json.loads(sys.argv[1])
+assert d['ok'] is False and d['pngs'] == [] and d['mp4s'] == [], f'stale PNG leaked on failure: {d}'
+print('OK: unknown preset rejected cleanly without leaking stale PNG')
+" "$BOGUS_JSON"
+
+# A quarter of the preset's 390x844 page: the run steps 1 s of frames through llvmpipe on Linux.
+SHOT_OK="$("$INVAR" shot --only ios27-parity-light --scale 1 --w 195 --h 422 --out "$SHOT_DIR" --prebuilt-bin "$SHOT_BIN" --json)"
+assert_py "
+import json, os, sys
+d = json.loads(sys.argv[1])
+assert d['ok'] is True, f'ios27-parity-light shot failed: {d}'
+assert len(d['pngs']) == 1 and d['mp4s'] == [], f'unexpected shot outputs: {d}'
+p = d['pngs'][0]
+assert os.path.basename(p['file']) == 'ios27-parity-light.png', f'wrong file: {p}'
+assert p['width'] == 195 and p['height'] == 422, f'scale=1 / size override failed: {p}'
+print('OK: invar shot fresh output + scale=1 and size override (%dx%d, build %d ms, run %d ms)' % (p['width'], p['height'], d['build_ms'], d['run_ms']))
+" "$SHOT_OK"
+
+# Relative --prebuilt-bin from a different cwd must resolve against caller cwd, and combining --prebuilt-bin + --out-bin must fail.
+SHOT_REL="$(cd "$TMP" && "$INVAR" shot --list --prebuilt-bin ./lg_shots_bin --json)"
+assert_py "
+import json, sys
+d = json.loads(sys.argv[1])
+assert d['ok'] is True and d['build_ms'] == 0 and 'ios27-parity' in d['output'], f'relative prebuilt-bin failed: {d}'
+print('OK: invar shot relative --prebuilt-bin works across cwd')
+" "$SHOT_REL"
+if "$INVAR" shot --list --prebuilt-bin "$SHOT_BIN" --out-bin "$TMP/conflict_bin" --json >/dev/null 2>&1; then
+  echo "FAIL: invar shot should reject combining --prebuilt-bin and --out-bin" >&2
+  exit 1
+fi
+echo "OK: invar shot rejects --prebuilt-bin + --out-bin combination"
+) > "$TMP/log_step11.txt" 2>&1 &
+PID_STEP11=$!
+
+(
+set -euo pipefail
+SECONDS=0; trap 'rc=$?; [ -z "${RUNNER_TEMP:-}" ] || echo "cli-step9-10-12 ${SECONDS}s rc=$rc" >> "$RUNNER_TEMP/timings.txt"' EXIT
 echo "=== 9. invar diff --json --out --sbs (synthetic PNGs) ==="
 python3 - "$TMP" << 'PYEOF'
 import os, struct, sys, zlib
@@ -444,60 +598,6 @@ d = json.loads(sys.argv[1])
 assert d['ok'] is True
 print('OK: installed symlink invar doctor passed')
 " "$SYM_JSON"
-
-echo "=== 11. invar shot (--list, fresh output tracking, unknown preset rejection, scale override) ==="
-SHOT_BIN="$TMP/lg_shots_bin"
-SHOT_LIST="$("$INVAR" shot --list --out-bin "$SHOT_BIN" --json)"
-assert_py "
-import json, sys
-d = json.loads(sys.argv[1])
-assert d['ok'] is True and 'ios27-parity' in d['output'], f'shot --list failed: {d}'
-print('OK: invar shot --list (build %d ms)' % d['build_ms'])
-" "$SHOT_LIST"
-
-SHOT_DIR="$TMP/shots"
-mkdir -p "$SHOT_DIR"
-# Place a stale PNG in SHOT_DIR and verify unknown --only fails and never reports stale PNG as fresh
-cp "$TMP/before.png" "$SHOT_DIR/stale_old.png"
-BOGUS_RC=0
-BOGUS_JSON="$("$INVAR" shot --only __no_such_preset__ --out "$SHOT_DIR" --prebuilt-bin "$SHOT_BIN" --json)" || BOGUS_RC=$?
-if [ "$BOGUS_RC" -eq 0 ]; then
-  echo "FAIL: invar shot --only __no_such_preset__ must exit non-zero" >&2
-  exit 1
-fi
-assert_py "
-import json, sys
-d = json.loads(sys.argv[1])
-assert d['ok'] is False and d['pngs'] == [] and d['mp4s'] == [], f'stale PNG leaked on failure: {d}'
-print('OK: unknown preset rejected cleanly without leaking stale PNG')
-" "$BOGUS_JSON"
-
-# A quarter of the preset's 390x844 page: the run steps 1 s of frames through llvmpipe on Linux.
-SHOT_OK="$("$INVAR" shot --only ios27-parity-light --scale 1 --w 195 --h 422 --out "$SHOT_DIR" --prebuilt-bin "$SHOT_BIN" --json)"
-assert_py "
-import json, os, sys
-d = json.loads(sys.argv[1])
-assert d['ok'] is True, f'ios27-parity-light shot failed: {d}'
-assert len(d['pngs']) == 1 and d['mp4s'] == [], f'unexpected shot outputs: {d}'
-p = d['pngs'][0]
-assert os.path.basename(p['file']) == 'ios27-parity-light.png', f'wrong file: {p}'
-assert p['width'] == 195 and p['height'] == 422, f'scale=1 / size override failed: {p}'
-print('OK: invar shot fresh output + scale=1 and size override (%dx%d, build %d ms, run %d ms)' % (p['width'], p['height'], d['build_ms'], d['run_ms']))
-" "$SHOT_OK"
-
-# Relative --prebuilt-bin from a different cwd must resolve against caller cwd, and combining --prebuilt-bin + --out-bin must fail.
-SHOT_REL="$(cd "$TMP" && "$INVAR" shot --list --prebuilt-bin ./lg_shots_bin --json)"
-assert_py "
-import json, sys
-d = json.loads(sys.argv[1])
-assert d['ok'] is True and d['build_ms'] == 0 and 'ios27-parity' in d['output'], f'relative prebuilt-bin failed: {d}'
-print('OK: invar shot relative --prebuilt-bin works across cwd')
-" "$SHOT_REL"
-if "$INVAR" shot --list --prebuilt-bin "$SHOT_BIN" --out-bin "$TMP/conflict_bin" --json >/dev/null 2>&1; then
-  echo "FAIL: invar shot should reject combining --prebuilt-bin and --out-bin" >&2
-  exit 1
-fi
-echo "OK: invar shot rejects --prebuilt-bin + --out-bin combination"
 
 echo "=== 12. invar compare (full, multi-ROI @2x + zoom + with-diff, exact luma spread, error gates) ==="
 CMP_DIR="$TMP/cmp"
@@ -735,15 +835,17 @@ if "$INVAR" compare "$CMP_DIR/ref.png" "$CMP_DIR/cand.png" --out "$CMP_DIR/out_e
   exit 1
 fi
 echo "OK: invar compare rejects empty --roi-file []"
-) > "$TMP/log_step9_12.txt" 2>&1 &
-PID_STEP9_12=$!
+) > "$TMP/log_step9_10_12.txt" 2>&1 &
+PID_STEP9_10_12=$!
 
 CLI_PAR_FAIL=0
+wait "$PID_STEP1_5B" || CLI_PAR_FAIL=1
 wait "$PID_STEP6" || CLI_PAR_FAIL=1
 wait "$PID_STEP7_8B" || CLI_PAR_FAIL=1
-wait "$PID_STEP9_12" || CLI_PAR_FAIL=1
+wait "$PID_STEP9_10_12" || CLI_PAR_FAIL=1
+wait "$PID_STEP11" || CLI_PAR_FAIL=1
 
-cat "$TMP/log_step6.txt" "$TMP/log_step7_8b.txt" "$TMP/log_step9_12.txt"
+cat "$TMP/log_step1_5b.txt" "$TMP/log_step6.txt" "$TMP/log_step7_8b.txt" "$TMP/log_step9_10_12.txt" "$TMP/log_step11.txt"
 if [ "$CLI_PAR_FAIL" -ne 0 ]; then
   echo "FAIL: one or more invar CLI E2E test groups failed" >&2
   exit 1
