@@ -197,6 +197,7 @@ struct Stream {
   Gpu pool[POOL];
   int npool;
   StreamFrame cur;
+  uint64_t frame_seq;
   uint64_t cur_route;
   uint64_t cur_route_gen;
   H264 *h264;
@@ -823,6 +824,7 @@ static int pace_present_item(Stream *s, PacedFrame *item, double now) {
   s->cur_route_gen = item->route_gen;
   memset(&item->f, 0, sizeof(item->f));
   s->drawn = 0;
+  s->frame_seq++;
   s->direct_at = s->cur.ts;
   if (s->pace) s->pace->pace_drawn_this_tick = 1;
   ReleaseSRWLockShared(&routes_lock);
@@ -838,6 +840,7 @@ static int pace_present_item(Stream *s, PacedFrame *item, double now) {
   LeaveCriticalSection(&lock);
   frame_free(s, &prev_cur);
   layer_present(s);
+  if (InterlockedCompareExchange(&s->layered, 0, 0)) mb_render_stream_presented(s->id);
   route_acked_wait(item->route, s->cur.ts, mb_pace_wait_us(item->arrived_ms, now));
   return 1;
 }
@@ -2185,6 +2188,7 @@ void mb_stream_attach(int sid, void *content) {
   InterlockedExchange(&s->layered, 1);
   // (what it shows already, at once: not black until the next frame)
   layer_present(s);
+  if (s->cur.gpu.tex || s->cur.srv) mb_render_stream_presented(s->id);
   pointer_put(s, 0);
   mb_render_commit_soon();
 }
@@ -2375,8 +2379,10 @@ void mb_host_stream_show(int32_t id, double ts) {
   s->cur_route = 0;
   s->cur_route_gen = 0;
   s->drawn = 0;
+  s->frame_seq++;
   // on its system video layer (if it has one) as well: what shows there
   layer_present(s);
+  if (InterlockedCompareExchange(&s->layered, 0, 0)) mb_render_stream_presented(s->id);
 }
 
 // ---- a stream's sound (XAudio2) ----
@@ -2608,6 +2614,7 @@ void mb_host_stream_close(int32_t id) {
   pace_clear(s, 1);
   free(s->pace);
   s->pace = NULL;
+  int was_layered = InterlockedCompareExchange(&s->layered, 0, 0) != 0;
   layer_drop(s);
   if (s->ptr_px) free(s->ptr_px);
   s->ptr_px = NULL;
@@ -2642,6 +2649,8 @@ void mb_host_stream_close(int32_t id) {
   frame_free(s, &s->cur);
   s->cur_route = 0;
   s->cur_route_gen = 0;
+  s->frame_seq++;
+  if (was_layered) mb_render_stream_presented(s->id);
   if (s->bgra_out) s->bgra_out->Release();
   if (s->bgra_srv) s->bgra_srv->Release();
   if (s->bgra) s->bgra->Release();
@@ -2699,6 +2708,11 @@ void *mb_stream_srv(int id) {
   s->drawn = 1;
   s->drawn_ts = s->cur.ts;
   return s->bgra_srv;
+}
+
+uint64_t mb_stream_frame_seq(int id) {
+  Stream *s = stream_of(id);
+  return s ? s->frame_seq : 0;
 }
 
 // ---- the frame shown, for an app's own native code (a frame copied, a still saved) ----

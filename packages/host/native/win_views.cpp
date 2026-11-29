@@ -1888,3 +1888,8 @@ extern "C" void mb_views_forget(int wid) {
   }
   mb_render_commit();
 }
+
+extern "C" int mb_views_stream_of(int vid) {
+  View *v = find(vid);
+  return (v && v->kind == 4 && v->sid > 0) ? v->sid : 0;
+}

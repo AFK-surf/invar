@@ -522,10 +522,18 @@ static int frames_round(void) {
     } else {
       win_slots[k].last_begin = -1.0;
       if (mb_render_adaptive_settling(k)) {
-        if (mb_render_adaptive_step(k)) {
+        int step_res = mb_render_adaptive_step(k);
+        if (step_res > 0) {
           any = 1;
           win_slots[k].submitted_this = 1;
           if (mb_render_last_presented(k)) win_slots[k].presented_this = 1;
+        } else if (step_res < 0) {
+          any = 1;
+          win_slots[k].want_frame = 1;
+          int back = win_active;
+          win_use(k);
+          draw_frame();
+          win_put_back(back);
         }
       }
     }
@@ -1231,6 +1239,17 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         mb_render_mark_gap(-1);
         draw_frame();
         frames_paced();
+      } else if (mb_render_adaptive_settling(win_active)) {
+        int step_res = mb_render_adaptive_step(win_active);
+        if (step_res > 0) {
+          frames_paced();
+        } else if (step_res < 0) {
+          ws->want_frame = 1;
+          reset_all_last_begin();
+          mb_render_mark_gap(-1);
+          draw_frame();
+          frames_paced();
+        }
       }
       return 0;
     case WM_DPICHANGED: {

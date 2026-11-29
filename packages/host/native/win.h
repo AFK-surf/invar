@@ -120,6 +120,7 @@ void mb_render_commit_with_frame(void);
 // the composition's changes shown now, unless a frame presented next is to show the views' (then with it): a stream's
 // layer changed between frames (win_stream.cpp)
 void mb_render_commit_soon(void);
+void mb_render_stream_presented(int sid);
 
 // images (win_image.cpp): the ID3D11ShaderResourceView * of a ready one
 void *mb_image_srv(int id);
@@ -133,12 +134,14 @@ HGLOBAL mb_dib_of_png(const void *png, size_t n);
 // streams (win_stream.cpp): what stream id is drawn with now (ID3D11ShaderResourceView *), NULL before a frame shows;
 // an instance's image MB_STREAM_TEX + id is it (src/hostapi/stream.mbt)
 #define MB_STREAM_TEX 4194304
+#define MB_VIEW_TEX 8388608
 // INVAR-EXT: offscreen retained layer textures
 #define MB_LAYER_TEX 12582912
 int32_t mb_host_layer_supported(void);
 int32_t mb_host_layer_render(int32_t id, int32_t pw, int32_t ph, double scale, const double *inst, int32_t count);
 void mb_host_layer_destroy(int32_t id);
 void *mb_stream_srv(int id);
+uint64_t mb_stream_frame_seq(int id);
 // the frame stream id shows, whole, read back for an app's own native code (win_stream.cpp): `done` is handed its
 // BGRA rows on a thread of its own (NULL: not read), let go as it returns; 1 asked, 0 none shown
 typedef void (*mb_stream_grabbed_fn)(void *arg, const unsigned char *rows, int w, int h, int pitch, double ts);
@@ -197,6 +200,7 @@ void mb_app_cancel_reveal(int wid);
 
 // native views (win_views.cpp): web pages in WebView2 under the canvas, seen through its holes (kind 9)
 int mb_views_count(void);
+int mb_views_stream_of(int vid);
 // window `wid` closing: its views taken off it (each hidden, held by the first window till the app closes it)
 void mb_views_forget(int wid);
 int mb_views_pass_through(double x, double y);
