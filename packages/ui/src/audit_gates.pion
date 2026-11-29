@@ -440,9 +440,6 @@ pub fn Tester::ui_craft_audit(self : Tester) -> Array[String] {
   for f in self.shadow_clip_faults(sigma=2.0, include_viewport=false) {
     out.push(f)
   }
-  for f in self.shadow_clip_faults(sigma=2.0, include_viewport=false) {
-    out.push(f)
-  }
   out
 }
 

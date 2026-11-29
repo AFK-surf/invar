@@ -159,7 +159,7 @@ fn start_host_window(title : String) -> Unit {
 ///|
 /// Run at the end of the current frame, or of the current outside event between frames; otherwise run now.
 pub fn after_frame(f : () -> Unit) -> Unit {
-  if frame_running.v || event_depth.v > 0 || fake.v is Some(_) {
+  if frame_running.v || event_depth.v > 0 {
     frame_afters.v.push(f)
   } else {
     f()
@@ -188,12 +188,14 @@ fn drawn_frame_afters_run() -> Unit {
 
 ///|
 fn frame_afters_run() -> Unit {
-  if frame_afters.v.is_empty() {
-    return
+  let passes_most = 64
+  let mut passes = 0
+  while !frame_afters.v.is_empty() && passes < passes_most {
+    passes = passes + 1
+    let pending = frame_afters.v
+    frame_afters.v = []
+    for f in pending { f() }
   }
-  let pending = frame_afters.v
-  frame_afters.v = []
-  for f in pending { f() }
 }
 
 ///|

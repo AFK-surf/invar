@@ -10,7 +10,7 @@
 //     in_frame_looks_hook reference paint
 //   - tester.pion: keep_glyph_atlas propagation, host_ext_outside preservation
 //   - tester_looks.pion: looks_ref_pass.v = true during reference rebuild pass (isolated from production looks_drawn)
-//   - tester_time.pion: non-converging after_frame_cbs / non_clock_requested reason in draw_owed_said
+//   - tester_time.pion: bounded unbounded-requeue after_frame_cbs reason in draw_owed_said
 //   - a11y.pion: s.actions forwarding and tree.drawn_of(e.id, drawn=true) alignment in a11y_tree_pass
 //   - rooms.pion: over_all_of layer check, interior-clipped target recovery, window-edge slack guard
 //   - editor.pion / tree_field.pion: pure read-only Field::focused()
@@ -1463,6 +1463,7 @@ pub fn FakeHost::new(width~ : Double = 800.0, height~ : Double = 600.0, scale~ :
     back_on_by_wid: Map::new(),
     cursor_id: 0,
     non_clock_requested: false,
+    clock_frame_wanted: false,
     last_shape_style: 0,
     back_enabled_calls: 0,
     wake_count: 0,

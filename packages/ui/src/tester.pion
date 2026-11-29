@@ -684,6 +684,7 @@ fn tester_make(around : Option[(Ctx) -> Unit], tree : (view::View) -> Unit, them
     back_on_by_wid: Map::new(),
     cursor_id: 0,
     non_clock_requested: false,
+    clock_frame_wanted: false,
     last_shape_style: 0,
     back_enabled_calls: 0,
     wake_count: 0,
@@ -1097,6 +1098,7 @@ fn Tester::frame_unasked(self : Tester, at : Double) -> Bool {
   !c.motion_left &&
   !c.wants_frame &&
   !self.fake.wants &&
+  !self.fake.clock_frame_wanted &&
   self.fake.frames_on == frames_on_seen.v &&
   !(self.fake.wake > self.fake.time + due_hair && self.fake.wake <= hair) &&
   !(c.waited_at() >= 0.0 && c.waited_at() <= hair) &&
@@ -1387,6 +1389,7 @@ fn Tester::frame_shown_first(self : Tester, now : Double, shown : Double) -> Uni
   }
   self.fake.wants = false
   self.fake.non_clock_requested = false
+  self.fake.clock_frame_wanted = false
   // a scripted run's `resize`
   match tester_size.v {
     Some((w, h)) => {
