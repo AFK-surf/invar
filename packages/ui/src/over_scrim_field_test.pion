@@ -563,6 +563,7 @@ test "over_scrim 09: two sheets A/B close in both orders, scrim keeps input, and
     },
     w=400.0,
     h=400.0,
+    windows_beside=true,
   )
   // Order 1: push A (top=220 -> dy=-32), push B (top=180 -> dy=-72), close B first -> A remains top (dy=-32)
   let tok_a1 = push_over_scrim_floor(fn(_w : Double, _h : Double) { Some((220.0, 180.0)) })
@@ -977,6 +978,7 @@ test "field_prod 09: cross-window same-slot NodeId drop Pick single-release owne
     },
     w=400.0,
     h=300.0,
+    windows_beside=true,
   )
   set_window_tree(fn(_wid : Int, _what : String) {
     fn(root : view::View) {
@@ -1106,7 +1108,7 @@ test "over_scrim 10: scrim with own blur/lens/fade keeps lifted subtree outside 
 test "over_scrim 11: cross-window tree disposal removes owning window floor token cleanly" {
   let c_lifted = c64(0xCC55, 0x11FF)
   let c_scrim = c64(0x0000, 0x0066)
-  let t = Tester::tree(fn(_root : view::View) { () }, w=400.0, h=400.0)
+  let t = Tester::tree(fn(_root : view::View) { () }, w=400.0, h=400.0, windows_beside=true)
   set_window_tree(fn(_wid : Int, _what : String) {
     fn(root : view::View) {
       let tok = push_over_scrim_floor(fn(_w : Double, _h : Double) { Some((180.0, 220.0)) })
@@ -1188,7 +1190,7 @@ test "field_prod 12: closed and reopened same numeric window ID cannot receive s
   let calls = ref_new(0)
   let ends = ref_new(0)
   let state = ref_new(0)
-  let t = Tester::tree(fn(_r : view::View) { () }, w=300.0, h=200.0)
+  let t = Tester::tree(fn(_r : view::View) { () }, w=300.0, h=200.0, windows_beside=true)
   let h = hostapi::host()
   h.window_open_id = fn(_what) { 29 }
   h.pk_state = fn(_id) { state.v }
@@ -1239,7 +1241,7 @@ test "field_prod 14: clipboard callback claims pending before re-entry and runs 
   let delivered = ref_new(0)
   let state = ref_new(0)
   let fld = Field::new()
-  let t = Tester::tree(fn(_r : view::View) { () }, w=300.0, h=200.0)
+  let t = Tester::tree(fn(_r : view::View) { () }, w=300.0, h=200.0, windows_beside=true)
   set_window_tree(fn(_wid, _what) {
     fn(r : view::View) {
       let _ = field(r, fld, label="Files Field", files=fn(_fs) {

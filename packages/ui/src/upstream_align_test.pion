@@ -101,7 +101,7 @@ test "pending_focus_field does not focus a Field inside an inert layer in encode
 }
 
 test "window_open_here and window_open_spec build secondary trees lazily on first frame or entry" {
-  let t = Tester::tree(fn(_ : view::View) { () })
+  let t = Tester::tree(fn(_ : view::View) { () }, windows_beside=true)
   let show_map : Map[Int, String] = Map::new()
   let observed : Array[(Int, String, String)] = []
   set_window_tree(fn(wid : Int, what : String) -> (view::View) -> Unit {

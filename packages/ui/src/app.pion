@@ -2769,7 +2769,7 @@ fn on_text_now(kind : Int, s : String, a : Int, b : Int) -> Unit {
     }
     return
   }
-  match pending_focus_field.v {
+  match active_pending_focus_field() {
     Some(st) => {
       st.text_input(kind, s, a, b, h_now())
       return

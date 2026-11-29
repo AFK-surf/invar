@@ -397,7 +397,7 @@ pub fn Tester::new(view : (Ctx) -> Unit, w? : Double, h? : Double, dark? : Bool,
   let words_over_held = match words_over_held { Some(__mbt_v) => __mbt_v, None => true }
   let nav_able = match nav_able { Some(__mbt_v) => __mbt_v, None => false }
   let keeps_sources = match keeps_sources { Some(__mbt_v) => __mbt_v, None => true }
-  let windows_beside = match windows_beside { Some(__mbt_v) => __mbt_v, None => true }
+  let windows_beside = match windows_beside { Some(__mbt_v) => __mbt_v, None => false }
   let transitions_only = match transitions_only { Some(__mbt_v) => __mbt_v, None => false }
 
   let (around, made) : (Option[(Ctx) -> Unit], (view::View) -> Unit) = match tree {
@@ -442,7 +442,7 @@ pub fn Tester::tree(tree : (view::View) -> Unit, w? : Double, h? : Double, dark?
   let words_over_held = match words_over_held { Some(__mbt_v) => __mbt_v, None => true }
   let nav_able = match nav_able { Some(__mbt_v) => __mbt_v, None => false }
   let keeps_sources = match keeps_sources { Some(__mbt_v) => __mbt_v, None => true }
-  let windows_beside = match windows_beside { Some(__mbt_v) => __mbt_v, None => true }
+  let windows_beside = match windows_beside { Some(__mbt_v) => __mbt_v, None => false }
   let transitions_only = match transitions_only { Some(__mbt_v) => __mbt_v, None => true }
   let fanout_limit = match fanout_limit { Some(__mbt_v) => __mbt_v, None => 64 }
   let unseen_press_held = match unseen_press_held { Some(__mbt_v) => __mbt_v, None => true }

@@ -749,7 +749,7 @@ test "phase1 check_looks: multi-window off->on reseeds primary and secondary win
       })
     }
   }
-  let t = Tester::tree(mk_box(main_col), w=400.0, h=300.0)
+  let t = Tester::tree(mk_box(main_col), w=400.0, h=300.0, windows_beside=true)
   set_window_tree(fn(_ : Int, _ : String) -> (view::View) -> Unit { mk_box(sec_col) })
   let w = window_open_here("secondary")
   debug_assert(w > 0, "secondary window must open")
@@ -851,7 +851,7 @@ test "phase1 check_looks: glass light angle and atlas generation changes require
 
 test "phase1 rect_of and tap_text: secondary window unclipped rect_of and clipped target tap center" {
   // 1. Secondary narrow window: rect_of returns unclipped coordinates even when outside 80x60 viewport
-  let t1 = Tester::tree(fn(_ : view::View) { () }, w=400.0, h=300.0)
+  let t1 = Tester::tree(fn(_ : view::View) { () }, w=400.0, h=300.0, windows_beside=true)
   set_window_tree(fn(_ : Int, _ : String) -> (view::View) -> Unit {
     fn(root : view::View) {
       let _ = root.box(fn(b : view::View) {
@@ -892,6 +892,7 @@ test "phase1 rect_of and tap_text: secondary window unclipped rect_of and clippe
     },
     w=120.0,
     h=80.0,
+    windows_beside=true,
   )
   debug_assert(p1_opt_rect_near(t2.rect_of("ClippedA"), 0.0, 0.0, 100.0, 40.0), "rect_of returns unclipped bounds")
   t2.tap_text("ClippedA")

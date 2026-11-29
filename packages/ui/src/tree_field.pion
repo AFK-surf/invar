@@ -323,6 +323,7 @@ pub fn field(parent : view::View, field : Field, placeholder? : String, font_siz
     // (the focus asked for it before it was held: given it now, it able to take it, Field::focus)
     if st.focus_asked {
       st.focus_asked = false
+      clear_pending_focus_field(st)
       in_tree_window(f.tree, fn() { tree_field_focus(id) })
     }
   })
@@ -345,9 +346,8 @@ pub fn Field::focus(self : Field) -> Unit {
         }
         if in_current {
           tree_field_focus(id)
-          if !self.focused() {
-            g().blur()
-            self.st.focus_asked = true
+          if tf.st.focus_asked && no_modal_blocks_pending_focus() {
+            g().focus_moved(0)
             pending_focus_field.v = Some(self.st)
           }
         } else {
@@ -358,16 +358,20 @@ pub fn Field::focus(self : Field) -> Unit {
       // Mounted in another window's tree: do not move this window's focus
       Some(_) => self.st.focus_asked = true
       Option::None => {
-        g().blur()
         self.st.focus_asked = true
-        pending_focus_field.v = Some(self.st)
+        if no_modal_blocks_pending_focus() {
+          g().focus_moved(0)
+          pending_focus_field.v = Some(self.st)
+        }
         g().focus_field(self)
       }
     }
     Option::None => {
-      g().blur()
       self.st.focus_asked = true
-      pending_focus_field.v = Some(self.st)
+      if no_modal_blocks_pending_focus() {
+        g().focus_moved(0)
+        pending_focus_field.v = Some(self.st)
+      }
       g().focus_field(self)
     }
   }
@@ -379,10 +383,7 @@ pub fn Field::focus(self : Field) -> Unit {
 /// focus is elsewhere, it stays.
 pub fn Field::let_go(self : Field) -> Unit {
   self.st.focus_asked = false
-  match pending_focus_field.v {
-    Some(p) if physical_equal(p, self.st) => pending_focus_field.v = Option::None
-    _ => ()
-  }
+  clear_pending_focus_field(self.st)
   let c = g()
   let id = match self.st.tree_node {
     Some(n) =>
@@ -413,7 +414,7 @@ pub fn Field::focused(self : Field) -> Bool {
   // (followed whoever holds it as it is read, or none yet: what read it before its field of the tree was made, which
   // the focus then comes to, told as it does, not left reading none)
   hand.focus_id.get() |> ignore
-  match pending_focus_field.v {
+  match active_pending_focus_field() {
     Some(p) if physical_equal(p, self.st) => return true
     _ => ()
   }
@@ -505,10 +506,12 @@ fn tree_field_focus(id : view::NodeId) -> Unit {
   tree_field_ask_drop(id)
   if tree_focus_kept_for(id, tree_said_id(id)) {
     tf.st.focus_asked = false
+    clear_pending_focus_field(tf.st)
     return
   }
   if tree.can_focus(id) {
     tf.st.focus_asked = false
+    clear_pending_focus_field(tf.st)
     g().focus_moved(tree_said_id(id))
     tree_field_redraw()
   } else if tree_field_kept_asked(tree, id) {
@@ -516,6 +519,7 @@ fn tree_field_focus(id : view::NodeId) -> Unit {
     tree_fields_asked.push(id)
   } else {
     tf.st.focus_asked = false
+    clear_pending_focus_field(tf.st)
   }
 }
 
@@ -523,6 +527,7 @@ fn tree_field_focus(id : view::NodeId) -> Unit {
 /// What may take input in the window's tree settled (view_modals_told): the last field of the tree's whose asked focus
 /// waited on its part coming into use (tree_field_kept_asked) and can now take it, given it at this cause's moment.
 fn tree_fields_asked_told() -> Unit {
+  let _ = active_pending_focus_field()
   if tree_fields_asked.is_empty() {
     return
   }
@@ -538,12 +543,14 @@ fn tree_fields_asked_told() -> Unit {
       Some(tf) if tf.st.focus_asked =>
       if tree.can_focus(id) {
         tf.st.focus_asked = false
+        clear_pending_focus_field(tf.st)
         give = Some(id)
       } else if tree.holds(root, id) && tree.presses_here(id) && !tree.in_use(id) {
         // (still in a part not in use, even while a modal layer opens and closes elsewhere: kept till its part is in use)
         kept.push(id)
       } else {
         tf.st.focus_asked = false
+        clear_pending_focus_field(tf.st)
       }
       _ => ()
     }
@@ -832,6 +839,7 @@ fn tree_field_gone(id : view::NodeId) -> Unit {
       }
       if tf.st.tree_node == Some(id) {
         tf.st.tree_node = Option::None
+        clear_pending_focus_field(tf.st)
         // (what it told of the person's edits, sends and looks let go with it)
         tf.st.clear_handlers()
       }

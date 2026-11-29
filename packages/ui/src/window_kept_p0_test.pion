@@ -346,7 +346,7 @@ test "p0-1a: offscreen standalone Tree::new inside 1000px narrow-enabled main wi
 test "p0-1a: window_zoomed() and window_snap_state() reactive aliases isolate per window" {
   let t = Tester::tree(fn(root : view::View) {
     let _ = root.box(fn(_b : view::View) { () })
-  })
+  }, windows_beside=true)
 
   let w0_zoom_fires : signals::Ref[Int] = signals::ref_new(0)
   let w0_snap_fires : signals::Ref[Int] = signals::ref_new(0)
@@ -486,7 +486,7 @@ test "p0-1a: review isolate computed read" {
 }
 
 test "p0-1a: review isolate narrow policy" {
-  let t = Tester::tree(fn(_root : view::View) { () }, w=1000.0)
+  let t = Tester::tree(fn(_root : view::View) { () }, w=1000.0, windows_beside=true)
   let tick = signals::signal(0)
   let last = signals::ref_new(false)
   let saved : signals::Ref[Option[view::Tree]] = signals::ref_new(None)
@@ -529,7 +529,7 @@ test "p0-1a: review late measurement" {
 }
 
 test "p0-1a: review host aliases detach" {
-  let t = Tester::tree(fn(_root : view::View) { () })
+  let t = Tester::tree(fn(_root : view::View) { () }, windows_beside=true)
   let tick = signals::signal(0)
   let last = signals::ref_new(-1)
   let lastz = signals::ref_new(false)
@@ -575,7 +575,7 @@ test "p0-1a: review nested tree scopes restore" {
 test "early window registration reads destination window width" {
   let initial = signals::ref_new(-1.0)
   window_kept_sref(initial, fn() { window_size_now().0 })
-  let t = Tester::tree(fn(_ : view::View) { () }, w=1000.0)
+  let t = Tester::tree(fn(_ : view::View) { () }, w=1000.0, windows_beside=true)
   in_window(77, fn() {
     debug_assert(window_size_now().0 == 0.0, "new window begins unframed")
     debug_assert(initial.v == window_size_now().0, "early per-window initializer must see destination window width")
@@ -625,7 +625,7 @@ test "post-build dynamic box binding on offscreen tree reads offscreen room and 
 }
 
 test "secondary reacts callback reads owner narrow policy" {
-  let t = Tester::tree(fn(_r : view::View) { () }, w=1000.0)
+  let t = Tester::tree(fn(_r : view::View) { () }, w=1000.0, windows_beside=true)
   let tick = signals::signal(0)
   let seen = signals::ref_new(false)
   let saved : signals::Ref[Option[view::Tree]] = signals::ref_new(None)
@@ -646,7 +646,7 @@ test "secondary reacts callback reads owner narrow policy" {
 }
 
 test "secondary effect cleanup runs in its owner window context" {
-  let t = Tester::tree(fn(_r : view::View) { () })
+  let t = Tester::tree(fn(_r : view::View) { () }, windows_beside=true)
   let stop = signals::ref_new(fn() { () })
   let seen = signals::ref_new(-1)
   in_window(123, fn() {
@@ -680,7 +680,7 @@ test "pre-start primary effect keeps primary window size when triggered in secon
 }
 
 test "nested computed created during detached secondary effect keeps detached window state" {
-  let t = Tester::tree(fn(_root : view::View) { () })
+  let t = Tester::tree(fn(_root : view::View) { () }, windows_beside=true)
   let tick = signals::signal(0)
   let child : signals::Ref[Option[signals::Computed[Int]]] = signals::ref_new(None)
   let stop = signals::ref_new(fn() { () })
@@ -708,7 +708,7 @@ test "nested computed created during detached secondary effect keeps detached wi
 }
 
 test "explicit secondary window inside primary effect captures secondary window state" {
-  let t = Tester::tree(fn(_ : view::View) { () })
+  let t = Tester::tree(fn(_ : view::View) { () }, windows_beside=true)
   let tick = signals::signal(0)
   let probe : signals::Ref[Option[signals::Computed[Int]]] = signals::ref_new(None)
   let stop = signals::effect(fn() {
@@ -735,7 +735,7 @@ test "explicit secondary window inside primary effect captures secondary window 
 }
 
 test "explicit return to main window inside secondary effect rerun reads main width" {
-  let t = Tester::tree(fn(_ : view::View) { () }, w=1000.0)
+  let t = Tester::tree(fn(_ : view::View) { () }, w=1000.0, windows_beside=true)
   let tick = signals::signal(0)
   let actual = signals::ref_new(-1.0)
   let stop = signals::ref_new(fn() { () })
@@ -753,7 +753,7 @@ test "explicit return to main window inside secondary effect rerun reads main wi
 }
 
 test "explicit return to main window from secondary tree effect clears tree room and reads main width" {
-  let t = Tester::tree(fn(_ : view::View) { () }, w=1000.0)
+  let t = Tester::tree(fn(_ : view::View) { () }, w=1000.0, windows_beside=true)
   let tick = signals::signal(0)
   let actual = signals::ref_new(-1.0)
   let saved : signals::Ref[Option[view::Tree]] = signals::ref_new(None)
@@ -777,7 +777,7 @@ test "explicit return to main window from secondary tree effect clears tree room
 }
 
 test "effect created inside explicit secondary window from primary effect is not detached" {
-  let t = Tester::tree(fn(_ : view::View) { () })
+  let t = Tester::tree(fn(_ : view::View) { () }, windows_beside=true)
   let tick = signals::signal(0)
   let sec_tick = signals::signal(0)
   let sec_snap = signals::ref_new(-1)
@@ -833,7 +833,7 @@ test "scoped computed gives same width through untracked accessor" {
 }
 
 test "fresh callback reads destination size when secondary window is opened from a tree" {
-  let t = Tester::tree(fn(_ : view::View) { () }, w=1000.0)
+  let t = Tester::tree(fn(_ : view::View) { () }, w=1000.0, windows_beside=true)
   let initialized = signals::ref_new(-1.0)
   window_kept_sref(initialized, fn() { window_size_now().0 })
   let trigger = signals::signal(0)
@@ -854,7 +854,7 @@ test "fresh callback reads destination size when secondary window is opened from
 }
 
 test "replacing app from effect preserves later explicit main window entry" {
-  let t = Tester::tree(fn(_ : view::View) { () }, w=1000.0)
+  let t = Tester::tree(fn(_ : view::View) { () }, w=1000.0, windows_beside=true)
   let trigger = signals::signal(0)
   let replace = signals::effect(fn() {
     if trigger.get() == 1 { set_view_app(fn(_ : view::View) { () }) }
@@ -879,7 +879,7 @@ test "replacing app from effect preserves later explicit main window entry" {
 }
 
 test "replacing app inside secondary in_window keeps primary and secondary switching consistent" {
-  let t = Tester::tree(fn(_ : view::View) { () }, w=1000.0)
+  let t = Tester::tree(fn(_ : view::View) { () }, w=1000.0, windows_beside=true)
   in_window(23, fn() {
     set_view_app(fn(_ : view::View) { () })
   })
@@ -896,7 +896,7 @@ test "replacing app inside secondary in_window keeps primary and secondary switc
 }
 
 test "primary snapshot is taken and restored under primary room during detached cross-window switch" {
-  let t = Tester::tree(fn(_ : view::View) { () }, w=1000.0)
+  let t = Tester::tree(fn(_ : view::View) { () }, w=1000.0, windows_beside=true)
   let record = signals::ref_new(false)
   let saved_w = signals::ref_new(-1.0)
   let restored_w = signals::ref_new(-1.0)
@@ -929,7 +929,7 @@ test "primary snapshot is taken and restored under primary room during detached 
 }
 
 test "old secondary subscriber stays isolated after replacing app from secondary window" {
-  let t = Tester::tree(fn(_ : view::View) { () }, w=1000.0)
+  let t = Tester::tree(fn(_ : view::View) { () }, w=1000.0, windows_beside=true)
   let seen = signals::ref_new(-1.0)
   let stop = signals::ref_new(fn() { () })
   in_window(23, fn() {
@@ -945,7 +945,7 @@ test "old secondary subscriber stays isolated after replacing app from secondary
 }
 
 test "old secondary subscriber stays isolated after replacing app from detached secondary effect" {
-  let t = Tester::tree(fn(_ : view::View) { () }, w=1000.0)
+  let t = Tester::tree(fn(_ : view::View) { () }, w=1000.0, windows_beside=true)
   let tick = signals::signal(0)
   let seen = signals::ref_new(-1.0)
   let stop_sub = signals::ref_new(fn() { () })
@@ -967,7 +967,7 @@ test "old secondary subscriber stays isolated after replacing app from detached 
 }
 
 test "window_switch_guard_error blocks lifecycle re-entry during take, restore, and fresh" {
-  let t = Tester::tree(fn(_ : view::View) { () })
+  let t = Tester::tree(fn(_ : view::View) { () }, windows_beside=true)
   let checked_take = signals::ref_new(false)
   let checked_restore = signals::ref_new(false)
   let checked_fresh = signals::ref_new(false)
@@ -1011,7 +1011,7 @@ test "window_switch_guard_error blocks lifecycle re-entry during take, restore, 
 }
 
 test "secondary app replacement resets primary narrow policy" {
-  let t = Tester::tree(fn(_ : view::View) { () }, w=800.0)
+  let t = Tester::tree(fn(_ : view::View) { () }, w=800.0, windows_beside=true)
   set_narrow_enabled(true)
   set_narrow_below(900.0)
   debug_assert(tree_narrow(), "old primary narrow positive control")
@@ -1037,7 +1037,7 @@ fn open_and_mount_window(what : String) -> Int {
 }
 
 test "reset disposes multiple secondary trees with isolated multi-owner cleanups" {
-  let t = Tester::tree(fn(_ : view::View) { () })
+  let t = Tester::tree(fn(_ : view::View) { () }, windows_beside=true)
   let draft = signals::ref_new("primary")
   window_kept_sref(draft, fn() { "fresh" })
   let dropped = signals::ref_new(0)
@@ -1181,7 +1181,7 @@ test "system bars reset observer owns application" { check_host_reset_reentry(0)
 test "light angle reset observer owns application" { check_host_reset_reentry(1) }
 
 test "secondary builder app replacement never publishes stale tree" {
-  let t = Tester::tree(fn(_ : view::View) { () })
+  let t = Tester::tree(fn(_ : view::View) { () }, windows_beside=true)
   let built = signals::ref_new(false)
   let dropped = signals::ref_new(0)
   let opened = signals::ref_new(0)
@@ -1203,7 +1203,7 @@ test "window zoom notification during host reset owns application" { check_host_
 
 
 fn verify_window_open_cancellation(phase : Int) -> Unit {
-  let t = Tester::tree(fn(_ : view::View) { () })
+  let t = Tester::tree(fn(_ : view::View) { () }, windows_beside=true)
   let allocated = signals::ref_new(0)
   let built = signals::ref_new(false)
   let dropped = signals::ref_new(0)
@@ -1239,7 +1239,7 @@ test "secondary builder explicitly withdraws its own window" { verify_window_ope
 test "secondary builder explicitly closes then replaces app" { verify_window_open_cancellation(3) }
 
 test "superseded host allocation leaves no listing or factory calls" {
-  let t = Tester::tree(fn(_ : view::View) { () })
+  let t = Tester::tree(fn(_ : view::View) { () }, windows_beside=true)
   let factory_calls = signals::ref_new(0)
   let allocated = signals::ref_new(0)
   let inner = signals::ref_new(false)
@@ -1271,7 +1271,7 @@ test "superseded host allocation leaves no listing or factory calls" {
 
 
 fn check_reopen_during_open(reuse : Bool, check_value~ : Bool = false) -> Unit {
-  let t = Tester::tree(fn(_ : view::View) { () })
+  let t = Tester::tree(fn(_ : view::View) { () }, windows_beside=true)
   let h = hostapi::host()
   let allocate = h.window_open_id
   let close = h.window_close_id
@@ -1317,7 +1317,7 @@ test "distinct ids preserve nested secondary replacement" { check_reopen_during_
 test "reused id preserves nested secondary replacement" { check_reopen_during_open(true) }
 
 test "cancelled builder releases native handle once" {
-  let t = Tester::tree(fn(_ : view::View) { () })
+  let t = Tester::tree(fn(_ : view::View) { () }, windows_beside=true)
   let allocated = signals::ref_new(0)
   let releases = signals::ref_new(0)
   set_window_tree(fn(wid : Int, _name : String) -> (view::View) -> Unit {
@@ -1359,7 +1359,7 @@ fn setup_recycled_window_host(_t : Tester) -> () -> Unit {
 }
 
 test "old effect cannot poll replacement host at same numeric id" {
-  let t = Tester::tree(fn(_ : view::View) { () })
+  let t = Tester::tree(fn(_ : view::View) { () }, windows_beside=true)
   let reset_host = setup_recycled_window_host(t)
   set_window_tree(fn(_ : Int, _ : String) -> (view::View) -> Unit { fn(_ : view::View) { () } })
   let a = open_and_mount_window("old")
@@ -1387,7 +1387,7 @@ test "old effect cannot poll replacement host at same numeric id" {
 }
 
 test "disposing withdrawn secondary root preserves recycled successor" {
-  let t = Tester::tree(fn(_ : view::View) { () })
+  let t = Tester::tree(fn(_ : view::View) { () }, windows_beside=true)
   let reset_host = setup_recycled_window_host(t)
   let new_id = signals::ref_new(0)
   let releases = signals::ref_new(0)
@@ -1413,7 +1413,7 @@ test "disposing withdrawn secondary root preserves recycled successor" {
 }
 
 fn check_fresh_room_for_instance(reuse : Bool) -> Unit {
-  let t = Tester::tree(fn(_ : view::View) { () })
+  let t = Tester::tree(fn(_ : view::View) { () }, windows_beside=true)
   let reset_host = if reuse { setup_recycled_window_host(t) } else { fn() { () } }
   let captured = signals::ref_new(-1.0)
   window_kept_sref(captured, fn() { window_size_now().0 })
@@ -1460,7 +1460,7 @@ fn setup_recycled_close_host() -> () -> Unit {
 }
 
 test "close listener replacement survives outer close" {
-  let t = Tester::tree(fn(_ : view::View) { () })
+  let t = Tester::tree(fn(_ : view::View) { () }, windows_beside=true)
   let undo = setup_recycled_close_host()
   let closed = signals::ref_new(0)
   let successor = signals::ref_new(0)
@@ -1489,7 +1489,7 @@ test "close listener replacement survives outer close" {
 }
 
 test "stale owner outside disposal preserves successor" {
-  let t = Tester::tree(fn(_ : view::View) { () })
+  let t = Tester::tree(fn(_ : view::View) { () }, windows_beside=true)
   let undo = setup_recycled_close_host()
   let tick = signals::signal(false)
   let attempts = signals::ref_new(0)
@@ -1516,7 +1516,7 @@ test "stale owner outside disposal preserves successor" {
 
 
 test "close from inside secondary window disposes with kept state without running fresh" {
-  let t = Tester::tree(fn(_ : view::View) { () })
+  let t = Tester::tree(fn(_ : view::View) { () }, windows_beside=true)
   let draft : signals::Ref[String] = signals::ref_new("main")
   let fresh_runs : signals::Ref[Int] = signals::ref_new(0)
   window_kept_sref(draft, fn() { fresh_runs.v = fresh_runs.v + 1; "" })
@@ -1538,7 +1538,7 @@ test "close from inside secondary window disposes with kept state without runnin
 }
 
 test "close from main window disposes secondary with its kept state" {
-  let t = Tester::tree(fn(_ : view::View) { () })
+  let t = Tester::tree(fn(_ : view::View) { () }, windows_beside=true)
   let draft : signals::Ref[String] = signals::ref_new("main")
   window_kept_sref(draft, fn() { "" })
   let seen : signals::Ref[String] = signals::ref_new("<none>")
@@ -1557,7 +1557,7 @@ test "close from main window disposes secondary with its kept state" {
 }
 
 fn check_close_owner_context(from_inside : Bool) -> Unit {
-  let t = Tester::tree(fn(_ : view::View) { () })
+  let t = Tester::tree(fn(_ : view::View) { () }, windows_beside=true)
   let value = signals::ref_new(5)
   window_kept_sref(value, fn() { -1 })
   let cleanup = signals::ref_new(-2)
@@ -1583,7 +1583,7 @@ test "close from primary restores secondary state for cleanup" { check_close_own
 test "close from secondary preserves secondary state for cleanup" { check_close_owner_context(true) }
 
 fn check_normal_close_isolation(check_read : Bool) -> Unit {
-  let t = Tester::tree(fn(_ : view::View) { () })
+  let t = Tester::tree(fn(_ : view::View) { () }, windows_beside=true)
   let draft = signals::ref_new("primary")
   window_kept_sref(draft, fn() { "empty" })
   let observed = signals::ref_new("")
@@ -1616,7 +1616,7 @@ test "normal close reads secondary state during cleanup" { check_normal_close_is
 test "normal close keeps primary writes isolated from cleanup" { check_normal_close_isolation(false) }
 
 test "reset secondary teardown reads its cached host state" {
-  let t = Tester::tree(fn(_ : view::View) { () })
+  let t = Tester::tree(fn(_ : view::View) { () }, windows_beside=true)
   let installed = signals::ref_new(false)
   let seen = signals::ref_new(-1)
   let zoomed = signals::ref_new(false)
@@ -1645,7 +1645,7 @@ test "reset secondary teardown reads its cached host state" {
 
 
 test "detached secondary effect stays detached after calling in_window(0)" {
-  let t = Tester::tree(fn(_ : view::View) { () })
+  let t = Tester::tree(fn(_ : view::View) { () }, windows_beside=true)
   set_window_tree(fn(_ : Int, _ : String) -> (view::View) -> Unit { fn(_ : view::View) { () } })
   let w = open_and_mount_window("sec")
   let tick = signals::signal(0)
@@ -1687,7 +1687,7 @@ test "detached secondary effect stays detached after calling in_window(0)" {
 
 
 fn check_teardown_nested_in_window(which : Int) -> Unit {
-  let t = Tester::tree(fn(_ : view::View) { () })
+  let t = Tester::tree(fn(_ : view::View) { () }, windows_beside=true)
   let cleanup = signals::ref_new(false)
   let phase_snap = signals::ref_new(-1)
   let back_snap = signals::ref_new(-1)
@@ -1743,7 +1743,7 @@ test "explicit current window inside old cleanup preserves cached host" { check_
 
 
 fn check_reset_preserves_owners(replace : Bool) -> Unit {
-  let t = Tester::tree(fn(_ : view::View) { () })
+  let t = Tester::tree(fn(_ : view::View) { () }, windows_beside=true)
   let draft = signals::ref_new("primary")
   window_kept_sref(draft, fn() { "fresh" })
   let who = signals::ref_new(-1)
@@ -1775,7 +1775,7 @@ test "explicit close preserves both primary and secondary owners" { check_reset_
 test "app reset preserves both primary and secondary owners" { check_reset_preserves_owners(true) }
 
 fn check_disposing_instance_roundtrip(via_main : Bool) -> Unit {
-  let t = Tester::tree(fn(_ : view::View) { () })
+  let t = Tester::tree(fn(_ : view::View) { () }, windows_beside=true)
   let draft = signals::ref_new("primary")
   window_kept_sref(draft, fn() { "fresh" })
   let seen = signals::ref_new("")
@@ -1822,7 +1822,7 @@ fn check_primary_and_secondary_disposal(from_secondary : Bool) -> Unit {
       observed.v = draft.v
       draft.v = "primary cleanup"
     })
-  })
+  }, windows_beside=true)
   set_window_tree(fn(_ : Int, _ : String) -> (view::View) -> Unit {
     fn(root : view::View) {
       draft.v = "secondary"
@@ -1842,7 +1842,7 @@ test "main initiates main and secondary disposal in own contexts" { check_primar
 test "secondary initiates main and secondary disposal in own contexts" { check_primary_and_secondary_disposal(true) }
 
 fn check_overlay_reset_main_signal(via_effect : Bool) -> Unit {
-  let t = Tester::tree(fn(_ : view::View) { () }, w=1000.0)
+  let t = Tester::tree(fn(_ : view::View) { () }, w=1000.0, windows_beside=true)
   let width = signals::ref_new(-1.0)
   let tick = signals::signal(0)
   let replace = fn() { set_view_app(fn(_ : view::View) { () }) }
@@ -1867,7 +1867,7 @@ test "reset from main provides real main signal in cleanup" { check_overlay_rese
 test "reset from detached effect provides real main signal in cleanup" { check_overlay_reset_main_signal(true) }
 
 test "cancelled secondary builder cleanup preserves new main" {
-  let t = Tester::tree(fn(_ : view::View) { () })
+  let t = Tester::tree(fn(_ : view::View) { () }, windows_beside=true)
   let draft = signals::ref_new("primary")
   window_kept_sref(draft, fn() { "fresh" })
   let who = signals::ref_new(-1)
@@ -1905,7 +1905,7 @@ test "uninterrupted main restore preserves primary cleanup write" {
       seen.v = draft.v
       draft.v = "old cleanup"
     })
-  })
+  }, windows_beside=true)
   set_window_tree(fn(_ : Int, _ : String) -> (view::View) -> Unit {
     fn(_ : view::View) { () }
   })
@@ -1919,7 +1919,7 @@ test "uninterrupted main restore preserves primary cleanup write" {
 }
 
 fn check_active_secondary_disposal_width(from_main_effect : Bool) -> Unit {
-  let t = Tester::tree(fn(_ : view::View) { () }, w=1000.0)
+  let t = Tester::tree(fn(_ : view::View) { () }, w=1000.0, windows_beside=true)
   let seen = signals::ref_new(-1.0)
   let owner = signals::ref_new(-1)
   let count = signals::ref_new(0)
@@ -1973,7 +1973,7 @@ test "window_lifecycle_guard_error blocks lifecycle mutations during primary, cl
       check_guarded("primary teardown")
       primary_checked.v = true
     })
-  })
+  }, windows_beside=true)
   set_window_tree(fn(_ : Int, what : String) -> (view::View) -> Unit {
     fn(root : view::View) {
       let _ = root.owns(fn() {
@@ -2000,7 +2000,7 @@ test "window_lifecycle_guard_error blocks lifecycle mutations during primary, cl
 
 
 fn check_superseded_builder_retains_state(secondary : Bool) -> Unit {
-  let t = Tester::tree(fn(_ : view::View) { () })
+  let t = Tester::tree(fn(_ : view::View) { () }, windows_beside=true)
   let draft = signals::ref_new("primary")
   window_kept_sref(draft, fn() { "secondary" })
   let cleaned = signals::ref_new(0)
@@ -2032,7 +2032,7 @@ test "cancelled secondary builder retains its state during cleanup" { check_supe
 test "superseded main builder retains its state during cleanup" { check_superseded_builder_retains_state(false) }
 
 test "standalone tree dispose sets view::tree_disposing and blocks lifecycle mutations" {
-  let t = Tester::tree(fn(_ : view::View) { () })
+  let t = Tester::tree(fn(_ : view::View) { () }, windows_beside=true)
   debug_assert(!view::tree_disposing(), "tree_disposing false before dispose")
   let checked = signals::ref_new(false)
   let tr = view::Tree::new(fn(root : view::View) {
@@ -2057,7 +2057,7 @@ test "standalone tree dispose sets view::tree_disposing and blocks lifecycle mut
 }
 
 fn check_superseded_builtin_snapshot(secondary : Bool, check_policy : Bool) -> Unit {
-  let t = Tester::tree(fn(_ : view::View) { () })
+  let t = Tester::tree(fn(_ : view::View) { () }, windows_beside=true)
   let snap = signals::ref_new(-1)
   let zoom = signals::ref_new(false)
   let cleaned = signals::ref_new(0)
@@ -2160,7 +2160,7 @@ test "stacked primary builders restore their own scalar drafts and builtin state
 }
 
 test "secondary triggered app replacement preserves superseded primary host state and new narrow policy" {
-  let t = Tester::tree(fn(_ : view::View) { () })
+  let t = Tester::tree(fn(_ : view::View) { () }, windows_beside=true)
   let seen_snap = signals::ref_new(-1)
   let seen_zoom = signals::ref_new(false)
   let cleaned = signals::ref_new(0)
@@ -2231,7 +2231,7 @@ test "superseded primary builder effect on_cleanup reads old host state and pres
 }
 
 test "superseded primary builder cleanup calling in_window preserves new primary state" {
-  let t = Tester::tree(fn(_ : view::View) { () })
+  let t = Tester::tree(fn(_ : view::View) { () }, windows_beside=true)
   let draft = signals::ref_new("init")
   window_kept_sref(draft, fn() { "fresh" })
   let sec_wid = signals::ref_new(0)
@@ -2350,7 +2350,7 @@ test "secondary triggered set_view_app disposes primary tree once and window_tre
   let saw_primary_tree_in_secondary = signals::ref_new(false)
   let t = Tester::tree(fn(root : view::View) {
     let _ = root.owns(fn() { primary_disposed.v = primary_disposed.v + 1 })
-  })
+  }, windows_beside=true)
   set_window_tree(fn(_ : Int, _ : String) -> (view::View) -> Unit {
     fn(sec : view::View) {
       saw_primary_tree_in_secondary.v = window_tree_of(0).is_some()
@@ -2372,7 +2372,7 @@ test "secondary triggered set_view_app disposes primary tree once and window_tre
 }
 
 test "window_closed_by_host disposes secondary tree and notifies listeners without host close callback" {
-  let t = Tester::tree(fn(_ : view::View) { () })
+  let t = Tester::tree(fn(_ : view::View) { () }, windows_beside=true)
   let disposed = signals::ref_new(0)
   let closed_wid = signals::ref_new(0)
   let host_close_calls = signals::ref_new(0)
@@ -2399,7 +2399,7 @@ test "window_closed_by_host disposes secondary tree and notifies listeners witho
 }
 
 fn check_window_frame_zero_target(explicit_main_scope : Bool) -> Unit {
-  let t = Tester::tree(fn(_ : view::View) { () }, w=1000.0)
+  let t = Tester::tree(fn(_ : view::View) { () }, w=1000.0, windows_beside=true)
   set_window_tree(fn(_ : Int, _ : String) -> (view::View) -> Unit { fn(_ : view::View) { () } })
   let panel = window_open_here("panel")
   let _ = window_frame(panel, 400.0, 600.0, 1.0, 11.0)
@@ -2422,7 +2422,7 @@ test "window_frame zero inside secondary scope targets primary window" { check_w
 test "window_frame zero with explicit primary scope targets primary window" { check_window_frame_zero_target(true) }
 
 test "ui_ctx_slots_rev invalidates cache across in_window exit and in_tree_window" {
-  let t = Tester::tree(fn(_ : view::View) { () }, w=1000.0)
+  let t = Tester::tree(fn(_ : view::View) { () }, w=1000.0, windows_beside=true)
   set_window_tree(fn(_ : Int, _ : String) -> (view::View) -> Unit { fn(_ : view::View) { () } })
   let panel = window_open_here("panel")
   let _ = window_frame(panel, 420.0, 600.0, 1.0, 10.0)

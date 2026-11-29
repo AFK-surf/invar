@@ -4988,17 +4988,6 @@ pub fn view_pointer(kind : Int, x : Double, y : Double, button : Int, mods? : In
     Some(tree) => view_pointer_now(tree, kind, x, y, button, mods, true)
     Option::None => false
   }
-  if kind == 0 && (!res || view_held.v is Some(Nowhere)) {
-    let c = g()
-    match focus_node_of(c.focus) {
-      Some(nid) if tree_fields.contains(nid) => {
-        c.focus_moved(0)
-        c.sync_ime()
-        h_frame_owed()
-      }
-      _ => ()
-    }
-  }
   if (kind == 1 || (kind == 0 && !res)) && view_held.v is Option::None {
     match view_app.v {
       Some(tree) => {
@@ -6893,7 +6882,7 @@ let in_on_key : mbt_compat::Ref[Bool] = mbt_compat::ref_new(false)
 
 fn view_key(code : Int, mods : Int) -> Bool {
   if !in_on_key.v {
-    match pending_focus_field.v {
+    match active_pending_focus_field() {
       Some(st) => {
         st.key(code, mods, h_now()) |> ignore
         st.submit_told()
