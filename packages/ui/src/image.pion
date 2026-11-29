@@ -142,19 +142,7 @@ fn named_image_state(name : String) -> (Int, Array[String]) {
 /// Hands over an encoded image (JPEG, PNG, HEIC, WebP…) to show as `key`.
 pub fn Ctx::image_bytes(self : Ctx, key : String, data : Bytes) -> Unit {
   ignore(self)
-  let changed = image_bytes_changed(key, data)
-  image_vector_drawers.remove(key)
-  // (a GIF handed over as it before: its frames let go of, gif.pion)
-  moving_forget(key)
-  if !add_gif(key, data) {
-    image_data.set(key, data)
-  }
-  image_bytes_here(key)
-  if changed {
-    image_cache_renew(key)
-    outside_came()
-    h_frame_owed()
-  }
+  add_image(key, data)
 }
 
 ///|
@@ -162,6 +150,12 @@ pub fn Ctx::image_bytes(self : Ctx, key : String, data : Bytes) -> Unit {
 /// core call's answer). Keys starting `mem:` show nothing until given.
 pub fn add_image(key : String, data : Bytes) -> Unit {
   let changed = image_bytes_changed(key, data)
+  // Fast path: identical bytes already registered under `key` (SVG drawers set `changed = true`, `forget_image` clears
+  // both maps; only test-only global budget tweaks between identical `add_image` calls would skip reclassification).
+  if !changed && (moving_images.contains(key) || image_data.contains(key)) {
+    image_bytes_here(key)
+    return
+  }
   image_vector_drawers.remove(key)
   // (a GIF handed over as it before: its frames let go of)
   moving_forget(key)
@@ -601,11 +595,73 @@ fn Ctx::image_for(self : Ctx, src : String, px : Double) -> Option[ImageEntry] {
 /// decode it starts done as of `at` where the host has it done at once (the moment it was asked: a build's clock, a
 /// node's moment).
 fn image_entry_for(src : String, px : Double, used : Int, at : Double) -> Option[ImageEntry] {
+  image_entry_for_opts(src, px, used, at, track=true)
+}
+
+///|
+/// Starts or refreshes a decode of `src` at `px` without subscribing to its decode signal (used to pre-decode the next
+/// animated GIF frame so its background completion does not trigger a spurious mid-turn repaint).
+fn Ctx::image_prefetch(self : Ctx, src : String, px : Double) -> Unit {
+  image_entry_for_opts(src, px, self.frame_no, self.clock, track=false) |> ignore
+}
+
+///|
+/// Read-only lookup for an already-ready decode of `src` in `image_cache`: never starts a host decode and never
+/// subscribes to `image_decodes_read`, touching `e.used` only when a ready stand-in entry is found.
+fn Ctx::image_for_cached(self : Ctx, src : String, px : Double) -> Option[ImageEntry] {
+  match image_cache.get(src) {
+    Some(list) => {
+      let want = bucket(px)
+      let mut good : Option[ImageEntry] = Option::None
+      let mut bigger : Option[ImageEntry] = Option::None
+      let mut smaller : Option[ImageEntry] = Option::None
+      for e in list {
+        if e.state == 1 {
+          if e.px == want {
+            good = Some(e)
+            break
+          } else if e.px > want {
+            if bigger is Option::None {
+              bigger = Some(e)
+            }
+          } else {
+            smaller = Some(e)
+          }
+        }
+      }
+      let r = if good is Some(_) { good } else if bigger is Some(_) { bigger } else { smaller }
+      match r {
+        Some(e) => {
+          e.used = self.frame_no
+          built_used(fn() { e.used = g().frame_no })
+          Some(e)
+        }
+        Option::None => Option::None
+      }
+    }
+    Option::None => Option::None
+  }
+}
+
+///|
+/// Read-only check for an already-ready decode of `src` in `image_cache`: never starts a host decode and never
+/// subscribes to `image_decodes_read`, touching `e.used` only when a ready stand-in entry is found.
+fn Ctx::image_ready_cached(self : Ctx, src : String, px : Double) -> Bool {
+  match self.image_for_cached(src, px) {
+    Some(_) => true
+    Option::None => false
+  }
+}
+
+///|
+fn image_entry_for_opts(src : String, px : Double, used : Int, at : Double, track~ : Bool) -> Option[ImageEntry] {
   if src == "" {
     return Option::None
   }
   // (followed: which of its decodes is ready changes as the host says one is, or failed)
-  image_decodes_read(src)
+  if track {
+    image_decodes_read(src)
+  }
   // bytes still on their way: nothing to load yet
   if mbt_compat::str_has_prefix(src, "mem:") && !image_data.contains(src) {
     return Option::None
@@ -902,13 +958,24 @@ fn Ctx::paint_image(self : Ctx, i : Int, n : Node, alpha : Double) -> Unit {
     // drawn at a rect of its own (Ctx::picture)
     Some((x, y, w, h, max_px)) =>
     self.draw_image(n.text, n.x + x, n.y + y, w, h, Fit::FitFill, n.radius, alpha, fade=n.fade, max_px=max_px, ground=n.bg, matte=n.matte, frame=if n.matte { Some((n.x, n.y, n.fw, n.fh)) } else { Option::None })
-    Option::None =>
-    self.draw_image(self.moving_src(n), n.x, n.y, n.fw, n.fh, n.fit, n.radius, alpha, fade=n.fade, ground=n.bg, matte=n.matte)
+    Option::None => {
+      let (shown, is_fallback) = self.moving_src_pick(n)
+      self.draw_image(shown, n.x, n.y, n.fw, n.fh, n.fit, n.radius, alpha, fade=n.fade, ground=n.bg, matte=n.matte, cached_only=is_fallback)
+    }
   }
   // (its corners each its own, where it was drawn: its ground's, its picture's)
   for k = before; k < self.ninst; k = k + 1 {
     self.corners_on(k, n)
   }
+}
+
+///|
+/// Picks the key to draw for picture node `n` and whether it is a stand-in fallback frame (`is_fallback == true`).
+fn Ctx::moving_src_pick(self : Ctx, n : Node) -> (String, Bool) {
+  if n.still {
+    return (n.text, false)
+  }
+  self.moving_key_pick(n.text, n.fw, n.fh, n.fit)
 }
 
 ///|
@@ -918,10 +985,7 @@ fn Ctx::paint_image(self : Ctx, i : Int, n : Node, alpha : Double) -> Unit {
 /// decoded before its turn; one not yet is stood in for by the last one before it that is (never a frame of nothing
 /// between them).
 fn Ctx::moving_src(self : Ctx, n : Node) -> String {
-  if n.still {
-    return n.text
-  }
-  self.moving_key(n.text, n.fw, n.fh, n.fit)
+  self.moving_src_pick(n).0
 }
 
 ///|
@@ -931,39 +995,127 @@ fn Ctx::moving_src(self : Ctx, n : Node) -> String {
 /// turn), each frame made asked for at the size it is shown (one with no bytes yet never: its key is no picture the host
 /// could find) and one not decoded yet stood in for by the last before it that is; any other `src`.
 fn Ctx::moving_key(self : Ctx, src : String, bw : Double, bh : Double, fit : Fit) -> String {
+  self.moving_key_pick(src, bw, bh, fit).0
+}
+
+///|
+/// Picks `(key, is_fallback)` for `src`: returns `(m.keys[best], true)` when falling back to an earlier cached stand-in
+/// frame so `draw_image(..., cached_only=true)` draws it read-only without issuing an extra host decode for the old frame.
+fn Ctx::moving_key_pick(self : Ctx, src : String, bw : Double, bh : Double, fit : Fit, max_px? : Int) -> (String, Bool) {
+  let max_px = match max_px { Some(__mbt_v) => __mbt_v, None => 8192 }
   match moving_images.get(src) {
     Some(m) => {
       // (drawn this frame: its frames kept while it is, trim_gif_frames)
       m.last_used = self.frame_no
-      let px = self.image_px(m.keys[0], bw, bh, fit)
+      let px = dmin(self.image_px(m.keys[0], bw, bh, fit), max_px.to_double())
       let px = if px <= 0.0 { 256.0 } else { px }
       let length = m.ends[m.ends.length() - 1]
       let want = moving_frame(m, self.loop_at(length, m.ends) / length)
       let next = mbt_compat::mod_checked_i32((want + 1), m.keys.length())
-      // (made as it is painted: what it makes is bytes in image_data, read by nothing built; their being here said as
-      // a decode's being done is, image_done, while a frame is painted)
-      m.make(want)
-      m.make(next)
-      if m.streaming {
-        m.frame_used[want] = self.frame_no
-        m.frame_used[next] = self.frame_no
-      }
-      let mut best = -1
-      for i in 0..<m.keys.length() {
-        if m.made[i] && self.image_ready(m.keys[i], px) && i <= want {
-          best = i
-        }
-      }
-      if best >= 0 {
-        if m.streaming {
-          m.frame_used[best] = self.frame_no
-        }
-        m.keys[best]
+      // (made as it is painted, bounded by the per-frame pixel decode budget so large GIF catch-up never stalls the UI
+      // thread; every visible GIF is guaranteed >=1 frame per paint for fairness, paused catch-up publishes its furthest
+      // rendered frame fail-open so slow CPUs never freeze, and deterministic `shooting` snapshots bypass the cap without
+      // polluting `gif_pixels_spent`)
+      let unbounded = shooting.v
+      let budget = gif_frame_pixel_budget.v
+      let spent = mbt_compat::ref_new(self.gif_pixels_spent)
+      let want_was_made = m.made[want]
+      let got = if want_was_made {
+        want
       } else {
-        src
+        m.make_budgeted(want, spent, budget, unbounded)
+      }
+      let want_made = got == want
+      if want_made {
+        if next != want && !m.made[next] {
+          let next_cost = m.frame_meta[next].cost_px
+          // When `want` was already cached (zero work spent on this GIF this paint), allow `next` to take this GIF's
+          // guaranteed frame even on oversized frames or tight shared budgets; otherwise prefetch `next` only if budget
+          // remains, deferring to the next paint when full.
+          if unbounded || budget <= 0 || want_was_made || (spent.v < budget && next_cost <= budget - spent.v) {
+            let next_got = m.make_budgeted(next, spent, budget, unbounded)
+            if next_got != next {
+              if next_got >= 0 && m.made[next_got] {
+                if m.streaming {
+                  m.frame_used[next_got] = self.frame_no
+                }
+                self.image_prefetch(m.keys[next_got], px)
+              }
+              self.wake_in(gif_budget_wake_ms, later=true)
+            }
+          } else {
+            self.wake_in(gif_budget_wake_ms, later=true)
+          }
+        }
+      } else {
+        if got >= 0 && m.made[got] {
+          if m.streaming {
+            m.frame_used[got] = self.frame_no
+          }
+          self.image_prefetch(m.keys[got], px)
+        }
+        self.wake_in(gif_budget_wake_ms, later=true)
+      }
+      if !unbounded {
+        self.gif_pixels_spent = spent.v
+      }
+      if m.streaming {
+        if want_made {
+          m.frame_used[want] = self.frame_no
+        }
+        if m.made[next] {
+          m.frame_used[next] = self.frame_no
+        }
+      }
+      // Request host decode for `want` (tracked) first, then pick the display key and issue at most 1 additional host
+      // decode (`next` prefetch on warm/frame-0 paths, or base-key `src` fallback on cold mid-loop starts) so every
+      // path stays strictly <= 2 host decodes per frame.
+      let want_ready = if m.made[want] {
+        self.image_ready(m.keys[want], px)
+      } else {
+        false
+      }
+      if want_ready {
+        if next != want && m.made[next] {
+          self.image_prefetch(m.keys[next], px)
+        }
+        (m.keys[want], false)
+      } else {
+        let mut best = -1
+        let mut i = want - 1
+        while i >= 0 {
+          if m.made[i] && self.image_ready_cached(m.keys[i], px) {
+            best = i
+            break
+          }
+          i = i - 1
+        }
+        if best >= 0 {
+          if m.streaming {
+            m.frame_used[best] = self.frame_no
+          }
+          if next != want && m.made[next] {
+            self.image_prefetch(m.keys[next], px)
+          }
+          (m.keys[best], true)
+        } else if self.image_ready_cached(src, px) {
+          if next != want && m.made[next] {
+            self.image_prefetch(m.keys[next], px)
+          }
+          (src, true)
+        } else if want == 0 {
+          if next != want && m.made[next] {
+            self.image_prefetch(m.keys[next], px)
+          }
+          (m.keys[0], false)
+        } else {
+          // Cold mid-loop start (no cached frame ready yet): defer `next` prefetch by one frame and yield the 2nd
+          // host decode slot to base key `src` so frame 0 races to display while keeping total host decodes <= 2.
+          (src, false)
+        }
       }
     }
-    Option::None => src
+    Option::None => (src, false)
   }
 }
 
@@ -976,13 +1128,14 @@ fn Ctx::moving_key(self : Ctx, src : String, bw : Double, bh : Double, fit : Fit
 /// size of the box; `ground` under it until it is in (decoded, faded in), never under it once it is: its edge's
 /// pixels, partly covered by it, would show that through as a rim round it. A `matte` is instead composited into the
 /// same image before its edge is cut. `frame`, when given, is the box in which a picture and matte are drawn.
-fn Ctx::draw_image(self : Ctx, src : String, bx : Double, by : Double, bw : Double, bh : Double, fit : Fit, radius : Double, alpha : Double, fade? : Bool, max_px? : Int, ground? : Int64, matte? : Bool, frame? : Option[(Double, Double, Double, Double)], decode_size? : Option[(Double, Double)]) -> Unit {
+fn Ctx::draw_image(self : Ctx, src : String, bx : Double, by : Double, bw : Double, bh : Double, fit : Fit, radius : Double, alpha : Double, fade? : Bool, max_px? : Int, ground? : Int64, matte? : Bool, frame? : Option[(Double, Double, Double, Double)], decode_size? : Option[(Double, Double)], cached_only? : Bool) -> Unit {
   let fade = match fade { Some(__mbt_v) => __mbt_v, None => true }
   let max_px = match max_px { Some(__mbt_v) => __mbt_v, None => 8192 }
   let ground = match ground { Some(__mbt_v) => __mbt_v, None => 0L }
   let matte = match matte { Some(__mbt_v) => __mbt_v, None => false }
   let frame = match frame { Some(__mbt_v) => __mbt_v, None => Option::None }
   let decode_size = match decode_size { Some(__mbt_v) => __mbt_v, None => Option::None }
+  let cached_only = match cached_only { Some(__mbt_v) => __mbt_v, None => false }
 
   let (gx, gy, gw, gh) = frame.unwrap_or((bx, by, bw, bh))
   let grounded = (ground & 0xFFL) != 0L && gw > 0.0 && gh > 0.0
@@ -991,10 +1144,10 @@ fn Ctx::draw_image(self : Ctx, src : String, bx : Double, by : Double, bw : Doub
   let (dw, dh) = decode_size.unwrap_or((bw, bh))
   let px = dmin(self.image_px(src, dw, dh, fit), max_px.to_double())
   let px = if px <= 0.0 { 256.0 } else { px }
-  let found = self.image_for(src, px)
+  let found = if cached_only { self.image_for_cached(src, px) } else { self.image_for(src, px) }
   // The failed pictures this frame actually needed (frame_failed_images). A good decode at the requested size makes
   // an older failed decode irrelevant; a smaller fallback does not stand in for the requested resolution.
-  if !shooting.v {
+  if !cached_only && !shooting.v {
     let needs_decode = match found {
       Some(e) => e.px != bucket(px)
       Option::None => true

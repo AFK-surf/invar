@@ -1422,6 +1422,12 @@ let gif_moving_budget : mbt_compat::Ref[Int] = mbt_compat::ref_new(gif_moving_mo
 // origin: gif.pion:41:1:38:38
 let gif_streaming_frame_most : Int = 4_000_000
 
+// origin: gif.pion:49:1:38:38
+let gif_frame_pixel_budget_most : Int = 2_000_000
+
+// origin: gif.pion:53:1:38:52
+let gif_frame_pixel_budget : mbt_compat::Ref[Int] = mbt_compat::ref_new(gif_frame_pixel_budget_most)
+
 // origin: gif.pion:537:1:45:64
 let moving_images : mbt_compat::OrderedMap[String, GifCycle] = mbt_compat::ordered_map_new()
 
@@ -1433,6 +1439,9 @@ let gif_frames_budget_most : Int = 64 * 1024 * 1024
 
 // origin: gif.pion:551:1:36:48
 let gif_frames_budget : mbt_compat::Ref[Int] = mbt_compat::ref_new(gif_frames_budget_most)
+
+// origin: gif.pion:555:1:36:36
+let gif_budget_wake_ms : Double = 1.0
 
 // origin: glass.pion:90:1:32:32
 let glass_paint : GlassPaint = GlassPaint::{
