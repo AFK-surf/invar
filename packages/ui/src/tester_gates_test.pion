@@ -427,20 +427,23 @@ test "rooms gate: two separated 44x44 buttons pass with 0 faults" {
 }
 
 test "rooms gate: overlapping buttons report apart:, opaque overlay suppresses false apart:" {
-  // Two overlapping buttons without opaque cover -> must report apart:
+  // Two overlapping buttons inside the same root layer without opaque cover -> must report apart:
   let t_over = Tester::tree(
     fn(root : view::View) {
-      let _ = root.box(fn(a : view::View) {
-        let _ = a.over(view::Live::Is(true)).offset(view::Live::Is((20.0, 20.0)))
-        let _ = a.width(view::Live::Is(Some(60.0))).height(view::Live::Is(Some(48.0)))
-        let _ = a.on_press(fn() { () })
-        let _ = a.says(view::Live::Is(Some(view::said(view::Role::Button, label="First"))))
-      })
-      let _ = root.box(fn(b : view::View) {
-        let _ = b.over(view::Live::Is(true)).offset(view::Live::Is((50.0, 30.0)))
-        let _ = b.width(view::Live::Is(Some(60.0))).height(view::Live::Is(Some(48.0)))
-        let _ = b.on_press(fn() { () })
-        let _ = b.says(view::Live::Is(Some(view::said(view::Role::Button, label="Second"))))
+      let _ = root.box(fn(layer : view::View) {
+        let _ = layer.width(view::Live::Is(Some(400.0))).height(view::Live::Is(Some(200.0)))
+        let _ = layer.box(fn(a : view::View) {
+          let _ = a.over(view::Live::Is(true)).offset(view::Live::Is((20.0, 20.0)))
+          let _ = a.width(view::Live::Is(Some(60.0))).height(view::Live::Is(Some(48.0)))
+          let _ = a.on_press(fn() { () })
+          let _ = a.says(view::Live::Is(Some(view::said(view::Role::Button, label="First"))))
+        })
+        let _ = layer.box(fn(b : view::View) {
+          let _ = b.over(view::Live::Is(true)).offset(view::Live::Is((50.0, 30.0)))
+          let _ = b.width(view::Live::Is(Some(60.0))).height(view::Live::Is(Some(48.0)))
+          let _ = b.on_press(fn() { () })
+          let _ = b.says(view::Live::Is(Some(view::said(view::Role::Button, label="Second"))))
+        })
       })
     },
     w=400.0,
@@ -448,10 +451,10 @@ test "rooms gate: overlapping buttons report apart:, opaque overlay suppresses f
     platform=0,
   )
   let fo = t_over.room_faults()
-  debug_assert(fo.length() >= 1, "overlapping buttons must report room/apart fault")
+  debug_assert(fo.length() >= 1 && str_has_prefix(fo[0], "apart:"), "same-layer overlapping buttons must report apart:")
   t_over.dispose()
 
-  // Underlying button covered by an upper opaque overlay -> must NOT report apart:
+  // Underlying button under a separate root overlay layer (non-over_all, e.g. translucent sheet/bar) -> 0 apart: faults
   let t_cov = Tester::tree(
     fn(root : view::View) {
       let _ = root.box(fn(under : view::View) {
@@ -462,7 +465,6 @@ test "rooms gate: overlapping buttons report apart:, opaque overlay suppresses f
       let _ = root.box(fn(sheet : view::View) {
         let _ = sheet.over(view::Live::Is(true))
         let _ = sheet.width(view::Live::Is(Some(400.0))).height(view::Live::Is(Some(200.0)))
-        let _ = sheet.ground(view::Live::Is(rgba(255, 255, 255, 255)))
         let _ = sheet.box(fn(top : view::View) {
           let _ = top.width(view::Live::Is(Some(80.0))).height(view::Live::Is(Some(60.0)))
           let _ = top.on_press(fn() { () })
@@ -475,7 +477,7 @@ test "rooms gate: overlapping buttons report apart:, opaque overlay suppresses f
     platform=0,
   )
   let fc = t_cov.room_faults()
-  debug_assert(fc.length() == 0, "button under opaque overlay must not falsely report apart:")
+  debug_assert(fc.length() == 0, "separate root overlay layer must not falsely report apart:")
   t_cov.dispose()
 }
 

@@ -222,7 +222,7 @@ jobs:
             SECONDS=0; trap 'echo "web-java ${SECONDS}s rc=$?" >> "$RUNNER_TEMP/timings.txt"' EXIT
             mkdir -p target/android_java
             PIDS=()
-            node scripts/check-web-shaders.mjs & PIDS+=($!)
+            WEB_SHADER_TIMEOUT_MS=120000 node scripts/check-web-shaders.mjs & PIDS+=($!)
             node scripts/test-a11y-bridge.mjs & PIDS+=($!)
             node scripts/test-host-ime.mjs & PIDS+=($!)
             node scripts/test-host-shape.mjs & PIDS+=($!)
@@ -760,7 +760,7 @@ jobs:
             SECONDS=0; trap 'echo "web-java ${SECONDS}s rc=$?" >> "$RUNNER_TEMP/timings.txt"' EXIT
             mkdir -p target/android_java
             PIDS=()
-            node scripts/check-web-shaders.mjs & PIDS+=($!)
+            WEB_SHADER_TIMEOUT_MS=120000 node scripts/check-web-shaders.mjs & PIDS+=($!)
             node scripts/test-a11y-bridge.mjs & PIDS+=($!)
             node scripts/test-host-ime.mjs & PIDS+=($!)
             node scripts/test-host-shape.mjs & PIDS+=($!)

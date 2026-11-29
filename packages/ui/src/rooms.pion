@@ -305,7 +305,7 @@ pub fn Tester::tree_room_faults(self : Tester) -> Array[String] {
         let vy1 = dmin(d.y + d.h, dmin(c.height, by1))
         if vx1 - vx0 > 0.5 && vy1 - vy0 > 0.5 {
           seen.set(d.id.at, true)
-          targets.push((d.id, (vx0, vy0, vx1, vy1), -1, tree.over_all_of(d.id)))
+          targets.push((d.id, (vx0, vy0, vx1, vy1), -1, tree.top_layer_of(d.id)))
         }
       }
     }
@@ -340,7 +340,7 @@ pub fn Tester::tree_room_faults(self : Tester) -> Array[String] {
   // on what scrolls a code block, which the press there is first, as one in what holds it is: Tree::target_at)
   for j in 0..<targets.length() {
     for k in (j + 1)..<targets.length() {
-      if tree.over_all_of(targets[j].0) != tree.over_all_of(targets[k].0) || holds(j, k) || holds(k, j) {
+      if targets[j].3 != targets[k].3 || holds(j, k) || holds(k, j) {
         continue
       }
       let (ax0, ay0, ax1, ay1) = targets[j].1

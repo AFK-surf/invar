@@ -990,8 +990,17 @@ pub fn key_when_holds(self : KeyWhen, has : (String) -> Bool) -> Bool {
 }
 
 /// Whether `self` requires at least one context to hold (does not match in the empty context set).
+/// Focused `Field` dispatch runs scoped focus-chain bindings before `Field::handle_key`, so bindings
+/// that should yield to text editing (such as `In("App")` on navigation/deletion keys) must include
+/// `Not(In("Field"))`.
 pub fn key_when_scoped(self : KeyWhen) -> Bool {
   !self.holds(fn(_) { false })
+}
+
+/// The root-layer node index holding `id` (same layer key as `Tree::press_boxes().3`), or -1 if dead.
+pub fn Tree::top_layer_of(self : Tree, id : NodeId) -> Int {
+  guard self.alive_id(id) else { return -1 }
+  self.top_of(id.at)
 }
 
 /// Forwarder to `KeyWhen::parse`.

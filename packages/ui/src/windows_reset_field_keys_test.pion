@@ -132,3 +132,142 @@ test "frame_afters_run pass-cap overflow requests follow-up frame for production
   debug_assert(remaining.v == 0, "remaining 6 callbacks must drain on follow-up frame, got \{remaining.v}")
   t.dispose()
 }
+
+test "run_let_go inside initial primary build still resets when secondary window state exists" {
+  let sec_disposed = ref_new(0)
+  let outer_disposed = ref_new(0)
+  let epoch_before = ref_new(0)
+  let epoch_after = ref_new(0)
+  let sec_wid = ref_new(0)
+  let t = Tester::new(
+    fn(_c : Ctx) { () },
+    tree=fn(root : view::View) {
+      let _ = root.owns(fn() { outer_disposed.v = outer_disposed.v + 1 })
+      set_window_tree(fn(_wid : Int, _what : String) -> (view::View) -> Unit {
+        fn(sec_root : view::View) {
+          let _ = sec_root.owns(fn() { sec_disposed.v = sec_disposed.v + 1 })
+        }
+      })
+      sec_wid.v = window_open_here("Aux")
+      epoch_before.v = ui_ctx_epoch.v
+      run_let_go()
+      epoch_after.v = ui_ctx_epoch.v
+    },
+    w=360.0,
+    h=200.0,
+  )
+  debug_assert(sec_wid.v > 0, "secondary window must have opened before run_let_go")
+  debug_assert(epoch_after.v > epoch_before.v, "active secondary window state must force windows_reset epoch bump")
+  debug_assert(sec_disposed.v == 1, "secondary window tree must be disposed by run_let_go reset, got \{sec_disposed.v}")
+  debug_assert(windows_beside.length() == 0 && window_trees.length() == 0, "secondary window registries must be cleared")
+  debug_assert(outer_disposed.v == 1, "superseded outer primary tree must be disposed, got \{outer_disposed.v}")
+  t.dispose()
+}
+
+test "tree_room_faults apart ignores distinct root overlay layers while catching same-layer overlap" {
+  // Translucent non-over_all floating bar/sheet on a separate root layer over a list button -> 0 apart: faults.
+  let t_sep = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.box(fn(page : view::View) {
+        let _ = page.width(view::Live::Is(Some(360.0))).height(view::Live::Is(Some(200.0)))
+        let _ = page.box(fn(row : view::View) {
+          let _ = row.width(view::Live::Is(Some(120.0))).height(view::Live::Is(Some(48.0)))
+          let _ = row.on_press(fn() { () })
+          let _ = row.says(view::Live::Is(Some(view::said(view::Role::Button, label="Row"))))
+        })
+      })
+      let _ = root.box(fn(bar : view::View) {
+        let _ = bar.over(view::Live::Is(true)).offset(view::Live::Is((10.0, 4.0)))
+        let _ = bar.width(view::Live::Is(Some(120.0))).height(view::Live::Is(Some(48.0)))
+        let _ = bar.on_press(fn() { () })
+        let _ = bar.says(view::Live::Is(Some(view::said(view::Role::Button, label="Bar"))))
+      })
+    },
+    w=360.0,
+    h=200.0,
+    platform=0,
+  )
+  let f_sep = t_sep.tree_room_faults()
+  debug_assert(f_sep.length() == 0, "distinct root layers must not false-positive apart:, got \{f_sep.length()}")
+  t_sep.dispose()
+
+  // Two overlapping buttons inside the same root layer -> must report apart:.
+  let t_same = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.box(fn(page : view::View) {
+        let _ = page.width(view::Live::Is(Some(360.0))).height(view::Live::Is(Some(200.0)))
+        let _ = page.box(fn(a : view::View) {
+          let _ = a.over(view::Live::Is(true)).offset(view::Live::Is((10.0, 10.0)))
+          let _ = a.width(view::Live::Is(Some(80.0))).height(view::Live::Is(Some(48.0)))
+          let _ = a.on_press(fn() { () })
+          let _ = a.says(view::Live::Is(Some(view::said(view::Role::Button, label="A"))))
+        })
+        let _ = page.box(fn(b : view::View) {
+          let _ = b.over(view::Live::Is(true)).offset(view::Live::Is((40.0, 20.0)))
+          let _ = b.width(view::Live::Is(Some(80.0))).height(view::Live::Is(Some(48.0)))
+          let _ = b.on_press(fn() { () })
+          let _ = b.says(view::Live::Is(Some(view::said(view::Role::Button, label="B"))))
+        })
+      })
+    },
+    w=360.0,
+    h=200.0,
+    platform=0,
+  )
+  let f_same = t_same.tree_room_faults()
+  debug_assert(f_same.length() >= 1 && str_has_prefix(f_same[0], "apart:"), "same-layer overlap must report apart:")
+  t_same.dispose()
+}
+
+test "leaves_typing modal panel handles Escape via on_key before global Keymap while keeping Field typing" {
+  let dialog_open = signals::signal(false)
+  let panel_esc = ref_new(0)
+  let global_esc = ref_new(0)
+  let fld = Field::new(text="hi")
+  let km = view::Keymap::new([
+    view::Binding::{ keys: [view::Stroke::{ code: key_escape, mods: 0 }], action: "global.esc", when: view::KeyWhen::Always },
+  ])
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.keymap(view::Live::Is(km))
+        .on_action("global.esc", fn(_a : view::ActionAt) { global_esc.v = global_esc.v + 1; true })
+      let _ = root.box(fn(page : view::View) {
+        let _ = page.width(view::Live::Is(Some(360.0))).height(view::Live::Is(Some(200.0)))
+        let _ = field(page, fld, label="Composer", max_lines=3)
+      })
+      root.show(fn() { dialog_open.get() }, fn(dlg : view::View) {
+        let _ = dlg.over(view::Live::Is(true))
+          .width(view::Live::Is(Some(200.0)))
+          .height(view::Live::Is(Some(100.0)))
+          .leaves_typing()
+          .modal(view::Live::Is(true))
+          .on_key(fn(k : view::Key) -> Bool {
+            if k.code == key_escape {
+              panel_esc.v = panel_esc.v + 1
+              dialog_open.set(false)
+              true
+            } else {
+              false
+            }
+          })
+      })
+    },
+    w=360.0,
+    h=200.0,
+  )
+  fld.focus()
+  t.frame()
+  dialog_open.set(true)
+  t.frame()
+  // Typing and Backspace still reach the underlying focused Field under leaves_typing.
+  t.type_text("!")
+  debug_assert(fld.text() == "hi!", "leaves_typing must keep text input in focused Field, got \{fld.text()}")
+  t.key(key_code_backspace)
+  debug_assert(fld.text() == "hi", "leaves_typing must keep Backspace in focused Field, got \{fld.text()}")
+  // Escape reaches the modal panel's on_key before global Keymap and closes the panel.
+  t.key(key_escape)
+  t.frame()
+  debug_assert(panel_esc.v == 1 && global_esc.v == 0 && !dialog_open.untracked(),
+    "modal leaves_typing panel on_key must handle Escape before global Keymap: panel=\{panel_esc.v} global=\{global_esc.v}")
+  t.dispose()
+}
