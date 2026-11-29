@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Verify the Android 6th-platform host layer:
-#   1. Compile & run pure-JDK unit tests (FramePacerTest, FrameSchedulerPropertyTest, ImeRequestTest, ImeSessionTest, FrameMailTest, TouchMovesTest, RawPremulTest)
+#   1. Compile & run pure-JDK unit tests (FramePacerTest, FrameSchedulerPropertyTest, ImeRequestTest, ImeSessionTest, FrameMailTest, TouchMovesTest, RawPremulTest, GlyphsAheadTest, TextPiecesTest)
 #   2. Compile android_host.c (+ film_none.c + pion_mb_compat.c + wake_bridge.c) via Android NDK
 #      aarch64-linux-android26-clang (or host clang -fsyntax-only with temp stubs)
 #   3. Verify 100% 1-to-1 bidirectional JNI parity across ALL dev/invar/*.java classes <-> android_host.c
@@ -53,13 +53,17 @@ if [ -n "$JAVAC_BIN" ]; then
     android/app/src/main/java/dev/invar/FrameMail.java \
     android/app/src/main/java/dev/invar/TouchMoves.java \
     android/app/src/main/java/dev/invar/RawPremul.java \
+    android/app/src/main/java/dev/invar/GlyphsAhead.java \
+    android/app/src/main/java/dev/invar/TextPieces.java \
     android/pacer/FramePacerTest.java \
     android/pacer/FrameSchedulerPropertyTest.java \
     android/ime/ImeRequestTest.java \
     android/ime/ImeSessionTest.java \
     android/mail/FrameMailTest.java \
     android/touch/TouchMovesTest.java \
-    android/mail/RawPremulTest.java
+    android/mail/RawPremulTest.java \
+    android/text/GlyphsAheadTest.java \
+    android/text/TextPiecesTest.java
   "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.FramePacerTest
   "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.FrameSchedulerPropertyTest
   "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.ImeRequestTest
@@ -67,6 +71,8 @@ if [ -n "$JAVAC_BIN" ]; then
   "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.FrameMailTest
   "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.TouchMovesTest
   "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.RawPremulTest
+  "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.GlyphsAheadTest
+  "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.TextPiecesTest
 else
   echo "  SKIP: javac/java not found on this machine"
 fi

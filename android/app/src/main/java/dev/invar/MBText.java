@@ -20,11 +20,9 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
-import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
-import java.util.LinkedHashSet;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
@@ -40,7 +38,7 @@ import java.util.concurrent.ConcurrentHashMap;
  * frame is drawn (upload; flush with both on one thread).
  */
 final class MBText {
-    static final class Entry {
+    static final class Entry extends GlyphsAhead.Slot<Drawn> {
         final String text;
         final float size;
         final int weight;
@@ -48,23 +46,6 @@ final class MBText {
         final boolean mayColour;
         // All phases at a scale and face generation share the same ink bounds.
         volatile GlyphBounds bounds;
-        // drawn ahead (under `lock`), by phase (bit `sub`: glyphSub): the phases asked and not begun (`want`), being
-        // drawn by a thread ahead (`drawing`), drawn and not taken (`have`, their pictures in `drawn`), being drawn
-        // ahead when the app's thread already drew them itself (`skip`, recycled on completion); of those asked,
-        // those drawn before any other phase of any glyph (`first`: askedFirst); whether it is in askedFirst, in
-        // askedRest and in drawnAhead; the scale and the faces it is to be drawn at. Asked ahead (counted in
-        // aheadCount) while any of want/drawing/have is not none
-        int want, drawing, have, first, skip;
-        boolean inFirst, inRest, listed;
-        final Drawn[] drawn = new Drawn[SUB_COUNT];
-        float askScale;
-        int askFaces;
-        // (the app's thread's) the phases of it drawn there or asked to be drawn ahead at the scale, faces and atlas
-        // generation said, so each is asked once and extra phases are warmed only once a second phase is needed
-        int subsQueued;
-        float queuedScale;
-        int queuedFaces;
-        int queuedGen;
 
         Entry(String text, float size, int weight, int style) {
             this.text = text;
@@ -168,15 +149,25 @@ final class MBText {
     /**
      * A font's clusters and their keys: by the cluster, and a cluster of one UTF-16 unit (a letter, a Han ideograph, a
      * mark of the full width: nearly every one) by that unit too, a page of 256 at a time (-1: none yet), its key found
-     * with no string made and none hashed.
+     * with no string made and none hashed. Also caches exact Minikin layout-piece advances via {@link TextPieces}.
      */
     static final class Clusters {
         final HashMap<String, Integer> map = new HashMap<>();
         final int[][] units = new int[256][];
-        final float[][] unitAdv = new float[256][];
-        float advScale;
-        int advFaces;
+        final TextPieces.FontCache pieces = new TextPieces.FontCache();
     }
+
+    static final class PaintMeasurer implements TextPieces.Measurer {
+        Paint paint;
+
+        @Override
+        public void measure(char[] text, int start, int count, float[] outAdv, int outOffset) {
+            paint.getTextRunAdvances(text, start, count, start, count, false, outAdv, outOffset);
+        }
+    }
+
+    static final TextPieces textPieces = new TextPieces();
+    static final PaintMeasurer paintMeasurer = new PaintMeasurer();
 
     // each font's clusters (fontKey: its size, weight and style)
     static final HashMap<Long, Clusters> keys = new HashMap<>();
@@ -203,33 +194,67 @@ final class MBText {
 
     /**
      * What drawing a glyph takes each time (draw), kept by each thread that draws (the app's: `mine`; each thread ahead
-     * its own): a canvas, a small coverage bitmap, and the buffers that read coverage and colour pixels.
+     * its own): a reusable canvas for oversized/colour bitmaps, two tiered persistently-bound ALPHA_8 scratch bitmaps
+     * (48x64 for typical body/code glyphs and 96x96 for headings) to avoid per-glyph setBitmap JNI overhead and cut
+     * copyPixelsToBuffer bandwidth by 3x, and the pixel buffers.
      */
     static final class Scratch {
+        static final int SMALL_W = 48;
+        static final int SMALL_H = 64;
         static final int ALPHA_SIZE = 96;
         final Canvas canvas = new Canvas();
         int[] px = new int[1024];
+        Bitmap smallAlphaBmp;
+        Canvas smallAlphaCanvas;
+        ByteBuffer smallAlphaBuf;
+        int smallAlphaStride;
         Bitmap alphaBmp;
+        Canvas alphaCanvas;
         ByteBuffer alphaBuf;
         int alphaStride;
         Paint clearPaint;
 
+        private void ensureClear() {
+            if (clearPaint == null) {
+                clearPaint = new Paint();
+                clearPaint.setXfermode(new PorterDuffXfermode(PorterDuff.Mode.CLEAR));
+            }
+        }
+
+        void initSmallAlpha() {
+            ensureClear();
+            Bitmap bmp = Bitmap.createBitmap(SMALL_W, SMALL_H, Bitmap.Config.ALPHA_8);
+            smallAlphaStride = bmp.getRowBytes();
+            smallAlphaBuf = ByteBuffer.allocate(smallAlphaStride * SMALL_H);
+            smallAlphaCanvas = new Canvas(bmp);
+            smallAlphaBmp = bmp;
+        }
+
         void initAlpha() {
+            ensureClear();
             Bitmap bmp = Bitmap.createBitmap(ALPHA_SIZE, ALPHA_SIZE, Bitmap.Config.ALPHA_8);
             alphaStride = bmp.getRowBytes();
             alphaBuf = ByteBuffer.allocate(alphaStride * ALPHA_SIZE);
-            clearPaint = new Paint();
-            clearPaint.setXfermode(new PorterDuffXfermode(PorterDuff.Mode.CLEAR));
+            alphaCanvas = new Canvas(bmp);
             alphaBmp = bmp;
         }
     }
 
     // (the app's thread's)
     static final Scratch mine = new Scratch();
+    /** App-thread-only deferred extra-phase queue for moved glyphs during foreground paint (flushed in {@link #flushAhead}). */
+    static final ArrayList<Entry> fgPending = new ArrayList<>();
+    static boolean aheadPaintActive;
 
     /** What was drawn before is gone (a new surface, its atlas empty; the faces or the scale changed): drawn again as it is asked for. */
     static void reset() {
         generation++;
+        fgPending.clear();
+        if (aheadPaintActive) {
+            aheadPaintActive = false;
+            ahead.flushPending(null, 0f, 0, 0);
+        }
+        textPieces.reset();
         dropHeld();
         dropPlaced();
         // (the new context's atlases one page each, said before anything is put for it)
@@ -377,12 +402,20 @@ final class MBText {
         facesChanged();
     }
 
-    /** What was measured and drawn before a face changed: forgotten (MoonBit drops its glyphs as the generation moves on). */
+    /**
+     * What was measured and drawn before a face changed: forgotten (MoonBit drops its glyphs as the generation moves on).
+     * Lock order: {@code MBText.class -> ahead.lock}. Never call {@link #typeface} or {@link #paintIn} while holding
+     * {@code ahead.lock}.
+     */
     static void facesChanged() {
         paints.clear();
         lastPaint = null;
         typefaces.clear();
+        lastClusters = null;
         faces++;
+        fgPending.clear();
+        aheadPaintActive = false;
+        ahead.forget(entries);
         reset();
         keysStale = true;
     }
@@ -423,6 +456,7 @@ final class MBText {
     }
 
     static int atlasGeneration() {
+        flushAhead();
         keysSweep();
         return generation;
     }
@@ -443,26 +477,11 @@ final class MBText {
     static void keysSweep() {
         if (!keysStale && entries.size() <= KEYS_MOST) return;
         keysStale = false;
-        synchronized (lock) {
-            int drawing = 0;
-            for (Entry e : entries) {
-                if (e.drawing != 0) {
-                    e.skip |= e.drawing;
-                    drawing++;
-                }
-                dropDrawn(e);
-                e.want = 0;
-                e.first = 0;
-                e.inFirst = false;
-                e.inRest = false;
-                e.listed = false;
-            }
-            askedFirst.clear();
-            askedRest.clear();
-            drawnAhead.clear();
-            aheadCount = drawing;
-        }
+        fgPending.clear();
+        aheadPaintActive = false;
+        ahead.forget(entries);
         keys.clear();
+        textPieces.clearAll();
         lastClusters = null;
         entries.clear();
         entries.trimToSize();
@@ -475,11 +494,14 @@ final class MBText {
         return scale > 0 ? scale : Host.view != null ? Host.view.density : 1;
     }
 
-    /** mbui-render's: the text at a draw list's scale, not the screen's (android_host.c mb_render_init_offscreen). */
+    /** Offscreen renderer's: the text at a draw list's scale, not the screen's (android_host.c mb_render_init_offscreen). */
     static float scale;
 
     static void setScale(float s) {
         scale = s;
+        fgPending.clear();
+        aheadPaintActive = false;
+        ahead.forget(entries);
         reset();
     }
 
@@ -513,10 +535,8 @@ final class MBText {
         out[5] = 1;
     }
 
-    static final int SCAN_UNITS = 1;
-    static final int SCAN_HAN = 2;
-    static final int SCAN_TAB = 4;
-    static final int MIN_CACHED_HAN_RUN = 4;
+    static final int SCAN_UNITS = TextPieces.SCAN_UNITS;
+    static final int SCAN_TAB = TextPieces.SCAN_TAB;
 
     static int shape(String text, double size, int weight, int style, double[] out) {
         // measured in pixels, as the screen has them (at the size in points the font's hinting rounds each
@@ -531,21 +551,20 @@ final class MBText {
         char[] chars = MBText.chars;
         text.getChars(0, n, chars, 0);
         Clusters font = clusters(fsize, weight, style);
-        int flags = scanChars(chars, n);
+        int flags = TextPieces.scanChars(chars, n);
         boolean units = (flags & SCAN_UNITS) != 0;
         // a run at a time in its own direction (shaped left to right, Arabic came out in letters that do not join,
-        // wider than the system draws the word); any pure LTR run reuses cached isolated Han advances even when
-        // non-unit clusters (emoji, arrows, math symbols) appear elsewhere in the run
+        // wider than the system draws the word); any pure LTR run reuses cached Minikin layout-piece advances
+        // (isolated 1-char pieces and multi-char words) even when non-unit clusters (emoji, combining marks) appear
+        // elsewhere in the run
         if (!units && Bidi.requiresBidi(chars, 0, n)) {
             Bidi b = new Bidi(chars, 0, null, 0, n, Bidi.DIRECTION_DEFAULT_LEFT_TO_RIGHT);
             for (int r = 0; r < b.getRunCount(); r++) {
                 int rs = b.getRunStart(r), rl = b.getRunLimit(r) - rs;
                 p.getTextRunAdvances(chars, rs, rl, rs, rl, (b.getRunLevel(r) & 1) != 0, adv, rs);
             }
-        } else if ((flags & SCAN_HAN) != 0) {
-            measureUnits(p, font, chars, n, d);
         } else {
-            p.getTextRunAdvances(chars, 0, n, 0, n, false, adv, 0);
+            measurePieces(p, font, chars, n, d, units);
         }
         // tabs to the next stop, as android.text.Layout puts them (every 20 pixels from the line's start)
         if ((flags & SCAN_TAB) != 0) {
@@ -618,132 +637,17 @@ final class MBText {
         return k;
     }
 
-    /** Minikin's layout cache starts a new piece before each Han character. */
-    static boolean isHan(char c) {
-        return c >= 0x3400 && c <= 0x9FFF;
-    }
-
-    /** A Han piece of one unit ends at the end of the run or at the next Minikin boundary. */
-    static boolean isolatedHan(char[] text, int i, int n) {
-        if (!isHan(text[i])) return false;
-        if (i + 1 == n) return true;
-        char next = text[i + 1];
-        return isHan(next) || next == ' ' || next == 0x3000;
-    }
-
-    static boolean isCachedIsolatedHan(Clusters font, char[] text, int i, int n) {
-        if (!isolatedHan(text, i, n)) return false;
-        char c = text[i];
-        float[] page = font.unitAdv[c >>> 8];
-        return page != null && !Float.isNaN(page[c & 255]);
-    }
-
-    /**
-     * Reuse the advances of Han characters that Android shapes alone. Keep each other Minikin
-     * piece whole, including kana, Hangul, punctuation, and line feeds. Coalesce short interior
-     * cached runs (< MIN_CACHED_HAN_RUN) into surrounding uncached spans so scattered cached Han
-     * characters never fragment a single getTextRunAdvances call into many tiny JNI calls.
-     */
-    static void measureUnits(Paint p, Clusters font, char[] text, int n, float scale) {
-        if (font.advScale != scale || font.advFaces != faces) {
-            Arrays.fill(font.unitAdv, null);
-            font.advScale = scale;
-            font.advFaces = faces;
-        }
-        int start = 0;
-        int i = 0;
-        while (i < n) {
-            if (!isCachedIsolatedHan(font, text, i, n)) {
-                i++;
-                continue;
-            }
-            int runStart = i;
-            do {
-                i++;
-            } while (i < n && isCachedIsolatedHan(font, text, i, n));
-            if (runStart == start || i == n || i - runStart >= MIN_CACHED_HAN_RUN) {
-                if (runStart > start) measureAndRemember(p, font, text, start, runStart, n);
-                for (int j = runStart; j < i; j++) {
-                    char c = text[j];
-                    adv[j] = font.unitAdv[c >>> 8][c & 255];
-                }
-                start = i;
-            }
-        }
-        if (start < n) measureAndRemember(p, font, text, start, n, n);
-    }
-
-    static void measureAndRemember(Paint p, Clusters font, char[] text, int start, int end, int n) {
-        int count = end - start;
-        if (count == 0) return;
-        p.getTextRunAdvances(text, start, count, start, count, false, adv, start);
-        for (int i = start; i < end; i++) {
-            if (!isolatedHan(text, i, n)) continue;
-            char c = text[i];
-            int index = c >>> 8;
-            float[] page = font.unitAdv[index];
-            if (page == null) {
-                page = new float[256];
-                Arrays.fill(page, Float.NaN);
-                font.unitAdv[index] = page;
-            }
-            page[c & 255] = adv[i];
+    static void measurePieces(Paint p, Clusters font, char[] text, int n, float scale, boolean units) {
+        paintMeasurer.paint = p;
+        try {
+            textPieces.measurePieces(paintMeasurer, font.pieces, text, n, adv, scale, faces, units);
+        } finally {
+            paintMeasurer.paint = null;
         }
     }
 
-    /**
-     * Single-pass scan of `chars[0..n)`: returns SCAN_UNITS if every unit is an extended grapheme cluster of its own
-     * (matching unitClusters), SCAN_HAN if any Han ideograph appears, and SCAN_TAB if any tab appears.
-     */
-    static int scanChars(char[] chars, int n) {
-        int flags = SCAN_UNITS;
-        for (int i = 0; i < n; i++) {
-            char c = chars[i];
-            if (c >= 0x20 && c <= 0x7E) continue;
-            if (c < 0x3000) {
-                if (c == '\t') {
-                    flags |= SCAN_TAB;
-                    continue;
-                }
-                if (c == '\n'
-                        || c == 0x00A5 || c == 0x00A7 || c == 0x00AB
-                        || (c >= 0x00B0 && c <= 0x00B3) || c == 0x00B7 || c == 0x00B9
-                        || (c >= 0x00BB && c <= 0x00FF)
-                        || c == 0x2013 || c == 0x2014 || (c >= 0x2018 && c <= 0x201D)
-                        || c == 0x2022 || c == 0x2026 || c == 0x2030
-                        || c == 0x2032 || c == 0x2033 || c == 0x20AC || c == 0x2103
-                        || (c >= 0x2190 && c <= 0x2193)
-                        || c == 0x2212 || c == 0x221E || c == 0x2248
-                        || c == 0x2260 || c == 0x2264 || c == 0x2265
-                        || (c >= 0x2500 && c <= 0x257F)
-                        || c == 0x2713 || c == 0x2717) {
-                    continue;
-                }
-                flags &= ~SCAN_UNITS;
-                continue;
-            }
-            if (isHan(c)) {
-                flags |= SCAN_HAN;
-                continue;
-            }
-            if (c <= 0x3029 || (c >= 0x3041 && c <= 0x3096) || (c >= 0x30A1 && c <= 0x30FF)
-                    || (c >= 0xAC00 && c <= 0xD7A3) || (c >= 0xFF01 && c <= 0xFF60)) {
-                continue;
-            }
-            flags &= ~SCAN_UNITS;
-        }
-        return flags;
-    }
-
-    /**
-     * Whether each of `chars[0..n)` is an extended grapheme cluster of its own, whatever is beside it, as ICU's
-     * BreakIterator cuts them (shape): only where every unit is a tab, a line feed, printable ASCII, or of CJK's ranges
-     * below, none of which a rule joins to the unit before or after it. None of a surrogate, a carriage return, a
-     * combining mark (U+0300-036F, U+302A-302F, U+3099-309A), a variation selector, U+200D or U+20E3 is in them; Hangul's
-     * syllables (LV, LVT) join only the jamo, which are not.
-     */
     static boolean unitClusters(char[] chars, int n) {
-        return (scanChars(chars, n) & SCAN_UNITS) != 0;
+        return TextPieces.unitClusters(chars, n);
     }
 
     /** A font's clusters and their keys. */
@@ -821,8 +725,11 @@ final class MBText {
         if (key < 0 || key >= entries.size()) return;
         Entry e = entries.get(key);
         float sc = density();
-        Drawn d = drawnAhead(e, sub, sc);
-        if (d == null) d = draw(e, sc, subDx(sub), paint(e.size * sc, e.weight, e.style), faces, mine);
+        Drawn d = ahead.takeDrawn(e, sub, sc, faces);
+        if (d == null) {
+            aheadPaintActive = true;
+            d = draw(e, sc, subDx(sub), paint(e.size * sc, e.weight, e.style), faces, mine);
+        }
         if (e.queuedScale != sc || e.queuedFaces != faces || e.queuedGen != generation) {
             e.subsQueued = 0;
             e.queuedScale = sc;
@@ -832,10 +739,11 @@ final class MBText {
         int bit = 1 << sub;
         boolean moved = e.subsQueued != 0 && (e.subsQueued & bit) == 0;
         e.subsQueued |= bit;
-        // (warm the other quarter-pixel phases only once this glyph is actually asked at a second phase)
-        if (moved) {
-            int rest = SUB_ALL & ~e.subsQueued;
-            if (rest != 0) aheadOne(e, rest, sc);
+        // Defer extra quarter-pixel phases until frame end (flushAhead) so background workers do not contend
+        // on FreeType/Skia locks with active foreground paint.
+        if (moved && (SUB_ALL & ~e.subsQueued) != 0) {
+            fgPending.add(e);
+            aheadPaintActive = true;
         }
         if (d.bytes == null && d.bmp == null) return;
         heldKey = fullKey;
@@ -905,32 +813,37 @@ final class MBText {
         int x0 = (int) Math.floor(b.left + subDx) - pad, x1 = (int) Math.ceil(b.right + subDx) + pad;
         int pw = x1 - x0, ph = b.height() + 2 * pad;
         if (pw > 512 || ph > 512) return d;
-        boolean reuseAlpha = !e.mayColour && pw <= Scratch.ALPHA_SIZE && ph <= Scratch.ALPHA_SIZE;
-        Bitmap bmp;
-        if (reuseAlpha) {
+        if (!e.mayColour && pw <= Scratch.SMALL_W && ph <= Scratch.SMALL_H) {
+            if (scratch.smallAlphaBmp == null) scratch.initSmallAlpha();
+            scratch.smallAlphaCanvas.drawRect(0, 0, pw, ph, scratch.clearPaint);
+            scratch.smallAlphaCanvas.drawText(e.text, -x0 + subDx, pad - b.top, p);
+            ByteBuffer pixels = scratch.smallAlphaBuf;
+            pixels.clear();
+            scratch.smallAlphaBmp.copyPixelsToBuffer(pixels);
+            byte[] src = pixels.array();
+            d.bytes = new byte[pw * ph];
+            for (int y = 0; y < ph; y++) System.arraycopy(src, y * scratch.smallAlphaStride, d.bytes, y * pw, pw);
+        } else if (!e.mayColour && pw <= Scratch.ALPHA_SIZE && ph <= Scratch.ALPHA_SIZE) {
             if (scratch.alphaBmp == null) scratch.initAlpha();
-            bmp = scratch.alphaBmp;
-        } else {
-            bmp = Bitmap.createBitmap(pw, ph, e.mayColour ? Bitmap.Config.ARGB_8888 : Bitmap.Config.ALPHA_8);
-        }
-        // (a canvas given the bitmap draws as one made for it, its matrix and clip put back; let go of it after, the
-        // bitmap the frame's alone)
-        Canvas c = scratch.canvas;
-        c.setBitmap(bmp);
-        try {
-            if (reuseAlpha) c.drawRect(0, 0, pw, ph, scratch.clearPaint);
-            c.drawText(e.text, -x0 + subDx, pad - b.top, p);
-        } finally {
-            c.setBitmap(null);
-        }
-        if (reuseAlpha) {
+            scratch.alphaCanvas.drawRect(0, 0, pw, ph, scratch.clearPaint);
+            scratch.alphaCanvas.drawText(e.text, -x0 + subDx, pad - b.top, p);
             ByteBuffer pixels = scratch.alphaBuf;
             pixels.clear();
-            bmp.copyPixelsToBuffer(pixels);
+            scratch.alphaBmp.copyPixelsToBuffer(pixels);
             byte[] src = pixels.array();
             d.bytes = new byte[pw * ph];
             for (int y = 0; y < ph; y++) System.arraycopy(src, y * scratch.alphaStride, d.bytes, y * pw, pw);
         } else {
+            Bitmap bmp = Bitmap.createBitmap(pw, ph, e.mayColour ? Bitmap.Config.ARGB_8888 : Bitmap.Config.ALPHA_8);
+            // (a canvas given the bitmap draws as one made for it, its matrix and clip put back; let go of it after, the
+            // bitmap the frame's alone)
+            Canvas c = scratch.canvas;
+            c.setBitmap(bmp);
+            try {
+                c.drawText(e.text, -x0 + subDx, pad - b.top, p);
+            } finally {
+                c.setBitmap(null);
+            }
             d.color = e.mayColour && isColor(bmp, scratch) ? 1 : 0;
             d.bmp = bmp;
         }
@@ -1157,14 +1070,8 @@ final class MBText {
     // lower-priority worker thread.
 
     /** The most glyphs asked for or drawn ahead and not placed yet (the oldest drawn let go past it). */
-    static final int AHEAD_MOST = 1024;
-    static final Object lock = new Object();
-    // under lock: the glyphs whose first phase is to be drawn ahead, in the order asked; those whose other phases are,
-    // drawn once no first is left; what was drawn and is not placed yet, oldest first; how many are asked ahead
-    static final ArrayDeque<Entry> askedFirst = new ArrayDeque<>();
-    static final ArrayDeque<Entry> askedRest = new ArrayDeque<>();
-    static final LinkedHashSet<Entry> drawnAhead = new LinkedHashSet<>();
-    static int aheadCount;
+    static final int AHEAD_MOST = GlyphsAhead.AHEAD_MOST;
+    static final GlyphsAhead<Entry, Drawn> ahead = new GlyphsAhead<>(Drawn::release, AHEAD_MOST);
     // the threads ahead (the app's thread's), started as the first glyph is asked
     static Thread[] aheadThreads;
 
@@ -1173,213 +1080,35 @@ final class MBText {
         return Math.min(2, Math.max(1, Runtime.getRuntime().availableProcessors() / 3));
     }
 
-    /** Whether `e` is asked ahead: some phase of it still to draw, being drawn or drawn and not taken (under lock). */
-    static boolean asked(Entry e) {
-        return (e.want | e.drawing | e.have) != 0;
-    }
-
     /**
      * The glyphs of keys[0..n) (each with the phase to draw first: glyphSub) to draw ahead at that phase (and the
      * remaining phases only if the glyph was already seen at another phase), at the scale and in the faces of now.
      * The app's thread.
      */
     static void ahead(int[] ks, int n) {
-        float sc = density();
-        boolean any = false;
-        synchronized (lock) {
-            for (int i = 0; i < n; i++) {
-                int k = ks[i] >= 0 ? ks[i] & 0x03FFFFFF : -1;
-                if (k < 0 || k >= entries.size()) continue;
-                Entry e = entries.get(k);
-                int bit = 1 << glyphSub(ks[i]);
-                if (e.queuedScale != sc || e.queuedFaces != faces || e.queuedGen != generation) {
-                    e.subsQueued = 0;
-                    e.queuedScale = sc;
-                    e.queuedFaces = faces;
-                    e.queuedGen = generation;
-                }
-                boolean moved = e.subsQueued != 0 && (e.subsQueued & bit) == 0;
-                int want = moved ? (SUB_ALL & ~e.subsQueued) : (bit & ~e.subsQueued);
-                if (asked(e)) {
-                    if (want != 0 && e.askScale == sc && e.askFaces == faces) {
-                        int add = want & ~(e.want | e.drawing | e.have);
-                        if (add != 0) {
-                            e.want |= add;
-                            e.subsQueued |= add;
-                            int addFirst = add & bit;
-                            if (addFirst != 0) {
-                                e.first |= addFirst;
-                                if (!e.inFirst) {
-                                    e.inFirst = true;
-                                    askedFirst.add(e);
-                                }
-                            }
-                            if ((add & ~addFirst) != 0 && !e.inRest) {
-                                e.inRest = true;
-                                askedRest.add(e);
-                            }
-                            any = true;
-                        }
-                    } else if ((e.want & bit) != 0 && (e.first & bit) == 0) {
-                        e.first |= bit;
-                        if (!e.inFirst) {
-                            e.inFirst = true;
-                            askedFirst.add(e);
-                        }
-                        any = true;
-                    }
-                    continue;
-                }
-                if (want == 0) continue;
-                if (!roomAhead()) break;
-                ask(e, want, want & bit, sc);
-                any = true;
-            }
-            if (any) lock.notifyAll();
-        }
-        if (any) startAhead();
+        if (ahead.ahead(entries, ks, n, density(), faces, generation)) startAhead();
     }
 
     /**
-     * `e` asked of the threads ahead at the phases of `want` (under lock; none of them asked before, `e` not asked), the
-     * phases of `first` before any other phase of any glyph.
+     * Ends active foreground paint, flushes deferred extra-phase requests for moved glyphs in a single lock
+     * acquisition, and resumes paused background work (app thread; idempotent O(1) no-op on steady frames).
      */
-    static void ask(Entry e, int want, int first, float sc) {
-        e.want = want;
-        e.first = first;
-        e.askScale = sc;
-        e.askFaces = faces;
-        e.subsQueued |= want;
-        // (one still in a queue from an ask before, all of it taken since, is passed over there or drawn from where it is)
-        if (first != 0 && !e.inFirst) {
-            e.inFirst = true;
-            askedFirst.add(e);
-        }
-        if ((want & ~first) != 0 && !e.inRest) {
-            e.inRest = true;
-            askedRest.add(e);
-        }
-        aheadCount++;
-    }
-
-    /** Room for one more asked ahead, the oldest drawn let go for it (under lock): false when none can be. */
-    static boolean roomAhead() {
-        while (aheadCount >= AHEAD_MOST) {
-            if (!dropOldestDrawn()) return false;
-        }
-        return true;
-    }
-
-    /** `e` asked of the threads ahead at the phases of `want`, after every first phase. The app's thread. */
-    static void aheadOne(Entry e, int want, float sc) {
-        boolean any = false;
-        synchronized (lock) {
-            if (asked(e)) {
-                if (e.askScale == sc && e.askFaces == faces) {
-                    int add = want & ~(e.want | e.drawing | e.have);
-                    if (add != 0) {
-                        e.want |= add;
-                        e.subsQueued |= add;
-                        if (!e.inRest) {
-                            e.inRest = true;
-                            askedRest.add(e);
-                        }
-                        lock.notify();
-                        any = true;
-                    }
-                }
-            } else if (roomAhead()) {
-                ask(e, want, 0, sc);
-                // (one glyph: one thread ahead, which draws its phases one after another; only they wait here now)
-                lock.notify();
-                any = true;
-            }
-        }
-        if (any) startAhead();
+    static void flushAhead() {
+        if (!aheadPaintActive) return;
+        aheadPaintActive = false;
+        boolean wake = ahead.flushPending(fgPending, density(), faces, generation);
+        fgPending.clear();
+        if (wake) startAhead();
     }
 
     static void startAhead() {
         if (aheadThreads != null) return;
         aheadThreads = new Thread[aheadThreadCount()];
         for (int i = 0; i < aheadThreads.length; i++) {
-            Thread t = new Thread(MBText::drawAhead, "mbui glyphs " + i);
+            Thread t = new Thread(MBText::drawAhead, "invar glyphs " + i);
             t.setDaemon(true);
             t.start();
             aheadThreads[i] = t;
-        }
-    }
-
-    /** The phases of `e` drawn ahead and not taken, let go (under lock). */
-    static void dropDrawn(Entry e) {
-        for (int s = 0; s < SUB_COUNT; s++) {
-            if (e.drawn[s] != null) e.drawn[s].release();
-            e.drawn[s] = null;
-        }
-        e.have = 0;
-    }
-
-    /**
-     * The oldest glyph drawn ahead and not all placed, let go (under lock), with what of it is not begun: false when
-     * there is none. What of it was drawn and never taken, or never drawn, may be asked again; a phase of it being drawn
-     * is counted till it is drawn, and kept as drawn.
-     */
-    static boolean dropOldestDrawn() {
-        java.util.Iterator<Entry> it = drawnAhead.iterator();
-        if (!it.hasNext()) return false;
-        Entry e = it.next();
-        it.remove();
-        e.listed = false;
-        e.subsQueued &= ~(e.have | e.want);
-        dropDrawn(e);
-        e.want = 0;
-        e.first = 0;
-        if (!asked(e)) aheadCount--;
-        return true;
-    }
-
-    /**
-     * What was drawn ahead of `e` at phase `sub` at `sc` in the faces of now, taken; null when it was not (asked and not
-     * begun: that phase no longer asked, drawn here). While a thread ahead draws that phase, waited for. The app's thread.
-     */
-    static Drawn drawnAhead(Entry e, int sub, float sc) {
-        int bit = 1 << sub;
-        synchronized (lock) {
-            if (!asked(e)) return null;
-            if ((e.want & bit) != 0) {
-                // (not begun: left out of what a thread ahead takes, which passes over the glyph where nothing is left)
-                e.want &= ~bit;
-                e.first &= ~bit;
-                if (!asked(e)) aheadCount--;
-                return null;
-            }
-            if ((e.drawing & bit) != 0) {
-                // (a normal-priority worker thread is drawing this phase: never stall the urgent-display app thread on
-                // lock.wait(); mark it skipped so the worker recycles its bitmap and draw it here immediately)
-                e.skip |= bit;
-                return null;
-            }
-            // (not asked at this phase, or its drawing failed)
-            if ((e.have & bit) == 0) return null;
-            Drawn d = e.drawn[sub];
-            e.drawn[sub] = null;
-            e.have &= ~bit;
-            boolean stale = d.scale != sc || d.faces != faces;
-            if (stale) {
-                // (the rest of it as stale: let go, nothing more of it drawn)
-                dropDrawn(e);
-                e.want = 0;
-                e.first = 0;
-            }
-            if (e.have == 0 && e.listed) {
-                drawnAhead.remove(e);
-                e.listed = false;
-            }
-            if (!asked(e)) aheadCount--;
-            if (stale) {
-                d.release();
-                return null;
-            }
-            return d;
         }
     }
 
@@ -1395,81 +1124,31 @@ final class MBText {
         int paintsFaces = -1;
         Scratch scratch = new Scratch();
         while (true) {
-            Entry e;
-            int bit;
-            float sc;
-            int f;
-            synchronized (lock) {
-                while (true) {
-                    e = askedFirst.poll();
-                    if (e != null) {
-                        e.inFirst = false;
-                        int firsts = e.want & e.first;
-                        bit = Integer.lowestOneBit(firsts);
-                        // (its other first phases next: its place in the queue kept)
-                        if ((firsts & ~bit) != 0) {
-                            e.inFirst = true;
-                            askedFirst.addFirst(e);
-                        }
-                    } else {
-                        e = askedRest.poll();
-                        if (e == null) {
-                            try {
-                                lock.wait();
-                            } catch (InterruptedException x) {
-                                return;
-                            }
-                            continue;
-                        }
-                        e.inRest = false;
-                        int rest = e.want & ~e.first;
-                        bit = Integer.lowestOneBit(rest);
-                        // (its other phases after one more of every other glyph's: a page moved across by a quarter
-                        // of a pixel a frame finds the next phase of all its glyphs drawn, not all four of a few)
-                        if ((rest & ~bit) != 0) {
-                            e.inRest = true;
-                            askedRest.addLast(e);
-                        }
+            GlyphsAhead.Claim<Entry> c;
+            synchronized (ahead.lock) {
+                while ((c = ahead.claimNext()) == null) {
+                    try {
+                        ahead.lock.wait();
+                    } catch (InterruptedException x) {
+                        return;
                     }
-                    if (bit != 0) break;
                 }
-                e.want &= ~bit;
-                e.first &= ~bit;
-                e.drawing |= bit;
-                sc = e.askScale;
-                f = e.askFaces;
             }
-            int s = Integer.numberOfTrailingZeros(bit);
+            Entry e = c.slot;
+            int s = Integer.numberOfTrailingZeros(c.bit);
             Drawn d = null;
             try {
-                if (f != paintsFaces) {
+                if (c.faces != paintsFaces) {
                     paints.clear();
-                    paintsFaces = f;
+                    paintsFaces = c.faces;
                 }
-                d = draw(e, sc, subDx(s), paintIn(paints, e.size * sc, e.weight, e.style), f, scratch);
+                d = draw(e, c.scale, subDx(s), paintIn(paints, e.size * c.scale, e.weight, e.style), c.faces, scratch);
             } catch (Throwable x) {
                 // (out of memory for its picture, as much as anything: let be, drawn on the app's thread when it is asked
                 // for; never left drawing for that thread to wait on)
                 Host.log("glyph ahead: " + x);
             }
-            synchronized (lock) {
-                e.drawing &= ~bit;
-                boolean skipped = (e.skip & bit) != 0;
-                e.skip &= ~bit;
-                if (d != null) {
-                    if (skipped) {
-                        d.release();
-                    } else {
-                        e.drawn[s] = d;
-                        e.have |= bit;
-                        if (!e.listed) {
-                            e.listed = true;
-                            drawnAhead.add(e);
-                        }
-                    }
-                }
-                if (!asked(e)) aheadCount--;
-            }
+            ahead.finish(c, d);
         }
     }
 
