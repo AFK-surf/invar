@@ -230,3 +230,18 @@ test "arr_sort and fixed_array_sort for Double, Float, UInt, UInt64, Byte, Char"
   fixed_array_sort_char(fc)
   debug_assert(fc[0] == 'a' && fc[1] == 'b' && fc[2] == 'c', "fixed_array_sort_char")
 }
+
+test "bytes_unsafe_get and bytes_view_unsafe_get read first, middle and last bytes" {
+  let b = bytes_from_array([0.to_byte(), 127.to_byte(), 128.to_byte(), 255.to_byte()])
+  debug_assert(bytes_unsafe_get(b, 0) == 0.to_byte(), "bytes_unsafe_get first")
+  debug_assert(bytes_unsafe_get(b, 2) == 128.to_byte(), "bytes_unsafe_get middle")
+  debug_assert(bytes_unsafe_get(b, b.length() - 1) == 255.to_byte(), "bytes_unsafe_get last")
+  let bv = b.view(1, 4)
+  debug_assert(bv.length() == 3, "view length")
+  debug_assert(bytes_view_unsafe_get(bv, 0) == 127.to_byte(), "bytes_view_unsafe_get first is offset")
+  debug_assert(bytes_view_unsafe_get(bv, 2) == 255.to_byte(), "bytes_view_unsafe_get last")
+  let sub = bv.subview(1, 2)
+  debug_assert(bytes_view_unsafe_get(sub, 0) == 128.to_byte(), "bytes_view_unsafe_get on a subview")
+  let one = bytes_make(1, 7.to_byte())
+  debug_assert(bytes_unsafe_get(one, 0) == 7.to_byte(), "single-byte Bytes")
+}

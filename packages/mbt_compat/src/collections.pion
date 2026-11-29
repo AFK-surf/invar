@@ -1137,6 +1137,16 @@ pub fn bytes_to_array(b : Bytes) -> Array[Byte] {
   out
 }
 
+/// MoonBit `Bytes::unsafe_get(i)` (Pion indexing is bounds-checked).
+pub fn bytes_unsafe_get(b : Bytes, idx : Int) -> Byte {
+  b[idx]
+}
+
+/// MoonBit `BytesView::unsafe_get(i)` (Pion indexing is bounds-checked).
+pub fn bytes_view_unsafe_get(bv : BytesView, idx : Int) -> Byte {
+  bv[idx]
+}
+
 /// MoonBit `Array::get(i) -> Option[T]`.
 pub fn arr_get[T](xs : Array[T], i : Int) -> Option[T] {
   if i < 0 || i >= xs.length() {

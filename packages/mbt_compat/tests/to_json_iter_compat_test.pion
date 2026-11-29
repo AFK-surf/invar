@@ -207,3 +207,27 @@ test "ordered_map_to_json: OrderedMap[String, Int/Double/String/Bool/MbtJson]" {
   let mj : OrderedMap[String, MbtJson] = ordered_map_from_array([("n", MbtJson::Null)])
   assert_eq_str_tji(mj.to_json().stringify(), "{\"n\":null}", "OrderedMap[String, MbtJson]")
 }
+
+test "MbtIter::flat_map: nested arrays, empty inner chunks, chaining, and laziness" {
+  let nested : Array[Array[Int]] = [[1, 2], [], [3], [], [4, 5]]
+  let flat = arr_iter(nested).flat_map(fn(xs) { arr_iter(xs) }).collect()
+  assert_eq_int_tji(flat.length(), 5, "flat_map total length")
+  assert_eq_int_tji(flat[0], 1, "flat[0]")
+  assert_eq_int_tji(flat[2], 3, "flat[2]")
+  assert_eq_int_tji(flat[4], 5, "flat[4]")
+
+  // All-empty inner iterators yield empty output
+  let empties : Array[Array[Int]] = [[], [], []]
+  assert_eq_int_tji(arr_iter(empties).flat_map(fn(xs) { arr_iter(xs) }).collect().length(), 0, "all empty inner")
+
+  // Laziness: `.take(2)` only invokes `f` until 2 elements are produced
+  let calls : Array[Int] = [0]
+  let lazy_res = arr_iter([10, 20, 30, 40]).flat_map(fn(x) {
+    calls[0] = calls[0] + 1
+    arr_iter([x, x + 1])
+  }).take(2).collect()
+  assert_eq_int_tji(lazy_res.length(), 2, "lazy take length")
+  assert_eq_int_tji(lazy_res[0], 10, "lazy[0]")
+  assert_eq_int_tji(lazy_res[1], 11, "lazy[1]")
+  assert_eq_int_tji(calls[0], 1, "flat_map must be lazy and evaluate only 1 outer item for take(2)")
+}
