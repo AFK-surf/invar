@@ -815,6 +815,18 @@ pub fn bytes_from_array(xs : Array[Byte]) -> Bytes {
   buf
 }
 
+/// MoonBit `Bytes::from_array(xs)` when `xs` is a `FixedArray[Byte]` (`ArrayView[Byte]` coercion).
+pub fn bytes_from_fixed_array(xs : FixedArray[Byte]) -> Bytes {
+  let n = xs.length()
+  let buf = Bytes::new(n)
+  let mut i = 0
+  while i < n {
+    buf[i] = xs[i]
+    i = i + 1
+  }
+  buf
+}
+
 /// MoonBit `b[start:end]` on `Bytes` (clamped).
 pub fn bytes_slice(b : Bytes, start : Int, end : Int) -> Bytes {
   let n = b.length()
@@ -1459,6 +1471,49 @@ pub fn opt_unwrap_or_else[T](o : Option[T], f : () -> T) -> T {
     Some(x) => x
     None => f()
   }
+}
+
+/// MoonBit `Result::unwrap()`.
+pub fn result_unwrap[T, E](r : Result[T, E]) -> T {
+  match r {
+    Ok(v) => v
+    Err(_) => panic("Result::unwrap() on Err")
+  }
+}
+
+/// MoonBit `Array::dedup()` — removes consecutive duplicate elements in place.
+pub fn arr_dedup[T : Eq](xs : Array[T]) -> Unit {
+  let n = xs.length()
+  if n <= 1 {
+    return
+  }
+  let mut write = 1
+  let mut read = 1
+  while read < n {
+    if xs[read] != xs[write - 1] {
+      if write != read {
+        xs[write] = xs[read]
+      }
+      write = write + 1
+    }
+    read = read + 1
+  }
+  while xs.length() > write {
+    let _ = xs.pop()
+  }
+}
+
+/// MoonBit `Iter::drop(n)` fallback on `Array[T]` (e.g. `s.split(...).drop(n)` where Pion `String::split` returns `Array[String]`).
+pub fn arr_drop[T](xs : Array[T], n : Int) -> Array[T] {
+  let len = xs.length()
+  let start = if n < 0 { 0 } else if n > len { len } else { n }
+  let out : Array[T] = []
+  let mut i = start
+  while i < len {
+    out.push(xs[i])
+    i = i + 1
+  }
+  out
 }
 
 /// MoonBit `Array::resize(new_len, val)`.

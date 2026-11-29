@@ -278,6 +278,93 @@ impl MbtHash for Float {
   }
 }
 
+/// Concrete key atom & tuple key wrappers providing `Eq + MbtHash + MapKey`
+/// where Pion does not support trait implementations on tuple types `(A, B)` / `(A, B, C)`.
+#derive(Eq)
+pub enum KeyAtom {
+  KInt(Int)
+  KInt64(Int64)
+  KUInt(UInt)
+  KUInt64(UInt64)
+  KBool(Bool)
+  KChar(Char)
+  KByte(Byte)
+  KStr(String)
+}
+
+impl MbtHash for KeyAtom {
+  fn hash_combine(self : KeyAtom, hasher : MbtHasher) -> Unit {
+    match self {
+      KeyAtom::KInt(v) => { hasher.combine_int(1); hasher.combine_int(v) }
+      KeyAtom::KInt64(v) => { hasher.combine_int(2); hasher.combine_int64(v) }
+      KeyAtom::KUInt(v) => { hasher.combine_int(3); hasher.combine_uint(v) }
+      KeyAtom::KUInt64(v) => { hasher.combine_int(4); hasher.combine_uint64(v) }
+      KeyAtom::KBool(v) => { hasher.combine_int(5); hasher.combine_bool(v) }
+      KeyAtom::KChar(v) => { hasher.combine_int(6); hasher.combine_char(v) }
+      KeyAtom::KByte(v) => { hasher.combine_int(7); hasher.combine_byte(v) }
+      KeyAtom::KStr(v) => { hasher.combine_int(8); hasher.combine_string(v) }
+    }
+  }
+}
+
+impl MapKey for KeyAtom {
+  fn key_hash(self : KeyAtom) -> Int {
+    mbt_hash(self)
+  }
+
+  fn key_eq(self : KeyAtom, other : KeyAtom) -> Bool {
+    self == other
+  }
+}
+
+#derive(Eq)
+pub struct TupleKey2 {
+  pub a : KeyAtom
+  pub b : KeyAtom
+}
+
+#derive(Eq)
+pub struct TupleKey3 {
+  pub a : KeyAtom
+  pub b : KeyAtom
+  pub c : KeyAtom
+}
+
+impl MbtHash for TupleKey2 {
+  fn hash_combine(self : TupleKey2, hasher : MbtHasher) -> Unit {
+    self.a.hash_combine(hasher)
+    self.b.hash_combine(hasher)
+  }
+}
+
+impl MapKey for TupleKey2 {
+  fn key_hash(self : TupleKey2) -> Int {
+    hash_combine(self.a.key_hash(), self.b.key_hash())
+  }
+
+  fn key_eq(self : TupleKey2, other : TupleKey2) -> Bool {
+    self.a == other.a && self.b == other.b
+  }
+}
+
+impl MbtHash for TupleKey3 {
+  fn hash_combine(self : TupleKey3, hasher : MbtHasher) -> Unit {
+    self.a.hash_combine(hasher)
+    self.b.hash_combine(hasher)
+    self.c.hash_combine(hasher)
+  }
+}
+
+impl MapKey for TupleKey3 {
+  fn key_hash(self : TupleKey3) -> Int {
+    hash_combine(hash_combine(self.a.key_hash(), self.b.key_hash()), self.c.key_hash())
+  }
+
+  fn key_eq(self : TupleKey3, other : TupleKey3) -> Bool {
+    self.a == other.a && self.b == other.b && self.c == other.c
+  }
+}
+
 /// 32-bit finalizer (murmur3 fmix32) on wrapping `Int` arithmetic.
 pub fn hash_mix(h : Int) -> Int {
   let mut x = h

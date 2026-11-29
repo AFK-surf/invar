@@ -1,0 +1,79 @@
+///| Unit tests for Wave 2 `mbt_compat` helpers:
+///| `arr_dedup`, `arr_drop`, `result_unwrap`, `bytes_from_fixed_array`,
+///| `str_make`, `str_strip_suffix`, `KeyAtom`, `TupleKey2`, `TupleKey3`.
+
+test "arr_dedup removes consecutive duplicates in place" {
+  let xs : Array[Int] = [1, 1, 2, 2, 2, 3, 1, 1]
+  arr_dedup(xs)
+  debug_assert(xs.length() == 4, "arr_dedup len")
+  debug_assert(xs[0] == 1 && xs[1] == 2 && xs[2] == 3 && xs[3] == 1, "arr_dedup values")
+  let empty : Array[Int] = []
+  arr_dedup(empty)
+  debug_assert(empty.length() == 0, "arr_dedup empty")
+  let one : Array[String] = ["a"]
+  arr_dedup(one)
+  debug_assert(one.length() == 1 && one[0] == "a", "arr_dedup single")
+}
+
+test "arr_drop clamps negative and out-of-bounds counts" {
+  let xs = [10, 20, 30, 40]
+  let d0 = arr_drop(xs, 0)
+  debug_assert(d0.length() == 4 && d0[0] == 10 && d0[3] == 40, "drop 0")
+  let dneg = arr_drop(xs, -5)
+  debug_assert(dneg.length() == 4 && dneg[0] == 10, "drop neg")
+  let d2 = arr_drop(xs, 2)
+  debug_assert(d2.length() == 2 && d2[0] == 30 && d2[1] == 40, "drop 2")
+  let dall = arr_drop(xs, 99)
+  debug_assert(dall.length() == 0, "drop past end")
+  // Returned array is freshly allocated and independent from source.
+  d2.push(50)
+  debug_assert(xs.length() == 4, "arr_drop returns fresh array")
+}
+
+test "result_unwrap extracts Ok value" {
+  let r : Result[Int, String] = Ok(42)
+  debug_assert(result_unwrap(r) == 42, "result_unwrap Ok")
+}
+
+test "bytes_from_fixed_array copies FixedArray[Byte] into Bytes" {
+  let fa : FixedArray[Byte] = FixedArray::make(3, (0).to_byte())
+  fa[0] = (0x41).to_byte()
+  fa[1] = (0x42).to_byte()
+  fa[2] = (0x43).to_byte()
+  let b = bytes_from_fixed_array(fa)
+  debug_assert(b.length() == 3, "bytes len")
+  debug_assert(b[0] == (0x41).to_byte() && b[1] == (0x42).to_byte() && b[2] == (0x43).to_byte(), "bytes values")
+  fa[0] = (0x5A).to_byte()
+  debug_assert(b[0] == (0x41).to_byte(), "bytes_from_fixed_array copies buffer")
+}
+
+test "str_make and str_strip_suffix" {
+  debug_assert(str_make(0, 'x') == "", "str_make 0")
+  debug_assert(str_make(4, 'a') == "aaaa", "str_make ascii")
+  debug_assert(str_make(2, 'λ') == "λλ", "str_make unicode")
+  debug_assert(str_strip_suffix("hello.pion", ".pion") == Some("hello"), "strip_suffix match")
+  debug_assert(str_strip_suffix("hello.pion", ".rs") == None, "strip_suffix miss")
+  debug_assert(str_strip_suffix("abc", "") == Some("abc"), "strip_suffix empty")
+  debug_assert(str_strip_suffix("ab", "abc") == None, "strip_suffix longer")
+}
+
+test "KeyAtom, TupleKey2, TupleKey3 OrderedMap roundtrip" {
+  let m2 : OrderedMap[TupleKey2, Int] = OrderedMap::new()
+  let k1 = TupleKey2::{ a: KeyAtom::KStr("left"), b: KeyAtom::KInt(1) }
+  let k2 = TupleKey2::{ a: KeyAtom::KStr("left"), b: KeyAtom::KInt(2) }
+  let k1_dup = TupleKey2::{ a: KeyAtom::KStr("left"), b: KeyAtom::KInt(1) }
+  m2.set(k1, 100)
+  m2.set(k2, 200)
+  debug_assert(ordered_map_get_mapkey(m2, k1_dup) == Some(100), "TupleKey2 hit")
+  debug_assert(ordered_map_get_mapkey(m2, k2) == Some(200), "TupleKey2 distinct second")
+  debug_assert(ordered_map_contains_mapkey(m2, k1_dup), "TupleKey2 contains")
+
+  let m3 : OrderedMap[TupleKey3, String] = OrderedMap::new()
+  let t1 = TupleKey3::{ a: KeyAtom::KBool(true), b: KeyAtom::KInt64(9L), c: KeyAtom::KChar('z') }
+  let t2 = TupleKey3::{ a: KeyAtom::KBool(false), b: KeyAtom::KInt64(9L), c: KeyAtom::KChar('z') }
+  m3.set(t1, "yes")
+  m3.set(t2, "no")
+  debug_assert(ordered_map_get_mapkey(m3, t1) == Some("yes"), "TupleKey3 t1")
+  debug_assert(ordered_map_get_mapkey(m3, t2) == Some("no"), "TupleKey3 t2")
+  debug_assert(t1 != t2, "TupleKey3 inequality")
+}
