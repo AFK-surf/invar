@@ -627,19 +627,140 @@ final class Host {
      * false when no activity takes it.
      */
     static boolean openUrl(String url) {
-        if (activity == null || url == null || url.isEmpty()) return false;
-        android.content.Intent i = new android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(url));
-        i.addCategory(android.content.Intent.CATEGORY_BROWSABLE);
-        i.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK);
-        main.post(() -> {
-            try {
-                activity.startActivity(i);
+        MainActivity a = activity;
+        if (a == null || url == null || url.isEmpty()) return false;
+        android.net.Uri uri = android.net.Uri.parse(url);
+        String webScheme = UrlOpener.webScheme(uri.getScheme());
+        if (webScheme == null) {
+            android.content.Intent i = new android.content.Intent(android.content.Intent.ACTION_VIEW, uri);
+            i.addCategory(android.content.Intent.CATEGORY_BROWSABLE);
+            i.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK);
+            main.post(() -> {
+                try {
+                    a.startActivity(i);
+                    log("open-url: " + url);
+                } catch (android.content.ActivityNotFoundException | SecurityException e) {
+                    log("open-url: nothing takes " + url);
+                }
+            });
+            return true;
+        }
+        android.net.Uri norm = uri.normalizeScheme();
+        android.content.Intent base = new android.content.Intent(android.content.Intent.ACTION_VIEW, norm)
+                .addCategory(android.content.Intent.CATEGORY_BROWSABLE)
+                .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK);
+        UrlOpener.Plan plan;
+        try {
+            plan = planWebUrl(a, webScheme, base);
+        } catch (RuntimeException e) {
+            log("open-url: " + e);
+            return false;
+        }
+        if (plan.kind == UrlOpener.Kind.NONE) {
+            log("open-url: nothing takes " + url);
+            return false;
+        }
+        main.post(() -> launchWebPlan(a, url, base, plan));
+        return true;
+    }
+
+    private static UrlOpener.Plan planWebUrl(MainActivity a, String webScheme, android.content.Intent base) {
+        android.content.pm.PackageManager pm = a.getPackageManager();
+        java.util.List<String> matched = queryPackages(a, pm, base);
+        android.content.Intent probe = new android.content.Intent(
+                android.content.Intent.ACTION_VIEW,
+                android.net.Uri.parse(webScheme + "://example.invalid/"))
+                .addCategory(android.content.Intent.CATEGORY_BROWSABLE);
+        java.util.List<String> browsers = queryPackages(a, pm, probe);
+        android.content.pm.ResolveInfo def = pm.resolveActivity(probe, android.content.pm.PackageManager.MATCH_DEFAULT_ONLY);
+        String defPkg = def != null && def.activityInfo != null ? def.activityInfo.packageName : null;
+        return UrlOpener.plan(a.getPackageName(), matched, browsers, defPkg, pkg -> linkHandlingAllowed(a, pkg));
+    }
+
+    private static java.util.List<String> queryPackages(
+            MainActivity a, android.content.pm.PackageManager pm, android.content.Intent intent) {
+        java.util.List<android.content.pm.ResolveInfo> infos =
+                pm.queryIntentActivities(intent, android.content.pm.PackageManager.MATCH_ALL);
+        java.util.List<String> out = new java.util.ArrayList<>(infos.size());
+        for (android.content.pm.ResolveInfo ri : infos) {
+            if (ri == null || ri.activityInfo == null) continue;
+            if (!ri.activityInfo.enabled || !ri.activityInfo.exported) continue;
+            String perm = ri.activityInfo.permission;
+            if (perm != null && !perm.isEmpty()
+                    && a.checkSelfPermission(perm) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                continue;
+            }
+            out.add(ri.activityInfo.packageName);
+        }
+        return out;
+    }
+
+    private static boolean linkHandlingAllowed(Context c, String pkg) {
+        if (android.os.Build.VERSION.SDK_INT < 31) return true;
+        try {
+            android.content.pm.verify.domain.DomainVerificationManager dvm =
+                    c.getSystemService(android.content.pm.verify.domain.DomainVerificationManager.class);
+            if (dvm == null) return true;
+            android.content.pm.verify.domain.DomainVerificationUserState state =
+                    dvm.getDomainVerificationUserState(pkg);
+            return state == null || state.isLinkHandlingAllowed();
+        } catch (Exception e) {
+            return true;
+        }
+    }
+
+    private static void launchWebPlan(MainActivity a, String url, android.content.Intent base, UrlOpener.Plan plan) {
+        if (plan.kind == UrlOpener.Kind.APP) {
+            if (plan.tryVerifiedFirst) {
+                try {
+                    a.startActivity(new android.content.Intent(base)
+                            .addFlags(android.content.Intent.FLAG_ACTIVITY_REQUIRE_NON_BROWSER));
+                    log("open-url: " + url);
+                    return;
+                } catch (android.content.ActivityNotFoundException | SecurityException ignored) {
+                }
+            }
+            if (startTargeted(a, base, plan.appPackages)) {
                 log("open-url: " + url);
-            } catch (android.content.ActivityNotFoundException e) {
+                return;
+            }
+        }
+        if (!plan.browserPackages.isEmpty()) {
+            if (startTargeted(a, base, plan.browserPackages)) {
+                log("open-url: " + url);
+            } else {
                 log("open-url: nothing takes " + url);
             }
-        });
-        return true;
+            return;
+        }
+        try {
+            a.startActivity(base);
+            log("open-url: " + url);
+        } catch (android.content.ActivityNotFoundException | SecurityException e) {
+            log("open-url: nothing takes " + url);
+        }
+    }
+
+    private static boolean startTargeted(MainActivity a, android.content.Intent base, java.util.List<String> packages) {
+        if (packages.isEmpty()) return false;
+        try {
+            if (packages.size() == 1) {
+                a.startActivity(new android.content.Intent(base).setPackage(packages.get(0)));
+                return true;
+            }
+            android.content.Intent primary = new android.content.Intent(base).setPackage(packages.get(0));
+            android.content.Intent[] rest = new android.content.Intent[packages.size() - 1];
+            for (int i = 1; i < packages.size(); i++) {
+                rest[i - 1] = new android.content.Intent(base).setPackage(packages.get(i));
+            }
+            android.content.Intent chooser = android.content.Intent.createChooser(primary, null)
+                    .putExtra(android.content.Intent.EXTRA_INITIAL_INTENTS, rest)
+                    .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK);
+            a.startActivity(chooser);
+            return true;
+        } catch (android.content.ActivityNotFoundException | SecurityException e) {
+            return false;
+        }
     }
 
     /**

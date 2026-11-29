@@ -235,12 +235,13 @@ jobs:
                 android/app/src/main/java/dev/invar/RawPremul.java android/mail/RawPremulTest.java \
                 android/app/src/main/java/dev/invar/FramePacer.java android/app/src/main/java/dev/invar/FrameScheduler.java android/app/src/main/java/dev/invar/RateVoter.java android/app/src/main/java/dev/invar/FrameTelemetry.java android/pacer/FramePacerTest.java android/pacer/FrameSchedulerPropertyTest.java \
                 android/app/src/main/java/dev/invar/ImeRequest.java android/app/src/main/java/dev/invar/ImeSession.java android/ime/ImeRequestTest.java android/ime/ImeSessionTest.java \
-                android/app/src/main/java/dev/invar/GlyphsAhead.java android/app/src/main/java/dev/invar/TextPieces.java android/text/GlyphsAheadTest.java android/text/TextPiecesTest.java
+                android/app/src/main/java/dev/invar/GlyphsAhead.java android/app/src/main/java/dev/invar/TextPieces.java android/text/GlyphsAheadTest.java android/text/TextPiecesTest.java \
+                android/app/src/main/java/dev/invar/UrlOpener.java android/url/UrlOpenerTest.java
               JPIDS=()
               java -cp target/android_java dev.invar.RawPremulTest & JPIDS+=($!)
               (java -cp target/android_java dev.invar.FramePacerTest && java -cp target/android_java dev.invar.FrameSchedulerPropertyTest) & JPIDS+=($!)
               (java -cp target/android_java dev.invar.ImeRequestTest && java -cp target/android_java dev.invar.ImeSessionTest) & JPIDS+=($!)
-              (java -cp target/android_java dev.invar.GlyphsAheadTest && java -cp target/android_java dev.invar.TextPiecesTest) & JPIDS+=($!)
+              (java -cp target/android_java dev.invar.GlyphsAheadTest && java -cp target/android_java dev.invar.TextPiecesTest && java -cp target/android_java dev.invar.UrlOpenerTest) & JPIDS+=($!)
               JFAIL=0
               for jp in "${JPIDS[@]}"; do wait "$jp" || JFAIL=1; done
               exit "$JFAIL"
@@ -773,12 +774,13 @@ jobs:
                 android/app/src/main/java/dev/invar/RawPremul.java android/mail/RawPremulTest.java \
                 android/app/src/main/java/dev/invar/FramePacer.java android/app/src/main/java/dev/invar/FrameScheduler.java android/app/src/main/java/dev/invar/RateVoter.java android/app/src/main/java/dev/invar/FrameTelemetry.java android/pacer/FramePacerTest.java android/pacer/FrameSchedulerPropertyTest.java \
                 android/app/src/main/java/dev/invar/ImeRequest.java android/app/src/main/java/dev/invar/ImeSession.java android/ime/ImeRequestTest.java android/ime/ImeSessionTest.java \
-                android/app/src/main/java/dev/invar/GlyphsAhead.java android/app/src/main/java/dev/invar/TextPieces.java android/text/GlyphsAheadTest.java android/text/TextPiecesTest.java
+                android/app/src/main/java/dev/invar/GlyphsAhead.java android/app/src/main/java/dev/invar/TextPieces.java android/text/GlyphsAheadTest.java android/text/TextPiecesTest.java \
+                android/app/src/main/java/dev/invar/UrlOpener.java android/url/UrlOpenerTest.java
               JPIDS=()
               java -cp target/android_java dev.invar.RawPremulTest & JPIDS+=($!)
               (java -cp target/android_java dev.invar.FramePacerTest && java -cp target/android_java dev.invar.FrameSchedulerPropertyTest) & JPIDS+=($!)
               (java -cp target/android_java dev.invar.ImeRequestTest && java -cp target/android_java dev.invar.ImeSessionTest) & JPIDS+=($!)
-              (java -cp target/android_java dev.invar.GlyphsAheadTest && java -cp target/android_java dev.invar.TextPiecesTest) & JPIDS+=($!)
+              (java -cp target/android_java dev.invar.GlyphsAheadTest && java -cp target/android_java dev.invar.TextPiecesTest && java -cp target/android_java dev.invar.UrlOpenerTest) & JPIDS+=($!)
               JFAIL=0
               for jp in "${JPIDS[@]}"; do wait "$jp" || JFAIL=1; done
               exit "$JFAIL"
