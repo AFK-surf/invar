@@ -209,6 +209,16 @@ pub fn Ctx::say(self : Ctx, what : String) -> Unit {
 }
 
 ///|
+/// Opts a hosted app into `MBUI_DRIVE` / `MBUI_DRIVE_B64` scripted runs.
+/// Call before `ui::run` in test harnesses or binaries that support scripted driving;
+/// apps that never call `enable_drive()` or `Tester` let the linker dead-strip the
+/// drive script runner and UI craft audit suites.
+pub fn enable_drive() -> Unit {
+  drive_init_hook.v = Some(drive_init)
+  drive_frame_hook.v = Some(drive_frame)
+}
+
+///|
 /// Reads the script from the environment, once, as the window opens.
 fn drive_init() -> Unit {
   let script = hostapi::env_text("MBUI_DRIVE")
@@ -279,6 +289,7 @@ fn runner_said(done : mbt_compat::OrderedMap[String, String], j : String) -> Uni
 fn drive_start(script : String, dir : String, done_dir? : String) -> Unit {
   let done_dir = match done_dir { Some(__mbt_v) => __mbt_v, None => "" }
 
+  drive_frame_hook.v = Some(drive_frame)
   drive_acting.v = false
   // (the answers heard counted from the run's start, as the waits ended are)
   heard_answers.clear()
