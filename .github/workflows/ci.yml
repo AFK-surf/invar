@@ -9,7 +9,7 @@ permissions:
   contents: read
 
 env:
-  PION_SHA: 5804ee67bfbb76b0d4530c2c387bb4cf7f504fce
+  PION_SHA: 5818f33a9335ed054f3679c0b52f43733c007e3d
 
 jobs:
   macos-arm64:
@@ -774,7 +774,7 @@ jobs:
             SECONDS=0; trap 'echo "web-java ${SECONDS}s rc=$?" >> "$RUNNER_TEMP/timings.txt"' EXIT
             mkdir -p target/android_java
             PIDS=()
-            WEB_SHADER_TIMEOUT_MS=120000 nice -n 10 node scripts/check-web-shaders.mjs & PIDS+=($!)
+            WEB_SHADER_TIMEOUT_MS=120000 node scripts/check-web-shaders.mjs & PIDS+=($!)
             nice -n 10 node scripts/test-a11y-bridge.mjs & PIDS+=($!)
             nice -n 10 node scripts/test-host-ime.mjs & PIDS+=($!)
             nice -n 10 node scripts/test-host-shape.mjs & PIDS+=($!)
