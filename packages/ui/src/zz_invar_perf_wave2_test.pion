@@ -1,0 +1,104 @@
+// Regression and parity tests for Wave 2 hotpath optimizations (indexed contrast ground/cover,
+// interior rounded-clip fast path, drawn_parted, and Content-direct Tester walks).
+
+test "contrast ground_under_indexed and covered_after_indexed match full scan across glass, shapes, clips, and pictures" {
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = root
+        .ground(view::Live::Is(0xF5F5F7FFL))
+        .padding(view::Live::Is((12.0, 12.0, 12.0, 12.0)))
+        .gap(view::Live::Is(8.0))
+      let _ = root.box(fn(card : view::View) {
+        let _ = card
+          .width(view::Live::Is(Some(240.0)))
+          .height(view::Live::Is(Some(80.0)))
+          .radius(view::Live::Is(20.0))
+          .clips(view::Live::Is(true))
+          .ground(view::Live::Is(0xFFFFFFCCL))
+          .edge(view::Live::Is((1.0, 0x00000033L)))
+        let _ = card.box(fn(pill : view::View) {
+          let _ = pill
+            .padding(view::Live::Is((10.0, 6.0, 10.0, 6.0)))
+            .radius(view::Live::Is(14.0))
+            .ground(view::Live::Is(0x007AFF33L))
+            .words(view::Live::Is("Contrast Check"), look=view::words_plain)
+            .ink(view::Live::Is(0x111111FFL))
+        })
+      })
+      let _ = root.box(fn(glass_box : view::View) {
+        let _ = glass_box
+          .width(view::Live::Is(Some(240.0)))
+          .height(view::Live::Is(Some(50.0)))
+          .radius(view::Live::Is(16.0))
+          .glass(view::Live::Is(Some(paint::Glass::frosted(blur=12.0, tint=0xFFFFFF88L, solid=0xFFFFFFFFL))))
+          .words(view::Live::Is("Glass Label"), look=view::words_plain)
+          .ink(view::Live::Is(0x111111FFL))
+      })
+    },
+    w=300.0,
+    h=200.0,
+    platform=0,
+  )
+  let c = g()
+  let a = c.inst
+  let ground_idx : Array[Int] = []
+  for j in 0..<c.ninst {
+    let jb = j * inst_size
+    let jk = a[jb + 5]
+    if (jk == 0.0 && a[jb + 11] > 0.002) ||
+    jk == 5.0 ||
+    jk == 6.0 ||
+    (jk == 11.0 && a[jb + 4] == 0.0 && a[jb + 11] > 0.002) ||
+    jk == 4.0 ||
+    jk == 9.0 {
+      ground_idx.push(j)
+    }
+  }
+  let mut gpos = 0
+  let glen = ground_idx.length()
+  let mut checked = 0
+  for k in 0..<c.ninst {
+    while gpos < glen && ground_idx[gpos] < k {
+      gpos = gpos + 1
+    }
+    let after_start = if gpos < glen && ground_idx[gpos] == k { gpos + 1 } else { gpos }
+    let b = k * inst_size
+    let px = a[b] + a[b + 2] * 0.5
+    let py = a[b + 1] + a[b + 3] * 0.5
+    let ref_u = c.ground_under(k, px, py)
+    let opt_u = c.ground_under_indexed(k, px, py, ground_idx, gpos, true)
+    match (ref_u, opt_u) {
+      (Option::None, Option::None) => ()
+      (Some((rg, rb)), Some((og, ob))) => {
+        debug_assert(
+          (rg.r - og.r).abs() < 1.0e-12 && (rg.g - og.g).abs() < 1.0e-12 && (rg.b - og.b).abs() < 1.0e-12,
+          "ground_under_indexed rgb must match ground_under",
+        )
+        debug_assert(rb.length() == ob.length(), "ground_under_indexed beneath length must match ground_under")
+      }
+      _ => debug_assert(false, "ground_under_indexed presence must match ground_under")
+    }
+    let own = inst_by(k)
+    let ref_cov = c.covered_after(k, px, py, own)
+    let opt_cov = c.covered_after_indexed(px, py, own, ground_idx, after_start)
+    debug_assert(ref_cov == opt_cov, "covered_after_indexed must match covered_after")
+    checked = checked + 1
+  }
+  debug_assert(checked > 0, "expected instances checked for contrast parity")
+  t.dispose()
+}
+
+test "drawn_parted fast-path preserves exact equality, NaN, epsilon, and length-mismatch semantics" {
+  let a = FixedArray::make(inst_size * 2, 0.0)
+  let b = FixedArray::make(inst_size * 2, 0.0)
+  a[3] = 42.5
+  b[3] = 42.5
+  a[7] = mbt_compat::double_nan()
+  b[7] = mbt_compat::double_nan()
+  a[inst_size + 2] = 100.0
+  b[inst_size + 2] = 100.0 + 1.0e-11
+  debug_assert(drawn_parted(a, 2, b, 2) == (-1, -1), "equal, NaN==NaN, and within-eps must match")
+  debug_assert(drawn_parted(a, 2, b, 1) == (1, -1), "length mismatch must report min len and slot -1")
+  b[inst_size + 2] = 100.01
+  debug_assert(drawn_parted(a, 2, b, 2) == (1, 2), "value delta past eps must report exact instance and slot")
+}

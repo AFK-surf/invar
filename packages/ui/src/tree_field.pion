@@ -101,6 +101,35 @@ fn view_words_found(d : view::Drawn) -> String {
 }
 
 ///|
+/// Content-direct twin of `view_words_found`, avoiding `Tree::drawn()` / `unfolded_with_turn` allocations in hot Tester walks.
+fn view_content_words_found(c : view::Content) -> String {
+  if !tree_fields.is_empty() {
+    match tree_fields.get(c.id) {
+      Some(tf) => return (tf.hint)()
+      Option::None => ()
+    }
+  }
+  if !tree_terminals.is_empty() {
+    match tree_terminals.get(c.id) {
+      Some(tt) => return tt.visible_text()
+      Option::None => ()
+    }
+  }
+  if c.words == "" {
+    ""
+  } else {
+    view_words_set(c.words, c.words_look, c.words_breaks)
+  }
+}
+
+///|
+/// Exact drawn height matching `Tree::drawn()` without constructing a full `Drawn` struct.
+fn view_content_dh(tree : view::Tree, c : view::Content, s : Double) -> Double {
+  let cut = tree.grown_cut_of(c.id)
+  if cut > 0.0 { dmax(0.0, c.h - cut) * s } else { c.h * s }
+}
+
+///|
 /// A field of words in `parent`, showing and editing `field`: as Ctx::editor's plain one (no frame of its own: what
 /// holds it draws one) set so (`placeholder` and its `shorter` ways, `font_size`, `line`, `max_lines`, `trim`, its
 /// colours, `enter_sends`, `leaves`, `ime_action`, `paste_limit`, `secret`, `words`, `look`: each as Ctx::editor takes

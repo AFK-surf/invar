@@ -337,16 +337,19 @@ fn drawn_same(x : Double, y : Double) -> Bool {
 /// draw the same (drawn_same), and that number's slot; past the last of the fewer, slot -1, where one has more; (-1,
 /// -1) where they draw the same.
 fn drawn_parted(a : FixedArray[Double], n : Int, b : FixedArray[Double], m : Int) -> (Int, Int) {
-  for q in 0..<(if n < m { n } else { m }) {
+  let limit = if n < m { n } else { m }
+  for q in 0..<limit {
     let at = q * inst_size
     for j in 0..<inst_size {
-      if !drawn_same(a[at + j], b[at + j]) {
+      let av = a[at + j]
+      let bv = b[at + j]
+      if av != bv && !drawn_same(av, bv) {
         return (q, j)
       }
     }
   }
   if n != m {
-    (if n < m { n } else { m }, -1)
+    (limit, -1)
   } else {
     (-1, -1)
   }

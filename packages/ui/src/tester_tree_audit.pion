@@ -76,19 +76,31 @@ fn drawn_has_visible_text(d : view::Drawn) -> Bool {
   false
 }
 
+fn content_has_visible_text(c : view::Content, alpha : Double) -> Bool {
+  if alpha <= unseen_alpha || c.bones != 0L {
+    return false
+  }
+  if !is_blank_text(view_content_words_found(c)) {
+    return true
+  }
+  match field_display_or_hint(c.id) {
+    Some(s) if !is_blank_text(s) => return true
+    _ => ()
+  }
+  for r in c.runs {
+    if !is_blank_text(r.text) {
+      return true
+    }
+  }
+  false
+}
+
 ///|
 /// Visible interactive nodes in the window's tree that have neither a non-empty `says` label nor any visible text
 /// drawn in their subtree. Pure containers and `View::as_ground` backdrops are excluded.
 pub fn Tester::unnamed_press_faults(self : Tester) -> Array[String] {
   self.reads_own()
   guard view_tree() is Some(tree) else { return [] }
-  let drawn = tree.drawn()
-  let text_nodes : Array[view::NodeId] = []
-  for d in drawn {
-    if drawn_has_visible_text(d) {
-      text_nodes.push(d.id)
-    }
-  }
   let seen : Map[Int, Bool] = Map::new()
   let candidates : Array[(view::NodeId, Double, Double, Double, Double)] = []
   // Pressable non-ground nodes (Tree::press_boxes already filters out hidden, alpha<=0.01, hosted, as_ground, pressless).
@@ -100,22 +112,30 @@ pub fn Tester::unnamed_press_faults(self : Tester) -> Array[String] {
       candidates.push((id, b.0, b.1, b.2 - b.0, b.3 - b.1))
     }
   }
-  // Visible nodes declaring an interactive role that take presses (even without on_press).
-  for d in drawn {
-    if seen.contains(d.id.at) || d.alpha <= unseen_alpha || d.w <= 0.0 || d.h <= 0.0 || d.hosted {
-      continue
+  let text_nodes : Array[view::NodeId] = []
+  tree.each_drawn_scaled(fn(c, x, y, a, s) {
+    if content_has_visible_text(c, a) {
+      text_nodes.push(c.id)
     }
-    if !tree.takes_presses(d.id) {
-      continue
+    // Visible nodes declaring an interactive role that take presses (even without on_press).
+    if seen.contains(c.id.at) || a <= unseen_alpha || c.w * s <= 0.0 || c.h * s <= 0.0 || c.hosted {
+      return
     }
-    match tree.said_of(d.id) {
-      Some(s) if role_interactive(s.role) => {
-        seen.set(d.id.at, true)
-        candidates.push((d.id, d.x, d.y, d.w, d.h))
+    if !tree.takes_presses(c.id) {
+      return
+    }
+    let dh = view_content_dh(tree, c, s)
+    if dh <= 0.0 {
+      return
+    }
+    match tree.said_of(c.id) {
+      Some(sd) if role_interactive(sd.role) => {
+        seen.set(c.id.at, true)
+        candidates.push((c.id, x, y, c.w * s, dh))
       }
       _ => ()
     }
-  }
+  })
   let out : Array[String] = []
   for c in candidates {
     let (id, x, y, w, h) = c

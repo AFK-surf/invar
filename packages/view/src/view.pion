@@ -16563,9 +16563,13 @@ fn Tree::each_drawn_in_order(self : Tree, f : (Int, Content, Double, Double, Dou
       if n.list_rows && rg > 0.0 {
         rows_at = i
       }
-      if (match (offsets, n.content) {
-        (Some(o), Some(c)) => o(c)
-        _ => true
+      // INVAR-EXT: check offsets before matching n.content to avoid copying 50-field Content when offsets is None
+      if (match offsets {
+        Some(o) => match n.content {
+          Some(c) => o(c)
+          None => true
+        }
+        None => true
       }) {
         let (sx, sy) = self.scroll_off_now(n)
         x = x + sx
@@ -16655,7 +16659,7 @@ fn Tree::each_drawn_in_order(self : Tree, f : (Int, Content, Double, Double, Dou
     match n.content {
       Some(c) => if f(i, c, x, y, a, s, lx, ly) {
         // (what it holds drawn by `f` as it was: passed over, as one left out is)
-        i = self.order_end[i]
+        i = order_end[i]
         continue
       }
       None => ()
@@ -16984,27 +16988,23 @@ pub fn Tree::drawn_held(self : Tree, scales? : Array[Double], cull? : (Double, D
     let alive = n.live && n.gen == c.id.gen
     let cut = if alive && n.flip_in.1 > 0.0 { self.grown_cut_at(c.id.at) } else { 0.0 }
     let dh = if cut > 0.0 { dmax(0.0, c.h - cut) * s } else { c.h * s }
-    let corners = match c.corners {
-      Some(k) => if s == 1.0 { c.corners } else { Some((k.0 * s, k.1 * s, k.2 * s, k.3 * s)) }
-      Option::None => Option::None
-    }
     let turn = if alive { n.look.turn } else { c.turn }
     let turn_drawn = if alive { n.look.turn_drawn } else { c.turn_drawn }
-    let d = unfolded_with_turn(c, x, y, a, s, dh, c.radius * s, corners, turn, turn_drawn)
+    let dw = c.w * s
     if culling {
-      let mut ch = self.order_holder[i]
+      let mut ch = order_holder[i]
       while ch >= 0 && !clip_set[ch] {
-        ch = self.order_holder[ch]
+        ch = order_holder[ch]
       }
       let (cx0, cy0, cx1, cy1) = if ch >= 0 {
         (clip_at[ch * 4], clip_at[ch * 4 + 1], clip_at[ch * 4 + 2], clip_at[ch * 4 + 3])
       } else {
         (vx0, vy0, vx1, vy1)
       }
-      let (mx0, my0, mx1, my1) = drawn_reach(d)
+      let (mx0, my0, mx1, my1) = content_reach(c, x, y, dw, dh, turn)
       let seen = mx1 > cx0 && mx0 < cx1 && my1 > cy0 && my0 < cy1
-      let (nx0, ny0, nx1, ny1) = if d.clips && d.turn == 0.0 {
-        (dmax(cx0, d.x), dmax(cy0, d.y), dmin(cx1, d.x + d.w), dmin(cy1, d.y + d.h))
+      let (nx0, ny0, nx1, ny1) = if c.clips && turn == 0.0 {
+        (dmax(cx0, x), dmax(cy0, y), dmin(cx1, x + dw), dmin(cy1, y + dh))
       } else {
         (cx0, cy0, cx1, cy1)
       }
@@ -17017,6 +17017,11 @@ pub fn Tree::drawn_held(self : Tree, scales? : Array[Double], cull? : (Double, D
         return nx1 <= nx0 || ny1 <= ny0
       }
     }
+    let corners = match c.corners {
+      Some(k) => if s == 1.0 { c.corners } else { Some((k.0 * s, k.1 * s, k.2 * s, k.3 * s)) }
+      Option::None => Option::None
+    }
+    let d = unfolded_with_turn(c, x, y, a, s, dh, c.radius * s, corners, turn, turn_drawn)
     at_out[i] = out.length()
     out.push((d, if h >= 0 { at_out[h] } else { -1 }, self.presses_said(c.id.at)))
     match scales {
@@ -17029,6 +17034,24 @@ pub fn Tree::drawn_held(self : Tree, scales? : Array[Double], cull? : (Double, D
 }
 
 pub let drawn_reach_least : Double = 48.0
+
+// INVAR-EXT: compute reach directly from Content before unfolding Drawn so culled nodes skip unfolded_with_turn
+fn content_reach(c : Content, x : Double, y : Double, w : Double, h : Double, turn : Double) -> (Double, Double, Double, Double) {
+  let (sb, sy, sc) = c.shadow
+  let shadow = if sc != 0L && sb > 0.0 { sb * 3.0 + sy.abs() } else { 0.0 }
+  let ring = if c.ring.0 != 0.0 { c.ring.0.abs() + c.ring.1.abs() + 4.0 } else { 0.0 }
+  let glass = if c.glass.is_some() { 96.0 } else { 0.0 }
+  let blur = c.blur * 3.0
+  let m = drawn_reach_least + dmax(dmax(shadow, ring), dmax(glass, blur))
+  if turn != 0.0 {
+    let r = (w * w + h * h).sqrt() * 0.5
+    let cx = x + w * 0.5
+    let cy = y + h * 0.5
+    (cx - r - m, cy - r - m, cx + r + m, cy + r + m)
+  } else {
+    (x - m, y - m, x + w + m, y + h + m)
+  }
+}
 
 fn drawn_reach(d : Drawn) -> (Double, Double, Double, Double) {
   let (sb, sy, sc) = d.shadow

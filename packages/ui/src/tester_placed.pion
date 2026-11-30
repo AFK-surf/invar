@@ -26,16 +26,16 @@ pub fn Tester::placed_faults(self : Tester) -> Array[String] {
 fn placed_faults_now() -> Array[String] {
   guard view_tree() is Some(tree) else { return [] }
   let out : Array[String] = []
-  for d in tree.drawn() {
-    match tree.placed_against_laid(d.id) {
+  tree.each_drawn_scaled(fn(c, _, _, _, _) {
+    match tree.placed_against_laid(c.id) {
       Some(stands) =>
-      match placed_fault(d.id.at, stands) {
-        Some(f) => out.push(f + ": " + source_said(d.id))
+      match placed_fault(c.id.at, stands) {
+        Some(f) => out.push(f + ": " + source_said(c.id))
         Option::None => ()
       }
       Option::None => ()
     }
-  }
+  })
   out
 }
 

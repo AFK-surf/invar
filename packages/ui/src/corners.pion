@@ -346,23 +346,36 @@ fn Ctx::with_tree_nodes_core[T](self : Ctx, laid : Bool, fresh : Bool, facts : B
   let kept : Array[Node] = Array::with_capacity(kept_cap)
   // (what each draws as it is drawn, and how big: what the squeeze reads of its words, View::shorter's and its scale)
   let contents : Array[Option[(view::Content, Double)]] = []
+  let scale_by_at : Array[Double] = []
   let laid_cache : Array[Option[view::LaidFacts]] = if facts { Array::make(held.length(), Option::None) } else { [] }
   if facts {
     tree.each_drawn_scaled(fn(c, _, _, _, s) {
       let idx = c.id.at
-      while contents.length() <= idx {
-        contents.push(Option::None)
+      while scale_by_at.length() <= idx {
+        scale_by_at.push(-1.0)
       }
-      contents[idx] = Some((c, s))
+      scale_by_at[idx] = s
+      if c.words != "" || tree_fields.contains(c.id) {
+        while contents.length() <= idx {
+          contents.push(Option::None)
+        }
+        contents[idx] = Some((c, s))
+      }
     })
     tree_nodes_from.v = count
   }
   // (each drawn one's node here, and the last of what it holds so far: what follows it among them)
   let at : Array[Int] = Array::make(held.length(), -1)
+  let held_ids : Array[view::NodeId] = Array::with_capacity(held.length())
+  let held_alphas : Array[Double] = Array::with_capacity(held.length())
+  let held_ws : Array[Double] = Array::with_capacity(held.length())
   let last_child : Array[Int] = Array::make(count + held.length() * 2 + 4, -1)
   let grounds_read = hostapi::keeps_sources()
-  for k, h in held {
-    let (d, holder, presses) = h
+  for k in 0..<held.length() {
+    let (d, holder, presses) = held[k]
+    held_ids.push(d.id)
+    held_alphas.push(d.alpha)
+    held_ws.push(d.w)
     let parent = if holder >= 0 { at[holder] } else { -1 }
     let n = if spare {
       match pool.pop() {
@@ -452,7 +465,14 @@ fn Ctx::with_tree_nodes_core[T](self : Ctx, laid : Bool, fresh : Bool, facts : B
       tree_scroll_held_at.insert(i)
     }
     if facts {
-      self.tree_facts(i, n, d, if holder >= 0 { Some(held[holder].0) } else { Option::None }, k, holder, laid_cache, contents, tree)
+      if holder >= 0 && holder < k {
+        self.tree_facts(i, n, d, true, held_ids[holder], held_alphas[holder], held_ws[holder], k, holder, laid_cache, tree)
+      } else if holder >= 0 {
+        let hd = held[holder].0
+        self.tree_facts(i, n, d, true, hd.id, hd.alpha, hd.w, k, holder, laid_cache, tree)
+      } else {
+        self.tree_facts(i, n, d, false, d.id, 0.0, 0.0, k, holder, laid_cache, tree)
+      }
     } else if !laid {
       // (a mark hung on something small or on a corner, Ctx::corner_exempt, Ctx::hung_marks: moved off its place by an
       // offset, or placed out of the flow in what holds it, View::over / View::beside / insets)
@@ -494,8 +514,11 @@ fn Ctx::with_tree_nodes_core[T](self : Ctx, laid : Bool, fresh : Bool, facts : B
     if facts && n.kind == kind_editor {
       self.tree_field_facts(i, d, contents)
     }
-    if facts && holder >= 0 && self.tree_scaled(d.id, held[holder].0.id, contents) {
-      tree_scaled_at.insert(i)
+    if facts && holder >= 0 {
+      let hid = if holder < k { held_ids[holder] } else { held[holder].0.id }
+      if self.tree_scaled(d.id, hid, scale_by_at) {
+        tree_scaled_at.insert(i)
+      }
     }
     // (drawn another size than laid out, itself or by what holds it: a picture of a part drawn small or large, its
     // places drawn and its words laid out, tree_drawn_scaled)
