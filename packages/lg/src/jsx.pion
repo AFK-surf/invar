@@ -606,7 +606,8 @@ pub fn Dialog(
   )
 }
 
-/// 22. Bottom floating Liquid Glass sheet with optional detents & footer.
+/// 22. Bottom floating Liquid Glass sheet with optional detents, stepped back navigation & footer.
+/// Note: `can_back_by` is only evaluated when `on_back` is provided (defaulting to `true`).
 pub fn Sheet(
   parent : view::View,
   open_by~ : () -> Bool,
@@ -616,6 +617,8 @@ pub fn Sheet(
   into subtitle~ : view::Live[String] = .Is(""),
   subtitle_by? : () -> String,
   footer? : (view::View) -> Unit,
+  on_back? : () -> Unit,
+  can_back_by? : () -> Bool,
   width~ : Double = 520.0,
   max_height~ : Double = 560.0,
   detents~ : Bool = false,
@@ -627,12 +630,31 @@ pub fn Sheet(
   let ttl = live_getter(title, title_by)
   let sub = live_getter(subtitle, subtitle_by)
   let exp = live_getter(view::Live::Is(false), expanded_by)
+  let can_b = live_getter(view::Live::Is(true), can_back_by)
   let on_exp = match on_expanded {
     Some(f) => f
     None => fn(_v : Bool) -> Unit { () }
   }
-  match footer {
-    Some(ft) =>
+  match (footer, on_back) {
+    (Some(ft), Some(ob)) =>
+    liquid_sheet_node(
+      parent,
+      open_by,
+      on_close,
+      ttl,
+      children,
+      subtitle=sub,
+      footer=ft,
+      on_back=ob,
+      can_back=can_b,
+      width=width,
+      max_height=max_height,
+      detents=detents,
+      expanded=exp,
+      on_expanded=on_exp,
+      loc=loc,
+    )
+    (Some(ft), None) =>
     liquid_sheet_node(
       parent,
       open_by,
@@ -648,7 +670,24 @@ pub fn Sheet(
       on_expanded=on_exp,
       loc=loc,
     )
-    None =>
+    (None, Some(ob)) =>
+    liquid_sheet_node(
+      parent,
+      open_by,
+      on_close,
+      ttl,
+      children,
+      subtitle=sub,
+      on_back=ob,
+      can_back=can_b,
+      width=width,
+      max_height=max_height,
+      detents=detents,
+      expanded=exp,
+      on_expanded=on_exp,
+      loc=loc,
+    )
+    (None, None) =>
     liquid_sheet_node(
       parent,
       open_by,

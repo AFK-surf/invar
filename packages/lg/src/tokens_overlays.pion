@@ -303,6 +303,12 @@ let ovl_tooltip_max_w : Double = 260.0
 
 let ovl_sheet_radius : Double = 27.0
 let ovl_sheet_expanded_top_radius : Double = 24.0
+let ovl_sheet_compact_w : Double = 600.0
+let ovl_sheet_compact_radius : Double = 38.0
+let ovl_sheet_compact_hdr_pad : Double = 16.0
+let ovl_sheet_compact_btn_size : Double = 44.0
+let ovl_sheet_compact_icon_size : Double = 16.0
+let ovl_sheet_compact_grabber_w : Double = 58.0
 let ovl_sheet_inset : Double = 10.0
 let ovl_sheet_wide_inset : Double = 12.0
 let ovl_sheet_pad : Double = 20.0
@@ -454,6 +460,12 @@ fn ovl_chevron_right_shapes(size : Double, color : Int64) -> Array[paint::Shape]
   let s = size / 16.0
   let pts : Array[Double] = [6.0 * s, 3.5 * s, 10.5 * s, 8.0 * s, 6.0 * s, 12.5 * s]
   [paint::shape_of([(pts, false)], stroke=color, width=1.6 * s)]
+}
+
+fn ovl_chevron_left_shapes(size : Double, color : Int64) -> Array[paint::Shape] {
+  let s = size / 16.0
+  let pts : Array[Double] = [10.0 * s, 3.5 * s, 5.5 * s, 8.0 * s, 10.0 * s, 12.5 * s]
+  [paint::shape_of([(pts, false)], stroke=color, width=1.8 * s)]
 }
 
 fn ovl_close_shapes(size : Double, color : Int64) -> Array[paint::Shape] {
