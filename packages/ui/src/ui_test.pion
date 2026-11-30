@@ -599,9 +599,9 @@ test "27 60-Double Metal protocol: clip, rr vs rc, merged ground+edge, ring, sha
       debug_assert((inst[b + 24] - 0.0).abs() < 0.01, "unclipped shadow rc (slot 24) == 0")
     } else if (kind - 0.0).abs() < 0.01 {
       let ew = inst[b + 6]
-      if (ew - 2.0).abs() < 0.01 {
-        // The box's edge: merged with its ground (p6=2.0) or, as here where it holds words, drawn over them on its own
-        // (transparent fill); rr=14.0 in 36..39, rc=0 in 24..27, c2=edge RGBA
+      if (ew - 2.0).abs() < 0.01 && inst[b + 15] > 0.01 {
+        // The box's edge: merged with its ground (p6=2.0) or, as here where it holds a child, drawn over it on its own
+        // (transparent fill, edge_after ring); rr=14.0 in 36..39, rc=0 in 24..27, c2=edge RGBA
         found_box_edge = true
         debug_assert((inst[b + 36] - 14.0).abs() < 0.01 && (inst[b + 39] - 14.0).abs() < 0.01, "box corner radii in slots 36..39")
         debug_assert((inst[b + 24] - 0.0).abs() < 0.01, "unclipped box rc (slot 24) == 0")

@@ -976,8 +976,9 @@ test "d5: view_cursor_tell syncs host cursor on hover and reactive View::cursor 
   t.dispose()
 }
 
-test "d6: translucent edge over ground composites src-over instead of punching a hole" {
-  let t = Tester::tree(fn(root : view::View) {
+test "d6: translucent edge preserves raw alpha on leaf box and composites src-over on edge_after container" {
+  // 1. Leaf box (no children/words/shapes): single-instance emit_rect preserves raw translucent edge color (0xFFFFFF2EL).
+  let t1 = Tester::tree(fn(root : view::View) {
     let _ = root.box(fn(panel : view::View) {
       let _ = panel
       .width(view::Live::Is(Some(100.0)))
@@ -987,22 +988,54 @@ test "d6: translucent edge over ground composites src-over instead of punching a
       .edge(view::Live::Is((1.0, 0xFFFFFF2EL)))
     })
   }, w=200.0, h=100.0)
-  t.frame(ms=16.0)
-  let sc = t.scene()
-  let mut found = false
+  t1.frame(ms=16.0)
+  let sc1 = t1.scene()
+  let mut found_leaf = false
   let mut i = 0
-  while i < sc.ninst {
+  while i < sc1.ninst {
     let b = i * inst_size
-    if (sc.inst[b + 5] - 0.0).abs() < 0.01 && sc.inst[b + 6] > 0.5 {
-      // Border alpha must reflect src-over (~0.974), NOT raw 0x2E/255 (~0.180), and RGB ~67/255 (~0.263).
-      debug_assert(sc.inst[b + 15] > 0.90, "expected composited border alpha > 0.90, got \{sc.inst[b + 15]}")
-      debug_assert(sc.inst[b + 12] > 0.20 && sc.inst[b + 12] < 0.35, "expected composited border R ~0.26, got \{sc.inst[b + 12]}")
-      found = true
+    if (sc1.inst[b + 5] - 0.0).abs() < 0.01 && sc1.inst[b + 6] > 0.5 {
+      // Raw translucent edge: alpha == 0x2E/255 (~0.1804), RGB == 1.0
+      debug_assert((sc1.inst[b + 15] - (46.0 / 255.0)).abs() < 0.01, "expected raw translucent border alpha ~0.180, got \{sc1.inst[b + 15]}")
+      debug_assert(sc1.inst[b + 12] > 0.99, "expected raw border R ~1.0, got \{sc1.inst[b + 12]}")
+      found_leaf = true
     }
     i += 1
   }
-  debug_assert(found, "expected edged panel instance")
-  t.dispose()
+  debug_assert(found_leaf, "expected leaf edged panel instance")
+  t1.dispose()
+
+  // 2. Container holding a child (edge_after=true): split fill (bc=0) + ring pre-composited via over(ground_c, ec).
+  let t2 = Tester::tree(fn(root : view::View) {
+    let _ = root.box(fn(panel : view::View) {
+      let _ = panel
+      .width(view::Live::Is(Some(100.0)))
+      .height(view::Live::Is(Some(40.0)))
+      .radius(view::Live::Is(12.0))
+      .ground(view::Live::Is(0x18191DF7L))
+      .edge(view::Live::Is((1.0, 0xFFFFFF2EL)))
+      let _ = panel.box(fn(child : view::View) {
+        let _ = child.width(view::Live::Is(Some(10.0))).height(view::Live::Is(Some(10.0)))
+          .ground(view::Live::Is(0xFFFFFFFFL))
+      })
+    })
+  }, w=200.0, h=100.0)
+  t2.frame(ms=16.0)
+  let sc2 = t2.scene()
+  let mut found_ring = false
+  let mut j = 0
+  while j < sc2.ninst {
+    let b = j * inst_size
+    if (sc2.inst[b + 5] - 0.0).abs() < 0.01 && sc2.inst[b + 6] > 0.5 && sc2.inst[b + 15] > 0.01 {
+      // Ring border alpha reflects src-over (~0.974), RGB ~67/255 (~0.263).
+      debug_assert(sc2.inst[b + 15] > 0.90, "expected composited ring alpha > 0.90, got \{sc2.inst[b + 15]}")
+      debug_assert(sc2.inst[b + 12] > 0.20 && sc2.inst[b + 12] < 0.35, "expected composited ring R ~0.26, got \{sc2.inst[b + 12]}")
+      found_ring = true
+    }
+    j += 1
+  }
+  debug_assert(found_ring, "expected edge_after ring instance")
+  t2.dispose()
 }
 
 test "d7: sibling reacts scheduling at_moment(cause_at) runs after sibling show mounts in same batch" {

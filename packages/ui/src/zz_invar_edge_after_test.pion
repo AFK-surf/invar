@@ -1,0 +1,96 @@
+// Regression tests for view_host edge_after split vs single-instance edge color parity.
+
+test "view_host edge_after: leaf swatch keeps raw translucent edge; unclipped container with child splits and pre-composites ring" {
+  let ground_c = 0x336699FFL
+  let edge_c = 0x322D2424L
+  let expected_over = over(ground_c, edge_c)
+
+  // 1. Leaf swatch (no children, no words/shapes/runs): single rect instance preserves raw translucent edge_c.
+  let t1 = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.box(fn(swatch : view::View) {
+        let _ = swatch
+          .width(view::Live::Is(Some(28.0)))
+          .height(view::Live::Is(Some(28.0)))
+          .ground(view::Live::Is(ground_c))
+          .edge(view::Live::Is((1.0, edge_c)))
+      })
+    },
+    w=200.0,
+    h=200.0,
+    platform=0,
+  )
+  let c1 = g()
+  let mut swatch_found = 0
+  let mut k = 0
+  while k < c1.ninst {
+    let b = k * inst_size
+    let kind = c1.inst[b + 5]
+    let w = c1.inst[b + 2]
+    let h = c1.inst[b + 3]
+    let bw = c1.inst[b + 6]
+    if (kind - 0.0).abs() < 0.01 && (w - 28.0).abs() < 0.5 && (h - 28.0).abs() < 0.5 && (bw - 1.0).abs() < 0.1 {
+      swatch_found = swatch_found + 1
+      let br = (c1.inst[b + 12] * 255.0).round().to_int()
+      let bg = (c1.inst[b + 13] * 255.0).round().to_int()
+      let bb = (c1.inst[b + 14] * 255.0).round().to_int()
+      let ba = (c1.inst[b + 15] * 255.0).round().to_int()
+      debug_assert(br == 0x32 && bg == 0x2D && bb == 0x24 && ba == 0x24, "leaf swatch must keep raw translucent edge RGBA")
+    }
+    k = k + 1
+  }
+  debug_assert(swatch_found == 1, "leaf swatch must emit exactly one single-instance edged rect")
+  t1.dispose()
+
+  // 2. Unclipped container holding a child (clips=false, holds_drawn=true): must split into edge_after
+  //    with fill rect (bc=0) + ring rect (bg=0, bc=over(ground_c, edge_c)).
+  let t2 = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.box(fn(btn : view::View) {
+        let _ = btn
+          .width(view::Live::Is(Some(100.0)))
+          .height(view::Live::Is(Some(40.0)))
+          .ground(view::Live::Is(ground_c))
+          .edge(view::Live::Is((1.0, edge_c)))
+        let _ = btn.box(fn(child : view::View) {
+          let _ = child.width(view::Live::Is(Some(20.0))).height(view::Live::Is(Some(20.0)))
+            .ground(view::Live::Is(0xFFFFFFFFL))
+        })
+      })
+    },
+    w=200.0,
+    h=200.0,
+    platform=0,
+  )
+  let c2 = g()
+  let mut fill_count = 0
+  let mut ring_count = 0
+  let exp_r = ((expected_over >> 24) & 0xFFL).to_int()
+  let exp_g = ((expected_over >> 16) & 0xFFL).to_int()
+  let exp_b = ((expected_over >> 8) & 0xFFL).to_int()
+  let exp_a = (expected_over & 0xFFL).to_int()
+  let mut j = 0
+  while j < c2.ninst {
+    let b = j * inst_size
+    let kind = c2.inst[b + 5]
+    let w = c2.inst[b + 2]
+    let h = c2.inst[b + 3]
+    let bw = c2.inst[b + 6]
+    if (kind - 0.0).abs() < 0.01 && (w - 100.0).abs() < 0.5 && (h - 40.0).abs() < 0.5 && (bw - 1.0).abs() < 0.1 {
+      let fill_a = c2.inst[b + 11]
+      let br = (c2.inst[b + 12] * 255.0).round().to_int()
+      let bg = (c2.inst[b + 13] * 255.0).round().to_int()
+      let bb = (c2.inst[b + 14] * 255.0).round().to_int()
+      let ba = (c2.inst[b + 15] * 255.0).round().to_int()
+      if fill_a > 0.5 && ba == 0 {
+        fill_count = fill_count + 1
+      } else if fill_a < 0.01 && ba > 0 {
+        ring_count = ring_count + 1
+        debug_assert(br == exp_r && bg == exp_g && bb == exp_b && ba == exp_a, "edge_after ring must pre-composite over(ground_c, edge_c)")
+      }
+    }
+    j = j + 1
+  }
+  debug_assert(fill_count == 1 && ring_count == 1, "unclipped container with child must emit split fill + ring (edge_after)")
+  t2.dispose()
+}

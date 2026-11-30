@@ -3,7 +3,7 @@
 // All functions delegate directly to upstream ui/view/hostapi state; zero silent-ignore stubs.
 //
 // Invar hooks in upstream files:
-//   - view_host.pion: view_blocks_enabled bypass, edge_after text check, droplet blur sign,
+//   - view_host.pion: view_blocks_enabled bypass, droplet blur sign,
 //     view_focus_lost/view_layers_focus modal focus sync, dummy ViewBlock skip when !draws_any,
 //     s.actions forwarding in semantics_tree
 //   - app.pion: Tester-only record_frame_damage scene comparison, view_scene_last recording,
