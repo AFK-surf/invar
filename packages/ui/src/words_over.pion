@@ -50,6 +50,18 @@ pub struct WordsOverAt {
 }
 
 ///|
+pub fn WordsOverAt::__mbt_debug_repr(self : WordsOverAt) -> mbt_compat::MbtDebugRepr {
+  mbt_compat::mbt_debug_struct("WordsOverAt", [
+    ("at", mbt_compat::mbt_debug_double(self.at)),
+    ("under", mbt_compat::mbt_debug_string(self.under)),
+    ("over", mbt_compat::mbt_debug_string(self.over)),
+    ("x", mbt_compat::mbt_debug_double(self.x)),
+    ("y", mbt_compat::mbt_debug_double(self.y)),
+    ("leaving", mbt_compat::mbt_debug_bool(self.leaving)),
+  ])
+}
+
+///|
 // kept across runs: begun anew by each Tester (words_over_begin)
 // moved to 00_init_order.pion: words_over
 

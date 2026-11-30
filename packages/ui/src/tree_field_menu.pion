@@ -21,6 +21,26 @@ pub struct FieldMenuNow {
 }
 
 ///|
+pub fn FieldMenuNow::__mbt_debug_repr(self : FieldMenuNow) -> mbt_compat::MbtDebugRepr {
+  mbt_compat::mbt_debug_struct("FieldMenuNow", [
+    ("field", mbt_compat::mbt_debug_int(self.field)),
+    (
+      "node",
+      match self.node {
+        Some(v) => mbt_compat::mbt_debug_some(v.__mbt_debug_repr())
+        Option::None => mbt_compat::mbt_debug_none()
+      },
+    ),
+    ("x", mbt_compat::mbt_debug_double(self.x)),
+    ("y", mbt_compat::mbt_debug_double(self.y)),
+    ("w", mbt_compat::mbt_debug_double(self.w)),
+    ("h", mbt_compat::mbt_debug_double(self.h)),
+    ("can", mbt_compat::mbt_debug_int(self.can)),
+    ("selected", mbt_compat::mbt_debug_bool(self.selected)),
+  ])
+}
+
+///|
 /// Whether what holds node `v` draws its own editing bar over a focused text field (`field_menu_bar`).
 // kept across runs: what each node lends (View::lends), let go with it
 // moved to 00_init_order.pion: field_menu_bars

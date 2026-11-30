@@ -1,0 +1,114 @@
+import "mbt_compat"
+import "view"
+
+///|
+test "TextRun::__mbt_debug_repr renders all fields in declaration order" {
+  let run = TextRun::{
+    text: "hello \"world\"",
+    x0: 1.5,
+    x1: 42.25,
+    base: 14.0,
+    top: 2.0,
+    bottom: 18.0,
+  }
+  let got = mbt_compat::mbt_debug_render(run.__mbt_debug_repr())
+  let want = "{\n  text: \"hello \\\"world\\\"\",\n  x0: 1.5,\n  x1: 42.25,\n  base: 14,\n  top: 2,\n  bottom: 18,\n}"
+  debug_assert(got == want, "TextRun debug_repr mismatch: got=\{got}")
+}
+
+///|
+test "WordsOverAt::__mbt_debug_repr renders all fields in declaration order" {
+  let w = WordsOverAt::{
+    at: 120.5,
+    under: "under",
+    over: "over",
+    x: 10.0,
+    y: 20.5,
+    leaving: true,
+  }
+  let got = mbt_compat::mbt_debug_render(w.__mbt_debug_repr())
+  let want = "{\n  at: 120.5,\n  under: \"under\",\n  over: \"over\",\n  x: 10,\n  y: 20.5,\n  leaving: true,\n}"
+  debug_assert(got == want, "WordsOverAt debug_repr mismatch: got=\{got}")
+}
+
+///|
+test "FieldMenuNow::__mbt_debug_repr handles Some and None node" {
+  let some_menu = FieldMenuNow::{
+    field: 3,
+    node: Some(view::NodeId::{ at: 7, gen: 2 }),
+    x: 12.0,
+    y: 24.5,
+    w: 80.0,
+    h: 28.0,
+    can: 15,
+    selected: true,
+  }
+  let got_some = mbt_compat::mbt_debug_render(some_menu.__mbt_debug_repr())
+  let want_some = "{\n  field: 3,\n  node: Some({ at: 7, gen: 2 }),\n  x: 12,\n  y: 24.5,\n  w: 80,\n  h: 28,\n  can: 15,\n  selected: true,\n}"
+  debug_assert(got_some == want_some, "FieldMenuNow Some mismatch: got=\{got_some}")
+
+  let none_menu = FieldMenuNow::{
+    field: 0,
+    node: Option::None,
+    x: 0.0,
+    y: 0.0,
+    w: 0.0,
+    h: 0.0,
+    can: 0,
+    selected: false,
+  }
+  let got_none = mbt_compat::mbt_debug_render(none_menu.__mbt_debug_repr())
+  let want_none = "{\n  field: 0,\n  node: None,\n  x: 0,\n  y: 0,\n  w: 0,\n  h: 0,\n  can: 0,\n  selected: false,\n}"
+  debug_assert(got_none == want_none, "FieldMenuNow None mismatch: got=\{got_none}")
+}
+
+///|
+test "SemNode::__mbt_debug_repr renders populated and empty optional fields" {
+  let full = SemNode::{
+    id: 11,
+    role: view::Role::Button,
+    label: "Save",
+    description: "Save changes",
+    value: "ready",
+    check: Some(view::Check::On),
+    expanded: Some(true),
+    selected: Some(false),
+    pressed: Some(true),
+    disabled: false,
+    modal: true,
+    range: Some((0.0, 50.0, 100.0)),
+    actions: [view::Action::Activate, view::Action::Focus],
+    rect: (1.0, 2.0, 30.0, 40.0),
+    focused: true,
+    hidden: false,
+    parent: 0,
+    depth: 2,
+  }
+  let got_full = mbt_compat::mbt_debug_render(full.__mbt_debug_repr())
+  let want_full = "{\n  id: 11,\n  role: Button,\n  label: \"Save\",\n  description: \"Save changes\",\n  value: \"ready\",\n  check: Some(On),\n  expanded: Some(true),\n  selected: Some(false),\n  pressed: Some(true),\n  disabled: false,\n  modal: true,\n  range: Some((0, 50, 100)),\n  actions: [Activate, Focus],\n  rect: (1, 2, 30, 40),\n  focused: true,\n  hidden: false,\n  parent: 0,\n  depth: 2,\n}"
+  debug_assert(got_full == want_full, "SemNode full mismatch: got=\{got_full}")
+
+  let sparse = SemNode::{
+    id: 0,
+    role: view::Role::Text,
+    label: "",
+    description: "",
+    value: "",
+    check: Option::None,
+    expanded: Option::None,
+    selected: Option::None,
+    pressed: Option::None,
+    disabled: true,
+    modal: false,
+    range: Option::None,
+    actions: [],
+    rect: (0.0, 0.0, 0.0, 0.0),
+    focused: false,
+    hidden: true,
+    parent: -1,
+    depth: 0,
+  }
+  let got_sparse = mbt_compat::mbt_debug_render(sparse.__mbt_debug_repr())
+  let want_sparse = "{\n  id: 0,\n  role: Text,\n  label: \"\",\n  description: \"\",\n  value: \"\",\n  check: None,\n  expanded: None,\n  selected: None,\n  pressed: None,\n  disabled: true,\n  modal: false,\n  range: None,\n  actions: [],\n  rect: (0, 0, 0, 0),\n  focused: false,\n  hidden: true,\n  parent: -1,\n  depth: 0,\n}"
+  debug_assert(got_sparse == want_sparse, "SemNode sparse mismatch: got=\{got_sparse}")
+}

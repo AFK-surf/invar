@@ -20,6 +20,18 @@ pub struct TextRun {
 }
 
 ///|
+pub fn TextRun::__mbt_debug_repr(self : TextRun) -> mbt_compat::MbtDebugRepr {
+  mbt_compat::mbt_debug_struct("TextRun", [
+    ("text", mbt_compat::mbt_debug_string(self.text)),
+    ("x0", mbt_compat::mbt_debug_double(self.x0)),
+    ("x1", mbt_compat::mbt_debug_double(self.x1)),
+    ("base", mbt_compat::mbt_debug_double(self.base)),
+    ("top", mbt_compat::mbt_debug_double(self.top)),
+    ("bottom", mbt_compat::mbt_debug_double(self.bottom)),
+  ])
+}
+
+///|
 struct TextRuns {
   mut on : Bool
   runs : Array[TextRun]
