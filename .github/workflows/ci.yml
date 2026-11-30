@@ -188,10 +188,11 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "${{ runner.temp }}/ci-logs" target
+          rm -f "$CI_JSON_DIR/native_cas.ready"
 
           (
             set -euo pipefail
-            SECONDS=0; trap 'echo "ws-test ${SECONDS}s rc=$?" >> "$RUNNER_TEMP/timings.txt"' EXIT
+            SECONDS=0; trap 'rc=$?; touch "$CI_JSON_DIR/native_cas.ready" || true; echo "ws-test ${SECONDS}s rc=$rc" >> "$RUNNER_TEMP/timings.txt" || true' EXIT
             python3 scripts/invar test --json > "$CI_JSON_DIR/ws_test.json" 2> "${{ runner.temp }}/ci-logs/ws-test.err"
           ) &
           PID_WS_TEST=$!
@@ -379,6 +380,7 @@ jobs:
           }
 
           # Launch CLI E2E as soon as its JSON/wasm inputs exist, without waiting on apple-native / web-java / ws-test.
+          # Native compiles inside step 6 & 11 wait on native_cas.ready so they reuse ws-test's warm CAS.
           PID_CLI=""
           if [ "$CLI_PREREQ_OK" -eq 1 ]; then
             (
@@ -389,6 +391,7 @@ jobs:
               INVAR_CLI_TEST_SKIP_WS_TEST_JSON=1 \
               INVAR_CLI_TEST_WEB_CHECK_JSON="$CI_JSON_DIR/web_check.json" \
               INVAR_CLI_TEST_LG_WASM="$CI_JSON_DIR/lg_web.wasm" \
+              INVAR_CLI_WAIT_NATIVE_CAS_FILE="$CI_JSON_DIR/native_cas.ready" \
                 bash scripts/test-invar-cli.sh
             ) > "${{ runner.temp }}/ci-logs/cli-e2e.log" 2>&1 &
             PID_CLI=$!
@@ -710,6 +713,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "${{ runner.temp }}/ci-logs" target
+          rm -f "$CI_JSON_DIR/native_cas.ready"
 
           PID_APT=""
           if [ ! -f "${{ runner.temp }}/apt-installed" ]; then
@@ -720,7 +724,7 @@ jobs:
               if [ "${{ steps.apt-cache.outputs.cache-hit }}" = "true" ] && ls /tmp/apt-debs/*.deb >/dev/null 2>&1; then
                 echo "Installing cached .deb packages from /tmp/apt-debs"
                 DPKG_OK=1
-                sudo dpkg -i --force-unsafe-io --force-confold /tmp/apt-debs/*.deb || DPKG_OK=0
+                sudo nice -n -5 dpkg -i --force-unsafe-io --force-confold /tmp/apt-debs/*.deb || DPKG_OK=0
                 APT_OK=1
                 for pkg in $APT_PKGS; do
                   if [ "$(dpkg-query -W -f='${Status}' "$pkg" 2>/dev/null || true)" != "install ok installed" ]; then
@@ -762,25 +766,25 @@ jobs:
             mkdir -p target/android_java
             PIDS=()
             WEB_SHADER_TIMEOUT_MS=120000 node scripts/check-web-shaders.mjs & PIDS+=($!)
-            node scripts/test-a11y-bridge.mjs & PIDS+=($!)
-            node scripts/test-host-ime.mjs & PIDS+=($!)
-            node scripts/test-host-shape.mjs & PIDS+=($!)
-            node scripts/test-host-web-perf.mjs & PIDS+=($!)
-            node scripts/test-host-raw-premul.mjs & PIDS+=($!)
-            node scripts/test-host-shader-prewarm.mjs & PIDS+=($!)
+            nice -n 10 node scripts/test-a11y-bridge.mjs & PIDS+=($!)
+            nice -n 10 node scripts/test-host-ime.mjs & PIDS+=($!)
+            nice -n 10 node scripts/test-host-shape.mjs & PIDS+=($!)
+            nice -n 10 node scripts/test-host-web-perf.mjs & PIDS+=($!)
+            nice -n 10 node scripts/test-host-raw-premul.mjs & PIDS+=($!)
+            nice -n 10 node scripts/test-host-shader-prewarm.mjs & PIDS+=($!)
             (
               set -euo pipefail
-              javac -d target/android_java \
+              nice -n 10 javac -d target/android_java \
                 android/app/src/main/java/dev/invar/RawPremul.java android/mail/RawPremulTest.java \
                 android/app/src/main/java/dev/invar/FramePacer.java android/app/src/main/java/dev/invar/FrameScheduler.java android/app/src/main/java/dev/invar/RateVoter.java android/app/src/main/java/dev/invar/FrameTelemetry.java android/pacer/FramePacerTest.java android/pacer/FrameSchedulerPropertyTest.java \
                 android/app/src/main/java/dev/invar/ImeRequest.java android/app/src/main/java/dev/invar/ImeSession.java android/ime/ImeRequestTest.java android/ime/ImeSessionTest.java \
                 android/app/src/main/java/dev/invar/GlyphsAhead.java android/app/src/main/java/dev/invar/TextPieces.java android/text/GlyphsAheadTest.java android/text/TextPiecesTest.java \
                 android/app/src/main/java/dev/invar/UrlOpener.java android/url/UrlOpenerTest.java
               JPIDS=()
-              java -cp target/android_java dev.invar.RawPremulTest & JPIDS+=($!)
-              (java -cp target/android_java dev.invar.FramePacerTest && java -cp target/android_java dev.invar.FrameSchedulerPropertyTest) & JPIDS+=($!)
-              (java -cp target/android_java dev.invar.ImeRequestTest && java -cp target/android_java dev.invar.ImeSessionTest) & JPIDS+=($!)
-              (java -cp target/android_java dev.invar.GlyphsAheadTest && java -cp target/android_java dev.invar.TextPiecesTest && java -cp target/android_java dev.invar.UrlOpenerTest) & JPIDS+=($!)
+              nice -n 10 java -cp target/android_java dev.invar.RawPremulTest & JPIDS+=($!)
+              (nice -n 10 java -cp target/android_java dev.invar.FramePacerTest && nice -n 10 java -cp target/android_java dev.invar.FrameSchedulerPropertyTest) & JPIDS+=($!)
+              (nice -n 10 java -cp target/android_java dev.invar.ImeRequestTest && nice -n 10 java -cp target/android_java dev.invar.ImeSessionTest) & JPIDS+=($!)
+              (nice -n 10 java -cp target/android_java dev.invar.GlyphsAheadTest && nice -n 10 java -cp target/android_java dev.invar.TextPiecesTest && nice -n 10 java -cp target/android_java dev.invar.UrlOpenerTest) & JPIDS+=($!)
               JFAIL=0
               for jp in "${JPIDS[@]}"; do wait "$jp" || JFAIL=1; done
               exit "$JFAIL"
@@ -818,7 +822,7 @@ jobs:
           (
             set -euo pipefail
             SECONDS=0; trap 'echo "reactive-audit ${SECONDS}s rc=$?" >> "$RUNNER_TEMP/timings.txt"' EXIT
-            bash scripts/test-reactive-audit.sh
+            nice -n 10 bash scripts/test-reactive-audit.sh
           ) > "${{ runner.temp }}/ci-logs/reactive-audit.log" 2>&1 &
           PID_REACTIVE=$!
 
@@ -851,7 +855,7 @@ jobs:
 
             (
               set -euo pipefail
-              SECONDS=0; trap 'echo "ws-test ${SECONDS}s rc=$?" >> "$RUNNER_TEMP/timings.txt"' EXIT
+              SECONDS=0; trap 'rc=$?; touch "$CI_JSON_DIR/native_cas.ready" || true; echo "ws-test ${SECONDS}s rc=$rc" >> "$RUNNER_TEMP/timings.txt" || true' EXIT
               python3 scripts/invar test --json > "$CI_JSON_DIR/ws_test.json" 2> "${{ runner.temp }}/ci-logs/ws-test.err"
             ) &
             PID_WS_TEST=$!
@@ -894,8 +898,10 @@ jobs:
           }
 
           # Launch CLI E2E as soon as apt + JSON/wasm inputs are ready (ws_test.json is validated after ws-test ends).
+          # Native compiles inside step 6 & 11 wait on native_cas.ready so they reuse ws-test's warm CAS.
           PID_CLI=""
           if [ "$CLI_PREREQ_OK" -eq 1 ]; then
+            [ -n "$PID_WS_TEST" ] || touch "$CI_JSON_DIR/native_cas.ready"
             (
               set -euo pipefail
               SECONDS=0; trap 'echo "cli-e2e ${SECONDS}s rc=$?" >> "$RUNNER_TEMP/timings.txt"' EXIT
@@ -904,6 +910,7 @@ jobs:
               INVAR_CLI_TEST_SKIP_WS_TEST_JSON=1 \
               INVAR_CLI_TEST_WEB_CHECK_JSON="$CI_JSON_DIR/web_check.json" \
               INVAR_CLI_TEST_LG_WASM="$CI_JSON_DIR/lg_web.wasm" \
+              INVAR_CLI_WAIT_NATIVE_CAS_FILE="$CI_JSON_DIR/native_cas.ready" \
                 bash scripts/test-invar-cli.sh
             ) > "${{ runner.temp }}/ci-logs/cli-e2e.log" 2>&1 &
             PID_CLI=$!
