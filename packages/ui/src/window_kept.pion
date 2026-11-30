@@ -358,7 +358,7 @@ fn window_kept_ui_5() -> Array[WindowKept] {
 
 ///|
 fn window_kept_ui_6() -> Array[WindowKept] {
-  [kept_set(tree_scaled_at), kept_set(tree_drawn_scaled), kept_ref(tree_nodes_from, fn() { -1 }), kept_ref(tree_nodes_scope, fn() { (false, false, false, false, -1) }), kept_ref(tree_drawn_held_cache, fn() { (false, 0, [], []) }), kept_set(tree_draws_at), kept_set(tree_marks_at), kept_set(tree_moved_at), kept_set(tree_fixed_h_at), kept_map(stream_nodes), kept_struct(fn() { let held = TargetsKept::{ ..targets_kept }; fn() { targets_kept.window_put(held) } }, fn() { targets_kept.window_put(TargetsKept::{
+  [kept_set(tree_scaled_at), kept_set(tree_drawn_scaled), kept_ref(tree_nodes_from, fn() { -1 }), kept_ref(tree_nodes_scope, fn() { (false, false, false, false, -1) }), kept_ref(tree_drawn_held_cache, fn() { (false, 0, [], []) }), kept_ref(clip_cuts_cache, fn() { Option::None }), kept_set(tree_draws_at), kept_set(tree_marks_at), kept_set(tree_moved_at), kept_set(tree_fixed_h_at), kept_map(stream_nodes), kept_struct(fn() { let held = TargetsKept::{ ..targets_kept }; fn() { targets_kept.window_put(held) } }, fn() { targets_kept.window_put(TargetsKept::{
     found: false,
     key: (0, 0, 0, [], false, false),
     stale: true,

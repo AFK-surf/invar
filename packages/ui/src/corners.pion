@@ -688,6 +688,11 @@ pub fn Tester::corner_pairs(self : Tester) -> Array[String] {
 ///|
 /// Where the frame just built breaks the corner rule (Tester::corner_faults; a scripted run's `corners`).
 fn Ctx::corner_faults(self : Ctx) -> Array[String] {
+  self.with_clip_cuts_cache(fn() { self.corner_faults_inner() })
+}
+
+///|
+fn Ctx::corner_faults_inner(self : Ctx) -> Array[String] {
   let c = self
   // the corners said `Inner` that could not be worked out (corners_after_layout), first
   let out : Array[String] = c.inner_faults.copy()
@@ -1713,12 +1718,14 @@ fn Ctx::corners_worked_out(self : Ctx, fresh~ : Bool) -> Unit {
   // (among the window's tree's nodes where they are laid out, each old view's box held by the one it is drawn in: what
   // holds an old view's box a container of it as the corner rule finds it, Ctx::with_tree_nodes)
   self.with_tree_nodes(laid=true, fresh=fresh, fn() {
-    // the containers whose corner is what lies in it (`Around`), before the boxes worked out from their containers
-    self.arounds_after_layout()
-    let grounds = self.layer_grounds()
-    // then every box in a container's corner, `Inner` and the rest, outermost first (a container worked out before
-    // what is in it, as the window's corner makes a panel's)
-    self.corners_in_corners(grounds)
+    self.with_clip_cuts_cache(fn() {
+      // the containers whose corner is what lies in it (`Around`), before the boxes worked out from their containers
+      self.arounds_after_layout()
+      let grounds = self.layer_grounds()
+      // then every box in a container's corner, `Inner` and the rest, outermost first (a container worked out before
+      // what is in it, as the window's corner makes a panel's)
+      self.corners_in_corners(grounds)
+    })
   })
 }
 
@@ -2039,9 +2046,37 @@ fn Ctx::corner_cut_off(self : Ctx, i : Int, k : Int) -> Bool {
 }
 
 ///|
-/// Whether clip box `q` cuts off content below `y`: another box in `q` starts at or under `y` and reaches past `q`'s
-/// foot, so what ends at `y` is in the middle of what `q` holds, not at its foot.
-fn Ctx::clip_cuts_below(self : Ctx, q : Int, y : Double) -> Bool {
+/// Lazy parent-forest + per-clip-node witness cache for `Ctx::clip_cuts_below`, valid while `self.nodes[0..<count]`
+/// geometry (`y`, `fh`, `clip`, `layer`, `parent`) stays immutable during `corner_faults` / `corners_worked_out`.
+struct ClipCutsCache {
+  count : Int
+  mut built : Bool
+  head : Array[Int]
+  next : Array[Int]
+  state : Array[Int] // 0 = uncomputed, 1 = no witness, 2 = NaN-y witness, 3 = finite max_y
+  max_y : Array[Double]
+  stack : Array[Int]
+}
+
+///|
+fn[T] Ctx::with_clip_cuts_cache(self : Ctx, f : () -> T) -> T {
+  let prev = clip_cuts_cache.v
+  clip_cuts_cache.v = Some(ClipCutsCache::{
+    count: self.count,
+    built: false,
+    head: [],
+    next: [],
+    state: [],
+    max_y: [],
+    stack: [],
+  })
+  let out = f()
+  clip_cuts_cache.v = prev
+  out
+}
+
+///|
+fn Ctx::clip_cuts_below_scan(self : Ctx, q : Int, y : Double) -> Bool {
   let foot = self.nodes[q].y + self.nodes[q].fh
   for m in (q + 1)..<self.count {
     let d = self.nodes[m]
@@ -2063,6 +2098,88 @@ fn Ctx::clip_cuts_below(self : Ctx, q : Int, y : Double) -> Bool {
     }
   }
   false
+}
+
+///|
+/// Whether clip box `q` cuts off content below `y`: another box in `q` starts at or under `y` and reaches past `q`'s
+/// foot, so what ends at `y` is in the middle of what `q` holds, not at its foot.
+fn Ctx::clip_cuts_below(self : Ctx, q : Int, y : Double) -> Bool {
+  match clip_cuts_cache.v {
+    Some(cache) if cache.count == self.count && q >= 0 && q < cache.count => {
+      if !cache.built {
+        let n = cache.count
+        for _ in 0..<n {
+          cache.head.push(-1)
+          cache.next.push(-1)
+          cache.state.push(0)
+          cache.max_y.push(0.0)
+        }
+        for m in 0..<n {
+          let p = self.nodes[m].parent
+          if p >= 0 && p < n {
+            cache.next[m] = cache.head[p]
+            cache.head[p] = m
+          }
+        }
+        cache.built = true
+      }
+      let mut st = cache.state[q]
+      if st == 0 {
+        let foot = self.nodes[q].y + self.nodes[q].fh
+        let mut best_state = 1
+        let mut best_y = 0.0
+        let stack = cache.stack
+        stack.clear()
+        let mut ch = cache.head[q]
+        while ch >= 0 {
+          if ch > q {
+            stack.push(ch)
+          }
+          ch = cache.next[ch]
+        }
+        while stack.length() > 0 {
+          let m = match stack.pop() {
+            Some(v) => v
+            Option::None => break
+          }
+          let d = self.nodes[m]
+          if d.layer {
+            continue
+          }
+          if !(d.fh <= 0.0) && !(d.y + d.fh <= foot + 0.5) {
+            if !(d.y == d.y) {
+              best_state = 2
+              break
+            }
+            if best_state == 1 || d.y > best_y {
+              best_state = 3
+              best_y = d.y
+            }
+          }
+          if !(d.clip && d.y + d.fh <= foot + 0.5) {
+            let mut c2 = cache.head[m]
+            while c2 >= 0 {
+              if c2 > q {
+                stack.push(c2)
+              }
+              c2 = cache.next[c2]
+            }
+          }
+        }
+        cache.state[q] = best_state
+        cache.max_y[q] = best_y
+        st = best_state
+      }
+      if st == 1 {
+        false
+      } else if st == 2 {
+        true
+      } else {
+        !(cache.max_y[q] < y - 0.5)
+      }
+    }
+    _ => self.clip_cuts_below_scan(q, y)
+  }
 }
 
 ///|

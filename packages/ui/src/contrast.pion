@@ -414,41 +414,43 @@ fn in_inst(a : FixedArray[Double], b : Int, px : Double, py : Double) -> Bool {
 }
 
 ///|
-/// How instance `j` lies over (`px`, `py`) as a ground: 0 not, 1 a colour (its fill, glass's tint, a shape's filled
-/// band: a badge's disc under its glyph, not `own`'s own) at an opacity, 2 a picture, a video or another app's view, its
-/// colours not known here.
-fn ground_kind(a : FixedArray[Double], j : Int, px : Double, py : Double, own? : Int) -> (Int, Double) {
+/// How instance `j` lies over (`px`, `py`) as a ground, encoded as a flat Double to avoid per-call tuple allocation:
+/// -1.0 not, >= 0.0 a colour (its fill, glass's tint, a shape's filled band: a badge's disc under its glyph, not `own`'s
+/// own) at that opacity, -2.0 a picture, a video or another app's view, its colours not known here.
+fn ground_kind(a : FixedArray[Double], j : Int, px : Double, py : Double, own? : Int) -> Double {
   let own = match own { Some(__mbt_v) => __mbt_v, None => -1 }
 
   let b = j * inst_size
   let kind = a[b + 5]
   if kind == 11.0 {
     if a[b + 4] == 0.0 && a[b + 11] > 0.002 && in_inst(a, b, px, py) && inst_owner(j) != own {
-      (1, a[b + 11])
+      a[b + 11]
     } else {
-      (0, 0.0)
+      -1.0
     }
   } else if kind == 0.0 {
     let o = a[b + 11]
     if o > 0.002 && in_inst(a, b, px, py) {
-      (1, o)
+      o
     } else {
-      (0, 0.0)
+      -1.0
     }
   } else if kind == 5.0 || kind == 6.0 {
     if in_inst(a, b, px, py) {
-      (1, a[b + 11] * a[b + 15])
+      // Clamp degenerate negative/NaN glass tint products to 0.0 so they never collide with sentinel codes (< 0).
+      let o = a[b + 11] * a[b + 15]
+      if o >= 0.0 { o } else { 0.0 }
     } else {
-      (0, 0.0)
+      -1.0
     }
   } else if kind == 4.0 || kind == 9.0 {
     if in_inst(a, b, px, py) {
-      (2, 1.0)
+      -2.0
     } else {
-      (0, 0.0)
+      -1.0
     }
   } else {
-    (0, 0.0)
+    -1.0
   }
 }
 
@@ -597,21 +599,22 @@ fn Ctx::ground_under(self : Ctx, k : Int, px : Double, py : Double) -> Option[(R
     }
     g = g - 1
   }
-  let seen = fn(j : Int) -> (Int, Double) {
-    let (kind, o) = ground_kind(a, j, px, py, own=own)
-    if kind == 1 && j < blur_at { (kind, o * blurred_under(a, j, blur)) } else { (kind, o) }
-  }
   // the last whole colour under it there, then what is laid over that
   let mut from = -1
   let mut j = k - 1
   while j >= 0 {
-    let (kind, o) = seen(j)
-    if kind == 2 {
+    let mut gval = ground_kind(a, j, px, py, own=own)
+    if gval < -1.5 {
       return Option::None
     }
-    if kind == 1 && o >= 0.999 {
-      from = j
-      break
+    if gval >= 0.0 {
+      if j < blur_at {
+        gval = gval * blurred_under(a, j, blur)
+      }
+      if gval >= 0.999 {
+        from = j
+        break
+      }
     }
     j = j - 1
   }
@@ -628,8 +631,11 @@ fn Ctx::ground_under(self : Ctx, k : Int, px : Double, py : Double) -> Option[(R
   }
   let beneath = [out]
   for q in (from + 1)..<k {
-    let (kind, o) = seen(q)
-    if kind == 1 {
+    let mut o = ground_kind(a, q, px, py, own=own)
+    if o >= 0.0 {
+      if q < blur_at {
+        o = o * blurred_under(a, q, blur)
+      }
       let qb = q * inst_size
       out = if a[qb + 5] == 6.0 && a[qb + 14] >= -0.5 {
         liquid_glass_ground(out, inst_rgb(a, qb), a[qb + 11], a[qb + 15], a[qb + 6])
@@ -707,8 +713,7 @@ fn Ctx::node_in(self : Ctx, i : Int, own : Int) -> Bool {
 fn Ctx::covered_after(self : Ctx, k : Int, px : Double, py : Double, own : InstBy) -> Bool {
   let a = self.inst
   for j in (k + 1)..<self.ninst {
-    let (kind, _) = ground_kind(a, j, px, py)
-    if kind != 0 && !self.by_in(inst_by(j), own) {
+    if ground_kind(a, j, px, py) != -1.0 && !self.by_in(inst_by(j), own) {
       return true
     }
   }
@@ -861,9 +866,19 @@ fn Ctx::contrast_faults_drawn(self : Ctx, marks : Double) -> Array[String] {
     Some(tree) => mbt_compat::arr_map(mbt_compat::arr_filter(tree.said_order(), fn(s) { tree.node_pressless_own(s.id) }), fn(s) { s.id })
     Option::None => []
   }
-  let tree_off_holds = fn(id : view::NodeId) {
+  let tree_off_holds = fn(id : view::NodeId) -> Bool {
+    if tree_off.is_empty() {
+      return false
+    }
     match view_app.v {
-      Some(tree) => arr_any(tree_off, fn(o) { tree.holds(o, id) })
+      Some(tree) => {
+        for o in tree_off {
+          if tree.holds(o, id) {
+            return true
+          }
+        }
+        false
+      }
       Option::None => false
     }
   }
@@ -873,9 +888,19 @@ fn Ctx::contrast_faults_drawn(self : Ctx, marks : Double) -> Array[String] {
     Some(tree) => mbt_compat::arr_map(mbt_compat::arr_filter(tree.said_order(), fn(s) { (match s.said { Some(__mbt_sp_6) if ((match __mbt_sp_6.role { .Image => true, _ => false })) => true, _ => false }) }), fn(s) { s.id })
     Option::None => []
   }
-  let tree_in_picture = fn(id : view::NodeId) {
+  let tree_in_picture = fn(id : view::NodeId) -> Bool {
+    if tree_pictured.is_empty() {
+      return false
+    }
     match view_app.v {
-      Some(tree) => arr_any(tree_pictured, fn(o) { o == id || tree.holds(o, id) })
+      Some(tree) => {
+        for o in tree_pictured {
+          if o == id || tree.holds(o, id) {
+            return true
+          }
+        }
+        false
+      }
       Option::None => false
     }
   }

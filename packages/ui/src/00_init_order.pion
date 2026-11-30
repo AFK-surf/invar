@@ -322,6 +322,9 @@ let tree_nodes_scope : mbt_compat::Ref[(Bool, Bool, Bool, Bool, Int)] = mbt_comp
 // Scoped drawn_held cache shared across consecutive read-only audits on the same frame: (enabled, tree_phys_id, held, scales)
 let tree_drawn_held_cache : mbt_compat::Ref[(Bool, Int, Array[(view::Drawn, Int, Bool)], Array[Double])] = mbt_compat::ref_new((false, 0, [], []))
 
+// Scoped lazy parent-forest cache for Ctx::clip_cuts_below during corner_faults / corners_worked_out.
+let clip_cuts_cache : mbt_compat::Ref[Option[ClipCutsCache]] = mbt_compat::ref_new(Option::None)
+
 // origin: corners.pion:569:1:46:65
 let corner_pairs_out : mbt_compat::Ref[Option[Array[String]]] = mbt_compat::ref_new(None)
 
