@@ -534,7 +534,9 @@ impl MapKey for Bool {
 
 impl MapKey for String {
   fn key_hash(self : String) -> Int {
-    mbt_hash_string(self)
+    // Fast FNV-1a over raw UTF-8 code units (internal bucket placement only;
+    // `MbtHash` / `mbt_hash` retains bit-for-bit MoonBit UTF-16 xxHash32).
+    hash_string(self)
   }
 
   fn key_eq(self : String, other : String) -> Bool {
@@ -926,28 +928,46 @@ fn table_cap_for(count : Int) -> Int {
 /// MoonBit `m.set(k, v)` / `m[k] = v`.
 pub fn OrderedMap::set[K, V](self : OrderedMap[K, V], k : K, v : V) -> Unit {
   let h = self.hash_fn(k)
-  let s = self.find_slot(k, h)
-  if s >= 0 {
-    self.evals[self.slots[s]] = v
-    return
+  let mask = self.slots.length() - 1
+  let mut ins = h & mask
+  if self.count > 0 || self.used > 0 {
+    let mut i = ins
+    let mut first_del = -1
+    while true {
+      let e = self.slots[i]
+      if e == SLOT_EMPTY {
+        ins = if first_del >= 0 { first_del } else { i }
+        break
+      }
+      if e >= 0 {
+        if self.ehash[e] == h && self.eq_fn(self.ekeys[e], k) {
+          self.evals[e] = v
+          return
+        }
+      } else if first_del < 0 {
+        first_del = i
+      }
+      i = (i + 1) & mask
+    }
   }
   if (self.used + 1) * 4 >= self.slots.length() * 3 {
     self.rebuild(table_cap_for(self.count + 1))
+    let nmask = self.slots.length() - 1
+    let mut j = h & nmask
+    while self.slots[j] >= 0 {
+      j = (j + 1) & nmask
+    }
+    ins = j
   }
   let idx = self.ekeys.length()
   self.ekeys.push(k)
   self.evals.push(v)
   self.ehash.push(h)
   self.elive.push(true)
-  let mask = self.slots.length() - 1
-  let mut j = h & mask
-  while self.slots[j] >= 0 {
-    j = (j + 1) & mask
-  }
-  if self.slots[j] == SLOT_EMPTY {
+  if self.slots[ins] == SLOT_EMPTY {
     self.used = self.used + 1
   }
-  self.slots[j] = idx
+  self.slots[ins] = idx
   self.count = self.count + 1
 }
 

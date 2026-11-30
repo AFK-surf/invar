@@ -251,11 +251,39 @@ fn OrderedSet::compact_nodes[K](self : OrderedSet[K]) -> Unit {
 /// MoonBit `s.add_and_check(k)`: inserts `k` if absent, returning `true` iff newly inserted.
 pub fn OrderedSet::add_and_check[K](self : OrderedSet[K], k : K) -> Bool {
   let h = self.hash_fn(k)
-  if self.find_bucket(k, h) >= 0 {
-    return false
+  let mask = self.buckets.length() - 1
+  let mut ins = h & mask
+  if self.size > 0 || self.used > 0 {
+    let mut i = ins
+    let mut first_del = -1
+    while true {
+      let slot = self.buckets[i]
+      if slot == SET_BUCKET_EMPTY {
+        ins = if first_del >= 0 { first_del } else { i }
+        break
+      }
+      if slot >= 0 {
+        match self.nodes[slot] {
+          Some(nd) =>
+          if nd.hash == h && self.eq_fn(nd.key, k) {
+            return false
+          }
+          None => ()
+        }
+      } else if first_del < 0 {
+        first_del = i
+      }
+      i = (i + 1) & mask
+    }
   }
   if (self.used + 1) * 4 >= self.buckets.length() * 3 {
     self.rehash(set_cap_for(self.size + 1))
+    let nmask = self.buckets.length() - 1
+    let mut j = h & nmask
+    while self.buckets[j] >= 0 {
+      j = (j + 1) & nmask
+    }
+    ins = j
   }
   let slot = match self.free_slots.pop() {
     Some(s) => s
@@ -281,15 +309,10 @@ pub fn OrderedSet::add_and_check[K](self : OrderedSet[K], k : K) -> Bool {
     }
   }
   self.nodes[slot] = Some(node)
-  let mask = self.buckets.length() - 1
-  let mut j = h & mask
-  while self.buckets[j] >= 0 {
-    j = (j + 1) & mask
-  }
-  if self.buckets[j] == SET_BUCKET_EMPTY {
+  if self.buckets[ins] == SET_BUCKET_EMPTY {
     self.used = self.used + 1
   }
-  self.buckets[j] = slot
+  self.buckets[ins] = slot
   self.size = self.size + 1
   true
 }

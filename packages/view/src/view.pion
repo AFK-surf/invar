@@ -396,6 +396,9 @@ pub struct Node {
   priv mut backs : Array[(Int, () -> Unit)]
   priv mut leave_told : Bool
   priv mut props : Array[(Int, () -> Unit)]
+  // INVAR-EXT: O(1) bitmask mirror of `props` ordinals (0..127) for Node::prop_has
+  priv mut prop_mask_lo : Int64
+  priv mut prop_mask_hi : Int64
   priv mut on_press : Option[() -> Unit]
   priv mut on_double_press : Option[() -> Unit]
   priv mut on_step : Option[(Int) -> Unit]
@@ -1486,6 +1489,8 @@ fn Tree::made(self : Tree, parent : Int, words_as_said? : Bool, loc? : String) -
       n.moved_ends = Option::None
       n.went = Option::None
       n.parent = parent
+      n.prop_mask_lo = 0L
+      n.prop_mask_hi = 0L
       n.allow_ellipsis = false
       n.cut_middle = false
       n.offset_snap = false
@@ -1665,6 +1670,8 @@ fn Tree::made(self : Tree, parent : Int, words_as_said? : Bool, loc? : String) -
         backs: [],
         leave_told: false,
         props: [],
+        prop_mask_lo: 0L,
+        prop_mask_hi: 0L,
         on_press: Option::None,
         on_double_press: Option::None,
         on_step: Option::None,
@@ -7704,6 +7711,10 @@ pub fn Tree::modal_top_lets_back(self : Tree) -> Bool {
 /// where each is among what holds it as the tree is now (as Tree::ordered makes the order the next frame draws in),
 /// whether a frame made that order since or not.
 pub fn Tree::modal_top(self : Tree) -> Option[NodeId] {
+  // INVAR-EXT: skip top_path allocation when no modal layers are registered
+  if self.modals.is_empty() {
+    return Option::None
+  }
   let mut top = -1
   let mut top_path : Array[Int] = []
   for at in self.modals {
@@ -9459,10 +9470,19 @@ fn View::bump_going(self : View) -> Unit {
 
 ///|
 /// The binding of its property `ord` (Prop::ord) stopped, where it has one: taken out first, then stopped.
+// INVAR-EXT: maintain prop_mask_lo/prop_mask_hi for O(1) Node::prop_has
 fn Node::prop_stop(self : Node, ord : Int) -> Unit {
+  if !self.prop_has(ord) {
+    return
+  }
   for i, p in self.props {
     if p.0 == ord {
       mbt_compat::arr_remove(self.props, i) |> ignore
+      if ord >= 0 && ord < 64 {
+        self.prop_mask_lo = self.prop_mask_lo & ((1L << ord) ^ -1L)
+      } else if ord >= 64 && ord < 128 {
+        self.prop_mask_hi = self.prop_mask_hi & ((1L << (ord - 64)) ^ -1L)
+      }
       (p.1)()
       return
     }
@@ -9472,18 +9492,31 @@ fn Node::prop_stop(self : Node, ord : Int) -> Unit {
 ///|
 /// What stops the binding of its property `ord` (Prop::ord) now `stop`, in the place of any it had.
 fn Node::prop_set(self : Node, ord : Int, stop : () -> Unit) -> Unit {
-  for i, p in self.props {
-    if p.0 == ord {
-      self.props[i] = (ord, stop)
-      return
+  if self.prop_has(ord) {
+    for i, p in self.props {
+      if p.0 == ord {
+        self.props[i] = (ord, stop)
+        return
+      }
     }
   }
   self.props.push((ord, stop))
+  if ord >= 0 && ord < 64 {
+    self.prop_mask_lo = self.prop_mask_lo | (1L << ord)
+  } else if ord >= 64 && ord < 128 {
+    self.prop_mask_hi = self.prop_mask_hi | (1L << (ord - 64))
+  }
 }
 
 ///|
 /// Whether its property `ord` (Prop::ord) is bound.
 fn Node::prop_has(self : Node, ord : Int) -> Bool {
+  if ord >= 0 && ord < 64 {
+    return (self.prop_mask_lo & (1L << ord)) != 0L
+  }
+  if ord >= 64 && ord < 128 {
+    return (self.prop_mask_hi & (1L << (ord - 64))) != 0L
+  }
   for p in self.props {
     if p.0 == ord {
       return true
@@ -10250,6 +10283,8 @@ fn View::let_go(self : View) -> Unit {
   if !n.props.is_empty() {
     let props = n.props
     n.props = []
+    n.prop_mask_lo = 0L
+    n.prop_mask_hi = 0L
     for p in props {
       (p.1)()
     }
@@ -10474,6 +10509,8 @@ fn View::retire_parked(self : View) -> Unit {
   if !n.props.is_empty() {
     let props = n.props.copy()
     n.props.clear()
+    n.prop_mask_lo = 0L
+    n.prop_mask_hi = 0L
     for p in props {
       (p.1)()
     }
@@ -13302,6 +13339,7 @@ fn Tree::wheelless_at(self : Tree, at : Int) -> Bool {
 ///|
 /// Whether node `at` or what holds it is leaving, said to take no press or left out of its row (View::drops: laid out
 /// nowhere), whatever a modal layer says of it.
+// INVAR-EXT: bind n once per hop without retaining self.nodes in pressless_own_at / out_at
 fn Tree::pressless_own_at(self : Tree, at : Int) -> Bool {
   let mut i = at
   while i >= 0 {
@@ -16470,6 +16508,13 @@ fn Tree::each_drawn_in_order(self : Tree, f : (Int, Content, Double, Double, Dou
   let rg = self.rows_grid
   // (what flies: a container's old copy draws what it holds fainter than itself, Tree::held_a)
   let flying = self.flights.length() > 0
+  // INVAR-EXT: hoist invariant arrays/flags and short-circuit rows_at >= 0 before grown_cut_at
+  let nodes = self.nodes
+  let order = self.order
+  let order_holder = self.order_holder
+  let order_end = self.order_end
+  let has_stickies = !self.stickies.is_empty() || !self.section_stickies.is_empty()
+  let has_reveals = !self.reveals.is_empty()
   let mut rows_at = -1
   let mut i = 0
   while i < len {
@@ -16479,15 +16524,16 @@ fn Tree::each_drawn_in_order(self : Tree, f : (Int, Content, Double, Double, Dou
     }
     // (each read and written unchecked: `i` within the order (above), the order's three arrays as long as it, each
     // node it names one of the tree's, what holds it before it in the order, the walk's room fitted to `len`)
-    let n = self.nodes[self.order[i]]
-    let h = self.order_holder[i]
+    let node_at = order[i]
+    let n = nodes[node_at]
+    let h = order_holder[i]
     // (left out: it and all it holds, the order's run of them passed over at once)
     if n.out || (inputs_only && n.inputs_in == 0) {
-      i = self.order_end[i]
+      i = order_end[i]
       continue
     }
-    if passing && h > 0 && nd[i] >= self.order_end[i] {
-      i = self.order_end[i]
+    if passing && h > 0 && nd[i] >= order_end[i] {
+      i = order_end[i]
       continue
     }
     // (where it is in what holds it, drawn as big as that is; its own scale about its point: its origin drawn in as far
@@ -16532,9 +16578,9 @@ fn Tree::each_drawn_in_order(self : Tree, f : (Int, Content, Double, Double, Dou
       let bs = ws[h]
       x = wx[h] + bs * x
       y = wy[h] + bs * y
-      a = wa[h] * a * (if flying { self.held_a(self.order[h]) } else { 1.0 })
+      a = wa[h] * a * (if flying { self.held_a(order[h]) } else { 1.0 })
       // (what flies apart from an old copy that holds it drawn nowhere in it: View::flies_apart)
-      if flying && self.apart_hidden(self.order[i]) {
+      if flying && self.apart_hidden(node_at) {
         a = 0.0
       }
       s = bs * s
@@ -16542,7 +16588,7 @@ fn Tree::each_drawn_in_order(self : Tree, f : (Int, Content, Double, Double, Dou
       ly = uy[h] + ly
       // (a mark over what flies: at its own size by its nearest corner, going as the way goes: Tree::mark_on_flight)
       if n.flight_mark {
-        match self.mark_on_flight(self.order[i], fn(o) { (wx[o], wy[o], ws[o]) }) {
+        match self.mark_on_flight(node_at, fn(o) { (wx[o], wy[o], ws[o]) }) {
           Some((mx, my, ms, ma)) => {
             x = mx
             y = my
@@ -16563,14 +16609,14 @@ fn Tree::each_drawn_in_order(self : Tree, f : (Int, Content, Double, Double, Dou
         } else {
           n.grid_put = 0.0
         }
-      } else if (n.flip_in.2 != 1.0 || self.grown_cut_at(self.order[i]) > 0.0) && rows_at >= 0 {
+      } else if rows_at >= 0 && (n.flip_in.2 != 1.0 || self.grown_cut_at(node_at) > 0.0) {
         // (grown from its top on its block's way (flip_in's), or cut as tall as that way has it (Tree::grown_cut_of):
         // where that way has it, its row's put on the grid taken back, so that its foot, which the way holds where it
         // is, is not seen to shake by half a pixel as its row is put on the grid frame by frame against its growth)
         // (never over the top of what cuts it as it is drawn, its row's or one in it: cut there as it opens)
-        let (r, cut) = self.grid_row_of(self.order[i], rows_at, wy)
+        let (r, cut) = self.grid_row_of(node_at, rows_at, wy)
         if r >= 0 {
-          y = dmax(y - self.nodes[r].grid_put, dmin(y, cut))
+          y = dmax(y - nodes[r].grid_put, dmin(y, cut))
         }
       }
     }
@@ -16588,8 +16634,8 @@ fn Tree::each_drawn_in_order(self : Tree, f : (Int, Content, Double, Double, Dou
       None => if n.share_stays && self.stays_hidden(n) { a = 0.0 }
     }
     // (held at a top as what scrolls it moves: View::sticky / View::sticky_section; none said, nothing looked at)
-    if !self.stickies.is_empty() || !self.section_stickies.is_empty() {
-      let dy = self.sticky_dy_at(i, self.order[i], n, y, s, fn(k) { wy[k] }, fn(k) { ws[k] })
+    if has_stickies {
+      let dy = self.sticky_dy_at(i, node_at, n, y, s, fn(k) { wy[k] }, fn(k) { ws[k] })
       if dy != 0.0 {
         y = y + dy
         ly = ly + dy
@@ -16597,7 +16643,7 @@ fn Tree::each_drawn_in_order(self : Tree, f : (Int, Content, Double, Double, Dou
     }
     // (what reveals what it holds, its reveal not yet begun (a face still on its way to it): none of it seen, it
     // and all it holds, as the paint draws none of it: View::spatial_reveal)
-    if !self.reveals.is_empty() && self.reveal_waits(self.order[i], n.gen) {
+    if has_reveals && self.reveal_waits(node_at, n.gen) {
       a = 0.0
     }
     { wx[i] = x }
@@ -16785,9 +16831,8 @@ fn Walk::fit(self : Walk, len : Int) -> Unit {
 
 ///|
 /// A node's content unfolded where the window draws it, as big as it is drawn.
-// INVAR-EXT: single-pass Drawn construction (avoids double Drawn alloc/RC in drawn and drawn_held)
-fn Tree::unfolded_with(
-  self : Tree,
+// INVAR-EXT: single-pass Drawn construction with direct turn parameters (avoids redundant alive_id + grown_cut_of in drawn/drawn_held)
+fn unfolded_with_turn(
   c : Content,
   x : Double,
   y : Double,
@@ -16796,13 +16841,9 @@ fn Tree::unfolded_with(
   h : Double,
   radius : Double,
   corners : Option[(Double, Double, Double, Double)],
+  turn : Double,
+  turn_drawn : Bool,
 ) -> Drawn {
-  let (turn, turn_drawn) = if self.alive_id(c.id) {
-    let n = self.nodes[c.id.at]
-    (n.look.turn, n.look.turn_drawn)
-  } else {
-    (c.turn, c.turn_drawn)
-  }
   Drawn::{
     id: c.id,
     x: x,
@@ -16857,6 +16898,26 @@ fn Tree::unfolded_with(
   }
 }
 
+fn Tree::unfolded_with(
+  self : Tree,
+  c : Content,
+  x : Double,
+  y : Double,
+  a : Double,
+  s : Double,
+  h : Double,
+  radius : Double,
+  corners : Option[(Double, Double, Double, Double)],
+) -> Drawn {
+  let (turn, turn_drawn) = if self.alive_id(c.id) {
+    let n = self.nodes[c.id.at]
+    (n.look.turn, n.look.turn_drawn)
+  } else {
+    (c.turn, c.turn_drawn)
+  }
+  unfolded_with_turn(c, x, y, a, s, h, radius, corners, turn, turn_drawn)
+}
+
 ///|
 // INVAR-EXT: unfold live turn/turn_drawn and blur onto Drawn
 fn Tree::unfolded(self : Tree, c : Content, x : Double, y : Double, a : Double, s : Double) -> Drawn {
@@ -16867,12 +16928,17 @@ fn Tree::unfolded(self : Tree, c : Content, x : Double, y : Double, a : Double, 
 /// The scene unfolded, in order (a new array: for a test, or a host taking the window whole).
 pub fn Tree::drawn(self : Tree) -> Array[Drawn] {
   let out = []
+  let nodes = self.nodes
   // (a leaf grown in a block of a page's list on that block's way as tall as it is cut, as much of it as is seen:
   // Tree::grown_cut_of)
   self.each_drawn_scaled(fn(c, x, y, a, s) {
-    let cut = self.grown_cut_of(c.id)
+    let n = nodes[c.id.at]
+    let alive = n.live && n.gen == c.id.gen
+    let cut = if alive && n.flip_in.1 > 0.0 { self.grown_cut_at(c.id.at) } else { 0.0 }
     let dh = if cut > 0.0 { dmax(0.0, c.h - cut) * s } else { c.h * s }
-    out.push(self.unfolded_with(c, x, y, a, s, dh, c.radius, c.corners))
+    let turn = if alive { n.look.turn } else { c.turn }
+    let turn_drawn = if alive { n.look.turn_drawn } else { c.turn_drawn }
+    out.push(unfolded_with_turn(c, x, y, a, s, dh, c.radius, c.corners, turn, turn_drawn))
   })
   out
 }
@@ -16907,18 +16973,24 @@ pub fn Tree::drawn_held(self : Tree, scales? : Array[Double], cull? : (Double, D
     Some(r) => r
     Option::None => (0.0, 0.0, 0.0, 0.0)
   }
+  let nodes = self.nodes
+  let order_holder = self.order_holder
   self.each_drawn_in_order(fn(i, c, x, y, a, s, _, _) {
-    let mut h = self.order_holder[i]
+    let mut h = order_holder[i]
     while h >= 0 && at_out[h] < 0 {
-      h = self.order_holder[h]
+      h = order_holder[h]
     }
-    let cut = self.grown_cut_of(c.id)
+    let n = nodes[c.id.at]
+    let alive = n.live && n.gen == c.id.gen
+    let cut = if alive && n.flip_in.1 > 0.0 { self.grown_cut_at(c.id.at) } else { 0.0 }
     let dh = if cut > 0.0 { dmax(0.0, c.h - cut) * s } else { c.h * s }
     let corners = match c.corners {
       Some(k) => if s == 1.0 { c.corners } else { Some((k.0 * s, k.1 * s, k.2 * s, k.3 * s)) }
       Option::None => Option::None
     }
-    let d = self.unfolded_with(c, x, y, a, s, dh, c.radius * s, corners)
+    let turn = if alive { n.look.turn } else { c.turn }
+    let turn_drawn = if alive { n.look.turn_drawn } else { c.turn_drawn }
+    let d = unfolded_with_turn(c, x, y, a, s, dh, c.radius * s, corners, turn, turn_drawn)
     if culling {
       let mut ch = self.order_holder[i]
       while ch >= 0 && !clip_set[ch] {
@@ -17988,19 +18060,46 @@ pub fn Tree::lives(self : Tree, id : NodeId) -> Bool {
 /// Whether what node `id` holds may be read out and acted on as a screen reader asks, as the tree is now (its bindings
 /// marked worked out first): it lives, no modal layer it is not in is over it, neither it nor what holds it is kept
 /// from what is read out (View::hides). What an old view hosted in it says, read so.
+// INVAR-EXT: single-pass ancestor walk fusing held_from_root, allows, out_at, and said_hidden/left_at/bones
 pub fn Tree::reads_out(self : Tree, id : NodeId) -> Bool {
   self.pull()
-  // (left out of its row, or held by what is: nothing of it read out, Tree::out_at)
-  if !self.alive_id(id) || !self.held_from_root(id.at) || !self.allows(id) || self.out_at(id.at) {
+  if !self.alive_id(id) {
     return false
   }
+  let under = self.held_under_now()
+  let modal_at = match self.modal_top() {
+    Some(m) => m.at
+    Option::None => -1
+  }
   let mut i = id.at
+  let mut top = -1
+  let mut in_modal = false
   while i >= 0 {
-    // (nor leaving, nor in its bones: View::bones)
-    if self.nodes[i].said_hidden || self.nodes[i].left_at >= 0.0 || self.nodes[i].bones != 0L {
+    if self.nodes[i].out || self.nodes[i].said_hidden || self.nodes[i].left_at >= 0.0 || self.nodes[i].bones != 0L {
       return false
     }
+    if i == modal_at {
+      in_modal = true
+    }
+    if i == 0 {
+      break
+    }
+    if !self.nodes[i].slot {
+      top = i
+    }
     i = self.nodes[i].parent
+  }
+  if i != 0 {
+    return false
+  }
+  if under > -2 || (modal_at >= 0 && !in_modal) {
+    let st = if top < 0 { -1 } else if self.nodes[top].over_all { 2147483647 } else { self.nodes[top].stack }
+    if under > -2 && st <= under {
+      return false
+    }
+    if modal_at >= 0 && !in_modal && st <= self.stack_at(modal_at) {
+      return false
+    }
   }
   true
 }
