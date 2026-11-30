@@ -24,18 +24,21 @@ pub fn Tester::unseen_press_faults(self : Tester) -> Array[String] {
   guard view_tree() is Some(tree) else { return [] }
   let now = self.fake.time
   let window = c.width * c.height
-  let drawn = tree.drawn()
   // (each faded all the way out that does something pressed and takes it now, with its box in the window)
   let unseen : Array[(view::NodeId, Double, Double, Double, Double)] = []
-  for d in drawn {
-    if d.alpha <= unseen_alpha &&
-    d.w >= 1.0 &&
-    d.h >= 1.0 &&
-    tree.presses_do(d.id) &&
-    tree.takes_presses(d.id) &&
-    !tree.on_way_at(d.id.at, now) {
-      unseen.push((d.id, d.x, d.y, d.w, d.h))
+  tree.each_drawn_scaled(fn(content, x, y, a, s) {
+    if a <= unseen_alpha && content.w * s >= 1.0 {
+      let dh = view_content_dh(tree, content, s)
+      if dh >= 1.0 &&
+      tree.presses_do(content.id) &&
+      tree.takes_presses(content.id) &&
+      !tree.on_way_at(content.id.at, now) {
+        unseen.push((content.id, x, y, content.w * s, dh))
+      }
     }
+  })
+  if unseen.is_empty() {
+    return []
   }
   let out : Array[String] = []
   for u in unseen {
@@ -48,14 +51,18 @@ pub fn Tester::unseen_press_faults(self : Tester) -> Array[String] {
     // a pane holding half the window or more is that pane's wait)
     let mut faded = w * h
     let mut said = ""
-    for d in drawn {
-      if d.alpha <= unseen_alpha && d.w * d.h > faded && tree.holds(d.id, id) {
-        faded = d.w * d.h
+    tree.each_drawn_scaled(fn(d, _, _, da, ds) {
+      if da <= unseen_alpha {
+        let dw = d.w * ds
+        let dh = view_content_dh(tree, d, ds)
+        if dw * dh > faded && tree.holds(d.id, id) {
+          faded = dw * dh
+        }
       }
       if d.words != "" && said == "" && tree.holds(id, d.id) {
         said = d.words
       }
-    }
+    })
     if faded * 2.0 >= window {
       continue
     }

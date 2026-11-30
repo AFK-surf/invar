@@ -369,24 +369,38 @@ fn inst_rgb(a : FixedArray[Double], b : Int) -> Rgb {
 /// (40-51), where it has one. A point in a clip's rect but past its rounded corner is not cut to: a picture flying in a
 /// frame rounded round it covers nothing there.
 fn in_inst_clip(a : FixedArray[Double], b : Int, px : Double, py : Double) -> Bool {
+  if px < a[b + 16] || px > a[b + 18] || py < a[b + 17] || py > a[b + 19] {
+    return false
+  }
+  if !inst_in_round(a, b + 16, b + 24, px, py) {
+    return false
+  }
   let outer = a[b + 44] > 0.0 || a[b + 45] > 0.0 || a[b + 46] > 0.0 || a[b + 47] > 0.0
-  px >= a[b + 16] &&
-  px <= a[b + 18] &&
-  py >= a[b + 17] &&
-  py <= a[b + 19] &&
-  inst_in_round(a, b + 16, b + 24, px, py) &&
-  (!outer || inst_in_round(a, b + 40, b + 44, px, py))
+  !outer || inst_in_round(a, b + 40, b + 44, px, py)
 }
 
 ///|
 /// Whether (`px`, `py`) is within the rounded rect x0 y0 x1 y1 at `at` of instance numbers `a`, its corners' radii at
 /// `radii` and their smoothness the four after them, as the renderers cut it (sd_clip).
 fn inst_in_round(a : FixedArray[Double], at : Int, radii : Int, px : Double, py : Double) -> Bool {
-  let r = (a[radii], a[radii + 1], a[radii + 2], a[radii + 3])
-  if r.0 <= 0.0 && r.1 <= 0.0 && r.2 <= 0.0 && r.3 <= 0.0 {
+  let r0 = a[radii]
+  let r1 = a[radii + 1]
+  let r2 = a[radii + 2]
+  let r3 = a[radii + 3]
+  if r0 <= 0.0 && r1 <= 0.0 && r2 <= 0.0 && r3 <= 0.0 {
     return true
   }
-  paint::sd_clip(px, py, a[at], a[at + 1], a[at + 2], a[at + 3], r, (a[radii + 4], a[radii + 5], a[radii + 6], a[radii + 7])) <=
+  let x0 = a[at]
+  let y0 = a[at + 1]
+  let x1 = a[at + 2]
+  let y1 = a[at + 3]
+  let rm = dmax(dmax(r0, r1), dmax(r2, r3))
+  let margin = rm * 1.75
+  if px >= x0 && px <= x1 && py >= y0 && py <= y1 &&
+    ((px >= x0 + margin && px <= x1 - margin) || (py >= y0 + margin && py <= y1 - margin)) {
+    return true
+  }
+  paint::sd_clip(px, py, x0, y0, x1, y1, (r0, r1, r2, r3), (a[radii + 4], a[radii + 5], a[radii + 6], a[radii + 7])) <=
   0.0
 }
 
@@ -401,8 +415,8 @@ fn in_inst(a : FixedArray[Double], b : Int, px : Double, py : Double) -> Bool {
   if px < x || py < y || px > x + w || py > y + h || !in_inst_clip(a, b, px, py) {
     return false
   }
-  let hw = w / 2.0
-  let hh = h / 2.0
+  let hw = w * 0.5
+  let hh = h * 0.5
   let dx = px - (x + hw)
   let dy = py - (y + hh)
   let r = if dy < 0.0 {
@@ -410,7 +424,42 @@ fn in_inst(a : FixedArray[Double], b : Int, px : Double, py : Double) -> Bool {
   } else {
     if dx < 0.0 { a[b + 39] } else { a[b + 38] }
   }
-  r <= 0.0 || paint::sd_box(dx, dy, hw, hh, r) <= 0.0
+  if r <= 0.0 {
+    return true
+  }
+  let margin = r * 1.75
+  if dx.abs() <= hw - margin || dy.abs() <= hh - margin {
+    return true
+  }
+  paint::sd_box(dx, dy, hw, hh, r) <= 0.0
+}
+
+///|
+/// Fast non-optional inner helper for `ground_kind` avoiding per-iteration `Option[Int]` boxing in `ground_under`.
+fn ground_kind_own(a : FixedArray[Double], j : Int, px : Double, py : Double, own : Int) -> Double {
+  let b = j * inst_size
+  let kind = a[b + 5]
+  if kind == 0.0 {
+    let o = a[b + 11]
+    if o > 0.002 && in_inst(a, b, px, py) { o } else { -1.0 }
+  } else if kind == 5.0 || kind == 6.0 {
+    if in_inst(a, b, px, py) {
+      let o = a[b + 11] * a[b + 15]
+      if o >= 0.0 { o } else { 0.0 }
+    } else {
+      -1.0
+    }
+  } else if kind == 11.0 {
+    if a[b + 4] == 0.0 && a[b + 11] > 0.002 && in_inst(a, b, px, py) && inst_owner(j) != own {
+      a[b + 11]
+    } else {
+      -1.0
+    }
+  } else if kind == 4.0 || kind == 9.0 {
+    if in_inst(a, b, px, py) { -2.0 } else { -1.0 }
+  } else {
+    -1.0
+  }
 }
 
 ///|
@@ -419,39 +468,7 @@ fn in_inst(a : FixedArray[Double], b : Int, px : Double, py : Double) -> Bool {
 /// own) at that opacity, -2.0 a picture, a video or another app's view, its colours not known here.
 fn ground_kind(a : FixedArray[Double], j : Int, px : Double, py : Double, own? : Int) -> Double {
   let own = match own { Some(__mbt_v) => __mbt_v, None => -1 }
-
-  let b = j * inst_size
-  let kind = a[b + 5]
-  if kind == 11.0 {
-    if a[b + 4] == 0.0 && a[b + 11] > 0.002 && in_inst(a, b, px, py) && inst_owner(j) != own {
-      a[b + 11]
-    } else {
-      -1.0
-    }
-  } else if kind == 0.0 {
-    let o = a[b + 11]
-    if o > 0.002 && in_inst(a, b, px, py) {
-      o
-    } else {
-      -1.0
-    }
-  } else if kind == 5.0 || kind == 6.0 {
-    if in_inst(a, b, px, py) {
-      // Clamp degenerate negative/NaN glass tint products to 0.0 so they never collide with sentinel codes (< 0).
-      let o = a[b + 11] * a[b + 15]
-      if o >= 0.0 { o } else { 0.0 }
-    } else {
-      -1.0
-    }
-  } else if kind == 4.0 || kind == 9.0 {
-    if in_inst(a, b, px, py) {
-      -2.0
-    } else {
-      -1.0
-    }
-  } else {
-    -1.0
-  }
+  ground_kind_own(a, j, px, py, own)
 }
 
 ///|
@@ -580,34 +597,34 @@ fn blurred_under(a : FixedArray[Double], j : Int, blur : Double) -> Double {
 fn Ctx::ground_under(self : Ctx, k : Int, px : Double, py : Double) -> Option[(Rgb, Array[Rgb])] {
   let a = self.inst
   let own = inst_owner(k)
-  // the topmost glass under it there that blurs what it lies over, and how far (blurred_under): what is drawn under that
-  // glass narrower than its blur is spread out under it, not seen whole at this one point
+  // Single downward pass finds the topmost glass blur_at, stops at the last opaque layer `from` (or picture -> None),
+  // and records translucent hits above `from` so compositing never rescans 0..<k.
+  let mut saw_glass = false
   let mut blur_at = -1
   let mut blur = 0.0
-  let mut g = k - 1
-  while g >= 0 {
-    let gb = g * inst_size
-    let gk = a[gb + 5]
-    if (gk == 5.0 || gk == 6.0) && in_inst(a, gb, px, py) {
-      // (kind 5's blur said negative when contained, kind 6's negative a droplet's or a lens's, which blur nothing)
-      let v = if gk == 5.0 { a[gb + 7].abs() } else { a[gb + 7] }
-      if v > 0.0 {
-        blur_at = g
-        blur = v
-      }
-      break
-    }
-    g = g - 1
-  }
-  // the last whole colour under it there, then what is laid over that
   let mut from = -1
+  let hits_q : Array[Int] = []
+  let hits_o : Array[Double] = []
   let mut j = k - 1
   while j >= 0 {
-    let mut gval = ground_kind(a, j, px, py, own=own)
+    let mut gval = ground_kind_own(a, j, px, py, own)
     if gval < -1.5 {
       return Option::None
     }
     if gval >= 0.0 {
+      if !saw_glass {
+        let jb = j * inst_size
+        let jk = a[jb + 5]
+        if jk == 5.0 || jk == 6.0 {
+          saw_glass = true
+          // (kind 5's blur said negative when contained, kind 6's negative a droplet's or a lens's, which blur nothing)
+          let v = if jk == 5.0 { a[jb + 7].abs() } else { a[jb + 7] }
+          if v > 0.0 {
+            blur_at = j
+            blur = v
+          }
+        }
+      }
       if j < blur_at {
         gval = gval * blurred_under(a, j, blur)
       }
@@ -615,6 +632,8 @@ fn Ctx::ground_under(self : Ctx, k : Int, px : Double, py : Double) -> Option[(R
         from = j
         break
       }
+      hits_q.push(j)
+      hits_o.push(gval)
     }
     j = j - 1
   }
@@ -630,20 +649,18 @@ fn Ctx::ground_under(self : Ctx, k : Int, px : Double, py : Double) -> Option[(R
     }
   }
   let beneath = [out]
-  for q in (from + 1)..<k {
-    let mut o = ground_kind(a, q, px, py, own=own)
-    if o >= 0.0 {
-      if q < blur_at {
-        o = o * blurred_under(a, q, blur)
-      }
-      let qb = q * inst_size
-      out = if a[qb + 5] == 6.0 && a[qb + 14] >= -0.5 {
-        liquid_glass_ground(out, inst_rgb(a, qb), a[qb + 11], a[qb + 15], a[qb + 6])
-      } else {
-        Rgb::laid(out, inst_rgb(a, qb), o)
-      }
-      beneath.push(out)
+  let mut hi = hits_q.length() - 1
+  while hi >= 0 {
+    let q = hits_q[hi]
+    let o = hits_o[hi]
+    let qb = q * inst_size
+    out = if a[qb + 5] == 6.0 && a[qb + 14] >= -0.5 {
+      liquid_glass_ground(out, inst_rgb(a, qb), a[qb + 11], a[qb + 15], a[qb + 6])
+    } else {
+      Rgb::laid(out, inst_rgb(a, qb), o)
     }
+    beneath.push(out)
+    hi = hi - 1
   }
   Some((out, beneath))
 }
@@ -708,12 +725,101 @@ fn Ctx::node_in(self : Ctx, i : Int, own : Int) -> Bool {
 }
 
 ///|
+/// Indexed twin of `ground_under` that scans only pre-filtered ground instances `ground_idx[0..<gpos]` (all `< k`).
+fn Ctx::ground_under_indexed(self : Ctx, k : Int, px : Double, py : Double, ground_idx : Array[Int], gpos : Int, need_beneath : Bool) -> Option[(Rgb, Array[Rgb])] {
+  let a = self.inst
+  let own = inst_owner(k)
+  let mut saw_glass = false
+  let mut blur_at = -1
+  let mut blur = 0.0
+  let mut from = -1
+  let hits_q : Array[Int] = []
+  let hits_o : Array[Double] = []
+  let mut gi = gpos - 1
+  while gi >= 0 {
+    let j = ground_idx[gi]
+    let mut gval = ground_kind_own(a, j, px, py, own)
+    if gval < -1.5 {
+      return Option::None
+    }
+    if gval >= 0.0 {
+      if !saw_glass {
+        let jb = j * inst_size
+        let jk = a[jb + 5]
+        if jk == 5.0 || jk == 6.0 {
+          saw_glass = true
+          let v = if jk == 5.0 { a[jb + 7].abs() } else { a[jb + 7] }
+          if v > 0.0 {
+            blur_at = j
+            blur = v
+          }
+        }
+      }
+      if j < blur_at {
+        gval = gval * blurred_under(a, j, blur)
+      }
+      if gval >= 0.999 {
+        from = j
+        break
+      }
+      hits_q.push(j)
+      hits_o.push(gval)
+    }
+    gi = gi - 1
+  }
+  let t = if self.narrow { self.theme_narrow.unwrap_or(self.theme_wide) } else { self.theme_wide }
+  let mut out = if from >= 0 {
+    inst_rgb(a, from * inst_size)
+  } else {
+    let v = t.bg
+    Rgb::{
+      r: ((v >> 24) & 0xFFL).to_double() / 255.0,
+      g: ((v >> 16) & 0xFFL).to_double() / 255.0,
+      b: ((v >> 8) & 0xFFL).to_double() / 255.0,
+    }
+  }
+  let beneath : Array[Rgb] = if need_beneath { [out] } else { [] }
+  let mut hi = hits_q.length() - 1
+  while hi >= 0 {
+    let q = hits_q[hi]
+    let o = hits_o[hi]
+    let qb = q * inst_size
+    out = if a[qb + 5] == 6.0 && a[qb + 14] >= -0.5 {
+      liquid_glass_ground(out, inst_rgb(a, qb), a[qb + 11], a[qb + 15], a[qb + 6])
+    } else {
+      Rgb::laid(out, inst_rgb(a, qb), o)
+    }
+    if need_beneath {
+      beneath.push(out)
+    }
+    hi = hi - 1
+  }
+  Some((out, beneath))
+}
+
+///|
+/// Indexed twin of `covered_after` scanning only pre-filtered ground instances `ground_idx[after_start..]`.
+fn Ctx::covered_after_indexed(self : Ctx, px : Double, py : Double, own : InstBy, ground_idx : Array[Int], after_start : Int) -> Bool {
+  let a = self.inst
+  let mut gi = after_start
+  let glen = ground_idx.length()
+  while gi < glen {
+    let j = ground_idx[gi]
+    if ground_kind_own(a, j, px, py, -1) != -1.0 && !self.by_in(inst_by(j), own) {
+      return true
+    }
+    gi = gi + 1
+  }
+  false
+}
+
+///|
 /// Whether something drawn after instance `k`, not by `own` nor what is in it, lies over (`px`, `py`): what `k`
 /// draws there is covered (a dialog's scrim over the page, a bar's glass over a list).
 fn Ctx::covered_after(self : Ctx, k : Int, px : Double, py : Double, own : InstBy) -> Bool {
   let a = self.inst
   for j in (k + 1)..<self.ninst {
-    if ground_kind(a, j, px, py) != -1.0 && !self.by_in(inst_by(j), own) {
+    if ground_kind_own(a, j, px, py, -1) != -1.0 && !self.by_in(inst_by(j), own) {
       return true
     }
   }
@@ -859,12 +965,22 @@ fn Ctx::contrast_faults_drawn(self : Ctx, marks : Double) -> Array[String] {
   // view_host.pion); its shapes at their strongest piece, as an old view's icon or line)
   let tree_lines : mbt_compat::OrderedMap[(view::NodeId, Int), (Double, String)] = mbt_compat::ordered_map_new_pair()
   let tree_order : Array[(view::NodeId, Int)] = []
-  // (what a node of the window's tree said disabled holds, as an old view's in a widget said disabled: asked nothing;
-  // its own presses off, under a modal layer as well (a send with nothing to send behind a menu opened over it), not
-  // what is only a modal layer's taking them from it)
-  let tree_off : Array[view::NodeId] = match view_app.v {
-    Some(tree) => mbt_compat::arr_map(mbt_compat::arr_filter(tree.said_order(), fn(s) { tree.node_pressless_own(s.id) }), fn(s) { s.id })
-    Option::None => []
+  // Collect both tree_off and tree_pictured in a single tree.said_order() pass.
+  let tree_off : Array[view::NodeId] = []
+  let tree_pictured : Array[view::NodeId] = []
+  match view_app.v {
+    Some(tree) => {
+      for s in tree.said_order() {
+        if tree.node_pressless_own(s.id) {
+          tree_off.push(s.id)
+        }
+        match s.said {
+          Some(__mbt_sp_6) if (match __mbt_sp_6.role { .Image => true, _ => false }) => tree_pictured.push(s.id)
+          _ => ()
+        }
+      }
+    }
+    Option::None => ()
   }
   let tree_off_holds = fn(id : view::NodeId) -> Bool {
     if tree_off.is_empty() {
@@ -882,12 +998,6 @@ fn Ctx::contrast_faults_drawn(self : Ctx, marks : Double) -> Array[String] {
       Option::None => false
     }
   }
-  // (what a node of the window's tree said to be a picture holds (Role Image: a drawing of something else, its inks its
-  // own), as an old view's in a box said so: asked nothing)
-  let tree_pictured : Array[view::NodeId] = match view_app.v {
-    Some(tree) => mbt_compat::arr_map(mbt_compat::arr_filter(tree.said_order(), fn(s) { (match s.said { Some(__mbt_sp_6) if ((match __mbt_sp_6.role { .Image => true, _ => false })) => true, _ => false }) }), fn(s) { s.id })
-    Option::None => []
-  }
   let tree_in_picture = fn(id : view::NodeId) -> Bool {
     if tree_pictured.is_empty() {
       return false
@@ -904,7 +1014,35 @@ fn Ctx::contrast_faults_drawn(self : Ctx, marks : Double) -> Array[String] {
       Option::None => false
     }
   }
+  // Pre-filter candidate ground instances once (skips all ~80-90% glyph/line instances in ground_under & covered_after).
+  let ground_idx : Array[Int] = []
+  for j in 0..<self.ninst {
+    let jb = j * inst_size
+    let jk = a[jb + 5]
+    if (jk == 0.0 && a[jb + 11] > 0.002) ||
+    jk == 5.0 ||
+    jk == 6.0 ||
+    (jk == 11.0 && a[jb + 4] == 0.0 && a[jb + 11] > 0.002) ||
+    jk == 4.0 ||
+    jk == 9.0 {
+      ground_idx.push(j)
+    }
+  }
+  let mut gpos = 0
+  let glen = ground_idx.length()
+  // Cache consecutive glyph lookups for the same tree node id (avoids repeated tree.drawn_of -> unfolded_with_turn per glyph).
+  let mut last_words_at = -1
+  let mut last_words_gen = -1
+  let mut last_words_size = 15.0
+  let mut last_words_weight = 400
+  let mut last_pic_at = -1
+  let mut last_pic_gen = -1
+  let mut last_pic_val = false
   for k in 0..<self.ninst {
+    while gpos < glen && ground_idx[gpos] < k {
+      gpos = gpos + 1
+    }
+    let after_start = if gpos < glen && ground_idx[gpos] == k { gpos + 1 } else { gpos }
     let b = k * inst_size
     match inst_by(k) {
       InstBy::Node(id) => {
@@ -918,35 +1056,45 @@ fn Ctx::contrast_faults_drawn(self : Ctx, marks : Double) -> Array[String] {
         if !is_words && mark == 0 {
           continue
         }
+        // Adaptive-ink icons/glyphs (slot 23 > 0 on glyph/shape instances) invert dynamically against backdrop luminance in the GPU shader.
+        if (kind == 1.0 || kind == 11.0) && b + 23 < a.length() && a[b + 23] > 0.0 {
+          continue
+        }
         if tree_off_holds(id) || tree_in_picture(id) {
           continue
         }
         // (a picture in its own colours (View::picture: a maker's mark, a logo), its owner's, as an old view's own_colours
         // are: asked nothing)
-        if !is_words &&
-        (match view_app.v {
-          Some(tree) => mbt_compat::opt_map(tree.drawn_of(id), fn(d) { d.picture is Some(_) }).unwrap_or(false)
-          Option::None => false
-        }) {
-          continue
+        if !is_words {
+          let is_pic = if id.at == last_pic_at && id.gen == last_pic_gen {
+            last_pic_val
+          } else {
+            let v = match view_app.v {
+              Some(tree) => mbt_compat::opt_map(tree.drawn_of(id), fn(d) { d.picture is Some(_) }).unwrap_or(false)
+              Option::None => false
+            }
+            last_pic_at = id.at
+            last_pic_gen = id.gen
+            last_pic_val = v
+            v
+          }
+          if is_pic {
+            continue
+          }
         }
         let px = a[b] + a[b + 2] / 2.0
         let py = a[b + 1] + a[b + 3] / 2.0
         if px < 0.0 || py < 0.0 || px > self.window_w || py > self.window_h || !in_inst_clip(a, b, px, py) {
           continue
         }
-        let (ground, beneath) = match self.ground_under(k, px, py) {
+        let (ground, beneath) = match self.ground_under_indexed(k, px, py, ground_idx, gpos, !is_words) {
           Some(g) => g
           Option::None => continue
         }
-        if self.covered_after(k, px, py, InstBy::Node(id)) {
+        if self.covered_after_indexed(px, py, InstBy::Node(id), ground_idx, after_start) {
           continue
         }
         let ink = inst_rgb(a, b)
-        // Adaptive-ink icons/glyphs (slot 23 > 0 on glyph/shape instances) invert dynamically against backdrop luminance in the GPU shader.
-        if (kind == 1.0 || kind == 11.0) && b + 23 < a.length() && a[b + 23] > 0.0 {
-          continue
-        }
         let shown = Rgb::laid(ground, ink, a[b + 11])
         // (a cut through to a ground under it, or that ground's own colour; words are never that)
         if !is_words &&
@@ -954,23 +1102,35 @@ fn Ctx::contrast_faults_drawn(self : Ctx, marks : Double) -> Array[String] {
           continue
         }
         let r = contrast_of(shown, ground)
-        let (what, least) = if is_words {
-          // (as its words are set: how big, how heavy)
-          let k = match view_app.v {
-            Some(tree) =>
-            match tree.drawn_of(id) {
-              Some(d) => d.words_look
+        let least = if is_words {
+          if id.at != last_words_at || id.gen != last_words_gen {
+            let lk = match view_app.v {
+              Some(tree) =>
+              match tree.drawn_of(id) {
+                Some(d) => d.words_look
+                Option::None => view::words_plain
+              }
               Option::None => view::words_plain
             }
-            Option::None => view::words_plain
+            last_words_at = id.at
+            last_words_gen = id.gen
+            last_words_size = lk.size
+            last_words_weight = lk.weight
           }
-          ("words \"\{self.by_said(InstBy::Node(id))}\" \{mbt_compat::double_to_string(k.size)}/\{k.weight}", contrast_words_least(k.size, k.weight))
+          contrast_words_least(last_words_size, last_words_weight)
         } else if mark == 1 {
-          ("icon", contrast_icon_least)
+          contrast_icon_least
         } else {
-          ("line", marks)
+          marks
         }
         let said = if r < least - 0.005 {
+          let what = if is_words {
+            "words \"\{self.by_said(InstBy::Node(id))}\" \{mbt_compat::double_to_string(last_words_size)}/\{last_words_weight}"
+          } else if mark == 1 {
+            "icon"
+          } else {
+            "line"
+          }
           "\{what} (a node of the window's tree's)" +
           tree_source_said(id, paren=true) +
           ": " +
@@ -1030,11 +1190,11 @@ fn Ctx::contrast_faults_drawn(self : Ctx, marks : Double) -> Array[String] {
       continue
     }
     if is_line {
-      let (ground, beneath) = match self.ground_under(k, px, py) {
+      let (ground, beneath) = match self.ground_under_indexed(k, px, py, ground_idx, gpos, !is_words) {
         Some(g) => g
         Option::None => continue
       }
-      if self.covered_after(k, px, py, InstBy::Old(o)) {
+      if self.covered_after_indexed(px, py, InstBy::Old(o), ground_idx, after_start) {
         continue
       }
       let ink = inst_rgb(a, b)
@@ -1045,18 +1205,22 @@ fn Ctx::contrast_faults_drawn(self : Ctx, marks : Double) -> Array[String] {
         continue
       }
       let r = contrast_of(shown, ground)
-      let (what, least) = if is_words {
-        let text = if mbt_compat::utf16_len(n.text) > 24 { mbt_compat::str_unsafe_substring(n.text, start=0, end=24) + "…" } else { n.text }
-        (
-          "words \"\{text.replace("\n", " ")}\" \{mbt_compat::double_to_string(n.font_size)}/\{n.weight}",
-          contrast_words_least(n.font_size, n.weight),
-        )
+      let least = if is_words {
+        contrast_words_least(n.font_size, n.weight)
       } else if kind == 11.0 && n.fw <= icon_most && n.fh <= icon_most {
-        ("icon", contrast_icon_least)
+        contrast_icon_least
       } else {
-        ("line", marks)
+        marks
       }
       let said = if r < least - 0.005 {
+        let what = if is_words {
+          let text = if mbt_compat::utf16_len(n.text) > 24 { mbt_compat::str_unsafe_substring(n.text, start=0, end=24) + "…" } else { n.text }
+          "words \"\{text.replace("\n", " ")}\" \{mbt_compat::double_to_string(n.font_size)}/\{n.weight}"
+        } else if kind == 11.0 && n.fw <= icon_most && n.fh <= icon_most {
+          "icon"
+        } else {
+          "line"
+        }
         "\{what}\{self.contrast_where(o)}: \{shown.hex()} on \{ground.hex()} \{ratio_said(r)}:1, under \{mbt_compat::double_to_string(least)}"
       } else {
         ""
@@ -1081,8 +1245,8 @@ fn Ctx::contrast_faults_drawn(self : Ctx, marks : Double) -> Array[String] {
     // through to a ground under it
     let mut seen : Option[(Double, String)] = Option::None
     let look = fn(what : String, x : Double, ink : Rgb, o2 : Double) {
-      match self.ground_under(k, x, py) {
-        Some((ground, beneath)) if !self.covered_after(k, x, py, InstBy::Old(o)) => {
+      match self.ground_under_indexed(k, x, py, ground_idx, gpos, true) {
+        Some((ground, beneath)) if !self.covered_after_indexed(x, py, InstBy::Old(o), ground_idx, after_start) => {
           let shown = Rgb::laid(ground, ink, o2)
           let cut = o2 >= 0.999 && mbt_compat::arr_iter(beneath).any(fn(u) { same_rgb(u, ink) })
           if !cut && !same_rgb(shown, ground) {

@@ -54,8 +54,9 @@ pub fn capsule_in(corner : Double, height : Double, room? : Double) -> Double {
 ///|
 /// How far in from each of its edges a corner of `radius` (room enough to be wholly smooth) passes at its middle, where
 /// it turns 45°: the superellipse's point with x = y, 2^(-1/n) of the longer radius from its centre.
+// INVAR-EXT: precomputed 0.5^(1/smooth_exponent) avoids 43-iter det_pow on every smooth_middle/corner_middle call
 pub fn smooth_middle(radius : Double) -> Double {
-  radius * smooth_scale * (1.0 - det_pow(0.5, 1.0 / smooth_exponent))
+  radius * (smooth_scale * (1.0 - 0.7826540273556802))
 }
 
 ///|
@@ -65,7 +66,13 @@ pub fn corner_middle(radius : Double, room : Double) -> Double {
   let r = dmin(radius, room)
   let s = smoothness(r, room)
   let rr = dmin(r * (1.0 + (smooth_scale - 1.0) * s), room)
-  rr * (1.0 - det_pow(0.5, 1.0 / (2.0 + (smooth_exponent - 2.0) * s)))
+  if s <= 0.0 {
+    rr * (1.0 - sqrt_half)
+  } else if s >= 1.0 {
+    rr * (1.0 - 0.7826540273556802)
+  } else {
+    rr * (1.0 - det_pow(0.5, 1.0 / (2.0 + (smooth_exponent - 2.0) * s)))
+  }
 }
 
 ///|
@@ -225,6 +232,14 @@ fn smooth_b(t : Double) -> Double {
 /// has it, as round as that box drew it: drawn there whatever the clip's own size (a band a few points high sharing a
 /// frame's corner is cut by the frame's very curve, not one flattened to its half height); each corner against its own
 /// corner point, the rect's edges straight. The renderers' `mb_sd_clip` (src/host/corner.sl).
+// INVAR-EXT: hoist closure-free corner helper out of sd_clip to avoid per-call closure allocation
+fn sd_clip_corner(px : Double, py : Double, hx : Double, hy : Double, kx : Double, ky : Double, ix : Double, iy : Double, rr : Double, ss : Double, band : Double) -> Double {
+  let reach = rr * (1.0 + (smooth_scale - 1.0) * ss)
+  let vx = dmax(hx, reach)
+  let vy = dmax(hy, reach)
+  sd_corner(dmax(vx - (px - kx) * ix, 0.0), dmax(vy - (py - ky) * iy, 0.0), vx, vy, rr, ss, band=band)
+}
+
 pub fn sd_clip(px : Double, py : Double, x0 : Double, y0 : Double, x1 : Double, y1 : Double, r : (Double, Double, Double, Double), s : (Double, Double, Double, Double), band? : Double) -> Double {
   let band = match band { Some(__mbt_v) => __mbt_v, None => 1.0e30 }
 
@@ -236,23 +251,17 @@ pub fn sd_clip(px : Double, py : Double, x0 : Double, y0 : Double, x1 : Double, 
   let my = dmax(qy, 0.0)
   let mut d = (mx * mx + my * my).sqrt() + dmin(dmax(qx, qy), 0.0)
   // each rounded corner against its own corner point, its curve where its box has it (`ix`, `iy`: the way in)
-  let corner = fn(kx : Double, ky : Double, ix : Double, iy : Double, rr : Double, ss : Double) {
-    let reach = rr * (1.0 + (smooth_scale - 1.0) * ss)
-    let vx = dmax(hx, reach)
-    let vy = dmax(hy, reach)
-    sd_corner(dmax(vx - (px - kx) * ix, 0.0), dmax(vy - (py - ky) * iy, 0.0), vx, vy, rr, ss, band=band)
-  }
   if r.0 > 0.0 {
-    d = dmax(d, corner(x0, y0, 1.0, 1.0, r.0, s.0))
+    d = dmax(d, sd_clip_corner(px, py, hx, hy, x0, y0, 1.0, 1.0, r.0, s.0, band))
   }
   if r.1 > 0.0 {
-    d = dmax(d, corner(x1, y0, -1.0, 1.0, r.1, s.1))
+    d = dmax(d, sd_clip_corner(px, py, hx, hy, x1, y0, -1.0, 1.0, r.1, s.1, band))
   }
   if r.2 > 0.0 {
-    d = dmax(d, corner(x1, y1, -1.0, -1.0, r.2, s.2))
+    d = dmax(d, sd_clip_corner(px, py, hx, hy, x1, y1, -1.0, -1.0, r.2, s.2, band))
   }
   if r.3 > 0.0 {
-    d = dmax(d, corner(x0, y1, 1.0, -1.0, r.3, s.3))
+    d = dmax(d, sd_clip_corner(px, py, hx, hy, x0, y1, 1.0, -1.0, r.3, s.3, band))
   }
   d
 }
@@ -277,6 +286,16 @@ pub fn det_pow(x : Double, e : Double) -> Double {
   if x == 1.0 || e == 0.0 {
     return 1.0
   }
+  // INVAR-EXT: fast-path common exponents and early-exit converged Taylor terms (<= 1 ULP)
+  if e == 1.0 {
+    return x
+  }
+  if e == 0.5 {
+    return x.sqrt()
+  }
+  if e == 2.0 {
+    return x * x
+  }
   // x = m · 2^k
   let mut m = x
   let mut k = 0
@@ -294,7 +313,11 @@ pub fn det_pow(x : Double, e : Double) -> Double {
   let mut sum = 0.0
   let mut j = 1
   while j < 40 {
-    sum = sum + term / j.to_double()
+    let dt = term / j.to_double()
+    sum = sum + dt
+    if dt.abs() < 1.0e-17 {
+      break
+    }
     term = term * z2
     j = j + 2
   }
@@ -307,6 +330,9 @@ pub fn det_pow(x : Double, e : Double) -> Double {
   for i in 1..<24 {
     t = t * r / i.to_double()
     ex = ex + t
+    if t.abs() < 1.0e-17 {
+      break
+    }
   }
   let mut wi = w.to_int()
   while wi > 0 {

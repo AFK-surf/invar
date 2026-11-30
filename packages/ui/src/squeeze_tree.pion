@@ -105,52 +105,47 @@ fn tree_content_at(contents : Array[Option[(view::Content, Double)]], at : Int) 
 ///|
 /// Node `n`, put among the frame's as node `i` for the window's tree's drawn `d` (in `holder`, drawn), told how it is
 /// said to be laid out, what it draws and how opaque it is of its own (see the file's head).
-fn Ctx::tree_facts(self : Ctx, i : Int, n : Node, d : view::Drawn, holder : Option[view::Drawn], self_idx : Int, holder_idx : Int, laid_cache : Array[Option[view::LaidFacts]], contents : Array[Option[(view::Content, Double)]], tree : view::Tree) -> Unit {
+fn Ctx::tree_facts(self : Ctx, i : Int, n : Node, d : view::Drawn, has_holder : Bool, holder_id : view::NodeId, holder_alpha : Double, holder_w : Double, self_idx : Int, holder_idx : Int, laid_cache : Array[Option[view::LaidFacts]], tree : view::Tree) -> Unit {
   ignore(self)
-  n.opacity = match holder {
-    Some(h) if h.alpha > 0.0 => d.alpha / h.alpha
-    _ => d.alpha
+  n.opacity = if has_holder && holder_alpha > 0.0 {
+    d.alpha / holder_alpha
+  } else {
+    d.alpha
   }
-  match tree_content_at(contents, d.id.at) {
-    Some((c, _)) => {
-      if c.image is Some(_) ||
-      c.picture is Some(_) ||
-      !c.rects.is_empty() ||
-      !c.shapes.is_empty() ||
-      !c.lines.is_empty() ||
-      c.glass is Some(_) ||
-      c.shadow.0 > 0.0 ||
-      c.hosted {
-        tree_draws_at.insert(i)
-      }
-      if c.image is Some(_) ||
-      c.picture is Some(_) ||
-      !c.rects.is_empty() ||
-      !c.shapes.is_empty() ||
-      !c.lines.is_empty() {
-        tree_marks_at.insert(i)
-      }
-    }
-    Option::None => ()
+  if d.image is Some(_) ||
+  d.picture is Some(_) ||
+  !d.rects.is_empty() ||
+  !d.shapes.is_empty() ||
+  !d.lines.is_empty() ||
+  d.glass is Some(_) ||
+  d.shadow.0 > 0.0 ||
+  d.hosted {
+    tree_draws_at.insert(i)
+  }
+  if d.image is Some(_) ||
+  d.picture is Some(_) ||
+  !d.rects.is_empty() ||
+  !d.shapes.is_empty() ||
+  !d.lines.is_empty() {
+    tree_marks_at.insert(i)
   }
   if tree_fields.contains(d.id) {
     n.kind = kind_editor
   }
   guard tree.laid_facts(d.id) is Some(f) else { return }
   laid_cache[self_idx] = Some(f)
-  let held = match holder {
-    Some(h) => {
-      let hf_opt = if holder_idx >= 0 && holder_idx < self_idx {
-        laid_cache[holder_idx]
-      } else {
-        tree.laid_facts(h.id)
-      }
-      match hf_opt {
-        Some(hf) => Some((hf, h.w))
-        Option::None => None
-      }
+  let held = if has_holder {
+    let hf_opt = if holder_idx >= 0 && holder_idx < self_idx {
+      laid_cache[holder_idx]
+    } else {
+      tree.laid_facts(holder_id)
     }
-    Option::None => None
+    match hf_opt {
+      Some(hf) => Some((hf, holder_w))
+      Option::None => None
+    }
+  } else {
+    None
   }
   let in_row = match held {
     Some((hf, _)) => hf.row
@@ -291,12 +286,16 @@ fn Ctx::tree_field_facts(self : Ctx, i : Int, d : view::Drawn, contents : Array[
 
 ///|
 /// Whether node `id` of the window's tree is drawn another size than `holder`, what holds it (View::scale).
-fn Ctx::tree_scaled(self : Ctx, id : view::NodeId, holder : view::NodeId, contents : Array[Option[(view::Content, Double)]]) -> Bool {
+fn Ctx::tree_scaled(self : Ctx, id : view::NodeId, holder : view::NodeId, scale_by_at : Array[Double]) -> Bool {
   ignore(self)
-  match (tree_content_at(contents, id.at), tree_content_at(contents, holder.at)) {
-    (Some((_, s)), Some((_, hs))) => (s - hs).abs() > 1.0e-6
-    _ => false
+  if id.at >= 0 && id.at < scale_by_at.length() && holder.at >= 0 && holder.at < scale_by_at.length() {
+    let s = scale_by_at[id.at]
+    let hs = scale_by_at[holder.at]
+    if s >= 0.0 && hs >= 0.0 {
+      return (s - hs).abs() > 1.0e-6
+    }
   }
+  false
 }
 
 ///|

@@ -211,3 +211,34 @@ test "paint: Glass::frosted progressive flag defaults false and is preserved by 
   debug_assert(prog.at_strength(0.5).progressive, "at_strength preserves progressive=true")
   debug_assert(!Glass::liquid().progressive, "liquid glass sets progressive=false")
 }
+
+test "paint: smooth_middle/corner_middle fast constants and 1.75*r interior sd_box invariant" {
+  let ref_k = 1.0 - det_pow(0.5, 1.0 / smooth_exponent)
+  for r in [4.0, 12.0, 26.0, 38.0] {
+    let want = r * smooth_scale * ref_k
+    debug_assert((smooth_middle(r) - want).abs() < 1.0e-14, "smooth_middle fast constant matches det_pow")
+    for room in [r, r * 1.1, r * 1.25, r * 2.0] {
+      let s = smoothness(dmin(r, room), room)
+      let rr = dmin(dmin(r, room) * (1.0 + (smooth_scale - 1.0) * s), room)
+      let want_cm = rr * (1.0 - det_pow(0.5, 1.0 / (2.0 + (smooth_exponent - 2.0) * s)))
+      debug_assert((corner_middle(r, room) - want_cm).abs() < 1.0e-13, "corner_middle fast path matches det_pow")
+    }
+  }
+  // Every interior point at least 1.75*r from either edge must satisfy sd_box <= 0.0 across smooth and capsule shapes.
+  for hw in [12.0, 40.0, 120.0] {
+    for hh in [12.0, 24.0, 80.0] {
+      for r in [4.0, 12.0, 20.0, 38.0] {
+        let margin = r * 1.75
+        for ix in 0..=8 {
+          for iy in 0..=8 {
+            let px = hw * ix.to_double() / 8.0
+            let py = hh * iy.to_double() / 8.0
+            if px <= hw - margin || py <= hh - margin {
+              debug_assert(sd_box(px, py, hw, hh, r) <= 0.0, "1.75*r interior fast path must guarantee sd_box <= 0.0")
+            }
+          }
+        }
+      }
+    }
+  }
+}

@@ -2105,11 +2105,16 @@ fn over_it(c : Ctx, x : Double, y : Double) -> String {
     Some(tree) => {
       let said = fn(what : String, id : view::NodeId) {
         let at = "at \{x.to_int()},\{y.to_int()} \{what}"
-        match arr_search_by(tree.drawn(), fn(d) { d.id == id }) {
-          Some(k) => {
-            let d = tree.drawn()[k]
+        let mut hit : Option[(Double, Double, Double, Double)] = Option::None
+        tree.each_drawn_scaled(fn(c, cx, cy, _, cs) {
+          if hit.is_none() && c.id == id {
+            hit = Some((cx, cy, c.w * cs, view_content_dh(tree, c, cs)))
+          }
+        })
+        match hit {
+          Some((dx, dy, dw, dh)) => {
             let words = tree_first_words(tree, id)
-            "\{at} \{d.x.to_int()},\{d.y.to_int()} \{d.w.to_int()}x\{d.h.to_int()}" +
+            "\{at} \{dx.to_int()},\{dy.to_int()} \{dw.to_int()}x\{dh.to_int()}" +
             (if words == "" { "" } else { " holding \"" + words + "\"" })
           }
           Option::None => "\{at} not drawn this frame"

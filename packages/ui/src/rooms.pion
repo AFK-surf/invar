@@ -278,46 +278,54 @@ pub fn Tester::tree_room_faults(self : Tester) -> Array[String] {
   let c = g()
   guard view_tree() is Some(tree) else { return [] }
   let targets = tree.press_boxes()
-  let drawn = tree.drawn()
   // Also include partially-clipped visible press/drag targets skipped by Tree::press_boxes
   let seen : mbt_compat::OrderedMap[Int, Bool] = mbt_compat::ordered_map_new()
   for t in targets {
     seen.set(t.0.at, true)
   }
-  for d in drawn {
-    if !seen.contains(d.id.at) &&
-    !tree.claims_scroll(d.id) &&
-    d.alpha > 0.01 &&
-    d.w > 0.0 &&
-    d.h > 0.0 &&
-    tree.press_or_drag_of(d.id) {
-      let (bx0, by0, bx1, by1) = tree.input_bounds(d.id)
-      // Only recover nodes clipped on an interior bounds_input edge (not window edge slivers)
-      let interior_clip =
-        (d.x < bx0 - 1.0 && bx0 > 0.5) ||
-        (d.x + d.w > bx1 + 1.0 && bx1 < c.width - 0.5) ||
-        (d.y < by0 - 1.0 && by0 > 0.5) ||
-        (d.y + d.h > by1 + 1.0 && by1 < c.height - 0.5)
-      if interior_clip {
-        let vx0 = dmax(d.x, dmax(0.0, bx0))
-        let vy0 = dmax(d.y, dmax(0.0, by0))
-        let vx1 = dmin(d.x + d.w, dmin(c.width, bx1))
-        let vy1 = dmin(d.y + d.h, dmin(c.height, by1))
-        if vx1 - vx0 > 0.5 && vy1 - vy0 > 0.5 {
-          seen.set(d.id.at, true)
-          targets.push((d.id, (vx0, vy0, vx1, vy1), -1, tree.top_layer_of(d.id)))
+  let word_boxes : Array[(String, Double, Double, Double, Double)] = []
+  tree.each_drawn_scaled(fn(content, x, y, a, s) {
+    let dw = content.w * s
+    if content.words != "" {
+      let dh = view_content_dh(tree, content, s)
+      word_boxes.push((content.words, x, y, dw, dh))
+    }
+    if !seen.contains(content.id.at) &&
+    !tree.claims_scroll(content.id) &&
+    a > 0.01 &&
+    dw > 0.0 &&
+    content.h * s > 0.0 &&
+    tree.press_or_drag_of(content.id) {
+      let dh = view_content_dh(tree, content, s)
+      if dh > 0.0 {
+        let (bx0, by0, bx1, by1) = tree.input_bounds(content.id)
+        // Only recover nodes clipped on an interior bounds_input edge (not window edge slivers)
+        let interior_clip =
+          (x < bx0 - 1.0 && bx0 > 0.5) ||
+          (x + dw > bx1 + 1.0 && bx1 < c.width - 0.5) ||
+          (y < by0 - 1.0 && by0 > 0.5) ||
+          (y + dh > by1 + 1.0 && by1 < c.height - 0.5)
+        if interior_clip {
+          let vx0 = dmax(x, dmax(0.0, bx0))
+          let vy0 = dmax(y, dmax(0.0, by0))
+          let vx1 = dmin(x + dw, dmin(c.width, bx1))
+          let vy1 = dmin(y + dh, dmin(c.height, by1))
+          if vx1 - vx0 > 0.5 && vy1 - vy0 > 0.5 {
+            seen.set(content.id.at, true)
+            targets.push((content.id, (vx0, vy0, vx1, vy1), -1, tree.top_layer_of(content.id)))
+          }
         }
       }
     }
-  }
+  })
   let named = fn(k : Int) -> String {
     let (id, __mbt_tup_118, _, _) = targets[k]; let (x0, y0, x1, y1) = __mbt_tup_118
     // (the first words drawn within it)
     let words = match
-    arr_search_by(drawn, fn(d) {
-      d.words != "" && d.x >= x0 - 0.5 && d.y >= y0 - 0.5 && d.x + d.w <= x1 + 0.5 && d.y + d.h <= y1 + 0.5
+    arr_search_by(word_boxes, fn(wb) {
+      wb.1 >= x0 - 0.5 && wb.2 >= y0 - 0.5 && wb.1 + wb.3 <= x1 + 0.5 && wb.2 + wb.4 <= y1 + 0.5
     }) {
-      Some(j) => "「\{words_short(drawn[j].words)}」 "
+      Some(j) => "「\{words_short(word_boxes[j].0)}」 "
       Option::None => "a box "
     }
     words +

@@ -1045,6 +1045,8 @@ fn Ctx::ride_head(self : Ctx, group : Int, first : Int, n : Int, at : Int, dx : 
 /// stands for (the host's mb_groups_floats, groups.h).
 fn ride_put(k : RideKept, i0 : Int, n : Int, s : FixedArray[Double], at : Int, dx : Double, dy : Double, seg_by : Double, h0 : Double, h1 : Double, h2 : Double, h3 : Double) -> Unit {
   k.inst.blit_to(s, len=n * inst_size, src_offset=i0 * inst_size, dst_offset=at * inst_size)
+  let moves = k.moves
+  let has_cut = h0 != 0.0 || h1 != 0.0 || h2 != 0.0 || h3 != 0.0
   for i in 0..<n {
     let b = (at + i) * inst_size
     { s[b] = s[b] + dx }
@@ -1090,29 +1092,34 @@ fn ride_put(k : RideKept, i0 : Int, n : Int, s : FixedArray[Double], at : Int, d
       glass_paint.run_start = -1
       glass_paint.run_len = 0
     }
-    let m = k.moves[i0 + i]
+    let m = moves[i0 + i]
     if m != 0 {
-      for j in 0..<4 {
-        let d = if j % 2 == 0 { dx } else { dy }
-        if (m & (1 << j)) != 0 {
-          { s[b + 16 + j] = s[b + 16 + j] + d }
-        }
-        if (m & (1 << (4 + j))) != 0 {
-          { s[b + 40 + j] = s[b + 40 + j] + d }
-        }
+      if (m & 15) != 0 {
+        if (m & 1) != 0 { s[b + 16] = s[b + 16] + dx }
+        if (m & 2) != 0 { s[b + 17] = s[b + 17] + dy }
+        if (m & 4) != 0 { s[b + 18] = s[b + 18] + dx }
+        if (m & 8) != 0 { s[b + 19] = s[b + 19] + dy }
+      }
+      if (m & 240) != 0 {
+        if (m & 16) != 0 { s[b + 40] = s[b + 40] + dx }
+        if (m & 32) != 0 { s[b + 41] = s[b + 41] + dy }
+        if (m & 64) != 0 { s[b + 42] = s[b + 42] + dx }
+        if (m & 128) != 0 { s[b + 43] = s[b + 43] + dy }
       }
       if (m & 256) != 0 {
         { s[b + 33] = s[b + 33] + dx }
         { s[b + 34] = s[b + 34] + dy }
       }
-      for j in 0..<4 {
-        if (m & (512 << j)) != 0 {
-          let d = if j < 2 { dy } else { dx }
-          { s[b + 52 + 2 * j] = s[b + 52 + 2 * j] + d }
-        }
+      if (m & 7680) != 0 {
+        if (m & 512) != 0 { s[b + 52] = s[b + 52] + dy }
+        if (m & 1024) != 0 { s[b + 54] = s[b + 54] + dy }
+        if (m & 2048) != 0 { s[b + 56] = s[b + 56] + dx }
+        if (m & 4096) != 0 { s[b + 58] = s[b + 58] + dx }
       }
     }
-    inst_cut_to(s, b, h0, h1, h2, h3)
+    if has_cut {
+      inst_cut_to(s, b, h0, h1, h2, h3)
+    }
   }
 }
 

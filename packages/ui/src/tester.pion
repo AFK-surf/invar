@@ -1671,13 +1671,19 @@ pub fn Tester::find(self : Tester, s : String) -> Option[(Double, Double)] {
   // (or the words of a node of the window's tree, where it is drawn: as it is made, however faded this frame, as an
   // old view's text is found; none once let go of. What is seen is the glyphs' to say: Tester::glyphs_seen)
   match view_tree() {
-    Some(tree) =>
-    { for d in tree.drawn() {
-      // (none of a page's bones: View::bones)
-      if d.bones == 0L && view_words_found(d).contains(s) {
-        return Some((d.x + d.w / 2.0, d.y + d.h / 2.0))
+    Some(tree) => {
+      let mut hit : Option[(Double, Double)] = Option::None
+      tree.each_drawn_scaled(fn(c, x, y, _, sc) {
+        if hit.is_none() && c.bones == 0L && view_content_words_found(c).contains(s) {
+          let dh = view_content_dh(tree, c, sc)
+          hit = Some((x + c.w * sc / 2.0, y + dh / 2.0))
+        }
+      })
+      match hit {
+        Some(p) => return Some(p)
+        Option::None => ()
       }
-    } }
+    }
     Option::None => ()
   }
   Option::None
@@ -1706,11 +1712,14 @@ pub fn Tester::find_last(self : Tester, s : String) -> Option[(Double, Double)] 
     j += 1
   }
   match view_tree() {
-    Some(tree) => { for d in tree.drawn() {
-      if d.bones == 0L && view_words_found(d).contains(s) {
-        found.v = Some((d.x + d.w / 2.0, d.y + d.h / 2.0))
-      }
-    } }
+    Some(tree) => {
+      tree.each_drawn_scaled(fn(c, x, y, _, sc) {
+        if c.bones == 0L && view_content_words_found(c).contains(s) {
+          let dh = view_content_dh(tree, c, sc)
+          found.v = Some((x + c.w * sc / 2.0, y + dh / 2.0))
+        }
+      })
+    }
     Option::None => ()
   }
   found.v
@@ -2165,28 +2174,31 @@ fn Tester::words_marked(self : Tester) -> Array[((String, Double, Double, Double
   }
   // (and the words of the window's tree's nodes, where and as faded as they are drawn, as Tester::find finds them)
   match tree_opt {
-    Some(tree) =>
-    { for d in tree.drawn() {
-      // (a field's placeholder too, its hint: view_words_found)
-      let words = view_words_found(d)
-      if words != "" && d.bones == 0L {
-        let mut wx = d.x
-        let mut ww = d.w
-        match nav_clip_for_node(tree, d.id) {
-          Some((cut_l, cut_r)) => {
-            let nx0 = dmax(wx, cut_l)
-            let nx1 = dmin(wx + ww, cut_r)
-            if nx1 <= nx0 {
-              continue
+    Some(tree) => {
+      tree.each_drawn_scaled(fn(c, x, y, a, sc) {
+        if c.bones == 0L {
+          let words = view_content_words_found(c)
+          if words != "" {
+            let mut wx = x
+            let mut ww = c.w * sc
+            match nav_clip_for_node(tree, c.id) {
+              Some((cut_l, cut_r)) => {
+                let nx0 = dmax(wx, cut_l)
+                let nx1 = dmin(wx + ww, cut_r)
+                if nx1 <= nx0 {
+                  return
+                }
+                wx = nx0
+                ww = nx1 - nx0
+              }
+              Option::None => ()
             }
-            wx = nx0
-            ww = nx1 - nx0
+            let dh = view_content_dh(tree, c, sc)
+            out.push(((words, wx, y, ww, dh, a), !tree.reads_out(c.id)))
           }
-          Option::None => ()
         }
-        out.push(((words, wx, d.y, ww, d.h, d.alpha), !tree.reads_out(d.id)))
-      }
-    } }
+      })
+    }
     Option::None => ()
   }
   out
@@ -2215,10 +2227,18 @@ pub fn Tester::rect_of(self : Tester, s : String) -> Option[(Double, Double, Dou
   // (or the words of a node of the window's tree, where it is drawn, as Tester::find finds them)
   match view_tree() {
     Some(tree) => {
-      for d in tree.drawn() {
-        if d.bones == 0L && d.alpha > 0.0 && d.w > 0.0 && d.h > 0.0 && view_words_found(d).contains(s) {
-          return Some((d.x, d.y, d.w, d.h))
+      let mut hit : Option[(Double, Double, Double, Double)] = Option::None
+      tree.each_drawn_scaled(fn(c, x, y, a, sc) {
+        if hit.is_none() && c.bones == 0L && a > 0.0 && c.w * sc > 0.0 {
+          let dh = view_content_dh(tree, c, sc)
+          if dh > 0.0 && view_content_words_found(c).contains(s) {
+            hit = Some((x, y, c.w * sc, dh))
+          }
         }
+      })
+      match hit {
+        Some(r) => return Some(r)
+        Option::None => ()
       }
     }
     Option::None => ()

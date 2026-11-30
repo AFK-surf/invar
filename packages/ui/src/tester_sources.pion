@@ -25,11 +25,11 @@ pub fn Tester::sources_of(self : Tester, s : String) -> String {
   ignore(self)
   guard view_tree() is Some(tree) else { return "no window's tree" }
   let mut found : Option[view::NodeId] = Option::None
-  for d in tree.drawn() {
-    if d.bones == 0L && view_words_found(d).contains(s) {
-      found = Some(d.id)
+  tree.each_drawn_scaled(fn(c, _, _, _, _) {
+    if c.bones == 0L && view_content_words_found(c).contains(s) {
+      found = Some(c.id)
     }
-  }
+  })
   guard found is Some(id) else { return "no words \"\{s}\" are drawn by the window's tree" }
   sources_said(tree, id)
 }
