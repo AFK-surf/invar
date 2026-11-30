@@ -289,7 +289,9 @@ struct ViewBlock {
   drawn_mid : (Double, Double)
   ground_n : Int
   edge_after : Bool
+  edge_dashed : Bool
   ring_at : Int
+  ring_count : Int
   cut : (Int, Int)
   w : Double
   h : Double
@@ -2396,10 +2398,10 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
         }
       }
     }
-    let ring_at = if c.hosted && c.bones != 0L {
+    let (ring_at, ring_count) = if c.hosted && c.bones != 0L {
       // (an old view hosted in its bones: its box a bone, as an old view's view of another app is, bones.pion)
       self.emit_bone(x, y, c.w * s, c.h * s, bone_shape_r(c.radius * s, c.w * s, c.h * s), c.bones, a)
-      -1
+      (-1, 0)
     } else if c.hosted {
       if old_whole.v {
         // (the one old view the whole window: the old frame's, what it takes presses at its own, at the window's
@@ -2435,7 +2437,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
           Option::None => ()
         }
       }
-      -1
+      (-1, 0)
     } else if view_cull_enabled.v &&
     (x > clip_stack[k + 2] || y > clip_stack[k + 3] || x + c.w * s < clip_stack[k] || y + c.h * s < clip_stack[k + 1]) &&
     stretching.length() == 0 &&
@@ -2461,7 +2463,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
         }
       }
       self.ride_spot(c, x, y, s, a, false)
-      -1
+      (-1, 0)
     } else {
       if c.blur > 0.0 && dr.mode != mode_hits {
         let sigma = c.blur * s
@@ -2688,9 +2690,22 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
       let (held, by) = self.view_ring_take(outer_ring_at)
       rings.push((c.id, held, by))
     }
-    if ring_at >= 0 && ring_at < self.ninst {
-      let (held, by) = self.view_ring_take(ring_at)
-      rings.push((c.id, held, by))
+    if ring_at >= 0 && ring_count > 0 && ring_at + ring_count <= self.ninst {
+      if ring_count == 1 {
+        let (held, by) = self.view_ring_take(ring_at)
+        rings.push((c.id, held, by))
+      } else {
+        let taken : Array[(FixedArray[Double], (Int, (Double, Double), Option[view::NodeId], Int))] = []
+        for _ in 0..<ring_count {
+          taken.push(self.view_ring_take(ring_at))
+        }
+        // `rings` is popped LIFO when closing `c.id`; push in reverse to preserve forward draw order.
+        let mut ti = taken.length() - 1
+        while ti >= 0 {
+          rings.push((c.id, taken[ti].0, taken[ti].1))
+          ti = ti - 1
+        }
+      }
     }
     match nav_veil {
       Some((vx, vy, vw, vh, ink)) => {
@@ -2952,7 +2967,7 @@ fn push_node_clip(c : view::Content, ground_drawn : view::GroundShape, x : Doubl
 /// (`ux`, `uy`), as opaque as `a`, turned as far as `turn`, its ground drawn as `ground_drawn` says: its block made or
 /// kept and composed into the frame, its picture and its field over it. Where among the frame's instances its edge was
 /// composed, drawn after what it holds (-1: none).
-fn Ctx::view_drawn(self : Ctx, tree : view::Tree, c : view::Content, x : Double, y : Double, a : Double, s : Double, ux : Double, uy : Double, turn : Double, ground_drawn : view::GroundShape) -> Int {
+fn Ctx::view_drawn(self : Ctx, tree : view::Tree, c : view::Content, x : Double, y : Double, a : Double, s : Double, ux : Double, uy : Double, turn : Double, ground_drawn : view::GroundShape) -> (Int, Int) {
   // (nothing of its own drawn (view_draws: no ground, edge, words, picture, field...): no block made or composed, what
   // was kept of what it drew before let go (its block, its picture's shapes, their bands, as view_made lets them go),
   // what it holds drawn as ever)
@@ -2960,7 +2975,7 @@ fn Ctx::view_drawn(self : Ctx, tree : view::Tree, c : view::Content, x : Double,
     view_blocks.remove(c.id)
     view_pictures.remove(c.id)
     view_shape_bands.remove(c.id)
-    return -1
+    return (-1, 0)
   }
   // (its edge after what it holds and what it draws of its own over its ground (its picture, its words, its shapes, its
   // field, an old view it hosts): border_over's, a clear one too: its ground inside it, its band left clear, as an old
@@ -2980,6 +2995,7 @@ fn Ctx::view_drawn(self : Ctx, tree : view::Tree, c : view::Content, x : Double,
     (!tree_streams.is_empty() && tree_streams.contains(c.id)) ||
     (!tree_terminals.is_empty() && tree_terminals.contains(c.id))
   )
+  let edge_dashed = c.edge.0 > 0.0 && tree.edge_dashed_of(c.id)
   let origin_x = ux - glyphs_carried[0]
   let plain_glyphs = c.halo.0 <= 0.0 && tree.glyphs_of(c.id) is Option::None
   let prev_zoom = words_zoom.v
@@ -2992,9 +3008,10 @@ fn Ctx::view_drawn(self : Ctx, tree : view::Tree, c : view::Content, x : Double,
   let i0 = self.ninst
   let mut drawn_mid = (0.0, 0.0)
   let mut ring_at = -1
+  let mut ring_count = 0
   if c.draws_any {
     let block = match (if view_blocks_enabled.v && c.image is Option::None { view_blocks.get(c.id) } else { Option::None }) {
-      Option::Some(b) if (c.glass is Option::None || (b.solid == glass_paint.solid && b.glass_material == glass_paint.material && b.glass_contrast == glass_paint.contrast)) && (c.picture is Option::None || b.scale == self.scale) && (b.glyphs.is_empty() || (b.scale == self.scale && (b.zoom - words_zoom.v).abs() < 1.0e-6 && (ride_whole(origin_x - b.ux, prev_scale) || (plain_glyphs && self.view_rephase(b, origin_x))))) && (b.kept.is_empty() || glyphs_still(b.kept, prev_scale)) && b.edge_after == edge_after => {
+      Option::Some(b) if (c.glass is Option::None || (b.solid == glass_paint.solid && b.glass_material == glass_paint.material && b.glass_contrast == glass_paint.contrast)) && (c.picture is Option::None || b.scale == self.scale) && (b.glyphs.is_empty() || (b.scale == self.scale && (b.zoom - words_zoom.v).abs() < 1.0e-6 && (ride_whole(origin_x - b.ux, prev_scale) || (plain_glyphs && self.view_rephase(b, origin_x))))) && (b.kept.is_empty() || glyphs_still(b.kept, prev_scale)) && b.edge_after == edge_after && b.edge_dashed == edge_dashed => {
         block_hit = true
         b
       }
@@ -3010,7 +3027,7 @@ fn Ctx::view_drawn(self : Ctx, tree : view::Tree, c : view::Content, x : Double,
         glass_paint.ink_line = saved_ink_r > 0.0
         let short_before = text_cache.short
         text_cache.short = false
-        let b = self.view_made(tree, c, edge_after=edge_after)
+        let b = self.view_made(tree, c, edge_after=edge_after, edge_dashed=edge_dashed)
         let dropped_glyph = text_cache.short
         text_cache.short = short_before || dropped_glyph
         glass_paint.ink_r = saved_ink_r
@@ -3036,6 +3053,7 @@ fn Ctx::view_drawn(self : Ctx, tree : view::Tree, c : view::Content, x : Double,
     self.view_blit(c.id, block, x, y, a, ux, uy, ground=ground_drawn, adaptive_ink=c.adaptive_ink)
     drawn_mid = block.drawn_mid
     ring_at = block.ring_at
+    ring_count = block.ring_count
   } else {
     self.scale = prev_scale
     words_zoom.v = prev_zoom
@@ -3134,10 +3152,10 @@ fn Ctx::view_drawn(self : Ctx, tree : view::Tree, c : view::Content, x : Double,
   if block_hit {
     view_paint_work.copied = view_paint_work.copied + 1
   }
-  if ring_at >= 0 {
-    i0 + ring_at
+  if ring_at >= 0 && ring_count > 0 {
+    (i0 + ring_at, ring_count)
   } else {
-    -1
+    (-1, 0)
   }
 }
 
@@ -3573,8 +3591,9 @@ fn optical_shift_y(text : String, size : Double, ascent : Double, line_h : Doubl
 /// Content `c`'s instances made (its ground, its words) where it is its own (its top left at 0, 0, wholly opaque), out
 /// of the frame's: what is kept for it, composed wherever it is drawn (Ctx::view_blit). Its words at the size of words
 /// `tree` says its node's are at (Tree::words_scale_of), as they were measured.
-fn Ctx::view_made(self : Ctx, tree : view::Tree, c : view::Content, edge_after? : Bool) -> ViewBlock {
+fn Ctx::view_made(self : Ctx, tree : view::Tree, c : view::Content, edge_after? : Bool, edge_dashed? : Bool) -> ViewBlock {
   let edge_after = match edge_after { Some(__mbt_v) => __mbt_v, None => false }
+  let edge_dashed = match edge_dashed { Some(__mbt_v) => __mbt_v, None => false }
 
   view_paint_work.made = view_paint_work.made + 1
   // (asked only of what has words)
@@ -3708,20 +3727,39 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, c : view::Content, edge_after? 
   // (where its edge is drawn after what it holds: its ground stops at the edge's inside, the edge's band left clear, as
   // an old view's box with a border over what it holds draws its ground (scene.pion's border_over))
   let mut ring_at = -1
+  let mut ring_count = 0
   // (a clear edge too, as a border of no colour: its band left clear, its ring drawn with no colour)
   if ew > 0.0 && edge_after {
-    if (ground_c & 0xFFL) != 0L {
-      self.emit_rect(0.0, 0.0, c.w, c.h, c.radius, ground_c, ew, 0L, 1.0)
+    if edge_dashed {
+      if (ground_c & 0xFFL) != 0L {
+        self.emit_rect(0.0, 0.0, c.w, c.h, c.radius, ground_c, 0.0, 0L, 1.0)
+        notched()
+        each()
+      }
+      if edged {
+        ring_at = self.ninst - start
+        self.emit_dashes(0.0, 0.0, c.w, c.h, c.radius, ew, ec, 1.0)
+        ring_count = self.ninst - start - ring_at
+        if ring_count <= 0 {
+          ring_at = -1
+          ring_count = 0
+        }
+      }
+    } else {
+      if (ground_c & 0xFFL) != 0L {
+        self.emit_rect(0.0, 0.0, c.w, c.h, c.radius, ground_c, ew, 0L, 1.0)
+        notched()
+        each()
+      }
+      ring_at = self.ninst - start
+      // (as it shows over its own ground, whatever is under it: one colour all along it, as border_over's)
+      let ec = if (ground_c & 0xFFL) != 0L { over(ground_c, ec) } else { ec }
+      self.emit_rect(0.0, 0.0, c.w, c.h, c.radius, 0L, ew, ec, 1.0)
       notched()
       each()
+      ring_count = 1
     }
-    ring_at = self.ninst - start
-    // (as it shows over its own ground, whatever is under it: one colour all along it, as border_over's)
-    let ec = if (ground_c & 0xFFL) != 0L { over(ground_c, ec) } else { ec }
-    self.emit_rect(0.0, 0.0, c.w, c.h, c.radius, 0L, ew, ec, 1.0)
-    notched()
-    each()
-  } else if edged && tree.edge_dashed_of(c.id) {
+  } else if edged && edge_dashed {
     // (its edge as dashes round its ground, as an old view's box's `dashed` border: its ground filled alone, then them)
     if (ground_c & 0xFFL) != 0L {
       self.emit_rect(0.0, 0.0, c.w, c.h, c.radius, ground_c, 0.0, 0L, 1.0)
@@ -4070,7 +4108,9 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, c : view::Content, edge_after? 
     drawn_mid: inst_middle(inst),
     ground_n: ground_n,
     edge_after: edge_after,
+    edge_dashed: edge_dashed,
     ring_at: ring_at,
+    ring_count: ring_count,
     cut: cut,
     w: c.w,
     h: c.h,
