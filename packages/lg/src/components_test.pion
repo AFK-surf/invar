@@ -845,6 +845,10 @@ test "lg_concentric_corner_ladder_and_sizing_invariants" {
   debug_assert(((34.0 / 2.0 - 2.0) - button_h / 2.0).abs() < 0.01, "BarPillGroup concentric: 17 - 2 == 15")
   debug_assert(((ovl_menu_radius - ovl_menu_pad) - ovl_menu_item_radius).abs() < 0.01, "Menu concentric: 16 - 6 == 10")
   debug_assert(((ovl_sheet_radius - ovl_sheet_hdr_pr) - ovl_close_btn_size / 2.0).abs() < 0.01, "Sheet close concentric: 27 - 12 == 15")
+  debug_assert(
+    ((ovl_sheet_compact_radius - ovl_sheet_compact_hdr_pad) - ovl_sheet_compact_btn_size / 2.0).abs() < 0.01,
+    "Compact sheet iOS 27 concentric: 38 - 16 == 22",
+  )
   debug_assert(((ovl_sheet_radius - ovl_sheet_footer_pad) - button_h / 2.0).abs() < 0.01, "Sheet footer button concentric: 27 - 12 == 15")
   debug_assert(((ovl_drawer_radius - ovl_drawer_pad) - button_h / 2.0).abs() < 0.01, "Drawer button concentric: 27 - 12 == 15")
   debug_assert(((dialog_radius - dialog_btn_inset) - button_h / 2.0).abs() < 0.01, "Dialog button concentric: 24 - 9 == 15")
@@ -1853,5 +1857,335 @@ test "lg_compact_toggle_symmetric_36pt_hit_target_and_layout_width" {
   t.run_shown(springs_out)
   debug_assert(!on.get(), "second click toggles compact switch off")
   t.dispose()
+  set_dark(None)
+}
+
+test "lg_sheet_ios27_compact_root_hides_close_and_stepped_shows_back_and_close" {
+  let modes = [false, true]
+  for dark in modes {
+    ui::set_glass_solid(None)
+    let open = signals::signal(true)
+    let step = signals::signal(0)
+    let exp = signals::signal(false)
+    let t = lg_case(
+      fn(page : view::View) -> Unit {
+        let _ = liquid_sheet_node(
+          page,
+          fn() { open.get() },
+          fn() -> Unit { open.set(false) },
+          fn() { if step.get() == 0 { "Display Settings" } else { "Text Size & Contrast Details" } },
+          fn(b : view::View) -> Unit {
+            let _ = b.box(fn(w : view::View) -> Unit {
+              let _ = w.words(view::Live::Is("Compact sheet body"), look=words_at(ovl_type_body)).ink(view::Live::By(fn() { colors().content }))
+            })
+          },
+          subtitle=fn() { if step.get() == 0 { "Root step" } else { "Stepped subpage" } },
+          on_back=fn() -> Unit {
+            if step.get() > 0 {
+              step.set(step.get() - 1)
+            }
+          },
+          can_back=fn() -> Bool { step.get() > 0 },
+          width=390.0,
+          detents=true,
+          expanded=fn() { exp.get() },
+          on_expanded=fn(v : Bool) -> Unit { exp.set(v) },
+        )
+      },
+      dark=dark,
+      w=390.0,
+      h=720.0,
+    )
+    t.run_shown(springs_out)
+
+    // 1. Compact root page: neither Back nor Close is mounted
+    let dlg_root = require_drawn(t, "Display Settings", view::Role::Dialog)
+    debug_assert(t.drawn_by_name("Close", role=view::Role::Button).is_none(), "compact root sheet must omit Close button")
+    debug_assert(t.drawn_by_name("Back", role=view::Role::Button).is_none(), "compact root sheet must omit Back button")
+    let cf_root = t.corner_faults()
+    debug_assert(cf_root.length() == 0, "compact root sheet zero corner faults: \{cf_root.length()}")
+    assert_no_nested_glass(t, label="sheet-compact-root", allow_large_overlay=true)
+    assert_clean_tester(t, "sheet-compact-root")
+
+    // Verify centered title on compact root
+    match t.rect_of("Display Settings") {
+      Some((tx, _ty, tw, _th)) => {
+        let title_cx = tx + tw * 0.5
+        let dlg_cx = dlg_root.x + dlg_root.w * 0.5
+        debug_assert((title_cx - dlg_cx).abs() < 1.5, "compact root title centered: \{title_cx} vs \{dlg_cx}")
+      }
+      None => debug_assert(false, "compact root title drawn")
+    }
+
+    // 2. Step into subpage -> both Back (<) and Close (x) mount symmetrically as 44x44pt (r=22pt) at 16pt inset
+    step.set(1)
+    t.frame()
+    t.run_shown(springs_out)
+    let dlg_step = require_drawn(t, "Text Size & Contrast Details", view::Role::Dialog)
+    let back_r = require_drawn(t, "Back", view::Role::Button)
+    let close_r = require_drawn(t, "Close", view::Role::Button)
+    debug_assert(
+      (back_r.w - ovl_sheet_compact_btn_size).abs() < 0.5 && (back_r.h - ovl_sheet_compact_btn_size).abs() < 0.5,
+      "compact Back size == 44x44pt, got \{back_r.w}x\{back_r.h}",
+    )
+    debug_assert(
+      (close_r.w - ovl_sheet_compact_btn_size).abs() < 0.5 && (close_r.h - ovl_sheet_compact_btn_size).abs() < 0.5,
+      "compact Close size == 44x44pt, got \{close_r.w}x\{close_r.h}",
+    )
+    let back_left_gap = back_r.x - dlg_step.x
+    let back_top_gap = back_r.y - dlg_step.y
+    let close_right_gap = dlg_step.x + dlg_step.w - (close_r.x + close_r.w)
+    let close_top_gap = close_r.y - dlg_step.y
+    debug_assert((back_left_gap - ovl_sheet_compact_hdr_pad).abs() < 0.6, "Back at x=16pt inset, got \{back_left_gap}")
+    debug_assert((back_top_gap - ovl_sheet_compact_hdr_pad).abs() < 0.6, "Back at y=16pt inset, got \{back_top_gap}")
+    debug_assert((close_right_gap - ovl_sheet_compact_hdr_pad).abs() < 0.6, "Close at sw-60 (16pt right inset), got \{close_right_gap}")
+    debug_assert((close_top_gap - ovl_sheet_compact_hdr_pad).abs() < 0.6, "Close at y=16pt inset, got \{close_top_gap}")
+    let cf_step = t.corner_faults()
+    debug_assert(cf_step.length() == 0, "compact stepped sheet zero corner faults: \{cf_step.length()}")
+    assert_no_nested_glass(t, label="sheet-compact-stepped", allow_large_overlay=true)
+    assert_clean_tester(t, "sheet-compact-stepped")
+
+    // Verify centered title clears both Back and Close buttons
+    match t.rect_of("Text Size & Contrast Details") {
+      Some((tx, _ty, tw, _th)) => {
+        let title_cx = tx + tw * 0.5
+        let dlg_cx = dlg_step.x + dlg_step.w * 0.5
+        debug_assert((title_cx - dlg_cx).abs() < 1.5, "compact stepped title centered: \{title_cx} vs \{dlg_cx}")
+        debug_assert(tx >= back_r.x + back_r.w - 0.5, "stepped title clears Back button")
+        debug_assert(tx + tw <= close_r.x + 0.5, "stepped title clears Close button")
+      }
+      None => debug_assert(false, "compact stepped title drawn")
+    }
+
+    // 3. Docked Large detent keeps 38pt top corner and both 44pt buttons at exact 16pt inset
+    exp.set(true)
+    t.frame()
+    t.run_shown(springs_out)
+    let dlg_docked = require_drawn(t, "Text Size & Contrast Details", view::Role::Dialog)
+    let back_d = require_drawn(t, "Back", view::Role::Button)
+    let close_d = require_drawn(t, "Close", view::Role::Button)
+    debug_assert((back_d.x - dlg_docked.x - ovl_sheet_compact_hdr_pad).abs() < 0.8, "docked Back x == 16pt")
+    debug_assert((back_d.y - dlg_docked.y - ovl_sheet_compact_hdr_pad).abs() < 0.8, "docked Back y == 16pt")
+    debug_assert((dlg_docked.x + dlg_docked.w - (close_d.x + close_d.w) - ovl_sheet_compact_hdr_pad).abs() < 0.8, "docked Close right == 16pt")
+    debug_assert((close_d.y - dlg_docked.y - ovl_sheet_compact_hdr_pad).abs() < 0.8, "docked Close y == 16pt")
+    let cf_docked = t.corner_faults()
+    debug_assert(cf_docked.length() == 0, "compact docked stepped zero corner faults: \{cf_docked.length()}")
+    assert_no_nested_glass(t, label="sheet-compact-stepped-docked", allow_large_overlay=true)
+
+    // 4. Tapping Back returns to root and unmounts both Back and Close cleanly
+    t.tap(back_d.x + back_d.w * 0.5, back_d.y + back_d.h * 0.5)
+    t.run_shown(springs_out)
+    debug_assert(step.get() == 0, "tapping Back decrements step to 0")
+    debug_assert(open.get(), "tapping Back keeps sheet open")
+    debug_assert(t.drawn_by_name("Back", role=view::Role::Button).is_none(), "Back unmounts after returning to root")
+    debug_assert(t.drawn_by_name("Close", role=view::Role::Button).is_none(), "Close unmounts after returning to root")
+
+    // 5. Stepping again and tapping Close dismisses the entire sheet
+    step.set(1)
+    t.frame()
+    t.run_shown(springs_out)
+    let close_end = require_drawn(t, "Close", view::Role::Button)
+    t.tap(close_end.x + close_end.w * 0.5, close_end.y + close_end.h * 0.5)
+    t.run_shown(springs_out)
+    debug_assert(!open.get(), "tapping stepped Close dismisses sheet")
+    t.dispose()
+  }
+
+  // 5b. Compact 390pt root sheet dismissal via Escape key and via grabber downward drag (> 80pt)
+  let open_esc = signals::signal(true)
+  let t_esc = lg_case(
+    fn(page : view::View) -> Unit {
+      let _ = liquid_sheet_node(
+        page,
+        fn() { open_esc.get() },
+        fn() -> Unit { open_esc.set(false) },
+        fn() { "Compact Escape Root" },
+        fn(b : view::View) -> Unit {
+          let _ = b.box(fn(w : view::View) -> Unit { let _ = w.words(view::Live::Is("Body"), look=words_at(ovl_type_body)) })
+        },
+        width=390.0,
+      )
+    },
+    dark=false,
+    w=390.0,
+    h=720.0,
+  )
+  t_esc.run_shown(springs_out)
+  debug_assert(t_esc.drawn_by_name("Close", role=view::Role::Button).is_none(), "390pt escape root hides Close")
+  debug_assert(t_esc.drawn_by_name("Back", role=view::Role::Button).is_none(), "390pt escape root hides Back")
+  t_esc.key(ui::key_escape)
+  t_esc.run_shown(springs_out)
+  debug_assert(!open_esc.get(), "Escape dismisses compact 390pt root sheet")
+  t_esc.dispose()
+
+  let open_drag = signals::signal(true)
+  let t_drag = lg_case(
+    fn(page : view::View) -> Unit {
+      let _ = liquid_sheet_node(
+        page,
+        fn() { open_drag.get() },
+        fn() -> Unit { open_drag.set(false) },
+        fn() { "Compact Drag Root" },
+        fn(b : view::View) -> Unit {
+          let _ = b.box(fn(w : view::View) -> Unit { let _ = w.words(view::Live::Is("Body"), look=words_at(ovl_type_body)) })
+        },
+        width=390.0,
+        detents=true,
+      )
+    },
+    dark=false,
+    w=390.0,
+    h=720.0,
+  )
+  t_drag.run_shown(springs_out)
+  let r_drag = require_drawn(t_drag, "Compact Drag Root", view::Role::Dialog)
+  debug_assert(t_drag.drawn_by_name("Close", role=view::Role::Button).is_none(), "390pt drag root hides Close")
+  let hx = r_drag.x + r_drag.w * 0.5
+  let hy = r_drag.y + 36.0
+  t_drag.drag(hx, hy, hx, hy + 130.0, steps=6)
+  t_drag.run_shown(springs_out)
+  debug_assert(!open_drag.get(), "grabber drag down > 80pt dismisses compact 390pt root sheet")
+  t_drag.dispose()
+
+  // 6. Compact 320pt narrow root sheet: outside scrim tap closes it cleanly; JSX <Sheet> forwards on_back/can_back_by
+  let open_narrow = signals::signal(true)
+  let step_narrow = signals::signal(0)
+  let tn = lg_case(
+    fn(page : view::View) -> Unit {
+      let _ = Sheet(
+        page,
+        open_by=fn() { open_narrow.get() },
+        on_close=fn() -> Unit { open_narrow.set(false) },
+        title_by=fn() { if step_narrow.get() == 0 { "Share" } else { "Very Long Stepped Title Wrapping On 320pt Phone" } },
+        on_back=fn() -> Unit { step_narrow.set(0) },
+        can_back_by=fn() -> Bool { step_narrow.get() > 0 },
+        width=320.0,
+        children=fn(b : view::View) -> Unit {
+          let _ = b.box(fn(w : view::View) -> Unit { let _ = w.words(view::Live::Is("Body"), look=words_at(ovl_type_body)) })
+        },
+      )
+    },
+    dark=false,
+    w=320.0,
+    h=640.0,
+  )
+  tn.run_shown(springs_out)
+  debug_assert(tn.drawn_by_name("Close", role=view::Role::Button).is_none(), "320pt JSX root Sheet hides Close")
+  debug_assert(tn.drawn_by_name("Back", role=view::Role::Button).is_none(), "320pt JSX root Sheet hides Back")
+  step_narrow.set(1)
+  tn.frame()
+  tn.run_shown(springs_out)
+  let dlg_320 = require_drawn(tn, "Very Long Stepped Title Wrapping On 320pt Phone", view::Role::Dialog)
+  let back_320 = require_drawn(tn, "Back", view::Role::Button)
+  let close_320 = require_drawn(tn, "Close", view::Role::Button)
+  // Corner keys stay pinned to top (16pt) aligned with the first line of the wrapped title
+  debug_assert((back_320.y - dlg_320.y - ovl_sheet_compact_hdr_pad).abs() < 0.8, "320pt wrapped title Back stays at y=16pt")
+  debug_assert((close_320.y - dlg_320.y - ovl_sheet_compact_hdr_pad).abs() < 0.8, "320pt wrapped title Close stays at y=16pt")
+  match tn.rect_of("Very Long Stepped Title Wrapping On 320pt Phone") {
+    Some((_tx, ty, _tw, th)) => {
+      debug_assert(th > 30.0, "320pt title wraps to multiple lines, got h=\{th}")
+      debug_assert(ty >= back_320.y && ty <= back_320.y + back_320.h, "first line of wrapped title aligns within 44pt corner button band")
+    }
+    None => debug_assert(false, "320pt wrapped title drawn")
+  }
+  assert_clean_tester(tn, "sheet-320-stepped-wrap")
+  step_narrow.set(0)
+  tn.frame()
+  tn.run_shown(springs_out)
+  // Tap scrim above root sheet to dismiss
+  tn.tap(160.0, 20.0)
+  tn.run_shown(springs_out)
+  debug_assert(!open_narrow.get(), "outside scrim tap dismisses compact root sheet")
+  tn.dispose()
+
+  // 7. Wide desktop (900x700): root keeps Close (no Back), stepped shows both Back and Close
+  let open_w = signals::signal(true)
+  let step_w = signals::signal(0)
+  let tw = lg_case(
+    fn(page : view::View) -> Unit {
+      let _ = liquid_sheet_node(
+        page,
+        fn() { open_w.get() },
+        fn() -> Unit { open_w.set(false) },
+        fn() { "Desktop Sheet" },
+        fn(b : view::View) -> Unit {
+          let _ = b.box(fn(w : view::View) -> Unit { let _ = w.words(view::Live::Is("Wide body"), look=words_at(ovl_type_body)) })
+        },
+        on_back=fn() -> Unit { step_w.set(0) },
+        can_back=fn() -> Bool { step_w.get() > 0 },
+      )
+    },
+    dark=false,
+    w=900.0,
+    h=700.0,
+  )
+  tw.run_shown(springs_out)
+  let _ = require_drawn(tw, "Close", view::Role::Button)
+  debug_assert(tw.drawn_by_name("Back", role=view::Role::Button).is_none(), "wide root sheet hides Back")
+  step_w.set(1)
+  tw.frame()
+  tw.run_shown(springs_out)
+  let wb = require_drawn(tw, "Back", view::Role::Button)
+  let _ = require_drawn(tw, "Close", view::Role::Button)
+  assert_clean_tester(tw, "sheet-wide-stepped")
+  tw.tap(wb.x + wb.w * 0.5, wb.y + wb.h * 0.5)
+  tw.run_shown(springs_out)
+  debug_assert(step_w.get() == 0, "wide stepped Back returns to root")
+  debug_assert(tw.drawn_by_name("Back", role=view::Role::Button).is_none(), "wide Back hides at root")
+  let _ = require_drawn(tw, "Close", view::Role::Button)
+  tw.dispose()
+
+  // 8. Compact floating sheet with footer uses 16pt concentric pad (38 - 16 == 22pt pill, 0 corner_faults)
+  //    while wide floating sheet footer preserves 12pt pad (27 - 12 == 15pt pill, 0 corner_faults)
+  let tf_compact = lg_case(
+    fn(page : view::View) -> Unit {
+      let _ = liquid_sheet_node(
+        page,
+        fn() { true },
+        fn() -> Unit { () },
+        fn() { "Confirm Action" },
+        fn(b : view::View) -> Unit {
+          let _ = b.box(fn(w : view::View) -> Unit { let _ = w.words(view::Live::Is("Compact footer body"), look=words_at(ovl_type_body)) })
+        },
+        footer=fn(ft : view::View) -> Unit {
+          let _ = liquid_button_node(ft, fn() { "Continue" }, fn() -> Unit { () }, height=ovl_sheet_compact_btn_size, flat=true)
+        },
+        width=390.0,
+      )
+    },
+    dark=false,
+    w=390.0,
+    h=720.0,
+  )
+  tf_compact.run_shown(springs_out)
+  let cf_fc = tf_compact.corner_faults()
+  debug_assert(cf_fc.length() == 0, "compact floating sheet footer 44pt pill zero corner faults: \{cf_fc.length()}")
+  assert_no_nested_glass(tf_compact, label="sheet-compact-footer", allow_large_overlay=true)
+  tf_compact.dispose()
+
+  let tf_wide = lg_case(
+    fn(page : view::View) -> Unit {
+      let _ = liquid_sheet_node(
+        page,
+        fn() { true },
+        fn() -> Unit { () },
+        fn() { "Confirm Action" },
+        fn(b : view::View) -> Unit {
+          let _ = b.box(fn(w : view::View) -> Unit { let _ = w.words(view::Live::Is("Wide footer body"), look=words_at(ovl_type_body)) })
+        },
+        footer=fn(ft : view::View) -> Unit {
+          let _ = liquid_button_node(ft, fn() { "Continue" }, fn() -> Unit { () }, height=button_h, flat=true)
+        },
+      )
+    },
+    dark=false,
+    w=900.0,
+    h=700.0,
+  )
+  tf_wide.run_shown(springs_out)
+  let cf_fw = tf_wide.corner_faults()
+  debug_assert(cf_fw.length() == 0, "wide floating sheet footer 30pt pill zero corner faults: \{cf_fw.length()}")
+  assert_no_nested_glass(tf_wide, label="sheet-wide-footer")
+  tf_wide.dispose()
   set_dark(None)
 }
