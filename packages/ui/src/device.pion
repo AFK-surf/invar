@@ -39,6 +39,18 @@ pub enum Haptic {
 }
 
 ///|
+pub fn Haptic::__mbt_debug_repr(self : Haptic) -> mbt_compat::MbtDebugRepr {
+  match self {
+    Haptic::LongPress => mbt_compat::mbt_debug_enum("LongPress", [])
+    Haptic::ContextClick => mbt_compat::mbt_debug_enum("ContextClick", [])
+    Haptic::TextHandleMove => mbt_compat::mbt_debug_enum("TextHandleMove", [])
+    Haptic::Confirm => mbt_compat::mbt_debug_enum("Confirm", [])
+    Haptic::Reject => mbt_compat::mbt_debug_enum("Reject", [])
+    Haptic::KeyboardTap => mbt_compat::mbt_debug_enum("KeyboardTap", [])
+  }
+}
+
+///|
 fn Haptic::code(self : Haptic) -> Int {
   match self {
     Haptic::LongPress => hostapi::haptic_long_press

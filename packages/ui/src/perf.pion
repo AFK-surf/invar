@@ -94,6 +94,28 @@ pub struct FramePerf {
 }
 
 ///|
+pub fn FramePerf::__mbt_debug_repr(self : FramePerf) -> mbt_compat::MbtDebugRepr {
+  mbt_compat::mbt_debug_struct("FramePerf", [
+    ("nodes", mbt_compat::mbt_debug_int(self.nodes)),
+    ("laid", mbt_compat::mbt_debug_int(self.laid)),
+    ("placed", mbt_compat::mbt_debug_int(self.placed)),
+    ("same", mbt_compat::mbt_debug_int(self.same)),
+    ("insts", mbt_compat::mbt_debug_int(self.insts)),
+    ("looks", mbt_compat::mbt_debug_bool(self.looks)),
+    ("painted", mbt_compat::mbt_debug_bool(self.painted)),
+    ("kept", mbt_compat::mbt_debug_int(self.kept)),
+    ("rows", mbt_compat::mbt_debug_int(self.rows)),
+    ("tree_ms", mbt_compat::mbt_debug_double(self.tree_ms)),
+    ("tree_laid", mbt_compat::mbt_debug_int(self.tree_laid)),
+    ("input_ms", mbt_compat::mbt_debug_double(self.input_ms)),
+    ("build_ms", mbt_compat::mbt_debug_double(self.build_ms)),
+    ("layout_ms", mbt_compat::mbt_debug_double(self.layout_ms)),
+    ("paint_ms", mbt_compat::mbt_debug_double(self.paint_ms)),
+    ("passes", mbt_compat::mbt_debug_int(self.passes)),
+  ])
+}
+
+///|
 /// The layout's counts as the frame began, and how many builds it took (frame_body).
 // kept across runs: written by each frame before it is read
 // moved to 00_init_order.pion: perf_at
