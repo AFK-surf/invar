@@ -16723,8 +16723,18 @@ fn Walk::fit(self : Walk, len : Int) -> Unit {
 
 ///|
 /// A node's content unfolded where the window draws it, as big as it is drawn.
-// INVAR-EXT: unfold live turn/turn_drawn and blur onto Drawn
-fn Tree::unfolded(self : Tree, c : Content, x : Double, y : Double, a : Double, s : Double) -> Drawn {
+// INVAR-EXT: single-pass Drawn construction (avoids double Drawn alloc/RC in drawn and drawn_held)
+fn Tree::unfolded_with(
+  self : Tree,
+  c : Content,
+  x : Double,
+  y : Double,
+  a : Double,
+  s : Double,
+  h : Double,
+  radius : Double,
+  corners : Option[(Double, Double, Double, Double)],
+) -> Drawn {
   let (turn, turn_drawn) = if self.alive_id(c.id) {
     let n = self.nodes[c.id.at]
     (n.look.turn, n.look.turn_drawn)
@@ -16736,7 +16746,7 @@ fn Tree::unfolded(self : Tree, c : Content, x : Double, y : Double, a : Double, 
     x: x,
     y: y,
     w: c.w * s,
-    h: c.h * s,
+    h: h,
     alpha: a,
     ground: c.ground,
     ink: c.ink,
@@ -16745,8 +16755,8 @@ fn Tree::unfolded(self : Tree, c : Content, x : Double, y : Double, a : Double, 
     shapes: c.shapes,
     lines: c.lines,
     tint: c.tint,
-    radius: c.radius,
-    corners: c.corners,
+    radius: radius,
+    corners: corners,
     edge: c.edge,
     ring: c.ring,
     image: c.image,
@@ -16786,6 +16796,12 @@ fn Tree::unfolded(self : Tree, c : Content, x : Double, y : Double, a : Double, 
 }
 
 ///|
+// INVAR-EXT: unfold live turn/turn_drawn and blur onto Drawn
+fn Tree::unfolded(self : Tree, c : Content, x : Double, y : Double, a : Double, s : Double) -> Drawn {
+  self.unfolded_with(c, x, y, a, s, c.h * s, c.radius, c.corners)
+}
+
+///|
 /// The scene unfolded, in order (a new array: for a test, or a host taking the window whole).
 pub fn Tree::drawn(self : Tree) -> Array[Drawn] {
   let out = []
@@ -16793,8 +16809,8 @@ pub fn Tree::drawn(self : Tree) -> Array[Drawn] {
   // Tree::grown_cut_of)
   self.each_drawn_scaled(fn(c, x, y, a, s) {
     let cut = self.grown_cut_of(c.id)
-    let d = self.unfolded(c, x, y, a, s)
-    out.push(if cut > 0.0 { Drawn::{ ..d, h: dmax(0.0, c.h - cut) * s } } else { d })
+    let dh = if cut > 0.0 { dmax(0.0, c.h - cut) * s } else { c.h * s }
+    out.push(self.unfolded_with(c, x, y, a, s, dh, c.radius, c.corners))
   })
   out
 }
@@ -16835,8 +16851,12 @@ pub fn Tree::drawn_held(self : Tree, scales? : Array[Double], cull? : (Double, D
       h = self.order_holder[h]
     }
     let cut = self.grown_cut_of(c.id)
-    let d0 = self.unfolded(c, x, y, a, s)
-    let d = Drawn::{ ..d0, h: if cut > 0.0 { dmax(0.0, c.h - cut) * s } else { c.h * s }, radius: c.radius * s, corners: mbt_compat::opt_map(c.corners, fn(k) { (k.0 * s, k.1 * s, k.2 * s, k.3 * s) }) }
+    let dh = if cut > 0.0 { dmax(0.0, c.h - cut) * s } else { c.h * s }
+    let corners = match c.corners {
+      Some(k) => if s == 1.0 { c.corners } else { Some((k.0 * s, k.1 * s, k.2 * s, k.3 * s)) }
+      Option::None => Option::None
+    }
+    let d = self.unfolded_with(c, x, y, a, s, dh, c.radius * s, corners)
     if culling {
       let mut ch = self.order_holder[i]
       while ch >= 0 && !clip_set[ch] {

@@ -306,30 +306,10 @@ pub fn OrderedSet::insert[K](self : OrderedSet[K], k : K) -> Unit {
 
 /// MoonBit `s.contains(k)`.
 pub fn OrderedSet::contains[K](self : OrderedSet[K], k : K) -> Bool {
-  self.find_bucket(k, self.hash_fn(k)) >= 0
-}
-
-/// Bucket index holding `k` (with hash `h`) using direct `MapKey::key_eq` without invoking closures.
-fn OrderedSet::find_bucket_mapkey[K : MapKey](self : OrderedSet[K], k : K, h : Int) -> Int {
-  let mask = self.buckets.length() - 1
-  let mut i = h & mask
-  while true {
-    let slot = self.buckets[i]
-    if slot == SET_BUCKET_EMPTY {
-      return -1
-    }
-    if slot >= 0 {
-      match self.nodes[slot] {
-        Some(nd) =>
-        if nd.hash == h && nd.key.key_eq(k) {
-          return i
-        }
-        None => ()
-      }
-    }
-    i = (i + 1) & mask
+  if self.size == 0 {
+    return false
   }
-  -1
+  self.find_bucket(k, self.hash_fn(k)) >= 0
 }
 
 /// Pure `MapKey` membership test for `OrderedSet`: fails closed if constructed via `new_by`,
@@ -338,7 +318,29 @@ pub fn ordered_set_contains_mapkey[K : MapKey](s : OrderedSet[K], key : K) -> Bo
   if s.is_custom_by {
     panic("ordered_set_contains_mapkey: custom new_by comparator is not allowed")
   }
-  s.find_bucket_mapkey(key, key.key_hash()) >= 0
+  if s.size == 0 {
+    return false
+  }
+  let h = key.key_hash()
+  let mask = s.buckets.length() - 1
+  let mut i = h & mask
+  while true {
+    let slot = s.buckets[i]
+    if slot == SET_BUCKET_EMPTY {
+      return false
+    }
+    if slot >= 0 {
+      match s.nodes[slot] {
+        Some(nd) =>
+        if nd.hash == h && nd.key.key_eq(key) {
+          return true
+        }
+        None => ()
+      }
+    }
+    i = (i + 1) & mask
+  }
+  false
 }
 
 /// True iff `s` was constructed with a custom `new_by` comparator.

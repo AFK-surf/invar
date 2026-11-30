@@ -176,18 +176,37 @@ fn mbt_xxh_combine_string_acc(init_acc : UInt, s : String) -> UInt {
 /// Zero-allocation single-pass O(N) UTF-8 -> UTF-16 xxHash32 (seed=0),
 /// bit-for-bit identical to MoonBit wasm-gc `Hash::hash(s : String)`.
 pub fn mbt_hash_string(s : String) -> Int {
-  mbt_xxh_finalize(mbt_xxh_combine_string_acc(0x165667B1U, s))
+  let mut a = mbt_xxh_combine_string_acc(0x165667B1U, s)
+  a = a ^ (a >> 15)
+  a = a * 0x85EBCA77U
+  a = a ^ (a >> 13)
+  a = a * 0xC2B2AE3DU
+  a = a ^ (a >> 16)
+  a.reinterpret_as_int()
 }
 
 fn mbt_hash_u32(v : UInt) -> Int {
-  mbt_xxh_finalize(mbt_xxh_consume4(0x165667B1U, v))
+  let t = 0x165667B5U + v * 0xC2B2AE3DU
+  let mut a = ((t << 17) | (t >> 15)) * 0x27D4EB2FU
+  a = a ^ (a >> 15)
+  a = a * 0x85EBCA77U
+  a = a ^ (a >> 13)
+  a = a * 0xC2B2AE3DU
+  a = a ^ (a >> 16)
+  a.reinterpret_as_int()
 }
 
 fn mbt_hash_u64(u : UInt64) -> Int {
-  let acc0 = 0x165667B1U + 8U
-  let acc1 = mbt_rotl32(acc0 + u.to_int().reinterpret_as_uint() * 0xC2B2AE3DU, 17) * 0x27D4EB2FU
-  let acc2 = mbt_rotl32(acc1 + (u >> 32UL).to_int().reinterpret_as_uint() * 0xC2B2AE3DU, 17) * 0x27D4EB2FU
-  mbt_xxh_finalize(acc2)
+  let t1 = 0x165667B9U + u.to_int().reinterpret_as_uint() * 0xC2B2AE3DU
+  let acc1 = ((t1 << 17) | (t1 >> 15)) * 0x27D4EB2FU
+  let t2 = acc1 + (u >> 32UL).to_int().reinterpret_as_uint() * 0xC2B2AE3DU
+  let mut a = ((t2 << 17) | (t2 >> 15)) * 0x27D4EB2FU
+  a = a ^ (a >> 15)
+  a = a * 0x85EBCA77U
+  a = a ^ (a >> 13)
+  a = a * 0xC2B2AE3DU
+  a = a ^ (a >> 16)
+  a.reinterpret_as_int()
 }
 
 pub fn MbtHasher::combine_string(self : MbtHasher, s : String) -> Unit {
@@ -408,7 +427,14 @@ pub fn hash_string(s : String) -> Int {
 
 impl MapKey for Int {
   fn key_hash(self : Int) -> Int {
-    mbt_hash_u32(self.reinterpret_as_uint())
+    let t = 0x165667B5U + self.reinterpret_as_uint() * 0xC2B2AE3DU
+    let mut a = ((t << 17) | (t >> 15)) * 0x27D4EB2FU
+    a = a ^ (a >> 15)
+    a = a * 0x85EBCA77U
+    a = a ^ (a >> 13)
+    a = a * 0xC2B2AE3DU
+    a = a ^ (a >> 16)
+    a.reinterpret_as_int()
   }
 
   fn key_eq(self : Int, other : Int) -> Bool {
@@ -428,7 +454,14 @@ impl MapKey for Int64 {
 
 impl MapKey for UInt {
   fn key_hash(self : UInt) -> Int {
-    mbt_hash_u32(self)
+    let t = 0x165667B5U + self * 0xC2B2AE3DU
+    let mut a = ((t << 17) | (t >> 15)) * 0x27D4EB2FU
+    a = a ^ (a >> 15)
+    a = a * 0x85EBCA77U
+    a = a ^ (a >> 13)
+    a = a * 0xC2B2AE3DU
+    a = a ^ (a >> 16)
+    a.reinterpret_as_int()
   }
 
   fn key_eq(self : UInt, other : UInt) -> Bool {
@@ -920,6 +953,9 @@ pub fn OrderedMap::set[K, V](self : OrderedMap[K, V], k : K, v : V) -> Unit {
 
 /// MoonBit `m.get(k)`.
 pub fn OrderedMap::get[K, V](self : OrderedMap[K, V], k : K) -> Option[V] {
+  if self.count == 0 {
+    return None
+  }
   let s = self.find_slot(k, self.hash_fn(k))
   if s < 0 {
     None
@@ -934,6 +970,9 @@ pub fn OrderedMap::get_or_default[K, V](
   k : K,
   d : V,
 ) -> V {
+  if self.count == 0 {
+    return d
+  }
   let s = self.find_slot(k, self.hash_fn(k))
   if s < 0 {
     d
@@ -1000,35 +1039,29 @@ pub fn OrderedMap::copy[K, V](self : OrderedMap[K, V]) -> OrderedMap[K, V] {
   }
 }
 
-/// Slot holding `k` (with hash `h`) using direct `MapKey::key_eq` without invoking closures.
-fn OrderedMap::find_slot_mapkey[K : MapKey, V](self : OrderedMap[K, V], k : K, h : Int) -> Int {
-  let mask = self.slots.length() - 1
-  let mut i = h & mask
-  while true {
-    let e = self.slots[i]
-    if e == SLOT_EMPTY {
-      return -1
-    }
-    if e >= 0 && self.ehash[e] == h && self.ekeys[e].key_eq(k) {
-      return i
-    }
-    i = (i + 1) & mask
-  }
-  -1
-}
-
 /// Pure `MapKey` lookup for `OrderedMap`: fails closed if constructed via `new_by`,
 /// otherwise probes directly with `MapKey::key_hash`/`key_eq` and zero closure calls.
 pub fn ordered_map_get_mapkey[K : MapKey, V](m : OrderedMap[K, V], key : K) -> Option[V] {
   if m.is_custom_by {
     panic("ordered_map_get_mapkey: custom new_by comparator is not allowed")
   }
-  let s = m.find_slot_mapkey(key, key.key_hash())
-  if s < 0 {
-    None
-  } else {
-    Some(m.evals[m.slots[s]])
+  if m.count == 0 {
+    return None
   }
+  let h = key.key_hash()
+  let mask = m.slots.length() - 1
+  let mut i = h & mask
+  while true {
+    let e = m.slots[i]
+    if e == SLOT_EMPTY {
+      return None
+    }
+    if e >= 0 && m.ehash[e] == h && m.ekeys[e].key_eq(key) {
+      return Some(m.evals[e])
+    }
+    i = (i + 1) & mask
+  }
+  None
 }
 
 /// Pure `MapKey` membership test for `OrderedMap`: fails closed if constructed via `new_by`,
@@ -1037,7 +1070,23 @@ pub fn ordered_map_contains_mapkey[K : MapKey, V](m : OrderedMap[K, V], key : K)
   if m.is_custom_by {
     panic("ordered_map_contains_mapkey: custom new_by comparator is not allowed")
   }
-  m.find_slot_mapkey(key, key.key_hash()) >= 0
+  if m.count == 0 {
+    return false
+  }
+  let h = key.key_hash()
+  let mask = m.slots.length() - 1
+  let mut i = h & mask
+  while true {
+    let e = m.slots[i]
+    if e == SLOT_EMPTY {
+      return false
+    }
+    if e >= 0 && m.ehash[e] == h && m.ekeys[e].key_eq(key) {
+      return true
+    }
+    i = (i + 1) & mask
+  }
+  false
 }
 
 /// True iff `m` was constructed with a custom `new_by` comparator.
@@ -1047,11 +1096,17 @@ pub fn ordered_map_is_custom_by[K, V](m : OrderedMap[K, V]) -> Bool {
 
 /// MoonBit `m.contains(k)`.
 pub fn OrderedMap::contains[K, V](self : OrderedMap[K, V], k : K) -> Bool {
+  if self.count == 0 {
+    return false
+  }
   self.find_slot(k, self.hash_fn(k)) >= 0
 }
 
 /// MoonBit `m.remove(k)`: no-op when absent.
 pub fn OrderedMap::remove[K, V](self : OrderedMap[K, V], k : K) -> Unit {
+  if self.count == 0 {
+    return
+  }
   let s = self.find_slot(k, self.hash_fn(k))
   if s < 0 {
     return
