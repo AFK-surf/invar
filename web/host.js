@@ -6253,8 +6253,13 @@
       .then((r) => { hasVideoDecoder = !!r.supported; }, () => {});
   H.h264Here = () => (hasVideoDecoder ? 1 : 0);
   const num = (v) => String(v);
+  const MAX_DECODER_FAIL_STREAK = 3;
   function say(s, e) {
     if (s.closed) return;
+    if (e === 'b') {
+      if (s.brokenPending) return;
+      s.brokenPending = true;
+    }
     s.events.push(e);
     H.requestFrame();
   }
@@ -6369,15 +6374,36 @@
     for (const f of s.paced) f.frame.close();
     s.paced = [];
   }
+  // Stop the broken decoder and ask for a key frame (up to MAX_DECODER_FAIL_STREAK consecutive failures
+  // without a decoded output on the current config). The decoder is recreated lazily on the next key frame
+  // or fresh H.264 config rather than eagerly inside error(), so an async configure() failure or browser
+  // idle-decoder reclamation cannot re-enter error() in a tight unbounded loop.
+  function decoderFailed(s) {
+    const decodedAny = s.decodedSinceStart > 0;
+    stopDecoder(s);
+    s.failStreak = decodedAny ? 0 : s.failStreak + 1;
+    if (s.failStreak >= MAX_DECODER_FAIL_STREAK) {
+      if (!s.configBad) {
+        console.warn('stream ' + s.id + ': pausing H.264 decoder after repeated failures until config changes');
+      }
+      s.configBad = true;
+      return;
+    }
+    say(s, 'b');
+  }
   // the decoder for the config there is (none without one): whether there is one now
   function startDecoder(s) {
     stopDecoder(s);
-    if (!s.config || s.closed || !hasVideoDecoder) return false;
+    if (!s.config || s.closed || !hasVideoDecoder || s.configBad) return false;
     const gen = ++s.gen;
+    let d = null;
     try {
-      const d = new VideoDecoder({
+      d = new VideoDecoder({
         output: (frame) => {
           if (gen !== s.gen || s.closed) return frame.close();
+          s.decodedSinceStart++;
+          s.failStreak = 0;
+          s.configBad = false;
           const ts = frame.timestamp;
           while (s.inside.length && s.inside[0] <= ts) s.inside.shift();
           const meta = s.arrivals.get(ts);
@@ -6397,10 +6423,9 @@
           });
         },
         error: (e) => {
-          if (gen !== s.gen) return;
+          if (gen !== s.gen || s.closed) return;
           console.warn('stream ' + s.id + ': the H.264 decoder failed', e);
-          // anew, from the next key frame
-          if (startDecoder(s)) say(s, 'b');
+          decoderFailed(s);
         },
       });
       d.configure(s.config);
@@ -6408,7 +6433,15 @@
       s.needKey = true;
       return true;
     } catch (e) {
+      if (d) { try { d.close(); } catch (_) {} }
       console.warn('stream ' + s.id + ': no H.264 decoder', e);
+      s.failStreak++;
+      if (s.failStreak >= MAX_DECODER_FAIL_STREAK) {
+        if (!s.configBad) {
+          console.warn('stream ' + s.id + ': pausing H.264 decoder after repeated failures until config changes');
+        }
+        s.configBad = true;
+      }
       return false;
     }
   }
@@ -6418,6 +6451,7 @@
       s.decoder = null;
     }
     s.gen++;
+    s.decodedSinceStart = 0;
     let maxDropped = -Infinity;
     for (const t of s.inside) if (t > maxDropped) maxDropped = t;
     for (const f of s.paced) if (f.ts > maxDropped) maxDropped = f.ts;
@@ -6428,9 +6462,11 @@
   }
   H.streamOpen = () => {
     const id = ++nextStream;
-    streams.set(id, { id, events: [], decoded: [], inside: [], paced: [], arrivals: new Map(), samples: [], lows: [],
-      holdMs: 0, backlogSince: null, lastCatchUp: -Infinity, paceRaf: 0, drawnThisFrame: false, gen: 0, needKey: true,
-      decoder: null, config: null, tex: null, shown: null, closed: false, jpegs: Promise.resolve() });
+    streams.set(id, { id, events: [], eventsHead: 0, brokenPending: false, decoded: [], inside: [], paced: [],
+      arrivals: new Map(), samples: [], lows: [], holdMs: 0, backlogSince: null, lastCatchUp: -Infinity, paceRaf: 0,
+      drawnThisFrame: false, gen: 0, needKey: true, decodedSinceStart: 0, failStreak: 0, configBad: false,
+      configKey: null, decoder: null, config: null, tex: null, shown: null, closed: false,
+      jpegs: Promise.resolve() });
     return id;
   };
   H.streamH264 = (id, avcc, w, h) => {
@@ -6438,18 +6474,35 @@
     if (!s) return;
     const a = new Uint8Array(avcc);
     const hex = (b) => b.toString(16).padStart(2, '0');
-    s.config = a.length >= 4 && a[0] === 1
+    let avccHex = '';
+    for (let i = 0; i < a.length; i++) avccHex += hex(a[i]);
+    const nextKey = a.length >= 4 && a[0] === 1 ? `${w}x${h}:${avccHex}` : null;
+    const changed = nextKey !== s.configKey;
+    s.configKey = nextKey;
+    s.config = nextKey
       ? { codec: 'avc1.' + hex(a[1]) + hex(a[2]) + hex(a[3]), description: a.slice(), codedWidth: w, codedHeight: h,
           optimizeForLatency: true }
       : null;
+    // Only reset the consecutive-failure breaker when the config actually changes; senders such as
+    // X11/Android resend an identical config on every keyframe request, which must not bypass the cap.
+    if (changed) {
+      s.failStreak = 0;
+      s.configBad = false;
+    }
     // the sender's next frame after a config is a key frame
-    if (!s.config) stopDecoder(s);
+    if (!s.config || s.configBad) stopDecoder(s);
     else startDecoder(s);
   };
   H.streamFrame = (id, data, key, ts) => {
     const s = streams.get(id);
     if (!s) return;
-    if (!s.decoder || (s.needKey && !key)) return say(s, 'd ' + num(ts));
+    if (s.decoder && s.decoder.state === 'closed') {
+      decoderFailed(s);
+    }
+    if (!s.decoder) {
+      if (!key || !s.config || s.configBad || !startDecoder(s)) return say(s, 'd ' + num(ts));
+    }
+    if (s.needKey && !key) return say(s, 'd ' + num(ts));
     s.needKey = false;
     const arrived = performance.now();
     const base = observeArrival(s, ts, arrived);
@@ -6462,11 +6515,20 @@
       s.inside = s.inside.filter((t) => t !== ts);
       s.arrivals.delete(ts);
       say(s, 'd ' + num(ts));
-      if (startDecoder(s)) say(s, 'b');
+      decoderFailed(s);
       return;
     }
     // a decoder that holds frames back would wait for more while the sender waits: with two inside, the older taken
     if (s.inside.length >= 2) say(s, 'd ' + num(s.inside.shift()));
+  };
+  H.streamFlush = (id, drain) => {
+    const s = streams.get(id);
+    if (!s || s.closed) return;
+    // Reset the consecutive-failure breaker so an explicit reopen/flush can retry the same config
+    // after transient GPU/decoder unavailability while preserving the last shown picture (`s.shown`).
+    s.failStreak = 0;
+    s.configBad = false;
+    if (!drain) stopDecoder(s);
   };
   H.streamJpeg = (id, data, ts) => {
     const s = streams.get(id);
@@ -6481,7 +6543,17 @@
   };
   H.streamNext = (id) => {
     const s = streams.get(id);
-    return s && s.events.length ? s.events.shift() : '';
+    if (!s || s.eventsHead >= s.events.length) return '';
+    const e = s.events[s.eventsHead++];
+    if (s.eventsHead === s.events.length) {
+      s.events.length = 0;
+      s.eventsHead = 0;
+    } else if (s.eventsHead >= 64 && s.eventsHead * 2 >= s.events.length) {
+      s.events = s.events.slice(s.eventsHead);
+      s.eventsHead = 0;
+    }
+    if (e === 'b') s.brokenPending = false;
+    return e;
   };
   // The last shown frame stays until replaced or closed, so a lost GL texture can be made again even if the sender
   // has stopped sending frames. This is one ImageBitmap or VideoFrame per open stream.
@@ -6522,6 +6594,9 @@
     if (!s) return;
     stopDecoder(s);
     s.closed = true;
+    s.events.length = 0;
+    s.eventsHead = 0;
+    s.brokenPending = false;
     for (const f of s.decoded) f.frame.close();
     s.decoded = [];
     if (s.shown) s.shown.close();
