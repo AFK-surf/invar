@@ -2967,11 +2967,15 @@ fn Ctx::view_drawn(self : Ctx, tree : view::Tree, c : view::Content, x : Double,
   // view's box with a border of no colour; with nothing over its ground, drawn with it)
   let edge_after = c.edge.0 > 0.0 &&
   (
-    (c.clips && tree.holds_drawn(c.id)) ||
-    c.words != "" ||
-    c.words_drawn is Some(_) ||
+    tree.holds_drawn(c.id) ||
     c.image is Some(_) ||
+    c.words != "" ||
+    !c.runs.is_empty() ||
+    !c.rects.is_empty() ||
+    !c.shapes.is_empty() ||
+    !c.lines.is_empty() ||
     c.hosted ||
+    (!tree_fields.is_empty() && tree_fields.contains(c.id)) ||
     (!tree_natives.is_empty() && tree_natives.contains(c.id)) ||
     (!tree_streams.is_empty() && tree_streams.contains(c.id)) ||
     (!tree_terminals.is_empty() && tree_terminals.contains(c.id))
@@ -3726,8 +3730,7 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, c : view::Content, edge_after? 
     self.emit_dashes(0.0, 0.0, c.w, c.h, c.radius, ew, ec, 1.0)
   } else if (ground_c & 0xFFL) != 0L || edged {
     // (its edge's colour as it says it, drawn or not, as an old view's box's border_color is given whatever its border)
-    let ec_eff = if edged && (ground_c & 0xFFL) != 0L { over(ground_c, ec) } else { ec }
-    self.emit_rect(0.0, 0.0, c.w, c.h, c.radius, ground_c, if edged { ew } else { 0.0 }, ec_eff, 1.0)
+    self.emit_rect(0.0, 0.0, c.w, c.h, c.radius, ground_c, if edged { ew } else { 0.0 }, ec, 1.0)
     notched()
     each()
   }
