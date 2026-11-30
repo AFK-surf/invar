@@ -199,7 +199,14 @@ jobs:
 
           (
             set -euo pipefail
-            SECONDS=0; trap 'echo "aux-checks ${SECONDS}s rc=$?" >> "$RUNNER_TEMP/timings.txt"' EXIT
+            SECONDS=0; trap 'rc=$?; echo "aux-checks ${SECONDS}s rc=$rc" >> "$RUNNER_TEMP/timings.txt" || true' EXIT
+            WAIT_START=$SECONDS
+            # Wait for ws-test to populate the shared native CAS (packages/ui, lg, kit, host) so worker_app
+            # and jsx_app do not cold-compile them in parallel on the 3-core macOS runner.
+            while [ ! -f "$CI_JSON_DIR/native_cas.ready" ] && [ "$((SECONDS - WAIT_START))" -lt 150 ]; do
+              sleep 0.5
+            done
+            echo "aux-wait-cas $((SECONDS - WAIT_START))s rc=0" >> "$RUNNER_TEMP/timings.txt" || true
             AUX_LOGS="${{ runner.temp }}/ci-logs/aux-checks"
             mkdir -p "$AUX_LOGS"
             RUNS=3 bash examples/worker_app/scripts/verify-mt.sh > "$AUX_LOGS/mt.log" 2>&1 &
@@ -224,25 +231,25 @@ jobs:
             mkdir -p target/android_java
             PIDS=()
             WEB_SHADER_TIMEOUT_MS=120000 node scripts/check-web-shaders.mjs & PIDS+=($!)
-            node scripts/test-a11y-bridge.mjs & PIDS+=($!)
-            node scripts/test-host-ime.mjs & PIDS+=($!)
-            node scripts/test-host-shape.mjs & PIDS+=($!)
-            node scripts/test-host-web-perf.mjs & PIDS+=($!)
-            node scripts/test-host-raw-premul.mjs & PIDS+=($!)
-            node scripts/test-host-shader-prewarm.mjs & PIDS+=($!)
+            nice -n 10 node scripts/test-a11y-bridge.mjs & PIDS+=($!)
+            nice -n 10 node scripts/test-host-ime.mjs & PIDS+=($!)
+            nice -n 10 node scripts/test-host-shape.mjs & PIDS+=($!)
+            nice -n 10 node scripts/test-host-web-perf.mjs & PIDS+=($!)
+            nice -n 10 node scripts/test-host-raw-premul.mjs & PIDS+=($!)
+            nice -n 10 node scripts/test-host-shader-prewarm.mjs & PIDS+=($!)
             (
               set -euo pipefail
-              javac -d target/android_java \
+              nice -n 10 javac -d target/android_java \
                 android/app/src/main/java/dev/invar/RawPremul.java android/mail/RawPremulTest.java \
                 android/app/src/main/java/dev/invar/FramePacer.java android/app/src/main/java/dev/invar/FrameScheduler.java android/app/src/main/java/dev/invar/RateVoter.java android/app/src/main/java/dev/invar/FrameTelemetry.java android/pacer/FramePacerTest.java android/pacer/FrameSchedulerPropertyTest.java \
                 android/app/src/main/java/dev/invar/ImeRequest.java android/app/src/main/java/dev/invar/ImeSession.java android/ime/ImeRequestTest.java android/ime/ImeSessionTest.java \
                 android/app/src/main/java/dev/invar/GlyphsAhead.java android/app/src/main/java/dev/invar/TextPieces.java android/text/GlyphsAheadTest.java android/text/TextPiecesTest.java \
                 android/app/src/main/java/dev/invar/UrlOpener.java android/url/UrlOpenerTest.java
               JPIDS=()
-              java -cp target/android_java dev.invar.RawPremulTest & JPIDS+=($!)
-              (java -cp target/android_java dev.invar.FramePacerTest && java -cp target/android_java dev.invar.FrameSchedulerPropertyTest) & JPIDS+=($!)
-              (java -cp target/android_java dev.invar.ImeRequestTest && java -cp target/android_java dev.invar.ImeSessionTest) & JPIDS+=($!)
-              (java -cp target/android_java dev.invar.GlyphsAheadTest && java -cp target/android_java dev.invar.TextPiecesTest && java -cp target/android_java dev.invar.UrlOpenerTest) & JPIDS+=($!)
+              nice -n 10 java -cp target/android_java dev.invar.RawPremulTest & JPIDS+=($!)
+              (nice -n 10 java -cp target/android_java dev.invar.FramePacerTest && nice -n 10 java -cp target/android_java dev.invar.FrameSchedulerPropertyTest) & JPIDS+=($!)
+              (nice -n 10 java -cp target/android_java dev.invar.ImeRequestTest && nice -n 10 java -cp target/android_java dev.invar.ImeSessionTest) & JPIDS+=($!)
+              (nice -n 10 java -cp target/android_java dev.invar.GlyphsAheadTest && nice -n 10 java -cp target/android_java dev.invar.TextPiecesTest && nice -n 10 java -cp target/android_java dev.invar.UrlOpenerTest) & JPIDS+=($!)
               JFAIL=0
               for jp in "${JPIDS[@]}"; do wait "$jp" || JFAIL=1; done
               exit "$JFAIL"
@@ -258,10 +265,10 @@ jobs:
             SECONDS=0; trap 'echo "apple-native ${SECONDS}s rc=$?" >> "$RUNNER_TEMP/timings.txt"' EXIT
             AN_LOGS="${{ runner.temp }}/ci-logs/apple-native"
             mkdir -p "$AN_LOGS"
-            INVAR_IOS_CC_JOBS=2 bash scripts/check-ios-host.sh
+            INVAR_IOS_CC_JOBS=2 nice -n 5 bash scripts/check-ios-host.sh
             (
               set -euo pipefail
-              cc -Wall -Werror -fobjc-arc packages/host/tests/apple_grab_nav_test.m \
+              nice -n 5 cc -Wall -Werror -fobjc-arc packages/host/tests/apple_grab_nav_test.m \
                 -framework Foundation -framework CoreGraphics -framework CoreVideo -framework ImageIO \
                 -o target/apple_grab_nav_test
               target/apple_grab_nav_test
@@ -269,7 +276,7 @@ jobs:
             PID_GRAB=$!
             (
               set -euo pipefail
-              cc -Wall -Werror -fobjc-arc -Ipackages/host/compat -Ipackages/host/native packages/host/tests/apple_text_test.m \
+              nice -n 5 cc -Wall -Werror -fobjc-arc -Ipackages/host/compat -Ipackages/host/native packages/host/tests/apple_text_test.m \
                 -framework Foundation -framework AppKit -framework CoreText -framework CoreGraphics -framework ImageIO \
                 -o target/apple_text_test
               target/apple_text_test
@@ -277,21 +284,21 @@ jobs:
             PID_TEXT=$!
             (
               set -euo pipefail
-              cc -Wall -Wextra -Werror -O2 -Ipackages/host/native packages/host/tests/raw_premul_test.c \
+              nice -n 5 cc -Wall -Wextra -Werror -O2 -Ipackages/host/native packages/host/tests/raw_premul_test.c \
                 -lm -o target/raw_premul_test
               target/raw_premul_test
             ) > "$AN_LOGS/raw-premul.log" 2>&1 &
             PID_PREMUL=$!
             (
               set -euo pipefail
-              cc -Wall -Werror -fobjc-arc -Ipackages/host/native packages/host/tests/ios_ime_test.m \
+              nice -n 5 cc -Wall -Werror -fobjc-arc -Ipackages/host/native packages/host/tests/ios_ime_test.m \
                 -framework Foundation -framework CoreGraphics -o target/ios_ime_test
               target/ios_ime_test
             ) > "$AN_LOGS/ios-ime.log" 2>&1 &
             PID_IME=$!
             (
               set -euo pipefail
-              cc -Wall -Werror -O2 -fobjc-arc -Ipackages/host/compat -Ipackages/host/native packages/host/tests/apple_render_sleep_test.m \
+              nice -n 5 cc -Wall -Werror -O2 -fobjc-arc -Ipackages/host/compat -Ipackages/host/native packages/host/tests/apple_render_sleep_test.m \
                 -framework Foundation -framework QuartzCore -framework Metal -framework CoreGraphics -framework ImageIO -lz \
                 -o target/apple_render_sleep_test
               target/apple_render_sleep_test
@@ -338,7 +345,7 @@ jobs:
           (
             set -euo pipefail
             SECONDS=0; trap 'echo "reactive-audit ${SECONDS}s rc=$?" >> "$RUNNER_TEMP/timings.txt"' EXIT
-            bash scripts/test-reactive-audit.sh
+            nice -n 10 bash scripts/test-reactive-audit.sh
           ) > "${{ runner.temp }}/ci-logs/reactive-audit.log" 2>&1 &
           PID_REACTIVE=$!
 
