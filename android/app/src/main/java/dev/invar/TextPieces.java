@@ -19,7 +19,19 @@ final class TextPieces {
     static final int MIN_HIT_SPLIT_CHARS = 4;
 
     static final int SCAN_UNITS = 1;
+    static final int SCAN_MONO_ASCII = 2;
     static final int SCAN_TAB = 4;
+
+    /**
+     * Probe string verifying uniform monospaced ASCII advances (all 95 printable ASCII chars 0x20..0x7E plus common
+     * kerning and programming-ligature sequences plus in-context newlines) in one getTextRunAdvances call.
+     */
+    static final char[] MONO_PROBE_CHARS = (
+        " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~"
+        + " fi fl ff ffi ffl AV To Wa Va Yo"
+        + " -> <- => <= >= != == === !== :: ;; && || ++ -- --- ... /* */ // /** <=> <> ~= := >>= <<= ** //="
+        + " |> <|> www ..= ..< ::= =~ !~ ?? ?. <~ ~> << >> ~~ ## /// <!-- --> <?= ?> a\nb\n"
+    ).toCharArray();
 
     interface Measurer {
         void measure(char[] text, int start, int count, float[] outAdv, int outOffset);
@@ -35,6 +47,10 @@ final class TextPieces {
         float advScale;
         int advFaces;
         int advGen;
+        byte monoAsciiState; // 0: unprobed, 1: verified uniform mono ASCII, 2: rejected
+        byte shapeCalls;     // saturating counter for lazy mono probe gating (>= 6)
+        float monoAdv;       // verified uniform advance in pixels for printable ASCII 0x20..0x7E
+        float monoNlAdv;     // verified advance in pixels for '\n'
 
         void clear() {
             Arrays.fill(unitAdv, null);
@@ -42,6 +58,10 @@ final class TextPieces {
                 Arrays.fill(pieceKeys, null);
                 Arrays.fill(pieceAdvs, null);
             }
+            monoAsciiState = 0;
+            shapeCalls = 0;
+            monoAdv = 0f;
+            monoNlAdv = 0f;
         }
 
         void dropPieceTable() {
@@ -54,6 +74,7 @@ final class TextPieces {
 
     /** FIFO list of fonts that currently hold a multi-char piece table, bounded by {@link #pieceTablesMost}. */
     final ArrayDeque<FontCache> pieceTableFonts = new ArrayDeque<>();
+    final float[] monoProbeAdv = new float[MONO_PROBE_CHARS.length];
     final int pieceTablesMost;
     int generation;
 
@@ -127,13 +148,16 @@ final class TextPieces {
 
     /**
      * Single-pass scan of {@code chars[0..n)}: returns {@link #SCAN_UNITS} if every unit is an extended grapheme
-     * cluster of its own (matching {@link #unitClusters}), and {@link #SCAN_TAB} if any tab appears.
+     * cluster of its own (matching {@link #unitClusters}), {@link #SCAN_MONO_ASCII} if every unit is printable ASCII
+     * or {@code '\n'}, and {@link #SCAN_TAB} if any tab appears.
      */
     static int scanChars(char[] chars, int n) {
-        int flags = SCAN_UNITS;
+        int flags = SCAN_UNITS | SCAN_MONO_ASCII;
         for (int i = 0; i < n; i++) {
             char c = chars[i];
             if (c >= 0x20 && c <= 0x7E) continue;
+            if (c == '\n') continue;
+            flags &= ~SCAN_MONO_ASCII;
             if (c == '\t') {
                 flags |= SCAN_TAB;
                 continue;
@@ -142,6 +166,53 @@ final class TextPieces {
             if (!isUnitChar(c)) flags &= ~SCAN_UNITS;
         }
         return flags;
+    }
+
+    /** Invalidates cached advances and verified mono-ASCII state if scale, faces, or global generation changed. */
+    void ensureFresh(FontCache font, float scale, int faces) {
+        if (font.advScale != scale || font.advFaces != faces || font.advGen != generation) {
+            font.clear();
+            font.advScale = scale;
+            font.advFaces = faces;
+            font.advGen = generation;
+        }
+    }
+
+    /**
+     * Verifies uniform fixed-width printable ASCII advances (and consistent newline advance) in a single
+     * {@link Measurer#measure} call. Sets {@code font.monoAsciiState = 1} on exact bit-identical parity across
+     * {@link #MONO_PROBE_CHARS}, or {@code 2} (rejected) otherwise.
+     */
+    boolean probeMonoAscii(Measurer measurer, FontCache font) {
+        int m = MONO_PROBE_CHARS.length;
+        measurer.measure(MONO_PROBE_CHARS, 0, m, monoProbeAdv, 0);
+        float w = monoProbeAdv[0];
+        if (!(w > 0f)) {
+            font.monoAsciiState = 2;
+            return false;
+        }
+        int wBits = Float.floatToRawIntBits(w);
+        float nlAdv = Float.NaN;
+        int nlBits = 0;
+        for (int i = 0; i < m; i++) {
+            float a = monoProbeAdv[i];
+            if (MONO_PROBE_CHARS[i] == '\n') {
+                if (Float.isNaN(nlAdv)) {
+                    nlAdv = a;
+                    nlBits = Float.floatToRawIntBits(a);
+                } else if (Float.floatToRawIntBits(a) != nlBits) {
+                    font.monoAsciiState = 2;
+                    return false;
+                }
+            } else if (Float.floatToRawIntBits(a) != wBits) {
+                font.monoAsciiState = 2;
+                return false;
+            }
+        }
+        font.monoAdv = w;
+        font.monoNlAdv = Float.isNaN(nlAdv) ? 0f : nlAdv;
+        font.monoAsciiState = 1;
+        return true;
     }
 
     /**
@@ -250,12 +321,7 @@ final class TextPieces {
     void measurePieces(Measurer measurer, FontCache font, char[] text, int n, float[] adv,
             float scale, int faces, boolean units) {
         if (n <= 0) return;
-        if (font.advScale != scale || font.advFaces != faces || font.advGen != generation) {
-            font.clear();
-            font.advScale = scale;
-            font.advFaces = faces;
-            font.advGen = generation;
-        }
+        ensureFresh(font, scale, faces);
         int missStart = -1;
         int hitRunStart = -1;
         int i = 0;

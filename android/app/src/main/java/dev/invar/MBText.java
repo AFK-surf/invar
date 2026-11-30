@@ -536,6 +536,7 @@ final class MBText {
     }
 
     static final int SCAN_UNITS = TextPieces.SCAN_UNITS;
+    static final int SCAN_MONO_ASCII = TextPieces.SCAN_MONO_ASCII;
     static final int SCAN_TAB = TextPieces.SCAN_TAB;
 
     static int shape(String text, double size, int weight, int style, double[] out) {
@@ -545,7 +546,6 @@ final class MBText {
         if (n == 0) return 0;
         float d = density();
         float fsize = (float) size;
-        Paint p = paint(fsize * d, weight, style);
         if (adv.length < n) adv = new float[n * 2];
         if (MBText.chars.length < n) MBText.chars = new char[n * 2];
         char[] chars = MBText.chars;
@@ -553,6 +553,53 @@ final class MBText {
         Clusters font = clusters(fsize, weight, style);
         int flags = TextPieces.scanChars(chars, n);
         boolean units = (flags & SCAN_UNITS) != 0;
+        int cap = out.length / 4;
+        // Verified uniform monospaced ASCII fast path (zero JNI calls for both cold and warm code blocks once lazily
+        // verified after 6 calls on a style & 2 font without diagonal fractions).
+        if ((flags & SCAN_MONO_ASCII) != 0 && (style & 2) != 0 && (style & 128) == 0) {
+            textPieces.ensureFresh(font.pieces, d, faces);
+            if (font.pieces.monoAsciiState == 0) {
+                if (font.pieces.shapeCalls < 6) {
+                    font.pieces.shapeCalls++;
+                } else {
+                    paintMeasurer.paint = paint(fsize * d, weight, style);
+                    try {
+                        textPieces.probeMonoAscii(paintMeasurer, font.pieces);
+                    } finally {
+                        paintMeasurer.paint = null;
+                    }
+                }
+            }
+            if (font.pieces.monoAsciiState == 1) {
+                float advPt = font.pieces.monoAdv / d;
+                float nlAdvPt = font.pieces.monoNlAdv / d;
+                int limit = Math.min(n, cap);
+                for (int i = 0; i < limit; i++) {
+                    char c = chars[i];
+                    int base = i * 4;
+                    out[base] = i;
+                    out[base + 1] = 1;
+                    if (c == '\n') {
+                        adv[i] = nlAdvPt;
+                        out[base + 2] = 0.0;
+                        out[base + 3] = -1;
+                    } else if (c == ' ') {
+                        adv[i] = advPt;
+                        out[base + 2] = advPt;
+                        out[base + 3] = -1;
+                    } else {
+                        adv[i] = advPt;
+                        out[base + 2] = advPt;
+                        out[base + 3] = unitKey(font, c, fsize, weight, style);
+                    }
+                }
+                for (int i = limit; i < n; i++) {
+                    adv[i] = chars[i] == '\n' ? nlAdvPt : advPt;
+                }
+                return limit;
+            }
+        }
+        Paint p = paint(fsize * d, weight, style);
         // a run at a time in its own direction (shaped left to right, Arabic came out in letters that do not join,
         // wider than the system draws the word); any pure LTR run reuses cached Minikin layout-piece advances
         // (isolated 1-char pieces and multi-char words) even when non-unit clusters (emoji, combining marks) appear
@@ -575,7 +622,6 @@ final class MBText {
             }
         }
         for (int i = 0; i < n; i++) adv[i] /= d;
-        int cap = out.length / 4;
         if (units) {
             int limit = Math.min(n, cap);
             int prevKey = -1;
@@ -602,37 +648,72 @@ final class MBText {
             }
             return limit;
         }
-        // (words whose every unit is a cluster of its own, as ASCII's and nearly all of Chinese, Japanese and Korean
-        // are, cut a unit at a time; the rest where ICU's grapheme rules cut them)
-        graphemes.setText(text);
+        // Emit safe standalone unit clusters directly in O(1), and only invoke ICU BreakIterator on contiguous
+        // non-unit spans bounded on both sides by unconditional (unitChar, unitChar) UAX #29 boundaries.
         int k = 0;
-        int start = graphemes.first();
-        for (int end = graphemes.next(); end != BreakIterator.DONE && k < cap;
-                start = end, end = graphemes.next()) {
-            double a = 0;
-            for (int i = start; i < end; i++) a += adv[i];
-            char c = chars[start];
-            int key;
-            if (c == '\n') {
-                a = 0;
-                key = -1;
-            } else if (c == ' ' || c == '\t') {
-                key = -1;
-            } else if (a == 0 && k > 0 && out[(k - 1) * 4 + 3] != -1) {
-                // no advance of its own: the shaper drew it as part of the glyph before it, a ligature ("fl"),
-                // whose whole advance Paint puts on its first letter; MoonBit draws the ligature from that one
-                // (drawn on its own, "flex" came out "f ɭex")
-                key = -2;
-            } else if (end - start == 1) {
-                key = unitKey(font, c, fsize, weight, style);
-            } else {
-                key = intern(font.map, text.substring(start, end), fsize, weight, style);
+        int i = 0;
+        while (i < n && k < cap) {
+            if (TextPieces.isUnitChar(chars[i]) && (i + 1 >= n || TextPieces.isUnitChar(chars[i + 1]))) {
+                double a = adv[i];
+                char c = chars[i];
+                int key;
+                if (c == '\n') {
+                    a = 0;
+                    key = -1;
+                } else if (c == ' ' || c == '\t') {
+                    key = -1;
+                } else if (a == 0 && k > 0 && out[(k - 1) * 4 + 3] != -1) {
+                    key = -2;
+                } else {
+                    key = unitKey(font, c, fsize, weight, style);
+                }
+                int base = k * 4;
+                out[base] = i;
+                out[base + 1] = 1;
+                out[base + 2] = a;
+                out[base + 3] = key;
+                k++;
+                i++;
+                continue;
             }
-            out[k * 4] = start;
-            out[k * 4 + 1] = end - start;
-            out[k * 4 + 2] = a;
-            out[k * 4 + 3] = key;
-            k++;
+            int segStart = i;
+            int segEnd = i + 1;
+            while (segEnd < n && !(TextPieces.isUnitChar(chars[segEnd - 1]) && TextPieces.isUnitChar(chars[segEnd]))) {
+                segEnd++;
+            }
+            String sub = (segStart == 0 && segEnd == n) ? text : text.substring(segStart, segEnd);
+            graphemes.setText(sub);
+            int start = graphemes.first();
+            for (int end = graphemes.next(); end != BreakIterator.DONE && k < cap;
+                    start = end, end = graphemes.next()) {
+                int gs = segStart + start;
+                int ge = segStart + end;
+                double a = 0;
+                for (int j = gs; j < ge; j++) a += adv[j];
+                char c = chars[gs];
+                int key;
+                if (c == '\n') {
+                    a = 0;
+                    key = -1;
+                } else if (c == ' ' || c == '\t') {
+                    key = -1;
+                } else if (a == 0 && k > 0 && out[(k - 1) * 4 + 3] != -1) {
+                    // no advance of its own: the shaper drew it as part of the glyph before it, a ligature ("fl"),
+                    // whose whole advance Paint puts on its first letter; the UI layer draws the ligature from that one
+                    key = -2;
+                } else if (ge - gs == 1) {
+                    key = unitKey(font, c, fsize, weight, style);
+                } else {
+                    key = intern(font.map, text.substring(gs, ge), fsize, weight, style);
+                }
+                int base = k * 4;
+                out[base] = gs;
+                out[base + 1] = ge - gs;
+                out[base + 2] = a;
+                out[base + 3] = key;
+                k++;
+            }
+            i = segEnd;
         }
         return k;
     }

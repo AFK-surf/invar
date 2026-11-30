@@ -92,9 +92,9 @@ static int generation;
 // the glyph drawn last (mb_host_glyph), its picture until it is put in the atlas (mb_host_glyph_put)
 static int held_key = -1, held_w, held_h;
 static uint8_t *held_px;
-static struct { double size; int weight; int style; IDWriteTextFormat *f; } formats[128];
+#define FORMATS_CAP 128
+static struct { double size; int weight; int style; IDWriteTextFormat *f; } formats[FORMATS_CAP];
 static int n_formats;
-static int format_evict;
 
 // Whether a monitor's EDID friendly name names an OLED panel (or a known QD-OLED / WOLED model whose EDID omits
 // "OLED"), whose triangular or RWBG subpixels do not match ClearType's horizontal RGB stripes.
@@ -635,8 +635,16 @@ static const WCHAR *segoe_family_for_size(double size) {
 static IDWriteTextFormat *format_for(double size, int weight, int style) {
   int face = face_id(style);
   int fkey = (face << 8) | (style & 7);
-  for (int i = 0; i < n_formats; i++)
-    if (formats[i].size == size && formats[i].weight == weight && formats[i].style == fkey) return formats[i].f;
+  for (int i = 0; i < n_formats; i++) {
+    if (formats[i].size == size && formats[i].weight == weight && formats[i].style == fkey) {
+      if (i > 0) {
+        auto hit = formats[i];
+        memmove(formats + 1, formats, (size_t)i * sizeof formats[0]);
+        formats[0] = hit;
+      }
+      return formats[0].f;
+    }
+  }
   IDWriteTextFormat *f = NULL;
   const WCHAR *fam = face ? (faces[face].system && wcscmp(faces[face].family, L"Segoe UI Variable Text") == 0
                                  ? segoe_family_for_size(size)
@@ -652,18 +660,16 @@ static IDWriteTextFormat *format_for(double size, int weight, int style) {
   // (No font axis is said on the format, the optical size made automatic either: DirectWrite then matches the fallback
   // by its axes too, and Microsoft YaHei UI, which has none, is taken at its 400 whatever the weight, a Bold title's Han
   // drawn Regular.)
-  int slot;
-  if (n_formats < 128) {
-    slot = n_formats++;
-  } else {
-    slot = format_evict;
-    format_evict = (format_evict + 1) & 127;
-    formats[slot].f->Release();
+  if (n_formats == FORMATS_CAP) {
+    formats[FORMATS_CAP - 1].f->Release();
+    n_formats--;
   }
-  formats[slot].size = size;
-  formats[slot].weight = weight;
-  formats[slot].style = fkey;
-  formats[slot].f = f;
+  if (n_formats > 0) memmove(formats + 1, formats, (size_t)n_formats * sizeof formats[0]);
+  formats[0].size = size;
+  formats[0].weight = weight;
+  formats[0].style = fkey;
+  formats[0].f = f;
+  n_formats++;
   return f;
 }
 
@@ -1039,20 +1045,734 @@ static void punct_solid(const WCHAR *s, double size, double *out, int32_t k) {
   }
 }
 
+// ---- DirectWrite shaping caches (per (size, weight, style, fg)): 2-level BMP intern table, probe-gated monospace
+// ASCII O(L) fast path, and probe-gated space/Han-isolated piece + Han advance caches (0-ULP bit-exact to
+// DirectWrite; cleared on keys_sweep and face_changed) ----
+
+#define WIN_SHAPE_FONTS_MOST 32
+#define WIN_PIECE_SETS 256
+#define WIN_PIECE_MAX_LEN 32
+#define WIN_HAN_FIRST 0x4E00
+#define WIN_HAN_LAST 0x9FFF
+#define WIN_HAN_PAGES 82
+
+struct WinShapePiece {
+  uint32_t hash;
+  uint8_t len;
+  uint8_t n_cl;
+  uint8_t lru;
+  WCHAR chars[WIN_PIECE_MAX_LEN];
+  uint8_t clen[WIN_PIECE_MAX_LEN];
+  float adv[WIN_PIECE_MAX_LEN];
+  int keys[WIN_PIECE_MAX_LEN];
+};
+
+#define WIN_PROBE_MONO       1u
+#define WIN_PROBE_PIECE      2u
+#define WIN_PROBE_HAN        4u
+#define WIN_PROBE_CJK_PUNCT  8u
+
+struct WinShapeFont {
+  double size;
+  int weight;
+  int style;
+  int fg;
+  uint32_t shape_calls;
+  uint8_t probed_mask;
+  bool mono_ascii_ok;
+  bool piece_ok;
+  bool han_ok;
+  bool cjk_punct_ok;
+  float space_adv;
+  float ascii_adv[95];
+  // Isolated reference widths recorded once during piece probe (29 pure Latin/UI chars, no CJK fallback)
+  // and reused by the lazy Han probe.
+  float iso_w[29];
+  int *bmp_pages[256];
+  float *han_adv_pages[WIN_HAN_PAGES];
+  // Worst-case piece cache footprint: WIN_PIECE_SETS(256) * 2 ways * ~360B * WIN_SHAPE_FONTS_MOST(32) ~= 5.9 MiB
+  // (allocated lazily only for proportional fonts that pass piece_ok and shape >= 2 safe strings).
+  WinShapePiece *pieces;
+};
+
+static WinShapeFont *shape_fonts[WIN_SHAPE_FONTS_MOST];
+static int n_shape_fonts;
+
+static void win_shape_font_free(WinShapeFont *sf) {
+  if (!sf) return;
+  for (int i = 0; i < 256; i++) free(sf->bmp_pages[i]);
+  for (int i = 0; i < WIN_HAN_PAGES; i++) free(sf->han_adv_pages[i]);
+  free(sf->pieces);
+  free(sf);
+}
+
+static void win_shape_cache_clear(void) {
+  for (int i = 0; i < n_shape_fonts; i++) {
+    win_shape_font_free(shape_fonts[i]);
+    shape_fonts[i] = NULL;
+  }
+  n_shape_fonts = 0;
+}
+
+static WinShapeFont *win_shape_font_get(double size, int weight, int style) {
+  int fg = face_gen[face_id(style)];
+  for (int i = 0; i < n_shape_fonts; i++) {
+    WinShapeFont *sf = shape_fonts[i];
+    if (sf->size == size && sf->weight == weight && sf->style == style && sf->fg == fg) {
+      if (i > 0) {
+        memmove(shape_fonts + 1, shape_fonts, (size_t)i * sizeof shape_fonts[0]);
+        shape_fonts[0] = sf;
+      }
+      return sf;
+    }
+  }
+  WinShapeFont *sf = (WinShapeFont *)calloc(1, sizeof(WinShapeFont));
+  if (!sf) return NULL;
+  sf->size = size;
+  sf->weight = weight;
+  sf->style = style;
+  sf->fg = fg;
+  if (n_shape_fonts == WIN_SHAPE_FONTS_MOST) {
+    win_shape_font_free(shape_fonts[WIN_SHAPE_FONTS_MOST - 1]);
+    n_shape_fonts--;
+  }
+  if (n_shape_fonts > 0) memmove(shape_fonts + 1, shape_fonts, (size_t)n_shape_fonts * sizeof shape_fonts[0]);
+  shape_fonts[0] = sf;
+  n_shape_fonts++;
+  return sf;
+}
+
+static inline int intern_bmp(WinShapeFont *sf, WCHAR ch) {
+  int hi = (unsigned)ch >> 8;
+  int lo = (unsigned)ch & 0xFF;
+  int *page = sf->bmp_pages[hi];
+  if (page && page[lo] >= 0) return page[lo];
+  int id = intern(&ch, 1, sf->size, sf->weight, sf->style);
+  if (!page) {
+    page = (int *)malloc(256 * sizeof(int));
+    if (page) {
+      for (int i = 0; i < 256; i++) page[i] = -1;
+      sf->bmp_pages[hi] = page;
+    }
+  }
+  if (page) page[lo] = id;
+  return id;
+}
+
+static inline bool is_han_bmp(WCHAR c) {
+  return c >= WIN_HAN_FIRST && c <= WIN_HAN_LAST;
+}
+
+static inline bool is_safe_ui_punct(WCHAR c) {
+  switch (c) {
+    case 0x00B7:
+    case 0x2013: case 0x2014:
+    case 0x2018: case 0x2019: case 0x201C: case 0x201D:
+    case 0x2026:
+      return true;
+    default:
+      return false;
+  }
+}
+
+static inline bool is_safe_cjk_punct(WCHAR c) {
+  if (punct_kind(c) != 0) return true;
+  switch (c) {
+    case 0x3000:
+    case 0xFF01: case 0xFF1F: case 0xFF5E:
+      return true;
+    default:
+      return false;
+  }
+}
+
+static inline float han_adv_get(const WinShapeFont *sf, WCHAR c) {
+  int idx = (int)c - WIN_HAN_FIRST;
+  float *page = sf->han_adv_pages[idx >> 8];
+  return page ? page[idx & 0xFF] : -1.0f;
+}
+
+static inline void han_adv_put(WinShapeFont *sf, WCHAR c, float adv) {
+  if (adv < 0.0f) adv = 0.0f;
+  int idx = (int)c - WIN_HAN_FIRST;
+  int p = idx >> 8;
+  float *page = sf->han_adv_pages[p];
+  if (!page) {
+    page = (float *)malloc(256 * sizeof(float));
+    if (!page) return;
+    for (int i = 0; i < 256; i++) page[i] = -1.0f;
+    sf->han_adv_pages[p] = page;
+  }
+  page[idx & 0xFF] = adv;
+}
+
+static inline uint32_t piece_hash(const WCHAR *s, int len) {
+  uint32_t h = 2166136261u;
+  for (int i = 0; i < len; i++) h = (h ^ (uint32_t)s[i]) * 16777619u;
+  return h ? h : 1u;
+}
+
+static const WinShapePiece *piece_cache_find(WinShapeFont *sf, const WCHAR *s, int len) {
+  if (!sf->pieces || len <= 0 || len > WIN_PIECE_MAX_LEN) return NULL;
+  uint32_t h = piece_hash(s, len);
+  int set = (int)(h & (WIN_PIECE_SETS - 1));
+  WinShapePiece *w0 = &sf->pieces[set * 2];
+  WinShapePiece *w1 = w0 + 1;
+  if (w0->len == (uint8_t)len && w0->hash == h && memcmp(w0->chars, s, (size_t)len * sizeof(WCHAR)) == 0) {
+    w0->lru = 1;
+    w1->lru = 0;
+    return w0;
+  }
+  if (w1->len == (uint8_t)len && w1->hash == h && memcmp(w1->chars, s, (size_t)len * sizeof(WCHAR)) == 0) {
+    w1->lru = 1;
+    w0->lru = 0;
+    return w1;
+  }
+  return NULL;
+}
+
+static WinShapePiece *piece_cache_slot(WinShapeFont *sf, const WCHAR *s, int len, uint32_t *out_h) {
+  if (!sf->pieces) {
+    sf->pieces = (WinShapePiece *)calloc(WIN_PIECE_SETS * 2, sizeof(WinShapePiece));
+    if (!sf->pieces) return NULL;
+  }
+  uint32_t h = piece_hash(s, len);
+  *out_h = h;
+  int set = (int)(h & (WIN_PIECE_SETS - 1));
+  WinShapePiece *w0 = &sf->pieces[set * 2];
+  WinShapePiece *w1 = w0 + 1;
+  if (w0->len == (uint8_t)len && w0->hash == h && memcmp(w0->chars, s, (size_t)len * sizeof(WCHAR)) == 0) {
+    w0->lru = 1;
+    w1->lru = 0;
+    return w0;
+  }
+  if (w1->len == (uint8_t)len && w1->hash == h && memcmp(w1->chars, s, (size_t)len * sizeof(WCHAR)) == 0) {
+    w1->lru = 1;
+    w0->lru = 0;
+    return w1;
+  }
+  if (w0->len == 0 || !w0->lru) {
+    w0->lru = 1;
+    w1->lru = 0;
+    return w0;
+  }
+  w1->lru = 1;
+  w0->lru = 0;
+  return w1;
+}
+
+static bool dw_cluster_metrics(const WCHAR *s, int len, double size, int weight, int style,
+                               DWRITE_CLUSTER_METRICS **cm_buf, UINT32 *cm_cap, UINT32 *out_n) {
+  IDWriteTextLayout *l = make_layout(s, len, size, weight, style);
+  if (!l) {
+    *out_n = 0;
+    return false;
+  }
+  UINT32 n = 0;
+  HRESULT hr = l->GetClusterMetrics(*cm_buf, *cm_cap, &n);
+  if (hr == E_NOT_SUFFICIENT_BUFFER) {
+    UINT32 next_cap = n * 2;
+    if (next_cap < 64) next_cap = 64;
+    DWRITE_CLUSTER_METRICS *next = (DWRITE_CLUSTER_METRICS *)realloc(*cm_buf, next_cap * sizeof *next);
+    if (!next) {
+      l->Release();
+      *out_n = 0;
+      return false;
+    }
+    *cm_buf = next;
+    *cm_cap = next_cap;
+    hr = l->GetClusterMetrics(*cm_buf, *cm_cap, &n);
+  }
+  l->Release();
+  if (FAILED(hr)) {
+    *out_n = 0;
+    return false;
+  }
+  *out_n = n;
+  return true;
+}
+
+static bool dw_single_width(WCHAR ch, double size, int weight, int style,
+                            DWRITE_CLUSTER_METRICS **cm_buf, UINT32 *cm_cap, float *out_w) {
+  UINT32 n = 0;
+  if (!dw_cluster_metrics(&ch, 1, size, weight, style, cm_buf, cm_cap, &n)) return false;
+  if (n != 1 || (*cm_buf)[0].length != 1 || (*cm_buf)[0].isNewline || (*cm_buf)[0].width < 0.0f) return false;
+  *out_w = (*cm_buf)[0].width;
+  return true;
+}
+
+// Isolated pure Latin/UI reference characters measured in one newline-separated DirectWrite layout during piece probe
+// (all 8 is_safe_ui_punct chars included; no Han chars, so Latin-only fonts never trigger CJK fallback).
+static const WCHAR kIsoChars[29] = {
+    L'A', L'T', L'V', L'W', L'Y', L'L', L'f', L'r', L'y', L',', L'.', L'-',
+    L'\'', L'"', L'0', L':', L';', L'!', L'?', L'(', L')',
+    0x00B7, 0x2013, 0x2014, 0x2018, 0x2019, 0x201C, 0x201D, 0x2026,
+};
+
+static void win_shape_probe_mono(WinShapeFont *sf, DWRITE_CLUSTER_METRICS **cm_buf, UINT32 *cm_cap) {
+  sf->probed_mask |= WIN_PROBE_MONO;
+  // 1-call fast reject for proportional fonts ('i' != 'W' or != ' ').
+  static const WCHAR kQuick[3] = {L'i', L'W', L' '};
+  UINT32 n = 0;
+  if (!dw_cluster_metrics(kQuick, 3, sf->size, sf->weight, sf->style, cm_buf, cm_cap, &n) || n != 3 ||
+      (*cm_buf)[0].length != 1 || (*cm_buf)[1].length != 1 || (*cm_buf)[2].length != 1 ||
+      (*cm_buf)[0].width < 0.0f || (*cm_buf)[0].width != (*cm_buf)[1].width ||
+      (*cm_buf)[1].width != (*cm_buf)[2].width) {
+    return;
+  }
+  WCHAR ascii95[95];
+  for (int i = 0; i < 95; i++) ascii95[i] = (WCHAR)(0x20 + i);
+  if (!dw_cluster_metrics(ascii95, 95, sf->size, sf->weight, sf->style, cm_buf, cm_cap, &n) || n != 95) return;
+  float w0 = (*cm_buf)[0].width;
+  if (w0 < 0.0f) return;
+  for (int i = 0; i < 95; i++) {
+    if ((*cm_buf)[i].length != 1 || (*cm_buf)[i].isNewline || (*cm_buf)[i].width < 0.0f ||
+        fabsf((*cm_buf)[i].width - w0) > 1e-5f) {
+      return;
+    }
+    sf->ascii_adv[i] = (*cm_buf)[i].width;
+  }
+  static const WCHAR kMonoProbe[] =
+      L"AV To Wa fi fl ff ffi ffl -> != === <= >= :: /* // && || => <-> == !== =~ 0123456789";
+  int plen = (int)(sizeof kMonoProbe / sizeof kMonoProbe[0]) - 1;
+  if (!dw_cluster_metrics(kMonoProbe, plen, sf->size, sf->weight, sf->style, cm_buf, cm_cap, &n) || (int)n != plen) {
+    return;
+  }
+  for (int i = 0; i < plen; i++) {
+    if ((*cm_buf)[i].length != 1 || (*cm_buf)[i].isNewline ||
+        (*cm_buf)[i].width != sf->ascii_adv[kMonoProbe[i] - 0x20]) {
+      return;
+    }
+  }
+  if ((sf->probed_mask & WIN_PROBE_PIECE) && sf->space_adv != w0) return;
+  if (!(sf->probed_mask & WIN_PROBE_PIECE)) sf->space_adv = w0;
+  sf->mono_ascii_ok = true;
+}
+
+static void win_shape_probe_piece(WinShapeFont *sf, DWRITE_CLUSTER_METRICS **cm_buf, UINT32 *cm_cap) {
+  sf->probed_mask |= WIN_PROBE_PIECE;
+  float w_a_solo = 0.0f;
+  if (!dw_single_width(L' ', sf->size, sf->weight, sf->style, cm_buf, cm_cap, &sf->space_adv)) return;
+  if (!dw_single_width(L'A', sf->size, sf->weight, sf->style, cm_buf, cm_cap, &w_a_solo)) return;
+
+  // Measure all 29 isolated Latin/UI reference characters in a single newline-separated DirectWrite layout (each char
+  // sits on its own line, verified against solo 'A' at index 0; no CJK fallback triggered).
+  WCHAR iso_buf[64];
+  int ipos = 0;
+  for (int i = 0; i < 29; i++) {
+    if (i > 0) iso_buf[ipos++] = L'\n';
+    iso_buf[ipos++] = kIsoChars[i];
+  }
+  UINT32 n = 0;
+  if (!dw_cluster_metrics(iso_buf, ipos, sf->size, sf->weight, sf->style, cm_buf, cm_cap, &n) || (int)n != ipos) return;
+  for (int i = 0; i < 29; i++) {
+    int ci = i * 2;
+    if ((*cm_buf)[ci].length != 1 || (*cm_buf)[ci].isNewline || (*cm_buf)[ci].width < 0.0f) return;
+    if (i > 0 && ((*cm_buf)[ci - 1].length != 1 || !(*cm_buf)[ci - 1].isNewline)) return;
+    sf->iso_w[i] = (*cm_buf)[ci].width;
+  }
+  if (sf->iso_w[0] != w_a_solo) return;
+
+  // Verify ' ' does not kern on either side with all 29 ASCII letters, digits, punctuation, and UI marks (all 8).
+  WCHAR sp_buf[96];
+  int spos = 0;
+  for (int i = 0; i < 29; i++) {
+    sp_buf[spos++] = L' ';
+    sp_buf[spos++] = kIsoChars[i];
+    sp_buf[spos++] = L' ';
+  }
+  if (!dw_cluster_metrics(sp_buf, spos, sf->size, sf->weight, sf->style, cm_buf, cm_cap, &n) || (int)n != spos) return;
+  for (int i = 0; i < 29; i++) {
+    int b = i * 3;
+    if ((*cm_buf)[b].length != 1 || (*cm_buf)[b].width != sf->space_adv ||
+        (*cm_buf)[b + 1].length != 1 || (*cm_buf)[b + 1].width != sf->iso_w[i] ||
+        (*cm_buf)[b + 2].length != 1 || (*cm_buf)[b + 2].width != sf->space_adv) {
+      return;
+    }
+  }
+  sf->piece_ok = true;
+}
+
+static void win_shape_probe_han(WinShapeFont *sf, DWRITE_CLUSTER_METRICS **cm_buf, UINT32 *cm_cap) {
+  sf->probed_mask |= WIN_PROBE_HAN;
+  if (!sf->piece_ok) return;
+  // Measure solo Han widths directly (no newline layout fallback assumption).
+  float w_zh = 0.0f, w_gu = 0.0f, w_yi = 0.0f;
+  if (!dw_single_width(0x4E2D, sf->size, sf->weight, sf->style, cm_buf, cm_cap, &w_zh) ||
+      !dw_single_width(0x56FD, sf->size, sf->weight, sf->style, cm_buf, cm_cap, &w_gu) ||
+      !dw_single_width(0x4E00, sf->size, sf->weight, sf->style, cm_buf, cm_cap, &w_yi)) {
+    return;
+  }
+  // Verify Han additivity against Han, space, letters, digits, ASCII punct (: ; ! ? ( ) " ' , . -), and all 8 UI marks.
+  static const int kAdjIdx[] = {
+      0, 1, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28,
+  };
+  const int nadj = (int)(sizeof kAdjIdx / sizeof kAdjIdx[0]);
+  WCHAR hbuf[160];
+  float hexp[160];
+  int pos = 0;
+  hbuf[pos] = 0x4E2D; hexp[pos++] = w_zh;
+  hbuf[pos] = 0x56FD; hexp[pos++] = w_gu;
+  hbuf[pos] = 0x4E00; hexp[pos++] = w_yi;
+  hbuf[pos] = 0x4E2D; hexp[pos++] = w_zh;
+  hbuf[pos] = L' ';   hexp[pos++] = sf->space_adv;
+  hbuf[pos] = 0x4E2D; hexp[pos++] = w_zh;
+  for (int i = 0; i < nadj; i++) {
+    int idx = kAdjIdx[i];
+    WCHAR ch = kIsoChars[idx];
+    float cw = sf->iso_w[idx];
+    hbuf[pos] = L' ';   hexp[pos++] = sf->space_adv;
+    hbuf[pos] = ch;     hexp[pos++] = cw;
+    hbuf[pos] = 0x4E2D; hexp[pos++] = w_zh;
+    hbuf[pos] = L' ';   hexp[pos++] = sf->space_adv;
+    hbuf[pos] = 0x4E2D; hexp[pos++] = w_zh;
+    hbuf[pos] = ch;     hexp[pos++] = cw;
+  }
+  UINT32 n = 0;
+  if (!dw_cluster_metrics(hbuf, pos, sf->size, sf->weight, sf->style, cm_buf, cm_cap, &n) || (int)n != pos) return;
+  for (int i = 0; i < pos; i++) {
+    if ((*cm_buf)[i].length != 1 || (*cm_buf)[i].isNewline || (*cm_buf)[i].width != hexp[i]) return;
+  }
+  sf->han_ok = true;
+  han_adv_put(sf, 0x4E2D, w_zh);
+  han_adv_put(sf, 0x56FD, w_gu);
+  han_adv_put(sf, 0x4E00, w_yi);
+}
+
+static void win_shape_probe_cjk_punct(WinShapeFont *sf, DWRITE_CLUSTER_METRICS **cm_buf, UINT32 *cm_cap) {
+  sf->probed_mask |= WIN_PROBE_CJK_PUNCT;
+  if (!sf->piece_ok || !sf->han_ok) return;
+  static const WCHAR kPunctProbe[] = {
+      0xFF0C, 0x3002, 0xFF08, 0xFF09, 0xFF1A, 0xFF01, 0xFF1F, 0x3001,
+  };
+  const int npp = (int)(sizeof kPunctProbe / sizeof kPunctProbe[0]);
+  WCHAR iso_p[24];
+  int ipos = 0;
+  for (int i = 0; i < npp; i++) {
+    if (i > 0) iso_p[ipos++] = L'\n';
+    iso_p[ipos++] = kPunctProbe[i];
+  }
+  UINT32 n = 0;
+  if (!dw_cluster_metrics(iso_p, ipos, sf->size, sf->weight, sf->style, cm_buf, cm_cap, &n) || (int)n != ipos) return;
+  float pw[16];
+  for (int i = 0; i < npp; i++) {
+    int ci = i * 2;
+    if ((*cm_buf)[ci].length != 1 || (*cm_buf)[ci].isNewline || (*cm_buf)[ci].width < 0.0f) return;
+    if (i > 0 && ((*cm_buf)[ci - 1].length != 1 || !(*cm_buf)[ci - 1].isNewline)) return;
+    pw[i] = (*cm_buf)[ci].width;
+  }
+  float w_p0_solo = 0.0f;
+  if (!dw_single_width(kPunctProbe[0], sf->size, sf->weight, sf->style, cm_buf, cm_cap, &w_p0_solo) ||
+      w_p0_solo != pw[0]) {
+    return;
+  }
+  float w_zh = han_adv_get(sf, 0x4E2D);
+  if (w_zh < 0.0f) return;
+  WCHAR pbuf[64];
+  float pexp[64];
+  int pos = 0;
+  for (int i = 0; i < npp; i++) {
+    pbuf[pos] = 0x4E2D;         pexp[pos++] = w_zh;
+    pbuf[pos] = kPunctProbe[i]; pexp[pos++] = pw[i];
+    pbuf[pos] = 0x4E2D;         pexp[pos++] = w_zh;
+    pbuf[pos] = L' ';           pexp[pos++] = sf->space_adv;
+    pbuf[pos] = kPunctProbe[i]; pexp[pos++] = pw[i];
+    pbuf[pos] = L' ';           pexp[pos++] = sf->space_adv;
+  }
+  if (!dw_cluster_metrics(pbuf, pos, sf->size, sf->weight, sf->style, cm_buf, cm_cap, &n) || (int)n != pos) return;
+  for (int i = 0; i < pos; i++) {
+    if ((*cm_buf)[i].length != 1 || (*cm_buf)[i].isNewline || (*cm_buf)[i].width != pexp[i]) return;
+  }
+  sf->cjk_punct_ok = true;
+}
+
+static bool han_adv_fill(WinShapeFont *sf, WCHAR ch, DWRITE_CLUSTER_METRICS **cm_buf, UINT32 *cm_cap) {
+  float w = 0.0f;
+  if (!dw_single_width(ch, sf->size, sf->weight, sf->style, cm_buf, cm_cap, &w)) return false;
+  han_adv_put(sf, ch, w);
+  return true;
+}
+
+static const WinShapePiece *piece_cache_fill(WinShapeFont *sf, const WCHAR *s, int len,
+                                             DWRITE_CLUSTER_METRICS **cm_buf, UINT32 *cm_cap) {
+  if (len <= 0 || len > WIN_PIECE_MAX_LEN) return NULL;
+  UINT32 n = 0;
+  if (!dw_cluster_metrics(s, len, sf->size, sf->weight, sf->style, cm_buf, cm_cap, &n)) return NULL;
+  if (n == 0 || n > WIN_PIECE_MAX_LEN) return NULL;
+  int pos = 0;
+  for (UINT32 i = 0; i < n; i++) {
+    int clen = (*cm_buf)[i].length;
+    if (clen <= 0 || pos + clen > len || (*cm_buf)[i].isNewline) return NULL;
+    WCHAR c = s[pos];
+    if (c == '\n' || c == ' ' || c == '\t') return NULL;
+    pos += clen;
+  }
+  if (pos != len) return NULL;
+  uint32_t h = 0;
+  WinShapePiece *slot = piece_cache_slot(sf, s, len, &h);
+  if (!slot) return NULL;
+  slot->hash = h;
+  slot->len = (uint8_t)len;
+  slot->n_cl = (uint8_t)n;
+  memcpy(slot->chars, s, (size_t)len * sizeof(WCHAR));
+  pos = 0;
+  for (UINT32 i = 0; i < n; i++) {
+    int clen = (*cm_buf)[i].length;
+    float adv = (*cm_buf)[i].width;
+    if (adv < 0.0f) adv = 0.0f;
+    slot->clen[i] = (uint8_t)clen;
+    slot->adv[i] = adv;
+    slot->keys[i] = clen == 1 ? intern_bmp(sf, s[pos]) : intern(s + pos, clen, sf->size, sf->weight, sf->style);
+    pos += clen;
+  }
+  return slot;
+}
+
+static void win_shape_populate_from_out(WinShapeFont *sf, const WCHAR *s, int32_t len, const double *out, int32_t k) {
+  int32_t ci = 0;
+  while (ci < k) {
+    int32_t pos = (int32_t)out[ci * 4];
+    int32_t clen = (int32_t)out[ci * 4 + 1];
+    if (pos < 0 || pos >= len) break;
+    WCHAR c = s[pos];
+    if (c == ' ' || c == '\n') {
+      ci++;
+      continue;
+    }
+    if (is_han_bmp(c)) {
+      if (clen == 1 && (int)out[ci * 4 + 3] >= 0) han_adv_put(sf, c, (float)out[ci * 4 + 2]);
+      ci++;
+      continue;
+    }
+    int32_t tok_start = pos;
+    int32_t tok_end = pos;
+    while (tok_end < len && s[tok_end] != ' ' && s[tok_end] != '\n' && !is_han_bmp(s[tok_end])) tok_end++;
+    int32_t ci_end = ci;
+    bool clean = true;
+    int32_t expect_pos = tok_start;
+    while (ci_end < k && (int32_t)out[ci_end * 4] < tok_end) {
+      int32_t cp = (int32_t)out[ci_end * 4];
+      int32_t cl = (int32_t)out[ci_end * 4 + 1];
+      int ck = (int)out[ci_end * 4 + 3];
+      if (cp != expect_pos || cl <= 0 || cp + cl > tok_end || ck < 0) {
+        clean = false;
+        break;
+      }
+      expect_pos += cl;
+      ci_end++;
+    }
+    if (!clean) {
+      while (ci_end < k && (int32_t)out[ci_end * 4] < tok_end) ci_end++;
+    } else {
+      int32_t tok_len = tok_end - tok_start;
+      int32_t n_cl = ci_end - ci;
+      if (expect_pos == tok_end && tok_len > 0 && tok_len <= WIN_PIECE_MAX_LEN &&
+          n_cl > 0 && n_cl <= WIN_PIECE_MAX_LEN) {
+        uint32_t h = 0;
+        WinShapePiece *slot = piece_cache_slot(sf, s + tok_start, tok_len, &h);
+        if (slot) {
+          slot->hash = h;
+          slot->len = (uint8_t)tok_len;
+          slot->n_cl = (uint8_t)n_cl;
+          memcpy(slot->chars, s + tok_start, (size_t)tok_len * sizeof(WCHAR));
+          for (int32_t j = 0; j < n_cl; j++) {
+            slot->clen[j] = (uint8_t)(int)out[(ci + j) * 4 + 1];
+            slot->adv[j] = (float)out[(ci + j) * 4 + 2];
+            slot->keys[j] = (int)out[(ci + j) * 4 + 3];
+          }
+        }
+      }
+    }
+    ci = ci_end > ci ? ci_end : ci + 1;
+  }
+}
+
 extern "C" int32_t mb_host_shape(moonbit_string_t text, double size, int32_t weight, int32_t style, double *out) {
   init();
   int32_t len = Moonbit_array_length(text);
   int32_t cap = Moonbit_array_length(out) / 4;
+  if (len <= 0 || cap <= 0) return 0;
   const WCHAR *s = (const WCHAR *)text;
-  IDWriteTextLayout *l = make_layout(s, len, size, weight, style);
+  WinShapeFont *sf = win_shape_font_get(size, weight, style);
   static DWRITE_CLUSTER_METRICS *cm;
   static UINT32 cm_cap;
-  UINT32 n = 0;
-  if (l->GetClusterMetrics(cm, cm_cap, &n) == E_NOT_SUFFICIENT_BUFFER) {
-    cm_cap = n * 2;
-    cm = (DWRITE_CLUSTER_METRICS *)realloc(cm, cm_cap * sizeof *cm);
-    l->GetClusterMetrics(cm, cm_cap, &n);
+
+  // Classify string BEFORE running any probes so complex/RTL/emoji strings and cold/rare font sizes pay 0 probe cost.
+  bool has_ui_punct = false, has_han = false, has_cjk_punct = false, has_other = false;
+  int punct_solid_n = 0;
+  for (int32_t i = 0; i < len; i++) {
+    WCHAR c = s[i];
+    if ((c >= 0x20 && c <= 0x7E) || c == '\n') continue;
+    if (is_safe_ui_punct(c)) {
+      has_ui_punct = true;
+    } else if (is_han_bmp(c)) {
+      has_han = true;
+    } else if (is_safe_cjk_punct(c)) {
+      has_cjk_punct = true;
+      if (punct_kind(c) != 0) punct_solid_n++;
+    } else {
+      has_other = true;
+      if (punct_kind(c) != 0) punct_solid_n++;
+    }
   }
+  bool all_ascii_nl = !has_ui_punct && !has_han && !has_cjk_punct && !has_other;
+  bool allow_mono = (style & 128) == 0;
+
+  // Delay probing until a font is genuinely warm (6 calls for mono ASCII, 16 calls for proportional) so cold startup
+  // across dozens of short-lived headings/labels pays zero probe overhead.
+  if (sf) {
+    sf->shape_calls++;
+    if (all_ascii_nl && allow_mono && !(sf->probed_mask & WIN_PROBE_MONO) && sf->shape_calls >= 6) {
+      win_shape_probe_mono(sf, &cm, &cm_cap);
+    }
+    if (!has_other && !(allow_mono && sf->mono_ascii_ok) && sf->shape_calls >= 16) {
+      if (!(sf->probed_mask & WIN_PROBE_PIECE)) win_shape_probe_piece(sf, &cm, &cm_cap);
+      if (has_han && sf->piece_ok && !(sf->probed_mask & WIN_PROBE_HAN)) win_shape_probe_han(sf, &cm, &cm_cap);
+      if (has_cjk_punct && sf->piece_ok && !(sf->probed_mask & WIN_PROBE_CJK_PUNCT)) {
+        if (!(sf->probed_mask & WIN_PROBE_HAN)) win_shape_probe_han(sf, &cm, &cm_cap);
+        if (sf->han_ok) win_shape_probe_cjk_punct(sf, &cm, &cm_cap);
+      }
+    }
+  }
+
+  bool all_piece_safe = sf != NULL && !has_other && sf->piece_ok &&
+                        (!has_han || sf->han_ok) && (!has_cjk_punct || sf->cjk_punct_ok);
+
+  // Fast path 1: verified monospace ASCII (+ '\n'), 0 DirectWrite calls on both cold and warm strings.
+  if (all_ascii_nl && allow_mono && sf && sf->mono_ascii_ok) {
+    int32_t k = len < cap ? len : cap;
+    for (int32_t i = 0; i < k; i++) {
+      WCHAR c = s[i];
+      out[i * 4] = i;
+      out[i * 4 + 1] = 1;
+      if (c == '\n') {
+        out[i * 4 + 2] = 0.0;
+        out[i * 4 + 3] = -1;
+      } else if (c == ' ') {
+        out[i * 4 + 2] = sf->ascii_adv[0];
+        out[i * 4 + 3] = -1;
+      } else {
+        out[i * 4 + 2] = sf->ascii_adv[c - 0x20];
+        out[i * 4 + 3] = intern_bmp(sf, c);
+      }
+    }
+    return k;
+  }
+
+  // Fast path 2: verified space/Han-isolated piece + Han cache (0 DirectWrite calls on warm hit; 1 tiny call on
+  // single-token miss; falls through to 1 full DirectWrite call on >= 2 cold misses to avoid per-word overhead).
+  if (all_piece_safe && sf) {
+    int n_miss = 0;
+    int32_t miss_start = 0, miss_len = 0;
+    bool miss_is_han = false;
+    bool any_oversize = false;
+    int32_t est_cl = 0;
+    for (int32_t i = 0; i < len && est_cl < cap;) {
+      WCHAR c = s[i];
+      if (c == ' ' || c == '\n') {
+        est_cl++;
+        i++;
+      } else if (is_han_bmp(c)) {
+        if (han_adv_get(sf, c) < 0.0f) {
+          n_miss++;
+          miss_start = i;
+          miss_len = 1;
+          miss_is_han = true;
+          if (n_miss >= 2) break;
+        }
+        est_cl++;
+        i++;
+      } else {
+        int32_t start = i;
+        while (i < len && s[i] != ' ' && s[i] != '\n' && !is_han_bmp(s[i])) i++;
+        int32_t plen = i - start;
+        if (plen > WIN_PIECE_MAX_LEN) {
+          any_oversize = true;
+          break;
+        }
+        const WinShapePiece *p = piece_cache_find(sf, s + start, plen);
+        if (!p) {
+          n_miss++;
+          miss_start = start;
+          miss_len = plen;
+          miss_is_han = false;
+          if (n_miss >= 2) break;
+          est_cl += 1;
+        } else {
+          est_cl += p->n_cl;
+        }
+      }
+    }
+    if (!any_oversize && n_miss <= 1) {
+      bool ready = true;
+      if (n_miss == 1) {
+        if (miss_is_han) {
+          ready = han_adv_fill(sf, s[miss_start], &cm, &cm_cap);
+        } else {
+          ready = piece_cache_fill(sf, s + miss_start, miss_len, &cm, &cm_cap) != NULL;
+        }
+      }
+      if (ready) {
+        int32_t k = 0;
+        for (int32_t i = 0; i < len && k < cap;) {
+          WCHAR c = s[i];
+          if (c == '\n') {
+            out[k * 4] = i;
+            out[k * 4 + 1] = 1;
+            out[k * 4 + 2] = 0.0;
+            out[k * 4 + 3] = -1;
+            k++;
+            i++;
+          } else if (c == ' ') {
+            out[k * 4] = i;
+            out[k * 4 + 1] = 1;
+            out[k * 4 + 2] = sf->space_adv;
+            out[k * 4 + 3] = -1;
+            k++;
+            i++;
+          } else if (is_han_bmp(c)) {
+            float adv = han_adv_get(sf, c);
+            if (adv < 0.0f) {
+              ready = false;
+              break;
+            }
+            out[k * 4] = i;
+            out[k * 4 + 1] = 1;
+            out[k * 4 + 2] = adv;
+            out[k * 4 + 3] = intern_bmp(sf, c);
+            k++;
+            i++;
+          } else {
+            int32_t start = i;
+            while (i < len && s[i] != ' ' && s[i] != '\n' && !is_han_bmp(s[i])) i++;
+            const WinShapePiece *p = piece_cache_find(sf, s + start, i - start);
+            if (!p) {
+              ready = false;
+              break;
+            }
+            int32_t pos = start;
+            for (int ci = 0; ci < (int)p->n_cl && k < cap; ci++) {
+              int clen = p->clen[ci];
+              out[k * 4] = pos;
+              out[k * 4 + 1] = clen;
+              out[k * 4 + 2] = p->adv[ci];
+              out[k * 4 + 3] = p->keys[ci];
+              k++;
+              pos += clen;
+            }
+          }
+        }
+        if (ready) {
+          if (punct_solid_n >= 2) punct_solid(s, size, out, k);
+          return k;
+        }
+      }
+    }
+  }
+
+  // Full DirectWrite fallback (cold multi-miss strings, oversize tokens, or complex/RTL/emoji/combining text).
+  UINT32 n = 0;
+  if (!dw_cluster_metrics(s, len, size, weight, style, &cm, &cm_cap, &n)) return 0;
   int32_t k = 0, pos = 0;
   for (UINT32 i = 0; i < n && k < cap; i++) {
     int clen = cm[i].length;
@@ -1064,6 +1784,8 @@ extern "C" int32_t mb_host_shape(moonbit_string_t text, double size, int32_t wei
       key = -1;
     } else if (c == ' ' || c == '\t') {
       key = -1;
+    } else if (clen == 1 && sf) {
+      key = intern_bmp(sf, c);
     } else {
       key = intern(s + pos, clen, size, weight, style);
     }
@@ -1074,8 +1796,8 @@ extern "C" int32_t mb_host_shape(moonbit_string_t text, double size, int32_t wei
     k++;
     pos += clen;
   }
-  l->Release();
-  punct_solid(s, size, out, k);
+  if (all_piece_safe && sf && k > 0) win_shape_populate_from_out(sf, s, len, out, k);
+  if (punct_solid_n >= 2) punct_solid(s, size, out, k);
   return k;
 }
 
@@ -1099,6 +1821,7 @@ static void keys_sweep(void) {
   keys_stale = 0;
   ahead_forget();
   layout_cache_clear();
+  win_shape_cache_clear();
   n_entries = 0;
   pool_len = 0;
   if (cap_entries > 1024) {
@@ -1146,9 +1869,9 @@ static void ahead_forget(void);
 
 static void face_changed(int32_t f) {
   layout_cache_clear();
+  win_shape_cache_clear();
   for (int i = 0; i < n_formats; i++) formats[i].f->Release();
   n_formats = 0;
-  format_evict = 0;
   ahead_forget();
   if (f >= MB_FACE_TRY && f < MB_FACES) {
     face_gen[f]++;

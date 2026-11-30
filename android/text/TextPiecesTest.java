@@ -258,6 +258,80 @@ public final class TextPiecesTest {
                 "safe piece hit cache while unsafe combining piece re-measured: " + m.calls);
     }
 
+    /** 7. SCAN_MONO_ASCII classification, verified mono-ASCII probing, rejection, and invalidation. */
+    static void monoAsciiScanAndProbe() {
+        char[] code = "if (a != b) {\n  return x + 1;\n}\n".toCharArray();
+        int fCode = TextPieces.scanChars(code, code.length);
+        check((fCode & TextPieces.SCAN_UNITS) != 0 && (fCode & TextPieces.SCAN_MONO_ASCII) != 0
+                && (fCode & TextPieces.SCAN_TAB) == 0, "ASCII + newline sets SCAN_UNITS | SCAN_MONO_ASCII");
+
+        char[] withTab = "a\tb".toCharArray();
+        int fTab = TextPieces.scanChars(withTab, withTab.length);
+        check((fTab & TextPieces.SCAN_UNITS) != 0 && (fTab & TextPieces.SCAN_MONO_ASCII) == 0
+                && (fTab & TextPieces.SCAN_TAB) != 0, "tab clears SCAN_MONO_ASCII and sets SCAN_TAB");
+
+        char[] withHan = "ok \u4E2D".toCharArray();
+        int fHan = TextPieces.scanChars(withHan, withHan.length);
+        check((fHan & TextPieces.SCAN_UNITS) != 0 && (fHan & TextPieces.SCAN_MONO_ASCII) == 0,
+                "Han clears SCAN_MONO_ASCII while keeping SCAN_UNITS");
+
+        TextPieces tp = new TextPieces();
+        TextPieces.FontCache monoFont = new TextPieces.FontCache();
+        tp.ensureFresh(monoFont, 2.5f, 1);
+        TextPieces.Measurer uniformMono = (text, start, count, outAdv, outOffset) -> {
+            for (int i = 0; i < count; i++) {
+                outAdv[outOffset + i] = text[start + i] == '\n' ? 0f : 18.75f;
+            }
+        };
+        check(tp.probeMonoAscii(uniformMono, monoFont), "uniform mono measurer passes probeMonoAscii");
+        check(monoFont.monoAsciiState == 1 && Float.floatToRawIntBits(monoFont.monoAdv) == Float.floatToRawIntBits(18.75f)
+                && Float.floatToRawIntBits(monoFont.monoNlAdv) == Float.floatToRawIntBits(0f),
+                "verified mono advances recorded bit-exactly");
+
+        // Scale change invalidates monoAsciiState and resets shapeCalls.
+        monoFont.shapeCalls = 6;
+        tp.ensureFresh(monoFont, 3.0f, 1);
+        check(monoFont.monoAsciiState == 0 && monoFont.shapeCalls == 0, "scale change resets monoAsciiState");
+
+        // Faces change invalidates monoAsciiState.
+        check(tp.probeMonoAscii(uniformMono, monoFont), "re-probe after scale change passes");
+        tp.ensureFresh(monoFont, 3.0f, 2);
+        check(monoFont.monoAsciiState == 0, "faces change resets monoAsciiState");
+
+        // clearAll() bumps generation and invalidates monoAsciiState on next ensureFresh.
+        check(tp.probeMonoAscii(uniformMono, monoFont), "re-probe before clearAll passes");
+        tp.clearAll();
+        tp.ensureFresh(monoFont, 3.0f, 2);
+        check(monoFont.monoAsciiState == 0, "clearAll resets monoAsciiState");
+
+        // Proportional measurer is rejected with monoAsciiState == 2.
+        TextPieces.FontCache propFont = new TextPieces.FontCache();
+        tp.ensureFresh(propFont, 2.5f, 1);
+        TextPieces.Measurer proportional = (text, start, count, outAdv, outOffset) -> {
+            for (int i = 0; i < count; i++) {
+                outAdv[outOffset + i] = text[start + i] == 'i' ? 6f : 14f;
+            }
+        };
+        check(!tp.probeMonoAscii(proportional, propFont) && propFont.monoAsciiState == 2,
+                "proportional measurer rejected with monoAsciiState == 2");
+
+        // Context-dependent newline advance mismatch is rejected with monoAsciiState == 2.
+        TextPieces.FontCache badNlFont = new TextPieces.FontCache();
+        tp.ensureFresh(badNlFont, 2.5f, 1);
+        TextPieces.Measurer badNl = (text, start, count, outAdv, outOffset) -> {
+            int seenNl = 0;
+            for (int i = 0; i < count; i++) {
+                if (text[start + i] == '\n') {
+                    outAdv[outOffset + i] = (seenNl++ == 0) ? 0f : 4f;
+                } else {
+                    outAdv[outOffset + i] = 16f;
+                }
+            }
+        };
+        check(!tp.probeMonoAscii(badNl, badNlFont) && badNlFont.monoAsciiState == 2,
+                "inconsistent newline advance rejected with monoAsciiState == 2");
+    }
+
     public static void main(String[] args) {
         pieceBoundaries();
         cacheHitsAndValuePoisoning();
@@ -265,6 +339,7 @@ public final class TextPiecesTest {
         globalPieceTableCapFifoEviction();
         invalidationPaths();
         lengthAndUnsafeBoundaries();
+        monoAsciiScanAndProbe();
         if (failed > 0) {
             System.err.println("TextPiecesTest: " + failed + " failed");
             System.exit(1);

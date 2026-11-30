@@ -575,10 +575,8 @@ fn FakeHost::glyphs_ahead(self : FakeHost, keys : FixedArray[Int], n : Int) -> U
       let raw = keys[i]
       if (raw & paint_ahead_prio_bit) != 0 {
         fake_ahead_paint_count.v = fake_ahead_paint_count.v + 1
-        asked.push(raw ^ paint_ahead_prio_bit)
-      } else {
-        asked.push(raw)
       }
+      asked.push(raw)
     }
   }
   if self.live is Some(l) {
