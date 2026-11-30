@@ -1299,3 +1299,234 @@ test "alternating normal and disposal-3 frames with 1.5x frame budget still publ
   )
   forget_image("mem:alt-disp3")
 }
+
+///|
+fn gif_test_frames_drawn(t : Tester, key : String, n : Int) -> Array[Int] {
+  let out : Array[Int] = []
+  for item in t.drawlist_images() {
+    let src = item.1
+    if src == key {
+      out.push(-1)
+    }
+    for k in 0..<n {
+      if src == "\{key}#\{k}" {
+        out.push(k)
+      }
+    }
+  }
+  out
+}
+
+///|
+/// GIF `key` shown fading in (an old view's picture, else a node of the window's tree's), streaming: the alpha each
+/// frame past the first is drawn at as its turn begins, over two laps.
+fn gif_test_frames_faded_in(old : Bool, key : String) -> Array[(Int, Double)] {
+  let data = gif_test_many_ways_gif()
+  let shown = mbt_compat::ref_new(false)
+  let t = if old {
+    Tester::new(
+      fn(c) {
+        if shown.v {
+          c.image(key, w=Size::Px(40.0), h=Size::Px(30.0)) |> ignore
+        }
+      },
+      w=100.0,
+      h=100.0,
+    )
+  } else {
+    let t = Tester::new(fn(_c) { () }, w=100.0, h=100.0)
+    set_view_app(fn(root) {
+      let _ = root.box(fn(n) {
+        let _ = n.width(view::Live::Is(Some(40.0))).height(view::Live::Is(Some(30.0)))
+          .image(view::Live::Is(Some((key, "", 4096))))
+          .image_fades(view::Live::Is(true))
+      })
+    })
+    t
+  }
+  let saved_budget = gif_moving_budget.v
+  gif_moving_budget.v = 50
+  add_image(key, data)
+  t.draw()
+  let m = mbt_compat::opt_unwrap(moving_images.get(key))
+  shown.v = true
+  t.draw()
+  t.run_for(image_fade_ms)
+  let out : Array[(Int, Double)] = []
+  for _ in 0..<2 {
+    for k in 1..<m.keys.length() {
+      // (a moment into its turn: decoded a turn ahead, but fading in from then were it to fade)
+      gif_test_run_to_frame(t, m, k, 0.0)
+      let from = m.ends[k - 1]
+      let length = m.ends[m.ends.length() - 1]
+      let at = t.time() - (t.time() / length).floor() * length
+      t.run_for(from + 1.0 - at + (if at > from + 1.0 { length } else { 0.0 }))
+      let drawn = gif_test_frames_drawn(t, key, m.keys.length())
+      debug_assert(drawn.length() == 1 && drawn[0] == k, "old=\{old}: expected drawn frame [\{k}], got len=\{drawn.length()}")
+      for img in t.drawn_images() {
+        out.push((k, img[8]))
+      }
+      g().trim_images()
+    }
+  }
+  gif_moving_budget.v = saved_budget
+  forget_image(key)
+  t.dispose()
+  out
+}
+
+///|
+test "a GIF's frames are drawn whole as each turn comes, never fading in over nothing" {
+  for old in [true, false] {
+    let faded = gif_test_frames_faded_in(old, if old { "mem:fade-old" } else { "mem:fade-tree" })
+    debug_assert(faded.length() == 10, "old=\{old}: expected 10 frame alphas, got \{faded.length()}")
+    for f in faded {
+      debug_assert(f.1 == 1.0, "old=\{old}: frame \{f.0} drawn at \{f.1}")
+    }
+  }
+}
+
+///|
+test "a moving GIF never fades in on initial paint or frame 0 while static images and stand-ins keep fading in" {
+  let gif_data = gif_test_many_ways_gif()
+  let static_bytes = str_to_ascii_bytes("static-image-bytes")
+
+  // 1. Cold initial paint (mid-loop) and trimmed frame 0 of a moving GIF draw at alpha == 1.0 on both old and tree paths.
+  for old in [true, false] {
+    let key = if old { "mem:fade0-old" } else { "mem:fade0-tree" }
+    let t = if old {
+      Tester::new(
+        fn(c) { c.image(key, w=Size::Px(40.0), h=Size::Px(30.0)) |> ignore },
+        w=100.0,
+        h=100.0,
+      )
+    } else {
+      let t = Tester::new(fn(_c) { () }, w=100.0, h=100.0)
+      set_view_app(fn(root) {
+        let _ = root.box(fn(n) {
+          let _ = n.width(view::Live::Is(Some(40.0))).height(view::Live::Is(Some(30.0)))
+            .image(view::Live::Is(Some((key, "", 4096))))
+            .image_fades(view::Live::Is(true))
+        })
+      })
+      t
+    }
+    add_image(key, gif_data)
+    t.draw()
+    t.run_for(1.0)
+    let imgs = t.drawn_images()
+    debug_assert(imgs.length() == 1, "cold initial old=\{old}: expected 1 image, got \{imgs.length()}")
+    debug_assert(imgs[0][8] == 1.0, "cold initial old=\{old}: expected alpha 1.0, got \{imgs[0][8]}")
+    let m = mbt_compat::opt_unwrap(moving_images.get(key))
+    g().trim_images()
+    gif_test_run_to_frame(t, m, 0, 0.0)
+    t.run_for(1.0)
+    let f0_imgs = t.drawn_images()
+    debug_assert(f0_imgs.length() == 1 && f0_imgs[0][8] == 1.0, "frame 0 old=\{old}: expected alpha 1.0, got \{f0_imgs[0][8]}")
+    forget_image(key)
+    t.dispose()
+  }
+
+  // 2. Non-moving static image with fade enabled still fades in on both old and tree paths.
+  for old in [true, false] {
+    let key = if old { "mem:static-fade-old" } else { "mem:static-fade-tree" }
+    let t = if old {
+      Tester::new(
+        fn(c) { c.image(key, w=Size::Px(40.0), h=Size::Px(30.0)) |> ignore },
+        w=100.0,
+        h=100.0,
+      )
+    } else {
+      let t = Tester::new(fn(_c) { () }, w=100.0, h=100.0)
+      set_view_app(fn(root) {
+        let _ = root.box(fn(n) {
+          let _ = n.width(view::Live::Is(Some(40.0))).height(view::Live::Is(Some(30.0)))
+            .image(view::Live::Is(Some((key, "", 4096))))
+            .image_fades(view::Live::Is(true))
+        })
+      })
+      t
+    }
+    add_image(key, static_bytes)
+    t.draw()
+    t.run_for(1.0)
+    let early = t.drawn_images()
+    debug_assert(early.length() == 1, "static old=\{old}: expected 1 image at 1ms")
+    debug_assert(early[0][8] < 0.5, "static old=\{old}: expected fade-in alpha < 0.5 at 1ms, got \{early[0][8]}")
+    t.run_for(image_fade_ms)
+    let settled = t.drawn_images()
+    debug_assert(settled.length() == 1 && settled[0][8] == 1.0, "static old=\{old}: expected settled alpha 1.0")
+    forget_image(key)
+    t.dispose()
+  }
+
+  // 3. Tree path with static stand-in + moving GIF: stand-in fades in while GIF decodes; once GIF is ready it draws whole.
+  let t3 = Tester::new(fn(_c) { () }, w=100.0, h=100.0, finish=false)
+  set_view_app(fn(root) {
+    let _ = root.box(fn(n) {
+      let _ = n.width(view::Live::Is(Some(40.0))).height(view::Live::Is(Some(30.0)))
+        .image(view::Live::Is(Some(("mem:gif-standin-src", "mem:gif-standin-thumb", 4096))))
+        .image_fades(view::Live::Is(true))
+    })
+  })
+  add_image("mem:gif-standin-src", gif_data)
+  add_image("mem:gif-standin-thumb", static_bytes)
+  t3.draw()
+  // Finish only the static stand-in decode so stand-in is shown while GIF base key is still pending.
+  match image_cache.get("mem:gif-standin-thumb") {
+    Some(list) => {
+      for e in list {
+        if e.state == 0 {
+          t3.finish(1, e.id)
+        }
+      }
+    }
+    Option::None => debug_assert(false, "expected stand-in image_cache entry")
+  }
+  t3.frame_at(t3.time() + 1.0)
+  let thumb_dl = t3.drawlist_images()
+  debug_assert(thumb_dl.length() == 1 && thumb_dl[0].1 == "mem:gif-standin-thumb", "expected stand-in to be drawn while GIF pending")
+  let thumb_imgs = t3.drawn_images()
+  debug_assert(thumb_imgs.length() == 1 && thumb_imgs[0][8] < 0.5, "stand-in should still fade in")
+  // Now finish GIF base key; switching from stand-in to GIF mid-loop must draw at alpha == 1.0 immediately.
+  match image_cache.get("mem:gif-standin-src") {
+    Some(list) => {
+      for e in list {
+        if e.state == 0 {
+          t3.finish(1, e.id)
+        }
+      }
+    }
+    Option::None => debug_assert(false, "expected GIF base image_cache entry")
+  }
+  t3.frame_at(t3.time() + 1.0)
+  let m3 = mbt_compat::opt_unwrap(moving_images.get("mem:gif-standin-src"))
+  let mid_dl = t3.drawlist_images()
+  debug_assert(mid_dl.length() == 1 && mid_dl[0].1 == "mem:gif-standin-src", "expected GIF base fallback after stand-in")
+  let mid_imgs = t3.drawn_images()
+  debug_assert(mid_imgs.length() == 1 && mid_imgs[0][8] == 1.0, "GIF fallback after stand-in must draw at alpha 1.0, got \{mid_imgs[0][8]}")
+  // Finish the wanted mid-loop GIF frame decode; it must switch to that frame and draw at alpha == 1.0 immediately.
+  let len3 = m3.ends[m3.ends.length() - 1]
+  let want3 = moving_frame(m3, (t3.time() - (t3.time() / len3).floor() * len3) / len3)
+  let mut finished_kw = 0
+  match image_cache.get(m3.keys[want3]) {
+    Some(list) => {
+      for e in list {
+        if e.state == 0 {
+          t3.finish(1, e.id)
+          finished_kw = finished_kw + 1
+        }
+      }
+    }
+    Option::None => debug_assert(false, "expected wanted frame \{m3.keys[want3]} in image_cache")
+  }
+  debug_assert(finished_kw > 0, "expected pending decode for \{m3.keys[want3]}")
+  t3.frame_at(t3.time() + 1.0)
+  let gif_dl = t3.drawlist_images()
+  debug_assert(gif_dl.length() == 1 && gif_dl[0].1 == m3.keys[want3], "expected GIF frame \{m3.keys[want3]} after stand-in")
+  let gif_imgs = t3.drawn_images()
+  debug_assert(gif_imgs.length() == 1 && gif_imgs[0][8] == 1.0, "GIF frame after stand-in must draw at alpha 1.0, got \{gif_imgs[0][8]}")
+  forget_image("mem:gif-standin-src")
+  forget_image("mem:gif-standin-thumb")
+  t3.dispose()
+}

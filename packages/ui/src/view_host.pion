@@ -3216,8 +3216,9 @@ fn Ctx::view_picture(self : Ctx, c : view::Content, x : Double, y : Double, s : 
     // View::image_fades; a GIF that moves going through its frames, each woken for, as an old view's: moving_key)
     Option::None => {
       let (dw, dh) = decode_size.unwrap_or((w, h))
-      let (shown, is_fallback) = self.moving_key_pick(shown, dw, dh, fit, max_px=most)
-      self.draw_image(shown, x, y, w, h, fit, c.radius * s, a, fade=c.image_fade, max_px=most, decode_size=decode_size, cached_only=is_fallback)
+      let (frame, is_fallback) = self.moving_key_pick(shown, dw, dh, fit, max_px=most)
+      let fade = c.image_fade && moving_fades(shown)
+      self.draw_image(frame, x, y, w, h, fit, c.radius * s, a, fade=fade, max_px=most, decode_size=decode_size, cached_only=is_fallback)
     }
   }
   inst_owners.painting = was

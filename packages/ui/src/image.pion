@@ -965,7 +965,7 @@ fn Ctx::paint_image(self : Ctx, i : Int, n : Node, alpha : Double) -> Unit {
     self.draw_image(n.text, n.x + x, n.y + y, w, h, Fit::FitFill, n.radius, alpha, fade=n.fade, max_px=max_px, ground=n.bg, matte=n.matte, frame=if n.matte { Some((n.x, n.y, n.fw, n.fh)) } else { Option::None })
     Option::None => {
       let (shown, is_fallback) = self.moving_src_pick(n)
-      self.draw_image(shown, n.x, n.y, n.fw, n.fh, n.fit, n.radius, alpha, fade=n.fade, ground=n.bg, matte=n.matte, cached_only=is_fallback)
+      self.draw_image(shown, n.x, n.y, n.fw, n.fh, n.fit, n.radius, alpha, fade=n.fade && moving_fades(n.text), ground=n.bg, matte=n.matte, cached_only=is_fallback)
     }
   }
   // (its corners each its own, where it was drawn: its ground's, its picture's)
@@ -1122,6 +1122,14 @@ fn Ctx::moving_key_pick(self : Ctx, src : String, bw : Double, bh : Double, fit 
     }
     Option::None => (src, false)
   }
+}
+
+///|
+/// Whether picture `src` fades in as it is decoded: not a GIF that moves. Each of its frames is a picture of its own,
+/// decoded just before its turn (again on each lap where it streams, or where its decode was let go of) and shown for
+/// less than image_fade_ms, with nothing of the frame before it under it: faded in, every frame shows washed out.
+fn moving_fades(src : String) -> Bool {
+  !moving_images.contains(src)
 }
 
 ///|
