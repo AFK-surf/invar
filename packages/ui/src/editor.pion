@@ -105,6 +105,11 @@ fn EditorState::shown(self : EditorState) -> String {
 }
 
 ///|
+fn EditorState::display_caret(self : EditorState) -> Int {
+  if self.marked == "" { self.caret } else { self.caret + self.marked_caret }
+}
+
+///|
 fn EditorState::sel(self : EditorState) -> (Int, Int) {
   if self.anchor < self.caret {
     (self.anchor, self.caret)
@@ -749,7 +754,10 @@ fn EditorState::put_text(self : EditorState, kind : Int, s : String, a : Int, b 
   } else if kind == 1 {
     self.delete_selection() |> ignore
     self.marked = s
-    self.msel_a = imin(imax(a, 0), mbt_compat::utf16_len(s))
+    // Marked-text events carry a UTF-16 location and length. AppKit can select the whole pinyin clause.
+    let n = mbt_compat::utf16_len(s)
+    let start = imin(imax(a, 0), n)
+    self.marked_caret = start + imin(imax(b, 0), n - start)
   } else if kind == 2 {
     let m = self.marked
     self.marked = ""
@@ -793,7 +801,7 @@ fn EditorState::text_set(self : EditorState, s : String, a : Int, b : Int) -> Un
     self.caret = ca
     self.anchor = ca
     self.marked = sub(s, ca, cb)
-    self.msel_a = sa - ca
+    self.marked_caret = sa - ca
   } else {
     self.put_words(s)
     self.anchor = sa
@@ -1709,9 +1717,8 @@ fn Ctx::paint_field(self : Ctx, fb : FieldBox, bar : () -> Option[BarAt], alpha 
     if !resting {
       self.wake_at_time(dmin(next, st.blink0 + caret_blinks_for_ms), later=true)
     }
-    let coff = if ml > 0 { st.caret + st.msel_a } else { st.caret }
     if resting || phase % 2 == 0 {
-      let (x, y, w, h) = st.caret_box(tl, fb, coff)
+      let (x, y, w, h) = st.caret_box(tl, fb, st.display_caret())
       // on whole pixels across: at 150% a caret on a half pixel is smeared over one column more, and where it starts at
       // the field's clip, that column's centre is on the clip's edge, kept on some rows and cut on others
       let x = on_pixels(x, self.scale)
@@ -1976,8 +1983,7 @@ fn Ctx::sync_ime(self : Ctx) -> Unit {
           self.ime_session_was_secret = is_secret
           h_ime_field_session(next_sess)
         }
-        let coff = if mbt_compat::utf16_len(st.marked) > 0 { st.caret + st.msel_a } else { st.caret }
-        let (cx, cl) = st.place_of(tl, coff)
+        let (cx, cl) = st.place_of(tl, st.display_caret())
         let x = st.ox + cx
         let y = st.oy + cl.to_double() * tl.line_h
         // (where it is drawn, as big)
@@ -2069,7 +2075,7 @@ fn EditorState::fresh(text : String, now : Double) -> EditorState {
     caret: mbt_compat::utf16_len(text),
     anchor: mbt_compat::utf16_len(text),
     marked: "",
-    msel_a: 0,
+    marked_caret: 0,
     handle: false,
     handle_on: false,
     handle_x: 0.0,
