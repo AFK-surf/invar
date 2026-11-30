@@ -59,7 +59,8 @@ const text = (u8) => new TextDecoder().decode(u8);
   assert.equal(calls.length, 1);
   assert.equal(calls[0].url, "https://example.com/events");
   assert.equal(calls[0].init.method, "GET");
-  assert.deepEqual(calls[0].init.headers, { Authorization: "Bearer tok", "Last-Event-ID": "41" });
+  assert.deepEqual({ ...calls[0].init.headers }, { Authorization: "Bearer tok", "Last-Event-ID": "41" });
+  assert.equal(Object.getPrototypeOf(calls[0].init.headers), null, "headers without a prototype");
   assert.equal(calls[0].init.body, undefined, "no body on GET");
   assert.ok(calls[0].init.signal && !calls[0].init.signal.aborted, "abortable");
   assert.deepEqual(of(1).map((p) => p.msg), [
@@ -97,9 +98,10 @@ const text = (u8) => new TextDecoder().decode(u8);
 {
   let push;
   let signal;
+  let streamCancelled = 0;
   answer = (_url, init) => {
     signal = init.signal;
-    return Promise.resolve(new Response(new ReadableStream({ start(c) { push = c; } }), { status: 200 }));
+    return Promise.resolve(new Response(new ReadableStream({ start(c) { push = c; }, cancel() { streamCancelled++; } }), { status: 200 }));
   };
   assert.equal(open(3, "GET", "https://example.com/forever"), 1);
   await settle();
@@ -108,6 +110,8 @@ const text = (u8) => new TextDecoder().decode(u8);
   assert.deepEqual(of(3).map((p) => p.msg.t), ["meta", "chunk"]);
   bridge.mb_web_http_cancel(3);
   assert.ok(signal.aborted, "aborted");
+  await settle();
+  assert.ok(streamCancelled >= 1, "the body's stream let go");
   try { push.enqueue(new Uint8Array([4])); } catch {}
   await settle();
   assert.deepEqual(of(3).map((p) => p.msg.t), ["meta", "chunk"], "nothing after cancel");
@@ -121,6 +125,19 @@ const text = (u8) => new TextDecoder().decode(u8);
   assert.equal(open(4, "GET", "https://unreachable.example/"), 1);
   await settle();
   assert.deepEqual(of(4).map((p) => p.msg), [{ id: 4, t: "error", message: "Failed to fetch" }]);
+}
+
+// A "__proto__" header name is a header like any other: no prototype changed, nothing polluted.
+{
+  answer = () => Promise.resolve(new Response("ok", { status: 200 }));
+  assert.equal(open(8, "GET", "https://example.com/p", '{"__proto__":"x","constructor":"y"}'), 1);
+  await settle();
+  const hs = calls[calls.length - 1].init.headers;
+  assert.equal(Object.getPrototypeOf(hs), null);
+  assert.equal(Object.getOwnPropertyDescriptor(hs, "__proto__").value, "x", "kept as a header");
+  assert.equal(hs.constructor, "y");
+  assert.equal({}.x, undefined, "Object.prototype untouched");
+  assert.deepEqual(of(8).map((p) => p.msg.t), ["meta", "chunk", "end"]);
 }
 
 // Refused: an id in use, a bad id, no method or URL, headers that are not a JSON object; no fetch without one.

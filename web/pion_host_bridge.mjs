@@ -617,15 +617,17 @@ export function attachHostBridge(rt, perfHooks = {}) {
   let waNextId = 1;
   const waSlots = new Map();
 
-  // Streaming HTTP (hostapi's zz_invar_http.pion): one fetch per app-chosen id, read from its ReadableStream as it
-  // arrives, each step posted on the "http" channel ({"id","t":"meta"|"chunk"|"end"|"error"}, a chunk's bytes beside
-  // it). Not EventSource: any method, request body and header (Authorization, Last-Event-ID) can stream this way.
+  // Streaming HTTP (hostapi's zz_invar_http.pion): one fetch per wire id (hostapi's, new at each open), read from its
+  // ReadableStream as it arrives, each step posted on the "http" channel ({"id","t":"meta"|"chunk"|"end"|"error"}, a
+  // chunk's bytes beside it). Not EventSource: any method, request body and header (Authorization, Last-Event-ID) can
+  // stream this way.
   const httpReqs = new Map();
   function httpOpen(id, method, url, headersJson, body) {
     const doFetch = globalThis.fetch;
     if (typeof doFetch !== "function" || typeof AbortController === "undefined") return 0;
     if (id <= 0 || httpReqs.has(id) || !method || !url) return -1;
-    const headers = {};
+    // (no prototype: a "__proto__" header name is a header, not the object's prototype)
+    const headers = Object.create(null);
     if (headersJson) {
       let o;
       try {
@@ -653,11 +655,12 @@ export function attachHostBridge(rt, perfHooks = {}) {
     (async () => {
       try {
         const res = await doFetch(url, init);
-        const hs = {};
+        const hs = Object.create(null);
         res.headers.forEach((v, k) => { hs[k] = v; });
         say({ id, t: "meta", status: res.status, headers: hs });
         if (res.body && typeof res.body.getReader === "function") {
           const reader = res.body.getReader();
+          req.reader = reader;
           for (;;) {
             const { done: end, value } = await reader.read();
             if (end || !req.live) break;
@@ -684,6 +687,8 @@ export function attachHostBridge(rt, perfHooks = {}) {
     try {
       req.ac.abort();
     } catch {}
+    // (the body's reader let go now, not only once the abort reaches it)
+    if (req.reader) req.reader.cancel().catch(() => {});
   }
 
   // WebAudio PCM playback per stream id
