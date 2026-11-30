@@ -1350,6 +1350,8 @@ fn Tree::made(self : Tree, parent : Int, words_as_said? : Bool, loc? : String) -
 
   self.work.made = self.work.made + 1
   self.hits_bump()
+  // INVAR-EXT: invalidate comes_end_flow / come_set_out_in caches when adding a node
+  self.comes_invalidate()
   let at = match self.free.pop() {
     Some(i) => {
       self.perf_slot_recycled(i)
@@ -4804,6 +4806,8 @@ pub fn View::over(self : View, on : Live[Bool], from_top? : Bool, edges? : (Opti
       }
     }
     s.position = if on { .Absolute } else { .Relative }
+    // INVAR-EXT: invalidate comes_end_flow cache on position change
+    self.tree.comes_invalidate()
     match edges {
       Some((l, t, r, b)) => {
         s.set_inset_left(at(l))
@@ -4838,6 +4842,8 @@ pub fn View::over_at(self : View, edges : Live[(Option[Double], Option[Double], 
       }
     }
     s.position = .Absolute
+    // INVAR-EXT: invalidate comes_end_flow cache on position change
+    self.tree.comes_invalidate()
     let (l, t, r, b) = e
     s.set_inset_left(at(l))
     s.set_inset_top(at(t))
@@ -10184,6 +10190,8 @@ fn View::let_go(self : View) -> Unit {
     self.tree.hits_bump()
   }
   n.parent = -1
+  // INVAR-EXT: invalidate reused_root and comes caches on detach
+  self.tree.reparent_invalidate()
   n.inputs_own = false
   n.inputs_in = 0
   // (what it holds as this begins, each by its handle: one's going may take another out of it (View::lives_with, the
@@ -10416,6 +10424,8 @@ fn View::retire_parked(self : View) -> Unit {
     }
   }
   n.parent = -1
+  // INVAR-EXT: invalidate reused_root and comes caches on parked detach
+  self.tree.reparent_invalidate()
   n.inputs_own = false
   n.inputs_in = 0
   if n.kids.length() == 1 {
@@ -12242,6 +12252,8 @@ fn View::leave(self : View, v : View, ms : Double) -> Unit {
   let p = gone_at(n, now)
   n.span = ms
   n.left_at = now - p * ms
+  // INVAR-EXT: invalidate come_set_out_in cache on left_at write
+  self.tree.comes_invalidate()
   self.tree.said_marked(v.at, state=true, kids=true)
   n.back_at = -1.0
   told_going(n)
@@ -12266,6 +12278,8 @@ fn View::come_back(self : View, v : View) -> Unit {
   n.back_from = gone_at(n, now)
   n.back_at = now
   n.left_at = -1.0
+  // INVAR-EXT: invalidate come_set_out_in cache on left_at reset
+  self.tree.comes_invalidate()
   // (it and what it holds told it is back: told anew as it next starts leaving)
   self.tree.tell_back(v.at)
   self.tree.said_marked(v.at, state=true, kids=true)
@@ -12437,6 +12451,8 @@ fn View::comes(self : View, v : View, from : Double, to : Double, stays? : Bool,
       st.come_plan = st.come_goal
     }
   }
+  // INVAR-EXT: invalidate comes_end_flow / come_set_out_in caches on come_at / come_ends update
+  tree.comes_invalidate()
   // (under a page's list on a host's grid whose keys make their way (not said at_once: Tree's list_inner, joining), in
   // one of its blocks, its head or its foot: on that grid as it goes, so what holds it goes one way with it; not a slot
   // of the list's own, nor what lies in a column laid on that grid itself: those are put on it as rows, flex's
@@ -12867,6 +12883,8 @@ fn Tree::come_group_settle(self : Tree, col : Int, g : flex::ComeGroup, views : 
   // (what comes measured at the group's moment, how tall it goes to known: come_height's)
   self.measured_now()
   flex::come_group_set(g)
+  // INVAR-EXT: invalidate comes_end_flow / come_set_out_in caches after come_group_settle
+  self.comes_invalidate()
   guard g.set else { return }
   for w in live {
     guard w.live() is Some(m) else { continue }

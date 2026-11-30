@@ -97,6 +97,8 @@ pub fn Tree::on_way_at(self : Tree, at : Int, t : Double, within? : Int) -> Bool
     let e = n.flex.style.come_ends
     e == e && e > t
   }
+  // INVAR-EXT: lazily validate PerfAux comes_end_flow cache once per on_way_at traversal
+  let mut flow_aux : Option[(PerfAux, Int)] = Option::None
   let mut q = at
   let mut steps = 0
   while q >= 0 && q < self.nodes.length() && steps < 256 {
@@ -130,9 +132,20 @@ pub fn Tree::on_way_at(self : Tree, at : Int, t : Double, within? : Int) -> Bool
         p = self.nodes[p].parent
       }
     } else if p >= 0 && p < self.nodes.length() {
-      for k in self.nodes[p].kids {
-        if k != q && k >= 0 && k < self.nodes.length() && self.comes_end_flow(k) > t {
-          return true
+      let pkids = self.nodes[p].kids
+      if pkids.length() > 1 {
+        let (aux, ep) = match flow_aux {
+          Some(pair) => pair
+          Option::None => {
+            let pair = self.comes_flow_prepare()
+            flow_aux = Some(pair)
+            pair
+          }
+        }
+        for k in pkids {
+          if k != q && k >= 0 && k < self.nodes.length() && self.comes_end_flow_cached(aux, ep, k) > t {
+            return true
+          }
         }
       }
     }
@@ -142,22 +155,38 @@ pub fn Tree::on_way_at(self : Tree, at : Int, t : Double, within? : Int) -> Bool
 }
 
 ///|
+// INVAR-EXT: memoized comes_end_flow helper backed by PerfAux epoch cache
+fn Tree::comes_end_flow_cached(self : Tree, aux : PerfAux, ep : Int, at : Int) -> Double {
+  if at < aux.comes_flow_seen.length() && aux.comes_flow_seen[at] == ep {
+    return aux.comes_flow_val[at]
+  }
+  let n = self.nodes[at]
+  let out = if !n.slot && n.flex.style.position == flex::PositionType::Absolute {
+    -1.0
+  } else {
+    let e = n.flex.style.come_ends
+    let mut end = if e == e { e } else { -1.0 }
+    for k in n.kids {
+      let r = self.comes_end_flow_cached(aux, ep, k)
+      if r > end {
+        end = r
+      }
+    }
+    end
+  }
+  ensure_ox_slot(aux.comes_flow_seen, aux.comes_flow_val, at)
+  { aux.comes_flow_seen[at] = ep }
+  { aux.comes_flow_val[at] = out }
+  out
+}
+
+///|
 /// When the last way in or out of node `at`, or of anything in it, in the flow of what holds it, is over (-1 none): what
 /// is laid over what holds it (View::over) takes no room in that flow, so its way carries nothing beside it.
+// INVAR-EXT: delegate to PerfAux-cached comes_end_flow_cached
 fn Tree::comes_end_flow(self : Tree, at : Int) -> Double {
-  let n = self.nodes[at]
-  if !n.slot && n.flex.style.position == flex::PositionType::Absolute {
-    return -1.0
-  }
-  let e = n.flex.style.come_ends
-  let mut end = if e == e { e } else { -1.0 }
-  for k in n.kids {
-    let r = self.comes_end_flow(k)
-    if r > end {
-      end = r
-    }
-  }
-  end
+  let (aux, ep) = self.comes_flow_prepare()
+  self.comes_end_flow_cached(aux, ep, at)
 }
 
 ///|

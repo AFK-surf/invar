@@ -159,22 +159,49 @@ pub fn Tester::audit(self : Tester) -> Array[String] {
   for f in self.tree_room_faults() {
     out.push(f)
   }
-  for f in self.squeeze_faults() {
+  self.reads_own()
+  let c = g()
+  let squeeze_old = mbt_compat::arr_concat(
+    mbt_compat::arr_map(c.squeeze_said(), fn(f) { f.1 }),
+    c.beside_faults(c.squeeze_seen()),
+  )
+  // Reuse one drawn_held snapshot and two with_tree_nodes mounts (facts=true and facts=false) across all seven
+  // read-only tree audits before contrast_faults redraws the frame; emit faults in the exact original order.
+  let prev_held_cache = tree_drawn_held_cache.v
+  tree_drawn_held_cache.v = (true, 0, [], [])
+  let (squeeze_tree, gap_out, first_line_out, line_start_out) = c.with_tree_nodes(facts=true, fn() {
+    let sq = c.tree_squeeze_said()
+    let gp = c.gap_rules()
+    let fl = c.first_line_faults()
+    let ls = c.line_start_faults()
+    (sq, gp, fl, ls)
+  })
+  let (corner_out, height_out) = c.with_tree_nodes(fn() {
+    c.tree_lit_apart_faults(gap_out)
+    let cf = c.corner_faults()
+    let hf = c.height_faults()
+    (cf, hf)
+  })
+  tree_drawn_held_cache.v = prev_held_cache
+  for f in squeeze_old {
     out.push(f)
   }
-  for f in self.gap_faults() {
+  for f in squeeze_tree {
     out.push(f)
   }
-  for f in self.corner_faults() {
+  for f in gap_out {
     out.push(f)
   }
-  for f in self.height_faults() {
+  for f in corner_out {
     out.push(f)
   }
-  for f in self.first_line_faults() {
+  for f in height_out {
     out.push(f)
   }
-  for f in self.line_start_faults() {
+  for f in first_line_out {
+    out.push(f)
+  }
+  for f in line_start_out {
     out.push(f)
   }
   for f in self.contrast_faults() {

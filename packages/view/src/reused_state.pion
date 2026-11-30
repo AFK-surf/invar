@@ -131,9 +131,12 @@ fn Tree::reused_made(self : Tree, v : View, x : (String) -> Option[Double], b : 
   }
   let at = v.at
   self.reused_slots.set(at, rs)
+  // INVAR-EXT: track reused_slots membership and invalidate cached reused_root ancestors
+  self.reused_slot_mark(at, true)
   v.owns(fn() {
     if mbt_compat::ordered_map_get_mapkey(self.reused_slots, at) is Some(r) && physical_equal(r, rs) {
       self.reused_slots.remove(at)
+      self.reused_slot_mark(at, false)
     }
   })
   |> ignore
@@ -142,17 +145,99 @@ fn Tree::reused_made(self : Tree, v : View, x : (String) -> Option[Double], b : 
 ///|
 /// The block of a page's list taken for other keys that node `at` is in, nearest it (itself, or what holds it), and what
 /// it holds of what its parts keep: none where it is in none.
+// INVAR-EXT: O(1) amortized reused_root lookup via PerfAux epoch-stamped cache and is_reused_slot bitmap
 fn Tree::reused_root(self : Tree, at : Int) -> Option[(Int, ReusedSlot)] {
-  guard self.reused_slots.length() > 0 else { return Option::None }
-  let mut i = at
-  while i >= 0 && i < self.nodes.length() {
-    match mbt_compat::ordered_map_get_mapkey(self.reused_slots, i) {
-      Some(rs) => return Some((i, rs))
+  guard self.reused_slots.length() > 0 && at >= 0 && at < self.nodes.length() else { return Option::None }
+  let aux = self.perf_aux()
+  let ep = aux.reused_root_epoch
+  if at < aux.reused_root_seen.length() && aux.reused_root_seen[at] == ep {
+    let r = aux.reused_root_val[at]
+    if r < 0 {
+      return Option::None
+    }
+    return match mbt_compat::ordered_map_get_mapkey(self.reused_slots, r) {
+      Some(rs) => Some((r, rs))
+      Option::None => Option::None
+    }
+  }
+  let slots = aux.is_reused_slot
+  if at < slots.length() && slots[at] {
+    match mbt_compat::ordered_map_get_mapkey(self.reused_slots, at) {
+      Some(rs) => {
+        ensure_reused_slot(aux.reused_root_seen, aux.reused_root_val, aux.reused_epoch_val, at)
+        { aux.reused_root_seen[at] = ep }
+        { aux.reused_root_val[at] = at }
+        { aux.reused_epoch_val[at] = rs.epoch + 1 }
+        return Some((at, rs))
+      }
       Option::None => ()
     }
+  }
+  let p = self.nodes[at].parent
+  if p < 0 || p >= self.nodes.length() {
+    ensure_reused_slot(aux.reused_root_seen, aux.reused_root_val, aux.reused_epoch_val, at)
+    { aux.reused_root_seen[at] = ep }
+    { aux.reused_root_val[at] = -1 }
+    { aux.reused_epoch_val[at] = 0 }
+    return Option::None
+  }
+  if p < aux.reused_root_seen.length() && aux.reused_root_seen[p] == ep {
+    let found = aux.reused_root_val[p]
+    let found_ep = aux.reused_epoch_val[p]
+    ensure_reused_slot(aux.reused_root_seen, aux.reused_root_val, aux.reused_epoch_val, at)
+    { aux.reused_root_seen[at] = ep }
+    { aux.reused_root_val[at] = found }
+    { aux.reused_epoch_val[at] = found_ep }
+    if found < 0 {
+      return Option::None
+    }
+    return match mbt_compat::ordered_map_get_mapkey(self.reused_slots, found) {
+      Some(rs) => Some((found, rs))
+      Option::None => Option::None
+    }
+  }
+  let path = aux.reused_root_path
+  path.clear()
+  path.push(at)
+  let mut i = p
+  let mut found = -1
+  let mut found_ep = 0
+  let mut found_rs : Option[ReusedSlot] = Option::None
+  while i >= 0 && i < self.nodes.length() {
+    if i < aux.reused_root_seen.length() && aux.reused_root_seen[i] == ep {
+      found = aux.reused_root_val[i]
+      found_ep = aux.reused_epoch_val[i]
+      if found >= 0 {
+        found_rs = mbt_compat::ordered_map_get_mapkey(self.reused_slots, found)
+      }
+      break
+    }
+    if i < slots.length() && slots[i] {
+      match mbt_compat::ordered_map_get_mapkey(self.reused_slots, i) {
+        Some(rs) => {
+          found = i
+          found_ep = rs.epoch + 1
+          found_rs = Some(rs)
+          path.push(i)
+          break
+        }
+        Option::None => ()
+      }
+    }
+    path.push(i)
     i = self.nodes[i].parent
   }
-  Option::None
+  for idx in path {
+    ensure_reused_slot(aux.reused_root_seen, aux.reused_root_val, aux.reused_epoch_val, idx)
+    { aux.reused_root_seen[idx] = ep }
+    { aux.reused_root_val[idx] = found }
+    { aux.reused_epoch_val[idx] = found_ep }
+  }
+  path.clear()
+  match found_rs {
+    Some(rs) => Some((found, rs))
+    Option::None => Option::None
+  }
 }
 
 ///|
@@ -160,9 +245,18 @@ fn Tree::reused_root(self : Tree, at : Int) -> Option[(Int, ReusedSlot)] {
 /// holds it), was taken for another key (View::scrolls_window's `reused`): none where it is in none, or is let go of.
 /// What is drawn of it with another count shows another key: judged anew, never as one thing stepping (ui's
 /// sizes_steady.mbt).
+// INVAR-EXT: zero-map-lookup O(1) hit path reading cached epoch directly from PerfAux
 pub fn Tree::reused_epoch_of(self : Tree, at : Int) -> Option[Int] {
-  guard at >= 0 && at < self.nodes.length() && self.nodes[at].live else { return Option::None }
-  mbt_compat::opt_map(self.reused_root(at), fn(r) { r.1.epoch })
+  guard self.reused_slots.length() > 0 && at >= 0 && at < self.nodes.length() && self.nodes[at].live else { return Option::None }
+  let aux = self.perf_aux()
+  if at < aux.reused_root_seen.length() && aux.reused_root_seen[at] == aux.reused_root_epoch {
+    let enc = aux.reused_epoch_val[at]
+    return if enc > 0 { Some(enc - 1) } else { Option::None }
+  }
+  match self.reused_root(at) {
+    Some((_, rs)) => Some(rs.epoch)
+    Option::None => Option::None
+  }
 }
 
 ///|
@@ -229,8 +323,10 @@ fn ReusedSlot::stop_scrolls(self : ReusedSlot) -> Unit {
 
 ///|
 /// Taken for another key: what is done so (View::on_reused), each of what lives of it.
-fn ReusedSlot::told_reused(self : ReusedSlot) -> Unit {
+// INVAR-EXT: invalidate cached reused_epoch_val whenever a slot's epoch increments
+fn ReusedSlot::told_reused(self : ReusedSlot, tree : Tree) -> Unit {
   self.epoch = self.epoch + 1
+  tree.reused_root_invalidate()
   for e in self.on_reused.to_array() {
     let (_, __mbt_tup_21) = e; let (v, fs) = __mbt_tup_21
     guard v.alive() else { continue }

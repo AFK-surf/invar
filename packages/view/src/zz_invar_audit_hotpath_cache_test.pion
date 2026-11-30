@@ -1,0 +1,173 @@
+// Regression tests for PerfAux caches in reused_root/reused_epoch_of, comes_end_flow/on_way_at,
+// and come_set_out_in (invalidation, future-timestamp handling, absolute-position exclusion, and epoch rollover).
+
+import "flex"
+import "signals"
+
+test "reused_root and reused_epoch_of cache invalidates on told_reused, removal, and rollover" {
+  let keys = signals::signal([0, 1, 2, 3, 4, 5, 6, 7, 8, 9])
+  let outside_at = mbt_compat::ref_new(-1)
+  let slot_nodes : Array[Int] = []
+  let child_nodes : Array[Int] = []
+  let s = Scroll::new()
+  let tree = Tree::new(fn(root : View) {
+    let _ = root.box(fn(hdr : View) {
+      outside_at.v = hdr.at
+      let _ = hdr.height(Live::Is(Some(24.0)))
+    })
+    let _ = root.box(fn(list : View) {
+      let _ = list
+        .height(Live::Is(Some(120.0)))
+        .scrolls_window(
+          s,
+          fn() { keys.get() },
+          fn(_, _) { () },
+          est=40.0,
+          reused=fn(_) { Some(0) },
+          make_reused=fn(row : View, k : () -> Int) {
+            slot_nodes.push(row.at)
+            let _ = row.height(Live::Is(Some(40.0)))
+            let _ = row.box(fn(inner : View) {
+              child_nodes.push(inner.at)
+              let _ = inner.words(Live::By(fn() { "row " + k().to_string() }))
+            })
+          },
+        )
+    })
+  })
+  let _ = tree.frame(300.0, 160.0, now=0.0)
+  debug_assert(outside_at.v > 0 && slot_nodes.length() > 0 && child_nodes.length() > 0, "expected reused slots mounted")
+  let out_idx = outside_at.v
+  let slot_idx = slot_nodes[0]
+  let child_idx = child_nodes[0]
+
+  // Cold + warm cache hits
+  debug_assert(tree.reused_epoch_of(out_idx) is Option::None, "outside node has no reused epoch")
+  debug_assert(tree.reused_epoch_of(out_idx) is Option::None, "outside node cached hit stays None")
+  debug_assert(tree.reused_epoch_of(slot_idx) == Some(0), "reused slot starts at epoch 0")
+  debug_assert(tree.reused_epoch_of(child_idx) == Some(0), "descendant inherits epoch 0")
+  debug_assert(tree.reused_epoch_of(child_idx) == Some(0), "descendant warm hit stays Some(0)")
+
+  // Trigger told_reused on the slot directly and verify immediate cache invalidation
+  match mbt_compat::ordered_map_get_mapkey(tree.reused_slots, slot_idx) {
+    Some(rs) => {
+      rs.told_reused(tree)
+      debug_assert(tree.reused_epoch_of(slot_idx) == Some(1), "slot epoch must advance to 1 immediately")
+      debug_assert(tree.reused_epoch_of(child_idx) == Some(1), "descendant epoch must advance to 1 immediately")
+      debug_assert(tree.reused_epoch_of(out_idx) is Option::None, "outside node remains None")
+    }
+    Option::None => debug_assert(false, "expected slot_idx in reused_slots")
+  }
+
+  // Epoch rollover from INT_MAX and -1 -> 1 (never 0)
+  let aux = tree.perf_aux()
+  for start_ep in [2147483647, -1] {
+    aux.reused_root_epoch = start_ep
+    tree.reused_root_invalidate()
+    debug_assert(aux.reused_root_epoch == 1, "reused_root_epoch must roll over to 1")
+    debug_assert(tree.reused_epoch_of(child_idx) == Some(1), "child epoch intact after rollover")
+  }
+
+  // Disposing slot removes it and clears cached reused_root
+  tree.handle(slot_idx).let_go()
+  debug_assert(tree.reused_epoch_of(slot_idx) is Option::None, "disposed slot returns None")
+  debug_assert(tree.reused_epoch_of(child_idx) is Option::None, "disposed descendant returns None")
+  tree.dispose()
+}
+
+test "comes_end_flow and on_way_at cache invalidates on come_ends, position, and rollover" {
+  let sib_a = mbt_compat::ref_new(-1)
+  let sib_b = mbt_compat::ref_new(-1)
+  let sib_c = mbt_compat::ref_new(-1)
+  let tree = Tree::new(fn(root : View) {
+    let _ = root.box(fn(a : View) {
+      sib_a.v = a.at
+      let _ = a.height(Live::Is(Some(20.0)))
+    })
+    let _ = root.box(fn(b : View) {
+      sib_b.v = b.at
+      let _ = b.height(Live::Is(Some(20.0)))
+    })
+    let _ = root.box(fn(c : View) {
+      sib_c.v = c.at
+      let _ = c.over(Live::Is(true)).height(Live::Is(Some(20.0)))
+    })
+  })
+  let _ = tree.frame(200.0, 200.0, now=0.0)
+  let a = sib_a.v
+  let b = sib_b.v
+  let c = sib_c.v
+
+  // Populate comes_flow cache at rest
+  debug_assert(!tree.on_way_at(b, 100.0), "b starts at rest")
+  debug_assert(tree.comes_end_flow(a) == -1.0, "a flow end starts at -1.0")
+
+  // Mutate sibling a's come_ends and invalidate -> b must immediately see on_way_at == true
+  tree.nodes[a].flex.style.come_ends = 250.0
+  tree.comes_invalidate()
+  debug_assert(tree.comes_end_flow(a) == 250.0, "a flow end updates to 250.0")
+  debug_assert(tree.on_way_at(b, 100.0), "b is on_way_at 100.0 due to sibling a")
+  debug_assert(!tree.on_way_at(b, 300.0), "b is at rest past 250.0")
+
+  // Absolute-positioned sibling c is excluded from flow even if its come_ends is active
+  tree.nodes[c].flex.style.come_ends = 500.0
+  tree.comes_invalidate()
+  debug_assert(tree.comes_end_flow(c) == -1.0, "absolute overlay excluded from comes_end_flow")
+  debug_assert(!tree.on_way_at(b, 300.0), "absolute sibling c does not carry flow sibling b")
+
+  // Switching a to Absolute removes it from flow immediately
+  tree.nodes[a].flex.style.position = flex::PositionType::Absolute
+  tree.comes_invalidate()
+  debug_assert(tree.comes_end_flow(a) == -1.0, "a excluded once absolute")
+  debug_assert(!tree.on_way_at(b, 100.0), "b no longer carried once a is absolute")
+
+  // Rollover safety for comes_flow_epoch
+  tree.nodes[a].flex.style.position = flex::PositionType::Relative
+  tree.comes_invalidate()
+  let aux = tree.perf_aux()
+  aux.comes_flow_epoch = 2147483647
+  tree.comes_invalidate()
+  debug_assert(tree.comes_end_flow(a) == 250.0, "comes_end_flow survives epoch rollover")
+  debug_assert(aux.comes_flow_epoch == 1, "comes_flow_epoch rolls over to 1")
+  tree.dispose()
+}
+
+test "come_set_out_in cache tracks future timestamps, monotonic advance, backwards time, and left_at" {
+  let parent_at = mbt_compat::ref_new(-1)
+  let child_at = mbt_compat::ref_new(-1)
+  let tree = Tree::new(fn(root : View) {
+    let _ = root.box(fn(p : View) {
+      parent_at.v = p.at
+      let _ = p.box(fn(ch : View) {
+        child_at.v = ch.at
+        let _ = ch.height(Live::Is(Some(20.0)))
+      })
+    })
+  })
+  let _ = tree.frame(200.0, 200.0, now=0.0)
+  let p = parent_at.v
+  let ch = child_at.v
+
+  // Baseline at rest + monotonic time advance (reuses cache cleanly)
+  debug_assert(tree.come_set_out_in(p, 100.0) == -1.0e9, "baseline -1e9")
+  let aux = tree.perf_aux()
+  let ep0 = aux.come_set_out_epoch
+  debug_assert(tree.come_set_out_in(p, 200.0) == -1.0e9, "monotonic advance stays -1e9")
+  debug_assert(aux.come_set_out_epoch == ep0, "monotonic advance without future timestamps reuses epoch")
+
+  // Future come_at = 250.0: hidden at now=200.0, MUST appear at now=300.0, MUST hide again at now=150.0
+  tree.nodes[ch].flex.style.come_at = 250.0
+  tree.comes_invalidate()
+  debug_assert(tree.come_set_out_in(p, 200.0) == -1.0e9, "future come_at hidden at 200.0")
+  debug_assert(aux.come_set_out_has_future, "has_future flag must be set")
+  debug_assert(tree.come_set_out_in(p, 300.0) == 250.0, "future come_at must appear at 300.0")
+  debug_assert(tree.come_set_out_in(p, 150.0) == -1.0e9, "backwards now=150.0 must recompute to -1e9")
+
+  // left_at sets both value and left flag in come_set_out_in_cached
+  tree.nodes[ch].left_at = 180.0
+  tree.comes_invalidate()
+  let (c_aux, c_ep) = tree.come_set_out_prepare(200.0)
+  let (t_out, left_out) = tree.come_set_out_in_cached(c_aux, c_ep, p, 200.0)
+  debug_assert(t_out == 180.0 && left_out, "left_at=180.0 must propagate value and left=true")
+  tree.dispose()
+}

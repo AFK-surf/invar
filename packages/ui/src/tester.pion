@@ -1431,15 +1431,33 @@ fn Tester::frame_shown_first(self : Tester, now : Double, shown : Double) -> Uni
   if self.judges_motion() {
     self.hold_words_over()
     self.hold_rows_steady()
-    self.hold_sizes_steady()
-    self.hold_gaps_steady()
+    let c = g()
+    let run_corners = corners_hold.v && !(c.corner_ladder.is_empty() || c.frame_by is Some(_) || c.motion_left || c.page_in_hand)
+    if run_corners {
+      let (size_faults, corner_faults) = c.with_tree_nodes_then_ground_drawn(
+        fn() { c.sizes_faults(self.fake.time, self.motion_period()) },
+        fn() { c.corner_faults() },
+      )
+      self.report_sizes_steady(size_faults)
+      self.hold_gaps_steady()
+      self.hold_seen_whole_now()
+      self.report_corners(corner_faults)
+    } else {
+      self.hold_sizes_steady()
+      self.hold_gaps_steady()
+      self.hold_seen_whole_now()
+      self.hold_corners()
+    }
   } else if !words_over.held && !self.on_way && self.period <= frame_period_default + 1.0e-9 {
     // (where a test does not hold the rule but reads which frames show words over words: kept on a run at a rate's
     // frames as on the default's, but for those on run_for's way)
     self.hold_words_over()
+    self.hold_seen_whole_now()
+    self.hold_corners()
+  } else {
+    self.hold_seen_whole_now()
+    self.hold_corners()
   }
-  self.hold_seen_whole_now()
-  self.hold_corners()
   self.hold_fanout()
   self.hold_unseen_press()
   self.hold_untracked_read()
@@ -4283,8 +4301,13 @@ fn Tester::hold_corners(self : Tester) -> Unit {
   if !corners_hold.v {
     return
   }
+  self.report_corners(g().held_corner_faults())
+}
+
+///|
+fn Tester::report_corners(self : Tester, raw_faults : Array[String]) -> Unit {
   let c = g()
-  let faults = corners_unknown(c.held_corner_faults())
+  let faults = corners_unknown(raw_faults)
   if faults.is_empty() {
     return
   }

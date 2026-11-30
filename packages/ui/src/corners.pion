@@ -244,22 +244,71 @@ pub fn Tester::lit_all_faults(self : Tester) -> Array[String] {
 /// (tree_scroll_held_at: sizes steady's, and what the corner rule takes for scrolled) is said as well. Which of the
 /// tree's each of the frame's nodes is (tree_frame_ids) is said while `f` runs, where it is not `laid` (none of whose
 /// asks reads it), and let go after.
+fn apply_ground_drawn_to_nodes(
+  nodes : Array[Node],
+  at : Array[Int],
+  held : Array[(view::Drawn, Int, Bool)],
+  scales : Array[Double],
+  tree : view::Tree,
+) -> Unit {
+  for k, h in held {
+    let d = h.0
+    let gd = tree.ground_drawn_of(d.id)
+    if gd.reshaped() {
+      let n = nodes[at[k]]
+      let s = scales[k]
+      n.x = n.x + gd.dx * s
+      n.y = n.y + gd.dy * s
+      n.fw = dmax(0.0, n.fw + gd.dw * s)
+      n.fh = dmax(0.0, n.fh + gd.dh * s)
+      match gd.corners {
+        Some((tl, tr, br, bl)) => {
+          n.set_radii(FixedArray::from_array([tl * s, tr * s, br * s, bl * s]))
+          n.radius = dmax(dmax(tl, tr), dmax(br, bl)) * s
+        }
+        None => ()
+      }
+    }
+  }
+}
+
+///|
 fn Ctx::with_tree_nodes[T](self : Ctx, f : () -> T, laid? : Bool, fresh? : Bool, facts? : Bool, ground_drawn? : Bool) -> T {
   let laid = match laid { Some(__mbt_v) => __mbt_v, None => false }
   let fresh = match fresh { Some(__mbt_v) => __mbt_v, None => false }
   let facts = match facts { Some(__mbt_v) => __mbt_v, None => false }
   let ground_drawn = match ground_drawn { Some(__mbt_v) => __mbt_v, None => true }
+  self.with_tree_nodes_core(laid, fresh, facts, ground_drawn, fn(_) { f() })
+}
 
+///|
+/// Mount the window's tree's nodes once with `ground_drawn=false` for `f_plain`, then promote the mounted nodes
+/// in-place with `ground_drawn_of` for `f_drawn` before tearing down once.
+fn Ctx::with_tree_nodes_then_ground_drawn[A, B](self : Ctx, f_plain : () -> A, f_drawn : () -> B) -> (A, B) {
+  self.with_tree_nodes_core(false, false, false, false, fn(promote_gd) {
+    let a = f_plain()
+    promote_gd()
+    let b = f_drawn()
+    (a, b)
+  })
+}
+
+///|
+fn Ctx::with_tree_nodes_core[T](self : Ctx, laid : Bool, fresh : Bool, facts : Bool, ground_drawn : Bool, f : (() -> Unit) -> T) -> T {
+  let prev_scope = tree_nodes_scope.v
+  if prev_scope.0 && !fresh && laid == prev_scope.1 && facts == prev_scope.2 && ground_drawn == prev_scope.3 {
+    return f(fn() { () })
+  }
   let tree = match view_app.v {
     Some(t) if !old_whole.v => t
-    _ => return f()
+    _ => return f(fn() { () })
   }
   let count = self.count
   let reparented : Array[(Int, Int)] = []
   // (each of the tree's here: one of the last call's of the same form again, each as a new one (Node::reset_new); fresh,
   // or with the squeeze's facts, new)
   let spare = !fresh && !(facts && !laid)
-  let pool = if laid { tree_laid_spare } else { tree_drawn_spare }
+  let pool = if laid { tree_laid_spare.v } else { tree_drawn_spare.v }
   tree_pictures.clear()
   if !laid {
     tree_frame_ids.clear()
@@ -269,13 +318,23 @@ fn Ctx::with_tree_nodes[T](self : Ctx, f : () -> T, laid? : Bool, fresh? : Bool,
   // tree there is no container of any of theirs, and what it works out of the tree's own nodes is let go with them;
   // as the tree keeps it while none of it changed, read only)
   // (how big each is drawn, where not as laid out: worked out by the walk, not again for each one, Tree::drawn_scale)
-  let scales : Array[Double] = []
+  let mut scales : Array[Double] = []
   let held = if laid && fresh {
     tree.laid_held_toward(fn(c) { c.hosted })
   } else if laid {
     tree.laid_held_hosted()
   } else {
-    tree.drawn_held(scales~)
+    let cache = tree_drawn_held_cache.v
+    if !fresh && cache.0 && cache.1 == tree.phys_id {
+      scales = cache.3
+      cache.2
+    } else {
+      let h = tree.drawn_held(scales~)
+      if !fresh && cache.0 {
+        tree_drawn_held_cache.v = (true, tree.phys_id, h, scales)
+      }
+      h
+    }
   }
   let avail_existing = self.nodes.length() - count
   let kept_cap = if avail_existing > 0 {
@@ -499,7 +558,16 @@ fn Ctx::with_tree_nodes[T](self : Ctx, f : () -> T, laid? : Bool, fresh? : Bool,
   }
   // (what the old views hold where it is drawn, as big, as the window draws it: Ctx::with_old_drawn; laid out, where
   // their nodes are laid out, as the tree's: each old view's carried back from where it is drawn, Ctx::moved_carries)
-  let out = if laid { self.with_old_laid(count, f) } else { self.with_old_drawn(f) }
+  tree_nodes_scope.v = (true, laid, facts, ground_drawn, count)
+  let promote_gd = fn() {
+    if !laid && !tree_nodes_scope.v.3 {
+      apply_ground_drawn_to_nodes(self.nodes, at, held, scales, tree)
+      tree_nodes_scope.v = (true, laid, facts, true, count)
+    }
+  }
+  let run = fn() { f(promote_gd) }
+  let out = if laid { self.with_old_laid(count, run) } else { self.with_old_drawn(run) }
+  tree_nodes_scope.v = prev_scope
   tree_pictures.clear()
   if !laid {
     tree_frame_ids.clear()

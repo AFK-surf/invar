@@ -1219,7 +1219,7 @@ fn Ctx::tree_lit_apart_faults(self : Ctx, out : Array[String]) -> Unit {
     Some(t) if !old_whole.v => t
     _ => return
   }
-  let start = self.count
+  let start = if tree_nodes_scope.v.0 { tree_nodes_scope.v.4 } else { self.count }
   self.with_tree_nodes(fn() {
     let n = self.count
     if n <= start {

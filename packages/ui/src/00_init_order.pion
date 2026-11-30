@@ -310,10 +310,17 @@ let corner_around : Int = 3
 let corner_names : Array[String] = ["top left", "top right", "bottom right", "bottom left"]
 
 // origin: corners.pion:510:1:37:37
-let tree_laid_spare : Array[Node] = []
+// Wrapped in Ref so pooled Nodes pushed here stay thread-local instead of being frozen into immortal atomic RC.
+let tree_laid_spare : mbt_compat::Ref[Array[Node]] = mbt_compat::ref_new([])
 
 // origin: corners.pion:517:1:38:38
-let tree_drawn_spare : Array[Node] = []
+let tree_drawn_spare : mbt_compat::Ref[Array[Node]] = mbt_compat::ref_new([])
+
+// Active Ctx::with_tree_nodes snapshot scope: (active, laid, facts, ground_drawn, base_count)
+let tree_nodes_scope : mbt_compat::Ref[(Bool, Bool, Bool, Bool, Int)] = mbt_compat::ref_new((false, false, false, false, -1))
+
+// Scoped drawn_held cache shared across consecutive read-only audits on the same frame: (enabled, tree_phys_id, held, scales)
+let tree_drawn_held_cache : mbt_compat::Ref[(Bool, Int, Array[(view::Drawn, Int, Bool)], Array[Double])] = mbt_compat::ref_new((false, 0, [], []))
 
 // origin: corners.pion:569:1:46:65
 let corner_pairs_out : mbt_compat::Ref[Option[Array[String]]] = mbt_compat::ref_new(None)
