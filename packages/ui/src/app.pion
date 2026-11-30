@@ -412,7 +412,9 @@ fn on_frame(w : Double, h : Double, scale : Double, t : Double) -> Unit {
   } else if c.motion_left || c.cycling || c.fiber_frame {
     // what moves on (a motion, a fiber stepping a frame at a time) is drawn as the clock goes, on the host's next
     // frame: no frame is owed at this moment (a Tester's draw draws none for it; its run_for does, as its time goes);
-    // a motion as often as it needs where it is seen (frame_pace.pion), a fiber every frame
+    // finite motions (`c.motion_left`) and fibers draw at the display's full refresh rate so eased starts, turnarounds
+    // and settle tails never drop to 15-40 Hz or trigger LTPO rate switches; pure ambient cycles (`c.cycling` alone)
+    // are paced to what their speed needs (frame_pace.pion).
     { let __mbt_r = prev_frame_wake; __mbt_r.v = (if c.fiber_frame {
       "fiber"
     } else if c.motion_left {
@@ -421,7 +423,7 @@ fn on_frame(w : Double, h : Double, scale : Double, t : Double) -> Unit {
       "cycling"
     }) }
     c.wants_frame = true
-    let pace = if c.fiber_frame {
+    let pace = if c.fiber_frame || c.motion_left {
       pace_none()
       0.0
     } else {
