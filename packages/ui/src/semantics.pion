@@ -61,6 +61,81 @@ pub struct SemNode {
 }
 
 ///|
+pub fn SemNode::__mbt_debug_repr(self : SemNode) -> mbt_compat::MbtDebugRepr {
+  let action_reprs : Array[mbt_compat::MbtDebugRepr] = []
+  let mut i = 0
+  while i < self.actions.length() {
+    action_reprs.push(self.actions[i].__mbt_debug_repr())
+    i = i + 1
+  }
+  mbt_compat::mbt_debug_struct("SemNode", [
+    ("id", mbt_compat::mbt_debug_int(self.id)),
+    ("role", self.role.__mbt_debug_repr()),
+    ("label", mbt_compat::mbt_debug_string(self.label)),
+    ("description", mbt_compat::mbt_debug_string(self.description)),
+    ("value", mbt_compat::mbt_debug_string(self.value)),
+    (
+      "check",
+      match self.check {
+        Some(v) => mbt_compat::mbt_debug_some(v.__mbt_debug_repr())
+        Option::None => mbt_compat::mbt_debug_none()
+      },
+    ),
+    (
+      "expanded",
+      match self.expanded {
+        Some(v) => mbt_compat::mbt_debug_some(mbt_compat::mbt_debug_bool(v))
+        Option::None => mbt_compat::mbt_debug_none()
+      },
+    ),
+    (
+      "selected",
+      match self.selected {
+        Some(v) => mbt_compat::mbt_debug_some(mbt_compat::mbt_debug_bool(v))
+        Option::None => mbt_compat::mbt_debug_none()
+      },
+    ),
+    (
+      "pressed",
+      match self.pressed {
+        Some(v) => mbt_compat::mbt_debug_some(mbt_compat::mbt_debug_bool(v))
+        Option::None => mbt_compat::mbt_debug_none()
+      },
+    ),
+    ("disabled", mbt_compat::mbt_debug_bool(self.disabled)),
+    ("modal", mbt_compat::mbt_debug_bool(self.modal)),
+    (
+      "range",
+      match self.range {
+        Some(r) =>
+        mbt_compat::mbt_debug_some(
+          mbt_compat::mbt_debug_tuple([
+            mbt_compat::mbt_debug_double(r.0),
+            mbt_compat::mbt_debug_double(r.1),
+            mbt_compat::mbt_debug_double(r.2),
+          ]),
+        )
+        Option::None => mbt_compat::mbt_debug_none()
+      },
+    ),
+    ("actions", mbt_compat::mbt_debug_array(action_reprs)),
+    (
+      "rect",
+      mbt_compat::mbt_debug_tuple([
+        mbt_compat::mbt_debug_double(self.rect.0),
+        mbt_compat::mbt_debug_double(self.rect.1),
+        mbt_compat::mbt_debug_double(self.rect.2),
+        mbt_compat::mbt_debug_double(self.rect.3),
+      ]),
+    ),
+    ("focused", mbt_compat::mbt_debug_bool(self.focused)),
+    ("hidden", mbt_compat::mbt_debug_bool(self.hidden)),
+    ("parent", mbt_compat::mbt_debug_int(self.parent)),
+    ("depth", mbt_compat::mbt_debug_int(self.depth)),
+  ])
+}
+
+///|
 /// Node `node` (as Ctx::box returns it) is a widget of `role`: its `label` (none: the words built in it, as a button
 /// is named by them), what describes it more, its value as words, its state, what can be done to it. `id` is the
 /// widget's (what its actions are asked of; 0 none).
