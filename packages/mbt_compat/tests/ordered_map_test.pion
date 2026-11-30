@@ -247,12 +247,31 @@ test "pure MapKey lookup helpers and is_custom_by preservation" {
 }
 
 test "inlined xxHash32 MapKey parity and empty/tombstone fast paths" {
-  // 1. Exact xxHash32 parity between MapKey::key_hash and MbtHasher (mbt_hash)
-  for v in [0, 1, -1, 7, 42, -999999, 2147483647, -2147483648] {
-    debug_assert(v.key_hash() == mbt_hash(v), "Int key_hash == mbt_hash for \{v}")
+  // 1. Int/UInt MapKey uses bijective 2-multiply lowbias32 finalizer; MbtHash retains xxHash32
+  let int_samples = [0, 1, -1, 7, 42, -999999, 2147483647, -2147483648]
+  for v in int_samples {
+    let mut u = v.reinterpret_as_uint()
+    u = u ^ (u >> 16)
+    u = u * 0x7FEB352DU
+    u = u ^ (u >> 15)
+    u = u * 0x846CA68BU
+    u = u ^ (u >> 16)
+    let expected = u.reinterpret_as_int()
+    debug_assert(v.key_hash() == expected, "Int key_hash lowbias32 for \{v}")
+    debug_assert(v.reinterpret_as_uint().key_hash() == expected, "UInt key_hash matches Int for \{v}")
   }
-  for u in [0U, 1U, 7U, 0x80000000U, 0xFFFFFFFFU] {
-    debug_assert(u.key_hash() == mbt_hash(u), "UInt key_hash == mbt_hash")
+  // Verify bijectivity across 1024 consecutive and strided Int keys
+  let seen_hashes : OrderedSet[Int] = OrderedSet::new()
+  let mut bi = 0
+  while bi < 512 {
+    debug_assert(seen_hashes.add_and_check(bi.key_hash()), "Int key_hash bijective seq \{bi}")
+    bi = bi + 1
+  }
+  let seen_stride : OrderedSet[Int] = OrderedSet::new()
+  bi = 0
+  while bi < 512 {
+    debug_assert(seen_stride.add_and_check((bi * 65536).key_hash()), "Int key_hash bijective stride65536 \{bi}")
+    bi = bi + 1
   }
   for l in [0L, 1L, -1L, 0x123456789ABCDEF0L, -9223372036854775807L] {
     debug_assert(l.key_hash() == mbt_hash(l), "Int64 key_hash == mbt_hash")

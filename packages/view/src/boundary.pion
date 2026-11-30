@@ -54,6 +54,11 @@ pub fn fault(said : String) -> Unit {
 /// A fault under node `id` (fault): told to the nearest boundary holding it, if one does and it is alive.
 pub fn Tree::fault(self : Tree, id : NodeId, said : String) -> Unit {
   fault(said)
+  self.fault_boundary_only(id, said)
+}
+
+// INVAR-EXT: notify nearest ancestor boundary without re-invoking global fault(said)
+fn Tree::fault_boundary_only(self : Tree, id : NodeId, said : String) -> Unit {
   let mut at = if self.alive_id(id) { id.at } else { -1 }
   while at >= 0 {
     match self.nodes[at].fault_to {

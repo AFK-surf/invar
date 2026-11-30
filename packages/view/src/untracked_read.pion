@@ -23,14 +23,14 @@ import "signals"
 // moved to 00_init_order.pion: making_view
 
 ///|
+// INVAR-EXT: key by Tree.phys_id instead of Tree reference/unown closure so module global never freezes Tree
 struct UntrackedReadLog {
-  tree : Tree
+  tree_id : Int
   faults : Array[String]
   seen : mbt_compat::OrderedMap[String, Bool]
   places : mbt_compat::OrderedMap[String, Array[String]]
   effect_faults : Array[String]
   effect_seen : mbt_compat::OrderedMap[String, Bool]
-  mut unown : () -> Unit
 }
 
 ///|
@@ -63,65 +63,111 @@ pub fn untracked_read_fault(place : String, found : Array[String], detail : Stri
 }
 
 ///|
-fn find_untracked_read_log(tree : Tree) -> Option[UntrackedReadLog] {
-  mbt_compat::arr_iter(untracked_read_logs).find_first(fn(log) { physical_equal(log.tree, tree) })
+// INVAR-EXT: key untracked_read_logs, making_box, and making_view by Tree.phys_id to avoid freezing Tree
+fn find_untracked_read_log_by_id(tid : Int) -> Option[UntrackedReadLog] {
+  mbt_compat::arr_iter(untracked_read_logs.v).find_first(fn(log) { log.tree_id == tid })
 }
 
-///|
-fn Tree::untracked_read_log(self : Tree) -> UntrackedReadLog {
-  if find_untracked_read_log(self) is Some(log) {
+fn find_untracked_read_log(tree : Tree) -> Option[UntrackedReadLog] {
+  find_untracked_read_log_by_id(tree.phys_id)
+}
+
+fn untracked_read_log_by_id(tid : Int) -> UntrackedReadLog {
+  if find_untracked_read_log_by_id(tid) is Some(log) {
     return log
   }
   let log : UntrackedReadLog = UntrackedReadLog::{
-    tree: self,
+    tree_id: tid,
     faults: [],
     seen: mbt_compat::ordered_map_new(),
     places: mbt_compat::ordered_map_new(),
     effect_faults: [],
     effect_seen: mbt_compat::ordered_map_new(),
-    unown: fn() { },
   }
-  untracked_read_logs.push(log)
-  log.unown = self.root().owns_while(fn() {
-    if mbt_compat::arr_search_by(untracked_read_logs, fn(it) { physical_equal(it, log) }) is Some(i) {
-      mbt_compat::arr_remove(untracked_read_logs, i) |> ignore
-    }
-    log.unown = fn() { }
-  })
+  untracked_read_logs.v.push(log)
   log
 }
 
 ///|
+fn Tree::untracked_read_log(self : Tree) -> UntrackedReadLog {
+  untracked_read_log_by_id(self.phys_id)
+}
+
+fn Tree::untracked_read_log_clear(self : Tree) -> Unit {
+  let tid = self.phys_id
+  if making_box.v is Some((btid, _, _, _, _, _)) && btid == tid {
+    making_box.v = Option::None
+  }
+  if making_view.v is Some((vtid, _, _)) && vtid == tid {
+    making_view.v = Option::None
+  }
+  if !making_box_boundary_faults.v.is_empty() {
+    let mut i = making_box_boundary_faults.v.length() - 1
+    while i >= 0 {
+      if making_box_boundary_faults.v[i].0 == tid {
+        mbt_compat::arr_remove(making_box_boundary_faults.v, i) |> ignore
+      }
+      i = i - 1
+    }
+  }
+  if mbt_compat::arr_search_by(untracked_read_logs.v, fn(it) { it.tree_id == tid }) is Some(i) {
+    let log = mbt_compat::arr_remove(untracked_read_logs.v, i)
+    log.faults.clear()
+    log.seen.clear()
+    log.places.clear()
+    log.effect_faults.clear()
+    log.effect_seen.clear()
+  }
+}
+
+fn Tree::flush_making_box_boundary_faults(self : Tree) -> Unit {
+  let tid = self.phys_id
+  let pending : Array[(NodeId, String)] = []
+  let mut i = 0
+  while i < making_box_boundary_faults.v.length() {
+    if making_box_boundary_faults.v[i].0 == tid {
+      let (_, id, said) = mbt_compat::arr_remove(making_box_boundary_faults.v, i)
+      pending.push((id, said))
+    } else {
+      i = i + 1
+    }
+  }
+  for item in pending {
+    self.fault_boundary_only(item.0, item.1)
+  }
+}
+
+///|
 fn untracked_box_read(_dep : signals::ReactiveNode) -> Unit {
-  guard making_box.v is Some((tree, at, gen)) else { return }
+  guard making_box.v is Some((tid, at, gen, made_raw, made_for_raw, has_source)) else { return }
+  guard has_source else { return }
   let id : NodeId = NodeId::{ at: at, gen: gen }
-  guard tree.alive_id(id) && tree.nodes[at].source is Some(_) else { return }
-  guard mbt_compat::arr_get(tree.sources_of(id), 0) is Option::Some(first) else { return }
-  let log = tree.untracked_read_log()
-  let key = first.made + " for " + first.made_for
+  let first_made = source_place(made_raw)
+  let first_made_for = if made_for_raw == "" { "" } else { source_place(made_for_raw) }
+  let log = untracked_read_log_by_id(tid)
+  let key = first_made + " for " + first_made_for
   guard !mbt_compat::ordered_map_contains_mapkey(log.seen, key) else { return }
-  let part = if first.made_for == "" { "" } else { " (for " + first.made_for + ")" }
-  let detail = "[STRICT_READ_UNTRACKED] Reactive value was read with .get() without tracking while making node at \{first.made}\{part}; " +
+  let part = if first_made_for == "" { "" } else { " (for " + first_made_for + ")" }
+  let detail = "[STRICT_READ_UNTRACKED] Reactive value was read with .get() without tracking while making node at \{first_made}\{part}; " +
   "later changes will not update this node. Fix: wrap reactive reads in Live::By(fn() { ... }), View::reacts, " +
   "or a structure condition (View::show/pick/each), or call .untracked() if a one-time creation snapshot is intended."
   log.seen.set(key, true)
   log.faults.push(detail)
-  let file = place_file(first.made)
+  let file = place_file(first_made)
   let found = log.places.get_or_init(file, fn() { [] })
-  if untracked_read_fault(first.made, found, detail) is Some(said) {
-    tree.fault(id, said)
+  if untracked_read_fault(first_made, found, detail) is Some(said) {
+    fault(said)
+    making_box_boundary_faults.v.push((tid, id, said))
   }
-  if !found.contains(first.made) {
-    found.push(first.made)
+  if !found.contains(first_made) {
+    found.push(first_made)
   }
 }
 
 ///|
 fn effect_in_view_made(loc : String) -> Unit {
-  guard making_view.v is Some((tree, at, gen)) else { return }
-  let id : NodeId = NodeId::{ at: at, gen: gen }
-  guard tree.alive_id(id) else { return }
-  let log = tree.untracked_read_log()
+  guard making_view.v is Some((tid, _, _)) else { return }
+  let log = untracked_read_log_by_id(tid)
   let place = source_place(loc)
   guard !mbt_compat::ordered_map_contains_mapkey(log.effect_seen, place) else { return }
   log.effect_seen.set(place, true)
@@ -135,7 +181,7 @@ fn View::make_with_effect_diagnostics(self : View, make : (View) -> Unit) -> Uni
   let effect_hook = signals::on_effect_in_view.v
   signals::on_effect_in_view.v = Some(effect_in_view_made)
   let making = making_view.v
-  making_view.v = Some((self.tree, self.at, self.gen))
+  making_view.v = Some((self.tree.phys_id, self.at, self.gen))
   make(self)
   making_view.v = making
   signals::on_effect_in_view.v = effect_hook
@@ -149,13 +195,21 @@ fn View::make_with_read_diagnostics(self : View, make : (View) -> Unit) -> Unit 
   signals::on_effect_in_view.v = Some(effect_in_view_made)
   let making = making_box.v
   let making_v = making_view.v
-  making_box.v = Some((self.tree, self.at, self.gen))
-  making_view.v = Some((self.tree, self.at, self.gen))
+  let tid = self.tree.phys_id
+  let box_entry = match self.tree.nodes[self.at].source {
+    Some(s) => (tid, self.at, self.gen, s.made, s.made_for.unwrap_or(""), true)
+    Option::None => (tid, self.at, self.gen, "", "", false)
+  }
+  making_box.v = Some(box_entry)
+  making_view.v = Some((tid, self.at, self.gen))
   make(self)
   making_box.v = making
   making_view.v = making_v
   signals::on_untracked_read.v = hook
   signals::on_effect_in_view.v = effect_hook
+  if !making_box_boundary_faults.v.is_empty() {
+    self.tree.flush_making_box_boundary_faults()
+  }
 }
 
 ///|
@@ -251,10 +305,14 @@ pub fn untracked_read_marks_left() -> Bool {
 pub fn untracked_read_reset() -> Unit {
   making_box.v = Option::None
   making_view.v = Option::None
+  making_box_boundary_faults.v.clear()
   signals::on_untracked_read.v = Option::None
   signals::on_effect_in_view.v = Option::None
-  while untracked_read_logs.pop() is Some(log) {
-    (log.unown)()
-    log.unown = fn() { }
+  while untracked_read_logs.v.pop() is Some(log) {
+    log.faults.clear()
+    log.seen.clear()
+    log.places.clear()
+    log.effect_faults.clear()
+    log.effect_seen.clear()
   }
 }
