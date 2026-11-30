@@ -292,6 +292,7 @@ pub fn Tester::tree_room_faults(self : Tester) -> Array[String] {
     }
     if !seen.contains(content.id.at) &&
     !tree.claims_scroll(content.id) &&
+    !tree.is_thumb(content.id) &&
     a > 0.01 &&
     dw > 0.0 &&
     content.h * s > 0.0 &&
@@ -311,8 +312,15 @@ pub fn Tester::tree_room_faults(self : Tester) -> Array[String] {
           let vx1 = dmin(x + dw, dmin(c.width, bx1))
           let vy1 = dmin(y + dh, dmin(c.height, by1))
           if vx1 - vx0 > 0.5 && vy1 - vy0 > 0.5 {
+            let mut holder = -1
+            for idx, existing in targets {
+              if tree.holds(existing.0, content.id) &&
+              (holder < 0 || tree.holds(targets[holder].0, existing.0)) {
+                holder = idx
+              }
+            }
             seen.set(content.id.at, true)
-            targets.push((content.id, (vx0, vy0, vx1, vy1), -1, tree.top_layer_of(content.id)))
+            targets.push((content.id, (vx0, vy0, vx1, vy1), holder, tree.top_layer_of(content.id)))
           }
         }
       }
@@ -348,7 +356,11 @@ pub fn Tester::tree_room_faults(self : Tester) -> Array[String] {
   // on what scrolls a code block, which the press there is first, as one in what holds it is: Tree::target_at)
   for j in 0..<targets.length() {
     for k in (j + 1)..<targets.length() {
-      if targets[j].3 != targets[k].3 || holds(j, k) || holds(k, j) {
+      if targets[j].3 != targets[k].3 ||
+      holds(j, k) ||
+      holds(k, j) ||
+      tree.holds(targets[j].0, targets[k].0) ||
+      tree.holds(targets[k].0, targets[j].0) {
         continue
       }
       let (ax0, ay0, ax1, ay1) = targets[j].1
