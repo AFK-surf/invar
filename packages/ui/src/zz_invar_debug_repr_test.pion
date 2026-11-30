@@ -112,3 +112,169 @@ test "SemNode::__mbt_debug_repr renders populated and empty optional fields" {
   let want_sparse = "{\n  id: 0,\n  role: Text,\n  label: \"\",\n  description: \"\",\n  value: \"\",\n  check: None,\n  expanded: None,\n  selected: None,\n  pressed: None,\n  disabled: true,\n  modal: false,\n  range: None,\n  actions: [],\n  rect: (0, 0, 0, 0),\n  focused: false,\n  hidden: true,\n  parent: -1,\n  depth: 0,\n}"
   debug_assert(got_sparse == want_sparse, "SemNode sparse mismatch: got=\{got_sparse}")
 }
+
+///|
+test "TreeFrame::__mbt_debug_repr renders all fields in declaration order" {
+  let f = TreeFrame::{ made: 4, let_go: 1, laid: 12, measured: 7, bindings: 9 }
+  let got = mbt_compat::mbt_debug_render(f.__mbt_debug_repr())
+  let want = "{ made: 4, let_go: 1, laid: 12, measured: 7, bindings: 9 }"
+  debug_assert(got == want, "TreeFrame debug_repr mismatch: got=\{got}")
+}
+
+///|
+test "Picking::__mbt_debug_repr renders text, finger, and Option tuple ends" {
+  let p = Picking::{
+    text: "picked \"text\"",
+    finger: true,
+    ends: [Some((10.5, 20.0)), Option::None],
+  }
+  let got = mbt_compat::mbt_debug_render(p.__mbt_debug_repr())
+  let want = "{\n  text: \"picked \\\"text\\\"\",\n  finger: true,\n  ends: [Some((10.5, 20)), None],\n}"
+  debug_assert(got == want, "Picking debug_repr mismatch: got=\{got}")
+}
+
+///|
+test "FramePerf::__mbt_debug_repr renders all 16 fields in declaration order" {
+  let fp = FramePerf::{
+    nodes: 100,
+    laid: 40,
+    placed: 38,
+    same: 60,
+    insts: 210,
+    looks: true,
+    painted: false,
+    kept: 12,
+    rows: 8,
+    tree_ms: 1.25,
+    tree_laid: 15,
+    input_ms: 0.5,
+    build_ms: 2.0,
+    layout_ms: 0.75,
+    paint_ms: 3.5,
+    passes: 2,
+  }
+  let got = mbt_compat::mbt_debug_render(fp.__mbt_debug_repr())
+  let want = "{\n  nodes: 100,\n  laid: 40,\n  placed: 38,\n  same: 60,\n  insts: 210,\n  looks: true,\n  painted: false,\n  kept: 12,\n  rows: 8,\n  tree_ms: 1.25,\n  tree_laid: 15,\n  input_ms: 0.5,\n  build_ms: 2,\n  layout_ms: 0.75,\n  paint_ms: 3.5,\n  passes: 2,\n}"
+  debug_assert(got == want, "FramePerf debug_repr mismatch: got=\{got}")
+}
+
+///|
+test "Haptic::__mbt_debug_repr renders all 6 variants" {
+  let pairs : Array[(Haptic, String)] = [
+    (Haptic::LongPress, "LongPress"),
+    (Haptic::ContextClick, "ContextClick"),
+    (Haptic::TextHandleMove, "TextHandleMove"),
+    (Haptic::Confirm, "Confirm"),
+    (Haptic::Reject, "Reject"),
+    (Haptic::KeyboardTap, "KeyboardTap"),
+  ]
+  for pair in pairs {
+    let got = mbt_compat::mbt_debug_render(pair.0.__mbt_debug_repr())
+    debug_assert(got == pair.1, "Haptic debug_repr mismatch: got=\{got}, want=\{pair.1}")
+  }
+}
+
+///|
+test "WordsPicked::__mbt_debug_repr renders all 11 fields including NodeId and of array" {
+  let wp = WordsPicked::{
+    text: "hello",
+    of: ["msg-1", "msg-2"],
+    within: view::NodeId::{ at: 5, gen: 1 },
+    strays: 0,
+    ends_in: view::NodeId::{ at: 9, gen: 3 },
+    ends_at_start: false,
+    first_at: 2,
+    last_at: 7,
+    first_before: "say ",
+    finger: true,
+    made: 42,
+  }
+  let got = mbt_compat::mbt_debug_render(wp.__mbt_debug_repr())
+  let want = "{\n  text: \"hello\",\n  of: [\"msg-1\", \"msg-2\"],\n  within: { at: 5, gen: 1 },\n  strays: 0,\n  ends_in: { at: 9, gen: 3 },\n  ends_at_start: false,\n  first_at: 2,\n  last_at: 7,\n  first_before: \"say \",\n  finger: true,\n  made: 42,\n}"
+  debug_assert(got == want, "WordsPicked debug_repr mismatch: got=\{got}")
+}
+
+///|
+test "Tester::audit emits tree room and apart faults exactly once without duplication" {
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.box(fn(page : view::View) {
+        let _ = page.width(view::Live::Is(Some(360.0))).height(view::Live::Is(Some(200.0)))
+        // Two overlapping buttons in the same layer -> triggers `apart:`
+        let _ = page.box(fn(a : view::View) {
+          let _ = a
+          .over(view::Live::Is(true))
+          .offset(view::Live::Is((10.0, 10.0)))
+          .width(view::Live::Is(Some(80.0)))
+          .height(view::Live::Is(Some(48.0)))
+          .on_press(fn() { () })
+          .says(view::Live::Is(Some(view::said(view::Role::Button, label="OverlapA"))))
+        })
+        let _ = page.box(fn(b : view::View) {
+          let _ = b
+          .over(view::Live::Is(true))
+          .offset(view::Live::Is((40.0, 20.0)))
+          .width(view::Live::Is(Some(80.0)))
+          .height(view::Live::Is(Some(48.0)))
+          .on_press(fn() { () })
+          .says(view::Live::Is(Some(view::said(view::Role::Button, label="OverlapB"))))
+        })
+        // Two cramped 14x14 buttons side-by-side inside a clipped 30x14 strip -> triggers `room:`
+        let _ = page.box(fn(strip : view::View) {
+          let _ = strip
+          .over(view::Live::Is(true))
+          .offset(view::Live::Is((10.0, 120.0)))
+          .row(view::Live::Is(true))
+          .width(view::Live::Is(Some(30.0)))
+          .height(view::Live::Is(Some(14.0)))
+          .clips(view::Live::Is(true))
+          .bounds_input(view::Live::Is(true))
+          let _ = strip.box(fn(c : view::View) {
+            let _ = c
+            .width(view::Live::Is(Some(14.0)))
+            .height(view::Live::Is(Some(14.0)))
+            .on_press(fn() { () })
+            .says(view::Live::Is(Some(view::said(view::Role::Button, label="TinyA"))))
+          })
+          let _ = strip.box(fn(d : view::View) {
+            let _ = d
+            .width(view::Live::Is(Some(14.0)))
+            .height(view::Live::Is(Some(14.0)))
+            .on_press(fn() { () })
+            .says(view::Live::Is(Some(view::said(view::Role::Button, label="TinyB"))))
+          })
+        })
+      })
+    },
+    w=360.0,
+    h=200.0,
+    platform=1,
+    pointing=Pointing::Finger,
+  )
+  let tr = t.tree_room_faults()
+  let mut has_room = false
+  let mut has_apart = false
+  for f in tr {
+    if str_has_prefix(f, "room:") {
+      has_room = true
+    }
+    if str_has_prefix(f, "apart:") {
+      has_apart = true
+    }
+  }
+  debug_assert(has_room && has_apart, "expected both room: and apart: faults, got \{tr.length()}")
+  let rf = t.room_faults()
+  debug_assert(rf.length() == tr.length(), "standalone room_faults still delegates to tree_room_faults")
+  let audited = t.audit()
+  let mut room_or_apart_count = 0
+  for f in audited {
+    if str_has_prefix(f, "room:") || str_has_prefix(f, "apart:") {
+      room_or_apart_count += 1
+    }
+  }
+  debug_assert(
+    room_or_apart_count == tr.length(),
+    "Tester::audit() must emit each room/apart fault once (got \{room_or_apart_count}, want \{tr.length()})",
+  )
+  t.dispose()
+}
