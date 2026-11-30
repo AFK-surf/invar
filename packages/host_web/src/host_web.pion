@@ -248,6 +248,16 @@ extern "C" fn mb_web_post_next() -> Ptr = "mb_web_post_next"
 extern "C" fn mb_web_post_json() -> Ptr = "mb_web_post_json"
 extern "C" fn mb_web_post_bytes() -> Ptr = "mb_web_post_bytes"
 
+// Streaming HTTP (fetch + AbortController + ReadableStream): zz_invar_http.pion in hostapi
+extern "C" fn mb_web_http_open(
+  id : Int,
+  method : Ptr, method_len : Int64,
+  url : Ptr, url_len : Int64,
+  headers : Ptr, headers_len : Int64,
+  body : Ptr, body_len : Int64,
+) -> Int = "mb_web_http_open"
+extern "C" fn mb_web_http_cancel(id : Int) -> Unit = "mb_web_http_cancel"
+
 // Device & notifications
 extern "C" fn mb_web_keep_awake(on : Int) -> Unit = "mb_web_keep_awake"
 extern "C" fn mb_web_key_catch(on : Int) -> Unit = "mb_web_key_catch"
@@ -886,8 +896,26 @@ pub fn web_host_ext() -> hostapi::HostExt {
   ext
 }
 
+/// The browser's streaming HTTP for `hostapi::http_open` (web/pion_host_bridge.mjs: `fetch`, its messages posted on
+/// `hostapi::http_channel`).
+fn web_http_host() -> hostapi::HttpHost {
+  hostapi::HttpHost::{
+    open: fn(id : Int, method : String, url : String, headers : String, body : Bytes) -> Int {
+      mb_web_http_open(
+        id,
+        str_data_ptr(method), method.length().to_int64(),
+        str_data_ptr(url), url.length().to_int64(),
+        str_data_ptr(headers), headers.length().to_int64(),
+        bytes_data_ptr(body), body.length().to_int64(),
+      )
+    },
+    cancel: fn(id : Int) -> Unit { mb_web_http_cancel(id) },
+  }
+}
+
 /// Installs the browser WebGL2 host and Invar host extensions into `hostapi`.
 pub fn install() -> Unit {
   hostapi::set_host(web_host())
   hostapi::set_host_ext(web_host_ext())
+  hostapi::set_http_host(web_http_host())
 }

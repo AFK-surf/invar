@@ -1,7 +1,7 @@
 // Zero-copy bridge between Pion wasm32 (`packages/host_web`) and `web/host.js` (`globalThis.__mbhost`).
 // Attaches `mb_web_*` imports onto `rt.imports.pion_rt` and routes `H.run` callbacks + browser events
 // (modifier state, keyup, async clipboard, picker, downloads, keep-awake, drag-and-drop, native views,
-// WebCodecs/WebAudio streams, terminal, WebAuthn, Pointer Lock, Gamepads, a11y, perf recording) to Wasm.
+// WebCodecs/WebAudio streams, terminal, streaming HTTP, WebAuthn, Pointer Lock, Gamepads, a11y, perf recording) to Wasm.
 
 const INST = 60;
 const KEYMAP = {
@@ -616,6 +616,80 @@ export function attachHostBridge(rt, perfHooks = {}) {
   // WebAuthn / Passkeys async request table
   let waNextId = 1;
   const waSlots = new Map();
+
+  // Streaming HTTP (hostapi's zz_invar_http.pion): one fetch per wire id (hostapi's, new at each open), read from its
+  // ReadableStream as it arrives, each step posted on the "http" channel ({"id","t":"meta"|"chunk"|"end"|"error"}, a
+  // chunk's bytes beside it). Not EventSource: any method, request body and header (Authorization, Last-Event-ID) can
+  // stream this way.
+  const httpReqs = new Map();
+  function httpOpen(id, method, url, headersJson, body) {
+    const doFetch = globalThis.fetch;
+    if (typeof doFetch !== "function" || typeof AbortController === "undefined") return 0;
+    if (id <= 0 || httpReqs.has(id) || !method || !url) return -1;
+    // (no prototype: a "__proto__" header name is a header, not the object's prototype)
+    const headers = Object.create(null);
+    if (headersJson) {
+      let o;
+      try {
+        o = JSON.parse(headersJson);
+      } catch {
+        return -1;
+      }
+      if (!o || typeof o !== "object" || Array.isArray(o)) return -1;
+      for (const k of Object.keys(o)) headers[k] = String(o[k]);
+    }
+    const req = { ac: new AbortController(), live: true };
+    httpReqs.set(id, req);
+    const say = (msg, bytes) => {
+      if (!req.live) return;
+      const H = host();
+      if (H && H.post) H.post("http", JSON.stringify(msg), bytes);
+    };
+    const done = () => {
+      req.live = false;
+      if (httpReqs.get(id) === req) httpReqs.delete(id);
+    };
+    const init = { method, headers, signal: req.ac.signal, cache: "no-store" };
+    const m = method.toUpperCase();
+    if (body.length > 0 && m !== "GET" && m !== "HEAD") init.body = body;
+    (async () => {
+      try {
+        const res = await doFetch(url, init);
+        const hs = Object.create(null);
+        res.headers.forEach((v, k) => { hs[k] = v; });
+        say({ id, t: "meta", status: res.status, headers: hs });
+        if (res.body && typeof res.body.getReader === "function") {
+          const reader = res.body.getReader();
+          req.reader = reader;
+          for (;;) {
+            const { done: end, value } = await reader.read();
+            if (end || !req.live) break;
+            if (value && value.length) say({ id, t: "chunk" }, value);
+          }
+        } else {
+          const all = new Uint8Array(await res.arrayBuffer());
+          if (all.length) say({ id, t: "chunk" }, all);
+        }
+        say({ id, t: "end" });
+      } catch (err) {
+        say({ id, t: "error", message: String(err && err.message ? err.message : err) });
+      } finally {
+        done();
+      }
+    })();
+    return 1;
+  }
+  function httpCancel(id) {
+    const req = httpReqs.get(id);
+    if (!req) return;
+    req.live = false;
+    httpReqs.delete(id);
+    try {
+      req.ac.abort();
+    } catch {}
+    // (the body's reader let go now, not only once the abort reaches it)
+    if (req.reader) req.reader.cancel().catch(() => {});
+  }
 
   // WebAudio PCM playback per stream id
   const audioStreams = new Map();
@@ -1351,6 +1425,20 @@ export function attachHostBridge(rt, perfHooks = {}) {
     },
     mb_web_wa_end(id) {
       waSlots.delete(id | 0);
+    },
+
+    // Streaming HTTP
+    mb_web_http_open(id, methodPtr, methodLen, urlPtr, urlLen, headersPtr, headersLen, bodyPtr, bodyLen) {
+      return httpOpen(
+        id | 0,
+        rt.readUtf8(methodPtr, methodLen),
+        rt.readUtf8(urlPtr, urlLen),
+        rt.readUtf8(headersPtr, headersLen),
+        u8Slice(bodyPtr, bodyLen),
+      ) | 0;
+    },
+    mb_web_http_cancel(id) {
+      httpCancel(id | 0);
     },
 
     // External posts

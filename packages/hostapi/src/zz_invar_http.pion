@@ -1,0 +1,285 @@
+// INVAR-EXT: streaming HTTP requests answered by the host (plain responses and long-lived streams such as
+// Server-Sent Events), one request per app-chosen id.
+//
+// The app opens a request (`http_open`) and is told what came of it as messages on `http_channel`, posted by the
+// host into the same queue as every other message from outside the frames (`ui::on_message(hostapi::http_channel,
+// ...)`, taken as a frame begins). `http_event` turns such a message into an `HttpEvent` and keeps each request's
+// state, so whatever the host posts, the app sees for every request exactly this order:
+//
+//   Meta(id, status, headers_json)  once, the response's status and headers (a JSON object, names lower case)
+//   Chunk(id, data)                 zero or more, the body's bytes as they arrive (never empty)
+//   End(id) | Error(id, message)    once, last: the body ended, or the request failed (network, CORS, ...)
+//
+// An HTTP error status (404, 500, ...) is a Meta with that status followed by its body and End, not an Error. An
+// Error may come before any Meta (nothing was received). After `http_cancel(id)` nothing more is said of `id`, even
+// what the host had posted before it was cancelled; once a request has ended, failed or been cancelled its id may be
+// opened again.
+//
+// The host never sees the app's ids: each open gives it a wire id of its own (new at every open, from 1), which its
+// messages carry, and `http_event` hands the app its events under its own id. So messages still queued from a request
+// the app cancelled are let go even when the app has opened the same id again before they were taken.
+//
+// Message wire format on `http_channel` (what a host posts, `id` the wire id; `http_message` makes one):
+//   {"id":7,"t":"meta","status":200,"headers":{"content-type":"text/event-stream"}}
+//   {"id":7,"t":"chunk"}                    the chunk's bytes are the message's bytes
+//   {"id":7,"t":"end"}
+//   {"id":7,"t":"error","message":"..."}
+//
+// Hosts: the browser (web/pion_host_bridge.mjs: `fetch` + `AbortController`, the body read from its
+// `ReadableStream`, so any method, request body and header, `Authorization` included, can stream). The native hosts
+// have none of their own (`http_open` answers 0): a native app does its requests in its `ui::Worker::pair` worker
+// (Pion's std/http and std/tls), or installs a host of its own with `set_http_host` that posts these messages.
+
+///|
+/// The channel the host posts a request's messages on (`ui::on_message(hostapi::http_channel, ...)`).
+pub let http_channel : String = "http"
+
+///|
+/// What came of a request opened with `http_open`, in this order: one `Meta`, any number of `Chunk`s, then one `End`
+/// or `Error` (an `Error` may come at any point, `Meta` included).
+pub enum HttpEvent {
+  /// The response's status and headers: (id, status, headers as a JSON object with lower-case names).
+  Meta(Int, Int, String)
+  /// Bytes of the response's body as they arrived: (id, data), never empty.
+  Chunk(Int, Bytes)
+  /// The body ended: the request is done, its id free again.
+  End(Int)
+  /// The request failed (it could not be made, or broke off): (id, why). Its id is free again.
+  Error(Int, String)
+}
+
+///|
+/// The id an event is about.
+pub fn HttpEvent::id(self : HttpEvent) -> Int {
+  match self {
+    HttpEvent::Meta(id, _, _) => id
+    HttpEvent::Chunk(id, _) => id
+    HttpEvent::End(id) => id
+    HttpEvent::Error(id, _) => id
+  }
+}
+
+///|
+/// What a host does for `http_open` and `http_cancel`. `open(wire, method, url, headers_json, body)` answers 1 when it
+/// started the request (its messages then come on `http_channel`, each with `wire` as its id), 0 when the host has no
+/// HTTP of its own, -1 when it refused the request (a malformed URL or headers); `cancel(wire)` stops a request and
+/// posts nothing more of it. `wire` is new at each open (never the app's own id): the host knows nothing of those.
+pub struct HttpHost {
+  pub mut open : (Int, String, String, String, Bytes) -> Int
+  pub mut cancel : (Int) -> Unit
+}
+
+///|
+/// A host with no HTTP of its own (the native hosts', a test's until it sets one): `open` answers 0.
+pub fn HttpHost::none() -> HttpHost {
+  HttpHost::{
+    open: fn(_id : Int, _method : String, _url : String, _headers : String, _body : Bytes) -> Int { 0 },
+    cancel: fn(_id : Int) -> Unit { () },
+  }
+}
+
+///|
+struct HttpHostBox {
+  mut host : HttpHost
+}
+
+///|
+let current_http_host : HttpHostBox = HttpHostBox::{ host: HttpHost::none() }
+
+///|
+/// Each request open now, by its wire id (what the host is given and says in its messages, a new one each open):
+/// the app's id for it and what has been said of it (1 opened, no Meta yet; 2 streaming, Meta said). A message of a
+/// wire id not here (a request cancelled, ended or failed, even one whose app id is open again) is let go.
+let http_wires : Mutex[Map[Int, (Int, Int)]] = Mutex::new(Map::new())
+
+///|
+/// The last wire id given (ids from 1, never given twice in a run).
+let http_last_wire : AtomicInt = AtomicInt::new(0)
+
+///|
+let http_opened : Int = 1
+
+///|
+let http_streaming : Int = 2
+
+///|
+/// The wire id app id `req_id` is open under in `m`, 0 when it is not open.
+fn http_wire_of(m : Map[Int, (Int, Int)], req_id : Int) -> Int {
+  for w in m.keys() {
+    match m.get(w) {
+      Some((app, _)) => if app == req_id { return w }
+      None => ()
+    }
+  }
+  0
+}
+
+///|
+/// `http_open` answers: started.
+pub let http_started : Int = 1
+
+///|
+/// `http_open` answers: this host has no HTTP of its own.
+pub let http_unsupported : Int = 0
+
+///|
+/// `http_open` answers: refused (id not positive or already open, no method or URL, or refused by the host).
+pub let http_refused : Int = -1
+
+///|
+/// Installs the host's HTTP (the browser host does as it starts; a test may give a fake). Requests open before stay
+/// open: their messages are still taken.
+pub fn set_http_host(h : HttpHost) -> Unit {
+  current_http_host.host = h
+}
+
+///|
+/// The host's HTTP now.
+pub fn http_host() -> HttpHost {
+  current_http_host.host
+}
+
+///|
+/// Opens request `req_id` (any positive number the app picks, not open now): `method` ("GET", "POST", ...) on `url`,
+/// with `headers_json` a JSON object of header names to values ("" or "{}": none; `Authorization`, `Last-Event-ID`,
+/// `Content-Type` and any other) and `body` (empty: none). Answers `http_started` (1: its messages come on
+/// `http_channel`), `http_unsupported` (0: this host has no HTTP of its own) or `http_refused` (-1). The host is given
+/// a wire id of its own for it, new at each open, so what it said of an earlier request opened under the same app id
+/// (cancelled, its messages still queued) is never taken as this one's.
+pub fn http_open(req_id : Int, method : String, url : String, headers_json : String, body : Bytes) -> Int {
+  if req_id <= 0 || method.length() == 0 || url.length() == 0 {
+    return http_refused
+  }
+  let wire = http_wires.with_lock(fn(m : Map[Int, (Int, Int)]) -> Int {
+    if http_wire_of(m, req_id) != 0 {
+      return 0
+    }
+    let w = http_last_wire.fetch_add(1) + 1
+    m.set(w, (req_id, http_opened))
+    w
+  })
+  if wire == 0 {
+    return http_refused
+  }
+  let got = (current_http_host.host.open)(wire, method, url, headers_json, body)
+  if got != http_started {
+    http_wires.with_lock(fn(m : Map[Int, (Int, Int)]) -> Unit { m.remove(wire) })
+    return if got == http_unsupported { http_unsupported } else { http_refused }
+  }
+  http_started
+}
+
+///|
+/// Stops request `req_id` (its stream closed): nothing more is said of it, what the host had already posted included,
+/// and its id is free again (open it again at once if need be). Whether it was open.
+pub fn http_cancel(req_id : Int) -> Bool {
+  let wire = http_wires.with_lock(fn(m : Map[Int, (Int, Int)]) -> Int {
+    let w = http_wire_of(m, req_id)
+    if w != 0 {
+      m.remove(w)
+    }
+    w
+  })
+  if wire == 0 {
+    return false
+  }
+  (current_http_host.host.cancel)(wire)
+  true
+}
+
+///|
+/// Whether request `req_id` is open (opened, not ended, failed or cancelled yet).
+pub fn http_is_open(req_id : Int) -> Bool {
+  http_wires.with_lock(fn(m : Map[Int, (Int, Int)]) -> Bool { http_wire_of(m, req_id) != 0 })
+}
+
+///|
+/// How many requests are open.
+pub fn http_open_count() -> Int {
+  http_wires.with_lock(fn(m : Map[Int, (Int, Int)]) -> Int { m.length() })
+}
+
+///|
+fn http_json_int(o : Map[String, JsonValue], key : String) -> Option[Int] {
+  match o.get(key) {
+    Some(JsonValue::JNumber(n)) => Some(n.to_int())
+    _ => None
+  }
+}
+
+///|
+fn http_json_str(o : Map[String, JsonValue], key : String) -> String {
+  match o.get(key) {
+    Some(JsonValue::JString(s)) => s
+    _ => ""
+  }
+}
+
+///|
+/// A message on `http_channel` (its JSON and the bytes beside it) as what it says of an open request, with the app's
+/// id for it, or None: not such a message, of a wire id not open (cancelled, already ended, never opened, an earlier
+/// open of an app id open again), or out of order (a second Meta, a Chunk or End before Meta, an empty Chunk). An End
+/// or Error closes the request (its id free again).
+pub fn http_event(json : String, bytes : Option[Bytes]) -> Option[HttpEvent] {
+  guard json_parse(json) is Some(JsonValue::JObject(o)) else { return None }
+  guard http_json_int(o, "id") is Some(wire) else { return None }
+  let kind = http_json_str(o, "t")
+  let status = http_json_int(o, "status")
+  let headers = match o.get("headers") {
+    Some(JsonValue::JObject(h)) => json_stringify(JsonValue::JObject(h))
+    _ => "{}"
+  }
+  let message = http_json_str(o, "message")
+  let data = match bytes {
+    Some(b) => b
+    None => "".to_bytes()
+  }
+  // (what is open read and moved on under one lock: a cancel on another thread comes wholly before or after)
+  http_wires.with_lock(fn(m : Map[Int, (Int, Int)]) -> Option[HttpEvent] {
+    guard m.get(wire) is Some((app, st)) else { return None }
+    match kind {
+      "meta" => {
+        guard st == http_opened else { return None }
+        guard status is Some(code) else { return None }
+        m.set(wire, (app, http_streaming))
+        Some(HttpEvent::Meta(app, code, headers))
+      }
+      "chunk" => {
+        guard st == http_streaming && data.length() > 0 else { return None }
+        Some(HttpEvent::Chunk(app, data))
+      }
+      "end" => {
+        guard st == http_streaming else { return None }
+        m.remove(wire)
+        Some(HttpEvent::End(app))
+      }
+      "error" => {
+        m.remove(wire)
+        Some(HttpEvent::Error(app, message))
+      }
+      _ => None
+    }
+  })
+}
+
+///|
+/// The message a host posts on `http_channel` for `ev`, whose id is the request's wire id (the one the host was given):
+/// its JSON and the bytes beside it (a Chunk's data, else empty). For hosts of the app's own (`set_http_host`) and
+/// tests.
+pub fn http_message(ev : HttpEvent) -> (String, Bytes) {
+  match ev {
+    HttpEvent::Meta(id, status, headers) => {
+      let h = match json_parse(headers) {
+        Some(JsonValue::JObject(_)) => headers
+        _ => "{}"
+      }
+      ("{\"id\":" + id.to_string() + ",\"t\":\"meta\",\"status\":" + status.to_string() + ",\"headers\":" + h + "}", "".to_bytes())
+    }
+    HttpEvent::Chunk(id, data) => ("{\"id\":" + id.to_string() + ",\"t\":\"chunk\"}", data)
+    HttpEvent::End(id) => ("{\"id\":" + id.to_string() + ",\"t\":\"end\"}", "".to_bytes())
+    HttpEvent::Error(id, why) => (
+      "{\"id\":" + id.to_string() + ",\"t\":\"error\",\"message\":" + json_escape_string(why) + "}",
+      "".to_bytes(),
+    )
+  }
+}

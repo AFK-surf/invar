@@ -6,3 +6,5 @@ target/
 .DS_Store
 *.png
 *.mp4
+__pycache__/
+*.pyc

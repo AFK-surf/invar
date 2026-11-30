@@ -1,0 +1,137 @@
+// A streaming HTTP request as an app makes one (hostapi's zz_invar_http.pion): opened from a `Worker::inline` command
+// (as on wasm32), what the host posts on `hostapi::http_channel` taken as frames begin and shown, cancelled.
+
+import "hostapi"
+import "signals"
+import "view"
+
+enum NetCmd {
+  Connect(String)
+  Disconnect
+}
+
+enum NetEv {
+  Opened(Int)
+}
+
+struct NetLog {
+  asked : Array[String]
+  wires : Array[Int]
+  cancelled : Array[Int]
+}
+
+test "http stream: Worker::inline opens it, posted meta/chunks/end shown frame by frame, cancel drops the rest" {
+  let log = NetLog::{ asked: [], wires: [], cancelled: [] }
+  hostapi::set_http_host(hostapi::HttpHost::{
+    open: fn(wire : Int, method : String, url : String, headers : String, _body : Bytes) -> Int {
+      log.wires.push(wire)
+      log.asked.push(method + " " + url + " " + headers)
+      hostapi::http_started
+    },
+    cancel: fn(wire : Int) -> Unit { log.cancelled.push(wire) },
+  })
+  // the wire id the host was given at its last open (what its messages carry)
+  let wire = fn() -> Int { log.wires[log.wires.length() - 1] }
+  let opened = signals::signal(-9)
+  let status = signals::signal(0)
+  let body = signals::signal("")
+  let state = signals::signal("idle")
+  let worker : Worker[NetCmd, NetEv] = Worker::inline(fn(cmd : NetCmd, emit : (NetEv) -> Unit) -> Unit {
+    match cmd {
+      NetCmd::Connect(url) => {
+        let r = hostapi::http_open(1, "GET", url, "{\"Authorization\":\"Bearer t\"}", "".to_bytes())
+        emit(NetEv::Opened(r))
+      }
+      NetCmd::Disconnect => {
+        let _ = hostapi::http_cancel(1)
+      }
+    }
+  })
+  on_message(hostapi::http_channel, fn(json : String, b : Option[Bytes]) -> Unit {
+    match hostapi::http_event(json, b) {
+      Some(hostapi::HttpEvent::Meta(_, st, _)) => {
+        status.set(st)
+        state.set("streaming")
+      }
+      Some(hostapi::HttpEvent::Chunk(_, data)) => body.set(body.untracked() + data.to_string())
+      Some(hostapi::HttpEvent::End(_)) => state.set("ended")
+      Some(hostapi::HttpEvent::Error(_, why)) => state.set("error: " + why)
+      None => ()
+    }
+  })
+  let t = Tester::tree(fn(root : view::View) -> Unit {
+    worker.bind(fn(ev : NetEv) -> Unit {
+      match ev {
+        NetEv::Opened(r) => opened.set(r)
+      }
+    })
+    let _ = root.words(
+      view::Live::By(fn() { "\{state.get()} \{status.get()} [\{body.get()}]" }),
+      look=view::words_plain,
+    )
+  })
+  let post = fn(ev : hostapi::HttpEvent) -> Unit {
+    let (json, b) = hostapi::http_message(ev)
+    if b.length() > 0 {
+      t.post(hostapi::http_channel, json, bytes=b)
+    } else {
+      t.post(hostapi::http_channel, json)
+    }
+  }
+
+  debug_assert(worker.send(NetCmd::Connect("https://example.com/events")), "connect sent")
+  t.frame(ms=16.0)
+  debug_assert(opened.get() == hostapi::http_started, "opened")
+  debug_assert(log.asked.length() == 1 && log.asked[0] == "GET https://example.com/events {\"Authorization\":\"Bearer t\"}", "host asked")
+  let w1 = wire()
+
+  post(hostapi::HttpEvent::Meta(w1, 200, "{\"content-type\":\"text/event-stream\"}"))
+  post(hostapi::HttpEvent::Chunk(w1, "data: a\n\n".to_bytes()))
+  t.frame(ms=16.0)
+  debug_assert(t.find("streaming 200 [data: a\n\n]").is_some(), "meta and first chunk shown in one frame")
+
+  post(hostapi::HttpEvent::Chunk(w1, "data: b\n\n".to_bytes()))
+  t.frame(ms=16.0)
+  debug_assert(body.get() == "data: a\n\ndata: b\n\n", "second chunk appended")
+
+  // cancelled with a chunk and its end already posted: neither is taken
+  post(hostapi::HttpEvent::Chunk(w1, "data: late\n\n".to_bytes()))
+  post(hostapi::HttpEvent::End(w1))
+  debug_assert(worker.send(NetCmd::Disconnect), "disconnect sent")
+  debug_assert(log.cancelled.length() == 1 && log.cancelled[0] == w1, "host told to cancel")
+  t.frame(ms=16.0)
+  debug_assert(state.get() == "streaming" && body.get() == "data: a\n\ndata: b\n\n", "nothing taken after cancel")
+
+  // the same id opened again, ended normally
+  debug_assert(worker.send(NetCmd::Connect("https://example.com/events")), "reconnect sent")
+  let w2 = wire()
+  debug_assert(w2 != w1, "a new wire id")
+  post(hostapi::HttpEvent::Meta(w2, 200, "{}"))
+  post(hostapi::HttpEvent::End(w2))
+  t.frame(ms=16.0)
+  debug_assert(state.get() == "ended" && !hostapi::http_is_open(1), "ended, id free")
+
+  // an SSE reconnect within one frame: the old stream's meta, chunk and end all posted, then cancelled and opened
+  // again under the same id before any frame takes them; only the new stream's messages are taken
+  body.set("")
+  state.set("idle")
+  status.set(0)
+  debug_assert(worker.send(NetCmd::Connect("https://example.com/events")), "connect old")
+  let old = wire()
+  post(hostapi::HttpEvent::Meta(old, 500, "{}"))
+  post(hostapi::HttpEvent::Chunk(old, "old".to_bytes()))
+  post(hostapi::HttpEvent::End(old))
+  debug_assert(worker.send(NetCmd::Disconnect), "cancel old")
+  debug_assert(worker.send(NetCmd::Connect("https://example.com/events")), "reopen at once")
+  let new = wire()
+  post(hostapi::HttpEvent::Meta(new, 200, "{}"))
+  post(hostapi::HttpEvent::Chunk(new, "new".to_bytes()))
+  t.frame(ms=16.0)
+  debug_assert(t.find("streaming 200 [new]").is_some(), "only the new stream taken")
+  debug_assert(hostapi::http_is_open(1), "the old end did not close the new request")
+  let _ = hostapi::http_cancel(1)
+
+  worker.close()
+  t.dispose()
+  hostapi::set_http_host(hostapi::HttpHost::none())
+}
