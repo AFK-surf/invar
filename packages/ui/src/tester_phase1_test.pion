@@ -479,16 +479,20 @@ test "phase1 audit: exact 13-gate concatenation without dedup and single shadow_
   t_sh.dispose()
 }
 
-test "phase1 touch: restores None and Some(Mouse) on up/cancel/dispose without advancing frame" {
-  // 1. Prior pointing = None
+test "phase1 touch: preserves pointing on desktop/mouse/finger without advancing frame" {
+  // 1. Desktop (platform=0, said_pointing=None -> pointing() is Mouse)
   set_pointing(None)
   let pressed = ref_new(0)
+  let seen_pointing : Array[Pointing] = []
   let t1 = Tester::tree(
     fn(root : view::View) {
       let _ = root.box(fn(b : view::View) {
         let _ = b.width(view::Live::Is(Some(100.0))).height(view::Live::Is(Some(60.0)))
         let _ = b.says(view::Live::Is(Some(view::said(view::Role::Button, label="Tap"))))
-        let _ = b.on_press(fn() { pressed.v = pressed.v + 1 })
+        let _ = b.on_press(fn() {
+          pressed.v = pressed.v + 1
+          seen_pointing.push(pointing())
+        })
       })
     },
     w=400.0,
@@ -496,34 +500,33 @@ test "phase1 touch: restores None and Some(Mouse) on up/cancel/dispose without a
     platform=0,
   )
   debug_assert(p1_opt_pointing_is_none(said_pointing.v), "initial said_pointing must be None")
+  debug_assert(pointing() == Pointing::Mouse, "desktop platform=0 starts as Mouse")
   let fc0 = t1.fake.frames_on
   t1.fake.wants = false
   t1.fake.time = 250.0
   t1.touch(0, 50.0, 30.0)
   debug_assert(t1.fake.frames_on == fc0, "touch(0) must NOT advance frame")
   debug_assert(t1.fake.wants, "touch(0) must set frame_requested = true")
-  debug_assert(pointing() == Pointing::Finger, "during touch gesture pointing() must be Finger")
+  debug_assert(p1_opt_pointing_is_none(said_pointing.v), "touch(0) must not mutate said_pointing")
+  debug_assert(pointing() == Pointing::Mouse, "desktop touch(0) must keep pointing() == Mouse")
   t1.touch(1, 52.0, 30.0)
   debug_assert(t1.fake.frames_on == fc0, "touch(1) must NOT advance frame")
-  debug_assert(pointing() == Pointing::Finger, "touch(1) keeps Finger")
+  debug_assert(pointing() == Pointing::Mouse, "desktop touch(1) keeps Mouse")
   t1.touch(2, 52.0, 30.0)
   debug_assert(t1.fake.frames_on == fc0, "touch(2) must NOT advance frame")
   debug_assert(pressed.v == 1, "touch down+up on button must fire on_press")
-  debug_assert(p1_opt_pointing_is_none(said_pointing.v), "touch(2) must restore None (not Some(Mouse))")
+  debug_assert(seen_pointing.length() == 1 && seen_pointing[0] == Pointing::Mouse, "on_press sees Mouse on desktop")
+  debug_assert(p1_opt_pointing_is_none(said_pointing.v), "touch(2) preserves said_pointing == None")
 
-  // Cancel also restores None
+  // Cancel also leaves pointing untouched
   t1.touch(0, 50.0, 30.0)
-  debug_assert(pointing() == Pointing::Finger, "touch down sets Finger")
+  debug_assert(pointing() == Pointing::Mouse, "touch down keeps Mouse")
   t1.touch(3, 50.0, 30.0)
-  debug_assert(p1_opt_pointing_is_none(said_pointing.v), "touch(3) cancel must restore None")
-
-  // Dispose mid-gesture restores None
-  t1.touch(0, 50.0, 30.0)
-  debug_assert(pointing() == Pointing::Finger, "mid-gesture pointing is Finger")
+  debug_assert(p1_opt_pointing_is_none(said_pointing.v), "touch(3) cancel preserves None")
   t1.dispose()
-  debug_assert(p1_opt_pointing_is_none(said_pointing.v), "dispose() mid-gesture must restore None")
+  debug_assert(p1_opt_pointing_is_none(said_pointing.v), "dispose() preserves None")
 
-  // 2. Prior pointing = Some(Pointing::Mouse)
+  // 2. Explicit Some(Pointing::Mouse) on iOS platform=1 stays Mouse throughout touch
   set_pointing(Some(Pointing::Mouse))
   let t2 = Tester::tree(
     fn(root : view::View) {
@@ -537,15 +540,32 @@ test "phase1 touch: restores None and Some(Mouse) on up/cancel/dispose without a
   )
   debug_assert(p1_opt_pointing_is_mouse(said_pointing.v), "initial said_pointing is Some(Mouse)")
   t2.touch(0, 20.0, 20.0)
-  debug_assert(pointing() == Pointing::Finger, "touch sets Finger")
+  debug_assert(p1_opt_pointing_is_mouse(said_pointing.v), "touch(0) preserves Some(Mouse)")
+  debug_assert(pointing() == Pointing::Mouse, "touch(0) keeps Mouse when Some(Mouse)")
   t2.touch(2, 20.0, 20.0)
-  debug_assert(p1_opt_pointing_is_mouse(said_pointing.v), "touch(2) must restore Some(Mouse)")
+  debug_assert(p1_opt_pointing_is_mouse(said_pointing.v), "touch(2) preserves Some(Mouse)")
   debug_assert(pointing() == Pointing::Mouse, "pointing() stays Mouse even on iOS platform=1")
-
-  // Dispose mid-gesture restores Some(Mouse)
-  t2.touch(0, 20.0, 20.0)
   t2.dispose()
-  debug_assert(p1_opt_pointing_is_mouse(said_pointing.v), "dispose() mid-gesture must restore Some(Mouse)")
+  debug_assert(p1_opt_pointing_is_mouse(said_pointing.v), "dispose() preserves Some(Mouse)")
+
+  // 3. Mobile platform=1 with default None stays Finger throughout touch
+  set_pointing(None)
+  let t3 = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.box(fn(b : view::View) {
+        let _ = b.width(view::Live::Is(Some(100.0))).height(view::Live::Is(Some(60.0)))
+      })
+    },
+    w=400.0,
+    h=300.0,
+    platform=1,
+  )
+  debug_assert(pointing() == Pointing::Finger, "mobile platform=1 starts as Finger")
+  t3.touch(0, 20.0, 20.0)
+  debug_assert(pointing() == Pointing::Finger, "mobile touch(0) stays Finger")
+  t3.touch(2, 20.0, 20.0)
+  debug_assert(pointing() == Pointing::Finger, "mobile touch(2) stays Finger")
+  t3.dispose()
   set_pointing(None)
 }
 
