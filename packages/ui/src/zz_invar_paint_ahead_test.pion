@@ -1,7 +1,7 @@
 fn paint_ahead_hits(asked : Array[Int]) -> (Int, Int, Int) {
   let at : mbt_compat::OrderedMap[Int, Bool] = mbt_compat::ordered_map_new()
   for k in asked {
-    at.set(k, true)
+    at.set(k & 0x0FFFFFFF, true)
   }
   let mut placed = 0
   let mut hit = 0
@@ -68,6 +68,7 @@ test "mid-paint view_rephase dispatches batch glyphs_ahead on Windows only and s
   debug_assert(fake_ahead_paint_count.v == first_rephase_n, "expected all view_rephase keys to carry paint-priority bit")
   let seen : mbt_compat::OrderedMap[Int, Bool] = mbt_compat::ordered_map_new()
   for k in asked {
+    debug_assert((k & paint_ahead_prio_bit) != 0, "expected paint_ahead_prio_bit on view_rephase key: \{k}")
     debug_assert(!seen.contains(k), "duplicate key dispatched in view_rephase prewarm: \{k}")
     seen.set(k, true)
   }
@@ -150,15 +151,24 @@ test "mid-paint emit_text and emit_rich_glyphs prewarm mispredicted centered blo
   })
   t.draw()
   fake_ahead.v = None
-  // Every single painted glyph phase must have been prewarmed (layout + mid-paint combined) with ZERO duplicates.
-  let seen : mbt_compat::OrderedMap[Int, Bool] = mbt_compat::ordered_map_new()
+  // Layout dispatches (`prio == 0`) and paint-priority promotions (`prio != 0`) are disjoint tiers: zero duplicates
+  // within either tier, and paint-priority dispatches cover 100% of visible painted glyphs.
+  let seen_layout : mbt_compat::OrderedMap[Int, Bool] = mbt_compat::ordered_map_new()
+  let seen_paint : mbt_compat::OrderedMap[Int, Bool] = mbt_compat::ordered_map_new()
+  let paint_only : Array[Int] = []
   for k in asked {
-    debug_assert(!seen.contains(k), "duplicate (key, phase) across layout + mid-paint prewarm: \{k}")
-    seen.set(k, true)
+    if (k & paint_ahead_prio_bit) != 0 {
+      debug_assert(!seen_paint.contains(k), "duplicate paint-priority key: \{k}")
+      seen_paint.set(k, true)
+      paint_only.push(k)
+    } else {
+      debug_assert(!seen_layout.contains(k), "duplicate layout key: \{k}")
+      seen_layout.set(k, true)
+    }
   }
-  let (placed, hit, _) = paint_ahead_hits(asked)
+  let (placed, hit, _) = paint_ahead_hits(paint_only)
   debug_assert(placed > 30, "expected > 30 placed glyphs, got \{placed}")
-  debug_assert(hit == placed, "expected 100% painted glyphs prewarmed including centered lines (\{hit}/\{placed})")
+  debug_assert(hit == placed, "expected 100% painted glyphs promoted via paint-priority (\{hit}/\{placed})")
 }
 
 test "mid-paint prewarm skips glyphs_by callback blocks, reverses batch order, and undoes tiny (< 4) marks" {
@@ -181,8 +191,12 @@ test "mid-paint prewarm skips glyphs_by callback blocks, reverses batch order, a
   paint_ahead_push(104)
   paint_ahead_flush()
   debug_assert(
-    asked.length() == 4 && asked[0] == 104 && asked[1] == 103 && asked[2] == 102 && asked[3] == 101,
-    "expected reverse order dispatch [104, 103, 102, 101]",
+    asked.length() == 4 &&
+      asked[0] == (104 | paint_ahead_prio_bit) &&
+      asked[1] == (103 | paint_ahead_prio_bit) &&
+      asked[2] == (102 | paint_ahead_prio_bit) &&
+      asked[3] == (101 | paint_ahead_prio_bit),
+    "expected reverse order dispatch with paint_ahead_prio_bit",
   )
   debug_assert(fake_ahead_paint_count.v == 4, "expected paint_ahead_flush to tag all 4 keys with paint priority bit")
   paint_ahead_clear()
@@ -289,7 +303,7 @@ test "mid-paint prewarm is disabled on non-Windows hosts and respects rec_whole,
   fake_ahead.v = Some(asked)
   let t_win = Tester::new(fn(_c) { () }, w=360.0, h=120.0, scale=2.0, platform=3)
   debug_assert(paint_ahead_able(), "expected paint_ahead_able == true on Windows")
-  paint_ahead_note(777)
+  paint_ahead_push(777)
   debug_assert(paint_ahead_asked.contains(777), "expected paint_ahead_asked to contain 777")
   glyphs_forget()
   debug_assert(!paint_ahead_asked.contains(777), "expected glyphs_forget to clear paint_ahead_asked")
@@ -315,6 +329,9 @@ test "mid-paint prewarm is disabled on non-Windows hosts and respects rec_whole,
   rec_whole.v = prev_rec
   paint_phase.v = prev_phase
   debug_assert(asked.length() >= 8, "expected rec_whole == false positive control to dispatch >= 8, got \{asked.length()}")
+  for k in asked {
+    debug_assert((k & paint_ahead_prio_bit) != 0, "expected paint_ahead_prio_bit on carried emit_text key: \{k}")
+  }
   let (placed_c, hit_c, _) = paint_ahead_hits(asked)
   debug_assert(
     placed_c >= asked.length() && hit_c == asked.length(),
@@ -338,10 +355,16 @@ test "mid-paint prewarm is disabled on non-Windows hosts and respects rec_whole,
   fake_ahead.v = None
   debug_assert(got_shot.v, "expected take_picture callback to run")
   debug_assert(shot_asked.length() >= 8, "expected non-empty shot_asked for zoomed Windows shot, got \{shot_asked.length()}")
-  let seen_shot : mbt_compat::OrderedMap[Int, Bool] = mbt_compat::ordered_map_new()
+  let seen_layout_s : mbt_compat::OrderedMap[Int, Bool] = mbt_compat::ordered_map_new()
+  let seen_paint_s : mbt_compat::OrderedMap[Int, Bool] = mbt_compat::ordered_map_new()
   for k in shot_asked {
-    debug_assert(!seen_shot.contains(k), "duplicate key in zoomed Windows shot: \{k}")
-    seen_shot.set(k, true)
+    if (k & paint_ahead_prio_bit) != 0 {
+      debug_assert(!seen_paint_s.contains(k), "duplicate paint-priority key in zoomed Windows shot: \{k}")
+      seen_paint_s.set(k, true)
+    } else {
+      debug_assert(!seen_layout_s.contains(k), "duplicate layout key in zoomed Windows shot: \{k}")
+      seen_layout_s.set(k, true)
+    }
   }
   let (placed_s, hit_s, _) = paint_ahead_hits(shot_asked)
   debug_assert(placed_s >= 8, "expected >= 8 placed zoomed glyphs, got \{placed_s}")
@@ -483,7 +506,9 @@ test "mid-paint view_rephase dispatches only phase-changed glyphs and skips unch
   debug_assert(n_asked == changed_n, "expected dispatched count (\{n_asked}) to match exact changed-phase count (\{changed_n})")
   debug_assert(n_paint == n_asked, "expected all view_rephase mid-paint keys to carry paint-priority bit (\{n_paint}/\{n_asked})")
   let asked_set : mbt_compat::OrderedMap[Int, Bool] = mbt_compat::ordered_map_new()
-  for k in asked {
+  for raw_k in asked {
+    debug_assert((raw_k & paint_ahead_prio_bit) != 0, "expected paint_ahead_prio_bit on view_rephase key: \{raw_k}")
+    let k = raw_k & 0x0FFFFFFF
     debug_assert(!before_keys.contains(k), "unchanged kept glyph key must not be dispatched: \{k}")
     debug_assert(expected_changed.contains(k), "dispatched key must belong to exact changed-phase set: \{k}")
     debug_assert(!asked_set.contains(k), "duplicate key in mixed view_rephase dispatch: \{k}")
@@ -492,4 +517,146 @@ test "mid-paint view_rephase dispatches only phase-changed glyphs and skips unch
   expected_changed.each(fn(k, _v) {
     debug_assert(asked_set.contains(k), "expected every changed-phase key to be dispatched: \{k}")
   })
+}
+
+test "Windows view_paint_ahead_visible promotes layout-queued visible blocks in reverse order, batches tiny blocks, respects clips, and skips steady-state scans" {
+  let look = view::WordsLook::{ ..view::words_plain, size: 15.0, line: 22.0, wrap: false }
+  let asked : Array[Int] = []
+  fake_ahead.v = Some(asked)
+  let t = Tester::new(fn(_c) { () }, w=320.0, h=120.0, scale=2.0, platform=3)
+  let scans_before = paint_ahead_scans.v
+  set_view_app(fn(root) {
+    let _ = root.box(fn(p) {
+      let _ = p.width(view::Live::Is(Some(320.0))).height(view::Live::Is(Some(120.0))).clip()
+      // 3 visible tiny (< 4 glyph) blocks + 1 visible rich block (no fixed height so layout measures all of them).
+      let _ = p.box(fn(v) { let _ = v.width(view::Live::Is(Some(320.0))).shrink(view::Live::Is(0.0)).words(view::Live::Is("\u{7532}\u{4E59}"), look=look) })
+      let _ = p.box(fn(v) { let _ = v.width(view::Live::Is(Some(320.0))).shrink(view::Live::Is(0.0)).words(view::Live::Is("\u{4E19}\u{4E01}"), look=look) })
+      let _ = p.box(fn(v) { let _ = v.width(view::Live::Is(Some(320.0))).shrink(view::Live::Is(0.0)).words(view::Live::Is("\u{620A}\u{5DF1}"), look=look) })
+      let _ = p.box(fn(v) {
+        let _ = v
+          .width(view::Live::Is(Some(320.0)))
+          .shrink(view::Live::Is(0.0))
+          .words_runs(view::Live::Is([view::words_run("\u{5E9A}\u{8F9B}"), view::words_run("\u{58EC}\u{7678}", weight=700)]), look=look)
+      })
+      // Spacer pushing the clipped block below the 120pt clip box.
+      let _ = p.box(fn(v) { let _ = v.height(view::Live::Is(Some(40.0))).shrink(view::Live::Is(0.0)) })
+      let _ = p.box(fn(v) { let _ = v.width(view::Live::Is(Some(320.0))).shrink(view::Live::Is(0.0)).words(view::Live::Is("\u{5C4F}\u{5916}\u{9690}\u{85CF}\u{6587}\u{5B57}\u{4E0D}\u{4F1A}\u{88AB}\u{63D0}\u{6743}"), look=look) })
+    })
+  })
+  t.draw()
+  debug_assert(paint_ahead_scans.v == scans_before + 1, "expected exactly 1 frame-start prescan on first frame")
+  let layout_keys : Array[Int] = []
+  let paint_keys : Array[Int] = []
+  let seen_paint : mbt_compat::OrderedMap[Int, Bool] = mbt_compat::ordered_map_new()
+  for k in asked {
+    if (k & paint_ahead_prio_bit) != 0 {
+      debug_assert(!seen_paint.contains(k), "duplicate paint-priority key: \{k}")
+      seen_paint.set(k, true)
+      paint_keys.push(k)
+    } else {
+      layout_keys.push(k)
+    }
+  }
+  // Layout dispatched BOTH visible (10) + clipped offscreen (11) = 21 glyphs without paint_ahead_prio_bit.
+  debug_assert(layout_keys.length() >= 18, "expected layout to dispatch visible + clipped glyphs, got \{layout_keys.length()}")
+  // Frame-start view_paint_ahead_visible promoted ONLY the 10 visible glyphs (including the 3 tiny 2-glyph blocks)
+  // in ONE reverse-order paint-priority batch, excluding the 11 clipped glyphs.
+  debug_assert(paint_keys.length() == 10, "expected exactly 10 visible glyphs promoted (excluding clipped), got \{paint_keys.length()}")
+  // Verify reverse paint order: last visible glyph (U+7678) was dispatched BEFORE first visible glyph (U+7532).
+  let k_first = shape("\u{7532}", 15.0, 400).keys[0]
+  let k_last = shape("\u{7678}", 15.0, 700).keys[0]
+  let mut idx_first = -1
+  let mut idx_last = -1
+  for i in 0..<paint_keys.length() {
+    let base = paint_keys[i] & 0x03FFFFFF
+    if base == k_first {
+      idx_first = i
+    }
+    if base == k_last {
+      idx_last = i
+    }
+  }
+  debug_assert(idx_last >= 0 && idx_first >= 0 && idx_last < idx_first, "expected reverse paint order (last \{idx_last} before first \{idx_first})")
+  // Steady-state cached frame must emit ZERO dispatches AND skip the O(N) prescan entirely.
+  let scans_after_first = paint_ahead_scans.v
+  asked.clear()
+  t.draw()
+  fake_ahead.v = None
+  debug_assert(asked.length() == 0, "expected zero dispatches on steady-state cached frame, got \{asked.length()}")
+  debug_assert(paint_ahead_scans.v == scans_after_first, "expected steady-state frame to skip view_paint_ahead_visible")
+}
+
+test "Windows view_paint_ahead_visible preserves exact phase across fractional horizontal scroll and ListRiding vertical scroll" {
+  let look = view::WordsLook::{ ..view::words_plain, size: 15.3, line: 22.0, wrap: false }
+  let h_scroll = view::Scroll::across()
+  let v_scroll = view::Scroll::list()
+  let ping = signals::signal(0)
+  let t = Tester::new(fn(_c) { () }, w=320.0, h=220.0, scale=2.0, platform=3)
+  t.check_looks(false)
+  set_view_app(fn(root) {
+    let _ = root.box(fn(p) {
+      let _ = p.width(view::Live::Is(Some(320.0))).height(view::Live::Is(Some(220.0)))
+      // Sibling ground changes on frame 2 to force `need_prescan == true` while scrolls stay active.
+      let _ = p.box(fn(dot) {
+        let _ = dot
+          .width(view::Live::Is(Some(10.0)))
+          .height(view::Live::Is(Some(10.0)))
+          .ground(view::Live::By(fn() { if ping.get() == 0 { 0x112233FFL } else { 0x445566FFL } }))
+      })
+      // Horizontal scroll (`Scroll::across`, uses `drawn_off`) at fractional 0.3px offset.
+      let _ = p.box(fn(h) {
+        let _ = h
+          .width(view::Live::Is(Some(300.0)))
+          .height(view::Live::Is(Some(60.0)))
+          .scrolls(h_scroll, fn(held) {
+            let _ = held.row(view::Live::Is(true))
+            let _ = held.box(fn(r) {
+              let _ = r.width(view::Live::Is(Some(500.0))).shrink(view::Live::Is(0.0)).words(view::Live::Is("\u{6A2A}\u{5411}\u{6EDA}\u{52A8}\u{975E}\u{6574}\u{50CF}\u{7D20}\u{504F}\u{79FB}\u{6D4B}\u{8BD5}abcdefg"), look=look)
+            })
+          })
+      })
+      // Vertical list scroll (`Scroll::list`, enters `ListRiding` GPU group with `offsets=false`).
+      let _ = p.box(fn(v) {
+        let _ = v
+          .width(view::Live::Is(Some(300.0)))
+          .height(view::Live::Is(Some(120.0)))
+          .clips(view::Live::Is(true))
+          .scrolls(v_scroll, fn(held) {
+            let _ = held.box(fn(r) {
+              let _ = r.width(view::Live::Is(Some(300.0))).shrink(view::Live::Is(0.0)).words(view::Live::Is("\u{7EB5}\u{5411}\u{5206}\u{7EC4}\u{5217}\u{8868}\u{9884}\u{626B}\u{76F8}\u{4F4D}\u{6D4B}\u{8BD5}012345"), look=look)
+            })
+            let _ = held.box(fn(r) { let _ = r.height(view::Live::Is(Some(240.0))).shrink(view::Live::Is(0.0)) })
+          })
+      })
+    })
+  })
+  // Scroll horizontal container to fractional 0.3px (0.15pt at scale=2.0) and vertical ListRiding to 12.3px, draw frame 1.
+  h_scroll.put(0.3 / 2.0)
+  v_scroll.put(12.3 / 2.0)
+  t.draw()
+  debug_assert(!list_heads.is_empty(), "expected vertical Scroll::list container to enter ListRiding group")
+  // Frame 2: trigger a sibling redraw so `tree_changed == true` (runs `view_paint_ahead_visible`); must emit ZERO
+  // wrong-phase dispatches for both the fractional horizontal scroll and the ListRiding vertical list.
+  let asked : Array[Int] = []
+  fake_ahead.v = Some(asked)
+  let scans_before = paint_ahead_scans.v
+  ping.set(1)
+  t.draw()
+  debug_assert(!list_heads.is_empty(), "expected vertical Scroll::list container to remain ListRiding on frame 2")
+  debug_assert(paint_ahead_scans.v == scans_before + 1, "expected prescan to run when sibling changed")
+  debug_assert(asked.length() == 0, "expected zero dispatches on frame 2 for scrolled subtrees, got \{asked.length()}")
+  // Positive control: integer device-pixel offset after glyphs_forget IS prewarmed by prescan.
+  glyphs_forget()
+  asked.clear()
+  h_scroll.put(1.0)
+  v_scroll.put(4.0)
+  t.draw()
+  fake_ahead.v = None
+  let mut prio_n = 0
+  for k in asked {
+    if (k & paint_ahead_prio_bit) != 0 {
+      prio_n = prio_n + 1
+    }
+  }
+  debug_assert(prio_n >= 20, "expected integer-pixel scrolled subtrees to be prewarmed by prescan, got \{prio_n}")
 }

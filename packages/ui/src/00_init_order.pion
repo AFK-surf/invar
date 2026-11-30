@@ -3257,6 +3257,10 @@ let shape_flag_cjk : Int = 2
 // origin: text.pion:1243:1:30:30
 let shape_flag_ambig : Int = 4
 
+let shape_flag_bidi : Int = 8
+
+let shape_flag_joining : Int = 16
+
 // origin: text.pion:1988:1:31:31
 let glyphs_ahead_most : Int = 4096
 
@@ -3279,6 +3283,14 @@ let paint_ahead_buf : Array[Int] = []
 let paint_ahead_min_batch : Int = 4
 
 let paint_ahead_prio_bit : Int = 1 << 29
+
+let paint_ahead_need_scan : mbt_compat::Ref[Bool] = mbt_compat::ref_new(true)
+
+let paint_ahead_last_scale : mbt_compat::Ref[Double] = mbt_compat::ref_new(0.0)
+
+let paint_ahead_last_moves : mbt_compat::Ref[Int] = mbt_compat::ref_new(-1)
+
+let paint_ahead_scans : mbt_compat::Ref[Int] = mbt_compat::ref_new(0)
 
 let fake_ahead_paint_count : mbt_compat::Ref[Int] = mbt_compat::ref_new(0)
 

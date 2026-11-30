@@ -1773,6 +1773,202 @@ static void test_perf70_ab_bench(void) {
   fflush(stdout);
 }
 
+// Reference unaccelerated DirectWrite mb_host_shape for 0-ULP parity verification.
+static int32_t ref_mb_host_shape_dw(moonbit_string_t text, double size, int32_t weight, int32_t style, double *out) {
+  init();
+  int32_t len = Moonbit_array_length(text);
+  int32_t cap = Moonbit_array_length(out) / 4;
+  if (len <= 0 || cap <= 0) return 0;
+  const WCHAR *s = (const WCHAR *)text;
+  IDWriteTextLayout *l = make_layout(s, len, size, weight, style);
+  if (!l) return 0;
+  static DWRITE_CLUSTER_METRICS *rcm;
+  static UINT32 rcm_cap;
+  UINT32 n = 0;
+  if (l->GetClusterMetrics(rcm, rcm_cap, &n) == E_NOT_SUFFICIENT_BUFFER) {
+    rcm_cap = n * 2;
+    rcm = (DWRITE_CLUSTER_METRICS *)realloc(rcm, rcm_cap * sizeof *rcm);
+    l->GetClusterMetrics(rcm, rcm_cap, &n);
+  }
+  int32_t k = 0, pos = 0;
+  for (UINT32 i = 0; i < n && k < cap; i++) {
+    int clen = rcm[i].length;
+    WCHAR c = s[pos];
+    double adv = rcm[i].width;
+    int key;
+    if (c == '\n' || rcm[i].isNewline) {
+      adv = 0;
+      key = -1;
+    } else if (c == ' ' || c == '\t') {
+      key = -1;
+    } else {
+      key = intern(s + pos, clen, size, weight, style);
+    }
+    out[k * 4] = pos;
+    out[k * 4 + 1] = clen;
+    out[k * 4 + 2] = adv < 0 ? 0 : adv;
+    out[k * 4 + 3] = key;
+    k++;
+    pos += clen;
+  }
+  l->Release();
+  punct_solid(s, size, out, k);
+  return k;
+}
+
+static void check_shape_pair(const WCHAR *ws, double size, int weight, int style, int cap_override) {
+  int max_cl = cap_override > 0 ? cap_override : 1024;
+  int32_t len = (int32_t)wcslen(ws);
+  if (len > 511) len = 511;
+  moonbit_string_t ms = moonbit_make_string_raw(len);
+  if (len > 0) memcpy(ms, ws, (size_t)len * sizeof(WCHAR));
+  uint32_t *mem_ref = (uint32_t *)calloc(1, 8 + sizeof(double) * 4 * (size_t)max_cl);
+  uint32_t *mem_opt = (uint32_t *)calloc(1, 8 + sizeof(double) * 4 * (size_t)max_cl);
+  if (!mem_ref || !mem_opt) abort();
+  mem_ref[0] = (uint32_t)(4 * max_cl);
+  mem_opt[0] = (uint32_t)(4 * max_cl);
+  double *out_ref = (double *)(mem_ref + 2);
+  double *out_opt = (double *)(mem_opt + 2);
+
+  int32_t k_ref = ref_mb_host_shape_dw(ms, size, weight, style, out_ref);
+  int32_t k_opt = mb_host_shape(ms, size, weight, style, out_opt);
+  CHECK(k_opt == k_ref);
+  if (k_opt == k_ref) {
+    for (int32_t i = 0; i < k_opt * 4; i++) {
+      if (out_opt[i] != out_ref[i]) {
+        printf("shape mismatch (sz=%.1f w=%d st=%d cap=%d idx=%d): got=%.10g ref=%.10g\n",
+               size, weight, style, cap_override, i, out_opt[i], out_ref[i]);
+        failed = 1;
+        break;
+      }
+    }
+  }
+  free(mem_ref);
+  free(mem_opt);
+  free((uint32_t *)ms - 2);
+}
+
+static void test_shape_cache_parity(void) {
+  init();
+  if (!dw) return;
+  static const WCHAR *const corpus[] = {
+      L"",
+      L" ",
+      L"AVATAR To Wa fi fl ff ffi ffl Typography, \"Quoted\" (Test) - 100%.",
+      L"if (a != b && c === d) return fn->val <= 42; // TODO: /* ok */\n  let x = 0;",
+      L"\x4F60\x597D\xFF0C\x4ECA\x5929\x600E\x4E48\x6837\xFF1F\xFF08\x6D4B\x8BD5\xFF09\xFF0C\x8FD9\x662F\x4E2D\x6587\x6392\x7248\x3002\x4E00\x4E8C\x4E09\x56DB\x4E94\x516D\x4E03\x516B\x4E5D\x5341\xFF01",
+      L"2m ago \x00B7 Workstation-2 \x2014 \x4FEE\x590D Windows \x5361\x987F\xFF08" L"Case-79\xFF09\xFF0C\x9884\x8BA1\x8017\x65F6\x2026",
+      L"2m ago \x00B7 Workstation-2 \x2014 \x4FEE\x590D Windows \x5361\x987F\xFF08" L"Case-80\xFF09\xFF0C\x9884\x8BA1\x8017\x65F6\x2026",
+      L"https://example.com/very/long/unbroken/path/segment/0123456789abcdef",
+      L"line1\r\nline2\tTabbed\nline3",
+      L"Hi \xD83D\xDE00 1\xFE0F\x20E3 \x2764\xFE0F\x200D\xD83D\xDD25 ok",
+      L"e\x0301 a\x0308 \x0645\x0631\x062D\x0628\x0627 \x3053\x3093\x306B\x3061\x306F \x041F\x0440\x0438\x0432\x0435\x0442",
+      L"1/2 3/4 24/7 5/8 cup",
+  };
+  const int nc = (int)(sizeof corpus / sizeof corpus[0]);
+  const double sizes[] = {10.0, 14.0, 15.3, 20.0};
+  const int weights[] = {400, 500, 700};
+  const int styles[] = {0, 1, 2, 4, 8, 32, 64, 96, 128};
+
+  for (int si = 0; si < 4; si++) {
+    for (int wi = 0; wi < 3; wi++) {
+      for (int sti = 0; sti < 9; sti++) {
+        // Pass 1 (cold unprobed), Pass 2 (triggers probe at >= 16 calls + populate), Pass 3 (100% warm cached fast path).
+        for (int pass = 0; pass < 3; pass++) {
+          for (int ci = 0; ci < nc; ci++) {
+            check_shape_pair(corpus[ci], sizes[si], weights[wi], styles[sti], 0);
+          }
+        }
+      }
+    }
+  }
+  // Truncated cap checks (cap=1, cap=3) on ligatures, mono, CJK, mixed.
+  check_shape_pair(L"office official fi fl", 15.0, 400, 0, 1);
+  check_shape_pair(L"office official fi fl", 15.0, 400, 0, 3);
+  check_shape_pair(L"const x = 42;", 14.0, 400, 2, 3);
+  check_shape_pair(L"\x4F60\x597D\xFF0C\x4E16\x754C\x3002", 15.0, 400, 0, 3);
+
+  static const WCHAR *const fuzz_tokens[] = {
+      L"AV", L"To", L"Wa", L"fi", L"fl", L"ffi", L"->", L"!=", L"===", L"0123", L":42;", L"(!?)", L"\"q\"", L"'s'",
+      L"case-79", L"Windows", L"DirectWrite", L"hello", L"world", L",", L".", L"-", L" ", L"\n",
+      L"\x4E2D", L"\x56FD", L"\x4E00", L"\x4F60", L"\x597D", L"\x6D4B", L"\x8BD5",
+      L"\xFF0C", L"\x3002", L"\xFF08", L"\xFF09", L"\xFF1A", L"\xFF01", L"\xFF1F", L"\x00B7", L"\x2014", L"\x2026",
+      L"don\x2019" L"t", L"\x2018" L"a\x2019", L"\x201C" L"q\x201D", L"1\x2013" L"2",
+  };
+  const int ntok = (int)(sizeof fuzz_tokens / sizeof fuzz_tokens[0]);
+  uint32_t rng = 0x5EED79u;
+  auto next_rng = [&rng]() -> uint32_t {
+    rng = rng * 1664525u + 1013904223u;
+    return rng;
+  };
+  auto run_shape_fuzz = [&](int count) {
+    const int fuzz_styles[] = {0, 1, 2, 4, 8, 32, 64};
+    const double fuzz_sizes[] = {12.0, 15.0, 20.0};
+    for (int iter = 0; iter < count && !failed; iter++) {
+      WCHAR fbuf[256];
+      int pos = 0;
+      int parts = 1 + (int)(next_rng() % 14);
+      for (int p = 0; p < parts && pos < 200; p++) {
+        const WCHAR *tk = fuzz_tokens[next_rng() % (uint32_t)ntok];
+        size_t tl = wcslen(tk);
+        if (pos + (int)tl >= 240) break;
+        memcpy(fbuf + pos, tk, tl * sizeof(WCHAR));
+        pos += (int)tl;
+      }
+      fbuf[pos] = 0;
+      double sz = fuzz_sizes[iter % 3];
+      int wt = (iter % 3 == 0) ? 700 : 400;
+      int st = fuzz_styles[iter % 7];
+      check_shape_pair(fbuf, sz, wt, st, 0);
+    }
+  };
+
+  // Multi-font parity + 300-string differential fuzz per installed system family.
+  static const WCHAR *const extra_families[] = {
+      L"Calibri", L"Times New Roman", L"Georgia", L"Cambria", L"Consolas", L"Cascadia Code", L"Cascadia Mono",
+  };
+  const int nfam = (int)(sizeof extra_families / sizeof extra_families[0]);
+  int tested_extra = 0;
+  for (int fi = 0; fi < nfam; fi++) {
+    int32_t flen = (int32_t)wcslen(extra_families[fi]);
+    moonbit_string_t sfam = moonbit_make_string_raw(flen);
+    memcpy(sfam, extra_families[fi], (size_t)flen * sizeof(WCHAR));
+    int32_t ok_add = mb_host_face_add_family(1, sfam);
+    free((uint32_t *)sfam - 2);
+    if (!ok_add) continue;
+    tested_extra++;
+    for (int pass = 0; pass < 3; pass++) {
+      for (int ci = 0; ci < nc; ci++) {
+        check_shape_pair(corpus[ci], 15.0, 400, 0, 0);
+        check_shape_pair(corpus[ci], 15.0, 700, 64, 0);
+      }
+    }
+    run_shape_fuzz(300);
+  }
+  CHECK(n_shape_fonts > 0);
+  mb_host_face_clear(1);
+  CHECK(n_shape_fonts == 0);
+  CHECK(tested_extra >= 2);
+
+  // Cache invalidation checks: keys_sweep and face_changed.
+  check_shape_pair(corpus[2], 15.0, 400, 0, 0);
+  CHECK(n_shape_fonts > 0);
+  keys_stale = 1;
+  keys_sweep();
+  CHECK(n_shape_fonts == 0);
+  check_shape_pair(corpus[2], 15.0, 400, 0, 0);
+  check_shape_pair(corpus[4], 15.0, 400, 0, 0);
+  CHECK(n_shape_fonts > 0);
+  mb_host_face_set_ligatures(1, 0);
+  CHECK(n_shape_fonts == 0);
+  check_shape_pair(corpus[2], 15.0, 400, 0, 0);
+  mb_host_face_set_ligatures(1, 1);
+
+  // 1,500-string randomized differential fuzz on default font set (0-ULP vs ref_mb_host_shape_dw).
+  run_shape_fuzz(1500);
+  printf("shape_cache_parity: ok (extra_families=%d)\n", tested_extra);
+}
+
 int main(void) {
   test_fine_math_and_reuse();
   test_fine_downsample_grow_bit_exact();
@@ -1787,6 +1983,7 @@ int main(void) {
   test_cross_phase_bounds_reuse();
   test_diagonal_fractions();
   test_face_slots_32_and_ligatures();
+  test_shape_cache_parity();
   test_perf70_ab_bench();
   if (failed) return 1;
   printf("win_text: ok\n");

@@ -1,0 +1,347 @@
+// Regression tests for fused scan_shape_flags (bidi/joining) and streaming merge_non_joining_clusters.
+
+import "mbt_compat"
+import "text"
+
+fn int_arr_eq(a : Array[Int], b : Array[Int]) -> Bool {
+  if a.length() != b.length() {
+    return false
+  }
+  for i in 0..<a.length() {
+    if a[i] != b[i] {
+      return false
+    }
+  }
+  true
+}
+
+fn dbl_arr_eq(a : Array[Double], b : Array[Double]) -> Bool {
+  if a.length() != b.length() {
+    return false
+  }
+  for i in 0..<a.length() {
+    if a[i] != b[i] {
+      return false
+    }
+  }
+  true
+}
+
+fn bool_arr_eq(a : Array[Bool], b : Array[Bool]) -> Bool {
+  if a.length() != b.length() {
+    return false
+  }
+  for i in 0..<a.length() {
+    if a[i] != b[i] {
+      return false
+    }
+  }
+  true
+}
+
+test "scan_shape_flags bidi/joining flags and segmented non-joining grapheme path match reference" {
+  // 1. is_unit_char matches unit_clusters for every BMP code unit 0..0xFFFF.
+  for cp in 0..<0xD800 {
+    let s = mbt_compat::int_unsafe_to_char(cp).to_string()
+    debug_assert(is_unit_char(cp) == unit_clusters(s), "is_unit_char mismatch at U+\{cp}")
+  }
+  for cp in 0xE000..=0xFFFF {
+    let s = mbt_compat::int_unsafe_to_char(cp).to_string()
+    debug_assert(is_unit_char(cp) == unit_clusters(s), "is_unit_char mismatch at U+\{cp}")
+  }
+  // 2. may_be_joining_cu is a superset of joining() and may_be_bidi_cu is a superset of text::bidi_mixed
+  //    across every BMP code point 0..0xFFFF plus SMP joining/RTL blocks.
+  for cp in 0..<0xD800 {
+    let s = mbt_compat::int_unsafe_to_char(cp).to_string()
+    if joining(s, 0) {
+      debug_assert(may_be_joining_cu(cp), "may_be_joining_cu missed BMP U+\{cp}")
+    }
+    if text::bidi_mixed(s + "a") is Some(_) {
+      debug_assert(may_be_bidi_cu(cp), "may_be_bidi_cu missed BMP U+\{cp}")
+    }
+  }
+  for cp in 0xE000..=0xFFFF {
+    let s = mbt_compat::int_unsafe_to_char(cp).to_string()
+    if joining(s, 0) {
+      debug_assert(may_be_joining_cu(cp), "may_be_joining_cu missed BMP U+\{cp}")
+    }
+    if text::bidi_mixed(s + "a") is Some(_) {
+      debug_assert(may_be_bidi_cu(cp), "may_be_bidi_cu missed BMP U+\{cp}")
+    }
+  }
+  for cp in [0x10D00, 0x10D20, 0x10D3F, 0x11000, 0x11100, 0x111FF] {
+    let s = mbt_compat::int_unsafe_to_char(cp).to_string()
+    debug_assert(joining(s, 0), "expected joining for SMP U+\{cp}")
+    debug_assert(may_be_joining_cu(mbt_compat::utf16_code_unit_at(s, 0).to_int()), "may_be_joining_cu missed SMP U+\{cp}")
+  }
+  for cp in [0x10800, 0x10C00, 0x1E800, 0x1EE00] {
+    let s = mbt_compat::int_unsafe_to_char(cp).to_string()
+    debug_assert(text::bidi_mixed(s + "a") is Some(_), "expected bidi_mixed for SMP U+\{cp}")
+    debug_assert(may_be_bidi_cu(mbt_compat::utf16_code_unit_at(s, 0).to_int()), "may_be_bidi_cu missed SMP U+\{cp}")
+  }
+  // 3. Emoji/accent/symbol messages clear bidi and joining flags while RTL/Arabic/Indic/ZWJ set them.
+  let emoji_msg = "\u{5B8C}\u{6210}\u{4EFB}\u{52A1} \u{2705} \u{4E0B}\u{4E00}\u{6B65} \u{2192} \u{5EF6}\u{8FDF} \u{2264} 16ms \u{1F389} \u{72B6}\u{6001} \u{1F4CA} \u{6307}\u{6807} \u{1F44D}\u{1F3FD} caf\u{00E9} e\u{0301} line1\r\nline2"
+  let ef = scan_shape_flags(emoji_msg)
+  debug_assert((ef & shape_flag_simple) == 0, "emoji_msg must clear shape_flag_simple")
+  debug_assert((ef & shape_flag_bidi) == 0, "emoji_msg must clear shape_flag_bidi")
+  debug_assert((ef & shape_flag_joining) == 0, "emoji_msg must clear shape_flag_joining")
+  let rtl_msg = "hello \u{05E9}\u{05DC}\u{05D5}\u{05DD} world"
+  debug_assert((scan_shape_flags(rtl_msg) & shape_flag_bidi) != 0, "rtl_msg must set shape_flag_bidi")
+  debug_assert((scan_shape_flags(rtl_msg) & shape_flag_joining) == 0, "rtl_msg must clear shape_flag_joining")
+  let ar_msg = "hello \u{0645}\u{0631}\u{062D}\u{0628}\u{0627} world"
+  debug_assert((scan_shape_flags(ar_msg) & shape_flag_bidi) != 0, "ar_msg must set shape_flag_bidi")
+  debug_assert((scan_shape_flags(ar_msg) & shape_flag_joining) != 0, "ar_msg must set shape_flag_joining")
+  let zwj_msg = "dev \u{1F469}\u{200D}\u{1F4BB} ok"
+  debug_assert((scan_shape_flags(zwj_msg) & shape_flag_joining) != 0, "zwj_msg must set shape_flag_joining")
+  // 4. Verify shape() produces exact UAX #29 clusters and bidi for non-joining complex strings (including
+  //    when the host splits a multi-unit grapheme like e + \u0301 or \r + \n into separate clusters).
+  let _ = Tester::new(fn(_) { () }, w=400.0, h=300.0)
+  let complex_samples = [
+    emoji_msg,
+    "a\r\nb\r\nc",
+    "e\u{0301}x\u{0308}y",
+    "prefix \u{1F44D}\u{1F3FD} suffix \u{1F4CA} end",
+    "hello \u{05E9}\u{05DC}\u{05D5}\u{05DD} 123 \u{2705} end",
+    "hello \u{0645}\u{0631}\u{062D}\u{0628}\u{0627} \u{2705} end",
+    "a\u{200D}b \u{2705} c",
+  ]
+  for sample in complex_samples {
+    clear_shapes()
+    let sh = shape(sample, 14.0, 400)
+    let want_gb = text::graphemes(sample)
+    if (scan_shape_flags(sample) & shape_flag_joining) == 0 {
+      debug_assert(sh.starts.length() == want_gb.length() - 1, "cluster count mismatch")
+      for i in 0..<sh.starts.length() {
+        debug_assert(sh.starts[i] == want_gb[i], "cluster start \{i} mismatch")
+        debug_assert(sh.lens[i] == want_gb[i + 1] - want_gb[i], "cluster len \{i} mismatch")
+      }
+    }
+    let want_bidi = text::bidi_mixed(sample)
+    debug_assert((sh.bidi is Some(_)) == (want_bidi is Some(_)), "bidi presence mismatch")
+  }
+}
+
+test "merge_non_joining_clusters matches full-grapheme reference on split clusters, gaps, overlaps, -2 keys, and shift/trail/lead" {
+  let run_ref = fn(
+    text_s : String,
+    entries : Array[(Int, Int, Double, Int)],
+    all_cjk : Bool,
+    out_cjk : Array[Bool],
+    shift_in : Array[Double],
+    trail_in : Array[Double],
+    lead_in : Array[Double],
+  ) -> (
+    Array[Int],
+    Array[Int],
+    Array[Double],
+    Array[Int],
+    Array[Int],
+    Array[Bool],
+    Array[Double],
+    Array[Double],
+    Array[Double],
+  ) {
+    let m = entries.length()
+    let out = FixedArray::make(m * 4, 0.0)
+    for i in 0..<m {
+      let (st, ln, ad, ky) = entries[i]
+      out[i * 4] = st.to_double()
+      out[i * 4 + 1] = ln.to_double()
+      out[i * 4 + 2] = ad
+      out[i * 4 + 3] = ky.to_double()
+    }
+    let has_cjk_flags = !all_cjk && out_cjk.length() == m && m > 0
+    let key_for = fn(sub : String, is_c : Bool) -> Int {
+      let mut h = if is_c { 9000 } else { 1000 }
+      let sn = mbt_compat::utf16_len(sub)
+      for k in 0..<sn {
+        h = h * 31 + mbt_compat::utf16_code_unit_at(sub, k).to_int()
+      }
+      h
+    }
+    let shift = mbt_compat::arr_copy(shift_in)
+    let trail = mbt_compat::arr_copy(trail_in)
+    let lead = mbt_compat::arr_copy(lead_in)
+    let starts : Array[Int] = []
+    let lens : Array[Int] = []
+    let adv : Array[Double] = []
+    let keys : Array[Int] = []
+    let cu : Array[Int] = []
+    let cjk_flags : Array[Bool] = []
+    let gb = if m > 1 { Some(text::graphemes(text_s)) } else { Option::None }
+    let boundary = FixedArray::make(mbt_compat::utf16_len(text_s) + 1, m <= 1)
+    match gb {
+      Some(g) => {
+        for b in g {
+          boundary[b] = true
+        }
+      }
+      Option::None => ()
+    }
+    let mut i = 0
+    while i < m {
+      let mut j = i + 1
+      while j < m && !boundary[out[j * 4].to_int()] {
+        j = j + 1
+      }
+      emit_merged_cluster(
+        text_s, out, i, j, all_cjk, has_cjk_flags, out_cjk, shift, trail, lead,
+        starts, lens, adv, keys, cu, cjk_flags, key_for,
+      )
+      i = j
+    }
+    if !shift.is_empty() {
+      mbt_compat::arr_truncate(shift, starts.length())
+    }
+    if trail.length() > starts.length() {
+      mbt_compat::arr_truncate(trail, starts.length())
+    }
+    if lead.length() > starts.length() {
+      mbt_compat::arr_truncate(lead, starts.length())
+    }
+    (starts, lens, adv, keys, cu, cjk_flags, shift, trail, lead)
+  }
+
+  let check_case = fn(
+    label : String,
+    text_s : String,
+    entries : Array[(Int, Int, Double, Int)],
+    all_cjk : Bool,
+    out_cjk : Array[Bool],
+    shift_in : Array[Double],
+    trail_in : Array[Double],
+    lead_in : Array[Double],
+    expect_merged_count : Int,
+  ) -> Unit {
+    let m = entries.length()
+    let out = FixedArray::make(m * 4, 0.0)
+    for i in 0..<m {
+      let (st, ln, ad, ky) = entries[i]
+      out[i * 4] = st.to_double()
+      out[i * 4 + 1] = ln.to_double()
+      out[i * 4 + 2] = ad
+      out[i * 4 + 3] = ky.to_double()
+    }
+    let has_cjk_flags = !all_cjk && out_cjk.length() == m && m > 0
+    let key_for = fn(sub : String, is_c : Bool) -> Int {
+      let mut h = if is_c { 9000 } else { 1000 }
+      let sn = mbt_compat::utf16_len(sub)
+      for k in 0..<sn {
+        h = h * 31 + mbt_compat::utf16_code_unit_at(sub, k).to_int()
+      }
+      h
+    }
+    let shift = mbt_compat::arr_copy(shift_in)
+    let trail = mbt_compat::arr_copy(trail_in)
+    let lead = mbt_compat::arr_copy(lead_in)
+    let starts : Array[Int] = []
+    let lens : Array[Int] = []
+    let adv : Array[Double] = []
+    let keys : Array[Int] = []
+    let cu : Array[Int] = []
+    let cjk_flags : Array[Bool] = []
+    merge_non_joining_clusters(
+      text_s, out, m, all_cjk, has_cjk_flags, out_cjk, shift, trail, lead,
+      starts, lens, adv, keys, cu, cjk_flags, key_for,
+    )
+    let (rs, rl, ra, rk, rcu, rcjk, rsh, rtr, rld) = run_ref(
+      text_s, entries, all_cjk, out_cjk, shift_in, trail_in, lead_in,
+    )
+    debug_assert(starts.length() == expect_merged_count, "\{label}: merged count \{starts.length()} != \{expect_merged_count}")
+    debug_assert(int_arr_eq(starts, rs), "\{label}: starts mismatch")
+    debug_assert(int_arr_eq(lens, rl), "\{label}: lens mismatch")
+    debug_assert(dbl_arr_eq(adv, ra), "\{label}: adv mismatch")
+    debug_assert(int_arr_eq(keys, rk), "\{label}: keys mismatch")
+    debug_assert(int_arr_eq(cu, rcu), "\{label}: cu mismatch")
+    debug_assert(bool_arr_eq(cjk_flags, rcjk), "\{label}: cjk_flags mismatch")
+    debug_assert(dbl_arr_eq(shift, rsh), "\{label}: shift mismatch")
+    debug_assert(dbl_arr_eq(trail, rtr), "\{label}: trail mismatch")
+    debug_assert(dbl_arr_eq(lead, rld), "\{label}: lead mismatch")
+  }
+
+  // 1. Split e + U+0301 + split \r|\n + non-empty shift/trail/lead + CJK flags (exercises mono_span & gp merge).
+  let s1 = "\u{4E2D}e\u{0301}a\r\nb"
+  check_case(
+    "split_combining_and_crlf",
+    s1,
+    [
+      (0, 1, 14.0, 10),
+      (1, 1, 7.0, 11),
+      (2, 1, 0.5, 12),
+      (3, 1, 7.5, 13),
+      (4, 1, 0.0, -1),
+      (5, 1, 0.0, -1),
+      (6, 1, 8.0, 14),
+    ],
+    false,
+    [true, false, false, false, false, false, false],
+    [0.0, -1.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+    [1.5, 0.0, 2.5, 0.0, 0.0, 3.0, 0.5],
+    [0.5, 1.0, 0.0, 0.0, 2.0, 0.0, 0.0],
+    5,
+  )
+
+  // 2. Split surrogate & skin-tone emoji (4 UTF-16 units split into 4) + -2 ligature key before combining mark.
+  let s2 = "f\u{0301}\u{1F44D}\u{1F3FD}x"
+  check_case(
+    "split_skin_tone_and_neg2_key",
+    s2,
+    [
+      (0, 1, 5.0, -2),
+      (1, 1, 0.0, 21),
+      (2, 1, 8.0, 22),
+      (3, 1, 0.0, 23),
+      (4, 1, 8.0, 24),
+      (5, 1, 0.0, 25),
+      (6, 1, 7.0, 26),
+    ],
+    false,
+    [],
+    [],
+    [0.0, 1.25, 0.0, 0.0, 0.0, 2.25, 0.0],
+    [0.75, 0.0, 1.75, 0.0, 0.0, 0.0, 0.0],
+    3,
+  )
+
+  // 3. Pathological non-monotonic / gapped / overlapping / zero-length / non-zero-start host output
+  //    (exercises mono_span == false fallback and lazy full_boundary reuse across multiple spans).
+  let s3 = "e\u{0301}ab\r\ncd"
+  check_case(
+    "non_zero_start_and_gaps",
+    s3,
+    [
+      (1, 1, 0.0, 30),
+      (2, 1, 7.0, 31),
+      (3, 0, 0.0, 32),
+      (3, 1, 7.0, 33),
+      (4, 1, 0.0, -1),
+      (5, 1, 0.0, -1),
+      (7, 1, 7.0, 34),
+    ],
+    false,
+    [],
+    [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7],
+    [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0],
+    [0.5, 0.0, 1.5, 0.0, 2.5, 0.0, 3.5],
+    6,
+  )
+
+  // 4. Overlapping clusters inside a combining span (triggers mono_span == false fallback).
+  let s4 = "ae\u{0301}\u{0308}b"
+  check_case(
+    "overlapping_clusters_fallback",
+    s4,
+    [
+      (0, 1, 7.0, 40),
+      (1, 2, 7.0, 41),
+      (2, 2, 0.0, 42),
+      (4, 1, 7.0, 43),
+    ],
+    false,
+    [],
+    [],
+    [],
+    [],
+    3,
+  )
+}
