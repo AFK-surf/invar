@@ -178,6 +178,7 @@ fn reset_globals(keep_glyph_atlas? : Bool) -> Unit {
   text_cache.frame = 0
   text_cache.thinned = -1
   text_cache.seg_thinned = -1
+  text_short_reset()
   view_logic_at.v = 0.0
   web_lines.v = false
   faces_reset()

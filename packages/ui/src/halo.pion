@@ -379,9 +379,7 @@ fn halo_cell(key : Int, p : HaloPicture, sc : Double) -> Option[Glyph] {
     // (no room while this frame is drawn: what is made to be kept made again once there is, glyphs_still)
     // (no room while this frame is drawn: what is made to be kept made again once there is, glyphs_still)
     Option::None => {
-      text_cache.short = true
-      glyphs_lost.v = true
-      glyph_moves.v += 1
+      atlas_ran_short(key, p.w, p.h)
       glyph_kept(key, { let __mbt_su_b_79 : Glyph = no_glyph; Glyph::{ u: -1.0, v: -1.0, gw: __mbt_su_b_79.gw, gh: __mbt_su_b_79.gh, ox: __mbt_su_b_79.ox, oy: __mbt_su_b_79.oy, color: __mbt_su_b_79.color, plot: __mbt_su_b_79.plot, in_colour: __mbt_su_b_79.in_colour, sc: __mbt_su_b_79.sc } })
       Option::None
     }

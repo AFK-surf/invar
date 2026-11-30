@@ -300,7 +300,8 @@ fn on_frame(w : Double, h : Double, scale : Double, t : Double) -> Unit {
   views_stirred.is_empty() &&
   !wake_due &&
   !paint_left() &&
-  !layout_left()
+  !layout_left() &&
+  !glyphs_short_owed()
   // (built whole where what it read changed, painted alone where only what its paint read did, or of its looks by the
   // clock alone: frame_watch.pion)
   // what is made once laid out, placed and drawn as its frame does; the old view in the room its node is given
@@ -584,7 +585,9 @@ fn frame_body(c : Ctx, w : Double, h : Double, scale : Double, t : Double, tell?
   c.nav_rest = -1.0
   c.read_back_moved = false
   faces_from_env()
-  text_frame()
+  if !looks_ref_pass.v {
+    text_frame()
+  }
   if bench.mode > 0 && c.bench_list != 0 && bench.frames >= 30 {
     c.scroll_list(c.bench_list, bench.speed)
   }
@@ -941,6 +944,9 @@ fn frame_paint(c : Ctx, root : Int, alone? : Bool) -> Unit {
   looks_apply(c)
   // the shots being taken, each into instances of its own (shot.pion)
   c.paint_shots()
+  if !looks_ref_pass.v {
+    text_frame_end(c)
+  }
   c.sync_views()
   // what the paint said, where a Tester asks (said.pion)
   frame_said_told(c, 1)

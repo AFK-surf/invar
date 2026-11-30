@@ -1,0 +1,396 @@
+// Regression tests for glyph atlas short-room recovery on paint-only frames (view::Tree apps).
+
+import "hostapi"
+import "signals"
+import "view"
+
+fn atlas_run(base : Int, n : Int) -> String {
+  let mut s = ""
+  for i in 0..<n {
+    s = s + (base + i).unsafe_to_char().to_string()
+  }
+  s
+}
+
+fn count_glyph_quads(t : Tester) -> Int {
+  let sc = t.scene()
+  let mut n = 0
+  for i in 0..<sc.ninst {
+    let b = i * inst_size
+    let kind = sc.inst[b + 5]
+    if (kind - 1.0).abs() < 0.01 || (kind - 3.0).abs() < 0.01 {
+      n = n + 1
+    }
+  }
+  n
+}
+
+test "atlas short on paint_frame restarts via frame_drawn without paint_watch touch and settles at rest" {
+  let small_words = signals::signal("")
+  let tall_words = signals::signal("")
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.box(fn(b1 : view::View) {
+        let _ = b1
+          .width(view::Live::Is(Some(1600.0)))
+          .words(view::Live::By(fn() { small_words.get() }), look=view::words_plain)
+      })
+      let _ = root.box(fn(b2 : view::View) {
+        let _ = b2
+          .width(view::Live::Is(Some(1600.0)))
+          .words(view::Live::By(fn() { tall_words.get() }), look=view::words_plain)
+      })
+    },
+    w=1800.0,
+    h=1800.0,
+    scale=2.0,
+  )
+  // Run as a production host (no synthetic frame_body comparison after paint_frame).
+  t.check_looks(false)
+  t.atlas_pages_most(1)
+  // 1. Fill all 16 plots of the 2048x2048 atlas with 3 shelves of 160px height each (48 glyphs of 320x160px).
+  t.glyph_box(160.0, 80.0)
+  small_words.set(atlas_run(0x4E00, 48))
+  t.frame()
+  debug_assert(count_glyph_quads(t) == 48, "all 48 initial short glyphs must fit")
+  // 2. Keep 1 glyph pinned in each of the 16 plots (indices 0, 3, 6, ..., 45) so no plot can be evicted whole,
+  //    and add 4 tall glyphs (240x240px > 160px shelf height and > 29px remaining free_y) via paint_frame.
+  let mut pinned = ""
+  for p in 0..<16 {
+    pinned = pinned + (0x4E00 + p * 3).unsafe_to_char().to_string()
+  }
+  small_words.set(pinned)
+  t.frame()
+  debug_assert(count_glyph_quads(t) == 16, "16 pinned glyphs drawn on paint_frame")
+  t.glyph_box(120.0, 120.0)
+  tall_words.set(atlas_run(0x5200, 4))
+  // Advance via run_as_host (does NOT artificially touch paint_watch_of like Tester::frame does):
+  // frame 1 runs paint_frame (signal change) and drops the 4 tall glyphs;
+  // frame 2 has a clean paint_watch and MUST enter frame_body via frame_drawn's glyphs_short_owed() branch,
+  // rather than falling through to looks_frame.
+  t.record_host()
+  t.run_as_host(16.0, skip_unasked=true)
+  debug_assert(count_glyph_quads(t) == 16, "fragmented paint_frame drops the 4 tall glyphs before restart")
+  debug_assert(!t.at_rest(), "dropped glyphs must keep frame un-rested until restart runs")
+  t.run_as_host(16.0, skip_unasked=true)
+  let drawn_after = count_glyph_quads(t)
+  debug_assert(drawn_after == 20, "after atlas restart all 20 glyphs (16 pinned + 4 tall) must render, got \{drawn_after}")
+  debug_assert(
+    built_why.v == "the glyph atlas ran short of room",
+    "restart frame must run frame_body via glyphs_short_owed, got built_why='\{built_why.v}'",
+  )
+  debug_assert(t.at_rest(), "page must rest after atlas restart resolves missing glyphs")
+  let frames_for_recovery = t.host_frames().length()
+  debug_assert(frames_for_recovery == 2, "expected 2 host frames (paint + restart), got \{frames_for_recovery}")
+  t.run_as_host(16.0, skip_unasked=true)
+  t.run_as_host(16.0, skip_unasked=true)
+  let extra_frames = t.host_frames().length()
+  debug_assert(
+    extra_frames == 0,
+    "settled page must not schedule extra frames after recovery, got \{extra_frames}",
+  )
+  t.dispose()
+}
+
+test "atlas short on paint_frame recovers cleanly with Tester check_looks(true)" {
+  let small_words = signals::signal("")
+  let tall_words = signals::signal("")
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.box(fn(b1 : view::View) {
+        let _ = b1
+          .width(view::Live::Is(Some(1600.0)))
+          .words(view::Live::By(fn() { small_words.get() }), look=view::words_plain)
+      })
+      let _ = root.box(fn(b2 : view::View) {
+        let _ = b2
+          .width(view::Live::Is(Some(1600.0)))
+          .words(view::Live::By(fn() { tall_words.get() }), look=view::words_plain)
+      })
+    },
+    w=1800.0,
+    h=1800.0,
+    scale=2.0,
+  )
+  // Keep default check_looks(true): synthetic reference pass must skip text_frame()/text_frame_end()
+  // so it does not consume text_cache.short or diverge from the alone paint pass.
+  t.check_looks(true)
+  t.atlas_pages_most(1)
+  t.glyph_box(160.0, 80.0)
+  small_words.set(atlas_run(0x4E00, 48))
+  t.frame()
+  let mut pinned = ""
+  for p in 0..<16 {
+    pinned = pinned + (0x4E00 + p * 3).unsafe_to_char().to_string()
+  }
+  small_words.set(pinned)
+  t.frame()
+  t.glyph_box(120.0, 120.0)
+  tall_words.set(atlas_run(0x5200, 4))
+  t.run_as_host(16.0, skip_unasked=true)
+  debug_assert(count_glyph_quads(t) == 16, "fragmented paint_frame drops 4 tall glyphs under check_looks(true)")
+  debug_assert(!t.at_rest(), "dropped glyphs still owe restart under check_looks(true)")
+  t.run_as_host(16.0, skip_unasked=true)
+  let drawn_after = count_glyph_quads(t)
+  debug_assert(drawn_after == 20, "check_looks(true) recovery must render all 20 glyphs, got \{drawn_after}")
+  debug_assert(t.at_rest(), "check_looks(true) recovery must settle at rest")
+  t.dispose()
+}
+
+test "paint_frame clears too_much when leaving an overflow screen" {
+  let words = signals::signal("")
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.box(fn(b : view::View) {
+        let _ = b
+          .width(view::Live::Is(Some(1600.0)))
+          .words(view::Live::By(fn() { words.get() }), look=view::words_plain)
+      })
+    },
+    w=1800.0,
+    h=1800.0,
+    scale=2.0,
+  )
+  t.check_looks(false)
+  t.atlas_pages_most(1)
+  t.glyph_box(100.0, 100.0)
+  // Overflow screen (100 glyphs of 200x200px > 64 capacity on 1 page) -> restarts once, sets too_much, rests.
+  words.set(atlas_run(0x4E00, 100))
+  t.run_as_host(16.0, skip_unasked=true)
+  t.run_as_host(16.0, skip_unasked=true)
+  debug_assert(text_cache.too_much, "overflow screen must lock too_much after failed restart")
+  debug_assert(t.at_rest(), "overflow screen must settle without infinite restart spin")
+  // Repeated frames on the same overflow screen must not restart again.
+  let restarts_before = text_cache.started_over
+  t.frame()
+  t.frame()
+  debug_assert(text_cache.started_over == restarts_before, "static overflow screen must not thrash restarts")
+  debug_assert(t.at_rest(), "static overflow screen stays at rest")
+  // Navigate via paint_frame to a small screen -> clean paint_frame clears too_much.
+  words.set(atlas_run(0x4E00, 8))
+  t.run_as_host(16.0, skip_unasked=true)
+  debug_assert(count_glyph_quads(t) == 8, "all 8 glyphs drawn after leaving overflow screen")
+  debug_assert(!text_cache.too_much, "clean paint_frame must clear text_cache.too_much")
+  debug_assert(t.at_rest(), "small screen must rest")
+  t.dispose()
+}
+
+test "overflow screen locked in too_much still recovers when navigating directly to fragmented fittable screen" {
+  let small_words = signals::signal("")
+  let tall_words = signals::signal("")
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.box(fn(b1 : view::View) {
+        let _ = b1
+          .width(view::Live::Is(Some(1600.0)))
+          .words(view::Live::By(fn() { small_words.get() }), look=view::words_plain)
+      })
+      let _ = root.box(fn(b2 : view::View) {
+        let _ = b2
+          .width(view::Live::Is(Some(1600.0)))
+          .words(view::Live::By(fn() { tall_words.get() }), look=view::words_plain)
+      })
+    },
+    w=1800.0,
+    h=1800.0,
+    scale=2.0,
+  )
+  t.check_looks(false)
+  t.atlas_pages_most(1)
+  // 1. Display an overflow screen of 100 glyphs (200x200px, 4 per plot -> 64 fit, 36 dropped -> too_much=true).
+  t.glyph_box(100.0, 100.0)
+  small_words.set(atlas_run(0x4E00, 100))
+  t.run_as_host(16.0, skip_unasked=true)
+  t.run_as_host(16.0, skip_unasked=true)
+  t.frame()
+  debug_assert(text_cache.too_much, "overflow screen must set too_much=true")
+  debug_assert(t.at_rest(), "overflow screen must settle")
+  // 2. Navigate directly via paint_frame to 16 pinned glyphs (1 per plot: indices 0, 4, 8, ..., 60) + 4 tall
+  //    glyphs (240x240px > 200px shelf height and > 110px free_y). All 20 easily fit in a fresh atlas!
+  let mut pinned = ""
+  for p in 0..<16 {
+    pinned = pinned + (0x4E00 + p * 4).unsafe_to_char().to_string()
+  }
+  small_words.set(pinned)
+  t.glyph_box(120.0, 120.0)
+  tall_words.set(atlas_run(0x5200, 4))
+  t.run_as_host(16.0, skip_unasked=true)
+  debug_assert(count_glyph_quads(t) == 16, "first frame after navigation drops 4 tall glyphs on fragmented plots")
+  debug_assert(!t.at_rest(), "new screen's short signature must unlock too_much and owe a restart frame")
+  // 3. One frame confirms the new signature is stable (avoiding thrash during scrolling), then the restart frame
+  //    clears fragmented plots, renders all 20 glyphs, clears too_much, and rests.
+  t.run_as_host(16.0, skip_unasked=true)
+  t.run_as_host(16.0, skip_unasked=true)
+  let drawn = count_glyph_quads(t)
+  debug_assert(drawn == 20, "after unlocking too_much all 20 glyphs must render, got \{drawn}")
+  debug_assert(!text_cache.too_much, "recovered clean screen must clear too_much")
+  debug_assert(t.at_rest(), "recovered screen must rest cleanly")
+  // 4. Immediate-navigation variant: trigger overflow again, settle after the single restart (no extra frame),
+  //    then navigate directly to 16 pinned + 4 tall and verify recovery still succeeds.
+  t.glyph_box(100.0, 100.0)
+  tall_words.set("")
+  small_words.set(atlas_run(0x4F00, 100))
+  t.run_as_host(16.0, skip_unasked=true)
+  t.run_as_host(16.0, skip_unasked=true)
+  debug_assert(text_cache.too_much, "second overflow screen must lock too_much immediately on restarted frame")
+  debug_assert(t.at_rest(), "second overflow screen must settle immediately")
+  let mut pinned2 = ""
+  for p in 0..<16 {
+    pinned2 = pinned2 + (0x4F00 + p * 4).unsafe_to_char().to_string()
+  }
+  small_words.set(pinned2)
+  t.glyph_box(120.0, 120.0)
+  tall_words.set(atlas_run(0x5300, 4))
+  t.run_as_host(16.0, skip_unasked=true)
+  debug_assert(!t.at_rest(), "immediate navigation from overflow to fragmented screen must owe restart")
+  t.run_as_host(16.0, skip_unasked=true)
+  t.run_as_host(16.0, skip_unasked=true)
+  let drawn2 = count_glyph_quads(t)
+  debug_assert(drawn2 == 20, "immediate navigation recovery must render all 20 glyphs, got \{drawn2}")
+  debug_assert(!text_cache.too_much, "immediate navigation recovery must clear too_much")
+  debug_assert(t.at_rest(), "immediate navigation recovery must rest cleanly")
+  t.dispose()
+}
+
+test "scrolling overflow screen with per-frame content changes does not thrash atlas restarts" {
+  let words = signals::signal("")
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.box(fn(b : view::View) {
+        let _ = b
+          .width(view::Live::Is(Some(1600.0)))
+          .words(view::Live::By(fn() { words.get() }), look=view::words_plain)
+      })
+    },
+    w=1800.0,
+    h=1800.0,
+    scale=2.0,
+  )
+  t.check_looks(false)
+  t.atlas_pages_most(1)
+  t.glyph_box(100.0, 100.0)
+  // Enter overflow screen -> 1 restart locks too_much.
+  words.set(atlas_run(0x4E00, 100))
+  t.run_as_host(16.0, skip_unasked=true)
+  t.run_as_host(16.0, skip_unasked=true)
+  debug_assert(text_cache.too_much, "initial overflow must lock too_much")
+  let mut last_started = text_cache.started_over
+  let mut restarts = 0
+  // Shift the 100-glyph window by 1 glyph per frame for 20 frames (simulating scrolling an overflowing list).
+  // Because the short signature changes every frame, sig_stable stays false and zero atlas restarts occur.
+  for step in 1..<21 {
+    words.set(atlas_run(0x4E00 + step, 100))
+    t.run_as_host(16.0, skip_unasked=true)
+    if text_cache.started_over != last_started {
+      restarts = restarts + 1
+      last_started = text_cache.started_over
+    }
+  }
+  debug_assert(restarts == 0, "scrolling overflow screen must not thrash atlas restarts, got \{restarts}")
+  // Once scrolling stops, it stabilizes, restarts at most once for the settled view, and rests cleanly.
+  t.run_as_host(16.0, skip_unasked=true)
+  t.run_as_host(16.0, skip_unasked=true)
+  t.run_as_host(16.0, skip_unasked=true)
+  debug_assert(t.at_rest(), "stopped scrolling overflow screen must settle cleanly at rest")
+  t.dispose()
+}
+
+test "single-shelf atlas overflow sets too_much and settles without infinite frame_body spin" {
+  hostapi::set_atlas_page_use(512)
+  let words = signals::signal("")
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.box(fn(b : view::View) {
+        let _ = b
+          .width(view::Live::Is(Some(1600.0)))
+          .words(view::Live::By(fn() { words.get() }), look=view::words_plain)
+      })
+    },
+    w=1800.0,
+    h=1800.0,
+    scale=2.0,
+  )
+  t.check_looks(false)
+  t.atlas_pages_most(1)
+  // On a 512x512 single-plot atlas, 2 glyphs of 300x300px leave ms=1, cs=0 and cannot both fit.
+  t.glyph_box(150.0, 150.0)
+  words.set(atlas_run(0x4E00, 2))
+  t.run_as_host(16.0, skip_unasked=true)
+  t.run_as_host(16.0, skip_unasked=true)
+  debug_assert(text_cache.too_much, "single-shelf overflow must set too_much=true")
+  debug_assert(t.at_rest(), "single-shelf overflow must settle without infinite frame_body spin")
+  t.record_host()
+  for _i in 0..<4 {
+    t.run_as_host(16.0, skip_unasked=true)
+  }
+  debug_assert(t.host_frames().length() == 0, "settled single-shelf overflow must schedule 0 extra frames")
+  hostapi::set_atlas_page_use(0)
+  reset_glyph_atlas()
+  t.dispose()
+}
+
+test "glyphs_held_drawn protects ride_kept hosted island in standalone subtree from same-frame eviction" {
+  let fill_words = signals::signal("")
+  let t = Tester::tree(
+    fn(root : view::View) {
+      // Place `extra` FIRST, then the hosted old-view island inside its own wrapper `box` AFTER `extra`.
+      // Because that wrapper subtree contains zero `view_blocks` entries (only `ride_kept`), `each_drawn_laid_or_past`
+      // would prune the entire wrapper subtree unless `draws` includes `ride_kept.contains(c.id)`.
+      let _ = root.box(fn(extra : view::View) {
+        let _ = extra
+          .width(view::Live::Is(Some(1600.0)))
+          .words(view::Live::By(fn() { fill_words.get() }), look=view::words_plain)
+      })
+      let _ = root.box(fn(wrap : view::View) {
+        let _ = old(wrap, fn(c : Ctx) {
+          c.text(atlas_run(0x4E00, 4)) |> ignore
+        })
+          .width(view::Live::Is(Some(400.0)))
+          .height(view::Live::Is(Some(200.0)))
+      })
+    },
+    w=1800.0,
+    h=1800.0,
+    scale=2.0,
+  )
+  t.check_looks(false)
+  t.atlas_pages_most(1)
+  // 1. Place the hosted island's 4 glyphs (200x200px each) into the atlas and paint enough unchanged frames
+  //    (varying only `fill_words`) so `ride_kept` caches the hosted island.
+  t.glyph_box(100.0, 100.0)
+  fill_words.set("a")
+  t.frame()
+  fill_words.set("b")
+  t.frame()
+  fill_words.set("c")
+  t.frame()
+  fill_words.set("d")
+  t.frame()
+  // Capture the atlas keys of the 4 hosted glyphs from `ride_kept`.
+  let island_keys : Array[Int] = []
+  for id in ride_kept.keys() {
+    match ride_kept.get(id) {
+      Option::Some(k) => {
+        for g in k.kept {
+          for entry in g {
+            island_keys.push(entry.0)
+          }
+        }
+      }
+      Option::None => ()
+    }
+  }
+  debug_assert(island_keys.length() >= 4, "hosted island must populate ride_kept with >= 4 glyphs, got \{island_keys.length()}")
+  // 2. On a paint_frame, fill all 64 slots of the single 2048x2048 page + overflow to trigger `before_full` ->
+  //    `glyphs_held_drawn()` and shelf eviction. Because the hosted island is drawn on this frame via `ride_kept`,
+  //    its glyphs MUST remain in `text_cache.glyphs` after this frame (never evicted same-frame!).
+  fill_words.set(atlas_run(0x5000, 70))
+  t.frame()
+  for key in island_keys {
+    debug_assert(
+      text_cache.glyphs.contains(key),
+      "ride_kept hosted island glyph key \{key} must not be evicted in the same frame it is drawn",
+    )
+  }
+  t.dispose()
+}

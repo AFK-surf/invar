@@ -3500,7 +3500,7 @@ fn glyphs_held_drawn() -> Unit {
   guard view_app.v is Some(tree) else { return }
   let sc = glyphs_held_sc.v
   tree.each_drawn_laid_or_past(fn(c, _x, _y, a, _s, _ux, _uy) {
-    if c.id.at == 0 || a <= 0.002 || c.hosted {
+    if c.id.at == 0 || a <= 0.002 {
       return false
     }
     match ride_kept.get(c.id) {
@@ -3512,12 +3512,15 @@ fn glyphs_held_drawn() -> Unit {
       }
       _ => ()
     }
+    if c.hosted {
+      return false
+    }
     match view_blocks.get(c.id) {
       Option::Some(b) => glyphs_still(b.kept, sc) |> ignore
       Option::None => ()
     }
     false
-  }, draws=fn(c) { view_blocks.contains(c.id) })
+  }, draws=fn(c) { view_blocks.contains(c.id) || ride_kept.contains(c.id) })
 }
 
 ///|
