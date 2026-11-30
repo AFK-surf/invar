@@ -1,0 +1,91 @@
+// Regression tests for `paint::Glass::ground` (`ground_only`):
+// - Draws as an opaque solid rect (kind 0) on every glass material (Liquid, Frosted, Solid) with zero kind 5/6 glass.
+// - Pauses adaptive ink inside enclosing adaptive liquid glass when `strength > 0.001` (both tree view_host and legacy Ctx).
+// - Does NOT pause adaptive ink when `strength == 0.0` (nothing drawn).
+
+import "paint"
+import "view"
+
+test "Glass::ground in adaptive liquid glass pauses adaptive ink when drawn and leaves it active at strength 0" {
+  let t = Tester::tree(fn(root : view::View) {
+    let _ = root.box(fn(gl : view::View) {
+      let _ = gl
+        .width(view::Live::Is(Some(160.0)))
+        .height(view::Live::Is(Some(44.0)))
+        .radius(view::Live::Is(22.0))
+        .glass(view::Live::Is(Some(paint::Glass::liquid(adaptive=true))))
+      let _ = gl.box(fn(lbl : view::View) { let _ = lbl.words(view::Live::Is("Hi")) })
+      let _ = gl.box(fn(bub : view::View) {
+        let _ = bub
+          .width(view::Live::Is(Some(60.0)))
+          .height(view::Live::Is(Some(32.0)))
+          .radius(view::Live::Is(16.0))
+          .glass(view::Live::Is(Some(paint::Glass::ground(solid=0xEAE8E4FFL))))
+        let _ = bub.box(fn(w : view::View) { let _ = w.words(view::Live::Is("Go")) })
+      })
+    })
+  })
+  t.draw()
+  // "Hi": 2 adaptive glyphs; "Go" on the opaque Glass::ground: plain
+  debug_assert(t.adaptive_glyphs() == 2, "expected 2 adaptive glyphs when Glass::ground is drawn, got \{t.adaptive_glyphs()}")
+  debug_assert(t.drawn_glass().length() == 1, "expected 1 drawn glass instance (outer only), got \{t.drawn_glass().length()}")
+  t.dispose()
+
+  // At strength 0.0, Glass::ground is not drawn and must NOT pause enclosing adaptive ink.
+  let t0 = Tester::tree(fn(root : view::View) {
+    let _ = root.box(fn(gl : view::View) {
+      let _ = gl
+        .width(view::Live::Is(Some(160.0)))
+        .height(view::Live::Is(Some(44.0)))
+        .radius(view::Live::Is(22.0))
+        .glass(view::Live::Is(Some(paint::Glass::liquid(adaptive=true))))
+      let _ = gl.box(fn(lbl : view::View) { let _ = lbl.words(view::Live::Is("Hi")) })
+      let _ = gl.box(fn(bub : view::View) {
+        let _ = bub
+          .width(view::Live::Is(Some(60.0)))
+          .height(view::Live::Is(Some(32.0)))
+          .radius(view::Live::Is(16.0))
+          .glass(view::Live::Is(Some(paint::Glass::ground(solid=0xEAE8E4FFL, strength=0.0))))
+        let _ = bub.box(fn(w : view::View) { let _ = w.words(view::Live::Is("Go")) })
+      })
+    })
+  })
+  t0.draw()
+  debug_assert(t0.adaptive_glyphs() == 4, "expected 4 adaptive glyphs when Glass::ground strength == 0.0, got \{t0.adaptive_glyphs()}")
+  debug_assert(t0.drawn_glass().length() == 1, "expected 1 drawn glass instance at strength 0.0, got \{t0.drawn_glass().length()}")
+  t0.dispose()
+}
+
+test "legacy Ctx paint_glass and paint_node draw Glass::ground as opaque rect and pause adaptive ink" {
+  let t = Tester::new(fn(c : Ctx) {
+    let _ = c.box(w=Size::Px(160.0), h=Size::Px(80.0), radius=22.0, glass=paint::Glass::liquid(adaptive=true), fn() {
+      let _ = c.text("Hi")
+      let _ = c.box(w=Size::Px(60.0), h=Size::Px(32.0), radius=16.0, glass=paint::Glass::ground(solid=0xEAE8E4FFL, tail=1), fn() {
+        let _ = c.text("Go")
+      })
+    })
+  })
+  t.draw()
+  debug_assert(t.adaptive_glyphs() == 2, "legacy Ctx: expected 2 adaptive glyphs, got \{t.adaptive_glyphs()}")
+  debug_assert(t.drawn_glass().length() == 1, "legacy Ctx: expected 1 glass instance, got \{t.drawn_glass().length()}")
+  let mut tailed_solid = 0
+  for a in t.drawn_instances() {
+    if a.length() > 23 && a[5] == 0.0 && a[21] == 0.0 && a[22] == 0.0 && a[23] == -1.0 {
+      tailed_solid = tailed_solid + 1
+    }
+  }
+  debug_assert(tailed_solid == 1, "legacy Ctx: expected 1 tailed solid rect from Glass::ground, got \{tailed_solid}")
+  t.dispose()
+
+  let t0 = Tester::new(fn(c : Ctx) {
+    let _ = c.box(w=Size::Px(160.0), h=Size::Px(80.0), radius=22.0, glass=paint::Glass::liquid(adaptive=true), fn() {
+      let _ = c.text("Hi")
+      let _ = c.box(w=Size::Px(60.0), h=Size::Px(32.0), radius=16.0, glass=paint::Glass::ground(solid=0xEAE8E4FFL, strength=0.0, tail=1), fn() {
+        let _ = c.text("Go")
+      })
+    })
+  })
+  t0.draw()
+  debug_assert(t0.adaptive_glyphs() == 4, "legacy Ctx strength 0.0: expected 4 adaptive glyphs, got \{t0.adaptive_glyphs()}")
+  t0.dispose()
+}

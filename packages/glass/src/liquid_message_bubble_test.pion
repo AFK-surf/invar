@@ -1,5 +1,5 @@
 // Unit tests for `liquid_message_bubble_glass`, `liquid_message_bubble_corners`,
-// `liquid_neutral_bubble_glass`, `liquid_neutral_bubble_decorate`, and `liquid_message_bubble_node`:
+// `neutral_bubble_glass`, `neutral_bubble_decorate`, and `liquid_message_bubble_node`:
 // - Tail slot 23 packing (-1.0 trailing right, -2.0 leading left, 0.0 tailless)
 // - Single-layer liquid glass (no nested glass-on-glass)
 // - INVAR_GLASS=solid degradation preserves tail slot 23 on kind == 0 solid rect with zero kind == 6 glass
@@ -39,24 +39,22 @@ test "liquid_message_bubble_glass sets tail polarity and optical parameters" {
   set_dark(None)
 }
 
-test "liquid_neutral_bubble_glass uses deterministic non-adaptive neutral tint in light and dark" {
+test "neutral_bubble_glass is an opaque neutral ground with its tail in light and dark" {
   set_dark(Some(false))
-  let light_out = liquid_neutral_bubble_glass(outgoing=true, tail=true)
-  check_eq_b(light_out.liquid, true, "light neutral liquid")
-  check_eq_b(light_out.adaptive, false, "light neutral adaptive")
+  let light_out = neutral_bubble_glass(outgoing=true, tail=true)
+  check_eq_b(light_out.ground_only, true, "light neutral ground_only")
+  check_eq_b(light_out.liquid, false, "light neutral liquid")
   check_eq_i(light_out.tail, 1, "light neutral tail")
-  check_eq_i64(light_out.tint, 0xDFDEDAD0L, "light neutral tint")
   check_eq_i64(light_out.solid, 0xEAE8E4FFL, "light neutral solid")
-  check_eq_i(liquid_neutral_bubble_glass(outgoing=true, tail=false).tail, 0, "light neutral no-tail")
-  check_eq_i(liquid_neutral_bubble_glass(outgoing=false, tail=true).tail, -1, "light neutral incoming tail")
+  check_eq_i(neutral_bubble_glass(outgoing=true, tail=false).tail, 0, "light neutral no-tail")
+  check_eq_i(neutral_bubble_glass(outgoing=false, tail=true).tail, -1, "light neutral incoming tail")
 
   set_dark(Some(true))
-  let dark_out = liquid_neutral_bubble_glass(outgoing=true, tail=true)
-  check_eq_b(dark_out.liquid, true, "dark neutral liquid")
-  check_eq_b(dark_out.adaptive, false, "dark neutral adaptive")
+  let dark_out = neutral_bubble_glass(outgoing=true, tail=true)
+  check_eq_b(dark_out.ground_only, true, "dark neutral ground_only")
+  check_eq_b(dark_out.liquid, false, "dark neutral liquid")
   check_eq_i(dark_out.tail, 1, "dark neutral tail")
-  check_eq_i64(dark_out.tint, 0x2E2F34C8L, "dark neutral tint")
-  check_eq_i64(dark_out.solid, 0x2D2E32FFL, "dark neutral solid")
+  check_eq_i64(dark_out.solid, 0x292A2EFFL, "dark neutral solid")
   set_dark(None)
 }
 
@@ -137,42 +135,55 @@ test "liquid_message_bubble_node packs slot 23 tail markers in liquid mode, fros
   check_eq_i(solid_audit.length(), 0, "solid mode audit clean")
 }
 
-test "liquid_neutral_bubble_glass in Frosted mode emits borderless kind==5 with tail and zero frosted_ring" {
-  let t = glass_test_case(false, false, fn(page : view::View) {
-    let _ = page.box(fn(b : view::View) {
-      let _ = b
-        .radius(view::Live::Is(18.0))
-        .glass(view::Live::By(fn() { Some(liquid_neutral_bubble_glass(outgoing=true, tail=true)) }))
-        .box(fn(w : view::View) { let _ = w.words(view::Live::Is("Neutral frosted tail"), look=words_at(16.0)).ink(view::Live::Is(0x1D1F21FFL)) })
+test "neutral_bubble_glass draws one tailed opaque rect and no glass on every glass material" {
+  let materials : Array[(String, ui::GlassMaterial)] = [
+    ("liquid", ui::GlassMaterial::Liquid),
+    ("frosted", ui::GlassMaterial::Frosted),
+    ("solid", ui::GlassMaterial::Solid),
+  ]
+  for named in materials {
+    let (name, material) = named
+    let t = glass_test_case(false, false, fn(page : view::View) {
+      let _ = page.box(fn(b : view::View) {
+        let _ = b
+          .radius(view::Live::Is(18.0))
+          .glass(view::Live::By(fn() { Some(neutral_bubble_glass(outgoing=true, tail=true)) }))
+          .box(fn(w : view::View) { let _ = w.words(view::Live::Is("Neutral tail"), look=words_at(16.0)).ink(view::Live::Is(0x1D1F21FFL)) })
+      })
     })
-  })
-  ui::set_glass_material(ui::GlassMaterial::Frosted)
-  t.run_for(glass_test_settle_ms)
-  let insts = t.drawn_instances()
-  let audit = t.audit()
-  ui::set_glass_material(ui::GlassMaterial::Liquid)
-  set_dark(None)
-  let mut frosted_tails = 0
-  let mut rings = 0
-  for a in insts {
-    if a.length() > 23 && a[5] == 5.0 && a[21] == 0.0 && a[22] == 0.0 && a[23] == -1.0 {
-      frosted_tails += 1
+    ui::set_glass_material(material)
+    t.run_for(glass_test_settle_ms)
+    let insts = t.drawn_instances()
+    let audit = t.audit()
+    ui::set_glass_material(ui::GlassMaterial::Liquid)
+    set_dark(None)
+    let mut glass_insts = 0
+    let mut tails = 0
+    let mut rings = 0
+    for a in insts {
+      if a.length() > 5 && (a[5] == 5.0 || a[5] == 6.0) {
+        glass_insts += 1
+      }
+      if a.length() > 23 && a[5] == 0.0 && a[4] == 18.0 && a[21] == 0.0 && a[22] == 0.0 && a[23] == -1.0 {
+        tails += 1
+      }
+      if a.length() > 6 && a[5] == 0.0 && a[6] == 0.5 {
+        rings += 1
+      }
     }
-    if a.length() > 6 && a[5] == 0.0 && a[6] == 0.5 {
-      rings += 1
-    }
+    check_eq_i(glass_insts, 0, name + ": neutral bubble must emit no kind 5/6 glass")
+    check_eq_i(tails, 1, name + ": neutral bubble must emit 1 tailed kind==0 rect")
+    check_eq_i(rings, 0, name + ": neutral bubble must emit no frosted ring")
+    check_eq_i(audit.length(), 0, name + ": neutral bubble audit clean")
   }
-  check_eq_i(frosted_tails, 1, "neutral bubble in Frosted mode must emit 1 tailed kind==5 instance")
-  check_eq_i(rings, 0, "neutral bubble in Frosted mode must emit zero frosted_ring borders")
-  check_eq_i(audit.length(), 0, "neutral frosted audit clean")
 }
 
-test "liquid_neutral_bubble_decorate under bones suppresses live glass and emits bone solid rect" {
+test "neutral_bubble_decorate under bones suppresses live glass and emits bone solid rect" {
   let t = glass_test_case(false, false, fn(page : view::View) {
     let _ = page.box(fn(host : view::View) {
       let _ = host.bones(view::Live::Is(0xCCCCCCFFL))
       let _ = host.box(fn(b : view::View) {
-        let _ = liquid_neutral_bubble_decorate(b, outgoing=true, fn() { true }, sharing=true)
+        let _ = neutral_bubble_decorate(b, outgoing=true, fn() { true })
         let _ = b.box(fn(w : view::View) { let _ = w.words(view::Live::Is("Loading placeholder"), look=words_at(16.0)).ink(view::Live::Is(0x1D1F21FFL)) })
       })
     })
