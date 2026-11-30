@@ -196,22 +196,51 @@ fn Tree::holds_node_at(self : Tree, root : Int, k : Int) -> Bool {
 }
 
 ///|
-/// The latest moment a way in or out set out at by `now` in node `at` or anything it holds (-1e9 none).
-fn Tree::come_set_out_in(self : Tree, at : Int, now : Double) -> Double {
-  guard at >= 0 && at < self.nodes.length() && self.nodes[at].live else { return -1.0e9 }
+// INVAR-EXT: memoized come_set_out_in (with subtree `left` flag) backed by PerfAux epoch cache
+fn Tree::come_set_out_in_cached(self : Tree, aux : PerfAux, ep : Int, at : Int, now : Double) -> (Double, Bool) {
+  guard at >= 0 && at < self.nodes.length() && self.nodes[at].live else { return (-1.0e9, false) }
+  if at < aux.come_set_out_seen.length() && aux.come_set_out_seen[at] == ep {
+    return (aux.come_set_out_val[at], aux.come_set_out_left[at])
+  }
   let n = self.nodes[at]
   let ca = n.flex.style.come_at
+  if ca == ca && ca > now {
+    aux.come_set_out_has_future = true
+  }
   let mut out = if ca == ca && ca <= now { ca } else { -1.0e9 }
-  if n.left_at >= 0.0 && n.left_at <= now && n.left_at > out {
-    out = n.left_at
+  let mut left = false
+  if n.left_at >= 0.0 {
+    if n.left_at > now {
+      aux.come_set_out_has_future = true
+    } else {
+      left = true
+      if n.left_at > out {
+        out = n.left_at
+      }
+    }
   }
   for k in n.kids {
-    let c = self.come_set_out_in(k, now)
+    let (c, kl) = self.come_set_out_in_cached(aux, ep, k, now)
     if c > out {
       out = c
     }
+    if kl {
+      left = true
+    }
   }
-  out
+  ensure_cso_slot(aux.come_set_out_seen, aux.come_set_out_val, aux.come_set_out_left, at)
+  { aux.come_set_out_seen[at] = ep }
+  { aux.come_set_out_val[at] = out }
+  { aux.come_set_out_left[at] = left }
+  (out, left)
+}
+
+///|
+/// The latest moment a way in or out set out at by `now` in node `at` or anything it holds (-1e9 none).
+// INVAR-EXT: delegate to PerfAux-cached come_set_out_in_cached
+fn Tree::come_set_out_in(self : Tree, at : Int, now : Double) -> Double {
+  let (aux, ep) = self.come_set_out_prepare(now)
+  self.come_set_out_in_cached(aux, ep, at, now).0
 }
 
 ///|
@@ -226,6 +255,8 @@ pub fn Tree::rows_steady_seen(self : Tree, before : Double, now : Double, period
   let row_ks = mbt_compat::ordered_map_keys_iter(self.rows_named).to_array()
   row_ks.sort()
   let out : Array[TreeListSteady] = []
+  // INVAR-EXT: prepare PerfAux come_set_out cache once across all lists in rows_steady_seen
+  let mut cso_aux : Option[(PerfAux, Int)] = Option::None
   for let mut ai = 0; ai < ats.length(); ai = ai + 1 {
     let at = ats[ai]
 
@@ -260,28 +291,18 @@ pub fn Tree::rows_steady_seen(self : Tree, before : Double, now : Double, period
         break
       }
     }
-    let mut set_out = s.keys_at
-    let mut left = false
-    let stack = [at]
-    while stack.length() > 0 {
-      let cur = mbt_compat::opt_unwrap(stack.pop())
-      guard cur >= 0 && cur < self.nodes.length() else { continue }
-      let m = self.nodes[cur]
-      guard m.live else { continue }
-      let ca = m.flex.style.come_at
-      if ca == ca && ca <= now && ca > set_out {
-        set_out = ca
-      }
-      if m.left_at >= 0.0 && m.left_at <= now {
-        left = true
-        if m.left_at > set_out {
-          set_out = m.left_at
-        }
-      }
-      for kid in m.kids {
-        stack.push(kid)
+    // INVAR-EXT: reuse PerfAux come_set_out_in cache for both the list's own subtree and ancestor siblings
+    let (aux, ep) = match cso_aux {
+      Some(pair) => pair
+      Option::None => {
+        let pair = self.come_set_out_prepare(now)
+        cso_aux = Some(pair)
+        pair
       }
     }
+    let (in_set_out, left_val) = self.come_set_out_in_cached(aux, ep, at, now)
+    let mut set_out = if in_set_out > s.keys_at { in_set_out } else { s.keys_at }
+    let mut left = left_val
     // (and what set out beside it, or beside what holds it, in that column: a way there that moves the list or what it
     // shows (a part over it opening, the list held at its foot shrinking with it) sets its rows out too, as
     // Tree::on_way_at reads a way beside a node)
@@ -289,11 +310,14 @@ pub fn Tree::rows_steady_seen(self : Tree, before : Double, now : Double, period
     while q >= 0 && q < self.nodes.length() {
       let p = self.nodes[q].parent
       if p >= 0 && p < self.nodes.length() {
-        for kid in self.nodes[p].kids {
-          if kid != q {
-            let c = self.come_set_out_in(kid, now)
-            if c > set_out {
-              set_out = c
+        let pkids = self.nodes[p].kids
+        if pkids.length() > 1 {
+          for kid in pkids {
+            if kid != q {
+              let (c, _) = self.come_set_out_in_cached(aux, ep, kid, now)
+              if c > set_out {
+                set_out = c
+              }
             }
           }
         }

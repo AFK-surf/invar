@@ -299,6 +299,8 @@ pub fn View::beside(self : View, anchor : NodeId, side? : Side, along? : Along, 
   // (out of its holder's flow, as big as what it holds: where it is, its anchor's say)
   let st = n.flex.style
   st.position = .Absolute
+  // INVAR-EXT: invalidate comes_end_flow cache on position change
+  self.tree.comes_invalidate()
   st.set_inset_left(.Pt(0.0))
   st.set_inset_top(.Pt(0.0))
   st.set_inset_right(.Auto)

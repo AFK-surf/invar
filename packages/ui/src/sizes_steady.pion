@@ -1087,7 +1087,11 @@ fn Ctx::sizes_faults(self : Ctx, now : Double, period : Double) -> Array[(Bool, 
 /// The rule held on the frame just drawn: a fault not found before by this Tester, past its file's bar, fails the test
 /// at once, with what and where.
 fn Tester::hold_sizes_steady(self : Tester) -> Unit {
-  let faults = g().sizes_faults(self.fake.time, self.motion_period())
+  self.report_sizes_steady(g().sizes_faults(self.fake.time, self.motion_period()))
+}
+
+///|
+fn Tester::report_sizes_steady(self : Tester, faults : Array[(Bool, String)]) -> Unit {
   if !sizes_steady.held {
     return
   }

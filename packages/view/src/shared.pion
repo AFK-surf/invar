@@ -2064,6 +2064,8 @@ fn Tree::paired(self : Tree, d : Departure, to : NodeId, leads : Array[(Flight, 
   if d.leaving && !held_go.contains(d.held) {
     let h = self.nodes[held]
     h.left_at = -1.0
+    // INVAR-EXT: invalidate come_set_out_in cache on left_at reset
+    self.comes_invalidate()
     h.back_at = -1.0
     told_going(h)
     mbt_compat::arr_retain(self.timeline, fn(e) {
@@ -3353,6 +3355,8 @@ fn Tree::feet_carried(self : Tree, slot : Int, cause : Double, way : (Double, (D
       }
       Option::None => st.come_ends = st.come_at + way.0
     }
+    // INVAR-EXT: invalidate comes_end_flow cache on come_ends update
+    self.comes_invalidate()
     // (done at its end as it is now, sooner or later than the Move it was said on)
     if st.come_ends == st.come_ends {
       let v = self.handle(at)
@@ -3385,6 +3389,8 @@ fn Tree::lead_way(self : Tree, at : Int, way : (Double, (Double) -> Double)) -> 
       st.come_ends = st.come_at + way.0
     }
   }
+  // INVAR-EXT: invalidate comes_end_flow cache on lead_way come_ends update
+  self.comes_invalidate()
   self.marked()
 }
 

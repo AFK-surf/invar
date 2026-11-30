@@ -37,6 +37,31 @@ struct PerfAux {
   ox_unplaced_val : Array[Double]
   ox_placed_epoch : Array[Int]
   ox_placed_val : Array[Double]
+  // INVAR-EXT: O(1) amortized caches for reused_root, comes_end_flow, and come_set_out_in
+  is_reused_slot : Array[Bool]
+  mut reused_root_epoch : Int
+  reused_root_seen : Array[Int]
+  reused_root_val : Array[Int]
+  reused_epoch_val : Array[Int]
+  reused_root_path : Array[Int]
+  mut comes_rev : Int
+  mut comes_flow_rev : Int
+  mut comes_flow_places_rev : Int
+  mut comes_flow_draws_rev : Int
+  mut comes_flow_draws_any_rev : Int
+  mut comes_flow_flex_gen : Int
+  mut comes_flow_epoch : Int
+  comes_flow_seen : Array[Int]
+  comes_flow_val : Array[Double]
+  mut come_set_out_rev : Int
+  mut come_set_out_places_rev : Int
+  mut come_set_out_draws_any_rev : Int
+  mut come_set_out_epoch : Int
+  mut come_set_out_time : Double
+  mut come_set_out_has_future : Bool
+  come_set_out_seen : Array[Int]
+  come_set_out_val : Array[Double]
+  come_set_out_left : Array[Bool]
 }
 
 ///|
@@ -98,6 +123,30 @@ fn Tree::perf_aux(self : Tree) -> PerfAux {
         ox_unplaced_val: [],
         ox_placed_epoch: [],
         ox_placed_val: [],
+        is_reused_slot: [],
+        reused_root_epoch: 1,
+        reused_root_seen: [],
+        reused_root_val: [],
+        reused_epoch_val: [],
+        reused_root_path: [],
+        comes_rev: 1,
+        comes_flow_rev: 0,
+        comes_flow_places_rev: -1,
+        comes_flow_draws_rev: -1,
+        comes_flow_draws_any_rev: -1,
+        comes_flow_flex_gen: -1,
+        comes_flow_epoch: 1,
+        comes_flow_seen: [],
+        comes_flow_val: [],
+        come_set_out_rev: 0,
+        come_set_out_places_rev: -1,
+        come_set_out_draws_any_rev: -1,
+        come_set_out_epoch: 1,
+        come_set_out_time: 0.0,
+        come_set_out_has_future: false,
+        come_set_out_seen: [],
+        come_set_out_val: [],
+        come_set_out_left: [],
       }
       let pair = (self.phys_id, aux)
       tree_perf_auxs.v.push(pair)
@@ -131,6 +180,16 @@ fn Tree::perf_aux_clear(self : Tree) -> Unit {
     aux.ox_unplaced_val.clear()
     aux.ox_placed_epoch.clear()
     aux.ox_placed_val.clear()
+    aux.is_reused_slot.clear()
+    aux.reused_root_seen.clear()
+    aux.reused_root_val.clear()
+    aux.reused_epoch_val.clear()
+    aux.reused_root_path.clear()
+    aux.comes_flow_seen.clear()
+    aux.comes_flow_val.clear()
+    aux.come_set_out_seen.clear()
+    aux.come_set_out_val.clear()
+    aux.come_set_out_left.clear()
     { let __mbt_r = tree_perf_auxs; __mbt_r.v = (if arr.is_empty() { [] } else { arr.copy() }) }
   }
 }
@@ -148,6 +207,102 @@ fn ensure_ox_slot(epochs : Array[Int], vals : Array[Double], idx : Int) -> Unit 
     epochs.push(0)
     vals.push(0.0)
   }
+}
+
+///|
+// INVAR-EXT: slot helpers and invalidation/prepare hooks for reused_root, comes_end_flow, and come_set_out_in
+fn ensure_bool_slot(arr : Array[Bool], idx : Int) -> Unit {
+  while arr.length() <= idx {
+    arr.push(false)
+  }
+}
+
+///|
+fn ensure_reused_slot(epochs : Array[Int], roots : Array[Int], slot_epochs : Array[Int], idx : Int) -> Unit {
+  while epochs.length() <= idx {
+    epochs.push(0)
+    roots.push(-1)
+    slot_epochs.push(0)
+  }
+}
+
+///|
+fn ensure_cso_slot(epochs : Array[Int], vals : Array[Double], lefts : Array[Bool], idx : Int) -> Unit {
+  while epochs.length() <= idx {
+    epochs.push(0)
+    vals.push(0.0)
+    lefts.push(false)
+  }
+}
+
+///|
+fn Tree::reused_root_invalidate(self : Tree) -> Unit {
+  match self.perf_aux_opt() {
+    Some(aux) => aux.reused_root_epoch = next_epoch(aux.reused_root_epoch, aux.reused_root_seen)
+    Option::None => ()
+  }
+}
+
+///|
+fn Tree::reused_slot_mark(self : Tree, at : Int, on : Bool) -> Unit {
+  let aux = self.perf_aux()
+  ensure_bool_slot(aux.is_reused_slot, at)
+  { aux.is_reused_slot[at] = on }
+  aux.reused_root_epoch = next_epoch(aux.reused_root_epoch, aux.reused_root_seen)
+}
+
+///|
+fn Tree::comes_invalidate(self : Tree) -> Unit {
+  match self.perf_aux_opt() {
+    Some(aux) => aux.comes_rev = aux.comes_rev + 1
+    Option::None => ()
+  }
+}
+
+///|
+fn Tree::comes_flow_prepare(self : Tree) -> (PerfAux, Int) {
+  let aux = self.perf_aux()
+  let flex_gen = flex::computes()
+  if aux.comes_flow_rev != aux.comes_rev ||
+  aux.comes_flow_places_rev != self.places_rev ||
+  aux.comes_flow_draws_rev != self.draws_rev ||
+  aux.comes_flow_draws_any_rev != self.draws_any_rev ||
+  aux.comes_flow_flex_gen != flex_gen {
+    aux.comes_flow_epoch = next_epoch(aux.comes_flow_epoch, aux.comes_flow_seen)
+    aux.comes_flow_rev = aux.comes_rev
+    aux.comes_flow_places_rev = self.places_rev
+    aux.comes_flow_draws_rev = self.draws_rev
+    aux.comes_flow_draws_any_rev = self.draws_any_rev
+    aux.comes_flow_flex_gen = flex_gen
+  }
+  (aux, aux.comes_flow_epoch)
+}
+
+///|
+fn Tree::come_set_out_prepare(self : Tree, now : Double) -> (PerfAux, Int) {
+  let aux = self.perf_aux()
+  let structural_dirty = aux.come_set_out_rev != aux.comes_rev ||
+    aux.come_set_out_places_rev != self.places_rev ||
+    aux.come_set_out_draws_any_rev != self.draws_any_rev
+  let time_dirty = if structural_dirty {
+    true
+  } else if now == aux.come_set_out_time {
+    false
+  } else if now > aux.come_set_out_time && !aux.come_set_out_has_future {
+    aux.come_set_out_time = now
+    false
+  } else {
+    true
+  }
+  if structural_dirty || time_dirty {
+    aux.come_set_out_epoch = next_epoch(aux.come_set_out_epoch, aux.come_set_out_seen)
+    aux.come_set_out_rev = aux.comes_rev
+    aux.come_set_out_places_rev = self.places_rev
+    aux.come_set_out_draws_any_rev = self.draws_any_rev
+    aux.come_set_out_time = now
+    aux.come_set_out_has_future = false
+  }
+  (aux, aux.come_set_out_epoch)
 }
 
 ///|
@@ -211,6 +366,7 @@ fn Tree::layout_marks_invalidate(self : Tree) -> Unit {
     Some(aux) => {
       aux.layout_mark_epoch = next_epoch(aux.layout_mark_epoch, aux.layout_mark_seen)
       aux.ox_rev = aux.ox_rev + 1
+      aux.comes_rev = aux.comes_rev + 1
     }
     Option::None => ()
   }
@@ -223,6 +379,7 @@ fn Tree::alone_marks_invalidate(self : Tree) -> Unit {
       aux.alone_epoch = next_epoch(aux.alone_epoch, aux.alone_queued_epoch)
       aux.layout_mark_epoch = next_epoch(aux.layout_mark_epoch, aux.layout_mark_seen)
       aux.ox_rev = aux.ox_rev + 1
+      aux.comes_rev = aux.comes_rev + 1
     }
     Option::None => ()
   }
@@ -242,7 +399,9 @@ fn Tree::reparent_invalidate(self : Tree) -> Unit {
     Some(aux) => {
       aux.layout_mark_epoch = next_epoch(aux.layout_mark_epoch, aux.layout_mark_seen)
       aux.kids_seek_epoch = next_epoch(aux.kids_seek_epoch, aux.kids_seek_seen)
+      aux.reused_root_epoch = next_epoch(aux.reused_root_epoch, aux.reused_root_seen)
       aux.ox_rev = aux.ox_rev + 1
+      aux.comes_rev = aux.comes_rev + 1
     }
     Option::None => ()
   }
@@ -261,7 +420,15 @@ fn Tree::perf_slot_recycled(self : Tree, at : Int) -> Unit {
       if at < aux.kids_seek_seen.length() {
         { aux.kids_seek_seen[at] = 0 }
       }
+      if at < aux.is_reused_slot.length() {
+        { aux.is_reused_slot[at] = false }
+      }
+      if at < aux.reused_root_seen.length() {
+        { aux.reused_root_seen[at] = 0 }
+      }
+      aux.reused_root_epoch = next_epoch(aux.reused_root_epoch, aux.reused_root_seen)
       aux.ox_rev = aux.ox_rev + 1
+      aux.comes_rev = aux.comes_rev + 1
     }
     Option::None => ()
   }

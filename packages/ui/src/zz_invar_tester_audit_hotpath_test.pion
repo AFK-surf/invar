@@ -1,0 +1,197 @@
+// Regression tests for Tester audit hot-path optimizations:
+// 1. gaps_words zero-Drawn-alloc parity against tree.drawn() + view_words_found
+// 2. gaps_steady_faults sorted nearest-below tie-breaking parity
+// 3. Tester::audit() exact line-for-line parity with standalone audit calls (including facts=true vs facts=false)
+// 4. with_tree_nodes_then_ground_drawn parity with separate ground_drawn=false and ground_drawn=true passes
+
+import "mbt_compat"
+import "signals"
+import "view"
+
+test "gaps_words via each_drawn_scaled matches reference tree.drawn() walk exactly" {
+  let fld = Field::new()
+  let t = Tester::tree(fn(root : view::View) {
+    let _ = root.padding(view::Live::Is((12.0, 12.0, 12.0, 12.0)))
+    let _ = root.box(fn(a : view::View) {
+      let _ = a.words(view::Live::Is("Alpha heading"), ink=0x111111FFL, look=view::words_plain)
+    })
+    let _ = root.box(fn(b : view::View) {
+      let _ = b.words(view::Live::Is("Line one\nLine two"), ink=0x222222FFL, look=view::words_plain)
+    })
+    let _ = root.box(fn(fbox : view::View) {
+      let _ = fbox.width(view::Live::Is(Some(240.0)))
+      let _ = field(fbox, fld, placeholder="Search items")
+    })
+    let _ = root.box(fn(bone : view::View) {
+      let _ = bone.bones(view::Live::Is(0xCCCCCCFFL)).words(view::Live::Is("Skeleton hidden"), ink=0x111111FFL, look=view::words_plain)
+    })
+  }, w=400.0, h=300.0)
+  t.frame(ms=16.0)
+
+  let fast = t.gaps_words()
+  let tree = match view_tree() {
+    Some(tr) => tr
+    Option::None => panic("expected view_tree")
+  }
+  let has_particles = tree.has_particle_flights()
+  let expected : Array[(String, Double, Double, Double, Double, Double, Option[view::NodeId])] = []
+  for d in tree.drawn() {
+    let words = view_words_found(d)
+    if words != "" && d.bones == 0L {
+      if has_particles && tree.in_particle_flight(d.id) {
+        continue
+      }
+      let alpha = match tree_fields.get(d.id) {
+        Some(tf) =>
+        if tf.st.text != "" || tf.st.marked != "" {
+          0.0
+        } else {
+          let ph = match tf.view.lent(tree_field_colors_lent) {
+            Some(f) => {
+              let (_, hint, _) = signals::untracked(f)
+              if hint == tf.st.ph_color { tf.st.ph_shown() } else { hint }
+            }
+            Option::None => tf.st.ph_shown()
+          }
+          d.alpha * (ph & 0xFFL).to_double() / 255.0
+        }
+        Option::None => d.alpha
+      }
+      if tree.reads_out(d.id) {
+        expected.push((words, d.x, d.y, d.w, d.h, alpha, Some(d.id)))
+      }
+    }
+  }
+  debug_assert(fast.length() == expected.length(), "gaps_words length mismatch: \{fast.length()} vs \{expected.length()}")
+  for i in 0..<fast.length() {
+    let a = fast[i]
+    let b = expected[i]
+    debug_assert(a.0 == b.0, "gaps_words[\{i}] text mismatch: \{a.0} vs \{b.0}")
+    debug_assert((a.1 - b.1).abs() < 1.0e-9 && (a.2 - b.2).abs() < 1.0e-9, "gaps_words[\{i}] pos mismatch")
+    debug_assert((a.3 - b.3).abs() < 1.0e-9 && (a.4 - b.4).abs() < 1.0e-9, "gaps_words[\{i}] size mismatch")
+    debug_assert((a.5 - b.5).abs() < 1.0e-9, "gaps_words[\{i}] alpha mismatch")
+    debug_assert(a.6 == b.6, "gaps_words[\{i}] id mismatch")
+  }
+  t.dispose()
+}
+
+test "gaps_steady sorted nearest-below preserves earliest-index tie-breaking on equal y" {
+  let y_top = signals::signal(20.0)
+  let y_tie1 = signals::signal(60.0)
+  let y_tie2 = signals::signal(60.0)
+  let t = Tester::tree(fn(root : view::View) {
+    let _ = root.box(fn(a : view::View) {
+      let _ = a
+        .over(view::Live::Is(true), from_top=true)
+        .offset(view::Live::By(fn() { (20.0, y_top.get()) }))
+        .width(view::Live::Is(Some(200.0)))
+        .height(view::Live::Is(Some(20.0)))
+        .words(view::Live::Is("Top anchor"), ink=0x111111FFL, look=view::words_plain)
+    })
+    let _ = root.box(fn(b1 : view::View) {
+      let _ = b1
+        .over(view::Live::Is(true), from_top=true)
+        .offset(view::Live::By(fn() { (20.0, y_tie1.get()) }))
+        .width(view::Live::Is(Some(90.0)))
+        .height(view::Live::Is(Some(20.0)))
+        .words(view::Live::Is("First tied"), ink=0x111111FFL, look=view::words_plain)
+    })
+    let _ = root.box(fn(b2 : view::View) {
+      let _ = b2
+        .over(view::Live::Is(true), from_top=true)
+        .offset(view::Live::By(fn() { (120.0, y_tie2.get()) }))
+        .width(view::Live::Is(Some(90.0)))
+        .height(view::Live::Is(Some(20.0)))
+        .words(view::Live::Is("Second tied"), ink=0x111111FFL, look=view::words_plain)
+    })
+  }, w=400.0, h=300.0, corners_held=false)
+  t.frame(ms=16.0)
+  t.frame(ms=16.0)
+  let _ = t.gaps_steady_faults(32.0, 16.0)
+  debug_assert(gaps_steady.ways.contains("Top anchor\u{1}First tied"), "must pair Top anchor with earliest-index First tied")
+  debug_assert(!gaps_steady.ways.contains("Top anchor\u{1}Second tied"), "must not pair Top anchor with later-index Second tied")
+  t.dispose()
+}
+
+test "Tester::audit() matches standalone audit calls verbatim including facts=true vs facts=false and ground_drawn" {
+  let fld = Field::new()
+  let s = view::Scroll::new()
+  let keys = signals::signal([0, 1, 2, 3, 4])
+  let t = Tester::tree(fn(root : view::View) {
+    let _ = root.padding(view::Live::Is((12.0, 12.0, 12.0, 12.0))).ground(view::Live::Is(0xF5F5F7FFL))
+    // Faded parent with alpha=0.005 (tests that facts=false composed alpha is not conflated with facts=true relative alpha)
+    let _ = root.box(fn(faded : view::View) {
+      let _ = faded.alpha(view::Live::Is(0.005)).ground(view::Live::Is(0xFFFFFFFFL)).radius(view::Live::Is(12.0))
+      let _ = faded.box(fn(inner : view::View) {
+        let _ = inner.ground(view::Live::Is(0xEEEEEEFFL)).radius(view::Live::Is(2.0)).width(view::Live::Is(Some(40.0))).height(view::Live::Is(Some(20.0)))
+      })
+    })
+    // Rounded card with reshaped ground_drawn
+    let _ = root.box(fn(card : view::View) {
+      let _ = card
+        .padding(view::Live::Is((8.0, 8.0, 8.0, 8.0)))
+        .ground(view::Live::Is(0xFFFFFFFFL))
+        .radius(view::Live::Is(16.0))
+        .ground_drawn(view::Live::Is(view::GroundShape::{ dx: 2.0, dy: 2.0, dw: -4.0, dh: -4.0, corners: Some((14.0, 14.0, 14.0, 14.0)) }))
+      let _ = card.box(fn(lbl : view::View) {
+        let _ = lbl.words(view::Live::Is("Reshaped card title"), ink=0x111111FFL, look=view::words_plain)
+      })
+    })
+    let _ = root.box(fn(fbox : view::View) {
+      let _ = fbox.width(view::Live::Is(Some(200.0)))
+      let _ = field(fbox, fld, placeholder="Type here")
+    })
+    let _ = root.box(fn(list : view::View) {
+      let _ = list.height(view::Live::Is(Some(140.0))).scrolls_window(
+        s,
+        fn() { keys.get() },
+        fn(row : view::View, k : Int) {
+          let _ = row.height(view::Live::Is(Some(32.0))).padding(view::Live::Is((8.0, 4.0, 8.0, 4.0)))
+          let _ = row.box(fn(lbl : view::View) {
+            let _ = lbl.words(view::Live::Is("List row " + k.to_string()), ink=0x111111FFL, look=view::words_plain)
+          })
+        },
+        est=32.0,
+      )
+    })
+  }, w=480.0, h=400.0, corners_held=false)
+  t.frame(ms=16.0)
+
+  // Standalone reference order
+  let standalone : Array[String] = []
+  for f in t.unasked_faults() { standalone.push(f) }
+  for f in t.room_faults() { standalone.push(f) }
+  for f in t.tree_room_faults() { standalone.push(f) }
+  for f in t.squeeze_faults() { standalone.push(f) }
+  for f in t.gap_faults() { standalone.push(f) }
+  for f in t.corner_faults() { standalone.push(f) }
+  for f in t.height_faults() { standalone.push(f) }
+  for f in t.first_line_faults() { standalone.push(f) }
+  for f in t.line_start_faults() { standalone.push(f) }
+  for f in t.contrast_faults() { standalone.push(f) }
+  for f in t.unseen_press_faults() { standalone.push(f) }
+  for f in t.fixed_outgrown() { standalone.push(f) }
+  for f in t.window_keys_faults() { standalone.push(f) }
+
+  let batched = t.audit()
+  debug_assert(batched.length() == standalone.length(), "Tester::audit() length mismatch: \{batched.length()} vs \{standalone.length()}")
+  for i in 0..<batched.length() {
+    debug_assert(batched[i] == standalone[i], "Tester::audit()[\{i}] mismatch: \{batched[i]} vs \{standalone[i]}")
+  }
+
+  // Verify with_tree_nodes_then_ground_drawn parity vs separate passes
+  let c = g()
+  let sep_corners = c.with_tree_nodes(fn() { c.corner_faults() })
+  let sep_plain_count = c.with_tree_nodes(ground_drawn=false, fn() { c.count })
+  let (comb_plain_count, comb_corners) = c.with_tree_nodes_then_ground_drawn(
+    fn() { c.with_tree_nodes(ground_drawn=false, fn() { c.count }) },
+    fn() { c.corner_faults() },
+  )
+  debug_assert(comb_plain_count == sep_plain_count, "combined plain count mismatch")
+  debug_assert(comb_corners.length() == sep_corners.length(), "combined corner_faults length mismatch")
+  for i in 0..<comb_corners.length() {
+    debug_assert(comb_corners[i] == sep_corners[i], "combined corner_faults[\{i}] mismatch")
+  }
+  debug_assert(!tree_nodes_scope.v.0 && !tree_drawn_held_cache.v.0, "audit scopes must be clean after exit")
+  t.dispose()
+}
