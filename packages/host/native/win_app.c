@@ -1197,9 +1197,11 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       return 0;
     // minimized or hidden: what drawing holds beyond its frames given back (glass's levels), made again as it draws
     case WM_SHOWWINDOW:
+      if (win_active >= 0) mb_views_window_visible(win_active, wp != 0 && !IsIconic(h));
       if (!wp) mb_render_trim();
       break;
     case WM_SIZE:
+      if (win_active >= 0) mb_views_window_visible(win_active, wp != SIZE_MINIMIZED && IsWindowVisible(h));
       if (wp == SIZE_MINIMIZED) mb_render_trim();
       ws->want_frame = 1;
       if (sizing) {
@@ -2179,6 +2181,10 @@ void mb_host_log(moonbit_string_t s) {
   fflush(stdout);
   free(u);
   logs_line_wide(LOGS_LOG, (const WCHAR *)s, n);
+}
+
+void mb_win_log_utf8(const char *text, size_t n) {
+  if (text && n > 0) logs_line(LOGS_LOG, text, n);
 }
 
 // The app over another app done (@hostapi.over_done): it never is here.

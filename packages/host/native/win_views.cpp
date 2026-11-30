@@ -1,25 +1,27 @@
-// Native views over the canvas (host_native.mbt's view_*) on Windows: web pages in WebView2, the system's own Edge
-// runtime (nothing of Chromium shipped; the SDK's loader is linked in statically). Each is hosted as visuals of the
-// DirectComposition tree under the canvas's swap chain (win_render.cpp): the app paints a hole (kind 9: transparent,
-// unblended) where one shows and what it paints after the hole draws over it, as apple_views.m and NativeViews.java
-// have it. Kind 2, a page of HTML; kind 3, a site whose every request the app answers (view_site_*); kind 1, a video
-// (or audio) player: a page of ours with the browser's own <video> in it, its picture stretched to the view, the
-// bytes it plays read through the app (view_read_next: each range the browser asks of its file, as Android's and
-// Apple's players read theirs), told what to do by the page's script (view_control) and saying how it stands to the
-// host as it changes (view_info). Where WebView2's runtime is not installed (or DirectComposition could not be had),
-// view_open answers 0 and the app says it cannot show it. MBUI_WEBVIEW2_DIR: a fixed-version runtime's folder instead
-// of the installed runtime (one that is not there: as on a machine without it).
+// Native views over the canvas (host_native.mbt's view_*) on Windows: web pages (kind 2) and sites (kind 3) in
+// WebView2, the system's own Edge runtime (nothing of Chromium shipped; the SDK's loader is linked in statically).
+// Each is hosted as visuals of the DirectComposition tree under the canvas's swap chain (win_render.cpp): the app
+// paints a hole (kind 9: transparent, unblended) where one shows and what it paints after the hole draws over it, as
+// apple_views.m and NativeViews.java have it. Where WebView2's runtime is not installed (or DirectComposition could
+// not be had), view_open answers 0 for kind 2/3 and the app says it cannot show it. MBUI_WEBVIEW2_DIR: a fixed-version
+// runtime's folder instead of the installed runtime (one that is not there: as on a machine without it).
+//
+// Kind 1, a video (or audio) player: native Microsoft Media Foundation (win_player.h: IMFMediaEngine in frame-server
+// mode onto a DirectComposition swap chain, IMFSourceReader for off-player frame grabs, native MP4/MOV sample-table
+// parser for frame timestamps), with zero WebView2 dependency. The bytes it plays are read through the app
+// (view_read_next / view_read_answer), as Android's, Apple's, and Linux's players read theirs.
 //
 // Kind 4, a stream's picture (its argument the stream's id: @hostapi.stream_layers): no web view, a visual of its own
 // that the stream's system video layer is put in (win_stream.cpp mb_stream_attach: a swap chain stretched to the view's
 // rect, its pointer over it), shown as the others are through the hole the app paints; it takes no input. Ready at
 // once, with or without WebView2.
 //
-// Every kind of web view loads from a host of its own that never reaches the network (https://*.<the app's site
-// name>.invalid, its requests taken by WebResourceRequested), as Android's WebView does: a page's HTML from here, a site's from the app, a
-// player's page from here and its file from the app.
+// Every kind of web view (kind 2/3) loads from a host of its own that never reaches the network (https://*.<the app's
+// site name>.invalid, its requests taken by WebResourceRequested), as Android's WebView does: a page's HTML from here,
+// a site's from the app.
 //
-// Threads: everything here runs on the UI thread, WebView2's events among them (they come through its message loop).
+// Threads: UI thread owns View state, WebView2 events, and DComp presentation; Media Foundation callbacks and
+// background workers in win_player.h marshal back to the UI thread via mb_app_call.
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <windowsx.h>
@@ -27,7 +29,6 @@
 #include <shlwapi.h>
 #include <dcomp.h>
 #include <wincodec.h>
-#include <wincrypt.h>
 #include <wrl.h>
 #include <math.h>
 #include <stdarg.h>
@@ -51,210 +52,35 @@
 #pragma comment(lib, "user32.lib")
 #pragma comment(lib, "version.lib")
 #pragma comment(lib, "windowscodecs.lib")
-#pragma comment(lib, "crypt32.lib")
 
 using Microsoft::WRL::Callback;
 using Microsoft::WRL::ComPtr;
 
 extern "C" void mb_host_request_frame(void);
 
-// A site's own host (Android's Site.HOST), a page's, a player's (its page at /, its file at /media): of the app's site
-// name (@hostapi.set_site_name, "mbui" till it says), `https://preview.<name>.invalid` and the others so.
-static std::wstring site_host = L"https://preview.mbui.invalid", page_host = L"https://page.mbui.invalid",
-                    player_host = L"https://player.mbui.invalid";
+// A site's own host (Android's Site.HOST) and a page's: of the app's site name (@hostapi.set_site_name, "mbui" till it
+// says), `https://preview.<name>.invalid` and `https://page.<name>.invalid`.
+static std::wstring site_host = L"https://preview.mbui.invalid", page_host = L"https://page.mbui.invalid";
 #define kSite site_host.c_str()
 #define kPage page_host.c_str()
-#define kPlayer player_host.c_str()
 
-// A player's page (kind 1): the browser's own <video>, its picture stretched to the view (as the other hosts' are),
-// nothing of its own controls; mbuiPlayer what the host tells it (view_control), how it stands said to the host as it
-// changes ({"t":"s",...}: view_info's; each frame of its picture as it plays, its clock's where it has none), a frame
-// at a time grabbed by a second <video> of the same file, so the one
-// playing is left as it is ({"t":"g","png":...}); the frame it shows drawn off the one playing (shown: grab_shown's);
-// its frames' times read from an MP4 or MOV's sample table ({"t":"f","f":"0.000,33.333,..."}: frames, op 20); while a
-// finger is on its time, its seeks one at a time (the last asked taken up as the one going gets there) and frames
-// decoded ahead (WebCodecs) drawn over the <video> as the finger comes to them, as apple_scrub.h has Apple's. In three
-// literals: MSVC takes none longer than 16 KB.
-static const char kPlayerPage[] =
-    R"JS(<!doctype html><meta charset=utf-8><style>
-html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#000}
-video,canvas{position:absolute;left:0;top:0;width:100%;height:100%;display:block}
-video{object-fit:fill;background:#000}canvas{visibility:hidden;pointer-events:none}
-</style><video id=v preload=auto playsinline disablepictureinpicture disableremoteplayback></video><canvas id=k></canvas><script>
-const v=document.getElementById('v'),k=document.getElementById('k');
-let want=false,scrubbing=false,pending=null,wantMs=-1,shownAt=-1,lastAsked=-1,dir=0;
-const post=o=>window.chrome.webview.postMessage(JSON.stringify(o));
-const doSeek=(ms,near)=>{if(near&&v.fastSeek)v.fastSeek(ms/1000);else v.currentTime=ms/1000};
-const say=at=>{const b=v.buffered,t=shownAt>=0?shownAt/1000:typeof at==='number'?at:v.currentTime;let ahead=0;
-for(let i=0;i<b.length;i++)if(b.start(i)<=t+0.05&&b.end(i)>ahead)ahead=b.end(i);
-post({t:'s',d:isFinite(v.duration)?v.duration*1000:-1,p:t*1000,r:v.playbackRate,
-playing:!v.paused&&!v.ended?1:0,w:v.videoWidth,h:v.videoHeight,drawn:v.readyState>=2?1:0,
-buf:want&&!v.paused&&!v.ended&&v.readyState<3?1:0,ahead:ahead*1000,ended:v.ended?1:0,
-ready:v.readyState>=1?1:0,err:v.error?v.error.code:0});};
-for(const e of['loadedmetadata','loadeddata','durationchange','timeupdate','play','playing','pause','waiting',
-'canplay','canplaythrough','seeking','progress','ended','error','ratechange','stalled','suspend'])
-v.addEventListener(e,say);
-// The frame kept over it (kept below) let go of once the <video> shows the one it went to, drawn.
-const unkeep=()=>{if(shownAt<0)return;shownAt=-1;k.style.visibility='hidden';say()};
-const landed=()=>{if(shownAt<0||scrubbing||v.seeking||pending)return;
-if(Math.abs(v.currentTime*1000-wantMs)>1){doSeek(wantMs,false);return}
-if(v.requestVideoFrameCallback)v.requestVideoFrameCallback(unkeep);else unkeep()};
-v.addEventListener('seeked',()=>{if(pending!==null){const p=pending;pending=null;doSeek(p.ms,p.near)}else landed();say()});
-let going=false;const frame=(now,m)=>{say(m?m.mediaTime:undefined);if(!v.paused&&!v.ended)go();else going=false};
-const go=()=>{if(v.videoWidth&&v.requestVideoFrameCallback)v.requestVideoFrameCallback(frame);else requestAnimationFrame(frame)};
-v.addEventListener('playing',()=>{if(!going){going=true;go()}});
-</script><script>)JS"
-    R"JS(
-// The file's own frames (an MP4 or MOV's sample table, its moov read by ranges of /media as the <video> reads it): when
-// each shows, in the <video>'s time (its edit list taken as the browser takes it), its bytes and whether it is a key
-// frame; what decodes them (WebCodecs). None for a file of another kind or fragmented.
-let total=-1,table=null,tabling=null;
-const range=async(a,b)=>{const out=new Uint8Array(b-a);let got=0;
-while(got<b-a){const r=await fetch('/media',{headers:{Range:'bytes='+(a+got)+'-'+(b-1)}});
-if(r.status!==206&&r.status!==200)break;const cr=r.headers.get('Content-Range');const m=cr&&/\/(\d+)/.exec(cr);if(m)total=+m[1];
-const u=new Uint8Array(await r.arrayBuffer());if(!u.length)break;out.set(u.subarray(0,b-a-got),got);got+=u.length}
-return got<b-a?out.subarray(0,got):out};
-const u32=(d,o)=>d.getUint32(o),u64=(d,o)=>d.getUint32(o)*4294967296+d.getUint32(o+4),
-tag=(d,o)=>String.fromCharCode(d.getUint8(o),d.getUint8(o+1),d.getUint8(o+2),d.getUint8(o+3));
-function*boxes(d,s,e){while(s+8<=e){let n=u32(d,s),h=8;const t=tag(d,s+4);if(n===1){n=u64(d,s+8);h=16}else if(n===0)n=e-s;
-if(n<h||s+n>e)return;yield{t,s:s+h,e:s+n};s+=n}}
-const box=(d,s,e,t)=>{for(const b of boxes(d,s,e))if(b.t===t)return b;return null};
-const path=(d,b,...ts)=>{for(const t of ts){if(!b)return null;b=box(d,b.s,b.e,t)}return b};
-const hex=n=>n.toString(16).padStart(2,'0');
-const codecOf=(d,ent,c)=>{const p=new Uint8Array(d.buffer,d.byteOffset+c.s,c.e-c.s);
-if(c.t==='avcC')return{codec:'avc1.'+hex(p[1])+hex(p[2])+hex(p[3]),description:p.slice()};
-if(c.t==='hvcC'){let f=u32(d,c.s+2),r=0;for(let i=0;i<32;i++){r=(r<<1)|(f&1);f>>>=1}
-const cs=[...p.slice(6,12)];while(cs.length&&!cs[cs.length-1])cs.pop();
-return{codec:ent+'.'+['','A','B','C'][p[1]>>6]+(p[1]&31)+'.'+(r>>>0).toString(16)+'.'+((p[1]>>5)&1?'H':'L')+p[12]+
-cs.map(x=>'.'+x.toString(16).toUpperCase()).join(''),description:p.slice()}}
-return null};
-async function readTable(){
-let off=0,moov=null;
-for(let i=0;i<64&&(total<0||off<total);i++){const h=await range(off,off+16);if(h.length<8)break;const d=new DataView(h.buffer);
-let n=u32(d,0),hd=8;if(n===1&&h.length>=16){n=u64(d,8);hd=16}else if(n===0)n=total-off;if(n<hd)break;
-if(tag(d,4)==='moov'){if(n>64<<20)break;moov=await range(off+hd,off+n);break}off+=n}
-if(!moov)return null;const d=new DataView(moov.buffer),all={s:0,e:moov.length};
-if(box(d,0,moov.length,'mvex'))return null;
-const mv=box(d,0,moov.length,'mvhd');const mts=mv?u32(d,mv.s+(d.getUint8(mv.s)?20:12)):1000;
-for(const tr of boxes(d,0,moov.length)){if(tr.t!=='trak')continue;
-const hd=path(d,tr,'mdia','hdlr');if(!hd||tag(d,hd.s+8)!=='vide')continue;
-const md=path(d,tr,'mdia','mdhd'),ts=u32(d,md.s+(d.getUint8(md.s)?20:12));
-const st=path(d,tr,'mdia','minf','stbl');if(!st)return null;
-const sb=t=>box(d,st.s,st.e,t);
-// the edit list: an empty edit first puts it later, the first other where its media starts
-let shift=0,empty=0;const el=path(d,tr,'edts','elst');
-if(el){const v1=d.getUint8(el.s),cnt=u32(d,el.s+4);let o=el.s+8;for(let i=0;i<cnt;i++){
-const dur=v1?u64(d,o):u32(d,o),mt=v1?Number(d.getBigInt64(o+8)):d.getInt32(o+4);o+=v1?20:12;
-if(mt===-1){empty+=dur/mts;continue}shift=mt;break}}
-const tk=box(d,tr.s,tr.e,'tkhd');let rot=0;if(tk){const m=tk.s+(d.getUint8(tk.s)?52:40),a=d.getInt32(m),b=d.getInt32(m+4);
-rot=a===0&&b>0?90:a===0&&b<0?270:a<0?180:0}
-const sz=sb('stsz'),tt=sb('stts');if(!sz||!tt)return null;
-const n=u32(d,sz.s+8),one=u32(d,sz.s+4);if(!n)return null;
-const s=new Array(n);let i=0,t=0;
-for(let e=0,c=u32(d,tt.s+4);e<c;e++){const cnt=u32(d,tt.s+8+e*8),dl=u32(d,tt.s+12+e*8);
-for(let j=0;j<cnt&&i<n;j++,i++){s[i]={dts:t,cto:0,size:one||u32(d,sz.s+12+i*4),off:0,key:false};t+=dl}}
-for(;i<n;i++)s[i]={dts:t,cto:0,size:one||u32(d,sz.s+12+i*4),off:0,key:false};
-const ct=sb('ctts');if(ct){i=0;for(let e=0,c=u32(d,ct.s+4);e<c;e++){const cnt=u32(d,ct.s+8+e*8),o=d.getInt32(ct.s+12+e*8);
-for(let j=0;j<cnt&&i<n;j++,i++)s[i].cto=o}}
-const ss=sb('stss');if(ss){for(let e=0,c=u32(d,ss.s+4);e<c;e++){const x=u32(d,ss.s+8+e*4)-1;if(x>=0&&x<n)s[x].key=true}}
-else for(const x of s)x.key=true;
-const sc=sb('stsc'),co=sb('stco')||sb('co64'),wide=co&&co.t==='co64';
-if(sc&&co){const nc=u32(d,co.s+4),ce=u32(d,sc.s+4);i=0;
-for(let c=0;c<nc&&i<n;c++){let per=0;for(let e=0;e<ce;e++){if(u32(d,sc.s+8+e*12)-1<=c)per=u32(d,sc.s+12+e*12);else break}
-let o=wide?u64(d,co.s+8+c*8):u32(d,co.s+8+c*4);for(let j=0;j<per&&i<n;j++,i++){s[i].off=o;o+=s[i].size}}}
-s.forEach((x,j)=>{x.di=j;x.ms=((x.dts+x.cto-shift)/ts+empty)*1000});
-const shown=s.slice().sort((a,b)=>a.ms-b.ms);shown.forEach((x,j)=>x.si=j);
-let dec=null;const sd=sb('stsd');if(sd){const en=boxes(d,sd.s+8,sd.e).next().value;
-if(en&&en.e-en.s>78){const ed=en.s+78;for(const c of boxes(d,ed,en.e)){const cf=codecOf(d,en.t,c);
-if(cf){dec={...cf,codedWidth:d.getUint16(en.s+24),codedHeight:d.getUint16(en.s+26)};break}}}}
-return{s,shown,rot,dec,ms:shown.map(x=>x.ms)}}
-return null}
-const tableOf=()=>tabling||(tabling=readTable().catch(()=>null).then(t=>(table=t)));
-// Which of the frames shows at `ms` (by index in when they show): the last to start by then.
-const frameIdx=ms=>{const a=table.ms;let lo=0,hi=a.length-1;while(lo<hi){const m=(lo+hi+1)>>1;if(a[m]<=ms+0.5)lo=m;else hi=m-1}return lo};
-</script><script>)JS"
-    R"JS(
-// Frames kept for a finger along its time (apple_scrub.h's, as Mac and iPhone keep theirs): seeking the browser's
-// <video> decodes from the key frame before each time asked, a film whose key frames are far apart slow at each, so
-// a stretch of frames around where the finger goes is decoded once in order (WebCodecs, the GPU's decoder) and kept at
-// the view's size, each drawn over the <video> at once as the finger comes to it; the next stretch decoded as the finger
-// nears the end of one; the <video> sent there once let go, the frame kept over it till it shows that one.
-const budget=256<<20;let kept=new Map(),stretches=[],decoding=false,decoder=null,gen=0,outs=null;
-const sizeFor=()=>{const r=devicePixelRatio||1;let w=Math.max(1,Math.round(innerWidth*r)),h=Math.max(1,Math.round(innerHeight*r));
-if(table.rot%180)[w,h]=[h,w];return[w,h]};
-const keepMax=()=>{const[w,h]=sizeFor();return Math.max(8,Math.min(300,Math.floor(budget/(w*h*4))))};
-const draw=bm=>{const r=devicePixelRatio||1,w=Math.max(1,Math.round(innerWidth*r)),h=Math.max(1,Math.round(innerHeight*r));
-if(k.width!==w||k.height!==h){k.width=w;k.height=h}const g=k.getContext('2d');g.setTransform(1,0,0,1,0,0);
-const q=table.rot;if(q===90)g.setTransform(0,1,-1,0,w,0);else if(q===180)g.setTransform(-1,0,0,-1,w,h);else if(q===270)g.setTransform(0,-1,1,0,0,h);
-g.drawImage(bm,0,0,q%180?h:w,q%180?w:h);k.style.visibility='visible'};
-const serve=ms=>{if(!table)return false;const i=frameIdx(ms),bm=kept.get(i);if(!bm)return false;
-draw(bm);shownAt=table.ms[i];return true};
-const forget=near=>{const max=keepMax();while(kept.size>max&&stretches.length>1){
-stretches.sort((a,b)=>Math.abs(b.mid-near)-Math.abs(a.mid-near));const st=stretches.shift();
-for(let i=st.a;i<=st.b;i++){const bm=kept.get(i);if(bm){bm.close();kept.delete(i)}}}};
-async function decodeStretch(a,b){
-const t=table,n=t.shown.length;a=Math.max(0,a);b=Math.min(n-1,b);if(a>b)return;
-let lo=Infinity,hi=-1;for(let i=a;i<=b;i++){const x=t.shown[i];if(x.di<lo)lo=x.di;if(x.di>hi)hi=x.di}
-while(lo>0&&!t.s[lo].key)lo--;
-let o0=Infinity,o1=0;for(let i=lo;i<=hi;i++){const x=t.s[i];if(x.off<o0)o0=x.off;if(x.off+x.size>o1)o1=x.off+x.size}
-if(o1-o0>96<<20)return;
-const bytes=await range(o0,o1);if(bytes.length<o1-o0)return;
-if(!decoder||decoder.state==='closed'){decoder=new VideoDecoder({output:f=>{const o=outs;if(!o){f.close();return}o(f)},error:()=>{decoder=null}});
-decoder.configure({...t.dec,hardwareAcceleration:'prefer-hardware',optimizeForLatency:true})}
-const[w,h]=sizeFor(),my=gen,made=[];
-outs=f=>{const x=t.byUs.get(f.timestamp);if(x===undefined||x<a||x>b||kept.has(x)){f.close();return}
-made.push(createImageBitmap(f,{resizeWidth:w,resizeHeight:h,resizeQuality:'medium'}).then(bm=>{f.close();
-if(my!==gen||kept.has(x)){bm.close();return}kept.set(x,bm)},()=>f.close()))};
-for(let i=lo;i<=hi;i++){const x=t.s[i];decoder.decode(new EncodedVideoChunk({type:x.key&&i===lo?'key':'delta',
-timestamp:Math.round(x.ms*1000),data:bytes.subarray(x.off-o0,x.off-o0+x.size)}))}
-await decoder.flush();outs=null;await Promise.all(made);
-if(my!==gen)return;stretches.push({a,b,mid:(a+b)/2});forget((a+b)/2)}
-const fill=async(i,way)=>{if(decoding||!table||!table.dec)return;const n=keepMax();decoding=true;
-try{await decodeStretch(way<0?i-n+1:way>0?i:i-(n>>1),way<0?i:way>0?i+n-1:i+n-1-(n>>1))}catch(e){decoder=null}decoding=false;
-if(scrubbing&&wantMs>=0&&shownAt!==table.ms[frameIdx(wantMs)]&&serve(wantMs)){pending=null;say()}near(wantMs)};
-// the finger at `ms`: what is kept there shown, the stretch it goes into decoded (back: the frames before it)
-const near=ms=>{if(!scrubbing||!table||!table.dec||ms<0)return;const i=frameIdx(ms),back=dir<0;
-const st=stretches.find(s=>i>=s.a&&i<=s.b);
-if(!st){fill(i,dir);return}const third=Math.max(1,Math.floor((st.b-st.a+1)/3));
-if(back&&i-st.a<third&&st.a>0&&!kept.has(st.a-1))fill(st.a-1,-1);
-else if(!back&&st.b-i<third&&st.b<table.ms.length-1&&!kept.has(st.b+1))fill(st.b+1,1)};
-const keepable=async()=>{const t=await tableOf();if(!t||!t.dec||!window.VideoDecoder)return;
-try{if(!(await VideoDecoder.isConfigSupported(t.dec)).supported)t.dec=null}catch(e){t.dec=null}
-if(t.dec){t.byUs=new Map(t.shown.map((x,i)=>[Math.round(x.ms*1000),i]))}};
-window.mbuiPlayer={
-play(){want=true;pending=null;if(shownAt>=0){doSeek(wantMs,false);unkeep()}v.play().catch(()=>{});say()},
-pause(){want=false;pending=null;v.pause();say()},
-scrub(on){scrubbing=!!on;if(scrubbing){dir=0;lastAsked=-1;keepable();say();return}
-if(shownAt>=0){if(v.seeking)pending={ms:wantMs,near:false};else landed()}
-else if(pending!==null&&!v.seeking){const p=pending;pending=null;doSeek(p.ms,p.near)}say()},
-// while a finger is on it every seek waits for the one going (the last asked taken up once it is there), as the
-// other hosts' players chase theirs: one asked while another is going restarts the browser's from its key frame
-seek(ms,near_){wantMs=ms;if(lastAsked>=0&&ms!==lastAsked)dir=ms<lastAsked?-1:1;lastAsked=ms;
-if(scrubbing)near(ms);
-if(scrubbing&&!near_&&serve(ms)){pending=null;say();return}
-if(scrubbing&&v.seeking){pending={ms,near:!!near_};say();return}
-pending=null;doSeek(ms,!!near_);say()},
-rate(r){if(r>0)v.playbackRate=r;say()},
-volume(n){v.volume=Math.max(0,Math.min(1,n))},
-frames(){tableOf().then(t=>post({t:'f',f:t?t.ms.map(x=>x.toFixed(3)).join(','):''}))},
-grab(ms){const g=document.createElement('video');g.muted=true;g.preload='auto';
-const done=png=>{post({t:'g',png});g.removeAttribute('src');g.load()};
-g.addEventListener('error',()=>done(''),{once:true});
-g.addEventListener('loadeddata',()=>{g.currentTime=ms/1000},{once:true});
-g.addEventListener('seeked',()=>{try{const c=document.createElement('canvas');c.width=g.videoWidth;c.height=g.videoHeight;
-c.getContext('2d').drawImage(g,0,0);const u=c.toDataURL('image/png');done(u.slice(u.indexOf(',')+1))}catch(e){done('')}},
-{once:true});g.src='/media'},
-shown(side){let u='';try{const src=shownAt>=0?k:v,sw=shownAt>=0?k.width:v.videoWidth,sh=shownAt>=0?k.height:v.videoHeight;
-const q=Math.min(1,side/Math.max(sw,sh));const c=document.createElement('canvas');
-c.width=Math.max(1,Math.round(sw*q));c.height=Math.max(1,Math.round(sh*q));
-c.getContext('2d').drawImage(src,0,0,c.width,c.height);u=c.toDataURL('image/jpeg',0.9);u=u.slice(u.indexOf(',')+1)}catch(e){u=''}
-post({t:'g',png:u})}};
-v.src='/media';
-</script>
-)JS";
-
-// "view N: …" lines on stdout, as the other hosts log theirs
+// "view N: …" lines on stdout and the app's log file (win_logs.h: log-*.log)
 static void vlog(const char *fmt, ...) {
+  char buf[2048];
+  va_list a;
+  va_start(a, fmt);
+  int n = vsnprintf(buf, sizeof buf, fmt, a);
+  va_end(a);
+  if (n < 0) return;
+  size_t len = (size_t)n < sizeof buf ? (size_t)n : sizeof buf - 1;
+  fwrite(buf, 1, len, stdout);
+  fputc('\n', stdout);
+  fflush(stdout);
+  mb_win_log_utf8(buf, len);
+}
+
+// host-contract trace lines (VIEWAT, VIEWSTACK): stdout only, not the app's log file
+static void vlog_stdout(const char *fmt, ...) {
   va_list a;
   va_start(a, fmt);
   vfprintf(stdout, fmt, a);
@@ -281,7 +107,6 @@ extern "C" void mb_host_set_site_name(moonbit_string_t name) {
   if (n.empty()) return;
   site_host = L"https://preview." + n + L".invalid";
   page_host = L"https://page." + n + L".invalid";
-  player_host = L"https://player." + n + L".invalid";
 }
 
 static moonbit_string_t mstr(const std::wstring &s) {
@@ -380,14 +205,7 @@ struct Req {
   std::vector<uint8_t> data;  // the answer's body so far
 };
 
-// One range of a player's file its page asked for (a request of /media), till the app has given it whole.
-struct MediaRead {
-  int rid;
-  double off, want;
-  ComPtr<ICoreWebView2WebResourceRequestedEventArgs> args;
-  ComPtr<ICoreWebView2Deferral> deferral;
-  std::vector<uint8_t> data;
-};
+struct WinPlayer;
 
 struct View {
   int vid, kind;
@@ -397,11 +215,13 @@ struct View {
   int wid = 0;
   double raster = 0;  // the scale its web view draws at (its window's, as it was last placed there)
   int sid = 0;  // a stream's picture's (kind 4): the stream's id
+  WinPlayer *player = NULL;  // native Media Foundation player (kind 1)
   long long z = 0;  // where it is stacked: over those of a lower z (opened later, or raised later: view_tell 5)
   double x = 0, y = 0, w = 0, h = 0, cx0 = 0, cy0 = 0, cx1 = 0, cy1 = 0;
   double r[4] = {0, 0, 0, 0};                // its corners (top left, then round it)
   ComPtr<IDCompositionRectangleClip> round;  // its content cut to its rect, rounded (a corner over 0)
   bool shown = false, placed = false;
+  bool is_visible = true, suspended = false, suspending = false;
   bool loaded = false, failed = false, closed = false, told = false, loading = true;
   std::string html;    // a page's
   std::wstring start;  // a site's first path
@@ -431,20 +251,16 @@ struct View {
   std::vector<double> covers;
   std::vector<uint8_t> still;
   int still_state = 0;
-  // a player's frames' times as its page read them (view_text 1: ms, comma between; empty, none read), once it said
+  // a player's frames' times (view_text 1: ms, comma between; empty, none read), once read
   std::wstring frames;
   bool frames_said = false;
-  // a player's (kind 1): its file's type; the ranges its page asked of it, by id, and those not handed to the app yet,
-  // in order; its file's size (the app's, -1 not known yet) and how much of it the app has given; how it stands as its
-  // page last said (each frame of its picture as it plays, its clock's where it has none)
+  // a player's (kind 1): its file's type, byte counts, and playback standing
   std::wstring mime;
-  std::map<int, MediaRead *> reads;
-  std::deque<int> unread;
-  int next_read = 0;
   double total = -1, given = 0;
   double dur = -1, pos = 0, rate = 1, ahead = 0;
   int playing = 0, vw = 0, vh = 0, drawn = 0, buffering = 0, ended = 0, ready = 0;
   int player_failure = -1;  // -1 other, -4 unsupported or damaged
+  ULONGLONG buf_since = 0;  // GetTickCount64 when buffering last turned on (0: not buffering)
   // how it stands (mb_host_view_info) as the app was last told (stood)
   double stood_said[10] = {0};
   int stood_state = 0;
@@ -452,6 +268,7 @@ struct View {
 };
 
 static std::map<int, View *> views;  // by id
+static std::map<int, bool> win_hidden;  // windows currently hidden or minimized, by wid
 static int next_vid;
 static long long next_z;  // the z the next view opened or raised takes: over all the others
 static ComPtr<ICoreWebView2Environment> env;
@@ -467,6 +284,11 @@ static View *find(int vid) {
   auto it = views.find(vid);
   return it == views.end() ? NULL : it->second;
 }
+
+static void run_scripts(View *v);
+static void apply_visibility(View *v);
+static void resume_view(View *v);
+static void maybe_suspend(View *v);
 
 // Its state for the app (host_native.mbt's set_outside, kind 2): 1 ready (a page loaded), -1 failed, 0 waiting on the
 // app now (a site's request): told between frames (mb_views_tell).
@@ -506,7 +328,10 @@ static void fail(View *v, const char *why, HRESULT hr) {
   v->failed = true;
   vlog("view %d: failed: %s (0x%08lx)", v->vid, why, (unsigned long)hr);
   tell(v, -1);
+  apply_visibility(v);
 }
+
+#include "win_player.h"
 
 static double scale_now(void) { return mb_app_scale(); }
 
@@ -532,7 +357,7 @@ static void say_stack(void) {
   std::sort(order.begin(), order.end(), [](View *a, View *b) { return a->z < b->z; });
   std::string line = "VIEWSTACK";
   for (View *v : order) line += " " + std::to_string(v->vid);
-  vlog("%s", line.c_str());
+  vlog_stdout("%s", line.c_str());
 }
 
 // Taken to the window in place where it is in another (a window's frames placing it: the app's tree draws it there now):
@@ -553,9 +378,97 @@ static void moved_here(View *v) {
   if (v->ctl) v->ctl->put_ParentWindow((HWND)mb_app_hwnd_now());
 }
 
+static bool win_is_visible(int wid) {
+  if (wid < 0) return false;
+  auto it = win_hidden.find(wid);
+  return it == win_hidden.end() || !it->second;
+}
+
+// Whether WebView2 should keep its controller visible: a view on screen in a visible window, or one whose frame or
+// snapshot is being captured.
+static bool should_be_visible(const View *v) {
+  if (v->wid < 0) return false;
+  bool on_screen = v->shown && v->placed && win_is_visible(v->wid);
+  if (v->snapping || v->still_state == 1) return true;
+  return on_screen;
+}
+
+// Whether a hidden WebView2 controller is idle enough to suspend its renderer process (ICoreWebView2_3::TrySuspend).
+static bool can_suspend(const View *v) {
+  if (v->closed || !v->web || !v->ctl || should_be_visible(v)) return false;
+  if (!v->loaded || !v->told || v->loading || v->failed || v->snapping || v->still_state == 1) return false;
+  if (!v->scripts.empty() || !v->reqs.empty()) return false;
+  // Do not suspend a view that has not been placed yet while its window is still visible (it is about to appear).
+  if (!v->placed && win_is_visible(v->wid)) return false;
+  return true;
+}
+
+static void resume_view(View *v) {
+  if (!v || v->closed || !v->web) return;
+  if (v->suspended) {
+    ComPtr<ICoreWebView2_3> w3;
+    if (SUCCEEDED(v->web.As(&w3))) w3->Resume();
+    v->suspended = false;
+  }
+  run_scripts(v);
+}
+
+static void maybe_suspend(View *v) {
+  if (!v || v->suspended || v->suspending || !can_suspend(v)) return;
+  ComPtr<ICoreWebView2_3> w3;
+  if (FAILED(v->web.As(&w3))) return;
+  v->suspending = true;
+  int vid = v->vid;
+  HRESULT hr = w3->TrySuspend(
+      Callback<ICoreWebView2TrySuspendCompletedHandler>([vid](HRESULT r, BOOL ok) -> HRESULT {
+        View *view = find(vid);
+        if (!view || view->closed) return S_OK;
+        view->suspending = false;
+        if (SUCCEEDED(r) && ok) {
+          view->suspended = true;
+          if (should_be_visible(view) || !can_suspend(view)) resume_view(view);
+        } else {
+          run_scripts(view);
+        }
+        return S_OK;
+      }).Get());
+  if (FAILED(hr)) v->suspending = false;
+}
+
+// Synchronize WebView2 controller visibility and renderer suspension (or native player visibility) with current state.
+static void apply_visibility(View *v) {
+  if (!v || v->closed) return;
+  if (v->kind == 1) {
+    win_player_set_visible(v, v->wid >= 0 && v->shown && v->placed && win_is_visible(v->wid));
+    return;
+  }
+  if (!v->ctl) return;
+  bool vis = should_be_visible(v);
+  if (vis) {
+    resume_view(v);
+    if (!v->is_visible) {
+      v->ctl->put_IsVisible(TRUE);
+      v->is_visible = true;
+    }
+    return;
+  }
+  // A page waiting on kDrawn will draw no rAF frames while hidden: tell ready now so it does not stall.
+  if (v->kind == 2 && v->loaded && !v->told) tell(v, 1);
+  if (v->is_visible) {
+    v->ctl->put_IsVisible(FALSE);
+    v->is_visible = false;
+  }
+  if (!v->snap.empty()) {
+    v->snap.clear();
+    v->snap.shrink_to_fit();
+    v->snap_w = v->snap_h = 0;
+  }
+  maybe_suspend(v);
+}
+
 // Placed as it was last told: its box at the clip, the web view at its rect within it, hidden by an empty clip.
 static void apply_place(View *v) {
-  if (!v->box || (!v->ctl && v->kind != 4)) return;
+  if (!v->box || (!v->ctl && v->kind != 4 && v->kind != 1)) return;
   // (a window's scale is its own: a view in another than the one in place is placed as it is taken there)
   if (v->wid != mb_app_wid()) return;
   double s = scale_now();
@@ -600,17 +513,17 @@ static void apply_place(View *v) {
     v->content->SetClip((IDCompositionClip *)NULL);
     v->round.Reset();
   }
-  // (a player's kept visible to its page, hidden by its clip: a page the browser takes for hidden may stop its video)
-  if (v->ctl) v->ctl->put_IsVisible(v->shown || v->kind == 1 ? TRUE : FALSE);
+  apply_visibility(v);
   mb_render_commit_with_frame();
-  // (a stream's picture stretched to its rect, its pointer where it points in it: committed with the frame too)
+  // (a stream's or native player's picture stretched to its rect: committed with the frame too)
   if (v->kind == 4) mb_stream_placed(v->sid, pw, ph, s);
+  else if (v->kind == 1) win_player_placed(v, pw, ph);
   // where it is now, in device pixels (scripts/host_contract.sh HOST views compares it with VIEWTOLD)
   if (v->shown) {
     double k0 = v->round ? fmax(0, v->r[0]) * s : 0.0, k1 = v->round ? fmax(0, v->r[1]) * s : 0.0;
     double k2 = v->round ? fmax(0, v->r[2]) * s : 0.0, k3 = v->round ? fmax(0, v->r[3]) * s : 0.0;
-    vlog("VIEWAT %d %.4f %.4f %.4f %.4f %.4f %.4f %.4f %.4f %.4f %.4f %.4f %.4f %.4f", v->vid, px0, py0, pw, ph, bx, by,
-         bx + clip.right, by + clip.bottom, fmax(fmax(k0, k1), fmax(k2, k3)), k0, k1, k2, k3);
+    vlog_stdout("VIEWAT %d %.4f %.4f %.4f %.4f %.4f %.4f %.4f %.4f %.4f %.4f %.4f %.4f %.4f", v->vid, px0, py0, pw, ph, bx, by,
+                bx + clip.right, by + clip.bottom, fmax(fmax(k0, k1), fmax(k2, k3)), k0, k1, k2, k3);
   }
 }
 
@@ -639,13 +552,18 @@ static void decode_snap(View *v, IStream *st) {
   v->snap_h = (int)h;
 }
 
-// The page's picture taken anew (asynchronous: the latest kept).
+// The page's or player's picture taken anew (asynchronous for WebView2, synchronous for Media Foundation).
 static void refresh_snap(View *v) {
-  if (!v->loaded || !v->web || v->w <= 0 || v->h <= 0 || v->snapping) return;
+  if (v->kind == 1) {
+    win_player_snap(v);
+    return;
+  }
+  if (!v->loaded || !v->web || !v->shown || !v->placed || v->w <= 0 || v->h <= 0 || v->snapping) return;
   ComPtr<IStream> st;
   if (FAILED(CreateStreamOnHGlobal(NULL, TRUE, &st))) return;
   int vid = v->vid;
   v->snapping = true;
+  apply_visibility(v);
   HRESULT hr = v->web->CapturePreview(
       COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG, st.Get(),
       Callback<ICoreWebView2CapturePreviewCompletedHandler>([vid, st](HRESULT r) -> HRESULT {
@@ -654,10 +572,14 @@ static void refresh_snap(View *v) {
         v->snapping = false;
         if (SUCCEEDED(r)) decode_snap(v, st.Get());
         else vlog("view %d: its picture not taken (0x%08lx)", vid, (unsigned long)r);
+        apply_visibility(v);
         mb_host_request_frame();
         return S_OK;
       }).Get());
-  if (FAILED(hr)) v->snapping = false;
+  if (FAILED(hr)) {
+    v->snapping = false;
+    apply_visibility(v);
+  }
 }
 
 // ---- requests of its own host ----
@@ -694,74 +616,12 @@ static std::wstring path_of(const wchar_t *uri, const wchar_t *host) {
   return out;
 }
 
-// a player's file asked for (/media): the range its Range header names (from its start, at most `chunk` of an open
-// end), waiting on the app's bytes (view_read_next), the player waiting with it
-static const double kChunk = 2 * 1024 * 1024;
-
-static void player_request(View *v, ICoreWebView2WebResourceRequest *rq, ICoreWebView2WebResourceRequestedEventArgs *args) {
-  double off = 0, end = -1;
-  ComPtr<ICoreWebView2HttpRequestHeaders> hs;
-  LPWSTR range = NULL;
-  if (SUCCEEDED(rq->get_Headers(&hs)) && SUCCEEDED(hs->GetHeader(L"Range", &range)) && range) {
-    const wchar_t *r = wcsstr(range, L"bytes=");
-    if (r) {
-      wchar_t *rest = NULL;
-      off = wcstod(r + 6, &rest);
-      if (rest && *rest == L'-' && rest[1] >= L'0' && rest[1] <= L'9') end = wcstod(rest + 1, NULL);
-    }
-  }
-  CoTaskMemFree(range);
-  double want = end >= off ? end - off + 1 : kChunk;
-  if (v->total >= 0 && off + want > v->total) want = v->total - off;
-  if (v->total >= 0 && off >= v->total) {
-    std::wstring h = L"Content-Range: bytes */" + std::to_wstring((long long)v->total);
-    respond(args, 416, h, "", 0);
-    return;
-  }
-  MediaRead *m = new MediaRead;
-  m->rid = ++v->next_read;
-  m->off = off;
-  m->want = want > 0 ? want : kChunk;
-  m->args = args;
-  args->GetDeferral(&m->deferral);
-  v->reads[m->rid] = m;
-  v->unread.push_back(m->rid);
-  // the player waits on the app now
-  outside(v, 0);
-}
-
-// A range of a player's file answered as the app gave it: 206, its range of the whole (416 past its end)
-static void player_answer(View *v, MediaRead *m) {
-  size_t n = m->data.size();
-  std::wstring total = v->total >= 0 ? std::to_wstring((long long)v->total) : L"*";
-  if (n == 0) {
-    respond(m->args.Get(), 416, L"Content-Range: bytes */" + total, "", 0);
-  } else {
-    std::wstring h = L"Content-Type: " + (v->mime.empty() ? std::wstring(L"application/octet-stream") : v->mime) +
-                     L"\r\nAccept-Ranges: bytes\r\nContent-Range: bytes " + std::to_wstring((long long)m->off) + L"-" +
-                     std::to_wstring((long long)(m->off + n - 1)) + L"/" + total + L"\r\nContent-Length: " +
-                     std::to_wstring((unsigned long long)n);
-    respond(m->args.Get(), 206, h, m->data.data(), n);
-  }
-  if (m->deferral) m->deferral->Complete();
-}
-
 static void on_request(View *v, ICoreWebView2WebResourceRequestedEventArgs *args) {
   ComPtr<ICoreWebView2WebResourceRequest> rq;
   if (FAILED(args->get_Request(&rq))) return;
   LPWSTR uri = NULL, method = NULL;
   rq->get_Uri(&uri);
   rq->get_Method(&method);
-  if (v->kind == 1) {
-    // its page, and its file as the app gives it; nothing else of its host
-    std::wstring p = path_of(uri, kPlayer);
-    if (p == L"/") respond(args, 200, L"Content-Type: text/html; charset=utf-8", kPlayerPage, sizeof kPlayerPage - 1);
-    else if (p == L"/media") player_request(v, rq.Get(), args);
-    else respond(args, 404, L"Content-Type: text/plain", "", 0);
-    CoTaskMemFree(uri);
-    CoTaskMemFree(method);
-    return;
-  }
   if (v->kind == 2) {
     // the page given, and nothing else of its host
     std::wstring p = path_of(uri, kPage);
@@ -842,9 +702,12 @@ static void finish(View *v, Req *q, const std::wstring &error) {
 
 // What waits for the page runs, once it is there.
 static void run_scripts(View *v) {
-  if (!v->there || !v->web || v->closed) return;
-  for (auto &js : v->scripts) v->web->ExecuteScript(js.c_str(), NULL);
-  v->scripts.clear();
+  if (!v->there || !v->web || v->closed || v->scripts.empty()) return;
+  if (v->suspended) resume_view(v);
+  if (v->suspended || v->suspending) return;
+  std::vector<std::wstring> pending;
+  pending.swap(v->scripts);
+  for (auto &js : pending) v->web->ExecuteScript(js.c_str(), NULL);
 }
 
 static void on_nav_start(View *v, ICoreWebView2NavigationStartingEventArgs *a) {
@@ -866,12 +729,13 @@ static void on_nav_start(View *v, ICoreWebView2NavigationStartingEventArgs *a) {
       v->said.push_back(e);
     }
   } else {
-    // only the page given (a player's, its own): no link followed, nothing else loaded
-    ok = about || !path_of(u.c_str(), v->kind == 1 ? kPlayer : kPage).empty();
+    // only the page given: no link followed, nothing else loaded
+    ok = about || !path_of(u.c_str(), kPage).empty();
     if (!ok) vlog("view %d: navigation to %s cancelled", v->vid, utf8(u.c_str()).c_str());
   }
   if (!ok) a->put_Cancel(TRUE);
   else {
+    resume_view(v);
     v->loading = true;
     v->there = false;
   }
@@ -887,7 +751,7 @@ static const wchar_t *kDrawn = L"\x01mbui-drawn";
 // animation frame: its callback says so (kDrawn). At once where it does not show (put_IsVisible FALSE: it draws no
 // frames, and nothing of it is on the screen to wait for).
 static void tell_drawn(View *v) {
-  if (!v->shown || !v->placed || v->w <= 0 || v->h <= 0) {
+  if (!should_be_visible(v) || !v->placed || v->w <= 0 || v->h <= 0) {
     tell(v, 1);
     return;
   }
@@ -911,90 +775,24 @@ static void on_nav_done(View *v, ICoreWebView2NavigationCompletedEventArgs *a) {
   if (ok || code > 0) {
     v->there = true;
     run_scripts(v);
-    // a player's page there: the player ready once it says it is (player_said)
-    if (v->kind == 1) {
-      v->loaded = true;
-      return;
-    }
     if (v->kind == 3) {
-      refresh_snap(v);
       tell(v, 1);
     }
-    if (v->loaded) return;
+    if (v->loaded) {
+      apply_visibility(v);
+      return;
+    }
     v->loaded = true;
     vlog("view %d: %s loaded", v->vid, v->kind == 3 ? "site page" : "page");
     stood(v);
     if (v->kind == 2) tell_drawn(v);
     else tell(v, 1);
-    refresh_snap(v);
+    apply_visibility(v);
     return;
   }
   // one it went from (a link cancelled, a new one begun) is not a failure
   if (st == COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED) return;
   fail(v, "the page could not be loaded", (HRESULT)st);
-}
-
-// A number of a player's page's JSON by its key (its default where the page said none).
-static double jnum(const wchar_t *t, const wchar_t *key, double none) {
-  std::wstring k = L"\"" + std::wstring(key) + L"\":";
-  const wchar_t *at = wcsstr(t, k.c_str());
-  if (!at) return none;
-  return wcstod(at + k.size(), NULL);
-}
-
-// What a player's page says: how it stands ({"t":"s"}: ready, then failed or not), or a frame grabbed ({"t":"g"}).
-static void player_said(View *v, const wchar_t *t) {
-  if (wcsstr(t, L"\"t\":\"f\"")) {
-    const wchar_t *f = wcsstr(t, L"\"f\":\"");
-    const wchar_t *end = f ? wcschr(f + 5, L'"') : NULL;
-    v->frames = f && end ? std::wstring(f + 5, end) : std::wstring();
-    v->frames_said = true;
-    vlog("view %d: frames read (%d characters)", v->vid, (int)v->frames.size());
-    mb_host_request_frame();
-    return;
-  }
-  if (wcsstr(t, L"\"t\":\"g\"")) {
-    const wchar_t *png = wcsstr(t, L"\"png\":\"");
-    v->still.clear();
-    if (png) {
-      png += 7;
-      const wchar_t *end = wcschr(png, L'"');
-      DWORD n = 0, len = end ? (DWORD)(end - png) : 0;
-      if (len && CryptStringToBinaryW(png, len, CRYPT_STRING_BASE64, NULL, &n, NULL, NULL) && n) {
-        v->still.resize(n);
-        CryptStringToBinaryW(png, len, CRYPT_STRING_BASE64, v->still.data(), &n, NULL, NULL);
-        v->still.resize(n);
-      }
-    }
-    v->still_state = v->still.empty() ? -1 : 2;
-    vlog("view %d: frame %s", v->vid, v->still_state == 2 ? "grabbed" : "not grabbed");
-    grabs.push_back({v->vid, v->still_state == 2 ? 1 : -1});
-    mb_host_request_frame();
-    return;
-  }
-  v->dur = jnum(t, L"d", -1);
-  v->pos = jnum(t, L"p", 0);
-  v->rate = jnum(t, L"r", 1);
-  v->playing = (int)jnum(t, L"playing", 0);
-  v->vw = (int)jnum(t, L"w", 0);
-  v->vh = (int)jnum(t, L"h", 0);
-  // (once a frame has shown it stays so, as the other hosts' players do: a seek drops the <video>'s readyState to
-  // HAVE_METADATA till it gets there, and read as not shown the app put the still it opened on over the picture)
-  if (jnum(t, L"drawn", 0) > 0) v->drawn = 1;
-  v->buffering = (int)jnum(t, L"buf", 0);
-  v->ahead = jnum(t, L"ahead", 0);
-  v->ended = (int)jnum(t, L"ended", 0);
-  int error = (int)jnum(t, L"err", 0);
-  if (error > 0 && !v->failed) {
-    // A source or decode error can mean an unsupported format or a damaged file. A read error is already marked.
-    v->player_failure = error == 4 || error == 3 ? -4 : -1;
-    fail(v, "the player cannot play it", E_FAIL);
-  } else if (!v->failed && !v->ready && jnum(t, L"ready", 0) > 0) {
-    v->ready = 1;
-    vlog("view %d: player ready (%.0f ms, %dx%d)", v->vid, v->dur, v->vw, v->vh);
-    tell(v, 1);
-  }
-  stood(v);
 }
 
 static void made(View *v, ICoreWebView2CompositionController *cc) {
@@ -1013,9 +811,7 @@ static void made(View *v, ICoreWebView2CompositionController *cc) {
   // (made with the first window as its own: its window the one it is in, if another)
   if (v->wid > 0) v->ctl->put_ParentWindow((HWND)mb_app_hwnd_of(v->wid));
   ComPtr<ICoreWebView2Controller2> c2;
-  // (a player's black, as a picture's letterbox: the others' a page's white)
-  if (SUCCEEDED(v->ctl.As(&c2)))
-    c2->put_DefaultBackgroundColor(v->kind == 1 ? COREWEBVIEW2_COLOR{255, 0, 0, 0} : COREWEBVIEW2_COLOR{255, 255, 255, 255});
+  if (SUCCEEDED(v->ctl.As(&c2))) c2->put_DefaultBackgroundColor(COREWEBVIEW2_COLOR{255, 255, 255, 255});
   ComPtr<ICoreWebView2Controller3> c3;
   if (SUCCEEDED(v->ctl.As(&c3))) {
     c3->put_ShouldDetectMonitorScaleChanges(FALSE);
@@ -1066,12 +862,10 @@ static void made(View *v, ICoreWebView2CompositionController *cc) {
             View *v = find(vid);
             LPWSTR text = NULL;
             bool got = v && !v->closed && SUCCEEDED(a->TryGetWebMessageAsString(&text)) && text;
-            // a player's page: how it stands (player_said); the others' what they say to the app
-            if (got && v->kind == 1) {
-              player_said(v, text);
-            } else if (got && v->kind == 2 && wcscmp(text, kDrawn) == 0) {
+            if (got && v->kind == 2 && wcscmp(text, kDrawn) == 0) {
               vlog("view %d: page drawn", v->vid);
               tell(v, 1);
+              apply_visibility(v);
             } else if (got) {
               std::wstring e = L"{\"said\":";
               jstr(e, text);
@@ -1085,7 +879,7 @@ static void made(View *v, ICoreWebView2CompositionController *cc) {
             return S_OK;
           }).Get(),
       &tok);
-  std::wstring filter = std::wstring(v->kind == 3 ? kSite : v->kind == 1 ? kPlayer : kPage) + L"/*";
+  std::wstring filter = std::wstring(v->kind == 3 ? kSite : kPage) + L"/*";
   v->web->AddWebResourceRequestedFilter(filter.c_str(), COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL);
   v->web->add_WebResourceRequested(
       Callback<ICoreWebView2WebResourceRequestedEventHandler>(
@@ -1141,6 +935,30 @@ static void made(View *v, ICoreWebView2CompositionController *cc) {
         return S_OK;
       }).Get(),
       &tok);
+  v->web->add_ProcessFailed(
+      Callback<ICoreWebView2ProcessFailedEventHandler>(
+          [vid](ICoreWebView2 *, ICoreWebView2ProcessFailedEventArgs *a) -> HRESULT {
+            COREWEBVIEW2_PROCESS_FAILED_KIND kind = COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED;
+            a->get_ProcessFailedKind(&kind);
+            int reason = -1, exit_code = 0;
+            std::string desc;
+            ComPtr<ICoreWebView2ProcessFailedEventArgs2> a2;
+            if (SUCCEEDED(a->QueryInterface(IID_PPV_ARGS(&a2)))) {
+              COREWEBVIEW2_PROCESS_FAILED_REASON r = COREWEBVIEW2_PROCESS_FAILED_REASON_UNEXPECTED;
+              if (SUCCEEDED(a2->get_Reason(&r))) reason = (int)r;
+              a2->get_ExitCode(&exit_code);
+              LPWSTR d = NULL;
+              if (SUCCEEDED(a2->get_ProcessDescription(&d)) && d) desc = utf8(d);
+              CoTaskMemFree(d);
+            }
+            if (!desc.empty())
+              vlog("view %d: WebView2 process failed (kind=%d, reason=%d, exit=%d, desc=%s)", vid, (int)kind, reason,
+                   exit_code, desc.c_str());
+            else
+              vlog("view %d: WebView2 process failed (kind=%d, reason=%d, exit=%d)", vid, (int)kind, reason, exit_code);
+            return S_OK;
+          }).Get(),
+      &tok);
   cc->add_CursorChanged(Callback<ICoreWebView2CursorChangedEventHandler>(
                             [vid](ICoreWebView2CompositionController *c, IUnknown *) -> HRESULT {
                               View *v = find(vid);
@@ -1149,10 +967,12 @@ static void made(View *v, ICoreWebView2CompositionController *cc) {
                             }).Get(),
                         &tok);
   if (v->placed && v->wid == mb_app_wid()) apply_place(v);
-  else mb_render_commit();
-  std::wstring url = v->kind == 3   ? std::wstring(kSite) + (v->start.empty() ? L"/" : v->start)
-                     : v->kind == 1 ? std::wstring(kPlayer) + L"/"
-                                    : std::wstring(kPage) + L"/";
+  else {
+    apply_visibility(v);
+    mb_render_commit();
+  }
+  std::wstring url = v->kind == 3 ? std::wstring(kSite) + (v->start.empty() ? L"/" : v->start)
+                                  : std::wstring(kPage) + L"/";
   HRESULT hr = v->web->Navigate(url.c_str());
   if (FAILED(hr)) fail(v, "its page could not be asked for", hr);
   vlog("view %d: web view made", vid);
@@ -1204,10 +1024,6 @@ static void make_env(void) {
   wchar_t dir[MAX_PATH + 32];
   DWORD n = GetTempPathW(MAX_PATH, dir);
   wcscpy_s(dir + n, 32, L"mbui-webview2");
-  // (a player plays when the app says so, no gesture of the page's own asked for: its controls are the app's; said as
-  // the runtime reads its arguments where none are given it, unless the environment says some already)
-  if (!GetEnvironmentVariableW(L"WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", NULL, 0))
-    SetEnvironmentVariableW(L"WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", L"--autoplay-policy=no-user-gesture-required");
   HRESULT hr = CreateCoreWebView2EnvironmentWithOptions(
       runtime_dir(), dir, NULL,
       Callback<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler>(
@@ -1215,19 +1031,22 @@ static void make_env(void) {
             if (FAILED(r) || !e) {
               env_state = -1;
               vlog("view: no WebView2 environment (0x%08lx)", (unsigned long)r);
-              for (auto &kv : views) fail(kv.second, "no WebView2 environment", r);
+              for (auto &kv : views)
+                if (kv.second->kind == 2 || kv.second->kind == 3) fail(kv.second, "no WebView2 environment", r);
               return S_OK;
             }
             env = e;
             env_state = 2;
             for (auto &kv : views)
-              if (!kv.second->comp && !kv.second->failed) make_web(kv.second);
+              if ((kv.second->kind == 2 || kv.second->kind == 3) && !kv.second->comp && !kv.second->failed)
+                make_web(kv.second);
             return S_OK;
           }).Get());
   if (FAILED(hr)) {
     env_state = -1;
     vlog("view: no WebView2 environment (0x%08lx)", (unsigned long)hr);
-    for (auto &kv : views) fail(kv.second, "no WebView2 environment", hr);
+    for (auto &kv : views)
+      if (kv.second->kind == 2 || kv.second->kind == 3) fail(kv.second, "no WebView2 environment", hr);
   }
 }
 
@@ -1281,19 +1100,30 @@ extern "C" int32_t mb_host_view_open(int32_t kind, moonbit_string_t arg) {
     tell(v, 1);
     return v->vid;
   }
-  if (kind != 1 && kind != 2 && kind != 3) return 0;
+  if (kind == 1) {
+    View *v = new View;
+    v->vid = ++next_vid;
+    v->kind = 1;
+    v->wid = mb_app_wid();
+    v->z = ++next_z;
+    if (!win_player_init(v, wstr(arg))) {
+      delete v;
+      return 0;
+    }
+    views[v->vid] = v;
+    stack(v);
+    vlog("view %d: open native player (%s)", v->vid, utf8(v->mime.c_str()).c_str());
+    v->player->cache->start_probe();
+    return v->vid;
+  }
+  if (kind != 2 && kind != 3) return 0;
   if (!mb_render_dcomp() || !runtime_here()) return 0;
   View *v = new View;
   v->vid = ++next_vid;
   v->kind = kind;
   v->wid = mb_app_wid();
   v->z = ++next_z;
-  if (kind == 1) {
-    // (the app draws its controls over it: the mouse the canvas's)
-    v->mime = wstr(arg);
-    v->touch = "through";
-    vlog("view %d: open player (%s)", v->vid, utf8(v->mime.c_str()).c_str());
-  } else if (kind == 2) {
+  if (kind == 2) {
     std::wstring h = wstr(arg);
     v->html = utf8(h.c_str(), (int)h.size());
     v->html_len = (int)v->html.size();
@@ -1320,7 +1150,6 @@ extern "C" void mb_host_view_place(int32_t vid, double x, double y, double w, do
       v->cy0 == cy0 && v->cx1 == cx1 && v->cy1 == cy1 && v->r[0] == r0 && v->r[1] == r1 && v->r[2] == r2 &&
       v->r[3] == r3)
     return;
-  bool resized = !v->placed || v->w != w || v->h != h;
   v->placed = true;
   v->shown = s;
   v->x = x; v->y = y; v->w = w; v->h = h;
@@ -1328,7 +1157,6 @@ extern "C" void mb_host_view_place(int32_t vid, double x, double y, double w, do
   v->r[0] = r0; v->r[1] = r1; v->r[2] = r2; v->r[3] = r3;
   moved_here(v);
   apply_place(v);
-  if (resized) refresh_snap(v);
 }
 
 extern "C" void mb_host_view_close(int32_t vid) {
@@ -1341,11 +1169,7 @@ extern "C" void mb_host_view_close(int32_t vid) {
     delete kv.second;
   }
   v->reqs.clear();
-  for (auto &kv : v->reads) {
-    if (kv.second->deferral) kv.second->deferral->Complete();
-    delete kv.second;
-  }
-  v->reads.clear();
+  if (v->kind == 1) win_player_close(v);
   if (v->ctl) v->ctl->Close();
   // (a stream's layer taken off it first)
   if (v->kind == 4) mb_stream_attach(v->sid, NULL);
@@ -1357,6 +1181,11 @@ extern "C" void mb_host_view_close(int32_t vid) {
     ReleaseCapture();
   }
   if (hovered == vid) hovered = 0;
+  if (v->kind == 1 && v->buffering && v->buf_since) {
+    ULONGLONG dt = GetTickCount64() - v->buf_since;
+    vlog("view %d: closed while buffering for %llu ms (pos=%.0f ms, ahead=%.0f ms, given=%.0f/%.0f, drawn=%d)", vid,
+         (unsigned long long)dt, v->pos, v->ahead, v->given, v->total, v->drawn);
+  }
   vlog("view %d: closed", vid);
   delete v;
 }
@@ -1370,67 +1199,44 @@ static void grab_page(View *v) {
   if (!v->web || FAILED(CreateStreamOnHGlobal(NULL, TRUE, &st))) {
     v->still_state = -1;
     grabs.push_back({vid, -1});
+    apply_visibility(v);
     mb_host_request_frame();
     return;
   }
-  v->web->CapturePreview(COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG, st.Get(),
-                         Callback<ICoreWebView2CapturePreviewCompletedHandler>([vid, st](HRESULT hr) -> HRESULT {
-                           View *v = find(vid);
-                           if (!v) return S_OK;
-                           STATSTG info = {};
-                           if (SUCCEEDED(hr) && SUCCEEDED(st->Stat(&info, STATFLAG_NONAME)) && info.cbSize.QuadPart > 0) {
-                             v->still.resize((size_t)info.cbSize.QuadPart);
-                             LARGE_INTEGER zero = {};
-                             st->Seek(zero, STREAM_SEEK_SET, NULL);
-                             ULONG got = 0;
-                             st->Read(v->still.data(), (ULONG)v->still.size(), &got);
-                             v->still.resize(got);
-                           }
-                           v->still_state = v->still.empty() ? -1 : 2;
-                           vlog("view %d: page %s", vid, v->still_state == 2 ? "grabbed" : "not grabbed");
-                           grabs.push_back({vid, v->still_state == 2 ? 1 : -1});
-                           mb_host_request_frame();
-                           return S_OK;
-                         }).Get());
-}
-
-// What its page's script is told (a player's: mbuiPlayer), once it is there.
-static void page_script(View *v, const std::wstring &js) {
-  v->scripts.push_back(js);
-  run_scripts(v);
+  apply_visibility(v);
+  HRESULT hr = v->web->CapturePreview(
+      COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG, st.Get(),
+      Callback<ICoreWebView2CapturePreviewCompletedHandler>([vid, st](HRESULT r) -> HRESULT {
+        View *v = find(vid);
+        if (!v) return S_OK;
+        STATSTG info = {};
+        if (SUCCEEDED(r) && SUCCEEDED(st->Stat(&info, STATFLAG_NONAME)) && info.cbSize.QuadPart > 0) {
+          v->still.resize((size_t)info.cbSize.QuadPart);
+          LARGE_INTEGER zero = {};
+          st->Seek(zero, STREAM_SEEK_SET, NULL);
+          ULONG got = 0;
+          st->Read(v->still.data(), (ULONG)v->still.size(), &got);
+          v->still.resize(got);
+        }
+        v->still_state = v->still.empty() ? -1 : 2;
+        vlog("view %d: page %s", vid, v->still_state == 2 ? "grabbed" : "not grabbed");
+        grabs.push_back({vid, v->still_state == 2 ? 1 : -1});
+        apply_visibility(v);
+        mb_host_request_frame();
+        return S_OK;
+      }).Get());
+  if (FAILED(hr)) {
+    v->still_state = -1;
+    grabs.push_back({vid, -1});
+    apply_visibility(v);
+    mb_host_request_frame();
+  }
 }
 
 extern "C" void mb_host_view_control(int32_t vid, int32_t op, double value) {
   View *v = find(vid);
   if (v && v->kind == 1) {
-    wchar_t js[128];
-    switch (op) {
-      case 1: page_script(v, L"mbuiPlayer.play()"); break;
-      case 2: page_script(v, L"mbuiPlayer.pause()"); break;
-      case 3: swprintf(js, 128, L"mbuiPlayer.seek(%.3f,false)", value); page_script(v, js); break;
-      case 11: swprintf(js, 128, L"mbuiPlayer.seek(%.3f,true)", value); page_script(v, js); break;
-      case 9: page_script(v, value > 0 ? L"mbuiPlayer.scrub(true)" : L"mbuiPlayer.scrub(false)"); break;
-      case 4: swprintf(js, 128, L"mbuiPlayer.rate(%.4f)", value); page_script(v, js); break;
-      // how loud, 0 to 1 (NativeView::volume)
-      case 10: swprintf(js, 128, L"mbuiPlayer.volume(%.4f)", value); page_script(v, js); break;
-      // its frames' times, read by its page from the file's sample table (view_text 1 once said)
-      case 20: page_script(v, L"mbuiPlayer.frames()"); break;
-      // a frame at `value` ms, grabbed (its page's second <video>): told as a grab
-      case 21:
-        v->still_state = 1;
-        v->still.clear();
-        swprintf(js, 128, L"mbuiPlayer.grab(%.3f)", value);
-        page_script(v, js);
-        break;
-      // the frame it shows now, at most `value` pixels on its longer side, as a JPEG (grab_shown's): drawn off the one
-      // playing, told as a grab
-      case 22:
-        v->still_state = 1;
-        v->still.clear();
-        swprintf(js, 128, L"mbuiPlayer.shown(%.0f)", value);
-        page_script(v, js);
-        break;
-    }
+    win_player_control(v, op, value);
     return;
   }
   if (v && op == 21) {
@@ -1449,9 +1255,9 @@ extern "C" void mb_host_view_control(int32_t vid, int32_t op, double value) {
   if (v->kind != 3 || !v->web) return;
   BOOL can = FALSE;
   switch (op) {
-    case 5: if (SUCCEEDED(v->web->get_CanGoBack(&can)) && can) v->web->GoBack(); break;
-    case 6: if (SUCCEEDED(v->web->get_CanGoForward(&can)) && can) v->web->GoForward(); break;
-    case 7: v->web->Reload(); break;
+    case 5: resume_view(v); if (SUCCEEDED(v->web->get_CanGoBack(&can)) && can) v->web->GoBack(); break;
+    case 6: resume_view(v); if (SUCCEEDED(v->web->get_CanGoForward(&can)) && can) v->web->GoForward(); break;
+    case 7: resume_view(v); v->web->Reload(); break;
   }
 }
 
@@ -1461,7 +1267,7 @@ extern "C" int32_t mb_host_view_info(int32_t vid, double *out) {
   View *v = find(vid);
   if (!v) return -1;
   if (v->kind == 1) {
-    // where it is: where its page last said (each frame of its picture as it plays: player_said)
+    // Playback state maintained by win_player.h (IMFMediaEngine events + playback timer).
     out[0] = v->dur;
     out[1] = v->pos;
     out[2] = v->playing;
@@ -1482,43 +1288,14 @@ extern "C" int32_t mb_host_view_info(int32_t vid, double *out) {
 // A player's next range to be read of its file, handed to the app once (its id, its offset and how many bytes).
 extern "C" int32_t mb_host_view_read_next(int32_t vid, double *out) {
   View *v = find(vid);
-  while (v && !v->unread.empty()) {
-    int rid = v->unread.front();
-    v->unread.pop_front();
-    auto it = v->reads.find(rid);
-    if (it == v->reads.end()) continue;
-    out[0] = it->second->off;
-    out[1] = it->second->want;
-    return rid;
-  }
-  return 0;
+  return (v && v->kind == 1) ? win_player_read_next(v, out) : 0;
 }
 
-// The app's bytes for a range, as they come; whole (`more` none), the page's request answered with them.
+// The app's bytes for a range, as they come; stored in the native player's shared cache.
 extern "C" void mb_host_view_read_answer(int32_t vid, int32_t req, moonbit_bytes_t data, double total, int32_t more) {
   View *v = find(vid);
-  if (!v) return;
-  auto it = v->reads.find(req);
-  if (it == v->reads.end()) return;
-  MediaRead *m = it->second;
-  if (total == -2) {
-    v->reads.erase(it);
-    // Tell the app before answering the page: its ensuing media error must not turn a read failure into a format one.
-    fail(v, "its file could not be read", E_FAIL);
-    respond(m->args.Get(), 500, L"Content-Type: text/plain", "", 0);
-    if (m->deferral) m->deferral->Complete();
-    delete m;
-    return;
-  }
-  int32_t n = Moonbit_array_length(data);
-  m->data.insert(m->data.end(), data, data + n);
-  v->given += n;
-  if (total > 0) v->total = total;
-  stood(v);
-  if (more) return;
-  v->reads.erase(it);
-  player_answer(v, m);
-  delete m;
+  if (!v || v->kind != 1) return;
+  win_player_read_answer(v, req, (const uint8_t *)data, Moonbit_array_length(data), total, more);
 }
 // a player's frames' times (what 1), a page's grab: how it stands (what 2), the PNG
 extern "C" moonbit_string_t mb_host_view_text(int32_t vid, int32_t what) {
@@ -1633,6 +1410,7 @@ extern "C" void mb_host_view_site_end(int32_t vid, int32_t req, moonbit_string_t
   if (!v || !q) return;
   v->reqs.erase(req);
   finish(v, q, wstr(error));
+  if (v->reqs.empty()) maybe_suspend(v);
 }
 
 extern "C" moonbit_string_t mb_host_view_site_state(int32_t vid) {
@@ -1675,6 +1453,7 @@ extern "C" void mb_host_view_site_load(int32_t vid, moonbit_string_t path) {
     v->start = p;
     return;
   }
+  resume_view(v);
   std::wstring url = std::wstring(kSite) + p;
   v->web->Navigate(url.c_str());
 }
@@ -1857,6 +1636,8 @@ extern "C" void mb_views_draw_under(uint8_t *out, int w, int h, double scale) {
           d[0] = (uint8_t)(s[0] + k);
           d[1] = (uint8_t)(s[1] + k);
           d[2] = (uint8_t)(s[2] + k);
+        } else if (v->kind == 1) {
+          d[0] = d[1] = d[2] = 0;
         } else {
           d[0] = d[1] = d[2] = 255;
         }
@@ -1870,23 +1651,33 @@ extern "C" void mb_views_draw_under(uint8_t *out, int w, int h, double scale) {
 // and hidden, its web view's window the first's, under no window's till the app closes it (as it lets go of what the
 // window showed) or another window's frames place it.
 extern "C" void mb_views_forget(int wid) {
+  win_hidden.erase(wid);
   IDCompositionVisual *under = (IDCompositionVisual *)mb_render_views_visual_of(wid);
   for (auto &kv : views) {
     View *v = kv.second;
     if (v->wid != wid) continue;
     if (under && v->box) under->RemoveVisual(v->box.Get());
-    if (v->ctl) {
-      v->ctl->put_IsVisible(FALSE);
-      v->ctl->put_ParentWindow((HWND)mb_app_hwnd());
-    }
+    if (v->ctl) v->ctl->put_ParentWindow((HWND)mb_app_hwnd());
     if (captured == v->vid) {
       captured = 0;
       ReleaseCapture();
     }
     if (hovered == v->vid) hovered = 0;
     v->wid = -1;
+    apply_visibility(v);
   }
   mb_render_commit();
+}
+
+extern "C" void mb_views_window_visible(int wid, int visible) {
+  if (wid < 0) return;
+  bool hidden = visible == 0;
+  auto it = win_hidden.find(wid);
+  bool was_hidden = it != win_hidden.end() && it->second;
+  if (was_hidden == hidden) return;
+  win_hidden[wid] = hidden;
+  for (auto &kv : views)
+    if (kv.second->wid == wid) apply_visibility(kv.second);
 }
 
 extern "C" int mb_views_stream_of(int vid) {

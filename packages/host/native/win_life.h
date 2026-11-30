@@ -259,6 +259,8 @@ static void (*state_cb)(int32_t);
 static int state_told = -1;
 void mb_host_set_app_state(void (*f)(int32_t)) { state_cb = f; }
 static void tell_state(void) {
+  for (int k = 0; k < MB_WINS; k++)
+    if (win_slots[k].h) mb_views_window_visible(k, IsWindowVisible(win_slots[k].h) && !IsIconic(win_slots[k].h));
   if (!state_cb || !hwnd) return;
   // (shown: any window of the run's, the first put away and another open among them)
   int shown = 0;

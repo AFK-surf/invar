@@ -152,6 +152,8 @@ void mb_images_tell(mb_outside_fn f);
 
 // app (win_app.c): asks for a frame from any thread
 void mb_app_wake(void);
+// append one UTF-8 line to the app's log file (win_logs.h: log-*.log)
+void mb_win_log_utf8(const char *text, size_t n);
 // what the host did for the app (`kind`, as hostcall.mbt's outside_*, for `id`) done on another thread: the app told
 // on the window's thread, between frames (win_app.c's WM_MB_TOLD)
 void mb_app_told(int kind, int id);
@@ -203,6 +205,8 @@ int mb_views_count(void);
 int mb_views_stream_of(int vid);
 // window `wid` closing: its views taken off it (each hidden, held by the first window till the app closes it)
 void mb_views_forget(int wid);
+// window `wid` shown/hidden or minimized/restored: its views hidden and suspended while away
+void mb_views_window_visible(int wid, int visible);
 int mb_views_pass_through(double x, double y);
 // a mouse message (WM_*) handed to the web view under it: 1 when it took it
 int mb_views_input(unsigned msg, uintptr_t wp, intptr_t lp);

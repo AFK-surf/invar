@@ -1,0 +1,2090 @@
+// Native Windows video and audio player (host_native.mbt's view_*, kind 1): Microsoft Media Foundation
+// (IMFMediaEngine in frame-server mode + IMFSourceReader for off-player frame grabs + native MP4/MOV sample-table
+// parser for frame timestamps), with zero WebView2 dependency.
+//
+// Video frames are presented onto the view's DirectComposition visual (`v->content`) through a composition
+// IDXGISwapChain1 stretched to the view's placed rectangle (matching win_stream.cpp). On hardware GPUs with D3D11
+// video support, IMFMediaEngine uses IMFDXGIDeviceManager and transfers frames directly into the swap-chain backbuffer
+// on the GPU; on WARP or GPUs without video support, it runs in software frame-server mode into a WIC BGRA bitmap and
+// uploads to the swap chain. While paused or hidden, no video tick timer runs (zero idle GPU work).
+//
+// Bytes arrive solely through the app's view_read_next / view_read_answer protocol into a shared per-player
+// WinMediaCache (temporary FILE_FLAG_DELETE_ON_CLOSE backing file with byte-exact cached range tracking and in-memory
+// fallback). The player's IMFMediaEngine stream, grab_frame's IMFSourceReader stream, and the MP4 sample-table parser
+// all share this cache so bytes already delivered by the app are never fetched twice.
+//
+// Threads: UI thread owns View / WinPlayer state, IMFMediaEngine calls, DComp / D3D11 swap-chain presentation, and
+// mb_host_view_* entry points. Media Foundation callbacks (IMFMediaEngineNotify) and background threadpool workers
+// (grab_frame, MP4 frame-table scan) marshal results back to the UI thread via mb_app_call. Included by win_views.cpp.
+#pragma once
+
+#include <audioclient.h>
+#include <d3d11.h>
+#include <dwmapi.h>
+#include <dxgi1_2.h>
+#include <mfapi.h>
+#include <mferror.h>
+#include <mfidl.h>
+#include <mfmediaengine.h>
+#include <mfreadwrite.h>
+#include <mmdeviceapi.h>
+
+#pragma comment(lib, "mfplat.lib")
+#pragma comment(lib, "mfreadwrite.lib")
+#pragma comment(lib, "mfuuid.lib")
+#pragma comment(lib, "d3d11.lib")
+#pragma comment(lib, "dwmapi.lib")
+#pragma comment(lib, "dxgi.lib")
+
+static inline size_t win_min_sz(size_t a, size_t b) { return a < b ? a : b; }
+static inline uint64_t win_min_u64(uint64_t a, uint64_t b) { return a < b ? a : b; }
+
+static DWORD win_player_ui_tid = 0;
+static bool win_player_mf_started = false;
+static ComPtr<IMFDXGIDeviceManager> win_player_dxgi_mgr;
+static int win_player_dxgi_state = 0;  // 0 unchecked, 1 available, -1 software-only
+static int win_player_audio_state = 0; // 0 unchecked, 1 has endpoint, -1 headless/no audio device
+static HANDLE win_player_pacer_stop = NULL;
+static HANDLE win_player_pacer_thread = NULL;
+static volatile LONG win_player_tick_pending = 0;
+
+static bool win_player_ensure_mf(void) {
+  if (!win_player_ui_tid) win_player_ui_tid = GetCurrentThreadId();
+  if (win_player_mf_started) return true;
+  if (SUCCEEDED(MFStartup(MF_VERSION, MFSTARTUP_NOSOCKET))) {
+    win_player_mf_started = true;
+    return true;
+  }
+  return false;
+}
+
+// Detect whether the shared D3D11 device is a hardware GPU with video support (not WARP).
+static IMFDXGIDeviceManager *win_player_get_dxgi_manager(void) {
+  if (win_player_dxgi_state != 0) return win_player_dxgi_state > 0 ? win_player_dxgi_mgr.Get() : NULL;
+  ID3D11Device *dev = (ID3D11Device *)mb_render_device();
+  if (!dev) {
+    win_player_dxgi_state = -1;
+    return NULL;
+  }
+  ComPtr<ID3D11VideoDevice> vdev;
+  ComPtr<IDXGIDevice> xdev;
+  ComPtr<IDXGIAdapter> adapter;
+  DXGI_ADAPTER_DESC desc = {};
+  if (FAILED(dev->QueryInterface(IID_PPV_ARGS(&vdev))) || FAILED(dev->QueryInterface(IID_PPV_ARGS(&xdev))) ||
+      FAILED(xdev->GetAdapter(&adapter)) || FAILED(adapter->GetDesc(&desc)) ||
+      (desc.VendorId == 0x1414 && desc.DeviceId == 0x008c)) {
+    win_player_dxgi_state = -1;
+    return NULL;
+  }
+  ComPtr<ID3D10Multithread> mt;
+  if (SUCCEEDED(dev->QueryInterface(IID_PPV_ARGS(&mt)))) mt->SetMultithreadProtected(TRUE);
+  UINT token = 0;
+  ComPtr<IMFDXGIDeviceManager> mgr;
+  if (FAILED(MFCreateDXGIDeviceManager(&token, &mgr)) || FAILED(mgr->ResetDevice(dev, token))) {
+    win_player_dxgi_state = -1;
+    return NULL;
+  }
+  win_player_dxgi_mgr = mgr;
+  win_player_dxgi_state = 1;
+  return win_player_dxgi_mgr.Get();
+}
+
+// Check once whether a default audio render endpoint exists (headless CI runners have none).
+static bool win_player_has_audio_device(void) {
+  if (win_player_audio_state != 0) return win_player_audio_state > 0;
+  ComPtr<IMMDeviceEnumerator> en;
+  ComPtr<IMMDevice> dev;
+  if (SUCCEEDED(CoCreateInstance(__uuidof(MMDeviceEnumerator), NULL, CLSCTX_ALL, IID_PPV_ARGS(&en))) &&
+      SUCCEEDED(en->GetDefaultAudioEndpoint(eRender, eMultimedia, &dev)) && dev) {
+    win_player_audio_state = 1;
+  } else {
+    win_player_audio_state = -1;
+  }
+  return win_player_audio_state > 0;
+}
+
+static std::wstring win_player_url_for_mime(const std::wstring &mime) {
+  auto eq = [&](const wchar_t *m) { return _wcsicmp(mime.c_str(), m) == 0; };
+  if (eq(L"video/quicktime")) return L"file:///media.mov";
+  if (eq(L"video/webm")) return L"file:///media.webm";
+  if (eq(L"video/ogg")) return L"file:///media.ogv";
+  if (eq(L"video/3gpp")) return L"file:///media.3gp";
+  if (eq(L"video/3gpp2")) return L"file:///media.3g2";
+  if (eq(L"audio/mpeg")) return L"file:///media.mp3";
+  if (eq(L"audio/mp4")) return L"file:///media.m4a";
+  if (eq(L"audio/aac")) return L"file:///media.aac";
+  if (eq(L"audio/wav") || eq(L"audio/x-wav")) return L"file:///media.wav";
+  if (eq(L"audio/ogg")) return L"file:///media.ogg";
+  if (eq(L"audio/flac")) return L"file:///media.flac";
+  return L"file:///media.mp4";
+}
+
+// ---------------------------------------------------------------------------
+// Shared per-player byte cache (backs IMFByteStream, IMFSourceReader grab, and MP4 frame-table parser)
+
+struct WinReadOp : IUnknown {
+  volatile LONG ref = 1;
+  ULONG cb_read = 0;
+  HRESULT hr = S_OK;
+  HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid, void **ppv) override {
+    if (!ppv) return E_POINTER;
+    if (iid == __uuidof(IUnknown)) {
+      *ppv = static_cast<IUnknown *>(this);
+      AddRef();
+      return S_OK;
+    }
+    *ppv = NULL;
+    return E_NOINTERFACE;
+  }
+  ULONG STDMETHODCALLTYPE AddRef() override { return (ULONG)InterlockedIncrement(&ref); }
+  ULONG STDMETHODCALLTYPE Release() override {
+    ULONG n = (ULONG)InterlockedDecrement(&ref);
+    if (n == 0) delete this;
+    return n;
+  }
+};
+
+class WinByteStream;
+
+struct WinMediaCache {
+  static const uint64_t kChunk = 256 * 1024;
+  static const uint64_t kMaxChunk = 2 * 1024 * 1024;
+
+  struct AppRead {
+    int rid = 0;
+    uint64_t start = 0;
+    uint64_t len = 0;
+    uint64_t cursor = 0;
+    bool asked = false;
+  };
+
+  struct PendingAsync {
+    WinByteStream *owner = NULL;  // non-owning; cleared when stream closes
+    BYTE *pb = NULL;
+    ULONG cb = 0;
+    uint64_t off = 0;
+    ComPtr<WinReadOp> op;
+    ComPtr<IMFAsyncResult> result;
+  };
+
+  volatile LONG ref = 1;
+  int vid = 0;
+  CRITICAL_SECTION mu;
+  CONDITION_VARIABLE cv;
+  HANDLE file = INVALID_HANDLE_VALUE;
+  std::vector<uint8_t> mem;  // fallback if temp file could not be created
+  std::vector<std::pair<uint64_t, uint64_t>> ranges;  // sorted, disjoint [a, b) cached byte intervals
+  int64_t total = -1;  // -1 unknown
+  double given = 0;
+  bool failed = false;
+  bool closed = false;
+  bool notify_pending = false;
+  int next_rid = 0;
+  std::map<int, AppRead> active_reads;
+  std::deque<int> unread_rids;
+  std::vector<PendingAsync> pending_async;
+
+  explicit WinMediaCache(int view_id) : vid(view_id) {
+    InitializeCriticalSection(&mu);
+    InitializeConditionVariable(&cv);
+    wchar_t dir[MAX_PATH + 1], path[MAX_PATH + 1];
+    if (GetTempPathW(MAX_PATH, dir) && GetTempFileNameW(dir, L"mbv", 0, path)) {
+      file = CreateFileW(path, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
+                         CREATE_ALWAYS, FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE, NULL);
+    }
+  }
+
+  ~WinMediaCache() {
+    if (file != INVALID_HANDLE_VALUE) {
+      CloseHandle(file);
+      file = INVALID_HANDLE_VALUE;
+    }
+    DeleteCriticalSection(&mu);
+  }
+
+  void add_ref() { InterlockedIncrement(&ref); }
+  void release() {
+    if (InterlockedDecrement(&ref) == 0) delete this;
+  }
+
+  // (under mu) merge [a, b) into sorted disjoint ranges
+  void add_range_locked(uint64_t a, uint64_t b) {
+    if (b <= a) return;
+    std::vector<std::pair<uint64_t, uint64_t>> out;
+    out.reserve(ranges.size() + 1);
+    bool placed = false;
+    for (auto &r : ranges) {
+      if (r.second < a) {
+        out.push_back(r);
+      } else if (b < r.first) {
+        if (!placed) {
+          out.push_back({a, b});
+          placed = true;
+        }
+        out.push_back(r);
+      } else {
+        if (r.first < a) a = r.first;
+        if (r.second > b) b = r.second;
+      }
+    }
+    if (!placed) out.push_back({a, b});
+    ranges.swap(out);
+  }
+
+  // (under mu) end of contiguous cached region starting at `off` (returns `off` if `off` is not cached)
+  uint64_t cached_end_locked(uint64_t off) const {
+    if (total >= 0 && (int64_t)off >= total) return off;
+    for (auto &r : ranges) {
+      if (r.first <= off && off < r.second) {
+        uint64_t end = r.second;
+        if (total >= 0 && (int64_t)end > total) end = (uint64_t)total;
+        return end;
+      }
+      if (r.first > off) break;
+    }
+    return off;
+  }
+
+  // (under mu) write bytes at `off`
+  bool write_store_locked(uint64_t off, const uint8_t *data, size_t n) {
+    if (n == 0) return true;
+    if (file != INVALID_HANDLE_VALUE) {
+      LARGE_INTEGER pos;
+      pos.QuadPart = (LONGLONG)off;
+      if (!SetFilePointerEx(file, pos, NULL, FILE_BEGIN)) return false;
+      size_t done = 0;
+      while (done < n) {
+        DWORD chunk = (DWORD)win_min_sz(n - done, 64u * 1024u * 1024u);
+        DWORD wrote = 0;
+        if (!WriteFile(file, data + done, chunk, &wrote, NULL) || wrote == 0) return false;
+        done += wrote;
+      }
+      return true;
+    }
+    if (off + n > mem.size()) mem.resize((size_t)(off + n));
+    memcpy(mem.data() + off, data, n);
+    return true;
+  }
+
+  // (under mu) read bytes at `off` (caller verified [off, off+n) is cached)
+  size_t read_store_locked(uint64_t off, uint8_t *dst, size_t n) const {
+    if (n == 0) return 0;
+    if (file != INVALID_HANDLE_VALUE) {
+      LARGE_INTEGER pos;
+      pos.QuadPart = (LONGLONG)off;
+      if (!SetFilePointerEx(file, pos, NULL, FILE_BEGIN)) return 0;
+      size_t done = 0;
+      while (done < n) {
+        DWORD chunk = (DWORD)win_min_sz(n - done, 64u * 1024u * 1024u);
+        DWORD got = 0;
+        if (!ReadFile(file, dst + done, chunk, &got, NULL) || got == 0) break;
+        done += got;
+      }
+      return done;
+    }
+    if (off >= mem.size()) return 0;
+    size_t avail = win_min_sz(n, mem.size() - (size_t)off);
+    memcpy(dst, mem.data() + off, avail);
+    return avail;
+  }
+
+  static void notify_ui_cb(void *arg);
+
+  // (under mu) ensure an active read covers `off`, and return true if UI needs notification
+  bool ensure_read_locked(uint64_t off, uint64_t want_hint) {
+    if (closed || failed) return false;
+    if (total >= 0 && (int64_t)off >= total) return false;
+    for (auto &kv : active_reads) {
+      const AppRead &r = kv.second;
+      if (r.start <= off && off < r.start + r.len) return false;
+    }
+    uint64_t len = want_hint > kChunk ? want_hint : kChunk;
+    if (len > kMaxChunk) len = kMaxChunk;
+    if (total >= 0 && off + len > (uint64_t)total) len = (uint64_t)total - off;
+    if (len == 0) return false;
+    AppRead r;
+    r.rid = ++next_rid;
+    r.start = off;
+    r.len = len;
+    r.cursor = off;
+    r.asked = false;
+    active_reads[r.rid] = r;
+    unread_rids.push_back(r.rid);
+    if (!notify_pending) {
+      notify_pending = true;
+      return true;
+    }
+    return false;
+  }
+
+  void schedule_notify() {
+    add_ref();
+    mb_app_call(notify_ui_cb, this);
+  }
+
+  void start_probe() {
+    bool notify = false;
+    EnterCriticalSection(&mu);
+    notify = ensure_read_locked(0, kChunk);
+    LeaveCriticalSection(&mu);
+    if (notify) schedule_notify();
+  }
+
+  // Pump pending async reads that can now be completed (returns list to invoke outside lock).
+  void collect_ready_async_locked(std::vector<ComPtr<IMFAsyncResult>> &ready_results);
+
+  void invoke_ready(std::vector<ComPtr<IMFAsyncResult>> &ready_results) {
+    for (auto &res : ready_results) MFInvokeCallback(res.Get());
+  }
+
+  void close() {
+    std::vector<ComPtr<IMFAsyncResult>> to_invoke;
+    EnterCriticalSection(&mu);
+    closed = true;
+    for (auto &pa : pending_async) {
+      pa.op->cb_read = 0;
+      pa.op->hr = MF_E_OPERATION_CANCELLED;
+      pa.result->SetStatus(pa.op->hr);
+      to_invoke.push_back(pa.result);
+    }
+    pending_async.clear();
+    active_reads.clear();
+    unread_rids.clear();
+    WakeAllConditionVariable(&cv);
+    LeaveCriticalSection(&mu);
+    invoke_ready(to_invoke);
+  }
+
+  void cancel_owner(WinByteStream *owner) {
+    std::vector<ComPtr<IMFAsyncResult>> to_invoke;
+    EnterCriticalSection(&mu);
+    for (auto it = pending_async.begin(); it != pending_async.end();) {
+      if (it->owner == owner) {
+        it->op->cb_read = 0;
+        it->op->hr = MF_E_OPERATION_CANCELLED;
+        it->result->SetStatus(it->op->hr);
+        to_invoke.push_back(it->result);
+        it = pending_async.erase(it);
+      } else {
+        ++it;
+      }
+    }
+    LeaveCriticalSection(&mu);
+    invoke_ready(to_invoke);
+  }
+
+  // Wait on a worker thread until `total` is known (or failed/closed). Returns total >= 0, or -1.
+  int64_t wait_total() {
+    EnterCriticalSection(&mu);
+    if (total < 0 && !closed && !failed) {
+      bool notify = ensure_read_locked(0, kChunk);
+      LeaveCriticalSection(&mu);
+      if (notify) schedule_notify();
+      EnterCriticalSection(&mu);
+    }
+    while (total < 0 && !closed && !failed) SleepConditionVariableCS(&cv, &mu, 200);
+    int64_t t = (closed || failed) ? -1 : total;
+    LeaveCriticalSection(&mu);
+    return t;
+  }
+
+  // Synchronous read for worker threads (IMFSourceReader, MP4 parser, or MF worker Read()).
+  // Never blocks if called on the UI thread.
+  HRESULT read_sync(uint64_t off, uint8_t *dst, ULONG want, ULONG *out_got, bool fill_all) {
+    *out_got = 0;
+    if (want == 0) return S_OK;
+    bool on_ui = (win_player_ui_tid != 0 && GetCurrentThreadId() == win_player_ui_tid);
+    ULONG total_got = 0;
+    while (total_got < want) {
+      uint64_t cur = off + total_got;
+      bool notify = false;
+      EnterCriticalSection(&mu);
+      if (closed) {
+        LeaveCriticalSection(&mu);
+        return MF_E_OPERATION_CANCELLED;
+      }
+      if (failed) {
+        LeaveCriticalSection(&mu);
+        return E_FAIL;
+      }
+      if (total >= 0 && (int64_t)cur >= total) {
+        LeaveCriticalSection(&mu);
+        break;
+      }
+      uint64_t end = cached_end_locked(cur);
+      if (end > cur) {
+        size_t take = (size_t)win_min_u64((uint64_t)(want - total_got), end - cur);
+        size_t got = read_store_locked(cur, dst + total_got, take);
+        LeaveCriticalSection(&mu);
+        total_got += (ULONG)got;
+        if (!fill_all || got == 0) break;
+        continue;
+      }
+      notify = ensure_read_locked(cur, (uint64_t)(want - total_got));
+      if (on_ui) {
+        LeaveCriticalSection(&mu);
+        if (notify) schedule_notify();
+        if (total_got > 0) break;
+        return E_PENDING;
+      }
+      LeaveCriticalSection(&mu);
+      if (notify) schedule_notify();
+      EnterCriticalSection(&mu);
+      if (!closed && !failed && cached_end_locked(cur) <= cur && !(total >= 0 && (int64_t)cur >= total)) {
+        SleepConditionVariableCS(&cv, &mu, 200);
+      }
+      LeaveCriticalSection(&mu);
+    }
+    *out_got = total_got;
+    return S_OK;
+  }
+};
+
+// ---------------------------------------------------------------------------
+// Custom IMFByteStream + IMFAttributes backed by WinMediaCache
+
+class WinByteStream : public IMFByteStream, public IMFAttributes {
+ public:
+  WinMediaCache *cache = NULL;
+  ComPtr<IMFAttributes> attrs;
+  volatile LONG ref = 1;
+  uint64_t pos = 0;
+  bool stream_closed = false;
+
+  WinByteStream(WinMediaCache *c, const std::wstring &mime, const std::wstring &url) : cache(c) {
+    cache->add_ref();
+    if (SUCCEEDED(MFCreateAttributes(&attrs, 2))) {
+      if (!mime.empty()) attrs->SetString(MF_BYTESTREAM_CONTENT_TYPE, mime.c_str());
+      if (!url.empty()) attrs->SetString(MF_BYTESTREAM_ORIGIN_NAME, url.c_str());
+    }
+  }
+
+  ~WinByteStream() {
+    if (cache) {
+      cache->cancel_owner(this);
+      cache->release();
+      cache = NULL;
+    }
+  }
+
+  // IUnknown
+  HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid, void **ppv) override {
+    if (!ppv) return E_POINTER;
+    if (iid == __uuidof(IUnknown) || iid == __uuidof(IMFByteStream)) {
+      *ppv = static_cast<IMFByteStream *>(this);
+      AddRef();
+      return S_OK;
+    }
+    if (iid == __uuidof(IMFAttributes)) {
+      *ppv = static_cast<IMFAttributes *>(this);
+      AddRef();
+      return S_OK;
+    }
+    *ppv = NULL;
+    return E_NOINTERFACE;
+  }
+  ULONG STDMETHODCALLTYPE AddRef() override { return (ULONG)InterlockedIncrement(&ref); }
+  ULONG STDMETHODCALLTYPE Release() override {
+    ULONG n = (ULONG)InterlockedDecrement(&ref);
+    if (n == 0) delete this;
+    return n;
+  }
+
+  // IMFByteStream
+  HRESULT STDMETHODCALLTYPE GetCapabilities(DWORD *pdwCapabilities) override {
+    if (!pdwCapabilities) return E_POINTER;
+    *pdwCapabilities = MFBYTESTREAM_IS_READABLE | MFBYTESTREAM_IS_SEEKABLE | MFBYTESTREAM_HAS_SLOW_SEEK;
+    return S_OK;
+  }
+  HRESULT STDMETHODCALLTYPE GetLength(QWORD *pqwLength) override {
+    if (!pqwLength) return E_POINTER;
+    EnterCriticalSection(&cache->mu);
+    int64_t t = cache->total;
+    LeaveCriticalSection(&cache->mu);
+    if (t < 0) return MF_E_BYTESTREAM_UNKNOWN_LENGTH;
+    *pqwLength = (QWORD)t;
+    return S_OK;
+  }
+  HRESULT STDMETHODCALLTYPE SetLength(QWORD) override { return E_NOTIMPL; }
+  HRESULT STDMETHODCALLTYPE GetCurrentPosition(QWORD *pqwPosition) override {
+    if (!pqwPosition) return E_POINTER;
+    EnterCriticalSection(&cache->mu);
+    *pqwPosition = pos;
+    LeaveCriticalSection(&cache->mu);
+    return S_OK;
+  }
+  HRESULT STDMETHODCALLTYPE SetCurrentPosition(QWORD qwPosition) override {
+    EnterCriticalSection(&cache->mu);
+    if (cache->total >= 0 && qwPosition > (QWORD)cache->total) pos = (uint64_t)cache->total;
+    else pos = (uint64_t)qwPosition;
+    LeaveCriticalSection(&cache->mu);
+    return S_OK;
+  }
+  HRESULT STDMETHODCALLTYPE IsEndOfStream(BOOL *pfEndOfStream) override {
+    if (!pfEndOfStream) return E_POINTER;
+    EnterCriticalSection(&cache->mu);
+    *pfEndOfStream = (cache->total >= 0 && (int64_t)pos >= cache->total) ? TRUE : FALSE;
+    LeaveCriticalSection(&cache->mu);
+    return S_OK;
+  }
+  HRESULT STDMETHODCALLTYPE Read(BYTE *pb, ULONG cb, ULONG *pcbRead) override {
+    if (!pb || !pcbRead) return E_POINTER;
+    *pcbRead = 0;
+    EnterCriticalSection(&cache->mu);
+    if (stream_closed || cache->closed) {
+      LeaveCriticalSection(&cache->mu);
+      return MF_E_OPERATION_CANCELLED;
+    }
+    uint64_t cur = pos;
+    LeaveCriticalSection(&cache->mu);
+    ULONG got = 0;
+    HRESULT hr = cache->read_sync(cur, pb, cb, &got, false);
+    if (SUCCEEDED(hr)) {
+      EnterCriticalSection(&cache->mu);
+      if (pos == cur) pos = cur + got;
+      LeaveCriticalSection(&cache->mu);
+      *pcbRead = got;
+    }
+    return hr;
+  }
+  HRESULT STDMETHODCALLTYPE BeginRead(BYTE *pb, ULONG cb, IMFAsyncCallback *pCallback, IUnknown *punkState) override {
+    if (!pb || !pCallback) return E_POINTER;
+    ComPtr<WinReadOp> op;
+    op.Attach(new WinReadOp());
+    ComPtr<IMFAsyncResult> result;
+    HRESULT hr = MFCreateAsyncResult(op.Get(), pCallback, punkState, &result);
+    if (FAILED(hr)) return hr;
+
+    bool complete_now = false;
+    bool notify = false;
+    EnterCriticalSection(&cache->mu);
+    if (stream_closed || cache->closed) {
+      op->cb_read = 0;
+      op->hr = MF_E_OPERATION_CANCELLED;
+      complete_now = true;
+    } else if (cache->failed) {
+      op->cb_read = 0;
+      op->hr = E_FAIL;
+      complete_now = true;
+    } else if (cb == 0 || (cache->total >= 0 && (int64_t)pos >= cache->total)) {
+      op->cb_read = 0;
+      op->hr = S_OK;
+      complete_now = true;
+    } else {
+      uint64_t cur = pos;
+      uint64_t end = cache->cached_end_locked(cur);
+      if (end > cur) {
+        size_t take = (size_t)win_min_u64((uint64_t)cb, end - cur);
+        size_t got = cache->read_store_locked(cur, pb, take);
+        pos = cur + got;
+        op->cb_read = (ULONG)got;
+        op->hr = S_OK;
+        complete_now = true;
+      } else {
+        notify = cache->ensure_read_locked(cur, (uint64_t)cb);
+        WinMediaCache::PendingAsync pa;
+        pa.owner = this;
+        pa.pb = pb;
+        pa.cb = cb;
+        pa.off = cur;
+        pa.op = op;
+        pa.result = result;
+        cache->pending_async.push_back(std::move(pa));
+      }
+    }
+    LeaveCriticalSection(&cache->mu);
+    if (notify) cache->schedule_notify();
+    if (complete_now) {
+      result->SetStatus(op->hr);
+      MFInvokeCallback(result.Get());
+    }
+    return S_OK;
+  }
+  HRESULT STDMETHODCALLTYPE EndRead(IMFAsyncResult *pResult, ULONG *pcbRead) override {
+    if (!pResult || !pcbRead) return E_POINTER;
+    *pcbRead = 0;
+    ComPtr<IUnknown> unk;
+    if (FAILED(pResult->GetObject(&unk)) || !unk) return E_INVALIDARG;
+    WinReadOp *op = static_cast<WinReadOp *>(unk.Get());
+    *pcbRead = op->cb_read;
+    return op->hr;
+  }
+  HRESULT STDMETHODCALLTYPE Write(const BYTE *, ULONG, ULONG *) override { return E_NOTIMPL; }
+  HRESULT STDMETHODCALLTYPE BeginWrite(const BYTE *, ULONG, IMFAsyncCallback *, IUnknown *) override { return E_NOTIMPL; }
+  HRESULT STDMETHODCALLTYPE EndWrite(IMFAsyncResult *, ULONG *) override { return E_NOTIMPL; }
+  HRESULT STDMETHODCALLTYPE Seek(MFBYTESTREAM_SEEK_ORIGIN SeekOrigin, LONGLONG llSeekOffset, DWORD,
+                                 QWORD *pqwCurrentPosition) override {
+    EnterCriticalSection(&cache->mu);
+    int64_t base = SeekOrigin == msoCurrent ? (int64_t)pos : 0;
+    int64_t target = base + llSeekOffset;
+    if (target < 0) {
+      LeaveCriticalSection(&cache->mu);
+      return E_INVALIDARG;
+    }
+    if (cache->total >= 0 && target > cache->total) target = cache->total;
+    pos = (uint64_t)target;
+    if (pqwCurrentPosition) *pqwCurrentPosition = pos;
+    LeaveCriticalSection(&cache->mu);
+    return S_OK;
+  }
+  HRESULT STDMETHODCALLTYPE Flush() override { return S_OK; }
+  HRESULT STDMETHODCALLTYPE Close() override {
+    EnterCriticalSection(&cache->mu);
+    stream_closed = true;
+    LeaveCriticalSection(&cache->mu);
+    cache->cancel_owner(this);
+    return S_OK;
+  }
+
+  // IMFAttributes (delegated to attrs)
+  HRESULT STDMETHODCALLTYPE GetItem(REFGUID k, PROPVARIANT *v) override { return attrs ? attrs->GetItem(k, v) : E_FAIL; }
+  HRESULT STDMETHODCALLTYPE GetItemType(REFGUID k, MF_ATTRIBUTE_TYPE *t) override { return attrs ? attrs->GetItemType(k, t) : E_FAIL; }
+  HRESULT STDMETHODCALLTYPE CompareItem(REFGUID k, REFPROPVARIANT v, BOOL *r) override { return attrs ? attrs->CompareItem(k, v, r) : E_FAIL; }
+  HRESULT STDMETHODCALLTYPE Compare(IMFAttributes *o, MF_ATTRIBUTES_MATCH_TYPE t, BOOL *r) override { return attrs ? attrs->Compare(o, t, r) : E_FAIL; }
+  HRESULT STDMETHODCALLTYPE GetUINT32(REFGUID k, UINT32 *v) override { return attrs ? attrs->GetUINT32(k, v) : E_FAIL; }
+  HRESULT STDMETHODCALLTYPE GetUINT64(REFGUID k, UINT64 *v) override { return attrs ? attrs->GetUINT64(k, v) : E_FAIL; }
+  HRESULT STDMETHODCALLTYPE GetDouble(REFGUID k, double *v) override { return attrs ? attrs->GetDouble(k, v) : E_FAIL; }
+  HRESULT STDMETHODCALLTYPE GetGUID(REFGUID k, GUID *v) override { return attrs ? attrs->GetGUID(k, v) : E_FAIL; }
+  HRESULT STDMETHODCALLTYPE GetStringLength(REFGUID k, UINT32 *v) override { return attrs ? attrs->GetStringLength(k, v) : E_FAIL; }
+  HRESULT STDMETHODCALLTYPE GetString(REFGUID k, LPWSTR v, UINT32 c, UINT32 *n) override { return attrs ? attrs->GetString(k, v, c, n) : E_FAIL; }
+  HRESULT STDMETHODCALLTYPE GetAllocatedString(REFGUID k, LPWSTR *v, UINT32 *n) override { return attrs ? attrs->GetAllocatedString(k, v, n) : E_FAIL; }
+  HRESULT STDMETHODCALLTYPE GetBlobSize(REFGUID k, UINT32 *v) override { return attrs ? attrs->GetBlobSize(k, v) : E_FAIL; }
+  HRESULT STDMETHODCALLTYPE GetBlob(REFGUID k, UINT8 *v, UINT32 c, UINT32 *n) override { return attrs ? attrs->GetBlob(k, v, c, n) : E_FAIL; }
+  HRESULT STDMETHODCALLTYPE GetAllocatedBlob(REFGUID k, UINT8 **v, UINT32 *n) override { return attrs ? attrs->GetAllocatedBlob(k, v, n) : E_FAIL; }
+  HRESULT STDMETHODCALLTYPE GetUnknown(REFGUID k, REFIID i, LPVOID *v) override { return attrs ? attrs->GetUnknown(k, i, v) : E_FAIL; }
+  HRESULT STDMETHODCALLTYPE SetItem(REFGUID k, REFPROPVARIANT v) override { return attrs ? attrs->SetItem(k, v) : E_FAIL; }
+  HRESULT STDMETHODCALLTYPE DeleteItem(REFGUID k) override { return attrs ? attrs->DeleteItem(k) : E_FAIL; }
+  HRESULT STDMETHODCALLTYPE DeleteAllItems() override { return attrs ? attrs->DeleteAllItems() : E_FAIL; }
+  HRESULT STDMETHODCALLTYPE SetUINT32(REFGUID k, UINT32 v) override { return attrs ? attrs->SetUINT32(k, v) : E_FAIL; }
+  HRESULT STDMETHODCALLTYPE SetUINT64(REFGUID k, UINT64 v) override { return attrs ? attrs->SetUINT64(k, v) : E_FAIL; }
+  HRESULT STDMETHODCALLTYPE SetDouble(REFGUID k, double v) override { return attrs ? attrs->SetDouble(k, v) : E_FAIL; }
+  HRESULT STDMETHODCALLTYPE SetGUID(REFGUID k, REFGUID v) override { return attrs ? attrs->SetGUID(k, v) : E_FAIL; }
+  HRESULT STDMETHODCALLTYPE SetString(REFGUID k, LPCWSTR v) override { return attrs ? attrs->SetString(k, v) : E_FAIL; }
+  HRESULT STDMETHODCALLTYPE SetBlob(REFGUID k, const UINT8 *v, UINT32 c) override { return attrs ? attrs->SetBlob(k, v, c) : E_FAIL; }
+  HRESULT STDMETHODCALLTYPE SetUnknown(REFGUID k, IUnknown *v) override { return attrs ? attrs->SetUnknown(k, v) : E_FAIL; }
+  HRESULT STDMETHODCALLTYPE LockStore() override { return attrs ? attrs->LockStore() : E_FAIL; }
+  HRESULT STDMETHODCALLTYPE UnlockStore() override { return attrs ? attrs->UnlockStore() : E_FAIL; }
+  HRESULT STDMETHODCALLTYPE GetCount(UINT32 *c) override { return attrs ? attrs->GetCount(c) : E_FAIL; }
+  HRESULT STDMETHODCALLTYPE GetItemByIndex(UINT32 i, GUID *k, PROPVARIANT *v) override { return attrs ? attrs->GetItemByIndex(i, k, v) : E_FAIL; }
+  HRESULT STDMETHODCALLTYPE CopyAllItems(IMFAttributes *d) override { return attrs ? attrs->CopyAllItems(d) : E_FAIL; }
+};
+
+inline void WinMediaCache::collect_ready_async_locked(std::vector<ComPtr<IMFAsyncResult>> &ready_results) {
+  for (auto it = pending_async.begin(); it != pending_async.end();) {
+    if (closed) {
+      it->op->cb_read = 0;
+      it->op->hr = MF_E_OPERATION_CANCELLED;
+      it->result->SetStatus(it->op->hr);
+      ready_results.push_back(it->result);
+      it = pending_async.erase(it);
+      continue;
+    }
+    if (failed) {
+      it->op->cb_read = 0;
+      it->op->hr = E_FAIL;
+      it->result->SetStatus(it->op->hr);
+      ready_results.push_back(it->result);
+      it = pending_async.erase(it);
+      continue;
+    }
+    if (total >= 0 && (int64_t)it->off >= total) {
+      it->op->cb_read = 0;
+      it->op->hr = S_OK;
+      it->result->SetStatus(S_OK);
+      ready_results.push_back(it->result);
+      it = pending_async.erase(it);
+      continue;
+    }
+    uint64_t end = cached_end_locked(it->off);
+    if (end > it->off) {
+      size_t take = (size_t)win_min_u64((uint64_t)it->cb, end - it->off);
+      size_t got = read_store_locked(it->off, it->pb, take);
+      if (it->owner && it->owner->pos == it->off) it->owner->pos = it->off + got;
+      it->op->cb_read = (ULONG)got;
+      it->op->hr = S_OK;
+      it->result->SetStatus(S_OK);
+      ready_results.push_back(it->result);
+      it = pending_async.erase(it);
+      continue;
+    }
+    ++it;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Native WIC BGR24 encoder (PNG / JPEG) with optional crop, rotation, and downscale
+
+static bool win_encode_bgr24(const uint8_t *bgr24, int w, int h, bool jpeg, std::vector<uint8_t> &out) {
+  out.clear();
+  if (!bgr24 || w <= 0 || h <= 0) return false;
+  ComPtr<IWICImagingFactory> wic;
+  ComPtr<IStream> st;
+  ComPtr<IWICBitmapEncoder> enc;
+  ComPtr<IWICBitmapFrameEncode> frame;
+  ComPtr<IPropertyBag2> props;
+  if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, NULL, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic))) ||
+      FAILED(CreateStreamOnHGlobal(NULL, TRUE, &st)) ||
+      FAILED(wic->CreateEncoder(jpeg ? GUID_ContainerFormatJpeg : GUID_ContainerFormatPng, NULL, &enc)) ||
+      FAILED(enc->Initialize(st.Get(), WICBitmapEncoderNoCache)) ||
+      FAILED(enc->CreateNewFrame(&frame, &props)))
+    return false;
+  if (jpeg && props) {
+    PROPBAG2 opt = {};
+    opt.pstrName = const_cast<LPOLESTR>(L"ImageQuality");
+    VARIANT var;
+    VariantInit(&var);
+    var.vt = VT_R4;
+    var.fltVal = 0.90f;
+    props->Write(1, &opt, &var);
+  }
+  WICPixelFormatGUID fmt = GUID_WICPixelFormat24bppBGR;
+  UINT stride = (UINT)w * 3u;
+  if (FAILED(frame->Initialize(props.Get())) || FAILED(frame->SetSize((UINT)w, (UINT)h)) ||
+      FAILED(frame->SetPixelFormat(&fmt)) ||
+      FAILED(frame->WritePixels((UINT)h, stride, stride * (UINT)h, const_cast<BYTE *>(bgr24))) ||
+      FAILED(frame->Commit()) || FAILED(enc->Commit()))
+    return false;
+  STATSTG info = {};
+  if (FAILED(st->Stat(&info, STATFLAG_NONAME)) || info.cbSize.QuadPart <= 0) return false;
+  out.resize((size_t)info.cbSize.QuadPart);
+  LARGE_INTEGER zero = {};
+  st->Seek(zero, STREAM_SEEK_SET, NULL);
+  ULONG got = 0;
+  if (FAILED(st->Read(out.data(), (ULONG)out.size(), &got)) || got == 0) {
+    out.clear();
+    return false;
+  }
+  out.resize(got);
+  return true;
+}
+
+// Extract a cropped, rotated (0/90/180/270 CW) 24-bit BGR image from a 32-bit BGRA/RGB32 buffer (positive or negative pitch).
+static bool win_bgra_to_bgr24(const uint8_t *scan0, int pitch, int crop_x, int crop_y, int cw, int ch, int rot,
+                              std::vector<uint8_t> &bgr, int &out_w, int &out_h) {
+  if (!scan0 || cw <= 0 || ch <= 0) return false;
+  rot = ((rot % 360) + 360) % 360;
+  out_w = (rot == 90 || rot == 270) ? ch : cw;
+  out_h = (rot == 90 || rot == 270) ? cw : ch;
+  bgr.resize((size_t)out_w * (size_t)out_h * 3u);
+  for (int y = 0; y < ch; y++) {
+    const uint8_t *row = scan0 + (ptrdiff_t)(crop_y + y) * (ptrdiff_t)pitch + (ptrdiff_t)crop_x * 4;
+    for (int x = 0; x < cw; x++) {
+      int dx = x, dy = y;
+      if (rot == 90) { dx = ch - 1 - y; dy = x; }
+      else if (rot == 180) { dx = cw - 1 - x; dy = ch - 1 - y; }
+      else if (rot == 270) { dx = y; dy = cw - 1 - x; }
+      uint8_t *d = bgr.data() + ((size_t)dy * (size_t)out_w + (size_t)dx) * 3u;
+      const uint8_t *s = row + (ptrdiff_t)x * 4;
+      d[0] = s[0];
+      d[1] = s[1];
+      d[2] = s[2];
+    }
+  }
+  return true;
+}
+
+// ---------------------------------------------------------------------------
+// Native MP4/MOV sample-table parser (op 20: frames() -> "0.000,100.000,...")
+
+static uint32_t mp4_u32(const uint8_t *p) {
+  return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | (uint32_t)p[3];
+}
+static int32_t mp4_i32(const uint8_t *p) { return (int32_t)mp4_u32(p); }
+static uint64_t mp4_u64(const uint8_t *p) { return ((uint64_t)mp4_u32(p) << 32) | (uint64_t)mp4_u32(p + 4); }
+static int64_t mp4_i64(const uint8_t *p) { return (int64_t)mp4_u64(p); }
+
+struct Mp4Box {
+  char tag[4];
+  size_t s, e;
+};
+
+static bool mp4_next_box(const uint8_t *buf, size_t &pos, size_t end, Mp4Box &out) {
+  if (pos + 8 > end) return false;
+  uint64_t n = mp4_u32(buf + pos);
+  size_t h = 8;
+  memcpy(out.tag, buf + pos + 4, 4);
+  if (n == 1) {
+    if (pos + 16 > end) return false;
+    n = mp4_u64(buf + pos + 8);
+    h = 16;
+  } else if (n == 0) {
+    n = (uint64_t)(end - pos);
+  }
+  if (n < h || pos + n > end) return false;
+  out.s = pos + h;
+  out.e = pos + (size_t)n;
+  pos = out.e;
+  return true;
+}
+
+static bool mp4_find_box(const uint8_t *buf, size_t s, size_t e, const char tag[4], Mp4Box &out) {
+  size_t pos = s;
+  while (mp4_next_box(buf, pos, e, out)) {
+    if (memcmp(out.tag, tag, 4) == 0) return true;
+  }
+  return false;
+}
+
+static std::wstring win_mp4_parse_frames(WinMediaCache *cache) {
+  int64_t total = cache->wait_total();
+  if (total <= 8) return L"";
+  uint64_t off = 0;
+  std::vector<uint8_t> moov;
+  for (int i = 0; i < 64 && off + 8 <= (uint64_t)total; i++) {
+    uint8_t hdr[16] = {};
+    ULONG got = 0;
+    ULONG ask = (ULONG)win_min_u64(16, (uint64_t)total - off);
+    if (FAILED(cache->read_sync(off, hdr, ask, &got, true)) || got < 8) break;
+    uint64_t n = mp4_u32(hdr);
+    uint64_t hd = 8;
+    if (n == 1 && got >= 16) {
+      n = mp4_u64(hdr + 8);
+      hd = 16;
+    } else if (n == 0) {
+      n = (uint64_t)total - off;
+    }
+    if (n < hd || off + n > (uint64_t)total) break;
+    if (memcmp(hdr + 4, "moov", 4) == 0) {
+      uint64_t body = n - hd;
+      if (body == 0 || body > (64u << 20)) break;
+      moov.resize((size_t)body);
+      ULONG mgot = 0;
+      if (FAILED(cache->read_sync(off + hd, moov.data(), (ULONG)body, &mgot, true)) || mgot < body) {
+        moov.clear();
+      }
+      break;
+    }
+    off += n;
+  }
+  if (moov.empty()) return L"";
+  const uint8_t *d = moov.data();
+  size_t len = moov.size();
+  Mp4Box tmp = {};
+  // Fragmented MP4 has no complete moov sample table.
+  if (mp4_find_box(d, 0, len, "mvex", tmp)) return L"";
+  uint32_t mts = 1000;
+  if (mp4_find_box(d, 0, len, "mvhd", tmp) && tmp.e - tmp.s >= 16) {
+    uint8_t ver = d[tmp.s];
+    size_t toff = ver ? 20 : 12;
+    if (tmp.s + toff + 4 <= tmp.e) {
+      uint32_t v = mp4_u32(d + tmp.s + toff);
+      if (v > 0) mts = v;
+    }
+  }
+  size_t tpos = 0;
+  Mp4Box tr = {};
+  while (mp4_next_box(d, tpos, len, tr)) {
+    if (memcmp(tr.tag, "trak", 4) != 0) continue;
+    Mp4Box mdia = {}, hdlr = {}, mdhd = {}, minf = {}, stbl = {};
+    if (!mp4_find_box(d, tr.s, tr.e, "mdia", mdia)) continue;
+    if (!mp4_find_box(d, mdia.s, mdia.e, "hdlr", hdlr) || hdlr.s + 12 > hdlr.e) continue;
+    if (memcmp(d + hdlr.s + 8, "vide", 4) != 0) continue;
+    if (!mp4_find_box(d, mdia.s, mdia.e, "mdhd", mdhd) || mdhd.s + 16 > mdhd.e) return L"";
+    uint8_t mver = d[mdhd.s];
+    size_t moff = mver ? 20 : 12;
+    if (mdhd.s + moff + 4 > mdhd.e) return L"";
+    uint32_t ts = mp4_u32(d + mdhd.s + moff);
+    if (ts == 0) return L"";
+    if (!mp4_find_box(d, mdia.s, mdia.e, "minf", minf) || !mp4_find_box(d, minf.s, minf.e, "stbl", stbl)) return L"";
+
+    // Edit list: initial empty edit delays presentation; first non-empty edit shifts media start.
+    int64_t shift = 0;
+    double empty = 0.0;
+    Mp4Box edts = {}, elst = {};
+    if (mp4_find_box(d, tr.s, tr.e, "edts", edts) && mp4_find_box(d, edts.s, edts.e, "elst", elst) &&
+        elst.s + 8 <= elst.e) {
+      uint8_t ev = d[elst.s];
+      uint32_t cnt = mp4_u32(d + elst.s + 4);
+      size_t o = elst.s + 8;
+      size_t stride = ev ? 20 : 12;
+      for (uint32_t i = 0; i < cnt && o + stride <= elst.e; i++, o += stride) {
+        uint64_t dur = ev ? mp4_u64(d + o) : (uint64_t)mp4_u32(d + o);
+        int64_t mt = ev ? mp4_i64(d + o + 8) : (int64_t)mp4_i32(d + o + 4);
+        if (mt == -1) {
+          empty += (double)dur / (double)mts;
+          continue;
+        }
+        shift = mt;
+        break;
+      }
+    }
+
+    Mp4Box stsz = {}, stts = {}, ctts = {};
+    if (!mp4_find_box(d, stbl.s, stbl.e, "stsz", stsz) || !mp4_find_box(d, stbl.s, stbl.e, "stts", stts)) return L"";
+    if (stsz.s + 12 > stsz.e || stts.s + 8 > stts.e) return L"";
+    uint32_t count = mp4_u32(d + stsz.s + 8);
+    if (count == 0 || count > 5000000u) return L"";
+
+    std::vector<int64_t> dts(count, 0);
+    std::vector<int64_t> cto(count, 0);
+    uint32_t stts_entries = mp4_u32(d + stts.s + 4);
+    uint32_t idx = 0;
+    int64_t acc = 0;
+    for (uint32_t e = 0; e < stts_entries && stts.s + 8 + (size_t)(e + 1) * 8 <= stts.e && idx < count; e++) {
+      uint32_t c = mp4_u32(d + stts.s + 8 + (size_t)e * 8);
+      uint32_t dl = mp4_u32(d + stts.s + 12 + (size_t)e * 8);
+      for (uint32_t j = 0; j < c && idx < count; j++, idx++) {
+        dts[idx] = acc;
+        acc += (int64_t)dl;
+      }
+    }
+    for (; idx < count; idx++) dts[idx] = acc;
+
+    if (mp4_find_box(d, stbl.s, stbl.e, "ctts", ctts) && ctts.s + 8 <= ctts.e) {
+      uint32_t ctts_entries = mp4_u32(d + ctts.s + 4);
+      idx = 0;
+      for (uint32_t e = 0; e < ctts_entries && ctts.s + 8 + (size_t)(e + 1) * 8 <= ctts.e && idx < count; e++) {
+        uint32_t c = mp4_u32(d + ctts.s + 8 + (size_t)e * 8);
+        int32_t co = mp4_i32(d + ctts.s + 12 + (size_t)e * 8);
+        for (uint32_t j = 0; j < c && idx < count; j++, idx++) cto[idx] = (int64_t)co;
+      }
+    }
+
+    std::vector<double> ms(count);
+    for (uint32_t i = 0; i < count; i++) {
+      ms[i] = ((double)(dts[i] + cto[i] - shift) / (double)ts + empty) * 1000.0;
+    }
+    std::sort(ms.begin(), ms.end());
+    std::wstring out;
+    out.reserve((size_t)count * 9u);
+    wchar_t num[32];
+    for (uint32_t i = 0; i < count; i++) {
+      if (i > 0) out += L',';
+      swprintf(num, 32, L"%.3f", ms[i]);
+      out += num;
+    }
+    return out;
+  }
+  return L"";
+}
+
+// ---------------------------------------------------------------------------
+// Native off-player frame grab via IMFSourceReader (op 21: grab_frame)
+
+static bool win_mf_grab_frame_png(WinMediaCache *cache, const std::wstring &mime, double ms, std::vector<uint8_t> &png) {
+  png.clear();
+  if (cache->wait_total() <= 0) return false;
+  HRESULT co = CoInitializeEx(NULL, COINIT_MULTITHREADED);
+  bool co_init = SUCCEEDED(co);
+
+  bool ok = false;
+  {
+    std::wstring url = win_player_url_for_mime(mime);
+    ComPtr<WinByteStream> stream;
+    stream.Attach(new WinByteStream(cache, mime, url));
+    ComPtr<IMFAttributes> attrs;
+    ComPtr<IMFSourceReader> reader;
+    if (SUCCEEDED(MFCreateAttributes(&attrs, 2))) {
+      attrs->SetUINT32(MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, TRUE);
+      attrs->SetUINT32(MF_READWRITE_DISABLE_CONVERTERS, FALSE);
+    }
+    if (SUCCEEDED(MFCreateSourceReaderFromByteStream(stream.Get(), attrs.Get(), &reader))) {
+      reader->SetStreamSelection((DWORD)MF_SOURCE_READER_ALL_STREAMS, FALSE);
+      reader->SetStreamSelection((DWORD)MF_SOURCE_READER_FIRST_VIDEO_STREAM, TRUE);
+      ComPtr<IMFMediaType> want;
+      if (SUCCEEDED(MFCreateMediaType(&want)) && SUCCEEDED(want->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video)) &&
+          SUCCEEDED(want->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_RGB32)) &&
+          SUCCEEDED(reader->SetCurrentMediaType((DWORD)MF_SOURCE_READER_FIRST_VIDEO_STREAM, NULL, want.Get()))) {
+        LONGLONG target_hns = ms > 0.0 ? (LONGLONG)(ms * 10000.0) : 0;
+        if (target_hns > 0) {
+          PROPVARIANT var;
+          PropVariantInit(&var);
+          var.vt = VT_I8;
+          var.hVal.QuadPart = target_hns;
+          reader->SetCurrentPosition(GUID_NULL, var);
+          PropVariantClear(&var);
+        }
+        ComPtr<IMFSample> chosen;
+        for (int tries = 0; tries < 600; tries++) {
+          DWORD flags = 0;
+          LONGLONG ts = 0;
+          ComPtr<IMFSample> sample;
+          HRESULT r = reader->ReadSample((DWORD)MF_SOURCE_READER_FIRST_VIDEO_STREAM, 0, NULL, &flags, &ts, &sample);
+          if (FAILED(r)) break;
+          if (sample) {
+            chosen = sample;
+            LONGLONG dur = 0;
+            sample->GetSampleDuration(&dur);
+            if (target_hns <= 0 || ts + dur / 2 >= target_hns) break;
+          }
+          if (flags & MF_SOURCE_READERF_ENDOFSTREAM) break;
+        }
+        if (chosen) {
+          ComPtr<IMFMediaType> cur;
+          UINT32 fw = 0, fh = 0;
+          if (SUCCEEDED(reader->GetCurrentMediaType((DWORD)MF_SOURCE_READER_FIRST_VIDEO_STREAM, &cur)) &&
+              SUCCEEDED(MFGetAttributeSize(cur.Get(), MF_MT_FRAME_SIZE, &fw, &fh)) && fw > 0 && fh > 0) {
+            INT32 def_stride = (INT32)(fw * 4u);
+            UINT32 raw_stride = 0;
+            if (SUCCEEDED(cur->GetUINT32(MF_MT_DEFAULT_STRIDE, &raw_stride))) def_stride = (INT32)raw_stride;
+            int crop_x = 0, crop_y = 0, cw = (int)fw, ch = (int)fh;
+            MFVideoArea area = {};
+            if (SUCCEEDED(cur->GetBlob(MF_MT_MINIMUM_DISPLAY_APERTURE, (UINT8 *)&area, sizeof area, NULL)) &&
+                area.Area.cx > 0 && area.Area.cy > 0 && area.OffsetX.value >= 0 && area.OffsetY.value >= 0 &&
+                area.OffsetX.value + area.Area.cx <= (LONG)fw && area.OffsetY.value + area.Area.cy <= (LONG)fh) {
+              crop_x = area.OffsetX.value;
+              crop_y = area.OffsetY.value;
+              cw = area.Area.cx;
+              ch = area.Area.cy;
+            }
+            UINT32 rot = 0;
+            cur->GetUINT32(MF_MT_VIDEO_ROTATION, &rot);
+
+            ComPtr<IMFMediaBuffer> buf;
+            if (SUCCEEDED(chosen->ConvertToContiguousBuffer(&buf)) && buf) {
+              ComPtr<IMF2DBuffer> buf2d;
+              std::vector<uint8_t> bgr;
+              int out_w = 0, out_h = 0;
+              if (SUCCEEDED(buf.As(&buf2d))) {
+                BYTE *scan0 = NULL;
+                LONG pitch = 0;
+                if (SUCCEEDED(buf2d->Lock2D(&scan0, &pitch))) {
+                  if (win_bgra_to_bgr24(scan0, (int)pitch, crop_x, crop_y, cw, ch, (int)rot, bgr, out_w, out_h)) {
+                    ok = win_encode_bgr24(bgr.data(), out_w, out_h, false, png);
+                  }
+                  buf2d->Unlock2D();
+                }
+              } else {
+                BYTE *data = NULL;
+                DWORD max_len = 0, cur_len = 0;
+                if (SUCCEEDED(buf->Lock(&data, &max_len, &cur_len))) {
+                  const uint8_t *scan0 = def_stride >= 0 ? data : data + (ptrdiff_t)(fh - 1) * (ptrdiff_t)(-def_stride);
+                  if (win_bgra_to_bgr24(scan0, (int)def_stride, crop_x, crop_y, cw, ch, (int)rot, bgr, out_w, out_h)) {
+                    ok = win_encode_bgr24(bgr.data(), out_w, out_h, false, png);
+                  }
+                  buf->Unlock();
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+    stream->Close();
+  }
+
+  if (co_init) CoUninitialize();
+  return ok;
+}
+
+// ---------------------------------------------------------------------------
+// Per-view native Media Foundation player state (owned by UI thread)
+
+class WinEngineNotify;
+
+struct WinPlayer {
+  int vid = 0;
+  int gen = 0;  // monotonic per-player token for async callbacks
+  WinMediaCache *cache = NULL;
+  ComPtr<WinByteStream> stream;
+  ComPtr<WinEngineNotify> notify;
+  ComPtr<IMFMediaEngine> engine;
+  ComPtr<IMFMediaEngineEx> engine_ex;
+  bool engine_started = false;
+  bool use_dxgi = false;
+  bool muted_headless = false;
+  bool retried_muted = false;
+  bool visible = false;
+  bool want_play = false;
+  bool scrubbing = false;
+  bool seeking = false;
+  bool has_chase = false;
+  bool chase_near = false;
+  double chase_ms = 0.0;
+  double volume = 1.0;
+  double rate = 1.0;
+  bool has_pending_seek = false;
+  double pending_seek_ms = 0.0;
+  bool pending_seek_near = false;
+  int grab_gen = 0;
+  bool frames_running = false;
+  // DirectComposition video layer inside View::content
+  ComPtr<IDCompositionVisual> pic;
+  ComPtr<IDXGISwapChain1> chain;
+  int chain_w = 0, chain_h = 0;
+  double place_w = 0.0, place_h = 0.0;
+  ComPtr<IWICBitmap> wic_frame;
+  int wic_w = 0, wic_h = 0;
+};
+
+struct WinMfEventMsg {
+  int vid;
+  int gen;
+  DWORD event;
+  DWORD_PTR p1;
+  DWORD p2;
+};
+
+static void win_player_on_mf_event_ui(void *arg);
+
+class WinEngineNotify : public IMFMediaEngineNotify {
+ public:
+  volatile LONG ref = 1;
+  volatile LONG alive = 1;
+  int vid = 0;
+  int gen = 0;
+
+  WinEngineNotify(int v, int g) : vid(v), gen(g) {}
+  void detach() { InterlockedExchange(&alive, 0); }
+
+  HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid, void **ppv) override {
+    if (!ppv) return E_POINTER;
+    if (iid == __uuidof(IUnknown) || iid == __uuidof(IMFMediaEngineNotify)) {
+      *ppv = static_cast<IMFMediaEngineNotify *>(this);
+      AddRef();
+      return S_OK;
+    }
+    *ppv = NULL;
+    return E_NOINTERFACE;
+  }
+  ULONG STDMETHODCALLTYPE AddRef() override { return (ULONG)InterlockedIncrement(&ref); }
+  ULONG STDMETHODCALLTYPE Release() override {
+    ULONG n = (ULONG)InterlockedDecrement(&ref);
+    if (n == 0) delete this;
+    return n;
+  }
+  HRESULT STDMETHODCALLTYPE EventNotify(DWORD event, DWORD_PTR param1, DWORD param2) override {
+    if (!InterlockedCompareExchange(&alive, 0, 0)) return S_OK;
+    WinMfEventMsg *m = new WinMfEventMsg{vid, gen, event, param1, param2};
+    mb_app_call(win_player_on_mf_event_ui, m);
+    return S_OK;
+  }
+};
+
+// Forward hooks into win_views.cpp (defined right above `#include "win_player.h"` or declared here)
+static View *find(int vid);
+static void outside(View *v, int state);
+static void stood(View *v);
+static void tell(View *v, int state);
+static void fail(View *v, const char *why, HRESULT hr);
+
+static int win_player_next_gen = 0;
+
+inline void WinMediaCache::notify_ui_cb(void *arg) {
+  WinMediaCache *c = (WinMediaCache *)arg;
+  EnterCriticalSection(&c->mu);
+  c->notify_pending = false;
+  bool has_unread = !c->unread_rids.empty() && !c->closed;
+  int vid = c->vid;
+  LeaveCriticalSection(&c->mu);
+  if (has_unread) {
+    View *v = find(vid);
+    if (v && !v->closed && v->kind == 1) outside(v, 0);
+  }
+  c->release();
+}
+
+static void win_player_layer_transform(WinPlayer *p) {
+  if (!p || !p->pic || p->chain_w <= 0 || p->chain_h <= 0 || p->place_w <= 0.0 || p->place_h <= 0.0) return;
+  D2D_MATRIX_3X2_F m = {};
+  m._11 = (FLOAT)(p->place_w / (double)p->chain_w);
+  m._22 = (FLOAT)(p->place_h / (double)p->chain_h);
+  p->pic->SetTransform(m);
+}
+
+static bool win_player_chain_ready(View *v, int w, int h) {
+  WinPlayer *p = v->player;
+  if (!p || !p->pic || w <= 0 || h <= 0) return false;
+  if (p->chain && p->chain_w == w && p->chain_h == h) return true;
+  if (p->chain) {
+    if (FAILED(p->chain->ResizeBuffers(2, (UINT)w, (UINT)h, DXGI_FORMAT_B8G8R8A8_UNORM, 0))) {
+      p->pic->SetContent(NULL);
+      p->chain.Reset();
+    }
+  }
+  if (!p->chain) {
+    ID3D11Device *dev = (ID3D11Device *)mb_render_device();
+    if (!dev) return false;
+    ComPtr<IDXGIDevice> xdev;
+    ComPtr<IDXGIAdapter> adapter;
+    ComPtr<IDXGIFactory2> factory;
+    DXGI_SWAP_CHAIN_DESC1 sd = {};
+    sd.Width = (UINT)w;
+    sd.Height = (UINT)h;
+    sd.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+    sd.SampleDesc.Count = 1;
+    sd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+    sd.BufferCount = 2;
+    sd.Scaling = DXGI_SCALING_STRETCH;
+    sd.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
+    sd.AlphaMode = DXGI_ALPHA_MODE_IGNORE;
+    HRESULT hr = dev->QueryInterface(IID_PPV_ARGS(&xdev));
+    if (SUCCEEDED(hr)) hr = xdev->GetAdapter(&adapter);
+    if (SUCCEEDED(hr)) hr = adapter->GetParent(IID_PPV_ARGS(&factory));
+    if (SUCCEEDED(hr)) {
+      hr = factory->CreateSwapChainForComposition(dev, &sd, NULL, &p->chain);
+      if (FAILED(hr)) {
+        sd.SwapEffect = DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL;
+        hr = factory->CreateSwapChainForComposition(dev, &sd, NULL, &p->chain);
+      }
+    }
+    if (SUCCEEDED(hr)) hr = p->pic->SetContent(p->chain.Get());
+    if (FAILED(hr)) {
+      p->chain.Reset();
+      return false;
+    }
+  }
+  p->chain_w = w;
+  p->chain_h = h;
+  win_player_layer_transform(p);
+  mb_render_commit_soon();
+  return true;
+}
+
+static bool win_player_transfer_to_wic(WinPlayer *p, int w, int h, ComPtr<IWICBitmap> &out_bmp) {
+  if (!p || !p->engine || w <= 0 || h <= 0) return false;
+  ComPtr<IWICImagingFactory> wic;
+  if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, NULL, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic)))) return false;
+  if (!out_bmp) {
+    if (FAILED(wic->CreateBitmap((UINT)w, (UINT)h, GUID_WICPixelFormat32bppBGRA, WICBitmapCacheOnLoad, &out_bmp)))
+      return false;
+  }
+  MFVideoNormalizedRect src = {0.0f, 0.0f, 1.0f, 1.0f};
+  RECT dst = {0, 0, w, h};
+  MFARGB border = {0, 0, 0, 255};
+  return SUCCEEDED(p->engine->TransferVideoFrame(out_bmp.Get(), &src, &dst, &border));
+}
+
+static bool win_player_transfer_to_bgra(WinPlayer *p, int w, int h, std::vector<uint8_t> &bgra_out) {
+  bgra_out.clear();
+  if (!p || !p->engine || w <= 0 || h <= 0) return false;
+  MFVideoNormalizedRect src = {0.0f, 0.0f, 1.0f, 1.0f};
+  RECT dst = {0, 0, w, h};
+  MFARGB border = {0, 0, 0, 255};
+  if (p->use_dxgi) {
+    ID3D11Device *dev = (ID3D11Device *)mb_render_device();
+    ID3D11DeviceContext *ctx = (ID3D11DeviceContext *)mb_render_context();
+    if (!dev || !ctx) return false;
+    D3D11_TEXTURE2D_DESC td = {};
+    td.Width = (UINT)w;
+    td.Height = (UINT)h;
+    td.MipLevels = 1;
+    td.ArraySize = 1;
+    td.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+    td.SampleDesc.Count = 1;
+    td.Usage = D3D11_USAGE_DEFAULT;
+    td.BindFlags = D3D11_BIND_RENDER_TARGET;
+    ComPtr<ID3D11Texture2D> rt, staging;
+    if (FAILED(dev->CreateTexture2D(&td, NULL, &rt))) return false;
+    if (FAILED(p->engine->TransferVideoFrame(rt.Get(), &src, &dst, &border))) return false;
+    td.Usage = D3D11_USAGE_STAGING;
+    td.BindFlags = 0;
+    td.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    if (FAILED(dev->CreateTexture2D(&td, NULL, &staging))) return false;
+    ctx->CopyResource(staging.Get(), rt.Get());
+    D3D11_MAPPED_SUBRESOURCE mapped = {};
+    if (FAILED(ctx->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped))) return false;
+    bgra_out.resize((size_t)w * (size_t)h * 4u);
+    for (int y = 0; y < h; y++) {
+      memcpy(bgra_out.data() + (size_t)y * (size_t)w * 4u,
+             (const uint8_t *)mapped.pData + (size_t)y * (size_t)mapped.RowPitch, (size_t)w * 4u);
+    }
+    ctx->Unmap(staging.Get(), 0);
+    return true;
+  }
+  ComPtr<IWICBitmap> bmp;
+  if (!win_player_transfer_to_wic(p, w, h, bmp)) return false;
+  WICRect rect = {0, 0, w, h};
+  ComPtr<IWICBitmapLock> lk;
+  if (FAILED(bmp->Lock(&rect, WICBitmapLockRead, &lk))) return false;
+  UINT stride = 0, buf_size = 0;
+  BYTE *ptr = NULL;
+  if (FAILED(lk->GetStride(&stride)) || FAILED(lk->GetDataPointer(&buf_size, &ptr)) || !ptr) return false;
+  bgra_out.resize((size_t)w * (size_t)h * 4u);
+  for (int y = 0; y < h; y++) {
+    memcpy(bgra_out.data() + (size_t)y * (size_t)w * 4u, ptr + (size_t)y * (size_t)stride, (size_t)w * 4u);
+  }
+  return true;
+}
+
+static void win_player_render_frame(View *v, bool force) {
+  WinPlayer *p = v ? v->player : NULL;
+  if (!p || !p->engine || v->closed) return;
+  if (!p->engine->HasVideo()) return;
+  LONGLONG pts = 0;
+  HRESULT tick = p->engine->OnVideoStreamTick(&pts);
+  if (tick != S_OK && !force) return;
+  if (v->vw <= 0 || v->vh <= 0) {
+    DWORD nw = 0, nh = 0;
+    if (SUCCEEDED(p->engine->GetNativeVideoSize(&nw, &nh)) && nw > 0 && nh > 0) {
+      v->vw = (int)nw;
+      v->vh = (int)nh;
+    }
+  }
+  if (v->vw <= 0 || v->vh <= 0) return;
+  if (!p->visible || !p->pic || !mb_render_device()) {
+    if (tick == S_OK) v->drawn = 1;
+    return;
+  }
+  if (!win_player_chain_ready(v, v->vw, v->vh)) return;
+  ComPtr<ID3D11Texture2D> back;
+  if (FAILED(p->chain->GetBuffer(0, IID_PPV_ARGS(&back)))) return;
+  MFVideoNormalizedRect src = {0.0f, 0.0f, 1.0f, 1.0f};
+  RECT dst = {0, 0, v->vw, v->vh};
+  MFARGB border = {0, 0, 0, 255};
+  bool transferred = false;
+  if (p->use_dxgi) {
+    if (SUCCEEDED(p->engine->TransferVideoFrame(back.Get(), &src, &dst, &border))) transferred = true;
+  } else {
+    if (!p->wic_frame || p->wic_w != v->vw || p->wic_h != v->vh) {
+      p->wic_frame.Reset();
+      p->wic_w = v->vw;
+      p->wic_h = v->vh;
+    }
+    if (win_player_transfer_to_wic(p, v->vw, v->vh, p->wic_frame)) {
+      WICRect rect = {0, 0, v->vw, v->vh};
+      ComPtr<IWICBitmapLock> lk;
+      if (SUCCEEDED(p->wic_frame->Lock(&rect, WICBitmapLockRead, &lk))) {
+        UINT stride = 0, buf_size = 0;
+        BYTE *ptr = NULL;
+        if (SUCCEEDED(lk->GetStride(&stride)) && SUCCEEDED(lk->GetDataPointer(&buf_size, &ptr)) && ptr) {
+          ID3D11DeviceContext *ctx = (ID3D11DeviceContext *)mb_render_context();
+          if (ctx) {
+            ctx->UpdateSubresource(back.Get(), 0, NULL, ptr, stride, 0);
+            transferred = true;
+          }
+        }
+      }
+    }
+  }
+  if (transferred) {
+    p->chain->Present(0, 0);
+    v->drawn = 1;
+    mb_render_commit_soon();
+  }
+}
+
+static void win_player_refresh_state(View *v) {
+  WinPlayer *p = v ? v->player : NULL;
+  if (!p || !p->engine) return;
+  double d = p->engine->GetDuration();
+  v->dur = (isfinite(d) && d >= 0.0) ? d * 1000.0 : -1.0;
+  double t = p->engine->GetCurrentTime();
+  if (isfinite(t) && t >= 0.0) v->pos = t * 1000.0;
+  double r = p->engine->GetPlaybackRate();
+  if (isfinite(r) && r > 0.0) v->rate = r;
+  BOOL is_ended = p->engine->IsEnded();
+  BOOL is_paused = p->engine->IsPaused();
+  v->ended = is_ended ? 1 : 0;
+  v->playing = (!is_paused && !is_ended) ? 1 : 0;
+  if (v->vw <= 0 || v->vh <= 0) {
+    DWORD nw = 0, nh = 0;
+    if (SUCCEEDED(p->engine->GetNativeVideoSize(&nw, &nh)) && nw > 0 && nh > 0) {
+      v->vw = (int)nw;
+      v->vh = (int)nh;
+    }
+  }
+  double ahead = 0.0;
+  ComPtr<IMFMediaTimeRange> buf;
+  if (SUCCEEDED(p->engine->GetBuffered(&buf)) && buf) {
+    DWORD n = buf->GetLength();
+    double cur_s = v->pos / 1000.0;
+    for (DWORD i = 0; i < n; i++) {
+      double s = 0.0, e = 0.0;
+      if (SUCCEEDED(buf->GetStart(i, &s)) && SUCCEEDED(buf->GetEnd(i, &e))) {
+        if (s <= cur_s + 0.05 && e > ahead) ahead = e;
+      }
+    }
+  }
+  v->ahead = ahead * 1000.0;
+  USHORT rs = p->engine->GetReadyState();
+  int was_buf = v->buffering;
+  v->buffering = (p->want_play && !is_paused && !is_ended && rs < MF_MEDIA_ENGINE_READY_HAVE_FUTURE_DATA) ? 1 : 0;
+  if (!was_buf && v->buffering) {
+    v->buf_since = GetTickCount64();
+  } else if (was_buf && !v->buffering && v->buf_since) {
+    ULONGLONG dt = GetTickCount64() - v->buf_since;
+    v->buf_since = 0;
+    if (dt >= 2000)
+      vlog("view %d: player buffered for %llu ms (pos=%.0f ms, drawn=%d, playing=%d, ended=%d)", v->vid,
+           (unsigned long long)dt, v->pos, v->drawn, v->playing, v->ended);
+  }
+  if (p->cache) {
+    EnterCriticalSection(&p->cache->mu);
+    v->given = p->cache->given;
+    if (p->cache->total >= 0) v->total = (double)p->cache->total;
+    LeaveCriticalSection(&p->cache->mu);
+  }
+}
+
+static void win_player_update_timer(void);
+
+static void win_player_stop_pacer(void) {
+  if (win_player_pacer_stop) {
+    SetEvent(win_player_pacer_stop);
+  }
+  if (win_player_pacer_thread) {
+    WaitForSingleObject(win_player_pacer_thread, 200);
+    CloseHandle(win_player_pacer_thread);
+    win_player_pacer_thread = NULL;
+  }
+  if (win_player_pacer_stop) {
+    CloseHandle(win_player_pacer_stop);
+    win_player_pacer_stop = NULL;
+  }
+}
+
+static void win_player_tick_ui(void *) {
+  InterlockedExchange(&win_player_tick_pending, 0);
+  bool any_active = false;
+  for (auto &kv : views) {
+    View *v = kv.second;
+    if (v->kind != 1 || v->closed || !v->player || !v->player->engine) continue;
+    WinPlayer *p = v->player;
+    if ((!v->playing && !p->want_play) || v->ended) continue;
+    any_active = true;
+    win_player_render_frame(v, false);
+    win_player_refresh_state(v);
+    stood(v);
+  }
+  if (!any_active && win_player_pacer_thread) {
+    win_player_stop_pacer();
+  }
+}
+
+// Vsync-aligned pacer active only while at least one player is playing (DwmFlush on desktop, WaitForSingleObject
+// fallback on headless sessions without DWM composition). Zero CPU/GPU work when paused or hidden.
+static DWORD WINAPI win_player_pacer_proc(LPVOID arg) {
+  HANDLE stop_ev = (HANDLE)arg;
+  while (WaitForSingleObject(stop_ev, 0) == WAIT_TIMEOUT) {
+    ULONGLONG t0 = GetTickCount64();
+    HRESULT hr = DwmFlush();
+    if (FAILED(hr) || GetTickCount64() - t0 < 2) {
+      if (WaitForSingleObject(stop_ev, 16) != WAIT_TIMEOUT) break;
+    }
+    if (WaitForSingleObject(stop_ev, 0) != WAIT_TIMEOUT) break;
+    if (InterlockedCompareExchange(&win_player_tick_pending, 1, 0) == 0) {
+      mb_app_call(win_player_tick_ui, NULL);
+    }
+  }
+  return 0;
+}
+
+static void win_player_update_timer(void) {
+  bool need = false;
+  for (auto &kv : views) {
+    View *v = kv.second;
+    if (v->kind == 1 && !v->closed && v->player && v->player->engine && (v->playing || v->player->want_play) &&
+        !v->ended) {
+      need = true;
+      break;
+    }
+  }
+  if (need && !win_player_pacer_thread) {
+    win_player_pacer_stop = CreateEventW(NULL, TRUE, FALSE, NULL);
+    if (win_player_pacer_stop) {
+      win_player_pacer_thread = CreateThread(NULL, 0, win_player_pacer_proc, win_player_pacer_stop, 0, NULL);
+      if (!win_player_pacer_thread) {
+        CloseHandle(win_player_pacer_stop);
+        win_player_pacer_stop = NULL;
+      }
+    }
+  } else if (!need && win_player_pacer_thread) {
+    win_player_stop_pacer();
+  }
+}
+
+static void win_player_do_seek(View *v, double ms, bool near_mode) {
+  WinPlayer *p = v->player;
+  if (!p || !p->engine) return;
+  if (ms < 0.0) ms = 0.0;
+  v->ended = 0;
+  p->seeking = true;
+  if (p->engine_ex) {
+    p->engine_ex->SetCurrentTimeEx(ms / 1000.0,
+                                   near_mode ? MF_MEDIA_ENGINE_SEEK_MODE_APPROXIMATE : MF_MEDIA_ENGINE_SEEK_MODE_NORMAL);
+  } else {
+    p->engine->SetCurrentTime(ms / 1000.0);
+  }
+  v->pos = ms;
+  stood(v);
+}
+
+static void win_player_start_engine(View *v, bool force_muted = false) {
+  WinPlayer *p = v->player;
+  if (!p || v->closed || v->failed) return;
+  if (p->engine) {
+    if (p->notify) p->notify->detach();
+    p->engine->Shutdown();
+    p->engine.Reset();
+    p->engine_ex.Reset();
+    p->notify.Reset();
+    if (p->stream) {
+      p->stream->Close();
+      p->stream.Reset();
+    }
+  }
+  if (!win_player_ensure_mf()) {
+    fail(v, "Media Foundation could not be started", E_FAIL);
+    return;
+  }
+  ComPtr<IMFMediaEngineClassFactory> factory;
+  if (FAILED(CoCreateInstance(CLSID_MFMediaEngineClassFactory, NULL, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory)))) {
+    fail(v, "Media Foundation Media Engine unavailable", E_FAIL);
+    return;
+  }
+  p->gen = ++win_player_next_gen;
+  p->notify.Attach(new WinEngineNotify(v->vid, p->gen));
+
+  auto make_engine = [&](bool try_dxgi) -> HRESULT {
+    ComPtr<IMFAttributes> attrs;
+    HRESULT hr = MFCreateAttributes(&attrs, 4);
+    if (FAILED(hr)) return hr;
+    attrs->SetUnknown(MF_MEDIA_ENGINE_CALLBACK, p->notify.Get());
+    attrs->SetUINT32(MF_MEDIA_ENGINE_VIDEO_OUTPUT_FORMAT, DXGI_FORMAT_B8G8R8A8_UNORM);
+    attrs->SetUINT32(MF_MEDIA_ENGINE_AUDIO_CATEGORY, AudioCategory_Media);
+    if (try_dxgi) {
+      IMFDXGIDeviceManager *mgr = win_player_get_dxgi_manager();
+      if (mgr) attrs->SetUnknown(MF_MEDIA_ENGINE_DXGI_MANAGER, mgr);
+      else return E_NOINTERFACE;
+    }
+    return factory->CreateInstance(0, attrs.Get(), &p->engine);
+  };
+
+  p->use_dxgi = false;
+  HRESULT hr = make_engine(true);
+  if (SUCCEEDED(hr) && p->engine) {
+    p->use_dxgi = true;
+  } else {
+    p->engine.Reset();
+    hr = make_engine(false);
+  }
+  if (FAILED(hr) || !p->engine || FAILED(p->engine.As(&p->engine_ex)) || !p->engine_ex) {
+    fail(v, "Media Foundation Media Engine could not be created", hr);
+    return;
+  }
+
+  p->muted_headless = force_muted || !win_player_has_audio_device();
+  p->engine->SetVolume(p->volume);
+  p->engine->SetMuted((p->scrubbing || p->muted_headless) ? TRUE : FALSE);
+  p->engine->SetDefaultPlaybackRate(p->rate);
+  p->engine->SetPlaybackRate(p->rate);
+  p->engine->SetPreload(MF_MEDIA_ENGINE_PRELOAD_AUTOMATIC);
+
+  std::wstring url = win_player_url_for_mime(v->mime);
+  p->stream.Attach(new WinByteStream(p->cache, v->mime, url));
+  BSTR bstr = SysAllocString(url.c_str());
+  // SetSourceFromByteStream starts loading the byte stream directly; calling Load() afterwards
+  // discards the byte stream and attempts to reload `bstr` via IMFSourceResolver::CreateObjectFromURL.
+  hr = p->engine_ex->SetSourceFromByteStream(p->stream.Get(), bstr);
+  SysFreeString(bstr);
+  if (FAILED(hr)) {
+    fail(v, "Media Foundation could not load media stream", hr);
+    return;
+  }
+  p->engine_started = true;
+}
+
+static void win_player_on_mf_event_ui(void *arg) {
+  WinMfEventMsg *m = (WinMfEventMsg *)arg;
+  int vid = m->vid, gen = m->gen;
+  DWORD ev = m->event;
+  DWORD_PTR p1 = m->p1;
+  DWORD p2 = m->p2;
+  delete m;
+
+  View *v = find(vid);
+  if (!v || v->closed || v->kind != 1 || !v->player || v->player->gen != gen || !v->player->engine) return;
+  WinPlayer *p = v->player;
+
+  switch (ev) {
+    case MF_MEDIA_ENGINE_EVENT_LOADEDMETADATA:
+    case MF_MEDIA_ENGINE_EVENT_LOADEDDATA:
+    case MF_MEDIA_ENGINE_EVENT_FIRSTFRAMEREADY:
+    case MF_MEDIA_ENGINE_EVENT_CANPLAY:
+    case MF_MEDIA_ENGINE_EVENT_CANPLAYTHROUGH: {
+      win_player_refresh_state(v);
+      if (ev != MF_MEDIA_ENGINE_EVENT_LOADEDMETADATA || !p->engine->HasVideo() || (v->vw > 0 && v->vh > 0)) {
+        if (!v->failed && !v->ready) {
+          v->ready = 1;
+          v->loaded = true;
+          v->loading = false;
+          vlog("view %d: player ready (%.0f ms, %dx%d)", v->vid, v->dur, v->vw, v->vh);
+          tell(v, 1);
+          if (p->has_pending_seek) {
+            p->has_pending_seek = false;
+            win_player_do_seek(v, p->pending_seek_ms, p->pending_seek_near);
+          }
+          if (p->want_play) {
+            p->engine->SetPlaybackRate(p->rate);
+            p->engine->Play();
+          }
+        }
+      }
+      if (ev == MF_MEDIA_ENGINE_EVENT_LOADEDDATA || ev == MF_MEDIA_ENGINE_EVENT_FIRSTFRAMEREADY ||
+          ev == MF_MEDIA_ENGINE_EVENT_CANPLAY) {
+        if (p->visible) win_player_render_frame(v, true);
+        else if (p->engine->HasVideo() && v->vw > 0 && v->vh > 0) v->drawn = 1;
+      }
+      stood(v);
+      win_player_update_timer();
+      break;
+    }
+    case MF_MEDIA_ENGINE_EVENT_PLAY:
+    case MF_MEDIA_ENGINE_EVENT_PLAYING:
+      v->ended = 0;
+      win_player_refresh_state(v);
+      v->playing = 1;
+      v->buffering = 0;
+      if (p->visible) win_player_render_frame(v, false);
+      stood(v);
+      win_player_update_timer();
+      break;
+    case MF_MEDIA_ENGINE_EVENT_PAUSE:
+      win_player_refresh_state(v);
+      v->playing = 0;
+      v->buffering = 0;
+      stood(v);
+      win_player_update_timer();
+      break;
+    case MF_MEDIA_ENGINE_EVENT_ENDED:
+      win_player_refresh_state(v);
+      v->ended = 1;
+      v->playing = 0;
+      p->want_play = false;
+      if (v->dur >= 0.0) v->pos = v->dur;
+      stood(v);
+      win_player_update_timer();
+      break;
+    case MF_MEDIA_ENGINE_EVENT_SEEKED:
+      p->seeking = false;
+      if (p->visible) win_player_render_frame(v, true);
+      win_player_refresh_state(v);
+      stood(v);
+      if (p->has_chase) {
+        p->has_chase = false;
+        win_player_do_seek(v, p->chase_ms, p->chase_near);
+      }
+      break;
+    case MF_MEDIA_ENGINE_EVENT_WAITING:
+      win_player_refresh_state(v);
+      if (p->want_play) v->buffering = 1;
+      stood(v);
+      break;
+    case MF_MEDIA_ENGINE_EVENT_TIMEUPDATE:
+    case MF_MEDIA_ENGINE_EVENT_PROGRESS:
+    case MF_MEDIA_ENGINE_EVENT_DURATIONCHANGE:
+    case MF_MEDIA_ENGINE_EVENT_RATECHANGE:
+      win_player_refresh_state(v);
+      if (p->visible && v->playing) win_player_render_frame(v, false);
+      stood(v);
+      break;
+    case MF_MEDIA_ENGINE_EVENT_ERROR: {
+      USHORT err_code = (USHORT)p1;
+      HRESULT ext_hr = (HRESULT)p2;
+      ComPtr<IMFMediaError> merr;
+      if (SUCCEEDED(p->engine->GetError(&merr)) && merr) {
+        err_code = merr->GetErrorCode();
+        ext_hr = merr->GetExtendedErrorCode();
+      }
+      // On machines without an active audio playback device, retry muted once before failing.
+      if (ext_hr == MF_E_NO_AUDIO_PLAYBACK_DEVICE && !p->retried_muted) {
+        p->retried_muted = true;
+        win_player_audio_state = -1;
+        win_player_start_engine(v, true);
+        break;
+      }
+      if (!v->failed) {
+        v->player_failure = (err_code == MF_MEDIA_ENGINE_ERR_DECODE || err_code == MF_MEDIA_ENGINE_ERR_SRC_NOT_SUPPORTED) ? -4 : -1;
+        fail(v, "the player cannot play it", ext_hr != S_OK ? ext_hr : E_FAIL);
+      }
+      win_player_update_timer();
+      break;
+    }
+    default:
+      break;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Threadpool workers for grab_frame (op 21) and frames() (op 20)
+
+struct WinGrabJob {
+  int vid;
+  int grab_gen;
+  double ms;
+  std::wstring mime;
+  WinMediaCache *cache;
+};
+
+struct WinGrabDone {
+  int vid;
+  int grab_gen;
+  std::vector<uint8_t> png;
+};
+
+static void win_player_grab_done_ui(void *arg) {
+  WinGrabDone *d = (WinGrabDone *)arg;
+  View *v = find(d->vid);
+  if (v && !v->closed && v->kind == 1 && v->player && v->player->grab_gen == d->grab_gen) {
+    v->still.swap(d->png);
+    v->still_state = v->still.empty() ? -1 : 2;
+    vlog("view %d: frame %s", v->vid, v->still_state == 2 ? "grabbed" : "not grabbed");
+    grabs.push_back({v->vid, v->still_state == 2 ? 1 : -1});
+    mb_host_request_frame();
+  }
+  delete d;
+}
+
+static void CALLBACK win_player_grab_worker(PTP_CALLBACK_INSTANCE, void *arg) {
+  WinGrabJob *j = (WinGrabJob *)arg;
+  std::vector<uint8_t> png;
+  win_mf_grab_frame_png(j->cache, j->mime, j->ms, png);
+  j->cache->release();
+  WinGrabDone *done = new WinGrabDone{j->vid, j->grab_gen, std::move(png)};
+  delete j;
+  mb_app_call(win_player_grab_done_ui, done);
+}
+
+struct WinFramesJob {
+  int vid;
+  WinMediaCache *cache;
+};
+
+struct WinFramesDone {
+  int vid;
+  std::wstring frames;
+};
+
+static void win_player_frames_done_ui(void *arg) {
+  WinFramesDone *d = (WinFramesDone *)arg;
+  View *v = find(d->vid);
+  if (v && !v->closed && v->kind == 1 && v->player) {
+    v->player->frames_running = false;
+    v->frames.swap(d->frames);
+    v->frames_said = true;
+    vlog("view %d: frames read (%d characters)", v->vid, (int)v->frames.size());
+    mb_host_request_frame();
+  }
+  delete d;
+}
+
+static void CALLBACK win_player_frames_worker(PTP_CALLBACK_INSTANCE, void *arg) {
+  WinFramesJob *j = (WinFramesJob *)arg;
+  std::wstring out = win_mp4_parse_frames(j->cache);
+  j->cache->release();
+  WinFramesDone *done = new WinFramesDone{j->vid, std::move(out)};
+  delete j;
+  mb_app_call(win_player_frames_done_ui, done);
+}
+
+// ---------------------------------------------------------------------------
+// Public hooks called from win_views.cpp
+
+static bool win_player_init(View *v, const std::wstring &mime) {
+  if (!win_player_ensure_mf()) return false;
+  v->mime = mime;
+  v->touch = "through";
+  WinPlayer *p = new WinPlayer();
+  p->vid = v->vid;
+  p->cache = new WinMediaCache(v->vid);
+  IDCompositionDevice *dc = (IDCompositionDevice *)mb_render_dcomp();
+  if (dc && SUCCEEDED(dc->CreateVisual(&v->box)) && SUCCEEDED(dc->CreateVisual(&v->content)) &&
+      SUCCEEDED(dc->CreateVisual(&p->pic))) {
+    v->box->AddVisual(v->content.Get(), FALSE, NULL);
+    v->content->AddVisual(p->pic.Get(), FALSE, NULL);
+    v->box->SetClip(D2D_RECT_F{0, 0, 0, 0});
+  } else {
+    v->box.Reset();
+    v->content.Reset();
+    p->pic.Reset();
+  }
+  v->player = p;
+  return true;
+}
+
+static void win_player_close(View *v) {
+  WinPlayer *p = v ? v->player : NULL;
+  if (!p) return;
+  v->player = NULL;
+  p->grab_gen++;
+  if (p->notify) p->notify->detach();
+  if (p->cache) p->cache->close();
+  if (p->engine) {
+    p->engine->Shutdown();
+    p->engine.Reset();
+  }
+  p->engine_ex.Reset();
+  p->notify.Reset();
+  if (p->stream) {
+    p->stream->Close();
+    p->stream.Reset();
+  }
+  if (p->pic) {
+    p->pic->SetContent(NULL);
+    if (v->content) v->content->RemoveVisual(p->pic.Get());
+    p->pic.Reset();
+  }
+  p->chain.Reset();
+  p->wic_frame.Reset();
+  if (p->cache) {
+    p->cache->release();
+    p->cache = NULL;
+  }
+  delete p;
+  win_player_update_timer();
+}
+
+static void win_player_placed(View *v, double pw, double ph) {
+  WinPlayer *p = v ? v->player : NULL;
+  if (!p) return;
+  p->place_w = pw;
+  p->place_h = ph;
+  win_player_layer_transform(p);
+}
+
+static void win_player_set_visible(View *v, bool vis) {
+  WinPlayer *p = v ? v->player : NULL;
+  if (!p) return;
+  bool was = p->visible;
+  p->visible = vis;
+  if (vis && !was && p->engine) {
+    win_player_render_frame(v, true);
+  }
+  win_player_update_timer();
+}
+
+static void win_player_grab_shown(View *v, double side) {
+  WinPlayer *p = v->player;
+  v->still_state = 1;
+  v->still.clear();
+  if (!p || !p->engine || v->vw <= 0 || v->vh <= 0) {
+    v->still_state = -1;
+    grabs.push_back({v->vid, -1});
+    mb_host_request_frame();
+    return;
+  }
+  double longest = (double)(v->vw > v->vh ? v->vw : v->vh);
+  double q = (side > 0.0 && longest > side) ? side / longest : 1.0;
+  int out_w = (int)lround((double)v->vw * q);
+  int out_h = (int)lround((double)v->vh * q);
+  if (out_w < 1) out_w = 1;
+  if (out_h < 1) out_h = 1;
+  LONGLONG pts = 0;
+  p->engine->OnVideoStreamTick(&pts);
+  std::vector<uint8_t> bgra, bgr, jpg;
+  int bw = 0, bh = 0;
+  if (win_player_transfer_to_bgra(p, out_w, out_h, bgra) &&
+      win_bgra_to_bgr24(bgra.data(), out_w * 4, 0, 0, out_w, out_h, 0, bgr, bw, bh) &&
+      win_encode_bgr24(bgr.data(), bw, bh, true, jpg)) {
+    v->still.swap(jpg);
+  }
+  v->still_state = v->still.empty() ? -1 : 2;
+  vlog("view %d: frame %s", v->vid, v->still_state == 2 ? "grabbed" : "not grabbed");
+  grabs.push_back({v->vid, v->still_state == 2 ? 1 : -1});
+  mb_host_request_frame();
+}
+
+static void win_player_snap(View *v) {
+  WinPlayer *p = v ? v->player : NULL;
+  if (!p || !p->engine || !v->shown || !v->placed || v->vw <= 0 || v->vh <= 0) return;
+  LONGLONG pts = 0;
+  p->engine->OnVideoStreamTick(&pts);
+  std::vector<uint8_t> bgra;
+  if (win_player_transfer_to_bgra(p, v->vw, v->vh, bgra)) {
+    // Set opaque alpha for premultiplied BGRA snapshot composition.
+    for (size_t i = 3; i < bgra.size(); i += 4) bgra[i] = 255;
+    v->snap.swap(bgra);
+    v->snap_w = v->vw;
+    v->snap_h = v->vh;
+  }
+}
+
+static void win_player_control(View *v, int op, double value) {
+  WinPlayer *p = v ? v->player : NULL;
+  if (!p) return;
+  switch (op) {
+    case 1:  // play
+      p->want_play = true;
+      if (p->engine && v->ready) {
+        if (v->ended) {
+          v->ended = 0;
+          p->engine->SetCurrentTime(0.0);
+        }
+        p->engine->SetPlaybackRate(p->rate);
+        p->engine->Play();
+      }
+      win_player_update_timer();
+      break;
+    case 2:  // pause
+      p->want_play = false;
+      if (p->engine) p->engine->Pause();
+      v->playing = 0;
+      stood(v);
+      win_player_update_timer();
+      break;
+    case 3:   // exact seek
+    case 11:  // approximate/keyframe seek
+      if (!p->engine || !v->ready) {
+        p->has_pending_seek = true;
+        p->pending_seek_ms = value;
+        p->pending_seek_near = (op == 11);
+        v->pos = value > 0.0 ? value : 0.0;
+        stood(v);
+      } else if (p->scrubbing && p->seeking) {
+        p->has_chase = true;
+        p->chase_ms = value;
+        p->chase_near = (op == 11);
+      } else {
+        p->has_chase = false;
+        win_player_do_seek(v, value, op == 11);
+      }
+      break;
+    case 9:  // scrub on/off
+      p->scrubbing = value > 0.0;
+      if (p->engine) p->engine->SetMuted((p->scrubbing || p->muted_headless) ? TRUE : FALSE);
+      if (!p->scrubbing && p->has_chase && !p->seeking) {
+        p->has_chase = false;
+        win_player_do_seek(v, p->chase_ms, false);
+      }
+      break;
+    case 4:  // playback rate
+      if (value > 0.0) {
+        p->rate = value;
+        v->rate = value;
+        if (p->engine) {
+          p->engine->SetDefaultPlaybackRate(value);
+          p->engine->SetPlaybackRate(value);
+        }
+        stood(v);
+      }
+      break;
+    case 10:  // volume
+      p->volume = value < 0.0 ? 0.0 : value > 1.0 ? 1.0 : value;
+      if (p->engine) p->engine->SetVolume(p->volume);
+      break;
+    case 20:  // frames()
+      if (!v->frames_said && !p->frames_running) {
+        p->frames_running = true;
+        p->cache->add_ref();
+        WinFramesJob *job = new WinFramesJob{v->vid, p->cache};
+        if (!TrySubmitThreadpoolCallback(win_player_frames_worker, job, NULL)) {
+          p->frames_running = false;
+          p->cache->release();
+          delete job;
+          v->frames.clear();
+          v->frames_said = true;
+          mb_host_request_frame();
+        }
+      }
+      break;
+    case 21: {  // grab_frame(ms)
+      v->still_state = 1;
+      v->still.clear();
+      int g = ++p->grab_gen;
+      p->cache->add_ref();
+      WinGrabJob *job = new WinGrabJob{v->vid, g, value, v->mime, p->cache};
+      if (!TrySubmitThreadpoolCallback(win_player_grab_worker, job, NULL)) {
+        p->cache->release();
+        delete job;
+        v->still_state = -1;
+        grabs.push_back({v->vid, -1});
+        mb_host_request_frame();
+      }
+      break;
+    }
+    case 22:  // grab_shown(side)
+      p->grab_gen++;
+      win_player_grab_shown(v, value);
+      break;
+    case 23:  // give_up_grab
+      p->grab_gen++;
+      if (v->still_state == 1) v->still_state = 0;
+      break;
+  }
+}
+
+static int32_t win_player_read_next(View *v, double *out) {
+  WinPlayer *p = v ? v->player : NULL;
+  if (!p || !p->cache) return 0;
+  int32_t res = 0;
+  EnterCriticalSection(&p->cache->mu);
+  while (!p->cache->unread_rids.empty()) {
+    int rid = p->cache->unread_rids.front();
+    p->cache->unread_rids.pop_front();
+    if (rid < 0) {
+      res = rid;
+      break;
+    }
+    auto it = p->cache->active_reads.find(rid);
+    if (it == p->cache->active_reads.end()) continue;
+    it->second.asked = true;
+    out[0] = (double)it->second.start;
+    out[1] = (double)it->second.len;
+    res = rid;
+    break;
+  }
+  LeaveCriticalSection(&p->cache->mu);
+  return res;
+}
+
+static void win_player_read_answer(View *v, int32_t req, const uint8_t *data, int32_t n, double total_arg, int32_t more) {
+  WinPlayer *p = v ? v->player : NULL;
+  if (!p || !p->cache) return;
+  WinMediaCache *c = p->cache;
+  std::vector<ComPtr<IMFAsyncResult>> to_invoke;
+  bool read_failed = false;
+  bool empty_media = false;
+  bool start_now = false;
+  bool need_notify = false;
+
+  EnterCriticalSection(&c->mu);
+  auto it = c->active_reads.find(req);
+  if (it != c->active_reads.end()) {
+    if (total_arg == -2.0) {
+      c->active_reads.erase(it);
+      c->failed = true;
+      read_failed = true;
+    } else {
+      if (total_arg >= 0.0) c->total = (int64_t)total_arg;
+      if (n > 0 && data) {
+        if (c->write_store_locked(it->second.cursor, data, (size_t)n)) {
+          c->add_range_locked(it->second.cursor, it->second.cursor + (uint64_t)n);
+          it->second.cursor += (uint64_t)n;
+          c->given += (double)n;
+        } else {
+          c->failed = true;
+          read_failed = true;
+        }
+      }
+      if (!more) {
+        if (it->second.cursor == it->second.start) {
+          if (c->total < 0) c->total = (int64_t)it->second.start;
+          else if ((int64_t)it->second.start < c->total) {
+            c->failed = true;
+            read_failed = true;
+          }
+        } else if (c->total < 0 && it->second.cursor < it->second.start + it->second.len) {
+          c->total = (int64_t)it->second.cursor;
+        }
+        c->active_reads.erase(it);
+      }
+      if (!c->failed && !p->engine_started) {
+        if (c->total == 0) empty_media = true;
+        else if (c->total > 0 || (!more && c->given > 0)) start_now = true;
+      }
+    }
+    c->collect_ready_async_locked(to_invoke);
+    if (!c->closed && !c->failed) {
+      for (auto &pa : c->pending_async) {
+        if (c->ensure_read_locked(pa.off, pa.cb)) need_notify = true;
+      }
+    }
+    WakeAllConditionVariable(&c->cv);
+  }
+  v->given = c->given;
+  if (c->total >= 0) v->total = (double)c->total;
+  LeaveCriticalSection(&c->mu);
+
+  if (need_notify) c->schedule_notify();
+  c->invoke_ready(to_invoke);
+  stood(v);
+  if (read_failed) {
+    fail(v, "its file could not be read", E_FAIL);
+  } else if (empty_media) {
+    v->player_failure = -4;
+    fail(v, "empty media", E_FAIL);
+  } else if (start_now) {
+    win_player_start_engine(v);
+  }
+}
