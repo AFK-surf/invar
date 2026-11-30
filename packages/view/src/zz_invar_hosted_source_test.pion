@@ -1,0 +1,34 @@
+// Regression tests for View::hosted callsite source tracking.
+
+test "hosted node records non-empty source when tree keeps sources" {
+  let hosted_ids : Array[NodeId] = []
+  let tree = Tree::new(
+    fn(root : View) {
+      root.hosted(make=fn(v) {
+        hosted_ids.push(v.id())
+        v.grow(Live::Is(1.0)) |> ignore
+      }) |> ignore
+    },
+    sources=true,
+  )
+  debug_assert(hosted_ids.length() == 1, "expected 1 hosted node")
+  let (made, _) = tree.source_of(hosted_ids[0])
+  debug_assert(made != "", "View::hosted must record a non-empty made source when tree.sources is true")
+  debug_assert(made == "ui/src/view/view.mbt:18449", "View::hosted source should match upstream callsite, got: " + made)
+}
+
+test "hosted node keeps empty source when tree disables sources" {
+  let hosted_ids : Array[NodeId] = []
+  let tree = Tree::new(
+    fn(root : View) {
+      root.hosted(make=fn(v) {
+        hosted_ids.push(v.id())
+        v.grow(Live::Is(1.0)) |> ignore
+      }) |> ignore
+    },
+    sources=false,
+  )
+  debug_assert(hosted_ids.length() == 1, "expected 1 hosted node")
+  let (made, part) = tree.source_of(hosted_ids[0])
+  debug_assert(made == "" && part == "", "View::hosted must not keep source when tree.sources is false")
+}
