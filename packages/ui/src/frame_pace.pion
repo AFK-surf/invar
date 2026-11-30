@@ -1,18 +1,18 @@
-// How often what moves on by the clock is drawn. A frame that asks for the next only because something moves on by the
-// clock (a motion going, a cycle shown: on_frame's request_frame_on) asks for as many frames a second as that motion
-// needs where it is seen, worked out from what it is: how far what changed of the frame went since the frame before
-// and how much its colours changed (what the frame presented is compared with the one before anyway, @damage's step),
-// over the time between them. Each frame steps at most `pace_far` points and `pace_ink` of a colour; a spinner's turn,
-// a slow fade or what reads the clock and draws nothing new needs fewer frames than the display shows, and the host
-// draws only those, telling the display it may refresh as slowly (@hostapi.frames_paced: ProMotion's
-// preferredFrameRateRange, Android's Surface.setFrameRate), as mygo's Painter.AnimationFrameRate asks of it by hand.
+// How often an ambient cycle moving by the clock is drawn. A frame that asks for the next only because an endless
+// cycle is shown (`c.cycling` with no active finite motion `c.motion_left`: on_frame's request_frame_on) asks for as
+// many frames a second as that cycle needs where it is seen, worked out from what it is: how far what changed of the
+// frame went since the frame before and how much its colours changed (what the frame presented is compared with the
+// one before anyway, @damage's step), over the time between them. Each frame steps at most `pace_far` points and
+// `pace_ink` of a colour; a spinner's turn, a slow ambient breathe or a cycle that draws nothing new needs fewer frames
+// than the display shows, and the host draws only those, telling the display it may refresh as slowly
+// (@hostapi.frames_paced: ProMotion's preferredFrameRateRange, Android's Surface.setFrameRate), as mygo's
+// Painter.AnimationFrameRate asks of it by hand.
 //
 // It is how often the host draws, never what: a frame at a moment is that moment's whatever came before it, so the
-// picture and the state at any moment are the same at any rate (ui/AGENTS.md, Time in a test is declared). What else
-// asks for a frame (an input, a change of what is built, a fiber stepping a frame at a time) is drawn at the display's
-// next, and so is a frame whose changes are not each an instance moved or recoloured (one come or gone, a picture's
-// frames, the frame drawn whole): its motion is not known. What scrolls is drawn at every frame however slowly it
-// goes: a glide's slow end at a lower rate is felt under the finger that let it go (the user, 2026-11-09).
+// picture and the state at any moment are the same at any rate (ui/AGENTS.md, Time in a test is declared). Finite
+// UI transitions (`c.motion_left`), fibers, inputs, changes of what is built, scrolling/gliding, and frames whose
+// changes are not each an instance moved or recoloured draw at every frame of the display's own so eased starts,
+// turnarounds and settle tails never drop refresh rate or trigger LTPO mode switches.
 
 ///|
 /// The rates what moves on by the clock is drawn at below the display's own (frames a second), each a 120 Hz display's

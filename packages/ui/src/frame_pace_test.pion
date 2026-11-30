@@ -1,0 +1,103 @@
+// Regression tests for clock-driven frame pacing: finite eased motions draw at full display
+// refresh rate while standalone slow ambient cycles still pace down.
+
+import "mbt_compat"
+import "view"
+
+fn frame_pace_test_rates(make : (view::View) -> Unit, n~ : Int) -> Array[Double] {
+  let t = Tester::new(
+    fn(_c) { () },
+    w=400.0,
+    h=300.0,
+    tree=fn(root : view::View) {
+      let _ = root.box(fn(v : view::View) {
+        let _ = v.width(view::Live::Is(Some(14.0)))
+          .height(view::Live::Is(Some(14.0)))
+          .ground(view::Live::Is(0x3366CCFFL))
+        make(v)
+      })
+    },
+  )
+  t.draw()
+  let t0 = t.time()
+  let out : Array[Double] = []
+  for i in 0..<n {
+    t.frame_at(t0 + (i + 1).to_double() * 1000.0 / 120.0)
+    out.push(t.frames_paced())
+  }
+  t.dispose()
+  out
+}
+
+test "a finite eased motion (drawn_while): drawn at every display frame even through slow ease-in/out tails" {
+  let rates = frame_pace_test_rates(n=24, fn(v : view::View) {
+    let end = v.cause_at() + 900.0
+    let _ = v.scale(
+      view::Live::By(fn() {
+        let now = v.drawn_while(fn(at) { at < end })
+        let u = dclamp((now - (end - 900.0)) / 900.0, 0.0, 1.0)
+        // Smoothstep ease-in/out whose instantaneous edge velocity passes through 0 at both ends.
+        1.0 + 0.15 * (u * u * (3.0 - 2.0 * u))
+      }),
+      about=view::Pivot::At(0.5, 0.5),
+    )
+  })
+  for i in 0..<rates.length() {
+    debug_assert(rates[i] == 0.0, "expected full display rate (0.0) at frame \{i}, got \{rates[i]}")
+  }
+}
+
+test "a standalone slow ambient cycle still paces down to 15 Hz" {
+  let rates = frame_pace_test_rates(n=7, fn(v : view::View) {
+    let _ = v.alpha(view::Live::By(fn() { v.cycle(6000.0) }))
+  })
+  let want : Array[Double] = [60.0, 40.0, 30.0, 20.0, 15.0, 15.0, 15.0]
+  debug_assert(rates.length() == want.length(), "rate count mismatch")
+  for i in 0..<want.length() {
+    debug_assert(rates[i] == want[i], "at frame \{i}: expected \{want[i]}, got \{rates[i]}")
+  }
+}
+
+test "finite motion running alongside a slow cycle holds full rate until finite motion ends, then paces down" {
+  let end_ms : mbt_compat::Ref[Double] = mbt_compat::ref_new(0.0)
+  let t = Tester::new(
+    fn(_c) { () },
+    w=400.0,
+    h=300.0,
+    tree=fn(root : view::View) {
+      let _ = root.box(fn(v : view::View) {
+        let end = v.cause_at() + 100.0
+        end_ms.v = end
+        let _ = v.width(view::Live::Is(Some(14.0)))
+          .height(view::Live::Is(Some(14.0)))
+          .ground(view::Live::Is(0x3366CCFFL))
+          .alpha(view::Live::By(fn() { v.cycle(6000.0) }))
+          .scale(
+            view::Live::By(fn() {
+              let now = v.drawn_while(fn(at) { at < end })
+              let u = dclamp((now - (end - 100.0)) / 100.0, 0.0, 1.0)
+              1.0 + 0.02 * (u * u * (3.0 - 2.0 * u))
+            }),
+            about=view::Pivot::At(0.5, 0.5),
+          )
+      })
+    },
+  )
+  t.draw()
+  let t0 = t.time()
+  let mut active_checked = 0
+  let mut saw_paced_after = false
+  for i in 1..<24 {
+    let at = t0 + i.to_double() * 1000.0 / 120.0
+    t.frame_at(at)
+    if at < end_ms.v {
+      active_checked += 1
+      debug_assert(t.frames_paced() == 0.0, "expected full display rate while finite motion active at \{at} < \{end_ms.v}, got \{t.frames_paced()}")
+    } else if t.frames_paced() > 0.0 {
+      saw_paced_after = true
+    }
+  }
+  debug_assert(active_checked >= 6, "expected >=6 active finite-motion frames, got \{active_checked}")
+  debug_assert(saw_paced_after, "expected slow ambient cycle to pace down after finite motion finishes")
+  t.dispose()
+}
