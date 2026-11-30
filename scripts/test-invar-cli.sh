@@ -19,6 +19,25 @@ assert_py() {
   python3 -B -c "$code" "$@"
 }
 
+# Optional CAS readiness sentinel (used by CI so native compiles in step 6 & 11 reuse
+# ws-test's warm PION_CACHE_DIR instead of racing to cold-compile packages/ui/lg/film/host).
+# In CI, ws-test's EXIT trap guarantees touching the sentinel on pass or fail; the 150s
+# wall-clock cap is a standalone fail-open bound so a misconfigured sentinel cannot hang.
+wait_native_cas() {
+  local sentinel="${INVAR_CLI_WAIT_NATIVE_CAS_FILE:-}"
+  if [ -z "$sentinel" ]; then
+    return 0
+  fi
+  local start="$SECONDS"
+  local deadline=$((start + 150))
+  while [ ! -f "$sentinel" ] && [ "$SECONDS" -lt "$deadline" ]; do
+    sleep 0.1
+  done
+  if [ -n "${RUNNER_TEMP:-}" ]; then
+    echo "cli-wait-cas $((SECONDS - start))s rc=0" >> "$RUNNER_TEMP/timings.txt" || true
+  fi
+}
+
 check_ws_test_json() {
   assert_py "
 import json, sys
@@ -240,6 +259,7 @@ PID_S6_CHK=$!
 
 (
   set -euo pipefail
+  wait_native_cas
   JSX_TST="$("$INVAR" test --pkg "$JSX_DIR" --json)"
   assert_py "
 import json, sys
@@ -500,6 +520,7 @@ PID_STEP7_8B=$!
 
 (
 set -euo pipefail
+wait_native_cas
 SECONDS=0; trap 'rc=$?; [ -z "${RUNNER_TEMP:-}" ] || echo "cli-step11 ${SECONDS}s rc=$rc" >> "$RUNNER_TEMP/timings.txt"' EXIT
 echo "=== 11. invar shot (--list, fresh output tracking, unknown preset rejection, scale override) ==="
 SHOT_BIN="$TMP/lg_shots_bin"
