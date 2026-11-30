@@ -138,10 +138,15 @@ fn Ctx::words_over_words(self : Ctx, i : Int) -> String {
 ///|
 /// Whether instance `j` hides what is drawn under it at (`px`, `py`): a fill nearly whole, a picture, glass.
 fn words_over_hides(a : FixedArray[Double], j : Int, px : Double, py : Double) -> Bool {
-  let (kind, o) = ground_kind(a, j, px, py)
+  let gval = ground_kind(a, j, px, py)
+  if gval == -1.0 {
+    return false
+  }
+  if gval < -1.5 {
+    return true
+  }
   let b = j * inst_size
-  let o = o * inst_fade_at(a, b, px, py)
-  kind == 2 || (kind == 1 && o >= 0.9) || ((a[b + 5] == 5.0 || a[b + 5] == 6.0) && in_inst(a, b, px, py))
+  a[b + 5] == 5.0 || a[b + 5] == 6.0 || gval * inst_fade_at(a, b, px, py) >= 0.9
 }
 
 ///|

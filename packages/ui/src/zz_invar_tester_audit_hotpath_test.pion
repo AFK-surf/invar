@@ -193,5 +193,236 @@ test "Tester::audit() matches standalone audit calls verbatim including facts=tr
     debug_assert(comb_corners[i] == sep_corners[i], "combined corner_faults[\{i}] mismatch")
   }
   debug_assert(!tree_nodes_scope.v.0 && !tree_drawn_held_cache.v.0, "audit scopes must be clean after exit")
+  debug_assert(clip_cuts_cache.v is Option::None, "clip_cuts_cache must be clean after exit")
+  t.dispose()
+}
+
+test "ground_kind flat Double encoding and words_over_hides preserve exact semantics across all kinds" {
+  let a = FixedArray::make(11 * inst_size, 0.0)
+  // Helper: fill bounding box [0..100, 0..40] with matching clip rect
+  let set_box = fn(j : Int, kind : Double, alpha : Double, tint_a : Double, shape_mode : Double) {
+    let b = j * inst_size
+    a[b + 0] = 0.0
+    a[b + 1] = 0.0
+    a[b + 2] = 100.0
+    a[b + 3] = 40.0
+    a[b + 4] = shape_mode
+    a[b + 5] = kind
+    a[b + 11] = alpha
+    a[b + 15] = tint_a
+    a[b + 16] = 0.0
+    a[b + 17] = 0.0
+    a[b + 18] = 100.0
+    a[b + 19] = 40.0
+  }
+  set_box(0, 0.0, 0.85, 0.0, 0.0)    // kind 0 fill (> 0.002, < 0.9)
+  set_box(1, 0.0, 0.001, 0.0, 0.0)   // kind 0 fill (<= 0.002 -> miss)
+  set_box(2, 5.0, 0.8, 0.5, 0.0)     // kind 5 glass (0.4)
+  set_box(3, 6.0, 0.8, 0.0, 0.0)     // kind 6 liquid glass with 0 tint alpha (still kind 1 with o=0.0, and hides in words_over_hides)
+  set_box(4, 4.0, 1.0, 0.0, 0.0)     // kind 4 picture (-2.0)
+  set_box(5, 9.0, 1.0, 0.0, 0.0)     // kind 9 foreign view (-2.0)
+  set_box(6, 11.0, 0.95, 0.0, 0.0)   // kind 11 filled shape (owner check)
+  set_box(7, 1.0, 1.0, 0.0, 0.0)     // kind 1 glyph (miss)
+  set_box(8, 0.0, 0.95, 0.0, 0.0)    // kind 0 opaque fill (>= 0.9 -> hides)
+  set_box(9, 5.0, 0.8, -0.5, 0.0)    // kind 5 glass with negative tint product -> clamped to 0.0
+  set_box(10, 6.0, 0.8, 0.0 / 0.0, 0.0) // kind 6 glass with NaN tint product -> clamped to 0.0
+
+  // Inside bounds (50, 20)
+  debug_assert((ground_kind(a, 0, 50.0, 20.0) - 0.85).abs() < 1.0e-9, "kind 0 opaque")
+  debug_assert(ground_kind(a, 1, 50.0, 20.0) == -1.0, "kind 0 faint miss")
+  debug_assert((ground_kind(a, 2, 50.0, 20.0) - 0.4).abs() < 1.0e-9, "kind 5 glass")
+  debug_assert(ground_kind(a, 3, 50.0, 20.0) == 0.0, "kind 6 zero-tint glass stays kind 1 (>=0.0)")
+  debug_assert(ground_kind(a, 4, 50.0, 20.0) == -2.0, "kind 4 picture")
+  debug_assert(ground_kind(a, 5, 50.0, 20.0) == -2.0, "kind 9 foreign")
+  debug_assert((ground_kind(a, 6, 50.0, 20.0, own=999) - 0.95).abs() < 1.0e-9, "kind 11 other owner")
+  debug_assert(ground_kind(a, 6, 50.0, 20.0, own=inst_owner(6)) == -1.0, "kind 11 same owner excluded")
+  debug_assert(ground_kind(a, 7, 50.0, 20.0) == -1.0, "kind 1 glyph miss")
+  debug_assert((ground_kind(a, 8, 50.0, 20.0) - 0.95).abs() < 1.0e-9, "kind 0 high alpha")
+  debug_assert(ground_kind(a, 9, 50.0, 20.0) == 0.0, "kind 5 negative tint product clamped to 0.0")
+  debug_assert(ground_kind(a, 10, 50.0, 20.0) == 0.0, "kind 6 NaN tint product clamped to 0.0")
+
+  // Outside bounds (150, 20)
+  for j in 0..<11 {
+    debug_assert(ground_kind(a, j, 150.0, 20.0) == -1.0, "outside bounds must miss for j=\{j}")
+    debug_assert(!words_over_hides(a, j, 150.0, 20.0), "outside bounds must not hide for j=\{j}")
+  }
+  // words_over_hides inside bounds
+  debug_assert(!words_over_hides(a, 0, 50.0, 20.0), "0.85 < 0.9 does not hide")
+  debug_assert(words_over_hides(a, 2, 50.0, 20.0), "kind 5 glass hides")
+  debug_assert(words_over_hides(a, 3, 50.0, 20.0), "kind 6 zero-tint glass still hides")
+  debug_assert(words_over_hides(a, 4, 50.0, 20.0), "kind 4 picture hides")
+  debug_assert(words_over_hides(a, 5, 50.0, 20.0), "kind 9 foreign hides")
+  debug_assert(!words_over_hides(a, 6, 50.0, 20.0), "kind 11 unowned matches default own=-1")
+  debug_assert(!words_over_hides(a, 7, 50.0, 20.0), "glyph does not hide")
+  debug_assert(words_over_hides(a, 8, 50.0, 20.0), "0.95 >= 0.9 fill hides")
+  debug_assert(words_over_hides(a, 9, 50.0, 20.0), "kind 5 clamped glass still hides")
+  debug_assert(words_over_hides(a, 10, 50.0, 20.0), "kind 6 NaN-clamped glass still hides")
+}
+
+test "clip_cuts_below cached DFS matches clip_cuts_below_scan across clips, layers, reparented nodes, and NaN" {
+  let c = Ctx::new()
+  let add = fn(parent : Int, y : Double, fh : Double, clip : Bool, layer : Bool) -> Int {
+    let n = Node::new()
+    n.parent = parent
+    n.y = y
+    n.fh = fh
+    n.clip = clip
+    n.layer = layer
+    let idx = c.count
+    c.nodes.push(n)
+    c.count = idx + 1
+    idx
+  }
+  // 0: root
+  let root = add(-1, 0.0, 500.0, false, false)
+  // 1: reparented old-box placeholder (lower index, parent will be set to 2 later)
+  let old_box = add(root, 90.0, 200.0, false, false)
+  // 2: outer clip [0..200]
+  let clip_outer = add(root, 0.0, 200.0, true, false)
+  // Reparent old_box (idx=1 < clip_outer=2) under clip_outer to mirror hosted old views
+  c.nodes[old_box].parent = clip_outer
+  // 3: short inner clip [0..180] (<= 200.5) containing a tall child [150..300] -> must NOT leak past clip_outer
+  let clip_short = add(clip_outer, 0.0, 180.0, true, false)
+  let _ = add(clip_short, 150.0, 150.0, false, false)
+  // 4: layer child [120..320] under clip_outer -> layer blocks both itself and its children
+  let lay = add(clip_outer, 120.0, 200.0, false, true)
+  let _ = add(lay, 130.0, 200.0, false, false)
+  // 5: tall inner clip [0..260] (> 200.5) containing an overflowing descendant [160..240] -> MUST witness clip_outer
+  let clip_tall = add(clip_outer, 0.0, 260.0, true, false)
+  let _ = add(clip_tall, 160.0, 80.0, false, false)
+  // 6: second clip [0..100] with NO overflowing descendants
+  let clip_clean = add(root, 0.0, 100.0, true, false)
+  let _ = add(clip_clean, 10.0, 80.0, false, false)
+
+  let ys = [0.0, 89.0, 159.0, 160.0, 160.4, 160.5, 160.6, 200.0, 0.0 / 0.0]
+  c.with_clip_cuts_cache(fn() {
+    for q in 0..<c.count {
+      for y in ys {
+        let fast = c.clip_cuts_below(q, y)
+        let slow = c.clip_cuts_below_scan(q, y)
+        debug_assert(fast == slow, "clip_cuts_below mismatch for q=\{q} y=\{y}: fast=\{fast} slow=\{slow}")
+      }
+    }
+    // Second pass hits memoized state directly
+    for q in 0..<c.count {
+      for y in ys {
+        debug_assert(c.clip_cuts_below(q, y) == c.clip_cuts_below_scan(q, y), "memoized mismatch for q=\{q} y=\{y}")
+      }
+    }
+  })
+  debug_assert(clip_cuts_cache.v is Option::None, "clip_cuts_cache must reset on scope exit")
+
+  // Also test a NaN d.y witness inside a clip
+  let clip_nan = add(root, 0.0, 100.0, true, false)
+  let _ = add(clip_nan, 0.0 / 0.0, 150.0, false, false)
+  c.with_clip_cuts_cache(fn() {
+    for y in ys {
+      debug_assert(
+        c.clip_cuts_below(clip_nan, y) == c.clip_cuts_below_scan(clip_nan, y),
+        "NaN witness mismatch for y=\{y}",
+      )
+    }
+  })
+}
+
+test "Tree::holds zero-closure fast path matches Tree::holds_in_order including dead and out-of-range ids" {
+  let show_child = signals::signal(true)
+  let outer_id : mbt_compat::Ref[Option[view::NodeId]] = mbt_compat::ref_new(Option::None)
+  let inner_id : mbt_compat::Ref[Option[view::NodeId]] = mbt_compat::ref_new(Option::None)
+  let sib_id : mbt_compat::Ref[Option[view::NodeId]] = mbt_compat::ref_new(Option::None)
+  let t = Tester::tree(fn(root : view::View) {
+    let _ = root.box(fn(a : view::View) {
+      outer_id.v = Some(a.id())
+      let _ = a.show(fn() { show_child.get() }, fn(b : view::View) {
+        inner_id.v = Some(b.id())
+        let _ = b.words(view::Live::Is("child"), ink=0x111111FFL, look=view::words_plain)
+      })
+    })
+    let _ = root.box(fn(s : view::View) {
+      sib_id.v = Some(s.id())
+      let _ = s.words(view::Live::Is("sibling"), ink=0x111111FFL, look=view::words_plain)
+    })
+  }, w=320.0, h=200.0, corners_held=false)
+  t.frame(ms=16.0)
+  let tree = match view_tree() {
+    Some(tr) => tr
+    Option::None => panic("expected view_tree")
+  }
+  let oid = match outer_id.v { Some(v) => v, Option::None => panic("expected outer_id") }
+  let iid = match inner_id.v { Some(v) => v, Option::None => panic("expected inner_id") }
+  let sid = match sib_id.v { Some(v) => v, Option::None => panic("expected sib_id") }
+  debug_assert(tree.holds(oid, oid) && tree.holds_in_order(oid, oid), "self holds")
+  debug_assert(tree.holds(oid, iid) && tree.holds_in_order(oid, iid), "parent holds child")
+  debug_assert(!tree.holds(iid, oid) && !tree.holds_in_order(iid, oid), "child does not hold parent")
+  debug_assert(!tree.holds(oid, sid) && !tree.holds_in_order(oid, sid), "sibling not held")
+  let bad = view::NodeId::{ at: 999999, gen: 0 }
+  debug_assert(!tree.holds(oid, bad) && !tree.holds_in_order(oid, bad), "oob inner")
+  debug_assert(!tree.holds(bad, oid) && !tree.holds_in_order(bad, oid), "oob outer")
+
+  // Drop child and verify stale NodeId returns false on both holds and holds_in_order
+  show_child.set(false)
+  t.frame(ms=16.0)
+  debug_assert(!tree.holds(oid, iid) && !tree.holds_in_order(oid, iid), "dropped child must not be held")
+  debug_assert(!tree.holds(iid, iid) && !tree.holds_in_order(iid, iid), "dropped self must be false")
+  t.dispose()
+}
+
+test "Tree::holds preserves logical parent containment during active shared-element flight and keeps contrast exemptions" {
+  let show_fly = signals::signal(false)
+  let parent_id : mbt_compat::Ref[Option[view::NodeId]] = mbt_compat::ref_new(Option::None)
+  let flying_id : mbt_compat::Ref[Option[view::NodeId]] = mbt_compat::ref_new(Option::None)
+  let t = Tester::tree(fn(root : view::View) {
+    let _ = root.ground(view::Live::Is(0xFFFFFFFFL))
+    // `page` is the root-level layer (flight lift host); `holder` is a nested logical parent beneath it.
+    let _ = root.box(fn(page : view::View) {
+      let _ = page.width(view::Live::Is(Some(400.0))).height(view::Live::Is(Some(300.0)))
+      let _ = page.box(fn(holder : view::View) {
+        parent_id.v = Some(holder.id())
+        // Mark logical parent as Role::Image so contrast_faults exempts descendants held by it.
+        let _ = holder
+          .width(view::Live::Is(Some(320.0)))
+          .height(view::Live::Is(Some(200.0)))
+          .says(view::Live::Is(Some(view::said(view::Role::Image, label="Artwork"))))
+        let _ = holder.show(fn() { show_fly.get() }, fn(f : view::View) {
+          flying_id.v = Some(f.id())
+          // Low-contrast text on white ground; valid only while logical ancestor exemption holds.
+          let _ = f
+            .over(view::Live::Is(true))
+            .offset(view::Live::Is((140.0, 60.0)))
+            .width(view::Live::Is(Some(120.0)))
+            .height(view::Live::Is(Some(36.0)))
+            .ground(view::Live::Is(0xFFFFFFFFL))
+            .words(view::Live::Is("Flying label"), ink=0xEAEAEAFFL, look=view::words_plain)
+            .flies_in(
+              view::Flight::{ way: fn(_far : Double) { (300.0, fn(ms : Double) { dclamp(ms / 300.0, 0.0, 1.0) }) } },
+              fn(_) { Some((20.0, 140.0, 120.0, 36.0)) },
+            )
+        })
+      })
+    })
+  }, w=400.0, h=300.0, corners_held=false)
+  t.draw()
+  show_fly.set(true)
+  t.draw()
+  t.run_for(120.0)
+  let tree = match view_tree() {
+    Some(tr) => tr
+    Option::None => panic("expected view_tree")
+  }
+  let pid = match parent_id.v { Some(v) => v, Option::None => panic("expected parent_id") }
+  let fid = match flying_id.v { Some(v) => v, Option::None => panic("expected flying_id") }
+  // Mid-flight: node is lifted to root in draw order so holds_in_order(pid, fid) is false,
+  // while Tree::holds(pid, fid) MUST remain true and keep contrast exemption intact.
+  debug_assert(!tree.holds_in_order(pid, fid), "expected active flight to lift child out of parent draw-order range")
+  debug_assert(tree.holds(pid, fid), "Tree::holds must preserve logical parent containment mid-flight")
+  debug_assert(!tree.holds(fid, pid), "flying child must not hold its logical parent")
+  let mid_faults = t.contrast_faults()
+  debug_assert(mid_faults.is_empty(), "Role::Image parent must still exempt flying child mid-flight, got \{mid_faults.length()} faults")
+
+  // After flight finishes, draw order matches logical tree again (O(1) fast path active)
+  t.run_for(300.0)
+  debug_assert(tree.holds_in_order(pid, fid), "post-flight holds_in_order must match logical parent")
+  debug_assert(tree.holds(pid, fid), "post-flight Tree::holds must remain true on O(1) fast path")
+  debug_assert(!tree.holds(fid, pid), "post-flight child must not hold parent")
   t.dispose()
 }
