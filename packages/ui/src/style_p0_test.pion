@@ -162,7 +162,7 @@ test "p0-2a: TextPatch w/center/balance and TextStyle::resolve 2-layer priority"
 }
 
 test "p0-2a: css_read complex expression, Over RGBA, Align::FirstLine, row=false, and state blocks" {
-  let expr = "row=false w=Fixed(24) h=S8 min_w=S2 max_w=Pct(80) min_h=Hug max_h=Within(120) p=S4 px=S2 py=S1 pt=S0_5 pr=SPx pb=S1_25 pl=S1_5 m=S2 mx=Exact(3.5) my=S0 mt=S3 mr=S4 mb=S5 ml=S6 gap=S2_5 align=AFirstLine justify=JEvenly bg=Over(Card, A(Fg, O5)) radius=InnerOr(Lg) border=B0_5 border_color=Line dashed=true shadow=Cast(8.0, 2.5, 0x11223344) clip opacity=O75 narrow{w=Full row} dark{bg=Raised} selected{bg=Selected} hovered{bg=Hover} hovered{opacity=O90} focused{border=B2} pressed{bg=AccentBg} disabled{opacity=O50}"
+  let expr = "row=false w=Fixed(24) h=S8 min_w=S2 max_w=Pct(80) min_h=Hug max_h=Within(120) p=S4 px=S2 py=S1 pt=S0_5 pr=SPx pb=S1_25 pl=S1_5 m=S2 mx=Exact(3.5) my=S0 mt=S3 mr=S4 mb=S5 ml=S6 gap=S2_5 align=AFirstLine justify=JBetween bg=Over(Card, A(Fg, O5)) radius=InnerOr(Lg) border=B0_5 border_color=Line dashed=true shadow=Cast(8.0, 2.5, 0x11223344) clip opacity=O75 narrow{w=Full row} dark{bg=Raised} selected{bg=Selected} hovered{bg=Hover} hovered{opacity=O90} focused{border=B2} pressed{bg=AccentBg} disabled{opacity=O50}"
   let st = match css_read(expr) {
     Ok(s) => s
     Err(e) => panic("expected valid css, got: " + e)
@@ -180,7 +180,7 @@ test "p0-2a: css_read complex expression, Over RGBA, Align::FirstLine, row=false
   debug_assert(p0_2a_space_eq(st.base.mx, Space::Exact(3.5)), "mx=Exact(3.5)")
   debug_assert(p0_2a_space_eq(st.base.gap, Space::S2_5), "gap=S2_5")
   debug_assert(p0_2a_align_eq(st.base.align, Align::AFirstLine), "align=AFirstLine")
-  debug_assert(p0_2a_justify_eq(st.base.justify, Justify::JBetween), "justify=JEvenly maps to JBetween")
+  debug_assert(p0_2a_justify_eq(st.base.justify, Justify::JBetween), "justify=JBetween")
   debug_assert(p0_2a_stroke_eq(st.base.border, Stroke::B0_5), "border=B0_5")
   debug_assert(p0_2a_color_eq(st.base.border_color, Color::Line), "border_color=Line")
   debug_assert(p0_2a_bool_eq(st.base.dashed, true), "dashed=true")
@@ -231,8 +231,8 @@ test "p0-2a: css_read complex expression, Over RGBA, Align::FirstLine, row=false
   debug_assert(p0_2a_align_eq(css("align=ACenter justify=JCenter").base.align, Align::ACenter), "ACenter")
   debug_assert(p0_2a_align_eq(css("align=AEnd justify=JEnd").base.align, Align::AEnd), "AEnd")
   debug_assert(p0_2a_align_eq(css("align=AStretch justify=JBetween").base.align, Align::AStretch), "AStretch")
-  debug_assert(p0_2a_align_eq(css("align=ABaseline justify=JAround").base.align, Align::ABaseline), "ABaseline")
-  debug_assert(p0_2a_justify_eq(css("align=AFirstLine justify=JEvenly").base.justify, Justify::JBetween), "JEvenly maps to JBetween")
+  debug_assert(p0_2a_align_eq(css("align=ABaseline justify=JStart").base.align, Align::ABaseline), "ABaseline")
+  debug_assert(p0_2a_justify_eq(css("align=AFirstLine justify=JBetween").base.justify, Justify::JBetween), "JBetween")
   debug_assert(p0_2a_color_eq(css("bg=Exact(0xFF8800FF) border_color=Data(0x00AAFF80)").base.bg, Color::Exact(0xFF8800FFL)), "Exact hex color")
 }
 
@@ -240,6 +240,10 @@ test "p0-2a: css_read rejections and 0-based UTF-8 byte offsets" {
   // Reject col
   debug_assert(css_read("col") is Err(_), "bare col rejected")
   debug_assert(css_read("col=true") is Err(_), "col=true rejected")
+
+  // Reject unsupported Justify tokens (no silent fallback to JBetween)
+  debug_assert(css_read("justify=JAround") is Err(_), "JAround rejected")
+  debug_assert(css_read("justify=JEvenly") is Err(_), "JEvenly rejected")
 
   // Reject Corners / Linked / LinkedEach
   debug_assert(css_read("radius=Corners(1, 2, 3, 4)") is Err(_), "Corners rejected")

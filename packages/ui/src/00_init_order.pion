@@ -3541,6 +3541,9 @@ let view_held : mbt_compat::Ref[Option[ViewHeld]] = mbt_compat::ref_new(None)
 // origin: view_host.pion:140:1:50:69
 let view_nothing_down : mbt_compat::Ref[Option[(Double, Double)]] = mbt_compat::ref_new(None)
 
+// origin: view_host.pion:135:1:50:69
+let view_pointer_down : mbt_compat::Ref[Bool] = mbt_compat::ref_new(false)
+
 // origin: view_host.pion:148:1:103:122
 let view_down : mbt_compat::Ref[Option[(Double, Double, Array[(view::NodeId, Int)], Array[(Double, Double, Double)])]] = mbt_compat::ref_new(None)
 

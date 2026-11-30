@@ -305,3 +305,129 @@ test "unmounted kept-asked Field clears pending_focus_field on teardown but pres
   debug_assert(a.text() == "abc!", "rebuilt focused Field receives typing, got \{a.text()}")
   t.dispose()
 }
+
+test "view_host on_focus_asked aligns finger press-down field_keeps with Ctx::focus_on_press" {
+  let f1 = Field::new(text="hello")
+  let f2 = Field::new(text="second")
+  let drag_count = ref_new(0)
+  let last_ask_ok = ref_new(false)
+  let ask_visible = ref_new(false)
+  let drag_view : signals::Ref[Option[view::View]] = ref_new(Option::None)
+  let f2_view : signals::Ref[Option[view::View]] = ref_new(Option::None)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.box(fn(col : view::View) {
+        let _ = col.width(view::Live::Is(Some(320.0))).height(view::Live::Is(Some(240.0)))
+        let _ = field(col, f1, max_lines=1, label="Field1")
+        let _ = col.box(fn(f2_wrap : view::View) {
+          let _ = f2_wrap.width(view::Live::Is(Some(200.0))).height(view::Live::Is(Some(36.0)))
+          let fv = field(f2_wrap, f2, max_lines=1, label="Field2")
+          f2_view.v = Some(fv)
+        })
+        let _ = col.box(fn(sl : view::View) {
+          drag_view.v = Some(sl)
+          let _ = sl.width(view::Live::Is(Some(200.0)))
+            .height(view::Live::Is(Some(40.0)))
+            .focusable(view::Live::Is(true), keys=0)
+            .says(view::Live::Is(Some(view::said(view::Role::Slider, label="Volume"))))
+            .on_drag(fn(d : view::Drag) {
+              if d.kind == view::DragIs::Down {
+                drag_count.v = drag_count.v + 1
+                last_ask_ok.v = sl.ask_focus(visible=ask_visible.v)
+              }
+            }, fingers=2)
+        })
+        let _ = col.box(fn(to_f2 : view::View) {
+          let _ = to_f2.width(view::Live::Is(Some(200.0)))
+            .height(view::Live::Is(Some(40.0)))
+            .says(view::Live::Is(Some(view::said(view::Role::Button, label="FocusF2"))))
+            .on_drag(fn(d : view::Drag) {
+              if d.kind == view::DragIs::Down {
+                match f2_view.v {
+                  Some(fv) => last_ask_ok.v = fv.ask_focus()
+                  Option::None => ()
+                }
+              }
+            })
+        })
+      })
+    },
+    w=320.0,
+    h=240.0,
+    platform=1,
+  )
+  f1.focus()
+  t.frame()
+  debug_assert(f1.focused(), "Field1 focused initially")
+
+  let sl_r = match t.drawn_by_name("Volume") {
+    Some(d) => d
+    Option::None => { debug_assert(false, "Volume slider drawn"); return }
+  }
+  let to_f2_r = match t.drawn_by_name("FocusF2") {
+    Some(d) => d
+    Option::None => { debug_assert(false, "FocusF2 button drawn"); return }
+  }
+  let sx = sl_r.x + sl_r.w * 0.5
+  let sy = sl_r.y + sl_r.h * 0.5
+
+  // 1. Finger press-down (first finger and second finger kind=4) on non-editor slider (visible=false)
+  //    keeps Field1 focused & IME active, while still delivering DragIs::Down to the slider.
+  set_pointing(Some(Pointing::Finger))
+  ask_visible.v = false
+  debug_assert(t.ime().0, "IME active while Field1 focused initially")
+  let _ = view_pointer(0, sx, sy, 0)
+  debug_assert(drag_count.v == 1, "slider received primary DragIs::Down under Finger")
+  debug_assert(!last_ask_ok.v && f1.focused() && t.ime().0, "primary Finger down keeps Field1 & IME")
+  let _ = view_pointer(4, sx + 10.0, sy, 0)
+  debug_assert(drag_count.v == 2, "slider received second-finger (kind=4) DragIs::Down under Finger")
+  debug_assert(!last_ask_ok.v && f1.focused() && t.ime().0, "second-finger down also keeps Field1 & IME")
+  let _ = view_pointer(6, sx + 10.0, sy, 0)
+  let _ = view_pointer(2, sx, sy, 0)
+  debug_assert(f1.focused(), "Field1 must stay focused after Finger press-down on slider")
+  debug_assert(t.ime().0, "soft keyboard / IME must remain active after Finger press-down on slider")
+  t.type_text("!")
+  debug_assert(f1.text() == "hello!", "typing still goes to Field1 after Finger press on slider, got \{f1.text()}")
+
+  // 2. Programmatic ask_focus() outside pointer-down still moves focus under Finger (no leaked flag).
+  match drag_view.v {
+    Some(sl) => {
+      debug_assert(sl.ask_focus(), "programmatic ask_focus outside pointer-down must succeed")
+      debug_assert(!f1.focused() && sl.focused(), "programmatic ask_focus moved focus to slider")
+      debug_assert(!t.ime().0, "IME deactivates once focus leaves editor programmatically")
+    }
+    Option::None => debug_assert(false, "drag_view present")
+  }
+
+  // 3. Finger press-down on slider when NO editor is focused still focuses the slider.
+  g().blur()
+  debug_assert(!f1.focused(), "no focus after blur")
+  let _ = view_pointer(0, sx, sy, 0)
+  let _ = view_pointer(2, sx, sy, 0)
+  debug_assert(last_ask_ok.v, "Finger press-down focuses slider when no editor is focused")
+
+  // 4. Finger press-down with explicit visible=true still moves focus out of Field1.
+  f1.focus()
+  debug_assert(f1.focused(), "Field1 refocused")
+  ask_visible.v = true
+  let _ = view_pointer(0, sx, sy, 0)
+  let _ = view_pointer(2, sx, sy, 0)
+  debug_assert(last_ask_ok.v && !f1.focused(), "visible=true ask_focus moves focus even during Finger press-down")
+
+  // 5. Finger press-down asking focus for ANOTHER editor (Field2) still moves focus to Field2.
+  f1.focus()
+  ask_visible.v = false
+  let _ = view_pointer(0, to_f2_r.x + to_f2_r.w * 0.5, to_f2_r.y + to_f2_r.h * 0.5, 0)
+  let _ = view_pointer(2, to_f2_r.x + to_f2_r.w * 0.5, to_f2_r.y + to_f2_r.h * 0.5, 0)
+  debug_assert(last_ask_ok.v && !f1.focused() && f2.focused() && t.ime().0, "Finger press-down targeting another editor must move focus to it")
+
+  // 6. Mouse click on slider while Field1 is focused DOES move focus to the slider.
+  f1.focus()
+  set_pointing(Some(Pointing::Mouse))
+  ask_visible.v = false
+  let _ = view_pointer(0, sx, sy, 0)
+  let _ = view_pointer(2, sx, sy, 0)
+  debug_assert(last_ask_ok.v && !f1.focused() && !t.ime().0, "Mouse click on slider must still focus slider and deactivate IME")
+  set_pointing(None)
+  t.dispose()
+}
