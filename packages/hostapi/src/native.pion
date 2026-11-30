@@ -6,7 +6,7 @@
 // source_commit: 774921c64ed4d9846cb87148d636bede9764ba46
 // api_map_sha256: none
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: a633a7364174a187e8673f095ba30be0160c23ff2e14541b5328b400ea45e306
+// abi-sha256: b1c15a53113c486e36027c696530d8d0b0b3f3b59f046abcba67b04dade0414a
 
 // An app's own calls of its host (@ui.native_call): what is the app's alone (a shared-debug tool reads Android's
 // Wireless debugging, opens its settings, starts its service), named by the app and answered by what the app's own
