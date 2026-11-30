@@ -8,9 +8,11 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
 SKIP_WS_PION_TESTS="${INVAR_SKIP_WORKSPACE_PION_TESTS:-0}"
+REUSE_ARCHIVE=0
 for arg in "$@"; do
   case "$arg" in
     --skip-workspace-pion-tests) SKIP_WS_PION_TESTS=1 ;;
+    --reuse-archive) REUSE_ARCHIVE=1 ;;
     *)
       echo "Unknown argument: $arg" >&2
       exit 2
@@ -22,6 +24,7 @@ CC="${CC:-cc}"
 OUT_DIR="${INVAR_LINUX_OUT:-$ROOT/target/linux-host}"
 OBJ_DIR="$OUT_DIR/obj"
 LIB="$OUT_DIR/libinvar_host_linux.a"
+CACHE_META="$OUT_DIR/cache-meta.txt"
 
 PKG_LIBS="gtk4 epoxy pangocairo pangoft2 fontconfig gdk-pixbuf-2.0 libsoup-3.0 zlib"
 if ! pkg-config --exists $PKG_LIBS; then
@@ -32,10 +35,21 @@ if ! pkg-config --exists $PKG_LIBS; then
 fi
 
 PKG_CFLAGS="$(pkg-config --cflags $PKG_LIBS)"
+CURRENT_META="$($CC --version 2>&1 | head -n 1) | $(pkg-config --modversion $PKG_LIBS | tr '\n' ' ')"
 
 TEST_LOG_DIR="$OUT_DIR/test-logs"
 mkdir -p "$OBJ_DIR" "$TEST_LOG_DIR"
-rm -f "$OBJ_DIR"/*.o "$LIB"
+
+REUSE_OK=0
+if [ "$REUSE_ARCHIVE" = "1" ] \
+  && [ -s "$LIB" ] \
+  && [ -x "$OUT_DIR/groups_test" ] \
+  && [ -x "$OUT_DIR/raw_premul_test" ] \
+  && [ -x "$OUT_DIR/gles_render_test" ] \
+  && [ -f "$CACHE_META" ] \
+  && [ "$(cat "$CACHE_META" 2>/dev/null || true)" = "$CURRENT_META" ]; then
+  REUSE_OK=1
+fi
 
 PIONC="${PIONC:-$(command -v pionc2 || true)}"
 PID_PARITY=""
@@ -51,71 +65,85 @@ trap cleanup_parity EXIT
 if [ -n "$PIONC" ]; then
   (
     set -euo pipefail
+    # Optional fail-open wait so damage/parity reuses ws-test's warm CAS instead of cold-compiling damage twice.
+    if [ -n "${INVAR_CLI_WAIT_NATIVE_CAS_FILE:-}" ]; then
+      local_start=$SECONDS
+      while [ ! -f "$INVAR_CLI_WAIT_NATIVE_CAS_FILE" ] && [ "$((SECONDS - local_start))" -lt 150 ]; do
+        sleep 0.2
+      done
+    fi
     echo "==> Running $PIONC test packages/damage/parity (groups.h against damage::Groups)"
     "$PIONC" test packages/damage/parity
   ) > "$TEST_LOG_DIR/damage_parity.log" 2>&1 &
   PID_PARITY=$!
 fi
 
-C_SOURCES=(
-  "packages/hostapi/native/wake_bridge.c"
-  "packages/host/compat/pion_mb_compat.c"
-  "packages/host/native/linux_render.c"
-  "packages/host/native/linux_text.c"
-  "packages/host/native/linux_image.c"
-  "packages/host/native/linux_listen.c"
-  "packages/host/native/linux_browser_login.c"
-  "packages/host/native/linux_views.c"
-  "packages/host/native/linux_stream.c"
-  "packages/host/native/linux_film.c"
-  "packages/host/native/linux_app.c"
-)
-
-OBJS=()
-CC_PIDS=()
-CC_FAIL=0
-MAX_JOBS="${INVAR_LINUX_CC_JOBS:-0}"
-wait_linux_slot() {
-  if [ "$MAX_JOBS" -gt 0 ]; then
-    while [ "${#CC_PIDS[@]}" -ge "$MAX_JOBS" ]; do
-      local first="${CC_PIDS[0]}"
-      CC_PIDS=("${CC_PIDS[@]:1}")
-      wait "$first" || CC_FAIL=1
-    done
-  fi
-}
-if [ "$MAX_JOBS" -gt 0 ]; then
-  echo "==> Linux host CC=$CC ($(uname -m)) (parallel, max=$MAX_JOBS)"
+if [ "$REUSE_OK" -eq 1 ]; then
+  echo "==> Reusing cached Linux host archive + native C tests ($LIB)"
+  OBJS_LABEL="cached archive"
 else
-  echo "==> Linux host CC=$CC ($(uname -m)) (parallel)"
-fi
-for src in "${C_SOURCES[@]}"; do
-  wait_linux_slot
-  base="$(basename "$src" .c)"
-  obj="$OBJ_DIR/${base}.o"
-  echo "  CC   $src"
-  if [ "$base" = "pion_mb_compat" ] || [ "$base" = "wake_bridge" ]; then
-    $CC -O2 -Wall -Wextra -Wno-unused-parameter -Ipackages/host/compat -Ipackages/host/native -c "$src" -o "$obj" &
+  rm -f "$OBJ_DIR"/*.o "$LIB" "$CACHE_META"
+  C_SOURCES=(
+    "packages/hostapi/native/wake_bridge.c"
+    "packages/host/compat/pion_mb_compat.c"
+    "packages/host/native/linux_render.c"
+    "packages/host/native/linux_text.c"
+    "packages/host/native/linux_image.c"
+    "packages/host/native/linux_listen.c"
+    "packages/host/native/linux_browser_login.c"
+    "packages/host/native/linux_views.c"
+    "packages/host/native/linux_stream.c"
+    "packages/host/native/linux_film.c"
+    "packages/host/native/linux_app.c"
+  )
+
+  OBJS=()
+  CC_PIDS=()
+  CC_FAIL=0
+  MAX_JOBS="${INVAR_LINUX_CC_JOBS:-0}"
+  wait_linux_slot() {
+    if [ "$MAX_JOBS" -gt 0 ]; then
+      while [ "${#CC_PIDS[@]}" -ge "$MAX_JOBS" ]; do
+        local first="${CC_PIDS[0]}"
+        CC_PIDS=("${CC_PIDS[@]:1}")
+        wait "$first" || CC_FAIL=1
+      done
+    fi
+  }
+  if [ "$MAX_JOBS" -gt 0 ]; then
+    echo "==> Linux host CC=$CC ($(uname -m)) (parallel, max=$MAX_JOBS)"
   else
-    $CC -O2 -Ipackages/host/compat -Ipackages/host/native $PKG_CFLAGS -c "$src" -o "$obj" &
+    echo "==> Linux host CC=$CC ($(uname -m)) (parallel)"
   fi
-  CC_PIDS+=($!)
-  OBJS+=("$obj")
-done
+  for src in "${C_SOURCES[@]}"; do
+    wait_linux_slot
+    base="$(basename "$src" .c)"
+    obj="$OBJ_DIR/${base}.o"
+    echo "  CC   $src"
+    if [ "$base" = "pion_mb_compat" ] || [ "$base" = "wake_bridge" ]; then
+      $CC -O2 -Wall -Wextra -Wno-unused-parameter -Ipackages/host/compat -Ipackages/host/native -c "$src" -o "$obj" &
+    else
+      $CC -O2 -Ipackages/host/compat -Ipackages/host/native $PKG_CFLAGS -c "$src" -o "$obj" &
+    fi
+    CC_PIDS+=($!)
+    OBJS+=("$obj")
+  done
 
-for pid in "${CC_PIDS[@]}"; do
-  if ! wait "$pid"; then
-    CC_FAIL=1
+  for pid in "${CC_PIDS[@]}"; do
+    if ! wait "$pid"; then
+      CC_FAIL=1
+    fi
+  done
+  if [ "$CC_FAIL" -ne 0 ]; then
+    echo "ERROR: One or more Linux host C compilations failed!" >&2
+    exit 1
   fi
-done
-if [ "$CC_FAIL" -ne 0 ]; then
-  echo "ERROR: One or more Linux host C compilations failed!" >&2
-  exit 1
+
+  echo "==> Archiving ${#OBJS[@]} objects into $LIB"
+  ar rcs "$LIB" "${OBJS[@]}"
+  ranlib "$LIB"
+  OBJS_LABEL="${#OBJS[@]} objects"
 fi
-
-echo "==> Archiving ${#OBJS[@]} objects into $LIB"
-ar rcs "$LIB" "${OBJS[@]}"
-ranlib "$LIB"
 
 echo "==> Verifying exported core symbols in $LIB"
 NM_OUT="$(nm -g --defined-only "$LIB")"
@@ -159,16 +187,22 @@ if [ "$MISSING" -ne 0 ]; then
 fi
 
 ls -lh "$LIB"
-echo "==> Linux EGL/GLES3 host archive check PASSED (${#OBJS[@]} objects)"
+echo "==> Linux EGL/GLES3 host archive check PASSED ($OBJS_LABEL)"
 
-echo "==> Building & running Linux native C tests in parallel"
-EPOXY_ZLIB_FLAGS="$(pkg-config --cflags --libs epoxy zlib)"
+if [ "$REUSE_OK" -eq 1 ]; then
+  echo "==> Running cached Linux native C tests in parallel"
+else
+  echo "==> Building & running Linux native C tests in parallel"
+  EPOXY_ZLIB_FLAGS="$(pkg-config --cflags --libs epoxy zlib)"
+fi
 
 (
   set -euo pipefail
   echo "==> Kept groups (groups.h) unit test"
-  $CC -O1 -g -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover=all \
-    -Ipackages/host/native packages/host/native/groups_test.c -o "$OUT_DIR/groups_test" -lm
+  if [ "$REUSE_OK" -ne 1 ]; then
+    $CC -O1 -g -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover=all \
+      -Ipackages/host/native packages/host/native/groups_test.c -o "$OUT_DIR/groups_test" -lm
+  fi
   "$OUT_DIR/groups_test"
 ) > "$TEST_LOG_DIR/groups_test.log" 2>&1 &
 PID_GROUPS=$!
@@ -176,8 +210,10 @@ PID_GROUPS=$!
 (
   set -euo pipefail
   echo "==> MBRAWPRE (raw_premul.h) unit test"
-  $CC -O2 -Wall -Wextra -Werror \
-    -Ipackages/host/native packages/host/tests/raw_premul_test.c -o "$OUT_DIR/raw_premul_test" -lm
+  if [ "$REUSE_OK" -ne 1 ]; then
+    $CC -O2 -Wall -Wextra -Werror \
+      -Ipackages/host/native packages/host/tests/raw_premul_test.c -o "$OUT_DIR/raw_premul_test" -lm
+  fi
   "$OUT_DIR/raw_premul_test"
 ) > "$TEST_LOG_DIR/raw_premul_test.log" 2>&1 &
 PID_PREMUL=$!
@@ -185,9 +221,11 @@ PID_PREMUL=$!
 (
   set -euo pipefail
   echo "==> GLES3 renderer (gles_render.h) llvmpipe regression test"
-  $CC -O2 -Wall -Wextra -Wno-unused-function -Wno-unused-parameter \
-    -Ipackages/host/compat -Ipackages/host/native \
-    packages/host/tests/gles_render_test.c -o "$OUT_DIR/gles_render_test" $EPOXY_ZLIB_FLAGS -lm
+  if [ "$REUSE_OK" -ne 1 ]; then
+    $CC -O2 -Wall -Wextra -Wno-unused-function -Wno-unused-parameter \
+      -Ipackages/host/compat -Ipackages/host/native \
+      packages/host/tests/gles_render_test.c -o "$OUT_DIR/gles_render_test" $EPOXY_ZLIB_FLAGS -lm
+  fi
   LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe "$OUT_DIR/gles_render_test"
 ) > "$TEST_LOG_DIR/gles_render_test.log" 2>&1 &
 PID_GLES=$!
@@ -197,6 +235,10 @@ wait "$PID_GROUPS" || C_TEST_FAIL=1
 wait "$PID_PREMUL" || C_TEST_FAIL=1
 wait "$PID_GLES" || C_TEST_FAIL=1
 cat "$TEST_LOG_DIR/groups_test.log" "$TEST_LOG_DIR/raw_premul_test.log" "$TEST_LOG_DIR/gles_render_test.log"
+
+if [ "$C_TEST_FAIL" -eq 0 ] && [ "$REUSE_OK" -ne 1 ]; then
+  printf '%s\n' "$CURRENT_META" > "$CACHE_META"
+fi
 
 PARITY_FAIL=0
 if [ -n "$PID_PARITY" ]; then

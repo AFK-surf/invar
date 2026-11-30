@@ -2935,6 +2935,19 @@ def cmd_audit(args):
                 fp = os.path.join(r_d, fn)
                 rel = os.path.relpath(fp, INVAR_ROOT).replace(os.sep, "/")
                 w005_rel_files.append(rel)
+    w005_needles = (
+        b"still" + b"fail",
+        b"still." + b"fail",
+        b"fail." + b"still.",
+        b"mon" + b"oid",
+        b".agents/" + b"skills/",
+        b"office-" + b"host",
+        b"tokyo-" + b"mac-studio",
+        b"mac-" + b"studio-0",
+        b"pvg-" + b"office",
+        b"youdid." + b"wtf",
+        b"cue." + b"surf",
+    )
     for rel in sorted(w005_rel_files):
         if rel in w005_skip_files or rel.startswith("LICENSES/"):
             continue
@@ -2946,8 +2959,11 @@ def cmd_audit(args):
             continue
         try:
             with open(fp, "rb") as fb:
-                head = fb.read(2048)
-            if b"\x00" in head:
+                raw = fb.read()
+            if b"\x00" in raw[:2048]:
+                continue
+            low = raw.lower()
+            if not any(needle in low for needle in w005_needles):
                 continue
             with open(fp, "r", encoding="utf-8", errors="replace") as f:
                 for ln, text in enumerate(f, 1):
