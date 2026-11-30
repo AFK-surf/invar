@@ -1,6 +1,7 @@
 import "dmath"
 import "mbt_compat"
 import "paint"
+import "signals"
 import "view"
 
 // Contrast, measured: what a frame draws to be seen stands off what it is drawn on far enough to be seen (the app's
@@ -591,6 +592,21 @@ fn blurred_under(a : FixedArray[Double], j : Int, blur : Double) -> Double {
 }
 
 ///|
+/// Window background fallback for contrast checks when no opaque fill lies beneath `(px, py)`:
+/// when a `view::Tree` with an explicit tree theme (`tree_theme_of`) is mounted, use its live
+/// `bg` untracked; otherwise fall back to `Ctx`'s narrow/wide theme.
+fn Ctx::contrast_fallback_bg(self : Ctx) -> Int64 {
+  if view_app.v is Some(_) {
+    match signals::untracked(fn() { tree_theme_of.v.get() }) {
+      Some(f) => return signals::untracked(f).bg
+      Option::None => ()
+    }
+  }
+  let t = if self.narrow { self.theme_narrow.unwrap_or(self.theme_wide) } else { self.theme_wide }
+  t.bg
+}
+
+///|
 /// What the frame drew at (`px`, `py`) before instance `k`: the colour there, and each colour it was on the way up
 /// (the last whole one first: a sidebar's, a row's on it); None where that is a picture's, a video's or another app's
 /// (or on one, with nothing whole over it).
@@ -637,11 +653,10 @@ fn Ctx::ground_under(self : Ctx, k : Int, px : Double, py : Double) -> Option[(R
     }
     j = j - 1
   }
-  let t = if self.narrow { self.theme_narrow.unwrap_or(self.theme_wide) } else { self.theme_wide }
   let mut out = if from >= 0 {
     inst_rgb(a, from * inst_size)
   } else {
-    let v = t.bg
+    let v = self.contrast_fallback_bg()
     Rgb::{
       r: ((v >> 24) & 0xFFL).to_double() / 255.0,
       g: ((v >> 16) & 0xFFL).to_double() / 255.0,
@@ -767,11 +782,10 @@ fn Ctx::ground_under_indexed(self : Ctx, k : Int, px : Double, py : Double, grou
     }
     gi = gi - 1
   }
-  let t = if self.narrow { self.theme_narrow.unwrap_or(self.theme_wide) } else { self.theme_wide }
   let mut out = if from >= 0 {
     inst_rgb(a, from * inst_size)
   } else {
-    let v = t.bg
+    let v = self.contrast_fallback_bg()
     Rgb::{
       r: ((v >> 24) & 0xFFL).to_double() / 255.0,
       g: ((v >> 16) & 0xFFL).to_double() / 255.0,
