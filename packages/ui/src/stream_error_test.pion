@@ -1,0 +1,94 @@
+// Regression tests for Stream broken-event coalescing across both frame-start and quiet-layer batches.
+
+import "mbt_compat"
+
+fn stream_test_avcc() -> Bytes {
+  let bs : Array[Byte] = [
+    (0x01).to_byte(), (0x64).to_byte(), (0x00).to_byte(), (0x2A).to_byte(),
+    (0xFF).to_byte(), (0xE1).to_byte(), (0x00).to_byte(), (0x04).to_byte(),
+    (0x67).to_byte(), (0x64).to_byte(), (0x00).to_byte(), (0x2A).to_byte(),
+    (0x01).to_byte(), (0x00).to_byte(), (0x02).to_byte(), (0x68).to_byte(),
+    (0xEE).to_byte(),
+  ]
+  mbt_compat::bytes_from_array(bs)
+}
+
+fn stream_test_nal(kind : Int) -> Bytes {
+  let bs : Array[Byte] = [
+    (0x00).to_byte(), (0x00).to_byte(), (0x00).to_byte(), (0x01).to_byte(),
+    kind.to_byte(),
+  ]
+  mbt_compat::bytes_from_array(bs)
+}
+
+test "repeated broken events in one frame coalesce to a single broken callback" {
+  let cell : mbt_compat::Ref[Option[Stream]] = mbt_compat::ref_new(None)
+  let t = Tester::new(
+    fn(c) {
+      match cell.v {
+        Some(s) => c.stream(s, w=Size::Px(320.0), h=Size::Px(180.0)) |> ignore
+        None => ()
+      }
+    },
+    h264=true,
+  )
+  let broke = mbt_compat::ref_new(0)
+  let s = Stream::new(
+    shown=fn(_) { () },
+    broken=fn() { broke.v += 1 },
+  )
+  cell.v = Some(s)
+  s.h264(stream_test_avcc(), 640, 360)
+  s.frame(stream_test_nal(0x65), true, 1.0)
+  t.stream_shows(s.id(), 1.0, 640, 360)
+  t.draw()
+  // Consecutive broken events and broken events interleaved with drops within the same frame.
+  t.stream_broken(s.id())
+  t.stream_broken(s.id())
+  s.frame(stream_test_nal(0x41), false, 2.0)
+  t.stream_drops(s.id(), 2.0)
+  t.stream_broken(s.id())
+  t.stream_broken(s.id())
+  t.draw()
+  debug_assert(broke.v == 1, "expected 1 coalesced broken callback in frame, got \{broke.v}")
+  // A broken event on a later frame still notifies once.
+  t.stream_broken(s.id())
+  t.draw()
+  debug_assert(broke.v == 2, "expected 2 broken callbacks after next frame, got \{broke.v}")
+  s.close()
+  t.dispose()
+}
+
+test "layered quiet stream coalesces repeated broken events in one batch" {
+  let cell : mbt_compat::Ref[Option[Stream]] = mbt_compat::ref_new(None)
+  let t = Tester::new(
+    fn(c) {
+      match cell.v {
+        Some(s) => c.stream(s, w=Size::Px(320.0), h=Size::Px(180.0), layer=true) |> ignore
+        None => ()
+      }
+    },
+    h264=true,
+  )
+  t.set_stream_layers(true)
+  let broke = mbt_compat::ref_new(0)
+  let s = Stream::new(
+    shown=fn(_) { () },
+    broken=fn() { broke.v += 1 },
+    layer=true,
+    quiet=Some(fn(_) { true }),
+  )
+  cell.v = Some(s)
+  s.h264(stream_test_avcc(), 640, 360)
+  t.draw()
+  s.frame(stream_test_nal(0x65), true, 1.0)
+  t.stream_shows(s.id(), 1.0, 640, 360)
+  t.draw()
+  for _ in 0..<10 {
+    fake_said(t.fake, s.id(), "b")
+  }
+  t.frame_at(t.fake.time + 16.0)
+  debug_assert(broke.v == 1, "expected 1 coalesced quiet broken callback in batch, got \{broke.v}")
+  s.close()
+  t.dispose()
+}

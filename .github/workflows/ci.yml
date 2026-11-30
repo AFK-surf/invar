@@ -237,6 +237,7 @@ jobs:
             nice -n 10 node scripts/test-host-web-perf.mjs & PIDS+=($!)
             nice -n 10 node scripts/test-host-raw-premul.mjs & PIDS+=($!)
             nice -n 10 node scripts/test-host-shader-prewarm.mjs & PIDS+=($!)
+            nice -n 10 node scripts/test-host-stream-error.mjs & PIDS+=($!)
             (
               set -euo pipefail
               nice -n 10 javac -d target/android_java \
@@ -779,6 +780,7 @@ jobs:
             nice -n 10 node scripts/test-host-web-perf.mjs & PIDS+=($!)
             nice -n 10 node scripts/test-host-raw-premul.mjs & PIDS+=($!)
             nice -n 10 node scripts/test-host-shader-prewarm.mjs & PIDS+=($!)
+            nice -n 10 node scripts/test-host-stream-error.mjs & PIDS+=($!)
             (
               set -euo pipefail
               nice -n 10 javac -d target/android_java \
