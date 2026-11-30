@@ -65,7 +65,7 @@ pub fn untracked_read_fault(place : String, found : Array[String], detail : Stri
 ///|
 // INVAR-EXT: key untracked_read_logs, making_box, and making_view by Tree.phys_id to avoid freezing Tree
 fn find_untracked_read_log_by_id(tid : Int) -> Option[UntrackedReadLog] {
-  mbt_compat::arr_iter(untracked_read_logs).find_first(fn(log) { log.tree_id == tid })
+  mbt_compat::arr_iter(untracked_read_logs.v).find_first(fn(log) { log.tree_id == tid })
 }
 
 fn find_untracked_read_log(tree : Tree) -> Option[UntrackedReadLog] {
@@ -84,7 +84,7 @@ fn untracked_read_log_by_id(tid : Int) -> UntrackedReadLog {
     effect_faults: [],
     effect_seen: mbt_compat::ordered_map_new(),
   }
-  untracked_read_logs.push(log)
+  untracked_read_logs.v.push(log)
   log
 }
 
@@ -101,17 +101,17 @@ fn Tree::untracked_read_log_clear(self : Tree) -> Unit {
   if making_view.v is Some((vtid, _, _)) && vtid == tid {
     making_view.v = Option::None
   }
-  if !making_box_boundary_faults.is_empty() {
-    let mut i = making_box_boundary_faults.length() - 1
+  if !making_box_boundary_faults.v.is_empty() {
+    let mut i = making_box_boundary_faults.v.length() - 1
     while i >= 0 {
-      if making_box_boundary_faults[i].0 == tid {
-        mbt_compat::arr_remove(making_box_boundary_faults, i) |> ignore
+      if making_box_boundary_faults.v[i].0 == tid {
+        mbt_compat::arr_remove(making_box_boundary_faults.v, i) |> ignore
       }
       i = i - 1
     }
   }
-  if mbt_compat::arr_search_by(untracked_read_logs, fn(it) { it.tree_id == tid }) is Some(i) {
-    let log = mbt_compat::arr_remove(untracked_read_logs, i)
+  if mbt_compat::arr_search_by(untracked_read_logs.v, fn(it) { it.tree_id == tid }) is Some(i) {
+    let log = mbt_compat::arr_remove(untracked_read_logs.v, i)
     log.faults.clear()
     log.seen.clear()
     log.places.clear()
@@ -124,9 +124,9 @@ fn Tree::flush_making_box_boundary_faults(self : Tree) -> Unit {
   let tid = self.phys_id
   let pending : Array[(NodeId, String)] = []
   let mut i = 0
-  while i < making_box_boundary_faults.length() {
-    if making_box_boundary_faults[i].0 == tid {
-      let (_, id, said) = mbt_compat::arr_remove(making_box_boundary_faults, i)
+  while i < making_box_boundary_faults.v.length() {
+    if making_box_boundary_faults.v[i].0 == tid {
+      let (_, id, said) = mbt_compat::arr_remove(making_box_boundary_faults.v, i)
       pending.push((id, said))
     } else {
       i = i + 1
@@ -157,7 +157,7 @@ fn untracked_box_read(_dep : signals::ReactiveNode) -> Unit {
   let found = log.places.get_or_init(file, fn() { [] })
   if untracked_read_fault(first_made, found, detail) is Some(said) {
     fault(said)
-    making_box_boundary_faults.push((tid, id, said))
+    making_box_boundary_faults.v.push((tid, id, said))
   }
   if !found.contains(first_made) {
     found.push(first_made)
@@ -207,7 +207,7 @@ fn View::make_with_read_diagnostics(self : View, make : (View) -> Unit) -> Unit 
   making_view.v = making_v
   signals::on_untracked_read.v = hook
   signals::on_effect_in_view.v = effect_hook
-  if !making_box_boundary_faults.is_empty() {
+  if !making_box_boundary_faults.v.is_empty() {
     self.tree.flush_making_box_boundary_faults()
   }
 }
@@ -305,10 +305,10 @@ pub fn untracked_read_marks_left() -> Bool {
 pub fn untracked_read_reset() -> Unit {
   making_box.v = Option::None
   making_view.v = Option::None
-  making_box_boundary_faults.clear()
+  making_box_boundary_faults.v.clear()
   signals::on_untracked_read.v = Option::None
   signals::on_effect_in_view.v = Option::None
-  while untracked_read_logs.pop() is Some(log) {
+  while untracked_read_logs.v.pop() is Some(log) {
     log.faults.clear()
     log.seen.clear()
     log.places.clear()

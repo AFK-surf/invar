@@ -60,10 +60,12 @@ let hold_gates : mbt_compat::Ref[Array[HoldCollection]] = mbt_compat::ref_new([]
 let hold_log_max : Int = 256
 
 // origin: bounded_hold.mbt:461:1:34:34
-let hold_logs : Array[HoldLog] = []
+// INVAR-EXT: wrap in Ref so inner Array stays thread-local and push never freezes entries
+let hold_logs : mbt_compat::Ref[Array[HoldLog]] = mbt_compat::ref_new([])
 
 // origin: buttons.mbt:74:1:49:49
-let tree_buttons_auxs : Array[TreeButtonsAux] = []
+// INVAR-EXT: wrap in Ref so inner Array and TreeButtonsAux.on_buttons stay thread-local (callbacks capturing View/Tree never freeze Tree)
+let tree_buttons_auxs : mbt_compat::Ref[Array[TreeButtonsAux]] = mbt_compat::ref_new([])
 
 // origin: buttons.mbt:78:1:48:67
 let tree_buttons_last : mbt_compat::Ref[Option[TreeButtonsAux]] = mbt_compat::ref_new(Option::None)
@@ -269,7 +271,8 @@ let scroll_bindings : Array[Binding] = {
 }
 
 // origin: shared.mbt:3146:1:47:47
-let tree_motion_auxs : Array[TreeMotionAux] = []
+// INVAR-EXT: wrap in Ref so inner Array and TreeMotionAux.flip_rows stay thread-local (callbacks capturing View/Tree never freeze Tree)
+let tree_motion_auxs : mbt_compat::Ref[Array[TreeMotionAux]] = mbt_compat::ref_new([])
 
 // origin: shared.mbt:3150:1:46:65
 let tree_motion_last : mbt_compat::Ref[Option[TreeMotionAux]] = mbt_compat::ref_new(Option::None)
@@ -307,10 +310,11 @@ let making_box : mbt_compat::Ref[Option[(Int, Int, Int, String, String, Bool)]] 
 let making_view : mbt_compat::Ref[Option[(Int, Int, Int)]] = mbt_compat::ref_new(Option::None)
 
 // origin: untracked_read.mbt:25:1:53:53
-let untracked_read_logs : Array[UntrackedReadLog] = []
+// INVAR-EXT: wrap in Ref so inner Array stays thread-local
+let untracked_read_logs : mbt_compat::Ref[Array[UntrackedReadLog]] = mbt_compat::ref_new([])
 
-// INVAR-EXT: pending boundary faults queued by untracked_box_read and flushed on make_with_read_diagnostics exit
-let making_box_boundary_faults : Array[(Int, NodeId, String)] = []
+// INVAR-EXT: pending boundary faults queued by untracked_box_read and flushed on make_with_read_diagnostics exit (Ref-wrapped)
+let making_box_boundary_faults : mbt_compat::Ref[Array[(Int, NodeId, String)]] = mbt_compat::ref_new([])
 
 // origin: untracked_read.mbt:29:1:46:65
 let untracked_read_bars : mbt_compat::OrderedMap[String, Int] = mbt_compat::ordered_map_new()

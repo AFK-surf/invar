@@ -460,18 +460,18 @@ fn hold_log_push(list : Array[String], said : String) -> Unit {
 // INVAR-EXT: key hold_logs by Tree.phys_id instead of Tree reference so module global never freezes Tree
 fn Tree::hold_log(self : Tree) -> HoldLog {
   let tid = self.phys_id
-  if mbt_compat::arr_iter(hold_logs).find_first(fn(log) { log.tree_id == tid }) is Some(log) {
+  if mbt_compat::arr_iter(hold_logs.v).find_first(fn(log) { log.tree_id == tid }) is Some(log) {
     return log
   }
   let log : HoldLog = HoldLog::{ tree_id: tid, active: [], faults: [], waterfalls: [] }
-  hold_logs.push(log)
+  hold_logs.v.push(log)
   log
 }
 
 fn Tree::hold_log_clear(self : Tree) -> Unit {
   let tid = self.phys_id
-  if mbt_compat::arr_search_by(hold_logs, fn(it) { it.tree_id == tid }) is Some(i) {
-    let log = mbt_compat::arr_remove(hold_logs, i)
+  if mbt_compat::arr_search_by(hold_logs.v, fn(it) { it.tree_id == tid }) is Some(i) {
+    let log = mbt_compat::arr_remove(hold_logs.v, i)
     log.active.clear()
     log.faults.clear()
     log.waterfalls.clear()
@@ -496,7 +496,7 @@ fn HoldSample::fault(self : HoldSample, end : Double) -> Option[String] {
 /// Settled faults and those of currently pending transitions, read at the tree's logic time.
 pub fn Tree::hold_faults(self : Tree) -> Array[String] {
   let tid = self.phys_id
-  guard mbt_compat::arr_iter(hold_logs).find_first(fn(log) { log.tree_id == tid }) is Some(log) else { return [] }
+  guard mbt_compat::arr_iter(hold_logs.v).find_first(fn(log) { log.tree_id == tid }) is Some(log) else { return [] }
   let out = log.faults.copy()
   for sample in log.active {
     if sample.fault(self.logic_said()) is Some(fault) {
@@ -510,7 +510,7 @@ pub fn Tree::hold_faults(self : Tree) -> Array[String] {
 /// The serial async reads recorded on this tree.
 pub fn Tree::waterfall_faults(self : Tree) -> Array[String] {
   let tid = self.phys_id
-  match mbt_compat::arr_iter(hold_logs).find_first(fn(log) { log.tree_id == tid }) {
+  match mbt_compat::arr_iter(hold_logs.v).find_first(fn(log) { log.tree_id == tid }) {
     Some(log) => log.waterfalls.copy()
     None => []
   }
@@ -526,10 +526,10 @@ pub fn hold_marks_left() -> Bool {
 /// Clear the collection contexts and diagnostics at the beginning of a new run.
 pub fn hold_reset() -> Unit {
   hold_gates.v.clear()
-  for log in hold_logs {
+  for log in hold_logs.v {
     log.active.clear()
     log.faults.clear()
     log.waterfalls.clear()
   }
-  hold_logs.clear()
+  hold_logs.v.clear()
 }

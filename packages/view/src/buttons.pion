@@ -103,14 +103,14 @@ struct TreeButtonsAux {
 ///|
 /// The tree's entry where it has one (none made: what reads and lets go asks this).
 fn Tree::buttons_aux_opt(self : Tree) -> Option[TreeButtonsAux] {
-  if tree_buttons_auxs.is_empty() {
+  if tree_buttons_auxs.v.is_empty() {
     return Option::None
   }
   let tid = self.phys_id
   if tree_buttons_last.v is Some(last) && last.tree_id == tid {
     return Some(last)
   }
-  for aux in tree_buttons_auxs {
+  for aux in tree_buttons_auxs.v {
     if aux.tree_id == tid {
       tree_buttons_last.v = Some(aux)
       return Some(aux)
@@ -126,14 +126,14 @@ fn Tree::buttons_aux(self : Tree) -> TreeButtonsAux {
     return aux
   }
   let aux : TreeButtonsAux = TreeButtonsAux::{ tree_id: self.phys_id, on_buttons: mbt_compat::ordered_map_new(), held: Option::None, moves_held: false }
-  tree_buttons_auxs.push(aux)
+  tree_buttons_auxs.v.push(aux)
   tree_buttons_last.v = Some(aux)
   self.root().owns_while(fn() {
     if tree_buttons_last.v is Some(last) && physical_equal(last, aux) {
       tree_buttons_last.v = Option::None
     }
-    if mbt_compat::arr_search_by(tree_buttons_auxs, fn(it) { physical_equal(it, aux) }) is Some(i) {
-      mbt_compat::arr_remove(tree_buttons_auxs, i) |> ignore
+    if mbt_compat::arr_search_by(tree_buttons_auxs.v, fn(it) { physical_equal(it, aux) }) is Some(i) {
+      mbt_compat::arr_remove(tree_buttons_auxs.v, i) |> ignore
     }
   }) |> ignore
   aux
@@ -145,8 +145,8 @@ fn Tree::buttons_aux_clear(self : Tree) -> Unit {
   if tree_buttons_last.v is Some(last) && last.tree_id == tid {
     tree_buttons_last.v = Option::None
   }
-  if mbt_compat::arr_search_by(tree_buttons_auxs, fn(it) { it.tree_id == tid }) is Some(i) {
-    let aux = mbt_compat::arr_remove(tree_buttons_auxs, i)
+  if mbt_compat::arr_search_by(tree_buttons_auxs.v, fn(it) { it.tree_id == tid }) is Some(i) {
+    let aux = mbt_compat::arr_remove(tree_buttons_auxs.v, i)
     aux.on_buttons.clear()
   }
 }

@@ -2947,7 +2947,7 @@ fn Tree::motion_aux(self : Tree) -> TreeMotionAux {
   if tree_motion_last.v is Some(last) && last.tree_id == tid {
     return last
   }
-  for aux in tree_motion_auxs {
+  for aux in tree_motion_auxs.v {
     if aux.tree_id == tid {
       tree_motion_last.v = Some(aux)
       return aux
@@ -2967,14 +2967,14 @@ fn Tree::motion_aux(self : Tree) -> TreeMotionAux {
     apart: mbt_compat::ordered_map_new(),
     fade_out: mbt_compat::ordered_map_new(),
   }
-  tree_motion_auxs.push(aux)
+  tree_motion_auxs.v.push(aux)
   tree_motion_last.v = Some(aux)
   self.root().owns_while(fn() {
     if tree_motion_last.v is Some(last) && physical_equal(last, aux) {
       tree_motion_last.v = Option::None
     }
-    if mbt_compat::arr_search_by(tree_motion_auxs, fn(it) { physical_equal(it, aux) }) is Some(i) {
-      mbt_compat::arr_remove(tree_motion_auxs, i) |> ignore
+    if mbt_compat::arr_search_by(tree_motion_auxs.v, fn(it) { physical_equal(it, aux) }) is Some(i) {
+      mbt_compat::arr_remove(tree_motion_auxs.v, i) |> ignore
     }
   }) |> ignore
   aux
@@ -2986,8 +2986,8 @@ fn Tree::motion_aux_clear(self : Tree) -> Unit {
   if tree_motion_last.v is Some(last) && last.tree_id == tid {
     tree_motion_last.v = Option::None
   }
-  if mbt_compat::arr_search_by(tree_motion_auxs, fn(it) { it.tree_id == tid }) is Some(i) {
-    let aux = mbt_compat::arr_remove(tree_motion_auxs, i)
+  if mbt_compat::arr_search_by(tree_motion_auxs.v, fn(it) { it.tree_id == tid }) is Some(i) {
+    let aux = mbt_compat::arr_remove(tree_motion_auxs.v, i)
     aux.flip_rows.clear()
     aux.flip_gone.clear()
     aux.feet_resized.clear()
@@ -3416,7 +3416,7 @@ pub fn Tree::lifted_at(self : Tree, at : Int) -> Bool {
 /// the change that let the composer's card go), let go of as that pass is over (Tree::brought), paired with nothing
 /// still.
 fn Tree::departures_kept_go(self : Tree) -> Unit {
-  guard tree_motion_auxs.length() > 0 else { return }
+  guard tree_motion_auxs.v.length() > 0 else { return }
   let kept = self.motion_aux().kept_departures
   guard !kept.is_empty() else { return }
   let all = kept.copy()
@@ -3476,7 +3476,7 @@ pub fn View::flies_fade(self : View, loc~ : String = "") -> View {
 ///|
 /// Whether node `id` is marked to fast-fade in place on takeoff when inside a departing particle flight (`View::flies_fade`).
 pub fn Tree::flies_fade_at(self : Tree, id : NodeId) -> Bool {
-  guard !tree_motion_auxs.is_empty() && self.alive_id(id) else { return false }
+  guard !tree_motion_auxs.v.is_empty() && self.alive_id(id) else { return false }
   let fade_out = self.motion_aux().fade_out
   !fade_out.is_empty() && mbt_compat::ordered_map_get_mapkey(fade_out, id.at) == Some(id.gen)
 }
@@ -3485,7 +3485,7 @@ pub fn Tree::flies_fade_at(self : Tree, id : NodeId) -> Bool {
 /// Whether node `at` is drawn nowhere now for flying apart from what holds it (View::flies_apart): in an old copy of a
 /// container on its way.
 fn Tree::apart_hidden(self : Tree, at : Int) -> Bool {
-  guard tree_motion_auxs.length() > 0 else { return false }
+  guard tree_motion_auxs.v.length() > 0 else { return false }
   let apart = self.motion_aux().apart
   guard !apart.is_empty() && mbt_compat::ordered_map_get_mapkey(apart, at) == Some(self.nodes[at].gen) else { return false }
   let mut i = self.nodes[at].parent
@@ -3518,7 +3518,7 @@ fn Tree::made_again_in_place(self : Tree, d : Departure, to : Int) -> Bool {
 /// Whether anything of the tree is shared (View::shared): an id living, or one said By that may name one as it is let
 /// go of (SharedHow's `refresh`).
 fn Tree::sharing(self : Tree) -> Bool {
-  self.shared_n > 0 || (tree_motion_auxs.length() > 0 && !self.motion_aux().shared_how.is_empty())
+  self.shared_n > 0 || (tree_motion_auxs.v.length() > 0 && !self.motion_aux().shared_how.is_empty())
 }
 
 ///|
