@@ -1563,7 +1563,7 @@ pub fn view_text(kind : Int, s : String, a~ : Int = 0, b~ : Int = 0) -> Unit {
     Some(st) => {
       if kind == 2 {
         st.marked = ""
-        st.msel_a = 0
+        st.marked_caret = 0
         st.retell = true
         st.words_told()
         return
@@ -1579,7 +1579,7 @@ pub fn view_text(kind : Int, s : String, a~ : Int = 0, b~ : Int = 0) -> Unit {
     match view_key_editor(c, c.focus).0 {
       Some(st) => {
         st.marked = ""
-        st.msel_a = 0
+        st.marked_caret = 0
         st.retell = true
         st.words_told()
         c.sync_ime()

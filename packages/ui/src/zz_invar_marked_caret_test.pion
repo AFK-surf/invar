@@ -1,0 +1,111 @@
+// Regression tests for IME marked-text selected-range caret, candidate rect, and scroll tracking.
+
+import "mbt_compat"
+import "view"
+
+fn marked_field_tester(f : Field, w : Double, max_lines~ : Int = 1) -> Tester {
+  let t = Tester::tree(fn(root : view::View) {
+    let _ = root.box(fn(b : view::View) {
+      let _ = b.width(view::Live::Is(Some(w)))
+      let _ = field(b, f, max_lines=max_lines, label="Input")
+    })
+  })
+  f.focus()
+  t.frame(ms=16.0)
+  t
+}
+
+fn caret_snapshot(t : Tester, f : Field) -> (Array[(Double, Double, Double, Double, Int64)], (Double, Double, Double, Double)) {
+  let drawn = mbt_compat::arr_filter(t.drawn_rects(), fn(r) { r.4 == f.st.caret_color })
+  (drawn, t.ime_rect())
+}
+
+fn rects_eq(
+  a : Array[(Double, Double, Double, Double, Int64)],
+  b : Array[(Double, Double, Double, Double, Int64)],
+) -> Bool {
+  if a.length() != b.length() {
+    return false
+  }
+  for i in 0..<a.length() {
+    if a[i] != b[i] {
+      return false
+    }
+  }
+  true
+}
+
+test "marked caret: field caret and IME window follow the end of selected range in marked text" {
+  let f = Field::new()
+  let t = marked_field_tester(f, 200.0)
+  // Record the same positions in committed text (U+524D = CJK prefix, U+540E = CJK suffix),
+  // verifying UTF-16 offsets when multi-byte UTF-8 characters surround the marked clause.
+  f.set("\u{524D}leisi\u{540E}", caret=6)
+  t.draw()
+  let end = caret_snapshot(t, f)
+  f.pick(3, 3)
+  t.draw()
+  let middle = caret_snapshot(t, f)
+  debug_assert(end.0.length() == 1, "expected 1 caret rect at end, got \{end.0.length()}")
+  debug_assert(middle.0.length() == 1, "expected 1 caret rect at middle, got \{middle.0.length()}")
+  debug_assert((end.1).0 > (middle.1).0, "end IME x must exceed middle IME x")
+
+  f.set("\u{524D}\u{540E}", caret=1)
+  let cases = [(0, 5, true), (1, 1, false), (2, 0, false)]
+  for c in cases {
+    let (start, length, expect_end) = c
+    on_text(1, "leisi", start, length)
+    t.draw()
+    let got = caret_snapshot(t, f)
+    let expected = if expect_end { end } else { middle }
+    debug_assert(rects_eq(got.0, expected.0), "caret rect mismatch for marked sel (\{start}, \{length})")
+    debug_assert(got.1 == expected.1, "IME rect mismatch for marked sel (\{start}, \{length})")
+    debug_assert(f.selection() == (1, 1), "committed selection must stay (1, 1) during composition")
+  }
+  t.type_text("\u{7C7B}\u{4F3C}")
+  debug_assert(f.text() == "\u{524D}\u{7C7B}\u{4F3C}\u{540E}", "committed text mismatch")
+  debug_assert(f.selection() == (3, 3), "committed selection must advance to (3, 3)")
+  t.dispose()
+}
+
+test "marked caret: narrow field scrolls to the IME caret when only the marked selection changes" {
+  let line_modes = [1, 2]
+  for lines in line_modes {
+    let f = Field::new()
+    let t = marked_field_tester(f, 30.0, max_lines=lines)
+    let marked = "leisi leisi leisi leisi"
+    on_text(1, marked, 0, mbt_compat::utf16_len(marked))
+    t.draw()
+    debug_assert(
+      f.st.scroll_x > 0.0 || f.st.scroll > 0.0,
+      "narrow field (max_lines=\{lines}) must scroll to end of marked range",
+    )
+    on_text(1, marked, 0, 0)
+    t.draw()
+    debug_assert(
+      f.st.scroll_x == 0.0 && f.st.scroll == 0.0,
+      "narrow field (max_lines=\{lines}) must scroll back when marked selection returns to 0",
+    )
+    t.dispose()
+  }
+}
+
+test "marked caret: clamps negative/overflow ranges and respects UTF-16 length for surrogate pairs" {
+  let f = Field::new()
+  let t = marked_field_tester(f, 200.0)
+  // Surrogate pair U+1F600 has 4 UTF-8 bytes but 2 UTF-16 code units.
+  let emoji_clause = "\u{1F600}ab"
+  let u16_len = mbt_compat::utf16_len(emoji_clause)
+  debug_assert(u16_len == 4, "expected UTF-16 len 4, got \{u16_len}")
+
+  on_text(1, emoji_clause, -5, 99)
+  debug_assert(f.st.marked_caret == u16_len, "overflow range must clamp to UTF-16 length \{u16_len}, got \{f.st.marked_caret}")
+  on_text(1, emoji_clause, 2, -3)
+  debug_assert(f.st.marked_caret == 2, "negative length must clamp to start=2, got \{f.st.marked_caret}")
+  on_text(1, emoji_clause, 99, 10)
+  debug_assert(f.st.marked_caret == u16_len, "overflow start must clamp to UTF-16 length \{u16_len}, got \{f.st.marked_caret}")
+  t.draw()
+  let snap_end = caret_snapshot(t, f)
+  debug_assert(snap_end.0.length() == 1, "clamped surrogate marked range draws valid caret")
+  t.dispose()
+}
