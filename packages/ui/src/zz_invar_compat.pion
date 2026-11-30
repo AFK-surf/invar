@@ -976,16 +976,7 @@ pub fn Tester::set_fps(self : Tester, rate : Double) -> Unit {
   }
 }
 
-let touch_saved_pointing : mbt_compat::Ref[Option[Option[Pointing]]] = mbt_compat::ref_new(Option::None)
-
 pub fn Tester::dispose(self : Tester, keep_glyph_atlas~ : Bool = false) -> Unit {
-  match touch_saved_pointing.v {
-    Option::Some(prev) => {
-      touch_saved_pointing.v = Option::None
-      set_pointing(prev)
-    }
-    Option::None => ()
-  }
   image_data.clear()
   ui_causal_ring_reset()
   press_rules.v = PressRules::{ finger: 44.0, mouse: 36.0, large_from: Option::None }
