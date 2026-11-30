@@ -245,3 +245,88 @@ test "pure MapKey lookup helpers and is_custom_by preservation" {
   debug_assert(ordered_set_is_custom_by(s.intersection(cs)), "intersection with custom_by sets is_custom_by=true")
   debug_assert(ordered_set_is_custom_by(s.difference(cs)), "difference with custom_by sets is_custom_by=true")
 }
+
+test "inlined xxHash32 MapKey parity and empty/tombstone fast paths" {
+  // 1. Exact xxHash32 parity between MapKey::key_hash and MbtHasher (mbt_hash)
+  for v in [0, 1, -1, 7, 42, -999999, 2147483647, -2147483648] {
+    debug_assert(v.key_hash() == mbt_hash(v), "Int key_hash == mbt_hash for \{v}")
+  }
+  for u in [0U, 1U, 7U, 0x80000000U, 0xFFFFFFFFU] {
+    debug_assert(u.key_hash() == mbt_hash(u), "UInt key_hash == mbt_hash")
+  }
+  for l in [0L, 1L, -1L, 0x123456789ABCDEF0L, -9223372036854775807L] {
+    debug_assert(l.key_hash() == mbt_hash(l), "Int64 key_hash == mbt_hash")
+  }
+  for ul in [0UL, 1UL, 0xFFFFFFFFFFFFFFFFUL, 0xDEADBEEFCAFEBABEUL] {
+    debug_assert(ul.key_hash() == mbt_hash(ul), "UInt64 key_hash == mbt_hash")
+  }
+  for s in ["", "a", "hello", "key_0123456789", "中文", "😀"] {
+    debug_assert(s.key_hash() == mbt_hash(s), "String key_hash == mbt_hash")
+  }
+
+  // 2. Empty fast paths on OrderedMap and OrderedSet
+  let em : OrderedMap[Int, Int] = OrderedMap::new()
+  debug_assert(ordered_map_get_mapkey(em, 0).is_none(), "empty get_mapkey")
+  debug_assert(!ordered_map_contains_mapkey(em, 0), "empty contains_mapkey")
+  debug_assert(em.get(0).is_none(), "empty get")
+  debug_assert(em.get_or_default(0, 99) == 99, "empty get_or_default")
+  debug_assert(!em.contains(0), "empty contains")
+  em.remove(0)
+  debug_assert(em.size() == 0, "empty remove is no-op")
+
+  let es : OrderedSet[Int] = OrderedSet::new()
+  debug_assert(!ordered_set_contains_mapkey(es, 0), "empty set contains_mapkey")
+  debug_assert(!es.contains(0), "empty set contains")
+
+  // 3. Tombstones, probe chain continuity, overwrite, clear -> empty fast path
+  let m : OrderedMap[Int, Int] = OrderedMap::new()
+  let mut i = 0
+  while i < 64 {
+    m.set(i, i * 10)
+    i = i + 1
+  }
+  i = 0
+  while i < 64 {
+    if i % 2 == 0 {
+      m.remove(i)
+    }
+    i = i + 1
+  }
+  i = 0
+  while i < 64 {
+    if i % 2 == 0 {
+      debug_assert(ordered_map_get_mapkey(m, i).is_none(), "removed key absent")
+      debug_assert(!ordered_map_contains_mapkey(m, i), "removed key not contained")
+    } else {
+      debug_assert(ordered_map_get_mapkey(m, i) == Some(i * 10), "live key found past tombstones")
+      debug_assert(ordered_map_contains_mapkey(m, i), "live key contained past tombstones")
+    }
+    i = i + 1
+  }
+  m.clear()
+  debug_assert(ordered_map_get_mapkey(m, 1).is_none(), "cleared map returns None")
+  debug_assert(!ordered_map_contains_mapkey(m, 1), "cleared map returns false")
+
+  let set : OrderedSet[Int] = OrderedSet::new()
+  i = 0
+  while i < 48 {
+    set.add(i)
+    i = i + 1
+  }
+  i = 0
+  while i < 48 {
+    if i % 3 == 0 {
+      set.remove(i)
+    }
+    i = i + 1
+  }
+  i = 0
+  while i < 48 {
+    let want = i % 3 != 0
+    debug_assert(ordered_set_contains_mapkey(set, i) == want, "set contains_mapkey after tombstones")
+    debug_assert(set.contains(i) == want, "set contains after tombstones")
+    i = i + 1
+  }
+  set.clear()
+  debug_assert(!ordered_set_contains_mapkey(set, 1), "cleared set returns false")
+}
