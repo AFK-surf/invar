@@ -1036,14 +1036,26 @@ def check_pionc_task(label, pkg_dir):
     run_pionc_check(label, pkg_dir)
     return [f"[PASS] {label}: pionc check"]
 
+def check_glass_pos_neg_pionc():
+    ws_dir = os.path.join(tmp_dir, "glass_check_ws")
+    os.makedirs(ws_dir, exist_ok=True)
+    rel_pos = os.path.relpath(glass_pos_pkg, ws_dir).replace("\\", "/")
+    rel_neg = os.path.relpath(glass_neg_pkg, ws_dir).replace("\\", "/")
+    with open(os.path.join(ws_dir, "pion.toml"), "w", encoding="utf-8") as wf:
+        wf.write(f'[workspace]\nmembers = ["{rel_pos}", "{rel_neg}"]\n')
+    run_pionc_check("glass_pos_and_neg_all", ws_dir)
+    return [
+        "[PASS] glass_pos_all: pionc check",
+        "[PASS] glass_neg_all: pionc check",
+    ]
+
 # Submit heavy glass & reactive audit tasks first (LPT) and overlap pionc check with invar audit.
 tasks = [
     ("glass_whitebox_all", check_glass_whitebox),
     ("glass_pos_all", check_glass_pos_all),
     ("glass_neg_all", check_glass_neg_all),
     ("glass_whitebox_pionc_check", lambda: check_pionc_task("glass_whitebox_all", glass_wb_pkg)),
-    ("glass_pos_pionc_check", lambda: check_pionc_task("glass_pos_all", glass_pos_pkg)),
-    ("glass_neg_pionc_check", lambda: check_pionc_task("glass_neg_all", glass_neg_pkg)),
+    ("glass_pos_neg_pionc_check", check_glass_pos_neg_pionc),
     ("pos_all", check_pos_all),
     ("neg_all", check_neg_all),
     ("degrade_no_reactive_flag", lambda: check_degraded("degrade_no_reactive_flag", ["--no-reactive"], "degraded")),

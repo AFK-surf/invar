@@ -33,7 +33,7 @@ wait_native_cas() {
   while [ ! -f "$sentinel" ] && [ "$SECONDS" -lt "$deadline" ]; do
     sleep 0.1
   done
-  if [ -n "${RUNNER_TEMP:-}" ]; then
+  if [ "${1:-}" != "quiet" ] && [ -n "${RUNNER_TEMP:-}" ]; then
     echo "cli-wait-cas $((SECONDS - start))s rc=0" >> "$RUNNER_TEMP/timings.txt" || true
   fi
 }
@@ -102,8 +102,76 @@ import json, sys
 d = json.loads(sys.argv[1])
 assert d['ok'] is True, f'audit failed: {d}'
 assert d['error_count'] == 0, f'audit errors: {d}'
-print('OK: audit (0 errors, %d warnings)' % d['warning_count'])
+abi = d.get('abi_sidecar_audit', {})
+assert abi.get('ran') is True and abi.get('packages_checked', 0) >= 15, f'abi_sidecar_audit missing: {abi}'
+print('OK: audit (0 errors, %d warnings, %d ABI sidecars)' % (d['warning_count'], abi['packages_checked']))
 " "$AUD_JSON"
+
+  # 3b. Verify _run_abi_sidecar_audit single-shot workspace pionc doc, drift detection, and per-package fallback
+  python3 -B - "$INVAR" <<'PY'
+import json, os, shutil, stat, subprocess, sys, tempfile
+
+invar_cli = sys.argv[1]
+real_pionc = os.environ.get("PIONC") or shutil.which("pionc") or shutil.which("pionc2") or ""
+assert real_pionc and os.path.isfile(real_pionc), "pionc not found for step 3b"
+
+with tempfile.TemporaryDirectory() as td:
+    log_path = os.path.join(td, "doc_calls.log")
+    wrap = os.path.join(td, "pionc_wrap.py")
+    with open(wrap, "w", encoding="utf-8") as wf:
+        wf.write(
+            "#!/usr/bin/env python3\n"
+            "import os, sys\n"
+            f"real = {real_pionc!r}\n"
+            f"log = {log_path!r}\n"
+            "if len(sys.argv) >= 2 and sys.argv[1] == 'doc':\n"
+            "    with open(log, 'a', encoding='utf-8') as f:\n"
+            "        f.write(' '.join(sys.argv[1:]) + '\\n')\n"
+            "os.execv(real, [real, *sys.argv[1:]])\n"
+        )
+    os.chmod(wrap, os.stat(wrap).st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+
+    ws = os.path.join(td, "ws")
+    os.makedirs(os.path.join(ws, "packages", "pkg_ok", "src"))
+    os.makedirs(os.path.join(ws, "packages", "pkg_drift", "src"))
+    with open(os.path.join(ws, "pion.toml"), "w", encoding="utf-8") as f:
+        f.write('[workspace]\nmembers = ["packages/pkg_ok", "packages/pkg_drift"]\n')
+    with open(os.path.join(ws, "packages", "pkg_ok", "pion.toml"), "w", encoding="utf-8") as f:
+        f.write('[package]\nname = "pkg_ok"\nversion = "0.1.0"\n')
+    with open(os.path.join(ws, "packages", "pkg_ok", "src", "lib.pion"), "w", encoding="utf-8") as f:
+        f.write("pub struct Good {\n  pub x : Int\n}\n")
+    with open(os.path.join(ws, "packages", "pkg_ok", "src", "mbt2pion_abi.json"), "w", encoding="utf-8") as f:
+        json.dump({"payload": {"structs": [{"name": "Good", "fields": [{"emit_name": "x", "is_mut": False}], "can_construct": True}], "enums": [], "companion_files": []}}, f)
+    with open(os.path.join(ws, "packages", "pkg_drift", "pion.toml"), "w", encoding="utf-8") as f:
+        f.write('[package]\nname = "pkg_drift"\nversion = "0.1.0"\n')
+    with open(os.path.join(ws, "packages", "pkg_drift", "src", "lib.pion"), "w", encoding="utf-8") as f:
+        f.write("pub struct Bad {\n  pub y : Int\n}\n")
+    with open(os.path.join(ws, "packages", "pkg_drift", "src", "mbt2pion_abi.json"), "w", encoding="utf-8") as f:
+        json.dump({"payload": {"structs": [{"name": "Bad", "fields": [{"emit_name": "x", "is_mut": False}], "can_construct": True}], "enums": [], "companion_files": []}}, f)
+
+    env = os.environ.copy()
+    env["PIONC"] = wrap
+    r1 = subprocess.run([sys.executable, invar_cli, "audit", "--json", ws], capture_output=True, text=True, env=env)
+    d1 = json.loads(r1.stdout)
+    calls1 = open(log_path, encoding="utf-8").read().splitlines()
+    assert len(calls1) == 1, f"expected 1 workspace pionc doc call, got {len(calls1)}: {calls1}"
+    e011_1 = [x for x in d1["diagnostics"] if x["code"] == "INVAR_E011_ABI_SIDECAR_DRIFT"]
+    assert r1.returncode != 0 and len(e011_1) == 1 and "pkg_drift" in e011_1[0]["file"], f"unexpected drift result: {e011_1}"
+    assert d1["abi_sidecar_audit"] == {"ran": True, "packages_checked": 2, "structs_checked": 2, "enums_checked": 0}, f"unexpected abi report: {d1['abi_sidecar_audit']}"
+
+    # Break pkg_drift syntax to verify workspace doc failure falls back to per-package doc
+    open(log_path, "w", encoding="utf-8").close()
+    with open(os.path.join(ws, "packages", "pkg_drift", "src", "lib.pion"), "w", encoding="utf-8") as f:
+        f.write("pub struct Bad { syntax error !!!\n")
+    r2 = subprocess.run([sys.executable, invar_cli, "audit", "--json", ws], capture_output=True, text=True, env=env)
+    d2 = json.loads(r2.stdout)
+    calls2 = open(log_path, encoding="utf-8").read().splitlines()
+    assert len(calls2) == 3, f"expected 1 failed ws doc + 2 per-pkg fallback doc calls, got {len(calls2)}: {calls2}"
+    e011_2 = [x for x in d2["diagnostics"] if x["code"] == "INVAR_E011_ABI_SIDECAR_DRIFT"]
+    assert r2.returncode != 0 and len(e011_2) == 1 and "pkg_drift" in e011_2[0]["file"] and "failed" in e011_2[0]["message"], f"unexpected fallback result: {e011_2}"
+    assert d2["abi_sidecar_audit"]["structs_checked"] == 1, f"pkg_ok should still be audited on fallback: {d2['abi_sidecar_audit']}"
+print("OK: abi sidecar audit single-shot workspace doc + fallback")
+PY
 ) > "$TMP/log_s1_3.txt" 2>&1 &
 PID_S1_3=$!
 
@@ -124,6 +192,7 @@ PID_S4=$!
 
 (
   set -euo pipefail
+  wait_native_cas quiet
   echo "=== 5. invar test --pkg damage --json ==="
   TST_JSON="$("$INVAR" test --pkg damage --json)"
   assert_py "
@@ -187,6 +256,7 @@ PID_S5B_WS=$!
 
 (
   set -euo pipefail
+  wait_native_cas quiet
   MULTI_TST_JSON="$("$INVAR" test --pkg damage --pkg halt --json)"
   assert_py "
 import glob, json, sys
@@ -203,6 +273,7 @@ PID_S5B_MULTI=$!
 
 (
   set -euo pipefail
+  wait_native_cas quiet
   ZERO_FLT_JSON="$("$INVAR" test --pkg damage --filter __no_such_test_xyz__ --json)"
   assert_py "
 import json, sys

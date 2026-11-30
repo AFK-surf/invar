@@ -766,9 +766,10 @@ def _default_jobs(requested=0, cap=8):
     return max(1, min(cpus, cap))
 
 
-def _parse_workspace_members():
-    """Return set of realpaths listed under [workspace] members in INVAR_ROOT/pion.toml, or None."""
-    ws_toml = os.path.join(INVAR_ROOT, "pion.toml")
+def _parse_workspace_members(root_dir=None):
+    """Return set of realpaths listed under [workspace] members in <root_dir>/pion.toml, or None."""
+    base = root_dir or INVAR_ROOT
+    ws_toml = os.path.join(base, "pion.toml")
     if not os.path.isfile(ws_toml):
         return None
     try:
@@ -799,7 +800,7 @@ def _parse_workspace_members():
         end_idx = rest.find("]")
         chunk = rest[:end_idx] if end_idx >= 0 else rest
         for sm in re.finditer(r'"([^"]+)"', chunk):
-            members.append(os.path.realpath(os.path.join(INVAR_ROOT, sm.group(1))))
+            members.append(os.path.realpath(os.path.join(base, sm.group(1))))
         if end_idx >= 0:
             in_members = False
     return set(members) if members else None
@@ -2111,6 +2112,36 @@ def _run_abi_sidecar_audit(target_dir, no_reactive, add_diag):
     pionc_bin = pionc["path"]
     env = build_pion_env(pionc)
 
+    # Single-shot workspace `pionc doc --json <base_dir>` avoids spawning one full
+    # graph parse per sidecar package (19x -> 1x). Non-workspace sidecars or any
+    # workspace doc failure fall back cleanly to per-package `pionc doc --json`.
+    ws_items_by_src = None
+    ws_members = _parse_workspace_members(base_dir) if len(sidecar_pkgs) > 1 else None
+    if ws_members:
+        rc_ws, out_ws, _err_ws, _ = run_cmd([pionc_bin, "doc", "--json", base_dir], cwd=base_dir, env=env)
+        if rc_ws == 0:
+            try:
+                ws_doc = json.loads(out_ws)
+            except Exception:
+                ws_doc = None
+            if isinstance(ws_doc, dict) and isinstance(ws_doc.get("packages"), list):
+                src_prefixes = [
+                    os.path.realpath(os.path.join(pkg_dir, "src")) + os.sep
+                    for _pkg, pkg_dir, _abi in sidecar_pkgs
+                    if os.path.realpath(pkg_dir) in ws_members
+                ]
+                ws_items_by_src = {p: [] for p in src_prefixes}
+                for pdoc in ws_doc.get("packages", []):
+                    for it in pdoc.get("items", []):
+                        raw_file = it.get("file", "")
+                        if not raw_file:
+                            continue
+                        fp = os.path.realpath(raw_file)
+                        for p in src_prefixes:
+                            if fp.startswith(p):
+                                ws_items_by_src[p].append((fp, it))
+                                break
+
     def _check_one(item):
         pkg, pkg_dir, abi_path = item
         rel_abi = f"packages/{pkg}/src/mbt2pion_abi.json"
@@ -2122,31 +2153,39 @@ def _run_abi_sidecar_audit(target_dir, no_reactive, add_diag):
         except Exception as exc:
             findings.append((rel_abi, f"Cannot parse ABI sidecar JSON: {exc}", "Fix or republish src/mbt2pion_abi.json."))
             return (0, 0, findings)
-        rc, out, err, _ = run_cmd([pionc_bin, "doc", "--json", pkg_dir], cwd=base_dir, env=env)
-        if rc != 0:
-            findings.append((rel_abi, f"`pionc doc --json packages/{pkg}` failed (rc={rc}): {(err or out).strip()[:160]}", "Fix compile errors in package before auditing ABI sidecar."))
-            return (0, 0, findings)
-        try:
-            doc = json.loads(out)
-        except Exception as exc:
-            findings.append((rel_abi, f"Invalid JSON from `pionc doc --json packages/{pkg}`: {exc}", "Verify pionc doc output."))
-            return (0, 0, findings)
         pkg_src = os.path.realpath(os.path.join(pkg_dir, "src")) + os.sep
+        if ws_items_by_src is not None and pkg_src in ws_items_by_src:
+            pkg_items = ws_items_by_src[pkg_src]
+        else:
+            rc, out, err, _ = run_cmd([pionc_bin, "doc", "--json", pkg_dir], cwd=base_dir, env=env)
+            if rc != 0:
+                findings.append((rel_abi, f"`pionc doc --json packages/{pkg}` failed (rc={rc}): {(err or out).strip()[:160]}", "Fix compile errors in package before auditing ABI sidecar."))
+                return (0, 0, findings)
+            try:
+                doc = json.loads(out)
+            except Exception as exc:
+                findings.append((rel_abi, f"Invalid JSON from `pionc doc --json packages/{pkg}`: {exc}", "Verify pionc doc output."))
+                return (0, 0, findings)
+            pkg_items = []
+            for pdoc in doc.get("packages", []):
+                for it in pdoc.get("items", []):
+                    raw_file = it.get("file", "")
+                    if not raw_file:
+                        continue
+                    fp = os.path.realpath(raw_file)
+                    if fp.startswith(pkg_src):
+                        pkg_items.append((fp, it))
         comp_set = {c.get("path", "") for c in payload.get("companion_files", [])}
         doc_structs = {}
         doc_enums = {}
-        for pdoc in doc.get("packages", []):
-            for it in pdoc.get("items", []):
-                fp = os.path.realpath(it.get("file", ""))
-                if not fp.startswith(pkg_src):
-                    continue
-                rel = fp[len(pkg_src):]
-                if rel.endswith("_test.pion") or rel in comp_set:
-                    continue
-                if it.get("kind") == "struct":
-                    doc_structs[it["name"]] = _parse_doc_struct_sig(it.get("sig", ""))
-                elif it.get("kind") == "enum":
-                    doc_enums[it["name"]] = _parse_doc_enum_sig(it.get("sig", ""))
+        for fp, it in pkg_items:
+            rel = fp[len(pkg_src):]
+            if rel.endswith("_test.pion") or rel in comp_set:
+                continue
+            if it.get("kind") == "struct":
+                doc_structs[it["name"]] = _parse_doc_struct_sig(it.get("sig", ""))
+            elif it.get("kind") == "enum":
+                doc_enums[it["name"]] = _parse_doc_enum_sig(it.get("sig", ""))
         structs = payload.get("structs", [])
         enums = payload.get("enums", [])
         for st in structs:
@@ -2975,12 +3014,41 @@ def cmd_audit(args):
                 "Assert `t.scroll_faults().length() == 0` in `src/*_test.pion`.",
             )
 
-    # E007-E010: Typed reactive static audit via `pionc query analyze --json`
-    reactive_report = _run_reactive_audit(
-        target_dir,
-        bool(getattr(args, "no_reactive", False)),
-        add_diag,
-    )
+    # E007-E010 (reactive static audit) and E011 (ABI sidecar drift) run independent
+    # read-only `pionc` queries; overlap them and merge diagnostics in deterministic order.
+    no_reactive_flag = bool(getattr(args, "no_reactive", False))
+    reactive_diags = []
+    abi_diags = []
+
+    def _collect(bucket):
+        def _add(code, severity, file_path, line, message, fixit):
+            bucket.append({
+                "code": code,
+                "severity": severity,
+                "file": file_path,
+                "line": line,
+                "message": message,
+                "fixit": fixit,
+            })
+        return _add
+
+    with ThreadPoolExecutor(max_workers=2) as audit_pool:
+        fut_reactive = audit_pool.submit(
+            _run_reactive_audit,
+            target_dir,
+            no_reactive_flag,
+            _collect(reactive_diags),
+        )
+        fut_abi = audit_pool.submit(
+            _run_abi_sidecar_audit,
+            target_dir,
+            no_reactive_flag,
+            _collect(abi_diags),
+        )
+        reactive_report = fut_reactive.result()
+        abi_sidecar_report = fut_abi.result()
+
+    diags.extend(reactive_diags)
     if bool(getattr(args, "require_reactive", False)) and not reactive_report.get("ran"):
         add_diag(
             "INVAR_E007_REACTIVE_AUDIT_SKIPPED",
@@ -2990,13 +3058,7 @@ def cmd_audit(args):
             f"Typed reactive audit did not run (required by --require-reactive): {reactive_report.get('reason', 'unavailable')}",
             "Ensure pionc supports `query analyze`, omit `--no-reactive`, and fix any analyze errors.",
         )
-
-    # E011: Continuous generated-package ABI sidecar drift check via `pionc doc --json`
-    abi_sidecar_report = _run_abi_sidecar_audit(
-        target_dir,
-        bool(getattr(args, "no_reactive", False)),
-        add_diag,
-    )
+    diags.extend(abi_diags)
 
     err_cnt = sum(1 for d in diags if d["severity"] == "error")
     warn_cnt = sum(1 for d in diags if d["severity"] == "warning")

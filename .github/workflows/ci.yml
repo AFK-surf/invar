@@ -52,7 +52,7 @@ jobs:
             .pion/out/qbe
             .pion/out/libpionrt.a
             .pion/runtime/pion_wasm_rt.mjs
-          key: pion-v3-macos-arm64-${{ env.PION_SHA }}
+          key: pion-v5-macos-arm64-${{ env.PION_SHA }}
 
       - name: Checkout pion
         if: env.PION_RELEASE_URL == '' && steps.pion-cache.outputs.cache-hit != 'true'
@@ -63,67 +63,105 @@ jobs:
           path: .pion
           persist-credentials: false
 
-      - name: Bootstrap pionc2 (Stage 0 -> Stage 2 fixed-point)
+      - name: Compute QBE & runtime cache key
+        id: qbe-rt-fp
         if: env.PION_RELEASE_URL == '' && steps.pion-cache.outputs.cache-hit != 'true'
         run: |
-          set -eu
+          set -euo pipefail
+          CC_FP=$(cc --version 2>&1 | head -n 1 | tr -cs 'A-Za-z0-9._' '-' | cut -c1-36)
+          # Hash full git tree/blob SHAs directly (no regex filtering); bump pion-qbe-rt-v2 if runtime cc flags below change.
+          TREE_FP=$(git -C .pion rev-parse HEAD:vendor/qbe HEAD:runtime HEAD:scripts/build-qbe.sh \
+            | shasum -a 256 | awk '{print $1}')
+          echo "key=pion-qbe-rt-v2-macos-arm64-${ImageOS:-macos}-${CC_FP}-${TREE_FP}" >> "$GITHUB_OUTPUT"
+
+      - name: Restore QBE & runtime cache (qbe, libpionrt.a, libpionrt_cli.a)
+        id: qbe-rt-cache
+        if: env.PION_RELEASE_URL == '' && steps.pion-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            .pion/out/qbe
+            .pion/out/libpionrt.a
+            .pion/out/libpionrt_cli.a
+          key: ${{ steps.qbe-rt-fp.outputs.key }}
+
+      - name: Bootstrap pionc2 (Stage 0 -> Stage 2)
+        if: env.PION_RELEASE_URL == '' && steps.pion-cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          SECONDS=0
           OUT_DIR="$PWD/.pion/out"
           COMPILER_DIR="$PWD/.pion/compiler"
           TMP_DIR="$(mktemp -d)"
-          trap 'rm -rf "$TMP_DIR"' EXIT
+          trap 'rc=$?; rm -rf "$TMP_DIR"; echo "bootstrap ${SECONDS}s rc=$rc" >> "$RUNNER_TEMP/timings.txt" || true' EXIT
           mkdir -p "$OUT_DIR"
           export PION_QBE="$OUT_DIR/qbe"
           export PION_RT_LIB="$OUT_DIR/libpionrt.a"
           PION_RT_CLI_LIB="$OUT_DIR/libpionrt_cli.a"
 
-          echo "=== [1/5] Build QBE + libpionrt.a + libpionrt_cli.a ==="
-          sh .pion/scripts/build-qbe.sh "$PION_QBE"
-          cc -std=c11 -O2 -fno-asynchronous-unwind-tables -Wall -Wextra -Werror \
-            -c .pion/runtime/pion_rt.c -o "$OUT_DIR/pion_rt.o"
-          ar rcs "$PION_RT_LIB" "$OUT_DIR/pion_rt.o"
-          cc -std=c11 -O2 -fno-asynchronous-unwind-tables -Wall -Wextra -Werror \
-            -c .pion/runtime/pion_cli.c -o "$OUT_DIR/pion_cli.o"
-          ar rcs "$PION_RT_CLI_LIB" "$OUT_DIR/pion_rt.o" "$OUT_DIR/pion_cli.o"
+          if [ "${{ steps.qbe-rt-cache.outputs.cache-hit }}" = "true" ] && [ -f "$PION_QBE" ] && [ -f "$PION_RT_LIB" ] && [ -f "$PION_RT_CLI_LIB" ]; then
+            echo "=== [1/3] Reusing cached QBE + libpionrt.a + libpionrt_cli.a; unpacking seed ==="
+            chmod +x "$PION_QBE"
+            gzip -dc .pion/bootstrap/pionc-seed.ssa.gz > "$TMP_DIR/pionc-seed.ssa"
+          else
+            echo "=== [1/3] Build QBE + libpionrt.a + libpionrt_cli.a + unpack seed (parallel) ==="
+            (
+              set -euo pipefail
+              sh .pion/scripts/build-qbe.sh "$PION_QBE"
+            ) &
+            PID_QBE=$!
+            (
+              set -euo pipefail
+              cc -std=c11 -O2 -fno-asynchronous-unwind-tables -Wall -Wextra -Werror \
+                -c .pion/runtime/pion_rt.c -o "$OUT_DIR/pion_rt.o"
+              ar rcs "$PION_RT_LIB" "$OUT_DIR/pion_rt.o"
+              cc -std=c11 -O2 -fno-asynchronous-unwind-tables -Wall -Wextra -Werror \
+                -c .pion/runtime/pion_cli.c -o "$OUT_DIR/pion_cli.o"
+              ar rcs "$PION_RT_CLI_LIB" "$OUT_DIR/pion_rt.o" "$OUT_DIR/pion_cli.o"
+            ) &
+            PID_RT=$!
+            (
+              set -euo pipefail
+              gzip -dc .pion/bootstrap/pionc-seed.ssa.gz > "$TMP_DIR/pionc-seed.ssa"
+            ) &
+            PID_SEED=$!
+            PREP_FAIL=0
+            wait "$PID_QBE" || PREP_FAIL=1
+            wait "$PID_RT" || PREP_FAIL=1
+            wait "$PID_SEED" || PREP_FAIL=1
+            if [ "$PREP_FAIL" -ne 0 ]; then
+              exit "$PREP_FAIL"
+            fi
+          fi
 
-          echo "=== [2/5] Stage 0: Seed -> pionc0 (arm64_apple --obj) ==="
-          gzip -dc .pion/bootstrap/pionc-seed.ssa.gz > "$TMP_DIR/pionc-seed.ssa"
+          echo "=== [2/3] Stage 0 -> Stage 1: Seed -> pionc0 -> pionc1 (arm64_apple --obj) ==="
           "$PION_QBE" -t arm64_apple --obj -o "$TMP_DIR/pionc0.o" "$TMP_DIR/pionc-seed.ssa"
           cc "$TMP_DIR/pionc0.o" "$PION_RT_CLI_LIB" -lm -lpthread -o "$OUT_DIR/pionc0"
-
-          echo "=== [3/5] Stage 1: pionc0 -> pionc1 ==="
           mkdir -p "$TMP_DIR/cas_s1"
+          # Omit --emit-ssa/--emit-asm so pionc uses parallel per-package QBE --obj;
+          # dev Stage 2 == Stage 3 fixed-point is already proven by upstream pion push CI on PION_SHA.
           PION_RT_LIB="$PION_RT_CLI_LIB" PION_CACHE_DIR="$TMP_DIR/cas_s1" "$OUT_DIR/pionc0" build \
-            --emit-ssa "$OUT_DIR/stage1.ssa" \
-            --emit-asm "$OUT_DIR/stage1.s" \
             -o "$OUT_DIR/pionc1" \
             "$COMPILER_DIR/src/core" \
             "$COMPILER_DIR/src/cli/main.pion"
 
-          echo "=== [4/5] Stage 2: pionc1 -> pionc2 ==="
+          echo "=== [3/3] Stage 2: pionc1 -> pionc2 ==="
           mkdir -p "$TMP_DIR/cas_s2"
           PION_RT_LIB="$PION_RT_CLI_LIB" PION_CACHE_DIR="$TMP_DIR/cas_s2" "$OUT_DIR/pionc1" build \
-            --emit-ssa "$OUT_DIR/stage2.ssa" \
-            --emit-asm "$OUT_DIR/stage2.s" \
             -o "$OUT_DIR/pionc2" \
             "$COMPILER_DIR/src/core" \
             "$COMPILER_DIR/src/cli/main.pion"
+          "$OUT_DIR/pionc2" --version
 
-          echo "=== [5/5] Fixed-point proof ==="
-          if cmp -s "$OUT_DIR/stage1.ssa" "$OUT_DIR/stage2.ssa"; then
-            cmp "$OUT_DIR/stage1.s" "$OUT_DIR/stage2.s"
-            echo "Fixed-point (Stage 1 == Stage 2): BIT-FOR-BIT IDENTICAL"
-          else
-            mkdir -p "$TMP_DIR/cas_s3"
-            PION_RT_LIB="$PION_RT_CLI_LIB" PION_CACHE_DIR="$TMP_DIR/cas_s3" "$OUT_DIR/pionc2" build \
-              --emit-ssa "$OUT_DIR/stage3.ssa" \
-              --emit-asm "$OUT_DIR/stage3.s" \
-              -o "$OUT_DIR/pionc3" \
-              "$COMPILER_DIR/src/core" \
-              "$COMPILER_DIR/src/cli/main.pion"
-            cmp "$OUT_DIR/stage2.ssa" "$OUT_DIR/stage3.ssa"
-            cmp "$OUT_DIR/stage2.s" "$OUT_DIR/stage3.s"
-            echo "Fixed-point (Stage 2 == Stage 3): BIT-FOR-BIT IDENTICAL"
-          fi
+      - name: Save QBE & runtime cache
+        if: env.PION_RELEASE_URL == '' && steps.pion-cache.outputs.cache-hit != 'true' && steps.qbe-rt-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            .pion/out/qbe
+            .pion/out/libpionrt.a
+            .pion/out/libpionrt_cli.a
+          key: ${{ steps.qbe-rt-fp.outputs.key }}
 
       - name: Save pion toolchain cache
         if: env.PION_RELEASE_URL == '' && steps.pion-cache.outputs.cache-hit != 'true'
@@ -134,7 +172,7 @@ jobs:
             .pion/out/qbe
             .pion/out/libpionrt.a
             .pion/runtime/pion_wasm_rt.mjs
-          key: pion-v3-macos-arm64-${{ env.PION_SHA }}
+          key: pion-v5-macos-arm64-${{ env.PION_SHA }}
 
       - name: Configure pion toolchain env
         id: pion-env
@@ -169,7 +207,7 @@ jobs:
           echo "env_fp=${ImageOS:-macos}-${CC_FP}" >> "$GITHUB_OUTPUT"
           echo "pion_id=${PION_ID}" >> "$GITHUB_OUTPUT"
           # Saved CAS keys end in the run, so a save the timeout cuts off can never hold a key a later run needs.
-          CAS_PREFIX="pion-cas-v3-macos-arm64-${ImageOS:-macos}-${CC_FP}-${PION_ID}"
+          CAS_PREFIX="pion-cas-v5-macos-arm64-${ImageOS:-macos}-${CC_FP}-${PION_ID}"
           echo "cas_prefix=${CAS_PREFIX}" >> "$GITHUB_OUTPUT"
           echo "cas_base=${CAS_PREFIX}-${CAS_HASH}" >> "$GITHUB_OUTPUT"
 
@@ -542,7 +580,7 @@ jobs:
             .pion/out/qbe
             .pion/out/libpionrt.a
             .pion/runtime/pion_wasm_rt.mjs
-          key: pion-v3-linux-x86_64-${{ env.PION_SHA }}
+          key: pion-v5-linux-x86_64-${{ env.PION_SHA }}
 
       - name: Checkout pion
         if: env.PION_RELEASE_URL == '' && steps.pion-cache.outputs.cache-hit != 'true'
@@ -552,6 +590,28 @@ jobs:
           ref: ${{ env.PION_SHA }}
           path: .pion
           persist-credentials: false
+
+      - name: Compute QBE & runtime cache key
+        id: qbe-rt-fp
+        if: env.PION_RELEASE_URL == '' && steps.pion-cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          CC_FP=$(cc --version 2>&1 | head -n 1 | tr -cs 'A-Za-z0-9._' '-' | cut -c1-36)
+          # Hash full git tree/blob SHAs directly (no regex filtering); bump pion-qbe-rt-v2 if runtime cc flags below change.
+          TREE_FP=$(git -C .pion rev-parse HEAD:vendor/qbe HEAD:runtime HEAD:scripts/build-qbe.sh \
+            | sha256sum | awk '{print $1}')
+          echo "key=pion-qbe-rt-v2-linux-x86_64-${ImageOS:-linux}-${CC_FP}-${TREE_FP}" >> "$GITHUB_OUTPUT"
+
+      - name: Restore QBE & runtime cache (qbe, libpionrt.a, libpionrt_cli.a)
+        id: qbe-rt-cache
+        if: env.PION_RELEASE_URL == '' && steps.pion-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            .pion/out/qbe
+            .pion/out/libpionrt.a
+            .pion/out/libpionrt_cli.a
+          key: ${{ steps.qbe-rt-fp.outputs.key }}
 
       - name: Install Linux dependencies & bootstrap pionc2 (parallel)
         id: linux-boot
@@ -596,64 +656,70 @@ jobs:
           PID_APT=$!
 
           (
-            set -eu
+            set -euo pipefail
+            SECONDS=0
             OUT_DIR="$PWD/.pion/out"
             COMPILER_DIR="$PWD/.pion/compiler"
             TMP_DIR="$(mktemp -d)"
-            trap 'rm -rf "$TMP_DIR"' EXIT
+            trap 'rc=$?; rm -rf "$TMP_DIR"; echo "bootstrap ${SECONDS}s rc=$rc" >> "$RUNNER_TEMP/timings.txt" || true' EXIT
             mkdir -p "$OUT_DIR"
             export PION_QBE="$OUT_DIR/qbe"
             export PION_RT_LIB="$OUT_DIR/libpionrt.a"
             PION_RT_CLI_LIB="$OUT_DIR/libpionrt_cli.a"
 
-            echo "=== [1/5] Build QBE + libpionrt.a + libpionrt_cli.a ==="
-            sh .pion/scripts/build-qbe.sh "$PION_QBE"
-            cc -std=c11 -O2 -fno-asynchronous-unwind-tables -Wall -Wextra -Werror \
-              -c .pion/runtime/pion_rt.c -o "$OUT_DIR/pion_rt.o"
-            ar rcs "$PION_RT_LIB" "$OUT_DIR/pion_rt.o"
-            cc -std=c11 -O2 -fno-asynchronous-unwind-tables -Wall -Wextra -Werror \
-              -c .pion/runtime/pion_cli.c -o "$OUT_DIR/pion_cli.o"
-            ar rcs "$PION_RT_CLI_LIB" "$OUT_DIR/pion_rt.o" "$OUT_DIR/pion_cli.o"
+            if [ "${{ steps.qbe-rt-cache.outputs.cache-hit }}" = "true" ] && [ -f "$PION_QBE" ] && [ -f "$PION_RT_LIB" ] && [ -f "$PION_RT_CLI_LIB" ]; then
+              echo "=== [1/3] Reusing cached QBE + libpionrt.a + libpionrt_cli.a; unpacking seed ==="
+              chmod +x "$PION_QBE"
+              gzip -dc .pion/bootstrap/pionc-seed.ssa.gz > "$TMP_DIR/pionc-seed.ssa"
+            else
+              echo "=== [1/3] Build QBE + libpionrt.a + libpionrt_cli.a + unpack seed (parallel) ==="
+              (
+                set -euo pipefail
+                sh .pion/scripts/build-qbe.sh "$PION_QBE"
+              ) &
+              PID_QBE=$!
+              (
+                set -euo pipefail
+                cc -std=c11 -O2 -fno-asynchronous-unwind-tables -Wall -Wextra -Werror \
+                  -c .pion/runtime/pion_rt.c -o "$OUT_DIR/pion_rt.o"
+                ar rcs "$PION_RT_LIB" "$OUT_DIR/pion_rt.o"
+                cc -std=c11 -O2 -fno-asynchronous-unwind-tables -Wall -Wextra -Werror \
+                  -c .pion/runtime/pion_cli.c -o "$OUT_DIR/pion_cli.o"
+                ar rcs "$PION_RT_CLI_LIB" "$OUT_DIR/pion_rt.o" "$OUT_DIR/pion_cli.o"
+              ) &
+              PID_RT=$!
+              (
+                set -euo pipefail
+                gzip -dc .pion/bootstrap/pionc-seed.ssa.gz > "$TMP_DIR/pionc-seed.ssa"
+              ) &
+              PID_SEED=$!
+              PREP_FAIL=0
+              wait "$PID_QBE" || PREP_FAIL=1
+              wait "$PID_RT" || PREP_FAIL=1
+              wait "$PID_SEED" || PREP_FAIL=1
+              if [ "$PREP_FAIL" -ne 0 ]; then
+                exit "$PREP_FAIL"
+              fi
+            fi
 
-            echo "=== [2/5] Stage 0: Seed -> pionc0 (amd64_sysv --obj) ==="
-            gzip -dc .pion/bootstrap/pionc-seed.ssa.gz > "$TMP_DIR/pionc-seed.ssa"
+            echo "=== [2/3] Stage 0 -> Stage 1: Seed -> pionc0 -> pionc1 (amd64_sysv --obj) ==="
             "$PION_QBE" -t amd64_sysv --obj -o "$TMP_DIR/pionc0.o" "$TMP_DIR/pionc-seed.ssa"
             cc "$TMP_DIR/pionc0.o" "$PION_RT_CLI_LIB" -lm -lpthread -o "$OUT_DIR/pionc0"
-
-            echo "=== [3/5] Stage 1: pionc0 -> pionc1 ==="
             mkdir -p "$TMP_DIR/cas_s1"
+            # Omit --emit-ssa/--emit-asm so pionc uses parallel per-package QBE --obj;
+            # dev Stage 2 == Stage 3 fixed-point is already proven by upstream pion push CI on PION_SHA.
             PION_RT_LIB="$PION_RT_CLI_LIB" PION_CACHE_DIR="$TMP_DIR/cas_s1" "$OUT_DIR/pionc0" build \
-              --emit-ssa "$OUT_DIR/stage1.ssa" \
-              --emit-asm "$OUT_DIR/stage1.s" \
               -o "$OUT_DIR/pionc1" \
               "$COMPILER_DIR/src/core" \
               "$COMPILER_DIR/src/cli/main.pion"
 
-            echo "=== [4/5] Stage 2: pionc1 -> pionc2 ==="
+            echo "=== [3/3] Stage 2: pionc1 -> pionc2 ==="
             mkdir -p "$TMP_DIR/cas_s2"
             PION_RT_LIB="$PION_RT_CLI_LIB" PION_CACHE_DIR="$TMP_DIR/cas_s2" "$OUT_DIR/pionc1" build \
-              --emit-ssa "$OUT_DIR/stage2.ssa" \
-              --emit-asm "$OUT_DIR/stage2.s" \
               -o "$OUT_DIR/pionc2" \
               "$COMPILER_DIR/src/core" \
               "$COMPILER_DIR/src/cli/main.pion"
-
-            echo "=== [5/5] Fixed-point proof ==="
-            if cmp -s "$OUT_DIR/stage1.ssa" "$OUT_DIR/stage2.ssa"; then
-              cmp "$OUT_DIR/stage1.s" "$OUT_DIR/stage2.s"
-              echo "Fixed-point (Stage 1 == Stage 2): BIT-FOR-BIT IDENTICAL"
-            else
-              mkdir -p "$TMP_DIR/cas_s3"
-              PION_RT_LIB="$PION_RT_CLI_LIB" PION_CACHE_DIR="$TMP_DIR/cas_s3" "$OUT_DIR/pionc2" build \
-                --emit-ssa "$OUT_DIR/stage3.ssa" \
-                --emit-asm "$OUT_DIR/stage3.s" \
-                -o "$OUT_DIR/pionc3" \
-                "$COMPILER_DIR/src/core" \
-                "$COMPILER_DIR/src/cli/main.pion"
-              cmp "$OUT_DIR/stage2.ssa" "$OUT_DIR/stage3.ssa"
-              cmp "$OUT_DIR/stage2.s" "$OUT_DIR/stage3.s"
-              echo "Fixed-point (Stage 2 == Stage 3): BIT-FOR-BIT IDENTICAL"
-            fi
+            "$OUT_DIR/pionc2" --version
           ) > "${{ runner.temp }}/ci-logs/bootstrap.log" 2>&1 &
           PID_BOOT=$!
 
@@ -671,6 +737,16 @@ jobs:
           cat "${{ runner.temp }}/ci-logs/bootstrap.log"
           exit "$FAIL"
 
+      - name: Save QBE & runtime cache
+        if: env.PION_RELEASE_URL == '' && steps.pion-cache.outputs.cache-hit != 'true' && steps.qbe-rt-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            .pion/out/qbe
+            .pion/out/libpionrt.a
+            .pion/out/libpionrt_cli.a
+          key: ${{ steps.qbe-rt-fp.outputs.key }}
+
       - name: Save pion toolchain cache
         if: env.PION_RELEASE_URL == '' && steps.pion-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
@@ -680,7 +756,7 @@ jobs:
             .pion/out/qbe
             .pion/out/libpionrt.a
             .pion/runtime/pion_wasm_rt.mjs
-          key: pion-v3-linux-x86_64-${{ env.PION_SHA }}
+          key: pion-v5-linux-x86_64-${{ env.PION_SHA }}
 
       - name: Configure pion toolchain env
         id: pion-env
@@ -715,7 +791,7 @@ jobs:
           echo "env_fp=${ImageOS:-linux}-${CC_FP}" >> "$GITHUB_OUTPUT"
           echo "pion_id=${PION_ID}" >> "$GITHUB_OUTPUT"
           # Saved CAS keys end in the run, so a save the timeout cuts off can never hold a key a later run needs.
-          CAS_PREFIX="pion-cas-v3-linux-x86_64-${ImageOS:-linux}-${CC_FP}-${PION_ID}"
+          CAS_PREFIX="pion-cas-v5-linux-x86_64-${ImageOS:-linux}-${CC_FP}-${PION_ID}"
           echo "cas_prefix=${CAS_PREFIX}" >> "$GITHUB_OUTPUT"
           echo "cas_base=${CAS_PREFIX}-${CAS_HASH}" >> "$GITHUB_OUTPUT"
 
@@ -778,8 +854,15 @@ jobs:
 
           (
             set -euo pipefail
-            SECONDS=0; trap 'echo "mt-stress ${SECONDS}s rc=$?" >> "$RUNNER_TEMP/timings.txt"' EXIT
-            RUNS=3 nice -n 10 bash examples/worker_app/scripts/verify-mt.sh
+            SECONDS=0; trap 'rc=$?; echo "mt-stress ${SECONDS}s rc=$rc" >> "$RUNNER_TEMP/timings.txt" || true' EXIT
+            WAIT_START=$SECONDS
+            # Wait for ws-test to populate the shared native CAS (packages/ui, view, signals, hostapi)
+            # so mt_stress (debug + --release) does not race to cold-compile them in parallel with ws-test.
+            while [ ! -f "$CI_JSON_DIR/native_cas.ready" ] && [ "$((SECONDS - WAIT_START))" -lt 170 ]; do
+              sleep 0.5
+            done
+            echo "mt-wait-cas $((SECONDS - WAIT_START))s rc=0" >> "$RUNNER_TEMP/timings.txt" || true
+            RUNS=3 bash examples/worker_app/scripts/verify-mt.sh
           ) > "${{ runner.temp }}/ci-logs/mt-stress.log" 2>&1 &
           PID_MT=$!; track_pid "$PID_MT"
 
@@ -891,6 +974,9 @@ jobs:
               INVAR_LINUX_CC_JOBS=2 nice -n 10 bash scripts/check-linux-host.sh --skip-workspace-pion-tests
             ) > "${{ runner.temp }}/ci-logs/linux-host.log" 2>&1 &
             PID_HOST=$!; track_pid "$PID_HOST"
+          else
+            # Release mt-stress immediately if apt failed so it never waits for the 170s cap.
+            touch "$CI_JSON_DIR/native_cas.ready"
           fi
 
           CLI_PREREQ_OK="$APT_STAGE_OK"
