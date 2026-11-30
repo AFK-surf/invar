@@ -193,6 +193,12 @@ struct TextCache {
   mut short : Bool
   mut started_over : Int
   mut too_much : Bool
+  mut short_sig : Int64
+  mut short_count : Int
+  mut frame_short_sig : Int64
+  mut too_much_sig : Int64
+  mut last_sig : Int64
+  mut sig_stable : Bool
   buf : FixedArray[Double]
   mut part_buf : Option[FixedArray[Double]]
   mut seg_buf : Option[FixedArray[Double]]
@@ -230,6 +236,7 @@ fn text_arrive() -> Unit {
     // asked), its atlas is lost: what was measured in the face before is forgotten with the glyphs)
     let first = text_cache.generation < 0
     text_cache.generation = g
+    text_short_reset()
     glyphs_forget()
     // (and the halos blurred of them: their pictures are of the glyphs drawn before, halo.pion)
     halos_forget()
@@ -257,26 +264,134 @@ fn text_arrive() -> Unit {
   }
 }
 
+fn text_short_reset() -> Unit {
+  text_cache.short = false
+  text_cache.started_over = -1
+  text_cache.too_much = false
+  text_cache.short_sig = -3750763034362895579L
+  text_cache.short_count = 0
+  text_cache.frame_short_sig = 0L
+  text_cache.too_much_sig = 0L
+  text_cache.last_sig = 0L
+  text_cache.sig_stable = false
+}
+
+fn atlas_ran_short(key : Int, w : Int, h : Int) -> Unit {
+  text_cache.short = true
+  glyphs_lost.v = true
+  glyph_moves.v += 1
+  if !looks_ref_pass.v {
+    text_cache.short_count = text_cache.short_count + 1
+    let mut h0 = text_cache.short_sig
+    h0 = hash_mix(h0, key.to_int64())
+    h0 = hash_mix(h0, w.to_int64())
+    h0 = hash_mix(h0, h.to_int64())
+    text_cache.short_sig = h0
+  }
+}
+
+fn hash_glyph_insts(a : FixedArray[Double], first : Int, n : Int, h0 : Int64, cnt0 : Int, packed : Bool, depth : Int) -> (Int64, Int) {
+  let mut h = h0
+  let mut cnt = cnt0
+  let total = mbt_compat::div_checked_i32(a.length(), inst_size)
+  let start = if first < 0 { 0 } else { first }
+  let end_raw = start + n
+  let end = if end_raw > total { total } else { end_raw }
+  let mut i = start
+  while i < end {
+    let b = i * inst_size
+    let kind = a[b + 5]
+    if kind == 1.0 || kind == 3.0 || kind == 7.0 {
+      cnt = cnt + 1
+      h = hash_mix(h, a[b + 12].reinterpret_as_int64())
+      h = hash_mix(h, a[b + 13].reinterpret_as_int64())
+      h = hash_mix(h, a[b + 14].reinterpret_as_int64())
+      h = hash_mix(h, a[b + 15].reinterpret_as_int64())
+      i = i + 1
+    } else if kind == 13.0 && depth < 4 {
+      let id = a[b + 12].to_int()
+      let span_n = a[b + 14].to_int()
+      match ride_groups.get(id) {
+        Some(k) => {
+          let (h1, c1) = if k.heads {
+            let m = mbt_compat::div_checked_i32(k.inst.length(), inst_size)
+            hash_glyph_insts(k.inst, 0, m, h, cnt, true, depth + 1)
+          } else {
+            let g_first = a[b + 13].to_int()
+            hash_glyph_insts(k.inst, g_first, span_n, h, cnt, true, depth + 1)
+          }
+          h = h1
+          cnt = c1
+        }
+        Option::None => ()
+      }
+      i = i + (if !packed && span_n > 1 { span_n } else { 1 })
+    } else {
+      i = i + 1
+    }
+  }
+  (h, cnt)
+}
+
+fn compute_short_frame_sig(c : Ctx) -> Int64 {
+  let h0 = hash_mix(text_cache.short_sig, text_cache.short_count.to_int64())
+  let (h1, cnt) = hash_glyph_insts(c.inst, 0, c.ninst, h0, 0, false, 0)
+  hash_mix(h1, cnt.to_int64())
+}
+
+fn text_frame_end(c : Ctx) -> Unit {
+  if !text_cache.short {
+    text_cache.too_much = false
+    text_cache.too_much_sig = 0L
+    text_cache.frame_short_sig = 0L
+    text_cache.last_sig = 0L
+    text_cache.sig_stable = false
+    return
+  }
+  let sig = compute_short_frame_sig(c)
+  text_cache.frame_short_sig = sig
+  text_cache.sig_stable = sig == text_cache.last_sig
+  text_cache.last_sig = sig
+  if text_cache.started_over == text_cache.frame {
+    text_cache.too_much = true
+    text_cache.too_much_sig = sig
+  }
+}
+
 ///|
 /// The atlases started over where the last frame had a glyph with no room in them. A shelf is emptied only if the frame
 /// draws nothing from it, and glyphs placed at different times lie across the shelves: with a glyph on the screen on
 /// each, no new one gets a place, frame after frame, until what is on the screen changes (words with gaps in them).
 /// Started over, what is on the screen lies together. Where the frame right after was short too, an atlas holds less
-/// than is on the screen: not started over again until a frame is not (it would draw them all every frame, and none
-/// would stay).
+/// than is on the screen: not started over again until a frame is not or the drawn/dropped glyph signature stabilizes
+/// at a different value (so navigating from an overflow screen to a fragmented-but-fittable screen recovers once
+/// without thrashing restarts while scrolling an overflowing screen).
 fn none_short() -> Unit {
   let short = text_cache.short
+  let sig = text_cache.frame_short_sig
+  let stable = text_cache.sig_stable
   text_cache.short = false
+  text_cache.short_sig = -3750763034362895579L
+  text_cache.short_count = 0
+  text_cache.frame_short_sig = 0L
+  text_cache.sig_stable = false
   if !short {
     text_cache.too_much = false
+    text_cache.too_much_sig = 0L
+    text_cache.last_sig = 0L
   } else if text_cache.started_over == text_cache.frame - 1 {
     text_cache.too_much = true
-  } else if !text_cache.too_much {
+    text_cache.too_much_sig = sig
+  } else if !text_cache.too_much || (sig != text_cache.too_much_sig && stable) {
     let ms = match text_cache.atlas { Some(a) => a.shelf_count(); Option::None => 0 }
     let cs = match text_cache.colour_atlas { Some(a) => a.shelf_count(); Option::None => 0 }
     if ms <= 1 && cs <= 1 {
+      text_cache.too_much = true
+      text_cache.too_much_sig = sig
       return
     }
+    text_cache.too_much = false
+    text_cache.too_much_sig = 0L
     text_cache.started_over = text_cache.frame
     glyphs_forget()
     // (the same numbers may come out of other pixels, as where the generation moves on)
@@ -288,7 +403,9 @@ fn none_short() -> Unit {
 /// Whether the frame just drawn left a glyph out that the next, starting the atlases over, will draw: a frame owed
 /// though nothing else changes.
 fn glyphs_short_owed() -> Bool {
-  text_cache.short && !text_cache.too_much && text_cache.started_over != text_cache.frame
+  text_cache.short &&
+  text_cache.started_over != text_cache.frame &&
+  (!text_cache.too_much || text_cache.frame_short_sig != text_cache.too_much_sig)
 }
 
 ///|
@@ -2536,9 +2653,7 @@ fn glyph_miss(key : Int, sc : Double) -> Glyph {
     // (no room while this frame is drawn: what is made to be kept made again once there is, glyphs_still)
     // (no room while this frame is drawn: what is made to be kept made again once there is, glyphs_still)
     Option::None => {
-      text_cache.short = true
-      glyphs_lost.v = true
-      glyph_moves.v += 1
+      atlas_ran_short(key, w, h)
       glyph_kept(key, { let __mbt_su_b_161 : Glyph = no_glyph; Glyph::{ u: -1.0, v: -1.0, gw: __mbt_su_b_161.gw, gh: __mbt_su_b_161.gh, ox: __mbt_su_b_161.ox, oy: __mbt_su_b_161.oy, color: __mbt_su_b_161.color, plot: __mbt_su_b_161.plot, in_colour: __mbt_su_b_161.in_colour, sc: __mbt_su_b_161.sc } })
       no_glyph
     }

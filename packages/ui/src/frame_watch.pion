@@ -949,7 +949,7 @@ fn paint_frame(c : Ctx, t : Double) -> Double {
   c.wake_at = looks_base.wake
   { let __mbt_r = wake_at_loc; __mbt_r.v = (if looks_base.wake >= 0.0 { looks_base.wake_by } else { "" }) }
   dues_wake(c)
-  text_frame_step()
+  text_frame()
   paint_watch_of().read(fn() { frame_paint(c, paint_base.root, alone=true) })
   probe_msgs_ms.v = 0.0
   c.t_build = 0.0
@@ -1046,6 +1046,8 @@ fn frame_drawn(c : Ctx, w : Double, h : Double, scale : Double, t : Double) -> D
     "it told outside otherwise"
   } else if looks_base.wake >= 0.0 && t >= looks_base.wake {
     "a moment it waits for came, asked at \{looks_base.wake_by}"
+  } else if glyphs_short_owed() {
+    "the glyph atlas ran short of room"
   } else {
     ""
   }

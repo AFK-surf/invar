@@ -789,6 +789,7 @@ pub fn reset_glyph_atlas() -> Unit {
   text_cache.seg_last_font_1 = Option::None
   text_cache.metrics.clear()
   text_cache.fresh.clear()
+  text_short_reset()
   glyphs_laid.clear()
   glyphs_ahead_laid_keys.clear()
   glyphs_ahead_laid_bases.clear()

@@ -415,9 +415,11 @@ fn looks_looked(c : Ctx, _w : Double, _h : Double, _scale : Double, t : Double, 
   nodes_run.fresh = true
   nodes_run.whole = true
   // INVAR-EXT: mark Tester-only reference rebuild pass without mutating production looks_drawn
+  let saved_text_short = text_cache.short
   looks_ref_pass.v = true
   frame_watch_of().read(fn() { frame_body_drawn(c, t, tell=!scrolled) }) |> ignore
   looks_ref_pass.v = false
+  text_cache.short = saved_text_short
   c.flat_from(0)
   frame_hook.v = hook
   in_frame_looks_hook.v = saved_looks_hook
