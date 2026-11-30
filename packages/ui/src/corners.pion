@@ -345,9 +345,16 @@ fn Ctx::with_tree_nodes_core[T](self : Ctx, laid : Bool, fresh : Bool, facts : B
   }
   let kept : Array[Node] = Array::with_capacity(kept_cap)
   // (what each draws as it is drawn, and how big: what the squeeze reads of its words, View::shorter's and its scale)
-  let contents : mbt_compat::OrderedMap[Int, (view::Content, Double)] = mbt_compat::OrderedMap::new_by(fn(k : Int) -> Int { k }, fn(a : Int, b : Int) -> Bool { a == b })
+  let contents : Array[Option[(view::Content, Double)]] = []
+  let laid_cache : Array[Option[view::LaidFacts]] = if facts { Array::make(held.length(), Option::None) } else { [] }
   if facts {
-    tree.each_drawn_scaled(fn(c, _, _, _, s) { contents.set(c.id.at, (c, s)) })
+    tree.each_drawn_scaled(fn(c, _, _, _, s) {
+      let idx = c.id.at
+      while contents.length() <= idx {
+        contents.push(Option::None)
+      }
+      contents[idx] = Some((c, s))
+    })
     tree_nodes_from.v = count
   }
   // (each drawn one's node here, and the last of what it holds so far: what follows it among them)
@@ -445,7 +452,7 @@ fn Ctx::with_tree_nodes_core[T](self : Ctx, laid : Bool, fresh : Bool, facts : B
       tree_scroll_held_at.insert(i)
     }
     if facts {
-      self.tree_facts(i, n, d, if holder >= 0 { Some(held[holder].0) } else { Option::None }, contents, tree)
+      self.tree_facts(i, n, d, if holder >= 0 { Some(held[holder].0) } else { Option::None }, k, holder, laid_cache, contents, tree)
     } else if !laid {
       // (a mark hung on something small or on a corner, Ctx::corner_exempt, Ctx::hung_marks: moved off its place by an
       // offset, or placed out of the flow in what holds it, View::over / View::beside / insets)
@@ -522,7 +529,7 @@ fn Ctx::with_tree_nodes_core[T](self : Ctx, laid : Bool, fresh : Bool, facts : B
       w.y = d.y
       w.parent = i
       if facts {
-        self.tree_words_facts(w, d, contents, tree)
+        self.tree_words_facts(w, d, laid_cache[k], contents, tree)
       }
       let wi = self.count
       if wi < self.nodes.length() {

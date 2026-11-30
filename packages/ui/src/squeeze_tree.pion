@@ -94,16 +94,24 @@ import "view"
 // kept across runs: filled and emptied round one asking of the squeeze (Ctx::with_tree_nodes)
 // moved to 00_init_order.pion: tree_fixed_h_at
 
+fn tree_content_at(contents : Array[Option[(view::Content, Double)]], at : Int) -> Option[(view::Content, Double)] {
+  if at >= 0 && at < contents.length() {
+    contents[at]
+  } else {
+    Option::None
+  }
+}
+
 ///|
 /// Node `n`, put among the frame's as node `i` for the window's tree's drawn `d` (in `holder`, drawn), told how it is
 /// said to be laid out, what it draws and how opaque it is of its own (see the file's head).
-fn Ctx::tree_facts(self : Ctx, i : Int, n : Node, d : view::Drawn, holder : Option[view::Drawn], contents : mbt_compat::OrderedMap[Int, (view::Content, Double)], tree : view::Tree) -> Unit {
+fn Ctx::tree_facts(self : Ctx, i : Int, n : Node, d : view::Drawn, holder : Option[view::Drawn], self_idx : Int, holder_idx : Int, laid_cache : Array[Option[view::LaidFacts]], contents : Array[Option[(view::Content, Double)]], tree : view::Tree) -> Unit {
   ignore(self)
   n.opacity = match holder {
     Some(h) if h.alpha > 0.0 => d.alpha / h.alpha
     _ => d.alpha
   }
-  match contents.get(d.id.at) {
+  match tree_content_at(contents, d.id.at) {
     Some((c, _)) => {
       if c.image is Some(_) ||
       c.picture is Some(_) ||
@@ -129,8 +137,19 @@ fn Ctx::tree_facts(self : Ctx, i : Int, n : Node, d : view::Drawn, holder : Opti
     n.kind = kind_editor
   }
   guard tree.laid_facts(d.id) is Some(f) else { return }
+  laid_cache[self_idx] = Some(f)
   let held = match holder {
-    Some(h) => mbt_compat::opt_map(tree.laid_facts(h.id), fn(hf) { (hf, h.w) })
+    Some(h) => {
+      let hf_opt = if holder_idx >= 0 && holder_idx < self_idx {
+        laid_cache[holder_idx]
+      } else {
+        tree.laid_facts(h.id)
+      }
+      match hf_opt {
+        Some(hf) => Some((hf, h.w))
+        Option::None => None
+      }
+    }
     Option::None => None
   }
   let in_row = match held {
@@ -199,8 +218,8 @@ fn Ctx::tree_facts(self : Ctx, i : Int, n : Node, d : view::Drawn, holder : Opti
 /// The words of the window tree's node `d` put among the frame's as node `w` (in its node there), set and laid
 /// out as the tree draws them (view_host's words: at its node's size of words, Tree::words_scale_of), said they may be
 /// cut as the tree says it (Tree::allows_ellipsis).
-fn Ctx::tree_words_facts(_self : Ctx, w : Node, d : view::Drawn, contents : mbt_compat::OrderedMap[Int, (view::Content, Double)], tree : view::Tree) -> Unit {
-  guard contents.get(d.id.at) is Some((c, _)) else { return }
+fn Ctx::tree_words_facts(_self : Ctx, w : Node, d : view::Drawn, cached_facts : Option[view::LaidFacts], contents : Array[Option[(view::Content, Double)]], tree : view::Tree) -> Unit {
+  guard tree_content_at(contents, d.id.at) is Some((c, _)) else { return }
   let k = c.words_look
   let scale = tree.words_scale_of(d.id)
   let (size, line, style, spacing) = (view_sp(scale, k.size), view_line(scale, k), view_words_style(tabular=c.words_tabular), view_spacing(scale, k))
@@ -221,9 +240,12 @@ fn Ctx::tree_words_facts(_self : Ctx, w : Node, d : view::Drawn, contents : mbt_
   let cut_said = tree.allows_ellipsis(d.id)
   w.allow_ellipsis = cut_said
   w.w = if cut_said && !k.wrap { Size::Cut } else { Size::Auto }
-  w.shorter = match tree.laid_facts(d.id) {
-    Some(f) => mbt_compat::arr_map(f.shorter, fn(s) { view_words_set(s, k, false) })
-    Option::None => []
+  w.shorter = match cached_facts {
+    Some(f) => if f.shorter.is_empty() { [] } else { mbt_compat::arr_map(f.shorter, fn(s) { view_words_set(s, k, false) }) }
+    Option::None => match tree.laid_facts(d.id) {
+      Some(f) => if f.shorter.is_empty() { [] } else { mbt_compat::arr_map(f.shorter, fn(s) { view_words_set(s, k, false) }) }
+      Option::None => []
+    }
   }
   if c.runs.is_empty() {
     let lay = fn(s : String, keep_tabular : Bool) { layout_text(s, size, k.weight, 1.0e9, false, line=line, style=style, spacing=spacing, keep_tabular=keep_tabular) }
@@ -262,16 +284,16 @@ fn Ctx::tree_words_facts(_self : Ctx, w : Node, d : view::Drawn, contents : mbt_
 
 ///|
 /// The field of the window's tree drawn `d`, put among the frame's as node `i`, as it is placed (Ctx::tree_field_box).
-fn Ctx::tree_field_facts(self : Ctx, i : Int, d : view::Drawn, contents : mbt_compat::OrderedMap[Int, (view::Content, Double)]) -> Unit {
-  guard tree_fields.get(d.id) is Some(tf) && contents.get(d.id.at) is Some((c, _)) else { return }
+fn Ctx::tree_field_facts(self : Ctx, i : Int, d : view::Drawn, contents : Array[Option[(view::Content, Double)]]) -> Unit {
+  guard tree_fields.get(d.id) is Some(tf) && tree_content_at(contents, d.id.at) is Some((c, _)) else { return }
   tree_field_boxes.set(i, self.tree_field_box(d.id, tf, d.x, d.y, c.w, c.h))
 }
 
 ///|
 /// Whether node `id` of the window's tree is drawn another size than `holder`, what holds it (View::scale).
-fn Ctx::tree_scaled(self : Ctx, id : view::NodeId, holder : view::NodeId, contents : mbt_compat::OrderedMap[Int, (view::Content, Double)]) -> Bool {
+fn Ctx::tree_scaled(self : Ctx, id : view::NodeId, holder : view::NodeId, contents : Array[Option[(view::Content, Double)]]) -> Bool {
   ignore(self)
-  match (contents.get(id.at), contents.get(holder.at)) {
+  match (tree_content_at(contents, id.at), tree_content_at(contents, holder.at)) {
     (Some((_, s)), Some((_, hs))) => (s - hs).abs() > 1.0e-6
     _ => false
   }

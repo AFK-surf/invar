@@ -1,0 +1,171 @@
+// Regression tests for hot-path optimizations:
+// - Tree::said_order (top-down modal/stack/pressless/projection parity)
+// - Tree::reads_out (single-pass ancestor walk parity)
+// - Node::prop_has (128-bit bitmask mirror across low/high Prop ordinals and prop_stop)
+// - Tree::words_within (direct content read without drawn_of/unfolded_with)
+
+test "view hotpaths: said_order top-down parity with modal, stack, hides, presses, drawn_off" {
+  let modal_on = signals::signal(true)
+  let root_btn = mbt_compat::ref_new(NodeId::{ at: -1, gen: 0 })
+  let hidden_btn = mbt_compat::ref_new(NodeId::{ at: -1, gen: 0 })
+  let inert_btn = mbt_compat::ref_new(NodeId::{ at: -1, gen: 0 })
+  let modal_btn = mbt_compat::ref_new(NodeId::{ at: -1, gen: 0 })
+  let above_btn = mbt_compat::ref_new(NodeId::{ at: -1, gen: 0 })
+
+  let tree = Tree::new(fn(root : View) {
+    let _ = root.width(Live::Is(Some(400.0))).height(Live::Is(Some(300.0)))
+    let _ = root.box(fn(page : View) {
+      let _ = page.padding(Live::Is((10.0, 20.0, 0.0, 0.0)))
+      let _ = page.box(fn(b : View) {
+        root_btn.v = b.id()
+        let _ = b.width(Live::Is(Some(80.0))).height(Live::Is(Some(30.0)))
+          .drawn_off(Live::Is((5.0, -3.0)))
+          .says(Live::Is(Some(said(Role::Button, label="Under"))))
+          .on_press(fn() { () })
+      })
+      let _ = page.box(fn(hwrap : View) {
+        let _ = hwrap.hides(Live::Is(true))
+        let _ = hwrap.box(fn(b : View) {
+          hidden_btn.v = b.id()
+          let _ = b.width(Live::Is(Some(60.0))).height(Live::Is(Some(24.0)))
+            .says(Live::Is(Some(said(Role::Button, label="Hidden"))))
+            .on_press(fn() { () })
+        })
+      })
+      let _ = page.box(fn(iwrap : View) {
+        let _ = iwrap.presses(Live::Is(false))
+        let _ = iwrap.box(fn(b : View) {
+          inert_btn.v = b.id()
+          let _ = b.width(Live::Is(Some(60.0))).height(Live::Is(Some(24.0)))
+            .says(Live::Is(Some(said(Role::Button, label="Inert"))))
+            .on_press(fn() { () })
+        })
+      })
+    })
+    let _ = root.box(fn(dlg : View) {
+      let _ = dlg.over_at(Live::Is((Some(40.0), Some(50.0), None, None)))
+        .width(Live::Is(Some(200.0))).height(Live::Is(Some(120.0)))
+        .stacked(Live::Is(10))
+        .modal(Live::By(fn() { modal_on.get() }))
+        .says(Live::Is(Some(said(Role::Dialog, label="Dlg"))))
+      let _ = dlg.box(fn(b : View) {
+        modal_btn.v = b.id()
+        let _ = b.width(Live::Is(Some(90.0))).height(Live::Is(Some(36.0)))
+          .says(Live::Is(Some(said(Role::Button, label="OK"))))
+          .on_press(fn() { () })
+      })
+    })
+    let _ = root.box(fn(toast : View) {
+      let _ = toast.over_at(Live::Is((Some(20.0), Some(10.0), None, None)))
+        .width(Live::Is(Some(120.0))).height(Live::Is(Some(32.0)))
+        .stacked(Live::Is(20))
+      let _ = toast.box(fn(b : View) {
+        above_btn.v = b.id()
+        let _ = b.width(Live::Is(Some(100.0))).height(Live::Is(Some(32.0)))
+          .says(Live::Is(Some(said(Role::Button, label="Toast"))))
+          .on_press(fn() { () })
+      })
+    })
+  })
+  let _ = tree.frame(400.0, 300.0, now=0.0)
+
+  let nodes = tree.said_order()
+  for sn in nodes {
+    debug_assert(sn.allowed == tree.allows(sn.id), "said_order allowed mismatch")
+    debug_assert(sn.disabled == tree.pressless_at(sn.id.at), "said_order disabled mismatch")
+    match tree.drawn_of(sn.id, drawn=!sn.hosted) {
+      Some(dr) => {
+        debug_assert((sn.rect.0 - dr.x).abs() < 1.0e-9, "said_order rect.x mismatch")
+        debug_assert((sn.rect.1 - dr.y).abs() < 1.0e-9, "said_order rect.y mismatch")
+        debug_assert((sn.rect.2 - dr.w).abs() < 1.0e-9, "said_order rect.w mismatch")
+        debug_assert((sn.rect.3 - dr.h).abs() < 1.0e-9, "said_order rect.h mismatch")
+      }
+      Option::None => debug_assert(sn.rect == (0.0, 0.0, 0.0, 0.0), "said_order empty rect")
+    }
+  }
+  debug_assert(!tree.reads_out(root_btn.v), "root_btn blocked by modal")
+  debug_assert(!tree.reads_out(hidden_btn.v), "hidden_btn hidden")
+  debug_assert(tree.reads_out(modal_btn.v), "modal_btn readable inside modal")
+  debug_assert(tree.reads_out(above_btn.v), "above_btn stacked above modal is readable")
+
+  modal_on.set(false)
+  let nodes2 = tree.said_order()
+  for sn in nodes2 {
+    debug_assert(sn.allowed == tree.allows(sn.id), "said_order allowed mismatch after modal off")
+    debug_assert(sn.disabled == tree.pressless_at(sn.id.at), "said_order disabled mismatch after modal off")
+  }
+  debug_assert(tree.reads_out(root_btn.v), "root_btn readable after modal off")
+  debug_assert(!tree.reads_out(hidden_btn.v), "hidden_btn still hidden")
+  debug_assert(tree.reads_out(inert_btn.v), "inert_btn readable even though pressless")
+
+  tree.dispose()
+}
+
+test "view hotpaths: Node::prop_has bitmask across low and high ordinals, prop_stop, and laid_facts" {
+  let off_sig = signals::signal((2.0, 4.0))
+  let nid = mbt_compat::ref_new(NodeId::{ at: -1, gen: 0 })
+  let plain_id = mbt_compat::ref_new(NodeId::{ at: -1, gen: 0 })
+  let tree = Tree::new(fn(root : View) {
+    let _ = root.box(fn(b : View) {
+      nid.v = b.id()
+      let _ = b.width(Live::Is(Some(100.0))).height(Live::Is(Some(40.0)))
+        .offset(Live::By(fn() { off_sig.get() }))
+        .words_optical(Live::By(fn() { true }))
+    })
+    let _ = root.box(fn(p : View) {
+      plain_id.v = p.id()
+      let _ = p.width(Live::Is(Some(50.0))).height(Live::Is(Some(20.0)))
+    })
+  })
+  let _ = tree.frame(400.0, 300.0, now=0.0)
+  let n = tree.nodes[nid.v.at]
+  debug_assert(n.prop_has(Prop::Offset.ord()), "Offset prop bound (low bit)")
+  debug_assert(n.prop_has(Prop::WordsOptical.ord()), "WordsOptical prop bound (high bit >= 64)")
+  debug_assert(!n.prop_has(Prop::Ground.ord()), "Ground prop not bound")
+  let f1 = match tree.laid_facts(nid.v) {
+    Some(f) => f.moves_own
+    Option::None => false
+  }
+  let f2 = match tree.laid_facts(plain_id.v) {
+    Some(f) => f.moves_own
+    Option::None => true
+  }
+  debug_assert(f1, "laid_facts moves_own true for offset-bound node")
+  debug_assert(!f2, "laid_facts moves_own false for static node")
+
+  n.prop_stop(Prop::Offset.ord())
+  debug_assert(!n.prop_has(Prop::Offset.ord()), "Offset prop cleared after prop_stop")
+  debug_assert(n.prop_has(Prop::WordsOptical.ord()), "WordsOptical unaffected by stopping Offset")
+  let f3 = match tree.laid_facts(nid.v) {
+    Some(f) => f.moves_own
+    Option::None => true
+  }
+  debug_assert(!f3, "laid_facts moves_own false after stopping Offset")
+  n.prop_stop(Prop::WordsOptical.ord())
+  debug_assert(!n.prop_has(Prop::WordsOptical.ord()), "WordsOptical cleared after prop_stop")
+
+  tree.dispose()
+}
+
+test "view hotpaths: words_within matches content words, labels, hides, and hosted" {
+  let box_id = mbt_compat::ref_new(NodeId::{ at: -1, gen: 0 })
+  let tree = Tree::new(fn(root : View) {
+    let _ = root.box(fn(b : View) {
+      box_id.v = b.id()
+      let _ = b.box(fn(t1 : View) {
+        let _ = t1.words(Live::Is("Hello"), look=words_plain)
+      })
+      let _ = b.box(fn(h : View) {
+        let _ = h.hides(Live::Is(true)).words(Live::Is("Secret"), look=words_plain)
+      })
+      let _ = b.box(fn(lbl : View) {
+        let _ = lbl.says(Live::Is(Some(said(Role::Button, label="World"))))
+          .words(Live::Is("Ignored"), look=words_plain)
+      })
+    })
+  })
+  let _ = tree.frame(400.0, 300.0, now=0.0)
+  let got = tree.words_within(box_id.v, fn(_id) { "" })
+  debug_assert(got == "Hello World", "words_within expected 'Hello World', got: " + got)
+  tree.dispose()
+}

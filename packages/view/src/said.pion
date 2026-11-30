@@ -318,15 +318,43 @@ pub fn Tree::says_picture(self : Tree, id : NodeId) -> Bool {
 /// The nodes that say what they are, and those hosting an old view, in the tree's order (each before what it holds, what
 /// it holds in its order): what is read out of the window's tree (ui's semantics_tree splices each old
 /// view's in at its node), as it is now (what was told since the last frame said, no frame waited for).
+// INVAR-EXT: hoist modal state & top-down projection/pressless/allowed in Tree::said_order (zero Drawn alloc)
 pub fn Tree::said_order(self : Tree) -> Array[SaidNode] {
   // (what each says as of now: what the change under way set so far pulled into it, as where things are is for an
   // event, Tree::laid_now; no frame drawn for it)
   signals::untracked(fn() { self.pull() })
   let out : Array[SaidNode] = []
-  let __mbt_cap_11_out = out; let __mbt_cap_11_self = self; ()
-
   if self.nodes.length() > 0 {
-    __mbt_local_Tree__said_order_walk_11(__mbt_cap_11_out, __mbt_cap_11_self, 0, -1, 0, false)
+    let under = self.held_under_now()
+    let modal_at = match self.modal_top() {
+      Some(m) => m.at
+      Option::None => -1
+    }
+    let modal_stack = if modal_at >= 0 { self.stack_at(modal_at) } else { -2 }
+    let modal_is_slot = modal_at >= 0 && self.nodes[modal_at].slot
+    let fast_proj = self.stickies.is_empty() && self.section_stickies.is_empty()
+    said_order_walk_fast(
+      out,
+      self,
+      0,
+      -1,
+      0,
+      false,
+      false,
+      false,
+      -1,
+      false,
+      under,
+      modal_at,
+      modal_stack,
+      modal_is_slot,
+      fast_proj,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      1.0,
+    )
   }
   out
 }
@@ -347,22 +375,24 @@ pub fn View::hides(self : View, hidden : Live[Bool], loc~ : String = "") -> View
 /// called the same way, the rest by the same, all one line; as ui's old frame calls a box with no label of its own
 /// (Ctx::words_in). Each node's words as `set` sets them for its look (the host's: on one line where they do not wrap,
 /// as they are drawn and an old view's are).
+// INVAR-EXT: track non-empty StringBuilder with Bool flag and pass can_draw to avoid drawn_of/unfolded_with per node
 pub fn Tree::words_within(self : Tree, id : NodeId, hosted : (NodeId) -> String, set? : (String, WordsLook) -> String) -> String {
   let set = match set { Some(__mbt_v) => __mbt_v, None => fn(w, _) { w } }
 
   guard self.alive_id(id) else { return "" }
   let sb = StringBuilder()
+  let has_any = mbt_compat::ref_new(false)
   let put = fn(s : String) {
     if s != "" {
-      if mbt_compat::utf16_len(sb.to_string()) > 0 {
+      if has_any.v {
         sb.write_char(' ')
       }
+      has_any.v = true
       sb.write_string(s)
     }
   }
-  let __mbt_cap_12_hosted = hosted; let __mbt_cap_12_put = put; let __mbt_cap_12_self = self; let __mbt_cap_12_set = set; ()
-
-  __mbt_local_Tree__words_within_walk_12(__mbt_cap_12_hosted, __mbt_cap_12_put, __mbt_cap_12_self, __mbt_cap_12_set, id.at)
+  let can_draw = self.held_from_root(id.at) && !self.out_at(id.at)
+  words_within_walk_fast(hosted, put, self, set, id.at, can_draw)
   sb.to_string()
 }
 
@@ -642,8 +672,30 @@ pub fn Tree::said_pass(self : Tree, known : (NodeId) -> Bool, hosted : (NodeId) 
 pub fn Tree::node_pressless_own(self : Tree, id : NodeId) -> Bool {
   self.alive_id(id) && self.pressless_own_at(id.at)
 }
-fn __mbt_local_Tree__said_order_walk_11(__mbt_cap_11_out : Array[SaidNode], __mbt_cap_11_self : Tree, at : Int, parent : Int, depth : Int, hid : Bool) -> Unit {
-  let n = __mbt_cap_11_self.nodes[at]
+// INVAR-EXT: top-down said_order traversal avoiding per-node Drawn allocation, projected() parent chains, and repeated allows/pressless walks
+fn said_order_walk_fast(
+  out : Array[SaidNode],
+  self : Tree,
+  at : Int,
+  parent : Int,
+  depth : Int,
+  hid : Bool,
+  pressless_own : Bool,
+  anc_out : Bool,
+  cur_stack : Int,
+  in_modal : Bool,
+  under : Int,
+  modal_at : Int,
+  modal_stack : Int,
+  modal_is_slot : Bool,
+  fast_proj : Bool,
+  px : Double,
+  py : Double,
+  pdx : Double,
+  pdy : Double,
+  ps : Double,
+) -> Unit {
+  let n = self.nodes[at]
   // (left out of its row: none of it read out, Tree::out_at; nor where it is said to be laid out nowhere now
   // (View::laid_nowhere), as what it says is as of now, before the layout that leaves it out: never what it says now
   // where it was laid out before)
@@ -652,54 +704,163 @@ fn __mbt_local_Tree__said_order_walk_11(__mbt_cap_11_out : Array[SaidNode], __mb
   }
   // (leaving, or in its bones: none of it read out, View::bones)
   let hid = hid || n.said_hidden || n.left_at >= 0.0 || n.bones != 0L
-  let id = NodeId::{ at: at, gen: n.gen }
-  let up : mbt_compat::MbtCell[Int] = mbt_compat::MbtCell::{ v: parent }
-  let d : mbt_compat::MbtCell[Int] = mbt_compat::MbtCell::{ v: depth }
+  let cur_pressless_own = pressless_own || n.left_at >= 0.0 || n.inert || n.bones != 0L
+  let cur_in_modal = in_modal || at == modal_at
+  let cur_fast = fast_proj && n.lift is Option::None
+  let mut cur_x = px
+  let mut cur_y = py
+  let mut cur_dx = pdx
+  let mut cur_dy = pdy
+  let mut cur_s = ps
+  if cur_fast && !n.slot {
+    let (sx, sy) = if n.scroll_off is Some(_) { self.scroll_off_now(n) } else { (0.0, 0.0) }
+    let ms = n.ls
+    let bdx = n.lx + sx + (1.0 - ms) * n.lpx
+    let bdy = n.ly + sy + (1.0 - ms) * n.lpy
+    cur_x = px + ps * bdx
+    cur_y = py + ps * bdy
+    cur_dx = pdx + ps * (bdx + n.look.drawn_off.0)
+    cur_dy = pdy + ps * (bdy + n.look.drawn_off.1)
+    cur_s = ps * ms
+  }
+  let mut next_parent = parent
+  let mut next_depth = depth
   if n.said is Some(_) || n.hosted {
-    let rect = match __mbt_cap_11_self.drawn_of(id, drawn=!n.hosted) {
-      Some(dr) => (dr.x, dr.y, dr.w, dr.h)
-      Option::None => (0.0, 0.0, 0.0, 0.0)
+    let id = NodeId::{ at: at, gen: n.gen }
+    let rect = if anc_out {
+      (0.0, 0.0, 0.0, 0.0)
+    } else {
+      match n.content {
+        Some(c) => if cur_fast {
+          if n.hosted {
+            (cur_x, cur_y, c.w * cur_s, c.h * cur_s)
+          } else {
+            (cur_dx, cur_dy, c.w * cur_s, c.h * cur_s)
+          }
+        } else {
+          let (rx, ry, _ra, rs) = self.projected(at, drawn=!n.hosted)
+          (rx, ry, c.w * rs, c.h * rs)
+        }
+        Option::None => (0.0, 0.0, 0.0, 0.0)
+      }
     }
-    __mbt_cap_11_out.push(SaidNode::{
+    let allowed = if modal_is_slot {
+      self.allows_at(at)
+    } else {
+      !(under > -2 && cur_stack <= under) && (modal_at < 0 || cur_stack > modal_stack || cur_in_modal)
+    }
+    out.push(SaidNode::{
       id: id,
       said: n.said,
       hosted: n.hosted,
-      allowed: __mbt_cap_11_self.allows(id),
+      allowed: allowed,
       hidden: hid,
-      disabled: __mbt_cap_11_self.pressless_at(at),
+      disabled: !allowed || cur_pressless_own,
       rect: rect,
       parent: parent,
       depth: depth,
     })
-    up.v = __mbt_cap_11_out.length() - 1
-    d.v = depth + 1
+    next_parent = out.length() - 1
+    next_depth = depth + 1
   }
-  for k in __mbt_cap_11_self.kids_in_order(at) {
-    __mbt_local_Tree__said_order_walk_11(__mbt_cap_11_out, __mbt_cap_11_self, k, up.v, d.v, hid)
+  if at == 0 {
+    let layers = self.root_layers()
+    for k in layers {
+      let kn = self.nodes[k]
+      let k_stack = if kn.over_all { 2147483647 } else { kn.stack }
+      let (k_pressless, k_anc_out) = if kn.parent == 0 {
+        (cur_pressless_own, anc_out)
+      } else {
+        (cur_pressless_own || self.pressless_own_at(kn.parent), anc_out || self.out_at(kn.parent))
+      }
+      said_order_walk_fast(
+        out,
+        self,
+        k,
+        next_parent,
+        next_depth,
+        hid,
+        k_pressless,
+        k_anc_out,
+        k_stack,
+        cur_in_modal,
+        under,
+        modal_at,
+        modal_stack,
+        modal_is_slot,
+        cur_fast,
+        cur_x,
+        cur_y,
+        cur_dx,
+        cur_dy,
+        cur_s,
+      )
+    }
+  } else {
+    let mut ki = 0
+    let klen = n.kids.length()
+    while ki < klen {
+      said_order_walk_fast(
+        out,
+        self,
+        n.kids[ki],
+        next_parent,
+        next_depth,
+        hid,
+        cur_pressless_own,
+        anc_out,
+        cur_stack,
+        cur_in_modal,
+        under,
+        modal_at,
+        modal_stack,
+        modal_is_slot,
+        cur_fast,
+        cur_x,
+        cur_y,
+        cur_dx,
+        cur_dy,
+        cur_s,
+      )
+      ki = ki + 1
+    }
   }
 }
 
-fn __mbt_local_Tree__words_within_walk_12(__mbt_cap_12_hosted : (NodeId) -> String, __mbt_cap_12_put : (String) -> Unit, __mbt_cap_12_self : Tree, __mbt_cap_12_set : (String, WordsLook) -> String, at : Int) -> Unit {
-  let n = __mbt_cap_12_self.nodes[at]
-  let me = NodeId::{ at: at, gen: n.gen }
-  match __mbt_cap_12_self.drawn_of(me) {
-    // (on their lines as written where they keep their breaks, View::words_breaks: as they are, `set` none of theirs)
-    // (on their lines as written where they keep their breaks, View::words_breaks: as they are, `set` none of theirs)
-    Some(d) => __mbt_cap_12_put(if d.words_breaks { d.words } else { __mbt_cap_12_set(d.words, d.words_look) })
-    Option::None => ()
+// INVAR-EXT: read n.content directly in words_within_walk_fast (avoids drawn_of -> projected -> unfolded_with per node)
+fn words_within_walk_fast(
+  hosted : (NodeId) -> String,
+  put : (String) -> Unit,
+  self : Tree,
+  set : (String, WordsLook) -> String,
+  at : Int,
+  can_draw : Bool,
+) -> Unit {
+  let n = self.nodes[at]
+  if can_draw && n.live {
+    match n.content {
+      // (on their lines as written where they keep their breaks, View::words_breaks: as they are, `set` none of theirs)
+      Some(c) => put(if c.words_breaks { c.words } else { set(c.words, c.words_look) })
+      Option::None => ()
+    }
   }
-  for k in __mbt_cap_12_self.kids_in_order(at) {
-    let kn = __mbt_cap_12_self.nodes[k]
+  for k in self.kids_in_order(at) {
+    let kn = self.nodes[k]
     if !kn.live || kn.out || kn.said_hidden || kn.left_at >= 0.0 || kn.bones != 0L {
       continue
     }
     match kn.said {
-      Some(s) if s.label != "" => __mbt_cap_12_put(s.label)
+      Some(s) if s.label != "" => put(s.label)
       _ =>
       if kn.hosted {
-        __mbt_cap_12_put(__mbt_cap_12_hosted(NodeId::{ at: k, gen: kn.gen }))
+        put(hosted(NodeId::{ at: k, gen: kn.gen }))
       } else {
-        __mbt_local_Tree__words_within_walk_12(__mbt_cap_12_hosted, __mbt_cap_12_put, __mbt_cap_12_self, __mbt_cap_12_set, k)
+        let k_can_draw = if at == 0 && kn.parent != 0 {
+          can_draw && !self.out_at(kn.parent)
+        } else {
+          can_draw
+        }
+        words_within_walk_fast(hosted, put, self, set, k, k_can_draw)
       }
     }
   }

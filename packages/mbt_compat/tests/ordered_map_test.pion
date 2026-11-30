@@ -280,7 +280,8 @@ test "inlined xxHash32 MapKey parity and empty/tombstone fast paths" {
     debug_assert(ul.key_hash() == mbt_hash(ul), "UInt64 key_hash == mbt_hash")
   }
   for s in ["", "a", "hello", "key_0123456789", "中文", "😀"] {
-    debug_assert(s.key_hash() == mbt_hash(s), "String key_hash == mbt_hash")
+    debug_assert(s.key_hash() == hash_string(s), "String key_hash uses fast hash_string")
+    debug_assert(mbt_hash_string(s) == mbt_hash(s), "mbt_hash_string == mbt_hash")
   }
 
   // 2. Empty fast paths on OrderedMap and OrderedSet

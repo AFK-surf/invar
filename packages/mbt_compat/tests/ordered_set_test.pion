@@ -147,6 +147,7 @@ test "MapKey key_hash and MbtHasher xxHash32 and arr_retain/arr_filter_map" {
   // P1-6: single-pass UTF-8->UTF-16 string hash parity with MbtHasher across ASCII, Latin-1, CJK, surrogate emoji, empty
   let samples = ["", "hello", "key_0123456789", "é", "中文", "😀", "aé中😀z"]
   for s in samples {
-    debug_assert(s.key_hash() == mbt_hash(s), "MapKey::key_hash(String) == mbt_hash(String)")
+    debug_assert(mbt_hash_string(s) == mbt_hash(s), "mbt_hash_string(String) == mbt_hash(String)")
+    debug_assert(s.key_hash() == hash_string(s), "MapKey::key_hash(String) == hash_string(String)")
   }
 }
