@@ -764,7 +764,7 @@ jobs:
           (
             set -euo pipefail
             SECONDS=0; trap 'echo "mt-stress ${SECONDS}s rc=$?" >> "$RUNNER_TEMP/timings.txt"' EXIT
-            RUNS=3 bash examples/worker_app/scripts/verify-mt.sh
+            RUNS=3 nice -n 10 bash examples/worker_app/scripts/verify-mt.sh
           ) > "${{ runner.temp }}/ci-logs/mt-stress.log" 2>&1 &
           PID_MT=$!
 
@@ -773,7 +773,7 @@ jobs:
             SECONDS=0; trap 'echo "web-java ${SECONDS}s rc=$?" >> "$RUNNER_TEMP/timings.txt"' EXIT
             mkdir -p target/android_java
             PIDS=()
-            WEB_SHADER_TIMEOUT_MS=120000 node scripts/check-web-shaders.mjs & PIDS+=($!)
+            WEB_SHADER_TIMEOUT_MS=120000 nice -n 10 node scripts/check-web-shaders.mjs & PIDS+=($!)
             nice -n 10 node scripts/test-a11y-bridge.mjs & PIDS+=($!)
             nice -n 10 node scripts/test-host-ime.mjs & PIDS+=($!)
             nice -n 10 node scripts/test-host-shape.mjs & PIDS+=($!)
@@ -809,9 +809,9 @@ jobs:
             SECONDS=0; trap 'echo "audit-gen ${SECONDS}s rc=$?" >> "$RUNNER_TEMP/timings.txt"' EXIT
             AG_LOGS="${{ runner.temp }}/ci-logs/audit-gen"
             mkdir -p "$AG_LOGS"
-            bash scripts/test-check-generated.sh > "$AG_LOGS/check-gen.log" 2>&1 &
+            nice -n 5 bash scripts/test-check-generated.sh > "$AG_LOGS/check-gen.log" 2>&1 &
             PID_AG_GEN=$!
-            python3 scripts/invar audit --json --require-reactive > "$CI_JSON_DIR/audit.json" 2> "$AG_LOGS/audit.err" &
+            nice -n 5 python3 scripts/invar audit --json --require-reactive > "$CI_JSON_DIR/audit.json" 2> "$AG_LOGS/audit.err" &
             PID_AG_AUD=$!
             AG_FAIL=0
             wait "$PID_AG_GEN" || AG_FAIL=1
@@ -838,7 +838,7 @@ jobs:
           (
             set -euo pipefail
             SECONDS=0; trap 'echo "web-check ${SECONDS}s rc=$?" >> "$RUNNER_TEMP/timings.txt"' EXIT
-            python3 scripts/invar web check --out-wasm "$CI_JSON_DIR/lg_web.wasm" --json > "$CI_JSON_DIR/web_check.json"
+            nice -n 5 python3 scripts/invar web check --out-wasm "$CI_JSON_DIR/lg_web.wasm" --json > "$CI_JSON_DIR/web_check.json"
           ) > "${{ runner.temp }}/ci-logs/web-check.log" 2>&1 &
           PID_WEB_CHECK=$!
 
@@ -872,7 +872,7 @@ jobs:
             (
               set -euo pipefail
               SECONDS=0; trap 'echo "linux-host ${SECONDS}s rc=$?" >> "$RUNNER_TEMP/timings.txt"' EXIT
-              INVAR_LINUX_CC_JOBS=2 bash scripts/check-linux-host.sh --skip-workspace-pion-tests
+              INVAR_LINUX_CC_JOBS=2 nice -n 10 bash scripts/check-linux-host.sh --skip-workspace-pion-tests
             ) > "${{ runner.temp }}/ci-logs/linux-host.log" 2>&1 &
             PID_HOST=$!
           fi
