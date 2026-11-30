@@ -188,14 +188,15 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "${{ runner.temp }}/ci-logs" target
-          rm -f "$CI_JSON_DIR/native_cas.ready"
+          rm -f "$CI_JSON_DIR/native_cas.ready" "$RUNNER_TEMP/ci-bg.pids"
+          track_pid() { printf '%s\n' "$1" >> "$RUNNER_TEMP/ci-bg.pids"; }
 
           (
             set -euo pipefail
             SECONDS=0; trap 'rc=$?; touch "$CI_JSON_DIR/native_cas.ready" || true; echo "ws-test ${SECONDS}s rc=$rc" >> "$RUNNER_TEMP/timings.txt" || true' EXIT
             python3 scripts/invar test --json > "$CI_JSON_DIR/ws_test.json" 2> "${{ runner.temp }}/ci-logs/ws-test.err"
           ) &
-          PID_WS_TEST=$!
+          PID_WS_TEST=$!; track_pid "$PID_WS_TEST"
 
           (
             set -euo pipefail
@@ -203,7 +204,7 @@ jobs:
             WAIT_START=$SECONDS
             # Wait for ws-test to populate the shared native CAS (packages/ui, lg, kit, host) so worker_app
             # and jsx_app do not cold-compile them in parallel on the 3-core macOS runner.
-            while [ ! -f "$CI_JSON_DIR/native_cas.ready" ] && [ "$((SECONDS - WAIT_START))" -lt 150 ]; do
+            while [ ! -f "$CI_JSON_DIR/native_cas.ready" ] && [ "$((SECONDS - WAIT_START))" -lt 170 ]; do
               sleep 0.5
             done
             echo "aux-wait-cas $((SECONDS - WAIT_START))s rc=0" >> "$RUNNER_TEMP/timings.txt" || true
@@ -223,14 +224,14 @@ jobs:
             cat "$AUX_LOGS/mt.log" "$AUX_LOGS/jsx.log"
             exit "$AUX_FAIL"
           ) > "${{ runner.temp }}/ci-logs/aux-checks.log" 2>&1 &
-          PID_AUX=$!
+          PID_AUX=$!; track_pid "$PID_AUX"
 
           (
             set -euo pipefail
             SECONDS=0; trap 'echo "web-java ${SECONDS}s rc=$?" >> "$RUNNER_TEMP/timings.txt"' EXIT
             mkdir -p target/android_java
             PIDS=()
-            WEB_SHADER_TIMEOUT_MS=120000 node scripts/check-web-shaders.mjs & PIDS+=($!)
+            WEB_SHADER_TIMEOUT_MS=120000 nice -n 10 node scripts/check-web-shaders.mjs & PIDS+=($!)
             nice -n 10 node scripts/test-a11y-bridge.mjs & PIDS+=($!)
             nice -n 10 node scripts/test-host-ime.mjs & PIDS+=($!)
             nice -n 10 node scripts/test-host-shape.mjs & PIDS+=($!)
@@ -260,17 +261,17 @@ jobs:
             for p in "${PIDS[@]}"; do wait "$p" || WJ_FAIL=1; done
             exit "$WJ_FAIL"
           ) > "${{ runner.temp }}/ci-logs/web-java.log" 2>&1 &
-          PID_WEB_JAVA=$!
+          PID_WEB_JAVA=$!; track_pid "$PID_WEB_JAVA"
 
           (
             set -euo pipefail
             SECONDS=0; trap 'echo "apple-native ${SECONDS}s rc=$?" >> "$RUNNER_TEMP/timings.txt"' EXIT
             AN_LOGS="${{ runner.temp }}/ci-logs/apple-native"
             mkdir -p "$AN_LOGS"
-            INVAR_IOS_CC_JOBS=2 nice -n 5 bash scripts/check-ios-host.sh
+            INVAR_IOS_CC_JOBS=2 nice -n 10 bash scripts/check-ios-host.sh
             (
               set -euo pipefail
-              nice -n 5 cc -Wall -Werror -fobjc-arc packages/host/tests/apple_grab_nav_test.m \
+              nice -n 10 cc -Wall -Werror -fobjc-arc packages/host/tests/apple_grab_nav_test.m \
                 -framework Foundation -framework CoreGraphics -framework CoreVideo -framework ImageIO \
                 -o target/apple_grab_nav_test
               target/apple_grab_nav_test
@@ -278,7 +279,7 @@ jobs:
             PID_GRAB=$!
             (
               set -euo pipefail
-              nice -n 5 cc -Wall -Werror -fobjc-arc -Ipackages/host/compat -Ipackages/host/native packages/host/tests/apple_text_test.m \
+              nice -n 10 cc -Wall -Werror -fobjc-arc -Ipackages/host/compat -Ipackages/host/native packages/host/tests/apple_text_test.m \
                 -framework Foundation -framework AppKit -framework CoreText -framework CoreGraphics -framework ImageIO \
                 -o target/apple_text_test
               target/apple_text_test
@@ -286,21 +287,21 @@ jobs:
             PID_TEXT=$!
             (
               set -euo pipefail
-              nice -n 5 cc -Wall -Wextra -Werror -O2 -Ipackages/host/native packages/host/tests/raw_premul_test.c \
+              nice -n 10 cc -Wall -Wextra -Werror -O2 -Ipackages/host/native packages/host/tests/raw_premul_test.c \
                 -lm -o target/raw_premul_test
               target/raw_premul_test
             ) > "$AN_LOGS/raw-premul.log" 2>&1 &
             PID_PREMUL=$!
             (
               set -euo pipefail
-              nice -n 5 cc -Wall -Werror -fobjc-arc -Ipackages/host/native packages/host/tests/ios_ime_test.m \
+              nice -n 10 cc -Wall -Werror -fobjc-arc -Ipackages/host/native packages/host/tests/ios_ime_test.m \
                 -framework Foundation -framework CoreGraphics -o target/ios_ime_test
               target/ios_ime_test
             ) > "$AN_LOGS/ios-ime.log" 2>&1 &
             PID_IME=$!
             (
               set -euo pipefail
-              nice -n 5 cc -Wall -Werror -O2 -fobjc-arc -Ipackages/host/compat -Ipackages/host/native packages/host/tests/apple_render_sleep_test.m \
+              nice -n 10 cc -Wall -Werror -O2 -fobjc-arc -Ipackages/host/compat -Ipackages/host/native packages/host/tests/apple_render_sleep_test.m \
                 -framework Foundation -framework QuartzCore -framework Metal -framework CoreGraphics -framework ImageIO -lz \
                 -o target/apple_render_sleep_test
               target/apple_render_sleep_test
@@ -315,18 +316,18 @@ jobs:
             cat "$AN_LOGS/grab-nav.log" "$AN_LOGS/text.log" "$AN_LOGS/raw-premul.log" "$AN_LOGS/ios-ime.log" "$AN_LOGS/apple-render-sleep.log"
             exit "$AN_FAIL"
           ) > "${{ runner.temp }}/ci-logs/apple-native.log" 2>&1 &
-          PID_APPLE=$!
+          PID_APPLE=$!; track_pid "$PID_APPLE"
 
           (
             set -euo pipefail
             SECONDS=0; trap 'echo "audit-gen ${SECONDS}s rc=$?" >> "$RUNNER_TEMP/timings.txt"' EXIT
             AG_LOGS="${{ runner.temp }}/ci-logs/audit-gen"
             mkdir -p "$AG_LOGS"
-            python3 scripts/invar doctor --json > "$AG_LOGS/doctor.log" 2>&1 &
+            nice -n 10 python3 scripts/invar doctor --json > "$AG_LOGS/doctor.log" 2>&1 &
             PID_AG_DOC=$!
-            bash scripts/test-check-generated.sh > "$AG_LOGS/check-gen.log" 2>&1 &
+            nice -n 10 bash scripts/test-check-generated.sh > "$AG_LOGS/check-gen.log" 2>&1 &
             PID_AG_GEN=$!
-            python3 scripts/invar audit --json --require-reactive > "$CI_JSON_DIR/audit.json" 2> "$AG_LOGS/audit.err" &
+            nice -n 10 python3 scripts/invar audit --json --require-reactive > "$CI_JSON_DIR/audit.json" 2> "$AG_LOGS/audit.err" &
             PID_AG_AUD=$!
             AG_FAIL=0
             wait "$PID_AG_DOC" || AG_FAIL=1
@@ -335,28 +336,28 @@ jobs:
             cat "$AG_LOGS/doctor.log" "$AG_LOGS/check-gen.log" "$AG_LOGS/audit.err"
             exit "$AG_FAIL"
           ) > "${{ runner.temp }}/ci-logs/audit-gen.log" 2>&1 &
-          PID_AUDIT=$!
+          PID_AUDIT=$!; track_pid "$PID_AUDIT"
 
           (
             set -euo pipefail
             SECONDS=0; trap 'echo "ws-check ${SECONDS}s rc=$?" >> "$RUNNER_TEMP/timings.txt"' EXIT
-            python3 scripts/invar check --json > "$CI_JSON_DIR/ws_check.json"
+            nice -n 10 python3 scripts/invar check --json > "$CI_JSON_DIR/ws_check.json"
           ) > "${{ runner.temp }}/ci-logs/ws-check.log" 2>&1 &
-          PID_CHECK=$!
+          PID_CHECK=$!; track_pid "$PID_CHECK"
 
           (
             set -euo pipefail
             SECONDS=0; trap 'echo "reactive-audit ${SECONDS}s rc=$?" >> "$RUNNER_TEMP/timings.txt"' EXIT
             nice -n 10 bash scripts/test-reactive-audit.sh
           ) > "${{ runner.temp }}/ci-logs/reactive-audit.log" 2>&1 &
-          PID_REACTIVE=$!
+          PID_REACTIVE=$!; track_pid "$PID_REACTIVE"
 
           (
             set -euo pipefail
             SECONDS=0; trap 'echo "web-check ${SECONDS}s rc=$?" >> "$RUNNER_TEMP/timings.txt"' EXIT
-            python3 scripts/invar web check --out-wasm "$CI_JSON_DIR/lg_web.wasm" --json > "$CI_JSON_DIR/web_check.json"
+            nice -n 10 python3 scripts/invar web check --out-wasm "$CI_JSON_DIR/lg_web.wasm" --json > "$CI_JSON_DIR/web_check.json"
           ) > "${{ runner.temp }}/ci-logs/web-check.log" 2>&1 &
-          PID_WEB_CHECK=$!
+          PID_WEB_CHECK=$!; track_pid "$PID_WEB_CHECK"
 
           FAIL=0
           CLI_PREREQ_OK=1
@@ -403,7 +404,7 @@ jobs:
               INVAR_CLI_WAIT_NATIVE_CAS_FILE="$CI_JSON_DIR/native_cas.ready" \
                 bash scripts/test-invar-cli.sh
             ) > "${{ runner.temp }}/ci-logs/cli-e2e.log" 2>&1 &
-            PID_CLI=$!
+            PID_CLI=$!; track_pid "$PID_CLI"
           fi
 
           WS_TEST_OK=1
@@ -458,6 +459,18 @@ jobs:
         with:
           path: ${{ runner.temp }}/pion-cas
           key: ${{ steps.pion-env.outputs.cas_base }}-full-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Prepare partial pion CAS cache on cancel
+        id: partial-cas-prep
+        if: ${{ cancelled() && !startsWith(steps.cas-cache.outputs.cache-matched-key, format('{0}-full-', steps.pion-env.outputs.cas_base)) }}
+        run: python3 scripts/ci-prepare-partial-cas.py
+
+      - name: Save partial pion CAS cache on cancel
+        if: ${{ cancelled() && steps.partial-cas-prep.outputs.has_cas == 'true' }}
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ${{ runner.temp }}/pion-cas
+          key: ${{ steps.pion-env.outputs.cas_base }}-partial-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Timing report
         if: always()
@@ -722,7 +735,8 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "${{ runner.temp }}/ci-logs" target
-          rm -f "$CI_JSON_DIR/native_cas.ready"
+          rm -f "$CI_JSON_DIR/native_cas.ready" "$RUNNER_TEMP/ci-bg.pids"
+          track_pid() { printf '%s\n' "$1" >> "$RUNNER_TEMP/ci-bg.pids"; }
 
           PID_APT=""
           if [ ! -f "${{ runner.temp }}/apt-installed" ]; then
@@ -759,7 +773,7 @@ jobs:
               fi
               touch "${{ runner.temp }}/apt-installed"
             ) > "${{ runner.temp }}/ci-logs/apt.log" 2>&1 &
-            PID_APT=$!
+            PID_APT=$!; track_pid "$PID_APT"
           fi
 
           (
@@ -767,7 +781,7 @@ jobs:
             SECONDS=0; trap 'echo "mt-stress ${SECONDS}s rc=$?" >> "$RUNNER_TEMP/timings.txt"' EXIT
             RUNS=3 nice -n 10 bash examples/worker_app/scripts/verify-mt.sh
           ) > "${{ runner.temp }}/ci-logs/mt-stress.log" 2>&1 &
-          PID_MT=$!
+          PID_MT=$!; track_pid "$PID_MT"
 
           (
             set -euo pipefail
@@ -804,7 +818,7 @@ jobs:
             for p in "${PIDS[@]}"; do wait "$p" || WJ_FAIL=1; done
             exit "$WJ_FAIL"
           ) > "${{ runner.temp }}/ci-logs/web-java.log" 2>&1 &
-          PID_WEB_JAVA=$!
+          PID_WEB_JAVA=$!; track_pid "$PID_WEB_JAVA"
 
           (
             set -euo pipefail
@@ -821,28 +835,28 @@ jobs:
             cat "$AG_LOGS/check-gen.log" "$AG_LOGS/audit.err"
             exit "$AG_FAIL"
           ) > "${{ runner.temp }}/ci-logs/audit-gen.log" 2>&1 &
-          PID_AUDIT=$!
+          PID_AUDIT=$!; track_pid "$PID_AUDIT"
 
           (
             set -euo pipefail
             SECONDS=0; trap 'echo "ws-check ${SECONDS}s rc=$?" >> "$RUNNER_TEMP/timings.txt"' EXIT
             python3 scripts/invar check --json > "$CI_JSON_DIR/ws_check.json"
           ) > "${{ runner.temp }}/ci-logs/ws-check.log" 2>&1 &
-          PID_CHECK=$!
+          PID_CHECK=$!; track_pid "$PID_CHECK"
 
           (
             set -euo pipefail
             SECONDS=0; trap 'echo "reactive-audit ${SECONDS}s rc=$?" >> "$RUNNER_TEMP/timings.txt"' EXIT
             nice -n 10 bash scripts/test-reactive-audit.sh
           ) > "${{ runner.temp }}/ci-logs/reactive-audit.log" 2>&1 &
-          PID_REACTIVE=$!
+          PID_REACTIVE=$!; track_pid "$PID_REACTIVE"
 
           (
             set -euo pipefail
             SECONDS=0; trap 'echo "web-check ${SECONDS}s rc=$?" >> "$RUNNER_TEMP/timings.txt"' EXIT
             nice -n 5 python3 scripts/invar web check --out-wasm "$CI_JSON_DIR/lg_web.wasm" --json > "$CI_JSON_DIR/web_check.json"
           ) > "${{ runner.temp }}/ci-logs/web-check.log" 2>&1 &
-          PID_WEB_CHECK=$!
+          PID_WEB_CHECK=$!; track_pid "$PID_WEB_CHECK"
 
           FAIL=0
           APT_STAGE_OK=1
@@ -862,21 +876,21 @@ jobs:
           PID_HOST=""
           if [ "$APT_STAGE_OK" -eq 1 ]; then
             python3 scripts/invar doctor --json > "${{ runner.temp }}/ci-logs/doctor.log" 2>&1 &
-            PID_DOCTOR=$!
+            PID_DOCTOR=$!; track_pid "$PID_DOCTOR"
 
             (
               set -euo pipefail
               SECONDS=0; trap 'rc=$?; touch "$CI_JSON_DIR/native_cas.ready" || true; echo "ws-test ${SECONDS}s rc=$rc" >> "$RUNNER_TEMP/timings.txt" || true' EXIT
               python3 scripts/invar test --json > "$CI_JSON_DIR/ws_test.json" 2> "${{ runner.temp }}/ci-logs/ws-test.err"
             ) &
-            PID_WS_TEST=$!
+            PID_WS_TEST=$!; track_pid "$PID_WS_TEST"
 
             (
               set -euo pipefail
               SECONDS=0; trap 'echo "linux-host ${SECONDS}s rc=$?" >> "$RUNNER_TEMP/timings.txt"' EXIT
               INVAR_LINUX_CC_JOBS=2 nice -n 10 bash scripts/check-linux-host.sh --skip-workspace-pion-tests
             ) > "${{ runner.temp }}/ci-logs/linux-host.log" 2>&1 &
-            PID_HOST=$!
+            PID_HOST=$!; track_pid "$PID_HOST"
           fi
 
           CLI_PREREQ_OK="$APT_STAGE_OK"
@@ -924,7 +938,7 @@ jobs:
               INVAR_CLI_WAIT_NATIVE_CAS_FILE="$CI_JSON_DIR/native_cas.ready" \
                 bash scripts/test-invar-cli.sh
             ) > "${{ runner.temp }}/ci-logs/cli-e2e.log" 2>&1 &
-            PID_CLI=$!
+            PID_CLI=$!; track_pid "$PID_CLI"
           fi
 
           if [ -n "$PID_WS_TEST" ]; then
@@ -1003,6 +1017,18 @@ jobs:
         with:
           path: ${{ runner.temp }}/pion-cas
           key: ${{ steps.pion-env.outputs.cas_base }}-full-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Prepare partial pion CAS cache on cancel
+        id: partial-cas-prep
+        if: ${{ cancelled() && !startsWith(steps.cas-cache.outputs.cache-matched-key, format('{0}-full-', steps.pion-env.outputs.cas_base)) }}
+        run: python3 scripts/ci-prepare-partial-cas.py
+
+      - name: Save partial pion CAS cache on cancel
+        if: ${{ cancelled() && steps.partial-cas-prep.outputs.has_cas == 'true' }}
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ${{ runner.temp }}/pion-cas
+          key: ${{ steps.pion-env.outputs.cas_base }}-partial-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Timing report
         if: always()
