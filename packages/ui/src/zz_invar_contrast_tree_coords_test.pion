@@ -1,0 +1,213 @@
+// Regression tests for tree-node contrast_faults coordinate formatting (` at x,y`) and fault deduplication.
+
+import "mbt_compat"
+import "paint"
+import "view"
+
+test "contrast_tree_coords: words fault includes rounded glyph at x,y with and without source loc" {
+  // With keeps_sources=true and explicit loc: expects ` at x,y (made at ...): ...`
+  let t_src = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.box(
+        fn(card : view::View) {
+          let _ = card
+            .width(view::Live::Is(Some(220.0)))
+            .height(view::Live::Is(Some(80.0)))
+            .pad(view::Live::Is(14.0))
+            .ground(view::Live::Is(rgba(255, 255, 255, 255)))
+          let _ = card.words(
+            view::Live::Is("LowContrast"),
+            ink=rgba(200, 200, 200, 255),
+            look=view::WordsLook::of(14.0),
+          )
+        },
+        loc="sample_view.pion:42:5",
+      )
+    },
+    w=240.0,
+    h=120.0,
+    keeps_sources=true,
+  )
+  let glyphs = t_src.drawn_glyphs()
+  let faults = t_src.contrast_faults()
+  debug_assert(faults.length() == 1, "expected 1 contrast fault with source loc, got: " + faults.length().to_string())
+  let f = faults[0]
+  let expected_prefix = "words \"LowContrast\" 14/400 (a node of the window's tree's) at "
+  debug_assert(f.starts_with(expected_prefix), "expected tree words fault prefix with ` at `, got: " + f)
+  debug_assert(f.contains(" (made at sample_view.pion:42): "), "expected ` (made at sample_view.pion:42): ` after coords, got: " + f)
+  debug_assert(f.contains(":1, under 4.5"), "expected WCAG 4.5 threshold suffix, got: " + f)
+  let mut matched_glyph = false
+  for g in glyphs {
+    let needle = " at \{mbt_compat::double_to_string(g.0.round())},\{mbt_compat::double_to_string(g.1.round())} "
+    if f.contains(needle) {
+      matched_glyph = true
+    }
+  }
+  debug_assert(matched_glyph, "expected fault to contain ` at gx,gy ` matching a drawn glyph, got: " + f)
+  t_src.dispose()
+
+  // Without source loc (keeps_sources=false): expects ` at x,y: ...`
+  let t_nosrc = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.box(fn(card : view::View) {
+        let _ = card
+          .width(view::Live::Is(Some(220.0)))
+          .height(view::Live::Is(Some(80.0)))
+          .pad(view::Live::Is(14.0))
+          .ground(view::Live::Is(rgba(255, 255, 255, 255)))
+        let _ = card.words(
+          view::Live::Is("LowContrast"),
+          ink=rgba(200, 200, 200, 255),
+          look=view::WordsLook::of(14.0),
+        )
+      })
+    },
+    w=240.0,
+    h=120.0,
+    keeps_sources=false,
+  )
+  let glyphs2 = t_nosrc.drawn_glyphs()
+  let faults2 = t_nosrc.contrast_faults()
+  debug_assert(faults2.length() == 1, "expected 1 contrast fault without source loc")
+  let f2 = faults2[0]
+  debug_assert(f2.starts_with(expected_prefix), "expected tree words fault prefix without source loc, got: " + f2)
+  debug_assert(!f2.contains("(made at "), "did not expect source loc when keeps_sources=false, got: " + f2)
+  let mut matched_glyph2 = false
+  for g in glyphs2 {
+    let needle = " at \{mbt_compat::double_to_string(g.0.round())},\{mbt_compat::double_to_string(g.1.round())}: "
+    if f2.contains(needle) {
+      matched_glyph2 = true
+    }
+  }
+  debug_assert(matched_glyph2, "expected fault to contain ` at gx,gy: ` matching a drawn glyph, got: " + f2)
+  t_nosrc.dispose()
+}
+
+test "contrast_tree_coords: icon and line shape faults include rounded instance at x,y" {
+  let faint_icon = rgba(216, 216, 216, 255)
+  let faint_line = rgba(238, 238, 238, 255)
+  let icon_shape = paint::Shape::{
+    outlines: [([2.0, 2.0, 18.0, 2.0, 18.0, 18.0, 2.0, 18.0], true)],
+    fill: faint_icon,
+    stroke: 0L,
+    width: 0.0,
+    even_odd: false,
+  }
+  let line_shape = paint::Shape::{
+    outlines: [([4.0, 4.0, 56.0, 4.0, 56.0, 56.0, 4.0, 56.0], true)],
+    fill: faint_line,
+    stroke: 0L,
+    width: 0.0,
+    even_odd: false,
+  }
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.box(fn(stage : view::View) {
+        let _ = stage
+          .width(view::Live::Is(Some(240.0)))
+          .height(view::Live::Is(Some(140.0)))
+          .ground(view::Live::Is(rgba(255, 255, 255, 255)))
+        let _ = stage.box(fn(ic : view::View) {
+          let _ = ic
+            .over(view::Live::Is(true), edges=(Some(16.0), Some(12.0), None, None))
+            .size(20.0, 20.0)
+            .shapes(view::Live::Is([icon_shape]))
+        })
+        let _ = stage.box(fn(ln : view::View) {
+          let _ = ln
+            .over(view::Live::Is(true), edges=(Some(80.0), Some(40.0), None, None))
+            .size(60.0, 60.0)
+            .shapes(view::Live::Is([line_shape]))
+        })
+      })
+    },
+    w=240.0,
+    h=140.0,
+    keeps_sources=false,
+  )
+  let faults = t.contrast_faults()
+  let mut saw_icon = false
+  let mut saw_line = false
+  for f in faults {
+    if f.starts_with("icon (a node of the window's tree's) at 17,13: ") {
+      saw_icon = true
+    }
+    if f.starts_with("line (a node of the window's tree's) at 83,43: ") {
+      saw_line = true
+    }
+  }
+  debug_assert(saw_icon, "expected icon fault with ` at 17,13: `, got: " + faults.join(" | "))
+  debug_assert(saw_line, "expected line fault with ` at 83,43: `, got: " + faults.join(" | "))
+  t.dispose()
+}
+
+test "contrast_tree_coords: distinct positions stay distinct while identical faults deduplicate" {
+  // Two identical faint labels at distinct coordinates emit 2 distinct fault strings.
+  let t_sep = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.box(fn(stage : view::View) {
+        let _ = stage
+          .width(view::Live::Is(Some(240.0)))
+          .height(view::Live::Is(Some(120.0)))
+          .ground(view::Live::Is(rgba(255, 255, 255, 255)))
+        let _ = stage.box(fn(a : view::View) {
+          let _ = a.over(view::Live::Is(true), edges=(Some(12.0), Some(10.0), None, None))
+          let _ = a.words(
+            view::Live::Is("Faint"),
+            ink=rgba(200, 200, 200, 255),
+            look=view::WordsLook::of(14.0),
+          )
+        })
+        let _ = stage.box(fn(b : view::View) {
+          let _ = b.over(view::Live::Is(true), edges=(Some(12.0), Some(60.0), None, None))
+          let _ = b.words(
+            view::Live::Is("Faint"),
+            ink=rgba(200, 200, 200, 255),
+            look=view::WordsLook::of(14.0),
+          )
+        })
+      })
+    },
+    w=240.0,
+    h=120.0,
+    keeps_sources=false,
+  )
+  let f_sep = t_sep.contrast_faults()
+  debug_assert(f_sep.length() == 2, "expected 2 faults for distinct positions, got: " + f_sep.join(" | "))
+  debug_assert(f_sep[0] != f_sep[1], "expected distinct coordinate suffixes for distinct positions, got: " + f_sep[0])
+  t_sep.dispose()
+
+  // Two identical faint labels stacked at the exact same position deduplicate to 1 fault ("each fault once").
+  let t_dup = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.box(fn(stage : view::View) {
+        let _ = stage
+          .width(view::Live::Is(Some(240.0)))
+          .height(view::Live::Is(Some(120.0)))
+          .ground(view::Live::Is(rgba(255, 255, 255, 255)))
+        let _ = stage.box(fn(a : view::View) {
+          let _ = a.over(view::Live::Is(true), edges=(Some(12.0), Some(10.0), None, None))
+          let _ = a.words(
+            view::Live::Is("Faint"),
+            ink=rgba(200, 200, 200, 255),
+            look=view::WordsLook::of(14.0),
+          )
+        })
+        let _ = stage.box(fn(b : view::View) {
+          let _ = b.over(view::Live::Is(true), edges=(Some(12.0), Some(10.0), None, None))
+          let _ = b.words(
+            view::Live::Is("Faint"),
+            ink=rgba(200, 200, 200, 255),
+            look=view::WordsLook::of(14.0),
+          )
+        })
+      })
+    },
+    w=240.0,
+    h=120.0,
+    keeps_sources=false,
+  )
+  let f_dup = t_dup.contrast_faults()
+  debug_assert(f_dup.length() == 1, "expected identical fault strings to deduplicate to 1, got: " + f_dup.join(" | "))
+  t_dup.dispose()
+}

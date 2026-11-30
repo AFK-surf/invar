@@ -423,7 +423,10 @@ test "phase1 audit: exact 13-gate concatenation without dedup and single shadow_
   for f in t.first_line_faults() { expected.push(f) }
   for f in t.line_start_faults() { expected.push(f) }
   let k = t.contrast_faults()
-  debug_assert(k.length() == 2 && k[0] == k[1], "must have 2 identical contrast faults")
+  debug_assert(
+    k.length() == 2 && k[0] != k[1] && k[0].contains(" at ") && k[1].contains(" at "),
+    "must have 2 distinct contrast faults with at x,y coordinates",
+  )
   for f in k { expected.push(f) }
   let u_press = t.unseen_press_faults()
   debug_assert(u_press.length() >= 1, "must have at least 1 unseen_press fault")

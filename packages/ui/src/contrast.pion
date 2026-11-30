@@ -958,7 +958,10 @@ fn Ctx::contrast_faults_drawn(self : Ctx, marks : Double) -> Array[String] {
   let out : Array[String] = []
   let seen : mbt_compat::OrderedSet[String] = mbt_compat::ordered_set_from_array([])
   let say = fn(s : String) {
-    out.push(s)
+    if !seen.contains(s) {
+      seen.insert(s)
+      out.push(s)
+    }
   }
   // (what a node of the window's tree draws, by node and by what it is checked as, each its own whatever else the node
   // draws: its words at their faintest letter, as an old view's are (their size and weight the tree's words',
@@ -1131,7 +1134,7 @@ fn Ctx::contrast_faults_drawn(self : Ctx, marks : Double) -> Array[String] {
           } else {
             "line"
           }
-          "\{what} (a node of the window's tree's)" +
+          "\{what} (a node of the window's tree's) at \{mbt_compat::double_to_string(a[b].round())},\{mbt_compat::double_to_string(a[b + 1].round())}" +
           tree_source_said(id, paren=true) +
           ": " +
           "\{shown.hex()} on \{ground.hex()} \{ratio_said(r)}:1, under \{mbt_compat::double_to_string(least)}"
