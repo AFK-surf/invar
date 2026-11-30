@@ -53,7 +53,8 @@ jobs:
             @{ Name = 'win_text_test'; Args = @('/nologo','/O2','/EHsc','/W3','/WX','/utf-8','/D_CRT_SECURE_NO_WARNINGS','/Ipackages\host\native','/Ipackages\host\compat','packages\host\tests\win_text_test.cpp','/Fo:build_win_shaders\obj\win_text_test\','/Fe:build_win_shaders\bin\win_text_test.exe','/link','dwrite.lib','d2d1.lib','windowscodecs.lib','user32.lib','ole32.lib') },
             @{ Name = 'win_badge_sched_test'; Args = @('/nologo','/O2','/EHsc','/W3','/WX','/utf-8','/D_CRT_SECURE_NO_WARNINGS','/Ipackages\host\native','packages\host\tests\win_badge_sched_test.cpp','/Fo:build_win_shaders\obj\win_badge_sched_test\','/Fe:build_win_shaders\bin\win_badge_sched_test.exe') },
             @{ Name = 'raw_premul_test'; Args = @('/nologo','/O2','/W4','/WX','/Ipackages\host\native','packages\host\tests\raw_premul_test.c','/Fo:build_win_shaders\obj\raw_premul_test\','/Fe:build_win_shaders\bin\raw_premul_test.exe') },
-            @{ Name = 'win_image_test'; Args = @('/nologo','/O2','/EHsc','/W3','/WX','/utf-8','/D_CRT_SECURE_NO_WARNINGS','/Ipackages\host\native','packages\host\tests\win_image_test.cpp','/Fo:build_win_shaders\obj\win_image_test\','/Fe:build_win_shaders\bin\win_image_test.exe','/link','d3d11.lib','windowscodecs.lib','ole32.lib','urlmon.lib','shlwapi.lib','shcore.lib','runtimeobject.lib') }
+            @{ Name = 'win_image_test'; Args = @('/nologo','/O2','/EHsc','/W3','/WX','/utf-8','/D_CRT_SECURE_NO_WARNINGS','/Ipackages\host\native','packages\host\tests\win_image_test.cpp','/Fo:build_win_shaders\obj\win_image_test\','/Fe:build_win_shaders\bin\win_image_test.exe','/link','d3d11.lib','windowscodecs.lib','ole32.lib','urlmon.lib','shlwapi.lib','shcore.lib','runtimeobject.lib') },
+            @{ Name = 'win_player_test'; Args = @('/nologo','/O2','/EHsc','/W3','/WX','/utf-8','/D_CRT_SECURE_NO_WARNINGS','/Ipackages\host\native','packages\host\tests\win_player_test.cpp','/Fo:build_win_shaders\obj\win_player_test\','/Fe:build_win_shaders\bin\win_player_test.exe','/link','mfplat.lib','mfreadwrite.lib','mfuuid.lib','d3d11.lib','dwmapi.lib','dxgi.lib','windowscodecs.lib','ole32.lib','oleaut32.lib','user32.lib') }
           )
           $procs = @()
           foreach ($t in $targets) {
@@ -119,6 +120,7 @@ jobs:
             (Start-TestProc 'win_text_test' "$binDir\win_text_test.exe" @() @{}),
             (Start-TestProc 'win_badge_sched_test' "$binDir\win_badge_sched_test.exe" @() @{}),
             (Start-TestProc 'raw_premul_test' "$binDir\raw_premul_test.exe" @() @{}),
+            (Start-TestProc 'win_player_test' "$binDir\win_player_test.exe" @() @{}),
             (Start-TestProc 'pass1_warp_smoke' "$binDir\win_render_test.exe" @('--pass1') @{
               MBUI_NO_WARM = '1'
               INVAR_IGNORE_BAKED = '1'
