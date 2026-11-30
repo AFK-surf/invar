@@ -634,7 +634,7 @@ fn Ctx::tree_shot_paint(self : Ctx, tree : view::Tree) -> Unit {
       clipping.push(c.id)
     }
     let ground_drawn = tree.ground_drawn_of(c.id)
-    let ring_at = self.view_drawn(tree, c, x, y, a, s, ux, uy, tree.turn_angle_of(c.id), ground_drawn)
+    let (ring_at, ring_count) = self.view_drawn(tree, c, x, y, a, s, ux, uy, tree.turn_angle_of(c.id), ground_drawn)
     let outer_ring_at = self.emit_outer_ring(c, x, y, a, s)
     // (as the window's tree cuts it (Ctx::view_paint): past its foot as it says, to its ground as it is drawn)
     if c.clips && !c.clips_self {
@@ -653,8 +653,20 @@ fn Ctx::tree_shot_paint(self : Ctx, tree : view::Tree) -> Unit {
     if outer_ring_at >= 0 && outer_ring_at < self.ninst {
       rings.push((c.id, self.shot_ring_take(outer_ring_at)))
     }
-    if ring_at >= 0 && ring_at < self.ninst {
-      rings.push((c.id, self.shot_ring_take(ring_at)))
+    if ring_at >= 0 && ring_count > 0 && ring_at + ring_count <= self.ninst {
+      if ring_count == 1 {
+        rings.push((c.id, self.shot_ring_take(ring_at)))
+      } else {
+        let taken : Array[FixedArray[Double]] = []
+        for _ in 0..<ring_count {
+          taken.push(self.shot_ring_take(ring_at))
+        }
+        let mut ti = taken.length() - 1
+        while ti >= 0 {
+          rings.push((c.id, taken[ti]))
+          ti = ti - 1
+        }
+      }
     }
   })
   close_to(Option::None)

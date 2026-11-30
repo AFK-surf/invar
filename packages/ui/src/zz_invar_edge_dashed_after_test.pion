@@ -1,0 +1,363 @@
+// Regression tests for View::edge_dashed under edge_after (words, clipped children, dynamic toggle, and shot replay).
+
+test "view_host edge_dashed under edge_after: pill with words emits dashed bands after glyphs, not solid border" {
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.box(fn(pill : view::View) {
+        let _ = pill
+          .width(view::Live::Is(Some(180.0)))
+          .height(view::Live::Is(Some(44.0)))
+          .radius(view::Live::Is(22.0))
+          .ground(view::Live::Is(0xFFFFFFFFL))
+          .edge(view::Live::Is((2.0, 0x007AFFFFL)))
+          .edge_dashed(view::Live::Is(true))
+          .words(view::Live::Is("Upload"), look=view::words_plain)
+          .ink(view::Live::Is(0x111111FFL))
+      })
+    },
+    w=240.0,
+    h=100.0,
+    platform=0,
+  )
+  let c = g()
+  let mut solid_border_rects = 0
+  let mut fill_idx = -1
+  let mut last_glyph_idx = -1
+  let mut first_dash_idx = -1
+  let mut dash_count = 0
+  let mut i = 0
+  while i < c.ninst {
+    let b = i * inst_size
+    let kind = c.inst[b + 5]
+    if (kind - 0.0).abs() < 0.01 {
+      let w = c.inst[b + 2]
+      let h = c.inst[b + 3]
+      let bw = c.inst[b + 6]
+      if (w - 180.0).abs() < 0.5 && (h - 44.0).abs() < 0.5 {
+        if bw > 0.1 {
+          solid_border_rects = solid_border_rects + 1
+        } else if fill_idx < 0 {
+          fill_idx = i
+        }
+      }
+    } else if (kind - 1.0).abs() < 0.01 || (kind - 7.0).abs() < 0.01 {
+      last_glyph_idx = i
+    } else if (kind - 11.0).abs() < 0.01 {
+      if first_dash_idx < 0 {
+        first_dash_idx = i
+      }
+      dash_count = dash_count + 1
+    }
+    i = i + 1
+  }
+  debug_assert(solid_border_rects == 0, "dashed pill with words must NOT emit a solid border rect")
+  debug_assert(fill_idx >= 0, "dashed pill must emit ground fill rect")
+  debug_assert(last_glyph_idx > fill_idx, "text glyphs must be drawn after fill")
+  debug_assert(dash_count > 0, "dashed pill with words must emit kind=11 dash band instances")
+  debug_assert(first_dash_idx > last_glyph_idx, "edge_after dashes must be replayed after words glyphs")
+  t.dispose()
+}
+
+test "view_host edge_dashed under edge_after: clipped card with child replays dashes after child and handles dynamic toggle" {
+  let dashed = signals::signal(true)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.box(fn(card : view::View) {
+        let _ = card
+          .width(view::Live::Is(Some(200.0)))
+          .height(view::Live::Is(Some(100.0)))
+          .radius(view::Live::Is(16.0))
+          .clips(view::Live::Is(true))
+          .ground(view::Live::Is(0xFFFFFFFFL))
+          .edge(view::Live::Is((2.0, 0x007AFFFFL)))
+          .edge_dashed(view::Live::By(fn() { dashed.get() }))
+        let _ = card.box(fn(child : view::View) {
+          let _ = child
+            .width(view::Live::Is(Some(200.0)))
+            .height(view::Live::Is(Some(40.0)))
+            .ground(view::Live::Is(0xFF3B30FFL))
+        })
+      })
+    },
+    w=260.0,
+    h=160.0,
+    platform=0,
+  )
+
+  // 1. dashed=true: fill before child, dash bands (kind=11) after child, zero solid border rects.
+  let c1 = g()
+  let mut child_idx = -1
+  let mut first_dash = -1
+  let mut dash_n = 0
+  let mut solid_bw = 0
+  let mut i = 0
+  while i < c1.ninst {
+    let b = i * inst_size
+    let kind = c1.inst[b + 5]
+    if (kind - 0.0).abs() < 0.01 {
+      if (c1.inst[b + 2] - 200.0).abs() < 0.5 && (c1.inst[b + 3] - 40.0).abs() < 0.5 {
+        child_idx = i
+      }
+      if (c1.inst[b + 2] - 200.0).abs() < 0.5 && (c1.inst[b + 3] - 100.0).abs() < 0.5 && c1.inst[b + 6] > 0.1 {
+        solid_bw = solid_bw + 1
+      }
+    } else if (kind - 11.0).abs() < 0.01 {
+      if first_dash < 0 {
+        first_dash = i
+      }
+      dash_n = dash_n + 1
+    }
+    i = i + 1
+  }
+  debug_assert(solid_bw == 0, "dashed clipped card must not emit solid edge rect")
+  debug_assert(child_idx >= 0, "child banner rect must be emitted")
+  debug_assert(dash_n > 0 && first_dash > child_idx, "dashed card must replay kind=11 dash bands after child")
+
+  // 2. Toggle dashed=false: ViewBlock cache must invalidate and emit solid edge_after ring (zero kind=11).
+  dashed.set(false)
+  t.draw()
+  let c2 = g()
+  let mut dash_n2 = 0
+  let mut solid_ring2 = 0
+  let mut j = 0
+  while j < c2.ninst {
+    let b = j * inst_size
+    let kind = c2.inst[b + 5]
+    if (kind - 11.0).abs() < 0.01 {
+      dash_n2 = dash_n2 + 1
+    } else if (kind - 0.0).abs() < 0.01 &&
+      (c2.inst[b + 2] - 200.0).abs() < 0.5 &&
+      (c2.inst[b + 3] - 100.0).abs() < 0.5 &&
+      (c2.inst[b + 6] - 2.0).abs() < 0.1 &&
+      c2.inst[b + 15] > 0.9 {
+      solid_ring2 = solid_ring2 + 1
+    }
+    j = j + 1
+  }
+  debug_assert(dash_n2 == 0 && solid_ring2 == 1, "toggling edge_dashed to false must rebuild block with solid ring")
+
+  // 3. Toggle dashed=true again: ViewBlock cache must rebuild dashed ring again.
+  dashed.set(true)
+  t.draw()
+  let c3 = g()
+  let mut dash_n3 = 0
+  let mut k = 0
+  while k < c3.ninst {
+    if (c3.inst[k * inst_size + 5] - 11.0).abs() < 0.01 {
+      dash_n3 = dash_n3 + 1
+    }
+    k = k + 1
+  }
+  debug_assert(dash_n3 == dash_n, "toggling edge_dashed back to true must restore dashed bands")
+  t.dispose()
+}
+
+test "tree_shot_paint and view_paint replay edge_after dash bands in forward order matching leaf dashed geometry" {
+  // 1. Capture canonical forward (x, y) order from a leaf dashed capsule of identical geometry.
+  let t_leaf = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.box(fn(leaf : view::View) {
+        let _ = leaf
+          .width(view::Live::Is(Some(180.0)))
+          .height(view::Live::Is(Some(44.0)))
+          .radius(view::Live::Is(22.0))
+          .ground(view::Live::Is(0xFFFFFFFFL))
+          .edge(view::Live::Is((2.0, 0x007AFFFFL)))
+          .edge_dashed(view::Live::Is(true))
+      })
+    },
+    w=240.0,
+    h=100.0,
+    platform=0,
+  )
+  let c_leaf = g()
+  let leaf_xy : Array[(Double, Double)] = []
+  let mut li = 0
+  while li < c_leaf.ninst {
+    let b = li * inst_size
+    if (c_leaf.inst[b + 5] - 11.0).abs() < 0.01 {
+      leaf_xy.push((c_leaf.inst[b], c_leaf.inst[b + 1]))
+    }
+    li = li + 1
+  }
+  debug_assert(leaf_xy.length() > 1, "leaf dashed capsule must emit multiple kind=11 bands")
+  t_leaf.dispose()
+
+  // 2. Build an edge_after dashed capsule (with words) at the exact same position/size.
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.box(fn(pill : view::View) {
+        let _ = pill
+          .width(view::Live::Is(Some(180.0)))
+          .height(view::Live::Is(Some(44.0)))
+          .radius(view::Live::Is(22.0))
+          .ground(view::Live::Is(0xFFFFFFFFL))
+          .edge(view::Live::Is((2.0, 0x007AFFFFL)))
+          .edge_dashed(view::Live::Is(true))
+          .words(view::Live::Is("Upload"), look=view::words_plain)
+          .ink(view::Live::Is(0x111111FFL))
+      })
+    },
+    w=240.0,
+    h=100.0,
+    platform=0,
+  )
+
+  // Verify view_paint path: all dashes after glyphs and in exact forward order.
+  let c_view = g()
+  let mut view_last_glyph = -1
+  let view_dash_idx : Array[Int] = []
+  let view_dash_xy : Array[(Double, Double)] = []
+  let mut vi = 0
+  while vi < c_view.ninst {
+    let b = vi * inst_size
+    let kind = c_view.inst[b + 5]
+    if (kind - 1.0).abs() < 0.01 || (kind - 7.0).abs() < 0.01 {
+      view_last_glyph = vi
+    } else if (kind - 11.0).abs() < 0.01 {
+      view_dash_idx.push(vi)
+      view_dash_xy.push((c_view.inst[b], c_view.inst[b + 1]))
+    }
+    vi = vi + 1
+  }
+  debug_assert(view_last_glyph >= 0, "view_paint must emit text glyphs")
+  debug_assert(
+    view_dash_xy.length() == leaf_xy.length(),
+    "view_paint edge_after dash count must match leaf dash count",
+  )
+  let mut k = 0
+  while k < leaf_xy.length() {
+    debug_assert(view_dash_idx[k] > view_last_glyph, "every view_paint dash band must appear after glyphs")
+    debug_assert(
+      (view_dash_xy[k].0 - leaf_xy[k].0).abs() < 0.01 && (view_dash_xy[k].1 - leaf_xy[k].1).abs() < 0.01,
+      "view_paint replayed dash bands must preserve forward draw order",
+    )
+    k = k + 1
+  }
+
+  // Verify tree_shot_paint path: all dashes after glyphs and in exact forward order.
+  let tr = mbt_compat::opt_unwrap(view_tree())
+  let ctx = g()
+  ctx.ninst = 0
+  push_clip(0.0, 0.0, 240.0, 100.0)
+  ctx.tree_shot_paint(tr)
+  pop_clip()
+  let mut shot_last_glyph = -1
+  let shot_dash_idx : Array[Int] = []
+  let shot_dash_xy : Array[(Double, Double)] = []
+  let mut si = 0
+  while si < ctx.ninst {
+    let b = si * inst_size
+    let kind = ctx.inst[b + 5]
+    if (kind - 1.0).abs() < 0.01 || (kind - 7.0).abs() < 0.01 {
+      shot_last_glyph = si
+    } else if (kind - 11.0).abs() < 0.01 {
+      shot_dash_idx.push(si)
+      shot_dash_xy.push((ctx.inst[b], ctx.inst[b + 1]))
+    }
+    si = si + 1
+  }
+  debug_assert(shot_last_glyph >= 0, "tree_shot_paint must emit text glyphs")
+  debug_assert(
+    shot_dash_xy.length() == leaf_xy.length(),
+    "tree_shot_paint edge_after dash count must match leaf dash count",
+  )
+  let mut sk = 0
+  while sk < leaf_xy.length() {
+    debug_assert(shot_dash_idx[sk] > shot_last_glyph, "every tree_shot_paint dash band must appear after glyphs")
+    debug_assert(
+      (shot_dash_xy[sk].0 - leaf_xy[sk].0).abs() < 0.01 && (shot_dash_xy[sk].1 - leaf_xy[sk].1).abs() < 0.01,
+      "tree_shot_paint replayed dash bands must preserve forward draw order",
+    )
+    sk = sk + 1
+  }
+  t.dispose()
+}
+
+test "nested edge_after: solid outer card containing dashed inner card preserves LIFO replay order" {
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.box(fn(outer : view::View) {
+        let _ = outer
+          .width(view::Live::Is(Some(220.0)))
+          .height(view::Live::Is(Some(120.0)))
+          .radius(view::Live::Is(16.0))
+          .ground(view::Live::Is(0xF5F5F7FFL))
+          .edge(view::Live::Is((2.0, 0x333333FFL)))
+        let _ = outer.box(fn(inner : view::View) {
+          let _ = inner
+            .width(view::Live::Is(Some(180.0)))
+            .height(view::Live::Is(Some(60.0)))
+            .radius(view::Live::Is(12.0))
+            .clips(view::Live::Is(true))
+            .ground(view::Live::Is(0xFFFFFFFFL))
+            .edge(view::Live::Is((2.0, 0x007AFFFFL)))
+            .edge_dashed(view::Live::Is(true))
+          let _ = inner.box(fn(child : view::View) {
+            let _ = child
+              .width(view::Live::Is(Some(180.0)))
+              .height(view::Live::Is(Some(24.0)))
+              .ground(view::Live::Is(0xFF3B30FFL))
+          })
+        })
+      })
+    },
+    w=260.0,
+    h=160.0,
+    platform=0,
+  )
+
+  let check_order = fn(ctx : Ctx, label : String) {
+    let mut outer_fill = -1
+    let mut outer_ring = -1
+    let mut inner_fill = -1
+    let mut inner_child = -1
+    let mut first_dash = -1
+    let mut last_dash = -1
+    let mut dash_n = 0
+    let mut i = 0
+    while i < ctx.ninst {
+      let b = i * inst_size
+      let kind = ctx.inst[b + 5]
+      if (kind - 0.0).abs() < 0.01 {
+        let w = ctx.inst[b + 2]
+        let h = ctx.inst[b + 3]
+        let bw = ctx.inst[b + 6]
+        let bc_a = ctx.inst[b + 15]
+        if (w - 220.0).abs() < 0.5 && (h - 120.0).abs() < 0.5 {
+          if bc_a > 0.9 && (bw - 2.0).abs() < 0.1 {
+            outer_ring = i
+          } else if outer_fill < 0 {
+            outer_fill = i
+          }
+        } else if (w - 180.0).abs() < 0.5 && (h - 60.0).abs() < 0.5 && inner_fill < 0 {
+          inner_fill = i
+        } else if (w - 180.0).abs() < 0.5 && (h - 24.0).abs() < 0.5 {
+          inner_child = i
+        }
+      } else if (kind - 11.0).abs() < 0.01 {
+        if first_dash < 0 {
+          first_dash = i
+        }
+        last_dash = i
+        dash_n = dash_n + 1
+      }
+      i = i + 1
+    }
+    debug_assert(outer_fill >= 0 && inner_fill > outer_fill, label + ": inner fill must follow outer fill")
+    debug_assert(inner_child > inner_fill, label + ": inner child must follow inner fill")
+    debug_assert(dash_n > 1 && first_dash > inner_child, label + ": inner dashes must follow inner child")
+    debug_assert(outer_ring > last_dash, label + ": outer solid ring must be replayed after all inner dashes")
+  }
+
+  check_order(g(), "view_paint")
+
+  let tr = mbt_compat::opt_unwrap(view_tree())
+  let ctx = g()
+  ctx.ninst = 0
+  push_clip(0.0, 0.0, 260.0, 160.0)
+  ctx.tree_shot_paint(tr)
+  pop_clip()
+  check_order(ctx, "tree_shot_paint")
+  t.dispose()
+}
