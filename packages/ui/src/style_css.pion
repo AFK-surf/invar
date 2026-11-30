@@ -432,8 +432,6 @@ fn Css::justify(self : Css) -> Result[Justify, CssError] { Ok({
     "JCenter" => Justify::JCenter
     "JEnd" => Justify::JEnd
     "JBetween" => Justify::JBetween
-    "JAround" => Justify::JBetween
-    "JEvenly" => Justify::JBetween
     _ => self.fail("no Justify \{n}")?
   }
 }) }
