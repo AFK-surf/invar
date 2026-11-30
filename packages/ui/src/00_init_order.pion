@@ -3593,7 +3593,8 @@ let view_logic_at : mbt_compat::Ref[Double] = mbt_compat::ref_new(0.0)
 let view_window : mbt_compat::Ref[(Double, Double)] = mbt_compat::ref_new((0.0, 0.0))
 
 // origin: view_host.pion:1369:1:71:90
-let old_place_seen : mbt_compat::Ref[Option[(view::Tree, (Int, Int, Double, Double))]] = mbt_compat::ref_new(None)
+// INVAR-EXT: key old_place_seen by view::Tree.phys_id instead of Tree reference so module global never freezes Tree
+let old_place_seen : mbt_compat::Ref[Option[(Int, (Int, Int, Double, Double))]] = mbt_compat::ref_new(None)
 
 // origin: view_host.pion:1446:1:47:59
 let old_laid : mbt_compat::Ref[signals::Signal[String]] = mbt_compat::ref_new(signals::signal("", same=fn(a, b) { a == b }))

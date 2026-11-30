@@ -39,13 +39,15 @@ struct PressDelayState {
 // moved to 00_init_order.pion: last_press_delay
 
 ///|
+// INVAR-EXT: key by Tree.phys_id instead of Tree reference so module global never freezes Tree
 fn Tree::press_delay_opt(self : Tree) -> Option[PressDelayState] {
+  let tid = self.phys_id
   match last_press_delay.v {
-    Some((t, st)) if physical_equal(t, self) => return Some(st)
+    Some((t, st)) if t == tid => return Some(st)
     _ => ()
   }
   for entry in tree_press_delays.v {
-    if physical_equal(entry.0, self) {
+    if entry.0 == tid {
       last_press_delay.v = Some(entry)
       return Some(entry.1)
     }
@@ -65,7 +67,7 @@ fn Tree::press_delay_state(self : Tree) -> PressDelayState {
         shown: Option::None,
         cells: mbt_compat::ordered_map_new(),
       }
-      let pair = (self, st)
+      let pair = (self.phys_id, st)
       tree_press_delays.v.push(pair)
       last_press_delay.v = Some(pair)
       st
@@ -90,14 +92,15 @@ pub fn Tree::press_delay_in_scroll(self : Tree, f : () -> Double) -> Unit {
 /// Clear any pending delayed press timer and remove `self` from the side table on `Tree::dispose`, releasing the array
 /// slot without retaining disposed `Tree` references.
 fn Tree::press_delay_clear(self : Tree) -> Unit {
+  let tid = self.phys_id
   match last_press_delay.v {
-    Some((t, _)) if physical_equal(t, self) => last_press_delay.v = Option::None
+    Some((t, _)) if t == tid => last_press_delay.v = Option::None
     _ => ()
   }
   let arr = tree_press_delays.v
   let mut found = false
   for entry in arr {
-    if physical_equal(entry.0, self) {
+    if entry.0 == tid {
       found = true
       let st = entry.1
       let c = st.cancel
@@ -110,7 +113,7 @@ fn Tree::press_delay_clear(self : Tree) -> Unit {
     }
   }
   if found {
-    tree_press_delays.v = mbt_compat::arr_filter(arr, fn(e) { !physical_equal(e.0, self) })
+    tree_press_delays.v = mbt_compat::arr_filter(arr, fn(e) { e.0 != tid })
   }
 }
 

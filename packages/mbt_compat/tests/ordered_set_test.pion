@@ -119,9 +119,15 @@ test "OrderedSet set algebra, retain, each, eachi, copy, equal" {
   debug_assert(seen.join(",") == "0:a,1:c", "eachi")
 }
 
-test "MapKey key_hash unified with MbtHasher xxHash32 and arr_retain/arr_filter_map" {
+test "MapKey key_hash and MbtHasher xxHash32 and arr_retain/arr_filter_map" {
   let k : Int = 7
-  debug_assert(k.key_hash() == mbt_hash(7), "MapKey::key_hash == mbt_hash")
+  let mut u7 = 7U
+  u7 = u7 ^ (u7 >> 16)
+  u7 = u7 * 0x7FEB352DU
+  u7 = u7 ^ (u7 >> 15)
+  u7 = u7 * 0x846CA68BU
+  u7 = u7 ^ (u7 >> 16)
+  debug_assert(k.key_hash() == u7.reinterpret_as_int(), "MapKey::key_hash(Int) lowbias32")
   debug_assert(mbt_hash(7) == -427046664, "xxHash32(7) == -427046664")
   let xs : Array[Int] = [1, 2, 3, 4, 5, 6]
   arr_retain(xs, fn(x : Int) -> Bool { x % 2 == 0 })

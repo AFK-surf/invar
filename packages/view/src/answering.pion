@@ -43,11 +43,13 @@ import "signals"
 ///|
 /// Whether node `at` of `tree` is within one an answer told in the change being committed was told within
 /// (answer_held): what comes or goes in it then is at once, what is outside it as ever.
+// INVAR-EXT: key answer_held by Tree.phys_id instead of Tree reference so module global never freezes Tree
 fn Tree::answer_holds(self : Tree, at : Int) -> Bool {
   guard answer_held.v.length() > 0 else { return false }
+  let tid = self.phys_id
   let mut i = at
   while i >= 0 && i < self.nodes.length() {
-    if mbt_compat::arr_iter(answer_held.v).any(fn(e) { physical_equal(e.0, self) && e.1 == i }) {
+    if mbt_compat::arr_iter(answer_held.v).any(fn(e) { e.0 == tid && e.1 == i }) {
       return true
     }
     i = self.nodes[i].parent
@@ -83,8 +85,8 @@ pub fn answering(f : () -> Unit, within? : View) -> Unit {
   // too, held till the change is told whole, Tree::at_cause; a list's block given another key, woken, its parts told as
   // they wake and as they are read anew. What is outside it is the change's as ever: an event in it makes its way)
   match within {
-    Some(v) if cause_open.v > 0 && !mbt_compat::arr_iter(answer_held.v).any(fn(e) { physical_equal(e.0, v.tree) && e.1 == v.at }) =>
-    answer_held.v = mbt_compat::arr_concat(answer_held.v, [(v.tree, v.at)])
+    Some(v) if cause_open.v > 0 && !mbt_compat::arr_iter(answer_held.v).any(fn(e) { e.0 == v.tree.phys_id && e.1 == v.at }) =>
+    answer_held.v = mbt_compat::arr_concat(answer_held.v, [(v.tree.phys_id, v.at)])
     _ => ()
   }
   // (in a batch of its own: what its writes mark is settled here before anything runs it as a change of its own, which
@@ -100,9 +102,9 @@ pub fn answering(f : () -> Unit, within? : View) -> Unit {
     // once for all of them, not once each: 28 structures an answer marked, none of them changed, laid the whole tree
     // out repeatedly in a single frame)
     answering_depth.v += 1
-    while answer_marked.length() > 0 {
-      let due = answer_marked.copy()
-      answer_marked.clear()
+    while answer_marked.v.length() > 0 {
+      let due = answer_marked.v.copy()
+      answer_marked.v.clear()
       let trees : Array[Tree] = []
       for d in due {
         if !mbt_compat::arr_iter(trees).any(fn(t) { physical_equal(t, d.0) }) {
@@ -141,7 +143,7 @@ pub fn answering_now() -> Bool {
 /// Tester holds it after each frame it draws and as each begins (leaked_state).
 pub fn answer_marks_left() -> Bool {
   answering_depth.v > 0 ||
-  answer_marked.length() > 0 ||
+  answer_marked.v.length() > 0 ||
   answered.v ||
   answer_held.v.length() > 0 ||
   cause_open.v > 0 ||

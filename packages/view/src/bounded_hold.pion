@@ -94,12 +94,13 @@ pub fn HoldGate::new(acknowledged? : Bool, once? : Bool, loc~ : String = "") -> 
 }
 
 ///|
+// INVAR-EXT: hold_gates wrapped in Ref so inner Array stays thread-local
 fn collecting_hold[T](collection : HoldCollection, make : () -> T) -> T {
-  let depth = hold_gates.length()
-  hold_gates.push(collection)
+  let depth = hold_gates.v.length()
+  hold_gates.v.push(collection)
   let result = make()
-  if hold_gates.length() > depth {
-    hold_gates.truncate(depth)
+  if hold_gates.v.length() > depth {
+    hold_gates.v.truncate(depth)
   }
   result
 }
@@ -109,7 +110,7 @@ fn collecting_hold[T](collection : HoldCollection, make : () -> T) -> T {
 pub fn HoldGate::collect(self : HoldGate, make : () -> Unit) -> Unit {
   // Nested collection for the same gate adds to this round. After a seal, a new collection needs a new owner.
   if self.sealed_in is Some(_) &&
-  !mbt_compat::arr_iter(hold_gates).any(fn(entry) { entry is .Staged(gate) && physical_equal(gate, self) }) {
+  !mbt_compat::arr_iter(hold_gates.v).any(fn(entry) { entry is .Staged(gate) && physical_equal(gate, self) }) {
     self.sealed_in = Option::None
     self.staged = []
   }
@@ -119,7 +120,7 @@ pub fn HoldGate::collect(self : HoldGate, make : () -> Unit) -> Unit {
 ///|
 /// Whether the current make or readiness check is collecting conditions.
 pub fn hold_collecting() -> Bool {
-  !hold_gates.is_empty()
+  !hold_gates.v.is_empty()
 }
 
 ///|
@@ -127,7 +128,7 @@ pub fn hold_collecting() -> Bool {
 /// the new view shows its bones. A reactive read can redeclare the same callsite and slot on each evaluation.
 
 pub fn hold_note(ready : () -> Bool, loc~ : String = "") -> Unit {
-  match mbt_compat::arr_last(hold_gates) {
+  match mbt_compat::arr_last(hold_gates.v) {
     Some(.Staged(gate)) if !gate.through => gate.staged.push(HoldCondition::{ loc: loc, ready: ready })
     Some(.Checking(gate, run, seen)) => {
       let site = loc.to_string()
@@ -429,12 +430,12 @@ struct HoldSample {
 }
 
 ///|
+// INVAR-EXT: key HoldLog by Tree.phys_id instead of Tree reference/unown closure so module global never freezes Tree
 struct HoldLog {
-  tree : Tree
+  tree_id : Int
   active : Array[HoldSample]
   faults : Array[String]
   waterfalls : Array[String]
-  mut unown : () -> Unit
 }
 
 ///|
@@ -456,19 +457,25 @@ fn hold_log_push(list : Array[String], said : String) -> Unit {
 // moved to 00_init_order.pion: hold_logs
 
 ///|
+// INVAR-EXT: key hold_logs by Tree.phys_id instead of Tree reference so module global never freezes Tree
 fn Tree::hold_log(self : Tree) -> HoldLog {
-  if mbt_compat::arr_iter(hold_logs).find_first(fn(log) { physical_equal(log.tree, self) }) is Some(log) {
+  let tid = self.phys_id
+  if mbt_compat::arr_iter(hold_logs).find_first(fn(log) { log.tree_id == tid }) is Some(log) {
     return log
   }
-  let log : HoldLog = HoldLog::{ tree: self, active: [], faults: [], waterfalls: [], unown: fn() { } }
+  let log : HoldLog = HoldLog::{ tree_id: tid, active: [], faults: [], waterfalls: [] }
   hold_logs.push(log)
-  log.unown = self.root().owns_while(fn() {
-    if mbt_compat::arr_search_by(hold_logs, fn(it) { physical_equal(it, log) }) is Some(i) {
-      mbt_compat::arr_remove(hold_logs, i) |> ignore
-    }
-    log.unown = fn() { }
-  })
   log
+}
+
+fn Tree::hold_log_clear(self : Tree) -> Unit {
+  let tid = self.phys_id
+  if mbt_compat::arr_search_by(hold_logs, fn(it) { it.tree_id == tid }) is Some(i) {
+    let log = mbt_compat::arr_remove(hold_logs, i)
+    log.active.clear()
+    log.faults.clear()
+    log.waterfalls.clear()
+  }
 }
 
 ///|
@@ -488,7 +495,8 @@ fn HoldSample::fault(self : HoldSample, end : Double) -> Option[String] {
 ///|
 /// Settled faults and those of currently pending transitions, read at the tree's logic time.
 pub fn Tree::hold_faults(self : Tree) -> Array[String] {
-  guard mbt_compat::arr_iter(hold_logs).find_first(fn(log) { physical_equal(log.tree, self) }) is Some(log) else { return [] }
+  let tid = self.phys_id
+  guard mbt_compat::arr_iter(hold_logs).find_first(fn(log) { log.tree_id == tid }) is Some(log) else { return [] }
   let out = log.faults.copy()
   for sample in log.active {
     if sample.fault(self.logic_said()) is Some(fault) {
@@ -501,7 +509,8 @@ pub fn Tree::hold_faults(self : Tree) -> Array[String] {
 ///|
 /// The serial async reads recorded on this tree.
 pub fn Tree::waterfall_faults(self : Tree) -> Array[String] {
-  match mbt_compat::arr_iter(hold_logs).find_first(fn(log) { physical_equal(log.tree, self) }) {
+  let tid = self.phys_id
+  match mbt_compat::arr_iter(hold_logs).find_first(fn(log) { log.tree_id == tid }) {
     Some(log) => log.waterfalls.copy()
     None => []
   }
@@ -510,16 +519,14 @@ pub fn Tree::waterfall_faults(self : Tree) -> Array[String] {
 ///|
 /// Whether any collection context is still open after the caller has returned.
 pub fn hold_marks_left() -> Bool {
-  !hold_gates.is_empty()
+  !hold_gates.v.is_empty()
 }
 
 ///|
 /// Clear the collection contexts and diagnostics at the beginning of a new run.
 pub fn hold_reset() -> Unit {
-  hold_gates.clear()
+  hold_gates.v.clear()
   for log in hold_logs {
-    (log.unown)()
-    log.unown = fn() { }
     log.active.clear()
     log.faults.clear()
     log.waterfalls.clear()

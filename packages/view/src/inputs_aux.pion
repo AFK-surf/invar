@@ -29,13 +29,15 @@ struct InputsAux {
 // moved to 00_init_order.pion: last_inputs_aux
 
 ///|
+// INVAR-EXT: key by Tree.phys_id instead of Tree reference so module global never freezes Tree
 fn Tree::inputs_aux_opt(self : Tree) -> Option[InputsAux] {
+  let tid = self.phys_id
   match last_inputs_aux.v {
-    Some((t, aux)) if physical_equal(t, self) => return Some(aux)
+    Some((t, aux)) if t == tid => return Some(aux)
     _ => ()
   }
   for entry in tree_inputs_auxs.v {
-    if physical_equal(entry.0, self) {
+    if entry.0 == tid {
       last_inputs_aux.v = Some(entry)
       return Some(entry.1)
     }
@@ -49,7 +51,7 @@ fn Tree::inputs_aux(self : Tree) -> InputsAux {
     Some(aux) => aux
     Option::None => {
       let aux : InputsAux = InputsAux::{ in_bits: [], at_bits: [] }
-      let pair = (self, aux)
+      let pair = (self.phys_id, aux)
       tree_inputs_auxs.v.push(pair)
       last_inputs_aux.v = Some(pair)
       aux
@@ -59,14 +61,15 @@ fn Tree::inputs_aux(self : Tree) -> InputsAux {
 
 ///|
 fn Tree::inputs_aux_clear(self : Tree) -> Unit {
+  let tid = self.phys_id
   match last_inputs_aux.v {
-    Some((t, _)) if physical_equal(t, self) => last_inputs_aux.v = Option::None
+    Some((t, _)) if t == tid => last_inputs_aux.v = Option::None
     _ => ()
   }
   let arr = tree_inputs_auxs.v
   let mut found = -1
   for let mut i = 0; i < arr.length(); i = i + 1 {
-    if physical_equal(arr[i].0, self) {
+    if arr[i].0 == tid {
       found = i
       break
     }
@@ -75,7 +78,6 @@ fn Tree::inputs_aux_clear(self : Tree) -> Unit {
     let (_, aux) = mbt_compat::arr_remove(arr, found)
     aux.in_bits.clear()
     aux.at_bits.clear()
-    // Release the removed (Tree, InputsAux) slot past the array end even while other Trees remain live.
     { let __mbt_r = tree_inputs_auxs; __mbt_r.v = (if arr.is_empty() { [] } else { arr.copy() }) }
   }
 }

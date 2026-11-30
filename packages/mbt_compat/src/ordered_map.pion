@@ -427,14 +427,15 @@ pub fn hash_string(s : String) -> Int {
 
 impl MapKey for Int {
   fn key_hash(self : Int) -> Int {
-    let t = 0x165667B5U + self.reinterpret_as_uint() * 0xC2B2AE3DU
-    let mut a = ((t << 17) | (t >> 15)) * 0x27D4EB2FU
-    a = a ^ (a >> 15)
-    a = a * 0x85EBCA77U
-    a = a ^ (a >> 13)
-    a = a * 0xC2B2AE3DU
-    a = a ^ (a >> 16)
-    a.reinterpret_as_int()
+    // Bijective 2-multiply 32-bit finalizer (lowbias32, internal bucket placement only;
+    // `MbtHash` / `mbt_hash` retains bit-for-bit MoonBit xxHash32).
+    let mut x = self.reinterpret_as_uint()
+    x = x ^ (x >> 16)
+    x = x * 0x7FEB352DU
+    x = x ^ (x >> 15)
+    x = x * 0x846CA68BU
+    x = x ^ (x >> 16)
+    x.reinterpret_as_int()
   }
 
   fn key_eq(self : Int, other : Int) -> Bool {
@@ -454,14 +455,13 @@ impl MapKey for Int64 {
 
 impl MapKey for UInt {
   fn key_hash(self : UInt) -> Int {
-    let t = 0x165667B5U + self * 0xC2B2AE3DU
-    let mut a = ((t << 17) | (t >> 15)) * 0x27D4EB2FU
-    a = a ^ (a >> 15)
-    a = a * 0x85EBCA77U
-    a = a ^ (a >> 13)
-    a = a * 0xC2B2AE3DU
-    a = a ^ (a >> 16)
-    a.reinterpret_as_int()
+    let mut x = self
+    x = x ^ (x >> 16)
+    x = x * 0x7FEB352DU
+    x = x ^ (x >> 15)
+    x = x * 0x846CA68BU
+    x = x ^ (x >> 16)
+    x.reinterpret_as_int()
   }
 
   fn key_eq(self : UInt, other : UInt) -> Bool {

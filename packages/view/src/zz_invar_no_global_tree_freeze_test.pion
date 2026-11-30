@@ -1,0 +1,176 @@
+// Regression tests for phys_id-keyed view side tables, Ref-wrapped thread-local scratch arrays,
+// scoped making_box/making_view diagnostics, and conditional active_event_tree tracking.
+
+test "phys_id-keyed side tables isolate concurrent trees and clean up on Tree::dispose" {
+  let a = Tree::new(fn(root : View) {
+    let _ = root.box(fn(b : View) {
+      let _ = b.width(Live::Is(Some(40.0))).height(Live::Is(Some(20.0)))
+    })
+  })
+  let b = Tree::new(fn(root : View) {
+    let _ = root.box(fn(c : View) {
+      let _ = c.width(Live::Is(Some(60.0))).height(Live::Is(Some(30.0)))
+    })
+  })
+  debug_assert(a.phys_id != b.phys_id, "distinct trees must have distinct phys_id")
+
+  // Populate every phys_id-keyed side table for both trees
+  let ba = a.buttons_aux()
+  let bb = b.buttons_aux()
+  debug_assert(!physical_equal(ba, bb), "buttons_aux isolated per tree")
+  debug_assert(ba.tree_id == a.phys_id && bb.tree_id == b.phys_id, "buttons_aux keyed by phys_id")
+
+  let ia = a.inputs_aux()
+  let ib = b.inputs_aux()
+  debug_assert(!physical_equal(ia, ib), "inputs_aux isolated per tree")
+
+  let pa = a.perf_aux()
+  let pb = b.perf_aux()
+  debug_assert(!physical_equal(pa, pb), "perf_aux isolated per tree")
+
+  let da = a.press_delay_state()
+  let db = b.press_delay_state()
+  debug_assert(!physical_equal(da, db), "press_delay_state isolated per tree")
+
+  let ma = a.motion_aux()
+  let mb = b.motion_aux()
+  debug_assert(!physical_equal(ma, mb), "motion_aux isolated per tree")
+  debug_assert(ma.tree_id == a.phys_id && mb.tree_id == b.phys_id, "motion_aux keyed by phys_id")
+
+  let ca = a.cycle_readers_get()
+  let cb = b.cycle_readers_get()
+  ca.set(1, (10, 100.0))
+  cb.set(1, (20, 200.0))
+  debug_assert(a.cycle_readers_opt() is Some(m) && mbt_compat::ordered_map_get_mapkey(m, 1) == Some((10, 100.0)), "cycle_readers A")
+  debug_assert(b.cycle_readers_opt() is Some(m) && mbt_compat::ordered_map_get_mapkey(m, 1) == Some((20, 200.0)), "cycle_readers B")
+
+  let ra = a.rest_book()
+  let rb = b.rest_book()
+  ra.epoch = 11
+  rb.epoch = 22
+  debug_assert(a.rest_book_opt() is Some(bk) && bk.epoch == 11, "rest_book A")
+  debug_assert(b.rest_book_opt() is Some(bk) && bk.epoch == 22, "rest_book B")
+
+  let ha = a.hold_log()
+  let hb = b.hold_log()
+  ha.faults.push("fault-a")
+  hb.faults.push("fault-b")
+  debug_assert(a.hold_faults().length() == 1 && b.hold_faults().length() == 1, "hold_log isolated")
+
+  let ua = a.untracked_read_log()
+  let ub = b.untracked_read_log()
+  ua.faults.push("read-a")
+  ub.faults.push("read-b")
+  debug_assert(a.untracked_read_faults().length() == 1 && b.untracked_read_faults().length() == 1, "untracked_read_log isolated")
+
+  // Dispose A: A's entries are removed from all global side tables while B remains intact
+  a.dispose()
+  debug_assert(a.inputs_aux_opt().is_none(), "A inputs_aux cleared on dispose")
+  debug_assert(a.perf_aux_opt().is_none(), "A perf_aux cleared on dispose")
+  debug_assert(a.press_delay_opt().is_none(), "A press_delay cleared on dispose")
+  debug_assert(a.cycle_readers_opt().is_none(), "A cycle_readers cleared on dispose")
+  debug_assert(a.rest_book_opt().is_none(), "A rest_book cleared on dispose")
+  debug_assert(a.hold_faults().is_empty(), "A hold_log cleared on dispose")
+  debug_assert(a.untracked_read_faults().is_empty(), "A untracked_read_log cleared on dispose")
+  debug_assert(!mbt_compat::arr_iter(tree_buttons_auxs).any(fn(it) { it.tree_id == a.phys_id }), "A buttons_aux removed")
+  debug_assert(!mbt_compat::arr_iter(tree_motion_auxs).any(fn(it) { it.tree_id == a.phys_id }), "A motion_aux removed")
+
+  // Verify B is completely untouched
+  debug_assert(b.inputs_aux_opt() is Some(x) && physical_equal(x, ib), "B inputs_aux preserved")
+  debug_assert(b.perf_aux_opt() is Some(x) && physical_equal(x, pb), "B perf_aux preserved")
+  debug_assert(b.press_delay_opt() is Some(x) && physical_equal(x, db), "B press_delay preserved")
+  debug_assert(b.cycle_readers_opt() is Some(m) && mbt_compat::ordered_map_get_mapkey(m, 1) == Some((20, 200.0)), "B cycle_readers preserved")
+  debug_assert(b.rest_book_opt() is Some(bk) && bk.epoch == 22, "B rest_book preserved")
+  debug_assert(b.hold_faults().length() == 1 && b.hold_faults()[0] == "fault-b", "B hold_log preserved")
+  debug_assert(b.untracked_read_faults().length() == 1 && b.untracked_read_faults()[0] == "read-b", "B untracked_read_log preserved")
+  debug_assert(mbt_compat::arr_iter(tree_buttons_auxs).any(fn(it) { it.tree_id == b.phys_id }), "B buttons_aux preserved")
+  debug_assert(mbt_compat::arr_iter(tree_motion_auxs).any(fn(it) { it.tree_id == b.phys_id }), "B motion_aux preserved")
+
+  b.dispose()
+  debug_assert(!mbt_compat::arr_iter(tree_buttons_auxs).any(fn(it) { it.tree_id == b.phys_id }), "B buttons_aux removed")
+  debug_assert(!mbt_compat::arr_iter(tree_motion_auxs).any(fn(it) { it.tree_id == b.phys_id }), "B motion_aux removed")
+}
+
+test "making_box untracked read flushes boundary fault and making_view records bare effect" {
+  untracked_read_reset()
+  let prev_stop = faults_stop.v
+  let prev_told = fault_told.v
+  faults_stop.v = false
+  let global_faults : Array[String] = []
+  fault_told.v = Some(fn(msg : String) { global_faults.push(msg) })
+  let boundary_faults : Array[String] = []
+  let sig = signals::signal(42)
+  let tree = Tree::new(sources=true, fn(root : View) {
+    let _ = root.faults_to(fn(msg : String) { boundary_faults.push(msg) })
+    let _ = root.box(loc="sample_widget.pion:10:1", fn(b : View) {
+      let _ = sig.get()
+      let _ = signals::effect(fn() { let _ = sig.get() })
+      let _ = b.width(Live::Is(Some(50.0))).height(Live::Is(Some(20.0)))
+    })
+  })
+  let _ = tree.frame(200.0, 100.0, now=0.0)
+  faults_stop.v = prev_stop
+  fault_told.v = prev_told
+
+  debug_assert(!untracked_read_marks_left(), "no making_box/making_view marks left after build")
+  debug_assert(making_box_boundary_faults.is_empty(), "making_box_boundary_faults drained after build")
+  debug_assert(tree.untracked_read_faults().length() == 1, "untracked read recorded on tree")
+  debug_assert(global_faults.length() == 1, "global fault_told fired once")
+  debug_assert(boundary_faults.length() == 1, "nearest View::faults_to boundary received flushed fault")
+  debug_assert(tree.effect_in_view_faults().length() == 1, "bare effect recorded on tree")
+  // Also verify root().let_go() cleans up untracked_read_log even without Tree::dispose()
+  tree.root().let_go()
+  debug_assert(tree.untracked_read_faults().is_empty(), "root().let_go() clears untracked_read_log")
+  tree.dispose()
+  untracked_read_reset()
+}
+
+test "event_said skips active_event_tree on normal events and settles batch_owed_at on transition" {
+  let flag = signals::signal(0)
+  let saw_active_normal = mbt_compat::ref_new(false)
+  let saw_active_batched = mbt_compat::ref_new(false)
+  let settled_in_transition = mbt_compat::ref_new(false)
+
+  let tree = Tree::new(fn(root : View) {
+    let _ = root.box(fn(b : View) {
+      let _ = b.width(Live::By(fn() { Some(100.0 + flag.get().to_double()) })).height(Live::Is(Some(20.0)))
+    })
+  })
+  let _ = tree.frame(400.0, 200.0, now=0.0)
+
+  // Normal event (batch_owed_at < 0.0): active_event_tree stays None
+  tree.event(16.0, fn() {
+    saw_active_normal.v = active_event_tree.v is Some(_)
+    flag.set(1)
+  })
+  debug_assert(!saw_active_normal.v, "normal event must not store Tree in active_event_tree")
+  debug_assert(active_event_tree.v.is_none(), "active_event_tree restored to None")
+
+  // Batched event with pending batch_owed_at >= 0.0: transition flushes batch_owed_at
+  tree.batch_owed_at = 32.0
+  tree.event(48.0, fn() {
+    saw_active_batched.v = active_event_tree.v is Some(_)
+    transition(fn() {
+      settled_in_transition.v = tree.batch_owed_at < 0.0
+      flag.set(2)
+    })
+  })
+  debug_assert(saw_active_batched.v, "event with batch_owed_at >= 0.0 sets active_event_tree")
+  debug_assert(settled_in_transition.v, "transition flushed pending batch_owed_at")
+  debug_assert(active_event_tree.v.is_none(), "active_event_tree restored to None after batched event")
+
+  // answering settles reactive structure with Ref-wrapped answer_marked and leaves no marks
+  let shown = signals::signal(false)
+  let tree2 = Tree::new(fn(root : View) {
+    let _ = root.show(fn() { shown.get() }, fn(v : View) {
+      let _ = v.width(Live::Is(Some(10.0))).height(Live::Is(Some(10.0)))
+    })
+  })
+  let _ = tree2.frame(200.0, 100.0, now=0.0)
+  answering(fn() { shown.set(true) })
+  debug_assert(!answer_marks_left(), "answer_marked Ref leaves no dangling marks")
+  debug_assert(!hold_marks_left(), "hold_gates Ref leaves no dangling marks")
+
+  tree.dispose()
+  tree2.dispose()
+}

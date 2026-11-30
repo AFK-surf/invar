@@ -965,7 +965,7 @@ pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, D
   let sources = match sources { Some(__mbt_v) => __mbt_v, None => false }
 
   // (nothing a tree made before left waiting for its moment's last change: Tree::moment_waits_run)
-  tree_moment_waits.clear()
+  tree_moment_waits.v.clear()
   // (the moment it is made, taken once: its logic and what it draws start there, and what it is made with is of then)
   let start = match time {
     Some(f) => f()
@@ -2004,13 +2004,15 @@ pub fn View::drawn_while(self : View, goes : (Double) -> Bool) -> Double {
 // moved to 00_init_order.pion: last_cycle_readers
 
 ///|
+// INVAR-EXT: key tree_cycle_readers/last_cycle_readers by Tree.phys_id instead of Tree reference
 fn Tree::cycle_readers_opt(self : Tree) -> Option[mbt_compat::OrderedMap[Int, (Int, Double)]] {
+  let tid = self.phys_id
   match last_cycle_readers.v {
-    Some((t, m)) if physical_equal(t, self) => return Some(m)
+    Some((t, m)) if t == tid => return Some(m)
     _ => ()
   }
   for entry in tree_cycle_readers.v {
-    if physical_equal(entry.0, self) {
+    if entry.0 == tid {
       last_cycle_readers.v = Some(entry)
       return Some(entry.1)
     }
@@ -2020,18 +2022,19 @@ fn Tree::cycle_readers_opt(self : Tree) -> Option[mbt_compat::OrderedMap[Int, (I
 
 ///|
 fn Tree::cycle_readers_get(self : Tree) -> mbt_compat::OrderedMap[Int, (Int, Double)] {
+  let tid = self.phys_id
   match last_cycle_readers.v {
-    Some((t, m)) if physical_equal(t, self) => return m
+    Some((t, m)) if t == tid => return m
     _ => ()
   }
   for entry in tree_cycle_readers.v {
-    if physical_equal(entry.0, self) {
+    if entry.0 == tid {
       last_cycle_readers.v = Some(entry)
       return entry.1
     }
   }
   let m : mbt_compat::OrderedMap[Int, (Int, Double)] = mbt_compat::ordered_map_new()
-  let pair = (self, m)
+  let pair = (tid, m)
   tree_cycle_readers.v.push(pair)
   last_cycle_readers.v = Some(pair)
   m
@@ -2039,14 +2042,15 @@ fn Tree::cycle_readers_get(self : Tree) -> mbt_compat::OrderedMap[Int, (Int, Dou
 
 ///|
 fn Tree::cycle_readers_clear(self : Tree) -> Unit {
+  let tid = self.phys_id
   match last_cycle_readers.v {
-    Some((t, _)) if physical_equal(t, self) => last_cycle_readers.v = Option::None
+    Some((t, _)) if t == tid => last_cycle_readers.v = Option::None
     _ => ()
   }
   let arr = tree_cycle_readers.v
   let mut found = -1
   for let mut i = 0; i < arr.length(); i = i + 1 {
-    if physical_equal(arr[i].0, self) {
+    if arr[i].0 == tid {
       found = i
       break
     }
@@ -2565,6 +2569,11 @@ pub fn Tree::dispose(self : Tree) -> Unit {
   self.inputs_aux_clear()
   self.perf_aux_clear()
   self.cycle_readers_clear()
+  // INVAR-EXT: clear phys_id-keyed side tables on Tree::dispose so entries never leak
+  self.buttons_aux_clear()
+  self.motion_aux_clear()
+  self.untracked_read_log_clear()
+  self.hold_log_clear()
   self.drawn_marks.clear()
   self.looks_due.clear()
   self.places_due.clear()
@@ -3678,7 +3687,7 @@ fn Tree::structured_by(self : Tree, read : () -> Int, then : (Int) -> Unit, at_s
       }
       if !queued.v {
         queued.v = true
-        answer_marked.push((self, settle))
+        answer_marked.v.push((self, settle))
       }
     }
     // (marked inside a transition: its next run is that transition's, run when it may)
@@ -3772,12 +3781,13 @@ fn Tree::at_cause(self : Tree, f : () -> Bool) -> Unit {
   // yet: held till the flush telling it is over, as it was while that flush ran nested in this one)
   if in_turn && answer_held.v.length() > held_was.length() {
     // (only what this change held let go: another's put back before it is not set again)
+    // INVAR-EXT: answer_held keyed by Tree.phys_id
     let mine = mbt_compat::arr_filter(answer_held.v, fn(e) {
-      !mbt_compat::arr_iter(held_was).any(fn(w) { physical_equal(w.0, e.0) && w.1 == e.1 })
+      !mbt_compat::arr_iter(held_was).any(fn(w) { w.0 == e.0 && w.1 == e.1 })
     })
     signals::after_flush(fn() {
       answer_held.v = mbt_compat::arr_filter(answer_held.v, fn(e) {
-        !mbt_compat::arr_iter(mine).any(fn(m) { physical_equal(m.0, e.0) && m.1 == e.1 })
+        !mbt_compat::arr_iter(mine).any(fn(m) { m.0 == e.0 && m.1 == e.1 })
       })
     })
   } else {
@@ -9539,13 +9549,15 @@ fn rest_bit_has(bits : Array[UInt], idx : Int) -> Bool {
 // moved to 00_init_order.pion: last_rest_book
 
 ///|
+// INVAR-EXT: key tree_rest_books/last_rest_book by Tree.phys_id instead of Tree reference
 fn Tree::rest_book_opt(self : Tree) -> Option[RestBook] {
+  let tid = self.phys_id
   match last_rest_book.v {
-    Some((t, book)) if physical_equal(t, self) => return Some(book)
+    Some((t, book)) if t == tid => return Some(book)
     _ => ()
   }
   for entry in tree_rest_books.v {
-    if physical_equal(entry.0, self) {
+    if entry.0 == tid {
       last_rest_book.v = Some(entry)
       return Some(entry.1)
     }
@@ -9555,12 +9567,13 @@ fn Tree::rest_book_opt(self : Tree) -> Option[RestBook] {
 
 ///|
 fn Tree::rest_book(self : Tree) -> RestBook {
+  let tid = self.phys_id
   match last_rest_book.v {
-    Some((t, book)) if physical_equal(t, self) => return book
+    Some((t, book)) if t == tid => return book
     _ => ()
   }
   for entry in tree_rest_books.v {
-    if physical_equal(entry.0, self) {
+    if entry.0 == tid {
       last_rest_book.v = Some(entry)
       return entry.1
     }
@@ -9583,7 +9596,7 @@ fn Tree::rest_book(self : Tree) -> RestBook {
     sig_bits: [],
     pool_bits: [],
   }
-  let pair = (self, book)
+  let pair = (tid, book)
   tree_rest_books.v.push(pair)
   last_rest_book.v = Some(pair)
   book
@@ -9591,14 +9604,15 @@ fn Tree::rest_book(self : Tree) -> RestBook {
 
 ///|
 fn Tree::rest_book_clear(self : Tree) -> Unit {
+  let tid = self.phys_id
   match last_rest_book.v {
-    Some((t, _)) if physical_equal(t, self) => last_rest_book.v = Option::None
+    Some((t, _)) if t == tid => last_rest_book.v = Option::None
     _ => ()
   }
   let arr = tree_rest_books.v
   let mut found = -1
   for let mut i = 0; i < arr.length(); i = i + 1 {
-    if physical_equal(arr[i].0, self) {
+    if arr[i].0 == tid {
       found = i
       break
     }
@@ -10146,6 +10160,13 @@ fn View::let_go(self : View) -> Unit {
   // subtree, so `inputs_count`, `marked_up` and `order_taken_out` must run against the real parent first, and `n.live`
   // must already be false so no callback can re-enter `let_go` on this node)
   n.live = false
+  // INVAR-EXT: clear making_box/making_view if the node under construction is disposed mid-make
+  if making_box.v is Some((btid, bat, bgen, _, _, _)) && btid == self.tree.phys_id && bat == self.at && bgen == self.gen {
+    making_box.v = Option::None
+  }
+  if making_view.v is Some((vtid, vat, vgen)) && vtid == self.tree.phys_id && vat == self.at && vgen == self.gen {
+    making_view.v = Option::None
+  }
   let parent = n.parent
   self.tree.inherit_ancestor_sleep(self.at, self.gen, parent)
   if !in_subtree {
@@ -10356,6 +10377,11 @@ fn View::let_go(self : View) -> Unit {
   // finds nothing), and Tree::made sets each again; what counts on how it was set (behind_set, bones_set…) put back
   // above)
   n.let_go_held()
+  // INVAR-EXT: clear root-owned diagnostic logs when root node is torn down directly
+  if self.at == 0 {
+    self.tree.untracked_read_log_clear()
+    self.tree.hold_log_clear()
+  }
   self.tree.removed.push(NodeId::{ at: self.at, gen: self.gen })
   self.tree.free.push(self.at)
   self.tree.work.let_go = self.tree.work.let_go + 1
@@ -10370,6 +10396,13 @@ fn View::retire_parked(self : View) -> Unit {
   self.tree.share_let_go(self.at)
   guard self.live() is Some(n) else { return }
   n.live = false
+  // INVAR-EXT: clear making_box/making_view if the node under construction is disposed mid-make
+  if making_box.v is Some((btid, bat, bgen, _, _, _)) && btid == self.tree.phys_id && bat == self.at && bgen == self.gen {
+    making_box.v = Option::None
+  }
+  if making_view.v is Some((vtid, vat, vgen)) && vtid == self.tree.phys_id && vat == self.at && vgen == self.gen {
+    making_view.v = Option::None
+  }
   let parent = n.parent
   self.tree.inherit_ancestor_sleep(self.at, self.gen, parent)
   if parent >= 0 && self.tree.nodes[parent].live {
@@ -13590,8 +13623,17 @@ pub fn Tree::event_said(self : Tree, at : Double, said : () -> Unit, f : () -> U
     signals::end_batch()
     return
   }
+  // INVAR-EXT: only store Tree in global active_event_tree when batch_owed_at >= 0.0 so normal events never freeze Tree
   let prev_active = active_event_tree.v
-  active_event_tree.v = Some(self)
+  let active_touched = if self.batch_owed_at >= 0.0 {
+    active_event_tree.v = Some(self)
+    true
+  } else if prev_active is Some(_) {
+    active_event_tree.v = Option::None
+    true
+  } else {
+    false
+  }
   let passes_was = self.work.passes
   self.in_events += 1
   // (what the changes before it at its moment owe, settled before it finds anything)
@@ -13651,7 +13693,9 @@ pub fn Tree::event_said(self : Tree, at : Double, said : () -> Unit, f : () -> U
     self.withins_owed_now()
   }
   self.in_events -= 1
-  active_event_tree.v = prev_active
+  if active_touched {
+    active_event_tree.v = prev_active
+  }
   if was < 0.0 {
     self.event_passes_counted(self.work.passes - passes_was)
   }
@@ -14302,15 +14346,15 @@ fn Tree::moment_goes_on(self : Tree, at : Double) -> Bool {
 /// `w` waits for the last change of the moment under way (Tree::moment_goes_on).
 fn Tree::moment_wait_push(self : Tree, w : () -> Unit) -> Unit {
   ignore(self)
-  tree_moment_waits.push(w)
+  tree_moment_waits.v.push(w)
 }
 
 ///|
 /// What waited for the last change of moment `at` (Tree::moment_goes_on), done as that change is told, at its moment.
 fn Tree::moment_waits_run(self : Tree, at : Double) -> Unit {
-  guard !tree_moment_waits.is_empty() else { return }
-  let waits = tree_moment_waits.copy()
-  tree_moment_waits.clear()
+  guard !tree_moment_waits.v.is_empty() else { return }
+  let waits = tree_moment_waits.v.copy()
+  tree_moment_waits.v.clear()
   let was = self.cause_at
   self.cause_at = at
   for w in waits {

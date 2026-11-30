@@ -2917,8 +2917,9 @@ fn Tree::flying_of(self : Tree, at : Int) -> Option[Flying] {
 ///|
 /// Per-tree flight, `flips` list and foot-resize tables kept off `pub struct Tree` and `struct Node` so extending them
 /// keeps `Tree`'s C layout unchanged across downstream packages.
+// INVAR-EXT: key by Tree.phys_id instead of Tree reference so module global never freezes Tree
 struct TreeMotionAux {
-  tree : Tree
+  tree_id : Int
   flip_rows : mbt_compat::OrderedMap[Int, ((Double, (Double) -> Double), Bool, Bool) -> Unit]
   flip_gone : mbt_compat::OrderedMap[Int, (View, Double) -> Double]
   feet_resized : mbt_compat::OrderedMap[Int, Double]
@@ -2942,17 +2943,18 @@ struct TreeMotionAux {
 
 ///|
 fn Tree::motion_aux(self : Tree) -> TreeMotionAux {
-  if tree_motion_last.v is Some(last) && physical_equal(last.tree, self) {
+  let tid = self.phys_id
+  if tree_motion_last.v is Some(last) && last.tree_id == tid {
     return last
   }
   for aux in tree_motion_auxs {
-    if physical_equal(aux.tree, self) {
+    if aux.tree_id == tid {
       tree_motion_last.v = Some(aux)
       return aux
     }
   }
   let aux : TreeMotionAux = TreeMotionAux::{
-    tree: self,
+    tree_id: tid,
     flip_rows: mbt_compat::ordered_map_new(),
     flip_gone: mbt_compat::ordered_map_new(),
     feet_resized: mbt_compat::ordered_map_new(),
@@ -2976,6 +2978,28 @@ fn Tree::motion_aux(self : Tree) -> TreeMotionAux {
     }
   }) |> ignore
   aux
+}
+
+// INVAR-EXT: deterministic clear on Tree::dispose
+fn Tree::motion_aux_clear(self : Tree) -> Unit {
+  let tid = self.phys_id
+  if tree_motion_last.v is Some(last) && last.tree_id == tid {
+    tree_motion_last.v = Option::None
+  }
+  if mbt_compat::arr_search_by(tree_motion_auxs, fn(it) { it.tree_id == tid }) is Some(i) {
+    let aux = mbt_compat::arr_remove(tree_motion_auxs, i)
+    aux.flip_rows.clear()
+    aux.flip_gone.clear()
+    aux.feet_resized.clear()
+    aux.feet_lead.clear()
+    aux.flight_cells.clear()
+    aux.pick_faders.clear()
+    aux.opens_in_sight.clear()
+    aux.shared_how.clear()
+    aux.kept_departures.clear()
+    aux.apart.clear()
+    aux.fade_out.clear()
+  }
 }
 
 ///|

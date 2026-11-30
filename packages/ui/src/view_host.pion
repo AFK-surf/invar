@@ -1307,8 +1307,9 @@ fn old_place(tree : view::Tree) -> Unit {
   // and none is drawn off by a column at a moment: placed where they were, nothing told; one the whole window placed
   // again each time, what else the tree draws deciding it)
   let seen = (tree.places_rev(), old_islands.length(), w, h)
+  // INVAR-EXT: key old_place_seen by tree.phys_id instead of Tree reference
   match old_place_seen.v {
-    Some((t, was)) if physical_equal(t, tree) && was == seen && !old_whole.v => return
+    Some((tid, was)) if tid == tree.phys_id && was == seen && !old_whole.v => return
     _ => ()
   }
   old_place_seen.v = None
@@ -1358,7 +1359,7 @@ fn old_place(tree : view::Tree) -> Unit {
     old_placed_said.v.set(old_placed_said.v.untracked() + 1)
   }
   if !arr_any(old_placed, fn(p) { tree.placed_by_clock(p.0) }) {
-    old_place_seen.v = Some((tree, seen))
+    old_place_seen.v = Some((tree.phys_id, seen))
   }
 }
 
