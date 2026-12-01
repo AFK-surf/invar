@@ -288,3 +288,33 @@ test "film_run_drive_script_public_adapter" {
   debug_assert(clicked.v, "run_drive_script must trigger tap 立即触发")
   debug_assert(idx.v == seen.v && seen.v > 0, "run_drive_script must invoke on_frame and advance frame_idx")
 }
+
+test "film_run_drive_script_max_frames_clears_driver" {
+  let clicks = ui::ref_new(0)
+  let t = ui::Tester::tree(
+    fn(root : view::View) -> Unit {
+      let _ = root.box(fn(b : view::View) -> Unit {
+        let _ = b
+          .width(view::Live::Is(Some(120.0)))
+          .height(view::Live::Is(Some(40.0)))
+          .words(view::Live::Is("延迟按钮"))
+          .on_press(fn() -> Unit { clicks.v = clicks.v + 1 })
+      })
+    },
+    w=160.0,
+    h=80.0,
+    scale=1.0,
+  )
+  let idx = ui::ref_new(0)
+  let ok = run_drive_script(t, "wait 200\ntap 延迟按钮", 3, fn(_k : Int) -> Bool { true }, idx)
+  debug_assert(!ok, "run_drive_script must return false when max_frames is exhausted before completion")
+  debug_assert(clicks.v == 0, "button must not have been clicked before wait 200 elapsed")
+  // Step 40 more frames (~667 ms) on the caller-owned Tester: leftover driver must NOT fire `tap 延迟按钮`.
+  let mut i = 0
+  while i < 40 {
+    t.frame()
+    i += 1
+  }
+  t.dispose()
+  debug_assert(clicks.v == 0, "exhausted run_drive_script must clear driver so later frames do not inject tap (got \{clicks.v})")
+}

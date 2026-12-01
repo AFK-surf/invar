@@ -39,6 +39,9 @@ fn log_drive_failures(logs : Array[String]) -> Unit {
 }
 
 /// Run a multi-line drive script on `t`, invoking `on_frame(frame_index)` after each driven frame.
+/// Returns `true` only when the script finishes with `DRIVE PASS` within `max_frames`.
+/// When `max_frames` is exhausted or `on_frame` returns `false`, any active driver is explicitly
+/// cleared before returning `false` so subsequent `t.frame()` calls never inject leftover steps.
 pub fn run_drive_script(
   t : ui::Tester,
   script : String,
@@ -48,6 +51,9 @@ pub fn run_drive_script(
 ) -> Bool {
   if script == "" {
     return true
+  }
+  if max_frames <= 0 {
+    return false
   }
   let period = if t.period_ms() > 0.0 { t.period_ms() } else { 1000.0 / 60.0 }
   let fps = 1000.0 / period
@@ -72,17 +78,15 @@ pub fn run_drive_script(
     },
     put=fn(_k : Int) -> Bool { true },
   )
-  match run.failure {
-    Some(_) => {
-      log_drive_failures(run.logs)
-      false
-    }
-    None =>
-      if drive_passed(run.logs) {
-        true
-      } else {
-        log_drive_failures(run.logs)
-        false
-      }
+  let ok = match run.failure {
+    Some(_) => false
+    None => drive_passed(run.logs)
   }
+  if !ok {
+    // Clear any driver left active when `max_frames` was hit before script completion
+    // (0 frames stepped; resets `driver.v = None` and `drive_acting.v = false`).
+    let _ = t.film_frame("", 0)
+    log_drive_failures(run.logs)
+  }
+  ok
 }

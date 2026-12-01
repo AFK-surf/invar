@@ -230,9 +230,6 @@ fn dispose_keeping_atlas(t : ui::Tester, scale : Double) -> Unit {
 /// the main thread on Apple, so the shot shows them rather than their stand-ins. Returns the scene encoded last: the
 /// tree as it is drawn once nothing is pending.
 fn settle_images(t : ui::Tester, w : Double, h : Double, scale : Double) -> ui::Scene {
-  if !ui::images_pending() {
-    return t.scene()
-  }
   let mut tries = 0
   while tries < 200 {
     let scene = tester_scene(t, w, h, scale)
