@@ -753,6 +753,7 @@ fn effect_of(f : () -> Option[() -> Unit], loc : String) -> () -> Unit {
   let prev_sub = g.active_sub
   let prev_owner = g.owner
   let prev_owner_gen = g.owner_gen
+  let prev_owner_depth = g.owner_stack.length()
   let has_lazy = g.owner_maker.is_some()
   let saved_owner = if has_lazy {
     push_owner_id(e, gen)
@@ -773,6 +774,9 @@ fn effect_of(f : () -> Option[() -> Unit], loc : String) -> () -> Unit {
   if has_lazy {
     pop_owner(saved_owner)
   } else {
+    if g.owner_stack.length() != prev_owner_depth {
+      halt::saying("mismatched push_owner/pop_owner", loc="signals.pion")
+    }
     g.owner = prev_owner
     g.owner_gen = prev_owner_gen
     g.owner_maker = None
@@ -803,6 +807,7 @@ pub fn effect_scope(f : () -> Unit) -> () -> Unit {
   let prev_sub = g.active_sub
   let prev_owner = g.owner
   let prev_owner_gen = g.owner_gen
+  let prev_owner_depth = g.owner_stack.length()
   let has_lazy = g.owner_maker.is_some()
   let saved_owner = if has_lazy {
     push_owner_id(e, gen)
@@ -821,6 +826,9 @@ pub fn effect_scope(f : () -> Unit) -> () -> Unit {
   if has_lazy {
     pop_owner(saved_owner)
   } else {
+    if g.owner_stack.length() != prev_owner_depth {
+      halt::saying("mismatched push_owner/pop_owner", loc="signals.pion")
+    }
     g.owner = prev_owner
     g.owner_gen = prev_owner_gen
     g.owner_maker = None
@@ -1000,6 +1008,7 @@ fn run_effect(e : Int) -> Unit {
     let prev_sub = g.active_sub
     let prev_owner = g.owner
     let prev_owner_gen = g.owner_gen
+    let prev_owner_depth = g.owner_stack.length()
     let has_lazy = g.owner_maker.is_some()
     let saved_owner = if has_lazy {
       push_owner_id(e, e_gen)
@@ -1022,6 +1031,9 @@ fn run_effect(e : Int) -> Unit {
     if has_lazy {
       pop_owner(saved_owner)
     } else {
+      if g.owner_stack.length() != prev_owner_depth {
+        halt::saying("mismatched push_owner/pop_owner", loc="signals.pion")
+      }
       g.owner = prev_owner
       g.owner_gen = prev_owner_gen
       g.owner_maker = None

@@ -250,3 +250,41 @@ test "lazy owner returning None invokes maker once, scope_stop is idempotent, an
   lazy_owner_check(eff_cleanups[0] == 1, "effect cleanup must still run on stop_eff()")
   lazy_owner_assert_stacks_empty()
 }
+
+test "effect and effect_scope created while active_sub is set under push_lazy_owner preserve outer lazy owner" {
+  let outer_calls = [0]
+  let outer_scope : TestBox[ReactiveNode] = TestBox::{ item: None }
+  let make_outer = fn(_arg : Int) -> Option[ReactiveNode] {
+    outer_calls[0] += 1
+    let o = scope_new()
+    outer_scope.item = Some(o)
+    Some(o)
+  }
+
+  let reader_watch = watch(fn() -> Unit { () })
+  let inner_eff_runs = [0]
+  let inner_scope_ran = [0]
+
+  let saved = push_lazy_owner(make_outer, 123)
+  // Inside Watch::read, active_sub is set, so owner_now() returns active_sub and does NOT materialize the outer lazy owner.
+  reader_watch.read(fn() -> Unit {
+    let _ = effect(fn() -> Unit { inner_eff_runs[0] += 1 })
+    let _ = effect_scope(fn() -> Unit { inner_scope_ran[0] += 1 })
+  })
+  lazy_owner_check(inner_eff_runs[0] == 1, "effect inside Watch::read must run")
+  lazy_owner_check(inner_scope_ran[0] == 1, "effect_scope inside Watch::read must run")
+  lazy_owner_check(outer_calls[0] == 0, "effect/effect_scope under active_sub must not materialize outer lazy owner")
+
+  // Afterwards, creating a watch directly under the lazy frame still materializes outer_scope once.
+  let w_after = watch(fn() -> Unit { () })
+  lazy_owner_check(outer_calls[0] == 1, "outer lazy owner must remain intact and materialize on demand")
+  pop_owner(saved)
+
+  reader_watch.stop()
+  match outer_scope.item {
+    Some(sc) => scope_stop(sc)
+    None => panic("expected outer_scope")
+  }
+  lazy_owner_check(w_after.gone(), "w_after must be disposed by materialized outer scope")
+  lazy_owner_assert_stacks_empty()
+}
