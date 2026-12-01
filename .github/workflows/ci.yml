@@ -9,7 +9,7 @@ permissions:
   contents: read
 
 env:
-  PION_SHA: cb4a291265aefd438776aabd98344d07f816d8c1
+  PION_SHA: b37d036617afa59d66a0c79c97e7ea28d12777b9
 
 jobs:
   macos-arm64:
@@ -70,12 +70,12 @@ jobs:
           set -euo pipefail
           CC_FP=$(cc --version 2>&1 | head -n 1 | tr -cs 'A-Za-z0-9._' '-' | cut -c1-36)
           # Hash full git tree/blob SHAs directly (no regex filtering); bump keys if bootstrap/runtime cc flags below change.
-          TREE_FP=$(git -C .pion rev-parse HEAD:vendor/qbe HEAD:runtime HEAD:scripts/build-qbe.sh \
+          TREE_FP=$(git -C .pion rev-parse HEAD:vendor/qbe HEAD:runtime HEAD:scripts/build-qbe.sh HEAD:scripts/build-runtime.sh \
             | shasum -a 256 | awk '{print $1}')
-          echo "key=pion-qbe-rt-v3-macos-arm64-${ImageOS:-macos}-${CC_FP}-${TREE_FP}" >> "$GITHUB_OUTPUT"
-          PION_TREE_FP=$(git -C .pion rev-parse HEAD:compiler HEAD:runtime HEAD:vendor/qbe HEAD:bootstrap HEAD:scripts/build-qbe.sh \
+          echo "key=pion-qbe-rt-v4-macos-arm64-${ImageOS:-macos}-${CC_FP}-${TREE_FP}" >> "$GITHUB_OUTPUT"
+          PION_TREE_FP=$(git -C .pion rev-parse HEAD:compiler HEAD:runtime HEAD:vendor/qbe HEAD:bootstrap HEAD:scripts/build-qbe.sh HEAD:scripts/build-runtime.sh \
             | shasum -a 256 | awk '{print $1}')
-          echo "pion_tree_key=pion-tree-v1-macos-arm64-${ImageOS:-macos}-${CC_FP}-${PION_TREE_FP}" >> "$GITHUB_OUTPUT"
+          echo "pion_tree_key=pion-tree-v2-macos-arm64-${ImageOS:-macos}-${CC_FP}-${PION_TREE_FP}" >> "$GITHUB_OUTPUT"
 
       - name: Restore pion tree cache (skip bootstrap on tools-only PION_SHA bumps)
         id: pion-tree-cache
@@ -127,12 +127,7 @@ jobs:
             PID_QBE=$!
             (
               set -euo pipefail
-              cc -std=c11 -O2 -fno-asynchronous-unwind-tables -Wall -Wextra -Werror \
-                -c .pion/runtime/pion_rt.c -o "$OUT_DIR/pion_rt.o"
-              ZERO_AR_DATE=1 ar rcs "$PION_RT_LIB" "$OUT_DIR/pion_rt.o"
-              cc -std=c11 -O2 -fno-asynchronous-unwind-tables -Wall -Wextra -Werror \
-                -c .pion/runtime/pion_cli.c -o "$OUT_DIR/pion_cli.o"
-              ZERO_AR_DATE=1 ar rcs "$PION_RT_CLI_LIB" "$OUT_DIR/pion_rt.o" "$OUT_DIR/pion_cli.o"
+              sh .pion/scripts/build-runtime.sh --out-dir "$OUT_DIR" --cli
             ) &
             PID_RT=$!
             (
@@ -649,12 +644,12 @@ jobs:
           set -euo pipefail
           CC_FP=$(cc --version 2>&1 | head -n 1 | tr -cs 'A-Za-z0-9._' '-' | cut -c1-36)
           # Hash full git tree/blob SHAs directly (no regex filtering); bump keys if bootstrap/runtime cc flags below change.
-          TREE_FP=$(git -C .pion rev-parse HEAD:vendor/qbe HEAD:runtime HEAD:scripts/build-qbe.sh \
+          TREE_FP=$(git -C .pion rev-parse HEAD:vendor/qbe HEAD:runtime HEAD:scripts/build-qbe.sh HEAD:scripts/build-runtime.sh \
             | sha256sum | awk '{print $1}')
-          echo "key=pion-qbe-rt-v2-linux-x86_64-${ImageOS:-linux}-${CC_FP}-${TREE_FP}" >> "$GITHUB_OUTPUT"
-          PION_TREE_FP=$(git -C .pion rev-parse HEAD:compiler HEAD:runtime HEAD:vendor/qbe HEAD:bootstrap HEAD:scripts/build-qbe.sh \
+          echo "key=pion-qbe-rt-v3-linux-x86_64-${ImageOS:-linux}-${CC_FP}-${TREE_FP}" >> "$GITHUB_OUTPUT"
+          PION_TREE_FP=$(git -C .pion rev-parse HEAD:compiler HEAD:runtime HEAD:vendor/qbe HEAD:bootstrap HEAD:scripts/build-qbe.sh HEAD:scripts/build-runtime.sh \
             | sha256sum | awk '{print $1}')
-          echo "pion_tree_key=pion-tree-v1-linux-x86_64-${ImageOS:-linux}-${CC_FP}-${PION_TREE_FP}" >> "$GITHUB_OUTPUT"
+          echo "pion_tree_key=pion-tree-v2-linux-x86_64-${ImageOS:-linux}-${CC_FP}-${PION_TREE_FP}" >> "$GITHUB_OUTPUT"
 
       - name: Restore pion tree cache (skip bootstrap on tools-only PION_SHA bumps)
         id: pion-tree-cache
@@ -746,12 +741,7 @@ jobs:
               PID_QBE=$!
               (
                 set -euo pipefail
-                cc -std=c11 -O2 -fno-asynchronous-unwind-tables -Wall -Wextra -Werror \
-                  -c .pion/runtime/pion_rt.c -o "$OUT_DIR/pion_rt.o"
-                ar rcsD "$PION_RT_LIB" "$OUT_DIR/pion_rt.o"
-                cc -std=c11 -O2 -fno-asynchronous-unwind-tables -Wall -Wextra -Werror \
-                  -c .pion/runtime/pion_cli.c -o "$OUT_DIR/pion_cli.o"
-                ar rcsD "$PION_RT_CLI_LIB" "$OUT_DIR/pion_rt.o" "$OUT_DIR/pion_cli.o"
+                sh .pion/scripts/build-runtime.sh --out-dir "$OUT_DIR" --cli
               ) &
               PID_RT=$!
               (
