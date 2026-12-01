@@ -1,7 +1,7 @@
 // Zero-copy bridge between Pion wasm32 (`packages/host_web`) and `web/host.js` (`globalThis.__mbhost`).
 // Attaches `mb_web_*` imports onto `rt.imports.pion_rt` and routes `H.run` callbacks + browser events
 // (modifier state, keyup, async clipboard, picker, downloads, keep-awake, drag-and-drop, native views,
-// WebCodecs/WebAudio streams, terminal, streaming HTTP, WebAuthn, Pointer Lock, Gamepads, a11y, perf recording) to Wasm.
+// WebCodecs/WebAudio streams, terminal, streaming HTTP, WebSocket, WebAuthn, Pointer Lock, Gamepads, a11y, perf recording) to Wasm.
 
 const INST = 60;
 const KEYMAP = {
@@ -689,6 +689,67 @@ export function attachHostBridge(rt, perfHooks = {}) {
     } catch {}
     // (the body's reader let go now, not only once the abort reaches it)
     if (req.reader) req.reader.cancel().catch(() => {});
+  }
+
+  // Browser WebSockets (hostapi's zz_invar_ws.pion), keyed by the wire id of each open.
+  const wsSockets = new Map();
+  // Preserve a leading U+FEFF as part of the application's text.
+  const wsTextDecoder = new TextDecoder("utf-8", { ignoreBOM: true });
+  function wsPost(msg, bytes) {
+    const H = host();
+    if (H && H.post) H.post("ws", JSON.stringify(msg), bytes);
+  }
+  function wsForget(id, ws) {
+    wsSockets.delete(id);
+    ws.onopen = ws.onmessage = ws.onclose = ws.onerror = null;
+  }
+  function wsOpen(id, url, protocols) {
+    if (id <= 0 || wsSockets.has(id) || !/^wss?:\/\//i.test(url)) return -1;
+    if (typeof WebSocket === "undefined") return 0;
+    let ws;
+    try {
+      const offered = protocols ? protocols.split(",").map((p) => p.trim()) : [];
+      ws = new WebSocket(url, offered);
+    } catch {
+      return -1;
+    }
+    ws.binaryType = "arraybuffer";
+    wsSockets.set(id, ws);
+    ws.onopen = () => wsPost({ id, t: "open" });
+    ws.onmessage = ({ data }) => {
+      if (typeof data === "string") wsPost({ id, t: "text", text: data });
+      else wsPost({ id, t: "binary" }, new Uint8Array(data));
+    };
+    ws.onclose = ({ code, reason }) => {
+      wsForget(id, ws);
+      wsPost({ id, t: "close", code, reason });
+    };
+    ws.onerror = () => {
+      wsForget(id, ws);
+      wsPost({ id, t: "error", message: "WebSocket connection failed" });
+    };
+    return 1;
+  }
+  function wsSend(id, data) {
+    const ws = wsSockets.get(id);
+    if (!ws || ws.readyState !== WebSocket.OPEN) return -1;
+    try {
+      ws.send(data);
+      return 1;
+    } catch {
+      return -1;
+    }
+  }
+  function wsClose(id, code, reason) {
+    const ws = wsSockets.get(id);
+    if (!ws) return;
+    wsForget(id, ws);
+    try {
+      ws.close(code, reason);
+    } catch {
+      // Invalid close metadata still needs to release the browser connection.
+      ws.close();
+    }
   }
 
   // WebAudio PCM playback per stream id
@@ -1439,6 +1500,20 @@ export function attachHostBridge(rt, perfHooks = {}) {
     },
     mb_web_http_cancel(id) {
       httpCancel(id | 0);
+    },
+
+    // WebSocket
+    mb_web_ws_open(id, urlPtr, urlLen, protocolsPtr, protocolsLen) {
+      return wsOpen(id | 0, rt.readUtf8(urlPtr, urlLen), rt.readUtf8(protocolsPtr, protocolsLen));
+    },
+    mb_web_ws_send_bin(id, dataPtr, dataLen) {
+      return wsSend(id | 0, u8Slice(dataPtr, dataLen));
+    },
+    mb_web_ws_send_text(id, textPtr, textLen) {
+      return wsSend(id | 0, wsTextDecoder.decode(u8Slice(textPtr, textLen)));
+    },
+    mb_web_ws_close(id, code, reasonPtr, reasonLen) {
+      wsClose(id | 0, code | 0, wsTextDecoder.decode(u8Slice(reasonPtr, reasonLen)));
     },
 
     // External posts

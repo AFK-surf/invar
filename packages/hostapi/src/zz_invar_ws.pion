@@ -1,0 +1,214 @@
+// INVAR-EXT: WebSocket connections, using the outside-message queue like streaming HTTP.
+
+import "mbt_compat"
+
+///|
+/// The channel the host posts WebSocket messages on (`ui::on_message(hostapi::ws_channel, ...)`).
+pub let ws_channel : String = "ws"
+
+///|
+/// A connection opens once, then carries binary and text messages in order. Close and Failed are terminal, and may
+/// arrive before Opened if the connection never opened. Close carries the status code and reason.
+pub enum WsEvent {
+  Opened(Int)
+  Binary(Int, Bytes)
+  Text(Int, String)
+  Close(Int, Int, String)
+  Failed(Int, String)
+}
+
+///|
+pub fn WsEvent::id(self : WsEvent) -> Int {
+  match self {
+    WsEvent::Opened(id) => id
+    WsEvent::Binary(id, _) => id
+    WsEvent::Text(id, _) => id
+    WsEvent::Close(id, _, _) => id
+    WsEvent::Failed(id, _) => id
+  }
+}
+
+///|
+/// A WebSocket host receives a fresh wire id at each open and posts events using that id. Open returns 1 if it
+/// started a connection, 0 if unsupported, or -1 if refused. Send returns 1 if queued, -1 if the socket cannot send.
+pub struct WsHost {
+  pub mut open : (Int, String, String) -> Int
+  pub mut send_bin : (Int, Bytes) -> Int
+  pub mut send_text : (Int, String) -> Int
+  pub mut close : (Int, Int, String) -> Unit
+}
+
+///|
+/// The default host, without WebSocket support.
+pub fn WsHost::none() -> WsHost {
+  WsHost::{
+    open: fn(_id : Int, _url : String, _protocols : String) -> Int { 0 },
+    send_bin: fn(_id : Int, _data : Bytes) -> Int { -1 },
+    send_text: fn(_id : Int, _text : String) -> Int { -1 },
+    close: fn(_id : Int, _code : Int, _reason : String) -> Unit { () },
+  }
+}
+
+///|
+struct WsHostBox {
+  mut host : WsHost
+}
+
+///|
+let current_ws_host : WsHostBox = WsHostBox::{ host: WsHost::none() }
+
+///|
+/// Installs the WebSocket host before opening connections.
+pub fn set_ws_host(h : WsHost) -> Unit {
+  current_ws_host.host = h
+}
+
+///|
+/// Wire id -> (app id, whether Opened was delivered). Removing a wire makes its queued messages stale even if
+/// the app reuses its id before the messages are taken.
+let ws_wires : Mutex[Map[Int, (Int, Bool)]] = Mutex::new(Map::new())
+
+///|
+let ws_last_wire : AtomicInt = AtomicInt::new(0)
+
+///|
+fn ws_wire_of(m : Map[Int, (Int, Bool)], id : Int) -> Int {
+  for w in m.keys() {
+    match m.get(w) {
+      Some((app, _)) => if app == id { return w }
+      None => ()
+    }
+  }
+  0
+}
+
+///|
+/// Opens an absolute ws:// or wss:// URL under a positive app id. Pass optional subprotocols as a comma-separated
+/// string in preference order. Returns 1 if started, 0 if unsupported, or -1 if the id is in use or the open was
+/// refused. Events arrive on `ws_channel`.
+pub fn ws_open(id : Int, url : String, protocols? : String) -> Int {
+  let lower_url = mbt_compat::str_to_lower(url)
+  if id <= 0 || !(lower_url.starts_with("ws://") || lower_url.starts_with("wss://")) {
+    return -1
+  }
+  let wire = ws_wires.with_lock(fn(m : Map[Int, (Int, Bool)]) -> Int {
+    // The browser bridge carries signed 32-bit ids. Stop before a wire id could wrap and be reused.
+    if ws_wire_of(m, id) != 0 || ws_last_wire.load() == 2147483647 {
+      return 0
+    }
+    let w = ws_last_wire.fetch_add(1) + 1
+    m.set(w, (id, false))
+    w
+  })
+  if wire == 0 {
+    return -1
+  }
+  let protocols = match protocols { Some(p) => p, None => "" }
+  let got = (current_ws_host.host.open)(wire, url, protocols)
+  if got != 1 {
+    ws_wires.with_lock(fn(m : Map[Int, (Int, Bool)]) -> Unit { m.remove(wire) })
+    return if got == 0 { 0 } else { -1 }
+  }
+  1
+}
+
+///|
+/// Queues one binary message. Returns 1 if queued, -1 if the socket cannot send.
+pub fn ws_send_bin(id : Int, data : Bytes) -> Int {
+  let wire = ws_wires.with_lock(fn(m : Map[Int, (Int, Bool)]) -> Int { ws_wire_of(m, id) })
+  if wire == 0 { -1 } else { (current_ws_host.host.send_bin)(wire, data) }
+}
+
+///|
+/// Queues one text message. Returns 1 if queued, -1 if the socket cannot send.
+pub fn ws_send_text(id : Int, text : String) -> Int {
+  let wire = ws_wires.with_lock(fn(m : Map[Int, (Int, Bool)]) -> Int { ws_wire_of(m, id) })
+  if wire == 0 { -1 } else { (current_ws_host.host.send_text)(wire, text) }
+}
+
+///|
+/// Closes the connection with code 1000 and an empty reason by default. The id can be reused immediately and
+/// pending events for the old connection are discarded.
+pub fn ws_close(id : Int, code? : Int, reason? : String) -> Unit {
+  let wire = ws_wires.with_lock(fn(m : Map[Int, (Int, Bool)]) -> Int {
+    let w = ws_wire_of(m, id)
+    if w != 0 {
+      m.remove(w)
+    }
+    w
+  })
+  if wire != 0 {
+    let code = match code { Some(c) => c, None => 1000 }
+    let reason = match reason { Some(r) => r, None => "" }
+    (current_ws_host.host.close)(wire, code, reason)
+  }
+}
+
+///|
+fn ws_json_int(o : Map[String, JsonValue], key : String) -> Option[Int] {
+  match o.get(key) {
+    Some(JsonValue::JNumber(n)) if n >= 0.0 && n <= 2147483647.0 => {
+      let i = n.to_int()
+      if i.to_double() == n { Some(i) } else { None }
+    }
+    _ => None
+  }
+}
+
+///|
+/// Decodes a message on `ws_channel` and replaces its wire id with the app id. Stale or out-of-order messages are
+/// ignored. Close and Failed free the app id. The outside-message queue supplies None for an empty binary payload.
+pub fn ws_event(json : String, bytes : Option[Bytes]) -> Option[WsEvent] {
+  guard json_parse(json) is Some(JsonValue::JObject(o)) else { return None }
+  guard ws_json_int(o, "id") is Some(wire) else { return None }
+  guard o.get("t") is Some(JsonValue::JString(kind)) else { return None }
+  ws_wires.with_lock(fn(m : Map[Int, (Int, Bool)]) -> Option[WsEvent] {
+    guard m.get(wire) is Some((id, opened)) else { return None }
+    match kind {
+      "open" => {
+        guard !opened else { return None }
+        m.set(wire, (id, true))
+        Some(WsEvent::Opened(id))
+      }
+      "binary" => {
+        guard opened else { return None }
+        let data = match bytes { Some(b) => b, None => Bytes::new(0) }
+        Some(WsEvent::Binary(id, data))
+      }
+      "text" => {
+        guard opened else { return None }
+        guard o.get("text") is Some(JsonValue::JString(text)) else { return None }
+        Some(WsEvent::Text(id, text))
+      }
+      "close" => {
+        guard ws_json_int(o, "code") is Some(code) else { return None }
+        guard o.get("reason") is Some(JsonValue::JString(reason)) else { return None }
+        m.remove(wire)
+        Some(WsEvent::Close(id, code, reason))
+      }
+      "error" => {
+        guard o.get("message") is Some(JsonValue::JString(message)) else { return None }
+        m.remove(wire)
+        Some(WsEvent::Failed(id, message))
+      }
+      _ => None
+    }
+  })
+}
+
+///|
+/// Builds a host post on `ws_channel`. The event's id is the wire id; binary data is passed beside the JSON.
+pub fn ws_message(ev : WsEvent) -> (String, Bytes) {
+  let head = "{\"id\":" + ev.id().to_string() + ",\"t\":"
+  let empty = Bytes::new(0)
+  match ev {
+    WsEvent::Opened(_) => (head + "\"open\"}", empty)
+    WsEvent::Binary(_, data) => (head + "\"binary\"}", data)
+    WsEvent::Text(_, text) => (head + "\"text\",\"text\":" + json_escape_string(text) + "}", empty)
+    WsEvent::Close(_, code, reason) => (
+      head + "\"close\",\"code\":" + code.to_string() + ",\"reason\":" + json_escape_string(reason) + "}",
+      empty,
+    )
+    WsEvent::Failed(_, message) => (head + "\"error\",\"message\":" + json_escape_string(message) + "}", empty)
+  }
+}
