@@ -241,3 +241,204 @@ test "wave4c_parity 9: answered_from_outside does not mark View::comes as answer
   debug_assert(settled_y > 39.0 && settled_y < 41.0, "View::comes must settle Below to y=40, got y=\{settled_y}")
   t.dispose()
 }
+
+test "wave4c_parity 10a: view scroll_bar Signal::set attributes repaint to scroll_bar.mbt" {
+  let s = view::Scroll::new()
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.box(fn(col : view::View) {
+        let _ = col
+          .width(view::Live::Is(Some(300.0)))
+          .height(view::Live::Is(Some(160.0)))
+          .scrolls(
+            s,
+            fn(inner : view::View) {
+              for i = 0; i < 20; i = i + 1 {
+                let _ = inner.box(fn(row : view::View) {
+                  let _ = row
+                    .width(view::Live::Is(Some(300.0)))
+                    .height(view::Live::Is(Some(32.0)))
+                    .words(view::Live::Is("Item \{i}"), look=view::words_plain)
+                })
+              }
+            },
+            bar=tree_scroll_bar(),
+          )
+      })
+    },
+    w=300.0,
+    h=160.0,
+    platform=1,
+  )
+  t.frame()
+  // Drag the scrollable list on touch (platform=1) so BarState::woke / BarState::rested_at
+  // triggers scroll bar repaint without mouse hover signals masking view_due_at.
+  t.press_at(150.0, 120.0)
+  let mut saw_bar_loc = false
+  let mut last_why = ""
+  for i = 0; i < 8; i = i + 1 {
+    t.hold_move(150.0, 120.0 - 12.0 * (i + 1).to_double())
+    last_why = t.painted_why()
+    if last_why.contains("scroll_bar.mbt") {
+      saw_bar_loc = true
+      break
+    }
+  }
+  t.release(150.0, 24.0)
+  debug_assert(
+    saw_bar_loc,
+    "scroll_bar repaint must attribute loc to scroll_bar.mbt, last why: " + last_why,
+  )
+  t.dispose()
+}
+
+test "wave4c_parity 10b: view list_window Signal::set attributes repaint to list_window.mbt" {
+  let s = view::Scroll::new()
+  let keys : Array[Int] = []
+  for i = 0; i < 60; i = i + 1 {
+    keys.push(i)
+  }
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.box(fn(col : view::View) {
+        let _ = col
+          .width(view::Live::Is(Some(300.0)))
+          .height(view::Live::Is(Some(160.0)))
+          .scrolls_window(
+            s,
+            fn() { keys },
+            fn(row : view::View, k : Int) {
+              let _ = row
+                .width(view::Live::Is(Some(300.0)))
+                .height(view::Live::Is(Some(32.0)))
+                .words(view::Live::Is("Row \{k}"), look=view::words_plain)
+            },
+            est=32.0,
+          )
+      })
+    },
+    w=300.0,
+    h=160.0,
+    platform=1,
+  )
+  t.frame()
+  // Drag the virtualized list so list_window updates slot_keys/made/shown signals and repaints.
+  t.press_at(150.0, 140.0)
+  let mut saw_list_loc = false
+  let mut last_why = ""
+  for i = 0; i < 20; i = i + 1 {
+    t.hold_move(150.0, 140.0 - 10.0 * (i + 1).to_double())
+    last_why = t.painted_why()
+    if last_why.contains("list_window.mbt") {
+      saw_list_loc = true
+      break
+    }
+  }
+  t.release(150.0, -60.0)
+  debug_assert(
+    saw_list_loc,
+    "list_window repaint must attribute loc to list_window.mbt, last why: " + last_why,
+  )
+  t.dispose()
+}
+
+test "wave4c_parity 11: view_layers_focus skips lower layer without rem.first when upper layer closes" {
+  let lower_open = signals::signal(true)
+  let upper_open = signals::signal(false)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.show(fn() { lower_open.get() }, fn(d1 : view::View) {
+        // Lower overlay uses focus_returns() WITHOUT focus_opens_first() (rem.first == false),
+        // even though it contains a focusable child.
+        let _ = d1.width(view::Live::Is(Some(300.0))).height(view::Live::Is(Some(200.0))).focus_returns().modal(view::Live::Is(true))
+        let _ = d1.box(fn(b1 : view::View) {
+          let _ = b1.width(view::Live::Is(Some(80.0))).height(view::Live::Is(Some(40.0))).focusable(view::Live::Is(true))
+        })
+      })
+      root.show(fn() { upper_open.get() }, fn(d2 : view::View) {
+        let _ = d2.width(view::Live::Is(Some(200.0))).height(view::Live::Is(Some(120.0))).focus_returns().modal(view::Live::Is(true))
+        let _ = d2.box(fn(b2 : view::View) {
+          let _ = b2.width(view::Live::Is(Some(80.0))).height(view::Live::Is(Some(40.0))).focusable(view::Live::Is(true))
+        })
+      })
+    },
+    w=400.0,
+    h=300.0,
+    platform=0,
+  )
+  let tr = match view_tree() { Some(x) => x; None => { debug_assert(false, "tree"); return } }
+  t.frame()
+  debug_assert(tr.focused_now().0 is None, "lower non-opens_first overlay must start with no focus")
+  upper_open.set(true)
+  t.frame()
+  upper_open.set(false)
+  t.frame()
+  debug_assert(
+    tr.focused_now().0 is None,
+    "closing upper overlay must not steal focus into lower layer with rem.first == false",
+  )
+  t.dispose()
+}
+
+test "wave4c_parity 12: view_pointer does not hover or fire on_pointer_moved on Pointing::Finger" {
+  let hovered_touch = ref_new(0)
+  let fld_id : signals::Ref[Option[view::NodeId]] = ref_new(None)
+  let item_pointed_touch = ref_new(false)
+  let t_touch = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.box(fn(inp : view::View) {
+        fld_id.v = Some(inp.id())
+        let _ = inp.width(view::Live::Is(Some(160.0))).height(view::Live::Is(Some(40.0))).focusable(view::Live::Is(true))
+      })
+      let _ = root.box(fn(item : view::View) {
+        let _ = item
+          .width(view::Live::Is(Some(160.0)))
+          .height(view::Live::Is(Some(40.0)))
+          .focusable(view::Live::Is(true))
+          .on_pointer_moved(fn() {
+            hovered_touch.v = hovered_touch.v + 1
+            item.ask_focus()
+          })
+        item.reacts(fn() { item.pointed() }, fn(p) { item_pointed_touch.v = p })
+      })
+    },
+    w=320.0,
+    h=160.0,
+    platform=1,
+  )
+  let tr = match view_tree() { Some(x) => x; None => { debug_assert(false, "tree"); return } }
+  let inp = match fld_id.v { Some(x) => x; None => { debug_assert(false, "inp"); return } }
+  let _ = tr.focus_to(Some(inp), visible=true)
+  t_touch.frame()
+  // Move across the menu item on touch platform (Pointing::Finger): must not hover or steal focus.
+  t_touch.move_to(80.0, 60.0)
+  t_touch.frame()
+  debug_assert(hovered_touch.v == 0, "touch move_to must not trigger on_pointer_moved, got \{hovered_touch.v}")
+  debug_assert(!item_pointed_touch.v, "touch move_to must not mark item pointed()")
+  debug_assert(opt_node_is(tr.focused_now().0, inp), "touch move_to must not steal focus from focused input")
+  t_touch.dispose()
+
+  // Sanity check: mouse platform (platform=0) still fires on_pointer_moved and pointed().
+  let hovered_mouse = ref_new(0)
+  let item_pointed_mouse = ref_new(false)
+  let t_mouse = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.box(fn(item : view::View) {
+        let _ = item
+          .width(view::Live::Is(Some(160.0)))
+          .height(view::Live::Is(Some(40.0)))
+          .on_pointer_moved(fn() { hovered_mouse.v = hovered_mouse.v + 1 })
+        item.reacts(fn() { item.pointed() }, fn(p) { item_pointed_mouse.v = p })
+      })
+    },
+    w=320.0,
+    h=160.0,
+    platform=0,
+  )
+  t_mouse.frame()
+  t_mouse.move_to(80.0, 20.0)
+  t_mouse.frame()
+  debug_assert(hovered_mouse.v > 0, "mouse move_to must still fire on_pointer_moved")
+  debug_assert(item_pointed_mouse.v, "mouse move_to must still mark item pointed()")
+  t_mouse.dispose()
+}

@@ -956,7 +956,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
   // then, not every key hashed each time one is told)
   let heights_changed : Array[Int] = []
   let told : signals::Signal[Int] = signals::signal(0)
-  let tell = fn() { told.set(told.untracked() + 1) }
+  let tell = fn() { told.set(told.untracked() + 1, loc="ui/src/view/list_window.mbt:1107:21") }
   // (the same, each block's own, by its key, while it is made: what its height reads, not all of them read again as
   // one is told, n for each told)
   let tall : mbt_compat::OrderedMap[Int, signals::Signal[Option[Double]]] = mbt_compat::ordered_map_new()
@@ -1118,7 +1118,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     guard (stale_key || was != k) && v.alive() && mbt_compat::ordered_map_get_mapkey(self.tree.reused_slots, v.at) is Some(rs) else {
       answering(within=v, fn() {
         wake()
-        key.set(k)
+        key.set(k, loc="ui/src/view/list_window.mbt:1283:9")
       })
       ensure_sticky_at(v.at)
       return
@@ -1131,7 +1131,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       // INVAR-EXT: pass tree so told_reused invalidates cached reused_epoch_val
       rs.told_reused(self.tree)
       wake()
-      key.set(k)
+      key.set(k, loc="ui/src/view/list_window.mbt:1295:7")
     })
     // (its switches then, what they make or let go settled at once as well, where each is in the block as it is now)
     answering(within=v, fn() { rs.put_bools(self.tree, v.at) })
@@ -1165,7 +1165,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
         heights.remove(k)
         heights_changed.push(k)
         if mbt_compat::ordered_map_get_mapkey(tall, k) is Some(c) {
-          c.set(Option::None)
+          c.set(Option::None, loc="ui/src/view/list_window.mbt:1329:11")
         }
       }
       // (a block put by in a slot whose height is forgotten: taken out of it so a taller block cannot overflow est)
@@ -1292,7 +1292,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       let least_way = 1.0 - (1.0 - u) * (1.0 - u) * (1.0 - u)
       dmax(0.0, dmin(1.0, dmin(on_way, least_way)))
     })
-    flip_way.set(Some(w))
+    flip_way.set(Some(w), loc="ui/src/view/list_window.mbt:1459:5")
   }
   // (`flips`: what each block made at rest binds to its way, bound once a way first sets out, all of them then, by the
   // list's one watch of it, not one of each block's: by the order they were made, each let go with its block)
@@ -2740,7 +2740,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
   let end_glide_said = signals::signal(false, same=fn(a, b) { a == b })
   let end_glide_set = fn(g : Option[Notch]) {
     end_glide.v = g
-    end_glide_said.set(g is Some(_))
+    end_glide_said.set(g is Some(_), loc="ui/src/view/list_window.mbt:2923:5")
   }
   // (following its foot, as a page asks what comes at it to be followed by (Scroll::follows_now): at it; held by a
   // standing limit the reader has not moved it off (ListPlace::follow_from); or on its glide back to it, not stopped
@@ -3108,7 +3108,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
             sight_tree.sight_tellers.remove(sight_at)
           }
           if foot_room.untracked() != 0.0 {
-            foot_room.set(0.0)
+            foot_room.set(0.0, loc="ui/src/view/list_window.mbt:3294:13")
           }
           clear_section_pin()
           sec_off_cache_clear()
@@ -3302,12 +3302,12 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     let ps = pinned_sections.untracked()
     for k in shown_now {
       if !now.contains(k) && Option::Some(k) != p && !ps.contains(k) && mbt_compat::ordered_map_get_mapkey(shown, k) is Some(c) {
-        c.set(false)
+        c.set(false, loc="ui/src/view/list_window.mbt:3485:9")
       }
     }
     for k in now {
       if !shown_now.contains(k) && mbt_compat::ordered_map_get_mapkey(shown, k) is Some(c) {
-        c.set(true)
+        c.set(true, loc="ui/src/view/list_window.mbt:3490:9")
       }
     }
     shown_now.clear()
@@ -3410,7 +3410,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
         Some(p) => p.from = Option::None
         Option::None => ()
       }
-      capped.set(false)
+      capped.set(false, loc="ui/src/view/list_window.mbt:3593:7")
     }
     let vh = match s.seen.untracked() {
       Some((_, vh)) => vh
@@ -3541,16 +3541,16 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
             Option::None => ()
           }
           if mbt_compat::ordered_map_get_mapkey(shown, s0) is Some(c) {
-            c.set(true)
+            c.set(true, loc="ui/src/view/list_window.mbt:3724:13")
           }
         }
         None => ()
       }
-      pinned_key.set(pinned)
+      pinned_key.set(pinned, loc="ui/src/view/list_window.mbt:3729:7")
       match was {
         Some(old) if !shown_now.contains(old) && !pinned_sections.untracked().contains(old) =>
         if mbt_compat::ordered_map_get_mapkey(shown, old) is Some(c) {
-          c.set(false)
+          c.set(false, loc="ui/src/view/list_window.mbt:3733:13")
         }
         _ => ()
       }
@@ -3561,11 +3561,11 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     if n == 0 {
       slots_found.v = Option::None
       if !pinned_sections.untracked().is_empty() {
-        pinned_sections.set([])
+        pinned_sections.set([], loc="ui/src/view/list_window.mbt:3744:9")
       }
       if slot_keys.untracked().length() > 0 {
         keep_leaving([])
-        slot_keys.set([])
+        slot_keys.set([], loc="ui/src/view/list_window.mbt:3748:9")
       }
       return
     }
@@ -3643,7 +3643,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     let sync_pinned_sections = fn() {
       if place_at.sections is Option::None {
         if !pinned_sections.untracked().is_empty() {
-          pinned_sections.set([])
+          pinned_sections.set([], loc="ui/src/view/list_window.mbt:3826:11")
         }
         return
       }
@@ -3664,15 +3664,15 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       if next_secs != prev_secs {
         for sk in next_secs {
           if mbt_compat::ordered_map_get_mapkey(shown, sk) is Some(c) {
-            c.set(true)
+            c.set(true, loc="ui/src/view/list_window.mbt:3847:13")
           }
         }
-        pinned_sections.set(next_secs)
+        pinned_sections.set(next_secs, loc="ui/src/view/list_window.mbt:3850:9")
         let pk = pinned_key.untracked()
         for old in prev_secs {
           if !next_secs.contains(old) && !shown_now.contains(old) && Option::Some(old) != pk {
             if mbt_compat::ordered_map_get_mapkey(shown, old) is Some(c) {
-              c.set(false)
+              c.set(false, loc="ui/src/view/list_window.mbt:3855:15")
             }
           }
         }
@@ -3769,7 +3769,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     sync_pinned_sections()
     keep_leaving(with_pinned(ks))
     slots_found.v = if !has_tails && a <= b { Some((all.col, all.col.refills, a)) } else { Option::None }
-    slot_keys.set(ks)
+    slot_keys.set(ks, loc="ui/src/view/list_window.mbt:3952:5")
   }
   seen_before.v = fn(col) {
     signals::untracked(fn() {
@@ -3790,9 +3790,9 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     made_rev.v = laid_rev.v
     guard mbt_compat::arr_get(visible, 0) is Some(k) && mbt_compat::ordered_map_get_mapkey(laid_at, k) is Some(i) else {
       if all.length() == 0 {
-        made.set((mbt_compat::double_neg_inf(), mbt_compat::double_inf(), mbt_compat::double_neg_inf(), mbt_compat::double_inf()))
+        made.set((mbt_compat::double_neg_inf(), mbt_compat::double_inf(), mbt_compat::double_neg_inf(), mbt_compat::double_inf()), loc="ui/src/view/list_window.mbt:3973:9")
       } else {
-        made.set((mbt_compat::double_inf(), mbt_compat::double_neg_inf(), mbt_compat::double_inf(), mbt_compat::double_neg_inf()))
+        made.set((mbt_compat::double_inf(), mbt_compat::double_neg_inf(), mbt_compat::double_inf(), mbt_compat::double_neg_inf()), loc="ui/src/view/list_window.mbt:3975:9")
       }
       return
     }
@@ -3806,7 +3806,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       }
       j = next_j
     }
-    made.set((if i == 0 { mbt_compat::double_neg_inf() } else { all.top(i) }, all.top(i) + all.h(i), all.top(j), if j == all.length() - 1 { mbt_compat::double_inf() } else { all.top(j) + all.h(j) }))
+    made.set((if i == 0 { mbt_compat::double_neg_inf() } else { all.top(i) }, all.top(i) + all.h(i), all.top(j), if j == all.length() - 1 { mbt_compat::double_inf() } else { all.top(j) + all.h(j) }), loc="ui/src/view/list_window.mbt:3989:5")
   }
   // (which show where the column shows from `top`, `vh` tall, by where they are counted: going out from those whose
   // place is sure, `lo` to `hi` (what was seen and still shows, or the one the column is held by), up and down
@@ -4145,7 +4145,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     match w {
       Some(w) =>
       if performing {
-        room_w.set(Some(w))
+        room_w.set(Some(w), loc="ui/src/view/list_window.mbt:4332:11")
       }
       Option::None => ()
     }
@@ -4513,7 +4513,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
               }
             }
             column.start_at(hh)
-            head_tall.set(hh)
+            head_tall.set(hh, loc="ui/src/view/list_window.mbt:4697:13")
             tell()
           }
         }
@@ -4527,7 +4527,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
         Some(fv) if fv.alive() => {
           let fh = rows_slot_on(self.tree.height_in(fv.at, self.at, w), self.tree.rows_grid_now())
           s.foot_tall = fh
-          foot_h.set(fh)
+          foot_h.set(fh, loc="ui/src/view/list_window.mbt:4709:11")
         }
         _ => ()
       }
@@ -4568,7 +4568,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
         pressed_holds = true
         section_pin_top = Some(target_x)
         pin_x.v = target_x
-        foot_room.set(if !from_end && target_x <= 0.0 { 0.0 } else { dmax(0.0, target_x + vh - blocks_foot(all)) })
+        foot_room.set(if !from_end && target_x <= 0.0 { 0.0 } else { dmax(0.0, target_x + vh - blocks_foot(all)) }, loc="ui/src/view/list_window.mbt:4750:9")
       } else if !asked &&
       pin.v is Some((k, below, over, was)) &&
       !(pin_foot.v && pin_opens.v) &&
@@ -4581,12 +4581,12 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
         // (where its top is at the list's top or over it, held there with nothing under its foot: the list's top is
         // where it shows already, no room under it asked for)
         let want = all.top(i) + aoff
-        foot_room.set(if !from_end && want <= 0.0 { 0.0 } else { dmax(0.0, want + vh - blocks_foot(all)) })
+        foot_room.set(if !from_end && want <= 0.0 { 0.0 } else { dmax(0.0, want + vh - blocks_foot(all)) }, loc="ui/src/view/list_window.mbt:4763:9")
       } else if floor.v is Some((lk, e0)) {
         // (a key come at its foot: the stretch from the last that stayed as long as it was, it and what is under it and
         // the foot as they show now)
         match mbt_compat::ordered_map_get_mapkey(laid_at, lk) {
-          Some(i) if i < all.length() => foot_room.set(dmax(0.0, e0 - (blocks_foot(all) - all.top(i))))
+          Some(i) if i < all.length() => foot_room.set(dmax(0.0, e0 - (blocks_foot(all) - all.top(i))), loc="ui/src/view/list_window.mbt:4768:42")
           _ => (floor_end.v)()
         }
       }
@@ -4790,7 +4790,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
             }
           }
           if mbt_compat::ordered_map_get_mapkey(tall, k) is Some(c) {
-            c.set(Some(bh))
+            c.set(Some(bh), loc="ui/src/view/list_window.mbt:4978:13")
           }
           if first && rows_slot_on(bh, g) == rows_slot_on(est_now(), g) && k != held_key {
             told_only = true
@@ -4807,7 +4807,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
         self.tree.room_bindings_run()
       }
     }
-    capped.set(binds)
+    capped.set(binds, loc="ui/src/view/list_window.mbt:4995:5")
     if pin_ends.v {
       pin_ends.v = false
       clear_pins()
@@ -4817,7 +4817,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     !(section_pin_active.v && section_pin.v is Some((pk, _, _, _, _, _)) && mbt_compat::ordered_map_contains_mapkey(laid_at, pk)) {
       let left = dmax(0.0, top + vh - blocks_foot(places(laid.untracked())))
       if left < foot_room.untracked() {
-        foot_room.set(left)
+        foot_room.set(left, loc="ui/src/view/list_window.mbt:5005:9")
       }
     }
     // (an ask is taken only by a fill that could make what shows: one laid out where what shows could not be made in it
@@ -5607,7 +5607,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       flip_new.clear()
       flip_whole.clear()
       flip_in_clear()
-      flip_way.set(Option::None)
+      flip_way.set(Option::None, loc="ui/src/view/list_window.mbt:5815:7")
     }
   }
   let steady_left : mbt_compat::Ref[Bool] = mbt_compat::ref_new(false)
@@ -5729,7 +5729,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
           if had_settled {
             gave_back.v = false
             if settled_gone > 0.0 {
-              foot_room.set(foot_room.untracked() + settled_gone)
+              foot_room.set(foot_room.untracked() + settled_gone, loc="ui/src/view/list_window.mbt:5937:15")
             }
           } else {
             let active_ends = mbt_compat::opt_map_or(flip_way.untracked(), -1.0, fn(w) { w.ends() })
@@ -5749,7 +5749,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
             }
           }
           if gone > 0.0 {
-            foot_room.set(foot_room.untracked() + gone)
+            foot_room.set(foot_room.untracked() + gone, loc="ui/src/view/list_window.mbt:5957:13")
           }
         }
         // (what came at its end takes the room as it is measured: in the set-out, before where each rests is read)
@@ -5917,7 +5917,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
                     flip_takes.v = []
                     let left = dmax(0.0, foot_room.untracked() - came)
                     if left != foot_room.untracked() {
-                      foot_room.set(left)
+                      foot_room.set(left, loc="ui/src/view/list_window.mbt:6137:21")
                       self.tree.laid_now() |> ignore
                     }
                   } else if !fix {
@@ -5942,7 +5942,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
                   flip_new.clear()
                   flip_whole.clear()
                   flip_in_clear()
-                  flip_way.set(Option::None)
+                  flip_way.set(Option::None, loc="ui/src/view/list_window.mbt:6162:19")
                   return
                 }
               }
@@ -5963,7 +5963,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
               flip_takes.v = []
               let left = dmax(0.0, foot_room.untracked() - came)
               if left != foot_room.untracked() {
-                foot_room.set(left)
+                foot_room.set(left, loc="ui/src/view/list_window.mbt:6183:15")
                 self.tree.laid_now() |> ignore
               }
             }
@@ -5995,7 +5995,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
                 }
               }, None => break } } }
               if down > 0.001 {
-                foot_room.set(foot_room.untracked() + down)
+                foot_room.set(foot_room.untracked() + down, loc="ui/src/view/list_window.mbt:6218:15")
                 self.tree.laid_now() |> ignore
                 { let __mbt_mit_5985 = mbt_compat::ordered_map_iter_lazy(slot_views); while true { match (__mbt_mit_5985.next)() { Some((k, v)) => {
                   if v.alive() {
@@ -6049,7 +6049,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
               flip_new.clear()
               flip_whole.clear()
               flip_in_clear()
-              flip_way.set(Option::None)
+              flip_way.set(Option::None, loc="ui/src/view/list_window.mbt:6272:13")
               return
             }
             for i, k in order {
@@ -6308,7 +6308,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
                 flip_whole.clear()
                 flip_raise()
                 flip_in_clear()
-                flip_way.set(Option::None)
+                flip_way.set(Option::None, loc="ui/src/view/list_window.mbt:6639:15")
                 self.tree.sight_owe(self.tree.cause_now())
               })
             }
@@ -6487,7 +6487,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
                   1.0 - (1.0 - u) * (1.0 - u) * (1.0 - u)
                 })
               }
-              flip_way.set(Option::None)
+              flip_way.set(Option::None, loc="ui/src/view/list_window.mbt:6825:13")
             }
           }
           let __mbt_cap_9_pending_builds = pending_builds; let __mbt_cap_9_self = self; let __mbt_cap_9_set_out = set_out; let wait_old = fn(__mbt_ep0 : Bool) -> Unit { __mbt_local_View__scrolls_window_ids_wait_old_9(__mbt_cap_9_pending_builds, __mbt_cap_9_self, __mbt_cap_9_set_out, __mbt_ep0) }
@@ -6594,7 +6594,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     for g in quiet {
       gone_quiet.set(g, true)
       floor_raise()
-      foot_room.set(foot_room.untracked() + slot_tall(g))
+      foot_room.set(foot_room.untracked() + slot_tall(g), loc="ui/src/view/list_window.mbt:6938:7")
     }
     if one_move_key.v is Some((_, kks, _, _)) && kks.contains(k) {
       came_row.set(k, row)
@@ -6603,7 +6603,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     // (only at its foot, followed: held off it (the room kept for what was pressed, the press's ways ended), the room
     // stays where it shows and what comes under it takes it as it grows, nothing over it moving)
     guard r > 0.0 && mbt_compat::ordered_map_contains_mapkey(came_by_data.v, k) && signals::untracked(fn() { s.at_foot() }) else { return 0.0 }
-    foot_room.set(0.0)
+    foot_room.set(0.0, loc="ui/src/view/list_window.mbt:6947:5")
     took_room.set(k, (row, r))
     r
   }
@@ -6669,7 +6669,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       } else {
         gone_quiet.set(k, false)
       }
-      fade_rev.set(fade_rev.untracked() + 1)
+      fade_rev.set(fade_rev.untracked() + 1, loc="ui/src/view/list_window.mbt:7015:7")
     })
   }
   self.owns(fn() { (fade_off.v)() }) |> ignore
@@ -6699,7 +6699,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     let all = places(laid.untracked())
     let left = dmax(0.0, top_now(all, w) + vh - blocks_foot(all))
     if left < foot_room.untracked() {
-      foot_room.set(left)
+      foot_room.set(left, loc="ui/src/view/list_window.mbt:7045:7")
     }
   })
   let way_of = fn(k : Int, row : View, coming : Bool) -> Bool {
@@ -6750,7 +6750,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
         if !counted {
           floor_raise()
           let h = self.tree.along_now(row.at, self.tree.cause_now())
-          foot_room.set(foot_room.untracked() + h)
+          foot_room.set(foot_room.untracked() + h, loc="ui/src/view/list_window.mbt:7096:11")
         }
         return false
       }
