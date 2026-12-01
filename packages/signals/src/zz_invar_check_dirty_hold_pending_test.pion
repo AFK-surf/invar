@@ -1,0 +1,68 @@
+// Regression tests for CheckDirty::HoldPending when check_dirty encounters RECURSED_CHECK.
+
+test "check_dirty preserves PENDING on HoldPending during RECURSED_CHECK re-entrant read" {
+  let src = signal(1)
+  let c2_ref : Ref[Option[Computed[Int]]] = ref_new(None)
+  let peeked : Array[Int] = []
+  let c1 = computed(fn(_prev : Option[Int]) {
+    let v = src.get()
+    // Untracked read of downstream computed c2 while c1 is mid-update (RECURSED_CHECK set on c1).
+    match c2_ref.v {
+      Some(c2) => untracked(fn() { peeked.push(c2.get()) })
+      None => ()
+    }
+    v * 10
+  })
+  let c2 = computed(fn(_prev : Option[Int]) { c1.get() + 1 })
+
+  // Establish graph: src -> c1 -> c2 -> c3 so c2 already has its initial value before re-entrant peek.
+  let c3 = computed(fn(_prev : Option[Int]) { c2.get() + 100 })
+  debug_assert(c3.get() == 111, "initial c3 == 111, got \{c3.get()}")
+  debug_assert(c2.get() == 11, "initial c2 == 11, got \{c2.get()}")
+  c2_ref.v = Some(c2)
+
+  // Update src: propagates PENDING to c1 -> c2 -> c3.
+  // Pull c1 directly: inside c1's getter, untracked c2.get() runs check_dirty(c2) while c1 has RECURSED_CHECK.
+  // Without HoldPending, check_dirty clears PENDING on c2, so shallow_propagate after c1 finishes skips c2,
+  // leaving c2 stale at 11 instead of 21!
+  src.set(2)
+  let v1 = c1.get()
+  debug_assert(v1 == 20, "c1 must recompute to 20, got \{v1}")
+  let v2 = c2.get()
+  let v3 = c3.get()
+  debug_assert(v2 == 21, "c2 must recompute to 21 after upstream c1 changes, got \{v2}")
+  debug_assert(v3 == 121, "c3 must recompute to 121 after upstream c1 changes, got \{v3}")
+  debug_assert(peeked.length() >= 1 && peeked[0] == 11, "re-entrant peek saw previous value 11")
+}
+
+test "Watch::changed_now preserves PENDING when dependency is in RECURSED_CHECK" {
+  let src = signal(1)
+  let w_ref : Ref[Option[Watch]] = ref_new(None)
+  let mid_changed = ref_new(false)
+  let c1 = computed(fn(_prev : Option[Int]) {
+    let v = src.get()
+    match w_ref.v {
+      Some(w) => mid_changed.v = w.changed_now()
+      None => ()
+    }
+    v * 2
+  })
+  let c2 = computed(fn(_prev : Option[Int]) { c1.get() + 5 })
+  let told = ref_new(0)
+  let w = watch(fn() { told.v = told.v + 1 })
+  w_ref.v = Some(w)
+  let v0 = w.read(fn() { c2.get() })
+  debug_assert(v0 == 7, "initial watch read == 7, got \{v0}")
+
+  batch(fn() {
+    src.set(3)
+    // Pull c1 inside batch while w is PENDING; inside c1's getter, w.changed_now() hits RECURSED_CHECK.
+    // w must NOT reset its flags to WATCHING on HoldPending, so once c1 finishes changing, shallow_propagate notifies w.
+    let _ = c1.get()
+  })
+  debug_assert(!mid_changed.v, "mid-update changed_now returns false on HoldPending")
+  debug_assert(told.v == 1, "watch must still be notified once c1 finishes changing, got told=\{told.v}")
+  let v1 = w.read(fn() { c2.get() })
+  debug_assert(v1 == 11, "updated watch read == 11, got \{v1}")
+  w.stop()
+}

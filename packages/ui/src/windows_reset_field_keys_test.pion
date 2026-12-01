@@ -261,15 +261,19 @@ test "leaves_typing modal panel handles Escape via on_key before global Keymap w
   t.frame()
   dialog_open.set(true)
   t.frame()
-  // Typing and Backspace still reach the underlying focused Field under leaves_typing.
+  // Text typing still reaches the underlying focused Field under leaves_typing,
+  // while non-text keys (Enter/Backspace) do not leak to the Field while the modal is open.
   t.type_text("!")
   debug_assert(fld.text() == "hi!", "leaves_typing must keep text input in focused Field, got \{fld.text()}")
   t.key(key_code_backspace)
-  debug_assert(fld.text() == "hi", "leaves_typing must keep Backspace in focused Field, got \{fld.text()}")
+  debug_assert(fld.text() == "hi!", "leaves_typing must not leak non-text key to Field while modal is open, got \{fld.text()}")
   // Escape reaches the modal panel's on_key before global Keymap and closes the panel.
   t.key(key_escape)
   t.frame()
   debug_assert(panel_esc.v == 1 && global_esc.v == 0 && !dialog_open.untracked(),
     "modal leaves_typing panel on_key must handle Escape before global Keymap: panel=\{panel_esc.v} global=\{global_esc.v}")
+  // Once the modal closes, Backspace reaches the focused Field again.
+  t.key(key_code_backspace)
+  debug_assert(fld.text() == "hi", "Backspace must reach focused Field after modal closes, got \{fld.text()}")
   t.dispose()
 }

@@ -527,16 +527,26 @@ fn unwind_check_frames(depth : Int) -> Unit {
   }
 }
 
-fn abort_check_dirty(depth : Int, start_sub : Int, start_sub_gen : Int) -> Bool {
-  unwind_check_frames(depth)
-  // Fail-open when start_sub is still alive (graph mutated mid-check); return false if start_sub itself was disposed.
-  start_sub >= 0 && g.nodes[start_sub].alive && g.nodes[start_sub].gen == start_sub_gen &&
-    (g.nodes[start_sub].flags & flag_dispose_after_update) == 0 && g.nodes[start_sub].flags != 0
+enum CheckDirty {
+  Clean
+  Dirty
+  HoldPending
 }
 
-fn check_dirty(start : Int, start_sub : Int) -> Bool {
+fn abort_check_dirty(depth : Int, start_sub : Int, start_sub_gen : Int) -> CheckDirty {
+  unwind_check_frames(depth)
+  // Fail-open when start_sub is still alive (graph mutated mid-check); return Clean if start_sub itself was disposed.
+  if start_sub >= 0 && g.nodes[start_sub].alive && g.nodes[start_sub].gen == start_sub_gen &&
+    (g.nodes[start_sub].flags & flag_dispose_after_update) == 0 && g.nodes[start_sub].flags != 0 {
+    CheckDirty::Dirty
+  } else {
+    CheckDirty::Clean
+  }
+}
+
+fn check_dirty(start : Int, start_sub : Int) -> CheckDirty {
   if start < 0 || start_sub < 0 || !g.links[start].alive || !g.nodes[start_sub].alive {
-    return false
+    return CheckDirty::Clean
   }
   let start_sub_gen = g.nodes[start_sub].gen
   let mut link_id = start
@@ -545,6 +555,7 @@ fn check_dirty(start : Int, start_sub : Int) -> Bool {
   let mut sub_gen = start_sub_gen
   let mut check_depth = 0
   let mut dirty = false
+  let mut recursed = false
   while true {
     if link_id < 0 || !g.links[link_id].alive || g.links[link_id].gen != link_gen ||
       sub < 0 || !g.nodes[sub].alive || g.nodes[sub].gen != sub_gen || g.links[link_id].sub != sub {
@@ -582,6 +593,11 @@ fn check_dirty(start : Int, start_sub : Int) -> Bool {
       } else {
         g.nodes[dep].flags = flags & bit_not(flag_pending)
       }
+    } else if (flags & (flag_mutable | flag_recursed_check)) == (flag_mutable | flag_recursed_check) {
+      // A dependency is mid-update on the call stack (e.g. an untracked read of a downstream computed from inside an
+      // upstream computed's getter). Do not clear PENDING on `sub` or its ancestors: once that dependency finishes
+      // and changes, shallow_propagate needs PENDING still set on its subscribers to mark them DIRTY.
+      recursed = true
     }
     if !dirty {
       if !g.links[link_id].alive || g.links[link_id].gen != link_gen {
@@ -599,7 +615,7 @@ fn check_dirty(start : Int, start_sub : Int) -> Bool {
       check_depth -= 1
       let (pl, pl_gen, psub, psub_gen) = match g.check_frames.pop() {
         Some(f) => f
-        None => return false
+        None => return CheckDirty::Clean
       }
       if dirty {
         let subs = if sub >= 0 && g.nodes[sub].alive && g.nodes[sub].gen == sub_gen { g.nodes[sub].subs } else { -1 }
@@ -620,7 +636,7 @@ fn check_dirty(start : Int, start_sub : Int) -> Bool {
           continue
         }
         dirty = false
-      } else if sub >= 0 && g.nodes[sub].alive && g.nodes[sub].gen == sub_gen {
+      } else if !recursed && sub >= 0 && g.nodes[sub].alive && g.nodes[sub].gen == sub_gen {
         g.nodes[sub].flags = g.nodes[sub].flags & bit_not(flag_pending)
       }
       if pl < 0 || !g.links[pl].alive || g.links[pl].gen != pl_gen ||
@@ -642,9 +658,15 @@ fn check_dirty(start : Int, start_sub : Int) -> Bool {
     if to_top {
       continue
     }
-    return dirty && sub >= 0 && g.nodes[sub].alive && g.nodes[sub].gen == start_sub_gen && g.nodes[sub].flags != 0
+    if dirty && sub >= 0 && g.nodes[sub].alive && g.nodes[sub].gen == start_sub_gen && g.nodes[sub].flags != 0 {
+      return CheckDirty::Dirty
+    } else if recursed {
+      return CheckDirty::HoldPending
+    } else {
+      return CheckDirty::Clean
+    }
   }
-  false
+  CheckDirty::Clean
 }
 
 fn shallow_propagate(start : Int) -> Unit {

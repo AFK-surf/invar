@@ -1,0 +1,193 @@
+// Regression tests for Wave 4C semantic parity fixes (items 1-7 in packages/ui).
+
+import "signals"
+import "view"
+
+test "wave4c_parity 1a: Tester::room_faults checks old views only without hijacking tree_room_faults" {
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.box(fn(clip : view::View) {
+        let _ = clip.width(view::Live::Is(Some(20.0))).height(view::Live::Is(Some(20.0)))
+        let _ = clip.clips(view::Live::Is(true)).bounds_input(view::Live::Is(true))
+        let _ = clip.box(fn(b : view::View) {
+          let _ = b.width(view::Live::Is(Some(20.0))).height(view::Live::Is(Some(20.0)))
+          let _ = b.on_press(fn() { () })
+          let _ = b.says(view::Live::Is(Some(view::said(view::Role::Button, label="TinyTreeBtn"))))
+        })
+      })
+    },
+    w=400.0,
+    h=200.0,
+    platform=0,
+  )
+  debug_assert(t.room_faults().length() == 0, "room_faults must check old views only (0 for pure tree)")
+  debug_assert(t.tree_room_faults().length() == 1, "tree_room_faults must catch the 20x20 tree button")
+  t.dispose()
+}
+
+test "wave4c_parity 2: key_in uses focus_allowed so Enter does not submit Field under leaves_typing modal" {
+  let open = signals::signal(false)
+  let fld = Field::new()
+  let submitted : Array[String] = []
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.box(fn(page : view::View) {
+        let _ = page.width(view::Live::Is(Some(360.0))).height(view::Live::Is(Some(200.0)))
+        let _ = field(page, fld, label="Composer", enter_sends=true, submitted=fn(s) { submitted.push(s) })
+      })
+      root.show(fn() { open.get() }, fn(l : view::View) {
+        let _ = l
+          .over(view::Live::Is(true))
+          .stacked(view::Live::Is(5))
+          .modal(view::Live::Is(true))
+          .presses(view::Live::Is(true))
+          .leaves_typing()
+        let _ = l.box(fn(x : view::View) {
+          let _ = x.width(view::Live::Is(Some(80.0))).height(view::Live::Is(Some(40.0)))
+        })
+      })
+    },
+    w=360.0,
+    h=200.0,
+    platform=0,
+  )
+  fld.focus()
+  t.frame()
+  open.set(true)
+  t.frame()
+  t.type_text("ab")
+  t.frame()
+  t.key(key_enter)
+  t.frame()
+  debug_assert(fld.text() == "ab" && submitted.length() == 0, "Enter must not submit Field under leaves_typing modal")
+  open.set(false)
+  t.frame()
+  t.key(key_enter)
+  t.frame()
+  debug_assert(submitted.length() == 1 && submitted[0] == "ab", "Enter submits Field once leaves_typing modal closes")
+  t.dispose()
+}
+
+test "wave4c_parity 4: Ctx::bar_moved attributes scroll bar motion to scroll_bar.mbt" {
+  let list_id = ref_new(-1)
+  let t = Tester::new(
+    fn(c : Ctx) {
+      let idx = c.list("sb_loc", 20, 40.0, fn(i : Int) {
+        let _ = c.text("Row \{i}")
+      })
+      list_id.v = c.nodes[idx].id
+    },
+    w=300.0,
+    h=160.0,
+    platform=0,
+  )
+  // Trigger bar_moved on the list's scroll bar and verify bars_hand signal write carries scroll_bar.mbt loc.
+  let c = g()
+  debug_assert(list_id.v >= 0, "expected list registered in c.lists")
+  let bar_wake_loc = ref_new("")
+  let w = signals::watch(fn() {
+    bar_wake_loc.v = signals::setting_at().unwrap_or("")
+  })
+  let _ = w.read(fn() { c.bar_hand(list_id.v) })
+  match c.lists.get(list_id.v) {
+    Some(st) => {
+      st.bar.near = !st.bar.near
+      c.bar_moved(list_id.v)
+    }
+    None => debug_assert(false, "list missing")
+  }
+  w.stop()
+  debug_assert(
+    bar_wake_loc.v.contains("scroll_bar.mbt"),
+    "bar_moved must attribute bars_hand signal write to scroll_bar.mbt, got: " + bar_wake_loc.v,
+  )
+  t.dispose()
+}
+
+test "wave4c_parity 5_6: view_focus_lost does not sync_ime early or resurrect lost focus into next modal" {
+  let fld = Field::new(text="hi")
+  let btn_can_focus = signals::signal(true)
+  let open = signals::signal(false)
+  let btn_id : signals::Ref[Option[view::NodeId]] = ref_new(None)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = field(root, fld, max_lines=1, label="F")
+      let _ = root.box(fn(b : view::View) {
+        btn_id.v = Some(b.id())
+        let _ = b
+          .width(view::Live::Is(Some(80.0)))
+          .height(view::Live::Is(Some(44.0)))
+          .focusable(view::Live::By(fn() { btn_can_focus.get() }))
+          .says(view::Live::Is(Some(view::said(view::Role::Button, label="TempBtn"))))
+      })
+      root.show(fn() { open.get() }, fn(p : view::View) {
+        let _ = p
+          .over(view::Live::Is(true))
+          .width(view::Live::Is(Some(200.0)))
+          .height(view::Live::Is(Some(100.0)))
+          .modal(view::Live::Is(true))
+          .focus_opens_first()
+        let _ = p.box(fn(v : view::View) {
+          let _ = v.width(view::Live::Is(Some(80.0))).height(view::Live::Is(Some(44.0))).focusable(view::Live::Is(true))
+        })
+      })
+    },
+    w=360.0,
+    h=200.0,
+    platform=0,
+  )
+  // Item 5: when a modal opens over a focused Field, view_focus_lost clears focus without calling sync_ime() prematurely.
+  t.click(view::Role::TextField, label="F")
+  t.frame()
+  debug_assert(fld.focused() && t.fake.ime_active, "field focused with ime active")
+  open.set(true)
+  debug_assert(!fld.focused(), "view_focus_lost clears field focus when modal opens")
+  debug_assert(t.fake.ime_active, "view_focus_lost must not prematurely call sync_ime()")
+  t.frame()
+  debug_assert(!t.fake.ime_active, "frame syncs ime off after focus loss")
+  open.set(false)
+  t.frame()
+
+  // Item 6: after a node loses focus via view_focus_lost (e.g. becomes unfocusable) before a modal opens,
+  // re-enabling it and closing the modal must NOT resurrect the lost focus via last_focus_lost.
+  match (view_tree(), btn_id.v) {
+    (Some(tr), Some(bid)) => {
+      let _ = tr.focus_to(Some(bid))
+      t.frame()
+      debug_assert(same_focus(tr.focused_now().0, Some(bid)), "TempBtn focused")
+      btn_can_focus.set(false)
+      t.frame()
+      debug_assert(tr.focused_now().0 is None, "TempBtn lost focus when unfocusable")
+      // Re-enable TempBtn and open modal in the very next frame (within old frame_serial - 1 window).
+      btn_can_focus.set(true)
+      open.set(true)
+      t.frame()
+      open.set(false)
+      t.frame()
+      debug_assert(tr.focused_now().0 is None, "closing modal must not resurrect previously lost focus via last_focus_lost")
+    }
+    _ => debug_assert(false, "tree and TempBtn must exist")
+  }
+  t.dispose()
+}
+
+test "wave4c_parity 7: Tester::words_over_now inside each_frame does not recurse infinitely" {
+  let calls = ref_new(0)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.box(fn(b : view::View) {
+        let _ = b.words(view::Live::Is("Hello"), look=view::words_plain)
+      })
+    },
+    w=320.0,
+    h=160.0,
+    platform=0,
+  )
+  t.each_frame(Some(fn() {
+    calls.v = calls.v + 1
+    let _ = t.words_over_now()
+  }))
+  t.frame()
+  debug_assert(calls.v == 1, "words_over_now inside each_frame must run once without recursion, got \{calls.v}")
+  t.dispose()
+}

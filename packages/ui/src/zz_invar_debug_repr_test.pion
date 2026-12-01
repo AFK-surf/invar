@@ -264,7 +264,7 @@ test "Tester::audit emits tree room and apart faults exactly once without duplic
   }
   debug_assert(has_room && has_apart, "expected both room: and apart: faults, got \{tr.length()}")
   let rf = t.room_faults()
-  debug_assert(rf.length() == tr.length(), "standalone room_faults still delegates to tree_room_faults")
+  debug_assert(rf.length() == 0, "standalone room_faults checks old views only (0 for pure tree), got \{rf.length()}")
   let audited = t.audit()
   let mut room_or_apart_count = 0
   for f in audited {

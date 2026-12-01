@@ -804,7 +804,7 @@ fn run_effect(e : Int) -> Unit {
       return
     }
     let dirty = (flags & flag_dirty) != 0 ||
-      ((flags & flag_pending) != 0 && g.nodes[e].deps >= 0 && check_dirty(g.nodes[e].deps, e))
+      ((flags & flag_pending) != 0 && g.nodes[e].deps >= 0 && check_dirty(g.nodes[e].deps, e) is CheckDirty::Dirty)
     if !g.nodes[e].alive || g.nodes[e].gen != e_gen || o.gone || g.nodes[e].watch_id != wid {
       return
     }
@@ -825,7 +825,7 @@ fn run_effect(e : Int) -> Unit {
     }
     return
   }
-  let dirty = (flags & flag_dirty) != 0 || ((flags & flag_pending) != 0 && g.nodes[e].deps >= 0 && check_dirty(g.nodes[e].deps, e))
+  let dirty = (flags & flag_dirty) != 0 || ((flags & flag_pending) != 0 && g.nodes[e].deps >= 0 && check_dirty(g.nodes[e].deps, e) is CheckDirty::Dirty)
   if !g.nodes[e].alive || g.nodes[e].gen != e_gen || g.nodes[e].flags == 0 {
     return
   }
@@ -1005,13 +1005,17 @@ pub fn Computed::get[T](self : Computed[T]) -> T {
   let stale = if (flags & flag_dirty) != 0 {
     true
   } else if (flags & flag_pending) != 0 {
-    if check_dirty(g.nodes[node_id].deps, node_id) {
-      true
-    } else if state.node_id != node_id || !g.nodes[node_id].alive || g.nodes[node_id].gen != node_gen {
-      true
-    } else {
-      g.nodes[node_id].flags = g.nodes[node_id].flags & bit_not(flag_pending)
-      false
+    match check_dirty(g.nodes[node_id].deps, node_id) {
+      CheckDirty::Dirty => true
+      CheckDirty::HoldPending =>
+        state.node_id != node_id || !g.nodes[node_id].alive || g.nodes[node_id].gen != node_gen
+      CheckDirty::Clean =>
+        if state.node_id != node_id || !g.nodes[node_id].alive || g.nodes[node_id].gen != node_gen {
+          true
+        } else {
+          g.nodes[node_id].flags = g.nodes[node_id].flags & bit_not(flag_pending)
+          false
+        }
     }
   } else {
     false
@@ -1623,7 +1627,7 @@ pub fn Watch::read[T](self : Watch, f : () -> T) -> T {
   }
   if (g.nodes[e].flags & (flag_dirty | flag_pending)) != 0 {
     let dirty = (g.nodes[e].flags & flag_dirty) != 0 ||
-      (g.nodes[e].deps >= 0 && check_dirty(g.nodes[e].deps, e))
+      (g.nodes[e].deps >= 0 && check_dirty(g.nodes[e].deps, e) is CheckDirty::Dirty)
     if !watch_alive(self) || own.gone {
       return v
     }
@@ -1699,14 +1703,14 @@ pub fn Watch::changed_now(self : Watch) -> Bool {
   if (flags & flag_pending) == 0 {
     return false
   }
-  let dirty = if g.nodes[e].deps >= 0 { check_dirty(g.nodes[e].deps, e) } else { false }
+  let res = if g.nodes[e].deps >= 0 { check_dirty(g.nodes[e].deps, e) } else { CheckDirty::Clean }
   if !watch_alive(self) || own.gone {
     return true
   }
-  if !dirty {
+  if res is CheckDirty::Clean {
     g.nodes[e].flags = flag_watching
   }
-  dirty
+  res is CheckDirty::Dirty
 }
 
 pub fn Watch::on_marked(self : Watch, f : () -> Unit) -> Unit {

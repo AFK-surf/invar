@@ -723,7 +723,7 @@ test "field_prod 02: trim preserves requested line height without spurious botto
   debug_assert(extra_norm > extra_trim, "px=true trim=false pads odd missing pixels beyond trim=true (\{extra_norm} > \{extra_trim})")
 }
 
-test "field_prod 03: words=true uses runs path with face_text" {
+test "field_prod 03: words=true shapes with faces_style(true, 0) without stray face_text bit" {
   let fld = Field::new(text="Typography")
   let t = Tester::tree(
     fn(root : view::View) {
@@ -732,8 +732,7 @@ test "field_prod 03: words=true uses runs path with face_text" {
     w=400.0,
     h=300.0,
   )
-  let want_face_bits = (hostapi::face_text & 15) << 8
-  debug_assert((t.fake.last_shape_style & (15 << 8)) == want_face_bits, "words=true shapes runs with face_text")
+  debug_assert(t.fake.last_shape_style == faces_style(true, 0), "words=true shapes with faces_style(true, 0), got \{t.fake.last_shape_style}")
   t.dispose()
 }
 

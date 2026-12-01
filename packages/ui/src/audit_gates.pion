@@ -416,6 +416,9 @@ pub fn Tester::ui_craft_audit(self : Tester) -> Array[String] {
   for f in self.room_faults() {
     out.push(f)
   }
+  for f in self.tree_room_faults() {
+    out.push(f)
+  }
   for f in self.scroll_faults() {
     out.push(f)
   }

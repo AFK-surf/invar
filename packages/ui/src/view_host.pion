@@ -9173,15 +9173,7 @@ fn view_layers_focus(t : view::Tree, gone : Array[view::NodeId], opened : Array[
   if opened.is_empty() {
     return
   }
-  let mut had = if c.focus != 0 {
-    c.focus
-  } else if last_focus_lost.v.0 != 0 && last_focus_lost.v.1 >= frame_serial.v - 1 {
-    let saved = last_focus_lost.v.0
-    last_focus_lost.v = (0, -1)
-    saved
-  } else {
-    0
-  }
+  let mut had = c.focus
   let mut had_in = layer_focus_holding(t, had)
   for o in opened {
     let (layer, to) = o
@@ -9247,11 +9239,8 @@ fn view_layers_focus(t : view::Tree, gone : Array[view::NodeId], opened : Array[
 ///|
 /// The focus on node `n` of the window's tree let go of at a cause (Tree::on_focus_lost: let go, leaving, taking no
 /// press or no focus, under a modal layer): none's from then, what of the old views reads it told then.
-let last_focus_lost : mbt_compat::Ref[(Int, Int)] = mbt_compat::ref_new((0, -1))
-
 fn view_focus_lost(n : view::NodeId) -> Unit {
   let c = g()
-  last_focus_lost.v = (tree_said_id(n), frame_serial.v)
   match tree_said_of.get(n) {
     Option::Some(k) if c.focus == k => {
       if tree_fields.contains(n) {
@@ -9266,7 +9255,6 @@ fn view_focus_lost(n : view::NodeId) -> Unit {
       c.focus_returned = false
       // (what of the old views reads it told in the same change, in a build too: Ctx::focus_moved's)
       hand_focus_said(c)
-      c.sync_ime()
       h_frame_owed()
     }
     _ => ()

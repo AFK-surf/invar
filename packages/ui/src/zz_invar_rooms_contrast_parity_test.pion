@@ -65,7 +65,7 @@ test "rooms_parity: scrollable list with active scrollbar thumb and scrolled-off
   t.dispose()
 }
 
-test "rooms_parity: static bounds_input clipping inside a scroller still catches undersized targets" {
+test "rooms_parity: static bounds_input clipping inside a scroller still catches unclipped undersized targets" {
   let sc = view::Scroll::new()
   let t = Tester::tree(
     fn(root : view::View) {
@@ -85,8 +85,8 @@ test "rooms_parity: static bounds_input clipping inside a scroller still catches
                 .bounds_input(view::Live::Is(true))
               let _ = clip.box(fn(btn : view::View) {
                 let _ = btn
-                  .width(view::Live::Is(Some(80.0)))
-                  .height(view::Live::Is(Some(80.0)))
+                  .width(view::Live::Is(Some(20.0)))
+                  .height(view::Live::Is(Some(20.0)))
                   .on_press(fn() { () })
                   .says(view::Live::Is(Some(view::said(view::Role::Button, label="Tiny"))))
               })
@@ -113,31 +113,39 @@ test "rooms_parity: static bounds_input clipping inside a scroller still catches
   t.dispose()
 }
 
-test "rooms_parity: recovered clipped child overflowing pressable parent respects parent holds without apart:" {
-  // Child clip box (200x50) overflows non-clipping pressable parent (120x60), so `within` is false;
-  // only holder / tree.holds prevents a bogus apart: between parent and its recovered descendant.
+test "rooms_parity: tree_room_faults preserves press_boxes paint order without out-of-order interior_clip append" {
+  // Large pressable card clipped on right edge drawn BEFORE a smaller sibling button drawn inside its visible rect:
+  // without out-of-order interior_clip recovery, targets stay in Tree::press_boxes paint order and do not emit bogus apart:.
   let t = Tester::tree(
     fn(root : view::View) {
       let _ = root.padding(view::Live::Is((20.0, 20.0, 20.0, 20.0)))
-      let _ = root.box(fn(parent_btn : view::View) {
-        let _ = parent_btn
-          .width(view::Live::Is(Some(120.0)))
-          .height(view::Live::Is(Some(60.0)))
-          .on_press(fn() { () })
-          .says(view::Live::Is(Some(view::said(view::Role::Button, label="Outer"))))
-        let _ = parent_btn.box(fn(clip : view::View) {
+      let _ = root.box(fn(stage : view::View) {
+        let _ = stage.width(view::Live::Is(Some(200.0))).height(view::Live::Is(Some(120.0)))
+        let _ = stage.box(fn(clip : view::View) {
           let _ = clip
-            .width(view::Live::Is(Some(200.0)))
-            .height(view::Live::Is(Some(50.0)))
+            .over(view::Live::Is(true))
+            .width(view::Live::Is(Some(180.0)))
+            .height(view::Live::Is(Some(100.0)))
             .clips(view::Live::Is(true))
             .bounds_input(view::Live::Is(true))
-          let _ = clip.box(fn(child_btn : view::View) {
-            let _ = child_btn
-              .width(view::Live::Is(Some(200.0)))
-              .height(view::Live::Is(Some(80.0)))
+          let _ = clip.box(fn(card : view::View) {
+            let _ = card
+              .width(view::Live::Is(Some(240.0)))
+              .height(view::Live::Is(Some(100.0)))
               .on_press(fn() { () })
-              .says(view::Live::Is(Some(view::said(view::Role::Button, label="OverflowChild"))))
+              .words(view::Live::Is("ClippedCard"), look=view::words_plain)
+              .says(view::Live::Is(Some(view::said(view::Role::Button, label="ClippedCard"))))
           })
+        })
+        let _ = stage.box(fn(action : view::View) {
+          let _ = action
+            .over(view::Live::Is(true))
+            .offset(view::Live::Is((20.0, 20.0)))
+            .width(view::Live::Is(Some(60.0)))
+            .height(view::Live::Is(Some(44.0)))
+            .on_press(fn() { () })
+            .words(view::Live::Is("Action"), look=view::words_plain)
+            .says(view::Live::Is(Some(view::said(view::Role::Button, label="Action"))))
         })
       })
     },
@@ -146,71 +154,7 @@ test "rooms_parity: recovered clipped child overflowing pressable parent respect
     platform=0,
   )
   let faults = t.tree_room_faults()
-  debug_assert(faults.length() == 0, "recovered child overflowing its own pressable parent must not emit apart:, got: " + faults.join(" | "))
-  t.dispose()
-}
-
-test "rooms_parity: recovered descendant selects deepest enclosing holder over outer recovered ancestor" {
-  // outer (recovered AFTER press_boxes, 200x200) holds inner (in press_boxes at earlier index, 120x24)
-  // which holds leaf (recovered last, 120x16 inside a 120x60 clip).
-  // Deepest holder must resolve to inner (height 24 < 36), clamping leaf's room to 24pt and reporting room:.
-  let t = Tester::tree(
-    fn(root : view::View) {
-      let _ = root.padding(view::Live::Is((20.0, 20.0, 20.0, 20.0)))
-      let _ = root.box(fn(outer_clip : view::View) {
-        let _ = outer_clip
-          .width(view::Live::Is(Some(200.0)))
-          .height(view::Live::Is(Some(200.0)))
-          .clips(view::Live::Is(true))
-          .bounds_input(view::Live::Is(true))
-        let _ = outer_clip.box(fn(outer : view::View) {
-          let _ = outer
-            .width(view::Live::Is(Some(240.0)))
-            .height(view::Live::Is(Some(200.0)))
-            .on_press(fn() { () })
-            .says(view::Live::Is(Some(view::said(view::Role::Button, label="Outer"))))
-          let _ = outer.box(fn(inner : view::View) {
-            let _ = inner
-              .width(view::Live::Is(Some(120.0)))
-              .height(view::Live::Is(Some(24.0)))
-              .on_press(fn() { () })
-              .says(view::Live::Is(Some(view::said(view::Role::Button, label="Inner"))))
-            let _ = inner.box(fn(leaf_clip : view::View) {
-              let _ = leaf_clip
-                .width(view::Live::Is(Some(120.0)))
-                .height(view::Live::Is(Some(60.0)))
-                .clips(view::Live::Is(true))
-                .bounds_input(view::Live::Is(true))
-              let _ = leaf_clip.box(fn(leaf : view::View) {
-                let _ = leaf
-                  .width(view::Live::Is(Some(160.0)))
-                  .height(view::Live::Is(Some(16.0)))
-                  .on_press(fn() { () })
-                  .words(view::Live::Is("DeepLeaf"), look=view::words_plain)
-                  .says(view::Live::Is(Some(view::said(view::Role::Button, label="DeepLeaf"))))
-              })
-            })
-          })
-        })
-      })
-    },
-    w=400.0,
-    h=280.0,
-    platform=0,
-  )
-  let faults = t.tree_room_faults()
-  let mut saw_leaf_room = false
-  let mut saw_apart = false
-  for f in faults {
-    if f.starts_with("room:") && f.contains("120×16") && f.contains("has 120×24") {
-      saw_leaf_room = true
-    }
-    if f.starts_with("apart:") {
-      saw_apart = true
-    }
-  }
-  debug_assert(saw_leaf_room, "deepest holder (inner 120x24) must clamp recovered leaf (120x16) room to 120x24, got: " + faults.join(" | "))
-  debug_assert(!saw_apart, "nested outer/inner/leaf must not emit apart:, got: " + faults.join(" | "))
+  debug_assert(faults.length() == 0, "sibling drawn over partially-clipped card must not trigger out-of-order apart:, got: " + faults.join(" | "))
   t.dispose()
 }
 

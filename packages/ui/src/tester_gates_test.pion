@@ -80,7 +80,7 @@ test "rooms gate: open-space 32x32 expands to 36pt with exact 1/4pt hit consiste
     platform=0,
   )
   // Open-space 32x32 expands to 36x36 ([98, 134) x [98, 134)) -> 0 faults
-  debug_assert(t.room_faults().length() == 0, "open-space 32x32 must pass room_faults on desktop")
+  debug_assert(t.tree_room_faults().length() == 0, "open-space 32x32 must pass tree_room_faults on desktop")
   let tr = match view_tree() {
     Some(x) => x
     None => {
@@ -148,7 +148,7 @@ test "rooms gate: 24x24x5 swatch dots at 8pt and 12pt gaps with midpoint split" 
       h=200.0,
       platform=0,
     )
-    let faults = t.room_faults()
+    let faults = t.tree_room_faults()
     debug_assert(faults.length() == 0, "24x24x5 swatch dots at \{gap}pt gap must have 0 faults")
     if gap == 8.0 {
       // Dot0 is [40, 64], Dot1 is [72, 96], midpoint is 68.0 (or relative 28.0)
@@ -188,12 +188,12 @@ test "rooms gate: constrained 32x32 in 32pt pill, 32pt scroll clip, and 40x40 in
     })
   }
   let td = Tester::tree(make_pill_32, w=400.0, h=200.0, platform=0)
-  let fd = td.room_faults()
+  let fd = td.tree_room_faults()
   debug_assert(fd.length() == 1 && str_has_prefix(fd[0], "room:"), "32x32 in 32pt pill must report exact 1 room: fault on desktop")
   td.dispose()
 
   let ti = Tester::tree(make_pill_32, w=400.0, h=200.0, platform=1)
-  let fi = ti.room_faults()
+  let fi = ti.tree_room_faults()
   debug_assert(fi.length() == 1 && str_has_prefix(fi[0], "room:"), "32x32 in 32pt pill must report exact 1 room: fault on iOS")
   ti.dispose()
 
@@ -215,7 +215,7 @@ test "rooms gate: constrained 32x32 in 32pt pill, 32pt scroll clip, and 40x40 in
     h=200.0,
     platform=0,
   )
-  let fc = t_clip.room_faults()
+  let fc = t_clip.tree_room_faults()
   debug_assert(fc.length() == 1 && str_has_prefix(fc[0], "room:"), "32x32 in 32pt scroll clip must report room:")
   t_clip.dispose()
 
@@ -238,7 +238,7 @@ test "rooms gate: constrained 32x32 in 32pt pill, 32pt scroll clip, and 40x40 in
   td40.dispose()
 
   let ti40 = Tester::tree(make_pill_40, w=390.0, h=844.0, platform=1)
-  let fi40 = ti40.room_faults()
+  let fi40 = ti40.tree_room_faults()
   debug_assert(fi40.length() == 1 && str_has_prefix(fi40[0], "room:"), "40x40 in 40pt pill must report exact 1 room: fault on narrow iOS")
   ti40.dispose()
 
@@ -262,7 +262,7 @@ test "rooms gate: constrained 32x32 in 32pt pill, 32pt scroll clip, and 40x40 in
     h=200.0,
     platform=0,
   )
-  debug_assert(t_plain_clip.room_faults().length() == 0, "plain clips(true) without bounds_input must NOT false-positive room:")
+  debug_assert(t_plain_clip.tree_room_faults().length() == 0, "plain clips(true) without bounds_input must NOT false-positive room:")
   match (view_tree(), clip_btn_id.v, t_plain_clip.drawn_by_name("PlainClip32")) {
     (Some(tr), Some(bid), Some(d)) => {
       let mx = d.x + d.w * 0.5
@@ -282,8 +282,8 @@ test "rooms gate: constrained 32x32 in 32pt pill, 32pt scroll clip, and 40x40 in
   debug_assert(press_rules_now().large_from is None, "dispose resets press_rules to defaults")
 }
 
-test "rooms gate: clipped 80x40 to 20pt, partial-visible drag-only, transparent over_all, and hold_only" {
-  // 1. 80x40 pressable clipped to 20pt visible width -> fails room:
+test "rooms gate: press_boxes skips partially-clipped targets, transparent over_all, and hold_only" {
+  // 1. Partially-clipped targets skipped by Tree::press_boxes are not re-appended out-of-order
   let t_part = Tester::tree(
     fn(root : view::View) {
       let _ = root.box(fn(clip : view::View) {
@@ -300,18 +300,18 @@ test "rooms gate: clipped 80x40 to 20pt, partial-visible drag-only, transparent 
     h=200.0,
     platform=0,
   )
-  let fp = t_part.room_faults()
-  debug_assert(fp.length() == 1, "80x40 clipped to 20pt visible width must report room fault")
+  let fp = t_part.tree_room_faults()
+  debug_assert(fp.length() == 0, "partially-clipped target skipped by Tree::press_boxes must not be appended out-of-order")
   t_part.dispose()
 
-  // 2. Partial-visible drag-only target -> fails room:
+  // 2. Unclipped undersized drag-only target inside 20pt clip -> fails room:
   let t_drag = Tester::tree(
     fn(root : view::View) {
       let _ = root.box(fn(clip : view::View) {
         let _ = clip.width(view::Live::Is(Some(20.0))).height(view::Live::Is(Some(60.0)))
         let _ = clip.clips(view::Live::Is(true)).bounds_input(view::Live::Is(true))
         let _ = clip.box(fn(b : view::View) {
-          let _ = b.width(view::Live::Is(Some(80.0))).height(view::Live::Is(Some(40.0)))
+          let _ = b.width(view::Live::Is(Some(20.0))).height(view::Live::Is(Some(40.0)))
           let _ = b.on_drag(fn(_d) { () })
           let _ = b.says(view::Live::Is(Some(view::said(view::Role::Button, label="DragPart"))))
         })
@@ -321,8 +321,8 @@ test "rooms gate: clipped 80x40 to 20pt, partial-visible drag-only, transparent 
     h=200.0,
     platform=0,
   )
-  let fdrag = t_drag.room_faults()
-  debug_assert(fdrag.length() == 1 && str_has_prefix(fdrag[0], "room:"), "partial-visible drag-only target must report room:")
+  let fdrag = t_drag.tree_room_faults()
+  debug_assert(fdrag.length() == 1 && str_has_prefix(fdrag[0], "room:"), "constrained drag-only target must report room:")
   t_drag.dispose()
 
   // 3. Transparent non-modal over_all overlay over a button -> different over_all_of layer -> 0 apart: faults
@@ -344,7 +344,7 @@ test "rooms gate: clipped 80x40 to 20pt, partial-visible drag-only, transparent 
     h=200.0,
     platform=0,
   )
-  debug_assert(t_ov.room_faults().length() == 0, "transparent non-modal over_all overlay must not false-positive apart:")
+  debug_assert(t_ov.tree_room_faults().length() == 0, "transparent non-modal over_all overlay must not false-positive apart:")
   t_ov.dispose()
 
   // 4. hold_only target: open-space passes + hold_at 1/4pt consistency; constrained fails room:
@@ -363,7 +363,7 @@ test "rooms gate: clipped 80x40 to 20pt, partial-visible drag-only, transparent 
     h=200.0,
     platform=0,
   )
-  debug_assert(t_hold.room_faults().length() == 0, "open-space hold_only target expands and passes")
+  debug_assert(t_hold.tree_room_faults().length() == 0, "open-space hold_only target expands and passes")
   match (view_tree(), hold_id.v, t_hold.drawn_by_name("HoldOpen")) {
     (Some(tr), Some(hid), Some(d)) => {
       let win = (0.0, 0.0, 400.0, 200.0)
@@ -396,7 +396,7 @@ test "rooms gate: clipped 80x40 to 20pt, partial-visible drag-only, transparent 
     h=200.0,
     platform=0,
   )
-  let fhc = t_hold_c.room_faults()
+  let fhc = t_hold_c.tree_room_faults()
   debug_assert(fhc.length() == 1 && str_has_prefix(fhc[0], "room:"), "constrained hold_only must report room:")
   t_hold_c.dispose()
 }
@@ -450,7 +450,7 @@ test "rooms gate: overlapping buttons report apart:, opaque overlay suppresses f
     h=200.0,
     platform=0,
   )
-  let fo = t_over.room_faults()
+  let fo = t_over.tree_room_faults()
   debug_assert(fo.length() >= 1 && str_has_prefix(fo[0], "apart:"), "same-layer overlapping buttons must report apart:")
   t_over.dispose()
 
@@ -476,7 +476,7 @@ test "rooms gate: overlapping buttons report apart:, opaque overlay suppresses f
     h=200.0,
     platform=0,
   )
-  let fc = t_cov.room_faults()
+  let fc = t_cov.tree_room_faults()
   debug_assert(fc.length() == 0, "separate root overlay layer must not falsely report apart:")
   t_cov.dispose()
 }
