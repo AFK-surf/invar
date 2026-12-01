@@ -9,7 +9,7 @@ import "signals"
 import "text"
 import "view"
 
-test "d1: post_at delivers external messages at exact timestamp and draws that frame across 60/120/24/7 fps" {
+test "d1: post delivers external messages on next display frame and draws updated state across 60/120/24/7 fps" {
   let diffs = check_fps_matrix(fn(rate : Double) -> String {
     let status = signals::signal("idle")
     let received_at : signals::Ref[Double] = ref_new(-1.0)
@@ -29,17 +29,46 @@ test "d1: post_at delivers external messages at exact timestamp and draws that f
       time=0.0,
     )
     t.run_shown(50.0)
+    let before = hostapi::now()
     t.post("core.updates", "ready-50ms", bytes="BIN4".to_bytes())
     t.frame(ms=0.0)
+    let after = hostapi::now()
+    let expected = t.tick_after(before)
     debug_assert(t.unasked_faults().length() == 0, "no unasked faults on post")
-    debug_assert(received_at.v == 50.0, "post must deliver at timestamp 50ms")
+    debug_assert(after > before, "frame() after post must advance to next display tick (not freeze at \{before})")
+    debug_assert((after - expected).abs() < 1e-6, "frame() after post must land on tick_after \{expected}, got \{after}")
+    debug_assert(received_at.v == after, "post must deliver at next display frame timestamp \{after}, got \{received_at.v}")
     debug_assert(received_bytes.v == 4, "post must preserve binary payload")
-    debug_assert(t.find("ready-50ms").is_some(), "frame at 50ms must draw updated message state")
-    let out = "\{status.untracked()}@\{received_at.v.to_int()}:\{received_bytes.v}"
+    debug_assert(t.find("ready-50ms").is_some(), "next frame must draw updated message state")
+    let out = "\{status.untracked()}:\{received_bytes.v}"
     t.dispose()
     out
   })
   debug_assert(diffs.length() == 0, "post must produce identical results across 60/120/24/7 fps")
+}
+
+test "d1: default frame() after post advances clock to next display tick (upstream Tester::clock_frame parity)" {
+  let received_at : signals::Ref[Double] = ref_new(-1.0)
+  on_message("clock.tick", fn(_json : String, _bytes : Option[Bytes]) -> Unit {
+    received_at.v = hostapi::now()
+  })
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.box(fn(_b : view::View) { () })
+    },
+    time=0.0,
+  )
+  t.run_shown(50.0)
+  let before = hostapi::now()
+  let expected = t.tick_after(before)
+  t.post("clock.tick", "ping")
+  t.frame()
+  let after = hostapi::now()
+  debug_assert(after > before, "default t.frame() after post must advance clock past \{before}, got \{after}")
+  debug_assert((after - expected).abs() < 1e-6, "default t.frame() after post must land on tick_after \{expected}, got \{after}")
+  debug_assert((received_at.v - after).abs() < 1e-6, "post handler must observe next tick \{after}, got \{received_at.v}")
+  debug_assert(t.posted() == 0 && t.messages_taken() == 1, "post must be drained on next tick")
+  t.dispose()
 }
 
 test "d1: on_message_said fast path and on_messages_ahead batch inspection" {

@@ -1054,9 +1054,7 @@ fn Tester::clock_frame(self : Tester, ms? : Double) -> Unit {
 
   let next = self.tick_after(self.fake.time)
   let want = self.fake.time + ms
-  if ms == 0.0 && fake_posted.length() > 0 && !self.host_frames {
-    self.frame_at(self.fake.time)
-  } else if ms > 0.0 && !self.host_frames {
+  if ms > 0.0 && !self.host_frames {
     // a moment the test says: drawn there, whatever the display's frames
     self.frame_at(self.on_grid(want))
   } else {
