@@ -1,5 +1,7 @@
 // Verify that `hostapi::env` reads real process environment variables during package
 // `init_consts` (before `host::install()` runs) while `Host::noop()` remains a pure no-op.
+// Uses `panic(...)` instead of `debug_assert(...)` so assertions execute under both debug
+// and `--release`.
 
 import "mbt_compat"
 
@@ -11,22 +13,27 @@ test "hostapi_startup_env_available_during_init_consts" {
     Some(v) => v
     None => ""
   }
-  debug_assert(expected_path != "", "test environment must define non-empty PATH")
-  debug_assert(
-    startup_env_captured_path == expected_path,
-    "hostapi::env during init_consts must match process PATH",
-  )
-  debug_assert(
-    startup_env_captured_unset == "",
-    "unset env var during init_consts must return empty string",
-  )
+  if expected_path == "" {
+    panic("test environment must define non-empty PATH")
+  }
+  if startup_env_captured_path != expected_path {
+    panic("hostapi::env during init_consts must match process PATH")
+  }
+  if startup_env_captured_unset != "" {
+    panic("unset env var during init_consts must return empty string")
+  }
 }
 
 test "hostapi_noop_env_stays_pure_noop_for_test_isolation" {
   let noop = Host::noop()
-  debug_assert((noop.env)("PATH") == "", "Host::noop().env must remain pure no-op returning empty string")
+  if (noop.env)("PATH") != "" {
+    panic("Host::noop().env must remain pure no-op returning empty string")
+  }
   let saved = host()
   set_host(noop)
-  debug_assert(env("PATH") == "", "installed Host::noop() must return empty string for env")
+  let got = env("PATH")
   set_host(saved)
+  if got != "" {
+    panic("installed Host::noop() must return empty string for env")
+  }
 }

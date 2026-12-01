@@ -6,7 +6,7 @@
 // source_commit: 774921c64ed4d9846cb87148d636bede9764ba46
 // api_map_sha256: none
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 1c337814e04400563a776c1bbe194096625cf6fe12d2792d3b7d7763f2be39d4
+// abi-sha256: 01fb5e9e7df75006e62c04150d0ef9e3b32a7934069cbf2c2ba20e3f1cbd37ab
 
 // A terminal's screen, kept by the host (libghostty-vt on native and Wasm: src/host/term.h, web/host.js): what a
 // program wrote to a terminal (VT sequences, colours, cursor, scrollback, selection and modes) made a grid of `cols` ×

@@ -191,20 +191,25 @@ pub fn ime_field_session(session : Int) -> Unit {
 /// they are. A face without frac is the same. Bit 7, beside style_proportional (64) and below style_face_bits.
 pub let style_diagonal_fractions : Int = 128
 
-// Wire real process `getenv` onto the initial startup `current` host during `hostapi`
-// package initialization (before any dependent package's `init_consts` runs and before
-// `main()` calls `host::install()`). `Host::noop()` itself remains a pure no-op so
-// `FakeHost` and unit tests calling `Host::noop()` stay isolated; browser wasm32 returns
-// `None` (`""`) via `mbt_compat::mbt_get_env`.
-fn startup_env_install() -> Bool {
-  let h = current.v
+// Build the initial startup `current` host (referenced directly by `00_init_order.pion`
+// so wiring is guaranteed by data dependency before any intra-package or downstream
+// `init_consts` runs, prior to `host::install()`).
+//
+// Platform scope before `host::install()`:
+// - Reads process environment variables via `mbt_compat::mbt_get_env` (`getenv` on native;
+//   returns `""` on browser `wasm32`).
+// - Host-specific fallback sources — Windows RCDATA `MBUI_ENV` resources / UTF-16 `_wgetenv`
+//   and Android `debug.mbui.*` system properties — are ONLY consulted after `host::install()`.
+//   Flags relying on those host-specific sources must be read lazily after `host::install()`.
+// - `Host::noop()` itself remains a pure no-op (`env: fn(_) { "" }`), preserving `ui::FakeHost`
+//   and unit-test isolation.
+fn startup_default_host() -> Host {
+  let h = Host::noop()
   h.env = fn(name : String) -> String {
     match mbt_compat::mbt_get_env(name) {
       Some(v) => v
       None => ""
     }
   }
-  true
+  h
 }
-
-let startup_env_ready : Bool = startup_env_install()
