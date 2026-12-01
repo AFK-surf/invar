@@ -295,17 +295,129 @@ pub fn set_active_sub(sub : Option[ReactiveNode]) -> Option[ReactiveNode] {
   prev
 }
 
-pub fn set_owner(owner : Option[ReactiveNode]) -> Option[ReactiveNode] {
-  let prev = if g.owner >= 0 { Some(node_handle(g.owner)) } else { None }
-  g.owner = match owner {
-    Some(n) => n.id
+fn live_owner_pair(owner : Option[ReactiveNode]) -> (Int, Int) {
+  match owner {
+    Some(n) =>
+      if n.id >= 0 && n.id < g.nodes.length() && g.nodes[n.id].alive && g.nodes[n.id].gen == n.gen {
+        (n.id, n.gen)
+      } else {
+        (-1, 0)
+      }
+    None => (-1, 0)
+  }
+}
+
+/// Materialize and return `g.owner` (node id, or `-1`), invoking `g.owner_maker` at most once if a lazy owner is installed.
+fn current_owner_id() -> Int {
+  if g.owner >= 0 {
+    if g.owner < g.nodes.length() && g.nodes[g.owner].alive && g.nodes[g.owner].gen == g.owner_gen {
+      return g.owner
+    }
+    g.owner = -1
+    g.owner_gen = 0
+    return -1
+  }
+  match g.owner_maker {
+    Some(maker) => {
+      let arg = g.owner_arg
+      g.owner_maker = None
+      g.owner_arg = -1
+      let (id, gen) = live_owner_pair(maker(arg))
+      g.owner = id
+      g.owner_gen = gen
+      id
+    }
     None => -1
   }
+}
+
+fn current_owner() -> Option[ReactiveNode] {
+  let id = current_owner_id()
+  if id >= 0 { Some(node_handle(id)) } else { None }
+}
+
+/// Set the current owner and return the previous owner (materializing any pending lazy owner).
+/// Passing a stopped or stale `ReactiveNode` clears the owner (`None`) so children never attach to a recycled slot.
+pub fn set_owner(owner : Option[ReactiveNode]) -> Option[ReactiveNode] {
+  let prev = current_owner()
+  let (id, gen) = live_owner_pair(owner)
+  g.owner = id
+  g.owner_gen = gen
+  g.owner_maker = None
+  g.owner_arg = -1
   prev
 }
 
+/// Create an unattached scope node without allocating wrapper closures.
+pub fn scope_new() -> ReactiveNode {
+  let id = alloc_node(flag_mutable, kind_scope, None, -1, None)
+  node_handle(id)
+}
+
+/// Stop a scope node created with `scope_new`.
+/// No-op if `e` is already stopped, recycled, or not a scope node.
+pub fn scope_stop(e : ReactiveNode) -> Unit {
+  if e.id >= 0 && e.id < g.nodes.length() && g.nodes[e.id].alive && g.nodes[e.id].gen == e.gen &&
+    g.nodes[e.id].kind == kind_scope {
+    effect_scope_oper(e.id)
+  }
+}
+
+fn push_owner_id(id : Int, gen : Int) -> Int {
+  let depth = g.owner_stack.length()
+  g.owner_stack.push(g.owner)
+  g.owner_gen_stack.push(g.owner_gen)
+  g.owner_maker_stack.push(g.owner_maker)
+  g.owner_arg_stack.push(g.owner_arg)
+  g.owner = id
+  g.owner_gen = gen
+  g.owner_maker = None
+  g.owner_arg = -1
+  depth
+}
+
+/// Push the current owner state and install `owner` without materializing any outer lazy owner.
+/// Passing a stopped or stale `ReactiveNode` resolves to `None` (no owner) rather than attaching to a recycled slot.
+pub fn push_owner(owner : Option[ReactiveNode]) -> Int {
+  let (id, gen) = live_owner_pair(owner)
+  push_owner_id(id, gen)
+}
+
+/// Push the current owner state and install a lazy owner materialized on first demand by `maker(arg)`.
+/// If `maker(arg)` returns `None` or a stopped/stale `ReactiveNode`, this frame resolves to `None` (no owner).
+pub fn push_lazy_owner(maker : (Int) -> Option[ReactiveNode], arg : Int) -> Int {
+  let depth = g.owner_stack.length()
+  g.owner_stack.push(g.owner)
+  g.owner_gen_stack.push(g.owner_gen)
+  g.owner_maker_stack.push(g.owner_maker)
+  g.owner_arg_stack.push(g.owner_arg)
+  g.owner = -1
+  g.owner_gen = 0
+  g.owner_maker = Some(maker)
+  g.owner_arg = arg
+  depth
+}
+
+/// Restore the owner state saved at `depth` by `push_owner` or `push_lazy_owner`.
+pub fn pop_owner(depth : Int) -> Unit {
+  let idx = g.owner_stack.length() - 1
+  if idx != depth || idx < 0 {
+    halt::saying("mismatched push_owner/pop_owner", loc="signals.pion")
+  }
+  g.owner = g.owner_stack[idx]
+  g.owner_gen = g.owner_gen_stack[idx]
+  g.owner_maker = g.owner_maker_stack[idx]
+  g.owner_arg = g.owner_arg_stack[idx]
+  // Clear closure slot before popping so native RC releases any captured closure immediately.
+  g.owner_maker_stack[idx] = None
+  let _ = g.owner_stack.pop()
+  let _ = g.owner_gen_stack.pop()
+  let _ = g.owner_maker_stack.pop()
+  let _ = g.owner_arg_stack.pop()
+}
+
 fn owner_now() -> Int {
-  if g.active_sub >= 0 { g.active_sub } else { g.owner }
+  if g.active_sub >= 0 { g.active_sub } else { current_owner_id() }
 }
 
 pub fn batch_depth() -> Int {
@@ -640,8 +752,17 @@ fn effect_of(f : () -> Option[() -> Unit], loc : String) -> () -> Unit {
   }
   let prev_sub = g.active_sub
   let prev_owner = g.owner
+  let prev_owner_gen = g.owner_gen
+  let prev_owner_depth = g.owner_stack.length()
+  let has_lazy = g.owner_maker.is_some()
+  let saved_owner = if has_lazy {
+    push_owner_id(e, gen)
+  } else {
+    g.owner = e
+    g.owner_gen = gen
+    -1
+  }
   g.active_sub = e
-  g.owner = e
   if parent >= 0 {
     link_nodes(e, parent, 0)
     g.nodes[parent].flags = g.nodes[parent].flags | flag_has_child_effect
@@ -650,7 +771,17 @@ fn effect_of(f : () -> Option[() -> Unit], loc : String) -> () -> Unit {
   g.nodes[e].cleanup = wrap_effect_cleanup(f(), ctx_enter)
   g.run_depth -= 1
   g.active_sub = prev_sub
-  g.owner = prev_owner
+  if has_lazy {
+    pop_owner(saved_owner)
+  } else {
+    if g.owner_stack.length() != prev_owner_depth {
+      halt::saying("mismatched push_owner/pop_owner", loc="signals.pion")
+    }
+    g.owner = prev_owner
+    g.owner_gen = prev_owner_gen
+    g.owner_maker = None
+    g.owner_arg = -1
+  }
   if g.nodes[e].alive && g.nodes[e].gen == gen {
     let slot = g.nodes[e]
     if (slot.flags & flag_dispose_after_update) != 0 {
@@ -675,15 +806,34 @@ pub fn effect_scope(f : () -> Unit) -> () -> Unit {
   let parent = owner_now()
   let prev_sub = g.active_sub
   let prev_owner = g.owner
+  let prev_owner_gen = g.owner_gen
+  let prev_owner_depth = g.owner_stack.length()
+  let has_lazy = g.owner_maker.is_some()
+  let saved_owner = if has_lazy {
+    push_owner_id(e, gen)
+  } else {
+    g.owner = e
+    g.owner_gen = gen
+    -1
+  }
   g.active_sub = e
-  g.owner = e
   if parent >= 0 {
     link_nodes(e, parent, 0)
     g.nodes[parent].flags = g.nodes[parent].flags | flag_has_child_effect
   }
   f()
   g.active_sub = prev_sub
-  g.owner = prev_owner
+  if has_lazy {
+    pop_owner(saved_owner)
+  } else {
+    if g.owner_stack.length() != prev_owner_depth {
+      halt::saying("mismatched push_owner/pop_owner", loc="signals.pion")
+    }
+    g.owner = prev_owner
+    g.owner_gen = prev_owner_gen
+    g.owner_maker = None
+    g.owner_arg = -1
+  }
   fn() -> Unit {
     if g.nodes[e].alive && g.nodes[e].gen == gen {
       effect_scope_oper(e)
@@ -857,8 +1007,17 @@ fn run_effect(e : Int) -> Unit {
     g.nodes[e].flags = flag_watching | flag_recursed_check
     let prev_sub = g.active_sub
     let prev_owner = g.owner
+    let prev_owner_gen = g.owner_gen
+    let prev_owner_depth = g.owner_stack.length()
+    let has_lazy = g.owner_maker.is_some()
+    let saved_owner = if has_lazy {
+      push_owner_id(e, e_gen)
+    } else {
+      g.owner = e
+      g.owner_gen = e_gen
+      -1
+    }
     g.active_sub = e
-    g.owner = e
     g.cycle += 1
     g.run_depth += 1
     if g.nodes[e].kind == kind_effect {
@@ -869,7 +1028,17 @@ fn run_effect(e : Int) -> Unit {
     }
     g.run_depth -= 1
     g.active_sub = prev_sub
-    g.owner = prev_owner
+    if has_lazy {
+      pop_owner(saved_owner)
+    } else {
+      if g.owner_stack.length() != prev_owner_depth {
+        halt::saying("mismatched push_owner/pop_owner", loc="signals.pion")
+      }
+      g.owner = prev_owner
+      g.owner_gen = prev_owner_gen
+      g.owner_maker = None
+      g.owner_arg = -1
+    }
     if !g.nodes[e].alive || g.nodes[e].gen != e_gen {
       return
     }
@@ -1543,9 +1712,10 @@ pub fn watch(changed : () -> Unit) -> Watch {
   }
   let node_id = alloc_node(flag_none, kind_watch, None, wid, None)
   let node_gen = g.nodes[node_id].gen
-  if g.owner >= 0 {
-    link_nodes(node_id, g.owner, 0)
-    g.nodes[g.owner].flags = g.nodes[g.owner].flags | flag_has_child_effect
+  let owner = current_owner_id()
+  if owner >= 0 {
+    link_nodes(node_id, owner, 0)
+    g.nodes[owner].flags = g.nodes[owner].flags | flag_has_child_effect
   }
   Watch::{ node_id, node_gen, watch_id: wid }
 }
