@@ -196,6 +196,7 @@ static mb_route routes[MB_ROUTES];
 static uint64_t routes_used;
 static os_unfair_lock routes_lock = OS_UNFAIR_LOCK_INIT;
 static int (*route_ack)(double route, double ts);
+static int (*route_ack_wait)(double route, double ts, uint32_t wait_us);
 
 // (under routes_lock) route's entry; made where `make` (in a free one, else one routing nothing used least lately)
 static mb_route *route_at(uint64_t route, BOOL make) {
@@ -227,12 +228,18 @@ static BOOL routed(uint64_t route, int32_t sid) {
   return on;
 }
 
-// (main thread) frame ts of route taken, as far as its sender is concerned
+// (main thread) frame ts of route taken, as far as its sender is concerned, with client jitter-buffer wait_us
+static void route_acked_wait(uint64_t route, double ts, uint32_t wait_us) {
+  if (route_ack_wait) route_ack_wait((double)route, ts, wait_us);
+  else if (route_ack) route_ack((double)route, ts);
+}
+
 static void route_acked(uint64_t route, double ts) {
-  if (route_ack) route_ack((double)route, ts);
+  route_acked_wait(route, ts, 0);
 }
 
 void mb_stream_route_acks(int (*ack)(double route, double ts)) { route_ack = ack; }
+void mb_stream_route_acks_wait(int (*ack)(double route, double ts, uint32_t wait_us)) { route_ack_wait = ack; }
 
 // The most frames fed from a route kept as let go (-1 in s.direct, so one the decoder gives after all is not shown):
 // past it the oldest of them forgotten. A decoder holds a few frames, never this many; while it gives none (each
