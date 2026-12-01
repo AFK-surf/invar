@@ -334,6 +334,29 @@ static CGColorRef black_color(void) { return UIColor.blackColor.CGColor; }
 // own, mac_app.m), and each window's.
 static PView *views_root;
 static PView *views_roots[MB_WINS];
+// each window's: a view put elsewhere on its screen since its canvas's last frame was presented (moved, shown, hidden,
+// closed, gone to or from it): that frame is presented in the transaction that puts it there (apple.h
+// mb_views_take_moved)
+static int views_moved[MB_WINS];
+
+static void mark_views_moved(int wid) {
+  if (wid >= 0 && wid < MB_WINS) views_moved[wid] = 1;
+}
+
+// the window whose root is in place (mb_views_use), -1 while none is
+static int current_wid(void) {
+  if (!views_root) return -1;
+  for (int i = 0; i < MB_WINS; i++) {
+    if (views_roots[i] == views_root) return i;
+  }
+  return -1;
+}
+
+// (a view opened or placed before any root is in place goes to the first window's)
+static int active_wid(void) {
+  int wid = current_wid();
+  return wid >= 0 ? wid : 0;
+}
 
 static PView *views_root_made(CGRect frame) {
 #if TARGET_OS_OSX
@@ -347,11 +370,12 @@ static PView *views_root_made(CGRect frame) {
   return v;
 }
 
+// (the first window's, whichever is in place now: put in place only while none is)
 id mb_views_root(CGRect frame) {
-  if (views_root) return views_root;
-  views_root = views_root_made(frame);
-  views_roots[0] = views_root;
-  return views_root;
+  if (views_roots[0]) return views_roots[0];
+  views_roots[0] = views_root_made(frame);
+  if (!views_root) views_root = views_roots[0];
+  return views_roots[0];
 }
 
 id mb_views_root_of(int wid, CGRect frame) {
@@ -365,10 +389,16 @@ void mb_views_use(int wid) {
   if (wid >= 0 && wid < MB_WINS && views_roots[wid]) views_root = views_roots[wid];
 }
 
+static void detach_views_of_window(int wid);
+static void clear_frosts_of_window(int wid);
+
 void mb_views_forget(int wid) {
   if (wid <= 0 || wid >= MB_WINS) return;
-  // (the one in place, the window gone: the first's put back, as mb_views_use would, not held on to; never none, which
-  // mb_views_root would take for the first's not made yet)
+  detach_views_of_window(wid);
+  // (its frosts and what it had moved gone with it: a window made again in its slot starts with none)
+  clear_frosts_of_window(wid);
+  views_moved[wid] = 0;
+  // (the one in place, the window gone: the first's put back, as mb_views_use would, not held on to)
   if (views_root == views_roots[wid]) views_root = views_roots[0];
   [views_roots[wid] removeFromSuperview];
   views_roots[wid] = nil;
@@ -423,6 +453,7 @@ void mb_views_forget(int wid) {
 
 @interface MBNative : NSObject <WKNavigationDelegate>
 @property(nonatomic) int32_t vid, kind;
+@property(nonatomic) int wid;                 // window id holding this view's box (-1 if detached)
 @property(nonatomic, strong) PView *box;      // clips: at the clip rect
 @property(nonatomic, strong) PView *content;  // in it: at the view's rect
 @property(nonatomic) double x, y, w, h, cx0, cy0, cx1, cy1;
@@ -529,9 +560,6 @@ void mb_host_set_site_name(moonbit_string_t name) {
 }
 static int32_t next_vid;
 static int64_t next_z;  // the z the next view opened or raised takes: over all the others
-// a view put elsewhere on the screen since the canvas's last frame was presented (moved, shown, hidden, closed): that
-// frame is presented in the transaction that puts it there (apple.h mb_views_take_moved)
-static int views_moved;
 static void *kStatus = &kStatus, *kReady = &kReady;
 
 static void fill_info(AVAssetResourceLoadingRequest *req, NSString *uti, long long total) {
@@ -1331,7 +1359,7 @@ static void mp4_use_webkit(MBNative *v) {
   v.content.frame = frame;
   if (mask) { v.content.wantsLayer = YES; v.content.layer.mask = mask; }
   [v.box addSubview:v.content];
-  views_moved = 1;
+  mark_views_moved(v.wid);
 }
 
 // `track.playable` distinguishes a track the system would silently skip from one it will actually display. VP9 in
@@ -1701,6 +1729,15 @@ static MBNative *open_stream_view(int32_t vid, int32_t sid) {
 
 static BOOL is_page(MBNative *v) { return v.kind == 2 || v.kind == 3; }
 
+static void detach_views_of_window(int wid) {
+  for (MBNative *v in views.allValues) {
+    if (v.wid != wid) continue;
+    v.box.hidden = YES;
+    if (v.box.superview) [v.box removeFromSuperview];
+    v.wid = -1;
+  }
+}
+
 int32_t mb_host_view_open(int32_t kind, moonbit_string_t arg) {
   if (kind < 1 || kind > 4) return 0;
   if (!views) views = [NSMutableDictionary new];
@@ -1710,6 +1747,7 @@ int32_t mb_host_view_open(int32_t kind, moonbit_string_t arg) {
                                                                                         : open_stream_view(vid, a.intValue);
   v.vid = vid;
   v.kind = kind;
+  v.wid = -1;
   v.z = ++next_z;
   v.box = new_box();
   [v.box addSubview:v.content];
@@ -1718,20 +1756,23 @@ int32_t mb_host_view_open(int32_t kind, moonbit_string_t arg) {
   return vid;
 }
 
-// Its box put among the others' in views_root as its z says: under the lowest of those over it, else over them all.
-static void stack(MBNative *v) {
-  if (!views_root) return;
+// Its box put among the others' in root as its z says: under the lowest of those over it, else over them all.
+static void stack_in(MBNative *v, PView *root) {
+  if (!root) return;
   MBNative *over = nil;
   for (MBNative *o in views.allValues)
-    if (o != v && o.box.superview == views_root && o.z > v.z && (!over || o.z < over.z)) over = o;
+    if (o != v && o.box.superview == root && o.z > v.z && (!over || o.z < over.z)) over = o;
 #if TARGET_OS_OSX
-  [views_root addSubview:v.box positioned:over ? NSWindowBelow : NSWindowAbove relativeTo:over.box];
+  [root addSubview:v.box positioned:over ? NSWindowBelow : NSWindowAbove relativeTo:over.box];
 #else
-  if (over) [views_root insertSubview:v.box belowSubview:over.box];
-  else if (v.box.superview == views_root) [views_root bringSubviewToFront:v.box];
-  else [views_root addSubview:v.box];
+  if (over) [root insertSubview:v.box belowSubview:over.box];
+  else if (v.box.superview == root) [root bringSubviewToFront:v.box];
+  else [root addSubview:v.box];
 #endif
 }
+
+// (in the window drawing it now)
+static void stack(MBNative *v) { stack_in(v, views_root); }
 
 // A thumbnail asks for a frame before placing the player. WebKit only loads media in an attached view, so put it
 // under every other native view and under the opaque canvas until the app places it (or closes it after the grab).
@@ -1742,6 +1783,8 @@ static void prime_webm_grab(MBNative *v) {
   v.content.frame = v.box.bounds;
   v.box.hidden = NO;
   [views_root addSubview:v.box positioned:NSWindowBelow relativeTo:nil];
+  // (its window the one it was put in: closing that one before it is placed lets it go)
+  v.wid = active_wid();
   v.webVideo.primed = YES;
 #else
   (void)v;
@@ -1864,13 +1907,22 @@ void mb_host_view_place(int32_t vid, double x, double y, double w, double h, dou
   MBNative *v = views[@(vid)];
   if (!v) return;
   BOOL s = shown != 0;
-  if (v.placed && v.shown == s && v.x == x && v.y == y && v.w == w && v.h == h && v.cx0 == cx0 && v.cy0 == cy0 &&
-      v.cx1 == cx1 && v.cy1 == cy1 && v.r0 == r0 && v.r1 == r1 && v.r2 == r2 && v.r3 == r3)
+  int wid = active_wid();
+  // (where it is as it should be: one placed before any root was made is put in it now, though told the same)
+  BOOL attached_ok = (v.box.superview == views_root);
+  if (v.placed && attached_ok && v.shown == s && v.wid == wid && v.x == x && v.y == y && v.w == w && v.h == h &&
+      v.cx0 == cx0 && v.cy0 == cy0 && v.cx1 == cx1 && v.cy1 == cy1 && v.r0 == r0 && v.r1 == r1 && v.r2 == r2 &&
+      v.r3 == r3)
     return;
   BOOL resized = !v.placed || v.w != w || v.h != h;
-  views_moved = 1;
+  int oldWid = v.wid;
+  BOOL movedWin = v.placed && oldWid != wid;
+  // (gone from the window it was in, its hole there gone with it)
+  if (movedWin) mark_views_moved(oldWid);
+  mark_views_moved(wid);
   v.placed = YES;
   v.shown = s;
+  v.wid = wid;
   v.x = x; v.y = y; v.w = w; v.h = h;
   v.cx0 = cx0; v.cy0 = cy0; v.cx1 = cx1; v.cy1 = cy1;
   [CATransaction begin];
@@ -1945,8 +1997,10 @@ void mb_host_view_close(int32_t vid) {
     [v.reqs removeAllObjects];
     vlog(@"view %d: closed", vid);
   }
-  if (v.box.superview && !v.box.hidden) views_moved = 1;
+  if (v.box.superview && !v.box.hidden) mark_views_moved(v.wid);
   [v.box removeFromSuperview];
+  v.web = nil;
+  v.content = nil;
 }
 
 void mb_host_view_control(int32_t vid, int32_t op, double value) {
@@ -2249,14 +2303,15 @@ void mb_host_view_site_load(int32_t vid, moonbit_string_t path) {
 void mb_host_view_tell(int32_t vid, int32_t what, moonbit_string_t text) {
   MBNative *v = views[@(vid)];
   if (v && what == 5) {
-    // raised over all the others (the app paints it after them)
+    // raised over all the others (the app paints it after them), among its own window's: never taken into the one in
+    // place now, nor put back once its window is gone
     v.z = ++next_z;
-    if (v.box.superview) {
+    if (v.wid >= 0 && v.wid < MB_WINS && views_roots[v.wid] && v.box.superview == views_roots[v.wid]) {
       [CATransaction begin];
       [CATransaction setDisableActions:YES];
-      stack(v);
+      stack_in(v, views_roots[v.wid]);
       [CATransaction commit];
-      views_moved = 1;
+      mark_views_moved(v.wid);
     }
     // how they are stacked, the lowest first (scripts/host_contract.sh HOST views: as the app told, VIEWSTACKTOLD)
     NSArray<MBNative *> *order = [views.allValues sortedArrayUsingComparator:^NSComparisonResult(MBNative *a, MBNative *b) {
@@ -2334,9 +2389,12 @@ int mb_views_pass_through(double x, double y) {
 
 int mb_views_count(void) { return (int)views.count; }
 
+// (the window's in place: its frame the one presented now)
 int mb_views_take_moved(void) {
-  int m = views_moved;
-  views_moved = 0;
+  int wid = current_wid();
+  if (wid < 0) return 0;
+  int m = views_moved[wid];
+  views_moved[wid] = 0;
   return m;
 }
 
@@ -2365,7 +2423,9 @@ int mb_views_take_moved(void) {
 @implementation MBFrost
 @end
 
-static NSMutableArray<MBFrost *> *frosts;
+// each window's, in its root: a window's frame puts its own, never another's (taken out of that window's root, or
+// moved between them, as each presents)
+static NSMutableArray<MBFrost *> *views_frosts[MB_WINS];
 static Class backdrop_class, filter_class;
 static int frost_can = -1;
 
@@ -2438,11 +2498,27 @@ static void put_frost(MBFrost *f, const double *d) {
   memcpy(f->told, d, sizeof f->told);
 }
 
+// Window wid's frosts let go of, as it closes (mb_views_forget).
+static void clear_frosts_of_window(int wid) {
+  if (wid < 0 || wid >= MB_WINS || !views_frosts[wid]) return;
+  [CATransaction begin];
+  [CATransaction setDisableActions:YES];
+  for (MBFrost *f in views_frosts[wid]) [f.box removeFromSuperview];
+  [views_frosts[wid] removeAllObjects];
+  views_frosts[wid] = nil;
+  [CATransaction commit];
+}
+
+// (the window in place's: the one presenting its frame now; with none in place, none)
 int mb_views_frost(int n, const double *d) {
-  if (!frosts) frosts = [NSMutableArray new];
-  int can = frost_able() && views_root;
+  int wid = current_wid();
+  if (wid < 0) return 0;
+  if (n < 0 || !d) n = 0;
+  int can = frost_able();
   if (!can) n = 0;
+  NSMutableArray<MBFrost *> *frosts = views_frosts[wid];
   if (!n && !frosts.count) return can;
+  if (!frosts) frosts = views_frosts[wid] = [NSMutableArray new];
   [CATransaction begin];
   [CATransaction setDisableActions:YES];
   PView *last = nil;
@@ -2454,13 +2530,13 @@ int mb_views_frost(int n, const double *d) {
     int32_t vid = (int32_t)e[15];
     MBNative *under = views[@(vid)];
     if (!under || under.box.superview != views_root) {
-      if (f.box.superview) views_moved = 1;
+      if (f.box.superview) mark_views_moved(wid);
       [f.box removeFromSuperview];
       continue;
     }
     if (memcmp(f->told, e, sizeof f->told) != 0) {
       put_frost(f, e);
-      views_moved = 1;
+      mark_views_moved(wid);
     }
     // just over the view it frosts, over the frosts of that view before it
     PView *below = last && last_under == vid ? last : under.box;
@@ -2472,14 +2548,14 @@ int mb_views_frost(int n, const double *d) {
 #else
       [views_root insertSubview:f.box aboveSubview:below];
 #endif
-      views_moved = 1;
+      mark_views_moved(wid);
     }
     last = f.box;
     last_under = vid;
   }
   for (int i = n; i < (int)frosts.count; i++) {
     MBFrost *f = frosts[i];
-    if (f.box.superview) views_moved = 1;
+    if (f.box.superview) mark_views_moved(wid);
     [f.box removeFromSuperview];
   }
   if ((int)frosts.count > n) [frosts removeObjectsInRange:NSMakeRange((NSUInteger)n, frosts.count - (NSUInteger)n)];

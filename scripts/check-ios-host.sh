@@ -175,7 +175,8 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
     && [ -x "$OUT_DIR/apple_text_test" ] \
     && [ -x "$OUT_DIR/raw_premul_test" ] \
     && [ -x "$OUT_DIR/ios_ime_test" ] \
-    && [ -x "$OUT_DIR/apple_render_sleep_test" ]; then
+    && [ -x "$OUT_DIR/apple_render_sleep_test" ] \
+    && [ -x "$OUT_DIR/apple_views_test" ]; then
     TESTS_REUSE=1
     echo "==> Running cached Apple native tests in parallel"
   else
@@ -235,13 +236,26 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
   ) > "$TEST_LOG_DIR/apple-render-sleep.log" 2>&1 &
   PID_SLEEP=$!
 
+  (
+    set -euo pipefail
+    if [ "$TESTS_REUSE" -ne 1 ]; then
+      cc -Wall -Werror -fobjc-arc -Ipackages/host/compat -Ipackages/host/native packages/host/tests/apple_views_test.m \
+        -framework Cocoa -framework QuartzCore -framework CoreGraphics -framework CoreText -framework ImageIO \
+        -framework CoreVideo -framework AVFoundation -framework CoreMedia -framework WebKit -framework VideoToolbox \
+        -o "$OUT_DIR/apple_views_test"
+    fi
+    "$OUT_DIR/apple_views_test"
+  ) > "$TEST_LOG_DIR/apple-views.log" 2>&1 &
+  PID_VIEWS=$!
+
   AN_FAIL=0
   wait "$PID_GRAB" || AN_FAIL=1
   wait "$PID_TEXT" || AN_FAIL=1
   wait "$PID_PREMUL" || AN_FAIL=1
   wait "$PID_IME" || AN_FAIL=1
   wait "$PID_SLEEP" || AN_FAIL=1
-  cat "$TEST_LOG_DIR/grab-nav.log" "$TEST_LOG_DIR/text.log" "$TEST_LOG_DIR/raw-premul.log" "$TEST_LOG_DIR/ios-ime.log" "$TEST_LOG_DIR/apple-render-sleep.log"
+  wait "$PID_VIEWS" || AN_FAIL=1
+  cat "$TEST_LOG_DIR/grab-nav.log" "$TEST_LOG_DIR/text.log" "$TEST_LOG_DIR/raw-premul.log" "$TEST_LOG_DIR/ios-ime.log" "$TEST_LOG_DIR/apple-render-sleep.log" "$TEST_LOG_DIR/apple-views.log"
   if [ "$AN_FAIL" -ne 0 ]; then
     echo "ERROR: One or more Apple native unit tests failed!" >&2
     exit 1

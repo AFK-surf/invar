@@ -257,6 +257,7 @@ jobs:
             target/ios-host/raw_premul_test
             target/ios-host/ios_ime_test
             target/ios-host/apple_render_sleep_test
+            target/ios-host/apple_views_test
           key: ${{ steps.pion-env.outputs.native_host_key }}
 
       - name: Restore pion CAS cache
@@ -522,6 +523,7 @@ jobs:
             target/ios-host/raw_premul_test
             target/ios-host/ios_ime_test
             target/ios-host/apple_render_sleep_test
+            target/ios-host/apple_views_test
           key: ${{ steps.pion-env.outputs.native_host_key }}
 
       - name: Save pion cstub cache

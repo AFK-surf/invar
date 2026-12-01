@@ -1,0 +1,437 @@
+// packages/host/native/apple_views.m's windows, on AppKit and Core Animation themselves: each window's frosts of glass over its
+// views kept in its own root, a window's frame never taking another's out or moving them between roots (where the
+// backdrops of both were torn down and made again each time either presented); a frame that puts them as they were
+// moving nothing; a window let go of taking its frosts and what it had moved with it, its slot made again starting
+// clean; what moved said to the window it moved in (and, gone to another, to both), never to another; the first
+// window's root its own while another's is in place, made after it or before; a view placed before any root was made
+// put in the first's when told the same again; a view raised kept in its own window's root, whichever is in place, and
+// one of a window let go of put in none; a window let go of while another is in place taking its views and frosts with
+// it, the other's left as they were; several frosts over one view, each just over the one before, as the views under
+// them are raised in turn; a frost over a view gone from the window put nowhere, those after it put as told; and
+// frosts asked for with no window in place, or with no numbers, putting nothing.
+//   cc -Wall -Werror -fobjc-arc -Ipackages/host/compat -Ipackages/host/native packages/host/tests/apple_views_test.m -framework Cocoa \
+//     -framework QuartzCore -framework CoreGraphics -framework CoreText -framework ImageIO -framework CoreVideo \
+//     -framework AVFoundation -framework CoreMedia -framework WebKit -framework VideoToolbox \
+//     -o target/apple_views_test && target/apple_views_test
+#include <fcntl.h>
+#include <stdio.h>
+#include <unistd.h>
+#import "../native/apple_views.m"
+
+// (what apple_views.m asks of the rest of the host: none of it asked of here but strings, read as the test writes
+// them: ended by a 0, where MoonBit's carry their length)
+NSString *mb_ns_from_string(moonbit_string_t s) {
+  NSUInteger n = 0;
+  while (s && s[n]) n++;
+  return [NSString stringWithCharacters:s length:n];
+}
+moonbit_string_t mb_string_from_ns(NSString *s) {
+  (void)s;
+  return NULL;
+}
+moonbit_string_t moonbit_make_string_raw(int32_t n) {
+  (void)n;
+  return NULL;
+}
+moonbit_bytes_t moonbit_make_bytes(int32_t n, int value) {
+  (void)n, (void)value;
+  return NULL;
+}
+CTFontRef mb_platform_font(double size, int weight, int mono) {
+  (void)weight, (void)mono;
+  return (CTFontRef)CFBridgingRetain([NSFont systemFontOfSize:size]);
+}
+void mb_stream_attach_layer(int sid, CALayer *layer) { (void)sid, (void)layer; }
+void mb_stream_layout(int sid, double w, double h) { (void)sid, (void)w, (void)h; }
+void mb_host_outside(int32_t kind, int32_t id, int32_t state) { (void)kind, (void)id, (void)state; }
+void mb_host_request_frame(void) {}
+
+static int failed;
+
+#define CHECK(c)                                                      \
+  do {                                                                \
+    if (!(c)) {                                                       \
+      fprintf(stderr, "%s:%d: failed: %s\n", __FILE__, __LINE__, #c); \
+      failed = 1;                                                     \
+    }                                                                 \
+  } while (0)
+
+// A stream's picture (kind 4: no player, no page), opened in the window in place.
+static int32_t open_stream(void) {
+  static uint16_t one[] = {'1', 0};
+  return mb_host_view_open(4, one);
+}
+
+static PView *box_of(int32_t vid) { return views[@(vid)].box; }
+
+static void place(int32_t vid, double x, double y) {
+  mb_host_view_place(vid, x, y, 200, 100, x, y, x + 200, y + 100, 0, 0, 0, 0, 1);
+}
+
+// What frosts view vid: over its whole rect, round, blurred and saturated as glass is (apple.h MB_FROST_N).
+static void frost_of(double *e, int32_t vid, double x, double y) {
+  double d[MB_FROST_N] = {x, y, x + 120, y + 40, x, y, 120, 40, 12, 12, 12, 12, 10, 1.5, 1, vid};
+  memcpy(e, d, sizeof d);
+}
+
+// The frost just over view box `under` in root `root`, if one is.
+static PView *frost_over(PView *root, PView *under) {
+  NSArray<PView *> *sv = root.subviews;
+  NSUInteger k = [sv indexOfObjectIdenticalTo:under];
+  if (k == NSNotFound || k + 1 >= sv.count || ![sv[k + 1] isKindOfClass:MBFrostView.class]) return nil;
+  return sv[k + 1];
+}
+
+// Whether frost box f is in root just over view box under.
+static BOOL over(PView *root, PView *f, PView *under) {
+  NSArray<PView *> *sv = root.subviews;
+  NSUInteger k = f ? [sv indexOfObjectIdenticalTo:f] : NSNotFound;
+  return k != NSNotFound && k > 0 && sv[k - 1] == under;
+}
+
+static int frosts_in(PView *root) {
+  int n = 0;
+  for (PView *s in root.subviews) n += [s isKindOfClass:MBFrostView.class];
+  return n;
+}
+
+// Root's boxes, the lowest first: each a view's ("v") or a frost's ("f"), by its x (where it was placed or frosts from).
+static NSString *order_of(PView *root) {
+  NSMutableArray<NSString *> *s = [NSMutableArray new];
+  for (PView *o in root.subviews)
+    [s addObject:[NSString stringWithFormat:@"%@%g", [o isKindOfClass:MBFrostView.class] ? @"f" : @"v",
+                                            o.frame.origin.x]];
+  return [s componentsJoinedByString:@" "];
+}
+
+#define CHECK_ORDER(root, want)                                                                        \
+  do {                                                                                                 \
+    NSString *got = order_of(root);                                                                    \
+    if (![got isEqualToString:(want)]) {                                                               \
+      fprintf(stderr, "%s:%d: failed: %s is \"%s\", not \"%s\"\n", __FILE__, __LINE__, #root, got.UTF8String, \
+              (want).UTF8String);                                                                      \
+      failed = 1;                                                                                      \
+    }                                                                                                  \
+  } while (0)
+
+static int moved(int wid) {
+  mb_views_use(wid);
+  return mb_views_take_moved();
+}
+
+static void run(void) {
+  CGRect fr = CGRectMake(0, 0, 800, 600);
+  double e[MB_FROST_N];
+
+  // Core Animation's backdrop and its filters are there to test (else every frost below would be none, and pass)
+  CHECK(frost_able() == 1);
+
+  // no window in place: no frost, nothing moved, whatever is asked
+  frost_of(e, 1, 0, 0);
+  CHECK(mb_views_frost(1, e) == 0);
+  CHECK(mb_views_frost(-1, NULL) == 0);
+  CHECK(mb_views_take_moved() == 0);
+
+  // a view placed before any root is made: in none, nothing said (no window in place to say it to)
+  int32_t pre = open_stream();
+  place(pre, 0, 0);
+  PView *vpre = box_of(pre);
+  CHECK(vpre.superview == nil);
+  CHECK(mb_views_take_moved() == 0);
+
+  // another window's root made before the first's, and put in place; the first's made after it its own, that one
+  // left in place
+  PView *r1 = mb_views_root_of(1, fr);
+  CHECK(r1 && views_root == nil);
+  mb_views_use(1);
+  CHECK(views_root == r1);
+  PView *r0 = mb_views_root(fr);
+  CHECK(r0 && r0 != r1);
+  CHECK(views_root == r1);
+  CHECK(mb_views_root(fr) == r0);
+  CHECK(mb_views_root_of(0, fr) == r0);
+  CHECK(mb_views_root_of(1, fr) == r1);
+  CHECK(views_root == r1);
+  CHECK(vpre.superview == nil && r1.subviews.count == 0);
+
+  // the view placed before, told the same again with the first window's in place: put in its root
+  mb_views_use(0);
+  place(pre, 0, 0);
+  CHECK(vpre.superview == r0);
+  CHECK(moved(0) == 1);
+  mb_host_view_close(pre);
+  CHECK(vpre.superview == nil && r0.subviews.count == 0);
+  CHECK(moved(0) == 1);
+  CHECK(moved(1) == 0);
+
+  // a view in the first window, frosted
+  mb_views_use(0);
+  int32_t a = open_stream();
+  place(a, 10, 10);
+  PView *va = box_of(a);
+  CHECK(va.superview == r0);
+  double d0[MB_FROST_N];
+  frost_of(d0, a, 10, 10);
+  CHECK(mb_views_frost(1, d0) == 1);
+  PView *f0 = frost_over(r0, va);
+  CHECK(f0 != nil);
+  CHECK(over(r0, f0, va));
+
+  // the second window's frame, frosting none: the first's frost stays where it is
+  mb_views_use(1);
+  CHECK(mb_views_frost(0, NULL) == 1);
+  CHECK(f0.superview == r0);
+  CHECK(over(r0, f0, va));
+  CHECK(r1.subviews.count == 0);
+
+  // a view in the second window, frosted too: the two windows presenting in turn, each frost kept in its own root
+  // over its own view, never moved to the other's or made again
+  mb_views_use(1);
+  int32_t b = open_stream();
+  place(b, 30, 30);
+  PView *vb = box_of(b);
+  CHECK(vb.superview == r1);
+  double d1[MB_FROST_N];
+  frost_of(d1, b, 30, 30);
+  PView *f1 = nil;
+  for (int frame = 0; frame < 3; frame++) {
+    mb_views_use(0);
+    CHECK(mb_views_frost(1, d0) == 1);
+    CHECK(frost_over(r0, va) == f0);
+    CHECK(over(r0, f0, va));
+    mb_views_use(1);
+    CHECK(mb_views_frost(1, d1) == 1);
+    PView *f = frost_over(r1, vb);
+    CHECK(f != nil && f != f0);
+    if (frame > 0) CHECK(f == f1);
+    f1 = f;
+    CHECK(over(r1, f1, vb));
+    CHECK(f0.superview == r0);
+    CHECK(frosts_in(r0) == 1 && frosts_in(r1) == 1);
+  }
+  // (what moved said, then the same frame again: nothing moved in either)
+  moved(0);
+  moved(1);
+  mb_views_use(0);
+  CHECK(mb_views_frost(1, d0) == 1);
+  mb_views_use(1);
+  CHECK(mb_views_frost(1, d1) == 1);
+  CHECK(moved(0) == 0);
+  CHECK(moved(1) == 0);
+
+  // frosts asked for with no numbers: none, said as able, nothing read
+  mb_views_use(1);
+  CHECK(mb_views_frost(1, NULL) == 1);
+  CHECK(f1.superview == nil && frosts_in(r1) == 0);
+  CHECK(moved(1) == 1);
+  CHECK(mb_views_frost(1, d1) == 1);
+  f1 = frost_over(r1, vb);
+  CHECK(over(r1, f1, vb));
+  CHECK(mb_views_frost(-1, NULL) == 1);
+  CHECK(f1.superview == nil && frosts_in(r1) == 0);
+  CHECK(mb_views_frost(1, d1) == 1);
+  f1 = frost_over(r1, vb);
+  CHECK(over(r1, f1, vb));
+  CHECK(f0.superview == r0 && over(r0, f0, va));
+  moved(0);
+  moved(1);
+
+  // a view moved in the first window: said to the first, never the second
+  mb_views_use(0);
+  place(a, 12, 10);
+  CHECK(moved(1) == 0);
+  CHECK(moved(0) == 1);
+  CHECK(moved(0) == 0);
+  // one raised in the second: said to the second alone
+  mb_views_use(1);
+  mb_host_view_tell(b, 5, NULL);
+  CHECK(moved(0) == 0);
+  CHECK(moved(1) == 1);
+  // and raised again with the first's in place: kept in the second's root, never taken into the first's, said to the
+  // second alone
+  mb_views_use(0);
+  mb_host_view_tell(b, 5, NULL);
+  CHECK(vb.superview == r1);
+  CHECK(views_root == r0 && frosts_in(r0) == 1 && over(r0, f0, va));
+  CHECK(moved(0) == 0);
+  CHECK(moved(1) == 1);
+
+  // the second window let go of, in place as it goes, something moved in it not yet said: its view and frost gone with
+  // it, the first's as they were, the first's root put in place
+  mb_views_use(1);
+  place(b, 32, 30);
+  mb_views_forget(1);
+  CHECK(f1.superview == nil);
+  CHECK(vb.superview == nil);
+  CHECK(views_root == r0);
+  CHECK(f0.superview == r0 && over(r0, f0, va));
+  CHECK(frosts_in(r0) == 1);
+  // its view raised, the window it was in gone: put in no root (nor the one in place), said to none
+  mb_host_view_tell(b, 5, NULL);
+  CHECK(vb.superview == nil);
+  CHECK(views_root == r0);
+  CHECK(moved(0) == 0);
+  // its slot made again: a root of its own, nothing moved in it, a view and its frost put in it anew
+  PView *r1b = mb_views_root_of(1, fr);
+  CHECK(r1b && r1b != r1);
+  CHECK(r1b.subviews.count == 0);
+  CHECK(moved(1) == 0);
+  mb_views_use(1);
+  place(b, 30, 30);
+  CHECK(vb.superview == r1b);
+  CHECK(mb_views_frost(1, d1) == 1);
+  PView *f1b = frost_over(r1b, vb);
+  CHECK(f1b != nil && f1b != f1);
+  CHECK(over(r1b, f1b, vb));
+  CHECK(frosts_in(r1) == 0);
+  CHECK(f0.superview == r0 && over(r0, f0, va));
+  moved(0);
+  moved(1);
+
+  // a third window, a view in it frosted, let go of while the first's is in place: its view and frost gone with it,
+  // the first's root left in place, the first's and second's frosts as they were, nothing said to either
+  PView *r2 = mb_views_root_of(2, fr);
+  CHECK(r2 && r2 != r0 && r2 != r1b);
+  mb_views_use(2);
+  int32_t c = open_stream();
+  place(c, 70, 70);
+  PView *vc = box_of(c);
+  CHECK(vc.superview == r2);
+  double d2[MB_FROST_N];
+  frost_of(d2, c, 70, 70);
+  CHECK(mb_views_frost(1, d2) == 1);
+  PView *f2 = frost_over(r2, vc);
+  CHECK(f2 != nil && over(r2, f2, vc));
+  mb_views_use(0);
+  mb_views_forget(2);
+  CHECK(f2.superview == nil && vc.superview == nil);
+  CHECK(views_root == r0);
+  CHECK(f0.superview == r0 && over(r0, f0, va));
+  CHECK(over(r1b, f1b, vb));
+  CHECK(moved(0) == 0);
+  CHECK(moved(1) == 0);
+  // its slot made again: a root of its own, empty, nothing moved in it; its view, closed, said to none
+  PView *r2b = mb_views_root_of(2, fr);
+  CHECK(r2b && r2b != r2 && r2b.subviews.count == 0);
+  CHECK(moved(2) == 0);
+  mb_host_view_close(c);
+  CHECK(moved(2) == 0);
+  mb_views_forget(2);
+  CHECK(views_root == r0);
+
+  // a view gone from the first window to the second: said to each, once
+  mb_views_use(1);
+  place(a, 50, 50);
+  CHECK(va.superview == r1b);
+  CHECK(moved(0) == 1);
+  CHECK(moved(0) == 0);
+  CHECK(moved(1) == 1);
+  CHECK(moved(1) == 0);
+  // the first window's frame takes its frost of it out; the second's puts one over it in its own root
+  mb_views_use(0);
+  CHECK(mb_views_frost(1, d0) == 1);
+  CHECK(f0.superview == nil && frosts_in(r0) == 0);
+  CHECK(moved(0) == 1);
+  double both[2 * MB_FROST_N];
+  memcpy(both, d1, sizeof d1);
+  frost_of(both + MB_FROST_N, a, 50, 50);
+  mb_views_use(1);
+  CHECK(mb_views_frost(2, both) == 1);
+  CHECK(over(r1b, f1b, vb));
+  CHECK(over(r1b, frost_over(r1b, va), va));
+  CHECK(frosts_in(r1b) == 2 && frosts_in(r0) == 0);
+  CHECK_ORDER(r1b, @"v50 f50 v30 f30");
+  moved(0);
+  moved(1);
+
+  // the second window's views raised in turn, each frame frosting them as painted (two over one, one over the other):
+  // each frost just over the view it frosts, over that view's before it; the same frame again moving nothing
+  double a_then_b[3 * MB_FROST_N], b_then_a[3 * MB_FROST_N];
+  frost_of(a_then_b, a, 50, 50);
+  frost_of(a_then_b + MB_FROST_N, a, 60, 60);
+  memcpy(a_then_b + 2 * MB_FROST_N, d1, sizeof d1);
+  memcpy(b_then_a, d1, sizeof d1);
+  memcpy(b_then_a + MB_FROST_N, a_then_b, 2 * sizeof d1);
+  mb_views_use(1);
+  mb_host_view_tell(b, 5, NULL);
+  CHECK_ORDER(r1b, @"v50 f50 f30 v30");
+  CHECK(mb_views_frost(3, a_then_b) == 1);
+  CHECK_ORDER(r1b, @"v50 f50 f60 v30 f30");
+  CHECK(moved(1) == 1);
+  CHECK(mb_views_frost(3, a_then_b) == 1);
+  CHECK_ORDER(r1b, @"v50 f50 f60 v30 f30");
+  CHECK(moved(1) == 0);
+  mb_host_view_tell(a, 5, NULL);
+  CHECK_ORDER(r1b, @"f50 f60 v30 f30 v50");
+  CHECK(mb_views_frost(3, b_then_a) == 1);
+  CHECK_ORDER(r1b, @"v30 f30 v50 f50 f60");
+  CHECK(moved(1) == 1);
+  CHECK(mb_views_frost(3, b_then_a) == 1);
+  CHECK_ORDER(r1b, @"v30 f30 v50 f50 f60");
+  CHECK(moved(1) == 0);
+  CHECK(frosts_in(r0) == 0);
+  CHECK(moved(0) == 0);
+
+  // the first window's frame frosting a view gone from it before one in it: that frost put nowhere, the next just over
+  // its view in the first's root; and the other way round; the second's left as they were
+  mb_views_use(0);
+  int32_t g = open_stream();
+  place(g, 90, 90);
+  PView *vg = box_of(g);
+  CHECK(vg.superview == r0);
+  double gone_first[2 * MB_FROST_N], gone_last[2 * MB_FROST_N];
+  memcpy(gone_first, d1, sizeof d1);
+  frost_of(gone_first + MB_FROST_N, g, 90, 90);
+  memcpy(gone_last, gone_first + MB_FROST_N, sizeof d1);
+  memcpy(gone_last + MB_FROST_N, d1, sizeof d1);
+  CHECK(mb_views_frost(2, gone_first) == 1);
+  CHECK_ORDER(r0, @"v90 f90");
+  CHECK(f0.superview == nil);
+  mb_views_use(0);
+  CHECK(mb_views_frost(2, gone_last) == 1);
+  CHECK_ORDER(r0, @"v90 f90");
+  CHECK(over(r0, f0, vg));
+  CHECK_ORDER(r1b, @"v30 f30 v50 f50 f60");
+  CHECK(moved(1) == 0);
+  // closed, and the first's frame frosting none: its root left empty
+  mb_host_view_close(g);
+  CHECK(vg.superview == nil);
+  mb_views_use(0);
+  CHECK(mb_views_frost(0, NULL) == 1);
+  CHECK(r0.subviews.count == 0);
+  CHECK(moved(0) == 1);
+  CHECK(moved(1) == 0);
+
+  // closed: said to the window each was in, and the frosts let go of
+  mb_views_use(0);
+  mb_host_view_close(a);
+  mb_host_view_close(b);
+  CHECK(va.superview == nil && vb.superview == nil);
+  CHECK(moved(0) == 0);
+  CHECK(moved(1) == 1);
+  mb_views_use(1);
+  CHECK(mb_views_frost(0, NULL) == 1);
+  CHECK(frosts_in(r1b) == 0 && r1b.subviews.count == 0);
+  CHECK(mb_views_count() == 0);
+  mb_views_forget(1);
+  // (left as made: the first's root alone, in place and empty)
+  CHECK(views_root == r0 && r0.subviews.count == 0);
+  for (int w = 1; w < MB_WINS; w++) CHECK(views_roots[w] == nil);
+}
+
+int main(void) {
+  @autoreleasepool {
+    // (the views' own lines, vlog's on stdout, kept out of the check's)
+    fflush(stdout);
+    int out = dup(1), null = open("/dev/null", O_WRONLY);
+    dup2(null, 1);
+    close(null);
+    run();
+    fflush(stdout);
+    dup2(out, 1);
+    close(out);
+  }
+  if (failed) return 1;
+  printf("apple_views_test: ok\n");
+  return 0;
+}

@@ -137,8 +137,8 @@ void mb_views_snap_all(void);
 
 // native views (apple_views.m), kept under the canvas's view and seen through
 // its holes (kind 9 instances)
-// the view they go in, made once, as big as the canvas's view and placed just
-// under it (flipped on macOS: coordinates from the top left, as the app's)
+// the first window's (wid 0) view they go in, made once, as big as the canvas's view and placed just under it (flipped
+// on macOS: coordinates from the top left, as the app's); put in place only while no window's is
 id mb_views_root(CGRect frame);
 // window `wid`'s of the run (0 the first's: mb_views_root), made the first time; the window drawn or handing input now
 // its views put in and found in (mac_app.m's win_use); window `wid`'s let go of as it closes
@@ -155,15 +155,17 @@ const char *mb_views_touch_at(double x, double y, double *slop);
 // the canvas's size in pixels, scale pixels per point), for snapshots
 int mb_views_count(void);
 void mb_views_draw_under(CGContextRef ctx, double scale);
-// whether a view was put elsewhere on the screen (moved, shown, hidden, closed) since this was last asked: the frame
-// presented now shows its hole there, so it is presented in the same Core Animation transaction (apple_render.m)
+// whether a view was put elsewhere on the screen of the window in place (mb_views_use; moved, shown, hidden, closed,
+// gone to or from it) since this was last asked for that window: the frame presented now shows its hole there, so it
+// is presented in the same Core Animation transaction (apple_render.m)
 int mb_views_take_moved(void);
 // the image of a native view's hole (kind 9: this + the view's id; src/hostapi/host.mbt view_tex_base)
 #define MB_VIEW_TEX 8388608
-// The frosts of glass over native views (apple_render.m glass_through), as a frame is presented: n of them, each
-// MB_FROST_N numbers (what of it shows x0 y0 x1 y1, its rect x y w h, its corners (top left, then round it), its blur,
-// saturation, opacity, and the view over which it goes: the last whose hole was painted before it), the others gone.
-// Whether it can (else glass over a view frosts it as before: none of the view).
+// The frosts of glass over native views (apple_render.m glass_through), as the frame of the window in place
+// (mb_views_use) is presented: n of them, each MB_FROST_N numbers (what of it shows x0 y0 x1 y1, its rect x y w h, its
+// corners (top left, then round it), its blur, saturation, opacity, and the view over which it goes: the last whose
+// hole was painted before it), that window's others gone, other windows' left as they are. Whether it can (else glass
+// over a view frosts it as before: none of the view).
 #define MB_FROSTS 16
 #define MB_FROST_N 16
 int mb_views_frost(int n, const double *frosts);
