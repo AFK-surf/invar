@@ -1,0 +1,23 @@
+test "mbt_get_env handles unset, empty, nul-byte, and existing env vars" {
+  match mbt_get_env("") {
+    None => ()
+    Some(v) => panic("empty key must return None, got: " + v)
+  }
+  match mbt_get_env("PATH\u{0}IGNORED") {
+    None => ()
+    Some(v) => panic("key with interior NUL must return None, got: " + v)
+  }
+  match mbt_get_env("__INVAR_DEFINITELY_UNSET_ENV_VAR_9F3A__") {
+    None => ()
+    Some(v) => panic("unset env var must return None, got: " + v)
+  }
+  // Every POSIX/Windows test runner has PATH set and non-empty.
+  match mbt_get_env("PATH") {
+    Some(v) => {
+      if v.length() == 0 {
+        panic("expected non-empty PATH")
+      }
+    }
+    None => panic("expected PATH to be set")
+  }
+}

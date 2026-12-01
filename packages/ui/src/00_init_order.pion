@@ -3026,6 +3026,9 @@ let host_ext_outside : mbt_compat::Ref[Option[hostapi::HostExt]] = mbt_compat::r
 // origin: tester.pion:1138:1:42:61
 let motion_counted_files : mbt_compat::OrderedSet[String] = mbt_compat::ordered_set_from_array([])
 
+// kept across runs: the test program's own environment, asked once (-1 not yet)
+let motion_run_said : mbt_compat::Ref[Int] = mbt_compat::ref_new(-1)
+
 // origin: tester.pion:1159:5:35:35
 // origin-probes: mbt_div_probe=1159:42
 pub let first_frame_ms : Double = 1000.0 / 60.0

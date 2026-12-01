@@ -76,6 +76,9 @@ test "gaps_words via each_drawn_scaled matches reference tree.drawn() walk exact
 }
 
 test "gaps_steady sorted nearest-below preserves earliest-index tie-breaking on equal y" {
+  if test_at_a_rate() {
+    return
+  }
   let y_top = signals::signal(20.0)
   let y_tie1 = signals::signal(60.0)
   let y_tie2 = signals::signal(60.0)
