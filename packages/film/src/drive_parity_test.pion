@@ -1,0 +1,290 @@
+// UTF-8 and full `.drive` directive parity tests for packages/film
+// (delegated to `ui::Tester::drive` / `ui::Tester::film` / `ui::Tester::film_frame`).
+
+import "signals"
+import "ui"
+import "view"
+
+test "film_drive_utf8_tap_exact_until_and_type" {
+  let switched = signals::signal(false)
+  let tapped_draft = ui::ref_new(false)
+  let tapped_exact = ui::ref_new(false)
+  let fld = ui::Field::new()
+  let path = "/tmp/invar_film_drive_utf8_\{process_id()}.png"
+
+  let ok = picture(
+    fn(root : view::View) -> Unit {
+      let _ = root.box(fn(c : view::View) -> Unit {
+        let _ = c.as_col().width(view::Live::Is(Some(240.0))).height(view::Live::Is(Some(220.0))).gap(view::Live::Is(6.0))
+        let _ = c.box(fn(b : view::View) -> Unit {
+          let _ = b
+            .width(view::Live::Is(Some(180.0)))
+            .height(view::Live::Is(Some(32.0)))
+            .ground(view::Live::Is(ui::rgba(60, 120, 220, 255)))
+            .words(view::Live::Is("一起换"))
+            .ink(view::Live::Is(ui::rgba(255, 255, 255, 255)))
+            .on_press(fn() -> Unit { switched.set(true) })
+        })
+        // Substring superstring placed first: `tap =整理发布清单` must NOT hit this button.
+        let _ = c.box(fn(b : view::View) -> Unit {
+          let _ = b
+            .width(view::Live::Is(Some(220.0)))
+            .height(view::Live::Is(Some(32.0)))
+            .ground(view::Live::Is(ui::rgba(140, 80, 80, 255)))
+            .words(view::Live::Is("整理发布清单（草稿）"))
+            .ink(view::Live::Is(ui::rgba(255, 255, 255, 255)))
+            .on_press(fn() -> Unit { tapped_draft.v = true })
+        })
+        let _ = c.box(fn(b : view::View) -> Unit {
+          let _ = b
+            .width(view::Live::Is(Some(180.0)))
+            .height(view::Live::Is(Some(32.0)))
+            .ground(view::Live::Is(ui::rgba(60, 160, 100, 255)))
+            .words(view::Live::Is("整理发布清单"))
+            .ink(view::Live::Is(ui::rgba(255, 255, 255, 255)))
+            .on_press(fn() -> Unit { tapped_exact.v = true })
+        })
+        let _ = c.box(fn(status : view::View) -> Unit {
+          let _ = status
+            .width(view::Live::Is(Some(180.0)))
+            .height(view::Live::Is(Some(24.0)))
+            .words(view::Live::By(fn() -> String {
+              if switched.get() { "切换完成" } else { "待切换" }
+            }))
+        })
+        let _ = c.box(fn(box_f : view::View) -> Unit {
+          let _ = box_f.width(view::Live::Is(Some(200.0))).height(view::Live::Is(Some(36.0)))
+          let _ = ui::field(box_f, fld, placeholder="输入框")
+        })
+      })
+    },
+    path=path,
+    w=240.0,
+    h=220.0,
+    scale=1.0,
+    script="tap 一起换\nuntil 切换完成\ntap =整理发布清单\ntap 输入框\ntype 你好世界\nuntil field:你好世界",
+  )
+  let _ = remove_file(path)
+  debug_assert(ok, "UTF-8 Chinese tap / exact tap / until / type script must succeed")
+  debug_assert(switched.untracked(), "tap 一起换 must update reactive state")
+  debug_assert(!tapped_draft.v, "tap =整理发布清单 must NOT hit superstring 整理发布清单（草稿）")
+  debug_assert(tapped_exact.v, "tap =整理发布清单 must hit exact button 整理发布清单")
+  debug_assert(fld.text() == "你好世界", "type 你好世界 must preserve exact UTF-8 text, got \{fld.text()}")
+}
+
+test "film_drive_timeout_exit_back_icon_and_negative_coords" {
+  // 1. Short `timeout` fails fast on missing target.
+  let fail_path = "/tmp/invar_film_drive_timeout_fail_\{process_id()}.png"
+  let ok_timeout_fail = picture(
+    fn(root : view::View) -> Unit {
+      let _ = root.box(fn(b : view::View) -> Unit {
+        let _ = b.width(view::Live::Is(Some(100.0))).height(view::Live::Is(Some(40.0))).words(view::Live::Is("首页"))
+      })
+    },
+    path=fail_path,
+    w=160.0,
+    h=100.0,
+    scale=1.0,
+    script="timeout 80\ntap 永远不会出现",
+  )
+  let _ = remove_file(fail_path)
+  debug_assert(!ok_timeout_fail, "timeout 80 must fail when target never appears")
+
+  // 2. `exit`, `back`, `tap icon:<name>`, negative `tapxy` and negative `drag`.
+  let icon_tapped = ui::ref_new(false)
+  let backed = ui::ref_new(false)
+  let corner_tapped = ui::ref_new(false)
+  let drag_seen = ui::ref_new(false)
+  let drag_start_x = ui::ref_new(0.0)
+  let drag_start_y = ui::ref_new(0.0)
+  let drag_end_x = ui::ref_new(0.0)
+  let ok_path = "/tmp/invar_film_drive_directives_\{process_id()}.png"
+
+  let ok = picture(
+    fn(root : view::View) -> Unit {
+      let _ = root.box(fn(st : view::View) -> Unit {
+        let _ = st
+          .width(view::Live::Is(Some(200.0)))
+          .height(view::Live::Is(Some(120.0)))
+          .takes_back(fn() -> Unit { backed.v = true })
+        // Full-size drag surface underneath
+        let _ = st.box(fn(surf : view::View) -> Unit {
+          let _ = surf
+            .width(view::Live::Is(Some(200.0)))
+            .height(view::Live::Is(Some(120.0)))
+            .on_drag(fn(d : view::Drag) -> Unit {
+              match d.kind {
+                view::DragIs::Down => {
+                  drag_start_x.v = d.wx
+                  drag_start_y.v = d.wy
+                }
+                view::DragIs::Up => {
+                  drag_seen.v = true
+                  drag_end_x.v = d.wx
+                }
+                _ => ()
+              }
+            })
+        })
+        // Icon target at top-left (no text "search", matched only via `icon:search`)
+        let _ = st.box(fn(ic : view::View) -> Unit {
+          let _ = ic
+            .over_xy(0.0, 0.0)
+            .width(view::Live::Is(Some(40.0)))
+            .height(view::Live::Is(Some(40.0)))
+            .ground(view::Live::Is(ui::rgba(70, 130, 220, 255)))
+            .drawn_as(view::Live::Is("demo/icon/search/24"))
+            .on_press(fn() -> Unit { icon_tapped.v = true })
+        })
+        // Bottom-right button at x=[160..200], y=[80..120], hit by `tapxy -20 -20`
+        let _ = st.box(fn(br : view::View) -> Unit {
+          let _ = br
+            .over_xy(160.0, 80.0)
+            .width(view::Live::Is(Some(40.0)))
+            .height(view::Live::Is(Some(40.0)))
+            .ground(view::Live::Is(ui::rgba(220, 90, 60, 255)))
+            .on_press(fn() -> Unit { corner_tapped.v = true })
+        })
+      })
+    },
+    path=ok_path,
+    w=200.0,
+    h=120.0,
+    scale=1.0,
+    script="timeout 500\ntap icon:search\nback\ntapxy -20 -20\ndrag -60 -20 -60 0 80\nexit\ntap 不应该执行到的失败步骤",
+  )
+  let _ = remove_file(ok_path)
+  debug_assert(ok, "timeout/icon/back/negative tapxy/negative drag/exit script must pass")
+  debug_assert(icon_tapped.v, "tap icon:search must hit node drawn_as .../icon/search/...")
+  debug_assert(backed.v, "back directive must invoke takes_back handler")
+  debug_assert(corner_tapped.v, "tapxy -20 -20 must hit bottom-right (180, 100) button")
+  debug_assert(drag_seen.v, "drag -60 -20 -60 0 80 must complete drag gesture")
+  debug_assert(
+    (drag_start_x.v - 140.0).abs() <= 1.0 && (drag_start_y.v - 100.0).abs() <= 1.0,
+    "negative drag origin must resolve to (140, 100), got (\{drag_start_x.v}, \{drag_start_y.v})",
+  )
+  debug_assert(
+    (drag_end_x.v - 80.0).abs() <= 2.0,
+    "negative drag endpoint must reach x=80, got \{drag_end_x.v}",
+  )
+}
+
+test "film_mp4_and_frame_capture_with_utf8_prepare_and_exit" {
+  let step = signals::signal(0)
+  let mp4_path = "/tmp/invar_film_drive_utf8_clip_\{process_id()}.mp4"
+  let last_path = "/tmp/invar_film_drive_utf8_last_\{process_id()}.png"
+  let frame_path = "/tmp/invar_film_drive_utf8_frame_\{process_id()}.png"
+
+  let make_scene = fn() -> (view::View) -> Unit {
+    fn(root : view::View) -> Unit {
+      let _ = root.box(fn(c : view::View) -> Unit {
+        let _ = c.as_col().width(view::Live::Is(Some(160.0))).height(view::Live::Is(Some(120.0)))
+        let _ = c.box(fn(b : view::View) -> Unit {
+          let _ = b
+            .width(view::Live::Is(Some(120.0)))
+            .height(view::Live::Is(Some(40.0)))
+            .ground(view::Live::By(fn() -> Int64 {
+              if step.get() >= 2 { ui::rgba(50, 190, 90, 255) }
+              else if step.get() == 1 { ui::rgba(230, 160, 40, 255) }
+              else { ui::rgba(60, 110, 220, 255) }
+            }))
+            .words(view::Live::Is("推进步骤"))
+            .ink(view::Live::Is(ui::rgba(255, 255, 255, 255)))
+            .on_press(fn() -> Unit { step.set(step.untracked() + 1) })
+        })
+        let _ = c.box(fn(lbl : view::View) -> Unit {
+          let _ = lbl
+            .width(view::Live::Is(Some(120.0)))
+            .height(view::Live::Is(Some(32.0)))
+            .words(view::Live::By(fn() -> String {
+              if step.get() >= 2 { "阶段二" }
+              else if step.get() == 1 { "阶段一" }
+              else { "初始" }
+            }))
+        })
+      })
+    }
+  }
+
+  let ok_film = film(
+    make_scene(),
+    prepare="tap 推进步骤\nuntil 阶段一",
+    script="tap 推进步骤\nuntil 阶段二\nwait 60\nexit\ntap 不存在",
+    out=mp4_path,
+    last=last_path,
+    w=160.0,
+    h=120.0,
+    scale=1.0,
+    fps=30,
+  )
+  let mp4_ok = match read_file_bytes(mp4_path) {
+    Some(b) => b.length() > 512
+    None => false
+  }
+  let last_ok = match read_file_bytes(last_path) {
+    Some(b) => is_png_header(b)
+    None => false
+  }
+  let _ = remove_file(mp4_path)
+  let _ = remove_file(last_path)
+  debug_assert(ok_film, "film with UTF-8 prepare + script + exit + last PNG must succeed")
+  debug_assert(step.untracked() == 2, "prepare + script must advance step to 2, got \{step.untracked()}")
+  debug_assert(mp4_ok, "recorded MP4 must be non-trivial")
+  debug_assert(last_ok, "last frame PNG must be valid")
+
+  // Intermediate frame capture via `picture(..., frame=Some(k))`
+  step.set(0)
+  let ok_frame = picture(
+    make_scene(),
+    path=frame_path,
+    w=160.0,
+    h=120.0,
+    scale=1.0,
+    fps=30,
+    script="tap 推进步骤\nwait 200",
+    frame=2,
+  )
+  let frame_ok = match read_file_bytes(frame_path) {
+    Some(b) => is_png_header(b)
+    None => false
+  }
+  let _ = remove_file(frame_path)
+  debug_assert(ok_frame, "picture with frame=Some(2) and UTF-8 script must succeed")
+  debug_assert(frame_ok, "captured frame PNG must be valid")
+  debug_assert(step.untracked() == 1, "frame=Some(2) must have executed tap 推进步骤 once, got \{step.untracked()}")
+}
+
+test "film_run_drive_script_public_adapter" {
+  let clicked = ui::ref_new(false)
+  let t = ui::Tester::tree(
+    fn(root : view::View) -> Unit {
+      let _ = root.box(fn(b : view::View) -> Unit {
+        let _ = b
+          .width(view::Live::Is(Some(120.0)))
+          .height(view::Live::Is(Some(40.0)))
+          .words(view::Live::Is("立即触发"))
+          .on_press(fn() -> Unit { clicked.v = true })
+      })
+    },
+    w=160.0,
+    h=80.0,
+    scale=1.0,
+  )
+  let idx = ui::ref_new(0)
+  let seen = ui::ref_new(0)
+  let ok = run_drive_script(
+    t,
+    "tap 立即触发\nexit",
+    100,
+    fn(k : Int) -> Bool {
+      debug_assert(k == seen.v, "frame index must advance sequentially")
+      seen.v = seen.v + 1
+      true
+    },
+    idx,
+  )
+  t.dispose()
+  debug_assert(ok, "run_drive_script must pass on UTF-8 tap + exit")
+  debug_assert(clicked.v, "run_drive_script must trigger tap 立即触发")
+  debug_assert(idx.v == seen.v && seen.v > 0, "run_drive_script must invoke on_frame and advance frame_idx")
+}
