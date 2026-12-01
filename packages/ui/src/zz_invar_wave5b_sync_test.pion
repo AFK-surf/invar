@@ -1,11 +1,24 @@
 // Regression tests for:
-// - Full-stop native advance before Latin links (including across a companion CJK font).
+// - Full-stop native advance before Latin, CJK, and symbol links (including across a companion CJK font,
+//   wide ambiguous-mark reshaping, segment cache isolation, and bounded trail/lead copy).
 // - WordsPicked.first_in tracking the first selected paragraph in reading order.
 
 fn w5b_ui_check(cond : Bool, msg : String) -> Unit {
   if !cond {
     panic("wave5b_ui_test: " + msg)
   }
+}
+
+fn w5b_int_arr_eq(a : Array[Int], b : Array[Int]) -> Bool {
+  if a.length() != b.length() {
+    return false
+  }
+  for i in 0..<a.length() {
+    if a[i] != b[i] {
+      return false
+    }
+  }
+  true
 }
 
 fn w5b_dbl_arr_eq(a : Array[Double], b : Array[Double]) -> Bool {
@@ -20,7 +33,7 @@ fn w5b_dbl_arr_eq(a : Array[Double], b : Array[Double]) -> Bool {
   true
 }
 
-test "a full stop before a Latin link has its in-line native advance, including across a companion font" {
+fn w5b_edges_core_text() -> (Tester, () -> Unit) {
   let t = edges_spaced()
   t.words_spaced_here(by_host=true)
   let host = hostapi::host()
@@ -33,6 +46,17 @@ test "a full stop before a Latin link has its in-line native advance, including 
     }
     n
   }
+  let restore = fn() {
+    host.shape = shape_clusters
+    face_set_cjk(hostapi::face_ui, 0, scale=1.0, weight_off=0)
+    set_cjk_autospace(true)
+    t.dispose()
+  }
+  (t, restore)
+}
+
+test "a full stop before a Latin link has its in-line native advance, including across a companion font" {
+  let (t, restore) = w5b_edges_core_text()
   let link = text::link("PR #101", "pr")
   let r = edges_bare_rich([text::plain("\u{901A}\u{8FC7}\u{3002}"), text::plain(""), link])
   let check = fn(tag : String) {
@@ -60,10 +84,152 @@ test "a full stop before a Latin link has its in-line native advance, including 
   t.words_spaced_here(none=true)
   w5b_ui_check((rich_prep(r, one=false).adv[2] - 5.0).abs() < 1.0e-6, "words_spaced_none rich_prep must keep 5.0")
   w5b_ui_check((shape("\u{901A}\u{8FC7}\u{3002}PR", 10.0, 400).adv[2] - 5.0).abs() < 1.0e-6, "words_spaced_none shape must keep 5.0")
-  // Restore global host/face state before exiting test.
-  host.shape = shape_clusters
-  face_set_cjk(hostapi::face_ui, 0, scale=1.0, weight_off=0)
-  t.dispose()
+  restore()
+}
+
+test "a full stop keeps its inline width before CJK words and symbols in links" {
+  let (_, restore) = w5b_edges_core_text()
+  let check = fn(tag : String, label : String) {
+    let text_str = "\u{901A}\u{8FC7}\u{3002}" + label
+    let r = edges_bare_rich([text::plain("\u{901A}\u{8FC7}\u{3002}"), text::link(label, "pr")])
+    let p = rich_prep(r)
+    w5b_ui_check((p.adv[2] - 10.0).abs() < 1.0e-6, tag + " " + label + ": full stop adv should be 10.0, got=\{p.adv[2]}")
+    w5b_ui_check(p.text == text_str, tag + " " + label + ": p.text mismatch")
+    w5b_ui_check(p.run_c0[1] == 3, tag + " " + label + ": link run_c0 must start at 3")
+    w5b_ui_check(p.starts[3] == 3, tag + " " + label + ": link cluster start must be 3")
+    w5b_ui_check(p.run_of[3] == 1, tag + " " + label + ": cluster 3 must belong to link run 1")
+    let joined = shape(text_str, 10.0, 400)
+    w5b_ui_check(w5b_int_arr_eq(p.lens, joined.lens), tag + " " + label + ": p.lens must match joined")
+    w5b_ui_check(w5b_dbl_arr_eq(p.adv, joined.adv), tag + " " + label + ": p.adv must match joined")
+    let line = rich_lines(r, p, 300.0)
+    let links = rich_link_pieces(r, line, 0.0, 0.0)
+    w5b_ui_check(links.length() == 1, tag + " " + label + ": expected 1 link piece")
+    let (owner, sx, _, ex, _) = links[0]
+    w5b_ui_check(owner == 1, tag + " " + label + ": link owner must be 1")
+    w5b_ui_check((sx - 30.0).abs() < 1.0e-6, tag + " " + label + ": link start x must be 30.0, got=\{sx}")
+    w5b_ui_check((ex - line.line_w[0]).abs() < 1.0e-6, tag + " " + label + ": link end x must match line_w[0]")
+    w5b_ui_check(line.offset_at(sx, 0.0) == 3, tag + " " + label + ": offset_at(sx) must be 3")
+    w5b_ui_check(line.run_at(3) == 1, tag + " " + label + ": run_at(3) must be 1")
+    let wrapped = rich_lines(r, p, 25.0)
+    w5b_ui_check(wrapped.line_start[1] == 3, tag + " " + label + ": wrapped line 1 must start at 3")
+    w5b_ui_check((wrapped.line_w[0] - 25.0).abs() < 1.0e-6, tag + " " + label + ": wrapped line 0 width must be 25.0")
+  }
+  for companion in [false, true] {
+    if companion {
+      w5b_ui_check(face_add(hostapi::face_ui_cjk, "/fonts/cjk.ttf"), "face_add companion CJK font")
+      face_set_cjk(hostapi::face_ui, hostapi::face_ui_cjk, scale=1.0, weight_off=0)
+    }
+    let tag = if companion { "companion" } else { "plain" }
+    for label in ["\u{67E5}\u{770B}\u{8BE6}\u{60C5}", "#101", "(PR)", "\u{1F4DD}", "\u{20000}"] {
+      check(tag, label)
+    }
+  }
+  let combining = edges_bare_rich([text::plain("\u{901A}\u{8FC7}\u{3002}"), text::link("\u{0301}a", "pr")])
+  let sep = rich_prep(combining)
+  w5b_ui_check(sep.lens[2] == 1, "combining mark must not merge into full stop cluster")
+  w5b_ui_check(sep.starts[sep.run_c0[1]] == 3, "combining mark link must start at offset 3")
+  for newline in ["\n", "\r\n", "\u{2028}"] {
+    let r = edges_bare_rich([text::plain("\u{901A}\u{8FC7}\u{3002}"), text::link(newline + "PR", "pr")])
+    w5b_ui_check((rich_prep(r).adv[2] - 5.0).abs() < 1.0e-6, "newline link must keep trailing stop adv 5.0")
+  }
+  restore()
+}
+
+test "reshaping wide ambiguous marks keeps the context after a full stop" {
+  let (t, restore) = w5b_edges_core_text()
+  t.cjk_face_marks()
+  let r = edges_bare_rich([text::plain("A\u{2026}B\u{901A}\u{8FC7}\u{3002}"), text::link("PR", "pr")])
+  let p = rich_prep(r)
+  w5b_ui_check((p.adv[5] - 10.0).abs() < 1.0e-6, "ambiguous-mark reshape stop adv should be 10.0, got=\{p.adv[5]}")
+  w5b_ui_check(p.adv[1] < 9.5, "ellipsis should be reshaped narrow, got=\{p.adv[1]}")
+  w5b_ui_check(
+    w5b_dbl_arr_eq(p.adv, shape("A\u{2026}B\u{901A}\u{8FC7}\u{3002}PR", 10.0, 400).adv),
+    "rich_prep adv must match joined shape after ambiguous-mark reshape",
+  )
+  w5b_ui_check(p.run_c0[1] == 6, "link run_c0 must be 6")
+  w5b_ui_check(p.run_of[6] == 1, "cluster 6 must belong to link run 1")
+  w5b_ui_check(p.starts[6] == 6, "cluster 6 start must be 6")
+  w5b_ui_check(
+    (shape("A\u{2026}B\u{901A}\u{8FC7}\u{3002}", 10.0, 400).adv[5] - 5.0).abs() < 1.0e-6,
+    "standalone trailing stop after ambiguous mark stays 5.0",
+  )
+  t.words_spaced_here(none=true)
+  w5b_ui_check((rich_prep(r, one=false).adv[5] - 5.0).abs() < 1.0e-6, "words_spaced_none stop stays 5.0")
+  restore()
+}
+
+test "cached companion font spans keep stop widths for prose and code as spacing changes" {
+  let (t, restore) = w5b_edges_core_text()
+  t.cjk_face_marks()
+  w5b_ui_check(face_add(hostapi::face_ui_cjk, "/fonts/cjk.ttf"), "face_add companion CJK font")
+  let ov = view::CjkOverride::{ face: hostapi::face_ui_cjk, scale: 1.0, weight_off: 0 }
+  let code = hostapi::style_face(hostapi::face_code)
+  let stop = fn(label : String, style : Int) -> Double {
+    shape("A\u{2026}B\u{901A}\u{8FC7}\u{3002}#" + label, 10.0, 400, style=style, cjk_override=Some(ov)).adv[5]
+  }
+  // Change the suffix to miss the whole-string cache while reusing the same companion spans.
+  w5b_ui_check((stop("one", 0) - 10.0).abs() < 1.0e-6, "prose one should be 10.0")
+  w5b_ui_check((stop("two", code) - 5.0).abs() < 1.0e-6, "code two should be 5.0")
+  w5b_ui_check((stop("three", 0) - 10.0).abs() < 1.0e-6, "prose three should be 10.0")
+  set_cjk_autospace(false)
+  w5b_ui_check((stop("four", 0) - 5.0).abs() < 1.0e-6, "autospace=false prose four should be 5.0")
+  w5b_ui_check((stop("five", code) - 5.0).abs() < 1.0e-6, "autospace=false code five should be 5.0")
+  set_cjk_autospace(true)
+  w5b_ui_check((stop("six", code) - 5.0).abs() < 1.0e-6, "autospace=true code six should be 5.0")
+  w5b_ui_check((stop("seven", 0) - 10.0).abs() < 1.0e-6, "autospace=true prose seven should be 10.0")
+  restore()
+}
+
+test "companion font stop context does not collide in segment cache across quote orders" {
+  let check_pair = fn(quote_first : Bool) {
+    let (_, restore) = w5b_edges_core_text()
+    w5b_ui_check(face_add(hostapi::face_ui_cjk, "/fonts/cjk.ttf"), "face_add companion CJK font")
+    face_set_cjk(hostapi::face_ui, hostapi::face_ui_cjk, scale=1.0, weight_off=0)
+    let (quoted, unquoted) = if quote_first {
+      (shape("\u{201C}A\u{901A}\u{8FC7}\u{3002}\u{201D}", 10.0, 400), shape("\u{901A}\u{8FC7}\u{3002}\u{201D}X", 10.0, 400))
+    } else {
+      let u = shape("\u{901A}\u{8FC7}\u{3002}\u{201D}X", 10.0, 400)
+      (shape("\u{201C}A\u{901A}\u{8FC7}\u{3002}\u{201D}", 10.0, 400), u)
+    }
+    let tag = if quote_first { "quote_first" } else { "unquoted_first" }
+    w5b_ui_check(w5b_int_arr_eq(quoted.starts, [0, 1, 2, 3, 4, 5]), tag + ": quoted.starts mismatch")
+    w5b_ui_check(w5b_int_arr_eq(quoted.lens, [1, 1, 1, 1, 1, 1]), tag + ": quoted.lens mismatch")
+    w5b_ui_check((quoted.adv[4] - 10.0).abs() < 1.0e-6, tag + ": quoted.adv[4] must be 10.0")
+    w5b_ui_check(w5b_int_arr_eq(unquoted.starts, [0, 1, 2, 3, 4]), tag + ": unquoted.starts mismatch")
+    w5b_ui_check(w5b_int_arr_eq(unquoted.lens, [1, 1, 1, 1, 1]), tag + ": unquoted.lens mismatch")
+    restore()
+  }
+  check_pair(true)
+  check_pair(false)
+}
+
+test "stripped context punctuation does not leak trail or lead onto the next rich run" {
+  let (_, restore) = w5b_edges_core_text()
+  let r = edges_bare_rich([text::plain("\u{901A}\u{8FC7}\u{3002}"), text::link("\u{300D}\u{FF0C}", "pr")])
+  let p = rich_prep(r)
+  let joined = shape("\u{901A}\u{8FC7}\u{3002}\u{300D}\u{FF0C}", 10.0, 400)
+  w5b_ui_check(w5b_int_arr_eq(p.starts, joined.starts), "closing-quote starts mismatch")
+  w5b_ui_check(w5b_int_arr_eq(p.lens, joined.lens), "closing-quote lens mismatch")
+  w5b_ui_check(w5b_dbl_arr_eq(p.adv, joined.adv), "closing-quote adv mismatch")
+  w5b_ui_check(w5b_dbl_arr_eq(p.trail, joined.trail), "closing-quote trail mismatch")
+  w5b_ui_check(w5b_dbl_arr_eq(p.lead, joined.lead), "closing-quote lead mismatch")
+  w5b_ui_check(sparse_at(p.trail, 3).abs() < 1.0e-6, "closing-quote trail at index 3 must be 0.0")
+  let wrap = rich_lines(r, p, 25.0)
+  let single = edges_bare_rich([text::plain("\u{901A}\u{8FC7}\u{3002}\u{300D}\u{FF0C}")])
+  let single_wrap = rich_lines(single, rich_prep(single), 25.0)
+  w5b_ui_check(wrap.line_start[1] < 4, "closing-quote wrap line_start[1] must be < 4")
+  w5b_ui_check(w5b_int_arr_eq(wrap.line_start, single_wrap.line_start), "closing-quote wrap line_start mismatch")
+  w5b_ui_check(w5b_dbl_arr_eq(wrap.line_w, single_wrap.line_w), "closing-quote wrap line_w mismatch")
+
+  let r2 = edges_bare_rich([text::plain("\u{901A}\u{8FC7}\u{3002}"), text::link("\u{FF08}\u{6CE8}\u{FF09}", "pr")])
+  let p2 = rich_prep(r2)
+  let joined2 = shape("\u{901A}\u{8FC7}\u{3002}\u{FF08}\u{6CE8}\u{FF09}", 10.0, 400)
+  w5b_ui_check(w5b_int_arr_eq(p2.starts, joined2.starts), "opening-paren starts mismatch")
+  w5b_ui_check(w5b_int_arr_eq(p2.lens, joined2.lens), "opening-paren lens mismatch")
+  w5b_ui_check(w5b_dbl_arr_eq(p2.adv, joined2.adv), "opening-paren adv mismatch")
+  w5b_ui_check(w5b_dbl_arr_eq(p2.trail, joined2.trail), "opening-paren trail mismatch")
+  w5b_ui_check(w5b_dbl_arr_eq(p2.lead, joined2.lead), "opening-paren lead mismatch")
+  restore()
 }
 
 test "WordsPicked.first_in tracks first selected paragraph in reading order for downward and upward drags" {
