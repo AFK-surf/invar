@@ -6,7 +6,7 @@
 // source_commit: d42211e9a85ff0148dde83f7b02ba1d9e8e2cf3c
 // api_map_sha256: none
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 43dccece8e933a6a9e84d6ee8362365c9f6d831317b4d31bbc19cecd747bdf1e
+// abi-sha256: e1bf0ba6d12ae49ab2b6433eac72d1a1d98a5649996a9ef062b7be84e79e282d
 
 import "ui"
 import "view"

@@ -6,7 +6,7 @@
 // source_commit: d536ee5d02ecf50c56bc60c39e79b8e6f219ca10
 // api_map_sha256: none
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 002bf1c1c318ba7486e4b8943027459fe2cf6fdbd50b9e0ccd00329f99d4ec3e
+// abi-sha256: 4f50de2c4260ada03d275bd0b16acbe3f1458895eb6617a840b5bd1c703a7853
 
 import "flex"
 import "mbt_compat"
@@ -92,6 +92,7 @@ pub fn View::shown_by(self : View, of : View, f : (Double) -> GroundShape) -> Vi
   let me = self.at
   let them = of.at
   tree.shown_bys.set(me, (of.id(), f))
+  tree.paint_map_set(me, paint_map_shown_by)
   let fs = match mbt_compat::ordered_map_get_mapkey(tree.shown_followers, them) {
     Some(fs) => fs
     Option::None => {
@@ -103,6 +104,7 @@ pub fn View::shown_by(self : View, of : View, f : (Double) -> GroundShape) -> Vi
   fs.push(me)
   self.owns(fn() {
     tree.shown_bys.remove(me)
+    tree.paint_map_clear(me, paint_map_shown_by)
     match mbt_compat::ordered_map_get_mapkey(tree.shown_followers, them) {
       Some(fs) => {
         let left = mbt_compat::arr_filter(fs, fn(f) { f != me })
@@ -264,7 +266,7 @@ pub fn View::come_share_of(self : View, item : View) -> Double {
   if whole != whole || ends != ends {
     return 0.0
   }
-  let t = item.drawn_while(fn(now) { now < ends })
+  let t = item.drawn_until(ends)
   let at = if t == mbt_compat::double_inf() { ends } else { t }
   let shown_h = flex::come_tall_at(st, whole, at)
   let mut rel_y = 0.0

@@ -6,7 +6,7 @@
 // source_commit: d536ee5d02ecf50c56bc60c39e79b8e6f219ca10
 // api_map_sha256: none
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 002bf1c1c318ba7486e4b8943027459fe2cf6fdbd50b9e0ccd00329f99d4ec3e
+// abi-sha256: 4f50de2c4260ada03d275bd0b16acbe3f1458895eb6617a840b5bd1c703a7853
 
 import "flex"
 import "halt"
@@ -2461,16 +2461,24 @@ fn Tree::clock_to(self : Tree, ms : Double, beat? : Bool) -> Unit {
   if beat {
     self.beat.set(ms)
   }
-  if self.drawn_marks.length() > 0 {
-    let keep = []
-    for m in self.drawn_marks {
+  let marks = self.drawn_marks
+  let old_len = marks.length()
+  if old_len > 0 {
+    let mut w = 0
+    for i in 0..<old_len {
+      let m = marks[i]
       if self.alive_id(m.0) && m.2.watched() {
-        keep.push(m)
+        if w != i {
+          marks[w] = m
+        }
+        w = w + 1
       }
     }
-    self.drawn_marks.clear()
-    mbt_compat::arr_append(self.drawn_marks, keep)
-    for m in keep {
+    if w < old_len {
+      marks.truncate(w)
+    }
+    for i in 0..<w {
+      let m = marks[i]
       m.2.set(ms >= m.1)
     }
   }
@@ -2487,12 +2495,21 @@ fn Tree::clock_to(self : Tree, ms : Double, beat? : Bool) -> Unit {
 pub fn View::drawn_past(self : View, t : Double) -> Bool {
   guard self.live() is Some(_) else { return false }
   let id = self.id()
-  let cell = match mbt_compat::arr_iter(self.tree.drawn_marks).find_first(fn(m) { m.0 == id && m.1 == t }) {
-    Some(m) => m.2
+  let marks = self.tree.drawn_marks
+  let mut found : Option[signals::Signal[Bool]] = Option::None
+  for i in 0..<marks.length() {
+    let m = marks[i]
+    if m.0 == id && m.1 == t {
+      found = Some(m.2)
+      break
+    }
+  }
+  let cell = match found {
+    Some(c) => c
     None => {
       let now = self.tree.clock.untracked()
       let c = signals::signal(now >= t, same=fn(a, b) { a == b })
-      self.tree.drawn_marks.push((id, t, c))
+      marks.push((id, t, c))
       c
     }
   }
@@ -6610,9 +6627,13 @@ pub fn Tree::ground_drawn_of(self : Tree, id : NodeId) -> GroundShape {
       match n.overlay_ground_drawn {
         Some(ov) => ov
         Option::None =>
-        match mbt_compat::ordered_map_get_mapkey(self.shown_bys, id.at) {
-          Some((of, f)) if self.alive_id(of) => f(self.nodes[of.at].flex.height)
-          _ => n.look.ground_drawn
+        if !self.paint_map_has(id.at, paint_map_shown_by) {
+          n.look.ground_drawn
+        } else {
+          match mbt_compat::ordered_map_get_mapkey(self.shown_bys, id.at) {
+            Some((of, f)) if self.alive_id(of) => f(self.nodes[of.at].flex.height)
+            _ => n.look.ground_drawn
+          }
         }
       }
     }
@@ -15981,7 +16002,7 @@ fn Tree::ordered(self : Tree, at : Int, holder : Int, top : Int) -> Unit {
     }
     return
   }
-  if self.deferring_sections >= 0 {
+  if self.deferring_sections >= 0 && self.paint_map_has(at, paint_map_section_slot) {
     match mbt_compat::ordered_map_get_mapkey(self.section_slots, at) {
       Some((gen, held_at, _)) if gen == n.gen && held_at == self.deferring_sections => {
         self.section_defer.push(at)
@@ -16075,7 +16096,7 @@ fn Tree::ordered_keeping(self : Tree, at : Int, holder : Int, top : Int, p : Int
 /// nothing it holds changed since and it is the node that was there, else made again.
 fn Tree::order_kept_or_made(self : Tree, k : Int, holder : Int, top : Int, p : Int, e : Int) -> Unit {
   let n = self.nodes[k]
-  if !n.slot && self.deferring_sections >= 0 {
+  if !n.slot && self.deferring_sections >= 0 && self.paint_map_has(k, paint_map_section_slot) {
     match mbt_compat::ordered_map_get_mapkey(self.section_slots, k) {
       Some((gen, held_at, _)) if gen == n.gen && held_at == self.deferring_sections => {
         self.section_defer.push(k)
@@ -16544,15 +16565,20 @@ fn Tree::each_drawn_in_order(self : Tree, f : (Int, Content, Double, Double, Dou
     let mut oy = n.look.drawn_off.1
     // (whole pixels of the host's, in its own terms, as an old view's look's dx is before what holds it is drawn
     // bigger or smaller: draw.mbt's on_pixels(look.dx, scale))
-    if g > 0.0 && !n.look.drawn_exact && (ox != 0.0 || oy != 0.0) {
+    if (ox != 0.0 || oy != 0.0) && g > 0.0 && !n.look.drawn_exact {
       ox = (ox * g).round() / g
       oy = (oy * g).round() / g
     }
     // (numbers each its own, no tuple of them made for each node)
-    let mut x = n.lx + ox + (1.0 - n.ls) * n.lpx
-    let mut y = n.ly + oy + (1.0 - n.ls) * n.lpy
-    let mut a = n.la
     let mut s = n.ls
+    let mut x = n.lx + ox
+    let mut y = n.ly + oy
+    if s != 1.0 {
+      let d = 1.0 - s
+      x = x + d * n.lpx
+      y = y + d * n.lpy
+    }
+    let mut a = n.la
     // (and were nothing grown or shrunk nor drawn off: its words set on the pixels there, then drawn off by whole
     // pixels, as an old view's are painted where they are laid out and then moved by its look)
     let mut lx = n.lx

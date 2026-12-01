@@ -132,6 +132,12 @@ pub fn move_path(d : Double, v : Double, t : Double, dur : Double) -> (Double, D
 }
 
 ///|
+/// Position-only counterpart of `move_path` (no velocity computation or tuple allocation).
+pub fn move_pos_at(d : Double, v : Double, t : Double, dur : Double) -> Double {
+  flex::move_pos_at(d, v, t, dur)
+}
+
+///|
 /// Where a way from `from` set out at `v` (points a ms) toward `plan` has got `t` ms on, and how fast it goes, as it
 /// goes to `goal` (flex's come_way_by: its turn and lengths said by `plan`, only its end where `goal` is): for what
 /// sets off from where it stands as fast as it goes there, not from rest.

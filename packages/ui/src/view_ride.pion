@@ -63,6 +63,10 @@ struct RideKept {
   anew : Bool
   pictures : Array[RideSpot]
   scrims : Int
+  has_band : Bool
+  has_glass : Bool
+  has_outer_clip : Bool
+  mut round_clip : Int
 }
 
 ///|
@@ -433,15 +437,22 @@ fn inst_cut_to(s : FixedArray[Double], b : Int, h0 : Double, h1 : Double, h2 : D
     let m1 = s[b + 17]
     let m2 = s[b + 18]
     let m3 = s[b + 19]
-    s[b + 16] = dmax(m0, h0)
-    s[b + 17] = dmax(m1, h1)
-    s[b + 18] = dmin(m2, h2)
-    s[b + 19] = dmin(m3, h3)
+    let n0 = if m0 > h0 { m0 } else { h0 }
+    let n1 = if m1 > h1 { m1 } else { h1 }
+    let n2 = if m2 < h2 { m2 } else { h2 }
+    let n3 = if m3 < h3 { m3 } else { h3 }
+    if n0 == m0 && n1 == m1 && n2 == m2 && n3 == m3 {
+      return
+    }
+    s[b + 16] = n0
+    s[b + 17] = n1
+    s[b + 18] = n2
+    s[b + 19] = n3
     // (a corner the cut moves by more than a hair square: clip_hair)
-    let l = !clip_edge_near(s[b + 16], m0)
-    let t = !clip_edge_near(s[b + 17], m1)
-    let r = !clip_edge_near(s[b + 18], m2)
-    let f = !clip_edge_near(s[b + 19], m3)
+    let l = !clip_edge_near(n0, m0)
+    let t = !clip_edge_near(n1, m1)
+    let r = !clip_edge_near(n2, m2)
+    let f = !clip_edge_near(n3, m3)
     if l || t {
       s[b + 24] = 0.0
       s[b + 28] = 0.0
@@ -459,10 +470,14 @@ fn inst_cut_to(s : FixedArray[Double], b : Int, h0 : Double, h1 : Double, h2 : D
       s[b + 31] = 0.0
     }
   } else {
-    s[b + 40] = dmax(s[b + 40], h0)
-    s[b + 41] = dmax(s[b + 41], h1)
-    s[b + 42] = dmin(s[b + 42], h2)
-    s[b + 43] = dmin(s[b + 43], h3)
+    let o0 = s[b + 40]
+    let o1 = s[b + 41]
+    let o2 = s[b + 42]
+    let o3 = s[b + 43]
+    s[b + 40] = if o0 > h0 { o0 } else { h0 }
+    s[b + 41] = if o1 > h1 { o1 } else { h1 }
+    s[b + 42] = if o2 < h2 { o2 } else { h2 }
+    s[b + 43] = if o3 < h3 { o3 } else { h3 }
   }
 }
 
@@ -645,8 +660,8 @@ fn ride_into_outer(r : Riding) -> Unit {
   p.y0 = dmin(p.y0, r.y0)
   p.x1 = dmax(p.x1, r.x1)
   p.y1 = dmax(p.y1, r.y1)
-  mbt_compat::arr_push_iter(p.spots, mbt_compat::arr_iter(r.spots))
-  mbt_compat::arr_push_iter(p.kept, mbt_compat::arr_iter(r.kept))
+  mbt_compat::arr_append(p.spots, r.spots)
+  mbt_compat::arr_append(p.kept, r.kept)
 }
 
 ///|
@@ -676,8 +691,32 @@ fn Ctx::ride_end(self : Ctx) -> Unit {
   }
   let inst = inst_copy(self.inst, r.k0 * inst_size, n * inst_size)
   let moves = FixedArray::make(n, 0)
+  let mut groupable = true
+  let mut has_band = false
+  let mut has_glass = false
+  let mut has_outer_clip = false
   for i in 0..<n {
-    moves[i] = ride_moves(inst, i * inst_size, e)
+    let b = i * inst_size
+    let mv = ride_moves(inst, b, e)
+    moves[i] = mv
+    if !has_outer_clip &&
+      ((mv & 240) != 0 ||
+      inst[b + 40] != 0.0 ||
+      inst[b + 41] != 0.0 ||
+      inst[b + 42] != 0.0 ||
+      inst[b + 43] != 0.0) {
+      has_outer_clip = true
+    }
+    let kind = inst[b + 5]
+    let t = inst[b + 20]
+    if t < 0.0 || kind == 9.0 || t >= damage::stream_tex_base {
+      groupable = false
+    }
+    if kind == 11.0 {
+      has_band = true
+    } else if (kind == 5.0 || kind == 6.0) && t < 0.0 {
+      has_glass = true
+    }
   }
   let owned = inst_owners_kept()
   let owners : Array[(Int, (Double, Double), Option[view::NodeId], Int)] = []
@@ -693,7 +732,7 @@ fn Ctx::ride_end(self : Ctx) -> Unit {
   let segs = self.segs_from(r.seg0)
   // (kept by the host where it keeps groups and nothing of them is worked on as the frame ends; in a list drawn whole
   // as one as well, its header in that list's group where it is drawn again: ListRiding)
-  let group = if ridings.is_empty() && groups_on() && ride_groupable(inst, n) {
+  let group = if ridings.is_empty() && groups_on() && groupable {
     ride_groups_made.v = ride_groups_made.v + 1
     ride_groups_made.v
   } else {
@@ -729,6 +768,10 @@ fn Ctx::ride_end(self : Ctx) -> Unit {
     anew: false,
     pictures: [],
     scrims: ride_scrims(),
+    has_band: has_band,
+    has_glass: has_glass,
+    has_outer_clip: has_outer_clip,
+    round_clip: -1,
   }
   ride_keep(r.id, kept)
   if group >= 0 {
@@ -929,7 +972,7 @@ fn Ctx::ride_again(self : Ctx, k : RideKept, dx : Double, dy : Double) -> Unit {
       r.y0 = dmin(r.y0, y0 + dy)
       r.x1 = dmax(r.x1, x1 + dx)
       r.y1 = dmax(r.y1, y1 + dy)
-      mbt_compat::arr_push_iter(r.kept, mbt_compat::arr_iter(k.kept))
+      mbt_compat::arr_append(r.kept, k.kept)
     }
     None => ()
   }
@@ -1045,81 +1088,127 @@ fn Ctx::ride_head(self : Ctx, group : Int, first : Int, n : Int, at : Int, dx : 
 /// stands for (the host's mb_groups_floats, groups.h).
 fn ride_put(k : RideKept, i0 : Int, n : Int, s : FixedArray[Double], at : Int, dx : Double, dy : Double, seg_by : Double, h0 : Double, h1 : Double, h2 : Double, h3 : Double) -> Unit {
   k.inst.blit_to(s, len=n * inst_size, src_offset=i0 * inst_size, dst_offset=at * inst_size)
-  let moves = k.moves
+  let has_shift = dx != 0.0 || dy != 0.0
   let has_cut = h0 != 0.0 || h1 != 0.0 || h2 != 0.0 || h3 != 0.0
-  for i in 0..<n {
-    let b = (at + i) * inst_size
-    { s[b] = s[b] + dx }
-    { s[b + 1] = s[b + 1] + dy }
-    let kind = s[b + 5]
-    if kind == 11.0 {
-      { s[b + 12] = s[b + 12] + seg_by }
-    } else if (kind == 5.0 || kind == 6.0) && s[b + 20] < 0.0 {
-      // (glass, an old view's: a capture of this frame's, as one kept and drawn again takes, Ctx::insts_replay)
-      let was = (-s[b + 20]).to_int()
-      let now = match ride_caps.get(was) {
-        Some(c) => c
-        Option::None => {
-          glass_paint.run = glass_paint.run + 1
-          ride_caps.set(was, glass_paint.run)
-          glass_paint.run
+  let has_seg = seg_by != 0.0 && k.has_band
+  let need_kind = has_seg || k.has_glass
+  if !has_shift && !has_cut && !need_kind {
+    return
+  }
+  let fast_cut = if has_cut && !k.has_outer_clip {
+    if k.round_clip < 0 {
+      let a = k.inst
+      let total = a.length()
+      let mut found = 0
+      let mut o = 0
+      while o + inst_size <= total {
+        if a[o + 24] != 0.0 ||
+          a[o + 25] != 0.0 ||
+          a[o + 26] != 0.0 ||
+          a[o + 27] != 0.0 ||
+          a[o + 28] != 0.0 ||
+          a[o + 29] != 0.0 ||
+          a[o + 30] != 0.0 ||
+          a[o + 31] != 0.0 {
+          found = 1
+          break
         }
+        o = o + inst_size
       }
-      { s[b + 20] = -now.to_double() }
-      if kind == 5.0 {
-        glass_paint.frost_run = now
-        glass_paint.liquid_run = 0
-        glass_paint.liquid_first = -1
-      } else if kind == 6.0 && s[b + 23] <= 0.0 {
-        let blur = s[b + 7]
-        let eff_blur = if blur < 0.0 { 0.0 } else { blur }
-        let iy0 = s[b + 1]
-        let iy1 = iy0 + s[b + 3]
-        if glass_paint.liquid_run == now && glass_paint.liquid_first >= 0 {
-          glass_paint.liquid_y0 = dmin(glass_paint.liquid_y0, iy0)
-          glass_paint.liquid_y1 = dmax(glass_paint.liquid_y1, iy1)
-        } else {
-          glass_paint.liquid_run = now
-          glass_paint.liquid_blur = eff_blur
-          glass_paint.liquid_first = at + i
-          glass_paint.liquid_y0 = iy0
-          glass_paint.liquid_y1 = iy1
-        }
-      } else if kind == 6.0 {
-        glass_paint.liquid_run = 0
-        glass_paint.liquid_first = -1
-      }
-      glass_paint.run_start = -1
-      glass_paint.run_len = 0
+      k.round_clip = found
     }
-    let m = moves[i0 + i]
-    if m != 0 {
-      if (m & 15) != 0 {
+    k.round_clip == 0
+  } else {
+    false
+  }
+  let moves = k.moves
+  let mut b = at * inst_size
+  for i in 0..<n {
+    if has_shift {
+      { s[b] = s[b] + dx }
+      { s[b + 1] = s[b + 1] + dy }
+    }
+    if need_kind {
+      let kind = s[b + 5]
+      if has_seg && kind == 11.0 {
+        { s[b + 12] = s[b + 12] + seg_by }
+      } else if k.has_glass && (kind == 5.0 || kind == 6.0) && s[b + 20] < 0.0 {
+        // (glass, an old view's: a capture of this frame's, as one kept and drawn again takes, Ctx::insts_replay)
+        let was = (-s[b + 20]).to_int()
+        let now = match ride_caps.get(was) {
+          Some(c) => c
+          Option::None => {
+            glass_paint.run = glass_paint.run + 1
+            ride_caps.set(was, glass_paint.run)
+            glass_paint.run
+          }
+        }
+        { s[b + 20] = -now.to_double() }
+        if kind == 5.0 {
+          glass_paint.frost_run = now
+          glass_paint.liquid_run = 0
+          glass_paint.liquid_first = -1
+        } else if kind == 6.0 && s[b + 23] <= 0.0 {
+          let blur = s[b + 7]
+          let eff_blur = if blur < 0.0 { 0.0 } else { blur }
+          let iy0 = s[b + 1]
+          let iy1 = iy0 + s[b + 3]
+          if glass_paint.liquid_run == now && glass_paint.liquid_first >= 0 {
+            glass_paint.liquid_y0 = dmin(glass_paint.liquid_y0, iy0)
+            glass_paint.liquid_y1 = dmax(glass_paint.liquid_y1, iy1)
+          } else {
+            glass_paint.liquid_run = now
+            glass_paint.liquid_blur = eff_blur
+            glass_paint.liquid_first = at + i
+            glass_paint.liquid_y0 = iy0
+            glass_paint.liquid_y1 = iy1
+          }
+        } else if kind == 6.0 {
+          glass_paint.liquid_run = 0
+          glass_paint.liquid_first = -1
+        }
+        glass_paint.run_start = -1
+        glass_paint.run_len = 0
+      }
+    }
+    if has_shift {
+      let m = moves[i0 + i]
+      if m != 0 {
         if (m & 1) != 0 { s[b + 16] = s[b + 16] + dx }
         if (m & 2) != 0 { s[b + 17] = s[b + 17] + dy }
         if (m & 4) != 0 { s[b + 18] = s[b + 18] + dx }
         if (m & 8) != 0 { s[b + 19] = s[b + 19] + dy }
-      }
-      if (m & 240) != 0 {
-        if (m & 16) != 0 { s[b + 40] = s[b + 40] + dx }
-        if (m & 32) != 0 { s[b + 41] = s[b + 41] + dy }
-        if (m & 64) != 0 { s[b + 42] = s[b + 42] + dx }
-        if (m & 128) != 0 { s[b + 43] = s[b + 43] + dy }
-      }
-      if (m & 256) != 0 {
-        { s[b + 33] = s[b + 33] + dx }
-        { s[b + 34] = s[b + 34] + dy }
-      }
-      if (m & 7680) != 0 {
-        if (m & 512) != 0 { s[b + 52] = s[b + 52] + dy }
-        if (m & 1024) != 0 { s[b + 54] = s[b + 54] + dy }
-        if (m & 2048) != 0 { s[b + 56] = s[b + 56] + dx }
-        if (m & 4096) != 0 { s[b + 58] = s[b + 58] + dx }
+        if m >= 16 {
+          if (m & 16) != 0 { s[b + 40] = s[b + 40] + dx }
+          if (m & 32) != 0 { s[b + 41] = s[b + 41] + dy }
+          if (m & 64) != 0 { s[b + 42] = s[b + 42] + dx }
+          if (m & 128) != 0 { s[b + 43] = s[b + 43] + dy }
+          if m >= 256 {
+            if (m & 256) != 0 {
+              { s[b + 33] = s[b + 33] + dx }
+              { s[b + 34] = s[b + 34] + dy }
+            }
+            if (m & 512) != 0 { s[b + 52] = s[b + 52] + dy }
+            if (m & 1024) != 0 { s[b + 54] = s[b + 54] + dy }
+            if (m & 2048) != 0 { s[b + 56] = s[b + 56] + dx }
+            if (m & 4096) != 0 { s[b + 58] = s[b + 58] + dx }
+          }
+        }
       }
     }
-    if has_cut {
-      inst_cut_to(s, b, h0, h1, h2, h3)
+    if fast_cut {
+      // No outer clip and all corners square/non-soft: clamp clip edges directly with NaN-preserving comparisons
+      // (bit-identical to `inst_cut_to`, which uses `if m0 > h0 { m0 } else { h0 }`).
+      if !(s[b + 16] >= h0) { s[b + 16] = h0 }
+      if !(s[b + 17] >= h1) { s[b + 17] = h1 }
+      if !(s[b + 18] <= h2) { s[b + 18] = h2 }
+      if !(s[b + 19] <= h3) { s[b + 19] = h3 }
+    } else if has_cut {
+      if k.has_outer_clip || !(s[b + 16] >= h0 && s[b + 17] >= h1 && s[b + 18] <= h2 && s[b + 19] <= h3) {
+        inst_cut_to(s, b, h0, h1, h2, h3)
+      }
     }
+    b = b + inst_size
   }
 }
 
@@ -1491,11 +1580,15 @@ fn Ctx::list_ride_end(self : Ctx) -> Unit {
     Option::Some(k) if k.group >= 0 && k.moves.length() == m && k.inst.length() == m * inst_size && list_ride_same(src, list_ride_at, k.inst, k.moves, e) => Some(k)
     _ => None
   }
-  let (inst, moves) = match was {
-    Some(k) => (k.inst, k.moves)
+  let (inst, moves, has_band, has_glass, has_outer_clip, round_clip) = match was {
+    Some(k) => (k.inst, k.moves, k.has_band, k.has_glass, k.has_outer_clip, k.round_clip)
     None => {
       let inst = FixedArray::make(m * inst_size, 0.0)
       let moves = FixedArray::make(m, 0)
+      let mut groupable = true
+      let mut has_band = false
+      let mut has_glass = false
+      let mut has_outer_clip = false
       let mut q = 0
       let mut i = 0
       while q < n {
@@ -1512,17 +1605,37 @@ fn Ctx::list_ride_end(self : Ctx) -> Unit {
           }
           src.blit_to(inst, len=(r - q) * inst_size, src_offset=b, dst_offset=i * inst_size)
           for j in i..<(i + r - q) {
-            moves[j] = ride_moves(inst, j * inst_size, e)
+            let jb = j * inst_size
+            let mv = ride_moves(inst, jb, e)
+            moves[j] = mv
+            if !has_outer_clip &&
+              ((mv & 240) != 0 ||
+              inst[jb + 40] != 0.0 ||
+              inst[jb + 41] != 0.0 ||
+              inst[jb + 42] != 0.0 ||
+              inst[jb + 43] != 0.0) {
+              has_outer_clip = true
+            }
+            let kind = inst[jb + 5]
+            let t = inst[jb + 20]
+            if t < 0.0 || kind == 9.0 || t >= damage::stream_tex_base {
+              groupable = false
+            }
+            if kind == 11.0 {
+              has_band = true
+            } else if (kind == 5.0 || kind == 6.0) && t < 0.0 {
+              has_glass = true
+            }
           }
           i = i + r - q
           q = r
         }
       }
-      if !ride_groupable(inst, m) {
+      if !groupable {
         flat()
         return
       }
-      (inst, moves)
+      (inst, moves, has_band, has_glass, has_outer_clip, -1)
     }
   }
   let owned = inst_owners_kept()
@@ -1579,6 +1692,10 @@ fn Ctx::list_ride_end(self : Ctx) -> Unit {
     anew: l.anew || pictures is Option::None,
     pictures: pictures.unwrap_or([]),
     scrims: ride_scrims(),
+    has_band: has_band,
+    has_glass: has_glass,
+    has_outer_clip: has_outer_clip,
+    round_clip: round_clip,
   }
   if was is Some(_) {
     ride_kept.put(l.id, kept)
@@ -1754,22 +1871,24 @@ fn list_move(s : FixedArray[Double], b : Int, m : Int, dx : Double, dy : Double)
   s[b] = s[b] + dx
   s[b + 1] = s[b + 1] + dy
   if m != 0 {
-    for j in 0..<4 {
-      let d = if j % 2 == 0 { dx } else { dy }
-      if (m & (1 << j)) != 0 {
-        s[b + 16 + j] = s[b + 16 + j] + d
-      }
-      if (m & (1 << (4 + j))) != 0 {
-        s[b + 40 + j] = s[b + 40 + j] + d
-      }
-    }
-    if (m & 256) != 0 {
-      s[b + 33] = s[b + 33] + dx
-      s[b + 34] = s[b + 34] + dy
-    }
-    for j in 0..<4 {
-      if (m & (512 << j)) != 0 {
-        s[b + 52 + 2 * j] = s[b + 52 + 2 * j] + (if j < 2 { dy } else { dx })
+    if (m & 1) != 0 { s[b + 16] = s[b + 16] + dx }
+    if (m & 2) != 0 { s[b + 17] = s[b + 17] + dy }
+    if (m & 4) != 0 { s[b + 18] = s[b + 18] + dx }
+    if (m & 8) != 0 { s[b + 19] = s[b + 19] + dy }
+    if m >= 16 {
+      if (m & 16) != 0 { s[b + 40] = s[b + 40] + dx }
+      if (m & 32) != 0 { s[b + 41] = s[b + 41] + dy }
+      if (m & 64) != 0 { s[b + 42] = s[b + 42] + dx }
+      if (m & 128) != 0 { s[b + 43] = s[b + 43] + dy }
+      if m >= 256 {
+        if (m & 256) != 0 {
+          s[b + 33] = s[b + 33] + dx
+          s[b + 34] = s[b + 34] + dy
+        }
+        if (m & 512) != 0 { s[b + 52] = s[b + 52] + dy }
+        if (m & 1024) != 0 { s[b + 54] = s[b + 54] + dy }
+        if (m & 2048) != 0 { s[b + 56] = s[b + 56] + dx }
+        if (m & 4096) != 0 { s[b + 58] = s[b + 58] + dx }
       }
     }
   }

@@ -1,0 +1,139 @@
+// Perf-85 parity tests for Lent O(1) teardown, paint_map_bits, View::drawn_until, and Tree::clock_to compaction.
+
+import "mbt_compat"
+import "signals"
+
+fn v85_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic(msg)
+  }
+}
+
+test "perf85: Lent O(1) teardown handles index 0, middle, last, and single-element removals cleanly" {
+  let key : Lent[Int] = Lent::new()
+  let t = Tree::new(fn(_) { () })
+  let vs : Array[View] = []
+  for i in 0..<8 {
+    let mut made = t.root()
+    t.root().box(fn(v) {
+      v.lends(key, i * 100) |> ignore
+      made = v
+    })
+    |> ignore
+    vs.push(made)
+  }
+  v85_check(key.lenders.length() == 8, "8 lenders")
+  // Remove index 0 first.
+  vs[0].let_go()
+  v85_check(key.lenders.length() == 7, "7 lenders after idx 0")
+  v85_check(vs[0].lent(key) is None, "removed idx 0 lent is None")
+  for i in 1..<8 {
+    v85_check(vs[i].lent(key) == Some(i * 100), "remaining lender value")
+  }
+  // Remove middle element.
+  vs[3].let_go()
+  v85_check(key.lenders.length() == 6, "6 lenders after mid")
+  v85_check(vs[3].lent(key) is None, "removed mid lent is None")
+  // Remove current last element.
+  vs[7].let_go()
+  v85_check(key.lenders.length() == 5, "5 lenders after last")
+  v85_check(vs[7].lent(key) is None, "removed last lent is None")
+  for i in [1, 2, 4, 5, 6] {
+    v85_check(vs[i].lent(key) == Some(i * 100), "remaining lender after mid/last")
+  }
+  // Ancestor lookup through child node (exercises single-lender and multi-lender parent walk).
+  let mut grand = t.root()
+  vs[4].box(fn(ch) {
+    ch.box(fn(g) { grand = g }) |> ignore
+  }) |> ignore
+  v85_check(grand.lent(key) == Some(400), "multi-lender ancestor walk")
+  for i in [2, 1, 5, 6] {
+    vs[i].let_go()
+  }
+  v85_check(key.lenders.length() == 1, "1 lender left")
+  v85_check(grand.lent(key) == Some(400), "single-lender fast-path ancestor walk")
+  vs[4].let_go()
+  v85_check(key.lenders.length() == 0, "0 lenders left")
+  v85_check(grand.lent(key) is None, "no lender after all disposed")
+  t.dispose()
+}
+
+test "perf85: paint_map_bits stays in sync with shown_bys, words_edges, and slot recycling" {
+  let t = Tree::new(fn(_) { () })
+  let edge_sig = signals::signal((2.0, 0xFF0000FFL))
+  let mut host = t.root()
+  let mut child = t.root()
+  t.root().box(fn(h) {
+    host = h
+    h.height(.Is(Some(100.0))) |> ignore
+    h.box(fn(c) {
+      c.shown_by(h, fn(ht) { GroundShape::{ dx: 0.0, dy: 0.0, dw: 0.0, dh: ht * 0.5, corners: None } }) |> ignore
+      c.words_edge(.By(fn() { edge_sig.get() })) |> ignore
+      child = c
+    })
+    |> ignore
+  })
+  |> ignore
+  t.laid_out(200.0)
+  let cid = child.id()
+  v85_check(t.paint_map_has(cid.at, paint_map_shown_by), "shown_by bit set")
+  v85_check(t.paint_map_has(cid.at, paint_map_words_edge), "words_edge bit set")
+  v85_check(t.ground_drawn_of(cid).dh == 50.0, "ground_drawn_of reads shown_by")
+  let we1 = t.words_edge_of(cid)
+  v85_check(we1.0 == 2.0 && we1.1 == 0xFF0000FFL, "words_edge_of active")
+  // Turn off words_edge reactively: bit and map both clear.
+  edge_sig.set((0.0, 0L))
+  t.laid_out(200.0)
+  v85_check(!t.paint_map_has(cid.at, paint_map_words_edge), "words_edge bit cleared")
+  let we2 = t.words_edge_of(cid)
+  v85_check(we2.0 == 0.0 && we2.1 == 0L, "words_edge_of cleared")
+  // Turn back on, then dispose child and verify recycled slot starts clean.
+  edge_sig.set((1.5, 0x00FF00FFL))
+  t.laid_out(200.0)
+  v85_check(t.paint_map_has(cid.at, paint_map_words_edge), "words_edge bit restored")
+  let old_at = cid.at
+  child.let_go()
+  let mut recycled = t.root()
+  host.box(fn(v) { recycled = v }) |> ignore
+  v85_check(recycled.id().at == old_at, "slot recycled")
+  v85_check(!t.paint_map_has(recycled.id().at, paint_map_shown_by), "recycled shown_by clean")
+  v85_check(!t.paint_map_has(recycled.id().at, paint_map_words_edge), "recycled words_edge clean")
+  let we3 = t.words_edge_of(recycled.id())
+  v85_check(we3.0 == 0.0 && we3.1 == 0L, "recycled words_edge_of clean")
+  v85_check(t.ground_drawn_of(recycled.id()).dh == 0.0, "recycled ground_drawn_of clean")
+  t.dispose()
+}
+
+test "perf85: View::drawn_until matches drawn_while and clock_to compacts drawn_marks in place" {
+  let t = Tree::new(fn(_) { () })
+  let mut v1 = t.root()
+  let mut v2 = t.root()
+  t.root().box(fn(v) { v1 = v }) |> ignore
+  t.root().box(fn(v) { v2 = v }) |> ignore
+  t.at(100.0)
+  t.logic = 100.0
+  v85_check(v1.drawn_until(200.0) == v1.drawn_while(fn(x) { x < 200.0 }), "drawn_until 200 parity")
+  v85_check(v1.drawn_until(100.0) == v1.drawn_while(fn(x) { x < 100.0 }), "drawn_until 100 parity")
+  v85_check(v1.drawn_until(50.0) == v1.drawn_while(fn(x) { x < 50.0 }), "drawn_until 50 parity")
+  v85_check(v1.drawn_until(200.0) == 100.0, "drawn_until active returns clock")
+  v85_check(v1.drawn_until(100.0) == mbt_compat::double_inf(), "drawn_until past returns +inf")
+  // Watch drawn_past on v1 and v2, then drop v1 and verify in-place compaction preserves v2 and prunes v1.
+  let seen_v2 : Array[Bool] = []
+  let stop1 = signals::effect(fn() { ignore(v1.drawn_past(150.0)) })
+  let stop2 = signals::effect(fn() { seen_v2.push(v2.drawn_past(150.0)) })
+  v85_check(t.drawn_marks.length() == 2, "2 marks watched")
+  v85_check(seen_v2.length() == 1 && !seen_v2[0], "seen_v2 initially false")
+  // Repeat read returns same mark without duplicating.
+  v85_check(!v2.drawn_past(150.0), "repeat read false")
+  v85_check(t.drawn_marks.length() == 2, "no duplicate mark")
+  v1.let_go()
+  t.at(160.0)
+  v85_check(t.drawn_marks.length() == 1, "1 mark after v1 disposed")
+  v85_check(seen_v2.length() == 2 && !seen_v2[0] && seen_v2[1], "seen_v2 updated to true")
+  // Stop remaining watcher and advance clock: marks compact to empty.
+  stop1()
+  stop2()
+  t.at(200.0)
+  v85_check(t.drawn_marks.length() == 0, "0 marks after watchers stopped")
+  t.dispose()
+}

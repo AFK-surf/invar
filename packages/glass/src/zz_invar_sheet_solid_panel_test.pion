@@ -1,0 +1,82 @@
+// Unit tests for glass::liquid_sheet_surface_decorate solid_panel? parameter.
+
+import "paint"
+import "signals"
+import "ui"
+import "view"
+
+fn sheet_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic(msg)
+  }
+}
+
+test "liquid_sheet_surface_decorate solid_panel toggles between liquid sheet glass and ground solid + hairline edge" {
+  let is_solid = signals::signal(false)
+  let is_active = signals::signal(true)
+  let mut box_id : Option[view::NodeId] = None
+  let t = glass_test_case(false, false, fn(page : view::View) {
+    page.box(fn(v) {
+      box_id = Some(v.id())
+      v.width(.Is(Some(200.0))).height(.Is(Some(120.0))) |> ignore
+      liquid_sheet_surface_decorate(
+        v,
+        radius=20.0,
+        active=fn() { is_active.get() },
+        solid_panel=fn() { is_solid.get() },
+        solid=fn() { 0x112233FFL },
+        solid_edge=fn() { (1.0, 0x445566FFL) },
+      ) |> ignore
+    }) |> ignore
+  })
+  let id = match box_id {
+    Some(id) => id
+    None => {
+      panic("missing box_id")
+      view::NodeId::{ at: 0, gen: 0 }
+    }
+  }
+  let read_state = fn() -> (Option[paint::Glass], (Double, Int64)) {
+    let mut got_glass : Option[paint::Glass] = None
+    let mut got_edge : (Double, Int64) = (0.0, 0L)
+    match ui::view_tree() {
+      Some(tr) =>
+        tr.each_drawn_laid(fn(c, _, _, _, _, _, _) {
+          if c.id == id {
+            got_glass = c.glass
+            got_edge = c.edge
+          }
+          false
+        })
+      None => panic("missing view_tree")
+    }
+    (got_glass, got_edge)
+  }
+
+  // Default solid_panel=false uses liquid_sheet_glass (liquid=true) and no edge when !glass_solid.
+  let (g0, e0) = read_state()
+  match g0 {
+    Some(gl) => sheet_check(gl.liquid && gl.solid == 0x112233FFL, "default liquid sheet glass")
+    None => sheet_check(false, "expected default sheet glass")
+  }
+  sheet_check(e0.0 == 0.0, "default liquid mode has no solid edge")
+
+  // Enable solid_panel=true: switches to paint::Glass::ground(solid=0x112233FF) and enables solid_edge.
+  is_solid.set(true)
+  t.run_for(32.0)
+  let (g1, e1) = read_state()
+  match g1 {
+    Some(gl) => sheet_check(!gl.liquid && gl.blur == 0.0 && gl.solid == 0x112233FFL, "solid_panel uses Glass::ground")
+    None => sheet_check(false, "expected solid_panel glass")
+  }
+  sheet_check(e1.0 == 1.0 && e1.1 == 0x445566FFL, "solid_panel applies solid_edge")
+
+  // Deactivate: glass -> None, edge -> (0, 0).
+  is_active.set(false)
+  t.run_for(32.0)
+  let (g2, e2) = read_state()
+  sheet_check(g2 is None, "inactive clears glass")
+  sheet_check(e2.0 == 0.0, "inactive clears edge")
+  sheet_check(t.audit().length() == 0, "zero audit faults")
+  t.dispose()
+}
