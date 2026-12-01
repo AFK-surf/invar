@@ -245,3 +245,23 @@ test "bytes_unsafe_get and bytes_view_unsafe_get read first, middle and last byt
   let one = bytes_make(1, 7.to_byte())
   debug_assert(bytes_unsafe_get(one, 0) == 7.to_byte(), "single-byte Bytes")
 }
+
+test "arr_sort_string / fixed_array_sort_string use MoonBit String::compare order" {
+  // Expected order is `moon run --target wasm-gc` output of `xs.sort()` on the same literal.
+  let xs = ["k9", "alpha", "b", "😀", "！！", "aa", "", "Z"]
+  arr_sort_string(xs)
+  debug_assert(xs.join(",") == ",Z,b,aa,k9,😀,！！,alpha", "Array[String]::sort ShortLex: " + xs.join(","))
+  // "😀" is 2 UTF-16 units: after every 1-unit string, before "mid".
+  let ys = ["beta", "zeta", "mid", "beta", "a", "中", "\u{E000}", "😀"]
+  arr_sort_string(ys)
+  debug_assert(ys.join(",") == "a,中,\u{E000},😀,mid,beta,beta,zeta", "Array[String]::sort mixed: " + ys.join(","))
+  let fs : FixedArray[String] = FixedArray::make(3, "")
+  fs[0] = "ccc"
+  fs[1] = "dd"
+  fs[2] = "e"
+  fixed_array_sort_string(fs)
+  debug_assert(fs[0] == "e" && fs[1] == "dd" && fs[2] == "ccc", "FixedArray[String]::sort ShortLex")
+  // Equal UTF-16 length: a surrogate pair (D83D ..) sorts before U+E000..U+FFFF although its UTF-8 bytes are larger.
+  debug_assert(str_compare("😀", "\u{FFFF}\u{FFFF}") == -1, "surrogate < BMP private use at equal length")
+  debug_assert(str_compare("ab", "ac") == -1 && str_compare("ac", "ab") == 1 && str_compare("ab", "ab") == 0, "ASCII fast path")
+}

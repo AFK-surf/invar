@@ -607,6 +607,19 @@ pub fn str_compare(a : String, b : String) -> Int {
   if la != lb {
     return if la < lb { -1 } else { 1 }
   }
+  if a.length() == la && b.length() == lb {
+    // Both ASCII: UTF-16 code units are the bytes.
+    let mut k = 0
+    while k < la {
+      let ca = a.code_unit_at(k)
+      let cb = b.code_unit_at(k)
+      if ca != cb {
+        return if ca < cb { -1 } else { 1 }
+      }
+      k = k + 1
+    }
+    return 0
+  }
   let ua = utf16_units(a)
   let ub = utf16_units(b)
   let mut i = 0
