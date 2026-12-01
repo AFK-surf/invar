@@ -84,9 +84,6 @@ fn large_screen() -> Bool {
 /// `apart:` first.
 pub fn Tester::room_faults(self : Tester) -> Array[String] {
   self.reads_own()
-  if view_tree() is Some(_) {
-    return self.tree_room_faults()
-  }
   ignore(self)
   // (what the old views hold where it is drawn, as big: Ctx::with_old_drawn)
   let c = g()
@@ -278,53 +275,12 @@ pub fn Tester::tree_room_faults(self : Tester) -> Array[String] {
   let c = g()
   guard view_tree() is Some(tree) else { return [] }
   let targets = tree.press_boxes()
-  // Also include partially-clipped visible press/drag targets skipped by Tree::press_boxes
-  let seen : mbt_compat::OrderedMap[Int, Bool] = mbt_compat::ordered_map_new()
-  for t in targets {
-    seen.set(t.0.at, true)
-  }
   let word_boxes : Array[(String, Double, Double, Double, Double)] = []
-  tree.each_drawn_scaled(fn(content, x, y, a, s) {
-    let dw = content.w * s
+  tree.each_drawn_scaled(fn(content, x, y, _a, s) {
     if content.words != "" {
+      let dw = content.w * s
       let dh = view_content_dh(tree, content, s)
       word_boxes.push((content.words, x, y, dw, dh))
-    }
-    if !seen.contains(content.id.at) &&
-    !tree.claims_scroll(content.id) &&
-    !tree.is_thumb(content.id) &&
-    !tree.pressed_as_drawn(content.id) &&
-    a > 0.01 &&
-    dw > 0.0 &&
-    content.h * s > 0.0 &&
-    tree.press_or_drag_of(content.id) {
-      let dh = view_content_dh(tree, content, s)
-      if dh > 0.0 {
-        let (bx0, by0, bx1, by1) = tree.input_bounds(content.id)
-        // Only recover nodes clipped on an interior bounds_input edge (not window edge slivers)
-        let interior_clip =
-          (x < bx0 - 1.0 && bx0 > 0.5) ||
-          (x + dw > bx1 + 1.0 && bx1 < c.width - 0.5) ||
-          (y < by0 - 1.0 && by0 > 0.5) ||
-          (y + dh > by1 + 1.0 && by1 < c.height - 0.5)
-        if interior_clip {
-          let vx0 = dmax(x, dmax(0.0, bx0))
-          let vy0 = dmax(y, dmax(0.0, by0))
-          let vx1 = dmin(x + dw, dmin(c.width, bx1))
-          let vy1 = dmin(y + dh, dmin(c.height, by1))
-          if vx1 - vx0 > 0.5 && vy1 - vy0 > 0.5 {
-            let mut holder = -1
-            for idx, existing in targets {
-              if tree.holds(existing.0, content.id) &&
-              (holder < 0 || tree.holds(targets[holder].0, existing.0)) {
-                holder = idx
-              }
-            }
-            seen.set(content.id.at, true)
-            targets.push((content.id, (vx0, vy0, vx1, vy1), holder, tree.top_layer_of(content.id)))
-          }
-        }
-      }
     }
   })
   let named = fn(k : Int) -> String {

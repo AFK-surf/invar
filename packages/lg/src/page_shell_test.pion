@@ -792,7 +792,7 @@ test "lg_page_shell_bottom_seam_occludes_scrolled_button_slivers" {
         slivers += 1
         sliver_off = off
       }
-      let faults = t.room_faults()
+      let faults = t.tree_room_faults()
       debug_assert(faults.length() == 0, "scroll \{off}: button slivers under the bottom seam must be occluded: \{ps_join(faults)}")
     }
     off += 1.0
@@ -905,7 +905,7 @@ test "lg_page_shell_bottom_seam_covers_clipped_rows_and_passes_wheel" {
       scroll.put(off)
       t.set_frame_requested(true)
       t.frame()
-      let faults = t.room_faults()
+      let faults = t.tree_room_faults()
       debug_assert(faults.length() == 0, "scroll \{off}: rows cut at the bottom seam must not fault: \{ps_join(faults)}")
       checked += 1
     }

@@ -811,7 +811,7 @@ test "p0-1b: secondary window room_faults uses its own width and 400-button grid
   let wid1 = window_open_here("ios_narrow")
   let _ = window_frame(wid1, 390.0, 844.0, 2.0, 10.0)
   in_window(wid1, fn() {
-    let f = t.room_faults()
+    let f = t.tree_room_faults()
     debug_assert(f.length() == 1 && str_has_prefix(f[0], "room:"), "narrow 390pt secondary window on iOS must enforce 44pt rule")
   })
   t.dispose()
@@ -842,7 +842,7 @@ test "p0-1b: secondary window room_faults uses its own width and 400-button grid
     platform=0,
     windows_beside=true,
   )
-  debug_assert(t400.room_faults().length() == 0, "400-button grid must pass room_faults with 0 faults")
+  debug_assert(t400.tree_room_faults().length() == 0, "400-button grid must pass tree_room_faults with 0 faults")
   t400.dispose()
 }
 
