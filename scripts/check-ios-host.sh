@@ -7,9 +7,11 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
 REUSE_ARCHIVE=0
+WITH_NATIVE_TESTS=0
 for arg in "$@"; do
   case "$arg" in
     --reuse-archive) REUSE_ARCHIVE=1 ;;
+    --with-native-tests) WITH_NATIVE_TESTS=1 ;;
     *)
       echo "Unknown argument: $arg" >&2
       exit 2
@@ -161,3 +163,87 @@ fi
 
 ls -lh "$LIB"
 echo "==> iOS Metal host check PASSED ($OBJS_LABEL)"
+
+if [ "$WITH_NATIVE_TESTS" = "1" ]; then
+  TEST_LOG_DIR="$OUT_DIR/test-logs"
+  mkdir -p "$TEST_LOG_DIR"
+  # Note: --reuse-archive trusts the caller's content-hash invalidation (CI's NATIVE_HASH)
+  # for both libinvar_host_ios.a and these native test binaries; omit --reuse-archive locally to rebuild.
+  TESTS_REUSE=0
+  if [ "$REUSE_ARCHIVE" = "1" ] \
+    && [ -x "$OUT_DIR/apple_grab_nav_test" ] \
+    && [ -x "$OUT_DIR/apple_text_test" ] \
+    && [ -x "$OUT_DIR/raw_premul_test" ] \
+    && [ -x "$OUT_DIR/ios_ime_test" ] \
+    && [ -x "$OUT_DIR/apple_render_sleep_test" ]; then
+    TESTS_REUSE=1
+    echo "==> Running cached Apple native tests in parallel"
+  else
+    echo "==> Building & running Apple native tests in parallel"
+  fi
+
+  (
+    set -euo pipefail
+    if [ "$TESTS_REUSE" -ne 1 ]; then
+      cc -Wall -Werror -fobjc-arc packages/host/tests/apple_grab_nav_test.m \
+        -framework Foundation -framework CoreGraphics -framework CoreVideo -framework ImageIO \
+        -o "$OUT_DIR/apple_grab_nav_test"
+    fi
+    "$OUT_DIR/apple_grab_nav_test"
+  ) > "$TEST_LOG_DIR/grab-nav.log" 2>&1 &
+  PID_GRAB=$!
+
+  (
+    set -euo pipefail
+    if [ "$TESTS_REUSE" -ne 1 ]; then
+      cc -Wall -Werror -fobjc-arc -Ipackages/host/compat -Ipackages/host/native packages/host/tests/apple_text_test.m \
+        -framework Foundation -framework AppKit -framework CoreText -framework CoreGraphics -framework ImageIO \
+        -o "$OUT_DIR/apple_text_test"
+    fi
+    "$OUT_DIR/apple_text_test"
+  ) > "$TEST_LOG_DIR/text.log" 2>&1 &
+  PID_TEXT=$!
+
+  (
+    set -euo pipefail
+    if [ "$TESTS_REUSE" -ne 1 ]; then
+      cc -Wall -Wextra -Werror -O2 -Ipackages/host/native packages/host/tests/raw_premul_test.c \
+        -lm -o "$OUT_DIR/raw_premul_test"
+    fi
+    "$OUT_DIR/raw_premul_test"
+  ) > "$TEST_LOG_DIR/raw-premul.log" 2>&1 &
+  PID_PREMUL=$!
+
+  (
+    set -euo pipefail
+    if [ "$TESTS_REUSE" -ne 1 ]; then
+      cc -Wall -Werror -fobjc-arc -Ipackages/host/native packages/host/tests/ios_ime_test.m \
+        -framework Foundation -framework CoreGraphics -o "$OUT_DIR/ios_ime_test"
+    fi
+    "$OUT_DIR/ios_ime_test"
+  ) > "$TEST_LOG_DIR/ios-ime.log" 2>&1 &
+  PID_IME=$!
+
+  (
+    set -euo pipefail
+    if [ "$TESTS_REUSE" -ne 1 ]; then
+      cc -Wall -Werror -O2 -fobjc-arc -Ipackages/host/compat -Ipackages/host/native packages/host/tests/apple_render_sleep_test.m \
+        -framework Foundation -framework QuartzCore -framework Metal -framework CoreGraphics -framework ImageIO -lz \
+        -o "$OUT_DIR/apple_render_sleep_test"
+    fi
+    "$OUT_DIR/apple_render_sleep_test"
+  ) > "$TEST_LOG_DIR/apple-render-sleep.log" 2>&1 &
+  PID_SLEEP=$!
+
+  AN_FAIL=0
+  wait "$PID_GRAB" || AN_FAIL=1
+  wait "$PID_TEXT" || AN_FAIL=1
+  wait "$PID_PREMUL" || AN_FAIL=1
+  wait "$PID_IME" || AN_FAIL=1
+  wait "$PID_SLEEP" || AN_FAIL=1
+  cat "$TEST_LOG_DIR/grab-nav.log" "$TEST_LOG_DIR/text.log" "$TEST_LOG_DIR/raw-premul.log" "$TEST_LOG_DIR/ios-ime.log" "$TEST_LOG_DIR/apple-render-sleep.log"
+  if [ "$AN_FAIL" -ne 0 ]; then
+    echo "ERROR: One or more Apple native unit tests failed!" >&2
+    exit 1
+  fi
+fi

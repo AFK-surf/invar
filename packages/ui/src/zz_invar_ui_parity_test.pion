@@ -90,7 +90,6 @@ test "view_key dispatches Enter/Down to a modal menu keymap covering a focused o
   let menu_enter = ref_new(0)
   let menu_down = ref_new(0)
   let menu_open = signals::signal(false)
-  let ed_id = ref_new(0)
   let menu_km = view::Keymap::new([
     view::Binding::{ keys: [view::Stroke::{ code: key_enter, mods: 0 }], action: "menu.pick", when: view::KeyWhen::Always },
     view::Binding::{ keys: [view::Stroke::{ code: key_code_down, mods: 0 }], action: "menu.down", when: view::KeyWhen::Always },
@@ -112,7 +111,6 @@ test "view_key dispatches Enter/Down to a modal menu keymap covering a focused o
   // Register an old-frame editor (held == None, field == true, under_modal == true when modal menu opens).
   let c = g()
   let eid = 99001
-  ed_id.v = eid
   let st = Field::new(text="draft").st
   c.editors.set(eid, st)
   c.focus = eid
@@ -122,7 +120,115 @@ test "view_key dispatches Enter/Down to a modal menu keymap covering a focused o
   t.key(key_code_down)
   t.key(key_enter)
   debug_assert(menu_down.v == 1 && menu_enter.v == 1, "modal menu keymap must receive Down/Enter over focused editor: down=\{menu_down.v} enter=\{menu_enter.v}")
+  c.focus = 0
   c.editors.remove(eid)
+  t.dispose()
+}
+
+test "view_key does not treat a Field in an over_all layer above a normal modal as covered by that modal" {
+  let modal_enter = ref_new(0)
+  let submitted = ref_new(0)
+  let top_fld = Field::new(text="top")
+  let modal_km = view::Keymap::new([
+    view::Binding::{ keys: [view::Stroke::{ code: key_enter, mods: 0 }], action: "modal.pick", when: view::KeyWhen::Always },
+  ])
+  let t = Tester::tree(fn(root : view::View) {
+    let _ = root.box(fn(b : view::View) {
+      let _ = b.width(view::Live::Is(Some(400.0))).height(view::Live::Is(Some(300.0)))
+      let _ = b.box(fn(m : view::View) {
+        let _ = m.over(view::Live::Is(true))
+          .width(view::Live::Is(Some(200.0))).height(view::Live::Is(Some(120.0)))
+          .modal(view::Live::Is(true))
+          .keymap(view::Live::Is(modal_km))
+          .on_action("modal.pick", fn(_a : view::ActionAt) { modal_enter.v = modal_enter.v + 1; true })
+      })
+    })
+    let _ = root.box(fn(ov : view::View) {
+      let _ = ov.over(view::Live::Is(true))
+        .over_all(view::Live::Is(true))
+        .width(view::Live::Is(Some(220.0))).height(view::Live::Is(Some(80.0)))
+      let _ = field(ov, top_fld, max_lines=1, label="TopField", submitted=fn(_s) { submitted.v = submitted.v + 1 })
+    })
+  })
+  top_fld.focus()
+  t.frame()
+  debug_assert(top_fld.focused(), "over_all Field above normal modal must be focused")
+  t.press("Enter")
+  debug_assert(submitted.v == 1 && modal_enter.v == 0, "Enter must submit over_all Field instead of firing lower modal keymap: submitted=\{submitted.v} modal_enter=\{modal_enter.v}")
+  t.dispose()
+}
+
+test "view_modals_told restores parked field normally and consumes it without ghost jump when pending or asked" {
+  let fld_a = Field::new(text="a")
+  let fld_b = Field::new(text="b")
+  let fld_c = Field::new(text="c")
+  let modal_open = signals::signal(false)
+  let b_in_use = signals::signal(false)
+  let dummy_in_use = signals::signal(true)
+  let t = Tester::tree(fn(root : view::View) {
+    let _ = root.box(fn(b : view::View) {
+      let _ = b.width(view::Live::Is(Some(400.0))).height(view::Live::Is(Some(300.0)))
+      let _ = field(b, fld_a, max_lines=1, label="FieldA")
+      let _ = b.box(fn(dummy : view::View) {
+        let _ = dummy.width(view::Live::Is(Some(40.0))).height(view::Live::Is(Some(20.0)))
+          .in_use(view::Live::By(fn() { dummy_in_use.get() }))
+      })
+      let _ = b.show(fn() { modal_open.get() }, fn(m : view::View) {
+        let _ = m.over(view::Live::Is(true))
+          .width(view::Live::Is(Some(180.0))).height(view::Live::Is(Some(100.0)))
+          .modal(view::Live::Is(true))
+      })
+    })
+    let _ = root.box(fn(ov : view::View) {
+      let _ = ov.over(view::Live::Is(true))
+        .over_all(view::Live::Is(true))
+        .width(view::Live::Is(Some(200.0))).height(view::Live::Is(Some(60.0)))
+      let _ = ov.box(fn(inactive : view::View) {
+        let _ = inactive.in_use(view::Live::By(fn() { b_in_use.get() }))
+        let _ = field(inactive, fld_b, max_lines=1, label="FieldB")
+      })
+    })
+  })
+  // 1. Baseline: opening a plain modal parks FieldA; closing with no competing focus restores FieldA.
+  fld_a.focus()
+  t.frame()
+  debug_assert(fld_a.focused(), "FieldA must be focused before modal opens")
+  modal_open.set(true)
+  t.frame()
+  debug_assert(!fld_a.focused(), "modal must unfocus FieldA")
+  modal_open.set(false)
+  t.frame()
+  debug_assert(fld_a.focused(), "closing plain modal with no competing focus must restore FieldA")
+  // 2. Closing a modal while an unmounted FieldC holds pending_focus_field must NOT restore FieldA
+  //    and must consume modal_parked_field so later unrelated modal/in_use changes never steal focus back.
+  modal_open.set(true)
+  t.frame()
+  debug_assert(!fld_a.focused(), "second modal must unfocus FieldA")
+  modal_open.set(false)
+  fld_c.focus()
+  t.frame()
+  debug_assert(!fld_a.focused(), "pending_focus_field must block restoring FieldA")
+  fld_c.let_go()
+  dummy_in_use.set(false)
+  t.frame()
+  debug_assert(!fld_a.focused(), "clearing FieldC and toggling unrelated in_use must not ghost-focus FieldA")
+  // 3. Public-API tree_fields_asked path: while modal is open over parked FieldA, FieldB in an over_all
+  //    in_use(false) subtree calls focus() (queued in tree_fields_asked with pending_focus_field=None).
+  //    Closing the modal must not restore FieldA, and dropping FieldB + an unrelated in_use change must
+  //    not trigger a delayed ghost-focus jump to FieldA.
+  fld_a.focus()
+  t.frame()
+  modal_open.set(true)
+  t.frame()
+  debug_assert(!fld_a.focused(), "third modal must unfocus FieldA")
+  fld_b.focus()
+  modal_open.set(false)
+  t.frame()
+  debug_assert(!fld_a.focused(), "kept tree_fields_asked entry must block restoring FieldA")
+  fld_b.let_go()
+  dummy_in_use.set(true)
+  t.frame()
+  debug_assert(!fld_a.focused(), "after FieldB let_go and unrelated in_use toggle, FieldA must not ghost-focus")
   t.dispose()
 }
 

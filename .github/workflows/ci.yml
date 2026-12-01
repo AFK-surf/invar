@@ -209,8 +209,8 @@ jobs:
           MAC_SDK_FP=$(xcrun --sdk macosx --show-sdk-version 2>/dev/null | tr -cs 'A-Za-z0-9._' '-' || echo unknown)
           echo "env_fp=${ImageOS:-macos}-${CC_FP}" >> "$GITHUB_OUTPUT"
           echo "pion_id=${PION_ID}" >> "$GITHUB_OUTPUT"
-          # Bump native-host-v1 if native test cc flags below change.
-          echo "native_host_key=native-host-v1-macos-arm64-${ImageOS:-macos}-${CC_FP}-ios${IOS_SDK_FP}-mac${MAC_SDK_FP}-${NATIVE_HASH}" >> "$GITHUB_OUTPUT"
+          # check-ios-host.sh owns native test cc flags (hashed via NATIVE_HASH); bump v2 when cache layout changes.
+          echo "native_host_key=native-host-v2-macos-arm64-${ImageOS:-macos}-${CC_FP}-ios${IOS_SDK_FP}-mac${MAC_SDK_FP}-${NATIVE_HASH}" >> "$GITHUB_OUTPUT"
           # Saved CAS keys end in the run, so a save the timeout cuts off can never hold a key a later run needs.
           CAS_PREFIX="pion-cas-v5-macos-arm64-${ImageOS:-macos}-${CC_FP}-${PION_ID}"
           echo "cas_prefix=${CAS_PREFIX}" >> "$GITHUB_OUTPUT"
@@ -222,11 +222,11 @@ jobs:
         with:
           path: |
             target/ios-host/libinvar_host_ios.a
-            target/apple_grab_nav_test
-            target/apple_text_test
-            target/raw_premul_test
-            target/ios_ime_test
-            target/apple_render_sleep_test
+            target/ios-host/apple_grab_nav_test
+            target/ios-host/apple_text_test
+            target/ios-host/raw_premul_test
+            target/ios-host/ios_ime_test
+            target/ios-host/apple_render_sleep_test
           key: ${{ steps.pion-env.outputs.native_host_key }}
 
       - name: Restore pion CAS cache
@@ -244,7 +244,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "${{ runner.temp }}/ci-logs" target
-          rm -f "$CI_JSON_DIR/native_cas.ready" "$RUNNER_TEMP/ci-bg.pids"
+          rm -f "$CI_JSON_DIR/native_cas.ready" "$CI_JSON_DIR/web_check.ready" "$CI_JSON_DIR/web_check.json" "$CI_JSON_DIR/web_check.json.tmp" "$RUNNER_TEMP/ci-bg.pids"
           track_pid() { printf '%s\n' "$1" >> "$RUNNER_TEMP/ci-bg.pids"; }
 
           (
@@ -256,31 +256,27 @@ jobs:
 
           (
             set -euo pipefail
-            SECONDS=0; trap 'rc=$?; echo "aux-checks ${SECONDS}s rc=$rc" >> "$RUNNER_TEMP/timings.txt" || true' EXIT
+            SECONDS=0; trap 'rc=$?; echo "mt-stress ${SECONDS}s rc=$rc" >> "$RUNNER_TEMP/timings.txt" || true' EXIT
+            # worker_app/mt_stress is not a root workspace member, so pionc assigns it its own anchor_root
+            # and distinct CAS keys; run at nice +10 immediately so ws-test keeps priority without adding
+            # a serial tail after ws-test ends.
+            RUNS=3 nice -n 10 bash examples/worker_app/scripts/verify-mt.sh
+          ) > "${{ runner.temp }}/ci-logs/mt-stress.log" 2>&1 &
+          PID_MT=$!; track_pid "$PID_MT"
+
+          (
+            set -euo pipefail
+            SECONDS=0; trap 'rc=$?; echo "jsx-build ${SECONDS}s rc=$rc" >> "$RUNNER_TEMP/timings.txt" || true' EXIT
             WAIT_START=$SECONDS
-            # Wait for ws-test to populate the shared native CAS (packages/ui, lg, kit, host) so worker_app
-            # and jsx_app do not cold-compile them in parallel on the 3-core macOS runner.
+            # examples/jsx_app is a workspace member and reuses ws-test's warm CAS in ~1s.
             while [ ! -f "$CI_JSON_DIR/native_cas.ready" ] && [ "$((SECONDS - WAIT_START))" -lt 170 ]; do
-              sleep 0.5
+              sleep 0.2
             done
-            echo "aux-wait-cas $((SECONDS - WAIT_START))s rc=0" >> "$RUNNER_TEMP/timings.txt" || true
-            AUX_LOGS="${{ runner.temp }}/ci-logs/aux-checks"
-            mkdir -p "$AUX_LOGS"
-            RUNS=3 bash examples/worker_app/scripts/verify-mt.sh > "$AUX_LOGS/mt.log" 2>&1 &
-            PID_AUX_MT=$!
-            (
-              set -euo pipefail
-              "$PIONC" build -o /tmp/jsx_app examples/jsx_app
-              rm -f /tmp/jsx_app
-            ) > "$AUX_LOGS/jsx.log" 2>&1 &
-            PID_AUX_JSX=$!
-            AUX_FAIL=0
-            wait "$PID_AUX_MT" || AUX_FAIL=1
-            wait "$PID_AUX_JSX" || AUX_FAIL=1
-            cat "$AUX_LOGS/mt.log" "$AUX_LOGS/jsx.log"
-            exit "$AUX_FAIL"
-          ) > "${{ runner.temp }}/ci-logs/aux-checks.log" 2>&1 &
-          PID_AUX=$!; track_pid "$PID_AUX"
+            echo "jsx-wait-cas $((SECONDS - WAIT_START))s rc=0" >> "$RUNNER_TEMP/timings.txt" || true
+            "$PIONC" build -o /tmp/jsx_app examples/jsx_app
+            rm -f /tmp/jsx_app
+          ) > "${{ runner.temp }}/ci-logs/jsx-build.log" 2>&1 &
+          PID_JSX=$!; track_pid "$PID_JSX"
 
           (
             set -euo pipefail
@@ -322,79 +318,11 @@ jobs:
           (
             set -euo pipefail
             SECONDS=0; trap 'echo "apple-native ${SECONDS}s rc=$?" >> "$RUNNER_TEMP/timings.txt"' EXIT
-            AN_LOGS="${{ runner.temp }}/ci-logs/apple-native"
-            mkdir -p "$AN_LOGS"
-            NATIVE_REUSE=0
-            if [ "${{ steps.native-host-cache.outputs.cache-hit }}" = "true" ] \
-              && [ -s target/ios-host/libinvar_host_ios.a ] \
-              && [ -x target/apple_grab_nav_test ] \
-              && [ -x target/apple_text_test ] \
-              && [ -x target/raw_premul_test ] \
-              && [ -x target/ios_ime_test ] \
-              && [ -x target/apple_render_sleep_test ]; then
-              NATIVE_REUSE=1
+            IOS_HOST_ARGS=(--with-native-tests)
+            if [ "${{ steps.native-host-cache.outputs.cache-hit }}" = "true" ]; then
+              IOS_HOST_ARGS+=(--reuse-archive)
             fi
-            if [ "$NATIVE_REUSE" -eq 1 ]; then
-              nice -n 10 bash scripts/check-ios-host.sh --reuse-archive
-            else
-              INVAR_IOS_CC_JOBS=2 nice -n 10 bash scripts/check-ios-host.sh
-            fi
-            (
-              set -euo pipefail
-              if [ "$NATIVE_REUSE" -ne 1 ]; then
-                nice -n 10 cc -Wall -Werror -fobjc-arc packages/host/tests/apple_grab_nav_test.m \
-                  -framework Foundation -framework CoreGraphics -framework CoreVideo -framework ImageIO \
-                  -o target/apple_grab_nav_test
-              fi
-              target/apple_grab_nav_test
-            ) > "$AN_LOGS/grab-nav.log" 2>&1 &
-            PID_GRAB=$!
-            (
-              set -euo pipefail
-              if [ "$NATIVE_REUSE" -ne 1 ]; then
-                nice -n 10 cc -Wall -Werror -fobjc-arc -Ipackages/host/compat -Ipackages/host/native packages/host/tests/apple_text_test.m \
-                  -framework Foundation -framework AppKit -framework CoreText -framework CoreGraphics -framework ImageIO \
-                  -o target/apple_text_test
-              fi
-              target/apple_text_test
-            ) > "$AN_LOGS/text.log" 2>&1 &
-            PID_TEXT=$!
-            (
-              set -euo pipefail
-              if [ "$NATIVE_REUSE" -ne 1 ]; then
-                nice -n 10 cc -Wall -Wextra -Werror -O2 -Ipackages/host/native packages/host/tests/raw_premul_test.c \
-                  -lm -o target/raw_premul_test
-              fi
-              target/raw_premul_test
-            ) > "$AN_LOGS/raw-premul.log" 2>&1 &
-            PID_PREMUL=$!
-            (
-              set -euo pipefail
-              if [ "$NATIVE_REUSE" -ne 1 ]; then
-                nice -n 10 cc -Wall -Werror -fobjc-arc -Ipackages/host/native packages/host/tests/ios_ime_test.m \
-                  -framework Foundation -framework CoreGraphics -o target/ios_ime_test
-              fi
-              target/ios_ime_test
-            ) > "$AN_LOGS/ios-ime.log" 2>&1 &
-            PID_IME=$!
-            (
-              set -euo pipefail
-              if [ "$NATIVE_REUSE" -ne 1 ]; then
-                nice -n 10 cc -Wall -Werror -O2 -fobjc-arc -Ipackages/host/compat -Ipackages/host/native packages/host/tests/apple_render_sleep_test.m \
-                  -framework Foundation -framework QuartzCore -framework Metal -framework CoreGraphics -framework ImageIO -lz \
-                  -o target/apple_render_sleep_test
-              fi
-              target/apple_render_sleep_test
-            ) > "$AN_LOGS/apple-render-sleep.log" 2>&1 &
-            PID_SLEEP=$!
-            AN_FAIL=0
-            wait "$PID_GRAB" || AN_FAIL=1
-            wait "$PID_TEXT" || AN_FAIL=1
-            wait "$PID_PREMUL" || AN_FAIL=1
-            wait "$PID_IME" || AN_FAIL=1
-            wait "$PID_SLEEP" || AN_FAIL=1
-            cat "$AN_LOGS/grab-nav.log" "$AN_LOGS/text.log" "$AN_LOGS/raw-premul.log" "$AN_LOGS/ios-ime.log" "$AN_LOGS/apple-render-sleep.log"
-            exit "$AN_FAIL"
+            INVAR_IOS_CC_JOBS=2 nice -n 10 bash scripts/check-ios-host.sh "${IOS_HOST_ARGS[@]}"
           ) > "${{ runner.temp }}/ci-logs/apple-native.log" 2>&1 &
           PID_APPLE=$!; track_pid "$PID_APPLE"
 
@@ -434,8 +362,9 @@ jobs:
 
           (
             set -euo pipefail
-            SECONDS=0; trap 'echo "web-check ${SECONDS}s rc=$?" >> "$RUNNER_TEMP/timings.txt"' EXIT
-            nice -n 10 python3 scripts/invar web check --out-wasm "$CI_JSON_DIR/lg_web.wasm" --json > "$CI_JSON_DIR/web_check.json"
+            SECONDS=0; trap 'rc=$?; printf "%s\n" "$rc" > "$CI_JSON_DIR/web_check.ready" || true; echo "web-check ${SECONDS}s rc=$rc" >> "$RUNNER_TEMP/timings.txt" || true' EXIT
+            nice -n 10 python3 scripts/invar web check --out-wasm "$CI_JSON_DIR/lg_web.wasm" --json > "$CI_JSON_DIR/web_check.json.tmp"
+            mv "$CI_JSON_DIR/web_check.json.tmp" "$CI_JSON_DIR/web_check.json"
           ) > "${{ runner.temp }}/ci-logs/web-check.log" 2>&1 &
           PID_WEB_CHECK=$!; track_pid "$PID_WEB_CHECK"
 
@@ -459,18 +388,9 @@ jobs:
             FAIL=1
             CLI_PREREQ_OK=0
           }
-          wait "$PID_WEB_CHECK" || {
-            echo "::error::Web check (lg_web) failed"
-            if [ -s "$CI_JSON_DIR/web_check.json" ]; then
-              echo "=== web_check.json ==="
-              cat "$CI_JSON_DIR/web_check.json"
-            fi
-            FAIL=1
-            CLI_PREREQ_OK=0
-          }
 
-          # Launch CLI E2E as soon as its JSON/wasm inputs exist, without waiting on apple-native / web-java / ws-test.
-          # Native compiles inside step 6 & 11 wait on native_cas.ready so they reuse ws-test's warm CAS.
+          # Launch CLI E2E as soon as audit/ws_check JSON exist (without blocking 45-60s on web-check).
+          # Only step 8 waits on web_check.ready; workspace native steps wait on native_cas.ready.
           PID_CLI=""
           if [ "$CLI_PREREQ_OK" -eq 1 ]; then
             (
@@ -481,6 +401,7 @@ jobs:
               INVAR_CLI_TEST_SKIP_WS_TEST_JSON=1 \
               INVAR_CLI_TEST_WEB_CHECK_JSON="$CI_JSON_DIR/web_check.json" \
               INVAR_CLI_TEST_LG_WASM="$CI_JSON_DIR/lg_web.wasm" \
+              INVAR_CLI_WAIT_WEB_CHECK_FILE="$CI_JSON_DIR/web_check.ready" \
               INVAR_CLI_WAIT_NATIVE_CAS_FILE="$CI_JSON_DIR/native_cas.ready" \
               INVAR_CLI_TEST_TMP_DIR="${{ runner.temp }}/invar-cli-e2e" \
                 bash scripts/test-invar-cli.sh
@@ -506,10 +427,22 @@ jobs:
             cat "${{ runner.temp }}/ci-logs/ws-test-json.log"
           fi
 
+          wait "$PID_WEB_CHECK" || {
+            echo "::error::Web check (lg_web) failed"
+            if [ -s "$CI_JSON_DIR/web_check.json.tmp" ]; then
+              echo "=== web_check.json ==="
+              cat "$CI_JSON_DIR/web_check.json.tmp"
+            elif [ -s "$CI_JSON_DIR/web_check.json" ]; then
+              echo "=== web_check.json ==="
+              cat "$CI_JSON_DIR/web_check.json"
+            fi
+            FAIL=1
+          }
           wait "$PID_REACTIVE" || { echo "::error::Reactive audit tests failed"; FAIL=1; }
           wait "$PID_WEB_JAVA" || { echo "::error::Web/Java checks failed"; FAIL=1; }
           wait "$PID_APPLE" || { echo "::error::iOS/Apple native checks failed"; FAIL=1; }
-          wait "$PID_AUX" || { echo "::error::MT stress / JSX example failed"; FAIL=1; }
+          wait "$PID_MT" || { echo "::error::MT stress failed"; FAIL=1; }
+          wait "$PID_JSX" || { echo "::error::JSX example build failed"; FAIL=1; }
           if [ -n "$PID_CLI" ]; then
             wait "$PID_CLI" || { echo "::error::invar CLI E2E tests failed"; FAIL=1; }
           fi
@@ -526,8 +459,10 @@ jobs:
           cat "${{ runner.temp }}/ci-logs/web-java.log"
           echo "=== iOS & Apple native checks ==="
           cat "${{ runner.temp }}/ci-logs/apple-native.log"
-          echo "=== MT stress & JSX example ==="
-          cat "${{ runner.temp }}/ci-logs/aux-checks.log"
+          echo "=== MT stress ==="
+          cat "${{ runner.temp }}/ci-logs/mt-stress.log"
+          echo "=== JSX example build ==="
+          cat "${{ runner.temp }}/ci-logs/jsx-build.log"
           if [ -f "${{ runner.temp }}/ci-logs/cli-e2e.log" ]; then
             echo "=== invar CLI E2E ==="
             cat "${{ runner.temp }}/ci-logs/cli-e2e.log"
@@ -540,11 +475,11 @@ jobs:
         with:
           path: |
             target/ios-host/libinvar_host_ios.a
-            target/apple_grab_nav_test
-            target/apple_text_test
-            target/raw_premul_test
-            target/ios_ime_test
-            target/apple_render_sleep_test
+            target/ios-host/apple_grab_nav_test
+            target/ios-host/apple_text_test
+            target/ios-host/raw_premul_test
+            target/ios-host/ios_ime_test
+            target/ios-host/apple_render_sleep_test
           key: ${{ steps.pion-env.outputs.native_host_key }}
 
       - name: Save pion CAS cache
@@ -614,6 +549,7 @@ jobs:
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: /tmp/apt-debs
+          # Keep v2 key so existing main caches stay hot (v2 archive is a strict superset of APT_PKGS).
           key: linux-apt-debs-v2-${{ steps.job-meta.outputs.os_fp }}-gtk4-soup3-epoxy-mesa-ffmpeg
 
       - name: Download prebuilt pion toolchain (optional)
@@ -682,7 +618,7 @@ jobs:
           (
             set -eu
             SECONDS=0; trap 'echo "apt ${SECONDS}s rc=$?" >> "$RUNNER_TEMP/timings.txt"' EXIT
-            APT_PKGS="libgtk-4-dev libsoup-3.0-dev libepoxy-dev libpango1.0-dev libfontconfig1-dev libgdk-pixbuf-2.0-dev zlib1g-dev pkg-config mesa-utils libgl1-mesa-dri ffmpeg"
+            APT_PKGS="libgtk-4-dev libsoup-3.0-dev libepoxy-dev libpango1.0-dev libfontconfig1-dev libgdk-pixbuf-2.0-dev zlib1g-dev pkg-config libgl1-mesa-dri ffmpeg"
             if [ "${{ steps.apt-cache.outputs.cache-hit }}" = "true" ] && ls /tmp/apt-debs/*.deb >/dev/null 2>&1; then
               echo "Installing cached .deb packages from /tmp/apt-debs"
               DPKG_OK=1
@@ -885,7 +821,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "${{ runner.temp }}/ci-logs" target
-          rm -f "$CI_JSON_DIR/native_cas.ready" "$RUNNER_TEMP/ci-bg.pids"
+          rm -f "$CI_JSON_DIR/native_cas.ready" "$CI_JSON_DIR/web_check.ready" "$CI_JSON_DIR/web_check.json" "$CI_JSON_DIR/web_check.json.tmp" "$RUNNER_TEMP/ci-bg.pids"
           track_pid() { printf '%s\n' "$1" >> "$RUNNER_TEMP/ci-bg.pids"; }
 
           PID_APT=""
@@ -893,7 +829,7 @@ jobs:
             (
               set -eu
               SECONDS=0; trap 'echo "apt ${SECONDS}s rc=$?" >> "$RUNNER_TEMP/timings.txt"' EXIT
-              APT_PKGS="libgtk-4-dev libsoup-3.0-dev libepoxy-dev libpango1.0-dev libfontconfig1-dev libgdk-pixbuf-2.0-dev zlib1g-dev pkg-config mesa-utils libgl1-mesa-dri ffmpeg"
+              APT_PKGS="libgtk-4-dev libsoup-3.0-dev libepoxy-dev libpango1.0-dev libfontconfig1-dev libgdk-pixbuf-2.0-dev zlib1g-dev pkg-config libgl1-mesa-dri ffmpeg"
               if [ "${{ steps.apt-cache.outputs.cache-hit }}" = "true" ] && ls /tmp/apt-debs/*.deb >/dev/null 2>&1; then
                 echo "Installing cached .deb packages from /tmp/apt-debs"
                 DPKG_OK=1
@@ -929,14 +865,10 @@ jobs:
           (
             set -euo pipefail
             SECONDS=0; trap 'rc=$?; echo "mt-stress ${SECONDS}s rc=$rc" >> "$RUNNER_TEMP/timings.txt" || true' EXIT
-            WAIT_START=$SECONDS
-            # Wait for ws-test to populate the shared native CAS (packages/ui, view, signals, hostapi)
-            # so mt_stress (debug + --release) does not race to cold-compile them in parallel with ws-test.
-            while [ ! -f "$CI_JSON_DIR/native_cas.ready" ] && [ "$((SECONDS - WAIT_START))" -lt 170 ]; do
-              sleep 0.5
-            done
-            echo "mt-wait-cas $((SECONDS - WAIT_START))s rc=0" >> "$RUNNER_TEMP/timings.txt" || true
-            RUNS=3 bash examples/worker_app/scripts/verify-mt.sh
+            # worker_app/mt_stress only depends on hostapi (wake_bridge.c) + ui (zero GTK/apt deps) and
+            # is not a root workspace member, so pionc assigns it its own anchor_root and distinct CAS keys.
+            # Run immediately at nice +10 so it overlaps apt/dpkg and ws-test without adding a post-ws-test tail.
+            RUNS=3 nice -n 10 bash examples/worker_app/scripts/verify-mt.sh
           ) > "${{ runner.temp }}/ci-logs/mt-stress.log" 2>&1 &
           PID_MT=$!; track_pid "$PID_MT"
 
@@ -945,6 +877,7 @@ jobs:
             SECONDS=0; trap 'echo "web-java ${SECONDS}s rc=$?" >> "$RUNNER_TEMP/timings.txt"' EXIT
             mkdir -p target/android_java
             PIDS=()
+            # Keep check-web-shaders at normal priority on Linux so headless Chromium + SwiftShader is not starved past WEB_SHADER_TIMEOUT_MS under 4-core saturation.
             WEB_SHADER_TIMEOUT_MS=120000 node scripts/check-web-shaders.mjs & PIDS+=($!)
             nice -n 10 node scripts/test-a11y-bridge.mjs & PIDS+=($!)
             nice -n 10 node scripts/test-host-ime.mjs & PIDS+=($!)
@@ -982,9 +915,9 @@ jobs:
             SECONDS=0; trap 'echo "audit-gen ${SECONDS}s rc=$?" >> "$RUNNER_TEMP/timings.txt"' EXIT
             AG_LOGS="${{ runner.temp }}/ci-logs/audit-gen"
             mkdir -p "$AG_LOGS"
-            nice -n 5 bash scripts/test-check-generated.sh > "$AG_LOGS/check-gen.log" 2>&1 &
+            nice -n 10 bash scripts/test-check-generated.sh > "$AG_LOGS/check-gen.log" 2>&1 &
             PID_AG_GEN=$!
-            nice -n 5 python3 scripts/invar audit --json --require-reactive > "$CI_JSON_DIR/audit.json" 2> "$AG_LOGS/audit.err" &
+            nice -n 10 python3 scripts/invar audit --json --require-reactive > "$CI_JSON_DIR/audit.json" 2> "$AG_LOGS/audit.err" &
             PID_AG_AUD=$!
             AG_FAIL=0
             wait "$PID_AG_GEN" || AG_FAIL=1
@@ -997,7 +930,7 @@ jobs:
           (
             set -euo pipefail
             SECONDS=0; trap 'echo "ws-check ${SECONDS}s rc=$?" >> "$RUNNER_TEMP/timings.txt"' EXIT
-            python3 scripts/invar check --json > "$CI_JSON_DIR/ws_check.json"
+            nice -n 10 python3 scripts/invar check --json > "$CI_JSON_DIR/ws_check.json"
           ) > "${{ runner.temp }}/ci-logs/ws-check.log" 2>&1 &
           PID_CHECK=$!; track_pid "$PID_CHECK"
 
@@ -1010,8 +943,9 @@ jobs:
 
           (
             set -euo pipefail
-            SECONDS=0; trap 'echo "web-check ${SECONDS}s rc=$?" >> "$RUNNER_TEMP/timings.txt"' EXIT
-            nice -n 5 python3 scripts/invar web check --out-wasm "$CI_JSON_DIR/lg_web.wasm" --json > "$CI_JSON_DIR/web_check.json"
+            SECONDS=0; trap 'rc=$?; printf "%s\n" "$rc" > "$CI_JSON_DIR/web_check.ready" || true; echo "web-check ${SECONDS}s rc=$rc" >> "$RUNNER_TEMP/timings.txt" || true' EXIT
+            nice -n 10 python3 scripts/invar web check --out-wasm "$CI_JSON_DIR/lg_web.wasm" --json > "$CI_JSON_DIR/web_check.json.tmp"
+            mv "$CI_JSON_DIR/web_check.json.tmp" "$CI_JSON_DIR/web_check.json"
           ) > "${{ runner.temp }}/ci-logs/web-check.log" 2>&1 &
           PID_WEB_CHECK=$!; track_pid "$PID_WEB_CHECK"
 
@@ -1049,12 +983,11 @@ jobs:
               if [ "${{ steps.native-host-cache.outputs.cache-hit }}" = "true" ]; then
                 LINUX_HOST_ARGS+=(--reuse-archive)
               fi
-              INVAR_LINUX_CC_JOBS=2 INVAR_CLI_WAIT_NATIVE_CAS_FILE="$CI_JSON_DIR/native_cas.ready" \
-                nice -n 10 bash scripts/check-linux-host.sh "${LINUX_HOST_ARGS[@]}"
+              INVAR_LINUX_CC_JOBS=2 nice -n 10 bash scripts/check-linux-host.sh "${LINUX_HOST_ARGS[@]}"
             ) > "${{ runner.temp }}/ci-logs/linux-host.log" 2>&1 &
             PID_HOST=$!; track_pid "$PID_HOST"
           else
-            # Release mt-stress immediately if apt failed so it never waits for the 170s cap.
+            # Release any native_cas.ready waiters immediately if apt failed.
             touch "$CI_JSON_DIR/native_cas.ready"
           fi
 
@@ -1077,18 +1010,9 @@ jobs:
             FAIL=1
             CLI_PREREQ_OK=0
           }
-          wait "$PID_WEB_CHECK" || {
-            echo "::error::Web check (lg_web) failed"
-            if [ -s "$CI_JSON_DIR/web_check.json" ]; then
-              echo "=== web_check.json ==="
-              cat "$CI_JSON_DIR/web_check.json"
-            fi
-            FAIL=1
-            CLI_PREREQ_OK=0
-          }
 
-          # Launch CLI E2E as soon as apt + JSON/wasm inputs are ready (ws_test.json is validated after ws-test ends).
-          # Native compiles inside step 6 & 11 wait on native_cas.ready so they reuse ws-test's warm CAS.
+          # Launch CLI E2E as soon as apt + audit/ws_check JSON are ready (without blocking 45-60s on web-check).
+          # Only step 8 waits on web_check.ready; workspace native steps wait on native_cas.ready.
           PID_CLI=""
           if [ "$CLI_PREREQ_OK" -eq 1 ]; then
             [ -n "$PID_WS_TEST" ] || touch "$CI_JSON_DIR/native_cas.ready"
@@ -1100,6 +1024,7 @@ jobs:
               INVAR_CLI_TEST_SKIP_WS_TEST_JSON=1 \
               INVAR_CLI_TEST_WEB_CHECK_JSON="$CI_JSON_DIR/web_check.json" \
               INVAR_CLI_TEST_LG_WASM="$CI_JSON_DIR/lg_web.wasm" \
+              INVAR_CLI_WAIT_WEB_CHECK_FILE="$CI_JSON_DIR/web_check.ready" \
               INVAR_CLI_WAIT_NATIVE_CAS_FILE="$CI_JSON_DIR/native_cas.ready" \
               INVAR_CLI_TEST_TMP_DIR="${{ runner.temp }}/invar-cli-e2e" \
                 bash scripts/test-invar-cli.sh
@@ -1127,6 +1052,17 @@ jobs:
             fi
           fi
 
+          wait "$PID_WEB_CHECK" || {
+            echo "::error::Web check (lg_web) failed"
+            if [ -s "$CI_JSON_DIR/web_check.json.tmp" ]; then
+              echo "=== web_check.json ==="
+              cat "$CI_JSON_DIR/web_check.json.tmp"
+            elif [ -s "$CI_JSON_DIR/web_check.json" ]; then
+              echo "=== web_check.json ==="
+              cat "$CI_JSON_DIR/web_check.json"
+            fi
+            FAIL=1
+          }
           wait "$PID_REACTIVE" || { echo "::error::Reactive audit tests failed"; FAIL=1; }
           wait "$PID_WEB_JAVA" || { echo "::error::Web/Java checks failed"; FAIL=1; }
           wait "$PID_MT" || { echo "::error::MT stress failed"; FAIL=1; }

@@ -62,12 +62,26 @@ elif [ "$#" -ne 0 ]; then
 fi
 
 if [ -n "${INVAR_CLI_TEST_TMP_DIR:-}" ]; then
-  case "$INVAR_CLI_TEST_TMP_DIR" in
-    /|.|..|"$HOME"|"$ROOT")
-      echo "FAIL: unsafe INVAR_CLI_TEST_TMP_DIR=$INVAR_CLI_TEST_TMP_DIR" >&2
-      exit 2
-      ;;
-  esac
+  assert_py '
+import os, sys
+raw, root = sys.argv[1], sys.argv[2]
+cand = os.path.realpath(os.path.abspath(raw))
+home = os.path.realpath(os.path.expanduser("~")) if os.environ.get("HOME") else ""
+cwd = os.path.realpath(os.getcwd())
+root_real = os.path.realpath(root)
+
+def is_same_or_ancestor(a, b):
+    if not a or not b:
+        return False
+    try:
+        return os.path.commonpath([a, b]) == a
+    except ValueError:
+        return False
+
+if cand == os.path.sep or raw in (".", "..") or is_same_or_ancestor(cand, home) or is_same_or_ancestor(cand, root_real) or is_same_or_ancestor(cand, cwd) or is_same_or_ancestor(root_real, cand):
+    sys.stderr.write(f"FAIL: unsafe INVAR_CLI_TEST_TMP_DIR={raw} (resolved={cand})\n")
+    sys.exit(2)
+' "$INVAR_CLI_TEST_TMP_DIR" "$ROOT"
   rm -rf "$INVAR_CLI_TEST_TMP_DIR"
   mkdir -p "$INVAR_CLI_TEST_TMP_DIR"
   TMP="$INVAR_CLI_TEST_TMP_DIR"
@@ -414,7 +428,7 @@ LG_WASM_OUT="$TMP/lg_web_step8.wasm"
   SECONDS=0; trap 'rc=$?; [ -z "${RUNNER_TEMP:-}" ] || echo "cli-step7 ${SECONDS}s rc=$rc" >> "$RUNNER_TEMP/timings.txt"' EXIT
   echo "=== 7. invar new web-app + invar web build ==="
   "$INVAR" new --template web-app --json "$WEB_DIR" >/dev/null
-  WEB_BLD="$("$INVAR" web build --pkg "$WEB_DIR" --out "$WEB_OUT" --json)"
+  WEB_BLD="$(nice -n 10 "$INVAR" web build --pkg "$WEB_DIR" --out "$WEB_OUT" --json)"
   assert_py "
 import json, os, sys
 d = json.loads(sys.argv[1])
@@ -433,6 +447,23 @@ PID_S7=$!
 
 (
   set -euo pipefail
+  if [ -n "${INVAR_CLI_WAIT_WEB_CHECK_FILE:-}" ]; then
+    w_start="$SECONDS"
+    w_deadline=$((w_start + 150))
+    while [ ! -f "$INVAR_CLI_WAIT_WEB_CHECK_FILE" ] && [ "$SECONDS" -lt "$w_deadline" ]; do
+      sleep 0.1
+    done
+    if [ -n "${RUNNER_TEMP:-}" ]; then
+      echo "cli-wait-web $((SECONDS - w_start))s rc=0" >> "$RUNNER_TEMP/timings.txt" || true
+    fi
+    if [ -f "$INVAR_CLI_WAIT_WEB_CHECK_FILE" ]; then
+      w_rc="$(tr -d '[:space:]' < "$INVAR_CLI_WAIT_WEB_CHECK_FILE" || true)"
+      if [ -n "$w_rc" ] && [ "$w_rc" != "0" ]; then
+        echo "FAIL: precomputed web check failed (rc=$w_rc); skipping duplicate lg_web build" >&2
+        exit 1
+      fi
+    fi
+  fi
   SECONDS=0; trap 'rc=$?; [ -z "${RUNNER_TEMP:-}" ] || echo "cli-step8 ${SECONDS}s rc=$rc" >> "$RUNNER_TEMP/timings.txt"' EXIT
   echo "=== 8. invar web check --json (packages/lg_web) ==="
   if [ -n "${INVAR_CLI_TEST_WEB_CHECK_JSON:-}" ] && [ -f "$INVAR_CLI_TEST_WEB_CHECK_JSON" ]; then

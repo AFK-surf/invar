@@ -7303,7 +7303,7 @@ fn view_key(code : Int, mods : Int) -> Bool {
     let modal_covers_focus = match tree.modal_top() {
       Some(m) =>
       match held {
-        Some(nid) => !tree.holds(m, nid)
+        Some(nid) => tree.stack_of(nid) <= modal && !tree.holds(m, nid)
         Option::None => true
       }
       Option::None => false
@@ -8468,7 +8468,6 @@ fn focus_told_tree(c : Ctx) -> Unit {
   // view_outs_told)
   if c.focus != 0 {
     old_focus_parked.v = None
-  modal_parked_field.v = Option::None
     nav_focus_due.v = None
     modal_parked_field.v = Option::None
   }
