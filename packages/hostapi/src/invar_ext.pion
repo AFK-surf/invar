@@ -2,6 +2,8 @@
 // Covers cross-thread native wake-up, per-window back-gesture enablement, retained GPU
 // offscreen layers, and desktop window close/center/hide hooks.
 
+import "mbt_compat"
+
 /// Extension callbacks installed alongside `hostapi::Host` by Invar host backends
 /// (`host`, `host_web`) and test harnesses (`ui::FakeHost`).
 pub struct HostExt {
@@ -188,3 +190,21 @@ pub fn ime_field_session(session : Int) -> Unit {
 /// Android's font feature settings "'frac' 1", Pango's "frac=1"; a canvas has no font-variant-numeric, its digits as
 /// they are. A face without frac is the same. Bit 7, beside style_proportional (64) and below style_face_bits.
 pub let style_diagonal_fractions : Int = 128
+
+// Wire real process `getenv` onto the initial startup `current` host during `hostapi`
+// package initialization (before any dependent package's `init_consts` runs and before
+// `main()` calls `host::install()`). `Host::noop()` itself remains a pure no-op so
+// `FakeHost` and unit tests calling `Host::noop()` stay isolated; browser wasm32 returns
+// `None` (`""`) via `mbt_compat::mbt_get_env`.
+fn startup_env_install() -> Bool {
+  let h = current.v
+  h.env = fn(name : String) -> String {
+    match mbt_compat::mbt_get_env(name) {
+      Some(v) => v
+      None => ""
+    }
+  }
+  true
+}
+
+let startup_env_ready : Bool = startup_env_install()

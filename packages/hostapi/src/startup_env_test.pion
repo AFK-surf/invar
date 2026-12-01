@@ -1,0 +1,32 @@
+// Verify that `hostapi::env` reads real process environment variables during package
+// `init_consts` (before `host::install()` runs) while `Host::noop()` remains a pure no-op.
+
+import "mbt_compat"
+
+let startup_env_captured_path : String = env("PATH")
+let startup_env_captured_unset : String = env("INVAR_HOSTAPI_STARTUP_ENV_UNSET_987654")
+
+test "hostapi_startup_env_available_during_init_consts" {
+  let expected_path = match mbt_compat::mbt_get_env("PATH") {
+    Some(v) => v
+    None => ""
+  }
+  debug_assert(expected_path != "", "test environment must define non-empty PATH")
+  debug_assert(
+    startup_env_captured_path == expected_path,
+    "hostapi::env during init_consts must match process PATH",
+  )
+  debug_assert(
+    startup_env_captured_unset == "",
+    "unset env var during init_consts must return empty string",
+  )
+}
+
+test "hostapi_noop_env_stays_pure_noop_for_test_isolation" {
+  let noop = Host::noop()
+  debug_assert((noop.env)("PATH") == "", "Host::noop().env must remain pure no-op returning empty string")
+  let saved = host()
+  set_host(noop)
+  debug_assert(env("PATH") == "", "installed Host::noop() must return empty string for env")
+  set_host(saved)
+}
