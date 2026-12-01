@@ -63,20 +63,35 @@ jobs:
           path: .pion
           persist-credentials: false
 
-      - name: Compute QBE & runtime cache key
+      - name: Compute pion tree & QBE/runtime cache keys
         id: qbe-rt-fp
         if: env.PION_RELEASE_URL == '' && steps.pion-cache.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
           CC_FP=$(cc --version 2>&1 | head -n 1 | tr -cs 'A-Za-z0-9._' '-' | cut -c1-36)
-          # Hash full git tree/blob SHAs directly (no regex filtering); bump pion-qbe-rt-v2 if runtime cc flags below change.
+          # Hash full git tree/blob SHAs directly (no regex filtering); bump keys if bootstrap/runtime cc flags below change.
           TREE_FP=$(git -C .pion rev-parse HEAD:vendor/qbe HEAD:runtime HEAD:scripts/build-qbe.sh \
             | shasum -a 256 | awk '{print $1}')
           echo "key=pion-qbe-rt-v2-macos-arm64-${ImageOS:-macos}-${CC_FP}-${TREE_FP}" >> "$GITHUB_OUTPUT"
+          PION_TREE_FP=$(git -C .pion rev-parse HEAD:compiler HEAD:runtime HEAD:vendor/qbe HEAD:bootstrap HEAD:scripts/build-qbe.sh \
+            | shasum -a 256 | awk '{print $1}')
+          echo "pion_tree_key=pion-tree-v1-macos-arm64-${ImageOS:-macos}-${CC_FP}-${PION_TREE_FP}" >> "$GITHUB_OUTPUT"
+
+      - name: Restore pion tree cache (skip bootstrap on tools-only PION_SHA bumps)
+        id: pion-tree-cache
+        if: env.PION_RELEASE_URL == '' && steps.pion-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            .pion/out/pionc2
+            .pion/out/qbe
+            .pion/out/libpionrt.a
+            .pion/runtime/pion_wasm_rt.mjs
+          key: ${{ steps.qbe-rt-fp.outputs.pion_tree_key }}
 
       - name: Restore QBE & runtime cache (qbe, libpionrt.a, libpionrt_cli.a)
         id: qbe-rt-cache
-        if: env.PION_RELEASE_URL == '' && steps.pion-cache.outputs.cache-hit != 'true'
+        if: env.PION_RELEASE_URL == '' && steps.pion-cache.outputs.cache-hit != 'true' && steps.pion-tree-cache.outputs.cache-hit != 'true'
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: |
@@ -86,7 +101,7 @@ jobs:
           key: ${{ steps.qbe-rt-fp.outputs.key }}
 
       - name: Bootstrap pionc2 (Stage 0 -> Stage 2)
-        if: env.PION_RELEASE_URL == '' && steps.pion-cache.outputs.cache-hit != 'true'
+        if: env.PION_RELEASE_URL == '' && steps.pion-cache.outputs.cache-hit != 'true' && steps.pion-tree-cache.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
           SECONDS=0
@@ -154,7 +169,7 @@ jobs:
           "$OUT_DIR/pionc2" --version
 
       - name: Save QBE & runtime cache
-        if: env.PION_RELEASE_URL == '' && steps.pion-cache.outputs.cache-hit != 'true' && steps.qbe-rt-cache.outputs.cache-hit != 'true'
+        if: env.PION_RELEASE_URL == '' && steps.pion-cache.outputs.cache-hit != 'true' && steps.pion-tree-cache.outputs.cache-hit != 'true' && steps.qbe-rt-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: |
@@ -162,6 +177,17 @@ jobs:
             .pion/out/libpionrt.a
             .pion/out/libpionrt_cli.a
           key: ${{ steps.qbe-rt-fp.outputs.key }}
+
+      - name: Save pion tree cache
+        if: env.PION_RELEASE_URL == '' && steps.pion-cache.outputs.cache-hit != 'true' && steps.pion-tree-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            .pion/out/pionc2
+            .pion/out/qbe
+            .pion/out/libpionrt.a
+            .pion/runtime/pion_wasm_rt.mjs
+          key: ${{ steps.qbe-rt-fp.outputs.pion_tree_key }}
 
       - name: Save pion toolchain cache
         if: env.PION_RELEASE_URL == '' && steps.pion-cache.outputs.cache-hit != 'true'
@@ -178,14 +204,13 @@ jobs:
         id: pion-env
         env:
           CAS_HASH: ${{ hashFiles('pion.toml', 'packages/**/pion.toml', 'examples/**/pion.toml', 'packages/**/*.c', 'packages/**/*.m', 'packages/**/*.h', 'packages/**/*.pion', 'examples/**/*.pion') }}
+          CSTUB_HASH: ${{ hashFiles('packages/**/pion.toml', 'examples/**/pion.toml', 'packages/**/*.c', 'packages/**/*.m', 'packages/**/*.h') }}
           NATIVE_HASH: ${{ hashFiles('packages/host/native/**', 'packages/host/compat/**', 'packages/host/tests/**', 'packages/hostapi/native/**', 'scripts/check-ios-host.sh') }}
         run: |
           if [ -d "$GITHUB_WORKSPACE/.pion/release" ]; then
             SEARCH_ROOT="$GITHUB_WORKSPACE/.pion/release"
-            PION_ID="${PION_RELEASE_SHA256}"
           else
             SEARCH_ROOT="$GITHUB_WORKSPACE/.pion"
-            PION_ID="${PION_SHA}"
           fi
           PIONC_BIN="$(find "$SEARCH_ROOT" -type f \( -name pionc2 -o -name pionc \) | head -n 1)"
           QBE_BIN="$(find "$SEARCH_ROOT" -type f -name qbe | head -n 1)"
@@ -193,6 +218,13 @@ jobs:
           WASM_RT="$(find "$SEARCH_ROOT" -type f -name pion_wasm_rt.mjs | head -n 1)"
           test -n "$PIONC_BIN" && chmod +x "$PIONC_BIN"
           test -n "$QBE_BIN" && chmod +x "$QBE_BIN"
+          if [ -d "$GITHUB_WORKSPACE/.pion/release" ]; then
+            PION_ID="${PION_RELEASE_SHA256}"
+          else
+            # Key CAS strictly on actual toolchain artifact bytes (pionc2, qbe, libpionrt.a, pion_wasm_rt.mjs)
+            # so tools-only PION_SHA bumps hit the exact warm CAS while compiler/QBE/runtime changes stay isolated.
+            PION_ID=$(shasum -a 256 "$PIONC_BIN" "$QBE_BIN" "$RT_LIB" ${WASM_RT:+"$WASM_RT"} | awk '{print $1}' | shasum -a 256 | awk '{print $1}')
+          fi
           mkdir -p "${{ runner.temp }}/pion-cas" "${{ runner.temp }}/ci-json"
           echo "$(dirname "$PIONC_BIN")" >> "$GITHUB_PATH"
           echo "PIONC=$PIONC_BIN" >> "$GITHUB_ENV"
@@ -211,6 +243,9 @@ jobs:
           echo "pion_id=${PION_ID}" >> "$GITHUB_OUTPUT"
           # check-ios-host.sh owns native test cc flags (hashed via NATIVE_HASH); bump v2 when cache layout changes.
           echo "native_host_key=native-host-v2-macos-arm64-${ImageOS:-macos}-${CC_FP}-ios${IOS_SDK_FP}-mac${MAC_SDK_FP}-${NATIVE_HASH}" >> "$GITHUB_OUTPUT"
+          CSTUB_PREFIX="pion-cstub-v1-macos-arm64-${ImageOS:-macos}-${CC_FP}-mac${MAC_SDK_FP}"
+          echo "cstub_prefix=${CSTUB_PREFIX}" >> "$GITHUB_OUTPUT"
+          echo "cstub_key=${CSTUB_PREFIX}-${CSTUB_HASH}" >> "$GITHUB_OUTPUT"
           # Saved CAS keys end in the run, so a save the timeout cuts off can never hold a key a later run needs.
           CAS_PREFIX="pion-cas-v5-macos-arm64-${ImageOS:-macos}-${CC_FP}-${PION_ID}"
           echo "cas_prefix=${CAS_PREFIX}" >> "$GITHUB_OUTPUT"
@@ -239,6 +274,18 @@ jobs:
             ${{ steps.pion-env.outputs.cas_base }}-full-
             ${{ steps.pion-env.outputs.cas_base }}
             ${{ steps.pion-env.outputs.cas_prefix }}-
+
+      - name: Restore pion cstub cache (reuse native C/Obj-C .o across PION_ID bumps)
+        id: cstub-cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ${{ runner.temp }}/pion-cas/obj/cstub_*.o
+            ${{ runner.temp }}/pion-cas/obj/cstub_dep_*.deps
+          key: ${{ steps.pion-env.outputs.cstub_key }}
+          restore-keys: |
+            ${{ steps.pion-env.outputs.cstub_prefix }}-
+          lookup-only: ${{ steps.cas-cache.outputs.cache-matched-key != '' }}
 
       - name: Run checks, audits, unit tests, Apple native, MT stress & CLI E2E (pipelined)
         run: |
@@ -482,6 +529,15 @@ jobs:
             target/ios-host/apple_render_sleep_test
           key: ${{ steps.pion-env.outputs.native_host_key }}
 
+      - name: Save pion cstub cache
+        if: ${{ success() && steps.cstub-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ${{ runner.temp }}/pion-cas/obj/cstub_*.o
+            ${{ runner.temp }}/pion-cas/obj/cstub_dep_*.deps
+          key: ${{ steps.pion-env.outputs.cstub_key }}
+
       - name: Save pion CAS cache
         if: ${{ !startsWith(steps.cas-cache.outputs.cache-matched-key, format('{0}-full-', steps.pion-env.outputs.cas_base)) }}
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
@@ -586,20 +642,35 @@ jobs:
           path: .pion
           persist-credentials: false
 
-      - name: Compute QBE & runtime cache key
+      - name: Compute pion tree & QBE/runtime cache keys
         id: qbe-rt-fp
         if: env.PION_RELEASE_URL == '' && steps.pion-cache.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
           CC_FP=$(cc --version 2>&1 | head -n 1 | tr -cs 'A-Za-z0-9._' '-' | cut -c1-36)
-          # Hash full git tree/blob SHAs directly (no regex filtering); bump pion-qbe-rt-v2 if runtime cc flags below change.
+          # Hash full git tree/blob SHAs directly (no regex filtering); bump keys if bootstrap/runtime cc flags below change.
           TREE_FP=$(git -C .pion rev-parse HEAD:vendor/qbe HEAD:runtime HEAD:scripts/build-qbe.sh \
             | sha256sum | awk '{print $1}')
           echo "key=pion-qbe-rt-v2-linux-x86_64-${ImageOS:-linux}-${CC_FP}-${TREE_FP}" >> "$GITHUB_OUTPUT"
+          PION_TREE_FP=$(git -C .pion rev-parse HEAD:compiler HEAD:runtime HEAD:vendor/qbe HEAD:bootstrap HEAD:scripts/build-qbe.sh \
+            | sha256sum | awk '{print $1}')
+          echo "pion_tree_key=pion-tree-v1-linux-x86_64-${ImageOS:-linux}-${CC_FP}-${PION_TREE_FP}" >> "$GITHUB_OUTPUT"
+
+      - name: Restore pion tree cache (skip bootstrap on tools-only PION_SHA bumps)
+        id: pion-tree-cache
+        if: env.PION_RELEASE_URL == '' && steps.pion-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            .pion/out/pionc2
+            .pion/out/qbe
+            .pion/out/libpionrt.a
+            .pion/runtime/pion_wasm_rt.mjs
+          key: ${{ steps.qbe-rt-fp.outputs.pion_tree_key }}
 
       - name: Restore QBE & runtime cache (qbe, libpionrt.a, libpionrt_cli.a)
         id: qbe-rt-cache
-        if: env.PION_RELEASE_URL == '' && steps.pion-cache.outputs.cache-hit != 'true'
+        if: env.PION_RELEASE_URL == '' && steps.pion-cache.outputs.cache-hit != 'true' && steps.pion-tree-cache.outputs.cache-hit != 'true'
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: |
@@ -610,7 +681,7 @@ jobs:
 
       - name: Install Linux dependencies & bootstrap pionc2 (parallel)
         id: linux-boot
-        if: env.PION_RELEASE_URL == '' && steps.pion-cache.outputs.cache-hit != 'true'
+        if: env.PION_RELEASE_URL == '' && steps.pion-cache.outputs.cache-hit != 'true' && steps.pion-tree-cache.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
           mkdir -p "${{ runner.temp }}/ci-logs"
@@ -733,7 +804,7 @@ jobs:
           exit "$FAIL"
 
       - name: Save QBE & runtime cache
-        if: env.PION_RELEASE_URL == '' && steps.pion-cache.outputs.cache-hit != 'true' && steps.qbe-rt-cache.outputs.cache-hit != 'true'
+        if: env.PION_RELEASE_URL == '' && steps.pion-cache.outputs.cache-hit != 'true' && steps.pion-tree-cache.outputs.cache-hit != 'true' && steps.qbe-rt-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: |
@@ -741,6 +812,17 @@ jobs:
             .pion/out/libpionrt.a
             .pion/out/libpionrt_cli.a
           key: ${{ steps.qbe-rt-fp.outputs.key }}
+
+      - name: Save pion tree cache
+        if: env.PION_RELEASE_URL == '' && steps.pion-cache.outputs.cache-hit != 'true' && steps.pion-tree-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            .pion/out/pionc2
+            .pion/out/qbe
+            .pion/out/libpionrt.a
+            .pion/runtime/pion_wasm_rt.mjs
+          key: ${{ steps.qbe-rt-fp.outputs.pion_tree_key }}
 
       - name: Save pion toolchain cache
         if: env.PION_RELEASE_URL == '' && steps.pion-cache.outputs.cache-hit != 'true'
@@ -757,14 +839,13 @@ jobs:
         id: pion-env
         env:
           CAS_HASH: ${{ hashFiles('pion.toml', 'packages/**/pion.toml', 'examples/**/pion.toml', 'packages/**/*.c', 'packages/**/*.m', 'packages/**/*.h', 'packages/**/*.pion', 'examples/**/*.pion') }}
+          CSTUB_HASH: ${{ hashFiles('packages/**/pion.toml', 'examples/**/pion.toml', 'packages/**/*.c', 'packages/**/*.m', 'packages/**/*.h') }}
           NATIVE_HASH: ${{ hashFiles('packages/host/native/**', 'packages/host/compat/**', 'packages/host/tests/**', 'packages/hostapi/native/**', 'scripts/check-linux-host.sh') }}
         run: |
           if [ -d "$GITHUB_WORKSPACE/.pion/release" ]; then
             SEARCH_ROOT="$GITHUB_WORKSPACE/.pion/release"
-            PION_ID="${PION_RELEASE_SHA256}"
           else
             SEARCH_ROOT="$GITHUB_WORKSPACE/.pion"
-            PION_ID="${PION_SHA}"
           fi
           PIONC_BIN="$(find "$SEARCH_ROOT" -type f \( -name pionc2 -o -name pionc \) | head -n 1)"
           QBE_BIN="$(find "$SEARCH_ROOT" -type f -name qbe | head -n 1)"
@@ -772,6 +853,13 @@ jobs:
           WASM_RT="$(find "$SEARCH_ROOT" -type f -name pion_wasm_rt.mjs | head -n 1)"
           test -n "$PIONC_BIN" && chmod +x "$PIONC_BIN"
           test -n "$QBE_BIN" && chmod +x "$QBE_BIN"
+          if [ -d "$GITHUB_WORKSPACE/.pion/release" ]; then
+            PION_ID="${PION_RELEASE_SHA256}"
+          else
+            # Key CAS strictly on actual toolchain artifact bytes (pionc2, qbe, libpionrt.a, pion_wasm_rt.mjs)
+            # so tools-only PION_SHA bumps hit the exact warm CAS while compiler/QBE/runtime changes stay isolated.
+            PION_ID=$(sha256sum "$PIONC_BIN" "$QBE_BIN" "$RT_LIB" ${WASM_RT:+"$WASM_RT"} | awk '{print $1}' | sha256sum | awk '{print $1}')
+          fi
           mkdir -p "${{ runner.temp }}/pion-cas" "${{ runner.temp }}/ci-json"
           echo "$(dirname "$PIONC_BIN")" >> "$GITHUB_PATH"
           echo "PIONC=$PIONC_BIN" >> "$GITHUB_ENV"
@@ -788,6 +876,9 @@ jobs:
           echo "pion_id=${PION_ID}" >> "$GITHUB_OUTPUT"
           # check-linux-host.sh --reuse-archive also verifies pkg-config --modversion via cache-meta.txt.
           echo "native_host_key=native-host-v1-linux-x86_64-${ImageOS:-linux}-${CC_FP}-${NATIVE_HASH}" >> "$GITHUB_OUTPUT"
+          CSTUB_PREFIX="pion-cstub-v1-linux-x86_64-${ImageOS:-linux}-${CC_FP}"
+          echo "cstub_prefix=${CSTUB_PREFIX}" >> "$GITHUB_OUTPUT"
+          echo "cstub_key=${CSTUB_PREFIX}-${CSTUB_HASH}" >> "$GITHUB_OUTPUT"
           # Saved CAS keys end in the run, so a save the timeout cuts off can never hold a key a later run needs.
           CAS_PREFIX="pion-cas-v5-linux-x86_64-${ImageOS:-linux}-${CC_FP}-${PION_ID}"
           echo "cas_prefix=${CAS_PREFIX}" >> "$GITHUB_OUTPUT"
@@ -815,6 +906,18 @@ jobs:
             ${{ steps.pion-env.outputs.cas_base }}-full-
             ${{ steps.pion-env.outputs.cas_base }}
             ${{ steps.pion-env.outputs.cas_prefix }}-
+
+      - name: Restore pion cstub cache (reuse native C .o across PION_ID bumps)
+        id: cstub-cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ${{ runner.temp }}/pion-cas/obj/cstub_*.o
+            ${{ runner.temp }}/pion-cas/obj/cstub_dep_*.deps
+          key: ${{ steps.pion-env.outputs.cstub_key }}
+          restore-keys: |
+            ${{ steps.pion-env.outputs.cstub_prefix }}-
+          lookup-only: ${{ steps.cas-cache.outputs.cache-matched-key != '' }}
 
       - name: Run apt deps, checks, audits, unit tests, Linux host, MT stress & CLI E2E (pipelined)
         id: linux-ci
@@ -1124,6 +1227,15 @@ jobs:
             target/linux-host/raw_premul_test
             target/linux-host/gles_render_test
           key: ${{ steps.pion-env.outputs.native_host_key }}
+
+      - name: Save pion cstub cache
+        if: ${{ success() && steps.cstub-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ${{ runner.temp }}/pion-cas/obj/cstub_*.o
+            ${{ runner.temp }}/pion-cas/obj/cstub_dep_*.deps
+          key: ${{ steps.pion-env.outputs.cstub_key }}
 
       - name: Save pion CAS cache
         if: ${{ !startsWith(steps.cas-cache.outputs.cache-matched-key, format('{0}-full-', steps.pion-env.outputs.cas_base)) }}
