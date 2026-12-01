@@ -56,6 +56,7 @@ test "tester_fps: judge_motion_mode handles judge, count, and results" {
   motion_counted_files.insert(probe_file)
   let counted = judge_motion_mode("count", probe_file + ":42:7")
   let counted_no_colon = judge_motion_mode("count", probe_file)
+  let omitted_loc = judge_motion_mode("count", "")
   if !had_probe {
     motion_counted_files.remove(probe_file)
   }
@@ -64,6 +65,38 @@ test "tester_fps: judge_motion_mode handles judge, count, and results" {
   }
   if counted_no_colon != MotionJudged::Count {
     panic("listed bare file under count mode must return Count")
+  }
+  if omitted_loc != MotionJudged::Judge {
+    panic("omitted empty loc under count mode must fail closed to Judge")
+  }
+}
+
+test "tester_fps: live Tester with omitted loc fails closed to Judge under count mode" {
+  let probe_file = "__tester_fps_live_probe__.pion"
+  let had_probe = motion_counted_files.contains(probe_file)
+  motion_counted_files.insert(probe_file)
+  let t_omitted = Tester::new(fn(_c : Ctx) { () }, w=200.0, h=100.0)
+  let omitted_motion = t_omitted.motion
+  t_omitted.dispose()
+  let t_explicit = Tester::new(fn(_c : Ctx) { () }, w=200.0, h=100.0, loc=probe_file + ":1:1")
+  let explicit_motion = t_explicit.motion
+  t_explicit.dispose()
+  if !had_probe {
+    motion_counted_files.remove(probe_file)
+  }
+  let motion_env = mbt_compat::mbt_get_env("MBUI_TEST_MOTION").unwrap_or("")
+  if motion_env == "count" {
+    if omitted_motion != MotionJudged::Judge {
+      panic("omitted loc must fail closed to Judge under MBUI_TEST_MOTION=count")
+    }
+    if explicit_motion != MotionJudged::Count {
+      panic("explicit registered loc must resolve to Count under MBUI_TEST_MOTION=count")
+    }
+  } else {
+    let expected = judge_motion_mode(motion_env, "")
+    if omitted_motion != expected || explicit_motion != expected {
+      panic("Tester.motion mismatch outside count mode")
+    }
   }
 }
 
