@@ -293,6 +293,7 @@ pub fn Tester::tree_room_faults(self : Tester) -> Array[String] {
     if !seen.contains(content.id.at) &&
     !tree.claims_scroll(content.id) &&
     !tree.is_thumb(content.id) &&
+    !tree.pressed_as_drawn(content.id) &&
     a > 0.01 &&
     dw > 0.0 &&
     content.h * s > 0.0 &&

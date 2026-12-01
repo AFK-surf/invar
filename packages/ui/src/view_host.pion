@@ -6907,7 +6907,7 @@ fn view_modals_told() -> Unit {
     (Some((fnid, vis)), Some(tree)) =>
     if tree.can_focus(fnid) {
       modal_parked_field.v = Option::None
-      if g().focus == 0 {
+      if g().focus == 0 && pending_focus_field.v is Option::None && tree_fields_asked.is_empty() {
         g().focus_moved(tree_said_id(fnid), visible=vis)
         g().sync_ime()
       }
@@ -7299,8 +7299,16 @@ fn view_key(code : Int, mods : Int) -> Bool {
   let facts = view_key_facts(c, focus)
   let actions = fn() { view::Tree::stroke(tree, code, mods, view_moment(), from=held, facts=facts) }
   if field {
-    let has_cmd_or_ctrl = (mods & (mod_cmd | mod_ctrl)) != 0
-    if has_cmd_or_ctrl {
+    let has_shortcut_mod = (mods & (mod_cmd | mod_ctrl | mod_alt)) != 0
+    let modal_covers_focus = match tree.modal_top() {
+      Some(m) =>
+      match held {
+        Some(nid) => !tree.holds(m, nid)
+        Option::None => true
+      }
+      Option::None => false
+    }
+    if has_shortcut_mod || (modal_covers_focus && (field_own || held is Option::None)) {
       if actions() {
         return true
       }
@@ -9129,11 +9137,13 @@ fn view_layers_focus(t : view::Tree, gone : Array[view::NodeId], opened : Array[
   layer_focus_open.clear()
   mbt_compat::arr_append(layer_focus_open, left)
   match back {
-    Some(b) if b != 0 => c.focus_moved(b, returned=true)
-    _ =>
-    if opened.is_empty() && !waits && !going.is_empty() {
-      // If an underlying open layer remains after closing the top modal (e.g. batch-opened dual modals),
-      // focus the topmost remaining layer's first focusable child.
+    Some(b) =>
+    if b != 0 {
+      c.focus_moved(b, returned=true)
+    } else if opened.is_empty() && !waits && !going.is_empty() {
+      // If an underlying open layer remains after closing the top modal (e.g. batch-opened dual modals)
+      // and focus was inside the closing layer or nowhere (back == Some(0)), focus the topmost remaining
+      // layer's first focusable child. Never run when back == None (focus already lives in another layer).
       let mut moved = false
       let mut rem_idx = layer_focus_open.length() - 1
       while rem_idx >= 0 {
@@ -9154,14 +9164,12 @@ fn view_layers_focus(t : view::Tree, gone : Array[view::NodeId], opened : Array[
         rem_idx -= 1
       }
       if !moved {
-        match back {
-          Some(0) => c.focus_moved(0, returned=true)
-          _ => ()
-        }
+        c.focus_moved(0, returned=true)
       }
-    } else if back == Some(0) {
+    } else {
       c.focus_moved(0, returned=true)
     }
+    Option::None => ()
   }
   if opened.is_empty() {
     return

@@ -1,0 +1,197 @@
+// Regression tests for upstream UI runtime parity:
+// 1. tree_room_faults skips pressed_as_drawn nodes in its interior-clip recovery pass.
+// 2. view_key dispatches Alt+key global shortcuts and modal-over-field keymaps while a Field is focused.
+// 3. view_layers_focus does not steal focus when a closing layer has back == None (focus already in another layer).
+// 4. contrast_faults does not call test_stepped() before its initial redraw frame.
+// 5. outside_counted() tags outside_said.set() with a non-empty frame_watch loc.
+
+test "tree_room_faults skips pressed_as_drawn drag handle even when interior-clipped" {
+  let t = Tester::tree(fn(root : view::View) {
+    let _ = root.box(fn(container : view::View) {
+      let _ = container
+        .width(view::Live::Is(Some(300.0)))
+        .height(view::Live::Is(Some(200.0)))
+        .row(view::Live::Is(true))
+      let _ = container.box(fn(left : view::View) {
+        let _ = left
+          .width(view::Live::Is(Some(140.0)))
+          .height(view::Live::Is(Some(200.0)))
+          .bounds_input(view::Live::Is(true))
+        let _ = left.box(fn(btn : view::View) {
+          let _ = btn
+            .width(view::Live::Is(Some(140.0)))
+            .height(view::Live::Is(Some(44.0)))
+            .on_press(fn() { () })
+            .words(view::Live::Is("Item"), look=view::words_plain)
+        })
+        // A 12px column-divider drag handle straddling left's interior right clip edge (x=134..146, bx1=140)
+        // with Cursor::ResizeX (pressed_as_drawn=true).
+        let _ = left.box(fn(edge : view::View) {
+          let _ = edge
+            .margin(view::Live::Is((134.0, -44.0, 0.0, 0.0)))
+            .width(view::Live::Is(Some(12.0)))
+            .height(view::Live::Is(Some(200.0)))
+            .cursor(view::Live::Is(Some(view::Cursor::ResizeX)))
+            .on_drag(fn(_d : view::Drag) { () })
+        })
+      })
+      let _ = container.box(fn(right : view::View) {
+        let _ = right
+          .width(view::Live::Is(Some(160.0)))
+          .height(view::Live::Is(Some(200.0)))
+        let _ = right.box(fn(btn2 : view::View) {
+          let _ = btn2
+            .width(view::Live::Is(Some(160.0)))
+            .height(view::Live::Is(Some(44.0)))
+            .on_press(fn() { () })
+            .words(view::Live::Is("Right"), look=view::words_plain)
+        })
+      })
+    })
+  }, w=300.0, h=200.0)
+  let faults = t.tree_room_faults()
+  let mut saw_edge = false
+  for f in faults {
+    if f.contains("6×200") || f.contains("12×200") {
+      saw_edge = true
+    }
+  }
+  debug_assert(!saw_edge, "pressed_as_drawn edge handle must not be reported in tree_room_faults: " + faults.join("; "))
+  t.dispose()
+}
+
+test "view_key dispatches Alt+Up/Down global keymap shortcuts while a Field is focused" {
+  let prev_hits = ref_new(0)
+  let next_hits = ref_new(0)
+  let fld = Field::new(text="hello")
+  let km = view::Keymap::new([
+    view::Binding::{ keys: [view::Stroke::{ code: key_code_up, mods: mod_alt }], action: "chat.prev", when: view::KeyWhen::Always },
+    view::Binding::{ keys: [view::Stroke::{ code: key_code_down, mods: mod_alt }], action: "chat.next", when: view::KeyWhen::Always },
+  ])
+  let t = Tester::tree(fn(root : view::View) {
+    let _ = root.keymap(view::Live::Is(km))
+      .on_action("chat.prev", fn(_a : view::ActionAt) { prev_hits.v = prev_hits.v + 1; true })
+      .on_action("chat.next", fn(_a : view::ActionAt) { next_hits.v = next_hits.v + 1; true })
+    let _ = field(root, fld, max_lines=1, label="Msg")
+  })
+  fld.focus()
+  t.frame()
+  t.key(key_code_up, mods=mod_alt)
+  t.key(key_code_down, mods=mod_alt)
+  debug_assert(prev_hits.v == 1 && next_hits.v == 1, "Alt+Up/Down must reach global keymap from focused Field: \{prev_hits.v}/\{next_hits.v}")
+  // Unbound Alt+Left must still fall through to Field::handle_key.
+  fld.pick(5, 5)
+  t.key(key_code_left, mods=mod_alt)
+  debug_assert(fld.selection().1 == 0, "unbound Alt+Left must fall through to Field word move, caret=\{fld.selection().1}")
+  t.dispose()
+}
+
+test "view_key dispatches Enter/Down to a modal menu keymap covering a focused old-view editor without leaking" {
+  let menu_enter = ref_new(0)
+  let menu_down = ref_new(0)
+  let menu_open = signals::signal(false)
+  let ed_id = ref_new(0)
+  let menu_km = view::Keymap::new([
+    view::Binding::{ keys: [view::Stroke::{ code: key_enter, mods: 0 }], action: "menu.pick", when: view::KeyWhen::Always },
+    view::Binding::{ keys: [view::Stroke::{ code: key_code_down, mods: 0 }], action: "menu.down", when: view::KeyWhen::Always },
+  ])
+  let t = Tester::tree(fn(root : view::View) {
+    let _ = root.box(fn(b : view::View) {
+      let _ = b.width(view::Live::Is(Some(400.0))).height(view::Live::Is(Some(300.0)))
+      let _ = b.show(fn() { menu_open.get() }, fn(m : view::View) {
+        let _ = m.over(view::Live::Is(true))
+          .width(view::Live::Is(Some(180.0))).height(view::Live::Is(Some(120.0)))
+          .modal(view::Live::Is(true))
+          .leaves_typing()
+          .keymap(view::Live::Is(menu_km))
+          .on_action("menu.pick", fn(_a : view::ActionAt) { menu_enter.v = menu_enter.v + 1; true })
+          .on_action("menu.down", fn(_a : view::ActionAt) { menu_down.v = menu_down.v + 1; true })
+      })
+    })
+  })
+  // Register an old-frame editor (held == None, field == true, under_modal == true when modal menu opens).
+  let c = g()
+  let eid = 99001
+  ed_id.v = eid
+  let st = Field::new(text="draft").st
+  c.editors.set(eid, st)
+  c.focus = eid
+  menu_open.set(true)
+  t.frame()
+  debug_assert(c.focus_allowed() == eid, "old-frame editor must remain focus_allowed under leaves_typing modal")
+  t.key(key_code_down)
+  t.key(key_enter)
+  debug_assert(menu_down.v == 1 && menu_enter.v == 1, "modal menu keymap must receive Down/Enter over focused editor: down=\{menu_down.v} enter=\{menu_enter.v}")
+  c.editors.remove(eid)
+  t.dispose()
+}
+
+test "view_layers_focus does not steal focus when a closing layer leaves with back == None" {
+  let other = Field::new()
+  let p1_open = signals::signal(false)
+  let p2_open = signals::signal(false)
+  let t = Tester::tree(fn(root : view::View) {
+    let _ = root.box(fn(b : view::View) {
+      let _ = b.width(view::Live::Is(Some(400.0))).height(view::Live::Is(Some(300.0)))
+      let _ = b.show(fn() { p1_open.get() }, fn(p1 : view::View) {
+        let layer = p1.over(view::Live::Is(true))
+          .width(view::Live::Is(Some(300.0))).height(view::Live::Is(Some(200.0)))
+          .modal(view::Live::Is(true))
+          .focus_opens_first()
+        let _ = layer.box(fn(btn : view::View) {
+          let _ = btn.width(view::Live::Is(Some(80.0))).height(view::Live::Is(Some(32.0)))
+            .focusable(view::Live::Is(true))
+            .says(view::Live::Is(Some(view::said(view::Role::Button, label="P1Btn"))))
+        })
+      })
+      let _ = b.show(fn() { p2_open.get() }, fn(p2 : view::View) {
+        let mut f_node : Option[view::View] = Option::None
+        let layer = p2.over(view::Live::Is(true))
+          .width(view::Live::Is(Some(300.0))).height(view::Live::Is(Some(200.0)))
+          .modal(view::Live::Is(true))
+        let _ = layer.box(fn(body : view::View) {
+          let _ = body.box(fn(close_btn : view::View) {
+            let _ = close_btn.width(view::Live::Is(Some(36.0))).height(view::Live::Is(Some(36.0)))
+              .focusable(view::Live::Is(true))
+              .says(view::Live::Is(Some(view::said(view::Role::Button, label="Close"))))
+          })
+          let fv = field(body, other, max_lines=1, label="P2")
+          f_node = Some(fv)
+        })
+        match f_node {
+          Some(fv) => layer.focus_opens(fv) |> ignore
+          Option::None => ()
+        }
+      })
+    })
+  })
+  t.frame()
+  p1_open.set(true)
+  t.frame()
+  p2_open.set(true)
+  t.frame()
+  debug_assert(other.focused(), "p2 Field must be focused before p1 closes")
+  p1_open.set(false)
+  t.frame()
+  debug_assert(other.focused(), "closing p1 with back == None must keep focus on p2 Field")
+  t.type_text("Z")
+  debug_assert(other.text() == "Z", "p2 Field must receive typed text after p1 closes, got '\{other.text()}'")
+  t.dispose()
+}
+
+test "contrast_faults steps outside_events only once (for post-capture restore) and outside_counted records loc" {
+  let t = Tester::tree(fn(root : view::View) {
+    let _ = root.box(fn(b : view::View) {
+      let _ = b.width(view::Live::Is(Some(200.0))).height(view::Live::Is(Some(80.0)))
+        .words(view::Live::Is("Hello"), look=view::words_plain)
+    })
+  })
+  let before_outside = outside_events.v
+  let _ = t.contrast_faults()
+  let delta_outside = outside_events.v - before_outside
+  debug_assert(delta_outside == 1, "contrast_faults must call test_stepped() once (on restore), got delta=\{delta_outside}")
+  outside_counted()
+  let last_loc = signals::last_set_at()
+  debug_assert(last_loc.contains("src/ui/frame_watch.mbt"), "outside_counted must record frame_watch.mbt loc, got '\{last_loc}'")
+  t.dispose()
+}
