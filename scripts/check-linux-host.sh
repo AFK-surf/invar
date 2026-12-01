@@ -65,13 +65,8 @@ trap cleanup_parity EXIT
 if [ -n "$PIONC" ]; then
   (
     set -euo pipefail
-    # Optional fail-open wait so damage/parity reuses ws-test's warm CAS instead of cold-compiling damage twice.
-    if [ -n "${INVAR_CLI_WAIT_NATIVE_CAS_FILE:-}" ]; then
-      local_start=$SECONDS
-      while [ ! -f "$INVAR_CLI_WAIT_NATIVE_CAS_FILE" ] && [ "$((SECONDS - local_start))" -lt 150 ]; do
-        sleep 0.2
-      done
-    fi
+    # packages/damage/parity is not a root workspace member, so pionc assigns it its own anchor_root
+    # and distinct CAS keys; run it directly in parallel without blocking on ws-test.
     echo "==> Running $PIONC test packages/damage/parity (groups.h against damage::Groups)"
     "$PIONC" test packages/damage/parity
   ) > "$TEST_LOG_DIR/damage_parity.log" 2>&1 &

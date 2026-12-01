@@ -2962,9 +2962,10 @@ def cmd_audit(args):
                 raw = fb.read()
             if b"\x00" in raw[:2048]:
                 continue
-            low = raw.lower()
-            if not any(needle in low for needle in w005_needles):
-                continue
+            if raw.isascii():
+                low = raw.lower()
+                if not any(needle in low for needle in w005_needles):
+                    continue
             with open(fp, "r", encoding="utf-8", errors="replace") as f:
                 for ln, text in enumerate(f, 1):
                     # Narrow exemption: hygiene rule pattern definition line only
