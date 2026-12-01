@@ -1,0 +1,142 @@
+// Regression tests for:
+// - Full-stop native advance before Latin links (including across a companion CJK font).
+// - WordsPicked.first_in tracking the first selected paragraph in reading order.
+
+fn w5b_ui_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("wave5b_ui_test: " + msg)
+  }
+}
+
+fn w5b_dbl_arr_eq(a : Array[Double], b : Array[Double]) -> Bool {
+  if a.length() != b.length() {
+    return false
+  }
+  for i in 0..<a.length() {
+    if (a[i] - b[i]).abs() > 1.0e-6 {
+      return false
+    }
+  }
+  true
+}
+
+test "a full stop before a Latin link has its in-line native advance, including across a companion font" {
+  let t = edges_spaced()
+  t.words_spaced_here(by_host=true)
+  let host = hostapi::host()
+  let shape_clusters = host.shape
+  // Core Text shapes a final 。 half an em narrower than the same glyph in the line.
+  host.shape = fn(text, size, weight, style, out) {
+    let n = shape_clusters(text, size, weight, style, out)
+    if n > 0 && mbt_compat::str_has_suffix(text, "\u{3002}") {
+      out[(n - 1) * 4 + 2] = out[(n - 1) * 4 + 2] - size * 0.5
+    }
+    n
+  }
+  let link = text::link("PR #101", "pr")
+  let r = edges_bare_rich([text::plain("\u{901A}\u{8FC7}\u{3002}"), text::plain(""), link])
+  let check = fn(tag : String) {
+    let p = rich_prep(r)
+    let joined = shape("\u{901A}\u{8FC7}\u{3002}PR #101", 10.0, 400)
+    w5b_ui_check((p.adv[2] - 10.0).abs() < 1.0e-6, tag + ": full stop advance should be 10.0, got=\{p.adv[2]}")
+    w5b_ui_check(w5b_dbl_arr_eq(p.adv, joined.adv), tag + ": split runs adv must match joined shape")
+    w5b_ui_check(p.text == "\u{901A}\u{8FC7}\u{3002}PR #101", tag + ": p.text mismatch")
+    w5b_ui_check(p.run_c0[2] == 3, tag + ": link run_c0 must start at 3")
+    w5b_ui_check(p.run_of[3] == 2, tag + ": cluster 3 must belong to link run 2")
+    let wrap = rich_lines(r, p, 25.0)
+    w5b_ui_check(wrap.line_start[1] == 3, tag + ": wrap line 1 must start at 3")
+    w5b_ui_check((wrap.line_w[0] - 25.0).abs() < 1.0e-6, tag + ": wrap line 0 width must be 25.0")
+    w5b_ui_check((shape("\u{901A}\u{8FC7}\u{3002}", 10.0, 400).adv[2] - 5.0).abs() < 1.0e-6, tag + ": standalone trailing full stop stays 5.0")
+  }
+  check("plain")
+  w5b_ui_check(face_add(hostapi::face_ui_cjk, "/fonts/cjk.ttf"), "face_add companion CJK font")
+  face_set_cjk(hostapi::face_ui, hostapi::face_ui_cjk, scale=1.0, weight_off=0)
+  check("companion")
+  let ov = view::CjkOverride::{ face: hostapi::face_ui_cjk, scale: 1.0, weight_off: 0 }
+  w5b_ui_check(
+    (shape("\u{901A}\u{8FC7}\u{3002}PR", 10.0, 400, style=hostapi::style_mono, cjk_override=Some(ov)).adv[2] - 5.0).abs() < 1.0e-6,
+    "mono style must not add stop context",
+  )
+  t.words_spaced_here(none=true)
+  w5b_ui_check((rich_prep(r, one=false).adv[2] - 5.0).abs() < 1.0e-6, "words_spaced_none rich_prep must keep 5.0")
+  w5b_ui_check((shape("\u{901A}\u{8FC7}\u{3002}PR", 10.0, 400).adv[2] - 5.0).abs() < 1.0e-6, "words_spaced_none shape must keep 5.0")
+  // Restore global host/face state before exiting test.
+  host.shape = shape_clusters
+  face_set_cjk(hostapi::face_ui, 0, scale=1.0, weight_off=0)
+  t.dispose()
+}
+
+test "WordsPicked.first_in tracks first selected paragraph in reading order for downward and upward drags" {
+  let p1_id : mbt_compat::Ref[Option[view::NodeId]] = mbt_compat::ref_new(Option::None)
+  let p2_id : mbt_compat::Ref[Option[view::NodeId]] = mbt_compat::ref_new(Option::None)
+  let t = Tester::tree(
+    fn(r : view::View) {
+      let _ = r.box(fn(col : view::View) {
+        let _ = col.width(view::Live::Is(Some(320.0))).height(view::Live::Is(Some(200.0)))
+        words_picked(col)
+        let _ = col.box(fn(p1 : view::View) {
+          p1_id.v = Some(p1.id())
+          let _ = p1.words_runs(
+            view::Live::Is([text::plain("First paragraph")]),
+            look=view::WordsLook::of(15.0, line=24.0),
+          )
+        })
+        let _ = col.box(fn(p2 : view::View) {
+          p2_id.v = Some(p2.id())
+          let _ = p2.words_runs(
+            view::Live::Is([text::plain("Second paragraph")]),
+            look=view::WordsLook::of(15.0, line=24.0),
+          )
+        })
+      })
+    },
+    w=320.0,
+    h=200.0,
+  )
+  t.frame()
+  let id1 = match p1_id.v {
+    Some(id) => id
+    Option::None => { w5b_ui_check(false, "p1 not built"); return }
+  }
+  let id2 = match p2_id.v {
+    Some(id) => id
+    Option::None => { w5b_ui_check(false, "p2 not built"); return }
+  }
+  let tree = match view_app.v {
+    Some(tr) => tr
+    Option::None => { w5b_ui_check(false, "view_app missing"); return }
+  }
+  let r1 = match tree.drawn_of(id1) {
+    Some(r) => r
+    Option::None => { w5b_ui_check(false, "p1 drawn rect missing"); return }
+  }
+  let r2 = match tree.drawn_of(id2) {
+    Some(r) => r
+    Option::None => { w5b_ui_check(false, "p2 drawn rect missing"); return }
+  }
+
+  // Downward drag from paragraph 1 to paragraph 2: first_in == Some(id1), ends_in == id2.
+  t.drag(r1.x + 10.0, r1.y + 12.0, r2.x + 40.0, r2.y + 12.0)
+  match picked_now() {
+    Some(wp) => {
+      w5b_ui_check(wp.first_in == Some(id1), "downward drag first_in should be p1")
+      w5b_ui_check(wp.ends_in == id2, "downward drag ends_in should be p2")
+      w5b_ui_check(!wp.ends_at_start, "downward drag ends_at_start should be false")
+    }
+    Option::None => w5b_ui_check(false, "downward drag produced no WordsPicked")
+  }
+
+  // Upward drag from paragraph 2 to paragraph 1: first_in == Some(id1), ends_in == id1, ends_at_start == true.
+  t.drag(r2.x + 40.0, r2.y + 12.0, r1.x + 10.0, r1.y + 12.0)
+  match picked_now() {
+    Some(wp) => {
+      w5b_ui_check(wp.first_in == Some(id1), "upward drag first_in should be p1")
+      w5b_ui_check(wp.ends_in == id1, "upward drag ends_in should be p1")
+      w5b_ui_check(wp.ends_at_start, "upward drag ends_at_start should be true")
+    }
+    Option::None => w5b_ui_check(false, "upward drag produced no WordsPicked")
+  }
+
+  select_none()
+  t.dispose()
+}

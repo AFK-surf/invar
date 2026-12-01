@@ -6,7 +6,7 @@
 // source_commit: d536ee5d02ecf50c56bc60c39e79b8e6f219ca10
 // api_map_sha256: none
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 4f50de2c4260ada03d275bd0b16acbe3f1458895eb6617a840b5bd1c703a7853
+// abi-sha256: 36a04b52bfc64ac6dda3f21b7a776bb44869b39231bf83d6123b7880d7afd1ce
 
 import "flex"
 import "halt"
@@ -7685,7 +7685,8 @@ fn Tree::modals_now(self : Tree) -> Unit {
   self.layers_focus_told()
   if !self.modals.is_empty() {
     match self.held {
-      Some(h) if !self.allows(h) => self.hold_lost_in(0)
+      // INVAR-EXT: keep drag hold across modal opening when handed off via View::continue_drag_from
+      Some(h) if !self.allows(h) && !self.drag_continues() => self.hold_lost_in(0)
       _ => ()
     }
     match self.focused {
@@ -9047,7 +9048,8 @@ pub fn Tree::drag_at(self : Tree, id : NodeId, kind : DragIs, x : Double, y : Do
             told(DragIs::Off, g, drag_still)
           }
         }
-        if self.pressless_at(id.at) {
+        // INVAR-EXT: allow continuing drag into modal destination registered by View::continue_drag_from
+        if self.pressless_own_at(id.at) || (!self.allows(id) && !(holding && self.drag_continues())) {
           if holding {
             off()
           }
@@ -14829,6 +14831,10 @@ fn Tree::laid_out_inner(self : Tree, upto : Double) -> Unit {
       }
     }
     self.besides_placed()
+    // INVAR-EXT: place floating margin items after layout and scrolling (View::in_margin)
+    if self.has_margin_items() {
+      self.margins_placed()
+    }
   }
   // (what changed of its look alone: its content, nothing else)
   for at in self.looks_due {
@@ -18469,6 +18475,8 @@ fn Tree::held_to(self : Tree, h : Option[NodeId], immediate? : Bool) -> Unit {
     _ => ()
   }
   if was != h {
+    // INVAR-EXT: clear drag handoff destination when hold changes or ends
+    self.clear_drag_destination()
     self.pressing = h
     self.hand_told(was, fn(n) { n.pressed_cell }, false)
     self.hand_told(h, fn(n) { n.pressed_cell }, true)

@@ -175,13 +175,14 @@ test "Haptic::__mbt_debug_repr renders all 6 variants" {
 }
 
 ///|
-test "WordsPicked::__mbt_debug_repr renders all 11 fields including NodeId and of array" {
+test "WordsPicked::__mbt_debug_repr renders all 12 fields including first_in, NodeId and of array" {
   let wp = WordsPicked::{
     text: "hello",
     of: ["msg-1", "msg-2"],
     within: view::NodeId::{ at: 5, gen: 1 },
     strays: 0,
     ends_in: view::NodeId::{ at: 9, gen: 3 },
+    first_in: Some(view::NodeId::{ at: 7, gen: 2 }),
     ends_at_start: false,
     first_at: 2,
     last_at: 7,
@@ -190,8 +191,16 @@ test "WordsPicked::__mbt_debug_repr renders all 11 fields including NodeId and o
     made: 42,
   }
   let got = mbt_compat::mbt_debug_render(wp.__mbt_debug_repr())
-  let want = "{\n  text: \"hello\",\n  of: [\"msg-1\", \"msg-2\"],\n  within: { at: 5, gen: 1 },\n  strays: 0,\n  ends_in: { at: 9, gen: 3 },\n  ends_at_start: false,\n  first_at: 2,\n  last_at: 7,\n  first_before: \"say \",\n  finger: true,\n  made: 42,\n}"
-  debug_assert(got == want, "WordsPicked debug_repr mismatch: got=\{got}")
+  let want = "{\n  text: \"hello\",\n  of: [\"msg-1\", \"msg-2\"],\n  within: { at: 5, gen: 1 },\n  strays: 0,\n  ends_in: { at: 9, gen: 3 },\n  first_in: Some({ at: 7, gen: 2 }),\n  ends_at_start: false,\n  first_at: 2,\n  last_at: 7,\n  first_before: \"say \",\n  finger: true,\n  made: 42,\n}"
+  if got != want {
+    panic("WordsPicked debug_repr mismatch: got=\{got}")
+  }
+  let wp_none = WordsPicked::{ ..wp, first_in: Option::None }
+  let got_none = mbt_compat::mbt_debug_render(wp_none.__mbt_debug_repr())
+  let want_none = "{\n  text: \"hello\",\n  of: [\"msg-1\", \"msg-2\"],\n  within: { at: 5, gen: 1 },\n  strays: 0,\n  ends_in: { at: 9, gen: 3 },\n  first_in: None,\n  ends_at_start: false,\n  first_at: 2,\n  last_at: 7,\n  first_before: \"say \",\n  finger: true,\n  made: 42,\n}"
+  if got_none != want_none {
+    panic("WordsPicked(None) debug_repr mismatch: got=\{got_none}")
+  }
 }
 
 ///|
