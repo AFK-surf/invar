@@ -1,5 +1,5 @@
 // Pion WebAssembly (wasm32) Minimal Browser Runtime (Zero Node.js Dependencies)
-// Synced from AFK-surf/pion@1267d0a8 runtime/pion_wasm_rt_web.mjs with zero-copy host bridge helpers preserved.
+// Synced from AFK-surf/pion@d87ca24b runtime/pion_wasm_rt_web.mjs with zero-copy host bridge helpers preserved.
 export const PION_WASM_RT_ABI = 2;
 const TAG_STRING = 1, TAG_BYTES = 2, TAG_ARRAY = 3, TAG_MAP = 7, TAG_CHANNEL = 8, TAG_MUTEX = 9, TAG_ATOMIC = 10, TAG_STRBUF = 11, TAG_SCOPE = 12, TAG_WORLD = 13;
 const FLAG_FROZEN = 1, FLAG_IMMORTAL = 2, HDR = 24, PAGE = 65536;
@@ -856,6 +856,32 @@ export function createPionRuntime(opts = {}) {
     if (!c || !c.queue.length) { if (op) { sync(); s64(op, 0n); } return 0; }
     const v = c.queue.shift(); if (op) { sync(); s64(op, v); } return 1;
   }
+  let wasmSleepBuf = null;
+  function pion_wasm_wait_ms(msBig) {
+    if (typeof SharedArrayBuffer !== "function" || typeof Atomics !== "object" || typeof Atomics.wait !== "function") {
+      pionDie("Channel::recv_timeout with positive timeout requires synchronous Atomics.wait (use try_recv() or run in a Worker/Node)");
+    }
+    if (!wasmSleepBuf) wasmSleepBuf = new Int32Array(new SharedArrayBuffer(4));
+    let rem = msBig;
+    while (rem > 0n) {
+      const chunk = rem > 2147483647n ? 2147483647 : Number(rem);
+      try { Atomics.wait(wasmSleepBuf, 0, 0, chunk); } catch (_) {
+        pionDie("Channel::recv_timeout with positive timeout requires synchronous Atomics.wait (disallowed on this host thread; use try_recv() or run in a Worker)");
+      }
+      rem -= BigInt(chunk);
+    }
+  }
+  function pion_chan_recv_timeout(ch, timeoutMs, outP) {
+    const c = channels.get(pNum(ch)), op = pNum(outP);
+    if (!c || !c.queue.length) {
+      if (op) { sync(); s64(op, 0n); }
+      if (!c || c.closed) return 0;
+      const ms = BigInt(timeoutMs);
+      if (ms > 0n) pion_wasm_wait_ms(ms);
+      return -1;
+    }
+    const v = c.queue.shift(); if (op) { sync(); s64(op, v); } return 1;
+  }
   function pion_chan_close(ch) { const c = channels.get(pNum(ch)); if (c) c.closed = true; }
   function pion_mutex_new(initVal, valIsObj) {
     const o = pion_alloc(16, TAG_MUTEX, 0n), p = pNum(o);
@@ -988,7 +1014,12 @@ export function createPionRuntime(opts = {}) {
       pion_map_new, pion_map_new_int, pion_map_len, pion_map_set, pion_map_has,
       pion_map_get, pion_map_try_get, pion_map_remove, pion_map_clear, pion_map_copy, pion_map_keys,
       pion_scope_begin, pion_scope_spawn, pion_scope_end,
-      pion_chan_new, pion_chan_send, pion_chan_recv, pion_chan_close,
+      pion_chan_new, pion_chan_send, pion_chan_recv, pion_chan_recv_timeout, pion_chan_close,
+      pion_tcp_shutdown_write: () => -1,
+      pion_poll_wakeup_open: () => -1n,
+      pion_poll_wakeup_signal: () => 0,
+      pion_poll_wakeup_drain: () => -1,
+      pion_poll_wakeup_close: () => {},
       pion_mutex_new, pion_mutex_lock, pion_mutex_set, pion_mutex_set_and_unlock, pion_mutex_unlock,
       pion_atomic_new, pion_atomic_load, pion_atomic_store, pion_atomic_fetch_add,
       pion_world_init: () => pion_alloc(16, TAG_WORLD, 0n),
