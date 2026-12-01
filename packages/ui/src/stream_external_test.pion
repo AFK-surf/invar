@@ -1,0 +1,36 @@
+// Stream::external: a stream whose frames an app's own native code makes (Windows' mb_stream_external_bgra /
+// mb_stream_external_frame) takes its size and its frame from the host's "f TS W H", as a decoded one does.
+
+import "mbt_compat"
+
+test "external stream opens its host stream and takes its size from the host's frame event" {
+  let cell : mbt_compat::Ref[Option[Stream]] = mbt_compat::ref_new(None)
+  let t = Tester::new(fn(c) {
+    match cell.v {
+      Some(s) => c.stream(s, w=Size::Px(320.0), h=Size::Px(180.0)) |> ignore
+      None => ()
+    }
+  })
+  let shown : Array[Double] = []
+  let s = Stream::new(shown=fn(ts) { shown.push(ts) }, broken=fn() { () })
+  cell.v = Some(s)
+  debug_assert(s.size() is None, "no size before a frame")
+  let id = s.external()
+  debug_assert(id != 0, "external opens the host's stream")
+  debug_assert(s.external() == id, "asked again, the same stream")
+  t.draw()
+  debug_assert(s.size() is None, "still no size before the host says a frame")
+  t.stream_shows(id, 1.0, 640, 360)
+  t.draw()
+  debug_assert(s.size() == Some((640, 360)), "size from the host's event")
+  debug_assert(s.shown_at() == Some(1.0), "frame 1 shown")
+  debug_assert(t.stream_fed(id).contains("show ts=1"), "host told to show it")
+  debug_assert(shown.contains(1.0), "said shown")
+  // a frame of another size: the size follows
+  t.stream_shows(id, 2.0, 1280, 720)
+  t.draw()
+  debug_assert(s.size() == Some((1280, 720)), "size follows")
+  s.close()
+  debug_assert(s.external() == 0, "closed: none")
+  t.dispose()
+}

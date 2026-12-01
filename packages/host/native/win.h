@@ -142,6 +142,10 @@ int32_t mb_host_layer_render(int32_t id, int32_t pw, int32_t ph, double scale, c
 void mb_host_layer_destroy(int32_t id);
 void *mb_stream_srv(int id);
 uint64_t mb_stream_frame_seq(int id);
+// frames an app's own native code makes on the GPU (win_stream.cpp, ui's Stream::external): the stream's BGRA texture
+// (ID3D11Texture2D *, on mb_render_device) to put the next one in, then that it holds frame ts, w × h ("f TS W H" said)
+void *mb_stream_external_bgra(int32_t id, int32_t w, int32_t h);
+void mb_stream_external_frame(int32_t id, double ts, int32_t w, int32_t h);
 // the frame stream id shows, whole, read back for an app's own native code (win_stream.cpp): `done` is handed its
 // BGRA rows on a thread of its own (NULL: not read), let go as it returns; 1 asked, 0 none shown
 typedef void (*mb_stream_grabbed_fn)(void *arg, const unsigned char *rows, int w, int h, int pitch, double ts);
