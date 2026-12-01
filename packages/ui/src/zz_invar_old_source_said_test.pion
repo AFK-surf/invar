@@ -1,0 +1,27 @@
+// Regression test: faults inside an ui::old hosted view must include "in an old view made at ...".
+
+test "squeeze_faults inside ui::old include old view source annotation" {
+  let t = Tester::tree(fn(root) {
+    old(root, fn(c) {
+      c.row(w=Size::Px(40.0), h=Size::Px(24.0), fn() {
+        c.text("Very long label that squeezes inside a narrow old view box", size=14.0, color=rgba(20, 20, 20, 255))
+          |> ignore
+      }) |> ignore
+    }) |> ignore
+  }, w=200.0, h=120.0)
+  let faults = t.squeeze_faults()
+  debug_assert(faults.length() > 0, "expected a squeeze fault inside narrow ui::old box")
+  let mut saw_old_annot = false
+  let mut non_old = 0
+  for f in faults {
+    if f.contains("in an old view made at ") {
+      saw_old_annot = true
+    }
+    if !f.contains("in an old view") {
+      non_old = non_old + 1
+    }
+  }
+  debug_assert(saw_old_annot, "squeeze fault inside ui::old must include 'in an old view made at ...'")
+  debug_assert(non_old == 0, "filtering '!contains(\"in an old view\")' must exclude old-view squeeze faults")
+  t.dispose()
+}

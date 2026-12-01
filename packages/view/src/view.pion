@@ -17438,6 +17438,9 @@ pub fn View::hosted(self : View, make? : (View) -> Unit) -> View {
   let make = match make { Some(__mbt_v) => __mbt_v, None => fn(v) { v.grow(Live::Is(1.0)) |> ignore } }
 
   let tree = self.tree
+  // INVAR-EXT: supply upstream #callsite(autofill(loc)) value (mbt2pion dot_needs_loc omits
+  // autofill loc on unresolved receiver dot-calls) so Tree::source_of / Ctx::old_source_said
+  // report "in an old view made at ..." for hosted views.
   self.box(fn(v) {
     tree.nodes[v.at].hosted = true
     tree.kids_seek_invalidate()
@@ -17446,7 +17449,7 @@ pub fn View::hosted(self : View, make? : (View) -> Unit) -> View {
     tree.said_marked(v.at, kids=true)
     tree.hosting = v.at
     make(v)
-  })
+  }, loc="ui/src/view/view.mbt:18449:3")
 }
 
 ///|
