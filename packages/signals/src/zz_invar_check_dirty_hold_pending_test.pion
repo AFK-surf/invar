@@ -17,8 +17,10 @@ test "check_dirty preserves PENDING on HoldPending during RECURSED_CHECK re-entr
 
   // Establish graph: src -> c1 -> c2 -> c3 so c2 already has its initial value before re-entrant peek.
   let c3 = computed(fn(_prev : Option[Int]) { c2.get() + 100 })
-  debug_assert(c3.get() == 111, "initial c3 == 111, got \{c3.get()}")
-  debug_assert(c2.get() == 11, "initial c2 == 11, got \{c2.get()}")
+  let init_c3 = c3.get()
+  let init_c2 = c2.get()
+  debug_assert(init_c3 == 111, "initial c3 == 111, got \{init_c3}")
+  debug_assert(init_c2 == 11, "initial c2 == 11, got \{init_c2}")
   c2_ref.v = Some(c2)
 
   // Update src: propagates PENDING to c1 -> c2 -> c3.

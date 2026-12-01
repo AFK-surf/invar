@@ -835,10 +835,12 @@ test "GifCycle::make_budgeted disposal-2 full-canvas jump (incl oversized rect +
   // Verify every frame target k=0..5 from a fresh GifCycle matches eager byte-for-byte
   for target in 0..<6 {
     forget_image("mem:jump")
-    debug_assert(add_gif("mem:jump", data), "add_gif jump")
+    let added_jump = add_gif("mem:jump", data)
+    debug_assert(added_jump, "add_gif jump")
     let m = mbt_compat::opt_unwrap(moving_images.get("mem:jump"))
     let spent = mbt_compat::ref_new(0)
-    debug_assert(m.make_budgeted(target, spent, 1_000_000, false) == target, "make_budgeted target=\{target}")
+    let made_target = m.make_budgeted(target, spent, 1_000_000, false)
+    debug_assert(made_target == target, "make_budgeted target=\{target}")
     gif_test_assert_opt_bytes_eq(
       image_data.get(m.keys[target]),
       gif_test_frame_encoded(eager.w, eager.h, eager.frames[target]),
@@ -893,11 +895,13 @@ test "GifCycle::make_budgeted disposal-2 full-canvas jump (incl oversized rect +
   out.push(0x3B.to_byte())
   let edge_data = mbt_compat::bytes_from_array(out)
   let edge_eager = mbt_compat::opt_unwrap(gif_test_frames_ref(edge_data))
-  debug_assert(add_gif("mem:jump-edge", edge_data), "add_gif jump-edge")
+  let added_edge = add_gif("mem:jump-edge", edge_data)
+  debug_assert(added_edge, "add_gif jump-edge")
   let me = mbt_compat::opt_unwrap(moving_images.get("mem:jump-edge"))
   debug_assert(me.frame_meta[1].clears_canvas, "oversized disposal-2 rect must set clears_canvas")
   let edge_spent = mbt_compat::ref_new(0)
-  debug_assert(me.make_budgeted(2, edge_spent, 1_000_000, false) == 2, "edge make_budgeted")
+  let edge_made = me.make_budgeted(2, edge_spent, 1_000_000, false)
+  debug_assert(edge_made == 2, "edge make_budgeted")
   debug_assert(edge_spent.v == 4, "only 2x2 frame 2 decoded, skipped frame 1 despite prior leaves == 3")
   gif_test_assert_opt_bytes_eq(
     image_data.get(me.keys[2]),
@@ -911,7 +915,8 @@ test "GifCycle::make_budgeted disposal-2 full-canvas jump (incl oversized rect +
 test "per-frame GIF decode pixel budget spreads catch-up, publishes intermediate frame fail-open, and prices sub-rects" {
   // Small 1x1 sub-rect GIF on 8x8 canvas is priced by clipped rect area (1 px), not full canvas (64 px)
   let sub_data = gif_test_many_frames_gif(8, 8, 4)
-  debug_assert(add_gif("mem:sub-cost", sub_data), "add_gif sub-cost")
+  let added_sub = add_gif("mem:sub-cost", sub_data)
+  debug_assert(added_sub, "add_gif sub-cost")
   debug_assert(mbt_compat::opt_unwrap(moving_images.get("mem:sub-cost")).frame_meta[1].cost_px == 1, "sub-rect cost_px == 1")
   forget_image("mem:sub-cost")
 
@@ -1147,7 +1152,8 @@ test "GifCycle::make_budgeted matches gif_test_frames_ref byte-for-byte across a
           // (a) Verify sequential `make_budgeted` matches independent `gif_test_frames_ref` & `gif_frames` on EVERY frame
           for k in 0..<b.frames.length() {
             let spent = mbt_compat::ref_new(0)
-            debug_assert(m.make_budgeted(k, spent, 1_000_000, false) == k, "trunc \{l}: make_budgeted frame \{k}")
+            let made_k = m.make_budgeted(k, spent, 1_000_000, false)
+            debug_assert(made_k == k, "trunc \{l}: make_budgeted frame \{k}")
             gif_test_assert_opt_bytes_eq(
               image_data.get(m.keys[k]),
               gif_test_frame_encoded(seq.w, seq.h, seq.frames[k]),
@@ -1161,11 +1167,13 @@ test "GifCycle::make_budgeted matches gif_test_frames_ref byte-for-byte across a
           }
           // (b) Fresh GifCycle jumping straight to the last frame (exercises disposal-2/3 skipping on truncated input)
           forget_image("mem:trunc")
-          debug_assert(add_gif("mem:trunc", cut), "trunc \{l}: fresh add_gif")
+          let added_trunc = add_gif("mem:trunc", cut)
+          debug_assert(added_trunc, "trunc \{l}: fresh add_gif")
           let m_jump = mbt_compat::opt_unwrap(moving_images.get("mem:trunc"))
           let last = b.frames.length() - 1
           let jump_spent = mbt_compat::ref_new(0)
-          debug_assert(m_jump.make_budgeted(last, jump_spent, 1_000_000, false) == last, "trunc \{l}: direct jump to last")
+          let made_last = m_jump.make_budgeted(last, jump_spent, 1_000_000, false)
+          debug_assert(made_last == last, "trunc \{l}: direct jump to last")
           gif_test_assert_opt_bytes_eq(
             image_data.get(m_jump.keys[last]),
             gif_test_frame_encoded(b.w, b.h, b.frames[last]),
@@ -1221,7 +1229,8 @@ test "mutated and rich LZW GIFs match independent gif_test_frames_ref pixel-for-
     // Verify tight-budget `make_budgeted` jumping to every target frame matches independent reference pixel-for-pixel
     for target in 0..<ref_frames.frames.length() {
       forget_image(key)
-      debug_assert(add_gif(key, data), "\{key}: add_gif")
+      let added_sample = add_gif(key, data)
+      debug_assert(added_sample, "\{key}: add_gif")
       let m = mbt_compat::opt_unwrap(moving_images.get(key))
       let mut got = -1
       for _ in 0..<16 {
@@ -1267,7 +1276,8 @@ test "alternating normal and disposal-3 frames with 1.5x frame budget still publ
   out.push(0x3B.to_byte())
   let data = mbt_compat::bytes_from_array(out)
   let eager = mbt_compat::opt_unwrap(gif_test_frames_ref(data))
-  debug_assert(add_gif("mem:alt-disp3", data), "add_gif alt-disp3")
+  let added_alt = add_gif("mem:alt-disp3", data)
+  debug_assert(added_alt, "add_gif alt-disp3")
   let m = mbt_compat::opt_unwrap(moving_images.get("mem:alt-disp3"))
   // Paint 1: decodes frame 1 (64 px <= 96), looks ahead past disposal-3 frame 2 to frame 3 (64 > remaining 32),
   // breaks BEFORE apply_leaves(), and publishes frame 1 bit-exact!
@@ -1289,8 +1299,10 @@ test "alternating normal and disposal-3 frames with 1.5x frame budget still publ
     "alt-disp3 frame 3",
   )
   // Paint 3 & 4: reaches frame 5 then target frame 7 bit-exact!
-  debug_assert(m.make_budgeted(7, mbt_compat::ref_new(0), 96, false) == 5, "got3 == 5")
-  debug_assert(m.make_budgeted(7, mbt_compat::ref_new(0), 96, false) == 7, "got4 == 7")
+  let got3 = m.make_budgeted(7, mbt_compat::ref_new(0), 96, false)
+  debug_assert(got3 == 5, "got3 == 5")
+  let got4 = m.make_budgeted(7, mbt_compat::ref_new(0), 96, false)
+  debug_assert(got4 == 7, "got4 == 7")
   debug_assert(m.made[7], "frame 7 made")
   gif_test_assert_opt_bytes_eq(
     image_data.get(m.keys[7]),

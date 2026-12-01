@@ -861,7 +861,8 @@ test "skia: Pixmap::draw_pixmap identity-transform fast path matches generic hig
         dst_fast.draw_pixmap(ox, oy, src, pp, Transform::identity(), None)
         let pb = RasterPipelineBuilder::new()
         let patt = Pattern::new(src, SpreadMode::Pad, FilterQuality::Bilinear, opacity, Transform::from_translate(fi(ox), fi(oy)))
-        debug_assert(patt.push_stages(ColorSpace::Linear, pb), "pattern push_stages")
+        let pushed_patt = patt.push_stages(ColorSpace::Linear, pb)
+        debug_assert(pushed_patt, "pattern push_stages")
         if mode == BlendMode::SourceOver {
           pb.push(Stage::SourceOverRgba)
         } else {
@@ -1064,7 +1065,8 @@ test "skia: lowp gradient fast paths byte-exact equivalence with generic stage p
 
   let check_shader = fn(shader : Shader, blend : BlendMode, cov : Float, is_aa_edge : Bool, label : String) -> Unit {
     let pb = RasterPipelineBuilder::new()
-    debug_assert(shader.push_stages(ColorSpace::Linear, pb), label + " push_stages")
+    let pushed_shader = shader.push_stages(ColorSpace::Linear, pb)
+    debug_assert(pushed_shader, label + " push_stages")
     if is_aa_edge {
       if blend.should_pre_scale_coverage() {
         pb.push(Stage::Scale1Float)
@@ -1225,7 +1227,8 @@ test "skia: direct fast-path dispatch (highp_try_gather_translate & lowp_try_gra
     "lg",
   )
   let pb_l = RasterPipelineBuilder::new()
-  debug_assert(lg.push_stages(ColorSpace::Linear, pb_l), "lg push_stages")
+  let pushed_lg = lg.push_stages(ColorSpace::Linear, pb_l)
+  debug_assert(pushed_lg, "lg push_stages")
   pb_l.push(Stage::SourceOverRgba)
   let rp_l = pb_l.compile()
   let lg_fast = unwrap_opt(Pixmap::new(23, 13), "lg_f")
@@ -1242,7 +1245,8 @@ test "skia: direct fast-path dispatch (highp_try_gather_translate & lowp_try_gra
     "rg",
   )
   let pb_r = RasterPipelineBuilder::new()
-  debug_assert(rg.push_stages(ColorSpace::Linear, pb_r), "rg push_stages")
+  let pushed_rg = rg.push_stages(ColorSpace::Linear, pb_r)
+  debug_assert(pushed_rg, "rg push_stages")
   pb_r.push(Stage::SourceOverRgba)
   let rp_r = pb_r.compile()
   let rg_fast = unwrap_opt(Pixmap::new(23, 13), "rg_f")

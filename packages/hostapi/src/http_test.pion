@@ -45,108 +45,115 @@ fn ev_line(ev : Option[HttpEvent]) -> String {
   }
 }
 
+///|
+fn http_assert(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic(msg)
+  }
+}
+
 test "http_open: started, unsupported and refused requests; the host given a new wire id each open" {
   let f = fake_http(http_started)
   let body = "{\"q\":1}".to_bytes()
-  debug_assert(
+  http_assert(
     http_open(101, "POST", "https://example.com/stream", "{\"Authorization\":\"Bearer t\"}", body) == http_started,
     "started",
   )
-  debug_assert(f.opened.length() == 1, "host asked once")
+  http_assert(f.opened.length() == 1, "host asked once")
   let (w1, method, url, headers, b) = f.opened[0]
-  debug_assert(w1 > 0 && method == "POST" && url == "https://example.com/stream", "request passed on")
-  debug_assert(headers == "{\"Authorization\":\"Bearer t\"}" && b.length() == 7, "headers and body passed on")
-  debug_assert(http_is_open(101), "open")
+  http_assert(w1 > 0 && method == "POST" && url == "https://example.com/stream", "request passed on")
+  http_assert(headers == "{\"Authorization\":\"Bearer t\"}" && b.length() == 7, "headers and body passed on")
+  http_assert(http_is_open(101), "open")
   // the same id while it is open, a bad id, no method or URL: refused without asking the host
-  debug_assert(http_open(101, "GET", "https://example.com/", "", "".to_bytes()) == http_refused, "id in use")
-  debug_assert(http_open(0, "GET", "https://example.com/", "", "".to_bytes()) == http_refused, "id 0")
-  debug_assert(http_open(-3, "GET", "https://example.com/", "", "".to_bytes()) == http_refused, "negative id")
-  debug_assert(http_open(102, "", "https://example.com/", "", "".to_bytes()) == http_refused, "no method")
-  debug_assert(http_open(102, "GET", "", "", "".to_bytes()) == http_refused, "no url")
-  debug_assert(f.opened.length() == 1, "host not asked for refused requests")
+  http_assert(http_open(101, "GET", "https://example.com/", "", "".to_bytes()) == http_refused, "id in use")
+  http_assert(http_open(0, "GET", "https://example.com/", "", "".to_bytes()) == http_refused, "id 0")
+  http_assert(http_open(-3, "GET", "https://example.com/", "", "".to_bytes()) == http_refused, "negative id")
+  http_assert(http_open(102, "", "https://example.com/", "", "".to_bytes()) == http_refused, "no method")
+  http_assert(http_open(102, "GET", "", "", "".to_bytes()) == http_refused, "no url")
+  http_assert(f.opened.length() == 1, "host not asked for refused requests")
   // cancelled and opened again: a new wire id
-  debug_assert(http_cancel(101), "cancel")
-  debug_assert(f.cancelled.length() == 1 && f.cancelled[0] == w1, "host told the wire id")
-  debug_assert(http_open(101, "GET", "https://example.com/", "", "".to_bytes()) == http_started, "reopened")
-  debug_assert(last_wire(f) > w1, "a new wire id")
+  http_assert(http_cancel(101), "cancel")
+  http_assert(f.cancelled.length() == 1 && f.cancelled[0] == w1, "host told the wire id")
+  http_assert(http_open(101, "GET", "https://example.com/", "", "".to_bytes()) == http_started, "reopened")
+  http_assert(last_wire(f) > w1, "a new wire id")
   let _ = http_cancel(101)
   // a host that refuses, or has no HTTP: the id is not kept
   f.answer = http_refused
-  debug_assert(http_open(103, "GET", "nope", "", "".to_bytes()) == http_refused, "host refused")
-  debug_assert(!http_is_open(103), "refused id not kept")
+  http_assert(http_open(103, "GET", "nope", "", "".to_bytes()) == http_refused, "host refused")
+  http_assert(!http_is_open(103), "refused id not kept")
   f.answer = 7
-  debug_assert(http_open(104, "GET", "https://example.com/", "", "".to_bytes()) == http_refused, "odd answer refused")
-  debug_assert(!http_is_open(104), "odd answer id not kept")
+  http_assert(http_open(104, "GET", "https://example.com/", "", "".to_bytes()) == http_refused, "odd answer refused")
+  http_assert(!http_is_open(104), "odd answer id not kept")
   set_http_host(HttpHost::none())
-  debug_assert(http_open(105, "GET", "https://example.com/", "", "".to_bytes()) == http_unsupported, "no host HTTP")
-  debug_assert(!http_is_open(105), "unsupported id not kept")
-  debug_assert(http_open_count() == 0, "nothing left open")
+  http_assert(http_open(105, "GET", "https://example.com/", "", "".to_bytes()) == http_unsupported, "no host HTTP")
+  http_assert(!http_is_open(105), "unsupported id not kept")
+  http_assert(http_open_count() == 0, "nothing left open")
 }
 
 test "http_event: meta, streamed chunks, then end, in order, under the app's id" {
   let f = fake_http(http_started)
-  debug_assert(http_open(201, "GET", "https://example.com/events", "{\"Accept\":\"text/event-stream\"}", "".to_bytes()) == http_started, "open")
+  http_assert(http_open(201, "GET", "https://example.com/events", "{\"Accept\":\"text/event-stream\"}", "".to_bytes()) == http_started, "open")
   let w = last_wire(f)
   // a chunk or an end before the response's head is out of order
-  debug_assert(said(HttpEvent::Chunk(w, "early".to_bytes())) is None, "chunk before meta dropped")
-  debug_assert(said(HttpEvent::End(w)) is None, "end before meta dropped")
-  debug_assert(http_is_open(201), "still open after an out-of-order end")
-  debug_assert(
+  http_assert(said(HttpEvent::Chunk(w, "early".to_bytes())) is None, "chunk before meta dropped")
+  http_assert(said(HttpEvent::End(w)) is None, "end before meta dropped")
+  http_assert(http_is_open(201), "still open after an out-of-order end")
+  http_assert(
     ev_line(said(HttpEvent::Meta(w, 200, "{\"content-type\":\"text/event-stream\"}"))) ==
     "meta 201 200 {\"content-type\":\"text/event-stream\"}",
     "meta, said under the app's id",
   )
-  debug_assert(said(HttpEvent::Meta(w, 500, "{}")) is None, "second meta dropped")
+  http_assert(said(HttpEvent::Meta(w, 500, "{}")) is None, "second meta dropped")
   let parts = ["data: one\n\n", "data: t", "wo\n\n"]
   let mut got = ""
   for p in parts {
     match said(HttpEvent::Chunk(w, p.to_bytes())) {
       Some(HttpEvent::Chunk(201, b)) => got = got + b.to_string()
-      _ => debug_assert(false, "chunk taken")
+      _ => http_assert(false, "chunk taken")
     }
   }
-  debug_assert(got == "data: one\n\ndata: two\n\n", "chunks in order, bytes kept")
-  debug_assert(said(HttpEvent::Chunk(w, "".to_bytes())) is None, "empty chunk dropped")
-  debug_assert(http_is_open(201), "still open while streaming")
-  debug_assert(ev_line(said(HttpEvent::End(w))) == "end 201", "end")
-  debug_assert(!http_is_open(201), "closed by end")
-  debug_assert(said(HttpEvent::Chunk(w, "late".to_bytes())) is None, "nothing after end")
-  debug_assert(said(HttpEvent::End(w)) is None, "end said once")
+  http_assert(got == "data: one\n\ndata: two\n\n", "chunks in order, bytes kept")
+  http_assert(said(HttpEvent::Chunk(w, "".to_bytes())) is None, "empty chunk dropped")
+  http_assert(http_is_open(201), "still open while streaming")
+  http_assert(ev_line(said(HttpEvent::End(w))) == "end 201", "end")
+  http_assert(!http_is_open(201), "closed by end")
+  http_assert(said(HttpEvent::Chunk(w, "late".to_bytes())) is None, "nothing after end")
+  http_assert(said(HttpEvent::End(w)) is None, "end said once")
   // its id may be opened again
-  debug_assert(http_open(201, "GET", "https://example.com/events", "", "".to_bytes()) == http_started, "reopened")
+  http_assert(http_open(201, "GET", "https://example.com/events", "", "".to_bytes()) == http_started, "reopened")
   let w2 = last_wire(f)
-  debug_assert(ev_line(said(HttpEvent::Meta(w2, 404, "not json"))) == "meta 201 404 {}", "error status is meta, bad headers {}")
-  debug_assert(ev_line(said(HttpEvent::End(w2))) == "end 201", "404 ends with end")
+  http_assert(ev_line(said(HttpEvent::Meta(w2, 404, "not json"))) == "meta 201 404 {}", "error status is meta, bad headers {}")
+  http_assert(ev_line(said(HttpEvent::End(w2))) == "end 201", "404 ends with end")
   set_http_host(HttpHost::none())
 }
 
 test "http_cancel: the host told, nothing more said, even what was already posted" {
   let f = fake_http(http_started)
-  debug_assert(http_open(301, "GET", "https://example.com/events", "", "".to_bytes()) == http_started, "open")
+  http_assert(http_open(301, "GET", "https://example.com/events", "", "".to_bytes()) == http_started, "open")
   let w = last_wire(f)
-  debug_assert(said(HttpEvent::Meta(w, 200, "{}")) is Some(_), "meta")
+  http_assert(said(HttpEvent::Meta(w, 200, "{}")) is Some(_), "meta")
   // the host had posted these before the app cancelled
   let late_chunk = http_message(HttpEvent::Chunk(w, "x".to_bytes()))
   let late_end = http_message(HttpEvent::End(w))
-  debug_assert(http_cancel(301), "cancelled an open request")
-  debug_assert(f.cancelled.length() == 1 && f.cancelled[0] == w, "host told to cancel its wire id")
-  debug_assert(http_event(late_chunk.0, Some(late_chunk.1)) is None, "posted chunk dropped")
-  debug_assert(http_event(late_end.0, None) is None, "posted end dropped")
-  debug_assert(!http_cancel(301), "cancel again: not open")
-  debug_assert(!http_cancel(999), "cancel unknown: not open")
-  debug_assert(f.cancelled.length() == 1, "host told once")
+  http_assert(http_cancel(301), "cancelled an open request")
+  http_assert(f.cancelled.length() == 1 && f.cancelled[0] == w, "host told to cancel its wire id")
+  http_assert(http_event(late_chunk.0, Some(late_chunk.1)) is None, "posted chunk dropped")
+  http_assert(http_event(late_end.0, None) is None, "posted end dropped")
+  http_assert(!http_cancel(301), "cancel again: not open")
+  http_assert(!http_cancel(999), "cancel unknown: not open")
+  http_assert(f.cancelled.length() == 1, "host told once")
   // cancelled before its head came
-  debug_assert(http_open(302, "GET", "https://example.com/", "", "".to_bytes()) == http_started, "open 302")
+  http_assert(http_open(302, "GET", "https://example.com/", "", "".to_bytes()) == http_started, "open 302")
   let w302 = last_wire(f)
-  debug_assert(http_cancel(302), "cancel 302")
-  debug_assert(said(HttpEvent::Meta(w302, 200, "{}")) is None, "meta after cancel dropped")
-  debug_assert(http_open_count() == 0, "nothing left open")
+  http_assert(http_cancel(302), "cancel 302")
+  http_assert(said(HttpEvent::Meta(w302, 200, "{}")) is None, "meta after cancel dropped")
+  http_assert(http_open_count() == 0, "nothing left open")
   set_http_host(HttpHost::none())
 }
 
 test "http_cancel then http_open of the same id before the queue is taken: no cross-talk" {
   let f = fake_http(http_started)
-  debug_assert(http_open(1, "GET", "https://example.com/old", "", "".to_bytes()) == http_started, "open old")
+  http_assert(http_open(1, "GET", "https://example.com/old", "", "".to_bytes()) == http_started, "open old")
   let old = last_wire(f)
   // the old request's messages, all posted and none taken yet
   let queued = [
@@ -155,10 +162,10 @@ test "http_cancel then http_open of the same id before the queue is taken: no cr
     http_message(HttpEvent::End(old)),
   ]
   // an SSE reconnect: cancelled and opened again under the same app id at once
-  debug_assert(http_cancel(1), "cancel old")
-  debug_assert(http_open(1, "GET", "https://example.com/new", "{\"Last-Event-ID\":\"41\"}", "".to_bytes()) == http_started, "open new")
+  http_assert(http_cancel(1), "cancel old")
+  http_assert(http_open(1, "GET", "https://example.com/new", "{\"Last-Event-ID\":\"41\"}", "".to_bytes()) == http_started, "open new")
   let new = last_wire(f)
-  debug_assert(new != old, "new wire id")
+  http_assert(new != old, "new wire id")
   queued.push(http_message(HttpEvent::Meta(new, 200, "{\"x-req\":\"new\"}")))
   queued.push(http_message(HttpEvent::Chunk(new, "new data".to_bytes())))
   // the queue taken as the next frame begins, in the order posted
@@ -166,63 +173,63 @@ test "http_cancel then http_open of the same id before the queue is taken: no cr
   for q in queued {
     lines.push(ev_line(http_event(q.0, if q.1.length() > 0 { Some(q.1) } else { None })))
   }
-  debug_assert(lines[0] == "none" && lines[1] == "none" && lines[2] == "none", "the old request's messages all dropped")
-  debug_assert(lines[3] == "meta 1 200 {\"x-req\":\"new\"}", "the new meta taken")
-  debug_assert(lines[4] == "chunk 1 new data", "the new chunk taken")
-  debug_assert(http_is_open(1), "the new request still open (the old end did not close it)")
-  debug_assert(ev_line(said(HttpEvent::End(new))) == "end 1", "new end")
+  http_assert(lines[0] == "none" && lines[1] == "none" && lines[2] == "none", "the old request's messages all dropped")
+  http_assert(lines[3] == "meta 1 200 {\"x-req\":\"new\"}", "the new meta taken")
+  http_assert(lines[4] == "chunk 1 new data", "the new chunk taken")
+  http_assert(http_is_open(1), "the new request still open (the old end did not close it)")
+  http_assert(ev_line(said(HttpEvent::End(new))) == "end 1", "new end")
   set_http_host(HttpHost::none())
 }
 
 test "http_event: errors close a request, before or after its head" {
   let f = fake_http(http_started)
-  debug_assert(http_open(401, "GET", "https://unreachable.example/", "", "".to_bytes()) == http_started, "open 401")
+  http_assert(http_open(401, "GET", "https://unreachable.example/", "", "".to_bytes()) == http_started, "open 401")
   let w1 = last_wire(f)
-  debug_assert(ev_line(said(HttpEvent::Error(w1, "Failed to fetch"))) == "error 401 Failed to fetch", "error before meta")
-  debug_assert(!http_is_open(401), "closed by error")
-  debug_assert(said(HttpEvent::Meta(w1, 200, "{}")) is None, "nothing after error")
-  debug_assert(http_open(402, "GET", "https://example.com/events", "", "".to_bytes()) == http_started, "open 402")
+  http_assert(ev_line(said(HttpEvent::Error(w1, "Failed to fetch"))) == "error 401 Failed to fetch", "error before meta")
+  http_assert(!http_is_open(401), "closed by error")
+  http_assert(said(HttpEvent::Meta(w1, 200, "{}")) is None, "nothing after error")
+  http_assert(http_open(402, "GET", "https://example.com/events", "", "".to_bytes()) == http_started, "open 402")
   let w2 = last_wire(f)
-  debug_assert(said(HttpEvent::Meta(w2, 200, "{}")) is Some(_), "meta 402")
-  debug_assert(said(HttpEvent::Chunk(w2, "a".to_bytes())) is Some(_), "chunk 402")
-  debug_assert(
+  http_assert(said(HttpEvent::Meta(w2, 200, "{}")) is Some(_), "meta 402")
+  http_assert(said(HttpEvent::Chunk(w2, "a".to_bytes())) is Some(_), "chunk 402")
+  http_assert(
     ev_line(said(HttpEvent::Error(w2, "network error \"reset\"\n"))) == "error 402 network error \"reset\"\n",
     "error mid-stream, message escaped and kept",
   )
-  debug_assert(!http_is_open(402), "closed by mid-stream error")
+  http_assert(!http_is_open(402), "closed by mid-stream error")
   set_http_host(HttpHost::none())
 }
 
 test "http_event: messages that are not a request's are let go" {
   let f = fake_http(http_started)
-  debug_assert(http_open(501, "GET", "https://example.com/", "", "".to_bytes()) == http_started, "open")
+  http_assert(http_open(501, "GET", "https://example.com/", "", "".to_bytes()) == http_started, "open")
   let w = last_wire(f).to_string()
-  debug_assert(http_event("not json", None) is None, "not json")
-  debug_assert(http_event("[1,2]", None) is None, "not an object")
-  debug_assert(http_event("{\"t\":\"end\"}", None) is None, "no id")
-  debug_assert(http_event("{\"id\":\"" + w + "\",\"t\":\"end\"}", None) is None, "id not a number")
-  debug_assert(http_event("{\"id\":" + w + ",\"t\":\"what\"}", None) is None, "unknown kind")
-  debug_assert(http_event("{\"id\":" + w + ",\"t\":\"meta\"}", None) is None, "meta without status")
-  debug_assert(http_event("{\"id\":" + w + ",\"t\":\"meta\",\"status\":200}", None) is Some(_), "meta without headers")
-  debug_assert(http_event("{\"id\":" + w + ",\"t\":\"chunk\"}", None) is None, "chunk without bytes")
-  debug_assert(http_event("{\"id\":987654321,\"t\":\"end\"}", None) is None, "a wire id never given")
-  debug_assert(http_is_open(501), "still open")
-  debug_assert(http_event("{\"id\":" + w + ",\"t\":\"end\"}", None) is Some(HttpEvent::End(501)), "end")
+  http_assert(http_event("not json", None) is None, "not json")
+  http_assert(http_event("[1,2]", None) is None, "not an object")
+  http_assert(http_event("{\"t\":\"end\"}", None) is None, "no id")
+  http_assert(http_event("{\"id\":\"" + w + "\",\"t\":\"end\"}", None) is None, "id not a number")
+  http_assert(http_event("{\"id\":" + w + ",\"t\":\"what\"}", None) is None, "unknown kind")
+  http_assert(http_event("{\"id\":" + w + ",\"t\":\"meta\"}", None) is None, "meta without status")
+  http_assert(http_event("{\"id\":" + w + ",\"t\":\"meta\",\"status\":200}", None) is Some(_), "meta without headers")
+  http_assert(http_event("{\"id\":" + w + ",\"t\":\"chunk\"}", None) is None, "chunk without bytes")
+  http_assert(http_event("{\"id\":987654321,\"t\":\"end\"}", None) is None, "a wire id never given")
+  http_assert(http_is_open(501), "still open")
+  http_assert(http_event("{\"id\":" + w + ",\"t\":\"end\"}", None) is Some(HttpEvent::End(501)), "end")
   set_http_host(HttpHost::none())
 }
 
 test "http_message: wire format, binary chunks kept byte for byte" {
   let (mj, mb) = http_message(HttpEvent::Meta(9, 200, "{\"a\":\"b\"}"))
-  debug_assert(mj == "{\"id\":9,\"t\":\"meta\",\"status\":200,\"headers\":{\"a\":\"b\"}}" && mb.length() == 0, "meta")
+  http_assert(mj == "{\"id\":9,\"t\":\"meta\",\"status\":200,\"headers\":{\"a\":\"b\"}}" && mb.length() == 0, "meta")
   let bin = Bytes::new(4)
   bin[0] = 0 as Byte
   bin[1] = 255 as Byte
   bin[2] = 128 as Byte
   bin[3] = 10 as Byte
   let (cj, cb) = http_message(HttpEvent::Chunk(9, bin))
-  debug_assert(cj == "{\"id\":9,\"t\":\"chunk\"}" && cb.length() == 4 && cb[1] == (255 as Byte), "chunk")
-  debug_assert(http_message(HttpEvent::End(9)).0 == "{\"id\":9,\"t\":\"end\"}", "end")
-  debug_assert(http_message(HttpEvent::Error(9, "a\"b")).0 == "{\"id\":9,\"t\":\"error\",\"message\":\"a\\\"b\"}", "error")
-  debug_assert(HttpEvent::Chunk(9, bin).id() == 9 && HttpEvent::Error(3, "").id() == 3, "id")
-  debug_assert(http_channel == "http", "channel")
+  http_assert(cj == "{\"id\":9,\"t\":\"chunk\"}" && cb.length() == 4 && cb[1] == (255 as Byte), "chunk")
+  http_assert(http_message(HttpEvent::End(9)).0 == "{\"id\":9,\"t\":\"end\"}", "end")
+  http_assert(http_message(HttpEvent::Error(9, "a\"b")).0 == "{\"id\":9,\"t\":\"error\",\"message\":\"a\\\"b\"}", "error")
+  http_assert(HttpEvent::Chunk(9, bin).id() == 9 && HttpEvent::Error(3, "").id() == 3, "id")
+  http_assert(http_channel == "http", "channel")
 }

@@ -79,7 +79,8 @@ test "http stream: Worker::inline opens it, posted meta/chunks/end shown frame b
     }
   }
 
-  debug_assert(worker.send(NetCmd::Connect("https://example.com/events")), "connect sent")
+  let s_conn = worker.send(NetCmd::Connect("https://example.com/events"))
+  debug_assert(s_conn, "connect sent")
   t.frame(ms=16.0)
   debug_assert(opened.get() == hostapi::http_started, "opened")
   debug_assert(log.asked.length() == 1 && log.asked[0] == "GET https://example.com/events {\"Authorization\":\"Bearer t\"}", "host asked")
@@ -97,13 +98,15 @@ test "http stream: Worker::inline opens it, posted meta/chunks/end shown frame b
   // cancelled with a chunk and its end already posted: neither is taken
   post(hostapi::HttpEvent::Chunk(w1, "data: late\n\n".to_bytes()))
   post(hostapi::HttpEvent::End(w1))
-  debug_assert(worker.send(NetCmd::Disconnect), "disconnect sent")
+  let s_disc = worker.send(NetCmd::Disconnect)
+  debug_assert(s_disc, "disconnect sent")
   debug_assert(log.cancelled.length() == 1 && log.cancelled[0] == w1, "host told to cancel")
   t.frame(ms=16.0)
   debug_assert(state.get() == "streaming" && body.get() == "data: a\n\ndata: b\n\n", "nothing taken after cancel")
 
   // the same id opened again, ended normally
-  debug_assert(worker.send(NetCmd::Connect("https://example.com/events")), "reconnect sent")
+  let s_reconn = worker.send(NetCmd::Connect("https://example.com/events"))
+  debug_assert(s_reconn, "reconnect sent")
   let w2 = wire()
   debug_assert(w2 != w1, "a new wire id")
   post(hostapi::HttpEvent::Meta(w2, 200, "{}"))
@@ -116,13 +119,16 @@ test "http stream: Worker::inline opens it, posted meta/chunks/end shown frame b
   body.set("")
   state.set("idle")
   status.set(0)
-  debug_assert(worker.send(NetCmd::Connect("https://example.com/events")), "connect old")
+  let s_old = worker.send(NetCmd::Connect("https://example.com/events"))
+  debug_assert(s_old, "connect old")
   let old = wire()
   post(hostapi::HttpEvent::Meta(old, 500, "{}"))
   post(hostapi::HttpEvent::Chunk(old, "old".to_bytes()))
   post(hostapi::HttpEvent::End(old))
-  debug_assert(worker.send(NetCmd::Disconnect), "cancel old")
-  debug_assert(worker.send(NetCmd::Connect("https://example.com/events")), "reopen at once")
+  let s_cancel_old = worker.send(NetCmd::Disconnect)
+  debug_assert(s_cancel_old, "cancel old")
+  let s_reopen = worker.send(NetCmd::Connect("https://example.com/events"))
+  debug_assert(s_reopen, "reopen at once")
   let new = wire()
   post(hostapi::HttpEvent::Meta(new, 200, "{}"))
   post(hostapi::HttpEvent::Chunk(new, "new".to_bytes()))

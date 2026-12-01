@@ -44,9 +44,12 @@ test "worker inline mode dispatches synchronously and drains on Tester::frame" {
 
   debug_assert(t.find("sum=0 label=init").is_some(), "initial render before commands")
   let before_wakes = hostapi::wake_count()
-  debug_assert(worker.send(TestCmd::Add(3)), "inline send Add(3)")
-  debug_assert(worker.send(TestCmd::Add(4)), "inline send Add(4)")
-  debug_assert(worker.send(TestCmd::Tag("ok")), "inline send Tag(ok)")
+  let s1 = worker.send(TestCmd::Add(3))
+  let s2 = worker.send(TestCmd::Add(4))
+  let s3 = worker.send(TestCmd::Tag("ok"))
+  debug_assert(s1, "inline send Add(3)")
+  debug_assert(s2, "inline send Add(4)")
+  debug_assert(s3, "inline send Tag(ok)")
   debug_assert(hostapi::wake_count() == before_wakes + 1, "burst of 3 emits coalesces to 1 hostapi::wake_now")
 
   t.frame(ms=16.0)
@@ -55,13 +58,15 @@ test "worker inline mode dispatches synchronously and drains on Tester::frame" {
   debug_assert(t.find("sum=70 label=tag:ok").is_some(), "UI re-rendered with drained signal values")
 
   // After drain clears wake_pending, the next emit triggers a fresh host wake.
-  debug_assert(worker.send(TestCmd::Add(1)), "inline send after drain")
+  let s4 = worker.send(TestCmd::Add(1))
+  debug_assert(s4, "inline send after drain")
   debug_assert(hostapi::wake_count() == before_wakes + 2, "post-drain emit wakes host again")
   t.frame(ms=16.0)
   debug_assert(sum.get() == 80, "post-drain event applied")
 
   worker.close()
-  debug_assert(!worker.send(TestCmd::Add(1)), "send returns false after close")
+  let s_closed = worker.send(TestCmd::Add(1))
+  debug_assert(!s_closed, "send returns false after close")
   t.dispose()
 }
 
@@ -88,9 +93,12 @@ test "worker pair channel, EventQueue emit/drain, wake_now and re-bind lifecycle
   })
 
   let wakes_before = hostapi::wake_count()
-  debug_assert(worker.send(TestCmd::Add(5)), "send Add(5) into unbounded channel")
-  debug_assert(worker.send(TestCmd::Add(7)), "send Add(7) into unbounded channel")
-  debug_assert(worker.send(TestCmd::Tag("ok")), "send Tag(ok) into unbounded channel")
+  let p1 = worker.send(TestCmd::Add(5))
+  let p2 = worker.send(TestCmd::Add(7))
+  let p3 = worker.send(TestCmd::Tag("ok"))
+  debug_assert(p1, "send Add(5) into unbounded channel")
+  debug_assert(p2, "send Add(7) into unbounded channel")
+  debug_assert(p3, "send Tag(ok) into unbounded channel")
   worker.close()
 
   // Drain command channel via WorkerCtx::run_loop until closed
@@ -171,7 +179,8 @@ test "worker bind_in auto-unbinds on unmount, respects rebind, and supports clos
     })
   })
 
-  debug_assert(worker.send(TestCmd::Add(1)), "send while A mounted")
+  let sa = worker.send(TestCmd::Add(1))
+  debug_assert(sa, "send while A mounted")
   t.frame(ms=16.0)
   debug_assert(hits_a[0] == 1, "A received event")
 
@@ -181,14 +190,16 @@ test "worker bind_in auto-unbinds on unmount, respects rebind, and supports clos
   show_a.set(false)
   t.frame(ms=16.0)
 
-  debug_assert(worker.send(TestCmd::Add(2)), "send after A unmounted while B owns worker")
+  let sb = worker.send(TestCmd::Add(2))
+  debug_assert(sb, "send after A unmounted while B owns worker")
   t.frame(ms=16.0)
   debug_assert(hits_a[0] == 1 && hits_b[0] == 1, "B still bound and received event after A unmounted")
 
   // Unmount B (close_on_unmount=true): worker is closed and unbound
   show_b.set(false)
   t.frame(ms=16.0)
-  debug_assert(!worker.send(TestCmd::Add(3)), "worker closed when B unmounted")
+  let sb_closed = worker.send(TestCmd::Add(3))
+  debug_assert(!sb_closed, "worker closed when B unmounted")
   t.dispose()
 
   // Explicit unbind() detaches close_on_unmount ownership so subsequent unmount does NOT close worker.
@@ -208,7 +219,8 @@ test "worker bind_in auto-unbinds on unmount, respects rebind, and supports clos
   worker2.unbind()
   show_c.set(false)
   t2.frame(ms=16.0)
-  debug_assert(worker2.send(TestCmd::Add(42)), "unmount after explicit unbind() must not close worker")
+  let sc = worker2.send(TestCmd::Add(42))
+  debug_assert(sc, "unmount after explicit unbind() must not close worker")
   worker2.close()
   t2.dispose()
 
@@ -235,11 +247,13 @@ test "worker bind_in auto-unbinds on unmount, respects rebind, and supports clos
     Some(dv) => {
       debug_assert(!dv.alive(), "captured view is dead after unmount")
       worker3.bind_in(dv, fn(_ev : TestEv) -> Unit { hits_d[0] += 100 })
-      debug_assert(worker3.send(TestCmd::Add(1)), "dead owner with close_on_unmount=false keeps worker open")
+      let sd1 = worker3.send(TestCmd::Add(1))
+      debug_assert(sd1, "dead owner with close_on_unmount=false keeps worker open")
       t3.frame(ms=16.0)
       debug_assert(hits_d[0] == 0, "dead owner bind_in unbound prior hook")
       worker3.bind_in(dv, fn(_ev : TestEv) -> Unit { () }, close_on_unmount=true)
-      debug_assert(!worker3.send(TestCmd::Add(2)), "dead owner with close_on_unmount=true immediately closes worker")
+      let sd2 = worker3.send(TestCmd::Add(2))
+      debug_assert(!sd2, "dead owner with close_on_unmount=true immediately closes worker")
     }
     None => panic("expected captured view")
   }
@@ -257,7 +271,8 @@ test "worker propagates causal CauseId from send through run_loop to drain" {
   let root_seq : Array[Int64] = [0.to_int64()]
   let _ = ring.with_fact(causal::FactKind::Input, "btn:sync", "click", fn(cid : causal::CauseId) -> Unit {
     root_seq[0] = cid.seq
-    debug_assert(worker.send(TestCmd::Add(9)), "send inside causal fact")
+    let scausal = worker.send(TestCmd::Add(9))
+    debug_assert(scausal, "send inside causal fact")
   })
   worker.close()
 
