@@ -46,8 +46,8 @@ fn u86_make_ride_kept(
     anew: false,
     pictures: [],
     scrims: 0,
-    has_band: false,
-    has_glass: false,
+    band_ats: [],
+    glass_ats: [],
     has_outer_clip: false,
     moves_union: moves_union,
     clips_match_e: true,
@@ -236,7 +236,7 @@ test "perf86: Ctx::view_blit plain-clip fast path matches general clip copy" {
   glass_paint.ink_r = 0.0
   push_clip(10.0, 20.0, 300.0, 400.0)
   let k = clip_top()
-  u86_check(clip_is_plain(k), "push_clip must be plain")
+  u86_check(clip_tier(k) == 0, "push_clip must be tier 0")
   let dx = 15.0
   let dy = -25.0
   c.view_blit(view::NodeId::{ at: 1, gen: 1 }, blk, dx, dy, 1.0, dx, dy)

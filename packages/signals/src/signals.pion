@@ -1329,11 +1329,12 @@ fn track(dep : Int) -> Unit {
   let sub = g.active_sub
   let sub_slot = g.nodes[sub]
   let tail = sub_slot.deps_tail
-  if tail >= 0 && g.links[tail].dep == dep {
-    return
-  }
   if tail >= 0 {
-    let nd = g.links[tail].next_dep
+    let tail_link = g.links[tail]
+    if tail_link.dep == dep {
+      return
+    }
+    let nd = tail_link.next_dep
     if nd >= 0 && g.links[nd].dep == dep {
       g.links[nd].version = g.cycle
       sub_slot.deps_tail = nd

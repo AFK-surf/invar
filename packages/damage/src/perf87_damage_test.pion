@@ -1,0 +1,152 @@
+// Perf-87 parity tests for `packages/damage`:
+// - `Damage::group_set` single-pass reach (glyph kind==1, box kind==0, glass kind==5/6, header kind==13).
+// - `Damage::pair_step` 8-double fast-skip (slots 4..59 after 0..3 upfront) across differing slots 0..59.
+// - `same_pair` 8-way unrolled comparison across all 60 slots (including tail slots 56..59).
+// - `same_pieces` 6-segment unrolled comparison across aligned/unaligned starts and every segment slot.
+
+fn d87_assert(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    halt::saying("perf87_damage_test: " + msg)
+  }
+}
+
+test "perf87: same_pair 8-way unroll detects single-slot changes at all 60 positions including tail" {
+  let a = FixedArray::make(inst_size * 2, 0.0)
+  let b = FixedArray::make(inst_size * 2, 0.0)
+  for j in 0..<inst_size {
+    let v = (j + 1).to_double() * 0.75
+    a[j] = v
+    b[inst_size + j] = v
+  }
+  d87_assert(same_pair(a, 0, b, 1), "identical instances must match")
+  for j in 0..<inst_size {
+    let orig = b[inst_size + j]
+    b[inst_size + j] = orig + 0.25
+    d87_assert(!same_pair(a, 0, b, 1), "same_pair missed slot " + j.to_string())
+    b[inst_size + j] = orig
+  }
+  d87_assert(same_pair(a, 0, b, 1), "restored instances must match")
+}
+
+test "perf87: same_pieces 6-segment chunk unroll matches aligned and unaligned spans" {
+  let a = FixedArray::make(inst_size * 5, 0.0)
+  let b = FixedArray::make(inst_size * 5, 0.0)
+  // Fill 20 segments across 4 instances starting at seg_a = 1, seg_b = 1.
+  for s in 0..<20 {
+    let grp = s / 6
+    let rem = s % 6
+    let off = (1 + grp) * inst_size + seg_slot_at(rem) * 4
+    for c in 0..<4 {
+      let v = (s * 4 + c + 1).to_double()
+      a[off + c] = v
+      b[off + c] = v
+    }
+  }
+  // Exact multiples of 6, aligned + tail, unaligned crossing multiple 6-segment chunks.
+  d87_assert(same_pieces(a, 1, 5, b, 1, 5, 0, 6), "span [0..6) must match")
+  d87_assert(same_pieces(a, 1, 5, b, 1, 5, 0, 12), "span [0..12) must match")
+  d87_assert(same_pieces(a, 1, 5, b, 1, 5, 0, 18), "span [0..18) must match")
+  d87_assert(same_pieces(a, 1, 5, b, 1, 5, 0, 20), "span [0..20) must match")
+  d87_assert(same_pieces(a, 1, 5, b, 1, 5, 3, 15), "unaligned span [3..18) must match")
+  d87_assert(same_pieces(a, 1, 5, b, 1, 5, 6, 12), "aligned span [6..18) must match")
+  // Mutate every single coordinate of all 20 segments and verify detection.
+  for s in 0..<20 {
+    let grp = s / 6
+    let rem = s % 6
+    let off = (1 + grp) * inst_size + seg_slot_at(rem) * 4
+    for c in 0..<4 {
+      let orig = b[off + c]
+      b[off + c] = orig + 1.0
+      d87_assert(!same_pieces(a, 1, 5, b, 1, 5, 0, 20), "full span missed seg " + s.to_string() + " coord " + c.to_string())
+      if s >= 3 && s < 18 {
+        d87_assert(!same_pieces(a, 1, 5, b, 1, 5, 3, 15), "unaligned span missed seg " + s.to_string() + " coord " + c.to_string())
+      }
+      b[off + c] = orig
+    }
+  }
+  d87_assert(same_pieces(a, 1, 5, b, 1, 5, 0, 20), "restored segments must match")
+}
+
+test "perf87: Damage::pair_step 8-double fast skip detects changes in every slot 0..59" {
+  let base_a = FixedArray::make(inst_size, 0.0)
+  base_a[0] = 20.0
+  base_a[1] = 30.0
+  base_a[2] = 40.0
+  base_a[3] = 20.0
+  base_a[5] = 0.0
+  base_a[16] = 0.0
+  base_a[17] = 0.0
+  base_a[18] = 400.0
+  base_a[19] = 400.0
+  for slot in 0..<inst_size {
+    if slot == 5 {
+      continue
+    }
+    let b = FixedArray::make(inst_size, 0.0)
+    base_a.blit_to(b, len=inst_size)
+    b[slot] = b[slot] + 1.0
+    let d = Damage::new()
+    // Seed prev with base_a so pair_step runs on frame 2.
+    d.next(base_a, 1, 400.0, 400.0, 1.0, 0.0, 0.0, 0.0) |> ignore
+    let dirty = d.next(b, 1, 400.0, 400.0, 1.0, 0.0, 0.0, 0.0)
+    // Changing any slot (even color/clip/fade/etc.) must report dirty (not empty).
+    d87_assert(dirty.length() > 0 || d.why != 0, "slot " + slot.to_string() + " change missed")
+  }
+}
+
+test "perf87: Damage::group_set single pass tracks glyph, box, glass, and header children" {
+  let d = Damage::new()
+  // Register nested group 42 first so header reach is bounded inside [20..70, 25..55].
+  let child = FixedArray::make(inst_size, 0.0)
+  child[0] = 22.0
+  child[1] = 27.0
+  child[2] = 46.0
+  child[3] = 26.0
+  child[5] = 0.0
+  child[16] = 0.0
+  child[17] = 0.0
+  child[18] = 300.0
+  child[19] = 300.0
+  d.group_set(42, child, 1)
+  let g = FixedArray::make(4 * inst_size, 0.0)
+  // 0: glyph (kind == 1), unrotated, clipped to 0..300x0..300
+  g[0] = 10.0
+  g[1] = 20.0
+  g[2] = 12.0
+  g[3] = 16.0
+  g[5] = 1.0
+  g[16] = 0.0
+  g[17] = 0.0
+  g[18] = 300.0
+  g[19] = 300.0
+  // 1: glass (kind == 5)
+  let o1 = inst_size
+  g[o1] = 50.0
+  g[o1 + 1] = 60.0
+  g[o1 + 2] = 40.0
+  g[o1 + 3] = 30.0
+  g[o1 + 5] = 5.0
+  g[o1 + 16] = 0.0
+  g[o1 + 17] = 0.0
+  g[o1 + 18] = 300.0
+  g[o1 + 19] = 300.0
+  // 2: header (kind == 13, nested group id 42)
+  let o2 = 2 * inst_size
+  g[o2 + 5] = 13.0
+  g[o2 + 12] = 42.0
+  // 3: shape pieces (kind == 12, ignored)
+  let o3 = 3 * inst_size
+  g[o3 + 5] = 12.0
+  d.group_set(7, g, 4)
+  match d.groups.get(7) {
+    Some(info) => {
+      d87_assert(info.own.x0 == 8.0, "expected own.x0 == 8.0")
+      d87_assert(info.own.y0 == 18.0, "expected own.y0 == 18.0")
+      d87_assert(info.own.x1 >= 92.0, "expected own.x1 >= 92.0")
+      d87_assert(info.own.y1 >= 92.0, "expected own.y1 >= 92.0")
+      d87_assert(info.is_glass, "expected is_glass == true")
+      d87_assert(info.heads.length() == 1 && info.heads[0].id == 42, "expected nested head 42")
+    }
+    None => d87_assert(false, "group 7 missing")
+  }
+}

@@ -722,42 +722,72 @@ fn Damage::pair_step(self : Damage, a : FixedArray[Double], ka : Int, b : FixedA
     self.step_known = false
     return
   }
+  // Slots 0..3 (rect x, y, w, h) are always `slot_is == 2` and measured by the rect sides below; checking them
+  // upfront avoids tripping the 8-double skip loop on moving instances and reuses the loads below.
+  let ax = a[oa]
+  let ay = a[oa + 1]
+  let aw = a[oa + 2]
+  let ah = a[oa + 3]
+  let bx = b[ob]
+  let by = b[ob + 1]
+  let w = b[ob + 2]
+  let h = b[ob + 3]
   let mut far = 0.0
   let mut ink = 0.0
-  let mut any = false
-  for j in 0..<inst_size {
-    let u = a[oa + j]
-    let v = b[ob + j]
-    if u == v {
+  let mut any = ax != bx || ay != by || aw != w || ah != h
+  // Slots 4..59 span 56 doubles = 7 exact chunks of 8.
+  let end = oa + inst_size
+  let mut ia = oa + 4
+  let mut ib = ob + 4
+  while ia < end {
+    if a[ia] == b[ib] &&
+      a[ia + 1] == b[ib + 1] &&
+      a[ia + 2] == b[ib + 2] &&
+      a[ia + 3] == b[ib + 3] &&
+      a[ia + 4] == b[ib + 4] &&
+      a[ia + 5] == b[ib + 5] &&
+      a[ia + 6] == b[ib + 6] &&
+      a[ia + 7] == b[ib + 7] {
+      ia = ia + 8
+      ib = ib + 8
       continue
     }
-    any = true
-    let sl = slot_is(kind, j)
-    if sl == 0 {
-      if u.abs() > 1.0e6 || v.abs() > 1.0e6 {
+    let j0 = ia - oa
+    for sub in 0..<8 {
+      let u = a[ia + sub]
+      let v = b[ib + sub]
+      if u == v {
+        continue
+      }
+      any = true
+      let sl = slot_is(kind, j0 + sub)
+      if sl == 0 {
+        if u.abs() > 1.0e6 || v.abs() > 1.0e6 {
+          self.step_known = false
+          return
+        }
+        far = dmax(far, (v - u).abs())
+      } else if sl == 1 {
+        ink = dmax(ink, (v - u).abs())
+      } else if sl == 2 {
+        ()
+      } else {
         self.step_known = false
         return
       }
-      far = dmax(far, (v - u).abs())
-    } else if sl == 1 {
-      ink = dmax(ink, (v - u).abs())
-    } else if sl == 2 {
-      ()
-    } else {
-      self.step_known = false
-      return
     }
+    ia = ia + 8
+    ib = ib + 8
   }
   if !any {
     self.step_known = false
     return
   }
-  let x0 = (b[ob] - a[oa]).abs()
-  let y0 = (b[ob + 1] - a[oa + 1]).abs()
-  let x1 = (b[ob] + b[ob + 2] - a[oa] - a[oa + 2]).abs()
-  let y1 = (b[ob + 1] + b[ob + 3] - a[oa + 1] - a[oa + 3]).abs()
+  let x0 = (bx - ax).abs()
+  let y0 = (by - ay).abs()
+  let x1 = (bx + w - ax - aw).abs()
+  let y1 = (by + h - ay - ah).abs()
   far = dmax(far, dmax(dmax(x0, y0), dmax(x1, y1)))
-  let (w, h) = (b[ob + 2], b[ob + 3])
   let mut reach = 0.0
   if kind == 10 {
     for e in 0..<2 {
@@ -793,18 +823,22 @@ fn same_pair(a : FixedArray[Double], ka : Int, b : FixedArray[Double], kb : Int)
     halt::saying("damage: an instance past its frame", loc="damage.pion:same_pair")
   }
   let end = oa + inst_size
-  let end4 = end - 3
+  let end8 = end - 7
   let mut ia = oa
   let mut ib = ob
-  while ia < end4 {
+  while ia < end8 {
     if a[ia] != b[ib] ||
       a[ia + 1] != b[ib + 1] ||
       a[ia + 2] != b[ib + 2] ||
-      a[ia + 3] != b[ib + 3] {
+      a[ia + 3] != b[ib + 3] ||
+      a[ia + 4] != b[ib + 4] ||
+      a[ia + 5] != b[ib + 5] ||
+      a[ia + 6] != b[ib + 6] ||
+      a[ia + 7] != b[ib + 7] {
       return false
     }
-    ia = ia + 4
-    ib = ib + 4
+    ia = ia + 8
+    ib = ib + 8
   }
   while ia < end {
     if a[ia] != b[ib] {
@@ -852,7 +886,40 @@ fn same_pieces(
   let mut base_a = (seg_a + first_grp) * inst_size
   let mut base_b = (seg_b + first_grp) * inst_size
   let mut rem = first - first_grp * 6
-  for _ in 0..<n {
+  let mut left = n
+  while left > 0 {
+    if rem == 0 && left >= 6 {
+      if a[base_a] != b[base_b] ||
+        a[base_a + 1] != b[base_b + 1] ||
+        a[base_a + 2] != b[base_b + 2] ||
+        a[base_a + 3] != b[base_b + 3] ||
+        a[base_a + 8] != b[base_b + 8] ||
+        a[base_a + 9] != b[base_b + 9] ||
+        a[base_a + 10] != b[base_b + 10] ||
+        a[base_a + 11] != b[base_b + 11] ||
+        a[base_a + 12] != b[base_b + 12] ||
+        a[base_a + 13] != b[base_b + 13] ||
+        a[base_a + 14] != b[base_b + 14] ||
+        a[base_a + 15] != b[base_b + 15] ||
+        a[base_a + 16] != b[base_b + 16] ||
+        a[base_a + 17] != b[base_b + 17] ||
+        a[base_a + 18] != b[base_b + 18] ||
+        a[base_a + 19] != b[base_b + 19] ||
+        a[base_a + 24] != b[base_b + 24] ||
+        a[base_a + 25] != b[base_b + 25] ||
+        a[base_a + 26] != b[base_b + 26] ||
+        a[base_a + 27] != b[base_b + 27] ||
+        a[base_a + 28] != b[base_b + 28] ||
+        a[base_a + 29] != b[base_b + 29] ||
+        a[base_a + 30] != b[base_b + 30] ||
+        a[base_a + 31] != b[base_b + 31] {
+        return false
+      }
+      base_a = base_a + inst_size
+      base_b = base_b + inst_size
+      left = left - 6
+      continue
+    }
     let slot_off = seg_slot_at(rem) * 4
     let oa = base_a + slot_off
     let ob = base_b + slot_off
@@ -868,6 +935,7 @@ fn same_pieces(
       base_a = base_a + inst_size
       base_b = base_b + inst_size
     }
+    left = left - 1
   }
   true
 }
@@ -1130,10 +1198,18 @@ fn glass_box(a : FixedArray[Double], k : Int, into : Rect, cut~ : Bool = true) -
 fn reach(a : FixedArray[Double], k : Int, into : Rect, cut~ : Bool = true) -> Unit {
   let o = k * inst_size
   let kind = kind_at(a, k)
-  if kind == 12 {
+  let grow = if kind == 1 {
+    reach_pad
+  } else if kind == 0 {
+    let s23 = a[o + 23]
+    if s23 < -0.5 && s23 > -2.5 && a[o + 21] == 0.0 && a[o + 22] == 0.0 {
+      reach_pad + 8.0
+    } else {
+      reach_pad
+    }
+  } else if kind == 12 {
     return
-  }
-  if is_glass(kind) {
+  } else if is_glass(kind) {
     let m = glass_margin(a, k)
     let g = Rect::none()
     glass_box(a, k, g, cut=cut)
@@ -1141,16 +1217,6 @@ fn reach(a : FixedArray[Double], k : Int, into : Rect, cut~ : Bool = true) -> Un
       into.add(g.x0 - m, g.y0 - m, g.x1 + m, g.y1 + m)
     }
     return
-  }
-  // (a shadow's blur; a layer's, its sigma by its size as the renderers take it; a content lens's blur and refraction;
-  // or a solid bubble tail: kind 0, slots 21..22 == 0, slot 23 in (-2.5, -0.5) adds +8pt protrusion)
-  let grow = if kind == 0 {
-    let s23 = a[o + 23]
-    if s23 < -0.5 && s23 > -2.5 && a[o + 21] == 0.0 && a[o + 22] == 0.0 {
-      reach_pad + 8.0
-    } else {
-      reach_pad
-    }
   } else if kind == 2 {
     let b7 = a[o + 7]
     reach_pad + 3.0 * (if b7 > 0.0 { b7 } else { 0.0 }) + 2.0

@@ -6,7 +6,7 @@
 // source_commit: d536ee5d02ecf50c56bc60c39e79b8e6f219ca10
 // api_map_sha256: none
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 36a04b52bfc64ac6dda3f21b7a776bb44869b39231bf83d6123b7880d7afd1ce
+// abi-sha256: 7dfd970d7e12838ffd37b443d17bbcda35fb2e1f323b6507d0e90f42fe418377
 
 import "flex"
 import "mbt_compat"

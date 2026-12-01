@@ -6,7 +6,7 @@
 // source_commit: d536ee5d02ecf50c56bc60c39e79b8e6f219ca10
 // api_map_sha256: none
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 36a04b52bfc64ac6dda3f21b7a776bb44869b39231bf83d6123b7880d7afd1ce
+// abi-sha256: 7dfd970d7e12838ffd37b443d17bbcda35fb2e1f323b6507d0e90f42fe418377
 
 import "flex"
 import "mbt_compat"
@@ -490,10 +490,12 @@ fn Tree::alone_due_popped(self : Tree, at : Int) -> Unit {
 }
 
 ///|
-// INVAR-EXT: paint_map_bits helpers (bit 1 = shown_bys, bit 2 = section_slots, bit 4 = words_edges)
+// INVAR-EXT: paint_map_bits helpers (bit 1 = shown_bys, bit 2 = section_slots, bit 4 = words_edges, bit 8 = scroll_held)
 let paint_map_shown_by : Int = 1
 let paint_map_section_slot : Int = 2
 let paint_map_words_edge : Int = 4
+let paint_map_scroll_held : Int = 8
+let empty_paint_bits : Array[Int] = []
 
 ///|
 fn Tree::paint_map_set(self : Tree, at : Int, bit : Int) -> Unit {
@@ -761,4 +763,111 @@ fn Tree::hand_ends_max(self : Tree) -> Double {
         Option::None => self.hand_ends_scan_fallback()
       }
   }
+}
+
+///|
+// INVAR-EXT: Perf-87 fused paint_map_bits fetch and per-node PAINT_* bitmask computation
+fn Tree::paint_map_bits_arr(self : Tree) -> Array[Int] {
+  let tid = self.phys_id
+  match last_perf_aux.v {
+    Some((t, aux)) if t == tid => aux.paint_map_bits
+    _ =>
+      match self.perf_aux_opt() {
+        Some(aux) => aux.paint_map_bits
+        Option::None => empty_paint_bits
+      }
+  }
+}
+
+///|
+fn Tree::node_paint_flags(
+  self : Tree,
+  at : Int,
+  n : Node,
+  look : Look,
+  paint_bits : Array[Int],
+  paint_bits_len : Int,
+) -> Int {
+  let map_bits = if at < paint_bits_len { paint_bits[at] } else { 0 }
+  let mut flags = 0
+  if look.turn != 0.0 {
+    flags = flags | PAINT_TURN
+  }
+  if ((map_bits & paint_map_shown_by) != 0 && self.shown_bys.contains(at)) ||
+    !physical_equal(look.ground_drawn, ground_as_laid) ||
+    n.overlay_ground_drawn is Some(_) ||
+    n.overlay_ground_drawn_fn is Some(_) ||
+    n.flip_in.1 != 0.0 ||
+    n.flip_across.1 != 0.0 ||
+    n.flip_round is Some(_) {
+    flags = flags | PAINT_GROUND_DRAWN
+  }
+  if n.flip_in.1 > 0.0 {
+    flags = flags | PAINT_GROWN_CUT
+  }
+  if n.lift is Some(_) {
+    flags = flags | PAINT_LIFT
+  }
+  if look.content_lens.blur > 0.05 || look.content_lens.refraction > 0.05 {
+    flags = flags | PAINT_LENS
+  }
+  if look.cut_soft ||
+    look.fades.0 > 0.0 ||
+    look.fades.1 > 0.0 ||
+    look.fades.2 > 0.0 ||
+    look.fades.3 > 0.0 {
+    flags = flags | PAINT_FADES_OR_SOFT
+  }
+  if look.stretch != 0.0 {
+    flags = flags | PAINT_STRETCH
+  }
+  if (map_bits & paint_map_section_slot) != 0 {
+    match mbt_compat::ordered_map_get_mapkey(self.section_slots, at) {
+      Some((g, _, _)) if g == n.gen => flags = flags | PAINT_SECTION_SLOT
+      _ => ()
+    }
+  }
+  if n.over_scrim {
+    flags = flags | PAINT_OVER_SCRIM
+  }
+  if (map_bits & paint_map_words_edge) != 0 {
+    match mbt_compat::ordered_map_get_mapkey(self.words_edges, at) {
+      Some((g, e)) if g == n.gen && e.0 > 0.0 => flags = flags | PAINT_WORDS_EDGE
+      _ => ()
+    }
+  }
+  let mut p = n.parent
+  if p == 0 {
+    if at > 0 && !n.slot && (n.over_all || n.stack >= 0) {
+      flags = flags | PAINT_ROOT_STACK
+    }
+  } else if p > 0 {
+    let nodes = self.nodes
+    let mut pn = nodes[p]
+    if pn.slot {
+      while pn.slot {
+        p = pn.parent
+        if p < 0 {
+          break
+        }
+        pn = nodes[p]
+      }
+      if p == 0 {
+        if at > 0 && !n.slot && (n.over_all || n.stack >= 0) {
+          flags = flags | PAINT_ROOT_STACK
+        }
+      } else if p > 0 && p < paint_bits_len && (paint_bits[p] & paint_map_scroll_held) != 0 {
+        let s = pn.parent
+        if s >= 0 && nodes[s].scroll_held == p {
+          flags = flags | PAINT_RIDES_SCROLL
+        }
+      }
+    } else if p < paint_bits_len && (paint_bits[p] & paint_map_scroll_held) != 0 {
+      let s = pn.parent
+      if s >= 0 && nodes[s].scroll_held == p {
+        flags = flags | PAINT_RIDES_SCROLL
+      }
+    }
+  }
+  flags
 }

@@ -2074,7 +2074,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
   let has_raised = !raised.is_empty()
   let has_unsteady = sticks || reveals
   let has_tree_scrims = tree.scrims_up()
-  tree.each_drawn_laid_or_past(fn(c, x, y, a, s, ux, uy) {
+  tree.each_drawn_paint_ord(fn(_ord, pflags, c, x, y, a, s, ux, uy) {
     // (what is being drawn to be kept, all of each drawn as what is next is none of it: ended, the innermost first,
     // before anything round it is closed)
     while riding_now() is Some(r) && !tree.holds_in_order(r.id, c.id) {
@@ -2242,7 +2242,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
     } else {
       None
     }
-    if tree.is_section_slot_id(c.id) {
+    if (pflags & view::PAINT_SECTION_SLOT) != 0 {
       match tree.section_clip_of(c.id) {
         Some((sx0, sy0, sx1, sy1)) => {
           push_clip_intersect(sx0, sy0, sx1, sy1)
@@ -2260,7 +2260,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
     (!has_unsteady || !unsteady(c.id)) &&
     !(has_particles && tree.lift_particle_of(c.id) is Some(_)) {
       let row = ridings_rows.v == 0 &&
-      ((ride_may(c, x, y) && tree.rides_scroll(c.id)) || island_rides(c))
+      ((ride_may(c, x, y) && (pflags & view::PAINT_RIDES_SCROLL) != 0) || island_rides(c))
       if row {
         ride_holder_out()
       }
@@ -2304,34 +2304,36 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
       return false
     }
     // (its turn and its ground drawn in a box of its own, read once for all that asks them below)
-    let turn = tree.turn_angle_of(c.id)
+    let turn = if (pflags & view::PAINT_TURN) != 0 { tree.turn_angle_of(c.id) } else { 0.0 }
     if turn != 0.0 {
       ride_spoil()
     }
-    let ground_drawn = tree.ground_drawn_of(c.id)
+    let ground_drawn = if (pflags & view::PAINT_GROUND_DRAWN) != 0 { tree.ground_drawn_of(c.id) } else { view::ground_as_laid }
     // (in the window's stack of layers, held by the root after what is in none of it: what clipped before it is none
     // of its, out of the way by now; the old layers under it first)
-    let stack = tree.stack_of(c.id)
-    if stack >= 0 && tree.root_holds(c.id) {
-      ride_spoil()
-      nav_scope_stack.clear()
-      rare_open.v = rare_open.v & rm_nav_scope.lnot()
-      close_to(Option::None)
-      close_fast_fade(Option::None)
-      while blurring.length() > 0 {
-        let (_, bx, by, bw, bh, sigma, ba) = mbt_compat::opt_unwrap(blurring.pop())
-        emit_blur_marker(15.0, bx, by, bw, bh, sigma, ba)
+    if (pflags & view::PAINT_ROOT_STACK) != 0 {
+      let stack = tree.stack_of(c.id)
+      if stack >= 0 && tree.root_holds(c.id) {
+        ride_spoil()
+        nav_scope_stack.clear()
+        rare_open.v = rare_open.v & rm_nav_scope.lnot()
+        close_to(Option::None)
+        close_fast_fade(Option::None)
+        while blurring.length() > 0 {
+          let (_, bx, by, bw, bh, sigma, ba) = mbt_compat::opt_unwrap(blurring.pop())
+          emit_blur_marker(15.0, bx, by, bw, bh, sigma, ba)
+        }
+        rare_open.v = rare_open.v & rm_blurring.lnot()
+        while particling.length() > 0 {
+          let at = mbt_compat::opt_unwrap(particling.pop())
+          self.particle_apply(at, at.k0, self.ninst)
+        }
+        rare_open.v = rare_open.v & rm_particling.lnot()
+        raise_close(Option::None)
+        paint_layers_under(stack)
       }
-      rare_open.v = rare_open.v & rm_blurring.lnot()
-      while particling.length() > 0 {
-        let at = mbt_compat::opt_unwrap(particling.pop())
-        self.particle_apply(at, at.k0, self.ninst)
-      }
-      rare_open.v = rare_open.v & rm_particling.lnot()
-      raise_close(Option::None)
-      paint_layers_under(stack)
     }
-    if (rare_open.v & rm_raising) == 0 && (!dr.scrims.is_empty() || has_tree_scrims) && tree.over_scrim_of(c.id) {
+    if (rare_open.v & rm_raising) == 0 && (!dr.scrims.is_empty() || has_tree_scrims) && (pflags & view::PAINT_OVER_SCRIM) != 0 {
       ride_spoil()
       // (its instances moved among the frame's after it is drawn: no list round it drawn whole as one)
       match list_riding.v {
@@ -2395,7 +2397,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
     // over nothing beside it; pushed once, for what it holds too, below. Content::clips_self)
     // (and a leaf grown in a block of a page's list as that block's way goes: cut as tall as it is drawn, down alone,
     // opened from its top: Tree::grown_cut_of)
-    let grown_cut = tree.grown_cut_of(c.id)
+    let grown_cut = if (pflags & view::PAINT_GROWN_CUT) != 0 { tree.grown_cut_of(c.id) } else { 0.0 }
     if c.clips_self || grown_cut > 0.0 {
       let r = c.radius * s
       // (cut along its way alone, open across: Content::clips_way)
@@ -2412,7 +2414,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
     // whose ends are within a node said View::flights_within, cut to where that node is seen: a board's card going to
     // another column)
     // (what is seen of it rounded as the flight has it, cut to the window or to that room: Tree::lift_cut_corners)
-    if !((rare_open.v & rm_particling) != 0 && particling[particling.length() - 1].id == c.id) {
+    if (pflags & view::PAINT_LIFT) != 0 && !((rare_open.v & rm_particling) != 0 && particling[particling.length() - 1].id == c.id) {
       match tree.lift_cut(c.id) {
         Some((x0, y0, x1, y1)) => {
           // (a container's cut is its own box alone, for what it holds: its own ground (its shadow and its glass's
@@ -2558,7 +2560,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
     (c.shadow.2 & 0xFFL) == 0L &&
     c.ring.0 == 0.0 &&
     c.halo.0 <= 0.0 &&
-    tree.words_edge_of(c.id).0 <= 0.0 {
+    (pflags & view::PAINT_WORDS_EDGE) == 0 {
       // (wholly outside the clip it is drawn in, where it is drawn (moved, grown, what holds it scrolled): nothing of its own
       // drawn or made, no glyph of its words asked of the host, as the old frame paints nothing of what lies outside its
       // clip where it is drawn (scene.pion's paint, what is moved carried: draw_carries); not where what it draws may lie
@@ -2673,45 +2675,48 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
     }
     // (foreground optical lens: offscreen Gaussian defocus + spherical bevel refraction + SDF clip over children;
     // zero overhead when resting)
-    let lens = material_lens(tree.content_lens_of(c.id))
-    let lens_active = !is_hits && (lens.blur > 0.05 || lens.refraction > 0.05)
-    if lens_active {
-      ride_spoil()
-      match list_riding.v {
-        Some(l) => l.spoiled = true
-        Option::None => ()
-      }
-      let (gx, gy, gw, gh) = if ground_drawn.reshaped() {
-        (
-          x + ground_drawn.dx * s,
-          y + ground_drawn.dy * s,
-          dmax(0.0, c.w * s + ground_drawn.dw * s),
-          dmax(0.0, c.h * s + ground_drawn.dh * s),
-        )
-      } else {
-        (x, y, c.w * s, c.h * s)
-      }
-      let (r0, r1, r2, r3) = match ground_drawn.corners {
-        Some((tl, tr, br, bl)) => (tl * s, tr * s, br * s, bl * s)
-        None =>
-        match c.corners {
+    let mut lens_active = false
+    if !is_hits && (pflags & view::PAINT_LENS) != 0 {
+      let lens = material_lens(tree.content_lens_of(c.id))
+      if lens.blur > 0.05 || lens.refraction > 0.05 {
+        lens_active = true
+        ride_spoil()
+        match list_riding.v {
+          Some(l) => l.spoiled = true
+          Option::None => ()
+        }
+        let (gx, gy, gw, gh) = if ground_drawn.reshaped() {
+          (
+            x + ground_drawn.dx * s,
+            y + ground_drawn.dy * s,
+            dmax(0.0, c.w * s + ground_drawn.dw * s),
+            dmax(0.0, c.h * s + ground_drawn.dh * s),
+          )
+        } else {
+          (x, y, c.w * s, c.h * s)
+        }
+        let (r0, r1, r2, r3) = match ground_drawn.corners {
           Some((tl, tr, br, bl)) => (tl * s, tr * s, br * s, bl * s)
-          None => {
-            let rr = c.radius * s
-            (rr, rr, rr, rr)
+          None =>
+          match c.corners {
+            Some((tl, tr, br, bl)) => (tl * s, tr * s, br * s, bl * s)
+            None => {
+              let rr = c.radius * s
+              (rr, rr, rr, rr)
+            }
           }
         }
+        let hdr_idx = self.ninst
+        self.push_inst(gx, gy, gw, gh, r0, 8.0, 0.0, lens.blur * s, 0xFFFFFFFFL, dclamp(lens.alpha * a, 0.0, 1.0), 0.0, lens.bezel * s, lens.refraction * s, 1.0)
+        let hoff = hdr_idx * inst_size
+        self.inst[hoff + 12] = 0.0
+        self.inst[hoff + 20] = 0.0
+        self.inst[hoff + 36] = r0
+        self.inst[hoff + 37] = r1
+        self.inst[hoff + 38] = r2
+        self.inst[hoff + 39] = r3
+        lens_open.push((c.id, hdr_idx))
       }
-      let hdr_idx = self.ninst
-      self.push_inst(gx, gy, gw, gh, r0, 8.0, 0.0, lens.blur * s, 0xFFFFFFFFL, dclamp(lens.alpha * a, 0.0, 1.0), 0.0, lens.bezel * s, lens.refraction * s, 1.0)
-      let hoff = hdr_idx * inst_size
-      self.inst[hoff + 12] = 0.0
-      self.inst[hoff + 20] = 0.0
-      self.inst[hoff + 36] = r0
-      self.inst[hoff + 37] = r1
-      self.inst[hoff + 38] = r2
-      self.inst[hoff + 39] = r3
-      lens_open.push((c.id, hdr_idx))
     }
     // (and past its foot as far as it says, drawn only: View::clips_past, a block of a page's list closing cut as tall as
     // it is drawn, not as it rests)
@@ -2766,21 +2771,23 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
         self.reveal_insts(at, k0, self.ninst)
       }
     }
-    let (start, top, end, foot) = match tree.cut_soft_of(c.id) {
-      // (what it holds past its top and foot faded towards them, as far as it reaches past, no further than half of
-      // what shows: View::cuts_softly)
-      // (what it holds past its top and foot faded towards them, as far as it reaches past, no further than half of
-      // what shows: View::cuts_softly)
-      Some((over_top, over_foot, h)) => (0.0, cut_soft(over_top, h / 2.0), 0.0, cut_soft(over_foot, h / 2.0))
-      None => tree.fades_of(c.id)
-    }
-    if start > 0.0 || top > 0.0 || end > 0.0 || foot > 0.0 {
-      ride_spoil()
-      // (towards its foot where it cuts what it holds: past it as far as it says, View::clips_past)
-      let past = if c.clips && !c.clips_self { tree.clips_past_of(c.id) } else { 0.0 }
-      let fh = dmax(0.0, c.h + past)
-      fading.push((c.id, (x, y, x + c.w * s, y + fh * s), (start * s, top * s, end * s, foot * s)))
-      rare_open.v = rare_open.v | rm_fading
+    if (pflags & view::PAINT_FADES_OR_SOFT) != 0 {
+      let (start, top, end, foot) = match tree.cut_soft_of(c.id) {
+        // (what it holds past its top and foot faded towards them, as far as it reaches past, no further than half of
+        // what shows: View::cuts_softly)
+        // (what it holds past its top and foot faded towards them, as far as it reaches past, no further than half of
+        // what shows: View::cuts_softly)
+        Some((over_top, over_foot, h)) => (0.0, cut_soft(over_top, h / 2.0), 0.0, cut_soft(over_foot, h / 2.0))
+        None => tree.fades_of(c.id)
+      }
+      if start > 0.0 || top > 0.0 || end > 0.0 || foot > 0.0 {
+        ride_spoil()
+        // (towards its foot where it cuts what it holds: past it as far as it says, View::clips_past)
+        let past = if c.clips && !c.clips_self { tree.clips_past_of(c.id) } else { 0.0 }
+        let fh = dmax(0.0, c.h + past)
+        fading.push((c.id, (x, y, x + c.w * s, y + fh * s), (start * s, top * s, end * s, foot * s)))
+        rare_open.v = rare_open.v | rm_fading
+      }
     }
     // (what it draws, and an old view it hosts, as each that holds it stretched shows it, the innermost first: as an
     // old view's list's rows, Ctx::stretch_rows; then what it holds in its own, not its own drawing)
@@ -2794,25 +2801,27 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
         }
       }
     }
-    let ov = tree.stretch_of(c.id)
-    if ov != 0.0 {
-      ride_spoil()
-      // (cut to its own clip, pushed by now: what is inside it is mapped with it, no further)
-      let k = clip_top()
-      let (c0, c1) = if c.clips { (clip_stack[k + 1], clip_stack[k + 3]) } else { (y, y + c.h * s) }
-      stretching.push((c.id, ov, y, c.h * s, c0, c1))
-      rare_open.v = rare_open.v | rm_stretching
-      // (stretched otherwise than the paint before drew it: each of its instances moved where it shows, told as drawn
-      // anew there, none of them compared for how far it went, as what scrolled is; stretched as it was, held still
-      // by the finger, nothing told: compared, the same, nothing drawn. What it is told only adds to what the
-      // comparison finds, so one not told where it might have been (stretched as it was some paints before) is drawn as
-      // it changed all the same.)
-      if !shooting.v && stretch_painted.get(c.id) != Some(ov) {
-        damage_known.push((dmax(x, clip_stack[k]), dmax(y, clip_stack[k + 1]), dmin(x + c.w * s, clip_stack[k + 2]), dmin(y + c.h * s, clip_stack[k + 3])),)
-        if stretch_painted.length() >= stretch_painted_most {
-          stretch_painted.clear()
+    if (pflags & view::PAINT_STRETCH) != 0 {
+      let ov = tree.stretch_of(c.id)
+      if ov != 0.0 {
+        ride_spoil()
+        // (cut to its own clip, pushed by now: what is inside it is mapped with it, no further)
+        let k = clip_top()
+        let (c0, c1) = if c.clips { (clip_stack[k + 1], clip_stack[k + 3]) } else { (y, y + c.h * s) }
+        stretching.push((c.id, ov, y, c.h * s, c0, c1))
+        rare_open.v = rare_open.v | rm_stretching
+        // (stretched otherwise than the paint before drew it: each of its instances moved where it shows, told as drawn
+        // anew there, none of them compared for how far it went, as what scrolled is; stretched as it was, held still
+        // by the finger, nothing told: compared, the same, nothing drawn. What it is told only adds to what the
+        // comparison finds, so one not told where it might have been (stretched as it was some paints before) is drawn as
+        // it changed all the same.)
+        if !shooting.v && stretch_painted.get(c.id) != Some(ov) {
+          damage_known.push((dmax(x, clip_stack[k]), dmax(y, clip_stack[k + 1]), dmin(x + c.w * s, clip_stack[k + 2]), dmin(y + c.h * s, clip_stack[k + 3])),)
+          if stretch_painted.length() >= stretch_painted_most {
+            stretch_painted.clear()
+          }
+          stretch_painted.set(c.id, ov)
         }
-        stretch_painted.set(c.id, ov)
       }
     }
     if outer_ring_at >= 0 && outer_ring_at < self.ninst {
@@ -4576,30 +4585,29 @@ fn Ctx::view_rephase(self : Ctx, b : ViewBlock, origin_x : Double) -> Bool {
 }
 
 ///|
-/// Whether `clip_stack[ck..ck+24]` is a plain square clip with no outer clip (slots `ck+4..ck+23` all 0.0), so
-/// `Ctx::view_blit` can skip copying 20 zero doubles onto instances already emitted under `push_unclipped()`.
-fn clip_is_plain(ck : Int) -> Bool {
+/// Classify `clip_stack[ck..ck+24]` for `Ctx::view_blit` on instances emitted under `push_unclipped()`
+/// (whose slots `24..31` and `40..51` are already `0.0`):
+/// - `0`: plain square clip with no outer clip (only slots `16..19` need writing)
+/// - `1`: rounded clip with no outer clip (slots `16..19` and `24..31` need writing; skips 12 zero outer-clip copies)
+/// - `2`: clip with an active outer clip (slots `16..19`, `24..31`, and `40..51` all written)
+/// Relies on `push_clip_r` / `push_unclipped` invariants: absent outer clip zeroes all of `ck+12..23`, a non-empty
+/// outer clip always has non-zero rect `ck+12..15`, and `smoothness(0.0, _) == 0.0` ensures `ck+4..7 == 0 => ck+8..11 == 0`.
+fn clip_tier(ck : Int) -> Int {
   let cs = clip_stack
-  cs[ck + 4] == 0.0 &&
+  if cs[ck + 12] != 0.0 ||
+  cs[ck + 13] != 0.0 ||
+  cs[ck + 14] != 0.0 ||
+  cs[ck + 15] != 0.0 {
+    return 2
+  }
+  if cs[ck + 4] == 0.0 &&
   cs[ck + 5] == 0.0 &&
   cs[ck + 6] == 0.0 &&
-  cs[ck + 7] == 0.0 &&
-  cs[ck + 16] == 0.0 &&
-  cs[ck + 17] == 0.0 &&
-  cs[ck + 18] == 0.0 &&
-  cs[ck + 19] == 0.0 &&
-  cs[ck + 8] == 0.0 &&
-  cs[ck + 9] == 0.0 &&
-  cs[ck + 10] == 0.0 &&
-  cs[ck + 11] == 0.0 &&
-  cs[ck + 12] == 0.0 &&
-  cs[ck + 13] == 0.0 &&
-  cs[ck + 14] == 0.0 &&
-  cs[ck + 15] == 0.0 &&
-  cs[ck + 20] == 0.0 &&
-  cs[ck + 21] == 0.0 &&
-  cs[ck + 22] == 0.0 &&
-  cs[ck + 23] == 0.0
+  cs[ck + 7] == 0.0 {
+    0
+  } else {
+    1
+  }
 }
 
 ///|
@@ -4647,17 +4655,68 @@ fn Ctx::view_blit(self : Ctx, id : view::NodeId, made : ViewBlock, x : Double, y
       _ => -1
     }
     let ink_r = glass_paint.ink_r
-    let k_plain = clip_is_plain(k)
+    let k_tier = clip_tier(k)
     let need_frost = made.glass_at >= 0 && !glass_paint.solid && glass_frost_said.v.untracked() > 0.0001
-    if a == 1.0 && seg_base == 0.0 && ink_r == 0.0 && k_plain && !has_cut && k_ground < 0 && !need_frost {
+    if a == 1.0 && ink_r == 0.0 && !has_cut && k_ground < 0 && !need_frost && k_tier == 0 {
       let cx0 = clip_stack[k]
       let cy0 = clip_stack[k + 1]
       let cx1 = clip_stack[k + 2]
       let cy1 = clip_stack[k + 3]
+      if seg_base == 0.0 {
+        let mut b = at
+        for _ in 0..<n {
+          s[b] = s[b] + x
+          s[b + 1] = s[b + 1] + y
+          if s[b + 32] != 0.0 {
+            s[b + 33] = s[b + 33] + x
+            s[b + 34] = s[b + 34] + y
+          }
+          s[b + 16] = cx0
+          s[b + 17] = cy0
+          s[b + 18] = cx1
+          s[b + 19] = cy1
+          b = b + inst_size
+        }
+      } else {
+        let mut b = at
+        for _ in 0..<n {
+          s[b] = s[b] + x
+          s[b + 1] = s[b + 1] + y
+          if s[b + 5] == 11.0 {
+            s[b + 12] = s[b + 12] + seg_base
+          }
+          if s[b + 32] != 0.0 {
+            s[b + 33] = s[b + 33] + x
+            s[b + 34] = s[b + 34] + y
+          }
+          s[b + 16] = cx0
+          s[b + 17] = cy0
+          s[b + 18] = cx1
+          s[b + 19] = cy1
+          b = b + inst_size
+        }
+      }
+    } else if a == 1.0 && ink_r == 0.0 && !has_cut && k_ground < 0 && !need_frost && k_tier == 1 {
+      let cs = clip_stack
+      let cx0 = cs[k]
+      let cy0 = cs[k + 1]
+      let cx1 = cs[k + 2]
+      let cy1 = cs[k + 3]
+      let c4 = cs[k + 4]
+      let c5 = cs[k + 5]
+      let c6 = cs[k + 6]
+      let c7 = cs[k + 7]
+      let c8 = cs[k + 8]
+      let c9 = cs[k + 9]
+      let c10 = cs[k + 10]
+      let c11 = cs[k + 11]
       let mut b = at
       for _ in 0..<n {
         s[b] = s[b] + x
         s[b + 1] = s[b + 1] + y
+        if seg_base != 0.0 && s[b + 5] == 11.0 {
+          s[b + 12] = s[b + 12] + seg_base
+        }
         if s[b + 32] != 0.0 {
           s[b + 33] = s[b + 33] + x
           s[b + 34] = s[b + 34] + y
@@ -4666,6 +4725,14 @@ fn Ctx::view_blit(self : Ctx, id : view::NodeId, made : ViewBlock, x : Double, y
         s[b + 17] = cy0
         s[b + 18] = cx1
         s[b + 19] = cy1
+        s[b + 24] = c4
+        s[b + 25] = c5
+        s[b + 26] = c6
+        s[b + 27] = c7
+        s[b + 28] = c8
+        s[b + 29] = c9
+        s[b + 30] = c10
+        s[b + 31] = c11
         b = b + inst_size
       }
     } else {
@@ -4676,8 +4743,8 @@ fn Ctx::view_blit(self : Ctx, id : view::NodeId, made : ViewBlock, x : Double, y
       } else {
         k
       }
-      let k_cut_plain = if has_cut { clip_is_plain(k_cut) } else { k_plain }
-      let k_ground_plain = if k_ground >= 0 { clip_is_plain(k_ground) } else { false }
+      let k_cut_tier = if has_cut { clip_tier(k_cut) } else { k_tier }
+      let k_ground_tier = if k_ground >= 0 { clip_tier(k_ground) } else { 0 }
       let mut b = at
       for i in 0..<n {
         { s[b] = s[b] + x }
@@ -4757,24 +4824,41 @@ fn Ctx::view_blit(self : Ctx, id : view::NodeId, made : ViewBlock, x : Double, y
           { s[b + 34] = s[b + 34] + y }
         }
         let mut ck = k
-        let mut plain = k_plain
+        let mut tier = k_tier
         if k_ground >= 0 && i < made.ground_n {
           ck = k_ground
-          plain = k_ground_plain
+          tier = k_ground_tier
         } else if i >= made.cut.0 && i < made.cut.1 {
           ck = k_cut
-          plain = k_cut_plain
+          tier = k_cut_tier
         }
-        s[b + 16] = clip_stack[ck]
-        s[b + 17] = clip_stack[ck + 1]
-        s[b + 18] = clip_stack[ck + 2]
-        s[b + 19] = clip_stack[ck + 3]
-        if !plain {
-          for j in 0..<8 {
-            { s[b + 24 + j] = clip_stack[ck + 4 + j] }
-          }
-          for j in 0..<12 {
-            { s[b + 40 + j] = clip_stack[ck + 12 + j] }
+        let cs = clip_stack
+        s[b + 16] = cs[ck]
+        s[b + 17] = cs[ck + 1]
+        s[b + 18] = cs[ck + 2]
+        s[b + 19] = cs[ck + 3]
+        if tier != 0 {
+          s[b + 24] = cs[ck + 4]
+          s[b + 25] = cs[ck + 5]
+          s[b + 26] = cs[ck + 6]
+          s[b + 27] = cs[ck + 7]
+          s[b + 28] = cs[ck + 8]
+          s[b + 29] = cs[ck + 9]
+          s[b + 30] = cs[ck + 10]
+          s[b + 31] = cs[ck + 11]
+          if tier == 2 {
+            s[b + 40] = cs[ck + 12]
+            s[b + 41] = cs[ck + 13]
+            s[b + 42] = cs[ck + 14]
+            s[b + 43] = cs[ck + 15]
+            s[b + 44] = cs[ck + 16]
+            s[b + 45] = cs[ck + 17]
+            s[b + 46] = cs[ck + 18]
+            s[b + 47] = cs[ck + 19]
+            s[b + 48] = cs[ck + 20]
+            s[b + 49] = cs[ck + 21]
+            s[b + 50] = cs[ck + 22]
+            s[b + 51] = cs[ck + 23]
           }
         }
         b = b + inst_size
@@ -4787,12 +4871,57 @@ fn Ctx::view_blit(self : Ctx, id : view::NodeId, made : ViewBlock, x : Double, y
     // the pixels, down by the baseline on a row then the glyph's own offset; where it is drawn bigger or smaller, on the
     // pixels where it would be were it not (`lx`, `ly`), as an old view's are where they are laid out before its looks, kept
     // so from where it is drawn)
-    let sc = self.scale
-    for gl in made.glyphs {
-      // (and moved by its own look after that, View::glyphs_by: as an old view's glyph is, after it is set on the pixels)
-      let b = at + gl.at * inst_size
-      { s[b] = (if lx == x { on_glyph_col(x + gl.x, gl.ox, sc, z=gl.z) } else { x + on_glyph_col(lx + gl.x, gl.ox, sc, z=gl.z) - lx }) + gl.own_x }
-      { s[b + 1] = (if ly == y { on_glyph_row(y, gl.base, gl.oy, sc) } else { y + on_glyph_row(ly, gl.base, gl.oy, sc) - ly }) + gl.own_y }
+    let gls = made.glyphs
+    if !gls.is_empty() {
+      let sc = self.scale
+      let same_x = lx == x
+      let same_y = ly == y
+      let x_src = if same_x { x } else { lx }
+      let row_top = if same_y { y } else { ly }
+      let row_t = row_top * sc
+      let row_tp = row_t.round()
+      let row_f = row_t - row_tp
+      let mut has_base = false
+      let mut last_base = 0.0
+      let mut last_base_px = 0.0
+      let mut has_oy = false
+      let mut last_oy = 0.0
+      let mut last_oy_px = 0.0
+      let mut has_ox = false
+      let mut last_ox = 0.0
+      let mut last_ox_div = 0.0
+      for gl in gls {
+        // (and moved by its own look after that, View::glyphs_by: as an old view's glyph is, after it is set on the pixels)
+        let b = at + gl.at * inst_size
+        let gx_col = if sc <= 0.0 {
+          x_src + gl.x + gl.ox
+        } else {
+          if !has_ox || gl.ox != last_ox {
+            last_ox = gl.ox
+            last_ox_div = (gl.ox * sc).round() / sc
+            has_ox = true
+          }
+          let col = if gl.z == 1.0 {
+            glyph_col_of(glyph_qf((x_src + gl.x) * sc)) / sc
+          } else {
+            on_pixels(x_src + gl.x, sc)
+          }
+          col + last_ox_div
+        }
+        s[b] = (if same_x { gx_col } else { x + gx_col - lx }) + gl.own_x
+        if !has_base || gl.base != last_base {
+          last_base = gl.base
+          last_base_px = (row_f + gl.base * sc + 0.5 + tie_slack).floor()
+          has_base = true
+        }
+        if !has_oy || gl.oy != last_oy {
+          last_oy = gl.oy
+          last_oy_px = (gl.oy * sc + 0.5).floor()
+          has_oy = true
+        }
+        let row_y = (row_tp + last_base_px + last_oy_px) / sc
+        s[b + 1] = (if same_y { row_y } else { y + row_y - ly }) + gl.own_y
+      }
     }
     // (its own ground drawn off where it is laid out, bigger and as round as it says (View::ground_drawn): before its
     // glass's capture is told where it is)

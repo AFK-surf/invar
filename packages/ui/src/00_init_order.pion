@@ -2830,7 +2830,7 @@ let seg_inst : FixedArray[Double] = {
 let shape_bands_known : mbt_compat::OrderedMap[ShapeBandsKey, Array[ShapeBand]] = mbt_compat::ordered_map_new()
 
 // origin: shape.pion:484:1:55:55
-let seg_runs : Array[(Int, Array[Double], SegPack)] = []
+let seg_runs : Array[SegRun] = []
 
 // origin: shot.pion:37:5:35:35
 pub let shot_wait_most : Double = 10000.0
