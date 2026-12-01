@@ -1,0 +1,142 @@
+///|
+struct FakeWs {
+  opens : Array[(Int, String, String)]
+  binary : Array[(Int, Bytes)]
+  text : Array[(Int, String)]
+  closes : Array[(Int, Int, String)]
+  mut answer : Int
+}
+
+///|
+fn fake_ws() -> FakeWs {
+  let f = FakeWs::{ opens: [], binary: [], text: [], closes: [], answer: 1 }
+  set_ws_host(WsHost::{
+    open: fn(wire : Int, url : String, protocols : String) -> Int {
+      f.opens.push((wire, url, protocols))
+      f.answer
+    },
+    send_bin: fn(wire : Int, data : Bytes) -> Int {
+      f.binary.push((wire, data))
+      1
+    },
+    send_text: fn(wire : Int, text : String) -> Int {
+      f.text.push((wire, text))
+      1
+    },
+    close: fn(wire : Int, code : Int, reason : String) -> Unit { f.closes.push((wire, code, reason)) },
+  })
+  f
+}
+
+///|
+fn ws_assert(cond : Bool, message : String) -> Unit {
+  if !cond {
+    panic(message)
+  }
+}
+
+///|
+fn ws_take(message : (String, Bytes)) -> Option[WsEvent] {
+  let (json, b) = message
+  ws_event(json, if b.length() > 0 { Some(b) } else { None })
+}
+
+test "ws: opens once, delivers binary and text in order, then closes" {
+  let f = fake_ws()
+  let url = "wss://example.com/socket"
+  ws_assert(ws_channel == "ws", "channel")
+  ws_assert(ws_open(101, url, protocols="v2, v1") == 1, "open started")
+  let (w, got_url, protocols) = f.opens[0]
+  ws_assert(got_url == url && protocols == "v2, v1", "url and offered protocols reach host")
+  ws_assert(ws_open(101, url) == -1 && f.opens.length() == 1, "duplicate app id refused")
+  ws_assert(ws_take(ws_message(WsEvent::Text(w, "early"))) is None, "text before open dropped")
+  ws_assert(ws_take(ws_message(WsEvent::Opened(w))) is Some(WsEvent::Opened(101)), "open mapped to app id")
+  ws_assert(ws_take(ws_message(WsEvent::Opened(w))) is None, "duplicate open dropped")
+
+  let data = Bytes::new(2)
+  data[0] = 255 as Byte
+  let text = "text \"é\"\n"
+  ws_assert(ws_send_bin(101, data) == 1, "send binary")
+  ws_assert(f.binary.length() == 1 && f.binary[0].0 == w && f.binary[0].1[0] == (255 as Byte), "binary forwarded")
+  ws_assert(ws_send_text(101, text) == 1, "send text")
+  ws_assert(f.text.length() == 1 && f.text[0].0 == w && f.text[0].1 == text, "text forwarded")
+  match ws_take(ws_message(WsEvent::Binary(w, data))) {
+    Some(WsEvent::Binary(101, b)) =>
+      ws_assert(b.length() == 2 && b[0] == (255 as Byte) && b[1] == (0 as Byte), "raw bytes preserved")
+    _ => panic("expected a binary message")
+  }
+  match ws_take(ws_message(WsEvent::Binary(w, Bytes::new(0)))) {
+    Some(WsEvent::Binary(101, b)) => ws_assert(b.length() == 0, "empty binary preserved")
+    _ => panic("expected an empty binary message")
+  }
+  match ws_take(ws_message(WsEvent::Text(w, text))) {
+    Some(ev) => {
+      ws_assert(ev.id() == 101, "text event id")
+      match ev {
+        WsEvent::Text(_, s) => ws_assert(s == text, "text preserved")
+        _ => panic("expected a text message")
+      }
+    }
+    None => panic("expected a text message")
+  }
+  ws_assert(ws_take(ws_message(WsEvent::Close(w, 4001, "bye"))) is Some(WsEvent::Close(101, 4001, "bye")), "close")
+  ws_assert(ws_send_bin(101, data) == -1 && ws_send_text(101, text) == -1, "closed id cannot send")
+  ws_assert(ws_take(ws_message(WsEvent::Text(w, "late"))) is None, "nothing delivered after close")
+  set_ws_host(WsHost::none())
+}
+
+test "ws: invalid URLs are refused and a failed open leaves the id free" {
+  let f = fake_ws()
+  let url = "ws://example.com/socket"
+  ws_assert(ws_open(102, "https://example.com/socket") == -1, "HTTP URL refused")
+  ws_assert(ws_open(102, "/socket") == -1, "relative URL refused")
+  ws_assert(f.opens.length() == 0, "invalid URLs never reached host")
+  f.answer = -1
+  ws_assert(ws_open(102, url) == -1, "host refusal propagated")
+  f.answer = 1
+  ws_assert(ws_open(102, url) == 1, "refused id can be used")
+  ws_close(102)
+  ws_assert(f.closes.length() == 1 && f.closes[0].0 == f.opens[1].0, "close forwarded to current wire")
+  ws_assert(f.closes[0].1 == 1000 && f.closes[0].2 == "", "default close")
+  set_ws_host(WsHost::none())
+  ws_assert(ws_open(102, url) == 0, "no host support")
+}
+
+test "ws: close and immediate id reuse discard all queued messages from the old wire" {
+  let f = fake_ws()
+  ws_assert(ws_open(103, "ws://example.com/old") == 1, "old connection started")
+  let old = f.opens[0].0
+  let queued = [
+    ws_message(WsEvent::Opened(old)),
+    ws_message(WsEvent::Binary(old, "old data".to_bytes())),
+    ws_message(WsEvent::Text(old, "old text")),
+    ws_message(WsEvent::Close(old, 1000, "")),
+    ws_message(WsEvent::Failed(old, "old error")),
+  ]
+  ws_close(103, code=4001, reason="reconnect")
+  ws_assert(f.closes[0].0 == old && f.closes[0].1 == 4001 && f.closes[0].2 == "reconnect", "explicit close")
+  ws_assert(ws_open(103, "ws://example.com/new") == 1, "same app id reused")
+  let new = f.opens[1].0
+  ws_assert(new > old, "fresh wire")
+  for message in queued {
+    ws_assert(ws_take(message) is None, "stale wire message dropped")
+  }
+  ws_assert(ws_take(ws_message(WsEvent::Opened(new))) is Some(WsEvent::Opened(103)), "new open delivered")
+  ws_assert(ws_take(ws_message(WsEvent::Text(new, "new"))) is Some(WsEvent::Text(103, "new")), "new text delivered")
+  ws_close(103)
+  set_ws_host(WsHost::none())
+}
+
+test "ws: error releases the id for reconnect and drops the old close event" {
+  let f = fake_ws()
+  let url = "ws://example.com/socket"
+  ws_assert(ws_open(104, url) == 1, "first connection started")
+  let old = f.opens[0].0
+  ws_assert(ws_take(ws_message(WsEvent::Failed(old, "failed"))) is Some(WsEvent::Failed(104, "failed")), "error before open")
+  ws_assert(ws_open(104, url) == 1, "errored id can reconnect")
+  let new = f.opens[1].0
+  ws_assert(ws_take(ws_message(WsEvent::Close(old, 1006, ""))) is None, "old close dropped")
+  ws_assert(ws_take(ws_message(WsEvent::Opened(new))) is Some(WsEvent::Opened(104)), "reconnected")
+  ws_close(104)
+  set_ws_host(WsHost::none())
+}

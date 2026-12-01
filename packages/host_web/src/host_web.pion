@@ -258,6 +258,14 @@ extern "C" fn mb_web_http_open(
 ) -> Int = "mb_web_http_open"
 extern "C" fn mb_web_http_cancel(id : Int) -> Unit = "mb_web_http_cancel"
 
+// Browser WebSocket: zz_invar_ws.pion in hostapi
+extern "C" fn mb_web_ws_open(
+  id : Int, url : Ptr, url_len : Int64, protocols : Ptr, protocols_len : Int64,
+) -> Int = "mb_web_ws_open"
+extern "C" fn mb_web_ws_send_bin(id : Int, data : Ptr, data_len : Int64) -> Int = "mb_web_ws_send_bin"
+extern "C" fn mb_web_ws_send_text(id : Int, text : Ptr, text_len : Int64) -> Int = "mb_web_ws_send_text"
+extern "C" fn mb_web_ws_close(id : Int, code : Int, reason : Ptr, reason_len : Int64) -> Unit = "mb_web_ws_close"
+
 // Device & notifications
 extern "C" fn mb_web_keep_awake(on : Int) -> Unit = "mb_web_keep_awake"
 extern "C" fn mb_web_key_catch(on : Int) -> Unit = "mb_web_key_catch"
@@ -913,9 +921,32 @@ fn web_http_host() -> hostapi::HttpHost {
   }
 }
 
+/// Connects the browser's WebSocket to `hostapi::ws_channel` via the outside-message queue.
+fn web_ws_host() -> hostapi::WsHost {
+  hostapi::WsHost::{
+    open: fn(id : Int, url : String, protocols : String) -> Int {
+      mb_web_ws_open(
+        id,
+        str_data_ptr(url), url.length().to_int64(),
+        str_data_ptr(protocols), protocols.length().to_int64(),
+      )
+    },
+    send_bin: fn(id : Int, data : Bytes) -> Int {
+      mb_web_ws_send_bin(id, bytes_data_ptr(data), data.length().to_int64())
+    },
+    send_text: fn(id : Int, text : String) -> Int {
+      mb_web_ws_send_text(id, str_data_ptr(text), text.length().to_int64())
+    },
+    close: fn(id : Int, code : Int, reason : String) -> Unit {
+      mb_web_ws_close(id, code, str_data_ptr(reason), reason.length().to_int64())
+    },
+  }
+}
+
 /// Installs the browser WebGL2 host and Invar host extensions into `hostapi`.
 pub fn install() -> Unit {
   hostapi::set_host(web_host())
   hostapi::set_host_ext(web_host_ext())
   hostapi::set_http_host(web_http_host())
+  hostapi::set_ws_host(web_ws_host())
 }
