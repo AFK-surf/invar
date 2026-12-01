@@ -1,0 +1,73 @@
+// Perf-86 parity tests for `packages/damage/src/damage.pion`:
+// - `same_pair` 4-way pointer-advance loop across all 60 slots.
+// - `same_pieces` hoisted `base_a`/`base_b` across multi-group segment spans.
+// - `inst_hash` 4-way FNV-1a determinism & sensitivity on hashed slots.
+// - `having_into` binary search with empty, boundary, duplicate, and miss cases.
+
+fn d86_assert(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    halt::saying("perf86_damage_test: " + msg)
+  }
+}
+
+test "perf86: same_pair detects single-slot changes across all 60 slots and inst_hash is sensitive on hashed slots" {
+  let a = FixedArray::make(inst_size * 2, 0.0)
+  let b = FixedArray::make(inst_size * 2, 0.0)
+  for j in 0..<inst_size {
+    let v = (j + 1).to_double() * 1.25
+    a[j] = v
+    b[inst_size + j] = v
+  }
+  d86_assert(same_pair(a, 0, b, 1), "identical instances must match")
+  let h_base = inst_hash(a, 0)
+  d86_assert(h_base == inst_hash(b, 1), "identical instances must hash equally")
+  for j in 0..<inst_size {
+    let orig = b[inst_size + j]
+    b[inst_size + j] = orig + 0.5
+    d86_assert(!same_pair(a, 0, b, 1), "same_pair must detect slot " + j.to_string())
+    let is_hashed = j <= 20 || j == 32 || (j >= 36 && j <= 39)
+    if is_hashed {
+      d86_assert(inst_hash(b, 1) != h_base, "inst_hash must detect hashed slot " + j.to_string())
+    }
+    b[inst_size + j] = orig
+  }
+  d86_assert(same_pair(a, 0, b, 1), "restored instances must match")
+}
+
+test "perf86: same_pieces matches across multiple 6-segment groups and detects tail diffs" {
+  let a = FixedArray::make(inst_size * 4, 0.0)
+  let b = FixedArray::make(inst_size * 4, 0.0)
+  // Fill 15 segments starting at group 1 (seg_a = 1, seg_b = 1) across 3 instances.
+  for s in 0..<15 {
+    let grp = s / 6
+    let rem = s % 6
+    let off = (1 + grp) * inst_size + seg_slot_at(rem) * 4
+    for c in 0..<4 {
+      let v = (s * 4 + c + 1).to_double()
+      a[off + c] = v
+      b[off + c] = v
+    }
+  }
+  d86_assert(same_pieces(a, 1, 4, b, 1, 4, 0, 15), "15 identical segments must match")
+  d86_assert(same_pieces(a, 1, 4, b, 1, 4, 4, 9), "subrange [4..13) must match")
+  d86_assert(same_pieces(a, 1, 4, b, 1, 4, 0, 0), "empty span must match")
+  // Mutate segment 14 (last segment in 3rd group).
+  let last_off = (1 + 2) * inst_size + seg_slot_at(2) * 4 + 3
+  b[last_off] = b[last_off] + 1.0
+  d86_assert(!same_pieces(a, 1, 4, b, 1, 4, 0, 15), "tail segment diff must be detected")
+  d86_assert(same_pieces(a, 1, 4, b, 1, 4, 0, 14), "prefix before tail diff must match")
+  d86_assert(!same_pieces(a, 1, 3, b, 1, 4, 0, 15), "out-of-bounds count_a must return false")
+}
+
+test "perf86: having_into binary search handles empty, boundary, duplicate, and unsorted probes" {
+  let empty : Array[Int64] = []
+  let probe : Array[Int64] = [10L, -5L, 42L, 0L, 100L, 42L]
+  let sorted : Array[Int64] = [-5L, 0L, 42L, 99L]
+  let out : Array[Int] = [999]
+  having_into(probe, empty, out)
+  d86_assert(out.length() == 0, "empty sorted must clear out")
+  having_into(probe, sorted, out)
+  d86_assert(out.length() == 4 && out[0] == 1 && out[1] == 2 && out[2] == 3 && out[3] == 5, "probe matches must be [1, 2, 3, 5]")
+  having_into(empty, sorted, out)
+  d86_assert(out.length() == 0, "empty probe must produce empty out")
+}

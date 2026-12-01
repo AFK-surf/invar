@@ -789,13 +789,29 @@ fn Damage::pair_step(self : Damage, a : FixedArray[Double], ka : Int, b : FixedA
 fn same_pair(a : FixedArray[Double], ka : Int, b : FixedArray[Double], kb : Int) -> Bool {
   let oa = ka * inst_size
   let ob = kb * inst_size
-  if a[oa + 1] != b[ob + 1] || a[oa] != b[ob] {
-    return false
+  guard oa >= 0 && ob >= 0 && oa + inst_size <= a.length() && ob + inst_size <= b.length() else {
+    halt::saying("damage: an instance past its frame", loc="damage.pion:same_pair")
   }
-  for j in 2..<inst_size {
-    if a[oa + j] != b[ob + j] {
+  let end = oa + inst_size
+  let end4 = end - 3
+  let mut ia = oa
+  let mut ib = ob
+  while ia < end4 {
+    if a[ia] != b[ib] ||
+      a[ia + 1] != b[ib + 1] ||
+      a[ia + 2] != b[ib + 2] ||
+      a[ia + 3] != b[ib + 3] {
       return false
     }
+    ia = ia + 4
+    ib = ib + 4
+  }
+  while ia < end {
+    if a[ia] != b[ib] {
+      return false
+    }
+    ia = ia + 1
+    ib = ib + 1
   }
   true
 }
@@ -819,18 +835,38 @@ fn same_pieces(
   first : Int,
   n : Int,
 ) -> Bool {
-  for i in first..<(first + n) {
-    let ia = seg_a + i / 6
-    let ib = seg_b + i / 6
-    if ia >= count_a || ib >= count_b {
+  if n <= 0 {
+    return true
+  }
+  let first_grp = first / 6
+  let last_grp = (first + n - 1) / 6
+  if first < 0 ||
+    seg_a < 0 ||
+    seg_b < 0 ||
+    seg_a + last_grp >= count_a ||
+    seg_b + last_grp >= count_b ||
+    (seg_a + last_grp + 1) * inst_size > a.length() ||
+    (seg_b + last_grp + 1) * inst_size > b.length() {
+    return false
+  }
+  let mut base_a = (seg_a + first_grp) * inst_size
+  let mut base_b = (seg_b + first_grp) * inst_size
+  let mut rem = first - first_grp * 6
+  for _ in 0..<n {
+    let slot_off = seg_slot_at(rem) * 4
+    let oa = base_a + slot_off
+    let ob = base_b + slot_off
+    if a[oa] != b[ob] ||
+      a[oa + 1] != b[ob + 1] ||
+      a[oa + 2] != b[ob + 2] ||
+      a[oa + 3] != b[ob + 3] {
       return false
     }
-    let oa = ia * inst_size + seg_slot_at(i % 6) * 4
-    let ob = ib * inst_size + seg_slot_at(i % 6) * 4
-    for j in 0..<4 {
-      if a[oa + j] != b[ob + j] {
-        return false
-      }
+    rem = rem + 1
+    if rem == 6 {
+      rem = 0
+      base_a = base_a + inst_size
+      base_b = base_b + inst_size
     }
   }
   true
@@ -838,23 +874,38 @@ fn same_pieces(
 
 let fnv_offset_val : Int64 = (0xCBF2.to_int64() << 48) | (0x9CE4.to_int64() << 32) | (0x8422.to_int64() << 16) | 0x2325.to_int64()
 let fnv_prime_val : Int64 = (0x0100.to_int64() << 32) | 0x01B3.to_int64()
+let fnv_seed1 : Int64 = fnv_offset_val ^ ((0x9E37.to_int64() << 48) | (0x79B9.to_int64() << 32) | (0x7F4A.to_int64() << 16) | 0x7C15.to_int64())
+let fnv_seed2 : Int64 = fnv_offset_val ^ ((0x517C.to_int64() << 48) | (0xC1B7.to_int64() << 32) | (0x2722.to_int64() << 16) | 0x0A95.to_int64())
+let fnv_seed3 : Int64 = fnv_offset_val ^ ((0x2545.to_int64() << 48) | (0xF491.to_int64() << 32) | (0x4F6C.to_int64() << 16) | 0xDD1D.to_int64())
 
 fn inst_hash(a : FixedArray[Double], k : Int) -> Int64 {
-  let mut h = fnv_offset_val
-  let prime = fnv_prime_val
   let o = k * inst_size
-  guard o + inst_size <= a.length() else {
+  guard o >= 0 && o + inst_size <= a.length() else {
     halt::saying("damage: an instance past its frame", loc="damage.pion:inst_hash")
   }
-  for j in 0..<21 {
-    h = (h ^ a[o + j].to_bits()) * prime
+  let prime = fnv_prime_val
+  let mut h0 = fnv_offset_val
+  let mut h1 = fnv_seed1
+  let mut h2 = fnv_seed2
+  let mut h3 = fnv_seed3
+  let end20 = o + 20
+  let mut p = o
+  while p < end20 {
+    h0 = (h0 ^ a[p].to_bits()) * prime
+    h1 = (h1 ^ a[p + 1].to_bits()) * prime
+    h2 = (h2 ^ a[p + 2].to_bits()) * prime
+    h3 = (h3 ^ a[p + 3].to_bits()) * prime
+    p = p + 4
   }
-  h = (h ^ a[o + 32].to_bits()) * prime
-  h = (h ^ a[o + 36].to_bits()) * prime
-  h = (h ^ a[o + 37].to_bits()) * prime
-  h = (h ^ a[o + 38].to_bits()) * prime
-  h = (h ^ a[o + 39].to_bits()) * prime
-  h
+  h0 = (h0 ^ a[o + 20].to_bits()) * prime
+  h1 = (h1 ^ a[o + 32].to_bits()) * prime
+  h2 = (h2 ^ a[o + 36].to_bits()) * prime
+  h3 = (h3 ^ a[o + 37].to_bits()) * prime
+  h0 = (h0 ^ a[o + 38].to_bits()) * prime
+  h1 = (h1 ^ a[o + 39].to_bits()) * prime
+  let mut h = (h0 ^ h1) * prime
+  h = (h ^ h2) * prime
+  (h ^ h3) * prime
 }
 
 fn Damage::hash_at(self : Damage, prev : Bool, inst : FixedArray[Double], k : Int) -> Int64 {
@@ -920,11 +971,16 @@ fn unmatched(ha : Array[Int64], hb : Array[Int64]) -> Int {
 fn having_into(h : Array[Int64], sorted : Array[Int64], out : Array[Int]) -> Unit {
   out.clear()
   let slen = sorted.length()
-  for i, x in h {
+  if slen == 0 {
+    return
+  }
+  let hlen = h.length()
+  for i in 0..<hlen {
+    let x = h[i]
     let mut lo = 0
     let mut hi = slen
     while lo < hi {
-      let mid = (lo + hi) / 2
+      let mid = (lo + hi) >> 1
       if sorted[mid] < x {
         lo = mid + 1
       } else {

@@ -160,41 +160,47 @@ fn each_kept_parks[K : mbt_compat::MbtHash + Eq + mbt_compat::MapKey, T](slot : 
 /// it read or whose reads changed meanwhile worked out anew, in their places.
 fn each_kept_settle[K : mbt_compat::MbtHash + Eq + mbt_compat::MapKey, T](slot : View, kept : Option[EachKept[K, T]]) -> Unit {
   guard kept is Some(e) else { return }
-  let gone = mbt_compat::ordered_map_keys_iter(e.put_by).filter(fn(k) { !e.keys.contains(k) }).collect()
-  for k in gone {
-    match e.put_by.get(k) {
-      Some((v, _, _, holding)) => {
-        if holding.v {
-          holding.v = false
-          e.pool.remove_holding(v)
-        }
-        e.put_by.remove(k)
-        if v.alive() {
-          if slot.tree.in_events > 0 || slot.tree.ways_going_at(slot.tree.logic) {
-            v.retire_parked()
-          } else {
-            v.let_go()
+  if !e.put_by.is_empty() {
+    let gone = mbt_compat::ordered_map_keys_iter(e.put_by).filter(fn(k) { !e.keys.contains(k) }).collect()
+    for k in gone {
+      match e.put_by.get(k) {
+        Some((v, _, _, holding)) => {
+          if holding.v {
+            holding.v = false
+            e.pool.remove_holding(v)
+          }
+          e.put_by.remove(k)
+          if v.alive() {
+            if slot.tree.in_events > 0 || slot.tree.ways_going_at(slot.tree.logic) {
+              v.retire_parked()
+            } else {
+              v.let_go()
+            }
           }
         }
+        Option::None => ()
       }
-      Option::None => ()
+    }
+    if !e.put_by.is_empty() {
+      { let __mbt_mit_169 = mbt_compat::ordered_map_iter_lazy(e.put_by); while true { match (__mbt_mit_169.next)() { Some((k, entry)) => {
+        let (v, _, wakes, holding) = entry
+        if holding.v && !(e.keeps_holds)(k) {
+          holding.v = false
+          e.pool.remove_holding(v)
+          if v.alive() {
+            wakes.push(slot.tree.rest_begin(v.at, drop_holds=true))
+          }
+        }
+      }, None => break } } }
     }
   }
-  { let __mbt_mit_169 = mbt_compat::ordered_map_iter_lazy(e.put_by); while true { match (__mbt_mit_169.next)() { Some((k, entry)) => {
-    let (v, _, wakes, holding) = entry
-    if holding.v && !(e.keeps_holds)(k) {
-      holding.v = false
-      e.pool.remove_holding(v)
-      if v.alive() {
-        wakes.push(slot.tree.rest_begin(v.at, drop_holds=true))
-      }
+  if !e.wakes.is_empty() {
+    let wakes = e.wakes.copy()
+    e.wakes.clear()
+    mbt_compat::arr_release_unused_with(e.wakes, run_gone)
+    for w in wakes {
+      w()
     }
-  }, None => break } } }
-  let wakes = e.wakes.copy()
-  e.wakes.clear()
-  mbt_compat::arr_release_unused_with(e.wakes, run_gone)
-  for w in wakes {
-    w()
   }
 }
 
