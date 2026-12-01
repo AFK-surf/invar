@@ -332,6 +332,7 @@ final class Streams {
     /** Whether route `route`'s frames go to stream `id` now (android_host.c), and frame `ts` of it acknowledged. */
     static native boolean routed(long route, int id);
     static native void routeAck(long route, double ts);
+    static native void routeAckWait(long route, double ts, int waitUs);
 
     /** Its own decoders, by stream id (any thread: a route's frames come on the engine's). */
     private static final java.util.concurrent.ConcurrentHashMap<Integer, Own> owns = new java.util.concurrent.ConcurrentHashMap<>();

@@ -160,6 +160,7 @@ if [ -n "$NDK_CC" ]; then
     mb_host_web_auth
     mb_stream_route_take
     mb_stream_route_acks
+    mb_stream_route_acks_wait
     mbf_supported
     invar_hostapi_set_native_wake
     invar_hostapi_call_native_wake
@@ -177,6 +178,7 @@ if [ -n "$NDK_CC" ]; then
     Java_dev_invar_Streams_annexB
     Java_dev_invar_Streams_routed
     Java_dev_invar_Streams_routeAck
+    Java_dev_invar_Streams_routeAckWait
     Java_dev_invar_StreamLayer_under
     JNI_OnLoad
   )
