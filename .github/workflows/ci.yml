@@ -72,7 +72,7 @@ jobs:
           # Hash full git tree/blob SHAs directly (no regex filtering); bump keys if bootstrap/runtime cc flags below change.
           TREE_FP=$(git -C .pion rev-parse HEAD:vendor/qbe HEAD:runtime HEAD:scripts/build-qbe.sh \
             | shasum -a 256 | awk '{print $1}')
-          echo "key=pion-qbe-rt-v2-macos-arm64-${ImageOS:-macos}-${CC_FP}-${TREE_FP}" >> "$GITHUB_OUTPUT"
+          echo "key=pion-qbe-rt-v3-macos-arm64-${ImageOS:-macos}-${CC_FP}-${TREE_FP}" >> "$GITHUB_OUTPUT"
           PION_TREE_FP=$(git -C .pion rev-parse HEAD:compiler HEAD:runtime HEAD:vendor/qbe HEAD:bootstrap HEAD:scripts/build-qbe.sh \
             | shasum -a 256 | awk '{print $1}')
           echo "pion_tree_key=pion-tree-v1-macos-arm64-${ImageOS:-macos}-${CC_FP}-${PION_TREE_FP}" >> "$GITHUB_OUTPUT"
@@ -129,10 +129,10 @@ jobs:
               set -euo pipefail
               cc -std=c11 -O2 -fno-asynchronous-unwind-tables -Wall -Wextra -Werror \
                 -c .pion/runtime/pion_rt.c -o "$OUT_DIR/pion_rt.o"
-              ar rcs "$PION_RT_LIB" "$OUT_DIR/pion_rt.o"
+              ZERO_AR_DATE=1 ar rcs "$PION_RT_LIB" "$OUT_DIR/pion_rt.o"
               cc -std=c11 -O2 -fno-asynchronous-unwind-tables -Wall -Wextra -Werror \
                 -c .pion/runtime/pion_cli.c -o "$OUT_DIR/pion_cli.o"
-              ar rcs "$PION_RT_CLI_LIB" "$OUT_DIR/pion_rt.o" "$OUT_DIR/pion_cli.o"
+              ZERO_AR_DATE=1 ar rcs "$PION_RT_CLI_LIB" "$OUT_DIR/pion_rt.o" "$OUT_DIR/pion_cli.o"
             ) &
             PID_RT=$!
             (
@@ -748,10 +748,10 @@ jobs:
                 set -euo pipefail
                 cc -std=c11 -O2 -fno-asynchronous-unwind-tables -Wall -Wextra -Werror \
                   -c .pion/runtime/pion_rt.c -o "$OUT_DIR/pion_rt.o"
-                ar rcs "$PION_RT_LIB" "$OUT_DIR/pion_rt.o"
+                ar rcsD "$PION_RT_LIB" "$OUT_DIR/pion_rt.o"
                 cc -std=c11 -O2 -fno-asynchronous-unwind-tables -Wall -Wextra -Werror \
                   -c .pion/runtime/pion_cli.c -o "$OUT_DIR/pion_cli.o"
-                ar rcs "$PION_RT_CLI_LIB" "$OUT_DIR/pion_rt.o" "$OUT_DIR/pion_cli.o"
+                ar rcsD "$PION_RT_CLI_LIB" "$OUT_DIR/pion_rt.o" "$OUT_DIR/pion_cli.o"
               ) &
               PID_RT=$!
               (
