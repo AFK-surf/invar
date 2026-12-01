@@ -5314,7 +5314,7 @@ pub fn view_pointer(kind : Int, x : Double, y : Double, button : Int, mods? : In
     Some(tree) => view_pointer_now(tree, kind, x, y, button, mods, true)
     Option::None => false
   }
-  if (kind == 1 || (kind == 0 && !res)) && view_held.v is Option::None {
+  if (kind == 1 || (kind == 0 && !res)) && view_held.v is Option::None && !(pointing() is Pointing::Finger) {
     match view_app.v {
       Some(tree) => {
         view_point.v = Some((x, y))
@@ -9147,6 +9147,10 @@ fn view_layers_focus(t : view::Tree, gone : Array[view::NodeId], opened : Array[
       let mut rem_idx = layer_focus_open.length() - 1
       while rem_idx >= 0 {
         let rem = layer_focus_open[rem_idx]
+        if !rem.first {
+          rem_idx -= 1
+          continue
+        }
         let picked = match t.opens_first_takes(rem.layer) {
           Some(p) => t.first_focusable_in(rem.layer, takes=p)
           None => t.first_focusable_in(rem.layer)

@@ -113,8 +113,8 @@ fn BarState::woke(self : BarState, b : ScrollBar, v : View, now : Double, scroll
     let phase = self.phase.get()
     let out = scrolled && by_hand && (phase == 1 || phase == 2) && now < self.hides_at(b)
     if now >= self.hides_at(b) {
-      self.in_from.set(self.shown(b, now))
-      self.in_at.set(now)
+      self.in_from.set(self.shown(b, now), loc="ui/src/view/scroll_bar.mbt:107:7")
+      self.in_at.set(now, loc="ui/src/view/scroll_bar.mbt:108:7")
     }
     if scrolled {
       self.scrolled = now
@@ -148,7 +148,7 @@ fn BarState::rested_at(self : BarState, b : ScrollBar, v : View) -> Unit {
     }
     // (gone from the first: never come in)
     let phase = if phase == 1 && self.in_at.get() < -1.0e8 { 0 } else { phase }
-    self.phase.set(phase)
+    self.phase.set(phase, loc="ui/src/view/scroll_bar.mbt:142:5")
     match next {
       Some(at) => self.rest_off = v.at_moment_active(at, fn() { self.rested_at(b, v) })
       Option::None => ()
@@ -317,11 +317,11 @@ fn View::scroll_bar(self : View, s : Scroll, b : ScrollBar, bar : BarState, bar_
       // (come out first, then along it: as ui's bar_near does, its coming in from how far it showed then)
       if on {
         bar.woke(b, self, t)
-        bar.near.set(true)
+        bar.near.set(true, loc="ui/src/view/scroll_bar.mbt:323:9")
         bar.rested_at(b, self)
       } else if bar.near.untracked() {
-        bar.near.set(false)
-        bar.near_left.set(t)
+        bar.near.set(false, loc="ui/src/view/scroll_bar.mbt:326:9")
+        bar.near_left.set(t, loc="ui/src/view/scroll_bar.mbt:327:9")
         bar.rested_at(b, self)
       }
     })
@@ -370,7 +370,7 @@ fn View::scroll_bar(self : View, s : Scroll, b : ScrollBar, bar : BarState, bar_
             // (the hand on its thumb: what the column kept in sight for the focus kept no more, Tree::holds_now)
             self.tree.focus_holds.remove(self.at) |> ignore
             bar.woke(b, self, d.at)
-            bar.held.set(true)
+            bar.held.set(true, loc="ui/src/view/scroll_bar.mbt:376:13")
             bar.rested_at(b, self)
             held_y.v = if across { d.wx } else { d.wy }
             past.v = 0.0
@@ -390,8 +390,8 @@ fn View::scroll_bar(self : View, s : Scroll, b : ScrollBar, bar : BarState, bar_
             }
           }
           DragIs::Up | DragIs::Off => {
-            bar.held.set(false)
-            bar.let_go.set(d.at)
+            bar.held.set(false, loc="ui/src/view/scroll_bar.mbt:396:13")
+            bar.let_go.set(d.at, loc="ui/src/view/scroll_bar.mbt:397:13")
             bar.rested_at(b, self)
           }
         }
