@@ -102,6 +102,6 @@ int main(void) {
 
   mb_stream_route_acks(NULL);
   if (failed) return 1;
-  printf("apple_stream_ack_test: 4/4 passed\n");
+  printf("apple_stream_ack_test: ok\n");
   return 0;
 }
