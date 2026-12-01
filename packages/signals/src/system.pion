@@ -96,6 +96,13 @@ struct GraphState {
   mut active_sub : Int
   mut untracked_depth : Int
   mut owner : Int
+  mut owner_gen : Int
+  mut owner_maker : Option[(Int) -> Option[ReactiveNode]]
+  mut owner_arg : Int
+  owner_stack : Array[Int]
+  owner_gen_stack : Array[Int]
+  owner_maker_stack : Array[Option[(Int) -> Option[ReactiveNode]]]
+  owner_arg_stack : Array[Int]
   queued : Array[(Int, Int)]
   mut flushing : Int
   afters : Array[Option[() -> Unit]]
@@ -133,6 +140,13 @@ let g : GraphState = GraphState::{
   active_sub: -1,
   untracked_depth: 0,
   owner: -1,
+  owner_gen: 0,
+  owner_maker: None,
+  owner_arg: -1,
+  owner_stack: [],
+  owner_gen_stack: [],
+  owner_maker_stack: [],
+  owner_arg_stack: [],
   queued: [],
   flushing: 0,
   afters: [],
