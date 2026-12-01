@@ -336,6 +336,8 @@ fn current_owner() -> Option[ReactiveNode] {
   if id >= 0 { Some(node_handle(id)) } else { None }
 }
 
+/// Set the current owner and return the previous owner (materializing any pending lazy owner).
+/// Passing a stopped or stale `ReactiveNode` clears the owner (`None`) so children never attach to a recycled slot.
 pub fn set_owner(owner : Option[ReactiveNode]) -> Option[ReactiveNode] {
   let prev = current_owner()
   let (id, gen) = live_owner_pair(owner)
@@ -353,8 +355,10 @@ pub fn scope_new() -> ReactiveNode {
 }
 
 /// Stop a scope node created with `scope_new`.
+/// No-op if `e` is already stopped, recycled, or not a scope node.
 pub fn scope_stop(e : ReactiveNode) -> Unit {
-  if e.id >= 0 && e.id < g.nodes.length() && g.nodes[e.id].alive && g.nodes[e.id].gen == e.gen {
+  if e.id >= 0 && e.id < g.nodes.length() && g.nodes[e.id].alive && g.nodes[e.id].gen == e.gen &&
+    g.nodes[e.id].kind == kind_scope {
     effect_scope_oper(e.id)
   }
 }
@@ -373,12 +377,14 @@ fn push_owner_id(id : Int, gen : Int) -> Int {
 }
 
 /// Push the current owner state and install `owner` without materializing any outer lazy owner.
+/// Passing a stopped or stale `ReactiveNode` resolves to `None` (no owner) rather than attaching to a recycled slot.
 pub fn push_owner(owner : Option[ReactiveNode]) -> Int {
   let (id, gen) = live_owner_pair(owner)
   push_owner_id(id, gen)
 }
 
 /// Push the current owner state and install a lazy owner materialized on first demand by `maker(arg)`.
+/// If `maker(arg)` returns `None` or a stopped/stale `ReactiveNode`, this frame resolves to `None` (no owner).
 pub fn push_lazy_owner(maker : (Int) -> Option[ReactiveNode], arg : Int) -> Int {
   let depth = g.owner_stack.length()
   g.owner_stack.push(g.owner)
@@ -745,7 +751,16 @@ fn effect_of(f : () -> Option[() -> Unit], loc : String) -> () -> Unit {
     }
   }
   let prev_sub = g.active_sub
-  let saved_owner = push_owner_id(e, gen)
+  let prev_owner = g.owner
+  let prev_owner_gen = g.owner_gen
+  let has_lazy = g.owner_maker.is_some()
+  let saved_owner = if has_lazy {
+    push_owner_id(e, gen)
+  } else {
+    g.owner = e
+    g.owner_gen = gen
+    -1
+  }
   g.active_sub = e
   if parent >= 0 {
     link_nodes(e, parent, 0)
@@ -755,7 +770,14 @@ fn effect_of(f : () -> Option[() -> Unit], loc : String) -> () -> Unit {
   g.nodes[e].cleanup = wrap_effect_cleanup(f(), ctx_enter)
   g.run_depth -= 1
   g.active_sub = prev_sub
-  pop_owner(saved_owner)
+  if has_lazy {
+    pop_owner(saved_owner)
+  } else {
+    g.owner = prev_owner
+    g.owner_gen = prev_owner_gen
+    g.owner_maker = None
+    g.owner_arg = -1
+  }
   if g.nodes[e].alive && g.nodes[e].gen == gen {
     let slot = g.nodes[e]
     if (slot.flags & flag_dispose_after_update) != 0 {
@@ -779,7 +801,16 @@ pub fn effect_scope(f : () -> Unit) -> () -> Unit {
   let gen = g.nodes[e].gen
   let parent = owner_now()
   let prev_sub = g.active_sub
-  let saved_owner = push_owner_id(e, gen)
+  let prev_owner = g.owner
+  let prev_owner_gen = g.owner_gen
+  let has_lazy = g.owner_maker.is_some()
+  let saved_owner = if has_lazy {
+    push_owner_id(e, gen)
+  } else {
+    g.owner = e
+    g.owner_gen = gen
+    -1
+  }
   g.active_sub = e
   if parent >= 0 {
     link_nodes(e, parent, 0)
@@ -787,7 +818,14 @@ pub fn effect_scope(f : () -> Unit) -> () -> Unit {
   }
   f()
   g.active_sub = prev_sub
-  pop_owner(saved_owner)
+  if has_lazy {
+    pop_owner(saved_owner)
+  } else {
+    g.owner = prev_owner
+    g.owner_gen = prev_owner_gen
+    g.owner_maker = None
+    g.owner_arg = -1
+  }
   fn() -> Unit {
     if g.nodes[e].alive && g.nodes[e].gen == gen {
       effect_scope_oper(e)
@@ -960,7 +998,16 @@ fn run_effect(e : Int) -> Unit {
     g.nodes[e].deps_tail = -1
     g.nodes[e].flags = flag_watching | flag_recursed_check
     let prev_sub = g.active_sub
-    let saved_owner = push_owner_id(e, e_gen)
+    let prev_owner = g.owner
+    let prev_owner_gen = g.owner_gen
+    let has_lazy = g.owner_maker.is_some()
+    let saved_owner = if has_lazy {
+      push_owner_id(e, e_gen)
+    } else {
+      g.owner = e
+      g.owner_gen = e_gen
+      -1
+    }
     g.active_sub = e
     g.cycle += 1
     g.run_depth += 1
@@ -972,7 +1019,14 @@ fn run_effect(e : Int) -> Unit {
     }
     g.run_depth -= 1
     g.active_sub = prev_sub
-    pop_owner(saved_owner)
+    if has_lazy {
+      pop_owner(saved_owner)
+    } else {
+      g.owner = prev_owner
+      g.owner_gen = prev_owner_gen
+      g.owner_maker = None
+      g.owner_arg = -1
+    }
     if !g.nodes[e].alive || g.nodes[e].gen != e_gen {
       return
     }

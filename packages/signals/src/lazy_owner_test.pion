@@ -208,9 +208,15 @@ test "lazy owner returning None invokes maker once, scope_stop is idempotent, an
   let s1 = push_owner(Some(old_scope))
   let s2 = push_owner(None)
   scope_stop(old_scope)
-  // Double stop must be a safe no-op even after recycling.
+  // Double stop must be a safe no-op even after recycling the exact same slot.
   let recycled_scope = scope_new()
+  lazy_owner_check(recycled_scope.id == old_scope.id, "expected free_nodes LIFO to recycle old_scope slot")
+  lazy_owner_check(recycled_scope.gen != old_scope.gen, "recycled slot must have a newer generation")
   scope_stop(old_scope)
+  lazy_owner_check(
+    g.nodes[recycled_scope.id].alive && g.nodes[recycled_scope.id].gen == recycled_scope.gen,
+    "stale scope_stop must not stop recycled_scope",
+  )
   pop_owner(s2)
   let w_after_dead = watch(fn() -> Unit { () })
   pop_owner(s1)
@@ -219,5 +225,28 @@ test "lazy owner returning None invokes maker once, scope_stop is idempotent, an
   scope_stop(recycled_scope)
   lazy_owner_check(!w_after_dead.gone(), "stale saved owner must not attach watch to recycled slot")
   w_after_dead.stop()
+
+  // scope_stop must ignore non-scope nodes (e.g. an effect node) so it never bypasses effect cleanup.
+  let eff_node : TestBox[ReactiveNode] = TestBox::{ item: None }
+  let eff_cleanups = [0]
+  let stop_eff = effect_cleanup(fn() -> (() -> Unit) {
+    let cur = set_owner(None)
+    eff_node.item = cur
+    let _ = set_owner(cur)
+    fn() -> Unit { eff_cleanups[0] += 1 }
+  })
+  match eff_node.item {
+    Some(en) => {
+      scope_stop(en)
+      lazy_owner_check(
+        g.nodes[en.id].alive && g.nodes[en.id].gen == en.gen,
+        "scope_stop must be a no-op on non-scope effect node",
+      )
+      lazy_owner_check(eff_cleanups[0] == 0, "scope_stop must not prematurely dispose effect")
+    }
+    None => panic("expected effect owner node")
+  }
+  stop_eff()
+  lazy_owner_check(eff_cleanups[0] == 1, "effect cleanup must still run on stop_eff()")
   lazy_owner_assert_stacks_empty()
 }
