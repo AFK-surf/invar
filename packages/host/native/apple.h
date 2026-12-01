@@ -127,6 +127,7 @@ enum {
   MB_OUTSIDE_OP = 15,
   // a window of the run beside the first closed by the person (id: its id; mac_app.m's win_closed)
   MB_OUTSIDE_WINDOW = 17,
+  MB_OUTSIDE_SPACE = 18,
 };
 void mb_host_outside(int32_t kind, int32_t id, int32_t state);
 // whether a native view's picture for snapshots is being taken (apple_views.m): a snapshot waits for it

@@ -1,0 +1,29 @@
+// Host outside event kind for the hardware Space key (state 1 down, 0 released).
+let outside_space : Int = 18
+
+/// Whether Space is held in the current window. Read this in a reactive binding
+/// or in a pointer handler. Releasing Space or losing window focus clears it.
+/// A press handled by the input method as text does not enter this state.
+pub fn space_held() -> Bool {
+  g().space_held.get()
+}
+
+fn space_held_changed(held : Bool) -> Unit {
+  if g().space_held.untracked() != held {
+    view_event(fn() { g().space_held.set(held) }, what="space")
+    h_request_frame()
+  }
+}
+
+/// Presses and holds Space. Use `space_up` or `app_state` to release it.
+pub fn Tester::space_down(self : Tester) -> Unit {
+  on_outside(outside_space, 0, 1)
+  self.key(key_of_char(' '))
+}
+
+/// Releases Space without sending another key press.
+pub fn Tester::space_up(self : Tester) -> Unit {
+  posted_tell()
+  on_outside(outside_space, 0, 0)
+  self.draw()
+}

@@ -7,6 +7,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import vm from "node:vm";
+import { attachHostBridge } from "../web/pion_host_bridge.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const hostSrc = readFileSync(join(root, "web/host.js"), "utf8");
@@ -329,6 +330,43 @@ ev = win.dispatch("keydown", { key: "R", metaKey: true, shiftKey: true, ctrlKey:
 assert.deepEqual(keys, [], "window Cmd+Shift+R left to browser hard reload");
 assert.equal(ev.defaultPrevented, false, "window Cmd+Shift+R does not preventDefault");
 
+// Physical Space takes the host-to-Wasm path even if focus changes before keyup.
+{
+  const edges = [];
+  const { bridge } = attachHostBridge({
+    imports: { pion_rt: {} },
+    getExports: () => ({ web_outside: (...event) => edges.push(event) }),
+  });
+  globalThis.__mbhost = H;
+  try {
+    assert.equal(bridge.mb_web_set_outside(), 1);
+  } finally {
+    delete globalThis.__mbhost;
+  }
+
+  const space = { key: " ", code: "Space" };
+  keys.length = 0;
+  win.dispatch("keydown", space);
+  assert.deepEqual(keys, [[1032, 0]], "Space keeps its normal keydown event");
+  win.dispatch("keydown", { ...space, repeat: true });
+  assert.deepEqual(edges, [[18, 0, 1]], "repeat keeps a single press edge");
+
+  H.setIme(true, 10, 50, 100, 24, "hello", 5, 5);
+  win.dispatch("keyup", { ...space, target: ta });
+  win.dispatch("keydown", { ...space, target: ta });
+  assert.deepEqual(edges, [[18, 0, 1], [18, 0, 0]], "IME receives no Space press edge");
+  H.setIme(false, 0, 0, 0, 0, "", 0, 0);
+
+  win.dispatch("keydown", space);
+  win.dispatch("blur");
+  win.dispatch("keydown", space);
+  doc.hidden = true;
+  doc.dispatch("visibilitychange");
+  doc.hidden = false;
+  assert.deepEqual(edges.slice(2), [[18, 0, 1], [18, 0, 0], [18, 0, 1], [18, 0, 0]],
+    "window blur and hiding the document each release Space");
+}
+
 // 7. iOS WebKit: touchend listener is non-passive and prevents default while an editor is active
 //    so the synthetic click after pointerup's frameInGesture() cannot blur #ime and drop the soft keyboard.
 {
@@ -441,4 +479,4 @@ assert.equal(ev.defaultPrevented, false, "window Cmd+Shift+R does not preventDef
   assert.equal(iosDoc.activeElement, iosDoc.body, "textarea is blurred after tapping outside");
 }
 
-console.log("test-host-ime: OK (7 cases)");
+console.log("test-host-ime: OK (8 cases)");

@@ -50,6 +50,7 @@ typedef struct WinSlot {
   int fb_pw, fb_ph;         // the area's framebuffer in pixels, as GTK last sized it
   double frame_w, frame_h;  // the last frame's size in points
   int ime_active;
+  guint space_keycode;  // Match release by physical key even if modifiers changed its symbol.
   double caret[4];  // x, y, w, h in points, from set_ime
   char *ime_words;  // the field's words (UTF-8) and its selection's ends in them, for the input method
   int ime_sel_a, ime_sel_b;
@@ -940,6 +941,28 @@ static gboolean on_key(GtkEventControllerKey *k, guint keyval, guint keycode, Gd
   win_put_back(back);
   return r;
 }
+static void release_space(void) {
+  if (!ws->space_keycode) return;
+  ws->space_keycode = 0;
+  if (outside_cb) outside_cb(MB_OUTSIDE_SPACE, 0, 0);
+}
+// Observe the hardware edges before a focused input method can consume the release.
+static gboolean on_space_event(GtkEventControllerLegacy *controller, GdkEvent *event, gpointer data) {
+  (void)controller;
+  GdkEventType type = gdk_event_get_event_type(event);
+  if (type != GDK_KEY_PRESS && type != GDK_KEY_RELEASE) return FALSE;
+  int back = win_in(data);
+  guint keycode = gdk_key_event_get_keycode(event);
+  if (type == GDK_KEY_RELEASE && ws->space_keycode == keycode) {
+    release_space();
+  } else if (type == GDK_KEY_PRESS && outside_cb && !ws->ime_active && !ws->space_keycode &&
+             gdk_key_event_get_keyval(event) == GDK_KEY_space) {
+    ws->space_keycode = keycode;
+    outside_cb(MB_OUTSIDE_SPACE, 0, 1);
+  }
+  win_put_back(back);
+  return FALSE;
+}
 static gboolean on_modifiers(GtkEventControllerKey *k, GdkModifierType state, gpointer data) {
   (void)k;
   int back = win_in(data);
@@ -961,6 +984,7 @@ static void on_focus_in(GtkEventControllerFocus *f, gpointer data) {
 }
 static void on_focus_out(GtkEventControllerFocus *f, gpointer data) {
   int back = win_in(data);
+  release_space();
   mb_cb.key(0, 0);
   on_focus_out_here(f, data);
   win_put_back(back);
@@ -998,7 +1022,12 @@ static void app_state(void) {
 }
 
 static void on_active(GObject *o, GParamSpec *p, gpointer data) {
-  (void)o, (void)p, (void)data;
+  (void)p;
+  if (!gtk_window_is_active(GTK_WINDOW(o))) {
+    int back = win_in(data);
+    release_space();
+    win_put_back(back);
+  }
   app_state();
 }
 
@@ -1217,6 +1246,10 @@ static void win_parts(void) {
   g_signal_connect(ws->keys, "key-pressed", G_CALLBACK(on_key), wid);
   g_signal_connect(ws->keys, "modifiers", G_CALLBACK(on_modifiers), wid);
   gtk_widget_add_controller(ws->area, ws->keys);
+  GtkEventController *space = gtk_event_controller_legacy_new();
+  gtk_event_controller_set_propagation_phase(space, GTK_PHASE_CAPTURE);
+  g_signal_connect(space, "event", G_CALLBACK(on_space_event), wid);
+  gtk_widget_add_controller(ws->area, space);
   GtkEventController *focus = gtk_event_controller_focus_new();
   g_signal_connect(focus, "enter", G_CALLBACK(on_focus_in), wid);
   g_signal_connect(focus, "leave", G_CALLBACK(on_focus_out), wid);
@@ -1430,8 +1463,8 @@ static int win_open(moonbit_string_t what) {
   jv_free(&spec);
   g_free(u);
   if (life_app) gtk_window_set_application(GTK_WINDOW(o->win), life_app);
-  g_signal_connect(o->win, "notify::is-active", G_CALLBACK(on_active), NULL);
-  g_signal_connect(o->win, "notify::visible", G_CALLBACK(on_active), NULL);
+  g_signal_connect(o->win, "notify::is-active", G_CALLBACK(on_active), GINT_TO_POINTER(wid));
+  g_signal_connect(o->win, "notify::visible", G_CALLBACK(on_active), GINT_TO_POINTER(wid));
   g_signal_connect(o->win, "destroy", G_CALLBACK(win_closed), GINT_TO_POINTER(wid));
   win_parts();
   drop_start();

@@ -1335,9 +1335,12 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_MOUSEWHEEL: wheel(wp, lp, 0); return 0;
     case WM_MOUSEHWHEEL: wheel(wp, lp, 1); return 0;
     case WM_KEYDOWN:
+      if (outside_cb && wp == VK_SPACE && !(lp & (1L << 30)) && !ws->ime_active)
+        outside_cb(MB_OUTSIDE_SPACE, 0, 1);
       if (wp == VK_SHIFT || wp == VK_CONTROL || wp == VK_MENU) mb_cb.key(0, mods_now());
       key_down(wp); return 0;
     case WM_KEYUP:
+      if (outside_cb && wp == VK_SPACE) outside_cb(MB_OUTSIDE_SPACE, 0, 0);
       if (wp == VK_SHIFT || wp == VK_CONTROL || wp == VK_MENU) { mb_cb.key(0, mods_now()); return 0; }
       break;
     case WM_MB_CAUGHT_KEY:
@@ -1355,6 +1358,7 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       }
       break;
     case WM_SYSKEYUP:
+      if (outside_cb && wp == VK_SPACE) outside_cb(MB_OUTSIDE_SPACE, 0, 0);
       if (wp == VK_SHIFT || wp == VK_CONTROL || wp == VK_MENU) mb_cb.key(0, mods_now());
       break;
     case WM_XBUTTONUP:
@@ -1378,7 +1382,10 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_KILLFOCUS:
       // (the pointer it held let go of, seen again)
       if (lock_win == win_active) lock_set(0);
-      if (render_ready) mb_cb.key(0, 0);
+      if (render_ready) {
+        if (outside_cb) outside_cb(MB_OUTSIDE_SPACE, 0, 0);
+        mb_cb.key(0, 0);
+      }
       catch_keys_focus(0); DestroyCaret(); return 0;
     case WM_IME_SETCONTEXT:
       // we draw the composition ourselves; the system draws the candidates

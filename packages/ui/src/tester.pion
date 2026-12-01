@@ -46,6 +46,7 @@ pub fn run_let_go() -> Unit {
   )
   frame_watches_let_go()
   modifiers_said.v.set(0)
+  g().space_held.set(false)
 }
 
 ///|

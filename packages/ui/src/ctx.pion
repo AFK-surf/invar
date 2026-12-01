@@ -179,6 +179,7 @@ pub struct EditorState {
 
 ///|
 pub struct Ctx {
+  space_held : signals::Signal[Bool]
   mut nodes : Array[Node]
   mut count : Int
   mut cur : Int
@@ -429,6 +430,7 @@ pub struct Ctx {
 ///|
 fn Ctx::new() -> Ctx {
   Ctx::{
+    space_held: signals::signal(false),
     nodes: [],
     count: 0,
     cur: -1,

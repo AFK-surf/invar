@@ -1105,6 +1105,10 @@ fn views_told_changed() -> Unit {
 /// The host's event: what it did for the app is done (`state`: 1 done, -1 failed), or (a view, 0) it waits on the
 /// app now: the bytes a player reads, a site's answer. Until the app answers, the host does nothing for it.
 fn on_outside(kind : Int, id : Int, state : Int) -> Unit {
+  if kind == outside_space {
+    in_host_window(fn() { space_held_changed(state != 0) })
+    return
+  }
   // (a window beside the first closed: let go of between frames, the first window's state in place)
   if kind == outside_window {
     window_closed_heard(id)
