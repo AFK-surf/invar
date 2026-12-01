@@ -19,7 +19,7 @@ assert_py() {
   python3 -B -c "$code" "$@"
 }
 
-# Optional CAS readiness sentinel (used by CI so native compiles in step 6 & 11 reuse
+# Optional CAS readiness sentinel (used by CI so workspace native compiles in steps 5, 5b & 11 reuse
 # ws-test's warm PION_CACHE_DIR instead of racing to cold-compile packages/ui/lg/film/host).
 # In CI, ws-test's EXIT trap guarantees touching the sentinel on pass or fail; the 150s
 # wall-clock cap is a standalone fail-open bound so a misconfigured sentinel cannot hang.
@@ -61,7 +61,19 @@ elif [ "$#" -ne 0 ]; then
   exit 2
 fi
 
-TMP="$(mktemp -d "${TMPDIR:-/tmp}/invar_cli_test.XXXXXX")"
+if [ -n "${INVAR_CLI_TEST_TMP_DIR:-}" ]; then
+  case "$INVAR_CLI_TEST_TMP_DIR" in
+    /|.|..|"$HOME"|"$ROOT")
+      echo "FAIL: unsafe INVAR_CLI_TEST_TMP_DIR=$INVAR_CLI_TEST_TMP_DIR" >&2
+      exit 2
+      ;;
+  esac
+  rm -rf "$INVAR_CLI_TEST_TMP_DIR"
+  mkdir -p "$INVAR_CLI_TEST_TMP_DIR"
+  TMP="$INVAR_CLI_TEST_TMP_DIR"
+else
+  TMP="$(mktemp -d "${TMPDIR:-/tmp}/invar_cli_test.XXXXXX")"
+fi
 trap 'rm -rf "$TMP"' EXIT
 
 # Run all independent E2E groups in parallel:
@@ -330,8 +342,11 @@ PID_S6_CHK=$!
 
 (
   set -euo pipefail
-  wait_native_cas
-  JSX_TST="$("$INVAR" test --pkg "$JSX_DIR" --json)"
+  # Scaffolded my_jsx_app lives outside invar's workspace members, so pionc assigns a distinct
+  # anchor_root and cannot reuse ws-test's CAS entries. Run at nice +10 without waiting on
+  # native_cas.ready so ws-test keeps priority while my_jsx_app overlaps ws-test's serial tail
+  # (and hits its own CAS across runs when INVAR_CLI_TEST_TMP_DIR is fixed).
+  JSX_TST="$(nice -n 10 "$INVAR" test --pkg "$JSX_DIR" --json)"
   assert_py "
 import json, sys
 d = json.loads(sys.argv[1])

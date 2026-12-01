@@ -466,10 +466,17 @@ pub fn self_shadow_rhs_write() -> () -> Unit {
 }
 '
 
-# ── Batched `packages/glass` partial-handle E008 fixtures (3 multi-file packages) ──
+# ── Batched `packages/glass` partial-handle E008 fixtures (1 2-member workspace + 1 whitebox package) ──
+GLASS_WS="$TMP_DIR/glass_ws"
+mkdir -p "$GLASS_WS"
+cat > "$GLASS_WS/pion.toml" <<'EOF'
+[workspace]
+members = ["glass_pos_all", "glass_neg_all"]
+EOF
+
 init_glass_multi_pkg() {
   local name="$1"
-  local pdir="$TMP_DIR/$name"
+  local pdir="$GLASS_WS/$name"
   mkdir -p "$pdir/src"
   cat > "$pdir/pion.toml" <<EOF
 [package]
@@ -767,7 +774,7 @@ pub fn bad_dd_field_lo(dd : DampedDrag) -> signals::Computed[Double] {
 EOF
 
 python3 - "$ROOT_DIR" "$TMP_DIR" "$NEG_PKG" "$POS_PKG" "$NEG_EXPECT_FILE" "$POS_EXPECT_FILE" "$PIONC" "$FAKE_PIONC" \
-  "$GLASS_POS_PKG" "$GLASS_NEG_PKG" "$GLASS_POS_EXPECT_FILE" "$GLASS_NEG_EXPECT_FILE" "$GLASS_WB_PKG" <<'PY'
+  "$GLASS_WS" "$GLASS_POS_EXPECT_FILE" "$GLASS_NEG_EXPECT_FILE" "$GLASS_WB_PKG" <<'PY'
 import concurrent.futures
 import json
 import os
@@ -784,12 +791,11 @@ import sys
     pos_expect_file,
     pionc_bin,
     fake_pionc,
-    glass_pos_pkg,
-    glass_neg_pkg,
+    glass_ws,
     glass_pos_expect_file,
     glass_neg_expect_file,
     glass_wb_pkg,
-) = sys.argv[1:14]
+) = sys.argv[1:13]
 invar_cli = os.path.join(root_dir, "scripts", "invar")
 REACTIVE_PREFIXES = ("INVAR_E007", "INVAR_E008", "INVAR_E009", "INVAR_E010")
 
@@ -812,14 +818,9 @@ pos_cases = load_error_cases(pos_expect_file)
 glass_pos_cases = load_error_cases(glass_pos_expect_file)
 glass_neg_cases = load_clean_cases(glass_neg_expect_file)
 
-def run_pionc_check(label, pkg_dir):
-    proc = subprocess.run([pionc_bin, "check", "--json", pkg_dir], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-    assert proc.returncode == 0, f"{label}: pionc check failed (rc={proc.returncode}):\n{proc.stdout}\n{proc.stderr}"
-    data = json.loads(proc.stdout)
-    assert data.get("ok") is True and not data.get("diagnostics"), f"{label}: pionc check reported diagnostics: {data}"
-
 def make_query_capture_wrapper(tag):
     capture_file = os.path.join(tmp_dir, f"{tag}_query_analyze.json")
+    rc_file = os.path.join(tmp_dir, f"{tag}_query_analyze.rc")
     wrap_bin = os.path.join(tmp_dir, f"{tag}_pionc_wrap.py")
     with open(wrap_bin, "w", encoding="utf-8") as wf:
         wf.write(
@@ -830,13 +831,33 @@ def make_query_capture_wrapper(tag):
             "    p = subprocess.run([pionc, *sys.argv[1:]], stdout=subprocess.PIPE)\n"
             f"    with open({capture_file!r}, 'wb') as f:\n"
             "        f.write(p.stdout)\n"
+            f"    with open({rc_file!r}, 'w', encoding='utf-8') as f:\n"
+            "        f.write(str(p.returncode))\n"
             "    sys.stdout.buffer.write(p.stdout)\n"
             "    sys.stdout.buffer.flush()\n"
             "    sys.exit(p.returncode)\n"
             "os.execv(pionc, [pionc, *sys.argv[1:]])\n"
         )
     os.chmod(wrap_bin, os.stat(wrap_bin).st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
-    return capture_file, wrap_bin
+    return capture_file, rc_file, wrap_bin
+
+def load_verified_query_analyze(label, capture_file, rc_file, require_typecheck=True):
+    assert os.path.isfile(capture_file) and os.path.isfile(rc_file), (
+        f"{label}: invar audit did not invoke pionc query analyze"
+    )
+    qrc = int(open(rc_file, "r", encoding="utf-8").read().strip())
+    qraw = open(capture_file, "r", encoding="utf-8").read()
+    assert qraw.strip(), f"{label}: captured pionc query analyze stdout was empty"
+    qdata = json.loads(qraw)
+    if require_typecheck:
+        assert qrc == 0 and qdata.get("ok") is True and not qdata.get("diagnostics"), (
+            f"{label}: pionc query analyze typecheck failed (rc={qrc}): {qdata.get('diagnostics')}"
+        )
+    closures = qdata.get("closures", [])
+    assert isinstance(closures, list) and len(closures) > 0, (
+        f"{label}: captured query analyze returned no closures: {qdata}"
+    )
+    return qdata, closures
 
 def run_audit(pkg_dir, extra_args, pionc_override=None):
     env = os.environ.copy()
@@ -850,26 +871,17 @@ def run_audit(pkg_dir, extra_args, pionc_override=None):
     return proc.returncode, data
 
 def check_neg_all():
-    capture_file, wrap_bin = make_query_capture_wrapper("neg")
+    capture_file, rc_file, wrap_bin = make_query_capture_wrapper("neg")
     rc, data = run_audit(neg_pkg, [], pionc_override=wrap_bin)
     diags = data.get("diagnostics", [])
     codes = [d["code"] for d in diags if d.get("severity") == "error"]
     ra = data.get("reactive_audit", {})
     assert rc == 0, f"neg_all_clean: expected rc=0, got {rc}: {diags}"
-    assert data.get("ok") is True, f"neg_all_clean: expected ok=True"
+    assert data.get("ok") is True, "neg_all_clean: expected ok=True"
     assert data.get("error_count") == 0, f"neg_all_clean: expected 0 errors, got {codes}: {diags}"
     assert ra.get("ran") is True, f"neg_all_clean: expected reactive_audit.ran=True, got {ra}"
     assert ra.get("closures_checked", 0) >= 10, f"neg_all_clean: expected >=10 closures_checked, got {ra}"
-
-    assert os.path.isfile(capture_file), "neg_all_clean: invar audit did not invoke pionc query analyze"
-    with open(capture_file, "r", encoding="utf-8") as cf:
-        qraw = cf.read()
-    assert qraw.strip(), "neg_all_clean: captured pionc query analyze stdout was empty"
-    qdata = json.loads(qraw)
-    closures = qdata.get("closures", [])
-    assert isinstance(closures, list) and len(closures) > 0, (
-        f"neg_all_clean: captured query analyze returned no closures: {qdata}"
-    )
+    _, closures = load_verified_query_analyze("neg_all_clean", capture_file, rc_file, require_typecheck=False)
     per_file_counts = {}
     for case in neg_cases:
         label = case["label"]
@@ -884,18 +896,14 @@ def check_pos_all():
     diags = data.get("diagnostics", [])
     err_diags = [d for d in diags if d.get("severity") == "error"]
     ra = data.get("reactive_audit", {})
-    assert rc != 0, f"pos_all_errors: expected non-zero rc, got 0"
-    assert data.get("ok") is False, f"pos_all_errors: expected ok=False"
+    assert rc != 0, "pos_all_errors: expected non-zero rc, got 0"
+    assert data.get("ok") is False, "pos_all_errors: expected ok=False"
     assert ra.get("ran") is True, f"pos_all_errors: expected reactive_audit.ran=True, got {ra}"
     lines = []
     matched_indices = set()
     for case in pos_cases:
         label = case["label"]
-        expected = case["expected"]
-        if ":" in expected:
-            exp_code, exp_substr = expected.split(":", 1)
-        else:
-            exp_code, exp_substr = expected, ""
+        exp_code, _, exp_substr = case["expected"].partition(":")
         suffix = f"src/{label}.pion"
         file_diags = [
             (idx, d) for idx, d in enumerate(err_diags)
@@ -919,21 +927,25 @@ def check_pos_all():
     )
     return lines
 
-def check_glass_pos_all():
-    rc, data = run_audit(glass_pos_pkg, ["--require-reactive"])
+def check_glass_ws():
+    capture_file, rc_file, wrap_bin = make_query_capture_wrapper("glass_ws")
+    rc, data = run_audit(glass_ws, ["--require-reactive"], pionc_override=wrap_bin)
     err_diags = [
         d for d in data.get("diagnostics", [])
         if d.get("severity") == "error" and d.get("code", "").startswith(REACTIVE_PREFIXES)
     ]
     ra = data.get("reactive_audit", {})
-    assert rc != 0, "glass_pos_all: expected non-zero rc, got 0"
-    assert ra.get("ran") is True, f"glass_pos_all: expected reactive_audit.ran=True, got {ra}"
+    assert rc != 0, "glass_ws: expected non-zero rc, got 0"
+    assert ra.get("ran") is True, f"glass_ws: expected reactive_audit.ran=True, got {ra}"
+    # pionc query analyze runs full typechecking; verifying rc=0 & ok=True replaces separate pionc check runs.
+    _, closures = load_verified_query_analyze("glass_ws", capture_file, rc_file, require_typecheck=True)
+
     lines = []
     matched_indices = set()
     for case in glass_pos_cases:
         label = case["label"]
         exp_code, _, exp_substr = case["expected"].partition(":")
-        suffix = f"src/{label}.pion"
+        suffix = f"glass_pos_all/src/{label}.pion"
         file_diags = [
             (idx, d) for idx, d in enumerate(err_diags)
             if str(d.get("file", "")).replace("\\", "/").endswith(suffix)
@@ -948,41 +960,29 @@ def check_glass_pos_all():
         for idx, _ in file_diags:
             matched_indices.add(idx)
         lines.append(f"[PASS] {label}: code={exp_code}")
-    assert len(err_diags) == len(glass_pos_cases), (
-        f"glass_pos_all: expected exactly {len(glass_pos_cases)} reactive errors, got {len(err_diags)}: {err_diags}"
-    )
-    assert len(matched_indices) == len(err_diags), (
-        f"glass_pos_all: unmatched reactive errors: {[d for i, d in enumerate(err_diags) if i not in matched_indices]}"
-    )
-    return lines
 
-def check_glass_neg_all():
-    capture_file, wrap_bin = make_query_capture_wrapper("glass_neg")
-    rc, data = run_audit(glass_neg_pkg, ["--require-reactive"], pionc_override=wrap_bin)
-    err_diags = [
-        d for d in data.get("diagnostics", [])
-        if d.get("severity") == "error" and d.get("code", "").startswith(REACTIVE_PREFIXES)
-    ]
-    ra = data.get("reactive_audit", {})
-    assert rc == 0 and data.get("ok") is True and len(err_diags) == 0, (
-        f"glass_neg_all: expected clean, got rc={rc} err_diags={err_diags}"
-    )
-    assert ra.get("ran") is True, f"glass_neg_all: expected reactive_audit.ran=True, got {ra}"
-    assert os.path.isfile(capture_file), "glass_neg_all: invar audit did not invoke pionc query analyze"
-    with open(capture_file, "r", encoding="utf-8") as cf:
-        qdata = json.loads(cf.read())
-    closures = qdata.get("closures", [])
-    per_file_counts = {}
+    neg_counts = {}
     for case in glass_neg_cases:
         label = case["label"]
-        suffix = f"src/{label}.pion"
+        suffix = f"glass_neg_all/src/{label}.pion"
         cnt = sum(1 for c in closures if str(c.get("file", "")).replace("\\", "/").endswith(suffix))
         assert cnt >= 1, f"glass_neg_all: {suffix} had 0 analyzed closures (silently skipped?)"
-        per_file_counts[label] = cnt
-    return [f"[PASS] glass_neg_all ({len(glass_neg_cases)} files): ok=True reactive_errors=0 closures_checked={ra.get('closures_checked')} per_file={per_file_counts}"]
+        neg_diags = [d for d in err_diags if str(d.get("file", "")).replace("\\", "/").endswith(suffix)]
+        assert len(neg_diags) == 0, f"glass_neg_all: {suffix} had unexpected reactive errors: {neg_diags}"
+        neg_counts[label] = cnt
+
+    assert len(err_diags) == len(glass_pos_cases), (
+        f"glass_ws: expected exactly {len(glass_pos_cases)} reactive errors, got {len(err_diags)}: {err_diags}"
+    )
+    assert len(matched_indices) == len(err_diags), (
+        f"glass_ws: unmatched reactive errors: {[d for i, d in enumerate(err_diags) if i not in matched_indices]}"
+    )
+    lines.append(f"[PASS] glass_neg_all ({len(glass_neg_cases)} files): reactive_errors=0 closures_checked={ra.get('closures_checked')} per_file={neg_counts}")
+    lines.append("[PASS] glass_pos_all & glass_neg_all: typecheck verified via query analyze")
+    return lines
 
 def check_glass_whitebox():
-    capture_file, wrap_bin = make_query_capture_wrapper("glass_wb")
+    capture_file, rc_file, wrap_bin = make_query_capture_wrapper("glass_wb")
     rc, data = run_audit(glass_wb_pkg, ["--require-reactive"], pionc_override=wrap_bin)
     err_diags = [
         d for d in data.get("diagnostics", [])
@@ -991,10 +991,7 @@ def check_glass_whitebox():
     ra = data.get("reactive_audit", {})
     assert rc != 0, "glass_whitebox_all: expected non-zero rc, got 0"
     assert ra.get("ran") is True, f"glass_whitebox_all: expected reactive_audit.ran=True, got {ra}"
-    assert os.path.isfile(capture_file), "glass_whitebox_all: invar audit did not invoke pionc query analyze"
-    with open(capture_file, "r", encoding="utf-8") as cf:
-        qdata = json.loads(cf.read())
-    closures = qdata.get("closures", [])
+    _, closures = load_verified_query_analyze("glass_whitebox_all", capture_file, rc_file, require_typecheck=True)
     neg_suffix = "src/zz_probe_neg_dragging_sig.pion"
     pos_suffix = "src/zz_probe_pos_field_lo.pion"
     neg_cnt = sum(1 for c in closures if str(c.get("file", "")).replace("\\", "/").endswith(neg_suffix))
@@ -1011,7 +1008,8 @@ def check_glass_whitebox():
     assert len(err_diags) == 1, f"glass_whitebox_all: expected exactly 1 total reactive error, got {err_diags}"
     return [
         f"[PASS] neg_e008_lm_dragging_sig: closures={neg_cnt} reactive_errors=0",
-        f"[PASS] pos_e008_dd_field_lo: code=INVAR_E008_REACTIVE_MUT_CAPTURE total_reactive_errors=1",
+        "[PASS] pos_e008_dd_field_lo: code=INVAR_E008_REACTIVE_MUT_CAPTURE total_reactive_errors=1",
+        "[PASS] glass_whitebox_all: typecheck verified via query analyze",
     ]
 
 def check_degraded(label, extra_args, mode, pionc_override=None):
@@ -1032,30 +1030,11 @@ def check_degraded(label, extra_args, mode, pionc_override=None):
         assert mode in codes, f"{label}: expected {mode}, got {codes}"
     return [f"[PASS] {label}: ok={data.get('ok')} errors={data.get('error_count')} codes={codes} reactive={ra}"]
 
-def check_pionc_task(label, pkg_dir):
-    run_pionc_check(label, pkg_dir)
-    return [f"[PASS] {label}: pionc check"]
-
-def check_glass_pos_neg_pionc():
-    ws_dir = os.path.join(tmp_dir, "glass_check_ws")
-    os.makedirs(ws_dir, exist_ok=True)
-    rel_pos = os.path.relpath(glass_pos_pkg, ws_dir).replace("\\", "/")
-    rel_neg = os.path.relpath(glass_neg_pkg, ws_dir).replace("\\", "/")
-    with open(os.path.join(ws_dir, "pion.toml"), "w", encoding="utf-8") as wf:
-        wf.write(f'[workspace]\nmembers = ["{rel_pos}", "{rel_neg}"]\n')
-    run_pionc_check("glass_pos_and_neg_all", ws_dir)
-    return [
-        "[PASS] glass_pos_all: pionc check",
-        "[PASS] glass_neg_all: pionc check",
-    ]
-
-# Submit heavy glass & reactive audit tasks first (LPT) and overlap pionc check with invar audit.
+# Consolidate glass_pos_all + glass_neg_all into 1 workspace and reuse query analyze's full
+# typecheck (2 heavy packages/glass loads instead of 5), plus lightweight signals+view fixtures.
 tasks = [
     ("glass_whitebox_all", check_glass_whitebox),
-    ("glass_pos_all", check_glass_pos_all),
-    ("glass_neg_all", check_glass_neg_all),
-    ("glass_whitebox_pionc_check", lambda: check_pionc_task("glass_whitebox_all", glass_wb_pkg)),
-    ("glass_pos_neg_pionc_check", check_glass_pos_neg_pionc),
+    ("glass_ws", check_glass_ws),
     ("pos_all", check_pos_all),
     ("neg_all", check_neg_all),
     ("degrade_no_reactive_flag", lambda: check_degraded("degrade_no_reactive_flag", ["--no-reactive"], "degraded")),
@@ -1064,7 +1043,7 @@ tasks = [
     ("require_reactive_legacy_pionc", lambda: check_degraded("require_reactive_legacy_pionc", ["--require-reactive"], "INVAR_E007_REACTIVE_AUDIT_SKIPPED", pionc_override=fake_pionc)),
 ]
 
-max_workers = max(1, min(6, os.cpu_count() or 4))
+max_workers = max(1, min(4, os.cpu_count() or 4))
 with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as ex:
     futs = [(name, ex.submit(fn)) for name, fn in tasks]
     failed = 0

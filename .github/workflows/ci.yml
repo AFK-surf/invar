@@ -178,6 +178,7 @@ jobs:
         id: pion-env
         env:
           CAS_HASH: ${{ hashFiles('pion.toml', 'packages/**/pion.toml', 'examples/**/pion.toml', 'packages/**/*.c', 'packages/**/*.m', 'packages/**/*.h', 'packages/**/*.pion', 'examples/**/*.pion') }}
+          NATIVE_HASH: ${{ hashFiles('packages/host/native/**', 'packages/host/compat/**', 'packages/host/tests/**', 'packages/hostapi/native/**', 'scripts/check-ios-host.sh') }}
         run: |
           if [ -d "$GITHUB_WORKSPACE/.pion/release" ]; then
             SEARCH_ROOT="$GITHUB_WORKSPACE/.pion/release"
@@ -204,12 +205,29 @@ jobs:
             echo "PION_WASM_RT=$WASM_RT" >> "$GITHUB_ENV"
           fi
           CC_FP=$(cc --version 2>&1 | head -n 1 | tr -cs 'A-Za-z0-9._' '-' | cut -c1-36)
+          IOS_SDK_FP=$(xcrun --sdk iphonesimulator --show-sdk-version 2>/dev/null | tr -cs 'A-Za-z0-9._' '-' || echo unknown)
+          MAC_SDK_FP=$(xcrun --sdk macosx --show-sdk-version 2>/dev/null | tr -cs 'A-Za-z0-9._' '-' || echo unknown)
           echo "env_fp=${ImageOS:-macos}-${CC_FP}" >> "$GITHUB_OUTPUT"
           echo "pion_id=${PION_ID}" >> "$GITHUB_OUTPUT"
+          # Bump native-host-v1 if native test cc flags below change.
+          echo "native_host_key=native-host-v1-macos-arm64-${ImageOS:-macos}-${CC_FP}-ios${IOS_SDK_FP}-mac${MAC_SDK_FP}-${NATIVE_HASH}" >> "$GITHUB_OUTPUT"
           # Saved CAS keys end in the run, so a save the timeout cuts off can never hold a key a later run needs.
           CAS_PREFIX="pion-cas-v5-macos-arm64-${ImageOS:-macos}-${CC_FP}-${PION_ID}"
           echo "cas_prefix=${CAS_PREFIX}" >> "$GITHUB_OUTPUT"
           echo "cas_base=${CAS_PREFIX}-${CAS_HASH}" >> "$GITHUB_OUTPUT"
+
+      - name: Restore native host cache (iOS archive + Apple native test binaries)
+        id: native-host-cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            target/ios-host/libinvar_host_ios.a
+            target/apple_grab_nav_test
+            target/apple_text_test
+            target/raw_premul_test
+            target/ios_ime_test
+            target/apple_render_sleep_test
+          key: ${{ steps.pion-env.outputs.native_host_key }}
 
       - name: Restore pion CAS cache
         id: cas-cache
@@ -306,42 +324,66 @@ jobs:
             SECONDS=0; trap 'echo "apple-native ${SECONDS}s rc=$?" >> "$RUNNER_TEMP/timings.txt"' EXIT
             AN_LOGS="${{ runner.temp }}/ci-logs/apple-native"
             mkdir -p "$AN_LOGS"
-            INVAR_IOS_CC_JOBS=2 nice -n 10 bash scripts/check-ios-host.sh
+            NATIVE_REUSE=0
+            if [ "${{ steps.native-host-cache.outputs.cache-hit }}" = "true" ] \
+              && [ -s target/ios-host/libinvar_host_ios.a ] \
+              && [ -x target/apple_grab_nav_test ] \
+              && [ -x target/apple_text_test ] \
+              && [ -x target/raw_premul_test ] \
+              && [ -x target/ios_ime_test ] \
+              && [ -x target/apple_render_sleep_test ]; then
+              NATIVE_REUSE=1
+            fi
+            if [ "$NATIVE_REUSE" -eq 1 ]; then
+              nice -n 10 bash scripts/check-ios-host.sh --reuse-archive
+            else
+              INVAR_IOS_CC_JOBS=2 nice -n 10 bash scripts/check-ios-host.sh
+            fi
             (
               set -euo pipefail
-              nice -n 10 cc -Wall -Werror -fobjc-arc packages/host/tests/apple_grab_nav_test.m \
-                -framework Foundation -framework CoreGraphics -framework CoreVideo -framework ImageIO \
-                -o target/apple_grab_nav_test
+              if [ "$NATIVE_REUSE" -ne 1 ]; then
+                nice -n 10 cc -Wall -Werror -fobjc-arc packages/host/tests/apple_grab_nav_test.m \
+                  -framework Foundation -framework CoreGraphics -framework CoreVideo -framework ImageIO \
+                  -o target/apple_grab_nav_test
+              fi
               target/apple_grab_nav_test
             ) > "$AN_LOGS/grab-nav.log" 2>&1 &
             PID_GRAB=$!
             (
               set -euo pipefail
-              nice -n 10 cc -Wall -Werror -fobjc-arc -Ipackages/host/compat -Ipackages/host/native packages/host/tests/apple_text_test.m \
-                -framework Foundation -framework AppKit -framework CoreText -framework CoreGraphics -framework ImageIO \
-                -o target/apple_text_test
+              if [ "$NATIVE_REUSE" -ne 1 ]; then
+                nice -n 10 cc -Wall -Werror -fobjc-arc -Ipackages/host/compat -Ipackages/host/native packages/host/tests/apple_text_test.m \
+                  -framework Foundation -framework AppKit -framework CoreText -framework CoreGraphics -framework ImageIO \
+                  -o target/apple_text_test
+              fi
               target/apple_text_test
             ) > "$AN_LOGS/text.log" 2>&1 &
             PID_TEXT=$!
             (
               set -euo pipefail
-              nice -n 10 cc -Wall -Wextra -Werror -O2 -Ipackages/host/native packages/host/tests/raw_premul_test.c \
-                -lm -o target/raw_premul_test
+              if [ "$NATIVE_REUSE" -ne 1 ]; then
+                nice -n 10 cc -Wall -Wextra -Werror -O2 -Ipackages/host/native packages/host/tests/raw_premul_test.c \
+                  -lm -o target/raw_premul_test
+              fi
               target/raw_premul_test
             ) > "$AN_LOGS/raw-premul.log" 2>&1 &
             PID_PREMUL=$!
             (
               set -euo pipefail
-              nice -n 10 cc -Wall -Werror -fobjc-arc -Ipackages/host/native packages/host/tests/ios_ime_test.m \
-                -framework Foundation -framework CoreGraphics -o target/ios_ime_test
+              if [ "$NATIVE_REUSE" -ne 1 ]; then
+                nice -n 10 cc -Wall -Werror -fobjc-arc -Ipackages/host/native packages/host/tests/ios_ime_test.m \
+                  -framework Foundation -framework CoreGraphics -o target/ios_ime_test
+              fi
               target/ios_ime_test
             ) > "$AN_LOGS/ios-ime.log" 2>&1 &
             PID_IME=$!
             (
               set -euo pipefail
-              nice -n 10 cc -Wall -Werror -O2 -fobjc-arc -Ipackages/host/compat -Ipackages/host/native packages/host/tests/apple_render_sleep_test.m \
-                -framework Foundation -framework QuartzCore -framework Metal -framework CoreGraphics -framework ImageIO -lz \
-                -o target/apple_render_sleep_test
+              if [ "$NATIVE_REUSE" -ne 1 ]; then
+                nice -n 10 cc -Wall -Werror -O2 -fobjc-arc -Ipackages/host/compat -Ipackages/host/native packages/host/tests/apple_render_sleep_test.m \
+                  -framework Foundation -framework QuartzCore -framework Metal -framework CoreGraphics -framework ImageIO -lz \
+                  -o target/apple_render_sleep_test
+              fi
               target/apple_render_sleep_test
             ) > "$AN_LOGS/apple-render-sleep.log" 2>&1 &
             PID_SLEEP=$!
@@ -440,6 +482,7 @@ jobs:
               INVAR_CLI_TEST_WEB_CHECK_JSON="$CI_JSON_DIR/web_check.json" \
               INVAR_CLI_TEST_LG_WASM="$CI_JSON_DIR/lg_web.wasm" \
               INVAR_CLI_WAIT_NATIVE_CAS_FILE="$CI_JSON_DIR/native_cas.ready" \
+              INVAR_CLI_TEST_TMP_DIR="${{ runner.temp }}/invar-cli-e2e" \
                 bash scripts/test-invar-cli.sh
             ) > "${{ runner.temp }}/ci-logs/cli-e2e.log" 2>&1 &
             PID_CLI=$!; track_pid "$PID_CLI"
@@ -491,6 +534,19 @@ jobs:
           fi
           exit "$FAIL"
 
+      - name: Save native host cache (iOS archive + Apple native test binaries)
+        if: ${{ success() && steps.native-host-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            target/ios-host/libinvar_host_ios.a
+            target/apple_grab_nav_test
+            target/apple_text_test
+            target/raw_premul_test
+            target/ios_ime_test
+            target/apple_render_sleep_test
+          key: ${{ steps.pion-env.outputs.native_host_key }}
+
       - name: Save pion CAS cache
         if: ${{ !startsWith(steps.cas-cache.outputs.cache-matched-key, format('{0}-full-', steps.pion-env.outputs.cas_base)) }}
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
@@ -518,9 +574,12 @@ jobs:
         if: always()
         run: |
           ELAPSED=$(( $(date +%s) - JOB_START_EPOCH ))
-          echo "Job macos-arm64 duration: ${ELAPSED}s"
+          echo "Job macos-arm64 duration: ${ELAPSED}s (script elapsed; runner setup/post adds ~5-8s)"
           if [ "$ELAPSED" -gt 60 ]; then
-            echo "::warning title=CI duration > 60s::macos-arm64 took ${ELAPSED}s (target <= 60s, hard timeout 180s)"
+            echo "::warning title=CI duration > 60s::macos-arm64 took ${ELAPSED}s (target <= 60s, hard timeout 180s; excl. ~5-8s setup/post)"
+          fi
+          if [ "$ELAPSED" -ge 165 ]; then
+            echo "::warning title=CI near 180s hard timeout::macos-arm64 script elapsed ${ELAPSED}s (with ~5-8s setup/post, near 180s cap)"
           fi
 
   linux-x86_64:
@@ -762,6 +821,7 @@ jobs:
         id: pion-env
         env:
           CAS_HASH: ${{ hashFiles('pion.toml', 'packages/**/pion.toml', 'examples/**/pion.toml', 'packages/**/*.c', 'packages/**/*.m', 'packages/**/*.h', 'packages/**/*.pion', 'examples/**/*.pion') }}
+          NATIVE_HASH: ${{ hashFiles('packages/host/native/**', 'packages/host/compat/**', 'packages/host/tests/**', 'packages/hostapi/native/**', 'scripts/check-linux-host.sh') }}
         run: |
           if [ -d "$GITHUB_WORKSPACE/.pion/release" ]; then
             SEARCH_ROOT="$GITHUB_WORKSPACE/.pion/release"
@@ -790,10 +850,24 @@ jobs:
           CC_FP=$(cc --version 2>&1 | head -n 1 | tr -cs 'A-Za-z0-9._' '-' | cut -c1-36)
           echo "env_fp=${ImageOS:-linux}-${CC_FP}" >> "$GITHUB_OUTPUT"
           echo "pion_id=${PION_ID}" >> "$GITHUB_OUTPUT"
+          # check-linux-host.sh --reuse-archive also verifies pkg-config --modversion via cache-meta.txt.
+          echo "native_host_key=native-host-v1-linux-x86_64-${ImageOS:-linux}-${CC_FP}-${NATIVE_HASH}" >> "$GITHUB_OUTPUT"
           # Saved CAS keys end in the run, so a save the timeout cuts off can never hold a key a later run needs.
           CAS_PREFIX="pion-cas-v5-linux-x86_64-${ImageOS:-linux}-${CC_FP}-${PION_ID}"
           echo "cas_prefix=${CAS_PREFIX}" >> "$GITHUB_OUTPUT"
           echo "cas_base=${CAS_PREFIX}-${CAS_HASH}" >> "$GITHUB_OUTPUT"
+
+      - name: Restore native host cache (Linux archive + native C test binaries)
+        id: native-host-cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            target/linux-host/libinvar_host_linux.a
+            target/linux-host/cache-meta.txt
+            target/linux-host/groups_test
+            target/linux-host/raw_premul_test
+            target/linux-host/gles_render_test
+          key: ${{ steps.pion-env.outputs.native_host_key }}
 
       - name: Restore pion CAS cache
         id: cas-cache
@@ -971,7 +1045,12 @@ jobs:
             (
               set -euo pipefail
               SECONDS=0; trap 'echo "linux-host ${SECONDS}s rc=$?" >> "$RUNNER_TEMP/timings.txt"' EXIT
-              INVAR_LINUX_CC_JOBS=2 nice -n 10 bash scripts/check-linux-host.sh --skip-workspace-pion-tests
+              LINUX_HOST_ARGS=(--skip-workspace-pion-tests)
+              if [ "${{ steps.native-host-cache.outputs.cache-hit }}" = "true" ]; then
+                LINUX_HOST_ARGS+=(--reuse-archive)
+              fi
+              INVAR_LINUX_CC_JOBS=2 INVAR_CLI_WAIT_NATIVE_CAS_FILE="$CI_JSON_DIR/native_cas.ready" \
+                nice -n 10 bash scripts/check-linux-host.sh "${LINUX_HOST_ARGS[@]}"
             ) > "${{ runner.temp }}/ci-logs/linux-host.log" 2>&1 &
             PID_HOST=$!; track_pid "$PID_HOST"
           else
@@ -1022,6 +1101,7 @@ jobs:
               INVAR_CLI_TEST_WEB_CHECK_JSON="$CI_JSON_DIR/web_check.json" \
               INVAR_CLI_TEST_LG_WASM="$CI_JSON_DIR/lg_web.wasm" \
               INVAR_CLI_WAIT_NATIVE_CAS_FILE="$CI_JSON_DIR/native_cas.ready" \
+              INVAR_CLI_TEST_TMP_DIR="${{ runner.temp }}/invar-cli-e2e" \
                 bash scripts/test-invar-cli.sh
             ) > "${{ runner.temp }}/ci-logs/cli-e2e.log" 2>&1 &
             PID_CLI=$!; track_pid "$PID_CLI"
@@ -1097,6 +1177,18 @@ jobs:
           path: /tmp/apt-debs
           key: linux-apt-debs-v2-${{ steps.job-meta.outputs.os_fp }}-gtk4-soup3-epoxy-mesa-ffmpeg
 
+      - name: Save native host cache (Linux archive + native C test binaries)
+        if: ${{ success() && steps.native-host-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            target/linux-host/libinvar_host_linux.a
+            target/linux-host/cache-meta.txt
+            target/linux-host/groups_test
+            target/linux-host/raw_premul_test
+            target/linux-host/gles_render_test
+          key: ${{ steps.pion-env.outputs.native_host_key }}
+
       - name: Save pion CAS cache
         if: ${{ !startsWith(steps.cas-cache.outputs.cache-matched-key, format('{0}-full-', steps.pion-env.outputs.cas_base)) }}
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
@@ -1124,7 +1216,10 @@ jobs:
         if: always()
         run: |
           ELAPSED=$(( $(date +%s) - JOB_START_EPOCH ))
-          echo "Job linux-x86_64 duration: ${ELAPSED}s"
+          echo "Job linux-x86_64 duration: ${ELAPSED}s (script elapsed; runner setup/post adds ~5-8s)"
           if [ "$ELAPSED" -gt 60 ]; then
-            echo "::warning title=CI duration > 60s::linux-x86_64 took ${ELAPSED}s (target <= 60s, hard timeout 180s)"
+            echo "::warning title=CI duration > 60s::linux-x86_64 took ${ELAPSED}s (target <= 60s, hard timeout 180s; excl. ~5-8s setup/post)"
+          fi
+          if [ "$ELAPSED" -ge 165 ]; then
+            echo "::warning title=CI near 180s hard timeout::linux-x86_64 script elapsed ${ELAPSED}s (with ~5-8s setup/post, near 180s cap)"
           fi
