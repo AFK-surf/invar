@@ -673,3 +673,69 @@ test "pill_group morph_glass signal replacement refreshes rendered glass without
   check(abs_f(restored_blur - base_blur) < 0.01, "clearing morph_glass restores baseline glass blur")
   set_dark(None)
 }
+
+test "liquid_toggle_node mouse press and tap lift lens when !no_lens(), while finger_only_lens and Space keep 0 glass" {
+  // 1. Mouse press/hold and mouse tap lift the liquid glass lens (default finger_only_lens=false) and settle back to 0 glass.
+  let on = signals::signal(false)
+  let dd = DampedDrag::new(0.0, lo=0.0, hi=1.0, held_scale=1.35)
+  let t = glass_test_case(false, false, fn(page : view::View) {
+    let _ = liquid_toggle_node(page, fn() { on.get() }, fn(v : Bool) { on.set(v) }, fn() { "Mouse Lens" }, drag=dd)
+  })
+  t.run_for(glass_test_settle_ms)
+  check_eq_i(t.drawn_glass().length(), 0, "resting switch emits 0 glass")
+  let sw_rect = t.get(view::Role::Switch, label="Mouse Lens").rect
+  let cx = sw_rect.0 + sw_rect.2 / 2.0
+  let cy = sw_rect.1 + sw_rect.3 / 2.0
+
+  // Mouse press-and-hold immediately lifts the lens without requiring Finger pointing or drag past slop.
+  t.press_at(cx, cy)
+  check_eq_b(dd.pressing(), true, "mouse press on switch must set dd.pressing() when !no_lens()")
+  t.run_for(glass_test_hold_ms)
+  check(t.drawn_glass().length() > 0, "mouse hold on switch must draw liquid glass lens")
+  t.release(cx, cy)
+  t.run_for(glass_test_settle_ms)
+  check_eq_b(on.untracked(), true, "mouse click toggled switch on")
+  check_eq_i(t.drawn_glass().length(), 0, "switch lens must return to 0 glass after settling")
+
+  // Mouse tap lifts the lens as it goes and drops back to 0 once settled.
+  t.tap(cx, cy)
+  check_eq_b(on.untracked(), false, "mouse tap toggled switch off")
+  let mut lensed = false
+  for _ in 0..<12 {
+    t.run_for(16.6666666667)
+    lensed = lensed || t.drawn_glass().length() > 0
+  }
+  check_eq_b(lensed, true, "mouse tap on switch lifts lens during transition")
+  t.run_for(glass_test_settle_ms)
+  check_eq_i(t.drawn_glass().length(), 0, "mouse tap lens is gone once switch rests")
+
+  // Keyboard activation (Tab + Space) toggles with 0 glass.
+  t.key(ui::key_tab)
+  t.key(ui::key_space)
+  check_eq_b(on.untracked(), true, "Space toggled switch on")
+  for _ in 0..<12 {
+    t.run_for(16.6666666667)
+    check_eq_i(t.drawn_glass().length(), 0, "Space activation on switch must keep 0 glass")
+  }
+  t.run_for(glass_test_settle_ms)
+  t.dispose()
+
+  // 2. finger_only_lens=true suppresses mouse press/tap lens.
+  let on2 = signals::signal(false)
+  let dd2 = DampedDrag::new(0.0, lo=0.0, hi=1.0, held_scale=1.35)
+  let t2 = glass_test_case(false, false, fn(page : view::View) {
+    let _ = liquid_toggle_node(page, fn() { on2.get() }, fn(v : Bool) { on2.set(v) }, fn() { "Finger Only" }, finger_only_lens=true, drag=dd2)
+  })
+  t2.run_for(glass_test_settle_ms)
+  let r2 = t2.get(view::Role::Switch, label="Finger Only").rect
+  t2.press_at(r2.0 + r2.2 / 2.0, r2.1 + r2.3 / 2.0)
+  check_eq_b(dd2.pressing(), false, "finger_only_lens=true must not lift lens on mouse press")
+  t2.run_for(glass_test_hold_ms)
+  check_eq_i(t2.drawn_glass().length(), 0, "finger_only_lens=true mouse hold emits 0 glass")
+  t2.release(r2.0 + r2.2 / 2.0, r2.1 + r2.3 / 2.0)
+  t2.run_for(glass_test_settle_ms)
+  check_eq_b(on2.untracked(), true, "finger_only_lens=true mouse click still toggles")
+  check_eq_i(t2.drawn_glass().length(), 0, "finger_only_lens=true settles with 0 glass")
+  t2.dispose()
+  set_dark(None)
+}
