@@ -365,17 +365,17 @@ test "film_picture_auto_creates_parent_dir_and_enforces_drive_and_craft_gates" {
   let _ = remove_file(bad_target_path)
   debug_assert(!bad_target, "picture must fail when drive tap target is not found")
 
-  let bad_press_path = "/tmp/invar_film_bad_press_\{process_id()}.png"
-  let bad_press = picture(
+  let bad_exact_path = "/tmp/invar_film_bad_exact_\{process_id()}.png"
+  let bad_exact = picture(
     fn(_r : view::View) -> Unit { () },
-    path=bad_press_path,
+    path=bad_exact_path,
     w=100.0,
     h=60.0,
     scale=1.0,
-    script="press Nonexistent Button",
+    script="tap =Nonexistent Button",
   )
-  let _ = remove_file(bad_press_path)
-  debug_assert(!bad_press, "picture must fail when drive press target is not found")
+  let _ = remove_file(bad_exact_path)
+  debug_assert(!bad_exact, "picture must fail when exact drive tap target is not found")
 
   // 3. corners_held gate actually runs (catches oversized inner radius > outer radius - padding) and can be opted out.
   let bad_corner_tree = fn(root : view::View) -> Unit {

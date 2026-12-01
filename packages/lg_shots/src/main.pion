@@ -89,9 +89,9 @@ let merge_script : String =
 "wait 650\n" +
 "drag 260 118 -14 0 350\n" +
 "wait 750\n" +
-"tap Split\n" +
+"tap =Split\n" +
 "wait 850\n" +
-"tap Merge\n" +
+"tap =Merge\n" +
 "wait 850"
 
 let stage_merge_script : String =
@@ -1957,7 +1957,7 @@ fn main() -> Int {
         script=merge_script,
         out=out,
         w=560.0,
-        h=360.0,
+        h=560.0,
         scale=2.0,
         dark=dark,
         fps=60,

@@ -289,6 +289,8 @@ fn has_live_stream_instance(inst : FixedArray[Double], count : Int) -> Bool {
 fn offscreen_native_host(prev : hostapi::Host) -> hostapi::Host {
   let h = host::native_host()
   h.system_dark = prev.system_dark
+  h.exit = prev.exit
+  h.log = prev.log
   h
 }
 
@@ -378,42 +380,31 @@ pub fn picture(
     return false
   }
   let t = native_tester(tree, w, h, scale, theme, transitions_only, platform, dark, window_corner)
-  t.set_period_ms(1000.0 / fps.to_double())
-  let frame_idx = ui::ref_new(0)
-  let noop_cb = fn(_k : Int) -> Bool { true }
+  t.set_frame_period(1000.0 / fps.to_double())
   let mut ok_drive = true
   if prepare != "" {
-    match run_drive_script_ex(t, prepare, max, noop_cb, frame_idx) {
-      DriveEnd::Done => ()
-      DriveEnd::Stopped => ()
-      DriveEnd::Failed(msg) => {
-        say(msg)
-        ok_drive = false
-      }
+    let logs = t.drive(prepare, max=max)
+    if !drive_passed(logs) {
+      log_drive_failures(logs)
+      say("picture: preparation did not pass")
+      ok_drive = false
     }
   }
   if ok_drive && script != "" {
     match frame {
       Some(target_k) => {
-        let script_idx = ui::ref_new(0)
-        let stop_at = fn(k : Int) -> Bool { k < target_k }
-        match run_drive_script_ex(t, script, target_k + 1, stop_at, script_idx) {
-          DriveEnd::Done => ()
-          DriveEnd::Stopped => ()
-          DriveEnd::Failed(msg) => {
-            say(msg)
-            ok_drive = false
-          }
+        let (ok_f, logs) = t.film_frame(script, target_k, max=max)
+        if !ok_f {
+          log_drive_failures(logs)
+          say("picture: film_frame(\{target_k}) did not pass")
+          ok_drive = false
         }
       }
       None => {
-        match run_drive_script_ex(t, script, max, noop_cb, frame_idx) {
-          DriveEnd::Done => ()
-          DriveEnd::Stopped => ()
-          DriveEnd::Failed(msg) => {
-            say(msg)
-            ok_drive = false
-          }
+        let logs = t.drive(script, max=max)
+        if !drive_passed(logs) {
+          log_drive_failures(logs)
+          ok_drive = false
         }
       }
     }
@@ -600,10 +591,12 @@ pub fn film(
     return false
   }
   let t = native_tester(tree, w, h, scale, theme, transitions_only, platform, dark, window_corner)
-  t.set_period_ms(1000.0 / fps.to_double())
-  let prep_idx = ui::ref_new(0)
+  t.set_frame_period(1000.0 / fps.to_double())
   if prepare != "" {
-    if !run_drive_script(t, prepare, max, fn(_k : Int) -> Bool { true }, prep_idx) {
+    let setup = t.drive(prepare, max=max)
+    if !drive_passed(setup) {
+      log_drive_failures(setup)
+      say("film: preparation did not pass")
       dispose_keeping_atlas(t, scale)
       return false
     }
@@ -620,15 +613,12 @@ pub fn film(
   let last_g = ui::ref_new(-1.0)
   let last_b = ui::ref_new(-1.0)
   let last_light_angle = ui::ref_new(0.0)
-  let emit_frame = fn(k : Int) -> Bool {
+  let draw_frame = fn(t : ui::Tester) -> Bool {
     let (r, g, b) = clear_rgb_from_theme(dark)
+    let scene = t.scene()
+    let (inst, count) = prepare_metal_instances(scene)
     let prev_h = hostapi::host()
     hostapi::set_host(offscreen_native_host(prev_h))
-    let scene = match ui::view_tree() {
-      Some(tr) => ui::encode_tree_scene(tr, w, h, scale, t.time())
-      None => t.scene()
-    }
-    let (inst, count) = prepare_metal_instances(scene)
     let light_angle = ui::glass_light_angle()
     let same = has_drawn.v &&
       !has_live_stream_instance(inst, count) &&
@@ -654,22 +644,29 @@ pub fn film(
       drawn
     }
     hostapi::set_host(prev_h)
-    if !ok_draw {
-      return false
-    }
-    if !film_put_frame(k) {
-      return false
-    }
-    written.v = k + 1
-    true
+    ok_draw
   }
-  // Frame 0
-  let ok0 = emit_frame(0)
-  let frame_idx = ui::ref_new(1)
-  let ok_run = if ok0 {
-    run_drive_script(t, script, max, emit_frame, frame_idx)
-  } else {
-    false
+  let put_frame = fn(k : Int) -> Bool {
+    if film_put_frame(k) {
+      written.v = k + 1
+      true
+    } else {
+      false
+    }
+  }
+  let run = t.film(script, fps=fps.to_double(), max=max, draw=draw_frame, put=put_frame)
+  let ok_run = match run.failure {
+    Some(_) => {
+      log_drive_failures(run.logs)
+      false
+    }
+    None =>
+      if drive_passed(run.logs) {
+        true
+      } else {
+        log_drive_failures(run.logs)
+        false
+      }
   }
   let ok_corners = if ok_run && corners_held {
     let cf = t.corner_faults()
