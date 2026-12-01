@@ -242,7 +242,8 @@ test "pop_to_root_replace_rapid_ops_and_reduced_motion" {
   debug_assert(ctrl.depth() == 1 && !ctrl.can_pop(), "depth is 1 after pop_to_root")
   t.run_shown(1200.0)
   debug_assert(has_word(t, "Root") && !has_word(t, "Page4Replaced"), "Root restored and no dangling nodes")
-  debug_assert(!ctrl.pop(), "pop at root returns false")
+  let popped_at_root = ctrl.pop()
+  debug_assert(!popped_at_root, "pop at root returns false")
 
   // reduced_motion instant cut
   ui::set_reduced_motion(Some(true))

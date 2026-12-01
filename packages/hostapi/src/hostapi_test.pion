@@ -188,8 +188,10 @@ test "system_said JSON decoding and NavBar JSON serialization + dedup" {
     bare: false,
     title: "App",
   }
-  debug_assert(nav_bar(bar), "first nav_bar returns true")
-  debug_assert(nav_bar(bar), "second identical nav_bar deduped")
+  let nb1 = nav_bar(bar)
+  let nb2 = nav_bar(bar)
+  debug_assert(nb1, "first nav_bar returns true")
+  debug_assert(nb2, "second identical nav_bar deduped")
   debug_assert(sent.length() == 1, "nv_bar called once due to dedup")
   let parsed = json_parse(sent[0])
   debug_assert(parsed.is_some(), "serialized NavBar is valid JSON")
