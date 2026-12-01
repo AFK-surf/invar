@@ -191,3 +191,53 @@ test "wave4c_parity 7: Tester::words_over_now inside each_frame does not recurse
   debug_assert(calls.v == 1, "words_over_now inside each_frame must run once without recursion, got \{calls.v}")
   t.dispose()
 }
+
+test "wave4c_parity 9: answered_from_outside does not mark View::comes as answered initial data" {
+  let shown = signals::signal(false)
+  let in_answering = ref_new(true)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.show(fn() { shown.get() }, fn(banner : view::View) {
+        let _ = banner
+          .width(view::Live::Is(Some(200.0)))
+          .height(view::Live::Is(Some(40.0)))
+          .words(view::Live::Is("Notice"), look=view::words_plain)
+      })
+      let _ = root.box(fn(below : view::View) {
+        let _ = below
+          .width(view::Live::Is(Some(200.0)))
+          .height(view::Live::Is(Some(40.0)))
+          .words(view::Live::Is("Below"), look=view::words_plain)
+      })
+    },
+    w=320.0,
+    h=160.0,
+    platform=0,
+    transitions_only=false,
+  )
+  t.frame()
+  answered_from_outside(fn() {
+    in_answering.v = view::answering_now()
+    shown.set(true)
+  })
+  t.frame()
+  // Entry height animation (View::comes) must not have been skipped as initial-data answering:
+  // Below starts sliding down smoothly (y < 39) rather than snapping instantly to y == 40.
+  let mut below_y = -1.0
+  for d in t.drawn() {
+    if d.words == "Below" {
+      below_y = d.y
+    }
+  }
+  debug_assert(below_y >= 0.0 && below_y < 39.0, "View::comes must animate smoothly instead of snapping Below to y=40, got y=\{below_y}")
+  debug_assert(!in_answering.v, "answered_from_outside must not set view::answering_now()")
+  t.frame(ms=500.0)
+  let mut settled_y = -1.0
+  for d in t.drawn() {
+    if d.words == "Below" {
+      settled_y = d.y
+    }
+  }
+  debug_assert(settled_y > 39.0 && settled_y < 41.0, "View::comes must settle Below to y=40, got y=\{settled_y}")
+  t.dispose()
+}
