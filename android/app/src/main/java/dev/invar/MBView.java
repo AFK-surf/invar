@@ -1427,6 +1427,10 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
 
     @Override
     public boolean onKeyDown(int code, KeyEvent e) {
+        if (code == KeyEvent.KEYCODE_SPACE && !Host.imeSession.mainActive) {
+            if (e.getRepeatCount() == 0) tellSpace(true);
+            return true;
+        }
         if (Host.imeSession.mainCatching && Host.imeSession.mainActive && catchKey(e)) return true;
         if (code == KeyEvent.KEYCODE_PASTE || (code == KeyEvent.KEYCODE_V && e.isCtrlPressed())) {
             if (Host.imeSession.mainActive) paste();
@@ -1467,6 +1471,29 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
             return true;
         }
         return super.onKeyDown(code, e);
+    }
+
+    @Override
+    public boolean onKeyUp(int code, KeyEvent e) {
+        if (code == KeyEvent.KEYCODE_SPACE) {
+            tellSpace(false);
+            if (!Host.imeSession.mainActive) return true;
+        }
+        return super.onKeyUp(code, e);
+    }
+
+    @Override
+    protected void onFocusChanged(boolean focused, int direction, android.graphics.Rect previous) {
+        super.onFocusChanged(focused, direction, previous);
+        if (!focused) tellSpace(false);
+    }
+
+    private void tellSpace(boolean held) {
+        final int vgen = viewGen;
+        if (vgen == 0) return;
+        toApp(() -> {
+            if (Host.activeViewGen == vgen) Native.outside(Native.OUTSIDE_SPACE, 0, held ? 1 : 0);
+        });
     }
 
     /** A letter or digit with Ctrl or Meta held (a hardware keyboard's shortcut, which types no character): Ctrl+A, C

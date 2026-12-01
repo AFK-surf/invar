@@ -233,6 +233,7 @@ static void window_modifiers(int wid, BOOL active) {
              ((m & NSEventModifierFlagOption) ? 4 : 0) | ((m & NSEventModifierFlagCommand) ? 8 : 0);
   int back = win_active;
   win_use(wid);
+  if (!active) mb_host_outside(MB_OUTSIDE_SPACE, 0, 0);
   app_cb.key(0, mods);
   win_use(back);
 }
@@ -1038,6 +1039,9 @@ static NSCursor *cursor_of(int kind) {
 
 - (void)keyDown:(NSEvent *)e {
   clear_stale_sleep_if_active(self.window);
+  if (e.keyCode == 49 && !e.isARepeat && !self.imeActive) {
+    IN_EVENT_WINDOW(mb_host_outside(MB_OUTSIDE_SPACE, 0, 1));
+  }
   // a key catcher's focus (apple_device.h): its keys (a composition under way keeps them)
   if (key_catching && self.imeActive && self.markedLen == 0 && catch_key_down(e)) return;
   NSEventModifierFlags m = e.modifierFlags;
@@ -1453,6 +1457,19 @@ static BOOL frame_buttons_centred(id self, SEL s) {
 @interface MBWindow : NSWindow
 @end
 @implementation MBWindow
+- (void)sendEvent:(NSEvent *)event {
+  // Release even if focus moved from the canvas to another responder while held.
+  if (event.type == NSEventTypeKeyUp && event.keyCode == 49) {
+    MBWinSlot *slot = slot_of_window(self);
+    if (slot) {
+      int back = win_active;
+      win_use(slot.wid);
+      mb_host_outside(MB_OUTSIDE_SPACE, 0, 0);
+      win_use(back);
+    }
+  }
+  [super sendEvent:event];
+}
 - (BOOL)canBecomeKeyWindow { return self.styleMask == NSWindowStyleMaskBorderless || [super canBecomeKeyWindow]; }
 // A scripted run's window keeps the size it was given (MBUI_WIN) on a screen shorter than it (a virtual machine's):
 // AppKit would shrink it to the screen, and the run's page would not be the one its test replays (a 390×844 phone's).

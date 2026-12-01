@@ -1120,10 +1120,34 @@ static void say_activity(NSUserActivity *a) {
 
 static void tell_state(void);
 
+// Observe hardware Space in the window even when the canvas has no text responder.
+@interface MBInputWindow : UIWindow
+@end
+@implementation MBInputWindow
+- (void)sendEvent:(UIEvent *)event {
+  if (event.type == UIEventTypePresses) {
+    for (UIPress *press in ((UIPressesEvent *)event).allPresses) {
+      if (!press.key || press.key.keyCode != UIKeyboardHIDUsageKeyboardSpacebar) continue;
+      if (press.phase == UIPressPhaseBegan && !the_view.imeActive) {
+        mb_host_outside(MB_OUTSIDE_SPACE, 0, 1);
+      } else if (press.phase == UIPressPhaseEnded || press.phase == UIPressPhaseCancelled) {
+        mb_host_outside(MB_OUTSIDE_SPACE, 0, 0);
+      }
+    }
+  }
+  [super sendEvent:event];
+}
+
+- (void)resignKeyWindow {
+  mb_host_outside(MB_OUTSIDE_SPACE, 0, 0);
+  [super resignKeyWindow];
+}
+@end
+
 @implementation MBSceneDelegate
 - (void)scene:(UIScene *)scene willConnectToSession:(UISceneSession *)session options:(UISceneConnectionOptions *)opts {
   if (![scene isKindOfClass:UIWindowScene.class]) return;
-  self.window = [[UIWindow alloc] initWithWindowScene:(UIWindowScene *)scene];
+  self.window = [[MBInputWindow alloc] initWithWindowScene:(UIWindowScene *)scene];
   // (the scene's traits: the controller made next is in no window yet as its view is loaded; round its view as it is
   // laid out, the same ground)
   start_dark = initial_dark(((UIWindowScene *)scene).traitCollection);

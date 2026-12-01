@@ -432,6 +432,7 @@
   // its kinds, named as src/ui/hostcall.mbt's outside_* (this host has no picker, gallery, marks or update; a frame
   // grab asked of a video fails at once, told so)
   const OUTSIDE_IMAGE = 1, OUTSIDE_VIEW = 2, OUTSIDE_GRAB = 6, OUTSIDE_CLIP = 9, OUTSIDE_POSTED = 11, OUTSIDE_STOOD = 13;
+  const OUTSIDE_SPACE = 18; // Hardware Space, state 1 down or 0 released.
   let outside = null, awaiting = 0, why = '';
   const told = new Set();
   H.setOutside = (f) => { outside = f; return true; };
@@ -7828,7 +7829,16 @@
     const modifierKey = (e) => { if (modifiers.has(e.key)) tellModifiers(modsOf(e), true); };
     on(win, 'keydown', modifierKey, true);
     on(win, 'keyup', modifierKey, true);
-    on(win, 'blur', () => tellModifiers(0, true));
+    const tellSpace = (held) => outside?.(OUTSIDE_SPACE, 0, held ? 1 : 0);
+    const resetKeys = () => {
+      tellSpace(false);
+      tellModifiers(0, true);
+    };
+    on(win, 'keyup', (e) => {
+      if (e.code === 'Space') tellSpace(false);
+    }, true);
+    on(win, 'blur', resetKeys);
+    on(doc, 'visibilitychange', () => { if (doc.hidden) resetKeys(); });
     const command = (e) => keysCmd() === 8 ? e.metaKey : e.ctrlKey;
     const browserKey = (e, c) => command(e) && ((browsers.has(c) && !(c === 'l' && e.shiftKey)) ||
       (!e.altKey && !(e.ctrlKey && e.metaKey) && ['+', '=', '-', '0'].includes(c)));
@@ -7884,6 +7894,7 @@
       const c = e.key.length === 1 ? e.key.toLowerCase() : '';
       if (!c) return;
       if (browserKey(e, c)) return;
+      if (e.code === 'Space' && !e.repeat) tellSpace(true);
       // select all, copy (the words picked with the pointer), cut: the editor's codes
       const own = command(e) ? { a: 12, c: 13, x: 14 }[c] : undefined;
       cb.key(own ?? 1000 + c.charCodeAt(0), mods);

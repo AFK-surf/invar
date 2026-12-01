@@ -2995,7 +2995,11 @@ fn app_state_is(s : Int) -> Unit {
 ///|
 fn on_app_state(s : Int) -> Unit {
   // (one event, at its own moment: view_host.pion)
-  view_event(fn() { on_app_state_now(s) }, what="app-state")
+  view_event(fn() {
+    // Mobile hosts report window focus through app state.
+    if (s & 2) == 0 { g().space_held.set(false) }
+    on_app_state_now(s)
+  }, what="app-state")
 }
 
 ///|

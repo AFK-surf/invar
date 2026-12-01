@@ -1,0 +1,47 @@
+import "view"
+
+test "Space hold updates a binding until key-up or focus loss" {
+  let t = Tester::tree(fn(root : view::View) {
+    let _ = root.words(view::Live::By(fn() {
+      if space_held() { "Pan" } else { "Select" }
+    }))
+  })
+  if t.find("Select") is None { panic("Space starts released") }
+
+  t.space_down()
+  if t.find("Pan") is None { panic("down selects pan") }
+  t.space_up()
+  if t.find("Select") is None { panic("up restores select") }
+
+  t.space_down()
+  if t.find("Pan") is None { panic("a new press selects pan") }
+  t.app_state(true, false)
+  if t.find("Select") is None { panic("loss of focus restores select") }
+
+  t.app_state(true, true)
+  t.space_up()
+  if t.find("Select") is None { panic("a late keyup after refocus stays released") }
+  t.space_down()
+  if t.find("Pan") is None { panic("a fresh press after refocus selects pan") }
+  t.dispose()
+}
+
+test "Space hold belongs to the window that received the press" {
+  let t = Tester::tree(fn(_ : view::View) { () }, windows_beside=true)
+  set_window_tree(fn(_, _) { fn(_ : view::View) { () } })
+  let wid = window_open_here("preview")
+  if wid <= 0 { panic("secondary window opened") }
+  t.draw()
+
+  t.in_window(wid, fn() {
+    t.space_down()
+    if !space_held() { panic("secondary window sees its press") }
+  })
+  if space_held() { panic("primary window stays released") }
+  t.in_window(wid, fn() {
+    if !space_held() { panic("secondary window keeps its state across window switches") }
+    t.space_up()
+    if space_held() { panic("secondary window sees its release") }
+  })
+  t.dispose()
+}
