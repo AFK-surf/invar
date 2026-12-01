@@ -930,10 +930,11 @@ def cmd_check(args):
     do_fmt = bool(args.fmt) and not bool(args.no_fmt)
     req_jobs = int(getattr(args, "jobs", 0) or 0)
     jobs = _default_jobs(req_jobs)
-    # Default `pionc check` to `--jobs 1` unless caller explicitly passed `-j/--jobs`
-    # (see AFK-surf/pion#259): on deep-DAG workspaces with large `.pionstub` files,
-    # per-worker thread-local stub caches re-parse transitive stubs across workers.
-    check_jobs = req_jobs if req_jobs > 0 else 1
+    # Only pass `--jobs` to `pionc check` when caller explicitly requested `-j/--jobs`
+    # (or `--jobs 1` inside an outer multi-package worker pool to avoid oversubscription).
+    # Otherwise let `pionc check`'s built-in `auto` DAG-width heuristic decide (fixed in
+    # AFK-surf/pion#260 / cb4a291265).
+    check_jobs = req_jobs if req_jobs > 0 else 0
 
     ws_members = None if args.pkg else _parse_workspace_members()
     pkg_real_map = {spec: os.path.realpath(resolve_pkg_dir(spec)) for spec in pkgs}
@@ -963,7 +964,7 @@ def cmd_check(args):
             precomputed_fmt = fmt_results
 
         ws_cmd = [pionc["path"], "check", "--json"]
-        if pionc.get("supports_check_jobs"):
+        if check_jobs > 0 and pionc.get("supports_check_jobs"):
             ws_cmd += ["--jobs", str(check_jobs)]
         ws_cmd.append(INVAR_ROOT)
         rc, out, err, _chk_ms = run_cmd(ws_cmd, cwd=INVAR_ROOT, env=env)
@@ -1065,7 +1066,7 @@ def cmd_check(args):
                     err_msg = fmt_err
 
             pkg_cmd = [pionc["path"], "check"]
-            if pionc.get("supports_check_jobs"):
+            if inner_check_jobs > 0 and pionc.get("supports_check_jobs"):
                 pkg_cmd += ["--jobs", str(inner_check_jobs)]
             pkg_cmd.append(pdir)
             rc, out, err, _ = run_cmd(pkg_cmd, cwd=INVAR_ROOT, env=env)
