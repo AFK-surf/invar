@@ -1056,13 +1056,32 @@ fn has_digit(text : String) -> Bool {
 }
 
 ///|
+/// The first scalar after a full stop, in UTF-16 units. A line break ends the context.
+/// A combining mark that joins the stop must stay entirely in its own run.
+fn stop_context_units(text : String, start : Int) -> Int {
+  let c = cp_at(text, start)
+  if is_nl(c) {
+    return 0
+  }
+  let units = if c > 0xFFFF { 2 } else { 1 }
+  if !is_unit_char(c) {
+    let sample = "\u{3002}" + mbt_compat::str_unsafe_substring(text, start=start, end=start + units)
+    if text::next_grapheme(sample, 0) != 1 {
+      return 0
+    }
+  }
+  units
+}
+
+///|
 /// The host's clusters of `text` (h_shape), shaped as they always were; and where the face drew a mark of ambiguous
 /// width a whole em among Latin letters , shaped again a piece at a time
 /// (@text.width_runs), the narrow pieces with @hostapi.style_proportional, their clusters put together. A face whose
 /// such marks are narrow already (Inter, Segoe UI, San Francisco, the system's) is asked nothing more, and words
 /// with none of those marks, or only marks the face was seen to draw narrow so (marks_narrow), are not cut at all.
-fn shape_widths(text : String, size : Double, weight : Int, style : Int, out : FixedArray[Double], has_ambig? : Bool) -> Int {
+fn shape_widths(text : String, size : Double, weight : Int, style : Int, out : FixedArray[Double], has_ambig? : Bool, keep_stops? : Bool) -> Int {
   let has_ambig = match has_ambig { Some(__mbt_v) => __mbt_v, None => true }
+  let keep_stops = match keep_stops { Some(__mbt_v) => __mbt_v, None => false }
 
   let k = h_shape(text, size, weight, style, out)
   if !has_ambig {
@@ -1119,11 +1138,19 @@ fn shape_widths(text : String, size : Double, weight : Int, style : Int, out : F
     }
   }
   let mut k = 0
+  let text_u16_len = mbt_compat::utf16_len(text)
   for run in runs {
     let (a, b, narrow) = run
     let style = if narrow { style | hostapi::style_proportional } else { style }
-    let m = h_shape(mbt_compat::str_unsafe_substring(text, start=a, end=b), size, weight, style, part)
-    for j in 0..<m {
+    // Changing the width feature starts a shaping span, but does not end the line.
+    let extra = if keep_stops && b < text_u16_len && mbt_compat::utf16_code_unit_at(text, b - 1) == 0x3002 {
+      stop_context_units(text, b)
+    } else {
+      0
+    }
+    let m = h_shape(mbt_compat::str_unsafe_substring(text, start=a, end=b + extra), size, weight, style, part)
+    let count = if extra > 0 && m > 0 && part[(m - 1) * 4].to_int() == b - a { m - 1 } else { m }
+    for j in 0..<count {
       if k >= cap {
         break
       }
@@ -1914,6 +1941,7 @@ fn shape(text : String, size : Double, weight : Int, style? : Int, spacing? : Do
       let space_prose = (style & hostapi::style_mono) == 0 &&
         hostapi::face_of_style(style) != hostapi::face_code &&
         spaced_now() != hostapi::words_spaced_none
+      let keep_stops = space_prose && cjk_autospace_on.v
       let out_cjk : Array[Bool] = []
       let mut all_cjk = false
       let mut seg_count = 1
@@ -1921,7 +1949,7 @@ fn shape(text : String, size : Double, weight : Int, style? : Int, spacing? : Do
       let m = if mbt_compat::utf16_len(text) == 0 {
         0
       } else if cjk_slot == 0 {
-        shape_widths(text, size, weight, style, out, has_ambig=has_ambig)
+        shape_widths(text, size, weight, style, out, has_ambig=has_ambig, keep_stops=keep_stops)
       } else if !has_cjk && !has_ambig {
         // Fast path 1: pure non-CJK with no ambiguous punctuation
         shape_widths(text, size, weight, style, out, has_ambig=false)
@@ -1992,10 +2020,10 @@ fn shape(text : String, size : Double, weight : Int, style? : Int, spacing? : Do
         }
         seg_count = segs.length()
         if seg_count == 1 && !segs[0].2 {
-          shape_widths(text, size, weight, style, out, has_ambig=has_ambig)
+          shape_widths(text, size, weight, style, out, has_ambig=has_ambig, keep_stops=keep_stops)
         } else if seg_count == 1 && segs[0].2 {
           all_cjk = true
-          shape_widths(text, cjk_size, cjk_weight, cjk_style, out, has_ambig=has_ambig)
+          shape_widths(text, cjk_size, cjk_weight, cjk_style, out, has_ambig=has_ambig, keep_stops=keep_stops)
         } else {
           let cap = out.length() / 4
           let seg_buf = match text_cache.seg_buf {
@@ -2010,21 +2038,22 @@ fn shape(text : String, size : Double, weight : Int, style? : Int, spacing? : Do
           let text_u16_len = mbt_compat::utf16_len(text)
           for seg in segs {
             let (sa, sb, is_c) = seg
-            // Keep a following Latin letter as context for a full stop at a font
-            // boundary. The cache key includes that context, but the segment ends at sb.
-            let continues = is_c && sb < text_u16_len &&
-              mbt_compat::utf16_code_unit_at(text, sb - 1) == 0x3002 &&
-              spaced_narrow(mbt_compat::utf16_code_unit_at(text, sb)) &&
-              space_prose && cjk_autospace_on.v
-            let sub = mbt_compat::str_unsafe_substring(text, start=sa, end=if continues { sb + 1 } else { sb })
+            // Give the CJK face context across a font boundary; the segment ends at sb.
+            let extra = if is_c && keep_stops && sb < text_u16_len && mbt_compat::utf16_code_unit_at(text, sb - 1) == 0x3002 {
+              stop_context_units(text, sb)
+            } else {
+              0
+            }
+            let sub = mbt_compat::str_unsafe_substring(text, start=sa, end=sb + extra)
             let seg_size = if is_c { cjk_size } else { size }
             let seg_weight = if is_c { cjk_weight } else { weight }
             let seg_style = if is_c { cjk_style } else { style }
             let shape_segment = fn() -> Int {
-              let count = shape_widths(sub, seg_size, seg_weight, seg_style, seg_buf, has_ambig=has_ambig)
-              if continues && count > 0 && seg_buf[(count - 1) * 4].to_int() == sb - sa { count - 1 } else { count }
+              let count = shape_widths(sub, seg_size, seg_weight, seg_style, seg_buf, has_ambig=has_ambig, keep_stops=keep_stops)
+              if extra > 0 && count > 0 && seg_buf[(count - 1) * 4].to_int() == sb - sa { count - 1 } else { count }
             }
-            if mbt_compat::utf16_len(sub) <= 64 {
+            // Segments with appended boundary context cannot share `smap` with unstripped spans of `sub`.
+            if extra == 0 && mbt_compat::utf16_len(sub) <= 64 {
               let smap = seg_font_shapes(seg_size, seg_weight, seg_style)
               match smap.get(sub) {
                 Some(cached) => {
