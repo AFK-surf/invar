@@ -20,6 +20,8 @@ pub struct WordsPicked {
   within : view::NodeId
   strays : Int
   ends_in : view::NodeId
+  /// First selected paragraph in reading order, when it is still visible.
+  first_in : Option[view::NodeId]
   ends_at_start : Bool
   first_at : Int
   last_at : Int
@@ -34,12 +36,17 @@ pub fn WordsPicked::__mbt_debug_repr(self : WordsPicked) -> mbt_compat::MbtDebug
   for s in self.of {
     of_repr.push(mbt_compat::mbt_debug_string(s))
   }
+  let first_in_repr = match self.first_in {
+    Some(id) => mbt_compat::mbt_debug_some(id.__mbt_debug_repr())
+    Option::None => mbt_compat::mbt_debug_none()
+  }
   mbt_compat::mbt_debug_struct("WordsPicked", [
     ("text", mbt_compat::mbt_debug_string(self.text)),
     ("of", mbt_compat::mbt_debug_array(of_repr)),
     ("within", self.within.__mbt_debug_repr()),
     ("strays", mbt_compat::mbt_debug_int(self.strays)),
     ("ends_in", self.ends_in.__mbt_debug_repr()),
+    ("first_in", first_in_repr),
     ("ends_at_start", mbt_compat::mbt_debug_bool(self.ends_at_start)),
     ("first_at", mbt_compat::mbt_debug_int(self.first_at)),
     ("last_at", mbt_compat::mbt_debug_int(self.last_at)),
@@ -254,12 +261,17 @@ fn picked_now_worked() -> Option[WordsPicked] {
   }
   let from = refresh_spot(picked.from)
   let to = refresh_spot(picked.to)
+  let first_in = match picked_shown.get(spans[0].0) {
+    Some((id, _, sc)) if sc == within && picked_end_live(id, spans[0].0, within) => Some(id)
+    _ => Option::None
+  }
   Some(WordsPicked::{
     text: selected_words(),
     of: of,
     within: within,
     strays: strays,
     ends_in: ends_in,
+    first_in: first_in,
     ends_at_start: spot_cmp(from, to) > 0,
     first_at: spans[0].1.a,
     first_before: mbt_compat::str_to_owned(mbt_compat::str_clamped_view(spans[0].1.text, end=spans[0].1.a)),

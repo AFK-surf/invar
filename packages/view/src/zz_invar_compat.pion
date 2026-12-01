@@ -1036,3 +1036,126 @@ pub fn View::drawn_until(self : View, until : Double) -> Double {
   }
 }
 
+// ── Drag continuation across modal layers & local hit testing ───────────────
+
+///|
+/// Let the finger held on the opener finish its drag into this panel.
+pub fn View::continue_drag_from(self : View, opener : View) -> Unit {
+  if physical_equal(self.tree, opener.tree) && self.tree.held == Some(opener.id()) {
+    self.tree.perf_aux().drag_destination = Some(self.id())
+  }
+}
+
+///|
+fn Tree::drag_continues(self : Tree) -> Bool {
+  match self.perf_aux_opt() {
+    Some(aux) =>
+      aux.drag_destination is Some(to) &&
+      self.modal_top() is Some(layer) &&
+      self.holds(layer, to) &&
+      self.allows(to)
+    Option::None => false
+  }
+}
+
+///|
+fn Tree::clear_drag_destination(self : Tree) -> Unit {
+  match self.perf_aux_opt() {
+    Some(aux) => aux.drag_destination = Option::None
+    Option::None => ()
+  }
+}
+
+///|
+/// Whether a finger at this local position lands on the view itself.
+pub fn View::finger_target_local(self : View, x : Double, y : Double) -> Bool {
+  guard self.alive() else { return false }
+  let (wx, wy, scale) = self.tree.placed(self.at)
+  self.finger_target(wx + x * scale, wy + y * scale)
+}
+
+// ── Floating margin items aligned with pieces of other views ────────────────
+
+struct MarginItem {
+  group : NodeId
+  gap : Double
+  anchor : () -> Option[(View, (Double, Double) -> Option[(Double, Double, Double, Double)])]
+}
+
+///|
+fn Tree::has_margin_items(self : Tree) -> Bool {
+  match self.perf_aux_opt() {
+    Some(aux) => !aux.margin_items.is_empty()
+    Option::None => false
+  }
+}
+
+///|
+/// Keep the item's horizontal layout and align its top with a piece of another view.
+/// Items in the same margin follow their anchors in reading order, with at least `gap` between them.
+pub fn View::in_margin(
+  self : View,
+  group : View,
+  gap~ : Double,
+  anchor : () -> Option[(View, (Double, Double) -> Option[(Double, Double, Double, Double)])],
+) -> View {
+  guard self.alive() && group.alive() && physical_equal(self.tree, group.tree) else { return self }
+  let id = self.id()
+  self.tree.perf_aux().margin_items.set(id, MarginItem::{ group: group.id(), gap, anchor })
+  let place = fn() { self.tree.place_marked_at(self.at) }
+  self.on_leaving(place).on_back(place) |> ignore
+  self.owns(fn() {
+    match self.tree.perf_aux_opt() {
+      Some(aux) => aux.margin_items.remove(id)
+      Option::None => ()
+    }
+  })
+}
+
+///|
+/// Place the whole margin after layout and scrolling have placed its paragraphs. Each item keeps its own hit box.
+fn Tree::margins_placed(self : Tree) -> Unit {
+  guard self.perf_aux_opt() is Some(aux) else { return }
+  let groups : mbt_compat::OrderedMap[NodeId, Array[(Double, Double, View, Double)]] = mbt_compat::ordered_map_new()
+  aux.margin_items.each(fn(id, item) {
+    guard self.view_of(id) is Some(cell) && self.alive_id(item.group) && self.held_from_root(id.at) &&
+      !self.leaving_at(id.at) &&
+      !self.laid_out_nowhere(id) && self.window_place(id.at) is Some((cx, cy, cs)) && cs > 0.0 else { return }
+    let (x, y) = signals::untracked(fn() {
+      match (item.anchor)() {
+        Some((words, piece)) if physical_equal(self, words.tree) && words.live() is Some(n) &&
+          self.window_place(words.at) is Some((wx, wy, ws)) && piece(n.lw, n.lh) is Some(rect) =>
+          (wx + ws * rect.0, wy + ws * rect.1)
+        _ => (cx, cy - cs * self.nodes[id.at].look.dy)
+      }
+    })
+    let group = groups.get_or_init(item.group, fn() -> Array[(Double, Double, View, Double)] { [] })
+    group.push((y, x, cell, item.gap))
+  })
+  groups.each(fn(_, group) {
+    mbt_compat::arr_sort_by(group, fn(a, b) {
+      if a.0 != b.0 {
+        mbt_compat::double_compare(a.0, b.0)
+      } else if a.1 != b.1 {
+        mbt_compat::double_compare(a.1, b.1)
+      } else {
+        mbt_compat::int_compare(a.2.at, b.2.at)
+      }
+    })
+    let mut foot = -mbt_compat::double_inf()
+    for entry in group {
+      let (top, _, cell, gap) = entry
+      let n = self.nodes[cell.at]
+      guard self.window_place(cell.at) is Some((_, cy, scale)) && scale > 0.0 else { continue }
+      let y = dmax(top, foot + scale * gap)
+      let delta = (y - cy) / scale
+      if delta.abs() > 0.001 {
+        n.look.dy = n.look.dy + delta
+        self.place(cell.at)
+      }
+      foot = y + scale * n.lh
+    }
+  })
+}
+
+

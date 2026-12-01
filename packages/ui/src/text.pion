@@ -1911,6 +1911,9 @@ fn shape(text : String, size : Double, weight : Int, style? : Int, spacing? : Do
       let has_ambig = (flags & shape_flag_ambig) != 0
       let has_bidi = (flags & shape_flag_bidi) != 0
       let has_joining = (flags & shape_flag_joining) != 0
+      let space_prose = (style & hostapi::style_mono) == 0 &&
+        hostapi::face_of_style(style) != hostapi::face_code &&
+        spaced_now() != hostapi::words_spaced_none
       let out_cjk : Array[Bool] = []
       let mut all_cjk = false
       let mut seg_count = 1
@@ -2004,12 +2007,23 @@ fn shape(text : String, size : Double, weight : Int, style? : Int, spacing? : Do
             }
           }
           let mut k = 0
+          let text_u16_len = mbt_compat::utf16_len(text)
           for seg in segs {
             let (sa, sb, is_c) = seg
-            let sub = mbt_compat::str_unsafe_substring(text, start=sa, end=sb)
+            // Keep a following Latin letter as context for a full stop at a font
+            // boundary. The cache key includes that context, but the segment ends at sb.
+            let continues = is_c && sb < text_u16_len &&
+              mbt_compat::utf16_code_unit_at(text, sb - 1) == 0x3002 &&
+              spaced_narrow(mbt_compat::utf16_code_unit_at(text, sb)) &&
+              space_prose && cjk_autospace_on.v
+            let sub = mbt_compat::str_unsafe_substring(text, start=sa, end=if continues { sb + 1 } else { sb })
             let seg_size = if is_c { cjk_size } else { size }
             let seg_weight = if is_c { cjk_weight } else { weight }
             let seg_style = if is_c { cjk_style } else { style }
+            let shape_segment = fn() -> Int {
+              let count = shape_widths(sub, seg_size, seg_weight, seg_style, seg_buf, has_ambig=has_ambig)
+              if continues && count > 0 && seg_buf[(count - 1) * 4].to_int() == sb - sa { count - 1 } else { count }
+            }
             if mbt_compat::utf16_len(sub) <= 64 {
               let smap = seg_font_shapes(seg_size, seg_weight, seg_style)
               match smap.get(sub) {
@@ -2029,7 +2043,7 @@ fn shape(text : String, size : Double, weight : Int, style? : Int, spacing? : Do
                   }
                 }
                 Option::None => {
-                  let sm = shape_widths(sub, seg_size, seg_weight, seg_style, seg_buf, has_ambig=has_ambig)
+                  let sm = shape_segment()
                   if sm < cap {
                     if text_cache.seg_shaped > seg_shapes_most {
                       seg_shapes_thin()
@@ -2080,7 +2094,7 @@ fn shape(text : String, size : Double, weight : Int, style? : Int, spacing? : Do
                 }
               }
             } else {
-              let sm = shape_widths(sub, seg_size, seg_weight, seg_style, seg_buf, has_ambig=has_ambig)
+              let sm = shape_segment()
               for j in 0..<sm {
                 if k >= cap {
                   break
@@ -2101,10 +2115,7 @@ fn shape(text : String, size : Double, weight : Int, style? : Int, spacing? : Do
       let shift : Array[Double] = []
       let trail : Array[Double] = []
       let lead : Array[Double] = []
-      if m > 0 &&
-      (style & hostapi::style_mono) == 0 &&
-      hostapi::face_of_style(style) != hostapi::face_code &&
-      spaced_now() != hostapi::words_spaced_none {
+      if m > 0 && space_prose {
         let mode = spaced_now()
         let use_cjk_metrics = all_cjk || out_cjk.length() > 0
         words_spaced_in(text, size, out, m, mode == hostapi::words_spaced_here && cjk_autospace_on.v, shift=shift, trail=trail, lead=lead, cjk_em=if use_cjk_metrics { cjk_size } else { size }, stop_style=if use_cjk_metrics { cjk_style } else { 0 }, stop_weight=if use_cjk_metrics { cjk_weight } else { 400 })
