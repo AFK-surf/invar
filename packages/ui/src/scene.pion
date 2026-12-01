@@ -686,8 +686,7 @@ fn on_glyph_row(top : Double, base : Double, oy : Double, sc : Double) -> Double
   let tp = t.round()
   let f = t - tp
   // (half way up, as the sum was where it is on the screen: an offset is the same wherever its box is)
-  let up = fn(v : Double) { (v + 0.5).floor() }
-  (tp + (f + base * sc + 0.5 + tie_slack).floor() + up(oy * sc)) / sc
+  (tp + (f + base * sc + 0.5 + tie_slack).floor() + (oy * sc + 0.5).floor()) / sc
 }
 
 ///|

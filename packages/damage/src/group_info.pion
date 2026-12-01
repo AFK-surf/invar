@@ -100,6 +100,9 @@ fn GroupAt::add(self : GroupAt, r : Rect, into : Rect) -> Unit {
 }
 
 fn group_info(inst : FixedArray[Double], n : Int) -> GroupInfo {
+  guard n >= 0 && n * inst_size <= inst.length() else {
+    halt::saying("damage: group_set out of bounds", loc="group_info.pion:group_info")
+  }
   let own = Rect::none()
   let mut glass_here = false
   let glass : Array[GroupGlass] = []
@@ -107,13 +110,41 @@ fn group_info(inst : FixedArray[Double], n : Int) -> GroupInfo {
   let bands : Array[GroupBand] = []
   let items : Array[GroupItem] = []
   let heads : Array[GroupAt] = []
+  let mut o = 0
   for k in 0..<n {
-    let kind = kind_at(inst, k)
-    let o = k * inst_size
+    let kind = inst[o + 5].to_int()
+    if kind == 1 {
+      let ax = inst[o]
+      let ay = inst[o + 1]
+      let mut x0 = ax - reach_pad
+      let mut y0 = ay - reach_pad
+      let mut x1 = ax + inst[o + 2] + reach_pad
+      let mut y1 = ay + inst[o + 3] + reach_pad
+      if inst[o + 32] != 0.0 {
+        let px = inst[o + 33]
+        let py = inst[o + 34]
+        let dx = dmax((x0 - px).abs(), (x1 - px).abs())
+        let dy = dmax((y0 - py).abs(), (y1 - py).abs())
+        let rr = (dx * dx + dy * dy).sqrt()
+        x0 = px - rr
+        y0 = py - rr
+        x1 = px + rr
+        y1 = py + rr
+      }
+      if x1 > x0 && y1 > y0 {
+        if x0 < own.x0 { own.x0 = x0 }
+        if y0 < own.y0 { own.y0 = y0 }
+        if x1 > own.x1 { own.x1 = x1 }
+        if y1 > own.y1 { own.y1 = y1 }
+      }
+      o = o + inst_size
+      continue
+    }
     if kind == 13 {
       let h = group_at(inst, k)
       heads.push(h)
       items.push(GroupItem::{ at: k, kind, more: 0, head: Some(h) })
+      o = o + inst_size
       continue
     }
     reach(inst, k, own, cut=false)
@@ -134,6 +165,7 @@ fn group_info(inst : FixedArray[Double], n : Int) -> GroupInfo {
       reach(inst, k, r, cut=false)
       bands.push(GroupBand::{ at: k, first: inst[o + 12].to_int(), n: inst[o + 13].to_int(), reach: r })
     }
+    o = o + inst_size
   }
   GroupInfo::{ n, own, is_glass: glass_here, glass, layers, bands, items, heads }
 }

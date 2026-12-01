@@ -6,7 +6,7 @@
 // source_commit: d536ee5d02ecf50c56bc60c39e79b8e6f219ca10
 // api_map_sha256: none
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 36a04b52bfc64ac6dda3f21b7a776bb44869b39231bf83d6123b7880d7afd1ce
+// abi-sha256: 7dfd970d7e12838ffd37b443d17bbcda35fb2e1f323b6507d0e90f42fe418377
 
 import "mbt_compat"
 import "signals"
@@ -160,33 +160,50 @@ fn Tree::transitions_only_at(self : Tree, at : Int) -> Bool {
 }
 
 ///|
+// INVAR-EXT: Perf-87 index-loop transition scope check without closure allocation
+fn Tree::transition_within(self : Tree, at : Int, s : Int) -> Bool {
+  if s < 0 {
+    return true
+  }
+  let nodes = self.nodes
+  let len = nodes.length()
+  let mut i = at
+  let mut steps = 0
+  while i >= 0 && i < len && steps < 256 {
+    if i == s {
+      return true
+    }
+    let n = nodes[i]
+    if n.transitions_only {
+      return false
+    }
+    i = n.parent
+    steps = steps + 1
+  }
+  false
+}
+
+///|
 /// Whether node `at` is within a transition being told now (one said within it or a node holding it, or within none).
 fn Tree::transition_holds(self : Tree, at : Int) -> Bool {
   // (a part said to move only for a cause is its own: a transition said within a node holding it reaches no further
   // in than that part's root (a chat's list's live cause does not move its composer, a part of its own in the list's
   // foot); one said within it or in it, or within none, does)
-  let within = fn(s : Int) {
-    if s < 0 {
-      return true
-    }
-    let mut i = at
-    let mut steps = 0
-    while i >= 0 && i < self.nodes.length() && steps < 256 {
-      if i == s {
+  if transition_depth.v > 0 {
+    let scopes = transition_scopes
+    for let mut i = 0; i < scopes.length(); i = i + 1 {
+      if self.transition_within(at, scopes[i]) {
         return true
       }
-      if self.nodes[i].transitions_only {
-        return false
-      }
-      i = self.nodes[i].parent
-      steps = steps + 1
     }
-    false
   }
-  if transition_depth.v > 0 && mbt_compat::arr_iter(transition_scopes).any(within) {
-    return true
+  let held = transition_held.v
+  for let mut i = 0; i < held.length(); i = i + 1 {
+    if self.transition_within(at, held[i]) {
+      return true
+    }
   }
-  mbt_compat::arr_iter(transition_held.v).any(within)
+  false
 }
 
 ///|

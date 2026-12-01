@@ -6,7 +6,7 @@
 // source_commit: d536ee5d02ecf50c56bc60c39e79b8e6f219ca10
 // api_map_sha256: none
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 36a04b52bfc64ac6dda3f21b7a776bb44869b39231bf83d6123b7880d7afd1ce
+// abi-sha256: 7dfd970d7e12838ffd37b443d17bbcda35fb2e1f323b6507d0e90f42fe418377
 
 import "flex"
 import "halt"
@@ -16458,7 +16458,7 @@ pub fn Tree::each_drawn(self : Tree, f : (Content, Double, Double, Double) -> Un
 pub fn Tree::each_drawn_scaled(self : Tree, f : (Content, Double, Double, Double, Double) -> Unit, inputs_only? : Bool) -> Unit {
   let inputs_only = match inputs_only { Some(__mbt_v) => __mbt_v, None => false }
 
-  self.each_drawn_in_order(fn(_, c, x, y, a, s, _, _) {
+  self.each_drawn_in_order(fn(_, _, c, x, y, a, s, _, _) {
     f(c, x, y, a, s)
     false
   }, inputs_only=inputs_only)
@@ -16470,7 +16470,7 @@ pub fn Tree::each_drawn_scaled(self : Tree, f : (Content, Double, Double, Double
 /// it draws is set on the pixels before it is drawn as big as it is, about that place (as an old view's are, painted
 /// where they are laid out, then its looks).
 pub fn Tree::each_drawn_laid(self : Tree, f : (Content, Double, Double, Double, Double, Double, Double) -> Unit) -> Unit {
-  self.each_drawn_in_order(fn(_, c, x, y, a, s, ux, uy) {
+  self.each_drawn_in_order(fn(_, _, c, x, y, a, s, ux, uy) {
     f(c, x, y, a, s, ux, uy)
     false
   })
@@ -16486,15 +16486,17 @@ pub fn Tree::each_drawn_laid(self : Tree, f : (Content, Double, Double, Double, 
 pub fn Tree::each_drawn_laid_or_past(self : Tree, f : (Content, Double, Double, Double, Double, Double, Double) -> Bool, draws? : (Content) -> Bool, offsets? : (Content) -> Bool, draws_rev? : Int) -> Unit {
   let draws_rev = match draws_rev { Some(__mbt_v) => __mbt_v, None => -1 }
 
-  self.each_drawn_in_order(fn(_, c, x, y, a, s, ux, uy) { f(c, x, y, a, s, ux, uy) }, drawing?=draws, offsets?=offsets, drawing_rev=draws_rev)
+  self.each_drawn_in_order(fn(_, _, c, x, y, a, s, ux, uy) { f(c, x, y, a, s, ux, uy) }, drawing?=draws, offsets?=offsets, drawing_rev=draws_rev)
 }
 
 ///|
 /// The scene gone through as each_drawn_laid goes through it, `f` given besides each one's place in the order (Tree's
-/// `order`, what holds it there `order_holder`'s).
-fn Tree::each_drawn_in_order(self : Tree, f : (Int, Content, Double, Double, Double, Double, Double, Double) -> Bool, drawing? : (Content) -> Bool, offsets? : (Content) -> Bool, drawing_rev? : Int, inputs_only? : Bool) -> Unit {
+/// `order`, what holds it there `order_holder`'s) and optionally its `PAINT_*` bitmask (`want_flags`).
+// INVAR-EXT: Perf-87 fused PAINT_* bitmask emission in Tree::each_drawn_in_order
+fn Tree::each_drawn_in_order(self : Tree, f : (Int, Int, Content, Double, Double, Double, Double, Double, Double) -> Bool, drawing? : (Content) -> Bool, offsets? : (Content) -> Bool, drawing_rev? : Int, inputs_only? : Bool, want_flags? : Bool) -> Unit {
   let drawing_rev = match drawing_rev { Some(__mbt_v) => __mbt_v, None => -1 }
   let inputs_only = match inputs_only { Some(__mbt_v) => __mbt_v, None => false }
+  let want_flags = match want_flags { Some(__mbt_v) => __mbt_v, None => false }
 
   // (where each in the order is drawn, how opaque, how big, and where it would be were nothing grown, shrunk or drawn
   // off: kept for the next walk, one for each walk inside another's `f`; each place written
@@ -16555,6 +16557,8 @@ fn Tree::each_drawn_in_order(self : Tree, f : (Int, Content, Double, Double, Dou
   let order_end = self.order_end
   let has_stickies = !self.stickies.is_empty() || !self.section_stickies.is_empty()
   let has_reveals = !self.reveals.is_empty()
+  let paint_bits = if want_flags { self.paint_map_bits_arr() } else { empty_paint_bits }
+  let paint_bits_len = paint_bits.length()
   let mut rows_at = -1
   let mut i = 0
   while i < len {
@@ -16580,11 +16584,12 @@ fn Tree::each_drawn_in_order(self : Tree, f : (Int, Content, Double, Double, Dou
     // as that leaves it)
     // (drawn off where it is laid out, drawn only, by whole pixels where the host says how many a point, or exactly as
     // far as said where it says so: View::drawn_off)
-    let mut ox = n.look.drawn_off.0
-    let mut oy = n.look.drawn_off.1
+    let look = n.look
+    let mut ox = look.drawn_off.0
+    let mut oy = look.drawn_off.1
     // (whole pixels of the host's, in its own terms, as an old view's look's dx is before what holds it is drawn
     // bigger or smaller: draw.mbt's on_pixels(look.dx, scale))
-    if (ox != 0.0 || oy != 0.0) && g > 0.0 && !n.look.drawn_exact {
+    if (ox != 0.0 || oy != 0.0) && g > 0.0 && !look.drawn_exact {
       ox = (ox * g).round() / g
       oy = (oy * g).round() / g
     }
@@ -16625,14 +16630,23 @@ fn Tree::each_drawn_in_order(self : Tree, f : (Int, Content, Double, Double, Dou
     }
     if h >= 0 {
       let bs = ws[h]
-      x = wx[h] + bs * x
-      y = wy[h] + bs * y
-      a = wa[h] * a * (if flying { self.held_a(order[h]) } else { 1.0 })
-      // (what flies apart from an old copy that holds it drawn nowhere in it: View::flies_apart)
-      if flying && self.apart_hidden(node_at) {
-        a = 0.0
+      if bs != 1.0 {
+        x = wx[h] + bs * x
+        y = wy[h] + bs * y
+        s = bs * s
+      } else {
+        x = wx[h] + x
+        y = wy[h] + y
       }
-      s = bs * s
+      if flying {
+        a = wa[h] * a * self.held_a(order[h])
+        // (what flies apart from an old copy that holds it drawn nowhere in it: View::flies_apart)
+        if self.apart_hidden(node_at) {
+          a = 0.0
+        }
+      } else {
+        a = wa[h] * a
+      }
       lx = ux[h] + lx
       ly = uy[h] + ly
       // (a mark over what flies: at its own size by its nearest corner, going as the way goes: Tree::mark_on_flight)
@@ -16702,10 +16716,17 @@ fn Tree::each_drawn_in_order(self : Tree, f : (Int, Content, Double, Double, Dou
     { ux[i] = lx }
     { uy[i] = ly }
     match n.content {
-      Some(c) => if f(i, c, x, y, a, s, lx, ly) {
-        // (what it holds drawn by `f` as it was: passed over, as one left out is)
-        i = order_end[i]
-        continue
+      Some(c) => {
+        let pflags = if want_flags {
+          self.node_paint_flags(node_at, n, look, paint_bits, paint_bits_len)
+        } else {
+          0
+        }
+        if f(i, pflags, c, x, y, a, s, lx, ly) {
+          // (what it holds drawn by `f` as it was: passed over, as one left out is)
+          i = order_end[i]
+          continue
+        }
       }
       None => ()
     }
@@ -17024,7 +17045,7 @@ pub fn Tree::drawn_held(self : Tree, scales? : Array[Double], cull? : (Double, D
   }
   let nodes = self.nodes
   let order_holder = self.order_holder
-  self.each_drawn_in_order(fn(i, c, x, y, a, s, _, _) {
+  self.each_drawn_in_order(fn(i, _, c, x, y, a, s, _, _) {
     let mut h = order_holder[i]
     while h >= 0 && at_out[h] < 0 {
       h = order_holder[h]
@@ -17122,7 +17143,7 @@ fn drawn_reach(d : Drawn) -> (Double, Double, Double, Double) {
 pub fn Tree::laid_held(self : Tree) -> Array[(Drawn, Int, Bool)] {
   let out : Array[(Drawn, Int, Bool)] = []
   let at_out : Array[Int] = Array::make(self.order.length(), -1)
-  self.each_drawn_in_order(fn(i, c, x, y, a, _, _, _) {
+  self.each_drawn_in_order(fn(i, _, c, x, y, a, _, _, _) {
     let mut h = self.order_holder[i]
     while h >= 0 && at_out[h] < 0 {
       h = self.order_holder[h]
@@ -17156,7 +17177,7 @@ pub fn Tree::laid_held_toward(self : Tree, wanted : (Content) -> Bool) -> Array[
   }
   let out : Array[(Drawn, Int, Bool)] = []
   let at_out : Array[Int] = Array::make(len, -1)
-  self.each_drawn_in_order(fn(i, c, x, y, a, _, _, _) {
+  self.each_drawn_in_order(fn(i, _, c, x, y, a, _, _, _) {
     let h0 = self.order_holder[i]
     // (one left out that is not kept holds nothing kept: none wanted under it, as what holds one wanted is kept, and none
     // laid out as its holder is, its holder left out; what it holds passed over whole)

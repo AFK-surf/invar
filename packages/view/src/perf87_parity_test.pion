@@ -1,0 +1,159 @@
+// Perf-87 parity tests for `packages/view`:
+// - `Tree::each_drawn_paint_ord` pflags parity against `Tree::paint_flags_of` across every `PAINT_*` flag,
+//   including `PAINT_RIDES_SCROLL` via `paint_map_scroll_held`, slot chains, root stack layers, and
+//   `overlay_ground_drawn`.
+// - `Tree::transition_holds` index-loop parity (empty, nested, `transitions_only=true` vs `false`).
+
+fn v87_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    halt::saying("perf87_view_test: " + msg)
+  }
+}
+
+test "perf87: Tree::each_drawn_paint_ord pflags match paint_flags_of across all PAINT_* flags" {
+  let scroll = Scroll::new()
+  let row_id : mbt_compat::Ref[NodeId] = mbt_compat::ref_new(NodeId::{ at: -1, gen: 0 })
+  let turn_id : mbt_compat::Ref[NodeId] = mbt_compat::ref_new(NodeId::{ at: -1, gen: 0 })
+  let fade_id : mbt_compat::Ref[NodeId] = mbt_compat::ref_new(NodeId::{ at: -1, gen: 0 })
+  let scrim_id : mbt_compat::Ref[NodeId] = mbt_compat::ref_new(NodeId::{ at: -1, gen: 0 })
+  let over_id : mbt_compat::Ref[NodeId] = mbt_compat::ref_new(NodeId::{ at: -1, gen: 0 })
+  let stretch_id : mbt_compat::Ref[NodeId] = mbt_compat::ref_new(NodeId::{ at: -1, gen: 0 })
+  let lens_id : mbt_compat::Ref[NodeId] = mbt_compat::ref_new(NodeId::{ at: -1, gen: 0 })
+  let tree = Tree::new(fn(root) {
+    root.box(fn(col) {
+      col.width(Is(Some(300.0))).height(Is(Some(400.0))) |> ignore
+      col.scrolls(scroll, fn(s) {
+        s.box(fn(row) {
+          row_id.v = row.id()
+          row.width(Is(Some(280.0))).height(Is(Some(40.0))) |> ignore
+          row.box(fn(t) {
+            turn_id.v = t.id()
+            t.width(Is(Some(20.0))).height(Is(Some(20.0))).turn(Is(0.5)) |> ignore
+          })
+          |> ignore
+          row.box(fn(f) {
+            fade_id.v = f.id()
+            f.width(Is(Some(20.0))).height(Is(Some(20.0))).fades(Is((0.0, 8.0, 0.0, 0.0))) |> ignore
+          })
+          |> ignore
+          row.box(fn(st) {
+            stretch_id.v = st.id()
+            st.width(Is(Some(20.0))).height(Is(Some(20.0))).stretches(Is(0.25)) |> ignore
+          })
+          |> ignore
+          row.box(fn(ln) {
+            lens_id.v = ln.id()
+            ln
+            .width(Is(Some(20.0)))
+            .height(Is(Some(20.0)))
+            .content_lens(Is(paint::ContentLens::{ blur: 4.0, refraction: 0.0, bezel: 0.0, alpha: 1.0 }))
+            |> ignore
+          })
+          |> ignore
+        })
+        |> ignore
+      })
+      |> ignore
+      col.box(fn(ov) {
+        scrim_id.v = ov.id()
+        ov.width(Is(Some(50.0))).height(Is(Some(20.0))).over_scrim(Is(true)) |> ignore
+      })
+      |> ignore
+    })
+    |> ignore
+    root.box(fn(layer) {
+      over_id.v = layer.id()
+      layer.width(Is(Some(100.0))).height(Is(Some(100.0))).over_all(Is(true)) |> ignore
+    })
+    |> ignore
+  })
+  tree.laid_out(300.0)
+  // Exercise Invar's overlay_ground_drawn extension on `scrim_id`.
+  tree.nodes[scrim_id.v.at].overlay_ground_drawn = Some(GroundShape::{ dx: 1.0, dy: 0.0, dw: 0.0, dh: 0.0, corners: Option::None })
+  let visited = mbt_compat::ref_new(0)
+  let mismatches : Array[(Int, Int, Int)] = []
+  tree.each_drawn_paint_ord(fn(_ord, pflags, c, _x, _y, _a, _s, _ux, _uy) {
+    let want = tree.paint_flags_of(c.id)
+    if pflags != want {
+      mismatches.push((c.id.at, pflags, want))
+    }
+    if c.id.at != 0 {
+      visited.v += 1
+    }
+    false
+  })
+  v87_check(mismatches.is_empty(), "pflags mismatches between each_drawn_paint_ord and paint_flags_of")
+  v87_check(visited.v >= 8, "expected at least 8 visited nodes")
+  v87_check((tree.paint_flags_of(row_id.v) & PAINT_RIDES_SCROLL) != 0, "row must have PAINT_RIDES_SCROLL")
+  v87_check((tree.paint_flags_of(turn_id.v) & PAINT_RIDES_SCROLL) == 0, "child inside row must not have PAINT_RIDES_SCROLL")
+  v87_check((tree.paint_flags_of(scrim_id.v) & PAINT_RIDES_SCROLL) == 0, "scrim must not have PAINT_RIDES_SCROLL")
+  v87_check((tree.paint_flags_of(over_id.v) & PAINT_RIDES_SCROLL) == 0, "layer must not have PAINT_RIDES_SCROLL")
+  v87_check((tree.paint_flags_of(turn_id.v) & PAINT_TURN) != 0, "turn node must have PAINT_TURN")
+  v87_check((tree.paint_flags_of(fade_id.v) & PAINT_FADES_OR_SOFT) != 0, "fade node must have PAINT_FADES_OR_SOFT")
+  v87_check((tree.paint_flags_of(stretch_id.v) & PAINT_STRETCH) != 0, "stretch node must have PAINT_STRETCH")
+  v87_check((tree.paint_flags_of(lens_id.v) & PAINT_LENS) != 0, "lens node must have PAINT_LENS")
+  v87_check((tree.paint_flags_of(scrim_id.v) & PAINT_OVER_SCRIM) != 0, "scrim node must have PAINT_OVER_SCRIM")
+  v87_check((tree.paint_flags_of(scrim_id.v) & PAINT_GROUND_DRAWN) != 0, "overlay_ground_drawn must set PAINT_GROUND_DRAWN")
+  v87_check((tree.paint_flags_of(over_id.v) & PAINT_ROOT_STACK) != 0, "over_all root child must have PAINT_ROOT_STACK")
+  tree.dispose()
+}
+
+test "perf87: Tree::transition_holds respects ancestor scope and transitions_only boundary" {
+  let outer_at = mbt_compat::ref_new(-1)
+  let inner_at = mbt_compat::ref_new(-1)
+  let isolated_at = mbt_compat::ref_new(-1)
+  let child_in_iso_at = mbt_compat::ref_new(-1)
+  let other_at = mbt_compat::ref_new(-1)
+  let tree = Tree::new(fn(root) {
+    root.box(fn(outer) {
+      outer_at.v = outer.at
+      outer.width(Is(Some(200.0))).height(Is(Some(100.0))) |> ignore
+      outer.box(fn(inner) {
+        inner_at.v = inner.at
+        inner.width(Is(Some(100.0))).height(Is(Some(40.0))) |> ignore
+      })
+      |> ignore
+      outer.box(fn(iso) {
+        isolated_at.v = iso.at
+        iso.transitions_only().width(Is(Some(100.0))).height(Is(Some(40.0))) |> ignore
+        iso.box(fn(ch) {
+          child_in_iso_at.v = ch.at
+          ch.width(Is(Some(50.0))).height(Is(Some(20.0))) |> ignore
+        })
+        |> ignore
+      })
+      |> ignore
+    })
+    |> ignore
+    root.box(fn(o) {
+      other_at.v = o.at
+      o.width(Is(Some(200.0))).height(Is(Some(100.0))) |> ignore
+    })
+    |> ignore
+  })
+  tree.laid_out(300.0)
+  v87_check(!tree.transition_holds(inner_at.v), "idle inner must not hold")
+  v87_check(!tree.transition_holds(child_in_iso_at.v), "idle isolated child must not hold")
+  // Active scope on `outer` reaches `inner` and `outer`, stops at `transitions_only` boundary `iso`, misses `other`.
+  transition_depth.v += 1
+  transition_scopes.push(outer_at.v)
+  v87_check(tree.transition_holds(outer_at.v), "outer holds itself")
+  v87_check(tree.transition_holds(inner_at.v), "outer holds inner")
+  v87_check(!tree.transition_holds(isolated_at.v), "outer must stop at transitions_only boundary")
+  v87_check(!tree.transition_holds(child_in_iso_at.v), "outer must not reach past transitions_only")
+  v87_check(!tree.transition_holds(other_at.v), "outer must not hold sibling")
+  // Scope directly on `iso` reaches `iso` and `child_in_iso_at`.
+  transition_scopes.push(isolated_at.v)
+  v87_check(tree.transition_holds(isolated_at.v), "iso holds itself")
+  v87_check(tree.transition_holds(child_in_iso_at.v), "iso holds child inside iso")
+  transition_scopes.pop() |> ignore
+  transition_scopes.pop() |> ignore
+  transition_depth.v -= 1
+  // Global scope (-1) in transition_held reaches every node.
+  let prev_held = transition_held.v
+  transition_held.v = [-1]
+  v87_check(tree.transition_holds(child_in_iso_at.v), "global scope reaches isolated child")
+  v87_check(tree.transition_holds(other_at.v), "global scope reaches other")
+  transition_held.v = prev_held
+  tree.dispose()
+}

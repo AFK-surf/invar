@@ -1158,4 +1158,76 @@ fn Tree::margins_placed(self : Tree) -> Unit {
   })
 }
 
+// ── Fused paint feature bitmask & ord-aware drawn traversal (Perf-87) ───────
+
+/// Bitmask flags returned by `Tree::paint_flags_of` and `Tree::each_drawn_paint_ord` so `Ctx::view_paint`
+/// skips cold per-node getters and allocations when optional paint features are inactive.
+pub let PAINT_TURN : Int = 1
+pub let PAINT_GROUND_DRAWN : Int = 2
+pub let PAINT_ROOT_STACK : Int = 4
+pub let PAINT_GROWN_CUT : Int = 8
+pub let PAINT_LIFT : Int = 16
+pub let PAINT_LENS : Int = 32
+pub let PAINT_FADES_OR_SOFT : Int = 64
+pub let PAINT_STRETCH : Int = 128
+pub let PAINT_SECTION_SLOT : Int = 256
+pub let PAINT_OVER_SCRIM : Int = 512
+pub let PAINT_WORDS_EDGE : Int = 1024
+pub let PAINT_RIDES_SCROLL : Int = 2048
+
+///|
+/// Snapshot bitmask of optional paint features active on live node `id`, checked with a single liveness lookup.
+pub fn Tree::paint_flags_of(self : Tree, id : NodeId) -> Int {
+  let at = id.at
+  let nodes = self.nodes
+  if at < 0 || at >= nodes.length() {
+    return 0
+  }
+  let n = nodes[at]
+  if !n.live || n.gen != id.gen {
+    return 0
+  }
+  let paint_bits = self.paint_map_bits_arr()
+  self.node_paint_flags(at, n, n.look, paint_bits, paint_bits.length())
+}
+
+///|
+/// Like `Tree::each_drawn_laid_or_past`, also passing each visited node's index in `order` directly.
+pub fn Tree::each_drawn_laid_or_past_ord(
+  self : Tree,
+  f : (Int, Content, Double, Double, Double, Double, Double, Double) -> Bool,
+  draws? : (Content) -> Bool,
+  offsets? : (Content) -> Bool,
+  draws_rev? : Int,
+) -> Unit {
+  let draws_rev = match draws_rev { Some(__mbt_v) => __mbt_v, None => -1 }
+  self.each_drawn_in_order(
+    fn(ord, _, c, x, y, a, s, ux, uy) { f(ord, c, x, y, a, s, ux, uy) },
+    drawing?=draws,
+    offsets?=offsets,
+    drawing_rev=draws_rev,
+  )
+}
+
+///|
+/// Like `Tree::each_drawn_laid_or_past_ord`, also supplying each visited node's `PAINT_*` bitmask computed
+/// directly from the already-loaded `Node` and `Look` without per-node `paint_flags_of` calls.
+pub fn Tree::each_drawn_paint_ord(
+  self : Tree,
+  f : (Int, Int, Content, Double, Double, Double, Double, Double, Double) -> Bool,
+  draws? : (Content) -> Bool,
+  offsets? : (Content) -> Bool,
+  draws_rev? : Int,
+) -> Unit {
+  let draws_rev = match draws_rev { Some(__mbt_v) => __mbt_v, None => -1 }
+  self.each_drawn_in_order(
+    f,
+    drawing?=draws,
+    offsets?=offsets,
+    drawing_rev=draws_rev,
+    want_flags=true,
+  )
+}
+
+
 
