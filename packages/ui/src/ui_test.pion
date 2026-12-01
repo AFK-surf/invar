@@ -311,14 +311,15 @@ test "13 incremental a11y semantics tree matches full tree across updates" {
   t.dispose()
 }
 
-test "14 answered_from_outside increments outside event count and settles via view::answering" {
+test "14 answered_from_outside increments outside event count without wrapping in view::answering" {
   debug_assert(!view::answering_now(), "outside view::answering before call")
+  let before = outside_events.v
   let ran = ref_new(false)
   answered_from_outside(fn() {
-    debug_assert(view::answering_now(), "inside view::answering")
+    debug_assert(!view::answering_now(), "answered_from_outside must not wrap callback in view::answering")
     ran.v = true
   })
-  debug_assert(ran.v && !view::answering_now(), "callback executed and settled")
+  debug_assert(ran.v && outside_events.v == before + 1 && !view::answering_now(), "callback executed, incremented outside_events, and left answering_now false")
 }
 
 test "15 line_baseline computes centered vertical baseline from font metrics" {

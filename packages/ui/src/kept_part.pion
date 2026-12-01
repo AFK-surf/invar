@@ -54,7 +54,7 @@ pub fn answered_from_outside(answer : () -> Unit, told? : Bool) -> Unit {
     if told {
       outside_came()
     }
-    view::answering(answer)
+    answer()
   })
 }
 
