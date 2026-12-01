@@ -178,6 +178,7 @@ def resolve_pionc():
         "subcommands": [],
         "supports_only_pkg": False,
         "supports_jobs": False,
+        "supports_check_jobs": False,
     }
     if not pionc_path:
         return info
@@ -212,6 +213,7 @@ def resolve_pionc():
     info["subcommands"] = subs
     info["supports_only_pkg"] = bool(re.search(r"--only-pkg\b", help_text))
     info["supports_jobs"] = bool(re.search(r"^\s*pionc\s+test\b[^\n]*--jobs\b", help_text, re.M))
+    info["supports_check_jobs"] = bool(re.search(r"^\s*pionc\s+check\b[^\n]*--jobs\b", help_text, re.M))
     return info
 
 
@@ -926,7 +928,12 @@ def cmd_check(args):
         pkgs, skipped = discover_workspace_pkgs("check")
     t_all = time.monotonic()
     do_fmt = bool(args.fmt) and not bool(args.no_fmt)
-    jobs = _default_jobs(getattr(args, "jobs", 0))
+    req_jobs = int(getattr(args, "jobs", 0) or 0)
+    jobs = _default_jobs(req_jobs)
+    # Default `pionc check` to `--jobs 1` unless caller explicitly passed `-j/--jobs`
+    # (see AFK-surf/pion#259): on deep-DAG workspaces with large `.pionstub` files,
+    # per-worker thread-local stub caches re-parse transitive stubs across workers.
+    check_jobs = req_jobs if req_jobs > 0 else 1
 
     ws_members = None if args.pkg else _parse_workspace_members()
     pkg_real_map = {spec: os.path.realpath(resolve_pkg_dir(spec)) for spec in pkgs}
@@ -955,7 +962,11 @@ def cmd_check(args):
                     fmt_results[spec] = fut.result()
             precomputed_fmt = fmt_results
 
-        rc, out, err, _chk_ms = run_cmd([pionc["path"], "check", "--json", INVAR_ROOT], cwd=INVAR_ROOT, env=env)
+        ws_cmd = [pionc["path"], "check", "--json"]
+        if pionc.get("supports_check_jobs"):
+            ws_cmd += ["--jobs", str(check_jobs)]
+        ws_cmd.append(INVAR_ROOT)
+        rc, out, err, _chk_ms = run_cmd(ws_cmd, cwd=INVAR_ROOT, env=env)
         data = _parse_json_tail(out)
         pkg_diags = {spec: [] for spec in pkgs}
         unmapped_diags = []
@@ -1025,6 +1036,9 @@ def cmd_check(args):
                         print("  " + r["error"].replace("\n", "\n  "))
 
     if not ws_done:
+        workers = min(max(1, len(pkgs)), jobs)
+        inner_check_jobs = 1 if workers > 1 else check_jobs
+
         def _check_one(spec):
             pdir = resolve_pkg_dir(spec)
             t0 = time.monotonic()
@@ -1050,7 +1064,11 @@ def cmd_check(args):
                 if not fmt_ok:
                     err_msg = fmt_err
 
-            rc, out, err, _ = run_cmd([pionc["path"], "check", pdir], cwd=INVAR_ROOT, env=env)
+            pkg_cmd = [pionc["path"], "check"]
+            if pionc.get("supports_check_jobs"):
+                pkg_cmd += ["--jobs", str(inner_check_jobs)]
+            pkg_cmd.append(pdir)
+            rc, out, err, _ = run_cmd(pkg_cmd, cwd=INVAR_ROOT, env=env)
             if rc != 0:
                 check_ok = False
                 err_msg = (err_msg + "\n" + (out + err).strip()).strip()
@@ -1066,7 +1084,6 @@ def cmd_check(args):
                 "error": err_msg,
             }
 
-        workers = min(max(1, len(pkgs)), jobs)
         by_idx = [None] * len(pkgs)
         if workers <= 1:
             for idx, spec in enumerate(pkgs):
