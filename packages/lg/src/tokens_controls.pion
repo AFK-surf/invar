@@ -563,6 +563,52 @@ pub fn liquid_floating_glass(
   )
 }
 
+/// Floating adaptive Liquid Glass with every optical parameter open (defaults: `liquid_floating_glass`'s recipe), for
+/// tuning a surface against a reference (an app's glass lab, live sliders) before the values become a recipe here: the
+/// app never calls `Glass::liquid` itself (AGENTS.md 1.2). `tint` defaults to the floating recipe's for the scheme.
+pub fn liquid_tuned_glass(
+  blur~ : Double = 1.2,
+  tint? : Int64,
+  saturation~ : Double = 1.0,
+  rim~ : Double = 0.6,
+  bezel~ : Double = 20.0,
+  refraction~ : Double = 28.0,
+  chroma~ : Double = 0.06,
+  solid~ : Int64 = clear,
+  spot? : (Double, Double),
+  sharing~ : Bool = false,
+  adaptive~ : Bool = true,
+) -> paint::Glass {
+  let d = is_dark()
+  let glass_tint = match tint {
+    Some(c) => c
+    None => if d { 0x20202067L } else { 0xFDFCFD67L }
+  }
+  let sol = if solid != clear {
+    solid
+  } else if d {
+    0x1E1F24FFL
+  } else {
+    0xFAFAFAFFL
+  }
+  maybe_sharing(
+    paint::Glass::liquid(
+      blur=blur,
+      tint=glass_tint,
+      solid=sol,
+      saturation=saturation,
+      rim=rim,
+      bezel=bezel,
+      refraction=refraction,
+      chroma=chroma,
+      merge=0.0,
+      adaptive=adaptive,
+      spot=spot,
+    ),
+    sharing,
+  )
+}
+
 /// Calibrated regular Liquid Glass for bottom tab bars (56pt controls) with optional capillary merge.
 pub fn liquid_tab_bar_glass(
   spot? : (Double, Double),
