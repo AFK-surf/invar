@@ -947,6 +947,13 @@ pub fn arr_sort_float(xs : Array[Float]) -> Unit {
   arr_sort_by(xs, fn(a : Float, b : Float) -> Int { float_compare(a, b) })
 }
 
+/// MoonBit `Array[String]::sort()`: `String::compare` order (shorter UTF-16
+/// length first, then UTF-16 code units), not Pion's byte order, so
+/// `["alpha", "k9", "b"]` sorts to `["b", "k9", "alpha"]`.
+pub fn arr_sort_string(xs : Array[String]) -> Unit {
+  arr_sort_by(xs, fn(a : String, b : String) -> Int { str_compare(a, b) })
+}
+
 /// MoonBit `Array[UInt]::sort()`.
 pub fn arr_sort_uint(xs : Array[UInt]) -> Unit {
   arr_sort_by(xs, fn(a : UInt, b : UInt) -> Int { uint_compare(a, b) })
@@ -971,6 +978,11 @@ pub fn arr_sort_char(xs : Array[Char]) -> Unit {
   arr_sort_by(xs, fn(a : Char, b : Char) -> Int {
     if a < b { -1 } else if a > b { 1 } else { 0 }
   })
+}
+
+/// MoonBit `FixedArray[String]::sort()` (`String::compare` order, see `arr_sort_string`).
+pub fn fixed_array_sort_string(xs : FixedArray[String]) -> Unit {
+  fixed_array_sort_by(xs, fn(a : String, b : String) -> Int { str_compare(a, b) })
 }
 
 /// MoonBit `FixedArray[Double]::sort()`.
