@@ -6,7 +6,7 @@
 // source_commit: d536ee5d02ecf50c56bc60c39e79b8e6f219ca10
 // api_map_sha256: none
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 002bf1c1c318ba7486e4b8943027459fe2cf6fdbd50b9e0ccd00329f99d4ec3e
+// abi-sha256: 4f50de2c4260ada03d275bd0b16acbe3f1458895eb6617a840b5bd1c703a7853
 
 import "mbt_compat"
 
@@ -32,20 +32,37 @@ pub fn Lent::new[T]() -> Lent[T] {
 /// given as it is made, followed by nothing: what changes in it is a signal's to say (a reading of one lent), a lender
 /// whose value is another made again (View::pick); lent again, those made before read the new one only as they read
 /// it again.
+// INVAR-EXT: zero-alloc integer parent loop + O(1) swap-remove teardown on Lent (preserves Lent struct ABI)
 pub fn View::lends[T](self : View, key : Lent[T], value : T) -> View {
   guard self.alive() else { return self }
-  match mbt_compat::arr_search_by(key.lenders, fn(e) { e.0.same(self) }) {
-    Some(i) => key.lenders[i] = (self, value)
-    None => {
-      key.lenders.push((self, value))
-      self.owns(fn() {
-        match mbt_compat::arr_search_by(key.lenders, fn(e) { e.0.same(self) }) {
-          Some(i) => mbt_compat::arr_remove(key.lenders, i) |> ignore
-          None => ()
-        }
-      })
-      |> ignore
+  let lenders = key.lenders
+  let n = lenders.length()
+  let mut found = -1
+  for i in 0..<n {
+    if lenders[i].0.same(self) {
+      found = i
+      break
     }
+  }
+  if found >= 0 {
+    lenders[found] = (self, value)
+  } else {
+    lenders.push((self, value))
+    self.owns(fn() {
+      let ls = key.lenders
+      let len = ls.length()
+      for i in 0..<len {
+        if ls[i].0.same(self) {
+          let last = len - 1
+          if i != last {
+            ls[i] = ls[last]
+          }
+          ls.pop() |> ignore
+          break
+        }
+      }
+    })
+    |> ignore
   }
   self
 }
@@ -53,13 +70,55 @@ pub fn View::lends[T](self : View, key : Lent[T], value : T) -> View {
 ///|
 /// What of kind `key` is lent to it: its own, else the nearest of what holds it that lends one; None where none does.
 pub fn View::lent[T](self : View, key : Lent[T]) -> Option[T] {
-  guard key.lenders.length() > 0 else { return Option::None }
-  let mut at : Option[View] = Some(self)
-  while at is Some(v) {
-    match mbt_compat::arr_search_by(key.lenders, fn(e) { e.0.same(v) }) {
-      Some(i) => return Some(key.lenders[i].1)
-      None => at = v.parent()
+  let lenders = key.lenders
+  let n_lenders = lenders.length()
+  guard n_lenders > 0 else { return Option::None }
+  let tree = self.tree
+  let nodes = tree.nodes
+  let nlen = nodes.length()
+  if n_lenders == 1 {
+    let (lender, value) = lenders[0]
+    guard physical_equal(lender.tree, tree) else { return Option::None }
+    let lat = lender.at
+    let lgen = lender.gen
+    if self.at == lat && self.gen == lgen {
+      return Some(value)
     }
+    guard self.live() is Some(first_n) else { return Option::None }
+    let mut cur = first_n.parent
+    while cur >= 0 && cur < nlen {
+      let n = nodes[cur]
+      if !n.live {
+        return Option::None
+      }
+      if cur == lat && n.gen == lgen {
+        return Some(value)
+      }
+      cur = n.parent
+    }
+    return Option::None
+  }
+  for j in 0..<n_lenders {
+    let (lender, value) = lenders[j]
+    if lender.at == self.at && lender.gen == self.gen && physical_equal(lender.tree, tree) {
+      return Some(value)
+    }
+  }
+  guard self.live() is Some(first_n) else { return Option::None }
+  let mut cur = first_n.parent
+  while cur >= 0 && cur < nlen {
+    let n = nodes[cur]
+    if !n.live {
+      return Option::None
+    }
+    let gen = n.gen
+    for j in 0..<n_lenders {
+      let (lender, value) = lenders[j]
+      if lender.at == cur && lender.gen == gen && physical_equal(lender.tree, tree) {
+        return Some(value)
+      }
+    }
+    cur = n.parent
   }
   Option::None
 }

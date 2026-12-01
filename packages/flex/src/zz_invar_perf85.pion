@@ -1,0 +1,23 @@
+// INVAR-EXT: Position-only critically damped Move evaluation (Perf-85).
+
+import "dmath"
+
+///|
+/// Position-only counterpart of `move_path` (same critically damped spring offset from end, without velocity or tuple
+/// allocation). Keep formulas and branch conditions in sync with `move_path`.
+pub fn move_pos_at(d : Double, v : Double, t : Double, dur : Double) -> Double {
+  if dur <= 0.0 || t >= time_gone(dur, 0.0) {
+    return 0.0
+  }
+  if t <= 0.0 {
+    return d
+  }
+  let w = move_k / dur
+  let b = v + w * d
+  let s = move_k * t / dur
+  let e = dmath::exp(-s)
+  let x = (d + b * t) * e
+  let xt = (d + b * dur) * move_k_exp
+  let m = (1.0 - (1.0 + s) * e) / move_end
+  x - xt * m
+}

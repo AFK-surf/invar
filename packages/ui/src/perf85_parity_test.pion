@@ -1,0 +1,164 @@
+// Perf-85 parity tests for ByNode, ride_put square-clip fast path, and SpringPath::pos_at.
+
+import "mbt_compat"
+import "view"
+
+fn u85_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic(msg)
+  }
+}
+
+test "perf85: ByNode parallel gens/vals preserves get, contains, gen mismatch, remove, keys, and clear" {
+  let b : ByNode[String] = ByNode::new()
+  let id0 = view::NodeId::{ at: 0, gen: 1 }
+  let id5 = view::NodeId::{ at: 5, gen: 2 }
+  let id5_stale = view::NodeId::{ at: 5, gen: 1 }
+  let id5_new = view::NodeId::{ at: 5, gen: 3 }
+  let neg = view::NodeId::{ at: -1, gen: 1 }
+  u85_check(b.get(id0) is None, "empty get")
+  u85_check(b.get(neg) is None, "neg get")
+  u85_check(!b.contains(id0), "empty contains")
+  b.put(id0, "zero")
+  b.put(id5, "five")
+  u85_check(b.get(id0) == Some("zero"), "get id0")
+  u85_check(b.get(id5) == Some("five"), "get id5")
+  u85_check(b.get(id5_stale) is None, "stale gen miss")
+  u85_check(b.contains(id5), "contains id5")
+  u85_check(!b.contains(id5_stale), "stale contains false")
+  let ks1 = b.keys()
+  u85_check(ks1.length() == 2 && ks1[0] == id0 && ks1[1] == id5, "keys 2")
+  // Overwrite slot 5 with a recycled generation.
+  b.put(id5_new, "five-new")
+  u85_check(b.get(id5) is None, "old gen miss after overwrite")
+  u85_check(b.get(id5_new) == Some("five-new"), "new gen hit")
+  // Removing with a stale gen must NOT remove the newer gen.
+  b.remove(id5)
+  u85_check(b.get(id5_new) == Some("five-new"), "stale remove no-op")
+  b.remove(id5_new)
+  u85_check(b.get(id5_new) is None, "remove id5_new")
+  let ks2 = b.keys()
+  u85_check(ks2.length() == 1 && ks2[0] == id0, "keys 1")
+  b.clear()
+  u85_check(b.get(id0) is None, "clear get")
+  u85_check(b.keys().length() == 0, "clear keys")
+}
+
+test "perf85: ride_put fast square-clip path and shift bits match inst_cut_to incl NaN" {
+  let make_kept = fn(round_clip : Bool, soft_clip : Bool, with_nan : Bool) -> RideKept {
+    let inst = FixedArray::make(inst_size * 2, 0.0)
+    // Instance 0: unclipped (-1e9..1e9), moved on clip + pivot + fades.
+    inst[0] = 10.0
+    inst[1] = 20.0
+    inst[16] = if with_nan { mbt_compat::double_nan() } else { -1.0e9 }
+    inst[17] = -1.0e9
+    inst[18] = 1.0e9
+    inst[19] = 1.0e9
+    inst[33] = 50.0
+    inst[34] = 60.0
+    inst[52] = 5.0
+    inst[54] = 10.0
+    inst[56] = 15.0
+    inst[58] = 20.0
+    if round_clip {
+      inst[24] = 8.0
+      inst[25] = 8.0
+      inst[26] = 8.0
+      inst[27] = 8.0
+    }
+    if soft_clip {
+      inst[28] = 1.0
+    }
+    // Instance 1: partially inside (10, 10, 100, 100)
+    inst[inst_size + 16] = 25.0
+    inst[inst_size + 17] = 5.0
+    inst[inst_size + 18] = 120.0
+    inst[inst_size + 19] = 80.0
+    let moves = FixedArray::make(2, 0)
+    moves[0] = 1 | 2 | 4 | 8 | 256 | 512 | 1024 | 2048 | 4096
+    moves[1] = 1 | 2 | 4 | 8
+    RideKept::{
+      rev: 0,
+      x: 0.0,
+      y: 0.0,
+      a: 1.0,
+      ux: 0.0,
+      uy: 0.0,
+      scale: 1.0,
+      zoom: 1.0,
+      glyphs: 0,
+      owned: false,
+      clip: FixedArray::make(clip_n, 0.0),
+      inst: inst,
+      moves: moves,
+      segs: [],
+      seg0: 0,
+      pack: SegPack::new(),
+      spots: [],
+      owners: [],
+      reach: (0.0, 0.0, 0.0, 0.0),
+      inside_x: true,
+      inside_y: true,
+      nodes: 0,
+      kept: [],
+      group: -1,
+      heads: false,
+      out: 2,
+      anew: false,
+      pictures: [],
+      scrims: 0,
+      has_band: false,
+      has_glass: false,
+      has_outer_clip: false,
+      round_clip: -1,
+    }
+  }
+  let cases = [
+    (false, false, false),
+    (false, false, true),
+    (true, false, false),
+    (false, true, false),
+  ]
+  for c in cases {
+    let (rc, sc, wn) = c
+    let k = make_kept(rc, sc, wn)
+    let got = FixedArray::make(inst_size * 2, 0.0)
+    ride_put(k, 0, 2, got, 0, 3.0, -4.0, 0.0, 10.0, 10.0, 100.0, 100.0)
+    let want = FixedArray::make(inst_size * 2, 0.0)
+    k.inst.blit_to(want, len=inst_size * 2, src_offset=0, dst_offset=0)
+    list_move(want, 0, k.moves[0], 3.0, -4.0)
+    list_move(want, inst_size, k.moves[1], 3.0, -4.0)
+    inst_cut_to(want, 0, 10.0, 10.0, 100.0, 100.0)
+    inst_cut_to(want, inst_size, 10.0, 10.0, 100.0, 100.0)
+    for i in 0..<(inst_size * 2) {
+      if want[i].is_nan() {
+        u85_check(got[i].is_nan(), "expected NaN parity in ride_put")
+      } else {
+        u85_check(got[i] == want[i], "ride_put parity mismatch")
+      }
+    }
+  }
+}
+
+test "perf85: SpringPath::pos_at matches SpringPath::at.0 for spring and moved modes" {
+  let sp = SpringPath::new(0.0, k=300.0, c=30.0)
+  sp.go(10.0, 120.0, v=40.0)
+  for t in [0.0, 10.0, 26.0, 80.0, 200.0, 1000.0] {
+    u85_check(sp.pos_at(t) == sp.at(t).0, "SpringPath spring pos_at")
+  }
+  let sp_crit = SpringPath::new(0.0, k=400.0, c=40.0)
+  sp_crit.go(10.0, 100.0, v=20.0)
+  for t in [0.0, 10.0, 26.0, 80.0, 200.0, 1000.0] {
+    u85_check(sp_crit.pos_at(t) == sp_crit.at(t).0, "SpringPath crit pos_at")
+  }
+  let sp_over = SpringPath::new(0.0, k=400.0, c=60.0)
+  sp_over.go(10.0, 100.0, v=-10.0)
+  for t in [0.0, 10.0, 26.0, 80.0, 200.0, 1000.0] {
+    u85_check(sp_over.pos_at(t) == sp_over.at(t).0, "SpringPath over pos_at")
+  }
+  let mv = SpringPath::moved(0.0)
+  mv.go(10.0, 180.0, v=25.0)
+  for t in [0.0, 10.0, 26.0, 100.0, 250.0, 1000.0] {
+    u85_check(mv.pos_at(t) == mv.at(t).0, "SpringPath moved pos_at")
+  }
+}

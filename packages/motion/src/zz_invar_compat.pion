@@ -1,4 +1,8 @@
-// INVAR-EXT: Invar-specific motion overlays and controllers (`Handoff::reset`, `HeroFlight`, `Snap`).
+// INVAR-EXT: Invar-specific motion overlays and controllers (`Handoff::reset`, `HeroFlight`, `Snap`, `Spec::pos_at`).
+
+import "dmath"
+import "flex"
+import "ui"
 
 /// Reset `Handoff` so the next `HandPart` starts cold without gliding from a previously shown node.
 pub fn Handoff::reset(self : Handoff) -> Unit {
@@ -193,4 +197,79 @@ pub fn Snap::ends_at(self : Snap) -> Double {
 /// Most recently chosen detent index (`-1` if none).
 pub fn Snap::index(self : Snap) -> Int {
   self.target_index
+}
+
+///|
+/// Position-only counterpart of `spring_at` (same closed-form displacement, no velocity or tuple allocation).
+/// Keep formulas and branch conditions in sync with `spring_at` in `spec.pion`.
+fn spring_pos_at(ratio : Double, stiffness : Double, d : Double, v : Double, t : Double) -> Double {
+  let w = stiffness.sqrt()
+  let r = -ratio * w
+  if ratio > 1.0 {
+    let s = w * (ratio * ratio - 1.0).sqrt()
+    let gp = r + s
+    let gm = r - s
+    let b = (gm * d - v) / (gm - gp)
+    let a = d - b
+    a * dmath::exp(gm * t) + b * dmath::exp(gp * t)
+  } else if ratio == 1.0 {
+    (d + (v + w * d) * t) * dmath::exp(-w * t)
+  } else {
+    let wd = w * (1.0 - ratio * ratio).sqrt()
+    let sn = 1.0 / wd * (-r * d + v)
+    let wdt = wd * t
+    dmath::exp(r * t) * (d * dmath::cos(wdt) + sn * dmath::sin(wdt))
+  }
+}
+
+///|
+/// Position-only counterpart of `Spec::value_at` (returns `.0` without tuple allocation or velocity evaluation).
+/// Keep all branches and arithmetic in sync with `Spec::value_at` in `spec.pion`.
+pub fn Spec::pos_at(self : Spec, ms : Double, dur : Double, from : Double, to : Double, v : Double) -> Double {
+  let t = ui::gone_ms(ms)
+  match self {
+    Spec::Motion(tr) => {
+      if t < tr.delay {
+        return from
+      }
+      let g = tr.generator(from, to, v)
+      let end = ui::gone_ms(dur)
+      let u = (if t >= end { dur } else { t }) - tr.delay
+      return g.next(u).value
+    }
+    _ => ()
+  }
+  if t >= ui::gone_ms(dur) {
+    return to
+  }
+  match self {
+    Spec::Spring(ratio, k, _, delay) => {
+      if t < delay {
+        return from
+      }
+      to + spring_pos_at(ratio, k, from - to, v, (t - delay) / 1000.0)
+    }
+    Spec::Tween(len, ease, delay) => {
+      if t < delay {
+        return from
+      }
+      let q = dclamp(t - delay, 0.0, len)
+      let f = if len <= 0.0 { 1.0 } else { q / len }
+      from + (to - from) * ease.at(f)
+    }
+    Spec::Moved(per, over, delay) => {
+      if t < delay {
+        return from
+      }
+      if v * (to - from) < 0.0 {
+        let (u, along) = moved_turn_scale(per, over, from, to, v)
+        let (y, _) = flex::come_way(0.0, v / 1000.0 * u, (to - from) * u, t - delay, along?=along)
+        from + y / u
+      } else {
+        to + flex::move_pos_at(from - to, v / 1000.0, t - delay, moved_ms(per, over, from, to))
+      }
+    }
+    Spec::Snap(_) => from
+    Spec::Motion(_) => from
+  }
 }

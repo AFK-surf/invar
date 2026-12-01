@@ -6,7 +6,7 @@
 // source_commit: d536ee5d02ecf50c56bc60c39e79b8e6f219ca10
 // api_map_sha256: none
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 002bf1c1c318ba7486e4b8943027459fe2cf6fdbd50b9e0ccd00329f99d4ec3e
+// abi-sha256: 4f50de2c4260ada03d275bd0b16acbe3f1458895eb6617a840b5bd1c703a7853
 
 import "flex"
 import "mbt_compat"
@@ -536,7 +536,10 @@ pub fn View::words_edge(self : View, edge : Live[(Double, Int64)], loc~ : String
   // (let go of with this making of the node: Tree::words_edge_of reads none of another)
   self.owns(fn() {
     match mbt_compat::ordered_map_get_mapkey(m, at) {
-      Some((g, _)) if g == gen => m.remove(at)
+      Some((g, _)) if g == gen => {
+        m.remove(at)
+        self.tree.paint_map_clear(at, paint_map_words_edge)
+      }
       _ => ()
     }
   })
@@ -544,8 +547,15 @@ pub fn View::words_edge(self : View, edge : Live[(Double, Int64)], loc~ : String
   self.bind(loc=loc, .WordsEdge, edge, .Paint, fn(e) {
     if e.0 > 0.0 && (e.1 & 0xFFL) != 0L {
       m.set(at, (gen, e))
+      self.tree.paint_map_set(at, paint_map_words_edge)
     } else {
-      m.remove(at)
+      match mbt_compat::ordered_map_get_mapkey(m, at) {
+        Some((g, _)) if g == gen => {
+          m.remove(at)
+          self.tree.paint_map_clear(at, paint_map_words_edge)
+        }
+        _ => ()
+      }
     }
   })
   self
@@ -555,6 +565,9 @@ pub fn View::words_edge(self : View, edge : Live[(Double, Int64)], loc~ : String
 /// The edge round node `id`'s words (View::words_edge: how far out, its colour), as this making of it said; (0, 0)
 /// none.
 pub fn Tree::words_edge_of(self : Tree, id : NodeId) -> (Double, Int64) {
+  if !self.paint_map_has(id.at, paint_map_words_edge) {
+    return (0.0, 0L)
+  }
   match mbt_compat::ordered_map_get_mapkey(self.words_edges, id.at) {
     Some((g, e)) if g == id.gen => e
     _ => (0.0, 0L)

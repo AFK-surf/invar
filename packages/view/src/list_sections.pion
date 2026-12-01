@@ -6,7 +6,7 @@
 // source_commit: d536ee5d02ecf50c56bc60c39e79b8e6f219ca10
 // api_map_sha256: none
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 002bf1c1c318ba7486e4b8943027459fe2cf6fdbd50b9e0ccd00329f99d4ec3e
+// abi-sha256: 4f50de2c4260ada03d275bd0b16acbe3f1458895eb6617a840b5bd1c703a7853
 
 import "flex"
 import "mbt_compat"
@@ -864,13 +864,17 @@ fn SectionWindowHost::sync_slots(self : SectionWindowHost, held : View, slot_vie
     { let __mbt_mit_850 = mbt_compat::ordered_map_iter_lazy(slot_views); while true { match (__mbt_mit_850.next)() { Some((k, sv)) => {
       if sv.alive() && mbt_compat::ordered_map_contains_mapkey(self.sec_head_set, k) {
         tree.section_slots.set(sv.at, (sv.gen, hat, k))
+        tree.paint_map_set(sv.at, paint_map_section_slot)
         match mbt_compat::ordered_map_get_mapkey(slot_oob_bind, k) {
           Some(bind) => bind()
           Option::None => ()
         }
       } else if sv.alive() {
         match mbt_compat::ordered_map_get_mapkey(tree.section_slots, sv.at) {
-          Some((g, h, _)) if g == sv.gen && h == hat => tree.section_slots.remove(sv.at)
+          Some((g, h, _)) if g == sv.gen && h == hat => {
+            tree.section_slots.remove(sv.at)
+            tree.paint_map_clear(sv.at, paint_map_section_slot)
+          }
           _ => ()
         }
       }
@@ -879,7 +883,10 @@ fn SectionWindowHost::sync_slots(self : SectionWindowHost, held : View, slot_vie
     { let __mbt_mit_865 = mbt_compat::ordered_map_iter_lazy(slot_views); while true { match (__mbt_mit_865.next)() { Some((_, sv)) => {
       if sv.alive() {
         match mbt_compat::ordered_map_get_mapkey(tree.section_slots, sv.at) {
-          Some((g, h, _)) if g == sv.gen && h == hat => tree.section_slots.remove(sv.at)
+          Some((g, h, _)) if g == sv.gen && h == hat => {
+            tree.section_slots.remove(sv.at)
+            tree.paint_map_clear(sv.at, paint_map_section_slot)
+          }
           _ => ()
         }
       }

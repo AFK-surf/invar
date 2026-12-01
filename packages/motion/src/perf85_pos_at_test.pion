@@ -1,0 +1,39 @@
+// Perf-85 parity tests for Spec::pos_at and Way::value_at.
+
+import "ui"
+
+fn m85_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic(msg)
+  }
+}
+
+test "perf85: Spec::pos_at is bit-identical to Spec::value_at.0 across Spring, Tween, Moved, Snap, and Motion" {
+  let specs : Array[(Spec, Double, Double, Double)] = [
+    (spring(ratio=0.7, stiffness=800.0, delay=20.0), 0.0, 120.0, 50.0),
+    (spring(ratio=1.0, stiffness=1500.0, delay=0.0), 100.0, 20.0, -30.0),
+    (spring(ratio=1.4, stiffness=600.0, delay=10.0), 10.0, 90.0, 0.0),
+    (tween(240.0, ease=ui::Ease::Out, delay=15.0), 0.0, 1.0, 0.0),
+    (moved(points=1.0, over=300.0, delay=10.0), 0.0, 300.0, 200.0),
+    (moved(points=1.0, over=300.0, delay=0.0), 0.0, 300.0, -150.0),
+    (Spec::Snap(25.0), 5.0, 50.0, 0.0),
+    (spring_to(stiffness=400.0, damping=28.0, delay=10.0), 0.0, 200.0, 40.0),
+    (inertia_to(power=0.8), 0.0, 0.0, 400.0),
+  ]
+  let times = [-10.0, 0.0, 5.0, 15.0, 25.0, 60.0, 120.0, 250.0, 600.0, 2000.0]
+  for entry in specs {
+    let (sp, from, to, v) = entry
+    let dur = sp.duration(from, to, v)
+    for t in times {
+      let got = sp.pos_at(t, dur, from, to, v)
+      let want = sp.value_at(t, dur, from, to, v).0
+      m85_check(got == want, "Spec::pos_at mismatch")
+    }
+    let w = Way::new(from)
+    w.go(to, sp, at=100.0, velocity=v)
+    for dt in times {
+      let at = 100.0 + dt
+      m85_check(w.value_at(at) == w.at(at).0, "Way::value_at mismatch")
+    }
+  }
+}

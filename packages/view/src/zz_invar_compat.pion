@@ -1023,3 +1023,16 @@ impl mbt_compat::MbtShow for Check {
   }
 }
 
+///|
+/// The moment what is drawn is drawn at while the logic's moment is before `until`
+/// (`View::drawn_while(fn(t) { t < until })` without allocating a predicate closure), followed;
+/// once at or past `until`, +inf, the clock no longer followed.
+pub fn View::drawn_until(self : View, until : Double) -> Double {
+  if self.tree.logic_said() < until {
+    self.tree.clock_read_now = true
+    self.tree.clock.get()
+  } else {
+    mbt_compat::double_inf()
+  }
+}
+

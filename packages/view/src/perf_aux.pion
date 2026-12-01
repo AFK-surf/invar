@@ -6,7 +6,7 @@
 // source_commit: d536ee5d02ecf50c56bc60c39e79b8e6f219ca10
 // api_map_sha256: none
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 002bf1c1c318ba7486e4b8943027459fe2cf6fdbd50b9e0ccd00329f99d4ec3e
+// abi-sha256: 4f50de2c4260ada03d275bd0b16acbe3f1458895eb6617a840b5bd1c703a7853
 
 import "flex"
 import "mbt_compat"
@@ -62,6 +62,8 @@ struct PerfAux {
   come_set_out_seen : Array[Int]
   come_set_out_val : Array[Double]
   come_set_out_left : Array[Bool]
+  // INVAR-EXT: per-node bitmask gating shown_bys / section_slots / words_edges lookups (Perf-85)
+  paint_map_bits : Array[Int]
 }
 
 ///|
@@ -147,6 +149,7 @@ fn Tree::perf_aux(self : Tree) -> PerfAux {
         come_set_out_seen: [],
         come_set_out_val: [],
         come_set_out_left: [],
+        paint_map_bits: [],
       }
       let pair = (self.phys_id, aux)
       tree_perf_auxs.v.push(pair)
@@ -190,6 +193,7 @@ fn Tree::perf_aux_clear(self : Tree) -> Unit {
     aux.come_set_out_seen.clear()
     aux.come_set_out_val.clear()
     aux.come_set_out_left.clear()
+    aux.paint_map_bits.clear()
     { let __mbt_r = tree_perf_auxs; __mbt_r.v = (if arr.is_empty() { [] } else { arr.copy() }) }
   }
 }
@@ -426,6 +430,9 @@ fn Tree::perf_slot_recycled(self : Tree, at : Int) -> Unit {
       if at < aux.reused_root_seen.length() {
         { aux.reused_root_seen[at] = 0 }
       }
+      if at < aux.paint_map_bits.length() {
+        { aux.paint_map_bits[at] = 0 }
+      }
       aux.reused_root_epoch = next_epoch(aux.reused_root_epoch, aux.reused_root_seen)
       aux.ox_rev = aux.ox_rev + 1
       aux.comes_rev = aux.comes_rev + 1
@@ -464,6 +471,44 @@ fn Tree::alone_due_popped(self : Tree, at : Int) -> Unit {
     Some(aux) if at >= 0 && at < aux.alone_queued_epoch.length() =>
     { aux.alone_queued_epoch[at] = 0 }
     _ => ()
+  }
+}
+
+///|
+// INVAR-EXT: paint_map_bits helpers (bit 1 = shown_bys, bit 2 = section_slots, bit 4 = words_edges)
+let paint_map_shown_by : Int = 1
+let paint_map_section_slot : Int = 2
+let paint_map_words_edge : Int = 4
+
+///|
+fn Tree::paint_map_set(self : Tree, at : Int, bit : Int) -> Unit {
+  if at < 0 {
+    return
+  }
+  let aux = self.perf_aux()
+  ensure_int_slot(aux.paint_map_bits, at)
+  { aux.paint_map_bits[at] = aux.paint_map_bits[at] | bit }
+}
+
+///|
+fn Tree::paint_map_clear(self : Tree, at : Int, bit : Int) -> Unit {
+  match self.perf_aux_opt() {
+    Some(aux) if at >= 0 && at < aux.paint_map_bits.length() => {
+      let cur = aux.paint_map_bits[at]
+      if (cur & bit) != 0 {
+        { aux.paint_map_bits[at] = cur ^ bit }
+      }
+    }
+    _ => ()
+  }
+}
+
+///|
+fn Tree::paint_map_has(self : Tree, at : Int, bit : Int) -> Bool {
+  match self.perf_aux_opt() {
+    Some(aux) if at >= 0 && at < aux.paint_map_bits.length() =>
+      (aux.paint_map_bits[at] & bit) != 0
+    _ => false
   }
 }
 

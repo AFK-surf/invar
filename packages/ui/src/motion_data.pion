@@ -461,10 +461,25 @@ pub fn SpringPath::at(self : SpringPath, now : Double) -> (Double, Double) {
 }
 
 ///|
+/// Position-only counterpart of `SpringPath::at` (no velocity computation or tuple allocation).
+pub fn SpringPath::pos_at(self : SpringPath, now : Double) -> Double {
+  if now >= self.end {
+    return self.to
+  }
+  if now <= self.t0 {
+    return self.x0
+  }
+  if self.moves {
+    return self.to + flex::move_pos_at(self.x0 - self.to, self.v0 / 1000.0, dmax(0.0, flex::time_gone(now, self.t0)), self.dur)
+  }
+  self.to + spring_pos_at(self.x0 - self.to, self.v0, self.k, self.c, dmax(0.0, flex::time_gone(now, self.t0)) / 1000.0)
+}
+
+///|
 /// Where it is at `now` (what is being built from it, built again each frame till it rests: kept_part.pion).
 pub fn SpringPath::value(self : SpringPath, now : Double) -> Double {
   g().shows_motion(self.id, now < self.end)
-  self.at(now).0
+  self.pos_at(now)
 }
 
 ///|
@@ -570,6 +585,29 @@ fn spring_at(x0 : Double, v0 : Double, k : Double, c : Double, t : Double) -> (D
     let b = v0 + w0 * x0
     let e = dmath::exp(-w0 * t)
     ((x0 + b * t) * e, (b - w0 * (x0 + b * t)) * e)
+  }
+}
+
+///|
+/// Position-only counterpart of `spring_at` (same closed-form displacement, no velocity or tuple allocation).
+/// Keep formulas and branch conditions in sync with `spring_at` above.
+fn spring_pos_at(x0 : Double, v0 : Double, k : Double, c : Double, t : Double) -> Double {
+  let w0 = k.sqrt()
+  let z = c / (2.0 * w0)
+  if z < 1.0 - 1.0e-9 {
+    let wd = w0 * (1.0 - z * z).sqrt()
+    let b = (v0 + z * w0 * x0) / wd
+    let wdt = wd * t
+    dmath::exp(-z * w0 * t) * (x0 * dmath::cos(wdt) + b * dmath::sin(wdt))
+  } else if z > 1.0 + 1.0e-9 {
+    let r = w0 * (z * z - 1.0).sqrt()
+    let r1 = -z * w0 + r
+    let r2 = -z * w0 - r
+    let c2 = (v0 - r1 * x0) / (r2 - r1)
+    let c1 = x0 - c2
+    c1 * dmath::exp(r1 * t) + c2 * dmath::exp(r2 * t)
+  } else {
+    (x0 + (v0 + w0 * x0) * t) * dmath::exp(-w0 * t)
   }
 }
 
