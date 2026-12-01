@@ -31,7 +31,10 @@ pub fn ref_physical_equal[T](a : Ref[T], b : Ref[T]) -> Bool {
 }
 
 extern "C" fn c_mbt_str_from_cstr(data : Ptr, len : Int64) -> Ptr = "pion_str_from_cstr"
+extern "C" fn c_mbt_str_len(s : Ptr) -> Int64 = "pion_str_len"
+extern "C" fn c_mbt_str_byte_at(s : Ptr, idx : Int64) -> Int = "pion_str_byte_at"
 extern "C" fn c_mbt_world_println(w : Ptr, s : Ptr) -> Unit = "pion_world_println"
+extern "C" fn c_mbt_world_env_get(w : Ptr, name : Ptr, ok_out : Ptr) -> Ptr = "pion_world_env_get"
 extern "C" fn c_mbt_rc_dec(p : Ptr) -> Unit = "pion_rc_dec"
 
 /// MoonBit bare `println(s)` (native + wasm32 compatible without `World`, 0 RC leaks).
@@ -39,6 +42,55 @@ pub fn mbt_println(s : String) -> Unit {
   let ps = c_mbt_str_from_cstr(s.as_cstr(), s.length().to_int64())
   c_mbt_world_println(ptr_null(), ps)
   c_mbt_rc_dec(ps)
+}
+
+/// Read a process environment variable (native + wasm32 compatible without `World`, 0 RC leaks).
+/// Returns `None` when unset (or on browser wasm32 where no process environment exists).
+pub fn mbt_get_env(name : String) -> Option[String] {
+  let name_len = name.length()
+  if name_len == 0 {
+    return Option::None
+  }
+  let name_bytes = name.to_bytes()
+  let mut k = 0
+  while k < name_len {
+    if name_bytes[k] == 0.to_byte() {
+      return Option::None
+    }
+    k = k + 1
+  }
+  let ok_ptr = ptr_alloc(4L)
+  if ptr_is_null(ok_ptr) {
+    return Option::None
+  }
+  ptr_write_i32(ok_ptr, 0L, 0)
+  let ps = c_mbt_str_from_cstr(name.as_cstr(), name_len.to_int64())
+  let raw = c_mbt_world_env_get(ptr_null(), ps, ok_ptr)
+  let ok = ptr_read_i32(ok_ptr, 0L)
+  ptr_free(ok_ptr)
+  c_mbt_rc_dec(ps)
+  if ok == 0 {
+    c_mbt_rc_dec(raw)
+    return Option::None
+  }
+  let n64 = c_mbt_str_len(raw)
+  if n64 <= 0L {
+    c_mbt_rc_dec(raw)
+    return Option::Some("")
+  }
+  if n64 > 2147483647L {
+    c_mbt_rc_dec(raw)
+    return Option::None
+  }
+  let n = n64.to_int()
+  let buf = Bytes::new(n)
+  let mut i = 0
+  while i < n {
+    buf[i] = c_mbt_str_byte_at(raw, i.to_int64()).to_byte()
+    i = i + 1
+  }
+  c_mbt_rc_dec(raw)
+  Option::Some(buf.to_string())
 }
 
 /// MoonBit `xs.is_empty()`.

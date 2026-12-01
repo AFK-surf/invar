@@ -1,0 +1,155 @@
+// Tests for process-environment hooks in `tester_fps.pion` (`MBUI_TEST_FPS`,
+// `MBUI_TEST_MOTION`, `MBUI_TEST_BARS`, `MBUI_CORNERS_LOOK`).
+
+test "tester_fps: parse_fps_between parses positive finite JSON numbers only" {
+  let eps = 1.0e-9
+  let p60 = parse_fps_between("60")
+  if (p60 - 1000.0 / 60.0).abs() > eps {
+    panic("expected 1000/60 for 60, got " + p60.to_string())
+  }
+  let p120 = parse_fps_between("120")
+  if (p120 - 1000.0 / 120.0).abs() > eps {
+    panic("expected 1000/120 for 120, got " + p120.to_string())
+  }
+  let p24_5 = parse_fps_between("24.5")
+  if (p24_5 - 1000.0 / 24.5).abs() > eps {
+    panic("expected 1000/24.5 for 24.5, got " + p24_5.to_string())
+  }
+  let invalids : Array[String] = [
+    "",
+    "0",
+    "-60",
+    "abc",
+    "60fps",
+    "1e999",
+    "null",
+    "true",
+    "\"60\"",
+    "[60]",
+  ]
+  for s in invalids {
+    let v = parse_fps_between(s)
+    if v != 0.0 {
+      panic("expected 0.0 for invalid fps `" + s + "`, got " + v.to_string())
+    }
+  }
+}
+
+test "tester_fps: judge_motion_mode handles judge, count, and results" {
+  if judge_motion_mode("", "foo.pion:12:3") != MotionJudged::Results {
+    panic("empty mode must return Results")
+  }
+  if judge_motion_mode("unknown", "foo.pion:12:3") != MotionJudged::Results {
+    panic("unknown mode must return Results")
+  }
+  if judge_motion_mode("judge", "foo.pion:12:3") != MotionJudged::Judge {
+    panic("judge mode must return Judge")
+  }
+  let probe_file = "__tester_fps_probe_file__.pion"
+  let had_probe = motion_counted_files.contains(probe_file)
+  if had_probe {
+    motion_counted_files.remove(probe_file)
+  }
+  if judge_motion_mode("count", probe_file + ":42:7") != MotionJudged::Judge {
+    panic("unlisted file under count mode must return Judge")
+  }
+  motion_counted_files.insert(probe_file)
+  let counted = judge_motion_mode("count", probe_file + ":42:7")
+  let counted_no_colon = judge_motion_mode("count", probe_file)
+  let omitted_loc = judge_motion_mode("count", "")
+  if !had_probe {
+    motion_counted_files.remove(probe_file)
+  }
+  if counted != MotionJudged::Count {
+    panic("listed file with :line:col under count mode must return Count")
+  }
+  if counted_no_colon != MotionJudged::Count {
+    panic("listed bare file under count mode must return Count")
+  }
+  if omitted_loc != MotionJudged::Judge {
+    panic("omitted empty loc under count mode must fail closed to Judge")
+  }
+}
+
+test "tester_fps: live Tester with omitted loc fails closed to Judge under count mode" {
+  let probe_file = "__tester_fps_live_probe__.pion"
+  let had_probe = motion_counted_files.contains(probe_file)
+  motion_counted_files.insert(probe_file)
+  let t_omitted = Tester::new(fn(_c : Ctx) { () }, w=200.0, h=100.0)
+  let omitted_motion = t_omitted.motion
+  t_omitted.dispose()
+  let t_explicit = Tester::new(fn(_c : Ctx) { () }, w=200.0, h=100.0, loc=probe_file + ":1:1")
+  let explicit_motion = t_explicit.motion
+  t_explicit.dispose()
+  if !had_probe {
+    motion_counted_files.remove(probe_file)
+  }
+  let motion_env = mbt_compat::mbt_get_env("MBUI_TEST_MOTION").unwrap_or("")
+  if motion_env == "count" {
+    if omitted_motion != MotionJudged::Judge {
+      panic("omitted loc must fail closed to Judge under MBUI_TEST_MOTION=count")
+    }
+    if explicit_motion != MotionJudged::Count {
+      panic("explicit registered loc must resolve to Count under MBUI_TEST_MOTION=count")
+    }
+  } else {
+    let expected = judge_motion_mode(motion_env, "")
+    if omitted_motion != expected || explicit_motion != expected {
+      panic("Tester.motion mismatch outside count mode")
+    }
+  }
+}
+
+test "tester_fps: motion_runs and corners_looked env predicates" {
+  if is_motion_run_env("", "") {
+    panic("empty motion and bars must be false")
+  }
+  if is_motion_run_env("", "0") {
+    panic("empty motion and bars=0 must be false")
+  }
+  if !is_motion_run_env("count", "") {
+    panic("MBUI_TEST_MOTION=count must enable motion_runs")
+  }
+  if !is_motion_run_env("judge", "") {
+    panic("MBUI_TEST_MOTION=judge must enable motion_runs")
+  }
+  if !is_motion_run_env("", "1") {
+    panic("MBUI_TEST_BARS=1 must enable motion_runs")
+  }
+  if !is_corners_looked_env("") {
+    panic("default corners_looked must be true")
+  }
+  if !is_corners_looked_env("1") {
+    panic("MBUI_CORNERS_LOOK=1 must be true")
+  }
+  if is_corners_looked_env("0") {
+    panic("MBUI_CORNERS_LOOK=0 must be false")
+  }
+}
+
+test "tester_fps: live Tester respects MBUI_TEST_FPS and MBUI_TEST_MOTION env" {
+  let loc = "tester_fps_test.pion:1:1"
+  let t = Tester::new(fn(_c : Ctx) { () }, w=200.0, h=100.0, loc=loc)
+  let fps_env = mbt_compat::mbt_get_env("MBUI_TEST_FPS").unwrap_or("")
+  let expected_between = parse_fps_between(fps_env)
+  if (t.between - expected_between).abs() > 1.0e-9 {
+    panic("Tester.between mismatch: got " + t.between.to_string() + ", expected " + expected_between.to_string())
+  }
+  if test_at_a_rate() != (expected_between > 0.0) {
+    panic("test_at_a_rate mismatch")
+  }
+  let motion_env = mbt_compat::mbt_get_env("MBUI_TEST_MOTION").unwrap_or("")
+  let expected_motion = judge_motion_mode(motion_env, loc)
+  if t.motion != expected_motion {
+    panic("Tester.motion mismatch")
+  }
+  let corners_env = mbt_compat::mbt_get_env("MBUI_CORNERS_LOOK").unwrap_or("")
+  let expected_corners = is_corners_looked_env(corners_env)
+  let actual_corners = match corners_look.v {
+    Some(_) => true
+    None => false
+  }
+  if actual_corners != expected_corners {
+    panic("corners_look mismatch")
+  }
+}

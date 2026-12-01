@@ -1007,6 +1007,9 @@ pub enum MotionJudged {
 /// The files whose Testers still show faults of how what moves goes at 60 or 120 a second (MBUI_TEST_MOTION `count`,
 /// what CI's runs counted): only counted there, every other file judged. Said by a test package as it starts
 /// (`fn init`); only shrinks: a file mended to none leaves the list.
+/// Note: Pion has no compiler `#callsite(autofill(loc))` intrinsic; callers relying on `motion_counted` must pass
+/// `loc="file:line:col"` to `Tester::new`/`Tester::tree` (`mbt2pion` injects this automatically for transpiled suites).
+/// Omitting `loc` leaves it `""`, which fails closed to `MotionJudged::Judge`.
 pub fn motion_counted(files : Array[String]) -> Unit {
   if motion_runs() {
     for f in files {
