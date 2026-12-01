@@ -204,6 +204,7 @@ jobs:
         id: pion-env
         env:
           CAS_HASH: ${{ hashFiles('pion.toml', 'packages/**/pion.toml', 'examples/**/pion.toml', 'packages/**/*.c', 'packages/**/*.m', 'packages/**/*.h', 'packages/**/*.pion', 'examples/**/*.pion') }}
+          CSTUB_HASH: ${{ hashFiles('packages/**/pion.toml', 'examples/**/pion.toml', 'packages/**/*.c', 'packages/**/*.m', 'packages/**/*.h') }}
           NATIVE_HASH: ${{ hashFiles('packages/host/native/**', 'packages/host/compat/**', 'packages/host/tests/**', 'packages/hostapi/native/**', 'scripts/check-ios-host.sh') }}
         run: |
           if [ -d "$GITHUB_WORKSPACE/.pion/release" ]; then
@@ -220,7 +221,8 @@ jobs:
           if [ -d "$GITHUB_WORKSPACE/.pion/release" ]; then
             PION_ID="${PION_RELEASE_SHA256}"
           else
-            # Key CAS on actual toolchain artifact bytes so tools-only PION_SHA bumps get a 100% warm CAS hit.
+            # Key CAS strictly on actual toolchain artifact bytes (pionc2, qbe, libpionrt.a, pion_wasm_rt.mjs)
+            # so tools-only PION_SHA bumps hit the exact warm CAS while compiler/QBE/runtime changes stay isolated.
             PION_ID=$(shasum -a 256 "$PIONC_BIN" "$QBE_BIN" "$RT_LIB" ${WASM_RT:+"$WASM_RT"} | awk '{print $1}' | shasum -a 256 | awk '{print $1}')
           fi
           mkdir -p "${{ runner.temp }}/pion-cas" "${{ runner.temp }}/ci-json"
@@ -241,10 +243,11 @@ jobs:
           echo "pion_id=${PION_ID}" >> "$GITHUB_OUTPUT"
           # check-ios-host.sh owns native test cc flags (hashed via NATIVE_HASH); bump v2 when cache layout changes.
           echo "native_host_key=native-host-v2-macos-arm64-${ImageOS:-macos}-${CC_FP}-ios${IOS_SDK_FP}-mac${MAC_SDK_FP}-${NATIVE_HASH}" >> "$GITHUB_OUTPUT"
+          CSTUB_PREFIX="pion-cstub-v1-macos-arm64-${ImageOS:-macos}-${CC_FP}-mac${MAC_SDK_FP}"
+          echo "cstub_prefix=${CSTUB_PREFIX}" >> "$GITHUB_OUTPUT"
+          echo "cstub_key=${CSTUB_PREFIX}-${CSTUB_HASH}" >> "$GITHUB_OUTPUT"
           # Saved CAS keys end in the run, so a save the timeout cuts off can never hold a key a later run needs.
-          CAS_ENV_PREFIX="pion-cas-v5-macos-arm64-${ImageOS:-macos}-${CC_FP}"
-          CAS_PREFIX="${CAS_ENV_PREFIX}-${PION_ID}"
-          echo "cas_env_prefix=${CAS_ENV_PREFIX}" >> "$GITHUB_OUTPUT"
+          CAS_PREFIX="pion-cas-v5-macos-arm64-${ImageOS:-macos}-${CC_FP}-${PION_ID}"
           echo "cas_prefix=${CAS_PREFIX}" >> "$GITHUB_OUTPUT"
           echo "cas_base=${CAS_PREFIX}-${CAS_HASH}" >> "$GITHUB_OUTPUT"
 
@@ -271,7 +274,18 @@ jobs:
             ${{ steps.pion-env.outputs.cas_base }}-full-
             ${{ steps.pion-env.outputs.cas_base }}
             ${{ steps.pion-env.outputs.cas_prefix }}-
-            ${{ steps.pion-env.outputs.cas_env_prefix }}-
+
+      - name: Restore pion cstub cache (reuse native C/Obj-C .o across PION_ID bumps)
+        id: cstub-cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ${{ runner.temp }}/pion-cas/obj/cstub_*.o
+            ${{ runner.temp }}/pion-cas/obj/cstub_dep_*.deps
+          key: ${{ steps.pion-env.outputs.cstub_key }}
+          restore-keys: |
+            ${{ steps.pion-env.outputs.cstub_prefix }}-
+          lookup-only: ${{ steps.cas-cache.outputs.cache-matched-key != '' }}
 
       - name: Run checks, audits, unit tests, Apple native, MT stress & CLI E2E (pipelined)
         run: |
@@ -514,6 +528,15 @@ jobs:
             target/ios-host/ios_ime_test
             target/ios-host/apple_render_sleep_test
           key: ${{ steps.pion-env.outputs.native_host_key }}
+
+      - name: Save pion cstub cache
+        if: ${{ success() && steps.cstub-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ${{ runner.temp }}/pion-cas/obj/cstub_*.o
+            ${{ runner.temp }}/pion-cas/obj/cstub_dep_*.deps
+          key: ${{ steps.pion-env.outputs.cstub_key }}
 
       - name: Save pion CAS cache
         if: ${{ !startsWith(steps.cas-cache.outputs.cache-matched-key, format('{0}-full-', steps.pion-env.outputs.cas_base)) }}
@@ -816,6 +839,7 @@ jobs:
         id: pion-env
         env:
           CAS_HASH: ${{ hashFiles('pion.toml', 'packages/**/pion.toml', 'examples/**/pion.toml', 'packages/**/*.c', 'packages/**/*.m', 'packages/**/*.h', 'packages/**/*.pion', 'examples/**/*.pion') }}
+          CSTUB_HASH: ${{ hashFiles('packages/**/pion.toml', 'examples/**/pion.toml', 'packages/**/*.c', 'packages/**/*.m', 'packages/**/*.h') }}
           NATIVE_HASH: ${{ hashFiles('packages/host/native/**', 'packages/host/compat/**', 'packages/host/tests/**', 'packages/hostapi/native/**', 'scripts/check-linux-host.sh') }}
         run: |
           if [ -d "$GITHUB_WORKSPACE/.pion/release" ]; then
@@ -832,7 +856,8 @@ jobs:
           if [ -d "$GITHUB_WORKSPACE/.pion/release" ]; then
             PION_ID="${PION_RELEASE_SHA256}"
           else
-            # Key CAS on actual toolchain artifact bytes so tools-only PION_SHA bumps get a 100% warm CAS hit.
+            # Key CAS strictly on actual toolchain artifact bytes (pionc2, qbe, libpionrt.a, pion_wasm_rt.mjs)
+            # so tools-only PION_SHA bumps hit the exact warm CAS while compiler/QBE/runtime changes stay isolated.
             PION_ID=$(sha256sum "$PIONC_BIN" "$QBE_BIN" "$RT_LIB" ${WASM_RT:+"$WASM_RT"} | awk '{print $1}' | sha256sum | awk '{print $1}')
           fi
           mkdir -p "${{ runner.temp }}/pion-cas" "${{ runner.temp }}/ci-json"
@@ -851,10 +876,11 @@ jobs:
           echo "pion_id=${PION_ID}" >> "$GITHUB_OUTPUT"
           # check-linux-host.sh --reuse-archive also verifies pkg-config --modversion via cache-meta.txt.
           echo "native_host_key=native-host-v1-linux-x86_64-${ImageOS:-linux}-${CC_FP}-${NATIVE_HASH}" >> "$GITHUB_OUTPUT"
+          CSTUB_PREFIX="pion-cstub-v1-linux-x86_64-${ImageOS:-linux}-${CC_FP}"
+          echo "cstub_prefix=${CSTUB_PREFIX}" >> "$GITHUB_OUTPUT"
+          echo "cstub_key=${CSTUB_PREFIX}-${CSTUB_HASH}" >> "$GITHUB_OUTPUT"
           # Saved CAS keys end in the run, so a save the timeout cuts off can never hold a key a later run needs.
-          CAS_ENV_PREFIX="pion-cas-v5-linux-x86_64-${ImageOS:-linux}-${CC_FP}"
-          CAS_PREFIX="${CAS_ENV_PREFIX}-${PION_ID}"
-          echo "cas_env_prefix=${CAS_ENV_PREFIX}" >> "$GITHUB_OUTPUT"
+          CAS_PREFIX="pion-cas-v5-linux-x86_64-${ImageOS:-linux}-${CC_FP}-${PION_ID}"
           echo "cas_prefix=${CAS_PREFIX}" >> "$GITHUB_OUTPUT"
           echo "cas_base=${CAS_PREFIX}-${CAS_HASH}" >> "$GITHUB_OUTPUT"
 
@@ -880,7 +906,18 @@ jobs:
             ${{ steps.pion-env.outputs.cas_base }}-full-
             ${{ steps.pion-env.outputs.cas_base }}
             ${{ steps.pion-env.outputs.cas_prefix }}-
-            ${{ steps.pion-env.outputs.cas_env_prefix }}-
+
+      - name: Restore pion cstub cache (reuse native C .o across PION_ID bumps)
+        id: cstub-cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ${{ runner.temp }}/pion-cas/obj/cstub_*.o
+            ${{ runner.temp }}/pion-cas/obj/cstub_dep_*.deps
+          key: ${{ steps.pion-env.outputs.cstub_key }}
+          restore-keys: |
+            ${{ steps.pion-env.outputs.cstub_prefix }}-
+          lookup-only: ${{ steps.cas-cache.outputs.cache-matched-key != '' }}
 
       - name: Run apt deps, checks, audits, unit tests, Linux host, MT stress & CLI E2E (pipelined)
         id: linux-ci
@@ -1190,6 +1227,15 @@ jobs:
             target/linux-host/raw_premul_test
             target/linux-host/gles_render_test
           key: ${{ steps.pion-env.outputs.native_host_key }}
+
+      - name: Save pion cstub cache
+        if: ${{ success() && steps.cstub-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ${{ runner.temp }}/pion-cas/obj/cstub_*.o
+            ${{ runner.temp }}/pion-cas/obj/cstub_dep_*.deps
+          key: ${{ steps.pion-env.outputs.cstub_key }}
 
       - name: Save pion CAS cache
         if: ${{ !startsWith(steps.cas-cache.outputs.cache-matched-key, format('{0}-full-', steps.pion-env.outputs.cas_base)) }}
