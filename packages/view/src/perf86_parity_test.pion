@@ -1,0 +1,136 @@
+// Perf-86 regression tests for `packages/view`:
+// - `Tree::hand_at_end` / `Tree::ways_end` zero-alloc max tracking across out-of-order removals.
+// - `Tree::place_marked_at` scalar comparison parity and `zero_quad_d` reuse.
+// - `View::bind` unchanged value `same` fast path without boxing `Some(v)`.
+// - `each_kept_settle` empty `put_by`/`wakes` guard parity.
+// - `paint_map_section_slot` bit sync coverage.
+
+import "signals"
+
+fn v86_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    halt::saying("perf86_view_test: " + msg)
+  }
+}
+
+test "perf86: Tree::hand_at_end and ways_end track max across out-of-order ends" {
+  let tree = Tree::new(fn(_) { () })
+  v86_check(tree.ways_end() == -1.0, "idle ways_end must be -1.0")
+  let hand_at : Array[Double] = []
+  tree.on_hand(fn(at) { hand_at.push(at) })
+  tree.frame(200.0, 200.0, now=0.0) |> ignore
+  tree.hand_now()
+  hand_at.clear()
+  tree.hand_at_end(300.0)
+  tree.hand_at_end(100.0)
+  tree.hand_at_end(200.0)
+  v86_check(tree.ways_end() == 300.0, "ways_end must track max 300.0")
+  tree.frame(200.0, 200.0, now=100.0) |> ignore
+  tree.hand_now()
+  v86_check(tree.ways_end() == 300.0, "ways_end stays 300.0 after 100.0")
+  v86_check(hand_at.length() == 0, "on_hand deferred at 100.0")
+  tree.frame(200.0, 200.0, now=200.0) |> ignore
+  tree.hand_now()
+  v86_check(tree.ways_end() == 300.0, "ways_end stays 300.0 after 200.0")
+  v86_check(hand_at.length() == 0, "on_hand deferred at 200.0")
+  tree.frame(200.0, 200.0, now=300.0) |> ignore
+  tree.hand_now()
+  v86_check(tree.ways_end() == -1.0, "ways_end resets to -1.0 at 300.0")
+  v86_check(hand_at.length() == 1 && hand_at[0] == 300.0, "on_hand fires once at 300.0")
+  // New later end after idle works cleanly.
+  tree.hand_at_end(500.0)
+  tree.hand_at_end(400.0)
+  v86_check(tree.ways_end() == 500.0, "ways_end tracks 500.0 after idle")
+  tree.frame(200.0, 200.0, now=500.0) |> ignore
+  tree.hand_now()
+  v86_check(tree.ways_end() == -1.0, "ways_end resets at 500.0")
+  v86_check(hand_at.length() == 2 && hand_at[1] == 500.0, "on_hand fires at 500.0")
+  tree.dispose()
+}
+
+test "perf86: View::bind same counter and place_marked_at zero_quad_d parity" {
+  let s = signals::signal(10.0)
+  let node_at = mbt_compat::ref_new(-1)
+  let tree = Tree::new(fn(root) {
+    root.box(fn(b) {
+      node_at.v = b.at
+      b.width(Is(Some(100.0))).height(Is(Some(40.0))).alpha(By(fn() { if s.get() > 0.0 { 1.0 } else { 0.5 } })) |> ignore
+    })
+    |> ignore
+  })
+  tree.laid_out(200.0)
+  let same0 = tree.work.same
+  s.set(20.0)
+  tree.laid_out(200.0)
+  v86_check(tree.work.same > same0, "unchanged binding must increment tree.work.same")
+  let n = tree.nodes[node_at.v]
+  n.look.dx = 5.0
+  tree.place_marked_at(node_at.v)
+  v86_check(n.drawn_off == (5.0, 0.0, 0.0, 0.0), "drawn_off must reflect dx=5.0")
+  let stale0 = tree.draws_rev
+  tree.place_marked_at(node_at.v)
+  v86_check(tree.draws_rev == stale0, "unchanged drawn_off must not mark drawn_stale_from")
+  n.look.dx = 0.0
+  tree.place_marked_at(node_at.v)
+  v86_check(n.drawn_off == (0.0, 0.0, 0.0, 0.0), "drawn_off must reset to zero quad")
+  tree.dispose()
+}
+
+test "perf86: View::each with keeps handles empty and non-empty put_by transitions identically" {
+  let items : signals::Signal[Array[Int]] = signals::signal([1, 2, 3])
+  let kept_keys : signals::Signal[Array[Int]] = signals::signal([2])
+  let made : Array[Int] = []
+  let tree = Tree::new(fn(root) {
+    root.each(
+      fn() { items.get() },
+      fn(k) { k },
+      keeps=fn() { kept_keys.get() },
+      fn(row, _it) {
+        made.push(row.at)
+        row.height(Is(Some(20.0))) |> ignore
+      },
+    )
+    |> ignore
+  })
+  tree.laid_out(200.0)
+  v86_check(made.length() == 3, "initial 3 rows built")
+  // Reorder with empty put_by (hits empty guard in each_kept_settle).
+  items.set([3, 2, 1])
+  tree.laid_out(200.0)
+  v86_check(made.length() == 3, "reorder reuses existing rows")
+  // Park key 2 -> put_by non-empty, then restore -> reused without remaking.
+  items.set([3, 1])
+  tree.laid_out(200.0)
+  items.set([3, 2, 1])
+  tree.laid_out(200.0)
+  v86_check(made.length() == 3, "restored kept key reuses row")
+  // Park again and drop from kept_keys -> retired cleanly.
+  items.set([3, 1])
+  tree.laid_out(200.0)
+  kept_keys.set([])
+  tree.laid_out(200.0)
+  tree.dispose()
+}
+
+test "perf86: paint_map_section_slot tracks set/clear and slot recycling cleanly" {
+  let root_ref : mbt_compat::Ref[Option[View]] = mbt_compat::ref_new(Option::None)
+  let box_ref : mbt_compat::Ref[Option[View]] = mbt_compat::ref_new(Option::None)
+  let tree = Tree::new(fn(root) {
+    root_ref.v = Some(root)
+    root.box(fn(b) { box_ref.v = Some(b) }) |> ignore
+  })
+  tree.laid_out(200.0)
+  let root = mbt_compat::opt_unwrap(root_ref.v)
+  let b = mbt_compat::opt_unwrap(box_ref.v)
+  let at = b.at
+  v86_check(!tree.paint_map_has(at, paint_map_section_slot), "initial section_slot bit false")
+  tree.paint_map_set(at, paint_map_section_slot)
+  v86_check(tree.paint_map_has(at, paint_map_section_slot), "section_slot bit set")
+  tree.paint_map_clear(at, paint_map_section_slot)
+  v86_check(!tree.paint_map_has(at, paint_map_section_slot), "section_slot bit cleared")
+  tree.paint_map_set(at, paint_map_section_slot)
+  b.let_go()
+  let recycled = root.box(fn(_) { () })
+  v86_check(!tree.paint_map_has(recycled.at, paint_map_section_slot), "recycled slot must have clean section_slot bit")
+  tree.dispose()
+}

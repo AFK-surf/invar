@@ -64,6 +64,9 @@ struct PerfAux {
   come_set_out_left : Array[Bool]
   // INVAR-EXT: per-node bitmask gating shown_bys / section_slots / words_edges lookups (Perf-85)
   paint_map_bits : Array[Int]
+  // INVAR-EXT: O(1) hand_ends max tracking for Tree::hand_at_end / Tree::ways_end (Perf-86)
+  hand_ends_arr : Array[Double]
+  mut hand_ends_max : Double
 }
 
 ///|
@@ -150,6 +153,8 @@ fn Tree::perf_aux(self : Tree) -> PerfAux {
         come_set_out_val: [],
         come_set_out_left: [],
         paint_map_bits: [],
+        hand_ends_arr: [],
+        hand_ends_max: -1.0,
       }
       let pair = (self.phys_id, aux)
       tree_perf_auxs.v.push(pair)
@@ -194,6 +199,8 @@ fn Tree::perf_aux_clear(self : Tree) -> Unit {
     aux.come_set_out_val.clear()
     aux.come_set_out_left.clear()
     aux.paint_map_bits.clear()
+    aux.hand_ends_arr.clear()
+    aux.hand_ends_max = -1.0
     { let __mbt_r = tree_perf_auxs; __mbt_r.v = (if arr.is_empty() { [] } else { arr.copy() }) }
   }
 }
@@ -673,4 +680,77 @@ fn Tree::estimate_origin_x_with_aux(self : Tree, aux : PerfAux, at : Int) -> Dou
     aux.ox_cache_flex_gen = flex_gen
   }
   self.ox_eval(aux, aux.ox_cache_epoch, at)
+}
+
+///|
+// INVAR-EXT: Perf-86 O(1) hand_ends max tracking
+fn Tree::hand_ends_add(self : Tree, at : Double) -> Unit {
+  let aux = self.perf_aux()
+  aux.hand_ends_arr.push(at)
+  if at > aux.hand_ends_max {
+    aux.hand_ends_max = at
+  }
+}
+
+///|
+fn Tree::hand_ends_scan_fallback(self : Tree) -> Double {
+  let mut end = -1.0
+  let it = self.hand_ends.iter()
+  while true {
+    match (it.next)() {
+      Some(e) => if e > end { end = e }
+      Option::None => break
+    }
+  }
+  end
+}
+
+///|
+fn Tree::hand_ends_remove(self : Tree, at : Double) -> Double {
+  match self.perf_aux_opt() {
+    Some(aux) => {
+      let arr = aux.hand_ends_arr
+      let n = arr.length()
+      for i in 0..<n {
+        if arr[i] == at {
+          let last = n - 1
+          if i != last {
+            arr[i] = arr[last]
+          }
+          arr.pop() |> ignore
+          break
+        }
+      }
+      if arr.is_empty() {
+        aux.hand_ends_max = -1.0
+      } else if at >= aux.hand_ends_max {
+        let mut m = -1.0
+        for i in 0..<arr.length() {
+          let v = arr[i]
+          if v > m {
+            m = v
+          }
+        }
+        aux.hand_ends_max = m
+      }
+      aux.hand_ends_max
+    }
+    Option::None => self.hand_ends_scan_fallback()
+  }
+}
+
+///|
+fn Tree::hand_ends_max(self : Tree) -> Double {
+  if self.hand_ends.is_empty() {
+    return -1.0
+  }
+  let tid = self.phys_id
+  match last_perf_aux.v {
+    Some((t, aux)) if t == tid => aux.hand_ends_max
+    _ =>
+      match self.perf_aux_opt() {
+        Some(aux) => aux.hand_ends_max
+        Option::None => self.hand_ends_scan_fallback()
+      }
+  }
 }

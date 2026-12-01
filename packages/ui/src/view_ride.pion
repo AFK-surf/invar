@@ -66,6 +66,8 @@ struct RideKept {
   has_band : Bool
   has_glass : Bool
   has_outer_clip : Bool
+  moves_union : Int
+  clips_match_e : Bool
   mut round_clip : Int
 }
 
@@ -322,21 +324,6 @@ fn ride_groups_told() -> Unit {
 /// Immediately notify the current host of any ride-groups released since the last present.
 pub fn flush_ride_groups_gone() -> Unit {
   ride_groups_told()
-}
-
-///|
-/// Whether a row's instances (`n` in `inst`) can be kept by the host and drawn by a header: none worked on as the
-/// frame ends (a look's tag, slot 20 below 0; a native view's hole; a stream's picture, changing under the same
-/// numbers).
-fn ride_groupable(inst : FixedArray[Double], n : Int) -> Bool {
-  for i in 0..<n {
-    let b = i * inst_size
-    let t = inst[b + 20]
-    if t < 0.0 || inst[b + 5] == 9.0 || t >= damage::stream_tex_base {
-      return false
-    }
-  }
-  true
 }
 
 ///|
@@ -695,10 +682,12 @@ fn Ctx::ride_end(self : Ctx) -> Unit {
   let mut has_band = false
   let mut has_glass = false
   let mut has_outer_clip = false
+  let mut moves_union = 0
   for i in 0..<n {
     let b = i * inst_size
     let mv = ride_moves(inst, b, e)
     moves[i] = mv
+    moves_union = moves_union | mv
     if !has_outer_clip &&
       ((mv & 240) != 0 ||
       inst[b + 40] != 0.0 ||
@@ -771,6 +760,8 @@ fn Ctx::ride_end(self : Ctx) -> Unit {
     has_band: has_band,
     has_glass: has_glass,
     has_outer_clip: has_outer_clip,
+    moves_union: moves_union,
+    clips_match_e: true,
     round_clip: -1,
   }
   ride_keep(r.id, kept)
@@ -1122,7 +1113,273 @@ fn ride_put(k : RideKept, i0 : Int, n : Int, s : FixedArray[Double], at : Int, d
     false
   }
   let moves = k.moves
+  let union = k.moves_union
   let mut b = at * inst_size
+  if !need_kind {
+    let e_valid = fast_cut &&
+      k.clips_match_e &&
+      k.clip.length() >= 4 &&
+      k.clip[0] == k.clip[0] &&
+      k.clip[1] == k.clip[1] &&
+      k.clip[2] == k.clip[2] &&
+      k.clip[3] == k.clip[3]
+    let mut ce0 = 0.0
+    let mut ce1 = 0.0
+    let mut ce2 = 0.0
+    let mut ce3 = 0.0
+    let mut cut_e0 = false
+    let mut cut_e1 = false
+    let mut cut_e2 = false
+    let mut cut_e3 = false
+    let mut cut_e_any = false
+    if e_valid {
+      let e0 = k.clip[0]
+      let e1 = k.clip[1]
+      let e2 = k.clip[2]
+      let e3 = k.clip[3]
+      ce0 = if e0 > h0 { e0 } else { h0 }
+      ce1 = if e1 > h1 { e1 } else { h1 }
+      ce2 = if e2 < h2 { e2 } else { h2 }
+      ce3 = if e3 < h3 { e3 } else { h3 }
+      cut_e0 = ce0 != e0
+      cut_e1 = ce1 != e1
+      cut_e2 = ce2 != e2
+      cut_e3 = ce3 != e3
+      cut_e_any = cut_e0 || cut_e1 || cut_e2 || cut_e3
+    }
+    let has_dx = dx != 0.0
+    let has_dy = dy != 0.0
+    if union == 0 {
+      if !has_cut {
+        if has_dx && !has_dy {
+          for _ in 0..<n {
+            s[b] = s[b] + dx
+            b = b + inst_size
+          }
+        } else if has_dy && !has_dx {
+          for _ in 0..<n {
+            s[b + 1] = s[b + 1] + dy
+            b = b + inst_size
+          }
+        } else {
+          for _ in 0..<n {
+            s[b] = s[b] + dx
+            s[b + 1] = s[b + 1] + dy
+            b = b + inst_size
+          }
+        }
+        return
+      }
+      if e_valid {
+        if !cut_e_any {
+          if has_dx && !has_dy {
+            for _ in 0..<n {
+              s[b] = s[b] + dx
+              b = b + inst_size
+            }
+          } else if has_dy && !has_dx {
+            for _ in 0..<n {
+              s[b + 1] = s[b + 1] + dy
+              b = b + inst_size
+            }
+          } else if has_shift {
+            for _ in 0..<n {
+              s[b] = s[b] + dx
+              s[b + 1] = s[b + 1] + dy
+              b = b + inst_size
+            }
+          }
+          return
+        }
+        for _ in 0..<n {
+          if has_dx {
+            s[b] = s[b] + dx
+          }
+          if has_dy {
+            s[b + 1] = s[b + 1] + dy
+          }
+          if cut_e0 {
+            s[b + 16] = ce0
+          }
+          if cut_e1 {
+            s[b + 17] = ce1
+          }
+          if cut_e2 {
+            s[b + 18] = ce2
+          }
+          if cut_e3 {
+            s[b + 19] = ce3
+          }
+          b = b + inst_size
+        }
+        return
+      }
+    }
+    if has_dy && !has_dx && !has_cut {
+      for i in 0..<n {
+        s[b + 1] = s[b + 1] + dy
+        let m = moves[i0 + i]
+        if m != 0 {
+          if (m & 2) != 0 {
+            s[b + 17] = s[b + 17] + dy
+          }
+          if (m & 8) != 0 {
+            s[b + 19] = s[b + 19] + dy
+          }
+          if m >= 16 {
+            if (m & 32) != 0 {
+              s[b + 41] = s[b + 41] + dy
+            }
+            if (m & 128) != 0 {
+              s[b + 43] = s[b + 43] + dy
+            }
+            if m >= 256 {
+              if (m & 256) != 0 {
+                s[b + 34] = s[b + 34] + dy
+              }
+              if (m & 512) != 0 {
+                s[b + 52] = s[b + 52] + dy
+              }
+              if (m & 1024) != 0 {
+                s[b + 54] = s[b + 54] + dy
+              }
+            }
+          }
+        }
+        b = b + inst_size
+      }
+      return
+    }
+    if has_dx && !has_dy && !has_cut {
+      for i in 0..<n {
+        s[b] = s[b] + dx
+        let m = moves[i0 + i]
+        if m != 0 {
+          if (m & 1) != 0 {
+            s[b + 16] = s[b + 16] + dx
+          }
+          if (m & 4) != 0 {
+            s[b + 18] = s[b + 18] + dx
+          }
+          if m >= 16 {
+            if (m & 16) != 0 {
+              s[b + 40] = s[b + 40] + dx
+            }
+            if (m & 64) != 0 {
+              s[b + 42] = s[b + 42] + dx
+            }
+            if m >= 256 {
+              if (m & 256) != 0 {
+                s[b + 33] = s[b + 33] + dx
+              }
+              if (m & 2048) != 0 {
+                s[b + 56] = s[b + 56] + dx
+              }
+              if (m & 4096) != 0 {
+                s[b + 58] = s[b + 58] + dx
+              }
+            }
+          }
+        }
+        b = b + inst_size
+      }
+      return
+    }
+    if e_valid {
+      for i in 0..<n {
+        let m = moves[i0 + i]
+        if has_shift {
+          if has_dx {
+            s[b] = s[b] + dx
+          }
+          if has_dy {
+            s[b + 1] = s[b + 1] + dy
+          }
+          if m != 0 {
+            if has_dx && (m & 1) != 0 {
+              s[b + 16] = s[b + 16] + dx
+            }
+            if has_dy && (m & 2) != 0 {
+              s[b + 17] = s[b + 17] + dy
+            }
+            if has_dx && (m & 4) != 0 {
+              s[b + 18] = s[b + 18] + dx
+            }
+            if has_dy && (m & 8) != 0 {
+              s[b + 19] = s[b + 19] + dy
+            }
+            if m >= 16 {
+              if has_dx && (m & 16) != 0 {
+                s[b + 40] = s[b + 40] + dx
+              }
+              if has_dy && (m & 32) != 0 {
+                s[b + 41] = s[b + 41] + dy
+              }
+              if has_dx && (m & 64) != 0 {
+                s[b + 42] = s[b + 42] + dx
+              }
+              if has_dy && (m & 128) != 0 {
+                s[b + 43] = s[b + 43] + dy
+              }
+              if m >= 256 {
+                if (m & 256) != 0 {
+                  if has_dx {
+                    s[b + 33] = s[b + 33] + dx
+                  }
+                  if has_dy {
+                    s[b + 34] = s[b + 34] + dy
+                  }
+                }
+                if has_dy && (m & 512) != 0 {
+                  s[b + 52] = s[b + 52] + dy
+                }
+                if has_dy && (m & 1024) != 0 {
+                  s[b + 54] = s[b + 54] + dy
+                }
+                if has_dx && (m & 2048) != 0 {
+                  s[b + 56] = s[b + 56] + dx
+                }
+                if has_dx && (m & 4096) != 0 {
+                  s[b + 58] = s[b + 58] + dx
+                }
+              }
+            }
+          }
+        }
+        if (m & 15) == 0 {
+          if cut_e_any {
+            if cut_e0 {
+              s[b + 16] = ce0
+            }
+            if cut_e1 {
+              s[b + 17] = ce1
+            }
+            if cut_e2 {
+              s[b + 18] = ce2
+            }
+            if cut_e3 {
+              s[b + 19] = ce3
+            }
+          }
+        } else {
+          if !(s[b + 16] >= h0) {
+            s[b + 16] = h0
+          }
+          if !(s[b + 17] >= h1) {
+            s[b + 17] = h1
+          }
+          if !(s[b + 18] <= h2) {
+            s[b + 18] = h2
+          }
+          if !(s[b + 19] <= h3) {
+            s[b + 19] = h3
+          }
+        }
+        b = b + inst_size
+      }
+      return
+    }
+  }
   for i in 0..<n {
     if has_shift {
       { s[b] = s[b] + dx }
@@ -1580,8 +1837,8 @@ fn Ctx::list_ride_end(self : Ctx) -> Unit {
     Option::Some(k) if k.group >= 0 && k.moves.length() == m && k.inst.length() == m * inst_size && list_ride_same(src, list_ride_at, k.inst, k.moves, e) => Some(k)
     _ => None
   }
-  let (inst, moves, has_band, has_glass, has_outer_clip, round_clip) = match was {
-    Some(k) => (k.inst, k.moves, k.has_band, k.has_glass, k.has_outer_clip, k.round_clip)
+  let (inst, moves, has_band, has_glass, has_outer_clip, moves_union, clips_match_e, round_clip) = match was {
+    Some(k) => (k.inst, k.moves, k.has_band, k.has_glass, k.has_outer_clip, k.moves_union, k.clips_match_e, k.round_clip)
     None => {
       let inst = FixedArray::make(m * inst_size, 0.0)
       let moves = FixedArray::make(m, 0)
@@ -1589,12 +1846,25 @@ fn Ctx::list_ride_end(self : Ctx) -> Unit {
       let mut has_band = false
       let mut has_glass = false
       let mut has_outer_clip = false
+      let mut moves_union = 0
       let mut q = 0
       let mut i = 0
       while q < n {
         let b = (l.k0 + q) * inst_size
         if src[b + 5] == 13.0 {
-          src.blit_to(inst, len=inst_size, src_offset=b, dst_offset=i * inst_size)
+          let dst = i * inst_size
+          src.blit_to(inst, len=inst_size, src_offset=b, dst_offset=dst)
+          let t = inst[dst + 20]
+          if t < 0.0 || t >= damage::stream_tex_base {
+            groupable = false
+          }
+          if !has_outer_clip &&
+            (inst[dst + 40] != 0.0 ||
+            inst[dst + 41] != 0.0 ||
+            inst[dst + 42] != 0.0 ||
+            inst[dst + 43] != 0.0) {
+            has_outer_clip = true
+          }
           let c = src[b + 14].to_int()
           q = q + (if c < 1 { 1 } else { c })
           i = i + 1
@@ -1608,6 +1878,7 @@ fn Ctx::list_ride_end(self : Ctx) -> Unit {
             let jb = j * inst_size
             let mv = ride_moves(inst, jb, e)
             moves[j] = mv
+            moves_union = moves_union | mv
             if !has_outer_clip &&
               ((mv & 240) != 0 ||
               inst[jb + 40] != 0.0 ||
@@ -1635,7 +1906,7 @@ fn Ctx::list_ride_end(self : Ctx) -> Unit {
         flat()
         return
       }
-      (inst, moves, has_band, has_glass, has_outer_clip, -1)
+      (inst, moves, has_band, has_glass, has_outer_clip, moves_union, !heads, -1)
     }
   }
   let owned = inst_owners_kept()
@@ -1695,6 +1966,8 @@ fn Ctx::list_ride_end(self : Ctx) -> Unit {
     has_band: has_band,
     has_glass: has_glass,
     has_outer_clip: has_outer_clip,
+    moves_union: moves_union,
+    clips_match_e: clips_match_e,
     round_clip: round_clip,
   }
   if was is Some(_) {
