@@ -1,0 +1,134 @@
+// Regression tests for `View::in_margin(clear=...)`: margin items kept within the clear span of their margin view,
+// moved without a step as their anchors scroll. Enforced in both debug and `--release`.
+
+import "signals"
+
+fn mc_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    halt::saying("margin_clear_test: " + msg)
+  }
+}
+
+fn mc_near(got : Double, want : Double, what : String) -> Unit {
+  mc_check((got - want).abs() < 1.0e-6, what + ": want \{want}, got \{got}")
+}
+
+fn mc_y(tree : Tree, id : NodeId) -> Double {
+  match tree.drawn_of(id) {
+    Some(r) => r.y
+    Option::None => {
+      mc_check(false, "margin item has no drawn rect")
+      0.0
+    }
+  }
+}
+
+///|
+/// Margin items 80 wide and `h` tall in a 400×300 window, anchored at `tops` (read as the window lays out, so a test
+/// moves them as a scroll does), keeping 40 clear at the top and 16 at the foot when `bounded`.
+fn margin_stack(tops : () -> Array[Double], h : Double, bounded~ : Bool) -> (Tree, Array[NodeId]) {
+  let ids : Array[NodeId] = []
+  let n = tops().length()
+  let tree = Tree::new(
+    fn(root) {
+      for i in 0..<n {
+        let anchor = root.box(fn(a) {
+          a.over(Is(true)).offset(By(fn() { (0.0, tops()[i]) })).width(Is(Some(10.0))).height(Is(Some(1.0))) |> ignore
+        })
+        root.box(fn(cell) {
+          ids.push(cell.id())
+          cell.over(Is(true)).offset(Is((300.0, 0.0))).width(Is(Some(80.0))).height(Is(Some(h))) |> ignore
+          let piece = fn() -> Option[(View, (Double, Double) -> Option[(Double, Double, Double, Double)])] {
+            Some((anchor, fn(_, _) { Some((0.0, 0.0, 1.0, 1.0)) }))
+          }
+          if bounded {
+            cell.in_margin(root, gap=8.0, clear=fn() { (40.0, 16.0) }, piece) |> ignore
+          } else {
+            cell.in_margin(root, gap=8.0, piece) |> ignore
+          }
+        })
+        |> ignore
+      }
+    },
+    time=fn() { 0.0 },
+  )
+  tree.frame(400.0, 300.0) |> ignore
+  (tree, ids)
+}
+
+test "margin items near the bottom shift up to stay within margin bounds" {
+  let (tree, ids) = margin_stack(fn() { [150.0, 220.0, 230.0] }, 60.0, bounded=true)
+  // Max bottom = 300 - 16 = 284; 3 items of height 60 with 8pt gap stack into [88, 284].
+  mc_near(mc_y(tree, ids[2]), 224.0, "third item")
+  mc_near(mc_y(tree, ids[1]), 156.0, "second item")
+  mc_near(mc_y(tree, ids[0]), 88.0, "first item")
+  tree.dispose()
+}
+
+test "margin items keep clear of the top's covered room unless their anchor is under it" {
+  let (tree, ids) = margin_stack(fn() { [10.0, 60.0, 200.0, 210.0, 220.0] }, 60.0, bounded=true)
+  // The stack from the foot would push the second item over the top's 40 clear room. The first, anchored under the
+  // covered room itself, stays at its anchor (10), and the second stays a gap under the first's foot (10 + 60 + 8).
+  mc_near(mc_y(tree, ids[0]), 10.0, "first item")
+  mc_near(mc_y(tree, ids[1]), 78.0, "second item")
+  tree.dispose()
+}
+
+test "margin items anchored below the viewport are not pulled into view" {
+  let (tree, ids) = margin_stack(fn() { [100.0, 350.0] }, 60.0, bounded=true)
+  mc_near(mc_y(tree, ids[0]), 100.0, "first item")
+  // Its bottom stays at its anchor, past the foot's clear line (284): it is not pulled over the foot.
+  mc_near(mc_y(tree, ids[1]), 290.0, "second item")
+  tree.dispose()
+}
+
+test "margin items said no clearance keep to their anchors anywhere in the margin" {
+  let (tree, ids) = margin_stack(fn() { [-20.0, 270.0] }, 60.0, bounded=false)
+  mc_near(mc_y(tree, ids[0]), -20.0, "first item")
+  mc_near(mc_y(tree, ids[1]), 270.0, "second item")
+  tree.dispose()
+}
+
+test "a stack of margin items scrolled past the foot moves no further in a frame than its anchors" {
+  let scroll = signals::signal(0.0)
+  let (tree, ids) = margin_stack(
+    fn() {
+      let s = scroll.get()
+      [150.0 + s, 220.0 + s, 230.0 + s]
+    },
+    60.0,
+    bounded=true,
+  )
+  let ys = fn() -> Array[Double] {
+    let out : Array[Double] = []
+    for id in ids {
+      out.push(mc_y(tree, id))
+    }
+    out
+  }
+  let mut last = ys()
+  let mut at = 0.0
+  // (the scroll's places, 2 apart: down to where every anchor is far past the foot (284), and back up)
+  let places : Array[Double] = []
+  for k in 0..<240 {
+    places.push(if k < 120 { 2.0 * (k + 1).to_double() } else { 2.0 * (239 - k).to_double() })
+  }
+  for s in places {
+    at = at + 10.0
+    tree.event(at, fn() { scroll.set(s) })
+    tree.frame(400.0, 300.0) |> ignore
+    let now = ys()
+    for i in 0..<now.length() {
+      mc_check((now[i] - last[i]).abs() <= 2.0 + 0.001, "item \{i} at scroll \{s}: \{last[i]} -> \{now[i]}")
+    }
+    for i in 1..<now.length() {
+      mc_check(now[i] >= now[i - 1] + 60.0 + 8.0 - 0.001, "items keep their gap at scroll \{s}")
+    }
+    last = now
+  }
+  // (every anchor 240 past where it started, well past the foot: the items have left with them)
+  tree.event(at + 10.0, fn() { scroll.set(400.0) })
+  tree.frame(400.0, 300.0) |> ignore
+  mc_check(ys()[0] >= 284.0, "the first item has left past the foot: \{ys()[0]}")
+  tree.dispose()
+}
