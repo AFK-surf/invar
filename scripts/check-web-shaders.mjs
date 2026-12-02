@@ -111,7 +111,8 @@ function extractShaders(hostJsPath, atlasSide) {
   const startIdx = src.indexOf('const VS = `#version 300 es');
   if (startIdx < 0) throw new Error('Could not locate VS shader in web/host.js');
 
-  const endIdx = src.indexOf('function compileAsync(', startIdx);
+  // (the shaders end where the code that compiles them starts)
+  const endIdx = src.indexOf('function compileRaw(', startIdx);
   if (endIdx < 0) throw new Error('Could not locate end of shader declarations in web/host.js');
 
   const snippet = `${atlasMatch[0]}\n${src.slice(startIdx, endIdx)}\nreturn { VS, CORNERS, CONTAINED_GLSL, FS, FS_FLAT, FS_RECT, PVS, PFS, AD_FS };`;

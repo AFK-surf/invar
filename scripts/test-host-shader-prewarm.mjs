@@ -1,8 +1,9 @@
 #!/usr/bin/env node
-// Tests for the Web host's WebGL2 programs: the first ones compiled and linked in one batch with no status read until
-// the first frame, the rest prewarmed in the background (KHR_parallel_shader_compile) once a frame is presented and
-// adopted without linking again, the prewarm cancelled by a lost context and let go of by a closed window, link
-// failures told with their logs, and the merged liquid's program built without the droplet's GLSL.
+// Tests for the Web host's WebGL2 programs: the first ones compiled and linked in one batch with no status read as the
+// context is made, a frame waiting only for the programs it draws with (those it needs and nobody started, started side
+// by side before any is waited for), the rest prewarmed in the background (KHR_parallel_shader_compile) once a frame
+// is presented and adopted without linking again, the prewarm cancelled by a lost context and let go of by a closed
+// window, link failures told with their logs, and the merged liquid's program built without the droplet's GLSL.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
@@ -270,7 +271,7 @@ function preprocess(src, oneKind) {
   return out.join('\n');
 }
 
-test('setupGL compiles and links every first program in one batch, reading no status until the first frame', () => {
+test('setupGL compiles and links every first program in one batch, a frame reading the status of those it draws with only', () => {
   const b = makeBrowser({ parallel: true });
   const { ops, count } = b.gl;
   assert.equal(count('getShaderParameter'), 0, 'setupGL never stalls on COMPILE_STATUS');
@@ -279,10 +280,16 @@ test('setupGL compiles and links every first program in one batch, reading no st
   assert.deepEqual(b.gl.oneKinds(), [...BOOT], 'the first kinds, no other, at start');
   assert.equal(b.gl.createdVs.size, 2, 'two vertex shaders: the instances\' and the passes\'');
 
-  b.H.present(frameOf(makeInst(0)), 1, 1, 1, 1);
+  // (a sharp box, a box with corners, a word: the rect's program, kind 0's and kind 1's, all three among the first)
+  const sharp = makeInst(0);
+  const round = makeInst(0);
+  round.set([6, 6, 6, 6], 36);
+  b.H.present(frameOf(sharp, round, makeInst(1)), 3, 1, 1, 1);
   const links = ops.map((op, i) => (op[0] === 'linkProgram' ? i : -1)).filter((i) => i >= 0);
   const checks = ops.map((op, i) => (op[0] === 'getProgramParameter' ? i : -1)).filter((i) => i >= 0);
-  assert.equal(checks.length, 4 + BOOT.length, 'the first frame reads each first program\'s LINK_STATUS once');
+  assert.equal(links.length, 4 + BOOT.length, 'the first frame links nothing the batch did not');
+  assert.ok(checks.length >= 3 && checks.length < 4 + BOOT.length,
+    `the first frame waits only for the programs it draws with (${checks.length} of ${4 + BOOT.length})`);
   assert.ok(checks[0] > links[4 + BOOT.length - 1], 'every first link is submitted before the first status is read');
   const [instVs] = [...b.gl.createdVs];
   assert.ok(!b.gl.deletedShaders.has(instVs), 'the instances\' vertex shader is kept for programs linked later');
@@ -314,7 +321,7 @@ test('the first frame prewarms the 7 other programs heaviest first, and a merged
 
 test('the merged liquid program carries no droplet GLSL; the single liquid and any-kind programs keep all of it', () => {
   const fs = new Function(`${source.match(/const\s+ATLAS\s*=\s*\d+\s*;/)[0]}\n` +
-    `${source.slice(source.indexOf('const VS = `#version 300 es'), source.indexOf('function compileAsync('))}\nreturn FS;`)();
+    `${source.slice(source.indexOf('const VS = `#version 300 es'), source.indexOf('function compileRaw('))}\nreturn FS;`)();
   const body = fs.slice('#version 300 es\n'.length);
   const merged = preprocess(body, 6);
   const single = preprocess(body, 13);
@@ -340,6 +347,26 @@ test('the merged liquid program carries no droplet GLSL; the single liquid and a
   // with the program of any kind: never with the merged one
   assert.match(source, /const gkind = kind === 6 \? \(mergedLiquid \? 6 : MB_KIND_LIQUID_SINGLE\)/);
   assert.match(source, /const own = tid >= 0 && !h && kind !== 6 && hasOwnProg\(kind\);/);
+});
+
+test('a frame starts every program it needs that nobody started before it waits for any, none of them twice', () => {
+  // (no prewarm: a page a test drives; a frame of frosted glass, a lens, a line and a picture, none of them first)
+  const b = makeBrowser({ parallel: true, webdriver: true });
+  const { ops, count } = b.gl;
+  b.H.present(frameOf(makeInst(0)), 1, 1, 1, 1);
+  const links0 = count('linkProgram');
+  const lens = makeInst(8);
+  lens[12] = 0;
+  const from = ops.length;
+  b.H.present(frameOf(makeInst(5, 0, -1), lens, makeInst(10), makeInst(4, 0, 7)), 4, 1, 1, 1);
+  const after = ops.slice(from);
+  const linkAt = after.map((op, i) => (op[0] === 'linkProgram' ? i : -1)).filter((i) => i >= 0);
+  const firstCheck = after.findIndex((op) => op[0] === 'getProgramParameter');
+  assert.deepEqual(b.gl.oneKinds().slice(BOOT.length), [5, 8, 10, 4], 'the frame\'s own kinds, in the order it has them');
+  assert.equal(count('linkProgram'), links0 + 4, 'each started once');
+  assert.ok(firstCheck > linkAt[linkAt.length - 1], 'all of them started before the first is waited for');
+  b.H.present(frameOf(makeInst(5, 0, -1), lens, makeInst(10), makeInst(4, 0, 7)), 4, 1, 1, 1);
+  assert.equal(count('linkProgram'), links0 + 4, 'the next frame links none again');
 });
 
 test('no prewarm without KHR_parallel_shader_compile, on a page a test drives, or in a run to a declared moment', async () => {

@@ -1,0 +1,103 @@
+// Perf-92 regression tests for `PillMorphMemo` in `liquid_popover.pion` (halt-based checks that also run under
+// `--release`): the single-slot memo returns exactly what a fresh `lm_eval_pill_morph` returns for every input sequence
+// (open, closing, size changes, repeated keys), serves repeated keys from the slot, and recomputes as soon as any one of
+// `(px_win, py_win, menu_w, menu_h, closing, t)` changes.
+
+import "halt"
+
+fn p92_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    halt::saying("perf92_popover_memo_test: " + msg, loc="perf92_popover_memo_test.pion")
+  }
+}
+
+fn p92_same_frame(a : LiquidMorphFrame, b : LiquidMorphFrame) -> Bool {
+  a.mx == b.mx &&
+  a.my == b.my &&
+  a.cur_w == b.cur_w &&
+  a.cur_h == b.cur_h &&
+  a.radius == b.radius &&
+  a.raw_value == b.raw_value &&
+  a.push_dy == b.push_dy &&
+  a.platter_active == b.platter_active &&
+  a.content_opacity == b.content_opacity &&
+  a.content_blur == b.content_blur &&
+  a.final_dy == b.final_dy &&
+  a.open_anchor_scale == b.open_anchor_scale &&
+  a.blob_a_emerge == b.blob_a_emerge
+}
+
+fn p92_eval(m : PillMorphMemo, px : Double, py : Double, w : Double, h : Double, closing : Bool, t : Double) -> LiquidMorphFrame {
+  m.eval(300.0, 35.0, 74.0, 36.0, 337.0, px, py, w, h, 20.0, 1.0, closing, t)
+}
+
+fn p92_fresh(px : Double, py : Double, w : Double, h : Double, closing : Bool, t : Double) -> LiquidMorphFrame {
+  lm_eval_pill_morph(300.0, 35.0, 74.0, 36.0, 337.0, px, py, w, h, 20.0, 1.0, closing, t)
+}
+
+test "perf92: PillMorphMemo matches fresh lm_eval_pill_morph across open, close and resize sequences" {
+  let m = PillMorphMemo::new()
+  p92_check(m.frame is None, "a new memo must start empty")
+  let seq : Array[(Double, Double, Double, Double, Bool, Double)] = [
+    (184.0, 35.0, 190.0, 265.0, false, 0.0),
+    (184.0, 35.0, 190.0, 265.0, false, 0.0),
+    (184.0, 35.0, 190.0, 265.0, false, 0.016),
+    (184.0, 35.0, 190.0, 265.0, false, 0.016),
+    (184.0, 35.0, 190.0, 265.0, false, 0.067),
+    (184.0, 36.0, 190.0, 265.0, false, 0.067),
+    (185.0, 36.0, 190.0, 265.0, false, 0.067),
+    (185.0, 36.0, 191.0, 265.0, false, 0.067),
+    (185.0, 36.0, 191.0, 264.0, false, 0.067),
+    (185.0, 36.0, 191.0, 264.0, true, 0.067),
+    (185.0, 36.0, 191.0, 264.0, true, 0.067),
+    (185.0, 36.0, 191.0, 264.0, true, 0.2),
+    (185.0, 36.0, 191.0, 264.0, true, 0.45),
+    (185.0, 36.0, 191.0, 264.0, false, 0.45),
+  ]
+  let mut i = 0
+  for c in seq {
+    let (px, py, w, h, closing, t) = c
+    let got = p92_eval(m, px, py, w, h, closing, t)
+    p92_check(p92_same_frame(got, p92_fresh(px, py, w, h, closing, t)), "step " + i.to_string() + " differs from fresh eval")
+    i = i + 1
+  }
+}
+
+test "perf92: PillMorphMemo serves repeated keys from the slot and recomputes on any key change" {
+  let m = PillMorphMemo::new()
+  let base = p92_eval(m, 184.0, 35.0, 190.0, 265.0, false, 0.067)
+  p92_check(p92_same_frame(base, p92_fresh(184.0, 35.0, 190.0, 265.0, false, 0.067)), "first eval must be fresh")
+  // Plant a marker frame in the slot: a repeated key must return it untouched (served from the slot, not recomputed).
+  let marker = LiquidMorphFrame::{ ..base, mx: -12345.0 }
+  m.frame = Some(marker)
+  p92_check(p92_eval(m, 184.0, 35.0, 190.0, 265.0, false, 0.067).mx == -12345.0, "repeated key must hit the slot")
+  // Each single key change must miss and recompute exactly the fresh frame.
+  let changes : Array[(Double, Double, Double, Double, Bool, Double)] = [
+    (184.5, 35.0, 190.0, 265.0, false, 0.067),
+    (184.0, 35.5, 190.0, 265.0, false, 0.067),
+    (184.0, 35.0, 190.5, 265.0, false, 0.067),
+    (184.0, 35.0, 190.0, 265.5, false, 0.067),
+    (184.0, 35.0, 190.0, 265.0, true, 0.067),
+    (184.0, 35.0, 190.0, 265.0, false, 0.068),
+  ]
+  let mut i = 0
+  for c in changes {
+    let (px, py, w, h, closing, t) = c
+    m.frame = Some(marker)
+    m.px = 184.0
+    m.py = 35.0
+    m.w = 190.0
+    m.h = 265.0
+    m.closing = false
+    m.t = 0.067
+    let got = p92_eval(m, px, py, w, h, closing, t)
+    p92_check(got.mx != -12345.0, "key change " + i.to_string() + " must miss the slot")
+    p92_check(p92_same_frame(got, p92_fresh(px, py, w, h, closing, t)), "key change " + i.to_string() + " differs from fresh")
+    i = i + 1
+  }
+  // NaN never matches itself: never served from the slot.
+  let nan = 0.0 / 0.0
+  let _ = p92_eval(m, 184.0, 35.0, 190.0, 265.0, false, nan)
+  m.frame = Some(marker)
+  p92_check(p92_eval(m, 184.0, 35.0, 190.0, 265.0, false, nan).mx != -12345.0, "NaN t must never hit the slot")
+}

@@ -330,6 +330,36 @@ ev = win.dispatch("keydown", { key: "R", metaKey: true, shiftKey: true, ctrlKey:
 assert.deepEqual(keys, [], "window Cmd+Shift+R left to browser hard reload");
 assert.equal(ev.defaultPrevented, false, "window Cmd+Shift+R does not preventDefault");
 
+// 6b. a key catcher's focus (a remote screen, a terminal): Insert and F1-F12 are its own keys; a shortcut on a layout
+//     whose key gives no Latin letter goes by the key's place; AltGr is left to type its character. Without a catcher
+//     F5 stays the browser's.
+{
+  const plain = { metaKey: false, ctrlKey: false, altKey: false, shiftKey: false };
+  H.setIme(true, 10, 50, 100, 24, "", 0, 0);
+  H.keyCatch(true);
+  keys.length = 0;
+  ev = ta.dispatch("keydown", { ...plain, key: "F5", code: "F5" });
+  assert.deepEqual(keys, [[46, 0]], `F5 to the catcher: ${JSON.stringify(keys)}`);
+  assert.equal(ev.defaultPrevented, true, "the catcher's F5 is not the browser's reload");
+  keys.length = 0;
+  ta.dispatch("keydown", { ...plain, key: "Insert", code: "Insert" });
+  assert.deepEqual(keys, [[41, 0]], "Insert to the catcher");
+  keys.length = 0;
+  ev = ta.dispatch("keydown", { ...plain, ctrlKey: true, key: "\u0441", code: "KeyC" });
+  assert.deepEqual(keys, [[1000 + "c".charCodeAt(0), 2]], `Ctrl+C on a Cyrillic layout by the key's place: ${JSON.stringify(keys)}`);
+  assert.equal(ev.defaultPrevented, true);
+  keys.length = 0;
+  ev = ta.dispatch("keydown", { ...plain, ctrlKey: true, altKey: true, key: "@", code: "KeyQ", getModifierState: (m) => m === "AltGraph" });
+  assert.deepEqual(keys, [], "AltGr types its character through input");
+  assert.equal(ev.defaultPrevented, false, "AltGr's key left to the input");
+  H.keyCatch(false);
+  keys.length = 0;
+  ev = ta.dispatch("keydown", { ...plain, key: "F5", code: "F5" });
+  assert.ok(!keys.some(([k]) => k === 46), "no catcher: F5 is not the app's");
+  assert.equal(ev.defaultPrevented, false, "no catcher: F5 left to the browser");
+  H.setIme(false, 0, 0, 0, 0, "", 0, 0);
+}
+
 // Physical Space takes the host-to-Wasm path even if focus changes before keyup.
 {
   const edges = [];

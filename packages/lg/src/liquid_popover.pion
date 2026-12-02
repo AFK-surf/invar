@@ -272,6 +272,76 @@ pub fn liquid_tooltip_surface_decorate(
 
 let lg_tooltip_next_key : signals::Ref[Int] = ui::ref_new(0)
 
+/// Single-slot pure memoization of a pill-anchored popover's `lm_eval_pill_morph` so the many per-frame property
+/// closures of one morph (trigger glass / shadow / offset / scale / ground, menu glass / ground, content alpha / scale /
+/// offset) share one evaluation per `(px_win, py_win, menu_w, menu_h, closing, t)`. Every other input of the evaluation
+/// is fixed for the life of the morph that owns the slot.
+struct PillMorphMemo {
+  mut px : Double
+  mut py : Double
+  mut w : Double
+  mut h : Double
+  mut closing : Bool
+  mut t : Double
+  mut frame : Option[LiquidMorphFrame]
+}
+
+fn PillMorphMemo::new() -> PillMorphMemo {
+  PillMorphMemo::{ px: 0.0, py: 0.0, w: 0.0, h: 0.0, closing: false, t: 0.0, frame: None }
+}
+
+/// `lm_eval_pill_morph(pill_x, pill_y, pill_w, pill_h, tx_win, px_win, py_win, menu_w, menu_h, target_r, align_x,
+/// closing, t)`, reusing the last result while the varying inputs are bit-for-bit the same (`NaN` never matches).
+fn PillMorphMemo::eval(
+  self : PillMorphMemo,
+  pill_x : Double,
+  pill_y : Double,
+  pill_w : Double,
+  pill_h : Double,
+  tx_win : Double,
+  px_win : Double,
+  py_win : Double,
+  menu_w : Double,
+  menu_h : Double,
+  target_r : Double,
+  align_x : Double,
+  closing : Bool,
+  t : Double,
+) -> LiquidMorphFrame {
+  match self.frame {
+    Some(cached) if self.closing == closing &&
+    self.t == t &&
+    self.px == px_win &&
+    self.py == py_win &&
+    self.w == menu_w &&
+    self.h == menu_h => return cached
+    _ => ()
+  }
+  let out = lm_eval_pill_morph(
+    pill_x,
+    pill_y,
+    pill_w,
+    pill_h,
+    tx_win,
+    px_win,
+    py_win,
+    menu_w,
+    menu_h,
+    target_r,
+    align_x,
+    closing,
+    t,
+  )
+  self.px = px_win
+  self.py = py_win
+  self.w = menu_w
+  self.h = menu_h
+  self.closing = closing
+  self.t = t
+  self.frame = Some(out)
+  out
+}
+
 fn popover_attach_pill_trigger_morph(
   v : view::View,
   op : view::View,
@@ -363,8 +433,9 @@ fn popover_attach_pill_trigger_morph(
       None => (pill_x, morph_pill_y, dmax(pill_w, if width > 0.0 { width } else { 180.0 }), 220.0)
     }
   }
+  let morph_memo = PillMorphMemo::new()
   let eval_frame = fn(px_win : Double, py_win : Double, mw : Double, mh : Double, closing : Bool, t : Double) -> LiquidMorphFrame {
-    lm_eval_pill_morph(
+    morph_memo.eval(
       pill_x,
       morph_pill_y,
       pill_w,

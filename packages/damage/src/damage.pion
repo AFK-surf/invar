@@ -132,10 +132,6 @@ fn copy_ints(a : Array[Int]) -> Array[Int] {
   a.copy()
 }
 
-fn copy_i64s(a : Array[Int64]) -> Array[Int64] {
-  a.copy()
-}
-
 fn sort_i64s(a : Array[Int64]) -> Unit {
   let n = a.length()
   if n <= 1 {
@@ -1075,27 +1071,80 @@ fn same_pair_diff(a : FixedArray[Double], ka : Int, b : FixedArray[Double], kb :
   guard oa >= 0 && ob >= 0 && oa + inst_size <= a.length() && ob + inst_size <= b.length() else {
     halt::saying("damage: an instance past its frame", loc="damage.pion:same_pair_diff")
   }
-  let end8 = oa + 56
-  let mut ia = oa
-  let mut ib = ob
-  while ia < end8 {
-    if a[ia] != b[ib] ||
-      a[ia + 1] != b[ib + 1] ||
-      a[ia + 2] != b[ib + 2] ||
-      a[ia + 3] != b[ib + 3] ||
-      a[ia + 4] != b[ib + 4] ||
-      a[ia + 5] != b[ib + 5] ||
-      a[ia + 6] != b[ib + 6] ||
-      a[ia + 7] != b[ib + 7] {
-      return ia - oa
-    }
-    ia = ia + 8
-    ib = ib + 8
+  if a[oa] != b[ob] ||
+  a[oa + 1] != b[ob + 1] ||
+  a[oa + 2] != b[ob + 2] ||
+  a[oa + 3] != b[ob + 3] ||
+  a[oa + 4] != b[ob + 4] ||
+  a[oa + 5] != b[ob + 5] ||
+  a[oa + 6] != b[ob + 6] ||
+  a[oa + 7] != b[ob + 7] {
+    return 0
   }
-  if a[ia] != b[ib] ||
-    a[ia + 1] != b[ib + 1] ||
-    a[ia + 2] != b[ib + 2] ||
-    a[ia + 3] != b[ib + 3] {
+  if a[oa + 8] != b[ob + 8] ||
+  a[oa + 9] != b[ob + 9] ||
+  a[oa + 10] != b[ob + 10] ||
+  a[oa + 11] != b[ob + 11] ||
+  a[oa + 12] != b[ob + 12] ||
+  a[oa + 13] != b[ob + 13] ||
+  a[oa + 14] != b[ob + 14] ||
+  a[oa + 15] != b[ob + 15] {
+    return 8
+  }
+  if a[oa + 16] != b[ob + 16] ||
+  a[oa + 17] != b[ob + 17] ||
+  a[oa + 18] != b[ob + 18] ||
+  a[oa + 19] != b[ob + 19] ||
+  a[oa + 20] != b[ob + 20] ||
+  a[oa + 21] != b[ob + 21] ||
+  a[oa + 22] != b[ob + 22] ||
+  a[oa + 23] != b[ob + 23] {
+    return 16
+  }
+  if a[oa + 24] != b[ob + 24] ||
+  a[oa + 25] != b[ob + 25] ||
+  a[oa + 26] != b[ob + 26] ||
+  a[oa + 27] != b[ob + 27] ||
+  a[oa + 28] != b[ob + 28] ||
+  a[oa + 29] != b[ob + 29] ||
+  a[oa + 30] != b[ob + 30] ||
+  a[oa + 31] != b[ob + 31] {
+    return 24
+  }
+  if a[oa + 32] != b[ob + 32] ||
+  a[oa + 33] != b[ob + 33] ||
+  a[oa + 34] != b[ob + 34] ||
+  a[oa + 35] != b[ob + 35] ||
+  a[oa + 36] != b[ob + 36] ||
+  a[oa + 37] != b[ob + 37] ||
+  a[oa + 38] != b[ob + 38] ||
+  a[oa + 39] != b[ob + 39] {
+    return 32
+  }
+  if a[oa + 40] != b[ob + 40] ||
+  a[oa + 41] != b[ob + 41] ||
+  a[oa + 42] != b[ob + 42] ||
+  a[oa + 43] != b[ob + 43] ||
+  a[oa + 44] != b[ob + 44] ||
+  a[oa + 45] != b[ob + 45] ||
+  a[oa + 46] != b[ob + 46] ||
+  a[oa + 47] != b[ob + 47] {
+    return 40
+  }
+  if a[oa + 48] != b[ob + 48] ||
+  a[oa + 49] != b[ob + 49] ||
+  a[oa + 50] != b[ob + 50] ||
+  a[oa + 51] != b[ob + 51] ||
+  a[oa + 52] != b[ob + 52] ||
+  a[oa + 53] != b[ob + 53] ||
+  a[oa + 54] != b[ob + 54] ||
+  a[oa + 55] != b[ob + 55] {
+    return 48
+  }
+  if a[oa + 56] != b[ob + 56] ||
+  a[oa + 57] != b[ob + 57] ||
+  a[oa + 58] != b[ob + 58] ||
+  a[oa + 59] != b[ob + 59] {
     return 56
   }
   -1
@@ -1203,10 +1252,10 @@ let fnv_seed3 : Int64 = fnv_offset_val ^ ((0x2545.to_int64() << 48) | (0xF491.to
 
 /// Fast unrolled 4-lane FNV-1a fingerprint over an instance's 24 core slots (`0..23`: rect, radius, kind,
 /// style/border/glyphs, fill color, border/atlas/band slots, main clip rect, texture/ink). Used by `Damage::changed`
-/// when `seg != seg_old` for `having_into()` pre-filtering and `match_between()` pairing; instances whose mutation is
-/// confined to tail slots `24..59` pair through Myers instead of dropping as unmatched, and every matched pair
-/// `(ko, kn)` is still unconditionally verified across all 60 slots (and band pieces) by `same_diff(ko, kn)` so
-/// damage coverage stays sound.
+/// when `seg != seg_old` for `having_into()` pre-filtering, `common_sorted()`'s `most_edits` check, and
+/// `match_between_checked()` pairing; instances whose mutation is confined to tail slots `24..59` pair through Myers
+/// instead of dropping as unmatched, and every matched pair `(ko, kn)` is still unconditionally verified across all 60
+/// slots (and band pieces) by `same_diff(ko, kn)` so damage coverage stays sound.
 fn inst_hash(a : FixedArray[Double], k : Int) -> Int64 {
   let o = k * inst_size
   guard k >= 0 && o + inst_size <= a.length() else {
@@ -1284,26 +1333,27 @@ fn grown_hash(a : Array[Int64], k : Int) -> Array[Int64] {
   b
 }
 
-fn unmatched(ha : Array[Int64], hb : Array[Int64]) -> Int {
-  let sa = copy_i64s(ha)
-  let sb = copy_i64s(hb)
-  sort_i64s(sa)
-  sort_i64s(sb)
+/// Number of matching elements (counting multiplicity) between two already-sorted hash arrays.
+fn common_sorted(sa : Array[Int64], sb : Array[Int64]) -> Int {
+  let la = sa.length()
+  let lb = sb.length()
   let mut i = 0
   let mut j = 0
   let mut same = 0
-  while i < sa.length() && j < sb.length() {
-    if sa[i] == sb[j] {
+  while i < la && j < lb {
+    let a = sa[i]
+    let b = sb[j]
+    if a == b {
       same += 1
       i += 1
       j += 1
-    } else if sa[i] < sb[j] {
+    } else if a < b {
       i += 1
     } else {
       j += 1
     }
   }
-  sa.length() + sb.length() - 2 * same
+  same
 }
 
 fn having_into(h : Array[Int64], sorted : Array[Int64], out : Array[Int]) -> Unit {
@@ -1331,12 +1381,13 @@ fn having_into(h : Array[Int64], sorted : Array[Int64], out : Array[Int]) -> Uni
   }
 }
 
-fn match_between(ha : Array[Int64], hb : Array[Int64]) -> Option[Array[(Int, Int)]] {
+/// Two runs of instances, by their hashes `ha` and `hb` (inst_hash), matched in order where they are equal, the fewest
+/// left over (Myers's O(ND) diff), assuming the caller already proved via `common_sorted(sa, sb)` that the unmatched
+/// edit lower bound is `<= most_edits`: each pair (place in `ha`, place in `hb`), one of them -1 where the other has
+/// no match. None past `most_edits`.
+fn match_between_checked(ha : Array[Int64], hb : Array[Int64]) -> Option[Array[(Int, Int)]] {
   let n = ha.length()
   let m = hb.length()
-  if unmatched(ha, hb) > most_edits {
-    return None
-  }
   let most = if n + m < most_edits { n + m } else { most_edits }
   let off = most + 1
   let v = make_ints(2 * off + 1, 0)
@@ -1736,17 +1787,25 @@ fn Damage::changed(
       }
     }
     if !whole[0] {
-      let ra = self.scratch_ra
-      ra.clear()
-      for i in 0..<in_a.length() {
-        ra.push(ha[in_a[i]])
+      // Every element in `ra`/`rb` is present in both `sa` and `sb`, so the multiplicity intersection of `(ra, rb)`
+      // equals `common_sorted(sa, sb)` without re-copying or re-sorting `ra` and `rb`.
+      let min_edits = in_a.length() + in_b.length() - 2 * common_sorted(sa, sb)
+      let matched = if min_edits > most_edits {
+        None
+      } else {
+        let ra = self.scratch_ra
+        ra.clear()
+        for i in 0..<in_a.length() {
+          ra.push(ha[in_a[i]])
+        }
+        let rb = self.scratch_rb
+        rb.clear()
+        for j in 0..<in_b.length() {
+          rb.push(hb[in_b[j]])
+        }
+        match_between_checked(ra, rb)
       }
-      let rb = self.scratch_rb
-      rb.clear()
-      for j in 0..<in_b.length() {
-        rb.push(hb[in_b[j]])
-      }
-      match match_between(ra, rb) {
+      match matched {
         Some(ps) => {
           for p in ps {
             if whole[0] {
