@@ -1,0 +1,59 @@
+// Regression test for window drag area cursor over selectable text beneath it.
+
+fn wdc_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    halt::saying("window_drag_cursor_test: " + msg, loc="window_drag_cursor_test.pion")
+  }
+}
+
+test "window drag area shows the arrow over selectable text beneath it" {
+  let t = Tester::new(fn(_c) { () }, w=400.0, h=200.0)
+  t.check_looks(false)
+  let runs : Array[text::Run] = [
+    text::plain("Selectable prose directly underneath the window drag top bar"),
+  ]
+  set_view_app(fn(root) {
+    words_picked(root)
+    root.box(fn(txt) {
+      txt
+      .width(view::Live::Is(Some(300.0)))
+      .words_runs(
+        view::Live::Is(runs),
+        ink=0x333333FFL,
+        look=view::WordsLook::of(15.0, line=22.0),
+      )
+      |> ignore
+    })
+    |> ignore
+    root.box(fn(bar) {
+      bar
+      .over(view::Live::Is(true))
+      .width(view::Live::Is(Some(50.0)))
+      .height(view::Live::Is(Some(44.0)))
+      .presses(view::Live::Is(true))
+      .moves_window(view::Live::Is(true))
+      |> ignore
+      bar.box(fn(button) {
+        button
+        .width(view::Live::Is(Some(20.0)))
+        .height(view::Live::Is(Some(22.0)))
+        .on_press(fn() { () })
+        |> ignore
+      })
+      |> ignore
+    })
+    |> ignore
+  })
+  t.draw()
+  t.move_to(60.0, 11.0)
+  wdc_check(t.cursor() == view::Cursor::IBeam, "selectable text outside drag bar must show IBeam")
+  t.move_to(10.0, 11.0)
+  wdc_check(t.cursor() == view::Cursor::Hand, "button inside drag bar must show Hand")
+  t.move_to(40.0, 11.0)
+  wdc_check(t.drags_window_at(40.0, 11.0), "point (40, 11) must be in window drag area")
+  wdc_check(t.cursor() == view::Cursor::Arrow, "window drag area over selectable text must show Arrow")
+  t.press_at(40.0, 11.0)
+  t.release(40.0, 11.0)
+  wdc_check(t.window_drags() == 1, "press and release in drag area must record 1 window drag")
+  t.dispose()
+}
