@@ -1,0 +1,94 @@
+// Who spaces Chinese and Japanese words, kept on a run's ENV line ("spaced", envrec.pion) and set again before a
+// Tester made with the run draws its first frame: where a line may end on a mark's empty half (text.pion's trail)
+// depends on it, so a run's words wrap again where they wrapped. Over the fake host: CJK and full-width marks a
+// whole em. All checks use `halt::saying` so they run in both debug and `--release`.
+
+import "mbt_compat"
+
+fn spaced_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    halt::saying("env_spaced_test: " + msg)
+  }
+}
+
+fn spaced_env_lines(tape : String) -> Array[String] {
+  let out : Array[String] = []
+  for l in tape.split("\n") {
+    if mbt_compat::str_has_prefix(l, "ENV ") {
+      out.push(l)
+    }
+  }
+  out
+}
+
+fn spaced_lines_eq(got : Array[Array[String]], want : Array[Array[String]]) -> Bool {
+  if got.length() != want.length() {
+    return false
+  }
+  for i in 0..<got.length() {
+    if got[i].length() != want[i].length() {
+      return false
+    }
+    for j in 0..<got[i].length() {
+      if got[i][j] != want[i][j] {
+        return false
+      }
+    }
+  }
+  true
+}
+
+fn spaced_lines_say(lines : Array[Array[String]]) -> String {
+  let out : Array[String] = []
+  for l in lines {
+    out.push("[" + l.join(", ") + "]")
+  }
+  "[" + out.join(", ") + "]"
+}
+
+test "a tape says who spaces words where someone does, and nothing where nobody does" {
+  let t = Tester::new(fn(_) { () }, w=100.0, h=100.0)
+  t.words_spaced_here(by_host=true)
+  t.start_tape()
+  t.draw()
+  let by_host = spaced_env_lines(t.tape())
+  spaced_check(by_host.length() > 0, "a tape spaced by the host has an ENV line")
+  spaced_check(by_host[0].contains("\"spaced\":1"), "the ENV line says spaced 1: \{by_host[0]}")
+  t.assert_idle()
+  let bare = Tester::new(fn(_) { () }, w=100.0, h=100.0)
+  bare.start_tape()
+  bare.draw()
+  let none = spaced_env_lines(bare.tape())
+  spaced_check(none.length() > 0, "a bare tape has an ENV line")
+  spaced_check(!none[0].contains("\"spaced\""), "a bare ENV line says no spacing: \{none[0]}")
+  bare.assert_idle()
+}
+
+test "a run's spacing is the Tester's before its first frame: a closing mark ends the first line it is laid out in" {
+  let first : Array[Array[String]] = []
+  let lines_of = fn() -> Array[String] {
+    let tl = layout_text("一二三。四五", 16.0, 400, 56.0, true)
+    let out : Array[String] = []
+    for l in 0..<tl.line_start.length() {
+      let (a, b) = tl.line_range(l)
+      out.push(mbt_compat::str_unsafe_substring(tl.text, start=a, end=b))
+    }
+    out
+  }
+  let view = fn(_c : Ctx) {
+    if first.is_empty() {
+      first.push(lines_of())
+    }
+  }
+  // the host's shaper spaced the words (Core Text's): 。's empty half left out at the line's end, 一二三。 in 56
+  let run = "ENV {\"motion\":0,\"glass\":0,\"dark\":0,\"inset\":0,\"spaced\":1}\nDRAWHASH 1 1016 390 844 2 0 0\n"
+  let t = Tester::new(view, w=300.0, h=300.0, run=run)
+  spaced_check(spaced_lines_eq(first, [["一二三。", "四五"]]), "a run spaced by the host wraps as it did: \{spaced_lines_say(first)}")
+  t.assert_idle()
+  // a run kept before it was said: nobody's, as before (。 never starts a line, so 三 goes with it)
+  first.clear()
+  let old = "ENV {\"motion\":0,\"glass\":0,\"dark\":0,\"inset\":0}\nDRAWHASH 1 1016 390 844 2 0 0\n"
+  let t2 = Tester::new(view, w=300.0, h=300.0, run=old)
+  spaced_check(spaced_lines_eq(first, [["一二", "三。四", "五"]]), "a run without spacing wraps as nobody's: \{spaced_lines_say(first)}")
+  t2.assert_idle()
+}
