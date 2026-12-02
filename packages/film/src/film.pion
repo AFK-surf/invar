@@ -95,12 +95,18 @@ pub fn prepare_metal_instances(scene : ui::Scene) -> (FixedArray[Double], Int) {
 fn patch_native_text_and_images(cur : hostapi::Host) -> Unit {
   let native = host::native_host()
   cur.font_metrics = native.font_metrics
+  cur.words_spaced = native.words_spaced
+  cur.rows_on_pixels = native.rows_on_pixels
+  cur.lines_on_pixels = native.lines_on_pixels
   cur.shape = native.shape
   cur.text_key = native.text_key
   cur.glyph = native.glyph
   cur.glyph_put = native.glyph_put
+  cur.glyph_picture = native.glyph_picture
+  cur.atlas_put = native.atlas_put
   cur.atlas_size = native.atlas_size
   cur.atlas_generation = native.atlas_generation
+  cur.glyphs_ahead = native.glyphs_ahead
   // (and its atlas's pages: the Tester's extensions are its fake's)
   let ext = hostapi::host_ext()
   let native_ext = host::native_host_ext()
@@ -111,12 +117,17 @@ fn patch_native_text_and_images(cur : hostapi::Host) -> Unit {
   cur.face_add_bytes = native.face_add_bytes
   cur.face_clear = native.face_clear
   cur.face_add_family = native.face_add_family
+  cur.face_set_ligatures = native.face_set_ligatures
+  cur.set_host_autospace = native.set_host_autospace
+  cur.word_at = native.word_at
   cur.rn_glass_light_angle = native.rn_glass_light_angle
   cur.image_load = native.image_load
   cur.image_load_bytes = native.image_load_bytes
   cur.image_info = native.image_info
   cur.image_free = native.image_free
   cur.image_pixels = native.image_pixels
+  cur.drawn_pixels = native.drawn_pixels
+  cur.drawn_pixels_of = native.drawn_pixels_of
   cur.groups_here = native.groups_here
   cur.group_set = native.group_set
   cur.group_drop = native.group_drop
@@ -157,6 +168,7 @@ fn native_tester(
   transitions_only : Bool,
   platform : Int,
   dark : Bool,
+  inset : Bool,
   window_corner : Double,
 ) -> ui::Tester {
   let keep = native_atlas_kept(scale)
@@ -171,6 +183,7 @@ fn native_tester(
         transitions_only=transitions_only,
         platform=platform,
         dark=dark,
+        window_inset=inset,
         window_corner=window_corner,
         // Screenshot/film preview renders are not interactive UI tests; skip test-only frame audits.
         corners_held=false,
@@ -190,6 +203,7 @@ fn native_tester(
         transitions_only=transitions_only,
         platform=platform,
         dark=dark,
+        window_inset=inset,
         window_corner=window_corner,
         corners_held=false,
         unnamed_press_held=false,
@@ -201,9 +215,13 @@ fn native_tester(
       )
   }
   // Match upstream film/bench setup: draw once without in-frame reference-scene / corner-look double passes,
-  // avoiding races with async native image decoding on macOS.
+  // avoiding races with async native image decoding on macOS, with list rows snapped to device pixels.
   t.check_looks(false)
   t.corners_look(false)
+  t.set_rows_on_pixels(true)
+  if platform == 0 || platform == 3 || platform == 5 {
+    t.set_reveals(true)
+  }
   if t.frame_requested() {
     // (what the first frame asked for drawn, as the frame that followed it always drew it)
     t.resize(w, h)
@@ -347,7 +365,6 @@ pub fn picture(
   solid_glass~ : Bool = false,
   async_write~ : Bool = false,
 ) -> Bool {
-  let _ = inset
   if !is_supported() || path == "" || w <= 0.0 || h <= 0.0 || scale <= 0.0 ||
      is_nan_d(w) || is_nan_d(h) || is_nan_d(scale) || is_inf_d(w) || is_inf_d(h) || is_inf_d(scale) ||
      at < 0.0 || is_nan_d(at) || is_inf_d(at) || fps <= 0 || max <= 0 {
@@ -379,7 +396,7 @@ pub fn picture(
     say("picture: offscreen renderer initialization failed")
     return false
   }
-  let t = native_tester(tree, w, h, scale, theme, transitions_only, platform, dark, window_corner)
+  let t = native_tester(tree, w, h, scale, theme, transitions_only, platform, dark, inset, window_corner)
   t.set_frame_period(1000.0 / fps.to_double())
   let mut ok_drive = true
   if prepare != "" {
@@ -565,7 +582,7 @@ pub fn film(
   theme? : () -> ui::Theme,
   transitions_only~ : Bool = true,
 ) -> Bool {
-  let _ = (inset, copied, allow_incomplete)
+  let _ = (copied, allow_incomplete)
   if !is_supported() || out == "" || w <= 0.0 || h <= 0.0 || scale <= 0.0 ||
      is_nan_d(w) || is_nan_d(h) || is_nan_d(scale) || is_inf_d(w) || is_inf_d(h) || is_inf_d(scale) ||
      fps <= 0 || max <= 0 {
@@ -590,7 +607,7 @@ pub fn film(
     say("film: offscreen renderer initialization failed")
     return false
   }
-  let t = native_tester(tree, w, h, scale, theme, transitions_only, platform, dark, window_corner)
+  let t = native_tester(tree, w, h, scale, theme, transitions_only, platform, dark, inset, window_corner)
   t.set_frame_period(1000.0 / fps.to_double())
   if prepare != "" {
     let setup = t.drive(prepare, max=max)
