@@ -98,27 +98,17 @@ final class BrowserLogin {
 
     /**
      * A page in a Custom Tab over the app (@hostapi.open_tab: a login's page),
-     * or in the system's browser where none takes a tab; false when nothing takes it at all.
+     * or in the system's browser where none takes a tab; package resolution runs off the UI thread.
      */
     static boolean openTab(String url) {
+        return openTab(url, Host::notifyUrlOpenFailed, null);
+    }
+
+    static boolean openTab(String url, Runnable onFailed, java.util.function.BooleanSupplier stillWanted) {
         Activity a = Host.activity;
         if (a == null || url == null || url.isEmpty()) return false;
-        Intent view = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
-        view.addCategory(Intent.CATEGORY_BROWSABLE);
-        if (a.getPackageManager().queryIntentActivities(view, 0).isEmpty()) return Host.openUrl(url);
-        Bundle session = new Bundle();
-        session.putBinder("android.support.customtabs.extra.SESSION", null);
-        view.putExtras(session);
-        view.putExtra("android.support.customtabs.extra.TITLE_VISIBILITY", 1);
-        Host.main.post(() -> {
-            try {
-                a.startActivity(view);
-                Host.log("open-tab: " + url);
-            } catch (ActivityNotFoundException e) {
-                Host.openUrl(url);
-            }
-        });
-        return true;
+        Host.urlAppCtx = a.getApplicationContext();
+        return Host.urlLaunchQueue.enqueue(true, url, onFailed, stillWanted);
     }
 
     static String back(int bid) {

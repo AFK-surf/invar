@@ -17,7 +17,11 @@
 // What is drawn where is the host's to say: the frame's size in points and its scale (cur_w, cur_h, cur_scale), the
 // surface's in pixels (fb_w, fb_h), the framebuffer drawn into (target_fb); gl_setup once its context is current.
 #define MB_GLES_RENDER 1  // (frame_mail.h, included after it, keeps its frames in it: fm_keep)
+#include <pthread.h>
+#include <stdint.h>
+#include <sys/stat.h>
 #include <time.h>
+#include <unistd.h>
 #include "contained.h"
 #include "bands.h"
 // the groups of instances the host keeps, drawn out as gl_present takes a frame
@@ -2200,40 +2204,404 @@ static void offscreen_lost(void);
 // Native.overOther).
 static volatile int over_other;
 
-static GLuint compile(GLenum type, const char *src) {
+// Programs: none compiled as a context is made (gl_setup), each made as it is first used, from what was linked before
+// (the binary cache on disk, a host that says where: Android's, Native.setShaderCacheDir) or compiled then; a host that
+// defines MB_PROGS_AHEAD (Android's) makes the rest on a thread of its own after the first frame (gl_progs_ahead). A
+// context's first frame so waits only for the programs it draws with, never all of them (a large share of a second on
+// a phone whose driver keeps none: an update's or a fresh install's first start, the system's splash gone before it).
+// A slot each: each kind's own program (0..13, has_own_prog), the program of any kind (MB_KINDS), then a ground's flat
+// middle, the plain rect's, the glass's passes' and the adaptive ink's.
+#define MB_SLOT_ANY MB_KINDS
+#define MB_SLOT_FLAT (MB_KINDS + 1)
+#define MB_SLOT_RECT (MB_KINDS + 2)
+#define MB_SLOT_POST (MB_KINDS + 3)
+#define MB_SLOT_ADAPTIVE (MB_KINDS + 4)
+#define MB_SLOTS (MB_KINDS + 5)
+// (the vertex shaders the programs share, made as the first that needs each is: 0 VS, 1 PVS)
+static GLuint vs_main, vs_post;
+// (the plain rect's program failed to link in this context: drawn by kind 0's own from then on)
+static int prog_rect_failed;
+
+// Whether `slot` is a program at all (kinds 9 and 12 have none of their own: drawn by the program of any kind, or not
+// drawn as instances).
+static int slot_used(int slot) { return slot >= MB_KINDS || has_own_prog(slot); }
+
+// (every slot there is, as a mask: what the programs made ahead stop at)
+static unsigned slots_all(void) {
+  unsigned m = 0;
+  for (int i = 0; i < MB_SLOTS; i++)
+    if (slot_used(i)) m |= 1u << i;
+  return m;
+}
+
+// Optional on-disk GLES 3.0 program binary cache (glGetProgramBinary / glProgramBinary), keyed by driver strings,
+// program group, and full VS/FS source SHA-256 so driver updates or shader edits invalidate automatically.
+static char prog_cache_dir[512];
+static int prog_bin_checked;
+static int prog_bin_ok;
+// (GL thread) what the cache did: programs loaded from it, compiled for want of one, written to it
+static int prog_cache_hits;
+static int prog_cache_misses;
+static int prog_cache_stores;
+
+static void gl_set_prog_cache_dir(const char *dir) {
+  if (!dir || !dir[0]) {
+    prog_cache_dir[0] = '\0';
+    return;
+  }
+  snprintf(prog_cache_dir, sizeof prog_cache_dir, "%s", dir);
+}
+
+static int prog_bin_capable(void) {
+  if (!prog_bin_checked) {
+    GLint nfmt = 0;
+    glGetIntegerv(GL_NUM_PROGRAM_BINARY_FORMATS, &nfmt);
+    prog_bin_ok = nfmt > 0;
+    prog_bin_checked = 1;
+  }
+  return prog_bin_ok;
+}
+
+typedef struct {
+  uint32_t h[8];
+  uint64_t len;
+  uint8_t buf[64];
+  size_t fill;
+} mb_sha256_ctx;
+
+static uint32_t mb_rotr32(uint32_t x, int n) { return (x >> n) | (x << (32 - n)); }
+
+static void mb_sha256_block(mb_sha256_ctx *c, const uint8_t b[64]) {
+  static const uint32_t k[64] = {
+      0x428a2f98u, 0x71374491u, 0xb5c0fbcfu, 0xe9b5dba5u, 0x3956c25bu, 0x59f111f1u, 0x923f82a4u, 0xab1c5ed5u,
+      0xd807aa98u, 0x12835b01u, 0x243185beu, 0x550c7dc3u, 0x72be5d74u, 0x80deb1feu, 0x9bdc06a7u, 0xc19bf174u,
+      0xe49b69c1u, 0xefbe4786u, 0x0fc19dc6u, 0x240ca1ccu, 0x2de92c6fu, 0x4a7484aau, 0x5cb0a9dcu, 0x76f988dau,
+      0x983e5152u, 0xa831c66du, 0xb00327c8u, 0xbf597fc7u, 0xc6e00bf3u, 0xd5a79147u, 0x06ca6351u, 0x14292967u,
+      0x27b70a85u, 0x2e1b2138u, 0x4d2c6dfcu, 0x53380d13u, 0x650a7354u, 0x766a0abbu, 0x81c2c92eu, 0x92722c85u,
+      0xa2bfe8a1u, 0xa81a664bu, 0xc24b8b70u, 0xc76c51a3u, 0xd192e819u, 0xd6990624u, 0xf40e3585u, 0x106aa070u,
+      0x19a4c116u, 0x1e376c08u, 0x2748774cu, 0x34b0bcb5u, 0x391c0cb3u, 0x4ed8aa4au, 0x5b9cca4fu, 0x682e6ff3u,
+      0x748f82eeu, 0x78a5636fu, 0x84c87814u, 0x8cc70208u, 0x90befffau, 0xa4506cebu, 0xbef9a3f7u, 0xc67178f2u};
+  uint32_t w[64];
+  for (int i = 0; i < 16; i++)
+    w[i] = ((uint32_t)b[i * 4] << 24) | ((uint32_t)b[i * 4 + 1] << 16) | ((uint32_t)b[i * 4 + 2] << 8) | b[i * 4 + 3];
+  for (int i = 16; i < 64; i++) {
+    uint32_t s0 = mb_rotr32(w[i - 15], 7) ^ mb_rotr32(w[i - 15], 18) ^ (w[i - 15] >> 3);
+    uint32_t s1 = mb_rotr32(w[i - 2], 17) ^ mb_rotr32(w[i - 2], 19) ^ (w[i - 2] >> 10);
+    w[i] = w[i - 16] + s0 + w[i - 7] + s1;
+  }
+  uint32_t a = c->h[0], bb = c->h[1], cc = c->h[2], d = c->h[3];
+  uint32_t e = c->h[4], f = c->h[5], g = c->h[6], hh = c->h[7];
+  for (int i = 0; i < 64; i++) {
+    uint32_t S1 = mb_rotr32(e, 6) ^ mb_rotr32(e, 11) ^ mb_rotr32(e, 25);
+    uint32_t ch = (e & f) ^ ((~e) & g);
+    uint32_t t1 = hh + S1 + ch + k[i] + w[i];
+    uint32_t S0 = mb_rotr32(a, 2) ^ mb_rotr32(a, 13) ^ mb_rotr32(a, 22);
+    uint32_t maj = (a & bb) ^ (a & cc) ^ (bb & cc);
+    uint32_t t2 = S0 + maj;
+    hh = g; g = f; f = e; e = d + t1;
+    d = cc; cc = bb; bb = a; a = t1 + t2;
+  }
+  c->h[0] += a; c->h[1] += bb; c->h[2] += cc; c->h[3] += d;
+  c->h[4] += e; c->h[5] += f; c->h[6] += g; c->h[7] += hh;
+}
+
+static void mb_sha256_init(mb_sha256_ctx *c) {
+  c->h[0] = 0x6a09e667u; c->h[1] = 0xbb67ae85u; c->h[2] = 0x3c6ef372u; c->h[3] = 0xa54ff53au;
+  c->h[4] = 0x510e527fu; c->h[5] = 0x9b05688cu; c->h[6] = 0x1f83d9abu; c->h[7] = 0x5be0cd19u;
+  c->len = 0;
+  c->fill = 0;
+}
+
+static void mb_sha256_update(mb_sha256_ctx *c, const void *data, size_t n) {
+  const uint8_t *p = (const uint8_t *)data;
+  c->len += n;
+  while (n > 0) {
+    size_t take = 64 - c->fill;
+    if (take > n) take = n;
+    memcpy(c->buf + c->fill, p, take);
+    c->fill += take;
+    p += take;
+    n -= take;
+    if (c->fill == 64) {
+      mb_sha256_block(c, c->buf);
+      c->fill = 0;
+    }
+  }
+}
+
+static void mb_sha256_str(mb_sha256_ctx *c, const char *s) {
+  if (!s) s = "";
+  mb_sha256_update(c, s, strlen(s) + 1);
+}
+
+static void mb_sha256_hex(mb_sha256_ctx *c, char out[65]) {
+  uint64_t bits = c->len * 8;
+  uint8_t pad = 0x80;
+  mb_sha256_update(c, &pad, 1);
+  uint8_t zero = 0;
+  while (c->fill != 56) mb_sha256_update(c, &zero, 1);
+  uint8_t be[8];
+  for (int i = 0; i < 8; i++) be[i] = (uint8_t)(bits >> (56 - i * 8));
+  mb_sha256_update(c, be, 8);
+  static const char hex[] = "0123456789abcdef";
+  for (int i = 0; i < 8; i++) {
+    for (int j = 0; j < 8; j++) out[i * 8 + j] = hex[(c->h[i] >> (28 - j * 4)) & 0xfu];
+  }
+  out[64] = '\0';
+}
+
+#define MB_GLBIN_MAGIC 0x4D424742u
+#define MB_GLBIN_MAX_BYTES (16u * 1024u * 1024u)
+
+static void prog_cache_path(char *out, size_t out_sz, const char *tag, const char *vs_head, const char *vs_body,
+                            const char *fs_head, const char *fs_body) {
+  mb_sha256_ctx ctx;
+  mb_sha256_init(&ctx);
+  mb_sha256_str(&ctx, "invar-glbin-v1");
+  mb_sha256_str(&ctx, (const char *)glGetString(GL_VENDOR));
+  mb_sha256_str(&ctx, (const char *)glGetString(GL_RENDERER));
+  mb_sha256_str(&ctx, (const char *)glGetString(GL_VERSION));
+  mb_sha256_str(&ctx, tag);
+  mb_sha256_str(&ctx, vs_head);
+  mb_sha256_str(&ctx, vs_body);
+  mb_sha256_str(&ctx, fs_head);
+  mb_sha256_str(&ctx, fs_body);
+  char digest[65];
+  mb_sha256_hex(&ctx, digest);
+  snprintf(out, out_sz, "%s/%s.glbin", prog_cache_dir, digest);
+}
+
+static GLuint prog_cache_load(const char *path) {
+  FILE *f = fopen(path, "rb");
+  if (!f) return 0;
+  uint32_t hdr[3] = {0, 0, 0};
+  if (fread(hdr, sizeof(uint32_t), 3, f) != 3 || hdr[0] != MB_GLBIN_MAGIC || hdr[2] == 0 ||
+      hdr[2] > MB_GLBIN_MAX_BYTES) {
+    fclose(f);
+    unlink(path);
+    return 0;
+  }
+  uint8_t *buf = (uint8_t *)malloc(hdr[2]);
+  if (!buf) {
+    fclose(f);
+    return 0;
+  }
+  size_t got = fread(buf, 1, hdr[2], f);
+  int extra = fgetc(f);
+  fclose(f);
+  if (got != hdr[2] || extra != EOF) {
+    free(buf);
+    unlink(path);
+    return 0;
+  }
+  GLuint p = glCreateProgram();
+  glProgramBinary(p, (GLenum)hdr[1], buf, (GLsizei)hdr[2]);
+  free(buf);
+  GLint ok = 0;
+  glGetProgramiv(p, GL_LINK_STATUS, &ok);
+  for (int i = 0; i < 16 && glGetError() != GL_NO_ERROR; i++) {}
+  if (ok != GL_TRUE) {
+    glDeleteProgram(p);
+    unlink(path);
+    return 0;
+  }
+  prog_cache_hits++;
+  return p;
+}
+
+// (1: written)
+static int prog_cache_save(const char *path, GLuint p) {
+  GLint blen = 0;
+  glGetProgramiv(p, GL_PROGRAM_BINARY_LENGTH, &blen);
+  if (blen <= 0 || (uint32_t)blen > MB_GLBIN_MAX_BYTES) return 0;
+  uint8_t *buf = (uint8_t *)malloc((size_t)blen);
+  if (!buf) return 0;
+  GLsizei got = 0;
+  GLenum fmt = 0;
+  glGetProgramBinary(p, blen, &got, &fmt, buf);
+  if (got <= 0 || (uint32_t)got > MB_GLBIN_MAX_BYTES) {
+    free(buf);
+    return 0;
+  }
+  mkdir(prog_cache_dir, 0700);
+  // (a name of its own: the GL thread and the one making programs ahead may write the same program's at once)
+  static unsigned tmp_seq;
+  char tmp[700];
+  snprintf(tmp, sizeof tmp, "%s.%ld.%u.tmp", path, (long)getpid(), __atomic_fetch_add(&tmp_seq, 1, __ATOMIC_RELAXED));
+  FILE *f = fopen(tmp, "wb");
+  int saved = 0;
+  if (f) {
+    uint32_t hdr[3] = {MB_GLBIN_MAGIC, (uint32_t)fmt, (uint32_t)got};
+    int ok = fwrite(hdr, sizeof(uint32_t), 3, f) == 3 && fwrite(buf, 1, (size_t)got, f) == (size_t)got;
+    saved = fclose(f) == 0 && ok && rename(tmp, path) == 0;
+    if (!saved) unlink(tmp);
+  }
+  free(buf);
+  return saved;
+}
+
+static GLuint compile2(GLenum type, const char *head, const char *body, const char *label) {
   GLuint s = glCreateShader(type);
-  glShaderSource(s, 1, &src, NULL);
+  if (head) {
+    const char *srcs[2] = {head, body + strlen("#version 300 es\n")};
+    glShaderSource(s, 2, srcs, NULL);
+  } else {
+    glShaderSource(s, 1, &body, NULL);
+  }
   glCompileShader(s);
   GLint ok = 0;
   glGetShaderiv(s, GL_COMPILE_STATUS, &ok);
   if (!ok) {
     char log[2048];
     glGetShaderInfoLog(s, sizeof log, NULL, log);
-    LOG("shader: %s", log);
+    LOG("shader (%s): %s", label, log);
   }
   return s;
 }
 
-// The program that draws only instances of `kind` (-1 any) with the vertex shader `vs`, its textures' units set.
-static kprog make_prog(GLuint vs, int kind) {
-  char head[48];
-  snprintf(head, sizeof head, "#version 300 es\n#define ONE_KIND %d\n", kind);
-  const char *srcs[2] = {head, FS + strlen("#version 300 es\n")};
-  GLuint fs = glCreateShader(GL_FRAGMENT_SHADER);
-  glShaderSource(fs, 2, srcs, NULL);
-  glCompileShader(fs);
-  GLint ok = 0;
-  glGetShaderiv(fs, GL_COMPILE_STATUS, &ok);
-  if (!ok) {
-    char log[2048];
-    glGetShaderInfoLog(fs, sizeof log, NULL, log);
-    LOG("shader (kind %d): %s", kind, log);
+// What the program of a slot is made of: its vertex shader (vs: 0 vs_main, 1 vs_post, the one shared by the programs
+// that have the same) and its fragment shader, each a head (NULL: none, the body's own #version) and body.
+typedef struct {
+  const char *tag, *vs_head, *vs_body, *fs_head, *fs_body;
+  int vs;
+} prog_src;
+
+static prog_src prog_src_of(int slot, char *fs_head, size_t fs_head_n) {
+  static const char *kind_tags[MB_KINDS + 1] = {"kind0", "kind1", "kind2",  "kind3",  "kind4",  "kind5",  "kind6", "kind7",
+                                                "kind8", "kind9", "kind10", "kind11", "kind12", "kind13", "any"};
+  switch (slot) {
+    case MB_SLOT_FLAT: {
+      prog_src f = {"flat", NULL, VS, NULL, FS_FLAT, 0};
+      return f;
+    }
+    case MB_SLOT_RECT: {
+      prog_src f = {"rect", NULL, VS, NULL, FS_RECT, 0};
+      return f;
+    }
+    case MB_SLOT_POST: {
+      prog_src f = {"post", NULL, PVS, NULL, PFS, 1};
+      return f;
+    }
+    case MB_SLOT_ADAPTIVE: {
+      prog_src f = {"adaptive", NULL, PVS, NULL, AD_FS, 1};
+      return f;
+    }
+    default: {
+      // (the shader with its kind fixed, ONE_KIND: -1 any, as the instance says)
+      int kind = slot >= 0 && slot < MB_KINDS ? slot : -1;
+      snprintf(fs_head, fs_head_n, "#version 300 es\n#define ONE_KIND %d\n", kind);
+      prog_src f = {kind_tags[kind >= 0 ? kind : MB_KINDS], NULL, VS, fs_head, FS, 0};
+      return f;
+    }
   }
-  kprog k = {glCreateProgram()};
-  glAttachShader(k.p, vs);
-  glAttachShader(k.p, fs);
-  glLinkProgram(k.p);
+}
+
+// Programs made ahead (a host that defines MB_PROGS_AHEAD: Android's). A new context draws its first frame, then the
+// host starts a thread of its own with a context sharing this one's objects (progs_ahead_start), which links what the
+// GL thread has none of yet (gl_progs_ahead below), the heavy glass first, and hands each over here as it is linked:
+// a program the GL thread first needs (liquid glass bonding as it is first dragged, frosted glass as a panel first
+// opens) is taken from here (ahead_take), not compiled in that frame, which a fresh install's or an update's first
+// drag would wait a large share of a second for (the binary cache, prog_cache_load, keeps only what was linked before).
+// A slot the GL thread made itself, or took, is claimed: the thread skips it, or lets go of what it made of it.
+static pthread_mutex_t ahead_mu = PTHREAD_MUTEX_INITIALIZER;
+// the context the programs are made ahead for (gl_setup's, counted), what of it was handed over, and claimed
+static unsigned ahead_gen;
+static GLuint ahead_progs[MB_SLOTS];
+static unsigned ahead_claimed;
+// (GL thread) a new context's: the thread started after its first frame (gl_present_kept)
+static int ahead_due;
+
+#ifdef MB_PROGS_AHEAD
+// (the host's; GL thread, the context current) a thread started that makes the programs of `gen` ahead, in a context of
+// its own sharing the current one's objects, by gl_progs_ahead
+static void progs_ahead_start(unsigned gen);
+#endif
+
+// (GL thread) a new context's: what was handed over of the old one let go with it (made in the old context's objects)
+static void ahead_reset(void) {
+  pthread_mutex_lock(&ahead_mu);
+  ahead_gen++;
+  memset(ahead_progs, 0, sizeof ahead_progs);
+  ahead_claimed = 0;
+  pthread_mutex_unlock(&ahead_mu);
+  ahead_due = 1;
+}
+
+// (GL thread) the program of `slot` made ahead, taken (0: none yet); the slot claimed either way
+static GLuint ahead_take(int slot) {
+  pthread_mutex_lock(&ahead_mu);
+  GLuint p = ahead_progs[slot];
+  ahead_progs[slot] = 0;
+  ahead_claimed |= 1u << slot;
+  pthread_mutex_unlock(&ahead_mu);
+  return p;
+}
+
+static GLuint link_prog_impl(const char *tag, GLuint *vs_slot, const char *vs_head, const char *vs_body,
+                             const char *fs_head, const char *fs_body, int cache_only) {
+  char path[640];
+  int use_cache = prog_cache_dir[0] != '\0' && prog_bin_capable();
+  if (use_cache) {
+    prog_cache_path(path, sizeof path, tag, vs_head, vs_body, fs_head, fs_body);
+    GLuint cached = prog_cache_load(path);
+    if (cached) return cached;
+    if (cache_only) return 0;
+    prog_cache_misses++;
+  } else if (cache_only) {
+    return 0;
+  }
+  if (!*vs_slot) *vs_slot = compile2(GL_VERTEX_SHADER, vs_head, vs_body, tag);
+  GLuint fs = compile2(GL_FRAGMENT_SHADER, fs_head, fs_body, tag);
+  GLuint p = glCreateProgram();
+  if (use_cache) glProgramParameteri(p, GL_PROGRAM_BINARY_RETRIEVABLE_HINT, GL_TRUE);
+  glAttachShader(p, *vs_slot);
+  glAttachShader(p, fs);
+  glLinkProgram(p);
   glDeleteShader(fs);
+  if (use_cache) {
+    GLint ok = 0;
+    glGetProgramiv(p, GL_LINK_STATUS, &ok);
+    if (ok == GL_TRUE && prog_cache_save(path, p)) prog_cache_stores++;
+  }
+  return p;
+}
+
+// (GL thread) the program of `slot`: made ahead and handed over, else loaded from the binary cache, else (unless
+// `cache_only`: 0) compiled now; claimed (ahead_take) when not only looked for in the cache
+static GLuint slot_prog(int slot, int cache_only) {
+  char fs_head[64];
+  prog_src s = prog_src_of(slot, fs_head, sizeof fs_head);
+  if (!cache_only) {
+    GLuint p = ahead_take(slot);
+    if (p) {
+      LOG("program %s taken as made ahead", s.tag);
+      return p;
+    }
+  }
+  GLuint *vs_slots[2] = {&vs_main, &vs_post};
+  struct timespec t0, t1;
+  clock_gettime(CLOCK_MONOTONIC, &t0);
+  GLuint p = link_prog_impl(s.tag, vs_slots[s.vs], s.vs_head, s.vs_body, s.fs_head, s.fs_body, cache_only);
+  if (p && cache_only) ahead_take(slot);
+  // (what a frame waited for a program, in the host's log: a stall to be found there, not guessed at)
+  if (p && !cache_only) {
+    clock_gettime(CLOCK_MONOTONIC, &t1);
+    LOG("program %s made on the GL thread in %.1f ms", s.tag,
+        (t1.tv_sec - t0.tv_sec) * 1e3 + (t1.tv_nsec - t0.tv_nsec) / 1e6);
+  }
+  return p;
+}
+
+// The program that draws only instances of the kind of `slot` (MB_SLOT_ANY: any), made (or loaded from the binary
+// cache, or taken as made ahead) on first use, its textures' units set; none (p 0) where `cache_only` and it is not in
+// the cache.
+static kprog make_prog_impl(int slot, int cache_only) {
+  GLuint p = slot_prog(slot, cache_only);
+  if (!p) {
+    kprog empty = {0};
+    return empty;
+  }
+  kprog k = {p};
   k.vp = glGetUniformLocation(k.p, "u_vp");
   k.origin = glGetUniformLocation(k.p, "u_origin");
   k.scale = glGetUniformLocation(k.p, "u_scale");
@@ -2249,6 +2617,9 @@ static kprog make_prog(GLuint vs, int kind) {
   k.ad_box = glGetUniformLocation(k.p, "u_ad_box");
   k.ad_n = glGetUniformLocation(k.p, "u_ad_n");
   k.img_mips = glGetUniformLocation(k.p, "u_img_mips");
+  // (its uniforms set as it is first used: use_prog)
+  k.gen = prog_gen - 1;
+  prog_now = k.p;
   glUseProgram(k.p);
   GLint loc;
   if ((loc = glGetUniformLocation(k.p, "u_atlas")) >= 0) glUniform1i(loc, 0);
@@ -2259,6 +2630,143 @@ static kprog make_prog(GLuint vs, int kind) {
   if ((loc = glGetUniformLocation(k.p, "u_ad")) >= 0) glUniform1i(loc, 5);
   if (k.img_mips >= 0) glUniform1i(k.img_mips, 1);
   return k;
+}
+
+static kprog make_prog(int slot) { return make_prog_impl(slot, 0); }
+
+static void ensure_prog_flat_impl(int cache_only) {
+  if (prog_flat) return;
+  GLuint p = slot_prog(MB_SLOT_FLAT, cache_only);
+  if (!p) return;
+  prog_flat = p;
+  uf_vp = glGetUniformLocation(prog_flat, "u_vp");
+}
+
+static void ensure_prog_flat(void) { ensure_prog_flat_impl(0); }
+
+static void ensure_prog_rect_impl(int cache_only) {
+  if (prog_rect || prog_rect_failed) return;
+  GLuint p = slot_prog(MB_SLOT_RECT, cache_only);
+  if (!p) return;
+  GLint ok = 0;
+  glGetProgramiv(p, GL_LINK_STATUS, &ok);
+  if (!ok) {
+    glDeleteProgram(p);
+    prog_rect_failed = 1;
+    return;
+  }
+  prog_rect = p;
+  ur_vp = glGetUniformLocation(prog_rect, "u_vp");
+  ur_scale = glGetUniformLocation(prog_rect, "u_scale");
+  ur_top = glGetUniformLocation(prog_rect, "u_top");
+}
+
+// (GL thread) whether plain rects are drawn by a program of their own: it made on first use
+static int prog_rect_ready(void) {
+  ensure_prog_rect_impl(0);
+  return prog_rect != 0;
+}
+
+static void ensure_post_impl(int cache_only) {
+  if (post) return;
+  GLuint p = slot_prog(MB_SLOT_POST, cache_only);
+  if (!p) return;
+  post = p;
+  pu_src = glGetUniformLocation(post, "u_src");
+  pu_lv1 = glGetUniformLocation(post, "u_lv1");
+  pu_lv2 = glGetUniformLocation(post, "u_lv2");
+  pu_lv3 = glGetUniformLocation(post, "u_lv3");
+  pu_a = glGetUniformLocation(post, "u_a");
+  pu_b = glGetUniformLocation(post, "u_b");
+  pu_c = glGetUniformLocation(post, "u_c");
+}
+
+static void ensure_post(void) { ensure_post_impl(0); }
+
+static void ensure_ad_prog_impl(int cache_only) {
+  if (ad_prog) return;
+  GLuint p = slot_prog(MB_SLOT_ADAPTIVE, cache_only);
+  if (!p) return;
+  ad_prog = p;
+  adu_bd = glGetUniformLocation(ad_prog, "u_bd");
+  adu_prev = glGetUniformLocation(ad_prog, "u_prev");
+  adu_map = glGetUniformLocation(ad_prog, "u_map");
+  adu_uvc = glGetUniformLocation(ad_prog, "u_uvc");
+  adu_box = glGetUniformLocation(ad_prog, "u_box");
+  adu_param = glGetUniformLocation(ad_prog, "u_param");
+}
+
+static void ensure_ad_prog(void) { ensure_ad_prog_impl(0); }
+
+#ifdef MB_PROGS_AHEAD
+// (the host's thread that makes programs ahead, its own context current, sharing the objects of the GL thread's of
+// `gen`) the programs of the slots the GL thread has none of linked, the heavy glass first, each kept in the binary
+// cache for the next start and handed over (ahead_progs) once it is whole (glFinish: another context draws with it):
+// how many. Stops when the GL thread's context is no longer `gen`'s.
+static int gl_progs_ahead(unsigned gen) {
+  // (liquid glass first, as it is first dragged; then shapes' bands (the splash's mark as it goes), adaptive words and
+  // their ink, frosted glass, lenses, the glass's passes; what a first frame mostly draws with last: taken by then)
+  static const int order[] = {6,  13, 11, 7, MB_SLOT_ADAPTIVE, 5, 8, MB_SLOT_POST, MB_SLOT_RECT, MB_SLOT_FLAT,
+                              0,  1,  2,  3, 4,                10, MB_SLOT_ANY};
+  GLint nfmt = 0;
+  glGetIntegerv(GL_NUM_PROGRAM_BINARY_FORMATS, &nfmt);
+  int use_cache = prog_cache_dir[0] != '\0' && nfmt > 0;
+  GLuint vs[2] = {0, 0};
+  int made = 0;
+  for (size_t i = 0; i < sizeof order / sizeof order[0]; i++) {
+    int slot = order[i];
+    pthread_mutex_lock(&ahead_mu);
+    int gone = ahead_gen != gen, claimed = (ahead_claimed >> slot) & 1;
+    pthread_mutex_unlock(&ahead_mu);
+    if (gone) break;
+    if (claimed) continue;
+    char fs_head[64];
+    prog_src s = prog_src_of(slot, fs_head, sizeof fs_head);
+    if (!vs[s.vs]) vs[s.vs] = compile2(GL_VERTEX_SHADER, s.vs_head, s.vs_body, s.tag);
+    GLuint fs = compile2(GL_FRAGMENT_SHADER, s.fs_head, s.fs_body, s.tag);
+    GLuint p = glCreateProgram();
+    if (use_cache) glProgramParameteri(p, GL_PROGRAM_BINARY_RETRIEVABLE_HINT, GL_TRUE);
+    glAttachShader(p, vs[s.vs]);
+    glAttachShader(p, fs);
+    glLinkProgram(p);
+    glDeleteShader(fs);
+    GLint ok = 0;
+    glGetProgramiv(p, GL_LINK_STATUS, &ok);
+    if (ok != GL_TRUE) {
+      glDeleteProgram(p);
+      continue;
+    }
+    if (use_cache) {
+      char path[640];
+      prog_cache_path(path, sizeof path, s.tag, s.vs_head, s.vs_body, s.fs_head, s.fs_body);
+      prog_cache_save(path, p);
+    }
+    glFinish();
+    pthread_mutex_lock(&ahead_mu);
+    int keep = ahead_gen == gen && !((ahead_claimed >> slot) & 1);
+    if (keep) ahead_progs[slot] = p;
+    pthread_mutex_unlock(&ahead_mu);
+    if (keep) made++;
+    else glDeleteProgram(p);
+  }
+  for (int i = 0; i < 2; i++)
+    if (vs[i]) glDeleteShader(vs[i]);
+  return made;
+}
+#endif
+
+// (gl_setup) the programs already in the binary cache loaded, none compiled.
+static void gl_preload_cached_progs(void) {
+  if (prog_cache_dir[0] == '\0' || !prog_bin_capable()) return;
+  for (int k = 0; k <= MB_KINDS; k++)
+    if (slot_used(k) && !progs[k].p) progs[k] = make_prog_impl(k, 1);
+  ensure_prog_flat_impl(1);
+  ensure_prog_rect_impl(1);
+  ensure_post_impl(1);
+  ensure_ad_prog_impl(1);
+  prog_now = 0;
+  prog_cur = NULL;
+  glUseProgram(0);
 }
 
 // An atlas of `pages` pages of `side` texels square (`colour`: colour glyphs', RGBA; else the words', a byte a texel):
@@ -2370,62 +2878,28 @@ static void gl_atlas_sub(int colour, int x, int y, int w, int h, const void *px)
   glTexSubImage3D(GL_TEXTURE_2D_ARRAY, 0, x, ly, page, w, h, 1, c ? GL_RGBA : GL_RED, GL_UNSIGNED_BYTE, px);
 }
 
-// The programs, the instances' buffer and the glyphs' atlases made in the context now current (a new one has none of
-// the old: the host makes again what else it had in it).
+// The instances' buffer and the glyphs' atlases made in the context now current; programs are made on first use, or
+// ahead (ahead_reset), or loaded from the binary cache (gl_preload_cached_progs) (a new context has none of the old: the
+// host makes again what else it had in it).
 static void gl_setup(void) {
-  GLuint vs = compile(GL_VERTEX_SHADER, VS);
-  for (int k = 0; k <= MB_KINDS; k++)
-    progs[k] = k == MB_KINDS || has_own_prog(k) ? make_prog(vs, k == MB_KINDS ? -1 : k) : (kprog){0};
+  ahead_reset();
+  vs_main = vs_post = 0;
+  memset(progs, 0, sizeof progs);
+  prog_cur = NULL;
+  prog_flat = 0;
+  uf_vp = -1;
+  prog_rect = 0;
+  prog_rect_failed = 0;
+  ur_vp = ur_scale = ur_top = -1;
+  post = 0;
+  ad_prog = 0;
+  prog_now = 0;
+  prog_bin_checked = 0;
+  prog_bin_ok = 0;
   prog_gen++;
-  prog_flat = glCreateProgram();
-  glAttachShader(prog_flat, vs);
-  glAttachShader(prog_flat, compile(GL_FRAGMENT_SHADER, FS_FLAT));
-  glLinkProgram(prog_flat);
-  uf_vp = glGetUniformLocation(prog_flat, "u_vp");
-  GLuint rfs = compile(GL_FRAGMENT_SHADER, FS_RECT);
-  prog_rect = glCreateProgram();
-  glAttachShader(prog_rect, vs);
-  glAttachShader(prog_rect, rfs);
-  glLinkProgram(prog_rect);
-  glDeleteShader(rfs);
-  GLint rok = 0;
-  glGetProgramiv(prog_rect, GL_LINK_STATUS, &rok);
-  if (rok) {
-    ur_vp = glGetUniformLocation(prog_rect, "u_vp");
-    ur_scale = glGetUniformLocation(prog_rect, "u_scale");
-    ur_top = glGetUniformLocation(prog_rect, "u_top");
-  } else {
-    glDeleteProgram(prog_rect);
-    prog_rect = 0;
-    ur_vp = ur_scale = ur_top = -1;
-  }
-  glDeleteShader(vs);
   segs_tex = 0;
   segs_rows = 0;
   segs_had_n = 0;
-  GLuint pvs = compile(GL_VERTEX_SHADER, PVS);
-  post = glCreateProgram();
-  glAttachShader(post, pvs);
-  glAttachShader(post, compile(GL_FRAGMENT_SHADER, PFS));
-  glLinkProgram(post);
-  pu_src = glGetUniformLocation(post, "u_src");
-  pu_lv1 = glGetUniformLocation(post, "u_lv1");
-  pu_lv2 = glGetUniformLocation(post, "u_lv2");
-  pu_lv3 = glGetUniformLocation(post, "u_lv3");
-  pu_a = glGetUniformLocation(post, "u_a");
-  pu_b = glGetUniformLocation(post, "u_b");
-  pu_c = glGetUniformLocation(post, "u_c");
-  ad_prog = glCreateProgram();
-  glAttachShader(ad_prog, pvs);
-  glAttachShader(ad_prog, compile(GL_FRAGMENT_SHADER, AD_FS));
-  glLinkProgram(ad_prog);
-  glDeleteShader(pvs);
-  adu_bd = glGetUniformLocation(ad_prog, "u_bd");
-  adu_prev = glGetUniformLocation(ad_prog, "u_prev");
-  adu_map = glGetUniformLocation(ad_prog, "u_map");
-  adu_uvc = glGetUniformLocation(ad_prog, "u_uvc");
-  adu_box = glGetUniformLocation(ad_prog, "u_box");
-  adu_param = glGetUniformLocation(ad_prog, "u_param");
   glass_lost();
   canvas_lost();
   glGenVertexArrays(1, &vao);
@@ -2457,6 +2931,7 @@ static void gl_setup(void) {
   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
   glEnable(GL_BLEND);
   glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+  gl_preload_cached_progs();
 }
 
 // ---------------------------------------------------------------------------
@@ -3040,6 +3515,7 @@ static int blur_into(const Grab *m, level *out) {
     return 0;
   }
   if (raw_copy) return 1;
+  ensure_post();
   glUseProgram(post);
   unbind_post_extra();
   int lw[4], lh[4];
@@ -3503,7 +3979,9 @@ typedef struct {
 } gl_ad_batch;
 
 static void ad_run_updates_batch(const gl_ad_batch *items, int n_upd, double dt) {
-  if (n_upd <= 0 || !ad_prog) return;
+  if (n_upd <= 0) return;
+  ensure_ad_prog();
+  if (!ad_prog) return;
   ensure_ad_tex();
   int cur = ad_cur, nxt = 1 - cur;
   uint32_t batch_mask = 0;
@@ -3573,7 +4051,9 @@ static void ad_rb_finish(uint64_t serial) {
 }
 
 static void ad_run_updates(const gl_ad_pend *pend, int n_upd, double dt) {
-  if (n_upd <= 0 || !bd_tex || !ad_prog) return;
+  if (n_upd <= 0 || !bd_tex) return;
+  ensure_ad_prog();
+  if (!ad_prog) return;
   gl_ad_batch items[MB_ADAPTIVE_MAX];
   int m = n_upd > MB_ADAPTIVE_MAX ? MB_ADAPTIVE_MAX : n_upd;
   for (int i = 0; i < m; i++) {
@@ -4519,9 +4999,13 @@ static int capture(const float *f, int32_t start, int32_t end, int32_t count, in
   return shows;
 }
 
-// The program that draws instances of `kind` (-1 any) used, its uniforms set if they changed since it was last.
+// The program that draws instances of `kind` (-1 any) used, made on first use, its uniforms set if they changed since it
+// was last.
 static void use_prog(int kind) {
-  kprog *k = &progs[kind >= 0 && has_own_prog(kind) ? kind : MB_KINDS];
+  int slot = kind >= 0 && has_own_prog(kind) ? kind : MB_SLOT_ANY;
+  kprog *k = &progs[slot];
+  // (made on first use: gl_setup compiles none)
+  if (!k->p) *k = make_prog(slot);
   prog_cur = k;
   prog_now = k->p;
   glUseProgram(k->p);
@@ -4573,7 +5057,15 @@ static void main_state(void) {
   glBindTexture(GL_TEXTURE_2D, bd_tex ? bd_tex : stand_tex);
   // (the programs' uniforms as they are now: each set again as it is next used)
   prog_gen++;
-  use_prog(-1);
+  // (the program of any kind back in use where it was made; never made here: each run uses its own program first,
+  // and a frame that draws no glass and no kind without one never compiles it, the heaviest of them)
+  if (progs[MB_SLOT_ANY].p) {
+    use_prog(-1);
+  } else {
+    prog_cur = NULL;
+    prog_now = 0;
+    glUseProgram(0);
+  }
 }
 
 // The pieces of the frame's shapes (src/ui/shape.mbt: the instances of kind 12 after every one drawn) into segs_tex.
@@ -4695,7 +5187,7 @@ static void gl_present(const double *buf, int32_t count, double r, double g, dou
     fcap = n * 2;
     fbuf = (float *)realloc(fbuf, fcap * sizeof(float));
   }
-  mb_groups_floats(fbuf, buf, count);
+  count = mb_groups_floats(fbuf, buf, count);
   flip_layer_uvs(fbuf, count);
   gl_present_kept(count, r, g, b);
 }
@@ -4755,7 +5247,7 @@ static int32_t gl_layer_render(int32_t id, int32_t pw, int32_t ph, double scale,
     return 0;
   }
   if (count > 0) {
-    mb_groups_floats(lf, inst, count);
+    count = mb_groups_floats(lf, inst, count);
     flip_layer_uvs(lf, count);
   }
   float *kf = fbuf;
@@ -4820,6 +5312,17 @@ static void gl_present_kept(int32_t count, double r, double g, double b) {
   ad_rb_finish(ad_frame_serial);
   ad_finalize_frame(whole, ad_frame_serial);
   glass_idle_tick();
+  // (the surface's context's first frame drawn: what it has no program of yet made ahead, not in a frame that first
+  // needs it; never offscreen, which has no binary cache set: an offscreen renderer's draws stay all on its thread)
+  if (ahead_due && !offscreen && prog_cache_dir[0] != '\0') {
+    ahead_due = 0;
+#ifdef MB_PROGS_AHEAD
+    pthread_mutex_lock(&ahead_mu);
+    unsigned gen = ahead_gen, all = (ahead_claimed & slots_all()) == slots_all();
+    pthread_mutex_unlock(&ahead_mu);
+    if (!all) progs_ahead_start(gen);
+#endif
+  }
 }
 
 static int gl_adaptive_step(void) {
@@ -5051,6 +5554,7 @@ static void draw_banded(int32_t start, int32_t end, int32_t count) {
     glEnable(GL_SCISSOR_TEST);
     for (int k = 0; k < n; k++) {
       if (k == 0 || st[k].flat != st[k - 1].flat) {
+        if (st[k].flat) ensure_prog_flat();
         glUseProgram(st[k].flat ? prog_flat : prog_now);
         if (st[k].flat) glUniform2f(uf_vp, (float)cur_w, (float)cur_h);
       }
@@ -5241,6 +5745,8 @@ static void draw_into(GLuint fb, int part) {
   }
   main_state();
   if (cut_on) {
+    // (the ground a rect: kind 0's own program, the same to the byte as the program of any kind draws it)
+    use_prog(0);
     for (int i = 0; i < MB_INST / 4; i++)
       glVertexAttribPointer(i, 4, GL_FLOAT, GL_FALSE, MB_INST * 4, (void *)(intptr_t)(pieces * MB_INST * 4 + i * 16));
     glDisable(GL_BLEND);
@@ -5348,6 +5854,7 @@ static void draw_into(GLuint fb, int part) {
           lw[j] = (lw[j - 1] + 1) / 2;
           lh[j] = (lh[j - 1] + 1) / 2;
         }
+        ensure_post();
         glUseProgram(post);
         for (int j = 1; j <= k; j++) {
           glBindFramebuffer(GL_FRAMEBUFFER, bl_py[j].fb);
@@ -5533,6 +6040,7 @@ static void draw_into(GLuint fb, int part) {
       float sg = sqrtf(fmaxf(sk_f * sk_f - pre, 0.0f));
       if (sp > 0.25f) {
         glDisable(GL_BLEND);
+        ensure_post();
         glUseProgram(post);
         unbind_post_extra();
         for (int j = 1; j <= lk; j++) {
@@ -5566,7 +6074,7 @@ static void draw_into(GLuint fb, int part) {
     // (kinds without their own program one run, as before)
     // (liquid outside a capture keeps the program of any kind: the merged liquid's has no single shape or droplet)
     int own = tid >= 0 && kind != 6 && has_own_prog(kind);
-    int fast_rect = tid == 0 && kind == 0 && prog_rect && fast_rect_enabled() && is_simple_rect(fbuf, start);
+    int fast_rect = tid == 0 && kind == 0 && fast_rect_enabled() && is_simple_rect(fbuf, start) && prog_rect_ready();
     int32_t end = start + 1;
     while (end < pieces && (int)fbuf[end * MB_INST + 20] == tid) {
       int k = (int)(fbuf[end * MB_INST + 5] + 0.5f);

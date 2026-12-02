@@ -176,13 +176,20 @@ public final class Host {
      * the system's for a moment. Only the choice is kept, never what the app last drew (setDark: a film's or a reader's
      * page dark for a while). The app tells it as it changes (saveThemePref); "system" until it has.
      */
-    private static final String THEME_PREFS = "invar", THEME_KEY = "theme_pref";
+    private static final String THEME_PREFS = ThemePrefs.PREFS, THEME_KEY = ThemePrefs.KEY;
     private static boolean nightModeSynced;
 
+    /**
+     * The choice kept: where this host keeps it, else where a build before it kept it (ThemePrefs.LEGACY_PREFS), so an
+     * update over one keeps the person's light or dark from its first frame on.
+     */
     public static String cachedThemePref(Context c) {
         try {
-            String v = c.getSharedPreferences(THEME_PREFS, Context.MODE_PRIVATE).getString(THEME_KEY, "system");
-            return "light".equals(v) || "dark".equals(v) ? v : "system";
+            android.content.SharedPreferences prefs = c.getSharedPreferences(THEME_PREFS, Context.MODE_PRIVATE);
+            String now = prefs.contains(THEME_KEY) ? prefs.getString(THEME_KEY, "system") : null;
+            String before = now != null ? null
+                    : c.getSharedPreferences(ThemePrefs.LEGACY_PREFS, Context.MODE_PRIVATE).getString(THEME_KEY, null);
+            return ThemePrefs.pick(now, before);
         } catch (RuntimeException e) {
             return "system";
         }
@@ -645,27 +652,115 @@ public final class Host {
         return start * 4294967296.0 + end;
     }
 
+    static volatile Context urlAppCtx;
+
+    static final UrlLaunchQueue urlLaunchQueue = new UrlLaunchQueue(new UrlLaunchQueue.Ops() {
+        @Override
+        public boolean launch(
+                boolean customTab, String url, Runnable onFailed, java.util.function.BooleanSupplier stillWanted) {
+            return launchUrlOnWorker(customTab, url, onFailed, stillWanted);
+        }
+
+        @Override
+        public void onFailure(Runnable onFailed) {
+            if (onFailed != null) main.post(onFailed);
+        }
+
+        @Override
+        public void logError(String msg, Throwable error) {
+            log(msg + ": " + error.getClass().getSimpleName());
+        }
+    });
+
+    /** Reports an async external URL / Custom Tab launch failure back to MoonBit without putting URLs in system events. */
+    static void notifyUrlOpenFailed() {
+        Native.post("system", "{\"url_failed\":true}");
+        requestFrame();
+    }
+
     /**
      * A URL handed to the system (ACTION_VIEW: the browser, or the app that takes such links), from a task of its own;
-     * false when no activity takes it.
+     * false when invalid, no activity is present, or the async launch queue is full.
      */
     static boolean openUrl(String url) {
+        return openUrlAsync(url, Host::notifyUrlOpenFailed, null);
+    }
+
+    static boolean openUrlAsync(String url, Runnable onFailed, java.util.function.BooleanSupplier stillWanted) {
         MainActivity a = activity;
         if (a == null || url == null || url.isEmpty()) return false;
+        urlAppCtx = a.getApplicationContext();
+        return urlLaunchQueue.enqueue(false, url, onFailed, stillWanted);
+    }
+
+    private static void postNonWebUrl(
+            Context appCtx,
+            String url,
+            android.net.Uri uri,
+            Runnable onFailed,
+            java.util.function.BooleanSupplier stillWanted) {
+        android.content.Intent i = new android.content.Intent(android.content.Intent.ACTION_VIEW, uri);
+        i.addCategory(android.content.Intent.CATEGORY_BROWSABLE);
+        i.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK);
+        main.post(() -> {
+            if (stillWanted != null && !stillWanted.getAsBoolean()) return;
+            Context target = launchContext(appCtx);
+            try {
+                target.startActivity(i);
+                log("open-url: " + url);
+            } catch (android.content.ActivityNotFoundException | SecurityException e) {
+                log("open-url: nothing takes " + url);
+                if (onFailed != null) onFailed.run();
+            }
+        });
+    }
+
+    private static boolean launchUrlOnWorker(
+            boolean customTab,
+            String url,
+            Runnable onFailed,
+            java.util.function.BooleanSupplier stillWanted) {
+        Context appCtx = urlAppCtx;
+        if (appCtx == null) return false;
+        if (customTab) {
+            android.content.Intent view = new android.content.Intent(
+                    android.content.Intent.ACTION_VIEW, android.net.Uri.parse(url));
+            view.addCategory(android.content.Intent.CATEGORY_BROWSABLE);
+            boolean hasTabHandler;
+            try {
+                hasTabHandler = !appCtx.getPackageManager().queryIntentActivities(view, 0).isEmpty();
+            } catch (RuntimeException e) {
+                log("open-tab: " + e.getClass().getSimpleName());
+                hasTabHandler = false;
+            }
+            if (stillWanted != null && !stillWanted.getAsBoolean()) return true;
+            if (hasTabHandler) {
+                android.os.Bundle session = new android.os.Bundle();
+                session.putBinder("android.support.customtabs.extra.SESSION", null);
+                view.putExtras(session);
+                view.putExtra("android.support.customtabs.extra.TITLE_VISIBILITY", 1);
+                main.post(() -> {
+                    if (stillWanted != null && !stillWanted.getAsBoolean()) return;
+                    MainActivity cur = activity;
+                    if (cur != null && !cur.isFinishing() && !cur.isDestroyed()) {
+                        try {
+                            cur.startActivity(view);
+                            log("open-tab: " + url);
+                            return;
+                        } catch (android.content.ActivityNotFoundException | SecurityException ignored) {
+                        }
+                    }
+                    if (!openUrlAsync(url, onFailed, stillWanted) && onFailed != null) {
+                        onFailed.run();
+                    }
+                });
+                return true;
+            }
+        }
         android.net.Uri uri = android.net.Uri.parse(url);
         String webScheme = UrlOpener.webScheme(uri.getScheme());
         if (webScheme == null) {
-            android.content.Intent i = new android.content.Intent(android.content.Intent.ACTION_VIEW, uri);
-            i.addCategory(android.content.Intent.CATEGORY_BROWSABLE);
-            i.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK);
-            main.post(() -> {
-                try {
-                    a.startActivity(i);
-                    log("open-url: " + url);
-                } catch (android.content.ActivityNotFoundException | SecurityException e) {
-                    log("open-url: nothing takes " + url);
-                }
-            });
+            postNonWebUrl(appCtx, url, uri, onFailed, stillWanted);
             return true;
         }
         android.net.Uri norm = uri.normalizeScheme();
@@ -674,34 +769,45 @@ public final class Host {
                 .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK);
         UrlOpener.Plan plan;
         try {
-            plan = planWebUrl(a, webScheme, base);
+            plan = planWebUrl(appCtx, webScheme, base);
         } catch (RuntimeException e) {
-            log("open-url: " + e);
+            log("open-url: " + e.getClass().getSimpleName());
             return false;
         }
+        if (stillWanted != null && !stillWanted.getAsBoolean()) return true;
         if (plan.kind == UrlOpener.Kind.NONE) {
             log("open-url: nothing takes " + url);
             return false;
         }
-        main.post(() -> launchWebPlan(a, url, base, plan));
+        final Context ctx = appCtx;
+        main.post(() -> {
+            if (stillWanted != null && !stillWanted.getAsBoolean()) return;
+            launchWebPlan(ctx, url, base, plan, onFailed);
+        });
         return true;
     }
 
-    private static UrlOpener.Plan planWebUrl(MainActivity a, String webScheme, android.content.Intent base) {
-        android.content.pm.PackageManager pm = a.getPackageManager();
-        java.util.List<String> matched = queryPackages(a, pm, base);
+    private static Context launchContext(Context appCtx) {
+        MainActivity cur = activity;
+        if (cur != null && !cur.isFinishing() && !cur.isDestroyed()) return cur;
+        return appCtx;
+    }
+
+    private static UrlOpener.Plan planWebUrl(Context ctx, String webScheme, android.content.Intent base) {
+        android.content.pm.PackageManager pm = ctx.getPackageManager();
+        java.util.List<String> matched = queryPackages(ctx, pm, base);
         android.content.Intent probe = new android.content.Intent(
                 android.content.Intent.ACTION_VIEW,
                 android.net.Uri.parse(webScheme + "://example.invalid/"))
                 .addCategory(android.content.Intent.CATEGORY_BROWSABLE);
-        java.util.List<String> browsers = queryPackages(a, pm, probe);
+        java.util.List<String> browsers = queryPackages(ctx, pm, probe);
         android.content.pm.ResolveInfo def = pm.resolveActivity(probe, android.content.pm.PackageManager.MATCH_DEFAULT_ONLY);
         String defPkg = def != null && def.activityInfo != null ? def.activityInfo.packageName : null;
-        return UrlOpener.plan(a.getPackageName(), matched, browsers, defPkg, pkg -> linkHandlingAllowed(a, pkg));
+        return UrlOpener.plan(ctx.getPackageName(), matched, browsers, defPkg, pkg -> linkHandlingAllowed(ctx, pkg));
     }
 
     private static java.util.List<String> queryPackages(
-            MainActivity a, android.content.pm.PackageManager pm, android.content.Intent intent) {
+            Context ctx, android.content.pm.PackageManager pm, android.content.Intent intent) {
         java.util.List<android.content.pm.ResolveInfo> infos =
                 pm.queryIntentActivities(intent, android.content.pm.PackageManager.MATCH_ALL);
         java.util.List<String> out = new java.util.ArrayList<>(infos.size());
@@ -710,7 +816,7 @@ public final class Host {
             if (!ri.activityInfo.enabled || !ri.activityInfo.exported) continue;
             String perm = ri.activityInfo.permission;
             if (perm != null && !perm.isEmpty()
-                    && a.checkSelfPermission(perm) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                    && ctx.checkSelfPermission(perm) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
                 continue;
             }
             out.add(ri.activityInfo.packageName);
@@ -732,43 +838,47 @@ public final class Host {
         }
     }
 
-    private static void launchWebPlan(MainActivity a, String url, android.content.Intent base, UrlOpener.Plan plan) {
+    private static void launchWebPlan(
+            Context appCtx, String url, android.content.Intent base, UrlOpener.Plan plan, Runnable onFailed) {
+        Context target = launchContext(appCtx);
         if (plan.kind == UrlOpener.Kind.APP) {
             if (plan.tryVerifiedFirst) {
                 try {
-                    a.startActivity(new android.content.Intent(base)
+                    target.startActivity(new android.content.Intent(base)
                             .addFlags(android.content.Intent.FLAG_ACTIVITY_REQUIRE_NON_BROWSER));
                     log("open-url: " + url);
                     return;
                 } catch (android.content.ActivityNotFoundException | SecurityException ignored) {
                 }
             }
-            if (startTargeted(a, base, plan.appPackages)) {
+            if (startTargeted(target, base, plan.appPackages)) {
                 log("open-url: " + url);
                 return;
             }
         }
         if (!plan.browserPackages.isEmpty()) {
-            if (startTargeted(a, base, plan.browserPackages)) {
+            if (startTargeted(target, base, plan.browserPackages)) {
                 log("open-url: " + url);
             } else {
                 log("open-url: nothing takes " + url);
+                if (onFailed != null) onFailed.run();
             }
             return;
         }
         try {
-            a.startActivity(base);
+            target.startActivity(base);
             log("open-url: " + url);
         } catch (android.content.ActivityNotFoundException | SecurityException e) {
             log("open-url: nothing takes " + url);
+            if (onFailed != null) onFailed.run();
         }
     }
 
-    private static boolean startTargeted(MainActivity a, android.content.Intent base, java.util.List<String> packages) {
+    private static boolean startTargeted(Context target, android.content.Intent base, java.util.List<String> packages) {
         if (packages.isEmpty()) return false;
         try {
             if (packages.size() == 1) {
-                a.startActivity(new android.content.Intent(base).setPackage(packages.get(0)));
+                target.startActivity(new android.content.Intent(base).setPackage(packages.get(0)));
                 return true;
             }
             android.content.Intent primary = new android.content.Intent(base).setPackage(packages.get(0));
@@ -779,7 +889,7 @@ public final class Host {
             android.content.Intent chooser = android.content.Intent.createChooser(primary, null)
                     .putExtra(android.content.Intent.EXTRA_INITIAL_INTENTS, rest)
                     .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK);
-            a.startActivity(chooser);
+            target.startActivity(chooser);
             return true;
         } catch (android.content.ActivityNotFoundException | SecurityException e) {
             return false;
@@ -868,8 +978,8 @@ public final class Host {
      * clipboard read there). 0 for what has no path here (4, the window's picture: adb's screencap takes it).
      */
     static int drive(int kind, String text) {
-        // a notification of the app's, tapped or looked for by its words (Notices.drive)
-        if (kind == 6 || kind == 7) return Notices.drive(kind == 6, text);
+        // a notification of the app's, tapped (6), looked for (7), or confirmed absent (14) (Notices.drive)
+        if (kind == 6 || kind == 7 || kind == 14) return Notices.drive(kind, text);
         // input to the screen measured (Latency)
         if (kind == 12) return Latency.start(text);
         if (kind == 4 || kind > 5) return 0;

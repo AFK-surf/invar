@@ -296,6 +296,8 @@ final class MBText {
     static final ArrayList<Object>[] faceFiles = new ArrayList[FACES];
     @SuppressWarnings("unchecked")
     static final ArrayList<Integer>[] faceWeights = new ArrayList[FACES];
+    /** The faces set with their ligatures off (faceSetLigatures: a code face's, its letters as typed). */
+    static final boolean[] faceNoLig = new boolean[FACES];
 
     /** The face a style is set in: the one it names; else code's, what people wrote's, the app's words' (not the serif face's); 0 none. */
     static int faceId(int style) {
@@ -415,9 +417,20 @@ final class MBText {
     }
 
     static synchronized void faceClear(int f) {
-        if (f <= 0 || f >= FACES || !given(f)) return;
+        if (f <= 0 || f >= FACES) return;
+        faceNoLig[f] = false;
+        if (!given(f)) return;
         faceFiles[f].clear();
         faceWeights[f].clear();
+        facesChanged();
+    }
+
+    /** Face `f`'s ligatures on or off (@hostapi.face_set_ligatures): what was measured and drawn in it forgotten. */
+    static synchronized void faceSetLigatures(int f, boolean on) {
+        if (f <= 0 || f >= FACES) return;
+        boolean noLig = !on;
+        if (faceNoLig[f] == noLig) return;
+        faceNoLig[f] = noLig;
         facesChanged();
     }
 
@@ -461,8 +474,11 @@ final class MBText {
             // words with letter spacing (style & 8), each cluster spaced on its own; digits all one width where
             // style & 32 (style.mbt style_tabular); a CJK face's marks narrow among Latin letters where style & 64
             // (style_proportional); fractions set diagonally where style & 128 (hostapi style_diagonal_fractions)
+            // (a face set with its ligatures off: none of them, nor contextual alternates)
             StringBuilder fs = new StringBuilder();
-            if ((style & 8) != 0) fs.append(", 'liga' 0, 'clig' 0");
+            int f = faceId(style);
+            if (f > 0 && faceNoLig[f]) fs.append(", 'calt' 0, 'liga' 0, 'clig' 0");
+            else if ((style & 8) != 0) fs.append(", 'liga' 0, 'clig' 0");
             if ((style & 32) != 0) fs.append(", 'tnum' 1");
             if ((style & 64) != 0) fs.append(", 'pwid' 1");
             if ((style & 128) != 0) fs.append(", 'frac' 1");

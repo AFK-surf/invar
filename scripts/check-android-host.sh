@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Verify the Android 6th-platform host layer:
-#   1. Compile & run pure-JDK unit tests (FramePacerTest, FrameSchedulerPropertyTest, ImeRequestTest, ImeSessionTest, FrameMailTest, TouchMovesTest, RawPremulTest, GlyphsAheadTest, TextPiecesTest, UrlOpenerTest, ExternalNativesRuntimeTest, ExternalLoopbackRuntimeTest)
+#   1. Compile & run pure-JDK unit tests (FramePacerTest, FrameSchedulerPropertyTest, ImeRequestTest, ImeSessionTest, FrameMailTest, TouchMovesTest, RawPremulTest, GlyphsAheadTest, TextPiecesTest, UrlOpenerTest, UrlLaunchQueueTest, UpdatesQueueTest, NoticesQueueTest, ThemePrefsTest, ExternalNativesRuntimeTest, ExternalLoopbackRuntimeTest)
 #   2. Compile android_host.c (+ film_none.c + pion_mb_compat.c + wake_bridge.c) via Android NDK
 #      aarch64-linux-android26-clang (or host clang -fsyntax-only with temp stubs)
 #   3. Verify 100% 1-to-1 bidirectional JNI parity across ALL dev/invar/*.java classes <-> android_host.c
@@ -57,6 +57,10 @@ if [ -n "$JAVAC_BIN" ]; then
     android/app/src/main/java/dev/invar/GlyphsAhead.java \
     android/app/src/main/java/dev/invar/TextPieces.java \
     android/app/src/main/java/dev/invar/UrlOpener.java \
+    android/app/src/main/java/dev/invar/UrlLaunchQueue.java \
+    android/app/src/main/java/dev/invar/UpdatesQueue.java \
+    android/app/src/main/java/dev/invar/NoticesQueue.java \
+    android/app/src/main/java/dev/invar/ThemePrefs.java \
     android/pacer/FramePacerTest.java \
     android/pacer/FrameSchedulerPropertyTest.java \
     android/ime/ImeRequestTest.java \
@@ -66,7 +70,11 @@ if [ -n "$JAVAC_BIN" ]; then
     android/mail/RawPremulTest.java \
     android/text/GlyphsAheadTest.java \
     android/text/TextPiecesTest.java \
-    android/url/UrlOpenerTest.java
+    android/url/UrlOpenerTest.java \
+    android/url/UrlLaunchQueueTest.java \
+    android/updates/UpdatesQueueTest.java \
+    android/notices/NoticesQueueTest.java \
+    android/theme/ThemePrefsTest.java
   "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.FramePacerTest
   "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.FrameSchedulerPropertyTest
   "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.ImeRequestTest
@@ -77,6 +85,10 @@ if [ -n "$JAVAC_BIN" ]; then
   "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.GlyphsAheadTest
   "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.TextPiecesTest
   "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.UrlOpenerTest
+  "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.UrlLaunchQueueTest
+  "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.UpdatesQueueTest
+  "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.NoticesQueueTest
+  "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.ThemePrefsTest
 
   API_TEST_OUT="$(mktemp -d /tmp/invar-android-api-tests.XXXXXX)"
   TMP_DIRS+=("$API_TEST_OUT")
@@ -449,6 +461,50 @@ EOF
       -cp "$CP:$JAVAC_TMP/classes" -d "$JAVAC_TMP/ext-classes" \
       android/api/ExternalHostApiCompileTest.java
     echo "  OK   external-package (com.example.app) compiled against 8 pure-SDK dev.invar.* extension APIs"
+  fi
+
+  if [ -x "$JAVAP_BIN" ]; then
+    # C -> Java: every method android_host.c looks up (GetStaticMethodID / GetMethodID on a dev/invar class) exists
+    # with that name, signature and staticness, or JNI_OnLoad fails on the device with NoSuchMethodError.
+    JAVAP_BIN="$JAVAP_BIN" CLASSES_DIR="$JAVAC_TMP/classes" HAS_AARS="$HAS_AARS" python3 - <<'PY'
+import collections, os, re, subprocess, sys
+
+javap, classes = os.environ["JAVAP_BIN"], os.environ["CLASSES_DIR"]
+stubbed = set() if os.environ.get("HAS_AARS") == "1" else {"dev/invar/Folds", "dev/invar/NativeViews"}
+src = open("packages/host/native/android_host.c").read()
+cls = {}
+for m in re.finditer(r'(\w+)\s*=\s*(?:\(\w+\))?\(\*env\)->NewGlobalRef\(env,\s*\(\*env\)->FindClass\(env,\s*"([\w/$]+)"\)\)', src):
+    cls[m.group(1)] = m.group(2)
+for m in re.finditer(r'jclass\s+(\w+)\s*=\s*\(\*env\)->FindClass\(env,\s*"([\w/$]+)"\)', src):
+    cls[m.group(1)] = m.group(2)
+# (a class kept from a local looked up before: `views = FindClass(...)` then `mbview_cls = NewGlobalRef(env, v)`)
+for m in re.finditer(r'jclass\s+(\w+)\s*=\s*\(\*env\)->FindClass\(env,\s*"([\w/$]+)"\);\s*(?:[^;]*;\s*){0,3}?(\w+)\s*=\s*\(\*env\)->NewGlobalRef\(env,\s*\1\)', src):
+    cls[m.group(3)] = m.group(2)
+need = collections.defaultdict(set)
+for st, cv, name, sig in re.findall(r'Get(Static)?MethodID\(env,\s*(\w+),\s*"(\w+|<init>)",\s*"([^"]+)"\)', src):
+    c = cls.get(cv)
+    if c and c.startswith("dev/invar/") and c not in stubbed:
+        need[c].add((bool(st), name, sig))
+missing = []
+for c, items in sorted(need.items()):
+    out = subprocess.run([javap, "-s", "-p", "-cp", classes, c.replace("/", ".")], capture_output=True, text=True).stdout
+    have, cur, static = set(), None, False
+    for line in out.split("\n"):
+        l = line.strip()
+        if l.startswith("descriptor:") and cur:
+            have.add((static, cur, l.split(":", 1)[1].strip()))
+            cur = None
+        elif "(" in l and l.endswith(";"):
+            static = " static " in " " + l
+            nm = l.split("(")[0].split()[-1].split(".")[-1]
+            cur = "<init>" if nm == c.split("/")[-1] else nm
+    missing += [(c, it) for it in sorted(items) if it not in have]
+for c, (st, name, sig) in missing:
+    print(f"ERROR: android_host.c looks up {'static ' if st else ''}{c}.{name}{sig}, which the Java side does not have", file=sys.stderr)
+if missing:
+    sys.exit(1)
+print(f"  OK   all {sum(len(v) for v in need.values())} C->Java method lookups resolve across {len(need)} dev.invar.* classes")
+PY
   fi
 
   if [ -x "$JAVAP_BIN" ]; then

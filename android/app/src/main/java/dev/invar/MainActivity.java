@@ -31,10 +31,9 @@ public class MainActivity extends Activity {
         super.onCreate(saved);
         // this build's code in memory before the drawing thread comes to it (a build just installed has none of it)
         ReadAhead.start(this);
-        // the GPU's driver and the codecs' list ready before the drawing thread's first frames ask for them
-        WarmUp.start();
         Host.log("activity onCreate " + (saved != null ? "(restored)" : ""));
         Host.activity = this;
+        Notices.init(this);
         // a phone upright only (Host.upright), but while the app turns it for a film
         Host.holdUpright(this);
         // `--es env K=V;K2=V2`: environment variables for the app's MoonBit (as a desktop run has them: the core
@@ -49,7 +48,10 @@ public class MainActivity extends Activity {
         // build's settings, as the app mbui's release says where its updates come from), the intent's over them.
         String defaults = null;
         try {
-            Bundle meta = getPackageManager().getApplicationInfo(getPackageName(), android.content.pm.PackageManager.GET_META_DATA).metaData;
+            android.content.pm.PackageInfo pi = getPackageManager().getPackageInfo(
+                    getPackageName(), android.content.pm.PackageManager.GET_META_DATA);
+            Updates.cacheVersionCode((int) pi.getLongVersionCode());
+            Bundle meta = pi.applicationInfo != null ? pi.applicationInfo.metaData : null;
             if (meta != null) {
                 defaults = meta.getString(META_ENV);
                 // what shows under the system bars, light and dark (<meta-data android:name="dev.invar.ground"
@@ -81,6 +83,8 @@ public class MainActivity extends Activity {
                 }
             }
         }
+        // WarmUp touches Streams.h264Here() (triggering Streams.<clinit>), so start it after intent env vars are applied.
+        WarmUp.start();
         Host.openLogFile(this);
         // MBUI_CLIPBOARD (MBUI_CLIPBOARD_REPEAT times): put on the clipboard as the app starts, for pasting in scripted
         // runs (adb can type but not copy)
@@ -244,6 +248,9 @@ public class MainActivity extends Activity {
         NetworkWatch.hold(this);
         // screen-reader state cached and synced to C atomic (avoids per-frame JNI/Binder queries)
         A11y.attach(this);
+        // this build's version code, whether it may install apps, the network's metering and what an earlier run left
+        // of an update read ahead on Updates' worker: the app's threads read them from memory (Updates.warmUp)
+        Updates.warmUp(this);
     }
 
     /**
@@ -485,7 +492,7 @@ public class MainActivity extends Activity {
             return;
         }
         if (request == Notices.ASK) {
-            Notices.answered(results.length > 0 && results[0] == android.content.pm.PackageManager.PERMISSION_GRANTED);
+            Notices.answered(results.length == 0, results.length > 0 && results[0] == android.content.pm.PackageManager.PERMISSION_GRANTED);
             return;
         }
         super.onRequestPermissionsResult(request, permissions, results);
@@ -538,6 +545,7 @@ public class MainActivity extends Activity {
         // back as the app has it now, whatever this activity was told before (Host.backWanted)
         setBackEnabled(Host.backWanted);
         Host.resumed = true;
+        Notices.resumed(this);
         Host.tellAppState();
         // (after onNewIntent: the browser come back is told before this)
         WebAuth.resumed();
