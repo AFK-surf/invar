@@ -11,6 +11,7 @@
 // answers only on the main thread.
 #import "apple.h"
 #import "apple_grab.h"
+#import "web_audio_hook.h"
 #import <AVFoundation/AVFoundation.h>
 #import <CoreMedia/CoreMedia.h>
 #import <CoreVideo/CoreVideo.h>
@@ -334,6 +335,10 @@ static CGColorRef black_color(void) { return UIColor.blackColor.CGColor; }
 // own, mac_app.m), and each window's.
 static PView *views_root;
 static PView *views_roots[MB_WINS];
+#if TARGET_OS_OSX
+static NSMutableSet<NSNumber *> *hidden_wins;
+static BOOL app_hidden;
+#endif
 // each window's: a view put elsewhere on its screen since its canvas's last frame was presented (moved, shown, hidden,
 // closed, gone to or from it): that frame is presented in the transaction that puts it there (apple.h
 // mb_views_take_moved)
@@ -356,6 +361,17 @@ static int current_wid(void) {
 static int active_wid(void) {
   int wid = current_wid();
   return wid >= 0 ? wid : 0;
+}
+
+static BOOL win_visible(int wid) {
+  if (wid < 0) return NO;
+#if TARGET_OS_OSX
+  if (app_hidden) return NO;
+  return !hidden_wins || ![hidden_wins containsObject:@(wid)];
+#else
+  (void)wid;
+  return YES;
+#endif
 }
 
 static PView *views_root_made(CGRect frame) {
@@ -398,6 +414,9 @@ void mb_views_forget(int wid) {
   // (its frosts and what it had moved gone with it: a window made again in its slot starts with none)
   clear_frosts_of_window(wid);
   views_moved[wid] = 0;
+#if TARGET_OS_OSX
+  [hidden_wins removeObject:@(wid)];
+#endif
   // (the one in place, the window gone: the first's put back, as mb_views_use would, not held on to)
   if (views_root == views_roots[wid]) views_root = views_roots[0];
   [views_roots[wid] removeFromSuperview];
@@ -451,6 +470,13 @@ void mb_views_forget(int wid) {
 @implementation MBSiteReq
 @end
 
+// A stretch of a video's frames, decoded and kept for a finger going back along its timeline (apple_scrub.h).
+@interface MBScrubFrames : NSObject
+@property(nonatomic) double from, to;  // ms: the first one's start, the last one's end
+@property(nonatomic, strong) NSArray<NSNumber *> *times;  // each one's start (ms), in order
+@property(nonatomic, strong) NSArray *pictures;           // each one (CGImage), at the view's size
+@end
+
 @interface MBNative : NSObject <WKNavigationDelegate>
 @property(nonatomic) int32_t vid, kind;
 @property(nonatomic) int wid;                 // window id holding this view's box (-1 if detached)
@@ -490,6 +516,13 @@ void mb_views_forget(int wid) {
 @property(nonatomic) int seekGen;  // the seek on its way (one let go of for another: not this one's completion)
 @property(nonatomic) double seekMs, chaseMs;
 @property(nonatomic) BOOL chaseNear;  // the one asked meanwhile is to go about there (seekTo:near:)
+// a finger on its timeline (op 9) and the frames kept for it going back (apple_scrub.h)
+@property(nonatomic) BOOL scrubbing, scrubServed, scrubLanding, scrubDecoding;
+@property(nonatomic) double scrubLastMs, scrubShownMs, scrubWant;
+@property(atomic) int scrubGen;
+@property(nonatomic, strong) MBScrubFrames *scrubFrames;
+@property(nonatomic, strong) CALayer *scrubLayer;
+@property(nonatomic) CGImageRef scrubPicture;  // the one shown (its layer holds it)
 @property(nonatomic) BOOL observing, readyLogged, frameLogged;
 @property(nonatomic, strong) NSMutableArray<MBRead *> *pending;                  // not yet taken
 @property(nonatomic, strong) NSMutableDictionary<NSNumber *, MBRead *> *taken;  // taken, not answered to its end
@@ -507,6 +540,11 @@ void mb_views_forget(int wid) {
 @property(nonatomic, strong) WKWebView *web;
 @property(nonatomic) BOOL loaded;
 @property(nonatomic) int htmlLen;
+@property(nonatomic) BOOL mediaSuspended;
+@property(nonatomic) BOOL pageHovered;
+@property(nonatomic) BOOL ignoringMouseMove;
+@property(nonatomic) BOOL needsSnap;
+@property(nonatomic, copy) NSString *audioTok;
 @property(nonatomic, strong) PImage *snap;
 @property(nonatomic) BOOL snapping;  // a picture of it being taken (refreshSnap)
 @property(nonatomic) BOOL told;      // its readiness told to the app (mb_host_outside)
@@ -542,10 +580,19 @@ void mb_views_forget(int wid) {
 - (void)seekTo:(double)ms near:(BOOL)near;
 - (BOOL)hasAt:(double)ms;
 - (void)playWhatCame;
-- (CVPixelBufferRef)copyShownPixelBuffer;
+- (CGImageRef)copyShownImage:(CVPixelBufferRef *)outPixelBuffer;
 - (CGImageRef)copyFrame;
 - (void)stood;
 - (void)tell:(int)state;
+@end
+
+@interface MBNative (Scrub)
+- (void)scrubOn:(BOOL)on;
+- (BOOL)scrubTo:(double)ms API_AVAILABLE(macos(13.0), ios(16.0));
+- (BOOL)scrubShow:(double)ms;
+- (void)scrubLayout;
+- (void)scrubHide;
+- (void)scrubDecodeBefore:(double)ms API_AVAILABLE(macos(13.0), ios(16.0));
 @end
 
 int32_t mb_host_view_info(int32_t vid, double *out);
@@ -679,6 +726,10 @@ static int32_t player_failure(NSError *error) {
 }
 
 - (void)seekTo:(double)ms near:(BOOL)near {
+  // (a finger on its timeline: shown from the frames kept for it where they have it, apple_scrub.h)
+  if (@available(macOS 13.0, iOS 16.0, *)) {
+    if (!near && self.scrubbing && self.item.status == AVPlayerItemStatusReadyToPlay && [self scrubTo:ms]) return;
+  }
   // (one on its way to what is here, or the item not ready for one yet: this one next, once it is; an exact seek
   // preempts an in-flight approximate scrub seek at once, and one waiting on the network is replaced at once)
   if (self.item.status != AVPlayerItemStatusReadyToPlay ||
@@ -696,8 +747,10 @@ static int32_t player_failure(NSError *error) {
   [self stood];
   int gen = ++self.seekGen;
   __weak MBNative *wv = self;
-  // (to the µs: a frame's start, said with its fraction of a ms, is that frame's, not the one before)
-  CMTime slack = near ? kCMTimePositiveInfinity : kCMTimeZero;
+  // (to the µs: a frame's start, said with its fraction of a ms, is that frame's, not the one before; near, a key frame
+  // within a second, as Android's NEAR_US: unbounded, a film with key frames far apart shows its one key frame all
+  // along a finger's way through it)
+  CMTime slack = near ? CMTimeMake(1, 1) : kCMTimeZero;
   [self.player seekToTime:CMTimeMake((int64_t)llround(ms * 1000.0), 1000000)
           toleranceBefore:slack
            toleranceAfter:slack
@@ -710,6 +763,8 @@ static int32_t player_failure(NSError *error) {
               v.chasing = NO;
               [v seekTo:v.chaseMs near:v.chaseNear];
             }
+            // (the player's picture there now: the frames' over it gone, unless a finger is shown one of them)
+            if (!v.seeking && !v.chasing && !(v.scrubbing && v.scrubServed)) [v scrubHide];
             [v playWhatCame];
             [v stood];
             mb_host_request_frame();
@@ -824,13 +879,15 @@ static int32_t player_failure(NSError *error) {
 
 // The frame showing now (the player's picture), at most `side` pixels on its longer side, as a JPEG:
 // what a viewer closing into its thumbnail goes with (native.mbt grab_shown).
-// Captures the shown CVPixelBuffer on the main thread and runs downscaling + JPEG encoding off-thread.
+// Captures the active CGImage/CVPixelBuffer on the main thread and runs downscaling + JPEG encoding off-thread.
 - (void)grabShown:(double)side {
   int gen = ++self.grabGen;
   self.stillState = 1;
   self.still = nil;
-  CVPixelBufferRef pb = [self copyShownPixelBuffer];
-  if (!pb) {
+  CGImageRef img = NULL;
+  CVPixelBufferRef pb = NULL;
+  img = [self copyShownImage:&pb];
+  if (!img && !pb) {
     vlog(@"view %d: the frame shown not grabbed", self.vid);
     self.still = nil;
     self.stillState = -1;
@@ -841,8 +898,9 @@ static int32_t player_failure(NSError *error) {
   __weak MBNative *wv = self;
   int32_t vid = self.vid;
   dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-    NSData *jpeg = mb_apple_encode_frame_jpeg(NULL, pb, side);
-    CVPixelBufferRelease(pb);
+    NSData *jpeg = mb_apple_encode_frame_jpeg(img, pb, side);
+    if (img) CGImageRelease(img);
+    if (pb) CVPixelBufferRelease(pb);
     dispatch_async(dispatch_get_main_queue(), ^{
       MBNative *v = wv;
       if (!v || v.closed || v.grabGen != gen) return;
@@ -1128,28 +1186,34 @@ static int32_t player_failure(NSError *error) {
   self.ticks = nil;
 }
 
-// The frame showing now as a retained CVPixelBufferRef (updating `self.lastFrame`: the last one copied when no new
-// one came), or NULL.
-- (CVPixelBufferRef)copyShownPixelBuffer {
+// Captures the currently displayed frame: returns a retained CGImageRef when a scrub frame is showing,
+// otherwise populates `*outPixelBuffer` with a retained CVPixelBufferRef (updating `self.lastFrame`).
+- (CGImageRef)copyShownImage:(CVPixelBufferRef *)outPixelBuffer {
+  if (outPixelBuffer) *outPixelBuffer = NULL;
+  // (a frame kept for a finger on its timeline over the player's: that one)
+  if ((self.scrubServed || self.scrubLanding) && self.scrubPicture) return CGImageRetain(self.scrubPicture);
   CMTime t = self.item.currentTime;
   CVPixelBufferRef fresh = [self.output copyPixelBufferForItemTime:t itemTimeForDisplay:NULL];
   if (fresh) {
     if (self.lastFrame) CVPixelBufferRelease(self.lastFrame);
     self.lastFrame = fresh;
   }
-  return self.lastFrame ? CVPixelBufferRetain(self.lastFrame) : NULL;
+  if (self.lastFrame && outPixelBuffer) *outPixelBuffer = CVPixelBufferRetain(self.lastFrame);
+  return NULL;
 }
 
 // The frame showing now, for snapshots (the last one copied when no new one came); retained, or NULL.
 - (CGImageRef)copyFrame {
-  CVPixelBufferRef pb = [self copyShownPixelBuffer];
+  CVPixelBufferRef pb = NULL;
+  CGImageRef img = [self copyShownImage:&pb];
+  if (img) return img;
   if (!pb) return NULL;
   CVPixelBufferLockBaseAddress(pb, kCVPixelBufferLock_ReadOnly);
   size_t w = CVPixelBufferGetWidth(pb), h = CVPixelBufferGetHeight(pb);
   CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
   CGContextRef c = CGBitmapContextCreate(CVPixelBufferGetBaseAddress(pb), w, h, 8, CVPixelBufferGetBytesPerRow(pb),
                                          cs, kCGImageAlphaNoneSkipFirst | kCGBitmapByteOrder32Little);
-  CGImageRef img = c ? CGBitmapContextCreateImage(c) : NULL;
+  img = c ? CGBitmapContextCreateImage(c) : NULL;
   if (c) CGContextRelease(c);
   CGColorSpaceRelease(cs);
   CVPixelBufferUnlockBaseAddress(pb, kCVPixelBufferLock_ReadOnly);
@@ -1240,8 +1304,23 @@ static int32_t player_failure(NSError *error) {
                         }];
 }
 
+static void eval_page_audio(MBNative *v, NSString *mode) {
+  if (!v || !v.web || !v.audioTok.length) return;
+  NSString *js = [NSString stringWithFormat:@"window.__mbuiAudio&&window.__mbuiAudio('%@','%@')", mode, v.audioTok];
+  [v.web evaluateJavaScript:js completionHandler:nil];
+}
+
+static NSString *new_audio_token(void) {
+  uint64_t r[2];
+  arc4random_buf(r, sizeof r);
+  return [NSString stringWithFormat:@"%016llx%016llx", (unsigned long long)r[0], (unsigned long long)r[1]];
+}
+
 - (void)webView:(WKWebView *)wv didFinishNavigation:(WKNavigation *)n {
   self.there = YES;
+  if (self.mediaSuspended && !self.closed) {
+    eval_page_audio(self, @"suspend");
+  }
   [self runScripts];
   if (self.kind == 3) {
     [self refreshSnap];
@@ -1306,6 +1385,10 @@ static int32_t player_failure(NSError *error) {
 // The page's picture for snapshots (taking one is asynchronous: the latest kept).
 - (void)refreshSnap {
   if (!self.loaded || self.w <= 0 || self.h <= 0) return;
+  if (!self.shown || !self.box.superview) {
+    self.needsSnap = YES;
+    return;
+  }
   __weak MBNative *me = self;
   self.snapping = YES;
   [self.web takeSnapshotWithConfiguration:nil
@@ -1328,6 +1411,7 @@ static int32_t player_failure(NSError *error) {
 
 @end
 
+#import "apple_scrub.h"
 #import "apple_webm.h"
 
 #if TARGET_OS_OSX
@@ -1541,7 +1625,11 @@ static MBNative *open_video(int32_t vid, NSString *mime) {
   MBNative *v = self.view;
   if (!v || v.closed || ![m.body isKindOfClass:NSString.class]) return;
   [v say:@{@"said" : m.body}];
+  BOOL first = !v.there;
   v.there = YES;
+  if (first && v.mediaSuspended && v.web) {
+    eval_page_audio(v, @"suspend");
+  }
   [v runScripts];
 }
 @end
@@ -1556,7 +1644,12 @@ static WKWebViewConfiguration *page_config(MBNative *v) {
   MBPageSays *h = [MBPageSays new];
   h.view = v;
   [c.userContentController addScriptMessageHandler:h name:@"mbui"];
+  v.audioTok = new_audio_token();
+  NSString *audioScript = [NSString stringWithFormat:@"%s('%@');", MB_WEB_AUDIO_HOOK_JS, v.audioTok];
   [c.userContentController addUserScript:[[WKUserScript alloc] initWithSource:kHostScript
+                                                                injectionTime:WKUserScriptInjectionTimeAtDocumentStart
+                                                             forMainFrameOnly:NO]];
+  [c.userContentController addUserScript:[[WKUserScript alloc] initWithSource:audioScript
                                                                 injectionTime:WKUserScriptInjectionTimeAtDocumentStart
                                                              forMainFrameOnly:NO]];
   v.scripts = [NSMutableArray new];
@@ -1729,12 +1822,110 @@ static MBNative *open_stream_view(int32_t vid, int32_t sid) {
 
 static BOOL is_page(MBNative *v) { return v.kind == 2 || v.kind == 3; }
 
+static void set_page_muted(WKWebView *wv, BOOL muted) {
+#if TARGET_OS_OSX
+  if (!wv) return;
+  SEL sel = NSSelectorFromString(@"_setPageMuted:");
+  if ([wv respondsToSelector:sel]) {
+    ((void (*)(id, SEL, NSUInteger))objc_msgSend)(wv, sel, muted ? 1 : 0);
+  }
+#else
+  (void)wv;
+  (void)muted;
+#endif
+}
+
+static void set_page_ignores_mouse_move(MBNative *v, BOOL ignore) {
+#if TARGET_OS_OSX
+  if (!v || !v.web || v.ignoringMouseMove == ignore) return;
+  if (ignore && !v.closed && v.shown && NSEvent.pressedMouseButtons != 0) return;
+  v.ignoringMouseMove = ignore;
+  SEL sel = NSSelectorFromString(@"_setIgnoresMouseMoveEvents:");
+  if ([v.web respondsToSelector:sel]) {
+    ((void (*)(id, SEL, BOOL))objc_msgSend)(v.web, sel, ignore);
+  }
+#else
+  (void)v;
+  (void)ignore;
+#endif
+}
+
+static void sync_page_media(MBNative *v) {
+  if (!v || !is_page(v) || !v.web) return;
+  BOOL suspend = v.closed || !v.shown || !v.placed || !win_visible(v.wid);
+  if (v.mediaSuspended == suspend) return;
+  v.mediaSuspended = suspend;
+  if (@available(macOS 12.0, iOS 15.0, *)) {
+    [v.web setAllMediaPlaybackSuspended:suspend completionHandler:nil];
+  }
+  set_page_muted(v.web, suspend);
+  if (v.there) {
+    eval_page_audio(v, suspend ? @"suspend" : @"resume");
+  }
+}
+
+#if TARGET_OS_OSX
+static void leave_page_hover(MBNative *v, NSEvent *srcEvent) {
+  if (!v || !is_page(v) || !v.pageHovered) return;
+  v.pageHovered = NO;
+  WKWebView *wv = v.web;
+  if (!wv) return;
+  NSInteger winNum = srcEvent ? srcEvent.windowNumber : (wv.window ? wv.window.windowNumber : 0);
+  NSTimeInterval ts = srcEvent ? srcEvent.timestamp : 0;
+  for (NSTrackingArea *ta in [wv.trackingAreas copy]) {
+    if (ta.owner && [ta.owner respondsToSelector:@selector(mouseExited:)]) {
+      NSEvent *ev = [NSEvent enterExitEventWithType:NSEventTypeMouseExited
+                                           location:NSMakePoint(-1, -1)
+                                      modifierFlags:0
+                                          timestamp:ts
+                                       windowNumber:winNum
+                                            context:nil
+                                        eventNumber:0
+                                     trackingNumber:0
+                                           userData:NULL];
+      [ta.owner mouseExited:ev];
+    }
+  }
+}
+
+static void resign_page_focus(MBNative *v) {
+  NSWindow *w = v.box.window;
+  if (!w) return;
+  NSResponder *fr = w.firstResponder;
+  if ([fr isKindOfClass:NSView.class] && [(NSView *)fr isDescendantOf:v.box]) {
+    NSView *canvas = nil;
+    for (NSView *sib in w.contentView.subviews) {
+      if (sib != v.box.superview && sib.acceptsFirstResponder) {
+        canvas = sib;
+        break;
+      }
+    }
+    [w makeFirstResponder:canvas];
+  }
+}
+
+static void sync_hover_for_window(int wid);
+#endif
+
 static void detach_views_of_window(int wid) {
   for (MBNative *v in views.allValues) {
-    if (v.wid != wid) continue;
-    v.box.hidden = YES;
-    if (v.box.superview) [v.box removeFromSuperview];
-    v.wid = -1;
+    if (v.closed || v.wid != wid) continue;
+    if (is_page(v)) {
+#if TARGET_OS_OSX
+      leave_page_hover(v, nil);
+      resign_page_focus(v);
+      set_page_ignores_mouse_move(v, YES);
+#endif
+      v.box.hidden = YES;
+      if (v.box.superview) [v.box removeFromSuperview];
+      v.wid = -1;
+      sync_page_media(v);
+    } else {
+      // (a player's or a stream's box, too, not left behind in the root let go of)
+      v.box.hidden = YES;
+      if (v.box.superview) [v.box removeFromSuperview];
+      v.wid = -1;
+    }
   }
 }
 
@@ -1752,6 +1943,10 @@ int32_t mb_host_view_open(int32_t kind, moonbit_string_t arg) {
   v.box = new_box();
   [v.box addSubview:v.content];
   v.box.hidden = YES;
+  if (is_page(v)) {
+    sync_page_media(v);
+    set_page_ignores_mouse_move(v, YES);
+  }
   views[@(vid)] = v;
   return vid;
 }
@@ -1908,8 +2103,13 @@ void mb_host_view_place(int32_t vid, double x, double y, double w, double h, dou
   if (!v) return;
   BOOL s = shown != 0;
   int wid = active_wid();
-  // (where it is as it should be: one placed before any root was made is put in it now, though told the same)
-  BOOL attached_ok = (v.box.superview == views_root);
+  // (where it is as it should be: a hidden page out of every root, else in the one in place; one placed before any
+  // root was made is put in it now, though told the same)
+  BOOL attached_ok =
+#if TARGET_OS_OSX
+      (is_page(v) && !s) ? (v.box.superview == nil) :
+#endif
+      (v.box.superview == views_root);
   if (v.placed && attached_ok && v.shown == s && v.wid == wid && v.x == x && v.y == y && v.w == w && v.h == h &&
       v.cx0 == cx0 && v.cy0 == cy0 && v.cx1 == cx1 && v.cy1 == cy1 && v.r0 == r0 && v.r1 == r1 && v.r2 == r2 &&
       v.r3 == r3)
@@ -1920,6 +2120,13 @@ void mb_host_view_place(int32_t vid, double x, double y, double w, double h, dou
   // (gone from the window it was in, its hole there gone with it)
   if (movedWin) mark_views_moved(oldWid);
   mark_views_moved(wid);
+#if TARGET_OS_OSX
+  if (is_page(v) && movedWin) {
+    leave_page_hover(v, nil);
+    resign_page_focus(v);
+    set_page_ignores_mouse_move(v, YES);
+  }
+#endif
   v.placed = YES;
   v.shown = s;
   v.wid = wid;
@@ -1927,14 +2134,28 @@ void mb_host_view_place(int32_t vid, double x, double y, double w, double h, dou
   v.cx0 = cx0; v.cy0 = cy0; v.cx1 = cx1; v.cy1 = cy1;
   [CATransaction begin];
   [CATransaction setDisableActions:YES];
-  // (put in the window drawing it now: a stream's picture handed to a window of its own goes there with its frame)
-  if (!v.box.superview || v.webVideo.primed || v.box.superview != views_root) {
-    stack(v);
-    v.webVideo.primed = NO;
+  if (is_page(v) && !s) {
+#if TARGET_OS_OSX
+    leave_page_hover(v, nil);
+    resign_page_focus(v);
+    set_page_ignores_mouse_move(v, YES);
+    v.box.hidden = YES;
+    if (v.box.superview) [v.box removeFromSuperview];
+#else
+    if (!v.box.superview || v.box.superview != views_root) stack(v);
+    v.box.hidden = YES;
+#endif
+  } else {
+    // (put in the window drawing it now: a stream's picture handed to a window of its own goes there with its frame)
+    if (!v.box.superview || v.webVideo.primed || v.box.superview != views_root) {
+      stack(v);
+      v.webVideo.primed = NO;
+    }
+    v.box.hidden = !s;
   }
-  v.box.hidden = !s;
   v.box.frame = CGRectMake(cx0, cy0, fmax(0, cx1 - cx0), fmax(0, cy1 - cy0));
   v.content.frame = CGRectMake(x - cx0, y - cy0, fmax(0, w), fmax(0, h));
+  if (v.scrubLayer) [v scrubLayout];
   // (a stream's pointer on its layer where it points on it now)
   if (v.kind == 4) mb_stream_layout(v.streamSid, fmax(0, w), fmax(0, h));
   // its corners round (as the hole the app paints for it): its own layer cut to them, what it holds with it
@@ -1946,6 +2167,13 @@ void mb_host_view_place(int32_t vid, double x, double y, double w, double h, dou
   }
   v.r0 = r0; v.r1 = r1; v.r2 = r2; v.r3 = r3;
   [CATransaction commit];
+  if (is_page(v)) {
+    sync_page_media(v);
+#if TARGET_OS_OSX
+    if (s) sync_hover_for_window(v.wid);
+    if (movedWin && oldWid >= 0) sync_hover_for_window(oldWid);
+#endif
+  }
   // where it is now, in device pixels: its content and its clip (scripts/host_contract.sh HOST views compares it with
   // what the app told: VIEWTOLD)
   if (s) {
@@ -1964,7 +2192,14 @@ void mb_host_view_place(int32_t vid, double x, double y, double w, double h, dou
          b.origin.x * px, b.origin.y * px, (b.origin.x + b.size.width) * px, (b.origin.y + b.size.height) * px,
          fmax(fmax(k0, k1), fmax(k2, k3)) * px, k0 * px, k1 * px, k2 * px, k3 * px);
   }
-  if (resized && is_page(v)) [v refreshSnap];
+  if (is_page(v)) {
+    if (s && (resized || v.needsSnap)) {
+      v.needsSnap = NO;
+      [v refreshSnap];
+    } else if (!s && resized) {
+      v.needsSnap = YES;
+    }
+  }
 }
 
 void mb_host_view_close(int32_t vid) {
@@ -1986,13 +2221,27 @@ void mb_host_view_close(int32_t vid) {
       v.playerLayer.player = nil;
       vlog(@"view %d: closed (%.0f bytes read)", vid, v.answered);
     }
+    v.scrubGen++;
+    v.scrubFrames = nil;
     [v.fileCache close];
   } else if (v.kind == 4) {
     mb_stream_attach_layer(v.streamSid, nil);
     vlog(@"view %d: closed", vid);
   } else {
+#if TARGET_OS_OSX
+    leave_page_hover(v, nil);
+    resign_page_focus(v);
+    set_page_ignores_mouse_move(v, YES);
+#endif
+    if (@available(macOS 12.0, iOS 15.0, *)) {
+      [v.web setAllMediaPlaybackSuspended:YES completionHandler:nil];
+    }
+    set_page_muted(v.web, YES);
+    eval_page_audio(v, @"close");
     [v.web stopLoading];
     v.web.navigationDelegate = nil;
+    [v.web.configuration.userContentController removeScriptMessageHandlerForName:@"mbui"];
+    [v.web loadHTMLString:@"" baseURL:nil];
     for (MBSiteReq *q in v.reqs.allValues) q.gone = YES;
     [v.reqs removeAllObjects];
     vlog(@"view %d: closed", vid);
@@ -2061,6 +2310,9 @@ void mb_host_view_control(int32_t vid, int32_t op, double value) {
       break;
     case 3: [v seekTo:value]; break;
     case 11: [v seekTo:value near:YES]; break;
+    // a finger on its timeline, or let go (NativeView::scrub): its seeks one at a time as ever, going back shown
+    // from frames kept for it (apple_scrub.h)
+    case 9: [v scrubOn:value > 0]; break;
     case 4:
       if (value <= 0) break;
       v.speed = value;
@@ -2132,6 +2384,8 @@ int32_t mb_host_view_info(int32_t vid, double *out) {
   out[1] = CMTIME_IS_NUMERIC(t) ? CMTimeGetSeconds(t) * 1000.0 : 0;
   // seeking (or a seek waiting for it to be ready): where it was last asked to go
   if (v.seeking || v.chasing) out[1] = v.chasing ? v.chaseMs : v.seekMs;
+  // shown from the frames kept for a finger on its timeline: where they show
+  if (v.scrubServed) out[1] = v.scrubShownMs;
   out[2] = v.player.rate > 0 ? 1 : 0;
   CGSize s = it.presentationSize;
   out[3] = s.width;
@@ -2187,6 +2441,23 @@ int32_t mb_host_video_test_seeking(int32_t vid) {
 double mb_host_video_test_rate(int32_t vid) {
   MBNative *v = views[@(vid)];
   return v.webVideo ? [v.webVideo.state[@"rate"] doubleValue] : v.player.rate;
+}
+
+// The picture it shows now written as a PNG at `path`: 1 one of the frames kept for a finger on its timeline, 0 the
+// player's, -1 none (apple_scrub.h).
+int32_t mb_host_video_test_shown(int32_t vid, const char *path) {
+  MBNative *v = views[@(vid)];
+  CGImageRef img = [v copyFrame];
+  if (!img) return -1;
+  CGImageDestinationRef d = CGImageDestinationCreateWithURL(
+      (__bridge CFURLRef)[NSURL fileURLWithPath:[NSString stringWithUTF8String:path]], CFSTR("public.png"), 1, NULL);
+  if (d) {
+    CGImageDestinationAddImage(d, img, NULL);
+    CGImageDestinationFinalize(d);
+    CFRelease(d);
+  }
+  CGImageRelease(img);
+  return v.scrubServed ? 1 : 0;
 }
 #endif
 
@@ -2312,6 +2583,9 @@ void mb_host_view_tell(int32_t vid, int32_t what, moonbit_string_t text) {
       stack_in(v, views_roots[v.wid]);
       [CATransaction commit];
       mark_views_moved(v.wid);
+#if TARGET_OS_OSX
+      if (is_page(v) && v.shown) sync_hover_for_window(v.wid);
+#endif
     }
     // how they are stacked, the lowest first (scripts/host_contract.sh HOST views: as the app told, VIEWSTACKTOLD)
     NSArray<MBNative *> *order = [views.allValues sortedArrayUsingComparator:^NSComparisonResult(MBNative *a, MBNative *b) {
@@ -2331,11 +2605,17 @@ void mb_host_view_tell(int32_t vid, int32_t what, moonbit_string_t text) {
     NSArray<NSString *> *p = [t componentsSeparatedByString:@" "];
     v.touchMode = p.firstObject ?: @"all";
     v.slop = p.count > 1 ? p[1].doubleValue : 0;
+#if TARGET_OS_OSX
+    if (v.shown) sync_hover_for_window(v.wid);
+#endif
   } else if (what == 4) {
     NSMutableArray<NSNumber *> *r = [NSMutableArray array];
     if (t.length)
       for (NSString *s in [t componentsSeparatedByString:@" "]) [r addObject:@(s.doubleValue)];
     v.covers = r;
+#if TARGET_OS_OSX
+    if (v.shown) sync_hover_for_window(v.wid);
+#endif
   } else if (what == 3) {
     NSDictionary *o = [NSJSONSerialization JSONObjectWithData:[t dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil];
     if ([o isKindOfClass:NSDictionary.class] && [o[@"head_wait_ms"] isKindOfClass:NSNumber.class])
@@ -2386,6 +2666,116 @@ int mb_views_pass_through(double x, double y) {
   }
   return 0;
 }
+
+#if TARGET_OS_OSX
+int mb_views_point_in_page(double x, double y) {
+  for (MBNative *v in views.allValues) {
+    if (!is_page(v) || !v.shown || !v.placed || v.box.superview != views_root) continue;
+    double x0 = fmax(v.cx0, v.x), y0 = fmax(v.cy0, v.y);
+    double x1 = fmin(v.cx1, v.x + v.w), y1 = fmin(v.cy1, v.y + v.h);
+    if (x >= x0 && x < x1 && y >= y0 && y < y1) return 1;
+  }
+  return 0;
+}
+
+int mb_views_page_tracking(id ta) {
+  if (!ta) return 0;
+  for (MBNative *v in views.allValues) {
+    if (!is_page(v) || v.closed || !v.web || v.box.superview != views_root) continue;
+    if ([v.web.trackingAreas containsObject:ta]) return 1;
+  }
+  return 0;
+}
+
+int mb_views_owns_view(id view) {
+  if (![view isKindOfClass:NSView.class]) return 0;
+  NSView *nv = (NSView *)view;
+  for (MBNative *v in views.allValues) {
+    if (!is_page(v) || v.closed || !v.shown || v.box.superview != views_root) continue;
+    if ([nv isDescendantOf:v.box]) return 1;
+  }
+  return 0;
+}
+
+void mb_views_sync_hover(double x, double y, id event) {
+  MBNative *active = page_at(x, y);
+  if (active && [active.touchMode isEqualToString:@"through"]) active = nil;
+  NSEvent *ev = [event isKindOfClass:NSEvent.class] ? (NSEvent *)event : nil;
+  for (MBNative *v in views.allValues) {
+    if (!is_page(v) || v.closed || v.box.superview != views_root) continue;
+    if (v == active) {
+      set_page_ignores_mouse_move(v, NO);
+      v.pageHovered = YES;
+    } else {
+      leave_page_hover(v, ev);
+      set_page_ignores_mouse_move(v, YES);
+    }
+  }
+}
+
+void mb_views_clear_hover(id event) {
+  NSEvent *ev = [event isKindOfClass:NSEvent.class] ? (NSEvent *)event : nil;
+  for (MBNative *v in views.allValues) {
+    if (!is_page(v) || v.closed || v.box.superview != views_root) continue;
+    leave_page_hover(v, ev);
+    set_page_ignores_mouse_move(v, YES);
+  }
+}
+
+static void sync_hover_for_window(int wid) {
+  if (wid < 0 || wid >= MB_WINS) return;
+  PView *root = views_roots[wid];
+  if (!root) return;
+  NSWindow *w = root.window;
+  PView *prev = views_root;
+  views_root = root;
+  BOOL topWin = w && w.isVisible && !w.isMiniaturized && !w.ignoresMouseEvents && !app_hidden &&
+                [NSWindow windowNumberAtPoint:NSEvent.mouseLocation belowWindowWithWindowNumber:0] == w.windowNumber;
+  if (!topWin) {
+    mb_views_clear_hover(nil);
+  } else {
+    NSPoint loc = w.mouseLocationOutsideOfEventStream;
+    NSView *frame = w.contentView.superview;
+    NSView *hit = frame ? [frame hitTest:loc] : nil;
+    // -[MBView hitTest:] calls mb_views_use(win_active), which overwrites views_root when wid != win_active.
+    views_root = root;
+    BOOL onCanvasOrPage = (hit && (hit.superview == w.contentView && hit != root)) || mb_views_owns_view(hit);
+    if (!onCanvasOrPage) {
+      mb_views_clear_hover(nil);
+    } else {
+      NSPoint q = [root convertPoint:loc fromView:nil];
+      mb_views_sync_hover(q.x, q.y, nil);
+    }
+  }
+  views_root = prev;
+}
+
+void mb_views_set_window_visible(int wid, int visible) {
+  if (wid < 0 || wid >= MB_WINS) return;
+  if (!hidden_wins) hidden_wins = [NSMutableSet new];
+  BOOL wasHidden = [hidden_wins containsObject:@(wid)];
+  BOOL nowHidden = !visible;
+  if (wasHidden == nowHidden) return;
+  if (nowHidden) [hidden_wins addObject:@(wid)];
+  else [hidden_wins removeObject:@(wid)];
+  for (MBNative *v in views.allValues) {
+    if (!is_page(v) || v.closed || v.wid != wid) continue;
+    if (nowHidden) leave_page_hover(v, nil);
+    sync_page_media(v);
+  }
+}
+
+void mb_views_set_app_hidden(int hidden) {
+  BOOL nowHidden = hidden != 0;
+  if (app_hidden == nowHidden) return;
+  app_hidden = nowHidden;
+  for (MBNative *v in views.allValues) {
+    if (!is_page(v) || v.closed) continue;
+    if (nowHidden) leave_page_hover(v, nil);
+    sync_page_media(v);
+  }
+}
+#endif
 
 int mb_views_count(void) { return (int)views.count; }
 
@@ -2574,7 +2964,7 @@ int mb_views_snapping(void) {
 void mb_views_snap_all(void) {
   for (MBNative *v in views.allValues)
     if (v.webVideo && !v.closed) [v.webVideo refreshSnap];
-    else if (is_page(v) && !v.closed && v.loaded) [v refreshSnap];
+    else if (is_page(v) && !v.closed && v.loaded && v.shown) [v refreshSnap];
 }
 
 void mb_views_draw_under(CGContextRef ctx, double scale) {
