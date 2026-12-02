@@ -517,7 +517,7 @@ int32_t mb_host_atlas_generation(void) {
 // drawn again.
 void mb_text_atlas_lost(void) { generation++; }
 
-int32_t mb_host_atlas_size(int32_t colour) { return colour ? MB_ATLAS_COLOR : MB_ATLAS; }
+int32_t mb_host_atlas_size(int32_t colour) { return mb_render_atlas_side(colour); }
 
 void mb_text_set_scale(double scale) {
   if (scale == text_scale) return;

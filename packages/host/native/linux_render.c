@@ -212,13 +212,15 @@ void mb_render_setup(void) {
     render_wins[k].ad_settling = 0;
     memset(render_wins[k].ad_slots, 0, sizeof render_wins[k].ad_slots);
   }
+  int prev_side0 = gl_atlas_side_for(0), prev_side1 = gl_atlas_side_for(1);
   gl_setup();
   ready = 1;
   // what the atlases held is gone with the old context (MoonBit draws its glyphs again: linux_text.c's generation),
   // their pages one again
   for (int i = 0; i < n_puts; i++) free(puts_[i].px);
   n_puts = 0;
-  if (atlas_told[0] > 1 || atlas_told[1] > 1) {
+  if (atlas_told[0] > 1 || atlas_told[1] > 1 ||
+      gl_atlas_side_for(0) != prev_side0 || gl_atlas_side_for(1) != prev_side1) {
     atlas_told[0] = atlas_told[1] = 1;
     mb_text_atlas_lost();
   }
@@ -559,6 +561,7 @@ void mb_render_spin(double ms) {
 // ---- the glyph atlases' pages (atlas_pages.h) ----
 int mb_atlas_pages_said;
 void mb_render_set_atlas_max_pages(int n) { mb_atlas_pages_said = n > 0 ? n : 0; }
+int mb_render_atlas_side(int colour) { return gl_atlas_side_for(colour); }
 
 // (as many layers as the context said its arrays take as it was made: gl_setup; no GL asked here, current or not)
 int32_t mb_host_atlas_pages_most(int32_t colour) { return gl_atlas_most(colour); }

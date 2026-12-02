@@ -117,6 +117,46 @@ static void checked_draw_arrays_instanced(GLenum mode, GLint first, GLsizei coun
   epoxy_glDrawArraysInstanced(mode, first, count, n);
 }
 
+static int sim_max_2d;
+static int sim_max_3d;
+static int sim_reject_3d_over;
+static int sim_tex_storage_3d_calls;
+static int sim_tex_storage_3d_fails;
+static GLenum sim_gl_err;
+
+static void checked_get_integerv(GLenum pname, GLint *params) {
+  if (pname == GL_MAX_TEXTURE_SIZE && sim_max_2d > 0) {
+    *params = sim_max_2d;
+    return;
+  }
+  if (pname == GL_MAX_3D_TEXTURE_SIZE && sim_max_3d > 0) {
+    *params = sim_max_3d;
+    return;
+  }
+  epoxy_glGetIntegerv(pname, params);
+}
+
+static void checked_tex_storage_3d(GLenum target, GLsizei levels, GLenum internalformat, GLsizei width, GLsizei height,
+                                   GLsizei depth) {
+  sim_tex_storage_3d_calls++;
+  if (target == GL_TEXTURE_2D_ARRAY && sim_reject_3d_over > 0 &&
+      (width > sim_reject_3d_over || height > sim_reject_3d_over)) {
+    sim_tex_storage_3d_fails++;
+    sim_gl_err = GL_INVALID_VALUE;
+    return;
+  }
+  epoxy_glTexStorage3D(target, levels, internalformat, width, height, depth);
+}
+
+static GLenum checked_get_error(void) {
+  if (sim_gl_err != GL_NO_ERROR) {
+    GLenum e = sim_gl_err;
+    sim_gl_err = GL_NO_ERROR;
+    return e;
+  }
+  return epoxy_glGetError();
+}
+
 #undef glBufferData
 #define glBufferData checked_buffer_data
 #undef glBindFramebuffer
@@ -127,6 +167,12 @@ static void checked_draw_arrays_instanced(GLenum mode, GLint first, GLsizei coun
 #define glDrawArrays checked_draw_arrays
 #undef glDrawArraysInstanced
 #define glDrawArraysInstanced checked_draw_arrays_instanced
+#undef glGetIntegerv
+#define glGetIntegerv checked_get_integerv
+#undef glTexStorage3D
+#define glTexStorage3D checked_tex_storage_3d
+#undef glGetError
+#define glGetError checked_get_error
 
 #include "gles_render.h"
 
@@ -1214,6 +1260,111 @@ int main(void) {
     CHECK(glGetError() == GL_NO_ERROR);
     gl_layer_destroy(7);
     printf("gles_render: android_sleep_trim_and_teardown_blit_guard ok\n");
+  }
+
+  // Constrained GLES3 glyph-atlas side fallback (Android 16 emulator gfxstream rejecting 4096 GL_TEXTURE_2D_ARRAY
+  // when GL_MAX_3D_TEXTURE_SIZE < 4096, plus GL_MAX_TEXTURE_SIZE < 4096 GPUs, without shrinking healthy 4096 GPUs).
+  {
+    CHECK(mb_atlas_floor_pow2(4096) == 4096);
+    CHECK(mb_atlas_floor_pow2(3072) == 2048);
+    CHECK(mb_atlas_floor_pow2(2048) == 2048);
+    CHECK(mb_atlas_floor_pow2(0) == 0);
+    CHECK(mb_atlas_side_initial(4096, 8192) == 4096);
+    CHECK(mb_atlas_side_initial(4096, 3072) == 2048);
+    CHECK(mb_atlas_side_initial(4096, 2048) == 2048);
+    CHECK(mb_atlas_side_fallback(4096, 2048) == 2048);
+    CHECK(mb_atlas_side_fallback(4096, 1500) == 1024);
+    CHECK(mb_atlas_side_fallback(4096, 8192) == 2048);
+    CHECK(mb_atlas_side_fallback(256, 256) == 0);
+
+    GLuint saved_atlas = atlas, saved_catlas = catlas;
+    int saved_side0 = gl_atlas_side[0], saved_side1 = gl_atlas_side[1];
+    int saved_have0 = gl_atlas_have[0], saved_have1 = gl_atlas_have[1];
+    int saved_fail0 = gl_atlas_fail_most[0], saved_fail1 = gl_atlas_fail_most[1];
+
+    // 1) Healthy GPU (max_2d=8192, max_3d=2048, driver allows 4096 GL_TEXTURE_2D_ARRAY): keeps full 4096.
+    sim_max_2d = 8192;
+    sim_max_3d = 2048;
+    sim_reject_3d_over = 0;
+    sim_tex_storage_3d_calls = 0;
+    sim_tex_storage_3d_fails = 0;
+    GLuint t_ok = gl_atlas_make_init(0, sim_max_2d, sim_max_3d);
+    CHECK(t_ok != 0 && gl_atlas_side_for(0) == 4096 && sim_tex_storage_3d_fails == 0);
+    glDeleteTextures(1, &t_ok);
+
+    // 2) Low GL_MAX_TEXTURE_SIZE=2048 GPU: starts directly at 2048 with 0 failed storage attempts.
+    sim_max_2d = 2048;
+    sim_max_3d = 2048;
+    sim_reject_3d_over = 2048;
+    sim_tex_storage_3d_calls = 0;
+    sim_tex_storage_3d_fails = 0;
+    GLuint t_low = gl_atlas_make_init(0, sim_max_2d, sim_max_3d);
+    CHECK(t_low != 0 && gl_atlas_side_for(0) == 2048 && sim_tex_storage_3d_calls == 1 && sim_tex_storage_3d_fails == 0);
+    glDeleteTextures(1, &t_low);
+
+    // 3) Android 16 gfxstream simulation: GL_MAX_TEXTURE_SIZE=8192, GL_MAX_3D_TEXTURE_SIZE=2048, and
+    //    glTexStorage3D(GL_TEXTURE_2D_ARRAY, 4096, 4096, 1) fails with GL_INVALID_VALUE.
+    //    Verify automatic fallback to 2048 + multi-page upload + real rendered pixels from both page 0 and page 1!
+    sim_max_2d = 8192;
+    sim_max_3d = 2048;
+    sim_reject_3d_over = 2048;
+    sim_tex_storage_3d_calls = 0;
+    sim_tex_storage_3d_fails = 0;
+    atlas = gl_atlas_make_init(0, sim_max_2d, sim_max_3d);
+    catlas = gl_atlas_make_init(1, sim_max_2d, sim_max_3d);
+    gl_atlas_have[0] = atlas ? 1 : 0;
+    gl_atlas_have[1] = catlas ? 1 : 0;
+    gl_atlas_fail_most[0] = gl_atlas_fail_most[1] = 0;
+    CHECK(atlas != 0 && catlas != 0);
+    CHECK(gl_atlas_side_for(0) == 2048 && gl_atlas_side_for(1) == 1024);
+    CHECK(sim_tex_storage_3d_fails == 1);
+    CHECK(gl_atlas_most(0) == mb_atlas_pages_cap(2048, 1, gl_atlas_layers_most));
+
+    uint8_t g0[16 * 16], g1[16 * 16];
+    memset(g0, 200, sizeof g0);
+    memset(g1, 90, sizeof g1);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+    glBindTexture(GL_TEXTURE_2D_ARRAY, atlas);
+    gl_atlas_sub(0, 0, 0, 16, 16, g0);
+    CHECK(gl_atlas_pages(0, 2) == 1 && gl_atlas_have[0] == 2);
+    glBindTexture(GL_TEXTURE_2D_ARRAY, atlas);
+    gl_atlas_sub(0, 0, 2048, 16, 16, g1);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+
+    double sc[2 * MB_INST];
+    rect_at(sc, 10, 10, 40, 40, 1, 1.0, 1.0, 1.0, 0, 150.0, 300.0);
+    sc[12] = 0.0;
+    sc[13] = 0.0;
+    sc[14] = 16.0;
+    sc[15] = 16.0;
+    rect_at(sc + MB_INST, 60, 10, 40, 40, 1, 1.0, 1.0, 1.0, 0, 150.0, 300.0);
+    sc[MB_INST + 12] = 0.0;
+    sc[MB_INST + 13] = 2048.0;
+    sc[MB_INST + 14] = 16.0;
+    sc[MB_INST + 15] = 16.0;
+    glass_forget();
+    reset_counters(test_fb);
+    gl_present(sc, 2, 0.0, 0.0, 0.0);
+    unsigned char *px = pixels_of_fb(test_fb);
+    size_t row = (size_t)(fb_h - 1 - 60) * (size_t)fb_w * 4;
+    int r0 = px[row + 60 * 4], r1 = px[row + 160 * 4];
+    CHECK(abs(r0 - 200) <= 2);
+    CHECK(abs(r1 - 90) <= 2);
+    free(px);
+    CHECK(glGetError() == GL_NO_ERROR);
+
+    glDeleteTextures(1, &atlas);
+    glDeleteTextures(1, &catlas);
+    sim_max_2d = sim_max_3d = sim_reject_3d_over = 0;
+    atlas = saved_atlas;
+    catlas = saved_catlas;
+    gl_atlas_side[0] = saved_side0;
+    gl_atlas_side[1] = saved_side1;
+    gl_atlas_have[0] = saved_have0;
+    gl_atlas_have[1] = saved_have1;
+    gl_atlas_fail_most[0] = saved_fail0;
+    gl_atlas_fail_most[1] = saved_fail1;
+    printf("gles_render: atlas_size_fallback_and_gfxstream_2048_multipage ok\n");
   }
 
   glass_free();

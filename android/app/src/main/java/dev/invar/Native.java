@@ -69,6 +69,9 @@ final class Native {
     /** (GL thread) How many pages the atlas (colour glyphs' or the words') has: a glyph on a page past them not put. */
     static native int atlasPagesHave(boolean colour);
 
+    /** (GL thread) Active page side in texels of the atlas texture array (may step down below 4096 on constrained GPUs). */
+    static native int atlasSide(boolean colour);
+
     /** (The app's thread) A GL context made anew: its atlases one page each, as what is put from now on says. */
     static native void atlasReset();
     static native boolean snapshot(String path);
