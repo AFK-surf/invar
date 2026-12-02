@@ -1,0 +1,261 @@
+// Regression tests for `View::each_by` / `each_change_k` / `EachKept[K]` thin-generic
+// dense `row_sigs` + `free_ids` refactoring. Enforced in both debug and `--release`.
+
+import "signals"
+
+fn es_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    halt::saying("each_slim_test: " + msg)
+  }
+}
+
+fn es_str[K](m : mbt_compat::OrderedMap[K, mbt_compat::Ref[String]], k : K) -> String {
+  match m.get(k) {
+    Some(r) => r.v
+    Option::None => "<missing>"
+  }
+}
+
+fn es_int[K](m : mbt_compat::OrderedMap[K, mbt_compat::Ref[Int]], k : K) -> Int {
+  match m.get(k) {
+    Some(r) => r.v
+    Option::None => -999999
+  }
+}
+
+fn es_arr_len[K](m : mbt_compat::OrderedMap[K, Array[Int]], k : K) -> Int {
+  match m.get(k) {
+    Some(a) => a.length()
+    Option::None => -1
+  }
+}
+
+test "each_slim: duplicate keys, reorder fast path, and free_ids slot recycling" {
+  let items : signals::Signal[Array[(Int, String)]] = signals::signal([
+    (1, "a1"),
+    (2, "b1"),
+    (1, "dup_ignored"),
+    (3, "c1"),
+    (4, "d1"),
+  ])
+  let made_keys : Array[Int] = []
+  let seen_vals : mbt_compat::OrderedMap[Int, mbt_compat::Ref[String]] = mbt_compat::ordered_map_new()
+  let row_nodes : mbt_compat::OrderedMap[Int, Int] = mbt_compat::ordered_map_new()
+  let tree = Tree::new(fn(root) {
+    root.each(
+      fn() { items.get() },
+      fn(it) { it.0 },
+      at_once=true,
+      fn(row, sig) {
+        let init = signals::untracked(fn() { sig.get() })
+        made_keys.push(init.0)
+        row_nodes.set(init.0, row.at)
+        let cell = mbt_compat::ref_new("")
+        seen_vals.set(init.0, cell)
+        row.height(Is(Some(20.0))).alpha(By(fn() {
+          let cur = sig.get()
+          cell.v = cur.1
+          1.0
+        })) |> ignore
+      },
+    )
+    |> ignore
+  })
+  tree.laid_out(200.0)
+  es_check(made_keys.length() == 4, "duplicate key 1 must be skipped (4 unique rows)")
+  es_check(es_str(seen_vals, 1) == "a1" && es_str(seen_vals, 4) == "d1", "initial signals match first occurrence")
+
+  // Reorder + update in place (hits `rows.size() == seen.size()` skip path).
+  items.set([(4, "d2"), (2, "b2"), (3, "c2"), (1, "a2")])
+  tree.laid_out(200.0)
+  es_check(made_keys.length() == 4, "reorder must reuse all 4 rows")
+  es_check(
+    es_str(seen_vals, 1) == "a2" &&
+    es_str(seen_vals, 2) == "b2" &&
+    es_str(seen_vals, 3) == "c2" &&
+    es_str(seen_vals, 4) == "d2",
+    "in-place updates reach every row signal",
+  )
+
+  // Drop 3 rows (frees 3 dense row_sigs slots), then insert 4 new rows (recycles all 3 + extends 1).
+  items.set([(2, "b3")])
+  tree.laid_out(200.0)
+  items.set([(10, "x1"), (2, "b4"), (20, "y1"), (30, "z1"), (40, "w1")])
+  tree.laid_out(200.0)
+  es_check(made_keys.length() == 8, "4 new keys created after removal")
+  es_check(
+    es_str(seen_vals, 2) == "b4" &&
+    es_str(seen_vals, 10) == "x1" &&
+    es_str(seen_vals, 20) == "y1" &&
+    es_str(seen_vals, 30) == "z1" &&
+    es_str(seen_vals, 40) == "w1",
+    "recycled dense slots map cleanly to new row signals",
+  )
+
+  // Update all 5 live rows to confirm zero slot-ID aliasing between survivor and recycled slots.
+  items.set([(40, "w2"), (30, "z2"), (20, "y2"), (10, "x2"), (2, "b5")])
+  tree.laid_out(200.0)
+  es_check(
+    es_str(seen_vals, 2) == "b5" &&
+    es_str(seen_vals, 10) == "x2" &&
+    es_str(seen_vals, 20) == "y2" &&
+    es_str(seen_vals, 30) == "z2" &&
+    es_str(seen_vals, 40) == "w2",
+    "subsequent updates after slot recycling have zero aliasing",
+  )
+  tree.dispose()
+}
+
+test "each_slim: gone_rows come_back, ended cleanup, splits, and pop_leave" {
+  let items : signals::Signal[Array[(Int, Int)]] = signals::signal([(1, 10), (2, 20), (3, 30)])
+  let split_key : mbt_compat::Ref[Int] = mbt_compat::ref_new(-1)
+  let row_ats : mbt_compat::OrderedMap[Int, Array[Int]] = mbt_compat::ordered_map_new()
+  let last_vals : mbt_compat::OrderedMap[Int, mbt_compat::Ref[Int]] = mbt_compat::ordered_map_new()
+  let tree = Tree::new(fn(root) {
+    root.each_by(
+      fn() { items.get() },
+      fn(it) { it.0 },
+      leave=200.0,
+      splits=fn(k) { k == split_key.v },
+      fn(row, sig) {
+        let init = signals::untracked(fn() { sig.get() })
+        let arr = match row_ats.get(init.0) {
+          Some(a) => a
+          Option::None => {
+            let a : Array[Int] = []
+            row_ats.set(init.0, a)
+            a
+          }
+        }
+        arr.push(row.at)
+        let cell = mbt_compat::ref_new(-1)
+        last_vals.set(init.0, cell)
+        row.height(Is(Some(24.0))).alpha(By(fn() {
+          let cur = sig.get()
+          cell.v = cur.1
+          1.0
+        })) |> ignore
+      },
+    )
+    |> ignore
+  })
+  tree.frame(200.0, 200.0, now=0.0) |> ignore
+  es_check(es_arr_len(row_ats, 1) == 1 && es_int(last_vals, 1) == 10, "initial row 1")
+
+  // Remove key 1 (enters gone_rows while leaving for 200ms), then bring it back at t=50ms -> come_back reuses node & signal.
+  items.set([(2, 20), (3, 30)])
+  tree.frame(200.0, 200.0, now=10.0) |> ignore
+  items.set([(1, 11), (2, 20), (3, 30)])
+  tree.frame(200.0, 200.0, now=50.0) |> ignore
+  es_check(es_arr_len(row_ats, 1) == 1, "come_back must reuse leaving node")
+  es_check(es_int(last_vals, 1) == 11, "come_back must update reused signal to 11")
+
+  // Remove key 2 and let its 200ms leave finish -> ended cleanup drops slot, re-add makes fresh row.
+  items.set([(1, 11), (3, 30)])
+  tree.frame(200.0, 200.0, now=60.0) |> ignore
+  tree.frame(200.0, 200.0, now=400.0) |> ignore
+  items.set([(1, 12), (2, 22), (3, 30)])
+  tree.frame(200.0, 200.0, now=410.0) |> ignore
+  es_check(es_arr_len(row_ats, 2) == 2, "expired gone_row must recreate row on re-add")
+  es_check(es_int(last_vals, 2) == 22 && es_int(last_vals, 1) == 12, "recreated row 2 receives 22")
+
+  // Trigger splits(3) -> old row leaves and fresh row is mounted for key 3.
+  split_key.v = 3
+  items.set([(1, 12), (2, 22), (3, 33)])
+  tree.frame(200.0, 200.0, now=420.0) |> ignore
+  split_key.v = -1
+  es_check(es_arr_len(row_ats, 3) == 2, "splits must create a fresh row for key 3")
+  es_check(es_int(last_vals, 3) == 33, "split fresh row receives 33")
+  items.set([(1, 12), (2, 22), (3, 34)])
+  tree.frame(200.0, 200.0, now=430.0) |> ignore
+  es_check(es_int(last_vals, 3) == 34, "post-split updates target new row 3")
+  tree.dispose()
+
+  // pop_leave=true drops row cleanly without entering gone_rows.
+  let p_items : signals::Signal[Array[(Int, Int)]] = signals::signal([(1, 100), (2, 200)])
+  let p_made = mbt_compat::ref_new(0)
+  let p_val = mbt_compat::ref_new(0)
+  let p_tree = Tree::new(fn(root) {
+    root.each(
+      fn() { p_items.get() },
+      fn(it) { it.0 },
+      leave=150.0,
+      pop_leave=true,
+      fn(row, sig) {
+        p_made.v = p_made.v + 1
+        row.height(Is(Some(20.0))).alpha(By(fn() {
+          let cur = sig.get()
+          p_val.v = cur.1
+          1.0
+        })) |> ignore
+      },
+    )
+    |> ignore
+  })
+  p_tree.frame(200.0, 200.0, now=0.0) |> ignore
+  p_items.set([(2, 200)])
+  p_tree.frame(200.0, 200.0, now=10.0) |> ignore
+  // Re-adding key 1 while pop_leave animation runs must mount a fresh row (never come_back).
+  p_items.set([(1, 101), (2, 200)])
+  p_tree.frame(200.0, 200.0, now=20.0) |> ignore
+  es_check(p_made.v == 3 && p_val.v == 101, "pop_leave row must not come_back and fresh row gets 101")
+  p_tree.dispose()
+}
+
+test "each_slim: EachKept immediate park, holding park, take, drop_holds, retire, and let_go_all" {
+  let items : signals::Signal[Array[(String, Int)]] = signals::signal([("a", 1), ("b", 2), ("c", 3)])
+  let keeps : signals::Signal[Array[String]] = signals::signal(["a", "b"])
+  let holds_b = mbt_compat::ref_new(true)
+  let made : mbt_compat::OrderedMap[String, Int] = mbt_compat::ordered_map_new()
+  let vals : mbt_compat::OrderedMap[String, mbt_compat::Ref[Int]] = mbt_compat::ordered_map_new()
+  let tree = Tree::new(fn(root) {
+    root.each(
+      fn() { items.get() },
+      fn(it) { it.0 },
+      at_once=true,
+      keeps=fn() { keeps.get() },
+      keeps_holds=fn(k) { k == "b" && holds_b.v },
+      fn(row, sig) {
+        let k = signals::untracked(fn() { sig.get() }).0
+        made.set(k, made.get(k).unwrap_or(0) + 1)
+        let cell = mbt_compat::ref_new(-1)
+        vals.set(k, cell)
+        row.height(Is(Some(20.0))).alpha(By(fn() {
+          let cur = sig.get()
+          cell.v = cur.1
+          1.0
+        })) |> ignore
+      },
+    )
+    |> ignore
+  })
+  tree.laid_out(200.0)
+  es_check(made.get("a") == Some(1) && made.get("b") == Some(1), "initial a, b built once")
+
+  // Park "a" (keeps_holds=false) and "b" (keeps_holds=true).
+  items.set([("c", 3)])
+  tree.laid_out(200.0)
+
+  // Drop holds on "b" while parked -> each_kept_settle drops holds without retiring "b".
+  holds_b.v = false
+  items.set([("c", 30)])
+  tree.laid_out(200.0)
+
+  // Take "a" back with new value 10 -> must reuse node and update its signal!
+  items.set([("a", 10), ("c", 30)])
+  tree.laid_out(200.0)
+  es_check(made.get("a") == Some(1), "taking kept key a must reuse parked row")
+  es_check(es_int(vals, "a") == 10, "taking kept key a must update signal to 10")
+
+  // Retire "b" by removing it from keeps, then re-add "b" -> must recreate fresh row.
+  keeps.set(["a"])
+  tree.laid_out(200.0)
+  items.set([("a", 10), ("b", 20), ("c", 30)])
+  tree.laid_out(200.0)
+  es_check(made.get("b") == Some(2) && es_int(vals, "b") == 20, "retired kept key b recreates fresh row")
+
+  // Park "a" again and dispose tree -> exercises EachKept::let_go_all.
+  items.set([("b", 20), ("c", 30)])
+  tree.laid_out(200.0)
+  tree.dispose()
+}
