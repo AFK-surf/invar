@@ -3303,7 +3303,7 @@
   function adForget() {
     for (let i = 0; i < AD_MAX; i++) {
       const s = adSlots[i];
-      s.active = false; s.settleLeft = 0; s.updatedSerial = 0; s.seenSerial = 0;
+      s.active = false; s.settleLeft = 0; s.updatedSerial = 0; s.seenSerial = 0; s.lastBd = null;
     }
     adLastTime = 0; adSettling = false; gadN = 0;
   }
@@ -3497,7 +3497,7 @@
       const s = adSlots[i];
       if (!s.active) continue;
       if (wholeFrame && s.seenSerial !== serial) {
-        s.active = false; s.settleLeft = 0; continue;
+        s.active = false; s.settleLeft = 0; s.lastBd = null; continue;
       }
       if (s.settleLeft > 0) settling = true;
     }
@@ -3522,6 +3522,7 @@
       s.bt = null; s.bfb = null; s.bw = 0; s.bh = 0; s.bf = 0; s.valid = false; s.h1 = 0; s.h2 = 0; s.lastFrame = 0;
     }
     adTex = [null, null]; adFb = [null, null]; adCur = 0;
+    lastF32 = null;
     glassForget();
   }
   function glassFree() {
@@ -5079,14 +5080,18 @@
         gl.bindFramebuffer(gl.READ_FRAMEBUFFER, blFb[depth]);
         gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, blPy[0].fb);
         gl.blitFramebuffer(L.px0, L.pb0, L.px0 + L.w, L.pb0 + L.h, 0, 0, L.w, L.h, gl.COLOR_BUFFER_BIT, gl.NEAREST);
-        ensurePost();
-        gl.useProgram(post);
-        for (let j = 1; j <= k; j++) {
-          postPass(blPy[j - 1], lw[j - 1], lh[j - 1], blPy[j], lw[j], lh[j], 1, 0, 0, 0, true);
-        }
-        if (sg > 0.3) {
-          postPass(blPy[k], lw[k], lh[k], blPy[4], lw[k], lh[k], 2, sg, 1, 0, true);
-          postPass(blPy[4], lw[k], lh[k], blPy[k], lw[k], lh[k], 2, sg, 0, 1, true);
+        // (no passes where the context is lost: the copy shown as it is)
+        if (ensurePost()) {
+          gl.useProgram(post);
+          for (let j = 1; j <= k; j++) {
+            postPass(blPy[j - 1], lw[j - 1], lh[j - 1], blPy[j], lw[j], lh[j], 1, 0, 0, 0, true);
+          }
+          if (sg > 0.3) {
+            postPass(blPy[k], lw[k], lh[k], blPy[4], lw[k], lh[k], 2, sg, 1, 0, true);
+            postPass(blPy[4], lw[k], lh[k], blPy[k], lw[k], lh[k], 2, sg, 0, 1, true);
+          }
+        } else {
+          k = 0;
         }
         let parent = bstack.length - 1;
         while (parent >= 0 && !bstack[parent].active) parent--;
