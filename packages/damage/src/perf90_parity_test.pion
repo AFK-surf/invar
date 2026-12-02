@@ -1,8 +1,8 @@
 // Perf-90 parity tests for `packages/damage`:
-// - Zero-alloc `cross_into` and `meet_into` match reference `Rect` implementations across rounded/unrounded covers,
-//   window-edge clamping, empty intersections, and equal-area tie-breaking (`0..3` order).
-// - Zero-alloc `Damage::occlude`, `occlude_moved`, `group_set`, `reads_under`, `moved`, and `next` produce identical
-//   results across consecutive multi-frame calls without scratch-rect bleed.
+// - Zero-alloc `cross_into` and `meet_into` match verbatim pre-PR `Rect` implementations across rounded/unrounded
+//   covers, window-edge clamping, empty intersections, and equal-area selection-sort tie-breaking.
+// - Zero-alloc `Damage::occlude`, `occlude_moved`, `moved`, and `next` produce identical results across consecutive
+//   multi-frame calls without scratch-rect bleed.
 
 fn d90_check(cond : Bool, msg : String) -> Unit {
   if !cond {
@@ -60,22 +60,14 @@ fn perf90_ref_cross(
 
 fn perf90_ref_meet(a : (Rect, Rect), b : (Rect, Rect)) -> (Rect, Rect) {
   let all = [a.0.within(b.0), a.0.within(b.1), a.1.within(b.0), a.1.within(b.1)]
-  // Stable descending sort by area preserving index order 0..3 on ties.
+  // Verbatim pre-PR 4-element descending selection-sort swap order.
   for i in 0..<4 {
-    let mut best = i
     for j in (i + 1)..<4 {
-      if all[j].area() > all[best].area() {
-        best = j
+      if all[j].area() > all[i].area() {
+        let tmp = all[i]
+        all[i] = all[j]
+        all[j] = tmp
       }
-    }
-    if best != i {
-      let picked = all[best]
-      let mut k = best
-      while k > i {
-        all[k] = all[k - 1]
-        k = k - 1
-      }
-      all[i] = picked
     }
   }
   (all[0], all[1])
@@ -88,6 +80,9 @@ test "perf90: zero-alloc cross_into and meet_into match reference bit-for-bit in
     (0.0, 0.0, 390.0, 844.0, 0.0, 24.0, 38.0, 12.0, reach_pad),
     (100.0, 100.0, 101.0, 101.0, 20.0, 20.0, 20.0, 20.0, reach_pad),
     (10.0, 20.0, 380.0, 800.0, 0.0, 0.0, 0.0, 0.0, 0.0),
+    // Equal-area tie case where unstable selection sort vs stable sort diverge on 2nd cover:
+    (83.0, 78.0, 305.0, 764.0, 8.0, 8.0, 8.0, 8.0, reach_pad),
+    (0.0, 0.0, 279.0, 239.0, 8.0, 8.0, 8.0, 8.0, reach_pad),
   ]
   let out_a = FixedArray::make(8, 0.0)
   let out_b = FixedArray::make(8, 0.0)

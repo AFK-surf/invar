@@ -20,46 +20,62 @@ fn v90_eq_d(a : Double, b : Double, msg : String) -> Unit {
   v90_check(ok, msg)
 }
 
-test "perf90: fused View::bind and lazy Tree::structured_by settle preserve counts and answering semantics" {
+test "perf90: fused View::bind and lazy Tree::structured_by settle preserve counts, looks_reading, and answering semantics" {
   let color = signals::signal(0x112233FFL)
   let show_flag = signals::signal(false)
   let shown_count = mbt_compat::ref_new(0)
+  let saw_looks_reading = mbt_compat::ref_new(false)
+  let saw_transition_on_mount = mbt_compat::ref_new(false)
   let holder : mbt_compat::Ref[Option[View]] = mbt_compat::ref_new(Option::None)
   let tree = Tree::new(fn(root) {
     root.width(Is(Some(240.0))).height(Is(Some(120.0))) |> ignore
     root.box(fn(b) {
       holder.v = Some(b)
-      b.ground(By(fn() { color.get() })).width(By(fn() { Some(100.0) })) |> ignore
+      b.ground(By(fn() {
+        saw_looks_reading.v = b.tree.looks_reading
+        color.get()
+      })).width(By(fn() { Some(100.0) })) |> ignore
       b.show(fn() { show_flag.get() }, at_once=true, fn(inner) {
         shown_count.v += 1
+        saw_transition_on_mount.v = transition_now()
         inner.width(Is(Some(40.0))).height(Is(Some(20.0))) |> ignore
       })
     })
     |> ignore
   })
+  // M6: `View::bind` sets `looks_reading = true` for `!moves_hits` (`Prop::Ground`) and restores `false` after.
+  v90_check(saw_looks_reading.v, "Prop::Ground bind read must see looks_reading == true")
+  v90_check(!tree.looks_reading, "looks_reading must be restored to false after initial View::bind")
+
   tree.frame(240.0, 120.0, now=0.0) |> ignore
   let held0 = tree.bindings_held()
   v90_check(held0 >= 2, "expected >= 2 bindings held")
   v90_check(shown_count.v == 0, "expected shown_count == 0 initially")
 
-  // Updating color triggers one apply; writing same value again does not.
+  // Updating color triggers one apply and restores `looks_reading = false`; writing same value again does not.
   let bound_before = tree.work().bound
+  saw_looks_reading.v = false
   color.set(0x445566FFL)
   tree.frame(240.0, 120.0, now=16.0) |> ignore
   v90_check(tree.work().bound == bound_before + 1, "color update must increment work.bound by 1")
+  v90_check(saw_looks_reading.v, "reactive Prop::Ground bind read must see looks_reading == true")
+  v90_check(!tree.looks_reading, "looks_reading must be restored to false after reactive View::bind")
 
-  // Toggle `show_flag` inside `answering` to exercise lazy `structured_settle`.
-  answering(fn() { show_flag.set(true) })
+  // M8: Toggle `show_flag` inside `answering` + `transition` so `on_marked` records a transition scope in `st.moved`
+  // and lazy `structured_settle` must clear `st.moved` rather than leaking it into a later non-transition mount.
+  answering(fn() { transition(fn() { show_flag.set(true) }) })
   v90_check(shown_count.v == 1, "answering must settle show_flag immediately")
   tree.frame(240.0, 120.0, now=32.0) |> ignore
   v90_check(shown_count.v == 1, "frame after answering must not re-mount")
 
-  // Toggle back outside `answering` and verify normal watch path still works.
+  // Toggle back outside `answering` and `transition`: `transition_now()` must be false (proving `st.moved` was cleared).
   show_flag.set(false)
   tree.frame(240.0, 120.0, now=48.0) |> ignore
+  saw_transition_on_mount.v = true
   show_flag.set(true)
   tree.frame(240.0, 120.0, now=64.0) |> ignore
   v90_check(shown_count.v == 2, "normal watch re-mount must increment shown_count to 2")
+  v90_check(!saw_transition_on_mount.v, "structured_settle must clear st.moved so later non-transition mount sees transition_now() == false")
 
   // Removing holder releases all fused bindings cleanly (`bound_stop_fn`).
   match holder.v {

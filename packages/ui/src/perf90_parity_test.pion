@@ -36,3 +36,60 @@ test "perf90: push_clip_way matches expected clip_stack slots across all clip wa
     pop_clip()
   }
 }
+
+test "perf90: push_node_clip returns exact height across way 0..3 and reshaped ground_drawn" {
+  let tree = view::Tree::new(fn(root) {
+    root.width(view::Live::Is(Some(200.0))).height(view::Live::Is(Some(200.0))) |> ignore
+    root.box(fn(b) {
+      b.width(view::Live::Is(Some(120.0))).height(view::Live::Is(Some(80.0))).radius(view::Live::Is(8.0)) |> ignore
+    })
+    |> ignore
+  })
+  tree.frame(200.0, 200.0, now=0.0) |> ignore
+  let mut base_c : Option[view::Content] = Option::None
+  tree.each_drawn_laid(fn(c, _, _, _, _, _, _) {
+    if c.id.at != 0 {
+      base_c = Some(c)
+    }
+  })
+  let c0 = match base_c {
+    Some(c) => c
+    Option::None => {
+      halt::saying("perf90_ui_test: missing child content", loc="perf90_parity_test.pion")
+      abort("unreachable")
+    }
+  }
+  let h = 80.0
+  let s = 1.0
+  let way_cases : Array[(Int, Double, Double, Double, Double, Double)] = [
+    (0, h, 24.0, 40.0, 144.0, 120.0),
+    (1, h, 24.0 - clip_way_open, 40.0, 144.0 + clip_way_open, 120.0),
+    (2, h + 2.0 * clip_way_open, 24.0, 40.0 - clip_way_open, 144.0, 120.0 + clip_way_open),
+    (3, h + clip_way_open, 24.0 - clip_way_open, 40.0 - clip_way_open, 144.0 + clip_way_open, 120.0),
+  ]
+  for tc in way_cases {
+    let (way, want_h, ex0, ey0, ex1, ey1) = tc
+    let cw = view::Content::{ ..c0, clips_way: way }
+    push_unclipped()
+    let got_h = push_node_clip(cw, view::ground_as_laid, 24.0, 40.0, h, s)
+    u90_check(got_h == want_h, "push_node_clip way=" + way.to_string() + " return h")
+    let ck = clip_top()
+    u90_check(clip_stack[ck] == ex0, "push_node_clip way=" + way.to_string() + " x0")
+    u90_check(clip_stack[ck + 1] == ey0, "push_node_clip way=" + way.to_string() + " y0")
+    u90_check(clip_stack[ck + 2] == ex1, "push_node_clip way=" + way.to_string() + " x1")
+    u90_check(clip_stack[ck + 3] == ey1, "push_node_clip way=" + way.to_string() + " y1")
+    pop_clip()
+    pop_clip()
+  }
+  // way == 0 with reshaped GroundShape fast path must push reshaped clip and return unexpanded h.
+  let reshaped = view::GroundShape::{ dx: 4.0, dy: 6.0, dw: -10.0, dh: -8.0, corners: Some((3.0, 4.0, 5.0, 6.0)) }
+  push_unclipped()
+  let got_rh = push_node_clip(view::Content::{ ..c0, clips_way: 0 }, reshaped, 24.0, 40.0, h, s)
+  u90_check(got_rh == h, "reshaped way=0 return h")
+  let ck = clip_top()
+  u90_check(clip_stack[ck] == 28.0 && clip_stack[ck + 1] == 46.0 && clip_stack[ck + 2] == 138.0 && clip_stack[ck + 3] == 118.0, "reshaped way=0 box")
+  u90_check(clip_stack[ck + 4] == 3.0 && clip_stack[ck + 5] == 4.0 && clip_stack[ck + 6] == 5.0 && clip_stack[ck + 7] == 6.0, "reshaped way=0 corners")
+  pop_clip()
+  pop_clip()
+  tree.dispose()
+}

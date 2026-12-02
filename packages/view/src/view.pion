@@ -3762,7 +3762,7 @@ fn Tree::structured[T : Eq](self : Tree, read : () -> T, then : (T) -> Unit, at_
 }
 
 ///|
-/// Settles a `Tree::structured_by` watch quietly at the end of an answer (`answering.mbt`). Called lazily from
+/// Settles a `Tree::structured_by` watch quietly at the end of an answer (`answering.pion`). Called lazily from
 /// `answer_marked` only when the watch was marked during `answering_depth > 0`.
 fn Tree::structured_settle(
   self : Tree,
