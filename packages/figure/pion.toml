@@ -6,4 +6,6 @@ license = "MIT"
 [dependencies]
 paint = { path = "../paint" }
 view = { path = "../view" }
+
+[dev-dependencies]
 ui = { path = "../ui" }
