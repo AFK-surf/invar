@@ -1,6 +1,6 @@
 // Pion WebAssembly (wasm32) Minimal Browser Runtime (Zero Node.js Dependencies)
-// Synced from AFK-surf/pion@d87ca24b runtime/pion_wasm_rt_web.mjs with zero-copy host bridge helpers preserved.
-export const PION_WASM_RT_ABI = 2;
+// Synced from AFK-surf/pion@7d2e89dc runtime/pion_wasm_rt_web.mjs with zero-copy host bridge helpers preserved.
+export const PION_WASM_RT_ABI = 3;
 const TAG_STRING = 1, TAG_BYTES = 2, TAG_ARRAY = 3, TAG_MAP = 7, TAG_CHANNEL = 8, TAG_MUTEX = 9, TAG_ATOMIC = 10, TAG_STRBUF = 11, TAG_SCOPE = 12, TAG_WORLD = 13;
 const FLAG_FROZEN = 1, FLAG_IMMORTAL = 2, HDR = 24, PAGE = 65536;
 const FREE_CLASSES = (() => {
@@ -136,10 +136,9 @@ function hashI64(k, seed1, seed2) {
 
 export function createPionRuntime(opts = {}) {
   let memory = opts.memory || null, exp = opts.exports || null, buf = null, dv = null, u8 = null;
-  let heapBase = 0, heapPtr = 0, heapEnd = 0, slabCtl = 0, hashSeed = 0n, hashSeed2 = 0n;
+  let heapBase = 0, heapPtr = 0, heapEnd = 0, slabCtl = 0, hasSharedLargeFree = false, hashSeed = 0n, hashSeed2 = 0n;
   const free = FREE_CLASSES.map(() => []);
   const largeFree = new Map();
-  const channels = new Map();
   const rcDeferQueue = [];
   let jsDropDepth = 0;
   const out = [], err = [];
@@ -186,14 +185,16 @@ export function createPionRuntime(opts = {}) {
       hashSeed2 = splitmix64(hashSeed ^ 0x9e3779b97f4a7c15n);
     }
     if (slabCtl > 0) {
-      u8.fill(0, slabCtl, slabCtl + 96);
+      hasSharedLargeFree = slabCtl + 288 <= heapBase;
+      u8.fill(0, slabCtl, slabCtl + (hasSharedLargeFree ? 288 : 96));
       su32(slabCtl + 36, heapPtr); su32(slabCtl + 40, heapEnd); su32(slabCtl + 44, heapBase);
       dv.setBigUint64(slabCtl + 64, hashSeed, true);
       dv.setBigUint64(slabCtl + 72, hashSeed2, true);
+    } else {
+      hasSharedLargeFree = false;
     }
     for (let i = 0; i < free.length; i++) free[i].length = 0;
     largeFree.clear();
-    channels.clear();
     rcDeferQueue.length = 0;
     jsDropDepth = 0;
   }
@@ -215,16 +216,20 @@ export function createPionRuntime(opts = {}) {
     if (!Number.isFinite(sz) || sz < 0 || sz > 0x7FFFFFE8) pionDie("allocation size exceeds wasm32 limit");
     sync();
     const need = Math.ceil(sz / 8) * 8 + 8, c = clsIdx(need);
-    if (c >= 0) {
-      if (slabCtl > 0 && c < 9) {
-        const so = slabCtl + c * 4, h = gu32(so);
-        if (h !== 0) { su32(so, gu32(h + 8)); su32(h, FREE_CLASSES[c]); su32(h + 4, ALLOC_MAGIC); return h + 8; }
-      } else if (free[c].length) {
-        const b = free[c].pop(); su32(b, FREE_CLASSES[c]); su32(b + 4, ALLOC_MAGIC); return b + 8;
-      }
+    if (c >= 0 && c < 9 && slabCtl > 0) {
+      const so = slabCtl + c * 4, h = gu32(so);
+      if (h !== 0) { su32(so, gu32(h + 8)); su32(h, FREE_CLASSES[c]); su32(h + 4, ALLOC_MAGIC); return h + 8; }
+    } else if (c >= 0 && !hasSharedLargeFree && free[c].length) {
+      const b = free[c].pop(); su32(b, FREE_CLASSES[c]); su32(b + 4, ALLOC_MAGIC); return b + 8;
     }
-    const asz = c >= 0 ? FREE_CLASSES[c] : roundLarge(need);
-    if (c < 0) {
+    const asz = need > 512 && hasSharedLargeFree
+      ? (() => { const t = need - 16; let p = 512; while (p < t && p < 0x80000000) p *= 2; const tq = (p >>> 1) + (p >>> 2); return (t <= tq ? tq : p) + 16; })()
+      : (c >= 0 ? FREE_CLASSES[c] : roundLarge(need));
+    if (need > 512 && hasSharedLargeFree) {
+      const cp = (asz - 16) >>> 0, msb = 31 - Math.clz32(cp), bucket = ((msb - 9) << 1) | ((cp >>> (msb - 1)) & 1);
+      const so = slabCtl + 96 + (bucket << 2), cur = gu32(so);
+      if (cur !== 0) { su32(so, gu32(cur + 8)); su32(cur + 4, ALLOC_MAGIC); return cur + 8; }
+    } else if (c < 0) {
       const bk = largeFree.get(asz);
       if (bk && bk.length) { const b = bk.pop(); su32(b, asz); su32(b + 4, ALLOC_MAGIC); return b + 8; }
     }
@@ -254,9 +259,13 @@ export function createPionRuntime(opts = {}) {
     su32(b + 4, FREE_MAGIC);
     if (b + asz === hp) { setHp(b); return; }
     const c = FREE_CLASS_IDX.get(asz);
-    if (c !== undefined) {
-      if (slabCtl > 0 && c < 9) { const so = slabCtl + c * 4; su32(b + 8, gu32(so)); su32(so, b); }
-      else free[c].push(b);
+    if (c !== undefined && c < 9 && slabCtl > 0) {
+      const so = slabCtl + c * 4; su32(b + 8, gu32(so)); su32(so, b);
+    } else if (hasSharedLargeFree && asz >= 528) {
+      const cp = (asz - 16) >>> 0, msb = 31 - Math.clz32(cp), bucket = ((msb - 9) << 1) | ((cp >>> (msb - 1)) & 1);
+      const so = slabCtl + 96 + (bucket << 2); su32(b + 8, gu32(so)); su32(so, b);
+    } else if (c !== undefined) {
+      free[c].push(b);
     } else { let bk = largeFree.get(asz); if (!bk) { bk = []; largeFree.set(asz, bk); } bk.push(b); }
   }
 
@@ -317,10 +326,16 @@ export function createPionRuntime(opts = {}) {
     } else if (tag === TAG_MUTEX) {
       if (g32(p + 8)) { const v = g64(p); if (v !== 0n) pion_rc_dec(v); }
     } else if (tag === TAG_CHANNEL) {
-      const ch = channels.get(p);
-      if (ch) {
-        if (ch.elemIsObj) for (const v of ch.queue) pion_rc_dec(v);
-        channels.delete(p);
+      const bp = gu32(p + 16);
+      if (bp !== 0) {
+        if (g32(p + 12)) {
+          const len = gu32(p), bc = gu32(p + 4), hd = gu32(p + 8);
+          if (bc > 0) {
+            const msk = bc - 1;
+            for (let i = 0; i < len; i++) { sync(); const v = g64(bp + (((hd + i) & msk) << 3)); if (v !== 0n) pion_rc_dec(v); }
+          }
+        }
+        sync(); su32(p + 16, 0); rawFree(bp);
       }
     }
     rawFree(h);
@@ -842,19 +857,34 @@ export function createPionRuntime(opts = {}) {
   }
   const pion_scope_end = (s) => pion_rc_dec(s);
   function pion_chan_new(cap, elemIsObj) {
-    const o = pion_alloc(16, TAG_CHANNEL, 0n);
-    channels.set(pNum(o), { cap: Number(cap), elemIsObj: elemIsObj | 0, queue: [], closed: false });
+    const o = pion_alloc(32, TAG_CHANNEL, 0n), p = pNum(o);
+    sync(); s32(p + 12, elemIsObj | 0); s64(p + 24, BigInt(cap));
     return o;
   }
   function pion_chan_send(ch, val) {
-    const c = channels.get(pNum(ch)); if (!c || c.closed) return 0;
-    if (c.elemIsObj && val !== 0n) pion_rc_inc(val);
-    c.queue.push(BigInt(val)); return 1;
+    const p = pNum(ch); if (!p) return 0; sync();
+    if (g32(p + 20) !== 0) return 0;
+    const len = gu32(p); let bc = gu32(p + 4), hd = gu32(p + 8), bp = gu32(p + 16);
+    if (len >= bc) {
+      const nc = bc === 0 ? 8 : bc * 2, nb = rawAlloc(nc * 8); sync();
+      if (len > 0 && bp !== 0) {
+        const msk = bc - 1;
+        for (let i = 0; i < len; i++) s64(nb + (i << 3), g64(bp + (((hd + i) & msk) << 3)));
+        rawFree(bp); sync();
+      }
+      bp = nb; bc = nc; hd = 0; su32(p + 4, bc); su32(p + 8, 0); su32(p + 16, bp);
+    }
+    if (g32(p + 12) && val !== 0n) { pion_rc_inc(val); sync(); }
+    s64(bp + (((hd + len) & (bc - 1)) << 3), BigInt(val)); su32(p, len + 1);
+    return 1;
   }
   function pion_chan_recv(ch, outP) {
-    const c = channels.get(pNum(ch)), op = pNum(outP);
-    if (!c || !c.queue.length) { if (op) { sync(); s64(op, 0n); } return 0; }
-    const v = c.queue.shift(); if (op) { sync(); s64(op, v); } return 1;
+    const p = pNum(ch), op = pNum(outP); sync();
+    const len = p ? gu32(p) : 0;
+    if (!p || len === 0) { if (op) s64(op, 0n); return 0; }
+    const bc = gu32(p + 4), hd = gu32(p + 8), bp = gu32(p + 16), v = g64(bp + (hd << 3));
+    su32(p + 8, (hd + 1) & (bc - 1)); su32(p, len - 1);
+    if (op) s64(op, v); return 1;
   }
   let wasmSleepBuf = null;
   function pion_wasm_wait_ms(msBig) {
@@ -872,17 +902,20 @@ export function createPionRuntime(opts = {}) {
     }
   }
   function pion_chan_recv_timeout(ch, timeoutMs, outP) {
-    const c = channels.get(pNum(ch)), op = pNum(outP);
-    if (!c || !c.queue.length) {
-      if (op) { sync(); s64(op, 0n); }
-      if (!c || c.closed) return 0;
+    const p = pNum(ch), op = pNum(outP); sync();
+    const len = p ? gu32(p) : 0;
+    if (!p || len === 0) {
+      if (op) s64(op, 0n);
+      if (!p || g32(p + 20) !== 0) return 0;
       const ms = BigInt(timeoutMs);
       if (ms > 0n) pion_wasm_wait_ms(ms);
       return -1;
     }
-    const v = c.queue.shift(); if (op) { sync(); s64(op, v); } return 1;
+    const bc = gu32(p + 4), hd = gu32(p + 8), bp = gu32(p + 16), v = g64(bp + (hd << 3));
+    su32(p + 8, (hd + 1) & (bc - 1)); su32(p, len - 1);
+    if (op) s64(op, v); return 1;
   }
-  function pion_chan_close(ch) { const c = channels.get(pNum(ch)); if (c) c.closed = true; }
+  function pion_chan_close(ch) { const p = pNum(ch); if (p) { sync(); s32(p + 20, 1); } }
   function pion_mutex_new(initVal, valIsObj) {
     const o = pion_alloc(16, TAG_MUTEX, 0n), p = pNum(o);
     if (valIsObj && initVal !== 0n) pion_rc_inc(initVal); sync();
@@ -977,7 +1010,7 @@ export function createPionRuntime(opts = {}) {
 
   const imports = {
     pion_rt: {
-      __pion_rt_abi_v2: () => {},
+      __pion_rt_abi_v3: () => {},
       pion_cur_tid: () => 1n, pion_alloc, pion_alloc_uninit,
       pion_rc_inc, pion_rc_dec, pion_rc_dec_slow, pion_rc_freeze, pion_rc_immortalize,
       pion_panic, pion_panic_oob, pion_debug_assert,
