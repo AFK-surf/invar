@@ -27,7 +27,19 @@ DEBUG_BIN="$TMP_DIR/worker_mt_stress_debug"
 RELEASE_BIN="$TMP_DIR/worker_mt_stress_release"
 
 echo "=== Building worker_app/mt_stress (debug & --release, parallel) ==="
-"$PIONC" build -o "$DEBUG_BIN" "$STRESS_DIR" &
+(
+  if [ -n "${INVAR_MT_WAIT_DEBUG_CAS_FILE:-}" ]; then
+    w_start=0
+    while [ ! -f "$INVAR_MT_WAIT_DEBUG_CAS_FILE" ] && [ "$w_start" -lt 850 ]; do
+      sleep 0.2
+      w_start=$((w_start + 1))
+    done
+    if [ ! -f "$INVAR_MT_WAIT_DEBUG_CAS_FILE" ]; then
+      echo "WARN: timed out waiting for $INVAR_MT_WAIT_DEBUG_CAS_FILE after 170s; proceeding with cold debug build" >&2
+    fi
+  fi
+  "$PIONC" build -o "$DEBUG_BIN" "$STRESS_DIR"
+) &
 PID_DBG=$!
 "$PIONC" build --release -o "$RELEASE_BIN" "$STRESS_DIR" &
 PID_REL=$!

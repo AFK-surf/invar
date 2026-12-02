@@ -75,6 +75,7 @@ members = [
   # Flagship examples
   "examples/jsx_app",
   "examples/worker_app",
+  "examples/worker_app/mt_stress",
   "examples/atlas_pages_check",
 ]
 
