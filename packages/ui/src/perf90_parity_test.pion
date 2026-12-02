@@ -1,0 +1,38 @@
+// Perf-90 parity tests for `packages/ui`:
+// - Zero-alloc `push_clip_way` matches original `clip_way_box` + `push_box_clip` across `way = 0, 1, 2, 3`
+//   with rounded corners.
+
+fn u90_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    halt::saying("perf90_ui_test: " + msg, loc="perf90_parity_test.pion")
+  }
+}
+
+test "perf90: push_clip_way matches expected clip_stack slots across all clip ways" {
+  let x = 24.0
+  let y = 40.0
+  let w = 120.0
+  let h = 80.0
+  let cases : Array[(Int, Double, Double, Double, Double)] = [
+    (0, x, y, x + w, y + h),
+    (1, x - clip_way_open, y, x + w + clip_way_open, y + h),
+    (2, x, y - clip_way_open, x + w, y + h + clip_way_open),
+    (3, x - clip_way_open, y - clip_way_open, x + w + clip_way_open, y + h),
+  ]
+  for c in cases {
+    let (way, ex0, ey0, ex1, ey1) = c
+    push_unclipped()
+    push_clip_way(way, x, y, w, h, 8.0, 10.0, 12.0, 14.0)
+    let ck = clip_top()
+    u90_check(clip_stack[ck] == ex0, "way=" + way.to_string() + " x0")
+    u90_check(clip_stack[ck + 1] == ey0, "way=" + way.to_string() + " y0")
+    u90_check(clip_stack[ck + 2] == ex1, "way=" + way.to_string() + " x1")
+    u90_check(clip_stack[ck + 3] == ey1, "way=" + way.to_string() + " y1")
+    u90_check(clip_stack[ck + 4] == 8.0, "way=" + way.to_string() + " tl")
+    u90_check(clip_stack[ck + 5] == 10.0, "way=" + way.to_string() + " tr")
+    u90_check(clip_stack[ck + 6] == 12.0, "way=" + way.to_string() + " br")
+    u90_check(clip_stack[ck + 7] == 14.0, "way=" + way.to_string() + " bl")
+    pop_clip()
+    pop_clip()
+  }
+}

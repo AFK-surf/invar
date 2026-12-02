@@ -1,0 +1,139 @@
+// Perf-90 parity tests for `packages/view`:
+// - Fused `View::bind` + non-generic `Tree::bound_init`/`bound_stop_fn` parity (initial apply, unchanged `work.same`,
+//   reactive updates, `bindings_held` cleanup on `let_go`, no revival after stop).
+// - `Tree::structured` single-box `StructuredVal` and `Tree::structured_by` lazy `structured_settle` parity both
+//   inside `answering` and outside it.
+// - Zero-alloc `Scroll::drawn_off` bit-exact parity against `Scroll::drawn_by` across `rows_grid`, `pixel_grid`, and 0.
+
+fn v90_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    halt::saying("perf90_view_test: " + msg, loc="perf90_parity_test.pion")
+  }
+}
+
+fn v90_eq_d(a : Double, b : Double, msg : String) -> Unit {
+  let ok = if a != a && b != b {
+    true
+  } else {
+    a == b && (a != 0.0 || (1.0 / a > 0.0) == (1.0 / b > 0.0))
+  }
+  v90_check(ok, msg)
+}
+
+test "perf90: fused View::bind and lazy Tree::structured_by settle preserve counts and answering semantics" {
+  let color = signals::signal(0x112233FFL)
+  let show_flag = signals::signal(false)
+  let shown_count = mbt_compat::ref_new(0)
+  let holder : mbt_compat::Ref[Option[View]] = mbt_compat::ref_new(Option::None)
+  let tree = Tree::new(fn(root) {
+    root.width(Is(Some(240.0))).height(Is(Some(120.0))) |> ignore
+    root.box(fn(b) {
+      holder.v = Some(b)
+      b.ground(By(fn() { color.get() })).width(By(fn() { Some(100.0) })) |> ignore
+      b.show(fn() { show_flag.get() }, at_once=true, fn(inner) {
+        shown_count.v += 1
+        inner.width(Is(Some(40.0))).height(Is(Some(20.0))) |> ignore
+      })
+    })
+    |> ignore
+  })
+  tree.frame(240.0, 120.0, now=0.0) |> ignore
+  let held0 = tree.bindings_held()
+  v90_check(held0 >= 2, "expected >= 2 bindings held")
+  v90_check(shown_count.v == 0, "expected shown_count == 0 initially")
+
+  // Updating color triggers one apply; writing same value again does not.
+  let bound_before = tree.work().bound
+  color.set(0x445566FFL)
+  tree.frame(240.0, 120.0, now=16.0) |> ignore
+  v90_check(tree.work().bound == bound_before + 1, "color update must increment work.bound by 1")
+
+  // Toggle `show_flag` inside `answering` to exercise lazy `structured_settle`.
+  answering(fn() { show_flag.set(true) })
+  v90_check(shown_count.v == 1, "answering must settle show_flag immediately")
+  tree.frame(240.0, 120.0, now=32.0) |> ignore
+  v90_check(shown_count.v == 1, "frame after answering must not re-mount")
+
+  // Toggle back outside `answering` and verify normal watch path still works.
+  show_flag.set(false)
+  tree.frame(240.0, 120.0, now=48.0) |> ignore
+  show_flag.set(true)
+  tree.frame(240.0, 120.0, now=64.0) |> ignore
+  v90_check(shown_count.v == 2, "normal watch re-mount must increment shown_count to 2")
+
+  // Removing holder releases all fused bindings cleanly (`bound_stop_fn`).
+  match holder.v {
+    Some(h) => h.let_go()
+    Option::None => halt::saying("missing holder", loc="perf90_parity_test.pion")
+  }
+  v90_check(tree.bindings_held() == 0, "let_go must release all bindings")
+
+  // Further signal writes must not revive stopped bindings.
+  let bound_after = tree.work().bound
+  color.set(0x778899FFL)
+  show_flag.set(false)
+  tree.frame(240.0, 120.0, now=80.0) |> ignore
+  v90_check(tree.work().bound == bound_after, "stopped bindings must not revive")
+  tree.dispose()
+}
+
+test "perf90: Scroll::drawn_off matches Scroll::drawn_by bit-for-bit across grids" {
+  let sc = Scroll::new()
+  let box_at = mbt_compat::ref_new(-1)
+  let tree = Tree::new(fn(root) {
+    root.width(Is(Some(300.0))).height(Is(Some(200.0))) |> ignore
+    root.box(fn(b) {
+      b.width(Is(Some(300.0))).height(Is(Some(400.0))) |> ignore
+      box_at.v = b.at
+      b.box(fn(row) {
+        row.width(Is(Some(300.0))).height(Is(Some(40.0))) |> ignore
+      })
+      |> ignore
+    })
+    |> ignore
+  })
+  tree.frame(300.0, 200.0, now=0.0) |> ignore
+  let at = box_at.v
+  let xs = [0.0, 0.33, 12.75, 45.125, 199.9, -3.5]
+  let pasts = [0.0, 4.25, -7.8]
+
+  // Mode 1: rows_grid > 0 with list_rows = true (2.75x, 3.0x, 2.0x).
+  tree.nodes[at].list_rows = true
+  for g in [2.75, 3.0, 2.0] {
+    tree.rows_grid = g
+    tree.pixel_grid = g
+    let by = sc.drawn_by(tree, at)
+    for x in xs {
+      for p in pasts {
+        let got = sc.drawn_off(tree, at, x, p)
+        let ref_v = by(-x + p)
+        v90_eq_d(got, ref_v, "rows_grid mismatch")
+      }
+    }
+  }
+
+  // Mode 2: pixel_grid > 0 without list_rows.
+  tree.nodes[at].list_rows = false
+  tree.rows_grid = 0.0
+  tree.pixel_grid = 2.75
+  let by_px = sc.drawn_by(tree, at)
+  for x in xs {
+    for p in pasts {
+      let got = sc.drawn_off(tree, at, x, p)
+      let ref_v = by_px(-x + p)
+      v90_eq_d(got, ref_v, "pixel_grid mismatch")
+    }
+  }
+
+  // Mode 3: no grid (0.0).
+  tree.pixel_grid = 0.0
+  let by_none = sc.drawn_by(tree, at)
+  for x in xs {
+    for p in pasts {
+      let got = sc.drawn_off(tree, at, x, p)
+      let ref_v = by_none(-x + p)
+      v90_eq_d(got, ref_v, "no_grid mismatch")
+    }
+  }
+  tree.dispose()
+}

@@ -626,10 +626,9 @@ fn Ctx::tree_shot_paint(self : Ctx, tree : view::Tree) -> Unit {
     if c.clips_self {
       let r = c.radius * s
       // (cut along its way alone, open across: Content::clips_way)
-      let (cx, cy, cw, ch) = clip_way_box(c.clips_way, x, y, c.w * s, c.h * s)
       match c.corners {
-        Some((tl, tr, br, bl)) => push_box_clip(cx, cy, cw, ch, tl * s, tr * s, br * s, bl * s)
-        None => push_box_clip(cx, cy, cw, ch, r, r, r, r)
+        Some((tl, tr, br, bl)) => push_clip_way(c.clips_way, x, y, c.w * s, c.h * s, tl * s, tr * s, br * s, bl * s)
+        None => push_clip_way(c.clips_way, x, y, c.w * s, c.h * s, r, r, r, r)
       }
       clipping.push(c.id)
     }
@@ -749,15 +748,29 @@ pub fn Tester::picture_images(self : Tester) -> Array[(String, Double, Double)] 
 }
 
 ///|
-/// The box a node on its way is cut to (Content::clips_self) at `x`, `y`, `w` by `h` drawn: all of it (`way` 0),
-/// open across where its way goes down a column (1) or along a row (2), or open across and above its top (3: cut at
-/// its foot alone): nothing it holds cut where no way goes.
-fn clip_way_box(way : Int, x : Double, y : Double, w : Double, h : Double) -> (Double, Double, Double, Double) {
-  match way {
-    1 => (x - clip_way_open, y, w + 2.0 * clip_way_open, h)
-    2 => (x, y - clip_way_open, w, h + 2.0 * clip_way_open)
-    3 => (x - clip_way_open, y - clip_way_open, w + 2.0 * clip_way_open, h + clip_way_open)
-    _ => (x, y, w, h)
+/// Push a box clip expanded along the non-travel axes per `way` (Content::clips_self, Content::clips_way) without
+/// allocating a 4-tuple.
+fn push_clip_way(
+  way : Int,
+  x : Double,
+  y : Double,
+  w : Double,
+  h : Double,
+  tl : Double,
+  tr : Double,
+  br : Double,
+  bl : Double,
+) -> Unit {
+  if way == 0 {
+    push_box_clip(x, y, w, h, tl, tr, br, bl)
+  } else if way == 1 {
+    push_box_clip(x - clip_way_open, y, w + 2.0 * clip_way_open, h, tl, tr, br, bl)
+  } else if way == 2 {
+    push_box_clip(x, y - clip_way_open, w, h + 2.0 * clip_way_open, tl, tr, br, bl)
+  } else if way == 3 {
+    push_box_clip(x - clip_way_open, y - clip_way_open, w + 2.0 * clip_way_open, h + clip_way_open, tl, tr, br, bl)
+  } else {
+    push_box_clip(x, y, w, h, tl, tr, br, bl)
   }
 }
 

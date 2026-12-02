@@ -1,0 +1,251 @@
+// Perf-90 parity tests for `packages/damage`:
+// - Zero-alloc `cross_into` and `meet_into` match reference `Rect` implementations across rounded/unrounded covers,
+//   window-edge clamping, empty intersections, and equal-area tie-breaking (`0..3` order).
+// - Zero-alloc `Damage::occlude`, `occlude_moved`, `group_set`, `reads_under`, `moved`, and `next` produce identical
+//   results across consecutive multi-frame calls without scratch-rect bleed.
+
+fn d90_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    halt::saying("perf90_damage_test: " + msg, loc="perf90_parity_test.pion")
+  }
+}
+
+fn d90_eq_f64(a : Double, b : Double, msg : String) -> Unit {
+  let ok = if a != a && b != b {
+    true
+  } else {
+    a == b && (a != 0.0 || (1.0 / a > 0.0) == (1.0 / b > 0.0))
+  }
+  d90_check(ok, msg + " got=" + a.to_string() + " want=" + b.to_string())
+}
+
+fn perf90_ref_cross(
+  x0 : Double,
+  y0 : Double,
+  x1 : Double,
+  y1 : Double,
+  tl : Double,
+  tr : Double,
+  br : Double,
+  bl : Double,
+  pad : Double,
+  w : Double,
+  h : Double,
+) -> (Rect, Rect) {
+  let left = if x0 <= 0.0 { -1.0e18 } else { x0 + pad }
+  let top = if y0 <= 0.0 { -1.0e18 } else { y0 + pad }
+  let right = if x1 >= w { 1.0e18 } else { x1 - pad }
+  let foot = if y1 >= h { 1.0e18 } else { y1 - pad }
+  let across = Rect::{
+    x0: left,
+    y0: dmax(top, y0 + 2.0 * dmax(tl, tr) + pad),
+    x1: right,
+    y1: dmin(foot, y1 - 2.0 * dmax(bl, br) - pad),
+  }
+  let up = Rect::{
+    x0: dmax(left, x0 + 2.0 * dmax(tl, bl) + pad),
+    y0: top,
+    x1: dmin(right, x1 - 2.0 * dmax(tr, br) - pad),
+    y1: foot,
+  }
+  if tl <= 0.0 && tr <= 0.0 && br <= 0.0 && bl <= 0.0 {
+    across.x0 = left
+    across.y0 = top
+    across.x1 = right
+    across.y1 = foot
+    up.clear()
+  }
+  (across, up)
+}
+
+fn perf90_ref_meet(a : (Rect, Rect), b : (Rect, Rect)) -> (Rect, Rect) {
+  let all = [a.0.within(b.0), a.0.within(b.1), a.1.within(b.0), a.1.within(b.1)]
+  // Stable descending sort by area preserving index order 0..3 on ties.
+  for i in 0..<4 {
+    let mut best = i
+    for j in (i + 1)..<4 {
+      if all[j].area() > all[best].area() {
+        best = j
+      }
+    }
+    if best != i {
+      let picked = all[best]
+      let mut k = best
+      while k > i {
+        all[k] = all[k - 1]
+        k = k - 1
+      }
+      all[i] = picked
+    }
+  }
+  (all[0], all[1])
+}
+
+test "perf90: zero-alloc cross_into and meet_into match reference bit-for-bit including ties" {
+  let cases : Array[(Double, Double, Double, Double, Double, Double, Double, Double, Double)] = [
+    (20.0, 30.0, 320.0, 500.0, 0.0, 0.0, 0.0, 0.0, reach_pad),
+    (50.0, 50.0, 250.0, 250.0, 16.0, 16.0, 16.0, 16.0, reach_pad),
+    (0.0, 0.0, 390.0, 844.0, 0.0, 24.0, 38.0, 12.0, reach_pad),
+    (100.0, 100.0, 101.0, 101.0, 20.0, 20.0, 20.0, 20.0, reach_pad),
+    (10.0, 20.0, 380.0, 800.0, 0.0, 0.0, 0.0, 0.0, 0.0),
+  ]
+  let out_a = FixedArray::make(8, 0.0)
+  let out_b = FixedArray::make(8, 0.0)
+  let out_m = FixedArray::make(8, 0.0)
+  for i in 0..<cases.length() {
+    let c0 = cases[i]
+    cross_into(out_a, c0.0, c0.1, c0.2, c0.3, c0.4, c0.5, c0.6, c0.7, c0.8, 390.0, 844.0)
+    let ra = perf90_ref_cross(c0.0, c0.1, c0.2, c0.3, c0.4, c0.5, c0.6, c0.7, c0.8, 390.0, 844.0)
+    d90_eq_f64(out_a[0], ra.0.x0, "cross r0.x0")
+    d90_eq_f64(out_a[1], ra.0.y0, "cross r0.y0")
+    d90_eq_f64(out_a[2], ra.0.x1, "cross r0.x1")
+    d90_eq_f64(out_a[3], ra.0.y1, "cross r0.y1")
+    d90_eq_f64(out_a[4], ra.1.x0, "cross r1.x0")
+    d90_eq_f64(out_a[5], ra.1.y0, "cross r1.y0")
+    d90_eq_f64(out_a[6], ra.1.x1, "cross r1.x1")
+    d90_eq_f64(out_a[7], ra.1.y1, "cross r1.y1")
+    for j in 0..<cases.length() {
+      let c1 = cases[j]
+      cross_into(out_b, c1.0, c1.1, c1.2, c1.3, c1.4, c1.5, c1.6, c1.7, c1.8, 390.0, 844.0)
+      let rb = perf90_ref_cross(c1.0, c1.1, c1.2, c1.3, c1.4, c1.5, c1.6, c1.7, c1.8, 390.0, 844.0)
+      meet_into(out_m, out_a, out_b)
+      let rm = perf90_ref_meet(ra, rb)
+      d90_eq_f64(out_m[0], rm.0.x0, "meet r0.x0")
+      d90_eq_f64(out_m[1], rm.0.y0, "meet r0.y0")
+      d90_eq_f64(out_m[2], rm.0.x1, "meet r0.x1")
+      d90_eq_f64(out_m[3], rm.0.y1, "meet r0.y1")
+      d90_eq_f64(out_m[4], rm.1.x0, "meet r1.x0")
+      d90_eq_f64(out_m[5], rm.1.y0, "meet r1.y0")
+      d90_eq_f64(out_m[6], rm.1.x1, "meet r1.x1")
+      d90_eq_f64(out_m[7], rm.1.y1, "meet r1.y1")
+    }
+  }
+}
+
+test "perf90: zero-alloc occlude with outer rounded clip, glass reset, and nested group reads_under" {
+  let d = Damage::new()
+  let g10 = FixedArray::make(inst_size, 0.0)
+  g10[2] = 100.0
+  g10[3] = 40.0
+  g10[5] = 5.0
+  g10[11] = 1.0
+  g10[18] = 390.0
+  g10[19] = 844.0
+  d.group_set(10, g10, 1)
+
+  let g20 = FixedArray::make(inst_size, 0.0)
+  g20[2] = 100.0
+  g20[3] = 40.0
+  g20[5] = 13.0
+  g20[12] = 10.0
+  g20[14] = 1.0
+  d.group_set(20, g20, 1)
+  d90_check(d.reads_under(20, 0), "nested group 20 must read under via group 10")
+
+  let inst = FixedArray::make(4 * inst_size, 0.0)
+  // Instance 0: rect behind glass 1
+  inst[0] = 60.0
+  inst[1] = 120.0
+  inst[2] = 80.0
+  inst[3] = 40.0
+  inst[5] = 0.0
+  inst[11] = 1.0
+  inst[18] = 390.0
+  inst[19] = 844.0
+  // Instance 1: frosted glass (kind 5)
+  let b1 = inst_size
+  inst[b1 + 0] = 20.0
+  inst[b1 + 1] = 20.0
+  inst[b1 + 2] = 100.0
+  inst[b1 + 3] = 40.0
+  inst[b1 + 5] = 5.0
+  inst[b1 + 11] = 1.0
+  inst[b1 + 18] = 390.0
+  inst[b1 + 19] = 844.0
+  // Instance 2: rect directly beneath cover 3 (hidden)
+  let b2 = 2 * inst_size
+  inst[b2 + 0] = 60.0
+  inst[b2 + 1] = 120.0
+  inst[b2 + 2] = 80.0
+  inst[b2 + 3] = 40.0
+  inst[b2 + 5] = 0.0
+  inst[b2 + 11] = 1.0
+  inst[b2 + 18] = 390.0
+  inst[b2 + 19] = 844.0
+  // Instance 3: large opaque cover with rounded corners + rounded outer clip
+  let b3 = 3 * inst_size
+  inst[b3 + 0] = 0.0
+  inst[b3 + 1] = 0.0
+  inst[b3 + 2] = 390.0
+  inst[b3 + 3] = 600.0
+  inst[b3 + 5] = 0.0
+  inst[b3 + 11] = 1.0
+  inst[b3 + 16] = 0.0
+  inst[b3 + 17] = 0.0
+  inst[b3 + 18] = 390.0
+  inst[b3 + 19] = 600.0
+  inst[b3 + 24] = 16.0
+  inst[b3 + 25] = 16.0
+  inst[b3 + 26] = 16.0
+  inst[b3 + 27] = 16.0
+  inst[b3 + 36] = 16.0
+  inst[b3 + 37] = 16.0
+  inst[b3 + 38] = 16.0
+  inst[b3 + 39] = 16.0
+  inst[b3 + 40] = 0.0
+  inst[b3 + 41] = 0.0
+  inst[b3 + 42] = 390.0
+  inst[b3 + 43] = 600.0
+  inst[b3 + 44] = 12.0
+  inst[b3 + 45] = 12.0
+  inst[b3 + 46] = 12.0
+  inst[b3 + 47] = 12.0
+
+  let (shown, shown_n) = d.occlude(inst, 4, 390.0, 844.0)
+  d90_check(shown_n == 3, "shown_n must be 3")
+  d90_check(!d.hidden[0] && !d.hidden[1] && d.hidden[2] && !d.hidden[3], "hidden flags mismatch")
+  let expected_src = [0, 1, 3]
+  for out_i, src_i in expected_src {
+    for f in 0..<inst_size {
+      d90_eq_f64(shown[out_i * inst_size + f], inst[src_i * inst_size + f], "shown slot mismatch")
+    }
+  }
+  d90_check(d.covers_at(2) > 0, "covers_at(2) must be > 0")
+  d90_check(d.covers_at(0) == 0, "covers_at(0) must be 0 after glass reset")
+  let log_len_1 = d.cover_log.length()
+  d90_check(log_len_1 >= 6, "cover_log must record cover entries")
+
+  // Second call on identical input must remain deterministic (zero scratch bleed).
+  let (shown2, shown_n2) = d.occlude(inst, 4, 390.0, 844.0)
+  d90_check(shown_n2 == 3 && d.cover_log.length() == log_len_1, "second occlude call mismatch")
+  for k in 0..<(3 * inst_size) {
+    d90_eq_f64(shown2[k], shown[k], "second occlude slot mismatch")
+  }
+}
+
+test "perf90: Damage::moved and next reuse scratch rects cleanly across frames" {
+  let d = Damage::new()
+  let f0 = FixedArray::make(inst_size, 0.0)
+  f0[0] = 10.0
+  f0[1] = 20.0
+  f0[2] = 100.0
+  f0[3] = 50.0
+  f0[5] = 0.0
+  f0[11] = 1.0
+  f0[18] = 390.0
+  f0[19] = 844.0
+  let p0 = d.next(f0, 1, 390.0, 844.0, 1.0, 0.0, 0.0, 0.0)
+  d90_check(p0.length() == 1, "initial frame must return whole")
+
+  let f1 = FixedArray::make(inst_size, 0.0)
+  for i in 0..<inst_size { f1[i] = f0[i] }
+  f1[0] = 30.0
+  let p1 = d.next(f1, 1, 390.0, 844.0, 1.0, 0.0, 0.0, 0.0)
+  d90_check(p1.length() == 1, "moved rect must merge into 1 damage part")
+  d90_eq_f64(p1[0].0, 10.0 - reach_pad, "p1 x")
+  d90_eq_f64(p1[0].2, 120.0 + 2.0 * reach_pad, "p1 w")
+
+  // Identical follow-up frame must report 0 dirty parts (no scratch bleed).
+  let p2 = d.next(f1, 1, 390.0, 844.0, 1.0, 0.0, 0.0, 0.0)
+  d90_check(p2.length() == 0, "identical frame must produce 0 dirty parts")
+}

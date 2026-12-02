@@ -40,6 +40,11 @@ fn Rect::none() -> Rect {
   Rect::{ x0: 1.0e18, y0: 1.0e18, x1: -1.0e18, y1: -1.0e18 }
 }
 
+// kept across runs: non-reentrant scratch rects cleared before every use in Damage::moved and Damage::changed
+let dmg_was : Rect = Rect::none()
+let dmg_now : Rect = Rect::none()
+let dmg_win : Rect = Rect::none()
+
 fn Rect::clear(self : Rect) -> Unit {
   self.x0 = 1.0e18
   self.y0 = 1.0e18
@@ -483,7 +488,11 @@ pub fn Damage::moved(
   self.step_far = 0.0
   self.step_ink = 0.0
   self.step_known = track_step && known_arr.length() == 0
-  let window = Rect::{ x0: 0.0, y0: 0.0, x1: w, y1: h }
+  let window = dmg_win
+  window.x0 = 0.0
+  window.y0 = 0.0
+  window.x1 = w
+  window.y1 = h
   let parts : Array[Rect] = []
   let most_area = whole_share * w * h
   for kr in known_arr {
@@ -492,8 +501,10 @@ pub fn Damage::moved(
     p.cut_to(window)
     let _ = add_part(parts, p)
   }
-  let was = Rect::none()
-  let now = Rect::none()
+  let was = dmg_was
+  let now = dmg_now
+  was.clear()
+  now.clear()
   // (the layers of the moved headers' groups where they were)
   let layers_were : Array[Rect] = []
   for i, k in moved {
@@ -1543,7 +1554,11 @@ fn Damage::changed(
   let prev = self.prev
   let n_old = self.n
   self.seen = []
-  let window = Rect::{ x0: 0.0, y0: 0.0, x1: w, y1: h }
+  let window = dmg_win
+  window.x0 = 0.0
+  window.y0 = 0.0
+  window.x1 = w
+  window.y1 = h
   let parts : Array[Rect] = []
   let most_area = whole_share * w * h
   for r in known {
@@ -1589,8 +1604,10 @@ fn Damage::changed(
       -1
     }
   }
-  let was = Rect::none()
-  let now = Rect::none()
+  let was = dmg_was
+  let now = dmg_now
+  was.clear()
+  now.clear()
   let changed = fn(k_old : Int, k : Int, diff : Int) -> Unit {
     if self.telling && self.seen.length() < 400 && k >= 0 {
       self.seen.push(

@@ -87,7 +87,28 @@ struct Notch {
 /// How far down the drawn list is moved at scroll `x`, `past` shown past an end: on the pixels it is drawn on (its
 /// host's grid where it sets the list's rows on it, else the tree's pixels), as Scroll::held_dy draws it.
 fn Scroll::drawn_off(self : Scroll, tree : Tree, at : Int, x : Double, past : Double) -> Double {
-  (self.drawn_by(tree, at))(-x + past)
+  ignore(self)
+  let d = -x + past
+  let n = tree.nodes[at]
+  if tree.rows_grid > 0.0 && n.list_rows {
+    let g = tree.rows_grid
+    let first = tree.first_row(at)
+    guard first >= 0 else { return d }
+    let up = tree.rows_laid_y(n.parent)
+    let ftop = tree.nodes[first].flex.top
+    // (Tree::rows_placed, its sums in its order)
+    let y = n.flex.top + off_y(n)
+    let top0 = up + y + ftop
+    let at_y = y + (top0 * g).round() / g - top0
+    let y1 = y + d
+    let top1 = up + y1 + ftop
+    (y1 + (top1 * g).round() / g - top1) - at_y
+  } else if tree.pixel_grid > 0.0 {
+    let g = tree.pixel_grid
+    (d * g).round() / g
+  } else {
+    d
+  }
 }
 
 ///|
@@ -104,13 +125,14 @@ fn Scroll::drawn_by(self : Scroll, tree : Tree, at : Int) -> (Double) -> Double 
     let up = tree.rows_laid_y(n.parent)
     let ftop = tree.nodes[first].flex.top
     // (Tree::rows_placed, its sums in its order)
-    let placed = fn(y : Double) {
-      let top = up + y + ftop
-      y + (top * g).round() / g - top
-    }
     let y = n.flex.top + off_y(n)
-    let at_y = placed(y)
-    fn(d) { placed(y + d) - at_y }
+    let top0 = up + y + ftop
+    let at_y = y + (top0 * g).round() / g - top0
+    fn(d) {
+      let y1 = y + d
+      let top1 = up + y1 + ftop
+      (y1 + (top1 * g).round() / g - top1) - at_y
+    }
   } else if tree.pixel_grid > 0.0 {
     let g = tree.pixel_grid
     fn(d) { (d * g).round() / g }
