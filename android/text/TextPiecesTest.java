@@ -160,7 +160,7 @@ public final class TextPiecesTest {
         }
     }
 
-    /** 5. Invalidation via scale, faces, invalidate(font), reset(), and clearAll(). */
+    /** 5. Invalidation via scale, faces, invalidate(font), and clearAll(). */
     static void invalidationPaths() {
         TextPieces tp = new TextPieces();
         TextPieces.FontCache f1 = new TextPieces.FontCache();
@@ -198,12 +198,21 @@ public final class TextPiecesTest {
         tp.measurePieces(m, f1, cs, cs.length, adv, 2f, 2, true);
         check(m.calls.size() == 1, "clearAll invalidated unitAdv and forced re-measure");
 
-        // reset() drops tables and invalidates unitAdv for all fonts.
-        m.calls.clear();
-        tp.reset();
-        check(tp.pieceTableFonts.isEmpty() && f1.pieceKeys == null, "reset dropped piece tables");
-        tp.measurePieces(m, f1, cs, cs.length, adv, 2f, 2, true);
-        check(m.calls.size() == 1, "reset invalidated unitAdv and forced re-measure");
+        // drop(font) frees that font's table and its place under the cap, leaving the others'.
+        TextPieces capped = new TextPieces(2);
+        TextPieces.FontCache a = new TextPieces.FontCache();
+        TextPieces.FontCache b = new TextPieces.FontCache();
+        TextPieces.FontCache c = new TextPieces.FontCache();
+        char[] word = "alpha".toCharArray();
+        float[] wadv = new float[word.length];
+        capped.measurePieces(m, a, word, word.length, wadv, 1f, 0, true);
+        capped.measurePieces(m, b, word, word.length, wadv, 1f, 0, true);
+        capped.drop(a);
+        check(a.pieceKeys == null && b.pieceKeys != null && capped.pieceTableFonts.size() == 1, "drop(a) freed a only");
+        capped.measurePieces(m, c, word, word.length, wadv, 1f, 0, true);
+        check(b.pieceKeys != null && c.pieceKeys != null, "drop(a) freed its place: b kept as c took one");
+        capped.drop(a);
+        check(capped.pieceTableFonts.size() == 2, "dropping a dropped font is a no-op");
     }
 
     /** 6. Boundaries: empty string, 1-char, 32-char upper bound, 33+ char direct fallback, and unsafe !units skip. */
@@ -417,6 +426,213 @@ public final class TextPiecesTest {
         }
     }
 
+    /**
+     * A measurer shaped like Minikin's layout cache: each char's advance its own width plus a kern against the char
+     * before it, only where both lie in one piece of one call (never across a space, before a Han ideograph or across
+     * the call's start), and a sticky char after a fallback char in one call takes the fallback font's width (the
+     * hijack {@link TextPieces#measureRunNoSticky} splits to avoid). Deterministic and context-sensitive, so a cache
+     * that reuses an advance measured in another context than the uncached run's shows as a differing bit.
+     */
+    static final class MinikinLikeMeasurer implements TextPieces.Measurer {
+        int calls;
+        float scale = 1f;
+        int faces;
+
+        static float width(char c) {
+            return 3f + (c * 7 % 13) * 0.25f;
+        }
+
+        @Override
+        public void measure(char[] text, int start, int count, float[] outAdv, int outOffset) {
+            calls++;
+            for (int i = start; i < start + count; i++) {
+                char c = text[i];
+                float a = width(c);
+                // (Minikin's own piece rule, written out here, not TextPieces': a space either side, a Han before)
+                char p = i > start ? text[i - 1] : 0;
+                boolean joined = i > start && c != ' ' && c != 0x3000 && !(c >= 0x3400 && c <= 0x9FFF)
+                        && p != ' ' && p != 0x3000;
+                if (joined) a += ((text[i - 1] * 31 + c) % 5) * 0.125f;
+                if (TextPieces.isMinikinSticky(c)) {
+                    int prev = i - 1;
+                    while (prev > start && !TextPieces.isUnitChar(text[prev])
+                            && !TextPieces.mayFallbackBeforeSticky(text[prev])) {
+                        prev--;
+                    }
+                    if (prev >= start && TextPieces.mayFallbackBeforeSticky(text[prev])) a = 100f;
+                }
+                outAdv[outOffset + (i - start)] = (a + faces * 0.5f) * scale;
+            }
+        }
+    }
+
+    private static final String[] FUZZ_ATOMS = {
+        "a", "b", "f", "i", "l", "A", "V", "T", "o", "1", "0", "=", ">", "<", "/", " ", " ", "\n", "\t",
+        ".", ",", "-", ":", ";", "!", "?", " ", "‐", "‑", " ",
+        "中", "文", "漢", "字", "　", "、", "。", "あ", "カ", "가",
+        "！", "é", "é", "中́", "Ω", "Я", "—", "→", "✓",
+        "✅", "😀", "👩‍💻", "❤️", "1⃣", "ا", "א",
+        "‥", "※", "·"
+    };
+
+    /** The uncached reference: the whole text in one sticky-split run, as MBText measured it before any cache. */
+    private static float[] uncached(char[] cs, MinikinLikeMeasurer m) {
+        float[] want = new float[cs.length];
+        TextPieces.measureRunNoSticky(m, cs, 0, cs.length, want);
+        return want;
+    }
+
+    /**
+     * 9. Differential fuzz: over random mixed ASCII / CJK / combining / surrogate / sticky text, measured again and
+     * again through a shared, growing, evicting cache at two scales and two face generations, every advance is
+     * bit-identical to the uncached reference run, and the same text measured twice in a row costs no call.
+     */
+    static void cachedEqualsUncachedFuzz() {
+        java.util.Random rnd = new java.util.Random(0x1A2B3C4DL);
+        TextPieces tp = new TextPieces(3);
+        TextPieces.FontCache[] fonts = new TextPieces.FontCache[5];
+        for (int f = 0; f < fonts.length; f++) fonts[f] = new TextPieces.FontCache();
+        MinikinLikeMeasurer ref = new MinikinLikeMeasurer();
+        MinikinLikeMeasurer m = new MinikinLikeMeasurer();
+        int mismatches = 0, warmCalls = 0, cases = 0, warmable = 0;
+        String recent = "";
+        for (int iter = 0; iter < 12000; iter++) {
+            StringBuilder sb = new StringBuilder();
+            if (iter % 7 == 3 && !recent.isEmpty()) {
+                // (text seen before, a word of it changed: mostly hits with a cold span between)
+                sb.append(recent);
+                int at = rnd.nextInt(sb.length());
+                sb.insert(at, FUZZ_ATOMS[rnd.nextInt(FUZZ_ATOMS.length)]);
+            } else {
+                int atoms = rnd.nextInt(60);
+                for (int k = 0; k < atoms; k++) sb.append(FUZZ_ATOMS[rnd.nextInt(FUZZ_ATOMS.length)]);
+            }
+            String s = sb.toString();
+            recent = s.length() < 200 ? s : "";
+            char[] cs = s.toCharArray();
+            boolean units = TextPieces.unitClusters(cs, cs.length);
+            TextPieces.FontCache font = fonts[rnd.nextInt(fonts.length)];
+            float scale = (iter / 1000) % 2 == 0 ? 1f : 2.625f;
+            int faces = (iter / 3000) % 2;
+            ref.scale = m.scale = scale;
+            ref.faces = m.faces = faces;
+            float[] want = uncached(cs, ref);
+            // (every piece of all-unit text, none past PIECE_MAX_LEN, is stored as it is measured: warm, no call)
+            boolean cacheable = units;
+            for (int i = 0; cacheable && i < cs.length; ) {
+                int end = TextPieces.nextPieceEnd(cs, i, cs.length, units);
+                cacheable = end - i <= TextPieces.PIECE_MAX_LEN;
+                i = end;
+            }
+            if (cacheable) warmable++;
+            boolean differs = false;
+            for (int pass = 0; pass < 2; pass++) {
+                float[] got = new float[cs.length];
+                java.util.Arrays.fill(got, Float.NaN);
+                int before = m.calls;
+                tp.measurePieces(m, font, cs, cs.length, got, scale, faces, units);
+                if (pass == 1 && cacheable) warmCalls += m.calls - before;
+                for (int i = 0; i < cs.length; i++) {
+                    if (Float.floatToRawIntBits(got[i]) != Float.floatToRawIntBits(want[i])) {
+                        if (!differs && mismatches++ < 5) {
+                            System.err.println("  mismatch at " + i + " (U+" + Integer.toHexString(cs[i]) + ") pass "
+                                    + pass + " units=" + units + ": " + got[i] + " != " + want[i] + " in "
+                                    + escape(s));
+                        }
+                        differs = true;
+                        break;
+                    }
+                }
+            }
+            cases++;
+        }
+        check(mismatches == 0, mismatches + " of " + cases + " fuzz texts differ from the uncached run");
+        check(warmable > 300 && warmCalls == 0,
+                "warm pass of " + warmable + " cacheable texts made " + warmCalls + " calls");
+        check(tp.pieceTableFonts.size() <= 3, "piece tables bounded by pieceTablesMost: " + tp.pieceTableFonts.size());
+    }
+
+    private static String escape(String s) {
+        StringBuilder b = new StringBuilder();
+        for (char c : s.toCharArray()) {
+            if (c >= 0x20 && c < 0x7F) b.append(c);
+            else b.append(String.format("\\u%04X", (int) c));
+        }
+        return b.toString();
+    }
+
+    /** 10. A cached run of all-unit text (pure ASCII, CJK, mixed) measured warm takes zero calls. */
+    static void warmUnitTextZeroCalls() {
+        String[] texts = {
+            "if (a != b && c <= d || e >= f) return a -> b => c; // 0.1.12649",
+            "完成任务 下一步 → 延迟 ≤ 16ms 汉字缓存",
+            "Apple 的性能测试 foo 中 bar 字 baz",
+        };
+        for (String t : texts) {
+            TextPieces tp = new TextPieces();
+            TextPieces.FontCache font = new TextPieces.FontCache();
+            MinikinLikeMeasurer m = new MinikinLikeMeasurer();
+            char[] cs = t.toCharArray();
+            boolean units = TextPieces.unitClusters(cs, cs.length);
+            check(units, "all-unit sample: " + escape(t));
+            float[] adv = new float[cs.length];
+            tp.measurePieces(m, font, cs, cs.length, adv, 1f, 0, units);
+            int cold = m.calls;
+            tp.measurePieces(m, font, cs, cs.length, adv, 1f, 0, units);
+            check(cold >= 1 && m.calls == cold, "warm re-measure made " + (m.calls - cold) + " calls: " + escape(t));
+        }
+    }
+
+    /**
+     * 11. UTF-16 boundaries: exhaustively over every UTF-16 unit, a one-unit text scans as mono ASCII exactly for
+     * printable ASCII and '\n', as a unit exactly where {@link TextPieces#isUnitChar}, as a tab exactly for '\t'; and no
+     * piece (any text, units or not) ever ends between a surrogate pair, before a combining mark, ZWJ, a variation
+     * selector or U+20E3.
+     */
+    static void utf16Boundaries() {
+        char[] one = new char[1];
+        int bad = 0;
+        for (int c = 0; c <= 0xFFFF; c++) {
+            one[0] = (char) c;
+            int flags = TextPieces.scanChars(one, 1);
+            boolean mono = (c >= 0x20 && c <= 0x7E) || c == '\n';
+            boolean unit = TextPieces.isUnitChar((char) c);
+            if (((flags & TextPieces.SCAN_MONO_ASCII) != 0) != mono) bad++;
+            if (((flags & TextPieces.SCAN_UNITS) != 0) != unit) bad++;
+            if (((flags & TextPieces.SCAN_TAB) != 0) != (c == '\t')) bad++;
+            if (mono && !unit) bad++;
+        }
+        check(bad == 0, bad + " single-unit scan flags disagree with their definitions");
+        check(TextPieces.scanChars(new char[0], 0) == (TextPieces.SCAN_UNITS | TextPieces.SCAN_MONO_ASCII),
+                "empty text scans as units and mono ASCII");
+
+        java.util.Random rnd = new java.util.Random(7);
+        String[] glue = {"\uDE00", "́", "‍", "️", "⃣", "〪", "゙"};
+        int splits = 0;
+        for (int iter = 0; iter < 4000; iter++) {
+            StringBuilder sb = new StringBuilder();
+            int atoms = 1 + rnd.nextInt(30);
+            for (int k = 0; k < atoms; k++) sb.append(FUZZ_ATOMS[rnd.nextInt(FUZZ_ATOMS.length)]);
+            char[] cs = sb.toString().toCharArray();
+            boolean units = TextPieces.unitClusters(cs, cs.length);
+            int i = 0;
+            while (i < cs.length) {
+                int end = TextPieces.nextPieceEnd(cs, i, cs.length, units);
+                if (end <= i) {
+                    splits++;
+                    break;
+                }
+                if (end < cs.length) {
+                    char after = cs[end];
+                    if (Character.isLowSurrogate(after) && Character.isHighSurrogate(cs[end - 1])) splits++;
+                    for (String g : glue) if (g.charAt(0) == after && !Character.isLowSurrogate(after)) splits++;
+                }
+                i = end;
+            }
+        }
+        check(splits == 0, splits + " piece ends split a surrogate pair or a joining mark");
+    }
+
     public static void main(String[] args) {
         pieceBoundaries();
         cacheHitsAndValuePoisoning();
@@ -426,6 +642,9 @@ public final class TextPiecesTest {
         lengthAndUnsafeBoundaries();
         monoAsciiScanAndProbe();
         stickyPunctAfterFallback();
+        cachedEqualsUncachedFuzz();
+        warmUnitTextZeroCalls();
+        utf16Boundaries();
         if (failed > 0) {
             System.err.println("TextPiecesTest: " + failed + " failed");
             System.exit(1);

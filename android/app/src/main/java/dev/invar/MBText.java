@@ -61,10 +61,12 @@ final class MBText {
         final Rect rect = new Rect();
         final float scale;
         final int faces;
+        final int slotGen;
 
-        GlyphBounds(Entry e, float scale, int faces, Paint p) {
+        GlyphBounds(Entry e, float scale, int faces, int slotGen, Paint p) {
             this.scale = scale;
             this.faces = faces;
+            this.slotGen = slotGen;
             p.getTextBounds(e.text, 0, e.text.length(), rect);
         }
     }
@@ -149,12 +151,18 @@ final class MBText {
     /**
      * A font's clusters and their keys: by the cluster, and a cluster of one UTF-16 unit (a letter, a Han ideograph, a
      * mark of the full width: nearly every one) by that unit too, a page of 256 at a time (-1: none yet), its key found
-     * with no string made and none hashed. Also caches exact Minikin layout-piece advances via {@link TextPieces}.
+     * with no string made and none hashed. Also caches exact Minikin layout-piece advances via {@link TextPieces}. Made
+     * anew as the generation of the face slot its style names moves on ({@code slotGen}: a face tried out changed).
      */
     static final class Clusters {
+        final int slotGen;
         final HashMap<String, Integer> map = new HashMap<>();
         final int[][] units = new int[256][];
         final TextPieces.FontCache pieces = new TextPieces.FontCache();
+
+        Clusters(int slotGen) {
+            this.slotGen = slotGen;
+        }
     }
 
     static final class PaintMeasurer implements TextPieces.Measurer {
@@ -265,7 +273,12 @@ final class MBText {
     static final ArrayList<Entry> fgPending = new ArrayList<>();
     static boolean aheadPaintActive;
 
-    /** What was drawn before is gone (a new surface, its atlas empty; the faces or the scale changed): drawn again as it is asked for. */
+    /**
+     * What was drawn before is gone (a new surface, its atlas empty; the faces or the scale changed): drawn again as it
+     * is asked for. What was measured is kept (the piece advances: a font's own, at its scale and in the faces of then,
+     * forgotten as either moves on, never by a new GL context), so the words laid out again as the app comes back cost
+     * no getTextRunAdvances call.
+     */
     static void reset() {
         generation++;
         fgPending.clear();
@@ -273,7 +286,6 @@ final class MBText {
             aheadPaintActive = false;
             ahead.flushPending(null, 0f, 0, 0);
         }
-        textPieces.reset();
         dropHeld();
         dropPlaced();
         // (the new context's atlases one page each, said before anything is put for it)
@@ -291,22 +303,29 @@ final class MBText {
     }
 
     /** The faces given (faceAdd, style.mbt): each a list of font files (a File, or a direct ByteBuffer of one) and the weight each is for (0: variable). */
-    static final int FACES = 16;
+    static final int FACES = TextFaces.FACES;
+    static final int FACE_TRY = TextFaces.FACE_TRY;
     @SuppressWarnings("unchecked")
     static final ArrayList<Object>[] faceFiles = new ArrayList[FACES];
     @SuppressWarnings("unchecked")
     static final ArrayList<Integer>[] faceWeights = new ArrayList[FACES];
     /** The faces set with their ligatures off (faceSetLigatures: a code face's, its letters as typed). */
     static final boolean[] faceNoLig = new boolean[FACES];
+    /**
+     * Each face slot's generation: moves on as a face tried out ({@link #FACE_TRY} to 31) changes, what was measured
+     * and drawn in it alone forgotten (clusters, draw, the threads ahead); the app's thread's.
+     */
+    static final int[] faceGen = new int[FACES];
+    private static final TextFaces.Given GIVEN = MBText::given;
 
-    /** The face a style is set in: the one it names; else code's, what people wrote's, the app's words' (not the serif face's); 0 none. */
+    /** The face a style is set in (TextFaces.faceId): the one it names; else code's; the serif's the system's; what people wrote's; the app's words'; 0 none. */
     static int faceId(int style) {
-        int f = (style >> 8) & 15;
-        if (f > 0) return given(f) ? f : 0;
-        if ((style & 2) != 0) return given(3) ? 3 : 0;
-        if ((style & 16) != 0 && given(2)) return 2;
-        if ((style & 4) != 0) return 0;
-        return given(1) ? 1 : 0;
+        return TextFaces.faceId(style, GIVEN);
+    }
+
+    /** The generation of the face slot a style names (0: none named, faceGen[0] never moves). */
+    static int slotGen(int style) {
+        return faceGen[TextFaces.slotOf(style)];
     }
 
     static boolean given(int f) {
@@ -348,11 +367,12 @@ final class MBText {
     }
 
     /**
-     * The style bits a typeface is chosen by (faceId, face, the slant): the face named (0xF00), code's (2), the serif
-     * one (4), what people wrote (16), italic (1). Not letter spacing (8), tabular digits (32) or narrow marks (64),
-     * which are the paint's font features, nor the size, the paint's too: fonts of every size and feature share one.
+     * The style bits a typeface is chosen by (faceId, face, the slant): the face named (0x1F00), code's (2), the serif
+     * one (4), what people wrote (16), italic (1). Not letter spacing (8), tabular digits (32), narrow marks (64) or
+     * diagonal fractions (128), which are the paint's font features, nor the size, the paint's too: fonts of every size
+     * and feature share one.
      */
-    static final int TYPEFACE_STYLE = 0xF17;
+    static final int TYPEFACE_STYLE = TextFaces.TYPEFACE_STYLE;
 
     /** A typeface's key: the faces' generation, the style bits it is chosen by and its weight. */
     static long typefaceKey(int facesGen, int style, int weight) {
@@ -388,7 +408,7 @@ final class MBText {
     }
 
     static synchronized boolean take(int f, Object src, int weight) {
-        if (f <= 0 || f >= FACES) return false;
+        if (!TextFaces.isSlot(f)) return false;
         // one Android can read as a font, or none taken
         try {
             font(src, weight == 0 ? 400 : weight, weight, false);
@@ -401,7 +421,7 @@ final class MBText {
         }
         faceFiles[f].add(src);
         faceWeights[f].add(weight);
-        facesChanged();
+        faceChanged(f);
         return true;
     }
 
@@ -417,39 +437,51 @@ final class MBText {
     }
 
     static synchronized void faceClear(int f) {
-        if (f <= 0 || f >= FACES) return;
+        if (!TextFaces.isSlot(f)) return;
         faceNoLig[f] = false;
         if (!given(f)) return;
         faceFiles[f].clear();
         faceWeights[f].clear();
-        facesChanged();
+        faceChanged(f);
     }
 
     /** Face `f`'s ligatures on or off (@hostapi.face_set_ligatures): what was measured and drawn in it forgotten. */
     static synchronized void faceSetLigatures(int f, boolean on) {
-        if (f <= 0 || f >= FACES) return;
+        if (!TextFaces.isSlot(f)) return;
         boolean noLig = !on;
         if (faceNoLig[f] == noLig) return;
         faceNoLig[f] = noLig;
-        facesChanged();
+        faceChanged(f);
     }
 
     /**
-     * What was measured and drawn before a face changed: forgotten (MoonBit drops its glyphs as the generation moves on).
+     * What was measured and drawn before face {@code f} changed: forgotten. A face tried out ({@link #FACE_TRY} to 31):
+     * only what is in it (its slot's generation moves on: its clusters, their keys and piece advances made anew, its
+     * glyphs drawn again, what is asked ahead of it dropped), every other face's glyphs, keys and atlas kept, so trying
+     * a face never lays out and draws every word again. Any other: everything (the faces' generation moves on; the UI
+     * layer drops its glyphs as the generation moves on).
      * Lock order: {@code MBText.class -> ahead.lock}. Never call {@link #typeface} or {@link #paintIn} while holding
      * {@code ahead.lock}.
      */
-    static void facesChanged() {
+    static void faceChanged(int f) {
         paints.clear();
         lastPaint = null;
         typefaces.clear();
         lastClusters = null;
+        if (TextFaces.isTry(f)) {
+            faceGen[f]++;
+            return;
+        }
         faces++;
         fgPending.clear();
         aheadPaintActive = false;
         ahead.forget(entries);
         reset();
         keysStale = true;
+    }
+
+    static void facesChanged() {
+        faceChanged(0);
     }
 
     static Paint paint(float size, int weight, int style) {
@@ -768,12 +800,15 @@ final class MBText {
 
     /** A font's clusters and their keys. */
     static Clusters clusters(float size, int weight, int style) {
+        int gen = slotGen(style);
         long k = fontKey(size, weight, style);
         Clusters m = lastClusters;
-        if (m != null && lastClustersKey == k) return m;
+        if (m != null && lastClustersKey == k && m.slotGen == gen) return m;
         m = keys.get(k);
-        if (m == null) {
-            m = new Clusters();
+        if (m == null || m.slotGen != gen) {
+            // (a face tried out changed since: the old clusters' piece table let go now, not when evicted)
+            if (m != null) textPieces.drop(m.pieces);
+            m = new Clusters(gen);
             keys.put(k, m);
         }
         lastClustersKey = k;
@@ -841,16 +876,18 @@ final class MBText {
         if (key < 0 || key >= entries.size()) return;
         Entry e = entries.get(key);
         float sc = density();
-        Drawn d = ahead.takeDrawn(e, sub, sc, faces);
+        int sg = slotGen(e.style);
+        Drawn d = ahead.takeDrawn(e, sub, sc, faces, sg);
         if (d == null) {
             aheadPaintActive = true;
-            d = draw(e, sc, subDx(sub), paint(e.size * sc, e.weight, e.style), faces, mine);
+            d = draw(e, sc, subDx(sub), paint(e.size * sc, e.weight, e.style), faces, sg, mine);
         }
-        if (e.queuedScale != sc || e.queuedFaces != faces || e.queuedGen != generation) {
+        if (e.queuedScale != sc || e.queuedFaces != faces || e.queuedGen != generation || e.queuedSlotGen != sg) {
             e.subsQueued = 0;
             e.queuedScale = sc;
             e.queuedFaces = faces;
             e.queuedGen = generation;
+            e.queuedSlotGen = sg;
         }
         int bit = 1 << sub;
         boolean moved = e.subsQueued != 0 && (e.subsQueued & bit) == 0;
@@ -914,13 +951,13 @@ final class MBText {
      * moved right by `subDx` pixels (its phase) and the bitmap's edges on whole pixels round it so moved, a pixel of
      * room on both sides: on any thread, with that thread's scratch.
      */
-    static Drawn draw(Entry e, float sc, float subDx, Paint p, int faces, Scratch scratch) {
+    static Drawn draw(Entry e, float sc, float subDx, Paint p, int faces, int slotGen, Scratch scratch) {
         Drawn d = new Drawn();
         d.scale = sc;
         d.faces = faces;
         GlyphBounds bounds = e.bounds;
-        if (bounds == null || bounds.scale != sc || bounds.faces != faces) {
-            bounds = new GlyphBounds(e, sc, faces, p);
+        if (bounds == null || bounds.scale != sc || bounds.faces != faces || bounds.slotGen != slotGen) {
+            bounds = new GlyphBounds(e, sc, faces, slotGen, p);
             e.bounds = bounds;
         }
         Rect b = bounds.rect;
@@ -1192,7 +1229,8 @@ final class MBText {
 
     /** The most glyphs asked for or drawn ahead and not placed yet (the oldest drawn let go past it). */
     static final int AHEAD_MOST = GlyphsAhead.AHEAD_MOST;
-    static final GlyphsAhead<Entry, Drawn> ahead = new GlyphsAhead<>(Drawn::release, AHEAD_MOST);
+    // (a glyph asked ahead in a face tried out that changed since: dropped, its slot's generation moved on)
+    static final GlyphsAhead<Entry, Drawn> ahead = new GlyphsAhead<>(Drawn::release, AHEAD_MOST, e -> slotGen(e.style));
     // the threads ahead (the app's thread's), started as the first glyph is asked
     static Thread[] aheadThreads;
 
@@ -1243,6 +1281,8 @@ final class MBText {
         android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_DEFAULT);
         HashMap<Long, Paint> paints = new HashMap<>();
         int paintsFaces = -1;
+        // (the generation of each face slot the paints were made in: a face tried out changed, its paints made anew)
+        int[] paintsSlotGen = new int[FACES];
         Scratch scratch = new Scratch();
         while (true) {
             GlyphsAhead.Claim<Entry> c;
@@ -1259,11 +1299,18 @@ final class MBText {
             int s = Integer.numberOfTrailingZeros(c.bit);
             Drawn d = null;
             try {
+                int slot = TextFaces.slotOf(e.style);
                 if (c.faces != paintsFaces) {
                     paints.clear();
+                    Arrays.fill(paintsSlotGen, -1);
                     paintsFaces = c.faces;
+                    paintsSlotGen[slot] = c.slotGen;
+                } else if (c.slotGen != paintsSlotGen[slot]) {
+                    paints.clear();
+                    paintsSlotGen[slot] = c.slotGen;
                 }
-                d = draw(e, c.scale, subDx(s), paintIn(paints, e.size * c.scale, e.weight, e.style), c.faces, scratch);
+                d = draw(e, c.scale, subDx(s), paintIn(paints, e.size * c.scale, e.weight, e.style), c.faces, c.slotGen,
+                        scratch);
             } catch (Throwable x) {
                 // (out of memory for its picture, as much as anything: let be, drawn on the app's thread when it is asked
                 // for; never left drawing for that thread to wait on)
