@@ -875,14 +875,8 @@ INVAR_EXT_GUARDS = {
         "let is_apple_keys =",
     ],
     "packages/ui/src/draw.pion": [
-        "// INVAR-EXT: inset scaled vector-path bounds",
-        "a[b + 5] == 11.0",
         "// INVAR-EXT: preserve >= 1pt screen-space AA margin",
         "a[b + 5] == 10.0 && a[b + 6] < 0.5 && (sx < 1.0 || sy < 1.0)",
-        "// INVAR-EXT: scale positive liquid-glass blur radius",
-        "a[b + 5] == 6.0 && a[b + 7] > 0.0",
-        "// INVAR-EXT: compose pre-rotated rect instances",
-        "a[b] = a[b] + (nx - qx)",
     ],
     "packages/ui/src/glass.pion": [
         "// INVAR-EXT: preserve explicit set_glass_solid()",

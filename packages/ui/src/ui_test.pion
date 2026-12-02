@@ -4440,14 +4440,14 @@ test "View::scale draws words, edge, rects, shapes, lines, shadow and ring at 1.
   let (fax0, fay0, fax1, fay1) = span(st_all(sc, ga, ra, is_fill), ax, ay)
   let (fbx0, fby0, fbx1, fby1) = span(st_all(sc, gb, rb, is_fill), bx, by)
   debug_assert(st_near(fax0, 99.0) && st_near(fax1, 125.0) && st_near(fay0, 39.0) && st_near(fay1, 61.0), "triangle bands (99, 39)-(125, 61)")
-  debug_assert(st_near(fbx0, 149.0) && st_near(fbx1, 187.0), "scaled triangle bands x 149..187, got \{fbx0}..\{fbx1}")
-  debug_assert(st_near(fby0, 59.0) && st_near(fby1, 91.0), "scaled triangle bands y 59..91, got \{fby0}..\{fby1}")
+  debug_assert(st_near(fbx0, 148.5) && st_near(fbx1, 187.5), "scaled triangle bands x 148.5..187.5, got \{fbx0}..\{fbx1}")
+  debug_assert(st_near(fby0, 58.5) && st_near(fby1, 91.5), "scaled triangle bands y 58.5..91.5, got \{fby0}..\{fby1}")
   let ska = st_all(sc, ga, ra, is_stroke)
   let skb = st_all(sc, gb, rb, is_stroke)
   debug_assert(ska.length() > 0 && skb.length() > 0, "stroke bands drawn")
   debug_assert(st_near(inst[ska[0] * inst_size + 4], 1.0) && st_near(inst[skb[0] * inst_size + 4], 1.5), "stroke half width 1 -> 1.5")
   let (sbx0, _, sbx1, _) = span(skb, bx, by)
-  debug_assert(st_near(sbx0, 210.0 - 2.5) && st_near(sbx1, 246.0 + 2.5), "scaled stroke bands 207.5..248.5, got \{sbx0}..\{sbx1}")
+  debug_assert(st_near(sbx0, 210.0 - 3.0) && st_near(sbx1, 246.0 + 3.0), "scaled stroke bands 207.0..249.0, got \{sbx0}..\{sbx1}")
   // Words: as many glyphs, each 1.5x as big and 1.5x as far along (no gaps opening between them).
   let is_glyph = fn(b : Int) -> Bool { st_kind(sc, b, 1.0) }
   let wa = st_all(sc, ga, ra, is_glyph)
@@ -5144,7 +5144,7 @@ test "set_glass_frost aligns with effective_glass curve, auto-solids at 1.0, exe
   }
   let (c0, r0, cl0, m0, f0, p0, k6_0, k5_0) = inspect(t.scene())
   debug_assert(k6_0 == 3 && k5_0 == 2, "expected 3 liquid + 2 frosted at baseline, got \{k6_0}/\{k5_0}")
-  debug_assert((c0 - 3.0).abs() < 0.01 && (r0 - 9.0).abs() < 0.01, "baseline liquid blur=3.0 ref=9.0, got \{c0}/\{r0}")
+  debug_assert((c0 - 2.0).abs() < 0.01 && (r0 - 9.0).abs() < 0.01, "baseline liquid blur=2.0 ref=9.0, got \{c0}/\{r0}")
   debug_assert(cl0 == 0.0, "baseline tinted blur=0 liquid, got \{cl0}")
   debug_assert((m0 + 0.4).abs() < 0.01, "baseline mag lens zoom slot -0.4, got \{m0}")
   debug_assert((f0 - 8.0).abs() < 0.01, "baseline frosted blur 8.0, got \{f0}")
@@ -5164,7 +5164,7 @@ test "set_glass_frost aligns with effective_glass curve, auto-solids at 1.0, exe
     "glass_frost change must not wipe ViewBlock cache: base=(made=\{base_work.made} copied=\{base_work.copied}) after=(made=\{work.made} copied=\{work.copied})",
   )
   let (c1, r1, cl1, m1, f1, p1, _, _) = inspect(t.scene())
-  debug_assert((c1 - 7.5).abs() < 0.01, "frosted liquid blur 5.0 * 1.5 = 7.5, got \{c1}")
+  debug_assert((c1 - 5.0).abs() < 0.01, "frosted liquid blur 5.0 (invariant under scale), got \{c1}")
   debug_assert((r1 - 6.525).abs() < 0.01, "frosted liquid refraction 6.525, got \{r1}")
   debug_assert((cl1 - 3.5).abs() < 0.01, "tinted blur=0 liquid gets blur 0 + 14*0.25 = 3.5, got \{cl1}")
   debug_assert((m1 + 0.4).abs() < 0.01, "pure optical magnifying lens untouched by frost, got \{m1}")

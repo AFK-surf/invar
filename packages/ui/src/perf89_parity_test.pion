@@ -5,7 +5,7 @@
 //   and `list_pictures_gathered` empty sentinel fast path.
 // - Lazy `Riding.(spots, kept)` sentinels keep shared empty arrays unmutated and ignore empty `ride_push_kept`.
 // - Zero-alloc `clamp_inst_clip_at`, `transform_insts_clip`, and `turn_insts_clip` match tuple counterparts bit-for-bit,
-//   including INVAR-EXT kind 0/6/10/11 paths and `det.abs() < 1e-12` rotation cancellation.
+//   including kind 0/5/6/10/11 paths (with shrunk kind 10 AA margin) and `det.abs() < 1e-12` rotation cancellation.
 
 fn u89_check(cond : Bool, msg : String) -> Unit {
   if !cond {
@@ -245,7 +245,7 @@ test "perf89: zero-alloc clamp_inst_clip_at, transform_insts_clip, and turn_inst
     }
     c.ninst = 4
     let a = c.inst
-    // Instance 0: rect (kind 0) with inner clip, fade, and prior rotation (exercises INVAR-EXT kind 0 turn_insts branch!).
+    // Instance 0: rect (kind 0) with inner clip, fade, and prior rotation.
     a[0] = 30.0
     a[1] = 40.0
     a[2] = 100.0
@@ -286,7 +286,7 @@ test "perf89: zero-alloc clamp_inst_clip_at, transform_insts_clip, and turn_inst
     a[b1 + 32] = 0.2
     a[b1 + 33] = 60.0
     a[b1 + 34] = 70.0
-    // Instance 2: liquid glass (kind 6) with positive blur (INVAR-EXT kind 6 blur scale).
+    // Instance 2: liquid glass (kind 6) with positive blur (blur stays invariant under transform scale).
     let b2 = 2 * inst_size
     a[b2 + 0] = 20.0
     a[b2 + 1] = 30.0
