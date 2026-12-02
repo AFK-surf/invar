@@ -332,6 +332,91 @@ public final class TextPiecesTest {
                 "inconsistent newline advance rejected with monoAsciiState == 2");
     }
 
+    /**
+     * 8. Minikin sticky punctuation after fallback scripts (e.g. "着打球.md" in monospace):
+     * breaks measurement runs & cached pieces before sticky punctuation after CJK/fallback chars (including
+     * intervening combining marks and non-unit sticky spaces/hyphens), while preserving Latin/Greek/Cyrillic
+     * kerning, multi-char ASCII operators, and emoji ZWJ sequences.
+     */
+    static void stickyPunctAfterFallback() {
+        // Simulated Minikin measurer: returns 24f for primary monospace ASCII/sticky chars, 40f for fallback chars,
+        // and simulates Minikin's sticky-font bug by returning 12f whenever a sticky char is measured in the same
+        // run immediately following a fallback char (or combining mark after a fallback char).
+        TextPieces.Measurer stickySim = (text, start, count, outAdv, outOffset) -> {
+            boolean inFallback = false;
+            for (int i = 0; i < count; i++) {
+                char c = text[start + i];
+                if (TextPieces.mayFallbackBeforeSticky(c)) {
+                    inFallback = true;
+                    outAdv[outOffset + i] = 40f;
+                } else if (TextPieces.isMinikinSticky(c) && inFallback) {
+                    outAdv[outOffset + i] = 12f; // buggy proportional fallback advance if not split!
+                } else if (!TextPieces.isUnitChar(c) && !TextPieces.isMinikinSticky(c)) {
+                    outAdv[outOffset + i] = 0f; // combining mark preserves inFallback state
+                } else {
+                    inFallback = false;
+                    outAdv[outOffset + i] = 24f;
+                }
+            }
+        };
+
+        String[] cases = {
+            "着打球.md", "球,md", "球-md", "球!md", "球:md", "球;md", "球?md",
+            "球...a", "球->a", "球!=a", "球::a",
+            "あ.md", "ア.md", "한.md", "。!m", "，.m", "中\u0301.md",
+            "球\u00A0m", "球\u2010m", "球\u2011m", "球\u202Fm", "※.md", "℃.md", "مرحبا.العربية", "ع.md"
+        };
+        for (String s : cases) {
+            char[] cs = s.toCharArray();
+            boolean units = TextPieces.unitClusters(cs, cs.length);
+            TextPieces tp = new TextPieces();
+            TextPieces.FontCache font = new TextPieces.FontCache();
+            float[] cold = new float[cs.length];
+            tp.measurePieces(stickySim, font, cs, cs.length, cold, 2.5f, 1, units);
+
+            boolean found = false;
+            for (int i = 1; i < cs.length; i++) {
+                if (!TextPieces.isStickyBreakAt(cs, 0, i)) continue;
+                found = true;
+                check(Float.floatToRawIntBits(cold[i]) == Float.floatToRawIntBits(24f),
+                        "cold sticky char '" + cs[i] + "' in \"" + s + "\" got=" + cold[i] + " want=24.0");
+                // Warm piece cache must produce bit-identical advances.
+                float[] warm = new float[cs.length];
+                tp.measurePieces(stickySim, font, cs, cs.length, warm, 2.5f, 1, units);
+                check(Float.floatToRawIntBits(warm[i]) == Float.floatToRawIntBits(24f),
+                        "warm sticky char '" + cs[i] + "' in \"" + s + "\" got=" + warm[i] + " want=24.0");
+                // Direct Bidi run path (measureRunNoSticky) must also split and match bit-for-bit.
+                float[] runAdv = new float[cs.length];
+                TextPieces.measureRunNoSticky(stickySim, cs, 0, cs.length, runAdv);
+                check(Float.floatToRawIntBits(runAdv[i]) == Float.floatToRawIntBits(24f),
+                        "measureRunNoSticky char '" + cs[i] + "' in \"" + s + "\" got=" + runAdv[i] + " want=24.0");
+                break;
+            }
+            check(found, "expected sticky break in \"" + s + "\"");
+        }
+
+        // Verify exact piece split of "着打球.md" -> ["着", "打", "球", ".md"]
+        check(splitPieces("着打球.md").equals(List.of("着", "打", "球", ".md")),
+                "着打球.md pieces: " + splitPieces("着打球.md"));
+        // Combining mark after fallback still breaks before '.' -> ["中\u0301", ".md"]
+        check(splitPieces("中\u0301.md").equals(List.of("中\u0301", ".md")),
+                "combining+sticky pieces: " + splitPieces("中\u0301.md"));
+
+        // Latin / Greek / Cyrillic / General-Punctuation kerning & operators must NOT split.
+        String[] noSplit = {
+            "T.V.", "Ä?é.", "Ω.α", "Я,a", "a->b", "a!=b", "a::b", "a...b", "—.", "“.”",
+            "\uD83D\uDC69\u200D\u2695\uFE0F" // emoji ZWJ with U+2695 must stay intact
+        };
+        for (String s : noSplit) {
+            char[] cs = s.toCharArray();
+            for (int i = 1; i < cs.length; i++) {
+                check(!TextPieces.isStickyBreakAt(cs, 0, i),
+                        "unexpected sticky break at " + i + " in \"" + s + "\"");
+            }
+            check(splitPieces(s).size() == 1, "expected single unsplit piece for \"" + s + "\": " + splitPieces(s));
+        }
+    }
+
     public static void main(String[] args) {
         pieceBoundaries();
         cacheHitsAndValuePoisoning();
@@ -340,6 +425,7 @@ public final class TextPiecesTest {
         invalidationPaths();
         lengthAndUnsafeBoundaries();
         monoAsciiScanAndProbe();
+        stickyPunctAfterFallback();
         if (failed > 0) {
             System.err.println("TextPiecesTest: " + failed + " failed");
             System.exit(1);
