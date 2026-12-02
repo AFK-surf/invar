@@ -1813,7 +1813,10 @@ test "film_picture_and_film_preserve_native_words_spaced_rows_on_pixels_and_inse
       seen_autospace_off.v = hostapi::words_spaced()
       h.env = prev_env
       let _ = root.box(fn(b : view::View) -> Unit {
-        let _ = b.width(view::Live::Is(Some(40.0))).height(view::Live::Is(Some(40.0)))
+        let _ = b
+          .width(view::Live::Is(Some(40.0)))
+          .height(view::Live::Is(Some(40.0)))
+          .ground(view::Live::Is(ui::rgba(60, 120, 220, 255)))
       })
     },
     path=p2,
@@ -1841,7 +1844,10 @@ test "film_picture_and_film_preserve_native_words_spaced_rows_on_pixels_and_inse
       film_rows_px.v = hostapi::rows_on_pixels()
       film_inset.v = hostapi::window_inset()
       let _ = root.box(fn(b : view::View) -> Unit {
-        let _ = b.width(view::Live::Is(Some(40.0))).height(view::Live::Is(Some(40.0)))
+        let _ = b
+          .width(view::Live::Is(Some(40.0)))
+          .height(view::Live::Is(Some(40.0)))
+          .ground(view::Live::Is(ui::rgba(60, 120, 220, 255)))
       })
     },
     script="wait 50",
