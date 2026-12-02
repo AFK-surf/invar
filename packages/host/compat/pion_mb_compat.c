@@ -5,6 +5,7 @@
 #define _POSIX_C_SOURCE 200809L
 #endif
 #include "moonbit.h"
+#include "app_calls_api.h"
 #ifdef __APPLE__
 #include <CoreFoundation/CoreFoundation.h>
 #elif defined(__linux__) && !defined(__ANDROID__)
@@ -273,6 +274,16 @@ extern int32_t mb_host_window_open(moonbit_string_t what);
 extern int32_t mb_host_window_front(moonbit_string_t what);
 extern int32_t mb_host_windows(int32_t op, int32_t wid, moonbit_string_t what);
 extern void mb_host_menu_setup(moonbit_string_t json);
+extern int invar_host_app_said_utf8(
+    const char *name,
+    size_t name_len,
+    invar_utf8_sink_fn reply,
+    void *reply_ctx);
+extern int invar_host_app_tell_utf8(
+    const char *name,
+    size_t name_len,
+    const char *arg,
+    size_t arg_len);
 extern moonbit_string_t mb_host_app_said(moonbit_string_t name);
 extern void mb_host_app_tell(moonbit_string_t name, moonbit_string_t arg);
 extern void mb_host_set_site_name(moonbit_string_t name);
@@ -333,8 +344,8 @@ extern moonbit_string_t mb_host_view_text(int32_t id, int32_t what);
 extern moonbit_bytes_t mb_host_view_still(int32_t id);
 extern int32_t mb_host_save_file(moonbit_string_t name, moonbit_bytes_t data);
 
-extern moonbit_string_t mb_host_post_next(void);
-extern moonbit_string_t mb_host_post_json(void);
+extern char *invar_host_post_next_utf8(void);
+extern char *invar_host_post_json_utf8(void);
 extern moonbit_bytes_t mb_host_post_bytes(void);
 
 extern int32_t mb_host_hotkey_set(moonbit_string_t id, moonbit_string_t accel);
@@ -782,7 +793,34 @@ void pion_host_menu_setup(const char *json, int64_t len) {
   moonbit_decref(ms);
 }
 
+static void pion_utf8_sink_copy(void *ctx, const char *utf8, size_t len) {
+  char **slot = (char **)ctx;
+  if (!slot) return;
+  free(*slot);
+  *slot = NULL;
+  if (!utf8 || len == 0) {
+    char *empty = (char *)malloc(1);
+    if (empty) empty[0] = '\0';
+    *slot = empty;
+    return;
+  }
+  char *buf = (char *)malloc(len + 1);
+  if (!buf) return;
+  memcpy(buf, utf8, len);
+  buf[len] = '\0';
+  *slot = buf;
+}
+
 void *pion_host_app_said(const char *name, int64_t len) {
+  char *utf8_out = NULL;
+  size_t n = (name && len > 0) ? (size_t)len : 0;
+  if (invar_host_app_said_utf8(name ? name : "", n, pion_utf8_sink_copy, &utf8_out)) {
+    if (!utf8_out) {
+      utf8_out = (char *)malloc(1);
+      if (utf8_out) utf8_out[0] = '\0';
+    }
+    return (void *)utf8_out;
+  }
   moonbit_string_t ms = pion_mb_str_from_utf8(name, len);
   moonbit_string_t r = mb_host_app_said(ms);
   moonbit_decref(ms);
@@ -790,6 +828,11 @@ void *pion_host_app_said(const char *name, int64_t len) {
 }
 
 void pion_host_app_tell(const char *name, int64_t name_len, const char *arg, int64_t arg_len) {
+  size_t nn = (name && name_len > 0) ? (size_t)name_len : 0;
+  size_t an = (arg && arg_len > 0) ? (size_t)arg_len : 0;
+  if (invar_host_app_tell_utf8(name ? name : "", nn, arg ? arg : "", an)) {
+    return;
+  }
   moonbit_string_t mn = pion_mb_str_from_utf8(name, name_len);
   moonbit_string_t ma = pion_mb_str_from_utf8(arg, arg_len);
   mb_host_app_tell(mn, ma);
@@ -1096,11 +1139,11 @@ int32_t pion_host_save_file(const char *name, int64_t name_len, const uint8_t *d
 }
 
 void *pion_host_post_next(void) {
-  return mb_str_to_pion(mb_host_post_next());
+  return (void *)invar_host_post_next_utf8();
 }
 
 void *pion_host_post_json(void) {
-  return mb_str_to_pion(mb_host_post_json());
+  return (void *)invar_host_post_json_utf8();
 }
 
 void *pion_host_post_bytes(void) {

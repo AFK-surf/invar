@@ -154,6 +154,113 @@ static moonbit_string_t post_string(const char *p, size_t len) {
   return out;
 }
 
+// UTF-8 copied directly to a NUL-terminated heap buffer, replacing invalid UTF-8 sequences with U+FFFD
+// (matching `post_string` semantics without round-tripping through UTF-16).
+static char *post_utf8_sanitized(const char *p, size_t len) {
+  const uint8_t *b = (const uint8_t *)p;
+  if (!b) len = 0;
+  int valid = 1;
+  for (size_t i = 0; i < len;) {
+    uint8_t c = b[i];
+    if (c < 0x80) {
+      i += 1;
+    } else if (c >= 0xc2 && c < 0xe0 && i + 1 < len && (b[i + 1] & 0xc0) == 0x80) {
+      i += 2;
+    } else if (c >= 0xe0 && c < 0xf0 && i + 2 < len && (b[i + 1] & 0xc0) == 0x80 && (b[i + 2] & 0xc0) == 0x80) {
+      uint32_t cp = ((uint32_t)(c & 15) << 12) | ((uint32_t)(b[i + 1] & 63) << 6) | (uint32_t)(b[i + 2] & 63);
+      if (cp < 0x800 || (cp >= 0xd800 && cp < 0xe000)) {
+        valid = 0;
+        break;
+      }
+      i += 3;
+    } else if (c >= 0xf0 && c < 0xf5 && i + 3 < len && (b[i + 1] & 0xc0) == 0x80 && (b[i + 2] & 0xc0) == 0x80 &&
+               (b[i + 3] & 0xc0) == 0x80) {
+      uint32_t cp = ((uint32_t)(c & 7) << 18) | ((uint32_t)(b[i + 1] & 63) << 12) |
+                    ((uint32_t)(b[i + 2] & 63) << 6) | (uint32_t)(b[i + 3] & 63);
+      if (cp < 0x10000 || cp > 0x10ffff) {
+        valid = 0;
+        break;
+      }
+      i += 4;
+    } else {
+      valid = 0;
+      break;
+    }
+  }
+  if (valid) {
+    char *out = (char *)malloc(len + 1);
+    if (!out) return NULL;
+    if (len) memcpy(out, b, len);
+    out[len] = '\0';
+    return out;
+  }
+  if (len > (SIZE_MAX - 1) / 3) return NULL;
+  char *out = (char *)malloc(len * 3 + 1);
+  if (!out) return NULL;
+  size_t o = 0;
+  for (size_t i = 0; i < len;) {
+    uint8_t c = b[i];
+    if (c < 0x80) {
+      out[o++] = (char)c;
+      i += 1;
+    } else if (c >= 0xc2 && c < 0xe0 && i + 1 < len && (b[i + 1] & 0xc0) == 0x80) {
+      out[o++] = (char)c;
+      out[o++] = (char)b[i + 1];
+      i += 2;
+    } else if (c >= 0xe0 && c < 0xf0 && i + 2 < len && (b[i + 1] & 0xc0) == 0x80 && (b[i + 2] & 0xc0) == 0x80) {
+      uint32_t cp = ((uint32_t)(c & 15) << 12) | ((uint32_t)(b[i + 1] & 63) << 6) | (uint32_t)(b[i + 2] & 63);
+      if (cp < 0x800 || (cp >= 0xd800 && cp < 0xe000)) {
+        out[o++] = (char)0xef;
+        out[o++] = (char)0xbf;
+        out[o++] = (char)0xbd;
+      } else {
+        out[o++] = (char)c;
+        out[o++] = (char)b[i + 1];
+        out[o++] = (char)b[i + 2];
+      }
+      i += 3;
+    } else if (c >= 0xf0 && c < 0xf5 && i + 3 < len && (b[i + 1] & 0xc0) == 0x80 && (b[i + 2] & 0xc0) == 0x80 &&
+               (b[i + 3] & 0xc0) == 0x80) {
+      uint32_t cp = ((uint32_t)(c & 7) << 18) | ((uint32_t)(b[i + 1] & 63) << 12) |
+                    ((uint32_t)(b[i + 2] & 63) << 6) | (uint32_t)(b[i + 3] & 63);
+      if (cp < 0x10000 || cp > 0x10ffff) {
+        out[o++] = (char)0xef;
+        out[o++] = (char)0xbf;
+        out[o++] = (char)0xbd;
+      } else {
+        out[o++] = (char)c;
+        out[o++] = (char)b[i + 1];
+        out[o++] = (char)b[i + 2];
+        out[o++] = (char)b[i + 3];
+      }
+      i += 4;
+    } else {
+      out[o++] = (char)0xef;
+      out[o++] = (char)0xbf;
+      out[o++] = (char)0xbd;
+      i += 1;
+    }
+  }
+  out[o] = '\0';
+  return out;
+}
+
+char *invar_host_post_next_utf8(void) {
+  POST_LOCK();
+  mb_posted *m = post_taken;
+  if (m) post_taken = m->next;
+  POST_UNLOCK();
+  free(post_cur);
+  post_cur = m;
+  if (!m) return post_utf8_sanitized("", 0);
+  return post_utf8_sanitized(m->data, m->clen);
+}
+
+char *invar_host_post_json_utf8(void) {
+  if (!post_cur) return post_utf8_sanitized("", 0);
+  return post_utf8_sanitized(post_cur->data + post_cur->clen, post_cur->len);
+}
+
 moonbit_string_t mb_host_post_next(void) {
   POST_LOCK();
   mb_posted *m = post_taken;

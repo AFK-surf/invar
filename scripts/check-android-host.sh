@@ -161,6 +161,11 @@ if [ -n "$NDK_CC" ]; then
     mb_stream_route_take
     mb_stream_route_acks
     mb_stream_route_acks_wait
+    invar_host_app_calls_utf8
+    invar_host_app_said_utf8
+    invar_host_app_tell_utf8
+    invar_host_post_next_utf8
+    invar_host_post_json_utf8
     mbf_supported
     invar_hostapi_set_native_wake
     invar_hostapi_call_native_wake

@@ -1,0 +1,319 @@
+// Standalone C unit test for pure-UTF-8 `app_calls.h` (`invar_host_app_calls_utf8`)
+// and `post.h` (`invar_host_post_next_utf8` / `invar_host_post_json_utf8`), including
+// exact UTF-8 sanitization parity against legacy UTF-16 `post_string`.
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define CHECK(cond)                                                          \
+  do {                                                                       \
+    if (!(cond)) {                                                           \
+      fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond);        \
+      abort();                                                               \
+    }                                                                        \
+  } while (0)
+
+#include "moonbit.h"
+
+// Minimal MoonBit header allocator for standalone testing of app_calls.h + post.h.
+moonbit_string_t moonbit_make_string_raw(int32_t len) {
+  if (len < 0) len = 0;
+  uint32_t *hdr = (uint32_t *)malloc(8 + (size_t)len * sizeof(uint16_t));
+  CHECK(hdr != NULL);
+  hdr[0] = (uint32_t)len;
+  hdr[1] = 1;
+  return (moonbit_string_t)(hdr + 2);
+}
+
+moonbit_string_t moonbit_make_string(int32_t len, uint16_t fill) {
+  moonbit_string_t s = moonbit_make_string_raw(len);
+  for (int32_t i = 0; i < len; i++) s[i] = fill;
+  return s;
+}
+
+moonbit_bytes_t moonbit_make_bytes(int32_t len, int fill) {
+  if (len < 0) len = 0;
+  uint32_t *hdr = (uint32_t *)malloc(8 + (size_t)len);
+  CHECK(hdr != NULL);
+  hdr[0] = (uint32_t)len;
+  hdr[1] = 1;
+  uint8_t *p = (uint8_t *)(hdr + 2);
+  if (len > 0) memset(p, fill, (size_t)len);
+  return p;
+}
+
+void moonbit_incref(void *p) {
+  if (!p) return;
+  ((uint32_t *)p)[-1] += 1;
+}
+
+void moonbit_decref(void *p) {
+  if (!p) return;
+  uint32_t *hdr = ((uint32_t *)p) - 2;
+  if (hdr[1] <= 1) free(hdr);
+  else hdr[1] -= 1;
+}
+
+static int g_wake_count = 0;
+static void mb_post_wake(void) { g_wake_count++; }
+
+#include "app_calls.h"
+#include "post.h"
+
+// Mirror of pion_mb_compat.c's sink callback for direct verification.
+static void test_sink_copy(void *ctx, const char *utf8, size_t len) {
+  char **slot = (char **)ctx;
+  if (!slot) return;
+  free(*slot);
+  *slot = NULL;
+  if (!utf8 || len == 0) {
+    char *empty = (char *)malloc(1);
+    CHECK(empty != NULL);
+    empty[0] = '\0';
+    *slot = empty;
+    return;
+  }
+  char *buf = (char *)malloc(len + 1);
+  CHECK(buf != NULL);
+  memcpy(buf, utf8, len);
+  buf[len] = '\0';
+  *slot = buf;
+}
+
+static int g_legacy_said_hits = 0;
+static int g_legacy_tell_hits = 0;
+static moonbit_string_t legacy_said(moonbit_string_t name) {
+  (void)name;
+  g_legacy_said_hits++;
+  moonbit_string_t r = moonbit_make_string_raw(3);
+  r[0] = 'o';
+  r[1] = 'l';
+  r[2] = 'd';
+  return r;
+}
+static void legacy_tell(moonbit_string_t name, moonbit_string_t arg) {
+  (void)name;
+  (void)arg;
+  g_legacy_tell_hits++;
+}
+
+static char g_last_tell_name[128];
+static char g_last_tell_arg[128];
+static int g_utf8_tell_hits = 0;
+
+static void utf8_said(
+    const char *name,
+    size_t name_len,
+    invar_utf8_sink_fn reply,
+    void *reply_ctx) {
+  if (name_len == 4 && memcmp(name, "ping", 4) == 0) {
+    const char *msg = "pong:\xE4\xB8\xAD\xE6\x96\x87\xF0\x9F\x9A\x80"; // pong:中文🚀
+    reply(reply_ctx, msg, strlen(msg));
+  } else if (name_len == 5 && memcmp(name, "twice", 5) == 0) {
+    reply(reply_ctx, "first", 5);
+    reply(reply_ctx, "second", 6);
+  } else if (name_len == 4 && memcmp(name, "null", 4) == 0) {
+    reply(reply_ctx, NULL, 99);
+  } else if (name_len == 4 && memcmp(name, "omit", 4) == 0) {
+    // intentionally omit reply -> caller yields ""
+  }
+}
+
+static void utf8_tell(
+    const char *name,
+    size_t name_len,
+    const char *arg,
+    size_t arg_len) {
+  g_utf8_tell_hits++;
+  CHECK(name_len < sizeof(g_last_tell_name));
+  CHECK(arg_len < sizeof(g_last_tell_arg));
+  memcpy(g_last_tell_name, name, name_len);
+  g_last_tell_name[name_len] = '\0';
+  memcpy(g_last_tell_arg, arg, arg_len);
+  g_last_tell_arg[arg_len] = '\0';
+}
+
+static void test_app_calls_utf8(void) {
+  // 1. Unregistered returns 0 (fall through to legacy).
+  char *out = NULL;
+  CHECK(invar_host_app_said_utf8("ping", 4, test_sink_copy, &out) == 0);
+  CHECK(out == NULL);
+  CHECK(invar_host_app_tell_utf8("k", 1, "v", 1) == 0);
+
+  // 2. Register both legacy and UTF-8: UTF-8 must take precedence and never invoke legacy.
+  mb_host_app_calls(legacy_said, legacy_tell);
+  invar_host_app_calls_utf8(utf8_said, utf8_tell);
+
+  // Pass non-NUL-terminated slices ("pingXXXX" with len=4) to verify length-bounded reading.
+  const char slice_ping[8] = {'p', 'i', 'n', 'g', 'X', 'X', 'X', 'X'};
+  CHECK(invar_host_app_said_utf8(slice_ping, 4, test_sink_copy, &out) == 1);
+  CHECK(out != NULL);
+  CHECK(strcmp(out, "pong:\xE4\xB8\xAD\xE6\x96\x87\xF0\x9F\x9A\x80") == 0);
+  free(out);
+  out = NULL;
+  CHECK(g_legacy_said_hits == 0);
+
+  // Double reply: last call wins without leaking earlier allocation.
+  CHECK(invar_host_app_said_utf8("twice", 5, test_sink_copy, &out) == 1);
+  CHECK(out != NULL && strcmp(out, "second") == 0);
+  free(out);
+  out = NULL;
+
+  // NULL buffer with nonzero length yields empty string safely.
+  CHECK(invar_host_app_said_utf8("null", 4, test_sink_copy, &out) == 1);
+  CHECK(out != NULL && strcmp(out, "") == 0);
+  free(out);
+  out = NULL;
+
+  // Omitted reply leaves slot NULL (bridge converts to "").
+  CHECK(invar_host_app_said_utf8("omit", 4, test_sink_copy, &out) == 1);
+  CHECK(out == NULL);
+
+  // Non-NUL-terminated tell slices (including CJK/emoji).
+  const char t_name[10] = {'a', 'c', 't', '_', '1', 'Z', 'Z', 'Z', 'Z', 'Z'};
+  const char t_arg[] = "\xE7\x8A\xB6\xE6\x80\x81\xF0\x9F\x8E\xAFTRAILING"; // 状态🎯 + TRAILING
+  CHECK(invar_host_app_tell_utf8(t_name, 5, t_arg, 10) == 1);
+  CHECK(g_utf8_tell_hits == 1);
+  CHECK(g_legacy_tell_hits == 0);
+  CHECK(strcmp(g_last_tell_name, "act_1") == 0);
+  CHECK(strcmp(g_last_tell_arg, "\xE7\x8A\xB6\xE6\x80\x81\xF0\x9F\x8E\xAF") == 0);
+
+  // 3. Clearing UTF-8 callbacks restores legacy fallback cleanly.
+  invar_host_app_calls_utf8(NULL, NULL);
+  CHECK(invar_host_app_said_utf8("ping", 4, test_sink_copy, &out) == 0);
+  CHECK(invar_host_app_tell_utf8("k", 1, "v", 1) == 0);
+  moonbit_string_t mname = moonbit_make_string_raw(1);
+  mname[0] = 'x';
+  moonbit_string_t lr = mb_host_app_said(mname);
+  CHECK(Moonbit_array_length(lr) == 3 && lr[0] == 'o' && lr[1] == 'l' && lr[2] == 'd');
+  CHECK(g_legacy_said_hits == 1);
+  mb_host_app_tell(mname, lr);
+  CHECK(g_legacy_tell_hits == 1);
+  moonbit_decref(mname);
+  moonbit_decref(lr);
+  mb_host_app_calls(NULL, NULL);
+}
+
+// Reference UTF-16 -> UTF-8 encoder for parity checking `post_utf8_sanitized` vs legacy `post_string`.
+static char *utf16_to_utf8_ref(moonbit_string_t s) {
+  int32_t n = Moonbit_array_length(s);
+  char *buf = (char *)malloc((size_t)n * 4 + 1);
+  CHECK(buf != NULL);
+  size_t k = 0;
+  for (int32_t i = 0; i < n; i++) {
+    uint32_t cp = s[i];
+    if (cp >= 0xD800 && cp <= 0xDBFF && i + 1 < n) {
+      uint32_t lo = s[i + 1];
+      if (lo >= 0xDC00 && lo <= 0xDFFF) {
+        cp = 0x10000 + (((cp - 0xD800) << 10) | (lo - 0xDC00));
+        i++;
+      }
+    }
+    if (cp < 0x80) {
+      buf[k++] = (char)cp;
+    } else if (cp < 0x800) {
+      buf[k++] = (char)(0xC0 | (cp >> 6));
+      buf[k++] = (char)(0x80 | (cp & 0x3F));
+    } else if (cp < 0x10000) {
+      buf[k++] = (char)(0xE0 | (cp >> 12));
+      buf[k++] = (char)(0x80 | ((cp >> 6) & 0x3F));
+      buf[k++] = (char)(0x80 | (cp & 0x3F));
+    } else {
+      buf[k++] = (char)(0xF0 | (cp >> 18));
+      buf[k++] = (char)(0x80 | ((cp >> 12) & 0x3F));
+      buf[k++] = (char)(0x80 | ((cp >> 6) & 0x3F));
+      buf[k++] = (char)(0x80 | (cp & 0x3F));
+    }
+  }
+  buf[k] = '\0';
+  return buf;
+}
+
+static void check_post_parity(const uint8_t *raw, size_t len, const char *label) {
+  moonbit_string_t u16 = post_string((const char *)raw, len);
+  char *ref = utf16_to_utf8_ref(u16);
+  char *got = post_utf8_sanitized((const char *)raw, len);
+  CHECK(got != NULL);
+  if (strcmp(ref, got) != 0) {
+    fprintf(stderr, "FAIL post_utf8_sanitized parity on %s\n", label);
+    abort();
+  }
+  free(ref);
+  free(got);
+  moonbit_decref(u16);
+}
+
+static void test_post_utf8(void) {
+  // 1. Byte-for-byte sanitization parity across valid & malformed UTF-8 cases.
+  const uint8_t s_ascii[] = "{\"ok\":true,\"n\":42}";
+  const uint8_t s_cjk_emoji[] = "\xE4\xB8\xAD\xE6\x96\x87+\xF0\x9F\x9A\x80+\xC3\xA9"; // 中文+🚀+é
+  const uint8_t s_lone_cont[] = {'a', 0x80, 'b'};
+  const uint8_t s_overlong2[] = {0xC0, 0xAF, '!'};
+  const uint8_t s_overlong3[] = {0xE0, 0x80, 0xAF, '!'};
+  const uint8_t s_surrogate[] = {0xED, 0xA0, 0x80, 'x'};
+  const uint8_t s_overlong4[] = {0xF0, 0x80, 0x80, 0xAF};
+  const uint8_t s_above_max[] = {0xF4, 0x90, 0x80, 0x80, 'z'};
+  const uint8_t s_trunc2[] = {'A', 0xC2};
+  const uint8_t s_trunc3[] = {'A', 0xE4, 0xB8};
+  const uint8_t s_trunc4[] = {'A', 0xF0, 0x9F, 0x9A};
+
+  check_post_parity((const uint8_t *)"", 0, "empty");
+  check_post_parity(s_ascii, sizeof(s_ascii) - 1, "ascii");
+  check_post_parity(s_cjk_emoji, sizeof(s_cjk_emoji) - 1, "cjk_emoji");
+  check_post_parity(s_lone_cont, sizeof(s_lone_cont), "lone_cont");
+  check_post_parity(s_overlong2, sizeof(s_overlong2), "overlong2");
+  check_post_parity(s_overlong3, sizeof(s_overlong3), "overlong3");
+  check_post_parity(s_surrogate, sizeof(s_surrogate), "surrogate");
+  check_post_parity(s_overlong4, sizeof(s_overlong4), "overlong4");
+  check_post_parity(s_above_max, sizeof(s_above_max), "above_max");
+  check_post_parity(s_trunc2, sizeof(s_trunc2), "trunc2");
+  check_post_parity(s_trunc3, sizeof(s_trunc3), "trunc3");
+  check_post_parity(s_trunc4, sizeof(s_trunc4), "trunc4");
+
+  // 2. End-to-end FIFO queue, wake coalescing, drop, and binary payload.
+  g_wake_count = 0;
+  const char *j1 = "{\"msg\":\"\xE4\xBD\xA0\xE5\xA5\xBD\xF0\x9F\x8C\x8D\"}";
+  const uint8_t b1[3] = {0xDE, 0xAD, 0xBE};
+  mb_post("core", j1, strlen(j1), b1, sizeof(b1));
+  mb_post("dropme", "{\"x\":1}", 7, NULL, 0);
+  mb_post("core", "{\"n\":2}", 7, NULL, 0);
+  CHECK(g_wake_count == 1); // coalesced wake on first queued item
+
+  mb_post_drop("dropme");
+  CHECK(mb_host_post_take() == 2);
+
+  char *c1 = invar_host_post_next_utf8();
+  char *p1 = invar_host_post_json_utf8();
+  moonbit_bytes_t mb1 = mb_host_post_bytes();
+  CHECK(strcmp(c1, "core") == 0);
+  CHECK(strcmp(p1, j1) == 0);
+  CHECK(Moonbit_array_length(mb1) == 3 && mb1[0] == 0xDE && mb1[1] == 0xAD && mb1[2] == 0xBE);
+  free(c1);
+  free(p1);
+  moonbit_decref(mb1);
+
+  char *c2 = invar_host_post_next_utf8();
+  char *p2 = invar_host_post_json_utf8();
+  moonbit_bytes_t mb2 = mb_host_post_bytes();
+  CHECK(strcmp(c2, "core") == 0);
+  CHECK(strcmp(p2, "{\"n\":2}") == 0);
+  CHECK(Moonbit_array_length(mb2) == 0);
+  free(c2);
+  free(p2);
+  moonbit_decref(mb2);
+
+  // Drained queue returns empty strings safely.
+  char *c3 = invar_host_post_next_utf8();
+  char *p3 = invar_host_post_json_utf8();
+  CHECK(strcmp(c3, "") == 0 && strcmp(p3, "") == 0);
+  free(c3);
+  free(p3);
+}
+
+int main(void) {
+  test_app_calls_utf8();
+  test_post_utf8();
+  printf("app_calls_post_utf8_test: all assertions passed\n");
+  return 0;
+}
