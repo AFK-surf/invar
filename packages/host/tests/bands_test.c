@@ -23,7 +23,7 @@ static void init_inst(float *a, float x, float y, float w, float h, float kind) 
   a[1] = y;
   a[2] = w;
   a[3] = h;
-  a[4] = 18.0f;   // corner radius
+  a[4] = 18.0f;   // base corner radius
   a[5] = kind;
   a[8] = 0.2f;
   a[9] = 0.4f;
@@ -33,6 +33,10 @@ static void init_inst(float *a, float x, float y, float w, float h, float kind) 
   a[17] = 0.0f;
   a[18] = 1000.0f;
   a[19] = 1000.0f;
+  a[36] = 18.0f;  // per-corner radii (tl, tr, br, bl) read by mb_inside / mb_pieces
+  a[37] = 18.0f;
+  a[38] = 18.0f;
+  a[39] = 18.0f;
 }
 
 static void test_plain_rect_pieces(void) {
@@ -54,7 +58,15 @@ static void test_tailed_bubble_not_split(void) {
   MBStrip to = mb_strip(0, 0, 2000, 2000);
   MBStrip out[MB_STRIPS];
 
-  // Right-tailed chat bubble (a[23] == -1.0f): tail protrudes past right edge, must draw whole.
+  // Right-tailed tall rounded chat bubble matching real neutral_bubble_glass (260x120 @ 3x, r=18pt, a[23]==-1.0f).
+  init_inst(inst, 40.0f, 40.0f, 260.0f, 120.0f, 0.0f);
+  check(mb_bands(inst, 0, 1, 3.0f, to, out) > 0,
+        "260x120 @ 3x rounded r=18pt plain rect (a[23]==0) should split into pieces");
+  inst[23] = -1.0f;
+  check(mb_bands(inst, 0, 1, 3.0f, to, out) == -1,
+        "260x120 @ 3x rounded r=18pt bubble with right tail (a[23]==-1) must not split into pieces");
+
+  // Right-tailed chat bubble (320x240 @ 2x, a[23] == -1.0f): tail protrudes past right edge, must draw whole.
   init_inst(inst, 40.0f, 40.0f, 320.0f, 240.0f, 0.0f);
   inst[23] = -1.0f;
   check(mb_bands(inst, 0, 1, 2.0f, to, out) == -1,
