@@ -1,0 +1,215 @@
+// Regression tests for draw.pion transform_insts_raw / turn_insts_raw parity:
+// 1. Multi-band vector paths (kind 11) scale linearly with zero inter-band gaps.
+// 2. Liquid glass (kind 6) blur radius stays invariant under View::scale.
+// 3. Pre-rotated rects (kind 0) preserve inner clip (slot 35 = 0.0) and cancel opposite rotations.
+// All checks use `halt::saying` so they run in both debug and `--release`.
+
+///|
+fn dsp_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    halt::saying("draw_scale_parity_test: \{msg}")
+  }
+}
+
+///|
+fn dsp_near(a : Double, b : Double, eps : Double) -> Bool {
+  (a - b).abs() <= eps
+}
+
+///|
+test "scaled multi-band kind=11 vector path stays seamless with zero inter-band gaps" {
+  // Scalloped 16-vertex polygon so shape_bands emits >= 4 contiguous horizontal bands.
+  let poly : Array[Double] = [
+    12.0, 1.0,
+    15.0, 3.0,
+    19.0, 4.0,
+    21.0, 7.0,
+    23.0, 10.0,
+    21.0, 13.0,
+    22.0, 16.0,
+    19.0, 19.0,
+    15.0, 22.0,
+    12.0, 23.0,
+    9.0, 22.0,
+    5.0, 19.0,
+    2.0, 16.0,
+    3.0, 13.0,
+    1.0, 10.0,
+    3.0, 7.0,
+    5.0, 4.0,
+    9.0, 3.0,
+  ]
+  let fill_color = 0x112233FFL
+  let icon = paint::shape_of([(poly, true)], fill=fill_color)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.box(fn(a : view::View) {
+        let _ = a
+          .over(view::Live::Is(true))
+          .offset(view::Live::Is((10.0, 10.0)))
+          .width(view::Live::Is(Some(24.0)))
+          .height(view::Live::Is(Some(24.0)))
+          .shapes(view::Live::Is([icon]))
+      })
+      let _ = root.box(fn(b : view::View) {
+        let _ = b
+          .over(view::Live::Is(true))
+          .offset(view::Live::Is((80.0, 10.0)))
+          .width(view::Live::Is(Some(24.0)))
+          .height(view::Live::Is(Some(24.0)))
+          .scale(view::Live::Is(1.16), about=view::Pivot::At(0.5, 0.5))
+          .shapes(view::Live::Is([icon]))
+      })
+      let _ = root.box(fn(c : view::View) {
+        let _ = c
+          .over(view::Live::Is(true))
+          .offset(view::Live::Is((160.0, 10.0)))
+          .width(view::Live::Is(Some(24.0)))
+          .height(view::Live::Is(Some(24.0)))
+          .scale(view::Live::Is(1.5), about=view::Pivot::At(0.0, 0.0))
+          .shapes(view::Live::Is([icon]))
+      })
+    },
+    w=260.0,
+    h=120.0,
+  )
+  let sc = t.scene()
+  let bands_1x : Array[(Double, Double, Double, Double)] = []
+  let bands_116 : Array[(Double, Double, Double, Double)] = []
+  let bands_150 : Array[(Double, Double, Double, Double)] = []
+  for i in 0..<sc.ninst {
+    let b = i * inst_size
+    if (sc.inst[b + 5] - 11.0).abs() < 1.0e-6 {
+      let x = sc.inst[b]
+      let y = sc.inst[b + 1]
+      let w = sc.inst[b + 2]
+      let h = sc.inst[b + 3]
+      if x < 50.0 {
+        bands_1x.push((x, y, w, h))
+      } else if x < 130.0 {
+        bands_116.push((x, y, w, h))
+      } else {
+        bands_150.push((x, y, w, h))
+      }
+    }
+  }
+  dsp_check(bands_1x.length() >= 3, "expected >= 3 bands at 1x, got \{bands_1x.length()}")
+  dsp_check(bands_116.length() == bands_1x.length(), "1.16x band count mismatch")
+  dsp_check(bands_150.length() == bands_1x.length(), "1.5x band count mismatch")
+  // Verify adjacent bands at 1.16x and 1.5x remain strictly contiguous (zero horizontal crack)
+  // and each band scales linearly by exact factor.
+  let mut k = 0
+  while k < bands_1x.length() {
+    let (x0, y0, w0, h0) = bands_1x[k]
+    let (x1, y1, w1, h1) = bands_116[k]
+    let (x2, y2, w2, h2) = bands_150[k]
+    dsp_check(dsp_near(w1, w0 * 1.16, 1.0e-5) && dsp_near(h1, h0 * 1.16, 1.0e-5), "1.16x band \{k} size must scale linearly")
+    dsp_check(dsp_near(w2, w0 * 1.5, 1.0e-5) && dsp_near(h2, h0 * 1.5, 1.0e-5), "1.5x band \{k} size must scale linearly")
+    // Pivot At(0, 0) at (160, 10) vs unscaled at (10, 10)
+    dsp_check(dsp_near(x2 - 160.0, (x0 - 10.0) * 1.5, 1.0e-5), "1.5x band \{k} x must scale linearly")
+    dsp_check(dsp_near(y2 - 10.0, (y0 - 10.0) * 1.5, 1.0e-5), "1.5x band \{k} y must scale linearly")
+    // Pivot At(0.5, 0.5) => center (92, 22) vs unscaled center (22, 22)
+    dsp_check(dsp_near(x1 - 92.0, (x0 - 22.0) * 1.16, 1.0e-5), "1.16x band \{k} x must scale about center")
+    dsp_check(dsp_near(y1 - 22.0, (y0 - 22.0) * 1.16, 1.0e-5), "1.16x band \{k} y must scale about center")
+    if k + 1 < bands_1x.length() {
+      let gap_1x = (bands_1x[k + 1].1 - (y0 + h0)).abs()
+      let gap_116 = (bands_116[k + 1].1 - (y1 + h1)).abs()
+      let gap_150 = (bands_150[k + 1].1 - (y2 + h2)).abs()
+      dsp_check(gap_1x <= 1.0e-6, "1x bands \{k}..\{k + 1} not contiguous: gap=\{gap_1x}")
+      dsp_check(gap_116 <= 1.0e-5, "1.16x bands \{k}..\{k + 1} cracked: gap=\{gap_116}")
+      dsp_check(gap_150 <= 1.0e-5, "1.5x bands \{k}..\{k + 1} cracked: gap=\{gap_150}")
+    }
+    k += 1
+  }
+  t.dispose()
+}
+
+///|
+test "scaled liquid glass (kind=6) keeps blur radius invariant" {
+  let gl = paint::Glass::liquid(tint=rgba(255, 255, 255, 80), solid=rgba(240, 240, 240, 255), blur=2.5, refraction=10.0)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.box(fn(v : view::View) {
+        let _ = v
+          .width(view::Live::Is(Some(100.0)))
+          .height(view::Live::Is(Some(40.0)))
+          .scale(view::Live::Is(1.5))
+          .glass(view::Live::Is(Some(gl)))
+      })
+    },
+    w=200.0,
+    h=120.0,
+  )
+  let sc = t.scene()
+  let mut found = 0
+  for i in 0..<sc.ninst {
+    let b = i * inst_size
+    if (sc.inst[b + 5] - 6.0).abs() < 1.0e-6 {
+      found += 1
+      dsp_check(dsp_near(sc.inst[b + 7], 2.5, 1.0e-5), "kind=6 blur must stay 2.5 under scale(1.5), got \{sc.inst[b + 7]}")
+    }
+  }
+  dsp_check(found == 1, "expected 1 kind=6 instance, got \{found}")
+  t.dispose()
+}
+
+///|
+test "turn_insts_raw on pre-rotated kind=0 preserves inner clip and cancels opposing rotation" {
+  let outer = (0.0, 0.0, 400.0, 400.0)
+  let c = Ctx::new()
+  while c.inst.length() < 2 * inst_size {
+    c.grow()
+  }
+  c.ninst = 2
+  let a = c.inst
+  // Instance 0: pre-rotated kind=0 rect with inner clip != outer, turned by non-cancelling rot
+  a[0] = 30.0
+  a[1] = 40.0
+  a[2] = 100.0
+  a[3] = 80.0
+  a[5] = 0.0
+  a[16] = 25.0
+  a[17] = 35.0
+  a[18] = 150.0
+  a[19] = 160.0
+  a[32] = 0.3
+  a[33] = 80.0
+  a[34] = 80.0
+  // Instance 1: pre-rotated kind=0 rect turned back by exact -was (det < 1e-12 cancellation)
+  let b1 = inst_size
+  a[b1 + 0] = 30.0
+  a[b1 + 1] = 40.0
+  a[b1 + 2] = 100.0
+  a[b1 + 3] = 80.0
+  a[b1 + 5] = 0.0
+  a[b1 + 16] = 25.0
+  a[b1 + 17] = 35.0
+  a[b1 + 18] = 150.0
+  a[b1 + 19] = 160.0
+  a[b1 + 32] = 0.3
+  a[b1 + 33] = 80.0
+  a[b1 + 34] = 80.0
+  a[b1 + 52] = 40.0
+  a[b1 + 53] = 10.0
+
+  // Turn instance 0 by +0.2 about (100, 100)
+  turn_insts(a, 0, 1, 0.2, 100.0, 100.0, outer)
+  dsp_check(dsp_near(a[35], 0.0, 1.0e-9), "non-screen inner clip on kind=0 must keep slot 35 == 0.0, got \{a[35]}")
+  dsp_check(dsp_near(a[32], 0.5, 1.0e-9), "composed rotation must be 0.5, got \{a[32]}")
+
+  // Turn instance 1 by -0.3 about (120, 90) -> exact cancellation back to 0 rad + pure translation (tx, ty)
+  let rot = -0.3
+  let px = 120.0
+  let py = 90.0
+  let cb = dmath::cos(rot)
+  let sb = dmath::sin(rot)
+  let expected_tx = -80.0 + (cb * (80.0 - px) - sb * (80.0 - py)) + px
+  let expected_ty = -80.0 + (sb * (80.0 - px) + cb * (80.0 - py)) + py
+  turn_insts(a, 1, 2, rot, px, py, outer)
+  dsp_check(dsp_near(a[b1 + 32], 0.0, 1.0e-9), "opposing rotation on kind=0 must cancel to 0, got \{a[b1 + 32]}")
+  dsp_check(dsp_near(a[b1 + 33], 0.0, 1.0e-9) && dsp_near(a[b1 + 34], 0.0, 1.0e-9), "cancelled kind=0 pivot must reset to 0")
+  dsp_check(dsp_near(a[b1 + 35], 0.0, 1.0e-9), "cancelled kind=0 slot 35 must reset to 0")
+  dsp_check(dsp_near(a[b1 + 0], 30.0 + expected_tx, 1.0e-9) && dsp_near(a[b1 + 1], 40.0 + expected_ty, 1.0e-9), "cancelled kind=0 rect translation mismatch")
+  dsp_check(dsp_near(a[b1 + 16], 25.0 + expected_tx, 1.0e-9) && dsp_near(a[b1 + 17], 35.0 + expected_ty, 1.0e-9), "cancelled kind=0 inner clip translation mismatch")
+  dsp_check(dsp_near(a[b1 + 52], 40.0 + expected_ty, 1.0e-9), "cancelled kind=0 fade translation mismatch")
+}
