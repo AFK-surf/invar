@@ -283,3 +283,51 @@ test "MbtDebugRepr general enum, struct, labeled, and scalar constructors" {
   ])
   assert_true_j(mbt_debug_render(nested) == "[Some(Timed(2.25)), None]", "nested Option/Array/Enum")
 }
+
+test "mbt_json_parse fast paths: unescaped/escaped strings, safe/overflow ints, literals, and stringify round-trip" {
+  let json_in = "{\"empty\":\"\",\"plain\":\"Hello \u{4E16}\u{754C} 123\",\"esc\":\"pre\\\"\\\\\\/\\b\\f\\n\\r\\t\\u4E2D\\uD83D\\uDE01post\",\"zero\":0,\"nzero\":-0,\"i\":42,\"neg\":-9007199254740991,\"maxsafe\":9007199254740991,\"big\":9007199254740992,\"flt\":3.14159,\"exp\":1.5e-3,\"t\":true,\"f\":false,\"n\":null}"
+  match mbt_json_parse(json_in) {
+    Err(e) => panic("mbt_json fast-path parse failed: " + e)
+    Ok(MbtJson::Object(m)) => {
+      assert_true_j(m.get("empty") == Some(MbtJson::String("")), "empty string")
+      assert_true_j(m.get("plain") == Some(MbtJson::String("Hello \u{4E16}\u{754C} 123")), "plain CJK string")
+      assert_true_j(
+        m.get("esc") == Some(MbtJson::String("pre\"\\/\u{0008}\u{000C}\n\r\t\u{4E2D}\u{1F601}post")),
+        "escaped string with surrogate pair",
+      )
+      assert_true_j(m.get("i") == Some(MbtJson::Number(42.0, None)), "safe int 42")
+      assert_true_j(m.get("neg") == Some(MbtJson::Number(-9007199254740991.0, None)), "min safe int")
+      assert_true_j(m.get("maxsafe") == Some(MbtJson::Number(9007199254740991.0, None)), "max safe int")
+      assert_true_j(
+        m.get("big") == Some(MbtJson::Number(9007199254740992.0, Some("9007199254740992"))),
+        "overflow safe int preserves raw repr",
+      )
+      assert_true_j(m.get("t") == Some(MbtJson::True), "true literal")
+      assert_true_j(m.get("f") == Some(MbtJson::False), "false literal")
+      assert_true_j(m.get("n") == Some(MbtJson::Null), "null literal")
+      match m.get("nzero") {
+        Some(MbtJson::Number(d, None)) => assert_true_j(d.to_bits() == 0x8000000000000000UL.reinterpret_as_int64(), "negative zero bits")
+        _ => panic("expected -0 number")
+      }
+      // Stringify round-trip re-parses to identical AST
+      let out = MbtJson::Object(m).stringify()
+      match mbt_json_parse(out) {
+        Ok(reparsed) => assert_true_j(reparsed == MbtJson::Object(m), "stringify roundtrip parity")
+        Err(e) => panic("reparse failed: " + e)
+      }
+    }
+    Ok(_) => panic("expected object")
+  }
+
+  // Malformed literals and unescaped control characters must still fail
+  assert_true_j(mbt_json_parse("nul") is Err(_), "short null")
+  assert_true_j(mbt_json_parse("nullx") is Err(_), "trailing nullx")
+  assert_true_j(mbt_json_parse("tru") is Err(_), "short true")
+  assert_true_j(mbt_json_parse("trux") is Err(_), "bad true")
+  assert_true_j(mbt_json_parse("fals") is Err(_), "short false")
+  assert_true_j(mbt_json_parse("falss") is Err(_), "bad false")
+  assert_true_j(mbt_json_parse("\"a\nb\"") is Err(_), "unescaped newline in plain path")
+  assert_true_j(mbt_json_parse("\"a\\nb\nc\"") is Err(_), "unescaped newline in escaped path")
+  assert_true_j(mbt_json_parse("\"unterminated") is Err(_), "unterminated plain string")
+  assert_true_j(mbt_json_parse("\"a\\nunterminated") is Err(_), "unterminated escaped string")
+}
