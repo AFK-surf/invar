@@ -23,11 +23,13 @@ import android.service.notification.StatusBarNotification;
  * ({@link #token}) and each push delivered while the app runs ({@link #pushed}); with none, no token and no push.
  */
 public final class Notices {
+    private Notices() {}
+
     private static final String CHANNEL = "messages";
     /** Every notification has this id; its tag tells them apart. */
     private static final int ID = 1;
     /** The extra a notification's tap carries: what it opens, as the app gave it. */
-    static final String OPENS = "dev.invar.NOTICE_OPENS";
+    public static final String OPENS = "dev.invar.NOTICE_OPENS";
     /** The request code of the permission's ask. */
     static final int ASK = 7101;
 
@@ -87,7 +89,8 @@ public final class Notices {
     }
 
     /** A chat opened: its notification goes (Notifier.cancel). */
-    static void cancel(String tag) {
+    public static void cancel(String tag) {
+        if (tag == null) return;
         Context c = context();
         if (c == null) return;
         NotificationManager m = manager(c);

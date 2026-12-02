@@ -5,7 +5,9 @@ package dev.invar;
  * input, what it is told) runs on the app's thread (MBView's: the GL thread's with MBView.ONE); what draws, on the GL
  * thread.
  */
-final class Native {
+public final class Native {
+    private Native() {}
+
     static {
         System.loadLibrary("invar_android");
     }
@@ -51,12 +53,13 @@ final class Native {
     /** Whether a screen reader is active (A11y): cached in C atomic so mb_host_a11y_on needs no JNI per frame. */
     static native void a11yEnabled(boolean enabled);
     /** A message for the app's next frame on `channel` (post.h's mb_post: any thread): its JSON's UTF-8. */
-    static native void postBytes(String channel, byte[] json);
+    public static native void postBytes(String channel, byte[] json);
     /** A browser session's end (WebAuth): the URL it came back to, or why not (one of the two null). */
     static native void webAuthBack(String url, String error);
 
     /** `json` posted as UTF-8 (Java's own encoding of a String into JNI is modified UTF-8, which an emoji is not). */
-    static void post(String channel, String json) {
+    public static void post(String channel, String json) {
+        if (channel == null || json == null) return;
         postBytes(channel, json.getBytes(java.nio.charset.StandardCharsets.UTF_8));
     }
     static native int atlasTexture();

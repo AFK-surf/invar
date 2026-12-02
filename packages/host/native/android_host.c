@@ -731,11 +731,15 @@ JNIEXPORT void JNICALL Java_dev_invar_Native_appState(JNIEnv *env, jclass c, jin
 // changed, a link it was opened with), posted on its channel for the app's handler (src/hostapi/system.mbt): the JSON's
 // UTF-8 as Java made it (Native.post), the channel's name ASCII.
 JNIEXPORT void JNICALL Java_dev_invar_Native_postBytes(JNIEnv *env, jclass c, jstring channel, jbyteArray json) {
+  if (!channel || !json) return;
   const char *ch = (*env)->GetStringUTFChars(env, channel, NULL);
+  if (!ch) return;
   jsize n = (*env)->GetArrayLength(env, json);
   jbyte *j = (*env)->GetByteArrayElements(env, json, NULL);
-  mb_post(ch, (const char *)j, (size_t)n, NULL, 0);
-  (*env)->ReleaseByteArrayElements(env, json, j, JNI_ABORT);
+  if (j) {
+    mb_post(ch, (const char *)j, (size_t)n, NULL, 0);
+    (*env)->ReleaseByteArrayElements(env, json, j, JNI_ABORT);
+  }
   (*env)->ReleaseStringUTFChars(env, channel, ch);
 }
 
