@@ -184,6 +184,10 @@ struct NavKeptLeftLimits {
 // moved to 00_init_order.pion: nav_kept_left_guards
 
 ///|
+// kept across runs: per-Nav side table saying whether the page in view holds back itself now (Nav::set_back_held)
+// moved to 00_init_order.pion: nav_back_helds
+
+///|
 fn nav_shelf_kind_allows(said : signals::Signal[Int], kind : String) -> Bool {
   for entry in nav_shelf_kind_filters.v {
     if physical_equal(entry.0, said) {
@@ -353,6 +357,36 @@ pub fn Nav::set_kept_left_limits[P](self : Nav[P], most_of? : (String) -> Int, t
 }
 
 ///|
+fn nav_back_held(said : signals::Signal[Int]) -> Bool {
+  for entry in nav_back_helds.v {
+    if physical_equal(entry.0, said) {
+      return (entry.1)()
+    }
+  }
+  false
+}
+
+///|
+/// What says whether the page on top of `self` holds back itself now (a page's changes not saved: `None` none does):
+/// while it does, the stack follows neither back nor the swipe from its edge, the page's own back (View::takes_back)
+/// taking it.
+pub fn Nav::set_back_held[P](self : Nav[P], held : Option[() -> Bool]) -> Unit {
+  match mbt_compat::arr_search_by(nav_back_helds.v, fn(e) { physical_equal(e.0, self.said) }) {
+    Some(i) => {
+      mbt_compat::arr_remove(nav_back_helds.v, i) |> ignore
+      if nav_back_helds.v.is_empty() {
+        nav_back_helds.v = []
+      }
+    }
+    None => ()
+  }
+  match held {
+    Some(f) => nav_back_helds.v.push((self.said, f))
+    Option::None => ()
+  }
+}
+
+///|
 /// Restrict which `made` page kinds may enter `self`'s root `shelf` (`None` clears the filter).
 pub fn Nav::set_shelf_kind_filter[P](self : Nav[P], allow : Option[(String) -> Bool]) -> Unit {
   match mbt_compat::arr_search_by(nav_shelf_kind_filters.v, fn(e) { physical_equal(e.0, self.said) }) {
@@ -491,6 +525,7 @@ pub fn Nav::clear_side_tables[P](self : Nav[P]) -> Unit {
   self.set_shelf_kind_filter(Option::None)
   self.set_shelf_serial_guard(Option::None)
   self.set_kept_left_guard(Option::None)
+  self.set_back_held(Option::None)
 }
 
 ///|

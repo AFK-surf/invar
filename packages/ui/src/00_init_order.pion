@@ -2371,6 +2371,9 @@ let nav_shelf_serial_guards : mbt_compat::Ref[Array[(signals::Signal[Int], (Int)
 // origin: nav.pion:253:1:96:108
 let nav_kept_left_guards : mbt_compat::Ref[Array[(signals::Signal[Int], (Int, String, String) -> Bool)]] = mbt_compat::ref_new([])
 
+// kept across runs: per-Nav side table saying whether the page in view holds back itself now (Nav::set_back_held)
+let nav_back_helds : mbt_compat::Ref[Array[(signals::Signal[Int], () -> Bool)]] = mbt_compat::ref_new([])
+
 // origin: nav.pion:988:1:25:25
 let nav_held : Double = -2.0
 
