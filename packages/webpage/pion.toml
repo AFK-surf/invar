@@ -5,5 +5,7 @@ version = "0.1.0"
 license = "MIT"
 [dependencies]
 hostapi = { path = "../hostapi" }
+
+[dev-dependencies]
 view = { path = "../view" }
 ui = { path = "../ui" }

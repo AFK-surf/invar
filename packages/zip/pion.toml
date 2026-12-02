@@ -4,5 +4,7 @@ version = "0.1.0"
 
 license = "MIT"
 [dependencies]
-codec = { path = "../codec" }
 mbt_compat = { path = "../mbt_compat" }
+
+[dev-dependencies]
+codec = { path = "../codec" }

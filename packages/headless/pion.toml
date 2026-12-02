@@ -5,8 +5,10 @@ version = "0.1.0"
 license = "MIT"
 [dependencies]
 halt = { path = "../halt" }
-dmath = { path = "../dmath" }
 signals = { path = "../signals" }
 headless_core = { path = "../headless_core" }
 view = { path = "../view" }
 mbt_compat = { path = "../mbt_compat" }
+
+[dev-dependencies]
+dmath = { path = "../dmath" }
