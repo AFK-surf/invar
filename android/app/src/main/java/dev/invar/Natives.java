@@ -31,6 +31,11 @@ public final class Natives {
         handlers.put(name, handler);
     }
 
+    /** Stops answering calls named `name`. */
+    public static void remove(String name) {
+        if (name != null) handlers.remove(name);
+    }
+
     /** A call: 0 asking, 1 answered, -1 refused; its answer's JSON or why not. */
     private static final class Call {
         volatile int state;

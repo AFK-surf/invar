@@ -21,26 +21,26 @@ import java.util.concurrent.atomic.AtomicLong;
 /**
  * A small HTTP listener on a loopback address, Android's twin of src/host/apple_listen.m (listen_api.h): a login's
  * browser coming back to http://127.0.0.1:&lt;port&gt;/… Two users, as on Apple's systems: an app's own sign-in in the
- * browser ({@link BrowserLogin}, mbui/hostapi {@code browser_login}) and the the app core's {@code listen.*}
- * ({@link CoreHost}: taking a station's login callback on this device, {@code canRelay}).
+ * browser ({@link BrowserLogin}, hostapi {@code browser_login}) and a downstream app core's {@code listen.*}
+ * callbacks (taking a login callback on this device).
  *
  * <p>Each request is read whole (head up to 64 KB, body up to 1 MB, 15 s at most) and handed on
  * once; it is answered once with {@link #respond}, which closes its connection. A request nobody answers waits until
  * the listener closes. While any listener is open the app holds itself up with {@link LoginService} (a frozen process
  * answers nobody).
  */
-final class Loopback {
+public final class Loopback {
     /** What a listener says: a request, or (request null) that it has closed and nothing more comes. */
-    interface Taker {
+    public interface Taker {
         void took(Asked request);
     }
 
     /** A request that came: as the browser sent it (its path with its query, its headers in their order). */
-    static final class Asked {
-        final long request;
-        final String method, path;
-        final List<String[]> headers;
-        final byte[] body;
+    public static final class Asked {
+        public final long request;
+        public final String method, path;
+        public final List<String[]> headers;
+        public final byte[] body;
 
         Asked(long request, String method, String path, List<String[]> headers, byte[] body) {
             this.request = request;
@@ -50,13 +50,14 @@ final class Loopback {
             this.body = body;
         }
 
-        String header(String name) {
+        public String header(String name) {
+            if (name == null) return "";
             for (String[] h : headers) if (h[0].equalsIgnoreCase(name)) return h[1];
             return "";
         }
 
         /** {request, method, path, headers: [[name, value]]}, as listen.next answers. */
-        String json() {
+        public String json() {
             StringBuilder s = new StringBuilder("{\"request\":").append(request)
                     .append(",\"method\":").append(quote(method)).append(",\"path\":").append(quote(path))
                     .append(",\"headers\":[");
@@ -99,7 +100,9 @@ final class Loopback {
      * Listens on {@code host} (127.0.0.1 or ::1, nothing else) at {@code port} (0: one the system picks): the
      * listener's id; its port is {@link #port}. Throws when it cannot (the port taken: "Address already in use").
      */
-    static int open(String host, int port, Taker taker) throws IOException {
+    public static int open(String host, int port, Taker taker) throws IOException {
+        if (host == null) throw new IllegalArgumentException("host is null");
+        if (taker == null) throw new IllegalArgumentException("taker is null");
         InetAddress address;
         if (host.equals("127.0.0.1")) address = InetAddress.getByAddress("localhost", new byte[] {127, 0, 0, 1});
         else if (host.equals("::1")) {
@@ -138,23 +141,26 @@ final class Loopback {
     }
 
     /** The port listener {@code id} listens at (0: none such). */
-    static int port(int id) {
+    public static int port(int id) {
         Server s = servers.get(id);
         return s != null ? s.port : 0;
     }
 
     /** Answers request {@code request} of listener {@code id}, then closes its connection; nothing when it is gone. */
-    static void respond(int id, long request, int status, List<String[]> headers, byte[] body) {
+    public static void respond(int id, long request, int status, List<String[]> headers, byte[] body) {
         Server s = servers.get(id);
         Socket c = s != null ? s.asked.remove(request) : null;
         if (c == null) return;
         try (Socket sock = c) {
             StringBuilder head = new StringBuilder("HTTP/1.1 ").append(status).append(' ').append(reason(status)).append("\r\n");
-            for (String[] h : headers) {
-                String k = h[0].toLowerCase(Locale.ROOT);
-                // the connection's, not the answer's: each answer closes its connection
-                if (k.equals("connection") || k.equals("transfer-encoding") || k.equals("content-length") || k.equals("keep-alive")) continue;
-                head.append(h[0]).append(": ").append(h[1].replace("\r", "").replace("\n", "")).append("\r\n");
+            if (headers != null) {
+                for (String[] h : headers) {
+                    if (h == null || h.length < 2 || h[0] == null || h[1] == null) continue;
+                    String k = h[0].toLowerCase(Locale.ROOT);
+                    // the connection's, not the answer's: each answer closes its connection
+                    if (k.equals("connection") || k.equals("transfer-encoding") || k.equals("content-length") || k.equals("keep-alive")) continue;
+                    head.append(h[0]).append(": ").append(h[1].replace("\r", "").replace("\n", "")).append("\r\n");
+                }
             }
             byte[] b = body != null ? body : new byte[0];
             head.append("Connection: close\r\nContent-Length: ").append(b.length).append("\r\n\r\n");
@@ -168,7 +174,7 @@ final class Loopback {
     }
 
     /** Stops listening: what is unanswered is closed unanswered, and the taker is told (once). Any thread. */
-    static void close(int id) {
+    public static void close(int id) {
         Server s = servers.get(id);
         if (s == null) return;
         try {

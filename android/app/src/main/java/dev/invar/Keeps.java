@@ -28,7 +28,9 @@ import java.util.concurrent.ConcurrentHashMap;
  * Pictures/<the app's name> the same way; or where the person chooses, the documents UI's ACTION_CREATE_DOCUMENT.
  * Copied off the main thread; MoonBit asks after each keep every frame (android_host.c).
  */
-final class Keeps {
+public final class Keeps {
+    private Keeps() {}
+
     /** A keep: 0 keeping, 1 kept, 2 called off, -1 failed; where it went; its part file while it comes. */
     static final class Keep {
         volatile int state;
@@ -252,15 +254,25 @@ final class Keeps {
      * was kept where the person chose (theirs, named only). The the app client core's downloads read a chat's file
      * saved here from here (CoreHost's kept.read).
      */
-    static byte[] read(String where, long start, long end) {
+    public static byte[] read(String where, long start, long end) {
         String in = Environment.DIRECTORY_DOWNLOADS + "/";
         MainActivity a = Host.activity;
-        if (a == null || !where.startsWith(in) || end < start) return null;
+        if (where == null || a == null || !where.startsWith(in) || start < 0 || end < start || (end - start) > Integer.MAX_VALUE) {
+            return null;
+        }
         ContentResolver cr = a.getContentResolver();
-        String[] id = {MediaStore.Downloads._ID};
+        String[] cols = {MediaStore.Downloads._ID, MediaStore.Downloads.SIZE};
         String which = MediaStore.Downloads.DISPLAY_NAME + " = ? AND " + MediaStore.Downloads.RELATIVE_PATH + " = ?";
-        try (Cursor c = cr.query(MediaStore.Downloads.EXTERNAL_CONTENT_URI, id, which, new String[] {where.substring(in.length()), in}, null)) {
+        try (Cursor c = cr.query(MediaStore.Downloads.EXTERNAL_CONTENT_URI, cols, which, new String[] {where.substring(in.length()), in}, null)) {
             if (c == null || !c.moveToFirst()) return null;
+            long size = c.isNull(1) ? -1L : c.getLong(1);
+            long requested = end - start;
+            if (size >= 0L) {
+                if (start >= size) return new byte[0];
+                requested = Math.min(requested, size - start);
+            }
+            int want = (int) requested;
+            if (want == 0) return new byte[0];
             Uri uri = ContentUris.withAppendedId(MediaStore.Downloads.EXTERNAL_CONTENT_URI, c.getLong(0));
             try (InputStream s = cr.openInputStream(uri)) {
                 if (s == null) return null;
@@ -269,14 +281,16 @@ final class Keeps {
                     if (n <= 0) return null;
                     skipped += n;
                 }
-                byte[] out = new byte[(int) (end - start)];
-                int got = 0;
-                while (got < out.length) {
-                    int n = s.read(out, got, out.length - got);
+                java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream(Math.min(want, 65536));
+                byte[] buf = new byte[Math.min(want, 65536)];
+                int remaining = want;
+                while (remaining > 0) {
+                    int n = s.read(buf, 0, Math.min(buf.length, remaining));
                     if (n < 0) break;
-                    got += n;
+                    out.write(buf, 0, n);
+                    remaining -= n;
                 }
-                return got == out.length ? out : Arrays.copyOf(out, got);
+                return out.toByteArray();
             }
         } catch (Exception e) {
             Host.log("keep: " + where + " not read back: " + e);

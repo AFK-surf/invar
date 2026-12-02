@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
 # Verify the Android 6th-platform host layer:
-#   1. Compile & run pure-JDK unit tests (FramePacerTest, FrameSchedulerPropertyTest, ImeRequestTest, ImeSessionTest, FrameMailTest, TouchMovesTest, RawPremulTest, GlyphsAheadTest, TextPiecesTest)
+#   1. Compile & run pure-JDK unit tests (FramePacerTest, FrameSchedulerPropertyTest, ImeRequestTest, ImeSessionTest, FrameMailTest, TouchMovesTest, RawPremulTest, GlyphsAheadTest, TextPiecesTest, UrlOpenerTest, ExternalNativesRuntimeTest, ExternalLoopbackRuntimeTest)
 #   2. Compile android_host.c (+ film_none.c + pion_mb_compat.c + wake_bridge.c) via Android NDK
 #      aarch64-linux-android26-clang (or host clang -fsyntax-only with temp stubs)
 #   3. Verify 100% 1-to-1 bidirectional JNI parity across ALL dev/invar/*.java classes <-> android_host.c
 #      and complete coverage of all host_native.pion / pion_mb_compat.c mb_* symbols
 #   4. Compile all android/app/src/main/java/dev/invar/*.java + jzlib sources with javac
 #      (-proc:none -XDshould-stop.ifError=FLOW) against local Android SDK android.jar (+ cached AARs)
+#      and verify external-package (com.example.app) compilation & encapsulation of dev.invar.* public API
 #   5. Brand hygiene gate (zero stale brand / internal identifiers)
 set -euo pipefail
 
@@ -76,6 +77,20 @@ if [ -n "$JAVAC_BIN" ]; then
   "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.GlyphsAheadTest
   "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.TextPiecesTest
   "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.UrlOpenerTest
+
+  API_TEST_OUT="$(mktemp -d /tmp/invar-android-api-tests.XXXXXX)"
+  TMP_DIRS+=("$API_TEST_OUT")
+  "$JAVAC_BIN" -d "$API_TEST_OUT" \
+    android/app/src/main/java/dev/invar/Natives.java \
+    android/app/src/main/java/dev/invar/Loopback.java \
+    android/api/stubs/dev/invar/Host.java \
+    android/api/stubs/dev/invar/Native.java \
+    android/api/stubs/dev/invar/LoginService.java \
+    android/api/NativesTestBridge.java \
+    android/api/ExternalNativesRuntimeTest.java \
+    android/api/ExternalLoopbackRuntimeTest.java
+  "$JAVA_BIN" -cp "$API_TEST_OUT" com.example.app.ExternalNativesRuntimeTest
+  "$JAVA_BIN" -cp "$API_TEST_OUT" com.example.app.ExternalLoopbackRuntimeTest
 else
   echo "  SKIP: javac/java not found on this machine"
 fi
@@ -373,12 +388,27 @@ EOF
   done
   JAVA_FILES+=("$JAVAC_TMP/gen/dev/invar/R.java")
 
-  if [ "$EXTRA_COUNT" -gt 0 ]; then
+  JAVAP_BIN="$(dirname "$JAVAC_BIN")/javap"
+  HAS_AARS=0
+  if [ "$EXTRA_COUNT" -gt 0 ] && [ -x "$JAVAP_BIN" ] \
+    && "$JAVAP_BIN" -cp "$CP" androidx.media3.exoplayer.ExoPlayer >/dev/null 2>&1 \
+    && "$JAVAP_BIN" -cp "$CP" androidx.window.layout.WindowInfoTracker >/dev/null 2>&1; then
+    HAS_AARS=1
+  fi
+
+  mkdir -p "$JAVAC_TMP/ext-classes"
+  if [ "$HAS_AARS" -eq 1 ]; then
     "$JAVAC_BIN" -proc:none -XDshould-stop.ifError=FLOW -Xlint:none \
       -cp "$CP" -d "$JAVAC_TMP/classes" "${JAVA_FILES[@]}"
     echo "  OK   javac compiled all ${#JAVA_FILES[@]} Java files (android.jar + $EXTRA_COUNT cached jars)"
+    "$JAVAC_BIN" -proc:none -XDshould-stop.ifError=FLOW -Xlint:none \
+      -cp "$CP:$JAVAC_TMP/classes" -d "$JAVAC_TMP/ext-classes" \
+      android/api/ExternalHostApiCompileTest.java \
+      android/api/ExternalNativeViewsApiCompileTest.java
+    echo "  OK   external-package (com.example.app) compiled against all 9 dev.invar.* extension APIs"
   else
-    # Pure-SDK subset (excluding Folds.java and NativeViews.java which require AndroidX/Media3 AARs)
+    # Pure-SDK subset (excluding Folds.java and NativeViews.java which require AndroidX/Media3 AARs;
+    # provide minimal temp stubs for internal cross-references from MainActivity/MBView/Images)
     SDK_FILES=()
     for f in "${JAVA_FILES[@]}"; do
       case "$f" in
@@ -386,9 +416,133 @@ EOF
         *) SDK_FILES+=("$f") ;;
       esac
     done
+    cat > "$JAVAC_TMP/gen/dev/invar/Folds.java" <<'EOF'
+package dev.invar;
+final class Folds {
+    Folds(MainActivity a, MBView v) {}
+    void start() {}
+    void stop() {}
+    void laidOut() {}
+}
+EOF
+    cat > "$JAVAC_TMP/gen/dev/invar/NativeViews.java" <<'EOF'
+package dev.invar;
+import android.widget.FrameLayout;
+final class NativeViews {
+    static FrameLayout layer;
+    static int textureMost;
+    static void textureMostReset() {}
+    static void textureMostRead() {}
+    static void framed(boolean more) {}
+    static void latch() {}
+    static void clearCookies() {}
+    static void behind() {}
+    static void moveTo(FrameLayout l) {}
+    static void focused() {}
+}
+EOF
+    SDK_FILES+=("$JAVAC_TMP/gen/dev/invar/Folds.java" "$JAVAC_TMP/gen/dev/invar/NativeViews.java")
     "$JAVAC_BIN" -proc:none -XDshould-stop.ifError=FLOW -Xlint:none \
       -cp "$CP" -d "$JAVAC_TMP/classes" "${SDK_FILES[@]}"
-    echo "  OK   javac compiled ${#SDK_FILES[@]} pure-SDK + jzlib Java files (Folds/NativeViews skipped: no cached AndroidX/Media3 AARs)"
+    echo "  OK   javac compiled ${#SDK_FILES[@]} pure-SDK + jzlib Java files (Folds/NativeViews stubbed: no Media3/Window AARs)"
+    "$JAVAC_BIN" -proc:none -XDshould-stop.ifError=FLOW -Xlint:none \
+      -cp "$CP:$JAVAC_TMP/classes" -d "$JAVAC_TMP/ext-classes" \
+      android/api/ExternalHostApiCompileTest.java
+    echo "  OK   external-package (com.example.app) compiled against 8 pure-SDK dev.invar.* extension APIs"
+  fi
+
+  if [ -x "$JAVAP_BIN" ]; then
+    JAVAP_BIN="$JAVAP_BIN" CLASSES_DIR="$JAVAC_TMP/classes" HAS_AARS="$HAS_AARS" python3 - <<'PY'
+import os, re, subprocess, sys
+
+javap = os.environ["JAVAP_BIN"]
+cls_dir = os.environ["CLASSES_DIR"]
+has_aars = int(os.environ["HAS_AARS"]) == 1
+
+# Exact public API allowlist for every exposed dev.invar.* extension class (rejects accidental leaks
+# of internal constructors, mutable static fields, or package-private JNI/host plumbing).
+allowlist = {
+    "Host": {
+        "public static dev.invar.MainActivity activity();",
+        "public static boolean isResumed();",
+        "public static android.os.Handler mainHandler();",
+        "public static java.lang.String cachedThemePref(android.content.Context);",
+        "public static boolean initialDark(android.content.Context, boolean);",
+        "public static void saveThemePref(android.content.Context, java.lang.String);",
+        "public static void log(java.lang.String);",
+    },
+    "Keeps": {
+        "public static byte[] read(java.lang.String, long, long);",
+    },
+    "Loopback": {
+        "public static int open(java.lang.String, int, dev.invar.Loopback$Taker) throws java.io.IOException;",
+        "public static int port(int);",
+        "public static void respond(int, long, int, java.util.List<java.lang.String[]>, byte[]);",
+        "public static void close(int);",
+    },
+    "Loopback$Asked": {
+        "public final long request;",
+        "public final java.lang.String method;",
+        "public final java.lang.String path;",
+        "public final java.util.List<java.lang.String[]> headers;",
+        "public final byte[] body;",
+        "public java.lang.String header(java.lang.String);",
+        "public java.lang.String json();",
+    },
+    "MainActivity": {
+        "public static final java.lang.String META_ENV;",
+        "public static final java.lang.String META_EDGE;",
+        "public static final java.lang.String META_GROUND;",
+        "public dev.invar.MainActivity();",
+        "public static long hiddenAt();",
+        "public void onWindowFocusChanged(boolean);",
+        "public void onConfigurationChanged(android.content.res.Configuration);",
+        "public void onRequestPermissionsResult(int, java.lang.String[], int[]);",
+        "public void onBackPressed();",
+        "public void onTrimMemory(int);",
+    },
+    "Native": {
+        "public static native void postBytes(java.lang.String, byte[]);",
+        "public static void post(java.lang.String, java.lang.String);",
+    },
+    "Natives": {
+        "public static void put(java.lang.String, dev.invar.Natives$Handler);",
+        "public static void remove(java.lang.String);",
+    },
+    "Notices": {
+        "public static final java.lang.String OPENS;",
+        "public static void show(android.content.Context, java.lang.String, java.lang.String, java.lang.String, java.lang.String, java.lang.String);",
+        "public static void cancel(java.lang.String);",
+        "public static void token(java.lang.String);",
+    },
+    "Picks": {
+        "public static byte[] read(int, long, long) throws java.io.IOException;",
+        "public static java.lang.String hash(int) throws java.lang.Exception;",
+        "public static void release(int);",
+    },
+}
+if has_aars:
+    allowlist["NativeViews"] = {
+        "public static void setDirect(dev.invar.NativeViews$Direct);",
+        "public static dev.invar.NativeViews$Direct direct();",
+    }
+
+for cls, expected in sorted(allowlist.items()):
+    out = subprocess.check_output([javap, "-public", "-cp", cls_dir, f"dev.invar.{cls}"], text=True)
+    actual = set()
+    for line in out.splitlines():
+        s = line.strip()
+        if not s or s.startswith("Compiled from ") or s.startswith("public ") and (s.endswith("{") or " class " in s or " interface " in s) or s == "}":
+            continue
+        if s.startswith("public "):
+            actual.add(s)
+    extra = sorted(actual - expected)
+    missing = sorted(expected - actual)
+    if extra or missing:
+        print(f"ERROR: public API drift in dev.invar.{cls}!\n  unexpected public: {extra}\n  missing public:    {missing}", file=sys.stderr)
+        sys.exit(1)
+print(f"  OK   javap exact public API allowlist verified across {len(allowlist)} dev.invar.* classes")
+PY
   fi
 else
   echo "  SKIP: javac or Android SDK android.jar not found on this machine"

@@ -19,6 +19,13 @@ import android.widget.FrameLayout;
 
 /** Hosts one MBView inside the system bars and above the keyboard. */
 public class MainActivity extends Activity {
+    /** Manifest {@code <meta-data>} key for semicolon-separated {@code K=V} default environment variables. */
+    public static final String META_ENV = "dev.invar.env";
+    /** Manifest {@code <meta-data>} boolean key enabling edge-to-edge layout under system bars. */
+    public static final String META_EDGE = "dev.invar.edge";
+    /** Manifest {@code <meta-data>} key for comma-separated light/dark page background hex colors. */
+    public static final String META_GROUND = "dev.invar.ground";
+
     @Override
     protected void onCreate(Bundle saved) {
         super.onCreate(saved);
@@ -44,13 +51,13 @@ public class MainActivity extends Activity {
         try {
             Bundle meta = getPackageManager().getApplicationInfo(getPackageName(), android.content.pm.PackageManager.GET_META_DATA).metaData;
             if (meta != null) {
-                defaults = meta.getString("dev.invar.env");
+                defaults = meta.getString(META_ENV);
                 // what shows under the system bars, light and dark (<meta-data android:name="dev.invar.ground"
                 // android:value="#F5F3EF,#1B1C1F">: the app's page ground), else mbui's own
                 // the app lays itself out round the system bars (<meta-data android:name="dev.invar.edge"
                 // android:value="true">): its view under them, from the screen's top to its foot, `bars` said to it
-                edge = meta.getBoolean("dev.invar.edge", false);
-                String ground = meta.getString("dev.invar.ground");
+                edge = meta.getBoolean(META_EDGE, false);
+                String ground = meta.getString(META_GROUND);
                 if (ground != null && ground.indexOf(',') > 0) {
                     try {
                         Host.groundLight = Color.parseColor(ground.substring(0, ground.indexOf(',')).trim());
@@ -246,6 +253,14 @@ public class MainActivity extends Activity {
      * as a push wakes its core).
      */
     static volatile long hiddenAt;
+
+    /**
+     * {@link android.os.SystemClock#elapsedRealtime()} timestamp when the app last left the screen,
+     * or {@code 0} while on screen (cleared in {@link #onStart()}).
+     */
+    public static long hiddenAt() {
+        return hiddenAt;
+    }
 
     /**
      * How many of the app's activities are started (main thread): it is off the screen once none is. One going over

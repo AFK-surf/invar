@@ -28,7 +28,9 @@ import java.util.concurrent.ConcurrentHashMap;
  * reads it a part at a time as it goes up ({@link #read}, {@link #hash}, {@link #release}: CoreHost's picked.*, as
  * the app's Android app's PickedFiles.kt).
  */
-final class Picks {
+public final class Picks {
+    private Picks() {}
+
     /**
      * An ask: 0 asking, 1 answered, -1 called off or unreadable; what was picked (its info: its id held, 0 for one read
      * whole, its size, its address; "" for a photo taken or a file given by its path).
@@ -323,31 +325,41 @@ final class Picks {
     // ── a file held, as the core reads it going up (CoreHost: picked.read, picked.hash, picked.release) ──
 
     /** Bytes [start, end) of a file held: as many as there are (fewer at its end). */
-    static byte[] read(int file, long start, long end) throws java.io.IOException {
+    public static byte[] read(int file, long start, long end) throws java.io.IOException {
         Held h = held.get(file);
         if (h == null) throw new java.io.IOException("no such file picked: " + file);
-        int n = (int) Math.max(0, Math.min(end, h.size) - start);
+        if (start < 0 || end < start) throw new IllegalArgumentException("invalid range: [" + start + ", " + end + ")");
+        long span = Math.max(0L, Math.min(end, h.size) - start);
+        if (span > Integer.MAX_VALUE) throw new java.io.IOException("range too large: " + span);
+        int n = (int) span;
+        if (n == 0) return new byte[0];
+        MainActivity a = Host.activity;
+        if (a == null) throw new java.io.IOException("host activity unavailable");
         byte[] out = new byte[n];
-        try (android.os.ParcelFileDescriptor fd = Host.activity.getContentResolver().openFileDescriptor(h.uri, "r");
-             java.io.FileInputStream in = new java.io.FileInputStream(fd.getFileDescriptor())) {
-            java.nio.channels.FileChannel ch = in.getChannel();
-            java.nio.ByteBuffer buf = java.nio.ByteBuffer.wrap(out);
-            long at = start;
-            while (buf.hasRemaining()) {
-                int r = ch.read(buf, at);
-                if (r <= 0) break;
-                at += r;
+        try (android.os.ParcelFileDescriptor fd = a.getContentResolver().openFileDescriptor(h.uri, "r")) {
+            if (fd == null) throw new java.io.IOException("not readable");
+            try (java.io.FileInputStream in = new java.io.FileInputStream(fd.getFileDescriptor())) {
+                java.nio.channels.FileChannel ch = in.getChannel();
+                java.nio.ByteBuffer buf = java.nio.ByteBuffer.wrap(out);
+                long at = start;
+                while (buf.hasRemaining()) {
+                    int r = ch.read(buf, at);
+                    if (r <= 0) break;
+                    at += r;
+                }
+                return buf.position() == n ? out : java.util.Arrays.copyOf(out, buf.position());
             }
-            return buf.position() == n ? out : java.util.Arrays.copyOf(out, buf.position());
         }
     }
 
     /** A file held's SHA-256 (lowercase hex), read through once. */
-    static String hash(int file) throws Exception {
+    public static String hash(int file) throws Exception {
         Held h = held.get(file);
         if (h == null) throw new java.io.IOException("no such file picked: " + file);
+        MainActivity a = Host.activity;
+        if (a == null) throw new java.io.IOException("host activity unavailable");
         java.security.MessageDigest d = java.security.MessageDigest.getInstance("SHA-256");
-        try (InputStream in = Host.activity.getContentResolver().openInputStream(h.uri)) {
+        try (InputStream in = a.getContentResolver().openInputStream(h.uri)) {
             if (in == null) throw new java.io.IOException("not readable");
             byte[] buf = new byte[1 << 20];
             for (int r; (r = in.read(buf)) > 0; ) d.update(buf, 0, r);
@@ -358,7 +370,7 @@ final class Picks {
     }
 
     /** A file held let go of (gone up, or taken out of the message). */
-    static void release(int file) {
+    public static void release(int file) {
         held.remove(file);
     }
 }

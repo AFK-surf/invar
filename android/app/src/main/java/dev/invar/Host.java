@@ -11,10 +11,33 @@ import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.view.inputmethod.InputMethodManager;
 
-/** What the C host calls back into Java for (from the app's thread: MBView's). */
-final class Host {
-    static MainActivity activity;
+/**
+ * What the C host calls back into Java for (from the app's thread: MBView's), plus public static
+ * read-only host state and logging helpers for downstream Android apps in their own Java package.
+ */
+public final class Host {
+    private Host() {}
+
+    static volatile MainActivity activity;
     static MBView view;
+
+    /**
+     * The most recently attached {@link MainActivity}, or {@code null} before creation.
+     * Callers on background threads should check {@link MainActivity#isDestroyed()} before UI use.
+     */
+    public static MainActivity activity() {
+        return activity;
+    }
+
+    /** Whether the host activity is currently resumed on screen. */
+    public static boolean isResumed() {
+        return resumed;
+    }
+
+    /** Shared main-looper {@link Handler} for posting UI-thread work from background threads. */
+    public static Handler mainHandler() {
+        return main;
+    }
     /** Monotonic generation of the active MBView (main thread write, app thread read for gating). */
     static volatile int activeViewGen = 1;
     private static final Object appViewGenLock = new Object();
@@ -792,12 +815,13 @@ final class Host {
         main.post(() -> { if (activity != null) activity.setBackEnabled(backWanted); });
     }
 
-    static void log(String s) {
+    public static void log(String s) {
+        String msg = s != null ? s : "null";
         java.io.Writer f = logFile;
         if (f != null) {
             synchronized (Host.class) {
                 try {
-                    f.write(s);
+                    f.write(msg);
                     f.write('\n');
                     f.flush();
                 } catch (java.io.IOException e) {
@@ -805,7 +829,7 @@ final class Host {
                 }
             }
         }
-        Log.i("mbui", s);
+        Log.i("mbui", msg);
     }
 
     /**

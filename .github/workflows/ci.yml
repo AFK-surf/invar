@@ -345,11 +345,22 @@ jobs:
                 android/app/src/main/java/dev/invar/ImeRequest.java android/app/src/main/java/dev/invar/ImeSession.java android/ime/ImeRequestTest.java android/ime/ImeSessionTest.java \
                 android/app/src/main/java/dev/invar/GlyphsAhead.java android/app/src/main/java/dev/invar/TextPieces.java android/text/GlyphsAheadTest.java android/text/TextPiecesTest.java \
                 android/app/src/main/java/dev/invar/UrlOpener.java android/url/UrlOpenerTest.java
+              mkdir -p target/android_api_java
+              nice -n 10 javac -d target/android_api_java \
+                android/app/src/main/java/dev/invar/Natives.java \
+                android/app/src/main/java/dev/invar/Loopback.java \
+                android/api/stubs/dev/invar/Host.java \
+                android/api/stubs/dev/invar/Native.java \
+                android/api/stubs/dev/invar/LoginService.java \
+                android/api/NativesTestBridge.java \
+                android/api/ExternalNativesRuntimeTest.java \
+                android/api/ExternalLoopbackRuntimeTest.java
               JPIDS=()
               nice -n 10 java -cp target/android_java dev.invar.RawPremulTest & JPIDS+=($!)
               (nice -n 10 java -cp target/android_java dev.invar.FramePacerTest && nice -n 10 java -cp target/android_java dev.invar.FrameSchedulerPropertyTest) & JPIDS+=($!)
               (nice -n 10 java -cp target/android_java dev.invar.ImeRequestTest && nice -n 10 java -cp target/android_java dev.invar.ImeSessionTest) & JPIDS+=($!)
               (nice -n 10 java -cp target/android_java dev.invar.GlyphsAheadTest && nice -n 10 java -cp target/android_java dev.invar.TextPiecesTest && nice -n 10 java -cp target/android_java dev.invar.UrlOpenerTest) & JPIDS+=($!)
+              (nice -n 10 java -cp target/android_api_java com.example.app.ExternalNativesRuntimeTest && nice -n 10 java -cp target/android_api_java com.example.app.ExternalLoopbackRuntimeTest) & JPIDS+=($!)
               JFAIL=0
               for jp in "${JPIDS[@]}"; do wait "$jp" || JFAIL=1; done
               exit "$JFAIL"
@@ -995,11 +1006,22 @@ jobs:
                 android/app/src/main/java/dev/invar/ImeRequest.java android/app/src/main/java/dev/invar/ImeSession.java android/ime/ImeRequestTest.java android/ime/ImeSessionTest.java \
                 android/app/src/main/java/dev/invar/GlyphsAhead.java android/app/src/main/java/dev/invar/TextPieces.java android/text/GlyphsAheadTest.java android/text/TextPiecesTest.java \
                 android/app/src/main/java/dev/invar/UrlOpener.java android/url/UrlOpenerTest.java
+              mkdir -p target/android_api_java
+              nice -n 10 javac -d target/android_api_java \
+                android/app/src/main/java/dev/invar/Natives.java \
+                android/app/src/main/java/dev/invar/Loopback.java \
+                android/api/stubs/dev/invar/Host.java \
+                android/api/stubs/dev/invar/Native.java \
+                android/api/stubs/dev/invar/LoginService.java \
+                android/api/NativesTestBridge.java \
+                android/api/ExternalNativesRuntimeTest.java \
+                android/api/ExternalLoopbackRuntimeTest.java
               JPIDS=()
               nice -n 10 java -cp target/android_java dev.invar.RawPremulTest & JPIDS+=($!)
               (nice -n 10 java -cp target/android_java dev.invar.FramePacerTest && nice -n 10 java -cp target/android_java dev.invar.FrameSchedulerPropertyTest) & JPIDS+=($!)
               (nice -n 10 java -cp target/android_java dev.invar.ImeRequestTest && nice -n 10 java -cp target/android_java dev.invar.ImeSessionTest) & JPIDS+=($!)
               (nice -n 10 java -cp target/android_java dev.invar.GlyphsAheadTest && nice -n 10 java -cp target/android_java dev.invar.TextPiecesTest && nice -n 10 java -cp target/android_java dev.invar.UrlOpenerTest) & JPIDS+=($!)
+              (nice -n 10 java -cp target/android_api_java com.example.app.ExternalNativesRuntimeTest && nice -n 10 java -cp target/android_api_java com.example.app.ExternalLoopbackRuntimeTest) & JPIDS+=($!)
               JFAIL=0
               for jp in "${JPIDS[@]}"; do wait "$jp" || JFAIL=1; done
               exit "$JFAIL"

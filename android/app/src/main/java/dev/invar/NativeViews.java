@@ -99,7 +99,9 @@ import java.util.concurrent.atomic.AtomicInteger;
  * context (each picture's textures) done on the GL thread (MBView.toRender, Picture.latch).
  */
 @OptIn(markerClass = UnstableApi.class)
-final class NativeViews {
+public final class NativeViews {
+    private NativeViews() {}
+
     static FrameLayout layer;
     static final ConcurrentHashMap<Integer, NView> views = new ConcurrentHashMap<>();
     static final AtomicInteger next = new AtomicInteger();
@@ -1363,9 +1365,9 @@ final class NativeViews {
 
     /**
      * How a video's reads are read by the host itself, past the app and its (GL) thread, where its app has a reader
-     * of its own (the app's core: AdbCore.read) and told the view how (view_tell 6): set once by the app's Java.
+     * of its own and told the view how (view_tell 6): set once by the app's Java via {@link #setDirect(Direct)}.
      */
-    interface Direct {
+    public interface Direct {
         /**
          * `length` bytes from `offset` of what `how` names read, each piece handed to `to` as it comes (on any
          * thread), as the app answers a read (readAnswer); what stops it, or null where it cannot be read so (read
@@ -1374,11 +1376,21 @@ final class NativeViews {
         Runnable read(String how, long offset, int length, Answers to);
     }
 
-    interface Answers {
+    public interface Answers {
         void answer(byte[] data, double total, boolean more);
     }
 
     static volatile Direct direct;
+
+    /** Installs (or clears with {@code null}) the out-of-band direct video byte reader. */
+    public static void setDirect(Direct reader) {
+        direct = reader;
+    }
+
+    /** Returns the currently installed direct video byte reader, or {@code null} if none is set. */
+    public static Direct direct() {
+        return direct;
+    }
 
     /** Read `r`'s next bytes, from the app (readAnswer) or the host's own reader (Direct), on whichever thread. */
     static void answered(Video vid, Read r, byte[] data, double total, boolean more) {
