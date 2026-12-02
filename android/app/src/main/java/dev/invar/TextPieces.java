@@ -117,11 +117,52 @@ final class TextPieces {
     }
 
     /**
+     * Characters that Android Minikin's {@code FontCollection::itemize} keeps in the preceding fallback font instead
+     * of returning to the primary font: measuring them in the same {@code getTextRunAdvances} run as a preceding
+     * fallback character returns the fallback font's advance (e.g. Noto Sans CJK's proportional dot) while
+     * {@link MBText#draw} rasterizes standalone clusters in the primary font (e.g. JetBrains Mono's centered monospace dot).
+     * AOSP's sticky allowlist also includes U+2640 (♀), U+2642 (♂), and U+2695 (⚕); those are intentionally omitted
+     * here because they appear inside emoji ZWJ sequences where splitting would bisect a grapheme cluster.
+     */
+    static boolean isMinikinSticky(char c) {
+        return c == '.' || c == ',' || c == '-' || c == ':' || c == ';' || c == '!' || c == '?'
+                || c == 0x00A0 || c == 0x2010 || c == 0x2011 || c == 0x202F;
+    }
+
+    /**
+     * Whether {@code c} lies outside Latin/Greek/Cyrillic/General-Punctuation (which may kern with ASCII punctuation
+     * in a primary font) and may come from a fallback font that would hijack a following {@link #isMinikinSticky} char.
+     */
+    static boolean mayFallbackBeforeSticky(char c) {
+        if (c < 0x0530) return false;
+        if (c >= 0x1E00 && c <= 0x1EFF) return false;
+        if (c >= 0x2000 && c <= 0x206F) return c == 0x2025 || c == 0x203B;
+        return true;
+    }
+
+    /**
+     * Whether {@code text[i]} is a Minikin-sticky character after a potential fallback-font base character (skipping
+     * intervening combining/extending non-unit marks, e.g. {@code 中\u0301.}).
+     */
+    static boolean isStickyBreakAt(char[] text, int start, int i) {
+        if (i <= start || !isMinikinSticky(text[i])) return false;
+        int prev = i - 1;
+        while (prev > start && !isUnitChar(text[prev]) && !mayFallbackBeforeSticky(text[prev])) {
+            prev--;
+        }
+        return mayFallbackBeforeSticky(text[prev]);
+    }
+
+    /**
      * Boundaries at or coarser than AOSP Minikin's {@code LayoutUtils.cpp} piece boundaries (spaces and Han
-     * ideographs): never splits inside a Minikin piece, so cached piece advances stay bit-exact across all fonts.
+     * ideographs) plus {@link #isStickyBreakAt}, so cached pieces match {@link #measureRunNoSticky} bit-for-bit.
      */
     static boolean isPieceBreakBefore(char c) {
         return c == ' ' || c == 0x3000 || isHan(c);
+    }
+
+    static boolean isPieceBreakAt(char[] text, int pieceStart, int i) {
+        return isPieceBreakBefore(text[i]) || isStickyBreakAt(text, pieceStart, i);
     }
 
     /** Whether {@code c} is a standalone non-joining LTR BMP cluster unit (matching {@link #scanChars}). */
@@ -224,24 +265,45 @@ final class TextPieces {
     }
 
     /**
-     * End index of the Minikin layout piece starting at {@code i} within {@code text[0..limit)}.
-     * When {@code !units}, never splits immediately before a non-unit char (combining mark, variation selector,
-     * surrogate, ZWJ, etc.), keeping any attached sequence intact inside the uncached miss span.
+     * End index of the layout piece starting at {@code i} within {@code text[0..limit)}.
+     * When {@code !units}, never splits immediately before a non-unit combining/extending char (combining mark,
+     * variation selector, surrogate, ZWJ, etc.), while still breaking before standalone {@link #isMinikinSticky}
+     * non-unit chars ({@code U+00A0}, {@code U+2010}, {@code U+2011}) after a fallback character.
      */
     static int nextPieceEnd(char[] text, int i, int limit, boolean units) {
+        int start = i;
         if (isSpaceBreak(text[i])) {
             i++;
         } else {
             i++;
-            while (i < limit && !isPieceBreakBefore(text[i])) i++;
+            while (i < limit && !isPieceBreakAt(text, start, i)) i++;
         }
         if (!units) {
-            while (i < limit && !isUnitChar(text[i])) {
+            while (i < limit && !isUnitChar(text[i]) && !isMinikinSticky(text[i])) {
                 i++;
-                while (i < limit && !isPieceBreakBefore(text[i])) i++;
+                while (i < limit && !isPieceBreakAt(text, start, i)) i++;
             }
         }
         return i;
+    }
+
+    /**
+     * Measure {@code chars[start..end)} via {@code measurer}, splitting before any {@link #isStickyBreakAt}
+     * boundary so Minikin resets to the primary font and advances match standalone cluster rasterization.
+     */
+    static void measureRunNoSticky(Measurer measurer, char[] chars, int start, int end, float[] adv) {
+        int segStart = start;
+        for (int i = start + 1; i < end; i++) {
+            if (isStickyBreakAt(chars, segStart, i)) {
+                int len = i - segStart;
+                measurer.measure(chars, segStart, len, adv, segStart);
+                segStart = i;
+            }
+        }
+        int len = end - segStart;
+        if (len > 0) {
+            measurer.measure(chars, segStart, len, adv, segStart);
+        }
     }
 
     static int pieceHash(char[] text, int start, int len) {
@@ -376,7 +438,7 @@ final class TextPieces {
             int start, int end, boolean units) {
         int count = end - start;
         if (count == 0) return;
-        measurer.measure(text, start, count, adv, start);
+        measureRunNoSticky(measurer, text, start, end, adv);
         int i = start;
         while (i < end) {
             int pStart = i;

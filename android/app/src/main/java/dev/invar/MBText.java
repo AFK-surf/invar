@@ -166,6 +166,25 @@ final class MBText {
         }
     }
 
+    /**
+     * Measure {@code chars[start..end)} with {@code Paint.getTextRunAdvances}, splitting before any
+     * {@link TextPieces#isStickyBreakAt} boundary so Minikin resets to the primary font and advances match {@link #draw}.
+     */
+    static void measureRunNoSticky(Paint p, char[] chars, int start, int end, boolean isRtl) {
+        int segStart = start;
+        for (int i = start + 1; i < end; i++) {
+            if (TextPieces.isStickyBreakAt(chars, segStart, i)) {
+                int len = i - segStart;
+                p.getTextRunAdvances(chars, segStart, len, segStart, len, isRtl, adv, segStart);
+                segStart = i;
+            }
+        }
+        int len = end - segStart;
+        if (len > 0) {
+            p.getTextRunAdvances(chars, segStart, len, segStart, len, isRtl, adv, segStart);
+        }
+    }
+
     static final TextPieces textPieces = new TextPieces();
     static final PaintMeasurer paintMeasurer = new PaintMeasurer();
 
@@ -608,7 +627,7 @@ final class MBText {
             Bidi b = new Bidi(chars, 0, null, 0, n, Bidi.DIRECTION_DEFAULT_LEFT_TO_RIGHT);
             for (int r = 0; r < b.getRunCount(); r++) {
                 int rs = b.getRunStart(r), rl = b.getRunLimit(r) - rs;
-                p.getTextRunAdvances(chars, rs, rl, rs, rl, (b.getRunLevel(r) & 1) != 0, adv, rs);
+                measureRunNoSticky(p, chars, rs, rs + rl, (b.getRunLevel(r) & 1) != 0);
             }
         } else {
             measurePieces(p, font, chars, n, d, units);
