@@ -60,6 +60,8 @@ static HRESULT test_dcomp_commit(void *) {
 static int32_t test_atlas_gen = 0;
 static uint64_t test_image_gen = 0;
 static uint64_t test_image_free_gen = 0;
+// what image 1 is drawn with (mb_image_srv): none, a picture not loaded yet, unless a test gives one
+static ID3D11ShaderResourceView *test_image_srv_1 = NULL;
 
 struct TestStreamHook {
   int vid;
@@ -87,7 +89,7 @@ const wchar_t *mb_win_env(const wchar_t *name) {
 }
 const wchar_t *mb_win_app_id(void) { return L""; }
 void mb_host_request_frame(void) {}
-void *mb_image_srv(int) { return NULL; }
+void *mb_image_srv(int id) { return id == 1 ? (void *)test_image_srv_1 : NULL; }
 uint64_t mb_image_generation(void) { return test_image_gen; }
 uint64_t mb_image_free_generation(void) { return test_image_free_gen; }
 void *mb_stream_srv(int id) {
@@ -1002,6 +1004,394 @@ static void test_stream_hole_glass_blur(void) {
   step_tex->Release();
 }
 
+
+// ---- glass slots (capture / slot_same / slot_fill / slots_evict_budget) ----
+
+static int valid_slots(void) {
+  int n = 0;
+  for (int i = 0; i < MB_GLASS_SLOTS; i++) n += gslots[i].valid ? 1 : 0;
+  return n;
+}
+
+// Two rects (left red-ish `under_r`, right blue) under frosted glass across their seam (blur `blur` pt), on a
+// 200 × 150 pt page; `extra` (kind, tid) one more instance under the glass when kind >= 0.
+static int glass_scene(double *inst, double under_r, double blur, double gx, double gy, double gw, double gh,
+                       int extra_kind, double extra_tid) {
+  int n = 0;
+  fill_p0_rect(inst + (size_t)n * MB_INST, 0, 0, 100, 150, 0, under_r, 0.1, 0.1, 1.0, 0.0);
+  n++;
+  fill_p0_rect(inst + (size_t)n * MB_INST, 100, 0, 100, 150, 0, 0.1, 0.2, 0.9, 1.0, 0.0);
+  n++;
+  if (extra_kind >= 0) {
+    fill_p0_rect(inst + (size_t)n * MB_INST, 70, 50, 60, 40, (double)extra_kind, 1.0, 1.0, 1.0, 1.0, extra_tid);
+    inst[(size_t)n * MB_INST + 14] = 1.0;
+    inst[(size_t)n * MB_INST + 15] = 1.0;
+    n++;
+  }
+  fill_p0_rect(inst + (size_t)n * MB_INST, gx, gy, gw, gh, 5, 1.0, 1.0, 1.0, 0.3, -1.0);
+  inst[(size_t)n * MB_INST + 4] = 12.0;
+  inst[(size_t)n * MB_INST + 6] = 1.0;   // saturation
+  inst[(size_t)n * MB_INST + 7] = blur;
+  inst[(size_t)n * MB_INST + 15] = 1.0;  // opacity
+  n++;
+  return n;
+}
+
+// The largest difference of any channel between two pictures, and how many bytes differ.
+static int max_abs_diff(const uint8_t *a, const uint8_t *b, int w, int h, int *bytes) {
+  int most = 0, n = 0;
+  for (size_t i = 0; i < (size_t)w * (size_t)h * 4u; i++) {
+    int d = abs((int)a[i] - (int)b[i]);
+    if (d) n++;
+    if (d > most) most = d;
+  }
+  if (bytes) *bytes = n;
+  return most;
+}
+
+// RGBA pixel (x, y) of a pw-wide picture.
+static const uint8_t *px_at(const uint8_t *px, int pw, int x, int y) {
+  return px + ((size_t)y * (size_t)pw + (size_t)x) * 4u;
+}
+
+// The glass across the seam (x = 100 pt) of the red-ish and blue rects shows them blurred together: just left of the
+// seam, under it, far bluer than the red rect outside the glass, and than under the glass away from the seam.
+static void check_seam_blurred(const uint8_t *px, int pw, const char *label) {
+  if (!px) return;
+  int seam_b = px_at(px, pw, 199, 140)[2], out_b = px_at(px, pw, 199, 20)[2];
+  printf("win_vbuf: glass slot %s seamB=%d outsideB=%d\n", label, seam_b, out_b);
+  CHECK(seam_b > out_b + 60);
+}
+
+// The scene drawn on a transparent window's canvas (encode's clear_win 1), as mb_render_pixels_of draws otherwise.
+static int render_clear(const double *inst, int32_t count, double scale, int pw, int ph) {
+  size_t n = (size_t)count * MB_INST;
+  float *f = (float *)malloc(n * sizeof(float));
+  if (!f) return 0;
+  for (size_t i = 0; i < n; i++) f[i] = (float)inst[i];
+  float bg[3] = {1.0f, 1.0f, 1.0f};
+  double kw = vw, kh = vh, ks = vscale;
+  vscale = scale;
+  vw = pw / scale;
+  vh = ph / scale;
+  int prev_clear = rw->clear, prev_ad = ad_mode;
+  rw->clear = 1;
+  ad_mode = -1;
+  ID3D11Texture2D *st = fill_vbuf(f, count) ? redrawn_of(pw, ph, count, bg, f, 1) : NULL;
+  rw->clear = prev_clear;
+  ad_mode = prev_ad;
+  vw = kw;
+  vh = kh;
+  vscale = ks;
+  free(f);
+  if (last_inst) fill_vbuf(last_inst, last_count, last_bg);
+  if (!st) return 0;
+  st->Release();
+  return 1;
+}
+
+static void test_glass_slots(void) {
+  const int PW = 400, PH = 300;
+  const double S = 2.0;
+  static double inst[8 * MB_INST];
+  glass_free();
+  test_stream_hooks_reset();
+
+  // 1. A capture kept, shown again from its slot with the very same pixels, and made again as soon as what it is of
+  //    changes: an instance under it, the atlas, the ground, a transparent canvas; one of an earlier frame still kept.
+  int n = glass_scene(inst, 0.9, 8.0, 60, 40, 80, 60, -1, 0.0);
+  int b0 = glass_blurs;
+  uint8_t *px1 = render_rgba_pixels_of(inst, n, 1.0, 1.0, 1.0, S, PW, PH);
+  CHECK(px1 != NULL);
+  CHECK(glass_blurs == b0 + 1);
+  CHECK(valid_slots() == 1);
+  check_seam_blurred(px1, PW, "kept");
+  // (under the glass away from the seam: the red rect, whitened by the glass's tint, not blurred into blue)
+  if (px1) CHECK(px_at(px1, PW, 199, 140)[2] > px_at(px1, PW, 150, 140)[2] + 30);
+  uint8_t *px2 = render_rgba_pixels_of(inst, n, 1.0, 1.0, 1.0, S, PW, PH);
+  CHECK(glass_blurs == b0 + 1);
+  CHECK(bgra_diff_bytes(px1, px2, PW, PH) == 0);
+  free(px2);
+  n = glass_scene(inst, 0.5, 8.0, 60, 40, 80, 60, -1, 0.0);
+  uint8_t *px3 = render_rgba_pixels_of(inst, n, 1.0, 1.0, 1.0, S, PW, PH);
+  CHECK(glass_blurs == b0 + 2);
+  CHECK(valid_slots() == 2);
+  {
+    // (the glass over the left rect: what it shows changed with it)
+    const uint8_t *a = px1 + ((size_t)140 * PW + 150) * 4u, *b = px3 + ((size_t)140 * PW + 150) * 4u;
+    CHECK(a[0] > b[0] + 30);
+  }
+  free(px3);
+  n = glass_scene(inst, 0.9, 8.0, 60, 40, 80, 60, -1, 0.0);
+  px2 = render_rgba_pixels_of(inst, n, 1.0, 1.0, 1.0, S, PW, PH);
+  CHECK(glass_blurs == b0 + 2);
+  CHECK(bgra_diff_bytes(px1, px2, PW, PH) == 0);
+  free(px2);
+  g_atlas_overwrite_seq++;
+  px2 = render_rgba_pixels_of(inst, n, 1.0, 1.0, 1.0, S, PW, PH);
+  CHECK(glass_blurs == b0 + 3);
+  CHECK(bgra_diff_bytes(px1, px2, PW, PH) == 0);
+  free(px2);
+  test_atlas_gen++;
+  px2 = render_rgba_pixels_of(inst, n, 1.0, 1.0, 1.0, S, PW, PH);
+  CHECK(glass_blurs == b0 + 4);
+  free(px2);
+  // (no image under it: an image let go of elsewhere changes nothing it shows)
+  test_image_free_gen++;
+  px2 = render_rgba_pixels_of(inst, n, 1.0, 1.0, 1.0, S, PW, PH);
+  CHECK(glass_blurs == b0 + 4);
+  free(px2);
+  px2 = render_rgba_pixels_of(inst, n, 0.0, 0.0, 0.0, S, PW, PH);
+  CHECK(glass_blurs == b0 + 5);
+  free(px2);
+  CHECK(render_clear(inst, n, S, PW, PH) == 1);
+  CHECK(glass_blurs == b0 + 6);
+  CHECK(render_clear(inst, n, S, PW, PH) == 1);
+  CHECK(glass_blurs == b0 + 6);
+  free(px1);
+
+  // 2. An image under it: not kept while it has no texture (each frame blurred anew), kept once it has, made again
+  //    when an image is let go of (its id may be another's now).
+  uint8_t img[4 * 4 * 4];
+  for (int i = 0; i < 16; i++) {
+    img[i * 4 + 0] = 30;
+    img[i * 4 + 1] = 200;
+    img[i * 4 + 2] = 60;
+    img[i * 4 + 3] = 255;
+  }
+  ID3D11Texture2D *img_tex = NULL;
+  ID3D11ShaderResourceView *img_srv = make_bgra_srv(4, 4, img, &img_tex);
+  CHECK(img_srv != NULL);
+  glass_free();
+  n = glass_scene(inst, 0.9, 8.0, 60, 40, 80, 60, 4, 1.0);
+  b0 = glass_blurs;
+  test_image_srv_1 = NULL;
+  px1 = render_rgba_pixels_of(inst, n, 1.0, 1.0, 1.0, S, PW, PH);
+  free(px1);
+  px1 = render_rgba_pixels_of(inst, n, 1.0, 1.0, 1.0, S, PW, PH);
+  free(px1);
+  CHECK(glass_blurs == b0 + 2);
+  CHECK(valid_slots() == 0);
+  test_image_srv_1 = img_srv;
+  px1 = render_rgba_pixels_of(inst, n, 1.0, 1.0, 1.0, S, PW, PH);
+  CHECK(glass_blurs == b0 + 3);
+  CHECK(valid_slots() == 1);
+  px2 = render_rgba_pixels_of(inst, n, 1.0, 1.0, 1.0, S, PW, PH);
+  CHECK(glass_blurs == b0 + 3);
+  CHECK(bgra_diff_bytes(px1, px2, PW, PH) == 0);
+  free(px2);
+  test_image_free_gen++;
+  px2 = render_rgba_pixels_of(inst, n, 1.0, 1.0, 1.0, S, PW, PH);
+  CHECK(glass_blurs == b0 + 4);
+  CHECK(bgra_diff_bytes(px1, px2, PW, PH) == 0);
+  free(px2);
+  free(px1);
+  test_image_srv_1 = NULL;
+
+  // 3. Never kept: a native view's hole (with a stream composited into the capture, or without), an offscreen layer.
+  glass_free();
+  b0 = glass_blurs;
+  test_stream_hooks[0] = {7, 1, img_srv, 1ULL};
+  test_stream_hook_n = 1;
+  n = glass_scene(inst, 0.9, 8.0, 60, 40, 80, 60, 9, (double)MB_VIEW_TEX + 7.0);
+  for (int k = 0; k < 2; k++) {
+    px1 = render_rgba_pixels_of(inst, n, 1.0, 1.0, 1.0, S, PW, PH);
+    free(px1);
+  }
+  n = glass_scene(inst, 0.9, 8.0, 60, 40, 80, 60, 9, (double)MB_VIEW_TEX + 9.0);
+  for (int k = 0; k < 2; k++) {
+    px1 = render_rgba_pixels_of(inst, n, 1.0, 1.0, 1.0, S, PW, PH);
+    free(px1);
+  }
+  n = glass_scene(inst, 0.9, 8.0, 60, 40, 80, 60, 4, (double)MB_LAYER_TEX + 1.0);
+  for (int k = 0; k < 2; k++) {
+    px1 = render_rgba_pixels_of(inst, n, 1.0, 1.0, 1.0, S, PW, PH);
+    free(px1);
+  }
+  CHECK(glass_blurs == b0 + 6);
+  CHECK(valid_slots() == 0);
+  CHECK(slots_total_bytes() == 0);
+  test_stream_hooks_reset();
+
+  // 4. A blur much smaller than the level it was made in (levels grown by a capture of the whole page first) kept in
+  //    a compact 64-px-aligned texture of its own, then shown from it with the same pixels.
+  glass_free();
+  n = glass_scene(inst, 0.9, 1.0, 2, 2, 196, 146, -1, 0.0);
+  px1 = render_rgba_pixels_of(inst, n, 1.0, 1.0, 1.0, S, PW, PH);
+  free(px1);
+  int big_w = lv[0].w, big_h = lv[0].h;
+  n = glass_scene(inst, 0.9, 1.0, 90, 60, 20, 20, -1, 0.0);
+  b0 = glass_blurs;
+  px1 = render_rgba_pixels_of(inst, n, 1.0, 1.0, 1.0, S, PW, PH);
+  CHECK(glass_blurs == b0 + 1);
+  int compact = -1;
+  for (int i = 0; i < MB_GLASS_SLOTS; i++) {
+    const GlassSlot *gs = &gslots[i];
+    if (gs->valid && gs->grab.w < 200) compact = i;
+  }
+  CHECK(compact >= 0);
+  if (compact >= 0) {
+    const GlassSlot *gs = &gslots[compact];
+    int gw = gs->grab.lw_sk, gh = gs->grab.lh_sk;
+    printf("win_vbuf: glass slot compact %dx%d for blur %dx%d (level %dx%d)\n", gs->bt.w, gs->bt.h, gw, gh, big_w,
+           big_h);
+    CHECK(gs->bt.w == ((gw + 63) & ~63) && gs->bt.h == ((gh + 63) & ~63));
+    CHECK(gs->bt.w < big_w && gs->bt.h < big_h);
+  }
+  check_seam_blurred(px1, PW, "compact");
+  px2 = render_rgba_pixels_of(inst, n, 1.0, 1.0, 1.0, S, PW, PH);
+  CHECK(glass_blurs == b0 + 1);
+  CHECK(bgra_diff_bytes(px1, px2, PW, PH) == 0);
+  free(px2);
+  // (the same picture with an offscreen layer under the glass that draws nothing, it having no texture: a capture not
+  // kept, shown from its level-sized texture; the compact slot's texels read through its own size are the same)
+  n = glass_scene(inst, 0.9, 1.0, 90, 60, 20, 20, 4, (double)MB_LAYER_TEX + 1.0);
+  px2 = render_rgba_pixels_of(inst, n, 1.0, 1.0, 1.0, S, PW, PH);
+  CHECK(glass_blurs == b0 + 2);
+  if (px1 && px2) {
+    int differ = 0;
+    int most = max_abs_diff(px1, px2, PW, PH, &differ);
+    printf("win_vbuf: glass slot compact vs level-sized: max delta %d over %d bytes\n", most, differ);
+    CHECK(most <= 1);
+  }
+  free(px2);
+  free(px1);
+
+  // 5. The byte budget: slots past 64 MB let go of, invalid ones first, then the least lately shown; never one shown
+  //    in the frame being drawn, nor the one being filled.
+  glass_free();
+  gslots_clock = 100;
+  gslots_frame_clock = 50;
+  const int BW = 4096, BH = 1024;  // 16 MB each
+  for (int i = 0; i < 5; i++) {
+    gslots[i].bt = level_tex(DXGI_FORMAT_B8G8R8A8_UNORM, BW, BH);
+    gslots[i].valid = 1;
+    gslots[i].used = (unsigned)(10 + i);
+  }
+  CHECK(gslots[4].bt.t != NULL);
+  gslots[3].valid = 0;
+  CHECK(slots_total_bytes() == (size_t)5 * BW * BH * 4);
+  slots_evict_budget(-1);
+  CHECK(slots_total_bytes() == (size_t)4 * BW * BH * 4);
+  CHECK(gslots[3].bt.t == NULL);
+  CHECK(gslots[0].bt.t != NULL && gslots[1].bt.t != NULL && gslots[2].bt.t != NULL && gslots[4].bt.t != NULL);
+  gslots[0].used = 60;  // shown in the frame being drawn
+  gslots[5].bt = level_tex(DXGI_FORMAT_B8G8R8A8_UNORM, BW, BH);
+  gslots[5].valid = 1;
+  gslots[5].used = 1;
+  slots_evict_budget(5);
+  CHECK(gslots[0].bt.t != NULL && gslots[5].bt.t != NULL);
+  CHECK(gslots[1].bt.t == NULL && !gslots[1].valid);
+  CHECK(gslots[2].bt.t != NULL && gslots[4].bt.t != NULL);
+  CHECK(slots_total_bytes() <= MB_GLASS_CACHE_MAX_BYTES);
+  glass_free();
+  CHECK(slots_total_bytes() == 0 && valid_slots() == 0);
+  gslots_clock = gslots_frame_clock = 0;
+
+  if (img_srv) img_srv->Release();
+  if (img_tex) img_tex->Release();
+}
+
+// Texel (x, y) of atlas page `page` as RGBA; 0 when it cannot be read.
+static int atlas_texel(int page, int x, int y, uint8_t out[4]) {
+  D3D11_TEXTURE2D_DESC td = {};
+  td.Width = 1;
+  td.Height = 1;
+  td.MipLevels = td.ArraySize = 1;
+  td.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+  td.SampleDesc.Count = 1;
+  td.Usage = D3D11_USAGE_STAGING;
+  td.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+  ID3D11Texture2D *st = NULL;
+  if (FAILED(dev->CreateTexture2D(&td, NULL, &st)) || !st) return 0;
+  D3D11_BOX box = {(UINT)x, (UINT)y, 0, (UINT)x + 1, (UINT)y + 1, 1};
+  ctx->CopySubresourceRegion(st, 0, 0, 0, 0, atlas, D3D11CalcSubresource(0, (UINT)page, 1), &box);
+  D3D11_MAPPED_SUBRESOURCE m = {};
+  int ok = 0;
+  if (SUCCEEDED(ctx->Map(st, 0, D3D11_MAP_READ, 0, &m))) {
+    memcpy(out, m.pData, 4);
+    ctx->Unmap(st, 0);
+    ok = 1;
+  }
+  st->Release();
+  return ok;
+}
+
+// ---- the atlas's queued uploads (mb_atlas_upload / atlas_flush) and the GPU's time (gpu_q_*) ----
+static void test_atlas_flush_and_gpu_time(void) {
+  atlas_flush();
+  const int Y = mb_atlas_size - 8;
+  uint8_t ga[4 * 3 * 4], gb[4 * 2 * 4], gc[3 * 3 * 4], gd[2 * 2 * 4];
+  memset(ga, 0x11, sizeof ga);
+  memset(gb, 0x22, sizeof gb);
+  memset(gc, 0x33, sizeof gc);
+  memset(gd, 0x44, sizeof gd);
+  // (what was there before: a texel the strip's padding clears, one past it kept)
+  uint8_t dirt[1 * 3 * 4];
+  memset(dirt, 0x99, sizeof dirt);
+  mb_atlas_upload(4, Y, 1, 3, dirt);
+  mb_atlas_upload(30, Y, 1, 3, dirt);
+  atlas_flush();
+  int u0 = atlas_updates;
+  // A and B one after the other on one shelf (B 1 px past A, shorter), C apart
+  mb_atlas_upload(0, Y, 4, 3, ga);
+  mb_atlas_upload(5, Y, 4, 2, gb);
+  mb_atlas_upload(20, Y, 3, 3, gc);
+  CHECK(atlas_puts_n == 3);
+  CHECK(atlas_updates == u0);
+  atlas_flush();
+  CHECK(atlas_puts_n == 0 && atlas_px_len == 0);
+  CHECK(atlas_updates == u0 + 2);
+  uint8_t t[4] = {};
+  CHECK(atlas_texel(0, 0, Y, t) && t[0] == 0x11 && t[3] == 0x11);
+  CHECK(atlas_texel(0, 3, Y + 2, t) && t[0] == 0x11);
+  CHECK(atlas_texel(0, 4, Y + 1, t) && t[0] == 0 && t[3] == 0);  // the 1 px between them
+  CHECK(atlas_texel(0, 5, Y, t) && t[0] == 0x22);
+  CHECK(atlas_texel(0, 8, Y + 1, t) && t[0] == 0x22);
+  CHECK(atlas_texel(0, 6, Y + 2, t) && t[0] == 0 && t[3] == 0);  // under the shorter one
+  CHECK(atlas_texel(0, 20, Y, t) && t[0] == 0x33);
+  CHECK(atlas_texel(0, 22, Y + 2, t) && t[0] == 0x33);
+  CHECK(atlas_texel(0, 30, Y + 1, t) && t[0] == 0x99);
+
+  // (queued puts go into the texture before the atlas grows: copied with the pages kept)
+  mb_atlas_upload(40, Y, 2, 2, gd);
+  CHECK(atlas_puts_n == 1);
+  int was_pages = atlas_pages_n;
+  CHECK(mb_host_atlas_pages(0, was_pages + 1) == 1);
+  CHECK(atlas_puts_n == 0);
+  CHECK(atlas_texel(0, 41, Y + 1, t) && t[0] == 0x44);
+  CHECK(atlas_texel(0, 0, Y, t) && t[0] == 0x11);
+  CHECK(mb_host_atlas_pages(0, was_pages) == 1);
+  // (a put for a page the atlas does not have: not queued, every window's next frame drawn again)
+  uint64_t seq0 = g_atlas_overwrite_seq;
+  mb_atlas_upload(0, mb_atlas_size * was_pages + 1, 2, 2, gd);
+  CHECK(atlas_puts_n == 0);
+  CHECK(g_atlas_overwrite_seq == seq0 + 1);
+
+  // The GPU's time: a ring of timestamp queries round each submitted frame, read without waiting once done.
+  gpu_q_ensure();
+  printf("win_vbuf: gpu queries %s\n", gpu_q_ok ? "made" : "not had (-1)");
+  if (gpu_q_ok) {
+    static double ginst[4 * MB_INST];
+    fill_rect_instances(ginst, 4);
+    for (int i = 0; i < MB_GPU_Q_SLOTS + 2; i++) CHECK(submit(ginst, 4, 1.0, 1.0, 1.0) == 1);
+    ctx->Flush();
+    int in_flight = 1;
+    double ms = -1.0;
+    for (int tries = 0; tries < 1000 && in_flight; tries++) {
+      ms = mb_host_gpu_ms();
+      in_flight = 0;
+      for (int i = 0; i < MB_GPU_Q_SLOTS; i++) in_flight |= gpu_q[i].in_flight;
+      if (in_flight) Sleep(1);
+    }
+    printf("win_vbuf: gpu ms %.4f\n", ms);
+    CHECK(!in_flight);
+    CHECK(ms >= 0.0);
+  } else {
+    CHECK(mb_host_gpu_ms() == -1.0);
+  }
+}
+
 int main(void) {
   CHECK(mb_host_frames_dropped() == 0);
   test_dropped_step_logic();
@@ -1825,6 +2215,13 @@ int main(void) {
 
   // 20. Layered video streams under kind == 9 holes composite into glass captures before blur.
   test_stream_hole_glass_blur();
+
+  // 21. Glass captures kept in slots, shown again with the same pixels, made again as what they are of changes;
+  //     never kept over streams, native views or layers; compact copies; the 64 MB budget.
+  test_glass_slots();
+
+  // 22. Glyph uploads queued and put in per shelf strip; the GPU's time from the timestamp query ring.
+  test_atlas_flush_and_gpu_time();
 
   if (failed) return 1;
   printf("win_vbuf: ok\n");

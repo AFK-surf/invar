@@ -54,6 +54,17 @@ static int video_support = 1;
 // the glyphs' atlas: a texture array of pages mb_atlas_size square (atlas_pages.h), as many as atlas_pages_n
 static ID3D11Texture2D *atlas;
 static int atlas_pages_n = 1;
+// glyphs put in the atlas and not yet in its texture (mb_atlas_upload, atlas_flush)
+struct AtlasPut {
+  int page, x, y, w, h;
+  size_t off;
+};
+static AtlasPut *atlas_puts;
+static int atlas_puts_n, atlas_puts_cap;
+static uint8_t *atlas_px_buf;
+static size_t atlas_px_len, atlas_px_cap;
+static uint8_t *atlas_row_buf;
+static size_t atlas_row_cap;
 
 static int valid_atlas_size(int size) {
   return size >= 512 && size <= 4096 && (size & (size - 1)) == 0;
@@ -2843,7 +2854,13 @@ static ID3D11Buffer *bl_comp_vbuf;
 static ID3D11Buffer *layer_vbuf;
 static size_t layer_vbuf_cap;
 
+static void gpu_q_free(void);
+
 static void release_pipeline(void) {
+  gpu_q_free();
+  // (glyphs queued for the atlas let go of with it: a device made anew has an atlas of its own, drawn again)
+  atlas_puts_n = 0;
+  atlas_px_len = 0;
   if (kinds_thread) {
     WaitForSingleObject(kinds_thread, INFINITE);
     CloseHandle(kinds_thread);
@@ -3244,16 +3261,122 @@ extern "C" int mb_atlas_fits(int x, int y, int w, int h) {
   return page < atlas_pages_n && x + w <= mb_atlas_size && ly + h <= mb_atlas_size;
 }
 
+// Glyphs put in the atlas before the next draw, queued (atlas_flush puts them in, as encode_rects begins): those on one
+// shelf one after the other (same page and top, the next 1 px past the last, within one 512 px plot: hostapi's
+// atlas.pion places them so) put in with one UpdateSubresource of the strip they make, not one each.
+static int atlas_updates;  // UpdateSubresource calls made for the atlas (read by the tests)
+
+static void atlas_put_now(int page, int x, int y, int w, int h, const void *rgba) {
+  // (a page the atlas no longer has, its device made anew since it was queued: nothing)
+  if (!ctx || !atlas || page < 0 || page >= atlas_pages_n) return;
+  atlas_updates++;
+  D3D11_BOX box = {(UINT)x, (UINT)y, 0, (UINT)(x + w), (UINT)(y + h), 1};
+  ctx->UpdateSubresource(atlas, D3D11CalcSubresource(0, (UINT)page, 1), &box, rgba, (UINT)w * 4, 0);
+}
+
+// What is queued for the atlas put in it (before anything draws from it, or its texture is made anew).
+static void atlas_flush(void) {
+  if (atlas_puts_n == 0) return;
+  if (!ctx || !atlas) {
+    atlas_puts_n = 0;
+    atlas_px_len = 0;
+    return;
+  }
+  int i = 0;
+  while (i < atlas_puts_n) {
+    AtlasPut first = atlas_puts[i];
+    int plot_x = first.x >> 9;
+    int j = i + 1;
+    int right = first.x + first.w;
+    int h = first.h;
+    while (j < atlas_puts_n) {
+      AtlasPut g = atlas_puts[j];
+      if (g.page != first.page || g.y != first.y || g.x != right + 1 || (g.x >> 9) != plot_x) break;
+      right = g.x + g.w;
+      if (g.h > h) h = g.h;
+      j++;
+    }
+    if (j - i == 1) {
+      atlas_put_now(first.page, first.x, first.y, first.w, first.h, atlas_px_buf + first.off);
+    } else {
+      int w = right - first.x;
+      size_t bytes = (size_t)w * (size_t)h * 4;
+      if (bytes > atlas_row_cap) {
+        size_t cap = bytes <= (SIZE_MAX / 2) ? bytes * 2 : bytes;
+        uint8_t *grown = (uint8_t *)realloc(atlas_row_buf, cap);
+        if (!grown && cap != bytes) {
+          cap = bytes;
+          grown = (uint8_t *)realloc(atlas_row_buf, cap);
+        }
+        if (grown) {
+          atlas_row_buf = grown;
+          atlas_row_cap = cap;
+        }
+      }
+      if (atlas_row_buf && atlas_row_cap >= bytes) {
+        // (the strip's texels no glyph of it covers, the 1 px between them and under shorter ones, clear: the shelf's
+        // room, no glyph's)
+        memset(atlas_row_buf, 0, bytes);
+        for (int k = i; k < j; k++) {
+          AtlasPut g = atlas_puts[k];
+          int ox = g.x - first.x;
+          const uint8_t *src = atlas_px_buf + g.off;
+          size_t row_bytes = (size_t)g.w * 4;
+          for (int r = 0; r < g.h; r++)
+            memcpy(atlas_row_buf + ((size_t)r * (size_t)w + (size_t)ox) * 4, src + (size_t)r * row_bytes, row_bytes);
+        }
+        atlas_put_now(first.page, first.x, first.y, w, h, atlas_row_buf);
+      } else {
+        for (int k = i; k < j; k++) {
+          AtlasPut g = atlas_puts[k];
+          atlas_put_now(g.page, g.x, g.y, g.w, g.h, atlas_px_buf + g.off);
+        }
+      }
+    }
+    i = j;
+  }
+  atlas_puts_n = 0;
+  atlas_px_len = 0;
+}
+
 void mb_atlas_upload(int x, int y, int w, int h, const void *rgba) {
   // (a region outside the atlas or empty: its occupancy unknown, so every window's next frame drawn again)
-  if (!atlas || !mb_atlas_fits(x, y, w, h)) {
+  if (!atlas || !rgba || !mb_atlas_fits(x, y, w, h)) {
     g_atlas_overwrite_seq++;
     return;
   }
   int page = y / mb_atlas_size, ly = y - page * mb_atlas_size;
   if (atlas_occ_mark(page, x, ly, w, h)) g_atlas_overwrite_seq++;
-  D3D11_BOX box = {(UINT)x, (UINT)ly, 0, (UINT)(x + w), (UINT)(ly + h), 1};
-  ctx->UpdateSubresource(atlas, D3D11CalcSubresource(0, (UINT)page, 1), &box, rgba, (UINT)w * 4, 0);
+  size_t bytes = (size_t)w * (size_t)h * 4;
+  if (bytes > SIZE_MAX - atlas_px_len) atlas_flush();
+  // (no room to queue it: what is queued put in first, then this, in order)
+  if (atlas_puts_n == atlas_puts_cap) {
+    int cap = atlas_puts_cap ? atlas_puts_cap * 2 : 128;
+    AtlasPut *grown = (AtlasPut *)realloc(atlas_puts, (size_t)cap * sizeof *atlas_puts);
+    if (!grown) {
+      atlas_flush();
+      atlas_put_now(page, x, ly, w, h, rgba);
+      return;
+    }
+    atlas_puts = grown;
+    atlas_puts_cap = cap;
+  }
+  if (atlas_px_len + bytes > atlas_px_cap) {
+    size_t need = atlas_px_len + bytes;
+    size_t cap = atlas_px_cap ? atlas_px_cap : ((size_t)1 << 16);
+    while (cap < need) cap = cap <= (SIZE_MAX / 2) ? cap * 2 : need;
+    uint8_t *grown = (uint8_t *)realloc(atlas_px_buf, cap);
+    if (!grown) {
+      atlas_flush();
+      atlas_put_now(page, x, ly, w, h, rgba);
+      return;
+    }
+    atlas_px_buf = grown;
+    atlas_px_cap = cap;
+  }
+  memcpy(atlas_px_buf + atlas_px_len, rgba, bytes);
+  atlas_puts[atlas_puts_n++] = {page, x, ly, w, h, atlas_px_len};
+  atlas_px_len += bytes;
 }
 
 // ---------------------------------------------------------------------------
@@ -3355,7 +3478,7 @@ static int ensure_levels(int w, int h, int rt_w, int rt_h) {
 }
 
 // Glass's own textures let go of: the levels (made again at the size the next capture needs, ensure_levels, its blur
-// the same to the byte). Unbound first where a pass or the glass's draw left them (t0-t2): the context holds what is
+// the same to the byte) and the slots' blurs (made again as they are next seen, slot_fill). Unbound first where a pass or the glass's draw left them (t0-t2): the context holds what is
 // bound till it is bound again.
 static int ad_mode = 1;  // 1 = update, 0 = read-only, -1 = stateless
 static int ad_backdrop_changed = 1;
@@ -3630,7 +3753,10 @@ static void ad_finalize_frame(RenderWin *w, int whole_frame, uint64_t serial) {
   w->ad_settling = settling;
 }
 
+static void slots_free(void);
+
 static void glass_free(void) {
+  slots_free();
   if (!ctx) return;
   ID3D11ShaderResourceView *none[6] = {NULL, NULL, NULL, NULL, NULL, NULL};
   ctx->PSSetShaderResources(0, 6, none);
@@ -3972,10 +4098,27 @@ static float win_glass_reach_of(const float *b) {
   return 3.0f * blur_r + (kind == 6 ? b[21] * clear_refract_scale * (1.0f + fabsf(b[22])) + fmaxf(b[23], 0.0f) : 0.0f) + 2.0f;
 }
 
-// what the run [start, end) of glass sees, from target (pw × ph) into gsrv and gu, frosted glass of the same capture
-// further on (glass.mbt shares_capture) too; 0 when none of it shows
-static int capture(ID3D11RenderTargetView *target, int pw, int ph, const float *f, int32_t start, int32_t end,
-                   int32_t count) {
+// A capture of a run of glass (grab_of): where in the target it is copied from (px0, py0, w × h), how its blur is made
+// (blur_grab) and what the glass is drawn with (show_blur). Made zeroed and compared whole (slot_same): nothing in it
+// but what the capture is.
+struct Grab {
+  int px0, py0, w, h;
+  int k, sk, lw_sk, lh_sk, use_l4;  // the levels halved down to, the one the blur is read at and its size, lv[4]'s
+  int contained, progressive, dual, dual_fused_v, prog;
+  int vis_x, vis_y, vis_w, vis_h;
+  float sp, sg_f, dual_w, dual_wsp;
+  float pbox[4], prr[4];  // progressive blur's shape (slots 52..59)
+  MBContained edge;       // contained frosted glass's edge (mb_contained_make), the pre-pass's
+  GU g;                   // the glass's uniforms the capture says (gb, shape, rad, misc[0..1])
+  int stream_hole_n;
+  GrabStreamHole stream_holes[MB_GRAB_STREAMS];
+};
+
+// what the run [start, end) of glass sees (frosted glass of the same capture further on, glass.mbt shares_capture,
+// too): into m, from a target pw × ph; 0 when none of it shows. Nothing drawn.
+static int grab_of(Grab *m, const float *f, int32_t start, int32_t end, int32_t count, int pw, int ph) {
+  memset(m, 0, sizeof *m);
+  GU *g = &m->g;
   const float *a = f + start * MB_INST;
   // For frosted glass (kind 5), negative slot 7 is contained; for liquid glass (kind 6), negative slot 7 encodes clear-lens zoom.
   int kind = (int)(a[5] + 0.5f);
@@ -4020,11 +4163,11 @@ static int capture(ID3D11RenderTargetView *target, int pw, int ph, const float *
       float m23 = fmaxf(unmerged_liquid ? b[23] : a[23], 0.0f) + ((unmerged_liquid && b[23] < -0.5f) ? 8.0f : 0.0f);
       bx0 = b[0] - m23; by0 = b[1] - m23; bx1 = b[0] + b[2] + m23; by1 = b[1] + b[3] + m23;
       if (merged_liquid && n < 8) {
-        for (int k = 0; k < 4; k++) gu.shape[n][k] = b[k];
+        for (int k = 0; k < 4; k++) g->shape[n][k] = b[k];
         if (fmaxf(fmaxf(b[36], b[37]), fmaxf(b[38], b[39])) > 0.0f) {
-          for (int k = 0; k < 4; k++) gu.rad[n][k] = b[36 + k];
+          for (int k = 0; k < 4; k++) g->rad[n][k] = b[36 + k];
         } else {
-          for (int k = 0; k < 4; k++) gu.rad[n][k] = b[4];
+          for (int k = 0; k < 4; k++) g->rad[n][k] = b[4];
         }
         n++;
       }
@@ -4064,9 +4207,7 @@ static int capture(ID3D11RenderTargetView *target, int pw, int ph, const float *
     if (bx1 > x1) x1 = bx1;
     if (by1 > y1) y1 = by1;
   }
-  gu.misc[0] = (float)n;
-  int stream_hole_n = 0;
-  GrabStreamHole stream_holes[MB_GRAB_STREAMS];
+  g->misc[0] = (float)n;
   float through_hole = 0.0f;
   if (kind == 5 || kind == 6) {
     float gx0 = x0 - margin, gy0 = y0 - margin, gx1 = x1 + margin, gy1 = y1 + margin;
@@ -4079,8 +4220,8 @@ static int capture(ID3D11RenderTargetView *target, int pw, int ph, const float *
       int32_t vid = (hb[20] > (float)MB_VIEW_TEX && hb[20] < (float)MB_LAYER_TEX) ? ((int32_t)hb[20] - MB_VIEW_TEX) : 0;
       int sid = (vid > 0) ? mb_views_stream_of(vid) : 0;
       int has_srv = (sid > 0 && mb_stream_srv(sid) != NULL) ? 1 : 0;
-      if (under_ps && blend_under && has_srv && stream_hole_n < MB_GRAB_STREAMS) {
-        GrabStreamHole *sh = &stream_holes[stream_hole_n++];
+      if (under_ps && blend_under && has_srv && m->stream_hole_n < MB_GRAB_STREAMS) {
+        GrabStreamHole *sh = &m->stream_holes[m->stream_hole_n++];
         sh->sid = sid;
         sh->rect[0] = hb[0]; sh->rect[1] = hb[1]; sh->rect[2] = hb[2]; sh->rect[3] = hb[3];
         sh->clip[0] = hx0; sh->clip[1] = hy0; sh->clip[2] = hx1; sh->clip[3] = hy1;
@@ -4095,10 +4236,8 @@ static int capture(ID3D11RenderTargetView *target, int pw, int ph, const float *
       }
     }
   }
-  gu.misc[1] = through_hole;
-  gu.misc[2] = cosf(g_light_angle);
-  gu.misc[3] = sinf(g_light_angle);
-  gu.gb[0] = x0 - 2; gu.gb[1] = y0 - 2; gu.gb[2] = x1 + 2; gu.gb[3] = y1 + 2;
+  g->misc[1] = through_hole;
+  g->gb[0] = x0 - 2; g->gb[1] = y0 - 2; g->gb[2] = x1 + 2; g->gb[3] = y1 + 2;
   float sc = (float)vscale;
   int px0 = (int)floorf((x0 - margin) * sc), py0 = (int)floorf((y0 - margin) * sc);
   int px1 = (int)ceilf((x1 + margin) * sc), py1 = (int)ceilf((y1 + margin) * sc);
@@ -4107,8 +4246,6 @@ static int capture(ID3D11RenderTargetView *target, int pw, int ph, const float *
   if (px1 > pw) px1 = pw;
   if (py1 > ph) py1 = ph;
   if (px1 <= px0 || py1 <= py0 || x1 <= x0 || y1 <= y0) return 0;
-  // (a capture outside the part drawn: neither copied nor drawn. One that meets it is in it whole: @damage)
-  if (cut_on && (px1 <= cut.left || cut.right <= px0 || py1 <= cut.top || cut.bottom <= py0)) return 0;
   int w = px1 - px0, h = py1 - py0;
   int vis_x = 0, vis_y = 0, vis_w = w, vis_h = h;
   if (is_progressive) {
@@ -4124,16 +4261,88 @@ static int capture(ID3D11RenderTargetView *target, int pw, int ph, const float *
     if (vy1 <= vy0) { vy0 = 0; vy1 = h; }
     vis_x = vx0; vis_y = vy0; vis_w = vx1 - vx0; vis_h = vy1 - vy0;
   }
-  if (!ensure_levels(w, h, pw, ph)) return 0;
+  int contained = is_contained ? mb_contained_make(&m->edge, a, px0 / sc, py0 / sc, 1.0f / sc, 1.0f / sc) : 0;
+  float sharp_fade = fminf(fmaxf((blur_r - 1.5f) / 1.5f, 0.0f), 1.0f);
+  sharp_fade = sharp_fade * sharp_fade * (3.0f - 2.0f * sharp_fade);
+  float crisp = fminf(dual_w / 0.10f, 1.0f);
+  float sp = blur_r * (1.0f - crisp * (1.0f - sharp_fade)) * sc;
+  int k = 0;
+  if (sp >= 2.4f) k = 1;
+  while (k < 3 && sp / (float)(1 << (k + 1)) >= 2.0f) k++;
+  if (is_dual && k == 0 && sc >= 2.0f) k = 1;
+  if (is_progressive && k == 0 && sp > 0.5f) k = 1;
+  if (is_progressive && sp >= 2.5f && k < 2) k = 2;
+  if (k >= 3) { is_dual = 0; dual_w = 0.0f; dual_wsp = 0.0f; }
+  int lw[4] = {w}, lh[4] = {h};
+  for (int j = 1; j <= 3; j++) {
+    lw[j] = (lw[j - 1] + 1) / 2;
+    lh[j] = (lh[j - 1] + 1) / 2;
+  }
+  float sk_f = sp / (float)(1 << k);
+  float pre_f = k > 0 ? 0.75f * (1.0f - powf(0.25f, (float)k)) / 3.0f + 1.0f / 6.0f : 0.0f;
+  float sg_f = sqrtf(sk_f * sk_f - pre_f > 0 ? sk_f * sk_f - pre_f : 0);
+  int prog = prog_ps != NULL;
+  int dual_fused_v = 0;
+  if (is_dual && prog) dual_fused_v = (sg_f > (k > 0 ? 0.55f : 0.3f));
+  int sk = (is_progressive && prog) ? 0 : k;
+  m->px0 = px0; m->py0 = py0; m->w = w; m->h = h;
+  m->k = k; m->sk = sk; m->lw_sk = lw[sk]; m->lh_sk = lh[sk];
+  m->use_l4 = (is_progressive && prog) || (is_dual && prog && !dual_fused_v) || (contained && k == 0);
+  m->contained = contained; m->progressive = is_progressive; m->dual = is_dual; m->dual_fused_v = dual_fused_v;
+  m->prog = prog;
+  m->vis_x = vis_x; m->vis_y = vis_y; m->vis_w = vis_w; m->vis_h = vis_h;
+  m->sp = sp; m->sg_f = sg_f; m->dual_w = dual_w; m->dual_wsp = dual_wsp;
+  if (is_progressive) {
+    for (int i = 0; i < 4; i++) { m->pbox[i] = a[52 + i]; m->prr[i] = a[56 + i]; }
+  }
+  return 1;
+}
+
+// The glass's uniforms a capture says (whether it shows or not: what the instances after it are drawn with).
+static void glass_gu(const Grab *m) {
+  memcpy(gu.gb, m->g.gb, sizeof gu.gb);
+  memcpy(gu.shape, m->g.shape, sizeof gu.shape);
+  memcpy(gu.rad, m->g.rad, sizeof gu.rad);
+  gu.misc[0] = m->g.misc[0];
+  gu.misc[1] = m->g.misc[1];
+  gu.misc[2] = cosf(g_light_angle);
+  gu.misc[3] = sinf(g_light_angle);
+}
+
+// What the glass is drawn with: the blur of capture m as level L holds it (its top left), and where.
+static void show_blur(const Grab *m, const level *L) {
+  float sc = (float)vscale;
+  float d = (float)(1 << m->sk);
+  gsrv = L->srv;
+  gu.map[0] = sc / d / L->w; gu.map[1] = sc / d / L->h;
+  gu.map[2] = -(float)m->px0 / d / L->w; gu.map[3] = -(float)m->py0 / d / L->h;
+  if (m->progressive && m->prog) {
+    gu.uvc[0] = ((float)m->vis_x + 0.5f) / L->w; gu.uvc[1] = ((float)m->vis_y + 0.5f) / L->h;
+    gu.uvc[2] = ((float)(m->vis_x + m->vis_w) - 0.5f) / L->w; gu.uvc[3] = ((float)(m->vis_y + m->vis_h) - 0.5f) / L->h;
+  } else {
+    gu.uvc[0] = 0.5f / L->w; gu.uvc[1] = 0.5f / L->h;
+    gu.uvc[2] = (m->lw_sk - 0.5f) / L->w; gu.uvc[3] = (m->lh_sk - 0.5f) / L->h;
+  }
+}
+
+static int glass_blurs;  // captures copied and blurred (blur_grab), not shown from a slot (read by the tests)
+
+// Capture m copied out of target, its stream holes' pictures put in, and blurred (into one of the levels: the one
+// returned); NULL when the levels cannot be had.
+static level *blur_grab(ID3D11RenderTargetView *target, const Grab *m, int pw, int ph) {
+  glass_blurs++;
+  int px0 = m->px0, py0 = m->py0, w = m->w, h = m->h, k = m->k;
+  float sc = (float)vscale;
+  if (!ensure_levels(w, h, pw, ph)) return NULL;
   ID3D11Resource *res = NULL;
   target->GetResource(&res);
-  D3D11_BOX box = {(UINT)px0, (UINT)py0, 0, (UINT)px1, (UINT)py1, 1};
+  D3D11_BOX box = {(UINT)px0, (UINT)py0, 0, (UINT)(px0 + w), (UINT)(py0 + h), 1};
   ctx->CopySubresourceRegion(lv[0].t, 0, 0, 0, 0, res, 0, &box);
   res->Release();
-  if (stream_hole_n > 0 && under_ps && blend_under) {
+  if (m->stream_hole_n > 0 && under_ps && blend_under) {
     ID3D11ShaderResourceView *ssrvs[MB_GRAB_STREAMS] = {};
-    for (int si = 0; si < stream_hole_n; si++) {
-      ssrvs[si] = (ID3D11ShaderResourceView *)mb_stream_srv(stream_holes[si].sid);
+    for (int si = 0; si < m->stream_hole_n; si++) {
+      ssrvs[si] = (ID3D11ShaderResourceView *)mb_stream_srv(m->stream_holes[si].sid);
     }
     ID3D11ShaderResourceView *none1 = NULL;
     ctx->PSSetShaderResources(0, 1, &none1);
@@ -4147,9 +4356,9 @@ static int capture(ID3D11RenderTargetView *target, int pw, int ph, const float *
     ctx->OMSetBlendState(blend_under, NULL, 0xffffffff);
     ctx->RSSetState(raster_cut);
     ctx->PSSetSamplers(0, 1, &sampler);
-    for (int si = stream_hole_n - 1; si >= 0; si--) {
+    for (int si = m->stream_hole_n - 1; si >= 0; si--) {
       if (!ssrvs[si]) continue;
-      const GrabStreamHole *sh = &stream_holes[si];
+      const GrabStreamHole *sh = &m->stream_holes[si];
       int sx0 = (int)floorf(sh->clip[0] * sc) - px0;
       int sy0 = (int)floorf(sh->clip[1] * sc) - py0;
       int sx1 = (int)ceilf(sh->clip[2] * sc) - px0;
@@ -4186,28 +4395,16 @@ static int capture(ID3D11RenderTargetView *target, int pw, int ph, const float *
   ctx->OMSetBlendState(NULL, NULL, 0xffffffff);
   // (the passes over the levels whole, not cut to the part)
   ctx->RSSetState(raster);
-  int contained = is_contained ? mb_contained_make(&post_edge, a, px0 / sc, py0 / sc, 1.0f / sc, 1.0f / sc) : 0;
-  float sharp_fade = fminf(fmaxf((blur_r - 1.5f) / 1.5f, 0.0f), 1.0f);
-  sharp_fade = sharp_fade * sharp_fade * (3.0f - 2.0f * sharp_fade);
-  float crisp = fminf(dual_w / 0.10f, 1.0f);
-  float sp = blur_r * (1.0f - crisp * (1.0f - sharp_fade)) * sc;
-  int k = 0;
-  if (sp >= 2.4f) k = 1;
-  while (k < 3 && sp / (float)(1 << (k + 1)) >= 2.0f) k++;
-  if (is_dual && k == 0 && sc >= 2.0f) k = 1;
-  if (is_progressive && k == 0 && sp > 0.5f) k = 1;
-  if (is_progressive && sp >= 2.5f && k < 2) k = 2;
-  if (k >= 3) { is_dual = 0; dual_w = 0.0f; dual_wsp = 0.0f; }
+  int contained = m->contained;
+  if (contained) post_edge = m->edge;
+  int is_dual = m->dual, is_progressive = m->progressive;
+  float sp = m->sp, sg_f = m->sg_f, dual_w = m->dual_w, dual_wsp = m->dual_wsp;
   int lw[4] = {w}, lh[4] = {h};
   for (int j = 1; j <= 3; j++) {
     lw[j] = (lw[j - 1] + 1) / 2;
     lh[j] = (lh[j - 1] + 1) / 2;
   }
-  float sk_f = sp / (float)(1 << k);
-  float pre_f = k > 0 ? 0.75f * (1.0f - powf(0.25f, (float)k)) / 3.0f + 1.0f / 6.0f : 0.0f;
-  float sg_f = sqrtf(sk_f * sk_f - pre_f > 0 ? sk_f * sk_f - pre_f : 0);
-  int dual_fused_v = 0;
-  if (is_dual && prog_ps) {
+  if (is_dual && m->prog) {
     for (int j = 1; j <= 3; j++) {
       post_pass(&lv[j - 1], lw[j - 1], lh[j - 1], &lv[j], lw[j], lh[j], 1, 0, 0, 0);
     }
@@ -4219,8 +4416,7 @@ static int capture(ID3D11RenderTargetView *target, int pw, int ph, const float *
       post_pass(&lv[3], lw[3], lh[3], &lv[4], lw[3], lh[3], 6, wsg, 1, 0);
       post_pass(&lv[4], lw[3], lh[3], &lv[3], lw[3], lh[3], 6, wsg, 0, 1);
     }
-    float dual_cut = k > 0 ? 0.55f : 0.3f;
-    dual_fused_v = (sg_f > dual_cut);
+    int dual_fused_v = m->dual_fused_v;
     if (dual_fused_v) {
       post_pass(&lv[k], lw[k], lh[k], &lv[4], lw[k], lh[k], 2, sg_f, 1, 0);
     }
@@ -4251,7 +4447,7 @@ static int capture(ID3D11RenderTargetView *target, int pw, int ph, const float *
     ctx->PSSetShaderResources(0, 4, srvs);
     ctx->Draw(3, 0);
     ctx->PSSetShaderResources(0, 4, none4);
-  } else if (is_progressive && prog_ps) {
+  } else if (is_progressive && m->prog) {
     float prev_var = 0.0f;
     for (int j = 1; j <= k; j++) {
       post_pass(&lv[j - 1], lw[j - 1], lh[j - 1], &lv[j], lw[j], lh[j], 1, 0, 0, 0);
@@ -4268,7 +4464,7 @@ static int capture(ID3D11RenderTargetView *target, int pw, int ph, const float *
     memset(&post_edge, 0, sizeof post_edge);
     post_edge.map[0] = (float)px0 / sc; post_edge.map[1] = (float)py0 / sc;
     post_edge.map[2] = 1.0f / sc; post_edge.map[3] = 1.0f / sc;
-    for (int i = 0; i < 4; i++) { post_edge.box[i] = a[52 + i]; post_edge.rr[i] = a[56 + i]; }
+    for (int i = 0; i < 4; i++) { post_edge.box[i] = m->pbox[i]; post_edge.rr[i] = m->prr[i]; }
     post_edge.clip[0] = sp; post_edge.clip[1] = (float)k;
     float *ms[4] = {post_edge.rc, post_edge.rs, post_edge.outer, post_edge.orc};
     for (int j = 0; j < 4; j++) {
@@ -4289,7 +4485,7 @@ static int capture(ID3D11RenderTargetView *target, int pw, int ph, const float *
     ID3D11ShaderResourceView *srvs[4] = {lv[0].srv, lv[1].srv, lv[2].srv, lv[3].srv};
     ctx->PSSetShaderResources(0, 4, srvs);
     ctx->RSSetState(raster_cut);
-    D3D11_RECT vsc = {vis_x, vis_y, vis_x + vis_w, vis_y + vis_h};
+    D3D11_RECT vsc = {m->vis_x, m->vis_y, m->vis_x + m->vis_w, m->vis_y + m->vis_h};
     ctx->RSSetScissorRects(1, &vsc);
     ctx->Draw(3, 0);
     ctx->RSSetState(raster);
@@ -4312,17 +4508,429 @@ static int capture(ID3D11RenderTargetView *target, int pw, int ph, const float *
     ID3D11ShaderResourceView *none[3] = {NULL, NULL, NULL};
     ctx->PSSetShaderResources(0, 3, none);
   }
-  level *L = ((is_progressive && prog_ps) || (is_dual && prog_ps && !dual_fused_v) || (contained && k == 0)) ? &lv[4] : &lv[k];
-  int sk = (is_progressive && prog_ps) ? 0 : k;
-  float d = (float)(1 << sk);
-  gsrv = L->srv;
-  gu.map[0] = sc / d / L->w; gu.map[1] = sc / d / L->h;
-  gu.map[2] = -(float)px0 / d / L->w; gu.map[3] = -(float)py0 / d / L->h;
-  if (is_progressive && prog_ps) {
-    gu.uvc[0] = ((float)vis_x + 0.5f) / L->w; gu.uvc[1] = ((float)vis_y + 0.5f) / L->h;
-    gu.uvc[2] = ((float)(vis_x + vis_w) - 0.5f) / L->w; gu.uvc[3] = ((float)(vis_y + vis_h) - 0.5f) / L->h;
+  return m->use_l4 ? &lv[4] : &lv[k];
+}
+
+// ---- glass slots ----
+// A run of glass whose capture is what a slot's was of (the instances before it that reach into it, transitively
+// through earlier glass and adaptive ink, the pieces of the frame's shapes, the ground, the atlas and images as they
+// were, at the same target size and scale) is drawn with that slot's blur: no copy, no passes. A frame where something
+// moved under one group of glass makes that group's blur again, the others' kept (a caret blinking in a composer over
+// a chat at rest blurs nothing). Never kept: a capture with a stream, a native view's hole or an offscreen layer under
+// it (its pictures change under the same instances), one inside a blur layer (its own target), one an image under it
+// had no texture for yet (encode_missing). As apple_render.m and gles_render.h keep theirs.
+#define MB_GLASS_SLOTS 32
+// The slots' textures together kept under this many bytes (slots_evict_budget): past it the least lately shown are let
+// go of, those of the frame being drawn kept until it is done; a blur much smaller than the level it was made in is
+// copied into a texture of its own size (slot_fill) rather than taking the level's whole texture.
+#define MB_GLASS_CACHE_MAX_BYTES ((size_t)64 * 1024 * 1024)
+struct GlassSlot {
+  level bt;
+  float *under;
+  size_t under_cap, under_n;
+  int32_t picked;
+  Grab grab;
+  double key[7];
+  int32_t atlas_gen;
+  uint64_t atlas_overwrite_seq;
+  uint64_t image_free_seq;
+  int has_image;
+  int valid;
+  unsigned used;
+};
+static GlassSlot gslots[MB_GLASS_SLOTS];
+static unsigned gslots_clock;
+// (encode_rects': the slots shown before the frame being drawn have `used` at most this)
+static unsigned gslots_frame_clock;
+// what the capture now is of (under_take), as a slot keeps it
+static float *under_now;
+static size_t under_now_cap, under_now_n;
+static int32_t under_picked;
+static int under_has_image;
+
+static void level_release(level *l) {
+  if (l->srv) l->srv->Release();
+  if (l->rt) l->rt->Release();
+  if (l->t) l->t->Release();
+  *l = level{};
+}
+
+static DXGI_FORMAT level_format(const level *l) {
+  D3D11_TEXTURE2D_DESC td = {};
+  if (l->t) l->t->GetDesc(&td);
+  return td.Format;
+}
+
+static size_t level_bytes(const level *l) { return l->t ? (size_t)l->w * (size_t)l->h * 4 : 0; }
+
+static void slots_free(void) {
+  for (int i = 0; i < MB_GLASS_SLOTS; i++) {
+    level_release(&gslots[i].bt);
+    free(gslots[i].under);
+    gslots[i] = GlassSlot{};
+  }
+  free(under_now);
+  under_now = NULL;
+  under_now_cap = under_now_n = 0;
+}
+
+// Whether instance i (its run of glass starting at `run`) draws anything in g (x0, y0, x1, y1, points): its quad as
+// the vertex shader makes it (grown round its rect, liquid glass over its group's bounds, rotated when turned).
+static int reaches(const float *f, int32_t i, int32_t run, const float g[4]) {
+  const float *b = f + (size_t)i * MB_INST;
+  int kind = (int)(b[5] + 0.5f);
+  if (b[32] != 0.0f && kind == 6 && (b[23] > 0.0f || f[(size_t)run * MB_INST + 23] > 0.0f)) return 1;
+  float e = (kind == 2 || kind == 14 || kind == 15) ? fabsf(b[7]) * 3.0f + 2.0f : 1.0f;
+  // (liquid: its group's bounds, each shape and the first's reach round it, 2 more: grab_of; bubble tails: +9pt)
+  int tail_05 = (kind == 0 || kind == 5) && b[21] == 0.0f && b[22] == 0.0f && b[23] < -0.5f && b[23] > -2.5f;
+  if (kind == 6) e = fmaxf(fmaxf(b[23], f[(size_t)run * MB_INST + 23]), 0.0f) + ((b[23] < -0.5f) ? 9.0f : 2.0f);
+  else if (tail_05) e = 9.0f;
+  else if (kind == 8) e = fmaxf(b[7], 0.0f) * 3.0f + fmaxf(b[14], 0.0f) + 4.0f;
+  e += 1.0f;
+  float rx0 = fminf(b[0], b[0] + b[2]) - e, rx1 = fmaxf(b[0], b[0] + b[2]) + e;
+  float ry0 = fminf(b[1], b[1] + b[3]) - e, ry1 = fmaxf(b[1], b[1] + b[3]) + e;
+  float x0 = rx0, x1 = rx1, y0 = ry0, y1 = ry1;
+  if (b[32] != 0.0f) {
+    float c = cosf(b[32]), s = sinf(b[32]);
+    float ox = b[33], oy = b[34];
+    float px[4] = {rx0, rx1, rx0, rx1};
+    float py[4] = {ry0, ry0, ry1, ry1};
+    x0 = x1 = ox + c * (px[0] - ox) - s * (py[0] - oy);
+    y0 = y1 = oy + s * (px[0] - ox) + c * (py[0] - oy);
+    for (int k = 1; k < 4; k++) {
+      float ax = ox + c * (px[k] - ox) - s * (py[k] - oy);
+      float ay = oy + s * (px[k] - ox) + c * (py[k] - oy);
+      if (ax < x0) x0 = ax;
+      if (ax > x1) x1 = ax;
+      if (ay < y0) y0 = ay;
+      if (ay > y1) y1 = ay;
+    }
+    x0 -= 1.0f; x1 += 1.0f;
+    y0 -= 1.0f; y1 += 1.0f;
+  }
+  return x1 > g[0] && x0 < g[2] && y1 > g[1] && y0 < g[3];
+}
+
+// What capture m of the run at start is of (under_now): every instance before start whose pixels (directly, or
+// transitively through an earlier glass capture or adaptive ink sample) reach into the capture's rectangle, a lens's
+// children with it, a blur layer's whole content with it, and the frame's shapes' pieces (from `pieces` on) where a
+// shape is among them. 0 when a stream, a native view's hole or an offscreen layer is among them.
+static int under_take(const float *f, int32_t start, int32_t count, int32_t pieces, const Grab *m) {
+  float sc = (float)vscale;
+  float dep[4] = {(float)m->px0 / sc - 1.0f, (float)m->py0 / sc - 1.0f, (float)(m->px0 + m->w) / sc + 1.0f,
+                  (float)(m->py0 + m->h) / sc + 1.0f};
+  float seen_tids[32];
+  int seen_n = 0;
+  for (int pass = 0; pass < 4; pass++) {
+    int grew = 0;
+    for (int32_t i = start - 1; i >= 0; i--) {
+      const float *bi = f + (size_t)i * MB_INST;
+      float tid = bi[20];
+      int k = (int)(bi[5] + 0.5f);
+      int is_glass = tid < 0.0f;
+      int is_ad = k == 7 || ((k == 10 || k == 11) && bi[23] > 0.0f);
+      if (!is_glass && !is_ad) continue;
+      int32_t run = i;
+      if (is_glass) {
+        while (run > 0 && f[(size_t)(run - 1) * MB_INST + 20] == tid) run--;
+      }
+      if (!reaches(f, i, run, dep)) continue;
+      if (is_glass) {
+        int already = 0;
+        for (int s = 0; s < seen_n; s++) {
+          if (seen_tids[s] == tid) { already = 1; break; }
+        }
+        if (already) continue;
+        if (seen_n < 32) seen_tids[seen_n++] = tid;
+        int32_t first_i = run;
+        for (int32_t j = 0; j < run; j++) {
+          if (f[(size_t)j * MB_INST + 20] == tid) { first_i = j; break; }
+        }
+        const float *a = f + (size_t)first_i * MB_INST;
+        int gkind = (int)(a[5] + 0.5f);
+        int is_contained = (gkind == 5 && a[7] < 0.0f);
+        float raw_blur_r = (gkind == 6 && a[7] < 0.0f) ? 0.0f : fabsf(a[7]);
+        int is_clear_r = (gkind == 6 && a[7] >= -0.001f && a[7] <= 0.1f && a[11] < 0.12f);
+        float blur_r = (is_clear_r && a[11] > 0.01f && raw_blur_r < 0.1f) ? 1.2f : raw_blur_r;
+        float clear_rs = (gkind == 6 && fabsf(a[7]) < 0.01f && a[11] > 0.005f && a[11] < 0.31f) ? 2.20f : 1.0f;
+        int merged_liquid = (gkind == 6 && a[23] > 0.0f);
+        int unmerged_liquid = (gkind == 6 && !merged_liquid);
+        float margin = (is_contained || (gkind == 5 && a[22] < -0.5f)) ? 0.0f : 3.0f * blur_r + (gkind == 6 ? a[21] * clear_rs * (1.0f + fabsf(a[22])) + fmaxf(a[23], 0.0f) : 0.0f) + 2.0f;
+        float gx0 = 1e9f, gy0 = 1e9f, gx1 = -1e9f, gy1 = -1e9f;
+        for (int32_t j = first_i; j < count; j++) {
+          const float *b = f + (size_t)j * MB_INST;
+          if (b[20] != tid) continue;
+          float bx0, by0, bx1, by1;
+          if (gkind == 6) {
+            float m23 = fmaxf(unmerged_liquid ? b[23] : a[23], 0.0f) + ((unmerged_liquid && b[23] < -0.5f) ? 8.0f : 0.0f);
+            bx0 = b[0] - m23; by0 = b[1] - m23; bx1 = b[0] + b[2] + m23; by1 = b[1] + b[3] + m23;
+            if (unmerged_liquid) {
+              float bm = 3.0f * blur_r + b[21] * clear_rs * (1.0f + fabsf(b[22])) + fmaxf(b[23], 0.0f) + 2.0f;
+              if (bm > margin) margin = bm;
+            }
+          } else {
+            float t5 = (gkind == 5 && b[21] == 0.0f && b[22] == 0.0f && b[23] < -0.5f && b[23] > -2.5f) ? 8.0f : 0.0f;
+            bx0 = fmaxf(b[0] - t5, b[16]); by0 = fmaxf(b[1] - t5, b[17]);
+            bx1 = fminf(b[0] + b[2] + t5, b[18]); by1 = fminf(b[1] + b[3] + t5, b[19]);
+          }
+          gx0 = fminf(gx0, bx0); gy0 = fminf(gy0, by0);
+          gx1 = fmaxf(gx1, bx1); gy1 = fmaxf(gy1, by1);
+        }
+        if (gx1 > gx0 && gy1 > gy0) {
+          float ex0 = gx0 - margin - 2.0f, ey0 = gy0 - margin - 2.0f;
+          float ex1 = gx1 + margin + 2.0f, ey1 = gy1 + margin + 2.0f;
+          if (ex0 < dep[0]) { dep[0] = ex0; grew = 1; }
+          if (ey0 < dep[1]) { dep[1] = ey0; grew = 1; }
+          if (ex1 > dep[2]) { dep[2] = ex1; grew = 1; }
+          if (ey1 > dep[3]) { dep[3] = ey1; grew = 1; }
+        }
+      } else {
+        float rad = bi[23] + 4.0f;
+        float ex0 = bi[21] - rad, ey0 = bi[22] - rad;
+        float ex1 = bi[21] + rad, ey1 = bi[22] + rad;
+        if (ex0 < dep[0]) { dep[0] = ex0; grew = 1; }
+        if (ey0 < dep[1]) { dep[1] = ey0; grew = 1; }
+        if (ex1 > dep[2]) { dep[2] = ex1; grew = 1; }
+        if (ey1 > dep[3]) { dep[3] = ey1; grew = 1; }
+      }
+    }
+    if (!grew) break;
+  }
+  size_t most = ((size_t)start + (size_t)(count > pieces ? count - pieces : 0)) * MB_INST;
+  if (most == 0) most = MB_INST;
+  if (under_now_cap < most) {
+    float *grown = (float *)realloc(under_now, most * sizeof(float));
+    if (!grown) return 0;
+    under_now = grown;
+    under_now_cap = most;
+  }
+  float *o = under_now;
+  int32_t picked = 0, run = 0;
+  int has_shape = 0, has_img = 0;
+  int in_blur = 0, blur_hit = 0;
+  for (int32_t i = 0; i < start; i++) {
+    const float *bi = f + (size_t)i * MB_INST;
+    float tid = bi[20];
+    if (i > 0 && tid != f[(size_t)(i - 1) * MB_INST + 20]) run = i;
+    int k = (int)(bi[5] + 0.5f);
+    // (a lens: its head and its children, drawn through it, taken together where any of them reaches)
+    if (k == 8) {
+      int32_t cn = (int32_t)(bi[12] + 0.5f);
+      if (cn < 0) cn = 0;
+      if (i + 1 + cn > start) cn = start - i - 1;
+      int hit = blur_hit;
+      for (int32_t j = i; !hit && j <= i + cn; j++) hit = reaches(f, j, j, dep);
+      if (hit) {
+        for (int32_t j = i; j <= i + cn; j++) {
+          const float *bj = f + (size_t)j * MB_INST;
+          if (bj[20] > (float)MB_STREAM_TEX) return 0;
+          if (bj[20] > 0.0f) has_img = 1;
+          if ((int)(bj[5] + 0.5f) == 11) has_shape = 1;
+          memcpy(o, bj, MB_INST * sizeof(float));
+          o += MB_INST;
+          picked++;
+        }
+      }
+      i += cn;
+      run = i + 1;
+      continue;
+    }
+    if (k == 14) {
+      if (in_blur == 0) blur_hit = reaches(f, i, run, dep);
+      in_blur++;
+    }
+    int hit = blur_hit || reaches(f, i, run, dep);
+    if (k == 15 && in_blur > 0) {
+      if (--in_blur == 0) blur_hit = 0;
+    }
+    if (!hit) continue;
+    if (tid > (float)MB_STREAM_TEX) return 0;
+    if (tid > 0.0f) has_img = 1;
+    if (k == 11) has_shape = 1;
+    memcpy(o, bi, MB_INST * sizeof(float));
+    o += MB_INST;
+    picked++;
+  }
+  if (has_shape && count > pieces) {
+    memcpy(o, f + (size_t)pieces * MB_INST, (size_t)(count - pieces) * MB_INST * sizeof(float));
+    o += (size_t)(count - pieces) * MB_INST;
+  }
+  under_now_n = (size_t)(o - under_now);
+  under_picked = picked;
+  under_has_image = has_img;
+  return 1;
+}
+
+// The slot whose blur is of what the capture now is (under_now), or -1.
+static int slot_same(const Grab *m, const double key[7]) {
+  int32_t atlas_gen = mb_atlas_gen_now();
+  uint64_t image_free_seq = mb_image_free_generation();
+  for (int i = 0; i < MB_GLASS_SLOTS; i++) {
+    GlassSlot *s = &gslots[i];
+    if (s->valid && s->bt.srv && s->under_n == under_now_n && s->picked == under_picked &&
+        s->atlas_gen == atlas_gen && s->atlas_overwrite_seq == g_atlas_overwrite_seq &&
+        s->has_image == under_has_image && (!under_has_image || s->image_free_seq == image_free_seq) &&
+        memcmp(&s->grab, m, sizeof *m) == 0 && memcmp(s->key, key, sizeof s->key) == 0 &&
+        (under_now_n == 0 || memcmp(s->under, under_now, under_now_n * sizeof(float)) == 0))
+      return i;
+  }
+  return -1;
+}
+
+static size_t slots_total_bytes(void) {
+  size_t total = 0;
+  for (int i = 0; i < MB_GLASS_SLOTS; i++) total += level_bytes(&gslots[i].bt);
+  return total;
+}
+
+// Slots' textures let go of, the least lately shown first (invalid ones before them), until all of them together are
+// under MB_GLASS_CACHE_MAX_BYTES: never `keep_idx`, nor one shown in the frame being drawn.
+static void slots_evict_budget(int keep_idx) {
+  while (slots_total_bytes() > MB_GLASS_CACHE_MAX_BYTES) {
+    int victim = -1;
+    for (int j = 0; j < MB_GLASS_SLOTS; j++) {
+      if (j == keep_idx || !gslots[j].bt.t) continue;
+      if (gslots[j].used > gslots_frame_clock) continue;
+      if (victim < 0 || (!gslots[j].valid && gslots[victim].valid) ||
+          (gslots[j].valid == gslots[victim].valid && gslots[j].used < gslots[victim].used)) {
+        victim = j;
+      }
+    }
+    if (victim < 0) break;
+    level_release(&gslots[victim].bt);
+    gslots[victim].valid = 0;
+  }
+}
+
+// The blur just made (in level *Lp, blur_grab) kept in the slot least lately shown (not one shown in the frame being
+// drawn, unless all are): by swapping textures with the level (no copy) when the level is close to the blur's size, or
+// by copying only the blur's top left (where blur_grab leaves it) into a texture of the slot's own, 64-px aligned, when
+// the level is much larger. Either way show_blur reads the same texels through the slot's texture. Not yet said to be
+// of anything (valid). -1 when no texture could be had for it.
+static int slot_fill(const Grab *m, level *Lp) {
+  int gw = m->lw_sk > 0 ? m->lw_sk : 1;
+  int gh = m->lh_sk > 0 ? m->lh_sk : 1;
+  int Lw = Lp->w, Lh = Lp->h;
+  DXGI_FORMAT fmt = level_format(Lp);
+  int bw = (gw + 63) & ~63;
+  int bh = (gh + 63) & ~63;
+  if (bw > Lw) bw = Lw;
+  if (bh > Lh) bh = Lh;
+  if (bw < 1) bw = 1;
+  if (bh < 1) bh = 1;
+  size_t L_area = (size_t)Lw * (size_t)Lh;
+  size_t b_area = (size_t)bw * (size_t)bh;
+  int full_size = (bw >= Lw && bh >= Lh);
+  int use_swap = full_size || (L_area <= 2 * b_area && level_bytes(Lp) <= MB_GLASS_CACHE_MAX_BYTES);
+  int t0 = -1, t1 = -1, t2 = -1, t3 = -1, t4 = -1, fallback = 0;
+  for (int j = 0; j < MB_GLASS_SLOTS; j++) {
+    if (gslots[j].used < gslots[fallback].used) fallback = j;
+    if (gslots[j].used > gslots_frame_clock) continue;
+    const level *bt = &gslots[j].bt;
+    int has_bt = bt->t != NULL;
+    int reuse_tex = 0;
+    if (has_bt && level_format(bt) == fmt) {
+      reuse_tex = use_swap ? (bt->w == Lw && bt->h == Lh)
+                           : (bt->w >= gw && bt->h >= gh && (size_t)bt->w * (size_t)bt->h <= 2 * b_area);
+    }
+    if (!gslots[j].valid) {
+      if (reuse_tex) {
+        if (t0 < 0) t0 = j;
+      } else if (!has_bt) {
+        if (t1 < 0) t1 = j;
+      } else {
+        if (t3 < 0) t3 = j;
+      }
+    } else if (reuse_tex) {
+      if (t2 < 0 || gslots[j].used < gslots[t2].used) t2 = j;
+    }
+    if (t4 < 0 || gslots[j].used < gslots[t4].used) t4 = j;
+  }
+  int i = t0 >= 0 ? t0 : t1 >= 0 ? t1 : t2 >= 0 ? t2 : t3 >= 0 ? t3 : t4 >= 0 ? t4 : fallback;
+  GlassSlot *s = &gslots[i];
+  s->valid = 0;
+  if (use_swap) {
+    if (s->bt.t && s->bt.w == Lw && s->bt.h == Lh && level_format(&s->bt) == fmt) {
+      level old = s->bt;
+      s->bt = *Lp;
+      *Lp = old;
+    } else {
+      level fresh = level_tex(fmt, Lw, Lh);
+      if (!fresh.t) return -1;
+      level_release(&s->bt);
+      s->bt = *Lp;
+      *Lp = fresh;
+    }
   } else {
-    gu.uvc[0] = 0.5f / L->w; gu.uvc[1] = 0.5f / L->h; gu.uvc[2] = (lw[sk] - 0.5f) / L->w; gu.uvc[3] = (lh[sk] - 0.5f) / L->h;
+    if (!(s->bt.t && level_format(&s->bt) == fmt && s->bt.w >= gw && s->bt.h >= gh &&
+          (size_t)s->bt.w * (size_t)s->bt.h <= 2 * b_area)) {
+      level fresh = level_tex(fmt, bw, bh);
+      if (!fresh.t) return -1;
+      level_release(&s->bt);
+      s->bt = fresh;
+    }
+    D3D11_BOX box = {0, 0, 0, (UINT)gw, (UINT)gh, 1};
+    ctx->CopySubresourceRegion(s->bt.t, 0, 0, 0, 0, Lp->t, 0, &box);
+  }
+  slots_evict_budget(i);
+  return i;
+}
+
+static void slot_show(const Grab *m, int i) {
+  gslots[i].used = ++gslots_clock;
+  show_blur(m, &gslots[i].bt);
+}
+
+static void slot_keep(int i, const Grab *m, const double key[7]) {
+  GlassSlot *s = &gslots[i];
+  if (s->under_cap < under_now_n) {
+    float *grown = (float *)realloc(s->under, under_now_n * sizeof(float));
+    if (!grown) return;
+    s->under = grown;
+    s->under_cap = under_now_n;
+  }
+  if (under_now_n) memcpy(s->under, under_now, under_now_n * sizeof(float));
+  s->under_n = under_now_n;
+  s->picked = under_picked;
+  s->grab = *m;
+  memcpy(s->key, key, sizeof s->key);
+  s->atlas_gen = mb_atlas_gen_now();
+  s->atlas_overwrite_seq = g_atlas_overwrite_seq;
+  s->image_free_seq = mb_image_free_generation();
+  s->has_image = under_has_image;
+  s->valid = 1;
+}
+
+// what the run [start, end) of glass sees, from target (pw × ph) into gsrv and gu, frosted glass of the same capture
+// further on (glass.mbt shares_capture) too; 0 when none of it shows. `own_target`: target is the frame's (not a blur
+// layer's), so its blur may be kept in a slot and shown again (`pieces`: where the frame's shapes' pieces start, `bg`
+// and `clear` its ground).
+static int capture(ID3D11RenderTargetView *target, int pw, int ph, const float *f, int32_t start, int32_t end,
+                   int32_t count, int own_target, int32_t pieces, const float *bg, int clear) {
+  Grab m;
+  int shows = grab_of(&m, f, start, end, count, pw, ph);
+  glass_gu(&m);
+  if (!shows) return 0;
+  // (a capture outside the part drawn: neither copied nor drawn. One that meets it is in it whole: @damage)
+  if (cut_on && (m.px0 + m.w <= cut.left || cut.right <= m.px0 || m.py0 + m.h <= cut.top || cut.bottom <= m.py0))
+    return 0;
+  double key[7] = {(double)pw, (double)ph, vscale, (double)bg[0], (double)bg[1], (double)bg[2], (double)clear};
+  int known = own_target && under_take(f, start, count, pieces, &m);
+  int slot = known ? slot_same(&m, key) : -1;
+  if (slot >= 0) {
+    slot_show(&m, slot);
+  } else {
+    level *L = blur_grab(target, &m, pw, ph);
+    if (!L) return 0;
+    // (an image drawn under it that had no texture yet: it comes under the same instances, so this blur is not kept
+    // to be shown again as theirs; nor one that cannot be known again, shown from its level as it is)
+    slot = known && !encode_missing ? slot_fill(&m, L) : -1;
+    if (slot >= 0) {
+      slot_keep(slot, &m, key);
+      slot_show(&m, slot);
+    } else {
+      show_blur(&m, L);
+    }
   }
   WinAdPend ad_pend[MB_ADAPTIVE_MAX];
   int ad_n_upd = ad_collect_and_match(rw, f, start, count, ad_backdrop_changed, encode_missing, ad_cur_dt,
@@ -4495,6 +5103,13 @@ static void encode_rects(ID3D11RenderTargetView *target, int pw, int ph, int32_t
   encode_missing = 0;
   encode_inst_submitted = 0;
   encode_lens_drawn = 0;
+  // (the glyphs queued for the atlas put in before anything draws from it)
+  atlas_flush();
+  // (the slots shown before this frame: those shown in it kept from slot_fill and slots_evict_budget till it is done)
+  gslots_frame_clock = gslots_clock;
+  // where the pieces of the frame's shapes start (the instances of kind 12 after every one drawn)
+  int32_t pieces = count;
+  while (pieces > 0 && (int)(f[(size_t)(pieces - 1) * MB_INST + 5] + 0.5f) == 12) pieces--;
   ctx->OMSetRenderTargets(1, &target, NULL);
   if (!is_partial) {
     cut_on = 0;
@@ -4680,7 +5295,7 @@ static void encode_rects(ID3D11RenderTargetView *target, int pw, int ph, int32_t
       if (tid < 0) {
         glass_drawn = 1;
         if (tid != bound) {
-          shows = capture(cur_rtv, pw, ph, f, start, end, count);
+          shows = capture(cur_rtv, pw, ph, f, start, end, count, cur_rtv == target, pieces, bg, clear_win);
           bound = tid;
           main_state(cur_rtv, pw, ph);
         }
@@ -4954,6 +5569,114 @@ static void encode(ID3D11RenderTargetView *target, int pw, int ph, int32_t count
   encode_rects(target, pw, ph, count, bg, f, part, part ? 1 : -1, transparent);
 }
 
+// Non-blocking D3D11 GPU timestamp disjoint query ring (4 slots): polls completed oldest slots with
+// D3D11_ASYNC_GETDATA_DONOTFLUSH (zero pipeline stall) and gracefully degrades to -1.0 if CreateQuery fails.
+#define MB_GPU_Q_SLOTS 4
+struct GpuQuerySlot {
+  ID3D11Query *disjoint;
+  ID3D11Query *ts_begin;
+  ID3D11Query *ts_end;
+  int in_flight;
+};
+static GpuQuerySlot gpu_q[MB_GPU_Q_SLOTS];
+static int gpu_q_head = 0;
+static int gpu_q_tail = 0;
+static int gpu_q_init_done = 0;
+static int gpu_q_ok = 0;
+static double last_gpu_ms = -1.0;
+
+static void gpu_q_free(void) {
+  for (int i = 0; i < MB_GPU_Q_SLOTS; i++) {
+    if (gpu_q[i].disjoint) {
+      gpu_q[i].disjoint->Release();
+      gpu_q[i].disjoint = NULL;
+    }
+    if (gpu_q[i].ts_begin) {
+      gpu_q[i].ts_begin->Release();
+      gpu_q[i].ts_begin = NULL;
+    }
+    if (gpu_q[i].ts_end) {
+      gpu_q[i].ts_end->Release();
+      gpu_q[i].ts_end = NULL;
+    }
+    gpu_q[i].in_flight = 0;
+  }
+  gpu_q_head = 0;
+  gpu_q_tail = 0;
+  gpu_q_init_done = 0;
+  gpu_q_ok = 0;
+}
+
+static int gpu_q_ensure(void) {
+  if (gpu_q_init_done) return gpu_q_ok;
+  gpu_q_init_done = 1;
+  gpu_q_ok = 0;
+  if (!dev || !ctx) return 0;
+  D3D11_QUERY_DESC dq = {};
+  dq.Query = D3D11_QUERY_TIMESTAMP_DISJOINT;
+  D3D11_QUERY_DESC tq = {};
+  tq.Query = D3D11_QUERY_TIMESTAMP;
+  for (int i = 0; i < MB_GPU_Q_SLOTS; i++) {
+    if (FAILED(dev->CreateQuery(&dq, &gpu_q[i].disjoint)) || !gpu_q[i].disjoint ||
+        FAILED(dev->CreateQuery(&tq, &gpu_q[i].ts_begin)) || !gpu_q[i].ts_begin ||
+        FAILED(dev->CreateQuery(&tq, &gpu_q[i].ts_end)) || !gpu_q[i].ts_end) {
+      gpu_q_free();
+      gpu_q_init_done = 1;
+      gpu_q_ok = 0;
+      return 0;
+    }
+    gpu_q[i].in_flight = 0;
+  }
+  gpu_q_head = 0;
+  gpu_q_tail = 0;
+  gpu_q_ok = 1;
+  return 1;
+}
+
+static void gpu_q_poll(void) {
+  if (!ctx || !gpu_q_ok) return;
+  for (int n = 0; n < MB_GPU_Q_SLOTS; n++) {
+    GpuQuerySlot *s = &gpu_q[gpu_q_head];
+    if (!s->in_flight) break;
+    D3D11_QUERY_DATA_TIMESTAMP_DISJOINT dj = {};
+    UINT64 t0 = 0, t1 = 0;
+    HRESULT hr_d = ctx->GetData(s->disjoint, &dj, sizeof dj, D3D11_ASYNC_GETDATA_DONOTFLUSH);
+    if (hr_d == S_FALSE) break;
+    if (FAILED(hr_d)) {
+      s->in_flight = 0;
+      gpu_q_head = (gpu_q_head + 1) % MB_GPU_Q_SLOTS;
+      continue;
+    }
+    HRESULT hr_0 = ctx->GetData(s->ts_begin, &t0, sizeof t0, D3D11_ASYNC_GETDATA_DONOTFLUSH);
+    if (hr_0 == S_FALSE) break;
+    HRESULT hr_1 = ctx->GetData(s->ts_end, &t1, sizeof t1, D3D11_ASYNC_GETDATA_DONOTFLUSH);
+    if (hr_1 == S_FALSE) break;
+    if (hr_0 == S_OK && hr_1 == S_OK && !dj.Disjoint && dj.Frequency > 0 && t1 >= t0) {
+      last_gpu_ms = (double)(t1 - t0) * 1000.0 / (double)dj.Frequency;
+    }
+    s->in_flight = 0;
+    gpu_q_head = (gpu_q_head + 1) % MB_GPU_Q_SLOTS;
+  }
+}
+
+static int gpu_q_begin(void) {
+  if (!gpu_q_ensure()) return -1;
+  gpu_q_poll();
+  int idx = gpu_q_tail;
+  if (gpu_q[idx].in_flight) return -1;
+  ctx->Begin(gpu_q[idx].disjoint);
+  ctx->End(gpu_q[idx].ts_begin);
+  return idx;
+}
+
+static void gpu_q_end(int idx) {
+  if (idx < 0 || idx >= MB_GPU_Q_SLOTS || !ctx || !gpu_q_ok) return;
+  ctx->End(gpu_q[idx].ts_end);
+  ctx->End(gpu_q[idx].disjoint);
+  gpu_q[idx].in_flight = 1;
+  gpu_q_tail = (idx + 1) % MB_GPU_Q_SLOTS;
+}
+
 // Process-wide monotonic dropped-frame total across all windows (swapchain sampling state stays per RenderWin).
 static int32_t present_dropped_total = 0;
 
@@ -5173,6 +5896,7 @@ static int submit(const double *inst, int32_t count, double r, double g, double 
   last_bg[1] = (float)g;
   last_bg[2] = (float)b;
   // a window's into its canvas; without one, the offscreen target is kept as a canvas is
+  int qslot = gpu_q_begin();
   ID3D11RenderTargetView *target = rtv;
   int *kept = &off_ok;
   if (chain) {
@@ -5181,6 +5905,7 @@ static int submit(const double *inst, int32_t count, double r, double g, double 
       dirty_told = dirty_whole = dirty_n = 0;
       encode(rtv, fb_w, fb_h, count, last_bg, last_inst);
       pictures_missing = encode_missing;
+      gpu_q_end(qslot);
       if (parts_out) *parts_out = -1;
       return 1;
     }
@@ -5208,6 +5933,7 @@ static int submit(const double *inst, int32_t count, double r, double g, double 
     ctx->CopyResource(back, canvas);
     back->Release();
   }
+  gpu_q_end(qslot);
   return 1;
 }
 
@@ -5750,6 +6476,7 @@ extern "C" int mb_render_init_offscreen(double w, double h, double scale) {
   CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
   // (the start's device let go of: drawn here by WARP's alone; what its pipeline holds of it is left, a run's)
   if (warm_taken()) {
+    glass_free();
     blur_layers_release();
     win_layers_release();
     release_pipeline();
@@ -6187,8 +6914,11 @@ int mb_screen_snapshot(void *hwnd, const wchar_t *path) {
   return ok;
 }
 
-// The GPU's time is not measured here.
-extern "C" double mb_host_gpu_ms(void) { return -1; }
+// The GPU's time for the last completed D3D11 frame (non-blocking timestamp query ring), in ms (-1: none yet).
+extern "C" double mb_host_gpu_ms(void) {
+  gpu_q_poll();
+  return last_gpu_ms;
+}
 // Frames dropped during continuous presentation (DXGI_FRAME_STATISTICS sync-refresh vs present-count delta).
 extern "C" int32_t mb_host_frames_dropped(void) { return present_dropped_total; }
 
@@ -6337,6 +7067,8 @@ int32_t mb_host_atlas_pages(int32_t colour, int32_t n) {
   if (colour) return n == 1;
   if (n == atlas_pages_n) return 1;
   if (n < 1 || n > mb_host_atlas_pages_most(0) || !dev || !ctx || !atlas) return 0;
+  // (what is queued for the pages kept put in first: copied with them)
+  atlas_flush();
   ID3D11Texture2D *t = NULL;
   ID3D11ShaderResourceView *v = NULL;
   if (!atlas_make(n, &t, &v)) return 0;

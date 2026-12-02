@@ -615,67 +615,144 @@ int mb_png_of_dib(const void *dib, size_t n, unsigned char **png, size_t *len) {
   return ok;
 }
 
-// A PNG's bytes as a bitmap the clipboard takes (CF_DIB: a BITMAPINFOHEADER, then 32 bits a pixel in BGRA, its rows
-// from the bottom as most programs that paste one read it), in memory SetClipboardData takes (GMEM_MOVEABLE): NULL
-// where it cannot be read. What a PNG alone under "PNG" is not pasted into (Paint, chat apps, the clipboard's history,
-// Win+V) takes this. On a thread with COM (the UI thread's, OleInitialize).
-HGLOBAL mb_dib_of_png(const void *png, size_t n) {
+// A 32bpp straight BGRA WIC source as a bottom-up CF_DIB in GMEM_MOVEABLE memory for SetClipboardData: NULL on failure.
+static HGLOBAL dib_of_bgra(IWICBitmapSource *src) {
+  UINT w = 0, h = 0;
+  if (!src || FAILED(src->GetSize(&w, &h)) || w == 0 || h == 0 || w > 0x7fffffff / 4) return NULL;
+  UINT stride = w * 4;
+  size_t pixels = (size_t)stride * h;
+  // (what a DWORD-sized buffer CopyPixels takes holds, at most)
+  if (pixels > MAXDWORD - sizeof(BITMAPINFOHEADER)) return NULL;
+  HGLOBAL g = GlobalAlloc(GMEM_MOVEABLE, sizeof(BITMAPINFOHEADER) + pixels);
+  uint8_t *p = g ? (uint8_t *)GlobalLock(g) : NULL;
+  BYTE *row = p ? (BYTE *)malloc(stride) : NULL;
+  int ok = 0;
+  if (row) {
+    BITMAPINFOHEADER *bh = (BITMAPINFOHEADER *)p;
+    ZeroMemory(bh, sizeof *bh);
+    bh->biSize = sizeof *bh;
+    bh->biWidth = (LONG)w;
+    bh->biHeight = (LONG)h;
+    bh->biPlanes = 1;
+    bh->biBitCount = 32;
+    bh->biCompression = BI_RGB;
+    bh->biSizeImage = (DWORD)pixels;
+    uint8_t *bits = p + sizeof *bh;
+    // (read from the top, then turned upside down: a DIB's rows from the bottom)
+    if (SUCCEEDED(src->CopyPixels(NULL, stride, (UINT)pixels, bits))) {
+      for (UINT y = 0; y < h / 2; y++) {
+        memcpy(row, bits + (size_t)y * stride, stride);
+        memcpy(bits + (size_t)y * stride, bits + (size_t)(h - 1 - y) * stride, stride);
+        memcpy(bits + (size_t)(h - 1 - y) * stride, row, stride);
+      }
+      ok = 1;
+    }
+  }
+  free(row);
+  if (p) GlobalUnlock(g);
+  if (!ok && g) {
+    GlobalFree(g);
+    g = NULL;
+  }
+  return g;
+}
+
+// A WIC source encoded as an exact-size PNG buffer in GMEM_MOVEABLE memory for SetClipboardData: NULL on failure.
+static HGLOBAL png_of_source(IWICImagingFactory *wic, IWICBitmapSource *src) {
+  if (!wic || !src) return NULL;
+  IStream *out = NULL;
+  IWICBitmapEncoder *enc = NULL;
+  IWICBitmapFrameEncode *put = NULL;
+  HGLOBAL res = NULL;
+  if (SUCCEEDED(CreateStreamOnHGlobal(NULL, TRUE, &out)) &&
+      SUCCEEDED(wic->CreateEncoder(GUID_ContainerFormatPng, NULL, &enc)) &&
+      SUCCEEDED(enc->Initialize(out, WICBitmapEncoderNoCache)) &&
+      SUCCEEDED(enc->CreateNewFrame(&put, NULL)) &&
+      SUCCEEDED(put->Initialize(NULL)) &&
+      SUCCEEDED(put->WriteSource(src, NULL)) &&
+      SUCCEEDED(put->Commit()) &&
+      SUCCEEDED(enc->Commit())) {
+    HGLOBAL g = NULL;
+    STATSTG st = {};
+    if (SUCCEEDED(GetHGlobalFromStream(out, &g)) && SUCCEEDED(out->Stat(&st, STATFLAG_NONAME))) {
+      uint64_t m = st.cbSize.QuadPart;
+      if (m > 0 && m <= (uint64_t)SIZE_MAX) {
+        const void *p = GlobalLock(g);
+        if (p) {
+          res = GlobalAlloc(GMEM_MOVEABLE, (size_t)m);
+          void *dst = res ? GlobalLock(res) : NULL;
+          if (dst) {
+            memcpy(dst, p, (size_t)m);
+            GlobalUnlock(res);
+          } else if (res) {
+            GlobalFree(res);
+            res = NULL;
+          }
+          GlobalUnlock(g);
+        }
+      }
+    }
+  }
+  if (put) put->Release();
+  if (enc) enc->Release();
+  if (out) out->Release();
+  return res;
+}
+
+// Any WIC-decodable image's bytes (JPEG, WebP, GIF, BMP, TIFF, PNG, ...) turned upright by EXIF orientation and
+// encoded as clipboard blobs: exact-size PNG bytes (*out_png) and bottom-up 32-bit BGRA CF_DIB (*out_dib), each in
+// GMEM_MOVEABLE memory. Returns 1 when at least one blob is made, 0 otherwise. On a thread with COM (the UI thread's,
+// OleInitialize).
+int mb_clipboard_image_prepare(const void *data, size_t n, HGLOBAL *out_png, HGLOBAL *out_dib) {
+  if (out_png) *out_png = NULL;
+  if (out_dib) *out_dib = NULL;
+  if (!data || n == 0 || n > MAXDWORD) return 0;
   IWICImagingFactory *wic = NULL;
   IWICStream *in = NULL;
   IWICBitmapDecoder *dec = NULL;
   IWICBitmapFrameDecode *frame = NULL;
   IWICFormatConverter *bgra = NULL;
-  HGLOBAL g = NULL;
-  UINT w = 0, h = 0;
-  if (n > 0 && n <= MAXDWORD &&
-      SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory, NULL, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic))) &&
-      SUCCEEDED(wic->CreateStream(&in)) && SUCCEEDED(in->InitializeFromMemory((BYTE *)png, (DWORD)n)) &&
+  IWICBitmapFlipRotator *turn = NULL;
+  HGLOBAL png = NULL, dib = NULL;
+  if (SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory, NULL, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic))) &&
+      SUCCEEDED(wic->CreateStream(&in)) && SUCCEEDED(in->InitializeFromMemory((BYTE *)data, (DWORD)n)) &&
       SUCCEEDED(wic->CreateDecoderFromStream(in, NULL, WICDecodeMetadataCacheOnDemand, &dec)) &&
       SUCCEEDED(dec->GetFrame(0, &frame)) && SUCCEEDED(wic->CreateFormatConverter(&bgra)) &&
       SUCCEEDED(bgra->Initialize(frame, GUID_WICPixelFormat32bppBGRA, WICBitmapDitherTypeNone, NULL, 0.0,
-                                 WICBitmapPaletteTypeCustom)) &&
-      SUCCEEDED(bgra->GetSize(&w, &h)) && w > 0 && h > 0 && w <= 0x7fffffff / 4) {
-    UINT stride = w * 4;
-    size_t pixels = (size_t)stride * h;
-    // (what a DWORD-sized buffer CopyPixels takes holds, at most)
-    if (pixels <= MAXDWORD) g = GlobalAlloc(GMEM_MOVEABLE, sizeof(BITMAPINFOHEADER) + pixels);
-    uint8_t *p = g ? (uint8_t *)GlobalLock(g) : NULL;
-    BYTE *row = p ? (BYTE *)malloc(stride) : NULL;
-    int ok = 0;
-    if (row) {
-      BITMAPINFOHEADER *bh = (BITMAPINFOHEADER *)p;
-      ZeroMemory(bh, sizeof *bh);
-      bh->biSize = sizeof *bh;
-      bh->biWidth = (LONG)w;
-      bh->biHeight = (LONG)h;
-      bh->biPlanes = 1;
-      bh->biBitCount = 32;
-      bh->biCompression = BI_RGB;
-      bh->biSizeImage = (DWORD)pixels;
-      uint8_t *bits = p + sizeof *bh;
-      // (read from the top, then turned upside down: a DIB's rows from the bottom)
-      if (SUCCEEDED(bgra->CopyPixels(NULL, stride, (UINT)pixels, bits))) {
-        for (UINT y = 0; y < h / 2; y++) {
-          memcpy(row, bits + (size_t)y * stride, stride);
-          memcpy(bits + (size_t)y * stride, bits + (size_t)(h - 1 - y) * stride, stride);
-          memcpy(bits + (size_t)(h - 1 - y) * stride, row, stride);
-        }
-        ok = 1;
+                                 WICBitmapPaletteTypeCustom))) {
+    IWICBitmapSource *src = bgra;
+    UINT16 o = orientation(frame);
+    if (o != 1) {
+      if (SUCCEEDED(wic->CreateBitmapFlipRotator(&turn)) && SUCCEEDED(turn->Initialize(bgra, upright(o)))) {
+        src = turn;
+      } else {
+        src = NULL;
       }
     }
-    free(row);
-    if (p) GlobalUnlock(g);
-    if (!ok && g) {
-      GlobalFree(g);
-      g = NULL;
+    if (src) {
+      if (out_dib) dib = dib_of_bgra(src);
+      if (out_png) png = png_of_source(wic, src);
     }
   }
+  if (turn) turn->Release();
   if (bgra) bgra->Release();
   if (frame) frame->Release();
   if (dec) dec->Release();
   if (in) in->Release();
   if (wic) wic->Release();
-  return g;
+  if (out_png) *out_png = png;
+  if (out_dib) *out_dib = dib;
+  return (png != NULL || dib != NULL) ? 1 : 0;
+}
+
+// A PNG's bytes as a bitmap the clipboard takes (CF_DIB: a BITMAPINFOHEADER, then 32 bits a pixel in BGRA, its rows
+// from the bottom as most programs that paste one read it), in memory SetClipboardData takes (GMEM_MOVEABLE): NULL
+// where it cannot be read. What a PNG alone under "PNG" is not pasted into (Paint, chat apps, the clipboard's history,
+// Win+V) takes this. On a thread with COM (the UI thread's, OleInitialize).
+HGLOBAL mb_dib_of_png(const void *png, size_t n) {
+  HGLOBAL dib = NULL;
+  mb_clipboard_image_prepare(png, n, NULL, &dib);
+  return dib;
 }
 
 }  // extern "C"
