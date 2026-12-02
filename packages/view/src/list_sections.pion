@@ -665,10 +665,14 @@ pub fn View::sticky_section(self : View) -> View {
   let at = self.at
   let gen = self.gen
   tree.section_stickies.set(at, gen)
+  tree.paint_map_set(at, paint_map_sec_sticky)
   tree.place_marked_at(at)
   self.owns(fn() {
     match mbt_compat::ordered_map_get_mapkey(tree.section_stickies, at) {
-      Some(g) if g == gen => tree.section_stickies.remove(at)
+      Some(g) if g == gen => {
+        tree.section_stickies.remove(at)
+        tree.paint_map_clear(at, paint_map_sec_sticky)
+      }
       _ => ()
     }
   })

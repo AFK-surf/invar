@@ -119,6 +119,8 @@ struct ShapeBands {
   of : Array[paint::Shape]
   fills : Array[Array[ShapeBand]]
   strokes : Array[Array[ShapeBand]]
+  segs : Array[Double]
+  pack : SegPack
 }
 
 ///|
@@ -156,17 +158,26 @@ fn ShapeBands::fits(self : ShapeBands, shapes : Array[paint::Shape]) -> Bool {
 
 ///|
 fn shape_bands(shapes : Array[paint::Shape]) -> ShapeBands {
-  let fills = []
-  let strokes = []
+  let fills : Array[Array[ShapeBand]] = []
+  let strokes : Array[Array[ShapeBand]] = []
+  let segs : Array[Double] = []
   for s in shapes {
-    fills.push(if s.fill != 0L { shape_band_of(s.outlines, true, 0.0, s.even_odd) } else { [] })
-    strokes.push(if s.stroke != 0L && s.width > 0.0 {
+    let f = if s.fill != 0L { shape_band_of(s.outlines, true, 0.0, s.even_odd) } else { [] }
+    for b in f {
+      mbt_compat::arr_append(segs, b.pieces)
+    }
+    fills.push(f)
+    let st = if s.stroke != 0L && s.width > 0.0 {
       shape_band_of(s.outlines, false, s.width / 2.0, false)
     } else {
       []
-    })
+    }
+    for b in st {
+      mbt_compat::arr_append(segs, b.pieces)
+    }
+    strokes.push(st)
   }
-  ShapeBands::{ of: shapes, fills: fills, strokes: strokes }
+  ShapeBands::{ of: shapes, fills: fills, strokes: strokes, segs: segs, pack: SegPack::new() }
 }
 
 ///|
@@ -257,6 +268,39 @@ fn Ctx::emit_bands(self : Ctx, ox : Double, oy : Double, bands : Array[ShapeBand
       self.inst[idx + 23] = if glass_paint.ink_bare { -glass_paint.ink_r } else { glass_paint.ink_r }
     }
   }
+}
+
+///|
+/// Emit bands referencing pre-concatenated `ShapeBands.segs` starting at piece index `seg_off`, returning the next
+/// piece index (avoids appending to `self.segs` and slicing back out when building a `ViewBlock`).
+fn Ctx::emit_bands_at(self : Ctx, ox : Double, oy : Double, bands : Array[ShapeBand], hw : Double, color : Int64, alpha : Double, seg_off : Int, ink_center? : Option[(Double, Double)]) -> Int {
+  let ink_center = match ink_center { Some(__mbt_v) => __mbt_v, None => Option::None }
+  let mark_ink = glass_paint.ink_r > 0.0 || glass_paint.ink_line
+  let center = if mark_ink {
+    match ink_center {
+      Some(c) => Some(c)
+      Option::None => bands_bbox_center(bands)
+    }
+  } else {
+    Option::None
+  }
+  let mut cur = seg_off
+  for b in bands {
+    let count = b.pieces.length() / 4
+    let (dx, dy) = match center {
+      Some((scx, scy)) => (scx - (b.x + b.w * 0.5), scy - (b.y + b.h * 0.5))
+      Option::None => (0.0, 0.0)
+    }
+    self.push_inst(ox + b.x, oy + b.y, b.w, b.h, hw, 11.0, dx, dy, color, alpha, cur.to_double(), count.to_double(), if b.even_odd { 1.0 } else { 0.0 }, 0.0)
+    if glass_paint.ink_r > 0.0 {
+      let idx = (self.ninst - 1) * inst_size
+      self.inst[idx + 21] = glass_paint.ink_x
+      self.inst[idx + 22] = glass_paint.ink_y
+      self.inst[idx + 23] = if glass_paint.ink_bare { -glass_paint.ink_r } else { glass_paint.ink_r }
+    }
+    cur = cur + count
+  }
+  cur
 }
 
 ///|

@@ -1,0 +1,156 @@
+// Perf-88 parity tests for `packages/ui`:
+// - `ride_put` O(1) `clips_match_e` clip elision matches `u87_reference_ride_put_full` across
+//   square clips, rounded clips strictly inside `(h0..h3)`, straddling clips, outer clips, shifts, and NaN.
+// - `ShapeBands.(segs, pack)` reuse & `emit_bands_at` match `emit_bands` bit-for-bit across multi-shape fill+stroke
+//   and transparent-fill (`(fc & 0xFFL) == 0L`) offset advancement, plus end-to-end `Tester` tint animation.
+
+fn u88_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    halt::saying("perf88_ui_test: " + msg)
+  }
+}
+
+test "perf88: ride_put O(1) clips_match_e clip elision matches reference across square, rounded, outer, and NaN clips" {
+  let clip = FixedArray::make(clip_n, 0.0)
+  clip[0] = 20.0
+  clip[1] = 30.0
+  clip[2] = 220.0
+  clip[3] = 330.0
+
+  // Group A: all instances share clip[0..3], (union & 15) == 0, !has_outer_clip, WITH rounded corners on inst 1.
+  let inst_a = FixedArray::make(3 * inst_size, 0.0)
+  for i in 0..<3 {
+    let b = i * inst_size
+    inst_a[b] = 30.0 + i.to_double() * 20.0
+    inst_a[b + 1] = 40.0 + i.to_double() * 15.0
+    inst_a[b + 2] = 50.0
+    inst_a[b + 3] = 30.0
+    inst_a[b + 16] = 20.0
+    inst_a[b + 17] = 30.0
+    inst_a[b + 18] = 220.0
+    inst_a[b + 19] = 330.0
+  }
+  inst_a[1 * inst_size + 24] = 8.0
+  inst_a[1 * inst_size + 25] = 8.0
+  inst_a[1 * inst_size + 26] = 8.0
+  inst_a[1 * inst_size + 27] = 8.0
+  let mv_a : FixedArray[Int] = [0, 0, 0]
+  let k_a : RideKept = RideKept::{ ..u86_make_ride_kept(inst_a, clip, mv_a, 0), clips_match_e: true }
+
+  let cases_a : Array[(Double, Double, Double, Double, Double, Double)] = [
+    // Strictly inside (h0..h3) -> triggers O(1) elision (`has_cut = false`), even with rounded clip.
+    (0.0, 0.0, 10.0, 20.0, 300.0, 400.0),
+    (0.0, -18.0, 10.0, 20.0, 300.0, 400.0),
+    (12.0, 0.0, 20.0, 30.0, 220.0, 330.0),
+    // Straddling clip -> elision must NOT trigger; rounded corners on clipped edges must clear properly.
+    (0.0, 0.0, 25.0, 30.0, 220.0, 330.0),
+    (0.0, -10.0, 20.0, 35.0, 200.0, 300.0),
+    // NaN h0 -> elision must NOT trigger.
+    (0.0, 0.0, 0.0 / 0.0, 20.0, 300.0, 400.0),
+  ]
+  for c in cases_a {
+    let (dx, dy, h0, h1, h2, h3) = c
+    let got = FixedArray::make(3 * inst_size, 0.0)
+    let want = FixedArray::make(3 * inst_size, 0.0)
+    ride_put(k_a, 0, 3, got, 0, dx, dy, 0.0, h0, h1, h2, h3)
+    u87_reference_ride_put_full(k_a, 0, 3, want, 0, dx, dy, 0.0, h0, h1, h2, h3)
+    u86_assert_same_bits(got, want, "group_a")
+  }
+
+  // Group B: has_outer_clip = true -> O(1) elision must NOT skip outer clip clamping.
+  let inst_b = FixedArray::make(2 * inst_size, 0.0)
+  for i in 0..<2 {
+    let b = i * inst_size
+    inst_b[b] = 30.0
+    inst_b[b + 1] = 40.0
+    inst_b[b + 2] = 50.0
+    inst_b[b + 3] = 30.0
+    inst_b[b + 16] = 20.0
+    inst_b[b + 17] = 30.0
+    inst_b[b + 18] = 220.0
+    inst_b[b + 19] = 330.0
+  }
+  inst_b[40] = 5.0
+  inst_b[41] = 5.0
+  inst_b[42] = 400.0
+  inst_b[43] = 400.0
+  let mv_b : FixedArray[Int] = [0, 0]
+  let k_b : RideKept = RideKept::{
+    ..u86_make_ride_kept(inst_b, clip, mv_b, 0),
+    has_outer_clip: true,
+    clips_match_e: true,
+  }
+  let got_b = FixedArray::make(2 * inst_size, 0.0)
+  let want_b = FixedArray::make(2 * inst_size, 0.0)
+  ride_put(k_b, 0, 2, got_b, 0, 0.0, 0.0, 0.0, 10.0, 20.0, 300.0, 350.0)
+  u87_reference_ride_put_full(k_b, 0, 2, want_b, 0, 0.0, 0.0, 0.0, 10.0, 20.0, 300.0, 350.0)
+  u86_assert_same_bits(got_b, want_b, "group_b")
+}
+
+test "perf88: ShapeBands segs/pack reuse matches emit_bands including alpha-0 fill skip and tint animation" {
+  let shapes : Array[paint::Shape] = [
+    paint::shape_of([([2.0, 2.0, 18.0, 2.0, 10.0, 18.0], true)], fill=0xFF3366FFL),
+    paint::shape_of([([3.0, 10.0, 17.0, 10.0], false)], stroke=0x33AA44FFL, width=2.0),
+  ]
+  let bands = shape_bands(shapes)
+  u88_check(bands.segs.length() > 0, "bands.segs must be non-empty")
+
+  let c_ref = Ctx::new()
+  let c_fast = Ctx::new()
+  let tint = 0xAA22CCFFL
+  for k, s in shapes {
+    if s.fill != 0L {
+      c_ref.emit_bands(0.0, 0.0, bands.fills[k], 0.0, tint, 1.0)
+    }
+    if s.stroke != 0L && s.width > 0.0 {
+      c_ref.emit_bands(0.0, 0.0, bands.strokes[k], s.width / 2.0, tint, 1.0)
+    }
+  }
+  let mut off = 0
+  for k, s in shapes {
+    if s.fill != 0L {
+      off = c_fast.emit_bands_at(0.0, 0.0, bands.fills[k], 0.0, tint, 1.0, off)
+    }
+    if s.stroke != 0L && s.width > 0.0 {
+      off = c_fast.emit_bands_at(0.0, 0.0, bands.strokes[k], s.width / 2.0, tint, 1.0, off)
+    }
+  }
+  u88_check(c_fast.ninst == c_ref.ninst, "ninst mismatch")
+  u88_check(off * 4 == bands.segs.length(), "seg_off end mismatch")
+  u88_check(c_ref.segs == bands.segs, "bands.segs content mismatch")
+  u88_check(c_fast.segs.length() == 0, "emit_bands_at must not append to ctx.segs")
+  for i in 0..<(c_ref.ninst * inst_size) {
+    u88_check(
+      c_fast.inst[i].to_bits() == c_ref.inst[i].to_bits(),
+      "inst[" + i.to_string() + "] bitwise mismatch",
+    )
+  }
+
+  // End-to-end view_made tint animation through Tester (including alpha-0 first shape + opaque second shape).
+  let shapes_mixed : Array[paint::Shape] = [
+    paint::shape_of([([2.0, 2.0, 18.0, 2.0, 10.0, 18.0], true)], fill=0xFF336600L),
+    paint::shape_of([([3.0, 10.0, 17.0, 10.0], false)], stroke=0x33AA44FFL, width=2.0),
+  ]
+  let tint_sig = signals::signal(0x112233FFL)
+  let t = Tester::new(fn(_c) { () }, w=200.0, h=120.0, platform=0)
+  set_view_app(fn(root) {
+    root.box(fn(b) {
+      b.width(view::Live::Is(Some(24.0))).height(view::Live::Is(Some(24.0))).shapes(view::Live::Is(shapes)).tint(view::Live::By(fn() { tint_sig.get() })) |> ignore
+    })
+    |> ignore
+    root.box(fn(b2) {
+      b2.width(view::Live::Is(Some(24.0))).height(view::Live::Is(Some(24.0))).shapes(view::Live::Is(shapes_mixed)) |> ignore
+    })
+    |> ignore
+  })
+  t.draw()
+  let s1 = t.drawn_shapes()
+  u88_check(s1.length() >= 2, "expected drawn shapes from both boxes")
+  tint_sig.set(0xEE5511FFL)
+  t.draw()
+  let s2 = t.drawn_shapes()
+  u88_check(s2.length() == s1.length(), "shape count must stay equal after tint update")
+  u88_check(s2[0].5 == 0xEE5511FFL, "tinted shape must pick up new tint")
+  u88_check(s2[s2.length() - 1].5 == 0x33AA44FFL, "mixed alpha-0 fill + opaque stroke shape must render with valid seg offset")
+  t.dispose()
+}

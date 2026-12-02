@@ -490,11 +490,14 @@ fn Tree::alone_due_popped(self : Tree, at : Int) -> Unit {
 }
 
 ///|
-// INVAR-EXT: paint_map_bits helpers (bit 1 = shown_bys, bit 2 = section_slots, bit 4 = words_edges, bit 8 = scroll_held)
+// INVAR-EXT: paint_map_bits helpers (bit 1 = shown_bys, bit 2 = section_slots, bit 4 = words_edges, bit 8 = scroll_held, bit 16 = sticky, bit 32 = section_sticky, bit 64 = reveal)
 let paint_map_shown_by : Int = 1
 let paint_map_section_slot : Int = 2
 let paint_map_words_edge : Int = 4
 let paint_map_scroll_held : Int = 8
+let paint_map_sticky : Int = 16
+let paint_map_sec_sticky : Int = 32
+let paint_map_reveal : Int = 64
 let empty_paint_bits : Array[Int] = []
 
 ///|
@@ -780,9 +783,10 @@ fn Tree::paint_map_bits_arr(self : Tree) -> Array[Int] {
 }
 
 ///|
-fn Tree::node_paint_flags(
+fn Tree::node_paint_flags_fast(
   self : Tree,
   at : Int,
+  holder_at : Int,
   n : Node,
   look : Look,
   paint_bits : Array[Int],
@@ -805,7 +809,8 @@ fn Tree::node_paint_flags(
   if n.flip_in.1 > 0.0 {
     flags = flags | PAINT_GROWN_CUT
   }
-  if n.lift is Some(_) {
+  let has_lift = n.lift is Some(_)
+  if has_lift {
     flags = flags | PAINT_LIFT
   }
   if look.content_lens.blur > 0.05 || look.content_lens.refraction > 0.05 {
@@ -821,7 +826,8 @@ fn Tree::node_paint_flags(
   if look.stretch != 0.0 {
     flags = flags | PAINT_STRETCH
   }
-  if (map_bits & paint_map_section_slot) != 0 {
+  let is_sec_slot = (map_bits & paint_map_section_slot) != 0
+  if is_sec_slot {
     match mbt_compat::ordered_map_get_mapkey(self.section_slots, at) {
       Some((g, _, _)) if g == n.gen => flags = flags | PAINT_SECTION_SLOT
       _ => ()
@@ -835,6 +841,21 @@ fn Tree::node_paint_flags(
       Some((g, e)) if g == n.gen && e.0 > 0.0 => flags = flags | PAINT_WORDS_EDGE
       _ => ()
     }
+  }
+  // INVAR-EXT: Perf-88 reuse non-slot order_holder when neither lifted nor deferred section slot
+  if holder_at >= 0 && !has_lift && !is_sec_slot {
+    if holder_at == 0 {
+      if at > 0 && !n.slot && (n.over_all || n.stack >= 0) {
+        flags = flags | PAINT_ROOT_STACK
+      }
+    } else if holder_at < paint_bits_len && (paint_bits[holder_at] & paint_map_scroll_held) != 0 {
+      let nodes = self.nodes
+      let s = nodes[holder_at].parent
+      if s >= 0 && nodes[s].scroll_held == holder_at {
+        flags = flags | PAINT_RIDES_SCROLL
+      }
+    }
+    return flags
   }
   let mut p = n.parent
   if p == 0 {
@@ -870,4 +891,16 @@ fn Tree::node_paint_flags(
     }
   }
   flags
+}
+
+///|
+fn Tree::node_paint_flags(
+  self : Tree,
+  at : Int,
+  n : Node,
+  look : Look,
+  paint_bits : Array[Int],
+  paint_bits_len : Int,
+) -> Int {
+  self.node_paint_flags_fast(at, -1, n, look, paint_bits, paint_bits_len)
 }

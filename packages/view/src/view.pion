@@ -2383,6 +2383,7 @@ pub fn Tree::resident_next(self : Tree) -> Double {
 /// as an old view's cycle has them drawn, a wait, not a motion (Tree::clock_read). Parked/covered subtrees, left-out
 /// nodes, zero-alpha ancestors, and nodes slid/scrolled completely outside the window or their ancestors' clip bounds
 /// draw nothing and wake no frames.
+// INVAR-EXT: Perf-88 single-pass zero-alloc Tree::cycle_read
 pub fn Tree::cycle_read(self : Tree) -> Bool {
   if !self.beat.watched_awake() {
     return false
@@ -2393,25 +2394,50 @@ pub fn Tree::cycle_read(self : Tree) -> Bool {
   }
   let now = self.beat.untracked()
   let settled = self.looks_due.is_empty() && self.places_due.is_empty() && self.bindings_due.is_empty()
-  let gone = []
+  let mut gone : Option[Array[Int]] = Option::None
+  let mut visible = false
   { let __mbt_mit_2312 = mbt_compat::ordered_map_iter_lazy(readers); while true { match (__mbt_mit_2312.next)() { Some((at, r)) => {
     let (gen, read) = r
     if !self.alive_id(({ let __mbt_asc_68 : NodeId = NodeId::{ at: at, gen: gen }; __mbt_asc_68 })) || (settled && read != now) {
-      gone.push(at)
+      match gone {
+        Some(g) => g.push(at)
+        Option::None => gone = Some([at])
+      }
+    } else if !visible && self.node_visible(at, allow_self_alpha_zero=true) {
+      visible = true
     }
   }, None => break } } }
-  for at in gone {
-    readers.remove(at)
-  }
-  if readers.is_empty() {
-    return false
-  }
-  { let __mbt_mit_2324 = mbt_compat::ordered_map_iter_lazy(readers); while true { match (__mbt_mit_2324.next)() { Some((at, _)) => {
-    if self.node_visible(at, allow_self_alpha_zero=true) {
-      return true
+  match gone {
+    Some(g) => {
+      for at in g {
+        readers.remove(at)
+      }
     }
-  }, None => break } } }
-  false
+    Option::None => ()
+  }
+  visible
+}
+
+///|
+// INVAR-EXT: Perf-88 in-place zero-alloc compaction for pulls_marked
+fn compact_live_marked_bounds(arr : Array[Bound]) -> Unit {
+  let n = arr.length()
+  if n == 0 {
+    return
+  }
+  let mut w = 0
+  for i in 0..<n {
+    let b = arr[i]
+    if b.live && b.marked {
+      if w != i {
+        arr[w] = b
+      }
+      w = w + 1
+    }
+  }
+  while arr.length() > w {
+    let _ = arr.pop()
+  }
 }
 
 ///|
@@ -14040,11 +14066,7 @@ fn Tree::settle_bindings_at(self : Tree, at : Double) -> Unit {
       }
       self.draining -= 1
       self.bindings_due.clear()
-      mbt_compat::arr_release_unused_with(self.bindings_due, bound_gone)
-      let still = mbt_compat::arr_filter(self.pulls_marked, fn(b) { b.live && b.marked })
-      self.pulls_marked.clear()
-      mbt_compat::arr_append(self.pulls_marked, still)
-      mbt_compat::arr_release_unused_with(self.pulls_marked, bound_gone)
+      compact_live_marked_bounds(self.pulls_marked)
       self.after_bindings_run()
       self.bindings_timing -= 1
       self.part_ended("tree bindings", t_bound)
@@ -14741,12 +14763,8 @@ fn Tree::laid_out_inner(self : Tree, upto : Double) -> Unit {
   }
   self.draining -= 1
   self.bindings_due.clear()
-  mbt_compat::arr_release_unused_with(self.bindings_due, bound_gone)
   // (those marked that ran so, no longer to be pulled; one marked in a change not ended yet still is)
-  let still = mbt_compat::arr_filter(self.pulls_marked, fn(b) { b.live && b.marked })
-  self.pulls_marked.clear()
-  mbt_compat::arr_append(self.pulls_marked, still)
-  mbt_compat::arr_release_unused_with(self.pulls_marked, bound_gone)
+  compact_live_marked_bounds(self.pulls_marked)
   self.after_bindings_run()
   self.bindings_timing -= 1
   self.part_ended("tree bindings", t_bound)
@@ -16555,9 +16573,11 @@ fn Tree::each_drawn_in_order(self : Tree, f : (Int, Int, Content, Double, Double
   let order = self.order
   let order_holder = self.order_holder
   let order_end = self.order_end
-  let has_stickies = !self.stickies.is_empty() || !self.section_stickies.is_empty()
+  let has_stickies = !self.stickies.is_empty()
+  let has_sec_stickies = !self.section_stickies.is_empty()
   let has_reveals = !self.reveals.is_empty()
-  let paint_bits = if want_flags { self.paint_map_bits_arr() } else { empty_paint_bits }
+  let has_map_checks = has_stickies || has_sec_stickies || has_reveals
+  let paint_bits = if want_flags || has_map_checks { self.paint_map_bits_arr() } else { empty_paint_bits }
   let paint_bits_len = paint_bits.length()
   let mut rows_at = -1
   let mut i = 0
@@ -16696,18 +16716,27 @@ fn Tree::each_drawn_in_order(self : Tree, f : (Int, Int, Content, Double, Double
       }
       None => if n.share_stays && self.stays_hidden(n) { a = 0.0 }
     }
-    // (held at a top as what scrolls it moves: View::sticky / View::sticky_section; none said, nothing looked at)
-    if has_stickies {
-      let dy = self.sticky_dy_at(i, node_at, n, y, s, fn(k) { wy[k] }, fn(k) { ws[k] })
-      if dy != 0.0 {
-        y = y + dy
-        ly = ly + dy
+    if has_map_checks {
+      let map_bits = if node_at < paint_bits_len { paint_bits[node_at] } else { 0 }
+      // (held at a top as what scrolls it moves: View::sticky / View::sticky_section; none said, nothing looked at)
+      if has_stickies && (map_bits & paint_map_sticky) != 0 && mbt_compat::ordered_map_contains_mapkey(self.stickies, node_at) {
+        let dy = self.sticky_dy_plain_arrays(i, node_at, n, y, s, wy, ws)
+        if dy != 0.0 {
+          y = y + dy
+          ly = ly + dy
+        }
+      } else if has_sec_stickies && (map_bits & paint_map_sec_sticky) != 0 && mbt_compat::ordered_map_contains_mapkey(self.section_stickies, node_at) {
+        let dy = self.sticky_dy_section_arrays(node_at, n, y, s, ws)
+        if dy != 0.0 {
+          y = y + dy
+          ly = ly + dy
+        }
       }
-    }
-    // (what reveals what it holds, its reveal not yet begun (a face still on its way to it): none of it seen, it
-    // and all it holds, as the paint draws none of it: View::spatial_reveal)
-    if has_reveals && self.reveal_waits(node_at, n.gen) {
-      a = 0.0
+      // (what reveals what it holds, its reveal not yet begun (a face still on its way to it): none of it seen, it
+      // and all it holds, as the paint draws none of it: View::spatial_reveal)
+      if has_reveals && (map_bits & paint_map_reveal) != 0 && self.reveal_waits(node_at, n.gen) {
+        a = 0.0
+      }
     }
     { wx[i] = x }
     { wy[i] = y }
@@ -16718,7 +16747,8 @@ fn Tree::each_drawn_in_order(self : Tree, f : (Int, Int, Content, Double, Double
     match n.content {
       Some(c) => {
         let pflags = if want_flags {
-          self.node_paint_flags(node_at, n, look, paint_bits, paint_bits_len)
+          let holder_at = if h >= 0 { order[h] } else { -1 }
+          self.node_paint_flags_fast(node_at, holder_at, n, look, paint_bits, paint_bits_len)
         } else {
           0
         }

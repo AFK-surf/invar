@@ -591,7 +591,7 @@ fn atlas_now() -> Int {
 }
 
 ///|
-fn h_present(buf : FixedArray[Double], count : Int) -> Unit {
+fn h_present(buf : FixedArray[Double], count : Int, track_step~ : Bool = true) -> Unit {
   let c = g()
   let (r, gg, b) = c.clear
   // what of it differs from the frame presented before, the part a host that keeps its picture draws again
@@ -600,7 +600,7 @@ fn h_present(buf : FixedArray[Double], count : Int) -> Unit {
   hostapi::set_glass_light_angle(la)
   // (a frame of its looks alone with only lists moved by their headers (looks_frame): those headers compared alone)
   let moved = if looks_heads_only.v {
-    presented.moved(buf, count, c.window_w, c.window_h, c.scale, r, gg, b, mbt_compat::arr_map(list_heads, fn(h) { h.at }), known=damage_known, light_angle=la)
+    presented.moved(buf, count, c.window_w, c.window_h, c.scale, r, gg, b, mbt_compat::arr_map(list_heads, fn(h) { h.at }), known=damage_known, light_angle=la, track_step=track_step)
   } else {
     None
   }
@@ -609,7 +609,7 @@ fn h_present(buf : FixedArray[Double], count : Int) -> Unit {
   let parts = match moved {
     Some(parts) => parts
     Option::None =>
-    presented.next(buf, count, c.window_w, c.window_h, c.scale, r, gg, b, groups=!ride_spans.is_empty(), known=damage_known, light_angle=la)
+    presented.next(buf, count, c.window_w, c.window_h, c.scale, r, gg, b, groups=!ride_spans.is_empty(), known=damage_known, light_angle=la, track_step=track_step)
   }
   damage_known.clear()
   presented_ms.v = h_now() - t0
