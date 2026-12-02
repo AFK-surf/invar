@@ -1109,8 +1109,8 @@ int32_t mb_host_atlas_put(int32_t x, int32_t y, int32_t w, int32_t h, moonbit_by
   return 0;
 }
 
-// The side of the words' atlas, or of colour glyphs' (MB_ATLAS above).
-int32_t mb_host_atlas_size(int32_t colour) { return colour ? MB_ATLAS_COLOR : MB_ATLAS; }
+// The side of the words' atlas, or of colour glyphs' (active GL_TEXTURE_2D_ARRAY side chosen by gl_setup).
+int32_t mb_host_atlas_size(int32_t colour) { return gl_atlas_side_for(colour); }
 
 // The glyphs shaped and not drawn yet (text.mbt glyphs_ahead): MBText draws them on a thread of its own, for glyph to
 // find drawn.
@@ -2906,6 +2906,13 @@ JNIEXPORT jint JNICALL Java_dev_invar_Native_atlasPagesHave(JNIEnv *env, jclass 
   (void)env;
   (void)c;
   return gl_atlas_have[colour ? 1 : 0];
+}
+
+// (GL thread, MBText.upload) the active page side of the atlas texture array.
+JNIEXPORT jint JNICALL Java_dev_invar_Native_atlasSide(JNIEnv *env, jclass c, jboolean colour) {
+  (void)env;
+  (void)c;
+  return gl_atlas_side_for(colour ? 1 : 0);
 }
 
 // How many pages each atlas's texture has (for tests: what the GL thread's ops left).

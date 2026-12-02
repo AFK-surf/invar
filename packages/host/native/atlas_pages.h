@@ -17,6 +17,36 @@ extern "C" {
 
 #define MB_ATLAS_PAGES_BUDGET (128LL * 1024 * 1024)
 #define MB_ATLAS_PAGES_MOST 32
+#define MB_ATLAS_SIDE_MIN 256
+
+static inline int mb_atlas_floor_pow2(int v) {
+  if (v <= 0) return 0;
+  int p = 1;
+  while (p <= v / 2) p <<= 1;
+  return p;
+}
+
+// Initial glyph-atlas page side clamped to GL_MAX_TEXTURE_SIZE (power-of-two so hostapi::Atlas divides cleanly into
+// 512px plots without wasted margin, keeping `desired` whenever `max_2d >= desired`).
+static inline int mb_atlas_side_initial(int desired, int max_2d) {
+  if (desired <= 0) return 0;
+  if (max_2d <= 0 || max_2d >= desired) return desired;
+  int p = mb_atlas_floor_pow2(max_2d);
+  return p >= MB_ATLAS_SIDE_MIN ? p : max_2d;
+}
+
+// Next smaller page side after glTexStorage3D(GL_TEXTURE_2D_ARRAY, ...) fails on `failed_side` (e.g. Android emulator
+// gfxstream enforcing GL_MAX_3D_TEXTURE_SIZE < 4096 on 2D texture arrays, or GPU OOM): jumps straight to
+// floor_pow2(max_3d) when that is smaller than `failed_side`, else halves down to MB_ATLAS_SIDE_MIN; 0 stops retry.
+static inline int mb_atlas_side_fallback(int failed_side, int max_3d) {
+  if (failed_side <= MB_ATLAS_SIDE_MIN) return 0;
+  int next = failed_side / 2;
+  if (max_3d > 0 && max_3d < failed_side) {
+    int p3d = mb_atlas_floor_pow2(max_3d);
+    if (p3d > 0 && p3d < next) next = p3d;
+  }
+  return next >= MB_ATLAS_SIDE_MIN ? next : 0;
+}
 
 // what the program said (mb_render_set_atlas_max_pages; 0: nothing), the host's render file's
 extern int mb_atlas_pages_said;

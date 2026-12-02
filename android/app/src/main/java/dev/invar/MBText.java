@@ -983,8 +983,10 @@ final class MBText {
         int n = placed.size();
         if (n == 0) return;
         int bound = -1;
-        // (how many pages each atlas has: a glyph on a page past them, one there was no memory for, not put)
+        // (how many pages each atlas has and its active page side: a glyph on a page past them or out of bounds is not put)
         int[] have = {Native.atlasPagesHave(false), Native.atlasPagesHave(true)};
+        int s0 = Native.atlasSide(false), s1 = Native.atlasSide(true);
+        int[] sides = {s0 > 0 ? s0 : ATLAS_SIDE, s1 > 0 ? s1 : COLOUR_ATLAS_SIDE};
         int i = 0;
         while (i < n) {
             Placed first = placed.get(i);
@@ -997,16 +999,19 @@ final class MBText {
                 i++;
                 continue;
             }
-            int side = first.colour ? COLOUR_ATLAS_SIDE : ATLAS_SIDE;
-            int page = first.y / side, ly = first.y - page * side;
-            if (page >= have[first.colour ? 1 : 0]) {
+            int ci = first.colour ? 1 : 0;
+            int side = sides[ci];
+            int page = side > 0 && first.y >= 0 ? first.y / side : -1;
+            int ly = page >= 0 ? first.y - page * side : -1;
+            if (page < 0 || page >= have[ci] || first.x < 0 || first.x + first.w > side || ly < 0 || ly + first.h > side) {
                 first.release();
                 i++;
                 continue;
             }
             int j = i, right = first.x - 1, h = 0;
             while (j < n && placed.get(j).pages == 0 && placed.get(j).colour == first.colour
-                    && placed.get(j).y == first.y && placed.get(j).x == right + 1) {
+                    && placed.get(j).y == first.y && placed.get(j).x == right + 1
+                    && placed.get(j).x + placed.get(j).w <= side && ly + placed.get(j).h <= side) {
                 Placed g = placed.get(j);
                 right = g.x + g.w;
                 h = Math.max(h, g.h);

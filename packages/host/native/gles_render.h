@@ -2106,9 +2106,15 @@ static GLuint vao, vbo, atlas, catlas, post, ad_prog;
 // sampler2D unit nothing is bound to (an instance with no picture: 1 texel, clear), where pages fail to be made (the most
 // there are then), and how many layers the context's arrays take (asked as it is made: gl_setup)
 static _Atomic int gl_atlas_have[2] = {1, 1};
+static _Atomic int gl_atlas_side[2] = {MB_ATLAS, MB_ATLAS_COLOR};
 static GLuint stand_tex;
 static _Atomic int gl_atlas_fail_most[2];
 static _Atomic int gl_atlas_layers_most = 256;
+
+static inline int gl_atlas_side_for(int colour) {
+  int s = gl_atlas_side[colour ? 1 : 0];
+  return s > 0 ? s : (colour ? MB_ATLAS_COLOR : MB_ATLAS);
+}
 // a ground's flat middle (bands.h mb_pieces), and where its window's size goes
 static GLuint prog_flat;
 static GLint uf_vp;
@@ -2255,13 +2261,12 @@ static kprog make_prog(GLuint vs, int kind) {
   return k;
 }
 
-// An atlas of `pages` pages (`colour`: colour glyphs', RGBA, MB_ATLAS_COLOR square; else the words', a byte a texel,
-// MB_ATLAS square): a texture array however many, as the shader takes it.
-static GLuint gl_atlas_make(int colour, int pages) {
+// An atlas of `pages` pages of `side` texels square (`colour`: colour glyphs', RGBA; else the words', a byte a texel):
+// a texture array however many, as the shader takes it.
+static GLuint gl_atlas_make_sized(int colour, int side, int pages) {
   GLuint t = 0;
   glGenTextures(1, &t);
   glBindTexture(GL_TEXTURE_2D_ARRAY, t);
-  int side = colour ? MB_ATLAS_COLOR : MB_ATLAS;
   glTexStorage3D(GL_TEXTURE_2D_ARRAY, 1, colour ? GL_RGBA8 : GL_R8, side, side, pages > 0 ? pages : 1);
   glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
   glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
@@ -2270,11 +2275,36 @@ static GLuint gl_atlas_make(int colour, int pages) {
   return t;
 }
 
+static GLuint gl_atlas_make(int colour, int pages) {
+  return gl_atlas_make_sized(colour, gl_atlas_side_for(colour), pages);
+}
+
+// Initial 1-page atlas in gl_setup: tries `desired` clamped to GL_MAX_TEXTURE_SIZE, and on GL error (such as Android
+// emulator gfxstream rejecting GL_TEXTURE_2D_ARRAY wider than GL_MAX_3D_TEXTURE_SIZE) steps down until glTexStorage3D
+// succeeds, publishing the chosen side in gl_atlas_side[c] so hostapi::PagedAtlas and uploads agree with the texture.
+static GLuint gl_atlas_make_init(int colour, int max_2d, int max_3d) {
+  int c = colour ? 1 : 0;
+  int desired = c ? MB_ATLAS_COLOR : MB_ATLAS;
+  int side = mb_atlas_side_initial(desired, max_2d);
+  while (side > 0) {
+    for (int i = 0; i < 16 && glGetError() != GL_NO_ERROR; i++) {}
+    GLuint t = gl_atlas_make_sized(c, side, 1);
+    if (glGetError() == GL_NO_ERROR) {
+      gl_atlas_side[c] = side;
+      return t;
+    }
+    glDeleteTextures(1, &t);
+    side = mb_atlas_side_fallback(side, max_3d);
+  }
+  return 0;
+}
+
 // The most pages an atlas may have: atlas_pages.h's, as many as the context's arrays take, as many as were made where
 // one more failed to be.
 static int gl_atlas_most(int colour) {
   int device_most = gl_atlas_layers_most;
-  int n = colour ? mb_atlas_pages_cap(MB_ATLAS_COLOR, 4, device_most) : mb_atlas_pages_cap(MB_ATLAS, 1, device_most);
+  int side = gl_atlas_side_for(colour);
+  int n = colour ? mb_atlas_pages_cap(side, 4, device_most) : mb_atlas_pages_cap(side, 1, device_most);
   int fail = gl_atlas_fail_most[colour ? 1 : 0];
   return fail > 0 && fail < n ? fail : n;
 }
@@ -2295,7 +2325,7 @@ static int gl_atlas_pages(int colour, int n) {
     return 0;
   }
   int keep = n < gl_atlas_have[c] ? n : gl_atlas_have[c];
-  int side = c ? MB_ATLAS_COLOR : MB_ATLAS;
+  int side = gl_atlas_side_for(c);
   if (keep > 0 && *tex) {
     GLint read_was = 0;
     glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &read_was);
@@ -2325,9 +2355,9 @@ static int gl_atlas_pages(int colour, int n) {
 // A glyph's pixels into its atlas's page (y: page * side + where on it), the texture bound to GL_TEXTURE_2D_ARRAY on
 // the unit active; none past the pages the atlas has.
 static void gl_atlas_sub(int colour, int x, int y, int w, int h, const void *px) {
-  int c = colour ? 1 : 0, side = c ? MB_ATLAS_COLOR : MB_ATLAS;
-  int page = y >= 0 ? y / side : -1, ly = y - page * side;
-  if (page < 0 || page >= gl_atlas_have[c] || x < 0 || x + w > side || ly + h > side) return;
+  int c = colour ? 1 : 0, side = gl_atlas_side_for(c);
+  int page = side > 0 && y >= 0 ? y / side : -1, ly = page >= 0 ? y - page * side : -1;
+  if (page < 0 || page >= gl_atlas_have[c] || x < 0 || x + w > side || ly < 0 || ly + h > side) return;
   glTexSubImage3D(GL_TEXTURE_2D_ARRAY, 0, x, ly, page, w, h, 1, c ? GL_RGBA : GL_RED, GL_UNSIGNED_BYTE, px);
 }
 
@@ -2398,13 +2428,17 @@ static void gl_setup(void) {
     glVertexAttribPointer(i, 4, GL_FLOAT, GL_FALSE, MB_INST * 4, (void *)(intptr_t)(i * 16));
     glVertexAttribDivisor(i, 1);
   }
-  // the words' atlas a byte a texel, colour glyphs' four (MB_ATLAS above): a context made anew has them of one page
-  GLint layers = 0;
+  // the words' atlas a byte a texel, colour glyphs' four (MB_ATLAS above): a context made anew has them of one page,
+  // stepped down automatically when GL_MAX_TEXTURE_SIZE or a driver's 3D/array storage cap rejects 4096.
+  GLint layers = 0, max_2d = 0, max_3d = 0;
   glGetIntegerv(GL_MAX_ARRAY_TEXTURE_LAYERS, &layers);
+  glGetIntegerv(GL_MAX_TEXTURE_SIZE, &max_2d);
+  glGetIntegerv(GL_MAX_3D_TEXTURE_SIZE, &max_3d);
   gl_atlas_layers_most = layers > 0 ? layers : 256;
-  atlas = gl_atlas_make(0, 1);
-  catlas = gl_atlas_make(1, 1);
-  gl_atlas_have[0] = gl_atlas_have[1] = 1;
+  atlas = gl_atlas_make_init(0, max_2d, max_3d);
+  catlas = gl_atlas_make_init(1, max_2d, max_3d);
+  gl_atlas_have[0] = atlas ? 1 : 0;
+  gl_atlas_have[1] = catlas ? 1 : 0;
   gl_atlas_fail_most[0] = gl_atlas_fail_most[1] = 0;
   static const uint32_t clear_texel = 0;
   glGenTextures(1, &stand_tex);
