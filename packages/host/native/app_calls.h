@@ -17,6 +17,17 @@ static mb_app_tell_fn mb_app_tell_to;
 static invar_app_said_utf8_fn invar_app_said_utf8_to;
 static invar_app_tell_utf8_fn invar_app_tell_utf8_to;
 
+int invar_host_app_said_utf8(
+    const char *name,
+    size_t name_len,
+    invar_utf8_sink_fn reply,
+    void *reply_ctx);
+int invar_host_app_tell_utf8(
+    const char *name,
+    size_t name_len,
+    const char *arg,
+    size_t arg_len);
+
 #if defined(_WIN32)
 __declspec(dllexport)
 #else

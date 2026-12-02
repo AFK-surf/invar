@@ -2,12 +2,14 @@
 //
 // An app registers its own native callbacks before the first frame via `invar_host_app_calls_utf8`:
 // - `said` receives borrowed UTF-8 `(name, name_len)` (NOT guaranteed NUL-terminated; always read by `name_len`)
-//   and delivers its UTF-8 reply by calling `reply(reply_ctx, utf8, utf8_len)` at most once. Because `reply`
-//   copies synchronously before returning, the caller keeps full ownership of its buffer (stack buffer, static
-//   literal, Objective-C NSString UTF8String, or heap buffer freed in the caller's own CRT — no cross-CRT
-//   malloc/free coupling). Omitting `reply`, or passing `utf8 == NULL` / `utf8_len == 0`, yields `""`. If `reply`
-//   is called more than once in one `said` invocation, the last call wins (earlier copies are freed). Embedded
-//   NUL bytes terminate the returned string at the first NUL.
+//   and delivers its UTF-8 reply by calling `reply(reply_ctx, utf8, utf8_len)` synchronously on the calling
+//   thread before `said` returns. `reply` and `reply_ctx` are valid ONLY for the duration of that single `said`
+//   invocation — retaining them or invoking `reply` asynchronously / after `said` returns is undefined behavior.
+//   Because `reply` copies synchronously before returning, the caller keeps full ownership of its buffer (stack
+//   buffer, static literal, Objective-C NSString UTF8String, or heap buffer freed in the caller's own CRT — no
+//   cross-CRT malloc/free coupling). Omitting `reply`, or passing `utf8 == NULL` / `utf8_len == 0`, yields `""`.
+//   If `reply` is called more than once in one `said` invocation, the last call wins (earlier copies are freed).
+//   Invalid UTF-8 sequences in `utf8` are replaced with U+FFFD; embedded NUL bytes terminate at the first NUL.
 // - `tell` receives borrowed UTF-8 `(name, name_len)` and `(arg, arg_len)` (neither is guaranteed NUL-terminated;
 //   always read by length).
 // - When registered (non-NULL), each UTF-8 callback takes precedence over legacy `mb_host_app_calls` and avoids

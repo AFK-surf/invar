@@ -6,6 +6,7 @@
 #endif
 #include "moonbit.h"
 #include "app_calls_api.h"
+#include "utf8_sanitize.h"
 #ifdef __APPLE__
 #include <CoreFoundation/CoreFoundation.h>
 #elif defined(__linux__) && !defined(__ANDROID__)
@@ -793,28 +794,10 @@ void pion_host_menu_setup(const char *json, int64_t len) {
   moonbit_decref(ms);
 }
 
-static void pion_utf8_sink_copy(void *ctx, const char *utf8, size_t len) {
-  char **slot = (char **)ctx;
-  if (!slot) return;
-  free(*slot);
-  *slot = NULL;
-  if (!utf8 || len == 0) {
-    char *empty = (char *)malloc(1);
-    if (empty) empty[0] = '\0';
-    *slot = empty;
-    return;
-  }
-  char *buf = (char *)malloc(len + 1);
-  if (!buf) return;
-  memcpy(buf, utf8, len);
-  buf[len] = '\0';
-  *slot = buf;
-}
-
 void *pion_host_app_said(const char *name, int64_t len) {
   char *utf8_out = NULL;
   size_t n = (name && len > 0) ? (size_t)len : 0;
-  if (invar_host_app_said_utf8(name ? name : "", n, pion_utf8_sink_copy, &utf8_out)) {
+  if (invar_host_app_said_utf8(name ? name : "", n, invar_utf8_sink_copy, &utf8_out)) {
     if (!utf8_out) {
       utf8_out = (char *)malloc(1);
       if (utf8_out) utf8_out[0] = '\0';

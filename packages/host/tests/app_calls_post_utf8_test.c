@@ -60,26 +60,7 @@ static void mb_post_wake(void) { g_wake_count++; }
 
 #include "app_calls.h"
 #include "post.h"
-
-// Mirror of pion_mb_compat.c's sink callback for direct verification.
-static void test_sink_copy(void *ctx, const char *utf8, size_t len) {
-  char **slot = (char **)ctx;
-  if (!slot) return;
-  free(*slot);
-  *slot = NULL;
-  if (!utf8 || len == 0) {
-    char *empty = (char *)malloc(1);
-    CHECK(empty != NULL);
-    empty[0] = '\0';
-    *slot = empty;
-    return;
-  }
-  char *buf = (char *)malloc(len + 1);
-  CHECK(buf != NULL);
-  memcpy(buf, utf8, len);
-  buf[len] = '\0';
-  *slot = buf;
-}
+#include "utf8_sanitize.h"
 
 static int g_legacy_said_hits = 0;
 static int g_legacy_tell_hits = 0;
@@ -117,6 +98,9 @@ static void utf8_said(
     reply(reply_ctx, NULL, 99);
   } else if (name_len == 4 && memcmp(name, "omit", 4) == 0) {
     // intentionally omit reply -> caller yields ""
+  } else if (name_len == 8 && memcmp(name, "bad_utf8", 8) == 0) {
+    const char raw[8] = {'a', (char)0x80, (char)0xED, (char)0xA0, (char)0x80, 'b', (char)0xF0, (char)0x9F};
+    reply(reply_ctx, raw, sizeof(raw));
   }
 }
 
@@ -137,7 +121,7 @@ static void utf8_tell(
 static void test_app_calls_utf8(void) {
   // 1. Unregistered returns 0 (fall through to legacy).
   char *out = NULL;
-  CHECK(invar_host_app_said_utf8("ping", 4, test_sink_copy, &out) == 0);
+  CHECK(invar_host_app_said_utf8("ping", 4, invar_utf8_sink_copy, &out) == 0);
   CHECK(out == NULL);
   CHECK(invar_host_app_tell_utf8("k", 1, "v", 1) == 0);
 
@@ -147,7 +131,7 @@ static void test_app_calls_utf8(void) {
 
   // Pass non-NUL-terminated slices ("pingXXXX" with len=4) to verify length-bounded reading.
   const char slice_ping[8] = {'p', 'i', 'n', 'g', 'X', 'X', 'X', 'X'};
-  CHECK(invar_host_app_said_utf8(slice_ping, 4, test_sink_copy, &out) == 1);
+  CHECK(invar_host_app_said_utf8(slice_ping, 4, invar_utf8_sink_copy, &out) == 1);
   CHECK(out != NULL);
   CHECK(strcmp(out, "pong:\xE4\xB8\xAD\xE6\x96\x87\xF0\x9F\x9A\x80") == 0);
   free(out);
@@ -155,20 +139,27 @@ static void test_app_calls_utf8(void) {
   CHECK(g_legacy_said_hits == 0);
 
   // Double reply: last call wins without leaking earlier allocation.
-  CHECK(invar_host_app_said_utf8("twice", 5, test_sink_copy, &out) == 1);
+  CHECK(invar_host_app_said_utf8("twice", 5, invar_utf8_sink_copy, &out) == 1);
   CHECK(out != NULL && strcmp(out, "second") == 0);
   free(out);
   out = NULL;
 
   // NULL buffer with nonzero length yields empty string safely.
-  CHECK(invar_host_app_said_utf8("null", 4, test_sink_copy, &out) == 1);
+  CHECK(invar_host_app_said_utf8("null", 4, invar_utf8_sink_copy, &out) == 1);
   CHECK(out != NULL && strcmp(out, "") == 0);
   free(out);
   out = NULL;
 
   // Omitted reply leaves slot NULL (bridge converts to "").
-  CHECK(invar_host_app_said_utf8("omit", 4, test_sink_copy, &out) == 1);
+  CHECK(invar_host_app_said_utf8("omit", 4, invar_utf8_sink_copy, &out) == 1);
   CHECK(out == NULL);
+
+  // Malformed UTF-8 in said reply is sanitized to U+FFFD via production invar_utf8_sink_copy.
+  CHECK(invar_host_app_said_utf8("bad_utf8", 8, invar_utf8_sink_copy, &out) == 1);
+  CHECK(out != NULL);
+  CHECK(strcmp(out, "a\xEF\xBF\xBD\xEF\xBF\xBD" "b\xEF\xBF\xBD\xEF\xBF\xBD") == 0);
+  free(out);
+  out = NULL;
 
   // Non-NUL-terminated tell slices (including CJK/emoji).
   const char t_name[10] = {'a', 'c', 't', '_', '1', 'Z', 'Z', 'Z', 'Z', 'Z'};
@@ -181,7 +172,7 @@ static void test_app_calls_utf8(void) {
 
   // 3. Clearing UTF-8 callbacks restores legacy fallback cleanly.
   invar_host_app_calls_utf8(NULL, NULL);
-  CHECK(invar_host_app_said_utf8("ping", 4, test_sink_copy, &out) == 0);
+  CHECK(invar_host_app_said_utf8("ping", 4, invar_utf8_sink_copy, &out) == 0);
   CHECK(invar_host_app_tell_utf8("k", 1, "v", 1) == 0);
   moonbit_string_t mname = moonbit_make_string_raw(1);
   mname[0] = 'x';
@@ -233,10 +224,10 @@ static char *utf16_to_utf8_ref(moonbit_string_t s) {
 static void check_post_parity(const uint8_t *raw, size_t len, const char *label) {
   moonbit_string_t u16 = post_string((const char *)raw, len);
   char *ref = utf16_to_utf8_ref(u16);
-  char *got = post_utf8_sanitized((const char *)raw, len);
+  char *got = invar_utf8_sanitize_dup((const char *)raw, len);
   CHECK(got != NULL);
   if (strcmp(ref, got) != 0) {
-    fprintf(stderr, "FAIL post_utf8_sanitized parity on %s\n", label);
+    fprintf(stderr, "FAIL invar_utf8_sanitize_dup parity on %s\n", label);
     abort();
   }
   free(ref);
