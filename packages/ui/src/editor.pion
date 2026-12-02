@@ -1759,11 +1759,11 @@ fn Ctx::paint_field(self : Ctx, fb : FieldBox, bar : () -> Option[BarAt], alpha 
       st.handle_y = y
       let r = handle_r
       push_unclipped()
-      let (outer, _, _) = clip_at(clip_top())
+      let ck = clip_top()
       let i0 = self.ninst
       self.emit_rect(x, y, 2.0 * r, 2.0 * r, r, st.caret_color, 0.0, 0L, alpha)
       self.emit_rect(x, y, r, r, 0.0, st.caret_color, 0.0, 0L, alpha)
-      turn_insts(self.inst, i0, self.ninst, 3.141592653589793 / 4.0, x, y, outer)
+      turn_insts_clip(self.inst, i0, self.ninst, 3.141592653589793 / 4.0, x, y, ck)
       pop_clip()
       self.paint_top(i0)
     } else {

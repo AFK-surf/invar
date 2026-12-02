@@ -125,7 +125,6 @@ fn Ctx::view_magnified(self : Ctx, c : view::Content, x : Double, y : Double, s 
     self.ninst = self.ninst + 1
   }
   // larger about where it reads, in the box, cut to the clip it is painted in (its own)
-  let (outer, outer_r, outer_s) = clip_at(clip_top())
-  self.transform_insts(i0, self.ninst, sx, sy, z * s, z * s, cx - sx, cy - sy, outer, outer_r, outer_s)
+  self.transform_insts_clip(i0, self.ninst, sx, sy, z * s, z * s, cx - sx, cy - sy, clip_top())
   pop_clip()
 }
