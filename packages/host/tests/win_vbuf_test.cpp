@@ -1030,9 +1030,37 @@ static int glass_scene(double *inst, double under_r, double blur, double gx, dou
   }
   fill_p0_rect(inst + (size_t)n * MB_INST, gx, gy, gw, gh, 5, 1.0, 1.0, 1.0, 0.3, -1.0);
   inst[(size_t)n * MB_INST + 4] = 12.0;
+  inst[(size_t)n * MB_INST + 6] = 1.0;   // saturation
   inst[(size_t)n * MB_INST + 7] = blur;
+  inst[(size_t)n * MB_INST + 15] = 1.0;  // opacity
   n++;
   return n;
+}
+
+// The largest difference of any channel between two pictures, and how many bytes differ.
+static int max_abs_diff(const uint8_t *a, const uint8_t *b, int w, int h, int *bytes) {
+  int most = 0, n = 0;
+  for (size_t i = 0; i < (size_t)w * (size_t)h * 4u; i++) {
+    int d = abs((int)a[i] - (int)b[i]);
+    if (d) n++;
+    if (d > most) most = d;
+  }
+  if (bytes) *bytes = n;
+  return most;
+}
+
+// RGBA pixel (x, y) of a pw-wide picture.
+static const uint8_t *px_at(const uint8_t *px, int pw, int x, int y) {
+  return px + ((size_t)y * (size_t)pw + (size_t)x) * 4u;
+}
+
+// The glass across the seam (x = 100 pt) of the red-ish and blue rects shows them blurred together: just left of the
+// seam, under it, far bluer than the red rect outside the glass, and than under the glass away from the seam.
+static void check_seam_blurred(const uint8_t *px, int pw, const char *label) {
+  if (!px) return;
+  int seam_b = px_at(px, pw, 199, 140)[2], out_b = px_at(px, pw, 199, 20)[2];
+  printf("win_vbuf: glass slot %s seamB=%d outsideB=%d\n", label, seam_b, out_b);
+  CHECK(seam_b > out_b + 60);
 }
 
 // The scene drawn on a transparent window's canvas (encode's clear_win 1), as mb_render_pixels_of draws otherwise.
@@ -1077,6 +1105,9 @@ static void test_glass_slots(void) {
   CHECK(px1 != NULL);
   CHECK(glass_blurs == b0 + 1);
   CHECK(valid_slots() == 1);
+  check_seam_blurred(px1, PW, "kept");
+  // (under the glass away from the seam: the red rect, whitened by the glass's tint, not blurred into blue)
+  if (px1) CHECK(px_at(px1, PW, 199, 140)[2] > px_at(px1, PW, 150, 140)[2] + 30);
   uint8_t *px2 = render_rgba_pixels_of(inst, n, 1.0, 1.0, 1.0, S, PW, PH);
   CHECK(glass_blurs == b0 + 1);
   CHECK(bgra_diff_bytes(px1, px2, PW, PH) == 0);
@@ -1179,6 +1210,7 @@ static void test_glass_slots(void) {
   }
   CHECK(glass_blurs == b0 + 6);
   CHECK(valid_slots() == 0);
+  CHECK(slots_total_bytes() == 0);
   test_stream_hooks_reset();
 
   // 4. A blur much smaller than the level it was made in (levels grown by a capture of the whole page first) kept in
@@ -1206,9 +1238,22 @@ static void test_glass_slots(void) {
     CHECK(gs->bt.w == ((gw + 63) & ~63) && gs->bt.h == ((gh + 63) & ~63));
     CHECK(gs->bt.w < big_w && gs->bt.h < big_h);
   }
+  check_seam_blurred(px1, PW, "compact");
   px2 = render_rgba_pixels_of(inst, n, 1.0, 1.0, 1.0, S, PW, PH);
   CHECK(glass_blurs == b0 + 1);
   CHECK(bgra_diff_bytes(px1, px2, PW, PH) == 0);
+  free(px2);
+  // (the same picture with an offscreen layer under the glass that draws nothing, it having no texture: a capture not
+  // kept, shown from its level-sized texture; the compact slot's texels read through its own size are the same)
+  n = glass_scene(inst, 0.9, 1.0, 90, 60, 20, 20, 4, (double)MB_LAYER_TEX + 1.0);
+  px2 = render_rgba_pixels_of(inst, n, 1.0, 1.0, 1.0, S, PW, PH);
+  CHECK(glass_blurs == b0 + 2);
+  if (px1 && px2) {
+    int differ = 0;
+    int most = max_abs_diff(px1, px2, PW, PH, &differ);
+    printf("win_vbuf: glass slot compact vs level-sized: max delta %d over %d bytes\n", most, differ);
+    CHECK(most <= 1);
+  }
   free(px2);
   free(px1);
 
