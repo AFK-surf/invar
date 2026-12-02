@@ -198,7 +198,50 @@ static void local_fonts(void) {
   }
 }
 
+// Ligatures set before any text (init: no Pango font map yet) neither crash nor get lost: the faces' state is kept,
+// a try face's generation moves on, and the face shapes without them once it is named and text first asks.
+static void ligatures_before_init(void) {
+  int before = failures;
+  check(fontmap == NULL && ctx == NULL, "Pango's font map made before the test's first call");
+  int gen = generation, fg = face_gen[17];
+  mb_host_face_set_ligatures(3, 0);
+  mb_host_face_set_ligatures(17, 0);
+  check(fontmap == NULL && ctx == NULL, "ligatures before init made the font map");
+  check(faces[3].no_lig == 1 && faces[17].no_lig == 1, "ligatures off before init not kept (3: %d, 17: %d)",
+        faces[3].no_lig, faces[17].no_lig);
+  check(face_gen[17] == fg + 1, "try face 17's generation %d before init, want %d", face_gen[17], fg + 1);
+  check(generation != gen, "face 3's ligatures off before init kept the words' generation");
+  char *fam = some_family();
+  if (fam) {
+    check(mb_host_face_add_family(17, mstr(fam)), "face 17 not taken after ligatures set before init");
+    check(faces[17].no_lig == 1, "naming face 17 turned its ligatures back on");
+    uint16_t word[] = {'o', 'f', 'f', 'i', 'c', 'e'};
+    moonbit_string_t w = moonbit_make_string_raw(6);
+    memcpy(w, word, sizeof word);
+    double *out = test_alloc(4 * 16, sizeof(double));
+    check(mb_host_shape(w, 15.0, 400, 17 << 8, out) > 0, "face 17 shaped nothing with ligatures set before init");
+    PangoLayout *l = make_layout("office", 6, 15.0, 400, 17 << 8);
+    PangoAttrList *attrs = pango_layout_get_attributes(l);
+    char *feat = NULL;
+    if (attrs) {
+      PangoAttrIterator *it = pango_attr_list_get_iterator(attrs);
+      PangoAttribute *a = pango_attr_iterator_get(it, PANGO_ATTR_FONT_FEATURES);
+      if (a) feat = g_strdup(((PangoAttrFontFeatures *)a)->features);
+      pango_attr_iterator_destroy(it);
+    }
+    check(feat && strstr(feat, "calt=0") && strstr(feat, "liga=0"), "face 17's layout features '%s', want calt/liga off",
+          feat ? feat : "(none)");
+    g_free(feat);
+    g_object_unref(l);
+    mb_host_face_clear(17);
+    g_free(fam);
+  }
+  mb_host_face_set_ligatures(3, 1);
+  printf("ligatures_before_init: %s\n", failures == before ? "ok" : "FAILED");
+}
+
 int main(void) {
+  ligatures_before_init();
   face_slots();
   atlas_lost();
   local_fonts();

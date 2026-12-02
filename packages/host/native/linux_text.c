@@ -148,13 +148,17 @@ static int face_id(int style) {
 static int face_gen[MB_FACES];
 static int keys_stale;  // the keys made before forgotten as the next frame starts (keys_sweep)
 static void face_changed(int f) {
-  pango_fc_font_map_config_changed(PANGO_FC_FONT_MAP(fontmap));
-  g_object_unref(ctx);
-  ctx = NULL;
-  PangoFontMap *fm = fontmap;
-  fontmap = NULL;
-  init();
-  g_object_unref(fm);
+  // (Pango's font map made anew where there is one: before the first text (init) there is none yet, and the faces'
+  // state alone changes, the map made with it as text first asks for it)
+  if (fontmap && ctx) {
+    pango_fc_font_map_config_changed(PANGO_FC_FONT_MAP(fontmap));
+    g_object_unref(ctx);
+    ctx = NULL;
+    PangoFontMap *fm = fontmap;
+    fontmap = NULL;
+    init();
+    g_object_unref(fm);
+  }
   if (f >= MB_FACE_TRY && f < MB_FACES) {
     face_gen[f]++;
     return;
@@ -301,8 +305,9 @@ moonbit_string_t mb_host_local_font_families(void) {
   }
   glong len = 0;
   gunichar2 *u = g_utf8_to_utf16(local_families_cache, -1, NULL, &len, NULL);
+  if (!u) len = 0;
   moonbit_string_t s = moonbit_make_string_raw((int32_t)len);
-  if (len) memcpy(s, u, (size_t)len * 2);
+  if (u && len) memcpy(s, u, (size_t)len * 2);
   g_free(u);
   return s;
 }
@@ -430,8 +435,9 @@ moonbit_string_t mb_host_local_font_info(void) {
   }
   glong len = 0;
   gunichar2 *u = g_utf8_to_utf16(cached, -1, NULL, &len, NULL);
+  if (!u) len = 0;
   moonbit_string_t s = moonbit_make_string_raw((int32_t)len);
-  if (len) memcpy(s, u, (size_t)len * 2);
+  if (u && len) memcpy(s, u, (size_t)len * 2);
   g_free(u);
   return s;
 }

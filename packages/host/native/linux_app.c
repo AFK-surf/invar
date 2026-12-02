@@ -166,7 +166,10 @@ static void schedule_all(void);
 int mb_linux_stream_tick(int *wake_out);
 
 // (each window's frame clock its own: data, the window's number)
+// (the streams ticked once a frame time: windows whose clocks tick at the same time take the answer of the first, so
+// none stops ticking while the streams still want ticks)
 static gint64 last_stream_tick_ft;
+static int last_stream_more;
 static gboolean on_tick(GtkWidget *w, GdkFrameClock *clock, gpointer data) {
   (void)w;
   WinSlot *o = &win_slots[GPOINTER_TO_INT(data)];
@@ -176,7 +179,10 @@ static gboolean on_tick(GtkWidget *w, GdkFrameClock *clock, gpointer data) {
     last_stream_tick_ft = ft;
     int stream_wake = 0;
     stream_more = mb_linux_stream_tick(&stream_wake);
+    last_stream_more = stream_more;
     if (stream_wake) schedule_all();
+  } else {
+    stream_more = last_stream_more;
   }
   if (o->want_frame) {
     canvas_queue_render(o->area);

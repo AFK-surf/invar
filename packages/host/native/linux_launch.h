@@ -1,6 +1,6 @@
 // Platform-independent Linux URI launch precheck, portal detection, script guard, login dispatch,
 // and secret-safe error formatting. Included by linux_app.c and linux_browser_login.c, and compiled
-// standalone in scripts/linux_launch_test.c without GTK/GLib dependencies.
+// standalone in packages/host/tests/linux_launch_test.c without GTK/GLib dependencies.
 #pragma once
 
 #include <stddef.h>

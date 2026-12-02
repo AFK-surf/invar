@@ -225,7 +225,14 @@ static int mb_linux_login_spawn_browser(const char *browser, const char *url, vo
   char *argv[] = {first, u_copy, NULL};
   GError *e = NULL;
   int ok = g_spawn_async(NULL, argv, NULL, G_SPAWN_SEARCH_PATH, NULL, NULL, NULL, &e) ? 1 : 0;
-  if (!ok) fprintf(stderr, "browser login: BROWSER did not start (%s)\n", e ? e->message : "?");
+  if (!ok) {
+    // (domain and code only, as on_login_url_done: a spawn error's message may carry the address it was given)
+    char msg[160];
+    mb_linux_format_launch_error(msg, sizeof msg, "browser login BROWSER spawn",
+                                 e ? g_quark_to_string(e->domain) : "unknown", e ? e->code : 0);
+    fputs(msg, stderr);
+    fflush(stderr);
+  }
   if (e) g_error_free(e);
   g_free(u_copy);
   g_free(first);
