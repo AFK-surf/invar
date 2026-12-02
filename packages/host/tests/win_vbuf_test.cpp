@@ -560,6 +560,91 @@ static ID3D11ShaderResourceView *make_bgra_srv(int w, int h, const uint8_t *bgra
   return srv;
 }
 
+// Bare adaptive words (slot 23 below 0, glass_damage.h mb_bare_text_box) inked over what is behind their whole box and
+// held over time (veil_tex, fveil), read from a donor's capture (the scroll edge before a liquid capsule:
+// compute_donor_plan) rather than widening the capsule's own; their ink eased to the other side of grey as the ground
+// under them turns light, not flipped.
+static void test_bare_veil_donor(void) {
+  const int W = 128, H = 128;
+  const double saved_vw = vw, saved_vh = vh, saved_vscale = vscale;
+  const int saved_fb_w = fb_w, saved_fb_h = fb_h;
+  vw = (double)W;
+  vh = (double)H;
+  vscale = 1.0;
+  fb_w = W;
+  fb_h = H;
+  // a glyph: 16 x 16 texels covered whole at the atlas's corner
+  static uint8_t cover[16 * 16 * 4];
+  memset(cover, 255, sizeof cover);
+  mb_atlas_upload(0, 0, 16, 16, cover);
+  enum { N = 6 };
+  double sc[N * MB_INST];
+  fill_p0_rect(sc + 0 * MB_INST, 0, 0, 128, 128, 0, 1.0, 1.0, 1.0, 1.0, 0.0);      // white page
+  fill_p0_rect(sc + 1 * MB_INST, 0, 0, 128, 40, 0, 0.02, 0.02, 0.03, 1.0, 0.0);    // dark band under the bar
+  fill_p0_rect(sc + 2 * MB_INST, 0, 0, 128, 36, 5, 0.0, 0.0, 0.0, 0.0, -601.0);    // scroll edge: the donor
+  sc[2 * MB_INST + 6] = 1.0;
+  sc[2 * MB_INST + 7] = 2.0;
+  sc[2 * MB_INST + 15] = 1.0;
+  sc[2 * MB_INST + 22] = -1.0;
+  fill_p0_rect(sc + 3 * MB_INST, 90, 6, 30, 20, 6, 1.0, 1.0, 1.0, 0.404, -602.0);  // a liquid capsule
+  sc[3 * MB_INST + 4] = 10.0;
+  sc[3 * MB_INST + 6] = 1.0;
+  sc[3 * MB_INST + 7] = 2.0;
+  sc[3 * MB_INST + 15] = 1.0;
+  sc[3 * MB_INST + 21] = 3.0;
+  fill_p0_rect(sc + 4 * MB_INST, 10, 10, 16, 16, 7, 0.10, 0.10, 0.12, 1.0, 0.0);   // bare adaptive words, whose 7
+  sc[4 * MB_INST + 6] = 7.0;
+  sc[4 * MB_INST + 14] = 16.0;
+  sc[4 * MB_INST + 15] = 16.0;
+  sc[4 * MB_INST + 21] = 18.0;
+  sc[4 * MB_INST + 22] = 18.0;
+  sc[4 * MB_INST + 23] = -(8.0 * 4096.0 + 8.0);
+  fill_p0_rect(sc + 5 * MB_INST, 60, 90, 10, 10, 0, 0.9, 0.1, 0.1, 1.0, 0.0);
+  off_ok = 0;
+  dirty_told = dirty_whole = dirty_n = 0;
+  ad_mode = 1;
+  ad_cur_dt = 1.0 / 60.0;
+  rw->ad_frame_serial++;
+  CHECK(submit(sc, N, 1.0, 1.0, 1.0) == 1);
+  CHECK(veil_ps != NULL && veil_cb != NULL);
+  CHECK(rw->veil_slots[0].who == 7.0f && rw->veil_tex[0].t != NULL);
+  CHECK(last_inst[4 * MB_INST + 6] == -1.0f);
+  compute_donor_plan(last_inst, last_count, 128.0f, 128.0f, 1.0f);
+  const int *dof = active_donor_of();
+  CHECK(dof != NULL && dof[4] == -601 && donor_delegated_count == 1 && is_donor_elig_tid(-601));
+  {
+    Grab own, widened;
+    CHECK(grab_of_with_donors(&own, last_inst, 3, 4, last_count, W, H, dof));
+    CHECK(grab_of_with_donors(&widened, last_inst, 3, 4, last_count, W, H, NULL));
+    CHECK(own.w < widened.w && widened.px0 <= 10);
+  }
+  uint8_t *px = read_offscreen_bgra(W, H);
+  CHECK(px != NULL);
+  int light = px ? px[(18 * W + 18) * 4 + 2] : -1;
+  CHECK(light > 160);
+  free(px);
+  // the band turned light: the words' side of grey eased back to dark over the next frames
+  sc[1 * MB_INST + 8] = sc[1 * MB_INST + 9] = sc[1 * MB_INST + 10] = 0.97;
+  int dark = 255;
+  for (int k = 0; k < 400 && dark >= 90; k++) {
+    ad_cur_dt = 1.0 / 60.0;
+    rw->ad_frame_serial++;
+    off_ok = 0;
+    dirty_told = dirty_whole = dirty_n = 0;
+    CHECK(submit(sc, N, 1.0, 1.0, 1.0) == 1);
+    uint8_t *q = read_offscreen_bgra(W, H);
+    if (q) dark = q[(18 * W + 18) * 4 + 2];
+    free(q);
+  }
+  printf("win_vbuf: bare words over dark %d -> over light %d\n", light, dark);
+  CHECK(dark < 90);
+  vw = saved_vw;
+  vh = saved_vh;
+  vscale = saved_vscale;
+  fb_w = saved_fb_w;
+  fb_h = saved_fb_h;
+}
+
 static uint8_t *render_rgba_pixels_of(const double *inst, int32_t count, double r, double g, double b, double scale,
                                       int pw, int ph) {
   size_t bytes = (size_t)pw * (size_t)ph * 4u;
@@ -2212,6 +2297,7 @@ int main(void) {
 
   // 19. Partial redraws cull on the CPU what cannot reach their parts and draw the same pixels as a whole frame.
   test_partial_redraw_cull();
+  test_bare_veil_donor();
 
   // 20. Layered video streams under kind == 9 holes composite into glass captures before blur.
   test_stream_hole_glass_blur();

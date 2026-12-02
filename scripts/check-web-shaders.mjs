@@ -115,9 +115,9 @@ function extractShaders(hostJsPath, atlasSide) {
   const endIdx = src.indexOf('function compileRaw(', startIdx);
   if (endIdx < 0) throw new Error('Could not locate end of shader declarations in web/host.js');
 
-  const snippet = `${atlasMatch[0]}\n${src.slice(startIdx, endIdx)}\nreturn { VS, CORNERS, CONTAINED_GLSL, FS, FS_FLAT, FS_RECT, PVS, PFS, AD_FS };`;
+  const snippet = `${atlasMatch[0]}\n${src.slice(startIdx, endIdx)}\nreturn { VS, CORNERS, CONTAINED_GLSL, FS, FS_FLAT, FS_RECT, PVS, PFS, AD_FS, VEIL_FS };`;
   const shaders = new Function(snippet)();
-  for (const key of ['VS', 'CORNERS', 'CONTAINED_GLSL', 'FS', 'FS_FLAT', 'FS_RECT', 'PVS', 'PFS', 'AD_FS']) {
+  for (const key of ['VS', 'CORNERS', 'CONTAINED_GLSL', 'FS', 'FS_FLAT', 'FS_RECT', 'PVS', 'PFS', 'AD_FS', 'VEIL_FS']) {
     if (typeof shaders[key] !== 'string' || !shaders[key].length) {
       throw new Error(`Extracted shader ${key} is empty or invalid`);
     }
@@ -144,6 +144,7 @@ function buildTestPrograms(shaders) {
     { name: 'FS_RECT', vs: shaders.VS, fs: shaders.FS_RECT },
     { name: 'PFS', vs: shaders.PVS, fs: shaders.PFS },
     { name: 'AD_FS', vs: shaders.PVS, fs: shaders.AD_FS },
+    { name: 'VEIL_FS', vs: shaders.PVS, fs: shaders.VEIL_FS },
   );
   return programs;
 }

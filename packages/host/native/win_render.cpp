@@ -118,8 +118,8 @@ static int flip_chain;
 // capture yet, the glass and the blur's margin round it, not of the target: a composer's strip, not the window; [4] a
 // Gaussian's first half), the glass's own constants, the blurred copy in view
 static ID3D11VertexShader *pvs;
-static ID3D11PixelShader *pps, *edge_ps, *prog_ps, *ad_ps, *under_ps;
-static ID3D11Buffer *pbuf, *gbuf, *ad_cb;
+static ID3D11PixelShader *pps, *edge_ps, *prog_ps, *ad_ps, *veil_ps, *under_ps;
+static ID3D11Buffer *pbuf, *gbuf, *ad_cb, *veil_cb;
 struct level { ID3D11Texture2D *t; ID3D11RenderTargetView *rt; ID3D11ShaderResourceView *srv; int w, h; };
 static level lv[5];
 static MBContained post_edge;
@@ -140,6 +140,18 @@ struct MBAdSlot {
   uint64_t seen_serial;
   uint64_t under_hash;
   int under_valid;
+};
+// A bare adaptive word's state over time (packages/ui glass.pion bare_text_who; fveil): its slot's texel in veil_tex,
+// which side of grey its one ink is on eased (tau 90 ms) as what is behind it changes, not flipped.
+#define MB_VEIL_MAX 32
+#define MB_VEIL_TAU 0.09
+#define MB_VEIL_SETTLE_SEC 0.5
+struct MBVeilSlot {
+  float who;
+  int is_new;
+  uint64_t seen_serial, updated_serial;
+  double settle_left;
+  float cx, cy, hx, hy;
 };
 struct GU { float map[4]; float uvc[4]; float gb[4]; float shape[8][4]; float rad[8][4]; float misc[4]; float ad_box[MB_ADAPTIVE_MAX][4]; float ad_meta[4]; };
 static GU gu;
@@ -198,6 +210,9 @@ struct RenderWin {
   level ad_tex[2];
   int ad_cur;
   MBAdSlot ad_slots[MB_ADAPTIVE_MAX];
+  level veil_tex[2];
+  int veil_cur;
+  MBVeilSlot veil_slots[MB_VEIL_MAX];
   double ad_last_time;
   uint64_t ad_frame_serial;
   int ad_settling;
@@ -303,6 +318,11 @@ static const char *shader_src =
     "// the pieces of the frame's shapes (src/ui/shape.mbt: the instances of kind 12 after every one drawn), 15 fours each\n"
     "Buffer<float4> segs : register(t3);\n"
     "Texture2D ad_tex : register(t5);\n"
+    "// the state of bare adaptive words over time (fveil), a texel a slot: -(slot + 1) in their p.z; the pass easing it\n"
+    "// reads the one before (prev_veil) and its words' box, ink and step (VeilU)\n"
+    "Texture2D veil_tex : register(t6);\n"
+    "Texture2D prev_veil : register(t7);\n"
+    "cbuffer VeilU : register(b2) { float4 vbox; float4 vink; float4 vparam; };\n"
     "SamplerState samp : register(s0);\n"
     "struct VIn { float4 rect : INST0; float4 p : INST1; float4 color : INST2; float4 c2 : INST3;\n"
     "  float4 clip : INST4; float4 pd : INST5; float4 rc : INST6; float4 rs : INST7; float4 rot : INST8;\n"
@@ -714,6 +734,102 @@ static const char *shader_src =
     "  }\n"
     "  return rgb;\n"
     "}\n"
+    "float mb_srgb_to_lin(float c) {\n"
+    "  return c <= 0.04045 ? (c / 12.92) : pow(max((c + 0.055) / 1.055, 0.0), 2.4);\n"
+    "}\n"
+    "float mb_wcag_luma(float3 c) {\n"
+    "  return 0.2126 * mb_srgb_to_lin(c.r) + 0.7152 * mb_srgb_to_lin(c.g) + 0.0722 * mb_srgb_to_lin(c.b);\n"
+    "}\n"
+    "// (the trimmed mean of what is behind box c ± h, and the least and most of it, each but the one most apart)\n"
+    "float3 mb_backdrop_wcag_range(float2 c, float2 h) {\n"
+    "  float sum = 0.0;\n"
+    "  float mx1 = -1.0, mx2 = -1.0;\n"
+    "  float mn1 = 2.0, mn2 = 2.0;\n"
+    "  [unroll] for (int iy = -1; iy <= 1; iy++) {\n"
+    "    float py = c.y + float(iy) * (h.y * 0.60);\n"
+    "    [unroll] for (int ix = -2; ix <= 2; ix++) {\n"
+    "      float px = c.x + float(ix) * (h.x * 0.38);\n"
+    "      float y = mb_wcag_luma(backdrop(float2(px, py)));\n"
+    "      sum += y;\n"
+    "      if (y > mx1) { mx2 = mx1; mx1 = y; } else if (y > mx2) { mx2 = y; }\n"
+    "      if (y < mn1) { mn2 = mn1; mn1 = y; } else if (y < mn2) { mn2 = y; }\n"
+    "    }\n"
+    "  }\n"
+    "  return float3((sum - mx1 - mx2 - mn1 - mn2) / 11.0, mn2, mx2);\n"
+    "}\n"
+    "float mb_backdrop_wcag_luma_rect(float2 c, float2 h) {\n"
+    "  return mb_backdrop_wcag_range(c, h).x;\n"
+    "}\n"
+    "float mb_lin_to_srgb(float y) {\n"
+    "  y = clamp(y, 0.0, 1.0);\n"
+    "  return y <= 0.0031308 ? (12.92 * y) : (1.055 * pow(max(y, 0.0), 1.0 / 2.4) - 0.055);\n"
+    "}\n"
+    "float2 mb_bare_half(float v) {\n"
+    "  float w = floor(v / 4096.0);\n"
+    "  return float2(w, v - w * 4096.0);\n"
+    "}\n"
+    "float3 mb_bare_ink_for(float3 rgb, float Lbg) {\n"
+    "  float ch = max(max(rgb.r, rgb.g), rgb.b) - min(min(rgb.r, rgb.g), rgb.b);\n"
+    "  if (ch > 0.08) return rgb;\n"
+    "  float origL = luma(rgb);\n"
+    "  float origY = mb_wcag_luma(rgb);\n"
+    "  float target = 4.65;\n"
+    "  float out_c;\n"
+    "  if (Lbg >= 0.1792) {\n"
+    "    float pref = origL < 0.5 ? origL : clamp(1.0 - origL, 0.02, 0.45);\n"
+    "    float y_pref = origL < 0.5 ? origY : mb_srgb_to_lin(pref);\n"
+    "    float y_max = max(0.0, (Lbg + 0.05) / target - 0.05);\n"
+    "    if (origL < 0.5 && origY <= y_max) return rgb;\n"
+    "    out_c = mb_lin_to_srgb(min(y_pref, y_max));\n"
+    "  } else {\n"
+    "    float pref = origL >= 0.5 ? origL : clamp(1.06 - origL, 0.55, 0.98);\n"
+    "    float y_pref = origL >= 0.5 ? origY : mb_srgb_to_lin(pref);\n"
+    "    float y_min = min(1.0, target * (Lbg + 0.05) - 0.05);\n"
+    "    if (origL >= 0.5 && origY >= y_min) return rgb;\n"
+    "    out_c = mb_lin_to_srgb(max(y_pref, y_min));\n"
+    "  }\n"
+    "  return float3(out_c, out_c, out_c);\n"
+    "}\n"
+    "// (the ink bare words of ink rgb take over r, what is behind them: one ink by the trimmed mean r.x)\n"
+    "float3 mb_bare_ink_pick(float3 rgb, float3 r) {\n"
+    "  return mb_bare_ink_for(rgb, r.x);\n"
+    "}\n"
+    "float3 mb_bare_adaptive_ink_at(float3 rgb, float2 ac, float2 h) {\n"
+    "  return mb_bare_ink_pick(rgb, mb_backdrop_wcag_range(ac, max(h, float2(1.0, 1.0))));\n"
+    "}\n"
+    "// (what bare words of ink rgb in box ac ± hh want of their state: how far short of 4.5:1 the worst of what is\n"
+    "// behind them leaves them, from none there to all of it at 2:1; which side of grey they are, 1 dark)\n"
+    "float2 mb_bare_want(float3 rgb, float2 ac, float2 hh) {\n"
+    "  float3 r = mb_backdrop_wcag_range(ac, hh);\n"
+    "  float3 ink = mb_bare_ink_pick(rgb, r);\n"
+    "  float yi = mb_wcag_luma(ink);\n"
+    "  float cr = yi < r.x ? (r.y + 0.05) / (yi + 0.05) : (yi + 0.05) / (r.z + 0.05);\n"
+    "  return float2(1.0 - smoothstep(2.0, 4.5, cr), luma(ink) < 0.5 ? 1.0 : 0.0);\n"
+    "}\n"
+    "// (bare words' ink, their box ac ± h: between their ink on the light side of grey and on the dark side as their state\n"
+    "// says (st.g, eased over time: fveil), or picked now where they have none)\n"
+    "float3 mb_bare_ink_held(float3 rgb, float2 ac, float2 h, float4 st) {\n"
+    "  if (st.a < 0.5) return mb_bare_adaptive_ink_at(rgb, ac, h);\n"
+    "  float bg = mb_backdrop_wcag_luma_rect(ac, max(h, float2(1.0, 1.0)));\n"
+    "  return lerp(mb_bare_ink_for(rgb, min(bg, 0.1791)), mb_bare_ink_for(rgb, max(bg, 0.1792)), st.g);\n"
+    "}\n"
+    "// (the state of bare words whose slot the host put in p.z, as -(slot + 1); none: a = 0)\n"
+    "float4 mb_bare_state(float pz) {\n"
+    "  return pz < 0.0 ? veil_tex.Load(int3((int)(-pz + 0.5) - 1, 0, 0)) : float4(0.0, 0.0, 0.0, 0.0);\n"
+    "}\n"
+    "// The state of bare adaptive words over time (veil_run_updates): each its slot's texel, easing which side of grey\n"
+    "// its words are (g: 1 dark) towards what is behind them now (mb_bare_want) over vparam.w seconds; a slot new takes\n"
+    "// it at once (a = 1: kept).\n"
+    "float4 fveil(float4 pos : SV_Position) : SV_Target {\n"
+    "  float2 want = mb_bare_want(vink.rgb, vbox.xy, max(vbox.zw, float2(1.0, 1.0)));\n"
+    "  float4 prev = prev_veil.Load(int3((int)(vparam.z + 0.5), 0, 0));\n"
+    "  float k = (vparam.x > 0.5 || prev.a < 0.5) ? 1.0 : (vparam.y <= 0.0 ? 0.0 : 1.0 - exp(-vparam.y / vparam.w));\n"
+    "  float2 now = lerp(prev.rg, want, k);\n"
+    "  // (kept in 8 bits: a step under half of one is lost, so within three of where it goes it is there)\n"
+    "  if (abs(now.x - want.x) < 0.013) now.x = want.x;\n"
+    "  if (abs(now.y - want.y) < 0.013) now.y = want.y;\n"
+    "  return float4(now, 0.0, 1.0);\n"
+    "}\n"
     "// how much of the pixel at p its rounded clip keeps (r: the corners' radii, top left, then clockwise; s: how smooth\n"
     "// each is), its edge covered as a box's own (0.5 - d * scale), so what it cuts meets the ground of the box that cuts\n"
     "// it\n"
@@ -850,6 +966,8 @@ static const char *shader_src =
     "      a = mb_path_cover(w, I.c2.z);\n"
     "    }\n"
     "    [branch] if (I.pd.w > 0.0) col.rgb = mb_adaptive_ink_at(col.rgb, I.pd.yz, I.pd.w * 0.5, I.rect);\n"
+    "    // (bare: inked by what is behind the shape's own middle, its offset in p.zw, one ink for all of it)\n"
+    "    else if (I.pd.w < 0.0) col.rgb = mb_bare_adaptive_ink_at(col.rgb, I.rect.xy + I.rect.zw * 0.5 + I.prm.zw, float2(max(-I.pd.w * 0.5, 1.0), max(-I.pd.w * 0.5, 1.0)));\n"
     "    return (float4(col.rgb, 1.0) * col.a * a) * cover;\n"
     "  }\n"
     "  if (kind == 10) {\n"
@@ -871,6 +989,7 @@ static const char *shader_src =
     "      d = length(lp - a - ab * h) - I.prm.x;\n"
     "    }\n"
     "    [branch] if (I.pd.w > 0.0) col.rgb = mb_adaptive_ink_at(col.rgb, I.pd.yz, I.pd.w * 0.5, I.rect);\n"
+    "    else if (I.pd.w < 0.0) col.rgb = mb_bare_adaptive_ink_at(col.rgb, I.rect.xy + I.rect.zw * 0.5, float2(max(-I.pd.w * 0.5, 1.0), max(-I.pd.w * 0.5, 1.0)));\n"
     "    return (float4(col.rgb, 1.0) * col.a * saturate(0.5 - d * scale)) * cover;\n"
     "  }\n"
     "  if (kind == 1 || kind == 3 || kind == 7) {\n"
@@ -900,7 +1019,9 @@ static const char *shader_src =
     "    }\n"
     "    if (kind == 7) {\n"
     "      // inked by how light what is under its glass is, looked at round the glass's middle and locally\n"
-    "      float3 ink = mb_adaptive_ink_at(col.rgb, I.pd.yz, I.pd.w * 0.5, I.rect);\n"
+    "      // (bare, slot 23 below 0: one ink for the whole text, from its own box, held over time as its state says)\n"
+    "      float3 ink = I.pd.w < 0.0 ? mb_bare_ink_held(col.rgb, I.pd.yz, mb_bare_half(-I.pd.w), mb_bare_state(I.prm.z))\n"
+    "                                : mb_adaptive_ink_at(col.rgb, I.pd.yz, I.pd.w * 0.5, I.rect);\n"
     "      return (float4(ink, 1.0) * (t.a * col.a)) * cover;\n"
     "    }\n"
     "    return (t * col.a) * cover;\n"
@@ -2762,6 +2883,9 @@ void mb_render_forget(int wid) {
     if (rw->ad_tex[i].srv) rw->ad_tex[i].srv->Release();
     if (rw->ad_tex[i].rt) rw->ad_tex[i].rt->Release();
     if (rw->ad_tex[i].t) rw->ad_tex[i].t->Release();
+    if (rw->veil_tex[i].srv) rw->veil_tex[i].srv->Release();
+    if (rw->veil_tex[i].rt) rw->veil_tex[i].rt->Release();
+    if (rw->veil_tex[i].t) rw->veil_tex[i].t->Release();
   }
   if (rtv) rtv->Release();
   if (dtarget) dtarget->SetRoot(NULL);
@@ -2879,6 +3003,7 @@ static void release_pipeline(void) {
   if (under_ps) { under_ps->Release(); under_ps = NULL; }
   if (prog_ps) { prog_ps->Release(); prog_ps = NULL; }
   if (ad_ps) { ad_ps->Release(); ad_ps = NULL; }
+  if (veil_ps) { veil_ps->Release(); veil_ps = NULL; }
   if (edge_ps) { edge_ps->Release(); edge_ps = NULL; }
   if (pps) { pps->Release(); pps = NULL; }
   if (pvs) { pvs->Release(); pvs = NULL; }
@@ -2892,6 +3017,7 @@ static void release_pipeline(void) {
   if (stand_srv) { stand_srv->Release(); stand_srv = NULL; }
   if (stand_tex) { stand_tex->Release(); stand_tex = NULL; }
   if (ad_cb) { ad_cb->Release(); ad_cb = NULL; }
+  if (veil_cb) { veil_cb->Release(); veil_cb = NULL; }
   if (gbuf) { gbuf->Release(); gbuf = NULL; }
   if (pbuf) { pbuf->Release(); pbuf = NULL; }
   if (ubuf) { ubuf->Release(); ubuf = NULL; }
@@ -2969,6 +3095,7 @@ static bool make_pipeline(void) {
   ID3DBlob *ep = compile("fedge", "ps_4_0", edge_src);
   ID3DBlob *gp = compile("fprog", "ps_4_0", prog_src);
   ID3DBlob *ap = compile("fad", "ps_4_0", ad_src);
+  ID3DBlob *vlp = compile("fveil", "ps_4_0");
   ID3DBlob *up = compile("funder", "ps_4_0", under_src);
   if (pv) {
     if (FAILED(dev->CreateVertexShader(pv->GetBufferPointer(), pv->GetBufferSize(), NULL, &pvs)))
@@ -3004,6 +3131,12 @@ static bool make_pipeline(void) {
       ad_ps = NULL;
     ap->Release();
   }
+  // (none: bare adaptive words picked anew each frame, not eased, veil_run_updates)
+  if (vlp) {
+    if (FAILED(dev->CreatePixelShader(vlp->GetBufferPointer(), vlp->GetBufferSize(), NULL, &veil_ps)))
+      veil_ps = NULL;
+    vlp->Release();
+  }
   if (up) {
     if (FAILED(dev->CreatePixelShader(up->GetBufferPointer(), up->GetBufferSize(), NULL, &under_ps)))
       under_ps = NULL;
@@ -3024,6 +3157,8 @@ static bool make_pipeline(void) {
   HRESULT hr_gb = dev->CreateBuffer(&gd, NULL, &gbuf);
   D3D11_BUFFER_DESC adbd = {64, D3D11_USAGE_DEFAULT, D3D11_BIND_CONSTANT_BUFFER, 0, 0, 0};
   HRESULT hr_ab = dev->CreateBuffer(&adbd, NULL, &ad_cb);
+  D3D11_BUFFER_DESC vlbd = {48, D3D11_USAGE_DEFAULT, D3D11_BIND_CONSTANT_BUFFER, 0, 0, 0};
+  if (FAILED(dev->CreateBuffer(&vlbd, NULL, &veil_cb))) veil_cb = NULL;
   if (FAILED(hr_ub) || !ubuf || FAILED(hr_pb) || !pbuf || FAILED(hr_gb) || !gbuf || FAILED(hr_ab) || !ad_cb) {
     fprintf(stderr, "win_render: constant buffer creation failed\n");
     release_pipeline();
@@ -3487,6 +3622,7 @@ static double ad_cur_dt = 0.0;
 static void ad_forget(RenderWin *w) {
   if (!w) return;
   memset(w->ad_slots, 0, sizeof w->ad_slots);
+  memset(w->veil_slots, 0, sizeof w->veil_slots);
   w->ad_last_time = 0.0;
   w->ad_settling = 0;
 }
@@ -3737,6 +3873,149 @@ static double ad_next_dt(RenderWin *w) {
   return dt;
 }
 
+static int ensure_veil_tex(RenderWin *w) {
+  if (!w || !dev) return 0;
+  if (w->veil_tex[0].t) return 1;
+  for (int i = 0; i < 2; i++) {
+    w->veil_tex[i] = level_tex(DXGI_FORMAT_R8G8B8A8_UNORM, MB_VEIL_MAX, 1);
+    if (!w->veil_tex[i].t) {
+      // (one of the two had and not the other: neither kept, the words picked anew each frame till both can be had)
+      for (int j = 0; j < 2; j++) {
+        if (w->veil_tex[j].srv) w->veil_tex[j].srv->Release();
+        if (w->veil_tex[j].rt) w->veil_tex[j].rt->Release();
+        if (w->veil_tex[j].t) w->veil_tex[j].t->Release();
+        w->veil_tex[j] = level{};
+      }
+      return 0;
+    }
+    // (no state till a slot's pass: a = 0)
+    const float none[4] = {0, 0, 0, 0};
+    ctx->ClearRenderTargetView(w->veil_tex[i].rt, none);
+  }
+  w->veil_cur = 0;
+  return 1;
+}
+
+// (each bare word's whose (slot 6, above 0) given its slot in its place, -(slot + 1), a slot new taking
+// its state at once in its first pass; one given before marked seen)
+static void veil_assign(RenderWin *w, float *f, int32_t count, uint64_t serial) {
+  if (!w || ad_mode <= 0 || !veil_ps || !veil_cb) return;
+  int any = 0;
+  for (int32_t i = 0; i < count; i++) {
+    float *a = f + (size_t)i * MB_INST;
+    int kind = (int)(a[5] + 0.5f);
+    if ((kind != 2 && kind != 7) || a[23] >= 0.0f || a[6] == 0.0f) continue;
+    if (a[6] < 0.0f) {
+      int sl = (int)(-a[6] + 0.5f) - 1;
+      if (sl >= 0 && sl < MB_VEIL_MAX) w->veil_slots[sl].seen_serial = serial;
+      continue;
+    }
+    any = 1;
+    float who = a[6];
+    int sl = -1;
+    for (int k = 0; k < MB_VEIL_MAX; k++)
+      if (w->veil_slots[k].who == who) { sl = k; break; }
+    if (sl < 0) {
+      uint64_t oldest = UINT64_MAX;
+      for (int k = 0; k < MB_VEIL_MAX; k++) {
+        if (w->veil_slots[k].who == 0.0f) { sl = k; break; }
+        if (w->veil_slots[k].seen_serial != serial && w->veil_slots[k].seen_serial < oldest) {
+          oldest = w->veil_slots[k].seen_serial;
+          sl = k;
+        }
+      }
+      if (sl < 0) continue;
+      memset(&w->veil_slots[sl], 0, sizeof w->veil_slots[sl]);
+      w->veil_slots[sl].who = who;
+      w->veil_slots[sl].is_new = 1;
+    }
+    w->veil_slots[sl].seen_serial = serial;
+    a[6] = -(float)(sl + 1);
+  }
+  if (any) ensure_veil_tex(w);
+}
+
+// The state of the bare words that come after the glass run [start, end) (till the next glass), seen through
+// its capture (gsrv, as gu places it), eased by dt, each once a frame; their frames asked for while what is behind them
+// moved lately (backdrop_changed) or they are new. 1 where it drew (the main state then set again).
+static int veil_run_updates(RenderWin *w, const float *f, int32_t start, int32_t end, int32_t count,
+                            int backdrop_changed, double dt, uint64_t serial, const int *donor_of) {
+  if (!w || ad_mode <= 0 || !gsrv || !veil_ps || !veil_cb || !w->veil_tex[0].t || !w->veil_tex[1].t) return 0;
+  float tid = f[(size_t)start * MB_INST + 20];
+  int ran = 0, past = 0;
+  int cur = w->veil_cur, nxt = 1 - cur;
+  for (int32_t i = end; i < count; i++) {
+    const float *b = f + (size_t)i * MB_INST;
+    int bk = (int)(b[5] + 0.5f);
+    if ((bk == 5 || bk == 6) && b[20] < 0.0f && b[20] != tid) {
+      // (past the next glass: only the words this capture serves as their donor, compute_donor_plan)
+      if (!donor_of) break;
+      past = 1;
+      continue;
+    }
+    if (bk != 7 || b[23] >= 0.0f || b[6] >= 0.0f) continue;
+    // (words a donor serves eased through its capture, as they are inked: not through the glass they follow, whose
+    // capture leaves them out, grab_of_with_donors)
+    int served = donor_of ? donor_of[i] : 0;
+    if (past ? served != (int)tid : served < 0) continue;
+    int sl = (int)(-b[6] + 0.5f) - 1;
+    if (sl < 0 || sl >= MB_VEIL_MAX) continue;
+    MBVeilSlot *v = &w->veil_slots[sl];
+    if (v->updated_serial == serial) continue;
+    if (!ran) {
+      ID3D11ShaderResourceView *none8[8] = {NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL};
+      ctx->PSSetShaderResources(0, 8, none8);
+      ctx->VSSetShaderResources(0, 8, none8);
+      ctx->CopyResource(w->veil_tex[nxt].t, w->veil_tex[cur].t);
+      ctx->OMSetRenderTargets(1, &w->veil_tex[nxt].rt, NULL);
+      D3D11_VIEWPORT vp = {0, 0, (float)MB_VEIL_MAX, 1.0f, 0, 1};
+      ctx->RSSetViewports(1, &vp);
+      ctx->RSSetState(raster_cut);
+      ctx->VSSetShader(pvs, NULL, 0);
+      ctx->PSSetShader(veil_ps, NULL, 0);
+      ctx->IASetInputLayout(NULL);
+      ctx->OMSetBlendState(NULL, NULL, 0xffffffff);
+      ctx->UpdateSubresource(gbuf, 0, NULL, &gu, 0, 0);
+      ID3D11Buffer *cbs[3] = {ubuf, gbuf, veil_cb};
+      ctx->PSSetConstantBuffers(0, 3, cbs);
+      ctx->PSSetShaderResources(2, 1, &gsrv);
+      ctx->PSSetShaderResources(7, 1, &w->veil_tex[cur].srv);
+      ctx->PSSetSamplers(0, 1, &sampler);
+      ran = 1;
+    }
+    float cx, cy, hx, hy;
+    mb_bare_text_boxf(b, &cx, &cy, &hx, &hy);
+    struct { float box[4]; float ink[4]; float param[4]; } u = {
+      {cx, cy, hx, hy}, {b[8], b[9], b[10], 1.0f}, {v->is_new ? 1.0f : 0.0f, (float)dt, (float)sl, (float)MB_VEIL_TAU}};
+    D3D11_RECT sc = {sl, 0, sl + 1, 1};
+    ctx->RSSetScissorRects(1, &sc);
+    ctx->UpdateSubresource(veil_cb, 0, NULL, &u, 0, 0);
+    ctx->Draw(3, 0);
+    if (v->is_new) v->settle_left = 0.0;
+    else if (backdrop_changed) v->settle_left = MB_VEIL_SETTLE_SEC;
+    else v->settle_left = v->settle_left > dt ? v->settle_left - dt : 0.0;
+    v->is_new = 0;
+    v->updated_serial = serial;
+    v->cx = cx; v->cy = cy; v->hx = hx; v->hy = hy;
+  }
+  if (ran) {
+    ID3D11ShaderResourceView *none8[8] = {NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL};
+    ctx->PSSetShaderResources(0, 8, none8);
+    w->veil_cur = nxt;
+  }
+  return ran;
+}
+
+extern "C" void mb_host_render_dirty(double x, double y, double w, double h);
+// (bare adaptive words easing: their own box)
+static void veil_settle_dirty(RenderWin *w) {
+  for (int k = 0; k < MB_VEIL_MAX; k++) {
+    MBVeilSlot *v = &w->veil_slots[k];
+    if (v->who != 0.0f && v->settle_left > 0.0)
+      mb_host_render_dirty(v->cx - v->hx - 2.0, v->cy - v->hy - 2.0, v->hx * 2.0 + 4.0, v->hy * 2.0 + 4.0);
+  }
+}
+
 static void ad_finalize_frame(RenderWin *w, int whole_frame, uint64_t serial) {
   if (!w) return;
   int settling = 0;
@@ -3749,6 +4028,15 @@ static void ad_finalize_frame(RenderWin *w, int whole_frame, uint64_t serial) {
       continue;
     }
     if (s->settle_left > 0.0) settling = 1;
+  }
+  for (int k = 0; k < MB_VEIL_MAX; k++) {
+    MBVeilSlot *v = &w->veil_slots[k];
+    if (v->who == 0.0f) continue;
+    if (whole_frame && v->seen_serial != serial) {
+      memset(v, 0, sizeof *v);
+      continue;
+    }
+    if (v->settle_left > 0.0) settling = 1;
   }
   w->ad_settling = settling;
 }
@@ -3773,6 +4061,10 @@ static void glass_free(void) {
       if (render_wins[k].ad_tex[i].rt) render_wins[k].ad_tex[i].rt->Release();
       if (render_wins[k].ad_tex[i].t) render_wins[k].ad_tex[i].t->Release();
       render_wins[k].ad_tex[i] = level{};
+      if (render_wins[k].veil_tex[i].srv) render_wins[k].veil_tex[i].srv->Release();
+      if (render_wins[k].veil_tex[i].rt) render_wins[k].veil_tex[i].rt->Release();
+      if (render_wins[k].veil_tex[i].t) render_wins[k].veil_tex[i].t->Release();
+      render_wins[k].veil_tex[i] = level{};
     }
     ad_forget(&render_wins[k]);
   }
@@ -4116,7 +4408,8 @@ struct Grab {
 
 // what the run [start, end) of glass sees (frosted glass of the same capture further on, glass.mbt shares_capture,
 // too): into m, from a target pw × ph; 0 when none of it shows. Nothing drawn.
-static int grab_of(Grab *m, const float *f, int32_t start, int32_t end, int32_t count, int pw, int ph) {
+static int grab_of_with_donors(Grab *m, const float *f, int32_t start, int32_t end, int32_t count, int pw, int ph,
+                               const int *donor_of) {
   memset(m, 0, sizeof *m);
   GU *g = &m->g;
   const float *a = f + start * MB_INST;
@@ -4207,10 +4500,42 @@ static int grab_of(Grab *m, const float *f, int32_t start, int32_t end, int32_t 
     if (bx1 > x1) x1 = bx1;
     if (by1 > y1) y1 = by1;
   }
+  // (what bare adaptive words after it sample, behind their whole box (glass_damage.h mb_bare_text_box): in the capture
+  // too, not clamped to its edge; but those a donor's capture serves, compute_donor_plan)
+  float cap_x0 = x0, cap_y0 = y0, cap_x1 = x1, cap_y1 = y1;
+  for (int32_t i = end; i < count; ) {
+    const float *b = f + i * MB_INST;
+    int bk = (int)(b[5] + 0.5f);
+    if (bk == 8) {
+      int32_t child_n = (int32_t)(b[12] + 0.5f);
+      if (child_n < 0) child_n = 0;
+      if (i + 1 + child_n > count) child_n = count - i - 1;
+      i += 1 + child_n;
+      continue;
+    }
+    if ((bk == 5 || bk == 6) && b[20] < 0.0f && b[20] != a[20]) break;
+    if ((bk == 2 || bk == 7 || bk == 10 || bk == 11) && b[23] < 0.0f && (!donor_of || donor_of[i] >= 0)) {
+      float cx, cy, hx, hy;
+      if (bk == 2 || bk == 7) {
+        mb_bare_text_boxf(b, &cx, &cy, &hx, &hy);
+      } else if (bk == 10) {
+        cx = b[0] + b[2] * 0.5f; cy = b[1] + b[3] * 0.5f;
+        hx = hy = fmaxf(-b[23] * 0.5f, 1.0f);
+      } else {
+        cx = b[0] + b[2] * 0.5f + b[6]; cy = b[1] + b[3] * 0.5f + b[7];
+        hx = hy = fmaxf(-b[23] * 0.5f, 1.0f);
+      }
+      if (cx - hx < cap_x0) cap_x0 = cx - hx;
+      if (cy - hy < cap_y0) cap_y0 = cy - hy;
+      if (cx + hx > cap_x1) cap_x1 = cx + hx;
+      if (cy + hy > cap_y1) cap_y1 = cy + hy;
+    }
+    i++;
+  }
   g->misc[0] = (float)n;
   float through_hole = 0.0f;
   if (kind == 5 || kind == 6) {
-    float gx0 = x0 - margin, gy0 = y0 - margin, gx1 = x1 + margin, gy1 = y1 + margin;
+    float gx0 = cap_x0 - margin, gy0 = cap_y0 - margin, gx1 = cap_x1 + margin, gy1 = cap_y1 + margin;
     for (int32_t hi = 0; hi < start; hi++) {
       const float *hb = f + (size_t)hi * MB_INST;
       if ((int)(hb[5] + 0.5f) != 9) continue;
@@ -4239,8 +4564,8 @@ static int grab_of(Grab *m, const float *f, int32_t start, int32_t end, int32_t 
   g->misc[1] = through_hole;
   g->gb[0] = x0 - 2; g->gb[1] = y0 - 2; g->gb[2] = x1 + 2; g->gb[3] = y1 + 2;
   float sc = (float)vscale;
-  int px0 = (int)floorf((x0 - margin) * sc), py0 = (int)floorf((y0 - margin) * sc);
-  int px1 = (int)ceilf((x1 + margin) * sc), py1 = (int)ceilf((y1 + margin) * sc);
+  int px0 = (int)floorf((cap_x0 - margin) * sc), py0 = (int)floorf((cap_y0 - margin) * sc);
+  int px1 = (int)ceilf((cap_x1 + margin) * sc), py1 = (int)ceilf((cap_y1 + margin) * sc);
   if (px0 < 0) px0 = 0;
   if (py0 < 0) py0 = 0;
   if (px1 > pw) px1 = pw;
@@ -4783,6 +5108,285 @@ static size_t slots_total_bytes(void) {
   return total;
 }
 
+// Donors (pure progressive frosted glass, a scroll edge's): bare adaptive words drawn after a liquid capsule whose own
+// capture they would otherwise widen to their whole box (grab_of_with_donors) take what is behind them from the capture
+// of a donor drawn before that capsule, wholly unoccluded since, whose visible box holds both their rect and the box
+// they sample (compute_donor_plan, once a frame: donor_of[i] the donor's capture id, 0 none); its slot kept pinned while
+// they draw (donor_slot_mask) so captures after it do not take it.
+#define MB_MAX_DONORS 16
+
+struct WinDonorCand {
+  int32_t idx;
+  int tid;
+  float vx0, vy0, vx1, vy1;
+};
+
+struct WinDonorLive {
+  int tid;
+  int slot_idx;
+  ID3D11ShaderResourceView *srv;
+  float map[4];
+  float uvc[4];
+};
+
+static int *donor_of_buf;
+static size_t donor_of_cap;
+static int donor_elig_tids[MB_MAX_DONORS];
+static int donor_elig_n;
+static int donor_delegated_count;
+static int donor_plan_ready;
+static int donor_plan_ok;
+static int donor_occ_scans;
+static uint32_t donor_slot_mask;
+static int last_captured_slot = -1;
+
+static const int *active_donor_of(void) {
+  return (donor_plan_ok && donor_delegated_count > 0) ? donor_of_buf : NULL;
+}
+
+static int is_donor_elig_tid(int tid) {
+  for (int i = 0; i < donor_elig_n; i++) {
+    if (donor_elig_tids[i] == tid) return 1;
+  }
+  return 0;
+}
+
+static int compute_donor_plan(const float *f, int32_t count, float vp_w, float vp_h, float sc) {
+  donor_plan_ok = 0;
+  donor_elig_n = 0;
+  donor_delegated_count = 0;
+  donor_occ_scans = 0;
+  if (count <= 0 || !f) return 0;
+  if ((size_t)count > donor_of_cap) {
+    int *nb = (int *)realloc(donor_of_buf, (size_t)count * sizeof(int));
+    if (!nb) return 0;
+    donor_of_buf = nb;
+    donor_of_cap = (size_t)count;
+  }
+  if (!donor_of_buf) return 0;
+  memset(donor_of_buf, 0, (size_t)count * sizeof(int));
+  // Cap at 256 distinct negative tids; >256 safely falls back to no delegation (unlike Web's unbounded Map).
+  int neg_tids[256];
+  int neg_cnts[256];
+  int neg_n = 0;
+  int neg_overflow = 0;
+  for (int32_t k = 0; k < count; ) {
+    const float *pk = f + (size_t)k * MB_INST;
+    int kk = (int)(pk[5] + 0.5f);
+    if (kk == 8) {
+      int32_t cn = (int32_t)(pk[12] + 0.5f);
+      if (cn < 0) cn = 0;
+      if (k + 1 + cn > count) cn = count - k - 1;
+      k += 1 + cn;
+      continue;
+    }
+    int t = (int)pk[20];
+    if (t < 0) {
+      int found = 0;
+      for (int u = 0; u < neg_n; u++) {
+        if (neg_tids[u] == t) {
+          neg_cnts[u]++;
+          found = 1;
+          break;
+        }
+      }
+      if (!found) {
+        if (neg_n < 256) {
+          neg_tids[neg_n] = t;
+          neg_cnts[neg_n] = 1;
+          neg_n++;
+        } else {
+          neg_overflow = 1;
+          break;
+        }
+      }
+    }
+    k++;
+  }
+  if (neg_overflow) return 0;
+  WinDonorCand elig[MB_MAX_DONORS];
+  int n_elig = 0;
+  // Cache exact occlusion results per (donor idx, glass start, occ_sr): bare adaptive text glyphs share one box.
+  struct DonorOccEntry {
+    int32_t d_idx;
+    int32_t glass_start;
+    float occ_sr[4];
+    int occluded;
+  };
+  DonorOccEntry occ_cache[16];
+  int occ_cache_n = 0, occ_cache_next = 0;
+  int32_t cur_glass_start = -1;
+  int cur_glass_kind = 0, cur_glass_tid = 0;
+  float cur_glass_margin = 0.0f;
+  float pad = 1.0f / (sc > 0.0f ? sc : 1.0f);
+  for (int32_t i = 0; i < count; ) {
+    const float *p = f + (size_t)i * MB_INST;
+    int kind = (int)(p[5] + 0.5f);
+    if (kind == 8) {
+      int32_t child_n = (int32_t)(p[12] + 0.5f);
+      if (child_n < 0) child_n = 0;
+      if (i + 1 + child_n > count) child_n = count - i - 1;
+      i += 1 + child_n;
+      continue;
+    }
+    int tid = (int)p[20];
+    if (tid < 0 && kind == 5 && p[22] < -0.5f && n_elig < MB_MAX_DONORS &&
+        p[11] <= 0.001f && p[15] >= 0.999f && fabsf(p[6] - 1.0f) <= 0.001f &&
+        p[12] == 0.0f && p[13] == 0.0f && p[14] == 0.0f && p[32] == 0.0f &&
+        p[24] == 0.0f && p[25] == 0.0f && p[26] == 0.0f && p[27] == 0.0f &&
+        p[44] == 0.0f && p[45] == 0.0f && p[46] == 0.0f && p[47] == 0.0f &&
+        p[4] == 0.0f && p[36] == 0.0f && p[37] == 0.0f && p[38] == 0.0f && p[39] == 0.0f) {
+      float vx0 = fmaxf(p[0], p[16]), vy0 = fmaxf(p[1], p[17]);
+      float vx1 = fminf(p[0] + p[2], p[18]), vy1 = fminf(p[1] + p[3], p[19]);
+      if (vx1 > vx0 && vy1 > vy0) {
+        int occ = 0;
+        for (int u = 0; u < neg_n; u++) {
+          if (neg_tids[u] == tid) { occ = neg_cnts[u]; break; }
+        }
+        if (occ == 1) {
+          elig[n_elig].idx = i;
+          elig[n_elig].tid = tid;
+          elig[n_elig].vx0 = vx0;
+          elig[n_elig].vy0 = vy0;
+          elig[n_elig].vx1 = vx1;
+          elig[n_elig].vy1 = vy1;
+          donor_elig_tids[n_elig] = tid;
+          n_elig++;
+        }
+      }
+    }
+    if ((kind == 5 || kind == 6) && tid < 0) {
+      float g_margin = 0.0f;
+      if (kind == 6) {
+        float raw_blur = p[7] < 0.0f ? 0.0f : fabsf(p[7]);
+        int is_clear_liq = (p[7] >= -0.001f && p[7] <= 0.1f && p[11] < 0.12f);
+        float blur = (is_clear_liq && p[11] > 0.01f && raw_blur < 0.1f) ? 1.2f : raw_blur;
+        float clear_rs = (fabsf(p[7]) < 0.01f && p[11] > 0.005f && p[11] < 0.31f) ? 2.20f : 1.0f;
+        g_margin = 3.0f * blur + p[21] * clear_rs * (1.0f + fabsf(p[22])) + fmaxf(p[23], 0.0f) + 2.0f;
+      }
+      if (tid != cur_glass_tid) {
+        cur_glass_start = i;
+        cur_glass_kind = kind;
+        cur_glass_tid = tid;
+        cur_glass_margin = g_margin;
+      } else if (kind == 6 && g_margin > cur_glass_margin) {
+        cur_glass_margin = g_margin;
+      }
+    } else if ((kind == 2 || kind == 7 || kind == 10 || kind == 11) && p[23] < 0.0f && p[32] == 0.0f &&
+               cur_glass_kind == 6 && n_elig > 0) {
+      float dr[4] = {fmaxf(p[0], 0.0f), fmaxf(p[1], 0.0f),
+                     fminf(p[0] + p[2], vp_w), fminf(p[1] + p[3], vp_h)};
+      if (dr[2] > dr[0] && dr[3] > dr[1]) {
+        float cx, cy, hx, hy;
+        if (kind == 2 || kind == 7) {
+          mb_bare_text_boxf(p, &cx, &cy, &hx, &hy);
+        } else if (kind == 10) {
+          cx = p[0] + p[2] * 0.5f; cy = p[1] + p[3] * 0.5f;
+          hx = hy = fmaxf(-p[23] * 0.5f, 1.0f);
+        } else {
+          cx = p[0] + p[2] * 0.5f + p[6]; cy = p[1] + p[3] * 0.5f + p[7];
+          hx = hy = fmaxf(-p[23] * 0.5f, 1.0f);
+        }
+        float sr[4] = {fmaxf(cx - 0.76f * hx - pad, 0.0f), fmaxf(cy - 0.60f * hy - pad, 0.0f),
+                       fminf(cx + 0.76f * hx + pad, vp_w), fminf(cy + 0.60f * hy + pad, vp_h)};
+        if (sr[2] > sr[0] && sr[3] > sr[1]) {
+          float req[4] = {fminf(dr[0], sr[0]), fminf(dr[1], sr[1]),
+                          fmaxf(dr[2], sr[2]), fmaxf(dr[3], sr[3])};
+          float occ_sr[4] = {sr[0] - cur_glass_margin, sr[1] - cur_glass_margin,
+                             sr[2] + cur_glass_margin, sr[3] + cur_glass_margin};
+          for (int di = n_elig - 1; di >= 0; di--) {
+            const WinDonorCand *d = &elig[di];
+            if (d->idx >= cur_glass_start) continue;
+            if (d->vx0 <= req[0] && d->vy0 <= req[1] && d->vx1 >= req[2] && d->vy1 >= req[3]) {
+              int occluded = 0;
+              int occ_hit = 0;
+              for (int ci = 0; ci < occ_cache_n; ci++) {
+                if (occ_cache[ci].d_idx == d->idx && occ_cache[ci].glass_start == cur_glass_start &&
+                    occ_cache[ci].occ_sr[0] == occ_sr[0] && occ_cache[ci].occ_sr[1] == occ_sr[1] &&
+                    occ_cache[ci].occ_sr[2] == occ_sr[2] && occ_cache[ci].occ_sr[3] == occ_sr[3]) {
+                  occluded = occ_cache[ci].occluded;
+                  occ_hit = 1;
+                  break;
+                }
+              }
+              if (!occ_hit) {
+                donor_occ_scans++;
+                int32_t run_j = d->idx + 1;
+                float prev_tid_j = 0.0f;
+                int has_prev_tid = 0;
+                for (int32_t j = d->idx + 1; j < cur_glass_start; ) {
+                  const float *bj = f + (size_t)j * MB_INST;
+                  int kj = (int)(bj[5] + 0.5f);
+                  if (kj == 12) { has_prev_tid = 0; j++; continue; }
+                  if (kj == 8) {
+                    int32_t cn = (int32_t)(bj[12] + 0.5f);
+                    if (cn < 0) cn = 0;
+                    if (j + 1 + cn > count) cn = count - j - 1;
+                    if (bj[32] != 0.0f) { occluded = 1; break; }
+                    float lm = fmaxf(bj[7], 0.0f) * 3.0f + fmaxf(bj[14], 0.0f) + 4.0f;
+                    float lx0 = bj[0], ly0 = bj[1], lx1 = bj[0] + bj[2], ly1 = bj[1] + bj[3];
+                    for (int32_t ci = j + 1; ci < j + 1 + cn; ci++) {
+                      const float *cb = f + (size_t)ci * MB_INST;
+                      int ck = (int)(cb[5] + 0.5f);
+                      if (ck == 12 || cb[2] <= 0.0f || cb[3] <= 0.0f) continue;
+                      if (cb[0] < lx0) lx0 = cb[0];
+                      if (cb[1] < ly0) ly0 = cb[1];
+                      if (cb[0] + cb[2] > lx1) lx1 = cb[0] + cb[2];
+                      if (cb[1] + cb[3] > ly1) ly1 = cb[1] + cb[3];
+                    }
+                    if (lx1 + lm > occ_sr[0] && lx0 - lm < occ_sr[2] && ly1 + lm > occ_sr[1] && ly0 - lm < occ_sr[3]) {
+                      occluded = 1;
+                      break;
+                    }
+                    has_prev_tid = 0;
+                    j += 1 + cn;
+                    continue;
+                  }
+                  if (kj == 9) {
+                    if (reaches(f, j, j, occ_sr)) { occluded = 1; break; }
+                    has_prev_tid = 0;
+                    j++;
+                    continue;
+                  }
+                  float tid_j = bj[20];
+                  if (tid_j < 0.0f) {
+                    if (!has_prev_tid || tid_j != prev_tid_j) {
+                      run_j = j;
+                      prev_tid_j = tid_j;
+                      has_prev_tid = 1;
+                    }
+                  } else {
+                    run_j = j;
+                    has_prev_tid = 0;
+                  }
+                  if (reaches(f, j, run_j, occ_sr)) { occluded = 1; break; }
+                  j++;
+                }
+                occ_cache[occ_cache_next].d_idx = d->idx;
+                occ_cache[occ_cache_next].glass_start = cur_glass_start;
+                memcpy(occ_cache[occ_cache_next].occ_sr, occ_sr, sizeof occ_sr);
+                occ_cache[occ_cache_next].occluded = occluded;
+                occ_cache_next = (occ_cache_next + 1) & 15;
+                if (occ_cache_n < 16) occ_cache_n++;
+              }
+              if (!occluded) {
+                donor_of_buf[i] = d->tid;
+                donor_delegated_count++;
+              }
+              break;
+            }
+          }
+        }
+      }
+    }
+    i++;
+  }
+  donor_elig_n = n_elig;
+  donor_plan_ok = 1;
+  return donor_delegated_count;
+}
+
+
 // Slots' textures let go of, the least lately shown first (invalid ones before them), until all of them together are
 // under MB_GLASS_CACHE_MAX_BYTES: never `keep_idx`, nor one shown in the frame being drawn.
 static void slots_evict_budget(int keep_idx) {
@@ -4790,6 +5394,7 @@ static void slots_evict_budget(int keep_idx) {
     int victim = -1;
     for (int j = 0; j < MB_GLASS_SLOTS; j++) {
       if (j == keep_idx || !gslots[j].bt.t) continue;
+      if (donor_slot_mask & (1u << j)) continue;
       if (gslots[j].used > gslots_frame_clock) continue;
       if (victim < 0 || (!gslots[j].valid && gslots[victim].valid) ||
           (gslots[j].valid == gslots[victim].valid && gslots[j].used < gslots[victim].used)) {
@@ -4822,9 +5427,11 @@ static int slot_fill(const Grab *m, level *Lp) {
   size_t b_area = (size_t)bw * (size_t)bh;
   int full_size = (bw >= Lw && bh >= Lh);
   int use_swap = full_size || (L_area <= 2 * b_area && level_bytes(Lp) <= MB_GLASS_CACHE_MAX_BYTES);
-  int t0 = -1, t1 = -1, t2 = -1, t3 = -1, t4 = -1, fallback = 0;
+  int t0 = -1, t1 = -1, t2 = -1, t3 = -1, t4 = -1, fallback = -1;
   for (int j = 0; j < MB_GLASS_SLOTS; j++) {
-    if (gslots[j].used < gslots[fallback].used) fallback = j;
+    // (a donor's slot, the words it serves still to draw this pass: kept)
+    if (donor_slot_mask & (1u << j)) continue;
+    if (fallback < 0 || gslots[j].used < gslots[fallback].used) fallback = j;
     if (gslots[j].used > gslots_frame_clock) continue;
     const level *bt = &gslots[j].bt;
     int has_bt = bt->t != NULL;
@@ -4906,9 +5513,10 @@ static void slot_keep(int i, const Grab *m, const double key[7]) {
 // layer's), so its blur may be kept in a slot and shown again (`pieces`: where the frame's shapes' pieces start, `bg`
 // and `clear` its ground).
 static int capture(ID3D11RenderTargetView *target, int pw, int ph, const float *f, int32_t start, int32_t end,
-                   int32_t count, int own_target, int32_t pieces, const float *bg, int clear) {
+                   int32_t count, int own_target, int32_t pieces, const float *bg, int clear, const int *donor_of) {
   Grab m;
-  int shows = grab_of(&m, f, start, end, count, pw, ph);
+  last_captured_slot = -1;
+  int shows = grab_of_with_donors(&m, f, start, end, count, pw, ph, donor_of);
   glass_gu(&m);
   if (!shows) return 0;
   // (a capture outside the part drawn: neither copied nor drawn. One that meets it is in it whole: @damage)
@@ -4917,6 +5525,7 @@ static int capture(ID3D11RenderTargetView *target, int pw, int ph, const float *
   double key[7] = {(double)pw, (double)ph, vscale, (double)bg[0], (double)bg[1], (double)bg[2], (double)clear};
   int known = own_target && under_take(f, start, count, pieces, &m);
   int slot = known ? slot_same(&m, key) : -1;
+  int reblurred = slot < 0;
   if (slot >= 0) {
     slot_show(&m, slot);
   } else {
@@ -4936,6 +5545,10 @@ static int capture(ID3D11RenderTargetView *target, int pw, int ph, const float *
   int ad_n_upd = ad_collect_and_match(rw, f, start, count, ad_backdrop_changed, encode_missing, ad_cur_dt,
                                       rw ? rw->ad_frame_serial : 0, ad_pend);
   if (ad_n_upd > 0) ad_run_updates(rw, ad_pend, ad_n_upd, ad_cur_dt);
+  // (the bare words after it whose state is not yet eased this frame, through what it sees: own_target's only)
+  if (own_target)
+    veil_run_updates(rw, f, start, end, count, reblurred, ad_cur_dt, rw ? rw->ad_frame_serial : 0, donor_of);
+  last_captured_slot = own_target ? slot : -1;
   ad_fill_gu(rw);
   return 1;
 }
@@ -5023,6 +5636,9 @@ static void main_state(ID3D11RenderTargetView *target, int pw, int ph) {
   ctx->PSSetShaderResources(3, 1, &segs_srv);
   ID3D11ShaderResourceView *ad_srv = (rw && rw->ad_tex[rw->ad_cur].srv) ? rw->ad_tex[rw->ad_cur].srv : stand_srv;
   ctx->PSSetShaderResources(5, 1, &ad_srv);
+  ID3D11ShaderResourceView *veil_srv =
+      (rw && rw->veil_tex[rw->veil_cur].srv) ? rw->veil_tex[rw->veil_cur].srv : stand_srv;
+  ctx->PSSetShaderResources(6, 1, &veil_srv);
   ctx->PSSetSamplers(0, 1, &sampler);
   ctx->OMSetBlendState(blend, NULL, 0xffffffff);
 }
@@ -5110,6 +5726,12 @@ static void encode_rects(ID3D11RenderTargetView *target, int pw, int ph, int32_t
   // where the pieces of the frame's shapes start (the instances of kind 12 after every one drawn)
   int32_t pieces = count;
   while (pieces > 0 && (int)(f[(size_t)(pieces - 1) * MB_INST + 5] + 0.5f) == 12) pieces--;
+  // (the frame's donors, worked out once a frame: submit's, else now)
+  if (!donor_plan_ready) {
+    compute_donor_plan(f, count, (float)(vw > 0 ? vw : (double)pw / (vscale > 0.0 ? vscale : 1.0)),
+                       (float)(vh > 0 ? vh : (double)ph / (vscale > 0.0 ? vscale : 1.0)), (float)vscale);
+  }
+  const int *donor_of = active_donor_of();
   ctx->OMSetRenderTargets(1, &target, NULL);
   if (!is_partial) {
     cut_on = 0;
@@ -5153,6 +5775,9 @@ static void encode_rects(ID3D11RenderTargetView *target, int pw, int ph, int32_t
     ID3D11RenderTargetView *cur_rtv = target;
     int32_t start = 0;
     int bound = 0, shows = 0;
+    WinDonorLive donors[MB_MAX_DONORS];
+    int n_donors = 0;
+    donor_slot_mask = 0;
     while (start < count) {
       int tid = (int)f[start * MB_INST + 20];
       int kind0 = (int)(f[start * MB_INST + 5] + 0.5f);
@@ -5295,8 +5920,19 @@ static void encode_rects(ID3D11RenderTargetView *target, int pw, int ph, int32_t
       if (tid < 0) {
         glass_drawn = 1;
         if (tid != bound) {
-          shows = capture(cur_rtv, pw, ph, f, start, end, count, cur_rtv == target, pieces, bg, clear_win);
+          shows = capture(cur_rtv, pw, ph, f, start, end, count, cur_rtv == target, pieces, bg, clear_win, donor_of);
           bound = tid;
+          // (a donor's capture kept for the bare words it serves further on, its slot pinned till the pass is done)
+          if (shows && last_captured_slot >= 0 && last_captured_slot < MB_GLASS_SLOTS && is_donor_elig_tid(tid) &&
+              n_donors < MB_MAX_DONORS && gsrv) {
+            donor_slot_mask |= (1u << last_captured_slot);
+            donors[n_donors].tid = tid;
+            donors[n_donors].slot_idx = last_captured_slot;
+            donors[n_donors].srv = gsrv;
+            memcpy(donors[n_donors].map, gu.map, sizeof gu.map);
+            memcpy(donors[n_donors].uvc, gu.uvc, sizeof gu.uvc);
+            n_donors++;
+          }
           main_state(cur_rtv, pw, ph);
         }
         // merged liquid (merge > 0): the group as one shape, drawn once; unmerged liquid and frosted: each instance
@@ -5495,13 +6131,16 @@ static void encode_rects(ID3D11RenderTargetView *target, int pw, int ph, int32_t
         continue;
       }
       int fast_rect = !hole && tid == 0 && kind == 0 && rect_ps && fast_rect_enabled() && is_simple_rect(f, start);
-      // (kinds without their own pixel shader one run, as before)
+      // (kinds without their own pixel shader one run, as before; bare adaptive words a donor serves (donor_of below
+      // 0) a run of their own, drawn over its capture)
+      int run_donor = donor_of ? donor_of[start] : 0;
       end = start + 1;
       while (end < count && (int)f[end * MB_INST + 20] == tid) {
         int k = (int)(f[end * MB_INST + 5] + 0.5f);
         if (k == 8 || k == 14 || k == 15) break;
         if ((k == 9) != hole || (own ? k != kind : has_own_ps(k))) break;
         if (!hole && tid == 0 && kind == 0 && rect_ps && fast_rect_enabled() && is_simple_rect(f, end) != fast_rect) break;
+        if ((donor_of ? donor_of[end] : 0) != run_donor) break;
         end++;
       }
       // (a hole's image is its view's, src/hostapi/host.mbt view_tex_base + its id: the view is under the canvas here)
@@ -5516,6 +6155,22 @@ static void encode_rects(ID3D11RenderTargetView *target, int pw, int ph, int32_t
       }
       if (!hole && tid > 0 && tid <= MB_STREAM_TEX && !t) encode_missing = 1;
       ID3D11PixelShader *run = fast_rect ? rect_ps : own ? kind_ps(kind) : ps;
+      int swapped_donor = 0;
+      float prev_map_d[4], prev_uvc_d[4];
+      if (run_donor < 0) {
+        for (int di = 0; di < n_donors; di++) {
+          if (donors[di].tid != run_donor || !donors[di].srv) continue;
+          memcpy(prev_map_d, gu.map, sizeof gu.map);
+          memcpy(prev_uvc_d, gu.uvc, sizeof gu.uvc);
+          memcpy(gu.map, donors[di].map, sizeof gu.map);
+          memcpy(gu.uvc, donors[di].uvc, sizeof gu.uvc);
+          ctx->UpdateSubresource(gbuf, 0, NULL, &gu, 0, 0);
+          ID3D11ShaderResourceView *dsrv = donors[di].srv;
+          ctx->PSSetShaderResources(2, 1, &dsrv);
+          swapped_donor = 1;
+          break;
+        }
+      }
       if (!cut_on) {
         ctx->PSSetShaderResources(1, 1, t ? &t : &stand_srv);
         ctx->PSSetShader(run, NULL, 0);
@@ -5556,8 +6211,16 @@ static void encode_rects(ID3D11RenderTargetView *target, int pw, int ph, int32_t
         }
         if (bound_run && hole) ctx->OMSetBlendState(blend, NULL, 0xffffffff);
       }
+      if (swapped_donor) {
+        memcpy(gu.map, prev_map_d, sizeof gu.map);
+        memcpy(gu.uvc, prev_uvc_d, sizeof gu.uvc);
+        ctx->UpdateSubresource(gbuf, 0, NULL, &gu, 0, 0);
+        ID3D11ShaderResourceView *bsrv = gsrv ? gsrv : stand_srv;
+        ctx->PSSetShaderResources(2, 1, &bsrv);
+      }
       start = end;
     }
+    donor_slot_mask = 0;
   }
   encode_missing |= missing_before;
   if (cut_on) ctx->RSSetState(raster);
@@ -5881,6 +6544,8 @@ static int submit(const double *inst, int32_t count, double r, double g, double 
     count = mb_groups_floats(last_inst, inst, count);
     n = (size_t)count * MB_INST;
   }
+  // (the bare words' slots in their place, before the frame goes to the GPU: the frame kept says them too)
+  veil_assign(rw, last_inst, count, rw->ad_frame_serial);
   if (n > 0) memcpy(f, last_inst, n * sizeof(float));
   float *gr = f + n;
   memset(gr, 0, MB_INST * sizeof(float));
@@ -5912,8 +6577,13 @@ static int submit(const double *inst, int32_t count, double r, double g, double 
     target = canvas_rtv;
     kept = &canvas_ok;
   }
+  // (the frame's donors once: the damage closed over them below and every part's pass use the same)
+  compute_donor_plan(last_inst, count, (float)(vw > 0 ? vw : (double)fb_w / (vscale > 0.0 ? vscale : 1.0)),
+                     (float)(vh > 0 ? vh : (double)fb_h / (vscale > 0.0 ? vscale : 1.0)), (float)vscale);
+  donor_plan_ready = 1;
   if (adaptive_damage && !dirty_whole &&
-      !mb_glass_damage_expand(last_inst, count, dirty, &dirty_n, fb_w / vscale, fb_h / vscale, vscale))
+      !mb_glass_damage_expand(last_inst, count, dirty, &dirty_n, fb_w / vscale, fb_h / vscale, vscale,
+                              active_donor_of()))
     dirty_whole = 1;
   D3D11_RECT parts[MB_PARTS];
   int np = take_parts(fb_w, fb_h, *kept, parts);
@@ -5922,6 +6592,7 @@ static int submit(const double *inst, int32_t count, double r, double g, double 
     encode_rects(target, fb_w, fb_h, count, last_bg, last_inst, np < 0 ? NULL : parts, np);
     missing = encode_missing;
   }
+  donor_plan_ready = 0;
   if (np != 0) pictures_missing = missing;
   *kept = 1;
   if (parts_out) *parts_out = np;
@@ -6260,6 +6931,7 @@ int mb_render_present_opts(const double *inst, int32_t count, double r, double g
                              rw->ad_slots[i].cy - rw->ad_slots[i].hy - 4.0,
                              rw->ad_slots[i].hx * 2.0 + 8.0, rw->ad_slots[i].hy * 2.0 + 8.0);
     }
+    veil_settle_dirty(rw);
   }
   int extra_damage = adaptive_damage;
   if (stream_glass_damage && dirty_told && !dirty_whole) {
@@ -6381,19 +7053,26 @@ int mb_render_adaptive_step(int wid) {
                            rw->ad_slots[i].cy - rw->ad_slots[i].hy - 4.0,
                            rw->ad_slots[i].hx * 2.0 + 8.0, rw->ad_slots[i].hy * 2.0 + 8.0);
   }
+  veil_settle_dirty(rw);
   sbits = win_stream_glass_take_dirty(rw);
-  if (!dirty_whole &&
-      !mb_glass_damage_expand(last_inst, last_count, dirty, &dirty_n, fb_w / vscale, fb_h / vscale, vscale))
+  compute_donor_plan(last_inst, last_count, (float)(vw > 0 ? vw : (double)fb_w / (vscale > 0.0 ? vscale : 1.0)),
+                     (float)(vh > 0 ? vh : (double)fb_h / (vscale > 0.0 ? vscale : 1.0)), (float)vscale);
+  donor_plan_ready = 1;
+  if (!dirty_whole && !mb_glass_damage_expand(last_inst, last_count, dirty, &dirty_n, fb_w / vscale, fb_h / vscale,
+                                               vscale, active_donor_of()))
     dirty_whole = 1;
   ad_mode = 1;
   ad_backdrop_changed = (sbits != 0) ? 1 : 0;
   ad_cur_dt = ad_next_dt(rw);
   rw->ad_frame_serial++;
+  // (its slots seen in this frame too, as last_inst holds them: none let go)
+  veil_assign(rw, last_inst, last_count, rw->ad_frame_serial);
   ensure_canvas(fb_w, fb_h);
   ID3D11RenderTargetView *target = canvas_rtv ? canvas_rtv : rtv;
   D3D11_RECT parts[MB_PARTS];
   int np = canvas_rtv ? take_parts(fb_w, fb_h, canvas_ok, parts) : -1;
   if (np != 0) encode_rects(target, fb_w, fb_h, last_count, last_bg, last_inst, np < 0 ? NULL : parts, np);
+  donor_plan_ready = 0;
   if (canvas_rtv) {
     canvas_ok = 1;
     ID3D11Resource *back_res = NULL;

@@ -243,6 +243,11 @@ PID_GROUPS=$!
       -Ipackages/host/native packages/host/tests/raw_premul_test.c -o "$OUT_DIR/raw_premul_test" -lm
   fi
   "$OUT_DIR/raw_premul_test"
+  # (glass_damage.h: a header's worth, built each time, too small to cache)
+  echo "==> glass damage closure (glass_damage.h) unit test"
+  $CC -O2 -Wall -Wextra -Werror \
+    -Ipackages/host/native packages/host/tests/glass_damage_test.c -o "$OUT_DIR/glass_damage_test" -lm
+  "$OUT_DIR/glass_damage_test"
 ) > "$TEST_LOG_DIR/raw_premul_test.log" 2>&1 &
 PID_PREMUL=$!
 

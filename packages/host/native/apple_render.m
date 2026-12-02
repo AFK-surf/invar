@@ -90,6 +90,19 @@ typedef struct {
   uint64_t seen_serial;
 } MBAdSlot;
 
+// A bare adaptive word's state over time (packages/ui glass.pion bare_text_who; fveil): its slot's texel in veil_tex,
+// which side of grey its one ink is on eased (tau 90 ms) as what is behind it changes, not flipped.
+#define MB_VEIL_MAX 32
+#define MB_VEIL_TAU 0.09
+#define MB_VEIL_SETTLE_SEC 0.5
+typedef struct {
+  float who;
+  int is_new;
+  uint64_t seen_serial, updated_serial;
+  double settle_left;
+  float cx, cy, hx, hy;
+} MBVeilSlot;
+
 typedef struct {
   CAMetalLayer *layer;
   double w, h, scale;
@@ -118,6 +131,9 @@ typedef struct {
   MBDirty ad_settle_dirty;
   int last_through_n;
   float last_through_tid[MB_THROUGH];
+  id<MTLTexture> veil_tex[2];
+  int veil_cur;
+  MBVeilSlot veil_slots[MB_VEIL_MAX];
 } MBRenderWin;
 static MBRenderWin render_wins[MB_WINS] = {[0 ... MB_WINS - 1] = {.w = 800, .h = 600, .scale = 2}};
 static MBRenderWin *rw = &render_wins[0];
@@ -289,7 +305,7 @@ static uint64_t atlas_seq;
 // half floats), the copies they work in (level j is 1/2^j of the largest capture yet, the glass and the blur's margin
 // round it, not of the target: a composer's strip, not the window; tmp for a Gaussian's first half), the GPU's time of
 // the last frame done
-static id<MTLRenderPipelineState> ppipe, ppipe_deep, cpipe, adpipe;
+static id<MTLRenderPipelineState> ppipe, ppipe_deep, cpipe, adpipe, veilpipe;
 static id<MTLTexture> lv[4], ltmp;
 static int lv_w, lv_h;
 static double last_gpu = -1;
@@ -700,6 +716,89 @@ MB_CORNER_SL
 "  }\n"
 "  return rgb;\n"
 "}\n"
+"static float mb_srgb_to_lin(float c) {\n"
+"  return c <= 0.04045 ? (c / 12.92) : pow(max((c + 0.055) / 1.055, 0.0), 2.4);\n"
+"}\n"
+"static float mb_wcag_luma(float3 c) {\n"
+"  return 0.2126 * mb_srgb_to_lin(c.r) + 0.7152 * mb_srgb_to_lin(c.g) + 0.0722 * mb_srgb_to_lin(c.b);\n"
+"}\n"
+"// (the trimmed mean of what is behind box c ± h, and the least and most of it, each but the one most apart)\n"
+"static float3 mb_backdrop_wcag_range(texture2d<float> bd, constant G& g, float2 c, float2 h) {\n"
+"  float sum = 0.0;\n"
+"  float mx1 = -1.0, mx2 = -1.0;\n"
+"  float mn1 = 2.0, mn2 = 2.0;\n"
+"  for (int iy = -1; iy <= 1; iy++) {\n"
+"    float py = c.y + float(iy) * (h.y * 0.60);\n"
+"    for (int ix = -2; ix <= 2; ix++) {\n"
+"      float px = c.x + float(ix) * (h.x * 0.38);\n"
+"      float y = mb_wcag_luma(backdrop(bd, g, float2(px, py)));\n"
+"      sum += y;\n"
+"      if (y > mx1) { mx2 = mx1; mx1 = y; } else if (y > mx2) { mx2 = y; }\n"
+"      if (y < mn1) { mn2 = mn1; mn1 = y; } else if (y < mn2) { mn2 = y; }\n"
+"    }\n"
+"  }\n"
+"  return float3((sum - mx1 - mx2 - mn1 - mn2) / 11.0, mn2, mx2);\n"
+"}\n"
+"static float mb_backdrop_wcag_luma_rect(texture2d<float> bd, constant G& g, float2 c, float2 h) {\n"
+"  return mb_backdrop_wcag_range(bd, g, c, h).x;\n"
+"}\n"
+"static float mb_lin_to_srgb(float y) {\n"
+"  y = clamp(y, 0.0, 1.0);\n"
+"  return y <= 0.0031308 ? (12.92 * y) : (1.055 * pow(max(y, 0.0), 1.0 / 2.4) - 0.055);\n"
+"}\n"
+"static float2 mb_bare_half(float v) {\n"
+"  float w = floor(v / 4096.0);\n"
+"  return float2(w, v - w * 4096.0);\n"
+"}\n"
+"static float3 mb_bare_ink_for(float3 rgb, float Lbg) {\n"
+"  float ch = max(max(rgb.r, rgb.g), rgb.b) - min(min(rgb.r, rgb.g), rgb.b);\n"
+"  if (ch > 0.08) return rgb;\n"
+"  float origL = luma(rgb);\n"
+"  float origY = mb_wcag_luma(rgb);\n"
+"  float target = 4.65;\n"
+"  float out_c;\n"
+"  if (Lbg >= 0.1792) {\n"
+"    float pref = origL < 0.5 ? origL : clamp(1.0 - origL, 0.02, 0.45);\n"
+"    float y_pref = origL < 0.5 ? origY : mb_srgb_to_lin(pref);\n"
+"    float y_max = max(0.0, (Lbg + 0.05) / target - 0.05);\n"
+"    if (origL < 0.5 && origY <= y_max) return rgb;\n"
+"    out_c = mb_lin_to_srgb(min(y_pref, y_max));\n"
+"  } else {\n"
+"    float pref = origL >= 0.5 ? origL : clamp(1.06 - origL, 0.55, 0.98);\n"
+"    float y_pref = origL >= 0.5 ? origY : mb_srgb_to_lin(pref);\n"
+"    float y_min = min(1.0, target * (Lbg + 0.05) - 0.05);\n"
+"    if (origL >= 0.5 && origY >= y_min) return rgb;\n"
+"    out_c = mb_lin_to_srgb(max(y_pref, y_min));\n"
+"  }\n"
+"  return float3(out_c);\n"
+"}\n"
+"// (the ink bare words of ink rgb take over r, what is behind them: one ink by the trimmed mean r.x)\n"
+"static float3 mb_bare_ink_pick(float3 rgb, float3 r) {\n"
+"  return mb_bare_ink_for(rgb, r.x);\n"
+"}\n"
+"static float3 mb_bare_adaptive_ink_at(texture2d<float> bd, constant G& g, float3 rgb, float2 ac, float2 h) {\n"
+"  return mb_bare_ink_pick(rgb, mb_backdrop_wcag_range(bd, g, ac, max(h, float2(1.0))));\n"
+"}\n"
+"// (what bare words of ink rgb in box ac ± hh want of their state: how far short of 4.5:1 the worst of what is\n"
+"// behind them leaves them, from none there to all of it at 2:1; which side of grey they are, 1 dark)\n"
+"static float2 mb_bare_want(texture2d<float> bd, constant G& g, float3 rgb, float2 ac, float2 hh) {\n"
+"  float3 r = mb_backdrop_wcag_range(bd, g, ac, hh);\n"
+"  float3 ink = mb_bare_ink_pick(rgb, r);\n"
+"  float yi = mb_wcag_luma(ink);\n"
+"  float cr = yi < r.x ? (r.y + 0.05) / (yi + 0.05) : (yi + 0.05) / (r.z + 0.05);\n"
+"  return float2(1.0 - smoothstep(2.0, 4.5, cr), luma(ink) < 0.5 ? 1.0 : 0.0);\n"
+"}\n"
+"// (bare words' ink, their box ac ± h: between their ink on the light side of grey and on the dark side as their state\n"
+"// says (st.g, eased over time: fveil), or picked now where they have none)\n"
+"static float3 mb_bare_ink_held(texture2d<float> bd, constant G& g, float3 rgb, float2 ac, float2 h, float4 st) {\n"
+"  if (st.a < 0.5) return mb_bare_adaptive_ink_at(bd, g, rgb, ac, h);\n"
+"  float bg = mb_backdrop_wcag_luma_rect(bd, g, ac, max(h, float2(1.0)));\n"
+"  return mix(mb_bare_ink_for(rgb, min(bg, 0.1791)), mb_bare_ink_for(rgb, max(bg, 0.1792)), st.g);\n"
+"}\n"
+"// (the state of bare words whose slot the host put in p.z, as -(slot + 1); none: a = 0)\n"
+"static float4 mb_bare_state(texture2d<float> veil_tex, float pz) {\n"
+"  return pz < 0.0 ? veil_tex.read(uint2(uint(-pz + 0.5) - 1u, 0u)) : float4(0.0);\n"
+"}\n"
 "// how much of the pixel at p its rounded clip keeps (r: the corners' radii, top left, then clockwise; s: how smooth\n"
 "// each is), its edge covered as a box's own (0.5 - d * scale), so what it cuts meets the ground of the box that cuts it\n"
 "static float clip_cover(float2 p, float4 c, float4 r, float4 s, float scale) {\n"
@@ -783,7 +882,7 @@ MB_CORNER_SL
 "fragment float4 fmain(VOut in [[stage_in]], const device Inst* inst [[buffer(0)]],\n"
 "    constant U& u [[buffer(1)]], constant G& g [[buffer(2)]], texture2d_array<float> atlas [[texture(0)]],\n"
 "    texture2d<float> img [[texture(1)]], texture2d<float> bd [[texture(2)]], texture2d_array<float> catlas [[texture(3)]],\n"
-"    texture2d<float> ad_tex [[texture(4)]]) {\n"
+"    texture2d<float> ad_tex [[texture(4)]], texture2d<float> veil_tex [[texture(5)]]) {\n"
 "  Inst I = inst[in.iid];\n"
 "  float2 at_p = in.pos.xy / u.scale + u.origin;\n"
 "  float2 p = at_p, cp = at_p;\n"
@@ -842,7 +941,9 @@ MB_CORNER_SL
 "    if (kind == 1) return (float4(col.rgb, 1.0) * (t.a * col.a)) * cover;\n"
 "    if (kind == 7) {\n"
 "      // inked by how light what is under its glass is, looked at round the glass's middle and locally\n"
-"      float3 ink = mb_adaptive_ink_at(bd, ad_tex, g, col.rgb, I.pad.yz, I.pad.w * 0.5, I.rect);\n"
+"      // (bare, slot 23 below 0: one ink for the whole text, from its own box, held over time as its state says)\n"
+"      float3 ink = I.pad.w < 0.0 ? mb_bare_ink_held(bd, g, col.rgb, I.pad.yz, mb_bare_half(-I.pad.w), mb_bare_state(veil_tex, I.p.z))\n"
+"                                 : mb_adaptive_ink_at(bd, ad_tex, g, col.rgb, I.pad.yz, I.pad.w * 0.5, I.rect);\n"
 "      return (float4(ink, 1.0) * (t.a * col.a)) * cover;\n"
 "    }\n"
 "    return (t * col.a) * cover;\n"
@@ -1768,6 +1869,7 @@ MB_CORNER_SL
 "      d = length(lp - a - ab * h) - I.p.x;\n"
 "    }\n"
 "    if (I.pad.w > 0.0) col.rgb = mb_adaptive_ink_at(bd, ad_tex, g, col.rgb, I.pad.yz, I.pad.w * 0.5, I.rect);\n"
+"    else if (I.pad.w < 0.0) col.rgb = mb_bare_adaptive_ink_at(bd, g, col.rgb, I.rect.xy + I.rect.zw * 0.5, float2(max(-I.pad.w * 0.5, 1.0)));\n"
 "    return (float4(col.rgb, 1.0) * col.a * clamp(0.5 - d * u.scale, 0.0, 1.0)) * cover;\n"
 "  }\n"
 "  if (kind == 11) {\n"
@@ -1786,6 +1888,8 @@ MB_CORNER_SL
 "      a = mb_path_cover(w, I.c2.z);\n"
 "    }\n"
 "    if (I.pad.w > 0.0) col.rgb = mb_adaptive_ink_at(bd, ad_tex, g, col.rgb, I.pad.yz, I.pad.w * 0.5, I.rect);\n"
+"    // (bare: inked by what is behind the shape's own middle, its offset in p.zw, one ink for all of it)\n"
+"    else if (I.pad.w < 0.0) col.rgb = mb_bare_adaptive_ink_at(bd, g, col.rgb, I.rect.xy + I.rect.zw * 0.5 + I.p.zw, float2(max(-I.pad.w * 0.5, 1.0)));\n"
 "    return (float4(col.rgb, 1.0) * col.a * a) * cover;\n"
 "  }\n"
 "  float2 hs = I.rect.zw * 0.5;\n"
@@ -2167,6 +2271,20 @@ MB_CORNER_SL
 "    if (abs(nextT - target) < 0.003) nextT = target;\n"
 "  }\n"
 "  return float4(mb_pack16(nextT), latch, clamp(bgL, 0.0, 1.0));\n"
+"}\n"
+"// The state of bare adaptive words over time (veil_run_updates): each slot's texel tracks which side of grey its\n"
+"// words sit on (g: 1 dark), eased towards what is behind them now (mb_bare_want) over u.param.w seconds (a = 1: kept).\n"
+"struct VeilU { float4 box; float4 ink; float4 param; };\n"
+"fragment float4 fveil(float4 pos [[position]], texture2d<float> bd [[texture(0)]],\n"
+"    texture2d<float> prev_veil [[texture(1)]], constant VeilU& u [[buffer(0)]], constant G& g [[buffer(1)]]) {\n"
+"  float2 want = mb_bare_want(bd, g, u.ink.rgb, u.box.xy, max(u.box.zw, float2(1.0)));\n"
+"  float4 prev = prev_veil.read(uint2(uint(u.param.z + 0.5), 0));\n"
+"  float k = (u.param.x > 0.5 || prev.a < 0.5) ? 1.0 : (u.param.y <= 0.0 ? 0.0 : 1.0 - exp(-u.param.y / u.param.w));\n"
+"  float2 now = mix(prev.rg, want, k);\n"
+"  // (kept in 8 bits: a step under half of one is lost, so within three of where it goes it is there)\n"
+"  if (abs(now.x - want.x) < 0.013) now.x = want.x;\n"
+"  if (abs(now.y - want.y) < 0.013) now.y = want.y;\n"
+"  return float4(now, 0.0, 1.0);\n"
 "}\n";
 
 // What draws by `frag` only instances of one kind (`kind`; -1 any).
@@ -2268,6 +2386,12 @@ static void prepare_gpu(void) {
   ad.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA8Unorm;
   adpipe = [dev newRenderPipelineStateWithDescriptor:ad error:&err];
   if (!adpipe) NSLog(@"adaptive pipeline: %@", err);
+  MTLRenderPipelineDescriptor *vd = [MTLRenderPipelineDescriptor new];
+  vd.vertexFunction = [lib newFunctionWithName:@"vpost"];
+  vd.fragmentFunction = [lib newFunctionWithName:@"fveil"];
+  vd.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA8Unorm;
+  veilpipe = [dev newRenderPipelineStateWithDescriptor:vd error:&err];
+  if (!veilpipe) NSLog(@"veil pipeline: %@", err);
   atlas = atlas_texture(0, MB_ATLAS_SIDE, 1);
   catlas = atlas_texture(1, MB_ATLAS_COLOR_SIDE, 1);
   MTLTextureDescriptor *sd = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
@@ -2656,7 +2780,8 @@ typedef struct {
 
 // The capture the run [start, end) of glass makes, of a target tw × th pixels; 0 when none of it shows.
 // Frosted glass of the same capture further on (glass.mbt shares_capture) is under it too.
-static int grab_of(Grab *m, const float *f, int32_t start, int32_t end, int32_t count, int tw, int th) {
+static int grab_of_with_donors(Grab *m, const float *f, int32_t start, int32_t end, int32_t count, int tw, int th,
+                               const int *donor_of) {
   memset(m, 0, sizeof *m);
   const float *a = f + start * MB_INST;
   // For frosted glass (kind 5), negative slot 7 is contained; for liquid glass (kind 6), negative slot 7 encodes clear-lens zoom.
@@ -2740,12 +2865,42 @@ static int grab_of(Grab *m, const float *f, int32_t start, int32_t end, int32_t 
       }
     }
   }
+  // (what bare adaptive words after it sample, behind their whole box (glass_damage.h mb_bare_text_box): in the capture
+  // too, not clamped to its edge; but those a donor's capture serves, compute_donor_plan)
+  float cap_x0 = x0, cap_y0 = y0, cap_x1 = x1, cap_y1 = y1;
+  for (int32_t i = end; i < count; ) {
+    const float *b = f + i * MB_INST;
+    int bk = (int)(b[5] + 0.5f);
+    if (bk == 8) {
+      int32_t child_n = (int32_t)(b[12] + 0.5f);
+      if (child_n < 0) child_n = 0;
+      if (i + 1 + child_n > count) child_n = count - i - 1;
+      i += 1 + child_n;
+      continue;
+    }
+    if ((bk == 5 || bk == 6) && b[20] < 0.0f && b[20] != a[20]) break;
+    if ((bk == 2 || bk == 7 || bk == 10 || bk == 11) && b[23] < 0.0f && (!donor_of || donor_of[i] >= 0)) {
+      float cx, cy, hx, hy;
+      if (bk == 2 || bk == 7) {
+        mb_bare_text_boxf(b, &cx, &cy, &hx, &hy);
+      } else if (bk == 10) {
+        cx = b[0] + b[2] * 0.5f; cy = b[1] + b[3] * 0.5f;
+        hx = hy = fmaxf(-b[23] * 0.5f, 1.0f);
+      } else {
+        cx = b[0] + b[2] * 0.5f + b[6]; cy = b[1] + b[3] * 0.5f + b[7];
+        hx = hy = fmaxf(-b[23] * 0.5f, 1.0f);
+      }
+      cap_x0 = fminf(cap_x0, cx - hx); cap_y0 = fminf(cap_y0, cy - hy);
+      cap_x1 = fmaxf(cap_x1, cx + hx); cap_y1 = fmaxf(cap_y1, cy + hy);
+    }
+    i++;
+  }
   m->g.misc[0] = (float)n;
   m->g.misc[1] = in_through(at_through_tid, at_through_n, a[20]) ? 1.0f : 0.0f;
   m->g.gb[0] = x0 - 2; m->g.gb[1] = y0 - 2; m->g.gb[2] = x1 + 2; m->g.gb[3] = y1 + 2;
   float sc = (float)at_scale;
-  int px0 = (int)floorf((x0 - margin) * sc), py0 = (int)floorf((y0 - margin) * sc);
-  int px1 = (int)ceilf((x1 + margin) * sc), py1 = (int)ceilf((y1 + margin) * sc);
+  int px0 = (int)floorf((cap_x0 - margin) * sc), py0 = (int)floorf((cap_y0 - margin) * sc);
+  int px1 = (int)ceilf((cap_x1 + margin) * sc), py1 = (int)ceilf((cap_y1 + margin) * sc);
   if (px0 < 0) px0 = 0;
   if (py0 < 0) py0 = 0;
   if (px1 > tw) px1 = tw;
@@ -2995,6 +3150,7 @@ static void ad_forget(MBRenderWin *w) {
   os_unfair_lock_lock(&present_mu);
   w->ad_settle_dirty = (MBDirty){0};
   os_unfair_lock_unlock(&present_mu);
+  memset(w->veil_slots, 0, sizeof w->veil_slots);
 }
 
 static void ensure_ad_tex(MBRenderWin *w) {
@@ -3243,6 +3399,152 @@ static double ad_next_dt(MBRenderWin *w) {
   return dt;
 }
 
+static void ensure_veil_tex(MBRenderWin *w) {
+  if (!w || w->veil_tex[0]) return;
+  for (int i = 0; i < 2; i++) {
+    MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
+                                                                                  width:MB_VEIL_MAX
+                                                                                 height:1
+                                                                              mipmapped:NO];
+    td.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+    td.storageMode = MTLStorageModeShared;
+    w->veil_tex[i] = [dev newTextureWithDescriptor:td];
+    // (no state till a slot's pass: a = 0)
+    uint8_t zero[MB_VEIL_MAX * 4] = {0};
+    [w->veil_tex[i] replaceRegion:MTLRegionMake2D(0, 0, MB_VEIL_MAX, 1) mipmapLevel:0 withBytes:zero
+                      bytesPerRow:MB_VEIL_MAX * 4];
+  }
+  w->veil_cur = 0;
+}
+
+// (each bare word's whose (slot 6, above 0) given its slot in its place, -(slot + 1), a slot new taking
+// its state at once in its first pass; what is in it of a window's frame at another moment the same)
+static void veil_assign(MBRenderWin *w, float *f, int32_t count, uint64_t serial) {
+  if (!w || !veilpipe) return;
+  int any = 0;
+  for (int32_t i = 0; i < count; i++) {
+    float *a = f + (size_t)i * MB_INST;
+    int kind = (int)(a[5] + 0.5f);
+    if ((kind != 2 && kind != 7) || a[23] >= 0.0f || a[6] == 0.0f) continue;
+    if (a[6] < 0.0f) {
+      int sl = (int)(-a[6] + 0.5f) - 1;
+      if (sl >= 0 && sl < MB_VEIL_MAX) w->veil_slots[sl].seen_serial = serial;
+      continue;
+    }
+    any = 1;
+    float who = a[6];
+    int sl = -1;
+    for (int k = 0; k < MB_VEIL_MAX; k++)
+      if (w->veil_slots[k].who == who) { sl = k; break; }
+    if (sl < 0) {
+      uint64_t oldest = UINT64_MAX;
+      for (int k = 0; k < MB_VEIL_MAX; k++) {
+        if (w->veil_slots[k].who == 0.0f) { sl = k; break; }
+        if (w->veil_slots[k].seen_serial != serial && w->veil_slots[k].seen_serial < oldest) {
+          oldest = w->veil_slots[k].seen_serial;
+          sl = k;
+        }
+      }
+      if (sl < 0) continue;
+      memset(&w->veil_slots[sl], 0, sizeof w->veil_slots[sl]);
+      w->veil_slots[sl].who = who;
+      w->veil_slots[sl].is_new = 1;
+    }
+    w->veil_slots[sl].seen_serial = serial;
+    a[6] = -(float)(sl + 1);
+  }
+  if (any) ensure_veil_tex(w);
+}
+
+// (how many bare words after the glass run [.., end) of capture `tid` (till the next glass) want their state eased now)
+static int veil_wanted(MBRenderWin *w, const float *f, int32_t end, int32_t count, float tid, uint64_t serial,
+                       const int *donor_of) {
+  if (!w || !w->veil_tex[0] || !veilpipe) return 0;
+  int n = 0, past = 0;
+  for (int32_t i = end; i < count; i++) {
+    const float *b = f + (size_t)i * MB_INST;
+    int bk = (int)(b[5] + 0.5f);
+    if ((bk == 5 || bk == 6) && b[20] < 0.0f && b[20] != tid) {
+      // (past the next glass: only the words this capture serves as their donor, compute_donor_plan)
+      if (!donor_of) break;
+      past = 1;
+      continue;
+    }
+    if (bk != 7 || b[23] >= 0.0f || b[6] >= 0.0f) continue;
+    // (words a donor serves eased through its capture, as they are inked: not through the glass they follow, whose
+    // capture leaves them out, grab_of_with_donors)
+    int served = donor_of ? donor_of[i] : 0;
+    if (past ? served != (int)tid : served < 0) continue;
+    int sl = (int)(-b[6] + 0.5f) - 1;
+    if (sl >= 0 && sl < MB_VEIL_MAX && w->veil_slots[sl].updated_serial != serial) n++;
+  }
+  return n;
+}
+
+// The state of the bare words that come after the glass run [.., end) of capture `tid`, seen through it
+// (gtex, as gu places it), eased by dt, each once a frame, in a pass of its own (no render pass open on cb); their frames
+// asked for while what is behind them moved lately (backdrop_changed) or they are new.
+static void veil_run_updates(id<MTLCommandBuffer> cb, MBRenderWin *w, const float *f, int32_t end, int32_t count,
+                             float tid, int backdrop_changed, double dt, uint64_t serial, const int *donor_of) {
+  if (!veil_wanted(w, f, end, count, tid, serial, donor_of) || !gtex) return;
+  int cur = w->veil_cur, nxt = 1 - cur, past = 0;
+  id<MTLBlitCommandEncoder> bl = [cb blitCommandEncoder];
+  [bl copyFromTexture:w->veil_tex[cur] sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0)
+           sourceSize:MTLSizeMake(MB_VEIL_MAX, 1, 1) toTexture:w->veil_tex[nxt] destinationSlice:0 destinationLevel:0
+    destinationOrigin:MTLOriginMake(0, 0, 0)];
+  [bl endEncoding];
+  MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
+  rp.colorAttachments[0].texture = w->veil_tex[nxt];
+  rp.colorAttachments[0].loadAction = MTLLoadActionLoad;
+  rp.colorAttachments[0].storeAction = MTLStoreActionStore;
+  id<MTLRenderCommandEncoder> e = [cb renderCommandEncoderWithDescriptor:rp];
+  [e setRenderPipelineState:veilpipe];
+  [e setViewport:(MTLViewport){0, 0, (double)MB_VEIL_MAX, 1.0, 0, 1}];
+  [e setFragmentTexture:gtex atIndex:0];
+  [e setFragmentTexture:w->veil_tex[cur] atIndex:1];
+  [e setFragmentBytes:&gu length:sizeof gu atIndex:1];
+  for (int32_t i = end; i < count; i++) {
+    const float *b = f + (size_t)i * MB_INST;
+    int bk = (int)(b[5] + 0.5f);
+    if ((bk == 5 || bk == 6) && b[20] < 0.0f && b[20] != tid) {
+      // (past the next glass: only the words this capture serves as their donor, compute_donor_plan)
+      if (!donor_of) break;
+      past = 1;
+      continue;
+    }
+    if (bk != 7 || b[23] >= 0.0f || b[6] >= 0.0f) continue;
+    // (words a donor serves eased through its capture, as they are inked: not through the glass they follow, whose
+    // capture leaves them out, grab_of_with_donors)
+    int served = donor_of ? donor_of[i] : 0;
+    if (past ? served != (int)tid : served < 0) continue;
+    int sl = (int)(-b[6] + 0.5f) - 1;
+    if (sl < 0 || sl >= MB_VEIL_MAX) continue;
+    MBVeilSlot *v = &w->veil_slots[sl];
+    if (v->updated_serial == serial) continue;
+    float cx, cy, hx, hy;
+    mb_bare_text_boxf(b, &cx, &cy, &hx, &hy);
+    struct { float box[4]; float ink[4]; float param[4]; } u = {
+      {cx, cy, hx, hy}, {b[8], b[9], b[10], 1.0f}, {v->is_new ? 1.0f : 0.0f, (float)dt, (float)sl, (float)MB_VEIL_TAU}};
+    [e setScissorRect:(MTLScissorRect){(NSUInteger)sl, 0, 1, 1}];
+    [e setFragmentBytes:&u length:sizeof u atIndex:0];
+    [e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+    if (v->is_new) v->settle_left = 0.0;
+    else if (backdrop_changed) v->settle_left = MB_VEIL_SETTLE_SEC;
+    else v->settle_left = v->settle_left > dt ? v->settle_left - dt : 0.0;
+    v->is_new = 0;
+    v->updated_serial = serial;
+    v->cx = cx; v->cy = cy; v->hx = hx; v->hy = hy;
+  }
+  [e endEncoding];
+  w->veil_cur = nxt;
+}
+
+// (a pass's encoder given the bare words' state, its fragment texture 5: the clear stand-in where there is none)
+static void bind_veil(id<MTLRenderCommandEncoder> enc) {
+  id<MTLTexture> vt = (at_win && at_win->veil_tex[at_win->veil_cur]) ? at_win->veil_tex[at_win->veil_cur] : stand_tex;
+  [enc setFragmentTexture:vt atIndex:5];
+}
+
 static void ad_finalize_frame(MBRenderWin *w, int whole_frame, uint64_t serial) {
   if (!w) return;
   int settling = 0, has_ad = 0;
@@ -3259,6 +3561,21 @@ static void ad_finalize_frame(MBRenderWin *w, int whole_frame, uint64_t serial) 
     if (s->settle_left > 0.0) {
       settling = 1;
       dirty_add(&sd, s->cx - s->hx - 4.0, s->cy - s->hy - 4.0, s->hx * 2.0 + 8.0, s->hy * 2.0 + 8.0);
+    }
+  }
+  for (int k = 0; k < MB_VEIL_MAX; k++) {
+    MBVeilSlot *v = &w->veil_slots[k];
+    if (v->who == 0.0f) continue;
+    if (whole_frame && v->seen_serial != serial) {
+      memset(v, 0, sizeof *v);
+      continue;
+    }
+    // (bare words alone keep the window's frames asked for as glass does: mb_render_adaptive_settling_of)
+    has_ad = 1;
+    // (bare adaptive words easing: their own box)
+    if (v->settle_left > 0.0) {
+      settling = 1;
+      dirty_add(&sd, v->cx - v->hx - 2.0, v->cy - v->hy - 2.0, v->hx * 2.0 + 4.0, v->hy * 2.0 + 4.0);
     }
   }
   sd.glass_closure = settling;
@@ -3294,6 +3611,8 @@ static void glass_free(void) {
   for (int i = 0; i < MB_WINS; i++) {
     render_wins[i].ad_tex[0] = nil;
     render_wins[i].ad_tex[1] = nil;
+    render_wins[i].veil_tex[0] = nil;
+    render_wins[i].veil_tex[1] = nil;
     ad_forget(&render_wins[i]);
   }
   glass_forget();
@@ -3507,8 +3826,284 @@ static int slot_same(const Grab *m, const double key[7]) {
   return -1;
 }
 
-// The blur just made (blur) kept in the slot least lately shown by swapping texture handles with the level
-// (zero GPU blit). Not yet said to be of anything (valid).
+// Donors (pure progressive frosted glass, a scroll edge's): bare adaptive words drawn after a liquid capsule whose own
+// capture they would otherwise widen to their whole box (grab_of_with_donors) take what is behind them from the capture
+// of a donor drawn before that capsule, wholly unoccluded since, whose visible box holds both their rect and the box
+// they sample (compute_donor_plan, once a frame: donor_of[i] the donor's capture id, 0 none); its slot kept pinned while
+// they draw (donor_slot_mask) so captures after it do not take it.
+#define MB_MAX_DONORS 16
+
+typedef struct {
+  int32_t idx;
+  int tid;
+  float vx0, vy0, vx1, vy1;
+} MBDonorCand;
+
+typedef struct {
+  int tid;
+  int slot_idx;
+  __unsafe_unretained id<MTLTexture> tex;
+  float map[4];
+  float uvc[4];
+} MBDonorLive;
+
+static int *donor_of_buf;
+static size_t donor_of_cap;
+static int donor_elig_tids[MB_MAX_DONORS];
+static int donor_elig_n;
+static int donor_delegated_count;
+static int donor_plan_ready;
+static int donor_plan_ok;
+static int donor_force_off;
+static int donor_occ_scans;
+static uint32_t donor_slot_mask;
+
+static const int *active_donor_of(void) {
+  return (donor_plan_ok && donor_delegated_count > 0) ? donor_of_buf : NULL;
+}
+
+static int is_donor_elig_tid(int tid) {
+  for (int i = 0; i < donor_elig_n; i++) {
+    if (donor_elig_tids[i] == tid) return 1;
+  }
+  return 0;
+}
+
+static int compute_donor_plan(const float *f, int32_t count, float vp_w, float vp_h, float sc) {
+  donor_plan_ok = 0;
+  donor_elig_n = 0;
+  donor_delegated_count = 0;
+  donor_occ_scans = 0;
+  if (count <= 0 || !f) return 0;
+  if ((size_t)count > donor_of_cap) {
+    int *nb = (int *)realloc(donor_of_buf, (size_t)count * sizeof(int));
+    if (!nb) return 0;
+    donor_of_buf = nb;
+    donor_of_cap = (size_t)count;
+  }
+  if (!donor_of_buf) return 0;
+  memset(donor_of_buf, 0, (size_t)count * sizeof(int));
+  if (donor_force_off) return 0;
+  // Cap at 256 distinct negative tids; >256 safely falls back to no delegation (unlike Web's unbounded Map).
+  int neg_tids[256];
+  int neg_cnts[256];
+  int neg_n = 0;
+  int neg_overflow = 0;
+  for (int32_t k = 0; k < count; ) {
+    const float *pk = f + (size_t)k * MB_INST;
+    int kk = (int)(pk[5] + 0.5f);
+    if (kk == 8) {
+      int32_t cn = (int32_t)(pk[12] + 0.5f);
+      if (cn < 0) cn = 0;
+      if (k + 1 + cn > count) cn = count - k - 1;
+      k += 1 + cn;
+      continue;
+    }
+    int t = (int)pk[20];
+    if (t < 0) {
+      int found = 0;
+      for (int u = 0; u < neg_n; u++) {
+        if (neg_tids[u] == t) {
+          neg_cnts[u]++;
+          found = 1;
+          break;
+        }
+      }
+      if (!found) {
+        if (neg_n < 256) {
+          neg_tids[neg_n] = t;
+          neg_cnts[neg_n] = 1;
+          neg_n++;
+        } else {
+          neg_overflow = 1;
+          break;
+        }
+      }
+    }
+    k++;
+  }
+  if (neg_overflow) return 0;
+  MBDonorCand elig[MB_MAX_DONORS];
+  int n_elig = 0;
+  // Cache exact occlusion results per (donor idx, glass start, occ_sr): bare adaptive text glyphs share one box.
+  struct {
+    int32_t d_idx;
+    int32_t glass_start;
+    float occ_sr[4];
+    int occluded;
+  } occ_cache[16];
+  int occ_cache_n = 0, occ_cache_next = 0;
+  int32_t cur_glass_start = -1;
+  int cur_glass_kind = 0, cur_glass_tid = 0;
+  float cur_glass_margin = 0.0f;
+  float pad = 1.0f / (sc > 0.0f ? sc : 1.0f);
+  for (int32_t i = 0; i < count; ) {
+    const float *p = f + (size_t)i * MB_INST;
+    int kind = (int)(p[5] + 0.5f);
+    if (kind == 8) {
+      int32_t child_n = (int32_t)(p[12] + 0.5f);
+      if (child_n < 0) child_n = 0;
+      if (i + 1 + child_n > count) child_n = count - i - 1;
+      i += 1 + child_n;
+      continue;
+    }
+    int tid = (int)p[20];
+    if (tid < 0 && kind == 5 && p[22] < -0.5f && n_elig < MB_MAX_DONORS &&
+        p[11] <= 0.001f && p[15] >= 0.999f && fabsf(p[6] - 1.0f) <= 0.001f &&
+        p[12] == 0.0f && p[13] == 0.0f && p[14] == 0.0f && p[32] == 0.0f &&
+        p[24] == 0.0f && p[25] == 0.0f && p[26] == 0.0f && p[27] == 0.0f &&
+        p[44] == 0.0f && p[45] == 0.0f && p[46] == 0.0f && p[47] == 0.0f &&
+        p[4] == 0.0f && p[36] == 0.0f && p[37] == 0.0f && p[38] == 0.0f && p[39] == 0.0f) {
+      float vx0 = fmaxf(p[0], p[16]), vy0 = fmaxf(p[1], p[17]);
+      float vx1 = fminf(p[0] + p[2], p[18]), vy1 = fminf(p[1] + p[3], p[19]);
+      if (vx1 > vx0 && vy1 > vy0) {
+        int occ = 0;
+        for (int u = 0; u < neg_n; u++) {
+          if (neg_tids[u] == tid) { occ = neg_cnts[u]; break; }
+        }
+        if (occ == 1) {
+          elig[n_elig].idx = i;
+          elig[n_elig].tid = tid;
+          elig[n_elig].vx0 = vx0;
+          elig[n_elig].vy0 = vy0;
+          elig[n_elig].vx1 = vx1;
+          elig[n_elig].vy1 = vy1;
+          donor_elig_tids[n_elig] = tid;
+          n_elig++;
+        }
+      }
+    }
+    if ((kind == 5 || kind == 6) && tid < 0) {
+      float g_margin = 0.0f;
+      if (kind == 6) {
+        float raw_blur = p[7] < 0.0f ? 0.0f : fabsf(p[7]);
+        int is_clear_liq = (p[7] >= -0.001f && p[7] <= 0.1f && p[11] < 0.12f);
+        float blur = (is_clear_liq && p[11] > 0.01f && raw_blur < 0.1f) ? 1.2f : raw_blur;
+        float clear_rs = (fabsf(p[7]) < 0.01f && p[11] > 0.005f && p[11] < 0.31f) ? 2.20f : 1.0f;
+        g_margin = 3.0f * blur + p[21] * clear_rs * (1.0f + fabsf(p[22])) + fmaxf(p[23], 0.0f) + 2.0f;
+      }
+      if (tid != cur_glass_tid) {
+        cur_glass_start = i;
+        cur_glass_kind = kind;
+        cur_glass_tid = tid;
+        cur_glass_margin = g_margin;
+      } else if (kind == 6 && g_margin > cur_glass_margin) {
+        cur_glass_margin = g_margin;
+      }
+    } else if ((kind == 2 || kind == 7 || kind == 10 || kind == 11) && p[23] < 0.0f && p[32] == 0.0f &&
+               cur_glass_kind == 6 && n_elig > 0) {
+      float dr[4] = {fmaxf(p[0], 0.0f), fmaxf(p[1], 0.0f),
+                     fminf(p[0] + p[2], vp_w), fminf(p[1] + p[3], vp_h)};
+      if (dr[2] > dr[0] && dr[3] > dr[1]) {
+        float cx, cy, hx, hy;
+        if (kind == 2 || kind == 7) {
+          mb_bare_text_boxf(p, &cx, &cy, &hx, &hy);
+        } else if (kind == 10) {
+          cx = p[0] + p[2] * 0.5f; cy = p[1] + p[3] * 0.5f;
+          hx = hy = fmaxf(-p[23] * 0.5f, 1.0f);
+        } else {
+          cx = p[0] + p[2] * 0.5f + p[6]; cy = p[1] + p[3] * 0.5f + p[7];
+          hx = hy = fmaxf(-p[23] * 0.5f, 1.0f);
+        }
+        float sr[4] = {fmaxf(cx - 0.76f * hx - pad, 0.0f), fmaxf(cy - 0.60f * hy - pad, 0.0f),
+                       fminf(cx + 0.76f * hx + pad, vp_w), fminf(cy + 0.60f * hy + pad, vp_h)};
+        if (sr[2] > sr[0] && sr[3] > sr[1]) {
+          float req[4] = {fminf(dr[0], sr[0]), fminf(dr[1], sr[1]),
+                          fmaxf(dr[2], sr[2]), fmaxf(dr[3], sr[3])};
+          float occ_sr[4] = {sr[0] - cur_glass_margin, sr[1] - cur_glass_margin,
+                             sr[2] + cur_glass_margin, sr[3] + cur_glass_margin};
+          for (int di = n_elig - 1; di >= 0; di--) {
+            const MBDonorCand *d = &elig[di];
+            if (d->idx >= cur_glass_start) continue;
+            if (d->vx0 <= req[0] && d->vy0 <= req[1] && d->vx1 >= req[2] && d->vy1 >= req[3]) {
+              int occluded = 0;
+              int occ_hit = 0;
+              for (int ci = 0; ci < occ_cache_n; ci++) {
+                if (occ_cache[ci].d_idx == d->idx && occ_cache[ci].glass_start == cur_glass_start &&
+                    occ_cache[ci].occ_sr[0] == occ_sr[0] && occ_cache[ci].occ_sr[1] == occ_sr[1] &&
+                    occ_cache[ci].occ_sr[2] == occ_sr[2] && occ_cache[ci].occ_sr[3] == occ_sr[3]) {
+                  occluded = occ_cache[ci].occluded;
+                  occ_hit = 1;
+                  break;
+                }
+              }
+              if (!occ_hit) {
+                donor_occ_scans++;
+                int32_t run_j = d->idx + 1;
+                float prev_tid_j = 0.0f;
+                int has_prev_tid = 0;
+                for (int32_t j = d->idx + 1; j < cur_glass_start; ) {
+                  const float *bj = f + (size_t)j * MB_INST;
+                  int kj = (int)(bj[5] + 0.5f);
+                  if (kj == 12) { has_prev_tid = 0; j++; continue; }
+                  if (kj == 8) {
+                    int32_t cn = (int32_t)(bj[12] + 0.5f);
+                    if (cn < 0) cn = 0;
+                    if (j + 1 + cn > count) cn = count - j - 1;
+                    if (bj[32] != 0.0f) { occluded = 1; break; }
+                    float lm = fmaxf(bj[7], 0.0f) * 3.0f + fmaxf(bj[14], 0.0f) + 4.0f;
+                    float lx0 = bj[0], ly0 = bj[1], lx1 = bj[0] + bj[2], ly1 = bj[1] + bj[3];
+                    for (int32_t ci = j + 1; ci < j + 1 + cn; ci++) {
+                      const float *cb = f + (size_t)ci * MB_INST;
+                      int ck = (int)(cb[5] + 0.5f);
+                      if (ck == 12 || cb[2] <= 0.0f || cb[3] <= 0.0f) continue;
+                      if (cb[0] < lx0) lx0 = cb[0];
+                      if (cb[1] < ly0) ly0 = cb[1];
+                      if (cb[0] + cb[2] > lx1) lx1 = cb[0] + cb[2];
+                      if (cb[1] + cb[3] > ly1) ly1 = cb[1] + cb[3];
+                    }
+                    if (lx1 + lm > occ_sr[0] && lx0 - lm < occ_sr[2] && ly1 + lm > occ_sr[1] && ly0 - lm < occ_sr[3]) {
+                      occluded = 1;
+                      break;
+                    }
+                    has_prev_tid = 0;
+                    j += 1 + cn;
+                    continue;
+                  }
+                  if (kj == 9) {
+                    if (reaches(f, j, j, occ_sr)) { occluded = 1; break; }
+                    has_prev_tid = 0;
+                    j++;
+                    continue;
+                  }
+                  float tid_j = bj[20];
+                  if (tid_j < 0.0f) {
+                    if (!has_prev_tid || tid_j != prev_tid_j) {
+                      run_j = j;
+                      prev_tid_j = tid_j;
+                      has_prev_tid = 1;
+                    }
+                  } else {
+                    run_j = j;
+                    has_prev_tid = 0;
+                  }
+                  if (reaches(f, j, run_j, occ_sr)) { occluded = 1; break; }
+                  j++;
+                }
+                occ_cache[occ_cache_next].d_idx = d->idx;
+                occ_cache[occ_cache_next].glass_start = cur_glass_start;
+                memcpy(occ_cache[occ_cache_next].occ_sr, occ_sr, sizeof occ_sr);
+                occ_cache[occ_cache_next].occluded = occluded;
+                occ_cache_next = (occ_cache_next + 1) & 15;
+                if (occ_cache_n < 16) occ_cache_n++;
+              }
+              if (!occluded) {
+                donor_of_buf[i] = d->tid;
+                donor_delegated_count++;
+              }
+              break;
+            }
+          }
+        }
+      }
+    }
+    i++;
+  }
+  donor_elig_n = n_elig;
+  donor_plan_ok = 1;
+  return donor_delegated_count;
+}
+
 // Slots' textures let go of, the least lately shown first (invalid ones before them), until all of them together are
 // under MB_GLASS_CACHE_MAX_BYTES: never `keep_idx`, nor (unless `allow_frame_slots`) one shown in the frame being drawn.
 static void slots_evict_budget(int keep_idx, unsigned frame_clock, int allow_frame_slots) {
@@ -3516,6 +4111,7 @@ static void slots_evict_budget(int keep_idx, unsigned frame_clock, int allow_fra
     int victim = -1;
     for (int j = 0; j < MB_GLASS_SLOTS; j++) {
       if (j == keep_idx || !slot_bt[j]) continue;
+      if (donor_slot_mask & (1u << j)) continue;
       if (!allow_frame_slots && slots[j].used > frame_clock) continue;
       if (victim < 0 || (!slots[j].valid && slots[victim].valid) ||
           (slots[j].valid == slots[victim].valid && slots[j].used < slots[victim].used)) {
@@ -3551,9 +4147,11 @@ static int slot_fill(id<MTLCommandBuffer> cb, const Grab *m, unsigned frame_cloc
   size_t b_area = (size_t)bw * (size_t)bh;
   int full_size = (bw >= Lw && bh >= Lh);
   int use_swap = full_size || (L_area <= 2 * b_area && glass_tex_bytes(L) <= MB_GLASS_CACHE_MAX_BYTES);
-  int t0 = -1, t1 = -1, t2 = -1, t3 = -1, t4 = -1, fallback = 0;
+  int t0 = -1, t1 = -1, t2 = -1, t3 = -1, t4 = -1, fallback = -1;
   for (int j = 0; j < MB_GLASS_SLOTS; j++) {
-    if (slots[j].used < slots[fallback].used) fallback = j;
+    // (a donor's slot, the words it serves still to draw this pass: kept)
+    if (donor_slot_mask & (1u << j)) continue;
+    if (fallback < 0 || slots[j].used < slots[fallback].used) fallback = j;
     if (slots[j].used > frame_clock) continue;
     int has_bt = slot_bt[j] != nil;
     int reuse_tex = 0;
@@ -3698,6 +4296,7 @@ static id<MTLRenderCommandEncoder> begin_pass_ex(id<MTLCommandBuffer> cb, id<MTL
   [enc setFragmentTexture:(gtex ?: stand_tex) atIndex:2];
   id<MTLTexture> adt = (at_win && at_win->ad_tex[at_win->ad_cur]) ? at_win->ad_tex[at_win->ad_cur] : stand_tex;
   [enc setFragmentTexture:adt atIndex:4];
+  bind_veil(enc);
   if (use_sc && sc_on) [enc setScissorRect:sc];
   return enc;
 }
@@ -3802,7 +4401,7 @@ static void size_levels_once(const float *f, int32_t from, int32_t count, int tw
       if (stid != scan_bound) {
         scan_bound = stid;
         Grab gm;
-        if (grab_of(&gm, f, s0, e0, count, tw, th) && grab_in_part(&gm)) {
+        if (grab_of_with_donors(&gm, f, s0, e0, count, tw, th, active_donor_of()) && grab_in_part(&gm)) {
           if (gm.w > max_w) max_w = gm.w;
           if (gm.h > max_h) max_h = gm.h;
         }
@@ -3838,6 +4437,16 @@ static void encode(id<MTLCommandBuffer> cb, id<MTLTexture> target, id<MTLRenderP
   ad_fill_gu(at_win);
   encode_missing = 0;
   const float *f = (const float *)buf.contents;
+  // (the frame's donors, worked out once a frame: draw_parts', else now)
+  if (!donor_plan_ready) {
+    compute_donor_plan(f, count, (float)(at_w > 0.0 ? at_w : (double)target.width / (at_scale > 0.0 ? at_scale : 1.0)),
+                       (float)(at_h > 0.0 ? at_h : (double)target.height / (at_scale > 0.0 ? at_scale : 1.0)),
+                       (float)at_scale);
+  }
+  const int *donor_of = active_donor_of();
+  MBDonorLive donors[MB_MAX_DONORS];
+  int n_donors = 0;
+  donor_slot_mask = 0;
   seg_base = count;
   while (seg_base > 0 && (int)(f[(seg_base - 1) * MB_INST + 5] + 0.5f) == 12) seg_base--;
   const MTLScissorRect *orig_part = part;
@@ -3889,7 +4498,7 @@ static void encode(id<MTLCommandBuffer> cb, id<MTLTexture> target, id<MTLRenderP
             pre_bound = stid;
             if (skind == 5 || skind == 6) {
               Grab gm;
-              if (grab_of(&gm, f, s0, e0, count, tw, th) && grab_in_part(&gm) &&
+              if (grab_of_with_donors(&gm, f, s0, e0, count, tw, th, donor_of) && grab_in_part(&gm) &&
                   under_take(f, s0, count, seg_base, &gm)) {
                 int sl = slot_same(&gm, key);
                 if (sl >= 0 && slot_bt[sl]) {
@@ -4197,12 +4806,15 @@ static void encode(id<MTLCommandBuffer> cb, id<MTLTexture> target, id<MTLRenderP
     int own = tid >= 0 && has_own_pipe(kind);
     id<MTLRenderPipelineState> rect_pipe = (p == rpipe_off) ? rpipe_rect_off : rpipe_rect;
     int simple = (tid == 0 && kind == 0 && rect_pipe) ? is_simple_rect(f, start) : 0;
+    // (bare adaptive words a donor serves (donor_of below 0) a run of their own, drawn over its capture)
+    int run_donor = (donor_of && tid >= 0) ? donor_of[start] : 0;
     int32_t end = start + 1;
     while (end < count && (int)f[end * MB_INST + 20] == tid) {
       int k = (int)(f[end * MB_INST + 5] + 0.5f);
       if (k == 8 || k == 14 || k == 15) break;
       if ((k == 9) != hole || (own ? k != kind : tid >= 0 && has_own_pipe(k))) break;
       if (tid == 0 && kind == 0 && rect_pipe && is_simple_rect(f, end) != simple) break;
+      if (tid >= 0 && (donor_of ? donor_of[end] : 0) != run_donor) break;
       end++;
     }
     if (tid < 0) {
@@ -4229,7 +4841,7 @@ static void encode(id<MTLCommandBuffer> cb, id<MTLTexture> target, id<MTLRenderP
           }
         }
         if (slot < 0) {
-          shows = grab_of(&m, f, start, end, count, tw, th);
+          shows = grab_of_with_donors(&m, f, start, end, count, tw, th, donor_of);
           // (a capture outside the part drawn: neither copied nor drawn, the blur kept as it was. One that meets it is
           // in it whole: the app's part takes in all a capture it reaches copies, @damage)
           shows = shows && grab_in_part(&m);
@@ -4244,9 +4856,12 @@ static void encode(id<MTLCommandBuffer> cb, id<MTLTexture> target, id<MTLRenderP
           kept_ok = 1;
           slot_show(&m, slot);
           ad_n_upd = ad_collect_and_match(at_win, f, start, end, count, &m, 0, eff_ad_dt, ad_serial, ad_pend);
-          if (ad_n_upd > 0) {
+          // (the bare words after it whose state is not yet eased this frame: in a pass of their own too)
+          int veil_n = eff_ad_dt >= 0.0 ? veil_wanted(at_win, f, end, count, (float)tid, ad_serial, donor_of) : 0;
+          if (ad_n_upd > 0 || veil_n > 0) {
             [enc endEncoding];
-            ad_run_updates(cb, at_win, ad_pend, ad_n_upd, eff_ad_dt);
+            if (ad_n_upd > 0) ad_run_updates(cb, at_win, ad_pend, ad_n_upd, eff_ad_dt);
+            if (veil_n > 0) veil_run_updates(cb, at_win, f, end, count, (float)tid, 0, eff_ad_dt, ad_serial, donor_of);
             ad_fill_gu(at_win);
             enc = begin_pass(cb, cur_target, p, buf, 0, r, g, b, alpha);
           } else {
@@ -4256,6 +4871,7 @@ static void encode(id<MTLCommandBuffer> cb, id<MTLTexture> target, id<MTLRenderP
             [enc setFragmentTexture:gtex atIndex:2];
             id<MTLTexture> adt = (at_win && at_win->ad_tex[at_win->ad_cur]) ? at_win->ad_tex[at_win->ad_cur] : stand_tex;
             [enc setFragmentTexture:adt atIndex:4];
+            bind_veil(enc);
           }
         } else if (shows) {
           [enc endEncoding];
@@ -4268,10 +4884,23 @@ static void encode(id<MTLCommandBuffer> cb, id<MTLTexture> target, id<MTLRenderP
           slot_show(&m, slot);
           ad_n_upd = ad_collect_and_match(at_win, f, start, end, count, &m, 1, eff_ad_dt, ad_serial, ad_pend);
           if (ad_n_upd > 0) ad_run_updates(cb, at_win, ad_pend, ad_n_upd, eff_ad_dt);
+          if (eff_ad_dt >= 0.0)
+            veil_run_updates(cb, at_win, f, end, count, (float)tid, 1, eff_ad_dt, ad_serial, donor_of);
           ad_fill_gu(at_win);
           enc = begin_pass(cb, cur_target, p, buf, 0, r, g, b, alpha);
         }
         bound = tid;
+        // (a donor's capture kept for the bare words it serves further on, its slot pinned till the pass is done)
+        if (shows && cur_target == target && slot >= 0 && slot < MB_GLASS_SLOTS && is_donor_elig_tid(tid) &&
+            n_donors < MB_MAX_DONORS) {
+          donor_slot_mask |= (1u << slot);
+          donors[n_donors].tid = tid;
+          donors[n_donors].slot_idx = slot;
+          donors[n_donors].tex = slot_bt[slot];
+          memcpy(donors[n_donors].map, gu.map, sizeof gu.map);
+          memcpy(donors[n_donors].uvc, gu.uvc, sizeof gu.uvc);
+          n_donors++;
+        }
       }
       // merged liquid (merge > 0): the group as one shape, drawn once; unmerged liquid and frosted: each instance
       if (shows) {
@@ -4294,12 +4923,37 @@ static void encode(id<MTLCommandBuffer> cb, id<MTLTexture> target, id<MTLRenderP
       continue;
     }
     if (!hole && tid > 0 && tid <= MB_STREAM_TEX && !t) encode_missing = 1;
+    // (bare words a donor serves: drawn over its capture, the one shown put back after)
+    int swapped_donor = 0;
+    float prev_map_d[4], prev_uvc_d[4];
+    if (run_donor < 0) {
+      for (int di = 0; di < n_donors; di++) {
+        if (donors[di].tid != run_donor || !donors[di].tex) continue;
+        memcpy(prev_map_d, gu.map, sizeof gu.map);
+        memcpy(prev_uvc_d, gu.uvc, sizeof gu.uvc);
+        memcpy(gu.map, donors[di].map, sizeof gu.map);
+        memcpy(gu.uvc, donors[di].uvc, sizeof gu.uvc);
+        [enc setVertexBytes:&gu length:sizeof gu atIndex:2];
+        [enc setFragmentBytes:&gu length:sizeof gu atIndex:2];
+        [enc setFragmentTexture:donors[di].tex atIndex:2];
+        swapped_donor = 1;
+        break;
+      }
+    }
     [enc setFragmentTexture:(t ?: stand_tex) atIndex:1];
     if (hole) [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:6
                       instanceCount:end - start baseInstance:start];
     else draw_banded(enc, kp, f, start, end, count, tw, th);
+    if (swapped_donor) {
+      memcpy(gu.map, prev_map_d, sizeof gu.map);
+      memcpy(gu.uvc, prev_uvc_d, sizeof gu.uvc);
+      [enc setVertexBytes:&gu length:sizeof gu atIndex:2];
+      [enc setFragmentBytes:&gu length:sizeof gu atIndex:2];
+      [enc setFragmentTexture:(gtex ?: stand_tex) atIndex:2];
+    }
     start = end;
   }
+  donor_slot_mask = 0;
   [enc endEncoding];
   // (the slots shown in this frame too, now that it is encoded: the command buffer holds what it draws with)
   if (levels_sized && slots_total_bytes() > MB_GLASS_CACHE_MAX_BYTES) slots_evict_budget(-1, frame_clock, 1);
@@ -4311,9 +4965,17 @@ static void encode(id<MTLCommandBuffer> cb, id<MTLTexture> target, id<MTLRenderP
 static int draw_parts(id<MTLCommandBuffer> cb, id<MTLTexture> target, id<MTLBuffer> buf, int32_t count, double r,
                       double g, double b, int kept, const MBDirty *d, double ad_dt, uint64_t ad_serial) {
   MBDirty expanded = *d;
+  float *fb = (float *)buf.contents;
+  // (the bare words' slots in their place, in the frame's own buffer (shared, read once this is committed), and the
+  // frame's donors, once a frame: the damage closed over them below and every part's pass use the same)
+  if (at_win && ad_dt >= 0.0) veil_assign(at_win, fb, count, ad_serial);
+  compute_donor_plan(fb, count, (float)(at_w > 0.0 ? at_w : (double)target.width / (at_scale > 0.0 ? at_scale : 1.0)),
+                     (float)(at_h > 0.0 ? at_h : (double)target.height / (at_scale > 0.0 ? at_scale : 1.0)),
+                     (float)at_scale);
+  donor_plan_ready = 1;
   if (expanded.glass_closure && expanded.told && !expanded.whole && kept && !pictures_missing &&
-      !mb_glass_damage_expand((const float *)buf.contents, count, expanded.r, &expanded.n,
-                              target.width / at_scale, target.height / at_scale, at_scale)) {
+      !mb_glass_damage_expand(fb, count, expanded.r, &expanded.n, target.width / at_scale, target.height / at_scale,
+                              at_scale, active_donor_of())) {
     expanded.whole = 1;
   }
   MTLScissorRect parts[MB_PARTS];
@@ -4328,6 +4990,7 @@ static int draw_parts(id<MTLCommandBuffer> cb, id<MTLTexture> target, id<MTLBuff
     missing |= encode_missing;
   }
   if (n != 0) pictures_missing = missing;
+  donor_plan_ready = 0;
   return n;
 }
 

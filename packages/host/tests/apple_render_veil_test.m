@@ -1,0 +1,168 @@
+// Metal renderer: bare adaptive words (slot 23 below 0, glass_damage.h mb_bare_text_box) inked over what is behind
+// their whole box and held over time (veil_tex, fveil), read from a donor's capture (the scroll edge before a liquid
+// capsule: compute_donor_plan) rather than widening the capsule's own, and a frame drawn in parts the same as drawn
+// whole:
+//   cc -Wall -Werror -O2 -fobjc-arc -Ipackages/host/compat -Ipackages/host/native \
+//     packages/host/tests/apple_render_veil_test.m \
+//     -framework Foundation -framework QuartzCore -framework Metal -framework CoreGraphics -framework ImageIO -lz \
+//     -o target/apple_render_veil_test && target/apple_render_veil_test
+#include <stdio.h>
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+#import "apple_render.m"
+#pragma clang diagnostic pop
+
+id<MTLTexture> mb_image_texture(int iid) { (void)iid; return nil; }
+id<MTLTexture> mb_stream_texture(int sid) { (void)sid; return nil; }
+int mb_views_take_moved(void) { return 0; }
+int mb_views_frost(int n, const double *frosts) { (void)n, (void)frosts; return 0; }
+int mb_views_count(void) { return 0; }
+void mb_views_draw_under(CGContextRef ctx, double scale) { (void)ctx, (void)scale; }
+void mb_text_set_scale(double scale) { (void)scale; }
+void mb_text_flush_ahead(void) {}
+
+static int failed;
+
+#define CHECK(c)                                                      \
+  do {                                                                \
+    if (!(c)) {                                                       \
+      fprintf(stderr, "%s:%d: failed: %s\n", __FILE__, __LINE__, #c); \
+      failed = 1;                                                     \
+    }                                                                 \
+  } while (0)
+
+static void rect_at(double *d, double x, double y, double w, double h, int kind, double r, double g, double b,
+                    double tid) {
+  memset(d, 0, MB_INST * sizeof(double));
+  d[0] = x;
+  d[1] = y;
+  d[2] = w;
+  d[3] = h;
+  d[5] = kind;
+  d[8] = r;
+  d[9] = g;
+  d[10] = b;
+  d[11] = 1.0;
+  d[18] = 400.0;
+  d[19] = 300.0;
+  d[20] = tid;
+}
+
+// (the canvas's pixel at x, y points, its red, green and blue, as read back BGRA)
+static void pixel_at(double x, double y, int rgb[3]) {
+  int w = 0, h = 0;
+  uint8_t *px = read_texture(canvas, &w, &h);
+  size_t at = ((size_t)(y * 2.0) * (size_t)w + (size_t)(x * 2.0)) * 4;
+  rgb[0] = px ? px[at + 2] : -1;
+  rgb[1] = px ? px[at + 1] : -1;
+  rgb[2] = px ? px[at] : -1;
+  free(px);
+}
+
+int main(void) {
+  @autoreleasepool {
+    if (!MTLCreateSystemDefaultDevice()) {
+      printf("apple_render_veil_test: skipped (no Metal device)\n");
+      return 0;
+    }
+    CAMetalLayer *layer = [CAMetalLayer layer];
+    mb_render_init(layer);
+    mb_render_set_size(400, 300, 2);
+    mb_render_set_fixed_dt(1.0 / 120.0);
+    // a glyph: 16 x 16 texels covered whole at the words' atlas's corner
+    uint8_t cover[16 * 16];
+    memset(cover, 255, sizeof cover);
+    mb_atlas_upload(0, 0, 0, 16, 16, cover);
+    enum { N = 7 };
+    double sc[N * MB_INST];
+    rect_at(sc + 0 * MB_INST, 0, 0, 400, 300, 0, 1.0, 1.0, 1.0, 0);        // white page
+    rect_at(sc + 1 * MB_INST, 0, 0, 400, 90, 0, 0.02, 0.02, 0.03, 0);      // dark band under the bar
+    rect_at(sc + 2 * MB_INST, 0, 0, 400, 80, 5, 0.0, 0.0, 0.0, -1);        // scroll edge: the donor
+    sc[2 * MB_INST + 6] = 1.0;
+    sc[2 * MB_INST + 7] = 4.0;
+    sc[2 * MB_INST + 11] = 0.0;
+    sc[2 * MB_INST + 15] = 1.0;
+    sc[2 * MB_INST + 22] = -1.0;
+    rect_at(sc + 3 * MB_INST, 300, 20, 60, 30, 6, 1.0, 1.0, 1.0, -2);      // a liquid capsule
+    sc[3 * MB_INST + 4] = 15.0;
+    sc[3 * MB_INST + 6] = 1.0;
+    sc[3 * MB_INST + 7] = 2.0;
+    sc[3 * MB_INST + 11] = 0.404;
+    sc[3 * MB_INST + 15] = 1.0;
+    sc[3 * MB_INST + 21] = 4.0;
+    rect_at(sc + 4 * MB_INST, 40, 30, 16, 16, 7, 0.10, 0.10, 0.12, 0);     // bare adaptive words, whose 7
+    sc[4 * MB_INST + 6] = 7.0;
+    sc[4 * MB_INST + 14] = 16.0;
+    sc[4 * MB_INST + 15] = 16.0;
+    sc[4 * MB_INST + 21] = 48.0;
+    sc[4 * MB_INST + 22] = 38.0;
+    sc[4 * MB_INST + 23] = -(8.0 * 4096.0 + 8.0);
+    rect_at(sc + 5 * MB_INST, 20, 150, 20, 20, 0, 0.9, 0.1, 0.1, 0);       // two marks far apart
+    rect_at(sc + 6 * MB_INST, 300, 250, 20, 20, 0, 0.9, 0.1, 0.1, 0);
+
+    glass_forget();
+    mb_host_render_dirty(0, 0, 400, 300);
+    mb_render_present(sc, N, 1.0, 1.0, 1.0);
+    present_drain();
+    CHECK(rw->veil_slots[0].who == 7.0f && rw->veil_tex[0] != nil && veilpipe != nil);
+    // (the donor: the words served by the scroll edge's capture, the capsule's own not widened to them)
+    compute_donor_plan(last_inst, last_count, 400.0f, 300.0f, 2.0f);
+    const int *dof = active_donor_of();
+    CHECK(dof && dof[4] == -1 && donor_delegated_count == 1 && is_donor_elig_tid(-1));
+    {
+      Grab own, widened;
+      at_through_n = 0;
+      CHECK(grab_of_with_donors(&own, last_inst, 3, 4, last_count, 800, 600, dof));
+      CHECK(grab_of_with_donors(&widened, last_inst, 3, 4, last_count, 800, 600, NULL));
+      CHECK(own.w < widened.w && widened.px0 <= 2 * 40);
+    }
+    // (dark words over the dark band: their one ink turned to the light side of grey)
+    int c[3];
+    pixel_at(48, 38, c);
+    CHECK(c[0] > 160 && c[1] > 160 && c[2] > 160);
+    // (the band turned light: the words' side of grey eased back to dark over the next frames, held, not flipped)
+    sc[1 * MB_INST + 8] = sc[1 * MB_INST + 9] = sc[1 * MB_INST + 10] = 0.97;
+    mb_host_render_dirty(0, 0, 400, 100);
+    mb_render_present(sc, N, 1.0, 1.0, 1.0);
+    present_drain();
+    CHECK(mb_render_adaptive_settling());
+    for (int k = 0; k < 120; k++) {
+      mb_host_render_dirty(0, 0, 400, 100);
+      mb_render_present(sc, N, 1.0, 1.0, 1.0);
+      present_drain();
+    }
+    pixel_at(48, 38, c);
+    CHECK(c[0] < 90 && c[1] < 90 && c[2] < 90);
+    printf("apple_render_veil_test: bare_text_veil_and_donor ok\n");
+
+    // two parts far apart drawn as parts: the canvas as when the frame is drawn whole (both live, the words' state the
+    // same: a snapshot redraws the frame kept before the host gave the words their slots, read_of)
+    int cw = 0, ch = 0;
+    sc[5 * MB_INST + 8] = 0.1;
+    sc[5 * MB_INST + 9] = 0.8;
+    sc[6 * MB_INST + 8] = 0.1;
+    sc[6 * MB_INST + 9] = 0.8;
+    mb_host_render_dirty(0, 0, 400, 300);
+    mb_render_present(sc, N, 1.0, 1.0, 1.0);
+    present_drain();
+    uint8_t *whole = read_texture(canvas, &cw, &ch);
+    sc[5 * MB_INST + 8] = sc[6 * MB_INST + 8] = 0.9;
+    sc[5 * MB_INST + 9] = sc[6 * MB_INST + 9] = 0.1;
+    mb_host_render_dirty(0, 0, 400, 300);
+    mb_render_present(sc, N, 1.0, 1.0, 1.0);
+    present_drain();
+    sc[5 * MB_INST + 8] = sc[6 * MB_INST + 8] = 0.1;
+    sc[5 * MB_INST + 9] = sc[6 * MB_INST + 9] = 0.8;
+    mb_host_render_dirty(18, 148, 24, 24);
+    mb_host_render_dirty(298, 248, 24, 24);
+    mb_render_present(sc, N, 1.0, 1.0, 1.0);
+    present_drain();
+    uint8_t *parts = read_texture(canvas, &cw, &ch);
+    CHECK(canvas_ok == 1 && whole && parts && memcmp(whole, parts, (size_t)cw * (size_t)ch * 4) == 0);
+    free(whole);
+    free(parts);
+    printf("apple_render_veil_test: parts_as_whole ok\n");
+  }
+  if (!failed) printf("apple_render_veil_test: OK\n");
+  return failed;
+}
