@@ -1252,3 +1252,147 @@ test "parent effect and watch stay subscribed when child effect is notified duri
   stop_mid()
   debug_assert(live_node_count() == base_nodes && live_link_count() == base_links, "zero leaks: nodes=\{live_node_count()} base=\{base_nodes}, links=\{live_link_count()} base=\{base_links}")
 }
+
+test "thin-generic Watch::read and Computed::get state matrix (nested active_sub, resting/stopped ctx, pending clean/dirty)" {
+  let check = fn(cond : Bool, msg : String) -> Unit {
+    if !cond {
+      panic(msg)
+    }
+  }
+  let base_nodes = live_node_count()
+  let base_links = live_link_count()
+  let saved_hooks = reactive_context_hooks.copy()
+
+  // 1. Without reactive context: nested Watch::read preserves prev_sub == -1 and prev_sub >= 0.
+  reactive_context_hooks.clear()
+  cached_ctx_pair.clear()
+  let s1 = signal(10)
+  let s2 = signal(20)
+  let w1_hits = ref_new(0)
+  let w2_hits = ref_new(0)
+  let w1 = watch(fn() -> Unit { w1_hits.v = w1_hits.v + 1 })
+  let w2 = watch(fn() -> Unit { w2_hits.v = w2_hits.v + 1 })
+  check(active_sub().is_none(), "active_sub starts None")
+  let sum = w1.read(fn() -> Int {
+    let outer_sub = active_sub()
+    check(outer_sub.is_some(), "outer watch active_sub set")
+    let a = s1.get()
+    let b = w2.read(fn() -> Int {
+      let inner_sub = active_sub()
+      check(inner_sub.is_some(), "inner watch active_sub set")
+      s2.get()
+    })
+    let after_inner = active_sub()
+    let same_outer = match (after_inner, outer_sub) {
+      (Some(a), Some(b)) => a.id == b.id && a.gen == b.gen
+      _ => false
+    }
+    check(same_outer, "inner Watch::read must restore outer active_sub (prev_sub >= 0)")
+    a + b
+  })
+  check(sum == 30, "nested Watch::read sum")
+  check(active_sub().is_none(), "outer Watch::read must restore active_sub to None (prev_sub == -1)")
+  s1.set(11)
+  check(w1_hits.v == 1 && w2_hits.v == 0, "w1 tracks s1 only")
+  s2.set(21)
+  check(w1_hits.v == 1 && w2_hits.v == 1, "w2 tracks s2 only")
+
+  // 2. With reactive context: nested active + resting + stopped Watch::read invoke enter/leave accurately.
+  let ctx_val = ref_new(100)
+  let ctx_events : Array[String] = []
+  register_reactive_context(fn() {
+    let cap = ctx_val.v
+    fn() {
+      let prev = ctx_val.v
+      ctx_val.v = cap
+      ctx_events.push("enter:" + cap.to_string())
+      fn() {
+        ctx_events.push("leave:" + cap.to_string())
+        ctx_val.v = prev
+      }
+    }
+  })
+  let own = scope_new()
+  let prev_owner = set_owner(Some(own))
+  ctx_val.v = 1
+  let wc1 = watch(fn() -> Unit { () })
+  ctx_val.v = 2
+  let wc2 = watch(fn() -> Unit { () })
+  let _ = set_owner(prev_owner)
+  ctx_val.v = 999
+  let nested_ctx = wc1.read(fn() -> Int {
+    let outer_seen = ctx_val.v
+    let inner_seen = wc2.read(fn() -> Int { ctx_val.v })
+    let after_inner = ctx_val.v
+    check(outer_seen == 1 && inner_seen == 2 && after_inner == 1, "nested Watch::read ctx isolation")
+    outer_seen * 10 + inner_seen
+  })
+  check(nested_ctx == 12 && ctx_val.v == 999, "outer Watch::read restores caller ctx")
+  check(
+    ctx_events.length() == 4 &&
+      ctx_events[0] == "enter:1" &&
+      ctx_events[1] == "enter:2" &&
+      ctx_events[2] == "leave:2" &&
+      ctx_events[3] == "leave:1",
+    "nested enter/leave ordering",
+  )
+
+  // Resting watch still runs ctx_enter/leave, but executes body untracked.
+  let wake = rest(own)
+  ctx_events.clear()
+  let rest_hits = ref_new(0)
+  let sr = signal(5)
+  let rest_seen = wc1.read(fn() -> Int {
+    check(active_sub().is_none(), "resting Watch::read must run untracked")
+    ctx_val.v * 100 + sr.get()
+  })
+  check(rest_seen == 105 && ctx_val.v == 999, "resting Watch::read runs with captured ctx and restores")
+  check(
+    ctx_events.length() == 2 && ctx_events[0] == "enter:1" && ctx_events[1] == "leave:1",
+    "resting Watch::read enter/leave",
+  )
+  sr.set(6)
+  check(rest_hits.v == 0 && !wc1.is_stale(), "resting Watch::read does not subscribe")
+  wake()
+
+  // Stopped watch runs untracked WITHOUT invoking ctx_enter.
+  wc1.stop()
+  wc2.stop()
+  ctx_events.clear()
+  let dead_val = wc1.read(fn() -> Int {
+    check(active_sub().is_none(), "stopped Watch::read runs untracked")
+    ctx_val.v
+  })
+  check(dead_val == 999 && ctx_events.length() == 0, "stopped Watch::read skips ctx_enter")
+
+  // 3. Computed::get pending-Clean vs pending-Dirty + untracked_dispose unwatch.
+  let src = signal(2)
+  let parity = computed(fn(_p : Option[Int]) -> Int { src.get() % 2 })
+  let runs = ref_new(0)
+  let derived = computed(fn(_p : Option[Int]) -> Int {
+    runs.v = runs.v + 1
+    parity.get() + 10
+  })
+  let w_d = watch(fn() -> Unit { () })
+  let d0 = w_d.read(fn() -> Int { derived.get() })
+  check(d0 == 10 && runs.v == 1, "initial derived")
+  src.set(4) // parity stays 0 -> derived is PENDING then resolves Clean without re-running
+  let d1 = derived.get()
+  check(d1 == 10 && runs.v == 1, "pending-Clean must not recompute derived")
+  src.set(5) // parity changes 0 -> 1 -> derived resolves Dirty and recomputes
+  let d2 = derived.get()
+  check(d2 == 11 && runs.v == 2, "pending-Dirty must recompute derived")
+
+  w_d.stop()
+  w1.stop()
+  w2.stop()
+  derived.dispose()
+  parity.dispose()
+  scope_stop(own)
+  reactive_context_hooks.clear()
+  for h in saved_hooks {
+    reactive_context_hooks.push(h)
+  }
+  cached_ctx_pair.clear()
+  check(live_node_count() == base_nodes && live_link_count() == base_links, "zero leaks after thin-generic matrix")
+}

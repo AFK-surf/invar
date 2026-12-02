@@ -866,7 +866,10 @@ pub fn trigger(f : () -> Unit) -> Unit {
   }
 }
 
-fn update_computed[T](c : Int, state : ComputedState[T]) -> Bool {
+/// Non-generic preamble for `update_computed[T]`: unlinks child effects, checks liveness/generation,
+/// resets deps/flags, bumps cycle/computing, and swaps `active_sub`. Returns `-2` if node died/regenerated,
+/// otherwise returns `prev_sub` (`>= -1`).
+fn computed_begin_update(c : Int) -> Int {
   let c_gen = g.nodes[c].gen
   if (g.nodes[c].flags & flag_has_child_effect) != 0 {
     let mut link_id = g.nodes[c].deps_tail
@@ -882,7 +885,7 @@ fn update_computed[T](c : Int, state : ComputedState[T]) -> Bool {
       link_gen = prev_gen
     }
     if !g.nodes[c].alive || g.nodes[c].gen != c_gen {
-      return false
+      return -2
     }
   }
   g.nodes[c].deps_tail = -1
@@ -891,8 +894,26 @@ fn update_computed[T](c : Int, state : ComputedState[T]) -> Bool {
   let prev_sub = g.active_sub
   g.active_sub = c
   g.cycle += 1
-  let old_value = state.value
   g.computing += 1
+  prev_sub
+}
+
+/// Non-generic epilogue for `update_computed[T]`.
+fn computed_end_update(c : Int, prev_sub : Int) -> Unit {
+  g.computing -= 1
+  g.active_sub = prev_sub
+  g.nodes[c].flags = g.nodes[c].flags & bit_not(flag_recursed_check)
+  purge_deps(c)
+  finish_computed_read(c)
+  computed_afters_due()
+}
+
+fn update_computed[T](c : Int, state : ComputedState[T]) -> Bool {
+  let prev_sub = computed_begin_update(c)
+  if prev_sub == -2 {
+    return false
+  }
+  let old_value = state.value
   let value = match state.ctx_enter {
     Some(enter) => {
       let leave = enter()
@@ -904,13 +925,8 @@ fn update_computed[T](c : Int, state : ComputedState[T]) -> Bool {
     }
     None => (state.getter)(old_value)
   }
-  g.computing -= 1
   state.value = Some(value)
-  g.active_sub = prev_sub
-  g.nodes[c].flags = g.nodes[c].flags & bit_not(flag_recursed_check)
-  purge_deps(c)
-  finish_computed_read(c)
-  computed_afters_due()
+  computed_end_update(c, prev_sub)
   match old_value {
     Some(old) => !(state.same)(old, value)
     None => true
@@ -1138,6 +1154,58 @@ fn has_live_active_sub() -> Bool {
   g.active_sub >= 0 && g.nodes[g.active_sub].alive && (g.nodes[g.active_sub].flags & flag_dispose_after_update) == 0
 }
 
+/// Non-generic `flag_pending` resolution for `Computed::get[T]`.
+/// Returns `true` when the computed node is stale and must recompute.
+fn computed_check_pending(node_id : Int, node_gen : Int, state_node_id : Int) -> Bool {
+  match check_dirty(g.nodes[node_id].deps, node_id) {
+    CheckDirty::Dirty => true
+    CheckDirty::HoldPending =>
+      state_node_id != node_id || !g.nodes[node_id].alive || g.nodes[node_id].gen != node_gen
+    CheckDirty::Clean =>
+      if state_node_id != node_id || !g.nodes[node_id].alive || g.nodes[node_id].gen != node_gen {
+        true
+      } else {
+        g.nodes[node_id].flags = g.nodes[node_id].flags & bit_not(flag_pending)
+        false
+      }
+  }
+}
+
+fn computed_after_update(nid : Int, state_node_id : Int) -> Unit {
+  if state_node_id == nid {
+    let subs = g.nodes[nid].subs
+    if subs >= 0 && g.links[subs].alive {
+      shallow_propagate(subs)
+    }
+  }
+}
+
+fn computed_init_begin(node_id : Int) -> Int {
+  g.nodes[node_id].flags = flag_mutable | flag_recursed_check
+  let prev_sub = g.active_sub
+  g.active_sub = node_id
+  g.computing += 1
+  prev_sub
+}
+
+fn computed_init_end(node_id : Int, prev_sub : Int) -> Unit {
+  g.computing -= 1
+  g.active_sub = prev_sub
+  g.nodes[node_id].flags = g.nodes[node_id].flags & bit_not(flag_recursed_check)
+  finish_computed_read(node_id)
+  computed_afters_due()
+}
+
+fn computed_unwatch_if_unused(node_id : Int) -> Unit {
+  if node_id >= 0 && g.nodes[node_id].subs < 0 {
+    unwatched_node(node_id)
+  }
+}
+
+fn computed_missing_value_halt(made_at : String) -> Unit {
+  halt::saying("a computed read as its first value is worked out: " + made_at, loc="signals.pion")
+}
+
 pub fn Computed::get[T](self : Computed[T]) -> T {
   let state = self.state
   let has_sub = has_live_active_sub()
@@ -1147,9 +1215,11 @@ pub fn Computed::get[T](self : Computed[T]) -> T {
         let r = match state.ctx_enter {
           Some(enter) => {
             let leave = enter()
-            let out = read()
-            leave()
-            out
+            let v = read()
+            if !physical_equal(leave, reactive_context_noop_leave) {
+              leave()
+            }
+            v
           }
           None => read()
         }
@@ -1160,8 +1230,7 @@ pub fn Computed::get[T](self : Computed[T]) -> T {
       }
       None => ()
     }
-  }
-  if has_sub {
+  } else {
     match state.read_dependency {
       Some(dep) => { let _ = dep.get() }
       None => ()
@@ -1174,18 +1243,7 @@ pub fn Computed::get[T](self : Computed[T]) -> T {
   let stale = if (flags & flag_dirty) != 0 {
     true
   } else if (flags & flag_pending) != 0 {
-    match check_dirty(g.nodes[node_id].deps, node_id) {
-      CheckDirty::Dirty => true
-      CheckDirty::HoldPending =>
-        state.node_id != node_id || !g.nodes[node_id].alive || g.nodes[node_id].gen != node_gen
-      CheckDirty::Clean =>
-        if state.node_id != node_id || !g.nodes[node_id].alive || g.nodes[node_id].gen != node_gen {
-          true
-        } else {
-          g.nodes[node_id].flags = g.nodes[node_id].flags & bit_not(flag_pending)
-          false
-        }
-    }
+    computed_check_pending(node_id, node_gen, state.node_id)
   } else {
     false
   }
@@ -1195,56 +1253,62 @@ pub fn Computed::get[T](self : Computed[T]) -> T {
     } else {
       ensure_computed_slot(state)
     }
-    if update_computed(nid, state) && state.node_id == nid {
-      let subs = g.nodes[nid].subs
-      if subs >= 0 && g.links[subs].alive {
-        shallow_propagate(subs)
-      }
+    if update_computed(nid, state) {
+      computed_after_update(nid, state.node_id)
     }
   } else if flags == 0 {
-    g.nodes[node_id].flags = flag_mutable | flag_recursed_check
-    let prev_sub = g.active_sub
-    g.active_sub = node_id
-    g.computing += 1
+    let prev_sub = computed_init_begin(node_id)
     let init_val = match state.ctx_enter {
       Some(enter) => {
         let leave = enter()
         let v = (state.getter)(None)
-        leave()
+        if !physical_equal(leave, reactive_context_noop_leave) {
+          leave()
+        }
         v
       }
       None => (state.getter)(None)
     }
     state.value = Some(init_val)
-    g.computing -= 1
-    g.active_sub = prev_sub
-    g.nodes[node_id].flags = g.nodes[node_id].flags & bit_not(flag_recursed_check)
-    finish_computed_read(node_id)
-    computed_afters_due()
+    computed_init_end(node_id, prev_sub)
   }
   if state.node_id >= 0 {
     track(state.node_id)
   }
   let value = match state.value {
     Some(v) => v
-    None => halt::saying("a computed read as its first value is worked out: " + state.made_at, loc="signals.pion")
+    None => {
+      computed_missing_value_halt(state.made_at)
+      halt::saying("unreachable", loc="signals.pion")
+    }
   }
-  if is_untracked && state.node_id >= 0 && g.nodes[state.node_id].subs < 0 {
-    unwatched_node(state.node_id)
+  if is_untracked {
+    computed_unwatch_if_unused(state.node_id)
   }
   value
+}
+
+fn signal_report_untracked_unallocated() -> Unit {
+  if g.untracked_depth == 0 {
+    match on_untracked_read.v {
+      Some(tell) => tell(ReactiveNode::{ id: -1, gen: 0 })
+      None => ()
+    }
+  }
+}
+
+fn signal_propagate_subs(node_id : Int) -> Unit {
+  let subs = g.nodes[node_id].subs
+  if subs >= 0 {
+    shallow_propagate(subs)
+  }
 }
 
 pub fn Signal::get[T](self : Signal[T]) -> T {
   let state = self.state
   let has_sub = has_live_active_sub()
   if !has_sub && state.node_id < 0 {
-    if g.untracked_depth == 0 {
-      match on_untracked_read.v {
-        Some(tell) => tell(ReactiveNode::{ id: -1, gen: 0 })
-        None => ()
-      }
-    }
+    signal_report_untracked_unallocated()
     return state.current
   }
   let node_id = if has_sub {
@@ -1252,13 +1316,8 @@ pub fn Signal::get[T](self : Signal[T]) -> T {
   } else {
     state.node_id
   }
-  if (g.nodes[node_id].flags & flag_dirty) != 0 {
-    if update_signal(node_id, state) {
-      let subs = g.nodes[node_id].subs
-      if subs >= 0 {
-        shallow_propagate(subs)
-      }
-    }
+  if (g.nodes[node_id].flags & flag_dirty) != 0 && update_signal(node_id, state) {
+    signal_propagate_subs(node_id)
   }
   track(node_id)
   state.current
@@ -1741,24 +1800,25 @@ pub fn Watch::in_context[T](self : Watch, f : () -> T) -> T {
   }
 }
 
-pub fn Watch::read[T](self : Watch, f : () -> T) -> T {
+/// Non-generic entry for `Watch::read[T]`:
+/// - `0`: dead or gone (caller runs `untracked(f)` without context)
+/// - `1`: resting, no context (caller runs `untracked(f)`)
+/// - `2`: resting, has context (caller enters watch context, runs `untracked(f)`, leaves context)
+/// - `>= 4`: active watch read started; `has_ctx = (code & 1) != 0`, `prev_sub = ((code - 4) >> 1) - 1`.
+fn watch_read_enter(self : Watch) -> Int {
   if !watch_alive(self) {
-    return untracked(f)
+    return 0
   }
   let own = g.watches[self.watch_id]
   if own.gone {
-    return untracked(f)
+    return 0
+  }
+  let has_ctx = match own.ctx_enter {
+    Some(_) => 1
+    None => 0
   }
   if own.resting {
-    return match own.ctx_enter {
-      Some(enter) => {
-        let leave = enter()
-        let out = untracked(f)
-        leave()
-        out
-      }
-      None => untracked(f)
-    }
+    return 1 + has_ctx
   }
   let e = self.node_id
   if g.watch_read_depth == 0 {
@@ -1772,35 +1832,45 @@ pub fn Watch::read[T](self : Watch, f : () -> T) -> T {
   let prev_sub = g.active_sub
   g.active_sub = e
   g.cycle += 1
-  let v = match own.ctx_enter {
-    Some(enter) => {
-      let leave = enter()
-      let out = f()
-      leave()
-      out
-    }
-    None => f()
+  4 + ((prev_sub + 1) << 1) + has_ctx
+}
+
+fn watch_ctx_enter(self : Watch) -> () -> Unit {
+  match g.watches[self.watch_id].ctx_enter {
+    Some(enter) => enter()
+    None => reactive_context_noop_leave
   }
+}
+
+fn watch_ctx_leave(leave : () -> Unit) -> Unit {
+  if !physical_equal(leave, reactive_context_noop_leave) {
+    leave()
+  }
+}
+
+fn watch_read_finish(self : Watch, prev_sub : Int) -> Unit {
+  let e = self.node_id
+  let own = g.watches[self.watch_id]
   g.active_sub = prev_sub
   g.watch_read_depth -= 1
   if !g.nodes[e].alive || g.nodes[e].gen != self.node_gen {
-    return v
+    return
   }
   if (g.nodes[e].flags & flag_dispose_after_update) != 0 || own.gone {
     g.nodes[e].flags = g.nodes[e].flags & bit_not(flag_recursed_check)
     effect_scope_oper(e)
-    return v
+    return
   }
   g.nodes[e].flags = g.nodes[e].flags & bit_not(flag_recursed_check)
   purge_deps(e)
   if !watch_alive(self) || own.gone {
-    return v
+    return
   }
   if (g.nodes[e].flags & (flag_dirty | flag_pending)) != 0 {
     let dirty = (g.nodes[e].flags & flag_dirty) != 0 ||
       (g.nodes[e].deps >= 0 && check_dirty(g.nodes[e].deps, e) is CheckDirty::Dirty)
     if !watch_alive(self) || own.gone {
-      return v
+      return
     }
     g.nodes[e].flags = flag_watching
     if dirty {
@@ -1810,6 +1880,28 @@ pub fn Watch::read[T](self : Watch, f : () -> T) -> T {
       watch_told(own)
     }
   }
+}
+
+pub fn Watch::read[T](self : Watch, f : () -> T) -> T {
+  let code = watch_read_enter(self)
+  if code == 0 || code == 1 {
+    return untracked(f)
+  }
+  if code == 2 {
+    let leave = watch_ctx_enter(self)
+    let v = untracked(f)
+    watch_ctx_leave(leave)
+    return v
+  }
+  let v = if (code & 1) != 0 {
+    let leave = watch_ctx_enter(self)
+    let out = f()
+    watch_ctx_leave(leave)
+    out
+  } else {
+    f()
+  }
+  watch_read_finish(self, ((code - 4) >> 1) - 1)
   v
 }
 
