@@ -803,6 +803,59 @@ static void named_face_fastpath(void) {
   printf("named_face_fastpath: %d cases matched reference on the primary-font path\n", cases);
 }
 
+// Faces 1 to 31 (hostapi faces_most = 32, five style bits): a style naming face 17 or 31 is set in that face, not in
+// face 1 or 15 (the old four-bit mask); a try face (7 and up) changed leaves the words' generation as it was, its own
+// glyphs keyed apart (face_gen); ligatures turned off for one face (mb_host_face_set_ligatures) shape as style & 8 does
+// there and nowhere else, and clearing the face turns them on again.
+static void face_slots(void) {
+  CHECK(face_id(31 << 8) == 0, "unregistered face 31 not the system's (%d)", face_id(31 << 8));
+  // (Georgia and Helvetica Neue come with every macOS)
+  int ok17 = face_family(17, @"Georgia"), ok1 = face_family(1, @"Helvetica Neue");
+  CHECK(ok17, "face 17 not taken (faces 16 to 31 refused)");
+  CHECK(ok1, "face 1 not taken");
+  if (!ok17 || !ok1) return;
+  CHECK(face_id(17 << 8) == 17, "face 17 named but %d used", face_id(17 << 8));
+  CHECK(face_id((17 << 8) | 4) == 17, "face 17 with serif style but %d used", face_id((17 << 8) | 4));
+  CHECK(face_id(1 << 8) == 1, "face 1 named but %d used", face_id(1 << 8));
+  CTFontRef f17 = font_for(15.0, 400, 17 << 8);
+  CTFontRef f1 = font_for(15.0, 400, 1 << 8);
+  NSString *n17 = (__bridge_transfer NSString *)CTFontCopyFamilyName(f17);
+  NSString *n1 = (__bridge_transfer NSString *)CTFontCopyFamilyName(f1);
+  CHECK([n17 isEqualToString:@"Georgia"], "face 17 set in %s", n17.UTF8String);
+  CHECK([n1 isEqualToString:@"Helvetica Neue"], "face 1 set in %s", n1.UTF8String);
+
+  int gen = generation, fg = face_gen[17];
+  mb_host_face_set_ligatures(17, 0);
+  CHECK(generation == gen, "a try face's ligatures changed the words' generation (%d -> %d)", gen, generation);
+  CHECK(face_gen[17] == fg + 1, "face 17's generation %d, want %d", face_gen[17], fg + 1);
+  CHECK(style_no_ligatures(17 << 8), "face 17 still shaped with ligatures");
+  CHECK(!style_no_ligatures(1 << 8), "face 1 shaped without ligatures");
+  mb_host_face_set_ligatures(17, 0);
+  CHECK(face_gen[17] == fg + 1, "ligatures set off twice bumped face 17 again");
+
+  // with ligatures off for the face, shape_line's clusters are those of the same words with style & 8
+  NSString *s = @"office fifty flaws";
+  unichar buf[64];
+  NSUInteger n = s.length;
+  [s getCharacters:buf range:NSMakeRange(0, n)];
+  double off[4 * 64], nolig[4 * 64];
+  int32_t k_off = shape_line((moonbit_string_t)buf, (int32_t)n, 15.0, 400, 17 << 8, off, 64);
+  int32_t k_8 = shape_line((moonbit_string_t)buf, (int32_t)n, 15.0, 400, (17 << 8) | 8, nolig, 64);
+  CHECK(k_off == k_8, "face without ligatures: %d clusters, style & 8: %d", k_off, k_8);
+  for (int32_t c = 0; c < k_off && c < k_8; c++) {
+    CHECK(fabs(off[c * 4 + 2] - nolig[c * 4 + 2]) < 1e-6, "adv %d: %.6f != %.6f", c, off[c * 4 + 2],
+          nolig[c * 4 + 2]);
+  }
+
+  mb_host_face_clear(17);
+  CHECK(!style_no_ligatures(17 << 8), "face 17 cleared but still without ligatures");
+  CHECK(face_id(17 << 8) == 0, "face 17 cleared but still used");
+  CHECK(generation == gen, "clearing a try face changed the words' generation");
+  mb_host_face_clear(1);
+  CHECK(generation != gen, "clearing face 1 kept the words' generation");
+  printf("face_slots: ok\n");
+}
+
 static void stalled(int sig) {
   (void)sig;
   static const char msg[] = "apple_text_test: stalled (deadlock?)\n";
@@ -823,6 +876,7 @@ int main(void) {
     shape_parity_fonts();
     unit_fastpath();
     named_face_fastpath();
+    face_slots();
     fractions();
     ascii_nominal();
   }

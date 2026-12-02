@@ -238,7 +238,7 @@ extern int32_t mb_host_face_add(int32_t face, moonbit_string_t path, int32_t wei
 extern int32_t mb_host_face_add_bytes(int32_t face, moonbit_bytes_t data, int32_t weight);
 extern int32_t mb_host_face_add_family(int32_t face, moonbit_string_t family);
 extern moonbit_string_t mb_host_local_font_families(void);
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__APPLE__)
 extern void mb_host_face_set_ligatures(int32_t face, int32_t on);
 extern moonbit_string_t mb_host_local_font_info(void);
 #endif
@@ -562,7 +562,7 @@ void *pion_host_local_font_families(void) {
 }
 
 void pion_host_face_set_ligatures(int32_t face, int32_t on) {
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__APPLE__)
   mb_host_face_set_ligatures(face, on);
 #else
   (void)face;
@@ -571,7 +571,7 @@ void pion_host_face_set_ligatures(int32_t face, int32_t on) {
 }
 
 void *pion_host_local_font_info(void) {
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__APPLE__)
   return mb_str_to_pion(mb_host_local_font_info());
 #else
   char *empty = (char *)malloc(1);

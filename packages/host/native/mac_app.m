@@ -45,12 +45,14 @@ static int go_back(void);
 
 @interface MBView : NSView <NSTextInputClient>
 @property(nonatomic) BOOL imeActive;
+@property(nonatomic) int keyCatching;
 @property(nonatomic) NSRect caretRect;
 @property(nonatomic, copy) NSString *mirror;  // the field's text, for the input method
 @property(nonatomic) NSRange sel;
 @property(nonatomic) NSUInteger markedLen;
 @property(nonatomic, copy) NSString *markedText;
 @property(nonatomic) NSRange markedSel;  // selection relative to markedText
+@property(nonatomic) BOOL imeHandled;
 @property(nonatomic, strong) CADisplayLink *link;
 @property(nonatomic) CFTimeInterval linkAskedAt;  // when the link was asked for a frame and has not ticked since
 @property(nonatomic) BOOL wantFrame;
@@ -752,7 +754,7 @@ static void pump(void) {
   // to fire and the link wakes after it, a step a frame or two late by as much as they fall, so a resident cycle's
   // steps unevenly apart); the ticks before it draw nothing (ios_app.m's the same)
   if (!self.wantFrame && wake_for >= 0) {
-    if (mb_now_ms() < wake_for - 0.5) {
+    if (mb_now_ms() < wake_for) {
       self.lastTick = -1.0;
       return;
     }
@@ -1008,8 +1010,10 @@ static NSCursor *cursor_of(int kind) {
                                               NSEventModifierFlagOption | NSEventModifierFlagCommand);
   NSString *c = e.charactersIgnoringModifiers.lowercaseString;
   NSEventModifierFlags cmd = NSEventModifierFlagCommand;
-  BOOL system = (m == cmd && ([c isEqualToString:@"q"] || [c isEqualToString:@"w"] || [c isEqualToString:@"h"] ||
-                              [c isEqualToString:@"m"])) ||
+  // Only a remote-screen key catcher (mode >= 2) keeps ⌘W; a terminal catcher (mode 1) still lets ⌘W close its panel/window.
+  BOOL catchClose = self.keyCatching >= 2 && self.imeActive && self.markedLen == 0;
+  BOOL system = (m == cmd && ([c isEqualToString:@"q"] || (!catchClose && [c isEqualToString:@"w"]) ||
+                              [c isEqualToString:@"h"] || [c isEqualToString:@"m"])) ||
                 (m == (cmd | NSEventModifierFlagOption) && [c isEqualToString:@"h"]) ||
                 (m == (cmd | NSEventModifierFlagControl) && [c isEqualToString:@"f"]);
   if (system && NSApp.mainMenu) return NO;
@@ -1032,10 +1036,47 @@ static NSCursor *cursor_of(int kind) {
 }
 - (void)cut:(id)sender { mb_cb.key(14, 8); }
 - (void)copy:(id)sender { mb_cb.key(13, 8); }
-- (void)paste:(id)sender { paste_now(8); }
+- (void)paste:(id)sender {
+  if (self.keyCatching && self.imeActive && self.markedLen == 0) {
+    mb_cb.key(1000 + 'v', 8);
+    return;
+  }
+  paste_now(8);
+}
 - (void)selectAll:(id)sender { mb_cb.key(12, 8); }
 - (void)undo:(id)sender { mb_cb.key(1000 + 'z', 8); }
 - (void)redo:(id)sender { mb_cb.key(1000 + 'z', 9); }
+
+// Physical top-row digit keys (kVK_ANSI_1..0) map to ASCII digits when Control is held without Shift,
+// so Control+1..9 still match on layouts whose unshifted digit row gives non-ASCII text or punctuation.
+static int mac_digit_key_code(unsigned short keyCode) {
+  switch (keyCode) {
+    case 18: return 1000 + '1';
+    case 19: return 1000 + '2';
+    case 20: return 1000 + '3';
+    case 21: return 1000 + '4';
+    case 23: return 1000 + '5';
+    case 22: return 1000 + '6';
+    case 26: return 1000 + '7';
+    case 28: return 1000 + '8';
+    case 25: return 1000 + '9';
+    case 29: return 1000 + '0';
+    default: return 0;
+  }
+}
+
+static int mac_char_key_code(NSEvent *e, NSEventModifierFlags m) {
+  if ((m & NSEventModifierFlagControl) && !(m & NSEventModifierFlagShift)) {
+    int digit = mac_digit_key_code(e.keyCode);
+    if (digit) return digit;
+  }
+  NSString *c = e.charactersIgnoringModifiers.lowercaseString;
+  if (c.length == 1) {
+    unichar ch = [c characterAtIndex:0];
+    if (ch >= 32 && ch != 0x7F && ch < 0xF700) return 1000 + ch;
+  }
+  return 0;
+}
 
 - (void)keyDown:(NSEvent *)e {
   clear_stale_sleep_if_active(self.window);
@@ -1043,7 +1084,7 @@ static NSCursor *cursor_of(int kind) {
     IN_EVENT_WINDOW(mb_host_outside(MB_OUTSIDE_SPACE, 0, 1));
   }
   // a key catcher's focus (apple_device.h): its keys (a composition under way keeps them)
-  if (key_catching && self.imeActive && self.markedLen == 0 && catch_key_down(e)) return;
+  if (self.keyCatching && self.imeActive && self.markedLen == 0 && catch_key_down(e)) return;
   NSEventModifierFlags m = e.modifierFlags;
   int mods = ((m & NSEventModifierFlagShift) ? 1 : 0) | ((m & NSEventModifierFlagControl) ? 2 : 0) |
              ((m & NSEventModifierFlagOption) ? 4 : 0) | ((m & NSEventModifierFlagCommand) ? 8 : 0);
@@ -1086,7 +1127,19 @@ static NSCursor *cursor_of(int kind) {
       mb_cb.key(arrow, mods);
       return;
     }
+    NSUInteger wasMarked = self.markedLen;
+    self.imeHandled = NO;
     [self interpretKeyEvents:@[ e ]];
+    // Send Control keys not handled by the text system (such as ⌃1..⌃9) to the app when no composition is active.
+    // Cocoa Control editing bindings (⌃A, ⌃E, ⌃K, and user key bindings) already ran in doCommandBySelector:.
+    if (!self.imeHandled && wasMarked == 0 && self.markedLen == 0 && (m & NSEventModifierFlagControl)) {
+      if (arrow) {
+        mb_cb.key(arrow, mods);
+      } else if (!editing && e.keyCode != 36 && e.keyCode != 76) {
+        int code = mac_char_key_code(e, m);
+        if (code) mb_cb.key(code, mods);
+      }
+    }
     return;
   }
   // without a field to type in: keys that scroll the list under the pointer
@@ -1105,9 +1158,8 @@ static NSCursor *cursor_of(int kind) {
     case 76: mb_cb.key(7, mods); break;    // Return, Enter
     default: {
       // a character with no field to take it (Space, a letter): the app's, as 1000 + it
-      NSString *c = e.charactersIgnoringModifiers.lowercaseString;
-      if (c.length == 1 && [c characterAtIndex:0] >= 32 && [c characterAtIndex:0] < 0xF700)
-        mb_cb.key(1000 + [c characterAtIndex:0], mods);
+      int code = mac_char_key_code(e, m);
+      if (code) mb_cb.key(code, mods);
     }
   }
 }
@@ -1152,7 +1204,10 @@ static int shift_down(void) {
     mods = 1;
   }
   if (code == 7 && shift_down()) mods |= 1;
-  if (code) mb_cb.key(code, mods);
+  if (code) {
+    self.imeHandled = YES;
+    mb_cb.key(code, mods);
+  }
 }
 
 // ---- NSTextInputClient ----
@@ -1172,6 +1227,7 @@ static int shift_down(void) {
 - (void)insertText:(id)string replacementRange:(NSRange)r {
   (void)r;
   NSString *s = [string isKindOfClass:[NSAttributedString class]] ? [string string] : (string ?: @"");
+  self.imeHandled = YES;
   [self clearMarkedState];
   NSString *m = self.mirror ?: @"";
   NSUInteger start = MIN(self.sel.location, m.length);
@@ -1184,6 +1240,7 @@ static int shift_down(void) {
 - (void)setMarkedText:(id)string selectedRange:(NSRange)sel replacementRange:(NSRange)r {
   (void)r;
   NSString *s = [string isKindOfClass:[NSAttributedString class]] ? [string string] : (string ?: @"");
+  self.imeHandled = YES;
   if (s.length == 0) {
     [self clearMarkedState];
     send_text(1, @"", 0, 0);
@@ -1204,6 +1261,7 @@ static int shift_down(void) {
   }
 }
 - (void)unmarkText {
+  self.imeHandled = YES;
   if (self.markedLen > 0 && self.markedText.length > 0) {
     NSString *t = self.markedText;
     [self clearMarkedState];
@@ -1457,9 +1515,10 @@ static BOOL frame_buttons_centred(id self, SEL s) {
 @interface MBWindow : NSWindow
 @end
 @implementation MBWindow
-- (void)sendEvent:(NSEvent *)event {
+- (BOOL)canBecomeKeyWindow { return self.styleMask == NSWindowStyleMaskBorderless || [super canBecomeKeyWindow]; }
+- (void)sendEvent:(NSEvent *)e {
   // Release even if focus moved from the canvas to another responder while held.
-  if (event.type == NSEventTypeKeyUp && event.keyCode == 49) {
+  if (e.type == NSEventTypeKeyUp && e.keyCode == 49) {
     MBWinSlot *slot = slot_of_window(self);
     if (slot) {
       int back = win_active;
@@ -1468,9 +1527,60 @@ static BOOL frame_buttons_centred(id self, SEL s) {
       win_use(back);
     }
   }
-  [super sendEvent:event];
+  NSEventType t = e.type;
+  if (t == NSEventTypeMouseMoved || t == NSEventTypeMouseEntered || t == NSEventTypeMouseExited ||
+      t == NSEventTypeCursorUpdate) {
+    int wid = win_of(self);
+    MBView *v = wid >= 0 ? win_slots[@(wid)].view : nil;
+    if (v) {
+      int back = win_active;
+      win_use(wid);
+      if (t == NSEventTypeMouseExited) {
+        if (e.trackingArea && e.trackingArea.owner == v) mb_views_clear_hover(e);
+        win_use(back);
+        [super sendEvent:e];
+        return;
+      }
+      NSPoint q = [v convertPoint:e.locationInWindow fromView:nil];
+      NSView *frame = self.contentView.superview;
+      NSView *hit = frame ? [frame hitTest:e.locationInWindow] : v;
+      BOOL on_canvas_or_page = (hit == v || mb_views_owns_view(hit));
+      int through = mb_views_pass_through(q.x, q.y);
+      int in_page = mb_views_point_in_page(q.x, q.y);
+      if (t == NSEventTypeMouseMoved) {
+        if (!on_canvas_or_page) {
+          mb_views_clear_hover(e);
+        } else {
+          mb_views_sync_hover(q.x, q.y, e);
+          if (in_page && !through && NSPointInRect(q, v.bounds) && hit == v) {
+            win_use(back);
+            [v mouseMoved:e];
+            return;
+          }
+        }
+      } else {
+        NSTrackingArea *ta = e.trackingArea;
+        if (ta && mb_views_page_tracking(ta)) {
+          if (!on_canvas_or_page) {
+            mb_views_clear_hover(e);
+            win_use(back);
+            return;
+          }
+          if (!through) {
+            mb_views_sync_hover(q.x, q.y, e);
+            win_use(back);
+            return;
+          }
+          if (t == NSEventTypeMouseEntered) {
+            mb_views_sync_hover(q.x, q.y, e);
+          }
+        }
+      }
+      win_use(back);
+    }
+  }
+  [super sendEvent:e];
 }
-- (BOOL)canBecomeKeyWindow { return self.styleMask == NSWindowStyleMaskBorderless || [super canBecomeKeyWindow]; }
 // A scripted run's window keeps the size it was given (MBUI_WIN) on a screen shorter than it (a virtual machine's):
 // AppKit would shrink it to the screen, and the run's page would not be the one its test replays (a 390×844 phone's).
 - (NSRect)constrainFrameRect:(NSRect)r toScreen:(NSScreen *)s {
@@ -1550,6 +1660,9 @@ void mb_host_window_center(void) {
 void mb_host_window_hide(void) {
   NSWindow *w = win_slots[@0].win ?: the_view.window;
   window_hidden = 1;
+  // (its pages' sound and hover let go of now: a window hidden before it shows, or already covered, says no change of
+  // occlusion)
+  mb_views_set_window_visible(0, 0);
   if (w) {
     [w orderOut:nil];
     tell_state();
@@ -1978,6 +2091,7 @@ static int win_open(NSString *what) {
     [slot.observers addObject:[[NSNotificationCenter defaultCenter] addObserverForName:name object:w queue:nil
                                                                             usingBlock:^(NSNotification *n) {
                                                                               NSWindow *ww = weak_win;
+                                                                              if (ww) mb_views_set_window_visible(wid, ww.isVisible && !ww.isMiniaturized ? 1 : 0);
                                                                               if ([n.name isEqualToString:NSWindowDidChangeOcclusionStateNotification] &&
                                                                                   (ww.occlusionState & NSWindowOcclusionStateVisible) != 0)
                                                                                 clear_stale_sleep_if_active(ww);
@@ -2222,6 +2336,7 @@ static void bring_back(void) {
   if (!w) return;
   if (w.isMiniaturized) [w deminiaturize:nil];
   [w makeKeyAndOrderFront:nil];
+  mb_views_set_window_visible(0, 1);
   [NSApp activateIgnoringOtherApps:YES];
   if (put_away_at) {
     say_shown(put_away_at);
@@ -2247,12 +2362,14 @@ static void bring_back(void) {
   if (window_run()) return YES;
   if (in_bundle()) {
     [w orderOut:nil];
+    mb_views_set_window_visible(0, 0);
     if (!put_away_at) put_away_at = MB_HOST_MONO_NS() ?: 1;
     tell_state();
     return NO;
   }
   if (win_slots.count > 1) {
     [w orderOut:nil];
+    mb_views_set_window_visible(0, 0);
     tell_state();
     return NO;
   }
@@ -2466,13 +2583,96 @@ static MBView *key_view(void) {
 
 static NSStatusItem *tray_item;
 
+// The menus as given, without what their items say of being enabled: two of them alike are the same menu bar but for
+// which items are greyed, as the app gives it again when a chat opens or closes.
+static id menu_shape(id v) {
+  if ([v isKindOfClass:NSArray.class]) {
+    NSMutableArray *out = [NSMutableArray arrayWithCapacity:[v count]];
+    for (id e in v) [out addObject:menu_shape(e)];
+    return out;
+  }
+  if ([v isKindOfClass:NSDictionary.class]) {
+    NSMutableDictionary *out = [NSMutableDictionary dictionaryWithCapacity:[v count]];
+    [v enumerateKeysAndObjectsUsingBlock:^(id k, id e, BOOL *stop) {
+      (void)stop;
+      if (![k isEqual:@"enabled"]) out[k] = menu_shape(e);
+    }];
+    return out;
+  }
+  return v;
+}
+
+// What was last made (mb_host_menu_setup): its shape, the bar and the tray's menu, and the items made in them, each
+// kept by reference: AppKit puts items of its own into the menus after (the window menu's Close All once the app has
+// finished launching), so where an item stands says nothing of which one it is.
+static NSArray *made_shape;
+static NSMenu *made_bar, *made_tray_menu;
+static NSArray<NSMenuItem *> *made_bar_tops;
+static NSArray<NSMenu *> *made_bar_menus;
+static NSArray<NSArray<NSMenuItem *> *> *made_bar_items;
+static NSArray<NSMenuItem *> *made_tray_items;
+
+// A menu's items as given again, set on the items made for them: the app's own greyed or not as they now say (the
+// system's are AppKit's, their `enabled` never read, as menu_item reads none); NO where any item made is no longer in
+// the menu, to be made again. Items AppKit put in (the window menu's Close All, its list of windows) are left as they are.
+static BOOL menu_enabled_again(NSMenu *menu, NSArray<NSMenuItem *> *made, id items) {
+  NSArray *given = [items isKindOfClass:NSArray.class] ? items : @[];
+  if (!menu || !made || made.count != given.count) return NO;
+  for (NSUInteger j = 0; j < given.count; j++) {
+    if (made[j].menu != menu) return NO;
+  }
+  for (NSUInteger j = 0; j < given.count; j++) {
+    NSDictionary *it = given[j];
+    NSMenuItem *item = made[j];
+    if (item.action != @selector(menuChosen:) || ![it isKindOfClass:NSDictionary.class]) continue;
+    BOOL want = ![it[@"enabled"] isEqual:@NO];
+    if (item.enabled != want) item.enabled = want;
+  }
+  return YES;
+}
+
+// The menu bar given again with only its items' enabled changed: those set on the items made, nothing made again
+// (making the bar anew costs AppKit 8-14 ms on the main thread, each time a chat opens or closes)
+static BOOL menu_setup_again(NSArray *menus, NSArray *shape) {
+  if (!made_bar || NSApp.mainMenu != made_bar || ![shape isEqual:made_shape]) return NO;
+  NSInteger k = 0;
+  NSDictionary *mac_tray = nil;
+  for (NSDictionary *m in menus) {
+    if (![m isKindOfClass:NSDictionary.class]) continue;
+    if ([m[@"role"] isEqual:@"tray"]) {
+      if ([m[@"macos"] isEqual:@YES]) mac_tray = m;
+      continue;
+    }
+    if (!(k < (NSInteger)made_bar_tops.count && k < (NSInteger)made_bar_menus.count &&
+          k < (NSInteger)made_bar_items.count))
+      return NO;
+    NSMenuItem *top = made_bar_tops[(NSUInteger)k];
+    NSMenu *menu = made_bar_menus[(NSUInteger)k];
+    if (top.menu != made_bar || top.submenu != menu ||
+        !menu_enabled_again(menu, made_bar_items[(NSUInteger)k], m[@"items"]))
+      return NO;
+    k++;
+  }
+  if (k != (NSInteger)made_bar_tops.count) return NO;
+  if (mac_tray)
+    return tray_item && tray_item.menu == made_tray_menu && made_tray_items &&
+           menu_enabled_again(made_tray_menu, made_tray_items, mac_tray[@"items"]);
+  return !made_tray_menu && !made_tray_items && !tray_item;
+}
+
 void mb_host_menu_setup(moonbit_string_t json_s) {
   [NSApplication sharedApplication];
   NSData *d = [mb_ns_from_string(json_s) dataUsingEncoding:NSUTF8StringEncoding];
   NSArray *menus = d ? [NSJSONSerialization JSONObjectWithData:d options:0 error:NULL] : nil;
   if (![menus isKindOfClass:NSArray.class]) return;
+  NSArray *shape = menu_shape(menus);
+  if (menu_setup_again(menus, shape)) return;
+  made_shape = shape;
   NSMenu *bar = [NSMenu new];
   NSDictionary *mac_tray = nil;
+  NSMutableArray<NSMenuItem *> *tops = [NSMutableArray array];
+  NSMutableArray<NSMenu *> *submenus = [NSMutableArray array];
+  NSMutableArray<NSArray<NSMenuItem *> *> *bar_items = [NSMutableArray array];
   for (NSDictionary *m in menus) {
     if (![m isKindOfClass:NSDictionary.class]) continue;
     // (the notification area's icon's, Windows'/Linux': on macOS opt-in via "macos": true)
@@ -2485,15 +2685,29 @@ void mb_host_menu_setup(moonbit_string_t json_s) {
     NSMenu *menu = [m[@"role"] isEqual:@"actions"] ? [[MBShownKeysMenu alloc] initWithTitle:title]
                                                    : [[NSMenu alloc] initWithTitle:title];
     menu.autoenablesItems = NO;
+    NSMutableArray<NSMenuItem *> *made = [NSMutableArray array];
     if ([m[@"items"] isKindOfClass:NSArray.class])
-      for (NSDictionary *it in m[@"items"]) [menu addItem:menu_item(it)];
+      for (NSDictionary *it in m[@"items"]) {
+        NSMenuItem *item = menu_item(it);
+        [menu addItem:item];
+        [made addObject:item];
+      }
     NSMenuItem *top = [[NSMenuItem alloc] initWithTitle:title action:nil keyEquivalent:@""];
     top.submenu = menu;
     [bar addItem:top];
+    [tops addObject:top];
+    [submenus addObject:menu];
+    [bar_items addObject:made];
     // the window menu: the system's list of windows in it
     if ([m[@"role"] isEqual:@"window"]) NSApp.windowsMenu = menu;
   }
   NSApp.mainMenu = bar;
+  made_bar = bar;
+  made_bar_tops = tops;
+  made_bar_menus = submenus;
+  made_bar_items = bar_items;
+  made_tray_menu = nil;
+  made_tray_items = nil;
 
   if (mac_tray) {
     if (!tray_item) {
@@ -2534,10 +2748,17 @@ void mb_host_menu_setup(moonbit_string_t json_s) {
     NSString *m_title = [mac_tray[@"title"] isKindOfClass:NSString.class] ? mac_tray[@"title"] : @"";
     NSMenu *tmenu = [[NSMenu alloc] initWithTitle:m_title];
     tmenu.autoenablesItems = NO;
+    NSMutableArray<NSMenuItem *> *titems = [NSMutableArray array];
     if ([mac_tray[@"items"] isKindOfClass:NSArray.class]) {
-      for (NSDictionary *it in mac_tray[@"items"]) [tmenu addItem:menu_item(it)];
+      for (NSDictionary *it in mac_tray[@"items"]) {
+        NSMenuItem *item = menu_item(it);
+        [tmenu addItem:item];
+        [titems addObject:item];
+      }
     }
     tray_item.menu = tmenu;
+    made_tray_menu = tmenu;
+    made_tray_items = titems;
   } else if (tray_item) {
     [NSStatusBar.systemStatusBar removeStatusItem:tray_item];
     tray_item = nil;
@@ -2880,6 +3101,7 @@ void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointe
       else [w makeKeyAndOrderFront:nil];
       [w makeFirstResponder:the_view];
     }
+    mb_views_set_window_visible(0, !window_hidden);
     // full screen from as the system starts taking the window there, a window from as it starts bringing it back
     // (its slot's fullScreenOn)
     [[NSNotificationCenter defaultCenter] addObserverForName:NSWindowWillEnterFullScreenNotification object:w queue:nil
@@ -2900,6 +3122,7 @@ void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointe
                                        NSWindowDidChangeOcclusionStateNotification ]) {
       [[NSNotificationCenter defaultCenter] addObserverForName:name object:w queue:nil
                                                     usingBlock:^(NSNotification *n) {
+                                                      mb_views_set_window_visible(0, w.isVisible && !w.isMiniaturized ? 1 : 0);
                                                       if ([n.name isEqualToString:NSWindowDidBecomeKeyNotification] ||
                                                           [n.name isEqualToString:NSWindowDidResignKeyNotification])
                                                         window_modifiers(0, [n.name isEqualToString:NSWindowDidBecomeKeyNotification]);
@@ -2915,9 +3138,15 @@ void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointe
     [[NSNotificationCenter defaultCenter] addObserverForName:NSApplicationDidChangeScreenParametersNotification
                                                       object:nil queue:nil
                                                   usingBlock:^(NSNotification *n) { screen_changed(nil); }];
-    for (NSNotificationName name in @[ NSApplicationDidBecomeActiveNotification, NSApplicationDidResignActiveNotification ]) {
+    for (NSNotificationName name in @[ NSApplicationDidBecomeActiveNotification, NSApplicationDidResignActiveNotification,
+                                       NSApplicationDidHideNotification, NSApplicationDidUnhideNotification ]) {
       [[NSNotificationCenter defaultCenter] addObserverForName:name object:nil queue:nil
                                                     usingBlock:^(NSNotification *n) {
+                                                      if ([name isEqualToString:NSApplicationDidHideNotification])
+                                                        mb_views_set_app_hidden(1);
+                                                      else if ([name isEqualToString:NSApplicationDidUnhideNotification] ||
+                                                               [name isEqualToString:NSApplicationDidBecomeActiveNotification])
+                                                        mb_views_set_app_hidden(0);
                                                       if ([name isEqualToString:NSApplicationDidBecomeActiveNotification])
                                                         clear_stale_sleep_if_active(nil);
                                                       tell_state();
@@ -3209,7 +3438,18 @@ int32_t mb_host_open_tab(moonbit_string_t s) { return mb_host_open_url(s); }
 void mb_host_hold_words(moonbit_string_t channel, moonbit_string_t title, moonbit_string_t body) {}
 
 // A URL handed to the system (@hostapi.open_url): NSWorkspace, the browser or the app that takes it. A scripted run
-// (MBUI_SCRIPT, MBUI_DRIVE) only says it on the log (open-url: …), opening nothing on the machine it runs on.
+// (MBUI_SCRIPT, MBUI_DRIVE) only says it on the log (open-url: …), opening nothing on the machine it runs on. On macOS
+// 10.15+ it asks at once whether any app is registered for the URL (0 where none is: a scheme nothing takes, an app not
+// installed) and then has the system open it without waiting on the main thread for the app to launch: 1 says only
+// that it was handed on, and a launch that fails after that is said on the log alone (open-url failed: …).
+#ifndef MB_MAC_URL_APP
+#define MB_MAC_URL_APP(u) [NSWorkspace.sharedWorkspace URLForApplicationToOpenURL:(u)]
+#endif
+#ifndef MB_MAC_OPEN_URL_ASYNC
+#define MB_MAC_OPEN_URL_ASYNC(u, cb)                                                                               \
+  [NSWorkspace.sharedWorkspace openURL:(u) configuration:[NSWorkspaceOpenConfiguration configuration]               \
+                     completionHandler:(cb)]
+#endif
 int32_t mb_host_open_url(moonbit_string_t s) {
   NSString *u = mb_ns_from_string(s);
   NSURL *url = [NSURL URLWithString:u];
@@ -3217,6 +3457,17 @@ int32_t mb_host_open_url(moonbit_string_t s) {
   fflush(stdout);
   if (!url || !url.scheme) return 0;
   if (getenv("MBUI_SCRIPT") || getenv("MBUI_DRIVE") || getenv("MBUI_DRIVE_B64")) return 1;
+  if (!MB_MAC_URL_APP(url)) return 0;
+  if (@available(macOS 10.15, *)) {
+    MB_MAC_OPEN_URL_ASYNC(url, ^(NSRunningApplication *app, NSError *err) {
+      (void)app;
+      if (err) {
+        fprintf(stdout, "open-url failed: %s: %s\n", u.UTF8String, err.localizedDescription.UTF8String);
+        fflush(stdout);
+      }
+    });
+    return 1;
+  }
   return [NSWorkspace.sharedWorkspace openURL:url] ? 1 : 0;
 }
 
@@ -3873,11 +4124,13 @@ int32_t mb_host_app_version(void) {
 }
 
 // How it goes, from the worker: kept and told on the main thread (where the frames read it).
+// percent == -2 preserves the current update_percent on the main thread without cross-thread reads.
 static void update_say(NSString *phase, int percent, NSString *error) {
   dispatch_async(dispatch_get_main_queue(), ^{
-    BOOL changed = ![phase isEqualToString:update_phase] || percent != update_percent;
+    int next_percent = percent == -2 ? update_percent : percent;
+    BOOL changed = ![phase isEqualToString:update_phase] || next_percent != update_percent;
     update_phase = phase;
-    update_percent = percent;
+    update_percent = next_percent;
     update_error = error ?: @"";
     if ([phase isEqualToString:@"failed"] || [phase isEqualToString:@"ready"]) update_working = NO;
     if (changed) {
@@ -4044,9 +4297,9 @@ static NSString *update_get(NSString *dir, NSURL *url, NSString *sha256, long lo
     if (!retry) return nil;
     if ((long long)[[fm attributesOfItemAtPath:part error:NULL] fileSize] > before) failures = 0;
     if (++failures >= retries) return nil;
-    update_say(@"retrying", update_percent, nil);
+    update_say(@"retrying", -2, nil);
     [NSThread sleepForTimeInterval:(double)(1 << (failures - 1))];
-    update_say(@"downloading", update_percent, nil);
+    update_say(@"downloading", -2, nil);
   }
   NSString *got = update_sha256(part);
   if ([got caseInsensitiveCompare:sha256] != NSOrderedSame) {
@@ -4253,21 +4506,23 @@ void mb_host_update_fetch(moonbit_string_t url_s, moonbit_string_t sha256_s, dou
   NSString *sha256 = mb_ns_from_string(sha256_s), *name = mb_ns_from_string(name_s).lastPathComponent;
   NSData *delta_json = [mb_ns_from_string(delta_s) dataUsingEncoding:NSUTF8StringEncoding];
   if (!url || !name.length) return;
-  // (ready already, or being put in place)
-  if ([name isEqualToString:update_file] && ([update_phase isEqualToString:@"ready"] || [update_phase isEqualToString:@"installing"]))
+  // (installing any build, or this build already ready)
+  if ([update_phase isEqualToString:@"installing"] ||
+      ([name isEqualToString:update_file] && [update_phase isEqualToString:@"ready"]))
     return;
-  if (update_staged) [NSFileManager.defaultManager removeItemAtURL:update_staged.URLByDeletingLastPathComponent error:NULL];
+  NSURL *old_staged = update_staged;
   update_staged = nil;
+  NSString *bundle_id = NSBundle.mainBundle.bundleIdentifier;
   update_working = YES;
   update_file = name;
   update_phase = @"downloading";
   update_percent = -1;
   update_error = @"";
   mb_host_outside(MB_OUTSIDE_UPDATE, 1, 0);
-  NSString *caches = NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES).firstObject;
-  NSString *dir = [[caches stringByAppendingPathComponent:NSBundle.mainBundle.bundleIdentifier]
-      stringByAppendingPathComponent:@"updates"];
   dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+    if (old_staged) [NSFileManager.defaultManager removeItemAtURL:old_staged.URLByDeletingLastPathComponent error:NULL];
+    NSString *caches = NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES).firstObject;
+    NSString *dir = [[caches stringByAppendingPathComponent:bundle_id] stringByAppendingPathComponent:@"updates"];
     NSString *why = nil;
     NSURL *app = nil;
     // the delta first, where there is one: on any trouble, said and left for the zip downloaded whole
@@ -4296,8 +4551,16 @@ void mb_host_update_fetch(moonbit_string_t url_s, moonbit_string_t sha256_s, dou
       dispatch_once(&once, ^{
         atexit(update_at_quit);
       });
+      BOOL changed = ![@"ready" isEqualToString:update_phase] || update_percent != -1;
+      update_phase = @"ready";
+      update_percent = -1;
+      update_error = @"";
+      update_working = NO;
+      if (changed) {
+        mb_host_outside(MB_OUTSIDE_UPDATE, 1, 1);
+        [the_view requestFrame];
+      }
     });
-    update_say(@"ready", -1, nil);
   });
 }
 
@@ -4305,6 +4568,8 @@ void mb_host_update_apply(moonbit_string_t said) {
   (void)said;  // (opened again here: nothing to say)
   NSURL *app = update_staged;
   if (!app || ![update_phase isEqualToString:@"ready"]) return;
+  NSString *applied_file = [update_file copy];
+  NSString *bundle_id = NSBundle.mainBundle.bundleIdentifier;
   update_staged = nil;
   update_phase = @"installing";
   update_percent = -1;
@@ -4323,11 +4588,10 @@ void mb_host_update_apply(moonbit_string_t said) {
       return;
     }
     NSString *caches = NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES).firstObject;
-    NSString *updates = [[caches stringByAppendingPathComponent:NSBundle.mainBundle.bundleIdentifier]
-        stringByAppendingPathComponent:@"updates"];
+    NSString *updates = [[caches stringByAppendingPathComponent:bundle_id] stringByAppendingPathComponent:@"updates"];
     // (the zip it came of, downloaded or made from a delta)
-    [fm removeItemAtPath:[updates stringByAppendingPathComponent:update_file] error:NULL];
-    [fm removeItemAtPath:[updates stringByAppendingPathComponent:[update_file stringByAppendingString:@".raw"]] error:NULL];
+    [fm removeItemAtPath:[updates stringByAppendingPathComponent:applied_file] error:NULL];
+    [fm removeItemAtPath:[updates stringByAppendingPathComponent:[applied_file stringByAppendingString:@".raw"]] error:NULL];
     update_log(@"in place; opened again as this one quits");
     dispatch_async(dispatch_get_main_queue(), ^{
       // opened again once this process has ended, said on the update's log (the app's path as $0, the log's as $1:
@@ -4404,11 +4668,43 @@ __asm__(".linker_option \"-framework\", \"UserNotifications\"");
 
 static NSMutableArray<NSArray<NSString *> *> *notices;
 static NSString *notice_opened = @"";
-// what the system allows: 0 not known yet, 1 granted, 2 denied, 3 not asked; the answer to an ask: -1 none, 0, 1
-static _Atomic int32_t notice_allowed = 0;
+// what the system allows: -1 uninitialized, 0 not known (bare executable), 1 granted, 2 denied, 3 not asked, 5 pending;
+// the answer to an ask: -1 none, 0, 1
+static _Atomic int32_t notice_allowed = -1;
 static _Atomic int32_t notice_answered = -1;
+// Only accessed on notice_queue().
+static uint64_t notice_perm_seq = 0;
 
 static BOOL notice_system(void) { return NSBundle.mainBundle.bundleIdentifier != nil; }
+
+static dispatch_queue_t notice_queue(void) {
+  static dispatch_queue_t q;
+  static dispatch_once_t once;
+  dispatch_once(&once, ^{
+    dispatch_queue_attr_t attr = dispatch_queue_attr_make_with_autorelease_frequency(
+        DISPATCH_QUEUE_SERIAL, DISPATCH_AUTORELEASE_FREQUENCY_WORK_ITEM);
+    attr = dispatch_queue_attr_make_with_qos_class(attr, QOS_CLASS_UTILITY, 0);
+    q = dispatch_queue_create("invar.notice", attr);
+  });
+  return q;
+}
+
+// Serialized permission state-machine helpers (must run on notice_queue()).
+static uint64_t notice_perm_begin_refresh(void) { return ++notice_perm_seq; }
+
+static void notice_perm_finish_refresh(uint64_t seq, int32_t next) {
+  if (seq != notice_perm_seq) return;
+  int32_t was = notice_allowed;
+  notice_allowed = next;
+  if (was != next) dispatch_async(dispatch_get_main_queue(), ^{ [the_view requestFrame]; });
+}
+
+static void notice_perm_finish_auth(BOOL granted) {
+  ++notice_perm_seq;
+  notice_allowed = granted ? 1 : 2;
+  notice_answered = granted ? 1 : 0;
+  dispatch_async(dispatch_get_main_queue(), ^{ [the_view requestFrame]; });
+}
 
 @interface MBNoticeDelegate : NSObject <UNUserNotificationCenterDelegate>
 @end
@@ -4440,20 +4736,24 @@ static BOOL notice_system(void) { return NSBundle.mainBundle.bundleIdentifier !=
 // What the system allows, asked again (as the app comes to the front: it may have changed in the system's settings).
 static void notice_refresh(void) {
   if (!notice_system()) return;
-  [[UNUserNotificationCenter currentNotificationCenter] getNotificationSettingsWithCompletionHandler:^(UNNotificationSettings *s) {
-    int32_t was = notice_allowed;
-    switch (s.authorizationStatus) {
-      case UNAuthorizationStatusNotDetermined: notice_allowed = 3; break;
-      case UNAuthorizationStatusDenied: notice_allowed = 2; break;
-      default: notice_allowed = 1; break;
-    }
-    if (was != notice_allowed) dispatch_async(dispatch_get_main_queue(), ^{ [the_view requestFrame]; });
-  }];
+  dispatch_async(notice_queue(), ^{
+    uint64_t seq = notice_perm_begin_refresh();
+    [[UNUserNotificationCenter currentNotificationCenter] getNotificationSettingsWithCompletionHandler:^(UNNotificationSettings *s) {
+      int32_t next;
+      switch (s.authorizationStatus) {
+        case UNAuthorizationStatusNotDetermined: next = 3; break;
+        case UNAuthorizationStatusDenied: next = 2; break;
+        default: next = 1; break;
+      }
+      dispatch_async(notice_queue(), ^{ notice_perm_finish_refresh(seq, next); });
+    }];
+  });
 }
 
 // Before the app runs (mb_host_run): the center's delegate, and what it allows.
 static void notice_start(void) {
   if (!notice_system()) return;
+  if (notice_allowed < 0) notice_allowed = 5;
   static MBNoticeDelegate *delegate;
   delegate = [MBNoticeDelegate new];
   [UNUserNotificationCenter currentNotificationCenter].delegate = delegate;
@@ -4480,19 +4780,25 @@ void mb_host_notice_show(moonbit_string_t channel, moonbit_string_t tag, moonbit
   fprintf(stdout, "NOTICE %s\t%s\t%s\n", n[0].UTF8String, n[1].UTF8String, n[2].UTF8String);
   fflush(stdout);
   if (!notice_system()) return;
-  UNMutableNotificationContent *c = [UNMutableNotificationContent new];
-  c.title = n[1];
-  c.body = n[2];
-  c.sound = UNNotificationSound.defaultSound;
-  c.userInfo = @{@"opens" : n[3]};
-  // the same identifier: the system replaces the one shown
-  UNNotificationRequest *r = [UNNotificationRequest requestWithIdentifier:t content:c trigger:nil];
-  [[UNUserNotificationCenter currentNotificationCenter] addNotificationRequest:r withCompletionHandler:^(NSError *e) {
-    if (e) {
-      fprintf(stdout, "NOTICE NOT SHOWN %s: %s\n", t.UTF8String, e.localizedDescription.UTF8String);
-      fflush(stdout);
-    }
-  }];
+  NSString *tid = [t copy];
+  NSString *titleCopy = [n[1] copy];
+  NSString *bodyCopy = [n[2] copy];
+  NSString *opensCopy = [n[3] copy];
+  dispatch_async(notice_queue(), ^{
+    UNMutableNotificationContent *c = [UNMutableNotificationContent new];
+    c.title = titleCopy;
+    c.body = bodyCopy;
+    c.sound = UNNotificationSound.defaultSound;
+    c.userInfo = @{@"opens" : opensCopy};
+    // the same identifier: the system replaces the one shown
+    UNNotificationRequest *r = [UNNotificationRequest requestWithIdentifier:tid content:c trigger:nil];
+    [[UNUserNotificationCenter currentNotificationCenter] addNotificationRequest:r withCompletionHandler:^(NSError *e) {
+      if (e) {
+        fprintf(stdout, "NOTICE NOT SHOWN %s: %s\n", tid.UTF8String, e.localizedDescription.UTF8String);
+        fflush(stdout);
+      }
+    }];
+  });
 }
 
 // The system's own bars (@hostapi.nav_bar): none here, the app draws its own.
@@ -4512,16 +4818,22 @@ void mb_host_notice_cancel(moonbit_string_t tag) {
     fflush(stdout);
   }
   if (!notice_system()) return;
-  UNUserNotificationCenter *center = [UNUserNotificationCenter currentNotificationCenter];
-  [center removeDeliveredNotificationsWithIdentifiers:@[ t ]];
-  [center removePendingNotificationRequestsWithIdentifiers:@[ t ]];
+  NSString *tid = [t copy];
+  dispatch_async(notice_queue(), ^{
+    UNUserNotificationCenter *center = [UNUserNotificationCenter currentNotificationCenter];
+    [center removeDeliveredNotificationsWithIdentifiers:@[ tid ]];
+    [center removePendingNotificationRequestsWithIdentifiers:@[ tid ]];
+  });
 }
 
-// 0: what the system allows (1 granted, 2 denied, 3 not asked, 0 not known: always so for a bare executable);
-// 1: ask it (1 when asked: not asked before); 2: its answer to the ask, once (1, 0; -1 none yet); 3: System Settings'
-// Notifications opened (1); 4: the app's number shown on its icon (1: the Dock's tile, mb_host_set_badge).
+// 0: what the system allows (1 granted, 2 denied, 3 not asked, 5 pending initial refresh, 0 not known: always so for a
+// bare executable); 1: ask it (1 when asked: not asked before); 2: its answer to the ask, once (1, 0; -1 none yet);
+// 3: System Settings' Notifications opened (1); 4: the app's number shown on its icon (1: the Dock's tile, mb_host_set_badge).
 int32_t mb_host_notice_state(int32_t what) {
-  if (what == 0) return notice_allowed;
+  if (what == 0) {
+    int32_t a = notice_allowed;
+    return a < 0 ? (notice_system() ? 5 : 0) : a;
+  }
   if (what == 4) return 1;
   if (what == 2) {
     int32_t a = notice_answered;
@@ -4530,17 +4842,32 @@ int32_t mb_host_notice_state(int32_t what) {
   }
   if (what == 3) {
     NSURL *u = [NSURL URLWithString:@"x-apple.systempreferences:com.apple.preference.notifications"];
+    fprintf(stdout, "open-url: %s\n", u.absoluteString.UTF8String);
+    fflush(stdout);
+    if (getenv("MBUI_SCRIPT") || getenv("MBUI_DRIVE") || getenv("MBUI_DRIVE_B64")) return 1;
+    if (@available(macOS 10.15, *)) {
+      MB_MAC_OPEN_URL_ASYNC(u, ^(NSRunningApplication *app, NSError *err) {
+        (void)app;
+        if (err) {
+          fprintf(stdout, "open-url failed: %s: %s\n", u.absoluteString.UTF8String,
+                  err.localizedDescription.UTF8String);
+          fflush(stdout);
+        }
+      });
+      return 1;
+    }
     return [NSWorkspace.sharedWorkspace openURL:u] ? 1 : 0;
   }
   if (what != 1) return 0;
   if (!notice_system() || notice_allowed != 3) return 0;
   UNAuthorizationOptions o = UNAuthorizationOptionAlert | UNAuthorizationOptionSound | UNAuthorizationOptionBadge;
-  [[UNUserNotificationCenter currentNotificationCenter] requestAuthorizationWithOptions:o
-                                                                      completionHandler:^(BOOL granted, NSError *e) {
-    notice_answered = granted ? 1 : 0;
-    notice_allowed = granted ? 1 : 2;
-    dispatch_async(dispatch_get_main_queue(), ^{ [the_view requestFrame]; });
-  }];
+  dispatch_async(notice_queue(), ^{
+    [[UNUserNotificationCenter currentNotificationCenter] requestAuthorizationWithOptions:o
+                                                                        completionHandler:^(BOOL granted, NSError *e) {
+      (void)e;
+      dispatch_async(notice_queue(), ^{ notice_perm_finish_auth(granted); });
+    }];
+  });
   return 1;
 }
 
@@ -4565,8 +4892,13 @@ static int32_t notice_drive(int tap, NSString *words) {
   notice_opened = found[3];
   fprintf(stdout, "NOTICE TAP %s\n", found[0].UTF8String);
   fflush(stdout);
+  NSString *tid = [found[0] copy];
   [notices removeObject:found];
-  if (notice_system()) [[UNUserNotificationCenter currentNotificationCenter] removeDeliveredNotificationsWithIdentifiers:@[ found[0] ]];
+  if (notice_system()) {
+    dispatch_async(notice_queue(), ^{
+      [[UNUserNotificationCenter currentNotificationCenter] removeDeliveredNotificationsWithIdentifiers:@[ tid ]];
+    });
+  }
   [the_view requestFrame];
   return 1;
 }

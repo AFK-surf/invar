@@ -2934,9 +2934,9 @@ static void blur(id<MTLCommandBuffer> cb, id<MTLTexture> target, const Grab *m) 
 
 // The blurs kept, a slot each, as many as a window has groups of glass at once (a bar at the top, a composer and its
 // ground at the foot, a sheet's, a page sliding over another: 2 to 6), the one least lately shown taken for a new one
-// (gles_render.h's, GLES's). A slot holds a capture's blur copied out of the levels,
-// as big as the levels (so it is shown by the same numbers as the level it came from, to the byte), and what it was
-// of. What a capture copies is what the frame drew before it in the grab's rectangle (the instances up to the glass
+// (gles_render.h's, GLES's). A slot holds a capture's blur taken out of the levels (the level's texture itself, or
+// its region copied into a smaller texture of the slot's own: shown by grab_map_uvc of that texture, the same texels
+// to the byte either way), and what it was of. What a capture copies is what the frame drew before it in the grab's rectangle (the instances up to the glass
 // that reach into it, the pieces of the frame's shapes they are drawn by, the ground the frame cleared to) of a target
 // of that size: a frame that draws all that the same under the same glass (a caret blinking in a composer over a chat
 // at rest) shows the blur as it is, with no copy, no passes, and its pass not broken in two; one where something moved
@@ -2944,6 +2944,14 @@ static void blur(id<MTLCommandBuffer> cb, id<MTLTexture> target, const Grab *m) 
 // into it (its pictures change under the same instances) is blurred anew each frame, as is a frame an image under it
 // had no texture for yet.
 #define MB_GLASS_SLOTS 32
+// The slots' textures together kept under this many bytes (slots_evict_budget): past it the least lately shown are let
+// go of, those of the frame being drawn kept until it is done; a blur much smaller than the levels is copied into a
+// texture of its own size (slot_fill) rather than taking a level's whole texture.
+#if defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE
+#define MB_GLASS_CACHE_MAX_BYTES ((size_t)32 * 1024 * 1024)
+#else
+#define MB_GLASS_CACHE_MAX_BYTES ((size_t)64 * 1024 * 1024)
+#endif
 typedef struct {
   float *under;
   size_t under_cap, under_n;
@@ -2958,6 +2966,18 @@ static GlassSlot slots[MB_GLASS_SLOTS];
 static id<MTLTexture> slot_bt[MB_GLASS_SLOTS];
 static unsigned slots_clock;
 static unsigned slots_gen;
+
+static size_t glass_tex_bytes(id<MTLTexture> t) {
+  if (!t) return 0;
+  size_t bpp = t.pixelFormat == MTLPixelFormatRGBA16Float ? 8 : 4;
+  return (size_t)t.width * (size_t)t.height * bpp;
+}
+
+static size_t slots_total_bytes(void) {
+  size_t total = 0;
+  for (int i = 0; i < MB_GLASS_SLOTS; i++) total += glass_tex_bytes(slot_bt[i]);
+  return total;
+}
 // what the capture now is of (under_take), as a slot keeps it
 static float *under_now;
 static size_t under_now_cap, under_now_n;
@@ -3489,25 +3509,70 @@ static int slot_same(const Grab *m, const double key[7]) {
 
 // The blur just made (blur) kept in the slot least lately shown by swapping texture handles with the level
 // (zero GPU blit). Not yet said to be of anything (valid).
-static int slot_fill(const Grab *m, unsigned frame_clock) {
+// Slots' textures let go of, the least lately shown first (invalid ones before them), until all of them together are
+// under MB_GLASS_CACHE_MAX_BYTES: never `keep_idx`, nor (unless `allow_frame_slots`) one shown in the frame being drawn.
+static void slots_evict_budget(int keep_idx, unsigned frame_clock, int allow_frame_slots) {
+  while (slots_total_bytes() > MB_GLASS_CACHE_MAX_BYTES) {
+    int victim = -1;
+    for (int j = 0; j < MB_GLASS_SLOTS; j++) {
+      if (j == keep_idx || !slot_bt[j]) continue;
+      if (!allow_frame_slots && slots[j].used > frame_clock) continue;
+      if (victim < 0 || (!slots[j].valid && slots[victim].valid) ||
+          (slots[j].valid == slots[victim].valid && slots[j].used < slots[victim].used)) {
+        victim = j;
+      }
+    }
+    if (victim < 0) break;
+    slot_bt[victim] = nil;
+    slots[victim].valid = 0;
+  }
+}
+
+// The blur just made (blur) kept in the slot least lately shown: by swapping texture handles with the level (no GPU
+// copy) when the level is close to the grab's size, or by copying only the grab's top-left region (where blur leaves
+// it) into a compact 64-px-aligned texture of the slot's own when the shared level is much larger than the grab. Either
+// way it is shown by grab_map_uvc of the slot's texture, which clamps to that region: the same texels either way.
+static int slot_fill(id<MTLCommandBuffer> cb, const Grab *m, unsigned frame_clock) {
   id<MTLTexture> __strong *Lp = grab_blurred_ref(m);
   id<MTLTexture> L = *Lp;
+  int lw[4], lh[4];
+  grab_levels(m, lw, lh);
+  int sk = m->progressive ? 0 : m->k;
+  int gw = lw[sk] > 0 ? lw[sk] : 1;
+  int gh = lh[sk] > 0 ? lh[sk] : 1;
+  int Lw = (int)L.width, Lh = (int)L.height;
+  int bw = (gw + 63) & ~63;
+  int bh = (gh + 63) & ~63;
+  if (bw > Lw) bw = Lw;
+  if (bh > Lh) bh = Lh;
+  if (bw < 1) bw = 1;
+  if (bh < 1) bh = 1;
+  size_t L_area = (size_t)Lw * (size_t)Lh;
+  size_t b_area = (size_t)bw * (size_t)bh;
+  int full_size = (bw >= Lw && bh >= Lh);
+  int use_swap = full_size || (L_area <= 2 * b_area && glass_tex_bytes(L) <= MB_GLASS_CACHE_MAX_BYTES);
   int t0 = -1, t1 = -1, t2 = -1, t3 = -1, t4 = -1, fallback = 0;
   for (int j = 0; j < MB_GLASS_SLOTS; j++) {
     if (slots[j].used < slots[fallback].used) fallback = j;
     if (slots[j].used > frame_clock) continue;
     int has_bt = slot_bt[j] != nil;
-    int same_tex = has_bt && (int)slot_bt[j].width == (int)L.width && (int)slot_bt[j].height == (int)L.height &&
-                   slot_bt[j].pixelFormat == L.pixelFormat;
+    int reuse_tex = 0;
+    if (use_swap) {
+      reuse_tex = has_bt && (int)slot_bt[j].width == Lw && (int)slot_bt[j].height == Lh &&
+                  slot_bt[j].pixelFormat == L.pixelFormat;
+    } else {
+      reuse_tex = has_bt && slot_bt[j].pixelFormat == L.pixelFormat && (int)slot_bt[j].width >= gw &&
+                  (int)slot_bt[j].height >= gh && (size_t)slot_bt[j].width * (size_t)slot_bt[j].height <= 2 * b_area;
+    }
     if (!slots[j].valid) {
-      if (same_tex) {
+      if (reuse_tex) {
         if (t0 < 0) t0 = j;
       } else if (!has_bt) {
         if (t1 < 0) t1 = j;
       } else {
         if (t3 < 0) t3 = j;
       }
-    } else if (same_tex) {
+    } else if (reuse_tex) {
       if (t2 < 0 || slots[j].used < slots[t2].used) t2 = j;
     }
     if (t4 < 0 || slots[j].used < slots[t4].used) t4 = j;
@@ -3515,15 +3580,28 @@ static int slot_fill(const Grab *m, unsigned frame_clock) {
   int i = t0 >= 0 ? t0 : t1 >= 0 ? t1 : t2 >= 0 ? t2 : t3 >= 0 ? t3 : t4 >= 0 ? t4 : fallback;
   slots[i].valid = 0;
   slots[i].gen = ++slots_gen;
-  if (slot_bt[i] != nil && slot_bt[i].width == L.width && slot_bt[i].height == L.height &&
-      slot_bt[i].pixelFormat == L.pixelFormat) {
-    id<MTLTexture> old = slot_bt[i];
-    slot_bt[i] = L;
-    *Lp = old;
+  if (use_swap) {
+    if (slot_bt[i] != nil && (int)slot_bt[i].width == Lw && (int)slot_bt[i].height == Lh &&
+        slot_bt[i].pixelFormat == L.pixelFormat) {
+      id<MTLTexture> old = slot_bt[i];
+      slot_bt[i] = L;
+      *Lp = old;
+    } else {
+      slot_bt[i] = L;
+      *Lp = level_tex(L.pixelFormat, Lw, Lh);
+    }
   } else {
-    slot_bt[i] = L;
-    *Lp = level_tex(L.pixelFormat, (int)L.width, (int)L.height);
+    if (!(slot_bt[i] != nil && slot_bt[i].pixelFormat == L.pixelFormat && (int)slot_bt[i].width >= gw &&
+          (int)slot_bt[i].height >= gh && (size_t)slot_bt[i].width * (size_t)slot_bt[i].height <= 2 * b_area)) {
+      slot_bt[i] = level_tex(L.pixelFormat, bw, bh);
+    }
+    id<MTLBlitCommandEncoder> bl = [cb blitCommandEncoder];
+    [bl copyFromTexture:L sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0)
+             sourceSize:MTLSizeMake((NSUInteger)gw, (NSUInteger)gh, 1) toTexture:slot_bt[i] destinationSlice:0
+       destinationLevel:0 destinationOrigin:MTLOriginMake(0, 0, 0)];
+    [bl endEncoding];
   }
+  slots_evict_budget(i, frame_clock, 0);
   return i;
 }
 
@@ -4182,7 +4260,7 @@ static void encode(id<MTLCommandBuffer> cb, id<MTLTexture> target, id<MTLRenderP
         } else if (shows) {
           [enc endEncoding];
           blur(cb, cur_target, &m);
-          slot = slot_fill(&m, frame_clock);
+          slot = slot_fill(cb, &m, frame_clock);
           // (an image drawn under it that had no texture yet: it comes under the same instances, so this blur is not
           // kept to be shown again as theirs)
           if (known && !encode_missing) slot_keep(slot, &m, key);
@@ -4223,6 +4301,8 @@ static void encode(id<MTLCommandBuffer> cb, id<MTLTexture> target, id<MTLRenderP
     start = end;
   }
   [enc endEncoding];
+  // (the slots shown in this frame too, now that it is encoded: the command buffer holds what it draws with)
+  if (levels_sized && slots_total_bytes() > MB_GLASS_CACHE_MAX_BYTES) slots_evict_budget(-1, frame_clock, 1);
   sc_on = 0;
 }
 
