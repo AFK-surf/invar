@@ -4,9 +4,6 @@ version = "0.1.0"
 
 license = "MIT"
 [dependencies]
-halt = { path = "../halt" }
-dmath = { path = "../dmath" }
-zip = { path = "../zip" }
 flex = { path = "../flex" }
 pixels = { path = "../pixels" }
 paint = { path = "../paint" }

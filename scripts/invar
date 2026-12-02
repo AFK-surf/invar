@@ -2641,6 +2641,168 @@ def _check_win_baked_shaders():
     }
 
 
+def _strip_pion_comments(src):
+    """Strip `/* ... */` and `// ...` comments while preserving string literals and newlines."""
+    out = []
+    i = 0
+    n = len(src)
+    while i < n:
+        ch = src[i]
+        if ch == '"':
+            out.append(ch)
+            i += 1
+            while i < n:
+                c = src[i]
+                out.append(c)
+                i += 1
+                if c == "\\" and i < n:
+                    out.append(src[i])
+                    i += 1
+                elif c == '"':
+                    break
+        elif ch == "/" and i + 1 < n and src[i + 1] == "/":
+            while i < n and src[i] != "\n":
+                i += 1
+        elif ch == "/" and i + 1 < n and src[i + 1] == "*":
+            depth = 1
+            i += 2
+            while i < n and depth > 0:
+                if src[i] == "/" and i + 1 < n and src[i + 1] == "*":
+                    depth += 1
+                    i += 2
+                elif src[i] == "*" and i + 1 < n and src[i + 1] == "/":
+                    depth -= 1
+                    i += 2
+                else:
+                    if src[i] == "\n":
+                        out.append("\n")
+                    i += 1
+        else:
+            out.append(ch)
+            i += 1
+    return "".join(out)
+
+
+def _discover_dep_audit_pkgs(target_dir):
+    """Return sorted list of package directories containing `pion.toml` to audit for E012."""
+    skip_dirs = {".git", ".pion", "target", ".pion_cache", "out", "build", "node_modules", "__pycache__"}
+    root = target_dir if target_dir else INVAR_ROOT
+    root_toml = os.path.join(root, "pion.toml")
+    pkgs = []
+    seen = set()
+
+    def _add_pkg(d):
+        rd = os.path.realpath(d)
+        if rd not in seen and os.path.isfile(os.path.join(rd, "pion.toml")):
+            seen.add(rd)
+            pkgs.append(rd)
+
+    if os.path.isfile(root_toml):
+        txt = open(root_toml, "r", encoding="utf-8", errors="replace").read()
+        has_ws = re.search(r'^\s*\[workspace\]\s*$', txt, re.M) is not None
+        if has_ws:
+            m = re.search(r'^\s*members\s*=\s*\[([^\]]*)\]', txt, re.M | re.S)
+            if m:
+                for item in re.findall(r'"([^"]+)"|\'([^\']+)\'', m.group(1)):
+                    rel = item[0] or item[1]
+                    if rel:
+                        _add_pkg(os.path.join(root, rel))
+            # Also include wasm32-only or auxiliary packages under packages/ & examples/ not listed in members
+            for sub in ("packages", "examples"):
+                sdir = os.path.join(root, sub)
+                if os.path.isdir(sdir):
+                    for entry in sorted(os.listdir(sdir)):
+                        if entry in skip_dirs:
+                            continue
+                        _add_pkg(os.path.join(sdir, entry))
+            return sorted(pkgs)
+        _add_pkg(root)
+        return sorted(pkgs)
+
+    for r_d, ds, fs in os.walk(root):
+        ds[:] = sorted(d for d in ds if d not in skip_dirs)
+        if "pion.toml" in fs:
+            _add_pkg(r_d)
+    return sorted(pkgs)
+
+
+def _run_dep_hygiene_audit(target_dir, add_diag):
+    """E012: Flag test-only dependencies declared in `[dependencies]` instead of `[dev-dependencies]`."""
+    skip_dirs = {".git", ".pion", "target", ".pion_cache", "out", "build", "node_modules", "__pycache__"}
+    import_pat = re.compile(r'^\s*(?:pub\s+)?import\s+"([^"]+)"', re.M)
+    dep_key_pat = re.compile(r'^([A-Za-z0-9_-]+|"[^"]+"|\'[^\']+\')\s*=')
+    dep_subtable_pat = re.compile(r'^\[dependencies\.([A-Za-z0-9_-]+)\]$')
+    base_root = os.path.realpath(target_dir if target_dir else INVAR_ROOT)
+
+    for pkg_dir in _discover_dep_audit_pkgs(target_dir):
+        toml_path = os.path.join(pkg_dir, "pion.toml")
+        deps = []  # list of (dep_name, line_no)
+        section = None
+        with open(toml_path, "r", encoding="utf-8", errors="replace") as f:
+            for ln, raw_line in enumerate(f, 1):
+                if "invar-allow:" in raw_line and "INVAR_E012_TEST_ONLY_DEPENDENCY" in raw_line:
+                    continue
+                code_part = raw_line.split("#", 1)[0].strip()
+                if not code_part:
+                    continue
+                if code_part.startswith("[") and code_part.endswith("]"):
+                    section = code_part
+                    sm = dep_subtable_pat.match(code_part)
+                    if sm:
+                        deps.append((sm.group(1), ln))
+                    continue
+                if section == "[dependencies]":
+                    km = dep_key_pat.match(code_part)
+                    if km:
+                        dep_name = km.group(1).strip('"').strip("'")
+                        if dep_name:
+                            deps.append((dep_name, ln))
+        if not deps:
+            continue
+
+        has_prod_files = False
+        prod_imports = set()
+        test_imports = set()
+        for r_d, ds, fs in os.walk(pkg_dir):
+            # Do not descend into nested sub-packages that declare their own pion.toml
+            ds[:] = sorted(
+                d for d in ds
+                if d not in skip_dirs and not os.path.isfile(os.path.join(r_d, d, "pion.toml"))
+            )
+            rel_dir = os.path.relpath(r_d, pkg_dir)
+            dir_parts = () if rel_dir == "." else tuple(rel_dir.replace(os.sep, "/").split("/"))
+            in_tests_dir = "tests" in dir_parts
+            for fn in sorted(fs):
+                if not fn.endswith(".pion"):
+                    continue
+                fp = os.path.join(r_d, fn)
+                is_test = in_tests_dir or fn.endswith("_test.pion")
+                if not is_test:
+                    has_prod_files = True
+                raw_src = open(fp, "r", encoding="utf-8", errors="replace").read()
+                cleaned = _strip_pion_comments(raw_src)
+                imps = {m.group(1).split("/", 1)[0] for m in import_pat.finditer(cleaned)}
+                if is_test:
+                    test_imports |= imps
+                else:
+                    prod_imports |= imps
+
+        if not has_prod_files:
+            continue
+
+        rel_toml = os.path.relpath(toml_path, base_root).replace(os.sep, "/") if toml_path.startswith(base_root) else toml_path
+        for dep_name, ln in deps:
+            if dep_name in test_imports and dep_name not in prod_imports:
+                add_diag(
+                    "INVAR_E012_TEST_ONLY_DEPENDENCY",
+                    "error",
+                    rel_toml,
+                    ln,
+                    f"Test-only dependency `{dep_name}` declared in `[dependencies]` of `{rel_toml}` (only imported in tests)",
+                    f"Move `{dep_name}` from `[dependencies]` to `[dev-dependencies]` in `{rel_toml}`.",
+                )
+
+
 def cmd_audit(args):
     diags = []
 
@@ -2910,6 +3072,9 @@ def cmd_audit(args):
                                     f"Forbidden import `\"{imp}\"` in packages/headless_core (allowed: halt, dmath, signals)",
                                     f"Remove `import \"{imp}\"` from {rel}; keep view/render bindings in packages/headless.",
                                 )
+
+    # E012: Guard against test-only dependencies creeping into [dependencies]
+    _run_dep_hygiene_audit(target_dir, add_diag)
 
     # W005: Stale brand & internal host leak check across tracked repository files
     w005_skip_dirs = {".git", ".pion", "target", ".pion_cache", "out", "LICENSES", "node_modules", "__pycache__", "build"}

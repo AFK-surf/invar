@@ -198,6 +198,75 @@ with tempfile.TemporaryDirectory() as td:
     assert d2["abi_sidecar_audit"]["structs_checked"] == 1, f"pkg_ok should still be audited on fallback: {d2['abi_sidecar_audit']}"
 print("OK: abi sidecar audit single-shot workspace doc + fallback")
 PY
+
+  # 3c. Verify INVAR_E012_TEST_ONLY_DEPENDENCY catches test-only [dependencies] with zero false positives
+  python3 -B - "$INVAR" <<'PY'
+import json, os, subprocess, sys, tempfile
+
+invar_cli = sys.argv[1]
+with tempfile.TemporaryDirectory() as td:
+    ws = os.path.join(td, "ws")
+    os.makedirs(os.path.join(ws, "packages", "dep_a", "src"))
+    os.makedirs(os.path.join(ws, "packages", "dep_b", "src"))
+    os.makedirs(os.path.join(ws, "packages", "pkg_clean", "src"))
+    os.makedirs(os.path.join(ws, "packages", "pkg_clean", "subpkg", "src"))
+    os.makedirs(os.path.join(ws, "packages", "pkg_bad", "src"))
+    os.makedirs(os.path.join(ws, "packages", "pkg_bad_tests_dir", "src"))
+    os.makedirs(os.path.join(ws, "packages", "pkg_bad_tests_dir", "tests"))
+    os.makedirs(os.path.join(ws, "packages", "pkg_test_only", "src"))
+
+    open(os.path.join(ws, "pion.toml"), "w").write(
+        '[workspace]\nmembers = ["packages/dep_a", "packages/dep_b", "packages/pkg_clean", '
+        '"packages/pkg_bad", "packages/pkg_bad_tests_dir", "packages/pkg_test_only"]\n'
+    )
+    open(os.path.join(ws, "packages", "dep_a", "pion.toml"), "w").write('[package]\nname = "dep_a"\nversion = "0.1.0"\n')
+    open(os.path.join(ws, "packages", "dep_a", "src", "lib.pion"), "w").write("pub fn a() -> Int { 1 }\n")
+    open(os.path.join(ws, "packages", "dep_b", "pion.toml"), "w").write('[package]\nname = "dep_b"\nversion = "0.1.0"\n')
+    open(os.path.join(ws, "packages", "dep_b", "src", "lib.pion"), "w").write("pub fn b() -> Int { 2 }\n")
+
+    # pkg_clean: dep_a in [dependencies] used in prod, dep_b in [dev-dependencies] used in tests;
+    # nested subpkg has its own pion.toml and must not pollute pkg_clean.
+    open(os.path.join(ws, "packages", "pkg_clean", "pion.toml"), "w").write(
+        '[package]\nname = "pkg_clean"\nversion = "0.1.0"\n\n[dependencies]\ndep_a = { path = "../dep_a" }\n\n[dev-dependencies]\ndep_b = { path = "../dep_b" }\n'
+    )
+    open(os.path.join(ws, "packages", "pkg_clean", "src", "lib.pion"), "w").write('import "dep_a"\npub fn ok() -> Int { dep_a::a() }\n')
+    open(os.path.join(ws, "packages", "pkg_clean", "src", "lib_test.pion"), "w").write('import "dep_b"\ntest "t" { let _ = dep_b::b() }\n')
+    open(os.path.join(ws, "packages", "pkg_clean", "subpkg", "pion.toml"), "w").write(
+        '[package]\nname = "subpkg"\nversion = "0.1.0"\n\n[dependencies]\ndep_a = { path = "../../dep_a" }\n'
+    )
+    open(os.path.join(ws, "packages", "pkg_clean", "subpkg", "src", "sub_test.pion"), "w").write('import "dep_a"\n')
+
+    # pkg_bad: dep_b is in [dependencies] but only imported in *_test.pion (plus commented-out import in prod)
+    open(os.path.join(ws, "packages", "pkg_bad", "pion.toml"), "w").write(
+        '[package]\nname = "pkg_bad"\nversion = "0.1.0"\n\n[dependencies]\ndep_a = { path = "../dep_a" }\ndep_b = { path = "../dep_b" }\n'
+    )
+    open(os.path.join(ws, "packages", "pkg_bad", "src", "lib.pion"), "w").write(
+        'import "dep_a"\n// import "dep_b"\n/* import "dep_b" */\npub fn ok() -> Int { dep_a::a() }\n'
+    )
+    open(os.path.join(ws, "packages", "pkg_bad", "src", "foo_test.pion"), "w").write('import "dep_b"\ntest "t" { let _ = dep_b::b() }\n')
+
+    # pkg_bad_tests_dir: dep_b only imported in tests/integration.pion
+    open(os.path.join(ws, "packages", "pkg_bad_tests_dir", "pion.toml"), "w").write(
+        '[package]\nname = "pkg_bad_tests_dir"\nversion = "0.1.0"\n\n[dependencies]\ndep_b = { path = "../dep_b" }\n'
+    )
+    open(os.path.join(ws, "packages", "pkg_bad_tests_dir", "src", "lib.pion"), "w").write("pub fn ok() -> Int { 1 }\n")
+    open(os.path.join(ws, "packages", "pkg_bad_tests_dir", "tests", "integration.pion"), "w").write('import "dep_b"\ntest "t" { let _ = dep_b::b() }\n')
+
+    # pkg_test_only: zero prod files (like standalone parity harness) -> must NOT trigger E012
+    open(os.path.join(ws, "packages", "pkg_test_only", "pion.toml"), "w").write(
+        '[package]\nname = "pkg_test_only"\nversion = "0.1.0"\n\n[dependencies]\ndep_b = { path = "../dep_b" }\n'
+    )
+    open(os.path.join(ws, "packages", "pkg_test_only", "src", "parity_test.pion"), "w").write('import "dep_b"\ntest "t" { let _ = dep_b::b() }\n')
+
+    r = subprocess.run([sys.executable, invar_cli, "audit", "--no-reactive", "--json", ws], capture_output=True, text=True)
+    d = json.loads(r.stdout)
+    e012 = [x for x in d["diagnostics"] if x["code"] == "INVAR_E012_TEST_ONLY_DEPENDENCY"]
+    files = sorted(x["file"] for x in e012)
+    assert r.returncode != 0, f"expected audit to fail on E012, got rc=0: {d}"
+    assert files == ["packages/pkg_bad/pion.toml", "packages/pkg_bad_tests_dir/pion.toml"], f"unexpected E012 diagnostics: {e012}"
+    assert all("`dep_b`" in x["message"] for x in e012), f"expected dep_b in messages: {e012}"
+print("OK: INVAR_E012_TEST_ONLY_DEPENDENCY audit guard (positive, negative, comment strip, test-only pkg)")
+PY
 ) > "$TMP/log_s1_3.txt" 2>&1 &
 PID_S1_3=$!
 
