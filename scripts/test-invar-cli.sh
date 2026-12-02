@@ -860,14 +860,27 @@ shutil.copy2(args[out_i - 1], args[out_i + 1])
     assert rc == 0 and d["ok"] is True and d["wasm_opt_ran"] is False and d.get("wasm_opt_skipped") == "wasm-opt not found", f"missing wasm-opt wrong: {d}"
 
     # 5. --debug --opt runs post-pass wasm-opt ONCE with --skip-pass=memory-packing + --one-caller-inline-max-function-size=100
+    # and preserves non-0600 file permissions (matching unoptimized wasm output, not mkstemp 0600)
     open(wopt_log, "w").close()
     e5 = base_env.copy()
     e5["PION_WASM_OPT"] = wopt_spy
     e5["PION_CACHE_DIR"] = os.path.join(td, "cas_dbg_opt")
-    rc, d, _ = run_cli(["web", "build", "--pkg", tiny_pkg, "--out", os.path.join(td, "out_dbg_opt"), "--debug", "--opt", "--json"], e5)
+    dbg_plain_out = os.path.join(td, "out_dbg_plain")
+    rc0, d0, _ = run_cli(["web", "build", "--pkg", tiny_pkg, "--out", dbg_plain_out, "--debug", "--json"], e5)
+    assert rc0 == 0 and d0["ok"] is True and d0["wasm_opt_ran"] is False, f"debug plain failed: {d0}"
+    dbg_opt_out = os.path.join(td, "out_dbg_opt")
+    rc, d, _ = run_cli(["web", "build", "--pkg", tiny_pkg, "--out", dbg_opt_out, "--debug", "--opt", "--json"], e5)
     assert rc == 0 and d["ok"] is True and d["wasm_opt_ran"] is True and d["wasm_opt_by"] == "invar", f"debug --opt wrong: {d}"
     calls5 = open(wopt_log, encoding="utf-8").read().splitlines()
     assert len(calls5) == 1 and "--skip-pass=memory-packing" in calls5[0] and "--one-caller-inline-max-function-size=100" in calls5[0], f"debug --opt args wrong: {calls5}"
+    if os.name == "posix":
+        cur_umask = os.umask(0)
+        os.umask(cur_umask)
+        plain_mode = stat.S_IMODE(os.stat(os.path.join(dbg_plain_out, "tiny_wasm.wasm")).st_mode)
+        opt_mode = stat.S_IMODE(os.stat(os.path.join(dbg_opt_out, "tiny_wasm.wasm")).st_mode)
+        assert opt_mode == plain_mode, f"debug --opt wasm mode regressed: got {oct(opt_mode)}, want {oct(plain_mode)}"
+        if (0o666 & ~cur_umask) & 0o044:
+            assert (opt_mode & 0o044) != 0, f"debug --opt wasm mode unexpectedly private: {oct(opt_mode)}"
 
     # 6. Binaryen mid-era (<v112) & legacy (<v98) per-flag fallback on --debug --opt
     e6m = base_env.copy()
@@ -925,10 +938,16 @@ open(out, 'w', encoding='utf-8').write('/*partial*/\\n')
     e_esb["INVAR_ESBUILD"] = esb_spy
     rc, d, _ = run_cli(["web", "build", "--pkg", tiny_pkg, "--out", js_out, "--prebuilt-wasm", my_web_wasm, "--json"], e_esb)
     assert rc == 0 and d["ok"] is True and d["js_minify_ran"] is True and "js_minify_skipped" not in d, f"esbuild minify failed: {d}"
-    assert d["js_raw_bytes"] < orig_js_total, f"expected smaller js_raw_bytes ({d['js_raw_bytes']} vs {orig_js_total})"
+    assert d["js_bytes"] < orig_js_total, f"expected smaller js_bytes ({d['js_bytes']} vs {orig_js_total})"
     for f in orig_js_files:
         p = os.path.join(js_out, f)
         assert os.path.isfile(p) and open(p, "rb").read().startswith(b"/*min*/\n"), f"expected minified {f}"
+        if os.name == "posix":
+            src_mode = stat.S_IMODE(os.stat(os.path.join(invar_root, "web", f)).st_mode)
+            dst_mode = stat.S_IMODE(os.stat(p).st_mode)
+            assert dst_mode == src_mode, f"minified {f} mode regressed: got {oct(dst_mode)}, want {oct(src_mode)}"
+            if src_mode & 0o044:
+                assert (dst_mode & 0o044) != 0, f"minified {f} mode unexpectedly private: {oct(dst_mode)}"
     assert len(open(esb_log, encoding="utf-8").read().splitlines()) == 3
 
     # Atomic staging: mid-failure must NOT clobber existing js_out/host.js or leave .invar_jsmin_* temp files
@@ -945,7 +964,7 @@ open(out, 'w', encoding='utf-8').write('/*partial*/\\n')
     open(esb_log, "w").close()
     rc, d, _ = run_cli(["web", "build", "--pkg", tiny_pkg, "--out", js_out, "--prebuilt-wasm", my_web_wasm, "--no-minify-js", "--json"], e_esb)
     assert rc == 0 and d["ok"] is True and d["js_minify_ran"] is False and d.get("js_minify_skipped") == "--no-minify-js", f"--no-minify-js wrong: {d}"
-    assert d["js_raw_bytes"] == orig_js_total and open(esb_log, encoding="utf-8").read().splitlines() == []
+    assert d["js_bytes"] == orig_js_total and open(esb_log, encoding="utf-8").read().splitlines() == []
 
     e_nojs = e_esb.copy()
     e_nojs["INVAR_WEB_JS_MINIFY"] = "0"
@@ -953,11 +972,19 @@ open(out, 'w', encoding='utf-8').write('/*partial*/\\n')
     assert rc == 0 and d["ok"] is True and d["js_minify_ran"] is False and d.get("js_minify_skipped") == "INVAR_WEB_JS_MINIFY=0", f"INVAR_WEB_JS_MINIFY=0 wrong: {d}"
     assert open(esb_log, encoding="utf-8").read().splitlines() == []
 
-    # Missing esbuild degrades gracefully
+    # Missing esbuild degrades gracefully for default release build, but explicit --minify-js fails closed
     e_miss_esb = base_env.copy()
     e_miss_esb["PATH"] = node_only_bin
     rc, d, _ = run_cli(["web", "build", "--pkg", tiny_pkg, "--out", js_out, "--prebuilt-wasm", my_web_wasm, "--json"], e_miss_esb)
     assert rc == 0 and d["ok"] is True and d["js_minify_ran"] is False and d.get("js_minify_skipped") == "esbuild not found", f"missing esbuild wrong: {d}"
+    host_before_req = hashlib.sha256(open(os.path.join(js_out, "host.js"), "rb").read()).hexdigest()
+    rc, d, _ = run_cli(["web", "build", "--pkg", tiny_pkg, "--out", js_out, "--prebuilt-wasm", my_web_wasm, "--minify-js", "--json"], e_miss_esb)
+    assert rc != 0 and d["ok"] is False and "esbuild" in d.get("error", ""), f"explicit --minify-js with missing esbuild must fail closed: {d}"
+    assert hashlib.sha256(open(os.path.join(js_out, "host.js"), "rb").read()).hexdigest() == host_before_req
+    rc, d, _ = run_cli(["web", "check", "--pkg", tiny_pkg, "--prebuilt-wasm", my_web_wasm, "--minify-js", "--json"], e_miss_esb)
+    assert rc != 0 and d["ok"] is False and "esbuild" in d.get("error", ""), f"web check --minify-js with missing esbuild must fail closed: {d}"
+    rc, d, _ = run_cli(["web", "build", "--pkg", tiny_pkg, "--out", js_out, "--prebuilt-wasm", my_web_wasm, "--minify-js", "--json"], e_nojs)
+    assert rc != 0 and d["ok"] is False and "INVAR_WEB_JS_MINIFY=0" in d.get("error", ""), f"--minify-js + INVAR_WEB_JS_MINIFY=0 must fail closed: {d}"
 
     # Invalid INVAR_ESBUILD fails closed without touching out_dir
     host_before2 = hashlib.sha256(open(os.path.join(js_out, "host.js"), "rb").read()).hexdigest()

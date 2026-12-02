@@ -3975,6 +3975,7 @@ def _run_wasm_opt(wasm_opt_bin, wasm_file):
                 rc, out, err, _ = run_cmd(fb_args)
         if rc != 0:
             return False, f"wasm-opt failed: {(out + err).strip()}"
+        shutil.copymode(wasm_file, tmp_out)
         os.replace(tmp_out, wasm_file)
         tmp_out = None
         return True, ""
@@ -4038,6 +4039,7 @@ def _stage_minified_js_files(esbuild_bin, src_dst_pairs, out_dir):
             ])
             if rc != 0:
                 return False, f"esbuild failed on {os.path.basename(src_path)}: {(out + err).strip()}"
+            shutil.copymode(src_path, tmp_out)
         for tmp_out, dst_path in staged:
             os.replace(tmp_out, dst_path)
         staged = []
@@ -4060,6 +4062,7 @@ def _web_build_impl(
     track_dist=True,
     prebuilt_wasm="",
     minify_js=False,
+    require_minify_js=False,
     js_minify_skip_reason=None,
 ):
     pkg_name = _pkg_name_from_toml(pkg_dir)
@@ -4073,8 +4076,8 @@ def _web_build_impl(
     js_minify_skipped = js_minify_skip_reason
     esbuild_bin = None
 
-    # Validate optional JS minifier override before touching out_dir.
-    if minify_js:
+    # Validate optional JS minifier override (and explicit --minify-js) before touching out_dir.
+    if minify_js or require_minify_js:
         esbuild_bin, esb_reason, esb_err = _resolve_esbuild(os.environ)
         if esb_err:
             return {
@@ -4085,6 +4088,18 @@ def _web_build_impl(
                 "js_minify_ran": False,
             }
         if not esbuild_bin:
+            if require_minify_js:
+                if esb_reason == "INVAR_WEB_JS_MINIFY=0":
+                    err_msg = "--minify-js conflicts with INVAR_WEB_JS_MINIFY=0"
+                else:
+                    err_msg = "--minify-js requested but esbuild not found (install esbuild or set INVAR_ESBUILD)"
+                return {
+                    "ok": False,
+                    "error": err_msg,
+                    "wasm_opt_ran": False,
+                    "wasm_opt_by": None,
+                    "js_minify_ran": False,
+                }
             js_minify_skipped = esb_reason
 
     if prebuilt_wasm:
@@ -4196,7 +4211,7 @@ def _web_build_impl(
                 "js_minify_ran": False,
             }
         js_minify_ran = True
-    js_raw_bytes = sum(os.path.getsize(os.path.join(out_dir, wf)) for wf in WEB_DIST_RUNTIME_FILES)
+    js_bytes = sum(os.path.getsize(os.path.join(out_dir, wf)) for wf in WEB_DIST_RUNTIME_FILES)
     if pkg_name != "lg_web":
         for cf in ("_headers", "_redirects"):
             custom_src = os.path.join(pkg_dir, cf)
@@ -4283,7 +4298,7 @@ def _web_build_impl(
         "raw_bytes": raw_bytes,
         "gzip_bytes": gzip_bytes,
         "brotli_bytes": brotli_bytes,
-        "js_raw_bytes": js_raw_bytes,
+        "js_bytes": js_bytes,
         "imports_total": imp_res["total"],
         "imports_missing": imp_res["missing"],
         "wasm_opt_ran": wasm_opt_ran,
@@ -4330,6 +4345,7 @@ def cmd_web(args):
             args.opt,
             prebuilt_wasm=prebuilt_wasm,
             minify_js=minify_js,
+            require_minify_js=bool(opt_minify_js),
             js_minify_skip_reason=js_skip_reason,
         )
         if res.get("ok") and out_wasm and os.path.isfile(res["wasm_file"]):
@@ -4372,6 +4388,7 @@ def cmd_web(args):
                 track_dist=False,
                 prebuilt_wasm=prebuilt_wasm,
                 minify_js=bool(opt_minify_js),
+                require_minify_js=bool(opt_minify_js),
             )
             if node and res.get("ok") and res.get("js_minify_ran"):
                 for wf in WEB_DIST_RUNTIME_FILES:
@@ -4403,7 +4420,15 @@ def cmd_web(args):
         emit_json(err) if args.json else print(err["error"], file=sys.stderr)
         return 1
     out_dir = os.path.abspath(args.out) if args.out else os.path.join(INVAR_ROOT, "target", "web-dev")
-    res = _web_build_impl(pkg_dir, out_dir, title, release, args.opt, minify_js=bool(opt_minify_js))
+    res = _web_build_impl(
+        pkg_dir,
+        out_dir,
+        title,
+        release,
+        args.opt,
+        minify_js=bool(opt_minify_js),
+        require_minify_js=bool(opt_minify_js),
+    )
     if not res["ok"]:
         emit_json(res) if args.json else print(f"Build failed: {res.get('error')}", file=sys.stderr)
         return 1
@@ -5528,7 +5553,7 @@ def build_parser():
     js_min_grp.add_argument(
         "--minify-js",
         action="store_true",
-        help="Minify copied JS glue in output dir via esbuild (default on for release web build)",
+        help="Require esbuild JS minification of copied JS glue (fails if esbuild is unavailable; default release web build auto-minifies when esbuild is on PATH or INVAR_ESBUILD)",
     )
     js_min_grp.add_argument(
         "--no-minify-js",
