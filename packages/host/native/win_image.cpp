@@ -622,7 +622,7 @@ static HGLOBAL dib_of_bgra(IWICBitmapSource *src) {
   UINT stride = w * 4;
   size_t pixels = (size_t)stride * h;
   // (what a DWORD-sized buffer CopyPixels takes holds, at most)
-  if (pixels > MAXDWORD) return NULL;
+  if (pixels > MAXDWORD - sizeof(BITMAPINFOHEADER)) return NULL;
   HGLOBAL g = GlobalAlloc(GMEM_MOVEABLE, sizeof(BITMAPINFOHEADER) + pixels);
   uint8_t *p = g ? (uint8_t *)GlobalLock(g) : NULL;
   BYTE *row = p ? (BYTE *)malloc(stride) : NULL;

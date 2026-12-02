@@ -579,7 +579,8 @@ static void apply_place(View *v) {
     v->round.Reset();
   }
   apply_visibility(v);
-  if (v->shown) sync_hover_view(v);
+  // (the view under the mouse, this one or one it now covers or uncovers, asked again)
+  if (hovered) sync_hover_view(find(hovered));
   mb_render_commit_with_frame();
   // (a stream's or native player's picture stretched to its rect: committed with the frame too)
   if (v->kind == 4) mb_stream_placed(v->sid, pw, ph, s);
@@ -1265,7 +1266,6 @@ extern "C" void mb_host_view_close(int32_t vid) {
     captured = 0;
     ReleaseCapture();
   }
-  if (hovered == vid) hovered = 0;
   if (v->kind == 1 && v->buffering && v->buf_since) {
     ULONGLONG dt = GetTickCount64() - v->buf_since;
     vlog("view %d: closed while buffering for %llu ms (pos=%.0f ms, ahead=%.0f ms, given=%.0f/%.0f, drawn=%d)", vid,

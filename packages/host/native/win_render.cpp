@@ -54,6 +54,17 @@ static int video_support = 1;
 // the glyphs' atlas: a texture array of pages mb_atlas_size square (atlas_pages.h), as many as atlas_pages_n
 static ID3D11Texture2D *atlas;
 static int atlas_pages_n = 1;
+// glyphs put in the atlas and not yet in its texture (mb_atlas_upload, atlas_flush)
+struct AtlasPut {
+  int page, x, y, w, h;
+  size_t off;
+};
+static AtlasPut *atlas_puts;
+static int atlas_puts_n, atlas_puts_cap;
+static uint8_t *atlas_px_buf;
+static size_t atlas_px_len, atlas_px_cap;
+static uint8_t *atlas_row_buf;
+static size_t atlas_row_cap;
 
 static int valid_atlas_size(int size) {
   return size >= 512 && size <= 4096 && (size & (size - 1)) == 0;
@@ -2847,6 +2858,9 @@ static void gpu_q_free(void);
 
 static void release_pipeline(void) {
   gpu_q_free();
+  // (glyphs queued for the atlas let go of with it: a device made anew has an atlas of its own, drawn again)
+  atlas_puts_n = 0;
+  atlas_px_len = 0;
   if (kinds_thread) {
     WaitForSingleObject(kinds_thread, INFINITE);
     CloseHandle(kinds_thread);
@@ -3250,20 +3264,12 @@ extern "C" int mb_atlas_fits(int x, int y, int w, int h) {
 // Glyphs put in the atlas before the next draw, queued (atlas_flush puts them in, as encode_rects begins): those on one
 // shelf one after the other (same page and top, the next 1 px past the last, within one 512 px plot: hostapi's
 // atlas.pion places them so) put in with one UpdateSubresource of the strip they make, not one each.
-struct AtlasPut {
-  int page, x, y, w, h;
-  size_t off;
-};
-static AtlasPut *atlas_puts;
-static int atlas_puts_n, atlas_puts_cap;
-static uint8_t *atlas_px_buf;
-static size_t atlas_px_len, atlas_px_cap;
-static uint8_t *atlas_row_buf;
-static size_t atlas_row_cap;
+static int atlas_updates;  // UpdateSubresource calls made for the atlas (read by the tests)
 
 static void atlas_put_now(int page, int x, int y, int w, int h, const void *rgba) {
   // (a page the atlas no longer has, its device made anew since it was queued: nothing)
   if (!ctx || !atlas || page < 0 || page >= atlas_pages_n) return;
+  atlas_updates++;
   D3D11_BOX box = {(UINT)x, (UINT)y, 0, (UINT)(x + w), (UINT)(y + h), 1};
   ctx->UpdateSubresource(atlas, D3D11CalcSubresource(0, (UINT)page, 1), &box, rgba, (UINT)w * 4, 0);
 }
@@ -3296,10 +3302,15 @@ static void atlas_flush(void) {
       int w = right - first.x;
       size_t bytes = (size_t)w * (size_t)h * 4;
       if (bytes > atlas_row_cap) {
-        uint8_t *grown = (uint8_t *)realloc(atlas_row_buf, bytes);
+        size_t cap = bytes <= (SIZE_MAX / 2) ? bytes * 2 : bytes;
+        uint8_t *grown = (uint8_t *)realloc(atlas_row_buf, cap);
+        if (!grown && cap != bytes) {
+          cap = bytes;
+          grown = (uint8_t *)realloc(atlas_row_buf, cap);
+        }
         if (grown) {
           atlas_row_buf = grown;
-          atlas_row_cap = bytes;
+          atlas_row_cap = cap;
         }
       }
       if (atlas_row_buf && atlas_row_cap >= bytes) {
@@ -3337,6 +3348,7 @@ void mb_atlas_upload(int x, int y, int w, int h, const void *rgba) {
   int page = y / mb_atlas_size, ly = y - page * mb_atlas_size;
   if (atlas_occ_mark(page, x, ly, w, h)) g_atlas_overwrite_seq++;
   size_t bytes = (size_t)w * (size_t)h * 4;
+  if (bytes > SIZE_MAX - atlas_px_len) atlas_flush();
   // (no room to queue it: what is queued put in first, then this, in order)
   if (atlas_puts_n == atlas_puts_cap) {
     int cap = atlas_puts_cap ? atlas_puts_cap * 2 : 128;
@@ -3744,11 +3756,11 @@ static void ad_finalize_frame(RenderWin *w, int whole_frame, uint64_t serial) {
 static void slots_free(void);
 
 static void glass_free(void) {
+  slots_free();
   if (!ctx) return;
   ID3D11ShaderResourceView *none[6] = {NULL, NULL, NULL, NULL, NULL, NULL};
   ctx->PSSetShaderResources(0, 6, none);
   gsrv = NULL;
-  slots_free();
   for (int j = 0; j < 5; j++) {
     if (lv[j].srv) lv[j].srv->Release();
     if (lv[j].rt) lv[j].rt->Release();
@@ -4313,9 +4325,12 @@ static void show_blur(const Grab *m, const level *L) {
   }
 }
 
+static int glass_blurs;  // captures copied and blurred (blur_grab), not shown from a slot (read by the tests)
+
 // Capture m copied out of target, its stream holes' pictures put in, and blurred (into one of the levels: the one
 // returned); NULL when the levels cannot be had.
 static level *blur_grab(ID3D11RenderTargetView *target, const Grab *m, int pw, int ph) {
+  glass_blurs++;
   int px0 = m->px0, py0 = m->py0, w = m->w, h = m->h, k = m->k;
   float sc = (float)vscale;
   if (!ensure_levels(w, h, pw, ph)) return NULL;
@@ -4548,10 +4563,6 @@ static DXGI_FORMAT level_format(const level *l) {
 
 static size_t level_bytes(const level *l) { return l->t ? (size_t)l->w * (size_t)l->h * 4 : 0; }
 
-static void slots_invalidate(void) {
-  for (int i = 0; i < MB_GLASS_SLOTS; i++) gslots[i].valid = 0;
-}
-
 static void slots_free(void) {
   for (int i = 0; i < MB_GLASS_SLOTS; i++) {
     level_release(&gslots[i].bt);
@@ -4760,7 +4771,7 @@ static int slot_same(const Grab *m, const double key[7]) {
         s->atlas_gen == atlas_gen && s->atlas_overwrite_seq == g_atlas_overwrite_seq &&
         s->has_image == under_has_image && (!under_has_image || s->image_free_seq == image_free_seq) &&
         memcmp(&s->grab, m, sizeof *m) == 0 && memcmp(s->key, key, sizeof s->key) == 0 &&
-        memcmp(s->under, under_now, under_now_n * sizeof(float)) == 0)
+        (under_now_n == 0 || memcmp(s->under, under_now, under_now_n * sizeof(float)) == 0))
       return i;
   }
   return -1;
@@ -4911,11 +4922,11 @@ static int capture(ID3D11RenderTargetView *target, int pw, int ph, const float *
   } else {
     level *L = blur_grab(target, &m, pw, ph);
     if (!L) return 0;
-    slot = slot_fill(&m, L);
+    // (an image drawn under it that had no texture yet: it comes under the same instances, so this blur is not kept
+    // to be shown again as theirs; nor one that cannot be known again, shown from its level as it is)
+    slot = known && !encode_missing ? slot_fill(&m, L) : -1;
     if (slot >= 0) {
-      // (an image drawn under it that had no texture yet: it comes under the same instances, so this blur is not kept
-      // to be shown again as theirs)
-      if (known && !encode_missing) slot_keep(slot, &m, key);
+      slot_keep(slot, &m, key);
       slot_show(&m, slot);
     } else {
       show_blur(&m, L);
@@ -6903,7 +6914,6 @@ int mb_screen_snapshot(void *hwnd, const wchar_t *path) {
   return ok;
 }
 
-// The GPU's time is not measured here.
 // The GPU's time for the last completed D3D11 frame (non-blocking timestamp query ring), in ms (-1: none yet).
 extern "C" double mb_host_gpu_ms(void) {
   gpu_q_poll();

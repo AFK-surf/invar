@@ -9,6 +9,8 @@
 // 2. Top-down 32-bit BI_RGB BMP uploads to DXGI_FORMAT_B8G8R8X8_UNORM and mb_host_image_pixels swaps R/B with alpha=255.
 // 3. Regular PNG decoded via WIC uploads to DXGI_FORMAT_B8G8R8A8_UNORM and mb_host_image_pixels reads back premultiplied RGBA.
 // 4. Malformed MBRAWPRE vectors fail directly with state == -1 without falling through to WIC.
+// 7. mb_clipboard_image_prepare turns non-PNG pictures (BMP; JPEG with EXIF orientation, upright) into an exact-size
+//    PNG and a bottom-up 32-bit CF_DIB, and gives nothing for bytes no decoder reads.
 #define MB_NO_MOONBIT_H 1
 #ifndef _CRT_SECURE_NO_WARNINGS
 #define _CRT_SECURE_NO_WARNINGS
@@ -139,6 +141,120 @@ static int make_wic_png_2x2(uint8_t **out_png, size_t *out_len) {
   if (enc) enc->Release();
   if (stream) stream->Release();
   if (wic) wic->Release();
+  return ok;
+}
+
+// Encode a w × h BGRA picture via WIC as `container` (JPEG, PNG, ...), with EXIF orientation `orient` written into the
+// frame's metadata when it is not 0 (JPEG: /app1/ifd/{ushort=274}).
+static int make_wic_image(REFGUID container, const uint8_t *bgra, UINT w, UINT h, UINT16 orient, uint8_t **out,
+                          size_t *out_len) {
+  *out = NULL;
+  *out_len = 0;
+  IWICImagingFactory *wic = NULL;
+  IStream *stream = NULL;
+  IWICBitmapEncoder *enc = NULL;
+  IWICBitmapFrameEncode *frame = NULL;
+  IWICMetadataQueryWriter *meta = NULL;
+  int ok = 0;
+  WICPixelFormatGUID fmt = GUID_WICPixelFormat32bppBGRA;
+  int framed = SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory, NULL, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic))) &&
+               SUCCEEDED(CreateStreamOnHGlobal(NULL, TRUE, &stream)) &&
+               SUCCEEDED(wic->CreateEncoder(container, NULL, &enc)) &&
+               SUCCEEDED(enc->Initialize(stream, WICBitmapEncoderNoCache)) &&
+               SUCCEEDED(enc->CreateNewFrame(&frame, NULL)) && SUCCEEDED(frame->Initialize(NULL)) &&
+               SUCCEEDED(frame->SetSize(w, h)) && SUCCEEDED(frame->SetPixelFormat(&fmt));
+  if (framed && orient) {
+    PROPVARIANT v;
+    PropVariantInit(&v);
+    v.vt = VT_UI2;
+    v.uiVal = orient;
+    framed = SUCCEEDED(frame->GetMetadataQueryWriter(&meta)) &&
+             SUCCEEDED(meta->SetMetadataByName(L"/app1/ifd/{ushort=274}", &v));
+  }
+  if (framed) {
+    // (a 24bpp encoder, JPEG's, given the format it takes: the pixels converted to it)
+    IWICBitmap *bmp = NULL;
+    if (SUCCEEDED(wic->CreateBitmapFromMemory(w, h, GUID_WICPixelFormat32bppBGRA, w * 4, w * h * 4, (BYTE *)bgra,
+                                              &bmp)) &&
+        SUCCEEDED(frame->WriteSource(bmp, NULL)) && SUCCEEDED(frame->Commit()) && SUCCEEDED(enc->Commit())) {
+      HGLOBAL hg = NULL;
+      STATSTG st = {};
+      if (SUCCEEDED(GetHGlobalFromStream(stream, &hg)) && SUCCEEDED(stream->Stat(&st, STATFLAG_NONAME))) {
+        size_t n = (size_t)st.cbSize.QuadPart;
+        const void *p = GlobalLock(hg);
+        *out = (uint8_t *)malloc(n ? n : 1);
+        if (p && *out) {
+          memcpy(*out, p, n);
+          *out_len = n;
+          ok = 1;
+        }
+        if (p) GlobalUnlock(hg);
+      }
+    }
+    if (bmp) bmp->Release();
+  }
+  if (meta) meta->Release();
+  if (frame) frame->Release();
+  if (enc) enc->Release();
+  if (stream) stream->Release();
+  if (wic) wic->Release();
+  return ok;
+}
+
+// The PNG in clipboard memory `h` decoded (its size and top-left and bottom-left BGRA pixels); 1 when it decodes and
+// ends exactly at the memory's end (IEND last, nothing after it).
+static int clip_png_info(HGLOBAL h, UINT *w, UINT *ht, uint8_t top[4], uint8_t bottom[4]) {
+  SIZE_T n = GlobalSize(h);
+  const uint8_t *p = (const uint8_t *)GlobalLock(h);
+  int ok = 0;
+  static const unsigned char sig[8] = {0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'};
+  if (p && n > 20 && memcmp(p, sig, 8) == 0 && memcmp(p + n - 8, "IEND", 4) == 0) {
+    IWICImagingFactory *wic = NULL;
+    IWICStream *in = NULL;
+    IWICBitmapDecoder *dec = NULL;
+    IWICBitmapFrameDecode *frame = NULL;
+    IWICFormatConverter *conv = NULL;
+    if (SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory, NULL, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic))) &&
+        SUCCEEDED(wic->CreateStream(&in)) && SUCCEEDED(in->InitializeFromMemory((BYTE *)p, (DWORD)n)) &&
+        SUCCEEDED(wic->CreateDecoderFromStream(in, NULL, WICDecodeMetadataCacheOnDemand, &dec)) &&
+        SUCCEEDED(dec->GetFrame(0, &frame)) && SUCCEEDED(wic->CreateFormatConverter(&conv)) &&
+        SUCCEEDED(conv->Initialize(frame, GUID_WICPixelFormat32bppBGRA, WICBitmapDitherTypeNone, NULL, 0.0,
+                                   WICBitmapPaletteTypeCustom)) &&
+        SUCCEEDED(conv->GetSize(w, ht)) && *w > 0 && *ht > 0) {
+      WICRect r0 = {0, 0, 1, 1};
+      WICRect r1 = {0, (INT)*ht - 1, 1, 1};
+      ok = SUCCEEDED(conv->CopyPixels(&r0, 4, 4, top)) && SUCCEEDED(conv->CopyPixels(&r1, 4, 4, bottom));
+    }
+    if (conv) conv->Release();
+    if (frame) frame->Release();
+    if (dec) dec->Release();
+    if (in) in->Release();
+    if (wic) wic->Release();
+  }
+  if (p) GlobalUnlock(h);
+  return ok;
+}
+
+// A CF_DIB in clipboard memory `h`: its header's size, depth and compression, and the BGRA of its first row in memory
+// (the picture's bottom row) and its last (the top row). 1 when it holds a 32-bit BI_RGB bottom-up DIB exactly.
+static int clip_dib_info(HGLOBAL h, LONG *w, LONG *ht, uint8_t bottom[4], uint8_t top[4]) {
+  SIZE_T n = GlobalSize(h);
+  const uint8_t *p = (const uint8_t *)GlobalLock(h);
+  int ok = 0;
+  if (p && n >= sizeof(BITMAPINFOHEADER)) {
+    const BITMAPINFOHEADER *bh = (const BITMAPINFOHEADER *)p;
+    *w = bh->biWidth;
+    *ht = bh->biHeight;
+    size_t px = (size_t)bh->biWidth * 4u * (size_t)(bh->biHeight > 0 ? bh->biHeight : 0);
+    if (bh->biSize == sizeof(BITMAPINFOHEADER) && bh->biBitCount == 32 && bh->biCompression == BI_RGB &&
+        bh->biWidth > 0 && bh->biHeight > 0 && bh->biSizeImage == (DWORD)px && n >= sizeof *bh + px) {
+      const uint8_t *bits = p + sizeof *bh;
+      memcpy(bottom, bits, 4);
+      memcpy(top, bits + (size_t)(bh->biHeight - 1) * (size_t)bh->biWidth * 4u, 4);
+      ok = 1;
+    }
+  }
+  if (p) GlobalUnlock(h);
   return ok;
 }
 
@@ -356,6 +472,84 @@ int main(void) {
       mb_host_image_free(id_scale);
       free(png16);
     }
+  }
+
+  // 7. mb_clipboard_image_prepare: a BMP (no PNG) made both a PNG ending exactly at its memory's end and a bottom-up
+  //    32-bit CF_DIB of its pixels; a JPEG with EXIF orientation 6 turned upright first (16 × 8 stored, left red /
+  //    right blue: 8 × 16 upright, red on top); bytes no decoder reads give nothing.
+  {
+    size_t len = 0;
+    uint8_t *bmp = make_raw_bmp(3, 2, 200, 100, 50, &len);
+    HGLOBAL png = NULL, dib = NULL;
+    CHECK(mb_clipboard_image_prepare(bmp, len, &png, &dib) == 1);
+    CHECK(png != NULL && dib != NULL);
+    UINT pw = 0, ph = 0;
+    uint8_t ptop[4] = {}, pbot[4] = {};
+    if (png) {
+      CHECK(clip_png_info(png, &pw, &ph, ptop, pbot) == 1);
+      CHECK(pw == 3 && ph == 2);
+      CHECK(ptop[0] == 50 && ptop[1] == 100 && ptop[2] == 200 && ptop[3] == 255);
+      GlobalFree(png);
+    }
+    LONG dw = 0, dh = 0;
+    uint8_t dbot[4] = {}, dtop[4] = {};
+    if (dib) {
+      CHECK(clip_dib_info(dib, &dw, &dh, dbot, dtop) == 1);
+      CHECK(dw == 3 && dh == 2);
+      CHECK(dtop[0] == 50 && dtop[1] == 100 && dtop[2] == 200 && dtop[3] == 255);
+      GlobalFree(dib);
+    }
+    // (the DIB alone asked for, as mb_dib_of_png asks)
+    HGLOBAL dib_only = NULL;
+    CHECK(mb_clipboard_image_prepare(bmp, len, NULL, &dib_only) == 1 && dib_only != NULL);
+    if (dib_only) GlobalFree(dib_only);
+    free(bmp);
+
+    const UINT JW = 16, JH = 8;
+    uint8_t jbgra[16 * 8 * 4];
+    for (UINT y = 0; y < JH; y++) {
+      for (UINT x = 0; x < JW; x++) {
+        uint8_t *c = jbgra + ((size_t)y * JW + x) * 4u;
+        int red = x < JW / 2;
+        c[0] = (uint8_t)(red ? 20 : 230);
+        c[1] = 20;
+        c[2] = (uint8_t)(red ? 230 : 20);
+        c[3] = 255;
+      }
+    }
+    uint8_t *jpg = NULL;
+    size_t jlen = 0;
+    CHECK(make_wic_image(GUID_ContainerFormatJpeg, jbgra, JW, JH, 6, &jpg, &jlen) == 1);
+    if (jpg) {
+      png = dib = NULL;
+      CHECK(mb_clipboard_image_prepare(jpg, jlen, &png, &dib) == 1);
+      CHECK(png != NULL && dib != NULL);
+      if (png) {
+        CHECK(clip_png_info(png, &pw, &ph, ptop, pbot) == 1);
+        printf("win_image_test: jpeg exif6 png %ux%u top=(%u,%u,%u) bottom=(%u,%u,%u)\n", pw, ph, (unsigned)ptop[2],
+               (unsigned)ptop[1], (unsigned)ptop[0], (unsigned)pbot[2], (unsigned)pbot[1], (unsigned)pbot[0]);
+        CHECK(pw == JH && ph == JW);
+        CHECK(ptop[2] > 180 && ptop[0] < 80);  // red on top
+        CHECK(pbot[0] > 180 && pbot[2] < 80);  // blue at the bottom
+        GlobalFree(png);
+      }
+      if (dib) {
+        CHECK(clip_dib_info(dib, &dw, &dh, dbot, dtop) == 1);
+        CHECK(dw == (LONG)JH && dh == (LONG)JW);
+        CHECK(dtop[2] > 180 && dtop[0] < 80);
+        CHECK(dbot[0] > 180 && dbot[2] < 80);
+        GlobalFree(dib);
+      }
+      free(jpg);
+    }
+
+    static const uint8_t junk[32] = {'n', 'o', 't', ' ', 'a', 'n', ' ', 'i', 'm', 'a', 'g', 'e', 1, 2, 3, 4,
+                                     5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20};
+    png = dib = (HGLOBAL)1;
+    CHECK(mb_clipboard_image_prepare(junk, sizeof junk, &png, &dib) == 0);
+    CHECK(png == NULL && dib == NULL);
+    CHECK(mb_clipboard_image_prepare(junk, 0, &png, &dib) == 0);
+    CHECK(mb_clipboard_image_prepare(NULL, 8, &png, &dib) == 0);
   }
 
   g_test_ctx->Release();
