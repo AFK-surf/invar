@@ -1,0 +1,248 @@
+// Perf-92 parity tests for `packages/ui/src/glass_layer.pion` (`merge_liquid_layers` bounded `[lo ..< hi]` permutation
+// window) and `packages/ui/src/view_ride.pion` (`ride_scan_range` branch reorder), halt-based so they also run under
+// `--release`. Global `ride_spans`, `list_heads`, `inst_owners` and `bone_insts` are snapshotted and restored.
+
+fn u92_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    halt::saying("perf92_ui_test: " + msg, loc="perf92_ui_test.pion")
+  }
+}
+
+fn u92_slot(at : Int, glass_idx : Int, shadow_idx : Int, sub_start : Int, sub_end : Int, x0 : Double) -> GlassSlot {
+  GlassSlot::{
+    layer: 1,
+    nav_scope: 0,
+    id: view::NodeId::{ at: at, gen: 0 },
+    glass_idx: glass_idx,
+    shadow_idx: shadow_idx,
+    sub_start: sub_start,
+    sub_end: sub_end,
+    x0: x0,
+    y0: 10.0,
+    x1: x0 + 50.0,
+    y1: 50.0,
+    cx0: 0.0,
+    cy0: 0.0,
+    cx1: 400.0,
+    cy1: 300.0,
+    merge_max: 24.0,
+    break_gap: 32.0,
+  }
+}
+
+/// 29 instances: untouched prefix `0..12`, glass 12 (shadow 13, child 14), unrelated 15, glass 16 (shadow 17, child
+/// 18), untouched suffix `19..29`; each instance's index stamped in slot 12.
+fn u92_frame() -> Ctx {
+  let c = Ctx::new()
+  c.width = 400.0
+  c.height = 300.0
+  c.scale = 2.0
+  c.ninst = 0
+  for k in 0..<29 {
+    c.push_inst(
+      k.to_double() * 10.0,
+      5.0,
+      20.0,
+      20.0,
+      4.0,
+      if k == 12 || k == 16 { 6.0 } else if k == 13 || k == 17 { 2.0 } else { 0.0 },
+      0.0,
+      0.0,
+      c64(0xFFFF, 0xFFFF),
+      1.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+    )
+    c.inst[k * inst_size + 12] = k.to_double()
+    if k == 12 || k == 16 {
+      c.inst[k * inst_size + 15] = if k == 12 { 0.9 } else { 0.5 }
+    }
+  }
+  c
+}
+
+test "perf92: merge_liquid_layers bounded [lo..<hi] preserves untouched prefix/suffix and remaps ride_spans/list_heads" {
+  let c = u92_frame()
+  let saved_ride_spans = ride_spans.copy()
+  ride_spans.clear()
+  ride_spans.push(3) // untouched prefix (< lo)
+  ride_spans.push(15) // inside [lo ..< hi], moves before the merged cluster
+  ride_spans.push(24) // untouched suffix (>= hi)
+  let saved_list_heads = list_heads.copy()
+  list_heads.clear()
+  let head_ats = [2, 14, 18, 27]
+  for at in head_ats {
+    list_heads.push(ListHead::{ at: at, head: FixedArray::make(inst_size, 0.0), id: view::NodeId::{ at: at, gen: 0 }, bx: 0.0, by: 0.0, s: 1.0 })
+  }
+  c.merge_liquid_layers(0, [u92_slot(1, 12, 13, 12, 15, 10.0), u92_slot(2, 16, 17, 16, 19, 64.0)])
+  let remapped_ride_spans = ride_spans.copy()
+  let remapped_heads : Array[Int] = []
+  for h in list_heads {
+    remapped_heads.push(h.at)
+  }
+  ride_spans.clear()
+  for v in saved_ride_spans {
+    ride_spans.push(v)
+  }
+  list_heads.clear()
+  for h in saved_list_heads {
+    list_heads.push(h)
+  }
+  u92_check(c.ninst == 29, "instance count must stay 29")
+  // Prefix [0..12) and suffix [19..29) strictly untouched in place.
+  for k in 0..<12 {
+    u92_check(c.inst[k * inst_size + 12] == k.to_double(), "prefix instance " + k.to_string() + " moved")
+  }
+  for k in 19..<29 {
+    u92_check(c.inst[k * inst_size + 12] == k.to_double(), "suffix instance " + k.to_string() + " moved")
+  }
+  // Inside [12..19): untouched instance 15 first; then the cluster at anchor 19 emits shadows [13, 17], adjacent
+  // glasses [12 (higher alpha), 16], then children [14, 18].
+  let want = [15, 13, 17, 12, 16, 14, 18]
+  for r in 0..<7 {
+    let got = c.inst[(12 + r) * inst_size + 12].to_int()
+    u92_check(got == want[r], "window slot " + (12 + r).to_string() + " holds " + got.to_string() + ", want " + want[r].to_string())
+  }
+  // Shared negative capture id and merge radius on the two adjacent glass instances (indices 15 and 16).
+  u92_check(c.inst[15 * inst_size + 20] < 0.0, "merged glass must get a negative capture id")
+  u92_check(c.inst[15 * inst_size + 20] == c.inst[16 * inst_size + 20], "merged glasses must share one capture id")
+  u92_check(c.inst[15 * inst_size + 23] > 0.0 && c.inst[15 * inst_size + 23] == c.inst[16 * inst_size + 23], "shared m_eff")
+  // `ride_spans` / `list_heads` remapped across prefix, interior, and suffix.
+  u92_check(remapped_ride_spans.length() == 3, "ride_spans length")
+  u92_check(remapped_ride_spans[0] == 3 && remapped_ride_spans[1] == 12 && remapped_ride_spans[2] == 24, "ride_spans remap")
+  u92_check(remapped_heads.length() == 4, "list_heads length")
+  u92_check(remapped_heads[0] == 2 && remapped_heads[1] == 17 && remapped_heads[2] == 18 && remapped_heads[3] == 27, "list_heads remap")
+}
+
+test "perf92: merge_liquid_layers bounded window keeps inst_owners and bone_insts in step with instances" {
+  let c = u92_frame()
+  let was_on = inst_owners.on
+  let saved_owner = inst_owners.owner.copy()
+  let saved_cell = inst_owners.cell.copy()
+  let saved_tree = inst_owners.tree.copy()
+  let saved_mark = inst_owners.mark.copy()
+  let saved_bones = bone_insts.to_array()
+  inst_owners.on = true
+  inst_owners.owner.clear()
+  inst_owners.cell.clear()
+  inst_owners.tree.clear()
+  inst_owners.mark.clear()
+  for k in 0..<29 {
+    inst_owners.owner.push(1000 + k)
+    inst_owners.cell.push((k.to_double(), 1.0))
+    inst_owners.tree.push(Some(view::NodeId::{ at: k, gen: 7 }))
+    inst_owners.mark.push(k)
+  }
+  bone_insts.clear()
+  bone_insts.insert(4) // prefix
+  bone_insts.insert(14) // child of glass 12 inside the window
+  bone_insts.insert(25) // suffix
+  c.merge_liquid_layers(0, [u92_slot(1, 12, 13, 12, 15, 10.0), u92_slot(2, 16, 17, 16, 19, 64.0)])
+  let owners = inst_owners.owner.copy()
+  let cells = inst_owners.cell.copy()
+  let trees = inst_owners.tree.copy()
+  let marks = inst_owners.mark.copy()
+  let bones = bone_insts.to_array()
+  inst_owners.on = was_on
+  inst_owners.owner.clear()
+  inst_owners.cell.clear()
+  inst_owners.tree.clear()
+  inst_owners.mark.clear()
+  for v in saved_owner {
+    inst_owners.owner.push(v)
+  }
+  for v in saved_cell {
+    inst_owners.cell.push(v)
+  }
+  for v in saved_tree {
+    inst_owners.tree.push(v)
+  }
+  for v in saved_mark {
+    inst_owners.mark.push(v)
+  }
+  bone_insts.clear()
+  for v in saved_bones {
+    bone_insts.insert(v)
+  }
+  for k in 0..<29 {
+    let src = c.inst[k * inst_size + 12].to_int()
+    u92_check(owners[k] == 1000 + src, "owner at " + k.to_string() + " not in step with instance " + src.to_string())
+    u92_check(cells[k].0 == src.to_double(), "cell at " + k.to_string() + " not in step")
+    u92_check(trees[k] == Some(view::NodeId::{ at: src, gen: 7 }), "tree at " + k.to_string() + " not in step")
+    u92_check(marks[k] == src, "mark at " + k.to_string() + " not in step")
+  }
+  // Bone 14 (child of glass 12) lands at 17; prefix 4 and suffix 25 stay.
+  u92_check(bones.length() == 3, "bone count must stay 3, got " + bones.length().to_string())
+  u92_check(bones.contains(4) && bones.contains(17) && bones.contains(25), "bones must follow their instances")
+}
+
+fn u92_ref_scan(inst : FixedArray[Double], i0 : Int, i1 : Int) -> (Array[Int], Array[Int], Bool) {
+  let bands : Array[Int] = []
+  let glasses : Array[Int] = []
+  let mut groupable = true
+  for i in i0..<i1 {
+    let b = i * inst_size
+    let kind = inst[b + 5]
+    let t = inst[b + 20]
+    if groupable && (t < 0.0 || kind == 9.0 || t >= damage::stream_tex_base) {
+      groupable = false
+    }
+    if kind == 11.0 {
+      bands.push(i)
+    } else if t < 0.0 && (kind == 5.0 || kind == 6.0) {
+      glasses.push(i)
+    }
+  }
+  (bands, glasses, groupable)
+}
+
+fn u92_same_ints(a : Array[Int], b : Array[Int]) -> Bool {
+  if a.length() != b.length() {
+    return false
+  }
+  for i in 0..<a.length() {
+    if a[i] != b[i] {
+      return false
+    }
+  }
+  true
+}
+
+test "perf92: ride_scan_range reordered kind/texture branches match the reference classification" {
+  let kinds = [0.0, 1.0, 2.0, 5.0, 6.0, 9.0, 10.0, 11.0, 12.0]
+  let texes = [0.0, 3.0, -1.0, -7.0, damage::stream_tex_base, damage::stream_tex_base + 5.0, 0.0 / 0.0]
+  // Every (kind, texture) pair alone, then every ordered pair of them in one range.
+  let combos : Array[(Double, Double)] = []
+  for k in kinds {
+    for t in texes {
+      combos.push((k, t))
+    }
+  }
+  let n = combos.length()
+  let mut cases = 0
+  for a in 0..<n {
+    for bi in 0..<(n + 1) {
+      let count = if bi == n { 1 } else { 2 }
+      let inst = FixedArray::make(count * inst_size, 0.0)
+      inst[5] = combos[a].0
+      inst[20] = combos[a].1
+      if count == 2 {
+        inst[inst_size + 5] = combos[bi].0
+        inst[inst_size + 20] = combos[bi].1
+      }
+      let moves = FixedArray::make(count, 0)
+      let (bands, glasses, _, _, groupable) = ride_scan_range(
+        inst, moves, 0, count, 0.0, 0.0, 0.0, 0.0, true, 0.0, 0.0, 0.0, 0.0, empty_ride_ints, empty_ride_ints, false, 0, true,
+      )
+      let (rb, rg, rgroup) = u92_ref_scan(inst, 0, count)
+      u92_check(u92_same_ints(bands, rb), "band_ats differ at case " + cases.to_string())
+      u92_check(u92_same_ints(glasses, rg), "glass_ats differ at case " + cases.to_string())
+      u92_check(groupable == rgroup, "groupable differs at case " + cases.to_string())
+      cases = cases + 1
+    }
+  }
+  u92_check(cases == n * (n + 1), "expected every combination checked")
+  u92_check(empty_ride_ints.length() == 0, "shared empty_ride_ints sentinel must remain empty")
+}
