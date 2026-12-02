@@ -34,13 +34,14 @@
   function makeGlassSlots() {
     return Array.from({ length: GLASS_SLOTS }, () => ({
       bt: null, bfb: null, bw: 0, bh: 0, bf: 0,
-      under: null, underN: 0, whole: 0, picked: 0, grab: null, key: null, valid: false, used: 0,
+      under: null, underN: 0, whole: 0, picked: 0, h1: 0, h2: 0, grab: null, key: null, valid: false, used: 0, lastFrame: 0,
     }));
   }
   let canvas, gl, vs, prog, progs = new Array(MB_KINDS + 1).fill(null), progFlat, ufVp, progRect, urVp, urScale, urTop, progGen = 0, progNow = null, post, vao, instBuf, atlasTex, standTex, ta, pw;
   // the glyphs' atlas's pages, every window's texture of it as many (H.atlasPages), and how far each is filled
   let atlasPagesN = 1, atlasUsed = [[0, 0]], atlasLayersMost = 256;
-  let extParallel = null, bootProgs = null, bootPvs = null, bootReady = true;
+  let extParallel = null, pvs = null, progsAll = false, progsScans = 0;
+  let pendingFlat = null, pendingRect = null, pendingPost = null, pendingAd = null;
   // (the programs of PREWARM_KINDS linking in the background, pendingProgs, adopted as a frame first asks for one;
   // glGen: the context's generation, moved on as it is lost or made again, so a prewarm queued for one never links in
   // the next)
@@ -86,17 +87,6 @@
   function tick(rafTs) {
     pending = false;
     pendingRaf = 0;
-    if (!bootReady && bootProgs) {
-      if (shotAt < 0 && extParallel) {
-        for (let i = 0; i < bootProgs.length; i++) {
-          if (!gl.getProgramParameter(bootProgs[i].p, extParallel.COMPLETION_STATUS_KHR)) {
-            H.requestFrame();
-            return;
-          }
-        }
-      }
-      finalizeBootProgs();
-    }
     if (typeof rafTs === 'number' && rafTs >= 0) {
       if (lastRafTs >= 0) {
         const dt = rafTs - lastRafTs;
@@ -2862,67 +2852,50 @@
     o = vec4(mb_pack16(nextT), latch, clamp(bgL, 0.0, 1.0));
   }`;
 
-  function compileAsync(type, src) {
+  // ---- programs: each waited for only as a frame first draws with it ----
+  // Those nearly every frame draws with are started as the context is made (BOOT_KINDS, the rect's, the flat colour's,
+  // the glass passes', the adaptive ink's), linking while the program starts; a frame then starts every other program
+  // it draws with that is neither linked nor started (startNeeded, all of them before any is waited for, so a driver
+  // that compiles off the page's thread (KHR_parallel_shader_compile) links them side by side), and waits for each only
+  // as it first draws with it: never for one it does not draw with. Where the driver compiles off the page's thread,
+  // the rest are linked in the background once the first frame is shown (schedulePrewarm), never in a run to a
+  // declared moment, a rendering or a page a test drives.
+  function compileRaw(type, src) {
     const s = gl.createShader(type);
     gl.shaderSource(s, src);
     gl.compileShader(s);
     return s;
   }
 
-  // whether `p` linked; false, saying nothing, where the context is lost (every link fails then: what it is given back
-  // makes them all again); else what failed thrown, with the logs of its program and shaders
-  function checkLink(p, vsShader, fsShader) {
-    if (gl.getProgramParameter(p, gl.LINK_STATUS)) return true;
-    if (gl.isContextLost && gl.isContextLost()) return false;
-    const plog = gl.getProgramInfoLog(p) || '';
-    const vlog = vsShader && !gl.getShaderParameter(vsShader, gl.COMPILE_STATUS) ? ('VS: ' + gl.getShaderInfoLog(vsShader) + '\n') : '';
-    const flog = fsShader && !gl.getShaderParameter(fsShader, gl.COMPILE_STATUS) ? ('FS: ' + gl.getShaderInfoLog(fsShader) + '\n') : '';
-    throw new Error(vlog + flog + plog);
+  // a program of `vsShader` and the fragment shader `fsSrc` compiled and linked, not waited for
+  function startLink(vsShader, fsSrc, label) {
+    const fs = compileRaw(gl.FRAGMENT_SHADER, fsSrc);
+    const p = gl.createProgram();
+    gl.attachShader(p, vsShader);
+    gl.attachShader(p, fs);
+    gl.linkProgram(p);
+    return { p, vs: vsShader, fs, label };
   }
 
-  const hasOwnProg = (kind) => (kind >= 0 && kind <= 8) || kind === 10 || kind === 11 || kind === MB_KIND_LIQUID_SINGLE;
-  const BOOT_KINDS = [0, 1, 2, 7, 11, 13];
-  // The rest of the programs (MB_KINDS: the one of any kind), heaviest glass first: linked in the background once the
-  // first frame is presented (schedulePrewarm), so the first frame with a panel or a bar finds its program linked.
-  const PREWARM_KINDS = [6, 5, 8, MB_KINDS, 10, 4, 3];
-
-  // a kind's program, or null where its context is lost; its fragment shader let go of either way
-  function finalizeKindProg(p, vsShader, fsShader) {
+  // a started program waited for: it, or null where the context is lost (every link fails then: what it is given back
+  // makes them all again); else what failed thrown, with the logs of its program and shaders. Its fragment shader let
+  // go of either way.
+  function finishLink(pend) {
+    const { p, vs: vsShader, fs, label } = pend;
     try {
-      if (!checkLink(p, vsShader, fsShader)) {
+      if (gl.getProgramParameter(p, gl.LINK_STATUS)) return p;
+      if (gl.isContextLost && gl.isContextLost()) {
         gl.deleteProgram(p);
         return null;
       }
-    } catch (e) {
+      const plog = gl.getProgramInfoLog(p) || '';
+      const vlog = vsShader && !gl.getShaderParameter(vsShader, gl.COMPILE_STATUS) ? ('VS: ' + gl.getShaderInfoLog(vsShader) + '\n') : '';
+      const flog = fs && !gl.getShaderParameter(fs, gl.COMPILE_STATUS) ? ('FS: ' + gl.getShaderInfoLog(fs) + '\n') : '';
       gl.deleteProgram(p);
-      throw e;
+      throw new Error(`${label}: ${vlog}${flog}${plog || 'link failed'}`);
     } finally {
-      gl.deleteShader(fsShader);
+      if (fs) gl.deleteShader(fs);
     }
-    const u = {};
-    for (const n of ['u_vp', 'u_origin', 'u_scale', 'u_top', 'u_atlas', 'u_img', 'u_img_mips', 'u_bd', 'u_map', 'u_uvc', 'u_gb', 'u_shape', 'u_rad', 'u_n', 'u_through', 'u_glight', 'u_segs', 'u_ad', 'u_ad_box', 'u_ad_n']) {
-      u[n] = gl.getUniformLocation(p, n);
-    }
-    gl.useProgram(p);
-    if (u.u_atlas) gl.uniform1i(u.u_atlas, 0);
-    if (u.u_img) gl.uniform1i(u.u_img, 1);
-    if (u.u_img_mips) gl.uniform1i(u.u_img_mips, 1);
-    if (u.u_bd) gl.uniform1i(u.u_bd, 2);
-    if (u.u_segs) gl.uniform1i(u.u_segs, 3);
-    if (u.u_ad) gl.uniform1i(u.u_ad, 4);
-    return { p, u, gen: 0 };
-  }
-
-  // program `idx` (MB_KINDS: of any kind) compiled and linked, not waited for: { p, fs }
-  function startProg(idx) {
-    const kind = idx === MB_KINDS ? -1 : idx;
-    const src = `#version 300 es\n#define ONE_KIND ${kind}\n` + FS.slice('#version 300 es\n'.length);
-    const fs = compileAsync(gl.FRAGMENT_SHADER, src);
-    const p = gl.createProgram();
-    gl.attachShader(p, vs);
-    gl.attachShader(p, fs);
-    gl.linkProgram(p);
-    return { p, fs };
   }
 
   // a program started and never adopted, let go of (in `g`: a window's context, as it closes)
@@ -2937,6 +2910,150 @@
     glGen++;
     prewarmQueued = false;
     pendingProgs = new Array(MB_KINDS + 1).fill(null);
+    pendingFlat = null;
+    pendingRect = null;
+    pendingPost = null;
+    pendingAd = null;
+  }
+
+  const hasOwnProg = (kind) => (kind >= 0 && kind <= 8) || kind === 10 || kind === 11 || kind === MB_KIND_LIQUID_SINGLE;
+  // The kinds' programs nearly every frame draws with (boxes, words, shadows, icons, glass): started as the context is
+  // made, so they link while the program starts; a frame waits only for those it draws with (getProg).
+  const BOOT_KINDS = [0, 1, 2, 7, 11, MB_KIND_LIQUID_SINGLE];
+  // Every program of a kind's (MB_KINDS: the one of any kind), heaviest glass first: those no frame has drawn with yet
+  // linked in the background once the first frame is presented (schedulePrewarm), so the first frame with a panel or
+  // a bar finds its program linked.
+  const PREWARM_KINDS = [6, 5, 8, MB_KINDS, 10, 4, 3, 0, 1, 2, 7, 11, MB_KIND_LIQUID_SINGLE];
+  // (the glass passes' vertex shader: made as the first of them is)
+  function ensurePvs() {
+    if (!pvs) pvs = compileRaw(gl.VERTEX_SHADER, PVS);
+    return pvs;
+  }
+
+  // program `idx` (MB_KINDS: of any kind) compiled and linked, not waited for
+  function startProg(idx) {
+    const kind = idx === MB_KINDS ? -1 : idx;
+    return startLink(vs, `#version 300 es\n#define ONE_KIND ${kind}\n` + FS.slice('#version 300 es\n'.length), 'kind ' + kind);
+  }
+
+  // a kind's program waited for and its samplers set, or null where its context is lost
+  function finishProg(pend) {
+    const p = finishLink(pend);
+    if (!p) return null;
+    const u = {};
+    for (const n of ['u_vp', 'u_origin', 'u_scale', 'u_top', 'u_atlas', 'u_img', 'u_img_mips', 'u_bd', 'u_map', 'u_uvc', 'u_gb', 'u_shape', 'u_rad', 'u_n', 'u_through', 'u_glight', 'u_segs', 'u_ad', 'u_ad_box', 'u_ad_n']) {
+      u[n] = gl.getUniformLocation(p, n);
+    }
+    gl.useProgram(p);
+    progNow = p;
+    if (u.u_atlas) gl.uniform1i(u.u_atlas, 0);
+    if (u.u_img) gl.uniform1i(u.u_img, 1);
+    if (u.u_img_mips) gl.uniform1i(u.u_img_mips, 1);
+    if (u.u_bd) gl.uniform1i(u.u_bd, 2);
+    if (u.u_segs) gl.uniform1i(u.u_segs, 3);
+    if (u.u_ad) gl.uniform1i(u.u_ad, 4);
+    return { p, u, gen: progGen - 1 };
+  }
+
+  const progIdx = (kind) => (kind >= 0 && hasOwnProg(kind) ? kind : MB_KINDS);
+  // (one started adopted, else compiled now; null where the context is lost)
+  function getProg(kind) {
+    const idx = progIdx(kind);
+    let k = progs[idx];
+    if (k) return k;
+    const pend = pendingProgs[idx] || startProg(idx);
+    pendingProgs[idx] = null;
+    k = finishProg(pend);
+    if (k) progs[idx] = k;
+    return k;
+  }
+
+  // the flat colour's program (a band's inside, drawBanded), the sharp rect's (isSimpleRect), the glass passes' and the
+  // adaptive ink's: each linked as it is first drawn with (or adopted from what was started); false where the context
+  // is lost
+  function ensureProgFlat() {
+    if (progFlat) return true;
+    const pend = pendingFlat || startLink(vs, FS_FLAT, 'flat');
+    pendingFlat = null;
+    const p = finishLink(pend);
+    if (!p) return false;
+    progFlat = p;
+    ufVp = gl.getUniformLocation(p, 'u_vp');
+    return true;
+  }
+  function ensureProgRect() {
+    if (progRect) return true;
+    const pend = pendingRect || startLink(vs, FS_RECT, 'rect');
+    pendingRect = null;
+    const p = finishLink(pend);
+    if (!p) return false;
+    progRect = p;
+    urVp = gl.getUniformLocation(p, 'u_vp');
+    urScale = gl.getUniformLocation(p, 'u_scale');
+    urTop = gl.getUniformLocation(p, 'u_top');
+    return true;
+  }
+  function ensurePost() {
+    if (post) return true;
+    const pend = pendingPost || startLink(ensurePvs(), PFS, 'post');
+    pendingPost = null;
+    const p = finishLink(pend);
+    if (!p) return false;
+    post = p;
+    PU = {};
+    for (const n of ['u_src', 'u_lv1', 'u_lv2', 'u_lv3', 'u_a', 'u_b', 'u_c']) PU[n] = gl.getUniformLocation(p, n);
+    return true;
+  }
+  function ensureAdProg() {
+    if (adProg) return true;
+    const pend = pendingAd || startLink(ensurePvs(), AD_FS, 'adaptive');
+    pendingAd = null;
+    const p = finishLink(pend);
+    if (!p) return false;
+    adProg = p;
+    ADU = {};
+    for (const n of ['u_bd', 'u_prev', 'u_map', 'u_uvc', 'u_box', 'u_param']) ADU[n] = gl.getUniformLocation(p, n);
+    return true;
+  }
+
+  // Every kind's program the frame's `n` instances draw with (as drawFrame picks them) that is neither linked nor
+  // started, started, so what the frame waits for is linked side by side, not one after another as it is first drawn
+  // with (the rect's, the flat colour's, the glass passes' and the adaptive ink's are started with the context). Its
+  // first frames only: nothing once every program is linked or started, nor once frames have gone on a while asking
+  // for none (a later frame's first program then waits on its own).
+  function startNeeded(n) {
+    if (progsAll) return;
+    let missing = false;
+    for (const i of PREWARM_KINDS) if (!progs[i] && !pendingProgs[i]) { missing = true; break; }
+    if (!missing || ++progsScans > 120) { progsAll = true; return; }
+    let started = false;
+    const start = (kind) => {
+      const idx = progIdx(kind);
+      if (progs[idx] || pendingProgs[idx]) return;
+      pendingProgs[idx] = startProg(idx);
+      started = true;
+    };
+    for (let i = 0; i < n; i++) {
+      const o = i * INST;
+      const kind = Math.round(f32[o + 5]);
+      if (kind === 12 || kind === 14) continue;
+      const tid = f32[o + 20] | 0;
+      if (kind === 8) {
+        // a lens: its own program, and its children's as its first pass draws them (glass, holes and lenses not)
+        start(8);
+        const childN = lensChildren(i, n);
+        for (let c = i + 1; c <= i + childN; c++) {
+          const ck = Math.round(f32[c * INST + 5]);
+          if (ck === 5 || ck === 6 || ck === 8 || ck === 9 || ck === 12 || ck === 14 || ck === 15 || (f32[c * INST + 20] | 0) < 0) continue;
+          start(hasOwnProg(ck) ? ck : -1);
+        }
+        i += childN;
+      } else if (kind === 15) start(4);
+      else if (tid < 0) start(kind === 6 ? (f32[o + 23] > 0 ? 6 : MB_KIND_LIQUID_SINGLE) : kind);
+      else if (kind === 9 || kind === 6) start(-1);
+      else if (!(tid === 0 && kind === 0 && isSimpleRect(i))) start(kind);
+    }
+    if (started) progsScans = 0;
   }
 
   // Prewarm only where the driver compiles off the page's thread (KHR_parallel_shader_compile: taken as the sign it
@@ -2963,55 +3080,6 @@
     });
   }
 
-  function finalizeBootProgs() {
-    if (!bootProgs) { bootReady = true; return; }
-    const list = bootProgs;
-    const pvs = bootPvs;
-    bootProgs = null;
-    bootPvs = null;
-    for (let i = 0; i < list.length; i++) {
-      const it = list[i];
-      if (it.role === 'flat') {
-        checkLink(it.p, vs, it.fs);
-        gl.deleteShader(it.fs);
-        ufVp = gl.getUniformLocation(it.p, 'u_vp');
-      } else if (it.role === 'rect') {
-        checkLink(it.p, vs, it.fs);
-        gl.deleteShader(it.fs);
-        urVp = gl.getUniformLocation(it.p, 'u_vp');
-        urScale = gl.getUniformLocation(it.p, 'u_scale');
-        urTop = gl.getUniformLocation(it.p, 'u_top');
-      } else if (it.role === 'post') {
-        checkLink(it.p, pvs, it.fs);
-        gl.deleteShader(it.fs);
-        for (const n of ['u_src', 'u_lv1', 'u_lv2', 'u_lv3', 'u_a', 'u_b', 'u_c']) PU[n] = gl.getUniformLocation(it.p, n);
-      } else if (it.role === 'ad') {
-        checkLink(it.p, pvs, it.fs);
-        gl.deleteShader(it.fs);
-        ADU = {};
-        for (const n of ['u_bd', 'u_prev', 'u_map', 'u_uvc', 'u_box', 'u_param']) ADU[n] = gl.getUniformLocation(it.p, n);
-      } else if (it.role === 'kind') {
-        progs[it.kind] = finalizeKindProg(it.p, vs, it.fs);
-      }
-    }
-    if (pvs) gl.deleteShader(pvs);
-    bootReady = true;
-    progGen++;
-    progNow = null;
-  }
-
-  // (one prewarmed adopted, else compiled now; null where the context is lost)
-  function getProg(kind) {
-    const idx = kind >= 0 && hasOwnProg(kind) ? kind : MB_KINDS;
-    let k = progs[idx];
-    if (k) return k;
-    const pend = pendingProgs[idx] || startProg(idx);
-    pendingProgs[idx] = null;
-    k = finalizeKindProg(pend.p, vs, pend.fs);
-    if (k) progs[idx] = k;
-    return k;
-  }
-
   let progCur = null;
   function setImgMips(m) {
     if (progCur && progCur.u.u_img_mips) gl.uniform1i(progCur.u.u_img_mips, m > 0 ? m : 1);
@@ -3025,8 +3093,10 @@
     const k = getProg(kind);
     if (!k) return;
     progCur = k;
-    progNow = k.p;
-    gl.useProgram(k.p);
+    if (progNow !== k.p) {
+      progNow = k.p;
+      gl.useProgram(k.p);
+    }
     if (k.gen === progGen) return;
     k.gen = progGen;
     const u = k.u;
@@ -3076,50 +3146,28 @@
     cv = null;
     cvOk = false;
     progs = new Array(MB_KINDS + 1).fill(null);
+    progsAll = false;
+    progsScans = 0;
+    progFlat = null;
+    ufVp = null;
+    progRect = null;
+    urVp = urScale = urTop = null;
+    post = null;
+    adProg = null;
+    pvs = null;
     prog = null;
+    progCur = null;
     U = {};
     PU = {};
     ADU = {};
-    vs = compileAsync(gl.VERTEX_SHADER, VS);
-    const pvs = compileAsync(gl.VERTEX_SHADER, PVS);
-    bootPvs = pvs;
-    const batch = [];
-    const fsFlat = compileAsync(gl.FRAGMENT_SHADER, FS_FLAT);
-    progFlat = gl.createProgram();
-    gl.attachShader(progFlat, vs);
-    gl.attachShader(progFlat, fsFlat);
-    gl.linkProgram(progFlat);
-    batch.push({ role: 'flat', p: progFlat, fs: fsFlat });
-    const fsRect = compileAsync(gl.FRAGMENT_SHADER, FS_RECT);
-    progRect = gl.createProgram();
-    gl.attachShader(progRect, vs);
-    gl.attachShader(progRect, fsRect);
-    gl.linkProgram(progRect);
-    batch.push({ role: 'rect', p: progRect, fs: fsRect });
-    const pfs = compileAsync(gl.FRAGMENT_SHADER, PFS);
-    post = gl.createProgram();
-    gl.attachShader(post, pvs);
-    gl.attachShader(post, pfs);
-    gl.linkProgram(post);
-    batch.push({ role: 'post', p: post, fs: pfs });
-    const adfs = compileAsync(gl.FRAGMENT_SHADER, AD_FS);
-    adProg = gl.createProgram();
-    gl.attachShader(adProg, pvs);
-    gl.attachShader(adProg, adfs);
-    gl.linkProgram(adProg);
-    batch.push({ role: 'ad', p: adProg, fs: adfs });
-    const fsTail = FS.slice('#version 300 es\n'.length);
-    for (let i = 0; i < BOOT_KINDS.length; i++) {
-      const kind = BOOT_KINDS[i];
-      const fs = compileAsync(gl.FRAGMENT_SHADER, `#version 300 es\n#define ONE_KIND ${kind}\n` + fsTail);
-      const p = gl.createProgram();
-      gl.attachShader(p, vs);
-      gl.attachShader(p, fs);
-      gl.linkProgram(p);
-      batch.push({ role: 'kind', kind, p, fs });
-    }
-    bootProgs = batch;
-    bootReady = false;
+    vs = compileRaw(gl.VERTEX_SHADER, VS);
+    // (the programs nearly every frame draws with, started now and linked while the program starts; none waited for
+    // here, each as a frame first draws with it, so a frame never waits on one it does not draw with)
+    pendingRect = startLink(vs, FS_RECT, 'rect');
+    pendingFlat = startLink(vs, FS_FLAT, 'flat');
+    pendingPost = startLink(ensurePvs(), PFS, 'post');
+    pendingAd = startLink(ensurePvs(), AD_FS, 'adaptive');
+    for (const k of BOOT_KINDS) pendingProgs[k] = startProg(k);
     progGen++;
     progNow = null;
     glassLost();
@@ -3210,7 +3258,17 @@
     }
   }
   let glassSlots = makeGlassSlots(), glassSlotsClock = 0;
-  let underNow = new Float32Array(INST * 256), underNowN = 0, underWhole = 0, underPicked = 0;
+  // (what is under the capture now, as words for the hash (underH1, underH2) that tells two of it apart before they
+  // are compared whole: slotSame)
+  let underNow = new Float32Array(INST * 256), underNowU32 = new Uint32Array(underNow.buffer);
+  let underNowN = 0, underWhole = 0, underPicked = 0, underH1 = 0, underH2 = 0;
+  // (grabOf's shapes, corners and contained edge, and blurGlass's pass parameters: one each, filled again each time;
+  // a slot keeps a copy of a grab's, slotKeep)
+  const grabShape = new Float32Array(32), grabRad = new Float32Array(32), grabEdge = new Float32Array(36);
+  const blurParams = new Float32Array(36);
+  // (how many frames have been drawn, glassIdleTick, and the last each slot was shown in: one not shown for GLASS_IDLE
+  // frames let go of while other glass stays)
+  let glassFrameSeq = 0;
   const gmap = new Float32Array(4), guvc = new Float32Array(4), ggb = new Float32Array(4);
   const gshape = new Float32Array(32), grad = new Float32Array(32);
   let gn = 0, gthrough = 0;
@@ -3231,7 +3289,7 @@
   const AD_MAX = 16, AD_SETTLE_SEC = 0.42, AD_MATCH_DIST = 64.0;
   function makeAdSlots() {
     const arr = [];
-    for (let i = 0; i < AD_MAX; i++) arr.push({ active: false, cx: 0, cy: 0, hx: 0, hy: 0, isDark: 0, isInverting: 0, through: 0, tintA: 0, settleLeft: 0, updatedSerial: 0, seenSerial: 0 });
+    for (let i = 0; i < AD_MAX; i++) arr.push({ active: false, cx: 0, cy: 0, hx: 0, hy: 0, isDark: 0, isInverting: 0, through: 0, tintA: 0, lastBd: null, settleLeft: 0, updatedSerial: 0, seenSerial: 0 });
     return arr;
   }
   let adProg = null, ADU = {};
@@ -3245,7 +3303,7 @@
   function adForget() {
     for (let i = 0; i < AD_MAX; i++) {
       const s = adSlots[i];
-      s.active = false; s.settleLeft = 0; s.updatedSerial = 0; s.seenSerial = 0;
+      s.active = false; s.settleLeft = 0; s.updatedSerial = 0; s.seenSerial = 0; s.lastBd = null;
     }
     adLastTime = 0; adSettling = false; gadN = 0;
   }
@@ -3280,7 +3338,9 @@
     }
     gadN = maxA;
   }
-  function adCollectAndMatch(start, count, m, backdropChanged, dt, serial) {
+  // (curBd: the capture the glass is seen through now; a slot last eased over another, one kept from another frame's
+  // glass, eases again as if what is behind it changed)
+  function adCollectAndMatch(start, count, m, backdropChanged, curBd, dt, serial) {
     if (adMode <= 0 || dt < 0) return [];
     const a = start * INST;
     const kind = Math.round(f32[a + 5]);
@@ -3354,7 +3414,7 @@
           }
           isNew = 1;
           const s = adSlots[sid];
-          s.active = true; s.isDark = it.isDark; s.isInverting = it.isInverting; s.through = curThrough; s.tintA = it.tintA; s.settleLeft = 0; s.updatedSerial = 0;
+          s.active = true; s.isDark = it.isDark; s.isInverting = it.isInverting; s.through = curThrough; s.tintA = it.tintA; s.lastBd = null; s.settleLeft = 0; s.updatedSerial = 0;
         } else if (adSlots[sid].isDark !== it.isDark || adSlots[sid].isInverting !== it.isInverting || Math.abs(adSlots[sid].tintA - it.tintA) > 0.002 || adSlots[sid].through !== curThrough) {
           adSlots[sid].isDark = it.isDark;
           adSlots[sid].isInverting = it.isInverting;
@@ -3367,11 +3427,12 @@
       }
       const s = adSlots[sid];
       if (!isNew && !modeChanged && s.updatedSerial === serial) continue;
-      const slotChanged = backdropChanged || modeChanged;
+      const slotChanged = backdropChanged || modeChanged || (s.lastBd !== curBd);
       if (isNew || slotChanged || s.settleLeft > 0) {
         if (isNew || s.tintA >= 0.88) s.settleLeft = 0;
         else if (slotChanged) s.settleLeft = AD_SETTLE_SEC;
         else s.settleLeft = Math.max(0, s.settleLeft - dt);
+        s.lastBd = curBd;
         s.updatedSerial = serial;
         pend.push({ sid, isNew, isDark: s.isDark, isInverting: s.isInverting, through: s.through, tintA: s.tintA, cx: s.cx, cy: s.cy, hx: s.hx, hy: s.hy });
       }
@@ -3379,7 +3440,7 @@
     return pend;
   }
   function adRunUpdates(pend, dt) {
-    if (!pend.length || !bdTex || !adProg) return;
+    if (!pend.length || !bdTex || !ensureAdProg()) return;
     ensureAdTex();
     const cur = adCur, nxt = 1 - cur;
     gl.disable(gl.BLEND);
@@ -3436,12 +3497,13 @@
       const s = adSlots[i];
       if (!s.active) continue;
       if (wholeFrame && s.seenSerial !== serial) {
-        s.active = false; s.settleLeft = 0; continue;
+        s.active = false; s.settleLeft = 0; s.lastBd = null; continue;
       }
       if (s.settleLeft > 0) settling = true;
     }
     adSettling = settling;
     if (settling) scheduleAdRaf(winActive);
+    else if (lastF32) lastF32 = null;
   }
   function slotsInvalidate() {
     for (let i = 0; i < GLASS_SLOTS; i++) glassSlots[i].valid = false;
@@ -3457,9 +3519,10 @@
     blPy = null; blPyW = 0; blPyH = 0;
     for (let i = 0; i < GLASS_SLOTS; i++) {
       const s = glassSlots[i];
-      s.bt = null; s.bfb = null; s.bw = 0; s.bh = 0; s.bf = 0; s.valid = false;
+      s.bt = null; s.bfb = null; s.bw = 0; s.bh = 0; s.bf = 0; s.valid = false; s.h1 = 0; s.h2 = 0; s.lastFrame = 0;
     }
     adTex = [null, null]; adFb = [null, null]; adCur = 0;
+    lastF32 = null;
     glassForget();
   }
   function glassFree() {
@@ -3484,8 +3547,23 @@
     glassLost();
   }
   function glassIdleTick() {
-    if (glassDrawn) glassIdle = 0;
-    else if (glassIdle < GLASS_IDLE && ++glassIdle === GLASS_IDLE && (lv || glassSlots.some((s) => s.bt))) glassFree();
+    glassFrameSeq++;
+    if (glassDrawn) {
+      glassIdle = 0;
+      // (a slot not shown for GLASS_IDLE frames let go of, though other glass is still drawn)
+      if (gl) {
+        for (let i = 0; i < GLASS_SLOTS; i++) {
+          const s = glassSlots[i];
+          if (s.bt && glassFrameSeq - s.lastFrame >= GLASS_IDLE) {
+            gl.deleteFramebuffer(s.bfb); gl.deleteTexture(s.bt);
+            s.bt = null; s.bfb = null; s.bw = 0; s.bh = 0; s.bf = 0;
+            s.under = null; s.underN = 0; s.valid = false; s.h1 = 0; s.h2 = 0; s.lastFrame = 0;
+          }
+        }
+      }
+    } else if (glassIdle < GLASS_IDLE && ++glassIdle === GLASS_IDLE && (lv || glassSlots.some((s) => s.bt))) {
+      glassFree();
+    }
     glassDrawn = false;
   }
   // every open window's glass and partial-redraw canvas given back (the page hidden), the one in place as it was after
@@ -3500,6 +3578,12 @@
         cv = null; cvOk = false;
       });
     }
+    // (and the frame's buffers grown for a long list let go back to their first size)
+    if (underNow.length > INST * 1024) {
+      underNow = new Float32Array(INST * 256);
+      underNowU32 = new Uint32Array(underNow.buffer);
+    }
+    if (f32.length > INST * 8192) f32 = new Float32Array(INST * 4096);
   }
   document.addEventListener('visibilitychange', () => { if (document.hidden) trimRender(); });
   function ensureLevels(w, h) {
@@ -3632,7 +3716,8 @@
     let margin = (isContained || isProgressive) ? 0 : 3 * blur + (kind === 6 ? f32[a + 21] * clearRefractScale * (1 + Math.abs(f32[a + 22])) + Math.max(f32[a + 23], 0) : 0) + 2;
     let x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9;
     let mN = 0;
-    const mShape = new Float32Array(32), mRad = new Float32Array(32);
+    grabShape.fill(0); grabRad.fill(0);
+    const mShape = grabShape, mRad = grabRad;
     for (let i = start; i < end; i++) {
       const b = i * INST;
       let bx0 = Math.max(f32[b], f32[b + 16]), by0 = Math.max(f32[b + 1], f32[b + 17]);
@@ -3688,7 +3773,7 @@
       [24, 25, 26, 27, 44, 45, 46, 47].some((i) => f32[a + i] > 0));
     let edge = null;
     if (contained) {
-      edge = new Float32Array(36);
+      edge = grabEdge;
       edge.set([px0 / sc, (Hh - pb0) / sc, 1 / sc, -1 / sc], 0);
       edge.set([f32[a], f32[a + 1], f32[a] + f32[a + 2], f32[a + 1] + f32[a + 3]], 4);
       for (let i = 0; i < 4; i++) {
@@ -3752,15 +3837,28 @@
   }
 
   // Host-added adaptive settle regions must include every capture they touch, including other captures they then reach.
+  // (how many instances after the lens at `i` are its children, of the `n`)
+  function lensChildren(i, n) {
+    let c = Math.round(f32[i * INST + 12]);
+    if (c < 0) c = 0;
+    if (i + 1 + c > n) c = n - i - 1;
+    return c;
+  }
+
   function closeAdaptiveParts(parts, count) {
     if (!parts || !parts.length || count <= 0) return;
     const W = rtW(), Hh = rtH();
     const grabs = [], wasCut = cutOn;
     cutOn = false;
     for (let start = 0; start < count;) {
+      // (a lens's children are drawn in its own pass, their glass not at all: drawFrame)
+      if (Math.round(f32[start * INST + 5]) === 8) {
+        start += 1 + lensChildren(start, count);
+        continue;
+      }
       const tid = f32[start * INST + 20];
       let end = start + 1;
-      while (end < count && f32[end * INST + 20] === tid) end++;
+      while (end < count && f32[end * INST + 20] === tid && Math.round(f32[end * INST + 5]) !== 8) end++;
       if (tid < 0) {
         const m = grabOf(start, end, count);
         if (m) grabs.push([Math.max(0, m.px0 - 1), Math.max(0, m.pb0 - 1),
@@ -3847,6 +3945,7 @@
     gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, lv[0].fb);
     // Skip gl.invalidateFramebuffer here too (see postPass).
     gl.blitFramebuffer(m.px0, m.pb0, m.px0 + w, m.pb0 + h, 0, 0, w, h, gl.COLOR_BUFFER_BIT, gl.NEAREST);
+    if (!ensurePost()) return;
     gl.useProgram(post);
     unbindPostExtra();
     const [lw, lh] = grabLevels(m);
@@ -3862,7 +3961,8 @@
         postPass(lv[3], lw[3], lh[3], lv[4], lw[3], lh[3], 6, wsg, 1, 0);
         postPass(lv[4], lw[3], lh[3], lv[3], lw[3], lh[3], 6, wsg, 0, 1);
       }
-      const dual = new Float32Array(36);
+      const dual = blurParams;
+      dual.fill(0);
       const d3 = 1 << (3 - k);
       const tw3 = lv[3].w, th3 = lv[3].h;
       dual[16] = (lw[3] - 0.5) / tw3;
@@ -3900,7 +4000,8 @@
         prevVar = Math.max(haveVar, targetPx * targetPx);
       }
       const sc = rtScale();
-      const prog = new Float32Array(36);
+      const prog = blurParams;
+      prog.fill(0);
       prog[0] = m.px0 / sc; prog[1] = (m.top - m.pb0) / sc;
       prog[2] = 1 / sc; prog[3] = -1 / sc;
       for (let i = 0; i < 4; i++) { prog[4 + i] = m.fade[i]; prog[8 + i] = m.fadex[i]; }
@@ -4054,7 +4155,10 @@
       if (!grew) break;
     }
     const baseNeed = start * INST;
-    if (underNow.length < baseNeed) underNow = new Float32Array(Math.max(baseNeed, underNow.length * 2));
+    if (underNow.length < baseNeed) {
+      underNow = new Float32Array(Math.max(baseNeed, underNow.length * 2));
+      underNowU32 = new Uint32Array(underNow.buffer);
+    }
     let inBlur = 0, blurHit = false;
     let hasVec = false, segMin = 0x7fffffff, segMax = 0;
     let off = 0, picked = 0, run = 0;
@@ -4095,11 +4199,22 @@
           const grown = new Float32Array(Math.max(off + pLen, underNow.length * 2));
           if (off > 0) grown.set(underNow.subarray(0, off), 0);
           underNow = grown;
+          underNowU32 = new Uint32Array(underNow.buffer);
         }
         underNow.set(f32.subarray(pieces * INST + s0, pieces * INST + s1), off);
         off += pLen;
       }
     }
+    // (FNV-1a both ways over the words, -0 taken as 0 as === takes them)
+    let h1 = 2166136261 | 0, h2 = 16777619 | 0;
+    for (let j = 0; j < off; j++) {
+      let v = underNowU32[j];
+      if (v === 0x80000000) v = 0;
+      h1 = Math.imul(h1 ^ v, 16777619);
+      h2 = Math.imul(h2 ^ (v + j), 2246822519);
+    }
+    underH1 = h1;
+    underH2 = h2;
     underNowN = off;
     underWhole = 0;
     underPicked = picked;
@@ -4126,7 +4241,7 @@
   function slotSame(m, key) {
     for (let i = 0; i < GLASS_SLOTS; i++) {
       const s = glassSlots[i];
-      if (!s.valid || s.underN !== underNowN || s.whole !== underWhole || s.picked !== underPicked) continue;
+      if (!s.valid || s.underN !== underNowN || s.whole !== underWhole || s.picked !== underPicked || s.h1 !== underH1 || s.h2 !== underH2) continue;
       let eq = true;
       for (let j = 0; j < 6; j++) if (s.key[j] !== key[j]) { eq = false; break; }
       if (!eq || !grabSame(s.grab, m)) continue;
@@ -4172,16 +4287,28 @@
 
   function slotShow(m, s) {
     s.used = ++glassSlotsClock;
+    s.lastFrame = glassFrameSeq + 1;
     showBlur(m, s.bt, s.bw, s.bh);
   }
 
   function slotKeep(s, m, key) {
-    if (!s.under || s.under.length < underNowN) s.under = new Float32Array(Math.max(underNowN, INST));
+    // (its copy of what is under it made again where a much smaller one is kept: it does not hold on to a frame's worth)
+    if (!s.under || s.under.length < underNowN || s.under.length > Math.max(underNowN * 4, INST * 64)) {
+      s.under = new Float32Array(Math.max(underNowN, INST));
+    }
     if (underNowN > 0) s.under.set(underNow.subarray(0, underNowN), 0);
     s.underN = underNowN;
     s.whole = underWhole;
     s.picked = underPicked;
-    s.grab = m;
+    s.h1 = underH1;
+    s.h2 = underH2;
+    // (a copy: grabOf fills the same shapes, corners and edge again for the next capture)
+    s.grab = {
+      ...m,
+      shape: m.shape.slice(0, m.n * 4),
+      rad: m.rad.slice(0, m.n * 4),
+      edge: m.edge ? m.edge.slice() : null,
+    };
     s.key = key;
     s.valid = true;
   }
@@ -4203,7 +4330,7 @@
       if (known && !drewMissing && canKeep) slotKeep(s, m, key);
     }
     slotShow(m, s);
-    const adPend = adCollectAndMatch(start, count, m, reblurred, adCurDt, adFrameSerial);
+    const adPend = adCollectAndMatch(start, count, m, reblurred, bdTex, adCurDt, adFrameSerial);
     if (adPend.length) adRunUpdates(adPend, adCurDt);
     adFillUniforms();
     mainState();
@@ -4434,7 +4561,9 @@
     if (!stripsOn) return -1;
     const a = i * INST;
     const kind = Math.round(f32[a + 5]);
-    if (f32[a + 32] !== 0 || f32[a + 20] !== 0) return -1;
+    // (slot 23 below 0: a bubble's tail (kind 0, 5) or adaptive ink of bare words (kind 0, 7): the fragment shader's
+    // own shape and ink, never the flat colour's or a box's bands)
+    if (f32[a + 32] !== 0 || f32[a + 20] !== 0 || f32[a + 23] < 0) return -1;
     if (kind === 2) {
       if (f32[a + 12] > 0.5) {
         if (!mbInside(a, f32[a + 13], 0, scale, bandHole)) return -1;
@@ -4567,17 +4696,20 @@
       if (n < 0) continue;
       if (i > s) drawRun(s, i - s);
       gl.enable(gl.SCISSOR_TEST);
+      let prevFlat = false;
       for (let k = 0; k < n; k++) {
         const o = k * 5;
-        const flat = bandOut[o + 4];
-        if (k === 0 || flat !== bandOut[o - 1]) {
+        // (a band's inside in the flat colour's program, linked as it is first drawn with)
+        const flat = !!(bandOut[o + 4] && ensureProgFlat());
+        if (k === 0 || flat !== prevFlat) {
           gl.useProgram(flat ? progFlat : progNow);
           if (flat) gl.uniform2f(ufVp, W / sc, Hh / sc);
+          prevFlat = flat;
         }
         gl.scissor(bandOut[o], Hh - bandOut[o + 3], bandOut[o + 2] - bandOut[o], bandOut[o + 3] - bandOut[o + 1]);
         drawRun(i, 1);
       }
-      if (n > 0 && bandOut[(n - 1) * 5 + 4]) gl.useProgram(progNow);
+      if (prevFlat) gl.useProgram(progNow);
       if (cutOn) gl.scissor(cut[0], cut[1], cut[2], cut[3]);
       else gl.disable(gl.SCISSOR_TEST);
       s = i + 1;
@@ -4613,7 +4745,6 @@
   H.layerSupported = () => (gl ? 1 : 0);
   H.layerRender = (id, physW, physH, scale, f64, count) => {
     if (!gl || id <= 0 || physW <= 0 || physH <= 0 || !(scale > 0) || count < 0) return 0;
-    if (!bootReady && bootProgs) finalizeBootProgs();
     let L = layers.get(id);
     if (!L || L.w !== physW || L.h !== physH) {
       if (L) {
@@ -4771,7 +4902,6 @@
   // A frame presented: whole-screen frames straight onto the default framebuffer (null); once the app reports partial
   // dirty rects, into cv (building a baseline if !cvOk, then scissor-updating dirty rects) and blitted onto null.
   H.present = (buf, n, r, g, b) => {
-    if (!bootReady && bootProgs) finalizeBootProgs();
     const len = n * INST;
     // (and the frame's ground after it: a rect over all the window, opaque, a part drawn again first)
     if (f32.length < len + INST) f32 = new Float32Array(len * 2 + INST);
@@ -4783,10 +4913,14 @@
     f32[len + 8] = r; f32[len + 9] = g; f32[len + 10] = b; f32[len + 11] = 1;
     f32[len + 16] = -1e9; f32[len + 17] = -1e9; f32[len + 18] = 1e9; f32[len + 19] = 1e9;
     lastN = n; lastR = r; lastG = g; lastB = b;
-    const need = len + INST;
-    if (!lastF32 || lastF32.length < need) lastF32 = new Float32Array(need);
-    lastF32.set(f32.subarray(0, need), 0);
     presentCached(false);
+    // (kept only while adaptive glass eases: its frames drawn again from it, scheduleAdRaf; a copy of every frame
+    // otherwise costs a frame's worth of copying for nothing)
+    if (adSettling) {
+      const need = len + INST;
+      if (!lastF32 || lastF32.length < need) lastF32 = new Float32Array(need);
+      lastF32.set(f32.subarray(0, need), 0);
+    }
     schedulePrewarm();
   };
 
@@ -4803,6 +4937,10 @@
   function sizeLevelsOnce(from, n) {
     let maxW = 0, maxH = 0, scanBound = 0;
     for (let s0 = from; s0 < n; ) {
+      if (Math.round(f32[s0 * INST + 5]) === 8) {
+        s0 += 1 + lensChildren(s0, n);
+        continue;
+      }
       const stid = f32[s0 * INST + 20] | 0;
       let e0 = s0 + 1;
       if (stid < 0) {
@@ -4844,6 +4982,8 @@
       gl.clear(gl.COLOR_BUFFER_BIT);
       if (n === 0) return;
     }
+    // (what the frame draws with and is not linked yet, started side by side before any is waited for)
+    startNeeded(n);
     bdTex = null;
     gmap.fill(0); guvc.fill(0); ggb.fill(0); gn = 0; gthrough = 0;
     adFillUniforms();
@@ -4940,13 +5080,18 @@
         gl.bindFramebuffer(gl.READ_FRAMEBUFFER, blFb[depth]);
         gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, blPy[0].fb);
         gl.blitFramebuffer(L.px0, L.pb0, L.px0 + L.w, L.pb0 + L.h, 0, 0, L.w, L.h, gl.COLOR_BUFFER_BIT, gl.NEAREST);
-        gl.useProgram(post);
-        for (let j = 1; j <= k; j++) {
-          postPass(blPy[j - 1], lw[j - 1], lh[j - 1], blPy[j], lw[j], lh[j], 1, 0, 0, 0, true);
-        }
-        if (sg > 0.3) {
-          postPass(blPy[k], lw[k], lh[k], blPy[4], lw[k], lh[k], 2, sg, 1, 0, true);
-          postPass(blPy[4], lw[k], lh[k], blPy[k], lw[k], lh[k], 2, sg, 0, 1, true);
+        // (no passes where the context is lost: the copy shown as it is)
+        if (ensurePost()) {
+          gl.useProgram(post);
+          for (let j = 1; j <= k; j++) {
+            postPass(blPy[j - 1], lw[j - 1], lh[j - 1], blPy[j], lw[j], lh[j], 1, 0, 0, 0, true);
+          }
+          if (sg > 0.3) {
+            postPass(blPy[k], lw[k], lh[k], blPy[4], lw[k], lh[k], 2, sg, 1, 0, true);
+            postPass(blPy[4], lw[k], lh[k], blPy[k], lw[k], lh[k], 2, sg, 0, 1, true);
+          }
+        } else {
+          k = 0;
         }
         let parent = bstack.length - 1;
         while (parent >= 0 && !bstack[parent].active) parent--;
@@ -5109,7 +5254,7 @@
         const skF = sp / (1 << lk);
         const pre = lk > 0 ? 0.75 * (1 - Math.pow(0.25, lk)) / 3 + 1 / 6 : 0;
         const sg = Math.sqrt(Math.max(skF * skF - pre, 0));
-        if (sp > 0.25) {
+        if (sp > 0.25 && ensurePost()) {
           gl.disable(gl.BLEND);
           gl.useProgram(post);
           unbindPostExtra();
@@ -5144,14 +5289,14 @@
       const h = kind === 9;
       // (liquid outside a capture keeps the program of any kind: the merged liquid's has no single shape or droplet)
       const own = tid >= 0 && !h && kind !== 6 && hasOwnProg(kind);
-      const simple = tid === 0 && kind === 0 && progRect && isSimpleRect(start);
+      const simple = tid === 0 && kind === 0 && isSimpleRect(start) && ensureProgRect();
       let end = start + 1;
       while (end < n && (f32[end * INST + 20] | 0) === tid) {
         const k = Math.round(f32[end * INST + 5]);
         if (k === 8 || k === 14 || k === 15) break;
         if ((k === 9) !== h) break;
         if (tid < 0 ? k !== kind : (own ? k !== kind : (!h && hasOwnProg(k)))) break;
-        if (tid === 0 && kind === 0 && progRect && isSimpleRect(end) !== simple) break;
+        if (tid === 0 && kind === 0 && isSimpleRect(end) !== simple) break;
         end++;
       }
       if (tid < 0) {
@@ -6223,6 +6368,8 @@
     const im = images.get(id);
     if (im && im.tex) mainGl().deleteTexture(im.tex);
     images.delete(id);
+    // (what was told of it forgotten with it: a page that shows and lets go of pictures without end keeps no key each)
+    told.delete(OUTSIDE_IMAGE + ':' + id);
     slotsForget(id);
   };
 
@@ -6237,9 +6384,14 @@
   const CLOCK_WINDOW_MS = 5000;
   const JITTER_WINDOW_MS = 2000;
   const JITTER_QUANTILE = 0.95;
-  const MAX_HOLD_MS = 100;
-  const HOLD_DECAY = 0.05;
+  const MAX_HOLD_MS = 60;
+  const HOLD_DECAY = 0.04;
   const CLOCK_JUMP_MS = 500;
+  // (a frame after this long with none: shown as it comes, held for no jitter; a run of more than OVERRUN_DUE due, or
+  // the one shown held past OVERRUN_STAY_MS: overrun, the newest shown)
+  const SILENCE_MS = 200;
+  const OVERRUN_DUE = 10;
+  const OVERRUN_STAY_MS = 180;
   const streams = new Map();
   let nextStream = 0;
   // (a VideoDecoder that takes no H.264, as Chromium's own build has: asked once as the page loads, the app's first
@@ -6266,11 +6418,13 @@
   }
   function observeArrival(s, ts, arrivedMs) {
     const offset = arrivedMs - ts / 1000;
+    let immediate = arrivedMs - s.lastArrivalMs >= SILENCE_MS;
     const last = s.samples.length ? s.samples[s.samples.length - 1] : null;
     if (last && Math.abs(offset - last.offset) > CLOCK_JUMP_MS) {
       s.samples = [];
       s.lows = [];
       s.holdMs = 0;
+      immediate = true;
     }
     const previous = s.samples.length ? s.samples[s.samples.length - 1].time : arrivedMs;
     const sample = { time: arrivedMs, offset, late: 0 };
@@ -6290,9 +6444,11 @@
     recent.sort((a, b) => a - b);
     const target = Math.min(MAX_HOLD_MS, recent[Math.floor(JITTER_QUANTILE * (recent.length - 1))]);
     s.holdMs = target >= s.holdMs ? target : Math.max(target, s.holdMs - (arrivedMs - previous) * HOLD_DECAY);
-    return base;
+    s.lastArrivalMs = arrivedMs;
+    return { base, immediate };
   }
   function isDue(s, item, now) {
+    if (item.immediate) return true;
     return item.ts / 1000 + item.base + s.holdMs <= now + 1e-6;
   }
   function dueCount(s, now) {
@@ -6306,7 +6462,7 @@
   }
   function presenterPhase(due, draws, backlogMs, sinceCatchUpMs, headOverstayMs) {
     if (due <= 2) return 'idle';
-    if (due > 12 || headOverstayMs > 200) return 'overrun';
+    if (due > OVERRUN_DUE || headOverstayMs > OVERRUN_STAY_MS) return 'overrun';
     if (due - draws <= 2) return 'idle';
     return backlogMs < 500 || sinceCatchUpMs < 250 ? 'backlog' : 'catchUp';
   }
@@ -6371,6 +6527,7 @@
     s.samples = [];
     s.lows = [];
     s.holdMs = 0;
+    s.lastArrivalMs = -Infinity;
     s.arrivals.clear();
     for (const f of s.paced) f.frame.close();
     s.paced = [];
@@ -6421,6 +6578,7 @@
             h: frame.displayHeight,
             arrived: meta ? meta.arrived : now,
             base: meta ? meta.base : now - ts / 1000,
+            immediate: meta ? meta.immediate : false,
           });
         },
         error: (e) => {
@@ -6464,7 +6622,7 @@
   H.streamOpen = () => {
     const id = ++nextStream;
     streams.set(id, { id, events: [], eventsHead: 0, brokenPending: false, decoded: [], inside: [], paced: [],
-      arrivals: new Map(), samples: [], lows: [], holdMs: 0, backlogSince: null, lastCatchUp: -Infinity, paceRaf: 0,
+      arrivals: new Map(), samples: [], lows: [], holdMs: 0, lastArrivalMs: -Infinity, backlogSince: null, lastCatchUp: -Infinity, paceRaf: 0,
       drawnThisFrame: false, gen: 0, needKey: true, decodedSinceStart: 0, failStreak: 0, configBad: false,
       configKey: null, decoder: null, config: null, tex: null, shown: null, closed: false,
       jpegs: Promise.resolve() });
@@ -6506,8 +6664,8 @@
     if (s.needKey && !key) return say(s, 'd ' + num(ts));
     s.needKey = false;
     const arrived = performance.now();
-    const base = observeArrival(s, ts, arrived);
-    s.arrivals.set(ts, { arrived, base });
+    const obs = observeArrival(s, ts, arrived);
+    s.arrivals.set(ts, { arrived, base: obs.base, immediate: obs.immediate });
     try {
       s.inside.push(ts);
       s.decoder.decode(new EncodedVideoChunk({ type: key ? 'key' : 'delta', timestamp: ts, data: new Uint8Array(data) }));
@@ -6639,11 +6797,11 @@
   // the face a style is set in: the one it names; else code's (style bit 2), what people wrote's (bit 16), the app's
   // words' (not the serif face's); 0 none
   const faceOf = (style) => {
-    const f = (style >> 8) & 15;
+    const f = (style >> 8) & 31;
     if (f) return faces.has(f) ? f : 0;
     if (style & 2) return faces.has(3) ? 3 : 0;
-    if (style & 16 && faces.has(2)) return 2;
     if (style & 4) return 0;
+    if (style & 16 && faces.has(2)) return 2;
     return faces.has(1) ? 1 : 0;
   };
   // style: 1 slanted, 2 the code face; 64 a CJK face's marks narrow among Latin letters (style.mbt
@@ -6654,39 +6812,64 @@
     const narrow = f && style & 64 && narrowFace(f) ? `"mbface${f}n", ` : '';
     return `${style & 1 ? 'italic ' : ''}${weight} ${size}px ${f ? `${narrow}"mbface${f}", ${own}` : own}`;
   };
-  // each face's files as given (a URL or bytes, its weight), and which faces are loaded with pwid (true) or being
+  // each face's registered entries ({ src, weight, reg, regLigGen, narrow, narrowLigGen }) in registration order,
+  // and which faces are loaded with pwid (true) or being
   const faceFiles = new Map();
   const narrowFaces = new Map();
   const narrowFace = (face) => {
     const had = narrowFaces.get(face);
     if (had !== undefined) return had;
     narrowFaces.set(face, false);
+    const gen = faceCancelGen.get(face) || 0;
+    const ligGen = faceLigGen.get(face) || 0;
     const cjk = cjkFiles.get(face);
-    const files = [...(faceFiles.get(face) || []), ...(cjk || [])];
-    Promise.all(files.map(([src, weight, desc]) => {
-      const d = desc ? { ...desc } : faceDescriptors(face, weight);
+    const entries = [...(faceFiles.get(face) || [])];
+    let added = false;
+    const loads = entries.map((entry) => {
+      const d = faceDescriptors(face, entry.weight);
+      d.featureSettings = d.featureSettings ? `${d.featureSettings}, "pwid" 1` : '"pwid" 1';
+      const ff = new FontFace(`mbface${face}n`, entry.src, d);
+      return ff.load().then(() => {
+        if (installEntryFace(face, entry, true, ff, gen, ligGen)) {
+          repinOrder(face);
+          added = true;
+        }
+      }, () => {});
+    });
+    for (const [src, , desc] of cjk || []) {
+      const d = { ...desc };
       d.featureSettings = d.featureSettings ? `${d.featureSettings}, "pwid" 1` : '"pwid" 1';
       const ff = new FontFace(`mbface${face}n`, src, d);
       // (a CJK companion's (setCjkFace) kept with it, gone as it goes; one of its files the system has not: the rest
       // narrow as they are)
-      return ff.load().then(() => {
-        if (desc) {
-          if (cjkFiles.get(face) !== cjk) return;
-          cjkLoaded.get(face).push(ff);
-        }
+      loads.push(ff.load().then(() => {
+        if ((faceCancelGen.get(face) || 0) !== gen) return;
+        if (cjkFiles.get(face) !== cjk) return;
+        cjkLoaded.get(face).push(ff);
         document.fonts.add(ff);
-      }, () => {});
-    })).then(() => {
-      if (narrowFaces.get(face) !== false) return;
-      narrowFaces.set(face, true);
-      textChanged();
-      H.requestFrame();
+        added = true;
+      }, () => {}));
+    }
+    Promise.all(loads).then(() => {
+      if ((faceCancelGen.get(face) || 0) !== gen) return;
+      if (added) {
+        narrowFaces.set(face, true);
+        repinOrder(face);
+        textChanged();
+        H.requestFrame();
+      } else if (narrowFaces.get(face) === false) {
+        narrowFaces.set(face, true);
+        textChanged();
+        H.requestFrame();
+      }
     }, () => {});
     return false;
   };
   const faceFile = (face, src, weight) => {
     if (!faceFiles.has(face)) faceFiles.set(face, []);
-    faceFiles.get(face).push([src, weight]);
+    const entry = { src, weight, reg: null, regLigGen: -1, narrow: null, narrowLigGen: -1 };
+    faceFiles.get(face).push(entry);
+    return entry;
   };
   // what was shaped and drawn before a face or the scale changed, forgotten (MoonBit drops its glyphs as the
   // generation moves on)
@@ -6695,6 +6878,7 @@
   let keysStale = false;
   // (whether the generation was read since it last moved on: MoonBit may have shaped by the keys under it, textSweep)
   let generationRead = false;
+  const FACE_TRY = 7;
   const textChanged = () => {
     mctxFont = rctxFont = '';
     fontStates.clear();
@@ -6705,6 +6889,18 @@
     generation++;
     generationRead = false;
     keysStale = true;
+  };
+  const textChangedFor = (face) => {
+    if (face >= FACE_TRY && face < 32) {
+      mctxFont = rctxFont = '';
+      fontStates.clear();
+      faceColorState.delete(face);
+      advTotal = 0;
+      boundsGen++;
+      held = null;
+      return;
+    }
+    textChanged();
   };
   // Between frames (each window's frame starts with it, resize): the glyphs' keys forgotten as text changed, or as
   // there came to be more than KEYS_MOST of them (each a glyph of a size, weight and style ever shaped: a page left
@@ -6722,20 +6918,78 @@
     entries.length = 0;
     keysStale = false;
   }
+  const faceCancelGen = new Map();
+  const faceLigGen = new Map();
+  const faceKeyGen = new Map();
+  const faceNoLig = new Set();
+  const nextFaceCancelGen = (face) => {
+    const g = (faceCancelGen.get(face) || 0) + 1;
+    faceCancelGen.set(face, g);
+    return g;
+  };
+  const nextFaceLigGen = (face) => {
+    const g = (faceLigGen.get(face) || 0) + 1;
+    faceLigGen.set(face, g);
+    return g;
+  };
+  const nextFaceKeyGen = (face) => {
+    if (face < FACE_TRY) return 0;
+    const g = (faceKeyGen.get(face) || 0) + 1;
+    faceKeyGen.set(face, g);
+    return g;
+  };
+  // Maintain exact registration order of primary FontFaces in document.fonts, with CJK unicode-range companions last
+  // (CSS last-wins priority).
+  const repinOrder = (face) => {
+    const pin = (f) => {
+      if (f && (typeof document.fonts.has !== 'function' || document.fonts.has(f))) {
+        document.fonts.delete(f);
+        document.fonts.add(f);
+      }
+    };
+    for (const e of faceFiles.get(face) || []) {
+      pin(e.reg);
+      pin(e.narrow);
+    }
+    for (const cf of cjkLoaded.get(face) || []) pin(cf);
+  };
+  // Monotonically install a FontFace onto its registration entry (rejecting only after faceClear or when a newer
+  // ligature generation is already installed on that entry).
+  const installEntryFace = (face, entry, narrow, ff, cancelGen, ligGen) => {
+    if ((faceCancelGen.get(face) || 0) !== cancelGen) return false;
+    const cur = narrow ? entry.narrow : entry.reg;
+    const curGen = narrow ? entry.narrowLigGen : entry.regLigGen;
+    if (cur && curGen >= ligGen) return false;
+    if (cur) document.fonts.delete(cur);
+    if (narrow) { entry.narrow = ff; entry.narrowLigGen = ligGen; }
+    else { entry.reg = ff; entry.regLigGen = ligGen; }
+    document.fonts.add(ff);
+    return true;
+  };
   // a face's descriptors: its weight (0: variable, all of them); the words' faces (1, 2) with Inter's single-storey a and
   // open digits, as the Mac's host sets them (apple_text.m face_font: cv11, ss01; a face without them is as it is)
-  const faceDescriptors = (face, weight) => ({
-    weight: weight ? String(weight) : '1 1000',
-    ...(face === 1 || face === 2 ? { featureSettings: '"cv11" 1, "ss01" 1' } : {}),
-  });
+  const faceDescriptors = (face, weight) => {
+    const feats = [];
+    if (face === 1 || face === 2) feats.push('"cv11" 1, "ss01" 1');
+    if (faceNoLig.has(face)) feats.push('"calt" 0, "liga" 0, "clig" 0');
+    return {
+      weight: weight ? String(weight) : '1 1000',
+      ...(feats.length ? { featureSettings: feats.join(', ') } : {}),
+    };
+  };
   // a face's file (a URL), for a weight (0: variable, all of them): drawn in once the page has loaded it
   H.faceAdd = (face, url, weight) => {
-    if (!(face > 0 && face < 16) || typeof FontFace !== 'function') return false;
-    const ff = new FontFace(`mbface${face}`, `url(${JSON.stringify(url)})`, faceDescriptors(face, weight));
-    faceFile(face, `url(${JSON.stringify(url)})`, weight);
+    if (!(face > 0 && face < 32) || typeof FontFace !== 'function') return false;
+    const gen = faceCancelGen.get(face) || 0;
+    const ligGen = faceLigGen.get(face) || 0;
+    const src = `url(${JSON.stringify(url)})`;
+    const ff = new FontFace(`mbface${face}`, src, faceDescriptors(face, weight));
+    const entry = faceFile(face, src, weight);
     ff.load().then(() => {
-      document.fonts.add(ff);
+      if (!installEntryFace(face, entry, false, ff, gen, ligGen)) return;
+      repinOrder(face);
       faces.add(face);
+      nextFaceKeyGen(face);
       textChanged();
       H.requestFrame();
     }, () => {});
@@ -6743,31 +6997,85 @@
   };
   // the same, the file's bytes given
   H.faceAddBytes = (face, data, weight) => {
-    if (!(face > 0 && face < 16) || typeof FontFace !== 'function') return false;
+    if (!(face > 0 && face < 32) || typeof FontFace !== 'function') return false;
+    const gen = faceCancelGen.get(face) || 0;
+    const ligGen = faceLigGen.get(face) || 0;
     const ff = new FontFace(`mbface${face}`, data, faceDescriptors(face, weight));
-    faceFile(face, data, weight);
+    const entry = faceFile(face, data, weight);
     ff.load().then(() => {
-      document.fonts.add(ff);
+      if (!installEntryFace(face, entry, false, ff, gen, ligGen)) return;
+      repinOrder(face);
       faces.add(face);
+      nextFaceKeyGen(face);
       textChanged();
       H.requestFrame();
     }, () => {});
     return true;
   };
-  // awaitable font registration (URL or bytes) so pages can preload fonts before x.main() with zero FOUT
+  // the same, awaitable (a URL or the file's bytes): a page loads its faces before the program's first frame, none of
+  // its words first drawn in another face
   H.faceAddAsync = (face, srcOrData, weight) => {
-    if (!(face > 0 && face < 16) || typeof FontFace !== 'function') return Promise.resolve(false);
+    if (!(face > 0 && face < 32) || typeof FontFace !== 'function') return Promise.resolve(false);
+    const gen = faceCancelGen.get(face) || 0;
+    const ligGen = faceLigGen.get(face) || 0;
     const src = typeof srcOrData === 'string' ? `url(${JSON.stringify(srcOrData)})` : srcOrData;
     const ff = new FontFace(`mbface${face}`, src, faceDescriptors(face, weight));
-    faceFile(face, src, weight);
+    const entry = faceFile(face, src, weight);
     return ff.load().then(() => {
-      document.fonts.add(ff);
+      if (!installEntryFace(face, entry, false, ff, gen, ligGen)) return false;
+      repinOrder(face);
       faces.add(face);
+      nextFaceKeyGen(face);
       textChanged();
       H.requestFrame();
       return true;
     }, () => false);
   };
+  // Per-face ligature toggle via FontFace featureSettings ("calt" 0, "liga" 0, "clig" 0): preloads replacement primary
+  // FontFaces per registered entry (regular + narrow if active) and installs monotonically via installEntryFace
+  // (preserving registration order via repinOrder, keeping mid-flight added entries and fallback entries on rejection).
+  H.faceSetLigatures = (face, on) => {
+    if (!(face > 0 && face < 32)) return;
+    const noLig = !on;
+    if (faceNoLig.has(face) === noLig) return;
+    if (noLig) faceNoLig.add(face);
+    else faceNoLig.delete(face);
+    const files = faceFiles.get(face);
+    if (!files || !files.length || typeof FontFace !== 'function') return;
+    const gen = faceCancelGen.get(face) || 0;
+    const ligGen = nextFaceLigGen(face);
+    const hasNarrow = narrowFaces.has(face);
+    const snap = [...files];
+    const ready = [];
+    const loads = snap.map((entry) => {
+      const ff = new FontFace(`mbface${face}`, entry.src, faceDescriptors(face, entry.weight));
+      return ff.load().then(() => { ready.push({ entry, narrow: false, ff }); }, () => {});
+    });
+    if (hasNarrow) {
+      for (const entry of snap) {
+        const d = faceDescriptors(face, entry.weight);
+        d.featureSettings = d.featureSettings ? `${d.featureSettings}, "pwid" 1` : '"pwid" 1';
+        const ff = new FontFace(`mbface${face}n`, entry.src, d);
+        loads.push(ff.load().then(() => { ready.push({ entry, narrow: true, ff }); }, () => {}));
+      }
+    }
+    Promise.all(loads).then(() => {
+      if ((faceCancelGen.get(face) || 0) !== gen || (faceLigGen.get(face) || 0) !== ligGen) return;
+      let swapped = 0;
+      for (const { entry, narrow, ff } of ready) {
+        if (installEntryFace(face, entry, narrow, ff, gen, ligGen)) swapped++;
+      }
+      if (!swapped) return;
+      faces.add(face);
+      repinOrder(face);
+      if (hasNarrow && narrowFaces.get(face) === false) narrowFaces.set(face, true);
+      nextFaceKeyGen(face);
+      textChanged();
+      H.requestFrame();
+    });
+  };
+  H.setHostAutospace = () => {};
+  H.localFontInfo = () => '';
   // A face's CJK companion (@webpage.set_cjk_face): the system's CJK faces drawn, within the face's family, for the
   // CJK marks alone (its unicode-range: Han, kana, bopomofo, CJK punctuation, full-width forms; the Latin quotes and
   // dashes left to the face itself), each of the nine weights set in the one `step` heavier (a Latin face's 400 beside
@@ -6804,7 +7112,7 @@
     cjkLoaded.delete(face);
   };
   H.setCjkFace = (face, weightStep, families) => {
-    if (!(face > 0 && face < 16) || typeof FontFace !== 'function') return false;
+    if (!(face > 0 && face < 32) || typeof FontFace !== 'function') return false;
     const step = Number.isFinite(weightStep) ? Math.round(weightStep / 100) * 100 : 100;
     const fams = Array.isArray(families) && families.length ? families.map(String) : CJK_FAMILIES;
     cjkForget(face);
@@ -6839,6 +7147,10 @@
     return true;
   };
   H.faceClear = (face) => {
+    nextFaceCancelGen(face);
+    nextFaceLigGen(face);
+    nextFaceKeyGen(face);
+    faceNoLig.delete(face);
     faceFiles.delete(face);
     cjkForget(face);
     narrowFaces.delete(face);
@@ -6847,7 +7159,7 @@
       const fam = ff.family.replace(/"/g, '');
       if (fam === `mbface${face}` || fam === `mbface${face}n`) document.fonts.delete(ff);
     }
-    textChanged();
+    textChangedFor(face);
   };
 
   H.fontMetrics = (size, weight, style, out) => {
@@ -6864,7 +7176,9 @@
   };
 
   const getStyleKeys = (size, weight, style) => {
-    const skKey = size + '\x01' + weight + '\x01' + style;
+    const f = faceOf(style);
+    const fg = f >= FACE_TRY ? (faceKeyGen.get(f) || 0) : 0;
+    const skKey = fg ? size + '\x01' + weight + '\x01' + style + '\x01' + fg : size + '\x01' + weight + '\x01' + style;
     let sk = styleKeys.get(skKey);
     if (sk === undefined) {
       sk = { ascii: new Int32Array(128).fill(-1), other: new Map() };
@@ -7756,6 +8070,7 @@
     const touch = (e) => e.pointerType === 'touch';
     const modsOf = (e) => (e.shiftKey ? 1 : 0) | (e.ctrlKey ? 2 : 0) | (e.altKey ? 4 : 0) | (e.metaKey ? 8 : 0);
     const tellModifiers = (mods, force = false) => {
+      modsNow = mods;
       if (force || mods !== modifiersSaid) cb.key(0, mods);
     };
     // (the canvas's, and what takes them in its place while a site is seen)
@@ -7822,6 +8137,16 @@
     takePresses = presses;
     presses(canvas);
     const keymap = { Backspace: 1, Delete: 2, ArrowLeft: 3, ArrowRight: 4, ArrowUp: 5, ArrowDown: 6, Enter: 7, Home: 8, End: 9, PageUp: 15, PageDown: 16, Escape: 17, Tab: 18 };
+    // Insert and the function keys are a key catcher's alone (a remote screen, a terminal: ui's named_key), so the
+    // browser's own F5, F3, F6, F7 work everywhere else.
+    const catchKeymap = { Insert: 41, F1: 42, F2: 43, F3: 44, F4: 45, F5: 46, F6: 47, F7: 48, F8: 49, F9: 50, F10: 51, F11: 52, F12: 53 };
+    // (the key a physical key is on a US keyboard: a shortcut with Alt or Ctrl on a layout whose key gives no Latin
+    // letter, or none at all, as macOS's Option does)
+    const codeChar = (code) => {
+      if (/^Key[A-Z]$/.test(code)) return code.slice(3).toLowerCase();
+      if (/^Digit[0-9]$/.test(code)) return code.slice(5);
+      return ({ Space: ' ', Minus: '-', Equal: '=', BracketLeft: '[', BracketRight: ']', Backslash: '\\', Semicolon: ';', Quote: "'", Comma: ',', Period: '.', Slash: '/', Backquote: '`' })[code] || '';
+    };
     // the browser's own shortcuts left to it (reload, close, a new tab or window, the address bar, quit, zoom)
     const browsers = new Set(['r', 'w', 't', 'n', 'l', 'q', 'v']);
     // Modifier-only keys are input too. Other keys keep their normal path, including browser shortcuts.
@@ -7857,9 +8182,18 @@
     for (const field of imeEls) on(field, 'keydown', (e) => {
       if (e.isComposing || e.keyCode === 229) return;
       const mods = modsOf(e);
-      // a key catcher's focus (device, below): Alt too makes a shortcut; select all, copy, cut are its keys
+      // a key catcher's focus (device, below): Insert and F1-F12 its own, and Alt too makes a shortcut; select all,
+      // copy, cut are its keys
+      if (catching && catchKeymap[e.key]) {
+        cb.key(catchKeymap[e.key], mods);
+        e.preventDefault();
+        return;
+      }
       if (catching && (e.metaKey || e.ctrlKey || e.altKey) && !keymap[e.key]) {
-        const c = e.key.length === 1 ? e.key.toLowerCase() : '';
+        // (AltGr, on Windows' and Linux's browsers, types a character through input: left to it)
+        if (e.getModifierState?.('AltGraph') && !e.metaKey) return;
+        const ascii = e.key.length === 1 && e.key.charCodeAt(0) >= 32 && e.key.charCodeAt(0) < 127;
+        const c = ascii ? e.key.toLowerCase() : codeChar(e.code);
         if (c && !browserKey(e, c)) { cb.key(1000 + c.charCodeAt(0), mods); e.preventDefault(); }
         return;
       }
@@ -8149,6 +8483,7 @@
   };
 
   // ---- terminals (src/hostapi/terminal.mbt, ghostty-vt.wasm) ----
+  const WEB_TERM_SCROLLBACK = 4 * 1024 * 1024;
   let vt = null, vtScratch = 0, vtWideLsb = 42;
   const terms = new Map();
   let nextTermId = 1;
@@ -8259,7 +8594,8 @@
       return null;
     }
     const cells = new DataView(vt.memory.buffer).getUint32(vtScratch, true);
-    new DataView(vt.memory.buffer).setUint32(vtScratch, 16 * 1024 * 1024, true);
+    // (its scrollback: 4 MiB each, a page with a few terminals open not holding 16 each in the tab's memory)
+    new DataView(vt.memory.buffer).setUint32(vtScratch, WEB_TERM_SCROLLBACK, true);
     vt.ghostty_terminal_set(term, 28, vtScratch);
     let mouse = 0, mouseEv = 0;
     if (vt.ghostty_mouse_encoder_new(0, vtScratch) === 0) {
@@ -8322,7 +8658,7 @@
           else if (op.op === 'resize') {
             vt.ghostty_terminal_resize(cur.term, op.cols, op.rows, op.cw, op.ch);
             cur.mouseSynced = false;
-          }
+          } else if (op.op === 'scroll') vtScrollNow(cur, op.kind, op.value);
         }
         H.requestFrame();
       });
@@ -8587,9 +8923,8 @@
     return out.slice(0, at);
   };
 
-  H.termScroll = (id, kind, value) => {
-    const t = terms.get(id);
-    if (!t || t.pending || t.closed || !vt) return;
+  // (the viewport moved: kind 0 by `value` rows, 1 to the top, 2 to the foot, 3 to row `value`)
+  function vtScrollNow(t, kind, value) {
     const svAt = vtScratch + 88;
     const dv = new DataView(vt.memory.buffer);
     new Uint8Array(vt.memory.buffer).fill(0, svAt, svAt + 24);
@@ -8607,6 +8942,18 @@
       return;
     }
     vt.ghostty_terminal_scroll_viewport(t.term, svAt);
+  }
+
+  H.termScroll = (id, kind, value) => {
+    const t = terms.get(id);
+    if (!t || t.closed) return;
+    // (one still loading scrolls once it has, in turn with what was written to it)
+    if (t.pending) {
+      t.pendingOps.push({ op: 'scroll', kind, value });
+      return;
+    }
+    if (!vt) return;
+    vtScrollNow(t, kind, value);
   };
 
   H.termSelect = (id, kind, x0, y0, x1, y1) => {
@@ -8862,9 +9209,9 @@
   function winSave(s) {
     Object.assign(s, {
       canvas, gl, vs, prog, progs, progFlat, ufVp, progRect, urVp, urScale, urTop, progGen, progNow, post, adProg, vao, instBuf, blCompVao, blCompBuf, atlasTex, standTex, ta, pw, U, PU, ADU,
-      extParallel, bootProgs, bootPvs, bootReady, glGen, prewarmQueued, pendingProgs,
+      extParallel, pvs, progsAll, progsScans, glGen, prewarmQueued, pendingProgs, pendingFlat, pendingRect, pendingPost, pendingAd,
       cssW, cssH, dpr, curW, curH, curScale, rectLeft, rectTop, rectValid, sizeDirty, sizeObserver,
-      lv, lvW, lvH, bdTex, blTex, blFb, blW, blH, blPy, blPyW, blPyH, glassSlots, glassSlotsClock, adTex, adFb, adCur, adSlots, adLastTime, adFrameSerial, adSettling, adRaf, lastN, lastR, lastG, lastB, lastF32,
+      lv, lvW, lvH, bdTex, blTex, blFb, blW, blH, blPy, blPyW, blPyH, glassSlots, glassSlotsClock, glassFrameSeq, adTex, adFb, adCur, adSlots, adLastTime, adFrameSerial, adSettling, adRaf, lastN, lastR, lastG, lastB, lastF32,
       cv, cvOk, target, dirty, dirtyWhole, dirtyTold, missing, drewMissing, cutOn,
       segsTex, segsRows, segsHad, segsHadRows, uploadedFor, imeActive, composing, taHad, imeKind, viewLayer,
       under, coverBoxes, takePresses, doc, hostWin, glassIdle,
@@ -8873,9 +9220,9 @@
   function winLoad(s) {
     ({
       canvas, gl, vs, prog, progs, progFlat, ufVp, progRect, urVp, urScale, urTop, progGen, progNow, post, adProg, vao, instBuf, blCompVao, blCompBuf, atlasTex, standTex, ta, pw, U, PU, ADU,
-      extParallel, bootProgs, bootPvs, bootReady, glGen, prewarmQueued, pendingProgs,
+      extParallel, pvs, progsAll, progsScans, glGen, prewarmQueued, pendingProgs, pendingFlat, pendingRect, pendingPost, pendingAd,
       cssW, cssH, dpr, curW, curH, curScale, rectLeft, rectTop, rectValid, sizeDirty, sizeObserver,
-      lv, lvW, lvH, bdTex, blTex, blFb, blW, blH, blPy, blPyW, blPyH, glassSlots, glassSlotsClock, adTex, adFb, adCur, adSlots, adLastTime, adFrameSerial, adSettling, adRaf, lastN, lastR, lastG, lastB, lastF32,
+      lv, lvW, lvH, bdTex, blTex, blFb, blW, blH, blPy, blPyW, blPyH, glassSlots, glassSlotsClock, glassFrameSeq, adTex, adFb, adCur, adSlots, adLastTime, adFrameSerial, adSettling, adRaf, lastN, lastR, lastG, lastB, lastF32,
       cv, cvOk, target, dirty, dirtyWhole, dirtyTold, missing, drewMissing, cutOn,
       segsTex, segsRows, segsHad, segsHadRows, uploadedFor, imeActive, composing, taHad, imeKind, viewLayer,
       under, coverBoxes, takePresses, doc, hostWin, glassIdle,
@@ -9094,12 +9441,9 @@
         if (s.blCompVao) sg.deleteVertexArray(s.blCompVao);
         for (const kp of s.progs || []) if (kp && kp.p) sg.deleteProgram(kp.p);
         for (const pend of s.pendingProgs || []) dropPending(pend, sg);
-        // (and its first programs, where it closes before its first frame took them)
-        for (const it of s.bootProgs || []) {
-          if (it.role === 'kind') dropPending(it, sg);
-          else if (it.fs) sg.deleteShader(it.fs);
-        }
-        if (s.bootPvs) sg.deleteShader(s.bootPvs);
+        // (and what was started and not yet drawn with, where it closes before a frame took them)
+        for (const pend of [s.pendingFlat, s.pendingRect, s.pendingPost, s.pendingAd]) dropPending(pend, sg);
+        if (s.pvs) sg.deleteShader(s.pvs);
         if (s.progFlat) sg.deleteProgram(s.progFlat);
         if (s.progRect) sg.deleteProgram(s.progRect);
         if (s.post) sg.deleteProgram(s.post);
@@ -9111,10 +9455,10 @@
     }
     Object.assign(s, {
       gl: null, vs: null, prog: null, progs: new Array(MB_KINDS + 1).fill(null), progFlat: null, ufVp: null, progRect: null, urVp: null, urScale: null, urTop: null,
-      extParallel: null, bootProgs: null, bootPvs: null, bootReady: true,
+      extParallel: null, pvs: null, progsAll: false, progsScans: 0, pendingFlat: null, pendingRect: null, pendingPost: null, pendingAd: null,
       glGen: (s.glGen || 0) + 1, prewarmQueued: false, pendingProgs: new Array(MB_KINDS + 1).fill(null),
       progGen: 0, progNow: null, post: null, vao: null, instBuf: null, blCompVao: null, blCompBuf: null, atlasTex: null, standTex: null, segsTex: null, segsHad: null,
-      lv: null, lvW: 0, lvH: 0, bdTex: null, blTex: [null, null, null, null], blFb: [null, null, null, null], blW: 0, blH: 0, blPy: null, blPyW: 0, blPyH: 0, glassSlots: makeGlassSlots(), glassSlotsClock: 0,
+      lv: null, lvW: 0, lvH: 0, bdTex: null, blTex: [null, null, null, null], blFb: [null, null, null, null], blW: 0, blH: 0, blPy: null, blPyW: 0, blPyH: 0, glassSlots: makeGlassSlots(), glassSlotsClock: 0, glassFrameSeq: 0,
       adProg: null, ADU: {}, adTex: [null, null], adFb: [null, null], adCur: 0, adSlots: makeAdSlots(),
       adLastTime: 0, adFrameSerial: 0, adSettling: false, adRaf: 0, lastN: 0, lastR: 0, lastG: 0, lastB: 0, lastF32: null,
       cv: null, cvOk: false, target: null,
@@ -9231,12 +9575,12 @@
       wid, win: child, role, minW, minH, closed: false, closing: false, pending: false, raf: 0, wake: { at: -1 },
       texs: new Map(),
       canvas: ccanvas, gl: null, vs: null, prog: null, progs: new Array(MB_KINDS + 1).fill(null), progFlat: null,
-      extParallel: null, bootProgs: null, bootPvs: null, bootReady: true,
+      extParallel: null, pvs: null, progsAll: false, progsScans: 0, pendingFlat: null, pendingRect: null, pendingPost: null, pendingAd: null,
       glGen: 0, prewarmQueued: false, pendingProgs: new Array(MB_KINDS + 1).fill(null),
       ufVp: null, progRect: null, urVp: null, urScale: null, urTop: null, progGen: 0, progNow: null, post: null, vao: null, instBuf: null, blCompVao: null, blCompBuf: null, atlasTex: null, standTex: null, ta: cta, pw: cpw,
       U: {}, PU: {}, cssW: 0, cssH: 0, dpr: child.devicePixelRatio || 1, rectLeft: 0, rectTop: 0, rectValid: false,
       sizeDirty: true, sizeObserver: null,
-      lv: null, lvW: 0, lvH: 0, bdTex: null, blTex: [null, null, null, null], blFb: [null, null, null, null], blW: 0, blH: 0, blPy: null, blPyW: 0, blPyH: 0, glassSlots: makeGlassSlots(), glassSlotsClock: 0,
+      lv: null, lvW: 0, lvH: 0, bdTex: null, blTex: [null, null, null, null], blFb: [null, null, null, null], blW: 0, blH: 0, blPy: null, blPyW: 0, blPyH: 0, glassSlots: makeGlassSlots(), glassSlotsClock: 0, glassFrameSeq: 0,
       adProg: null, ADU: {}, adTex: [null, null], adFb: [null, null], adCur: 0, adSlots: makeAdSlots(),
       adLastTime: 0, adFrameSerial: 0, adSettling: false, adRaf: 0, lastN: 0, lastR: 0, lastG: 0, lastB: 0, lastF32: null,
       cv: null, cvOk: false, target: null, dirty: [],
@@ -9452,6 +9796,21 @@
     const x = gl.getExtension('WEBGL_debug_renderer_info');
     return x ? gl.getParameter(x.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER);
   };
+  // What glass's capture over the instances [start, end) of `count` in `buf` would blur with (grabOf), for a test to
+  // check its blur against the other renderers'; the frame being drawn left as it is.
+  H.renderGrabOf = (buf, start, end, count) => {
+    const n = count * INST;
+    const kept = f32;
+    f32 = new Float32Array(n + INST);
+    f32.set(buf.subarray(0, n));
+    try {
+      const m = grabOf(start, end, count);
+      if (!m) return null;
+      return { dualScale: m.dualScale, dualW: m.dualW, dualWsp: m.dualWsp, k: m.k, sg: m.sg, sp: m.sp };
+    } finally {
+      f32 = kept;
+    }
+  };
 
   // ---- the device beyond the window (src/hostapi/device.mbt) ----
   // A key catcher's focus (keyCatch: the textarea's keys, above); the soft keyboard's height (keyboardOver); the
@@ -9533,7 +9892,15 @@
           r.text = await cl.readText();
         }
       } catch (e) {
-        // not allowed (no permission, the page not focused): read as empty
+        // not allowed (no permission, the page not focused): read as empty; a browser whose read() refuses what its
+        // readText() gives (a WebView's, Firefox's before 127) asked for the words alone
+        if (!held && !r.text && !r.picture && cl && cl.readText) {
+          try {
+            r.text = await cl.readText();
+          } catch (e2) {
+            // not allowed either: read as empty
+          }
+        }
       }
       r.state = 1;
       tell(OUTSIDE_CLIP, id, 1);
