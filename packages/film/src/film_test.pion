@@ -1709,23 +1709,29 @@ test "film_picture_and_film_preserve_native_words_spaced_rows_on_pixels_and_inse
             })
           let _ = btn.words(view::Live::Is("Probe"))
         })
-        // Probe CJK trailing comma optical trimming on the active native font.
-        let sample = "\u{4E00}\u{4E8C}\u{4E09}\u{56DB}\u{4E94}\u{516D}\u{4E03}\u{516B}\u{FF0C}"
-        let probe_out = FixedArray::make(16 * 4, 0.0)
+        // Probe CJK mid-paragraph comma optical trimming on the active native font.
+        // Putting text after `，` ensures CoreText shapes `，` at full em width (14pt) rather than
+        // end-of-string trimmed width, so both macOS CoreText and Linux Pango exercise `words_spaced_in`'s
+        // trailing-punctuation trim: at `w_prefix - 3pt`, `"一二三四五六七八，"` fits on line 1 (2 lines total)
+        // when `words_spaced_in` trims 7pt, whereas `words_spaced_none` pulls `"八，"` to line 2 and spills to 3 lines.
+        let sample = "\u{4E00}\u{4E8C}\u{4E09}\u{56DB}\u{4E94}\u{516D}\u{4E03}\u{516B}\u{FF0C}\u{4E00}\u{4E8C}\u{4E09}\u{56DB}\u{4E94}\u{516D}\u{4E03}\u{516B}"
+        let probe_out = FixedArray::make(24 * 4, 0.0)
         let probe_comma = FixedArray::make(16 * 4, 0.0)
         let k_all = hostapi::shape(sample, 14.0, 400, 0, probe_out)
         let k_c = hostapi::shape("\u{FF0C}", 16.0, 400, 0, probe_comma)
-        let mut sum_w = 0.0
-        for i in 0..<k_all {
-          sum_w = sum_w + probe_out[i * 4 + 2]
+        let mut prefix_w = 0.0
+        if k_all >= 9 {
+          for i in 0..<9 {
+            prefix_w = prefix_w + probe_out[i * 4 + 2]
+          }
         }
         let mut comma_left = false
-        if k_c == 1 && probe_comma[3].to_int() >= 0 && k_all == 9 && (probe_out[8 * 4 + 2] - 14.0).abs() <= 0.7 {
+        if k_c == 1 && probe_comma[3].to_int() >= 0 && k_all == 17 && (probe_out[8 * 4 + 2] - 14.0).abs() <= 0.7 {
           let g = FixedArray::make(8, 0.0)
           hostapi::glyph(probe_comma[3].to_int(), g)
           comma_left = g[2] == 0.0 || g[4] + g[2] <= 16.0 * 0.45
         }
-        if comma_left && sum_w > 40.0 {
+        if comma_left && prefix_w > 40.0 {
           checked_cjk_trim.v = true
           let look = view::WordsLook::{
             size: 14.0,
@@ -1738,16 +1744,15 @@ test "film_picture_and_film_preserve_native_words_spaced_rows_on_pixels_and_inse
             tabular: None,
             diagonal_fractions: false,
           }
-          // Wide reference box (guaranteed 1 line) vs tight box (sum_w - 3.0pt, fits ONLY when
-          // `words_spaced_in` trims 7.0pt trailing room off the full-width comma).
+          // Single-line reference box (wide) vs tight box (`prefix_w - 3.0pt`, 2 lines with trim vs 3 lines without).
           let _ = col.box(fn(wide : view::View) -> Unit {
             wide_ref.v = Some(wide)
-            let _ = wide.width(view::Live::Is(Some(sum_w + 40.0)))
+            let _ = wide.width(view::Live::Is(Some(prefix_w * 3.0)))
             let _ = wide.words(view::Live::Is(sample), look=look)
           })
           let _ = col.box(fn(tight : view::View) -> Unit {
             tight_ref.v = Some(tight)
-            let _ = tight.width(view::Live::Is(Some(sum_w - 3.0)))
+            let _ = tight.width(view::Live::Is(Some(prefix_w - 3.0)))
             let _ = tight.words(view::Live::Is(sample), look=look)
           })
         }
@@ -1792,10 +1797,15 @@ test "film_picture_and_film_preserve_native_words_spaced_rows_on_pixels_and_inse
     seen_row_h.v > 20.4 && seen_row_h.v < 20.6,
     "Scroll::list 20.2pt row at scale=2.0 must snap to 20.5pt whole device pixel (got \{seen_row_h.v})",
   )
+  // On macOS CoreText (platform 0) and any Linux font with left-half full-width comma ink, the
+  // mid-paragraph CJK trim check must actually run and keep the 17-char string to 2 lines (not 3).
+  if host::native_host().platform() == 0 {
+    film_check(checked_cjk_trim.v, "macOS CoreText must execute the mid-paragraph CJK comma trim check")
+  }
   if checked_cjk_trim.v {
     film_check(
-      seen_line_h.v > 0.0 && (seen_tight_h.v - seen_line_h.v).abs() < 0.01,
-      "trailing CJK comma at sum_w-3pt must stay 1 line via words_spaced_in (1-line=\{seen_line_h.v}, tight=\{seen_tight_h.v})",
+      seen_line_h.v > 0.0 && seen_tight_h.v <= seen_line_h.v * 2.0 + 1.0,
+      "mid-paragraph CJK comma at prefix_w-3pt must fit in 2 lines via words_spaced_in (1-line=\{seen_line_h.v}, tight=\{seen_tight_h.v})",
     )
   }
 

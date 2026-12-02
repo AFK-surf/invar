@@ -95,7 +95,15 @@ pub fn prepare_metal_instances(scene : ui::Scene) -> (FixedArray[Double], Int) {
 fn patch_native_text_and_images(cur : hostapi::Host) -> Unit {
   let native = host::native_host()
   cur.font_metrics = native.font_metrics
-  cur.words_spaced = native.words_spaced
+  // Honor both the Tester's `env` table (including per-tree overrides) and process `MBUI_AUTOSPACE=off`,
+  // falling back to native shaper probing (`native.words_spaced()`).
+  cur.words_spaced = Some(fn() -> Int {
+    if (hostapi::host().env)("MBUI_AUTOSPACE") == "off" {
+      hostapi::words_spaced_none
+    } else {
+      native.words_spaced()
+    }
+  })
   cur.rows_on_pixels = native.rows_on_pixels
   cur.lines_on_pixels = native.lines_on_pixels
   cur.shape = native.shape
@@ -215,7 +223,8 @@ fn native_tester(
       )
   }
   // Match upstream film/bench setup: draw once without in-frame reference-scene / corner-look double passes,
-  // avoiding races with async native image decoding on macOS, with list rows snapped to device pixels.
+  // avoiding races with async native image decoding on macOS, with list rows snapped to device pixels
+  // (`set_rows_on_pixels(true)` keeps `FakeHost.rows_on_pixels` aligned with patched `cur.rows_on_pixels`).
   t.check_looks(false)
   t.corners_look(false)
   t.set_rows_on_pixels(true)
