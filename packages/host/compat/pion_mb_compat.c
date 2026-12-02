@@ -238,8 +238,11 @@ extern int32_t mb_host_face_add(int32_t face, moonbit_string_t path, int32_t wei
 extern int32_t mb_host_face_add_bytes(int32_t face, moonbit_bytes_t data, int32_t weight);
 extern int32_t mb_host_face_add_family(int32_t face, moonbit_string_t family);
 extern moonbit_string_t mb_host_local_font_families(void);
-#if defined(_WIN32) || defined(__APPLE__)
+// (every native host's text sets a face's ligatures: Apple, Windows, Linux, Android; the local fonts' metadata is the
+// desktops' own, scanned off the main thread: Apple, Windows, Linux)
 extern void mb_host_face_set_ligatures(int32_t face, int32_t on);
+#if defined(_WIN32) || defined(__APPLE__) || (defined(__linux__) && !defined(__ANDROID__))
+#define INVAR_HOST_LOCAL_FONT_INFO 1
 extern moonbit_string_t mb_host_local_font_info(void);
 #endif
 
@@ -562,16 +565,11 @@ void *pion_host_local_font_families(void) {
 }
 
 void pion_host_face_set_ligatures(int32_t face, int32_t on) {
-#if defined(_WIN32) || defined(__APPLE__)
   mb_host_face_set_ligatures(face, on);
-#else
-  (void)face;
-  (void)on;
-#endif
 }
 
 void *pion_host_local_font_info(void) {
-#if defined(_WIN32) || defined(__APPLE__)
+#ifdef INVAR_HOST_LOCAL_FONT_INFO
   return mb_str_to_pion(mb_host_local_font_info());
 #else
   char *empty = (char *)malloc(1);
