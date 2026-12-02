@@ -1314,8 +1314,9 @@ test "thin-generic Watch::read and Computed::get state matrix (nested active_sub
   })
   let own = scope_new()
   let prev_owner = set_owner(Some(own))
+  let rest_hits = ref_new(0)
   ctx_val.v = 1
-  let wc1 = watch(fn() -> Unit { () })
+  let wc1 = watch(fn() -> Unit { rest_hits.v = rest_hits.v + 1 })
   ctx_val.v = 2
   let wc2 = watch(fn() -> Unit { () })
   let _ = set_owner(prev_owner)
@@ -1340,7 +1341,6 @@ test "thin-generic Watch::read and Computed::get state matrix (nested active_sub
   // Resting watch still runs ctx_enter/leave, but executes body untracked.
   let wake = rest(own)
   ctx_events.clear()
-  let rest_hits = ref_new(0)
   let sr = signal(5)
   let rest_seen = wc1.read(fn() -> Int {
     check(active_sub().is_none(), "resting Watch::read must run untracked")
@@ -1365,7 +1365,8 @@ test "thin-generic Watch::read and Computed::get state matrix (nested active_sub
   })
   check(dead_val == 999 && ctx_events.length() == 0, "stopped Watch::read skips ctx_enter")
 
-  // 3. Computed::get pending-Clean vs pending-Dirty + untracked_dispose unwatch.
+  // 3. Computed::get pending-Clean vs pending-Dirty inside a batch (so watch does not pre-clear flag_pending),
+  //    plus negative active_sub (< -1) normalization guard.
   let src = signal(2)
   let parity = computed(fn(_p : Option[Int]) -> Int { src.get() % 2 })
   let runs = ref_new(0)
@@ -1376,12 +1377,26 @@ test "thin-generic Watch::read and Computed::get state matrix (nested active_sub
   let w_d = watch(fn() -> Unit { () })
   let d0 = w_d.read(fn() -> Int { derived.get() })
   check(d0 == 10 && runs.v == 1, "initial derived")
-  src.set(4) // parity stays 0 -> derived is PENDING then resolves Clean without re-running
+  start_batch()
+  src.set(4) // parity stays 0 -> derived enters get() with flag_pending set, resolves Clean without re-running
   let d1 = derived.get()
+  end_batch()
   check(d1 == 10 && runs.v == 1, "pending-Clean must not recompute derived")
-  src.set(5) // parity changes 0 -> 1 -> derived resolves Dirty and recomputes
+  start_batch()
+  src.set(5) // parity changes 0 -> 1 -> derived enters get() with flag_pending set, resolves Dirty and recomputes
   let d2 = derived.get()
+  end_batch()
   check(d2 == 11 && runs.v == 2, "pending-Dirty must recompute derived")
+
+  // Negative active_sub (< -1) passed via public set_active_sub must not collide with sentinel codes.
+  let prev_neg = set_active_sub(Some(ReactiveNode::{ id: -2, gen: 0 }))
+  let neg_seen = w_d.read(fn() -> Int { src.get() })
+  check(neg_seen == 5 && active_sub().is_none(), "Watch::read normalizes negative active_sub < -1")
+  let _ = set_active_sub(Some(ReactiveNode::{ id: -2, gen: 0 }))
+  src.set(6)
+  let neg_d = derived.get()
+  check(neg_d == 10 && active_sub().is_none(), "update_computed normalizes negative active_sub < -1")
+  let _ = set_active_sub(prev_neg)
 
   w_d.stop()
   w1.stop()

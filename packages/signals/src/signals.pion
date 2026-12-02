@@ -891,7 +891,7 @@ fn computed_begin_update(c : Int) -> Int {
   g.nodes[c].deps_tail = -1
   let deferred = g.nodes[c].flags & (flag_unwatch_after_update | flag_dispose_after_update)
   g.nodes[c].flags = flag_mutable | flag_recursed_check | deferred
-  let prev_sub = g.active_sub
+  let prev_sub = if g.active_sub >= 0 { g.active_sub } else { -1 }
   g.active_sub = c
   g.cycle += 1
   g.computing += 1
@@ -1829,7 +1829,7 @@ fn watch_read_enter(self : Watch) -> Int {
   g.nodes[e].deps_tail = -1
   g.nodes[e].flags = flag_watching | flag_recursed_check
   own.stale = false
-  let prev_sub = g.active_sub
+  let prev_sub = if g.active_sub >= 0 { g.active_sub } else { -1 }
   g.active_sub = e
   g.cycle += 1
   4 + ((prev_sub + 1) << 1) + has_ctx
