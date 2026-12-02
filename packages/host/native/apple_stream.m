@@ -175,6 +175,7 @@ typedef struct {
 @property CVDisplayLinkRef displayLink;
 @property BOOL displayLinkRunning;
 @property dispatch_source_t paceFallbackTimer;
+@property BOOL paceFallbackRunning;  // its timer armed (16 ms ticks): armed once, never pushed back by a frame
 #endif
 // a pointer over its picture on that layer (@hostapi.stream_pointer): its own sublayer, its picture and size (points),
 // its hot spot, where it points (0..1 of the layer's bounds) and whether it shows
@@ -1038,6 +1039,31 @@ static CVReturn display_link_cb(CVDisplayLinkRef link, const CVTimeStamp *inNow,
 }
 #endif
 
+#if !TARGET_OS_IPHONE
+// The timer standing in for a display link (headless, or one that would not start): made stopped.
+static dispatch_source_t pace_fallback_make(int32_t sid) {
+  dispatch_source_t t = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
+  dispatch_source_set_event_handler(t, ^{ pace_tick(sid); });
+  dispatch_source_set_timer(t, DISPATCH_TIME_FOREVER, DISPATCH_TIME_FOREVER, 0);
+  dispatch_activate(t);
+  return t;
+}
+
+// Armed to tick every 16 ms unless it already does (a frame coming does not push its next tick back).
+static void pace_fallback_arm(MBStream *s) {
+  if (!s.paceFallbackTimer || s.paceFallbackRunning) return;
+  dispatch_source_set_timer(s.paceFallbackTimer, dispatch_time(DISPATCH_TIME_NOW, 16 * NSEC_PER_MSEC),
+                            16 * NSEC_PER_MSEC, 1 * NSEC_PER_MSEC);
+  s.paceFallbackRunning = YES;
+}
+
+static void pace_fallback_disarm(MBStream *s) {
+  if (s.paceFallbackTimer && s.paceFallbackRunning)
+    dispatch_source_set_timer(s.paceFallbackTimer, DISPATCH_TIME_FOREVER, DISPATCH_TIME_FOREVER, 0);
+  s.paceFallbackRunning = NO;
+}
+#endif
+
 static void pace_start(MBStream *s) {
   if (s.closed) return;
 #if TARGET_OS_IPHONE
@@ -1071,36 +1097,24 @@ static void pace_start(MBStream *s) {
         CVDisplayLinkRelease(link);
       }
     }
-    if (!s.displayLink) {
-      // Headless fallback if no active CGDisplay is available.
-      dispatch_source_t t = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
-      int32_t sid = s.sid;
-      dispatch_source_set_event_handler(t, ^{ pace_tick(sid); });
-      dispatch_source_set_timer(t, DISPATCH_TIME_FOREVER, DISPATCH_TIME_FOREVER, 0);
-      dispatch_activate(t);
-      s.paceFallbackTimer = t;
-    }
+    // Headless fallback if no active CGDisplay is available.
+    if (!s.displayLink) s.paceFallbackTimer = pace_fallback_make(s.sid);
   }
-  if (s.displayLink && !s.displayLinkRunning) {
-    if (CVDisplayLinkStart(s.displayLink) == kCVReturnSuccess) {
-      s.displayLinkRunning = YES;
-    } else {
-      // (the display link would not start, the screens changing or none: ticked by the timer meanwhile, so the queue
-      // is never left without pace_tick)
-      if (!s.paceFallbackTimer) {
-        dispatch_source_t t = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
-        int32_t sid = s.sid;
-        dispatch_source_set_event_handler(t, ^{ pace_tick(sid); });
-        dispatch_source_set_timer(t, DISPATCH_TIME_FOREVER, DISPATCH_TIME_FOREVER, 0);
-        dispatch_activate(t);
-        s.paceFallbackTimer = t;
+  if (s.displayLink) {
+    if (!s.displayLinkRunning) {
+      if (CVDisplayLinkStart(s.displayLink) == kCVReturnSuccess) {
+        s.displayLinkRunning = YES;
+        // (the link ticking again: the timer that stood in for it stopped, never both)
+        pace_fallback_disarm(s);
+      } else {
+        // (the display link would not start, the screens changing or none: ticked by the timer meanwhile, so the
+        // queue is never left without pace_tick; tried again as the next frame comes)
+        if (!s.paceFallbackTimer) s.paceFallbackTimer = pace_fallback_make(s.sid);
+        pace_fallback_arm(s);
       }
-      dispatch_source_set_timer(s.paceFallbackTimer, dispatch_time(DISPATCH_TIME_NOW, 16 * NSEC_PER_MSEC),
-                                16 * NSEC_PER_MSEC, 1 * NSEC_PER_MSEC);
     }
   } else if (s.paceFallbackTimer) {
-    dispatch_source_set_timer(s.paceFallbackTimer, dispatch_time(DISPATCH_TIME_NOW, 16 * NSEC_PER_MSEC),
-                              16 * NSEC_PER_MSEC, 1 * NSEC_PER_MSEC);
+    pace_fallback_arm(s);
   }
 #pragma clang diagnostic pop
 #endif
@@ -1116,9 +1130,7 @@ static void pace_stop(MBStream *s) {
     CVDisplayLinkStop(s.displayLink);
     s.displayLinkRunning = NO;
   }
-  if (s.paceFallbackTimer) {
-    dispatch_source_set_timer(s.paceFallbackTimer, DISPATCH_TIME_FOREVER, DISPATCH_TIME_FOREVER, 0);
-  }
+  pace_fallback_disarm(s);
 #pragma clang diagnostic pop
 #endif
 }
@@ -1164,6 +1176,7 @@ static void pace_destroy_link(MBStream *s) {
     dispatch_source_cancel(s.paceFallbackTimer);
     s.paceFallbackTimer = nil;
   }
+  s.paceFallbackRunning = NO;
 #endif
 }
 
