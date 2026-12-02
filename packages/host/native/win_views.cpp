@@ -41,6 +41,7 @@
 #include <string>
 #include <vector>
 #include "WebView2.h"
+#include "web_audio_hook.h"
 #include "win.h"
 
 #pragma comment(lib, "WebView2LoaderStatic.lib")
@@ -221,7 +222,7 @@ struct View {
   double r[4] = {0, 0, 0, 0};                // its corners (top left, then round it)
   ComPtr<IDCompositionRectangleClip> round;  // its content cut to its rect, rounded (a corner over 0)
   bool shown = false, placed = false;
-  bool is_visible = true, suspended = false, suspending = false;
+  bool is_visible = true, suspended = false, suspending = false, muted = false;
   bool loaded = false, failed = false, closed = false, told = false, loading = true;
   std::string html;    // a page's
   std::wstring start;  // a site's first path
@@ -245,6 +246,7 @@ struct View {
   // something since it started); who takes the mouse on it (view_tell 2); a page grabbed (PNG; still_state 1 grabbing,
   // 2 here, -1 failed)
   std::vector<std::wstring> scripts;
+  std::wstring audio_tok;
   bool there = false;
   std::string touch = "all";
   // where the app draws what takes a press over it (view_tell 4: x0 y0 x1 y1 …, points): the canvas's there
@@ -289,6 +291,60 @@ static void run_scripts(View *v);
 static void apply_visibility(View *v);
 static void resume_view(View *v);
 static void maybe_suspend(View *v);
+static double scale_now(void);
+static View *view_at_in(int wid, double x, double y);
+
+static void clear_hover_view(View *v) {
+  if (!v || hovered != v->vid) return;
+  hovered = 0;
+  if (v->comp)
+    v->comp->SendMouseInput(COREWEBVIEW2_MOUSE_EVENT_KIND_LEAVE, COREWEBVIEW2_MOUSE_EVENT_VIRTUAL_KEYS_NONE, 0, POINT{0, 0});
+}
+
+static void sync_hover_view(View *v) {
+  if (!v || hovered != v->vid) return;
+  HWND hw = (HWND)mb_app_hwnd_of(v->wid);
+  POINT pt;
+  double s = v->raster > 0 ? v->raster : scale_now();
+  if (s <= 0) s = 1.0;
+  if (!hw || !GetCursorPos(&pt)) {
+    clear_hover_view(v);
+    return;
+  }
+  HWND top = WindowFromPoint(pt);
+  if (!top || GetAncestor(top, GA_ROOT) != hw || !ScreenToClient(hw, &pt) || view_at_in(v->wid, pt.x / s, pt.y / s) != v)
+    clear_hover_view(v);
+}
+
+static std::wstring new_audio_token(void) {
+  GUID g = {};
+  CoCreateGuid(&g);
+  wchar_t buf[40];
+  _snwprintf_s(buf, _countof(buf), _TRUNCATE, L"%08lx%04x%04x%02x%02x%02x%02x%02x%02x%02x%02x",
+               (unsigned long)g.Data1, g.Data2, g.Data3, g.Data4[0], g.Data4[1], g.Data4[2], g.Data4[3],
+               g.Data4[4], g.Data4[5], g.Data4[6], g.Data4[7]);
+  return buf;
+}
+
+static void eval_page_audio(View *v, const wchar_t *mode) {
+  if (!v || !v->web || v->audio_tok.empty()) return;
+  std::wstring js = L"window.__mbuiAudio&&window.__mbuiAudio('";
+  js += mode;
+  js += L"','";
+  js += v->audio_tok;
+  js += L"')";
+  v->web->ExecuteScript(js.c_str(), NULL);
+}
+
+static void sync_audio_mute(View *v, bool mute) {
+  if (!v || !v->web || v->muted == mute) return;
+  v->muted = mute;
+  ComPtr<ICoreWebView2_8> w8;
+  if (SUCCEEDED(v->web.As(&w8))) w8->put_IsMuted(mute ? TRUE : FALSE);
+  if (v->there && !v->suspended) {
+    eval_page_audio(v, mute ? L"suspend" : L"resume");
+  }
+}
 
 // Its state for the app (host_native.mbt's set_outside, kind 2): 1 ready (a page loaded), -1 failed, 0 waiting on the
 // app now (a site's request): told between frames (mb_views_tell).
@@ -371,7 +427,7 @@ static void moved_here(View *v) {
     captured = 0;
     ReleaseCapture();
   }
-  if (hovered == v->vid) hovered = 0;
+  clear_hover_view(v);
   vlog("view %d: to window %d from %d", v->vid, wid, v->wid);
   v->wid = wid;
   stack(v);
@@ -443,15 +499,24 @@ static void apply_visibility(View *v) {
     return;
   }
   if (!v->ctl) return;
+  bool audible = v->wid >= 0 && v->shown && v->placed && win_is_visible(v->wid);
   bool vis = should_be_visible(v);
   if (vis) {
     resume_view(v);
+    if (!audible) clear_hover_view(v);
+    sync_audio_mute(v, !audible);
     if (!v->is_visible) {
       v->ctl->put_IsVisible(TRUE);
       v->is_visible = true;
     }
     return;
   }
+  clear_hover_view(v);
+  if (captured == v->vid) {
+    captured = 0;
+    ReleaseCapture();
+  }
+  sync_audio_mute(v, true);
   // A page waiting on kDrawn will draw no rAF frames while hidden: tell ready now so it does not stall.
   if (v->kind == 2 && v->loaded && !v->told) tell(v, 1);
   if (v->is_visible) {
@@ -514,6 +579,7 @@ static void apply_place(View *v) {
     v->round.Reset();
   }
   apply_visibility(v);
+  if (v->shown) sync_hover_view(v);
   mb_render_commit_with_frame();
   // (a stream's or native player's picture stretched to its rect: committed with the frame too)
   if (v->kind == 4) mb_stream_placed(v->sid, pw, ph, s);
@@ -774,6 +840,9 @@ static void on_nav_done(View *v, ICoreWebView2NavigationCompletedEventArgs *a) {
   if (v->closed) return;
   if (ok || code > 0) {
     v->there = true;
+    if (v->muted && v->web && !v->suspended) {
+      eval_page_audio(v, L"suspend");
+    }
     run_scripts(v);
     if (v->kind == 3) {
       tell(v, 1);
@@ -854,8 +923,14 @@ static void made(View *v, ICoreWebView2CompositionController *cc) {
             return S_OK;
           }).Get(),
       &tok);
-  v->web->AddScriptToExecuteOnDocumentCreated(
-      L"window.mbuiHost={post:function(t){window.chrome.webview.postMessage(String(t))}};", NULL);
+  v->audio_tok = new_audio_token();
+  static const char kAudioHook[] = MB_WEB_AUDIO_HOOK_JS;
+  std::wstring init_js = L"window.mbuiHost={post:function(t){window.chrome.webview.postMessage(String(t))}};";
+  init_js.append(kAudioHook, kAudioHook + sizeof(kAudioHook) - 1);
+  init_js += L"('";
+  init_js += v->audio_tok;
+  init_js += L"');";
+  v->web->AddScriptToExecuteOnDocumentCreated(init_js.c_str(), NULL);
   v->web->add_WebMessageReceived(
       Callback<ICoreWebView2WebMessageReceivedEventHandler>(
           [vid](ICoreWebView2 *, ICoreWebView2WebMessageReceivedEventArgs *a) -> HRESULT {
@@ -871,7 +946,11 @@ static void made(View *v, ICoreWebView2CompositionController *cc) {
               jstr(e, text);
               e += L'}';
               v->said.push_back(e);
+              bool first = !v->there;
               v->there = true;
+              if (first && v->muted && v->web && !v->suspended) {
+                eval_page_audio(v, L"suspend");
+              }
               run_scripts(v);
               mb_host_request_frame();
             }
@@ -1146,9 +1225,9 @@ extern "C" void mb_host_view_place(int32_t vid, double x, double y, double w, do
   View *v = find(vid);
   if (!v) return;
   bool s = shown != 0;
-  if (v->placed && v->shown == s && v->x == x && v->y == y && v->w == w && v->h == h && v->cx0 == cx0 &&
-      v->cy0 == cy0 && v->cx1 == cx1 && v->cy1 == cy1 && v->r[0] == r0 && v->r[1] == r1 && v->r[2] == r2 &&
-      v->r[3] == r3)
+  if (v->placed && v->shown == s && v->wid == mb_app_wid() && v->x == x && v->y == y && v->w == w && v->h == h &&
+      v->cx0 == cx0 && v->cy0 == cy0 && v->cx1 == cx1 && v->cy1 == cy1 && v->r[0] == r0 && v->r[1] == r1 &&
+      v->r[2] == r2 && v->r[3] == r3)
     return;
   v->placed = true;
   v->shown = s;
@@ -1170,6 +1249,12 @@ extern "C" void mb_host_view_close(int32_t vid) {
   }
   v->reqs.clear();
   if (v->kind == 1) win_player_close(v);
+  clear_hover_view(v);
+  if (v->web) {
+    ComPtr<ICoreWebView2_8> w8;
+    if (SUCCEEDED(v->web.As(&w8))) w8->put_IsMuted(TRUE);
+    if (!v->suspended) eval_page_audio(v, L"close");
+  }
   if (v->ctl) v->ctl->Close();
   // (a stream's layer taken off it first)
   if (v->kind == 4) mb_stream_attach(v->sid, NULL);
@@ -1330,6 +1415,7 @@ extern "C" void mb_host_view_tell(int32_t vid, int32_t what, moonbit_string_t te
     // raised over all the others (the app paints it after them)
     v->z = ++next_z;
     stack(v);
+    if (hovered) sync_hover_view(find(hovered));
     mb_render_commit();
     say_stack();
     return;
@@ -1342,6 +1428,7 @@ extern "C" void mb_host_view_tell(int32_t vid, int32_t what, moonbit_string_t te
   } else if (what == 2) {
     std::string m = utf8(t.c_str());
     v->touch = m.substr(0, m.find(' '));
+    sync_hover_view(v);
   } else if (what == 4) {
     v->covers.clear();
     std::string m = utf8(t.c_str());
@@ -1351,6 +1438,7 @@ extern "C" void mb_host_view_tell(int32_t vid, int32_t what, moonbit_string_t te
       v->covers.push_back(d);
       s = end;
     }
+    sync_hover_view(v);
   }
 }
 
@@ -1474,12 +1562,12 @@ static bool covered_at(View *v, double x, double y) {
 // the view shown at (x, y), points from the client area's top left, the last stacked first (not where the app draws
 // what takes a press over it; never a player's: a video takes no input, the app's clicks, wheel and keys over it, as
 // the Mac's MBPlayerView. Its page took the mouse and with it the keys: Esc, Space, the wheel's zoom went to it)
-static View *view_at(double x, double y) {
+static View *view_at_in(int wid, double x, double y) {
   View *top = NULL;
   for (auto &kv : views) {
     View *v = kv.second;
     if (top && top->z > v->z) continue;
-    if (v->wid != mb_app_wid() || !v->shown || !v->placed || !v->comp || v->kind == 1 || v->touch == "through" ||
+    if (v->wid != wid || !v->shown || !v->placed || !v->comp || v->kind == 1 || v->touch == "through" ||
         covered_at(v, x, y))
       continue;
     double x0 = fmax(v->cx0, v->x), y0 = fmax(v->cy0, v->y);
@@ -1488,6 +1576,8 @@ static View *view_at(double x, double y) {
   }
   return top;
 }
+
+static View *view_at(double x, double y) { return view_at_in(mb_app_wid(), x, y); }
 
 extern "C" int mb_views_pass_through(double x, double y) { return view_at(x, y) != NULL; }
 
@@ -1662,7 +1752,7 @@ extern "C" void mb_views_forget(int wid) {
       captured = 0;
       ReleaseCapture();
     }
-    if (hovered == v->vid) hovered = 0;
+    clear_hover_view(v);
     v->wid = -1;
     apply_visibility(v);
   }

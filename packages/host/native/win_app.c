@@ -2168,13 +2168,34 @@ void mb_host_clipboard_secret(moonbit_string_t s, double clear_ms) {
 // The last secret copied taken off (@hostapi.clipboard_secret_off), unless something else was copied since.
 void mb_host_clipboard_secret_off(void) { secret_off(0); }
 
-// A picture on the clipboard (@hostapi.clipboard_set_image): a PNG's bytes, under "PNG" and as a bitmap
-// (win_device.h clipboard_png); what is not a PNG is put nowhere.
+// A picture on the clipboard (@hostapi.clipboard_set_image): PNG bytes go straight under "PNG" with a bitmap copy
+// (win_device.h clipboard_png); other WIC-decodable formats (JPEG, WebP, GIF, BMP, ...) are turned upright by EXIF
+// orientation and put under both "PNG" and CF_DIB. Unreadable bytes are put nowhere.
 void mb_host_clipboard_image(moonbit_bytes_t data) {
   int n = Moonbit_array_length(data);
+  if (n <= 0) return;
   static const unsigned char sig[8] = {0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'};
-  if (n < 8 || memcmp(data, sig, 8) != 0) return;
-  clipboard_png(data, (size_t)n);
+  if (n >= 8 && memcmp(data, sig, 8) == 0) {
+    clipboard_png(data, (size_t)n);
+    return;
+  }
+  HGLOBAL h = NULL, dib = NULL;
+  if (!mb_clipboard_image_prepare(data, (size_t)n, &h, &dib)) return;
+  UINT f = h ? RegisterClipboardFormatW(L"PNG") : 0;
+  if (h && !f) {
+    GlobalFree(h);
+    h = NULL;
+  }
+  if (!h && !dib) return;
+  if (!OpenClipboard(hwnd)) {
+    if (h) GlobalFree(h);
+    if (dib) GlobalFree(dib);
+    return;
+  }
+  EmptyClipboard();
+  if (h && !SetClipboardData(f, h)) GlobalFree(h);
+  if (dib && !SetClipboardData(CF_DIB, dib)) GlobalFree(dib);
+  CloseClipboard();
 }
 
 
@@ -2208,16 +2229,60 @@ void mb_host_hold_words(moonbit_string_t channel, moonbit_string_t title, moonbi
   (void)body;
 }
 
-// A URL handed to the system (@hostapi.open_url): validates the scheme synchronously (only http, https and mailto;
-// nothing ShellExecute would run as a program), then dispatches ShellExecuteExW asynchronously on the background STA
-// launch worker so the UI thread never blocks. Returns 1 when accepted by the launch queue; asynchronous Shell launch
-// failures are logged only.
+// Whether `scheme` is a URL protocol a desktop app registered (HKEY_CLASSES_ROOT\<scheme> with a "URL Protocol" value).
+static int mb_win_has_url_protocol(const WCHAR *scheme) {
+  HKEY k = NULL;
+  if (RegOpenKeyExW(HKEY_CLASSES_ROOT, scheme, 0, KEY_READ, &k) != ERROR_SUCCESS) return 0;
+  int ok = RegQueryValueExW(k, L"URL Protocol", NULL, NULL, NULL, NULL) == ERROR_SUCCESS;
+  RegCloseKey(k);
+  return ok;
+}
+
+// Whether URL `w` is a deep link to a desktop app the program names in MBUI_URL_SCHEMES (its MBUI_ENV resource or the
+// environment: schemes split by ',', ';' or spaces, e.g. "myapp,myapp-staging"), registered here: <scheme>:… where
+// HKEY_CLASSES_ROOT has that scheme as a URL protocol. Only schemes the program names: many registered ones run what
+// they are given (ms-msdt:, search-ms:), so none is opened for being registered alone.
+static int mb_win_app_link(const WCHAR *w) {
+  const WCHAR *colon = wcschr(w, L':');
+  size_t n = colon ? (size_t)(colon - w) : 0;
+  if (n < 2 || n >= 64) return 0;
+  for (size_t i = 0; i < n; i++) {
+    WCHAR c = w[i];
+    int alpha = (c >= L'a' && c <= L'z') || (c >= L'A' && c <= L'Z');
+    int more = (c >= L'0' && c <= L'9') || c == L'+' || c == L'-' || c == L'.';
+    int ok = alpha || (i > 0 && more);
+    if (!ok) return 0;
+  }
+  const wchar_t *said = mb_win_env(L"MBUI_URL_SCHEMES");
+  if (!said || !*said) return 0;
+  const wchar_t *p = said;
+  while (*p) {
+    while (*p == L',' || *p == L';' || *p == L' ' || *p == L'\t') p++;
+    const wchar_t *e = p;
+    while (*e && *e != L',' && *e != L';' && *e != L' ' && *e != L'\t') e++;
+    if ((size_t)(e - p) == n && _wcsnicmp(p, w, n) == 0) {
+      WCHAR scheme[64];
+      memcpy(scheme, w, n * sizeof(WCHAR));
+      scheme[n] = 0;
+      return mb_win_has_url_protocol(scheme);
+    }
+    p = e;
+  }
+  return 0;
+}
+
+// A URL handed to the system (@hostapi.open_url): validates the scheme synchronously (only http, https, mailto, or a
+// deep link to a desktop app the program names and the system has registered: mb_win_app_link; nothing ShellExecute
+// would run as a program), then dispatches ShellExecuteExW asynchronously on the background STA launch worker so the UI
+// thread never blocks. Returns 1 when accepted by the launch queue; asynchronous Shell launch failures (a registered
+// protocol whose program was deleted) are logged only.
 int32_t mb_host_open_url(moonbit_string_t s) {
   int n = Moonbit_array_length(s);
   WCHAR *w = (WCHAR *)malloc(((size_t)n + 1) * sizeof(WCHAR));
   memcpy(w, s, (size_t)n * sizeof(WCHAR));
   w[n] = 0;
   int allowed = _wcsnicmp(w, L"http://", 7) == 0 || _wcsnicmp(w, L"https://", 8) == 0 || _wcsnicmp(w, L"mailto:", 7) == 0;
+  if (!allowed) allowed = mb_win_app_link(w);
   int ok = 0;
   if (allowed) {
     mb_host_log(s);

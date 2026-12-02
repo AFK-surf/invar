@@ -132,6 +132,10 @@ int mb_png_of_dib(const void *dib, size_t n, unsigned char **png, size_t *len);
 // a PNG's bytes as a bitmap the clipboard takes (CF_DIB), in memory SetClipboardData takes: NULL where it cannot be
 // read (win_image.cpp)
 HGLOBAL mb_dib_of_png(const void *png, size_t n);
+// any WIC-decodable image's bytes (JPEG, WebP, GIF, BMP, PNG, ...) turned upright by EXIF orientation as clipboard
+// blobs: an exact-size "PNG" buffer (*out_png) and a bottom-up CF_DIB (*out_dib), each in GMEM_MOVEABLE memory; 1
+// when at least one is made (win_image.cpp)
+int mb_clipboard_image_prepare(const void *data, size_t n, HGLOBAL *out_png, HGLOBAL *out_dib);
 // streams (win_stream.cpp): what stream id is drawn with now (ID3D11ShaderResourceView *), NULL before a frame shows;
 // an instance's image MB_STREAM_TEX + id is it (src/hostapi/stream.mbt)
 #define MB_STREAM_TEX 4194304
