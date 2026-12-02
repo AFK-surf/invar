@@ -1,0 +1,61 @@
+package dev.invar;
+
+/**
+ * The face slots a style names and which face a style is set in (hostapi style.mbt: {@code faces_most},
+ * {@code face_try}, {@code style_face_bits}), as {@code apple_text.m} and {@code win_text.cpp} have them. Zero
+ * Android dependencies so it runs under the pure-JDK unit tests in {@code scripts/check-android-host.sh}.
+ */
+final class TextFaces {
+    private TextFaces() {}
+
+    /** Face slots 1 to 31 (0: none named), five style bits from bit 8 (hostapi faces_most, style_face_bits). */
+    static final int FACES = 32;
+    /**
+     * The first slot whose change is its own (hostapi face_try, the faces tried out: 7 to 31): only what was measured
+     * and drawn in it is forgotten (its slot's generation moves on), not every face's (the faces' generation).
+     */
+    static final int FACE_TRY = 7;
+    /** The style bits naming a face (hostapi style_face_bits). */
+    static final int FACE_BITS = (FACES - 1) << 8;
+
+    /**
+     * The style bits a typeface is chosen by ({@link #faceId}, the system face, the slant): the face named
+     * ({@link #FACE_BITS}), code's (2), the serif one (4), what people wrote (16), italic (1). Not letter spacing (8),
+     * tabular digits (32), narrow marks (64) or diagonal fractions (128), which are the paint's font features, nor the
+     * size, the paint's too: fonts of every size and feature share one.
+     */
+    static final int TYPEFACE_STYLE = FACE_BITS | 0x17;
+
+    /** Which face slots have fonts given. */
+    interface Given {
+        boolean given(int f);
+    }
+
+    /** The face slot a style names (0: none). */
+    static int slotOf(int style) {
+        return (style >>> 8) & (FACES - 1);
+    }
+
+    /** A slot faces may be given to (1 to 31). */
+    static boolean isSlot(int f) {
+        return f > 0 && f < FACES;
+    }
+
+    /** A slot whose change forgets only what was measured and drawn in it ({@link #FACE_TRY} to 31). */
+    static boolean isTry(int f) {
+        return f >= FACE_TRY && f < FACES;
+    }
+
+    /**
+     * The face a style is set in: the one it names (0 where that has none given); else code's (3) for the code face;
+     * none (the system's serif) for the serif face, before what people wrote (2); else the app's words' (1); 0 none.
+     */
+    static int faceId(int style, Given g) {
+        int f = slotOf(style);
+        if (f > 0) return g.given(f) ? f : 0;
+        if ((style & 2) != 0) return g.given(3) ? 3 : 0;
+        if ((style & 4) != 0) return 0;
+        if ((style & 16) != 0 && g.given(2)) return 2;
+        return g.given(1) ? 1 : 0;
+    }
+}

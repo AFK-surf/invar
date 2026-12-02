@@ -86,7 +86,10 @@ final class TextPieces {
         this.pieceTablesMost = pieceTablesMost;
     }
 
-    /** Invalidates all cached advances and releases all allocated multi-char piece tables. */
+    /**
+     * Invalidates all cached advances and releases all allocated multi-char piece tables (the glyph keys forgotten:
+     * {@code MBText.keysSweep}). Never on a new GL context: advances do not depend on the atlas.
+     */
     void clearAll() {
         generation++;
         while (!pieceTableFonts.isEmpty()) {
@@ -95,9 +98,9 @@ final class TextPieces {
         }
     }
 
-    /** Resets piece cache state (alias for {@link #clearAll()} used on atlas/surface reset). */
-    void reset() {
-        clearAll();
+    /** Lets go of a font no longer used (its clusters made anew): its piece table dropped and its place in the cap freed. */
+    void drop(FontCache font) {
+        if (pieceTableFonts.remove(font)) font.dropPieceTable();
     }
 
     /** Invalidates a single font's cached 1-char and multi-char advances. */
