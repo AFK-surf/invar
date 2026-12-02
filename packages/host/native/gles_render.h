@@ -2286,16 +2286,25 @@ static GLuint gl_atlas_make_init(int colour, int max_2d, int max_3d) {
   int c = colour ? 1 : 0;
   int desired = c ? MB_ATLAS_COLOR : MB_ATLAS;
   int side = mb_atlas_side_initial(desired, max_2d);
+  GLenum first_err = GL_NO_ERROR;
   while (side > 0) {
     for (int i = 0; i < 16 && glGetError() != GL_NO_ERROR; i++) {}
     GLuint t = gl_atlas_make_sized(c, side, 1);
-    if (glGetError() == GL_NO_ERROR) {
+    GLenum err = glGetError();
+    if (err == GL_NO_ERROR) {
       gl_atlas_side[c] = side;
+      if (side != desired) {
+        LOG("atlas[%d]: fallback side=%d (desired=%d first_err=0x%x max_2d=%d max_3d=%d)",
+            c, side, desired, (unsigned)first_err, max_2d, max_3d);
+      }
       return t;
     }
+    if (first_err == GL_NO_ERROR) first_err = err;
     glDeleteTextures(1, &t);
     side = mb_atlas_side_fallback(side, max_3d);
   }
+  LOG("atlas[%d]: failed to allocate storage at any side (desired=%d first_err=0x%x max_2d=%d max_3d=%d)",
+      c, desired, (unsigned)first_err, max_2d, max_3d);
   return 0;
 }
 

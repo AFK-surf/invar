@@ -561,10 +561,9 @@ void mb_render_spin(double ms) {
 // ---- the glyph atlases' pages (atlas_pages.h) ----
 int mb_atlas_pages_said;
 void mb_render_set_atlas_max_pages(int n) { mb_atlas_pages_said = n > 0 ? n : 0; }
-
-// (as many layers as the context said its arrays take as it was made: gl_setup; no GL asked here, current or not)
 int mb_render_atlas_side(int colour) { return gl_atlas_side_for(colour); }
 
+// (as many layers as the context said its arrays take as it was made: gl_setup; no GL asked here, current or not)
 int32_t mb_host_atlas_pages_most(int32_t colour) { return gl_atlas_most(colour); }
 
 int32_t mb_host_atlas_pages_now(int32_t colour) { return atlas_told[colour ? 1 : 0]; }

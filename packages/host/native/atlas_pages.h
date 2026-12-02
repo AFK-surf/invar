@@ -27,12 +27,12 @@ static inline int mb_atlas_floor_pow2(int v) {
 }
 
 // Initial glyph-atlas page side clamped to GL_MAX_TEXTURE_SIZE (power-of-two so hostapi::Atlas divides cleanly into
-// 512px plots without wasted margin, keeping `desired` whenever `max_2d >= desired`).
+// 512px plots without wasted margin, keeping `desired` whenever `max_2d >= desired`; ES3 guarantees max_2d >= 2048).
 static inline int mb_atlas_side_initial(int desired, int max_2d) {
   if (desired <= 0) return 0;
   if (max_2d <= 0 || max_2d >= desired) return desired;
   int p = mb_atlas_floor_pow2(max_2d);
-  return p >= MB_ATLAS_SIDE_MIN ? p : max_2d;
+  return p >= MB_ATLAS_SIDE_MIN ? p : MB_ATLAS_SIDE_MIN;
 }
 
 // Next smaller page side after glTexStorage3D(GL_TEXTURE_2D_ARRAY, ...) fails on `failed_side` (e.g. Android emulator
