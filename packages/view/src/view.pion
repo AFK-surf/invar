@@ -3270,6 +3270,8 @@ fn Tree::order_again(self : Tree) -> Unit {
     self.tops.push(-2)
     self.order_gen.push(-1)
     self.order_was.push(-1)
+  }
+  while self.order_changed.length() < n {
     self.order_changed.push(-1)
   }
   // (nodes made and let go by themselves, nothing else changed in it: their own runs put in and taken out, the rest as
@@ -3335,21 +3337,57 @@ fn Tree::order_again(self : Tree) -> Unit {
 /// none held by another of them; none where that is the root's or more than a few (all of it again).
 fn Tree::order_holders(self : Tree) -> Option[Array[Int]] {
   let hs : Array[Int] = []
+  let nodes = self.nodes
+  let nlen = nodes.length()
+  while self.order_changed.length() < nlen {
+    self.order_changed.push(-1)
+  }
+  // Note: `order_holders` borrows `order_changed` with a temporary `order_stamp` bump to memoize
+  // ancestor walks; `order_again` always bumps `order_stamp` again before populating `order_changed`.
+  self.order_stamp = self.order_stamp + 1
+  let stamp = self.order_stamp
+  let order_changed = self.order_changed
+  let order_of = self.order_of
+  let of_len = order_of.length()
+  let olen = self.order.length()
+  let mut prev_r = -1
   for r in self.order_in {
+    if r == prev_r {
+      continue
+    }
+    prev_r = r
     // (let go of since: its going said by what held it as it went)
-    guard r >= 0 && r < self.nodes.length() && self.nodes[r].live else { continue }
+    guard r >= 0 && r < nlen else { continue }
+    if order_changed[r] == stamp || !nodes[r].live {
+      continue
+    }
     let mut h = r
-    while h > 0 && (self.nodes[h].slot || self.order_of[h] < 0) {
-      h = self.nodes[h].parent
+    let mut already = false
+    while h > 0 && (nodes[h].slot || h >= of_len || order_of[h] < 0) {
+      if order_changed[h] == stamp {
+        already = true
+        break
+      }
+      order_changed[h] = stamp
+      h = nodes[h].parent
+    }
+    if already {
+      continue
     }
     // (held by nothing: in no order)
     guard h >= 0 else { continue }
-    guard h > 0 && self.order_of[h] < self.order.length() && self.order[self.order_of[h]] == h else { return Option::None }
-    if !hs.contains(h) {
-      hs.push(h)
+    if order_changed[h] == stamp {
+      continue
     }
+    guard h > 0 && h < of_len else { return Option::None }
+    let oh = order_of[h]
+    guard oh >= 0 && oh < olen && self.order[oh] == h else { return Option::None }
+    order_changed[h] = stamp
+    if hs.length() >= 4 {
+      return Option::None
+    }
+    hs.push(h)
   }
-  guard hs.length() <= 4 else { return Option::None }
   let firsts = mbt_compat::arr_filter(hs, fn(h) {
     let i = self.order_of[h]
     !mbt_compat::arr_iter(hs).any(fn(g) {
@@ -11125,21 +11163,24 @@ fn Tree::rest_subtree_dfs(self : Tree, book : RestBook, at : Int, is_root : Bool
     }
   }
   let has_hook = rest_bit_has(book.hook_bits, at)
-  let mut node_touched = has_hook
+  let mut node_touched = has_hook || rest_bit_has(book.sig_bits, at)
   // 1. Pre-order freeze of reactive bindings on `at` (skipped for visible `covered` panes with `freeze_bindings=false`).
   if freeze_bindings {
     match n.owner {
-      Some(o) => {
-        node_touched = true
-        let w = signals::rest(o, drop_holds=drop_holds)
-        match mbt_compat::ordered_map_get_mapkey(book.signal_wakes, at) {
-          Some((g, ws)) if g == node_gen => ws.push(w)
-          _ => {
-            book.signal_wakes.set(at, (node_gen, [w]))
-            rest_bit_set(book.sig_bits, at)
+      Some(o) =>
+        match signals::rest_opt(o, drop_holds=drop_holds) {
+          Some(w) => {
+            node_touched = true
+            match mbt_compat::ordered_map_get_mapkey(book.signal_wakes, at) {
+              Some((g, ws)) if g == node_gen => ws.push(w)
+              _ => {
+                book.signal_wakes.set(at, (node_gen, [w]))
+                rest_bit_set(book.sig_bits, at)
+              }
+            }
           }
+          Option::None => ()
         }
-      }
       Option::None => ()
     }
   }

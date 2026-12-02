@@ -1,0 +1,47 @@
+// Perf-89 parity tests for `packages/signals`:
+// - `rest_opt` returns `Option::None` without allocating on empty or already-resting scopes.
+// - `rest_opt` / `rest_opt_with` returns `Some(wake)` when watches newly rest and restores them on wake.
+
+fn s89_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("perf89_signals_test: " + msg)
+  }
+}
+
+test "perf89: rest_opt skips empty and already-resting scopes and wakes live watches" {
+  let empty = scope_new()
+  s89_check(rest_opt(empty) is Option::None, "empty scope must return None")
+  scope_stop(empty)
+
+  let sig = signal(1)
+  let runs : Array[Int] = []
+  let s = scope_new()
+  let prev = push_owner(Some(s))
+  let w = watch(fn() -> Unit {
+    runs.push(sig.get())
+  })
+  let _ = w.read(fn() -> Int { sig.get() })
+  pop_owner(prev)
+  s89_check(runs.length() == 0, "fresh watch read should not have notified yet")
+
+  let w1 = rest_opt(s)
+  s89_check(w1 is Some(_), "first rest on watched scope must return Some")
+  // Second overlapping rest on already-resting watch returns None (no newly rested watches).
+  s89_check(rest_opt(s) is Option::None, "second rest on already-resting scope must return None")
+
+  // Updates while resting must stay deferred.
+  sig.set(2)
+  s89_check(runs.length() == 0, "resting watch must not notify on signal update")
+
+  match w1 {
+    Some(wake) => wake()
+    Option::None => s89_check(false, "unreachable")
+  }
+  s89_check(runs.length() == 1 && runs[0] == 2, "waking watch must deliver deferred value")
+
+  // Re-subscribe and verify watch remains live after wake.
+  let _ = w.read(fn() -> Int { sig.get() })
+  sig.set(3)
+  s89_check(runs.length() == 2 && runs[1] == 3, "watch must remain live after wake")
+  scope_stop(s)
+}

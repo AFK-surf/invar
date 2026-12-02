@@ -1,0 +1,87 @@
+// Perf-89 parity test for `packages/flex`:
+// - Reusing `Pool.gap_before` across repeated `layout_flex` calls with growing & shrinking child counts
+//   and varying `come_k` / `gap_row` values must never leak stale gaps between layouts.
+
+fn f89_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("perf89_flex_test: " + msg)
+  }
+}
+
+fn f89_near(a : Double, b : Double) -> Bool {
+  (a - b).abs() < 1.0e-4
+}
+
+test "perf89: Pool.gap_before reuse matches exact gaps across growing, shrinking, and come-scaled children" {
+  // Pass 1: 6 children with large gap (20.0) and a half-arrived child (come_k = 0.5) to populate Pool.gap_before.
+  let root1 = Node::new()
+  root1.style.set_width(Dim::Pt(200.0))
+  root1.style.set_height(Dim::Pt(400.0))
+  root1.style.set_gap_row(Dim::Pt(20.0))
+  let kids1 : Array[Node] = []
+  for i in 0..<6 {
+    let k = Node::new()
+    k.style.set_height(Dim::Pt(10.0))
+    if i == 2 {
+      k.style.come_k = 0.5
+    }
+    root1.add(k)
+    kids1.push(k)
+  }
+  compute(root1)
+  // kid 0: top=0, h=10
+  // kid 1: top=30 (0+10+20), h=10
+  // kid 2: come_k=0.5 -> gap_before = 20*0.5 = 10 -> top=50, h=10
+  // kid 3: gap_before = 20*1.0 = 20 -> top=80 (50+10+20), h=10
+  f89_check(f89_near(kids1[0].top, 0.0), "pass1 kid0 top")
+  f89_check(f89_near(kids1[1].top, 30.0), "pass1 kid1 top")
+  f89_check(f89_near(kids1[2].top, 50.0) && f89_near(kids1[2].height, 10.0), "pass1 kid2 come top/h")
+  f89_check(f89_near(kids1[3].top, 80.0), "pass1 kid3 top")
+
+  // Pass 2: 3 children on the same Pool depth with smaller gap (4.0) and come_k=0.75 on kid 1:
+  // stale gap=20.0 / 10.0 from Pass 1 must be overwritten cleanly.
+  let root2 = Node::new()
+  root2.style.set_width(Dim::Pt(200.0))
+  root2.style.set_height(Dim::Pt(200.0))
+  root2.style.set_gap_row(Dim::Pt(4.0))
+  let kids2 : Array[Node] = []
+  for i in 0..<3 {
+    let k = Node::new()
+    k.style.set_height(Dim::Pt(12.0))
+    if i == 1 {
+      k.style.come_k = 0.75
+    }
+    root2.add(k)
+    kids2.push(k)
+  }
+  compute(root2)
+  // kid 0: top=0, h=12
+  // kid 1: gap_before = 4*0.75 = 3 -> top=15, h=12
+  // kid 2: gap_before = 4*1.0 = 4 -> top=31 (15+12+4)
+  f89_check(f89_near(kids2[0].top, 0.0), "pass2 kid0 top")
+  f89_check(f89_near(kids2[1].top, 15.0) && f89_near(kids2[1].height, 12.0), "pass2 kid1 come top/h")
+  f89_check(f89_near(kids2[2].top, 31.0), "pass2 kid2 top")
+
+  // Pass 3: 10 children (forces Pool::grow on gap_before) with gap=6.0 and come_k=0.25 at index 7.
+  let root3 = Node::new()
+  root3.style.set_width(Dim::Pt(200.0))
+  root3.style.set_height(Dim::Pt(400.0))
+  root3.style.set_gap_row(Dim::Pt(6.0))
+  let kids3 : Array[Node] = []
+  for i in 0..<10 {
+    let k = Node::new()
+    k.style.set_height(Dim::Pt(10.0))
+    if i == 7 {
+      k.style.come_k = 0.25
+    }
+    root3.add(k)
+    kids3.push(k)
+  }
+  compute(root3, round=false)
+  // kids 0..6: 7 items of 10 + 6 gaps of 6 = 106 (kid6 top = 96, bottom = 106)
+  // kid 7: gap_before = 6 * 0.25 = 1.5 -> top = 107.5, height = 10
+  // kid 8: top = 107.5 + 10 + 6 = 123.5
+  f89_check(f89_near(kids3[6].top, 96.0), "pass3 kid6 top")
+  f89_check(f89_near(kids3[7].top, 107.5) && f89_near(kids3[7].height, 10.0), "pass3 kid7 come top/h")
+  f89_check(f89_near(kids3[8].top, 123.5), "pass3 kid8 top")
+}

@@ -1,0 +1,84 @@
+// Perf-89 parity tests for `packages/damage`:
+// - Pointer-advance `Damage::units_of` matches expected units & `heads_at` across empty,
+//   plain, multi-header, consecutive-header, trailing-header, and clamped-span frames.
+// - Pointer-advance `pieces_from` matches expected boundary across empty, none, trailing,
+//   non-trailing, and all kind-12 frames.
+
+fn d89_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    halt::saying("perf89_damage_test: " + msg)
+  }
+}
+
+test "perf89: pointer-advance units_of matches reference across header layouts" {
+  let d = Damage::new()
+  // Empty frame.
+  let empty = FixedArray::make(0, 0.0)
+  d.heads_at.clear()
+  let (_, n0) = d.units_of(empty, 0)
+  d89_check(n0 == 0, "empty frame must return 0 units")
+  d89_check(d.heads_at.length() == 0, "empty frame must record 0 heads")
+
+  // Layout: [0: normal, 1: normal, 2: header(span=3 -> skips 3,4), 5: header(span=1), 6: normal, 7: header(span=2 -> skips 8)]
+  let count = 9
+  let inst = FixedArray::make(count * inst_size, 0.0)
+  for k in 0..<count {
+    inst[k * inst_size] = k.to_double()
+    inst[k * inst_size + 5] = 0.0
+  }
+  inst[2 * inst_size + 5] = 13.0
+  inst[2 * inst_size + 14] = 3.0
+  inst[5 * inst_size + 5] = 13.0
+  inst[5 * inst_size + 14] = 1.0
+  inst[7 * inst_size + 5] = 13.0
+  inst[7 * inst_size + 14] = 2.0
+
+  d.heads_at.clear()
+  let (u, n) = d.units_of(inst, count)
+  d89_check(n == 6, "expected 6 units")
+  let expected_x : Array[Double] = [0.0, 1.0, 2.0, 5.0, 6.0, 7.0]
+  for i in 0..<n {
+    d89_check(u[i * inst_size] == expected_x[i], "unit x mismatch")
+  }
+  d89_check(d.heads_at.length() == 3, "expected 3 heads_at entries")
+  d89_check(d.heads_at[0] == (2, 2), "heads_at[0] mismatch")
+  d89_check(d.heads_at[1] == (5, 3), "heads_at[1] mismatch")
+  d89_check(d.heads_at[2] == (7, 5), "heads_at[2] mismatch")
+
+  // Zero/negative span header must clamp to 1 (no infinite loop); oversized span clamps cleanly to count.
+  let c2 = 4
+  let inst2 = FixedArray::make(c2 * inst_size, 0.0)
+  for k in 0..<c2 {
+    inst2[k * inst_size] = k.to_double()
+  }
+  inst2[0 * inst_size + 5] = 13.0
+  inst2[0 * inst_size + 14] = 0.0
+  inst2[1 * inst_size + 5] = 13.0
+  inst2[1 * inst_size + 14] = 99.0
+  d.heads_at.clear()
+  let (u2, n2) = d.units_of(inst2, c2)
+  d89_check(n2 == 2, "clamped spans must yield 2 units")
+  d89_check(u2[0] == 0.0 && u2[inst_size] == 1.0, "clamped unit x mismatch")
+  d89_check(d.heads_at.length() == 2 && d.heads_at[0] == (0, 0) && d.heads_at[1] == (1, 1), "clamped heads_at mismatch")
+}
+
+test "perf89: pointer-advance pieces_from matches reference across edge layouts" {
+  d89_check(pieces_from(FixedArray::make(0, 0.0), 0) == 0, "empty pieces_from must be 0")
+
+  let a = FixedArray::make(5 * inst_size, 0.0)
+  d89_check(pieces_from(a, 5) == 5, "no kind-12 must return 5")
+
+  // Trailing 2 kind-12 instances.
+  a[3 * inst_size + 5] = 12.0
+  a[4 * inst_size + 5] = 12.0
+  d89_check(pieces_from(a, 5) == 3, "trailing 2 kind-12 must return 3")
+
+  // Non-trailing kind-12 at index 0 must not be crossed past non-12 index 2.
+  a[0 * inst_size + 5] = 12.0
+  d89_check(pieces_from(a, 5) == 3, "non-trailing kind-12 must stay at 3")
+
+  // All kind-12 instances.
+  a[1 * inst_size + 5] = 12.0
+  a[2 * inst_size + 5] = 12.0
+  d89_check(pieces_from(a, 5) == 0, "all kind-12 must return 0")
+}

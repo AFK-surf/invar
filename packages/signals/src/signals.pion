@@ -1983,32 +1983,50 @@ pub fn Watch::on_marked(self : Watch, f : () -> Unit) -> Unit {
   g.watches[self.watch_id].marked = Some(f)
 }
 
+/// Like `rest`, but returns `None` without allocating when `owner` (and its nested scopes) contains
+/// no newly rested watches (e.g. a scope that only owns cleanups, or watches already resting whose
+/// holds were released).
+pub fn rest_opt(owner : ReactiveNode, drop_holds~ : Bool = true) -> Option[() -> Unit] {
+  rest_opt_with(owner, drop_holds)
+}
+
+pub fn rest_opt_with(owner : ReactiveNode, drop_holds : Bool) -> Option[() -> Unit] {
+  if owner.id < 0 || !g.nodes[owner.id].alive || g.nodes[owner.id].gen != owner.gen {
+    return Option::None
+  }
+  match rest_in_opt(owner.id, Option::None, drop_holds) {
+    Option::None => Option::None
+    Some(rested) =>
+      Some(fn() -> Unit {
+        for entry in rested {
+          let wid = entry.0
+          let wgen = entry.1
+          let o = g.watches[wid]
+          if o.gen == wgen && o.resting {
+            o.resting = false
+            if o.stale && !o.gone {
+              o.stale = false
+              watch_told(o)
+            }
+          }
+        }
+      })
+  }
+}
+
 pub fn rest(owner : ReactiveNode, drop_holds~ : Bool = true) -> () -> Unit {
   rest_with(owner, drop_holds)
 }
 
 pub fn rest_with(owner : ReactiveNode, drop_holds : Bool) -> () -> Unit {
-  let rested : Array[(Int, Int)] = []
-  if owner.id >= 0 && g.nodes[owner.id].alive && g.nodes[owner.id].gen == owner.gen {
-    rest_in(owner.id, rested, drop_holds)
-  }
-  fn() -> Unit {
-    for entry in rested {
-      let wid = entry.0
-      let wgen = entry.1
-      let o = g.watches[wid]
-      if o.gen == wgen && o.resting {
-        o.resting = false
-        if o.stale && !o.gone {
-          o.stale = false
-          watch_told(o)
-        }
-      }
-    }
+  match rest_opt_with(owner, drop_holds) {
+    Some(wake) => wake
+    Option::None => fn() -> Unit { () }
   }
 }
 
-fn rest_in(e : Int, rested : Array[(Int, Int)], drop_holds : Bool) -> Unit {
+fn rest_in_opt(e : Int, rested : Option[Array[(Int, Int)]], drop_holds : Bool) -> Option[Array[(Int, Int)]] {
+  let mut acc = rested
   let mut l = g.nodes[e].deps
   while l >= 0 {
     let d = g.links[l].dep
@@ -2024,16 +2042,20 @@ fn rest_in(e : Int, rested : Array[(Int, Int)], drop_holds : Bool) -> Unit {
             o.stale = true
           }
           o.resting = true
-          rested.push((wid, o.gen))
+          match acc {
+            Some(arr) => arr.push((wid, o.gen))
+            Option::None => acc = Some([(wid, o.gen)])
+          }
         } else if drop_holds && g.nodes[d].holds && g.nodes[d].deps >= 0 {
           dispose_all_deps_in_reverse(d)
           o.stale = true
         }
       }
     } else if kind == kind_scope {
-      rest_in(d, rested, drop_holds)
+      acc = rest_in_opt(d, acc, drop_holds)
     }
   }
+  acc
 }
 
 // ── Diagnostics & Hooks ──────────────────────────────────────────────────────

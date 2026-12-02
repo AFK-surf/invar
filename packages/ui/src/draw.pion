@@ -1046,7 +1046,7 @@ fn Ctx::drawn_paint(self : Ctx, i : Int, alpha : Double) -> Bool {
   }
   words_alpha.v = words_was * look.words
   let n = self.nodes[i]
-  let (outer, outer_r, outer_s) = clip_at(clip_top())
+  let ck = clip_top()
   let i0 = self.ninst
   let h0 = self.next_hit_ids.length()
   let s0 = self.next_scroll_ids.length()
@@ -1057,14 +1057,25 @@ fn Ctx::drawn_paint(self : Ctx, i : Int, alpha : Double) -> Bool {
   // whole device pixels: words moved stay crisp
   let dx = on_pixels(look.dx, sc)
   let dy = on_pixels(look.dy, sc)
-  let (c0, c1, c2, c3) = outer
   let moved = look.sx > 0.001 &&
   look.sy > 0.001 &&
   (dx != 0.0 || dy != 0.0 || look.sx != 1.0 || look.sy != 1.0 || look.rot != 0.0)
   if moved {
     // what cuts it, where it is laid out (its corners as round there: transform_insts scales them back)
     let sm = dmin(look.sx, look.sy)
-    push_clip_r(ox + (c0 - dx - ox) / look.sx, oy + (c1 - dy - oy) / look.sy, ox + (c2 - dx - ox) / look.sx, oy + (c3 - dy - oy) / look.sy, (outer_r.0 / sm, outer_r.1 / sm, outer_r.2 / sm, outer_r.3 / sm), outer_s, outer_kept=true)
+    let c0 = clip_stack[ck]
+    let c1 = clip_stack[ck + 1]
+    let c2 = clip_stack[ck + 2]
+    let c3 = clip_stack[ck + 3]
+    push_clip_r(
+      ox + (c0 - dx - ox) / look.sx,
+      oy + (c1 - dy - oy) / look.sy,
+      ox + (c2 - dx - ox) / look.sx,
+      oy + (c3 - dy - oy) / look.sy,
+      (clip_stack[ck + 4] / sm, clip_stack[ck + 5] / sm, clip_stack[ck + 6] / sm, clip_stack[ck + 7] / sm),
+      (clip_stack[ck + 8], clip_stack[ck + 9], clip_stack[ck + 10], clip_stack[ck + 11]),
+      outer_kept=true,
+    )
     // (the window's edges moved with it are still the window's: what cuts nothing drawn)
     clip_say_window(clip_is_window(clip_top() - clip_n))
   }
@@ -1116,9 +1127,9 @@ fn Ctx::drawn_paint(self : Ctx, i : Int, alpha : Double) -> Bool {
   // (only cut, or faded: where it is drawn is where it was painted, its clips as pushed)
   if dx != 0.0 || dy != 0.0 || look.sx != 1.0 || look.sy != 1.0 || look.rot != 0.0 {
     self.flat_from(i0)
-    self.transform_insts(i0, self.ninst, ox, oy, look.sx, look.sy, dx, dy, outer, outer_r, outer_s)
+    self.transform_insts_clip(i0, self.ninst, ox, oy, look.sx, look.sy, dx, dy, ck)
     if look.rot != 0.0 {
-      turn_insts(self.inst, i0, self.ninst, look.rot, ox + dx, oy + dy, outer)
+      turn_insts_clip(self.inst, i0, self.ninst, look.rot, ox + dx, oy + dy, ck)
     }
   }
   // cut softly: what it draws fading out towards where it is cut, each pixel by where it is (the renderers: 52-59), so
@@ -1224,30 +1235,62 @@ fn Ctx::drawn_paint(self : Ctx, i : Int, alpha : Double) -> Bool {
 /// (40-51, clip_stack) chosen again where they are drawn, as a level's are (inst_outer_chosen): of their own from
 /// their subtree (moved with them), the clip painted in now and its outer, the one whose curves cut into theirs.
 fn Ctx::transform_insts(self : Ctx, i0 : Int, i1 : Int, ox : Double, oy : Double, sx : Double, sy : Double, dx : Double, dy : Double, outer : (Double, Double, Double, Double), outer_r : (Double, Double, Double, Double), outer_s : (Double, Double, Double, Double)) -> Unit {
+  self.transform_insts_raw(i0, i1, ox, oy, sx, sy, dx, dy, outer.0, outer.1, outer.2, outer.3, outer_r.0, outer_r.1, outer_r.2, outer_r.3, outer_s.0, outer_s.1, outer_s.2, outer_s.3)
+}
+
+///|
+/// Zero-alloc counterpart to `Ctx::transform_insts` reading the clip at `ck` in `clip_stack` directly.
+fn Ctx::transform_insts_clip(self : Ctx, i0 : Int, i1 : Int, ox : Double, oy : Double, sx : Double, sy : Double, dx : Double, dy : Double, ck : Int) -> Unit {
+  let cs = clip_stack
+  self.transform_insts_raw(i0, i1, ox, oy, sx, sy, dx, dy, cs[ck], cs[ck + 1], cs[ck + 2], cs[ck + 3], cs[ck + 4], cs[ck + 5], cs[ck + 6], cs[ck + 7], cs[ck + 8], cs[ck + 9], cs[ck + 10], cs[ck + 11])
+}
+
+///|
+fn Ctx::transform_insts_raw(self : Ctx, i0 : Int, i1 : Int, ox : Double, oy : Double, sx : Double, sy : Double, dx : Double, dy : Double, c0 : Double, c1 : Double, c2 : Double, c3 : Double, r0 : Double, r1 : Double, r2 : Double, r3 : Double, s0 : Double, s1 : Double, s2 : Double, s3 : Double) -> Unit {
   let a = self.inst
-  let (c0, c1, c2, c3) = outer
+  if i0 >= i1 {
+    return
+  }
+  if !(i0 >= 0 && i1 * inst_size <= a.length()) {
+    halt::saying("transform_insts: out of bounds", loc="draw.pion:transform_insts_raw")
+  }
   let scales = sx != 1.0 || sy != 1.0
   let sm = dmin(sx, sy)
   let here = clip_top()
-  for k in i0..<i1 {
-    let b = k * inst_size
+  let mut b = i0 * inst_size
+  for _ in i0..<i1 {
     // an outer from its subtree (not the one painted in now's): moved with it
-    if inst_has_outer(a, b) && !inst_outer_is(a, b, here + 12) {
+    if (a[b + 44] > 0.0 || a[b + 45] > 0.0 || a[b + 46] > 0.0 || a[b + 47] > 0.0) && !inst_outer_is(a, b, here + 12) {
       a[b + 40] = ox + (a[b + 40] - ox) * sx + dx
       a[b + 41] = oy + (a[b + 41] - oy) * sy + dy
       a[b + 42] = ox + (a[b + 42] - ox) * sx + dx
       a[b + 43] = oy + (a[b + 43] - oy) * sy + dy
       if scales {
-        for j in 44..<48 {
-          a[b + j] = a[b + j] * sm
-        }
+        a[b + 44] = a[b + 44] * sm
+        a[b + 45] = a[b + 45] * sm
+        a[b + 46] = a[b + 46] * sm
+        a[b + 47] = a[b + 47] * sm
       }
     }
     a[b] = ox + (a[b] - ox) * sx + dx
     a[b + 1] = oy + (a[b + 1] - oy) * sy + dy
     // what it fades towards, cut in its subtree: moved with it
-    inst_fade_moved(a, b, oy, sy, dy)
-    inst_fade_moved_across(a, b, ox, sx, dx)
+    if a[b + 53] > 0.0 {
+      a[b + 52] = oy + (a[b + 52] - oy) * sy + dy
+      a[b + 53] = a[b + 53] * sy
+    }
+    if a[b + 55] > 0.0 {
+      a[b + 54] = oy + (a[b + 54] - oy) * sy + dy
+      a[b + 55] = a[b + 55] * sy
+    }
+    if a[b + 57] > 0.0 {
+      a[b + 56] = ox + (a[b + 56] - ox) * sx + dx
+      a[b + 57] = a[b + 57] * sx
+    }
+    if a[b + 59] > 0.0 {
+      a[b + 58] = ox + (a[b + 58] - ox) * sx + dx
+      a[b + 59] = a[b + 59] * sx
+    }
     // turned already (a look inside this one's): where it turns about moves as its rect does
     if a[b + 32] != 0.0 {
       a[b + 33] = ox + (a[b + 33] - ox) * sx + dx
@@ -1256,8 +1299,9 @@ fn Ctx::transform_insts(self : Ctx, i0 : Int, i1 : Int, ox : Double, oy : Double
     if scales {
       a[b + 2] = a[b + 2] * sx
       a[b + 3] = a[b + 3] * sy
+      let kind = a[b + 5]
       // INVAR-EXT: inset scaled vector-path bounds (kind 11) by 1px per unit scale delta to preserve AA edge alignment
-      if a[b + 5] == 11.0 {
+      if kind == 11.0 {
         a[b] = a[b] + (sx - 1.0)
         a[b + 1] = a[b + 1] + (sy - 1.0)
         a[b + 2] = dmax(0.0, a[b + 2] - 2.0 * (sx - 1.0))
@@ -1291,11 +1335,12 @@ fn Ctx::transform_insts(self : Ctx, i0 : Int, i1 : Int, ox : Double, oy : Double
         }
       }
       a[b + 4] = a[b + 4] * sm
-      for j in 36..<40 {
-        a[b + j] = a[b + j] * sm
-      }
+      a[b + 36] = a[b + 36] * sm
+      a[b + 37] = a[b + 37] * sm
+      a[b + 38] = a[b + 38] * sm
+      a[b + 39] = a[b + 39] * sm
       // a glass's (kinds 5, 6: glass.pion) are its saturation and blur, not a border and a shadow
-      if a[b + 5] != 5.0 && a[b + 5] != 6.0 {
+      if kind != 5.0 && kind != 6.0 {
         a[b + 6] = a[b + 6] * sm
         a[b + 7] = a[b + 7] * sm
       } else if a[b + 5] == 6.0 && a[b + 7] > 0.0 {
@@ -1304,30 +1349,39 @@ fn Ctx::transform_insts(self : Ctx, i0 : Int, i1 : Int, ox : Double, oy : Double
       }
       // a rect's or frosted glass's notch (scene.pion); preserve progressive blur marker (kind 5, slot 22 < 0)
       // and solid/frosted bubble-tail marker (kind 0 or 5, slots 21..22 == 0, slot 23 in (-2.5, -0.5))
-      if a[b + 5] == 0.0 || a[b + 5] == 5.0 {
-        let is_bubble_tail = a[b + 21] == 0.0 && a[b + 22] == 0.0 && a[b + 23] < -0.5 && a[b + 23] > -2.5
-        a[b + 21] = a[b + 21] * sm
-        if !(a[b + 5] == 5.0 && a[b + 22] < 0.0) {
-          a[b + 22] = a[b + 22] * sm
+      if kind == 0.0 || kind == 5.0 {
+        let s21 = a[b + 21]
+        let s22 = a[b + 22]
+        let s23 = a[b + 23]
+        let is_bubble_tail = s21 == 0.0 && s22 == 0.0 && s23 < -0.5 && s23 > -2.5
+        a[b + 21] = s21 * sm
+        if !(kind == 5.0 && s22 < 0.0) {
+          a[b + 22] = s22 * sm
         }
         if !is_bubble_tail {
-          a[b + 23] = a[b + 23] * sm
+          a[b + 23] = s23 * sm
         }
       }
     }
-    if a[b + 16] != c0 || a[b + 17] != c1 || a[b + 18] != c2 || a[b + 19] != c3 {
+    let a16 = a[b + 16]
+    let a17 = a[b + 17]
+    let a18 = a[b + 18]
+    let a19 = a[b + 19]
+    if a16 != c0 || a17 != c1 || a18 != c2 || a19 != c3 {
       if scales {
-        for j in 24..<28 {
-          a[b + j] = a[b + j] * sm
-        }
+        a[b + 24] = a[b + 24] * sm
+        a[b + 25] = a[b + 25] * sm
+        a[b + 26] = a[b + 26] * sm
+        a[b + 27] = a[b + 27] * sm
       }
-      let m0 = ox + (a[b + 16] - ox) * sx + dx
-      let m1 = oy + (a[b + 17] - oy) * sy + dy
-      let m2 = ox + (a[b + 18] - ox) * sx + dx
-      let m3 = oy + (a[b + 19] - oy) * sy + dy
-      clamp_inst_clip(a, b, m0, m1, m2, m3, outer, outer_r, outer_s)
+      let m0 = ox + (a16 - ox) * sx + dx
+      let m1 = oy + (a17 - oy) * sy + dy
+      let m2 = ox + (a18 - ox) * sx + dx
+      let m3 = oy + (a19 - oy) * sy + dy
+      clamp_inst_clip_raw(a, b, m0, m1, m2, m3, c0, c1, c2, c3, r0, r1, r2, r3, s0, s1, s2, s3)
       inst_outer_chosen(a, b, here)
     }
+    b = b + inst_size
   }
 }
 
@@ -1409,19 +1463,40 @@ fn inst_outer_from(a : FixedArray[Double], b : Int, k : Int) -> Unit {
 /// none, a move). One cut by `outer`, what cuts the box that turns from outside it, keeps it where it is drawn (35: as
 /// Compose's clipToBounds over a turned graphicsLayer, not turned with it); one cut inside it turns with what it cuts.
 fn turn_insts(a : FixedArray[Double], i0 : Int, i1 : Int, rot : Double, px : Double, py : Double, outer : (Double, Double, Double, Double)) -> Unit {
-  let same = fn(x : Double, y : Double) { (x - y).abs() <= 1.0e-6 * dmax(1.0, y.abs()) }
-  for k in i0..<i1 {
-    let b = k * inst_size
-    let screen = same(a[b + 16], outer.0) &&
-    same(a[b + 17], outer.1) &&
-    same(a[b + 18], outer.2) &&
-    same(a[b + 19], outer.3)
+  turn_insts_raw(a, i0, i1, rot, px, py, outer.0, outer.1, outer.2, outer.3)
+}
+
+///|
+/// Zero-alloc counterpart to `turn_insts` reading the clip rect at `ck` in `clip_stack` directly.
+fn turn_insts_clip(a : FixedArray[Double], i0 : Int, i1 : Int, rot : Double, px : Double, py : Double, ck : Int) -> Unit {
+  turn_insts_raw(a, i0, i1, rot, px, py, clip_stack[ck], clip_stack[ck + 1], clip_stack[ck + 2], clip_stack[ck + 3])
+}
+
+///|
+fn turn_insts_raw(a : FixedArray[Double], i0 : Int, i1 : Int, rot : Double, px : Double, py : Double, c0 : Double, c1 : Double, c2 : Double, c3 : Double) -> Unit {
+  if i0 >= i1 {
+    return
+  }
+  if !(i0 >= 0 && i1 * inst_size <= a.length()) {
+    halt::saying("turn_insts: out of bounds", loc="draw.pion:turn_insts_raw")
+  }
+  let t0 = 1.0e-6 * dmax(1.0, c0.abs())
+  let t1 = 1.0e-6 * dmax(1.0, c1.abs())
+  let t2 = 1.0e-6 * dmax(1.0, c2.abs())
+  let t3 = 1.0e-6 * dmax(1.0, c3.abs())
+  let mut b = i0 * inst_size
+  for _ in i0..<i1 {
+    let screen = (a[b + 16] - c0).abs() <= t0 &&
+    (a[b + 17] - c1).abs() <= t1 &&
+    (a[b + 18] - c2).abs() <= t2 &&
+    (a[b + 19] - c3).abs() <= t3
     a[b + 35] = if screen { 1.0 } else { 0.0 }
     let was = a[b + 32]
     if was == 0.0 {
       a[b + 32] = rot
       a[b + 33] = px
       a[b + 34] = py
+      b = b + inst_size
       continue
     }
     // p ↦ R(rot)(R(was)(p - q) + q - c) + c = R(all) p + t: about the point that leaves where it is
@@ -1438,6 +1513,7 @@ fn turn_insts(a : FixedArray[Double], i0 : Int, i1 : Int, rot : Double, px : Dou
       a[b + 33] = nx
       a[b + 34] = ny
       a[b + 35] = 1.0
+      b = b + inst_size
       continue
     }
     let (ca, sa) = (dmath::cos(all), dmath::sin(all))
@@ -1466,6 +1542,7 @@ fn turn_insts(a : FixedArray[Double], i0 : Int, i1 : Int, rot : Double, px : Dou
       a[b + 33] = ((1.0 - ca) * tx - sa * ty) / det
       a[b + 34] = (sa * tx + (1.0 - ca) * ty) / det
     }
+    b = b + inst_size
   }
 }
 
@@ -1497,7 +1574,7 @@ fn Ctx::paint_overlays(self : Ctx) -> Unit {
   let base = dr.moves.length()
   let todo = dr.overlay.copy()
   dr.overlay.clear()
-  let (outer, outer_r, outer_s) = clip_at(clip_top())
+  let ck = clip_top()
   for p in todo {
     let (i, alpha, moves, words, surface) = p
     // (not in what holds where it is drawn now: put off again, to where it is)
@@ -1512,10 +1589,10 @@ fn Ctx::paint_overlays(self : Ctx) -> Unit {
       let m = moves[k]
       if m.dx != 0.0 || m.dy != 0.0 || m.sx != 1.0 || m.sy != 1.0 || m.rot != 0.0 {
         self.flat_from(i0)
-        self.transform_insts(i0, self.ninst, m.ox, m.oy, m.sx, m.sy, m.dx, m.dy, outer, outer_r, outer_s)
+        self.transform_insts_clip(i0, self.ninst, m.ox, m.oy, m.sx, m.sy, m.dx, m.dy, ck)
       }
       if m.rot != 0.0 {
-        turn_insts(self.inst, i0, self.ninst, m.rot, m.ox + m.dx, m.oy + m.dy, outer)
+        turn_insts_clip(self.inst, i0, self.ninst, m.rot, m.ox + m.dx, m.oy + m.dy, ck)
       }
     }
   }
@@ -1622,7 +1699,7 @@ pub fn Ctx::draw_drawing(self : Ctx, d : Drawing, rel : Int, look : Look, apart?
   let apart = match apart { Some(__mbt_v) => __mbt_v, None => [] }
 
   let n = self.nodes[rel]
-  let (cut, cut_r, cut_s) = clip_at(clip_top())
+  let ck = clip_top()
   let count = mbt_compat::div_checked_i32(d.insts.length(), inst_size)
   while (self.ninst + count + 1) * inst_size > self.inst.length() {
     self.grow()
@@ -1646,8 +1723,8 @@ pub fn Ctx::draw_drawing(self : Ctx, d : Drawing, rel : Int, look : Look, apart?
     inst_fade_moved(a, b, 0.0, 1.0, n.y)
     inst_fade_moved_across(a, b, 0.0, 1.0, n.x)
     // (its outer clip the one painted in now's, as what it was cut to is what cuts it now: transform_insts)
-    inst_outer_from(a, b, clip_top() + 12)
-    clamp_inst_clip(a, b, a[b + 16] + n.x, a[b + 17] + n.y, a[b + 18] + n.x, a[b + 19] + n.y, cut, cut_r, cut_s)
+    inst_outer_from(a, b, ck + 12)
+    clamp_inst_clip_at(a, b, a[b + 16] + n.x, a[b + 17] + n.y, a[b + 18] + n.x, a[b + 19] + n.y, ck)
     a[b + 11] = a[b + 11] * look.alpha
     a[b + 15] = if a[b + 5] == 0.0 { a[b + 15] * look.alpha } else { a[b + 15] }
   }

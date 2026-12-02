@@ -382,8 +382,10 @@ fn Damage::units_of(self : Damage, inst : FixedArray[Double], count : Int) -> (F
   let mut n = 0
   while k < count {
     let mut e = k
-    while e < count && kind_at(inst, e) != 13 {
+    let mut off = k * inst_size + 5
+    while e < count && inst[off] != 13.0 {
       e += 1
+      off += inst_size
     }
     let run = if e < count { e - k + 1 } else { e - k }
     blit_doubles(inst, k * inst_size, u, n * inst_size, run * inst_size)
@@ -391,7 +393,8 @@ fn Damage::units_of(self : Damage, inst : FixedArray[Double], count : Int) -> (F
     if e < count {
       self.heads_at.push((e, n - 1))
       // (a header stands for itself at least, and no more than the frame has left, as the renderers draw it out)
-      let span = span_of(inst, e)
+      let raw_span = inst[off + 9].to_int()
+      let span = if raw_span < 1 { 1 } else { raw_span }
       let room = count - e
       let take = if span > room { room } else { span }
       u[(n - 1) * inst_size + 14] = take.to_double()
@@ -1516,9 +1519,14 @@ fn reach(a : FixedArray[Double], k : Int, into : Rect, cut~ : Bool = true) -> Un
 }
 
 fn pieces_from(a : FixedArray[Double], count : Int) -> Int {
+  guard count >= 0 && count * inst_size <= a.length() else {
+    halt::saying("damage: pieces_from out of bounds", loc="damage.pion:pieces_from")
+  }
   let mut d = count
-  while d > 0 && kind_at(a, d - 1) == 12 {
+  let mut off = (count - 1) * inst_size + 5
+  while d > 0 && a[off] == 12.0 {
     d -= 1
+    off -= inst_size
   }
   d
 }
@@ -1556,14 +1564,16 @@ fn Damage::changed(
   let tail_same = same_tail(prev, seg_old, n_old, inst, seg, count)
   let same_diff = fn(k_old : Int, k : Int) -> Int {
     let o = k * inst_size
-    if inst[o + 20] >= stream_tex_base && inst[o + 20] < view_tex_base {
+    let t = inst[o + 20]
+    if t >= stream_tex_base && t < view_tex_base {
       return 0
     }
     let diff = same_pair_diff(prev, k_old, inst, k)
     if diff >= 0 {
       return diff
     }
-    if kind_at(inst, k) == 13 {
+    let kind = inst[o + 5]
+    if kind == 13.0 {
       if self.group_same(prev, k_old) &&
       (tail_same || !self.bands_changed(prev, seg_old, n_old, inst, seg, count, k, None)) {
         return -2
@@ -1571,7 +1581,7 @@ fn Damage::changed(
         return -1
       }
     }
-    if kind_at(inst, k) != 11 ||
+    if kind != 11.0 ||
     inst[o + 13] <= 0.0 ||
     same_pieces(prev, seg_old, n_old, inst, seg, count, inst[o + 12].to_int(), inst[o + 13].to_int()) {
       -2

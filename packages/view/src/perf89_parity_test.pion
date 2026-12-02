@@ -1,0 +1,119 @@
+// Perf-89 parity tests for `packages/view`:
+// - `signals::rest_opt` zero-alloc fast path in `Tree::rest_subtree_dfs`: watch-less scopes do not
+//   populate `signal_wakes`, while `sig_bits` is preserved across overlapping double-rest (`covered -> deep -> wake`).
+// - `Tree::order_holders` stamp memoization across deep newly-built unordered subtrees (`order_of == -1`),
+//   deduplication, root (`0`) returning `Option::None`, and > 4 distinct holders returning `Option::None`.
+
+fn v89_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    halt::saying("perf89_view_test: " + msg)
+  }
+}
+
+test "perf89: rest_opt skips empty scopes and preserves sig_bits across double-rest and covered->deep" {
+  let empty_scope = signals::scope_new()
+  v89_check(signals::rest_opt(empty_scope) is Option::None, "empty scope must return None")
+  signals::scope_stop(empty_scope)
+
+  let sig = signals::signal(1)
+  let root_box : mbt_compat::Ref[Option[View]] = mbt_compat::ref_new(Option::None)
+  let plain_box : mbt_compat::Ref[Option[View]] = mbt_compat::ref_new(Option::None)
+  let bound_box : mbt_compat::Ref[Option[View]] = mbt_compat::ref_new(Option::None)
+  let tree = Tree::new(fn(root) {
+    root.width(Is(Some(200.0))).height(Is(Some(200.0))) |> ignore
+    root.box(fn(holder) {
+      root_box.v = Some(holder)
+      // Plain node with an owner scope holding only an owns cleanup (zero reactive watches).
+      holder.box(fn(plain) {
+        plain.owns(fn() { () }) |> ignore
+        plain_box.v = Some(plain)
+      })
+      |> ignore
+      // Bound node with a live reactive watch.
+      holder.box(fn(bound) {
+        bound.words(By(fn() { "v=" + sig.get().to_string() })) |> ignore
+        bound_box.v = Some(bound)
+      })
+      |> ignore
+    })
+    |> ignore
+  })
+  tree.laid_out(200.0)
+  let holder = match root_box.v { Some(v) => v, Option::None => halt::saying("missing holder") }
+  let plain = match plain_box.v { Some(v) => v, Option::None => halt::saying("missing plain") }
+  let bound = match bound_box.v { Some(v) => v, Option::None => halt::saying("missing bound") }
+
+  // First rest (covered, freeze_bindings=true): plain node must not populate `signal_wakes`.
+  let wake1 = tree.rest_begin(holder.at, drop_holds=false, freeze_bindings=true)
+  let book = match tree.rest_book_opt() { Some(b) => b, Option::None => halt::saying("missing rest book") }
+  v89_check(mbt_compat::ordered_map_get_mapkey(book.signal_wakes, plain.at) is Option::None, "watch-less scope must not insert into signal_wakes")
+  v89_check(mbt_compat::ordered_map_get_mapkey(book.signal_wakes, bound.at) is Some(_), "watched node must register wake closure")
+
+  // Second overlapping rest (covered -> deep upgrade) where `rest_opt` returns None for already-resting watches.
+  let wake2 = tree.rest_begin(holder.at, drop_holds=true, freeze_bindings=true)
+  sig.set(2)
+  tree.laid_out(200.0)
+  v89_check(tree.nodes[bound.at].look.words == "v=1", "bound node stays frozen while doubly resting")
+
+  // Release first rest first, then second rest: second rest MUST still wake `bound` via preserved `sig_bits`.
+  wake1()
+  tree.laid_out(200.0)
+  v89_check(tree.nodes[bound.at].look.words == "v=1", "still resting until last rest ends")
+  wake2()
+  tree.laid_out(200.0)
+  v89_check(tree.nodes[bound.at].look.words == "v=2", "final wake must restore reactive binding")
+
+  sig.set(3)
+  tree.laid_out(200.0)
+  v89_check(tree.nodes[bound.at].look.words == "v=3", "binding remains active after wake")
+  tree.dispose()
+}
+
+test "perf89: order_holders stamp memoization matches reference on deep unordered subtrees and edge cases" {
+  let holders : Array[Int] = []
+  let deep_nodes : Array[Int] = []
+  let tree = Tree::new(fn(root) {
+    root.width(Is(Some(300.0))).height(Is(Some(300.0))) |> ignore
+    for _ in 0..<5 {
+      root.box(fn(h) { holders.push(h.at) }) |> ignore
+    }
+  })
+  tree.laid_out(300.0)
+
+  // Build a deep chain under holders[1] and push every new node (all with `order_of == -1`) into `order_in`.
+  let mut cur = tree.handle(holders[1])
+  for _ in 0..<20 {
+    let next_ref = mbt_compat::ref_new(cur)
+    cur.box(fn(c) {
+      deep_nodes.push(c.at)
+      next_ref.v = c
+    })
+    |> ignore
+    cur = next_ref.v
+  }
+  tree.order_in.clear()
+  for idx in deep_nodes {
+    tree.order_in.push(idx)
+  }
+  tree.order_in.push(holders[3])
+  tree.order_in.push(deep_nodes[deep_nodes.length() - 1])
+  match tree.order_holders() {
+    Some(hs) => {
+      v89_check(hs.length() == 2, "expected 2 distinct holders")
+      v89_check(hs[0] == holders[3] && hs[1] == holders[1], "holder order mismatch")
+    }
+    Option::None => v89_check(false, "expected Some with 2 distinct holders")
+  }
+
+  // Adding root (0) must return None.
+  tree.order_in.push(0)
+  v89_check(tree.order_holders() is Option::None, "root in order_in must force full reorder")
+
+  // > 4 distinct holders must return None.
+  tree.order_in.clear()
+  for h in holders {
+    tree.order_in.push(h)
+  }
+  v89_check(tree.order_holders() is Option::None, "5 distinct holders must return None")
+  tree.dispose()
+}
