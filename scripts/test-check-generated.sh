@@ -508,20 +508,20 @@ mv "$F8C/packages/host/src/native_host.pion.tmp" "$F8C/packages/host/src/native_
 F8D="$TMP/case8d_partial_draw_loss"
 populate_ext_guards "$F8D"
 write_gen_file "$F8D/packages/foo/src/a.pion" "$MBT2PION_A" "$SOURCE_A" "$ABI_A"
-grep -v 'a\[b + 5\] == 6.0 && a\[b + 7\] > 0.0' "$F8D/packages/ui/src/draw.pion" > "$F8D/packages/ui/src/draw.pion.tmp"
+grep -v 'a\[b + 5\] == 10.0 && a\[b + 6\] < 0.5 && (sx < 1.0 || sy < 1.0)' "$F8D/packages/ui/src/draw.pion" > "$F8D/packages/ui/src/draw.pion.tmp"
 mv "$F8D/packages/ui/src/draw.pion.tmp" "$F8D/packages/ui/src/draw.pion"
 
-F8E="$TMP/case8e_deleted_prerotated_rect"
+F8E="$TMP/case8e_deleted_glass_frost_hook"
 populate_ext_guards "$F8E"
 write_gen_file "$F8E/packages/foo/src/a.pion" "$MBT2PION_A" "$SOURCE_A" "$ABI_A"
-grep -v -e 'INVAR-EXT: compose pre-rotated rect instances' -e 'a\[b\] = a\[b\] + (nx - qx)' \
-  "$F8E/packages/ui/src/draw.pion" > "$F8E/packages/ui/src/draw.pion.tmp"
-mv "$F8E/packages/ui/src/draw.pion.tmp" "$F8E/packages/ui/src/draw.pion"
+grep -v -e 'INVAR-EXT: continuous frost-level modulation' -e 'let frost = glass_frost_said.v.untracked()' \
+  "$F8E/packages/ui/src/glass.pion" > "$F8E/packages/ui/src/glass.pion.tmp"
+mv "$F8E/packages/ui/src/glass.pion.tmp" "$F8E/packages/ui/src/glass.pion"
 
-F8F="$TMP/case8f_deleted_blur_marker"
+F8F="$TMP/case8f_deleted_draw_marker"
 populate_ext_guards "$F8F"
 write_gen_file "$F8F/packages/foo/src/a.pion" "$MBT2PION_A" "$SOURCE_A" "$ABI_A"
-grep -v 'INVAR-EXT: scale positive liquid-glass blur radius' "$F8F/packages/ui/src/draw.pion" > "$F8F/packages/ui/src/draw.pion.tmp"
+grep -v 'INVAR-EXT: preserve >= 1pt screen-space AA margin' "$F8F/packages/ui/src/draw.pion" > "$F8F/packages/ui/src/draw.pion.tmp"
 mv "$F8F/packages/ui/src/draw.pion.tmp" "$F8F/packages/ui/src/draw.pion"
 
 F8G="$TMP/case8g_string_literal_spoof_code"
@@ -534,7 +534,7 @@ mv "$F8G/packages/host/src/native_host.pion.tmp" "$F8G/packages/host/src/native_
 F8H="$TMP/case8h_string_literal_spoof_marker"
 populate_ext_guards "$F8H"
 write_gen_file "$F8H/packages/foo/src/a.pion" "$MBT2PION_A" "$SOURCE_A" "$ABI_A"
-sed 's|// INVAR-EXT: scale positive liquid-glass blur radius|let _ = "// INVAR-EXT: scale positive liquid-glass blur radius"|' \
+sed 's|// INVAR-EXT: preserve >= 1pt screen-space AA margin|let _ = "// INVAR-EXT: preserve >= 1pt screen-space AA margin"|' \
   "$F8H/packages/ui/src/draw.pion" > "$F8H/packages/ui/src/draw.pion.tmp"
 mv "$F8H/packages/ui/src/draw.pion.tmp" "$F8H/packages/ui/src/draw.pion"
 
@@ -705,22 +705,22 @@ cases = [
      lambda data: any(g["file"] == "packages/host/src/native_host.pion" and g["anchor"] == "h.face_set_ligatures = face_set_ligatures" for g in data["missing_ext_guards"])),
     ("8d. deleted single hook in draw.pion", "rc1_json",
      ["bash", script, "--root", p("case8d_partial_draw_loss"), "--strict", "--json"], None,
-     lambda data: any(g["file"] == "packages/ui/src/draw.pion" and g["anchor"] == "a[b + 5] == 6.0 && a[b + 7] > 0.0" for g in data["missing_ext_guards"])),
-    ("8e. deleted pre-rotated rect branch (fallback let (cb, sb) kept)", "rc1_json",
-     ["bash", script, "--root", p("case8e_deleted_prerotated_rect"), "--strict", "--json"], None,
+     lambda data: any(g["file"] == "packages/ui/src/draw.pion" and g["anchor"] == "a[b + 5] == 10.0 && a[b + 6] < 0.5 && (sx < 1.0 || sy < 1.0)" for g in data["missing_ext_guards"])),
+    ("8e. deleted glass frost hook pair in glass.pion", "rc1_json",
+     ["bash", script, "--root", p("case8e_deleted_glass_frost_hook"), "--strict", "--json"], None,
      lambda data: (
-         any(g["file"] == "packages/ui/src/draw.pion" and g["anchor"] == "a[b] = a[b] + (nx - qx)" for g in data["missing_ext_guards"])
-         and any(g["file"] == "packages/ui/src/draw.pion" and g["anchor"] == "// INVAR-EXT: compose pre-rotated rect instances" for g in data["missing_ext_guards"])
+         any(g["file"] == "packages/ui/src/glass.pion" and g["anchor"] == "let frost = glass_frost_said.v.untracked()" for g in data["missing_ext_guards"])
+         and any(g["file"] == "packages/ui/src/glass.pion" and g["anchor"] == "// INVAR-EXT: continuous frost-level modulation" for g in data["missing_ext_guards"])
      )),
-    ("8f. deleted blur INVAR-EXT marker only", "rc1_json",
-     ["bash", script, "--root", p("case8f_deleted_blur_marker"), "--strict", "--json"], None,
-     lambda data: any(g["file"] == "packages/ui/src/draw.pion" and g["anchor"] == "// INVAR-EXT: scale positive liquid-glass blur radius" for g in data["missing_ext_guards"])),
+    ("8f. deleted draw INVAR-EXT marker only", "rc1_json",
+     ["bash", script, "--root", p("case8f_deleted_draw_marker"), "--strict", "--json"], None,
+     lambda data: any(g["file"] == "packages/ui/src/draw.pion" and g["anchor"] == "// INVAR-EXT: preserve >= 1pt screen-space AA margin" for g in data["missing_ext_guards"])),
     ("8g. string literal cannot spoof code anchor", "rc1_json",
      ["bash", script, "--root", p("case8g_string_literal_spoof_code"), "--strict", "--json"], None,
      lambda data: any(g["file"] == "packages/host/src/native_host.pion" and g["anchor"] == "h.face_set_ligatures = face_set_ligatures" for g in data["missing_ext_guards"])),
     ("8h. string literal cannot spoof INVAR-EXT comment marker", "rc1_json",
      ["bash", script, "--root", p("case8h_string_literal_spoof_marker"), "--strict", "--json"], None,
-     lambda data: any(g["file"] == "packages/ui/src/draw.pion" and g["anchor"] == "// INVAR-EXT: scale positive liquid-glass blur radius" for g in data["missing_ext_guards"])),
+     lambda data: any(g["file"] == "packages/ui/src/draw.pion" and g["anchor"] == "// INVAR-EXT: preserve >= 1pt screen-space AA margin" for g in data["missing_ext_guards"])),
     ("8i. deleted shrunk AA margin guard in draw.pion", "rc1_json",
      ["bash", script, "--root", p("case8i_deleted_shrunk_aa_guard"), "--strict", "--json"], None,
      lambda data: (
