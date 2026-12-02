@@ -350,3 +350,101 @@ test "inlined xxHash32 MapKey parity and empty/tombstone fast paths" {
   set.clear()
   debug_assert(!ordered_set_contains_mapkey(set, 1), "cleared set returns false")
 }
+
+fn om_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("ordered_map_test: " + msg)
+  }
+}
+
+test "release-enforced OrderedMap grow, tombstone reuse, collision chain, clear >4096, copy, get_or_init" {
+  // 1. Collision-chain stress (constant hash = 42): grow, tombstone reuse, overwrite past tombstones, compaction
+  let col : OrderedMap[Int, String] = OrderedMap::new_by(
+    fn(_k : Int) -> Int { 42 },
+    fn(a : Int, b : Int) -> Bool { a == b },
+  )
+  let mut i = 0
+  while i < 25 {
+    col.set(i, "v" + i.to_string())
+    i = i + 1
+  }
+  om_check(col.size() == 25, "collision size 25")
+  // Delete evens (13 deletions -> triggers compaction since dead=13 > 8 && 13 > 12)
+  i = 0
+  while i < 25 {
+    if i % 2 == 0 {
+      col.remove(i)
+    }
+    i = i + 2
+  }
+  om_check(col.size() == 12, "collision size 12 after compaction")
+  om_check(col.slot_len() == 12, "collision compacted slot_len == 12")
+  // Delete 4 more without triggering compaction (dead=4 <= 8), leaving tombstones in chain
+  col.remove(1)
+  col.remove(3)
+  col.remove(5)
+  col.remove(7)
+  om_check(col.size() == 8, "collision size 8 with tombstones")
+  // Overwrite key 23 past tombstones; must keep its position
+  col.set(23, "v23_new")
+  om_check(col.get(23) == Some("v23_new"), "overwrite past tombstones")
+  // Re-insert key 1 -> reuses tombstone slot, moves to end of insertion order
+  col.set(1, "v1_re")
+  let ks = col.keys()
+  let vs = col.values()
+  om_check(ks.length() == 9 && vs.length() == 9, "keys/values len 9")
+  om_check(ks[0] == 9 && ks[7] == 23 && ks[8] == 1, "insertion order preserved after tombstone reuse")
+  om_check(vs[7] == "v23_new" && vs[8] == "v1_re", "values order matches keys")
+
+  // 2. Copy independence & compaction + is_custom_by preservation
+  let cp = col.copy()
+  om_check(ordered_map_is_custom_by(cp), "copy keeps is_custom_by=true")
+  om_check(cp.equal(col) && col.equal(cp), "copy equals original")
+  om_check(cp.slot_len() == cp.size(), "copy compacts dead slots")
+  cp.set(999, "only_in_copy")
+  om_check(!col.contains(999) && cp.get(999) == Some("only_in_copy"), "copy independent")
+
+  // 3. Re-entrant get_or_init mutating map and forcing grow before insertion
+  let re : OrderedMap[String, Int] = OrderedMap::new()
+  re.set("seed", 10)
+  let mut calls = 0
+  let v_hit = re.get_or_init("seed", fn() -> Int {
+    calls = calls + 1
+    999
+  })
+  om_check(v_hit == 10 && calls == 0, "get_or_init hit does not invoke default")
+  let v_miss = re.get_or_init("target", fn() -> Int {
+    calls = calls + 1
+    let mut k = 0
+    while k < 40 {
+      re.set("fill_" + k.to_string(), k)
+      k = k + 1
+    }
+    777
+  })
+  om_check(v_miss == 777 && calls == 1, "get_or_init miss invokes default once")
+  om_check(re.get("target") == Some(777) && re.size() == 42, "re-entrant get_or_init survives grow")
+  om_check(ordered_map_get_mapkey(re, "target") == Some(777), "mapkey lookup after grow")
+
+  // 4. clear() across all 3 modes: empty (mode 0), small <=4096 (mode 1), large >4096 (mode 2)
+  let empty_m : OrderedMap[Int, Double] = OrderedMap::new()
+  empty_m.clear()
+  om_check(empty_m.is_empty() && empty_m.slot_len() == 0, "clear empty no-op")
+  re.clear()
+  om_check(re.is_empty() && re.slot_len() == 0 && re.get("target").is_none(), "clear <=4096")
+  re.set("after_small_clear", 1)
+  om_check(re.size() == 1 && re.get("after_small_clear") == Some(1), "reuse after small clear")
+
+  let big : OrderedMap[Int, Int] = OrderedMap::new()
+  i = 0
+  while i < 3200 {
+    big.set(i, i * 3)
+    i = i + 1
+  }
+  om_check(big.size() == 3200 && ordered_map_get_mapkey(big, 3199) == Some(9597), "big map populated >4096 slots")
+  big.clear()
+  om_check(big.is_empty() && big.size() == 0 && big.slot_len() == 0 && big.values().length() == 0, "clear >4096")
+  om_check(big.get(0).is_none() && !ordered_map_contains_mapkey(big, 3199), "big map cleared lookups")
+  big.set(7, 21)
+  om_check(big.size() == 1 && ordered_map_get_mapkey(big, 7) == Some(21), "reuse after >4096 clear")
+}
