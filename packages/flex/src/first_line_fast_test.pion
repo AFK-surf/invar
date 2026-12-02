@@ -90,20 +90,26 @@ test "first_line_at single-leaf wrapper fast path matches slow path bit-for-bit 
                   let (fast_root, fast_title, fast_wrap) = fl_single_leaf_wrapper_row(
                     row_align.1, wrap_dir.1, wrap_align.1, pad_t, bor_t, mar_t, nat_w, scale, false,
                   )
+                  let before_fast_hits = counters[1]
                   let before_fast = counters[2]
                   compute(fast_root, width=320.0)
+                  let fast_hits = counters[1] - before_fast_hits
                   let fast_measured = counters[2] - before_fast
                   let (slow_root, slow_title, slow_wrap) = fl_single_leaf_wrapper_row(
                     row_align.1, wrap_dir.1, wrap_align.1, pad_t, bor_t, mar_t, nat_w, scale, true,
                   )
+                  let before_slow_hits = counters[1]
                   compute(slow_root, width=320.0)
+                  let slow_hits = counters[1] - before_slow_hits
                   let ctx = "row=\{row_align.0} dir=\{wrap_dir.0} align=\{wrap_align.0} pad=\{pad_t} bor=\{bor_t} mar=\{mar_t} scale=\{scale} w=\{nat_w}"
                   fl_eq_d(fast_root.height, slow_root.height, "root h (\{ctx})")
                   fl_eq_d(fast_title.top, slow_title.top, "title top (\{ctx})")
                   fl_eq_d(fast_wrap.top, slow_wrap.top, "wrap top (\{ctx})")
                   fl_eq_d(fast_wrap.children[0].top, slow_wrap.children[0].top, "tag top (\{ctx})")
-                  // Each of the 2 leaves is measured at most once on the fast path (no extra re-measure in first_line_at)
+                  // Each of the 2 leaves is measured at most once on the fast path, and the wrapper skips
+                  // `size_uncached` so cache-hit probes stay strictly below the slow path.
                   fl_check(fast_measured <= 2, "fast_measured=\{fast_measured} (\{ctx})")
+                  fl_check(fast_hits < slow_hits, "fast_hits=\{fast_hits} must be < slow_hits=\{slow_hits} (\{ctx})")
                 }
               }
             }
@@ -129,4 +135,35 @@ test "first_line_at falls back to slow path when a fits wrapper drops its sole c
   // (tag was dropped inside fits wrap, so wrap has no kept flow child and aligns by its foot 20.0, not tag's 12.0)
   fl_check(tag.left_out(), "tag dropped")
   fl_eq_d(wrap.top + wrap.height, title.top + 18.0, "dropped fits wrap aligns by foot")
+}
+
+test "first_line_at single-leaf wrapper on pixel grid matches on_grid and skips wrapper size_uncached" {
+  // On a 2x pixel grid with fractional wrapper padding/border/margin and fractional leaf width,
+  // verify the O(1) fast path snaps `bor_t + pad_t + mar_t` with `on_grid` identically to the slow path
+  // while avoiding the wrapper's redundant `size_uncached` probe (`fast_hits < slow_hits`).
+  let (fast_root, fast_title, fast_wrap) = fl_single_leaf_wrapper_row(
+    Align::Baseline, FlexDirection::Row, Align::FlexStart, 1.2, 0.6, 0.8, 34.27, 1.0, false,
+  )
+  let before_fast_hits = counters[1]
+  let before_fast = counters[2]
+  compute(fast_root, width=320.0, grid=2.0)
+  let fast_hits = counters[1] - before_fast_hits
+  let fast_measured = counters[2] - before_fast
+  let (slow_root, slow_title, slow_wrap) = fl_single_leaf_wrapper_row(
+    Align::Baseline, FlexDirection::Row, Align::FlexStart, 1.2, 0.6, 0.8, 34.27, 1.0, true,
+  )
+  let before_slow_hits = counters[1]
+  let before_slow = counters[2]
+  compute(slow_root, width=320.0, grid=2.0)
+  let slow_hits = counters[1] - before_slow_hits
+  let slow_measured = counters[2] - before_slow
+  fl_eq_d(fast_root.height, slow_root.height, "grid=2 root h")
+  fl_eq_d(fast_title.top, slow_title.top, "grid=2 title top")
+  fl_eq_d(fast_wrap.top, slow_wrap.top, "grid=2 wrap top")
+  fl_eq_d(fast_wrap.children[0].top, slow_wrap.children[0].top, "grid=2 tag top")
+  fl_check(
+    fast_measured <= 2 && fast_measured <= slow_measured,
+    "grid=2 fast_measured=\{fast_measured} vs slow=\{slow_measured}",
+  )
+  fl_check(fast_hits < slow_hits, "grid=2 fast_hits=\{fast_hits} must be < slow_hits=\{slow_hits}")
 }

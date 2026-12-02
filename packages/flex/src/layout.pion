@@ -3693,40 +3693,40 @@ fn first_line_at(n : Node, kw : Double, kh : Double, cb_w : Double, cb_h : Doubl
   // (a single-leaf wrapper box, e.g. View::show / box around words: its leaf already recorded its first line when sized;
   // reuse it directly rather than re-running size_uncached on the wrapper and re-measuring the leaf at a rounded width)
   if n.children.length() == 1 &&
-    !known(n.style.content_share) &&
-    !known(n.style.come_now) &&
-    n.style.rows_grid == 0.0 &&
-    !n.holds_gone &&
-    !n.style.fits {
+  !known(n.style.content_share) &&
+  !known(n.style.come_now) &&
+  n.style.rows_grid == 0.0 &&
+  !n.holds_gone &&
+  !n.style.fits {
     let c = n.children[0]
     if c.children.length() == 0 &&
-      c.measure is Some(_) &&
-      !c.room &&
-      c.style.drop == 0 &&
-      c.style.position != PositionType::Absolute &&
-      c.style.display != Display::DisplayNone &&
-      c.style.margin_top_kind() != LEN_AUTO &&
-      c.style.margin_bottom_kind() != LEN_AUTO &&
-      c.style.inset_top_kind() == LEN_AUTO &&
-      c.style.inset_bottom_kind() == LEN_AUTO &&
+    c.measure is Some(_) &&
+    !c.room &&
+    c.style.drop == 0 &&
+    c.style.position != PositionType::Absolute &&
+    c.style.display != Display::DisplayNone &&
+    c.style.margin_top_kind() != LEN_AUTO &&
+    c.style.margin_bottom_kind() != LEN_AUTO &&
+    c.style.inset_top_kind() == LEN_AUTO &&
+    c.style.inset_bottom_kind() == LEN_AUTO &&
+    (
+      (n.style.direction == FlexDirection::Column && n.style.justify == Align::FlexStart) ||
       (
-        (n.style.direction == FlexDirection::Column && n.style.justify == Align::FlexStart) ||
+        n.style.direction == FlexDirection::Row &&
+        n.style.wrap == FlexWrap::NoWrap &&
         (
-          n.style.direction == FlexDirection::Row &&
-          n.style.wrap == FlexWrap::NoWrap &&
-          (
-            n.style.align_items == Align::FlexStart ||
-            n.style.align_items == Align::Stretch ||
-            n.style.align_items == Align::Baseline
-          ) &&
-          (
-            c.style.align_self == Align::Auto ||
-            c.style.align_self == Align::FlexStart ||
-            c.style.align_self == Align::Stretch ||
-            c.style.align_self == Align::Baseline
-          )
+          n.style.align_items == Align::FlexStart ||
+          n.style.align_items == Align::Stretch ||
+          n.style.align_items == Align::Baseline
+        ) &&
+        (
+          c.style.align_self == Align::Auto ||
+          c.style.align_self == Align::FlexStart ||
+          c.style.align_self == Align::Stretch ||
+          c.style.align_self == Align::Baseline
         )
-      ) {
+      )
+    ) {
       let told = if mid { c.first_line_mid } else { c.first_baseline }
       if known(told) {
         let b = box_for(n, cb_w, cb_h)
