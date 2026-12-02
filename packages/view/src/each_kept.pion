@@ -88,116 +88,87 @@ fn NestedPool::clear(self : NestedPool) -> Unit {
 }
 
 ///|
-/// What an each keeps of the rows whose keys left: `keys_of` the keys kept, read where the items are read (a change of
-/// it is a change of them, View::each); `keys` as it was read last; each row put by with what wakes it; the wakings due
-/// as the change taking them in ends.
-struct EachKept[K, T] {
-  keys_of : () -> Array[K]
-  keeps_holds : (K) -> Bool
-  mut keys : Array[K]
-  put_by : mbt_compat::OrderedMap[K, (View, signals::Signal[T], Array[() -> Unit], mbt_compat::Ref[Bool])]
+/// Non-generic parking metadata for a row held by `EachKept`.
+struct ParkedMeta {
+  v : View
+  row_id : Int
   wakes : Array[() -> Unit]
-  pool : NestedPool
+  mut holding : Bool
 }
 
 ///|
-fn EachKept::new[K : mbt_compat::MbtHash + Eq + mbt_compat::MapKey, T](slot : View, keys_of : () -> Array[K], keeps_holds : (K) -> Bool) -> EachKept[K, T] {
-  EachKept::{ keys_of: keys_of, keeps_holds: keeps_holds, keys: [], put_by: mbt_compat::ordered_map_new(), wakes: [], pool: NestedPool::new(slot) }
-}
-
-///|
-/// The row put by for key `k`, as its item `it` is among the items again: taken into `slot` (after what it holds: put in
-/// its order as the change ends, each_place), its item set as it rests (worked out as it wakes), its waking due as the
-/// change ends (each_kept_settle). None: none put by for it.
-fn each_kept_takes[K : mbt_compat::MbtHash + Eq + mbt_compat::MapKey, T](slot : View, kept : Option[EachKept[K, T]], k : K, it : T) -> Option[(View, signals::Signal[T])] {
-  guard kept is Some(e) && e.put_by.get(k) is Some((v, item, wakes, holding)) else { return Option::None }
-  e.put_by.remove(k)
-  if holding.v {
-    holding.v = false
-    e.pool.remove_holding(v)
+fn each_kept_take_meta(slot : View, pool : NestedPool, wakes_out : Array[() -> Unit], m : ParkedMeta) -> Bool {
+  if m.holding {
+    m.holding = false
+    pool.remove_holding(m.v)
   }
-  guard v.alive() else { return Option::None }
-  slot.take_in(v)
-  item.set(it)
-  e.wakes.push(fn() {
+  guard m.v.alive() else { return false }
+  slot.take_in(m.v)
+  let v = m.v
+  let wakes = m.wakes
+  wakes_out.push(fn() {
     answering(within=v, fn() {
       for w in wakes {
         w()
       }
     })
   })
-  Some((v, item))
-}
-
-///|
-/// Row `r` of key `k`, gone from the items, put by where its key is kept (before it is asked of any way out: it takes
-/// none); whether it was.
-fn each_kept_parks[K : mbt_compat::MbtHash + Eq + mbt_compat::MapKey, T](slot : View, kept : Option[EachKept[K, T]], k : K, r : (View, signals::Signal[T])) -> Bool {
-  guard kept is Some(e) && e.keys.contains(k) && r.0.alive() else { return false }
-  if !(e.keeps_holds)(k) {
-    let wake = slot.park(r.0)
-    guard r.0.alive() && slot.tree.nodes[r.0.at].parent < 0 else { return false }
-    e.put_by.set(k, (r.0, r.1, [wake], mbt_compat::ref_new(false)))
-  } else {
-    slot.park(r.0, rest=false) |> ignore
-    guard r.0.alive() && slot.tree.nodes[r.0.at].parent < 0 else { return false }
-    let wakes : Array[() -> Unit] = []
-    let holding = mbt_compat::ref_new(true)
-    e.put_by.set(k, (r.0, r.1, wakes, holding))
-    e.pool.add_holding(r.0)
-    slot.tree.after_bindings.push(fn() {
-      if e.put_by.contains(k) && r.0.alive() && holding.v {
-        wakes.push(slot.tree.rest_begin(r.0.at, drop_holds=false))
-      }
-    })
-  }
   true
 }
 
 ///|
-/// As a change of the each ends: those put by whose keys are no more kept let go (held by nothing, let go by nothing
-/// else), those that stopped keeping holds drop their holds, and those taken in woken, each binding that let go of what
-/// it read or whose reads changed meanwhile worked out anew, in their places.
-fn each_kept_settle[K : mbt_compat::MbtHash + Eq + mbt_compat::MapKey, T](slot : View, kept : Option[EachKept[K, T]]) -> Unit {
-  guard kept is Some(e) else { return }
-  if !e.put_by.is_empty() {
-    let gone = mbt_compat::ordered_map_keys_iter(e.put_by).filter(fn(k) { !e.keys.contains(k) }).collect()
-    for k in gone {
-      match e.put_by.get(k) {
-        Some((v, _, _, holding)) => {
-          if holding.v {
-            holding.v = false
-            e.pool.remove_holding(v)
-          }
-          e.put_by.remove(k)
-          if v.alive() {
-            if slot.tree.in_events > 0 || slot.tree.ways_going_at(slot.tree.logic) {
-              v.retire_parked()
-            } else {
-              v.let_go()
-            }
-          }
-        }
-        Option::None => ()
-      }
+fn each_kept_park_immediate(slot : View, v : View, row_id : Int) -> Option[ParkedMeta] {
+  let wake = slot.park(v)
+  guard v.alive() && slot.tree.nodes[v.at].parent < 0 else { return Option::None }
+  Some(ParkedMeta::{ v: v, row_id: row_id, wakes: [wake], holding: false })
+}
+
+///|
+fn each_kept_park_holding(slot : View, pool : NestedPool, v : View, row_id : Int, still_kept : () -> Bool) -> Option[ParkedMeta] {
+  slot.park(v, rest=false) |> ignore
+  guard v.alive() && slot.tree.nodes[v.at].parent < 0 else { return Option::None }
+  let m = ParkedMeta::{ v: v, row_id: row_id, wakes: [], holding: true }
+  pool.add_holding(v)
+  slot.tree.after_bindings.push(fn() {
+    if still_kept() && v.alive() && m.holding {
+      m.wakes.push(slot.tree.rest_begin(v.at, drop_holds=false))
     }
-    if !e.put_by.is_empty() {
-      { let __mbt_mit_169 = mbt_compat::ordered_map_iter_lazy(e.put_by); while true { match (__mbt_mit_169.next)() { Some((k, entry)) => {
-        let (v, _, wakes, holding) = entry
-        if holding.v && !(e.keeps_holds)(k) {
-          holding.v = false
-          e.pool.remove_holding(v)
-          if v.alive() {
-            wakes.push(slot.tree.rest_begin(v.at, drop_holds=true))
-          }
-        }
-      }, None => break } } }
+  })
+  Some(m)
+}
+
+///|
+fn each_kept_retire_meta(slot : View, pool : NestedPool, m : ParkedMeta) -> Unit {
+  if m.holding {
+    m.holding = false
+    pool.remove_holding(m.v)
+  }
+  if m.v.alive() {
+    if slot.tree.in_events > 0 || slot.tree.ways_going_at(slot.tree.logic) {
+      m.v.retire_parked()
+    } else {
+      m.v.let_go()
     }
   }
-  if !e.wakes.is_empty() {
-    let wakes = e.wakes.copy()
-    e.wakes.clear()
-    mbt_compat::arr_release_unused_with(e.wakes, run_gone)
+}
+
+///|
+fn each_kept_drop_holds_meta(slot : View, pool : NestedPool, m : ParkedMeta) -> Unit {
+  if m.holding {
+    m.holding = false
+    pool.remove_holding(m.v)
+    if m.v.alive() {
+      m.wakes.push(slot.tree.rest_begin(m.v.at, drop_holds=true))
+    }
+  }
+}
+
+///|
+fn each_kept_flush_wakes(wakes_ref : Array[() -> Unit]) -> Unit {
+  if !wakes_ref.is_empty() {
+    let wakes = wakes_ref.copy()
+    wakes_ref.clear()
+    mbt_compat::arr_release_unused_with(wakes_ref, run_gone)
     for w in wakes {
       w()
     }
@@ -205,13 +176,107 @@ fn each_kept_settle[K : mbt_compat::MbtHash + Eq + mbt_compat::MapKey, T](slot :
 }
 
 ///|
+fn each_kept_let_go_meta(m : ParkedMeta) -> Unit {
+  m.holding = false
+  m.v.let_go()
+}
+
+///|
+/// What an each keeps of the rows whose keys left: `keys_of` the keys kept, read where the items are read (a change of
+/// it is a change of them, View::each); `keys` as it was read last; each row put by with what wakes it; the wakings due
+/// as the change taking them in ends.
+struct EachKept[K] {
+  keys_of : () -> Array[K]
+  keeps_holds : (K) -> Bool
+  mut keys : Array[K]
+  put_by : mbt_compat::OrderedMap[K, ParkedMeta]
+  wakes : Array[() -> Unit]
+  pool : NestedPool
+}
+
+///|
+fn EachKept::new[K : mbt_compat::MbtHash + Eq + mbt_compat::MapKey](slot : View, keys_of : () -> Array[K], keeps_holds : (K) -> Bool) -> EachKept[K] {
+  EachKept::{ keys_of: keys_of, keeps_holds: keeps_holds, keys: [], put_by: mbt_compat::ordered_map_new(), wakes: [], pool: NestedPool::new(slot) }
+}
+
+///|
+/// The row put by for key `k`, as its item at `idx` is among the items again: taken into `slot` (after what it holds: put in
+/// its order as the change ends, each_place), its item set as it rests (worked out as it wakes), its waking due as the
+/// change ends (each_kept_settle). None: none put by for it.
+fn each_kept_takes[K : mbt_compat::MbtHash + Eq + mbt_compat::MapKey](slot : View, kept : Option[EachKept[K]], k : K, idx : Int, set_row : (Int, Int) -> Unit, drop_row : (Int) -> Unit) -> Option[(View, Int)] {
+  guard kept is Some(e) && e.put_by.get(k) is Some(meta) else { return Option::None }
+  e.put_by.remove(k)
+  guard each_kept_take_meta(slot, e.pool, e.wakes, meta) else {
+    drop_row(meta.row_id)
+    return Option::None
+  }
+  set_row(meta.row_id, idx)
+  Some((meta.v, meta.row_id))
+}
+
+///|
+/// Row `r = (v, row_id)` of key `k`, gone from the items, put by where its key is kept (before it is asked of any way out: it takes
+/// none); whether it was.
+fn each_kept_parks[K : mbt_compat::MbtHash + Eq + mbt_compat::MapKey](slot : View, kept : Option[EachKept[K]], k : K, r : (View, Int)) -> Bool {
+  guard kept is Some(e) && e.keys.contains(k) && r.0.alive() else { return false }
+  let meta = if !(e.keeps_holds)(k) {
+    each_kept_park_immediate(slot, r.0, r.1)
+  } else {
+    each_kept_park_holding(slot, e.pool, r.0, r.1, fn() { e.put_by.contains(k) })
+  }
+  match meta {
+    Some(m) => {
+      e.put_by.set(k, m)
+      true
+    }
+    Option::None => false
+  }
+}
+
+///|
+/// As a change of the each ends: those put by whose keys are no more kept let go (held by nothing, let go by nothing
+/// else), those that stopped keeping holds drop their holds, and those taken in woken, each binding that let go of what
+/// it read or whose reads changed meanwhile worked out anew, in their places.
+fn each_kept_settle[K : mbt_compat::MbtHash + Eq + mbt_compat::MapKey](slot : View, kept : Option[EachKept[K]], drop_row : (Int) -> Unit) -> Unit {
+  guard kept is Some(e) else { return }
+  if !e.put_by.is_empty() {
+    let ks = e.put_by.keys()
+    for k in ks {
+      if !e.keys.contains(k) {
+        match e.put_by.get(k) {
+          Some(meta) => {
+            e.put_by.remove(k)
+            drop_row(meta.row_id)
+            each_kept_retire_meta(slot, e.pool, meta)
+          }
+          Option::None => ()
+        }
+      }
+    }
+    if !e.put_by.is_empty() {
+      let live_ks = e.put_by.keys()
+      for k in live_ks {
+        match e.put_by.get(k) {
+          Some(meta) =>
+            if meta.holding && !(e.keeps_holds)(k) {
+              each_kept_drop_holds_meta(slot, e.pool, meta)
+            }
+          Option::None => ()
+        }
+      }
+    }
+  }
+  each_kept_flush_wakes(e.wakes)
+}
+
+///|
 /// All it put by let go, with the each.
-fn EachKept::let_go_all[K, T](self : EachKept[K, T]) -> Unit {
-  let all = mbt_compat::ordered_map_values_iter(self.put_by).collect()
+fn EachKept::let_go_all[K](self : EachKept[K], drop_row : (Int) -> Unit) -> Unit {
+  let all = self.put_by.values()
   self.put_by.clear()
   self.pool.clear()
-  for r in all {
-    (r.3).v = false
-    r.0.let_go()
+  for m in all {
+    drop_row(m.row_id)
+    each_kept_let_go_meta(m)
   }
 }
