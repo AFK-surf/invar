@@ -388,8 +388,16 @@ EOF
   done
   JAVA_FILES+=("$JAVAC_TMP/gen/dev/invar/R.java")
 
+  JAVAP_BIN="$(dirname "$JAVAC_BIN")/javap"
+  HAS_AARS=0
+  if [ "$EXTRA_COUNT" -gt 0 ] && [ -x "$JAVAP_BIN" ] \
+    && "$JAVAP_BIN" -cp "$CP" androidx.media3.exoplayer.ExoPlayer >/dev/null 2>&1 \
+    && "$JAVAP_BIN" -cp "$CP" androidx.window.layout.WindowInfoTracker >/dev/null 2>&1; then
+    HAS_AARS=1
+  fi
+
   mkdir -p "$JAVAC_TMP/ext-classes"
-  if [ "$EXTRA_COUNT" -gt 0 ]; then
+  if [ "$HAS_AARS" -eq 1 ]; then
     "$JAVAC_BIN" -proc:none -XDshould-stop.ifError=FLOW -Xlint:none \
       -cp "$CP" -d "$JAVAC_TMP/classes" "${JAVA_FILES[@]}"
     echo "  OK   javac compiled all ${#JAVA_FILES[@]} Java files (android.jar + $EXTRA_COUNT cached jars)"
@@ -436,53 +444,104 @@ EOF
     SDK_FILES+=("$JAVAC_TMP/gen/dev/invar/Folds.java" "$JAVAC_TMP/gen/dev/invar/NativeViews.java")
     "$JAVAC_BIN" -proc:none -XDshould-stop.ifError=FLOW -Xlint:none \
       -cp "$CP" -d "$JAVAC_TMP/classes" "${SDK_FILES[@]}"
-    echo "  OK   javac compiled ${#SDK_FILES[@]} pure-SDK + jzlib Java files (Folds/NativeViews stubbed: no cached AndroidX/Media3 AARs)"
+    echo "  OK   javac compiled ${#SDK_FILES[@]} pure-SDK + jzlib Java files (Folds/NativeViews stubbed: no Media3/Window AARs)"
     "$JAVAC_BIN" -proc:none -XDshould-stop.ifError=FLOW -Xlint:none \
       -cp "$CP:$JAVAC_TMP/classes" -d "$JAVAC_TMP/ext-classes" \
       android/api/ExternalHostApiCompileTest.java
     echo "  OK   external-package (com.example.app) compiled against 8 pure-SDK dev.invar.* extension APIs"
   fi
 
-  JAVAP_BIN="$(dirname "$JAVAC_BIN")/javap"
   if [ -x "$JAVAP_BIN" ]; then
-    JAVAP_BIN="$JAVAP_BIN" CLASSES_DIR="$JAVAC_TMP/classes" HAS_EXTRA="$EXTRA_COUNT" python3 - <<'PY'
+    JAVAP_BIN="$JAVAP_BIN" CLASSES_DIR="$JAVAC_TMP/classes" HAS_AARS="$HAS_AARS" python3 - <<'PY'
 import os, re, subprocess, sys
 
 javap = os.environ["JAVAP_BIN"]
 cls_dir = os.environ["CLASSES_DIR"]
-has_extra = int(os.environ["HAS_EXTRA"]) > 0
+has_aars = int(os.environ["HAS_AARS"]) == 1
 
-util_classes = ["Host", "Keeps", "Loopback", "Native", "Natives", "Notices", "Picks"]
-forbidden_public = {
-    "Host": ["attachView", "setIme", "openLogFile", "requestFrame", "activity;", "resumed;", "main;"],
-    "Keeps": ["begin", "append", "finish", "state", "where", "end"],
-    "Native": ["start", "frame", "surfaceCreated", "resize", "draw", "atlasSide", "pointer", "touch", "key", "text"],
-    "Natives": ["call", "state", "result", "end"],
-    "Notices": ["from", "answered", "state", "text", "drive"],
-    "Picks": ["start", "photo", "state", "count", "name", "bytes", "info", "end", "answered"],
+# Exact public API allowlist for every exposed dev.invar.* extension class (rejects accidental leaks
+# of internal constructors, mutable static fields, or package-private JNI/host plumbing).
+allowlist = {
+    "Host": {
+        "public static dev.invar.MainActivity activity();",
+        "public static boolean isResumed();",
+        "public static android.os.Handler mainHandler();",
+        "public static java.lang.String cachedThemePref(android.content.Context);",
+        "public static boolean initialDark(android.content.Context, boolean);",
+        "public static void saveThemePref(android.content.Context, java.lang.String);",
+        "public static void log(java.lang.String);",
+    },
+    "Keeps": {
+        "public static byte[] read(java.lang.String, long, long);",
+    },
+    "Loopback": {
+        "public static int open(java.lang.String, int, dev.invar.Loopback$Taker) throws java.io.IOException;",
+        "public static int port(int);",
+        "public static void respond(int, long, int, java.util.List<java.lang.String[]>, byte[]);",
+        "public static void close(int);",
+    },
+    "Loopback$Asked": {
+        "public final long request;",
+        "public final java.lang.String method;",
+        "public final java.lang.String path;",
+        "public final java.util.List<java.lang.String[]> headers;",
+        "public final byte[] body;",
+        "public java.lang.String header(java.lang.String);",
+        "public java.lang.String json();",
+    },
+    "MainActivity": {
+        "public static final java.lang.String META_ENV;",
+        "public static final java.lang.String META_EDGE;",
+        "public static final java.lang.String META_GROUND;",
+        "public dev.invar.MainActivity();",
+        "public static long hiddenAt();",
+        "public void onWindowFocusChanged(boolean);",
+        "public void onConfigurationChanged(android.content.res.Configuration);",
+        "public void onRequestPermissionsResult(int, java.lang.String[], int[]);",
+        "public void onBackPressed();",
+        "public void onTrimMemory(int);",
+    },
+    "Native": {
+        "public static native void postBytes(java.lang.String, byte[]);",
+        "public static void post(java.lang.String, java.lang.String);",
+    },
+    "Natives": {
+        "public static void put(java.lang.String, dev.invar.Natives$Handler);",
+        "public static void remove(java.lang.String);",
+    },
+    "Notices": {
+        "public static final java.lang.String OPENS;",
+        "public static void show(android.content.Context, java.lang.String, java.lang.String, java.lang.String, java.lang.String, java.lang.String);",
+        "public static void cancel(java.lang.String);",
+        "public static void token(java.lang.String);",
+    },
+    "Picks": {
+        "public static byte[] read(int, long, long) throws java.io.IOException;",
+        "public static java.lang.String hash(int) throws java.lang.Exception;",
+        "public static void release(int);",
+    },
 }
-if has_extra:
-    util_classes.append("NativeViews")
-    forbidden_public["NativeViews"] = ["answered", "direct;"]
+if has_aars:
+    allowlist["NativeViews"] = {
+        "public static void setDirect(dev.invar.NativeViews$Direct);",
+        "public static dev.invar.NativeViews$Direct direct();",
+    }
 
-for cls in util_classes:
-    out = subprocess.check_output([javap, "-p", "-cp", cls_dir, f"dev.invar.{cls}"], text=True)
+for cls, expected in sorted(allowlist.items()):
+    out = subprocess.check_output([javap, "-public", "-cp", cls_dir, f"dev.invar.{cls}"], text=True)
+    actual = set()
     for line in out.splitlines():
         s = line.strip()
-        if re.match(rf"^public\s+dev\.invar\.{cls}\s*\(", s):
-            print(f"ERROR: utility class dev.invar.{cls} exposes a public constructor: {s}", file=sys.stderr)
-            sys.exit(1)
-        for bad in forbidden_public.get(cls, []):
-            if bad.endswith(";"):
-                field = bad[:-1]
-                if re.match(rf"^public\s+.*\b{re.escape(field)};$", s):
-                    print(f"ERROR: internal field leaked as public in dev.invar.{cls}: {s}", file=sys.stderr)
-                    sys.exit(1)
-            else:
-                if re.match(rf"^public\s+.*\b{re.escape(bad)}\s*\(", s):
-                    print(f"ERROR: internal method leaked as public in dev.invar.{cls}: {s}", file=sys.stderr)
-                    sys.exit(1)
-print(f"  OK   javap verified encapsulation & zero leaked internals across {len(util_classes)} dev.invar.* classes")
+        if not s or s.startswith("Compiled from ") or s.startswith("public ") and (s.endswith("{") or " class " in s or " interface " in s) or s == "}":
+            continue
+        if s.startswith("public "):
+            actual.add(s)
+    extra = sorted(actual - expected)
+    missing = sorted(expected - actual)
+    if extra or missing:
+        print(f"ERROR: public API drift in dev.invar.{cls}!\n  unexpected public: {extra}\n  missing public:    {missing}", file=sys.stderr)
+        sys.exit(1)
+print(f"  OK   javap exact public API allowlist verified across {len(allowlist)} dev.invar.* classes")
 PY
   fi
 else

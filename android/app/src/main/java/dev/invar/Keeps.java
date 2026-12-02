@@ -261,10 +261,18 @@ public final class Keeps {
             return null;
         }
         ContentResolver cr = a.getContentResolver();
-        String[] id = {MediaStore.Downloads._ID};
+        String[] cols = {MediaStore.Downloads._ID, MediaStore.Downloads.SIZE};
         String which = MediaStore.Downloads.DISPLAY_NAME + " = ? AND " + MediaStore.Downloads.RELATIVE_PATH + " = ?";
-        try (Cursor c = cr.query(MediaStore.Downloads.EXTERNAL_CONTENT_URI, id, which, new String[] {where.substring(in.length()), in}, null)) {
+        try (Cursor c = cr.query(MediaStore.Downloads.EXTERNAL_CONTENT_URI, cols, which, new String[] {where.substring(in.length()), in}, null)) {
             if (c == null || !c.moveToFirst()) return null;
+            long size = c.isNull(1) ? -1L : c.getLong(1);
+            long requested = end - start;
+            if (size >= 0L) {
+                if (start >= size) return new byte[0];
+                requested = Math.min(requested, size - start);
+            }
+            int want = (int) requested;
+            if (want == 0) return new byte[0];
             Uri uri = ContentUris.withAppendedId(MediaStore.Downloads.EXTERNAL_CONTENT_URI, c.getLong(0));
             try (InputStream s = cr.openInputStream(uri)) {
                 if (s == null) return null;
@@ -273,14 +281,16 @@ public final class Keeps {
                     if (n <= 0) return null;
                     skipped += n;
                 }
-                byte[] out = new byte[(int) (end - start)];
-                int got = 0;
-                while (got < out.length) {
-                    int n = s.read(out, got, out.length - got);
+                java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream(Math.min(want, 65536));
+                byte[] buf = new byte[Math.min(want, 65536)];
+                int remaining = want;
+                while (remaining > 0) {
+                    int n = s.read(buf, 0, Math.min(buf.length, remaining));
                     if (n < 0) break;
-                    got += n;
+                    out.write(buf, 0, n);
+                    remaining -= n;
                 }
-                return got == out.length ? out : Arrays.copyOf(out, got);
+                return out.toByteArray();
             }
         } catch (Exception e) {
             Host.log("keep: " + where + " not read back: " + e);

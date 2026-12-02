@@ -256,7 +256,7 @@ public class MainActivity extends Activity {
 
     /**
      * {@link android.os.SystemClock#elapsedRealtime()} timestamp when the app last left the screen,
-     * or {@code 0} if it has not been backgrounded yet.
+     * or {@code 0} while on screen (cleared in {@link #onStart()}).
      */
     public static long hiddenAt() {
         return hiddenAt;

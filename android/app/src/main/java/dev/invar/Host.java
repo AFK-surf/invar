@@ -21,7 +21,10 @@ public final class Host {
     static volatile MainActivity activity;
     static MBView view;
 
-    /** The active {@link MainActivity}, or {@code null} before creation or after destruction. */
+    /**
+     * The most recently attached {@link MainActivity}, or {@code null} before creation.
+     * Callers on background threads should check {@link MainActivity#isDestroyed()} before UI use.
+     */
     public static MainActivity activity() {
         return activity;
     }
