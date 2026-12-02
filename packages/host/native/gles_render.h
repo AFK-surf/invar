@@ -343,8 +343,6 @@ static const char *FS =
     "uniform highp sampler2D u_ad;\n"
     "uniform vec4 u_ad_box[16];\n"
     "uniform int u_ad_n;\n"
-    "// the state of bare adaptive words over time (VEIL_FS): a texel a slot, the slot as -(slot + 1) in their p.z\n"
-    "uniform highp sampler2D u_veil;\n"
     "// the pieces of the frame's shapes (src/ui/shape.mbt: the instances of kind 12 after every one drawn), 2040 fours\n"
     "// (136 instances) a row\n"
     "uniform highp sampler2D u_segs;\n"
@@ -592,7 +590,9 @@ static const char *FS =
     "  return vec2(mb_snell_intersect(s_lip - s_cap, ior, H_opt), s_lip);\n"
     "}\n"
     "#endif\n"
+    "#if MB_HAS(5) || MB_HAS(6) || MB_HAS(8)\n"
     MB_BACKDROP_GLSL
+    "#endif\n"
     "#if MB_HAS(6)\n"
     "vec2 ad_sample(vec2 ac, float fallback_r, bool is_dark_glass, float tint_a) {\n"
     "  if (u_ad_n > 0) {\n"
@@ -3153,7 +3153,7 @@ static void gl_atlas_sub(int colour, int x, int y, int w, int h, const void *px)
 // host makes again what else it had in it).
 static void gl_setup(void) {
   ahead_reset();
-  vs_main = vs_post = 0;
+  vs_main = vs_main_ad = vs_post = 0;
   memset(progs, 0, sizeof progs);
   prog_cur = NULL;
   prog_flat = 0;
@@ -4141,10 +4141,11 @@ typedef struct {
 // MB_AD_RB_HOLD_SEC (its settle_left, counted down from MB_AD_SETTLE_SEC as the frame's dt is taken, `settle_left`
 // after this frame's), never as it changes nor in the still frames between the moves of a scroll easing out (less than
 // a pixel a frame: moved every few frames, each move setting it settling again), never a new slot or one too opaque to
-// ease (tint_a 0.88 and past: settled at once), nor a frame that took no time.
+// ease (tint_a 0.88 and past: settled at once), nor a frame that took no time, nor one past which it is settled by
+// time anyway (settle_left 0: no update follows it to save).
 static int ad_rb_wanted(int is_new, int slot_changed, float tint_a, double settle_left, double dt) {
   if (is_new || slot_changed || tint_a >= 0.88f || !(dt > 0.0)) return 0;
-  return settle_left <= MB_AD_SETTLE_SEC - MB_AD_RB_HOLD_SEC + 1e-9;
+  return settle_left > 0.0 && settle_left <= MB_AD_SETTLE_SEC - MB_AD_RB_HOLD_SEC + 1e-9;
 }
 
 static int ad_collect_and_match(const float *f, int32_t start, int32_t end, int32_t count, const Grab *m,

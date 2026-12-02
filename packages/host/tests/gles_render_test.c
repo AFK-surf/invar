@@ -295,6 +295,7 @@ int main(void) {
     int none = 1;
     for (int k = 0; k < MB_PROGS; k++) none &= progs[k].p == 0;
     CHECK(none && prog_flat == 0 && prog_rect == 0 && post == 0 && ad_prog == 0 && veil_prog == 0);
+    CHECK(vs_main == 0 && vs_main_ad == 0 && vs_post == 0);
     printf("gles_render: lazy_setup_compiles_none ok\n");
   }
 
@@ -1736,7 +1737,8 @@ int main(void) {
       CHECK(n == 0 && ad_slots[sid].settle_left == 0.0);
       ad_finalize_frame(1, serial++);
       CHECK(gl_adaptive_settling() == 0);
-      // a frame 65 ms long after a move: read back at once; one of 0.42 s and past: settled by time, read back still
+      // a frame 65 ms long after a move: read back at once; one of 0.42 s and past: settled by time, nothing to read back
+      // for (no update follows it)
       g6[1] += 1.0f;
       n = ad_collect_and_match(g6, 0, 1, 1, &gm, 1, dt, serial++, out);
       CHECK(n == 1 && !out[0].track_rb);
@@ -1746,13 +1748,13 @@ int main(void) {
       n = ad_collect_and_match(g6, 0, 1, 1, &gm, 1, dt, serial++, out);
       CHECK(n == 1 && !out[0].track_rb);
       n = ad_collect_and_match(g6, 0, 1, 1, &gm, 0, 0.5, serial++, out);
-      CHECK(n == 1 && out[0].track_rb && ad_slots[sid].settle_left == 0.0);
+      CHECK(n == 1 && !out[0].track_rb && ad_slots[sid].settle_left == 0.0);
       n = ad_collect_and_match(g6, 0, 1, 1, &gm, 0, dt, serial++, out);
       CHECK(n == 0);
       // exactly 60 ms still: read back; a frame of no time: never
       CHECK(ad_rb_wanted(0, 0, 0.404f, MB_AD_SETTLE_SEC - 0.06, 0.06) == 1);
       CHECK(ad_rb_wanted(0, 0, 0.404f, MB_AD_SETTLE_SEC - 0.059, 1.0 / 120.0) == 0);
-      CHECK(ad_rb_wanted(0, 0, 0.404f, 0.0, 0.0) == 0);
+      CHECK(ad_rb_wanted(0, 0, 0.404f, 0.0, 0.0) == 0 && ad_rb_wanted(0, 0, 0.404f, 0.0, 0.5) == 0);
       // new, changed, too opaque to ease: never
       CHECK(ad_rb_wanted(1, 0, 0.404f, 0.0, dt) == 0 && ad_rb_wanted(0, 1, 0.404f, 0.0, dt) == 0 &&
             ad_rb_wanted(0, 0, 0.88f, 0.0, dt) == 0);
@@ -1830,20 +1832,7 @@ int main(void) {
       cur_scale = 2.0;
       target_fb = test_fb;
       gl_set_fixed_dt(1.0 / 120.0);
-      // two glyphs: page 0 and page 1 of the words' atlas
       const int side = gl_atlas_side_for(0);
-      CHECK(gl_atlas_pages(0, 2) == 1 && gl_atlas_have[0] == 2);
-      {
-        unsigned char cover[16 * 16];
-        memset(cover, 255, sizeof cover);
-        glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
-        glActiveTexture(GL_TEXTURE0);
-        glBindTexture(GL_TEXTURE_2D_ARRAY, atlas);
-        gl_atlas_sub(0, 0, 0, 16, 16, cover);
-        memset(cover, 160, sizeof cover);
-        gl_atlas_sub(0, 0, side, 16, 16, cover);
-        glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
-      }
       enum { M_N = 24 };
       double ms[M_N * MB_INST];
       int n = 0;
@@ -1922,9 +1911,30 @@ int main(void) {
       rect_at(ms + n * MB_INST, 20, 240, 110, 40, 15, 0, 0, 0, 0, 150.0, 300.0);
       n++;
       CHECK(n <= M_N && blur > glass);
-      unsigned char *split = NULL, *grouped = NULL;
+      unsigned char *split = NULL, *grouped = NULL, *again = NULL;
       int draws[2] = {0, 0};
-      for (int mode = 0; mode < 2; mode++) {
+      // (modes: 0 one draw a kind, 1 a group's, 2 a group's again in a context set up anew: gl_setup lets go of the
+      // vertex shaders of the old one, the adaptive one's included, and the adaptive ink is made again)
+      for (int mode = 0; mode < 3; mode++) {
+        if (mode == 2) {
+          gl_setup();
+          CHECK(vs_main == 0 && vs_main_ad == 0 && vs_post == 0 && progs[MB_PROG_UI_AD].p == 0);
+        }
+        if (mode != 1) {
+          // two glyphs: page 0 and page 1 of the words' atlas
+          CHECK(gl_atlas_side_for(0) == side && gl_atlas_pages(0, 2) == 1 && gl_atlas_have[0] == 2);
+          {
+            unsigned char cover[16 * 16];
+            memset(cover, 255, sizeof cover);
+            glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+            glActiveTexture(GL_TEXTURE0);
+            glBindTexture(GL_TEXTURE_2D_ARRAY, atlas);
+            gl_atlas_sub(0, 0, 0, 16, 16, cover);
+            memset(cover, 160, sizeof cover);
+            gl_atlas_sub(0, 0, side, 16, 16, cover);
+            glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+          }
+        }
         gl_batch_split_kinds = mode == 0;
         glass_forget();
         gl_adaptive_reset();
@@ -1933,15 +1943,17 @@ int main(void) {
         instanced_draws = 0;
         glass_forget();
         gl_present(ms, n, 0.98, 0.98, 0.99);
-        draws[mode] = instanced_draws;
+        if (mode < 2) draws[mode] = instanced_draws;
         if (mode == 0) split = pixels_of_fb(test_fb);
-        else grouped = pixels_of_fb(test_fb);
+        else if (mode == 1) grouped = pixels_of_fb(test_fb);
+        else again = pixels_of_fb(test_fb);
         epoxy_glBindFramebuffer(GL_FRAMEBUFFER, test_fb);
       }
       gl_batch_split_kinds = 0;
       int md = max_pixel_diff(split, grouped, px_bytes);
       CHECK(md == 0 && memcmp(split, grouped, px_bytes) == 0);
       CHECK(draws[1] < draws[0]);
+      CHECK(vs_main_ad != 0 && progs[MB_PROG_UI_AD].p != 0 && memcmp(again, grouped, px_bytes) == 0);
       // (the programs made: the plain UI's and the adaptive ink's, glass's single liquid's; no shapes' bands)
       CHECK(progs[MB_PROG_UI].p && progs[MB_PROG_UI_AD].p && progs[MB_PROG_LIQUID_SINGLE].p);
       CHECK(progs[MB_PROG_PATH].p == 0 && progs[MB_PROG_PATH_AD].p == 0);
@@ -1959,6 +1971,7 @@ int main(void) {
                 grouped[edge + 1]);
       free(split);
       free(grouped);
+      free(again);
       CHECK(gl_atlas_pages(0, 1) == 1);
       CHECK(feedback_loops == 0 && glGetError() == GL_NO_ERROR);
       printf("gles_render: mixed_kinds_one_draw_a_group ok (draws %d -> %d)\n", draws[0], draws[1]);
