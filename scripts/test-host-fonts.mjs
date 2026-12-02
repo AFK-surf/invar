@@ -1,0 +1,89 @@
+#!/usr/bin/env node
+// The Web host's faces (web/host.js H.faceAdd / faceAddAsync / faceSetLigatures / faceClear) against a fake
+// FontFace and document.fonts: faces 1 to 31 taken (hostapi's style_face_bits), a face's ligatures turned off and on
+// by registering its files again with calt/liga/clig 0 in their place (in the order they were given, none left
+// twice), a face let go of taking its files with it, and a face's own glyph keys moving on as its files change.
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import test from 'node:test';
+import vm from 'node:vm';
+
+const source = readFileSync(new URL('../web/host.js', import.meta.url), 'utf8');
+
+function makeHost() {
+  const fonts = [];
+  const docFonts = {
+    add(f) { if (!fonts.includes(f)) fonts.push(f); },
+    delete(f) { const i = fonts.indexOf(f); if (i >= 0) fonts.splice(i, 1); },
+    has(f) { return fonts.includes(f); },
+    [Symbol.iterator]() { return [...fonts][Symbol.iterator](); },
+  };
+  class FontFace {
+    constructor(family, src, desc = {}) { this.family = family; this.src = src; this.desc = desc; }
+    load() { return Promise.resolve(this); }
+  }
+  const element = () => ({ style: {}, setAttribute() {}, appendChild() {}, addEventListener() {} });
+  const document = {
+    title: '', fonts: docFonts, body: element(), head: element(), documentElement: element(),
+    createElement: () => ({ ...element(), getContext: () => ({ measureText: () => ({ width: 8 }) }) }),
+    getElementById: () => element(),
+    addEventListener() {},
+  };
+  const win = {
+    ...element(), document, FontFace, URLSearchParams, Intl, Blob,
+    navigator: { platform: 'MacIntel' }, location: { search: '' }, devicePixelRatio: 1,
+    performance: { now: () => 0 }, queueMicrotask, requestAnimationFrame() { return 1; }, cancelAnimationFrame() {},
+  };
+  win.window = win;
+  vm.runInNewContext(source, win, { filename: 'host.js' });
+  const ours = (face) => fonts.filter((f) => f.family === `mbface${face}`);
+  return { H: win.__mbhost, fonts, ours };
+}
+
+const settle = () => new Promise((r) => setImmediate(r));
+
+test('faces 1 to 31 are taken, 0 and 32 not', async () => {
+  const { H, ours } = makeHost();
+  assert.equal(H.faceAdd(31, 'https://example.com/a.woff2', 400), true);
+  assert.equal(H.faceAddBytes(20, new Uint8Array(4), 0), true);
+  assert.equal(H.faceAdd(32, 'https://example.com/b.woff2', 400), false);
+  assert.equal(H.faceAdd(0, 'https://example.com/c.woff2', 400), false);
+  await settle();
+  assert.equal(ours(31).length, 1);
+  assert.equal(ours(20).length, 1);
+});
+
+test('a face\'s ligatures turned off and on again: its files registered again in their order, none twice', async () => {
+  const { H, fonts, ours } = makeHost();
+  H.faceAdd(9, 'https://example.com/r.woff2', 400);
+  H.faceAdd(9, 'https://example.com/b.woff2', 700);
+  await settle();
+  const before = ours(9);
+  assert.equal(before.length, 2);
+  H.faceSetLigatures(9, false);
+  await settle();
+  const off = ours(9);
+  assert.equal(off.length, 2, 'one face for each file, the old ones gone');
+  assert.ok(off.every((f) => !before.includes(f)), 'every file registered again');
+  assert.ok(off.every((f) => /"calt" 0, "liga" 0, "clig" 0/.test(f.desc.featureSettings || '')), 'ligatures off');
+  assert.deepEqual(off.map((f) => f.desc.weight), ['400', '700'], 'in the order they were given');
+  H.faceSetLigatures(9, true);
+  await settle();
+  const on = ours(9);
+  assert.equal(on.length, 2);
+  assert.ok(on.every((f) => !/calt/.test(f.desc.featureSettings || '')), 'ligatures on again');
+  H.faceClear(9);
+  assert.equal(ours(9).length, 0, 'a face let go of takes its files');
+  assert.equal(fonts.length, 0);
+});
+
+test('faceAddAsync answers once the face is drawn with, and a face cleared before its file loads stays clear', async () => {
+  const { H, ours } = makeHost();
+  assert.equal(await H.faceAddAsync(1, new ArrayBuffer(8), 0), true);
+  assert.equal(ours(1).length, 1);
+  assert.equal(await H.faceAddAsync(40, new ArrayBuffer(8), 0), false, 'no face 40');
+  const p = H.faceAddAsync(12, 'https://example.com/late.woff2', 400);
+  H.faceClear(12);
+  assert.equal(await p, false, 'a file loaded after its face was let go of is not registered');
+  assert.equal(ours(12).length, 0);
+});
