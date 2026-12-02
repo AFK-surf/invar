@@ -1,5 +1,5 @@
 // Pion WebAssembly (wasm32) Minimal Browser Runtime (Zero Node.js Dependencies)
-// Synced from AFK-surf/pion@7d2e89dc runtime/pion_wasm_rt_web.mjs with zero-copy host bridge helpers preserved.
+// Synced from AFK-surf/pion@273f6fd6 runtime/pion_wasm_rt_web.mjs with zero-copy host bridge helpers preserved.
 export const PION_WASM_RT_ABI = 3;
 const TAG_STRING = 1, TAG_BYTES = 2, TAG_ARRAY = 3, TAG_MAP = 7, TAG_CHANNEL = 8, TAG_MUTEX = 9, TAG_ATOMIC = 10, TAG_STRBUF = 11, TAG_SCOPE = 12, TAG_WORLD = 13;
 const FLAG_FROZEN = 1, FLAG_IMMORTAL = 2, HDR = 24, PAGE = 65536;
@@ -468,9 +468,20 @@ export function createPionRuntime(opts = {}) {
   }
   const pion_float_to_str = (v) => mkStr(fmtG(Math.fround(v), 7));
   function pion_str_to_int(s, ok) {
-    const t = readStr(s).trim(), op = pNum(ok); sync();
-    if (/^[+-]?\d+$/.test(t)) {
-      try { const v = BigInt(t); if (v >= -9223372036854775808n && v <= 9223372036854775807n) { if (op) s32(op, 1); return v; } } catch {}
+    const ps = pNum(s), op = pNum(ok); sync();
+    const len = ps ? Number(g64(ps)) : 0;
+    if (len > 0) {
+      const base = ps + 8, c0 = u8[base], i0 = (c0 === 43 || c0 === 45) ? 1 : 0;
+      if (i0 < len) {
+        let valid = true;
+        for (let k = i0; k < len; k++) { const b = u8[base + k]; if (b < 48 || b > 57) { valid = false; break; } }
+        if (valid) {
+          let t = c0 === 45 ? "-" : "";
+          for (let k = i0; k < len; k++) t += String.fromCharCode(u8[base + k]);
+          const v = BigInt(t);
+          if (v >= -9223372036854775808n && v <= 9223372036854775807n) { if (op) s32(op, 1); return v; }
+        }
+      }
     }
     if (op) s32(op, 0); return 0n;
   }
