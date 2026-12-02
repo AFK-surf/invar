@@ -34,6 +34,9 @@ echo "=== Building worker_app/mt_stress (debug & --release, parallel) ==="
       sleep 0.2
       w_start=$((w_start + 1))
     done
+    if [ ! -f "$INVAR_MT_WAIT_DEBUG_CAS_FILE" ]; then
+      echo "WARN: timed out waiting for $INVAR_MT_WAIT_DEBUG_CAS_FILE after 170s; proceeding with cold debug build" >&2
+    fi
   fi
   "$PIONC" build -o "$DEBUG_BIN" "$STRESS_DIR"
 ) &

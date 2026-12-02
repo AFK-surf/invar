@@ -160,7 +160,7 @@ add_error_case "e010_reactive_io" "INVAR_E010_REACTIVE_IO:helper_io -> builtin::
 import "signals"
 
 fn helper_io(world : World) -> Int {
-  let _ = fs_mmap_ro(world, "/etc/hosts")
+  let _ = fs_mmap_ro("/etc/hosts")
   scope(world, fn(_s : Scope) -> Unit { () })
   1
 }
@@ -333,7 +333,7 @@ pub fn comment_alias_clean() -> () -> Unit {
   let b = signals::signal(0)
   let r = a.read()
   // let r = b.read()
-  /* let a = b */
+  // let a = b
   signals::effect(fn() -> Unit {
     b.set(r.get() + 1)
   })
@@ -798,7 +798,6 @@ import sys
     glass_neg_expect_file,
 ) = sys.argv[1:11]
 invar_cli = os.path.join(root_dir, "scripts", "invar")
-REACTIVE_PREFIXES = ("INVAR_E007", "INVAR_E008", "INVAR_E009", "INVAR_E010")
 
 def load_clean_cases(path):
     with open(path, "r", encoding="utf-8", newline="") as f:
@@ -874,24 +873,27 @@ def run_audit(pkg_dir, extra_args, pionc_override=None):
 def check_all_ws():
     capture_file, rc_file, wrap_bin = make_query_capture_wrapper("all_ws")
     rc, data = run_audit(all_ws, ["--require-reactive"], pionc_override=wrap_bin)
-    err_diags = [
-        d for d in data.get("diagnostics", [])
-        if d.get("severity") == "error" and d.get("code", "").startswith(REACTIVE_PREFIXES)
-    ]
+    # Count ALL error diagnostics (reactive AND non-reactive such as E001..E005, E011..E013).
+    # Only exempt INVAR_E001_HAND_ROLLED_GLASS inside the whitebox copy ALL_WS/packages/glass/
+    # (outside INVAR_ROOT/packages/glass, the built-in glass-package exemption does not apply).
+    all_ws_glass_prefix = os.path.realpath(os.path.join(all_ws, "packages", "glass")).replace("\\", "/") + "/"
+    err_diags = []
+    for d in data.get("diagnostics", []):
+        if d.get("severity") != "error":
+            continue
+        f_raw = str(d.get("file", ""))
+        f_norm = os.path.realpath(f_raw).replace("\\", "/") if f_raw else ""
+        if d.get("code") == "INVAR_E001_HAND_ROLLED_GLASS" and (
+            f_norm.startswith(all_ws_glass_prefix) or "/packages/glass/" in f_raw.replace("\\", "/")
+        ):
+            continue
+        err_diags.append(d)
     ra = data.get("reactive_audit", {})
     assert rc != 0, "all_ws: expected non-zero rc, got 0"
     assert data.get("ok") is False, "all_ws: expected ok=False"
     assert ra.get("ran") is True, f"all_ws: expected reactive_audit.ran=True, got {ra}"
-    qdata, closures = load_verified_query_analyze("all_ws", capture_file, rc_file, require_typecheck=False)
-    # Verify full typechecking (0 pionc query analyze diagnostics) for all glass & whitebox fixtures.
-    glass_tc_diags = [
-        d for d in (qdata.get("diagnostics") or [])
-        if any(
-            seg in str(d.get("file", "")).replace("\\", "/")
-            for seg in ("/packages/glass/", "/glass_pos_all/", "/glass_neg_all/")
-        )
-    ]
-    assert not glass_tc_diags, f"all_ws: glass fixtures failed pionc typecheck: {glass_tc_diags}"
+    # Require clean pionc query analyze typecheck (rc=0, ok=True, 0 diagnostics) across all 5 members.
+    qdata, closures = load_verified_query_analyze("all_ws", capture_file, rc_file, require_typecheck=True)
 
     lines = []
     matched_indices = set()
@@ -909,14 +911,20 @@ def check_all_ws():
             (idx, d) for idx, d in file_diags
             if d.get("code") == exp_code and (not exp_substr or exp_substr in d.get("message", ""))
         ]
-        assert len(matching) >= 1, (
-            f"{label}: expected {exp_code} ({exp_substr!r}) in {suffix}, got {[d for _, d in file_diags]}"
+        assert len(matching) >= 1 and len(matching) == len(file_diags), (
+            f"{label}: expected only {exp_code} ({exp_substr!r}) in {suffix}, got {[d for _, d in file_diags]}"
         )
         for idx, _ in file_diags:
             matched_indices.add(idx)
         lines.append(f"[PASS] {label}: code={exp_code}")
 
-    # 2. Core signals+view negative cases (neg_all_clean/src/*.pion)
+    # 2. Core signals+view negative cases (neg_all_clean/ — zero errors of ANY kind)
+    neg_pkg_diags = [
+        d for d in err_diags
+        if "/neg_all_clean/" in str(d.get("file", "")).replace("\\", "/")
+        or str(d.get("file", "")).replace("\\", "/").startswith("neg_all_clean/")
+    ]
+    assert len(neg_pkg_diags) == 0, f"neg_all_clean: expected 0 errors, got {neg_pkg_diags}"
     neg_per_file = {}
     for case in neg_cases:
         label = case["label"]
@@ -924,10 +932,10 @@ def check_all_ws():
         cnt = sum(1 for c in closures if str(c.get("file", "")).replace("\\", "/").endswith(suffix))
         assert cnt >= 1, f"neg_all_clean: {suffix} had 0 analyzed closures (silently skipped?)"
         neg_diags = [d for d in err_diags if str(d.get("file", "")).replace("\\", "/").endswith(suffix)]
-        assert len(neg_diags) == 0, f"neg_all_clean: {suffix} had unexpected reactive errors: {neg_diags}"
+        assert len(neg_diags) == 0, f"neg_all_clean: {suffix} had unexpected errors: {neg_diags}"
         neg_per_file[label] = cnt
     assert sum(neg_per_file.values()) >= 10, f"neg_all_clean: expected >=10 closures, got {neg_per_file}"
-    lines.append(f"[PASS] neg_all_clean ({len(neg_cases)} files): reactive_errors=0 per_file={neg_per_file}")
+    lines.append(f"[PASS] neg_all_clean ({len(neg_cases)} files): errors=0 per_file={neg_per_file}")
 
     # 3. packages/glass partial-handle positive cases (glass_pos_all/src/*.pion)
     for case in glass_pos_cases:
@@ -942,14 +950,20 @@ def check_all_ws():
             (idx, d) for idx, d in file_diags
             if d.get("code") == exp_code and (not exp_substr or exp_substr in d.get("message", ""))
         ]
-        assert len(matching) == 1, (
+        assert len(matching) == 1 and len(file_diags) == 1, (
             f"{label}: expected 1 {exp_code} ({exp_substr!r}) in {suffix}, got {[d for _, d in file_diags]}"
         )
         for idx, _ in file_diags:
             matched_indices.add(idx)
         lines.append(f"[PASS] {label}: code={exp_code}")
 
-    # 4. packages/glass partial-handle negative cases (glass_neg_all/src/*.pion)
+    # 4. packages/glass partial-handle negative cases (glass_neg_all/ — zero errors of ANY kind)
+    glass_neg_pkg_diags = [
+        d for d in err_diags
+        if "/glass_neg_all/" in str(d.get("file", "")).replace("\\", "/")
+        or str(d.get("file", "")).replace("\\", "/").startswith("glass_neg_all/")
+    ]
+    assert len(glass_neg_pkg_diags) == 0, f"glass_neg_all: expected 0 errors, got {glass_neg_pkg_diags}"
     glass_neg_counts = {}
     for case in glass_neg_cases:
         label = case["label"]
@@ -957,9 +971,9 @@ def check_all_ws():
         cnt = sum(1 for c in closures if str(c.get("file", "")).replace("\\", "/").endswith(suffix))
         assert cnt >= 1, f"glass_neg_all: {suffix} had 0 analyzed closures (silently skipped?)"
         neg_diags = [d for d in err_diags if str(d.get("file", "")).replace("\\", "/").endswith(suffix)]
-        assert len(neg_diags) == 0, f"glass_neg_all: {suffix} had unexpected reactive errors: {neg_diags}"
+        assert len(neg_diags) == 0, f"glass_neg_all: {suffix} had unexpected errors: {neg_diags}"
         glass_neg_counts[label] = cnt
-    lines.append(f"[PASS] glass_neg_all ({len(glass_neg_cases)} files): reactive_errors=0 per_file={glass_neg_counts}")
+    lines.append(f"[PASS] glass_neg_all ({len(glass_neg_cases)} files): errors=0 per_file={glass_neg_counts}")
 
     # 5. packages/glass whitebox probes (packages/glass/src/zz_probe_*.pion)
     wb_neg_suffix = "packages/glass/src/zz_probe_neg_dragging_sig.pion"
@@ -967,7 +981,7 @@ def check_all_ws():
     wb_neg_cnt = sum(1 for c in closures if str(c.get("file", "")).replace("\\", "/").endswith(wb_neg_suffix))
     assert wb_neg_cnt >= 1, f"glass_whitebox_all: {wb_neg_suffix} had 0 analyzed closures"
     wb_neg_diags = [d for d in err_diags if str(d.get("file", "")).replace("\\", "/").endswith(wb_neg_suffix)]
-    assert len(wb_neg_diags) == 0, f"glass_whitebox_all: {wb_neg_suffix} had unexpected reactive errors: {wb_neg_diags}"
+    assert len(wb_neg_diags) == 0, f"glass_whitebox_all: {wb_neg_suffix} had unexpected errors: {wb_neg_diags}"
     wb_pos_matches = [
         (idx, d) for idx, d in enumerate(err_diags)
         if str(d.get("file", "")).replace("\\", "/").endswith(wb_pos_suffix)
@@ -977,18 +991,19 @@ def check_all_ws():
     assert len(wb_pos_matches) == 1, f"glass_whitebox_all: expected 1 E008 on {wb_pos_suffix}, got {err_diags}"
     for idx, _ in wb_pos_matches:
         matched_indices.add(idx)
-    lines.append(f"[PASS] neg_e008_lm_dragging_sig: closures={wb_neg_cnt} reactive_errors=0")
+    lines.append(f"[PASS] neg_e008_lm_dragging_sig: closures={wb_neg_cnt} errors=0")
     lines.append("[PASS] pos_e008_dd_field_lo: code=INVAR_E008_REACTIVE_MUT_CAPTURE")
 
-    # 6. Exact total reactive error count across the entire consolidated workspace
+    # 6. Exact total error count across the entire consolidated workspace (catches any stray
+    #    reactive or non-reactive error such as E001..E005, E011..E013 in any package/manifest).
     expected_total = len(pos_cases) + len(glass_pos_cases) + 1
     assert len(err_diags) == expected_total, (
-        f"all_ws: expected exactly {expected_total} reactive errors, got {len(err_diags)}: {err_diags}"
+        f"all_ws: expected exactly {expected_total} errors (excluding glass-copy E001), got {len(err_diags)}: {err_diags}"
     )
     assert len(matched_indices) == len(err_diags), (
-        f"all_ws: unmatched reactive errors: {[d for i, d in enumerate(err_diags) if i not in matched_indices]}"
+        f"all_ws: unmatched errors: {[d for i, d in enumerate(err_diags) if i not in matched_indices]}"
     )
-    lines.append(f"[PASS] all_ws consolidated audit: closures_checked={ra.get('closures_checked')} reactive_errors={len(err_diags)}/{expected_total} typecheck=OK")
+    lines.append(f"[PASS] all_ws consolidated audit: closures_checked={ra.get('closures_checked')} errors={len(err_diags)}/{expected_total} typecheck=OK")
     return lines
 
 def check_degraded(label, extra_args, mode, pionc_override=None):

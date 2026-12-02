@@ -258,7 +258,7 @@ jobs:
           echo "cstub_prefix=${CSTUB_PREFIX}" >> "$GITHUB_OUTPUT"
           echo "cstub_key=${CSTUB_PREFIX}-${CSTUB_HASH}" >> "$GITHUB_OUTPUT"
           # Saved CAS keys end in the run, so a save the timeout cuts off can never hold a key a later run needs.
-          CAS_PREFIX="pion-cas-v5-macos-arm64-${ImageOS:-macos}-${CC_FP}-${PION_ID}"
+          CAS_PREFIX="pion-cas-v6-macos-arm64-${ImageOS:-macos}-${CC_FP}-${PION_ID}"
           echo "cas_prefix=${CAS_PREFIX}" >> "$GITHUB_OUTPUT"
           echo "cas_base=${CAS_PREFIX}-${CAS_HASH}" >> "$GITHUB_OUTPUT"
 
@@ -915,7 +915,7 @@ jobs:
           echo "cstub_prefix=${CSTUB_PREFIX}" >> "$GITHUB_OUTPUT"
           echo "cstub_key=${CSTUB_PREFIX}-${CSTUB_HASH}" >> "$GITHUB_OUTPUT"
           # Saved CAS keys end in the run, so a save the timeout cuts off can never hold a key a later run needs.
-          CAS_PREFIX="pion-cas-v5-linux-x86_64-${ImageOS:-linux}-${CC_FP}-${PION_ID}"
+          CAS_PREFIX="pion-cas-v6-linux-x86_64-${ImageOS:-linux}-${CC_FP}-${PION_ID}"
           echo "cas_prefix=${CAS_PREFIX}" >> "$GITHUB_OUTPUT"
           echo "cas_base=${CAS_PREFIX}-${CAS_HASH}" >> "$GITHUB_OUTPUT"
 

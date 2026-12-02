@@ -64,7 +64,11 @@ def _pkg_has_tests(pkg_dir):
 
 
 def discover_workspace_pkgs(mode):
-    """Discover packages from packages/*/pion.toml and examples/*/pion.toml."""
+    """Discover packages from packages/*/pion.toml, examples/*/pion.toml, and examples/*/*/pion.toml.
+
+    Only `examples/*` is scanned one extra level (e.g. `examples/worker_app/mt_stress`);
+    `packages/*` stays flat and is cross-checked against root `pion.toml` in CLI E2E.
+    """
     discovered = []
     for base, prefix in (("packages", ""), ("examples", "examples/")):
         base_dir = os.path.join(INVAR_ROOT, base)
