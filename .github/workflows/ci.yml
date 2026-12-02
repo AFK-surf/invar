@@ -939,6 +939,10 @@ jobs:
             target/linux-host/raw_premul_test
             target/linux-host/gles_render_test
             target/linux-host/app_calls_post_utf8_test
+            target/linux-host/linux_text_test
+            target/linux-host/linux_launch_test
+            target/linux-host/stream_pace_test
+            target/linux-host/frame_pace_test
           key: ${{ steps.pion-env.outputs.native_host_key }}
 
       - name: Restore pion CAS cache
@@ -1295,6 +1299,10 @@ jobs:
             target/linux-host/raw_premul_test
             target/linux-host/gles_render_test
             target/linux-host/app_calls_post_utf8_test
+            target/linux-host/linux_text_test
+            target/linux-host/linux_launch_test
+            target/linux-host/stream_pace_test
+            target/linux-host/frame_pace_test
           key: ${{ steps.pion-env.outputs.native_host_key }}
 
       - name: Save pion cstub cache

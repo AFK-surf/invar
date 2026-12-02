@@ -119,6 +119,8 @@ int mb_views_pass_through(double x, double y);
 void mb_views_rescale(void);
 // window `wid` closing: its views taken off it (hidden, under none till the app closes them or places them elsewhere)
 void mb_views_forget(int wid);
+// update whether window `wid` is visible (not hidden or minimized) so page media suspends when hidden
+void mb_views_set_window_visible(int wid, int visible);
 // what was done for the app told: f(MB_OUTSIDE_VIEW or MB_OUTSIDE_GRAB, id, state)
 void mb_views_tell(mb_outside_fn f);
 // a player's (linux_player.h): whether a view is one, its picture's texture (GL context current; 0 none yet), the

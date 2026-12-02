@@ -15,6 +15,8 @@
 #include <time.h>
 #include <unistd.h>
 #include "linux.h"
+#include "linux_launch.h"
+#include "frame_pace.h"
 #include "post.h"
 #include "term.h"
 #include "app_calls.h"  // the app's own calls
@@ -28,6 +30,7 @@ static mb_back_fn back_cb;
 static int go_back(void);
 
 static double wake_at = -1;  // mb_now_ms() of the earliest wake_after, or -1
+static double building_for = -1.0;  // mb_now_ms() of the frame currently building, or -1
 
 // ---- the windows of one run (@hostapi.windows_in_process: mb_host_windows) ----
 // Each window the app opens beside its first is a window of this run: its own GtkWindow, its canvas (drawn with the
@@ -51,6 +54,7 @@ typedef struct WinSlot {
   double frame_w, frame_h;  // the last frame's size in points
   int ime_active;
   guint space_keycode;  // Match release by physical key even if modifiers changed its symbol.
+  int key_catching;     // a key catcher's focus in this window (linux_device.h mb_host_key_catch)
   double caret[4];  // x, y, w, h in points, from set_ime
   char *ime_words;  // the field's words (UTF-8) and its selection's ends in them, for the input method
   int ime_sel_a, ime_sel_b;
@@ -75,8 +79,10 @@ typedef struct WinSlot {
   double min_w, min_h;
   int inset;
   int back_on;
+  // mb_now_ms() of this window's next paced frame (-1: none)
+  double paced_at;
 } WinSlot;
-static WinSlot win_slots[MB_WINS] = {{.scale = 1}};
+static WinSlot win_slots[MB_WINS] = {{.scale = 1, .paced_at = -1.0}};
 static WinSlot *ws = &win_slots[0];
 static int win_active;  // the window in place (0, the first, between frames and input)
 static int go_back(void) {
@@ -156,15 +162,33 @@ double mb_host_mem_bytes(void);
 // ---- frames: GTK's frame clock ticks while one is wanted, and each tick has the area drawn ----
 
 static void canvas_queue_render(GtkWidget *w);
+static void schedule_all(void);
+int mb_linux_stream_tick(int *wake_out);
 
 // (each window's frame clock its own: data, the window's number)
+// (the streams ticked once a frame time: windows whose clocks tick at the same time take the answer of the first, so
+// none stops ticking while the streams still want ticks)
+static gint64 last_stream_tick_ft;
+static int last_stream_more;
 static gboolean on_tick(GtkWidget *w, GdkFrameClock *clock, gpointer data) {
-  (void)w, (void)clock;
+  (void)w;
   WinSlot *o = &win_slots[GPOINTER_TO_INT(data)];
+  gint64 ft = clock ? gdk_frame_clock_get_frame_time(clock) : 0;
+  int stream_more = 0;
+  if (!ft || ft != last_stream_tick_ft) {
+    last_stream_tick_ft = ft;
+    int stream_wake = 0;
+    stream_more = mb_linux_stream_tick(&stream_wake);
+    last_stream_more = stream_more;
+    if (stream_wake) schedule_all();
+  } else {
+    stream_more = last_stream_more;
+  }
   if (o->want_frame) {
     canvas_queue_render(o->area);
     return G_SOURCE_CONTINUE;
   }
+  if (stream_more) return G_SOURCE_CONTINUE;
   o->tick_id = 0;
   return G_SOURCE_REMOVE;
 }
@@ -485,7 +509,11 @@ static gboolean on_render(GtkGLArea *a, GdkGLContext *c, gpointer data) {
   mb_render_target(ws->fb_pw, ws->fb_ph, w, h, ws->scale);
   GdkFrameClock *clock = gtk_widget_get_frame_clock(GTK_WIDGET(a));
   double now = clock ? gdk_frame_clock_get_frame_time(clock) / 1000.0 : mb_now_ms();
+  ws->paced_at = -1.0;
+  double prev_building = building_for;
+  building_for = mb_now_ms();
   mb_cb.frame(w, h, ws->scale, now);
+  building_for = prev_building;
   // (a scripted run's steps go by the first window's frames)
   if (win_active == 0) {
     frames_drawn++;
@@ -644,7 +672,7 @@ static gboolean on_key_here(GtkEventControllerKey *k, guint keyval, guint keycod
   (void)k, (void)keycode, (void)data;
   int mods = mods_of(state);
   // a key catcher's focus (linux_device.h): its keys (a composition under way keeps them)
-  if (key_catching && ws->ime_active && ws->marked_len == 0 && catch_key(keyval, mods)) return TRUE;
+  if (ws->key_catching && ws->ime_active && ws->marked_len == 0 && catch_key(keyval, mods)) return TRUE;
   if ((mods & 4) && !(mods & 2) && keyval == GDK_KEY_Left) {
     return go_back() ? TRUE : FALSE;
   }
@@ -1021,14 +1049,40 @@ static void app_state(void) {
   schedule();
 }
 
+// Each window's visibility (shown, and not minimized) told to its web views (linux_views.c), whose page media is
+// suspended and muted while the window is out of sight.
+static void sync_windows_visible(void) {
+  for (int k = 0; k < MB_WINS; k++) {
+    GtkWidget *w = win_slots[k].win;
+    if (!w) continue;
+    int vis = gtk_widget_get_visible(w) ? 1 : 0;
+    GdkSurface *surf = gtk_native_get_surface(GTK_NATIVE(w));
+    if (vis && surf && GDK_IS_TOPLEVEL(surf) &&
+        (gdk_toplevel_get_state(GDK_TOPLEVEL(surf)) & GDK_TOPLEVEL_STATE_MINIMIZED))
+      vis = 0;
+    mb_views_set_window_visible(k, vis);
+  }
+}
+
+// (a window's is-active or visible changed, data its number: o the GtkWindow; or its surface's state, o the
+// GdkSurface: minimized or back)
 static void on_active(GObject *o, GParamSpec *p, gpointer data) {
   (void)p;
-  if (!gtk_window_is_active(GTK_WINDOW(o))) {
+  sync_windows_visible();
+  if (GTK_IS_WINDOW(o) && !gtk_window_is_active(GTK_WINDOW(o))) {
     int back = win_in(data);
     release_space();
     win_put_back(back);
   }
   app_state();
+}
+
+static void on_win_realize(GtkWidget *w, gpointer data) {
+  GdkSurface *surf = gtk_native_get_surface(GTK_NATIVE(w));
+  if (surf && GDK_IS_TOPLEVEL(surf)) {
+    g_signal_connect(surf, "notify::state", G_CALLBACK(on_active), data);
+  }
+  on_active(G_OBJECT(w), NULL, data);
 }
 
 // the app's life: once for its person, put away to its icon, links, the network, sleep; and its updates
@@ -1154,9 +1208,19 @@ static void run_loop(void) {
   GPollFD *fds = NULL;
   gint alloc = 0;
   for (;;) {
-    if (wake_at >= 0 && mb_now_ms() >= wake_at) {
-      wake_at = -1;
+    double now = mb_now_ms();
+    if (wake_at >= 0.0 && now >= wake_at) {
+      wake_at = -1.0;
       schedule_all();
+    }
+    for (int k = 0; k < MB_WINS; k++) {
+      if (win_slots[k].win && win_slots[k].paced_at >= 0.0 && now >= win_slots[k].paced_at) {
+        win_slots[k].paced_at = -1.0;
+        int back = win_active;
+        win_use(k);
+        schedule();
+        win_put_back(back);
+      }
     }
     gint prio = 0, timeout = -1, n;
     g_main_context_prepare(ctx, &prio);
@@ -1164,8 +1228,16 @@ static void run_loop(void) {
       alloc = n;
       fds = g_renew(GPollFD, fds, alloc);
     }
-    if (wake_at >= 0) {
-      gint ms = (gint)ceil(wake_at - mb_now_ms());
+    double next_wake = wake_at;
+    for (int k = 0; k < MB_WINS; k++) {
+      if (win_slots[k].win && win_slots[k].paced_at >= 0.0 &&
+          (next_wake < 0.0 || win_slots[k].paced_at < next_wake))
+        next_wake = win_slots[k].paced_at;
+    }
+    if (next_wake >= 0.0) {
+      double clamped = mb_frame_pace_clamp_wait_ms(next_wake - mb_now_ms(), (double)G_MAXINT);
+      double c = ceil(clamped);
+      gint ms = c >= (double)G_MAXINT ? G_MAXINT : (gint)c;
       if (ms < 0) ms = 0;
       if (timeout < 0 || ms < timeout) timeout = ms;
     }
@@ -1300,6 +1372,7 @@ void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointe
   gtk_window_set_default_size(GTK_WINDOW(ws->win), held_w, held_h);
   g_signal_connect(ws->win, "notify::is-active", G_CALLBACK(on_active), NULL);
   g_signal_connect(ws->win, "notify::visible", G_CALLBACK(on_active), NULL);
+  g_signal_connect_after(ws->win, "realize", G_CALLBACK(on_win_realize), NULL);
   life_start(t);
   g_free(t);
   win_parts();
@@ -1311,6 +1384,8 @@ void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointe
   } else if (window_hidden) {
     window_shown = 1;
     gtk_widget_realize(ws->area);
+    // (hidden from the start: its web views' media stays suspended till mb_host_window_show)
+    mb_views_set_window_visible(0, 0);
   } else {
     window_shown = 1;
     gtk_window_present(GTK_WINDOW(ws->win));
@@ -1408,6 +1483,7 @@ static void win_closed(GtkWidget *w, gpointer data) {
   if (o->im) g_object_unref(o->im);
   memset(o, 0, sizeof *o);
   o->scale = 1;
+  o->paced_at = -1.0;
   g_idle_add(win_closed_told, GINT_TO_POINTER(wid));
 }
 
@@ -1442,6 +1518,7 @@ static int win_open(moonbit_string_t what) {
   WinSlot *o = &win_slots[wid];
   memset(o, 0, sizeof *o);
   o->scale = first->scale;
+  o->paced_at = -1.0;
   snprintf(o->role, sizeof o->role, "%s", jtext(&spec, "role"));
   o->min_w = jnum(&spec, "minW", 0) > 0 ? jnum(&spec, "minW", 0) : setup_min_w;
   o->min_h = jnum(&spec, "minH", 0) > 0 ? jnum(&spec, "minH", 0) : setup_min_h;
@@ -1465,6 +1542,7 @@ static int win_open(moonbit_string_t what) {
   if (life_app) gtk_window_set_application(GTK_WINDOW(o->win), life_app);
   g_signal_connect(o->win, "notify::is-active", G_CALLBACK(on_active), GINT_TO_POINTER(wid));
   g_signal_connect(o->win, "notify::visible", G_CALLBACK(on_active), GINT_TO_POINTER(wid));
+  g_signal_connect_after(o->win, "realize", G_CALLBACK(on_win_realize), GINT_TO_POINTER(wid));
   g_signal_connect(o->win, "destroy", G_CALLBACK(win_closed), GINT_TO_POINTER(wid));
   win_parts();
   drop_start();
@@ -1551,16 +1629,49 @@ void mb_host_request_frame(void) { schedule_all(); }
 
 void mb_host_wake_now(void) { mb_app_wake(); }
 
-// A frame for what moves on by the clock that needs fewer (@hostapi.frames_paced): not paced here, the next drawn.
+double mb_host_display_hz(void);
+
+// Scripted, driven, benched, recorded, or shot-taking runs stay unpaced so every frame advances deterministically.
+static int looked_at_run(void) {
+  static int cached = -1;
+  if (cached >= 0) return cached;
+  cached = (script || shot_dir || getenv("MBUI_BENCH") || getenv("MBUI_DRIVE") || getenv("MBUI_DRIVE_B64") ||
+            getenv("MBUI_SHOT_DIR") || getenv("MBUI_WIN") || getenv("MBUI_RECORD"))
+               ? 1
+               : 0;
+  return cached;
+}
+
+// A frame for what moves on by the clock that needs fewer (@hostapi.frames_paced): wakes this window half a
+// refresh before the target GTK frame-clock slot when display refresh is known, else schedules the next tick.
 void mb_host_frames_paced(double hz) {
-  (void)hz;
-  mb_host_request_frame();
+  if (ws->want_frame) return;
+  if (looked_at_run() || building_for < 0.0) {
+    schedule();
+    return;
+  }
+  double top = mb_host_display_hz();
+  int every = mb_frame_pace_every(top, hz);
+  if (every <= 1) {
+    schedule();
+    return;
+  }
+  double wake_ms = mb_frame_pace_tick_wake_ms(1000.0 / top, every);
+  double target = building_for + wake_ms;
+  if (!isfinite(target)) {
+    schedule();
+    return;
+  }
+  if (ws->paced_at < 0.0 || target < ws->paced_at) ws->paced_at = target;
 }
 
 // (the loop waits no longer than it: run_loop)
 void mb_host_wake_after(double ms) {
-  double t = mb_now_ms() + ms;
-  if (wake_at < 0 || t < wake_at) wake_at = t;
+  if (!isfinite(ms)) return;
+  if (ms < 0.0) ms = 0.0;
+  double base = building_for >= 0.0 ? building_for : mb_now_ms();
+  double t = base + ms;
+  if (isfinite(t) && (wake_at < 0.0 || t < wake_at)) wake_at = t;
 }
 
 // (the frame as the app gave it, its groups' headers drawn out by the renderer as it takes it: groups.h)
@@ -1680,16 +1791,58 @@ void mb_host_log(moonbit_string_t s) {
 // The app over another app done (@hostapi.over_done): it never is here.
 void mb_host_over_done(int32_t open_app) { (void)open_app; }
 
+GAppLaunchContext *mb_linux_launch_context(void) {
+  GtkWidget *w = ws && ws->win ? ws->win : (ws ? ws->area : NULL);
+  GdkDisplay *display = w ? gtk_widget_get_display(w) : NULL;
+  return display ? G_APP_LAUNCH_CONTEXT(gdk_display_get_app_launch_context(display)) : NULL;
+}
+
+static int mb_linux_file_exists_gio(const char *path) {
+  return g_file_test(path, G_FILE_TEST_EXISTS) ? 1 : 0;
+}
+
+static int mb_linux_has_scheme_handler_gio(const char *scheme) {
+  GAppInfo *app = g_app_info_get_default_for_uri_scheme(scheme);
+  if (!app) return 0;
+  g_object_unref(app);
+  return 1;
+}
+
+static void on_open_url_done(GObject *source, GAsyncResult *res, gpointer data) {
+  (void)source;
+  (void)data;
+  GError *err = NULL;
+  if (!g_app_info_launch_default_for_uri_finish(res, &err)) {
+    char msg[160];
+    mb_linux_format_launch_error(msg, sizeof msg, "open-url", err ? g_quark_to_string(err->domain) : "unknown",
+                                 err ? err->code : 0);
+    fputs(msg, stderr);
+    fflush(stderr);
+    g_clear_error(&err);
+  }
+}
+
 // A URL handed to the system (@hostapi.open_url): the default browser or the app that takes it (GIO's, through the
-// desktop portal where there is one); only http, https and mailto.
+// desktop portal where there is one), launched asynchronously so the GTK main loop never blocks; only http, https
+// and mailto.
 int32_t mb_host_open_url(moonbit_string_t s) {
   char *u = utf8(s);
   int ok = 0;
-  if (!g_ascii_strncasecmp(u, "http://", 7) || !g_ascii_strncasecmp(u, "https://", 8) ||
-      !g_ascii_strncasecmp(u, "mailto:", 7)) {
+  const char *scheme = NULL;
+  if (!g_ascii_strncasecmp(u, "http://", 7)) scheme = "http";
+  else if (!g_ascii_strncasecmp(u, "https://", 8)) scheme = "https";
+  else if (!g_ascii_strncasecmp(u, "mailto:", 7)) scheme = "mailto";
+  if (scheme) {
     fprintf(stdout, "%s\n", u);
     fflush(stdout);
-    ok = g_app_info_launch_default_for_uri(u, NULL, NULL);
+    if (mb_linux_scripted(g_getenv)) {
+      ok = 1;
+    } else if (mb_linux_can_launch_uri(scheme, mb_linux_has_scheme_handler_gio, mb_linux_file_exists_gio, g_getenv)) {
+      GAppLaunchContext *lctx = mb_linux_launch_context();
+      g_app_info_launch_default_for_uri_async(u, lctx, NULL, on_open_url_done, NULL);
+      if (lctx) g_object_unref(lctx);
+      ok = 1;
+    }
   }
   g_free(u);
   return ok;
@@ -1814,10 +1967,77 @@ void mb_host_perf_line(moonbit_string_t line) { (void)line; }
 moonbit_string_t mb_host_perf_where(void) { return moonbit_make_string_raw(0); }
 int32_t mb_host_perf_open(int32_t go) { (void)go; return 0; }
 
+typedef struct {
+  char *uri;
+  char *dir_uri;
+  GAppLaunchContext *lctx;
+} LinuxRevealCtx;
+
+static void linux_reveal_ctx_free(LinuxRevealCtx *rctx) {
+  if (!rctx) return;
+  g_free(rctx->uri);
+  g_free(rctx->dir_uri);
+  if (rctx->lctx) g_object_unref(rctx->lctx);
+  g_free(rctx);
+}
+
+static void on_reveal_fallback_done(GObject *source, GAsyncResult *res, gpointer data) {
+  (void)source;
+  LinuxRevealCtx *rctx = (LinuxRevealCtx *)data;
+  GError *err = NULL;
+  if (!g_app_info_launch_default_for_uri_finish(res, &err)) {
+    char msg[160];
+    mb_linux_format_launch_error(msg, sizeof msg, "reveal-file fallback",
+                                 err ? g_quark_to_string(err->domain) : "unknown", err ? err->code : 0);
+    fputs(msg, stderr);
+    fflush(stderr);
+    g_clear_error(&err);
+  }
+  linux_reveal_ctx_free(rctx);
+}
+
+static void linux_reveal_fallback(LinuxRevealCtx *rctx) {
+  if (rctx->dir_uri) {
+    g_app_info_launch_default_for_uri_async(rctx->dir_uri, rctx->lctx, NULL, on_reveal_fallback_done, rctx);
+  } else {
+    linux_reveal_ctx_free(rctx);
+  }
+}
+
+static void on_reveal_dbus_done(GObject *source, GAsyncResult *res, gpointer data) {
+  LinuxRevealCtx *rctx = (LinuxRevealCtx *)data;
+  GError *err = NULL;
+  GVariant *reply = g_dbus_connection_call_finish(G_DBUS_CONNECTION(source), res, &err);
+  if (reply) {
+    g_variant_unref(reply);
+    linux_reveal_ctx_free(rctx);
+    return;
+  }
+  g_clear_error(&err);
+  linux_reveal_fallback(rctx);
+}
+
+static void on_reveal_bus(GObject *source, GAsyncResult *res, gpointer data) {
+  (void)source;
+  LinuxRevealCtx *rctx = (LinuxRevealCtx *)data;
+  GError *err = NULL;
+  GDBusConnection *bus = g_bus_get_finish(res, &err);
+  if (!bus) {
+    g_clear_error(&err);
+    linux_reveal_fallback(rctx);
+    return;
+  }
+  const char *items[] = {rctx->uri, NULL};
+  g_dbus_connection_call(bus, "org.freedesktop.FileManager1", "/org/freedesktop/FileManager1",
+                         "org.freedesktop.FileManager1", "ShowItems", g_variant_new("(^ass)", items, ""),
+                         G_VARIANT_TYPE_UNIT, G_DBUS_CALL_FLAGS_NONE, 2000, NULL, on_reveal_dbus_done, rctx);
+  g_object_unref(bus);
+}
+
 // A file shown chosen in its folder in the desktop's file manager (@hostapi.reveal_file: 在文件夹中显示), or whether
-// that can be done here (go 0): it can. Asked of the file manager over D-Bus (org.freedesktop.FileManager1's ShowItems,
-// which Nautilus, Dolphin, Nemo and others serve); where none answers, its folder opened as any folder is. Only a file
-// that is there.
+// that can be done here (go 0): it can. Asked asynchronously of the file manager over D-Bus
+// (org.freedesktop.FileManager1's ShowItems, which Nautilus, Dolphin, Nemo and others serve); where none answers, its
+// folder opened asynchronously as any folder is. Only a file that is there.
 int32_t mb_host_reveal_file(moonbit_string_t s, int32_t go) {
   if (!go) return 1;
   char *path = utf8(s);
@@ -1825,28 +2045,22 @@ int32_t mb_host_reveal_file(moonbit_string_t s, int32_t go) {
   if (path[0] && g_file_test(path, G_FILE_TEST_EXISTS)) {
     fprintf(stdout, "reveal-file: %s\n", path);
     fflush(stdout);
-    char *uri = g_filename_to_uri(path, NULL, NULL);
-    GDBusConnection *bus = uri ? g_bus_get_sync(G_BUS_TYPE_SESSION, NULL, NULL) : NULL;
-    if (bus) {
-      const char *items[] = {uri, NULL};
-      GVariant *r = g_dbus_connection_call_sync(bus, "org.freedesktop.FileManager1", "/org/freedesktop/FileManager1",
-                                                "org.freedesktop.FileManager1", "ShowItems",
-                                                g_variant_new("(^ass)", items, ""), NULL, G_DBUS_CALL_FLAGS_NONE, 2000,
-                                                NULL, NULL);
-      if (r) {
+    if (mb_linux_scripted(g_getenv)) {
+      ok = 1;
+    } else {
+      char *uri = g_filename_to_uri(path, NULL, NULL);
+      if (uri) {
+        char *dir = g_path_get_dirname(path);
+        char *dir_uri = g_filename_to_uri(dir, NULL, NULL);
+        g_free(dir);
+        LinuxRevealCtx *rctx = g_new0(LinuxRevealCtx, 1);
+        rctx->uri = uri;
+        rctx->dir_uri = dir_uri;
+        rctx->lctx = mb_linux_launch_context();
+        g_bus_get(G_BUS_TYPE_SESSION, NULL, on_reveal_bus, rctx);
         ok = 1;
-        g_variant_unref(r);
       }
-      g_object_unref(bus);
     }
-    if (!ok) {
-      char *dir = g_path_get_dirname(path);
-      char *dir_uri = g_filename_to_uri(dir, NULL, NULL);
-      ok = dir_uri && g_app_info_launch_default_for_uri(dir_uri, NULL, NULL);
-      g_free(dir_uri);
-      g_free(dir);
-    }
-    g_free(uri);
   }
   g_free(path);
   return ok;
@@ -1922,7 +2136,11 @@ void mb_host_window_center(void) {}
 
 void mb_host_window_hide(void) {
   window_hidden = 1;
-  if (win_slots[0].win) gtk_widget_set_visible(win_slots[0].win, FALSE);
+  if (win_slots[0].win) {
+    gtk_widget_set_visible(win_slots[0].win, FALSE);
+    // (its web views' media suspended now, not only as GTK tells notify::visible)
+    mb_views_set_window_visible(0, 0);
+  }
 }
 
 void mb_host_window_show(void) {
@@ -1938,6 +2156,7 @@ void mb_host_window_show(void) {
       window_shown = 1;
     }
     bring_back();
+    sync_windows_visible();
   }
 }
 

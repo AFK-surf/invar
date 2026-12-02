@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Compile all 10 Linux EGL/GLES3 + GTK4 + Pango/Cairo native host C sources,
+# Compile all 11 Linux EGL/GLES3 + GTK4 + Pango/Cairo native host C sources,
 # archive them into libinvar_host_linux.a, verify core exported symbols,
 # and optionally run pionc2 check + test against packages/host.
 set -euo pipefail
@@ -47,6 +47,10 @@ if [ "$REUSE_ARCHIVE" = "1" ] \
   && [ -x "$OUT_DIR/raw_premul_test" ] \
   && [ -x "$OUT_DIR/gles_render_test" ] \
   && [ -x "$OUT_DIR/app_calls_post_utf8_test" ] \
+  && [ -x "$OUT_DIR/linux_text_test" ] \
+  && [ -x "$OUT_DIR/linux_launch_test" ] \
+  && [ -x "$OUT_DIR/stream_pace_test" ] \
+  && [ -x "$OUT_DIR/frame_pace_test" ] \
   && [ -f "$CACHE_META" ] \
   && [ "$(cat "$CACHE_META" 2>/dev/null || true)" = "$CURRENT_META" ]; then
   REUSE_OK=1
@@ -170,6 +174,29 @@ REQUIRED_SYMS=(
   pion_host_present
   pion_host_shape
   pion_host_pump_main_loop
+  # upstream host parity: stream pacing, per-face ligatures, async local font metadata, web view media suspension,
+  # GIO launch context
+  mb_linux_stream_tick
+  mb_host_face_set_ligatures
+  mb_host_local_font_info
+  mb_host_local_font_families
+  mb_text_atlas_lost
+  mb_views_set_window_visible
+  mb_linux_launch_context
+  mb_host_frames_paced
+  mb_host_display_hz
+  mb_host_open_url
+  mb_host_reveal_file
+  mb_host_browser_login_open
+  # Invar-only Linux host exports (kept through upstream syncs)
+  mb_app_gl_current
+  mb_host_back_enabled_for
+  mb_host_ime_field_session
+  mb_host_ime_let_go
+  mb_host_set_window_close
+  mb_host_window_center
+  mb_host_window_hide
+  mb_host_window_show
 )
 
 MISSING=0
@@ -245,12 +272,45 @@ PID_GLES=$!
 ) > "$TEST_LOG_DIR/app_calls_post_utf8_test.log" 2>&1 &
 PID_APP_CALLS=$!
 
+(
+  set -euo pipefail
+  echo "==> Linux text (linux_text.c) faces 1..31, per-face ligatures, atlas lost, async local font info"
+  if [ "$REUSE_OK" -ne 1 ]; then
+    $CC -O1 -g -Wall -Wno-unused-function -fsanitize=address,undefined -fno-sanitize-recover=all \
+      -Ipackages/host/compat -Ipackages/host/native $(pkg-config --cflags pangocairo pangoft2 fontconfig) \
+      packages/host/tests/linux_text_test.c -o "$OUT_DIR/linux_text_test" \
+      $(pkg-config --libs pangocairo pangoft2 fontconfig) -lm -pthread
+  fi
+  ASAN_OPTIONS=detect_leaks=0 "$OUT_DIR/linux_text_test"
+) > "$TEST_LOG_DIR/linux_text_test.log" 2>&1 &
+PID_TEXT=$!
+
+(
+  set -euo pipefail
+  echo "==> Linux launch (linux_launch.h), stream pacing (stream_pace.h) and frame pacing (frame_pace.h) unit tests"
+  if [ "$REUSE_OK" -ne 1 ]; then
+    $CC -O2 -Wall -Wextra -Werror -std=c11 -Ipackages/host/native \
+      packages/host/tests/linux_launch_test.c -o "$OUT_DIR/linux_launch_test"
+    $CC -O2 -Wall -Wextra -Werror -std=c11 -Ipackages/host/native \
+      packages/host/tests/stream_pace_test.c -o "$OUT_DIR/stream_pace_test" -lm
+    $CC -O2 -Wall -Wextra -Werror -Ipackages/host/native \
+      packages/host/tests/frame_pace_test.c -o "$OUT_DIR/frame_pace_test" -lm
+  fi
+  "$OUT_DIR/linux_launch_test"
+  "$OUT_DIR/stream_pace_test"
+  "$OUT_DIR/frame_pace_test"
+) > "$TEST_LOG_DIR/pace_launch_test.log" 2>&1 &
+PID_PACE=$!
+
 C_TEST_FAIL=0
 wait "$PID_GROUPS" || C_TEST_FAIL=1
 wait "$PID_PREMUL" || C_TEST_FAIL=1
 wait "$PID_GLES" || C_TEST_FAIL=1
 wait "$PID_APP_CALLS" || C_TEST_FAIL=1
-cat "$TEST_LOG_DIR/groups_test.log" "$TEST_LOG_DIR/raw_premul_test.log" "$TEST_LOG_DIR/gles_render_test.log" "$TEST_LOG_DIR/app_calls_post_utf8_test.log"
+wait "$PID_TEXT" || C_TEST_FAIL=1
+wait "$PID_PACE" || C_TEST_FAIL=1
+cat "$TEST_LOG_DIR/groups_test.log" "$TEST_LOG_DIR/raw_premul_test.log" "$TEST_LOG_DIR/gles_render_test.log" \
+  "$TEST_LOG_DIR/app_calls_post_utf8_test.log" "$TEST_LOG_DIR/linux_text_test.log" "$TEST_LOG_DIR/pace_launch_test.log"
 
 if [ "$C_TEST_FAIL" -eq 0 ] && [ "$REUSE_OK" -ne 1 ]; then
   printf '%s\n' "$CURRENT_META" > "$CACHE_META"

@@ -27,6 +27,7 @@
 #include <libsoup/soup.h>
 #include "linux.h"
 #include "mini_json.h"  // the app's head of an answer
+#include "web_audio_hook.h"
 
 void mb_host_request_frame(void);
 
@@ -46,7 +47,7 @@ enum { WK_LOAD_STARTED = 0, WK_LOAD_FINISHED = 3 };
 enum { WK_POLICY_NAVIGATION = 0, WK_POLICY_NEW_WINDOW = 1 };
 enum { WK_NAV_LINK = 0, WK_NAV_FORM = 1, WK_NAV_FORM_AGAIN = 4 };
 enum { WK_NETWORK_ERROR_CANCELLED = 302, WK_POLICY_ERROR_INTERRUPTED = 102 };
-enum { WK_TOP_FRAME = 1, WK_AT_DOCUMENT_START = 0, WK_SNAPSHOT_VISIBLE = 0, WK_SNAPSHOT_NONE = 0 };
+enum { WK_ALL_FRAMES = 0, WK_TOP_FRAME = 1, WK_AT_DOCUMENT_START = 0, WK_SNAPSHOT_VISIBLE = 0, WK_SNAPSHOT_NONE = 0 };
 
 typedef void (*wk_scheme_fn)(void *request, gpointer data);
 #define WK_FNS(X)                                                                                                    \
@@ -106,6 +107,7 @@ typedef void (*wk_scheme_fn)(void *request, gpointer data);
 static struct {
   WK_FNS(WK_FIELD)
 } wk;
+static void (*wk_set_is_muted)(void *, gboolean);
 static int wk_state;  // 0 not looked for, 1 here, -1 not
 static void *session;  // the views' network session (ephemeral)
 
@@ -145,6 +147,7 @@ static int wk_here(void) {
     return 0;                                                          \
   }
   WK_FNS(WK_LOAD)
+  *(void **)&wk_set_is_muted = dlsym(h, "webkit_web_view_set_is_muted");
   void *ctx = wk.webkit_web_context_get_default();
   wk.webkit_web_context_register_uri_scheme(ctx, SITE, on_scheme, NULL, NULL);
   void *sec = wk.webkit_web_context_get_security_manager(ctx);
@@ -342,7 +345,7 @@ typedef struct View {
   int wid;
   double x, y, w, h, cx0, cy0, cx1, cy1;
   double r[4];  // its corners (top left, then round it)
-  int shown, placed;
+  int shown, placed, muted;
   double band_x, band_y, zoom;  // where its widget's part of a page too big for one begins (device pixels); its zoom
   int loaded, failed, told, loading, there, load_broke;
   // how it stands (mb_host_view_info) as the app was last told, and whether it ever was (mb_views_tell)
@@ -361,6 +364,7 @@ typedef struct View {
   // the scripts the app sent (view_tell 1), waiting for the page there; who takes the mouse on it (view_tell 2);
   // where the app draws what takes a press over it (view_tell 4: x0 y0 x1 y1 …, points)
   GPtrArray *scripts;
+  char audio_tok[40];
   char touch[16];
   GArray *covers;
   // a page grabbed (PNG; still_state 1 grabbing, 2 here, -1 failed)
@@ -502,6 +506,32 @@ static void moved_here(View *v) {
   g_object_unref(v->box);
 }
 
+static int win_hidden[MB_WINS];
+
+static int win_is_visible(int wid) {
+  return wid >= 0 && wid < MB_WINS && !win_hidden[wid];
+}
+
+static void eval_page_audio(View *v, const char *mode) {
+  if (!v || !v->web || !v->audio_tok[0]) return;
+  char *js = g_strdup_printf("window.__mbuiAudio&&window.__mbuiAudio('%s','%s')", mode, v->audio_tok);
+  wk.webkit_web_view_evaluate_javascript(v->web, js, -1, NULL, NULL, NULL, NULL, NULL);
+  g_free(js);
+}
+
+static void sync_audio_mute(View *v, int mute) {
+  if (!v || !v->web || v->muted == mute) return;
+  v->muted = mute;
+  if (wk_set_is_muted) wk_set_is_muted(v->web, mute ? TRUE : FALSE);
+  if (v->there) {
+    eval_page_audio(v, mute ? "suspend" : "resume");
+  }
+}
+
+static int view_audible(const View *v) {
+  return v->placed && v->shown && v->cx1 > v->cx0 && v->cy1 > v->cy0 && win_is_visible(v->wid);
+}
+
 // Placed as it was last told: its box at the clip (its edges on device pixels), its page at its rect within it,
 // hidden while it is not shown.
 static void apply_place(View *v) {
@@ -531,8 +561,10 @@ static void apply_place(View *v) {
   }
   b->ox = (px0 + v->band_x - bx) / s, b->oy = (py0 + v->band_y - by) / s;
   b->cw = fmin(pw, MAX_PX) / s, b->ch = fmin(ph, MAX_PX) / s;
+  int vis = v->shown && bw > 0 && bh > 0;
   gtk_fixed_move(GTK_FIXED(mb_app_under_of(v->wid)), GTK_WIDGET(b), bx / s, by / s);
-  gtk_widget_set_visible(GTK_WIDGET(b), v->shown && bw > 0 && bh > 0);
+  gtk_widget_set_visible(GTK_WIDGET(b), vis);
+  sync_audio_mute(v, !(vis && win_is_visible(v->wid)));
   gtk_widget_queue_resize(GTK_WIDGET(b));
   // where it is now, in device pixels (scripts/host_contract.sh HOST views compares it with VIEWTOLD)
   if (v->shown)
@@ -674,7 +706,11 @@ static void on_said(void *ucm, void *value, gpointer data) {
   g_string_append_c(e, '}');
   g_free(text);
   say(v, e);
+  int first = !v->there;
   v->there = 1;
+  if (first && v->muted && v->web) {
+    eval_page_audio(v, "suspend");
+  }
   run_scripts(v);
 }
 
@@ -783,6 +819,9 @@ static void on_load(GtkWidget *web, int event, gpointer data) {
   // (one that failed said so: load-failed, before this)
   if (v->load_broke) return;
   v->there = 1;
+  if (v->muted && v->web) {
+    eval_page_audio(v, "suspend");
+  }
   run_scripts(v);
   scroll_band(v);
   if (v->kind == 3) tell(v, 1);
@@ -827,11 +866,19 @@ static gboolean on_event(GtkEventControllerLegacy *c, GdkEvent *ev, gpointer dat
 
 static void make_web(View *v) {
   void *ucm = wk.webkit_user_content_manager_new();
-  void *script = wk.webkit_user_script_new(
+  void *host_script = wk.webkit_user_script_new(
       "window.mbuiHost={post:function(t){window.webkit.messageHandlers.mbui.postMessage(String(t))}};", WK_TOP_FRAME,
       WK_AT_DOCUMENT_START, NULL, NULL);
-  wk.webkit_user_content_manager_add_script(ucm, script);
-  wk.webkit_user_script_unref(script);
+  wk.webkit_user_content_manager_add_script(ucm, host_script);
+  wk.webkit_user_script_unref(host_script);
+  char *uuid = g_uuid_string_random();
+  g_strlcpy(v->audio_tok, uuid, sizeof v->audio_tok);
+  g_free(uuid);
+  char *audio_js = g_strdup_printf("%s('%s');", MB_WEB_AUDIO_HOOK_JS, v->audio_tok);
+  void *audio_script = wk.webkit_user_script_new(audio_js, WK_ALL_FRAMES, WK_AT_DOCUMENT_START, NULL, NULL);
+  g_free(audio_js);
+  wk.webkit_user_content_manager_add_script(ucm, audio_script);
+  wk.webkit_user_script_unref(audio_script);
   wk.webkit_user_content_manager_register_script_message_handler(ucm, "mbui", NULL);
   gpointer id = GINT_TO_POINTER(v->vid);
   g_signal_connect(ucm, "script-message-received::mbui", G_CALLBACK(on_said), id);
@@ -853,6 +900,7 @@ static void make_web(View *v) {
   g_signal_connect(events, "event", G_CALLBACK(on_event), id);
   gtk_widget_add_controller(GTK_WIDGET(v->box), events);
   gtk_widget_set_visible(GTK_WIDGET(v->box), FALSE);
+  sync_audio_mute(v, 1);
   // over the views opened before it
   gtk_fixed_put(GTK_FIXED(mb_app_under_of(v->wid)), GTK_WIDGET(v->box), 0, 0);
   if (v->placed) apply_place(v);
@@ -915,9 +963,9 @@ void mb_host_view_place(int32_t vid, double x, double y, double w, double h, dou
   View *v = find(vid);
   if (!v) return;
   int s = shown != 0;
-  if (v->placed && v->shown == s && v->x == x && v->y == y && v->w == w && v->h == h && v->cx0 == cx0 &&
-      v->cy0 == cy0 && v->cx1 == cx1 && v->cy1 == cy1 && v->r[0] == r0 && v->r[1] == r1 && v->r[2] == r2 &&
-      v->r[3] == r3)
+  if (v->placed && v->shown == s && v->wid == mb_app_wid() && v->x == x && v->y == y && v->w == w && v->h == h &&
+      v->cx0 == cx0 && v->cy0 == cy0 && v->cx1 == cx1 && v->cy1 == cy1 && v->r[0] == r0 && v->r[1] == r1 &&
+      v->r[2] == r2 && v->r[3] == r3)
     return;
   v->placed = 1;
   v->shown = s;
@@ -953,7 +1001,10 @@ void mb_host_view_close(int32_t vid) {
     req_free(q);
   }
   if (v->web) {
+    if (wk_set_is_muted) wk_set_is_muted(v->web, TRUE);
+    eval_page_audio(v, "close");
     wk.webkit_web_view_stop_loading(v->web);
+    wk.webkit_web_view_load_html(v->web, "", NULL);
     g_signal_handlers_disconnect_matched(v->web, G_SIGNAL_MATCH_DATA, 0, 0, NULL, NULL, GINT_TO_POINTER(vid));
   }
   GtkWidget *under = mb_app_under_of(v->wid);
@@ -1090,6 +1141,7 @@ void mb_host_view_tell(int32_t vid, int32_t what, moonbit_string_t text) {
     g_strlcpy(v->touch, t, sizeof v->touch);
     char *sp = strchr(v->touch, ' ');
     if (sp) *sp = 0;
+    if (v->box) gtk_widget_queue_allocate(GTK_WIDGET(v->box));
   } else if (what == 3) {
     // a site's settings: how much of an answer may wait to be read (its head_wait_ms not: WebKit waits on a request
     // as long as the app takes, as WebView2 does, and nothing here is done a time later)
@@ -1104,6 +1156,7 @@ void mb_host_view_tell(int32_t vid, int32_t what, moonbit_string_t text) {
       g_array_append_val(v->covers, d);
       s = end;
     }
+    if (v->box) gtk_widget_queue_allocate(GTK_WIDGET(v->box));
   }
   g_free(t);
 }
@@ -1271,15 +1324,28 @@ void mb_views_rescale(void) {
 // Window `wid` closing (linux_app.c win_closed), before its widgets go: each view in it taken off its GtkFixed (held
 // here, hidden) till the app closes it (as it lets go of what the window showed) or another window's frames place it.
 void mb_views_forget(int wid) {
+  if (wid >= 0 && wid < MB_WINS) win_hidden[wid] = 0;
   GtkWidget *under = mb_app_under_of(wid);
   for (View *v = views; v; v = v->next) {
     if (v->wid != wid) continue;
+    sync_audio_mute(v, 1);
     if (v->box && under) {
       g_object_ref(v->box);
       gtk_fixed_remove(GTK_FIXED(under), GTK_WIDGET(v->box));
       gtk_widget_set_visible(GTK_WIDGET(v->box), FALSE);
     }
     v->wid = -1;
+  }
+}
+
+void mb_views_set_window_visible(int wid, int visible) {
+  if (wid < 0 || wid >= MB_WINS) return;
+  int now_hidden = visible ? 0 : 1;
+  if (win_hidden[wid] == now_hidden) return;
+  win_hidden[wid] = now_hidden;
+  for (View *v = views; v; v = v->next) {
+    if (v->wid != wid) continue;
+    sync_audio_mute(v, !view_audible(v));
   }
 }
 
