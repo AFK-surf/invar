@@ -726,6 +726,300 @@ assert not os.path.exists(os.path.join(out, '_redirects')), 'untouched stale _re
 assert not os.path.exists(os.path.join(out, 'lg_web.wasm')), 'untouched stale lg_web.wasm still removed'
 print('OK: a rewritten _headers is kept; untouched stale files are removed')
 " "$SHARED_OUT"
+
+  echo "=== 8c. invar web build --opt (no double wasm-opt, fallback, accurate status) & optional esbuild JS minification ==="
+  python3 -B - "$INVAR" "$ROOT" "$MY_WEB_WASM" <<'PY'
+import hashlib, json, os, shutil, stat, subprocess, sys, tempfile
+
+invar_cli, invar_root, my_web_wasm = sys.argv[1], sys.argv[2], sys.argv[3]
+orig_js_files = ("host.js", "pion_host_bridge.mjs", "pion_wasm_rt_web.min.mjs")
+orig_js_bytes = {f: open(os.path.join(invar_root, "web", f), "rb").read() for f in orig_js_files}
+orig_js_total = sum(len(v) for v in orig_js_bytes.values())
+
+def write_exec(path, body):
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(body)
+    os.chmod(path, os.stat(path).st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+
+def run_cli(args, env):
+    p = subprocess.run([sys.executable, invar_cli, *args], capture_output=True, text=True, env=env)
+    return p.returncode, json.loads(p.stdout), p.stderr
+
+with tempfile.TemporaryDirectory() as td:
+    # Tiny dependency-free wasm32 package for fast real-pionc wasm-opt tests
+    tiny_pkg = os.path.join(td, "tiny_wasm")
+    os.makedirs(os.path.join(tiny_pkg, "src"))
+    open(os.path.join(tiny_pkg, "pion.toml"), "w").write('[package]\nname = "tiny_wasm"\nversion = "0.1.0"\n')
+    open(os.path.join(tiny_pkg, "src", "main.pion"), "w").write("pub fn main() -> Int {\n  0\n}\n")
+
+    wopt_log = os.path.join(td, "wopt.log")
+    wopt_spy = os.path.join(td, "wasm-opt-spy")
+    write_exec(wopt_spy, f"""#!{sys.executable}
+import shutil, sys
+args = sys.argv[1:]
+if args == ['--version']:
+    print('wasm-opt version 123 (spy)')
+    sys.exit(0)
+if args == ['--help']:
+    print('--one-caller-inline-max-function-size --skip-pass')
+    sys.exit(0)
+with open({wopt_log!r}, 'a', encoding='utf-8') as f:
+    f.write(' '.join(args) + '\\n')
+out_i = args.index('-o')
+shutil.copy2(args[out_i - 1], args[out_i + 1])
+""")
+
+    wopt_mid_log = os.path.join(td, "wopt_mid.log")
+    wopt_mid = os.path.join(td, "wasm-opt-mid")
+    write_exec(wopt_mid, f"""#!{sys.executable}
+import shutil, sys
+args = sys.argv[1:]
+if args == ['--version']:
+    print('wasm-opt version 110 (mid)')
+    sys.exit(0)
+if args == ['--help']:
+    print('--one-caller-inline-max-function-size')
+    sys.exit(0)
+with open({wopt_mid_log!r}, 'a', encoding='utf-8') as f:
+    f.write(' '.join(args) + '\\n')
+if any('--skip-pass' in a for a in args):
+    sys.stderr.write('Unknown option: --skip-pass=memory-packing\\n')
+    sys.exit(1)
+out_i = args.index('-o')
+shutil.copy2(args[out_i - 1], args[out_i + 1])
+""")
+
+    wopt_old_log = os.path.join(td, "wopt_old.log")
+    wopt_old = os.path.join(td, "wasm-opt-old")
+    write_exec(wopt_old, f"""#!{sys.executable}
+import shutil, sys
+args = sys.argv[1:]
+if args == ['--version']:
+    print('wasm-opt version 95 (old)')
+    sys.exit(0)
+if args == ['--help']:
+    print('legacy wasm-opt')
+    sys.exit(0)
+with open({wopt_old_log!r}, 'a', encoding='utf-8') as f:
+    f.write(' '.join(args) + '\\n')
+if any('one-caller-inline-max-function-size' in a or '--skip-pass' in a for a in args):
+    sys.stderr.write('Unknown option\\n')
+    sys.exit(1)
+out_i = args.index('-o')
+shutil.copy2(args[out_i - 1], args[out_i + 1])
+""")
+
+    base_env = os.environ.copy()
+    base_env["INVAR_WEB_BROTLI"] = "0"
+    base_env.pop("PION_NO_WASM_OPT", None)
+    base_env.pop("PION_WASM_OPT", None)
+    base_env.pop("INVAR_ESBUILD", None)
+    base_env.pop("INVAR_WEB_JS_MINIFY", None)
+
+    # 1. Release --opt must NOT invoke wasm-opt a second time (pionc already ran it with safe flags)
+    e1 = base_env.copy()
+    e1["PION_WASM_OPT"] = wopt_spy
+    e1["PION_CACHE_DIR"] = os.path.join(td, "cas_rel_opt")
+    rc, d, _ = run_cli(["web", "build", "--pkg", tiny_pkg, "--out", os.path.join(td, "out_rel_opt"), "--opt", "--no-minify-js", "--json"], e1)
+    assert rc == 0 and d["ok"] is True, f"release --opt failed: {d}"
+    assert d["wasm_opt_ran"] is True and d["wasm_opt_by"] == "pionc" and "wasm_opt_skipped" not in d, f"bad release --opt status: {d}"
+    calls = open(wopt_log, encoding="utf-8").read().splitlines()
+    assert len(calls) == 1, f"expected exactly 1 wasm-opt call (pionc only), got {len(calls)}: {calls}"
+    assert "--skip-pass=memory-packing" in calls[0] and "--one-caller-inline-max-function-size=100" in calls[0], f"missing safe flags: {calls[0]}"
+
+    # 2. Default release (without --opt) accurately reports wasm_opt_ran=True, wasm_opt_by='pionc'
+    open(wopt_log, "w").close()
+    e2 = base_env.copy()
+    e2["PION_WASM_OPT"] = wopt_spy
+    e2["PION_CACHE_DIR"] = os.path.join(td, "cas_rel_def")
+    rc, d, _ = run_cli(["web", "build", "--pkg", tiny_pkg, "--out", os.path.join(td, "out_rel_def"), "--no-minify-js", "--json"], e2)
+    assert rc == 0 and d["ok"] is True and d["wasm_opt_ran"] is True and d["wasm_opt_by"] == "pionc", f"default release wasm_opt status wrong: {d}"
+    assert len(open(wopt_log, encoding="utf-8").read().splitlines()) == 1
+
+    # 3. PION_NO_WASM_OPT=1 disables wasm-opt uniformly (default and --opt)
+    open(wopt_log, "w").close()
+    e3 = base_env.copy()
+    e3["PION_WASM_OPT"] = wopt_spy
+    e3["PION_NO_WASM_OPT"] = "1"
+    e3["PION_CACHE_DIR"] = os.path.join(td, "cas_no_opt")
+    rc, d, _ = run_cli(["web", "build", "--pkg", tiny_pkg, "--out", os.path.join(td, "out_no_opt"), "--opt", "--no-minify-js", "--json"], e3)
+    assert rc == 0 and d["ok"] is True and d["wasm_opt_ran"] is False and d["wasm_opt_by"] is None and d.get("wasm_opt_skipped") == "PION_NO_WASM_OPT=1", f"PION_NO_WASM_OPT=1 wrong: {d}"
+    assert open(wopt_log, encoding="utf-8").read().splitlines() == [], "spy must not run under PION_NO_WASM_OPT=1"
+
+    # 4. Missing wasm-opt reports wasm_opt_ran=False, wasm_opt_skipped='wasm-opt not found'
+    node_only_bin = os.path.join(td, "node_only_bin")
+    os.makedirs(node_only_bin)
+    real_node = shutil.which("node")
+    if real_node:
+        os.symlink(real_node, os.path.join(node_only_bin, "node"))
+    e4 = base_env.copy()
+    e4["PATH"] = node_only_bin
+    e4["HOME"] = os.path.join(td, "empty_home")
+    e4["PION_CACHE_DIR"] = os.path.join(td, "cas_missing_opt")
+    rc, d, _ = run_cli(["web", "build", "--pkg", tiny_pkg, "--out", os.path.join(td, "out_missing_opt"), "--no-minify-js", "--json"], e4)
+    assert rc == 0 and d["ok"] is True and d["wasm_opt_ran"] is False and d.get("wasm_opt_skipped") == "wasm-opt not found", f"missing wasm-opt wrong: {d}"
+
+    # 5. --debug --opt runs post-pass wasm-opt ONCE with --skip-pass=memory-packing + --one-caller-inline-max-function-size=100
+    # and preserves non-0600 file permissions (matching unoptimized wasm output, not mkstemp 0600)
+    open(wopt_log, "w").close()
+    e5 = base_env.copy()
+    e5["PION_WASM_OPT"] = wopt_spy
+    e5["PION_CACHE_DIR"] = os.path.join(td, "cas_dbg_opt")
+    dbg_plain_out = os.path.join(td, "out_dbg_plain")
+    rc0, d0, _ = run_cli(["web", "build", "--pkg", tiny_pkg, "--out", dbg_plain_out, "--debug", "--json"], e5)
+    assert rc0 == 0 and d0["ok"] is True and d0["wasm_opt_ran"] is False, f"debug plain failed: {d0}"
+    dbg_opt_out = os.path.join(td, "out_dbg_opt")
+    rc, d, _ = run_cli(["web", "build", "--pkg", tiny_pkg, "--out", dbg_opt_out, "--debug", "--opt", "--json"], e5)
+    assert rc == 0 and d["ok"] is True and d["wasm_opt_ran"] is True and d["wasm_opt_by"] == "invar", f"debug --opt wrong: {d}"
+    calls5 = open(wopt_log, encoding="utf-8").read().splitlines()
+    assert len(calls5) == 1 and "--skip-pass=memory-packing" in calls5[0] and "--one-caller-inline-max-function-size=100" in calls5[0], f"debug --opt args wrong: {calls5}"
+    if os.name == "posix":
+        cur_umask = os.umask(0)
+        os.umask(cur_umask)
+        plain_mode = stat.S_IMODE(os.stat(os.path.join(dbg_plain_out, "tiny_wasm.wasm")).st_mode)
+        opt_mode = stat.S_IMODE(os.stat(os.path.join(dbg_opt_out, "tiny_wasm.wasm")).st_mode)
+        assert opt_mode == plain_mode, f"debug --opt wasm mode regressed: got {oct(opt_mode)}, want {oct(plain_mode)}"
+        if (0o666 & ~cur_umask) & 0o044:
+            assert (opt_mode & 0o044) != 0, f"debug --opt wasm mode unexpectedly private: {oct(opt_mode)}"
+
+    # 6. Binaryen mid-era (<v112) & legacy (<v98) per-flag fallback on --debug --opt
+    e6m = base_env.copy()
+    e6m["PION_WASM_OPT"] = wopt_mid
+    e6m["PION_CACHE_DIR"] = os.path.join(td, "cas_dbg_mid")
+    rc, d, _ = run_cli(["web", "build", "--pkg", tiny_pkg, "--out", os.path.join(td, "out_dbg_mid"), "--debug", "--opt", "--json"], e6m)
+    assert rc == 0 and d["ok"] is True and d["wasm_opt_ran"] is True and d["wasm_opt_by"] == "invar", f"mid fallback failed: {d}"
+    mid_calls = open(wopt_mid_log, encoding="utf-8").read().splitlines()
+    assert len(mid_calls) == 2 and "--one-caller-inline-max-function-size=100" in mid_calls[1] and "--skip-pass" not in mid_calls[1], f"unexpected mid fallback calls: {mid_calls}"
+
+    e6o = base_env.copy()
+    e6o["PION_WASM_OPT"] = wopt_old
+    e6o["PION_CACHE_DIR"] = os.path.join(td, "cas_dbg_old")
+    rc, d, _ = run_cli(["web", "build", "--pkg", tiny_pkg, "--out", os.path.join(td, "out_dbg_old"), "--debug", "--opt", "--json"], e6o)
+    assert rc == 0 and d["ok"] is True and d["wasm_opt_ran"] is True and d["wasm_opt_by"] == "invar", f"old fallback failed: {d}"
+    old_calls = open(wopt_old_log, encoding="utf-8").read().splitlines()
+    assert len(old_calls) == 2 and "one-caller-inline-max-function-size" not in old_calls[1] and "--skip-pass" not in old_calls[1], f"unexpected old fallback calls: {old_calls}"
+
+    # 7. Fail-closed invalid PION_WASM_OPT on --debug --opt leaves existing out_dir untouched
+    e7 = base_env.copy()
+    e7["PION_WASM_OPT"] = os.path.join(td, "no_such_wasm_opt")
+    rc, d, _ = run_cli(["web", "build", "--pkg", tiny_pkg, "--out", os.path.join(td, "out_dbg_opt"), "--debug", "--opt", "--json"], e7)
+    assert rc != 0 and d["ok"] is False and "PION_WASM_OPT" in d.get("error", ""), f"invalid PION_WASM_OPT should fail closed: {d}"
+
+    # 8. Optional esbuild JS minification (success, exact filenames, --no-minify-js, INVAR_WEB_JS_MINIFY=0, missing, fail-closed, atomic failure, web check --minify-js)
+    esb_log = os.path.join(td, "esb.log")
+    esb_spy = os.path.join(td, "esbuild-spy")
+    write_exec(esb_spy, f"""#!{sys.executable}
+import sys
+args = sys.argv[1:]
+with open({esb_log!r}, 'a', encoding='utf-8') as f:
+    f.write(' '.join(args) + '\\n')
+assert '--minify' in args and '--target=es2022' in args, f'bad esbuild args: {{args}}'
+src = args[0]
+out = [a.split('=', 1)[1] for a in args if a.startswith('--outfile=')][0]
+txt = open(src, 'r', encoding='utf-8').read()
+lines = [ln.strip() for ln in txt.splitlines() if ln.strip() and not ln.strip().startswith('//')]
+open(out, 'w', encoding='utf-8').write('/*min*/\\n' + '\\n'.join(lines) + '\\n')
+""")
+
+    esb_fail_mid = os.path.join(td, "esbuild-fail-mid")
+    write_exec(esb_fail_mid, f"""#!{sys.executable}
+import sys
+args = sys.argv[1:]
+src = args[0]
+out = [a.split('=', 1)[1] for a in args if a.startswith('--outfile=')][0]
+if src.endswith('pion_host_bridge.mjs'):
+    sys.stderr.write('simulated esbuild failure on second file\\n')
+    sys.exit(1)
+open(out, 'w', encoding='utf-8').write('/*partial*/\\n')
+""")
+
+    js_out = os.path.join(td, "js_min_out")
+    e_esb = base_env.copy()
+    e_esb["INVAR_ESBUILD"] = esb_spy
+    rc, d, _ = run_cli(["web", "build", "--pkg", tiny_pkg, "--out", js_out, "--prebuilt-wasm", my_web_wasm, "--json"], e_esb)
+    assert rc == 0 and d["ok"] is True and d["js_minify_ran"] is True and "js_minify_skipped" not in d, f"esbuild minify failed: {d}"
+    assert d["js_bytes"] < orig_js_total, f"expected smaller js_bytes ({d['js_bytes']} vs {orig_js_total})"
+    for f in orig_js_files:
+        p = os.path.join(js_out, f)
+        assert os.path.isfile(p) and open(p, "rb").read().startswith(b"/*min*/\n"), f"expected minified {f}"
+        if os.name == "posix":
+            src_mode = stat.S_IMODE(os.stat(os.path.join(invar_root, "web", f)).st_mode)
+            dst_mode = stat.S_IMODE(os.stat(p).st_mode)
+            assert dst_mode == src_mode, f"minified {f} mode regressed: got {oct(dst_mode)}, want {oct(src_mode)}"
+            if src_mode & 0o044:
+                assert (dst_mode & 0o044) != 0, f"minified {f} mode unexpectedly private: {oct(dst_mode)}"
+    assert len(open(esb_log, encoding="utf-8").read().splitlines()) == 3
+
+    # Atomic staging: mid-failure must NOT clobber existing js_out/host.js or leave .invar_jsmin_* temp files
+    host_before = hashlib.sha256(open(os.path.join(js_out, "host.js"), "rb").read()).hexdigest()
+    e_fail = base_env.copy()
+    e_fail["INVAR_ESBUILD"] = esb_fail_mid
+    rc, d, _ = run_cli(["web", "build", "--pkg", tiny_pkg, "--out", js_out, "--prebuilt-wasm", my_web_wasm, "--json"], e_fail)
+    assert rc != 0 and d["ok"] is False and d.get("js_minify_ran") is False, f"mid-failure should fail: {d}"
+    host_after = hashlib.sha256(open(os.path.join(js_out, "host.js"), "rb").read()).hexdigest()
+    assert host_before == host_after, "mid-failure clobbered existing host.js"
+    assert not any(n.startswith(".invar_jsmin_") for n in os.listdir(js_out)), "leftover .invar_jsmin_ temp file"
+
+    # --no-minify-js & INVAR_WEB_JS_MINIFY=0 skip esbuild
+    open(esb_log, "w").close()
+    rc, d, _ = run_cli(["web", "build", "--pkg", tiny_pkg, "--out", js_out, "--prebuilt-wasm", my_web_wasm, "--no-minify-js", "--json"], e_esb)
+    assert rc == 0 and d["ok"] is True and d["js_minify_ran"] is False and d.get("js_minify_skipped") == "--no-minify-js", f"--no-minify-js wrong: {d}"
+    assert d["js_bytes"] == orig_js_total and open(esb_log, encoding="utf-8").read().splitlines() == []
+
+    e_nojs = e_esb.copy()
+    e_nojs["INVAR_WEB_JS_MINIFY"] = "0"
+    rc, d, _ = run_cli(["web", "build", "--pkg", tiny_pkg, "--out", js_out, "--prebuilt-wasm", my_web_wasm, "--json"], e_nojs)
+    assert rc == 0 and d["ok"] is True and d["js_minify_ran"] is False and d.get("js_minify_skipped") == "INVAR_WEB_JS_MINIFY=0", f"INVAR_WEB_JS_MINIFY=0 wrong: {d}"
+    assert open(esb_log, encoding="utf-8").read().splitlines() == []
+
+    # Missing esbuild degrades gracefully for default release build, but explicit --minify-js fails closed
+    e_miss_esb = base_env.copy()
+    e_miss_esb["PATH"] = node_only_bin
+    rc, d, _ = run_cli(["web", "build", "--pkg", tiny_pkg, "--out", js_out, "--prebuilt-wasm", my_web_wasm, "--json"], e_miss_esb)
+    assert rc == 0 and d["ok"] is True and d["js_minify_ran"] is False and d.get("js_minify_skipped") == "esbuild not found", f"missing esbuild wrong: {d}"
+    host_before_req = hashlib.sha256(open(os.path.join(js_out, "host.js"), "rb").read()).hexdigest()
+    rc, d, _ = run_cli(["web", "build", "--pkg", tiny_pkg, "--out", js_out, "--prebuilt-wasm", my_web_wasm, "--minify-js", "--json"], e_miss_esb)
+    assert rc != 0 and d["ok"] is False and "esbuild" in d.get("error", ""), f"explicit --minify-js with missing esbuild must fail closed: {d}"
+    assert hashlib.sha256(open(os.path.join(js_out, "host.js"), "rb").read()).hexdigest() == host_before_req
+    rc, d, _ = run_cli(["web", "check", "--pkg", tiny_pkg, "--prebuilt-wasm", my_web_wasm, "--minify-js", "--json"], e_miss_esb)
+    assert rc != 0 and d["ok"] is False and "esbuild" in d.get("error", ""), f"web check --minify-js with missing esbuild must fail closed: {d}"
+    rc, d, _ = run_cli(["web", "build", "--pkg", tiny_pkg, "--out", js_out, "--prebuilt-wasm", my_web_wasm, "--minify-js", "--json"], e_nojs)
+    assert rc != 0 and d["ok"] is False and "INVAR_WEB_JS_MINIFY=0" in d.get("error", ""), f"--minify-js + INVAR_WEB_JS_MINIFY=0 must fail closed: {d}"
+
+    # Invalid INVAR_ESBUILD fails closed without touching out_dir
+    host_before2 = hashlib.sha256(open(os.path.join(js_out, "host.js"), "rb").read()).hexdigest()
+    e_bad_esb = base_env.copy()
+    e_bad_esb["INVAR_ESBUILD"] = os.path.join(td, "no_such_esbuild")
+    rc, d, _ = run_cli(["web", "build", "--pkg", tiny_pkg, "--out", js_out, "--prebuilt-wasm", my_web_wasm, "--json"], e_bad_esb)
+    assert rc != 0 and d["ok"] is False and "INVAR_ESBUILD" in d.get("error", ""), f"invalid INVAR_ESBUILD should fail closed: {d}"
+    assert hashlib.sha256(open(os.path.join(js_out, "host.js"), "rb").read()).hexdigest() == host_before2
+
+    # --debug skips JS minification by default, --debug --minify-js enables it
+    open(esb_log, "w").close()
+    rc, d, _ = run_cli(["web", "build", "--pkg", tiny_pkg, "--out", js_out, "--prebuilt-wasm", my_web_wasm, "--debug", "--json"], e_esb)
+    assert rc == 0 and d["ok"] is True and d["js_minify_ran"] is False and open(esb_log, encoding="utf-8").read().splitlines() == []
+    rc, d, _ = run_cli(["web", "build", "--pkg", tiny_pkg, "--out", js_out, "--prebuilt-wasm", my_web_wasm, "--debug", "--minify-js", "--json"], e_esb)
+    assert rc == 0 and d["ok"] is True and d["js_minify_ran"] is True and len(open(esb_log, encoding="utf-8").read().splitlines()) == 3
+
+    # invar web check --minify-js validates minified JS with node --check
+    rc, d, _ = run_cli(["web", "check", "--pkg", tiny_pkg, "--prebuilt-wasm", my_web_wasm, "--minify-js", "--json"], e_esb)
+    assert rc == 0 and d["ok"] is True and d["js_minify_ran"] is True and d["js_errors"] == [], f"web check --minify-js failed: {d}"
+
+    # invar doctor reports web.esbuild & web.wasm_opt and flags invalid overrides
+    e_doc = base_env.copy()
+    e_doc["PION_WASM_OPT"] = wopt_spy
+    e_doc["INVAR_ESBUILD"] = esb_spy
+    rc, d, _ = run_cli(["doctor", "--json"], e_doc)
+    assert rc == 0 and d["ok"] is True and d["web"]["wasm_opt"] == wopt_spy and d["web"]["esbuild"] == esb_spy, f"doctor valid overrides failed: {d}"
+    rc, d, _ = run_cli(["doctor", "--json"], e_bad_esb)
+    assert rc != 0 and d["ok"] is False and any("INVAR_ESBUILD" in x for x in d["issues"]), f"doctor invalid INVAR_ESBUILD failed: {d}"
+
+    # Verify INVAR_ROOT/web/* sources were never modified
+    for f, b in orig_js_bytes.items():
+        assert open(os.path.join(invar_root, "web", f), "rb").read() == b, f"web/{f} source was modified!"
+
+print("OK: web build --opt (single wasm-opt, fallback, status) & optional esbuild JS minification")
+PY
 )
 ) > "$TMP/log_step7_8b.txt" 2>&1 &
 PID_STEP7_8B=$!

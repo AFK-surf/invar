@@ -728,11 +728,16 @@ def cmd_doctor(args):
 
     # Web
     node = shutil.which("node")
-    wasm_opt = shutil.which("wasm-opt")
+    wasm_opt, _wopt_reason, wopt_err = _resolve_wasm_opt(os.environ)
+    esbuild_bin, _esb_reason, esb_err = _resolve_esbuild(os.environ)
     brotli_bin = shutil.which("brotli")
     web_files = {f: os.path.isfile(os.path.join(INVAR_ROOT, "web", f)) for f in WEB_RUNTIME_FILES}
     if not node:
         issues.append("node not found on PATH (needed for web syntax checks)")
+    if wopt_err:
+        issues.append(wopt_err)
+    if esb_err:
+        issues.append(esb_err)
     for wf, exists in web_files.items():
         if not exists:
             issues.append(f"missing web/{wf}")
@@ -740,11 +745,12 @@ def cmd_doctor(args):
         "available": bool(node) and all(web_files.values()),
         "node": node,
         "wasm_opt": wasm_opt,
+        "esbuild": esbuild_bin,
         "brotli": brotli_bin,
         "files": web_files,
     }
 
-    ok = pionc["found"] and bool(pionc["qbe"]) and bool(pionc["libpionrt"]) and web_info["available"]
+    ok = pionc["found"] and bool(pionc["qbe"]) and bool(pionc["libpionrt"]) and web_info["available"] and not wopt_err and not esb_err
     res = {
         "ok": ok,
         "invar_root": INVAR_ROOT,
@@ -763,7 +769,10 @@ def cmd_doctor(args):
         print(f"  pionc: {pionc['path'] or 'NOT FOUND'}")
         print(f"  qbe  : {pionc['qbe'] or 'NOT FOUND'}")
         print(f"  rt   : {pionc['libpionrt'] or 'NOT FOUND'}")
-        print(f"  web  : node={node or 'missing'}, wasm-opt={wasm_opt or 'optional'}, brotli={brotli_bin or 'optional'}")
+        print(
+            f"  web  : node={node or 'missing'}, wasm-opt={wasm_opt or 'optional'}, "
+            f"esbuild={esbuild_bin or 'optional'}, brotli={brotli_bin or 'optional'}"
+        )
         for iss in issues:
             print(f"  [!] {iss}")
     return 0 if ok else 1
@@ -3854,13 +3863,245 @@ def _web_managed_non_wasm_paths(pkg_dir, out_dir, pkg_name):
     return [os.path.join(out_dir, rel) for rel in _web_managed_non_wasm_relpaths(pkg_dir, pkg_name)]
 
 
-def _web_build_impl(pkg_dir, out_dir, title, release, do_opt, track_dist=True, prebuilt_wasm=""):
+def _is_exec_file(path, is_win=None):
+    if not path or not os.path.isfile(path):
+        return False
+    if is_win is None:
+        is_win = platform.system().lower() == "windows"
+    if is_win:
+        return True
+    return os.access(path, os.X_OK)
+
+
+def _path_exec_candidates(bin_name, env, is_win, win_exts=(".exe",)):
+    path_env = env.get("PATH", "") or ""
+    if not path_env:
+        return []
+    sep = ";" if is_win else ":"
+    names = []
+    if is_win:
+        lower = bin_name.lower()
+        if any(lower.endswith(ext) for ext in win_exts):
+            names.append(bin_name)
+        else:
+            for ext in win_exts:
+                names.append(bin_name + ext)
+    else:
+        names.append(bin_name)
+    out = []
+    for d in path_env.split(sep):
+        if d:
+            for n in names:
+                out.append(os.path.join(d, n))
+    return out
+
+
+def _resolve_wasm_opt(env=None):
+    """Resolve wasm-opt with exact parity to pionc's drv_resolve_wasm_opt.
+
+    Returns `(bin_path, skipped_reason, error_msg)`.
+    """
+    if env is None:
+        env = os.environ
+    if env.get("PION_NO_WASM_OPT") == "1":
+        return None, "PION_NO_WASM_OPT=1", None
+    is_win = platform.system().lower() == "windows" or env.get("OS") == "Windows_NT"
+    ov = (env.get("PION_WASM_OPT") or "").strip()
+    if ov:
+        cands = []
+        if "/" in ov or (is_win and "\\" in ov):
+            if is_win and not ov.lower().endswith(".exe"):
+                cands.append(ov + ".exe")
+            cands.append(ov)
+        else:
+            cands.extend(_path_exec_candidates(ov, env, is_win, win_exts=(".exe",)))
+        for cand in cands:
+            if _is_exec_file(cand, is_win=is_win):
+                return cand, None, None
+        return None, None, f"PION_WASM_OPT={ov}: not found or not executable"
+
+    auto_cands = []
+    auto_cands.extend(_path_exec_candidates("wasm-opt", env, is_win, win_exts=(".exe",)))
+    auto_cands.extend(_path_exec_candidates("moon-wasm-opt", env, is_win, win_exts=(".exe",)))
+    home = env.get("HOME") or (env.get("USERPROFILE") if is_win else "") or ""
+    if home:
+        auto_cands.append(os.path.join(home, ".moon", "bin", "moon-wasm-opt.exe" if is_win else "moon-wasm-opt"))
+    for cand in auto_cands:
+        if _is_exec_file(cand, is_win=is_win):
+            return cand, None, None
+    return None, "wasm-opt not found", None
+
+
+def _build_wasm_opt_args(wasm_opt_bin, use_ocimfs, skip_mem_packing, src_wasm, dst_wasm):
+    args = [wasm_opt_bin, "-Oz"]
+    if use_ocimfs:
+        args.append("--one-caller-inline-max-function-size=100")
+    if skip_mem_packing:
+        args.append("--skip-pass=memory-packing")
+    args.extend([
+        "--enable-bulk-memory",
+        "--enable-sign-ext",
+        "--enable-mutable-globals",
+        "--enable-nontrapping-float-to-int",
+        src_wasm,
+        "-o",
+        dst_wasm,
+    ])
+    return args
+
+
+def _run_wasm_opt(wasm_opt_bin, wasm_file):
+    """Run wasm-opt -Oz with pionc's exact flags, per-flag fallback, and atomic replace."""
+    out_dir = os.path.dirname(os.path.abspath(wasm_file)) or "."
+    fd, tmp_out = tempfile.mkstemp(prefix=".invar_wopt_", suffix=".wasm", dir=out_dir)
+    os.close(fd)
+    try:
+        args = _build_wasm_opt_args(wasm_opt_bin, True, True, wasm_file, tmp_out)
+        rc, out, err, _ = run_cmd(args)
+        if rc != 0:
+            combined = out + err
+            use_ocimfs = "one-caller-inline-max-function-size" not in combined
+            skip_mp = ("skip-pass" not in combined) and ("memory-packing" not in combined)
+            if use_ocimfs or skip_mp:
+                h_rc, h_out, h_err, _ = run_cmd([wasm_opt_bin, "--help"])
+                if h_rc == 0:
+                    help_txt = h_out + h_err
+                    if use_ocimfs and "one-caller-inline-max-function-size" not in help_txt:
+                        use_ocimfs = False
+                    if skip_mp and "skip-pass" not in help_txt:
+                        skip_mp = False
+            if not use_ocimfs or not skip_mp:
+                fb_args = _build_wasm_opt_args(wasm_opt_bin, use_ocimfs, skip_mp, wasm_file, tmp_out)
+                rc, out, err, _ = run_cmd(fb_args)
+        if rc != 0:
+            return False, f"wasm-opt failed: {(out + err).strip()}"
+        shutil.copymode(wasm_file, tmp_out)
+        os.replace(tmp_out, wasm_file)
+        tmp_out = None
+        return True, ""
+    finally:
+        if tmp_out and os.path.exists(tmp_out):
+            try:
+                os.unlink(tmp_out)
+            except OSError:
+                pass
+
+
+def _resolve_esbuild(env=None):
+    """Resolve optional esbuild binary for JS glue minification.
+
+    Order: `INVAR_WEB_JS_MINIFY=0` disables -> `INVAR_ESBUILD` (fail-closed if set
+    and missing/non-executable) -> `PATH` (`esbuild`).
+    Returns `(bin_path, skipped_reason, error_msg)`.
+    """
+    if env is None:
+        env = os.environ
+    if env.get("INVAR_WEB_JS_MINIFY") == "0":
+        return None, "INVAR_WEB_JS_MINIFY=0", None
+    is_win = platform.system().lower() == "windows" or env.get("OS") == "Windows_NT"
+    win_exts = (".exe", ".cmd", ".bat")
+    ov = (env.get("INVAR_ESBUILD") or "").strip()
+    if ov:
+        cands = []
+        if "/" in ov or (is_win and "\\" in ov):
+            if is_win and not any(ov.lower().endswith(ext) for ext in win_exts):
+                for ext in win_exts:
+                    cands.append(ov + ext)
+            cands.append(ov)
+        else:
+            cands.extend(_path_exec_candidates(ov, env, is_win, win_exts=win_exts))
+        for cand in cands:
+            if _is_exec_file(cand, is_win=is_win):
+                return cand, None, None
+        return None, None, f"INVAR_ESBUILD={ov}: not found or not executable"
+
+    for cand in _path_exec_candidates("esbuild", env, is_win, win_exts=win_exts):
+        if _is_exec_file(cand, is_win=is_win):
+            return cand, None, None
+    return None, "esbuild not found", None
+
+
+def _stage_minified_js_files(esbuild_bin, src_dst_pairs, out_dir):
+    """Minify all (src_path, dst_path) pairs into temp files before committing atomically."""
+    staged = []
+    try:
+        for src_path, dst_path in src_dst_pairs:
+            ext = os.path.splitext(dst_path)[1] or ".js"
+            fd, tmp_out = tempfile.mkstemp(prefix=".invar_jsmin_", suffix=ext, dir=out_dir)
+            os.close(fd)
+            staged.append((tmp_out, dst_path))
+            rc, out, err, _ = run_cmd([
+                esbuild_bin,
+                src_path,
+                "--minify",
+                "--target=es2022",
+                f"--outfile={tmp_out}",
+            ])
+            if rc != 0:
+                return False, f"esbuild failed on {os.path.basename(src_path)}: {(out + err).strip()}"
+            shutil.copymode(src_path, tmp_out)
+        for tmp_out, dst_path in staged:
+            os.replace(tmp_out, dst_path)
+        staged = []
+        return True, ""
+    finally:
+        for tmp_out, _ in staged:
+            if os.path.exists(tmp_out):
+                try:
+                    os.unlink(tmp_out)
+                except OSError:
+                    pass
+
+
+def _web_build_impl(
+    pkg_dir,
+    out_dir,
+    title,
+    release,
+    do_opt,
+    track_dist=True,
+    prebuilt_wasm="",
+    minify_js=False,
+    require_minify_js=False,
+    js_minify_skip_reason=None,
+):
     pkg_name = _pkg_name_from_toml(pkg_dir)
     wasm_name = f"{pkg_name}.wasm"
     wasm_file = os.path.join(out_dir, wasm_name)
 
     wasm_opt_ran = False
+    wasm_opt_by = None
     wasm_opt_skipped = None
+    js_minify_ran = False
+    js_minify_skipped = js_minify_skip_reason
+    esbuild_bin = None
+
+    # Validate optional JS minifier override (and explicit --minify-js) before touching out_dir.
+    if minify_js or require_minify_js:
+        esbuild_bin, esb_reason, esb_err = _resolve_esbuild(os.environ)
+        if esb_err:
+            return {
+                "ok": False,
+                "error": esb_err,
+                "wasm_opt_ran": False,
+                "wasm_opt_by": None,
+                "js_minify_ran": False,
+            }
+        if not esbuild_bin:
+            if require_minify_js:
+                if esb_reason == "INVAR_WEB_JS_MINIFY=0":
+                    err_msg = "--minify-js conflicts with INVAR_WEB_JS_MINIFY=0"
+                else:
+                    err_msg = "--minify-js requested but esbuild not found (install esbuild or set INVAR_ESBUILD)"
+                return {
+                    "ok": False,
+                    "error": err_msg,
+                    "wasm_opt_ran": False,
+                    "wasm_opt_by": None,
+                    "js_minify_ran": False,
+                }
+            js_minify_skipped = esb_reason
+
     if prebuilt_wasm:
         prebuilt_abs = os.path.abspath(prebuilt_wasm)
         if not os.path.isfile(prebuilt_abs):
@@ -3890,11 +4131,20 @@ def _web_build_impl(pkg_dir, out_dir, title, release, do_opt, track_dist=True, p
             shutil.copy2(prebuilt_abs, wasm_file)
         build_ms = 0
     else:
-        os.makedirs(out_dir, exist_ok=True)
         pionc = resolve_pionc()
         if not pionc["found"]:
             return {"ok": False, "error": "pionc not found (set PIONC or add to PATH)"}
         env = build_pion_env(pionc)
+        wopt_bin, wopt_reason, wopt_err = _resolve_wasm_opt(env)
+        if (release or do_opt) and wopt_err:
+            return {
+                "ok": False,
+                "error": wopt_err,
+                "wasm_opt_ran": False,
+                "wasm_opt_by": None,
+                "js_minify_ran": False,
+            }
+        os.makedirs(out_dir, exist_ok=True)
         cmd = [pionc["path"], "build"]
         if release:
             cmd.append("--release")
@@ -3903,37 +4153,65 @@ def _web_build_impl(pkg_dir, out_dir, title, release, do_opt, track_dist=True, p
         if rc != 0:
             return {"ok": False, "error": (out + err).strip(), "elapsed_ms": build_ms}
 
-        if do_opt:
-            wasm_opt = shutil.which("wasm-opt")
-            if wasm_opt:
-                rc2, out2, err2, _ = run_cmd([
-                    wasm_opt, "-Oz",
-                    # pionc wasm32 output uses bulk-memory and trunc_sat ops.
-                    "--enable-bulk-memory", "--enable-bulk-memory-opt", "--enable-nontrapping-float-to-int",
-                    wasm_file, "-o", wasm_file,
-                ])
-                if rc2 != 0 and "bulk-memory-opt" in (out2 + err2):
-                    rc2, out2, err2, _ = run_cmd([
-                        wasm_opt, "-Oz",
-                        "--enable-bulk-memory", "--enable-nontrapping-float-to-int",
-                        wasm_file, "-o", wasm_file,
-                    ])
-                if rc2 != 0:
-                    return {"ok": False, "error": f"wasm-opt failed: {(out2 + err2).strip()}", "wasm_opt_ran": False}
+        if release:
+            # pionc --release --target wasm32 already runs wasm-opt -Oz with
+            # --one-caller-inline-max-function-size=100 and --skip-pass=memory-packing
+            # whenever wasm-opt is resolved; never re-run a second destructive pass.
+            if wopt_bin:
                 wasm_opt_ran = True
+                wasm_opt_by = "pionc"
             else:
-                wasm_opt_skipped = "wasm-opt not found"
+                wasm_opt_skipped = wopt_reason
+        elif do_opt:
+            if wopt_bin:
+                ok_opt, err_opt = _run_wasm_opt(wopt_bin, wasm_file)
+                if not ok_opt:
+                    return {
+                        "ok": False,
+                        "error": err_opt,
+                        "wasm_opt_ran": False,
+                        "wasm_opt_by": None,
+                        "js_minify_ran": False,
+                    }
+                wasm_opt_ran = True
+                wasm_opt_by = "invar"
+            else:
+                wasm_opt_skipped = wopt_reason
 
     managed = {wasm_name, "index.html"}
     required_files = list(WEB_DIST_RUNTIME_FILES) + list(WEB_STATIC_ASSETS)
     if pkg_name == "lg_web":
         required_files.extend(["_headers", "_redirects"])
+    js_runtime_set = set(WEB_DIST_RUNTIME_FILES)
+    js_min_pairs = []
     for wf in required_files:
         src = os.path.join(INVAR_ROOT, "web", wf)
         if not os.path.isfile(src):
-            return {"ok": False, "error": f"Missing required web asset: web/{wf}", "wasm_opt_ran": wasm_opt_ran}
-        shutil.copy2(src, os.path.join(out_dir, wf))
+            return {
+                "ok": False,
+                "error": f"Missing required web asset: web/{wf}",
+                "wasm_opt_ran": wasm_opt_ran,
+                "wasm_opt_by": wasm_opt_by,
+                "js_minify_ran": js_minify_ran,
+            }
+        dst = os.path.join(out_dir, wf)
+        if esbuild_bin and wf in js_runtime_set:
+            js_min_pairs.append((src, dst))
+        else:
+            shutil.copy2(src, dst)
         managed.add(wf)
+    if js_min_pairs:
+        ok_min, err_min = _stage_minified_js_files(esbuild_bin, js_min_pairs, out_dir)
+        if not ok_min:
+            return {
+                "ok": False,
+                "error": err_min,
+                "wasm_opt_ran": wasm_opt_ran,
+                "wasm_opt_by": wasm_opt_by,
+                "js_minify_ran": False,
+            }
+        js_minify_ran = True
+    js_bytes = sum(os.path.getsize(os.path.join(out_dir, wf)) for wf in WEB_DIST_RUNTIME_FILES)
     if pkg_name != "lg_web":
         for cf in ("_headers", "_redirects"):
             custom_src = os.path.join(pkg_dir, cf)
@@ -3962,7 +4240,13 @@ def _web_build_impl(pkg_dir, out_dir, title, release, do_opt, track_dist=True, p
     # Write clean index.html tailored to wasm_name & title
     tpl_path = os.path.join(INVAR_ROOT, "web", "index.html")
     if not os.path.isfile(tpl_path):
-        return {"ok": False, "error": "Missing required web asset: web/index.html", "wasm_opt_ran": wasm_opt_ran}
+        return {
+            "ok": False,
+            "error": "Missing required web asset: web/index.html",
+            "wasm_opt_ran": wasm_opt_ran,
+            "wasm_opt_by": wasm_opt_by,
+            "js_minify_ran": js_minify_ran,
+        }
     tpl_html = open(tpl_path, "r", encoding="utf-8").read()
     tpl_html = re.sub(r"<title>.*?</title>", f"<title>{title}</title>", tpl_html, count=1, flags=re.S)
     tpl_html = tpl_html.replace("./lg_web.wasm", f"./{wasm_name}").replace('"lg_web.wasm"', f'"{wasm_name}"')
@@ -4014,9 +4298,12 @@ def _web_build_impl(pkg_dir, out_dir, title, release, do_opt, track_dist=True, p
         "raw_bytes": raw_bytes,
         "gzip_bytes": gzip_bytes,
         "brotli_bytes": brotli_bytes,
+        "js_bytes": js_bytes,
         "imports_total": imp_res["total"],
         "imports_missing": imp_res["missing"],
         "wasm_opt_ran": wasm_opt_ran,
+        "wasm_opt_by": wasm_opt_by,
+        "js_minify_ran": js_minify_ran,
         "stale_removed": stale_removed,
         "elapsed_ms": build_ms,
     }
@@ -4024,6 +4311,8 @@ def _web_build_impl(pkg_dir, out_dir, title, release, do_opt, track_dist=True, p
         result["brotli_skipped"] = brotli_skipped
     if wasm_opt_skipped:
         result["wasm_opt_skipped"] = wasm_opt_skipped
+    if js_minify_skipped:
+        result["js_minify_skipped"] = js_minify_skipped
     return result
 
 
@@ -4033,6 +4322,9 @@ def cmd_web(args):
     title = args.title or f"Invar · {pkg_name} (Pion WASM)"
     prebuilt_wasm = getattr(args, "prebuilt_wasm", "") or ""
     out_wasm = getattr(args, "out_wasm", "") or ""
+    release = True if args.release or not args.debug else False
+    opt_minify_js = getattr(args, "minify_js", False)
+    opt_no_minify_js = getattr(args, "no_minify_js", False)
 
     if args.web_action == "build":
         out_dir = os.path.abspath(args.out) if args.out else os.path.join(INVAR_ROOT, "target", "web-dist")
@@ -4043,13 +4335,18 @@ def cmd_web(args):
                 res = {"ok": False, "error": exp_err}
                 emit_json(res) if args.json else print(f"invar web build FAILED: {exp_err}", file=sys.stderr)
                 return 1
+        minify_js = True if opt_minify_js else (False if opt_no_minify_js else release)
+        js_skip_reason = "--no-minify-js" if opt_no_minify_js else None
         res = _web_build_impl(
             pkg_dir,
             out_dir,
             title,
-            True if args.release or not args.debug else False,
+            release,
             args.opt,
             prebuilt_wasm=prebuilt_wasm,
+            minify_js=minify_js,
+            require_minify_js=bool(opt_minify_js),
+            js_minify_skip_reason=js_skip_reason,
         )
         if res.get("ok") and out_wasm and os.path.isfile(res["wasm_file"]):
             forbidden_post = _web_managed_non_wasm_paths(pkg_dir, out_dir, pkg_name)
@@ -4090,7 +4387,14 @@ def cmd_web(args):
                 args.opt,
                 track_dist=False,
                 prebuilt_wasm=prebuilt_wasm,
+                minify_js=bool(opt_minify_js),
+                require_minify_js=bool(opt_minify_js),
             )
+            if node and res.get("ok") and res.get("js_minify_ran"):
+                for wf in WEB_DIST_RUNTIME_FILES:
+                    rc, out, err, _ = run_cmd([node, "--check", os.path.join(tmp_dir, wf)])
+                    if rc != 0:
+                        js_errors.append(f"dist/{wf} (minified): {(out + err).strip()}")
             res["js_errors"] = js_errors
             if js_errors:
                 res["ok"] = False
@@ -4116,7 +4420,15 @@ def cmd_web(args):
         emit_json(err) if args.json else print(err["error"], file=sys.stderr)
         return 1
     out_dir = os.path.abspath(args.out) if args.out else os.path.join(INVAR_ROOT, "target", "web-dev")
-    res = _web_build_impl(pkg_dir, out_dir, title, True, args.opt)
+    res = _web_build_impl(
+        pkg_dir,
+        out_dir,
+        title,
+        release,
+        args.opt,
+        minify_js=bool(opt_minify_js),
+        require_minify_js=bool(opt_minify_js),
+    )
     if not res["ok"]:
         emit_json(res) if args.json else print(f"Build failed: {res.get('error')}", file=sys.stderr)
         return 1
@@ -5232,7 +5544,22 @@ def build_parser():
     sp.add_argument("--title", default="", help="HTML document title")
     sp.add_argument("--release", action="store_true", help="Build in release mode (default)")
     sp.add_argument("--debug", action="store_true", help="Build in debug mode")
-    sp.add_argument("--opt", action="store_true", help="Run wasm-opt -Oz if available")
+    sp.add_argument(
+        "--opt",
+        action="store_true",
+        help="Run wasm-opt -Oz when pionc did not already run it (e.g. --debug --opt); --release already runs wasm-opt via pionc",
+    )
+    js_min_grp = sp.add_mutually_exclusive_group()
+    js_min_grp.add_argument(
+        "--minify-js",
+        action="store_true",
+        help="Require esbuild JS minification of copied JS glue (fails if esbuild is unavailable; default release web build auto-minifies when esbuild is on PATH or INVAR_ESBUILD)",
+    )
+    js_min_grp.add_argument(
+        "--no-minify-js",
+        action="store_true",
+        help="Disable esbuild JS minification of copied JS glue",
+    )
     sp.add_argument("--json", action="store_true", help="Output structured JSON")
     sp.set_defaults(func=cmd_web)
 
