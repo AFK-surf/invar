@@ -46,6 +46,7 @@ if [ "$REUSE_ARCHIVE" = "1" ] \
   && [ -x "$OUT_DIR/groups_test" ] \
   && [ -x "$OUT_DIR/raw_premul_test" ] \
   && [ -x "$OUT_DIR/gles_render_test" ] \
+  && [ -x "$OUT_DIR/app_calls_post_utf8_test" ] \
   && [ -f "$CACHE_META" ] \
   && [ "$(cat "$CACHE_META" 2>/dev/null || true)" = "$CURRENT_META" ]; then
   REUSE_OK=1
@@ -152,6 +153,11 @@ REQUIRED_SYMS=(
   mb_host_layer_destroy
   mb_host_wake_now
   mb_host_wake_now_ptr
+  invar_host_app_calls_utf8
+  invar_host_app_said_utf8
+  invar_host_app_tell_utf8
+  invar_host_post_next_utf8
+  invar_host_post_json_utf8
   invar_hostapi_set_native_wake
   invar_hostapi_call_native_wake
   mbf_supported
@@ -225,11 +231,26 @@ PID_PREMUL=$!
 ) > "$TEST_LOG_DIR/gles_render_test.log" 2>&1 &
 PID_GLES=$!
 
+(
+  set -euo pipefail
+  echo "==> Pure-UTF-8 app_calls & post (app_calls_api.h / post.h) unit test"
+  printf '#include "app_calls_api.h"\n#include "post_api.h"\nint invar_hdr_ok(void) { return 0; }\n' \
+    | $CC -x c -std=c99 -Wall -Wextra -Werror -Ipackages/host/native -fsyntax-only -
+  if [ "$REUSE_OK" -ne 1 ]; then
+    $CC -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
+      -Ipackages/host/compat -Ipackages/host/native \
+      packages/host/tests/app_calls_post_utf8_test.c -o "$OUT_DIR/app_calls_post_utf8_test" -pthread
+  fi
+  "$OUT_DIR/app_calls_post_utf8_test"
+) > "$TEST_LOG_DIR/app_calls_post_utf8_test.log" 2>&1 &
+PID_APP_CALLS=$!
+
 C_TEST_FAIL=0
 wait "$PID_GROUPS" || C_TEST_FAIL=1
 wait "$PID_PREMUL" || C_TEST_FAIL=1
 wait "$PID_GLES" || C_TEST_FAIL=1
-cat "$TEST_LOG_DIR/groups_test.log" "$TEST_LOG_DIR/raw_premul_test.log" "$TEST_LOG_DIR/gles_render_test.log"
+wait "$PID_APP_CALLS" || C_TEST_FAIL=1
+cat "$TEST_LOG_DIR/groups_test.log" "$TEST_LOG_DIR/raw_premul_test.log" "$TEST_LOG_DIR/gles_render_test.log" "$TEST_LOG_DIR/app_calls_post_utf8_test.log"
 
 if [ "$C_TEST_FAIL" -eq 0 ] && [ "$REUSE_OK" -ne 1 ]; then
   printf '%s\n' "$CURRENT_META" > "$CACHE_META"

@@ -1646,3 +1646,56 @@ test "native_host wires all 8 synced hooks cleanly" {
   let _hidden = h.frame_hidden()
   (h.dv_ime_let_go)()
 }
+
+extern "C" fn test_mb_post(
+  channel : Ptr,
+  json : Ptr,
+  len : Int64,
+  bytes : Ptr,
+  blen : Int64,
+) -> Unit = "mb_post"
+
+extern "C" fn test_mb_post_drop(channel : Ptr) -> Unit = "mb_post_drop"
+
+fn host_utf8_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("host_utf8_test: " + msg)
+  }
+}
+
+test "native_host pure-UTF-8 app_calls and post bridge round-trip" {
+  let h = native_host()
+  // Default unregistered app_said/app_tell path (exercises pion_host_app_said/tell -> app_calls.h)
+  let said = (h.app_said)("unregistered_probe")
+  host_utf8_check(said == "", "default app_said must return empty string, got \{said}")
+  (h.app_tell)("unregistered_probe", "payload")
+
+  // Live mb_post -> post_take -> post_next/post_json/post_bytes UTF-8 round-trip
+  let ch = "host_test_ch\u{0000}"
+  let ch_drop = "host_test_drop\u{0000}"
+  let payload = "{\"text\":\"\u{4E2D}\u{6587}\u{1F680}\"}"
+  let bin = "ABC".to_bytes()
+  test_mb_post(str_data_ptr(ch), str_data_ptr(payload), payload.length().to_int64(), bytes_data_ptr(bin), bin.length().to_int64())
+  test_mb_post(str_data_ptr(ch_drop), str_data_ptr("{}"), 2L, ptr_null(), 0L)
+  test_mb_post_drop(str_data_ptr(ch_drop))
+
+  let taken = (h.post_take)()
+  host_utf8_check(taken >= 1, "post_take must see posted message, got \{taken}")
+  let mut found = false
+  let mut steps = 0
+  while steps < 16 {
+    steps = steps + 1
+    match (h.post_next)() {
+      None => break
+      Some((c, j, b)) => {
+        if c == "host_test_ch" {
+          host_utf8_check(j == payload, "post_json UTF-8 mismatch: got \{j}")
+          host_utf8_check(b.length() == 3 && b[0] == (65 as Byte) && b[1] == (66 as Byte) && b[2] == (67 as Byte), "post_bytes mismatch")
+          found = true
+        }
+        host_utf8_check(c != "host_test_drop", "dropped channel must not be delivered")
+      }
+    }
+  }
+  host_utf8_check(found, "posted UTF-8 message must be received via post_next")
+}

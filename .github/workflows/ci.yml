@@ -259,6 +259,7 @@ jobs:
             target/ios-host/apple_render_sleep_test
             target/ios-host/apple_views_test
             target/ios-host/apple_stream_ack_test
+            target/ios-host/app_calls_post_utf8_test
           key: ${{ steps.pion-env.outputs.native_host_key }}
 
       - name: Restore pion CAS cache
@@ -526,6 +527,7 @@ jobs:
             target/ios-host/apple_render_sleep_test
             target/ios-host/apple_views_test
             target/ios-host/apple_stream_ack_test
+            target/ios-host/app_calls_post_utf8_test
           key: ${{ steps.pion-env.outputs.native_host_key }}
 
       - name: Save pion cstub cache
@@ -888,6 +890,7 @@ jobs:
             target/linux-host/groups_test
             target/linux-host/raw_premul_test
             target/linux-host/gles_render_test
+            target/linux-host/app_calls_post_utf8_test
           key: ${{ steps.pion-env.outputs.native_host_key }}
 
       - name: Restore pion CAS cache
@@ -1220,6 +1223,7 @@ jobs:
             target/linux-host/groups_test
             target/linux-host/raw_premul_test
             target/linux-host/gles_render_test
+            target/linux-host/app_calls_post_utf8_test
           key: ${{ steps.pion-env.outputs.native_host_key }}
 
       - name: Save pion cstub cache

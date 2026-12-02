@@ -140,6 +140,11 @@ REQUIRED_SYMS=(
   _mb_host_wake_now_ptr
   _mb_stream_route_acks
   _mb_stream_route_acks_wait
+  _invar_host_app_calls_utf8
+  _invar_host_app_said_utf8
+  _invar_host_app_tell_utf8
+  _invar_host_post_next_utf8
+  _invar_host_post_json_utf8
   _invar_hostapi_set_native_wake
   _invar_hostapi_call_native_wake
   _pion_host_run
@@ -179,7 +184,8 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
     && [ -x "$OUT_DIR/ios_ime_test" ] \
     && [ -x "$OUT_DIR/apple_render_sleep_test" ] \
     && [ -x "$OUT_DIR/apple_views_test" ] \
-    && [ -x "$OUT_DIR/apple_stream_ack_test" ]; then
+    && [ -x "$OUT_DIR/apple_stream_ack_test" ] \
+    && [ -x "$OUT_DIR/app_calls_post_utf8_test" ]; then
     TESTS_REUSE=1
     echo "==> Running cached Apple native tests in parallel"
   else
@@ -263,6 +269,19 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
   ) > "$TEST_LOG_DIR/apple-stream-ack.log" 2>&1 &
   PID_STREAM_ACK=$!
 
+  (
+    set -euo pipefail
+    # Prove pure-UTF-8 public headers compile in strict C99 with zero moonbit.h on the include path.
+    printf '#include "app_calls_api.h"\n#include "post_api.h"\nint invar_hdr_ok(void) { return 0; }\n' \
+      | cc -x c -std=c99 -Wall -Wextra -Werror -Ipackages/host/native -fsyntax-only -
+    if [ "$TESTS_REUSE" -ne 1 ]; then
+      cc -Wall -Wextra -Werror -O2 -Ipackages/host/compat -Ipackages/host/native \
+        packages/host/tests/app_calls_post_utf8_test.c -o "$OUT_DIR/app_calls_post_utf8_test"
+    fi
+    "$OUT_DIR/app_calls_post_utf8_test"
+  ) > "$TEST_LOG_DIR/app-calls-post-utf8.log" 2>&1 &
+  PID_APP_CALLS=$!
+
   AN_FAIL=0
   wait "$PID_GRAB" || AN_FAIL=1
   wait "$PID_TEXT" || AN_FAIL=1
@@ -271,7 +290,8 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
   wait "$PID_SLEEP" || AN_FAIL=1
   wait "$PID_VIEWS" || AN_FAIL=1
   wait "$PID_STREAM_ACK" || AN_FAIL=1
-  cat "$TEST_LOG_DIR/grab-nav.log" "$TEST_LOG_DIR/text.log" "$TEST_LOG_DIR/raw-premul.log" "$TEST_LOG_DIR/ios-ime.log" "$TEST_LOG_DIR/apple-render-sleep.log" "$TEST_LOG_DIR/apple-views.log" "$TEST_LOG_DIR/apple-stream-ack.log"
+  wait "$PID_APP_CALLS" || AN_FAIL=1
+  cat "$TEST_LOG_DIR/grab-nav.log" "$TEST_LOG_DIR/text.log" "$TEST_LOG_DIR/raw-premul.log" "$TEST_LOG_DIR/ios-ime.log" "$TEST_LOG_DIR/apple-render-sleep.log" "$TEST_LOG_DIR/apple-views.log" "$TEST_LOG_DIR/apple-stream-ack.log" "$TEST_LOG_DIR/app-calls-post-utf8.log"
   if [ "$AN_FAIL" -ne 0 ]; then
     echo "ERROR: One or more Apple native unit tests failed!" >&2
     exit 1

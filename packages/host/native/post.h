@@ -18,6 +18,7 @@
 #include <string.h>
 #include "moonbit.h"
 #include "post_api.h"
+#include "utf8_sanitize.h"
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -152,6 +153,22 @@ static moonbit_string_t post_string(const char *p, size_t len) {
   memcpy(out, tmp, n * sizeof(uint16_t));
   free(tmp);
   return out;
+}
+
+char *invar_host_post_next_utf8(void) {
+  POST_LOCK();
+  mb_posted *m = post_taken;
+  if (m) post_taken = m->next;
+  POST_UNLOCK();
+  free(post_cur);
+  post_cur = m;
+  if (!m) return invar_utf8_sanitize_dup("", 0);
+  return invar_utf8_sanitize_dup(m->data, m->clen);
+}
+
+char *invar_host_post_json_utf8(void) {
+  if (!post_cur) return invar_utf8_sanitize_dup("", 0);
+  return invar_utf8_sanitize_dup(post_cur->data + post_cur->clen, post_cur->len);
 }
 
 moonbit_string_t mb_host_post_next(void) {
