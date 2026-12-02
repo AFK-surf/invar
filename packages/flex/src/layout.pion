@@ -165,58 +165,81 @@ pub struct Box {
 fn box_of(s : Style, cb_w : Double, cb_h : Double, into? : Option[Box]) -> Box {
   let into = match into { Some(__mbt_v) => __mbt_v, None => Option::None }
 
-  ignore(cb_h)
-  let pad_l = edge_of(s.padding_left_k, s.padding_left_v, cb_w)
-  let pad_r = edge_of(s.padding_right_k, s.padding_right_v, cb_w)
-  let pad_t = edge_of(s.padding_top_k, s.padding_top_v, cb_w)
-  let pad_b = edge_of(s.padding_bottom_k, s.padding_bottom_v, cb_w)
-  let bor_l = edge_of(s.border_left_k, s.border_left_v, cb_w)
-  let bor_r = edge_of(s.border_right_k, s.border_right_v, cb_w)
-  let bor_t = edge_of(s.border_top_k, s.border_top_v, cb_w)
-  let bor_b = edge_of(s.border_bottom_k, s.border_bottom_v, cb_w)
+  let pad_k = s.padding_left_k | s.padding_right_k | s.padding_top_k | s.padding_bottom_k
+  let (pad_l, pad_r, pad_t, pad_b) = if pad_k == 0 {
+    (0.0, 0.0, 0.0, 0.0)
+  } else {
+    (
+      if s.padding_left_k == LEN_AUTO { 0.0 } else { edge_of(s.padding_left_k, s.padding_left_v, cb_w) },
+      if s.padding_right_k == LEN_AUTO { 0.0 } else { edge_of(s.padding_right_k, s.padding_right_v, cb_w) },
+      if s.padding_top_k == LEN_AUTO { 0.0 } else { edge_of(s.padding_top_k, s.padding_top_v, cb_w) },
+      if s.padding_bottom_k == LEN_AUTO { 0.0 } else { edge_of(s.padding_bottom_k, s.padding_bottom_v, cb_w) },
+    )
+  }
+  let bor_k = s.border_left_k | s.border_right_k | s.border_top_k | s.border_bottom_k
+  let (bor_l, bor_r, bor_t, bor_b) = if bor_k == 0 {
+    (0.0, 0.0, 0.0, 0.0)
+  } else {
+    (
+      if s.border_left_k == LEN_AUTO { 0.0 } else { edge_of(s.border_left_k, s.border_left_v, cb_w) },
+      if s.border_right_k == LEN_AUTO { 0.0 } else { edge_of(s.border_right_k, s.border_right_v, cb_w) },
+      if s.border_top_k == LEN_AUTO { 0.0 } else { edge_of(s.border_top_k, s.border_top_v, cb_w) },
+      if s.border_bottom_k == LEN_AUTO { 0.0 } else { edge_of(s.border_bottom_k, s.border_bottom_v, cb_w) },
+    )
+  }
   let pbw = pad_l + pad_r + bor_l + bor_r
   let pbh = pad_t + pad_b + bor_t + bor_b
   // content-box sizes grow by the padding and border (NaN stays NaN)
   let content_box = s.box_sizing == BoxSizing::ContentBox
   let adj_w = if content_box { pbw } else { 0.0 }
   let adj_h = if content_box { pbh } else { 0.0 }
-  let mut min_w = resolve_of(s.min_width_k, s.min_width_v, cb_w) + adj_w
-  let mut min_h = resolve_of(s.min_height_k, s.min_height_v, cb_h) + adj_h
+  let raw_min_w = if s.min_width_k == LEN_AUTO { undef } else { resolve_of(s.min_width_k, s.min_width_v, cb_w) + adj_w }
+  let raw_min_h = if s.min_height_k == LEN_AUTO { undef } else { resolve_of(s.min_height_k, s.min_height_v, cb_h) + adj_h }
   // a box is never smaller than its padding and border
-  min_w = if known(min_w) { fmax(min_w, pbw) } else { pbw }
-  min_h = if known(min_h) { fmax(min_h, pbh) } else { pbh }
+  let min_w = if known(raw_min_w) { fmax(raw_min_w, pbw) } else { pbw }
   // (one taking no room holding nothing: its padding top and foot as much as what it holds is there (layout_flex), so
   // none of them its least, only its border's and what its style says; Style's gone_empty)
-  if s.gone_empty {
-    min_h = fmax(resolve_of(s.min_height_k, s.min_height_v, cb_h) + adj_h, bor_t + bor_b)
-    min_h = if known(min_h) { min_h } else { bor_t + bor_b }
+  let min_h = if s.gone_empty {
+    let bt = bor_t + bor_b
+    if known(raw_min_h) { fmax(raw_min_h, bt) } else { bt }
+  } else if known(raw_min_h) {
+    fmax(raw_min_h, pbh)
+  } else {
+    pbh
   }
-  let mar_l = edge_of(s.margin_left_k, s.margin_left_v, cb_w)
-  let mar_t = edge_of(s.margin_top_k, s.margin_top_v, cb_w)
-  let mar_r = edge_of(s.margin_right_k, s.margin_right_v, cb_w)
-  let mar_b = edge_of(s.margin_bottom_k, s.margin_bottom_v, cb_w)
-  let w = resolve_of(s.width_k, s.width_v, cb_w) + adj_w
-  let h = resolve_of(s.height_k, s.height_v, cb_h) + adj_h
-  let max_w = resolve_of(s.max_width_k, s.max_width_v, cb_w) + adj_w
-  let max_h = resolve_of(s.max_height_k, s.max_height_v, cb_h) + adj_h
-  let of_cb_w = s.padding_left_k == LEN_PCT ||
-  s.padding_right_k == LEN_PCT ||
-  s.padding_top_k == LEN_PCT ||
-  s.padding_bottom_k == LEN_PCT ||
-  s.border_left_k == LEN_PCT ||
-  s.border_right_k == LEN_PCT ||
-  s.border_top_k == LEN_PCT ||
-  s.border_bottom_k == LEN_PCT ||
-  s.margin_left_k == LEN_PCT ||
-  s.margin_right_k == LEN_PCT ||
-  s.margin_top_k == LEN_PCT ||
-  s.margin_bottom_k == LEN_PCT ||
-  s.width_k >= LEN_PCT ||
-  s.min_width_k >= LEN_PCT ||
-  s.max_width_k >= LEN_PCT
-  let of_cb_h = s.height_k >= LEN_PCT ||
-  s.min_height_k >= LEN_PCT ||
-  s.max_height_k >= LEN_PCT
+  let mar_k = s.margin_left_k | s.margin_right_k | s.margin_top_k | s.margin_bottom_k
+  let (mar_l, mar_t, mar_r, mar_b) = if mar_k == 0 {
+    (0.0, 0.0, 0.0, 0.0)
+  } else {
+    (
+      if s.margin_left_k == LEN_AUTO { 0.0 } else { edge_of(s.margin_left_k, s.margin_left_v, cb_w) },
+      if s.margin_top_k == LEN_AUTO { 0.0 } else { edge_of(s.margin_top_k, s.margin_top_v, cb_w) },
+      if s.margin_right_k == LEN_AUTO { 0.0 } else { edge_of(s.margin_right_k, s.margin_right_v, cb_w) },
+      if s.margin_bottom_k == LEN_AUTO { 0.0 } else { edge_of(s.margin_bottom_k, s.margin_bottom_v, cb_w) },
+    )
+  }
+  let w = if s.width_k == LEN_AUTO { undef } else { resolve_of(s.width_k, s.width_v, cb_w) + adj_w }
+  let h = if s.height_k == LEN_AUTO { undef } else { resolve_of(s.height_k, s.height_v, cb_h) + adj_h }
+  let max_w = if s.max_width_k == LEN_AUTO { undef } else { resolve_of(s.max_width_k, s.max_width_v, cb_w) + adj_w }
+  let max_h = if s.max_height_k == LEN_AUTO { undef } else { resolve_of(s.max_height_k, s.max_height_v, cb_h) + adj_h }
+  let w_size_k = s.width_k | s.min_width_k | s.max_width_k
+  let edge_k = pad_k | bor_k | mar_k
+  // LEN_AUTO=0, LEN_PT=1, LEN_PCT=2, LEN_WITHIN=3: `(k & 2) == 0` proves none of the kinds is LEN_PCT or LEN_WITHIN.
+  let of_cb_w = (w_size_k & 2) != 0 ||
+  ((edge_k & 2) != 0 &&
+    (s.padding_left_k == LEN_PCT ||
+      s.padding_right_k == LEN_PCT ||
+      s.padding_top_k == LEN_PCT ||
+      s.padding_bottom_k == LEN_PCT ||
+      s.border_left_k == LEN_PCT ||
+      s.border_right_k == LEN_PCT ||
+      s.border_top_k == LEN_PCT ||
+      s.border_bottom_k == LEN_PCT ||
+      s.margin_left_k == LEN_PCT ||
+      s.margin_right_k == LEN_PCT ||
+      s.margin_top_k == LEN_PCT ||
+      s.margin_bottom_k == LEN_PCT))
+  let of_cb_h = ((s.height_k | s.min_height_k | s.max_height_k) & 2) != 0
   match into {
     Some(o) => {
       o.pad_l = pad_l
@@ -681,12 +704,14 @@ fn size_node(node : Node, kw : Double, kh : Double, aw : Double, ah : Double, cb
     let leaf = node.children.length() == 0 && !node.room
     let mut k = 0
     while k < n {
-      let same_cb = same(c[k + 4], cb_w) && same(c[k + 5], cb_h)
+      let c4 = c[k + 4]
+      let c5 = c[k + 5]
+      let same_cb = same(c4, cb_w) && same(c5, cb_h)
       if (
         same_cb ||
         (
-          (any_w || same(c[k + 4], cb_w)) &&
-          (any_h || same(c[k + 5], cb_h)) &&
+          (any_w || same(c4, cb_w)) &&
+          (any_h || same(c5, cb_h)) &&
           (leaf || (same(c[k], kw) && same(c[k + 1], kh)))
         )
       ) &&
@@ -1584,16 +1609,18 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
       // (what a row may leave out is kept whole while it is there)
       { f[i + SHRINK] = if (s.fits && cs.drop != 0) || no_shrink { 0.0 } else { cs.shrink } }
       // flex base size
-      let basis_style = resolve_of(cs.basis_k, cs.basis_v, inner_main)
       // (a container sized by what it holds counts a growing item at the more of its flex basis and what it holds, as
       // Chrome sizes one: flex: 1 1 0 words in a fit-content card are as wide as they are, not nothing; flex: 1 1 200
       // with nothing in it still 200)
       let grows_in_unknown = cs.grow > 0.0 && !known(inner_main)
       let mut declared = undef
       let mut basis = if known(fixed_main) { fixed_main } else { basis_said(cs, cb, row, inner_main) }
-      if grows_in_unknown && known(basis_style) && cs.basis_k != LEN_AUTO {
-        declared = basis
-        basis = undef
+      if grows_in_unknown && cs.basis_k != LEN_AUTO {
+        let basis_style = resolve_of(cs.basis_k, cs.basis_v, inner_main)
+        if known(basis_style) {
+          declared = basis
+          basis = undef
+        }
       }
       let said_main = known(basis)
       if row && stretch && !known(cross_style) && !said_main {
@@ -2909,15 +2936,18 @@ fn kept_of(c : Node, cb_w : Double, cb_h : Double) -> Double {
 /// along it where known), as compute's line has it: its basis in points, or a share of that room, with its padding and
 /// border in a content box; else its width (its height, in a column); NaN where what it holds decides it.
 fn basis_said(cs : Style, cb : Box, row : Bool, inner_main : Double) -> Double {
-  let basis_style = resolve_of(cs.basis_k, cs.basis_v, inner_main)
-  let main_style = if row { cb.w } else { cb.h }
-  if known(basis_style) && cs.basis_k != LEN_AUTO {
-    if cs.box_sizing == BoxSizing::ContentBox {
-      basis_style + (if row { cb.pbw() } else { cb.pbh() })
-    } else {
-      basis_style
+  if cs.basis_k != LEN_AUTO {
+    let basis_style = resolve_of(cs.basis_k, cs.basis_v, inner_main)
+    if known(basis_style) {
+      return if cs.box_sizing == BoxSizing::ContentBox {
+        basis_style + (if row { cb.pbw() } else { cb.pbh() })
+      } else {
+        basis_style
+      }
     }
-  } else if known(main_style) {
+  }
+  let main_style = if row { cb.w } else { cb.h }
+  if known(main_style) {
     main_style
   } else {
     undef
@@ -3050,18 +3080,21 @@ fn flow_children(node : Node) -> Array[Node] {
   if node.holds_gone {
     return flow_children_gone(node)
   }
+  let kids = node.children
+  let n = kids.length()
   let mut plain = true
-  for c in node.children {
-    if c.style.display != Display::Flex {
+  for i in 0..<n {
+    if kids[i].style.display != Display::Flex {
       plain = false
       break
     }
   }
   if plain {
-    return node.children
+    return kids
   }
   let out = []
-  for c in node.children {
+  for i in 0..<n {
+    let c = kids[i]
     match c.style.display {
       Display::DisplayNone => ()
       Display::Contents => {

@@ -7,6 +7,17 @@ let cover_most : Int = 16
 /// The least share of the window an opaque fill is a cover from.
 let cover_least : Double = 0.125
 
+// kept across runs: non-reentrant scratch rects cleared at entry of Damage::occlude / Damage::occlude_moved
+let occ_all : Rect = Rect::none()
+let occ_r : Rect = Rect::none()
+
+// kept across runs: non-reentrant 8-double / 16-double scratch arrays overwritten by cross_into / meet_into
+let occ_box : FixedArray[Double] = FixedArray::make(8, 0.0)
+let occ_clip : FixedArray[Double] = FixedArray::make(8, 0.0)
+let occ_out : FixedArray[Double] = FixedArray::make(8, 0.0)
+let occ_res : FixedArray[Double] = FixedArray::make(8, 0.0)
+let occ_cand : FixedArray[Double] = FixedArray::make(16, 0.0)
+
 /// The frame `inst` (`count` instances, a window `w` x `h` points) without what of it cannot be seen.
 pub fn Damage::occlude(
   self : Damage,
@@ -88,8 +99,10 @@ pub fn Damage::occlude(
   self.occ_last = last
   let mut covers = 0
   let mut hid = 0
-  let all = Rect::none()
-  let r = Rect::none()
+  let all = occ_all
+  all.clear()
+  let r = occ_r
+  r.clear()
   let mut u = last
   while u >= 0 {
     let k = self.unit_at[u]
@@ -131,7 +144,7 @@ pub fn Damage::occlude(
       if covers > 0 {
         covers = 0
         all.clear()
-        self.cover_logged(-1, Rect::none())
+        self.cover_logged_clear()
       }
     } else if kind == 0 && !layered {
       let was = self.cover_log.length()
@@ -167,7 +180,8 @@ pub fn Damage::occlude_moved(
     return None
   }
   let mut flipped = false
-  let r = Rect::none()
+  let r = occ_r
+  r.clear()
   for k in moved {
     guard k >= 0 && k < count && kind_at(inst, k) == 13 else { return None }
     let u = match self.unit_at_k(k) {
@@ -238,13 +252,17 @@ fn Damage::unit_at_k(self : Damage, k : Int) -> Option[Int] {
   None
 }
 
-fn Damage::cover_logged(self : Damage, j : Int, c : Rect) -> Unit {
+fn Damage::cover_logged_raw(self : Damage, j : Int, x0 : Double, y0 : Double, x1 : Double, y1 : Double) -> Unit {
   self.cover_log.push(self.cover_unit.to_double())
   self.cover_log.push(j.to_double())
-  self.cover_log.push(c.x0)
-  self.cover_log.push(c.y0)
-  self.cover_log.push(c.x1)
-  self.cover_log.push(c.y1)
+  self.cover_log.push(x0)
+  self.cover_log.push(y0)
+  self.cover_log.push(x1)
+  self.cover_log.push(y1)
+}
+
+fn Damage::cover_logged_clear(self : Damage) -> Unit {
+  self.cover_logged_raw(-1, 1.0e18, 1.0e18, -1.0e18, -1.0e18)
 }
 
 fn Damage::covers_at(self : Damage, u : Int) -> Int {
@@ -369,7 +387,8 @@ fn Damage::cover_add(self : Damage, a : FixedArray[Double], k : Int, w : Double,
     return n
   }
   let border = if a[o + 6] > 0.0 && a[o + 15] != 1.0 { a[o + 6] } else { 0.0 }
-  let box = cross(
+  cross_into(
+    occ_box,
     a[o] + border,
     a[o + 1] + border,
     a[o] + a[o + 2] - border,
@@ -383,7 +402,8 @@ fn Damage::cover_add(self : Damage, a : FixedArray[Double], k : Int, w : Double,
     h,
   )
   let rounded = a[o + 24] > 0.0 || a[o + 25] > 0.0 || a[o + 26] > 0.0 || a[o + 27] > 0.0
-  let clip = cross(
+  cross_into(
+    occ_clip,
     a[o + 16],
     a[o + 17],
     a[o + 18],
@@ -396,9 +416,10 @@ fn Damage::cover_add(self : Damage, a : FixedArray[Double], k : Int, w : Double,
     w,
     h,
   )
-  let mut cores = meet(box, clip)
-  if a[o + 44] > 0.0 || a[o + 45] > 0.0 || a[o + 46] > 0.0 || a[o + 47] > 0.0 {
-    let outer = cross(
+  meet_into(occ_res, occ_box, occ_clip)
+  let cores = if a[o + 44] > 0.0 || a[o + 45] > 0.0 || a[o + 46] > 0.0 || a[o + 47] > 0.0 {
+    cross_into(
+      occ_out,
       a[o + 40],
       a[o + 41],
       a[o + 42],
@@ -411,16 +432,23 @@ fn Damage::cover_add(self : Damage, a : FixedArray[Double], k : Int, w : Double,
       w,
       h,
     )
-    cores = meet(cores, outer)
+    meet_into(occ_box, occ_res, occ_out)
+    occ_box
+  } else {
+    occ_res
   }
   let mut n = n
-  let pair = [cores.0, cores.1]
-  for c in pair {
-    if c.empty() {
+  for idx in 0..<2 {
+    let co = idx * 4
+    let cx0 = cores[co]
+    let cy0 = cores[co + 1]
+    let cx1 = cores[co + 2]
+    let cy1 = cores[co + 3]
+    if cx1 <= cx0 || cy1 <= cy0 {
       continue
     }
     if n < cover_most {
-      self.cover_put(n, c)
+      self.cover_put_raw(n, cx0, cy0, cx1, cy1)
       n += 1
     } else {
       let mut least = 0
@@ -433,23 +461,26 @@ fn Damage::cover_add(self : Damage, a : FixedArray[Double], k : Int, w : Double,
           least = j
         }
       }
-      if c.area() > least_area {
-        self.cover_put(least, c)
+      if (cx1 - cx0) * (cy1 - cy0) > least_area {
+        self.cover_put_raw(least, cx0, cy0, cx1, cy1)
       }
     }
   }
   n
 }
 
-fn Damage::cover_put(self : Damage, j : Int, c : Rect) -> Unit {
-  self.cover_logged(j, c)
-  self.covers[j * 4] = c.x0
-  self.covers[j * 4 + 1] = c.y0
-  self.covers[j * 4 + 2] = c.x1
-  self.covers[j * 4 + 3] = c.y1
+fn Damage::cover_put_raw(self : Damage, j : Int, x0 : Double, y0 : Double, x1 : Double, y1 : Double) -> Unit {
+  self.cover_logged_raw(j, x0, y0, x1, y1)
+  self.covers[j * 4] = x0
+  self.covers[j * 4 + 1] = y0
+  self.covers[j * 4 + 2] = x1
+  self.covers[j * 4 + 3] = y1
 }
 
-fn cross(
+/// What of the rect x0 y0 x1 y1, its corners `tl` `tr` `br` `bl` round, is wholly inside it, written into `out[0..8]`
+/// as two rects: across (`[0..4]`) and up (`[4..8]`).
+fn cross_into(
+  out : FixedArray[Double],
   x0 : Double,
   y0 : Double,
   x1 : Double,
@@ -461,44 +492,98 @@ fn cross(
   pad : Double,
   w : Double,
   h : Double,
-) -> (Rect, Rect) {
+) -> Unit {
   let left = if x0 <= 0.0 { -1.0e18 } else { x0 + pad }
   let top = if y0 <= 0.0 { -1.0e18 } else { y0 + pad }
   let right = if x1 >= w { 1.0e18 } else { x1 - pad }
   let foot = if y1 >= h { 1.0e18 } else { y1 - pad }
-  let across = Rect::{
-    x0: left,
-    y0: dmax(top, y0 + 2.0 * dmax(tl, tr) + pad),
-    x1: right,
-    y1: dmin(foot, y1 - 2.0 * dmax(bl, br) - pad),
-  }
-  let up = Rect::{
-    x0: dmax(left, x0 + 2.0 * dmax(tl, bl) + pad),
-    y0: top,
-    x1: dmin(right, x1 - 2.0 * dmax(tr, br) - pad),
-    y1: foot,
-  }
   if tl <= 0.0 && tr <= 0.0 && br <= 0.0 && bl <= 0.0 {
-    across.x0 = left
-    across.y0 = top
-    across.x1 = right
-    across.y1 = foot
-    up.clear()
+    out[0] = left
+    out[1] = top
+    out[2] = right
+    out[3] = foot
+    out[4] = 1.0e18
+    out[5] = 1.0e18
+    out[6] = -1.0e18
+    out[7] = -1.0e18
+    return
   }
-  (across, up)
+  out[0] = left
+  out[1] = dmax(top, y0 + 2.0 * dmax(tl, tr) + pad)
+  out[2] = right
+  out[3] = dmin(foot, y1 - 2.0 * dmax(bl, br) - pad)
+  out[4] = dmax(left, x0 + 2.0 * dmax(tl, bl) + pad)
+  out[5] = top
+  out[6] = dmin(right, x1 - 2.0 * dmax(tr, br) - pad)
+  out[7] = foot
 }
 
-fn meet(a : (Rect, Rect), b : (Rect, Rect)) -> (Rect, Rect) {
-  let all = [a.0.within(b.0), a.0.within(b.1), a.1.within(b.0), a.1.within(b.1)]
-  // Sort 4 elements descending by area
-  for i in 0..<4 {
-    for j in (i + 1)..<4 {
-      if all[j].area() > all[i].area() {
-        let tmp = all[i]
-        all[i] = all[j]
-        all[j] = tmp
-      }
+/// Where two crosses `a` and `b` (`8` doubles each) meet, written into `out[0..8]` as the largest two intersections.
+/// Replicates the exact 2-pass selection-sort swap order (`i = 0, 1`) of the original 4-element `meet` so equal-area
+/// ties select the exact same cover pair bit-for-bit.
+fn meet_into(out : FixedArray[Double], a : FixedArray[Double], b : FixedArray[Double]) -> Unit {
+  let c = occ_cand
+  let mut a0 = 0.0
+  let mut a1 = 0.0
+  let mut a2 = 0.0
+  let mut a3 = 0.0
+  for p in 0..<4 {
+    let ai = (p >> 1) * 4
+    let bi = (p & 1) * 4
+    let x0 = dmax(a[ai], b[bi])
+    let y0 = dmax(a[ai + 1], b[bi + 1])
+    let x1 = dmin(a[ai + 2], b[bi + 2])
+    let y1 = dmin(a[ai + 3], b[bi + 3])
+    let co = p * 4
+    c[co] = x0
+    c[co + 1] = y0
+    c[co + 2] = x1
+    c[co + 3] = y1
+    let area = if x1 <= x0 || y1 <= y0 { 0.0 } else { (x1 - x0) * (y1 - y0) }
+    if p == 0 {
+      a0 = area
+    } else if p == 1 {
+      a1 = area
+    } else if p == 2 {
+      a2 = area
+    } else {
+      a3 = area
     }
   }
-  (all[0], all[1])
+  let mut i0 = 0
+  let mut i1 = 1
+  let mut i2 = 2
+  let mut i3 = 3
+  // Pass i = 0
+  if a1 > a0 {
+    let ti = i0; i0 = i1; i1 = ti
+    let ta = a0; a0 = a1; a1 = ta
+  }
+  if a2 > a0 {
+    let ti = i0; i0 = i2; i2 = ti
+    let ta = a0; a0 = a2; a2 = ta
+  }
+  if a3 > a0 {
+    let ti = i0; i0 = i3; i3 = ti
+    let ta = a0; a0 = a3; a3 = ta
+  }
+  // Pass i = 1
+  if a2 > a1 {
+    let ti = i1; i1 = i2; i2 = ti
+    let ta = a1; a1 = a2; a2 = ta
+  }
+  if a3 > a1 {
+    let ti = i1; i1 = i3; i3 = ti
+    let ta = a1; a1 = a3; a3 = ta
+  }
+  let o0 = i0 * 4
+  let o1 = i1 * 4
+  out[0] = c[o0]
+  out[1] = c[o0 + 1]
+  out[2] = c[o0 + 2]
+  out[3] = c[o0 + 3]
+  out[4] = c[o1]
+  out[5] = c[o1 + 1]
+  out[6] = c[o1 + 2]
+  out[7] = c[o1 + 3]
 }
