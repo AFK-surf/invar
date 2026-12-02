@@ -3570,6 +3570,8 @@ static void ad_finalize_frame(MBRenderWin *w, int whole_frame, uint64_t serial) 
       memset(v, 0, sizeof *v);
       continue;
     }
+    // (bare words alone keep the window's frames asked for as glass does: mb_render_adaptive_settling_of)
+    has_ad = 1;
     // (bare adaptive words easing: their own box)
     if (v->settle_left > 0.0) {
       settling = 1;

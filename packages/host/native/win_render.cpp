@@ -3878,7 +3878,16 @@ static int ensure_veil_tex(RenderWin *w) {
   if (w->veil_tex[0].t) return 1;
   for (int i = 0; i < 2; i++) {
     w->veil_tex[i] = level_tex(DXGI_FORMAT_R8G8B8A8_UNORM, MB_VEIL_MAX, 1);
-    if (!w->veil_tex[i].t) return 0;
+    if (!w->veil_tex[i].t) {
+      // (one of the two had and not the other: neither kept, the words picked anew each frame till both can be had)
+      for (int j = 0; j < 2; j++) {
+        if (w->veil_tex[j].srv) w->veil_tex[j].srv->Release();
+        if (w->veil_tex[j].rt) w->veil_tex[j].rt->Release();
+        if (w->veil_tex[j].t) w->veil_tex[j].t->Release();
+        w->veil_tex[j] = level{};
+      }
+      return 0;
+    }
     // (no state till a slot's pass: a = 0)
     const float none[4] = {0, 0, 0, 0};
     ctx->ClearRenderTargetView(w->veil_tex[i].rt, none);
@@ -3931,7 +3940,7 @@ static void veil_assign(RenderWin *w, float *f, int32_t count, uint64_t serial) 
 // moved lately (backdrop_changed) or they are new. 1 where it drew (the main state then set again).
 static int veil_run_updates(RenderWin *w, const float *f, int32_t start, int32_t end, int32_t count,
                             int backdrop_changed, double dt, uint64_t serial, const int *donor_of) {
-  if (!w || ad_mode <= 0 || !gsrv || !veil_ps || !veil_cb || !w->veil_tex[0].t) return 0;
+  if (!w || ad_mode <= 0 || !gsrv || !veil_ps || !veil_cb || !w->veil_tex[0].t || !w->veil_tex[1].t) return 0;
   float tid = f[(size_t)start * MB_INST + 20];
   int ran = 0, past = 0;
   int cur = w->veil_cur, nxt = 1 - cur;
