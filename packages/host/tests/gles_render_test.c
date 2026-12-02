@@ -193,6 +193,13 @@ static void checked_compile_shader(GLuint s) {
   shader_compiles++;
   epoxy_glCompileShader(s);
 }
+static int use_program_calls;
+static void checked_use_program(GLuint p) {
+  use_program_calls++;
+  epoxy_glUseProgram(p);
+}
+#undef glUseProgram
+#define glUseProgram checked_use_program
 #undef glCompileShader
 #define glCompileShader checked_compile_shader
 
@@ -1975,6 +1982,21 @@ int main(void) {
       CHECK(gl_atlas_pages(0, 1) == 1);
       CHECK(feedback_loops == 0 && glGetError() == GL_NO_ERROR);
       printf("gles_render: mixed_kinds_one_draw_a_group ok (draws %d -> %d)\n", draws[0], draws[1]);
+
+      // use_prog elides redundant glUseProgram calls when the active program is unchanged
+      // (both on cache-hit fast return and when prog_gen advances for uniform updates).
+      use_prog(MB_PROG_UI);
+      int up0 = use_program_calls;
+      use_prog(MB_PROG_UI);
+      use_prog(MB_PROG_UI);
+      CHECK(use_program_calls == up0 && prog_cur == &progs[MB_PROG_UI]);
+      prog_gen++;
+      use_prog(MB_PROG_UI);
+      CHECK(use_program_calls == up0 && progs[MB_PROG_UI].gen == prog_gen && prog_cur == &progs[MB_PROG_UI]);
+      use_prog(MB_PROG_UI_AD);
+      use_prog(MB_PROG_UI);
+      CHECK(use_program_calls == up0 + 2 && prog_cur == &progs[MB_PROG_UI]);
+      printf("gles_render: use_prog_elision ok\n");
     }
   }
 

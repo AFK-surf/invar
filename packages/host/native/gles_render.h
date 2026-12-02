@@ -3821,6 +3821,8 @@ static int blur_into(const Grab *m, level *out) {
   if (raw_copy) return 1;
   ensure_post();
   glUseProgram(post);
+  prog_now = post;
+  prog_cur = NULL;
   unbind_post_extra();
   int lw[4], lh[4];
   grab_levels(m, lw, lh);
@@ -4326,6 +4328,8 @@ static void ad_run_updates_batch(const gl_ad_batch *items, int n_upd, double dt)
   glViewport(0, 0, MB_ADAPTIVE_MAX, 1);
   glEnable(GL_SCISSOR_TEST);
   glUseProgram(ad_prog);
+  prog_now = ad_prog;
+  prog_cur = NULL;
   glActiveTexture(GL_TEXTURE1);
   glBindTexture(GL_TEXTURE_2D, ad_tex[cur]);
   glUniform1i(adu_prev, 1);
@@ -5876,8 +5880,11 @@ static void use_prog(int group) {
   // (made on first use: gl_setup compiles none)
   if (!k->p) *k = make_prog(g);
   prog_cur = k;
-  prog_now = k->p;
-  glUseProgram(k->p);
+  if (prog_now == k->p && k->gen == prog_gen) return;
+  if (prog_now != k->p) {
+    prog_now = k->p;
+    glUseProgram(k->p);
+  }
   if (k->gen == prog_gen) return;
   k->gen = prog_gen;
   if (k->vp >= 0) glUniform2f(k->vp, cur_vpw > 0.0f ? cur_vpw : (float)cur_w, cur_vph > 0.0f ? cur_vph : (float)cur_h);
@@ -6769,6 +6776,8 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
           }
           ensure_post();
           glUseProgram(post);
+          prog_now = post;
+          prog_cur = NULL;
           // (its other units let go of what a run left bound there, which a level may be: a feedback loop)
           unbind_post_extra();
           for (int j = 1; j <= k; j++) {
@@ -6969,6 +6978,8 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
           glDisable(GL_BLEND);
           ensure_post();
           glUseProgram(post);
+          prog_now = post;
+          prog_cur = NULL;
           unbind_post_extra();
           for (int j = 1; j <= lk; j++) {
             post_pass(&lens_lv[j - 1], lw[j - 1], lh[j - 1], &lens_lv[j], lw[j], lh[j], 1, 0.0f, 0.0f, 0.0f);
@@ -7137,6 +7148,7 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
           if (fast_rect) {
             if (prog_now != prog_rect) {
               prog_now = prog_rect;
+              prog_cur = NULL;
               glUseProgram(prog_rect);
             }
             glUniform2f(ur_vp, (float)cur_w, (float)cur_h);

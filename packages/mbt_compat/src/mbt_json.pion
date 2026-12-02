@@ -57,7 +57,9 @@ fn write_json_string(sb : StringBuilder, s : String) -> Unit {
   while i < n {
     let c = s.code_unit_at(i)
     if c == 34 || c == 92 || c < 32 {
-      sb.write_string(s.slice(run_start, i))
+      if i > run_start {
+        sb.write_substring(s, run_start, i)
+      }
       if c == 34 {
         sb.write_string("\\\"")
       } else if c == 92 {
@@ -81,7 +83,11 @@ fn write_json_string(sb : StringBuilder, s : String) -> Unit {
     }
     i = i + 1
   }
-  sb.write_string(s.slice(run_start, n))
+  if run_start == 0 {
+    sb.write_string(s)
+  } else if run_start < n {
+    sb.write_substring(s, run_start, n)
+  }
   sb.write_char('"')
 }
 
@@ -199,10 +205,37 @@ fn jp_parse_string(p : MbtJsonParser) -> Result[String, String] {
     return Err("json: expected string")
   }
   p.pos = p.pos + 1
-  let sb = StringBuilder()
+  let start = p.pos
+  // Fast path: unescaped strings (nearly all JSON keys and values) slice directly with zero StringBuilder overhead.
   while p.pos < p.n {
     let c = p.s.code_unit_at(p.pos)
     if c == 34 {
+      let out = if p.pos == start { "" } else { p.s.slice(start, p.pos) }
+      p.pos = p.pos + 1
+      return Ok(out)
+    }
+    if c < 32 {
+      return Err("json: unescaped control character")
+    }
+    if c == 92 {
+      break
+    }
+    p.pos = p.pos + 1
+  }
+  if p.pos >= p.n {
+    return Err("json: unterminated string")
+  }
+  let sb = StringBuilder()
+  if p.pos > start {
+    sb.write_substring(p.s, start, p.pos)
+  }
+  let mut run_start = p.pos
+  while p.pos < p.n {
+    let c = p.s.code_unit_at(p.pos)
+    if c == 34 {
+      if p.pos > run_start {
+        sb.write_substring(p.s, run_start, p.pos)
+      }
       p.pos = p.pos + 1
       return Ok(sb.to_string())
     }
@@ -210,6 +243,9 @@ fn jp_parse_string(p : MbtJsonParser) -> Result[String, String] {
       return Err("json: unescaped control character")
     }
     if c == 92 {
+      if p.pos > run_start {
+        sb.write_substring(p.s, run_start, p.pos)
+      }
       p.pos = p.pos + 1
       if p.pos >= p.n {
         return Err("json: unterminated escape")
@@ -260,8 +296,8 @@ fn jp_parse_string(p : MbtJsonParser) -> Result[String, String] {
       } else {
         return Err("json: invalid escape character")
       }
+      run_start = p.pos
     } else {
-      sb.write_byte(c.to_byte())
       p.pos = p.pos + 1
     }
   }
@@ -336,7 +372,6 @@ fn jp_parse_number(p : MbtJsonParser) -> Result[MbtJson, String] {
       return Err("json: missing exponent digits")
     }
   }
-  let raw = p.s.slice(num_start, p.pos)
   if !has_frac_or_exp {
     let mut acc : Int64 = 0L
     let mut exceeded = false
@@ -362,11 +397,13 @@ fn jp_parse_number(p : MbtJsonParser) -> Result[MbtJson, String] {
       }
       return Ok(MbtJson::Number(v, None))
     }
+    let raw = p.s.slice(num_start, p.pos)
     match str_try_parse_double(raw) {
       Ok(d) => return Ok(MbtJson::Number(d, Some(raw)))
       Err(_) => return Ok(MbtJson::Number(if neg { double_neg_inf() } else { double_inf() }, Some(raw)))
     }
   }
+  let raw = p.s.slice(num_start, p.pos)
   match str_try_parse_double(raw) {
     Ok(d) => Ok(MbtJson::Number(d, None))
     Err(_) => Ok(MbtJson::Number(if neg { double_neg_inf() } else { double_inf() }, Some(raw)))
@@ -380,21 +417,31 @@ fn jp_parse_value(p : MbtJsonParser, remaining : Int) -> Result[MbtJson, String]
   }
   let c = p.s.code_unit_at(p.pos)
   if c == 110 {
-    if p.pos + 4 <= p.n && p.s.slice(p.pos, p.pos + 4) == "null" {
+    if p.pos + 4 <= p.n &&
+    p.s.code_unit_at(p.pos + 1) == 117 &&
+    p.s.code_unit_at(p.pos + 2) == 108 &&
+    p.s.code_unit_at(p.pos + 3) == 108 {
       p.pos = p.pos + 4
       return Ok(MbtJson::Null)
     }
     return Err("json: invalid token")
   }
   if c == 116 {
-    if p.pos + 4 <= p.n && p.s.slice(p.pos, p.pos + 4) == "true" {
+    if p.pos + 4 <= p.n &&
+    p.s.code_unit_at(p.pos + 1) == 114 &&
+    p.s.code_unit_at(p.pos + 2) == 117 &&
+    p.s.code_unit_at(p.pos + 3) == 101 {
       p.pos = p.pos + 4
       return Ok(MbtJson::True)
     }
     return Err("json: invalid token")
   }
   if c == 102 {
-    if p.pos + 5 <= p.n && p.s.slice(p.pos, p.pos + 5) == "false" {
+    if p.pos + 5 <= p.n &&
+    p.s.code_unit_at(p.pos + 1) == 97 &&
+    p.s.code_unit_at(p.pos + 2) == 108 &&
+    p.s.code_unit_at(p.pos + 3) == 115 &&
+    p.s.code_unit_at(p.pos + 4) == 101 {
       p.pos = p.pos + 5
       return Ok(MbtJson::False)
     }
