@@ -1,0 +1,124 @@
+// Regression tests for Nav::set_back_held (edge swipe & back-handler suppression when top page holds back).
+// All assertions use `halt::saying` so they run in both debug and `--release`.
+
+///|
+fn nbh_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    halt::saying("nav_back_held_test: \{msg}")
+  }
+}
+
+///|
+fn nbh_edge_swipe(t : Tester, left : Double) -> Unit {
+  t.touch(0, left + 5.0, 50.0)
+  t.advance(input_step_ms)
+  for x in [20.0, 60.0, 100.0, 140.0, 180.0] {
+    t.touch(1, left + x, 50.0)
+    t.advance(input_step_ms)
+  }
+  t.advance(input_step_ms * 20.0)
+  t.touch(2, left + 180.0, 50.0)
+  t.run_for(move_most_ms)
+}
+
+///|
+test "two stacks side by side, one saying its page holds back itself: its edge swipe goes nowhere, the other still goes back" {
+  let held = Nav::new("a")
+  held.push("b")
+  held.settle()
+  held.finger.set(0.0)
+  held.set_back_held(Some(fn() { true }))
+  let free = Nav::new("a")
+  free.push("b")
+  free.settle()
+  free.finger.set(0.0)
+  let t = Tester::new(fn(_c) { }, w=800.0, h=400.0, platform=1)
+  set_view_app(fn(root : view::View) {
+    for each in [(held, 100.0), (free, 450.0)] {
+      let (nav, left) = each
+      root.box(fn(h : view::View) {
+        h.over(.Is(true)).offset(.Is((left, 0.0))) |> ignore
+        h.box(fn(m : view::View) {
+          m.width(.Is(Some(300.0))).height(.Is(Some(300.0))) |> ignore
+          nav.backs_over(m, nav.pages[1].serial, 20.0, fn() { })
+        })
+        |> ignore
+      })
+      |> ignore
+    }
+  })
+  t.draw()
+  for left in [100.0, 450.0] {
+    nbh_edge_swipe(t, left)
+  }
+  nbh_check(held.depth() == 2, "held stack depth must stay 2, got \{held.depth()}")
+  nbh_check(free.depth() == 1, "free stack depth must pop to 1, got \{free.depth()}")
+  held.set_back_held(Option::None)
+  nbh_check(!nav_back_held(held.said), "set_back_held(None) must clear side table")
+  t.dispose()
+}
+
+///|
+test "Nav::set_back_held reacts to signal toggle and clears on clear_side_tables" {
+  let holding = signals::signal(true)
+  let nav = Nav::new("a")
+  nav.push("b")
+  nav.settle()
+  nav.finger.set(0.0)
+  nav.set_back_held(Some(fn() { holding.get() }))
+  let t = Tester::new(fn(_c) { }, w=500.0, h=400.0, platform=1)
+  set_view_app(fn(root : view::View) {
+    root.box(fn(h : view::View) {
+      h.over(.Is(true)).offset(.Is((50.0, 0.0))) |> ignore
+      h.box(fn(m : view::View) {
+        m.width(.Is(Some(300.0))).height(.Is(Some(300.0))) |> ignore
+        nav.backs_over(m, nav.pages[1].serial, 20.0, fn() { })
+      })
+      |> ignore
+    })
+    |> ignore
+  })
+  t.draw()
+  // While holding == true, swipe is ignored and stack stays at depth 2.
+  nbh_edge_swipe(t, 50.0)
+  nbh_check(nav.depth() == 2, "while holding=true depth must stay 2, got \{nav.depth()}")
+  // Once holding flips to false, reactive backs() re-enables and swipe pops back to depth 1.
+  holding.set(false)
+  t.draw()
+  nbh_edge_swipe(t, 50.0)
+  nbh_check(nav.depth() == 1, "after holding=false depth must pop to 1, got \{nav.depth()}")
+  // clear_side_tables must remove nav_back_helds entry.
+  holding.set(true)
+  nbh_check(nav_back_held(nav.said), "expected nav_back_held == true before clear_side_tables")
+  nav.clear_side_tables()
+  nbh_check(!nav_back_held(nav.said), "clear_side_tables must clear nav_back_helds entry")
+  t.dispose()
+}
+
+///|
+test "Nav::set_back_held: the system's back follows the predicate reactively as it changes" {
+  let holding = signals::signal(true)
+  let nav = Nav::new("a")
+  nav.push("b")
+  nav.settle()
+  nav.finger.set(0.0)
+  nav.set_back_held(Some(fn() { holding.get() }))
+  let t = Tester::new(fn(_c) { }, w=500.0, h=400.0, platform=1)
+  set_view_app(fn(root : view::View) {
+    root.box(fn(m : view::View) {
+      m.width(.Is(Some(300.0))).height(.Is(Some(300.0))) |> ignore
+      nav.backs_over(m, nav.pages[1].serial, 20.0, fn() { })
+    }) |> ignore
+  })
+  t.draw()
+  t.back()
+  t.run_for(move_most_ms)
+  nbh_check(nav.depth() == 2, "held: system back must not pop, got \{nav.depth()}")
+  holding.set(false)
+  t.draw()
+  t.back()
+  t.run_for(move_most_ms)
+  nbh_check(nav.depth() == 1, "released: system back must pop, got \{nav.depth()}")
+  nav.clear_side_tables()
+  t.dispose()
+}
