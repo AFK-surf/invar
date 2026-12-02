@@ -1082,7 +1082,22 @@ static void pace_start(MBStream *s) {
     }
   }
   if (s.displayLink && !s.displayLinkRunning) {
-    if (CVDisplayLinkStart(s.displayLink) == kCVReturnSuccess) s.displayLinkRunning = YES;
+    if (CVDisplayLinkStart(s.displayLink) == kCVReturnSuccess) {
+      s.displayLinkRunning = YES;
+    } else {
+      // (the display link would not start, the screens changing or none: ticked by the timer meanwhile, so the queue
+      // is never left without pace_tick)
+      if (!s.paceFallbackTimer) {
+        dispatch_source_t t = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
+        int32_t sid = s.sid;
+        dispatch_source_set_event_handler(t, ^{ pace_tick(sid); });
+        dispatch_source_set_timer(t, DISPATCH_TIME_FOREVER, DISPATCH_TIME_FOREVER, 0);
+        dispatch_activate(t);
+        s.paceFallbackTimer = t;
+      }
+      dispatch_source_set_timer(s.paceFallbackTimer, dispatch_time(DISPATCH_TIME_NOW, 16 * NSEC_PER_MSEC),
+                                16 * NSEC_PER_MSEC, 1 * NSEC_PER_MSEC);
+    }
   } else if (s.paceFallbackTimer) {
     dispatch_source_set_timer(s.paceFallbackTimer, dispatch_time(DISPATCH_TIME_NOW, 16 * NSEC_PER_MSEC),
                               16 * NSEC_PER_MSEC, 1 * NSEC_PER_MSEC);
@@ -1694,6 +1709,8 @@ void mb_host_stream_flush(int32_t sid, int32_t drain) {
       NSArray<NSNumber *> *rem = [s.inside copy];
       [s.inside removeAllObjects];
       for (NSNumber *t in rem) let_go(s, t.doubleValue);
+      // (routed frames waiting for their refresh: dropped and acknowledged, as on close)
+      dispatch_async(dispatch_get_main_queue(), ^{ pace_clear(s, YES); });
     }
     s.needKey = YES;
   });

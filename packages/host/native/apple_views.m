@@ -2222,6 +2222,7 @@ void mb_host_view_close(int32_t vid) {
       vlog(@"view %d: closed (%.0f bytes read)", vid, v.answered);
     }
     v.scrubGen++;
+    [v scrubHide];
     v.scrubFrames = nil;
     [v.fileCache close];
   } else if (v.kind == 4) {

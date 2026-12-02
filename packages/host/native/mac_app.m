@@ -1660,6 +1660,9 @@ void mb_host_window_center(void) {
 void mb_host_window_hide(void) {
   NSWindow *w = win_slots[@0].win ?: the_view.window;
   window_hidden = 1;
+  // (its pages' sound and hover let go of now: a window hidden before it shows, or already covered, says no change of
+  // occlusion)
+  mb_views_set_window_visible(0, 0);
   if (w) {
     [w orderOut:nil];
     tell_state();
@@ -3098,6 +3101,7 @@ void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointe
       else [w makeKeyAndOrderFront:nil];
       [w makeFirstResponder:the_view];
     }
+    mb_views_set_window_visible(0, !window_hidden);
     // full screen from as the system starts taking the window there, a window from as it starts bringing it back
     // (its slot's fullScreenOn)
     [[NSNotificationCenter defaultCenter] addObserverForName:NSWindowWillEnterFullScreenNotification object:w queue:nil
