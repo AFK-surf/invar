@@ -16,6 +16,10 @@ extern void mb_images_wait_decoded(double ms);
 #elif defined(_WIN32)
 #include <windows.h>
 #endif
+#ifdef _MSC_VER
+#include <intrin.h>
+#endif
+#include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -27,6 +31,17 @@ static void *mb_alloc(int32_t len, size_t elem_size) {
   if (len < 0) len = 0;
   size_t total = 8 + ((size_t)len + 1) * elem_size;
   uint32_t *hdr = (uint32_t *)calloc(1, total);
+  if (!hdr) return NULL;
+  hdr[0] = (uint32_t)len;
+  hdr[1] = 1;
+  return (void *)(hdr + 2);
+}
+
+// Same 8-byte header layout as mb_alloc, without zero-filling payload bytes the caller overwrites immediately.
+static void *mb_alloc_uninit(int32_t len, size_t elem_size) {
+  if (len < 0) len = 0;
+  size_t total = 8 + ((size_t)len + 1) * elem_size;
+  uint32_t *hdr = (uint32_t *)malloc(total);
   if (!hdr) return NULL;
   hdr[0] = (uint32_t)len;
   hdr[1] = 1;
@@ -75,6 +90,50 @@ void moonbit_decref(void *p) {
 
 // ---- UTF-8 <-> UTF-16 (moonbit_string_t) & raw bytes <-> moonbit_bytes_t ----
 
+// Decodes UTF-8 bytes into UTF-16 code units in a single pass, writing a trailing NUL.
+// Caller guarantees `cap >= byte_len` (UTF-16 unit count never exceeds UTF-8 byte count).
+static int32_t pion_utf8_to_u16_buf(const char *utf8, int64_t byte_len, uint16_t *out, int32_t cap) {
+  if (!utf8 || byte_len <= 0 || cap <= 0) {
+    if (out) out[0] = 0;
+    return 0;
+  }
+  const uint8_t *src = (const uint8_t *)utf8;
+  size_t n = (size_t)byte_len;
+  int32_t k = 0;
+  size_t i = 0;
+  while (i < n && k < cap) {
+    uint8_t c = src[i];
+    if (c < 0x80) {
+      out[k++] = (uint16_t)c;
+      i += 1;
+    } else if ((c & 0xE0) == 0xC0 && i + 1 < n) {
+      uint32_t cp = ((uint32_t)(c & 0x1F) << 6) | (uint32_t)(src[i + 1] & 0x3F);
+      out[k++] = (uint16_t)cp;
+      i += 2;
+    } else if ((c & 0xF0) == 0xE0 && i + 2 < n) {
+      uint32_t cp = ((uint32_t)(c & 0x0F) << 12) |
+                    ((uint32_t)(src[i + 1] & 0x3F) << 6) |
+                    (uint32_t)(src[i + 2] & 0x3F);
+      out[k++] = (uint16_t)cp;
+      i += 3;
+    } else if ((c & 0xF8) == 0xF0 && i + 3 < n) {
+      uint32_t cp = ((uint32_t)(c & 0x07) << 18) |
+                    ((uint32_t)(src[i + 1] & 0x3F) << 12) |
+                    ((uint32_t)(src[i + 2] & 0x3F) << 6) |
+                    (uint32_t)(src[i + 3] & 0x3F);
+      cp -= 0x10000;
+      out[k++] = (uint16_t)(0xD800 + (cp >> 10));
+      if (k < cap) out[k++] = (uint16_t)(0xDC00 + (cp & 0x3FF));
+      i += 4;
+    } else {
+      out[k++] = 0xFFFD;
+      i += 1;
+    }
+  }
+  out[k] = 0;
+  return k;
+}
+
 moonbit_string_t pion_mb_str_from_utf8(const char *utf8, int64_t byte_len) {
   if (!utf8 || byte_len <= 0) return moonbit_make_string_raw(0);
   const uint8_t *src = (const uint8_t *)utf8;
@@ -100,39 +159,9 @@ moonbit_string_t pion_mb_str_from_utf8(const char *utf8, int64_t byte_len) {
       i += 1;
     }
   }
-  moonbit_string_t out = moonbit_make_string_raw(u16_len);
+  moonbit_string_t out = (moonbit_string_t)mb_alloc_uninit(u16_len, sizeof(uint16_t));
   if (!out) return NULL;
-  int32_t k = 0;
-  i = 0;
-  while (i < n && k < u16_len) {
-    uint8_t c = src[i];
-    if (c < 0x80) {
-      out[k++] = (uint16_t)c;
-      i += 1;
-    } else if ((c & 0xE0) == 0xC0 && i + 1 < n) {
-      uint32_t cp = ((uint32_t)(c & 0x1F) << 6) | (uint32_t)(src[i + 1] & 0x3F);
-      out[k++] = (uint16_t)cp;
-      i += 2;
-    } else if ((c & 0xF0) == 0xE0 && i + 2 < n) {
-      uint32_t cp = ((uint32_t)(c & 0x0F) << 12) |
-                    ((uint32_t)(src[i + 1] & 0x3F) << 6) |
-                    (uint32_t)(src[i + 2] & 0x3F);
-      out[k++] = (uint16_t)cp;
-      i += 3;
-    } else if ((c & 0xF8) == 0xF0 && i + 3 < n) {
-      uint32_t cp = ((uint32_t)(c & 0x07) << 18) |
-                    ((uint32_t)(src[i + 1] & 0x3F) << 12) |
-                    ((uint32_t)(src[i + 2] & 0x3F) << 6) |
-                    (uint32_t)(src[i + 3] & 0x3F);
-      cp -= 0x10000;
-      out[k++] = (uint16_t)(0xD800 + (cp >> 10));
-      if (k < u16_len) out[k++] = (uint16_t)(0xDC00 + (cp & 0x3FF));
-      i += 4;
-    } else {
-      out[k++] = 0xFFFD;
-      i += 1;
-    }
-  }
+  pion_utf8_to_u16_buf(utf8, byte_len, out, u16_len);
   return out;
 }
 
@@ -191,8 +220,11 @@ static void *mb_str_to_pion(moonbit_string_t s) {
 
 moonbit_bytes_t pion_mb_bytes_from_raw(const uint8_t *data, int64_t len) {
   if (!data || len <= 0) return moonbit_make_bytes(0, 0);
-  moonbit_bytes_t b = moonbit_make_bytes((int32_t)len, 0);
-  if (b) memcpy(b, data, (size_t)len);
+  moonbit_bytes_t b = (moonbit_bytes_t)mb_alloc_uninit((int32_t)len, sizeof(uint8_t));
+  if (b) {
+    memcpy(b, data, (size_t)len);
+    b[len] = 0;
+  }
   return b;
 }
 
@@ -481,15 +513,76 @@ void pion_host_run(const char *title, int64_t title_len, mb_frame_fn frame, mb_p
 
 // ---- Text & Glyph Atlas bridges ----
 
+// Stack-backed temporary MoonBit UTF-16 string for synchronous non-retaining FFI calls (shape, text_key).
+// UTF-16 unit count is always <= UTF-8 byte count, so byte_len <= PION_U16_STACK_MAX always fits in 1 pass.
+#define PION_U16_STACK_MAX 512
+typedef struct {
+  uint32_t hdr[2];
+  uint16_t data[PION_U16_STACK_MAX + 1];
+} pion_u16_stack_t;
+typedef char pion_u16_stack_offset_check[(offsetof(pion_u16_stack_t, data) == 8) ? 1 : -1];
+
+// Grow-only reusable scratch buffer for `pion_host_shape` output: `text_cache.buf` passes 32,768 doubles (256 KiB)
+// on every shape call, which would otherwise trigger Android Bionic Scudo's >64 KiB secondary mmap/munmap path
+// and 256 KiB calloc zero-fill per call. Guarded atomically so concurrent/reentrant callers fall back safely.
+#ifdef _MSC_VER
+static volatile long pion_shape_out_busy = 0;
+static int pion_shape_out_try_acquire(void) { return _InterlockedExchange(&pion_shape_out_busy, 1) == 0; }
+static void pion_shape_out_release(void) { _InterlockedExchange(&pion_shape_out_busy, 0); }
+#else
+static int pion_shape_out_busy = 0;
+static int pion_shape_out_try_acquire(void) { return __atomic_exchange_n(&pion_shape_out_busy, 1, __ATOMIC_ACQUIRE) == 0; }
+static void pion_shape_out_release(void) { __atomic_store_n(&pion_shape_out_busy, 0, __ATOMIC_RELEASE); }
+#endif
+static uint32_t *pion_shape_out_hdr = NULL;
+static int32_t pion_shape_out_cap = 0;
+
 int32_t pion_host_shape(const char *utf8, int64_t utf8_len, double size, int32_t weight, int32_t style,
                         double *out, int32_t out_doubles) {
   if (!out || out_doubles < 4) return 0;
-  moonbit_string_t s = pion_mb_str_from_utf8(utf8, utf8_len);
-  if (!s) return 0;
-  double *mb_out = pion_mb_make_double_array(out_doubles);
-  if (!mb_out) {
-    moonbit_decref(s);
-    return 0;
+  pion_u16_stack_t stk;
+  moonbit_string_t s;
+  int s_heap = 0;
+  if (!utf8 || utf8_len <= 0) {
+    stk.hdr[0] = 0;
+    stk.hdr[1] = 2;
+    stk.data[0] = 0;
+    s = stk.data;
+  } else if (utf8_len <= PION_U16_STACK_MAX) {
+    int32_t u16_len = pion_utf8_to_u16_buf(utf8, utf8_len, stk.data, PION_U16_STACK_MAX);
+    stk.hdr[0] = (uint32_t)u16_len;
+    stk.hdr[1] = 2;
+    s = stk.data;
+  } else {
+    s = pion_mb_str_from_utf8(utf8, utf8_len);
+    if (!s) return 0;
+    s_heap = 1;
+  }
+  double *mb_out = NULL;
+  int used_scratch = 0;
+  if (pion_shape_out_try_acquire()) {
+    if (out_doubles > pion_shape_out_cap) {
+      size_t total = 8 + ((size_t)out_doubles + 1) * sizeof(double);
+      uint32_t *next = (uint32_t *)malloc(total);
+      if (!next) {
+        pion_shape_out_release();
+        if (s_heap) moonbit_decref(s);
+        return 0;
+      }
+      free(pion_shape_out_hdr);
+      pion_shape_out_hdr = next;
+      pion_shape_out_cap = out_doubles;
+    }
+    pion_shape_out_hdr[0] = (uint32_t)out_doubles;
+    pion_shape_out_hdr[1] = 2;
+    mb_out = (double *)(pion_shape_out_hdr + 2);
+    used_scratch = 1;
+  } else {
+    mb_out = (double *)mb_alloc_uninit(out_doubles, sizeof(double));
+    if (!mb_out) {
+      if (s_heap) moonbit_decref(s);
+      return 0;
+    }
   }
   int32_t k = mb_host_shape(s, size, weight, style, mb_out);
   if (k > 0) {
@@ -497,15 +590,36 @@ int32_t pion_host_shape(const char *utf8, int64_t utf8_len, double size, int32_t
     if (copy_n > out_doubles) copy_n = out_doubles;
     memcpy(out, mb_out, (size_t)copy_n * sizeof(double));
   }
-  moonbit_decref(mb_out);
-  moonbit_decref(s);
+  if (used_scratch) {
+    pion_shape_out_release();
+  } else {
+    moonbit_decref(mb_out);
+  }
+  if (s_heap) moonbit_decref(s);
   return k;
 }
 
 int32_t pion_host_text_key(const char *utf8, int64_t utf8_len, double size, int32_t weight, int32_t style) {
-  moonbit_string_t s = pion_mb_str_from_utf8(utf8, utf8_len);
+  pion_u16_stack_t stk;
+  moonbit_string_t s;
+  int s_heap = 0;
+  if (!utf8 || utf8_len <= 0) {
+    stk.hdr[0] = 0;
+    stk.hdr[1] = 2;
+    stk.data[0] = 0;
+    s = stk.data;
+  } else if (utf8_len <= PION_U16_STACK_MAX) {
+    int32_t u16_len = pion_utf8_to_u16_buf(utf8, utf8_len, stk.data, PION_U16_STACK_MAX);
+    stk.hdr[0] = (uint32_t)u16_len;
+    stk.hdr[1] = 2;
+    s = stk.data;
+  } else {
+    s = pion_mb_str_from_utf8(utf8, utf8_len);
+    if (!s) return -1;
+    s_heap = 1;
+  }
   int32_t r = mb_host_text_key(s, size, weight, style);
-  moonbit_decref(s);
+  if (s_heap) moonbit_decref(s);
   return r;
 }
 
@@ -522,9 +636,10 @@ int32_t pion_host_glyph_picture(int32_t key, uint8_t *out, int32_t out_len) {
 
 int32_t pion_host_atlas_put(int32_t x, int32_t y, int32_t w, int32_t h, const uint8_t *px, int32_t px_len) {
   if (!px || px_len <= 0) return 0;
-  moonbit_bytes_t mb_px = moonbit_make_bytes(px_len, 0);
+  moonbit_bytes_t mb_px = (moonbit_bytes_t)mb_alloc_uninit(px_len, sizeof(uint8_t));
   if (!mb_px) return 0;
   memcpy(mb_px, px, (size_t)px_len);
+  mb_px[px_len] = 0;
   int32_t ok = mb_host_atlas_put(x, y, w, h, mb_px);
   moonbit_decref(mb_px);
   return ok;
@@ -532,11 +647,12 @@ int32_t pion_host_atlas_put(int32_t x, int32_t y, int32_t w, int32_t h, const ui
 
 void pion_host_glyphs_ahead(const int64_t *keys_slots, int32_t n) {
   if (!keys_slots || n <= 0) return;
-  int32_t *keys = (int32_t *)malloc((size_t)n * sizeof(int32_t));
+  int32_t stack_keys[256];
+  int32_t *keys = n <= 256 ? stack_keys : (int32_t *)malloc((size_t)n * sizeof(int32_t));
   if (!keys) return;
   for (int32_t i = 0; i < n; i++) keys[i] = (int32_t)keys_slots[i];
   mb_host_glyphs_ahead(keys, n);
-  free(keys);
+  if (keys != stack_keys) free(keys);
 }
 
 int32_t pion_host_face_add(int32_t face, const char *path, int64_t path_len, int32_t weight) {

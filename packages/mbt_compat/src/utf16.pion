@@ -118,9 +118,13 @@ fn seq_units(n : Int) -> Int {
 
 let U16_CACHE_MIN : Int = 64
 
-let U16_CK : Int = 32
+let U16_CACHE_MAX : Int = 1048576
 
-let U16_CACHE_SLOTS : Int = 4
+let U16_CK : Int = 16
+
+let U16_DIRECT_MAX : Int = 4096
+
+let U16_CACHE_SLOTS : Int = 16
 
 struct U16Index {
   s : String
@@ -128,40 +132,80 @@ struct U16Index {
   nbytes : Int
   units : Int
   ascii : Bool
+  u16 : Array[Int]
   ck_byte : Array[Int]
   ck_unit : Array[Int]
 }
 
 struct U16Cache {
+  mut last : Option[U16Index]
   entries : Array[U16Index]
   mut next : Int
 }
 
-let U16_CACHE : Mutex[U16Cache] = Mutex::new(U16Cache::{ entries: [], next: 0 })
+let U16_CACHE : Mutex[U16Cache] = Mutex::new(U16Cache::{ last: None, entries: [], next: 0 })
 
 fn u16_build(s : String, addr : Int64) -> U16Index {
   let n = s.length()
+  let mut i = 0
+  while i < n && s.code_unit_at(i) < 0x80 {
+    i = i + 1
+  }
+  if i == n {
+    return U16Index::{ s, addr, nbytes: n, units: n, ascii: true, u16: [], ck_byte: [], ck_unit: [] }
+  }
+  let keep_u16 = n <= U16_DIRECT_MAX
+  let u16 : Array[Int] = []
   let ck_byte : Array[Int] = []
   let ck_unit : Array[Int] = []
-  let mut ascii = true
-  let mut i = 0
-  let mut u = 0
+  let mut ck_next = 0
+  while ck_next < i {
+    ck_byte.push(ck_next)
+    ck_unit.push(ck_next)
+    ck_next = ck_next + U16_CK
+  }
+  if keep_u16 {
+    let mut j = 0
+    while j < i {
+      u16.push(s.code_unit_at(j))
+      j = j + 1
+    }
+  }
+  let mut u = i
   while i < n {
     let b = s.code_unit_at(i)
-    let l = if b < 0x80 { 1 } else { seq_len(s, i) }
-    if b >= 0x80 {
-      ascii = false
+    if b < 0x80 {
+      if ck_byte.length() * U16_CK <= u {
+        ck_byte.push(i)
+        ck_unit.push(u)
+      }
+      if keep_u16 {
+        u16.push(b)
+      }
+      u = u + 1
+      i = i + 1
+    } else {
+      let l = seq_len(s, i)
+      let w = seq_units(l)
+      // Checkpoints whose unit falls in [u, u + w) start at this scalar.
+      while ck_byte.length() * U16_CK < u + w {
+        ck_byte.push(i)
+        ck_unit.push(u)
+      }
+      if keep_u16 {
+        let c = seq_scalar(s, i, l)
+        if l == 4 {
+          u16.push(0xD800 + ((c - 0x10000) >> 10))
+          u16.push(0xDC00 + ((c - 0x10000) & 0x3FF))
+        } else {
+          u16.push(c)
+        }
+      }
+      u = u + w
+      i = i + l
     }
-    let w = seq_units(l)
-    // Checkpoints whose unit falls in [u, u + w) start at this scalar.
-    while ck_byte.length() * U16_CK < u + w {
-      ck_byte.push(i)
-      ck_unit.push(u)
-    }
-    u = u + w
-    i = i + l
   }
-  U16Index::{ s, addr, nbytes: n, units: u, ascii, ck_byte, ck_unit }
+  U16Index::{ s, addr, nbytes: n, units: u, ascii: false, u16, ck_byte, ck_unit }
 }
 
 /// The cached index of `s` (built and inserted on a miss).
@@ -169,8 +213,13 @@ fn u16_index(s : String) -> U16Index {
   let addr = ptr_addr(str_data_ptr(s))
   let n = s.length()
   U16_CACHE.with_lock(fn(c : U16Cache) -> U16Index {
+    match c.last {
+      Some(e) if e.addr == addr && e.nbytes == n => return e
+      _ => ()
+    }
     for e in c.entries {
       if e.addr == addr && e.nbytes == n {
+        c.last = Some(e)
         return e
       }
     }
@@ -181,8 +230,14 @@ fn u16_index(s : String) -> U16Index {
       c.entries[c.next] = e
       c.next = (c.next + 1) % U16_CACHE_SLOTS
     }
+    c.last = Some(e)
     e
   })
+}
+
+fn u16_can_cache(s : String) -> Bool {
+  let n = s.length()
+  n >= U16_CACHE_MIN && n <= U16_CACHE_MAX
 }
 
 fn utf16_len_scan(s : String) -> Int {
@@ -208,31 +263,97 @@ fn code_unit_from(s : String, idx : Int, i0 : Int, u0 : Int) -> Int {
   let mut i = i0
   let mut u = u0
   while i < n {
-    let l = seq_len(s, i)
-    let c = seq_scalar(s, i, l)
-    if l == 4 {
+    let b = s.code_unit_at(i)
+    if b < 0x80 {
       if u == idx {
-        return 0xD800 + ((c - 0x10000) >> 10)
-      }
-      if u + 1 == idx {
-        return 0xDC00 + ((c - 0x10000) & 0x3FF)
-      }
-      u = u + 2
-    } else {
-      if u == idx {
-        return c
+        return b
       }
       u = u + 1
+      i = i + 1
+    } else {
+      let l = seq_len(s, i)
+      let c = seq_scalar(s, i, l)
+      if l == 4 {
+        if u == idx {
+          return 0xD800 + ((c - 0x10000) >> 10)
+        }
+        if u + 1 == idx {
+          return 0xDC00 + ((c - 0x10000) & 0x3FF)
+        }
+        u = u + 2
+      } else {
+        if u == idx {
+          return c
+        }
+        u = u + 1
+      }
+      i = i + l
     }
-    i = i + l
   }
   panic("index out of bounds: utf16_code_unit_at(\{idx}), length \{u}")
 }
 
+fn code_unit_with_idx(e : U16Index, idx : Int) -> Int {
+  if idx < 0 || idx >= e.units {
+    panic("index out of bounds: utf16_code_unit_at(\{idx}), length \{e.units}")
+  }
+  if e.ascii {
+    return e.s.code_unit_at(idx)
+  }
+  if e.u16.length() > 0 {
+    return e.u16[idx]
+  }
+  let c = idx / U16_CK
+  code_unit_from(e.s, idx, e.ck_byte[c], e.ck_unit[c])
+}
+
+/// Byte offset of UTF-16 offset `utf16_off` walking from byte `i0` / unit `u0` (a scalar start).
+fn utf16_to_utf8_from(s : String, utf16_off : Int, i0 : Int, u0 : Int) -> Int {
+  let n = s.length()
+  let mut i = i0
+  let mut u = u0
+  while i < n {
+    if u == utf16_off {
+      return i
+    }
+    let b = s.code_unit_at(i)
+    if b < 0x80 {
+      u = u + 1
+      i = i + 1
+    } else {
+      let l = seq_len(s, i)
+      let w = seq_units(l)
+      if u + w > utf16_off {
+        return i
+      }
+      u = u + w
+      i = i + l
+    }
+  }
+  if u == utf16_off {
+    return n
+  }
+  panic("index out of bounds: utf16_to_utf8_off(\{utf16_off}), length \{u}")
+}
+
+fn utf16_to_utf8_with_idx(e : U16Index, utf16_off : Int) -> Int {
+  if utf16_off < 0 || utf16_off > e.units {
+    panic("index out of bounds: utf16_to_utf8_off(\{utf16_off}), length \{e.units}")
+  }
+  if utf16_off == e.units {
+    return e.nbytes
+  }
+  if e.ascii {
+    return utf16_off
+  }
+  let c = utf16_off / U16_CK
+  utf16_to_utf8_from(e.s, utf16_off, e.ck_byte[c], e.ck_unit[c])
+}
+
 /// MoonBit `String::length()`: number of UTF-16 code units. O(1) after the
-/// first call on a string of >= 64 bytes (see the index cache above).
+/// first call on a string of 64 B..1 MiB (see the index cache above).
 pub fn utf16_len(s : String) -> Int {
-  if s.length() < U16_CACHE_MIN {
+  if !u16_can_cache(s) {
     return utf16_len_scan(s)
   }
   u16_index(s).units
@@ -240,43 +361,40 @@ pub fn utf16_len(s : String) -> Int {
 
 /// MoonBit `String::code_unit_at(idx)` / `s[idx]`: the UTF-16 code unit at
 /// `idx` (surrogate halves for scalars >= U+10000). Panics when `idx` is out
-/// of `0..<utf16_len(s)`. O(1) for indexed ASCII strings, at most 32 units of
-/// walking for other indexed strings.
+/// of `0..<utf16_len(s)`. O(1) for indexed ASCII and <= 4 KiB strings, at most
+/// `U16_CK` units of walking for longer non-ASCII strings.
 pub fn utf16_code_unit_at(s : String, idx : Int) -> Int {
   if idx < 0 {
     panic("index out of bounds: utf16_code_unit_at(\{idx})")
   }
-  if s.length() < U16_CACHE_MIN {
+  if !u16_can_cache(s) {
     return code_unit_from(s, idx, 0, 0)
   }
-  let e = u16_index(s)
-  if idx >= e.units {
-    panic("index out of bounds: utf16_code_unit_at(\{idx}), length \{e.units}")
-  }
-  if e.ascii {
-    return s.code_unit_at(idx)
-  }
-  let c = idx / U16_CK
-  code_unit_from(s, idx, e.ck_byte[c], e.ck_unit[c])
+  code_unit_with_idx(u16_index(s), idx)
 }
 
 /// Every UTF-16 code unit of `s`, in order (one O(n) pass, no cache): for a
-/// loop hoisted by the translator, or when many strings are indexed in turn
-/// (the index cache keeps only the last 4).
+/// loop hoisted by the translator, or when many strings are indexed in turn.
 pub fn utf16_units(s : String) -> Array[Int] {
   let out : Array[Int] = []
   let n = s.length()
   let mut i = 0
   while i < n {
-    let l = seq_len(s, i)
-    let c = seq_scalar(s, i, l)
-    if l == 4 {
-      out.push(0xD800 + ((c - 0x10000) >> 10))
-      out.push(0xDC00 + ((c - 0x10000) & 0x3FF))
+    let b = s.code_unit_at(i)
+    if b < 0x80 {
+      out.push(b)
+      i = i + 1
     } else {
-      out.push(c)
+      let l = seq_len(s, i)
+      let c = seq_scalar(s, i, l)
+      if l == 4 {
+        out.push(0xD800 + ((c - 0x10000) >> 10))
+        out.push(0xDC00 + ((c - 0x10000) & 0x3FF))
+      } else {
+        out.push(c)
+      }
+      i = i + l
     }
-    i = i + l
   }
   out
 }
@@ -288,25 +406,10 @@ pub fn utf16_to_utf8_off(s : String, utf16_off : Int) -> Int {
   if utf16_off < 0 {
     panic("index out of bounds: utf16_to_utf8_off(\{utf16_off})")
   }
-  let n = s.length()
-  let mut i = 0
-  let mut u = 0
-  while i < n {
-    if u == utf16_off {
-      return i
-    }
-    let l = seq_len(s, i)
-    let w = seq_units(l)
-    if u + w > utf16_off {
-      return i
-    }
-    u = u + w
-    i = i + l
+  if u16_can_cache(s) {
+    return utf16_to_utf8_with_idx(u16_index(s), utf16_off)
   }
-  if u == utf16_off {
-    return n
-  }
-  panic("index out of bounds: utf16_to_utf8_off(\{utf16_off}), length \{u}")
+  utf16_to_utf8_from(s, utf16_off, 0, 0)
 }
 
 /// UTF-16 offset of byte offset `utf8_off` (`0..=s.length()`). A byte offset
@@ -437,26 +540,20 @@ pub fn scalar_len(s : String) -> Int {
   k
 }
 
-fn is_trailing_at(s : String, u : Int) -> Bool {
-  let c = utf16_code_unit_at(s, u)
+fn is_trailing_cu(c : Int) -> Bool {
   c >= 0xDC00 && c <= 0xDFFF
 }
 
-fn is_leading_at(s : String, u : Int) -> Bool {
-  let c = utf16_code_unit_at(s, u)
+fn is_leading_cu(c : Int) -> Bool {
   c >= 0xD800 && c <= 0xDBFF
 }
 
-/// Copy of the bytes between two UTF-16 offsets that are not inside a pair.
-fn utf16_copy(s : String, start : Int, end : Int) -> String {
-  if start >= end {
-    return ""
-  }
-  let b0 = utf16_to_utf8_off(s, start)
-  let b1 = utf16_to_utf8_off(s, end)
-  let sb = StringBuilder::with_capacity(b1 - b0)
-  sb.write_substring(s, b0, b1)
-  sb.to_string()
+fn is_trailing_at(s : String, u : Int) -> Bool {
+  is_trailing_cu(utf16_code_unit_at(s, u))
+}
+
+fn is_leading_at(s : String, u : Int) -> Bool {
+  is_leading_cu(utf16_code_unit_at(s, u))
 }
 
 /// MoonBit `s[start:end]` (`String::clamped_view`), owned: offsets are clamped
@@ -464,7 +561,40 @@ fn utf16_copy(s : String, start : Int, end : Int) -> String {
 /// the pair, an interior end inside a pair moves back before it, and an empty
 /// or inverted range yields `""`.
 pub fn utf16_slice(s : String, start : Int, end : Int) -> String {
-  let len = utf16_len(s)
+  if u16_can_cache(s) {
+    let e = u16_index(s)
+    let len = e.units
+    if e.ascii {
+      let lo = if start <= 0 { 0 } else if start >= len { len } else { start }
+      let hi = if end <= 0 { 0 } else if end >= len { len } else { end }
+      return if lo >= hi { "" } else { s.slice(lo, hi) }
+    }
+    let lo = if start <= 0 {
+      0
+    } else if start >= len {
+      len
+    } else if is_trailing_cu(code_unit_with_idx(e, start)) && is_leading_cu(code_unit_with_idx(e, start - 1)) {
+      start + 1
+    } else {
+      start
+    }
+    let hi = if end <= 0 {
+      0
+    } else if end >= len {
+      len
+    } else if is_trailing_cu(code_unit_with_idx(e, end)) && is_leading_cu(code_unit_with_idx(e, end - 1)) {
+      end - 1
+    } else {
+      end
+    }
+    if lo >= hi {
+      return ""
+    }
+    let b0 = utf16_to_utf8_with_idx(e, lo)
+    let b1 = utf16_to_utf8_with_idx(e, hi)
+    return if b0 >= b1 { "" } else { s.slice(b0, b1) }
+  }
+  let len = utf16_len_scan(s)
   let lo = if start <= 0 {
     0
   } else if start >= len {
@@ -486,7 +616,9 @@ pub fn utf16_slice(s : String, start : Int, end : Int) -> String {
   if lo >= hi {
     return ""
   }
-  utf16_copy(s, lo, hi)
+  let b0 = utf16_to_utf8_from(s, lo, 0, 0)
+  let b1 = utf16_to_utf8_from(s, hi, b0, lo)
+  if b0 >= b1 { "" } else { s.slice(b0, b1) }
 }
 
 /// MoonBit `s[start:]`.
@@ -497,11 +629,45 @@ pub fn utf16_slice_from(s : String, start : Int) -> String {
 /// MoonBit `StringBuilder::write_substring(self, s, start, len)` where `start` and `len`
 /// are UTF-16 code-unit offset and length (unlike Pion stdlib's UTF-8 byte `[start, end)`).
 /// Panics if `start < 0`, `len < 0`, `start + len > utf16_len(s)`, or either boundary splits
-/// a surrogate pair (matching MoonBit's fail-closed `write_substring` / `utf16_exact_view`),
-/// in a single O(start + len) UTF-8 pass without allocating an intermediate `String`.
+/// a surrogate pair (matching MoonBit's fail-closed `write_substring` / `utf16_exact_view`).
 pub fn sb_write_substring(sb : StringBuilder, s : String, start : Int, len : Int) -> Unit {
   if start < 0 || len < 0 {
     panic("abort: sb_write_substring(\{start}, \{len}) negative index or length")
+  }
+  if u16_can_cache(s) {
+    let e = u16_index(s)
+    if start > e.units {
+      panic("abort: sb_write_substring(\{start}, \{len}) out of bounds, length \{e.units}")
+    }
+    if e.ascii {
+      let end = start + len
+      if end > e.units {
+        panic("abort: sb_write_substring(\{start}, \{len}) out of bounds, length \{e.units}")
+      }
+      if len > 0 {
+        sb.write_substring(s, start, end)
+      }
+      return
+    }
+    if start < e.units && is_trailing_cu(code_unit_with_idx(e, start)) {
+      panic("abort: sb_write_substring start \{start} splits a surrogate pair")
+    }
+    let end = start + len
+    if end > e.units {
+      panic("abort: sb_write_substring(\{start}, \{len}) out of bounds, length \{e.units}")
+    }
+    if end < e.units && is_trailing_cu(code_unit_with_idx(e, end)) {
+      panic("abort: sb_write_substring end splits a surrogate pair")
+    }
+    if len == 0 {
+      return
+    }
+    let b0 = utf16_to_utf8_with_idx(e, start)
+    let b1 = utf16_to_utf8_with_idx(e, end)
+    if b1 > b0 {
+      sb.write_substring(s, b0, b1)
+    }
+    return
   }
   let n = s.length()
   let mut b = 0
@@ -516,16 +682,22 @@ pub fn sb_write_substring(sb : StringBuilder, s : String, start : Int, len : Int
       b1 = b
       break
     }
-    let l = seq_len(s, b)
-    let step = if l == 4 { 2 } else { 1 }
-    if b0 < 0 && u < start && start < u + step {
-      panic("abort: sb_write_substring start \{start} splits a surrogate pair")
+    let ch = s.code_unit_at(b)
+    if ch < 0x80 {
+      u = u + 1
+      b = b + 1
+    } else {
+      let l = seq_len(s, b)
+      let step = if l == 4 { 2 } else { 1 }
+      if b0 < 0 && u < start && start < u + step {
+        panic("abort: sb_write_substring start \{start} splits a surrogate pair")
+      }
+      if b0 >= 0 && u - start < len && len < (u + step) - start {
+        panic("abort: sb_write_substring end splits a surrogate pair")
+      }
+      u = u + step
+      b = b + l
     }
-    if b0 >= 0 && u - start < len && len < (u + step) - start {
-      panic("abort: sb_write_substring end splits a surrogate pair")
-    }
-    u = u + step
-    b = b + l
   }
   if b0 < 0 && u == start {
     b0 = b
@@ -544,32 +716,152 @@ pub fn sb_write_substring(sb : StringBuilder, s : String, start : Int, len : Int
 /// MoonBit `String::exact_view(start~, end~)`, owned: panics unless
 /// `0 <= start <= end <= len` and neither bound lands on a trailing surrogate.
 pub fn utf16_exact_view(s : String, start : Int, end : Int) -> String {
-  let len = utf16_len(s)
-  if !(start >= 0 && start <= end && end <= len) {
+  if u16_can_cache(s) {
+    let e = u16_index(s)
+    let len = e.units
+    if !(start >= 0 && start <= end && end <= len) {
+      panic("abort: utf16_exact_view(\{start}, \{end}) out of bounds, length \{len}")
+    }
+    if e.ascii {
+      return if start == end { "" } else { s.slice(start, end) }
+    }
+    if start < len && is_trailing_cu(code_unit_with_idx(e, start)) {
+      panic("abort: utf16_exact_view start \{start} splits a surrogate pair")
+    }
+    if end < len && is_trailing_cu(code_unit_with_idx(e, end)) {
+      panic("abort: utf16_exact_view end \{end} splits a surrogate pair")
+    }
+    if start == end {
+      return ""
+    }
+    let b0 = utf16_to_utf8_with_idx(e, start)
+    let b1 = utf16_to_utf8_with_idx(e, end)
+    return if b0 >= b1 { "" } else { s.slice(b0, b1) }
+  }
+  if start < 0 || end < start {
+    let len = utf16_len_scan(s)
     panic("abort: utf16_exact_view(\{start}, \{end}) out of bounds, length \{len}")
   }
-  if start < len && is_trailing_at(s, start) {
+  let n = s.length()
+  let mut b = 0
+  let mut u = 0
+  let mut b0 = -1
+  let mut b1 = -1
+  let mut split_start = false
+  let mut split_end = false
+  while b < n {
+    if b0 < 0 && u == start {
+      b0 = b
+    }
+    if b0 >= 0 && u == end {
+      b1 = b
+      break
+    }
+    let ch = s.code_unit_at(b)
+    if ch < 0x80 {
+      u = u + 1
+      b = b + 1
+    } else {
+      let l = seq_len(s, b)
+      let step = if l == 4 { 2 } else { 1 }
+      if b0 < 0 && u < start && start < u + step {
+        split_start = true
+        b0 = b
+      }
+      if b0 >= 0 && u < end && end < u + step {
+        split_end = true
+        b1 = b
+        break
+      }
+      u = u + step
+      b = b + l
+    }
+  }
+  if b0 < 0 && u == start {
+    b0 = b
+  }
+  if b0 >= 0 && b1 < 0 && u == end {
+    b1 = b
+  }
+  if b0 < 0 || b1 < 0 {
+    panic("abort: utf16_exact_view(\{start}, \{end}) out of bounds, length \{u}")
+  }
+  if split_start {
     panic("abort: utf16_exact_view start \{start} splits a surrogate pair")
   }
-  if end < len && is_trailing_at(s, end) {
+  if split_end {
     panic("abort: utf16_exact_view end \{end} splits a surrogate pair")
   }
-  utf16_copy(s, start, end)
+  if b0 >= b1 { "" } else { s.slice(b0, b1) }
 }
 
 /// MoonBit `String::get_view`, owned: `None` where `utf16_exact_view` panics.
 pub fn utf16_get_view(s : String, start : Int, end : Int) -> Option[String] {
-  let len = utf16_len(s)
-  if !(start >= 0 && start <= end && end <= len) {
+  if u16_can_cache(s) {
+    let e = u16_index(s)
+    let len = e.units
+    if !(start >= 0 && start <= end && end <= len) {
+      return None
+    }
+    if e.ascii {
+      return Some(if start == end { "" } else { s.slice(start, end) })
+    }
+    if start < len && is_trailing_cu(code_unit_with_idx(e, start)) {
+      return None
+    }
+    if end < len && is_trailing_cu(code_unit_with_idx(e, end)) {
+      return None
+    }
+    if start == end {
+      return Some("")
+    }
+    let b0 = utf16_to_utf8_with_idx(e, start)
+    let b1 = utf16_to_utf8_with_idx(e, end)
+    return Some(if b0 >= b1 { "" } else { s.slice(b0, b1) })
+  }
+  if start < 0 || end < start {
     return None
   }
-  if start < len && is_trailing_at(s, start) {
+  let n = s.length()
+  let mut b = 0
+  let mut u = 0
+  let mut b0 = -1
+  let mut b1 = -1
+  while b < n {
+    if b0 < 0 && u == start {
+      b0 = b
+    }
+    if b0 >= 0 && u == end {
+      b1 = b
+      break
+    }
+    let ch = s.code_unit_at(b)
+    if ch < 0x80 {
+      u = u + 1
+      b = b + 1
+    } else {
+      let l = seq_len(s, b)
+      let step = if l == 4 { 2 } else { 1 }
+      if b0 < 0 && u < start && start < u + step {
+        return None
+      }
+      if b0 >= 0 && u < end && end < u + step {
+        return None
+      }
+      u = u + step
+      b = b + l
+    }
+  }
+  if b0 < 0 && u == start {
+    b0 = b
+  }
+  if b0 >= 0 && b1 < 0 && u == end {
+    b1 = b
+  }
+  if b0 < 0 || b1 < 0 {
     return None
   }
-  if end < len && is_trailing_at(s, end) {
-    return None
-  }
-  Some(utf16_copy(s, start, end))
+  Some(if b0 >= b1 { "" } else { s.slice(b0, b1) })
 }
 
 /// MoonBit `for i, ch in s { ... }`: calls `f` with the scalar index

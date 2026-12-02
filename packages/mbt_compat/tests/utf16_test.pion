@@ -326,3 +326,80 @@ test "sb_write_substring uses UTF-16 (start, len) semantics for CJK, astral, and
   sb_write_substring(sb2, "", 0, 0)
   debug_assert(sb2.to_string() == "\u{1F600}|b|a\u{1F600}b", "astral segments: " + sb2.to_string())
 }
+
+fn check_utf16(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("utf16_test: " + msg)
+  }
+}
+
+fn repeat_str(s : String, n : Int) -> String {
+  let sb = StringBuilder::new()
+  for _i in 0..<n {
+    sb.write_string(s)
+  }
+  sb.to_string()
+}
+
+test "indexed UTF-16 code units, offsets, and slicing across ASCII, <=4KiB CJK+astral, and >4KiB tiers" {
+  // Tier 1: pure ASCII >= 64 bytes (zero-checkpoint ASCII fast path)
+  let ascii = repeat_str("0123456789abcdef", 6) // 96 bytes
+  check_utf16(utf16_len(ascii) == 96, "ascii len 96")
+  check_utf16(utf16_code_unit_at(ascii, 0) == 48 && utf16_code_unit_at(ascii, 95) == 102, "ascii ends")
+  check_utf16(utf16_to_utf8_off(ascii, 42) == 42 && utf16_to_utf8_off(ascii, 96) == 96, "ascii offsets")
+  check_utf16(utf16_exact_view(ascii, 16, 32) == "0123456789abcdef", "ascii exact_view")
+  check_utf16(utf16_slice(ascii, -5, 16) == "0123456789abcdef", "ascii clamped slice")
+  let sb_a = StringBuilder::new()
+  sb_write_substring(sb_a, ascii, 32, 16)
+  check_utf16(sb_a.to_string() == "0123456789abcdef", "ascii sb_write_substring")
+
+  // Tier 2: 64..4096 bytes with ASCII prefix >= U16_CK (16) and astral emoji (odd low surrogate U+1F601 = D83D DE01) straddling checkpoint 16
+  // Units 0..14 = 15 ASCII chars, units 15..16 = U+1F601 (straddles U16_CK=16!), then CJK
+  let prefix15 = "0123456789abcde"
+  let mid_str = prefix15 + "\u{1F601}" + repeat_str("\u{4E2D}\u{6587}xy", 16) // >64B, <=4096B
+  let mid_units = utf16_units(mid_str)
+  check_utf16(utf16_len(mid_str) == mid_units.length(), "mid len parity")
+  check_utf16(utf16_code_unit_at(mid_str, 15) == 0xD83D && utf16_code_unit_at(mid_str, 16) == 0xDE01, "mid odd low surrogate")
+  for i in 0..<mid_units.length() {
+    check_utf16(utf16_code_unit_at(mid_str, i) == mid_units[i], "mid cu parity at \{i}")
+  }
+  // Surrogate pair at [15, 16]: offset 16 maps to start of emoji (byte 15), exact/get reject split
+  check_utf16(utf16_to_utf8_off(mid_str, 15) == 15, "mid emoji start byte 15")
+  check_utf16(utf16_to_utf8_off(mid_str, 16) == 15, "mid emoji interior floors to byte 15")
+  check_utf16(utf16_to_utf8_off(mid_str, 17) == 19, "mid after emoji byte 19")
+  check_utf16(utf16_get_view(mid_str, 16, 18) is None, "mid get_view rejects split start")
+  check_utf16(utf16_get_view(mid_str, 14, 16) is None, "mid get_view rejects split end")
+  check_utf16(utf16_exact_view(mid_str, 15, 19) == "\u{1F601}\u{4E2D}\u{6587}", "mid exact_view across emoji+CJK")
+  check_utf16(utf16_slice(mid_str, 16, 19) == "\u{4E2D}\u{6587}", "mid slice moves split start past emoji")
+  check_utf16(utf16_slice(mid_str, 14, 16) == "e", "mid slice moves split end before emoji")
+  let sb_m = StringBuilder::new()
+  sb_write_substring(sb_m, mid_str, 15, 4)
+  check_utf16(sb_m.to_string() == "\u{1F601}\u{4E2D}\u{6587}", "mid sb_write_substring")
+
+  // Tier 3: > 4096 bytes (exercises checkpoint fallback without dense u16 array)
+  let huge = prefix15 + "\u{1F600}" + repeat_str("\u{4F60}\u{597D}\u{1F680}ab", 420) // ~5060 bytes
+  check_utf16(huge.length() > 4096, "huge must exceed 4096 bytes")
+  let huge_len = utf16_len(huge)
+  check_utf16(utf16_code_unit_at(huge, 15) == 0xD83D, "huge high surrogate at 15")
+  check_utf16(utf16_code_unit_at(huge, 16) == 0xDE00, "huge low surrogate at 16")
+  check_utf16(utf16_to_utf8_off(huge, 16) == 15, "huge emoji interior floors to 15")
+  check_utf16(utf16_to_utf8_off(huge, huge_len) == huge.length(), "huge end offset")
+  check_utf16(utf16_get_view(huge, 16, 19) is None, "huge get_view rejects split start")
+  check_utf16(utf16_exact_view(huge, huge_len - 6, huge_len) == "\u{4F60}\u{597D}\u{1F680}ab", "huge tail exact_view")
+  let sb_h = StringBuilder::new()
+  sb_write_substring(sb_h, huge, huge_len - 6, 6)
+  check_utf16(sb_h.to_string() == "\u{4F60}\u{597D}\u{1F680}ab", "huge tail sb_write_substring")
+
+  // Cache rotation across > 16 distinct strings (>= 64 bytes each)
+  let strs : Array[String] = []
+  for k in 0..<24 {
+    strs.push(repeat_str("\u{6D4B}\u{8BD5}" + k.to_string() + "-", 12))
+  }
+  for k in 0..<24 {
+    let s = strs[k]
+    let u = utf16_units(s)
+    check_utf16(utf16_len(s) == u.length(), "rotated len \{k}")
+    check_utf16(utf16_code_unit_at(s, u.length() - 1) == u[u.length() - 1], "rotated tail \{k}")
+    check_utf16(utf16_exact_view(s, 0, 2) == "\u{6D4B}\u{8BD5}", "rotated head \{k}")
+  }
+}
