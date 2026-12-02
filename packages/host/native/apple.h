@@ -2,6 +2,7 @@
 // renderer and the Core Text glyph atlas.
 #pragma once
 #include <stdint.h>
+#include <TargetConditionals.h>
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
 #import <QuartzCore/QuartzCore.h>
@@ -150,6 +151,22 @@ void mb_views_forget(int wid);
 // whether the pointer at (x, y) (the app's points) goes to a web view under
 // the canvas (the canvas's view lets it through)
 int mb_views_pass_through(double x, double y);
+#if TARGET_OS_OSX
+// whether (x, y) lies inside any attached, shown page view in the current window (covered or not)
+int mb_views_point_in_page(double x, double y);
+// whether tracking area `ta` belongs to a page WKWebView in the current window
+int mb_views_page_tracking(id ta);
+// whether NSView `view` is inside an attached, shown page view in the current window
+int mb_views_owns_view(id view);
+// update which page view holds hover at (x, y) in the current window, sending mouseExited to any other
+void mb_views_sync_hover(double x, double y, id event);
+// clear hover on all attached page views in the current window (e.g. pointer left window)
+void mb_views_clear_hover(id event);
+// update whether window `wid` is visible (not miniaturized or ordered out) so page media suspends when hidden
+void mb_views_set_window_visible(int wid, int visible);
+// update whether the application itself is hidden (⌘H) so all page media suspends while hidden
+void mb_views_set_app_hidden(int hidden);
+#endif
 // who takes a finger (or the wheel) at (x, y) over a page under the canvas: "all", "through", "pinch" or "vertical"
 // (ui's NativeView::touch), its slop in points; NULL where there is no page
 const char *mb_views_touch_at(double x, double y, double *slop);
