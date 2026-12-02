@@ -1699,3 +1699,62 @@ test "native_host pure-UTF-8 app_calls and post bridge round-trip" {
   }
   host_utf8_check(found, "posted UTF-8 message must be received via post_next")
 }
+
+test "native_host shape, text_key, and glyphs_ahead handle stack and heap paths with reusable 32768-double scratch" {
+  install()
+  let big_buf = FixedArray::make(4 * 8192, 0.0)
+
+  // Empty string
+  let n0 = hostapi::shape("", 16.0, 400, 0, big_buf)
+  host_utf8_check(n0 == 0, "empty string must shape 0 clusters")
+
+  // Short stack path (<= 512 UTF-8 bytes) repeated against full 32,768-double buffer
+  let short_sample = "Hello \u{4E16}\u{754C} \u{1F680} 2026"
+  let mut first_n = -1
+  let mut first_adv = 0.0
+  let mut rep = 0
+  while rep < 8 {
+    let n = hostapi::shape(short_sample, 16.0, 400, 0, big_buf)
+    host_utf8_check(n >= 10, "short sample must shape >= 10 clusters, got \{n}")
+    let mut adv = 0.0
+    let mut i = 0
+    while i < n {
+      adv = adv + big_buf[i * 4 + 2]
+      i = i + 1
+    }
+    if rep == 0 {
+      first_n = n
+      first_adv = adv
+    } else {
+      host_utf8_check(n == first_n, "reusable scratch cluster count must stay stable")
+      host_utf8_check((adv - first_adv).abs() < 1.0e-6, "reusable scratch total advance must stay stable")
+    }
+    rep = rep + 1
+  }
+
+  // Long heap path (> 512 UTF-8 bytes)
+  let sb = StringBuilder::new()
+  let mut k = 0
+  while k < 40 {
+    sb.write_string("Long \u{4E2D}\u{6587} text segment ")
+    k = k + 1
+  }
+  let long_sample = sb.to_string()
+  host_utf8_check(long_sample.length() > 512, "long_sample must exceed 512 UTF-8 bytes")
+  let n_long = hostapi::shape(long_sample, 14.0, 400, 0, big_buf)
+  host_utf8_check(n_long > 400, "long sample must shape > 400 clusters, got \{n_long}")
+
+  // text_key stack (<= 512B) and heap (> 512B) paths
+  let k_short = hostapi::text_key(short_sample, 16.0, 400, 0)
+  let k_short2 = hostapi::text_key(short_sample, 16.0, 400, 0)
+  host_utf8_check(k_short >= 0 && k_short == k_short2, "short text_key must be stable non-negative")
+  let k_long = hostapi::text_key(long_sample, 14.0, 400, 0)
+  let k_long2 = hostapi::text_key(long_sample, 14.0, 400, 0)
+  host_utf8_check(k_long >= 0 && k_long == k_long2, "long text_key must be stable non-negative")
+
+  // glyphs_ahead stack (<= 256) and heap (> 256) paths
+  let small_keys = FixedArray::make(8, k_short)
+  hostapi::glyphs_ahead(small_keys, 8)
+  let large_keys = FixedArray::make(300, k_short)
+  hostapi::glyphs_ahead(large_keys, 300)
+}

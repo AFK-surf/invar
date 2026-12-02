@@ -17,11 +17,10 @@ MoonBit aborts and traps become Pion panics whose message starts with
 `abort:`, `index out of bounds`, `divide by zero`, `remainder by zero` or
 `divide result unrepresentable`.
 
-`utf16_len` / `utf16_code_unit_at` on strings of 64+ bytes use a small
-process-wide index cache (last 4 strings, behind a `Mutex`, keyed by data
-address + length while holding the string), so the translated loop
-`for i = 0; i < utf16_len(s); i = i + 1 { utf16_code_unit_at(s, i) }` is linear
-instead of quadratic.
+`utf16_len` / `utf16_code_unit_at` / `utf16_to_utf8_off` / slicing on strings of
+64 B..1 MiB use a small process-wide index cache (last 16 strings with MRU fast
+hit, behind a `Mutex`, keyed by data address + length while holding the string),
+so translated indexing and slicing loops stay linear instead of quadratic.
 
 From another package, construct `MapKey`-keyed maps with `ordered_map_new()` /
 `ordered_map_from_array()`: pionc 0.1.0 checks the trait bound of an imported
