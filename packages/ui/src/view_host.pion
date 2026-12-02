@@ -686,7 +686,7 @@ fn view_forget_inner(clear_hooks : Bool, preserve_primary_build~ : Bool = false)
   let c = g()
   targets_forget()
   lift_shadow_uncut.v = None
-  for id in mbt_compat::ordered_map_keys_iter(tree_fields).collect() {
+  for id in tree_fields.keys() {
     tree_field_gone(id)
   }
   tree_fields_asked.clear()
@@ -1270,18 +1270,20 @@ fn view_changes_taken(tree : view::Tree) -> Bool {
   let changed = tree.take_changed()
   for id in changed {
     if !view_block_poison.v {
-      view_blocks.remove(id)
+      view_blocks.remove_at(id.at, id.gen)
     }
   }
   // (what was let go lets go of what it drew)
   let removed = tree.take_removed()
   for id in removed {
-    view_blocks.remove(id)
+    let at = id.at
+    let gen = id.gen
+    view_blocks.remove_at(at, gen)
     ride_let_go(id)
-    ride_unkept.remove(id)
+    ride_unkept.remove_at(at, gen)
     island_watch_gone(id)
-    view_shape_bands.remove(id)
-    view_pictures.remove(id)
+    view_shape_bands.remove_at(at, gen)
+    view_pictures.remove_at(at, gen)
     inst_owners.tree_words.remove(id)
   }
   !changed.is_empty() || !removed.is_empty()
@@ -2070,7 +2072,9 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
   let is_hits = dr.mode == mode_hits
   let has_nav_veils = !is_hits && !nav_veils.is_empty()
   let has_nav_clips = !is_hits && !nav_clips.is_empty()
-  let has_scrolled = !scrolled.is_empty() && !shooting.v
+  let scrolled_len = if shooting.v { 0 } else { scrolled.length() }
+  let has_scrolled = scrolled_len > 0
+  let scrolled0 = if scrolled_len == 1 { scrolled[0] } else { view::NodeId::{ at: -1, gen: -1 } }
   let has_raised = !raised.is_empty()
   let has_unsteady = sticks || reveals
   let has_tree_scrims = tree.scrims_up()
@@ -2193,9 +2197,12 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
       lift_to(Some(c.id))
     }
     // (the root, the window, is drawn only when it carries its own content/ground)
-    if c.id.at == 0 && !c.clips && c.ground == 0L && c.words == "" && c.runs.is_empty() && c.picture is Option::None && c.glass is Option::None {
+    let cid = c.id
+    let cat = cid.at
+    if cat == 0 && !c.clips && c.ground == 0L && c.words == "" && c.runs.is_empty() && c.picture is Option::None && c.glass is Option::None {
       return false
     }
+    let cgen = cid.gen
     // (what a column scrolls by its offset alone, drawn whole as one (`offsets`): drawn again by its header alone where
     // nothing of it changed since, all it holds passed over; else begun, in a clip open from here, its open clip closed
     // with it)
@@ -2218,7 +2225,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
         }
       }
     }
-    if has_scrolled && scrolled.contains(c.id) {
+    if has_scrolled && (if scrolled_len == 1 { scrolled0 == cid } else { scrolled.contains(cid) }) {
       let k = clip_top()
       damage_known.push((dmax(x, clip_stack[k]), dmax(y, clip_stack[k + 1]), dmin(x + c.w * s, clip_stack[k + 2]), dmin(y + c.h * s, clip_stack[k + 3])),)
     }
@@ -2227,7 +2234,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
     // others, gone through again and again with nothing of it changed (ride_holder), in a row or in none, not in a list
     // drawn whole as one but in its rows; one found holding a row or an old view let be, never begun again)
     let nav_veil = if has_nav_veils {
-      match nav_veils.get(c.id) {
+      match nav_veils.get_at(cat, cgen) {
         Some(veil) => veil(x, y, c.w * s, c.h * s, self.clock)
         Option::None => None
       }
@@ -2235,7 +2242,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
       None
     }
     let nav_clip = if has_nav_clips {
-      match nav_clips.get(c.id) {
+      match nav_clips.get_at(cat, cgen) {
         Some(clip) => clip(x, c.w * s, self.clock)
         Option::None => None
       }
@@ -2276,7 +2283,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
           }
           // (what holds others kept, not drawn as kept though nothing of it changed: let go, ride_holder_moved)
           // (what holds others kept, not drawn as kept though nothing of it changed: let go, ride_holder_moved)
-          Option::None if holder && ride_kept.contains(c.id) => ride_holder_moved(c.id)
+          Option::None if holder && ride_kept.contains_at(cat, cgen) => ride_holder_moved(cid)
           Option::None =>
           self.ride_begin(c, paint_rev, x, y, a, ux, uy, clipping.length(), rings.length(), island=c.hosted, holder=holder)
         }
@@ -2579,6 +2586,17 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
         self.ride_spot(c, x, y, s, a, false)
       }
       (-1, 0)
+    } else if !view_draws_at(c, cat, cgen) {
+      if view_blocks.count != 0 {
+        view_blocks.remove_at(cat, cgen)
+      }
+      if view_pictures.count != 0 {
+        view_pictures.remove_at(cat, cgen)
+      }
+      if view_shape_bands.count != 0 {
+        view_shape_bands.remove_at(cat, cgen)
+      }
+      (-1, 0)
     } else {
       if c.blur > 0.0 && !is_hits {
         let sigma = c.blur * s
@@ -2602,7 +2620,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
         let top = particling[p_idx]
         let in_fade = fast_fade_scopes.length() > 0 && fast_fade_scopes[fast_fade_scopes.length() - 1].0 == p_idx
         if !in_fade && top.pf.old && !tree_fields.is_empty() {
-          match tree_fields.get(c.id) {
+          match tree_fields.get_at(cat, cgen) {
             Some(tf) if tf.st.text == "" && tf.st.marked == "" && self.ninst > k0 =>
             top.fast_fade.push((k0, self.ninst))
             _ => ()
@@ -2610,7 +2628,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
         }
       }
       if !glass_paint.solid && c.glass is Some(_) {
-        match view_blocks.get(c.id) {
+        match view_blocks.get_at(cat, cgen) {
           Option::Some(b) if b.glass_layer > 0 && b.glass_at >= 0 => {
             ride_spoil()
             match list_riding.v {
@@ -3114,13 +3132,16 @@ fn push_node_clip(c : view::Content, ground_drawn : view::GroundShape, x : Doubl
 /// kept and composed into the frame, its picture and its field over it. Where among the frame's instances its edge was
 /// composed, drawn after what it holds (-1: none).
 fn Ctx::view_drawn(self : Ctx, tree : view::Tree, c : view::Content, x : Double, y : Double, a : Double, s : Double, ux : Double, uy : Double, turn : Double, ground_drawn : view::GroundShape) -> (Int, Int) {
+  let cid = c.id
+  let cat = cid.at
+  let cgen = cid.gen
   // (nothing of its own drawn (view_draws: no ground, edge, words, picture, field...): no block made or composed, what
   // was kept of what it drew before let go (its block, its picture's shapes, their bands, as view_made lets them go),
   // what it holds drawn as ever)
-  if !view_draws(c) {
-    view_blocks.remove(c.id)
-    view_pictures.remove(c.id)
-    view_shape_bands.remove(c.id)
+  if !view_draws_at(c, cat, cgen) {
+    view_blocks.remove_at(cat, cgen)
+    view_pictures.remove_at(cat, cgen)
+    view_shape_bands.remove_at(cat, cgen)
     return (-1, 0)
   }
   // (its edge after what it holds and what it draws of its own over its ground (its picture, its words, its shapes, its
@@ -3128,7 +3149,7 @@ fn Ctx::view_drawn(self : Ctx, tree : view::Tree, c : view::Content, x : Double,
   // view's box with a border of no colour; with nothing over its ground, drawn with it)
   let edge_after = c.edge.0 > 0.0 &&
   (
-    tree.holds_drawn(c.id) ||
+    tree.holds_drawn(cid) ||
     c.image is Some(_) ||
     c.words != "" ||
     !c.runs.is_empty() ||
@@ -3136,14 +3157,14 @@ fn Ctx::view_drawn(self : Ctx, tree : view::Tree, c : view::Content, x : Double,
     !c.shapes.is_empty() ||
     !c.lines.is_empty() ||
     c.hosted ||
-    (!tree_fields.is_empty() && tree_fields.contains(c.id)) ||
-    (!tree_natives.is_empty() && tree_natives.contains(c.id)) ||
-    (!tree_streams.is_empty() && tree_streams.contains(c.id)) ||
-    (!tree_terminals.is_empty() && tree_terminals.contains(c.id))
+    tree_fields.contains_at(cat, cgen) ||
+    (!tree_natives.is_empty() && tree_natives.contains(cid)) ||
+    tree_streams.contains_at(cat, cgen) ||
+    tree_terminals.contains_at(cat, cgen)
   )
-  let edge_dashed = c.edge.0 > 0.0 && tree.edge_dashed_of(c.id)
+  let edge_dashed = c.edge.0 > 0.0 && tree.edge_dashed_of(cid)
   let origin_x = ux - glyphs_carried[0]
-  let plain_glyphs = c.halo.0 <= 0.0 && tree.glyphs_of(c.id) is Option::None
+  let plain_glyphs = c.halo.0 <= 0.0 && tree.glyphs_of(cid) is Option::None
   let prev_zoom = words_zoom.v
   let prev_scale = self.scale
   if s > 1.0 {
@@ -3156,7 +3177,7 @@ fn Ctx::view_drawn(self : Ctx, tree : view::Tree, c : view::Content, x : Double,
   let mut ring_at = -1
   let mut ring_count = 0
   if c.draws_any {
-    let block = match (if view_blocks_enabled.v && c.image is Option::None { view_blocks.get(c.id) } else { Option::None }) {
+    let block = match (if view_blocks_enabled.v && c.image is Option::None { view_blocks.get_at(cat, cgen) } else { Option::None }) {
       Option::Some(b) if (c.glass is Option::None || (b.solid == glass_paint.solid && b.glass_material == glass_paint.material && b.glass_contrast == glass_paint.contrast)) && (c.picture is Option::None || b.scale == self.scale) && (b.glyphs.is_empty() || (b.scale == self.scale && (b.zoom - words_zoom.v).abs() < 1.0e-6 && (ride_whole(origin_x - b.ux, prev_scale) || (plain_glyphs && self.view_rephase(b, origin_x))))) && (b.kept.is_empty() || glyphs_still(b.kept, prev_scale)) && b.edge_after == edge_after && b.edge_dashed == edge_dashed => {
         block_hit = true
         b
@@ -3184,7 +3205,7 @@ fn Ctx::view_drawn(self : Ctx, tree : view::Tree, c : view::Content, x : Double,
           ride_spoil()
           list_drawn_anew()
         } else if view_blocks_enabled.v {
-          view_blocks.put(c.id, b)
+          view_blocks.put(cid, b)
         }
         b
       }
@@ -3196,7 +3217,7 @@ fn Ctx::view_drawn(self : Ctx, tree : view::Tree, c : view::Content, x : Double,
     // (drawn bigger or smaller than laid out, what holds it with it: about where it is drawn, as a look's scale is; its
     // glyphs set on the pixels where they would be were nothing grown or shrunk, as an old view's are painted where they
     // are laid out and then its looks)
-    self.view_blit(c.id, block, x, y, a, ux, uy, ground=ground_drawn, adaptive_ink=c.adaptive_ink)
+    self.view_blit(cid, block, x, y, a, ux, uy, ground=ground_drawn, adaptive_ink=c.adaptive_ink)
     drawn_mid = block.drawn_mid
     ring_at = block.ring_at
     ring_count = block.ring_count
@@ -3209,7 +3230,7 @@ fn Ctx::view_drawn(self : Ctx, tree : view::Tree, c : view::Content, x : Double,
   }
   // (what the frame drew before it round where it says, larger, over its ground: View::magnifies; drawn anew each
   // frame, as a field is: no row it is in kept, nor a list drawn whole as one it is in)
-  match tree.magnifies_of(c.id) {
+  match tree.magnifies_of(cid) {
     Some(m) => {
       ride_spoil()
       list_drawn_anew()
@@ -3231,11 +3252,11 @@ fn Ctx::view_drawn(self : Ctx, tree : view::Tree, c : view::Content, x : Double,
   // is: no row it is in kept, nor the list drawn whole as one it is in (list_drawn_anew), whose copy held its caret as it
   // was, its paint, which asks the caret's next turn, not run: on a host keeping groups a field in a page's list had no
   // caret, or one that never blinked, till 2026-11-12, unit tests)
-  match (if tree_fields.is_empty() { None } else { tree_fields.get(c.id) }) {
+  match tree_fields.get_at(cat, cgen) {
     Some(tf) if c.bones == 0L && physical_equal(tf.view.tree, tree) => {
       ride_spoil()
       list_drawn_anew()
-      self.paint_tree_field(c.id, tf, x, y, c.w, c.h, s, a, laid=(ux, uy))
+      self.paint_tree_field(cid, tf, x, y, c.w, c.h, s, a, laid=(ux, uy))
     }
     _ => ()
   }
@@ -3244,7 +3265,7 @@ fn Ctx::view_drawn(self : Ctx, tree : view::Tree, c : view::Content, x : Double,
   // drawn whole as one it is in): where it went said by each frame that moved it. In its bones, none: hidden. As big as
   // it is drawn (View::ground_drawn: in a list that flips, opening to its new size with what is round it), not as laid
   // out: its hole jumped to its new height at once, over what is under it, till 2026-11-19)
-  match (if tree_natives.is_empty() { None } else { tree_natives.get(c.id) }) {
+  match (if tree_natives.is_empty() { None } else { tree_natives.get(cid) }) {
     Some(tn) if c.bones == 0L => {
       ride_spoil()
       list_drawn_anew()
@@ -3252,28 +3273,28 @@ fn Ctx::view_drawn(self : Ctx, tree : view::Tree, c : view::Content, x : Double,
       // hole never shows past what is drawn over it as that opens)
       let (nx, ny) = (x + ground_drawn.dx * s, y + ground_drawn.dy * s)
       let (nw, nh) = (dmax(0.0, c.w + ground_drawn.dw) * s, dmax(0.0, c.h + ground_drawn.dh) * s)
-      self.paint_tree_native(c.id, tn, nx, ny, nw, nh, s, ground_corners=ground_drawn.corners)
+      self.paint_tree_native(cid, tn, nx, ny, nw, nh, s, ground_corners=ground_drawn.corners)
     }
     _ => ()
   }
   // (a stream in it (ui's stream): the picture it shows where it is drawn and as big, each frame it is drawn, over what
   // its block draws, under what is drawn after it; drawn anew each time, as a picture is (no row it is in kept, nor the
   // list drawn whole as one it is in): the frame shown then. In its bones, none)
-  match (if tree_streams.is_empty() { None } else { tree_streams.get(c.id) }) {
+  match tree_streams.get_at(cat, cgen) {
     Some(ts) if c.bones == 0L => {
       ride_spoil()
       list_drawn_anew()
       let (sx, sy) = (x + ground_drawn.dx * s, y + ground_drawn.dy * s)
       let (sw, sh) = (dmax(0.0, c.w + ground_drawn.dw) * s, dmax(0.0, c.h + ground_drawn.dh) * s)
-      self.paint_tree_stream(c.id, ts, sx, sy, sw, sh, c.radius * s, a)
+      self.paint_tree_stream(cid, ts, sx, sy, sw, sh, c.radius * s, a)
     }
     _ => ()
   }
-  match (if tree_terminals.is_empty() { None } else { tree_terminals.get(c.id) }) {
+  match tree_terminals.get_at(cat, cgen) {
     Some(tt) if c.bones == 0L => {
       ride_spoil()
       list_drawn_anew()
-      self.paint_tree_terminal(c.id, tt, x, y, c.w, c.h, s, a, laid=(ux, uy))
+      self.paint_tree_terminal(cid, tt, x, y, c.w, c.h, s, a, laid=(ux, uy))
     }
     _ => ()
   }
@@ -10250,12 +10271,17 @@ fn Ctx::view_unseen(self : Ctx, c : view::Content, s : Double) -> Unit {
 ///|
 /// Whether the window's paint draws anything for content `c` of its own (Tree::each_drawn_laid_or_past: what holds
 /// nothing that does passed over): what the tree says it draws, its words set in runs or as drawn, a field of its own.
-fn view_draws(c : view::Content) -> Bool {
+fn view_draws_at(c : view::Content, at : Int, gen : Int) -> Bool {
   c.draws_any ||
-  (!tree_fields.is_empty() && tree_fields.contains(c.id)) ||
+  tree_fields.contains_at(at, gen) ||
   (!tree_natives.is_empty() && tree_natives.contains(c.id)) ||
-  (!tree_streams.is_empty() && tree_streams.contains(c.id)) ||
-  (!tree_terminals.is_empty() && tree_terminals.contains(c.id))
+  tree_streams.contains_at(at, gen) ||
+  tree_terminals.contains_at(at, gen)
+}
+
+///|
+fn view_draws(c : view::Content) -> Bool {
+  view_draws_at(c, c.id.at, c.id.gen)
 }
 
 ///|

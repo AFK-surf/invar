@@ -349,7 +349,7 @@ pub fn nav_flat_view[P](v : view::View, nav : Nav[P], page : (Ctx, P) -> Unit, o
         }
         let pv_id = pv.id()
         if transition.under_dim > 0.0 || transition.rise_dim > 0.0 || transition.edge_shadow {
-          nav_veils.set(pv_id, fn(x, y, w, h, now) {
+          nav_veils.put(pv_id, fn(x, y, w, h, now) {
             if signals::untracked(fn() { seen.get().stacked }) {
               nav.veil_of(k, transition, x, y, w, h, now)
             } else {
@@ -358,7 +358,7 @@ pub fn nav_flat_view[P](v : view::View, nav : Nav[P], page : (Ctx, P) -> Unit, o
           })
         }
         if transition.under_parallax < 1.0 {
-          nav_clips.set(pv_id, fn(x, w, now) {
+          nav_clips.put(pv_id, fn(x, w, now) {
             if signals::untracked(fn() { seen.get().stacked }) {
               nav.clip_of(k, transition, x, w, now)
             } else {

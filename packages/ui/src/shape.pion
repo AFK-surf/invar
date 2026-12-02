@@ -579,9 +579,48 @@ fn Ctx::segs_cut(self : Ctx, len : Int) -> Unit {
 ///|
 /// Instance `j` of the frame's kind 12 written at `b` in `a` from the frame's pieces (`n` of them).
 fn seg_inst_put(a : FixedArray[Double], b : Int, segs : Array[Double], j : Int, n : Int) -> Unit {
-  seg_inst.blit_to(a, len=inst_size, dst_offset=b)
   let first = j * 6
-  let last = if first + 6 < n { first + 6 } else { n }
+  if first + 6 <= n {
+    // (all six pieces: slots 0..31 written whole (the six pieces at seg_slots 0, 2, 3, 4, 6, 7 and seg_inst's own
+    // numbers between them), the rest of seg_inst after them, no blit of all of it first)
+    let p = 4 * first
+    { a[b] = segs[p] }
+    { a[b + 1] = segs[p + 1] }
+    { a[b + 2] = segs[p + 2] }
+    { a[b + 3] = segs[p + 3] }
+    { a[b + 4] = 0.0 }
+    { a[b + 5] = 12.0 }
+    { a[b + 6] = 0.0 }
+    { a[b + 7] = 0.0 }
+    { a[b + 8] = segs[p + 4] }
+    { a[b + 9] = segs[p + 5] }
+    { a[b + 10] = segs[p + 6] }
+    { a[b + 11] = segs[p + 7] }
+    { a[b + 12] = segs[p + 8] }
+    { a[b + 13] = segs[p + 9] }
+    { a[b + 14] = segs[p + 10] }
+    { a[b + 15] = segs[p + 11] }
+    { a[b + 16] = segs[p + 12] }
+    { a[b + 17] = segs[p + 13] }
+    { a[b + 18] = segs[p + 14] }
+    { a[b + 19] = segs[p + 15] }
+    { a[b + 20] = 0.0 }
+    { a[b + 21] = 0.0 }
+    { a[b + 22] = 0.0 }
+    { a[b + 23] = 0.0 }
+    { a[b + 24] = segs[p + 16] }
+    { a[b + 25] = segs[p + 17] }
+    { a[b + 26] = segs[p + 18] }
+    { a[b + 27] = segs[p + 19] }
+    { a[b + 28] = segs[p + 20] }
+    { a[b + 29] = segs[p + 21] }
+    { a[b + 30] = segs[p + 22] }
+    { a[b + 31] = segs[p + 23] }
+    seg_inst.blit_to(a, len=inst_size - 32, src_offset=32, dst_offset=b + 32)
+    return
+  }
+  seg_inst.blit_to(a, len=inst_size, dst_offset=b)
+  let last = n
   // (each read and written unchecked: the room for the instance there, `4 * n` numbers in the pieces, six slots in
   // an instance)
   for i in first..<last {

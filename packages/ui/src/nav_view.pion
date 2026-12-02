@@ -303,10 +303,10 @@ pub fn nav_view[P](v : view::View, nav : Nav[P], page : (Ctx, P) -> Unit, bg? : 
         // (let go as it leaves the stack: what it made forgotten, the app told; let go with the stack's node, kept)
         let pv_id = pv.id()
         if transition.under_dim > 0.0 || transition.rise_dim > 0.0 || transition.edge_shadow {
-          nav_veils.set(pv_id, fn(x, y, w, h, now) { nav.veil_of(k, transition, x, y, w, h, now) })
+          nav_veils.put(pv_id, fn(x, y, w, h, now) { nav.veil_of(k, transition, x, y, w, h, now) })
         }
         if transition.under_parallax < 1.0 {
-          nav_clips.set(pv_id, fn(x, w, now) { nav.clip_of(k, transition, x, w, now) })
+          nav_clips.put(pv_id, fn(x, w, now) { nav.clip_of(k, transition, x, w, now) })
         }
         pv.owns(fn() {
           nav_veils.remove(pv_id)
