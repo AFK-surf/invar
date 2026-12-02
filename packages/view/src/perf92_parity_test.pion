@@ -1,0 +1,212 @@
+// Perf-92 parity tests for `packages/view/src/{view,perf_aux}.pion` (panic-based checks that also run under `--release`):
+// - Handle-free `Tree::let_go_at` / `Tree::retire_parked_at` tear whole subtrees down (single-kid and multi-kid paths)
+//   exactly once per node, leave the shared `let_go_kids_at` / `let_go_kids_gen` scratch stacks empty, skip a sibling
+//   already let go from inside a callback, and never let go a node made in a recycled slot (generation check).
+// - `Tree::each_drawn_in_order` with the post-`f` `cur_len` sync stops cleanly when `f` disposes the tree (with or
+//   without skipping the node's run) and survives `f` letting go of a later subtree; pre-fetched `map_bits` keep
+//   `node_paint_flags_fast` equal to `paint_flags_of`.
+
+import "mbt_compat"
+
+fn v92_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("perf92_view_test: " + msg)
+  }
+}
+
+/// A (single kid B) -> B (3 kids C0..C2) -> each Ci 2 kids: 11 nodes under `root`, each counting its `owns` run in
+/// `drops`. Returns (A, B, [C0, C1, C2], every node of the subtree).
+fn v92_subtree(t : Tree, drops : mbt_compat::Ref[Int]) -> (View, View, Array[View], Array[View]) {
+  let all : Array[View] = []
+  let cs : Array[View] = []
+  let mut a = t.root()
+  let mut b = t.root()
+  t.root().box(fn(av) {
+    a = av
+    all.push(av)
+    av.owns(fn() { drops.v += 1 }) |> ignore
+    av.box(fn(bv) {
+      b = bv
+      all.push(bv)
+      bv.owns(fn() { drops.v += 1 }) |> ignore
+      for _ in 0..<3 {
+        bv.box(fn(cv) {
+          cs.push(cv)
+          all.push(cv)
+          cv.owns(fn() { drops.v += 1 }) |> ignore
+          for _ in 0..<2 {
+            cv.box(fn(gv) {
+              all.push(gv)
+              gv.owns(fn() { drops.v += 1 }) |> ignore
+            })
+            |> ignore
+          }
+        })
+        |> ignore
+      }
+    })
+    |> ignore
+  })
+  |> ignore
+  (a, b, cs, all)
+}
+
+fn v92_no_dup_free(t : Tree) -> Bool {
+  let seen : Array[Bool] = Array::make(t.nodes.length(), false)
+  for at in t.free {
+    if at < 0 || at >= seen.length() || seen[at] {
+      return false
+    }
+    seen[at] = true
+  }
+  true
+}
+
+test "perf92: handle-free let_go_at tears a subtree down once per node and leaves the scratch stacks empty" {
+  let t = Tree::new(fn(_) { () })
+  let drops = mbt_compat::ref_new(0)
+  let (a, _, _, all) = v92_subtree(t, drops)
+  v92_check(all.length() == 11, "expected 11 nodes, got " + all.length().to_string())
+  let let_go0 = t.work.let_go
+  let free0 = t.free.length()
+  a.let_go()
+  v92_check(t.work.let_go - let_go0 == 11, "expected 11 let go, got " + (t.work.let_go - let_go0).to_string())
+  v92_check(t.free.length() - free0 == 11, "expected 11 freed indexes")
+  v92_check(drops.v == 11, "expected 11 owns callbacks, got " + drops.v.to_string())
+  for v in all {
+    v92_check(!v.alive(), "node " + v.at.to_string() + " must be let go")
+  }
+  v92_check(v92_no_dup_free(t), "no index may be freed twice")
+  v92_check(let_go_kids_at.length() == 0 && let_go_kids_gen.length() == 0, "scratch stacks must be empty")
+  v92_check(t.root().alive() && t.nodes[0].kids.length() == 0, "root must stay with no kids")
+  t.dispose()
+  v92_check(let_go_kids_at.length() == 0 && let_go_kids_gen.length() == 0, "scratch stacks empty after dispose")
+}
+
+test "perf92: let_go_at skips a sibling let go from a callback and never lets go a node made in its recycled slot" {
+  let t = Tree::new(fn(_) { () })
+  let drops = mbt_compat::ref_new(0)
+  let (a, _, cs, all) = v92_subtree(t, drops)
+  let c1 = cs[1]
+  let c2 = cs[2]
+  let mut recycled = t.root()
+  // When C1 goes (inside B's multi-kid loop, C2 still queued on the scratch stack): let go of C2's whole run first,
+  // then make a new node under the root, which takes the slot C2 just freed with a new generation.
+  c1.owns(fn() {
+    c2.let_go()
+    t.root().box(fn(nv) { recycled = nv }) |> ignore
+  })
+  |> ignore
+  let let_go0 = t.work.let_go
+  a.let_go()
+  v92_check(t.work.let_go - let_go0 == 11, "each of the 11 nodes let go exactly once, got " + (t.work.let_go - let_go0).to_string())
+  v92_check(drops.v == 11, "expected 11 owns callbacks, got " + drops.v.to_string())
+  for v in all {
+    v92_check(!v.alive(), "node " + v.at.to_string() + " must be let go")
+  }
+  v92_check(recycled.at == c2.at && recycled.gen != c2.gen, "new node must take C2's freed slot with a new generation")
+  v92_check(recycled.alive(), "node made in the recycled slot must stay alive")
+  v92_check(let_go_kids_at.length() == 0 && let_go_kids_gen.length() == 0, "scratch stacks must be empty")
+  t.dispose()
+  v92_check(!recycled.alive(), "recycled node let go with the tree")
+}
+
+test "perf92: handle-free retire_parked_at parks a whole subtree once per node" {
+  let t = Tree::new(fn(_) { () })
+  let drops = mbt_compat::ref_new(0)
+  let (a, _, cs, all) = v92_subtree(t, drops)
+  // C0 retires C1's run from its own `owns` while C1 is still queued: C1 must then be skipped, not parked twice.
+  let c1 = cs[1]
+  cs[0].owns(fn() { c1.retire_parked() }) |> ignore
+  let parked0 = t.parked_garbage.length()
+  a.retire_parked()
+  v92_check(t.parked_garbage.length() - parked0 == 11, "expected 11 parked, got " + (t.parked_garbage.length() - parked0).to_string())
+  v92_check(drops.v == 11, "expected 11 owns callbacks, got " + drops.v.to_string())
+  for v in all {
+    v92_check(!v.alive(), "node " + v.at.to_string() + " must be retired")
+  }
+  let seen : Array[Bool] = Array::make(t.nodes.length(), false)
+  for e in t.parked_garbage {
+    let (at, _) = e
+    v92_check(!seen[at], "index " + at.to_string() + " parked twice")
+    seen[at] = true
+  }
+  v92_check(let_go_kids_at.length() == 0 && let_go_kids_gen.length() == 0, "scratch stacks must be empty")
+  v92_check(t.nodes[0].kids.length() == 0, "root must hold no kids after retiring A")
+  t.dispose()
+  v92_check(t.parked_garbage.length() == 0, "parked garbage drained by dispose")
+}
+
+fn v92_drawn_tree() -> (Tree, Array[View]) {
+  let rows : Array[View] = []
+  let tree = Tree::new(fn(root) {
+    for i in 0..<6 {
+      root.box(fn(b) {
+        rows.push(b)
+        b.width(Is(Some(120.0))).height(Is(Some(20.0))) |> ignore
+        if i == 1 {
+          b.words_edge(Is((1.5, 0xFF0000FFL))) |> ignore
+        }
+        b.box(fn(k) { k.width(Is(Some(10.0))).height(Is(Some(10.0))) |> ignore }) |> ignore
+      })
+      |> ignore
+    }
+  })
+  tree.laid_out(200.0)
+  (tree, rows)
+}
+
+test "perf92: each_drawn_in_order stops cleanly when f disposes the tree, skipping its run or not" {
+  for skip in [false, true] {
+    let (tree, _) = v92_drawn_tree()
+    let total = mbt_compat::ref_new(0)
+    tree.each_drawn_paint_ord(fn(_ord, _pflags, _c, _x, _y, _a, _s, _ux, _uy) {
+      total.v += 1
+      false
+    })
+    v92_check(total.v >= 13, "expected root + 12 drawn nodes, got " + total.v.to_string())
+    let seen = mbt_compat::ref_new(0)
+    tree.each_drawn_paint_ord(fn(_ord, _pflags, _c, _x, _y, _a, _s, _ux, _uy) {
+      seen.v += 1
+      if seen.v == 3 {
+        tree.dispose()
+        return skip
+      }
+      false
+    })
+    v92_check(seen.v == 3, "walk must stop right after dispose (skip=" + skip.to_string() + "), saw " + seen.v.to_string())
+    v92_check(tree.order.length() == 0, "order cleared by dispose")
+    v92_check(tree.walking == 0, "walk depth must unwind to 0")
+  }
+}
+
+test "perf92: each_drawn_in_order survives f letting go of a later subtree and keeps pflags equal to paint_flags_of" {
+  let (tree, rows) = v92_drawn_tree()
+  let mismatches = mbt_compat::ref_new(0)
+  let checked = mbt_compat::ref_new(0)
+  let seen_gone = mbt_compat::ref_new(0)
+  let target = rows[4]
+  let target_at = target.at
+  let target_gen = target.gen
+  tree.each_drawn_paint_ord(fn(_ord, pflags, c, _x, _y, _a, _s, _ux, _uy) {
+    if c.id.at != 0 {
+      if pflags != tree.paint_flags_of(c.id) {
+        mismatches.v += 1
+      }
+      checked.v += 1
+    }
+    if c.id.at == target_at && c.id.gen == target_gen && !target.alive() {
+      seen_gone.v += 1
+    }
+    if c.id.at == rows[1].at {
+      target.let_go()
+    }
+    false
+  })
+  v92_check(mismatches.v == 0, "node_paint_flags_fast with pre-fetched map_bits must match paint_flags_of")
+  v92_check(checked.v >= 9, "expected the walk to go on past the let go, got " + checked.v.to_string())
+  v92_check(seen_gone.v == 0, "a node let go mid-walk must not be handed to f")
+  v92_check(!target.alive() && rows[5].alive(), "only the target subtree is let go")
+  v92_check(tree.walking == 0, "walk depth must unwind to 0")
+  tree.dispose()
+}

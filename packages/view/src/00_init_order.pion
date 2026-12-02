@@ -295,6 +295,13 @@ let transition_scopes : Array[Int] = []
 // origin: transition.mbt:25:1:41:53
 let transition_held : mbt_compat::Ref[Array[Int]] = mbt_compat::ref_new([])
 
+// INVAR-EXT: Perf-92 shared (at, gen) scratch stacks for handle-free Tree::let_go_at / Tree::retire_parked_at subtree
+// teardown (each frame pushes its kids above `base` and truncates back, so nested teardowns never allocate a View per
+// child)
+let let_go_kids_at : Array[Int] = []
+
+let let_go_kids_gen : Array[Int] = []
+
 // origin: twice.mbt:10:5:36:36
 pub let double_press_ms : Double = 500.0
 

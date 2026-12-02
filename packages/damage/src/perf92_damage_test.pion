@@ -1,0 +1,209 @@
+// Perf-92 parity tests for `packages/damage/src/damage.pion` (halt-based checks that also run under `--release`):
+// - Fully unrolled `same_pair_diff` matches a chunked loop reference across all 60 slots, `-0.0 == +0.0`, and
+//   `NaN != NaN`.
+// - `common_sorted` multiplicity formula matches an independent multiset-difference reference of `(ra, rb)` with
+//   duplicates and disjoint sets.
+// - `Damage::next` keeps matching unchanged instances through Myers when one is inserted, and still reports damage when
+//   the unmatched lower bound exceeds `most_edits` (the short-circuit before `ra`/`rb` are filled).
+
+fn d92_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    halt::saying("perf92_damage_test: " + msg, loc="perf92_damage_test.pion")
+  }
+}
+
+fn perf92_ref_same_pair_diff(a : FixedArray[Double], ka : Int, b : FixedArray[Double], kb : Int) -> Int {
+  let oa = ka * inst_size
+  let ob = kb * inst_size
+  let mut chunk = 0
+  while chunk < inst_size {
+    let end = if chunk + 8 < inst_size { chunk + 8 } else { inst_size }
+    for j in chunk..<end {
+      if a[oa + j] != b[ob + j] {
+        return chunk
+      }
+    }
+    chunk = chunk + 8
+  }
+  -1
+}
+
+test "perf92: unrolled same_pair_diff matches reference for all 60 slots, -0.0, and NaN" {
+  let a = FixedArray::make(2 * inst_size, 0.0)
+  let b = FixedArray::make(2 * inst_size, 0.0)
+  for j in 0..<inst_size {
+    a[inst_size + j] = (j + 1).to_double() * 0.5
+    b[j] = a[inst_size + j]
+  }
+  d92_check(same_pair_diff(a, 1, b, 0) == -1, "identical instances must return -1")
+  // -0.0 equals +0.0 under IEEE-754 `!=`.
+  a[inst_size] = 0.0
+  b[0] = -0.0
+  d92_check(same_pair_diff(a, 1, b, 0) == -1, "-0.0 must equal +0.0")
+  // Single-slot mutation in every slot 0..<60 returns the exact 8-slot chunk offset.
+  for j in 0..<inst_size {
+    let prev = b[j]
+    b[j] = prev + 1.0
+    let got = same_pair_diff(a, 1, b, 0)
+    let want = (j / 8) * 8
+    d92_check(got == perf92_ref_same_pair_diff(a, 1, b, 0), "slot " + j.to_string() + " differs from reference")
+    d92_check(got == want, "slot " + j.to_string() + " expected chunk " + want.to_string() + " got " + got.to_string())
+    // NaN != NaN must also report the exact chunk.
+    b[j] = 0.0 / 0.0
+    d92_check(same_pair_diff(a, 1, b, 0) == want, "NaN in slot " + j.to_string() + " must report chunk " + want.to_string())
+    b[j] = prev
+  }
+  d92_check(same_pair_diff(a, 1, b, 0) == -1, "restored instances must return -1")
+}
+
+/// Independent multiset-difference reference (pairwise used-flag matching, does not call `common_sorted` or sort).
+fn perf92_ref_unmatched(ha : Array[Int64], hb : Array[Int64]) -> Int {
+  let used : Array[Bool] = Array::make(hb.length(), false)
+  let mut matched = 0
+  for x in ha {
+    let mut j = 0
+    while j < hb.length() {
+      if !used[j] && hb[j] == x {
+        used[j] = true
+        matched = matched + 1
+        break
+      }
+      j = j + 1
+    }
+  }
+  ha.length() + hb.length() - 2 * matched
+}
+
+fn perf92_i64s(xs : Array[Int]) -> Array[Int64] {
+  let out : Array[Int64] = []
+  for x in xs {
+    out.push(x.to_int64())
+  }
+  out
+}
+
+test "perf92: common_sorted multiplicity formula matches unmatched(ra, rb) on duplicates and disjoint hashes" {
+  let cases : Array[(Array[Int], Array[Int])] = [
+    ([], []),
+    ([1, 2, 3], [4, 5]),
+    ([1, 1, 1, 2, 3, 5], [1, 2, 2, 4, 5, 5, 5]),
+    ([9, 7, 7, 3, 9, 1, 7], [7, 9, 9, 9, 2, 7]),
+    ([4, 4, 4, 4], [4]),
+    ([-3, 8, -3, 0], [0, -3, 8, 8, -3, -3]),
+  ]
+  let mut ci = 0
+  for tc in cases {
+    let ha = perf92_i64s(tc.0)
+    let hb = perf92_i64s(tc.1)
+    let sa = ha.copy()
+    let sb = hb.copy()
+    sort_i64s(sa)
+    sort_i64s(sb)
+    let in_a : Array[Int] = []
+    let in_b : Array[Int] = []
+    having_into(ha, sb, in_a)
+    having_into(hb, sa, in_b)
+    let ra : Array[Int64] = []
+    for i in in_a {
+      ra.push(ha[i])
+    }
+    let rb : Array[Int64] = []
+    for j in in_b {
+      rb.push(hb[j])
+    }
+    let fast_unmatched = in_a.length() + in_b.length() - 2 * common_sorted(sa, sb)
+    let want = perf92_ref_unmatched(ra, rb)
+    d92_check(
+      fast_unmatched == want,
+      "case " + ci.to_string() + ": fast " + fast_unmatched.to_string() + " != reference " + want.to_string(),
+    )
+    ci = ci + 1
+  }
+}
+
+fn perf92_make_rect(buf : FixedArray[Double], k : Int, x : Double, y : Double, w : Double, h : Double) -> Unit {
+  let o = k * inst_size
+  buf[o] = x
+  buf[o + 1] = y
+  buf[o + 2] = w
+  buf[o + 3] = h
+  buf[o + 4] = 4.0
+  buf[o + 5] = 0.0
+  buf[o + 8] = 0.2
+  buf[o + 9] = 0.4
+  buf[o + 10] = 0.6
+  buf[o + 11] = 1.0
+  buf[o + 16] = 0.0
+  buf[o + 17] = 0.0
+  buf[o + 18] = 4000.0
+  buf[o + 19] = 4000.0
+}
+
+fn perf92_covers(parts : Array[(Double, Double, Double, Double)], x : Double, y : Double, w : Double, h : Double) -> Bool {
+  for r in parts {
+    let (x0, y0, rw, rh) = r
+    if (rw < 0.0 && rh < 0.0) || (x0 <= x && y0 <= y && x0 + rw >= x + w && y0 + rh >= y + h) {
+      return true
+    }
+  }
+  false
+}
+
+fn perf92_touches(parts : Array[(Double, Double, Double, Double)], x : Double, y : Double, w : Double, h : Double) -> Bool {
+  for r in parts {
+    let (x0, y0, rw, rh) = r
+    if (rw < 0.0 && rh < 0.0) || (x0 < x + w && y0 < y + h && x0 + rw > x && y0 + rh > y) {
+      return true
+    }
+  }
+  false
+}
+
+test "perf92: Damage::next pairs unchanged instances through Myers around an inserted one" {
+  let n = 12
+  let base = FixedArray::make(n * inst_size, 0.0)
+  for k in 0..<n {
+    perf92_make_rect(base, k, 20.0 + k.to_double() * 60.0, 20.0, 30.0, 30.0)
+  }
+  let d = Damage::new()
+  let _ = d.next(base, n, 800.0, 600.0, 1.0, 1.0, 1.0, 1.0)
+  // First and last rects moved (no shared prefix/suffix to trim), one new rect inserted at index 5: the 10 interior
+  // rects are unchanged but shifted by one index, so only Myers over the hashes can pair them.
+  let cur = FixedArray::make((n + 1) * inst_size, 0.0)
+  base.blit_to(cur, len=5 * inst_size)
+  perf92_make_rect(cur, 5, 400.0, 500.0, 20.0, 20.0)
+  base.blit_to(cur, len=(n - 5) * inst_size, src_offset=5 * inst_size, dst_offset=6 * inst_size)
+  perf92_make_rect(cur, 0, 20.0, 300.0, 30.0, 30.0)
+  perf92_make_rect(cur, n, 20.0 + 11.0 * 60.0, 300.0, 30.0, 30.0)
+  let parts = d.next(cur, n + 1, 800.0, 600.0, 1.0, 1.0, 1.0, 1.0)
+  d92_check(perf92_covers(parts, 400.0, 500.0, 20.0, 20.0), "inserted rect must be damaged")
+  d92_check(perf92_covers(parts, 20.0, 20.0, 30.0, 30.0), "moved rect 0 (old place) must be damaged")
+  d92_check(perf92_covers(parts, 20.0, 300.0, 30.0, 30.0), "moved rect 0 (new place) must be damaged")
+  d92_check(perf92_covers(parts, 20.0 + 11.0 * 60.0, 300.0, 30.0, 30.0), "moved rect 11 (new place) must be damaged")
+  for k in 1..<11 {
+    d92_check(
+      !perf92_touches(parts, 20.0 + k.to_double() * 60.0, 20.0, 30.0, 30.0),
+      "unchanged shifted rect " + k.to_string() + " must not be damaged",
+    )
+  }
+}
+
+test "perf92: Damage::next past most_edits short-circuits yet damages every changed instance" {
+  // 600 distinct small rects replaced by 601 entirely different ones (unmatched lower bound 1201 > most_edits).
+  let n = 600
+  let base = FixedArray::make(n * inst_size, 0.0)
+  for k in 0..<n {
+    perf92_make_rect(base, k, (k % 40).to_double() * 20.0, (k / 40).to_double() * 20.0, 8.0, 8.0)
+  }
+  let d = Damage::new()
+  let _ = d.next(base, n, 800.0, 600.0, 1.0, 1.0, 1.0, 1.0)
+  let cur = FixedArray::make((n + 1) * inst_size, 0.0)
+  for k in 0..<(n + 1) {
+    perf92_make_rect(cur, k, (k % 40).to_double() * 20.0 + 10.0, (k / 40).to_double() * 20.0 + 10.0, 8.0, 8.0)
+  }
+  let parts = d.next(cur, n + 1, 800.0, 600.0, 1.0, 1.0, 1.0, 1.0)
+  d92_check(parts.length() > 0, "expected non-empty damage past most_edits")
+  d92_check(perf92_covers(parts, 0.0, 0.0, 8.0, 8.0), "old rect 0 must be damaged")
+  d92_check(perf92_covers(parts, 10.0, 10.0, 8.0, 8.0), "new rect 0 must be damaged")
+  d92_check(perf92_covers(parts, 39.0 * 20.0 + 10.0, 14.0 * 20.0 + 10.0, 8.0, 8.0), "new rect 599 must be damaged")
+}

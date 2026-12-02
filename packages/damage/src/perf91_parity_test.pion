@@ -96,7 +96,7 @@ test "perf91: Damage::next with seg != seg_old detects single-slot mutations acr
     let _ = d.next(base, 3, 800.0, 600.0, 1.0, 1.0, 1.0, 1.0)
     let cur = FixedArray::make(4 * inst_size, 0.0)
     base.blit_to(cur, len=3 * inst_size)
-    // A 4th rect makes `seg != seg_old`, forcing the `hash_at` + `match_between` path.
+    // A 4th rect makes `seg != seg_old`, forcing the `hash_at` + `common_sorted` + `match_between_checked` path.
     perf91_make_rect(cur, 3, 600.0, 450.0, 20.0, 20.0)
     cur[inst_size + slot] = cur[inst_size + slot] + 0.5
     let parts = d.next(cur, 4, 800.0, 600.0, 1.0, 1.0, 1.0, 1.0)
