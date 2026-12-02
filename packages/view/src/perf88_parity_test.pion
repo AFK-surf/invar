@@ -1,0 +1,140 @@
+// Perf-88 parity tests for `packages/view`:
+// - `Tree::cycle_read` single-pass zero-alloc path prunes dead/stale readers and reports visibility accurately.
+// - `compact_live_marked_bounds` in-place compaction preserves exact `live && marked` order.
+// - `paint_map_sticky`, `paint_map_sec_sticky`, `paint_map_reveal` bitmask sync & `node_paint_flags_fast`
+//   parity against `paint_flags_of` across sticky, spatial reveal, scroll-held, root stack, and cleanup.
+
+fn v88_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    halt::saying("perf88_view_test: " + msg)
+  }
+}
+
+test "perf88: compact_live_marked_bounds preserves live+marked order and drops dead/unmarked" {
+  let make_b = fn(at : Int, live : Bool, marked : Bool) -> Bound {
+    Bound::{ ..bound_gone, at: at, live: live, marked: marked }
+  }
+  let empty : Array[Bound] = []
+  compact_live_marked_bounds(empty)
+  v88_check(empty.length() == 0, "empty stays empty")
+
+  let arr : Array[Bound] = [
+    make_b(1, true, false),
+    make_b(2, true, true),
+    make_b(3, false, true),
+    make_b(4, true, true),
+    make_b(5, false, false),
+    make_b(6, true, true),
+  ]
+  compact_live_marked_bounds(arr)
+  v88_check(arr.length() == 3, "expected 3 kept bounds")
+  v88_check(arr[0].at == 2 && arr[1].at == 4 && arr[2].at == 6, "kept bounds order mismatch")
+
+  // All dropped
+  for b in arr {
+    b.marked = false
+  }
+  compact_live_marked_bounds(arr)
+  v88_check(arr.length() == 0, "all unmarked must compact to 0")
+}
+
+test "perf88: Tree::cycle_read single-pass prunes stale/dead readers and tracks visibility" {
+  let show_a = signals::signal(true)
+  let show_b = signals::signal(true)
+  let tree = Tree::new(fn(root) {
+    root.width(Is(Some(200.0))).height(Is(Some(200.0))) |> ignore
+    root.show(fn() { show_a.get() }, fn(a) {
+      a.width(Is(Some(40.0))).height(Is(Some(40.0))).alpha(By(fn() {
+        let _ = a.cycle(1000.0)
+        1.0
+      }))
+      |> ignore
+    })
+    root.show(fn() { show_b.get() }, fn(b) {
+      b.width(Is(Some(40.0))).height(Is(Some(40.0))).alpha(By(fn() {
+        let _ = b.cycle(1000.0)
+        1.0
+      }))
+      |> ignore
+    })
+  })
+  tree.laid_out(200.0)
+  v88_check(tree.cycle_read(), "live visible cycle readers must return true")
+  // Remove reader A while B remains alive and visible: single pass must prune A and still return true.
+  show_a.set(false)
+  tree.laid_out(200.0)
+  v88_check(tree.cycle_read(), "live B must keep cycle_read true while pruning dead A")
+  // Remove reader B: must prune B and return false.
+  show_b.set(false)
+  tree.laid_out(200.0)
+  v88_check(!tree.cycle_read(), "no live readers must return false")
+  tree.dispose()
+}
+
+test "perf88: paint_map_sticky, paint_map_reveal, and node_paint_flags_fast match reference" {
+  let scroll = Scroll::new()
+  let sticky_on = signals::signal(Some(0.0))
+  let reveal_start = signals::signal(100.0)
+  let sticky_id : mbt_compat::Ref[NodeId] = mbt_compat::ref_new(NodeId::{ at: -1, gen: 0 })
+  let reveal_id : mbt_compat::Ref[NodeId] = mbt_compat::ref_new(NodeId::{ at: -1, gen: 0 })
+  let tree = Tree::new(fn(root) {
+    root.box(fn(col) {
+      col.width(Is(Some(240.0))).height(Is(Some(200.0))) |> ignore
+      col.scrolls(scroll, fn(s) {
+        s.box(fn(hdr) {
+          sticky_id.v = hdr.id()
+          hdr.width(Is(Some(240.0))).height(Is(Some(30.0))).sticky(By(fn() { sticky_on.get() })) |> ignore
+        })
+        |> ignore
+        s.box(fn(rev) {
+          reveal_id.v = rev.id()
+          rev.width(Is(Some(240.0))).height(Is(Some(40.0))).spatial_reveal(By(fn() { reveal_start.get() })) |> ignore
+        })
+        |> ignore
+        s.box(fn(spacer) {
+          spacer.width(Is(Some(240.0))).height(Is(Some(500.0))) |> ignore
+        })
+        |> ignore
+      })
+      |> ignore
+    })
+    |> ignore
+  })
+  tree.at(50.0)
+  tree.laid_out(240.0)
+  let bits = tree.paint_map_bits_arr()
+  v88_check((bits[sticky_id.v.at] & paint_map_sticky) != 0, "sticky bit must be set")
+  v88_check((bits[reveal_id.v.at] & paint_map_reveal) != 0, "reveal bit must be set")
+
+  // Scroll down so sticky header pins at y=0 and reveal (start=100 > now=50) hides alpha to 0.
+  scroll.put(80.0)
+  tree.at(50.0)
+  tree.laid_out(240.0)
+  let sticky_y = mbt_compat::ref_new(-1.0)
+  let reveal_a = mbt_compat::ref_new(-1.0)
+  let pflag_mismatches = mbt_compat::ref_new(0)
+  tree.each_drawn_paint_ord(fn(_ord, pflags, c, _x, y, a, _s, _ux, _uy) {
+    if pflags != tree.paint_flags_of(c.id) {
+      pflag_mismatches.v += 1
+    }
+    if c.id == sticky_id.v {
+      sticky_y.v = y
+    }
+    if c.id == reveal_id.v {
+      reveal_a.v = a
+    }
+    false
+  })
+  v88_check(pflag_mismatches.v == 0, "node_paint_flags_fast must match paint_flags_of on every node")
+  v88_check(sticky_y.v.abs() < 0.01, "sticky header must pin to top (y=0)")
+  v88_check(reveal_a.v == 0.0, "waiting spatial_reveal must hide node alpha to 0")
+
+  // Toggle sticky & reveal off: bits must clear cleanly.
+  sticky_on.set(Option::None)
+  reveal_start.set(-1.0)
+  tree.laid_out(240.0)
+  let bits2 = tree.paint_map_bits_arr()
+  v88_check((bits2[sticky_id.v.at] & paint_map_sticky) == 0, "sticky bit must clear on None")
+  v88_check((bits2[reveal_id.v.at] & paint_map_reveal) == 0, "reveal bit must clear on start < 0")
+  tree.dispose()
+}

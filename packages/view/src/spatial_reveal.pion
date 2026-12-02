@@ -79,6 +79,7 @@ pub fn View::spatial_reveal(self : View, start_at : Live[Double], line_ms? : Dou
     let (start, salt) = t
     if !(start >= 0.0) {
       tree.reveals.remove(at)
+      tree.paint_map_clear(at, paint_map_reveal)
       return
     }
     tree.reveals.set(at, (gen, SpatialReveal::{
@@ -93,10 +94,14 @@ pub fn View::spatial_reveal(self : View, start_at : Live[Double], line_ms? : Dou
       salt: salt,
       span: span,
     }))
+    tree.paint_map_set(at, paint_map_reveal)
   })
   self.owns(fn() {
     match mbt_compat::ordered_map_get_mapkey(tree.reveals, at) {
-      Some((g, _)) if g == gen => tree.reveals.remove(at)
+      Some((g, _)) if g == gen => {
+        tree.reveals.remove(at)
+        tree.paint_map_clear(at, paint_map_reveal)
+      }
       _ => ()
     }
   })

@@ -104,6 +104,10 @@ fn group_info(inst : FixedArray[Double], n : Int) -> GroupInfo {
     halt::saying("damage: group_set out of bounds", loc="group_info.pion:group_info")
   }
   let own = Rect::none()
+  let mut rx0 = 1.0e18
+  let mut ry0 = 1.0e18
+  let mut rx1 = -1.0e18
+  let mut ry1 = -1.0e18
   let mut glass_here = false
   let glass : Array[GroupGlass] = []
   let layers : Array[Rect] = []
@@ -132,10 +136,46 @@ fn group_info(inst : FixedArray[Double], n : Int) -> GroupInfo {
         y1 = py + rr
       }
       if x1 > x0 && y1 > y0 {
-        if x0 < own.x0 { own.x0 = x0 }
-        if y0 < own.y0 { own.y0 = y0 }
-        if x1 > own.x1 { own.x1 = x1 }
-        if y1 > own.y1 { own.y1 = y1 }
+        if x0 < rx0 { rx0 = x0 }
+        if y0 < ry0 { ry0 = y0 }
+        if x1 > rx1 { rx1 = x1 }
+        if y1 > ry1 { ry1 = y1 }
+      }
+      o = o + inst_size
+      continue
+    }
+    if kind == 0 {
+      let s23 = inst[o + 23]
+      let grow = if s23 < -0.5 &&
+        s23 > -2.5 &&
+        inst[o + 21] == 0.0 &&
+        inst[o + 22] == 0.0 {
+        reach_pad + 8.0
+      } else {
+        reach_pad
+      }
+      let ax = inst[o]
+      let ay = inst[o + 1]
+      let mut x0 = ax - grow
+      let mut y0 = ay - grow
+      let mut x1 = ax + inst[o + 2] + grow
+      let mut y1 = ay + inst[o + 3] + grow
+      if inst[o + 32] != 0.0 {
+        let px = inst[o + 33]
+        let py = inst[o + 34]
+        let dx = dmax((x0 - px).abs(), (x1 - px).abs())
+        let dy = dmax((y0 - py).abs(), (y1 - py).abs())
+        let rr = (dx * dx + dy * dy).sqrt()
+        x0 = px - rr
+        y0 = py - rr
+        x1 = px + rr
+        y1 = py + rr
+      }
+      if x1 > x0 && y1 > y0 {
+        if x0 < rx0 { rx0 = x0 }
+        if y0 < ry0 { ry0 = y0 }
+        if x1 > rx1 { rx1 = x1 }
+        if y1 > ry1 { ry1 = y1 }
       }
       o = o + inst_size
       continue
@@ -147,7 +187,19 @@ fn group_info(inst : FixedArray[Double], n : Int) -> GroupInfo {
       o = o + inst_size
       continue
     }
+    if kind == 12 {
+      o = o + inst_size
+      continue
+    }
+    own.x0 = rx0
+    own.y0 = ry0
+    own.x1 = rx1
+    own.y1 = ry1
     reach(inst, k, own, cut=false)
+    rx0 = own.x0
+    ry0 = own.y0
+    rx1 = own.x1
+    ry1 = own.y1
     if is_glass(kind) {
       glass_here = true
       let one : Array[GlassBox] = []
@@ -167,6 +219,10 @@ fn group_info(inst : FixedArray[Double], n : Int) -> GroupInfo {
     }
     o = o + inst_size
   }
+  own.x0 = rx0
+  own.y0 = ry0
+  own.x1 = rx1
+  own.y1 = ry1
   GroupInfo::{ n, own, is_glass: glass_here, glass, layers, bands, items, heads }
 }
 

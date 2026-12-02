@@ -316,6 +316,7 @@ pub fn Damage::next(
   groups~ : Bool = false,
   known? : Array[(Double, Double, Double, Double)],
   light_angle~ : Double = 0.0,
+  track_step~ : Bool = true,
 ) -> Array[(Double, Double, Double, Double)] {
   let known_arr : Array[(Double, Double, Double, Double)] = match known {
     Some(a) => a
@@ -344,7 +345,7 @@ pub fn Damage::next(
   self.seg_now = -1
   self.step_far = 0.0
   self.step_ink = 0.0
-  self.step_known = same_frame && known_arr.length() == 0 && !light_changed
+  self.step_known = track_step && same_frame && known_arr.length() == 0 && !light_changed
   let out = if same_frame {
     self.changed(inst, count, w, h, known_arr, light_changed)
   } else {
@@ -416,6 +417,7 @@ pub fn Damage::moved(
   moved : Array[Int],
   known? : Array[(Double, Double, Double, Double)],
   light_angle~ : Double = 0.0,
+  track_step~ : Bool = true,
 ) -> Option[Array[(Double, Double, Double, Double)]] {
   let known_arr : Array[(Double, Double, Double, Double)] = match known {
     Some(a) => a
@@ -477,7 +479,7 @@ pub fn Damage::moved(
   self.seen = []
   self.step_far = 0.0
   self.step_ink = 0.0
-  self.step_known = known_arr.length() == 0
+  self.step_known = track_step && known_arr.length() == 0
   let window = Rect::{ x0: 0.0, y0: 0.0, x1: w, y1: h }
   let parts : Array[Rect] = []
   let most_area = whole_share * w * h
@@ -493,10 +495,13 @@ pub fn Damage::moved(
   let layers_were : Array[Rect] = []
   for i, k in moved {
     let u = units[i]
-    if same_pair(prev, u, inst, k) && self.group_same(prev, u) {
+    let diff = same_pair_diff(prev, u, inst, k)
+    if diff < 0 && self.group_same(prev, u) {
       continue
     }
-    self.pair_step(prev, u, inst, k)
+    if self.step_known {
+      self.pair_step_from(prev, u, inst, k, diff)
+    }
     was.clear()
     now.clear()
     self.reach_of(prev, u, was, old=true)
@@ -676,139 +681,371 @@ pub fn Damage::step(self : Damage) -> Option[(Double, Double)] {
   }
 }
 
-fn slot_is(kind : Int, j : Int) -> Int {
-  if j < 4 || j == 32 {
-    2
-  } else if j == 5 || j == 20 || j == 35 {
-    3
-  } else if j == 6 && kind == 11 {
-    3
-  } else if j < 8 {
-    0
-  } else if j < 12 {
-    1
-  } else if j < 16 {
-    if kind == 0 {
-      1
-    } else if kind == 2 {
-      0
-    } else if kind == 10 {
-      2
-    } else {
-      3
-    }
-  } else if j < 20 {
-    0
-  } else if j < 24 {
-    if kind == 0 || kind == 5 || kind == 6 {
-      0
-    } else if kind == 4 {
-      if j == 22 { 3 } else { 1 }
-    } else {
-      3
-    }
-  } else if (j >= 28 && j < 32) || (j >= 48 && j < 52) {
-    1
-  } else {
-    0
-  }
-}
-
-fn Damage::pair_step(self : Damage, a : FixedArray[Double], ka : Int, b : FixedArray[Double], kb : Int) -> Unit {
-  let oa = ka * inst_size
-  let ob = kb * inst_size
-  let kind = kind_at(b, kb)
-  if kind_at(a, ka) != kind || kind == 12 || kind == 13 {
+/// Instance `ka` of `a` against `kb` of `b`, which differ (Damage::changed's, Damage::moved's pairs): how far it moved
+/// and how much its colours changed, added to the frame's (Damage::step), or the step not known where it is another
+/// thing drawn. `first_diff` is the 8-slot chunk offset (`0, 8, 16, ..., 56`) from `same_pair_diff` where the first
+/// numeric difference occurred (`-1` when all 60 numbers matched, e.g., a band whose pieces changed).
+fn Damage::pair_step_from(
+  self : Damage,
+  a : FixedArray[Double],
+  ka : Int,
+  b : FixedArray[Double],
+  kb : Int,
+  first_diff : Int,
+) -> Unit {
+  if first_diff < 0 {
     self.step_known = false
     return
   }
-  // Slots 0..3 (rect x, y, w, h) are always `slot_is == 2` and measured by the rect sides below; checking them
-  // upfront avoids tripping the 8-double skip loop on moving instances and reuses the loads below.
-  let ax = a[oa]
-  let ay = a[oa + 1]
-  let aw = a[oa + 2]
-  let ah = a[oa + 3]
-  let bx = b[ob]
-  let by = b[ob + 1]
-  let w = b[ob + 2]
-  let h = b[ob + 3]
+  let oa = ka * inst_size
+  let ob = kb * inst_size
+  guard ka >= 0 && kb >= 0 && oa + inst_size <= a.length() && ob + inst_size <= b.length() else {
+    halt::saying("damage: an instance past its frame", loc="damage.pion:pair_step_from")
+  }
+  let kind = b[ob + 5].to_int()
+  if (first_diff == 0 && a[oa + 5] != b[ob + 5]) || kind == 12 || kind == 13 {
+    self.step_known = false
+    return
+  }
   let mut far = 0.0
   let mut ink = 0.0
-  let mut any = ax != bx || ay != by || aw != w || ah != h
-  // Slots 4..59 span 56 doubles = 7 exact chunks of 8.
-  let end = oa + inst_size
-  let mut ia = oa + 4
-  let mut ib = ob + 4
-  while ia < end {
-    if a[ia] == b[ib] &&
-      a[ia + 1] == b[ib + 1] &&
-      a[ia + 2] == b[ib + 2] &&
-      a[ia + 3] == b[ib + 3] &&
-      a[ia + 4] == b[ib + 4] &&
-      a[ia + 5] == b[ib + 5] &&
-      a[ia + 6] == b[ib + 6] &&
-      a[ia + 7] == b[ib + 7] {
-      ia = ia + 8
-      ib = ib + 8
-      continue
+  let mut any = false
+  // Chunk 0 (slots 0..7): skipped completely when `same_pair_diff` proved slots 0..7 equal.
+  if first_diff == 0 {
+    let ax = a[oa]
+    let ay = a[oa + 1]
+    let aw = a[oa + 2]
+    let ah = a[oa + 3]
+    let bx = b[ob]
+    let by = b[ob + 1]
+    let w = b[ob + 2]
+    let h = b[ob + 3]
+    if ax != bx || ay != by || aw != w || ah != h {
+      any = true
+      let x0 = (bx - ax).abs()
+      let y0 = (by - ay).abs()
+      let x1 = (bx + w - ax - aw).abs()
+      let y1 = (by + h - ay - ah).abs()
+      far = dmax(far, dmax(dmax(x0, y0), dmax(x1, y1)))
     }
-    let j0 = ia - oa
-    for sub in 0..<8 {
-      let u = a[ia + sub]
-      let v = b[ib + sub]
-      if u == v {
-        continue
+    let a4 = a[oa + 4]
+    let b4 = b[ob + 4]
+    if a4 != b4 {
+      any = true
+      if a4.abs() > 1.0e6 || b4.abs() > 1.0e6 {
+        self.step_known = false
+        return
+      }
+      far = dmax(far, (b4 - a4).abs())
+    }
+    let a6 = a[oa + 6]
+    let b6 = b[ob + 6]
+    if a6 != b6 {
+      if kind == 11 {
+        self.step_known = false
+        return
       }
       any = true
-      let sl = slot_is(kind, j0 + sub)
-      if sl == 0 {
-        if u.abs() > 1.0e6 || v.abs() > 1.0e6 {
-          self.step_known = false
-          return
+      if a6.abs() > 1.0e6 || b6.abs() > 1.0e6 {
+        self.step_known = false
+        return
+      }
+      far = dmax(far, (b6 - a6).abs())
+    }
+    let a7 = a[oa + 7]
+    let b7 = b[ob + 7]
+    if a7 != b7 {
+      any = true
+      if a7.abs() > 1.0e6 || b7.abs() > 1.0e6 {
+        self.step_known = false
+        return
+      }
+      far = dmax(far, (b7 - a7).abs())
+    }
+  }
+  // Chunk 8 (slots 8..15)
+  if first_diff <= 8 {
+    if a[oa + 8] != b[ob + 8] ||
+      a[oa + 9] != b[ob + 9] ||
+      a[oa + 10] != b[ob + 10] ||
+      a[oa + 11] != b[ob + 11] {
+      any = true
+      for j in 8..<12 {
+        let u = a[oa + j]
+        let v = b[ob + j]
+        if u != v {
+          ink = dmax(ink, (v - u).abs())
         }
-        far = dmax(far, (v - u).abs())
-      } else if sl == 1 {
-        ink = dmax(ink, (v - u).abs())
-      } else if sl == 2 {
-        ()
+      }
+    }
+    if a[oa + 12] != b[ob + 12] ||
+      a[oa + 13] != b[ob + 13] ||
+      a[oa + 14] != b[ob + 14] ||
+      a[oa + 15] != b[ob + 15] {
+      any = true
+      if kind == 0 {
+        for j in 12..<16 {
+          let u = a[oa + j]
+          let v = b[ob + j]
+          if u != v {
+            ink = dmax(ink, (v - u).abs())
+          }
+        }
+      } else if kind == 2 {
+        for j in 12..<16 {
+          let u = a[oa + j]
+          let v = b[ob + j]
+          if u != v {
+            if u.abs() > 1.0e6 || v.abs() > 1.0e6 {
+              self.step_known = false
+              return
+            }
+            far = dmax(far, (v - u).abs())
+          }
+        }
+      } else if kind == 10 {
+        let w = b[ob + 2]
+        let h = b[ob + 3]
+        let dx0 = ((b[ob + 12] - a[oa + 12]) * w).abs()
+        let dy0 = ((b[ob + 13] - a[oa + 13]) * h).abs()
+        let dx1 = ((b[ob + 14] - a[oa + 14]) * w).abs()
+        let dy1 = ((b[ob + 15] - a[oa + 15]) * h).abs()
+        far = dmax(far, dmax(dmax(dx0, dy0), dmax(dx1, dy1)))
       } else {
         self.step_known = false
         return
       }
     }
-    ia = ia + 8
-    ib = ib + 8
+  }
+  // Chunk 16 (slots 16..23)
+  if first_diff <= 16 {
+    if a[oa + 16] != b[ob + 16] ||
+      a[oa + 17] != b[ob + 17] ||
+      a[oa + 18] != b[ob + 18] ||
+      a[oa + 19] != b[ob + 19] {
+      any = true
+      for j in 16..<20 {
+        let u = a[oa + j]
+        let v = b[ob + j]
+        if u != v {
+          if u.abs() > 1.0e6 || v.abs() > 1.0e6 {
+            self.step_known = false
+            return
+          }
+          far = dmax(far, (v - u).abs())
+        }
+      }
+    }
+    if a[oa + 20] != b[ob + 20] ||
+      a[oa + 21] != b[ob + 21] ||
+      a[oa + 22] != b[ob + 22] ||
+      a[oa + 23] != b[ob + 23] {
+      if a[oa + 20] != b[ob + 20] {
+        self.step_known = false
+        return
+      }
+      any = true
+      if kind == 0 || kind == 5 || kind == 6 {
+        for j in 21..<24 {
+          let u = a[oa + j]
+          let v = b[ob + j]
+          if u != v {
+            if u.abs() > 1.0e6 || v.abs() > 1.0e6 {
+              self.step_known = false
+              return
+            }
+            far = dmax(far, (v - u).abs())
+          }
+        }
+      } else if kind == 4 {
+        if a[oa + 22] != b[ob + 22] {
+          self.step_known = false
+          return
+        }
+        let u21 = a[oa + 21]
+        let v21 = b[ob + 21]
+        if u21 != v21 {
+          ink = dmax(ink, (v21 - u21).abs())
+        }
+        let u23 = a[oa + 23]
+        let v23 = b[ob + 23]
+        if u23 != v23 {
+          ink = dmax(ink, (v23 - u23).abs())
+        }
+      } else {
+        self.step_known = false
+        return
+      }
+    }
+  }
+  // Chunk 24 (slots 24..31)
+  if first_diff <= 24 {
+    if a[oa + 24] != b[ob + 24] ||
+      a[oa + 25] != b[ob + 25] ||
+      a[oa + 26] != b[ob + 26] ||
+      a[oa + 27] != b[ob + 27] ||
+      a[oa + 28] != b[ob + 28] ||
+      a[oa + 29] != b[ob + 29] ||
+      a[oa + 30] != b[ob + 30] ||
+      a[oa + 31] != b[ob + 31] {
+      any = true
+      for j in 24..<28 {
+        let u = a[oa + j]
+        let v = b[ob + j]
+        if u != v {
+          if u.abs() > 1.0e6 || v.abs() > 1.0e6 {
+            self.step_known = false
+            return
+          }
+          far = dmax(far, (v - u).abs())
+        }
+      }
+      for j in 28..<32 {
+        let u = a[oa + j]
+        let v = b[ob + j]
+        if u != v {
+          ink = dmax(ink, (v - u).abs())
+        }
+      }
+    }
+  }
+  // Chunk 32 (slots 32..39): slot 32 is rotation angle (handled below), 35 is flag (3), rest are length/place (0).
+  let mut turn = 0.0
+  if first_diff <= 32 {
+    let a32 = a[oa + 32]
+    let b32 = b[ob + 32]
+    if a32 != b32 {
+      any = true
+      turn = (b32 - a32).abs()
+    }
+    if a[oa + 33] != b[ob + 33] ||
+      a[oa + 34] != b[ob + 34] ||
+      a[oa + 35] != b[ob + 35] ||
+      a[oa + 36] != b[ob + 36] ||
+      a[oa + 37] != b[ob + 37] ||
+      a[oa + 38] != b[ob + 38] ||
+      a[oa + 39] != b[ob + 39] {
+      if a[oa + 35] != b[ob + 35] {
+        self.step_known = false
+        return
+      }
+      any = true
+      for j in 33..<40 {
+        if j == 35 {
+          continue
+        }
+        let u = a[oa + j]
+        let v = b[ob + j]
+        if u != v {
+          if u.abs() > 1.0e6 || v.abs() > 1.0e6 {
+            self.step_known = false
+            return
+          }
+          far = dmax(far, (v - u).abs())
+        }
+      }
+    }
+  }
+  // Chunk 40 (slots 40..47): all length/place (0).
+  if first_diff <= 40 {
+    if a[oa + 40] != b[ob + 40] ||
+      a[oa + 41] != b[ob + 41] ||
+      a[oa + 42] != b[ob + 42] ||
+      a[oa + 43] != b[ob + 43] ||
+      a[oa + 44] != b[ob + 44] ||
+      a[oa + 45] != b[ob + 45] ||
+      a[oa + 46] != b[ob + 46] ||
+      a[oa + 47] != b[ob + 47] {
+      any = true
+      for j in 40..<48 {
+        let u = a[oa + j]
+        let v = b[ob + j]
+        if u != v {
+          if u.abs() > 1.0e6 || v.abs() > 1.0e6 {
+            self.step_known = false
+            return
+          }
+          far = dmax(far, (v - u).abs())
+        }
+      }
+    }
+  }
+  // Chunk 48 (slots 48..55): 48..51 are ink (1), 52..55 are length/place (0).
+  if first_diff <= 48 {
+    if a[oa + 48] != b[ob + 48] ||
+      a[oa + 49] != b[ob + 49] ||
+      a[oa + 50] != b[ob + 50] ||
+      a[oa + 51] != b[ob + 51] ||
+      a[oa + 52] != b[ob + 52] ||
+      a[oa + 53] != b[ob + 53] ||
+      a[oa + 54] != b[ob + 54] ||
+      a[oa + 55] != b[ob + 55] {
+      any = true
+      for j in 48..<52 {
+        let u = a[oa + j]
+        let v = b[ob + j]
+        if u != v {
+          ink = dmax(ink, (v - u).abs())
+        }
+      }
+      for j in 52..<56 {
+        let u = a[oa + j]
+        let v = b[ob + j]
+        if u != v {
+          if u.abs() > 1.0e6 || v.abs() > 1.0e6 {
+            self.step_known = false
+            return
+          }
+          far = dmax(far, (v - u).abs())
+        }
+      }
+    }
+  }
+  // Chunk 56 (slots 56..59): all length/place (0).
+  if a[oa + 56] != b[ob + 56] ||
+    a[oa + 57] != b[ob + 57] ||
+    a[oa + 58] != b[ob + 58] ||
+    a[oa + 59] != b[ob + 59] {
+    any = true
+    for j in 56..<60 {
+      let u = a[oa + j]
+      let v = b[ob + j]
+      if u != v {
+        if u.abs() > 1.0e6 || v.abs() > 1.0e6 {
+          self.step_known = false
+          return
+        }
+        far = dmax(far, (v - u).abs())
+      }
+    }
   }
   if !any {
     self.step_known = false
     return
   }
-  let x0 = (bx - ax).abs()
-  let y0 = (by - ay).abs()
-  let x1 = (bx + w - ax - aw).abs()
-  let y1 = (by + h - ay - ah).abs()
-  far = dmax(far, dmax(dmax(x0, y0), dmax(x1, y1)))
-  let mut reach = 0.0
-  if kind == 10 {
-    for e in 0..<2 {
-      let sx = b[ob + 12 + 2 * e]
-      let sy = b[ob + 13 + 2 * e]
-      far = dmax(
-        far,
-        dmax(((sx - a[oa + 12 + 2 * e]) * w).abs(), ((sy - a[oa + 13 + 2 * e]) * h).abs()),
-      )
-      let dx = b[ob] + sx * w - b[ob + 33]
-      let dy = b[ob + 1] + sy * h - b[ob + 34]
-      reach = dmax(reach, (dx * dx + dy * dy).sqrt() + b[ob + 4])
-    }
-  } else {
-    let dx = dmax((b[ob] - b[ob + 33]).abs(), (b[ob] + w - b[ob + 33]).abs())
-    let dy = dmax((b[ob + 1] - b[ob + 34]).abs(), (b[ob + 1] + h - b[ob + 34]).abs())
-    reach = (dx * dx + dy * dy).sqrt()
-  }
-  let round = 2.0 * 3.141592653589793
-  let turn = (b[ob + 32] - a[oa + 32]).abs()
   if turn > 0.0 {
+    let bx = b[ob]
+    let by = b[ob + 1]
+    let w = b[ob + 2]
+    let h = b[ob + 3]
+    let px = b[ob + 33]
+    let py = b[ob + 34]
+    let reach = if kind == 10 {
+      let mut rr = 0.0
+      for e in 0..<2 {
+        let sx = b[ob + 12 + 2 * e]
+        let sy = b[ob + 13 + 2 * e]
+        let dx = bx + sx * w - px
+        let dy = by + sy * h - py
+        rr = dmax(rr, (dx * dx + dy * dy).sqrt() + b[ob + 4])
+      }
+      rr
+    } else {
+      let dx = dmax((bx - px).abs(), (bx + w - px).abs())
+      let dy = dmax((by - py).abs(), (by + h - py).abs())
+      (dx * dx + dy * dy).sqrt()
+    }
+    let round = 2.0 * 3.141592653589793
     let t = turn - (turn / round).floor() * round
     far = dmax(far, dmin(t, round - t) * reach)
   }
@@ -816,14 +1053,15 @@ fn Damage::pair_step(self : Damage, a : FixedArray[Double], ka : Int, b : FixedA
   self.step_ink = dmax(self.step_ink, ink)
 }
 
-fn same_pair(a : FixedArray[Double], ka : Int, b : FixedArray[Double], kb : Int) -> Bool {
+/// Compare instance `ka` of `a` and `kb` of `b`, returning `-1` when all 60 numbers match or the 8-slot chunk offset
+/// (`0, 8, 16, ..., 56`) of the first differing chunk.
+fn same_pair_diff(a : FixedArray[Double], ka : Int, b : FixedArray[Double], kb : Int) -> Int {
   let oa = ka * inst_size
   let ob = kb * inst_size
   guard oa >= 0 && ob >= 0 && oa + inst_size <= a.length() && ob + inst_size <= b.length() else {
-    halt::saying("damage: an instance past its frame", loc="damage.pion:same_pair")
+    halt::saying("damage: an instance past its frame", loc="damage.pion:same_pair_diff")
   }
-  let end = oa + inst_size
-  let end8 = end - 7
+  let end8 = oa + 56
   let mut ia = oa
   let mut ib = ob
   while ia < end8 {
@@ -835,19 +1073,22 @@ fn same_pair(a : FixedArray[Double], ka : Int, b : FixedArray[Double], kb : Int)
       a[ia + 5] != b[ib + 5] ||
       a[ia + 6] != b[ib + 6] ||
       a[ia + 7] != b[ib + 7] {
-      return false
+      return ia - oa
     }
     ia = ia + 8
     ib = ib + 8
   }
-  while ia < end {
-    if a[ia] != b[ib] {
-      return false
-    }
-    ia = ia + 1
-    ib = ib + 1
+  if a[ia] != b[ib] ||
+    a[ia + 1] != b[ib + 1] ||
+    a[ia + 2] != b[ib + 2] ||
+    a[ia + 3] != b[ib + 3] {
+    return 56
   }
-  true
+  -1
+}
+
+fn same_pair(a : FixedArray[Double], ka : Int, b : FixedArray[Double], kb : Int) -> Bool {
+  same_pair_diff(a, ka, b, kb) < 0
 }
 
 fn seg_slot_at(i : Int) -> Int {
@@ -1313,25 +1554,34 @@ fn Damage::changed(
   let whole : Array[Bool] = [false]
   // (the pieces of shapes all the same: no header's bands asked)
   let tail_same = same_tail(prev, seg_old, n_old, inst, seg, count)
-  let same = fn(k_old : Int, k : Int) -> Bool {
+  let same_diff = fn(k_old : Int, k : Int) -> Int {
     let o = k * inst_size
     if inst[o + 20] >= stream_tex_base && inst[o + 20] < view_tex_base {
-      return false
+      return 0
     }
-    if !same_pair(prev, k_old, inst, k) {
-      return false
+    let diff = same_pair_diff(prev, k_old, inst, k)
+    if diff >= 0 {
+      return diff
     }
     if kind_at(inst, k) == 13 {
-      return self.group_same(prev, k_old) &&
-      (tail_same || !self.bands_changed(prev, seg_old, n_old, inst, seg, count, k, None))
+      if self.group_same(prev, k_old) &&
+      (tail_same || !self.bands_changed(prev, seg_old, n_old, inst, seg, count, k, None)) {
+        return -2
+      } else {
+        return -1
+      }
     }
-    kind_at(inst, k) != 11 ||
+    if kind_at(inst, k) != 11 ||
     inst[o + 13] <= 0.0 ||
-    same_pieces(prev, seg_old, n_old, inst, seg, count, inst[o + 12].to_int(), inst[o + 13].to_int())
+    same_pieces(prev, seg_old, n_old, inst, seg, count, inst[o + 12].to_int(), inst[o + 13].to_int()) {
+      -2
+    } else {
+      -1
+    }
   }
   let was = Rect::none()
   let now = Rect::none()
-  let changed = fn(k_old : Int, k : Int) -> Unit {
+  let changed = fn(k_old : Int, k : Int, diff : Int) -> Unit {
     if self.telling && self.seen.length() < 400 && k >= 0 {
       self.seen.push(
         "#" + k.to_string() + " kind " + inst[k * inst_size + 5].to_string() +
@@ -1341,7 +1591,7 @@ fn Damage::changed(
     if k_old < 0 || k < 0 {
       self.step_known = false
     } else if self.step_known {
-      self.pair_step(prev, k_old, inst, k)
+      self.pair_step_from(prev, k_old, inst, k, diff)
     }
     was.clear()
     now.clear()
@@ -1349,7 +1599,7 @@ fn Damage::changed(
     let bands_only = k_old >= 0 &&
     k >= 0 &&
     kind_at(inst, k) == 13 &&
-    same_pair(prev, k_old, inst, k) &&
+    diff == -1 &&
     self.group_same(prev, k_old)
     if bands_only {
       let _ = self.bands_changed(prev, seg_old, n_old, inst, seg, count, k, Some(now))
@@ -1378,18 +1628,19 @@ fn Damage::changed(
       if whole[0] {
         break
       }
-      if !same(k, k) {
-        changed(k, k)
+      let diff = same_diff(k, k)
+      if diff != -2 {
+        changed(k, k, diff)
       }
     }
   } else {
     let least = if seg < seg_old { seg } else { seg_old }
     let mut head = 0
-    while head < least && same(head, head) {
+    while head < least && same_diff(head, head) == -2 {
       head += 1
     }
     let mut tail = 0
-    while tail < least - head && same(seg_old - 1 - tail, seg - 1 - tail) {
+    while tail < least - head && same_diff(seg_old - 1 - tail, seg - 1 - tail) == -2 {
       tail += 1
     }
     let n_a = seg_old - tail - head
@@ -1428,7 +1679,7 @@ fn Damage::changed(
       if x < in_a.length() && in_a[x] == i {
         x += 1
       } else {
-        changed(head + i, -1)
+        changed(head + i, -1, 0)
       }
     }
     let mut y = 0
@@ -1439,7 +1690,7 @@ fn Damage::changed(
       if y < in_b.length() && in_b[y] == j {
         y += 1
       } else {
-        changed(-1, head + j)
+        changed(-1, head + j, 0)
       }
     }
     if !whole[0] {
@@ -1461,8 +1712,13 @@ fn Damage::changed(
             }
             let ko = if p.0 < 0 { -1 } else { head + in_a[p.0] }
             let kn = if p.1 < 0 { -1 } else { head + in_b[p.1] }
-            if ko < 0 || kn < 0 || !same(ko, kn) {
-              changed(ko, kn)
+            if ko < 0 || kn < 0 {
+              changed(ko, kn, 0)
+            } else {
+              let diff = same_diff(ko, kn)
+              if diff != -2 {
+                changed(ko, kn, diff)
+              }
             }
           }
         }
@@ -1471,13 +1727,13 @@ fn Damage::changed(
             if whole[0] {
               break
             }
-            changed(head + i, -1)
+            changed(head + i, -1, 0)
           }
           for j in in_b {
             if whole[0] {
               break
             }
-            changed(-1, head + j)
+            changed(-1, head + j, 0)
           }
         }
       }

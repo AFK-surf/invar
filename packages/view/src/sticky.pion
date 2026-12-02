@@ -29,13 +29,22 @@ pub fn View::sticky(self : View, top : Live[Option[Double]], loc~ : String = "")
   let gen = self.gen
   self.bind(loc=loc, .Sticky, top, .Place, fn(t) {
     match t {
-      Some(off) => tree.stickies.set(at, (gen, off))
-      Option::None => tree.stickies.remove(at)
+      Some(off) => {
+        tree.stickies.set(at, (gen, off))
+        tree.paint_map_set(at, paint_map_sticky)
+      }
+      Option::None => {
+        tree.stickies.remove(at)
+        tree.paint_map_clear(at, paint_map_sticky)
+      }
     }
   })
   self.owns(fn() {
     match mbt_compat::ordered_map_get_mapkey(tree.stickies, at) {
-      Some((g, _)) if g == gen => tree.stickies.remove(at)
+      Some((g, _)) if g == gen => {
+        tree.stickies.remove(at)
+        tree.paint_map_clear(at, paint_map_sticky)
+      }
       _ => ()
     }
   })
@@ -333,4 +342,44 @@ fn Tree::sticky_dy_at(self : Tree, i : Int, at : Int, n : Node, y : Double, s : 
     return self.sticky_offset_for(at, n, y, s, 0.0, room_s, 0.0, room_s, 0.0, 0.0, with_drawn_off=true)
   }
   0.0
+}
+
+///|
+// INVAR-EXT: zero-closure array-indexed sticky helpers for Tree::each_drawn_in_order (Perf-88)
+fn Tree::sticky_dy_plain_arrays(self : Tree, i : Int, at : Int, n : Node, y : Double, s : Double, wy : FixedArray[Double], ws : FixedArray[Double]) -> Double {
+  let h = self.order_holder[i]
+  guard h >= 0 else { return 0.0 }
+  let mut j = h
+  let mut extra = 0.0
+  let mut told = false
+  while j >= 0 {
+    let jat = self.order[j]
+    if !told {
+      match mbt_compat::ordered_map_get_mapkey(self.sticky_extra, jat) {
+        Some((g, e)) if g == self.nodes[jat].gen => {
+          extra = e
+          told = true
+        }
+        _ => ()
+      }
+    }
+    if self.nodes[jat].scroll_off is Some(_) {
+      break
+    }
+    j = self.order_holder[j]
+  }
+  guard j >= 0 && self.order_holder[j] >= 0 else { return 0.0 }
+  let room = self.order_holder[j]
+  let held = self.nodes[self.order[h]]
+  self.sticky_offset_for(at, n, y, s, wy[room], ws[room], wy[h], ws[h], held.lh, extra, with_drawn_off=true)
+}
+
+///|
+fn Tree::sticky_dy_section_arrays(self : Tree, at : Int, n : Node, y : Double, s : Double, ws : FixedArray[Double]) -> Double {
+  let room_s = match self.section_slot_of(at) {
+    Some((_, held_at, _)) if held_at >= 0 && held_at < self.order_of.length() && self.order_of[held_at] >= 0 =>
+    ws[self.order_of[held_at]]
+    _ => s
+  }
+  self.sticky_offset_for(at, n, y, s, 0.0, room_s, 0.0, room_s, 0.0, 0.0, with_drawn_off=true)
 }
