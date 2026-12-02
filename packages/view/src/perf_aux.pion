@@ -490,7 +490,7 @@ fn Tree::alone_due_popped(self : Tree, at : Int) -> Unit {
 }
 
 ///|
-// INVAR-EXT: paint_map_bits helpers (bit 1 = shown_bys, bit 2 = section_slots, bit 4 = words_edges, bit 8 = scroll_held, bit 16 = sticky, bit 32 = section_sticky, bit 64 = reveal)
+// INVAR-EXT: paint_map_bits helpers (bit 1 = shown_bys, bit 2 = section_slots, bit 4 = words_edges, bit 8 = scroll_held, bit 16 = sticky, bit 32 = section_sticky, bit 64 = reveal, bit 128 = magnifies, bit 256 = cut_across, bit 512 = notch, bit 1024 = shadow_outside, bit 2048 = edge_dashed)
 let paint_map_shown_by : Int = 1
 let paint_map_section_slot : Int = 2
 let paint_map_words_edge : Int = 4
@@ -498,6 +498,11 @@ let paint_map_scroll_held : Int = 8
 let paint_map_sticky : Int = 16
 let paint_map_sec_sticky : Int = 32
 let paint_map_reveal : Int = 64
+let paint_map_magnifies : Int = 128
+let paint_map_cut_across : Int = 256
+let paint_map_notch : Int = 512
+let paint_map_shadow_out : Int = 1024
+let paint_map_edge_dashed : Int = 2048
 let empty_paint_bits : Array[Int] = []
 
 ///|
@@ -791,25 +796,28 @@ fn Tree::node_paint_flags_fast(
   look : Look,
   paint_bits : Array[Int],
   paint_bits_len : Int,
+  flying : Bool,
 ) -> Int {
   let map_bits = if at < paint_bits_len { paint_bits[at] } else { 0 }
   let mut flags = 0
   if look.turn != 0.0 {
     flags = flags | PAINT_TURN
   }
-  if ((map_bits & paint_map_shown_by) != 0 && self.shown_bys.contains(at)) ||
+  let fi1 = n.flip_in.1
+  if fi1 != 0.0 {
+    flags = flags | PAINT_GROUND_DRAWN
+    if fi1 > 0.0 {
+      flags = flags | PAINT_GROWN_CUT
+    }
+  } else if ((map_bits & paint_map_shown_by) != 0 && self.shown_bys.contains(at)) ||
     !physical_equal(look.ground_drawn, ground_as_laid) ||
     n.overlay_ground_drawn is Some(_) ||
     n.overlay_ground_drawn_fn is Some(_) ||
-    n.flip_in.1 != 0.0 ||
     n.flip_across.1 != 0.0 ||
     n.flip_round is Some(_) {
     flags = flags | PAINT_GROUND_DRAWN
   }
-  if n.flip_in.1 > 0.0 {
-    flags = flags | PAINT_GROWN_CUT
-  }
-  let has_lift = n.lift is Some(_)
+  let has_lift = flying && n.lift is Some(_)
   if has_lift {
     flags = flags | PAINT_LIFT
   }
@@ -826,20 +834,23 @@ fn Tree::node_paint_flags_fast(
   if look.stretch != 0.0 {
     flags = flags | PAINT_STRETCH
   }
-  let is_sec_slot = (map_bits & paint_map_section_slot) != 0
-  if is_sec_slot {
-    match mbt_compat::ordered_map_get_mapkey(self.section_slots, at) {
-      Some((g, _, _)) if g == n.gen => flags = flags | PAINT_SECTION_SLOT
-      _ => ()
-    }
-  }
   if n.over_scrim {
     flags = flags | PAINT_OVER_SCRIM
   }
-  if (map_bits & paint_map_words_edge) != 0 {
-    match mbt_compat::ordered_map_get_mapkey(self.words_edges, at) {
-      Some((g, e)) if g == n.gen && e.0 > 0.0 => flags = flags | PAINT_WORDS_EDGE
-      _ => ()
+  let mut is_sec_slot = false
+  if map_bits != 0 {
+    if (map_bits & paint_map_section_slot) != 0 {
+      is_sec_slot = true
+      match mbt_compat::ordered_map_get_mapkey(self.section_slots, at) {
+        Some((g, _, _)) if g == n.gen => flags = flags | PAINT_SECTION_SLOT
+        _ => ()
+      }
+    }
+    if (map_bits & paint_map_words_edge) != 0 {
+      match mbt_compat::ordered_map_get_mapkey(self.words_edges, at) {
+        Some((g, e)) if g == n.gen && e.0 > 0.0 => flags = flags | PAINT_WORDS_EDGE
+        _ => ()
+      }
     }
   }
   // INVAR-EXT: Perf-88 reuse non-slot order_holder when neither lifted nor deferred section slot
@@ -902,5 +913,5 @@ fn Tree::node_paint_flags(
   paint_bits : Array[Int],
   paint_bits_len : Int,
 ) -> Int {
-  self.node_paint_flags_fast(at, -1, n, look, paint_bits, paint_bits_len)
+  self.node_paint_flags_fast(at, -1, n, look, paint_bits, paint_bits_len, self.flights.length() > 0)
 }

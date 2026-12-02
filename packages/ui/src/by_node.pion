@@ -15,12 +15,21 @@ fn ByNode::new[V]() -> ByNode[V] {
 }
 
 ///|
-fn ByNode::get[V](self : ByNode[V], id : view::NodeId) -> Option[V] {
-  let at = id.at
-  if at < 0 || at >= self.gens.length() {
+fn ByNode::is_empty[V](self : ByNode[V]) -> Bool {
+  self.count == 0
+}
+
+///|
+fn ByNode::length[V](self : ByNode[V]) -> Int {
+  self.count
+}
+
+///|
+fn ByNode::get_at[V](self : ByNode[V], at : Int, gen : Int) -> Option[V] {
+  if self.count == 0 || at < 0 || at >= self.gens.length() {
     return Option::None
   }
-  if self.gens[at] == id.gen {
+  if self.gens[at] == gen {
     self.vals[at]
   } else {
     Option::None
@@ -28,9 +37,18 @@ fn ByNode::get[V](self : ByNode[V], id : view::NodeId) -> Option[V] {
 }
 
 ///|
+fn ByNode::get[V](self : ByNode[V], id : view::NodeId) -> Option[V] {
+  self.get_at(id.at, id.gen)
+}
+
+///|
+fn ByNode::contains_at[V](self : ByNode[V], at : Int, gen : Int) -> Bool {
+  self.count != 0 && at >= 0 && at < self.gens.length() && self.gens[at] == gen
+}
+
+///|
 fn ByNode::contains[V](self : ByNode[V], id : view::NodeId) -> Bool {
-  let at = id.at
-  at >= 0 && at < self.gens.length() && self.gens[at] == id.gen
+  self.contains_at(id.at, id.gen)
 }
 
 ///|
@@ -51,16 +69,20 @@ fn ByNode::put[V](self : ByNode[V], id : view::NodeId, v : V) -> Unit {
 }
 
 ///|
-fn ByNode::remove[V](self : ByNode[V], id : view::NodeId) -> Unit {
+fn ByNode::remove_at[V](self : ByNode[V], at : Int, gen : Int) -> Unit {
   if self.count == 0 {
     return
   }
-  let at = id.at
-  if at >= 0 && at < self.gens.length() && self.gens[at] == id.gen {
+  if at >= 0 && at < self.gens.length() && self.gens[at] == gen {
     self.gens[at] = -1
     self.vals[at] = Option::None
     self.count = self.count - 1
   }
+}
+
+///|
+fn ByNode::remove[V](self : ByNode[V], id : view::NodeId) -> Unit {
+  self.remove_at(id.at, id.gen)
 }
 
 ///|
@@ -82,6 +104,24 @@ fn ByNode::keys[V](self : ByNode[V]) -> Array[view::NodeId] {
     }
   }
   out
+}
+
+///|
+/// Call `f` for each live `(id, value)` pair stored, in index order.
+fn ByNode::each[V](self : ByNode[V], f : (view::NodeId, V) -> Unit) -> Unit {
+  if self.count == 0 {
+    return
+  }
+  let len = self.gens.length()
+  for at in 0..<len {
+    let gen = self.gens[at]
+    if gen >= 0 {
+      match self.vals[at] {
+        Some(v) => f(view::NodeId::{ at: at, gen: gen }, v)
+        Option::None => ()
+      }
+    }
+  }
 }
 
 ///|

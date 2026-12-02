@@ -47,7 +47,7 @@ struct TreeField {
 }
 
 ///|
-/// The fields of the window's tree, by the node each is.
+/// The fields of the window's tree, by the node each is (window-tree nodes only, as view_blocks/tree_said_of).
 // kept across runs: put back as a run begins (view_forget); each let go with its node (tree_field_gone)
 // moved to 00_init_order.pion: tree_fields
 
@@ -299,7 +299,7 @@ pub fn field(parent : view::View, field : Field, placeholder? : String, font_siz
     // (its editor and the scroll of its words that window's too, g()'s there: in_tree_window)
     in_tree_window(f.tree, fn() {
       tree_fields_rev.v = tree_fields_rev.v + 1
-      tree_fields.set(id, entry)
+      tree_fields.put(id, entry)
       g().editors.set(tree_said_id(id), st)
       // (more lines than it shows: its words scroll in it as an old view's field's do, the wheel, a finger
       // (Ctx::editor's scroll_state), how far the layout's (Ctx::lay_out_field))
@@ -693,11 +693,20 @@ fn tree_field_pressing(id : view::NodeId) -> view::NodeId {
   if tree_fields.contains(id) {
     return id
   }
-  { let __mbt_mit_588 = mbt_compat::ordered_map_iter_lazy(tree_fields); while true { match (__mbt_mit_588.next)() { Some((fid, tf)) => {
-    if tf.pressed_node == Some(id) {
-      return fid
+  if tree_fields.count != 0 {
+    let gens = tree_fields.gens
+    let vals = tree_fields.vals
+    let len = gens.length()
+    for at in 0..<len {
+      let gen = gens[at]
+      if gen >= 0 {
+        match vals[at] {
+          Some(tf) if tf.pressed_node == Some(id) => return view::NodeId::{ at: at, gen: gen }
+          _ => ()
+        }
+      }
     }
-  }, None => break } } }
+  }
   id
 }
 

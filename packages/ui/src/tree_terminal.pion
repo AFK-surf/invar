@@ -76,7 +76,7 @@ struct TreeTerminal {
 }
 
 ///|
-// kept across runs: emptied as a run begins (view_forget); each let go with its node (tree_terminal_gone)
+// kept across runs: window-tree nodes only; emptied as a run begins (view_forget); each let go with its node (tree_terminal_gone)
 // moved to 00_init_order.pion: tree_terminals
 
 ///|
@@ -865,7 +865,7 @@ pub fn terminal_grid(parent : view::View, term : () -> Option[hostapi::Terminal]
     }
     in_tree_window(b.tree, fn() {
       tree_terminals_rev.v = tree_terminals_rev.v + 1
-      tree_terminals.set(id, entry)
+      tree_terminals.put(id, entry)
     })
     b.grow(view::Live::Is(1.0)).min_height(view::Live::Is(Some(0.0))).owns(fn() { in_tree_window(b.tree, fn() { tree_terminal_gone(id) }) }) |> ignore
   })

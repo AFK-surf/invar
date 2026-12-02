@@ -572,8 +572,8 @@ fn Ctx::tree_shot_paint(self : Ctx, tree : view::Tree) -> Unit {
   view_blocks.swap(blocks)
   view_pictures.swap(pictures)
   view_shape_bands.swap(bands)
-  let fields = tree_fields.copy()
-  tree_fields.clear()
+  let fields : ByNode[TreeField] = ByNode::new()
+  tree_fields.swap(fields)
   // (the window's native views none of this one's: a picture shows none, NativeView::paint_in)
   let natives = tree_natives.copy()
   tree_natives.clear()
@@ -672,10 +672,7 @@ fn Ctx::tree_shot_paint(self : Ctx, tree : view::Tree) -> Unit {
   view_blocks.swap(blocks)
   view_pictures.swap(pictures)
   view_shape_bands.swap(bands)
-  tree_fields.clear()
-  { let __mbt_mit_649 = mbt_compat::ordered_map_iter_lazy(fields); while true { match (__mbt_mit_649.next)() { Some((id, f)) => {
-    tree_fields.set(id, f)
-  }, None => break } } }
+  tree_fields.swap(fields)
   tree_natives.clear()
   { let __mbt_mit_653 = mbt_compat::ordered_map_iter_lazy(natives); while true { match (__mbt_mit_653.next)() { Some((id, n)) => {
     tree_natives.set(id, n)

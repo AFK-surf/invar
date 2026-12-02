@@ -1,0 +1,140 @@
+// Perf-91 parity tests for `packages/view/src/{perf_aux,view}.pion`:
+// - `paint_map_{magnifies,cut_across,notch,shadow_out,edge_dashed}` bitmask set/clear/cleanup lifecycle and exact
+//   parity on `Tree::{magnifies,cut_across,notch,shadow_outside,edge_dashed}_of`.
+// - `node_paint_flags_fast` (walk, with `flying` hoisted) parity with `paint_flags_of` across `map_bits == 0 / != 0`.
+
+fn v91_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    halt::saying("perf91_view_test: " + msg, loc="perf91_parity_test.pion")
+  }
+}
+
+fn v91_bits_clear(tree : Tree, at : Int, label : String) -> Unit {
+  v91_check(!tree.paint_map_has(at, paint_map_edge_dashed), label + ": edge_dashed bit must be clear")
+  v91_check(!tree.paint_map_has(at, paint_map_notch), label + ": notch bit must be clear")
+  v91_check(!tree.paint_map_has(at, paint_map_shadow_out), label + ": shadow_out bit must be clear")
+  v91_check(!tree.paint_map_has(at, paint_map_cut_across), label + ": cut_across bit must be clear")
+  v91_check(!tree.paint_map_has(at, paint_map_magnifies), label + ": magnifies bit must be clear")
+}
+
+test "perf91: paint_map side-map bits track edge_dashed, notch, shadow_outside, cut_across, and magnifies" {
+  let dashed = signals::signal(true)
+  let notch = signals::signal((2.0, 8.0, 4.0))
+  let shadow_out = signals::signal(true)
+  let cut_across : signals::Signal[Option[(Double, Double)]] = signals::signal(Some((4.0, 40.0)))
+  let mag : signals::Signal[Option[(Double, Double, Double)]] = signals::signal(Some((10.0, 20.0, 1.5)))
+  let show_target = signals::signal(true)
+  let target_id : mbt_compat::Ref[NodeId] = mbt_compat::ref_new(NodeId::{ at: -1, gen: 0 })
+  let plain_id : mbt_compat::Ref[NodeId] = mbt_compat::ref_new(NodeId::{ at: -1, gen: 0 })
+  let tree = Tree::new(fn(root) {
+    root.show(fn() { show_target.get() }, fn(host) {
+      host.box(fn(b) {
+        target_id.v = b.id()
+        b
+        .width(Is(Some(80.0)))
+        .height(Is(Some(40.0)))
+        .edge_dashed(By(fn() { dashed.get() }))
+        .notch(By(fn() { notch.get() }))
+        .shadow_outside(By(fn() { shadow_out.get() }))
+        .cut_across(By(fn() { cut_across.get() }))
+        .magnifies(By(fn() { mag.get() }))
+        |> ignore
+      })
+      |> ignore
+    })
+    root.box(fn(p) {
+      plain_id.v = p.id()
+      p.width(Is(Some(80.0))).height(Is(Some(40.0))) |> ignore
+    })
+    |> ignore
+  })
+  tree.laid_out(200.0)
+  let tid = target_id.v
+  let pid = plain_id.v
+  v91_check(tid.at > 0 && pid.at > 0, "both nodes must be made")
+  // Target has all 5 bits set and getters return live values; plain sibling has no bits and defaults.
+  v91_check(tree.paint_map_has(tid.at, paint_map_edge_dashed), "edge_dashed bit must be set")
+  v91_check(tree.paint_map_has(tid.at, paint_map_notch), "notch bit must be set")
+  v91_check(tree.paint_map_has(tid.at, paint_map_shadow_out), "shadow_out bit must be set")
+  v91_check(tree.paint_map_has(tid.at, paint_map_cut_across), "cut_across bit must be set")
+  v91_check(tree.paint_map_has(tid.at, paint_map_magnifies), "magnifies bit must be set")
+  v91_check(tree.edge_dashed_of(tid), "edge_dashed_of must be true")
+  v91_check(tree.notch_of(tid) == (2.0, 8.0, 4.0), "notch_of must be live value")
+  v91_check(tree.shadow_outside_of(tid), "shadow_outside_of must be true")
+  v91_check(tree.cut_across_of(tid) == Some((4.0, 40.0)), "cut_across_of must be live value")
+  v91_check(tree.magnifies_of(tid) == Some((10.0, 20.0, 1.5)), "magnifies_of must be live value")
+  v91_check(!tree.edge_dashed_of(pid), "plain edge_dashed_of must be false")
+  v91_check(tree.notch_of(pid) == (0.0, 0.0, 0.0), "plain notch_of must be zero")
+  v91_check(!tree.shadow_outside_of(pid), "plain shadow_outside_of must be false")
+  v91_check(tree.cut_across_of(pid) is None, "plain cut_across_of must be None")
+  v91_check(tree.magnifies_of(pid) is None, "plain magnifies_of must be None")
+  v91_bits_clear(tree, pid.at, "plain")
+
+  // Reactive toggle off clears both the side maps and paint_map_bits.
+  dashed.set(false)
+  notch.set((0.0, 0.0, 0.0))
+  shadow_out.set(false)
+  cut_across.set(Option::None)
+  mag.set(Option::None)
+  tree.laid_out(200.0)
+  v91_check(!tree.edge_dashed_of(tid), "edge_dashed_of must turn false")
+  v91_check(tree.notch_of(tid) == (0.0, 0.0, 0.0), "notch_of must turn zero")
+  v91_check(!tree.shadow_outside_of(tid), "shadow_outside_of must turn false")
+  v91_check(tree.cut_across_of(tid) is None, "cut_across_of must turn None")
+  v91_check(tree.magnifies_of(tid) is None, "magnifies_of must turn None")
+  v91_bits_clear(tree, tid.at, "toggled off")
+
+  // Toggle back on, then unmount via `show(false)`: the owns cleanup clears all 5 bits and map entries.
+  dashed.set(true)
+  notch.set((1.0, 6.0, 2.0))
+  shadow_out.set(true)
+  cut_across.set(Some((2.0, 20.0)))
+  mag.set(Some((5.0, 6.0, 2.0)))
+  tree.laid_out(200.0)
+  v91_check(tree.paint_map_has(tid.at, paint_map_magnifies), "magnifies bit must be set again")
+  v91_check(tree.notch_of(tid) == (1.0, 6.0, 2.0), "notch_of must be the new live value")
+  show_target.set(false)
+  tree.laid_out(200.0)
+  v91_bits_clear(tree, tid.at, "unmounted")
+  v91_check(tree.magnifies_of(tid) is None, "unmounted magnifies_of must be None")
+  v91_check(!dashed_edges.contains(tid), "unmounted dashed_edges entry must be gone")
+  v91_check(!magnifiers.contains(tid), "unmounted magnifiers entry must be gone")
+  tree.dispose()
+}
+
+test "perf91: node_paint_flags_fast matches paint_flags_of across map_bits and flying hoist" {
+  let tree = Tree::new(fn(root) {
+    root.box(fn(b) {
+      b.width(Is(Some(120.0))).height(Is(Some(40.0))).words_edge(Is((1.5, 0xFF0000FFL))) |> ignore
+    })
+    |> ignore
+    root.box(fn(b) {
+      b.width(Is(Some(120.0))).height(Is(Some(40.0))).edge_dashed(Is(true)) |> ignore
+    })
+    |> ignore
+    root.box(fn(b) {
+      b.width(Is(Some(120.0))).height(Is(Some(40.0))) |> ignore
+    })
+    |> ignore
+  })
+  tree.laid_out(200.0)
+  let checked = mbt_compat::ref_new(0)
+  let mismatches = mbt_compat::ref_new(0)
+  let words_edge_seen = mbt_compat::ref_new(false)
+  tree.each_drawn_paint_ord(fn(_ord, pflags, c, _x, _y, _a, _s, _ux, _uy) {
+    if c.id.at != 0 {
+      if pflags != tree.paint_flags_of(c.id) {
+        mismatches.v += 1
+      }
+      if (pflags & PAINT_WORDS_EDGE) != 0 {
+        words_edge_seen.v = true
+      }
+      checked.v += 1
+    }
+    false
+  })
+  v91_check(mismatches.v == 0, "node_paint_flags_fast must match paint_flags_of on every node")
+  v91_check(checked.v >= 3, "expected at least 3 drawn nodes, got " + checked.v.to_string())
+  v91_check(words_edge_seen.v, "words_edge node must carry PAINT_WORDS_EDGE")
+  tree.dispose()
+}

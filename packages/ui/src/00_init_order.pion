@@ -2387,10 +2387,10 @@ let back_far : Double = 120.0
 let flat_in_place : Style = css("w=Full h=Full clip")
 
 // origin: nav_transition.pion:82:1:123:149
-let nav_veils : mbt_compat::OrderedMap[view::NodeId, (Double, Double, Double, Double, Double) -> Option[(Double, Double, Double, Double, Int64)]] = mbt_compat::ordered_map_new()
+let nav_veils : ByNode[(Double, Double, Double, Double, Double) -> Option[(Double, Double, Double, Double, Int64)]] = ByNode::new()
 
 // origin: nav_transition.pion:89:1:90:116
-let nav_clips : mbt_compat::OrderedMap[view::NodeId, (Double, Double, Double) -> Option[(Double, Double, Bool)]] = mbt_compat::ordered_map_new()
+let nav_clips : ByNode[(Double, Double, Double) -> Option[(Double, Double, Bool)]] = ByNode::new()
 
 // origin: nav_transition.pion:95:1:61:61
 let nav_clips_now : Array[(view::NodeId, Double, Double)] = []
@@ -3405,7 +3405,7 @@ let cmd_pick_snapping : mbt_compat::Ref[Bool] = mbt_compat::ref_new(false)
 let words_shapes : view::Lent[() -> WordsShape] = view::Lent::new()
 
 // origin: tree_field.pion:64:1:50:69
-let tree_fields : mbt_compat::OrderedMap[view::NodeId, TreeField] = mbt_compat::ordered_map_new()
+let tree_fields : ByNode[TreeField] = ByNode::new()
 
 // origin: tree_field.pion:71:1:47:47
 let tree_fields_asked : Array[view::NodeId] = []
@@ -3513,13 +3513,13 @@ let tree_edge : mbt_compat::Ref[Option[TreeEdge]] = mbt_compat::ref_new(None)
 let tree_finger_hold : mbt_compat::Ref[Option[() -> Unit]] = mbt_compat::ref_new(None)
 
 // origin: tree_stream.pion:26:1:52:71
-let tree_streams : mbt_compat::OrderedMap[view::NodeId, TreeStream] = mbt_compat::ordered_map_new()
+let tree_streams : ByNode[TreeStream] = ByNode::new()
 
 // origin: tree_stream.pion:32:1:35:47
 let tree_streams_rev : mbt_compat::Ref[Int] = mbt_compat::ref_new(0)
 
 // origin: tree_terminal.pion:75:1:56:75
-let tree_terminals : mbt_compat::OrderedMap[view::NodeId, TreeTerminal] = mbt_compat::ordered_map_new()
+let tree_terminals : ByNode[TreeTerminal] = ByNode::new()
 
 // origin: tree_terminal.pion:79:1:37:49
 let tree_terminals_rev : mbt_compat::Ref[Int] = mbt_compat::ref_new(0)

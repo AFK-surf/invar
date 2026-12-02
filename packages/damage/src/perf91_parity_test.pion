@@ -1,0 +1,118 @@
+// Perf-91 parity tests for `packages/damage/src/damage.pion`:
+// - Fully unrolled 24-core-slot `inst_hash` matches a 4-way loop reference over slots `0..<24` bit-for-bit,
+//   distinguishes every core slot `0..<24`, ignores tail slots `24..59`, and hashes identical instances equally.
+// - Under `seg != seg_old`, `Damage::next` still detects every single-slot mutation across ALL 60 slots (including
+//   tail slots `24..59`: rounded clip, rotation, corners, outer clip, fades) via unconditional `same_diff`
+//   verification on every matched pair.
+
+fn d91_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    halt::saying("perf91_damage_test: " + msg, loc="perf91_parity_test.pion")
+  }
+}
+
+fn perf91_ref_inst_hash(a : FixedArray[Double], k : Int) -> Int64 {
+  let o = k * inst_size
+  let prime = fnv_prime_val
+  let mut h0 = fnv_offset_val
+  let mut h1 = fnv_seed1
+  let mut h2 = fnv_seed2
+  let mut h3 = fnv_seed3
+  let end = o + 24
+  let mut p = o
+  while p + 3 < end {
+    h0 = (h0 ^ a[p].to_bits()) * prime
+    h1 = (h1 ^ a[p + 1].to_bits()) * prime
+    h2 = (h2 ^ a[p + 2].to_bits()) * prime
+    h3 = (h3 ^ a[p + 3].to_bits()) * prime
+    p = p + 4
+  }
+  let mut h = (h0 ^ h1) * prime
+  h = (h ^ h2) * prime
+  (h ^ h3) * prime
+}
+
+test "perf91: unrolled core inst_hash matches 4-way 24-slot reference and detects exactly core slot mutations" {
+  let a = FixedArray::make(3 * inst_size, 0.0)
+  for k in 0..<3 {
+    for j in 0..<inst_size {
+      a[k * inst_size + j] = (k * 131 + j * 17 + 5).to_double() * 0.375 - 40.0
+    }
+    d91_check(inst_hash(a, k) == perf91_ref_inst_hash(a, k), "instance " + k.to_string() + " hash mismatch")
+  }
+  let base_h = inst_hash(a, 1)
+  for j in 0..<inst_size {
+    let b = a.copy()
+    b[inst_size + j] = b[inst_size + j] + 0.000125
+    let h = inst_hash(b, 1)
+    d91_check(h == perf91_ref_inst_hash(b, 1), "mutated slot " + j.to_string() + " hash mismatch")
+    if j < 24 {
+      d91_check(h != base_h, "core slot " + j.to_string() + " must change inst_hash")
+    } else {
+      d91_check(h == base_h, "tail slot " + j.to_string() + " must not change inst_hash")
+    }
+  }
+  // Identical instances at different indexes hash equally.
+  let c = FixedArray::make(2 * inst_size, 0.0)
+  for j in 0..<inst_size {
+    c[j] = (j * 3 + 1).to_double() * 0.5
+    c[inst_size + j] = c[j]
+  }
+  d91_check(inst_hash(c, 0) == inst_hash(c, 1), "identical instances must hash equally")
+}
+
+fn perf91_make_rect(buf : FixedArray[Double], k : Int, x : Double, y : Double, w : Double, h : Double) -> Unit {
+  let o = k * inst_size
+  buf[o] = x
+  buf[o + 1] = y
+  buf[o + 2] = w
+  buf[o + 3] = h
+  buf[o + 4] = 4.0
+  buf[o + 5] = 0.0
+  buf[o + 8] = 0.2
+  buf[o + 9] = 0.4
+  buf[o + 10] = 0.6
+  buf[o + 11] = 1.0
+  buf[o + 16] = 0.0
+  buf[o + 17] = 0.0
+  buf[o + 18] = 800.0
+  buf[o + 19] = 600.0
+}
+
+test "perf91: Damage::next with seg != seg_old detects single-slot mutations across all 60 slots" {
+  // Base frame has 3 small rects well apart so mutations never trip the whole-screen area threshold.
+  let base = FixedArray::make(3 * inst_size, 0.0)
+  perf91_make_rect(base, 0, 10.0, 10.0, 40.0, 30.0)
+  perf91_make_rect(base, 1, 100.0, 100.0, 50.0, 40.0)
+  perf91_make_rect(base, 2, 300.0, 200.0, 40.0, 30.0)
+  let mut checked = 0
+  for slot in 0..<inst_size {
+    // Slots 5 (kind) and 20 (texture) carry special semantics when set arbitrarily; every other slot, especially the
+    // tail slots 24..59 omitted from the core `inst_hash`, is mutated directly.
+    if slot == 5 || slot == 20 {
+      continue
+    }
+    let d = Damage::new()
+    let _ = d.next(base, 3, 800.0, 600.0, 1.0, 1.0, 1.0, 1.0)
+    let cur = FixedArray::make(4 * inst_size, 0.0)
+    base.blit_to(cur, len=3 * inst_size)
+    // A 4th rect makes `seg != seg_old`, forcing the `hash_at` + `match_between` path.
+    perf91_make_rect(cur, 3, 600.0, 450.0, 20.0, 20.0)
+    cur[inst_size + slot] = cur[inst_size + slot] + 0.5
+    let parts = d.next(cur, 4, 800.0, 600.0, 1.0, 1.0, 1.0, 1.0)
+    d91_check(parts.length() > 0, "slot " + slot.to_string() + ": expected non-empty damage")
+    let mut covers_rect1 = false
+    for r in parts {
+      let (x0, y0, rw, rh) = r
+      if (rw < 0.0 && rh < 0.0) || (x0 <= 100.0 && y0 <= 100.0 && x0 + rw >= 150.0 && y0 + rh >= 140.0) {
+        covers_rect1 = true
+      }
+    }
+    d91_check(
+      covers_rect1,
+      "slot " + slot.to_string() + ": damage (" + parts.length().to_string() + " rects) failed to cover mutated rect 1",
+    )
+    checked = checked + 1
+  }
+  d91_check(checked == inst_size - 2, "expected 58 mutated slots, got " + checked.to_string())
+}

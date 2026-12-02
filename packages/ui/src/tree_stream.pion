@@ -26,7 +26,7 @@ struct TreeStream {
 
 ///|
 /// The streams of the window's tree, by the node each is drawn in.
-// kept across runs: emptied as a run begins (view_forget); each let go with its node (tree_stream_gone)
+// kept across runs: window-tree nodes only; emptied as a run begins (view_forget); each let go with its node (tree_stream_gone)
 // moved to 00_init_order.pion: tree_streams
 
 ///|
@@ -57,25 +57,25 @@ pub fn stream(parent : view::View, s : Stream, fit? : Fit, closes? : Bool, layer
     in_tree_window(tree, fn() {
       let root = tree.root().id()
       let gone : Array[view::NodeId] = []
-      let mut live_dup = false
-      { let __mbt_mit_58 = mbt_compat::ordered_map_iter_lazy(tree_streams); while true { match (__mbt_mit_58.next)() { Some((o, e)) => {
+      let live_dup = mbt_compat::ref_new(false)
+      tree_streams.each(fn(o, e) {
         if o != id && physical_equal(e.stream, s) {
           if tree.holds(root, o) && !tree.leaving(o) && !tree.laid_out_nowhere(o) {
-            live_dup = true
+            live_dup.v = true
           } else {
             gone.push(o)
           }
         }
-      }, None => break } } }
+      })
       for o in gone {
         tree_streams.remove(o)
         tree_streams_rev.v = tree_streams_rev.v + 1
       }
-      if live_dup {
+      if live_dup.v {
         b.fault("stream: one stream given to two nodes of the tree's: a stream is drawn in one place")
       }
       tree_streams_rev.v = tree_streams_rev.v + 1
-      tree_streams.set(id, TreeStream::{ stream: s, fit: fit, closes: closes, layer: layer })
+      tree_streams.put(id, TreeStream::{ stream: s, fit: fit, closes: closes, layer: layer })
     })
     b.owns(fn() { in_tree_window(tree, fn() { tree_stream_gone(id) }) }) |> ignore
   })

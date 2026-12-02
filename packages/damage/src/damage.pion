@@ -1201,9 +1201,15 @@ let fnv_seed1 : Int64 = fnv_offset_val ^ ((0x9E37.to_int64() << 48) | (0x79B9.to
 let fnv_seed2 : Int64 = fnv_offset_val ^ ((0x517C.to_int64() << 48) | (0xC1B7.to_int64() << 32) | (0x2722.to_int64() << 16) | 0x0A95.to_int64())
 let fnv_seed3 : Int64 = fnv_offset_val ^ ((0x2545.to_int64() << 48) | (0xF491.to_int64() << 32) | (0x4F6C.to_int64() << 16) | 0xDD1D.to_int64())
 
+/// Fast unrolled 4-lane FNV-1a fingerprint over an instance's 24 core slots (`0..23`: rect, radius, kind,
+/// style/border/glyphs, fill color, border/atlas/band slots, main clip rect, texture/ink). Used by `Damage::changed`
+/// when `seg != seg_old` for `having_into()` pre-filtering and `match_between()` pairing; instances whose mutation is
+/// confined to tail slots `24..59` pair through Myers instead of dropping as unmatched, and every matched pair
+/// `(ko, kn)` is still unconditionally verified across all 60 slots (and band pieces) by `same_diff(ko, kn)` so
+/// damage coverage stays sound.
 fn inst_hash(a : FixedArray[Double], k : Int) -> Int64 {
   let o = k * inst_size
-  guard o >= 0 && o + inst_size <= a.length() else {
+  guard k >= 0 && o + inst_size <= a.length() else {
     halt::saying("damage: an instance past its frame", loc="damage.pion:inst_hash")
   }
   let prime = fnv_prime_val
@@ -1211,21 +1217,30 @@ fn inst_hash(a : FixedArray[Double], k : Int) -> Int64 {
   let mut h1 = fnv_seed1
   let mut h2 = fnv_seed2
   let mut h3 = fnv_seed3
-  let end20 = o + 20
-  let mut p = o
-  while p < end20 {
-    h0 = (h0 ^ a[p].to_bits()) * prime
-    h1 = (h1 ^ a[p + 1].to_bits()) * prime
-    h2 = (h2 ^ a[p + 2].to_bits()) * prime
-    h3 = (h3 ^ a[p + 3].to_bits()) * prime
-    p = p + 4
-  }
+  h0 = (h0 ^ a[o].to_bits()) * prime
+  h1 = (h1 ^ a[o + 1].to_bits()) * prime
+  h2 = (h2 ^ a[o + 2].to_bits()) * prime
+  h3 = (h3 ^ a[o + 3].to_bits()) * prime
+  h0 = (h0 ^ a[o + 4].to_bits()) * prime
+  h1 = (h1 ^ a[o + 5].to_bits()) * prime
+  h2 = (h2 ^ a[o + 6].to_bits()) * prime
+  h3 = (h3 ^ a[o + 7].to_bits()) * prime
+  h0 = (h0 ^ a[o + 8].to_bits()) * prime
+  h1 = (h1 ^ a[o + 9].to_bits()) * prime
+  h2 = (h2 ^ a[o + 10].to_bits()) * prime
+  h3 = (h3 ^ a[o + 11].to_bits()) * prime
+  h0 = (h0 ^ a[o + 12].to_bits()) * prime
+  h1 = (h1 ^ a[o + 13].to_bits()) * prime
+  h2 = (h2 ^ a[o + 14].to_bits()) * prime
+  h3 = (h3 ^ a[o + 15].to_bits()) * prime
+  h0 = (h0 ^ a[o + 16].to_bits()) * prime
+  h1 = (h1 ^ a[o + 17].to_bits()) * prime
+  h2 = (h2 ^ a[o + 18].to_bits()) * prime
+  h3 = (h3 ^ a[o + 19].to_bits()) * prime
   h0 = (h0 ^ a[o + 20].to_bits()) * prime
-  h1 = (h1 ^ a[o + 32].to_bits()) * prime
-  h2 = (h2 ^ a[o + 36].to_bits()) * prime
-  h3 = (h3 ^ a[o + 37].to_bits()) * prime
-  h0 = (h0 ^ a[o + 38].to_bits()) * prime
-  h1 = (h1 ^ a[o + 39].to_bits()) * prime
+  h1 = (h1 ^ a[o + 21].to_bits()) * prime
+  h2 = (h2 ^ a[o + 22].to_bits()) * prime
+  h3 = (h3 ^ a[o + 23].to_bits()) * prime
   let mut h = (h0 ^ h1) * prime
   h = (h ^ h2) * prime
   (h ^ h3) * prime
