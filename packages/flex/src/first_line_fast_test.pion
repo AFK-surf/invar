@@ -1,0 +1,169 @@
+// Single-leaf wrapper O(1) fast-path parity tests for `flex::first_line_at`.
+
+fn fl_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("first_line_fast_test: " + msg)
+  }
+}
+
+fn fl_eq_d(a : Double, b : Double, msg : String) -> Unit {
+  fl_check(a == b, msg + " (got \{a}, expected \{b})")
+}
+
+fn fl_row_of(align : Align, items : Array[Node]) -> Node {
+  let root = Node::new()
+  root.style.direction = FlexDirection::Row
+  root.style.align_items = align
+  for it in items {
+    root.add(it)
+  }
+  root
+}
+
+/// A leaf whose natural width is fractional (`nat_w`, off the pixel grid), telling baseline `base` and first-line
+/// middle `line / 2.0`.
+fn fl_frac_words_node(nat_w : Double, line : Double, base : Double) -> Node {
+  let n = Node::new()
+  n.measure = Some(fn(width, wm, _h, _hm) {
+    let w = match wm {
+      MeasureMode::Exactly => width
+      MeasureMode::AtMost => if width < nat_w { width } else { nat_w }
+      MeasureMode::Undefined => nat_w
+    }
+    first_line_told(base, line / 2.0)
+    (w, line)
+  })
+  n
+}
+
+/// Build a baseline/first-line-center row holding a tall primary leaf beside a single-leaf wrapper box with the given
+/// direction, align, padding, border, child margin and fractional tag width. Setting `force_slow=true` marks `fits`
+/// on the wrapper (with `drop == 0`, layout-identical) so `first_line_at` runs its slow `size_uncached` path.
+fn fl_single_leaf_wrapper_row(
+  row_align : Align,
+  wrap_dir : FlexDirection,
+  wrap_align : Align,
+  pad_t : Double,
+  bor_t : Double,
+  mar_t : Double,
+  nat_w : Double,
+  scale : Double,
+  force_slow : Bool,
+) -> (Node, Node, Node) {
+  let title = fl_frac_words_node(91.37 * scale, 22.0 * scale, 17.6 * scale)
+  let tag = fl_frac_words_node(nat_w * scale, 16.0 * scale, 12.4 * scale)
+  tag.style.set_margin_top(Dim::Pt(mar_t))
+  let wrap = Node::new()
+  wrap.style.direction = wrap_dir
+  wrap.style.align_items = wrap_align
+  wrap.style.set_padding_top(Dim::Pt(pad_t))
+  wrap.style.set_padding_bottom(Dim::Pt(1.0))
+  wrap.style.set_padding_left(Dim::Pt(2.0))
+  wrap.style.set_padding_right(Dim::Pt(2.0))
+  wrap.style.set_border_top(Dim::Pt(bor_t))
+  wrap.style.set_border_bottom(Dim::Pt(bor_t))
+  wrap.style.fits = force_slow
+  wrap.add(tag)
+  let root = fl_row_of(row_align, [title, wrap])
+  (root, title, wrap)
+}
+
+test "first_line_at single-leaf wrapper fast path matches slow path bit-for-bit and avoids redundant leaf re-measure" {
+  let dirs : Array[(String, FlexDirection)] = [("col", FlexDirection::Column), ("row", FlexDirection::Row)]
+  let aligns : Array[(String, Align)] = [
+    ("start", Align::FlexStart),
+    ("stretch", Align::Stretch),
+    ("base", Align::Baseline),
+  ]
+  let row_aligns : Array[(String, Align)] = [
+    ("base", Align::Baseline),
+    ("flc", Align::FirstLineCenter),
+  ]
+  for row_align in row_aligns {
+    for wrap_dir in dirs {
+      for wrap_align in aligns {
+        for pad_t in [0.0, 2.5] {
+          for bor_t in [0.0, 1.0] {
+            for mar_t in [0.0, 1.5] {
+              for scale in [1.0, 1.3] {
+                for nat_w in [34.27, 51.73] {
+                  let (fast_root, fast_title, fast_wrap) = fl_single_leaf_wrapper_row(
+                    row_align.1, wrap_dir.1, wrap_align.1, pad_t, bor_t, mar_t, nat_w, scale, false,
+                  )
+                  let before_fast_hits = counters[1]
+                  let before_fast = counters[2]
+                  compute(fast_root, width=320.0)
+                  let fast_hits = counters[1] - before_fast_hits
+                  let fast_measured = counters[2] - before_fast
+                  let (slow_root, slow_title, slow_wrap) = fl_single_leaf_wrapper_row(
+                    row_align.1, wrap_dir.1, wrap_align.1, pad_t, bor_t, mar_t, nat_w, scale, true,
+                  )
+                  let before_slow_hits = counters[1]
+                  compute(slow_root, width=320.0)
+                  let slow_hits = counters[1] - before_slow_hits
+                  let ctx = "row=\{row_align.0} dir=\{wrap_dir.0} align=\{wrap_align.0} pad=\{pad_t} bor=\{bor_t} mar=\{mar_t} scale=\{scale} w=\{nat_w}"
+                  fl_eq_d(fast_root.height, slow_root.height, "root h (\{ctx})")
+                  fl_eq_d(fast_title.top, slow_title.top, "title top (\{ctx})")
+                  fl_eq_d(fast_wrap.top, slow_wrap.top, "wrap top (\{ctx})")
+                  fl_eq_d(fast_wrap.children[0].top, slow_wrap.children[0].top, "tag top (\{ctx})")
+                  // Each of the 2 leaves is measured at most once on the fast path, and the wrapper skips
+                  // `size_uncached` so cache-hit probes stay strictly below the slow path.
+                  fl_check(fast_measured <= 2, "fast_measured=\{fast_measured} (\{ctx})")
+                  fl_check(fast_hits < slow_hits, "fast_hits=\{fast_hits} must be < slow_hits=\{slow_hits} (\{ctx})")
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+test "first_line_at falls back to slow path when a fits wrapper drops its sole child" {
+  let title = fl_frac_words_node(120.0, 22.0, 18.0)
+  let tag = fl_frac_words_node(80.0, 16.0, 12.0)
+  tag.style.drop = 1
+  let wrap = Node::new()
+  wrap.style.direction = FlexDirection::Row
+  wrap.style.fits = true
+  wrap.style.set_width(Dim::Pt(40.0))
+  wrap.style.set_height(Dim::Pt(20.0))
+  wrap.add(tag)
+  let root = fl_row_of(Align::Baseline, [title, wrap])
+  compute(root, width=320.0)
+  // (tag was dropped inside fits wrap, so wrap has no kept flow child and aligns by its foot 20.0, not tag's 12.0)
+  fl_check(tag.left_out(), "tag dropped")
+  fl_eq_d(wrap.top + wrap.height, title.top + 18.0, "dropped fits wrap aligns by foot")
+}
+
+test "first_line_at single-leaf wrapper on pixel grid matches on_grid and skips wrapper size_uncached" {
+  // On a 2x pixel grid with fractional wrapper padding/border/margin and fractional leaf width,
+  // verify the O(1) fast path snaps `bor_t + pad_t + mar_t` with `on_grid` identically to the slow path
+  // while avoiding the wrapper's redundant `size_uncached` probe (`fast_hits < slow_hits`).
+  let (fast_root, fast_title, fast_wrap) = fl_single_leaf_wrapper_row(
+    Align::Baseline, FlexDirection::Row, Align::FlexStart, 1.2, 0.6, 0.8, 34.27, 1.0, false,
+  )
+  let before_fast_hits = counters[1]
+  let before_fast = counters[2]
+  compute(fast_root, width=320.0, grid=2.0)
+  let fast_hits = counters[1] - before_fast_hits
+  let fast_measured = counters[2] - before_fast
+  let (slow_root, slow_title, slow_wrap) = fl_single_leaf_wrapper_row(
+    Align::Baseline, FlexDirection::Row, Align::FlexStart, 1.2, 0.6, 0.8, 34.27, 1.0, true,
+  )
+  let before_slow_hits = counters[1]
+  let before_slow = counters[2]
+  compute(slow_root, width=320.0, grid=2.0)
+  let slow_hits = counters[1] - before_slow_hits
+  let slow_measured = counters[2] - before_slow
+  fl_eq_d(fast_root.height, slow_root.height, "grid=2 root h")
+  fl_eq_d(fast_title.top, slow_title.top, "grid=2 title top")
+  fl_eq_d(fast_wrap.top, slow_wrap.top, "grid=2 wrap top")
+  fl_eq_d(fast_wrap.children[0].top, slow_wrap.children[0].top, "grid=2 tag top")
+  fl_check(
+    fast_measured <= 2 && fast_measured <= slow_measured,
+    "grid=2 fast_measured=\{fast_measured} vs slow=\{slow_measured}",
+  )
+  fl_check(fast_hits < slow_hits, "grid=2 fast_hits=\{fast_hits} must be < slow_hits=\{slow_hits}")
+}

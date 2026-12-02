@@ -3690,6 +3690,53 @@ fn first_line_at(n : Node, kw : Double, kh : Double, cb_w : Double, cb_h : Doubl
     let h = out_h.v
     return if mid { h / 2.0 } else { h }
   }
+  // (a single-leaf wrapper box, e.g. View::show / box around words: its leaf already recorded its first line when sized;
+  // reuse it directly rather than re-running size_uncached on the wrapper and re-measuring the leaf at a rounded width)
+  if n.children.length() == 1 &&
+  !known(n.style.content_share) &&
+  !known(n.style.come_now) &&
+  n.style.rows_grid == 0.0 &&
+  !n.holds_gone &&
+  !n.style.fits {
+    let c = n.children[0]
+    if c.children.length() == 0 &&
+    c.measure is Some(_) &&
+    !c.room &&
+    c.style.drop == 0 &&
+    c.style.position != PositionType::Absolute &&
+    c.style.display != Display::DisplayNone &&
+    c.style.margin_top_kind() != LEN_AUTO &&
+    c.style.margin_bottom_kind() != LEN_AUTO &&
+    c.style.inset_top_kind() == LEN_AUTO &&
+    c.style.inset_bottom_kind() == LEN_AUTO &&
+    (
+      (n.style.direction == FlexDirection::Column && n.style.justify == Align::FlexStart) ||
+      (
+        n.style.direction == FlexDirection::Row &&
+        n.style.wrap == FlexWrap::NoWrap &&
+        (
+          n.style.align_items == Align::FlexStart ||
+          n.style.align_items == Align::Stretch ||
+          n.style.align_items == Align::Baseline
+        ) &&
+        (
+          c.style.align_self == Align::Auto ||
+          c.style.align_self == Align::FlexStart ||
+          c.style.align_self == Align::Stretch ||
+          c.style.align_self == Align::Baseline
+        )
+      )
+    ) {
+      let told = if mid { c.first_line_mid } else { c.first_baseline }
+      if known(told) {
+        let b = box_for(n, cb_w, cb_h)
+        let inner_w = if known(kw) { fmax(kw - b.pbw(), 0.0) } else { undef }
+        let inner_h = if known(kh) { fmax(kh - b.pbh(), 0.0) } else { undef }
+        let cb = box_for(c, inner_w, inner_h)
+        return on_grid(b.bor_t + b.pad_t + cb.mar_t) + told
+      }
+    }
+  }
   { let __mbt_r = first_asked; __mbt_r.v = (if mid { 2 } else { 1 }) }
   first_out.v = undef
   let fw = size_uncached(n, kw, kh, kw, kh, cb_w, cb_h, false)
