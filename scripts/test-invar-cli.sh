@@ -198,6 +198,101 @@ with tempfile.TemporaryDirectory() as td:
     assert d2["abi_sidecar_audit"]["structs_checked"] == 1, f"pkg_ok should still be audited on fallback: {d2['abi_sidecar_audit']}"
 print("OK: abi sidecar audit single-shot workspace doc + fallback")
 PY
+
+  # 3c. Verify INVAR_E012_TEST_ONLY_DEPENDENCY & INVAR_E013_UNUSED_DEPENDENCY audit guards
+  python3 -B - "$INVAR" <<'PY'
+import json, os, subprocess, sys, tempfile
+
+invar_cli = sys.argv[1]
+with tempfile.TemporaryDirectory() as td:
+    ws = os.path.join(td, "ws")
+    os.makedirs(os.path.join(ws, "packages", "dep_a", "src"))
+    os.makedirs(os.path.join(ws, "packages", "dep_b", "src"))
+    os.makedirs(os.path.join(ws, "packages", "dep_c", "src"))
+    os.makedirs(os.path.join(ws, "packages", "dep_d", "src"))
+    os.makedirs(os.path.join(ws, "packages", "pkg_clean", "src"))
+    os.makedirs(os.path.join(ws, "packages", "pkg_bad", "src"))
+    os.makedirs(os.path.join(ws, "packages", "pkg_bad", "tools"))
+    os.makedirs(os.path.join(ws, "packages", "pkg_bad", "tests"))
+    os.makedirs(os.path.join(ws, "packages", "pkg_bad_tests_dir", "src"))
+    os.makedirs(os.path.join(ws, "packages", "pkg_bad_tests_dir", "tests"))
+    os.makedirs(os.path.join(ws, "packages", "pkg_test_only", "src"))
+    os.makedirs(os.path.join(ws, "apps", "app_glob", "src"))
+
+    # Use workspace glob members (including apps/* outside packages/ & examples/)
+    open(os.path.join(ws, "pion.toml"), "w").write(
+        '[ workspace ]\nmembers = ["packages/*", "apps/*"]\n'
+    )
+    for dep in ("dep_a", "dep_b", "dep_c", "dep_d"):
+        open(os.path.join(ws, "packages", dep, "pion.toml"), "w").write(
+            f'[package]\nname = "{dep}"\nversion = "0.1.0"\n'
+        )
+        open(os.path.join(ws, "packages", dep, "src", "lib.pion"), "w").write("pub fn v() -> Int { 1 }\n")
+
+    # pkg_clean: dep_a used in prod, dep_b in [dev-dependencies] used in tests -> 0 diagnostics
+    open(os.path.join(ws, "packages", "pkg_clean", "pion.toml"), "w").write(
+        '[package]\nname = "pkg_clean"\nversion = "0.1.0"\n\n[dependencies]\ndep_a = { path = "../dep_a" }\n\n[dev-dependencies]\ndep_b = { path = "../dep_b" }\n'
+    )
+    open(os.path.join(ws, "packages", "pkg_clean", "src", "lib.pion"), "w").write('import "dep_a"\npub fn ok() -> Int { dep_a::v() }\n')
+    open(os.path.join(ws, "packages", "pkg_clean", "src", "lib_test.pion"), "w").write('import "dep_b"\ntest "t" { let _ = dep_b::v() }\n')
+
+    # pkg_bad:
+    # - [ dependencies ] spaced header + dotted key dep_c.path
+    # - dep_b only imported in src/foo_test.pion, with standalone-line `import "dep_b"` inside multi-line /* ... */
+    #   and inside non-compiled tools/gen.pion (neither may silence E012)
+    # - dep_c declared in [dependencies] but only imported by nested sub-package pkg_bad/tests/pion.toml
+    #   (nested pion.toml isolation must prevent dep_c from counting as pkg_bad's test import -> E013, not E012)
+    # - dep_d declared in [dev-dependencies] but never imported by tests -> E013
+    open(os.path.join(ws, "packages", "pkg_bad", "pion.toml"), "w").write(
+        '[package]\nname = "pkg_bad"\nversion = "0.1.0"\n\n[ dependencies ]\ndep_a = { path = "../dep_a" }\ndep_b = { path = "../dep_b" }\ndep_c.path = "../dep_c"\n\n[ dev-dependencies ]\ndep_d = { path = "../dep_d" }\n'
+    )
+    open(os.path.join(ws, "packages", "pkg_bad", "src", "lib.pion"), "w").write(
+        'import "dep_a"\n/*\nimport "dep_b"\n*/\npub fn ok() -> Int { dep_a::v() }\n'
+    )
+    open(os.path.join(ws, "packages", "pkg_bad", "src", "foo_test.pion"), "w").write('import "dep_b"\ntest "t" { let _ = dep_b::v() }\n')
+    open(os.path.join(ws, "packages", "pkg_bad", "tools", "gen.pion"), "w").write('import "dep_b"\n')
+    open(os.path.join(ws, "packages", "pkg_bad", "tests", "pion.toml"), "w").write('[package]\nname = "nested_tests"\nversion = "0.1.0"\n')
+    open(os.path.join(ws, "packages", "pkg_bad", "tests", "sub_test.pion"), "w").write('import "dep_c"\n')
+
+    # pkg_bad_tests_dir:
+    # - dep_b imported in tests/integration_test.pion (valid pionc test file -> E012)
+    # - dep_c only imported in tests/helper.pion (NOT *_test.pion, ignored by pionc -> E013)
+    open(os.path.join(ws, "packages", "pkg_bad_tests_dir", "pion.toml"), "w").write(
+        '[package]\nname = "pkg_bad_tests_dir"\nversion = "0.1.0"\n\n[dependencies]\ndep_b = { path = "../dep_b" }\ndep_c = { path = "../dep_c" }\n'
+    )
+    open(os.path.join(ws, "packages", "pkg_bad_tests_dir", "src", "lib.pion"), "w").write("pub fn ok() -> Int { 1 }\n")
+    open(os.path.join(ws, "packages", "pkg_bad_tests_dir", "tests", "integration_test.pion"), "w").write('import "dep_b"\ntest "t" { let _ = dep_b::v() }\n')
+    open(os.path.join(ws, "packages", "pkg_bad_tests_dir", "tests", "helper.pion"), "w").write('import "dep_c"\n')
+
+    # pkg_test_only: zero prod files (like standalone parity harness) -> must NOT trigger E012 (dep_b used in tests)
+    open(os.path.join(ws, "packages", "pkg_test_only", "pion.toml"), "w").write(
+        '[package]\nname = "pkg_test_only"\nversion = "0.1.0"\n\n[dependencies]\ndep_b = { path = "../dep_b" }\n'
+    )
+    open(os.path.join(ws, "packages", "pkg_test_only", "src", "parity_test.pion"), "w").write('import "dep_b"\ntest "t" { let _ = dep_b::v() }\n')
+
+    # apps/app_glob: discovered only via workspace glob `apps/*`, declares unused dep_a -> E013
+    open(os.path.join(ws, "apps", "app_glob", "pion.toml"), "w").write(
+        '[package]\nname = "app_glob"\nversion = "0.1.0"\n\n[dependencies]\ndep_a = { path = "../../packages/dep_a" }\n'
+    )
+    open(os.path.join(ws, "apps", "app_glob", "src", "main.pion"), "w").write("pub fn main() -> Int { 0 }\n")
+
+    r = subprocess.run([sys.executable, invar_cli, "audit", "--no-reactive", "--json", ws], capture_output=True, text=True)
+    d = json.loads(r.stdout)
+    e012 = sorted((x["file"], x["message"]) for x in d["diagnostics"] if x["code"] == "INVAR_E012_TEST_ONLY_DEPENDENCY")
+    e013 = sorted((x["file"], x["message"]) for x in d["diagnostics"] if x["code"] == "INVAR_E013_UNUSED_DEPENDENCY")
+    assert r.returncode != 0, f"expected audit to fail on E012/E013, got rc=0: {d}"
+    assert [f for f, _ in e012] == ["packages/pkg_bad/pion.toml", "packages/pkg_bad_tests_dir/pion.toml"], f"unexpected E012: {e012}"
+    assert all("`dep_b`" in m for _, m in e012), f"expected dep_b in E012 messages: {e012}"
+    e013_pairs = sorted((f, next(k for k in ("dep_a", "dep_b", "dep_c", "dep_d") if f"`{k}`" in m)) for f, m in e013)
+    expected_e013 = [
+        ("apps/app_glob/pion.toml", "dep_a"),
+        ("packages/pkg_bad/pion.toml", "dep_c"),
+        ("packages/pkg_bad/pion.toml", "dep_d"),
+        ("packages/pkg_bad_tests_dir/pion.toml", "dep_c"),
+    ]
+    assert e013_pairs == expected_e013, f"unexpected E013: got {e013_pairs}, want {expected_e013} (raw: {e013})"
+print("OK: INVAR_E012 & INVAR_E013 audit guards (comment strip, nested pion.toml, pionc file rules, glob members)")
+PY
 ) > "$TMP/log_s1_3.txt" 2>&1 &
 PID_S1_3=$!
 

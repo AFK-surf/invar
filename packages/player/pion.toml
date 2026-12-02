@@ -4,10 +4,8 @@ version = "0.1.0"
 
 license = "MIT"
 [dependencies]
-dmath = { path = "../dmath" }
 signals = { path = "../signals" }
 codec = { path = "../codec" }
 hostapi = { path = "../hostapi" }
-view = { path = "../view" }
 ui = { path = "../ui" }
 mbt_compat = { path = "../mbt_compat" }

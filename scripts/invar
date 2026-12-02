@@ -8,6 +8,7 @@ import argparse
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import functools
+import glob
 import gzip
 import hashlib
 import http.server
@@ -2641,6 +2642,240 @@ def _check_win_baked_shaders():
     }
 
 
+def _strip_pion_comments(src):
+    """Strip `/* ... */` and `// ...` comments while preserving string literals and newlines."""
+    out = []
+    i = 0
+    n = len(src)
+    while i < n:
+        ch = src[i]
+        if ch == '"':
+            out.append(ch)
+            i += 1
+            while i < n:
+                c = src[i]
+                out.append(c)
+                i += 1
+                if c == "\\" and i < n:
+                    out.append(src[i])
+                    i += 1
+                elif c == '"':
+                    break
+        elif ch == "/" and i + 1 < n and src[i + 1] == "/":
+            while i < n and src[i] != "\n":
+                i += 1
+        elif ch == "/" and i + 1 < n and src[i + 1] == "*":
+            depth = 1
+            i += 2
+            while i < n and depth > 0:
+                if src[i] == "/" and i + 1 < n and src[i + 1] == "*":
+                    depth += 1
+                    i += 2
+                elif src[i] == "*" and i + 1 < n and src[i + 1] == "/":
+                    depth -= 1
+                    i += 2
+                else:
+                    if src[i] == "\n":
+                        out.append("\n")
+                    i += 1
+        else:
+            out.append(ch)
+            i += 1
+    return "".join(out)
+
+
+def _discover_dep_audit_pkgs(target_dir):
+    """Return sorted list of package directories containing `pion.toml` to audit for E012/E013."""
+    skip_dirs = {".git", ".pion", "target", ".pion_cache", "out", "build", "node_modules", "__pycache__"}
+    root = target_dir if target_dir else INVAR_ROOT
+    root_toml = os.path.join(root, "pion.toml")
+    pkgs = []
+    seen = set()
+
+    def _add_pkg(d):
+        rd = os.path.realpath(d)
+        if rd not in seen and os.path.isfile(os.path.join(rd, "pion.toml")):
+            seen.add(rd)
+            pkgs.append(rd)
+
+    def _add_member(rel):
+        if not rel:
+            return
+        pat = os.path.join(root, rel)
+        if glob.has_magic(rel):
+            for hit in sorted(glob.glob(pat)):
+                if os.path.isdir(hit):
+                    _add_pkg(hit)
+        else:
+            _add_pkg(pat)
+
+    if os.path.isfile(root_toml):
+        txt = open(root_toml, "r", encoding="utf-8", errors="replace").read()
+        has_ws = re.search(r'^\s*\[\s*workspace\s*\]\s*(?:#.*)?$', txt, re.M) is not None
+        if has_ws:
+            for m in re.finditer(r'^\s*members?\s*=\s*\[([^\]]*)\]', txt, re.M | re.S):
+                for item in re.findall(r'"([^"]+)"|\'([^\']+)\'', m.group(1)):
+                    _add_member(item[0] or item[1])
+            for m in re.finditer(r'^\s*member\s*=\s*(?:"([^"]+)"|\'([^\']+)\')', txt, re.M):
+                _add_member(m.group(1) or m.group(2))
+            # Also include wasm32-only or auxiliary packages under packages/ & examples/ not listed in members
+            for sub in ("packages", "examples"):
+                sdir = os.path.join(root, sub)
+                if os.path.isdir(sdir):
+                    for entry in sorted(os.listdir(sdir)):
+                        if entry in skip_dirs:
+                            continue
+                        _add_pkg(os.path.join(sdir, entry))
+            return sorted(pkgs)
+        _add_pkg(root)
+        return sorted(pkgs)
+
+    for r_d, ds, fs in os.walk(root):
+        ds[:] = sorted(d for d in ds if d not in skip_dirs)
+        if "pion.toml" in fs:
+            _add_pkg(r_d)
+    return sorted(pkgs)
+
+
+def _parse_pion_toml_deps(toml_path):
+    """Parse `[dependencies]` and `[dev-dependencies]` entries with first line numbers and allow flags."""
+    deps = {}      # dep_name -> [first_line, allow_e012, allow_e013]
+    dev_deps = {}  # dep_name -> [first_line, allow_e013]
+
+    def _record_dep(target, name, ln, allow_e012, allow_e013):
+        if not name:
+            return
+        if target is deps:
+            if name not in deps:
+                deps[name] = [ln, allow_e012, allow_e013]
+            else:
+                deps[name][1] = deps[name][1] or allow_e012
+                deps[name][2] = deps[name][2] or allow_e013
+        else:
+            if name not in dev_deps:
+                dev_deps[name] = [ln, allow_e013]
+            else:
+                dev_deps[name][1] = dev_deps[name][1] or allow_e013
+
+    section = []
+    with open(toml_path, "r", encoding="utf-8", errors="replace") as f:
+        for ln, raw_line in enumerate(f, 1):
+            allow_e012 = "invar-allow:" in raw_line and "INVAR_E012_TEST_ONLY_DEPENDENCY" in raw_line
+            allow_e013 = "invar-allow:" in raw_line and "INVAR_E013_UNUSED_DEPENDENCY" in raw_line
+            code_part = raw_line.split("#", 1)[0].strip()
+            if not code_part:
+                continue
+            if code_part.startswith("[") and code_part.endswith("]") and not code_part.startswith("[["):
+                parts = [p.strip().strip('"').strip("'") for p in code_part[1:-1].split(".")]
+                section = parts
+                if len(parts) >= 2 and parts[0] == "dependencies":
+                    _record_dep(deps, parts[1], ln, allow_e012, allow_e013)
+                elif len(parts) >= 2 and parts[0] == "dev-dependencies":
+                    _record_dep(dev_deps, parts[1], ln, False, allow_e013)
+                continue
+            if len(section) == 1 and section[0] in ("dependencies", "dev-dependencies") and "=" in code_part:
+                lhs = code_part.split("=", 1)[0].strip()
+                first_key = lhs.split(".", 1)[0].strip().strip('"').strip("'")
+                if first_key:
+                    if section[0] == "dependencies":
+                        _record_dep(deps, first_key, ln, allow_e012, allow_e013)
+                    else:
+                        _record_dep(dev_deps, first_key, ln, False, allow_e013)
+    return deps, dev_deps
+
+
+def _collect_pkg_pion_files(pkg_dir):
+    """Collect production and test `.pion` files using pionc's exact directory/suffix rules:
+    - prod: non-dot `*.pion` (excluding `*_test.pion`) directly in `pkg_dir` and `pkg_dir/src`
+    - test: non-dot `*_test.pion` directly in `pkg_dir`, `pkg_dir/src`, and `pkg_dir/tests`
+      (skipping `src/` or `tests/` if it declares its own nested `pion.toml`)."""
+    prod_files = []
+    test_files = []
+    for sub in ("", "src"):
+        d = os.path.join(pkg_dir, sub) if sub else pkg_dir
+        if not os.path.isdir(d):
+            continue
+        if sub and os.path.isfile(os.path.join(d, "pion.toml")):
+            continue
+        for fn in sorted(os.listdir(d)):
+            if fn.startswith(".") or not fn.endswith(".pion"):
+                continue
+            fp = os.path.join(d, fn)
+            if not os.path.isfile(fp):
+                continue
+            if fn.endswith("_test.pion"):
+                test_files.append(fp)
+            else:
+                prod_files.append(fp)
+    tests_dir = os.path.join(pkg_dir, "tests")
+    if os.path.isdir(tests_dir) and not os.path.isfile(os.path.join(tests_dir, "pion.toml")):
+        for fn in sorted(os.listdir(tests_dir)):
+            if fn.startswith(".") or not fn.endswith("_test.pion"):
+                continue
+            fp = os.path.join(tests_dir, fn)
+            if os.path.isfile(fp):
+                test_files.append(fp)
+    return prod_files, test_files
+
+
+def _run_dep_hygiene_audit(target_dir, add_diag):
+    """E012/E013: Flag test-only `[dependencies]` and unused `[dependencies]`/`[dev-dependencies]`."""
+    import_pat = re.compile(r'^\s*(?:pub\s+)?import\s+"([^"]+)"', re.M)
+    base_root = os.path.realpath(target_dir if target_dir else INVAR_ROOT)
+
+    for pkg_dir in _discover_dep_audit_pkgs(target_dir):
+        toml_path = os.path.join(pkg_dir, "pion.toml")
+        deps, dev_deps = _parse_pion_toml_deps(toml_path)
+        if not deps and not dev_deps:
+            continue
+
+        prod_files, test_files = _collect_pkg_pion_files(pkg_dir)
+        has_prod_files = len(prod_files) > 0
+        prod_imports = set()
+        test_imports = set()
+        for fp in prod_files:
+            raw_src = open(fp, "r", encoding="utf-8", errors="replace").read()
+            cleaned = _strip_pion_comments(raw_src)
+            prod_imports |= {m.group(1).split("/", 1)[0] for m in import_pat.finditer(cleaned)}
+        for fp in test_files:
+            raw_src = open(fp, "r", encoding="utf-8", errors="replace").read()
+            cleaned = _strip_pion_comments(raw_src)
+            test_imports |= {m.group(1).split("/", 1)[0] for m in import_pat.finditer(cleaned)}
+
+        rel_toml = os.path.relpath(toml_path, base_root).replace(os.sep, "/") if toml_path.startswith(base_root) else toml_path
+        for dep_name, (ln, allow_e012, allow_e013) in deps.items():
+            if dep_name not in prod_imports and dep_name not in test_imports:
+                if not allow_e013:
+                    add_diag(
+                        "INVAR_E013_UNUSED_DEPENDENCY",
+                        "error",
+                        rel_toml,
+                        ln,
+                        f"Unused dependency `{dep_name}` declared in `[dependencies]` of `{rel_toml}` (not imported by any source or test file)",
+                        f"Remove unused `{dep_name}` from `[dependencies]` in `{rel_toml}`.",
+                    )
+            elif has_prod_files and dep_name in test_imports and dep_name not in prod_imports:
+                if not allow_e012:
+                    add_diag(
+                        "INVAR_E012_TEST_ONLY_DEPENDENCY",
+                        "error",
+                        rel_toml,
+                        ln,
+                        f"Test-only dependency `{dep_name}` declared in `[dependencies]` of `{rel_toml}` (only imported in tests)",
+                        f"Move `{dep_name}` from `[dependencies]` to `[dev-dependencies]` in `{rel_toml}`.",
+                    )
+        for dep_name, (ln, allow_e013) in dev_deps.items():
+            if dep_name not in test_imports and not allow_e013:
+                add_diag(
+                    "INVAR_E013_UNUSED_DEPENDENCY",
+                    "error",
+                    rel_toml,
+                    ln,
+                    f"Unused dev-dependency `{dep_name}` declared in `[dev-dependencies]` of `{rel_toml}` (not imported by any test file)",
+                    f"Remove unused `{dep_name}` from `[dev-dependencies]` in `{rel_toml}`.",
+                )
+
+
 def cmd_audit(args):
     diags = []
 
@@ -2910,6 +3145,9 @@ def cmd_audit(args):
                                     f"Forbidden import `\"{imp}\"` in packages/headless_core (allowed: halt, dmath, signals)",
                                     f"Remove `import \"{imp}\"` from {rel}; keep view/render bindings in packages/headless.",
                                 )
+
+    # E012: Guard against test-only dependencies creeping into [dependencies]
+    _run_dep_hygiene_audit(target_dir, add_diag)
 
     # W005: Stale brand & internal host leak check across tracked repository files
     w005_skip_dirs = {".git", ".pion", "target", ".pion_cache", "out", "LICENSES", "node_modules", "__pycache__", "build"}
@@ -3181,7 +3419,6 @@ def cmd_new(args):
             f'signals = {{ path = "{pkgs_path}/signals" }}\n'
             f'view = {{ path = "{pkgs_path}/view" }}\n'
             f'ui = {{ path = "{pkgs_path}/ui" }}\n'
-            f'kit = {{ path = "{pkgs_path}/kit" }}\n'
             f'lg = {{ path = "{pkgs_path}/lg" }}\n\n'
             + MACOS_FRAMEWORKS_TOML
         )
@@ -3396,7 +3633,6 @@ test "worker app renders with zero nested glass and zero scroll faults" {
             f'[package]\nname = "{pkg_name}"\nversion = "0.1.0"\n\n'
             f'[dependencies]\n'
             f'host_web = {{ path = "{pkgs_path}/host_web" }}\n'
-            f'hostapi = {{ path = "{pkgs_path}/hostapi" }}\n'
             f'signals = {{ path = "{pkgs_path}/signals" }}\n'
             f'view = {{ path = "{pkgs_path}/view" }}\n'
             f'ui = {{ path = "{pkgs_path}/ui" }}\n'

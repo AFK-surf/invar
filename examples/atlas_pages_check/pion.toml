@@ -7,7 +7,6 @@ license = "MIT"
 host = { path = "../../packages/host" }
 hostapi = { path = "../../packages/hostapi" }
 pixels = { path = "../../packages/pixels" }
-signals = { path = "../../packages/signals" }
 view = { path = "../../packages/view" }
 ui = { path = "../../packages/ui" }
 

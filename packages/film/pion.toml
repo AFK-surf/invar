@@ -4,8 +4,6 @@ version = "0.1.0"
 
 license = "MIT"
 [dependencies]
-codec = { path = "../codec" }
-damage = { path = "../damage" }
 hostapi = { path = "../hostapi" }
 host = { path = "../host" }
 signals = { path = "../signals" }

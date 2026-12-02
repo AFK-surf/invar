@@ -4,9 +4,7 @@ version = "0.1.0"
 
 license = "MIT"
 [dependencies]
-dmath = { path = "../dmath" }
 signals = { path = "../signals" }
-paint = { path = "../paint" }
 text = { path = "../text" }
 view = { path = "../view" }
 ui = { path = "../ui" }

@@ -10,7 +10,6 @@ film = { path = "../film" }
 signals = { path = "../signals" }
 view = { path = "../view" }
 paint = { path = "../paint" }
-damage = { path = "../damage" }
 ui = { path = "../ui" }
 lg = { path = "../lg" }
 lg_pages = { path = "../lg_pages" }
