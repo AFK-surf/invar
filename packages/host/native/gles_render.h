@@ -1,5 +1,5 @@
 // The OpenGL ES 3 renderer of the hosts that draw with it, Android's (android_host.c) and Linux's (linux_render.c):
-// the same instances and shader as Metal and WebGL2 (a program of it for each kind it draws most: use_prog), glass's
+// the same instances and shader as Metal and WebGL2 (a program of it for each group of kinds: use_prog), glass's
 // passes, the frame presented last kept to be drawn again, its pixels read back. Included once, by the file that has
 // GLES 3's functions declared (Android's <GLES3/gl3.h>, Linux's epoxy) and, before it:
 //   LOG(...)                          a line of the host's log, printf's way
@@ -43,10 +43,10 @@
 #define MB_ATLAS_COLOR 1024
 #define MB_ATLAS_COLOR_U 16384
 
-// What the fragment shader and the bare words' state pass (VEIL_FS) both work out of what is behind bare adaptive
-// words (packages/ui glass.pion bare_text_ink: one box a text, its centre in slots 21-22, its half size packed in 23):
-// needs backdrop() and luma() defined before it. Every input is the instance's own, so each pixel of a glyph works
-// out the same ink (as the other hosts' vertex shaders do once an instance).
+// What the vertex shader (MB_VS_ADAPTIVE) and the bare words' state pass (VEIL_FS) both work out of what is behind bare
+// adaptive words (packages/ui glass.pion bare_text_ink: one box a text, its centre in slots 21-22, its half size packed
+// in 23): needs backdrop() and luma() defined before it. Every input is the instance's own: worked out once an instance,
+// as the other hosts' vertex shaders do.
 #define MB_BARE_INK_GLSL \
     "float mb_srgb_to_lin(float c) {\n" \
     "  return c <= 0.04045 ? (c / 12.92) : pow(max((c + 0.055) / 1.055, 0.0), 2.4);\n" \
@@ -109,6 +109,41 @@
     "  return mb_bare_ink_for(rgb, r.x);\n" \
     "}\n"
 
+// What is behind glass and words, as the fragment shader of glass and the vertex shader of adaptive ink both read it
+// (u_bd, where in it u_map and u_uvc say), and how light
+#define MB_BACKDROP_GLSL \
+    "vec4 backdrop4(vec2 p) {\n" \
+    "  return textureLod(u_bd, clamp(p * u_map.xy + u_map.zw, u_uvc.xy, u_uvc.zw), 0.0);\n" \
+    "}\n" \
+    "vec3 backdrop(vec2 p) {\n" \
+    "  return backdrop4(p).rgb;\n" \
+    "}\n" \
+    "float luma(vec3 c) { return dot(c, vec3(0.2126, 0.7152, 0.0722)); }\n" \
+    "float mb_ink_luma(vec3 c) { return dot(c * c, vec3(0.2126, 0.7152, 0.0722)); }\n" \
+    "float mb_backdrop_luma_rect(vec2 c, vec2 h, float hole_y) {\n" \
+    "  float sum = 0.0;\n" \
+    "  float mx1 = -1.0, mx2 = -1.0;\n" \
+    "  float mn1 = 2.0, mn2 = 2.0;\n" \
+    "  for (int iy = -1; iy <= 1; iy++) {\n" \
+    "    float py = c.y + float(iy) * (h.y * 0.60);\n" \
+    "    for (int ix = -2; ix <= 2; ix++) {\n" \
+    "      float px = c.x + float(ix) * (h.x * 0.38);\n" \
+    "      vec4 smp = backdrop4(vec2(px, py));\n" \
+    "      float a = (u_through > 0.5) ? clamp(smp.a, 0.0, 1.0) : 1.0;\n" \
+    "      float y = mb_ink_luma(clamp(smp.rgb + vec3((1.0 - a) * hole_y), 0.0, 1.0));\n" \
+    "      sum += y;\n" \
+    "      if (y > mx1) { mx2 = mx1; mx1 = y; } else if (y > mx2) { mx2 = y; }\n" \
+    "      if (y < mn1) { mn2 = mn1; mn1 = y; } else if (y < mn2) { mn2 = y; }\n" \
+    "    }\n" \
+    "  }\n" \
+    "  return (sum - mx1 - mx2 - mn1 - mn2) / 11.0;\n" \
+    "}\n" \
+    "float mb_unpack16(vec2 rg) {\n" \
+    "  float hi = floor(clamp(rg.x, 0.0, 1.0) * 255.0 + 0.5);\n" \
+    "  float lo = floor(clamp(rg.y, 0.0, 1.0) * 255.0 + 0.5);\n" \
+    "  return (hi * 256.0 + lo) / 65535.0;\n" \
+    "}\n"
+
 static const char *VS =
     "#version 300 es\n"
     "layout(location=0) in vec4 a_rect;\n"
@@ -129,6 +164,80 @@ static const char *VS =
     "uniform vec2 u_vp;\n"
     "uniform vec2 u_origin;\n"
     "uniform vec4 u_gb;\n"
+    "#if MB_VS_ADAPTIVE\n"
+    "// (adaptive ink, worked out once an instance where it is drawn (its provoking vertices, 2 and 5: v_color is flat),\n"
+    "// not again for each of its pixels: what is behind it, the glass's state (u_ad), bare words' (u_veil))\n"
+    "uniform highp sampler2D u_bd;\n"
+    "uniform vec4 u_map;\n"
+    "uniform vec4 u_uvc;\n"
+    "uniform float u_through;\n"
+    "uniform highp sampler2D u_ad;\n"
+    "uniform vec4 u_ad_box[16];\n"
+    "uniform int u_ad_n;\n"
+    "uniform highp sampler2D u_veil;\n"
+    MB_BACKDROP_GLSL
+    "vec3 ad_sample_ink(vec2 ac, float fallback_r) {\n"
+    "  if (u_ad_n > 0) {\n"
+    "    int best = -1;\n"
+    "    float best_d = 1e9;\n"
+    "    for (int i = 0; i < 16; i++) {\n"
+    "      if (i >= u_ad_n) break;\n"
+    "      float d = length(ac - u_ad_box[i].xy);\n"
+    "      if (d <= 2.0 && d < best_d) { best = i; best_d = d; }\n"
+    "    }\n"
+    "    if (best < 0) {\n"
+    "      best_d = 1e9;\n"
+    "      for (int i = 0; i < 16; i++) {\n"
+    "        if (i >= u_ad_n) break;\n"
+    "        vec2 diff = abs(ac - u_ad_box[i].xy);\n"
+    "        if (diff.x <= u_ad_box[i].z + 2.0 && diff.y <= u_ad_box[i].w + 2.0) {\n"
+    "          float d = length(diff);\n"
+    "          if (d < best_d) { best = i; best_d = d; }\n"
+    "        }\n"
+    "      }\n"
+    "    }\n"
+    "    if (best >= 0) {\n"
+    "      vec4 px = texelFetch(u_ad, ivec2(best, 0), 0);\n"
+    "      return vec3(mb_unpack16(px.rg), px.a, px.b);\n"
+    "    }\n"
+    "  }\n"
+    "  float bgL = mb_backdrop_luma_rect(ac, vec2(max(fallback_r, 1.0)), 1.0);\n"
+    "  return vec3(1.0 - smoothstep(0.06, 0.34, bgL), bgL, 0.0);\n"
+    "}\n"
+    "vec3 mb_adaptive_ink_at(vec3 rgb, vec2 ac, float fallback_r, vec4 rect) {\n"
+    "  float ch = max(max(rgb.r, rgb.g), rgb.b) - min(min(rgb.r, rgb.g), rgb.b);\n"
+    "  float origL = luma(rgb);\n"
+    "  if (ch > 0.08 || origL >= 0.5) return rgb;\n"
+    "  vec3 cap = ad_sample_ink(ac, fallback_r);\n"
+    "  float capsuleDarkT = cap.x;\n"
+    "  int code = int(floor(clamp(cap.z, 0.0, 1.0) * 255.0 + 0.5));\n"
+    "  if (code >= 160) {\n"
+    "    float inkT = smoothstep(0.0, 1.0, capsuleDarkT);\n"
+    "    float lightL = clamp(1.06 - origL, 0.68, 0.98);\n"
+    "    return mix(rgb, vec3(lightL), inkT);\n"
+    "  }\n"
+    "  if (origL > 0.16) {\n"
+    "    float darkT = smoothstep(0.0, 1.0, capsuleDarkT);\n"
+    "    return mix(rgb, min(rgb, vec3(0.20)), darkT);\n"
+    "  }\n"
+    "  return rgb;\n"
+    "}\n"
+    MB_BARE_INK_GLSL
+    "vec3 mb_bare_adaptive_ink_at(vec3 rgb, vec2 ac, vec2 h) {\n"
+    "  return mb_bare_ink_pick(rgb, mb_backdrop_wcag_range(ac, max(h, vec2(1.0))));\n"
+    "}\n"
+    "// (bare words' ink, their box ac ± h: between their ink on the light side of grey and on the dark side as their state\n"
+    "// says (st.g, eased over time: VEIL_FS), or picked now where they have none)\n"
+    "vec3 mb_bare_ink_held(vec3 rgb, vec2 ac, vec2 h, vec4 st) {\n"
+    "  if (st.a < 0.5) return mb_bare_adaptive_ink_at(rgb, ac, h);\n"
+    "  float bg = mb_backdrop_wcag_luma_rect(ac, max(h, vec2(1.0)));\n"
+    "  return mix(mb_bare_ink_for(rgb, min(bg, 0.1791)), mb_bare_ink_for(rgb, max(bg, 0.1792)), st.g);\n"
+    "}\n"
+    "// (the state of bare words whose slot the host put in p.z, as -(slot + 1); none: a = 0)\n"
+    "vec4 mb_bare_state(float pz) {\n"
+    "  return pz < 0.0 ? texelFetch(u_veil, ivec2(int(-pz + 0.5) - 1, 0), 0) : vec4(0.0);\n"
+    "}\n"
+    "#endif\n"
     "flat out vec4 v_rot;\n"
     "flat out vec4 v_rect; flat out vec4 v_p; flat out vec4 v_color; flat out vec4 v_c2; flat out vec4 v_clip; flat out vec4 v_pad;\n"
     "flat out vec4 v_rc; flat out vec4 v_rs; flat out vec4 v_rr; flat out vec4 v_oclip; flat out vec4 v_orc; flat out vec4 v_ors;\n"
@@ -160,6 +269,36 @@ static const char *VS =
     "  vec2 rel = at - u_origin;\n"
     "  gl_Position = vec4(rel.x / u_vp.x * 2.0 - 1.0, 1.0 - rel.y / u_vp.y * 2.0, 0.0, 1.0);\n"
     "  v_rot = vrot; v_rect = a_rect; v_p = a_p; v_color = a_color; v_c2 = a_c2; v_clip = a_clip; v_pad = a_pad; v_rc = a_rc; v_rs = a_rs; v_rr = a_rr;\n"
+    "#if MB_VS_ADAPTIVE\n"
+    "  if (vid == 2 || vid == 5) {\n"
+    "    if (kind == 7) {\n"
+    "      // inked by how light what is under its glass is, looked at round the glass's middle and locally\n"
+    "      // (bare, slot 23 below 0: one ink for the whole text, from its own box, held over time as its state says)\n"
+    "      v_color.rgb = a_pad.w < 0.0 ? mb_bare_ink_held(a_color.rgb, a_pad.yz, mb_bare_half(-a_pad.w), mb_bare_state(a_p.z))\n"
+    "                                  : mb_adaptive_ink_at(a_color.rgb, a_pad.yz, a_pad.w * 0.5, a_rect);\n"
+    "    } else if (kind == 10 || kind == 11) {\n"
+    "      // (bare: inked by what is behind the line's or the shape's own middle (a shape's offset in p.zw), one ink for all of it)\n"
+    "      if (a_pad.w > 0.0) v_color.rgb = mb_adaptive_ink_at(a_color.rgb, a_pad.yz, a_pad.w * 0.5, a_rect);\n"
+    "      else if (a_pad.w < 0.0)\n"
+    "        v_color.rgb = mb_bare_adaptive_ink_at(a_color.rgb, a_rect.xy + a_rect.zw * 0.5 + (kind == 11 ? a_p.zw : vec2(0.0)),\n"
+    "                                              vec2(max(-a_pad.w * 0.5, 1.0)));\n"
+    "    } else if (kind == 0 && a_pad.w < 0.0 && !tail_05) {\n"
+    "      vec4 col = a_color;\n"
+    "      float ch = max(max(col.r, col.g), col.b) - min(min(col.r, col.g), col.b);\n"
+    "      vec3 cap = ad_sample_ink(a_pad.yz, -a_pad.w * 0.5);\n"
+    "      int code = int(floor(clamp(cap.z, 0.0, 1.0) * 255.0 + 0.5));\n"
+    "      float darkT = (code >= 160) ? cap.x : 0.0;\n"
+    "      if (ch <= 0.08 && luma(col.rgb) < 0.5) {\n"
+    "        col.rgb = mix(col.rgb, vec3(1.0), darkT);\n"
+    "        col.a = mix(col.a, (col.a >= 0.75) ? col.a : min(col.a * 1.45, 0.28), darkT);\n"
+    "      } else if (ch > 0.08 && luma(col.rgb) < 0.35) {\n"
+    "        col.rgb = mix(col.rgb, min(col.rgb * 1.65 + vec3(0.28, 0.20, 0.18), vec3(1.0)), darkT);\n"
+    "        col.a = mix(col.a, (col.a >= 0.75) ? col.a : min(col.a * 1.45, 0.36), darkT);\n"
+    "      }\n"
+    "      v_color = col;\n"
+    "    }\n"
+    "  }\n"
+    "#endif\n"
     "  if (kind == 4 && a_pad.z > 0.5) v_pad.x = a_rot.w;\n"
     "  // (a glyph's p.x, which it has no use for: how it is turned, for its texels taken whole where it is not)\n"
     "  if (kind == 1 || kind == 3 || kind == 7) v_p.x = a_rot.x;\n"
@@ -174,14 +313,9 @@ static const char *FS =
     "#version 300 es\n"
     "precision highp float;\n"
     "precision highp int;\n"
-    "// the droplet (an unmerged clear liquid lens: kind 6 with merge radius <= 0) lives only where an unmerged liquid\n"
-    "// can be drawn: the program of any kind and the single liquid's; merged liquid (ONE_KIND 6) is drawn only for a\n"
-    "// group (merge radius > 0, the draw loop's gkind), so its program carries neither the droplet nor the single shape\n"
-    "#if ONE_KIND < 0 || ONE_KIND == 13\n"
-    "#define MB_HAS_DROPLET 1\n"
-    "#else\n"
-    "#define MB_HAS_DROPLET 0\n"
-    "#endif\n"
+    "// (its head says what it draws, prog_src_of: ONE_KIND the kind fixed (-1, -2: as the instance says), MB_HAS(k) the\n"
+    "// kinds it can draw, MB_HAS_DROPLET whether it carries the droplet (the single liquid's alone: merged liquid,\n"
+    "// ONE_KIND 6, is drawn only for a group, so its program carries neither the droplet nor the single shape))\n"
     "flat in vec4 v_rot;\n"
     "flat in vec4 v_rect; flat in vec4 v_p; flat in vec4 v_color; flat in vec4 v_c2; flat in vec4 v_clip; flat in vec4 v_pad;\n"
     "flat in vec4 v_rc; flat in vec4 v_rs; flat in vec4 v_rr; flat in vec4 v_oclip; flat in vec4 v_orc; flat in vec4 v_ors;\n"
@@ -209,8 +343,6 @@ static const char *FS =
     "uniform highp sampler2D u_ad;\n"
     "uniform vec4 u_ad_box[16];\n"
     "uniform int u_ad_n;\n"
-    "// the state of bare adaptive words over time (VEIL_FS): a texel a slot, the slot as -(slot + 1) in their p.z\n"
-    "uniform highp sampler2D u_veil;\n"
     "// the pieces of the frame's shapes (src/ui/shape.mbt: the instances of kind 12 after every one drawn), 2040 fours\n"
     "// (136 instances) a row\n"
     "uniform highp sampler2D u_segs;\n"
@@ -218,7 +350,7 @@ static const char *FS =
     "#define float2 vec2\n"
     "#define float4 vec4\n"
     MB_CORNER_SL
-    "#if ONE_KIND == 4\n"
+    "#if MB_HAS(4)\n"
     "float mb_cr(float x) {\n"
     "  x = abs(x);\n"
     "  if (x >= 2.0) return 0.0;\n"
@@ -458,37 +590,10 @@ static const char *FS =
     "  return vec2(mb_snell_intersect(s_lip - s_cap, ior, H_opt), s_lip);\n"
     "}\n"
     "#endif\n"
-    "vec4 backdrop4(vec2 p) {\n"
-    "  return textureLod(u_bd, clamp(p * u_map.xy + u_map.zw, u_uvc.xy, u_uvc.zw), 0.0);\n"
-    "}\n"
-    "vec3 backdrop(vec2 p) {\n"
-    "  return backdrop4(p).rgb;\n"
-    "}\n"
-    "float luma(vec3 c) { return dot(c, vec3(0.2126, 0.7152, 0.0722)); }\n"
-    "float mb_ink_luma(vec3 c) { return dot(c * c, vec3(0.2126, 0.7152, 0.0722)); }\n"
-    "float mb_backdrop_luma_rect(vec2 c, vec2 h, float hole_y) {\n"
-    "  float sum = 0.0;\n"
-    "  float mx1 = -1.0, mx2 = -1.0;\n"
-    "  float mn1 = 2.0, mn2 = 2.0;\n"
-    "  for (int iy = -1; iy <= 1; iy++) {\n"
-    "    float py = c.y + float(iy) * (h.y * 0.60);\n"
-    "    for (int ix = -2; ix <= 2; ix++) {\n"
-    "      float px = c.x + float(ix) * (h.x * 0.38);\n"
-    "      vec4 smp = backdrop4(vec2(px, py));\n"
-    "      float a = (u_through > 0.5) ? clamp(smp.a, 0.0, 1.0) : 1.0;\n"
-    "      float y = mb_ink_luma(clamp(smp.rgb + vec3((1.0 - a) * hole_y), 0.0, 1.0));\n"
-    "      sum += y;\n"
-    "      if (y > mx1) { mx2 = mx1; mx1 = y; } else if (y > mx2) { mx2 = y; }\n"
-    "      if (y < mn1) { mn2 = mn1; mn1 = y; } else if (y < mn2) { mn2 = y; }\n"
-    "    }\n"
-    "  }\n"
-    "  return (sum - mx1 - mx2 - mn1 - mn2) / 11.0;\n"
-    "}\n"
-    "float mb_unpack16(vec2 rg) {\n"
-    "  float hi = floor(clamp(rg.x, 0.0, 1.0) * 255.0 + 0.5);\n"
-    "  float lo = floor(clamp(rg.y, 0.0, 1.0) * 255.0 + 0.5);\n"
-    "  return (hi * 256.0 + lo) / 65535.0;\n"
-    "}\n"
+    "#if MB_HAS(5) || MB_HAS(6) || MB_HAS(8)\n"
+    MB_BACKDROP_GLSL
+    "#endif\n"
+    "#if MB_HAS(6)\n"
     "vec2 ad_sample(vec2 ac, float fallback_r, bool is_dark_glass, float tint_a) {\n"
     "  if (u_ad_n > 0) {\n"
     "    int best = -1;\n"
@@ -534,68 +639,6 @@ static const char *FS =
     "  float effBgL = c_eq * c_eq;\n"
     "  return vec2((1.0 - smoothstep(0.06, 0.34, effBgL)) * (1.0 - extra), 0.0);\n"
     "}\n"
-    "vec3 ad_sample_ink(vec2 ac, float fallback_r) {\n"
-    "  if (u_ad_n > 0) {\n"
-    "    int best = -1;\n"
-    "    float best_d = 1e9;\n"
-    "    for (int i = 0; i < 16; i++) {\n"
-    "      if (i >= u_ad_n) break;\n"
-    "      float d = length(ac - u_ad_box[i].xy);\n"
-    "      if (d <= 2.0 && d < best_d) { best = i; best_d = d; }\n"
-    "    }\n"
-    "    if (best < 0) {\n"
-    "      best_d = 1e9;\n"
-    "      for (int i = 0; i < 16; i++) {\n"
-    "        if (i >= u_ad_n) break;\n"
-    "        vec2 diff = abs(ac - u_ad_box[i].xy);\n"
-    "        if (diff.x <= u_ad_box[i].z + 2.0 && diff.y <= u_ad_box[i].w + 2.0) {\n"
-    "          float d = length(diff);\n"
-    "          if (d < best_d) { best = i; best_d = d; }\n"
-    "        }\n"
-    "      }\n"
-    "    }\n"
-    "    if (best >= 0) {\n"
-    "      vec4 px = texelFetch(u_ad, ivec2(best, 0), 0);\n"
-    "      return vec3(mb_unpack16(px.rg), px.a, px.b);\n"
-    "    }\n"
-    "  }\n"
-    "  float bgL = mb_backdrop_luma_rect(ac, vec2(max(fallback_r, 1.0)), 1.0);\n"
-    "  return vec3(1.0 - smoothstep(0.06, 0.34, bgL), bgL, 0.0);\n"
-    "}\n"
-    "vec3 mb_adaptive_ink_at(vec3 rgb, vec2 ac, float fallback_r, vec4 rect) {\n"
-    "  float ch = max(max(rgb.r, rgb.g), rgb.b) - min(min(rgb.r, rgb.g), rgb.b);\n"
-    "  float origL = luma(rgb);\n"
-    "  if (ch > 0.08 || origL >= 0.5) return rgb;\n"
-    "  vec3 cap = ad_sample_ink(ac, fallback_r);\n"
-    "  float capsuleDarkT = cap.x;\n"
-    "  int code = int(floor(clamp(cap.z, 0.0, 1.0) * 255.0 + 0.5));\n"
-    "  if (code >= 160) {\n"
-    "    float inkT = smoothstep(0.0, 1.0, capsuleDarkT);\n"
-    "    float lightL = clamp(1.06 - origL, 0.68, 0.98);\n"
-    "    return mix(rgb, vec3(lightL), inkT);\n"
-    "  }\n"
-    "  if (origL > 0.16) {\n"
-    "    float darkT = smoothstep(0.0, 1.0, capsuleDarkT);\n"
-    "    return mix(rgb, min(rgb, vec3(0.20)), darkT);\n"
-    "  }\n"
-    "  return rgb;\n"
-    "}\n"
-    "#if ONE_KIND < 0 || ONE_KIND == 7 || ONE_KIND == 10 || ONE_KIND == 11\n"
-    MB_BARE_INK_GLSL
-    "vec3 mb_bare_adaptive_ink_at(vec3 rgb, vec2 ac, vec2 h) {\n"
-    "  return mb_bare_ink_pick(rgb, mb_backdrop_wcag_range(ac, max(h, vec2(1.0))));\n"
-    "}\n"
-    "// (bare words' ink, their box ac ± h: between their ink on the light side of grey and on the dark side as their state\n"
-    "// says (st.g, eased over time: VEIL_FS), or picked now where they have none)\n"
-    "vec3 mb_bare_ink_held(vec3 rgb, vec2 ac, vec2 h, vec4 st) {\n"
-    "  if (st.a < 0.5) return mb_bare_adaptive_ink_at(rgb, ac, h);\n"
-    "  float bg = mb_backdrop_wcag_luma_rect(ac, max(h, vec2(1.0)));\n"
-    "  return mix(mb_bare_ink_for(rgb, min(bg, 0.1791)), mb_bare_ink_for(rgb, max(bg, 0.1792)), st.g);\n"
-    "}\n"
-    "// (the state of bare words whose slot the host put in p.z, as -(slot + 1); none: a = 0)\n"
-    "vec4 mb_bare_state(float pz) {\n"
-    "  return pz < 0.0 ? texelFetch(u_veil, ivec2(int(-pz + 0.5) - 1, 0), 0) : vec4(0.0);\n"
-    "}\n"
     "#endif\n"
     "// how much of the pixel at p its rounded clip keeps (r: the corners' radii, top left, then clockwise; s: how smooth\n"
     "// each is), its edge covered as a box's own (0.5 - d * scale), so what it cuts meets the ground of the box that cuts it\n"
@@ -603,7 +646,7 @@ static const char *FS =
     "  float d = mb_sd_clip(p, c, r, s, 1.0 + 2.0 / scale);\n"
     "  return clamp(0.5 - d * scale, 0.0, 1.0);\n"
     "}\n"
-    "#if ONE_KIND < 0 || ONE_KIND == 10\n"
+    "#if MB_HAS(10)\n"
     "float mb_sd_quad_bezier(vec2 pos, vec2 A, vec2 B, vec2 C) {\n"
     "  vec2 a = B - A;\n"
     "  vec2 b = A - 2.0 * B + C;\n"
@@ -671,8 +714,11 @@ static const char *FS =
     "void shade(vec2 p, float fade_r) {\n"
     "  int kind = ONE_KIND == 13 ? 6 : (ONE_KIND >= 0 ? ONE_KIND : int(v_p.y + 0.5));\n"
     "  // where a native view shows: its picture (NativeViews.Picture), the part of it c2 says, cut to its corners\n"
+    "#if MB_HAS(9)\n"
     "  if (kind == 9) { vec2 hh = v_rect.zw * 0.5; float rr = min(mb_corner_of(p - v_rect.xy - hh, v_rr), min(hh.x, hh.y)); vec2 q = abs(p - v_rect.xy - hh) - hh + rr; float a = clamp(0.5 - (length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - rr) * u_scale, 0.0, 1.0); if (a <= 0.0) discard; vec2 uv = v_c2.xy + clamp((p - v_rect.xy) / v_rect.zw, 0.0, 1.0) * v_c2.zw; if (uv.y < 0.0 || uv.y > 1.0) discard; o = texture(u_img, uv) * a; return; }\n"
+    "#endif\n"
     "  vec4 col = v_color;\n"
+    "#if MB_HAS(11)\n"
     "  if (kind == 11) {\n"
     "    // a band of a shape (src/ui/shape.mbt): c2.y of its pieces from c2.x; p.x half its stroke's width (0: a fill,\n"
     "    // c2.z 1 by the even-odd rule)\n"
@@ -687,39 +733,32 @@ static const char *FS =
     "      else w += mb_path_rows(seg, v_rect, p, u_scale);\n"
     "    }\n"
     "    float a = hw > 0.0 ? clamp(0.5 - (d - hw) * u_scale, 0.0, 1.0) : mb_path_cover(w, v_c2.z);\n"
-    "    if (v_pad.w > 0.0) col.rgb = mb_adaptive_ink_at(col.rgb, v_pad.yz, v_pad.w * 0.5, v_rect);\n"
-    "    // (bare: inked by what is behind the shape's own middle, its offset in p.zw, one ink for all of it)\n"
-    "#if ONE_KIND < 0 || ONE_KIND == 11\n"
-    "    else if (v_pad.w < 0.0) col.rgb = mb_bare_adaptive_ink_at(col.rgb, v_rect.xy + v_rect.zw * 0.5 + v_p.zw, vec2(max(-v_pad.w * 0.5, 1.0)));\n"
-    "#endif\n"
+    "    // (adaptive: inked once an instance, by the vertex shader: MB_VS_ADAPTIVE)\n"
     "    o = vec4(col.rgb, 1.0) * col.a * a;\n"
     "    return;\n"
     "  }\n"
+    "#endif\n"
+    "#if MB_HAS(10)\n"
     "  if (kind == 10) {\n"
     "    // a line segment (p.z == 0) or analytic quadratic Bezier stroke (p.z > 0.5, control point in rr.xy)\n"
     "    vec2 lp = p - v_rect.xy;\n"
     "    float d;\n"
-    // (mb_sd_quad_bezier is made only where kind 10 can be drawn: a program of another fixed kind has none to call)
-    "#if ONE_KIND < 0 || ONE_KIND == 10\n"
     "    if (v_p.z > 0.5) {\n"
     "      float s = max(max(v_rect.z, v_rect.w), 1.0);\n"
     "      vec2 sz = v_rect.zw / s;\n"
     "      d = mb_sd_quad_bezier(lp / s, v_c2.xy * sz, v_rr.xy * sz, v_c2.zw * sz) * s - v_p.x;\n"
     "    } else\n"
-    "#endif\n"
     "    {\n"
     "      vec2 a = v_c2.xy * v_rect.zw, c = v_c2.zw * v_rect.zw;\n"
     "      vec2 ab = c - a;\n"
     "      float h = clamp(dot(lp - a, ab) / max(dot(ab, ab), 1e-8), 0.0, 1.0);\n"
     "      d = length(lp - a - ab * h) - v_p.x;\n"
     "    }\n"
-    "    if (v_pad.w > 0.0) col.rgb = mb_adaptive_ink_at(col.rgb, v_pad.yz, v_pad.w * 0.5, v_rect);\n"
-    "#if ONE_KIND < 0 || ONE_KIND == 10\n"
-    "    else if (v_pad.w < 0.0) col.rgb = mb_bare_adaptive_ink_at(col.rgb, v_rect.xy + v_rect.zw * 0.5, vec2(max(-v_pad.w * 0.5, 1.0)));\n"
-    "#endif\n"
     "    o = vec4(col.rgb, 1.0) * col.a * clamp(0.5 - d * u_scale, 0.0, 1.0);\n"
     "    return;\n"
     "  }\n"
+    "#endif\n"
+    "#if MB_HAS(1) || MB_HAS(3) || MB_HAS(7)\n"
     "  if (kind == 1 || kind == 3 || kind == 7) {\n"
     "    // within its own cell (c2: where in the atlas, in texels; a colour glyph's 16384 across past its place in theirs),\n"
     "    // however its rect is stretched or turned: a sample past the cell's edge texels would blend in what lies beside\n"
@@ -741,21 +780,12 @@ static const char *FS =
     "    vec2 uv = clamp(at + tex, at + 0.5, at + v_c2.zw - 0.5);\n"
     "    vec4 t = colour ? textureLod(u_catlas, vec3(uv / side, layer), 0.0)\n"
     "                    : vec4(textureLod(u_atlas, vec3(uv / side, layer), 0.0).r);\n"
-    "    if (kind == 7) {\n"
-    "      // inked by how light what is under its glass is, looked at round the glass's middle and locally\n"
-    "      // (bare, slot 23 below 0: one ink for the whole text, from its own box, held over time as its state says)\n"
-    "#if ONE_KIND < 0 || ONE_KIND == 7\n"
-    "      vec3 ink = v_pad.w < 0.0 ? mb_bare_ink_held(col.rgb, v_pad.yz, mb_bare_half(-v_pad.w), mb_bare_state(v_p.z))\n"
-    "                              : mb_adaptive_ink_at(col.rgb, v_pad.yz, v_pad.w * 0.5, v_rect);\n"
-    "#else\n"
-    "      vec3 ink = mb_adaptive_ink_at(col.rgb, v_pad.yz, v_pad.w * 0.5, v_rect);\n"
-    "#endif\n"
-    "      o = vec4(ink, 1.0) * (t.a * col.a);\n"
-    "      return;\n"
-    "    }\n"
-    "    o = kind == 1 ? vec4(col.rgb, 1.0) * (t.a * col.a) : t * col.a;\n"
+    "    // (kind 7: its ink worked out once an instance, by the vertex shader: MB_VS_ADAPTIVE)\n"
+    "    o = kind == 3 ? t * col.a : vec4(col.rgb, 1.0) * (t.a * col.a);\n"
     "    return;\n"
     "  }\n"
+    "#endif\n"
+    "#if MB_HAS(6)\n"
     "  if (kind == 6) {\n"
     "    // Copyright 2025, Tim Lehmann for whynotmake.it. Adapted from flutter_liquid_glass\n"
     "    // liquid_glass_final_render_core.glsl, Apache-2.0.\n"
@@ -1700,6 +1730,8 @@ static const char *FS =
     "    o = vec4(result * visA, clamp(visA * ga + extA, 0.0, 1.0));\n"
     "    return;\n"
     "  }\n"
+    "#endif\n"
+    "#if MB_HAS(8)\n"
     "  if (kind == 8) {\n"
     "    vec4 s_rr = max(max(v_rr.x, v_rr.y), max(v_rr.z, v_rr.w)) > 0.0 ? v_rr : vec4(v_p.x);\n"
     "    float d = sd_rr(p, v_rect, s_rr);\n"
@@ -1735,6 +1767,7 @@ static const char *FS =
     "    o = fg * (materialAlpha * col.a);\n"
     "    return;\n"
     "  }\n"
+    "#endif\n"
     "  vec2 hs = v_rect.zw * 0.5;\n"
     "  vec2 c = v_rect.xy + hs;\n"
     "  // worked out as near the curve as its cover, its edge or its blur reaches\n"
@@ -1749,6 +1782,7 @@ static const char *FS =
     "  } else if ((kind == 0 && v_pad.w >= 0.0) || kind == 5) {\n"
     "    d = notch_cut(d, p, v_rect, v_pad);\n"
     "  }\n"
+    "#if MB_HAS(4)\n"
     "  if (kind == 4) {\n"
     "    vec2 uv = v_c2.xy + clamp((p - v_rect.xy) / v_rect.zw, 0.0, 1.0) * v_c2.zw;\n"
     "    vec2 dudx = dFdx(p) / max(v_rect.zw, 1e-6) * v_c2.zw;\n"
@@ -1772,6 +1806,8 @@ static const char *FS =
     "    o = pic * (col.a * edge);\n"
     "    return;\n"
     "  }\n"
+    "#endif\n"
+    "#if MB_HAS(2)\n"
     "  if (kind == 2) {\n"
     "    // as Core Animation's: the shape blurred, sigma its radius (corner.sl mb_shadow)\n"
     "    float a = mb_shadow(p - c, hs, rad, max(v_p.w, 0.25));\n"
@@ -1784,7 +1820,9 @@ static const char *FS =
     "    o = vec4(col.rgb, 1.0) * col.a * a;\n"
     "    return;\n"
     "  }\n"
+    "#endif\n"
     "  float a = clamp(0.5 - d * u_scale, 0.0, 1.0);\n"
+    "#if MB_HAS(5)\n"
     "  if (kind == 5) {\n"
     "    // frosted: the blurred copy, saturated, the tint over it; the rim (a hairline inside the edge, the top left lit,\n"
     "    // the foot and right less), 0.5 wide\n"
@@ -1811,19 +1849,7 @@ static const char *FS =
     "    o = vec4(g3, 1.0) * (a * v_c2.w * edge_a);\n"
     "    return;\n"
     "  }\n"
-    "  if (kind == 0 && v_pad.w < 0.0 && !tail_05) {\n"
-    "    float ch = max(max(col.r, col.g), col.b) - min(min(col.r, col.g), col.b);\n"
-    "    vec3 cap = ad_sample_ink(v_pad.yz, -v_pad.w * 0.5);\n"
-    "    int code = int(floor(clamp(cap.z, 0.0, 1.0) * 255.0 + 0.5));\n"
-    "    float darkT = (code >= 160) ? cap.x : 0.0;\n"
-    "    if (ch <= 0.08 && luma(col.rgb) < 0.5) {\n"
-    "      col.rgb = mix(col.rgb, vec3(1.0), darkT);\n"
-    "      col.a = mix(col.a, (col.a >= 0.75) ? col.a : min(col.a * 1.45, 0.28), darkT);\n"
-    "    } else if (ch > 0.08 && luma(col.rgb) < 0.35) {\n"
-    "      col.rgb = mix(col.rgb, min(col.rgb * 1.65 + vec3(0.28, 0.20, 0.18), vec3(1.0)), darkT);\n"
-    "      col.a = mix(col.a, (col.a >= 0.75) ? col.a : min(col.a * 1.45, 0.36), darkT);\n"
-    "    }\n"
-    "  }\n"
+    "#endif\n"
     "  vec4 fill = vec4(col.rgb, 1.0) * col.a;\n"
     "  if (v_p.z > 0.0) {\n"
     "    float inner = clamp(0.5 - (d + v_p.z) * u_scale, 0.0, 1.0);\n"
@@ -2283,16 +2309,37 @@ static int is_simple_rect(const float *f, int32_t i) {
          b[53] <= 0.0f && b[55] <= 0.0f && b[57] <= 0.0f && b[59] <= 0.0f;
 }
 
-// The kinds drawn by a program of their own: the shader with its kind fixed (ONE_KIND), so each is compiled to its
-// kind's branch alone and a pixel of it is shaded with the registers that branch needs, not the most any kind's does
-// (as Metal's: apple_render.m kind_pipe says what it saved there), what it draws the same to the byte. Rounded rects,
-// glyphs, shadows, colour glyphs, images, lines, shapes' bands; what else there is (glass, a native view's picture)
-// the program for any kind (progs[MB_KINDS]) draws. Each program's uniforms set as it is first used after they
-// change (prog_gen); prog_now the one in use.
-#define MB_KIND_LIQUID_SINGLE 13
-#define MB_KINDS 14
-static int has_own_prog(int kind) {
-  return (kind >= 0 && kind <= 8) || kind == 10 || kind == 11 || kind == MB_KIND_LIQUID_SINGLE;
+// The programs instances are drawn with, by group (prog_group_of): what a UI draws most (rounded rects, glyphs,
+// shadows, colour glyphs, images, a native view's picture, lines) shares one lean program (no glass, no backdrop, no
+// adaptive ink, no shapes' bands), so a run of them of mixed kinds is one draw; the same with adaptive ink (worked out
+// once an instance in its vertex shader, MB_VS_ADAPTIVE: glass's words and marks, bare words, bubbles' tails); shapes'
+// bands with and without it; and each glass (frosted, merged and single liquid, the lens) its own, its kind fixed
+// (ONE_KIND), compiled to that branch alone. Each program's uniforms set as it is first used after they change
+// (prog_gen); prog_now the one in use.
+enum {
+  MB_PROG_UI = 0,
+  MB_PROG_UI_AD = 1,
+  MB_PROG_PATH = 2,
+  MB_PROG_PATH_AD = 3,
+  MB_PROG_FROSTED = 4,
+  MB_PROG_LIQUID_MERGED = 5,
+  MB_PROG_LIQUID_SINGLE = 6,
+  MB_PROG_LENS = 7,
+  MB_PROGS = 8
+};
+
+// The group of the program that draws an instance of `kind` whose slot 23 (pad.w) is `pad_w`: adaptive ink (kind 7;
+// lines and shapes' bands with pad.w not 0; rects and shadows below 0: bare adaptive tints, bubbles' tails) in the
+// programs with MB_VS_ADAPTIVE, glass in its own, the rest (kinds 0..4, 9, 10, and any other: what is not drawn as
+// an instance at all, 12..15, never drawn with it) in the plain UI program.
+static int prog_group_of(int kind, float pad_w) {
+  if (kind == 11) return pad_w != 0.0f ? MB_PROG_PATH_AD : MB_PROG_PATH;
+  if (kind == 5) return MB_PROG_FROSTED;
+  if (kind == 6) return pad_w > 0.0f ? MB_PROG_LIQUID_MERGED : MB_PROG_LIQUID_SINGLE;
+  if (kind == 13) return MB_PROG_LIQUID_SINGLE;
+  if (kind == 8) return MB_PROG_LENS;
+  if (kind == 7 || (kind == 10 && pad_w != 0.0f) || ((kind == 0 || kind == 2) && pad_w < 0.0f)) return MB_PROG_UI_AD;
+  return MB_PROG_UI;
 }
 #ifndef MB_IMAGE_MIPS_DEFINED
 static int image_mips(int id) {
@@ -2306,7 +2353,10 @@ typedef struct {
   GLint vp, origin, scale, top, map, uvc, gb, shape, rad, n, through, glight, ad_box, ad_n, img_mips;
   unsigned gen;
 } kprog;
-static kprog progs[MB_KINDS + 1];
+static kprog progs[MB_PROGS];
+// (tests: a run of instances broken where their kind changes, as if each kind had a program of its own: what the
+// groups' runs must draw the same to the byte)
+static int gl_batch_split_kinds;
 static kprog *prog_cur;
 static unsigned prog_gen;
 static GLuint prog_now;
@@ -2346,31 +2396,21 @@ static volatile int over_other;
 // defines MB_PROGS_AHEAD (Android's) makes the rest on a thread of its own after the first frame (gl_progs_ahead). A
 // context's first frame so waits only for the programs it draws with, never all of them (a large share of a second on
 // a phone whose driver keeps none: an update's or a fresh install's first start, the system's splash gone before it).
-// A slot each: each kind's own program (0..13, has_own_prog), the program of any kind (MB_KINDS), then a ground's flat
-// middle, the plain rect's, the glass's passes' and the adaptive ink's.
-#define MB_SLOT_ANY MB_KINDS
-#define MB_SLOT_FLAT (MB_KINDS + 1)
-#define MB_SLOT_RECT (MB_KINDS + 2)
-#define MB_SLOT_POST (MB_KINDS + 3)
-#define MB_SLOT_ADAPTIVE (MB_KINDS + 4)
-#define MB_SLOT_VEIL (MB_KINDS + 5)
-#define MB_SLOTS (MB_KINDS + 6)
-// (the vertex shaders the programs share, made as the first that needs each is: 0 VS, 1 PVS)
-static GLuint vs_main, vs_post;
+// A slot each: the groups' programs (MB_PROG_*), then a ground's flat middle, the plain rect's, the glass's passes',
+// the adaptive ink's and the bare words' state's.
+#define MB_SLOT_FLAT MB_PROGS
+#define MB_SLOT_RECT (MB_PROGS + 1)
+#define MB_SLOT_POST (MB_PROGS + 2)
+#define MB_SLOT_ADAPTIVE (MB_PROGS + 3)
+#define MB_SLOT_VEIL (MB_PROGS + 4)
+#define MB_SLOTS (MB_PROGS + 5)
+// (the vertex shaders the programs share, made as the first that needs each is: 0 VS, 1 VS with MB_VS_ADAPTIVE, 2 PVS)
+static GLuint vs_main, vs_main_ad, vs_post;
 // (the plain rect's program failed to link in this context: drawn by kind 0's own from then on)
 static int prog_rect_failed;
 
-// Whether `slot` is a program at all (kinds 9 and 12 have none of their own: drawn by the program of any kind, or not
-// drawn as instances).
-static int slot_used(int slot) { return slot >= MB_KINDS || has_own_prog(slot); }
-
 // (every slot there is, as a mask: what the programs made ahead stop at)
-static unsigned slots_all(void) {
-  unsigned m = 0;
-  for (int i = 0; i < MB_SLOTS; i++)
-    if (slot_used(i)) m |= 1u << i;
-  return m;
-}
+static unsigned slots_all(void) { return (1u << MB_SLOTS) - 1u; }
 
 // Optional on-disk GLES 3.0 program binary cache (glGetProgramBinary / glProgramBinary), keyed by driver strings,
 // program group, and full VS/FS source SHA-256 so driver updates or shader edits invalidate automatically.
@@ -2615,45 +2655,65 @@ static GLuint compile2(GLenum type, const char *head, const char *body, const ch
   return s;
 }
 
-// What the program of a slot is made of: its vertex shader (vs: 0 vs_main, 1 vs_post, the one shared by the programs
-// that have the same) and its fragment shader, each a head (NULL: none, the body's own #version) and body.
+// What the program of a slot is made of: its vertex shader (vs: 0 vs_main, 1 vs_main_ad, 2 vs_post, the one shared by
+// the programs that have the same) and its fragment shader, each a head (NULL: none, the body's own #version) and body.
 typedef struct {
   const char *tag, *vs_head, *vs_body, *fs_head, *fs_body;
   int vs;
 } prog_src;
 
+// (the room a group's fragment shader's head takes: prog_src_of)
+#define MB_FS_HEAD 256
+
 static prog_src prog_src_of(int slot, char *fs_head, size_t fs_head_n) {
-  static const char *kind_tags[MB_KINDS + 1] = {"kind0", "kind1", "kind2",  "kind3",  "kind4",  "kind5",  "kind6", "kind7",
-                                                "kind8", "kind9", "kind10", "kind11", "kind12", "kind13", "any"};
+  // (the main vertex shader's heads: adaptive ink worked out in it or not)
+  static const char *head_plain = "#version 300 es\n#define MB_VS_ADAPTIVE 0\n";
+  static const char *head_ad = "#version 300 es\n#define MB_VS_ADAPTIVE 1\n";
   switch (slot) {
     case MB_SLOT_FLAT: {
-      prog_src f = {"flat", NULL, VS, NULL, FS_FLAT, 0};
+      prog_src f = {"flat", head_plain, VS, NULL, FS_FLAT, 0};
       return f;
     }
     case MB_SLOT_RECT: {
-      prog_src f = {"rect", NULL, VS, NULL, FS_RECT, 0};
+      prog_src f = {"rect", head_plain, VS, NULL, FS_RECT, 0};
       return f;
     }
     case MB_SLOT_POST: {
-      prog_src f = {"post", NULL, PVS, NULL, PFS, 1};
+      prog_src f = {"post", NULL, PVS, NULL, PFS, 2};
       return f;
     }
     case MB_SLOT_ADAPTIVE: {
-      prog_src f = {"adaptive", NULL, PVS, NULL, AD_FS, 1};
+      prog_src f = {"adaptive", NULL, PVS, NULL, AD_FS, 2};
       return f;
     }
     case MB_SLOT_VEIL: {
-      prog_src f = {"veil", NULL, PVS, NULL, VEIL_FS, 1};
+      prog_src f = {"veil", NULL, PVS, NULL, VEIL_FS, 2};
       return f;
     }
-    default: {
-      // (the shader with its kind fixed, ONE_KIND: -1 any, as the instance says)
-      int kind = slot >= 0 && slot < MB_KINDS ? slot : -1;
-      snprintf(fs_head, fs_head_n, "#version 300 es\n#define ONE_KIND %d\n", kind);
-      prog_src f = {kind_tags[kind >= 0 ? kind : MB_KINDS], NULL, VS, fs_head, FS, 0};
-      return f;
-    }
+    default:
+      break;
   }
+  // a group's: the shader with its kind fixed (ONE_KIND; -1 and -2: as the instance says), the kinds it can draw
+  // (MB_HAS), whether it carries the droplet
+  static const struct {
+    const char *tag;
+    int one_kind, vs_ad, droplet;
+    const char *has;
+  } groups[MB_PROGS] = {
+      [MB_PROG_UI] = {"ui", -1, 0, 0, "(K) == 0 || (K) == 1 || (K) == 2 || (K) == 3 || (K) == 4 || (K) == 9 || (K) == 10"},
+      [MB_PROG_UI_AD] = {"ui_ad", -2, 1, 0, "(K) == 0 || (K) == 2 || (K) == 7 || (K) == 10"},
+      [MB_PROG_PATH] = {"path", 11, 0, 0, "(K) == 11"},
+      [MB_PROG_PATH_AD] = {"path_ad", 11, 1, 0, "(K) == 11"},
+      [MB_PROG_FROSTED] = {"frosted", 5, 0, 0, "(K) == 5"},
+      [MB_PROG_LIQUID_MERGED] = {"liquid_merged", 6, 0, 0, "(K) == 6"},
+      [MB_PROG_LIQUID_SINGLE] = {"liquid_single", 13, 0, 1, "(K) == 6"},
+      [MB_PROG_LENS] = {"lens", 8, 0, 0, "(K) == 8"},
+  };
+  int g = slot >= 0 && slot < MB_PROGS ? slot : MB_PROG_UI;
+  snprintf(fs_head, fs_head_n, "#version 300 es\n#define ONE_KIND %d\n#define MB_HAS(K) (%s)\n#define MB_HAS_DROPLET %d\n",
+           groups[g].one_kind, groups[g].has, groups[g].droplet);
+  prog_src f = {groups[g].tag, groups[g].vs_ad ? head_ad : head_plain, VS, fs_head, FS, groups[g].vs_ad ? 1 : 0};
+  return f;
 }
 
 // Programs made ahead (a host that defines MB_PROGS_AHEAD: Android's). A new context draws its first frame, then the
@@ -2750,7 +2810,7 @@ static GLuint link_prog_impl(const char *tag, GLuint *vs_slot, const char *vs_he
 // (GL thread) the program of `slot`: made ahead and handed over, else loaded from the binary cache, else (unless
 // `cache_only`: 0) compiled now; claimed (ahead_take) when not only looked for in the cache
 static GLuint slot_prog(int slot, int cache_only) {
-  char fs_head[64];
+  char fs_head[MB_FS_HEAD];
   prog_src s = prog_src_of(slot, fs_head, sizeof fs_head);
   if (!cache_only) {
     GLuint p = ahead_take(slot);
@@ -2759,7 +2819,7 @@ static GLuint slot_prog(int slot, int cache_only) {
       return p;
     }
   }
-  GLuint *vs_slots[2] = {&vs_main, &vs_post};
+  GLuint *vs_slots[3] = {&vs_main, &vs_main_ad, &vs_post};
   struct timespec t0, t1;
   clock_gettime(CLOCK_MONOTONIC, &t0);
   GLuint p = link_prog_impl(s.tag, vs_slots[s.vs], s.vs_head, s.vs_body, s.fs_head, s.fs_body, cache_only);
@@ -2773,9 +2833,8 @@ static GLuint slot_prog(int slot, int cache_only) {
   return p;
 }
 
-// The program that draws only instances of the kind of `slot` (MB_SLOT_ANY: any), made (or loaded from the binary
-// cache, or taken as made ahead) on first use, its textures' units set; none (p 0) where `cache_only` and it is not in
-// the cache.
+// The program of group `slot` (MB_PROG_*), made (or loaded from the binary cache, or taken as made ahead) on first use,
+// its textures' units set; none (p 0) where `cache_only` and it is not in the cache.
 static kprog make_prog_impl(int slot, int cache_only) {
   GLuint p = slot_prog(slot, cache_only);
   if (!p) {
@@ -2904,13 +2963,15 @@ static void ensure_veil_prog(void) { ensure_veil_prog_impl(0); }
 static int gl_progs_ahead(unsigned gen) {
   // (liquid glass first, as it is first dragged; then shapes' bands (the splash's mark as it goes), adaptive words and
   // their ink, frosted glass, lenses, the glass's passes; what a first frame mostly draws with last: taken by then)
-  static const int order[] = {6, 13, 11, 7, MB_SLOT_ADAPTIVE, MB_SLOT_VEIL, 5,  8, MB_SLOT_POST, MB_SLOT_RECT,
-                              MB_SLOT_FLAT, 0, 1, 2, 3, 4, 10, MB_SLOT_ANY};
+  static const int order[MB_SLOTS] = {MB_PROG_LIQUID_MERGED, MB_PROG_LIQUID_SINGLE, MB_PROG_PATH, MB_PROG_UI_AD,
+                                      MB_SLOT_ADAPTIVE,      MB_SLOT_VEIL,          MB_PROG_FROSTED, MB_PROG_PATH_AD,
+                                      MB_PROG_LENS,          MB_SLOT_POST,          MB_SLOT_RECT,  MB_SLOT_FLAT,
+                                      MB_PROG_UI};
   GLint nfmt = 0;
   glGetIntegerv(GL_NUM_PROGRAM_BINARY_FORMATS, &nfmt);
   char dir[512];
   int use_cache = prog_cache_dir_copy(dir) && nfmt > 0;
-  GLuint vs[2] = {0, 0};
+  GLuint vs[3] = {0, 0, 0};
   int made = 0;
   for (size_t i = 0; i < sizeof order / sizeof order[0]; i++) {
     int slot = order[i];
@@ -2919,7 +2980,7 @@ static int gl_progs_ahead(unsigned gen) {
     pthread_mutex_unlock(&ahead_mu);
     if (gone) break;
     if (claimed) continue;
-    char fs_head[64];
+    char fs_head[MB_FS_HEAD];
     prog_src s = prog_src_of(slot, fs_head, sizeof fs_head);
     if (!vs[s.vs]) vs[s.vs] = compile2(GL_VERTEX_SHADER, s.vs_head, s.vs_body, s.tag);
     GLuint fs = compile2(GL_FRAGMENT_SHADER, s.fs_head, s.fs_body, s.tag);
@@ -2948,7 +3009,7 @@ static int gl_progs_ahead(unsigned gen) {
     if (keep) made++;
     else glDeleteProgram(p);
   }
-  for (int i = 0; i < 2; i++)
+  for (int i = 0; i < 3; i++)
     if (vs[i]) glDeleteShader(vs[i]);
   return made;
 }
@@ -2958,8 +3019,8 @@ static int gl_progs_ahead(unsigned gen) {
 static void gl_preload_cached_progs(void) {
   char dir[512];
   if (!prog_cache_dir_copy(dir) || !prog_bin_capable()) return;
-  for (int k = 0; k <= MB_KINDS; k++)
-    if (slot_used(k) && !progs[k].p) progs[k] = make_prog_impl(k, 1);
+  for (int g = 0; g < MB_PROGS; g++)
+    if (!progs[g].p) progs[g] = make_prog_impl(g, 1);
   ensure_prog_flat_impl(1);
   ensure_prog_rect_impl(1);
   ensure_post_impl(1);
@@ -3092,7 +3153,7 @@ static void gl_atlas_sub(int colour, int x, int y, int w, int h, const void *px)
 // host makes again what else it had in it).
 static void gl_setup(void) {
   ahead_reset();
-  vs_main = vs_post = 0;
+  vs_main = vs_main_ad = vs_post = 0;
   memset(progs, 0, sizeof progs);
   prog_cur = NULL;
   prog_flat = 0;
@@ -3934,6 +3995,9 @@ static int32_t under_whole, under_picked;
 #define MB_AD_SETTLE_SEC 0.42
 #define MB_AD_MATCH_DIST 64.0
 #define MB_AD_RB_N 3
+// How long a slot's backdrop must have held still before its update is read back to see whether it has settled
+// (ad_rb_wanted): a scroll easing out moves it a pixel only every few frames, each of the frames between them still.
+#define MB_AD_RB_HOLD_SEC 0.06
 
 typedef struct {
   int active;
@@ -3946,8 +4010,6 @@ typedef struct {
   uint64_t settle_serial;
   uint64_t updated_serial;
   uint64_t seen_serial;
-  int has_changed;
-  uint64_t last_changed_serial;
 } mb_ad_slot;
 
 typedef struct {
@@ -4074,6 +4136,18 @@ typedef struct {
   float cx, cy, hx, hy, tint_a;
 } gl_ad_pend;
 
+// Whether a slot's update this frame is read back (glReadPixels into a PBO, a fence: ad_poll_readbacks), to see whether
+// its state has stopped easing and end its settling early: only once what is behind it has held still
+// MB_AD_RB_HOLD_SEC (its settle_left, counted down from MB_AD_SETTLE_SEC as the frame's dt is taken, `settle_left`
+// after this frame's), never as it changes nor in the still frames between the moves of a scroll easing out (less than
+// a pixel a frame: moved every few frames, each move setting it settling again), never a new slot or one too opaque to
+// ease (tint_a 0.88 and past: settled at once), nor a frame that took no time, nor one past which it is settled by
+// time anyway (settle_left 0: no update follows it to save).
+static int ad_rb_wanted(int is_new, int slot_changed, float tint_a, double settle_left, double dt) {
+  if (is_new || slot_changed || tint_a >= 0.88f || !(dt > 0.0)) return 0;
+  return settle_left > 0.0 && settle_left <= MB_AD_SETTLE_SEC - MB_AD_RB_HOLD_SEC + 1e-9;
+}
+
 static int ad_collect_and_match(const float *f, int32_t start, int32_t end, int32_t count, const Grab *m,
                                 int backdrop_changed, double dt, uint64_t serial, gl_ad_pend out[MB_ADAPTIVE_MAX]) {
   (void)end;
@@ -4191,12 +4265,6 @@ static int ad_collect_and_match(const float *f, int32_t start, int32_t end, int3
     }
     int need = is_new || slot_changed || s->settle_left > 0.0;
     if (need) {
-      int consec_scroll = (slot_changed && !is_new && s->has_changed && s->last_changed_serial + 1 == serial);
-      int track_rb = (!is_new && s->tint_a < 0.88f && dt > 0.0 && !consec_scroll);
-      if (slot_changed && !is_new) {
-        s->has_changed = 1;
-        s->last_changed_serial = serial;
-      }
       if (is_new || s->tint_a >= 0.88f) {
         s->settle_left = 0.0;
         s->settle_serial = serial;
@@ -4207,6 +4275,7 @@ static int ad_collect_and_match(const float *f, int32_t start, int32_t end, int3
         s->settle_left -= dt;
         if (s->settle_left <= 0.0) s->settle_left = 0.0;
       }
+      int track_rb = ad_rb_wanted(is_new, slot_changed, s->tint_a, s->settle_left, dt);
       s->updated_serial = serial;
       out[n_upd++] = (gl_ad_pend){sid, is_new, s->is_dark, s->is_inverting, s->through, track_rb, s->cx, s->cy, s->hx, s->hy, s->tint_a};
     }
@@ -5799,13 +5868,13 @@ static int capture(const float *f, int32_t start, int32_t end, int32_t count, in
   return shows;
 }
 
-// The program that draws instances of `kind` (-1 any) used, made on first use, its uniforms set if they changed since it
+// The program of `group` (MB_PROG_*: prog_group_of) used, made on first use, its uniforms set if they changed since it
 // was last.
-static void use_prog(int kind) {
-  int slot = kind >= 0 && has_own_prog(kind) ? kind : MB_SLOT_ANY;
-  kprog *k = &progs[slot];
+static void use_prog(int group) {
+  int g = group >= 0 && group < MB_PROGS ? group : MB_PROG_UI;
+  kprog *k = &progs[g];
   // (made on first use: gl_setup compiles none)
-  if (!k->p) *k = make_prog(slot);
+  if (!k->p) *k = make_prog(g);
   prog_cur = k;
   prog_now = k->p;
   glUseProgram(k->p);
@@ -5857,17 +5926,12 @@ static void main_state(void) {
   glBindTexture(GL_TEXTURE_2D, segs_tex ? segs_tex : stand_tex);
   glActiveTexture(GL_TEXTURE2);
   glBindTexture(GL_TEXTURE_2D, bd_tex ? bd_tex : stand_tex);
-  // (the programs' uniforms as they are now: each set again as it is next used)
+  // (the programs' uniforms as they are now: each set again as it is next used; none made here: each run uses its own
+  // program first, so a frame never compiles one it does not draw with)
   prog_gen++;
-  // (the program of any kind back in use where it was made; never made here: each run uses its own program first,
-  // and a frame that draws no glass and no kind without one never compiles it, the heaviest of them)
-  if (progs[MB_SLOT_ANY].p) {
-    use_prog(-1);
-  } else {
-    prog_cur = NULL;
-    prog_now = 0;
-    glUseProgram(0);
-  }
+  prog_cur = NULL;
+  prog_now = 0;
+  glUseProgram(0);
 }
 
 // The pieces of the frame's shapes (src/ui/shape.mbt: the instances of kind 12 after every one drawn) into segs_tex.
@@ -6592,8 +6656,8 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
     ad_fill_uniforms();
     main_state();
     if (cut_on) {
-      // (the ground a rect: kind 0's own program, the same to the byte as the program of any kind draws it)
-      use_prog(0);
+      // (the ground a rect: the UI program's)
+      use_prog(MB_PROG_UI);
       for (int i = 0; i < MB_INST / 4; i++)
         glVertexAttribPointer(i, 4, GL_FLOAT, GL_FALSE, MB_INST * 4, (void *)(intptr_t)(pieces * MB_INST * 4 + i * 16));
       glDisable(GL_BLEND);
@@ -6705,6 +6769,8 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
           }
           ensure_post();
           glUseProgram(post);
+          // (its other units let go of what a run left bound there, which a level may be: a feedback loop)
+          unbind_post_extra();
           for (int j = 1; j <= k; j++) {
             glBindFramebuffer(GL_FRAMEBUFFER, bl_py[j].fb);
             glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
@@ -6746,7 +6812,7 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
           comp[20] = 0.0f; comp[21] = 0.0f; comp[22] = 0.0f; comp[23] = 0.0f;
           comp[32] = 0.0f; comp[33] = 0.0f; comp[34] = 0.0f; comp[35] = 0.0f;
           comp[36] = 0.0f; comp[37] = 0.0f; comp[38] = 0.0f; comp[39] = 0.0f;
-          use_prog(4);
+          use_prog(MB_PROG_UI);
           set_img_mips(1);
           glActiveTexture(GL_TEXTURE1);
           glBindTexture(GL_TEXTURE_2D, bl_py[k].t);
@@ -6871,12 +6937,12 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
             cs++;
             continue;
           }
-          int cown = has_own_prog(ck);
+          int cgrp = prog_group_of(ck, fbuf[cs * MB_INST + 23]);
           int32_t ce = cs + 1;
           while (ce < cend_all && (int)fbuf[ce * MB_INST + 20] == ctid) {
             int kk = (int)(fbuf[ce * MB_INST + 5] + 0.5f);
             if (kk == 5 || kk == 6 || kk == 8 || kk == 9 || kk == 12 || kk == 14 || kk == 15) break;
-            if (cown ? kk != ck : has_own_prog(kk)) break;
+            if (prog_group_of(kk, fbuf[ce * MB_INST + 23]) != cgrp || (gl_batch_split_kinds && kk != ck)) break;
             ce++;
           }
           GLuint ct = ctid ? image_tex(ctid) : stand_tex;
@@ -6884,7 +6950,7 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
           if (ctid > 0 && ctid <= MB_STREAM_TEX && !ct) encode_missing = 1;
           glActiveTexture(GL_TEXTURE1);
           glBindTexture(GL_TEXTURE_2D, ct ? ct : stand_tex);
-          use_prog(cown ? ck : -1);
+          use_prog(cgrp);
           set_img_mips(ct ? image_mips(ctid) : 1);
           draw_run(cs, ce - cs);
           cs = ce;
@@ -6923,7 +6989,7 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
         guvc[0] = 0.5f / W; guvc[1] = 0.5f / H;
         guvc[2] = ((float)lw[lk] - 0.5f) / W; guvc[3] = ((float)lh[lk] - 0.5f) / H;
         main_state();
-        use_prog(8);
+        use_prog(MB_PROG_LENS);
         draw_run(start, 1);
         bd_tex = prev_bd;
         glActiveTexture(GL_TEXTURE2);
@@ -6932,9 +6998,8 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
         start += 1 + child_n;
         continue;
       }
-      // (kinds without their own program one run, as before)
-      // (liquid outside a capture keeps the program of any kind: the merged liquid's has no single shape or droplet)
-      int own = tid >= 0 && kind != 6 && has_own_prog(kind);
+      // (a run: the instances after it of the same picture (or capture) drawn by the same program, whatever their kind)
+      int grp = prog_group_of(kind, fbuf[start * MB_INST + 23]);
       int fast_rect = tid == 0 && kind == 0 && fast_rect_enabled() && is_simple_rect(fbuf, start) && prog_rect_ready();
       // (bare adaptive words a donor serves (donor_of below 0) a run of their own, drawn over its capture)
       int run_donor = (donor_of && tid >= 0) ? donor_of[start] : 0;
@@ -6942,7 +7007,7 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
       while (end < pieces && (int)fbuf[end * MB_INST + 20] == tid) {
         int k = (int)(fbuf[end * MB_INST + 5] + 0.5f);
         if (k == 8 || k == 14 || k == 15) break;
-        if (own ? k != kind : tid >= 0 && has_own_prog(k)) break;
+        if (tid >= 0 && (prog_group_of(k, fbuf[end * MB_INST + 23]) != grp || (gl_batch_split_kinds && k != kind))) break;
         if (tid == 0 && kind == 0 && prog_rect && fast_rect_enabled() && is_simple_rect(fbuf, end) != fast_rect) break;
         if (tid >= 0 && (donor_of ? donor_of[end] : 0) != run_donor) break;
         end++;
@@ -7030,8 +7095,7 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
         if (shows) {
           // merged liquid (merge > 0): the group as one shape, drawn once; unmerged liquid and frosted: each instance
           int merged_liquid = kind == 6 && fbuf[start * MB_INST + 23] > 0.0f;
-          int gkind = kind == 5 ? 5 : (kind == 6 ? (merged_liquid ? 6 : MB_KIND_LIQUID_SINGLE) : -1);
-          use_prog(gkind);
+          use_prog(grp);
           for (int i = 0; i < MB_INST / 4; i++)
             glVertexAttribPointer(i, 4, GL_FLOAT, GL_FALSE, MB_INST * 4, (void *)(intptr_t)(start * MB_INST * 4 + i * 16));
           glDrawArraysInstanced(GL_TRIANGLES, 0, 6, merged_liquid ? 1 : end - start);
@@ -7079,7 +7143,7 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
             glUniform1f(ur_scale, (float)cur_scale);
             glUniform1f(ur_top, (float)(vy0 + vhp));
           } else {
-            use_prog(own ? kind : -1);
+            use_prog(grp);
           }
           if (is_view) view_parts_in(tid, start, end);
           glActiveTexture(GL_TEXTURE1);

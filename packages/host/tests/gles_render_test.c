@@ -114,7 +114,9 @@ static void checked_draw_arrays(GLenum mode, GLint first, GLsizei count) {
   epoxy_glDrawArrays(mode, first, count);
 }
 
+static int instanced_draws;
 static void checked_draw_arrays_instanced(GLenum mode, GLint first, GLsizei count, GLsizei n) {
+  instanced_draws++;
   feedback_seen();
   epoxy_glDrawArraysInstanced(mode, first, count, n);
 }
@@ -175,6 +177,15 @@ static GLenum checked_get_error(void) {
 #define glTexStorage3D checked_tex_storage_3d
 #undef glGetError
 #define glGetError checked_get_error
+
+// (fences made: the adaptive state's read back, ad_rb_finish, the only one gles_render.h makes)
+static int fences_made;
+static GLsync checked_fence_sync(GLenum cond, GLbitfield flags) {
+  fences_made++;
+  return epoxy_glFenceSync(cond, flags);
+}
+#undef glFenceSync
+#define glFenceSync checked_fence_sync
 
 // (shaders compiled: a context set up compiles none, a frame only what it draws with, one from the binary cache none)
 static int shader_compiles;
@@ -282,8 +293,9 @@ int main(void) {
   {
     CHECK(shader_compiles == 0);
     int none = 1;
-    for (int k = 0; k <= MB_KINDS; k++) none &= progs[k].p == 0;
+    for (int k = 0; k < MB_PROGS; k++) none &= progs[k].p == 0;
     CHECK(none && prog_flat == 0 && prog_rect == 0 && post == 0 && ad_prog == 0 && veil_prog == 0);
+    CHECK(vs_main == 0 && vs_main_ad == 0 && vs_post == 0);
     printf("gles_render: lazy_setup_compiles_none ok\n");
   }
 
@@ -1395,7 +1407,7 @@ int main(void) {
     gl_set_prog_cache_dir(NULL);
     gl_setup();
     int none = 1;
-    for (int k = 0; k <= MB_KINDS; k++) none &= progs[k].p == 0;
+    for (int k = 0; k < MB_PROGS; k++) none &= progs[k].p == 0;
     CHECK(none && prog_flat == 0 && prog_rect == 0 && post == 0 && ad_prog == 0 && veil_prog == 0);
     double sc[2 * MB_INST];
     rect_at(sc, 10, 10, 60, 40, 0, 0.9, 0.3, 0.2, 0, 150.0, 300.0);
@@ -1408,9 +1420,10 @@ int main(void) {
     CHECK(kept_count == 1);
     // (a plain rect's program and the vertex shader it shares, nothing of glass or the passes)
     CHECK(shader_compiles >= 1 && shader_compiles <= 3);
-    CHECK(progs[5].p == 0 && progs[6].p == 0 && progs[13].p == 0 && progs[8].p == 0 && post == 0 && ad_prog == 0);
-    // (nor the program of any kind, the heaviest: a frame of kinds with programs of their own never needs it)
-    CHECK(progs[MB_SLOT_ANY].p == 0);
+    CHECK(progs[MB_PROG_FROSTED].p == 0 && progs[MB_PROG_LIQUID_MERGED].p == 0 && progs[MB_PROG_LIQUID_SINGLE].p == 0 &&
+          progs[MB_PROG_LENS].p == 0 && post == 0 && ad_prog == 0);
+    // (nor the adaptive ink's nor the shapes' bands': a frame that draws none of them never needs them)
+    CHECK(progs[MB_PROG_UI_AD].p == 0 && progs[MB_PROG_PATH].p == 0 && progs[MB_PROG_PATH_AD].p == 0);
     unsigned char *with_off = pixels_of_fb(test_fb);
     epoxy_glBindFramebuffer(GL_FRAMEBUFFER, test_fb);
     glass_forget();
@@ -1637,6 +1650,332 @@ int main(void) {
     }
     printf("gles_render: prog_cache_dir_and_ahead_fence ok\n");
     CHECK(feedback_loops == 0);
+  }
+
+  // 16) Wave H5: (a) the program groups (prog_group_of); (b) a slot's adaptive state read back to see it settled only
+  //     once what is behind it has held still MB_AD_RB_HOLD_SEC, never through a scroll, fast or easing out at less
+  //     than a pixel a frame; (c) the same in frames drawn (glFenceSync); (d) a run of mixed kinds drawn in one draw by
+  //     a group's program (adaptive ink worked out in the vertex shader: MB_VS_ADAPTIVE) the same to the byte as one
+  //     draw a kind, with a blur layer (kinds 14, 15), adaptive words, lines and tints over liquid glass, a glyph on an
+  //     atlas's second page.
+  {
+    // (a) the groups
+    CHECK(MB_PROGS == 8 && MB_SLOTS == 13 && slots_all() == 0x1fffu);
+    for (int k = 0; k <= 4; k++) CHECK(prog_group_of(k, 0.0f) == MB_PROG_UI);
+    CHECK(prog_group_of(9, 0.0f) == MB_PROG_UI && prog_group_of(10, 0.0f) == MB_PROG_UI);
+    CHECK(prog_group_of(12, 0.0f) == MB_PROG_UI && prog_group_of(14, 3.0f) == MB_PROG_UI &&
+          prog_group_of(15, 0.0f) == MB_PROG_UI);
+    CHECK(prog_group_of(1, -5.0f) == MB_PROG_UI && prog_group_of(3, 7.0f) == MB_PROG_UI &&
+          prog_group_of(4, -1.0f) == MB_PROG_UI && prog_group_of(0, 6.0f) == MB_PROG_UI);
+    CHECK(prog_group_of(7, 0.0f) == MB_PROG_UI_AD && prog_group_of(7, -33000.0f) == MB_PROG_UI_AD &&
+          prog_group_of(7, 40.0f) == MB_PROG_UI_AD);
+    CHECK(prog_group_of(10, 40.0f) == MB_PROG_UI_AD && prog_group_of(10, -12.0f) == MB_PROG_UI_AD);
+    CHECK(prog_group_of(0, -1.0f) == MB_PROG_UI_AD && prog_group_of(2, -2.0f) == MB_PROG_UI_AD);
+    CHECK(prog_group_of(11, 0.0f) == MB_PROG_PATH && prog_group_of(11, 30.0f) == MB_PROG_PATH_AD &&
+          prog_group_of(11, -30.0f) == MB_PROG_PATH_AD);
+    CHECK(prog_group_of(5, 0.0f) == MB_PROG_FROSTED && prog_group_of(5, -1.0f) == MB_PROG_FROSTED);
+    CHECK(prog_group_of(6, 12.0f) == MB_PROG_LIQUID_MERGED && prog_group_of(6, 0.0f) == MB_PROG_LIQUID_SINGLE &&
+          prog_group_of(6, -1.0f) == MB_PROG_LIQUID_SINGLE && prog_group_of(13, 0.0f) == MB_PROG_LIQUID_SINGLE);
+    CHECK(prog_group_of(8, 0.0f) == MB_PROG_LENS);
+    // (each group's head: the kinds it can draw, the adaptive vertex shader where it inks)
+    for (int g = 0; g < MB_PROGS; g++) {
+      char head[MB_FS_HEAD];
+      prog_src ps = prog_src_of(g, head, sizeof head);
+      int ad = g == MB_PROG_UI_AD || g == MB_PROG_PATH_AD;
+      CHECK(strlen(head) < sizeof head - 1 && strstr(head, "#define MB_HAS(K)") && ps.fs_body == FS && ps.vs_body == VS);
+      CHECK(ps.vs == (ad ? 1 : 0) && strstr(ps.vs_head, ad ? "MB_VS_ADAPTIVE 1" : "MB_VS_ADAPTIVE 0"));
+      CHECK(strstr(head, g == MB_PROG_LIQUID_SINGLE ? "MB_HAS_DROPLET 1" : "MB_HAS_DROPLET 0"));
+    }
+    printf("gles_render: program_groups ok\n");
+
+    // (b) the read back of one slot's state, frame by frame at 120 Hz
+    {
+      gl_adaptive_reset();
+      float g6[MB_INST];
+      memset(g6, 0, sizeof g6);
+      g6[0] = 20; g6[1] = 20; g6[2] = 60; g6[3] = 30; g6[5] = 6; g6[7] = 2; g6[8] = g6[9] = g6[10] = 1.0f;
+      g6[11] = 0.404f; g6[14] = -1.0f; g6[20] = -5.0f;
+      Grab gm;
+      memset(&gm, 0, sizeof gm);
+      gl_ad_pend out[MB_ADAPTIVE_MAX];
+      uint64_t serial = 1000;
+      const double dt = 1.0 / 120.0;
+      int n = ad_collect_and_match(g6, 0, 1, 1, &gm, 1, dt, serial++, out);
+      CHECK(n == 1 && out[0].is_new && !out[0].track_rb);
+      int sid = out[0].sid, reads = 0, updates = 0;
+      // fast: what is behind it moved every frame
+      for (int f = 0; f < 30; f++) {
+        g6[1] += 1.0f;
+        n = ad_collect_and_match(g6, 0, 1, 1, &gm, 1, dt, serial++, out);
+        updates += n;
+        for (int i = 0; i < n; i++) reads += out[i].track_rb;
+      }
+      CHECK(updates == 30 && reads == 0 && out[0].sid == sid);
+      // easing out: a pixel every third frame, the frames between still (16.7 ms at most), the last a move
+      updates = reads = 0;
+      for (int f = 0; f < 30; f++) {
+        int moved = f % 3 == 2;
+        if (moved) g6[1] += 0.5f;
+        n = ad_collect_and_match(g6, 0, 1, 1, &gm, moved, dt, serial++, out);
+        updates += n;
+        for (int i = 0; i < n; i++) reads += out[i].track_rb;
+      }
+      CHECK(updates == 30 && reads == 0);
+      // stopped: read back from the first frame 60 ms and more after the last move (the 8th: 66.7 ms), not before
+      int first_read = 0;
+      for (int f = 1; f <= 12; f++) {
+        n = ad_collect_and_match(g6, 0, 1, 1, &gm, 0, dt, serial++, out);
+        CHECK(n == 1);
+        if (n == 1 && out[0].track_rb && !first_read) first_read = f;
+        if (f < 8) CHECK(n == 1 && !out[0].track_rb);
+        else CHECK(n == 1 && out[0].track_rb);
+      }
+      CHECK(first_read == 8);
+      // its read back seen settled (ad_poll_readbacks): no update more, the frame not settling
+      ad_conv_serial[sid] = serial - 1;
+      n = ad_collect_and_match(g6, 0, 1, 1, &gm, 0, dt, serial, out);
+      CHECK(n == 0 && ad_slots[sid].settle_left == 0.0);
+      ad_finalize_frame(1, serial++);
+      CHECK(gl_adaptive_settling() == 0);
+      // a frame 65 ms long after a move: read back at once; one of 0.42 s and past: settled by time, nothing to read back
+      // for (no update follows it)
+      g6[1] += 1.0f;
+      n = ad_collect_and_match(g6, 0, 1, 1, &gm, 1, dt, serial++, out);
+      CHECK(n == 1 && !out[0].track_rb);
+      n = ad_collect_and_match(g6, 0, 1, 1, &gm, 0, 0.065, serial++, out);
+      CHECK(n == 1 && out[0].track_rb);
+      g6[1] += 1.0f;
+      n = ad_collect_and_match(g6, 0, 1, 1, &gm, 1, dt, serial++, out);
+      CHECK(n == 1 && !out[0].track_rb);
+      n = ad_collect_and_match(g6, 0, 1, 1, &gm, 0, 0.5, serial++, out);
+      CHECK(n == 1 && !out[0].track_rb && ad_slots[sid].settle_left == 0.0);
+      n = ad_collect_and_match(g6, 0, 1, 1, &gm, 0, dt, serial++, out);
+      CHECK(n == 0);
+      // exactly 60 ms still: read back; a frame of no time: never
+      CHECK(ad_rb_wanted(0, 0, 0.404f, MB_AD_SETTLE_SEC - 0.06, 0.06) == 1);
+      CHECK(ad_rb_wanted(0, 0, 0.404f, MB_AD_SETTLE_SEC - 0.059, 1.0 / 120.0) == 0);
+      CHECK(ad_rb_wanted(0, 0, 0.404f, 0.0, 0.0) == 0 && ad_rb_wanted(0, 0, 0.404f, 0.0, 0.5) == 0);
+      // new, changed, too opaque to ease: never
+      CHECK(ad_rb_wanted(1, 0, 0.404f, 0.0, dt) == 0 && ad_rb_wanted(0, 1, 0.404f, 0.0, dt) == 0 &&
+            ad_rb_wanted(0, 0, 0.88f, 0.0, dt) == 0);
+      // too opaque to ease: settled at once, never read back
+      gl_adaptive_reset();
+      g6[11] = 0.9f;
+      n = ad_collect_and_match(g6, 0, 1, 1, &gm, 1, dt, serial++, out);
+      g6[1] += 1.0f;
+      n = ad_collect_and_match(g6, 0, 1, 1, &gm, 1, dt, serial++, out);
+      CHECK(n == 1 && !out[0].track_rb && ad_slots[out[0].sid].settle_left == 0.0);
+      gl_adaptive_reset();
+    }
+    printf("gles_render: adaptive_readback_held_still_60ms ok\n");
+
+    // (c) the same drawn: an adaptive liquid capsule over a dark band that scrolls, fast, then easing out, then still
+    {
+      fb_w = 300;
+      fb_h = 600;
+      cur_w = 150.0;
+      cur_h = 300.0;
+      cur_scale = 2.0;
+      target_fb = test_fb;
+      gl_set_fixed_dt(1.0 / 120.0);
+      double cs[3 * MB_INST];
+      rect_at(cs, 0, 0, 150, 300, 0, 1.0, 1.0, 1.0, 0, 150.0, 300.0);
+      rect_at(cs + MB_INST, 0, 30, 150, 24, 0, 0.05, 0.05, 0.06, 0, 150.0, 300.0);
+      rect_at(cs + 2 * MB_INST, 15, 20, 120, 80, 6, 253.0 / 255.0, 252.0 / 255.0, 253.0 / 255.0, -70, 150.0, 300.0);
+      cs[2 * MB_INST + 4] = 20.0; cs[2 * MB_INST + 6] = 1.0; cs[2 * MB_INST + 7] = 2.0;
+      cs[2 * MB_INST + 11] = 0x67 / 255.0; cs[2 * MB_INST + 13] = 10.0; cs[2 * MB_INST + 14] = -1.0;
+      cs[2 * MB_INST + 15] = 1.0;
+      glass_forget();
+      gl_adaptive_reset();
+      gl_present(cs, 3, 1.0, 1.0, 1.0);
+      int sid = -1;
+      for (int i = 0; i < MB_ADAPTIVE_MAX; i++)
+        if (ad_slots[i].active) sid = i;
+      CHECK(sid >= 0);
+      uint64_t settle0 = sid >= 0 ? ad_slots[sid].settle_serial : 0;
+      fences_made = 0;
+      for (int f = 0; f < 20; f++) {
+        cs[MB_INST + 1] += 1.0;
+        gl_present(cs, 3, 1.0, 1.0, 1.0);
+      }
+      int fast_fences = fences_made;
+      uint64_t settle1 = sid >= 0 ? ad_slots[sid].settle_serial : 0;
+      fences_made = 0;
+      for (int f = 0; f < 30; f++) {
+        if (f % 3 == 2) cs[MB_INST + 1] += 0.5;
+        gl_present(cs, 3, 1.0, 1.0, 1.0);
+      }
+      int slow_fences = fences_made;
+      uint64_t settle2 = sid >= 0 ? ad_slots[sid].settle_serial : 0;
+      fences_made = 0;
+      int still_fences_7 = 0, settled_at = 0;
+      for (int f = 1; f <= 80; f++) {
+        gl_present(cs, 3, 1.0, 1.0, 1.0);
+        if (f == 7) still_fences_7 = fences_made;
+        if (!settled_at && !gl_adaptive_settling()) settled_at = f;
+      }
+      // (the band's moves reached the slot: each set it settling again)
+      CHECK(settle1 > settle0 && settle2 > settle1);
+      CHECK(fast_fences == 0 && slow_fences == 0 && still_fences_7 == 0);
+      CHECK(fences_made >= 1 && settled_at > 7);
+      CHECK(feedback_loops == 0 && glGetError() == GL_NO_ERROR);
+      printf("gles_render: adaptive_readback_scroll_fences ok (fast=%d slow=%d still7=%d still=%d settled at frame %d)\n",
+             fast_fences, slow_fences, still_fences_7, fences_made, settled_at);
+    }
+
+    // (d) mixed kinds in one run, one draw a group, the same to the byte as one draw a kind
+    {
+      fb_w = 300;
+      fb_h = 600;
+      cur_w = 150.0;
+      cur_h = 300.0;
+      cur_scale = 2.0;
+      target_fb = test_fb;
+      gl_set_fixed_dt(1.0 / 120.0);
+      const int side = gl_atlas_side_for(0);
+      enum { M_N = 24 };
+      double ms[M_N * MB_INST];
+      int n = 0;
+      rect_at(ms + n++ * MB_INST, 0, 0, 150, 300, 0, 0.98, 0.98, 0.99, 0, 150.0, 300.0);  // page (a plain rect)
+      rect_at(ms + n++ * MB_INST, 0, 0, 150, 100, 0, 0.03, 0.03, 0.04, 0, 150.0, 300.0);  // dark band under glass
+      rect_at(ms + n * MB_INST, 20, 120, 110, 60, 2, 0.0, 0.0, 0.0, 0, 150.0, 300.0);     // a card's shadow
+      ms[n * MB_INST + 7] = 6.0;
+      ms[n * MB_INST + 11] = 0.3;
+      n++;
+      rect_at(ms + n * MB_INST, 20, 120, 110, 60, 0, 1.0, 1.0, 1.0, 0, 150.0, 300.0);     // the card, rounded
+      ms[n * MB_INST + 4] = 12.0;
+      ms[n * MB_INST + 36] = ms[n * MB_INST + 37] = ms[n * MB_INST + 38] = ms[n * MB_INST + 39] = 12.0;
+      n++;
+      for (int gpage = 0; gpage < 2; gpage++) {                                          // glyphs, pages 0 and 1
+        rect_at(ms + n * MB_INST, 30 + gpage * 20, 130, 16, 16, 1, 0.1, 0.1, 0.12, 0, 150.0, 300.0);
+        ms[n * MB_INST + 14] = 16.0;
+        ms[n * MB_INST + 15] = 16.0;
+        ms[n * MB_INST + 13] = gpage ? (double)side : 0.0;
+        n++;
+      }
+      rect_at(ms + n * MB_INST, 30, 160, 90, 10, 10, 0.2, 0.3, 0.9, 0, 150.0, 300.0);    // a line
+      ms[n * MB_INST + 4] = 2.0;
+      ms[n * MB_INST + 12] = 0.0; ms[n * MB_INST + 13] = 0.5; ms[n * MB_INST + 14] = 1.0; ms[n * MB_INST + 15] = 0.5;
+      n++;
+      rect_at(ms + n * MB_INST, 80, 130, 16, 16, 3, 1.0, 1.0, 1.0, 0, 150.0, 300.0);     // a colour glyph
+      ms[n * MB_INST + 12] = 16384.0;
+      ms[n * MB_INST + 14] = 16.0;
+      ms[n * MB_INST + 15] = 16.0;
+      n++;
+      rect_at(ms + n * MB_INST, 20, 200, 80, 30, 2, 0.0, 0.0, 0.0, 0, 150.0, 300.0);     // a bubble's shadow, tail
+      ms[n * MB_INST + 7] = 3.0; ms[n * MB_INST + 11] = 0.25; ms[n * MB_INST + 23] = -1.0;
+      n++;
+      rect_at(ms + n * MB_INST, 20, 200, 80, 30, 0, 0.2, 0.5, 1.0, 0, 150.0, 300.0);     // a bubble with a tail
+      ms[n * MB_INST + 4] = 15.0; ms[n * MB_INST + 23] = -1.0;
+      ms[n * MB_INST + 36] = ms[n * MB_INST + 37] = ms[n * MB_INST + 38] = ms[n * MB_INST + 39] = 15.0;
+      n++;
+      int glass = n;
+      rect_at(ms + n * MB_INST, 15, 20, 120, 60, 6, 253.0 / 255.0, 252.0 / 255.0, 253.0 / 255.0, -70, 150.0, 300.0);
+      ms[n * MB_INST + 4] = 20.0; ms[n * MB_INST + 6] = 1.0; ms[n * MB_INST + 7] = 2.0;
+      ms[n * MB_INST + 11] = 0x67 / 255.0; ms[n * MB_INST + 13] = 10.0; ms[n * MB_INST + 14] = -1.0;
+      ms[n * MB_INST + 15] = 1.0;
+      n++;
+      rect_at(ms + n * MB_INST, 30, 40, 16, 16, 7, 0.10, 0.10, 0.12, 0, 150.0, 300.0);   // glass's adaptive words
+      ms[n * MB_INST + 14] = 16.0; ms[n * MB_INST + 15] = 16.0;
+      ms[n * MB_INST + 21] = 75.0; ms[n * MB_INST + 22] = 50.0; ms[n * MB_INST + 23] = 60.0;
+      n++;
+      rect_at(ms + n * MB_INST, 55, 40, 24, 20, 10, 0.14, 0.15, 0.17, 0, 150.0, 300.0);  // glass's adaptive line
+      ms[n * MB_INST + 4] = 3.0;
+      ms[n * MB_INST + 12] = 0.1; ms[n * MB_INST + 13] = 0.5; ms[n * MB_INST + 14] = 0.9; ms[n * MB_INST + 15] = 0.5;
+      ms[n * MB_INST + 21] = 75.0; ms[n * MB_INST + 22] = 50.0; ms[n * MB_INST + 23] = 60.0;
+      n++;
+      rect_at(ms + n * MB_INST, 90, 40, 30, 20, 0, 0.12, 0.12, 0.14, 0, 150.0, 300.0);   // glass's adaptive tint
+      ms[n * MB_INST + 11] = 0.2; ms[n * MB_INST + 21] = 75.0; ms[n * MB_INST + 22] = 50.0; ms[n * MB_INST + 23] = -60.0;
+      n++;
+      rect_at(ms + n * MB_INST, 10, 84, 16, 12, 7, 0.10, 0.10, 0.12, 0, 150.0, 300.0);   // bare adaptive words
+      ms[n * MB_INST + 6] = 9.0;
+      ms[n * MB_INST + 14] = 16.0; ms[n * MB_INST + 15] = 16.0;
+      ms[n * MB_INST + 21] = 18.0; ms[n * MB_INST + 22] = 90.0; ms[n * MB_INST + 23] = -(8.0 * 4096.0 + 6.0);
+      n++;
+      rect_at(ms + n * MB_INST, 30, 84, 40, 12, 10, 0.12, 0.12, 0.12, 0, 150.0, 300.0);  // a bare adaptive line
+      ms[n * MB_INST + 4] = 1.5;
+      ms[n * MB_INST + 12] = 0.0; ms[n * MB_INST + 13] = 0.5; ms[n * MB_INST + 14] = 1.0; ms[n * MB_INST + 15] = 0.5;
+      ms[n * MB_INST + 23] = -40.0;
+      n++;
+      int blur = n;
+      rect_at(ms + n * MB_INST, 20, 240, 110, 40, 14, 0, 0, 0, 0, 150.0, 300.0);          // a blur layer
+      ms[n * MB_INST + 7] = 3.0;
+      n++;
+      rect_at(ms + n * MB_INST, 30, 250, 40, 20, 0, 0.9, 0.2, 0.2, 0, 150.0, 300.0);
+      ms[n * MB_INST + 4] = 6.0;
+      ms[n * MB_INST + 36] = ms[n * MB_INST + 37] = ms[n * MB_INST + 38] = ms[n * MB_INST + 39] = 6.0;
+      n++;
+      rect_at(ms + n * MB_INST, 80, 252, 16, 16, 1, 0.1, 0.1, 0.1, 0, 150.0, 300.0);
+      ms[n * MB_INST + 14] = 16.0; ms[n * MB_INST + 15] = 16.0;
+      n++;
+      rect_at(ms + n * MB_INST, 20, 240, 110, 40, 15, 0, 0, 0, 0, 150.0, 300.0);
+      n++;
+      CHECK(n <= M_N && blur > glass);
+      unsigned char *split = NULL, *grouped = NULL, *again = NULL;
+      int draws[2] = {0, 0};
+      // (modes: 0 one draw a kind, 1 a group's, 2 a group's again in a context set up anew: gl_setup lets go of the
+      // vertex shaders of the old one, the adaptive one's included, and the adaptive ink is made again)
+      for (int mode = 0; mode < 3; mode++) {
+        if (mode == 2) {
+          gl_setup();
+          CHECK(vs_main == 0 && vs_main_ad == 0 && vs_post == 0 && progs[MB_PROG_UI_AD].p == 0);
+        }
+        if (mode != 1) {
+          // two glyphs: page 0 and page 1 of the words' atlas
+          CHECK(gl_atlas_side_for(0) == side && gl_atlas_pages(0, 2) == 1 && gl_atlas_have[0] == 2);
+          {
+            unsigned char cover[16 * 16];
+            memset(cover, 255, sizeof cover);
+            glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+            glActiveTexture(GL_TEXTURE0);
+            glBindTexture(GL_TEXTURE_2D_ARRAY, atlas);
+            gl_atlas_sub(0, 0, 0, 16, 16, cover);
+            memset(cover, 160, sizeof cover);
+            gl_atlas_sub(0, 0, side, 16, 16, cover);
+            glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+          }
+        }
+        gl_batch_split_kinds = mode == 0;
+        glass_forget();
+        gl_adaptive_reset();
+        canvas_lost();
+        for (int f = 0; f < 6; f++) gl_present(ms, n, 0.98, 0.98, 0.99);
+        instanced_draws = 0;
+        glass_forget();
+        gl_present(ms, n, 0.98, 0.98, 0.99);
+        if (mode < 2) draws[mode] = instanced_draws;
+        if (mode == 0) split = pixels_of_fb(test_fb);
+        else if (mode == 1) grouped = pixels_of_fb(test_fb);
+        else again = pixels_of_fb(test_fb);
+        epoxy_glBindFramebuffer(GL_FRAMEBUFFER, test_fb);
+      }
+      gl_batch_split_kinds = 0;
+      int md = max_pixel_diff(split, grouped, px_bytes);
+      CHECK(md == 0 && memcmp(split, grouped, px_bytes) == 0);
+      CHECK(draws[1] < draws[0]);
+      CHECK(vs_main_ad != 0 && progs[MB_PROG_UI_AD].p != 0 && memcmp(again, grouped, px_bytes) == 0);
+      // (the programs made: the plain UI's and the adaptive ink's, glass's single liquid's; no shapes' bands)
+      CHECK(progs[MB_PROG_UI].p && progs[MB_PROG_UI_AD].p && progs[MB_PROG_LIQUID_SINGLE].p);
+      CHECK(progs[MB_PROG_PATH].p == 0 && progs[MB_PROG_PATH_AD].p == 0);
+      // (what it draws: the glyph of page 1 at its own cover, the dark band's words and tint turned light, the blur
+      // layer's edge soft)
+      size_t row = (size_t)(fb_h - 1 - 2 * 138) * (size_t)fb_w * 4;
+      CHECK(abs((int)grouped[row + 2 * 38 * 4] - 26) <= 3 && grouped[row + 2 * 58 * 4] > 60);
+      size_t at_w = ((size_t)(fb_h - 1 - 2 * 90) * (size_t)fb_w + 2 * 18) * 4;
+      CHECK(grouped[at_w] > 150);
+      size_t edge = ((size_t)(fb_h - 1 - 2 * 260) * (size_t)fb_w + 2 * 30) * 4;
+      CHECK(grouped[edge + 1] > 60 && grouped[edge + 1] < 230);
+      if (failed)
+        fprintf(stderr, "gles_render_test: mixed kinds draws split=%d grouped=%d md=%d g0=%d g1=%d w=%d edge=%d\n",
+                draws[0], draws[1], md, grouped[row + 2 * 38 * 4], grouped[row + 2 * 58 * 4], grouped[at_w],
+                grouped[edge + 1]);
+      free(split);
+      free(grouped);
+      free(again);
+      CHECK(gl_atlas_pages(0, 1) == 1);
+      CHECK(feedback_loops == 0 && glGetError() == GL_NO_ERROR);
+      printf("gles_render: mixed_kinds_one_draw_a_group ok (draws %d -> %d)\n", draws[0], draws[1]);
+    }
   }
 
   glass_free();
