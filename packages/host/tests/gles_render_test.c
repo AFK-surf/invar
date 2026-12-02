@@ -283,7 +283,7 @@ int main(void) {
     CHECK(shader_compiles == 0);
     int none = 1;
     for (int k = 0; k <= MB_KINDS; k++) none &= progs[k].p == 0;
-    CHECK(none && prog_flat == 0 && prog_rect == 0 && post == 0 && ad_prog == 0);
+    CHECK(none && prog_flat == 0 && prog_rect == 0 && post == 0 && ad_prog == 0 && veil_prog == 0);
     printf("gles_render: lazy_setup_compiles_none ok\n");
   }
 
@@ -1396,7 +1396,7 @@ int main(void) {
     gl_setup();
     int none = 1;
     for (int k = 0; k <= MB_KINDS; k++) none &= progs[k].p == 0;
-    CHECK(none && prog_flat == 0 && prog_rect == 0 && post == 0 && ad_prog == 0);
+    CHECK(none && prog_flat == 0 && prog_rect == 0 && post == 0 && ad_prog == 0 && veil_prog == 0);
     double sc[2 * MB_INST];
     rect_at(sc, 10, 10, 60, 40, 0, 0.9, 0.3, 0.2, 0, 150.0, 300.0);
     // (wholly past its clip, 0..150 x 0..300: culled, groups.h)
@@ -1491,6 +1491,152 @@ int main(void) {
     }
     free(with_off);
     CHECK(glGetError() == GL_NO_ERROR);
+  }
+
+  // 15) Wave H4: bare adaptive words (slot 23 below 0: one box a text, glass_damage.h mb_bare_text_box) inked over what
+  //     is behind their box and held over time (veil), read from a donor's capture (the scroll edge before a liquid
+  //     capsule) rather than widening the capsule's own, and several parts of a frame drawn in one pass
+  //     (draw_into_rects) the same to the byte as the frame drawn whole.
+  {
+    sim_max_2d = sim_max_3d = sim_reject_3d_over = 0;
+    fb_w = 300;
+    fb_h = 600;
+    cur_w = 150.0;
+    cur_h = 300.0;
+    cur_scale = 2.0;
+    offscreen = 0;
+    target_fb = test_fb;
+    canvas_lost();
+    glass_forget();
+    gl_adaptive_reset();
+    lookahead_force_off = 0;
+    // a glyph: 16 x 16 texels covered whole at the words' atlas's corner
+    {
+      unsigned char cover[16 * 16];
+      memset(cover, 255, sizeof cover);
+      glActiveTexture(GL_TEXTURE0);
+      glBindTexture(GL_TEXTURE_2D_ARRAY, atlas);
+      gl_atlas_sub(0, 0, 0, 16, 16, cover);
+    }
+    enum { G_N = 8 };
+    double sc[G_N * MB_INST];
+    int n = 0;
+    rect_at(sc + n++ * MB_INST, 0, 0, 150, 300, 0, 1.0, 1.0, 1.0, 0, 150.0, 300.0);   // 0 white page
+    rect_at(sc + n++ * MB_INST, 0, 0, 150, 90, 0, 0.02, 0.02, 0.03, 0, 150.0, 300.0);  // 1 dark band under the bar
+    rect_at(sc + n * MB_INST, 0, 0, 150, 80, 5, 0.0, 0.0, 0.0, -1, 150.0, 300.0);      // 2 scroll edge: the donor
+    sc[n * MB_INST + 6] = 1.0;
+    sc[n * MB_INST + 7] = 4.0;
+    sc[n * MB_INST + 11] = 0.0;
+    sc[n * MB_INST + 15] = 1.0;
+    sc[n * MB_INST + 22] = -1.0;
+    n++;
+    rect_at(sc + n * MB_INST, 100, 20, 40, 30, 6, 1.0, 1.0, 1.0, -2, 150.0, 300.0);    // 3 a liquid capsule
+    sc[n * MB_INST + 4] = 15.0;
+    sc[n * MB_INST + 6] = 1.0;
+    sc[n * MB_INST + 7] = 2.0;
+    sc[n * MB_INST + 11] = 0.404;
+    sc[n * MB_INST + 15] = 1.0;
+    sc[n * MB_INST + 21] = 4.0;
+    n++;
+    int glyph = n;
+    rect_at(sc + n * MB_INST, 20, 30, 16, 16, 7, 0.10, 0.10, 0.12, 0, 150.0, 300.0);  // 4 bare adaptive words
+    sc[n * MB_INST + 6] = 7.0;                                                          // (whose: bare_text_who)
+    sc[n * MB_INST + 12] = 0.0;
+    sc[n * MB_INST + 13] = 0.0;
+    sc[n * MB_INST + 14] = 16.0;
+    sc[n * MB_INST + 15] = 16.0;
+    sc[n * MB_INST + 21] = 28.0;
+    sc[n * MB_INST + 22] = 38.0;
+    sc[n * MB_INST + 23] = -(8.0 * 4096.0 + 8.0);
+    n++;
+    rect_at(sc + n++ * MB_INST, 10, 150, 20, 20, 0, 0.9, 0.1, 0.1, 0, 150.0, 300.0);  // 5, 6 two marks far apart
+    rect_at(sc + n++ * MB_INST, 100, 250, 20, 20, 0, 0.9, 0.1, 0.1, 0, 150.0, 300.0);
+    CHECK(n <= G_N);
+    int veil_before = veil_updates;
+    gl_present(sc, n, 1.0, 1.0, 1.0);
+    // (the box decoded as ui packs it; the slot the host gave the words in their place)
+    float cx, cy, hx, hy;
+    mb_bare_text_boxf(fbuf + (size_t)glyph * MB_INST, &cx, &cy, &hx, &hy);
+    CHECK(cx == 28.0f && cy == 38.0f && hx == 8.0f && hy == 8.0f);
+    CHECK(fbuf[(size_t)glyph * MB_INST + 6] == -1.0f && veil_slots[0].who == 7.0f);
+    CHECK(veil_updates == veil_before + 1 && veil_prog != 0 && veil_tex[0] != 0);
+    // (the donor: the words served by the scroll edge's capture, the capsule's own not widened to them)
+    compute_donor_plan(fbuf, n, 150.0f, 300.0f, 2.0f);
+    const int *dof = active_donor_of();
+    CHECK(dof && dof[glyph] == -1 && donor_delegated_count == 1 && is_donor_elig_tid(-1));
+    {
+      Grab own, widened;
+      CHECK(grab_of_with_donors(&own, fbuf, 3, 4, n, dof) && grab_of(&widened, fbuf, 3, 4, n));
+      CHECK(own.w < widened.w && widened.px0 <= 2 * 20);
+    }
+    // (dark words over the dark band: their one ink turned to the light side of grey)
+    unsigned char *px = pixels_of_fb(test_fb);
+    size_t at = ((size_t)(fb_h - 1 - 76) * (size_t)fb_w + 56) * 4;
+    CHECK(px[at] > 160 && px[at + 1] > 160 && px[at + 2] > 160);
+    free(px);
+    // (the band turned light: the words' side of grey eased back to dark over the next frames, held, not flipped)
+    sc[1 * MB_INST + 8] = sc[1 * MB_INST + 9] = sc[1 * MB_INST + 10] = 0.97;
+    gl_present(sc, n, 1.0, 1.0, 1.0);
+    CHECK(gl_adaptive_settling());
+    for (int k = 0; k < 120; k++) gl_present(sc, n, 1.0, 1.0, 1.0);
+    px = pixels_of_fb(test_fb);
+    CHECK(px[at] < 90 && px[at + 1] < 90 && px[at + 2] < 90);
+    free(px);
+    printf("gles_render: bare_text_veil_and_donor ok (veil passes=%d)\n", veil_updates - veil_before);
+
+    // two parts far apart drawn in one pass: one upload of the frame, the canvas as the frame drawn whole
+    gl_present(sc, n, 1.0, 1.0, 1.0);
+    sc[5 * MB_INST + 8] = 0.1;
+    sc[5 * MB_INST + 9] = 0.8;
+    sc[6 * MB_INST + 8] = 0.1;
+    sc[6 * MB_INST + 9] = 0.8;
+    reset_counters(test_fb);
+    gl_dirty_add(8, 148, 24, 24);
+    gl_dirty_add(98, 248, 24, 24);
+    gl_present(sc, n, 1.0, 1.0, 1.0);
+    CHECK(vbo_uploads == 1);
+    CHECK(surface_as_fresh(test_fb));
+    {
+      int r1[4] = {0, 0, 10, 10}, r2[2][4] = {{0, 0, 10, 10}, {200, 300, 10, 10}};
+      Grab g;
+      memset(&g, 0, sizeof g);
+      g.px0 = 195; g.pb0 = 295; g.w = 10; g.h = 10;
+      CHECK(!grab_in_rect(&g, r1) && grab_in_any_rect(&g, (const int (*)[4])r2, 2) && grab_in_any_rect(&g, NULL, -1));
+      float b[MB_INST];
+      memset(b, 0, sizeof b);
+      b[0] = 10; b[1] = 10; b[2] = 10; b[3] = 10; b[18] = 150; b[19] = 300;
+      CHECK(inst_in_px_rect(b, 2.0f, 2.0f, 0, 0, 30, 30) && !inst_in_px_rect(b, 2.0f, 2.0f, 50, 50, 80, 80));
+      b[32] = 0.5f;
+      CHECK(inst_in_px_rect(b, 2.0f, 2.0f, 50, 50, 80, 80));
+    }
+    printf("gles_render: draw_into_rects_one_pass ok\n");
+
+    // the binary cache's directory: the same said again changes nothing, one too long is none, never a shortened path
+    {
+      char dir[512];
+      gl_set_prog_cache_dir("/tmp/invar-h4-cache");
+      CHECK(prog_cache_dir_copy(dir) && strcmp(dir, "/tmp/invar-h4-cache") == 0);
+      char longp[700];
+      memset(longp, 'a', sizeof longp - 1);
+      longp[0] = '/';
+      longp[sizeof longp - 1] = '\0';
+      gl_set_prog_cache_dir(longp);
+      CHECK(!prog_cache_dir_copy(dir));
+      gl_set_prog_cache_dir(NULL);
+      CHECK(!prog_cache_dir_copy(dir));
+      // (the programs made ahead fenced off as the surface goes: the thread's generation no longer wanted, the rest
+      // made ahead again once a frame is drawn)
+      pthread_mutex_lock(&ahead_mu);
+      unsigned gen = ahead_gen;
+      pthread_mutex_unlock(&ahead_mu);
+      CHECK(gl_progs_ahead_live(gen));
+      gl_progs_ahead_fence();
+      CHECK(!gl_progs_ahead_live(gen) && __atomic_load_n(&ahead_rearm, __ATOMIC_ACQUIRE) == 1);
+      gl_present(sc, n, 1.0, 1.0, 1.0);
+      CHECK(__atomic_load_n(&ahead_rearm, __ATOMIC_ACQUIRE) == 0);
+    }
+    printf("gles_render: prog_cache_dir_and_ahead_fence ok\n");
+    CHECK(feedback_loops == 0);
   }
 
   glass_free();

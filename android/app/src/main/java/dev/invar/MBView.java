@@ -149,6 +149,7 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
         glAlive = false;
         glSettling = false;
         trimPending = true;
+        Native.surfaceGone();
         pacer.resetContinuity(0L);
         postToApp(pacer::surfaceReset);
         StreamLayer.parentGone(this);

@@ -7,10 +7,10 @@
 //     /Fe:win_render_test.exe
 //
 // Modes:
-//   --pass1 : expects INVAR_IGNORE_BAKED=1 + empty MBUI_SHADERS=<gen_dir>; compiles all 22
+//   --pass1 : expects INVAR_IGNORE_BAKED=1 + empty MBUI_SHADERS=<gen_dir>; compiles all 23
 //             shaders via D3DCompile -> writes <key>.cso to <gen_dir> & runs 5-vector WARP smoke.
 //   --pass2 : expects INVAR_IGNORE_BAKED unset + empty MBUI_SHADERS=<verify_dir>; asserts
-//             baked_hits == 22, disk_hits == 0, runtime_compiles == 0 & runs 5-vector WARP smoke.
+//             baked_hits == 23, disk_hits == 0, runtime_compiles == 0 & runs 5-vector WARP smoke.
 
 #ifndef MB_NO_MOONBIT_H
 #define MB_NO_MOONBIT_H
@@ -71,7 +71,7 @@ void mb_host_request_frame(void) {}
 }
 
 static const int INST_SIZE = 60;
-static const int EXPECTED_SHADER_KEYS = 22;
+static const int EXPECTED_SHADER_KEYS = 23;
 
 static void push_inst(
     double *buf, int *count,

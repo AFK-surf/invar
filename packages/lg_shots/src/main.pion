@@ -684,7 +684,7 @@ fn apple_titled_scene(root : view::View, pre_scroll : Double) -> Unit {
     fn(content : view::View) -> Unit {
       let _ = content.box(fn(feed : view::View) -> Unit {
         let _ = feed.padding(view::Live::Is((16.0, 6.0, 16.0, 16.0))).gap(view::Live::Is(12.0))
-        block(feed, lg::surface().accent, "Bright blue content scrolls straight under the bare title text.")
+        block(feed, signals::untracked(fn() { lg::surface().accent }), "Bright blue content scrolls straight under the bare title text.")
         block(feed, 0xFF9500FFL, "The soft fade keeps the title readable without a hard edge.")
         block(feed, 0x34C759FFL, "Only the top 66pt is faded; everything below stays crisp.")
         let _ = lg::surface_card_node(
@@ -704,12 +704,48 @@ fn apple_titled_scene(root : view::View, pre_scroll : Double) -> Unit {
         block(feed, 0xAF52DEFFL, "Purple content below the fade.")
         block(feed, 0xFF2D55FFL, "Pink content, fully sharp.")
         block(feed, 0x5AC8FAFFL, "Teal content, fully sharp.")
-        block(feed, lg::surface().accent, "Another blue block.")
+        block(feed, signals::untracked(fn() { lg::surface().accent }), "Another blue block.")
         let _ = feed.box(fn(sp : view::View) -> Unit { let _ = sp.height(view::Live::Is(Some(240.0))) })
       })
     },
     title=fn() { "Liquid Glass" },
     subtitle=fn() { "Scroll-under soft fade" },
+    scroll=scroll,
+  )
+}
+
+/// Bare adaptive words (`View::adaptive_ink` with no glass capsule round them) in a page's top bar over content that
+/// turns from light to dark under them: white, near-black, light grey, dark grey and blue grounds scroll under the
+/// page's soft scroll edge, the capture their ink is read from (one ink a text: packages/ui bare_text_ink).
+fn bare_ink_scene(root : view::View, pre_scroll : Double) -> Unit {
+  ui::set_tree_theme(lg::ui_theme)
+  let scroll = view::Scroll::new()
+  scroll.put(pre_scroll)
+  let band = fn(feed : view::View, ground : Int64, h : Double) -> Unit {
+    let _ = feed.box(fn(b : view::View) -> Unit {
+      let _ = b.height(view::Live::Is(Some(h))).ground(view::Live::Is(ground))
+    })
+  }
+  let _ = lg::page_shell_node(
+    root,
+    fn(content : view::View) -> Unit {
+      let _ = content.box(fn(feed : view::View) -> Unit {
+        band(feed, 0xFFFFFFFFL, 120.0)
+        band(feed, 0x111114FFL, 120.0)
+        band(feed, 0xD8D8DCFFL, 120.0)
+        band(feed, 0x3A3A3CFFL, 120.0)
+        band(feed, 0x0A84FFFFL, 120.0)
+        band(feed, 0xFFFFFFFFL, 400.0)
+      })
+    },
+    // (the bar's words bare adaptive ink: no glass capsule of their own, over the soft scroll edge)
+    leading=fn(bar : view::View) -> Unit {
+      let _ = bar.box(fn(t : view::View) -> Unit {
+        let _ = t.adaptive_ink(view::Live::Is(true))
+        let _ = t.words(view::Live::Is("Bare adaptive ink"), look=lg::words_at(17.0, weight=600)).ink(view::Live::Is(0x1C1C1EFFL))
+      })
+    },
+    top_edge_blur=true,
     scroll=scroll,
   )
 }
@@ -1723,7 +1759,7 @@ let all_shot_presets : String =
   "overview, dialog, interactive, film, merge, gallery, stage, stage-merge, sync-loupe, " +
   "drawer-sheet, library, library-film, ios26, content-layer, apple-chat, apple-titled, " +
   "segmented-flat, segmented-glass, content-controls, pressed-lens, pressed-lens-film, " +
-  "apple-parity, tab-lens-film, ios27-parity"
+  "apple-parity, tab-lens-film, ios27-parity, bare-ink"
 
 fn main() -> Int {
   host::install()
@@ -2187,6 +2223,30 @@ fn main() -> Int {
       theme=lg::ui_theme,
     )
     record(path, ok)
+  }
+
+  // Bare adaptive title ink (packages/ui bare_text_ink: one ink a text, from its own box, its side of grey held by the
+  // host over time) as the content under the soft scroll edge turns from light to dark and back: the page scrolled so
+  // white, near-black, light grey, dark grey and blue grounds pass under the title, in light and dark mode.
+  if only == "bare-ink" {
+    for dark in [false, true] {
+      lg::set_dark(Some(dark))
+      let mode = if dark { "dark" } else { "light" }
+      for at in [0.0, 120.0, 240.0, 360.0, 480.0] {
+        let path = "\{dir}/bare-ink-\{mode}-\{at.to_int()}.png"
+        let ok = film::picture(
+          fn(root : view::View) -> Unit { bare_ink_scene(root, at) },
+          path=path,
+          w=390.0,
+          h=300.0,
+          scale=env_double("MBUI_LG_SCALE", 2.0),
+          dark=dark,
+          at=1000.0,
+          theme=lg::ui_theme,
+        )
+        record(path, ok)
+      }
+    }
   }
 
   for flat in [true, false] {

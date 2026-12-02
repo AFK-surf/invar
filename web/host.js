@@ -31,6 +31,13 @@
   const MB_KIND_LIQUID_SINGLE = 13;
   const MB_KINDS = 14;
   const GLASS_SLOTS = 32;
+  // bare adaptive text (kind 7, slot 23 below 0): one box for the whole text, its centre in 21-22 and half its width and
+  // height packed in 23 as -(hw * 4096 + hh) (packages/ui glass.pion bare_text_ink; glass_damage.h mb_bare_text_box)
+  const bareTextBox = (f32, o) => {
+    const v = -f32[o + 23];
+    const w = Math.floor(v / 4096);
+    return [f32[o + 21], f32[o + 22], Math.max(w, 1), Math.max(v - w * 4096, 1)];
+  };
   function makeGlassSlots() {
     return Array.from({ length: GLASS_SLOTS }, () => ({
       bt: null, bfb: null, bw: 0, bh: 0, bf: 0,
@@ -828,6 +835,70 @@
     return inside;
   }
   `;
+  // What the fragment shader and the bare words' state pass (VEIL_FS) both work out of what is behind bare adaptive
+  // words: needs backdrop() and luma() defined before it (gles_render.h MB_BARE_INK_GLSL)
+  const BARE_INK_GLSL = `
+  float mb_srgb_to_lin(float c) {
+    return c <= 0.04045 ? (c / 12.92) : pow(max((c + 0.055) / 1.055, 0.0), 2.4);
+  }
+  float mb_wcag_luma(vec3 c) {
+    return 0.2126 * mb_srgb_to_lin(c.r) + 0.7152 * mb_srgb_to_lin(c.g) + 0.0722 * mb_srgb_to_lin(c.b);
+  }
+  // (the trimmed mean of what is behind box c ± h, and the least and most of it, each but the one most apart)
+  vec3 mb_backdrop_wcag_range(vec2 c, vec2 h) {
+    float sum = 0.0;
+    float mx1 = -1.0, mx2 = -1.0;
+    float mn1 = 2.0, mn2 = 2.0;
+    for (int iy = -1; iy <= 1; iy++) {
+      float py = c.y + float(iy) * (h.y * 0.60);
+      for (int ix = -2; ix <= 2; ix++) {
+        float px = c.x + float(ix) * (h.x * 0.38);
+        float y = mb_wcag_luma(backdrop(vec2(px, py)));
+        sum += y;
+        if (y > mx1) { mx2 = mx1; mx1 = y; } else if (y > mx2) { mx2 = y; }
+        if (y < mn1) { mn2 = mn1; mn1 = y; } else if (y < mn2) { mn2 = y; }
+      }
+    }
+    return vec3((sum - mx1 - mx2 - mn1 - mn2) / 11.0, mn2, mx2);
+  }
+  float mb_backdrop_wcag_luma_rect(vec2 c, vec2 h) {
+    return mb_backdrop_wcag_range(c, h).x;
+  }
+  float mb_lin_to_srgb(float y) {
+    y = clamp(y, 0.0, 1.0);
+    return y <= 0.0031308 ? (12.92 * y) : (1.055 * pow(max(y, 0.0), 1.0 / 2.4) - 0.055);
+  }
+  vec2 mb_bare_half(float v) {
+    float w = floor(v / 4096.0);
+    return vec2(w, v - w * 4096.0);
+  }
+  vec3 mb_bare_ink_for(vec3 rgb, float Lbg) {
+    float ch = max(max(rgb.r, rgb.g), rgb.b) - min(min(rgb.r, rgb.g), rgb.b);
+    if (ch > 0.08) return rgb;
+    float origL = luma(rgb);
+    float origY = mb_wcag_luma(rgb);
+    float target = 4.65;
+    float out_c;
+    if (Lbg >= 0.1792) {
+      float pref = origL < 0.5 ? origL : clamp(1.0 - origL, 0.02, 0.45);
+      float y_pref = origL < 0.5 ? origY : mb_srgb_to_lin(pref);
+      float y_max = max(0.0, (Lbg + 0.05) / target - 0.05);
+      if (origL < 0.5 && origY <= y_max) return rgb;
+      out_c = mb_lin_to_srgb(min(y_pref, y_max));
+    } else {
+      float pref = origL >= 0.5 ? origL : clamp(1.06 - origL, 0.55, 0.98);
+      float y_pref = origL >= 0.5 ? origY : mb_srgb_to_lin(pref);
+      float y_min = min(1.0, target * (Lbg + 0.05) - 0.05);
+      if (origL >= 0.5 && origY >= y_min) return rgb;
+      out_c = mb_lin_to_srgb(max(y_pref, y_min));
+    }
+    return vec3(out_c);
+  }
+  // (the ink bare words of ink rgb take over r, what is behind them: one ink by the trimmed mean r.x)
+  vec3 mb_bare_ink_pick(vec3 rgb, vec3 r) {
+    return mb_bare_ink_for(rgb, r.x);
+  }
+`;
   const FS = `#version 300 es
   precision highp float;
   precision highp int;
@@ -868,6 +939,8 @@
   uniform highp sampler2D u_ad;
   uniform vec4 u_ad_box[16];
   uniform int u_ad_n;
+  // the state of bare adaptive words over time (VEIL_FS): a texel a slot, the slot as -(slot + 1) in their p.z
+  uniform highp sampler2D u_veil;
   // the pieces of the frame's shapes (src/ui/shape.mbt: the instances of kind 12 after every one drawn), 2040 fours
   // (136 instances) a row
   uniform highp sampler2D u_segs;
@@ -1248,6 +1321,23 @@
     }
     return rgb;
   }
+  #if ONE_KIND < 0 || ONE_KIND == 7 || ONE_KIND == 10 || ONE_KIND == 11
+  ${BARE_INK_GLSL}
+  vec3 mb_bare_adaptive_ink_at(vec3 rgb, vec2 ac, vec2 h) {
+    return mb_bare_ink_pick(rgb, mb_backdrop_wcag_range(ac, max(h, vec2(1.0))));
+  }
+  // (bare words' ink, their box ac ± h: between their ink on the light side of grey and on the dark side as their state
+  // says (st.g, eased over time: VEIL_FS), or picked now where they have none)
+  vec3 mb_bare_ink_held(vec3 rgb, vec2 ac, vec2 h, vec4 st) {
+    if (st.a < 0.5) return mb_bare_adaptive_ink_at(rgb, ac, h);
+    float bg = mb_backdrop_wcag_luma_rect(ac, max(h, vec2(1.0)));
+    return mix(mb_bare_ink_for(rgb, min(bg, 0.1791)), mb_bare_ink_for(rgb, max(bg, 0.1792)), st.g);
+  }
+  // (the state of bare words whose slot the host put in p.z, as -(slot + 1); none: a = 0)
+  vec4 mb_bare_state(float pz) {
+    return pz < 0.0 ? texelFetch(u_veil, ivec2(int(-pz + 0.5) - 1, 0), 0) : vec4(0.0);
+  }
+  #endif
   #endif
   // how much of the pixel at p its rounded clip keeps (r: the corners' radii, top left, then clockwise; s: how smooth
   // each is), its edge covered as a box's own (0.5 - d * scale), so what it cuts meets the ground of the box that cuts it
@@ -1342,6 +1432,8 @@
         a = mb_path_cover(w, v_c2.z);
       }
       if (v_pad.w > 0.0) col.rgb = mb_adaptive_ink_at(col.rgb, v_pad.yz, v_pad.w * 0.5, v_rect);
+      // (bare: inked by what is behind the shape's own middle, its offset in p.zw, one ink for all of it)
+      else if (v_pad.w < 0.0) col.rgb = mb_bare_adaptive_ink_at(col.rgb, v_rect.xy + v_rect.zw * 0.5 + v_p.zw, vec2(max(-v_pad.w * 0.5, 1.0)));
       o = vec4(col.rgb, 1.0) * col.a * a;
       return;
     }
@@ -1363,6 +1455,7 @@
         d = length(lp - a - ab * h) - v_p.x;
       }
       if (v_pad.w > 0.0) col.rgb = mb_adaptive_ink_at(col.rgb, v_pad.yz, v_pad.w * 0.5, v_rect);
+      else if (v_pad.w < 0.0) col.rgb = mb_bare_adaptive_ink_at(col.rgb, v_rect.xy + v_rect.zw * 0.5, vec2(max(-v_pad.w * 0.5, 1.0)));
       o = vec4(col.rgb, 1.0) * col.a * clamp(0.5 - d * u_scale, 0.0, 1.0);
       return;
     }
@@ -1385,7 +1478,9 @@
       #if ONE_KIND < 0 || ONE_KIND == 7
       if (kind == 7) {
         // inked by how light what is under its glass is, looked at round the glass's middle and locally
-        vec3 ink = mb_adaptive_ink_at(col.rgb, v_pad.yz, v_pad.w * 0.5, v_rect);
+        // (bare, slot 23 below 0: one ink for the whole text, from its own box, held over time as its state says)
+        vec3 ink = v_pad.w < 0.0 ? mb_bare_ink_held(col.rgb, v_pad.yz, mb_bare_half(-v_pad.w), mb_bare_state(v_p.z))
+                                 : mb_adaptive_ink_at(col.rgb, v_pad.yz, v_pad.w * 0.5, v_rect);
         o = vec4(ink, 1.0) * (t.a * col.a);
         return;
       }
@@ -2851,6 +2946,39 @@
     }
     o = vec4(mb_pack16(nextT), latch, clamp(bgL, 0.0, 1.0));
   }`;
+  // The state of bare adaptive words over time (veilRunUpdates): each slot's texel tracks which side of grey its words
+  // sit on (g: 1 dark) and how far short of 4.5:1 what is behind them leaves them (r), eased towards what is behind them
+  // now over u_param.w seconds; a slot new takes it at once (a = 1: kept).
+  const VEIL_FS = `#version 300 es
+  precision highp float;
+  precision highp int;
+  uniform highp sampler2D u_bd;
+  uniform highp sampler2D u_prev;
+  uniform vec4 u_map;
+  uniform vec4 u_uvc;
+  uniform vec4 u_box;
+  uniform vec4 u_ink;
+  uniform vec4 u_param;
+  out vec4 o;
+  vec3 backdrop(vec2 p) {
+    return textureLod(u_bd, clamp(p * u_map.xy + u_map.zw, u_uvc.xy, u_uvc.zw), 0.0).rgb;
+  }
+  float luma(vec3 c) { return dot(c, vec3(0.2126, 0.7152, 0.0722)); }
+  ${BARE_INK_GLSL}
+  void main() {
+    vec3 r = mb_backdrop_wcag_range(u_box.xy, max(u_box.zw, vec2(1.0)));
+    vec3 ink = mb_bare_ink_pick(u_ink.rgb, r);
+    float yi = mb_wcag_luma(ink);
+    float cr = yi < r.x ? (r.y + 0.05) / (yi + 0.05) : (yi + 0.05) / (r.z + 0.05);
+    vec2 want = vec2(1.0 - smoothstep(2.0, 4.5, cr), luma(ink) < 0.5 ? 1.0 : 0.0);
+    vec4 prev = texelFetch(u_prev, ivec2(int(u_param.z + 0.5), 0), 0);
+    float k = (u_param.x > 0.5 || prev.a < 0.5) ? 1.0 : (u_param.y <= 0.0 ? 0.0 : 1.0 - exp(-u_param.y / u_param.w));
+    vec2 now = mix(prev.rg, want, k);
+    // (kept in 8 bits: a step under half of one is lost, so within three of where it goes it is there)
+    if (abs(now.x - want.x) < 0.013) now.x = want.x;
+    if (abs(now.y - want.y) < 0.013) now.y = want.y;
+    o = vec4(now, 0.0, 1.0);
+  }`;
 
   // ---- programs: each waited for only as a frame first draws with it ----
   // Those nearly every frame draws with are started as the context is made (BOOT_KINDS, the rect's, the flat colour's,
@@ -2941,7 +3069,7 @@
     const p = finishLink(pend);
     if (!p) return null;
     const u = {};
-    for (const n of ['u_vp', 'u_origin', 'u_scale', 'u_top', 'u_atlas', 'u_img', 'u_img_mips', 'u_bd', 'u_map', 'u_uvc', 'u_gb', 'u_shape', 'u_rad', 'u_n', 'u_through', 'u_glight', 'u_segs', 'u_ad', 'u_ad_box', 'u_ad_n']) {
+    for (const n of ['u_vp', 'u_origin', 'u_scale', 'u_top', 'u_atlas', 'u_img', 'u_img_mips', 'u_bd', 'u_map', 'u_uvc', 'u_gb', 'u_shape', 'u_rad', 'u_n', 'u_through', 'u_glight', 'u_segs', 'u_ad', 'u_ad_box', 'u_ad_n', 'u_veil']) {
       u[n] = gl.getUniformLocation(p, n);
     }
     gl.useProgram(p);
@@ -2952,6 +3080,7 @@
     if (u.u_bd) gl.uniform1i(u.u_bd, 2);
     if (u.u_segs) gl.uniform1i(u.u_segs, 3);
     if (u.u_ad) gl.uniform1i(u.u_ad, 4);
+    if (u.u_veil) gl.uniform1i(u.u_veil, 5);
     return { p, u, gen: progGen - 1 };
   }
 
@@ -3167,6 +3296,8 @@
     pendingFlat = startLink(vs, FS_FLAT, 'flat');
     pendingPost = startLink(ensurePvs(), PFS, 'post');
     pendingAd = startLink(ensurePvs(), AD_FS, 'adaptive');
+    // (the bare words' state pass and its textures the old context's: made again as bare words first come)
+    veil = makeVeil();
     for (const k of BOOT_KINDS) pendingProgs[k] = startProg(k);
     progGen++;
     progNow = null;
@@ -3296,6 +3427,148 @@
   let adTex = [null, null], adFb = [null, null], adCur = 0;
   let adSlots = makeAdSlots(), adLastTime = 0, adFrameSerial = 0, adSettling = false, adRaf = 0;
   let adCurDt = 0, adMode = 1;
+  // ---- bare adaptive words' state over time (packages/ui glass.pion bare_text_who): a slot each, its texel in veil.tex
+  // (VEIL_FS), which side of grey their one ink is on eased (tau 90 ms) as what is behind them changes, not flipped
+  const VEIL_MAX = 32, VEIL_TAU = 0.09, VEIL_SETTLE_SEC = 0.5;
+  function makeVeil() {
+    const slots = [];
+    for (let i = 0; i < VEIL_MAX; i++) slots.push({ who: 0, isNew: false, seen: 0, updated: 0, settleLeft: 0, cx: 0, cy: 0, hx: 0, hy: 0 });
+    return { prog: null, pending: null, U: {}, tex: [null, null], fb: [null, null], cur: 0, slots };
+  }
+  let veil = makeVeil();
+  function veilForget() {
+    for (const v of veil.slots) Object.assign(v, { who: 0, isNew: false, seen: 0, updated: 0, settleLeft: 0 });
+  }
+  function ensureVeilTex() {
+    if (veil.tex[0]) return;
+    for (let i = 0; i < 2; i++) {
+      const t = gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_2D, t);
+      gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA8, VEIL_MAX, 1);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+      const fb = gl.createFramebuffer();
+      gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, t, 0);
+      gl.disable(gl.SCISSOR_TEST);
+      gl.clearColor(0, 0, 0, 0);
+      gl.clear(gl.COLOR_BUFFER_BIT);
+      veil.tex[i] = t; veil.fb[i] = fb;
+    }
+    veil.cur = 0;
+  }
+  // (made as bare words first come)
+  function ensureVeilProg() {
+    if (veil.prog) return;
+    const pend = veil.pending;
+    veil.pending = null;
+    const p = finishLink(pend || startLink(ensurePvs(), VEIL_FS, 'veil'));
+    if (!p) return;
+    veil.prog = p;
+    for (const n of ['u_bd', 'u_prev', 'u_map', 'u_uvc', 'u_box', 'u_ink', 'u_param']) veil.U[n] = gl.getUniformLocation(p, n);
+  }
+  // (each bare word's whose (slot 6, above 0) given its slot in its place, -(slot + 1), a slot new cleared: no state
+  // till its pass, VEIL_FS)
+  function veilAssign(n, serial) {
+    if (adMode <= 0) return;
+    let any = false;
+    for (let i = 0; i < n; i++) {
+      const a = i * INST;
+      const kind = Math.round(f32[a + 5]);
+      if ((kind !== 2 && kind !== 7) || f32[a + 23] >= 0 || f32[a + 6] === 0) continue;
+      if (f32[a + 6] < 0) {
+        const sl = Math.round(-f32[a + 6]) - 1;
+        if (sl >= 0 && sl < VEIL_MAX) veil.slots[sl].seen = serial;
+        continue;
+      }
+      any = true;
+      const who = f32[a + 6];
+      let sl = veil.slots.findIndex((v) => v.who === who);
+      if (sl < 0) {
+        let oldest = Infinity;
+        for (let k = 0; k < VEIL_MAX; k++) {
+          const v = veil.slots[k];
+          if (v.who === 0) { sl = k; break; }
+          if (v.seen !== serial && v.seen < oldest) { oldest = v.seen; sl = k; }
+        }
+        if (sl < 0) continue;
+        Object.assign(veil.slots[sl], { who, isNew: true, seen: 0, updated: 0, settleLeft: 0 });
+      }
+      veil.slots[sl].seen = serial;
+      f32[a + 6] = -(sl + 1);
+    }
+    if (any) { ensureVeilProg(); ensureVeilTex(); }
+  }
+  // The state of the bare words that come after the glass run starting at `start` (till the next glass),
+  // seen through its capture (bdTex, as gmap and guvc place it), eased by dt: once a frame each, their frames asked for
+  // while what is behind them moved lately or they are new.
+  function veilRunUpdates(start, end, count, backdropChanged, dt, serial, donorOf = null) {
+    if (adMode <= 0 || !bdTex || !veil.tex[0] || !veil.prog) return;
+    const tid = f32[start * INST + 20];
+    let ran = false, past = false;
+    for (let i = end; i < count; i++) {
+      const b = i * INST;
+      const bk = Math.round(f32[b + 5]);
+      if ((bk === 5 || bk === 6) && f32[b + 20] < 0 && f32[b + 20] !== tid) {
+        // (past the next glass: only the words this capture serves as their donor, computeDonorPlan)
+        if (!donorOf) break;
+        past = true;
+        continue;
+      }
+      if (bk !== 7 || f32[b + 23] >= 0 || f32[b + 6] >= 0) continue;
+      // (words a donor serves eased through its capture, as they are inked: not through the glass they follow, whose
+      // capture leaves them out, grabOf)
+      const served = donorOf ? donorOf[i] : 0;
+      if (past ? served !== (tid | 0) : served < 0) continue;
+      const sl = Math.round(-f32[b + 6]) - 1;
+      if (sl < 0 || sl >= VEIL_MAX) continue;
+      const v = veil.slots[sl];
+      if (v.updated === serial) continue;
+      if (!ran) {
+        gl.disable(gl.BLEND);
+        gl.disable(gl.SCISSOR_TEST);
+        gl.bindFramebuffer(gl.READ_FRAMEBUFFER, veil.fb[veil.cur]);
+        gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, veil.fb[1 - veil.cur]);
+        gl.blitFramebuffer(0, 0, VEIL_MAX, 1, 0, 0, VEIL_MAX, 1, gl.COLOR_BUFFER_BIT, gl.NEAREST);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, veil.fb[1 - veil.cur]);
+        gl.viewport(0, 0, VEIL_MAX, 1);
+        gl.enable(gl.SCISSOR_TEST);
+        gl.useProgram(veil.prog);
+        gl.activeTexture(gl.TEXTURE0);
+        gl.bindTexture(gl.TEXTURE_2D, bdTex);
+        gl.uniform1i(veil.U.u_bd, 0);
+        gl.activeTexture(gl.TEXTURE1);
+        gl.bindTexture(gl.TEXTURE_2D, veil.tex[veil.cur]);
+        gl.uniform1i(veil.U.u_prev, 1);
+        gl.uniform4fv(veil.U.u_map, gmap);
+        gl.uniform4fv(veil.U.u_uvc, guvc);
+        ran = true;
+      }
+      const [cx, cy, hx, hy] = bareTextBox(f32, b);
+      gl.scissor(sl, 0, 1, 1);
+      gl.uniform4f(veil.U.u_box, cx, cy, hx, hy);
+      gl.uniform4f(veil.U.u_ink, f32[b + 8], f32[b + 9], f32[b + 10], 1);
+      gl.uniform4f(veil.U.u_param, v.isNew ? 1 : 0, dt, sl, VEIL_TAU);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+      if (v.isNew) v.settleLeft = 0;
+      else if (backdropChanged) v.settleLeft = VEIL_SETTLE_SEC;
+      else v.settleLeft = Math.max(v.settleLeft - dt, 0);
+      v.isNew = false;
+      v.updated = serial;
+      v.cx = cx; v.cy = cy; v.hx = hx; v.hy = hy;
+    }
+    if (ran) veil.cur = 1 - veil.cur;
+  }
+  // (the slots of a whole frame no bare words took let go; whether any eases on)
+  function veilFinalize(wholeFrame, serial) {
+    let settling = false;
+    for (const v of veil.slots) {
+      if (v.who === 0) continue;
+      if (wholeFrame && v.seen !== serial) { Object.assign(v, { who: 0, isNew: false, seen: 0, updated: 0, settleLeft: 0 }); continue; }
+      if (v.settleLeft > 0) settling = true;
+    }
+    return settling;
+  }
   let lastN = 0, lastR = 0, lastG = 0, lastB = 0, lastF32 = null;
   const gadBox = new Float32Array(AD_MAX * 4);
   let gadN = 0;
@@ -3501,6 +3774,7 @@
       }
       if (s.settleLeft > 0) settling = true;
     }
+    if (veilFinalize(wholeFrame, serial)) settling = true;
     adSettling = settling;
     if (settling) scheduleAdRaf(winActive);
     else if (lastF32) lastF32 = null;
@@ -3511,6 +3785,7 @@
   function glassForget() {
     slotsInvalidate();
     adForget();
+    veilForget();
   }
   function glassLost() {
     lv = null; lvW = 0; lvH = 0; bdTex = null;
@@ -3522,6 +3797,7 @@
       s.bt = null; s.bfb = null; s.bw = 0; s.bh = 0; s.bf = 0; s.valid = false; s.h1 = 0; s.h2 = 0; s.lastFrame = 0;
     }
     adTex = [null, null]; adFb = [null, null]; adCur = 0;
+    veil.tex = [null, null]; veil.fb = [null, null]; veil.cur = 0;
     lastF32 = null;
     glassForget();
   }
@@ -3542,6 +3818,8 @@
       for (let i = 0; i < 2; i++) {
         if (adFb[i]) gl.deleteFramebuffer(adFb[i]);
         if (adTex[i]) gl.deleteTexture(adTex[i]);
+        if (veil.fb[i]) gl.deleteFramebuffer(veil.fb[i]);
+        if (veil.tex[i]) gl.deleteTexture(veil.tex[i]);
       }
     }
     glassLost();
@@ -3687,7 +3965,7 @@
     cv = { t, fb, w: W, h: Hh };
   }
 
-  function grabOf(start, end, count) {
+  function grabOf(start, end, count, donorOf = null) {
     const a = start * INST;
     // For frosted glass (kind 5), negative slot 7 is contained; for liquid glass (kind 6), negative slot 7 encodes clear-lens zoom.
     const kind = Math.round(f32[a + 5]);
@@ -3761,10 +4039,40 @@
         x1 = Math.max(x1, Math.min(f32[b] + f32[b + 2] + t5, f32[b + 18])); y1 = Math.max(y1, Math.min(f32[b + 1] + f32[b + 3] + t5, f32[b + 19]));
       }
     }
+    // (what bare adaptive words after it sample, behind their whole box (bareTextBox): in the capture too, not clamped to
+    // its edge; but those a donor's capture serves, computeDonorPlan)
+    let capX0 = x0, capY0 = y0, capX1 = x1, capY1 = y1;
+    for (let i = end; i < count; ) {
+      const b = i * INST;
+      const bk = Math.round(f32[b + 5]);
+      if (bk === 8) {
+        let childN = Math.round(f32[b + 12]);
+        if (childN < 0) childN = 0;
+        if (i + 1 + childN > count) childN = count - i - 1;
+        i += 1 + childN;
+        continue;
+      }
+      if ((bk === 5 || bk === 6) && f32[b + 20] < 0 && f32[b + 20] !== f32[a + 20]) break;
+      if ((bk === 2 || bk === 7 || bk === 10 || bk === 11) && f32[b + 23] < 0 && (!donorOf || donorOf[i] >= 0)) {
+        let cx, cy, hx, hy;
+        if (bk === 2 || bk === 7) {
+          [cx, cy, hx, hy] = bareTextBox(f32, b);
+        } else if (bk === 10) {
+          cx = f32[b] + f32[b + 2] * 0.5; cy = f32[b + 1] + f32[b + 3] * 0.5;
+          hx = hy = Math.max(-f32[b + 23] * 0.5, 1.0);
+        } else {
+          cx = f32[b] + f32[b + 2] * 0.5 + f32[b + 6]; cy = f32[b + 1] + f32[b + 3] * 0.5 + f32[b + 7];
+          hx = hy = Math.max(-f32[b + 23] * 0.5, 1.0);
+        }
+        capX0 = Math.min(capX0, cx - hx); capY0 = Math.min(capY0, cy - hy);
+        capX1 = Math.max(capX1, cx + hx); capY1 = Math.max(capY1, cy + hy);
+      }
+      i++;
+    }
     const W = rtW(), Hh = rtH(), sc = rtScale();
     // in the canvas's pixels, from its foot (GL's way up)
-    const px0 = Math.max(0, Math.floor((x0 - margin) * sc)), px1 = Math.min(W, Math.ceil((x1 + margin) * sc));
-    const pb0 = Math.max(0, Hh - Math.ceil((y1 + margin) * sc)), pb1 = Math.min(Hh, Hh - Math.floor((y0 - margin) * sc));
+    const px0 = Math.max(0, Math.floor((capX0 - margin) * sc)), px1 = Math.min(W, Math.ceil((capX1 + margin) * sc));
+    const pb0 = Math.max(0, Hh - Math.ceil((capY1 + margin) * sc)), pb1 = Math.min(Hh, Hh - Math.floor((capY0 - margin) * sc));
     if (px1 <= px0 || pb1 <= pb0 || x1 <= x0 || y1 <= y0) return null;
     // (a capture outside the part drawn: neither copied nor drawn. One that meets it is in it whole: @damage)
     if (cutOn && (px1 <= cut[0] || cut[0] + cut[2] <= px0 || pb1 <= cut[1] || cut[1] + cut[3] <= pb0)) return null;
@@ -3816,7 +4124,7 @@
     }
     let through = false;
     if (kind === 6) {
-      const gx0 = x0 - margin, gy0 = y0 - margin, gx1 = x1 + margin, gy1 = y1 + margin;
+      const gx0 = capX0 - margin, gy0 = capY0 - margin, gx1 = capX1 + margin, gy1 = capY1 + margin;
       for (let i = 0; i < start; i++) {
         const b = i * INST;
         if (Math.round(f32[b + 5]) !== 9) continue;
@@ -3845,7 +4153,7 @@
     return c;
   }
 
-  function closeAdaptiveParts(parts, count) {
+  function closeAdaptiveParts(parts, count, donorOf = null) {
     if (!parts || !parts.length || count <= 0) return;
     const W = rtW(), Hh = rtH();
     const grabs = [], wasCut = cutOn;
@@ -3860,7 +4168,7 @@
       let end = start + 1;
       while (end < count && f32[end * INST + 20] === tid && Math.round(f32[end * INST + 5]) !== 8) end++;
       if (tid < 0) {
-        const m = grabOf(start, end, count);
+        const m = grabOf(start, end, count, donorOf);
         if (m) grabs.push([Math.max(0, m.px0 - 1), Math.max(0, m.pb0 - 1),
           Math.min(W, m.px0 + m.w + 1), Math.min(Hh, m.pb0 + m.h + 1)]);
       }
@@ -4251,12 +4559,189 @@
     return null;
   }
 
+  // Donors (pure progressive frosted glass, a scroll edge's): bare adaptive words drawn after a liquid capsule whose own
+  // capture they would otherwise widen to their whole box (grabOf) take what is behind them from the capture of a donor
+  // drawn before that capsule, wholly unoccluded since, whose visible box holds both their rect and the box they sample
+  // (computeDonorPlan, once a frame: donorOf[i] the donor's capture id, 0 none); its slot kept pinned while they draw
+  // (donorPinnedSlots) so captures after it do not take it.
+  const MAX_DONORS = 16;
+  let donorOfBuf = new Int32Array(0);
+  const donorEligTids = new Set();
+  const donorPinnedSlots = new Set();
+  let donorDelegatedCount = 0;
+  let donorPlanReady = false;
+  let lastCapturedSlotIdx = -1;
+
+  function computeDonorPlan(count, vpW, vpH, sc) {
+    donorEligTids.clear();
+    donorDelegatedCount = 0;
+    if (count <= 0) return 0;
+    if (donorOfBuf.length < count) donorOfBuf = new Int32Array(count);
+    donorOfBuf.fill(0, 0, count);
+    const topTidCounts = new Map();
+    for (let k = 0; k < count; ) {
+      const ko = k * INST;
+      const kk = Math.round(f32[ko + 5]);
+      if (kk === 8) {
+        let cn = Math.round(f32[ko + 12]);
+        if (cn < 0) cn = 0;
+        if (k + 1 + cn > count) cn = count - k - 1;
+        k += 1 + cn;
+        continue;
+      }
+      const t = f32[ko + 20] | 0;
+      if (t < 0) topTidCounts.set(t, (topTidCounts.get(t) || 0) + 1);
+      k++;
+    }
+    const elig = [];
+    let curGlassStart = -1, curGlassKind = 0, curGlassTid = 0, curGlassMargin = 0;
+    const pad = 1.0 / (sc > 0 ? sc : 1.0);
+    for (let i = 0; i < count; ) {
+      const o = i * INST;
+      const kind = Math.round(f32[o + 5]);
+      if (kind === 8) {
+        let childN = Math.round(f32[o + 12]);
+        if (childN < 0) childN = 0;
+        if (i + 1 + childN > count) childN = count - i - 1;
+        i += 1 + childN;
+        continue;
+      }
+      const tid = f32[o + 20] | 0;
+      if (tid < 0 && kind === 5 && f32[o + 22] < -0.5 && elig.length < MAX_DONORS &&
+          f32[o + 11] <= 0.001 && f32[o + 15] >= 0.999 && Math.abs(f32[o + 6] - 1.0) <= 0.001 &&
+          f32[o + 12] === 0 && f32[o + 13] === 0 && f32[o + 14] === 0 && f32[o + 32] === 0 &&
+          f32[o + 24] === 0 && f32[o + 25] === 0 && f32[o + 26] === 0 && f32[o + 27] === 0 &&
+          f32[o + 44] === 0 && f32[o + 45] === 0 && f32[o + 46] === 0 && f32[o + 47] === 0 &&
+          f32[o + 4] === 0 && f32[o + 36] === 0 && f32[o + 37] === 0 && f32[o + 38] === 0 && f32[o + 39] === 0) {
+        const vx0 = Math.max(f32[o], f32[o + 16]), vy0 = Math.max(f32[o + 1], f32[o + 17]);
+        const vx1 = Math.min(f32[o] + f32[o + 2], f32[o + 18]), vy1 = Math.min(f32[o + 1] + f32[o + 3], f32[o + 19]);
+        if (vx1 > vx0 && vy1 > vy0 && topTidCounts.get(tid) === 1) {
+          elig.push({ idx: i, tid, vx0, vy0, vx1, vy1 });
+          donorEligTids.add(tid);
+        }
+      }
+      if ((kind === 5 || kind === 6) && tid < 0) {
+        let gMargin = 0;
+        if (kind === 6) {
+          const rawBlur = f32[o + 7] < 0 ? 0 : Math.abs(f32[o + 7]);
+          const isClearLiq = (f32[o + 7] >= -0.001 && f32[o + 7] <= 0.1 && f32[o + 11] < 0.12);
+          const blur = (isClearLiq && f32[o + 11] > 0.01 && rawBlur < 0.1) ? 1.2 : rawBlur;
+          const clearRs = (Math.abs(f32[o + 7]) < 0.01 && f32[o + 11] > 0.005 && f32[o + 11] < 0.31) ? 2.20 : 1.0;
+          gMargin = 3.0 * blur + f32[o + 21] * clearRs * (1.0 + Math.abs(f32[o + 22])) + Math.max(f32[o + 23], 0) + 2.0;
+        }
+        if (tid !== curGlassTid) {
+          curGlassStart = i;
+          curGlassKind = kind;
+          curGlassTid = tid;
+          curGlassMargin = gMargin;
+        } else if (kind === 6 && gMargin > curGlassMargin) {
+          curGlassMargin = gMargin;
+        }
+      } else if ((kind === 2 || kind === 7 || kind === 10 || kind === 11) && f32[o + 23] < 0 && f32[o + 32] === 0 &&
+                 curGlassKind === 6 && elig.length > 0) {
+        const dr0 = Math.max(f32[o], 0), dr1 = Math.max(f32[o + 1], 0);
+        const dr2 = Math.min(f32[o] + f32[o + 2], vpW), dr3 = Math.min(f32[o + 1] + f32[o + 3], vpH);
+        if (dr2 > dr0 && dr3 > dr1) {
+          let cx, cy, hx, hy;
+          if (kind === 2 || kind === 7) {
+            [cx, cy, hx, hy] = bareTextBox(f32, o);
+          } else if (kind === 10) {
+            cx = f32[o] + f32[o + 2] * 0.5; cy = f32[o + 1] + f32[o + 3] * 0.5;
+            hx = hy = Math.max(-f32[o + 23] * 0.5, 1.0);
+          } else {
+            cx = f32[o] + f32[o + 2] * 0.5 + f32[o + 6]; cy = f32[o + 1] + f32[o + 3] * 0.5 + f32[o + 7];
+            hx = hy = Math.max(-f32[o + 23] * 0.5, 1.0);
+          }
+          const sr = [
+            Math.max(cx - 0.76 * hx - pad, 0), Math.max(cy - 0.60 * hy - pad, 0),
+            Math.min(cx + 0.76 * hx + pad, vpW), Math.min(cy + 0.60 * hy + pad, vpH),
+          ];
+          if (sr[2] > sr[0] && sr[3] > sr[1]) {
+            const req0 = Math.min(dr0, sr[0]), req1 = Math.min(dr1, sr[1]);
+            const req2 = Math.max(dr2, sr[2]), req3 = Math.max(dr3, sr[3]);
+            const occSr = [
+              sr[0] - curGlassMargin, sr[1] - curGlassMargin,
+              sr[2] + curGlassMargin, sr[3] + curGlassMargin,
+            ];
+            for (let di = elig.length - 1; di >= 0; di--) {
+              const d = elig[di];
+              if (d.idx >= curGlassStart) continue;
+              if (d.vx0 <= req0 && d.vy0 <= req1 && d.vx1 >= req2 && d.vy1 >= req3) {
+                let occluded = false;
+                let runJ = d.idx + 1;
+                let prevTidJ = 0;
+                let hasPrevTid = false;
+                for (let j = d.idx + 1; j < curGlassStart; ) {
+                  const bo = j * INST;
+                  const kj = Math.round(f32[bo + 5]);
+                  if (kj === 12) { hasPrevTid = false; j++; continue; }
+                  if (kj === 8) {
+                    let cn = Math.round(f32[bo + 12]);
+                    if (cn < 0) cn = 0;
+                    if (j + 1 + cn > count) cn = count - j - 1;
+                    if (f32[bo + 32] !== 0) { occluded = true; break; }
+                    const lm = Math.max(f32[bo + 7], 0) * 3 + Math.max(f32[bo + 14], 0) + 4;
+                    let lx0 = f32[bo], ly0 = f32[bo + 1], lx1 = f32[bo] + f32[bo + 2], ly1 = f32[bo + 1] + f32[bo + 3];
+                    for (let ci = j + 1; ci < j + 1 + cn; ci++) {
+                      const cbo = ci * INST;
+                      const ck = Math.round(f32[cbo + 5]);
+                      if (ck === 12 || f32[cbo + 2] <= 0 || f32[cbo + 3] <= 0) continue;
+                      if (f32[cbo] < lx0) lx0 = f32[cbo];
+                      if (f32[cbo + 1] < ly0) ly0 = f32[cbo + 1];
+                      if (f32[cbo] + f32[cbo + 2] > lx1) lx1 = f32[cbo] + f32[cbo + 2];
+                      if (f32[cbo + 1] + f32[cbo + 3] > ly1) ly1 = f32[cbo + 1] + f32[cbo + 3];
+                    }
+                    if (lx1 + lm > occSr[0] && lx0 - lm < occSr[2] && ly1 + lm > occSr[1] && ly0 - lm < occSr[3]) {
+                      occluded = true;
+                      break;
+                    }
+                    hasPrevTid = false;
+                    j += 1 + cn;
+                    continue;
+                  }
+                  if (kj === 9) {
+                    if (reaches(j, j, occSr)) { occluded = true; break; }
+                    hasPrevTid = false;
+                    j++;
+                    continue;
+                  }
+                  const tidJ = f32[bo + 20];
+                  if (tidJ < 0) {
+                    if (!hasPrevTid || tidJ !== prevTidJ) {
+                      runJ = j;
+                      prevTidJ = tidJ;
+                      hasPrevTid = true;
+                    }
+                  } else {
+                    runJ = j;
+                    hasPrevTid = false;
+                  }
+                  if (reaches(j, runJ, occSr)) { occluded = true; break; }
+                  j++;
+                }
+                if (!occluded) {
+                  donorOfBuf[i] = d.tid;
+                  donorDelegatedCount++;
+                }
+                break;
+              }
+            }
+          }
+        }
+      }
+      i++;
+    }
+    return donorDelegatedCount;
+  }
+
   function slotFill(m, frameClock) {
     const L = grabBlurred(m);
-    let t0 = -1, t1 = -1, t2 = -1, t3 = -1, t4 = -1, fallback = 0;
+    let t0 = -1, t1 = -1, t2 = -1, t3 = -1, t4 = -1, fallback = -1;
     for (let i = 0; i < GLASS_SLOTS; i++) {
+      // (a donor's slot, the words it serves still to draw this pass: kept)
+      if (donorPinnedSlots.has(i)) continue;
       const s = glassSlots[i];
-      if (s.used < glassSlots[fallback].used) fallback = i;
+      if (fallback < 0 || s.used < glassSlots[fallback].used) fallback = i;
       if (s.used > frameClock) continue;
       const hasBt = s.bt !== null;
       const sameTex = hasBt && s.bw === L.w && s.bh === L.h && s.bf === L.format;
@@ -4315,8 +4800,9 @@
 
   // what the run [start, end) of glass sees, frosted glass of the same capture further on (glass.mbt
   // shares_capture) too; false when none of it shows. Leaves mainState in place when true.
-  function capture(start, end, count, pieces, r, g, b, frameClock) {
-    const m = grabOf(start, end, count);
+  function capture(start, end, count, pieces, r, g, b, frameClock, donorOf = null) {
+    lastCapturedSlotIdx = -1;
+    const m = grabOf(start, end, count, donorOf);
     if (!m) return false;
     const key = [rtW(), rtH(), rtScale(), r, g, b];
     const known = underTake(start, count, pieces, m);
@@ -4329,9 +4815,11 @@
       const canKeep = !cutOn || (m.px0 >= cut[0] && m.px0 + m.w <= cut[0] + cut[2] && m.pb0 >= cut[1] && m.pb0 + m.h <= cut[1] + cut[3]);
       if (known && !drewMissing && canKeep) slotKeep(s, m, key);
     }
+    lastCapturedSlotIdx = glassSlots.indexOf(s);
     slotShow(m, s);
     const adPend = adCollectAndMatch(start, count, m, reblurred, bdTex, adCurDt, adFrameSerial);
     if (adPend.length) adRunUpdates(adPend, adCurDt);
+    veilRunUpdates(start, end, count, reblurred, adCurDt, adFrameSerial, donorOf);
     adFillUniforms();
     mainState();
     return true;
@@ -4357,6 +4845,8 @@
     gl.bindTexture(gl.TEXTURE_2D, segsTex || standTex);
     gl.activeTexture(gl.TEXTURE4);
     gl.bindTexture(gl.TEXTURE_2D, adTex[adCur] || standTex);
+    gl.activeTexture(gl.TEXTURE5);
+    gl.bindTexture(gl.TEXTURE_2D, veil.tex[veil.cur] || standTex);
     progGen++;
     progNow = null;
   }
@@ -4828,12 +5318,21 @@
     adMode = 1;
     adCurDt = adNextDt();
     adFrameSerial++;
+    // (the bare words' slots in their place, and the frame's donors, once a frame: before it is uploaded, the damage
+    // closed over them below and every part drawn use the same)
+    veilAssign(n, adFrameSerial);
+    computeDonorPlan(n, canvas.width / dpr, canvas.height / dpr, dpr);
+    donorPlanReady = true;
     const whole = !dirtyTold || dirtyWhole || missing;
     const adaptiveDamage = !whole && adSettling;
     if (adaptiveDamage) {
       for (let i = 0; i < AD_MAX; i++) {
         const s = adSlots[i];
         if (s.active && s.settleLeft > 0) dirty.push([s.cx - s.hx - 4, s.cy - s.hy - 4, s.hx * 2 + 8, s.hy * 2 + 8]);
+      }
+      // (bare adaptive words easing: their own box)
+      for (const v of veil.slots) {
+        if (v.who !== 0 && v.settleLeft > 0) dirty.push([v.cx - v.hx - 2, v.cy - v.hy - 2, v.hx * 2 + 4, v.hy * 2 + 4]);
       }
     }
     if (whole) {
@@ -4845,6 +5344,7 @@
       frameUpload(n);
       glassDrawn = false;
       drawFrame(n, r, g, b, false);
+      donorPlanReady = false;
       missing = drewMissing;
       adFinalizeFrame(true, adFrameSerial);
       glassIdleTick();
@@ -4860,13 +5360,14 @@
       frameUpload(n);
       glassDrawn = false;
       drawFrame(n, r, g, b, false);
+      donorPlanReady = false;
       missing = drewMissing;
       adFinalizeFrame(true, adFrameSerial);
       glassIdleTick();
       return;
     }
     const parts = takeParts(cvOk);
-    if (parts && adaptiveDamage) closeAdaptiveParts(parts, n);
+    if (parts && adaptiveDamage) closeAdaptiveParts(parts, n, n > 0 ? donorOfBuf : null);
     target = cv.fb;
     // the frame's instances and its shapes' pieces uploaded once, whether drawn whole or a part at a time (each part
     // uploaded them all again: a list scrolled spent a fifth of its frames in bufferData)
@@ -4884,6 +5385,7 @@
       }
       missing = any;
     }
+    donorPlanReady = false;
     adFinalizeFrame(!parts, adFrameSerial);
     glassIdleTick();
     cvOk = !missing;
@@ -4998,6 +5500,11 @@
     }
     let pieces = n;
     while (pieces > 0 && Math.round(f32[(pieces - 1) * INST + 5]) === 12) pieces--;
+    // (the frame's donors: presentCached's, else now)
+    if (!donorPlanReady) computeDonorPlan(n, tw / sc, th / sc, sc);
+    const donorOf = n > 0 ? donorOfBuf : null;
+    const donors = new Map();
+    donorPinnedSlots.clear();
     // one draw per run of instances showing the same image (slot 20) of one kind (its program: useProg), or sharing
     // one capture of glass (negative); WebGL has no base instance, so the attributes start at the run instead
     // (and per run of holes, kind 9: written transparent with no blending, where a native view shows)
@@ -5290,6 +5797,8 @@
       // (liquid outside a capture keeps the program of any kind: the merged liquid's has no single shape or droplet)
       const own = tid >= 0 && !h && kind !== 6 && hasOwnProg(kind);
       const simple = tid === 0 && kind === 0 && isSimpleRect(start) && ensureProgRect();
+      // (bare adaptive words a donor serves (donorOf below 0) a run of their own, drawn over its capture)
+      const runDonor = (donorOf && tid >= 0) ? donorOf[start] : 0;
       let end = start + 1;
       while (end < n && (f32[end * INST + 20] | 0) === tid) {
         const k = Math.round(f32[end * INST + 5]);
@@ -5297,6 +5806,7 @@
         if ((k === 9) !== h) break;
         if (tid < 0 ? k !== kind : (own ? k !== kind : (!h && hasOwnProg(k)))) break;
         if (tid === 0 && kind === 0 && isSimpleRect(end) !== simple) break;
+        if (tid >= 0 && (donorOf ? donorOf[end] : 0) !== runDonor) break;
         end++;
       }
       if (tid < 0) {
@@ -5306,8 +5816,13 @@
           sizeLevelsOnce(start, n);
         }
         if (tid !== bound) {
-          shows = capture(start, end, n, pieces, r, g, b, frameGlassClock);
+          shows = capture(start, end, n, pieces, r, g, b, frameGlassClock, donorOf);
           bound = tid;
+          // (a donor's capture kept for the bare words it serves further on, its slot pinned till this is drawn)
+          if (shows && bstack.length === 0 && lastCapturedSlotIdx >= 0 && donorEligTids.has(tid)) {
+            donorPinnedSlots.add(lastCapturedSlotIdx);
+            donors.set(tid, { bt: bdTex, map: Float32Array.from(gmap), uvc: Float32Array.from(guvc) });
+          }
         }
         if (shows) {
           // merged liquid (merge > 0): the group as one shape, drawn once; unmerged liquid and frosted: each instance
@@ -5319,6 +5834,31 @@
         start = end;
         continue;
       }
+      // (bare words a donor serves: drawn over its capture, the one bound put back after)
+      let swappedDonor = false;
+      let prevBdD = null, prevMapD = null, prevUvcD = null;
+      if (runDonor < 0) {
+        const d = donors.get(runDonor);
+        if (d) {
+          prevBdD = bdTex;
+          prevMapD = Float32Array.from(gmap);
+          prevUvcD = Float32Array.from(guvc);
+          bdTex = d.bt;
+          gmap.set(d.map);
+          guvc.set(d.uvc);
+          gl.activeTexture(gl.TEXTURE2);
+          gl.bindTexture(gl.TEXTURE_2D, bdTex || standTex);
+          progGen++;
+          swappedDonor = true;
+        }
+      }
+      const unswapDonor = () => {
+        if (!swappedDonor) return;
+        bdTex = prevBdD; gmap.set(prevMapD); guvc.set(prevUvcD);
+        gl.activeTexture(gl.TEXTURE2);
+        gl.bindTexture(gl.TEXTURE_2D, bdTex || standTex);
+        progGen++;
+      };
       if (simple) {
         progNow = progRect;
         gl.useProgram(progRect);
@@ -5334,6 +5874,7 @@
       const im = h ? null : texSourceOf(tid);
       const tex = !im || !im.tex ? null : winActive === 0 ? im.tex : slotTex(wins[winActive], tid, im);
       if (!h && tid > STREAM_TEX && !tex) {
+        unswapDonor();
         start = end;
         continue;
       }
@@ -5350,8 +5891,10 @@
       } else {
         drawRun(start, end - start);
       }
+      unswapDonor();
       start = end;
     }
+    donorPinnedSlots.clear();
     if (bstack.length > 0) {
       target = origTarget;
       cutOn = origCutOn;
@@ -9211,7 +9754,7 @@
       canvas, gl, vs, prog, progs, progFlat, ufVp, progRect, urVp, urScale, urTop, progGen, progNow, post, adProg, vao, instBuf, blCompVao, blCompBuf, atlasTex, standTex, ta, pw, U, PU, ADU,
       extParallel, pvs, progsAll, progsScans, glGen, prewarmQueued, pendingProgs, pendingFlat, pendingRect, pendingPost, pendingAd,
       cssW, cssH, dpr, curW, curH, curScale, rectLeft, rectTop, rectValid, sizeDirty, sizeObserver,
-      lv, lvW, lvH, bdTex, blTex, blFb, blW, blH, blPy, blPyW, blPyH, glassSlots, glassSlotsClock, glassFrameSeq, adTex, adFb, adCur, adSlots, adLastTime, adFrameSerial, adSettling, adRaf, lastN, lastR, lastG, lastB, lastF32,
+      lv, lvW, lvH, bdTex, blTex, blFb, blW, blH, blPy, blPyW, blPyH, glassSlots, glassSlotsClock, glassFrameSeq, adTex, adFb, adCur, adSlots, veil, adLastTime, adFrameSerial, adSettling, adRaf, lastN, lastR, lastG, lastB, lastF32,
       cv, cvOk, target, dirty, dirtyWhole, dirtyTold, missing, drewMissing, cutOn,
       segsTex, segsRows, segsHad, segsHadRows, uploadedFor, imeActive, composing, taHad, imeKind, viewLayer,
       under, coverBoxes, takePresses, doc, hostWin, glassIdle,
@@ -9222,7 +9765,7 @@
       canvas, gl, vs, prog, progs, progFlat, ufVp, progRect, urVp, urScale, urTop, progGen, progNow, post, adProg, vao, instBuf, blCompVao, blCompBuf, atlasTex, standTex, ta, pw, U, PU, ADU,
       extParallel, pvs, progsAll, progsScans, glGen, prewarmQueued, pendingProgs, pendingFlat, pendingRect, pendingPost, pendingAd,
       cssW, cssH, dpr, curW, curH, curScale, rectLeft, rectTop, rectValid, sizeDirty, sizeObserver,
-      lv, lvW, lvH, bdTex, blTex, blFb, blW, blH, blPy, blPyW, blPyH, glassSlots, glassSlotsClock, glassFrameSeq, adTex, adFb, adCur, adSlots, adLastTime, adFrameSerial, adSettling, adRaf, lastN, lastR, lastG, lastB, lastF32,
+      lv, lvW, lvH, bdTex, blTex, blFb, blW, blH, blPy, blPyW, blPyH, glassSlots, glassSlotsClock, glassFrameSeq, adTex, adFb, adCur, adSlots, veil, adLastTime, adFrameSerial, adSettling, adRaf, lastN, lastR, lastG, lastB, lastF32,
       cv, cvOk, target, dirty, dirtyWhole, dirtyTold, missing, drewMissing, cutOn,
       segsTex, segsRows, segsHad, segsHadRows, uploadedFor, imeActive, composing, taHad, imeKind, viewLayer,
       under, coverBoxes, takePresses, doc, hostWin, glassIdle,
@@ -9448,6 +9991,12 @@
         if (s.progRect) sg.deleteProgram(s.progRect);
         if (s.post) sg.deleteProgram(s.post);
         if (s.adProg) sg.deleteProgram(s.adProg);
+        if (s.veil) {
+          dropPending(s.veil.pending, sg);
+          if (s.veil.prog) sg.deleteProgram(s.veil.prog);
+          for (const fb of s.veil.fb) if (fb) sg.deleteFramebuffer(fb);
+          for (const t of s.veil.tex) if (t) sg.deleteTexture(t);
+        }
         if (s.vs) sg.deleteShader(s.vs);
         const loser = sg.getExtension('WEBGL_lose_context');
         if (loser) loser.loseContext();
@@ -9459,7 +10008,7 @@
       glGen: (s.glGen || 0) + 1, prewarmQueued: false, pendingProgs: new Array(MB_KINDS + 1).fill(null),
       progGen: 0, progNow: null, post: null, vao: null, instBuf: null, blCompVao: null, blCompBuf: null, atlasTex: null, standTex: null, segsTex: null, segsHad: null,
       lv: null, lvW: 0, lvH: 0, bdTex: null, blTex: [null, null, null, null], blFb: [null, null, null, null], blW: 0, blH: 0, blPy: null, blPyW: 0, blPyH: 0, glassSlots: makeGlassSlots(), glassSlotsClock: 0, glassFrameSeq: 0,
-      adProg: null, ADU: {}, adTex: [null, null], adFb: [null, null], adCur: 0, adSlots: makeAdSlots(),
+      adProg: null, ADU: {}, adTex: [null, null], adFb: [null, null], adCur: 0, adSlots: makeAdSlots(), veil: makeVeil(),
       adLastTime: 0, adFrameSerial: 0, adSettling: false, adRaf: 0, lastN: 0, lastR: 0, lastG: 0, lastB: 0, lastF32: null,
       cv: null, cvOk: false, target: null,
     });
@@ -9581,7 +10130,7 @@
       U: {}, PU: {}, cssW: 0, cssH: 0, dpr: child.devicePixelRatio || 1, rectLeft: 0, rectTop: 0, rectValid: false,
       sizeDirty: true, sizeObserver: null,
       lv: null, lvW: 0, lvH: 0, bdTex: null, blTex: [null, null, null, null], blFb: [null, null, null, null], blW: 0, blH: 0, blPy: null, blPyW: 0, blPyH: 0, glassSlots: makeGlassSlots(), glassSlotsClock: 0, glassFrameSeq: 0,
-      adProg: null, ADU: {}, adTex: [null, null], adFb: [null, null], adCur: 0, adSlots: makeAdSlots(),
+      adProg: null, ADU: {}, adTex: [null, null], adFb: [null, null], adCur: 0, adSlots: makeAdSlots(), veil: makeVeil(),
       adLastTime: 0, adFrameSerial: 0, adSettling: false, adRaf: 0, lastN: 0, lastR: 0, lastG: 0, lastB: 0, lastF32: null,
       cv: null, cvOk: false, target: null, dirty: [],
       dirtyWhole: false, dirtyTold: false, missing: false, drewMissing: false, cutOn: false, segsTex: null,

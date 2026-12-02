@@ -273,6 +273,7 @@ jobs:
             target/ios-host/raw_premul_test
             target/ios-host/ios_ime_test
             target/ios-host/apple_render_sleep_test
+            target/ios-host/apple_render_veil_test
             target/ios-host/apple_views_test
             target/ios-host/apple_stream_ack_test
             target/ios-host/app_calls_post_utf8_test
@@ -357,6 +358,7 @@ jobs:
             nice -n 10 node scripts/test-host-shader-prewarm.mjs & PIDS+=($!)
             nice -n 10 node scripts/test-host-stream-error.mjs & PIDS+=($!)
             nice -n 10 node scripts/test-host-fonts.mjs & PIDS+=($!)
+            nice -n 10 node scripts/test-host-bare-ink.mjs & PIDS+=($!)
             nice -n 10 node scripts/test-http-bridge.mjs & PIDS+=($!)
             (
               set -euo pipefail
@@ -564,6 +566,7 @@ jobs:
             target/ios-host/raw_premul_test
             target/ios-host/ios_ime_test
             target/ios-host/apple_render_sleep_test
+            target/ios-host/apple_render_veil_test
             target/ios-host/apple_views_test
             target/ios-host/apple_stream_ack_test
             target/ios-host/app_calls_post_utf8_test
@@ -1043,6 +1046,7 @@ jobs:
             nice -n 10 node scripts/test-host-shader-prewarm.mjs & PIDS+=($!)
             nice -n 10 node scripts/test-host-stream-error.mjs & PIDS+=($!)
             nice -n 10 node scripts/test-host-fonts.mjs & PIDS+=($!)
+            nice -n 10 node scripts/test-host-bare-ink.mjs & PIDS+=($!)
             nice -n 10 node scripts/test-http-bridge.mjs & PIDS+=($!)
             (
               set -euo pipefail

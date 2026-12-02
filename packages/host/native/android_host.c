@@ -466,6 +466,9 @@ static double ahead_ms(void) {
 static void *progs_ahead_run(void *arg) {
   ahead_job j = *(ahead_job *)arg;
   free(arg);
+  // (the surface gone, or the context made anew, before this thread ran: no context made for programs not wanted, the
+  // one it would share perhaps destroyed by now)
+  if (!gl_progs_ahead_live(j.gen)) return NULL;
   // (behind the app's and the GL thread's: what it makes is wanted soon, not before the next frame)
   setpriority(PRIO_PROCESS, 0, 10);
   double t0 = ahead_ms();
@@ -525,6 +528,13 @@ static void progs_ahead_start(unsigned gen) {
   pthread_attr_destroy(&at);
 }
 #endif
+
+// (UI thread, MBView.surfaceDestroyed) the programs being made ahead stopped (gles_render.h gl_progs_ahead_fence)
+JNIEXPORT void JNICALL Java_dev_invar_Native_surfaceGone(JNIEnv *env, jclass c) {
+#ifdef MB_PROGS_AHEAD
+  gl_progs_ahead_fence();
+#endif
+}
 
 // (GL thread) directory where compiled GLES program binaries are cached on disk (MBView.onSurfaceCreated)
 JNIEXPORT void JNICALL Java_dev_invar_Native_setShaderCacheDir(JNIEnv *env, jclass c, jstring path) {

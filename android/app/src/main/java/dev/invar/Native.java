@@ -17,6 +17,9 @@ public final class Native {
     static native void twoThreads();
     /** Directory for cached GLES program binaries (GL thread, before surfaceCreated). */
     static native void setShaderCacheDir(String path);
+
+    /** The surface gone (UI thread, MBView.surfaceDestroyed): GLES programs being made ahead stop till the next frame. */
+    static native void surfaceGone();
     /** Drawing set up in the GL context now current; whether one was set up before (its textures lost). */
     static native boolean surfaceCreated();
     static native void resize(int w, int h);
