@@ -72,9 +72,16 @@ def discover_workspace_pkgs(mode):
             continue
         for name in sorted(os.listdir(base_dir)):
             pdir = os.path.join(base_dir, name)
+            if not os.path.isdir(pdir):
+                continue
             if os.path.isfile(os.path.join(pdir, "pion.toml")):
                 spec = f"{prefix}{name}"
                 discovered.append((spec, name, pdir))
+            if base == "examples":
+                for sub in sorted(os.listdir(pdir)):
+                    sdir = os.path.join(pdir, sub)
+                    if os.path.isfile(os.path.join(sdir, "pion.toml")):
+                        discovered.append((f"{prefix}{name}/{sub}", f"{name}/{sub}", sdir))
 
     sys_os = platform.system().lower()
     pkgs = []
