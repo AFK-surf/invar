@@ -1652,3 +1652,228 @@ test "film_picture_renders_ride_group_cached_list_rows" {
     "film::film (mb_render_read) must render all 5 ride-group cached rows (~10800 red px, got \{red_mov})",
   )
 }
+
+fn film_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("film_test failed: " + msg)
+  }
+}
+
+test "film_picture_and_film_preserve_native_words_spaced_rows_on_pixels_and_inset" {
+  // Regression for offscreen host parity in `packages/film`:
+  // 1. `hostapi::words_spaced()` must probe the native shaper (never stuck at `words_spaced_none`),
+  //    so CJK trailing-punctuation optical trimming keeps a tight line from wrapping an extra line.
+  // 2. `hostapi::rows_on_pixels()` must be true from frame 0, snapping fractional Scroll::list row
+  //    heights to whole device pixels (`0.5pt` increments at `scale=2.0`).
+  // 3. `inset=true` / `inset=false` must propagate to `hostapi::window_inset()`.
+  // 4. Setting `MBUI_AUTOSPACE=off` via `h.env` must still disable spacing cleanly.
+  let seen_spaced = ui::ref_new(-1)
+  let seen_rows_px = ui::ref_new(false)
+  let seen_inset_on = ui::ref_new(false)
+  let seen_inset_off = ui::ref_new(true)
+  let seen_row_h = ui::ref_new(-1.0)
+  let seen_line_h = ui::ref_new(-1.0)
+  let seen_tight_h = ui::ref_new(-1.0)
+  let checked_cjk_trim = ui::ref_new(false)
+
+  let p1 = "/tmp/invar_film_host_parity_1_\{process_id()}.png"
+  let probed = ui::ref_new(false)
+  let ok1 = picture(
+    fn(root : view::View) -> Unit {
+      seen_spaced.v = hostapi::words_spaced()
+      seen_rows_px.v = hostapi::rows_on_pixels()
+      seen_inset_on.v = hostapi::window_inset()
+      let wide_ref : signals::Ref[Option[view::View]] = ui::ref_new(None)
+      let tight_ref : signals::Ref[Option[view::View]] = ui::ref_new(None)
+      let row_ref : signals::Ref[Option[view::View]] = ui::ref_new(None)
+      let _ = root.box(fn(col : view::View) -> Unit {
+        let _ = col.width(view::Live::Is(Some(360.0))).height(view::Live::Is(Some(360.0)))
+        let _ = col.box(fn(btn : view::View) -> Unit {
+          let _ = btn
+            .width(view::Live::Is(Some(80.0)))
+            .height(view::Live::Is(Some(24.0)))
+            .on_press(fn() -> Unit {
+              probed.v = true
+              match wide_ref.v {
+                Some(v) => seen_line_h.v = v.placed_now().3
+                None => ()
+              }
+              match tight_ref.v {
+                Some(v) => seen_tight_h.v = v.placed_now().3
+                None => ()
+              }
+              match row_ref.v {
+                Some(v) => seen_row_h.v = v.placed_now().3
+                None => ()
+              }
+            })
+          let _ = btn.words(view::Live::Is("Probe"))
+        })
+        // Probe CJK mid-paragraph comma optical trimming on the active native font.
+        // Putting text after `，` ensures CoreText shapes `，` at full em width (14pt) rather than
+        // end-of-string trimmed width, so both macOS CoreText and Linux Pango exercise `words_spaced_in`'s
+        // trailing-punctuation trim: at `w_prefix - 3pt`, `"一二三四五六七八，"` fits on line 1 (2 lines total)
+        // when `words_spaced_in` trims 7pt, whereas `words_spaced_none` pulls `"八，"` to line 2 and spills to 3 lines.
+        let sample = "\u{4E00}\u{4E8C}\u{4E09}\u{56DB}\u{4E94}\u{516D}\u{4E03}\u{516B}\u{FF0C}\u{4E00}\u{4E8C}\u{4E09}\u{56DB}\u{4E94}\u{516D}\u{4E03}\u{516B}"
+        let probe_out = FixedArray::make(24 * 4, 0.0)
+        let probe_comma = FixedArray::make(16 * 4, 0.0)
+        let k_all = hostapi::shape(sample, 14.0, 400, 0, probe_out)
+        let k_c = hostapi::shape("\u{FF0C}", 16.0, 400, 0, probe_comma)
+        let mut prefix_w = 0.0
+        if k_all >= 9 {
+          for i in 0..<9 {
+            prefix_w = prefix_w + probe_out[i * 4 + 2]
+          }
+        }
+        let mut comma_left = false
+        if k_c == 1 && probe_comma[3].to_int() >= 0 && k_all == 17 && (probe_out[8 * 4 + 2] - 14.0).abs() <= 0.7 {
+          let g = FixedArray::make(8, 0.0)
+          hostapi::glyph(probe_comma[3].to_int(), g)
+          comma_left = g[2] == 0.0 || g[4] + g[2] <= 16.0 * 0.45
+        }
+        if comma_left && prefix_w > 40.0 {
+          checked_cjk_trim.v = true
+          let look = view::WordsLook::{
+            size: 14.0,
+            weight: 400,
+            line: 20.0,
+            wrap: true,
+            tracking: view::words_plain.tracking,
+            balance: false,
+            max_lines: 0,
+            tabular: None,
+            diagonal_fractions: false,
+          }
+          // Single-line reference box (wide) vs tight box (`prefix_w - 3.0pt`, 2 lines with trim vs 3 lines without).
+          let _ = col.box(fn(wide : view::View) -> Unit {
+            wide_ref.v = Some(wide)
+            let _ = wide.width(view::Live::Is(Some(prefix_w * 3.0)))
+            let _ = wide.words(view::Live::Is(sample), look=look)
+          })
+          let _ = col.box(fn(tight : view::View) -> Unit {
+            tight_ref.v = Some(tight)
+            let _ = tight.width(view::Live::Is(Some(prefix_w - 3.0)))
+            let _ = tight.words(view::Live::Is(sample), look=look)
+          })
+        }
+        // Fractional row height (20.2pt) in a Scroll::list at scale=2.0 must snap to 20.5pt (whole px).
+        let list_sc = view::Scroll::list()
+        let _ = col.box(fn(list : view::View) -> Unit {
+          let _ = list
+            .width(view::Live::Is(Some(200.0)))
+            .height(view::Live::Is(Some(120.0)))
+            .scrolls(list_sc, fn(content : view::View) -> Unit {
+              let _ = content.box(fn(row : view::View) -> Unit {
+                row_ref.v = Some(row)
+                let _ = row.width(view::Live::Is(Some(200.0)))
+                let _ = row.box(fn(inner : view::View) -> Unit {
+                  let _ = inner.width(view::Live::Is(Some(180.0))).height(view::Live::Is(Some(20.2)))
+                })
+              })
+              let _ = content.box(fn(row2 : view::View) -> Unit {
+                let _ = row2.width(view::Live::Is(Some(200.0))).height(view::Live::Is(Some(20.2)))
+              })
+            })
+        })
+      })
+    },
+    path=p1,
+    w=360.0,
+    h=360.0,
+    scale=2.0,
+    inset=true,
+    script="wait 16\ntap Probe",
+  )
+  let _ = remove_file(p1)
+  film_check(ok1, "picture with inset=true must succeed")
+  film_check(probed.v, "Probe button must execute to capture laid-out bounds")
+  film_check(
+    seen_spaced.v != hostapi::words_spaced_none,
+    "film::picture must probe native words_spaced (got words_spaced_none)",
+  )
+  film_check(seen_rows_px.v, "film::picture must enable rows_on_pixels from frame 0")
+  film_check(seen_inset_on.v, "film::picture(inset=true) must set window_inset=true")
+  film_check(
+    seen_row_h.v > 20.4 && seen_row_h.v < 20.6,
+    "Scroll::list 20.2pt row at scale=2.0 must snap to 20.5pt whole device pixel (got \{seen_row_h.v})",
+  )
+  // On macOS CoreText (platform 0) and any Linux font with left-half full-width comma ink, the
+  // mid-paragraph CJK trim check must actually run and keep the 17-char string to 2 lines (not 3).
+  if host::native_host().platform() == 0 {
+    film_check(checked_cjk_trim.v, "macOS CoreText must execute the mid-paragraph CJK comma trim check")
+  }
+  if checked_cjk_trim.v {
+    film_check(
+      seen_line_h.v > 0.0 && seen_tight_h.v <= seen_line_h.v * 2.0 + 1.0,
+      "mid-paragraph CJK comma at prefix_w-3pt must fit in 2 lines via words_spaced_in (1-line=\{seen_line_h.v}, tight=\{seen_tight_h.v})",
+    )
+  }
+
+  // Verify inset=false stays false and MBUI_AUTOSPACE=off override is respected.
+  let seen_autospace_off = ui::ref_new(-1)
+  let p2 = "/tmp/invar_film_host_parity_2_\{process_id()}.png"
+  let ok2 = picture(
+    fn(root : view::View) -> Unit {
+      seen_inset_off.v = hostapi::window_inset()
+      let h = hostapi::host()
+      let prev_env = h.env
+      h.env = fn(name : String) -> String {
+        if name == "MBUI_AUTOSPACE" { "off" } else { prev_env(name) }
+      }
+      seen_autospace_off.v = hostapi::words_spaced()
+      h.env = prev_env
+      let _ = root.box(fn(b : view::View) -> Unit {
+        let _ = b
+          .width(view::Live::Is(Some(40.0)))
+          .height(view::Live::Is(Some(40.0)))
+          .ground(view::Live::Is(ui::rgba(60, 120, 220, 255)))
+      })
+    },
+    path=p2,
+    w=80.0,
+    h=80.0,
+    scale=1.0,
+    inset=false,
+  )
+  let _ = remove_file(p2)
+  film_check(ok2, "picture with inset=false must succeed")
+  film_check(!seen_inset_off.v, "film::picture(inset=false) must keep window_inset=false")
+  film_check(
+    seen_autospace_off.v == hostapi::words_spaced_none,
+    "MBUI_AUTOSPACE=off must still return words_spaced_none (got \{seen_autospace_off.v})",
+  )
+
+  // Verify film::film shares the exact same native host parity.
+  let film_spaced = ui::ref_new(-1)
+  let film_rows_px = ui::ref_new(false)
+  let film_inset = ui::ref_new(false)
+  let mp4 = "/tmp/invar_film_host_parity_\{process_id()}.mp4"
+  let ok_mp4 = film(
+    fn(root : view::View) -> Unit {
+      film_spaced.v = hostapi::words_spaced()
+      film_rows_px.v = hostapi::rows_on_pixels()
+      film_inset.v = hostapi::window_inset()
+      let _ = root.box(fn(b : view::View) -> Unit {
+        let _ = b
+          .width(view::Live::Is(Some(40.0)))
+          .height(view::Live::Is(Some(40.0)))
+          .ground(view::Live::Is(ui::rgba(60, 120, 220, 255)))
+      })
+    },
+    script="wait 50",
+    out=mp4,
+    w=96.0,
+    h=64.0,
+    scale=2.0,
+    fps=30,
+    inset=true,
+  )
+  let _ = remove_file(mp4)
+  film_check(ok_mp4, "film::film with inset=true must succeed")
+  film_check(
+    film_spaced.v != hostapi::words_spaced_none,
+    "film::film must probe native words_spaced",
+  )
+  film_check(film_rows_px.v, "film::film must enable rows_on_pixels")
+  film_check(film_inset.v, "film::film(inset=true) must set window_inset=true")
+}
