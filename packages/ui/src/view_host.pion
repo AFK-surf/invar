@@ -3722,12 +3722,30 @@ fn mark_round_rect(lay : RichLayout, rect : (Double, Double, Double, Double), si
     }
   }
   guard l >= 0 else { return rect }
-  // (the ink's middle: CJK glyphs' 0.38 em over the baseline, a Latin cap's half: optical_shift_y's)
-  let ink_mid = lay.line_y[l] + lay.line_base[l] - (if cjk { 0.38 * size } else { 0.715 * size * 0.5 })
+  // (the ink's middle: ink_middle_of's)
+  let ink_mid = lay.line_y[l] + lay.line_base[l] - ink_middle_of(cjk, size)
   // (as far above it as below, within its line: the nearer of the line's edges sets both)
   let half = dmax(0.0, dmin(0.75 * size, dmin(ink_mid - y, y + h - ink_mid)))
   guard half > 0.0 else { return rect }
   (x, ink_mid - half, w, 2.0 * half)
+}
+
+///|
+/// How far over its baseline the middle of a line of words' ink is, at `size`: CJK glyphs' em box centred 0.38 em up,
+/// Latin capitals' middle half a 0.715 em cap height up. What centres words on their ink (optical_shift_y, round marks,
+/// a capsule's ground, marks and smaller words: rich.pion) measures by it, so one rule centres them all.
+pub fn ink_middle(text : String, size : Double) -> Double {
+  ink_middle_of(words_cjk(text), size)
+}
+
+///|
+/// ink_middle's, for words already known to be CJK or not.
+fn ink_middle_of(cjk : Bool, size : Double) -> Double {
+  if cjk {
+    0.38 * size
+  } else {
+    0.715 * size * 0.5
+  }
 }
 
 ///|
@@ -3738,12 +3756,7 @@ fn optical_shift_y(text : String, size : Double, ascent : Double, line_h : Doubl
   if size <= 0.0 || line_h <= 0.0 {
     return 0.0
   }
-  let ink_mid = if words_cjk(text) {
-    ascent - 0.38 * size
-  } else {
-    let cap_h = 0.715 * size
-    ascent - cap_h * 0.5
-  }
+  let ink_mid = ascent - ink_middle(text, size)
   let dy = line_h * 0.5 - ink_mid
   let bound = 0.18 * size
   if dy > bound {
