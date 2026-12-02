@@ -2419,8 +2419,37 @@ fn bidi_line(b : text::Bidi, starts : Array[Int], lens : Array[Int], adv : Array
     return
   }
   let base = starts[a]
-  let ll = b.line_levels(base, starts[e - 1] + lens[e - 1])
-  let levels = mbt_compat::arr_makei(e - a, fn(k) { ll[starts[a + k] - base] })
+  let mut end = base
+  for k in a..<e {
+    end = if starts[k] + lens[k] > end { starts[k] + lens[k] } else { end }
+  }
+  let ll = b.line_levels(base, end)
+  // (a cluster of no text of its own (an inline drawing's, a link's trailing mark): the level of the cluster before
+  // it on the line, else of the one after it, else its paragraph's, so it stays beside what it follows)
+  let levels = Array::make(e - a, -1)
+  for k in 0..<(e - a) {
+    if lens[a + k] > 0 && starts[a + k] - base < ll.length() {
+      levels[k] = ll[starts[a + k] - base]
+    }
+  }
+  let para = b.paragraph_level(if base > 0 && base >= end { base - 1 } else { base })
+  for k in 0..<(e - a) {
+    if levels[k] < 0 {
+      let mut j = k - 1
+      while j >= 0 && levels[j] < 0 {
+        j = j - 1
+      }
+      if j >= 0 {
+        levels[k] = levels[j]
+      } else {
+        let mut j2 = k + 1
+        while j2 < e - a && levels[j2] < 0 {
+          j2 = j2 + 1
+        }
+        levels[k] = if j2 < e - a { levels[j2] } else { para }
+      }
+    }
+  }
   for k, l in levels {
     lv[a + k] = l
   }

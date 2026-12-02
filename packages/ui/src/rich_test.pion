@@ -1,0 +1,655 @@
+// Rich text runs over the fake host (Latin 5 px wide at size 10, CJK 10, lines round(1.42 x size) high): inline
+// capsules of many runs (a service link's mark, title, divider, dot and status on one ground), a link's trailing
+// mark of no text (its ↗), a mention's `@` held to its title, and ink_middle.
+// Every check goes through `rk_check` (`halt::saying`), so they run in both debug and `--release`.
+
+///|
+fn rk_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    halt::saying("rich_test: " + msg)
+  }
+}
+
+///|
+fn rk_near(a : Double, b : Double, eps : Double) -> Bool {
+  (a - b).abs() <= eps
+}
+
+///|
+fn rk_cat(a : Array[text::Run], b : Array[text::Run]) -> Array[text::Run] {
+  let out : Array[text::Run] = []
+  for r in a {
+    out.push(r)
+  }
+  for r in b {
+    out.push(r)
+  }
+  out
+}
+
+///|
+fn rk_lines_eq(a : Array[String], b : Array[String]) -> Bool {
+  if a.length() != b.length() {
+    return false
+  }
+  for i in 0..<a.length() {
+    if a[i] != b[i] {
+      return false
+    }
+  }
+  true
+}
+
+///|
+fn rk_view(runs : Array[text::Run], w : Double) -> Tester {
+  Tester::new(
+    fn(c : Ctx) {
+      c.column(w=Size::Px(w), fn() {
+        c.rich(runs, size=10.0, pressed_bg=0x11223344L) |> ignore
+      }) |> ignore
+    },
+    w=300.0,
+    h=300.0,
+  )
+}
+
+///|
+/// A paragraph of `runs` cut to one line in `w` (max_lines).
+fn rk_view_one_line(runs : Array[text::Run], w : Double) -> Tester {
+  Tester::new(
+    fn(c : Ctx) {
+      c.column(w=Size::Px(w), fn() {
+        c.rich(runs, size=10.0, max_lines=1) |> ignore
+      }) |> ignore
+    },
+    w=300.0,
+    h=300.0,
+  )
+}
+
+///|
+fn rk_rich(t : Tester, s : String) -> RichLayout {
+  match t.rich_of(s) {
+    Some((rl, _, _)) => rl
+    Option::None => {
+      halt::saying("rich_test: no paragraph holding \{s}")
+    }
+  }
+}
+
+///|
+fn rk_grounds(t : Tester, color : Int64) -> Array[(Double, Double, Double, Double, Int64)] {
+  mbt_compat::arr_filter(t.drawn_rects(), fn(r) { r.4 == color })
+}
+
+///|
+fn rk_pill() -> Option[text::Ground] {
+  Some(text::Ground::{ room: 0.5, height: 1.6, corner: 0.8, after: 0.0 })
+}
+
+///|
+/// A mark 10 wide (at size 10) of no text of its own, as a link's trailing ↗ is.
+fn rk_mark() -> text::InlineDrawing {
+  text::InlineDrawing::{ width: 1.0, height: 0.9, baseline: 0.75, paths: [], words: [] }
+}
+
+///|
+fn rk_service_href() -> String {
+  "https://app.example.com/o/ws/st/c-1?service=job_1"
+}
+
+///|
+/// A capsule as a service link's: a mark, a title, a divider mark and a status, one ground.
+fn rk_capsule(title : String, status : String) -> Array[text::Run] {
+  let href = rk_service_href()
+  [
+    text::span("", drawing=Some(rk_mark()), link=href, bg=0x224488FFL, ground=rk_pill()),
+    text::span(title, link=href, bg=0x224488FFL, ground=rk_pill()),
+    text::span("", drawing=Some(rk_mark()), link=href, bg=0x224488FFL, ground=rk_pill()),
+    text::span(status, scale=0.8, link=href, bg=0x224488FFL, ground=rk_pill()),
+  ]
+}
+
+///|
+/// The glyph key the fake host gives an ellipsis at size 10.
+fn rk_ellipsis_key() -> Int {
+  let e = rk_view([text::plain("…")], 100.0)
+  rk_rich(e, "…").keys[0]
+}
+
+///|
+test "consecutive pill runs sharing link, bg, and ground draw one unified capsule without splitting across lines" {
+  let pill = Some(text::Ground::{ room: 0.5, height: 1.6, corner: 0.8, after: 0.0 })
+  let icon = text::InlineDrawing::{ width: 1.0, height: 0.9, baseline: 0.75, paths: [], words: [] }
+  let href = rk_service_href()
+  let t = rk_view(
+    [
+      text::plain("open "),
+      text::span("", drawing=Some(icon), link=href, bg=0x224488FFL, ground=pill),
+      text::span("Panel", link=href, bg=0x224488FFL, ground=pill),
+      text::span(":8080", link=href, bg=0x224488FFL, ground=pill),
+    ],
+    220.0,
+  )
+  // All three runs draw as one continuous rounded capsule rect: 5 (left room) + 10 (icon) + 25 (Panel) + 25 (:8080) + 5 (right room) = 70.
+  let grounds = rk_grounds(t, 0x224488FFL)
+  rk_check(grounds.length() == 1, "one capsule ground, got \{grounds.length()}")
+  let (gx, _, gw, _, _) = grounds[0]
+  let (sx, _, sw, _) = t.run_rects(":8080")[0]
+  rk_check(gx == 25.0 && gw == 70.0, "capsule (\{gx}, \{gw}) == (25, 70)")
+  rk_check(gx + gw >= sx + sw - 0.5, "pill rect (\{gx}, \{gw}) covers icon + Panel + :8080")
+}
+
+///|
+test "a capsule of many runs goes to the next line whole where it fits there, its leading mark with it" {
+  let href = rk_service_href()
+  // "aaaa " 25, then the capsule: 5 of room, the mark 10, "Panel" 25, ":80" 15, 5 of room = 60; 85 in 70
+  let t = rk_view(
+    [
+      text::plain("aaaa "),
+      text::span("", drawing=Some(rk_mark()), link=href, bg=0x224488FFL, ground=rk_pill()),
+      text::span("Panel", link=href, bg=0x224488FFL, ground=rk_pill()),
+      text::span(":80", link=href, bg=0x224488FFL, ground=rk_pill()),
+    ],
+    70.0,
+  )
+  rk_check(rk_lines_eq(t.lines_of("aaaa"), ["aaaa ", "Panel:80"]), "lines aaaa | Panel:80")
+  let rl = rk_rich(t, "aaaa")
+  // the mark (the capsule's first cluster) on the second line with its words, not left at the end of the first
+  rk_check(rl.line_of[rl.run_c0[1]] == 1, "the leading mark on the second line")
+  rk_check(rl.line_of[rl.run_c0[2]] == 1, "the title on the second line")
+  // one capsule, whole, on the second line
+  let grounds = rk_grounds(t, 0x224488FFL)
+  rk_check(grounds.length() == 1, "one capsule ground, got \{grounds.length()}")
+  rk_check(grounds[0].0 == 0.0 && grounds[0].2 == 60.0, "capsule (\{grounds[0].0}, \{grounds[0].2}) == (0, 60)")
+}
+
+///|
+test "a link's trailing mark stays on its link's line, where it would not fit there alone" {
+  let href = "https://example.com/docs"
+  // "aaaa bbbb" 45 fills the line, the mark (10) after it past its end: it stays with "bbbb"
+  let t = rk_view(
+    [text::plain("aaaa "), text::span("bbbb", link=href), text::span("", drawing=Some(rk_mark()), link=href)],
+    45.0,
+  )
+  let rl = rk_rich(t, "bbbb")
+  let mark = rl.run_c0[2]
+  rk_check(rl.line_of[mark] == rl.line_of[mark - 1], "the trailing mark on its link's line")
+  // and before Chinese words that may start a line anywhere: still with the link, they on the next line
+  let t2 = rk_view(
+    [text::span("bbbb", link=href), text::span("", drawing=Some(rk_mark()), link=href), text::plain("你好")],
+    35.0,
+  )
+  let rl2 = rk_rich(t2, "bbbb")
+  rk_check(rl2.line_of[rl2.run_c0[1]] == 0, "the trailing mark on the first line")
+  rk_check(rk_lines_eq(t2.lines_of("bbbb"), ["bbbb", "你好"]), "lines bbbb | 你好")
+}
+
+///|
+test "a caret and a selection at a link's end take its trailing mark with the link" {
+  let href = "https://example.com/docs"
+  let t = rk_view(
+    [text::span("bbbb", link=href), text::span("", drawing=Some(rk_mark()), link=href), text::plain(" cc")],
+    200.0,
+  )
+  let rl = rk_rich(t, "bbbb")
+  // the link 20, its mark 10: a caret at the link's end after the mark
+  rk_check(rl.caret(4).0 == 30.0, "caret at 4: \{rl.caret(4).0} == 30")
+  // " cc" selected: from the mark's right edge on, the mark not in it
+  let after = rl.rects(4, 7)
+  rk_check(after.length() == 1 && after[0].0 == 30.0 && after[0].1 == 0.0 && after[0].2 == 15.0 && after[0].3 == 14.0, "rects(4, 7) == [(30, 0, 15, 14)]")
+  // the link selected: the mark in it
+  let link = rl.rects(0, 4)
+  rk_check(link.length() == 1 && link[0].0 == 0.0 && link[0].1 == 0.0 && link[0].2 == 30.0 && link[0].3 == 14.0, "rects(0, 4) == [(0, 0, 30, 14)]")
+  // at the paragraph's end too
+  let t2 = rk_view([text::span("bbbb", link=href), text::span("", drawing=Some(rk_mark()), link=href)], 200.0)
+  let rl2 = rk_rich(t2, "bbbb")
+  rk_check(rl2.caret(4).0 == 30.0, "caret at the paragraph's end: \{rl2.caret(4).0} == 30")
+}
+
+///|
+test "right to left words ending in a link with a trailing mark: laid out, the mark beside its link" {
+  let href = "https://example.com/docs"
+  for words in ["مرحبا ", "שלום "] {
+    let t = rk_view(
+      [text::plain(words), text::span("docs", link=href), text::span("", drawing=Some(rk_mark()), link=href)],
+      200.0,
+    )
+    let rl = rk_rich(t, "docs")
+    rk_check(rl.lv.length() > 0, "levels laid out")
+    let mark = rl.run_c0[2]
+    // left to right "docs" in its right-to-left line: the mark right after its "s"
+    rk_check(rl.xs[mark] == rl.xs[mark - 1] + rl.adv[mark - 1], "the mark right after its link")
+    // wrapped where the mark would start a line of its own: no line of only it, nothing out of bounds
+    let t2 = rk_view(
+      [text::plain(words), text::span("docs", link=href), text::span("", drawing=Some(rk_mark()), link=href)],
+      rl.xs[mark] - rl.xs[mark - 4] + 1.0,
+    )
+    let rl2 = rk_rich(t2, "docs")
+    let mark2 = rl2.run_c0[2]
+    rk_check(rl2.line_of[mark2] == rl2.line_of[mark2 - 1], "wrapped: the mark on its link's line")
+  }
+}
+
+///|
+test "an RTL title inside a multi-run capsule keeps its padding on the visual outer edges" {
+  let g = Some(text::Ground::{ height: 1.5, corner: 0.75, room: 1.0, after: 0.0 })
+  let href = "https://app.example.com/o/w/s/c?service=j1"
+  let t = rk_view(
+    [
+      text::plain("See "),
+      text::span("", drawing=Some(rk_mark()), link=href, bg=0x224488FFL, ground=g),
+      text::span("שלום", link=href, bg=0x224488FFL, ground=g),
+    ],
+    200.0,
+  )
+  let rl = rk_rich(t, "See")
+  let c_start = rl.run_c0[1]
+  let c_end = rl.run_c1[2]
+  // Collect clusters in visual order by x
+  let cs : Array[Int] = mbt_compat::arr_makei(c_end - c_start, fn(i) { c_start + i })
+  mbt_compat::arr_sort_by(cs, fn(a, b) { mbt_compat::double_compare(rl.xs[a], rl.xs[b]) })
+  let v_first = cs[0]
+  let v_last = cs[cs.length() - 1]
+  // Visual leftmost has room (10.0) before its glyph; interior clusters have no pill room; visual rightmost has room after.
+  rk_check(rl.pre[v_first] == 10.0, "left outer padding: \{rl.pre[v_first]}")
+  for i in 1..<cs.length() {
+    let c = cs[i]
+    rk_check(rl.pre[c] == 0.0, "no interior left padding at visual index \{i}")
+  }
+  // Visual gaps between adjacent glyphs inside the RTL title are all uniform (glyph width, no room inside).
+  let mut min_w = 1.0e9
+  let mut max_w = 0.0
+  for i in 1..<(cs.length() - 1) {
+    let w = rl.adv[cs[i]]
+    if w < min_w {
+      min_w = w
+    }
+    if w > max_w {
+      max_w = w
+    }
+  }
+  rk_check((max_w - min_w).abs() < 0.01, "interior glyph advances uniform: min=\{min_w} max=\{max_w}")
+  rk_check(rl.adv[v_last] >= max_w + 9.5, "right outer padding on visual last cluster: \{rl.adv[v_last]} vs \{max_w}")
+}
+
+///|
+test "bidi selection rects include trailing external arrow with the link and exclude it from following text" {
+  let href = "https://example.com/docs"
+  // "مرحبا " (0..6), "docs" (6..10), trailing mark (starts=10, lens=0), " cc" (10..13)
+  let t = rk_view(
+    [
+      text::plain("مرحبا "),
+      text::span("docs", link=href),
+      text::span("", drawing=Some(rk_mark()), link=href),
+      text::plain(" cc"),
+    ],
+    200.0,
+  )
+  let rl = rk_rich(t, "docs")
+  rk_check(rl.lv.length() > 0, "levels laid out")
+  let mark = rl.run_c0[2]
+  let docs_x0 = rl.xs[rl.run_c0[1]]
+  let mark_x1 = rl.xs[mark] + rl.adv[mark]
+  // Selecting "docs" [6, 10) covers both "docs" and its trailing mark.
+  let docs_rects = rl.rects(6, 10)
+  rk_check(docs_rects.length() == 1, "one rect for docs")
+  rk_check(docs_rects[0].0 == docs_x0, "docs rect starts at docs")
+  rk_check(docs_rects[0].0 + docs_rects[0].2 == mark_x1, "docs rect ends after its mark")
+  // Selecting " cc" [10, 13) starts after the trailing mark and excludes it.
+  let after_rects = rl.rects(10, 13)
+  rk_check(after_rects.length() == 1, "one rect for cc")
+  rk_check(after_rects[0].0 == mark_x1, "cc rect starts after the mark")
+  rk_check(after_rects[0].2 == 15.0, "cc rect 15 wide: \{after_rects[0].2}")
+  // Also verify with RTL text following the link ("مرحبا [docs](…) عالم").
+  let t2 = rk_view(
+    [
+      text::plain("مرحبا "),
+      text::span("docs", link=href),
+      text::span("", drawing=Some(rk_mark()), link=href),
+      text::plain(" عالم"),
+    ],
+    200.0,
+  )
+  let rl2 = rk_rich(t2, "docs")
+  let mark2 = rl2.run_c0[2]
+  let docs2_rects = rl2.rects(6, 10)
+  rk_check(docs2_rects.length() == 1, "one rect for docs (RTL after)")
+  rk_check(docs2_rects[0].0 + docs2_rects[0].2 == rl2.xs[mark2] + rl2.adv[mark2], "docs rect ends after its mark (RTL after)")
+  let after2_rects = rl2.rects(10, 15)
+  rk_check(after2_rects.length() == 1, "one rect for the RTL words after")
+  rk_check(after2_rects[0].0 + after2_rects[0].2 <= rl2.xs[rl2.run_c0[1]] + 0.01, "the RTL words after the link left of it")
+}
+
+///|
+test "RTL capsule leading globe stays non-trailing after bidi padding shift so caret and selection include it" {
+  let g = Some(text::Ground::{ height: 1.5, corner: 0.75, room: 1.0, after: 0.0 })
+  let href = "https://app.example.com/o/w/s/c?service=j1"
+  // Full RTL paragraph: "مرحبا " (0..6) + [globe] (starts=6, lens=0) + "שלום" (6..10)
+  let t = rk_view(
+    [
+      text::plain("مرحبا "),
+      text::span("", drawing=Some(rk_mark()), link=href, bg=0x224488FFL, ground=g),
+      text::span("שלום", link=href, bg=0x224488FFL, ground=g),
+    ],
+    200.0,
+  )
+  let rl = rk_rich(t, "שלום")
+  let globe = rl.run_c0[1]
+  // Confirm bidi padding shift actually moved left_room off the leading globe (zeroing pre[globe]).
+  rk_check(rl.pre[globe] == 0.0, "the globe's room moved off it: \{rl.pre[globe]}")
+  rk_check(rl.lv[globe] % 2 == 1, "the globe right to left")
+  // Caret at offset 6 (capsule start) must sit BEFORE the leading globe (its RTL right edge), not skip past it.
+  rk_check(rl.caret(6).0 == rl.xs[globe] + rl.adv[globe], "caret at 6 before the globe")
+  // Selecting "مرحبا " [0, 6) excludes the leading globe; selecting "שלום" [6, 10) includes the whole capsule with globe.
+  let before_rects = rl.rects(0, 6)
+  rk_check(before_rects.length() == 1, "one rect before the capsule")
+  rk_check(before_rects[0].0 >= rl.xs[globe] + rl.adv[globe] - 0.01, "the words before it without the globe")
+  let cap_rects = rl.rects(6, 10)
+  rk_check(cap_rects.length() == 1, "one rect for the capsule")
+  rk_check(cap_rects[0].0 + cap_rects[0].2 == rl.xs[globe] + rl.adv[globe], "the capsule's rect with its globe")
+}
+
+///|
+test "cut_rich drops dangling zero-length drawings at the cut offset before ellipsis" {
+  let g = Some(text::Ground::{ height: 1.5, corner: 0.75, room: 0.5, after: 0.0 })
+  let href = "https://app.example.com/o/w/s/c?service=j1"
+  let runs = [
+    text::span("", drawing=Some(rk_mark()), link=href, bg=0x224488FFL, ground=g),
+    text::span("Panel", link=href, bg=0x224488FFL, ground=g),
+    text::span("", drawing=Some(rk_mark()), link=href, bg=0x224488FFL, ground=g),
+    text::span("", drawing=Some(rk_mark()), link=href, bg=0x224488FFL, ground=g),
+    text::span(":8080", link=href, bg=0x224488FFL, ground=g),
+  ]
+  // Capsule width: 5 (left room) + 10 (globe) + 25 (Panel) + 10 (sep) + 10 (dot) + 25 (:8080) + 5 (right room) = 90.
+  // At max_w = 70 (fits globe + Panel + sep + dot + "…", not ":8080"), truncation right after "Panel" must drop the
+  // dangling divider and dot drawings so only the leading globe remains.
+  let t = rk_view_one_line(runs, 70.0)
+  let rl = rk_rich(t, "Panel")
+  // (wrapped: the capsule fits its line without its divider, dot and status (rich_pill_cut), its title whole; no
+  // divider or dot left drawn before the end of it)
+  let mut drawn_marks = 0
+  for c in 0..<rl.keys.length() {
+    if rl.keys[c] == -2 {
+      drawn_marks = drawn_marks + 1
+    }
+  }
+  rk_check(drawn_marks == 1, "only the leading globe drawing should remain, not dangling sep/dot: \{drawn_marks}")
+  for c in rl.run_c0[1]..<rl.run_c1[1] {
+    rk_check(rl.keys[c] >= 0, "its title whole")
+  }
+  // Also when truncating right before a capsule's leading globe: no dangling globe before "…".
+  let runs2 = [
+    text::plain("Hello "),
+    text::span("", drawing=Some(rk_mark()), link=href, bg=0x224488FFL, ground=g),
+    text::span("Panel", link=href, bg=0x224488FFL, ground=g),
+  ]
+  let t2 = rk_view_one_line(runs2, 55.0)
+  let rl2 = rk_rich(t2, "Hello")
+  rk_check(rl2.text == "Hello…", "cut to Hello…: \{rl2.text}")
+  rk_check(mbt_compat::arr_filter(rl2.drawings, fn(d) { d is Some(_) }).length() == 0, "no drawing left before the ellipsis")
+}
+
+///|
+test "a capsule wider than a whole line cuts its title with an ellipsis and keeps its marks and status, within the line" {
+  // "see " 20, then the capsule: 5 of room, a mark 10, "Panelpanelpanel" 75, a mark 10, ":8080" 20 (at 0.8), 5 of
+  // room = 125: wider than a line of 70
+  let t = rk_view(rk_cat([text::plain("see ")], rk_capsule("Panelpanelpanel", ":8080")), 70.0)
+  let rl = rk_rich(t, "see")
+  let c0 = rl.run_c0[1]
+  let c1 = rl.run_c1[4]
+  // on a line of its own, whole: one ground, no wider than the line
+  for c in c0..<c1 {
+    rk_check(rl.line_of[c] == 1, "capsule cluster \{c} on the second line")
+  }
+  let grounds = rk_grounds(t, 0x224488FFL)
+  rk_check(grounds.length() == 1, "one ground, not torn across lines")
+  rk_check(grounds[0].2 <= 70.0 + 0.01, "the capsule (\{grounds[0].2}) within the line's 70")
+  rk_check(rl.line_w[1] <= 70.0 + 0.01, "the line within 70: \{rl.line_w[1]}")
+  // its marks and its status kept whole and drawn
+  rk_check(rl.adv[rl.run_c0[1]] == 15.0, "the leading mark and the capsule's room before it")
+  rk_check(rl.adv[rl.run_c0[3]] == 10.0, "the divider")
+  for c in rl.run_c0[4]..<rl.run_c1[4] {
+    rk_check(rl.keys[c] >= 0 && rl.adv[c] > 0.0, "status cluster \{c} drawn")
+  }
+  // its title cut: a head kept, an ellipsis after it, the rest as wide as nothing and not drawn
+  let ell = rk_ellipsis_key()
+  let tc0 = rl.run_c0[2]
+  let tc1 = rl.run_c1[2]
+  let mut ells = 0
+  let mut hidden = 0
+  let mut head = 0
+  for c in tc0..<tc1 {
+    if rl.keys[c] == ell {
+      ells = ells + 1
+      rk_check(hidden == 0, "the ellipsis before the cut clusters")
+    } else if rl.keys[c] < 0 {
+      rk_check(rl.adv[c] == 0.0, "a cut cluster as wide as nothing")
+      hidden = hidden + 1
+    } else {
+      rk_check(ells == 0, "the kept head before the ellipsis")
+      head = head + 1
+    }
+  }
+  rk_check(ells == 1, "one ellipsis: \{ells}")
+  rk_check(head >= 1 && hidden >= 1, "head \{head}, cut \{hidden}")
+  // every offset of its words where it was: copied and selected as written
+  rk_check(rl.len == mbt_compat::utf16_len("see Panelpanelpanel:8080"), "its text's length kept")
+  rk_check(rl.starts[tc1 - 1] == mbt_compat::utf16_len("see Panelpanel") + mbt_compat::utf16_len("pane"), "the title's last offset kept")
+}
+
+///|
+test "a right to left title cut in a capsule wider than a whole line: laid out, within the line" {
+  let t = rk_view(rk_cat([text::plain("see ")], rk_capsule("שלוםשלוםשלוםשלום", ":80")), 70.0)
+  let rl = rk_rich(t, "see")
+  let grounds = rk_grounds(t, 0x224488FFL)
+  rk_check(grounds.length() == 1, "one ground")
+  rk_check(grounds[0].2 <= 70.0 + 0.01, "the capsule (\{grounds[0].2}) within the line's 70")
+  let mut hidden = 0
+  for c in rl.run_c0[2]..<rl.run_c1[2] {
+    if rl.keys[c] < 0 {
+      hidden = hidden + 1
+    }
+  }
+  rk_check(hidden >= 1, "its title cut")
+  for c in rl.run_c0[4]..<rl.run_c1[4] {
+    rk_check(rl.keys[c] >= 0 && rl.adv[c] > 0.0, "status cluster \{c} drawn")
+  }
+}
+
+///|
+test "a capsule that fits keeps its title whole" {
+  let t = rk_view(rk_cat([text::plain("see ")], rk_capsule("Panel", ":80")), 200.0)
+  let rl = rk_rich(t, "see")
+  for c in rl.run_c0[2]..<rl.run_c1[2] {
+    rk_check(rl.keys[c] >= 0 && rl.adv[c] == 5.0, "title cluster \{c} whole")
+  }
+}
+
+///|
+test "a capsule's ground is centred on its words' ink middle and drawn within its line" {
+  let t = rk_view(rk_cat([text::plain("see ")], rk_capsule("Panel", ":80")), 200.0)
+  let rl = rk_rich(t, "see")
+  let grounds = rk_grounds(t, 0x224488FFL)
+  rk_check(grounds.length() == 1, "one ground")
+  let (_, gy, _, gh, _) = grounds[0]
+  let l = rl.line_of[rl.run_c0[2]]
+  let base = rl.line_y[l] + rl.line_base[l]
+  rk_check(((gy + gh / 2.0) - (base - ink_middle("Panel", 10.0))).abs() < 0.01, "centre \{gy + gh / 2.0}, base \{base}")
+  rk_check(gh > 0.0 && gh <= 16.0, "no taller than its ground's 1.6 em: \{gh}")
+  rk_check(gy >= rl.line_y[l] - 0.01 && gy + gh <= rl.line_y[l] + rl.line_h[l] + 0.01, "ground \{gy}+\{gh} in line \{rl.line_y[l]}+\{rl.line_h[l]}")
+}
+
+///|
+test "ink_middle: CJK words by the em box's centre, others by half a cap height, as optical_shift_y centres them" {
+  rk_check(rk_near(ink_middle("集群监控", 10.0), 3.8, 1.0e-9), "CJK at 10: \{ink_middle("集群监控", 10.0)}")
+  rk_check(rk_near(ink_middle(":5173", 10.0), 3.575, 1.0e-9), "Latin at 10: \{ink_middle(":5173", 10.0)}")
+  rk_check(rk_near(ink_middle("", 20.0), 7.15, 1.0e-9), "none at 20: \{ink_middle("", 20.0)}")
+}
+
+///|
+test "a right to left capsule with no status cut to its line: no cluster narrower than nothing, none drawn over another" {
+  let href = rk_service_href()
+  let t = rk_view(
+    [
+      text::plain("see "),
+      text::span("", drawing=Some(rk_mark()), link=href, bg=0x224488FFL, ground=rk_pill()),
+      text::span("שלוםשלוםשלוםשלום", link=href, bg=0x224488FFL, ground=rk_pill()),
+    ],
+    50.0,
+  )
+  let rl = rk_rich(t, "see")
+  let c0 = rl.run_c0[1]
+  let c1 = rl.run_c1[2]
+  let mut hidden = 0
+  for c in c0..<c1 {
+    rk_check(rl.adv[c] >= 0.0, "cluster \{c}'s advance \{rl.adv[c]}")
+    if rl.keys[c] < 0 {
+      hidden = hidden + 1
+    }
+  }
+  rk_check(hidden >= 1, "its title cut")
+  // (the clusters drawn, in their visual order: each where the one before it ends, or after)
+  let shown : Array[Int] = []
+  for c in c0..<c1 {
+    if rl.adv[c] > 0.0 {
+      shown.push(c)
+    }
+  }
+  mbt_compat::arr_sort_by(shown, fn(a, b) { mbt_compat::double_compare(rl.xs[a], rl.xs[b]) })
+  for i in 1..<shown.length() {
+    let (p, c) = (shown[i - 1], shown[i])
+    rk_check(rl.xs[p] + rl.adv[p] <= rl.xs[c] + 0.01, "\{p} over \{c}")
+  }
+  let grounds = rk_grounds(t, 0x224488FFL)
+  rk_check(grounds.length() == 1, "one ground")
+  rk_check(grounds[0].2 <= 50.0 + 0.01, "the capsule (\{grounds[0].2}) within the line's 50")
+}
+
+///|
+/// The ellipses, letters and digits drawn of the paragraph of `t` holding `s`.
+fn rk_drawn(t : Tester, s : String, ell : Int) -> (Int, Int, Int) {
+  let rl = rk_rich(t, s)
+  let mut dots = 0
+  let mut letters = 0
+  let mut digits = 0
+  for c in 0..<rl.keys.length() {
+    if rl.keys[c] == ell {
+      dots = dots + 1
+    } else if rl.keys[c] >= 0 && rl.cu[c] >= 97 && rl.cu[c] <= 122 {
+      letters = letters + 1
+    } else if rl.keys[c] >= 0 && rl.cu[c] >= 48 && rl.cu[c] <= 57 {
+      digits = digits + 1
+    }
+  }
+  (dots, letters, digits)
+}
+
+///|
+test "max_lines over a capsule rich_lines cut: the capsule kept as it was cut, one ellipsis, its status kept" {
+  let ell = rk_ellipsis_key()
+  // (the cut capsule starts its line, words after it: kept as rich_lines cut it, its status with it, no second
+  // ellipsis after it)
+  let t = rk_view_one_line(rk_cat(rk_capsule("Panelpanelpanel", ":8080"), [text::plain(" and more words after it")]), 70.0)
+  let (dots, letters, digits) = rk_drawn(t, "Panel", ell)
+  rk_check(dots == 1, "one ellipsis drawn, the capsule's own: \{dots}")
+  rk_check(letters < mbt_compat::utf16_len("anelpanelpanel"), "the title not drawn whole: \{letters} letters")
+  rk_check(digits == 4, "its status kept: \{digits}")
+  // (words before it on the line: cut before it, one ellipsis)
+  let t2 = rk_view_one_line(
+    rk_cat(rk_cat([text::plain("see ")], rk_capsule("Panelpanelpanel", ":8080")), [text::plain(" and more")]),
+    70.0,
+  )
+  let (dots2, letters2, _) = rk_drawn(t2, "see", ell)
+  rk_check(dots2 == 1, "one ellipsis drawn: \{dots2}")
+  rk_check(letters2 < 3 + mbt_compat::utf16_len("anelpanelpanel"), "the title not drawn whole: \{letters2} letters")
+}
+
+///|
+test "a line with a capsule is as high as one of words alone: the capsule fits in it, never grows it" {
+  let plain = rk_view([text::plain("see Panel")], 200.0)
+  let pl = rk_rich(plain, "see")
+  let t = rk_view(rk_cat([text::plain("see ")], rk_capsule("Panel", ":80")), 200.0)
+  let rl = rk_rich(t, "see")
+  rk_check(rl.line_h.length() == 1, "one line")
+  rk_check(rl.line_h[0] == pl.line_h[0], "as high: \{rl.line_h[0]} == \{pl.line_h[0]}")
+  rk_check(rl.line_base[0] == pl.line_base[0], "its baseline where: \{rl.line_base[0]} == \{pl.line_base[0]}")
+  let grounds = rk_grounds(t, 0x224488FFL)
+  rk_check(grounds.length() == 1, "one ground")
+  let (_, gy, _, gh, _) = grounds[0]
+  rk_check(gy >= rl.line_y[0] - 0.01 && gy + gh <= rl.line_y[0] + rl.line_h[0] + 0.01, "ground \{gy}+\{gh}")
+}
+
+///|
+test "a capsule too narrow for its title's first cluster and an ellipsis with its status: the status goes, not torn" {
+  // the capsule: 5 of room, a mark 10, "Panelpanel" 50, a mark 10, ":8080" 20, 5 of room = 100; in 40 not even
+  // room, mark, "P", "…" and the rest (65) fit: without its divider and status, room, mark, "P…" and room (30) do
+  let t = rk_view(rk_capsule("Panelpanel", ":8080"), 40.0)
+  let rl = rk_rich(t, "Panelpanel")
+  let grounds = rk_grounds(t, 0x224488FFL)
+  rk_check(grounds.length() == 1, "one ground, not torn")
+  rk_check(grounds[0].2 <= 40.0 + 0.01, "within the line's 40: \{grounds[0].2}")
+  for c in rl.run_c0[2]..<rl.run_c1[3] {
+    rk_check(rl.keys[c] < 0 && rl.adv[c] == 0.0, "divider and status cluster \{c} gone")
+  }
+  rk_check(rl.keys[rl.run_c0[1]] >= 0 && rl.adv[rl.run_c0[1]] > 0.0, "the title's first cluster kept")
+  for c in rl.run_c0[0]..<rl.run_c1[3] {
+    rk_check(rl.line_of[c] == 0, "cluster \{c} on the first line")
+  }
+}
+
+///|
+test "a struck status raised in its capsule: its line struck through where its glyphs are, raised with them" {
+  let href = rk_service_href()
+  let t = rk_view(
+    [
+      text::span("", drawing=Some(rk_mark()), link=href, bg=0x224488FFL, ground=rk_pill()),
+      text::span("Panel", link=href, bg=0x224488FFL, ground=rk_pill()),
+      text::span(":80", scale=0.8, strike=true, color=0x0A0B0CFFL, link=href, bg=0x224488FFL, ground=rk_pill()),
+      text::plain(" "),
+      text::span(":80", scale=0.8, strike=true, color=0x0D0E0FFFL),
+    ],
+    300.0,
+  )
+  let raised = rk_grounds(t, 0x0A0B0CFFL)
+  let flat = rk_grounds(t, 0x0D0E0FFFL)
+  rk_check(raised.length() == 1, "one raised strike")
+  rk_check(flat.length() == 1, "one flat strike")
+  let rise = ink_middle("Panel", 10.0) - ink_middle(":80", 8.0)
+  rk_check(((flat[0].1 - raised[0].1) - rise).abs() < 0.51, "raised by \{flat[0].1 - raised[0].1}, its glyphs by \{rise}")
+}
+
+///|
+/// Whether, at some width from 20 to 139, the paragraph of `runs` puts cluster `run_c0[at]` on another line than the
+/// cluster before it.
+fn rk_ever_parted(runs : Array[text::Run], at : Int) -> Bool {
+  for w in 20..<140 {
+    let t = rk_view(runs, w.to_double())
+    let rl = rk_rich(t, "见")
+    let c = rl.run_c0[at]
+    if rl.line_of[c] != rl.line_of[c - 1] {
+      return true
+    }
+  }
+  false
+}
+
+///|
+test "a chat reference's @ stays on the line of its title, a plain @ or one ending another link still breaks there" {
+  let href = "https://app.example.com/o/ws/st/c-1"
+  // (a mention: a lone `@` run and its title in a run of the same link, held together at every width)
+  let held = [text::plain("见 "), text::span("@", link=href), text::span("集群监控面板", link=href), text::plain(" 好")]
+  for w in 20..<140 {
+    let t = rk_view(held, w.to_double())
+    let rl = rk_rich(t, "见")
+    let at = rl.run_c0[1]
+    let title = rl.run_c0[2]
+    rk_check(rl.line_of[at] == rl.line_of[title], "width \{w}: the @ on line \{rl.line_of[at]}, its title on \{rl.line_of[title]}")
+  }
+  // (an `@` in plain words, or one ending another link, breaks before an ideograph as UAX #14 lets it)
+  rk_check(rk_ever_parted([text::plain("见 "), text::plain("@"), text::plain("集群监控面板"), text::plain(" 好")], 2), "a plain @ breaks before its words somewhere")
+  rk_check(
+    rk_ever_parted([text::plain("见 "), text::span("@", link=href), text::span("集群监控面板", link=href + "/other"), text::plain(" 好")], 2),
+    "an @ ending another link breaks before the next link somewhere",
+  )
+}
