@@ -4657,7 +4657,7 @@ void mb_render_present(const double *inst, int32_t count, double r, double g, do
   // (the views' frost of glass over them put where it shows now, with them: glass_through)
   // the frame as floats, its groups' headers drawn out (groups.h): made once, compared, handed over, kept
   float *f = next_room(count);
-  mb_groups_floats(f, inst, count);
+  count = mb_groups_floats(f, inst, count);
   int has_hole = glass_through(f, count);
   BOOL want_opaque = !has_hole && !rw->clear;
   int opaque_changed = mlayer && mlayer.opaque != want_opaque;
@@ -4942,7 +4942,7 @@ uint8_t *mb_render_read(const double *inst, int32_t count, double r, double g, d
   @autoreleasepool {
     present_drain();
     float *f = next_room(count);
-    mb_groups_floats(f, inst, count);
+    count = mb_groups_floats(f, inst, count);
     keep_last(count, r, g, b);
     return read_of(last_inst, last_count, last_bg, 1, vw, vh, vscale, 1, pw, ph);
   }
@@ -4957,7 +4957,7 @@ uint8_t *mb_render_read_snapshot_inst(const double *inst, int32_t count, double 
   @autoreleasepool {
     present_drain();
     float *f = next_room(count);
-    mb_groups_floats(f, inst, count);
+    count = mb_groups_floats(f, inst, count);
     keep_last(count, r, g, b);
     static const double clear[3] = {0, 0, 0};
     return read_of(last_inst, last_count, transparent ? clear : last_bg, transparent ? 0 : 1, vw, vh, vscale, 0, pw,
@@ -5352,7 +5352,7 @@ void mb_render_draw_timed(const double *inst, int32_t count, double r, double g,
     dispatch_semaphore_wait(inflight, DISPATCH_TIME_FOREVER);
     double t0 = CACurrentMediaTime();
     float *f = next_room(count);
-    mb_groups_floats(f, inst, count);
+    count = mb_groups_floats(f, inst, count);
     keep_last(count, r, g, b);
     atlas_flush(UINT64_MAX);
     at_w = vw;
@@ -5436,7 +5436,7 @@ int32_t mb_host_layer_render(int32_t layer_id, int32_t phys_w, int32_t phys_h, d
       at_win = saved_win;
       return 0;
     }
-    if (count > 0) mb_groups_floats(tmp, inst, count);
+    if (count > 0) count = mb_groups_floats(tmp, inst, count);
     else memset(tmp, 0, nfloats * sizeof(float));
 
     id<MTLBuffer> buf = [dev newBufferWithBytes:tmp

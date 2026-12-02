@@ -5119,7 +5119,8 @@ static int fill_vbuf(const float *f, int32_t count, const float *bg = NULL);
 // canvas, only the parts that differ where it holds the frame before; how many in `parts_out` (-1 all of it, 0 none),
 // the parts in `cuts`.
 static int submit(const double *inst, int32_t count, double r, double g, double b, int *parts_out = NULL,
-                  D3D11_RECT *cuts = NULL, int adaptive_damage = 0, const float *preconverted = NULL) {
+                  D3D11_RECT *cuts = NULL, int adaptive_damage = 0, const float *preconverted = NULL,
+                  int32_t preconverted_count = 0) {
   if (!rtv || !dev || !ctx || count < 0) return 0;
   size_t slots = (size_t)(count > 0 ? count : 1);
   const size_t stride_bytes = (size_t)MB_INST * sizeof(float);
@@ -5148,10 +5149,14 @@ static int submit(const double *inst, int32_t count, double r, double g, double 
     return 0;
   }
   float *f = (float *)m.pData;
+  // (off-clip geometry compacted out, groups.h: from here on the frame is the instances drawn, as many as that says)
   if (preconverted) {
+    count = preconverted_count < count ? preconverted_count : count;
+    n = (size_t)count * MB_INST;
     if (n > 0) memcpy(last_inst, preconverted, n * sizeof(float));
   } else {
-    mb_groups_floats(last_inst, inst, count);
+    count = mb_groups_floats(last_inst, inst, count);
+    n = (size_t)count * MB_INST;
   }
   if (n > 0) memcpy(f, last_inst, n * sizeof(float));
   float *gr = f + n;
@@ -5452,13 +5457,14 @@ int mb_render_present_opts(const double *inst, int32_t count, double r, double g
   int stream_glass_damage = (dirty_bits != 0);
 
   const float *preconverted = NULL;
+  int32_t preconverted_count = 0;
   // Fast-path no-op present skip (flip+DComp only): check cheap scalars before converting instances.
   // shown_image_gen == img_gen is included in the skip predicate so any newly decoded or freed image
   // falls through cleanly instead of risking a stale skip.
   if (flip_chain && dcomp && chain && rtv && dev && ctx && count >= 0 &&
       !must_present && !rw->ad_settling && !rw->commit_owed && !pictures_missing && !rw->swap_needs_full &&
       !stream_glass_damage &&
-      rw->shown_ok && !rw->shown_streams && count == last_count &&
+      rw->shown_ok && !rw->shown_streams &&
       vw == rw->shown_w && vh == rw->shown_h && vscale == rw->shown_scale &&
       fb_w == rw->shown_fb_w && fb_h == rw->shown_fb_h &&
       rw->clear == rw->shown_clear && rw->shown_light == light_now &&
@@ -5467,7 +5473,7 @@ int mb_render_present_opts(const double *inst, int32_t count, double r, double g
       (float)r == last_bg[0] && (float)g == last_bg[1] && (float)b == last_bg[2]) {
     int same = 0;
     if (count == 0) {
-      same = 1;
+      if (last_count == 0) same = 1;
     } else if ((size_t)count <= SIZE_MAX / ((size_t)MB_INST * sizeof(float))) {
       size_t need = (size_t)count * MB_INST * sizeof(float);
       if (rw->next_cap < need || !rw->next_inst) {
@@ -5483,9 +5489,14 @@ int mb_render_present_opts(const double *inst, int32_t count, double r, double g
         }
       }
       if (rw->next_inst && rw->next_cap >= need) {
-        mb_groups_floats(rw->next_inst, inst, count);
+        // (compared as drawn: off-clip geometry compacted out, groups.h)
+        int32_t out_count = mb_groups_floats(rw->next_inst, inst, count);
         preconverted = rw->next_inst;
-        if (last_inst && memcmp(rw->next_inst, last_inst, need) == 0) same = 1;
+        preconverted_count = out_count;
+        size_t out_bytes = (size_t)out_count * MB_INST * sizeof(float);
+        if (out_count == last_count &&
+            (out_bytes == 0 || (last_inst && memcmp(rw->next_inst, last_inst, out_bytes) == 0)))
+          same = 1;
       }
     }
     if (same) {
@@ -5534,7 +5545,7 @@ int mb_render_present_opts(const double *inst, int32_t count, double r, double g
     }
     extra_damage = 1;
   }
-  int drawn = submit(inst, count, r, g, b, &n, parts, extra_damage, preconverted);
+  int drawn = submit(inst, count, r, g, b, &n, parts, extra_damage, preconverted, preconverted_count);
   int streams = 0, has_images = 0;
   if (drawn) {
     for (int32_t i = 0; i < last_count; i++) {
@@ -6266,7 +6277,7 @@ extern "C" int32_t mb_host_layer_render(int32_t id, int32_t pw, int32_t ph, doub
   if (count > 0) {
     lf = (float *)malloc((size_t)count * MB_INST * sizeof(float));
     if (!lf) return 0;
-    mb_groups_floats(lf, inst, count);
+    count = mb_groups_floats(lf, inst, count);
   }
   ID3D11Buffer *saved_vbuf = vbuf;
   size_t saved_vbuf_cap = vbuf_cap;

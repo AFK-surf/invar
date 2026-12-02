@@ -11,6 +11,7 @@
 // scripts/android.sh.
 #include <sys/resource.h>
 #include <dlfcn.h>
+#include <EGL/egl.h>
 #include <jni.h>
 #include <GLES3/gl3.h>
 #include <android/log.h>
@@ -69,7 +70,7 @@ static jclass autofills_cls;
 static jmethodID m_af_able, m_af_ask, m_af_take, m_af_end;
 static jclass passkeys_cls;
 static jmethodID m_wa_able, m_wa_get, m_wa_out, m_wa_end;
-static jmethodID m_face_add, m_face_add_bytes, m_face_clear, m_ahead, m_flush, m_atlas_pages;
+static jmethodID m_face_add, m_face_add_bytes, m_face_clear, m_face_set_ligatures, m_ahead, m_flush, m_atlas_pages;
 static jmethodID m_cs_known, m_cs_decode;
 static jmethodID m_v_text, m_v_still, m_v_lost;
 static jmethodID m_ga_access, m_ga_ask, m_ga_answers, m_ga_read, m_ga_state, m_ga_rows, m_ga_end, m_pk_photo;
@@ -153,6 +154,7 @@ JNIEXPORT jint JNI_OnLoad(JavaVM *v, void *reserved) {
   m_face_add = (*env)->GetStaticMethodID(env, text_cls, "faceAdd", "(ILjava/lang/String;I)Z");
   m_face_add_bytes = (*env)->GetStaticMethodID(env, text_cls, "faceAddBytes", "(I[BI)Z");
   m_face_clear = (*env)->GetStaticMethodID(env, text_cls, "faceClear", "(I)V");
+  m_face_set_ligatures = (*env)->GetStaticMethodID(env, text_cls, "faceSetLigatures", "(IZ)V");
   m_ahead = (*env)->GetStaticMethodID(env, text_cls, "ahead", "([II)V");
   m_flush = (*env)->GetStaticMethodID(env, text_cls, "flush", "()V");
   m_atlas_pages = (*env)->GetStaticMethodID(env, text_cls, "atlasPages", "(ZIZ)V");
@@ -401,7 +403,139 @@ static int image_new(void) {
 // the app on its own thread: what a frame says differs goes with it to the GL thread, a read back done there (the frame
 // waiting, gl_sync, below)
 #define MB_HOST_THREADS 1
+// the programs the GL thread has none of made ahead on a thread of their own (progs_ahead_start below)
+#define MB_PROGS_AHEAD 1
 #include "gles_render.h"
+
+#ifdef MB_PROGS_AHEAD
+// Programs made ahead (gles_render.h gl_progs_ahead): a thread of their own, low in priority, in a context of its own
+// that shares the GL thread's objects (made with the same config, current with no surface, else a pixel's pbuffer). EGL
+// is GLSurfaceView's, in the process already: its calls looked up there, nothing linked for them (as latencyFrame's).
+typedef struct {
+  EGLDisplay (*current_display)(void);
+  EGLContext (*current_context)(void);
+  EGLBoolean (*query_context)(EGLDisplay, EGLContext, EGLint, EGLint *);
+  EGLBoolean (*choose_config)(EGLDisplay, const EGLint *, EGLConfig *, EGLint, EGLint *);
+  EGLContext (*create_context)(EGLDisplay, EGLConfig, EGLContext, const EGLint *);
+  EGLSurface (*create_pbuffer)(EGLDisplay, EGLConfig, const EGLint *);
+  EGLBoolean (*make_current)(EGLDisplay, EGLSurface, EGLSurface, EGLContext);
+  EGLBoolean (*destroy_surface)(EGLDisplay, EGLSurface);
+  EGLBoolean (*destroy_context)(EGLDisplay, EGLContext);
+  EGLBoolean (*release_thread)(void);
+  EGLint (*get_error)(void);
+} ahead_egl;
+static ahead_egl aegl;
+
+typedef struct {
+  EGLDisplay dpy;
+  EGLContext share;
+  EGLint config_id;
+  unsigned gen;
+} ahead_job;
+
+static int ahead_egl_found(void) {
+  static int found = -1;
+  if (found >= 0) return found;
+  found = 0;
+  void *egl = dlopen("libEGL.so", RTLD_NOW);
+  if (!egl) return 0;
+  *(void **)&aegl.current_display = dlsym(egl, "eglGetCurrentDisplay");
+  *(void **)&aegl.current_context = dlsym(egl, "eglGetCurrentContext");
+  *(void **)&aegl.query_context = dlsym(egl, "eglQueryContext");
+  *(void **)&aegl.choose_config = dlsym(egl, "eglChooseConfig");
+  *(void **)&aegl.create_context = dlsym(egl, "eglCreateContext");
+  *(void **)&aegl.create_pbuffer = dlsym(egl, "eglCreatePbufferSurface");
+  *(void **)&aegl.make_current = dlsym(egl, "eglMakeCurrent");
+  *(void **)&aegl.destroy_surface = dlsym(egl, "eglDestroySurface");
+  *(void **)&aegl.destroy_context = dlsym(egl, "eglDestroyContext");
+  *(void **)&aegl.release_thread = dlsym(egl, "eglReleaseThread");
+  *(void **)&aegl.get_error = dlsym(egl, "eglGetError");
+  void **fns = (void **)&aegl;
+  for (size_t i = 0; i < sizeof aegl / sizeof(void *); i++)
+    if (!fns[i]) return 0;
+  found = 1;
+  return 1;
+}
+
+static double ahead_ms(void) {
+  struct timespec t;
+  clock_gettime(CLOCK_MONOTONIC, &t);
+  return t.tv_sec * 1000.0 + t.tv_nsec / 1e6;
+}
+
+static void *progs_ahead_run(void *arg) {
+  ahead_job j = *(ahead_job *)arg;
+  free(arg);
+  // (behind the app's and the GL thread's: what it makes is wanted soon, not before the next frame)
+  setpriority(PRIO_PROCESS, 0, 10);
+  double t0 = ahead_ms();
+  const EGLint pick[] = {EGL_CONFIG_ID, j.config_id, EGL_NONE};
+  EGLConfig cfg;
+  EGLint n = 0;
+  if (!aegl.choose_config(j.dpy, pick, &cfg, 1, &n) || n < 1) {
+    LOG("programs ahead: no config (0x%x)", aegl.get_error());
+    return NULL;
+  }
+  const EGLint attrs[] = {EGL_CONTEXT_CLIENT_VERSION, 3, EGL_NONE};
+  EGLContext ctx = aegl.create_context(j.dpy, cfg, j.share, attrs);
+  if (ctx == EGL_NO_CONTEXT) {
+    LOG("programs ahead: no context (0x%x)", aegl.get_error());
+    return NULL;
+  }
+  EGLSurface surf = EGL_NO_SURFACE;
+  if (!aegl.make_current(j.dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, ctx)) {
+    const EGLint one[] = {EGL_WIDTH, 1, EGL_HEIGHT, 1, EGL_NONE};
+    surf = aegl.create_pbuffer(j.dpy, cfg, one);
+    if (surf == EGL_NO_SURFACE || !aegl.make_current(j.dpy, surf, surf, ctx)) {
+      LOG("programs ahead: not current (0x%x)", aegl.get_error());
+      if (surf != EGL_NO_SURFACE) aegl.destroy_surface(j.dpy, surf);
+      aegl.destroy_context(j.dpy, ctx);
+      aegl.release_thread();
+      return NULL;
+    }
+  }
+  int made = gl_progs_ahead(j.gen);
+  aegl.make_current(j.dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+  if (surf != EGL_NO_SURFACE) aegl.destroy_surface(j.dpy, surf);
+  aegl.destroy_context(j.dpy, ctx);
+  aegl.release_thread();
+  LOG("programs ahead: %d made in %.0f ms", made, ahead_ms() - t0);
+  return NULL;
+}
+
+// (GL thread, the surface's context current: its first frame drawn)
+static void progs_ahead_start(unsigned gen) {
+  if (!ahead_egl_found()) return;
+  ahead_job *j = (ahead_job *)malloc(sizeof *j);
+  if (!j) return;
+  j->dpy = aegl.current_display();
+  j->share = aegl.current_context();
+  j->gen = gen;
+  j->config_id = 0;
+  if (j->dpy == EGL_NO_DISPLAY || j->share == EGL_NO_CONTEXT ||
+      !aegl.query_context(j->dpy, j->share, EGL_CONFIG_ID, &j->config_id)) {
+    free(j);
+    return;
+  }
+  pthread_t t;
+  pthread_attr_t at;
+  pthread_attr_init(&at);
+  pthread_attr_setdetachstate(&at, PTHREAD_CREATE_DETACHED);
+  if (pthread_create(&t, &at, progs_ahead_run, j) != 0) free(j);
+  pthread_attr_destroy(&at);
+}
+#endif
+
+// (GL thread) directory where compiled GLES program binaries are cached on disk (MBView.onSurfaceCreated)
+JNIEXPORT void JNICALL Java_dev_invar_Native_setShaderCacheDir(JNIEnv *env, jclass c, jstring path) {
+  if (!path) return;
+  const char *s = (*env)->GetStringUTFChars(env, path, NULL);
+  if (s) {
+    gl_set_prog_cache_dir(s);
+    (*env)->ReleaseStringUTFChars(env, path, s);
+  }
+}
+
 
 // (GL thread) whether the context was made anew under a drawing set up before (its textures lost: the app's thread
 // told by MBView, MBText.reset and Native.imagesUntold)
@@ -462,7 +596,8 @@ void mb_host_present(double *buf, int32_t count, double r, double g, double b) {
     return;
   }
   float *f = fm_present(gl_frame_floats(count), count, r, g, b, app_w, app_h, app_scale);
-  mb_groups_floats(f, buf, count);
+  // (off-clip geometry compacted out: the frame handed over is as many as are drawn, groups.h)
+  fm_made.count = mb_groups_floats(f, buf, count);
 }
 
 // (the app's thread, under MBView's lock, as a frame ends) the frame made handed over: whether there was one
@@ -1084,6 +1219,11 @@ void mb_host_face_clear(int32_t face) {
   (*env)->CallStaticVoidMethod(env, text_cls, m_face_clear, face);
 }
 
+void mb_host_face_set_ligatures(int32_t face, int32_t on) {
+  JNIEnv *env = env_();
+  (*env)->CallStaticVoidMethod(env, text_cls, m_face_set_ligatures, face, on ? JNI_TRUE : JNI_FALSE);
+}
+
 void mb_host_glyph(int32_t key, double *out) {
   JNIEnv *env = env_();
   (*env)->CallStaticVoidMethod(env, text_cls, m_glyph, key, small_buf);
@@ -1458,21 +1598,48 @@ int32_t mb_host_reveal_file(moonbit_string_t s, int32_t go) { (void)s; (void)go;
 double mb_host_perf_size(void) { return 0; }
 moonbit_bytes_t mb_host_perf_read(void) { return moonbit_make_bytes(0, 0); }
 
-// The GL thread's time drawing the frame it drew last (MBView.drawOnGl: the commands given, not the GPU's own time;
-// -1 before any), in µs, and how many frames the app handed over were never drawn, each's place taken by a newer one
-// as it waited (FrameMail.takeDropped), since the run began: written by the GL thread, read by the app's.
+// The GL thread's work duration for the frame it drew last (in µs, -1 before any): for non-paced frames, full
+// draw + eglSwapBuffers wall time (preserving real GPU backpressure); for paced frames, GL thread CPU time (or
+// draw-end wall fallback) so intentional 20 Hz pacing sleep does not falsely trigger over_24ms/gpu_only hangs.
+// `gl_drawn_mu` serializes multi-view GL writers and `mb_host_gpu_timing` snapshots (flags: bit 0 = paced,
+// bit 1 = swap_measured), while `gl_drawn_us` stays atomic for lock-free hot-path reads in `mb_host_gpu_ms()`.
+// `gl_dropped` counts frames handed over that were replaced before being drawn (FrameMail.takeDropped).
+static pthread_mutex_t gl_drawn_mu = PTHREAD_MUTEX_INITIALIZER;
 static int64_t gl_drawn_us = -1;
+static int64_t gl_drawn_raw_wall_us = -1;
+static int32_t gl_drawn_flags = 0;
 static int32_t gl_dropped;
 
-JNIEXPORT void JNICALL Java_dev_invar_MBView_glDrawn(JNIEnv *env, jclass c, jdouble ms, jint dropped) {
+JNIEXPORT void JNICALL Java_dev_invar_MBView_glDrawn(
+    JNIEnv *env, jclass c, jdouble ms, jdouble raw_wall_ms, jboolean paced, jboolean swap_measured, jint dropped) {
   (void)env, (void)c;
-  __atomic_store_n(&gl_drawn_us, (int64_t)(ms * 1000.0), __ATOMIC_RELAXED);
+  int64_t work_us = (int64_t)(ms * 1000.0);
+  int64_t raw_us = (int64_t)(raw_wall_ms * 1000.0);
+  int32_t flags = (paced ? 1 : 0) | (swap_measured ? 2 : 0);
+  pthread_mutex_lock(&gl_drawn_mu);
+  __atomic_store_n(&gl_drawn_us, work_us, __ATOMIC_RELAXED);
+  gl_drawn_raw_wall_us = raw_us;
+  gl_drawn_flags = flags;
+  pthread_mutex_unlock(&gl_drawn_mu);
   if (dropped > 0) __atomic_add_fetch(&gl_dropped, (int32_t)dropped, __ATOMIC_RELAXED);
 }
 
 double mb_host_gpu_ms(void) {
   int64_t us = __atomic_load_n(&gl_drawn_us, __ATOMIC_RELAXED);
   return us < 0 ? -1 : (double)us / 1000.0;
+}
+
+// Coherent snapshot of the last drawn GL frame's (work_ms, raw_wall_ms, flags); returns 1 if valid, 0 before first frame.
+int32_t mb_host_gpu_timing(double *work_ms, double *raw_wall_ms, int32_t *flags) {
+  pthread_mutex_lock(&gl_drawn_mu);
+  int64_t work_us = __atomic_load_n(&gl_drawn_us, __ATOMIC_RELAXED);
+  int64_t raw_us = gl_drawn_raw_wall_us;
+  int32_t f = gl_drawn_flags;
+  pthread_mutex_unlock(&gl_drawn_mu);
+  if (work_ms) *work_ms = work_us < 0 ? -1.0 : (double)work_us / 1000.0;
+  if (raw_wall_ms) *raw_wall_ms = raw_us < 0 ? -1.0 : (double)raw_us / 1000.0;
+  if (flags) *flags = f;
+  return work_us >= 0 ? 1 : 0;
 }
 
 int32_t mb_host_frames_dropped(void) { return __atomic_load_n(&gl_dropped, __ATOMIC_RELAXED); }

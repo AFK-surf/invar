@@ -300,8 +300,12 @@ static void test_clip_hair(void) {
 
 static void test_nested(void) {
   double row[2 * N], m[4] = {0, 0, 0, 0};
+  // (each kept whatever its clip: an instance with 20 set is never culled (mb_inst_cull_grow), so where it is drawn
+  // out is seen however far the frame's header moves it past its clip)
   inst_at(row, 1, 2, 0);
+  row[20] = 1;
   inst_at(row + N, 3, 4, 11);
+  row[N + 20] = 1;
   row[N + 12] = 1;
   mb_host_group_set(7, row, m, 2);
   // a list of two of the row and one of its own between, in a list of that
@@ -310,6 +314,7 @@ static void test_nested(void) {
   list[15] = 100;
   list[16] = 5, list[17] = 6, list[18] = 70, list[19] = 80;
   inst_at(list + N, 30, 40, 1);
+  list[N + 20] = 1;
   head_at(list + 2 * N, 50, 60, 7, 1, 1);
   mb_host_group_set(8, list, m, 3);
   double outer[N];
@@ -322,7 +327,8 @@ static void test_nested(void) {
   f[16] = 1, f[17] = 10, f[18] = 60, f[19] = 1000;
   poison(f + N, 5);
   float o[6 * N];
-  mb_groups_floats(o, f, 6);
+  // (it says more than it holds: nothing there, compacted out)
+  CHECK(mb_groups_floats(o, f, 6) == 4);
   CHECK(o[0] == 11011 && o[1] == 22022);
   CHECK(o[N] == 11013 && o[N + 1] == 22024 && o[N + 12] == 108);
   CHECK(o[2 * N] == 11030 && o[2 * N + 1] == 22040 && o[2 * N + 5] == 1);
@@ -330,25 +336,22 @@ static void test_nested(void) {
   // (the header's own clip and the outer's, as much of both; none of its own: the outer's)
   CHECK(o[16] == 5 && o[17] == 10 && o[18] == 60 && o[19] == 80);
   CHECK(o[3 * N + 16] == 1 && o[3 * N + 17] == 10 && o[3 * N + 18] == 60 && o[3 * N + 19] == 1000);
-  // (it says more than it holds: nothing there)
-  for (int j = 4 * N; j < 6 * N; j++) CHECK(o[j] == 0);
 
   // fewer than it holds: cut off there, what is after it as it is
   head_at(f, 0, 0, 8, 0, 1);
   inst_at(f + N, 77, 78, 0);
-  mb_groups_floats(o, f, 2);
+  CHECK(mb_groups_floats(o, f, 2) == 2);
   CHECK(o[0] == 11 && o[N] == 77);
   // more than the frame has room for; a part of a group past what it holds, one not kept, of no number: nothing
   head_at(f, 0, 0, 8, 0, 100);
   poison(f + N, 1);
-  mb_groups_floats(o, f, 2);
+  CHECK(mb_groups_floats(o, f, 2) == 2);
   CHECK(o[0] == 11 && o[N] == 13);
   static const int none[4][3] = {{7, 1, 2}, {7, -1, 2}, {6, 0, 2}, {0, 0, 2}};
   for (int i = 0; i < 4; i++) {
     head_at(f, 0, 0, none[i][0], none[i][1], none[i][2]);
     poison(f + N, 1);
-    mb_groups_floats(o, f, 2);
-    for (int j = 0; j < 2 * N; j++) CHECK(o[j] == 0);
+    CHECK(mb_groups_floats(o, f, 2) == 0);
   }
   // how many said as none: one
   head_at(f, 0, 0, 7, 0, 0);
@@ -372,15 +375,14 @@ static void test_round(void) {
   head_at(g + N, 1, 1, 7, 0, 40);
   head_at(g + 2 * N, 2, 2, 7, 0, 40);
   mb_host_group_set(7, g, m, 3);
-  mb_groups_floats(o, f, 40);
+  // (what it said past what it draws: compacted out, the count returned what is drawn)
+  CHECK(mb_groups_floats(o, f, 40) == 8);
   for (int i = 0; i < 8; i++) CHECK(o[i * N] == 5 + i);
-  for (int j = 8 * N; j < 40 * N; j++) CHECK(o[j] == 0);
   head_at(g, 0, 0, 8, 0, 40);
   mb_host_group_set(7, g, m, 1);
   head_at(g, 0, 0, 7, 0, 40);
   mb_host_group_set(8, g, m, 1);
-  mb_groups_floats(o, f, 40);
-  for (int j = 0; j < 40 * N; j++) CHECK(o[j] == 0);
+  CHECK(mb_groups_floats(o, f, 40) == 0);
   forget();
 }
 
@@ -394,8 +396,7 @@ static void test_no_room(void) {
   CHECK(mb_groups_cap == 0 && !mb_group_find(1));
   mb_host_group_drop(1);
   head_at(f, 0, 0, 1, 0, 1);
-  mb_groups_floats(o, f, 1);
-  CHECK(o[0] == 0);
+  CHECK(mb_groups_floats(o, f, 1) == 0);
   calloc_fails = 0;
   mb_host_group_set(1, e, m, 1);
   calloc_fails = 1;
@@ -412,7 +413,89 @@ static void test_no_room(void) {
   forget();
 }
 
+static void test_cull(void) {
+  // off-clip geometry compacted out, order kept, the count returned what is drawn
+  double f[7 * N];
+  float o[7 * N];
+  inst_at(f, 1, 1, 0);
+  inst_at(f + N, 5000, 5, 1);
+  f[N + 18] = 100, f[N + 19] = 100;
+  inst_at(f + 2 * N, 2, 2, 4);
+  f[2 * N + 18] = 1, f[2 * N + 19] = 1;
+  inst_at(f + 3 * N, 3, 3, 0);
+  f[3 * N + 16] = 50, f[3 * N + 18] = 10;
+  inst_at(f + 4 * N, 4, 4, 2);
+  // (a shadow's blur grows it: 3 a sigma and 2 more, so one 6 past its clip is still drawn)
+  f[4 * N + 7] = 2;
+  f[4 * N + 16] = 20, f[4 * N + 18] = 100, f[4 * N + 19] = 100;
+  for (int k = 5; k < 7; k++) {
+    for (int j = 0; j < N; j++) f[k * N + j] = k * 100 + j + 0.1;
+    f[k * N + 5] = 12;
+  }
+  CHECK(mb_groups_floats(o, f, 7) == 5);
+  CHECK(o[0] == 1 && o[N] == 2 && o[N + 5] == 4 && o[2 * N] == 4 && o[2 * N + 5] == 2);
+  // (an image is never culled, however far from its clip; the shapes' pieces stay at the tail as they were)
+  for (int k = 3; k < 5; k++)
+    for (int j = 0; j < N; j++) CHECK(o[k * N + j] == (float)f[(k + 2) * N + j]);
+  // a lens's children all kept, off-clip or not: the lens counts them
+  inst_at(f, 0, 0, 8);
+  f[12] = 2;
+  inst_at(f + N, 9000, 9000, 0);
+  f[N + 18] = 10, f[N + 19] = 10;
+  inst_at(f + 2 * N, 9000, 9000, 1);
+  f[2 * N + 18] = 10, f[2 * N + 19] = 10;
+  inst_at(f + 3 * N, 9000, 9000, 1);
+  f[3 * N + 18] = 10, f[3 * N + 19] = 10;
+  CHECK(mb_groups_floats(o, f, 4) == 3);
+  CHECK(o[5] == 8 && o[N] == 9000 && o[2 * N] == 9000);
+  // a rounded clip turned inside out still covers near its corner: not culled
+  inst_at(f, 0, 0, 0);
+  f[16] = 5, f[17] = 5, f[18] = 0, f[19] = 0;
+  for (int j = 24; j < 28; j++) f[j] = 4;
+  CHECK(mb_groups_floats(o, f, 1) == 1);
+  // a group of rows wholly past its header's clip skipped at once; one wholly in it drawn out as it is
+  double g[2 * N], m[2] = {0, 0};
+  inst_at(g, 0, 0, 0);
+  inst_at(g + N, 0, 30, 1);
+  // (no clip of their own: one that takes all)
+  for (int i = 0; i < 2; i++) g[i * N + 16] = g[i * N + 17] = -1e6, g[i * N + 18] = g[i * N + 19] = 1e6;
+  mb_host_group_set(3, g, m, 2);
+  mb_group *kept = mb_group_find(3);
+  CHECK(kept && kept->all_cullable && kept->all_unclipped && kept->min_x == -1 && kept->max_y == 50);
+  head_at(f, 0, 500, 3, 0, 2);
+  f[16] = 0, f[17] = 0, f[18] = 100, f[19] = 100;
+  inst_at(f + 2 * N, 7, 7, 0);
+  CHECK(mb_groups_floats(o, f, 3) == 1 && o[0] == 7);
+  head_at(f, 10, 20, 3, 0, 2);
+  f[16] = 0, f[17] = 0, f[18] = 100, f[19] = 100;
+  CHECK(mb_groups_floats(o, f, 3) == 3 && o[0] == 10 && o[1] == 20 && o[N + 1] == 50 && o[2 * N] == 7);
+  // (cut to the header's clip)
+  CHECK(o[19] == 100 && o[N + 19] == 100);
+  // every instance in its place (mb_groups_floats_all, as damage::Groups draws it out): the group past the clip
+  // drawn out where it is, a part said past its end and one not kept zeros, the count the frame's
+  head_at(f, 0, 500, 3, 0, 2);
+  f[16] = 0, f[17] = 0, f[18] = 100, f[19] = 100;
+  poison(f + N, 1);
+  head_at(f + 2 * N, 0, 0, 77, 0, 2);
+  poison(f + 3 * N, 1);
+  head_at(f + 4 * N, 0, 0, 3, 1, 2);
+  poison(f + 5 * N, 1);
+  inst_at(f + 6 * N, 9000, 9000, 0);
+  f[6 * N + 18] = 10, f[6 * N + 19] = 10;
+  CHECK(mb_groups_floats_all(o, f, 7) == 7);
+  CHECK(o[1] == 500 && o[N + 1] == 530 && o[6 * N] == 9000);
+  for (int j = 2 * N; j < 6 * N; j++) CHECK(o[j] == 0);
+  CHECK(mb_groups_floats(o, f, 7) == 0);
+  // half in: each row cut on its own
+  inst_at(f + 2 * N, 7, 7, 0);
+  head_at(f, 0, 75, 3, 0, 2);
+  f[16] = 0, f[17] = 0, f[18] = 100, f[19] = 100;
+  CHECK(mb_groups_floats(o, f, 3) == 2 && o[1] == 75 && o[N] == 7);
+  forget();
+}
+
 int main(void) {
+  test_cull();
   test_round();
   test_no_room();
   test_churn();

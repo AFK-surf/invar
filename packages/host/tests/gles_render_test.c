@@ -9,7 +9,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <dirent.h>
 #include <time.h>
+#include <unistd.h>
 #include <zlib.h>
 #include "moonbit.h"
 #include "corner_sl.h"
@@ -174,6 +176,15 @@ static GLenum checked_get_error(void) {
 #undef glGetError
 #define glGetError checked_get_error
 
+// (shaders compiled: a context set up compiles none, a frame only what it draws with, one from the binary cache none)
+static int shader_compiles;
+static void checked_compile_shader(GLuint s) {
+  shader_compiles++;
+  epoxy_glCompileShader(s);
+}
+#undef glCompileShader
+#define glCompileShader checked_compile_shader
+
 #include "gles_render.h"
 
 int mb_atlas_pages_said;
@@ -266,6 +277,15 @@ int main(void) {
   }
 
   gl_setup();
+
+  // 0) a context set up compiles no program: each is made as a frame first draws with it (gles_render.h use_prog)
+  {
+    CHECK(shader_compiles == 0);
+    int none = 1;
+    for (int k = 0; k <= MB_KINDS; k++) none &= progs[k].p == 0;
+    CHECK(none && prog_flat == 0 && prog_rect == 0 && post == 0 && ad_prog == 0);
+    printf("gles_render: lazy_setup_compiles_none ok\n");
+  }
 
   GLuint test_tex = 0, test_fb = 0;
   fb_w = 300;
@@ -1365,6 +1385,112 @@ int main(void) {
     gl_atlas_fail_most[0] = saved_fail0;
     gl_atlas_fail_most[1] = saved_fail1;
     printf("gles_render: atlas_size_fallback_and_gfxstream_2048_multipage ok\n");
+  }
+
+  // N) programs made as frames first need them, kept in the binary cache, loaded from it as a context is set up again;
+  //    off-clip geometry compacted out of the frame without changing a pixel
+  {
+    sim_max_2d = sim_max_3d = sim_reject_3d_over = 0;
+    size_t nb = (size_t)fb_w * (size_t)fb_h * 4;
+    gl_set_prog_cache_dir(NULL);
+    gl_setup();
+    int none = 1;
+    for (int k = 0; k <= MB_KINDS; k++) none &= progs[k].p == 0;
+    CHECK(none && prog_flat == 0 && prog_rect == 0 && post == 0 && ad_prog == 0);
+    double sc[2 * MB_INST];
+    rect_at(sc, 10, 10, 60, 40, 0, 0.9, 0.3, 0.2, 0, 150.0, 300.0);
+    // (wholly past its clip, 0..150 x 0..300: culled, groups.h)
+    rect_at(sc + MB_INST, 500, 20, 30, 30, 0, 0.1, 0.8, 0.1, 0, 150.0, 300.0);
+    shader_compiles = 0;
+    glass_forget();
+    reset_counters(test_fb);
+    gl_present(sc, 2, 0.95, 0.95, 0.96);
+    CHECK(kept_count == 1);
+    // (a plain rect's program and the vertex shader it shares, nothing of glass or the passes)
+    CHECK(shader_compiles >= 1 && shader_compiles <= 3);
+    CHECK(progs[5].p == 0 && progs[6].p == 0 && progs[13].p == 0 && progs[8].p == 0 && post == 0 && ad_prog == 0);
+    // (nor the program of any kind, the heaviest: a frame of kinds with programs of their own never needs it)
+    CHECK(progs[MB_SLOT_ANY].p == 0);
+    unsigned char *with_off = pixels_of_fb(test_fb);
+    epoxy_glBindFramebuffer(GL_FRAMEBUFFER, test_fb);
+    glass_forget();
+    gl_present(sc, 1, 0.95, 0.95, 0.96);
+    CHECK(kept_count == 1);
+    unsigned char *without = pixels_of_fb(test_fb);
+    epoxy_glBindFramebuffer(GL_FRAMEBUFFER, test_fb);
+    CHECK(memcmp(with_off, without, nb) == 0);
+    free(without);
+    printf("gles_render: lazy_first_frame_and_offclip_compaction ok (%d shaders)\n", shader_compiles);
+
+    char dir[] = "/tmp/gles_render_test_progs.XXXXXX";
+    if (mkdtemp(dir)) {
+      gl_set_prog_cache_dir(dir);
+      gl_setup();
+      if (prog_bin_capable()) {
+        int stores = prog_cache_stores;
+        glass_forget();
+        gl_present(sc, 2, 0.95, 0.95, 0.96);
+        CHECK(prog_cache_stores > stores);
+        int files = 0;
+        DIR *d = opendir(dir);
+        for (struct dirent *e; d && (e = readdir(d));)
+          if (strstr(e->d_name, ".glbin")) files++;
+        if (d) closedir(d);
+        CHECK(files == prog_cache_stores - stores);
+        unsigned char *compiled = pixels_of_fb(test_fb);
+        epoxy_glBindFramebuffer(GL_FRAMEBUFFER, test_fb);
+        CHECK(memcmp(compiled, with_off, nb) == 0);
+        // a new start: the programs loaded from the cache as the context is set up, none compiled for its frames
+        int hits = prog_cache_hits;
+        shader_compiles = 0;
+        gl_setup();
+        CHECK(prog_cache_hits > hits && shader_compiles == 0);
+        glass_forget();
+        gl_present(sc, 2, 0.95, 0.95, 0.96);
+        CHECK(shader_compiles == 0);
+        unsigned char *cached = pixels_of_fb(test_fb);
+        epoxy_glBindFramebuffer(GL_FRAMEBUFFER, test_fb);
+        CHECK(memcmp(cached, compiled, nb) == 0);
+        // a file cut short (a write that never ended): dropped and compiled again, never a program that fails
+        d = opendir(dir);
+        char path[700];
+        int cut = 0;
+        for (struct dirent *e; d && (e = readdir(d));) {
+          if (!strstr(e->d_name, ".glbin")) continue;
+          snprintf(path, sizeof path, "%s/%s", dir, e->d_name);
+          if (truncate(path, 7) == 0) cut++;
+        }
+        if (d) closedir(d);
+        CHECK(cut == files);
+        shader_compiles = 0;
+        gl_setup();
+        CHECK(shader_compiles == 0);
+        glass_forget();
+        gl_present(sc, 2, 0.95, 0.95, 0.96);
+        CHECK(shader_compiles >= 1);
+        unsigned char *again = pixels_of_fb(test_fb);
+        epoxy_glBindFramebuffer(GL_FRAMEBUFFER, test_fb);
+        CHECK(memcmp(again, compiled, nb) == 0);
+        free(again);
+        free(cached);
+        free(compiled);
+        printf("gles_render: program_binary_cache_roundtrip ok (%d stored)\n", files);
+      } else {
+        printf("gles_render: program_binary_cache_roundtrip skipped (no program binary formats)\n");
+      }
+      DIR *d = opendir(dir);
+      char path[700];
+      for (struct dirent *e; d && (e = readdir(d));) {
+        if (e->d_name[0] == '.') continue;
+        snprintf(path, sizeof path, "%s/%s", dir, e->d_name);
+        unlink(path);
+      }
+      if (d) closedir(d);
+      rmdir(dir);
+      gl_set_prog_cache_dir(NULL);
+    }
+    free(with_off);
+    CHECK(glGetError() == GL_NO_ERROR);
   }
 
   glass_free();
