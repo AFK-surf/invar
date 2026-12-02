@@ -1,3 +1,4 @@
+import "hostapi"
 import "mbt_compat"
 
 // The system's settings the app is drawn by, kept with its frames as its input is (MBUI_DRAW_LOG=1, a Tester's tape):
@@ -14,7 +15,10 @@ import "mbt_compat"
 //       layer (stream.pion; 2 one that shows it as sRGB; a tape without it: not), H.265 decoded ("h265":1, said only then), AV1 decoded ("av1":1, said only then), more contrast asked
 //       ("contrast":1, said only then), the soft
 //       keyboard's height (points; each step of its motion a line), the system saying a copy itself (device.pion), the
-//       system's size of words (font_scale; said only when not 1, a line without it: 1)
+//       system's size of words (font_scale; said only when not 1, a line without it: 1), who spaces Chinese and
+//       Japanese words ("spaced": hostapi::words_spaced's 0 ui, 1 the host's shaper; said only when someone does, a
+//       line without it: nobody, a Tester's own): what sets where a line may end on a mark's empty half (text.pion's
+//       trail), so a run's words wrap again where they wrapped
 
 ///|
 /// The settings last kept on the tape ("" none yet).
@@ -48,6 +52,10 @@ fn env_at_frame() -> Unit {
   let fs = font_scale()
   if fs != 1.0 {
     m.set("font", mbt_compat::MbtJson::number(fs))
+  }
+  let spaced = spaced_now()
+  if spaced != hostapi::words_spaced_none {
+    m.set("spaced", mbt_compat::MbtJson::number(spaced.to_double()))
   }
   let line = "ENV " + mbt_compat::MbtJson::object(m).stringify()
   if line != env_kept.v {
@@ -150,6 +158,14 @@ fn replay_env(f : FakeHost, line : String) -> Unit {
   f.font_scale = match m.get("font") {
     Option::Some(.Number(d, _)) if d > 0.0 => d
     _ => 1.0
+  }
+  // (who spaces words, as the run's host did: a line without it, a Tester's own; asked again as words are next shaped)
+  match m.get("spaced") {
+    Option::Some(.Number(d, _)) if d.to_int() != f.words_spaced => {
+      f.words_spaced = d.to_int()
+      spaced_said.v = Option::None
+    }
+    _ => ()
   }
   f.wants = true
 }
