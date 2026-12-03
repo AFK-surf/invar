@@ -1,0 +1,208 @@
+// Vector pictures (SVG) copied to the clipboard are rasterized to PNG so native clipboards accept them.
+
+import "hostapi"
+import "mbt_compat"
+import "pixels"
+
+///|
+fn clip_test_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("clipboard_image_test: " + msg)
+  }
+}
+
+///|
+fn clip_test_ascii(s : String) -> Bytes {
+  let out : Array[Byte] = []
+  for i in 0..<s.length() {
+    out.push(s[i].to_int().to_byte())
+  }
+  mbt_compat::bytes_from_array(out)
+}
+
+///|
+fn clip_test_px_eq(rgba : FixedArray[Byte], off : Int, r : Int, g : Int, b : Int, a : Int, msg : String) -> Unit {
+  let ok =
+  rgba[off] == r.to_byte() &&
+  rgba[off + 1] == g.to_byte() &&
+  rgba[off + 2] == b.to_byte() &&
+  rgba[off + 3] == a.to_byte()
+  if !ok {
+    panic(
+      "clipboard_image_test: " + msg +
+      " want=(" + r.to_string() + "," + g.to_string() + "," + b.to_string() + "," + a.to_string() + ")" +
+      " got=(" + rgba[off].to_int().to_string() + "," + rgba[off + 1].to_int().to_string() + "," + rgba[off + 2].to_int().to_string() + "," + rgba[off + 3].to_int().to_string() + ")",
+    )
+  }
+}
+
+///|
+test "clipboard_set_image rasterizes opaque SVG via VecParsedPremul, reuses parsed cache, and outputs valid PNG" {
+  let parse_calls : mbt_compat::Ref[Int] = mbt_compat::ref_new(0)
+  let draw_px : Array[Int] = []
+  set_vector_pictures_parsed(fn(data) {
+    ignore(data)
+    parse_calls.v = parse_calls.v + 1
+    Some(fn(px) {
+      draw_px.push(px)
+      let w = 2
+      let h = 2
+      // 4 opaque pixels: red, green, blue, white
+      Some(
+        (
+          w,
+          h,
+          FixedArray::from_array([
+            0xFF.to_byte(), 0x00.to_byte(), 0x00.to_byte(), 0xFF.to_byte(),
+            0x00.to_byte(), 0xFF.to_byte(), 0x00.to_byte(), 0xFF.to_byte(),
+            0x00.to_byte(), 0x00.to_byte(), 0xFF.to_byte(), 0xFF.to_byte(),
+            0xFF.to_byte(), 0xFF.to_byte(), 0xFF.to_byte(), 0xFF.to_byte(),
+          ]),
+        ),
+      )
+    })
+  })
+  let t = Tester::new(fn(_) { () }, w=200.0, h=200.0)
+  let h = hostapi::host()
+  let prev = h.clipboard_set_image
+  let got : Array[Bytes] = []
+  h.clipboard_set_image = fn(b) {
+    got.push(b)
+    prev(b)
+  }
+  let svg = clip_test_ascii("<svg xmlns='http://www.w3.org/2000/svg' width='600' height='400'/>")
+  // Pre-populate parsed cache as viewing a vector diagram does.
+  ignore(host_bytes("mem:diagram/c1", svg, 1024))
+  clip_test_check(parse_calls.v == 1, "initial parse_calls == 1")
+  clip_test_check(clipboard_set_image(svg, natural_side=600.0), "clipboard_set_image opaque SVG returns true")
+  // Reused the cached parsed SVG without re-parsing and without adding an empty key.
+  clip_test_check(parse_calls.v == 1, "reused parsed cache via physical_equal")
+  clip_test_check(!vector_parsed_cache.contains(""), "no empty key added to vector_parsed_cache")
+  // Distinct Bytes instance with identical content also reuses parsed cache via bytes_eq.
+  let svg_copy = clip_test_ascii("<svg xmlns='http://www.w3.org/2000/svg' width='600' height='400'/>")
+  clip_test_check(clipboard_set_image(svg_copy, natural_side=600.0), "clipboard_set_image copy returns true")
+  clip_test_check(parse_calls.v == 1, "reused parsed cache via content equality")
+  clip_test_check(
+    draw_px.length() == 3 && draw_px[0] == 1024 && draw_px[1] == 1200 && draw_px[2] == 1200,
+    "draw_px == [1024, 1200, 1200]",
+  )
+  clip_test_check(got.length() == 2, "two clipboard writes")
+  clip_test_check(pixels::is_png(got[0]), "expected PNG bytes on clipboard")
+  match pixels::decode_png(got[0]) {
+    Some((w, h_px, rgba)) => {
+      clip_test_check(w == 2 && h_px == 2, "decoded 2x2")
+      clip_test_px_eq(rgba, 0, 255, 0, 0, 255, "px(0,0) red")
+      clip_test_px_eq(rgba, 4, 0, 255, 0, 255, "px(1,0) green")
+      clip_test_px_eq(rgba, 8, 0, 0, 255, 255, "px(0,1) blue")
+      clip_test_px_eq(rgba, 12, 255, 255, 255, 255, "px(1,1) white")
+    }
+    Option::None => clip_test_check(false, "clipboard PNG failed to decode")
+  }
+  // Natural side above cap clamps to 4096; tiny clamps to 1; unknown natural side defaults to 2048.
+  clip_test_check(clipboard_set_image(svg, natural_side=5000.0), "clamped max returns true")
+  clip_test_check(clipboard_set_image(svg, natural_side=0.1), "clamped min returns true")
+  clip_test_check(clipboard_set_image(svg), "default natural_side returns true")
+  // Uncached SVG falls through to parse(data).
+  let svg_other = clip_test_ascii("<svg xmlns='http://www.w3.org/2000/svg' width='10' height='10'/>")
+  clip_test_check(clipboard_set_image(svg_other, natural_side=10.0), "uncached SVG returns true")
+  clip_test_check(parse_calls.v == 2, "uncached SVG invoked parse")
+  clip_test_check(
+    draw_px.length() == 7 &&
+    draw_px[3] == 4096 &&
+    draw_px[4] == 1 &&
+    draw_px[5] == 2048 &&
+    draw_px[6] == 20,
+    "draw_px sequence matches [..., 4096, 1, 2048, 20]",
+  )
+  h.clipboard_set_image = prev
+  t.draw()
+  vector_parsed_clear()
+  vector_pictures.v = VecNone
+  t.dispose()
+}
+
+///|
+test "clipboard_set_image preserves alpha for translucent SVG, rejects unrasterizable SVG, and passes raster through" {
+  let t = Tester::new(fn(_) { () }, w=200.0, h=200.0)
+  let h = hostapi::host()
+  let prev = h.clipboard_set_image
+  let got : Array[Bytes] = []
+  h.clipboard_set_image = fn(b) {
+    got.push(b)
+    prev(b)
+  }
+  // Premultiplied translucent red (straight (255, 0, 0, 128) -> premul (128, 0, 0, 128)),
+  // transparent pixel, and opaque green pixel.
+  set_vector_pictures_premul(fn(_, _) {
+    Some(
+      (
+        3,
+        1,
+        FixedArray::from_array([
+          0x80.to_byte(), 0x00.to_byte(), 0x00.to_byte(), 0x80.to_byte(),
+          0x00.to_byte(), 0x00.to_byte(), 0x00.to_byte(), 0x00.to_byte(),
+          0x00.to_byte(), 0xFF.to_byte(), 0x00.to_byte(), 0xFF.to_byte(),
+        ]),
+      ),
+    )
+  })
+  let svg = clip_test_ascii("<svg xmlns='http://www.w3.org/2000/svg' width='3' height='1'/>")
+  clip_test_check(clipboard_set_image(svg, natural_side=3.0), "translucent VecPremul returns true")
+  clip_test_check(got.length() == 1, "one clipboard write")
+  clip_test_check(pixels::is_png(got[0]), "translucent output is PNG")
+  match pixels::decode_png(got[0]) {
+    Some((w, h_px, rgba)) => {
+      clip_test_check(w == 3 && h_px == 1, "decoded 3x1")
+      clip_test_px_eq(rgba, 0, 255, 0, 0, 128, "unpremul translucent red")
+      clip_test_px_eq(rgba, 4, 0, 0, 0, 0, "transparent pixel")
+      clip_test_px_eq(rgba, 8, 0, 255, 0, 255, "opaque green pixel")
+    }
+    Option::None => clip_test_check(false, "translucent clipboard PNG failed to decode")
+  }
+  // Unrasterizable SVG returns false without touching host clipboard.
+  set_vector_pictures(fn(_, _) { Option::None })
+  clip_test_check(!clipboard_set_image(svg), "unrasterizable SVG returns false")
+  clip_test_check(got.length() == 1, "clipboard untouched on failed SVG")
+  // Invalid raster dimensions return false without touching host clipboard.
+  set_vector_pictures(fn(_, _) { Some((0, 1, FixedArray::from_array([]))) })
+  clip_test_check(!clipboard_set_image(svg), "zero-width raster returns false")
+  clip_test_check(got.length() == 1, "clipboard untouched on invalid dims")
+  // Empty bytes return false.
+  clip_test_check(!clipboard_set_image(mbt_compat::bytes_from_array([])), "empty bytes returns false")
+  clip_test_check(got.length() == 1, "clipboard untouched on empty bytes")
+  // Raster bytes (JPEG) pass through unchanged.
+  let jpg = mbt_compat::bytes_from_array([
+    0xFF.to_byte(), 0xD8.to_byte(), 0xFF.to_byte(), 0xE0.to_byte(),
+    0x66.to_byte(), 0x61.to_byte(), 0x6B.to_byte(), 0x65.to_byte(),
+  ])
+  clip_test_check(clipboard_set_image(jpg), "JPEG passthrough returns true")
+  clip_test_check(got.length() == 2, "JPEG wrote to clipboard")
+  clip_test_check(mbt_compat::bytes_eq(got[1], jpg), "JPEG bytes unchanged")
+  // Ctx::copy_image also rasterizes SVG via VecStraight (exercising translucent straight alpha).
+  set_vector_pictures(fn(_, _) {
+    Some((
+      2,
+      1,
+      FixedArray::from_array([
+        0x12.to_byte(), 0x34.to_byte(), 0x56.to_byte(), 0xFF.to_byte(),
+        0xAA.to_byte(), 0xBB.to_byte(), 0xCC.to_byte(), 0x80.to_byte(),
+      ]),
+    ))
+  })
+  g().copy_image(svg)
+  clip_test_check(got.length() == 3, "Ctx::copy_image wrote to clipboard")
+  clip_test_check(pixels::is_png(got[2]), "Ctx::copy_image output is PNG")
+  match pixels::decode_png(got[2]) {
+    Some((w, h_px, rgba)) => {
+      clip_test_check(w == 2 && h_px == 1, "Ctx::copy_image decoded 2x1")
+      clip_test_px_eq(rgba, 0, 0x12, 0x34, 0x56, 0xFF, "VecStraight opaque pixel")
+      clip_test_px_eq(rgba, 4, 0xAA, 0xBB, 0xCC, 0x80, "VecStraight translucent pixel unchanged")
+    }
+    Option::None => clip_test_check(false, "Ctx::copy_image SVG PNG failed to decode")
+  }
+  h.clipboard_set_image = prev
+  t.draw()
+  vector_parsed_clear()
+  vector_pictures.v = VecNone
+  t.dispose()
+}

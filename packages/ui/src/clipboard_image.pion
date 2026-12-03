@@ -1,0 +1,161 @@
+// Vector pictures (SVG) rasterized to PNG before handing them to a native clipboard: Windows WIC, Apple NSImage/UIImage,
+// and GTK GdkTexture decode raster formats (PNG, JPEG, WebP, ...) but silently reject SVG bytes.
+
+import "hostapi"
+import "mbt_compat"
+import "pixels"
+
+///|
+let clipboard_svg_default_px : Int = 2048
+
+///|
+let clipboard_svg_max_px : Int = 4096
+
+///|
+/// Read-only lookup of a cached parsed vector drawer for `data` without mutating cache keys.
+fn vector_parsed_find(data : Bytes) -> Option[(Int) -> Option[(Int, Int, FixedArray[Byte])]] {
+  let it = mbt_compat::ordered_map_iter_lazy(vector_parsed_cache)
+  while true {
+    match (it.next)() {
+      Some((_, v)) => {
+        let (cached_bytes, draw) = v
+        if physical_equal(cached_bytes, data) || (cached_bytes.length() == data.length() && mbt_compat::bytes_eq(cached_bytes, data)) {
+          return Some(draw)
+        }
+      }
+      Option::None => break
+    }
+  }
+  Option::None
+}
+
+///|
+/// Whether every pixel of `rgba` (`w` × `h`) has full alpha (255).
+fn clipboard_rgba_opaque(rgba : FixedArray[Byte], w : Int, h : Int) -> Bool {
+  let n = w * h
+  let opaque = 0xFF.to_byte()
+  for i in 0..<n {
+    if rgba[i * 4 + 3] != opaque {
+      return false
+    }
+  }
+  true
+}
+
+///|
+/// Premultiplied RGBA pixels (`n` pixels) converted to straight RGBA for PNG encoding.
+fn clipboard_unpremul_rgba(premul : FixedArray[Byte], n : Int) -> FixedArray[Byte] {
+  let out = FixedArray::make(n * 4, 0.to_byte())
+  let opaque = 0xFF.to_byte()
+  for i in 0..<n {
+    let k = i * 4
+    let a = premul[k + 3].to_int()
+    if a == 255 {
+      out[k] = premul[k]
+      out[k + 1] = premul[k + 1]
+      out[k + 2] = premul[k + 2]
+      out[k + 3] = opaque
+    } else if a > 0 {
+      for j in 0..<3 {
+        let v = premul[k + j].to_int()
+        let u = (v * 255 + a / 2) / a
+        out[k + j] = (if u > 255 { 255 } else { u }).to_byte()
+      }
+      out[k + 3] = premul[k + 3]
+    }
+  }
+  out
+}
+
+///|
+/// Encodes rasterized RGBA pixels as a PNG suitable for system clipboards: opaque pictures use compressed 24-bit RGB
+/// (`pixels::PngRows`); pictures with transparency preserve straight alpha (`pixels::png`).
+fn clipboard_encode_png(w : Int, h : Int, rgba : FixedArray[Byte], premul : Bool) -> Option[Bytes] {
+  if w <= 0 || h <= 0 || w > 16384 || h > 16384 || rgba.length() < w * h * 4 {
+    return Option::None
+  }
+  if clipboard_rgba_opaque(rgba, w, h) {
+    let rows = pixels::PngRows::new(w, h)
+    rows.add(rgba, h)
+    Some(rows.end())
+  } else if premul {
+    Some(png_of(w, h, clipboard_unpremul_rgba(rgba, w * h)))
+  } else {
+    Some(png_of(w, h, rgba))
+  }
+}
+
+///|
+/// Rasterizes an SVG picture to PNG bytes at `px` on its longer side using the registered vector drawer.
+fn vector_clipboard_png(data : Bytes, px : Int) -> Option[Bytes] {
+  match vector_pictures.v {
+    VecParsedPremul(parse) => {
+      let draw_opt = match vector_parsed_find(data) {
+        Some(draw) => Some(draw)
+        Option::None => parse(data)
+      }
+      match draw_opt {
+        Some(draw) =>
+        match draw(px) {
+          Some((w, h, premul)) => clipboard_encode_png(w, h, premul, true)
+          Option::None => Option::None
+        }
+        Option::None => Option::None
+      }
+    }
+    VecPremul(draw) =>
+    match draw(data, px) {
+      Some((w, h, premul)) => clipboard_encode_png(w, h, premul, true)
+      Option::None => Option::None
+    }
+    VecStraight(draw) =>
+    match draw(data, px) {
+      Some((w, h, straight)) => clipboard_encode_png(w, h, straight, false)
+      Option::None => Option::None
+    }
+    VecNone => Option::None
+  }
+}
+
+///|
+/// Pixel size on the longer side for copying an SVG picture: at least 2x its natural side (or the window's scale if
+/// higher), clamped to `clipboard_svg_max_px`; `clipboard_svg_default_px` when its natural size is unknown.
+fn clipboard_svg_px(natural_side : Double) -> Int {
+  if !(natural_side > 0.0) {
+    return clipboard_svg_default_px
+  }
+  let s = g().scale
+  let scale = if s > 8.0 { 8.0 } else if s > 2.0 { s } else { 2.0 }
+  let scaled = natural_side * scale
+  let max_d = clipboard_svg_max_px.to_double()
+  if scaled >= max_d {
+    clipboard_svg_max_px
+  } else if scaled <= 1.0 {
+    1
+  } else {
+    scaled.round().to_int()
+  }
+}
+
+///|
+/// Puts the picture `data` (an image file's bytes) on the system's clipboard as an image other apps paste.
+/// Vector pictures (SVG) are rasterized to PNG first so native clipboards that decode only raster formats accept them;
+/// returns false without touching the clipboard when `data` is empty or an SVG cannot be rasterized.
+pub fn clipboard_set_image(data : Bytes, natural_side? : Double) -> Bool {
+  let natural_side = match natural_side { Some(v) => v, None => 0.0 }
+  if data.length() == 0 {
+    return false
+  }
+  if looks_like_svg(data) {
+    match vector_clipboard_png(data, clipboard_svg_px(natural_side)) {
+      Some(png) => {
+        hostapi::clipboard_set_image(png)
+        true
+      }
+      Option::None => false
+    }
+  } else {
+    hostapi::clipboard_set_image(data)
+    true
+  }
+}
