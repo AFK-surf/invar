@@ -23,10 +23,10 @@ fn clip_test_ascii(s : String) -> Bytes {
 ///|
 fn clip_test_px_eq(rgba : FixedArray[Byte], off : Int, r : Int, g : Int, b : Int, a : Int, msg : String) -> Unit {
   let ok =
-    rgba[off] == r.to_byte() &&
-    rgba[off + 1] == g.to_byte() &&
-    rgba[off + 2] == b.to_byte() &&
-    rgba[off + 3] == a.to_byte()
+  rgba[off] == r.to_byte() &&
+  rgba[off + 1] == g.to_byte() &&
+  rgba[off + 2] == b.to_byte() &&
+  rgba[off + 3] == a.to_byte()
   if !ok {
     panic(
       "clipboard_image_test: " + msg +
@@ -116,7 +116,8 @@ test "clipboard_set_image rasterizes opaque SVG via VecParsedPremul, reuses pars
   )
   h.clipboard_set_image = prev
   t.draw()
-  set_vector_pictures(fn(_, _) { Option::None })
+  vector_parsed_clear()
+  vector_pictures.v = VecNone
   t.dispose()
 }
 
@@ -201,6 +202,7 @@ test "clipboard_set_image preserves alpha for translucent SVG, rejects unrasteri
   }
   h.clipboard_set_image = prev
   t.draw()
-  set_vector_pictures(fn(_, _) { Option::None })
+  vector_parsed_clear()
+  vector_pictures.v = VecNone
   t.dispose()
 }

@@ -96,23 +96,23 @@ fn vector_clipboard_png(data : Bytes, px : Int) -> Option[Bytes] {
       }
       match draw_opt {
         Some(draw) =>
-          match draw(px) {
-            Some((w, h, premul)) => clipboard_encode_png(w, h, premul, true)
-            Option::None => Option::None
-          }
+        match draw(px) {
+          Some((w, h, premul)) => clipboard_encode_png(w, h, premul, true)
+          Option::None => Option::None
+        }
         Option::None => Option::None
       }
     }
     VecPremul(draw) =>
-      match draw(data, px) {
-        Some((w, h, premul)) => clipboard_encode_png(w, h, premul, true)
-        Option::None => Option::None
-      }
+    match draw(data, px) {
+      Some((w, h, premul)) => clipboard_encode_png(w, h, premul, true)
+      Option::None => Option::None
+    }
     VecStraight(draw) =>
-      match draw(data, px) {
-        Some((w, h, straight)) => clipboard_encode_png(w, h, straight, false)
-        Option::None => Option::None
-      }
+    match draw(data, px) {
+      Some((w, h, straight)) => clipboard_encode_png(w, h, straight, false)
+      Option::None => Option::None
+    }
     VecNone => Option::None
   }
 }
