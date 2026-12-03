@@ -173,6 +173,7 @@ pub fn Moves::reshapes(self : Moves, v : view::View, carry? : () -> Bool, foot? 
 /// `Moves` derive the horizontal offset directly from that shape's drawn center (`shown_cx - to_cx`) so centered
 /// content stays centered inside its pill on every frame — including mid-flight reversals. (`centered` does not apply
 /// to newly created parts riding a `carry` shape via `carried_edges`.) Nothing cuts it on its way: drawn whole.
+// INVAR-EXT: centered horizontal tracking and Snap(0.0) settle
 pub fn Moves::moves_with(self : Moves, v : view::View, centered? : Bool) -> Unit {
   let centered = match centered {
     Some(v) => v
