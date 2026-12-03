@@ -192,6 +192,7 @@ REQUIRED_SYMS=(
   mb_app_gl_current
   mb_host_back_enabled_for
   mb_host_ime_field_session
+  mb_host_update_mark_ready
   mb_host_ime_let_go
   mb_host_set_window_close
   mb_host_window_center

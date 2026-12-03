@@ -449,3 +449,19 @@ test "retained GPU layer API: layer_tex_base, noop defaults, invalid-arg guards,
   debug_assert(destroy_calls[0] == 1 && last_id[0] == 7, "layer_destroy forwarded id")
   set_host_ext(HostExt::noop())
 }
+
+test "host_ext_update_mark_ready_forwards" {
+  let prev = host_ext()
+  let calls = [0]
+  let ext = HostExt::noop()
+  ext.update_mark_ready = fn() -> Unit {
+    calls[0] = calls[0] + 1
+  }
+  set_host_ext(ext)
+  update_mark_ready()
+  update_mark_ready()
+  set_host_ext(prev)
+  if calls[0] != 2 {
+    panic("hostapi::update_mark_ready must forward to HostExt.update_mark_ready")
+  }
+}

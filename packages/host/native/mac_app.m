@@ -12,6 +12,7 @@
 #include <sys/mount.h>
 #include <sys/stat.h>
 #include <sys/file.h>
+#include <signal.h>
 #include <spawn.h>
 #include <crt_externs.h>
 #include <dlfcn.h>
@@ -4222,13 +4223,42 @@ static NSString *mac_default_updater_helper(void) {
 #define MB_MAC_UPDATER_HELPER() mac_default_updater_helper()
 #endif
 
+#ifndef MB_MAC_UPDATER_HELPER_CONFIGURED
+static BOOL mac_default_updater_helper_configured(void) {
+  NSString *rel = [NSBundle.mainBundle objectForInfoDictionaryKey:@"MBUIUpdaterHelper"];
+  if ([rel isKindOfClass:NSString.class] && rel.length) return YES;
+  NSString *def = [NSBundle.mainBundle.bundlePath stringByAppendingPathComponent:@"Contents/Helpers/mbui-updater"];
+  return [NSFileManager.defaultManager isExecutableFileAtPath:def];
+}
+#define MB_MAC_UPDATER_HELPER_CONFIGURED() mac_default_updater_helper_configured()
+#endif
+
 #ifndef MB_MAC_TERMINATE
 #define MB_MAC_TERMINATE() [NSApp terminate:nil]
 #endif
 
-#ifndef MB_MAC_UPDATER_SPAWN
-static BOOL mac_default_spawn_helper_pid(NSString *exe, NSArray<NSString *> *args, BOOL detached, pid_t *out_pid,
-                                         NSString **why) {
+#ifndef MB_MAC_UPDATER_REOPEN
+static void mac_default_updater_reopen(NSString *appPath, NSString *logPath) {
+  NSTask *again = [NSTask new];
+  again.launchPath = @"/bin/sh";
+  again.arguments = @[
+    @"-c",
+    [NSString stringWithFormat:@"while /bin/kill -0 %d 2>/dev/null; do /bin/sleep 0.2; done; "
+                               @"/usr/bin/open \"$0\" && echo \"$(/bin/date) opened $0\" >> \"$1\"",
+                               getpid()],
+    appPath, logPath,
+  ];
+  [again launch];
+}
+#define MB_MAC_UPDATER_REOPEN(app_path, log_path) mac_default_updater_reopen((app_path), (log_path))
+#endif
+
+#ifndef MB_MAC_UPDATER_ACCEPT_TIMEOUT_MS
+#define MB_MAC_UPDATER_ACCEPT_TIMEOUT_MS 8000.0
+#endif
+
+__attribute__((unused)) static BOOL mac_default_spawn_helper_pid(NSString *exe, NSArray<NSString *> *args, BOOL detached,
+                                                                 pid_t *out_pid, NSString **why) {
   if (out_pid) *out_pid = 0;
   if (!exe.length) {
     if (why) *why = @"updater helper path is empty";
@@ -4280,18 +4310,20 @@ static BOOL mac_default_spawn_helper_pid(NSString *exe, NSArray<NSString *> *arg
   return YES;
 }
 
-static BOOL mac_default_spawn_helper(NSString *exe, NSArray<NSString *> *args, BOOL detached, NSString **why) {
+__attribute__((unused)) static BOOL mac_default_spawn_helper(NSString *exe, NSArray<NSString *> *args, BOOL detached,
+                                                             NSString **why) {
   return mac_default_spawn_helper_pid(exe, args, detached, NULL, why);
 }
 
-static BOOL mac_default_spawn_accept(NSString *exe, NSArray<NSString *> *args, NSString *acceptPath, NSString **why) {
+__attribute__((unused)) static BOOL mac_default_spawn_accept(NSString *exe, NSArray<NSString *> *args, NSString *acceptPath,
+                                                             NSString **why) {
   NSFileManager *fm = NSFileManager.defaultManager;
   [fm removeItemAtPath:acceptPath error:NULL];
   pid_t child = 0;
   if (!mac_default_spawn_helper_pid(exe, args, YES, &child, why)) return NO;
-  // Wait up to 8 seconds for the helper to pass all preflight checks and write `acceptPath`,
+  // Wait up to MB_MAC_UPDATER_ACCEPT_TIMEOUT_MS (default 8s) for the helper to pass all preflight checks and write `acceptPath`,
   // or exit early on preflight rejection (unwritable target, quarantined build, bad signature, lock busy).
-  double deadline = mb_now_ms() + 8000.0;
+  double deadline = mb_now_ms() + (double)(MB_MAC_UPDATER_ACCEPT_TIMEOUT_MS);
   struct timespec tick = {0, 20 * 1000 * 1000};
   while (mb_now_ms() < deadline) {
     if ([fm fileExistsAtPath:acceptPath]) {
@@ -4315,9 +4347,31 @@ static BOOL mac_default_spawn_accept(NSString *exe, NSArray<NSString *> *args, N
     [fm removeItemAtPath:acceptPath error:NULL];
     return YES;
   }
+  // Terminate and reap a timed-out helper so it cannot linger as a zombie or swap the bundle unexpectedly later.
+  if (child > 0) {
+    int st = 0;
+    pid_t wp = waitpid(child, &st, WNOHANG);
+    if (wp == 0) {
+      kill(child, SIGTERM);
+      struct timespec killTick = {0, 20 * 1000 * 1000};
+      for (int i = 0; i < 10; i++) {
+        if (waitpid(child, &st, WNOHANG) == child) {
+          wp = child;
+          break;
+        }
+        nanosleep(&killTick, NULL);
+      }
+      if (wp != child) {
+        kill(child, SIGKILL);
+        while (waitpid(child, &st, 0) < 0 && errno == EINTR) {}
+      }
+    }
+  }
+  [fm removeItemAtPath:acceptPath error:NULL];
   if (why) *why = @"updater helper did not confirm preflight in time";
   return NO;
 }
+#ifndef MB_MAC_UPDATER_SPAWN
 #define MB_MAC_UPDATER_SPAWN(exe, args, detached, why) mac_default_spawn_helper((exe), (args), (detached), (why))
 #define MB_MAC_UPDATER_SPAWN_ACCEPT(exe, args, accept_path, why) mac_default_spawn_accept((exe), (args), (accept_path), (why))
 #endif
@@ -4448,9 +4502,10 @@ static NSURL *update_home(void);
 static NSString *update_stage_root(NSURL *target);
 
 // Remove orphaned `stage-*` directories left behind by interrupted downloads, power-off quits, or completed swaps,
-// preserving any directory still referenced by `keepStageDir`, `update_staged`, `state.json`, or `pending-apply.json`.
+// preserving any directory still referenced by `keepStageDir`, `activeStagedPath`, `state.json`, or `pending-apply.json`.
 // Strictly operates on direct real-directory children under `root` and refuses to follow symlinks out of `root`.
-static void update_gc_staged(NSString *keepStageDir) {
+// Callers on background queues MUST snapshot `update_staged.path` on the main thread before passing `activeStagedPath`.
+static void update_gc_staged(NSString *keepStageDir, NSString *activeStagedPath) {
   NSFileManager *fm = NSFileManager.defaultManager;
   NSString *root = update_stage_root(update_home());
   struct stat rootSt;
@@ -4466,7 +4521,7 @@ static void update_gc_staged(NSString *keepStageDir) {
     [keep addObject:std.stringByDeletingLastPathComponent];
   };
   protectPath(keepStageDir);
-  if (update_staged) protectPath(update_staged.path);
+  if (activeStagedPath.length) protectPath(activeStagedPath);
   NSDictionary *j = update_read_journal();
   if (j) {
     protectPath(j[@"stagedPath"]);
@@ -4588,11 +4643,14 @@ static BOOL update_startup_check(void) {
             }
             update_log([NSString stringWithFormat:@"deferred next-launch handoff rejected (%@); continuing in build %d",
                                                   why ?: @"unknown", cur]);
+          } else {
+            [fm removeItemAtPath:update_pending_apply_path() error:NULL];
+            update_log([NSString stringWithFormat:@"deferred next-launch handoff skipped: %@", why ?: @"no helper"]);
           }
         }
       }
     }
-    update_gc_staged(nil);
+    update_gc_staged(nil, update_staged.path);
   }
   return NO;
 }
@@ -4943,7 +5001,7 @@ static NSString *update_stage_root(NSURL *target) {
 
 // Unzip the release into a durable staging directory (never NSItemReplacementDirectory) and verify bundle integrity,
 // version, OS minimum, executable bit, and strict code signature.
-static NSURL *update_stage(NSString *zip, long long *outBuild, NSString **why) {
+static NSURL *update_stage(NSString *zip, NSString *activeStagedPath, long long *outBuild, NSString **why) {
   NSFileManager *fm = NSFileManager.defaultManager;
   NSURL *here = update_home();
   NSString *root = update_stage_root(here);
@@ -4954,7 +5012,7 @@ static NSURL *update_stage(NSString *zip, long long *outBuild, NSString **why) {
   }
   NSString *slotName = [NSString stringWithFormat:@"stage-%d-%u", (int)getpid(), arc4random()];
   NSURL *stage = [NSURL fileURLWithPath:[root stringByAppendingPathComponent:slotName]];
-  update_gc_staged(stage.path);
+  update_gc_staged(stage.path, activeStagedPath);
   if (![fm createDirectoryAtURL:stage withIntermediateDirectories:YES attributes:nil error:&e]) {
     *why = [NSString stringWithFormat:@"can't write stage %@: %@", stage.path, e.localizedDescription];
     return nil;
@@ -4992,9 +5050,9 @@ static NSURL *update_stage(NSString *zip, long long *outBuild, NSString **why) {
   return app;
 }
 
-// Defer quit-time updates to the next launch of this known-good bundle by writing `<state_dir>/pending-apply.json`.
-// Leaves the installed `.app` untouched during quit/shutdown/reboot so the next launch hands off to `apply-mac --reopen 1`
-// with full watchdog + health-gate + automatic rollback even if the new build crashes before opening a window.
+// Defer quit-time updates to the next launch of this known-good bundle by writing `<state_dir>/pending-apply.json`
+// when an external updater helper is configured; for standalone apps without a bundled helper, falls back to atomic
+// in-place `replaceItemAtURL` (skipped during OS power-off/reboot).
 static void update_apply_at_quit(void) {
   if (update_powering_off_now() || update_applying_now || update_is_child_window()) return;
   NSURL *app = update_staged;
@@ -5003,16 +5061,32 @@ static void update_apply_at_quit(void) {
   update_staged = nil;
   update_staged_build = 0;
   update_applying_now = YES;
+  NSFileManager *fm = NSFileManager.defaultManager;
+  NSURL *here = update_home();
+  if (!MB_MAC_UPDATER_HELPER_CONFIGURED()) {
+    NSError *e = nil;
+    if ([fm replaceItemAtURL:here withItemAtURL:app backupItemName:nil options:0 resultingItemURL:NULL error:&e])
+      update_log([NSString stringWithFormat:@"build %lld replaced in place as this one quits (no updater helper)", newBuild]);
+    else
+      update_log([NSString stringWithFormat:@"not put in place as this one quits: %@", e.localizedDescription]);
+    [fm removeItemAtURL:app.URLByDeletingLastPathComponent error:NULL];
+    return;
+  }
+  NSString *helperSrc = MB_MAC_UPDATER_HELPER();
+  if (!helperSrc.length || ![fm isExecutableFileAtPath:helperSrc]) {
+    update_log(@"quit-time update skipped: updater helper missing from app bundle");
+    return;
+  }
   NSDictionary *pa = @{
     @"stagedPath" : app.path,
-    @"targetPath" : update_home().path,
+    @"targetPath" : here.path,
     @"build" : @(newBuild),
     @"prevBuild" : @(mb_host_app_version()),
   };
   NSData *json = [NSJSONSerialization dataWithJSONObject:pa options:0 error:NULL];
   NSString *path = update_pending_apply_path();
-  [NSFileManager.defaultManager createDirectoryAtPath:path.stringByDeletingLastPathComponent
-                          withIntermediateDirectories:YES attributes:nil error:NULL];
+  [fm createDirectoryAtPath:path.stringByDeletingLastPathComponent
+      withIntermediateDirectories:YES attributes:nil error:NULL];
   if (json && [json writeToFile:path atomically:YES])
     update_log([NSString stringWithFormat:@"recorded deferred next-launch update for build %lld", newBuild]);
   else
@@ -5071,14 +5145,14 @@ void mb_host_update_fetch(moonbit_string_t url_s, moonbit_string_t sha256_s, dou
       NSString *made = update_by_delta(dl_dir, d, name, &why);
       if (made) {
         why = nil;
-        app = update_stage(made, &stagedBuild, &why);
+        app = update_stage(made, nil, &stagedBuild, &why);
         if (!app) [NSFileManager.defaultManager removeItemAtPath:made error:NULL];
       }
       if (!app && why) update_log([NSString stringWithFormat:@"delta not used: %@", why]);
       why = nil;
     }
     NSString *zip = app ? nil : update_download(dl_dir, url, sha256, (long long)size, name, &why);
-    if (!app) app = zip ? update_stage(zip, &stagedBuild, &why) : nil;
+    if (!app) app = zip ? update_stage(zip, nil, &stagedBuild, &why) : nil;
     if (!app) {
       update_log([NSString stringWithFormat:@"failed: %@", why]);
       update_say(@"failed", -1, why);
@@ -5136,6 +5210,8 @@ void mb_host_update_apply(moonbit_string_t said) {
     update_say(@"failed", -1, @"staged update bundle missing");
     return;
   }
+  NSString *applied_file = [update_file copy];
+  BOOL helperConfigured = MB_MAC_UPDATER_HELPER_CONFIGURED();
   update_staged = nil;
   update_staged_build = 0;
   update_phase = @"installing";
@@ -5144,6 +5220,33 @@ void mb_host_update_apply(moonbit_string_t said) {
   mb_host_outside(MB_OUTSIDE_UPDATE, 1, 0);
   dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
     NSString *why = nil;
+    if (!helperConfigured) {
+      NSError *e = nil;
+      if (![fm replaceItemAtURL:here withItemAtURL:app backupItemName:nil options:0 resultingItemURL:NULL error:&e]) {
+        why = [NSString stringWithFormat:@"can't replace %@: %@", here.path, e.localizedDescription];
+      }
+      [fm removeItemAtURL:app.URLByDeletingLastPathComponent error:NULL];
+      if (why) {
+        update_log([NSString stringWithFormat:@"failed: %@", why]);
+        dispatch_async(dispatch_get_main_queue(), ^{ update_applying_now = NO; });
+        update_say(@"failed", -1, why);
+        return;
+      }
+      NSString *dl_dir = [stateDir stringByAppendingPathComponent:@"downloads"];
+      if (applied_file.length) {
+        [fm removeItemAtPath:[dl_dir stringByAppendingPathComponent:applied_file] error:NULL];
+        [fm removeItemAtPath:[dl_dir stringByAppendingPathComponent:[applied_file stringByAppendingString:@".raw"]]
+                       error:NULL];
+      }
+      update_log([NSString stringWithFormat:@"build %lld replaced in place (no updater helper); reopening", newBuild]);
+      NSString *appPath = here.path;
+      NSString *logPath = update_log_path();
+      dispatch_async(dispatch_get_main_queue(), ^{
+        MB_MAC_UPDATER_REOPEN(appPath, logPath);
+        MB_MAC_TERMINATE();
+      });
+      return;
+    }
     NSString *helper = update_prepare_helper(&why);
     if (!helper) {
       update_log([NSString stringWithFormat:@"failed: %@", why]);

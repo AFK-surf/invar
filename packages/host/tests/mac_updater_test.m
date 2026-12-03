@@ -26,8 +26,12 @@
 static int32_t fake_app_ver = 0;
 static NSString *fake_updater_state_dir;
 static NSString *fake_updater_helper;
+static BOOL fake_updater_helper_configured = YES;
 static NSURL *fake_updater_home;
 static int updater_terminate_calls;
+static int updater_reopen_calls;
+static NSString *updater_reopen_app_path;
+static dispatch_semaphore_t updater_reopen_sem;
 static BOOL updater_spawn_should_fail;
 static BOOL updater_accept_should_reject;
 static NSMutableArray<NSDictionary *> *updater_spawn_calls;
@@ -71,10 +75,20 @@ static BOOL test_updater_spawn_accept(NSString *exe, NSArray<NSString *> *args, 
 #define MB_MAC_APP_VERSION() (fake_app_ver)
 #define MB_MAC_UPDATER_STATE_DIR() (fake_updater_state_dir ?: NSTemporaryDirectory())
 #define MB_MAC_UPDATER_HELPER() (fake_updater_helper ?: @"")
+#define MB_MAC_UPDATER_HELPER_CONFIGURED() (fake_updater_helper_configured)
 #define MB_MAC_UPDATER_HOME() (fake_updater_home ?: [NSURL fileURLWithPath:@"/Applications/Test.app"])
 #define MB_MAC_UPDATER_SPAWN(exe, args, detached, why) test_updater_spawn((exe), (args), (detached), (why))
 #define MB_MAC_UPDATER_SPAWN_ACCEPT(exe, args, accept_path, why) \
   test_updater_spawn_accept((exe), (args), (accept_path), (why))
+#define MB_MAC_UPDATER_REOPEN(app_path, log_path)        \
+  do {                                                   \
+    (void)(log_path);                                    \
+    updater_reopen_calls++;                              \
+    updater_reopen_app_path = (app_path);                \
+    if (updater_reopen_sem)                              \
+      dispatch_semaphore_signal(updater_reopen_sem);     \
+  } while (0)
+#define MB_MAC_UPDATER_ACCEPT_TIMEOUT_MS 120.0
 #define MB_MAC_TERMINATE() (updater_terminate_calls++)
 
 #import "../native/mac_app.m"
@@ -432,7 +446,7 @@ int main(void) {
     NSString *symStage = [stageRoot stringByAppendingPathComponent:@"stage-symlink-escape"];
     [fm removeItemAtPath:symStage error:NULL];
     CHECK([fm createSymbolicLinkAtPath:symStage withDestinationPath:externalDir error:NULL]);
-    update_gc_staged(nil);
+    update_gc_staged(nil, nil);
     CHECK([fm fileExistsAtPath:externalFile]);
     [fm removeItemAtPath:symStage error:NULL];
 
@@ -461,6 +475,113 @@ int main(void) {
     CHECK([fm fileExistsAtPath:update_pending_apply_path()]);
     CHECK([fm fileExistsAtPath:otherStageApp]);
     [fm removeItemAtPath:update_pending_apply_path() error:NULL];
+
+    // 10. Standalone macOS app WITHOUT a bundled helper (`MB_MAC_UPDATER_HELPER_CONFIGURED() == NO`):
+    //     both `mb_host_update_apply` and quit-time `update_apply_at_quit` fall back to atomic in-place replace.
+    fake_updater_helper_configured = NO;
+    fake_updater_helper = @"";
+    [updater_spawn_calls removeAllObjects];
+    updater_terminate_calls = 0;
+    updater_reopen_calls = 0;
+    updater_reopen_app_path = nil;
+    NSString *targetMarker = [targetPath stringByAppendingPathComponent:@"version.txt"];
+    CHECK([fm createDirectoryAtPath:targetPath withIntermediateDirectories:YES attributes:nil error:NULL]);
+    CHECK([@"old-1200" writeToFile:targetMarker atomically:YES encoding:NSUTF8StringEncoding error:NULL]);
+    NSString *saStageDir1 = [stageRoot stringByAppendingPathComponent:@"stage-standalone-apply"];
+    NSString *saApp1 = [saStageDir1 stringByAppendingPathComponent:@"New.app"];
+    CHECK([fm createDirectoryAtPath:saApp1 withIntermediateDirectories:YES attributes:nil error:NULL]);
+    CHECK([@"new-1211" writeToFile:[saApp1 stringByAppendingPathComponent:@"version.txt"]
+                        atomically:YES
+                          encoding:NSUTF8StringEncoding
+                             error:NULL]);
+    update_applying_now = NO;
+    system_powering_off = NO;
+    update_phase = @"ready";
+    update_staged = [NSURL fileURLWithPath:saApp1];
+    update_staged_build = 1211;
+    updater_reopen_sem = dispatch_semaphore_create(0);
+    mb_host_update_apply(mb_string_from_ns(@""));
+    // Drain main runloop while background replace dispatches reopen+terminate to main queue.
+    for (int i = 0; i < 40 && updater_reopen_calls == 0; i++) {
+      CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, false);
+    }
+    updater_reopen_sem = nil;
+    CHECK(updater_spawn_calls.count == 0);
+    CHECK(updater_reopen_calls == 1 && [updater_reopen_app_path isEqualToString:targetPath]);
+    CHECK(updater_terminate_calls == 1);
+    CHECK([[NSString stringWithContentsOfFile:targetMarker encoding:NSUTF8StringEncoding error:NULL]
+        isEqualToString:@"new-1211"]);
+    CHECK(![fm fileExistsAtPath:saStageDir1]);
+
+    // Quit-time fallback without helper replaces target in-place without writing an unconsumable `pending-apply.json`.
+    NSString *saStageDir2 = [stageRoot stringByAppendingPathComponent:@"stage-standalone-quit"];
+    NSString *saApp2 = [saStageDir2 stringByAppendingPathComponent:@"NewQuit.app"];
+    CHECK([fm createDirectoryAtPath:saApp2 withIntermediateDirectories:YES attributes:nil error:NULL]);
+    CHECK([@"new-1212" writeToFile:[saApp2 stringByAppendingPathComponent:@"version.txt"]
+                        atomically:YES
+                          encoding:NSUTF8StringEncoding
+                             error:NULL]);
+    update_applying_now = NO;
+    update_phase = @"ready";
+    update_staged = [NSURL fileURLWithPath:saApp2];
+    update_staged_build = 1212;
+    [del applicationWillTerminate:[NSNotification notificationWithName:NSApplicationWillTerminateNotification
+                                                                object:nil]];
+    CHECK(![fm fileExistsAtPath:update_pending_apply_path()]);
+    CHECK([[NSString stringWithContentsOfFile:targetMarker encoding:NSUTF8StringEncoding error:NULL]
+        isEqualToString:@"new-1212"]);
+    CHECK(![fm fileExistsAtPath:saStageDir2]);
+
+    // 11. Explicitly configured helper missing on disk: fail closed on apply AND clear orphan `pending-apply.json` on startup.
+    fake_updater_helper_configured = YES;
+    fake_updater_helper = [tmpRoot stringByAppendingPathComponent:@"missing-helper"];
+    [updater_spawn_calls removeAllObjects];
+    updater_terminate_calls = 0;
+    updater_reopen_calls = 0;
+    NSString *missStageDir = [stageRoot stringByAppendingPathComponent:@"stage-missing-helper"];
+    NSString *missApp = [missStageDir stringByAppendingPathComponent:@"Miss.app"];
+    CHECK([fm createDirectoryAtPath:missApp withIntermediateDirectories:YES attributes:nil error:NULL]);
+    update_applying_now = NO;
+    update_phase = @"ready";
+    update_staged = [NSURL fileURLWithPath:missApp];
+    update_staged_build = 1213;
+    mb_host_update_apply(mb_string_from_ns(@""));
+    for (int i = 0; i < 40 && ![update_phase isEqualToString:@"failed"]; i++) {
+      CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, false);
+    }
+    CHECK([update_phase isEqualToString:@"failed"] && [update_error containsString:@"missing"]);
+    CHECK(updater_terminate_calls == 0 && updater_reopen_calls == 0);
+    // Orphan `pending-apply.json` for this target with missing helper MUST be cleared (and staged dir GC'd), not stuck forever.
+    NSDictionary *orphanPa = @{
+      @"stagedPath" : missApp,
+      @"targetPath" : targetPath,
+      @"build" : @1213,
+      @"prevBuild" : @1200,
+    };
+    NSData *orphanPaData = [NSJSONSerialization dataWithJSONObject:orphanPa options:0 error:NULL];
+    CHECK(orphanPaData && [orphanPaData writeToFile:update_pending_apply_path() atomically:YES]);
+    update_staged = nil;
+    update_staged_build = 0;
+    update_applying_now = NO;
+    CHECK(!update_startup_check());
+    CHECK(![fm fileExistsAtPath:update_pending_apply_path()]);
+    CHECK(![fm fileExistsAtPath:missStageDir]);
+
+    // 12. Real subprocess `mac_default_spawn_accept` timeout MUST terminate and reap the hung child (no zombie/late swap).
+    NSString *pidFile = [tmpRoot stringByAppendingPathComponent:@"hung-helper.pid"];
+    NSString *neverAccept = [tmpRoot stringByAppendingPathComponent:@"never-accept"];
+    NSString *timeoutWhy = nil;
+    BOOL accepted = mac_default_spawn_accept(@"/bin/sh",
+                                             @[ @"-c", @"echo $$ > \"$1\"; exec /bin/sleep 60", @"sh", pidFile ],
+                                             neverAccept, &timeoutWhy);
+    CHECK(!accepted);
+    CHECK(timeoutWhy && [timeoutWhy containsString:@"in time"]);
+    NSString *pidStr = [NSString stringWithContentsOfFile:pidFile encoding:NSUTF8StringEncoding error:NULL];
+    pid_t hungPid = (pid_t)[pidStr intValue];
+    CHECK(hungPid > 0);
+    if (hungPid > 0) {
+      CHECK(kill(hungPid, 0) != 0 && errno == ESRCH);
+    }
 
     fake_app_ver = 0;
     [fm removeItemAtPath:tmpRoot error:NULL];

@@ -3003,6 +3003,7 @@ void mb_host_update_fetch(moonbit_string_t url, moonbit_string_t sha256, double 
 }
 void mb_host_update_apply(moonbit_string_t said) { (void)said; }
 moonbit_string_t mb_host_update_state(void) { return moonbit_make_string_raw(0); }
+void mb_host_update_mark_ready(void) {}
 
 // Turned sideways for a film (@hostapi.set_sideways, as Android's requested orientation): the scene asked to turn on
 // its side (either way the phone is held), and back upright.
