@@ -33,6 +33,16 @@ int32_t mb_host_app_version(void) {
   if (version >= 0) return version;
   version = 0;
   if (!*app_id()) return 0;
+  // Prefer full decimal `MBUI_BUILD` from embedded `MBUI_ENV` (avoids 16-bit PE FILEVERSION wrap at 65536).
+  const WCHAR *env_build = app_env(L"MBUI_BUILD");
+  if (env_build && *env_build) {
+    wchar_t *end = NULL;
+    long long parsed = _wcstoi64(env_build, &end, 10);
+    if (end && *end == 0 && parsed > 0 && parsed <= INT32_MAX) {
+      version = (int)parsed;
+      return version;
+    }
+  }
   WCHAR self[MAX_PATH * 2];
   GetModuleFileNameW(NULL, self, MAX_PATH * 2);
   DWORD ignored = 0, n = GetFileVersionInfoSizeW(self, &ignored);
@@ -49,10 +59,33 @@ static SRWLOCK update_lock = SRWLOCK_INIT;
 static char update_phase[16] = "idle";  // idle | downloading | retrying | ready | installing | failed
 static int update_percent = -1;
 static WCHAR update_error[300];
-// the build asked for (its file's name), and once ready, where its installer is and the folder it runs in
+// the build asked for (its file's name), and once ready, where its installer is, its expected SHA-256, and its folder
 static WCHAR update_file[MAX_PATH], update_ready[MAX_PATH * 2], update_ready_dir[MAX_PATH];
-static void update_at_quit(void);
+static char update_ready_sha256[65];
 static volatile LONG update_working, update_untold;
+static volatile LONG update_app_ready, update_health_sent, update_applying_now;
+static volatile LONG system_powering_off;
+static ULONGLONG system_powering_off_at;
+
+// Contract: every Windows app bundling an updater helper MUST call `mb_host_update_mark_ready()` once its
+// core/app initialization completes so the first healthy frame commits update health; otherwise the slot
+// launcher watchdog rolls back and quarantines the new build after its 20s health timeout.
+void mb_host_update_mark_ready(void) { InterlockedExchange(&update_app_ready, 1); }
+
+static void update_mark_powering_off(void) {
+  system_powering_off_at = GetTickCount64();
+  InterlockedExchange(&system_powering_off, 1);
+}
+
+static int update_powering_off_now(void) {
+  if (!InterlockedCompareExchange(&system_powering_off, 0, 0)) return 0;
+  ULONGLONG at = system_powering_off_at;
+  if (at > 0 && (GetTickCount64() - at) >= 30000ULL) {
+    InterlockedExchange(&system_powering_off, 0);
+    return 0;
+  }
+  return 1;
+}
 
 static void update_say(const char *phase, int percent, const WCHAR *error) {
   AcquireSRWLockExclusive(&update_lock);
@@ -92,7 +125,18 @@ moonbit_string_t mb_host_update_state(void) {
   return s;
 }
 
-void mb_host_update_mark_ready(void) {}
+static int update_fmt_path(WCHAR *dst, size_t cap, const WCHAR *fmt, ...);
+
+// Durable updater state directory: `%LOCALAPPDATA%\<app_id>\updater`.
+static int update_state_dir(WCHAR *out, size_t cap) {
+  const WCHAR *id = app_id();
+  if (!id || !*id) return 0;
+  PWSTR local = NULL;
+  if (FAILED(SHGetKnownFolderPath(&FOLDERID_LocalAppData, 0, NULL, &local)) || !local) return 0;
+  int ok = update_fmt_path(out, cap, L"%ls\\%ls\\updater", local, id);
+  CoTaskMemFree(local);
+  return ok;
+}
 
 static void update_log(const WCHAR *fmt, ...) {
   WCHAR line[600];
@@ -103,6 +147,176 @@ static void update_log(const WCHAR *fmt, ...) {
   line[599] = 0;
   fprintf(stdout, "update: %ls\n", line);
   fflush(stdout);
+  WCHAR sdir[MAX_PATH * 2], lpath[MAX_PATH * 2];
+  if (update_state_dir(sdir, MAX_PATH * 2) && update_fmt_path(lpath, MAX_PATH * 2, L"%ls\\host-update.log", sdir)) {
+    SHCreateDirectoryExW(NULL, sdir, NULL);
+    FILE *f = _wfopen(lpath, L"a");
+    if (f) {
+      SYSTEMTIME st;
+      GetSystemTime(&st);
+      fprintf(f, "%04u-%02u-%02uT%02u:%02u:%02uZ %ls\n", st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond, line);
+      fclose(f);
+    }
+  }
+}
+
+// Parse build number from standard Windows release filenames (`*-0.1.<N>-x64-win.exe` or `*-<N>-x64-win.exe`).
+static long long update_build_from_filename(const WCHAR *name) {
+  if (!name || !*name) return 0;
+  const WCHAR *suffix = wcsstr(name, L"-x64-win.exe");
+  if (!suffix || suffix <= name) return 0;
+  const WCHAR *end = suffix;
+  const WCHAR *p = end;
+  while (p > name && p[-1] >= L'0' && p[-1] <= L'9') p--;
+  if (p == end || (end - p) < 2) return 0;
+  if (p > name && p[-1] != L'.' && p[-1] != L'-') return 0;
+  long long v = 0;
+  for (const WCHAR *c = p; c < end; c++) v = v * 10 + (*c - L'0');
+  return v;
+}
+
+// Read `%LOCALAPPDATA%\<app_id>\updater\state.json` into UTF-8 buffer (caller frees).
+static char *update_read_journal_text(void) {
+  WCHAR sdir[MAX_PATH * 2], jpath[MAX_PATH * 2];
+  if (!update_state_dir(sdir, MAX_PATH * 2) || !update_fmt_path(jpath, MAX_PATH * 2, L"%ls\\state.json", sdir)) return NULL;
+  HANDLE f = CreateFileW(jpath, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+  if (f == INVALID_HANDLE_VALUE) return NULL;
+  LARGE_INTEGER sz;
+  char *buf = NULL;
+  if (GetFileSizeEx(f, &sz) && sz.QuadPart > 0 && sz.QuadPart < (1 << 20)) {
+    buf = (char *)malloc((size_t)sz.QuadPart + 1);
+    DWORD got = 0;
+    if (buf && ReadFile(f, buf, (DWORD)sz.QuadPart, &got, NULL) && got == (DWORD)sz.QuadPart) buf[got] = 0;
+    else free(buf), buf = NULL;
+  }
+  CloseHandle(f);
+  return buf;
+}
+
+static int update_is_bad_build(long long build) {
+  if (build <= 0) return 0;
+  char *txt = update_read_journal_text();
+  if (!txt) return 0;
+  const char *p = txt;
+  jv root;
+  memset(&root, 0, sizeof root);
+  int bad = 0;
+  if (jparse(&p, &root, 0) && root.kind == 'o') {
+    const jv *arr = jget(&root, "badBuilds");
+    if (arr && arr->kind == 'a') {
+      for (int i = 0; i < arr->n; i++) {
+        if (arr->at[i].kind == 'n' && arr->at[i].s && _strtoi64(arr->at[i].s, NULL, 10) == build) {
+          bad = 1;
+          break;
+        }
+      }
+    }
+  }
+  jv_free(&root);
+  free(txt);
+  return bad;
+}
+
+// Discover bundled `*-updater.exe` beside our slot executable (or in the install root two levels up).
+static int update_find_helper_in_dir(const WCHAR *dir, WCHAR *out, size_t cap) {
+  WCHAR pat[MAX_PATH * 2];
+  if (!update_fmt_path(pat, MAX_PATH * 2, L"%ls\\*-updater.exe", dir)) return 0;
+  WIN32_FIND_DATAW fd;
+  HANDLE h = FindFirstFileW(pat, &fd);
+  if (h == INVALID_HANDLE_VALUE) return 0;
+  int found = 0;
+  do {
+    if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) {
+      found = update_fmt_path(out, cap, L"%ls\\%ls", dir, fd.cFileName);
+      break;
+    }
+  } while (FindNextFileW(h, &fd));
+  FindClose(h);
+  return found;
+}
+
+static int update_find_helper(WCHAR *out, size_t cap) {
+  const WCHAR *override_bin = app_env(L"MBUI_UPDATER_BIN");
+  if (override_bin && *override_bin && GetFileAttributesW(override_bin) != INVALID_FILE_ATTRIBUTES) {
+    lstrcpynW(out, override_bin, (int)cap);
+    return 1;
+  }
+  WCHAR dir[MAX_PATH * 2];
+  DWORD n = GetModuleFileNameW(NULL, dir, MAX_PATH * 2);
+  if (n == 0 || n >= MAX_PATH * 2) return 0;
+  WCHAR *sep = wcsrchr(dir, L'\\');
+  if (!sep) return 0;
+  *sep = 0;
+  if (update_find_helper_in_dir(dir, out, cap)) return 1;
+  // If running inside `<install_dir>\releases\<build>\`, check `<install_dir>\`.
+  sep = wcsrchr(dir, L'\\');
+  if (sep) {
+    *sep = 0;
+    sep = wcsrchr(dir, L'\\');
+    if (sep) {
+      *sep = 0;
+      if (update_find_helper_in_dir(dir, out, cap)) return 1;
+    }
+  }
+  return 0;
+}
+
+static DWORD WINAPI update_commit_health_thread(void *arg) {
+  (void)arg;
+  int32_t cur = mb_host_app_version();
+  WCHAR helper[MAX_PATH * 2], sdir[MAX_PATH * 2], cmd[MAX_PATH * 6];
+  if (cur <= 0 || !update_state_dir(sdir, MAX_PATH * 2) || !update_find_helper(helper, MAX_PATH * 2)) return 0;
+  if (!update_fmt_path(cmd, MAX_PATH * 6, L"\"%ls\" commit-health --state-dir \"%ls\" --build %d --pid %lu",
+                       helper, sdir, (int)cur, (unsigned long)GetCurrentProcessId()))
+    return 0;
+  STARTUPINFOW si = {sizeof si};
+  PROCESS_INFORMATION pi;
+  memset(&pi, 0, sizeof pi);
+  if (CreateProcessW(helper, cmd, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, sdir, &si, &pi)) {
+    DWORD wr = WaitForSingleObject(pi.hProcess, 10000);
+    DWORD ec = 1;
+    int got_ec = (wr == WAIT_OBJECT_0) && GetExitCodeProcess(pi.hProcess, &ec);
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    if (got_ec && ec == 0) {
+      update_log(L"committed health for build %d (pid %lu)", (int)cur, (unsigned long)GetCurrentProcessId());
+    } else if (wr == WAIT_TIMEOUT) {
+      update_log(L"commit-health timed out after 10s for build %d", (int)cur);
+    } else {
+      update_log(L"commit-health failed for build %d (wait=%lu exit=%lu)", (int)cur, (unsigned long)wr, (unsigned long)ec);
+    }
+  } else {
+    update_log(L"commit-health spawn failed (%lu)", GetLastError());
+  }
+  return 0;
+}
+
+// First-frame Boot Commit: confirms health ONLY after the app explicitly confirmed core readiness via
+// `mb_host_update_mark_ready()` and the first real visible frame rendered cleanly. Zero helper spawns
+// when `state.json` does not have an active matching trial.
+static void update_commit_health_once(void) {
+  if (InterlockedCompareExchange(&update_health_sent, 0, 0) != 0) return;
+  if (InterlockedCompareExchange(&update_app_ready, 0, 0) == 0 || window_run()) return;
+  int32_t cur = mb_host_app_version();
+  if (cur <= 0) return;
+  if (InterlockedExchange(&update_health_sent, 1) != 0) return;
+  char *txt = update_read_journal_text();
+  if (!txt) return;
+  const char *p = txt;
+  jv root;
+  memset(&root, 0, sizeof root);
+  int match = 0;
+  if (jparse(&p, &root, 0) && root.kind == 'o') {
+    const char *phase = jtext(&root, "phase");
+    const jv *tb = jget(&root, "trialBuild");
+    long long trial_build = (tb && tb->kind == 'n' && tb->s) ? _strtoi64(tb->s, NULL, 10) : 0;
+    if (!strcmp(phase, "trial") && trial_build == (long long)cur) match = 1;
+  }
+  jv_free(&root);
+  free(txt);
+  if (!match) return;
+  HANDLE t = CreateThread(NULL, 0, update_commit_health_thread, NULL, 0, NULL);
+  if (t) CloseHandle(t);
 }
 
 static int update_fmt_path(WCHAR *dst, size_t cap, const WCHAR *fmt, ...) {
@@ -276,9 +490,26 @@ static unsigned char *update_old_file(void *root, const char *rel, size_t *size)
   for (WCHAR *c = wrel; *c; c++)
     if (*c == L'/') *c = L'\\';
   if (!update_fmt_path(path, MAX_PATH * 2, L"%ls\\%ls", (const WCHAR *)root, wrel)) return NULL;
-  // (the program running among them: read beside its loader, whatever else holds it)
+  // (the program running among them: read beside its loader, whatever else holds it; if not in the slot dir
+  // `releases\<build>\`, fall back to `<install_dir>\` two levels up so root files like Uninstall are found for deltas)
   HANDLE f = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING,
                          FILE_FLAG_SEQUENTIAL_SCAN, NULL);
+  if (f == INVALID_HANDLE_VALUE) {
+    WCHAR alt_root[MAX_PATH * 2];
+    lstrcpynW(alt_root, (const WCHAR *)root, MAX_PATH * 2);
+    WCHAR *s1 = wcsrchr(alt_root, L'\\');
+    if (s1) {
+      *s1 = 0;
+      WCHAR *s2 = wcsrchr(alt_root, L'\\');
+      if (s2 && !_wcsicmp(s2 + 1, L"releases")) {
+        *s2 = 0;
+        if (update_fmt_path(path, MAX_PATH * 2, L"%ls\\%ls", alt_root, wrel)) {
+          f = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING,
+                          FILE_FLAG_SEQUENTIAL_SCAN, NULL);
+        }
+      }
+    }
+  }
   if (f == INVALID_HANDLE_VALUE) return NULL;
   LARGE_INTEGER total;
   unsigned char *b = NULL;
@@ -311,7 +542,8 @@ static int update_made_bytes(void *out, const unsigned char *b, size_t n) {
 // The release's raw installer made from the delta the core says (`json`: url, sha256, size, makes_sha256, makes_size)
 // and the installed folder, in the updates' folder beside what the installer's download keeps, into `made`: 1, or 0
 // and why not (0 and no why: the installer is here already, the delta not wanted).
-static int update_by_delta(update_job *j, WCHAR *made, WCHAR *why) {
+static int update_by_delta(update_job *j, WCHAR *made, char made_sha[65], WCHAR *why) {
+  made_sha[0] = 0;
   const char *p = j->delta;
   jv d;
   int ok = 0;
@@ -354,6 +586,7 @@ static int update_by_delta(update_job *j, WCHAR *made, WCHAR *why) {
   char sum[65];
   file_sha256(made, sum);
   if (sum[0] && !_stricmp(sum, makes)) {
+    lstrcpynA(made_sha, makes, 65);
     update_log(L"%ls made before, sha256 %hs as the signed words say", raw, makes);
     jv_free(&d);
     return 1;
@@ -410,6 +643,7 @@ static int update_by_delta(update_job *j, WCHAR *made, WCHAR *why) {
     _snwprintf(why, 300, L"%hs", e);
     why[299] = 0;
   } else {
+    lstrcpynA(made_sha, makes, 65);
     update_log(L"%ls made from a delta of %.0f bytes, sha256 %hs as the signed words say", raw, size, sum);
     ok = 1;
   }
@@ -457,9 +691,10 @@ static DWORD WINAPI update_thread(void *arg) {
   }
   update_log(L"%ls: %llu bytes to %ls", j->url, j->size, file);
   int got = 0;
+  char expected_sha[65] = "";
   // the delta first, where there is one: on any trouble, said and left for the installer downloaded whole
   if (j->delta && j->delta[0]) {
-    got = update_by_delta(j, file, why);
+    got = update_by_delta(j, file, expected_sha, why);
     if (!got && why[0]) update_log(L"delta not used: %ls", why);
     why[0] = 0;
     if (!got && !update_fmt_path(file, MAX_PATH * 2, L"%ls\\%ls", j->dir, j->name)) {
@@ -478,6 +713,7 @@ static DWORD WINAPI update_thread(void *arg) {
     const WCHAR *keep[] = {j->name, part, NULL};
     update_leave_only(j->dir, keep);
     got = update_get(j->url, j->size, j->sha256, file, why);
+    if (got) lstrcpynA(expected_sha, j->sha256, 65);
   }
   if (!got) {
     update_log(L"failed: %ls", why);
@@ -486,10 +722,9 @@ static DWORD WINAPI update_thread(void *arg) {
     AcquireSRWLockExclusive(&update_lock);
     lstrcpynW(update_ready, file, MAX_PATH * 2);
     lstrcpynW(update_ready_dir, j->dir, MAX_PATH);
+    lstrcpynA(update_ready_sha256, expected_sha, 65);
     ReleaseSRWLockExclusive(&update_lock);
     update_log(L"%ls ready", file);
-    static volatile LONG at_quit;
-    if (!InterlockedExchange(&at_quit, 1)) atexit(update_at_quit);
     update_say("ready", -1, NULL);
   }
   free(j->url);
@@ -499,18 +734,58 @@ static DWORD WINAPI update_thread(void *arg) {
   return 0;
 }
 
-// The app quitting with a build ready (the person never said 重启更新): its installer run as it goes, without opening
-// the app after (no --force-run: the next time the person opens it, it is the newer build).
-static void update_at_quit(void) {
-  WCHAR file[MAX_PATH * 2], dir[MAX_PATH], command[MAX_PATH * 3];
+// Derive the installation root (`<install_dir>`) from the running binary, stripping `\releases\<build>` when
+// running inside an immutable release slot so self-updates pass `/D=<install_dir>` and stay in custom `/D=` dirs.
+static int update_install_root(WCHAR *out, size_t cap) {
+  WCHAR dir[MAX_PATH * 2];
+  DWORD n = GetModuleFileNameW(NULL, dir, MAX_PATH * 2);
+  if (!n || n >= MAX_PATH * 2) return 0;
+  WCHAR *leaf = wcsrchr(dir, L'\\');
+  if (!leaf) return 0;
+  *leaf = 0;
+  WCHAR parent[MAX_PATH * 2];
+  lstrcpynW(parent, dir, MAX_PATH * 2);
+  WCHAR *s1 = wcsrchr(parent, L'\\');
+  if (s1) {
+    *s1 = 0;
+    WCHAR *s2 = wcsrchr(parent, L'\\');
+    if (s2 && !_wcsicmp(s2 + 1, L"releases")) {
+      *s2 = 0;
+      lstrcpynW(out, parent, (int)cap);
+      return out[0] != 0;
+    }
+  }
+  lstrcpynW(out, dir, (int)cap);
+  return out[0] != 0;
+}
+
+// Clean quit-time staging (called explicitly on clean WM_QUIT, NEVER from `atexit()` or during OS shutdown/logoff).
+// Runs `setup.exe --updated /S "/D=<install_dir>"` (without `--force-run`) to stage the immutable slot
+// `releases\<build>\` and register it in WAL `state.json` without touching the currently-running slot.
+static void update_on_quit(void) {
+  if (update_powering_off_now() || InterlockedCompareExchange(&update_applying_now, 0, 0) != 0 || window_run()) return;
+  WCHAR file[MAX_PATH * 2], dir[MAX_PATH], root[MAX_PATH * 2], command[MAX_PATH * 5];
+  char want_sha[65] = "";
   AcquireSRWLockExclusive(&update_lock);
   int ready = !strcmp(update_phase, "ready") && update_ready[0];
   lstrcpynW(file, update_ready, MAX_PATH * 2);
   lstrcpynW(dir, update_ready_dir, MAX_PATH);
+  lstrcpynA(want_sha, update_ready_sha256, 65);
   update_ready[0] = 0;
+  update_ready_sha256[0] = 0;
   ReleaseSRWLockExclusive(&update_lock);
   if (!ready) return;
-  if (!update_fmt_path(command, MAX_PATH * 3, L"\"%ls\" --updated /S", file)) {
+  char sum[65];
+  file_sha256(file, sum);
+  if (!want_sha[0] || !sum[0] || _stricmp(sum, want_sha) != 0) {
+    DeleteFileW(file);
+    update_log(L"refusing quit-time stage of %ls: SHA-256 mismatch before exec", file);
+    return;
+  }
+  int has_root = update_install_root(root, MAX_PATH * 2);
+  int ok = has_root ? update_fmt_path(command, MAX_PATH * 5, L"\"%ls\" --updated /S \"/D=%ls\"", file, root)
+                    : update_fmt_path(command, MAX_PATH * 5, L"\"%ls\" --updated /S", file);
+  if (!ok) {
     update_log(L"not run as this one quits: update path too long");
     return;
   }
@@ -519,7 +794,7 @@ static void update_at_quit(void) {
   if (CreateProcessW(file, command, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, dir, &si, &pi)) {
     CloseHandle(pi.hThread);
     CloseHandle(pi.hProcess);
-    update_log(L"%ls run as this one quits", file);
+    update_log(L"%ls staging immutable slot as this one quits", file);
   }
 }
 
@@ -547,6 +822,14 @@ void mb_host_update_fetch(moonbit_string_t url, moonbit_string_t sha256, double 
   for (WCHAR *at = slash; at; at = wcspbrk(at + 1, L"/\\:")) slash = at;
   if (slash) memmove(j->name, slash + 1, (wcslen(slash + 1) + 1) * sizeof(WCHAR));
   if (!j->name[0] || !wcscmp(j->name, L"..")) {
+    free(j->url), free(j->name), free(j);
+    InterlockedExchange(&update_working, 0);
+    return;
+  }
+  // Skip builds quarantined in `state.json["badBuilds"]` before downloading to prevent infinite crash loops.
+  long long hinted = update_build_from_filename(j->name);
+  if (hinted > 0 && update_is_bad_build(hinted)) {
+    update_log(L"skipping fetch of %ls: build %lld was quarantined after a previous failed update", j->name, hinted);
     free(j->url), free(j->name), free(j);
     InterlockedExchange(&update_working, 0);
     return;
@@ -590,18 +873,42 @@ void mb_host_update_fetch(moonbit_string_t url, moonbit_string_t sha256, double 
 
 void mb_host_update_apply(moonbit_string_t said) {
   (void)said;  // (opened again here: nothing to say)
+  if (update_powering_off_now()) {
+    update_log(L"refusing update apply during system shutdown/logoff");
+    return;
+  }
   WCHAR file[MAX_PATH * 2], dir[MAX_PATH];
+  char want_sha[65] = "";
   AcquireSRWLockExclusive(&update_lock);
   int ready = !strcmp(update_phase, "ready") && update_ready[0];
   lstrcpynW(file, update_ready, MAX_PATH * 2);
   lstrcpynW(dir, update_ready_dir, MAX_PATH);
-  if (ready) update_ready[0] = 0;
+  lstrcpynA(want_sha, update_ready_sha256, 65);
+  if (ready) {
+    update_ready[0] = 0;
+    update_ready_sha256[0] = 0;
+  }
   ReleaseSRWLockExclusive(&update_lock);
   if (!ready) return;
+  char sum[65];
+  file_sha256(file, sum);
+  if (!want_sha[0] || !sum[0] || _stricmp(sum, want_sha) != 0) {
+    DeleteFileW(file);
+    update_log(L"refusing apply of %ls: SHA-256 mismatch before exec", file);
+    update_say("failed", -1, L"installer changed before apply (SHA-256)");
+    return;
+  }
   update_say("installing", -1, NULL);
-  // the installer, run as the desktop app's updater ran it: it ends this app, puts the new one in its place, opens it
-  WCHAR command[MAX_PATH * 3], why[300];
-  if (!update_fmt_path(command, MAX_PATH * 3, L"\"%ls\" --updated /S --force-run", file)) {
+  // Run the slot installer with `--wait-pid` and `/D=<install_dir>` so custom install directories stay intact,
+  // it stages the immutable slot, waits for this process to exit, and launches the thin stub -> slot launcher watchdog.
+  WCHAR root[MAX_PATH * 2], command[MAX_PATH * 5], why[300];
+  int has_root = update_install_root(root, MAX_PATH * 2);
+  int ok = has_root
+               ? update_fmt_path(command, MAX_PATH * 5, L"\"%ls\" --updated /S --force-run --wait-pid %lu \"/D=%ls\"",
+                                 file, (unsigned long)GetCurrentProcessId(), root)
+               : update_fmt_path(command, MAX_PATH * 5, L"\"%ls\" --updated /S --force-run --wait-pid %lu", file,
+                                 (unsigned long)GetCurrentProcessId());
+  if (!ok) {
     update_log(L"failed: update path too long");
     update_say("failed", -1, L"update path too long");
     return;
@@ -611,6 +918,7 @@ void mb_host_update_apply(moonbit_string_t said) {
   if (CreateProcessW(file, command, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, dir, &si, &pi)) {
     CloseHandle(pi.hThread);
     CloseHandle(pi.hProcess);
+    InterlockedExchange(&update_applying_now, 1);
     update_log(L"%ls run: this one quits", file);
     fflush(stdout);
     PostMessageW(hwnd, WM_MB_QUIT, 0, 0);

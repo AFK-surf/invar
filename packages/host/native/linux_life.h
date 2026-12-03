@@ -177,7 +177,12 @@ static int put_away(void) {
   return 1;
 }
 
-static void quit(void) { exit(0); }
+static void update_on_quit(void);
+
+static void quit(void) {
+  update_on_quit();
+  exit(0);
+}
 
 static gboolean on_close(GtkWindow *w, gpointer data) {
   (void)w, (void)data;
@@ -993,6 +998,40 @@ int32_t mb_host_auto_launch(void) {
   return access(file, F_OK) == 0 ? 1 : 0;
 }
 
+// Resolve the root compatibility wrapper (`<root>/app/<base>`) when running inside an immutable slot
+// (`<root>/releases/<build>/<base>`) so login autostart enters via `*-updater launch-slot` and survives old-slot GC.
+static int launcher_exec_path(char *out, size_t cap) {
+  char exe[1024];
+  ssize_t n = readlink("/proc/self/exe", exe, sizeof exe - 1);
+  if (n <= 0) return 0;
+  exe[n] = 0;
+  char *leaf = strrchr(exe, '/');
+  if (leaf) {
+    char dir[1024];
+    size_t dlen = (size_t)(leaf - exe);
+    if (dlen > 0 && dlen < sizeof dir) {
+      memcpy(dir, exe, dlen);
+      dir[dlen] = 0;
+      char *s1 = strrchr(dir, '/');
+      if (s1) {
+        *s1 = 0;
+        char *s2 = strrchr(dir, '/');
+        if (s2 && strcmp(s2 + 1, "releases") == 0) {
+          *s2 = 0;
+          char cand[1280];
+          int r = snprintf(cand, sizeof cand, "%s/app/%s", dir, leaf + 1);
+          if (r > 0 && (size_t)r < sizeof cand && access(cand, X_OK) == 0) {
+            g_strlcpy(out, cand, cap);
+            return 1;
+          }
+        }
+      }
+    }
+  }
+  g_strlcpy(out, exe, cap);
+  return 1;
+}
+
 int32_t mb_host_set_auto_launch(int32_t enabled) {
   char dir[1024], file[1280];
   if (!autostart_paths(dir, sizeof dir, file, sizeof file)) return 0;
@@ -1000,10 +1039,8 @@ int32_t mb_host_set_auto_launch(int32_t enabled) {
     return (unlink(file) == 0 || errno == ENOENT) ? 1 : 0;
   }
   if (g_mkdir_with_parents(dir, 0700) != 0) return 0;
-  char exe[1024];
-  ssize_t n = readlink("/proc/self/exe", exe, sizeof exe - 1);
-  if (n <= 0) return 0;
-  exe[n] = 0;
+  char exe[1280];
+  if (!launcher_exec_path(exe, sizeof exe)) return 0;
   FILE *f = fopen(file, "w");
   if (!f) return 0;
   const char *name = app_name();
@@ -1015,6 +1052,20 @@ int32_t mb_host_set_auto_launch(int32_t enabled) {
           "X-GNOME-Autostart-enabled=true\n",
           name && *name ? name : "App", exe);
   return fclose(f) == 0 ? 1 : 0;
+}
+
+// Self-heal an existing autostart `.desktop` entry that still points directly into `/releases/<build>/`.
+static void auto_launch_heal(void) {
+  const char *w = getenv("MBUI_WINDOW");
+  const char *wo = getenv("MBUI_WINDOW_OF");
+  if ((w && *w) || (wo && *wo)) return;
+  char dir[1024], file[1280];
+  if (!autostart_paths(dir, sizeof dir, file, sizeof file)) return;
+  gchar *text = NULL;
+  if (g_file_get_contents(file, &text, NULL, NULL) && text) {
+    if (strstr(text, "/releases/")) mb_host_set_auto_launch(1);
+    g_free(text);
+  }
 }
 
 // ---- global hotkeys (@hostapi.hotkey_set / hotkey_clear): stub on Linux ----
