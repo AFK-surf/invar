@@ -6,7 +6,7 @@
 // source_commit: d536ee5d02ecf50c56bc60c39e79b8e6f219ca10
 // api_map_sha256: none
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 2ba3b9538814c007d8678fa70f29e5efce5e0a44624eb1499e5d16101590da3b
+// abi-sha256: 05989af7b318cad3d7edc8b11c7bf7099d3f5f50a5d4fb6f93d1b427a2c164c3
 
 import "flex"
 import "halt"
@@ -4199,6 +4199,7 @@ enum Prop {
   ContentLens
   CutMiddle
   QuietCycles
+  ClipOut // INVAR-EXT: View::clip_out
 }
 
 ///|
@@ -4324,6 +4325,7 @@ pub fn Prop::to_string(self : Prop) -> String {
       .ContentLens => "ContentLens"
       .CutMiddle => "CutMiddle"
       .QuietCycles => "QuietCycles"
+      .ClipOut => "ClipOut" // INVAR-EXT: View::clip_out
     })
   }
   __mbt_show_run()
@@ -4485,6 +4487,7 @@ fn Prop::ord(self : Prop) -> Int {
     .Blur => 111
     .CutMiddle => 112
     .QuietCycles => 113
+    .ClipOut => 114 // INVAR-EXT: View::clip_out
   }
 }
 

@@ -653,6 +653,17 @@ fn Ctx::tree_shot_paint(self : Ctx, tree : view::Tree) -> Unit {
         Option::None => ()
       }
     }
+    match tree.clip_out_of(c.id) {
+      Some((cx, cy, cw, ch, cr)) if cw > 0.0 && ch > 0.0 => {
+        let ow = cw * s
+        let oh = ch * s
+        let rr = dmin(dmax(cr * s, 0.0), dmin(ow, oh) * 0.5)
+        let sm = paint::smoothness(rr, dmin(ow, oh) * 0.5)
+        push_clip_out(x + cx * s, y + cy * s, x + (cx + cw) * s, y + (cy + ch) * s, rr, sm)
+        clipping.push(c.id)
+      }
+      _ => ()
+    }
     if outer_ring_at >= 0 && outer_ring_at < self.ninst {
       rings.push((c.id, self.shot_ring_take(outer_ring_at)))
     }

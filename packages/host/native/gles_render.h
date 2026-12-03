@@ -1883,9 +1883,12 @@ static const char *FS =
     "    cover = clip_cover(cp, v_clip, v_rc, v_rs, u_scale);\n"
     "    if (cover <= 0.0) discard;\n"
     "  } else if (cp.x < v_clip.x || cp.y < v_clip.y || cp.x > v_clip.z || cp.y > v_clip.w) discard;\n"
-    "  // and by the clip outside it, where it has one (scene.mbt 40-51: a pane round an image's frame in its corner)\n"
+    "  // and by the clip outside it, where it has one (positive orc: intersection; negative orc: rounded exclusion)\n"
     "  if (max(max(v_orc.x, v_orc.y), max(v_orc.z, v_orc.w)) > 0.0) {\n"
     "    cover *= clip_cover(cp, v_oclip, v_orc, v_ors, u_scale);\n"
+    "    if (cover <= 0.0) discard;\n"
+    "  } else if (min(min(v_orc.x, v_orc.y), min(v_orc.z, v_orc.w)) < 0.0) {\n"
+    "    cover *= 1.0 - clip_cover(cp, v_oclip, -v_orc, v_ors, u_scale);\n"
     "    if (cover <= 0.0) discard;\n"
     "  }\n"
     "  // and faded out towards a cut, each pixel by where it is (scene.mbt 52-59)\n"
@@ -2314,7 +2317,7 @@ static int is_simple_rect(const float *f, int32_t i) {
          b[20] == 0.0f && b[21] == 0.0f && b[22] == 0.0f && b[23] == 0.0f &&
          b[32] == 0.0f && b[4] <= 0.0f && b[36] <= 0.0f && b[37] <= 0.0f && b[38] <= 0.0f && b[39] <= 0.0f &&
          b[24] <= 0.0f && b[25] <= 0.0f && b[26] <= 0.0f && b[27] <= 0.0f &&
-         b[44] <= 0.0f && b[45] <= 0.0f && b[46] <= 0.0f && b[47] <= 0.0f &&
+         b[44] == 0.0f && b[45] == 0.0f && b[46] == 0.0f && b[47] == 0.0f &&
          b[53] <= 0.0f && b[55] <= 0.0f && b[57] <= 0.0f && b[59] <= 0.0f;
 }
 

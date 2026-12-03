@@ -1,0 +1,78 @@
+// Tests for `View::clip_out` rounded-rect exclusion clipping through `ui` (`scene`, `view_host`, `contrast`, `view_ride`).
+
+fn cou_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    halt::saying("clip_out_ui_test: " + msg, loc="clip_out_ui_test.pion")
+  }
+}
+
+test "ui: View::clip_out emits negative orc, keeps corner crescents visible, and excludes capsule interior" {
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(bar) {
+      bar
+        .width(view::Live::Is(Some(300.0)))
+        .height(view::Live::Is(Some(80.0)))
+        .clips(view::Live::Is(true))
+        .radius(view::Live::Is(40.0))
+        .clip_out(view::Live::Is(Some((100.0, 4.0, 100.0, 72.0, 36.0))))
+        |> ignore
+      bar.box(fn(child) {
+        child
+          .width(view::Live::Is(Some(300.0)))
+          .height(view::Live::Is(Some(80.0)))
+          .clips(view::Live::Is(true))
+          .radius(view::Live::Is(12.0))
+          .ground(view::Live::Is(rgba(230, 50, 50, 255)))
+          |> ignore
+      }) |> ignore
+    }) |> ignore
+  }, w=320.0, h=100.0)
+
+  let c = g()
+  let mut found = -1
+  for k in 0..<c.ninst {
+    let b = k * inst_size
+    if c.inst[b + 5] == 0.0 && c.inst[b + 44] < 0.0 {
+      found = b
+      break
+    }
+  }
+  cou_check(found >= 0, "child rect under View::clip_out + nested rounded clip must carry negative orc")
+  cou_check(c.inst[found + 40] == 100.0 && c.inst[found + 42] == 200.0, "oclip X must match cutout [100, 200]")
+  cou_check(c.inst[found + 41] == 4.0 && c.inst[found + 43] == 76.0, "oclip Y must match cutout [4, 76]")
+  cou_check(c.inst[found + 44] == -36.0 && c.inst[found + 47] == -36.0, "orc must be negated capsule radius -36")
+
+  // Center of the capsule cutout (150, 40) must be excluded.
+  cou_check(!in_inst_clip(c.inst, found, 150.0, 40.0), "center of capsule cutout must be excluded")
+  // Corner crescent (103, 7): inside cutout bounding rect [100..200]x[4..76] but outside r=36 arc (dist from (136,40) is ~46.7 > 36).
+  cou_check(in_inst_clip(c.inst, found, 103.0, 7.0), "top-left corner crescent outside capsule arc must stay visible")
+  cou_check(in_inst_clip(c.inst, found, 197.0, 73.0), "bottom-right corner crescent outside capsule arc must stay visible")
+  // Outside cutout entirely (50, 40) must stay visible.
+  cou_check(in_inst_clip(c.inst, found, 50.0, 40.0), "point outside cutout must stay visible")
+
+  t.dispose()
+}
+
+test "ui: inst_cut_to clamps inner clip while preserving negative-orc exclusion cutout" {
+  let s = FixedArray::make(inst_size, 0.0)
+  s[16] = 0.0
+  s[17] = 0.0
+  s[18] = 300.0
+  s[19] = 100.0
+  s[24] = 16.0
+  s[25] = 16.0
+  s[26] = 16.0
+  s[27] = 16.0
+  s[40] = 100.0
+  s[41] = 10.0
+  s[42] = 200.0
+  s[43] = 90.0
+  s[44] = -40.0
+  s[45] = -40.0
+  s[46] = -40.0
+  s[47] = -40.0
+  inst_cut_to(s, 0, 20.0, 5.0, 260.0, 95.0)
+  cou_check(s[16] == 20.0 && s[17] == 5.0 && s[18] == 260.0 && s[19] == 95.0, "inner clip must clamp to header")
+  cou_check(s[40] == 100.0 && s[41] == 10.0 && s[42] == 200.0 && s[43] == 90.0, "exclusion cutout must not be clamped")
+  cou_check(s[44] == -40.0 && s[47] == -40.0, "negative exclusion radii must remain intact")
+}

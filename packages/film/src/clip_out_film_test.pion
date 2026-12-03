@@ -1,0 +1,92 @@
+// Offscreen GPU pixel regression test for `View::clip_out` rounded-rect exclusion clipping.
+// Verifies on real Metal (macOS) / GLES3 (Linux) that:
+// 1. Simple unrounded rects carrying negative `orc` do NOT take `is_simple_rect` and punch out the capsule interior.
+// 2. Corner crescents (inside cutout bounding box but outside rounded capsule arc) remain fully painted.
+// 3. Regions outside the cutout remain fully painted.
+
+import "host"
+import "hostapi"
+import "ui"
+import "view"
+
+fn cof_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("clip_out_film_test: " + msg)
+  }
+}
+
+fn cof_rgba(px : FixedArray[Byte], w : Int, x : Int, y : Int) -> (Int, Int, Int, Int) {
+  let off = (y * w + x) * 4
+  (px[off].to_int(), px[off + 1].to_int(), px[off + 2].to_int(), px[off + 3].to_int())
+}
+
+test "film: View::clip_out punches rounded capsule hole and preserves corner crescents on GPU" {
+  if !is_supported() {
+    return
+  }
+  let w = 240
+  let h = 100
+  let png_path = "/tmp/invar_clip_out_film_test.png"
+  let ok = picture(
+    fn(root : view::View) {
+      root.box(fn(bg) {
+        bg
+          .width(view::Live::Is(Some(240.0)))
+          .height(view::Live::Is(Some(100.0)))
+          .ground(view::Live::Is(ui::rgba(255, 255, 255, 255)))
+          |> ignore
+        bg.box(fn(layer) {
+          layer
+            .width(view::Live::Is(Some(240.0)))
+            .height(view::Live::Is(Some(100.0)))
+            .clip_out(view::Live::Is(Some((70.0, 10.0, 100.0, 80.0, 40.0))))
+            |> ignore
+          // Plain unrounded solid red rect — specifically exercises the `is_simple_rect` guard (`b[44..47] == 0`).
+          layer.box(fn(red) {
+            red
+              .width(view::Live::Is(Some(240.0)))
+              .height(view::Live::Is(Some(100.0)))
+              .ground(view::Live::Is(ui::rgba(255, 0, 0, 255)))
+              |> ignore
+          }) |> ignore
+        }) |> ignore
+      }) |> ignore
+    },
+    path=png_path,
+    w=240.0,
+    h=100.0,
+    scale=1.0,
+    dark=false,
+  )
+  cof_check(ok, "film::picture must succeed")
+
+  host::install()
+  let img_id = hostapi::image_load(png_path, 512)
+  cof_check(img_id > 0, "image_load must return positive id")
+  let info = FixedArray::make(4, 0.0)
+  let mut st = hostapi::image_info(img_id, info)
+  let mut tries = 0
+  while st == 0 && tries < 100 {
+    host::pump_main_loop(10.0)
+    st = hostapi::image_info(img_id, info)
+    tries += 1
+  }
+  cof_check(st == 1, "decoded PNG must reach ready state")
+  let px = FixedArray::make(w * h * 4, 0 as Byte)
+  cof_check(hostapi::image_pixels(img_id, px), "image_pixels must read back RGBA pixels")
+
+  // 1. Center of capsule cutout (120, 50) must show white background (excluded).
+  let (cr, cg, cb, _) = cof_rgba(px, w, 120, 50)
+  cof_check(cr > 245 && cg > 245 && cb > 245, "capsule center must be punched out to white, got (" + cr.to_string() + "," + cg.to_string() + "," + cb.to_string() + ")")
+
+  // 2. Top-left & bottom-right corner crescents of cutout [70..170]x[10..90] with r=40:
+  //    Center of top-left arc is (110, 50); pixel (74, 14) is distance sqrt(36^2 + 36^2) = 50.9 > 40 -> OUTSIDE arc -> MUST BE RED!
+  let (tr, tg, tb, _) = cof_rgba(px, w, 74, 14)
+  cof_check(tr > 240 && tg < 15 && tb < 15, "top-left corner crescent must remain red, got (" + tr.to_string() + "," + tg.to_string() + "," + tb.to_string() + ")")
+  let (br, bg2, bb, _) = cof_rgba(px, w, 166, 86)
+  cof_check(br > 240 && bg2 < 15 && bb < 15, "bottom-right corner crescent must remain red, got (" + br.to_string() + "," + bg2.to_string() + "," + bb.to_string() + ")")
+
+  // 3. Outside cutout (20, 50) must remain red.
+  let (or, og, ob, _) = cof_rgba(px, w, 20, 50)
+  cof_check(or > 240 && og < 15 && ob < 15, "outside cutout must remain red, got (" + or.to_string() + "," + og.to_string() + "," + ob.to_string() + ")")
+}

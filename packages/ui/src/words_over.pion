@@ -265,7 +265,7 @@ fn Ctx::words_over_details(self : Ctx) -> Array[(String, String, Double, Double,
     let (x0, y0, x1, y1) = (dmax(x0, 0.0), dmax(y0, 0.0), dmin(x1, self.width), dmin(y1, self.height))
     // (and by its outer, where it has one (40-51, a corner's radius: a round clip's in a square one): what the
     // renderers cut it by too; a rect there with no corner's radius is none, cutting nothing as they draw it)
-    let (x0, y0, x1, y1) = if inst_has_outer(a, b) {
+    let (x0, y0, x1, y1) = if inst_has_outer_in(a, b) {
       (dmax(x0, a[b + 40]), dmax(y0, a[b + 41]), dmin(x1, a[b + 42]), dmin(y1, a[b + 43]))
     } else {
       (x0, y0, x1, y1)

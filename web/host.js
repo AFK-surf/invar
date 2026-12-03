@@ -2613,9 +2613,12 @@
       cover = clip_cover(cp, v_clip, v_rc, v_rs, u_scale);
       if (cover <= 0.0) discard;
     } else if (cp.x < v_clip.x || cp.y < v_clip.y || cp.x > v_clip.z || cp.y > v_clip.w) discard;
-    // and by the clip outside it, where it has one (scene.mbt 40-51: a pane round an image's frame in its corner)
+    // and by the clip outside it, where it has one (positive orc: intersection; negative orc: rounded exclusion)
     if (max(max(v_orc.x, v_orc.y), max(v_orc.z, v_orc.w)) > 0.0) {
       cover *= clip_cover(cp, v_oclip, v_orc, v_ors, u_scale);
+      if (cover <= 0.0) discard;
+    } else if (min(min(v_orc.x, v_orc.y), min(v_orc.z, v_orc.w)) < 0.0) {
+      cover *= 1.0 - clip_cover(cp, v_oclip, -v_orc, v_ors, u_scale);
       if (cover <= 0.0) discard;
     }
     // and faded out towards a cut, each pixel by where it is (scene.mbt 52-59)
@@ -5314,7 +5317,7 @@
       f32[b + 24] <= 0 && f32[b + 25] <= 0 && f32[b + 26] <= 0 && f32[b + 27] <= 0 &&
       f32[b + 32] === 0 &&
       f32[b + 36] <= 0 && f32[b + 37] <= 0 && f32[b + 38] <= 0 && f32[b + 39] <= 0 &&
-      f32[b + 44] <= 0 && f32[b + 45] <= 0 && f32[b + 46] <= 0 && f32[b + 47] <= 0 &&
+      f32[b + 44] === 0 && f32[b + 45] === 0 && f32[b + 46] === 0 && f32[b + 47] === 0 &&
       f32[b + 53] <= 0 && f32[b + 55] <= 0 && f32[b + 57] <= 0 && f32[b + 59] <= 0;
   }
 

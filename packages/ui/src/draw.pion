@@ -1260,7 +1260,7 @@ fn Ctx::transform_insts_raw(self : Ctx, i0 : Int, i1 : Int, ox : Double, oy : Do
   let mut b = i0 * inst_size
   for _ in i0..<i1 {
     // an outer from its subtree (not the one painted in now's): moved with it
-    if (a[b + 44] > 0.0 || a[b + 45] > 0.0 || a[b + 46] > 0.0 || a[b + 47] > 0.0) && !inst_outer_is(a, b, here + 12) {
+    if inst_has_outer(a, b) && !inst_outer_is(a, b, here + 12) {
       a[b + 40] = ox + (a[b + 40] - ox) * sx + dx
       a[b + 41] = oy + (a[b + 41] - oy) * sy + dy
       a[b + 42] = ox + (a[b + 42] - ox) * sx + dx
@@ -1381,6 +1381,13 @@ fn Ctx::transform_insts_raw(self : Ctx, i0 : Int, i1 : Int, ox : Double, oy : Do
 /// one's outer, the one whose curves cut into its clip the most; none where none does (an outer apart from `here`,
 /// clip_apart: that, unless another cuts).
 fn inst_outer_chosen(a : FixedArray[Double], b : Int, here : Int) -> Unit {
+  if inst_has_outer_out(a, b) {
+    return
+  }
+  if clip_has_outer_out(here) {
+    inst_outer_from(a, b, here + 12)
+    return
+  }
   let x0 = a[b + 16]
   let y0 = a[b + 17]
   let x1 = a[b + 18]
@@ -1389,7 +1396,7 @@ fn inst_outer_chosen(a : FixedArray[Double], b : Int, here : Int) -> Unit {
   let sm = (a[b + 28], a[b + 29], a[b + 30], a[b + 31])
   let beyond = clip_has_outer(here)
   let apart = beyond && clip_is_apart(here)
-  let own = if inst_has_outer(a, b) && !(beyond && inst_outer_is(a, b, here + 12)) {
+  let own = if inst_has_outer_in(a, b) && !(beyond && inst_outer_is(a, b, here + 12)) {
     clip_cut_depth_fixed(a, b + 40, x0, y0, x1, y1, r, sm)
   } else {
     -1.0e9
@@ -1423,9 +1430,21 @@ fn inst_outer_chosen(a : FixedArray[Double], b : Int, here : Int) -> Unit {
 }
 
 ///|
-/// Whether instance `b` (in `a`) has an outer clip (40-51: its radii not all 0).
+/// Whether instance `b` (in `a`) has an outer clip (40-51: positive for intersection, negative for exclusion).
 fn inst_has_outer(a : FixedArray[Double], b : Int) -> Bool {
+  a[b + 44] != 0.0 || a[b + 45] != 0.0 || a[b + 46] != 0.0 || a[b + 47] != 0.0
+}
+
+///|
+/// Whether instance `b` (in `a`) has a positive-radius intersection outer clip.
+fn inst_has_outer_in(a : FixedArray[Double], b : Int) -> Bool {
   a[b + 44] > 0.0 || a[b + 45] > 0.0 || a[b + 46] > 0.0 || a[b + 47] > 0.0
+}
+
+///|
+/// Whether instance `b` (in `a`) has a negative-radius exclusion outer clip (`View::clip_out`).
+fn inst_has_outer_out(a : FixedArray[Double], b : Int) -> Bool {
+  a[b + 44] < 0.0 || a[b + 45] < 0.0 || a[b + 46] < 0.0 || a[b + 47] < 0.0
 }
 
 ///|

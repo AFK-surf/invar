@@ -1545,3 +1545,50 @@ pub fn Tree::points_cut_between(self : Tree, outer : NodeId, inner : NodeId) -> 
   false
 }
 
+///|
+/// Excludes a rounded rectangle `(x, y, w, h, r)` (in this node's local coordinates, scaling with the node like
+/// `ground_drawn`) from what this node and its descendants paint; `None` disables the exclusion. Paint-phase binding.
+pub fn View::clip_out(
+  self : View,
+  cutout : Live[Option[(Double, Double, Double, Double, Double)]],
+  loc~ : String = "",
+) -> View {
+  let id = self.id()
+  let tree = self.tree
+  self.owns(fn() {
+    if clip_outs.contains(id) {
+      clip_outs.remove(id)
+      tree.paint_map_clear(id.at, paint_map_clip_out)
+    }
+  }) |> ignore
+  self.bind(loc=loc, .ClipOut, cutout, .Paint, fn(c) {
+    match c {
+      Some(v) => {
+        clip_outs.set(id, v)
+        tree.paint_map_set(id.at, paint_map_clip_out)
+      }
+      Option::None => {
+        clip_outs.remove(id)
+        tree.paint_map_clear(id.at, paint_map_clip_out)
+      }
+    }
+  })
+  self
+}
+
+///|
+/// The `View::clip_out` side table for per-window state swapping (`ui/window_kept`).
+pub fn clip_outs_kept() -> mbt_compat::OrderedMap[NodeId, (Double, Double, Double, Double, Double)] {
+  clip_outs
+}
+
+///|
+/// Rounded-rectangle cutout excluded from node `id`'s paint (`View::clip_out`; `None` when none is set).
+pub fn Tree::clip_out_of(self : Tree, id : NodeId) -> Option[(Double, Double, Double, Double, Double)] {
+  if clip_outs.is_empty() || !self.paint_map_has(id.at, paint_map_clip_out) || !self.alive_id(id) {
+    return Option::None
+  }
+  clip_outs.get(id)
+}
+
+

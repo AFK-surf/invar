@@ -6,7 +6,7 @@
 // source_commit: d536ee5d02ecf50c56bc60c39e79b8e6f219ca10
 // api_map_sha256: none
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 2ba3b9538814c007d8678fa70f29e5efce5e0a44624eb1499e5d16101590da3b
+// abi-sha256: 05989af7b318cad3d7edc8b11c7bf7099d3f5f50a5d4fb6f93d1b427a2c164c3
 
 import "flex"
 import "mbt_compat"
@@ -490,7 +490,7 @@ fn Tree::alone_due_popped(self : Tree, at : Int) -> Unit {
 }
 
 ///|
-// INVAR-EXT: paint_map_bits helpers (bit 1 = shown_bys, bit 2 = section_slots, bit 4 = words_edges, bit 8 = scroll_held, bit 16 = sticky, bit 32 = section_sticky, bit 64 = reveal, bit 128 = magnifies, bit 256 = cut_across, bit 512 = notch, bit 1024 = shadow_outside, bit 2048 = edge_dashed)
+// INVAR-EXT: paint_map_bits helpers (bit 1 = shown_bys, bit 2 = section_slots, bit 4 = words_edges, bit 8 = scroll_held, bit 16 = sticky, bit 32 = section_sticky, bit 64 = reveal, bit 128 = magnifies, bit 256 = cut_across, bit 512 = notch, bit 1024 = shadow_outside, bit 2048 = edge_dashed, bit 4096 = clip_out)
 let paint_map_shown_by : Int = 1
 let paint_map_section_slot : Int = 2
 let paint_map_words_edge : Int = 4
@@ -504,6 +504,7 @@ let paint_map_cut_across : Int = 256
 let paint_map_notch : Int = 512
 let paint_map_shadow_out : Int = 1024
 let paint_map_edge_dashed : Int = 2048
+let paint_map_clip_out : Int = 4096
 let empty_paint_bits : Array[Int] = []
 
 ///|

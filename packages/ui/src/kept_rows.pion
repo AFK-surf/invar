@@ -83,7 +83,16 @@ fn clip_into(k : Int, c : FixedArray[Double]) -> Unit {
   c[1] = y0
   c[2] = x1
   c[3] = y1
-  // its outer: of its own, that clip and that clip's outer, the one whose curves cut into it (push_clip_r's rule)
+  // its outer: preserve exclusion cutout (`< 0.0`); else pick the intersection outer whose curves cut deepest
+  if c[16] < 0.0 || c[17] < 0.0 || c[18] < 0.0 || c[19] < 0.0 {
+    return
+  }
+  if clip_has_outer_out(k) {
+    for m in 0..<12 {
+      c[12 + m] = s[k + 12 + m]
+    }
+    return
+  }
   let r = (c[4], c[5], c[6], c[7])
   let sm = (c[8], c[9], c[10], c[11])
   let beyond = clip_has_outer(k)

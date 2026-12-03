@@ -2857,6 +2857,17 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
         None => ()
       }
     }
+    match tree.clip_out_of(c.id) {
+      Some((cx, cy, cw, ch, cr)) if cw > 0.0 && ch > 0.0 => {
+        let ow = cw * s
+        let oh = ch * s
+        let rr = dmin(dmax(cr * s, 0.0), dmin(ow, oh) * 0.5)
+        let sm = paint::smoothness(rr, dmin(ow, oh) * 0.5)
+        push_clip_out(x + cx * s, y + cy * s, x + (cx + cw) * s, y + (cy + ch) * s, rr, sm)
+        clipping.push(c.id)
+      }
+      _ => ()
+    }
     // (what it draws, and an old view it hosts, faded out towards the edges of each that holds it so, each pixel by
     // where it is; then what it holds towards its own, not its own drawing: View::fades)
     if (rare_open.v & rm_fading) != 0 {

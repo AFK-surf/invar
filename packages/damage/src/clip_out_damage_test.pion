@@ -1,0 +1,95 @@
+// Tests for negative-radius exclusion outer clip (`View::clip_out`) in `Damage::occlude`, `Damage::next`, and `groups`.
+
+fn cod_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    halt::saying("clip_out_damage_test: " + msg, loc="clip_out_damage_test.pion")
+  }
+}
+
+fn cod_rect(a : FixedArray[Double], idx : Int, x : Double, y : Double, w : Double, h : Double) -> Unit {
+  let o = idx * inst_size
+  a[o] = x
+  a[o + 1] = y
+  a[o + 2] = w
+  a[o + 3] = h
+  a[o + 5] = 0.0
+  a[o + 8] = 1.0
+  a[o + 9] = 0.0
+  a[o + 10] = 0.0
+  a[o + 11] = 1.0
+  a[o + 16] = 0.0
+  a[o + 17] = 0.0
+  a[o + 18] = 400.0
+  a[o + 19] = 400.0
+}
+
+test "damage: negative orc exclusion clip never occludes behind and damages on cutout change" {
+  let d = Damage::new()
+  let frame = FixedArray::make(2 * inst_size, 0.0)
+  // Instance 0: background rect covered by instance 1's bounding box.
+  cod_rect(frame, 0, 40.0, 40.0, 100.0, 100.0)
+  // Instance 1: opaque full-screen cover WITH a negative-radius exclusion hole (`orc = -20`).
+  cod_rect(frame, 1, 0.0, 0.0, 400.0, 400.0)
+  let o1 = inst_size
+  frame[o1 + 40] = 50.0
+  frame[o1 + 41] = 50.0
+  frame[o1 + 42] = 150.0
+  frame[o1 + 43] = 150.0
+  frame[o1 + 44] = -20.0
+  frame[o1 + 45] = -20.0
+  frame[o1 + 46] = -20.0
+  frame[o1 + 47] = -20.0
+
+  let _ = d.next(frame, 2, 400.0, 400.0, 1.0, 1.0, 1.0, 1.0)
+  let (_, shown_n) = d.occlude(frame, 2, 400.0, 400.0)
+  cod_check(shown_n == 2, "opaque rect with negative-orc cutout must NOT occlude instance behind it")
+
+  // Moving only the cutout rect must trigger non-empty damage.
+  frame[o1 + 40] = 70.0
+  frame[o1 + 42] = 170.0
+  let dirty = d.next(frame, 2, 400.0, 400.0, 1.0, 1.0, 1.0, 1.0)
+  cod_check(!dirty.is_empty(), "moving negative-orc cutout must produce damage")
+}
+
+test "damage: group draw_out clamps inner clip without clamping exclusion cutout" {
+  let gs = Groups::new()
+  let grp = FixedArray::make(inst_size, 0.0)
+  cod_rect(grp, 0, 10.0, 10.0, 200.0, 100.0)
+  // Inner rounded clip + negative exclusion outer clip
+  grp[16] = 0.0
+  grp[17] = 0.0
+  grp[18] = 300.0
+  grp[19] = 200.0
+  grp[24] = 12.0
+  grp[25] = 12.0
+  grp[26] = 12.0
+  grp[27] = 12.0
+  grp[40] = 50.0
+  grp[41] = 20.0
+  grp[42] = 150.0
+  grp[43] = 90.0
+  grp[44] = -35.0
+  grp[45] = -35.0
+  grp[46] = -35.0
+  grp[47] = -35.0
+  let moves = FixedArray::make(1, 0.0)
+  gs.set(1, grp, moves, 1)
+
+  // Header instance (kind == 13): group id at slot 12, first=0 at slot 13, count=1 at slot 14, clip at slots 16..19.
+  let frame = FixedArray::make(inst_size, 0.0)
+  frame[5] = 13.0
+  frame[12] = 1.0
+  frame[13] = 0.0
+  frame[14] = 1.0
+  frame[16] = 20.0
+  frame[17] = 15.0
+  frame[18] = 250.0
+  frame[19] = 180.0
+
+  let out = gs.draw_out(frame, 1)
+  cod_check(out.length() == inst_size, "draw_out must emit 1 instance")
+  // Inner clip must be clamped to header clip h, while exclusion cutout [40..43] remains untouched.
+  cod_check(out[16] == 20.0 && out[17] == 15.0 && out[18] == 250.0 && out[19] == 180.0, "inner clip must clamp to header")
+  cod_check(out[40] == 50.0 && out[41] == 20.0 && out[42] == 150.0 && out[43] == 90.0, "exclusion cutout must stay intact")
+  cod_check(out[44] == -35.0 && out[47] == -35.0, "negative exclusion radii must stay intact")
+}
