@@ -1373,49 +1373,70 @@ fn Ctx::commit_at(self : Ctx, i : Int, px : Double, py : Double, gen : Int) -> U
 }
 
 ///|
-/// Field `st` laid out where it is placed as `fb` (its words in the room its box leaves them, scrolled so that its caret
-/// shows where they are more than it holds), wherever it is held: its layout and its words' origin.
-fn Ctx::lay_out_field(self : Ctx, st : EditorState, fb : FieldBox) -> Unit {
+/// Pure scroll offsets (`scroll_x`, `scroll`, `most`, `was`, `followed`, `follow_changed`) that `lay_out_field`
+/// computes for `st` laid out as `tl` in `fb` with optional vertical scrollbar state `sw`. Shared with `caret_read`
+/// so the loupe predicts same-frame scroll identically without mutating field state.
+fn field_scroll_for(
+  st : EditorState,
+  tl : TextLayout,
+  fb : FieldBox,
+  sw : Option[Sideways],
+) -> (Double, Double, Double, Double, (Int, Int, Int), Bool) {
   let iw = dmax(fb.w - fb.pad_l - fb.pad_r, 0.0)
   let ih = dmax(fb.h - fb.pad_t - fb.pad_b, 0.0)
-  let tl = layout_text(st.shown(), fb.font_size, fb.weight, iw, fb.wrap, line=fb.line_h, trim=fb.trim, style=faces_style(st.words, 0), set=st.sets_shown())
-  st.tl = Some(tl)
-  // taller than the field: scrolled so that the caret's line shows; a field of more lines, where it was scrolled
-  // to (the wheel, a finger, its bar: Ctx::editor) until the caret or the words change
   let caret = st.display_caret()
   let (cx, cl) = st.place_of(tl, caret)
-  if fb.wrap {
-    st.scroll_x = 0.0
+  let sx = if fb.wrap {
+    0.0
   } else {
     let room = dmax(0.0, iw - caret_w)
-    if cx < st.scroll_x {
-      st.scroll_x = cx
-    } else if cx > st.scroll_x + room {
-      st.scroll_x = cx - room
+    let mut x = st.scroll_x
+    if cx < x {
+      x = cx
+    } else if cx > x + room {
+      x = cx - room
     }
-    st.scroll_x = dmax(0.0, dmin(st.scroll_x, dmax(0.0, tl.w - room)))
+    dmax(0.0, dmin(x, dmax(0.0, tl.w - room)))
   }
   let top = cl.to_double() * tl.line_h
   let most = dmax(0.0, tl.h - ih)
-  let sw = sideways.get(fb.id)
   let was = match sw {
     Some(s) => s.x
     Option::None => st.scroll
   }
   let now = (caret, st.anchor, mbt_compat::utf16_len(st.text) + mbt_compat::utf16_len(st.marked))
-  st.scroll = was
-  if sw is Option::None || now != st.followed {
-    st.followed = now
+  let follow_changed = sw is Option::None || now != st.followed
+  let mut sy = was
+  if follow_changed {
     // (a line taller than the field shown from its top: brought to its foot as well, it went from one to the other each
     // time it was laid out, its words fading out at the top and at the foot by turns, a frame asked for each: a Chinese
     // placeholder a hair taller than a field of one line, till 2026-11-13)
-    if top - st.scroll < 0.0 || tl.line_h > ih {
-      st.scroll = top
-    } else if top + tl.line_h - st.scroll > ih {
-      st.scroll = top + tl.line_h - ih
+    if top - sy < 0.0 || tl.line_h > ih {
+      sy = top
+    } else if top + tl.line_h - sy > ih {
+      sy = top + tl.line_h - ih
     }
   }
-  st.scroll = dmax(0.0, dmin(st.scroll, most))
+  sy = dmax(0.0, dmin(sy, most))
+  (sx, sy, most, was, now, follow_changed)
+}
+
+///|
+/// Field `st` laid out where it is placed as `fb` (its words in the room its box leaves them, scrolled so that its caret
+/// shows where they are more than it holds), wherever it is held: its layout and its words' origin.
+fn Ctx::lay_out_field(self : Ctx, st : EditorState, fb : FieldBox) -> Unit {
+  let iw = dmax(fb.w - fb.pad_l - fb.pad_r, 0.0)
+  let tl = layout_text(st.shown(), fb.font_size, fb.weight, iw, fb.wrap, line=fb.line_h, trim=fb.trim, style=faces_style(st.words, 0), set=st.sets_shown())
+  st.tl = Some(tl)
+  // taller than the field: scrolled so that the caret's line shows; a field of more lines, where it was scrolled
+  // to (the wheel, a finger, its bar: Ctx::editor) until the caret or the words change
+  let sw = sideways.get(fb.id)
+  let (sx, sy, most, was, now, follow_changed) = field_scroll_for(st, tl, fb, sw)
+  st.scroll_x = sx
+  if follow_changed {
+    st.followed = now
+  }
+  st.scroll = sy
   match sw {
     Some(s) => {
       s.max = most
