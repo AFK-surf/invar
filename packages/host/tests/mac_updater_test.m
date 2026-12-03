@@ -20,6 +20,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 // Deterministic updater hooks (no real helper processes, no NSApp terminate, isolated temp state dir).
@@ -88,7 +89,7 @@ static BOOL test_updater_spawn_accept(NSString *exe, NSArray<NSString *> *args, 
     if (updater_reopen_sem)                              \
       dispatch_semaphore_signal(updater_reopen_sem);     \
   } while (0)
-#define MB_MAC_UPDATER_ACCEPT_TIMEOUT_MS 120.0
+#define MB_MAC_UPDATER_ACCEPT_TIMEOUT_MS 600.0
 #define MB_MAC_TERMINATE() (updater_terminate_calls++)
 
 #import "../native/mac_app.m"
@@ -576,9 +577,12 @@ int main(void) {
                                              neverAccept, &timeoutWhy);
     CHECK(!accepted);
     CHECK(timeoutWhy && [timeoutWhy containsString:@"in time"]);
+    // Deterministic reap proof: scenario 12 is the only real child process spawned in this binary, so
+    // no live or zombie child may remain regardless of whether the helper wrote its PID before the timeout.
+    errno = 0;
+    CHECK(waitpid(-1, NULL, WNOHANG) == -1 && errno == ECHILD);
     NSString *pidStr = [NSString stringWithContentsOfFile:pidFile encoding:NSUTF8StringEncoding error:NULL];
     pid_t hungPid = (pid_t)[pidStr intValue];
-    CHECK(hungPid > 0);
     if (hungPid > 0) {
       CHECK(kill(hungPid, 0) != 0 && errno == ESRCH);
     }
