@@ -307,14 +307,9 @@ pub fn arr_remove[T](xs : Array[T], i : Int) -> T {
   v
 }
 
-/// MoonBit `xs.append(ys)` (`ys` is copied element by element).
+/// MoonBit `xs.append(ys)` backed by native `Array::extend` bulk append (handles self-aliasing `xs.extend(xs)`).
 pub fn arr_append[T](xs : Array[T], ys : Array[T]) -> Unit {
-  let n = ys.length()
-  let mut i = 0
-  while i < n {
-    xs.push(ys[i])
-    i = i + 1
-  }
+  xs.extend(ys)
 }
 
 /// Identity helper when a MoonBit `ArrayView` slice lowered to `Array[T]` calls `.to_array()`.
@@ -825,21 +820,15 @@ pub fn arr_rev_in_place[T](xs : Array[T]) -> Unit {
 /// MoonBit `a + b` on `Array[T]`.
 pub fn arr_concat[T](a : Array[T], b : Array[T]) -> Array[T] {
   let out : Array[T] = Array::with_capacity(a.length() + b.length())
-  for x in a {
-    out.push(x)
-  }
-  for x in b {
-    out.push(x)
-  }
+  out.extend(a)
+  out.extend(b)
   out
 }
 
 /// MoonBit `xs.copy()` on `Array[T]`.
 pub fn arr_copy[T](xs : Array[T]) -> Array[T] {
   let out : Array[T] = Array::with_capacity(xs.length())
-  for x in xs {
-    out.push(x)
-  }
+  out.extend(xs)
   out
 }
 

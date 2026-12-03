@@ -1,5 +1,5 @@
 // Pion WebAssembly (wasm32) Minimal Browser Runtime (Zero Node.js Dependencies)
-// Synced from AFK-surf/pion@273f6fd6 runtime/pion_wasm_rt_web.mjs with zero-copy host bridge helpers preserved.
+// Synced from AFK-surf/pion@fec22e3e runtime/pion_wasm_rt_web.mjs with zero-copy host bridge helpers preserved.
 export const PION_WASM_RT_ABI = 3;
 const TAG_STRING = 1, TAG_BYTES = 2, TAG_ARRAY = 3, TAG_MAP = 7, TAG_CHANNEL = 8, TAG_MUTEX = 9, TAG_ATOMIC = 10, TAG_STRBUF = 11, TAG_SCOPE = 12, TAG_WORLD = 13;
 const FLAG_FROZEN = 1, FLAG_IMMORTAL = 2, HDR = 24, PAGE = 65536;
@@ -717,6 +717,17 @@ export function createPionRuntime(opts = {}) {
     if (l) { u8.copyWithin(dst, src, src + l * esz); arrRcAll(dst, l, isObj, st, true); }
     s64(po, l); return o;
   }
+  function pion_arr_extend(dst, src) {
+    const pd = pNum(dst), ps = pNum(src); sync();
+    const sl = Number(g64(ps)); if (sl <= 0) return;
+    const dl = Number(g64(pd)), nl = dl + sl;
+    if (nl > 2147483631) pion_panic_oob(BigInt(nl), 2147483631n);
+    arrEnsure(pd, nl); sync();
+    const isObj = g32(pd + 16), st = g32(pd + 20), esz = st || 8;
+    const ddp = Number(g64(pd + 24)), sdp = Number(g64(ps + 24)), off = ddp + dl * esz;
+    u8.copyWithin(off, sdp, sdp + sl * esz);
+    arrRcAll(off, sl, isObj, st, true); sync(); s64(pd, nl);
+  }
   function pion_arr_truncate(a, newLen) {
     const p = pNum(a); sync(); const l = Number(g64(p));
     let n = Number(newLen); if (n < 0) n = 0;
@@ -1052,7 +1063,7 @@ export function createPionRuntime(opts = {}) {
       pion_strbuf_new, pion_strbuf_push_str, pion_strbuf_push_slice, pion_strbuf_push_byte, pion_strbuf_push_char,
       pion_strbuf_push_int, pion_strbuf_reset, pion_strbuf_to_str, pion_strbuf_to_bytes, pion_strbuf_take_bytes, pion_strbuf_push_buf,
       pion_arr_new, pion_arr_len, pion_arr_push, pion_arr_push_owned, pion_arr_push_flat_grow, pion_arr_get,
-      pion_arr_set, pion_arr_pop, pion_arr_copy, pion_arr_clear, pion_arr_truncate, pion_arr_reverse,
+      pion_arr_set, pion_arr_pop, pion_arr_copy, pion_arr_extend, pion_arr_clear, pion_arr_truncate, pion_arr_reverse,
       pion_arr_join, pion_arr_sort_int, pion_arr_sort_str,
       pion_simd_i8_dot, pion_simd_i8_mv, pion_simd_f32,
       pion_map_new, pion_map_new_int, pion_map_len, pion_map_set, pion_map_has,

@@ -1,0 +1,48 @@
+// Unit tests for native `Array::extend`-backed `arr_append`, `arr_concat`, and `arr_copy`.
+
+fn aex_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("arr_extend_test: " + msg)
+  }
+}
+
+test "mbt_compat: arr_append bulk extends Double, Int, String, empty, and self-aliased arrays" {
+  let ds : Array[Double] = [1.5, 2.5]
+  arr_append(ds, [3.5, 4.5, 5.5])
+  aex_check(ds.length() == 5 && ds[0] == 1.5 && ds[4] == 5.5, "Double append")
+
+  let empty_d : Array[Double] = []
+  arr_append(ds, empty_d)
+  aex_check(ds.length() == 5, "empty append must be no-op")
+
+  // Self-aliasing append: xs.extend(xs) doubles the array without corruption.
+  let self_i : Array[Int] = [10, 20, 30]
+  arr_append(self_i, self_i)
+  aex_check(
+    self_i.length() == 6 && self_i[0] == 10 && self_i[2] == 30 && self_i[3] == 10 && self_i[5] == 30,
+    "self-aliased Int append",
+  )
+
+  // RC-managed element type (String), including self-alias.
+  let ss : Array[String] = ["alpha", "beta"]
+  arr_append(ss, ["gamma"])
+  arr_append(ss, ss)
+  aex_check(
+    ss.length() == 6 && ss[0] == "alpha" && ss[2] == "gamma" && ss[3] == "alpha" && ss[5] == "gamma",
+    "String append and self-alias",
+  )
+}
+
+test "mbt_compat: arr_concat and arr_copy produce independent arrays via Array::extend" {
+  let a : Array[String] = ["one", "two"]
+  let b : Array[String] = ["three"]
+  let c = arr_concat(a, b)
+  a.push("mut_a")
+  b.push("mut_b")
+  aex_check(c.length() == 3 && c[0] == "one" && c[2] == "three", "arr_concat independence")
+
+  let orig : Array[Double] = [10.0, 20.0, 30.0]
+  let cp = arr_copy(orig)
+  orig[0] = 999.0
+  aex_check(cp.length() == 3 && cp[0] == 10.0 && cp[2] == 30.0, "arr_copy independence")
+}
