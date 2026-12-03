@@ -500,6 +500,31 @@ fn glyphs_still(kept : Array[(Int, Double, Double)], sc : Double) -> Bool {
 // kept across runs: set only while a shot is painted, within one frame's paint, and put back
 // moved to 00_init_order.pion: words_zoom
 
+// Quarter-octave centers and the geometric midpoints between them (2^((n + 0.5) / 4)).
+let glyph_zoom_boundaries : FixedArray[Double] = [1.0905077326652577, 1.2968395546510096, 1.5422108254079407, 1.8340080864093424, 2.1810154653305154, 2.5936791093020193, 3.0844216508158815, 3.668016172818685]
+let glyph_zoom_centers : FixedArray[Double] = [1.0, 1.189207115002721, 1.4142135623730951, 1.681792830507429, 2.0, 2.378414230005442, 2.8284271247461903, 3.363585661014858, 4.0]
+
+fn glyph_zoom_bucket(scale : Double) -> Double {
+  if scale <= 1.0 {
+    return scale
+  }
+  let mut bucket = 0
+  while bucket < glyph_zoom_boundaries.length() && scale >= glyph_zoom_boundaries[bucket] {
+    bucket += 1
+  }
+  glyph_zoom_centers[bucket]
+}
+
+// Node magnification increases the raster size at the host's existing pixel density. Keep any independent
+// output scale (for example an offscreen picture) in the raster context.
+fn view_glyph_raster(scale : Double, zoom : Double, node_scale : Double) -> (Double, Double) {
+  if node_scale <= 1.0 {
+    return (scale, zoom)
+  }
+  let bucket = glyph_zoom_bucket(node_scale)
+  (scale * bucket, zoom * bucket)
+}
+
 ///|
 /// The glyphs of words `text`, shaped as `s` is in `size`, `weight`, `style` and `spacing`, shaped again words_zoom
 /// times as large, cluster for cluster: a shot drawn at more pixels a point than the window's draws its words by them,

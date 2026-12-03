@@ -4237,7 +4237,7 @@ let st_mark : Int64 = 0xFFE066FFL
 fn st_sized_glyphs(t : Tester) -> Unit {
   let h = hostapi::host()
   h.shape = fn(s : String, size : Double, _weight : Int, _style : Int, out : FixedArray[Double]) -> Int {
-    let n = s.length()
+    let n = mbt_compat::utf16_len(s)
     let q = (size * 8.0 + 0.5).to_int()
     let mut i = 0
     while i < n && i * 4 + 3 < out.length() {
@@ -4303,6 +4303,12 @@ fn st_near(a : Double, b : Double) -> Bool {
 /// snaps to whole device pixels while quarter-pixel subpixel phase lives in the rasterized glyph bitmap).
 fn st_near_px(a : Double, b : Double) -> Bool {
   (a - b).abs() < 1.0
+}
+
+// The fake host rounds raster font sizes to 1/8pt. At 1.5x, the sqrt(2) bucket's raster dimensions
+// can differ from exactly scaled ink by up to 0.0625 * 0.75 * 1.5 / sqrt(2).
+fn st_near_raster(a : Double, b : Double) -> Bool {
+  (a - b).abs() < 0.05
 }
 
 fn st_kind(sc : Scene, b : Int, k : Double) -> Bool {
@@ -4459,8 +4465,9 @@ test "View::scale draws words, edge, rects, shapes, lines, shadow and ring at 1.
     let q = wb[k] * inst_size
     debug_assert(st_near_px(inst[q] - bx, (inst[p] - ax) * 1.5), "glyph \{k} x 1.5x: \{inst[q] - bx} vs \{inst[p] - ax}")
     debug_assert(st_near_px(inst[q + 1] - by, (inst[p + 1] - ay) * 1.5), "glyph \{k} y 1.5x")
-    debug_assert(st_near(inst[q + 2], inst[p + 2] * 1.5) && st_near(inst[q + 3], inst[p + 3] * 1.5), "glyph \{k} quad 1.5x: \{inst[q + 2]} vs \{inst[p + 2]}")
-    debug_assert(st_near(inst[q + 14], inst[q + 2] * 2.0), "glyph \{k} drawn 1:1 from its atlas cell (rasterized at 1.5x)")
+    debug_assert(st_near_raster(inst[q + 2], inst[p + 2] * 1.5) && st_near_raster(inst[q + 3], inst[p + 3] * 1.5), "glyph \{k} quad 1.5x: \{inst[q + 2]} vs \{inst[p + 2]}")
+    let texels_for_quad = inst[q + 2] * 2.0 * 1.4142135623730951 / 1.5
+    debug_assert(st_near(inst[q + 14], texels_for_quad), "glyph \{k} uses the sqrt(2) raster bucket at 1.5x")
     k += 1
   }
   t.dispose()
@@ -4507,7 +4514,7 @@ test "View::scale draws runs and their marked background at 1.5x, lined up with 
     let p = ga[k] * inst_size
     let q = gb[k] * inst_size
     debug_assert(st_near_px(inst[q] - ox_b, (inst[p] - ox_a) * 1.5), "run glyph \{k} x 1.5x")
-    debug_assert(st_near(inst[q + 2], inst[p + 2] * 1.5) && st_near(inst[q + 3], inst[p + 3] * 1.5), "run glyph \{k} 1.5x")
+    debug_assert(st_near_raster(inst[q + 2], inst[p + 2] * 1.5) && st_near_raster(inst[q + 3], inst[p + 3] * 1.5), "run glyph \{k} 1.5x")
     k += 1
   }
   t.dispose()
@@ -4594,7 +4601,13 @@ test "a node cached as a ViewBlock is drawn again at a new scale and back (1.0 -
   let mut k = 0
   while k < at1.length() {
     let is_glyph_x = k >= 3 && (k - 3) % 2 == 0
-    let ok = if is_glyph_x { st_near_px(at15[k], at1[k] * 1.5) } else { st_near(at15[k], at1[k] * 1.5) }
+    let ok = if is_glyph_x {
+      st_near_px(at15[k], at1[k] * 1.5)
+    } else if k >= 3 {
+      st_near_raster(at15[k], at1[k] * 1.5)
+    } else {
+      st_near(at15[k], at1[k] * 1.5)
+    }
     debug_assert(ok, "value \{k} 1.5x: \{at15[k]} vs \{at1[k]}")
     k += 1
   }
