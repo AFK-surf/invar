@@ -140,6 +140,8 @@ static inline void mb_raw_premul_downscale(const uint8_t *src, int sw, int sh, u
     const uint64_t denom = (uint64_t)sw * (uint64_t)sh;
     const uint32_t udh = (uint32_t)dh;
     const uint32_t ush = (uint32_t)sh;
+    // Stack buffers cap at 16 KB (hrow) + 16 KB (acc) = 32 KB on the 32-bit path, or 16 KB + 32 KB = 48 KB on the
+    // 64-bit path, staying well within typical 512 KB background worker stacks; wider outputs spill to heap.
     enum { MB_RAW_PREMUL_STACK_DW = 1024 };
     uint32_t stack_hrow[MB_RAW_PREMUL_STACK_DW * 4];
     uint32_t *heap_hrow = NULL;

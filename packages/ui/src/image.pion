@@ -1117,17 +1117,6 @@ fn Ctx::moving_key_pick(self : Ctx, src : String, bw : Double, bh : Double, fit 
           self.image_prefetch(m.keys[next], px)
         }
         (m.keys[want], false)
-      } else if !want_made {
-        if catch_up_shown >= 0 && m.made[catch_up_shown] && self.image_ready_cached(m.keys[catch_up_shown], px) {
-          if m.streaming {
-            m.frame_used[catch_up_shown] = self.frame_no
-          }
-          (m.keys[catch_up_shown], true)
-        } else if self.image_ready_cached(src, px) {
-          (src, true)
-        } else {
-          (src, false)
-        }
       } else {
         let mut best = -1
         let mut i = want - 1
@@ -1142,17 +1131,17 @@ fn Ctx::moving_key_pick(self : Ctx, src : String, bw : Double, bh : Double, fit 
           if m.streaming {
             m.frame_used[best] = self.frame_no
           }
-          if next != want && m.made[next] {
+          if want_made && next != want && m.made[next] {
             self.image_prefetch(m.keys[next], px)
           }
           (m.keys[best], true)
         } else if self.image_ready_cached(src, px) {
-          if next != want && m.made[next] {
+          if want_made && next != want && m.made[next] {
             self.image_prefetch(m.keys[next], px)
           }
           (src, true)
         } else if want == 0 {
-          if next != want && m.made[next] {
+          if want_made && next != want && m.made[next] {
             self.image_prefetch(m.keys[next], px)
           }
           (m.keys[0], false)

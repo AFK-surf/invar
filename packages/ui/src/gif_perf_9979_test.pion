@@ -290,3 +290,34 @@ test "gif_perf 04: returning to a streaming GIF mid-loop does not fast-forward t
     "uploaded \{uploaded_intermediate} throwaway intermediate catch-up frames to host",
   )
 }
+
+///|
+test "gif_perf 05: steady playback hitch on a streaming GIF holds previous ready frame without snapping back to frame 0 or tripping check_looks" {
+  let data = gif_test_full_rect_frames_gif(8, 8, 20)
+  let t = Tester::new(
+    fn(c) { ignore(c.image("mem:hitch-gif", w=Size::Px(16.0), h=Size::Px(16.0), fade=false)) },
+    w=100.0,
+    h=100.0,
+  )
+  gif_moving_budget.v = 50
+  add_image("mem:hitch-gif", data)
+  t.draw()
+  let m = mbt_compat::opt_unwrap(moving_images.get("mem:hitch-gif"))
+  gif9979_check(m.streaming, "expected streaming GIF")
+  let frame_ms = m.ends[0]
+  // Play steadily into mid-loop (frame 6 -> 7, with next frame 8 ready in cache).
+  gif_test_run_to_frame(t, m, 6, 5.0)
+  t.run_for(frame_ms)
+  let before = gif9979_frames_drawn(t, "mem:hitch-gif", m.keys.length())
+  gif9979_check(!before.is_empty() && !before.contains(0), "expected mid-loop frame before hitch")
+  // Constrain budget to 1 frame/paint and jump 3 GIF frame intervals in one vsync with default check_looks(true):
+  // must keep showing the most recent ready mid-loop frame instead of snapping back to frame 0 or mismatching looks.
+  gif_frame_pixel_budget.v = 64
+  t.advance(frame_ms * 3.0)
+  t.frame()
+  let after = gif9979_frames_drawn(t, "mem:hitch-gif", m.keys.length())
+  forget_image("mem:hitch-gif")
+  t.dispose()
+  gif9979_check(!after.is_empty(), "expected a frame drawn after hitch")
+  gif9979_check(!after.contains(0), "snapped back to frame 0 mid-loop after a steady-playback hitch")
+}

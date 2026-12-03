@@ -2124,6 +2124,7 @@ void mb_host_frame_awaiting(int32_t awaiting, moonbit_string_t what) {
 }
 void mb_host_outside(int32_t kind, int32_t id, int32_t state) {
   if (outside_cb) {
+    // Note: iOS has no macOS-style settle/offscreen awaiting mode; if added later, wake on MB_OUTSIDE_IMAGE there too.
     outside_cb(kind, id, state);
   } else {
     mb_host_request_frame();
