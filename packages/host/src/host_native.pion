@@ -266,6 +266,8 @@ extern "C" fn c_window_hold() -> Unit = "mb_host_window_hold"
 extern "C" fn c_window_show() -> Unit = "mb_host_window_show"
 extern "C" fn c_window_center() -> Unit = "mb_host_window_center"
 extern "C" fn c_window_hide() -> Unit = "mb_host_window_hide"
+extern "C" fn c_window_set_frame(wid : Int, x : Double, y : Double, w : Double, h : Double) -> Unit = "mb_host_window_set_frame"
+extern "C" fn c_window_set_visible(wid : Int, visible : Int) -> Unit = "mb_host_window_set_visible"
 extern "C" fn c_set_window_close(f : Ptr) -> Unit = "mb_host_set_window_close"
 extern "C" fn c_full_screen() -> Int = "mb_host_full_screen"
 extern "C" fn c_set_full_screen(on : Int) -> Unit = "mb_host_set_full_screen"
@@ -465,6 +467,12 @@ fn window_hold() -> Unit { c_window_hold() }
 fn window_show() -> Unit { c_window_show() }
 fn window_center() -> Unit { c_window_center() }
 fn window_hide() -> Unit { c_window_hide() }
+fn window_set_frame(wid : Int, x : Double, y : Double, w : Double, h : Double) -> Unit {
+  c_window_set_frame(wid, x, y, w, h)
+}
+fn window_set_visible(wid : Int, visible : Bool) -> Unit {
+  c_window_set_visible(wid, if visible { 1 } else { 0 })
+}
 fn window_inset() -> Bool { c_window_inset() != 0 }
 fn full_screen() -> Bool { c_full_screen() != 0 }
 fn set_full_screen(on : Bool) -> Unit { c_set_full_screen(if on { 1 } else { 0 }) }

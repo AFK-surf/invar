@@ -198,6 +198,8 @@ REQUIRED_SYMS=(
   mb_host_window_center
   mb_host_window_hide
   mb_host_window_show
+  mb_host_window_set_frame
+  mb_host_window_set_visible
 )
 
 MISSING=0

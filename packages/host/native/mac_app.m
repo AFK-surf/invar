@@ -127,6 +127,9 @@ static NSView *the_box;
 @property(nonatomic, strong) CADisplayLink *buttonsLink;
 @property(nonatomic) int cursorKind;
 @property(nonatomic) int backOn;
+@property(nonatomic) BOOL panel;
+@property(nonatomic) BOOL noActivate;
+@property(nonatomic) BOOL hiddenByApp;
 @end
 @implementation MBWinSlot
 @end
@@ -1528,9 +1531,7 @@ static BOOL frame_buttons_centred(id self, SEL s) {
 
 @interface MBWindow : NSWindow
 @end
-@implementation MBWindow
-- (BOOL)canBecomeKeyWindow { return self.styleMask == NSWindowStyleMaskBorderless || [super canBecomeKeyWindow]; }
-- (void)sendEvent:(NSEvent *)e {
+static BOOL mb_window_send_event_pre(NSWindow *self, NSEvent *e) {
   // Release even if focus moved from the canvas to another responder while held.
   if (e.type == NSEventTypeKeyUp && e.keyCode == 49) {
     MBWinSlot *slot = slot_of_window(self);
@@ -1552,8 +1553,7 @@ static BOOL frame_buttons_centred(id self, SEL s) {
       if (t == NSEventTypeMouseExited) {
         if (e.trackingArea && e.trackingArea.owner == v) mb_views_clear_hover(e);
         win_use(back);
-        [super sendEvent:e];
-        return;
+        return NO;
       }
       NSPoint q = [v convertPoint:e.locationInWindow fromView:nil];
       NSView *frame = self.contentView.superview;
@@ -1569,7 +1569,7 @@ static BOOL frame_buttons_centred(id self, SEL s) {
           if (in_page && !through && NSPointInRect(q, v.bounds) && hit == v) {
             win_use(back);
             [v mouseMoved:e];
-            return;
+            return YES;
           }
         }
       } else {
@@ -1578,12 +1578,12 @@ static BOOL frame_buttons_centred(id self, SEL s) {
           if (!on_canvas_or_page) {
             mb_views_clear_hover(e);
             win_use(back);
-            return;
+            return YES;
           }
           if (!through) {
             mb_views_sync_hover(q.x, q.y, e);
             win_use(back);
-            return;
+            return YES;
           }
           if (t == NSEventTypeMouseEntered) {
             mb_views_sync_hover(q.x, q.y, e);
@@ -1593,6 +1593,12 @@ static BOOL frame_buttons_centred(id self, SEL s) {
       win_use(back);
     }
   }
+  return NO;
+}
+@implementation MBWindow
+- (BOOL)canBecomeKeyWindow { return self.styleMask == NSWindowStyleMaskBorderless || [super canBecomeKeyWindow]; }
+- (void)sendEvent:(NSEvent *)e {
+  if (mb_window_send_event_pre(self, e)) return;
   [super sendEvent:e];
 }
 // A scripted run's window keeps the size it was given (MBUI_WIN) on a screen shorter than it (a virtual machine's):
@@ -1623,6 +1629,39 @@ static BOOL frame_buttons_centred(id self, SEL s) {
   return base == frame_base ? ours : base;
 }
 @end
+
+// Borderless non-activating floating panel (`window_open_id` with `"panel": true`):
+// can become key for text/keyboard input without stealing activation or switching Spaces.
+@interface MBPanel : NSPanel
+@end
+@implementation MBPanel
+- (BOOL)canBecomeKeyWindow { return YES; }
+- (BOOL)canBecomeMainWindow { return NO; }
+- (void)sendEvent:(NSEvent *)e {
+  if (mb_window_send_event_pre(self, e)) return;
+  [super sendEvent:e];
+}
+- (NSRect)constrainFrameRect:(NSRect)r toScreen:(NSScreen *)s {
+  (void)s;
+  return r;
+}
+@end
+
+// Unified top-left logical screen coordinates <-> Cocoa bottom-left screen coordinates.
+// Always anchored to NSScreen.screens[0] (the primary display with Cocoa origin (0, 0))
+// so multi-monitor coordinates stay continuous across displays.
+static double primary_screen_height(void) {
+  NSScreen *first = NSScreen.screens.firstObject ?: NSScreen.mainScreen;
+  return first ? first.frame.size.height : 0.0;
+}
+static NSRect top_left_to_cocoa(double x, double y, double w, double h) {
+  double h0 = primary_screen_height();
+  return NSMakeRect(x, h0 - (y + h), w, h);
+}
+static NSRect cocoa_to_top_left(NSRect r) {
+  double h0 = primary_screen_height();
+  return NSMakeRect(r.origin.x, h0 - (r.origin.y + r.size.height), r.size.width, r.size.height);
+}
 
 // The window full screen or going there (on), or a window or on its way back: the app drawn again for it, its title
 // bar laid out again for it (its height, where its buttons are: MBWindow) as AppKit lays it out itself
@@ -1703,6 +1742,54 @@ void mb_host_window_show(void) {
 }
 
 void mb_host_set_window_close(mb_window_close_fn f) { window_close_cb = f; }
+
+void mb_host_window_set_frame(int32_t wid, double x, double y, double w, double h) {
+  if (!isfinite(x) || !isfinite(y) || !isfinite(w) || !isfinite(h) || w <= 0 || h <= 0) return;
+  MBWinSlot *slot = win_slots[@(wid)];
+  if (!slot || !slot.win) return;
+  [slot.win setFrame:top_left_to_cocoa(x, y, w, h) display:YES];
+  [slot.view requestFrame];
+}
+
+void mb_host_window_set_visible(int32_t wid, int32_t visible) {
+  if (wid == 0) {
+    if (visible) mb_host_window_show();
+    else mb_host_window_hide();
+    return;
+  }
+  MBWinSlot *slot = win_slots[@(wid)];
+  if (!slot || !slot.win) return;
+  if (!visible) {
+    slot.hiddenByApp = YES;
+    mb_views_set_window_visible(wid, 0);
+    [slot.win orderOut:nil];
+    tell_state();
+    return;
+  }
+  slot.hiddenByApp = NO;
+  if (slot.view.held) {
+    // Non-reentrant reveal: let the view's own frame pass run held_shown().
+    [slot.win orderFront:nil];
+    [slot.view requestFrame];
+    return;
+  }
+  mb_views_set_window_visible(wid, 1);
+  if (slot.panel) {
+    slot.win.level = NSStatusWindowLevel;
+    if (slot.noActivate) {
+      [slot.win orderFrontRegardless];
+    } else {
+      [slot.win makeKeyAndOrderFront:nil];
+      [slot.win makeFirstResponder:slot.view];
+    }
+  } else {
+    if (slot.win.miniaturized) [slot.win deminiaturize:nil];
+    [slot.win makeKeyAndOrderFront:nil];
+    [NSApp activateIgnoringOtherApps:YES];
+  }
+  [slot.view requestFrame];
+  tell_state();
+}
 
 static void window_shown_now(void) {
   NSWindow *w = the_view.window;
@@ -2009,7 +2096,13 @@ static int win_open(NSString *what) {
   double spec_w = spec_num(spec, @"w"), spec_h = spec_num(spec, @"h");
   double min_w = spec_num(spec, @"minW") > 0 ? spec_num(spec, @"minW") : setup_min_w;
   double min_h = spec_num(spec, @"minH") > 0 ? spec_num(spec, @"minH") : setup_min_h;
-  BOOL inset = [spec[@"inset"] isKindOfClass:NSNumber.class] ? [spec[@"inset"] boolValue] : setup_inset != 0;
+  BOOL panel = [spec[@"panel"] isEqual:@YES];
+  BOOL clear = [spec[@"clear"] isKindOfClass:NSNumber.class] ? [spec[@"clear"] boolValue] : panel;
+  BOOL no_activate = [spec[@"noActivate"] isEqual:@YES];
+  BOOL want_visible = ![spec[@"visible"] isEqual:@NO];
+  BOOL has_x = [spec[@"x"] isKindOfClass:NSNumber.class], has_y = [spec[@"y"] isKindOfClass:NSNumber.class];
+  double spec_x = has_x ? [spec[@"x"] doubleValue] : 0.0, spec_y = has_y ? [spec[@"y"] doubleValue] : 0.0;
+  BOOL inset = panel ? NO : ([spec[@"inset"] isKindOfClass:NSNumber.class] ? [spec[@"inset"] boolValue] : setup_inset != 0);
   // (the last opened of its role, open now)
   MBWinSlot *same = nil;
   if (role.length)
@@ -2027,22 +2120,34 @@ static int win_open(NSString *what) {
   NSWindow *first = win_slots[@0].win;
   NSRect fr = first ? [first contentRectForFrameRect:first.frame] : NSMakeRect(120, 120, 900, 720);
   NSRect r = NSMakeRect(0, 0, spec_w > 0 ? spec_w : fr.size.width, spec_h > 0 ? spec_h : fr.size.height);
-  NSWindowStyleMask style = NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskResizable |
-                            NSWindowStyleMaskMiniaturizable;
-  if (inset) style |= NSWindowStyleMaskFullSizeContentView;
   // (its frame's answers before its slot is: buttons_inset_of)
   making_inset = inset ? 1 : 0;
-  NSWindow *w = [[MBWindow alloc] initWithContentRect:r styleMask:style backing:NSBackingStoreBuffered defer:NO];
+  NSWindow *w = nil;
+  if (panel) {
+    NSWindowStyleMask pstyle = NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel;
+    MBPanel *p = [[MBPanel alloc] initWithContentRect:r styleMask:pstyle backing:NSBackingStoreBuffered defer:NO];
+    p.floatingPanel = YES;
+    p.becomesKeyOnlyIfNeeded = NO;
+    p.hidesOnDeactivate = NO;
+    p.level = NSStatusWindowLevel;
+    p.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorFullScreenAuxiliary;
+    w = p;
+  } else {
+    NSWindowStyleMask style = NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskResizable |
+                              NSWindowStyleMaskMiniaturizable;
+    if (inset) style |= NSWindowStyleMaskFullSizeContentView;
+    w = [[MBWindow alloc] initWithContentRect:r styleMask:style backing:NSBackingStoreBuffered defer:NO];
+  }
   w.releasedWhenClosed = NO;
   w.title = given_title.length ? given_title : (first.title ?: @"");
-  if (min_w > 0 || min_h > 0) w.contentMinSize = NSMakeSize(min_w, min_h);
+  if (!panel && (min_w > 0 || min_h > 0)) w.contentMinSize = NSMakeSize(min_w, min_h);
   if (inset) {
     w.titlebarAppearsTransparent = YES;
     w.titleVisibility = NSWindowTitleHidden;
   }
   NSView *box = [[NSView alloc] initWithFrame:r];
   box.wantsLayer = YES;
-  box.layer.backgroundColor = the_box.layer.backgroundColor;
+  box.layer.backgroundColor = clear ? NULL : the_box.layer.backgroundColor;
   NSView *under = mb_views_root_of(wid, NSRectToCGRect(r));
   under.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
   [box addSubview:under];
@@ -2052,6 +2157,13 @@ static int win_open(NSString *what) {
   v.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
   [box addSubview:v];
   w.contentView = box;
+  if (clear) {
+    mb_render_set_clear(wid, 1);
+    w.opaque = NO;
+    w.backgroundColor = NSColor.clearColor;
+    w.hasShadow = NO;
+    v.layer.opaque = NO;
+  }
   MBWinSlot *slot = [MBWinSlot new];
   slot.wid = wid;
   slot.win = w;
@@ -2061,24 +2173,38 @@ static int win_open(NSString *what) {
   slot.a11yElements = [NSMutableDictionary new];
   slot.role = role;
   slot.inset = inset;
+  slot.panel = panel;
+  slot.noActivate = no_activate;
+  slot.hiddenByApp = !want_visible;
   static int opened;
   slot.opened = ++opened;
   win_slots[@(wid)] = slot;
   making_inset = -1;
   // (the app's delegate: windowShouldClose lets it close, the run going on)
   w.delegate = (id<NSWindowDelegate>)NSApp.delegate;
-  if (same) [w setFrameTopLeftPoint:NSMakePoint(NSMinX(same.win.frame) + 28, NSMaxY(same.win.frame) - 28)];
-  else if (first) [w setFrameTopLeftPoint:NSMakePoint(NSMinX(first.frame) + 32 * wid, NSMaxY(first.frame) - 32 * wid)];
-  else [w center];
+  if (has_x || has_y) {
+    NSRect frame_r = [w frameRectForContentRect:r];
+    [w setFrame:top_left_to_cocoa(spec_x, spec_y, frame_r.size.width, frame_r.size.height) display:NO];
+  } else if (panel) {
+    [w center];
+  } else if (same) {
+    [w setFrameTopLeftPoint:NSMakePoint(NSMinX(same.win.frame) + 28, NSMaxY(same.win.frame) - 28)];
+  } else if (first) {
+    [w setFrameTopLeftPoint:NSMakePoint(NSMinX(first.frame) + 32 * wid, NSMaxY(first.frame) - 32 * wid)];
+  } else {
+    [w center];
+  }
   // (where the last of its role was left, if it was: set after its content is in, as the first's MainWindow)
-  if (role.length && !same && in_bundle() && !looked_at_run() && !window_run() && !latency_run())
+  if (!panel && !(has_x || has_y) && role.length && !same && in_bundle() && !looked_at_run() && !window_run() && !latency_run())
     [w setFrameAutosaveName:[@"MBWindow_" stringByAppendingString:role]];
   slot.observers = [NSMutableArray new];
   for (NSNotificationName name in @[ NSWindowDidBecomeKeyNotification, NSWindowDidResignKeyNotification ])
     [slot.observers addObject:[[NSNotificationCenter defaultCenter] addObserverForName:name object:w queue:nil
                                                                             usingBlock:^(NSNotification *n) {
-                                                                              window_modifiers(wid, [n.name isEqualToString:NSWindowDidBecomeKeyNotification]);
+                                                                              BOOL became = [n.name isEqualToString:NSWindowDidBecomeKeyNotification];
+                                                                              window_modifiers(wid, became);
                                                                               tell_state();
+                                                                              if (!became) say_system(@{@"window_blur" : @(wid)});
                                                                             }]];
   [slot.observers addObject:[[NSNotificationCenter defaultCenter] addObserverForName:NSWindowWillCloseNotification
                                                                               object:w queue:nil
@@ -2142,10 +2268,26 @@ static int win_open(NSString *what) {
 static void held_shown(MBView *v) {
   NSWindow *w = v.window;
   if (!v.held || !w || NSIsEmptyRect(v.bounds)) return;
+  MBWinSlot *slot = slot_of_window(w);
   v.held = NO;
+  if (slot && slot.hiddenByApp) {
+    [w orderOut:nil];
+    w.ignoresMouseEvents = NO;
+    w.alphaValue = 1;
+    mb_views_set_window_visible(slot.wid, 0);
+    tell_state();
+    return;
+  }
   w.ignoresMouseEvents = NO;
   w.alphaValue = 1;
-  [w makeKeyAndOrderFront:nil];
+  if (slot) mb_views_set_window_visible(slot.wid, 1);
+  if (slot && slot.noActivate) {
+    [w orderFrontRegardless];
+  } else {
+    [w makeKeyAndOrderFront:nil];
+    if (slot && slot.panel) [w makeFirstResponder:v];
+  }
+  tell_state();
 }
 
 // Whether the active window's current frame is hidden / not presented (window op 7: frame_hidden).
@@ -2417,10 +2559,59 @@ static void bring_back(void) {
 - (void)menuChosen:(NSMenuItem *)item {
   if ([item.representedObject isKindOfClass:NSString.class]) say_system(@{@"menu" : item.representedObject});
 }
+static NSStatusItem *tray_item;
+static NSMenu *made_tray_menu;
+static BOOL tray_left_event;
+
 // tray "show" item: bring main window back to front
 - (void)showWindow:(id)sender {
   (void)sender;
   bring_back();
+}
+// tray icon clicked when configured with `"left": "event"` (G1a)
+- (void)trayClicked:(id)sender {
+  (void)sender;
+  NSStatusBarButton *btn = tray_item.button;
+  if (!btn) return;
+  NSEvent *ev = NSApp.currentEvent;
+  BOOL secondary = ev && (ev.type == NSEventTypeRightMouseUp ||
+                          ((ev.type == NSEventTypeLeftMouseUp || ev.type == NSEventTypeLeftMouseDown) &&
+                           (ev.modifierFlags & NSEventModifierFlagControl) != 0));
+  if (secondary) {
+    if (made_tray_menu && made_tray_menu.numberOfItems > 0) {
+      static BOOL tray_popping;
+      if (!tray_popping) {
+        tray_popping = YES;
+        tray_item.menu = made_tray_menu;
+        [btn performClick:nil];
+        tray_item.menu = nil;
+        tray_popping = NO;
+      }
+    }
+    return;
+  }
+  NSWindow *bw = btn.window;
+  NSRect sr_cocoa = bw ? [bw convertRectToScreen:[btn convertRect:btn.bounds toView:nil]] : NSZeroRect;
+  NSScreen *sc = bw.screen ?: NSScreen.mainScreen ?: NSScreen.screens.firstObject;
+  NSRect vf_cocoa = sc ? sc.visibleFrame : NSZeroRect;
+  NSRect sr = cocoa_to_top_left(sr_cocoa);
+  NSRect vf = cocoa_to_top_left(vf_cocoa);
+  double scale = (sc && sc.backingScaleFactor > 0) ? sc.backingScaleFactor : 1.0;
+  NSString *kind = (ev && (ev.type == NSEventTypeKeyDown || ev.type == NSEventTypeKeyUp)) ? @"keyboard" : @"primary";
+  say_system(@{
+    @"tray_activate" : @{
+      @"kind" : kind,
+      @"x" : @(sr.origin.x),
+      @"y" : @(sr.origin.y),
+      @"w" : @(sr.size.width),
+      @"h" : @(sr.size.height),
+      @"work_x" : @(vf.origin.x),
+      @"work_y" : @(vf.origin.y),
+      @"work_w" : @(vf.size.width),
+      @"work_h" : @(vf.size.height),
+      @"scale" : @(scale),
+    }
+  });
 }
 - (void)applicationWillTerminate:(NSNotification *)n {
   (void)n;
@@ -2606,8 +2797,6 @@ static MBView *key_view(void) {
   } while (0)
 #include "mac_menu_keys.h"
 
-static NSStatusItem *tray_item;
-
 // The menus as given, without what their items say of being enabled: two of them alike are the same menu bar but for
 // which items are greyed, as the app gives it again when a chat opens or closes.
 static id menu_shape(id v) {
@@ -2631,7 +2820,7 @@ static id menu_shape(id v) {
 // kept by reference: AppKit puts items of its own into the menus after (the window menu's Close All once the app has
 // finished launching), so where an item stands says nothing of which one it is.
 static NSArray *made_shape;
-static NSMenu *made_bar, *made_tray_menu;
+static NSMenu *made_bar;
 static NSArray<NSMenuItem *> *made_bar_tops;
 static NSArray<NSMenu *> *made_bar_menus;
 static NSArray<NSArray<NSMenuItem *> *> *made_bar_items;
@@ -2680,8 +2869,8 @@ static BOOL menu_setup_again(NSArray *menus, NSArray *shape) {
   }
   if (k != (NSInteger)made_bar_tops.count) return NO;
   if (mac_tray)
-    return tray_item && tray_item.menu == made_tray_menu && made_tray_items &&
-           menu_enabled_again(made_tray_menu, made_tray_items, mac_tray[@"items"]);
+    return tray_item && (tray_left_event ? tray_item.menu == nil : tray_item.menu == made_tray_menu) &&
+           made_tray_items && menu_enabled_again(made_tray_menu, made_tray_items, mac_tray[@"items"]);
   return !made_tray_menu && !made_tray_items && !tray_item;
 }
 
@@ -2781,10 +2970,27 @@ void mb_host_menu_setup(moonbit_string_t json_s) {
         [titems addObject:item];
       }
     }
-    tray_item.menu = tmenu;
+    BOOL want_left_event = [mac_tray[@"left"] isKindOfClass:NSString.class] && [mac_tray[@"left"] isEqualToString:@"event"];
+    tray_left_event = want_left_event;
+    if (want_left_event) {
+      if (!app_delegate) app_delegate = [MBAppDelegate new];
+      tray_item.menu = nil;
+      if (btn) {
+        btn.target = app_delegate;
+        btn.action = @selector(trayClicked:);
+        [btn sendActionOn:NSEventMaskLeftMouseUp | NSEventMaskRightMouseUp];
+      }
+    } else {
+      if (btn) {
+        btn.target = nil;
+        btn.action = NULL;
+      }
+      tray_item.menu = tmenu;
+    }
     made_tray_menu = tmenu;
     made_tray_items = titems;
   } else if (tray_item) {
+    tray_left_event = NO;
     [NSStatusBar.systemStatusBar removeStatusItem:tray_item];
     tray_item = nil;
   }

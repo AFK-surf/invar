@@ -400,6 +400,84 @@ test "window_center, window_hide, and set_window_close default and custom dispat
   set_host_ext(HostExt::noop())
 }
 
+fn ha_assert(ok : Bool, msg : String) -> Unit {
+  if !ok {
+    panic("hostapi_test: " + msg)
+  }
+}
+
+test "window_set_frame and window_set_visible guards and custom dispatch" {
+  set_host_ext(HostExt::noop())
+  window_set_frame(1, 100.0, 24.0, 360.0, 480.0)
+  window_set_visible(1, true)
+
+  let frames : Array[(Int, Double, Double, Double, Double)] = []
+  let vis : Array[(Int, Bool)] = []
+  let ext = HostExt::noop()
+  ext.window_set_frame = fn(wid : Int, x : Double, y : Double, w : Double, h : Double) -> Unit {
+    frames.push((wid, x, y, w, h))
+  }
+  ext.window_set_visible = fn(wid : Int, v : Bool) -> Unit {
+    vis.push((wid, v))
+  }
+  set_host_ext(ext)
+
+  // Invalid inputs must be rejected without calling host
+  let nan = 0.0 / 0.0
+  let inf = 1.0 / 0.0
+  window_set_frame(-1, 10.0, 20.0, 360.0, 480.0)
+  window_set_frame(1, 10.0, 20.0, 0.0, 480.0)
+  window_set_frame(1, 10.0, 20.0, 360.0, -5.0)
+  window_set_frame(1, nan, 20.0, 360.0, 480.0)
+  window_set_frame(1, 10.0, inf, 360.0, 480.0)
+  window_set_frame(1, 10.0, 20.0, inf, 480.0)
+  window_set_visible(-1, true)
+  ha_assert(frames.length() == 0, "invalid window_set_frame calls must be ignored")
+  ha_assert(vis.length() == 0, "negative wid window_set_visible must be ignored")
+
+  // Valid calls (including negative multi-monitor x/y and wid == 0) must forward intact
+  window_set_frame(0, -400.0, 0.0, 360.0, 480.0)
+  window_set_frame(2, 1152.5, 28.0, 360.0, 520.0)
+  window_set_visible(2, false)
+  window_set_visible(2, true)
+  ha_assert(frames.length() == 2, "two valid window_set_frame calls forwarded")
+  ha_assert(frames[0].0 == 0 && frames[0].1 == -400.0 && frames[0].2 == 0.0 && frames[0].3 == 360.0 && frames[0].4 == 480.0, "first frame matches")
+  ha_assert(frames[1].0 == 2 && frames[1].1 == 1152.5 && frames[1].2 == 28.0 && frames[1].3 == 360.0 && frames[1].4 == 520.0, "second frame matches")
+  ha_assert(vis.length() == 2 && vis[0].0 == 2 && !vis[0].1 && vis[1].0 == 2 && vis[1].1, "visibility toggles forwarded")
+
+  set_host_ext(HostExt::noop())
+}
+
+test "system_tray_activate and system_window_blur parse system_channel payloads" {
+  let tray_json = "{\"tray_activate\":{\"kind\":\"primary\",\"x\":1180.0,\"y\":0.0,\"w\":28.0,\"h\":24.0,\"work_x\":0.0,\"work_y\":24.0,\"work_w\":1512.0,\"work_h\":958.0,\"scale\":2.0}}"
+  match system_tray_activate(tray_json) {
+    Some(ev) => {
+      ha_assert(ev.kind == "primary", "kind primary")
+      ha_assert(ev.x == 1180.0 && ev.y == 0.0 && ev.w == 28.0 && ev.h == 24.0, "anchor rect")
+      ha_assert(ev.work_x == 0.0 && ev.work_y == 24.0 && ev.work_w == 1512.0 && ev.work_h == 958.0, "work rect")
+      ha_assert(ev.scale == 2.0, "scale")
+    }
+    None => panic("hostapi_test: expected Some(TrayActivate)")
+  }
+  let kb_json = "{\"tray_activate\":{\"kind\":\"keyboard\",\"x\":-200.0,\"y\":10.0,\"w\":24.0,\"h\":24.0,\"work_x\":-1920.0,\"work_y\":0.0,\"work_w\":1920.0,\"work_h\":1040.0,\"scale\":0.0}}"
+  match system_tray_activate(kb_json) {
+    Some(ev) => {
+      ha_assert(ev.kind == "keyboard", "kind keyboard")
+      ha_assert(ev.x == -200.0 && ev.work_x == -1920.0, "negative secondary monitor coords")
+      ha_assert(ev.scale == 1.0, "non-positive scale defaults to 1.0")
+    }
+    None => panic("hostapi_test: expected Some(TrayActivate) for keyboard")
+  }
+  ha_assert(system_tray_activate("{\"menu\":\"quit\"}").is_none(), "unrelated system event returns None")
+  ha_assert(system_tray_activate("not-json").is_none(), "invalid json returns None")
+
+  ha_assert(system_window_blur("{\"window_blur\":1}") == Some(1), "scalar window_blur parses wid")
+  ha_assert(system_window_blur("{\"window_blur\":{\"wid\":3}}") == Some(3), "object window_blur parses wid")
+  ha_assert(system_window_blur("{\"window_blur\":-1}").is_none(), "negative wid returns None")
+  ha_assert(system_window_blur("{\"network\":true}").is_none(), "unrelated event returns None")
+  ha_assert(system_window_blur("{").is_none(), "malformed json returns None")
+}
+
 test "retained GPU layer API: layer_tex_base, noop defaults, invalid-arg guards, and forwarding" {
   debug_assert(layer_tex_base == 12582912, "layer_tex_base == 3 << 22 == 12582912")
   set_host_ext(HostExt::noop())

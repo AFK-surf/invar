@@ -279,6 +279,7 @@ jobs:
             target/ios-host/app_calls_post_utf8_test
             target/ios-host/bands_test
             target/ios-host/mac_updater_test
+            target/ios-host/mac_tray_panel_test
           key: ${{ steps.pion-env.outputs.native_host_key }}
 
       - name: Restore pion CAS cache
@@ -575,6 +576,7 @@ jobs:
             target/ios-host/app_calls_post_utf8_test
             target/ios-host/bands_test
             target/ios-host/mac_updater_test
+            target/ios-host/mac_tray_panel_test
           key: ${{ steps.pion-env.outputs.native_host_key }}
 
       - name: Save pion cstub cache

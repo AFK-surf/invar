@@ -563,6 +563,7 @@ static struct {
   int separator;
 } tray_items[TRAY_MOST];
 static int tray_n;
+static int tray_left_event;
 
 // one of the menu's items chosen
 static void tray_chose(int i) {
@@ -619,8 +620,33 @@ static void tray_call(GDBusConnection *c, const char *sender, const char *path, 
       activation_token = g_strdup(t);
     }
     g_dbus_method_invocation_return_value(inv, NULL);
-    // clicked: the window back (Scroll and the context menu: nothing; the host draws the menu)
-    if (!strcmp(method, "Activate") || !strcmp(method, "SecondaryActivate")) bring_back();
+    // clicked: emit tray_activate when configured with "left": "event", else bring main window back
+    if (!strcmp(method, "Activate") || !strcmp(method, "SecondaryActivate")) {
+      if (tray_left_event) {
+        gint x = 0, y = 0;
+        if (args && g_variant_is_of_type(args, G_VARIANT_TYPE("(ii)"))) g_variant_get(args, "(ii)", &x, &y);
+        GdkDisplay *d = gdk_display_get_default();
+        GListModel *ms = d ? gdk_display_get_monitors(d) : NULL;
+        GdkMonitor *mon = ms && g_list_model_get_n_items(ms) ? g_list_model_get_item(ms, 0) : NULL;
+        GdkRectangle geo = {0, 0, 0, 0};
+        double scale = 1.0;
+        if (mon) {
+          gdk_monitor_get_geometry(mon, &geo);
+          scale = gdk_monitor_get_scale(mon);
+          if (scale <= 0.0) scale = 1.0;
+          g_object_unref(mon);
+        }
+        char b[512];
+        int bn = snprintf(
+            b, sizeof b,
+            "{\"tray_activate\":{\"kind\":\"primary\",\"x\":%.4f,\"y\":%.4f,\"w\":0.0,\"h\":0.0,"
+            "\"work_x\":%.4f,\"work_y\":%.4f,\"work_w\":%.4f,\"work_h\":%.4f,\"scale\":%.4f}}",
+            (double)x, (double)y, (double)geo.x, (double)geo.y, (double)geo.width, (double)geo.height, scale);
+        if (bn > 0 && (size_t)bn < sizeof b) say_system(b, (size_t)bn);
+      } else {
+        bring_back();
+      }
+    }
     return;
   }
   if (!strcmp(method, "GetLayout")) {
@@ -777,6 +803,7 @@ void mb_host_menu_setup(moonbit_string_t json_s) {
   for (int i = 0; ok && i < menus.n; i++) {
     const jv *m = &menus.at[i];
     if (strcmp(jtext(m, "role"), "tray") != 0) continue;
+    tray_left_event = strcmp(jtext(m, "left"), "event") == 0;
     const jv *items = jget(m, "items");
     if (!items || items->kind != 'a') break;
     for (int k = 0; k < tray_n; k++) g_free(tray_items[k].title), g_free(tray_items[k].action);

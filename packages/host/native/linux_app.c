@@ -1067,9 +1067,14 @@ static void sync_windows_visible(void) {
 // (a window's is-active or visible changed, data its number: o the GtkWindow; or its surface's state, o the
 // GdkSurface: minimized or back)
 static void on_active(GObject *o, GParamSpec *p, gpointer data) {
-  (void)p;
   sync_windows_visible();
   if (GTK_IS_WINDOW(o) && !gtk_window_is_active(GTK_WINDOW(o))) {
+    int wid = GPOINTER_TO_INT(data);
+    if (wid > 0 && p && !strcmp(p->name, "is-active")) {
+      char b[64];
+      int bn = snprintf(b, sizeof b, "{\"window_blur\":%d}", wid);
+      if (bn > 0 && (size_t)bn < sizeof b) mb_post("system", b, (size_t)bn, NULL, 0);
+    }
     int back = win_in(data);
     release_space();
     win_put_back(back);
@@ -1522,10 +1527,16 @@ static int win_open(moonbit_string_t what) {
   snprintf(o->role, sizeof o->role, "%s", jtext(&spec, "role"));
   o->min_w = jnum(&spec, "minW", 0) > 0 ? jnum(&spec, "minW", 0) : setup_min_w;
   o->min_h = jnum(&spec, "minH", 0) > 0 ? jnum(&spec, "minH", 0) : setup_min_h;
-  o->inset = inset_v && (inset_v->kind == 't' || inset_v->kind == 'f') ? inset_v->kind == 't' : setup_inset;
+  const jv *panel_v = jget(&spec, "panel");
+  int panel = panel_v && panel_v->kind == 't';
+  const jv *vis_v = jget(&spec, "visible");
+  int want_visible = !(vis_v && vis_v->kind == 'f');
+  o->inset = panel ? 0
+                   : (inset_v && (inset_v->kind == 't' || inset_v->kind == 'f') ? inset_v->kind == 't' : setup_inset);
   static int opened;
   o->opened = ++opened;
   o->win = gtk_window_new();
+  if (panel) gtk_window_set_decorated(GTK_WINDOW(o->win), FALSE);
   win_use(wid);
   const char *title = jtext(&spec, "title");
   gtk_window_set_title(GTK_WINDOW(o->win), *title ? title : gtk_window_get_title(GTK_WINDOW(first->win)));
@@ -1535,7 +1546,7 @@ static int win_open(moonbit_string_t what) {
   double spec_w = jnum(&spec, "w", 0), spec_h = jnum(&spec, "h", 0);
   if (spec_w > 0) w = (int)lround(spec_w);
   if (spec_h > 0) h = (int)lround(spec_h);
-  role_kept(o->role, &w, &h);
+  if (!panel) role_kept(o->role, &w, &h);
   gtk_window_set_default_size(GTK_WINDOW(o->win), w, h);
   jv_free(&spec);
   g_free(u);
@@ -1546,8 +1557,13 @@ static int win_open(moonbit_string_t what) {
   g_signal_connect(o->win, "destroy", G_CALLBACK(win_closed), GINT_TO_POINTER(wid));
   win_parts();
   drop_start();
-  gtk_window_present(GTK_WINDOW(o->win));
-  gtk_widget_grab_focus(o->area);
+  if (want_visible) {
+    gtk_window_present(GTK_WINDOW(o->win));
+    gtk_widget_grab_focus(o->area);
+  } else {
+    gtk_widget_realize(o->area);
+    mb_views_set_window_visible(wid, 0);
+  }
   schedule();
   win_put_back(back);
   return wid;
@@ -2158,6 +2174,35 @@ void mb_host_window_show(void) {
     bring_back();
     sync_windows_visible();
   }
+}
+
+void mb_host_window_set_frame(int32_t wid, double x, double y, double w, double h) {
+  (void)x;
+  (void)y;
+  if (wid < 0 || wid >= MB_WINS || !win_slots[wid].win) return;
+  if (!isfinite(w) || !isfinite(h) || w <= 0 || h <= 0) return;
+  gtk_window_set_default_size(GTK_WINDOW(win_slots[wid].win), (int)lround(w), (int)lround(h));
+  schedule_all();
+}
+
+void mb_host_window_set_visible(int32_t wid, int32_t visible) {
+  if (wid == 0) {
+    if (visible) mb_host_window_show();
+    else mb_host_window_hide();
+    return;
+  }
+  if (wid < 0 || wid >= MB_WINS || !win_slots[wid].win) return;
+  GtkWidget *w = win_slots[wid].win;
+  if (!visible) {
+    gtk_widget_set_visible(w, FALSE);
+    mb_views_set_window_visible(wid, 0);
+    return;
+  }
+  mb_views_set_window_visible(wid, 1);
+  gtk_widget_set_visible(w, TRUE);
+  gtk_window_present(GTK_WINDOW(w));
+  if (win_slots[wid].area) gtk_widget_grab_focus(win_slots[wid].area);
+  schedule_all();
 }
 
 void mb_host_set_window_close(mb_window_close_fn f) { window_close_cb = f; }
