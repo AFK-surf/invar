@@ -13,6 +13,11 @@ fn dr_assert_bits(x : Double, want : Double, label : String) -> Unit {
     got.to_bits() == want.to_bits(),
     label + ": double_round(\{x}) got \{got} (bits=\{got.to_bits()}), want \{want} (bits=\{want.to_bits()})",
   )
+  let mgot = math_round(x)
+  dr_assert(
+    mgot.to_bits() == want.to_bits(),
+    label + ": math_round(\{x}) got \{mgot} (bits=\{mgot.to_bits()}), want \{want} (bits=\{want.to_bits()})",
+  )
 }
 
 test "double_round 01: round-half-up toward +infinity, negative halves, and sign of zero" {
@@ -86,4 +91,6 @@ test "double_round 02: IEEE-754 ULP boundaries (nextDown(0.5), nextDown(-0.5), 2
   dr_assert_bits(double_neg_inf(), double_neg_inf(), "-Inf")
   let nan_out = double_round(double_nan())
   dr_assert(nan_out != nan_out, "NaN stays NaN")
+  let math_nan = math_round(double_nan())
+  dr_assert(math_nan != math_nan, "math_round(NaN) stays NaN")
 }

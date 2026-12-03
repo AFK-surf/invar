@@ -57,7 +57,6 @@ pub fn SegThumbLook::default(glass_track? : Bool, jelly? : (view::View) -> (Doub
 
 ///|
 /// Shared resting-capsule and held-refraction-lens drawing primitive for segmented controls and pill tabs.
-// INVAR-EXT: qualify SourceLoc literals with ui/src/glass/ prefix for library fault filtering
 /// Mounts the resting opaque pill immediately in `parent` (behind labels, zero glass at rest) and returns a
 /// closure that mounts the lazy clear liquid glass lens (`kind == 6`, `blur == 0`, `droplet_role = 3`)
 /// above labels after the caller populates its items. Both layers animate solely via paint-layer `ground_drawn`
@@ -77,13 +76,13 @@ pub fn liquid_segmented_thumb_look(parent : view::View, rect : (view::View) -> O
   // Resting solid capsule (behind labels, zero hidden glass at rest, zero relayout via ground_drawn).
   parent.box(made_for=loc, fn(pill) {
     pill
-    .over(.Is(true), loc="ui/src/glass/liquid_segmented.mbt:78:6")
+    .over(.Is(true), loc="liquid_segmented.mbt:78:6")
     .points(.Is(false))
-    .offset(.Is((0.0, 0.0)), loc="ui/src/glass/liquid_segmented.mbt:80:6")
-    .width(.Is(Some(0.0)), loc="ui/src/glass/liquid_segmented.mbt:81:6")
-    .height(.Is(Some(0.0)), loc="ui/src/glass/liquid_segmented.mbt:82:6")
-    .radius(.Is(0.0), loc="ui/src/glass/liquid_segmented.mbt:83:6")
-    .alpha(.By(fn() { 1.0 - lm_smoothstep(0.15, 0.75, lens_of(pill)) }), loc="ui/src/glass/liquid_segmented.mbt:84:6")
+    .offset(.Is((0.0, 0.0)), loc="liquid_segmented.mbt:80:6")
+    .width(.Is(Some(0.0)), loc="liquid_segmented.mbt:81:6")
+    .height(.Is(Some(0.0)), loc="liquid_segmented.mbt:82:6")
+    .radius(.Is(0.0), loc="liquid_segmented.mbt:83:6")
+    .alpha(.By(fn() { 1.0 - lm_smoothstep(0.15, 0.75, lens_of(pill)) }), loc="liquid_segmented.mbt:84:6")
     .ground_drawn(.By(fn() {
       match rect(pill) {
         Some((rx, ry, rw, rh)) if rw > 0.0 && rh > 0.0 => {
@@ -102,16 +101,16 @@ pub fn liquid_segmented_thumb_look(parent : view::View, rect : (view::View) -> O
         }
         _ => view::ground_as_laid
       }
-    }), loc="ui/src/glass/liquid_segmented.mbt:85:6")
+    }), loc="liquid_segmented.mbt:85:6")
     |> ignore
     // Native iOS 27.0 resting segmented pill: clean opaque fill with zero border and zero shadow
     // in both Light and Dark modes (no grey outline or dark halo ring inside the track).
     if look.glass_track {
-      pill.ground(.By(ctrl_seg_thumb_idle), loc="ui/src/glass/liquid_segmented.mbt:108:12") |> ignore
+      pill.ground(.By(ctrl_seg_thumb_idle), loc="liquid_segmented.mbt:108:12") |> ignore
     } else {
-      pill.ground(.By(fn() { ui::tree_theme().lifted }), loc="ui/src/glass/liquid_segmented.mbt:110:12") |> ignore
+      pill.ground(.By(fn() { ui::tree_theme().lifted }), loc="liquid_segmented.mbt:110:12") |> ignore
     }
-  }, loc="ui/src/glass/liquid_segmented.mbt:76:10")
+  }, loc="liquid_segmented.mbt:76:10")
   |> ignore
   // Lazy-mounted clear liquid glass refraction lens (mounted by caller AFTER labels for iOS 26/27 Z-order).
   let mounted : signals::Signal[Bool] = signals::signal(false)
@@ -129,12 +128,12 @@ pub fn liquid_segmented_thumb_look(parent : view::View, rect : (view::View) -> O
       gl.made_for(loc) |> ignore
       let full = fn() { lens_of(gl) }
       gl
-      .over(.Is(true), loc="ui/src/glass/liquid_segmented.mbt:130:8")
+      .over(.Is(true), loc="liquid_segmented.mbt:130:8")
       .points(.Is(false))
-      .offset(.Is((0.0, 0.0)), loc="ui/src/glass/liquid_segmented.mbt:132:8")
-      .width(.Is(Some(0.0)), loc="ui/src/glass/liquid_segmented.mbt:133:8")
-      .height(.Is(Some(0.0)), loc="ui/src/glass/liquid_segmented.mbt:134:8")
-      .radius(.Is(1.0e6), loc="ui/src/glass/liquid_segmented.mbt:135:8")
+      .offset(.Is((0.0, 0.0)), loc="liquid_segmented.mbt:132:8")
+      .width(.Is(Some(0.0)), loc="liquid_segmented.mbt:133:8")
+      .height(.Is(Some(0.0)), loc="liquid_segmented.mbt:134:8")
+      .radius(.Is(1.0e6), loc="liquid_segmented.mbt:135:8")
       .shadow(.By(fn() {
         let p = full()
         if p > 0.001 {
@@ -142,8 +141,8 @@ pub fn liquid_segmented_thumb_look(parent : view::View, rect : (view::View) -> O
         } else {
           shadow_none
         }
-      }), loc="ui/src/glass/liquid_segmented.mbt:136:8")
-      .shadow_outside(.Is(true), loc="ui/src/glass/liquid_segmented.mbt:144:8")
+      }), loc="liquid_segmented.mbt:136:8")
+      .shadow_outside(.Is(true), loc="liquid_segmented.mbt:144:8")
       .glass(.By(fn() {
         let p = full()
         if p > 0.001 {
@@ -159,8 +158,8 @@ pub fn liquid_segmented_thumb_look(parent : view::View, rect : (view::View) -> O
         } else {
           Option::None
         }
-      }), loc="ui/src/glass/liquid_segmented.mbt:145:8")
-      .alpha(.By(fn() { lm_smoothstep(0.05, 0.65, full()) }), loc="ui/src/glass/liquid_segmented.mbt:161:8")
+      }), loc="liquid_segmented.mbt:145:8")
+      .alpha(.By(fn() { lm_smoothstep(0.05, 0.65, full()) }), loc="liquid_segmented.mbt:161:8")
       .ground_drawn(.By(fn() {
         match rect(gl) {
           Some((rx, ry, rw, rh)) if rw > 0.0 && rh > 0.0 => {
@@ -197,9 +196,9 @@ pub fn liquid_segmented_thumb_look(parent : view::View, rect : (view::View) -> O
           }
           _ => view::ground_as_laid
         }
-      }), loc="ui/src/glass/liquid_segmented.mbt:162:8")
+      }), loc="liquid_segmented.mbt:162:8")
       |> ignore
-    }, loc="ui/src/glass/liquid_segmented.mbt:126:12")
+    }, loc="liquid_segmented.mbt:126:12")
   }
 }
 
@@ -292,7 +291,7 @@ pub fn liquid_segmented_node(parent : view::View, labels : () -> Array[String], 
         dd.slide_to(sel.to_double(), spec=motion::snappy_damped)
       } else {
         dd.drop_lens()
-        dd.value.put(sel.to_double(), loc="ui/src/glass/liquid_segmented.mbt:319:20")
+        dd.value.put(sel.to_double(), loc="liquid_segmented.mbt:319:20")
       }
     }
     if can_drive_dd() {
@@ -322,7 +321,7 @@ pub fn liquid_segmented_node(parent : view::View, labels : () -> Array[String], 
           let committed = signals::untracked(selected)
           current.v = committed
           dd.drop_lens()
-          dd.value.put(committed.to_double(), loc="ui/src/glass/liquid_segmented.mbt:349:22")
+          dd.value.put(committed.to_double(), loc="liquid_segmented.mbt:349:22")
           dd.relinquish_host(g)
         } else {
           if dd.gesture_owned_by(g) && !g_no_lens() && (dd.pressing() || dd.has_pending_release()) {
@@ -348,24 +347,24 @@ pub fn liquid_segmented_node(parent : view::View, labels : () -> Array[String], 
       }
     })
     g
-    .height(.By(fn() { Some(total_h()) }), loc="ui/src/glass/liquid_segmented.mbt:375:8")
-    .shrink(.Is(1.0), loc="ui/src/glass/liquid_segmented.mbt:376:8")
-    .min_width(.Is(Some(0.0)), loc="ui/src/glass/liquid_segmented.mbt:377:8")
-    .padding(.Is((pad, 0.0, pad, 0.0)), loc="ui/src/glass/liquid_segmented.mbt:378:8")
-    .radius(.By(fn() { total_h() / 2.0 }), loc="ui/src/glass/liquid_segmented.mbt:379:8")
+    .height(.By(fn() { Some(total_h()) }), loc="liquid_segmented.mbt:375:8")
+    .shrink(.Is(1.0), loc="liquid_segmented.mbt:376:8")
+    .min_width(.Is(Some(0.0)), loc="liquid_segmented.mbt:377:8")
+    .padding(.Is((pad, 0.0, pad, 0.0)), loc="liquid_segmented.mbt:378:8")
+    .radius(.By(fn() { total_h() / 2.0 }), loc="liquid_segmented.mbt:379:8")
     |> ignore
     if glass_track {
       g
-      .shadow(.Is(shadow_default), loc="ui/src/glass/liquid_segmented.mbt:383:10")
-      .shadow_outside(.Is(true), loc="ui/src/glass/liquid_segmented.mbt:384:10")
-      .glass(.By(fn() { Some(ctrl_segmented_track_glass()) }), loc="ui/src/glass/liquid_segmented.mbt:385:10")
-      .edge(.By(fn() { if g.glass_solid() { liquid_solid_edge() } else { (0.0, clear) } }), loc="ui/src/glass/liquid_segmented.mbt:386:10")
+      .shadow(.Is(shadow_default), loc="liquid_segmented.mbt:383:10")
+      .shadow_outside(.Is(true), loc="liquid_segmented.mbt:384:10")
+      .glass(.By(fn() { Some(ctrl_segmented_track_glass()) }), loc="liquid_segmented.mbt:385:10")
+      .edge(.By(fn() { if g.glass_solid() { liquid_solid_edge() } else { (0.0, clear) } }), loc="liquid_segmented.mbt:386:10")
       |> ignore
     } else {
-      g.ground(.By(ctrl_seg_embedded_track_ink), loc="ui/src/glass/liquid_segmented.mbt:389:11") |> ignore
+      g.ground(.By(ctrl_seg_embedded_track_ink), loc="liquid_segmented.mbt:389:11") |> ignore
     }
     match width {
-      Some(w) => g.width(.Is(Some(w)), loc="ui/src/glass/liquid_segmented.mbt:392:22").max_width(.Is(Some(w)), within=true, loc="ui/src/glass/liquid_segmented.mbt:392:41") |> ignore
+      Some(w) => g.width(.Is(Some(w)), loc="liquid_segmented.mbt:392:22").max_width(.Is(Some(w)), within=true, loc="liquid_segmented.mbt:392:41") |> ignore
       Option::None => ()
     }
     // (chosen by what is not the thumb: the keys, its caller; the thumb only slides there, unpressed and unmagnified)
@@ -606,10 +605,10 @@ pub fn liquid_segmented_node(parent : view::View, labels : () -> Array[String], 
         drag_commit(sel, Some(commit_spec))
       }
       host
-      .row(.Is(true), loc="ui/src/glass/liquid_segmented.mbt:646:10")
-      .gap(.Is(gap), loc="ui/src/glass/liquid_segmented.mbt:647:10")
-      .height(.By(fn() { Some(total_h()) }), loc="ui/src/glass/liquid_segmented.mbt:648:10")
-      .lines_up(.Is(Some(view::Along::Middle)), loc="ui/src/glass/liquid_segmented.mbt:649:10")
+      .row(.Is(true), loc="liquid_segmented.mbt:646:10")
+      .gap(.Is(gap), loc="liquid_segmented.mbt:647:10")
+      .height(.By(fn() { Some(total_h()) }), loc="liquid_segmented.mbt:648:10")
+      .lines_up(.Is(Some(view::Along::Middle)), loc="liquid_segmented.mbt:649:10")
       |> ignore
       host.each(fn() {
         let ls = labels()
@@ -863,7 +862,7 @@ pub fn liquid_segmented_node(parent : view::View, labels : () -> Array[String], 
           |> ignore
         })
         |> ignore
-      }, at_once=true, loc="ui/src/glass/liquid_segmented.mbt:651:14")
+      }, at_once=true, loc="liquid_segmented.mbt:651:14")
       // Mount the clear refraction loupe above labels for both `glass_track=true` and `glass_track=false`
       // so dragging magnifies and refracts the segment labels underneath (iOS 26/27 optical Z-order).
       mount_lens()
@@ -871,7 +870,7 @@ pub fn liquid_segmented_node(parent : view::View, labels : () -> Array[String], 
     if widths is Some(_) {
       build_body(g, pad, fn() { 0.0 })
     } else {
-      g.by_room(fn(inner, room) { build_body(inner, 0.0, fn() { room.width() }) }, loc="ui/src/glass/liquid_segmented.mbt:930:11") |> ignore
+      g.by_room(fn(inner, room) { build_body(inner, 0.0, fn() { room.width() }) }, loc="liquid_segmented.mbt:930:11") |> ignore
     }
-  }, loc="ui/src/glass/liquid_segmented.mbt:259:3")
+  }, loc="liquid_segmented.mbt:259:3")
 }
