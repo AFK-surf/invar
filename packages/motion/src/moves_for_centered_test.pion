@@ -1,0 +1,200 @@
+///|
+test "moves_for: moves_with(centered=true) tracks horizontal center across fixed, shifted and reversed transitions" {
+  // Case 1: fixed-center width growth (40 -> 100 centered in 300) keeps center at 150 on frame 0
+  let wide = signals::signal(false)
+  let t1 = ui::Tester::tree(fn(root : view::View) -> Unit {
+    let _ = root.box(fn(bar : view::View) -> Unit {
+      let _ = bar
+      .row(view::Live::Is(true))
+      .width(view::Live::Is(Some(300.0)))
+      .height(view::Live::Is(Some(40.0)))
+      .lies_along(view::Live::Is(view::Lies::Middle))
+      let inner = bar.box(fn(b : view::View) -> Unit {
+        let _ = b
+        .row(view::Live::Is(true))
+        .lies_along(view::Live::Is(view::Lies::Middle))
+        .width(view::Live::By(fn() -> Option[Double] { Some(if wide.get() { 100.0 } else { 40.0 }) }))
+        .height(view::Live::Is(Some(20.0)))
+        let _ = b.box(fn(dot : view::View) -> Unit {
+          let _ = dot
+          .width(view::Live::Is(Some(10.0)))
+          .height(view::Live::Is(Some(20.0)))
+          .ground(view::Live::Is(0x112233FFL))
+        })
+      })
+      moves_for(bar, fn() -> Bool { wide.get() }).moves_with(inner, centered=true)
+    })
+  }, w=300.0, h=80.0)
+  t1.check_looks(false)
+  t1.draw()
+  t1.run_for(ui::move_most_ms)
+  view::transition(fn() -> Unit { wide.set(true) })
+  t1.frame()
+  let r1 = mbt_compat::arr_filter(t1.drawn_rects(), fn(r) { (r.3 - 20.0).abs() < 0.5 })[0]
+  let cx1 = r1.0 + r1.2 / 2.0
+  debug_assert((cx1 - 150.0).abs() < 0.5, "fixed-center frame 0 jumped")
+  t1.dispose()
+
+  // Case 2: shape-less right-aligned mid-flight reversal when fx ~= 0 while ox != 0 must not jump
+  // Initial width 100 -> cx = 250; step 1 width 40 -> cx = 280 (+30);
+  // mid-flight cx_before is strictly between 250 and 280 (~262..272);
+  // step 2 width 88 -> target cx = 256 (exercising (fx - ox).abs() > 0.5)
+  let step = signals::signal(0)
+  let t2 = ui::Tester::tree(fn(root : view::View) -> Unit {
+    let _ = root.box(fn(bar : view::View) -> Unit {
+      let _ = bar
+      .row(view::Live::Is(true))
+      .width(view::Live::Is(Some(300.0)))
+      .height(view::Live::Is(Some(40.0)))
+      .lies_along(view::Live::Is(view::Lies::End))
+      let inner = bar.box(fn(b : view::View) -> Unit {
+        let _ = b
+        .row(view::Live::Is(true))
+        .lies_along(view::Live::Is(view::Lies::Middle))
+        .width(view::Live::By(fn() -> Option[Double] {
+          Some(match step.get() {
+            0 => 100.0
+            1 => 40.0
+            _ => 88.0
+          })
+        }))
+        .height(view::Live::Is(Some(20.0)))
+        let _ = b.box(fn(dot : view::View) -> Unit {
+          let _ = dot
+          .width(view::Live::Is(Some(10.0)))
+          .height(view::Live::Is(Some(20.0)))
+          .ground(view::Live::Is(0x112233FFL))
+        })
+      })
+      moves_for(bar, fn() -> Int { step.get() }).moves_with(inner, centered=true)
+    })
+  }, w=300.0, h=80.0)
+  t2.check_looks(false)
+  t2.draw()
+  t2.run_for(ui::move_most_ms)
+  view::transition(fn() -> Unit { step.set(1) })
+  t2.frame()
+  let r_f0 = mbt_compat::arr_filter(t2.drawn_rects(), fn(r) { (r.3 - 20.0).abs() < 0.5 })[0]
+  let cx_f0 = r_f0.0 + r_f0.2 / 2.0
+  // Must animate from previous center 250, not snap to 280
+  debug_assert((cx_f0 - 250.0).abs() < 4.0, "step 1 snapped instead of animating from 250")
+  t2.run_for(ui::move_most_ms * 0.25)
+  let before_rev = mbt_compat::arr_filter(t2.drawn_rects(), fn(r) { (r.3 - 20.0).abs() < 0.5 })[0]
+  let cx_before = before_rev.0 + before_rev.2 / 2.0
+  debug_assert(cx_before > 251.0 && cx_before < 279.0, "step 1 was not mid-flight before reversal")
+  view::transition(fn() -> Unit { step.set(2) })
+  t2.frame()
+  let after_rev = mbt_compat::arr_filter(t2.drawn_rects(), fn(r) { (r.3 - 20.0).abs() < 0.5 })[0]
+  let cx_after = after_rev.0 + after_rev.2 / 2.0
+  debug_assert((cx_after - cx_before).abs() < 4.0, "shape-less reversal jumped")
+  t2.run_for(ui::move_most_ms)
+  let settled = mbt_compat::arr_filter(t2.drawn_rects(), fn(r) { (r.3 - 20.0).abs() < 0.5 })[0]
+  let cx_end = settled.0 + settled.2 / 2.0
+  debug_assert((cx_end - 256.0).abs() < 0.5, "shape-less reversal settled at 256")
+  t2.dispose()
+}
+
+///|
+test "moves_for: centered part inside reshaping shape stays locked through mid-flight reversal and Snap(0.0)" {
+  let stage = signals::signal(0)
+  let snap_tick = signals::signal(0)
+  let t = ui::Tester::tree(fn(root : view::View) -> Unit {
+    let _ = root.box(fn(col : view::View) -> Unit {
+      let _ = col
+      .width(view::Live::Is(Some(320.0)))
+      .padding(view::Live::Is((20.0, 20.0, 20.0, 20.0)))
+      .lines_up(view::Live::Is(Some(view::Along::End)))
+      let _ = col.box(fn(pill : view::View) -> Unit {
+        let _ = pill
+        .row(view::Live::Is(true))
+        .height(view::Live::Is(Some(32.0)))
+        .padding(view::Live::Is((12.0, 0.0, 12.0, 0.0)))
+        .lies_along(view::Live::Is(view::Lies::Middle))
+        .lines_up(view::Live::Is(Some(view::Along::Middle)))
+        .ground(view::Live::Is(0x224466FFL))
+        let content = pill.box(fn(c : view::View) -> Unit {
+          let _ = c
+          .row(view::Live::Is(true))
+          .lies_along(view::Live::Is(view::Lies::Middle))
+          .width(view::Live::By(fn() -> Option[Double] {
+            Some(match stage.get() {
+              0 => 40.0
+              1 => 180.0
+              _ => 90.0
+            })
+          }))
+          .height(view::Live::Is(Some(14.0)))
+          let _ = c.box(fn(dot : view::View) -> Unit {
+            let _ = dot
+            .width(view::Live::Is(Some(10.0)))
+            .height(view::Live::Is(Some(14.0)))
+            .ground(view::Live::Is(0xFFEEDDFFL))
+          })
+        })
+        let m = moves_for(pill, fn() -> (Int, Int) { (snap_tick.get(), stage.get()) }, spec_of=fn(a, b) -> Spec {
+          if a.0 != b.0 {
+            Spec::Snap(0.0)
+          } else {
+            moved()
+          }
+        })
+        m.reshapes(pill)
+        m.moves_with(content, centered=true)
+      })
+    })
+  }, w=320.0, h=100.0)
+  t.check_looks(false)
+  t.draw()
+  t.run_for(ui::move_most_ms)
+
+  // Grow pill 40 -> 180: pill and content centers must stay locked on every frame
+  view::transition(fn() -> Unit { stage.set(1) })
+  let mut saw_mid_grow = false
+  let mut i = 0
+  while i < 8 {
+    t.frame()
+    let rects = t.drawn_rects()
+    let pill_r = mbt_compat::arr_filter(rects, fn(r) { (r.3 - 32.0).abs() < 0.5 })[0]
+    let dot_r = mbt_compat::arr_filter(rects, fn(r) { (r.3 - 14.0).abs() < 0.5 })[0]
+    let pill_cx = pill_r.0 + pill_r.2 / 2.0
+    let content_cx = dot_r.0 + dot_r.2 / 2.0
+    if pill_r.2 > 68.0 && pill_r.2 < 200.0 {
+      saw_mid_grow = true
+    }
+    debug_assert((content_cx - pill_cx).abs() < 0.5, "grow frame drifted from pill center")
+    i = i + 1
+  }
+  debug_assert(saw_mid_grow, "pill did not animate during grow")
+
+  // Mid-flight reversal 180 -> 90: content stays strictly locked to pill center
+  view::transition(fn() -> Unit { stage.set(2) })
+  let mut saw_mid_rev = false
+  let mut j = 0
+  while j < 8 {
+    t.frame()
+    let rects = t.drawn_rects()
+    let pill_r = mbt_compat::arr_filter(rects, fn(r) { (r.3 - 32.0).abs() < 0.5 })[0]
+    let dot_r = mbt_compat::arr_filter(rects, fn(r) { (r.3 - 14.0).abs() < 0.5 })[0]
+    let pill_cx = pill_r.0 + pill_r.2 / 2.0
+    let content_cx = dot_r.0 + dot_r.2 / 2.0
+    if (pill_r.2 - 114.0).abs() > 2.0 {
+      saw_mid_rev = true
+    }
+    debug_assert((content_cx - pill_cx).abs() < 0.5, "reversal frame drifted from pill center")
+    j = j + 1
+  }
+  debug_assert(saw_mid_rev, "pill did not animate during reversal")
+
+  // Snap(0.0) change settles immediately on frame 0 without animating
+  view::transition(fn() -> Unit {
+    snap_tick.set(1)
+    stage.set(0)
+  })
+  t.frame()
+  let rects_snap = t.drawn_rects()
+  let pill_snap = mbt_compat::arr_filter(rects_snap, fn(r) { (r.3 - 32.0).abs() < 0.5 })[0]
+  let dot_snap = mbt_compat::arr_filter(rects_snap, fn(r) { (r.3 - 14.0).abs() < 0.5 })[0]
+  debug_assert((pill_snap.2 - 64.0).abs() < 0.5, "Snap(0.0) did not immediately settle pill width")
+  debug_assert(((dot_snap.0 + dot_snap.2 / 2.0) - (pill_snap.0 + pill_snap.2 / 2.0)).abs() < 0.5, "Snap(0.0) content not centered")
+  t.dispose()
+}
