@@ -404,6 +404,7 @@ test "p0-1b: frozen P0-2 hooks (bones_of, non_clock_requested, DamageReport, byp
   t.frame()
   debug_assert(view_last_damage_report() is DamageReport::None, "damage_report_poison must override report")
   set_damage_report_poison(None)
+  set_in_frame_looks_hook(None)
   t.dispose()
 }
 

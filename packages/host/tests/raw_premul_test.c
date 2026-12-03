@@ -184,6 +184,53 @@ int main(void) {
     assert(dst11[x * 4 + 1] == 0 && dst11[x * 4 + 2] == 0 && dst11[x * 4 + 3] == 255);
   }
 
+  // 1:1 path clamps non-premul RGB <= A
+  uint8_t src_eq[4 * 2] = {200, 150, 50, 100, 10, 20, 30, 255};
+  uint8_t dst_eq[4 * 2];
+  mb_raw_premul_downscale(src_eq, 2, 1, dst_eq, 2, 1);
+  assert(dst_eq[0] == 100 && dst_eq[1] == 100 && dst_eq[2] == 50 && dst_eq[3] == 100);
+  assert(dst_eq[4] == 10 && dst_eq[5] == 20 && dst_eq[6] == 30 && dst_eq[7] == 255);
+
+  // Wide heap path (dw > 1024) preserves constant premul color and clamps rgb <= a
+  {
+    const int sw = 2048, sh = 4, dw = 1200, dh = 2;
+    uint8_t *sbuf = (uint8_t *)malloc((size_t)sw * (size_t)sh * 4u);
+    uint8_t *dbuf = (uint8_t *)malloc((size_t)dw * (size_t)dh * 4u);
+    assert(sbuf != NULL && dbuf != NULL);
+    for (int i = 0; i < sw * sh; i++) {
+      sbuf[i * 4 + 0] = 80;
+      sbuf[i * 4 + 1] = 40;
+      sbuf[i * 4 + 2] = 20;
+      sbuf[i * 4 + 3] = 160;
+    }
+    mb_raw_premul_downscale(sbuf, sw, sh, dbuf, dw, dh);
+    for (int i = 0; i < dw * dh; i++) {
+      assert(dbuf[i * 4 + 0] == 80 && dbuf[i * 4 + 1] == 40 && dbuf[i * 4 + 2] == 20 && dbuf[i * 4 + 3] == 160);
+    }
+    free(sbuf);
+    free(dbuf);
+  }
+
+  // Large denom > 10,000,000 (uint64_t accumulator path): 4000x3000 -> 16x12 preserves constant color without overflow
+  {
+    const int sw = 4000, sh = 3000, dw = 16, dh = 12;
+    uint8_t *sbuf = (uint8_t *)malloc((size_t)sw * (size_t)sh * 4u);
+    uint8_t *dbuf = (uint8_t *)malloc((size_t)dw * (size_t)dh * 4u);
+    assert(sbuf != NULL && dbuf != NULL);
+    for (size_t i = 0; i < (size_t)sw * (size_t)sh; i++) {
+      sbuf[i * 4 + 0] = 200;
+      sbuf[i * 4 + 1] = 100;
+      sbuf[i * 4 + 2] = 50;
+      sbuf[i * 4 + 3] = 250;
+    }
+    mb_raw_premul_downscale(sbuf, sw, sh, dbuf, dw, dh);
+    for (int i = 0; i < dw * dh; i++) {
+      assert(dbuf[i * 4 + 0] == 200 && dbuf[i * 4 + 1] == 100 && dbuf[i * 4 + 2] == 50 && dbuf[i * 4 + 3] == 250);
+    }
+    free(sbuf);
+    free(dbuf);
+  }
+
   printf("raw_premul_test: OK\n");
   return 0;
 }

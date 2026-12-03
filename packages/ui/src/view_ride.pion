@@ -2044,6 +2044,7 @@ fn Ctx::list_ride_begin(self : Ctx, c : view::Content, by : Int, rev : Int, x : 
   let k = clip_top()
   let hc = mbt_compat::fixed_array_makei(4, fn(j) { clip_stack[k + j] })
   push_unclipped()
+  list_riding_moving_gif.v = false
   { let __mbt_r = list_riding; __mbt_r.v = (Some(ListRiding::{
     id: c.id,
     by: by,
@@ -2078,6 +2079,8 @@ fn Ctx::list_ride_begin(self : Ctx, c : view::Content, by : Int, rev : Int, x : 
 /// moved and cut so in its place, its column's offset moving it painted anew (offsets_flat).
 fn Ctx::list_ride_end(self : Ctx) -> Unit {
   guard list_riding.v is Some(l) else { return }
+  let moving_gif = list_riding_moving_gif.v
+  list_riding_moving_gif.v = false
   list_riding.v = None
   let n = self.ninst - l.k0
   if n <= 0 {
@@ -2112,6 +2115,67 @@ fn Ctx::list_ride_end(self : Ctx) -> Unit {
   // copied nor their moves worked out for a group it is not, each frame a list holds an old view)
   if l.spoiled || !groups_on() || dr.mode != 0 || shooting.v {
     flat()
+    return
+  }
+  // A list containing a live animated GIF keeps each cached row's own `kind 13` header in place rather than
+  // collapsing the whole list into a single host group: on every GIF frame tick only the GIF's standalone `kind 4`
+  // instance changes while every unchanged row header matches byte-for-byte in `Damage::next`, avoiding both
+  // per-tick host group rebuilds and >50% whole-window redraws (plus Liquid Glass backdrop re-blur).
+  if moving_gif {
+    ride_let_go(l.id)
+    let s = self.inst
+    guard l.k0 >= 0 && (l.k0 + n) * inst_size <= s.length() && e.length() >= 16 else {
+      halt::saying("list_ride_end moving_gif: out of bounds", loc="view_ride.pion:list_ride_end")
+    }
+    let e0 = e[0]
+    let e1 = e[1]
+    let e2 = e[2]
+    let e3 = e[3]
+    let eo0 = e[12]
+    let eo1 = e[13]
+    let eo2 = e[14]
+    let eo3 = e[15]
+    let e_none = eo0 == 0.0 && eo1 == 0.0 && eo2 == 0.0 && eo3 == 0.0
+    let cut = !(h0 == 0.0 && h1 == 0.0 && h2 == 0.0 && h3 == 0.0)
+    let mut q = 0
+    while q < n {
+      let b = (l.k0 + q) * inst_size
+      if s[b + 5] == 13.0 {
+        s[b] = s[b] + l.dx
+        s[b + 1] = s[b + 1] + l.dy
+        if cut {
+          let a16 = s[b + 16]
+          let a17 = s[b + 17]
+          let a18 = s[b + 18]
+          let a19 = s[b + 19]
+          if a16 == 0.0 && a17 == 0.0 && a18 == 0.0 && a19 == 0.0 {
+            s[b + 16] = h0
+            s[b + 17] = h1
+            s[b + 18] = h2
+            s[b + 19] = h3
+          } else {
+            s[b + 16] = dmax(a16, h0)
+            s[b + 17] = dmax(a17, h1)
+            s[b + 18] = dmin(a18, h2)
+            s[b + 19] = dmin(a19, h3)
+          }
+        }
+        let c = s[b + 14].to_int()
+        q = q + (if c < 1 { 1 } else { c })
+      } else {
+        list_put(s, b, ride_moves_fast(s, b, e0, e1, e2, e3, e_none, eo0, eo1, eo2, eo3), l.dx, l.dy, h0, h1, h2, h3)
+        q = q + 1
+      }
+    }
+    offsets_flat.push(l.by)
+    match view_app.v {
+      Some(tree) =>
+      match tree.glide_end_of(l.by) {
+        Some(end) => ignore(self.now_before(end, loc="view_ride.pion:list_ride_end"))
+        Option::None => ()
+      }
+      Option::None => ()
+    }
     return
   }
   // (its instances, each of its rows kept among them by a header (Ctx::ride_head) in one place, the room after it

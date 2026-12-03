@@ -475,6 +475,9 @@ test "re-handing identical GIF bytes via add_image or image_bytes preserves deco
 fn gif_test_drawn_frame(t : Tester, key : String, count : Int) -> Int {
   for item in t.drawlist_images() {
     let src = item.1
+    if src == key {
+      return 0
+    }
     let mut k = count - 1
     while k >= 0 {
       if src == "\{key}#\{k}" {
@@ -1051,17 +1054,19 @@ test "decode slower than playback advances displayed frame fail-open without fre
   let slow_step_ms = m.ends[0] * 1.5
   let mut cur_t = start_t
   t.frame_at(cur_t)
-  // First animated paint must NOT catch up to frame 6 in one frame; it publishes intermediate frame 1 fail-open.
+  // First animated paint must NOT catch up to frame 6 in one frame; it decodes intermediate frame 1 bounded by budget.
   debug_assert(!m.made[6], "first paint must stay bounded and not catch up to frame 6")
-  debug_assert(m.made[1], "first paint must publish intermediate frame 1 fail-open")
-  // image_load_bytes completes asynchronously on the next frame via auto_finish.
+  debug_assert(m.made[1], "first paint must decode intermediate frame 1")
+  // Under the 500 ms fail-open hold window, fast catch-up holds frame 0 instead of flashing throwaway intermediates.
   cur_t = cur_t + slow_step_ms
   t.frame_at(cur_t)
-  let mut max_drawn = gif_test_drawn_frame(t, "mem:slow-cpu", 10)
-  debug_assert(max_drawn >= 1 && max_drawn < 6, "first settled paint should draw intermediate frame 1, got \{max_drawn}, imgs=\{t.drawlist_images().length()}")
-  let mut prev_drawn = max_drawn
+  let held_drawn = gif_test_drawn_frame(t, "mem:slow-cpu", 10)
+  debug_assert(held_drawn == 0, "catch-up within 500ms hold window should keep frame 0, got \{held_drawn}")
+  // Once catch-up stalls past 500 ms, fail-open promotes rate-limited intermediate frames so slow CPUs never freeze.
+  let mut max_drawn = held_drawn
+  let mut prev_drawn = held_drawn
   let mut advances = 0
-  for _ in 0..<11 {
+  for _ in 0..<15 {
     cur_t = cur_t + slow_step_ms
     t.frame_at(cur_t)
     let drawn = gif_test_drawn_frame(t, "mem:slow-cpu", 10)
@@ -1073,7 +1078,7 @@ test "decode slower than playback advances displayed frame fail-open without fre
       prev_drawn = drawn
     }
   }
-  debug_assert(advances >= 5, "drawn drawlist frame key must keep advancing across paints, got \{advances} advances")
+  debug_assert(advances >= 5, "drawn drawlist frame key must keep advancing after 500ms fail-open, got \{advances} advances")
   debug_assert(max_drawn >= 6, "slow-decode GIF froze instead of progressing in drawlist: max_drawn=\{max_drawn}")
   // Every published frame matches eager decode bit-for-bit
   for k in 0..<10 {
