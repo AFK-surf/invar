@@ -1366,6 +1366,23 @@ fn Nav::pop_to_now[P](self : Nav[P], depth : Int) -> Bool {
 }
 
 ///|
+/// Back onto `page`, one not under the top: put under it (as if pushed there before it) and the top slides away over
+/// it as back does, never coming in from the side a push does (a page gone up to that it was not opened from).
+pub fn Nav::pop_onto[P](self : Nav[P], page : P) -> Unit {
+  self.told_focus(fn() { self.pop_onto_now(page) })
+}
+
+///|
+fn Nav::pop_onto_now[P](self : Nav[P], page : P) -> Unit {
+  self.settle()
+  let at = self.pages.length() - 1
+  let under = if at > 0 { Some(self.pages[at - 1].page) } else { Option::None }
+  mbt_compat::arr_insert(self.pages, at, self.take_kept_left(page, under))
+  self.pages[at + 1].under = Some(page)
+  self.pop_now() |> ignore
+}
+
+///|
 /// The top page replaced by `page`, in place (nothing slides).
 pub fn Nav::replace[P](self : Nav[P], page : P) -> Unit {
   self.told_focus(fn() { self.replace_now(page) })
