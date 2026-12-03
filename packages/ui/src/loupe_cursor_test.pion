@@ -1,0 +1,275 @@
+// Regression tests for cursor-anchored text loupe (`caret_read` + shared `field_scroll_for`).
+
+import "view"
+
+fn loupe_ui_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("loupe_cursor_test: " + msg)
+  }
+}
+
+fn loupe_ui_eq_pt(got : Option[(Double, Double)], wx : Double, wy : Double, msg : String) -> Unit {
+  match got {
+    Some((gx, gy)) => {
+      if (gx - wx).abs() > 0.01 || (gy - wy).abs() > 0.01 {
+        panic("loupe_cursor_test: " + msg + " want=(" + wx.to_string() + "," + wy.to_string() + ") got=(" + gx.to_string() + "," + gy.to_string() + ")")
+      }
+    }
+    Option::None => panic("loupe_cursor_test: " + msg + " got None")
+  }
+}
+
+test "loupe_cursor 01: finger on selection handle follows dragged cursor boundary, not raw finger" {
+  let f = Field::new(text="hello world sample text")
+  let t = Tester::new(fn(_c) { }, w=390.0, h=400.0, platform=2, pointing=Pointing::Finger, native=Pointing::Finger)
+  set_view_app(fn(root : view::View) {
+    let _ = root.box(fn(b : view::View) {
+      let _ = b.over(.Is(true)).offset(.Is((20.0, 200.0))).width(.Is(Some(350.0)))
+      let _ = field(b, f, label="field", font_size=17.0, max_lines=4)
+    })
+  })
+  t.draw()
+  // Long-press inside "world" to raise selection handles
+  t.press_at(80.0, 210.0)
+  t.run_for(long_press_ms + 20.0)
+  t.release(80.0, 210.0)
+  t.draw()
+  let st = f.st
+  let tl = match st.tl {
+    Some(x) => x
+    Option::None => {
+      panic("expected laid out text")
+      abort("")
+    }
+  }
+  let line_h = tl.line_h
+  let middle = st.sel_ay - line_h / 2.0
+  let start_x = st.sel_ax
+  let (hx, hy) = (st.sel_ax - handle_r, st.sel_ay + handle_r + 10.0)
+  t.press_at(hx, hy)
+  t.draw()
+  loupe_ui_eq_pt(finger_reads(), start_x, middle, "start handle down")
+  // Drag far left and off-line: clamps start boundary to 0 and keeps loupe on it
+  t.move_to(2.0, hy + 60.0)
+  t.draw()
+  loupe_ui_check(st.sel().0 == 0, "start boundary clamped to 0")
+  loupe_ui_eq_pt(finger_reads(), st.ox, middle, "start handle clamped to 0")
+  // Drag right past end boundary: clamps to end - 1 and keeps loupe on that boundary
+  t.move_to(350.0, hy - 80.0)
+  t.draw()
+  let (clamped_x, _) = st.place_of(tl, st.sel().0)
+  loupe_ui_eq_pt(finger_reads(), st.ox + clamped_x, middle, "start handle clamped right")
+  t.release(350.0, hy - 80.0)
+  t.draw()
+  loupe_ui_check(finger_reads() is Option::None, "released start handle clears finger_reads")
+  // End handle likewise follows its boundary, not raw finger
+  let end_x = st.sel_bx
+  let (ex, ey) = (st.sel_bx + handle_r, st.sel_by + handle_r + 6.0)
+  t.press_at(ex, ey)
+  t.draw()
+  loupe_ui_eq_pt(finger_reads(), end_x, middle, "end handle down")
+  t.move_to(380.0, ey + 50.0)
+  t.draw()
+  let (tail_x, _) = st.place_of(tl, st.sel().1)
+  loupe_ui_eq_pt(finger_reads(), st.ox + tail_x, middle, "end handle dragged right")
+  t.release(380.0, ey + 50.0)
+  t.draw()
+  loupe_ui_check(finger_reads() is Option::None, "released end handle clears finger_reads")
+  t.dispose()
+}
+
+test "loupe_cursor 02: caret handle drag and word drag keep loupe on cursor when finger leaves text" {
+  let f = Field::new(text="hello\nworld")
+  let t = Tester::new(fn(_c) { }, w=390.0, h=400.0, platform=2, pointing=Pointing::Finger, native=Pointing::Finger)
+  set_view_app(fn(root : view::View) {
+    let _ = root.box(fn(b : view::View) {
+      let _ = b.over(.Is(true)).offset(.Is((20.0, 260.0))).width(.Is(Some(300.0)))
+      let _ = field(b, f, label="field", font_size=17.0, max_lines=4)
+    })
+  })
+  t.draw()
+  t.tap(40.0, 270.0)
+  t.draw()
+  let st = f.st
+  loupe_ui_check(st.handle_on, "caret handle raised on tap")
+  let tl = match st.tl {
+    Some(x) => x
+    Option::None => {
+      panic("expected laid out text")
+      abort("")
+    }
+  }
+  let (cx0, cl0) = st.place_of(tl, st.caret)
+  let mid0 = st.oy + (cl0.to_double() + 0.5) * tl.line_h
+  let (hx, hy) = (st.handle_x + 6.0, st.handle_y + handle_r + 6.0)
+  t.press_at(hx, hy)
+  t.draw()
+  loupe_ui_eq_pt(finger_reads(), st.ox + cx0, mid0, "caret handle down")
+  // Drag far right of short line 0 and far above field
+  t.move_to(350.0, hy - 120.0)
+  t.draw()
+  let (cx1, cl1) = st.place_of(tl, st.caret)
+  loupe_ui_check(cl1 == 0, "caret stays on line 0")
+  loupe_ui_eq_pt(finger_reads(), st.ox + cx1, st.oy + 0.5 * tl.line_h, "caret handle above line 0")
+  // Drag far below line 1
+  t.move_to(350.0, hy + 120.0)
+  t.draw()
+  let (cx2, cl2) = st.place_of(tl, st.caret)
+  loupe_ui_check(cl2 == 1, "caret moves to line 1")
+  loupe_ui_eq_pt(finger_reads(), st.ox + cx2, st.oy + 1.5 * tl.line_h, "caret handle below line 1")
+  t.release(350.0, hy + 120.0)
+  t.draw()
+  loupe_ui_check(finger_reads() is Option::None, "released caret handle clears finger_reads")
+  // Long-press word drag anchors on moving selection cursor, not raw finger
+  t.press_at(35.0, 270.0)
+  t.run_for(long_press_ms + 20.0)
+  t.draw()
+  let (wx0, wl0) = st.place_of(tl, st.caret)
+  loupe_ui_eq_pt(finger_reads(), st.ox + wx0, st.oy + (wl0.to_double() + 0.5) * tl.line_h, "word drag start")
+  t.move_to(360.0, 380.0)
+  t.draw()
+  let (wx1, wl1) = st.place_of(tl, st.caret)
+  loupe_ui_eq_pt(finger_reads(), st.ox + wx1, st.oy + (wl1.to_double() + 0.5) * tl.line_h, "word drag moved off-text")
+  t.release(360.0, 380.0)
+  t.draw()
+  loupe_ui_check(finger_reads() is Option::None, "released word drag clears finger_reads")
+  t.dispose()
+}
+
+test "loupe_cursor 03: single-line horizontal scroll predicts same-frame scrolled caret" {
+  let f = Field::new(text="abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ")
+  let t = Tester::new(fn(_c) { }, w=300.0, h=200.0, platform=2, pointing=Pointing::Finger, native=Pointing::Finger)
+  set_view_app(fn(root : view::View) {
+    let _ = root.box(fn(b : view::View) {
+      let _ = b.over(.Is(true)).offset(.Is((20.0, 80.0))).width(.Is(Some(140.0)))
+      let _ = field(b, f, label="field", font_size=16.0, max_lines=1)
+    })
+  })
+  t.draw()
+  t.tap(40.0, 90.0)
+  t.draw()
+  let st = f.st
+  loupe_ui_check(st.handle_on, "single-line caret handle raised")
+  // Tap initially focuses the field with caret near the right end (already scrolled right);
+  // drag LEFT past the left edge in steps so the field actively scrolls left on this frame,
+  // and read finger_reads() BEFORE t.draw() to prove same-frame scroll prediction catches M2.
+  let (hx, hy) = (st.handle_x, st.handle_y + handle_r + 4.0)
+  t.press_at(hx, hy)
+  t.draw()
+  let mut scrolled_steps = 0
+  let mut x = hx
+  for _ in 0..<8 {
+    x = x - 20.0
+    let scroll_before = st.scroll_x
+    t.move_to(x, hy)
+    let pre_draw = finger_reads()
+    t.draw()
+    if (st.scroll_x - scroll_before).abs() > 0.5 {
+      scrolled_steps += 1
+      let tl = match st.tl {
+        Some(x) => x
+        Option::None => {
+          panic("expected laid out text")
+          abort("")
+        }
+      }
+      let (cx, cl) = st.place_of(tl, st.caret)
+      let expected_x = st.ox + cx
+      let expected_y = st.oy + (cl.to_double() + 0.5) * tl.line_h
+      loupe_ui_eq_pt(pre_draw, expected_x, expected_y, "single-line pre-draw same-frame horizontal scroll prediction")
+      loupe_ui_eq_pt(finger_reads(), expected_x, expected_y, "single-line post-draw scrolled caret")
+      loupe_ui_check(expected_x >= 20.0 - 0.5 && expected_x <= 160.0 + 0.5, "loupe must stay inside scrolled field box")
+    }
+  }
+  loupe_ui_check(scrolled_steps > 0, "expected >= 1 active horizontal scroll step while dragging left")
+  t.release(x, hy)
+  t.draw()
+  loupe_ui_check(finger_reads() is Option::None, "released single-line handle clears finger_reads")
+  t.dispose()
+}
+
+test "loupe_cursor 04: multi-line vertical scroll predicts same-frame scrolled caret" {
+  let f = Field::new(text="line one\nline two\nline three\nline four\nline five")
+  let t = Tester::new(fn(_c) { }, w=300.0, h=260.0, platform=2, pointing=Pointing::Finger, native=Pointing::Finger)
+  set_view_app(fn(root : view::View) {
+    let _ = root.box(fn(b : view::View) {
+      let _ = b.over(.Is(true)).offset(.Is((20.0, 80.0))).width(.Is(Some(180.0)))
+      let _ = field(b, f, label="field", font_size=16.0, max_lines=2)
+    })
+  })
+  t.draw()
+  t.tap(40.0, 90.0)
+  t.draw()
+  let st = f.st
+  loupe_ui_check(st.handle_on, "multi-line caret handle raised")
+  // Initial focus places caret on the last line (scrolled to bottom); drag UP past the top of
+  // the 2-line viewport so the field actively scrolls up on this frame, and read finger_reads()
+  // BEFORE t.draw() to prove same-frame vertical scroll prediction catches M2.
+  let (hx, hy) = (st.handle_x, st.handle_y + handle_r + 4.0)
+  t.press_at(hx, hy)
+  t.draw()
+  let mut scrolled_steps = 0
+  let mut y = hy
+  for _ in 0..<8 {
+    y = y - 18.0
+    let scroll_before = st.scroll
+    t.move_to(hx, y)
+    let pre_draw = finger_reads()
+    t.draw()
+    if (st.scroll - scroll_before).abs() > 0.5 {
+      scrolled_steps += 1
+      let tl = match st.tl {
+        Some(x) => x
+        Option::None => {
+          panic("expected laid out text")
+          abort("")
+        }
+      }
+      let (cx, cl) = st.place_of(tl, st.caret)
+      let expected_x = st.ox + cx
+      let expected_y = st.oy + (cl.to_double() + 0.5) * tl.line_h
+      loupe_ui_eq_pt(pre_draw, expected_x, expected_y, "multi-line pre-draw same-frame vertical scroll prediction")
+      loupe_ui_eq_pt(finger_reads(), expected_x, expected_y, "multi-line post-draw scrolled caret")
+      loupe_ui_check(expected_y >= 80.0 - 0.5 && expected_y <= 80.0 + 2.0 * tl.line_h + 1.0, "loupe y must stay inside visible field lines")
+    }
+  }
+  loupe_ui_check(scrolled_steps > 0, "expected >= 1 active vertical scroll step while dragging up")
+  t.release(hx, y)
+  t.draw()
+  loupe_ui_check(finger_reads() is Option::None, "released multi-line handle clears finger_reads")
+  t.dispose()
+}
+
+test "loupe_cursor 05: legacy Ctx::editor handle drag also follows cursor, not raw finger" {
+  let f = Field::new(text="hello world")
+  let t = Tester::new(
+    fn(c) { let _ = c.editor("field", font_size=16.0, field=f) },
+    w=300.0,
+    h=200.0,
+    platform=2,
+    pointing=Pointing::Finger,
+    native=Pointing::Finger,
+  )
+  t.tap(30.0, 15.0)
+  t.draw()
+  let st = f.st
+  loupe_ui_check(st.handle_on, "legacy editor caret handle raised")
+  let (hx, hy) = (st.handle_x, st.handle_y + handle_r + 4.0)
+  t.press_at(hx, hy)
+  t.draw()
+  t.move_to(280.0, hy + 100.0)
+  t.draw()
+  let tl = match st.tl {
+    Some(x) => x
+    Option::None => {
+      panic("expected laid out text")
+      abort("")
+    }
+  }
+  let (cx, cl) = st.place_of(tl, st.caret)
+  loupe_ui_eq_pt(finger_reads(), st.ox + cx, st.oy + (cl.to_double() + 0.5) * tl.line_h, "legacy editor handle")
+  t.release(280.0, hy + 100.0)
+  t.draw()
+  loupe_ui_check(finger_reads() is Option::None, "released legacy handle clears finger_reads")
+  t.dispose()
+}

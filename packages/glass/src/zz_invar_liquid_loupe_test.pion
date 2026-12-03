@@ -1,0 +1,81 @@
+// Regression tests for iOS 27 calibrated `liquid_loupe_node` (`droplet_role = 5`).
+
+import "signals"
+import "ui"
+import "view"
+
+fn loupe_glass_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("liquid_loupe_test: " + msg)
+  }
+}
+
+test "liquid_loupe_node: iOS 27 115x85 droplet_role=5 lens with dispersion, 8% sheen, elevation shadow, and frosted fallback" {
+  let darks = [false, true]
+  for di in 0..<darks.length() {
+    let dark = darks[di]
+    let on = signals::signal(false)
+    let pt : signals::Signal[Option[(Double, Double)]] = signals::signal(Option::None)
+    let t = glass_test_case(dark, false, fn(page : view::View) {
+      let _ = page.box(fn(b : view::View) {
+        let _ = b.width(.Is(Some(320.0))).height(.Is(Some(320.0))).words(.Is("Hello loupe"))
+      })
+      liquid_loupe_node(page, fn() { on.get() }, fn() { pt.get() })
+    })
+    t.run_for(glass_test_settle_ms)
+    loupe_glass_check(t.drawn_glass().length() == 0, "dark=" + dark.to_string() + ": idle loupe must draw 0 glass")
+    loupe_glass_check(t.audit().length() == 0, "dark=" + dark.to_string() + ": idle loupe audit must be empty")
+
+    on.set(true)
+    pt.set(Some((180.0, 260.0)))
+    t.run_for(glass_test_settle_ms)
+    let mut found_glass = false
+    let mut found_sheen = false
+    for inst in t.drawn_instances() {
+      if inst[5] == 6.0 {
+        found_glass = true
+        loupe_glass_check((inst[2] - 115.0).abs() < 0.5, "dark=" + dark.to_string() + ": loupe width want 115, got " + inst[2].to_string())
+        loupe_glass_check((inst[3] - 85.0).abs() < 0.5, "dark=" + dark.to_string() + ": loupe height want 85, got " + inst[3].to_string())
+        loupe_glass_check((inst[4] - 42.5).abs() < 0.5, "dark=" + dark.to_string() + ": loupe radius want 42.5, got " + inst[4].to_string())
+        let cx = inst[0] + inst[2] / 2.0
+        let cy = inst[1] + inst[3] / 2.0
+        loupe_glass_check((cx - 180.0).abs() < 0.5, "dark=" + dark.to_string() + ": loupe cx want 180, got " + cx.to_string())
+        loupe_glass_check((cy - 185.0).abs() < 0.5, "dark=" + dark.to_string() + ": loupe cy want 185 (260-75), got " + cy.to_string())
+        loupe_glass_check((inst[7] - -80.0).abs() < 0.01, "dark=" + dark.to_string() + ": loupe slot7 want -80 (role 5, zoom 1.0), got " + inst[7].to_string())
+        loupe_glass_check(inst[11] < 0.001, "dark=" + dark.to_string() + ": loupe clear droplet tint alpha want 0, got " + inst[11].to_string())
+        loupe_glass_check((inst[22] - 0.04).abs() < 0.005, "dark=" + dark.to_string() + ": loupe chroma want 0.04, got " + inst[22].to_string())
+      } else if inst[5] == 0.0 && (inst[2] - 115.0).abs() < 0.5 && (inst[3] - 85.0).abs() < 0.5 &&
+      (inst[8] - 1.0).abs() < 0.01 && (inst[9] - 1.0).abs() < 0.01 && (inst[10] - 1.0).abs() < 0.01 &&
+      (inst[11] - (20.0 / 255.0)).abs() < 0.01 {
+        found_sheen = true
+      }
+    }
+    let expected_shadow_col = liquid_loupe_shadow_color()
+    let mut found_shadow = false
+    for s in t.drawn_shadows() {
+      if (s.2 - 115.0).abs() < 1.0 &&
+      (s.3 - 85.0).abs() < 1.0 &&
+      (s.5 - 9.0).abs() < 0.1 &&
+      s.6 == expected_shadow_col {
+        found_shadow = true
+      }
+    }
+    loupe_glass_check(found_glass, "dark=" + dark.to_string() + ": active loupe must draw role-5 liquid glass")
+    loupe_glass_check(found_sheen, "dark=" + dark.to_string() + ": active loupe must draw 8% white sheen (0xFFFFFF14)")
+    loupe_glass_check(found_shadow, "dark=" + dark.to_string() + ": active loupe must draw outer elevation shadow")
+    loupe_glass_check(t.audit().length() == 0, "dark=" + dark.to_string() + ": active loupe audit must be empty")
+
+    ui::set_glass_material(ui::GlassMaterial::Frosted)
+    t.draw()
+    loupe_glass_check(t.drawn_glass().length() == 0, "dark=" + dark.to_string() + ": frosted loupe must draw 0 liquid glass")
+    ui::set_glass_material(ui::GlassMaterial::Liquid)
+
+    on.set(false)
+    pt.set(Option::None)
+    t.run_for(glass_test_settle_ms)
+    loupe_glass_check(t.drawn_glass().length() == 0, "dark=" + dark.to_string() + ": released loupe must settle to 0 glass")
+    loupe_glass_check(t.audit().length() == 0, "dark=" + dark.to_string() + ": released loupe audit must be empty")
+    t.dispose()
+  }
+  set_dark(Option::None)
+}
