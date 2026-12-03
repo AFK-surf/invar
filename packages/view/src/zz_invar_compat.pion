@@ -1526,8 +1526,8 @@ pub fn Tree::node_cycles(self : Tree, id : NodeId) -> Bool {
 }
 
 ///|
-/// Whether any node strictly below `outer` down to and including `inner` disables pointer shielding
-/// (`points(Is(false))`). Used by `drive`'s `tree_reaches_at` to reject decorative non-interactive
+/// Whether any node strictly below `outer` down to and including `inner` opted out of pointer events
+/// (`View::points(Is(false))`). Used by `drive`'s `tree_reaches_at` to reject decorative non-interactive
 /// descendants behind a `points(false)` veil even when an unrelated outer ancestor above `outer`
 /// also has `points(false)`, while still reaching interactive buttons inside a `points(false)` overlay.
 pub fn Tree::points_cut_between(self : Tree, outer : NodeId, inner : NodeId) -> Bool {
@@ -1544,8 +1544,4 @@ pub fn Tree::points_cut_between(self : Tree, outer : NodeId, inner : NodeId) -> 
   }
   false
 }
-
-
-
-
 
