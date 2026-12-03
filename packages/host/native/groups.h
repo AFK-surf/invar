@@ -270,7 +270,8 @@ static void mb_group_inst_moved(double *e, int32_t m, double dx, double dy, doub
   }
   if (!cut) return;
   if ((e[24] == 0.0 && e[25] == 0.0 && e[26] == 0.0 && e[27] == 0.0) ||
-      !(e[44] > 0.0 || e[45] > 0.0 || e[46] > 0.0 || e[47] > 0.0)) {
+      (e[40] == 0.0 && e[41] == 0.0 && e[42] == 0.0 && e[43] == 0.0) ||
+      (e[44] < 0.0 || e[45] < 0.0 || e[46] < 0.0 || e[47] < 0.0)) {
     // (a square clip, or a round one with no outer: it cut to it, a corner the cut moves square, as
     // mbui/src/ui/scene.mbt's clamp_inst_clip; never it as its outer, which with no corner's radius is none)
     double m0 = e[16], m1 = e[17], m2 = e[18], m3 = e[19];

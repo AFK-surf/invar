@@ -197,8 +197,9 @@ fn inst_out(out : FixedArray[Double], at : Int, g : KeptGroup, i : Int, h : Fixe
     return
   }
   let square = out[b + 24] == 0.0 && out[b + 25] == 0.0 && out[b + 26] == 0.0 && out[b + 27] == 0.0
-  let no_outer_in = !(out[b + 44] > 0.0 || out[b + 45] > 0.0 || out[b + 46] > 0.0 || out[b + 47] > 0.0)
-  if square || no_outer_in {
+  let no_outer = out[b + 40] == 0.0 && out[b + 41] == 0.0 && out[b + 42] == 0.0 && out[b + 43] == 0.0
+  let outer_out = out[b + 44] < 0.0 || out[b + 45] < 0.0 || out[b + 46] < 0.0 || out[b + 47] < 0.0
+  if square || no_outer || outer_out {
     let m0 = out[b + 16]
     let m1 = out[b + 17]
     let m2 = out[b + 18]
