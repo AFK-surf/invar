@@ -1563,3 +1563,277 @@ test "over_scrim 14: LIFO blur/lens suspend keeps kind 15 outside kind 8 child s
   debug_assert(lift_depth == 0, "host scanner sees blur depth 0 at external over_scrim node, got \{lift_depth}")
   debug_assert(end_depth == 0, "host scanner ends frame at blur depth 0, got \{end_depth}")
 }
+
+fn os_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("over_scrim_list_test: " + msg)
+  }
+}
+
+test "over_scrim 15: scrolled ListRiding (scroll_y > 0) keeps clear item at dy==0 and lifts overlapping item to top-12-h (never y=0)" {
+  let c_clear = c64(0x22CC, 0x66FF)
+  let c_overlap = c64(0xEE55, 0x22FF)
+  let c_blur_item = c64(0x6644, 0xEEFF)
+  let c_lens_item = c64(0xEEAA, 0x22FF)
+  let c_scrim = c64(0x0000, 0x0066)
+  let raised_row = signals::signal(21)
+  let scroll = view::Scroll::list()
+  let tok_ref = ref_new(0)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      // Bottom sheet sits at top=420, tall=180 in a 400x600 window.
+      tok_ref.v = push_over_scrim_floor(fn(_w : Double, _h : Double) { Some((420.0, 180.0)) })
+      let _ = root.box(fn(col : view::View) {
+        let _ = col.width(view::Live::Is(Some(400.0))).height(view::Live::Is(Some(600.0)))
+        let _ = col.scrolls(scroll, fn(rows : view::View) {
+          for r in 0..<40 {
+            let row_idx = r
+            let _ = rows.box(fn(row : view::View) {
+              let _ = row.width(view::Live::Is(Some(380.0))).height(view::Live::Is(Some(100.0)))
+              if row_idx == 21 {
+                // At scroll_y=2000: unscrolled y=2100, screen y=100, h=80 (foot=180 < 420-12=408 -> dy MUST be 0).
+                let _ = row.box(fn(pic : view::View) {
+                  let _ = pic
+                  .width(view::Live::Is(Some(200.0)))
+                  .height(view::Live::Is(Some(80.0)))
+                  .ground(view::Live::Is(c_clear))
+                  .over_scrim(view::Live::By(fn() { raised_row.get() == 21 }))
+                })
+              } else if row_idx == 24 {
+                // At scroll_y=2000: unscrolled y=2400, screen y=400, h=80 (foot=480 > 408 -> dy = 420-12-480 = -72 -> y=328).
+                let _ = row.box(fn(pic : view::View) {
+                  let _ = pic
+                  .width(view::Live::Is(Some(200.0)))
+                  .height(view::Live::Is(Some(80.0)))
+                  .ground(view::Live::Is(c_overlap))
+                  .over_scrim(view::Live::By(fn() { raised_row.get() == 24 }))
+                })
+              } else if row_idx == 22 {
+                // Ancestor blur inside ListRiding: at scroll_y=2000 screen y=200, h=80 (clear of sheet -> dy=0).
+                let _ = row.blur(view::Live::Is(5.0))
+                let _ = row.box(fn(pic : view::View) {
+                  let _ = pic
+                  .width(view::Live::Is(Some(200.0)))
+                  .height(view::Live::Is(Some(80.0)))
+                  .ground(view::Live::Is(c_blur_item))
+                  .over_scrim(view::Live::By(fn() { raised_row.get() == 22 }))
+                })
+              } else if row_idx == 23 {
+                // Ancestor content_lens inside ListRiding: at scroll_y=2000 screen y=300, h=80 (clear of sheet -> dy=0).
+                let _ = row.content_lens(view::Live::Is(paint::ContentLens::{ blur: 4.0, refraction: 0.2, bezel: 3.0, alpha: 1.0 }))
+                let _ = row.box(fn(pic : view::View) {
+                  let _ = pic
+                  .width(view::Live::Is(Some(200.0)))
+                  .height(view::Live::Is(Some(80.0)))
+                  .ground(view::Live::Is(c_lens_item))
+                  .over_scrim(view::Live::By(fn() { raised_row.get() == 23 }))
+                })
+              }
+            })
+          }
+        })
+      })
+      let _ = root.box(fn(scrim : view::View) {
+        let _ = scrim.over(view::Live::Is(true)).scrim_under().ground(view::Live::Is(c_scrim))
+      })
+    },
+    w=400.0,
+    h=600.0,
+  )
+  scroll.put(2000.0)
+  t.frame(ms=16.0)
+
+  // Case A: row 21 sits well above the sheet (screen y=100, foot=180 < 408) -> dy == 0, NEVER thrown to y=0!
+  let sc_a = t.scene()
+  let s_a = find_rect_index_by_rgb(sc_a, c_scrim)
+  let i_a = find_rect_index_by_rgb(sc_a, c_clear)
+  os_check(s_a >= 0 && i_a > s_a, "clear list item must sit above scrim")
+  let y_a = sc_a.inst[i_a * inst_size + 1]
+  os_check((y_a - 100.0).abs() < 1.0, "clear list item must stay at screen y=100 (dy=0), got " + y_a.to_string())
+
+  // Case B: row 24 overlaps the sheet (screen y=400, foot=480 > 408) -> dy = -72 -> y=328, NEVER pinned to y=0!
+  raised_row.set(24)
+  t.frame(ms=16.0)
+  let sc_b = t.scene()
+  let s_b = find_rect_index_by_rgb(sc_b, c_scrim)
+  let i_b = find_rect_index_by_rgb(sc_b, c_overlap)
+  os_check(s_b >= 0 && i_b > s_b, "overlapping list item must sit above scrim")
+  let y_b = sc_b.inst[i_b * inst_size + 1]
+  os_check((y_b - 328.0).abs() < 1.0, "overlapping list item must lift to y=328 (top-12-h), got " + y_b.to_string())
+
+  // Case C: ancestor blur inside scrolled ListRiding replays at screen y=200 (not unscrolled y=2200)
+  raised_row.set(22)
+  t.frame(ms=16.0)
+  let sc_c = t.scene()
+  let s_c = find_rect_index_by_rgb(sc_c, c_scrim)
+  let i_c = find_rect_index_by_rgb(sc_c, c_blur_item)
+  os_check(s_c >= 0 && i_c > s_c, "blurred list item must sit above scrim")
+  let mut found_post_blur = false
+  let mut k = s_c + 1
+  while k < sc_c.ninst {
+    let b = k * inst_size
+    if (sc_c.inst[b + 5] - 14.0).abs() < 0.01 {
+      found_post_blur = true
+      os_check((sc_c.inst[b + 1] - 200.0).abs() < 1.0, "replayed list-ancestor blur must be at screen y=200, got " + sc_c.inst[b + 1].to_string())
+    }
+    k += 1
+  }
+  os_check(found_post_blur, "expected replayed kind==14 blur marker after scrim")
+
+  // Case D: ancestor content_lens inside scrolled ListRiding replays at screen y=300 (not unscrolled y=2300)
+  raised_row.set(23)
+  t.frame(ms=16.0)
+  let sc_d = t.scene()
+  let s_d = find_rect_index_by_rgb(sc_d, c_scrim)
+  let i_d = find_rect_index_by_rgb(sc_d, c_lens_item)
+  os_check(s_d >= 0 && i_d > s_d, "lens list item must sit above scrim")
+  let mut found_post_lens = false
+  k = s_d + 1
+  while k < sc_d.ninst {
+    let b = k * inst_size
+    if (sc_d.inst[b + 5] - 8.0).abs() < 0.01 {
+      found_post_lens = true
+      os_check((sc_d.inst[b + 1] - 300.0).abs() < 1.0, "replayed list-ancestor lens must be at screen y=300, got " + sc_d.inst[b + 1].to_string())
+    }
+    k += 1
+  }
+  os_check(found_post_lens, "expected replayed kind==8 lens header after scrim")
+
+  remove_over_scrim_floor(tok_ref.v)
+  t.dispose()
+}
+
+test "over_scrim 16: half-clipped rounded item at bottom of scrolled ListRiding releases list bottom clip while keeping top rounded corners" {
+  let c_img = c64(0x3399, 0xEEFF)
+  let c_scrim = c64(0x0000, 0x0066)
+  let scroll = view::Scroll::list()
+  let tok_ref = ref_new(0)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      // Bottom sheet at top=520, tall=80 in a 400x600 window.
+      tok_ref.v = push_over_scrim_floor(fn(_w : Double, _h : Double) { Some((520.0, 80.0)) })
+      // List viewport occupies y=[60, 500) (height=440).
+      let _ = root.box(fn(col : view::View) {
+        let _ = col
+        .over_at(view::Live::Is((Some(0.0), Some(60.0), None, None)))
+        .width(view::Live::Is(Some(400.0)))
+        .height(view::Live::Is(Some(440.0)))
+        .clips(view::Live::Is(true))
+        let _ = col.scrolls(scroll, fn(rows : view::View) {
+          for r in 0..<20 {
+            let row_idx = r
+            let _ = rows.box(fn(row : view::View) {
+              let _ = row.width(view::Live::Is(Some(380.0))).height(view::Live::Is(Some(140.0)))
+              if row_idx == 10 {
+                // Unscrolled y = 60 + 1400 = 1460. At scroll_y = 1040 -> screen y = 420, h = 140 -> [420, 560),
+                // half-clipped by list bottom h3 = 500!
+                // With floor top=520: dy = 520 - 12 - 560 = -52 -> lifted to [368, 508).
+                let _ = row.box(fn(frame : view::View) {
+                  let _ = frame
+                  .width(view::Live::Is(Some(240.0)))
+                  .height(view::Live::Is(Some(140.0)))
+                  .radius(view::Live::Is(12.0))
+                  .clips(view::Live::Is(true))
+                  .over_scrim(view::Live::Is(true))
+                  let _ = frame.box(fn(inner : view::View) {
+                    let _ = inner
+                    .width(view::Live::Is(Some(240.0)))
+                    .height(view::Live::Is(Some(140.0)))
+                    .ground(view::Live::Is(c_img))
+                  })
+                })
+              }
+            })
+          }
+        })
+      })
+      let _ = root.box(fn(scrim : view::View) {
+        let _ = scrim.over(view::Live::Is(true)).scrim_under().ground(view::Live::Is(c_scrim))
+      })
+    },
+    w=400.0,
+    h=600.0,
+  )
+  scroll.put(1040.0)
+  t.frame(ms=16.0)
+  let sc = t.scene()
+  let idx_scrim = find_rect_index_by_rgb(sc, c_scrim)
+  let idx_img = find_rect_index_by_rgb(sc, c_img)
+  os_check(idx_scrim >= 0 && idx_img > idx_scrim, "half-clipped rounded item must lift above scrim")
+  let b = idx_img * inst_size
+  let img_y = sc.inst[b + 1]
+  let clip_y0 = sc.inst[b + 17]
+  let clip_y1 = sc.inst[b + 19]
+  os_check((img_y - 368.0).abs() < 1.0, "half-clipped item must lift to y=368 (420-52), got " + img_y.to_string())
+  os_check((clip_y0 - 368.0).abs() < 1.0, "top rounded clip edge preserved at y=368, got " + clip_y0.to_string())
+  os_check(clip_y1 >= 507.5, "list bottom clip (500) must be released so full lifted item [368, 508) is visible, got clip_y1=" + clip_y1.to_string())
+  os_check((sc.inst[b + 24] - 12.0).abs() < 0.5 && (sc.inst[b + 25] - 12.0).abs() < 0.5, "top rounded clip corners (12pt) preserved")
+  remove_over_scrim_floor(tok_ref.v)
+  t.dispose()
+}
+
+test "over_scrim 17: startup over_scrim_floor survives opening second window and push/remove_over_scrim_floor" {
+  let c_lifted = c64(0xCC55, 0x11FF)
+  let c_scrim = c64(0x0000, 0x0066)
+  let prev_floor = over_scrim_floor.v
+  over_scrim_floor.v = fn(_c : Ctx) { Some((220.0, 180.0)) }
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.box(fn(lifted : view::View) {
+        let _ = lifted
+        .over_at(view::Live::Is((Some(20.0), Some(200.0), None, None)))
+        .width(view::Live::Is(Some(100.0)))
+        .height(view::Live::Is(Some(40.0)))
+        .ground(view::Live::Is(c_lifted))
+        .over_scrim(view::Live::Is(true))
+      })
+      let _ = root.box(fn(scrim : view::View) {
+        let _ = scrim.over(view::Live::Is(true)).scrim_under().ground(view::Live::Is(c_scrim))
+      })
+    },
+    w=400.0,
+    h=400.0,
+    windows_beside=true,
+  )
+  // 1. Window A uses process-wide over_scrim_floor (top=220 -> dy = 220-12-240 = -32 -> y=168).
+  let i_a0 = find_rect_index_by_rgb(t.scene(), c_lifted)
+  os_check(i_a0 >= 0 && (t.scene().inst[i_a0 * inst_size + 1] - 168.0).abs() < 0.5, "window A uses startup over_scrim_floor (y=168)")
+
+  // 2. Push & remove per-window stack floor in Window A must NOT clobber startup over_scrim_floor!
+  let tok = push_over_scrim_floor(fn(_w : Double, _h : Double) { Some((180.0, 220.0)) })
+  t.frame(ms=16.0)
+  let i_a1 = find_rect_index_by_rgb(t.scene(), c_lifted)
+  os_check(i_a1 >= 0 && (t.scene().inst[i_a1 * inst_size + 1] - 128.0).abs() < 0.5, "pushed stack floor overrides to y=128")
+  remove_over_scrim_floor(tok)
+  t.frame(ms=16.0)
+  let i_a2 = find_rect_index_by_rgb(t.scene(), c_lifted)
+  os_check(i_a2 >= 0 && (t.scene().inst[i_a2 * inst_size + 1] - 168.0).abs() < 0.5, "removing stack floor restores startup over_scrim_floor (y=168)")
+
+  // 3. Opening second desktop window must preserve startup over_scrim_floor (not reset it to None)!
+  set_window_tree(fn(_wid : Int, _what : String) {
+    fn(root : view::View) {
+      let _ = root.box(fn(lifted_b : view::View) {
+        let _ = lifted_b
+        .over_at(view::Live::Is((Some(20.0), Some(200.0), None, None)))
+        .width(view::Live::Is(Some(100.0)))
+        .height(view::Live::Is(Some(40.0)))
+        .ground(view::Live::Is(c_lifted))
+        .over_scrim(view::Live::Is(true))
+      })
+      let _ = root.box(fn(scrim_b : view::View) {
+        let _ = scrim_b.over(view::Live::Is(true)).scrim_under().ground(view::Live::Is(c_scrim))
+      })
+    }
+  })
+  let wid_b = window_open_here("win-floor-default")
+  os_check(wid_b > 0, "window B opened")
+  let _ = window_frame(wid_b, 400.0, 400.0, 2.0, 40.0)
+  in_window(wid_b, fn() {
+    let sc_b = view_scene_last()
+    let lb = find_rect_index_by_rgb(sc_b, c_lifted)
+    os_check(lb >= 0 && (sc_b.inst[lb * inst_size + 1] - 168.0).abs() < 0.5, "window B retains startup over_scrim_floor (y=168), got " + (if lb >= 0 { sc_b.inst[lb * inst_size + 1].to_string() } else { "missing" }))
+  })
+  window_close_here(wid_b)
+  over_scrim_floor.v = prev_floor
+  t.dispose()
+}

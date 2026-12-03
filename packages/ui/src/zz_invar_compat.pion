@@ -173,12 +173,11 @@ let over_scrim_stack : Array[(Int, (Double, Double) -> Option[(Double, Double)])
 let over_scrim_next_id : mbt_compat::Ref[Int] = mbt_compat::ref_new(1)
 let over_scrim_token_win : Map[Int, Int] = Map::new()
 
-fn sync_over_scrim_floor() -> Unit {
-  if over_scrim_stack.is_empty() {
-    over_scrim_floor.v = fn(_) { None }
+fn current_over_scrim_floor(c : Ctx) -> Option[(Double, Double)] {
+  if !over_scrim_stack.is_empty() {
+    (over_scrim_stack[over_scrim_stack.length() - 1].1)(c.width, c.height)
   } else {
-    let top = over_scrim_stack[over_scrim_stack.length() - 1].1
-    over_scrim_floor.v = fn(c : Ctx) { top(c.width, c.height) }
+    (over_scrim_floor.v)(c)
   }
 }
 
@@ -187,7 +186,6 @@ pub fn push_over_scrim_floor(f : (Double, Double) -> Option[(Double, Double)]) -
   over_scrim_next_id.v = id + 1
   over_scrim_stack.push((id, f))
   over_scrim_token_win.set(id, window_now.now)
-  sync_over_scrim_floor()
   id
 }
 
@@ -196,7 +194,6 @@ fn remove_over_scrim_floor_here(token : Int) -> Unit {
   while i < over_scrim_stack.length() {
     if over_scrim_stack[i].0 == token {
       let _ = mbt_compat::arr_remove(over_scrim_stack, i)
-      sync_over_scrim_floor()
       return
     }
     i += 1

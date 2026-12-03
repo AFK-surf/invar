@@ -1834,7 +1834,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
   let rm_nav_clip = 128
   let rm_nav_scope = 256
   let rm_blurring = 512
-  let rm_ride_block = rm_fading | rm_stretching | rm_unveiling | rm_particling
+  let rm_ride_block = rm_fading | rm_stretching | rm_unveiling | rm_particling | rm_blurring
   let rm_cull_block = rm_stretching | rm_particling
   let rare_open : mbt_compat::Ref[Int] = mbt_compat::ref_new(0)
   // (the nodes what they hold fades out towards the edges of now, where each is drawn and how far before each edge it
@@ -2078,6 +2078,59 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
   let has_raised = !raised.is_empty()
   let has_unsteady = sticks || reveals
   let has_tree_scrims = tree.scrims_up()
+  let close_list_riding = fn(l : ListRiding, next : Option[view::NodeId]) {
+    let keep_c = if clipping.length() > l.clips0 { l.clips0 + 1 } else { l.clips0 }
+    let keep_r = if rings.length() > l.rings0 && rings[l.rings0].0 == l.id { l.rings0 + 1 } else { l.rings0 }
+    close_down(keep_c, keep_r)
+    while lens_open.length() > 0 && tree.holds_in_order(l.id, lens_open[lens_open.length() - 1].0) {
+      let (_, hdr_idx) = mbt_compat::opt_unwrap(lens_open.pop())
+      let child_n = self.ninst - hdr_idx - 1
+      if child_n > 0 {
+        self.inst[hdr_idx * inst_size + 12] = child_n.to_double()
+      } else {
+        self.inst[hdr_idx * inst_size + 12] = 0.0
+        self.inst[hdr_idx * inst_size + 11] = 0.0
+      }
+    }
+    while glass_open.length() > 0 && tree.holds_in_order(l.id, glass_slots[glass_open[glass_open.length() - 1]].id) {
+      let idx = mbt_compat::opt_unwrap(glass_open.pop())
+      glass_slots[idx].sub_end = self.ninst
+    }
+    if (rare_open.v & rm_blurring) != 0 && (rare_open.v & rm_raising) != 0 {
+      while blurring.length() > 0 && tree.holds_in_order(l.id, blurring[blurring.length() - 1].0) {
+        let bid = blurring[blurring.length() - 1].0
+        let inside_raising = match raising.v {
+          Some((rid, _, _, _, _, _)) => bid == rid || tree.holds_in_order(rid, bid)
+          Option::None => false
+        }
+        if !inside_raising {
+          break
+        }
+        let (_, bx, by, bw, bh, sigma, ba) = mbt_compat::opt_unwrap(blurring.pop())
+        emit_blur_marker(15.0, bx, by, bw, bh, sigma, ba)
+      }
+      if blurring.is_empty() {
+        rare_open.v = rare_open.v & rm_blurring.lnot()
+      }
+    }
+    if (rare_open.v & rm_raising) != 0 {
+      match raising.v {
+        Some((rid, _, _, _, _, _)) if tree.holds_in_order(l.id, rid) => raise_close(next)
+        _ => ()
+      }
+    }
+    if (rare_open.v & rm_blurring) != 0 {
+      while blurring.length() > 0 && tree.holds_in_order(l.id, blurring[blurring.length() - 1].0) {
+        let (_, bx, by, bw, bh, sigma, ba) = mbt_compat::opt_unwrap(blurring.pop())
+        emit_blur_marker(15.0, bx, by, bw, bh, sigma, ba)
+      }
+      if blurring.is_empty() {
+        rare_open.v = rare_open.v & rm_blurring.lnot()
+      }
+    }
+    close_down(l.clips0, l.rings0)
+    self.list_ride_end()
+  }
   tree.each_drawn_paint_ord(fn(_ord, pflags, c, x, y, a, s, ux, uy) {
     // (what is being drawn to be kept, all of each drawn as what is next is none of it: ended, the innermost first,
     // before anything round it is closed)
@@ -2087,10 +2140,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
     }
     // (the list being drawn whole as one, all of it drawn: ended after its last row, before what is round it closes)
     match list_riding.v {
-      Some(l) if !tree.holds_in_order(l.id, c.id) => {
-        close_down(l.clips0, l.rings0)
-        self.list_ride_end()
-      }
+      Some(l) if !tree.holds_in_order(l.id, c.id) => close_list_riding(l, Some(c.id))
       _ => ()
     }
     if !clipping.is_empty() || !rings.is_empty() || !lens_open.is_empty() || !glass_open.is_empty() {
@@ -2343,22 +2393,59 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
     if (rare_open.v & rm_raising) == 0 && (!dr.scrims.is_empty() || has_tree_scrims) && (pflags & view::PAINT_OVER_SCRIM) != 0 {
       ride_spoil()
       // (its instances moved among the frame's after it is drawn: no list round it drawn whole as one)
+      let k = clip_top()
+      let mut cx0 = clip_stack[k]
+      let mut cy0 = clip_stack[k + 1]
+      let mut cx1 = clip_stack[k + 2]
+      let mut cy1 = clip_stack[k + 3]
+      let mut box_y0 = y
+      let mut box_y1 = y + c.h * s
       match list_riding.v {
-        Some(l) => l.spoiled = true
+        Some(l) => {
+          l.spoiled = true
+          // INVAR-EXT: `list_ride_end` translates instances in `l` by `(l.dx, l.dy)` and clamps clips to `l.hc`
+          // before the scrim runs `tree_over_scrim_clear`; store `box_y` and `cut` in that post-`list_put` screen space.
+          box_y0 = box_y0 + l.dy
+          box_y1 = box_y1 + l.dy
+          if cx0 != l.clip[0] { cx0 = cx0 + l.dx }
+          if cy0 != l.clip[1] { cy0 = cy0 + l.dy }
+          if cx1 != l.clip[2] { cx1 = cx1 + l.dx }
+          if cy1 != l.clip[3] { cy1 = cy1 + l.dy }
+          let (h0, h1, h2, h3) = (l.hc[0], l.hc[1], l.hc[2], l.hc[3])
+          if !(h0 == 0.0 && h1 == 0.0 && h2 == 0.0 && h3 == 0.0) {
+            if h0 > cx0 { cx0 = h0 }
+            if h1 > cy0 { cy0 = h1 }
+            if h2 < cx1 { cx1 = h2 }
+            if h3 < cy1 { cy1 = h3 }
+          }
+        }
         Option::None => ()
       }
-      let k = clip_top()
-      let anc_blurs = if !is_hits { blurring.copy() } else { [] }
+      let anc_blurs : Array[(view::NodeId, Double, Double, Double, Double, Double, Double)] = []
+      if !is_hits {
+        for bl in blurring {
+          match list_riding.v {
+            Some(l) if tree.holds_in_order(l.id, bl.0) =>
+              anc_blurs.push((bl.0, bl.1 + l.dx, bl.2 + l.dy, bl.3, bl.4, bl.5, bl.6))
+            _ => anc_blurs.push(bl)
+          }
+        }
+      }
       let anc_lens : Array[(view::NodeId, FixedArray[Double])] = []
       if !is_hits {
         for lo in lens_open {
           let (lid, hidx) = lo
           let snap = FixedArray::make(inst_size, 0.0)
           self.inst.blit_to(snap, len=inst_size, src_offset=hidx * inst_size, dst_offset=0)
+          match list_riding.v {
+            Some(l) if hidx >= l.k0 =>
+              list_move(snap, 0, ride_moves(snap, 0, l.clip), l.dx, l.dy)
+            _ => ()
+          }
           anc_lens.push((lid, snap))
         }
       }
-      raising.v = Some((c.id, self.ninst, (clip_stack[k], clip_stack[k + 1], clip_stack[k + 2], clip_stack[k + 3]), (y, y + c.h * s), anc_blurs, anc_lens))
+      raising.v = Some((c.id, self.ninst, (cx0, cy0, cx1, cy1), (box_y0, box_y1), anc_blurs, anc_lens))
       rare_open.v = rare_open.v | rm_raising
     }
     if has_particles {
@@ -2599,6 +2686,11 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
       (-1, 0)
     } else {
       if c.blur > 0.0 && !is_hits {
+        ride_spoil()
+        match list_riding.v {
+          Some(l) => l.spoiled = true
+          Option::None => ()
+        }
         let sigma = c.blur * s
         emit_blur_marker(14.0, x, y, c.w * s, c.h * s, sigma, 1.0)
         blurring.push((c.id, x, y, c.w * s, c.h * s, sigma, a))
@@ -3044,10 +3136,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
     self.ride_end()
   }
   match list_riding.v {
-    Some(l) => {
-      close_down(l.clips0, l.rings0)
-      self.list_ride_end()
-    }
+    Some(l) => close_list_riding(l, Option::None)
     Option::None => ()
   }
   while nav_clipping.length() > 0 {
@@ -3467,7 +3556,7 @@ fn Ctx::tree_over_scrim_clear(self : Ctx, leaving : Bool, box_ys~ : Array[(Doubl
       }
     }
   }
-  let dy = match (over_scrim_floor.v)(self) {
+  let dy = match current_over_scrim_floor(self) {
     Some((top, tall)) if foot + over_scrim_clear > top => {
       // (as far as it is up, of all the way: where it will stand then, and how far this is to stay clear of it there)
       let up = if tall > 0.0 { dmin(1.0, dmax(0.0, (self.window_h - top) / tall)) } else { 1.0 }
@@ -3487,19 +3576,32 @@ fn Ctx::tree_over_scrim_clear(self : Ctx, leaving : Bool, box_ys~ : Array[(Doubl
     let (x0, y0, x1, y1) = mbt_compat::arr_get(tree_over_scrim_cut, i).unwrap_or((1.0e300, 1.0e300, -1.0e300, -1.0e300))
     for k in r.0..<r.1 {
       let b = k * inst_size
-      let has_round_clip = a[b + 24] > 0.0 || a[b + 25] > 0.0 || a[b + 26] > 0.0 || a[b + 27] > 0.0
-      if !has_round_clip {
-        if a[b + 16] == x0 {
-          a[b + 16] = dmin(x0, 0.0)
+      // INVAR-EXT: release each square edge matching `tree_over_scrim_cut` independently while preserving edges
+      // bounded by internal rounded clip corners (adjacent corner radius > 0).
+      if a[b + 16] == x0 && a[b + 24] <= 0.0 && a[b + 27] <= 0.0 {
+        a[b + 16] = dmin(x0, 0.0)
+      }
+      if a[b + 17] == y0 && a[b + 24] <= 0.0 && a[b + 25] <= 0.0 {
+        a[b + 17] = dmin(y0, -dy)
+      }
+      if a[b + 18] == x1 && a[b + 25] <= 0.0 && a[b + 26] <= 0.0 {
+        a[b + 18] = dmax(x1, self.window_w)
+      }
+      if a[b + 19] == y1 && a[b + 26] <= 0.0 && a[b + 27] <= 0.0 {
+        a[b + 19] = dmax(y1, self.window_h - dy)
+      }
+      if a[b + 40] != 0.0 || a[b + 41] != 0.0 || a[b + 42] != 0.0 || a[b + 43] != 0.0 {
+        if a[b + 40] == x0 && a[b + 44] <= 0.0 && a[b + 47] <= 0.0 {
+          a[b + 40] = dmin(x0, 0.0)
         }
-        if a[b + 17] == y0 {
-          a[b + 17] = dmin(y0, -dy)
+        if a[b + 41] == y0 && a[b + 44] <= 0.0 && a[b + 45] <= 0.0 {
+          a[b + 41] = dmin(y0, -dy)
         }
-        if a[b + 18] == x1 {
-          a[b + 18] = dmax(x1, self.window_w)
+        if a[b + 42] == x1 && a[b + 45] <= 0.0 && a[b + 46] <= 0.0 {
+          a[b + 42] = dmax(x1, self.window_w)
         }
-        if a[b + 19] == y1 {
-          a[b + 19] = dmax(y1, self.window_h - dy)
+        if a[b + 43] == y1 && a[b + 46] <= 0.0 && a[b + 47] <= 0.0 {
+          a[b + 43] = dmax(y1, self.window_h - dy)
         }
       }
       if dy != 0.0 {
