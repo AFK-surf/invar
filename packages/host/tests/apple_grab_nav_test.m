@@ -429,6 +429,22 @@ static void test_ios_nav_state(void) {
   CHECK(simTabRebuilds == 1);
   CHECK(simOverflowProbes == 1);
   CHECK(simPostLayoutWalks == 1);
+
+  // 14. 4-tab maximum cap (including More) and More-slot recognition (place/* and settings with non-empty menu).
+  CHECK(mb_ios_nav_visible_regular_count(0, NO, 0) == 0);
+  CHECK(mb_ios_nav_visible_regular_count(3, YES, 0) == 3);
+  CHECK(mb_ios_nav_visible_regular_count(4, YES, 0) == 3);
+  CHECK(mb_ios_nav_visible_regular_count(5, NO, 0) == 3);
+  CHECK(mb_ios_nav_visible_regular_count(4, NO, 0) == 4);
+  CHECK(mb_ios_nav_visible_regular_count(3, NO, 0) == 3);
+  CHECK(mb_ios_nav_visible_regular_count(3, YES, 2) == 2);
+  CHECK(mb_ios_nav_visible_regular_count(5, YES, 4) == 3);
+  CHECK(mb_ios_nav_is_more_item(@{@"id" : @"place/files", @"menu" : @[ @{@"id" : @"place/files"} ]}));
+  CHECK(mb_ios_nav_is_more_item(@{@"id" : @"settings", @"menu" : @[ @{@"id" : @"place/files"}, @{@"id" : @"settings"} ]}));
+  CHECK(!mb_ios_nav_is_more_item(@{@"id" : @"settings", @"menu" : @[]}));
+  CHECK(!mb_ios_nav_is_more_item(@{@"id" : @"settings"}));
+  CHECK(!mb_ios_nav_is_more_item(@{@"id" : @"act/attention", @"menu" : @[ @{@"id" : @"place/files"} ]}));
+  CHECK(!mb_ios_nav_is_more_item(@{@"id" : @"new", @"menu" : @[ @{@"id" : @"place/files"} ]}));
 }
 
 // ---- the overflow menu's state (ios_nav_overflow_state.h), stepped frame by frame ----

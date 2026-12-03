@@ -11,7 +11,9 @@
 // The place tabs shown before the overflow slot, in the bar's order.
 - (NSArray<UITab *> *)primaryTabs {
   NSMutableArray<UITab *> *out = [NSMutableArray array];
-  NSUInteger n = self.visibleRegularCap > 0 ? MIN(self.visibleRegularCap, self.allPlaces.count) : self.allPlaces.count;
+  NSUInteger n = self.displayedRegularCount > 0
+                     ? MIN(self.displayedRegularCount, self.allPlaces.count)
+                     : mb_ios_nav_visible_regular_count(self.allPlaces.count, self.moreSpec != nil, self.visibleRegularCap);
   for (NSUInteger i = 0; i < n; i++) {
     UITab *t = self.tabsById[self.allPlaces[i][@"id"]];
     if (t && [self.tabs containsObject:t]) [out addObject:t];
@@ -45,6 +47,13 @@ static BOOL mbo_rect_ok(CGRect r) {
     if (!visible) {
       [weakSelf setNativeChromeHiddenWhileOpen:NO];
       [weakSelf clearStrandedDragScales];
+      NSDictionary *pending = weakSelf.pendingMoreTransitionPlace;
+      if (pending) {
+        weakSelf.pendingMoreTransitionPlace = nil;
+        weakSelf.moreArtKey = nil;
+        [weakSelf refreshMoreTab];
+        [weakSelf animateMoreSlotTransitionToSelected:YES place:pending];
+      }
     }
     [weakSelf updateChromeMask];
     [weakSelf placeDots];
@@ -54,6 +63,15 @@ static BOOL mbo_rect_ok(CGRect r) {
     [weakSelf drawTabRow:cg angle:angle slots:slots count:count chosen:chosen hasLens:hasLens lens:lens lift:lift];
   };
   menu.overflowGlyph = ^UIImage *(CGFloat zoom, CGFloat angle) { return [weakSelf overflowGlyphImage:zoom angle:angle]; };
+  if (!self.moreTransitionView) {
+    UIView *tv = [UIView new];
+    tv.hidden = YES;
+    tv.userInteractionEnabled = NO;
+    tv.accessibilityElementsHidden = YES;
+    tv.backgroundColor = UIColor.clearColor;
+    self.moreTransitionView = tv;
+    [self.view addSubview:tv];
+  }
   self.overflowMenuView = menu;
   [self.view addSubview:menu];
 
@@ -88,7 +106,9 @@ static BOOL mbo_rect_ok(CGRect r) {
     self.moreTakeOver.enabled = YES;
     MBOverflowMenu *menu = self.menu;
     NSMutableArray<NSDictionary *> *primary = [NSMutableArray array];
-    NSUInteger n = self.visibleRegularCap > 0 ? MIN(self.visibleRegularCap, self.allPlaces.count) : self.allPlaces.count;
+    NSUInteger n = self.displayedRegularCount > 0
+                       ? MIN(self.displayedRegularCount, self.allPlaces.count)
+                       : mb_ios_nav_visible_regular_count(self.allPlaces.count, self.moreSpec != nil, self.visibleRegularCap);
     for (NSUInteger i = 0; i < n; i++) [primary addObject:self.allPlaces[i]];
     menu.primaryItems = primary;
     menu.ink = self.barInk ?: UIColor.labelColor;
@@ -139,10 +159,13 @@ static BOOL mbo_rect_ok(CGRect r) {
   // (only when out of order: putting a view in front lays the controller's view out again)
   NSArray<UIView *> *subs = self.view.subviews;
   NSUInteger at = [subs indexOfObject:menu];
-  BOOL ordered = at != NSNotFound && subs.count - at - 1 == self.moreDots.count;
+  UIView *tv = self.moreTransitionView;
+  BOOL tvBelow = !tv || (at != NSNotFound && at > 0 && subs[at - 1] == tv);
+  BOOL ordered = tvBelow && at != NSNotFound && subs.count - at - 1 == self.moreDots.count;
   for (NSUInteger i = at + 1; ordered && i < subs.count; i++)
     if (![self.moreDots.allValues containsObject:subs[i]]) ordered = NO;
   if (ordered) return;
+  if (tv) [self.view bringSubviewToFront:tv];
   [self.view bringSubviewToFront:menu];
   for (UIView *dot in self.moreDots.allValues) [self.view bringSubviewToFront:dot];
 }
@@ -169,44 +192,276 @@ static BOOL mbo_rect_ok(CGRect r) {
   return last ?: self.overflowPlaces.firstObject;
 }
 
-// The slot's picture: the place's glyph and a chevron that points where the menu grows. Across the foot the glyph, 3
-// points, a chevron up; down a side the glyph over a chevron pointing in from that side. A template for the bar to
-// tint, or the glyph's own colours with the chevron in the bar's ink.
-- (UIImage *)overflowTabImage:(UIImage *)source vertical:(BOOL)vertical trailing:(BOOL)trailing {
-  if (!source) return nil;
-  NSString *name = !vertical ? @"chevron.up" : (trailing ? @"chevron.left" : @"chevron.right");
-  UIImage *chevron = [UIImage systemImageNamed:name
-                             withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:9 weight:UIImageSymbolWeightBold]];
-  BOOL original = source.renderingMode == UIImageRenderingModeAlwaysOriginal;
-  CGSize glyph = source.size;
-  CGSize chev = chevron ? chevron.size : CGSizeZero;
-  CGFloat gap = chevron ? 3 : 0;
-  CGSize canvas = vertical ? CGSizeMake(ceil(MAX(glyph.width, chev.width)), ceil(glyph.height + gap + chev.height))
-                           : CGSizeMake(ceil(glyph.width + gap + chev.width), ceil(MAX(glyph.height, chev.height)));
-  UIColor *ink = [(self.barInk ?: UIColor.labelColor) resolvedColorWithTraitCollection:self.traitCollection];
+static const CGFloat mbo_large_chevron_pt = 17.0;
+static const CGFloat mbo_small_chevron_pt = 10.0;
+static const CGFloat mbo_muted_chevron_alpha = 0.42;
+static const CGFloat mbo_chevron_gap = 3.0;
+
+- (UIImage *)blankImageOfSize:(CGSize)size {
+  CGSize safe = CGSizeMake(MAX(1, size.width), MAX(1, size.height));
   UIGraphicsImageRendererFormat *format = [UIGraphicsImageRendererFormat formatForTraitCollection:self.traitCollection];
-  UIImage *made = [[[UIGraphicsImageRenderer alloc] initWithSize:canvas format:format] imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
-    CGRect g, c;
-    if (vertical) {
-      g = CGRectMake((canvas.width - glyph.width) / 2, 0, glyph.width, glyph.height);
-      c = CGRectMake((canvas.width - chev.width) / 2, CGRectGetMaxY(g) + gap, chev.width, chev.height);
-    } else {
-      g = CGRectMake(0, (canvas.height - glyph.height) / 2, glyph.width, glyph.height);
-      c = CGRectMake(CGRectGetMaxX(g) + gap, (canvas.height - chev.height) / 2, chev.width, chev.height);
-    }
-    if (original) {
-      [source drawInRect:g];
-      [[chevron imageWithTintColor:ink renderingMode:UIImageRenderingModeAlwaysOriginal] drawInRect:c];
-    } else {
-      [[source imageWithTintColor:UIColor.blackColor renderingMode:UIImageRenderingModeAlwaysOriginal] drawInRect:g];
-      [[chevron imageWithTintColor:UIColor.blackColor renderingMode:UIImageRenderingModeAlwaysOriginal] drawInRect:c];
-    }
-  }];
-  return [made imageWithRenderingMode:original ? UIImageRenderingModeAlwaysOriginal : UIImageRenderingModeAlwaysTemplate];
+  UIImage *img = [[[UIGraphicsImageRenderer alloc] initWithSize:safe format:format] imageWithActions:^(UIGraphicsImageRendererContext *ctx) {}];
+  return [img imageWithRenderingMode:UIImageRenderingModeAlwaysOriginal];
 }
 
-// The overflow slot's tab shows the place the menu was last used for: its title, its glyph with the chevron (made
-// again only as the place, its icon, the bar's side or its looks change).
+// Double chevron for the 4th (`More`) slot:
+// - Horizontal (bottom bar, e.g. iPhone Duo unfolded portrait): upright `chevron.up.chevron.down` (up & down arrows).
+// - Vertical (Duo side rail): `chevron.up.chevron.down` rotated 90° (left & right arrows).
+- (UIImage *)moreChevronImageLarge:(BOOL)large vertical:(BOOL)vertical {
+  UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration
+      configurationWithPointSize:large ? mbo_large_chevron_pt : mbo_small_chevron_pt
+                          weight:large ? UIImageSymbolWeightSemibold : UIImageSymbolWeightBold];
+  UIImage *base = [UIImage systemImageNamed:@"chevron.up.chevron.down" withConfiguration:cfg];
+  if (!base) return nil;
+  if (!vertical) return [base imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
+  CGSize size = CGSizeMake(ceil(base.size.height), ceil(base.size.width));
+  UIGraphicsImageRendererFormat *format = [UIGraphicsImageRendererFormat formatForTraitCollection:self.traitCollection];
+  UIImage *rotated = [[[UIGraphicsImageRenderer alloc] initWithSize:size format:format]
+      imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
+        CGContextRef cg = ctx.CGContext;
+        CGContextTranslateCTM(cg, size.width / 2, size.height / 2);
+        CGContextRotateCTM(cg, M_PI_2);
+        [[base imageWithTintColor:UIColor.blackColor renderingMode:UIImageRenderingModeAlwaysOriginal]
+            drawInRect:CGRectMake(-base.size.width / 2, -base.size.height / 2, base.size.width, base.size.height)];
+      }];
+  return [rotated imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
+}
+
+- (void)overflowSelectedLayoutGlyph:(CGSize)glyphSize chevron:(CGSize)chevSize vertical:(BOOL)vertical
+                             canvas:(CGSize *)outCanvas glyphRect:(CGRect *)outGlyph chevRect:(CGRect *)outChev {
+  CGFloat gap = (chevSize.width > 0 && chevSize.height > 0) ? mbo_chevron_gap : 0;
+  CGSize canvas = vertical
+                      ? CGSizeMake(ceil(MAX(MAX(glyphSize.width, 24.0), chevSize.width)),
+                                   ceil(glyphSize.height + gap + chevSize.height))
+                      : CGSizeMake(ceil(glyphSize.width + gap + chevSize.width),
+                                   ceil(MAX(MAX(glyphSize.height, 24.0), chevSize.height)));
+  CGRect g, c;
+  if (vertical) {
+    g = CGRectMake((canvas.width - glyphSize.width) / 2, 0, glyphSize.width, glyphSize.height);
+    c = CGRectMake((canvas.width - chevSize.width) / 2, CGRectGetMaxY(g) + gap, chevSize.width, chevSize.height);
+  } else {
+    g = CGRectMake(0, (canvas.height - glyphSize.height) / 2, glyphSize.width, glyphSize.height);
+    c = CGRectMake(CGRectGetMaxX(g) + gap, (canvas.height - chevSize.height) / 2, chevSize.width, chevSize.height);
+  }
+  if (outCanvas) *outCanvas = canvas;
+  if (outGlyph) *outGlyph = g;
+  if (outChev) *outChev = c;
+}
+
+// Unselected 4th (`More`) slot art: standalone large up/down (horizontal) or left/right (vertical) double chevron.
+- (UIImage *)unselectedOverflowTabImageVertical:(BOOL)vertical {
+  UIImage *chevron = [self moreChevronImageLarge:YES vertical:vertical];
+  if (!chevron) return nil;
+  CGSize chevSize = chevron.size;
+  CGSize canvasSize = CGSizeMake(ceil(MAX(24.0, chevSize.width)), ceil(MAX(24.0, chevSize.height)));
+  UIGraphicsImageRendererFormat *format = [UIGraphicsImageRendererFormat formatForTraitCollection:self.traitCollection];
+  UIImage *rendered = [[[UIGraphicsImageRenderer alloc] initWithSize:canvasSize format:format]
+      imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
+        CGRect rect = CGRectMake((canvasSize.width - chevSize.width) / 2, (canvasSize.height - chevSize.height) / 2,
+                                 chevSize.width, chevSize.height);
+        [[chevron imageWithTintColor:UIColor.blackColor renderingMode:UIImageRenderingModeAlwaysOriginal] drawInRect:rect];
+      }];
+  return [rendered imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
+}
+
+// Selected 4th (`More`) slot art: active overflow page's glyph paired with a smaller, muted double chevron.
+- (UIImage *)selectedOverflowTabImage:(UIImage *)source vertical:(BOOL)vertical {
+  if (!source) return nil;
+  UIImage *chevron = [self moreChevronImageLarge:NO vertical:vertical];
+  BOOL original = source.renderingMode == UIImageRenderingModeAlwaysOriginal;
+  CGSize glyphSize = original ? source.size : CGSizeMake(24.0, 24.0);
+  CGSize chevSize = chevron ? chevron.size : CGSizeZero;
+  CGSize canvas;
+  CGRect glyphRect, chevRect;
+  [self overflowSelectedLayoutGlyph:glyphSize chevron:chevSize vertical:vertical canvas:&canvas glyphRect:&glyphRect chevRect:&chevRect];
+  UIColor *ink = [(self.barInk ?: UIColor.labelColor) resolvedColorWithTraitCollection:self.traitCollection];
+  UIGraphicsImageRendererFormat *format = [UIGraphicsImageRendererFormat formatForTraitCollection:self.traitCollection];
+  UIImage *rendered = [[[UIGraphicsImageRenderer alloc] initWithSize:canvas format:format]
+      imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
+        if (original) {
+          [source drawInRect:glyphRect];
+          if (chevron) {
+            [[chevron imageWithTintColor:[ink colorWithAlphaComponent:mbo_muted_chevron_alpha]
+                           renderingMode:UIImageRenderingModeAlwaysOriginal] drawInRect:chevRect];
+          }
+        } else {
+          [[source imageWithTintColor:UIColor.blackColor renderingMode:UIImageRenderingModeAlwaysOriginal] drawInRect:glyphRect];
+          if (chevron) {
+            [[chevron imageWithTintColor:[UIColor.blackColor colorWithAlphaComponent:mbo_muted_chevron_alpha]
+                           renderingMode:UIImageRenderingModeAlwaysOriginal] drawInRect:chevRect];
+          }
+        }
+      }];
+  return [rendered imageWithRenderingMode:original ? UIImageRenderingModeAlwaysOriginal : UIImageRenderingModeAlwaysTemplate];
+}
+
+- (void)applyRenderedMoreTabArt {
+  UITab *more = [self moreTab];
+  if (!more) return;
+  UIImage *normal = self.renderedMoreNormal;
+  UIImage *selected = self.renderedMoreSelected;
+  if (self.moreTransitionActive) {
+    if (normal) normal = [self blankImageOfSize:normal.size];
+    if (selected) selected = [self blankImageOfSize:selected.size];
+  }
+  BOOL inMenu = [self isOverflowPlaceId:self.selectedPlaceId];
+#ifdef __IPHONE_26_1
+  if (@available(iOS 26.1, *)) {
+    more.image = normal;
+    more.selectedImage = selected;
+    return;
+  }
+#endif
+  more.image = inMenu ? selected : normal;
+}
+
+- (UIImage *)overflowGlyphForPlace:(NSDictionary *)place reload:(BOOL)reload {
+  NSString *title = [place[@"title"] isKindOfClass:NSString.class] ? place[@"title"] : @"";
+  NSString *icon = [place[@"icon"] isKindOfClass:NSString.class] ? place[@"icon"] : @"";
+  if (!icon.length) return nav_letter(title, 24);
+  if (!reload) return nav_any(icon, 24);
+  __weak MBTabs *weakSelf = self;
+  return nav_any_then(icon, 24, ^{
+    weakSelf.moreArtKey = nil;
+    [weakSelf refreshMoreTab];
+  });
+}
+
+// Smoothly morphs the 4th (`More`) slot's double chevron between its large standalone state and its small muted
+// companion state alongside the overflow page's glyph.
+- (void)animateMoreSlotTransitionToSelected:(BOOL)toSelected place:(NSDictionary *)place {
+  [self cancelMoreSlotTransition];
+  if (!self.isViewLoaded || !self.view.window || [self overflowMenuActive] || UIAccessibilityIsReduceMotionEnabled()) return;
+  UITab *more = [self moreTab];
+  CGRect slotRect = more ? [more frameInView:self.view] : CGRectNull;
+  if (!mbo_rect_ok(slotRect) || !place) return;
+  BOOL vertical = NO, trailing = NO;
+  [self barVertical:&vertical trailing:&trailing platter:CGRectNull];
+  UIImage *source = [self overflowGlyphForPlace:place reload:NO];
+  UIImage *largeChevron = [self moreChevronImageLarge:YES vertical:vertical];
+  UIImage *smallChevron = [self moreChevronImageLarge:NO vertical:vertical];
+  if (!source || !largeChevron || !smallChevron) return;
+
+  BOOL original = source.renderingMode == UIImageRenderingModeAlwaysOriginal;
+  CGSize glyphSize = original ? source.size : CGSizeMake(24.0, 24.0);
+  CGSize largeChevSize = largeChevron.size;
+  CGSize smallChevSize = smallChevron.size;
+  if (!(largeChevSize.width > 0 && largeChevSize.height > 0)) return;
+
+  CGSize canvas;
+  CGRect glyphRect, chevRect;
+  [self overflowSelectedLayoutGlyph:glyphSize chevron:smallChevSize vertical:vertical canvas:&canvas glyphRect:&glyphRect chevRect:&chevRect];
+  CGFloat cx = slotRect.size.width / 2;
+  CGFloat cy = slotRect.size.height / 2;
+  CGPoint glyphCenter = CGPointMake(cx + CGRectGetMidX(glyphRect) - canvas.width / 2,
+                                    cy + CGRectGetMidY(glyphRect) - canvas.height / 2);
+  CGPoint smallChevCenter = CGPointMake(cx + CGRectGetMidX(chevRect) - canvas.width / 2,
+                                        cy + CGRectGetMidY(chevRect) - canvas.height / 2);
+  CGPoint largeChevCenter = CGPointMake(cx, cy);
+  CGFloat scaleRatio = vertical ? (smallChevSize.width / largeChevSize.width) : (smallChevSize.height / largeChevSize.height);
+  CGAffineTransform smallTransform = CGAffineTransformMakeScale(scaleRatio, scaleRatio);
+  CGAffineTransform hiddenIconTransform = CGAffineTransformMakeScale(0.5, 0.5);
+  UIColor *tint = toSelected ? (self.barAccent ?: UIColor.tintColor) : (self.barInk ?: UIColor.labelColor);
+
+  UIImageView *iconView = [[UIImageView alloc]
+      initWithImage:original ? source : [source imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate]];
+  iconView.contentMode = UIViewContentModeScaleAspectFit;
+  iconView.tintColor = tint;
+  iconView.bounds = CGRectMake(0, 0, glyphSize.width, glyphSize.height);
+  iconView.center = glyphCenter;
+
+  UIImageView *chevronView = [[UIImageView alloc]
+      initWithImage:[largeChevron imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate]];
+  chevronView.contentMode = UIViewContentModeScaleAspectFit;
+  chevronView.tintColor = tint;
+  chevronView.bounds = CGRectMake(0, 0, largeChevSize.width, largeChevSize.height);
+
+  if (toSelected) {
+    iconView.transform = hiddenIconTransform;
+    iconView.alpha = 0;
+    chevronView.center = largeChevCenter;
+    chevronView.transform = CGAffineTransformIdentity;
+    chevronView.alpha = 1;
+  } else {
+    iconView.transform = CGAffineTransformIdentity;
+    iconView.alpha = 1;
+    chevronView.center = smallChevCenter;
+    chevronView.transform = smallTransform;
+    chevronView.alpha = mbo_muted_chevron_alpha;
+  }
+
+  if (!self.moreTransitionView) {
+    UIView *tv = [UIView new];
+    tv.hidden = YES;
+    tv.userInteractionEnabled = NO;
+    tv.accessibilityElementsHidden = YES;
+    tv.backgroundColor = UIColor.clearColor;
+    self.moreTransitionView = tv;
+    [self.view addSubview:tv];
+  }
+  for (UIView *sub in [self.moreTransitionView.subviews copy]) [sub removeFromSuperview];
+  self.moreTransitionView.frame = slotRect;
+  [self.moreTransitionView addSubview:iconView];
+  [self.moreTransitionView addSubview:chevronView];
+  self.moreTransitionView.hidden = NO;
+  self.moreTransitionActive = YES;
+  self.moreTransitionTarget = toSelected;
+  [self applyRenderedMoreTabArt];
+  [self ensureOverlayOrder];
+
+  UIViewPropertyAnimator *chevAnimator = [[UIViewPropertyAnimator alloc] initWithDuration:0.36 dampingRatio:0.84 animations:^{
+    if (toSelected) {
+      chevronView.center = smallChevCenter;
+      chevronView.transform = smallTransform;
+      chevronView.alpha = mbo_muted_chevron_alpha;
+    } else {
+      chevronView.center = largeChevCenter;
+      chevronView.transform = CGAffineTransformIdentity;
+      chevronView.alpha = 1;
+    }
+  }];
+  UIViewPropertyAnimator *iconAnimator = [[UIViewPropertyAnimator alloc] initWithDuration:(toSelected ? 0.30 : 0.22) dampingRatio:0.90 animations:^{
+    if (toSelected) {
+      iconView.transform = CGAffineTransformIdentity;
+      iconView.alpha = 1;
+    } else {
+      iconView.transform = hiddenIconTransform;
+      iconView.alpha = 0;
+    }
+  }];
+  __weak MBTabs *weakSelf = self;
+  __weak UIViewPropertyAnimator *weakChev = chevAnimator;
+  [chevAnimator addCompletion:^(UIViewAnimatingPosition finalPosition) {
+    MBTabs *s = weakSelf;
+    if (!s || finalPosition != UIViewAnimatingPositionEnd || s.moreTransitionAnimator != weakChev) return;
+    [s finishMoreSlotTransition];
+  }];
+  self.moreTransitionAnimator = chevAnimator;
+  self.moreTransitionIconAnimator = iconAnimator;
+  [chevAnimator startAnimation];
+  [iconAnimator startAnimation];
+}
+
+- (void)finishMoreSlotTransition {
+  self.moreTransitionAnimator = nil;
+  self.moreTransitionIconAnimator = nil;
+  self.moreTransitionActive = NO;
+  self.moreTransitionView.hidden = YES;
+  for (UIView *sub in [self.moreTransitionView.subviews copy]) [sub removeFromSuperview];
+  [self applyRenderedMoreTabArt];
+}
+
+- (void)cancelMoreSlotTransition {
+  self.pendingMoreTransitionPlace = nil;
+  [self.moreTransitionAnimator stopAnimation:YES];
+  [self.moreTransitionIconAnimator stopAnimation:YES];
+  if (self.moreTransitionActive || (self.moreTransitionView && !self.moreTransitionView.hidden)) {
+    [self finishMoreSlotTransition];
+  }
+}
+
+// The overflow slot's tab: unselected shows a standalone large double chevron (up/down in bottom bar,
+// left/right in side rail); selected shows the active overflow page's glyph + a smaller muted double chevron.
 - (void)refreshMoreTab {
   if (@available(iOS 26.0, *)) {
     UITab *more = [self moreTab];
@@ -214,25 +469,20 @@ static BOOL mbo_rect_ok(CGRect r) {
     if (!more || !place) return;
     BOOL vertical = NO, trailing = NO;
     [self barVertical:&vertical trailing:&trailing platter:CGRectNull];
+    BOOL inMenu = [self isOverflowPlaceId:self.selectedPlaceId];
     NSString *title = [place[@"title"] isKindOfClass:NSString.class] ? place[@"title"] : @"";
     NSString *icon = [place[@"icon"] isKindOfClass:NSString.class] ? place[@"icon"] : @"";
-    NSString *key = [NSString stringWithFormat:@"%@\x1f%@\x1f%@\x1f%d%d\x1f%ld\x1f%llx", place[@"id"], icon, title, vertical, trailing,
+    NSString *key = [NSString stringWithFormat:@"%@\x1f%@\x1f%@\x1f%d%d%d\x1f%ld\x1f%llx", place[@"id"], icon, title, vertical, trailing, inMenu,
                                                (long)self.traitCollection.userInterfaceStyle, (unsigned long long)self.appliedInkVal];
     if ([key isEqualToString:self.moreArtKey]) return;
     self.moreArtKey = key;
-    __weak MBTabs *weakSelf = self;
-    UIImage *glyph = icon.length ? nav_any_then(icon, 26, ^{
-      // (its picture come: the slot drawn again with it)
-      weakSelf.moreArtKey = nil;
-      [weakSelf refreshMoreTab];
-    }) : nav_letter(title, 26);
-    // (down a side the bar shows no titles at rest, and pressed it puts each under its glyph: where this slot's chevron
-    // is, so this slot has none there)
-    NSString *shownTitle = vertical ? @"" : title;
-    if (![more.title isEqualToString:shownTitle]) more.title = shownTitle;
-    more.image = [self overflowTabImage:glyph vertical:vertical trailing:trailing];
+    UIImage *glyph = [self overflowGlyphForPlace:place reload:YES];
+    if (more.title.length) more.title = @"";
     NSString *moreWord = [NSLocale.preferredLanguages.firstObject hasPrefix:@"zh"] ? @"\u66F4\u591A" : @"More";
-    more.accessibilityLabel = [NSString stringWithFormat:@"%@, %@", moreWord, title];
+    more.accessibilityLabel = inMenu ? [NSString stringWithFormat:@"%@, %@", moreWord, title] : moreWord;
+    self.renderedMoreNormal = [self unselectedOverflowTabImageVertical:vertical];
+    self.renderedMoreSelected = [self selectedOverflowTabImage:glyph vertical:vertical];
+    [self applyRenderedMoreTabArt];
   }
 }
 
@@ -257,7 +507,8 @@ static BOOL mbo_rect_ok(CGRect r) {
 - (void)platterSearch:(UIView *)v home:(CGPoint)home more:(CGPoint)more hasAct:(BOOL)hasAct act:(CGPoint)act maxWidth:(CGFloat)maxWidth
                  best:(UIView *__strong *)best area:(CGFloat *)bestArea {
   UIView *standIn = [self standIn];
-  if (v == self.overflowMenuView || (standIn && (v == standIn || [v isDescendantOfView:standIn]))) return;
+  if (v == self.overflowMenuView || v == self.moreTransitionView ||
+      (standIn && (v == standIn || [v isDescendantOfView:standIn]))) return;
   if (v != self.view && [self.moreDots.allValues containsObject:v]) return;
   if (v != self.view) {
     CGRect rect = [v convertRect:v.bounds toView:self.view];
@@ -447,7 +698,7 @@ static BOOL mbo_rect_ok(CGRect r) {
 - (void)searchVerticalPill:(UIView *)current platter:(CGRect)platter targetW:(CGFloat)targetW best:(CGRect *)best has:(BOOL *)has {
   UIView *standIn = [self standIn];
   if (standIn && (current == standIn || [current isDescendantOfView:standIn])) return;
-  if (current == self.overflowMenuView) return;
+  if (current == self.overflowMenuView || current == self.moreTransitionView) return;
   if (current.hidden || !(current.alpha > 0.01)) return;
   CGRect rect = [current convertRect:current.bounds toView:self.view];
   if (CGRectContainsRect(CGRectInset(platter, -3, -3), rect) && fabs(rect.size.width - targetW) <= 2.5 && rect.size.height >= 50 &&
@@ -652,6 +903,7 @@ static BOOL mbo_rect_ok(CGRect r) {
   self.liveLens = live ? lens : CGRectZero;
   menu.handoffGlyphAtLens = live && self.liveArt.count > 0;
   self.liveSlots = nil;
+  [self cancelMoreSlotTransition];
   [self syncOverflowMenu];
   [self ensureOverlayOrder];
   // (across the foot the menu grows up to the top's safe room, less a margin; more rows scroll)
@@ -674,8 +926,14 @@ static BOOL mbo_rect_ok(CGRect r) {
 // bars said again with the place chosen, finds it so).
 - (void)handleOverflowPick:(NSString *)ident {
   if (!ident.length) return;
+  BOOL wasInMenu = [self isOverflowPlaceId:self.selectedPlaceId];
   self.selectedPlaceId = ident;
   self.overflowShownId = ident;
+  NSDictionary *picked = [self overflowShownPlace];
+  self.pendingMoreTransitionPlace = wasInMenu ? nil : picked;
+  self.wasOverflowSelected = YES;
+  if (picked) self.lastOverflowPlace = picked;
+  self.moreArtKey = nil;
   [self refreshMoreTab];
   // (the bars as the app said them last no longer what is shown: said again, they are applied again)
   self.spec = nil;
@@ -707,7 +965,7 @@ static BOOL mbo_rect_ok(CGRect r) {
   }
   UIView *standIn = [self standIn];
   for (UIView *sub in root.subviews) {
-    if (sub == standIn || sub == self.overflowMenuView) continue;
+    if (sub == standIn || sub == self.overflowMenuView || sub == self.moreTransitionView) continue;
     [self cancelTracking:sub];
   }
 }
@@ -899,7 +1157,7 @@ static BOOL mbo_rect_ok(CGRect r) {
 
 - (void)resetScales:(UIView *)current standIn:(UIView *)standIn {
   if (standIn && (current == standIn || [current isDescendantOfView:standIn])) return;
-  if (current == self.overflowMenuView) return;
+  if (current == self.overflowMenuView || current == self.moreTransitionView) return;
   CGAffineTransform t = current.transform;
   if (fabs(t.b) < 0.001 && fabs(t.c) < 0.001 && fabs(t.tx) < 0.001 && fabs(t.ty) < 0.001 && fabs(t.a - t.d) < 0.01 && t.a > 1.01 && t.a <= 1.5) {
     [current.layer removeAllAnimations];
@@ -1160,6 +1418,10 @@ static BOOL mbo_same_color(UIColor *a, UIColor *b, UITraitCollection *t) {
   UIColor *ink = chosen ? accent : [(art[@"ink"] ?: resting) resolvedColorWithTraitCollection:traits];
   UIColor *labelInk = chosen ? accent : [(art[@"labelInk"] ?: resting) resolvedColorWithTraitCollection:traits];
   UIImage *image = tab.image;
+  if (tab == [self moreTab]) {
+    BOOL useSelected = chosen && !self.pendingMoreTransitionPlace;
+    image = (useSelected ? self.renderedMoreSelected : self.renderedMoreNormal) ?: tab.image;
+  }
   if (image) {
     CGRect r = art[@"image"] ? [art[@"image"] CGRectValue]
                              : CGRectMake((size.width - image.size.width) / 2, (size.height - image.size.height) / 2, image.size.width, image.size.height);

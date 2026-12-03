@@ -12,6 +12,34 @@ typedef struct {
   double radii[4];
 } MBCornerCache;
 
+// Maximum number of tabs shown in the main tab bar (including the `More` overflow slot when present).
+static const NSUInteger mb_ios_nav_max_tabs = 4;
+
+// Number of regular place tabs to show directly in the main tab bar, enforcing `mb_ios_nav_max_tabs` (including the
+// `More` overflow slot when any overflow exists: either `hasAppMore` or `placesCount > mb_ios_nav_max_tabs`).
+// If `visibleRegularCap > 0` (UIKit reported an even tighter fit), that tighter cap wins.
+static inline NSUInteger mb_ios_nav_visible_regular_count(NSUInteger placesCount, BOOL hasAppMore,
+                                                          NSUInteger visibleRegularCap) {
+  if (placesCount == 0) return 0;
+  NSUInteger count = placesCount;
+  BOOL needsMore = hasAppMore || placesCount > mb_ios_nav_max_tabs;
+  NSUInteger maxRegular = needsMore ? (mb_ios_nav_max_tabs - 1) : mb_ios_nav_max_tabs;
+  if (count > maxRegular) count = maxRegular;
+  if (visibleRegularCap > 0 && visibleRegularCap < count) count = visibleRegularCap;
+  return count;
+}
+
+// Whether a non-action, non-prominent nav item represents the app's overflow (`More`) slot: a place or settings item
+// carrying a non-empty menu of overflow destinations.
+static inline BOOL mb_ios_nav_is_more_item(NSDictionary *d) {
+  if (![d isKindOfClass:NSDictionary.class]) return NO;
+  NSString *ident = [d[@"id"] isKindOfClass:NSString.class] ? d[@"id"] : nil;
+  if (!ident.length) return NO;
+  if (!([ident hasPrefix:@"place/"] || [ident isEqualToString:@"settings"])) return NO;
+  NSArray *menu = [d[@"menu"] isKindOfClass:NSArray.class] ? d[@"menu"] : nil;
+  return menu.count > 0;
+}
+
 // Clear the cached overflow layout signature if tabs changed while the tab bar was hidden (`bare`), so exiting `bare`
 // still re-probes overflow with the new tab list.
 static inline NSString *mb_ios_nav_next_overflow_layout_key(BOOL bare, BOOL tabsChanged, NSString *overflowLayoutKey) {
