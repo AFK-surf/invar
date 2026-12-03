@@ -923,6 +923,12 @@ let float_caret_apart : Double = 15.0
 // origin: editor.pion:2156:1:75:87
 let field_sets : mbt_compat::Ref[Array[(EditorState, (String) -> Array[WordsSet])]] = mbt_compat::ref_new([])
 
+// origin: field_lines.pion
+let field_rooms : mbt_compat::Ref[Array[FieldRoom]] = mbt_compat::ref_new([])
+
+// origin: field_lines.pion
+let field_rooms_most : Int = 8
+
 // origin: editor.pion:2383:5:40:40
 pub let pasted_picture_name : String = "image.png"
 

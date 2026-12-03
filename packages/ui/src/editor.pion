@@ -2218,6 +2218,7 @@ pub fn Field::sets(self : Field, set : (String) -> Array[WordsSet]) -> Unit {
 ///|
 fn field_sets_forget() -> Unit {
   field_sets.v = []
+  field_rooms_forget()
 }
 
 ///|

@@ -1,0 +1,279 @@
+// Regression tests for `Field::caret_lines`, `Field::first_line_end`, `Field::kept`, `Field::put_kept`, and `Field::put`.
+// All assertions use `field_lines_assert` (panic on failure) so they execute in both debug and `--release` builds.
+
+import "mbt_compat"
+import "signals"
+import "view"
+
+fn field_lines_assert(ok : Bool, msg : String) -> Unit {
+  if !ok {
+    panic("field_lines_test: " + msg)
+  }
+}
+
+test "field_lines 01: caret_lines fallback before layout (ASCII, CJK+emoji UTF-16, selection, IME)" {
+  // Single line
+  let f = Field::new(text="hello")
+  field_lines_assert(f.caret_lines() == (true, true), "single line at end should be (true, true)")
+  f.pick(0, 0)
+  field_lines_assert(f.caret_lines() == (true, true), "single line at start should be (true, true)")
+
+  // Multi-line with CJK + 4-byte emoji (2 UTF-16 code units) before and after newlines
+  let s = "你好😀\n中间行\n末行🚀"
+  // UTF-16 indices: 你(0) 好(1) 😀(2,3) \n(4) 中(5) 间(6) 行(7) \n(8) 末(9) 行(10) 🚀(11,12) -> len=13
+  field_lines_assert(mbt_compat::utf16_len(s) == 13, "expected UTF-16 len 13, got \{mbt_compat::utf16_len(s)}")
+  let m = Field::new(text=s)
+  m.pick(0, 0)
+  field_lines_assert(m.caret_lines() == (true, false), "first line start")
+  m.pick(4, 4)
+  field_lines_assert(m.caret_lines() == (true, false), "first line before newline")
+  m.pick(5, 5)
+  field_lines_assert(m.caret_lines() == (false, false), "middle line start")
+  m.pick(8, 8)
+  field_lines_assert(m.caret_lines() == (false, false), "middle line before newline")
+  m.pick(9, 9)
+  field_lines_assert(m.caret_lines() == (false, true), "last line start")
+  m.pick(13, 13)
+  field_lines_assert(m.caret_lines() == (false, true), "last line end")
+
+  // Non-empty selection -> (false, false)
+  m.pick(0, 4)
+  field_lines_assert(m.caret_lines() == (false, false), "selection must yield (false, false)")
+
+  // Active IME composition -> (false, false)
+  m.pick(0, 0)
+  m.st.marked = "ni"
+  field_lines_assert(m.caret_lines() == (false, false), "active IME marked must yield (false, false)")
+  m.st.marked = ""
+  field_lines_assert(m.caret_lines() == (true, false), "cleared IME returns to first line")
+}
+
+test "field_lines 02: soft-wrap caret_lines, upstream wrap boundary, and first_line_end" {
+  let long_msg = "alpha beta gamma delta epsilon zeta eta theta"
+  let f = Field::new(text="hi")
+  // Before layout: first_line_end falls back to paragraph_end
+  let (pre_end, pre_up) = f.first_line_end("line1\nline2")
+  field_lines_assert(pre_end == 5 && !pre_up, "before layout newline fallback should be (5, false)")
+  let (pre_cjk, pre_cjk_up) = f.first_line_end("你好世界\n第二行")
+  field_lines_assert(pre_cjk == 4 && !pre_cjk_up, "before layout CJK fallback should be UTF-16 offset (4, false)")
+
+  let t = Tester::tree(fn(root : view::View) {
+    let _ = root.box(fn(b : view::View) {
+      let _ = b.width(view::Live::Is(Some(110.0)))
+      let _ = field(b, f, max_lines=6, font_size=15.0, line=22.0, label="Composer")
+    })
+  })
+  f.focus()
+  t.frame(ms=16.0)
+
+  // Laid out at 110pt width: first_line_end on long single-paragraph text must soft-wrap with upstream=true
+  let (wrap_off, wrap_up) = f.first_line_end(long_msg)
+  field_lines_assert(
+    wrap_off > 0 && wrap_off < mbt_compat::utf16_len(long_msg) && wrap_up,
+    "wrapped first_line_end expected (0 < off < len, true), got (\{wrap_off}, \{wrap_up})",
+  )
+
+  // Put recalled wrapped text with upstream=true at wrap_off -> caret shows on first visual line
+  f.put(long_msg, wrap_off, upstream=true)
+  t.frame(ms=16.0)
+  let line_count = match f.st.tl {
+    Some(tl) => tl.line_start.length()
+    Option::None => 0
+  }
+  field_lines_assert(line_count >= 3, "long_msg should wrap into >= 3 visual lines, got \{line_count}")
+  field_lines_assert(
+    f.caret_lines() == (true, false),
+    "caret at wrap boundary with upstream=true must be on first line",
+  )
+
+  // Same offset with upstream=false -> caret shows on second visual line (not first, not last)
+  f.put(long_msg, wrap_off, upstream=false)
+  t.frame(ms=16.0)
+  field_lines_assert(
+    f.caret_lines() == (false, false),
+    "caret at wrap boundary with upstream=false must be on second line",
+  )
+
+  // Caret at end of wrapped text -> last visual line
+  let end_off = mbt_compat::utf16_len(long_msg)
+  f.put(long_msg, end_off)
+  t.frame(ms=16.0)
+  field_lines_assert(f.caret_lines() == (false, true), "caret at end must be on last visual line")
+
+  // Explicit newline ending first line within width -> upstream=false
+  let (nl_off, nl_up) = f.first_line_end("ok\nsecond line")
+  field_lines_assert(nl_off == 2 && !nl_up, "explicit newline first_line_end expected (2, false), got (\{nl_off}, \{nl_up})")
+
+  // Mutating text without re-laying out makes tl.text != st.shown() -> falls back to line breaks
+  f.set("one\ntwo", caret=0)
+  field_lines_assert(f.caret_lines() == (true, false), "stale layout falls back to line breaks (first)")
+  f.set("one\ntwo", caret=7)
+  field_lines_assert(f.caret_lines() == (false, true), "stale layout falls back to line breaks (last)")
+
+  t.dispose()
+}
+
+test "field_lines 03: kept, put, put_kept restore selection, upstream, undo/redo, batch reactivity, and CJK anchor clamp" {
+  let f = Field::new()
+  let effect_runs = mbt_compat::ref_new(0)
+  let seen_text = mbt_compat::ref_new("")
+  let dispose_eff = signals::effect(fn() {
+    effect_runs.v = effect_runs.v + 1
+    seen_text.v = f.text()
+  })
+  field_lines_assert(effect_runs.v == 1 && seen_text.v == "", "initial effect")
+
+  let t = Tester::tree(fn(root : view::View) {
+    let _ = root.box(fn(b : view::View) {
+      let _ = b.width(view::Live::Is(Some(140.0)))
+      let _ = field(b, f, max_lines=4, font_size=15.0, line=22.0, label="Composer")
+    })
+  })
+  f.focus()
+  t.frame(ms=16.0)
+
+  // Build two distinct undo steps in draft
+  t.type_text("draft1")
+  t.frame(ms=1200.0)
+  t.type_text(" draft2")
+  t.frame(ms=16.0)
+  field_lines_assert(f.text() == "draft1 draft2", "draft typed")
+  field_lines_assert(f.st.undos.length() == 2, "expected 2 draft undo steps, got \{f.st.undos.length()}")
+
+  // Undo once so both undos and redos are non-empty, then select "draft"
+  t.key(key_of_char('z'), mods=mod_cmd)
+  field_lines_assert(f.text() == "draft1", "draft after 1 undo")
+  field_lines_assert(f.st.undos.length() == 1 && f.st.redos.length() == 1, "both undo & redo populated")
+  f.pick(1, 5)
+  f.st.upstream = 5
+
+  // Snapshot draft
+  let kept = f.kept()
+  field_lines_assert(
+    kept.text == "draft1" && kept.anchor == 1 && kept.caret == 5 && kept.upstream == 5,
+    "kept captured text/anchor/caret/upstream",
+  )
+
+  // Step into recalled history message with its own undo stack; also verify single batched reactive update
+  let runs_before = effect_runs.v
+  let hist_undos : Array[(String, Int, Int)] = [("prev", 4, 4)]
+  f.put("recalled msg", 8, upstream=true, undos=hist_undos)
+  field_lines_assert(
+    effect_runs.v == runs_before + 1 && seen_text.v == "recalled msg",
+    "put should fire reactive effect once in batch, delta=\{effect_runs.v - runs_before}",
+  )
+  field_lines_assert(
+    f.st.caret == 8 && f.st.anchor == 8 && f.st.upstream == 8 && f.st.undos.length() == 1 && f.st.redos.length() == 0,
+    "put installed caret/anchor/upstream/undos/redos",
+  )
+  field_lines_assert(f.st.pref_x == -1.0 && f.st.blink_again && f.st.typed is Option::None, "put reset editor transient fields")
+
+  // Edit recalled message: must NOT mutate `kept` snapshot's undo/redo arrays
+  t.frame(ms=1200.0)
+  t.type_text("!")
+  field_lines_assert(kept.undos.length() == 1 && kept.redos.length() == 1, "kept arrays remained isolated from subsequent edits")
+
+  // Same text/caret/anchor put must STILL replace undos/redos and upstream and bump written
+  let w_before = f.st.written.untracked()
+  let cur_t = f.text()
+  let cur_c = f.st.caret
+  f.put(cur_t, cur_c, upstream=true, undos=[], redos=[("r", 0, 0)])
+  field_lines_assert(
+    f.st.undos.length() == 0 && f.st.redos.length() == 1 && f.st.upstream == cur_c && f.st.written.untracked() == w_before + 1,
+    "same-text put must still update undos/redos/upstream/written",
+  )
+
+  // Put with out-of-range anchor on CJK text clamps to UTF-16 length (not UTF-8 bytes)
+  f.put("你好世界", 2, anchor=99)
+  field_lines_assert(f.st.anchor == 4 && f.st.caret == 2, "CJK anchor must clamp to UTF-16 len 4, got \{f.st.anchor}")
+
+  // Put clears active IME composition
+  f.st.marked = "composing"
+  f.put("clean", 5)
+  field_lines_assert(f.st.marked == "" && f.text() == "clean", "put clears IME marked text")
+
+  // Restore kept draft via put_kept and verify draft undo/redo works cleanly
+  f.put_kept(kept)
+  field_lines_assert(
+    f.text() == "draft1" && f.st.anchor == 1 && f.st.caret == 5 && f.st.upstream == 5,
+    "put_kept restored text/anchor/caret/upstream",
+  )
+  field_lines_assert(
+    f.st.undos.length() == 1 && f.st.redos.length() == 1,
+    "put_kept restored undo/redo stacks",
+  )
+  t.key(key_of_char('z'), mods=mod_cmd)
+  field_lines_assert(f.text() == "", "undo after put_kept reverts draft's own edit")
+  t.key(key_of_char('z'), mods=mod_cmd | mod_shift)
+  field_lines_assert(f.text() == "draft1", "redo after put_kept re-applies draft1")
+  t.key(key_of_char('z'), mods=mod_cmd | mod_shift)
+  field_lines_assert(f.text() == "draft1 draft2", "second redo restores draft2")
+
+  dispose_eff()
+  t.dispose()
+}
+
+test "field_lines 04: field_rooms LRU cap (8), secret/look/sets layout, and run reset cleanup" {
+  let fields : Array[Field] = []
+  for i in 0..<10 {
+    fields.push(Field::new(text="f\{i}"))
+  }
+  let secret_f = Field::new(text="pw")
+  let look_f = Field::new(text="hi")
+  let sets_called = mbt_compat::ref_new(0)
+  let look_called = mbt_compat::ref_new(0)
+  let t = Tester::tree(fn(root : view::View) {
+    let _ = root.box(fn(b : view::View) {
+      let _ = b.width(view::Live::Is(Some(100.0)))
+      for i in 0..<10 {
+        let _ = field(b, fields[i], max_lines=3, font_size=15.0, line=22.0, label="F\{i}")
+      }
+      let _ = field(b, secret_f, secret=true, max_lines=3, font_size=15.0, line=22.0, label="Secret")
+      let _ = field(
+        b,
+        look_f,
+        max_lines=3,
+        font_size=15.0,
+        line=22.0,
+        label="Look",
+        look=fn(s) {
+          look_called.v = look_called.v + 1
+          (s, [])
+        },
+      )
+    })
+  })
+  look_f.sets(fn(_s) {
+    sets_called.v = sets_called.v + 1
+    []
+  })
+  t.frame(ms=16.0)
+
+  // LRU holds at most field_rooms_most (8) entries
+  field_lines_assert(
+    field_rooms.v.length() == field_rooms_most,
+    "field_rooms should cap at \{field_rooms_most}, got \{field_rooms.v.length()}",
+  )
+  // First 4 fields were evicted; latest fields (secret_f, look_f) are retained
+  field_lines_assert(fields[0].st.laid_as_now("abc") is Option::None, "oldest field should be evicted from field_rooms")
+  field_lines_assert(secret_f.st.laid_as_now("你好世界") is Some(_), "secret field retained in field_rooms")
+  let secret_tl = mbt_compat::opt_unwrap(secret_f.st.laid_as_now("你好世界"))
+  // 4 CJK chars -> 4 bullet code points (UTF-16 len 4), NOT 12 UTF-8 byte bullets
+  field_lines_assert(
+    mbt_compat::utf16_len(secret_tl.text) == 4,
+    "secret laid_as_now must emit 1 bullet per UTF-16 unit (4), got \{mbt_compat::utf16_len(secret_tl.text)}",
+  )
+
+  let calls_before = sets_called.v
+  let look_before = look_called.v
+  let _ = look_f.first_line_end("alpha beta gamma delta epsilon")
+  field_lines_assert(sets_called.v == calls_before + 1, "laid_as_now must consult Field::sets")
+  field_lines_assert(look_called.v == look_before + 1, "laid_as_now must consult EditorState.look")
+
+  t.dispose()
+  // Next Tester run resets field_rooms via field_sets_forget()
+  let t2 = Tester::tree(fn(_root : view::View) {})
+  t2.frame(ms=16.0)
+  field_lines_assert(field_rooms.v.length() == 0, "new run must clear field_rooms via field_sets_forget")
+  t2.dispose()
+}
