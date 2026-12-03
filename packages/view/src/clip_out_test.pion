@@ -1,0 +1,50 @@
+// Tests for `View::clip_out`, `Tree::clip_out_of`, `paint_map_clip_out`, and `clip_outs_kept` (`--release`-enforced).
+
+fn co_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    halt::saying("clip_out_test: " + msg, loc="clip_out_test.pion")
+  }
+}
+
+test "view: clip_out live binding, paint_map bit lifecycle, and dispose cleanup" {
+  let cutout : signals::Signal[Option[(Double, Double, Double, Double, Double)]] =
+    signals::signal(Some((10.0, 20.0, 96.0, 73.0, 36.5)))
+  let box_id : mbt_compat::Ref[NodeId] = mbt_compat::ref_new(NodeId::{ at: -1, gen: 0 })
+  let plain_id : mbt_compat::Ref[NodeId] = mbt_compat::ref_new(NodeId::{ at: -1, gen: 0 })
+  let tree = Tree::new(fn(root) {
+    root.box(fn(b) {
+      box_id.v = b.id()
+      b
+      .width(Is(Some(120.0)))
+      .height(Is(Some(80.0)))
+      .clip_out(By(fn() { cutout.get() }))
+      |> ignore
+    }) |> ignore
+    root.box(fn(b) {
+      plain_id.v = b.id()
+      b.width(Is(Some(120.0))).height(Is(Some(80.0))) |> ignore
+    }) |> ignore
+  })
+  tree.laid_out(200.0)
+  let bid = box_id.v
+  let pid = plain_id.v
+
+  co_check(tree.paint_map_has(bid.at, paint_map_clip_out), "clip_out bit must be set")
+  co_check(!tree.paint_map_has(pid.at, paint_map_clip_out), "plain node must not have clip_out bit")
+  co_check(tree.clip_out_of(bid) == Some((10.0, 20.0, 96.0, 73.0, 36.5)), "clip_out_of must match live value")
+  co_check(tree.clip_out_of(pid) is Option::None, "plain clip_out_of must be None")
+  co_check(clip_outs_kept().contains(bid), "clip_outs_kept must track active node")
+
+  cutout.set(Option::None)
+  tree.laid_out(200.0)
+  co_check(!tree.paint_map_has(bid.at, paint_map_clip_out), "clip_out bit must clear on None")
+  co_check(tree.clip_out_of(bid) is Option::None, "clip_out_of must return None after clearing")
+  co_check(!clip_outs_kept().contains(bid), "clip_outs_kept must remove entry on None")
+
+  cutout.set(Some((4.0, 8.0, 40.0, 20.0, 10.0)))
+  tree.laid_out(200.0)
+  co_check(tree.clip_out_of(bid) == Some((4.0, 8.0, 40.0, 20.0, 10.0)), "clip_out_of must re-enable")
+
+  tree.dispose()
+  co_check(!clip_outs_kept().contains(bid), "dispose must remove clip_out entry")
+}

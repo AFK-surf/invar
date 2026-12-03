@@ -1078,6 +1078,9 @@ fn Ctx::drawn_paint(self : Ctx, i : Int, alpha : Double) -> Bool {
     )
     // (the window's edges moved with it are still the window's: what cuts nothing drawn)
     clip_say_window(clip_is_window(clip_top() - clip_n))
+    if !clip_out_depths.is_empty() {
+      clip_out_suspend.push(clip_stack.length())
+    }
   }
   if look.circle > 0.0 {
     // (about its point as it is drawn)
@@ -1260,7 +1263,7 @@ fn Ctx::transform_insts_raw(self : Ctx, i0 : Int, i1 : Int, ox : Double, oy : Do
   let mut b = i0 * inst_size
   for _ in i0..<i1 {
     // an outer from its subtree (not the one painted in now's): moved with it
-    if (a[b + 44] > 0.0 || a[b + 45] > 0.0 || a[b + 46] > 0.0 || a[b + 47] > 0.0) && !inst_outer_is(a, b, here + 12) {
+    if inst_has_outer(a, b) && !inst_outer_is(a, b, here + 12) {
       a[b + 40] = ox + (a[b + 40] - ox) * sx + dx
       a[b + 41] = oy + (a[b + 41] - oy) * sy + dy
       a[b + 42] = ox + (a[b + 42] - ox) * sx + dx
@@ -1381,6 +1384,9 @@ fn Ctx::transform_insts_raw(self : Ctx, i0 : Int, i1 : Int, ox : Double, oy : Do
 /// one's outer, the one whose curves cut into its clip the most; none where none does (an outer apart from `here`,
 /// clip_apart: that, unless another cuts).
 fn inst_outer_chosen(a : FixedArray[Double], b : Int, here : Int) -> Unit {
+  if inst_has_outer_out(a, b) {
+    return
+  }
   let x0 = a[b + 16]
   let y0 = a[b + 17]
   let x1 = a[b + 18]
@@ -1389,7 +1395,7 @@ fn inst_outer_chosen(a : FixedArray[Double], b : Int, here : Int) -> Unit {
   let sm = (a[b + 28], a[b + 29], a[b + 30], a[b + 31])
   let beyond = clip_has_outer(here)
   let apart = beyond && clip_is_apart(here)
-  let own = if inst_has_outer(a, b) && !(beyond && inst_outer_is(a, b, here + 12)) {
+  let own = if inst_has_outer_in(a, b) && !(beyond && inst_outer_is(a, b, here + 12)) {
     clip_cut_depth_fixed(a, b + 40, x0, y0, x1, y1, r, sm)
   } else {
     -1.0e9
@@ -1420,12 +1426,28 @@ fn inst_outer_chosen(a : FixedArray[Double], b : Int, here : Int) -> Unit {
       }
     }
   }
+  let co = clip_out_top()
+  if co >= 0 {
+    clip_out_apply_inst(a, b, co, a[b], a[b + 1], a[b + 2], a[b + 3], a[b + 4], a[b + 5], a[b + 6], a[b + 7], x0, y0, x1, y1)
+  }
 }
 
 ///|
-/// Whether instance `b` (in `a`) has an outer clip (40-51: its radii not all 0).
+/// Whether instance `b` (in `a`) has an outer clip (40-51: positive for intersection, negative for exclusion).
 fn inst_has_outer(a : FixedArray[Double], b : Int) -> Bool {
+  a[b + 44] != 0.0 || a[b + 45] != 0.0 || a[b + 46] != 0.0 || a[b + 47] != 0.0
+}
+
+///|
+/// Whether instance `b` (in `a`) has a positive-radius intersection outer clip.
+fn inst_has_outer_in(a : FixedArray[Double], b : Int) -> Bool {
   a[b + 44] > 0.0 || a[b + 45] > 0.0 || a[b + 46] > 0.0 || a[b + 47] > 0.0
+}
+
+///|
+/// Whether instance `b` (in `a`) has a negative-radius exclusion outer clip (`View::clip_out`).
+fn inst_has_outer_out(a : FixedArray[Double], b : Int) -> Bool {
+  a[b + 44] < 0.0 || a[b + 45] < 0.0 || a[b + 46] < 0.0 || a[b + 47] < 0.0
 }
 
 ///|
@@ -1481,6 +1503,12 @@ fn turn_insts_raw(a : FixedArray[Double], i0 : Int, i1 : Int, rot : Double, px :
     (a[b + 18] - c2).abs() <= t2 &&
     (a[b + 19] - c3).abs() <= t3
     a[b + 35] = if screen { 1.0 } else { 0.0 }
+    let co = clip_out_top()
+    if co >= 0 && !inst_has_outer_out(a, b) && clip_out_hits_rect(co, a[b + 16], a[b + 17], a[b + 18], a[b + 19]) {
+      for j in 0..<12 {
+        a[b + 40 + j] = clip_out_stack[co + j]
+      }
+    }
     let was = a[b + 32]
     if was == 0.0 {
       a[b + 32] = rot

@@ -240,7 +240,7 @@ static void test_moves(void) {
 }
 
 static void test_clip(void) {
-  double g[3 * N], m[3] = {0, 0, 0}, f[3 * N];
+  double g[4 * N], m[4] = {0, 0, 0, 0}, f[4 * N];
   // a round clip with no outer: cut, the corners of the sides that moved square
   inst_at(g, 0, 0, 0);
   g[16] = 0, g[17] = 0, g[18] = 100, g[19] = 100;
@@ -251,16 +251,22 @@ static void test_clip(void) {
   // a square clip with an outer: the clip cut
   memcpy(g + 2 * N, g + N, sizeof(double) * N);
   for (int j = 24; j < 32; j++) g[2 * N + j] = 0;
-  mb_host_group_set(5, g, m, 3);
-  head_at(f, 0, 0, 5, 0, 3);
+  // a round clip with an exclusion outer (negative radii): inner cut, exclusion hole preserved untouched
+  memcpy(g + 3 * N, g + N, sizeof(double) * N);
+  for (int j = 44; j < 48; j++) g[3 * N + j] = -12;
+  mb_host_group_set(5, g, m, 4);
+  head_at(f, 0, 0, 5, 0, 4);
   f[16] = -5, f[17] = 10, f[18] = 1000, f[19] = 100;
-  poison(f + N, 2);
-  float o[3 * N];
-  mb_groups_floats(o, f, 3);
+  poison(f + N, 3);
+  float o[4 * N];
+  mb_groups_floats(o, f, 4);
   CHECK(o[16] == 0 && o[17] == 10 && o[18] == 100 && o[19] == 100);
   CHECK(o[24] == 0 && o[25] == 0 && o[26] == 8 && o[27] == 8 && o[28] == 0 && o[29] == 0 && o[30] == 8 && o[31] == 8);
   CHECK(o[N + 17] == 0 && o[N + 24] == 8 && o[N + 40] == 0 && o[N + 41] == 10 && o[N + 43] == 100);
   CHECK(o[2 * N + 17] == 10 && o[2 * N + 41] == 0);
+  CHECK(o[3 * N + 17] == 10 && o[3 * N + 24] == 0 && o[3 * N + 25] == 0 && o[3 * N + 26] == 8);
+  CHECK(o[3 * N + 40] == 0 && o[3 * N + 41] == 0 && o[3 * N + 42] == 100 && o[3 * N + 43] == 100);
+  CHECK(o[3 * N + 44] == -12 && o[3 * N + 45] == -12 && o[3 * N + 46] == -12 && o[3 * N + 47] == -12);
   forget();
 }
 

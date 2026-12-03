@@ -2690,6 +2690,12 @@ let clip_window : Array[Bool] = [true]
 // origin: scene.pion:107:1:32:32
 let clip_apart : Array[Bool] = [false]
 
+// INVAR-EXT: parallel exclusion clip stack (`View::clip_out`), kept separate from `clip_stack` so ancestor rounded
+// intersection clips remain intact for instances that do not intersect the exclusion cutout.
+let clip_out_stack : Array[Double] = []
+let clip_out_depths : Array[Int] = []
+let clip_out_suspend : Array[Int] = []
+
 // origin: scene.pion:159:1:14:20
 let clip_n : Int = 24
 
