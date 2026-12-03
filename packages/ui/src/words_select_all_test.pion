@@ -1,0 +1,882 @@
+import "hostapi"
+import "mbt_compat"
+import "signals"
+import "text"
+import "view"
+
+// Release-enforced regression tests for `words_select_all`, `words_copied`, `ReadOn`,
+// `picked_is_all`, `picked_all_waits`, `picked_all_failed`, `picked_end_piece`, and `key_named("selectall")`.
+
+fn wsa_assert(ok : Bool, msg : String) -> Unit {
+  if !ok {
+    panic("words_select_all_test: " + msg)
+  }
+}
+
+fn wsa_assert_eq_str(got : String, want : String, msg : String) -> Unit {
+  if got != want {
+    panic("words_select_all_test: " + msg + " (got=\"" + got + "\", want=\"" + want + "\")")
+  }
+}
+
+fn wsa_assert_eq_int(got : Int, want : Int, msg : String) -> Unit {
+  if got != want {
+    panic("words_select_all_test: " + msg + " (got=\{got}, want=\{want})")
+  }
+}
+
+fn wsa_assert_eq_pair(got : (Int, Int), want : (Int, Int), msg : String) -> Unit {
+  if got.0 != want.0 || got.1 != want.1 {
+    panic("words_select_all_test: " + msg + " (got=(\{got.0}, \{got.1}), want=(\{want.0}, \{want.1}))")
+  }
+}
+
+fn wsa_make_rows(n : Int, name : String) -> Array[String] {
+  let out : Array[String] = []
+  for i in 0..<n {
+    out.push("\{name} \{i} payload")
+  }
+  out
+}
+
+fn wsa_make_keys(n : Int) -> Array[Int] {
+  let out : Array[Int] = []
+  for i in 0..<n {
+    out.push(i)
+  }
+  out
+}
+
+fn wsa_doc_text(n? : Int, name? : String) -> String {
+  let n = match n { Some(v) => v, Option::None => 40 }
+  let name = match name { Some(v) => v, Option::None => "line" }
+  wsa_make_rows(n, name).join("\n")
+}
+
+fn wsa_unwrap[T](opt : Option[T], msg : String) -> T {
+  match opt {
+    Some(v) => v
+    Option::None => panic("words_select_all_test: expected Some for " + msg)
+  }
+}
+
+fn wsa_look(wrap? : Bool) -> view::WordsLook {
+  let wrap = match wrap { Some(v) => v, Option::None => false }
+  view::WordsLook::{
+    size: 15.0,
+    weight: 400,
+    line: 22.0,
+    wrap: wrap,
+    tracking: view::letters_own,
+    balance: false,
+    max_lines: 0,
+    tabular: Option::None,
+    diagonal_fractions: false,
+  }
+}
+
+fn wsa_doc(
+  parent : view::View,
+  place : view::ListPlace[Int],
+  nodes : mbt_compat::OrderedMap[Int, view::View],
+  n? : Int,
+  w? : Double,
+  all? : () -> (String, String),
+  has? : () -> Bool,
+  name? : String,
+) -> Unit {
+  let n = match n { Some(v) => v, Option::None => 40 }
+  let w = match w { Some(v) => v, Option::None => 400.0 }
+  let has = match has { Some(v) => v, Option::None => fn() { true } }
+  let name = match name { Some(v) => v, Option::None => "line" }
+  let keys = wsa_make_keys(n)
+  let look = wsa_look()
+  parent.box(fn(page) {
+    page.width(.Is(Some(w))).height(.Is(Some(140.0))) |> ignore
+    words_picked(page, apart=true)
+    match all {
+      Some(f) => words_select_all(page, f, has_text=has)
+      Option::None => ()
+    }
+    page.scrolls_window(view::Scroll::list(), fn() { keys }, est=24.0, place=place, fn(row, i) {
+      row.height(.Is(Some(24.0))) |> ignore
+      row.box(fn(b) {
+        b.words_runs(.Is([text::plain("\{name} \{i} payload")]), ink=0x333333FFL, look=look) |> ignore
+        nodes.set(i, b)
+      })
+      |> ignore
+    })
+    |> ignore
+  })
+  |> ignore
+}
+
+fn wsa_lit_copied(nodes : mbt_compat::OrderedMap[Int, view::View], copied : String, none : Array[Int]) -> Unit {
+  nodes.each(fn(i, node) {
+    if !node.shown_nowhere() && node.runs_picked_now().0 < node.runs_picked_now().1 {
+      wsa_assert(copied.contains("line \{i} payload"), "row \{i} lit and copied")
+      wsa_assert(!none.contains(i), "row \{i} not lit")
+    }
+  })
+}
+
+test "words_select_all 01: Cmd/Ctrl+A selects whole virtualized document, highlights scrolled-in rows, skips gutters, copies full text, and clears on Escape" {
+  let t = Tester::new(fn(_c) { }, w=400.0, h=140.0)
+  t.check_looks(false)
+  let s = view::Scroll::list()
+  let place : view::ListPlace[Int] = view::ListPlace::new()
+  let rows = wsa_make_rows(40, "line")
+  let full_text = rows.join("\n")
+  let keys = wsa_make_keys(rows.length())
+  let look = wsa_look()
+  let body_nodes : mbt_compat::OrderedMap[Int, view::View] = mbt_compat::ordered_map_new()
+  let gutter_nodes : mbt_compat::OrderedMap[Int, view::View] = mbt_compat::ordered_map_new()
+  set_view_app(fn(root) {
+    root.box(fn(page) {
+      page.width(.Is(Some(400.0))).height(.Is(Some(140.0))) |> ignore
+      words_picked(page)
+      words_select_all(page, fn() { (full_text, "") })
+      page.scrolls_window(s, fn() { keys }, est=24.0, place=place, fn(row, i) {
+        row.row(.Is(true)).height(.Is(Some(24.0))) |> ignore
+        row.box(fn(g) {
+          g.width(.Is(Some(40.0))).lends(view::runs_picker, fn(_) { .Is((0, 0)) }) |> ignore
+          g.box(fn(num) {
+            num.words_runs(.Is([text::plain("\{i + 1}")]), ink=0x888888FFL, look=look) |> ignore
+            gutter_nodes.set(i, num)
+          })
+          |> ignore
+        })
+        |> ignore
+        row.box(fn(b) {
+          b.words_runs(.Is([text::plain(rows[i])]), ink=0x333333FFL, look=look) |> ignore
+          body_nodes.set(i, b)
+        })
+        |> ignore
+      })
+      |> ignore
+    })
+    |> ignore
+  })
+  t.draw()
+  wsa_assert((t.edit_can() & hostapi::text_menu_select_all) != 0, "edit_can enables Select All")
+  t.key(key_code_select_all, mods=mod_cmd | mod_shift_key)
+  t.draw()
+  wsa_assert_eq_str(t.ctx().selected_text(), "", "Shift+Cmd+A must not trigger document select-all")
+  t.key(key_code_select_all, mods=mod_cmd)
+  t.draw()
+  wsa_assert(picked_is_all(), "picked_is_all set")
+  wsa_assert_eq_str(t.ctx().selected_text(), full_text, "selected_text full")
+  wsa_assert((t.edit_can() & hostapi::text_menu_copy) != 0, "edit_can enables Copy after Select All")
+  wsa_assert(wsa_unwrap(body_nodes.get(0), "body 0").runs_picked_now().1 > 0, "row 0 highlighted")
+  wsa_assert_eq_pair(wsa_unwrap(gutter_nodes.get(0), "gutter 0").runs_picked_now(), (0, 0), "gutter stays unhighlighted")
+  // picked_now and picked_end_piece for whole document
+  match picked_now_worked() {
+    Some(wp) => {
+      wsa_assert_eq_str(wp.text, full_text, "picked_now text")
+      wsa_assert(wp.of.is_empty(), "picked_now of empty")
+      let piece_fn = picked_end_piece(wp)
+      match piece_fn(400.0, 140.0) {
+        Some((px, py, pw, ph)) => {
+          wsa_assert(px > 0.0 && py > 0.0 && pw == 0.0 && ph == 1.0, "picked_end_piece at foot middle")
+        }
+        Option::None => panic("words_select_all_test: picked_end_piece returned None")
+      }
+    }
+    Option::None => panic("words_select_all_test: picked_now_worked returned None")
+  }
+  t.key(key_code_copy, mods=mod_cmd)
+  wsa_assert_eq_str(t.clipboard(), full_text, "clipboard full")
+  place.bring(25)
+  t.draw()
+  let saw_late = mbt_compat::ref_new(false)
+  body_nodes.each(fn(i, node) {
+    if i >= 20 && !node.shown_nowhere() {
+      saw_late.v = true
+      wsa_assert(node.runs_picked_now().1 > 0, "late row \{i} highlighted on scroll")
+      wsa_assert_eq_pair(wsa_unwrap(gutter_nodes.get(i), "late gutter").runs_picked_now(), (0, 0), "late gutter \{i} unhighlighted")
+    }
+  })
+  wsa_assert(saw_late.v, "scrolled to off-screen rows")
+  t.key(key_escape)
+  t.draw()
+  wsa_assert(!picked_is_all(), "picked_is_all cleared")
+  wsa_assert_eq_str(t.ctx().selected_text(), "", "selected_text cleared")
+  body_nodes.each(fn(i, node) {
+    if !node.shown_nowhere() {
+      wsa_assert_eq_pair(node.runs_picked_now(), (0, 0), "row \{i} cleared after Escape")
+    }
+  })
+}
+
+test "words_select_all 02: Cmd+A where no field has keys picks document whole while pointing is Finger" {
+  let t = Tester::new(fn(_c) { }, w=400.0, h=200.0, platform=2, pointing=Pointing::Finger)
+  t.check_looks(false)
+  let look = wsa_look(wrap=true)
+  set_view_app(fn(root) {
+    root.box(fn(doc) {
+      doc.width(.Is(Some(400.0))).height(.Is(Some(200.0))) |> ignore
+      words_picked(doc)
+      words_select_all(doc, fn() { ("tablet document body", "") })
+      doc.box(fn(p) { p.words_runs(.Is([text::plain("tablet document body")]), ink=0x333333FFL, look=look) |> ignore }) |> ignore
+    })
+    |> ignore
+  })
+  t.draw()
+  t.key(key_code_select_all, mods=mod_cmd)
+  t.draw()
+  wsa_assert_eq_str(t.ctx().selected_text(), "tablet document body", "finger tablet select all")
+  t.key(key_code_copy, mods=mod_cmd)
+  wsa_assert_eq_str(t.clipboard(), "tablet document body", "finger tablet copy")
+}
+
+test "words_select_all 03: non-document scope beside document never lights rows on Cmd+A" {
+  let t = Tester::new(fn(_c) { }, w=800.0, h=140.0)
+  t.check_looks(false)
+  let chat_place : view::ListPlace[Int] = view::ListPlace::new()
+  let chat_nodes : mbt_compat::OrderedMap[Int, view::View] = mbt_compat::ordered_map_new()
+  let doc_place : view::ListPlace[Int] = view::ListPlace::new()
+  let doc_nodes : mbt_compat::OrderedMap[Int, view::View] = mbt_compat::ordered_map_new()
+  let whole = wsa_doc_text(name="doc")
+  set_view_app(fn(root) {
+    root.box(fn(row) {
+      row.row(.Is(true)) |> ignore
+      wsa_doc(row, chat_place, chat_nodes, name="chat")
+      wsa_doc(row, doc_place, doc_nodes, all=fn() { (whole, "") }, name="doc")
+    })
+    |> ignore
+  })
+  t.draw()
+  let (x, y, _, h) = wsa_unwrap(t.rect_of("chat 0 payload"), "chat 0")
+  t.move_to(x + 4.0, y + h / 2.0)
+  t.draw()
+  wsa_assert_eq_int(t.edit_can() & hostapi::text_menu_select_all, 0, "not offered with mouse over chat words")
+  t.key(key_code_select_all, mods=mod_cmd)
+  t.draw()
+  wsa_assert(!picked_is_all(), "mouse over chat words: nothing")
+  t.move_to(790.0, 135.0)
+  t.draw()
+  t.tap(x + 4.0, y + h / 2.0)
+  t.draw()
+  wsa_assert_eq_int(t.edit_can() & hostapi::text_menu_select_all, 0, "Select All not offered over chat words")
+  t.key(key_code_select_all, mods=mod_cmd)
+  t.draw()
+  wsa_assert(!picked_is_all(), "press in chat: not picked")
+  wsa_assert_eq_str(t.ctx().selected_text(), "", "press in chat: empty")
+  chat_place.bring(25)
+  t.draw()
+  chat_nodes.each(fn(i, node) {
+    if !node.shown_nowhere() {
+      wsa_assert_eq_pair(node.runs_picked_now(), (0, 0), "chat row \{i} not lit")
+    }
+  })
+  let (dx, dy, _, dh) = wsa_unwrap(t.rect_of("doc 0 payload"), "doc 0")
+  t.tap(dx + 4.0, dy + dh / 2.0)
+  t.draw()
+  wsa_assert((t.edit_can() & hostapi::text_menu_select_all) != 0, "offered after press in doc")
+  t.key(key_code_select_all, mods=mod_cmd)
+  t.draw()
+  wsa_assert(picked_is_all(), "picked_is_all in doc")
+  wsa_assert_eq_str(t.ctx().selected_text(), whole, "selected doc text")
+  chat_nodes.each(fn(i, node) {
+    if !node.shown_nowhere() {
+      wsa_assert_eq_pair(node.runs_picked_now(), (0, 0), "chat row \{i} not lit by doc select all")
+    }
+  })
+}
+
+test "words_select_all 04: provider called once on Cmd+A, never on frames/wheel/menu/copy, and copies HTML" {
+  let t = Tester::new(fn(_c) { }, w=400.0, h=140.0)
+  t.check_looks(false)
+  let place : view::ListPlace[Int] = view::ListPlace::new()
+  let nodes : mbt_compat::OrderedMap[Int, view::View] = mbt_compat::ordered_map_new()
+  let calls = mbt_compat::ref_new(0)
+  let whole = wsa_doc_text()
+  set_view_app(fn(root) {
+    wsa_doc(root, place, nodes, all=fn() {
+      calls.v = calls.v + 1
+      (whole, "<p>doc</p>")
+    })
+  })
+  t.draw()
+  for _ in 0..<10 {
+    t.wheel(200.0, 70.0, 12.0)
+  }
+  wsa_assert((t.edit_can() & hostapi::text_menu_select_all) != 0, "offered")
+  wsa_assert_eq_int(calls.v, 0, "not asked while nothing is picked")
+  t.key(key_code_select_all, mods=mod_cmd)
+  t.draw()
+  wsa_assert_eq_int(calls.v, 1, "asked once by Cmd+A")
+  for _ in 0..<10 {
+    t.wheel(200.0, 70.0, 12.0)
+  }
+  t.run_for(move_most_ms)
+  t.key(key_code_copy, mods=mod_cmd)
+  wsa_assert_eq_str(t.clipboard(), whole, "clipboard text")
+  wsa_assert_eq_str(t.clipboard_html(), "<p>doc</p>", "clipboard HTML")
+  wsa_assert_eq_int(calls.v, 1, "never asked again")
+}
+
+test "words_select_all 05: partial document (has_text=false) offers no Select All until complete" {
+  let t = Tester::new(fn(_c) { }, w=400.0, h=140.0)
+  t.check_looks(false)
+  let place : view::ListPlace[Int] = view::ListPlace::new()
+  let nodes : mbt_compat::OrderedMap[Int, view::View] = mbt_compat::ordered_map_new()
+  let read = mbt_compat::ref_new(false)
+  let whole = wsa_doc_text()
+  set_view_app(fn(root) { wsa_doc(root, place, nodes, all=fn() { (whole, "") }, has=fn() { read.v }) })
+  t.draw()
+  wsa_assert_eq_int(t.edit_can() & hostapi::text_menu_select_all, 0, "not offered till read through")
+  t.key(key_code_select_all, mods=mod_cmd)
+  t.draw()
+  wsa_assert(!picked_is_all(), "not picked while partial")
+  wsa_assert_eq_str(t.ctx().selected_text(), "", "empty while partial")
+  nodes.each(fn(i, node) {
+    if !node.shown_nowhere() {
+      wsa_assert_eq_pair(node.runs_picked_now(), (0, 0), "row \{i} not lit")
+    }
+  })
+  read.v = true
+  t.draw()
+  wsa_assert((t.edit_can() & hostapi::text_menu_select_all) != 0, "offered once read through")
+  t.key(key_code_select_all, mods=mod_cmd)
+  t.draw()
+  wsa_assert(picked_is_all(), "picked once complete")
+  wsa_assert_eq_str(t.ctx().selected_text(), whole, "whole text")
+}
+
+test "words_select_all 06: target priority across two documents (last press > mouse over > frontmost later)" {
+  let t = Tester::new(fn(_c) { }, w=800.0, h=140.0)
+  t.check_looks(false)
+  let lp : view::ListPlace[Int] = view::ListPlace::new()
+  let rp : view::ListPlace[Int] = view::ListPlace::new()
+  let ln : mbt_compat::OrderedMap[Int, view::View] = mbt_compat::ordered_map_new()
+  let rn : mbt_compat::OrderedMap[Int, view::View] = mbt_compat::ordered_map_new()
+  let left = wsa_doc_text(n=3, name="left")
+  let right = wsa_doc_text(n=3, name="right")
+  set_view_app(fn(root) {
+    root.box(fn(row) {
+      row.row(.Is(true)) |> ignore
+      wsa_doc(row, lp, ln, n=3, all=fn() { (left, "") }, name="left")
+      wsa_doc(row, rp, rn, n=3, all=fn() { (right, "") }, name="right")
+    })
+    |> ignore
+  })
+  t.draw()
+  t.key(key_code_select_all, mods=mod_cmd)
+  t.draw()
+  wsa_assert_eq_str(t.ctx().selected_text(), right, "nothing pressed, no mouse: later doc")
+  t.key(key_escape)
+  t.move_to(100.0, 120.0)
+  t.draw()
+  t.key(key_code_select_all, mods=mod_cmd)
+  t.draw()
+  wsa_assert_eq_str(t.ctx().selected_text(), left, "nothing pressed: doc under mouse")
+  t.key(key_escape)
+  t.tap(100.0, 120.0)
+  t.move_to(700.0, 120.0)
+  t.draw()
+  t.key(key_code_select_all, mods=mod_cmd)
+  t.draw()
+  wsa_assert_eq_str(t.ctx().selected_text(), left, "last press wins over mouse")
+}
+
+test "words_select_all 07: focused outside field keeps focus and Cmd+A; blur hands to document; modal blocks" {
+  let f = Field::new(text="composer draft")
+  let modal = signals::signal(false)
+  let t = Tester::new(fn(_c) { }, w=500.0, h=200.0)
+  t.check_looks(false)
+  let look = wsa_look(wrap=true)
+  set_view_app(fn(root) {
+    root.box(fn(row) {
+      row.row(.Is(true)).width(.Is(Some(500.0))).height(.Is(Some(200.0))) |> ignore
+      row.box(fn(left) {
+        left.width(.Is(Some(220.0))).height(.Is(Some(200.0))) |> ignore
+        words_picked(left)
+        field(left, f, placeholder="draft") |> ignore
+      })
+      |> ignore
+      row.box(fn(doc) {
+        doc.width(.Is(Some(280.0))).height(.Is(Some(200.0))).padding(.Is((20.0, 20.0, 20.0, 20.0))) |> ignore
+        words_picked(doc, apart=true)
+        words_select_all(doc, fn() { ("alpha line\nbeta line", "") })
+        doc.box(fn(p) { p.words_runs(.Is([text::plain("alpha line\nbeta line")]), ink=0x333333FFL, look=look) |> ignore }) |> ignore
+      })
+      |> ignore
+    })
+    |> ignore
+    root.box(fn(m) { m.over(.Is(true)).modal(.By(fn() { modal.get() })) |> ignore }) |> ignore
+  })
+  t.draw()
+  f.focus()
+  t.draw()
+  t.key(key_code_select_all, mods=mod_cmd)
+  t.draw()
+  wsa_assert_eq_pair(f.selection(), (0, 14), "field owns Cmd+A")
+  wsa_assert_eq_str(t.ctx().selected_text(), "", "doc not picked")
+  let (dx, dy, dw, _) = wsa_unwrap(t.rect_of("alpha line"), "alpha line")
+  t.drag(dx + 1.0, dy + 11.0, dx + dw - 1.0, dy + 11.0)
+  t.frame()
+  wsa_assert(t.ctx().field_focused(), "field keeps focus after drag")
+  wsa_assert_eq_str(t.ctx().selected_text(), "alpha line", "dragged line")
+  t.tap(480.0, 180.0)
+  t.draw()
+  wsa_assert(t.ctx().field_focused(), "field keeps focus through press beside words")
+  t.ctx().blur()
+  t.draw()
+  t.key(key_code_select_all, mods=mod_cmd)
+  t.draw()
+  wsa_assert_eq_str(t.ctx().selected_text(), "alpha line\nbeta line", "after blur, doc picked")
+  t.key(key_escape)
+  t.draw()
+  modal.set(true)
+  t.draw()
+  wsa_assert_eq_int(t.edit_can() & hostapi::text_menu_select_all, 0, "modal blocks edit_can Select All")
+  t.key(key_code_select_all, mods=mod_cmd)
+  t.draw()
+  wsa_assert_eq_str(t.ctx().selected_text(), "", "modal blocks Cmd+A")
+}
+
+test "words_select_all 08: finger Select All in document picks whole doc, highlights scrolled rows, hides Select All in menu" {
+  let t = Tester::new(fn(_c) { }, w=400.0, h=140.0, platform=2, pointing=Pointing::Finger)
+  t.check_looks(false)
+  let place : view::ListPlace[Int] = view::ListPlace::new()
+  let nodes : mbt_compat::OrderedMap[Int, view::View] = mbt_compat::ordered_map_new()
+  let whole = wsa_doc_text()
+  set_view_app(fn(root) { wsa_doc(root, place, nodes, all=fn() { (whole, "") }) })
+  t.draw()
+  let (x, y, _, h) = wsa_unwrap(t.rect_of("line 1 payload"), "line 1")
+  t.press_at(x + 4.0, y + h / 2.0)
+  t.draw()
+  t.run_for(long_press_ms)
+  t.release(x + 4.0, y + h / 2.0)
+  t.draw()
+  wsa_assert_eq_str(t.ctx().selected_text(), "line", "finger picked word")
+  t.key(key_select_all)
+  t.draw()
+  wsa_assert(picked_is_all(), "picked_is_all set by finger select all")
+  wsa_assert(t.ctx().selection_by_finger(), "still finger selection")
+  wsa_assert_eq_int(t.text_menu().5 & hostapi::text_menu_select_all, 0, "menu omits select all when whole")
+  wsa_assert_eq_str(t.ctx().selected_text(), whole, "selected whole text")
+  place.bring(30)
+  t.draw()
+  nodes.each(fn(i, node) {
+    if !node.shown_nowhere() {
+      wsa_assert(node.runs_picked_now().1 > 0, "row \{i} lit")
+    }
+  })
+}
+
+test "words_copied 09: TSV tables, HTML shapes, plain text, and UTF-16 CJK+emoji styling" {
+  let item = view::NodeId::{ at: -1, gen: -1 }
+  let parts : Array[WordsCopied] = [
+    WordsCopied::{ shape: Some(WordsShape::Heading(1)), runs: [text::plain("Title")], text: "Title" },
+    WordsCopied::{ shape: Some(WordsShape::Item(1, 0, item)), runs: [text::plain("one")], text: "one" },
+    WordsCopied::{ shape: Option::None, runs: [], text: "" },
+    WordsCopied::{ shape: Option::None, runs: [text::span("bold", bold=true), text::plain(" end")], text: "bold end" },
+    WordsCopied::{ shape: Some(WordsShape::Cell(1, 0, 0, true)), runs: [text::plain("a")], text: "a" },
+    WordsCopied::{ shape: Some(WordsShape::Cell(1, 0, 1, true)), runs: [text::plain("b")], text: "b" },
+    WordsCopied::{ shape: Some(WordsShape::Cell(1, 1, 0, false)), runs: [text::plain("c")], text: "c" },
+  ]
+  let (words, html) = words_copied(parts)
+  wsa_assert_eq_str(words, "Title\none\nbold end\na\tb\nc", "words_copied plain")
+  wsa_assert_eq_str(
+    html,
+    "<h1>Title</h1><ul><li>one</li></ul><p><strong>bold</strong> end</p><table><tr><th>a</th><th>b</th></tr><tr><td>c</td></tr></table>",
+    "words_copied html",
+  )
+  let (p_words, p_html) = words_copied([WordsCopied::{ shape: Option::None, runs: [text::plain("plain")], text: "plain" }])
+  wsa_assert_eq_str(p_words, "plain", "single plain words")
+  wsa_assert_eq_str(p_html, "", "single plain html empty")
+
+  // UTF-16 CJK + astral emoji run boundary check (verifies utf16_len is used for CopiedPart.b)
+  let (u_words, u_html) = words_copied([
+    WordsCopied::{
+      shape: Option::None,
+      runs: [text::span("你好😀", bold=true), text::plain("世界")],
+      text: "你好😀世界",
+    },
+  ])
+  wsa_assert_eq_str(u_words, "你好😀世界", "utf16 words")
+  wsa_assert_eq_str(u_html, "<p><strong>你好😀</strong>世界</p>", "utf16 html")
+}
+
+test "words_select_all 10: finger Select All has no handles, menu over seen box, and long-press picks anew" {
+  let t = Tester::new(fn(_c) { }, w=400.0, h=140.0, platform=2, pointing=Pointing::Finger)
+  t.check_looks(false)
+  let place : view::ListPlace[Int] = view::ListPlace::new()
+  let nodes : mbt_compat::OrderedMap[Int, view::View] = mbt_compat::ordered_map_new()
+  let whole = wsa_doc_text()
+  set_view_app(fn(root) { wsa_doc(root, place, nodes, all=fn() { (whole, "") }) })
+  t.draw()
+  let (x, y, _, h) = wsa_unwrap(t.rect_of("line 1 payload"), "line 1")
+  t.press_at(x + 4.0, y + h / 2.0)
+  t.draw()
+  t.run_for(long_press_ms)
+  t.release(x + 4.0, y + h / 2.0)
+  t.draw()
+  t.key(key_select_all)
+  t.draw()
+  wsa_assert(picked_is_all(), "picked_is_all")
+  wsa_assert(finger_ends[0] is Option::None && finger_ends[1] is Option::None, "no handles")
+  let (shown, mx, my, mw, mh, _) = t.text_menu()
+  wsa_assert(shown && mw > 0.0 && mh > 0.0 && my >= 0.0 && mx >= 0.0, "menu over seen box")
+  place.bring(39)
+  t.draw()
+  wsa_assert(t.text_menu().0, "menu still shown at end")
+  let (x2, y2, _, h2) = wsa_unwrap(t.rect_of("line 37 payload"), "line 37")
+  t.press_at(x2 + 4.0, y2 + h2 / 2.0)
+  t.draw()
+  t.run_for(long_press_ms)
+  t.release(x2 + 4.0, y2 + h2 / 2.0)
+  t.draw()
+  wsa_assert(!picked_is_all(), "hold picks anew")
+  wsa_assert_eq_str(t.ctx().selected_text(), "line", "single word picked")
+  nodes.each(fn(i, node) {
+    if !node.shown_nowhere() && node.runs_picked_now().0 < node.runs_picked_now().1 {
+      wsa_assert_eq_int(i, 37, "only row 37 lit")
+    }
+  })
+}
+
+test "words_select_all 11: Shift+click after whole Select All clears whole selection and subsequent drag works" {
+  let t = Tester::new(fn(_c) { }, w=400.0, h=140.0)
+  t.check_looks(false)
+  let place : view::ListPlace[Int] = view::ListPlace::new()
+  let nodes : mbt_compat::OrderedMap[Int, view::View] = mbt_compat::ordered_map_new()
+  let whole = wsa_doc_text()
+  set_view_app(fn(root) { wsa_doc(root, place, nodes, all=fn() { (whole, "") }) })
+  t.draw()
+  place.bring(25)
+  t.draw()
+  t.key(key_code_select_all, mods=mod_cmd)
+  t.draw()
+  wsa_assert(picked_is_all(), "picked whole")
+  let (x, y, w, h) = wsa_unwrap(t.rect_of("line 27 payload"), "line 27")
+  t.hold_mods(mod_shift_key)
+  t.tap(x + w - 1.0, y + h / 2.0)
+  t.hold_mods(0)
+  t.frame()
+  wsa_assert(!picked_is_all(), "Shift+click clears whole")
+  wsa_assert_eq_str(t.ctx().selected_text(), "", "no range rebuilt")
+  wsa_lit_copied(nodes, "", [])
+  let (x0, y0, w0, h0) = wsa_unwrap(t.rect_of("line 26 payload"), "line 26")
+  t.drag(x0 + 1.0, y0 + h0 / 2.0, x0 + w0 - 1.0, y0 + h0 / 2.0)
+  t.frame()
+  wsa_assert_eq_str(t.ctx().selected_text(), "line 26 payload", "drag works after clear")
+}
+
+test "words_select_all 12: focused outside field owns Cmd+A and Copy even after press in document" {
+  let f = Field::new(text="composer draft")
+  let t = Tester::new(fn(_c) { }, w=500.0, h=200.0)
+  t.check_looks(false)
+  let look = wsa_look(wrap=true)
+  set_view_app(fn(root) {
+    root.box(fn(row) {
+      row.row(.Is(true)).width(.Is(Some(500.0))).height(.Is(Some(200.0))) |> ignore
+      row.box(fn(left) {
+        left.width(.Is(Some(220.0))).height(.Is(Some(200.0))) |> ignore
+        words_picked(left)
+        field(left, f, placeholder="draft") |> ignore
+      })
+      |> ignore
+      row.box(fn(doc) {
+        doc.width(.Is(Some(280.0))).height(.Is(Some(200.0))).padding(.Is((20.0, 20.0, 20.0, 20.0))) |> ignore
+        words_picked(doc, apart=true)
+        words_select_all(doc, fn() { ("alpha line\nbeta line", "") })
+        doc.box(fn(p) { p.words_runs(.Is([text::plain("alpha line\nbeta line")]), ink=0x333333FFL, look=look) |> ignore }) |> ignore
+      })
+      |> ignore
+    })
+    |> ignore
+  })
+  t.draw()
+  f.focus()
+  t.draw()
+  t.tap(480.0, 180.0)
+  t.draw()
+  wsa_assert(t.ctx().field_focused(), "field keeps focus")
+  t.key(key_code_select_all, mods=mod_cmd)
+  t.draw()
+  wsa_assert(!picked_is_all(), "document not picked over focused field")
+  wsa_assert_eq_pair(f.selection(), (0, 14), "field Cmd+A")
+  t.key(key_code_copy, mods=mod_cmd)
+  wsa_assert_eq_str(t.clipboard(), "composer draft", "field Cmd+C")
+  t.ctx().blur()
+  t.draw()
+  t.key(key_code_select_all, mods=mod_cmd)
+  t.draw()
+  wsa_assert(picked_is_all(), "doc picked after blur")
+  wsa_assert_eq_str(t.ctx().selected_text(), "alpha line\nbeta line", "doc text after blur")
+}
+
+test "words_select_all 13: ReadOn waits across parts, aborts under modal, and drops offer when can=false" {
+  let t = Tester::new(fn(_c) { }, w=400.0, h=200.0)
+  t.check_looks(false)
+  let place : view::ListPlace[Int] = view::ListPlace::new()
+  let nodes : mbt_compat::OrderedMap[Int, view::View] = mbt_compat::ordered_map_new()
+  let whole = wsa_doc_text()
+  let come = signals::signal(1)
+  let read = mbt_compat::ref_new(false)
+  let can = mbt_compat::ref_new(true)
+  let reads = mbt_compat::ref_new(0)
+  let modal = signals::signal(false)
+  let doc_v : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+  set_view_app(fn(root) {
+    root.box(fn(doc) {
+      doc.width(.Is(Some(400.0))).height(.Is(Some(200.0))) |> ignore
+      words_picked(doc)
+      doc_v.v = Some(doc)
+      words_select_all(
+        doc,
+        fn() { (whole, "") },
+        has_text=fn() { read.v },
+        read_on=ReadOn::{
+          come: fn() { come.get() },
+          can: fn() { can.v },
+          read: fn() { reads.v = reads.v + 1 },
+        },
+      )
+      wsa_doc(doc, place, nodes)
+    })
+    |> ignore
+    root.box(fn(m) { m.over(.Is(true)).modal(.By(fn() { modal.get() })) |> ignore }) |> ignore
+  })
+  t.draw()
+  wsa_assert((t.edit_can() & hostapi::text_menu_select_all) != 0, "offered: reads on")
+  t.key(key_code_select_all, mods=mod_cmd)
+  t.draw()
+  wsa_assert_eq_int(reads.v, 1, "read on 1")
+  wsa_assert(!picked_is_all(), "not picked yet")
+  wsa_assert(signals::untracked(fn() { picked_all_waits(wsa_unwrap(doc_v.v, "doc_v")) }), "picked_all_waits true")
+  come.set(2)
+  t.draw()
+  wsa_assert_eq_int(reads.v, 2, "read on 2")
+  wsa_assert(!picked_is_all(), "still partial")
+  modal.set(true)
+  t.draw()
+  read.v = true
+  come.set(3)
+  t.draw()
+  wsa_assert(!picked_is_all(), "not picked under modal")
+  modal.set(false)
+  come.set(4)
+  t.draw()
+  wsa_assert(!picked_is_all(), "wait cleared after modal")
+  read.v = false
+  can.v = false
+  t.draw()
+  wsa_assert_eq_int(t.edit_can() & hostapi::text_menu_select_all, 0, "not offered when can=false")
+  let before = reads.v
+  t.key(key_code_select_all, mods=mod_cmd)
+  t.draw()
+  wsa_assert_eq_int(reads.v, before, "no further read")
+  wsa_assert(!picked_is_all(), "not picked")
+}
+
+test "words_select_all 14: scrolling 400 rows while selected whole bounds signal map growth" {
+  let t = Tester::new(fn(_c) { }, w=400.0, h=140.0)
+  t.check_looks(false)
+  let place : view::ListPlace[Int] = view::ListPlace::new()
+  let nodes : mbt_compat::OrderedMap[Int, view::View] = mbt_compat::ordered_map_new()
+  let whole = wsa_doc_text(n=400)
+  set_view_app(fn(root) { wsa_doc(root, place, nodes, n=400, all=fn() { (whole, "") }) })
+  t.draw()
+  t.key(key_code_select_all, mods=mod_cmd)
+  t.draw()
+  let mut most = 0
+  let mut k = 0
+  while k < 400 {
+    place.bring(k)
+    t.draw()
+    let held = picked_spans_said.length() + picked_row_said.length()
+    if held > most {
+      most = held
+    }
+    k = k + 6
+  }
+  wsa_assert(picked_is_all(), "picked_is_all still true")
+  wsa_assert(most < 200, "bounded signal maps: held=\{most}")
+}
+
+test "words_select_all 15: field focused programmatically after press in doc keeps Cmd+A" {
+  let f = Field::new(text="find me")
+  let t = Tester::new(fn(_c) { }, w=500.0, h=200.0)
+  t.check_looks(false)
+  let look = wsa_look(wrap=true)
+  set_view_app(fn(root) {
+    root.box(fn(row) {
+      row.row(.Is(true)).width(.Is(Some(500.0))).height(.Is(Some(200.0))) |> ignore
+      row.box(fn(left) {
+        left.width(.Is(Some(220.0))).height(.Is(Some(200.0))) |> ignore
+        field(left, f, placeholder="find") |> ignore
+      })
+      |> ignore
+      row.box(fn(doc) {
+        doc.width(.Is(Some(280.0))).height(.Is(Some(200.0))).padding(.Is((20.0, 20.0, 20.0, 20.0))) |> ignore
+        words_picked(doc)
+        words_select_all(doc, fn() { ("alpha line\nbeta line", "") })
+        doc.box(fn(p) { p.words_runs(.Is([text::plain("alpha line\nbeta line")]), ink=0x333333FFL, look=look) |> ignore }) |> ignore
+      })
+      |> ignore
+    })
+    |> ignore
+  })
+  t.draw()
+  t.tap(480.0, 180.0)
+  t.draw()
+  f.focus()
+  t.draw()
+  t.key(key_code_select_all, mods=mod_cmd)
+  t.draw()
+  wsa_assert(!picked_is_all(), "doc not picked")
+  wsa_assert_eq_pair(f.selection(), (0, 7), "field owns Cmd+A")
+}
+
+test "words_select_all 16: secondary click keeps whole selection; primary press clears it" {
+  let t = Tester::new(fn(_c) { }, w=400.0, h=140.0)
+  t.check_looks(false)
+  let place : view::ListPlace[Int] = view::ListPlace::new()
+  let nodes : mbt_compat::OrderedMap[Int, view::View] = mbt_compat::ordered_map_new()
+  let whole = wsa_doc_text()
+  set_view_app(fn(root) { wsa_doc(root, place, nodes, all=fn() { (whole, "") }) })
+  t.draw()
+  t.key(key_code_select_all, mods=mod_cmd)
+  t.draw()
+  wsa_assert(picked_is_all(), "picked whole")
+  t.right_click(390.0, 130.0)
+  t.draw()
+  wsa_assert(picked_is_all(), "kept through secondary click")
+  wsa_assert_eq_str(t.ctx().selected_text(), whole, "text kept through secondary click")
+  t.tap(390.0, 130.0)
+  t.draw()
+  wsa_assert(!picked_is_all(), "cleared by primary press")
+  wsa_assert_eq_str(t.ctx().selected_text(), "", "text cleared by primary press")
+}
+
+test "words_select_all 17: ReadOn failure clears picked_all_waits and sets picked_all_failed until next press" {
+  let t = Tester::new(fn(_c) { }, w=400.0, h=200.0)
+  t.check_looks(false)
+  let place : view::ListPlace[Int] = view::ListPlace::new()
+  let nodes : mbt_compat::OrderedMap[Int, view::View] = mbt_compat::ordered_map_new()
+  let whole = wsa_doc_text()
+  let come = signals::signal(1)
+  let can = signals::signal(true)
+  let reads = mbt_compat::ref_new(0)
+  let doc_v : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+  set_view_app(fn(root) {
+    root.box(fn(doc) {
+      doc.width(.Is(Some(400.0))).height(.Is(Some(200.0))) |> ignore
+      words_picked(doc)
+      doc_v.v = Some(doc)
+      words_select_all(
+        doc,
+        fn() { (whole, "") },
+        has_text=fn() { false },
+        read_on=ReadOn::{
+          come: fn() { come.get() },
+          can: fn() { can.get() },
+          read: fn() { reads.v = reads.v + 1 },
+        },
+      )
+      wsa_doc(doc, place, nodes)
+    })
+    |> ignore
+  })
+  t.draw()
+  let doc = wsa_unwrap(doc_v.v, "doc_v")
+  t.key(key_code_select_all, mods=mod_cmd)
+  t.draw()
+  wsa_assert_eq_int(reads.v, 1, "read on 1")
+  wsa_assert(signals::untracked(fn() { picked_all_waits(doc) }), "waits true")
+  wsa_assert(!signals::untracked(fn() { picked_all_failed(doc) }), "failed false")
+  can.set(false)
+  t.draw()
+  wsa_assert(!signals::untracked(fn() { picked_all_waits(doc) }), "waits cleared")
+  wsa_assert(signals::untracked(fn() { picked_all_failed(doc) }), "failed true")
+  wsa_assert(!picked_is_all(), "not picked")
+  wsa_assert_eq_int(t.edit_can() & hostapi::text_menu_select_all, 0, "not offered when failed")
+  wsa_assert_eq_int(reads.v, 1, "no retry")
+  t.tap(200.0, 100.0)
+  t.draw()
+  wsa_assert(!signals::untracked(fn() { picked_all_failed(doc) }), "failed cleared on next press")
+}
+
+test "words_select_all 18: document inside shared scope uses own box and never lights sibling words" {
+  let t = Tester::new(fn(_c) { }, w=800.0, h=140.0)
+  t.check_looks(false)
+  let look = wsa_look()
+  let place : view::ListPlace[Int] = view::ListPlace::new()
+  let nodes : mbt_compat::OrderedMap[Int, view::View] = mbt_compat::ordered_map_new()
+  let whole = wsa_doc_text(name="doc")
+  let chat_n : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+  set_view_app(fn(root) {
+    root.box(fn(row) {
+      row.row(.Is(true)).width(.Is(Some(800.0))).height(.Is(Some(140.0))) |> ignore
+      words_picked(row)
+      row.box(fn(chat) {
+        chat.width(.Is(Some(400.0))) |> ignore
+        chat.box(fn(n) {
+          n.words_runs(.Is([text::plain("chat words beside it")]), ink=0x333333FFL, look=look) |> ignore
+          chat_n.v = Some(n)
+        })
+        |> ignore
+      })
+      |> ignore
+      row.box(fn(doc) {
+        doc.width(.Is(Some(400.0))).height(.Is(Some(140.0))) |> ignore
+        words_select_all(doc, fn() { (whole, "") })
+        doc.scrolls_window(view::Scroll::list(), fn() { wsa_make_keys(40) }, est=24.0, place=place, fn(r, i) {
+          r.height(.Is(Some(24.0))) |> ignore
+          r.box(fn(b) {
+            b.words_runs(.Is([text::plain("doc \{i} payload")]), ink=0x333333FFL, look=look) |> ignore
+            nodes.set(i, b)
+          })
+          |> ignore
+        })
+        |> ignore
+      })
+      |> ignore
+    })
+    |> ignore
+  })
+  t.draw()
+  let (x, y, _, h) = wsa_unwrap(t.rect_of("chat words beside it"), "chat words")
+  t.tap(x + 4.0, y + h / 2.0)
+  t.draw()
+  wsa_assert_eq_int(t.edit_can() & hostapi::text_menu_select_all, 0, "not offered after press on sibling words")
+  t.key(key_code_select_all, mods=mod_cmd)
+  t.draw()
+  wsa_assert(!picked_is_all(), "sibling words pressed: nothing picked")
+  let (dx, dy, _, dh) = wsa_unwrap(t.rect_of("doc 0 payload"), "doc 0")
+  t.tap(dx + 4.0, dy + dh / 2.0)
+  t.draw()
+  t.key(key_code_select_all, mods=mod_cmd)
+  t.draw()
+  wsa_assert(picked_is_all(), "press in doc: picked whole")
+  wsa_assert_eq_str(t.ctx().selected_text(), whole, "doc text picked")
+  wsa_assert_eq_pair(wsa_unwrap(chat_n.v, "chat_n").runs_picked_now(), (0, 0), "sibling words never lit")
+  let n0 = wsa_unwrap(nodes.get(0), "node 0").runs_picked_now()
+  wsa_assert(n0.0 < n0.1, "doc row 0 lit")
+}
+
+test "words_select_all 19: finger Select All in partial doc picks nothing more, and drive key_named supports selectall" {
+  wsa_assert(key_named("selectall") == Some((key_select_all, 0)), "key_named selectall")
+  let t = Tester::new(fn(_c) { }, w=400.0, h=140.0, platform=2, pointing=Pointing::Finger)
+  t.check_looks(false)
+  let place : view::ListPlace[Int] = view::ListPlace::new()
+  let nodes : mbt_compat::OrderedMap[Int, view::View] = mbt_compat::ordered_map_new()
+  let whole = wsa_doc_text()
+  set_view_app(fn(root) { wsa_doc(root, place, nodes, all=fn() { (whole, "") }, has=fn() { false }) })
+  t.draw()
+  let (x, y, _, h) = wsa_unwrap(t.rect_of("line 1 payload"), "line 1")
+  t.press_at(x + 4.0, y + h / 2.0)
+  t.draw()
+  t.run_for(long_press_ms)
+  t.release(x + 4.0, y + h / 2.0)
+  t.draw()
+  wsa_assert_eq_str(t.ctx().selected_text(), "line", "initial word")
+  t.key(key_select_all)
+  t.draw()
+  wsa_assert(!picked_is_all(), "partial doc must not select whole")
+  wsa_assert_eq_str(t.ctx().selected_text(), "line", "keeps original finger pick")
+}

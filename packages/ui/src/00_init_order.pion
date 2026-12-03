@@ -591,6 +591,7 @@ let picked : Picked = Picked::{
   handle: 0,
   grab_x: 0.0,
   grab_y: 0.0,
+  all: Option::None,
 }
 
 // origin: desktop.pion:405:1:19:19
@@ -3497,6 +3498,9 @@ let view_tree_made : mbt_compat::Ref[Int] = mbt_compat::ref_new(0)
 // origin: tree_select.pion:18:1:46:46
 let words_picks : view::Lent[view::NodeId] = view::Lent::new()
 
+// origin: tree_select.pion:select_all_docs
+let select_all_docs : view::Lent[view::NodeId] = view::Lent::new()
+
 // origin: tree_select.pion:23:1:50:50
 let words_hit_boxes : view::Lent[view::NodeId] = view::Lent::new()
 
@@ -3504,10 +3508,22 @@ let words_hit_boxes : view::Lent[view::NodeId] = view::Lent::new()
 let words_picker : (view::View) -> view::Live[(Int, Int)] = words_picked_span
 
 // origin: tree_select.pion:128:1:68:87
-let picked_spans_said : mbt_compat::OrderedMap[SelKey, signals::Signal[(Int, Int)]] = mbt_compat::ordered_map_new()
+let picked_spans_said : mbt_compat::OrderedMap[SelKey, (signals::Signal[(Int, Int)], view::NodeId)] = mbt_compat::ordered_map_new()
 
 // origin: tree_select.pion:134:1:78:97
-let picked_row_said : mbt_compat::OrderedMap[(Int, view::NodeId, Int), signals::Signal[Bool]] = mbt_compat::ordered_map_new_triple()
+let picked_row_said : mbt_compat::OrderedMap[(Int, view::NodeId, Int), (signals::Signal[Bool], view::NodeId)] = mbt_compat::ordered_map_new_triple()
+
+// origin: tree_select.pion:select_all_scopes
+let select_all_scopes : mbt_compat::OrderedMap[view::NodeId, SelectAllDoc] = mbt_compat::ordered_map_new()
+
+// origin: tree_select.pion:select_all_owed
+let select_all_owed : mbt_compat::Ref[signals::Signal[Option[(view::NodeId, Bool)]]] = mbt_compat::ref_new(signals::signal(Option::None, same=fn(a, b) { a == b }))
+
+// origin: tree_select.pion:select_all_failed
+let select_all_failed : mbt_compat::Ref[signals::Signal[Option[view::NodeId]]] = mbt_compat::ref_new(signals::signal(Option::None, same=fn(a, b) { a == b }))
+
+// origin: tree_select.pion:select_all_pressed
+let select_all_pressed : mbt_compat::Ref[SelectAllPress] = mbt_compat::ref_new(SelectAllPress::NotYet)
 
 // origin: tree_select.pion:141:1:62:81
 let row_picked_memos : mbt_compat::OrderedMap[(Int, view::NodeId), () -> Int] = mbt_compat::ordered_map_new_pair()
