@@ -513,6 +513,8 @@ assert.equal(ev.defaultPrevented, false, "window Cmd+Shift+R does not preventDef
 {
   assert.equal(ta.style.whiteSpace, "pre", "hidden #ime textarea sets white-space: pre to avoid 2px wrapping without collapsing spaces");
   assert.equal(ta.style.overflowWrap, "normal", "hidden #ime textarea sets overflow-wrap: normal");
+  assert.equal(ta.style.pointerEvents, "none", "hidden #ime textarea sets pointer-events: none so widened composition box never intercepts clicks");
+  assert.equal(ta.style.tabSize, "8", "hidden #ime textarea sets tab-size: 8 to match prefix tab expansion");
   ta.scrollTop = 0;
   ta.scrollLeft = 0;
   ta.scrollHeight = 66;
@@ -572,4 +574,38 @@ assert.equal(ev.defaultPrevented, false, "window Cmd+Shift+R does not preventDef
   assert.equal(ta.scrollLeft, 0, "caret at start resets scrollLeft");
 }
 
-console.log("test-host-ime: OK (9 cases)");
+// 10. measureImePrefix expands tabs to 8-column stops when canvas 2D measureText is available.
+{
+  const measured = [];
+  const prevCreate = doc.createElement;
+  doc.createElement = (tag) => {
+    if (tag === "canvas") {
+      return {
+        getContext() {
+          return {
+            font: "",
+            measureText(str) {
+              measured.push(str);
+              return { width: str.length * 10 };
+            },
+          };
+        },
+      };
+    }
+    return prevCreate(tag);
+  };
+  try {
+    H.setIme(true, 400, 120, 2, 22, "\tab\t", 4, 4);
+    ta.dispatch("compositionstart");
+    // "\t" -> 8 spaces, "ab" -> col 10, "\t" -> 6 spaces (to col 16) => total 16 chars * 10px = 160px.
+    assert.equal(measured.at(-1), "        ab      ", "tabs expand to 8-column stops before canvas measureText");
+    assert.equal(ta.style.left, "240px", "compositionstart shifts left by measured tab-expanded prefix (400 - 160)");
+    ta.dispatch("compositionend", { data: "" });
+    assert.equal(ta.style.left, "400px");
+    assert.equal(ta.style.width, "");
+  } finally {
+    doc.createElement = prevCreate;
+  }
+}
+
+console.log("test-host-ime: OK (10 cases)");

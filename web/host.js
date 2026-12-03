@@ -8483,7 +8483,13 @@
       if (!imeMeasureCtx) imeMeasureCtx = doc.createElement('canvas')?.getContext?.('2d') || null;
       if (imeMeasureCtx && typeof imeMeasureCtx.measureText === 'function') {
         imeMeasureCtx.font = f;
-        return Math.round(imeMeasureCtx.measureText(prefix).width);
+        // Canvas measureText treats '\t' as a single space; expand to CSS tab-size: 8 stops.
+        let expanded = prefix;
+        if (prefix.includes('\t')) {
+          expanded = '';
+          for (const ch of prefix) expanded += ch === '\t' ? ' '.repeat(8 - (expanded.length % 8)) : ch;
+        }
+        return Math.round(imeMeasureCtx.measureText(expanded).width);
       }
     } catch {}
     return el.scrollLeft || 0;
@@ -9800,6 +9806,8 @@
     if (ta && ta.style) {
       ta.style.whiteSpace = 'pre';
       ta.style.overflowWrap = 'normal';
+      ta.style.pointerEvents = 'none';
+      ta.style.tabSize = '8';
     }
     pw = makePasswordInput(document, ta);
     canvas.addEventListener('webglcontextlost', contextLost);
@@ -10207,7 +10215,7 @@
       'canvas{position:fixed;inset:0;width:100%;height:100%;touch-action:none;display:block;user-select:none;' +
       '-webkit-user-select:none;-webkit-touch-callout:none;z-index:1}' +
       'textarea{position:fixed;left:0;top:0;width:2px;height:20px;opacity:0;padding:0;border:0;resize:none;' +
-      'white-space:pre;overflow-wrap:normal;overflow:hidden;font-size:16px;caret-color:transparent;color:transparent;background:transparent;outline:none}';
+      'white-space:pre;overflow-wrap:normal;overflow:hidden;font-size:16px;tab-size:8;pointer-events:none;caret-color:transparent;color:transparent;background:transparent;outline:none}';
     (cdoc.head || cdoc.documentElement).appendChild(style);
     const ccanvas = cdoc.createElement('canvas'), cta = cdoc.createElement('textarea');
     const pageTa = winActive === 0 ? ta : page.ta;
