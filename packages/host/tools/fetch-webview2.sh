@@ -1,6 +1,6 @@
 #!/bin/sh
-# Fetches WebView2's SDK (win_views.cpp: its header and its static loader) from NuGet into native/webview2/, as
-# libs/mbui/scripts/win.sh does. Run once before building the Windows host ([link.windows] in pion.toml points there).
+# Fetches WebView2's SDK (win_views.cpp: its header and x64/arm64 static loaders) from NuGet into native/webview2/, as
+# libs/mbui/scripts/win.sh does. Run once before building the Windows host ([link.windows] + [link.amd64_win]/[link.arm64_win] in pion.toml point there).
 set -e
 V=1.0.4258.31
 HERE="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
