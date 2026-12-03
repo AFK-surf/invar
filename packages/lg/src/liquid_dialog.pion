@@ -102,7 +102,6 @@ fn dialog_button(
     .row(view::Live::Is(true))
     .height(view::Live::Is(Some(dialog_button_hit_h)))
     .margin(view::Live::Is((0.0, -dialog_button_hit_out, 0.0, -dialog_button_hit_out)))
-    .radius(view::Live::Is(dialog_button_hit_h / 2.0))
     .lines_up(view::Live::Is(Some(view::Along::Middle)))
     .lies_along(view::Live::Is(view::Lies::Middle))
     let _ = b.box(fn(pill : view::View) -> Unit {
