@@ -360,6 +360,7 @@ jobs:
             nice -n 10 node scripts/test-host-stream-error.mjs & PIDS+=($!)
             nice -n 10 node scripts/test-host-fonts.mjs & PIDS+=($!)
             nice -n 10 node scripts/test-host-bare-ink.mjs & PIDS+=($!)
+            nice -n 10 node scripts/test-host-bridge-telemetry.mjs & PIDS+=($!)
             nice -n 10 node scripts/test-http-bridge.mjs & PIDS+=($!)
             (
               set -euo pipefail
@@ -1049,6 +1050,7 @@ jobs:
             nice -n 10 node scripts/test-host-stream-error.mjs & PIDS+=($!)
             nice -n 10 node scripts/test-host-fonts.mjs & PIDS+=($!)
             nice -n 10 node scripts/test-host-bare-ink.mjs & PIDS+=($!)
+            nice -n 10 node scripts/test-host-bridge-telemetry.mjs & PIDS+=($!)
             nice -n 10 node scripts/test-http-bridge.mjs & PIDS+=($!)
             (
               set -euo pipefail
