@@ -1,0 +1,103 @@
+import "mbt_compat"
+import "view"
+
+// Release-enforced regression tests for `tree_reaches_at` / `drive` `tap` on interactive buttons
+// inside a `View::points(Is(false))` pass-through overlay vs decorative non-interactive labels.
+
+fn dp_assert(ok : Bool, msg : String) -> Unit {
+  if !ok {
+    panic("drive_points_test: " + msg)
+  }
+}
+
+test "drive_points 01: tap reaches interactive button inside points(false) overlay and fires on_press" {
+  let clicks = mbt_compat::ref_new(0)
+  let bg_clicks = mbt_compat::ref_new(0)
+  let t = Tester::new(fn(_c) { }, w=400.0, h=200.0)
+  t.check_looks(false)
+  set_view_app(fn(root) {
+    root.width(.Is(Some(400.0))).height(.Is(Some(200.0))) |> ignore
+    // Background canvas that takes presses
+    root.box(fn(bg) {
+      bg.width(.Is(Some(400.0))).height(.Is(Some(200.0))).on_press(fn() { bg_clicks.v = bg_clicks.v + 1 }) |> ignore
+      bg.words(.Is("Canvas"), look=view::words_plain) |> ignore
+    })
+    |> ignore
+    // Full-screen pass-through overlay with points(Is(false)) hosting an interactive toolbar button
+    root.box(fn(ov) {
+      ov.over(.Is(true)).width(.Is(Some(400.0))).height(.Is(Some(200.0))).points(.Is(false)) |> ignore
+      ov.box(fn(btn) {
+        btn
+        .offset(.Is((120.0, 60.0)))
+        .width(.Is(Some(120.0)))
+        .height(.Is(Some(40.0)))
+        .on_press(fn() { clicks.v = clicks.v + 1 })
+        |> ignore
+        btn.words(.Is("Sign In"), look=view::words_plain) |> ignore
+      })
+      |> ignore
+    })
+    |> ignore
+  })
+  t.draw()
+  let log = t.drive("tap Sign In")
+  dp_assert(log.contains("DRIVE PASS") && log.contains("EXIT 0"), "drive tap Sign In inside points(false) overlay must pass, log=" + log.join("; "))
+  dp_assert(clicks.v == 1, "Sign In on_press must fire once, got \{clicks.v}")
+  dp_assert(bg_clicks.v == 0, "background must not receive Sign In tap, got \{bg_clicks.v}")
+}
+
+test "drive_points 02: decorative non-interactive label inside points(false) overlay stays unreachable over background press target" {
+  let bg_clicks = mbt_compat::ref_new(0)
+  let veil_id : mbt_compat::Ref[Option[view::NodeId]] = mbt_compat::ref_new(Option::None)
+  let t = Tester::new(fn(_c) { }, w=400.0, h=200.0)
+  t.check_looks(false)
+  set_view_app(fn(root) {
+    root.width(.Is(Some(400.0))).height(.Is(Some(200.0))).on_press(fn() { bg_clicks.v = bg_clicks.v + 1 }) |> ignore
+    root.box(fn(ov) {
+      ov.over(.Is(true)).width(.Is(Some(400.0))).height(.Is(Some(200.0))).points(.Is(false)) |> ignore
+      ov.box(fn(lbl) {
+        lbl.offset(.Is((100.0, 80.0))).width(.Is(Some(140.0))).height(.Is(Some(30.0))) |> ignore
+        lbl.words(.Is("Watermark"), look=view::words_plain) |> ignore
+        veil_id.v = Some(lbl.id())
+      })
+      |> ignore
+    })
+    |> ignore
+  })
+  t.draw()
+  match (view_app.v, veil_id.v) {
+    (Some(tree), Some(vid)) => {
+      dp_assert(!tree_reaches_at(t.ctx(), tree, vid, 140.0, 95.0), "decorative label inside points(false) over root.on_press must stay unreachable")
+    }
+    _ => panic("drive_points_test: missing tree or veil_id")
+  }
+  let log = t.drive("tap Watermark")
+  dp_assert(log.contains("EXIT 1") && !log.contains("DRIVE PASS"), "drive tap Watermark inside points(false) without own press handler must fail, log=" + log.join("; "))
+  dp_assert(bg_clicks.v == 0, "failed tap must not fire background press")
+}
+
+test "drive_points 03: decorative label inside points(false) overlay with no press target stays unreachable" {
+  let veil_id : mbt_compat::Ref[Option[view::NodeId]] = mbt_compat::ref_new(Option::None)
+  let t = Tester::new(fn(_c) { }, w=400.0, h=200.0)
+  t.check_looks(false)
+  set_view_app(fn(root) {
+    root.width(.Is(Some(400.0))).height(.Is(Some(200.0))) |> ignore
+    root.box(fn(ov) {
+      ov.over(.Is(true)).width(.Is(Some(400.0))).height(.Is(Some(200.0))).points(.Is(false)) |> ignore
+      ov.box(fn(lbl) {
+        lbl.offset(.Is((100.0, 80.0))).width(.Is(Some(140.0))).height(.Is(Some(30.0))) |> ignore
+        lbl.words(.Is("Ghost"), look=view::words_plain) |> ignore
+        veil_id.v = Some(lbl.id())
+      })
+      |> ignore
+    })
+    |> ignore
+  })
+  t.draw()
+  match (view_app.v, veil_id.v) {
+    (Some(tree), Some(vid)) => {
+      dp_assert(!tree_reaches_at(t.ctx(), tree, vid, 140.0, 95.0), "decorative label inside points(false) with no press target must stay unreachable")
+    }
+    _ => panic("drive_points_test: missing tree or veil_id")
+  }
+}

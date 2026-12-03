@@ -522,19 +522,23 @@ fn reachable(c : Ctx, what : String) -> Array[(Double, Double)] {
 /// drawn before them, there in its own box (not a small button's finger room grown past its box), and what is drawn
 /// first there them; never a press of something they hold (a card's own ✕) nor of what lies over them.
 fn tree_reaches_at(c : Ctx, tree : view::Tree, target : view::NodeId, x : Double, y : Double) -> Bool {
-  if !tree.takes_points(target) {
-    return false
-  }
+  let takes = tree.takes_points(target)
   match view_presses_at(x, y) {
     Some(id) =>
-    tree.holds(id, target) ||
+    // (if the real press target `id` itself lives inside a `points(false)` overlay, e.g. a toolbar button in a
+    // pass-through overlay, `!tree.takes_points(id)` is true and a real tap reaches `id` -> `target`; if `id` is an
+    // ancestor *above* the `points(false)` boundary such as a background canvas behind a decorative veil, `takes` is
+    // false while `tree.takes_points(id)` is true, so the decorative veil stays unreachable)
+    (tree.holds(id, target) && (takes || !tree.takes_points(id))) ||
     (
+      takes &&
       !tree.holds(target, id) &&
       tree_point_in(tree, id, x, y) &&
       (tree.drop_at(x, y) is Some(.OnNode(d)) && (tree.holds(d, target) || tree.holds(target, d))) &&
       tree.drawn_later(target, id)
     )
     Option::None =>
+    takes &&
     !old_root_hit(c, x, y, pressed=true) &&
     tree.drop_at(x, y) is Some(.OnNode(id)) &&
     (tree.holds(id, target) || tree.holds(target, id))
