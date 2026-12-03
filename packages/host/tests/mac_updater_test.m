@@ -16,6 +16,8 @@
 //     -framework UserNotifications -framework Security -o target/mac_updater_test && target/mac_updater_test
 #import <Cocoa/Cocoa.h>
 #import <QuartzCore/QuartzCore.h>
+#include <fcntl.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -88,7 +90,7 @@ static BOOL test_updater_spawn_accept(NSString *exe, NSArray<NSString *> *args, 
     if (updater_reopen_sem)                              \
       dispatch_semaphore_signal(updater_reopen_sem);     \
   } while (0)
-#define MB_MAC_UPDATER_ACCEPT_TIMEOUT_MS 120.0
+#define MB_MAC_UPDATER_ACCEPT_TIMEOUT_MS 600.0
 #define MB_MAC_TERMINATE() (updater_terminate_calls++)
 
 #import "../native/mac_app.m"
@@ -202,7 +204,17 @@ static int failed;
     }                                                                 \
   } while (0)
 
-int main(void) {
+int main(int argc, char **argv) {
+  // Fast self-invoked hung helper for scenario 12: avoids `/bin/sh` startup latency racing the accept timeout.
+  if (argc == 3 && strcmp(argv[1], "--hang-pid") == 0) {
+    int fd = open(argv[2], O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd >= 0) {
+      dprintf(fd, "%d\n", (int)getpid());
+      close(fd);
+    }
+    sleep(60);
+    return 0;
+  }
   @autoreleasepool {
     watch_sleep();
     NSFileManager *fm = NSFileManager.defaultManager;
@@ -570,10 +582,14 @@ int main(void) {
     // 12. Real subprocess `mac_default_spawn_accept` timeout MUST terminate and reap the hung child (no zombie/late swap).
     NSString *pidFile = [tmpRoot stringByAppendingPathComponent:@"hung-helper.pid"];
     NSString *neverAccept = [tmpRoot stringByAppendingPathComponent:@"never-accept"];
+    char resolvedSelf[PATH_MAX];
+    const char *selfPath = (argc > 0 && argv[0] && realpath(argv[0], resolvedSelf)) ? resolvedSelf
+                           : (argc > 0 && argv[0])                                  ? argv[0]
+                                                                                    : "";
+    NSString *selfExe = [NSString stringWithUTF8String:selfPath];
+    CHECK(selfExe.length > 0);
     NSString *timeoutWhy = nil;
-    BOOL accepted = mac_default_spawn_accept(@"/bin/sh",
-                                             @[ @"-c", @"echo $$ > \"$1\"; exec /bin/sleep 60", @"sh", pidFile ],
-                                             neverAccept, &timeoutWhy);
+    BOOL accepted = mac_default_spawn_accept(selfExe, @[ @"--hang-pid", pidFile ], neverAccept, &timeoutWhy);
     CHECK(!accepted);
     CHECK(timeoutWhy && [timeoutWhy containsString:@"in time"]);
     NSString *pidStr = [NSString stringWithContentsOfFile:pidFile encoding:NSUTF8StringEncoding error:NULL];
