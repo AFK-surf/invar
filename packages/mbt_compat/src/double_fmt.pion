@@ -112,9 +112,9 @@ pub fn math_ceil(x : Double) -> Double {
   x.ceil()
 }
 
-/// MoonBit `@math.round`.
+/// MoonBit `@math.round` (`pub using @double {round}`: round-half-up toward +infinity).
 pub fn math_round(x : Double) -> Double {
-  x.round()
+  double_round(x)
 }
 
 /// MoonBit `@math.trunc`.
