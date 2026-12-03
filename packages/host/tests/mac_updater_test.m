@@ -16,12 +16,11 @@
 //     -framework UserNotifications -framework Security -o target/mac_updater_test && target/mac_updater_test
 #import <Cocoa/Cocoa.h>
 #import <QuartzCore/QuartzCore.h>
-#include <fcntl.h>
-#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 // Deterministic updater hooks (no real helper processes, no NSApp terminate, isolated temp state dir).
@@ -204,17 +203,7 @@ static int failed;
     }                                                                 \
   } while (0)
 
-int main(int argc, char **argv) {
-  // Fast self-invoked hung helper for scenario 12: avoids `/bin/sh` startup latency racing the accept timeout.
-  if (argc == 3 && strcmp(argv[1], "--hang-pid") == 0) {
-    int fd = open(argv[2], O_WRONLY | O_CREAT | O_TRUNC, 0644);
-    if (fd >= 0) {
-      dprintf(fd, "%d\n", (int)getpid());
-      close(fd);
-    }
-    sleep(60);
-    return 0;
-  }
+int main(void) {
   @autoreleasepool {
     watch_sleep();
     NSFileManager *fm = NSFileManager.defaultManager;
@@ -582,19 +571,18 @@ int main(int argc, char **argv) {
     // 12. Real subprocess `mac_default_spawn_accept` timeout MUST terminate and reap the hung child (no zombie/late swap).
     NSString *pidFile = [tmpRoot stringByAppendingPathComponent:@"hung-helper.pid"];
     NSString *neverAccept = [tmpRoot stringByAppendingPathComponent:@"never-accept"];
-    char resolvedSelf[PATH_MAX];
-    const char *selfPath = (argc > 0 && argv[0] && realpath(argv[0], resolvedSelf)) ? resolvedSelf
-                           : (argc > 0 && argv[0])                                  ? argv[0]
-                                                                                    : "";
-    NSString *selfExe = [NSString stringWithUTF8String:selfPath];
-    CHECK(selfExe.length > 0);
     NSString *timeoutWhy = nil;
-    BOOL accepted = mac_default_spawn_accept(selfExe, @[ @"--hang-pid", pidFile ], neverAccept, &timeoutWhy);
+    BOOL accepted = mac_default_spawn_accept(@"/bin/sh",
+                                             @[ @"-c", @"echo $$ > \"$1\"; exec /bin/sleep 60", @"sh", pidFile ],
+                                             neverAccept, &timeoutWhy);
     CHECK(!accepted);
     CHECK(timeoutWhy && [timeoutWhy containsString:@"in time"]);
+    // Deterministic reap proof: scenario 12 is the only real child process spawned in this binary, so
+    // no live or zombie child may remain regardless of whether the helper wrote its PID before the timeout.
+    errno = 0;
+    CHECK(waitpid(-1, NULL, WNOHANG) == -1 && errno == ECHILD);
     NSString *pidStr = [NSString stringWithContentsOfFile:pidFile encoding:NSUTF8StringEncoding error:NULL];
     pid_t hungPid = (pid_t)[pidStr intValue];
-    CHECK(hungPid > 0);
     if (hungPid > 0) {
       CHECK(kill(hungPid, 0) != 0 && errno == ESRCH);
     }
