@@ -41,7 +41,7 @@
   function makeGlassSlots() {
     return Array.from({ length: GLASS_SLOTS }, () => ({
       bt: null, bfb: null, bw: 0, bh: 0, bf: 0,
-      under: null, underN: 0, whole: 0, picked: 0, h1: 0, h2: 0, grab: null, key: null, valid: false, used: 0, lastFrame: 0,
+      under: null, underN: 0, picked: 0, grab: null, key: null, valid: false, used: 0, lastFrame: 0,
     }));
   }
   let canvas, gl, vs, prog, progs = new Array(MB_KINDS + 1).fill(null), progFlat, ufVp, progRect, urVp, urScale, urTop, progGen = 0, progNow = null, post, vao, instBuf, atlasTex, standTex, ta, pw;
@@ -3398,10 +3398,11 @@
     }
   }
   let glassSlots = makeGlassSlots(), glassSlotsClock = 0;
-  // (what is under the capture now, as words for the hash (underH1, underH2) that tells two of it apart before they
-  // are compared whole: slotSame)
-  let underNow = new Float32Array(INST * 256), underNowU32 = new Uint32Array(underNow.buffer);
-  let underNowN = 0, underWhole = 0, underPicked = 0, underH1 = 0, underH2 = 0;
+  // (what is under the capture now, underTake's: the instances it reaches, by index into f32, and the rows of shapes'
+  // pieces those of them that are shapes read, [first, end) pairs, in that order; underNowN the floats of both, as a
+  // slot keeps a copy of them (slotKeep) and compares the frame's with it where they are, in f32 (slotSame))
+  let underIdx = new Int32Array(256), underRows = new Int32Array(64);
+  let underNowN = 0, underPicked = 0, underRowsN = 0;
   // (grabOf's shapes, corners and contained edge, and blurGlass's pass parameters: one each, filled again each time;
   // a slot keeps a copy of a grab's, slotKeep)
   const grabShape = new Float32Array(32), grabRad = new Float32Array(32), grabEdge = new Float32Array(36);
@@ -3483,8 +3484,9 @@
     let any = false;
     for (let i = 0; i < n; i++) {
       const a = i * INST;
+      if (f32[a + 23] >= 0) continue;
       const kind = Math.round(f32[a + 5]);
-      if ((kind !== 2 && kind !== 7) || f32[a + 23] >= 0 || f32[a + 6] === 0) continue;
+      if ((kind !== 2 && kind !== 7) || f32[a + 6] === 0) continue;
       if (f32[a + 6] < 0) {
         const sl = Math.round(-f32[a + 6]) - 1;
         if (sl >= 0 && sl < VEIL_MAX) veil.slots[sl].seen = serial;
@@ -3505,6 +3507,8 @@
       }
       veil.slots[sl].seen = serial;
       f32[a + 6] = -(sl + 1);
+      // (f32 written: what the GPU holds of it is not this any more, frameUpload)
+      uploadedFor = -1;
     }
     if (any) { ensureVeilProg(); ensureVeilTex(); }
   }
@@ -3578,7 +3582,10 @@
     }
     return settling;
   }
-  let lastN = 0, lastR = 0, lastG = 0, lastB = 0, lastF32 = null;
+  // (the frame last presented: its count and ground, and whether f32 still holds it as it was drawn (lastKept), for
+  // adaptive glass easing to draw it again from, scheduleAdRaf. f32 is the window's own: no other window's frame is
+  // written over it, so nothing of it is copied aside)
+  let lastN = 0, lastR = 0, lastG = 0, lastB = 0, lastKept = false;
   const gadBox = new Float32Array(AD_MAX * 4);
   let gadN = 0;
   let glassIdle = 0, glassDrawn = false;
@@ -3786,7 +3793,6 @@
     if (veilFinalize(wholeFrame, serial)) settling = true;
     adSettling = settling;
     if (settling) scheduleAdRaf(winActive);
-    else if (lastF32) lastF32 = null;
   }
   function slotsInvalidate() {
     for (let i = 0; i < GLASS_SLOTS; i++) glassSlots[i].valid = false;
@@ -3803,11 +3809,11 @@
     blPy = null; blPyW = 0; blPyH = 0;
     for (let i = 0; i < GLASS_SLOTS; i++) {
       const s = glassSlots[i];
-      s.bt = null; s.bfb = null; s.bw = 0; s.bh = 0; s.bf = 0; s.valid = false; s.h1 = 0; s.h2 = 0; s.lastFrame = 0;
+      s.bt = null; s.bfb = null; s.bw = 0; s.bh = 0; s.bf = 0; s.valid = false; s.lastFrame = 0;
     }
     adTex = [null, null]; adFb = [null, null]; adCur = 0;
     veil.tex = [null, null]; veil.fb = [null, null]; veil.cur = 0;
-    lastF32 = null;
+    lastKept = false;
     glassForget();
   }
   function glassFree() {
@@ -3844,7 +3850,7 @@
           if (s.bt && glassFrameSeq - s.lastFrame >= GLASS_IDLE) {
             gl.deleteFramebuffer(s.bfb); gl.deleteTexture(s.bt);
             s.bt = null; s.bfb = null; s.bw = 0; s.bh = 0; s.bf = 0;
-            s.under = null; s.underN = 0; s.valid = false; s.h1 = 0; s.h2 = 0; s.lastFrame = 0;
+            s.under = null; s.underN = 0; s.valid = false; s.lastFrame = 0;
           }
         }
       }
@@ -3866,10 +3872,8 @@
       });
     }
     // (and the frame's buffers grown for a long list let go back to their first size)
-    if (underNow.length > INST * 1024) {
-      underNow = new Float32Array(INST * 256);
-      underNowU32 = new Uint32Array(underNow.buffer);
-    }
+    if (underIdx.length > 4096) underIdx = new Int32Array(256);
+    if (fix.kind.length > 16384) frameIndexFree();
     if (f32.length > INST * 8192) f32 = new Float32Array(INST * 4096);
   }
   document.addEventListener('visibilitychange', () => { if (document.hidden) trimRender(); });
@@ -3928,6 +3932,8 @@
   // Once the app reports partial dirty rects (H.renderDirty), we allocate cv, draw a baseline if !cvOk, and
   // scissor-redraw only dirty rects into cv before blitting to null (matching gles_render.h:1526-1542).
   let cv = null, cvOk = false, target = null;
+  // (mbui-render: each frame read back as it is drawn, H.renderPixels)
+  let rendering = false;
   let dirty = [], dirtyWhole = false, dirtyTold = false, missing = false, drewMissing = false, cutOn = false;
   const cut = [0, 0, 0, 0];
   let glassLightAngle = 0;
@@ -4031,9 +4037,13 @@
       }
       x0 = Math.min(x0, bx0); y0 = Math.min(y0, by0); x1 = Math.max(x1, bx1); y1 = Math.max(y1, by1);
     }
-    for (let i = end; (kind === 5 || unmergedLiquid) && i < count; i++) {
+    // (its capture's instances further on: frameIndex's, in order)
+    const ix = frameIndex(count);
+    const sameTid = (kind === 5 || unmergedLiquid) && f32[a + 20] < 0 ? ix.tidAt.get(f32[a + 20]) : null;
+    for (let q = 0; sameTid && q < sameTid.length; q++) {
+      const i = sameTid[q];
+      if (i < end) continue;
       const b = i * INST;
-      if (f32[b + 20] !== f32[a + 20]) continue;
       if (unmergedLiquid) {
         const m = Math.max(f32[b + 23], 0) + (f32[b + 23] < -0.5 ? 8 : 0);
         x0 = Math.min(x0, f32[b] - m); y0 = Math.min(y0, f32[b + 1] - m);
@@ -4134,9 +4144,11 @@
     let through = false;
     if (kind === 6) {
       const gx0 = capX0 - margin, gy0 = capY0 - margin, gx1 = capX1 + margin, gy1 = capY1 + margin;
-      for (let i = 0; i < start; i++) {
+      // (the holes before it: frameIndex's)
+      for (let q = 0; q < ix.holesN; q++) {
+        const i = ix.holes[q];
+        if (i >= start) break;
         const b = i * INST;
-        if (Math.round(f32[b + 5]) !== 9) continue;
         const hx0 = Math.max(f32[b], f32[b + 16]), hy0 = Math.max(f32[b + 1], f32[b + 17]);
         const hx1 = Math.min(f32[b] + f32[b + 2], f32[b + 18]), hy1 = Math.min(f32[b + 1] + f32[b + 3], f32[b + 19]);
         if (hx0 < hx1 && hy0 < hy1 && hx0 < gx1 && gx0 < hx1 && hy0 < gy1 && gy0 < hy1) {
@@ -4355,11 +4367,16 @@
     }
   }
 
-  function reaches(i, run, g) {
+  // The box instance `i` (the first of its run of one capture, `run`) reaches, as far as a capture behind it would see
+  // it: x0 y0 x1 y1 into `out` at `o` (unbounded where it is rotated liquid that merges).
+  function reachBox(i, run, out, o) {
     const b = i * INST;
     const kind = Math.round(f32[b + 5]);
     const angle = f32[b + 32];
-    if (angle !== 0 && kind === 6 && (f32[b + 23] > 0 || f32[run * INST + 23] > 0)) return true;
+    if (angle !== 0 && kind === 6 && (f32[b + 23] > 0 || f32[run * INST + 23] > 0)) {
+      out[o] = -Infinity; out[o + 1] = -Infinity; out[o + 2] = Infinity; out[o + 3] = Infinity;
+      return;
+    }
     let e = (kind === 2 || kind === 14 || kind === 15) ? Math.abs(f32[b + 7]) * 3 + 2 : 1;
     const tail05 = (kind === 0 || kind === 5) && f32[b + 21] === 0 && f32[b + 22] === 0 && f32[b + 23] < -0.5 && f32[b + 23] > -2.5;
     if (kind === 6) e = Math.max(f32[b + 23], f32[run * INST + 23], 0) + (f32[b + 23] < -0.5 ? 9 : 2);
@@ -4383,7 +4400,114 @@
       y0 = Math.min(ay0, ay1, ay2, ay3) - 1;
       y1 = Math.max(ay0, ay1, ay2, ay3) + 1;
     }
-    return x1 > g[0] && x0 < g[2] && y1 > g[1] && y0 < g[3];
+    out[o] = x0; out[o + 1] = y0; out[o + 2] = x1; out[o + 3] = y1;
+  }
+  const reachOne = new Float64Array(4);
+  function reaches(i, run, g) {
+    reachBox(i, run, reachOne, 0);
+    return reachOne[2] > g[0] && reachOne[0] < g[2] && reachOne[3] > g[1] && reachOne[1] < g[3];
+  }
+
+  // What of the frame's instances its captures look up again and again, worked out once a frame, as the first of them
+  // asks (frameIndex): each instance's kind and the box it reaches (reachBox, of its run of one capture: frameBoxes,
+  // as a capture is first drawn), the glass and adaptive instances that widen what a capture depends on (underTake),
+  // the holes (kind 9: grabOf's `through`), each capture's instances in order, and what each capture reaches as
+  // underTake widens by it (fix.ext, as asked).
+  // Made again as f32 holds another frame (f32Gen, moved on as one is written into it) or is another array (a layer's).
+  // A capture once looked over every instance before it, its glass's every instance and every hole each: ten captures
+  // over a canvas of 17k instances went over it a hundred times a frame.
+  let f32Gen = 0;
+  const fix = { f32: null, gen: -1, n: -1, kind: new Int32Array(0), box: new Float64Array(0), boxed: false,
+    wide: new Int32Array(0), wideN: 0, holes: new Int32Array(0), holesN: 0, tidAt: new Map(), ext: new Map() };
+  function frameIndexFree() {
+    fix.f32 = null; fix.gen = -1; fix.n = -1;
+    fix.kind = new Int32Array(0); fix.box = new Float64Array(0); fix.wide = new Int32Array(0); fix.holes = new Int32Array(0);
+    fix.tidAt.clear(); fix.ext.clear();
+  }
+  function frameIndex(n) {
+    if (fix.f32 === f32 && fix.gen === f32Gen && fix.n === n) return fix;
+    if (fix.kind.length < n) {
+      const cap = Math.max(n, fix.kind.length + (fix.kind.length >> 1), 256);
+      fix.kind = new Int32Array(cap); fix.box = new Float64Array(cap * 4); fix.wide = new Int32Array(cap); fix.holes = new Int32Array(cap);
+    }
+    const kind = fix.kind, wide = fix.wide, holes = fix.holes, tidAt = fix.tidAt;
+    tidAt.clear();
+    fix.ext.clear();
+    fix.boxed = false;
+    let wideN = 0, holesN = 0;
+    for (let i = 0; i < n; i++) {
+      const b = i * INST;
+      const tid = f32[b + 20];
+      const k = Math.round(f32[b + 5]);
+      kind[i] = k;
+      if (tid < 0) {
+        const at = tidAt.get(tid);
+        if (at) at.push(i);
+        else tidAt.set(tid, [i]);
+      }
+      if (tid < 0 || k === 7 || ((k === 10 || k === 11) && f32[b + 23] > 0)) wide[wideN++] = i;
+      if (k === 9) holes[holesN++] = i;
+    }
+    fix.wideN = wideN; fix.holesN = holesN;
+    fix.f32 = f32; fix.gen = f32Gen; fix.n = n;
+    return fix;
+  }
+  // The boxes the frame's instances reach (frameIndex's `box`), as the first capture drawn asks for them (underTake):
+  // not for a frame whose glass is all outside the parts drawn (grabOf, sizeLevelsOnce only ask for its lists).
+  function frameBoxes(ix) {
+    if (ix.boxed) return ix.box;
+    const box = ix.box;
+    let run = 0;
+    for (let i = 0; i < ix.n; i++) {
+      if (i > 0 && f32[i * INST + 20] !== f32[(i - 1) * INST + 20]) run = i;
+      reachBox(i, run, box, i * 4);
+    }
+    ix.boxed = true;
+    return box;
+  }
+  // (whether instance `i`'s reach, frameIndex's, meets x0 y0 x1 y1 `g`)
+  function boxHits(box, i, g) {
+    const o = i * 4;
+    return box[o + 2] > g[0] && box[o] < g[2] && box[o + 3] > g[1] && box[o + 1] < g[3];
+  }
+  // What the capture `tid` (its instances, frameIndex's) reaches, its margin round its instances' boxes, as underTake
+  // widens by it: x0 y0 x1 y1, null where it has no box.
+  function captureExt(ix, tid) {
+    const had = ix.ext.get(tid);
+    if (had !== undefined) return had;
+    const at = ix.tidAt.get(tid);
+    const a = at[0] * INST;
+    const gkind = Math.round(f32[a + 5]);
+    const isContained = gkind === 5 && f32[a + 7] < 0;
+    const blurR = (gkind === 6 && f32[a + 7] < 0) ? 0 : Math.abs(f32[a + 7]);
+    const mergedLiquid = gkind === 6 && f32[a + 23] > 0;
+    const unmergedLiquid = gkind === 6 && !mergedLiquid;
+    let margin = (isContained || (gkind === 5 && f32[a + 22] < -0.5)) ? 0 : 3 * blurR + (gkind === 6 ? f32[a + 21] * (1 + Math.abs(f32[a + 22])) + Math.max(f32[a + 23], 0) : 0) + 2;
+    let gx0 = 1e9, gy0 = 1e9, gx1 = -1e9, gy1 = -1e9;
+    for (let q = 0; q < at.length; q++) {
+      const b = at[q] * INST;
+      let bx0, by0, bx1, by1;
+      if (gkind === 6) {
+        const m23 = Math.max(unmergedLiquid ? f32[b + 23] : f32[a + 23], 0) + (unmergedLiquid && f32[b + 23] < -0.5 ? 8 : 0);
+        bx0 = f32[b] - m23; by0 = f32[b + 1] - m23;
+        bx1 = f32[b] + f32[b + 2] + m23; by1 = f32[b + 1] + f32[b + 3] + m23;
+        if (unmergedLiquid) {
+          const bm = 3 * blurR + f32[b + 21] * (1 + Math.abs(f32[b + 22])) + Math.max(f32[b + 23], 0) + 2;
+          if (bm > margin) margin = bm;
+        }
+      } else {
+        const t5 = gkind === 5 && f32[b + 21] === 0 && f32[b + 22] === 0 && f32[b + 23] < -0.5 && f32[b + 23] > -2.5 ? 8 : 0;
+        bx0 = Math.max(f32[b] - t5, f32[b + 16]); by0 = Math.max(f32[b + 1] - t5, f32[b + 17]);
+        bx1 = Math.min(f32[b] + f32[b + 2] + t5, f32[b + 18]); by1 = Math.min(f32[b + 1] + f32[b + 3] + t5, f32[b + 19]);
+      }
+      if (bx0 < gx0) gx0 = bx0;
+      if (by0 < gy0) gy0 = by0;
+      if (bx1 > gx1) gx1 = bx1;
+      if (by1 > gy1) gy1 = by1;
+    }
+    const ext = gx1 > gx0 && gy1 > gy0 ? [gx0 - margin - 2, gy0 - margin - 2, gx1 + margin + 2, gy1 + margin + 2] : null;
+    ix.ext.set(tid, ext);
+    return ext;
   }
 
   function unstableUnder(i) {
@@ -4396,68 +4520,34 @@
     return false;
   }
 
+  // What is under the capture of `m` (the glass at `start` of the frame's `count` instances, its shapes' pieces after
+  // `pieces`): every instance before it that reaches what it depends on (its box, widened by the glass and adaptive
+  // instances before it that reach that: what they show depends on what is behind them too), into underIdx, and the
+  // rows of pieces the shapes of them read, into underRows; false where some of it is not drawn as it will be (an
+  // image still to come), when nothing of it may be kept. Nothing is copied: a slot compares with it where it is.
   function underTake(start, count, pieces, m) {
     const sc = rtScale();
     const dep = [m.px0 / sc - 1, (m.top - (m.pb0 + m.h)) / sc - 1, (m.px0 + m.w) / sc + 1, (m.top - m.pb0) / sc + 1];
+    const ix = frameIndex(count);
+    const box = frameBoxes(ix), kind = ix.kind, wide = ix.wide;
     const seenTids = [];
     for (let pass = 0; pass < 4; pass++) {
       let grew = false;
-      for (let i = start - 1; i >= 0; i--) {
+      for (let w = ix.wideN - 1; w >= 0; w--) {
+        const i = wide[w];
+        if (i >= start) continue;
+        if (!boxHits(box, i, dep)) continue;
         const bi = i * INST;
         const tid = f32[bi + 20];
-        const k = Math.round(f32[bi + 5]);
-        const isGlass = tid < 0;
-        const isAd = k === 7 || ((k === 10 || k === 11) && f32[bi + 23] > 0);
-        if (!isGlass && !isAd) continue;
-        let run = i;
-        if (isGlass) {
-          while (run > 0 && f32[(run - 1) * INST + 20] === tid) run--;
-        }
-        if (!reaches(i, run, dep)) continue;
-        if (isGlass) {
+        if (tid < 0) {
           if (seenTids.indexOf(tid) >= 0) continue;
           if (seenTids.length < 32) seenTids.push(tid);
-          let firstI = run;
-          for (let j = 0; j < run; j++) {
-            if (f32[j * INST + 20] === tid) { firstI = j; break; }
-          }
-          const a = firstI * INST;
-          const gkind = Math.round(f32[a + 5]);
-          const isContained = gkind === 5 && f32[a + 7] < 0;
-          const blurR = (gkind === 6 && f32[a + 7] < 0) ? 0 : Math.abs(f32[a + 7]);
-          const mergedLiquid = gkind === 6 && f32[a + 23] > 0;
-          const unmergedLiquid = gkind === 6 && !mergedLiquid;
-          let margin = (isContained || (gkind === 5 && f32[a + 22] < -0.5)) ? 0 : 3 * blurR + (gkind === 6 ? f32[a + 21] * (1 + Math.abs(f32[a + 22])) + Math.max(f32[a + 23], 0) : 0) + 2;
-          let gx0 = 1e9, gy0 = 1e9, gx1 = -1e9, gy1 = -1e9;
-          for (let j = firstI; j < count; j++) {
-            const b = j * INST;
-            if (f32[b + 20] !== tid) continue;
-            let bx0, by0, bx1, by1;
-            if (gkind === 6) {
-              const m23 = Math.max(unmergedLiquid ? f32[b + 23] : f32[a + 23], 0) + (unmergedLiquid && f32[b + 23] < -0.5 ? 8 : 0);
-              bx0 = f32[b] - m23; by0 = f32[b + 1] - m23;
-              bx1 = f32[b] + f32[b + 2] + m23; by1 = f32[b + 1] + f32[b + 3] + m23;
-              if (unmergedLiquid) {
-                const bm = 3 * blurR + f32[b + 21] * (1 + Math.abs(f32[b + 22])) + Math.max(f32[b + 23], 0) + 2;
-                if (bm > margin) margin = bm;
-              }
-            } else {
-              const t5 = gkind === 5 && f32[b + 21] === 0 && f32[b + 22] === 0 && f32[b + 23] < -0.5 && f32[b + 23] > -2.5 ? 8 : 0;
-              bx0 = Math.max(f32[b] - t5, f32[b + 16]); by0 = Math.max(f32[b + 1] - t5, f32[b + 17]);
-              bx1 = Math.min(f32[b] + f32[b + 2] + t5, f32[b + 18]); by1 = Math.min(f32[b + 1] + f32[b + 3] + t5, f32[b + 19]);
-            }
-            if (bx0 < gx0) gx0 = bx0;
-            if (by0 < gy0) gy0 = by0;
-            if (bx1 > gx1) gx1 = bx1;
-            if (by1 > gy1) gy1 = by1;
-          }
-          if (gx1 > gx0 && gy1 > gy0) {
-            const ex0 = gx0 - margin - 2, ey0 = gy0 - margin - 2;
-            const ex1 = gx1 + margin + 2, ey1 = gy1 + margin + 2;
-            if (ex0 < dep[0]) { dep[0] = ex0; grew = true; }
-            if (ey0 < dep[1]) { dep[1] = ey0; grew = true; }
-            if (ex1 > dep[2]) { dep[2] = ex1; grew = true; }
-            if (ey1 > dep[3]) { dep[3] = ey1; grew = true; }
+          const ext = captureExt(ix, tid);
+          if (ext) {
+            if (ext[0] < dep[0]) { dep[0] = ext[0]; grew = true; }
+            if (ext[1] < dep[1]) { dep[1] = ext[1]; grew = true; }
+            if (ext[2] > dep[2]) { dep[2] = ext[2]; grew = true; }
+            if (ext[3] > dep[3]) { dep[3] = ext[3]; grew = true; }
           }
         } else {
           const rad = f32[bi + 23] + 4;
@@ -4471,70 +4561,49 @@
       }
       if (!grew) break;
     }
-    const baseNeed = start * INST;
-    if (underNow.length < baseNeed) {
-      underNow = new Float32Array(Math.max(baseNeed, underNow.length * 2));
-      underNowU32 = new Uint32Array(underNow.buffer);
-    }
+    if (underIdx.length < start) underIdx = new Int32Array(Math.max(start, underIdx.length * 2));
+    const rowsAll = count - pieces;
     let inBlur = 0, blurHit = false;
-    let hasVec = false, segMin = 0x7fffffff, segMax = 0;
-    let off = 0, picked = 0, run = 0;
+    let picked = 0, rowsN = 0, floats = 0;
     for (let i = 0; i < start; i++) {
-      const tid = f32[i * INST + 20];
-      if (i > 0 && tid !== f32[(i - 1) * INST + 20]) run = i;
-      const k = Math.round(f32[i * INST + 5]);
+      const k = kind[i];
       if (k === 14) {
-        if (inBlur === 0) blurHit = reaches(i, run, dep);
+        if (inBlur === 0) blurHit = boxHits(box, i, dep);
         inBlur++;
       }
-      const hit = blurHit || reaches(i, run, dep);
+      const hit = blurHit || boxHits(box, i, dep);
       if (k === 15 && inBlur > 0) {
         if (--inBlur === 0) blurHit = false;
       }
       if (!hit) continue;
       if (unstableUnder(i)) return false;
-      if (k === 11) {
+      if (k === 11 && rowsAll > 0) {
         const f0 = Math.round(f32[i * INST + 12]);
         const fn = Math.round(f32[i * INST + 13]);
         if (fn > 0 && f0 >= 0) {
-          hasVec = true;
-          if (f0 < segMin) segMin = f0;
-          if (f0 + fn > segMax) segMax = f0 + fn;
+          // (the rows of six pieces its pieces are in: shape.mbt seg_slots)
+          const r0 = Math.min(rowsAll, (f0 / 6) | 0), r1 = Math.min(rowsAll, ((f0 + fn + 5) / 6) | 0);
+          if (r1 > r0) {
+            if (underRows.length < rowsN + 2) {
+              const grown = new Int32Array(underRows.length * 2);
+              grown.set(underRows.subarray(0, rowsN));
+              underRows = grown;
+            }
+            underRows[rowsN++] = pieces + r0;
+            underRows[rowsN++] = pieces + r1;
+          }
         }
       }
-      underNow.set(f32.subarray(i * INST, (i + 1) * INST), off);
-      off += INST;
-      picked++;
+      underIdx[picked++] = i;
+      floats += INST;
     }
-    if (hasVec && count > pieces) {
-      const totalSeg = (count - pieces) * INST;
-      const s0 = Math.max(0, Math.min(totalSeg, ((segMin / 6) | 0) * INST));
-      const s1 = Math.max(s0, Math.min(totalSeg, (((segMax + 5) / 6) | 0) * INST));
-      const pLen = s1 - s0;
-      if (pLen > 0) {
-        if (underNow.length < off + pLen) {
-          const grown = new Float32Array(Math.max(off + pLen, underNow.length * 2));
-          if (off > 0) grown.set(underNow.subarray(0, off), 0);
-          underNow = grown;
-          underNowU32 = new Uint32Array(underNow.buffer);
-        }
-        underNow.set(f32.subarray(pieces * INST + s0, pieces * INST + s1), off);
-        off += pLen;
-      }
-    }
-    // (FNV-1a both ways over the words, -0 taken as 0 as === takes them)
-    let h1 = 2166136261 | 0, h2 = 16777619 | 0;
-    for (let j = 0; j < off; j++) {
-      let v = underNowU32[j];
-      if (v === 0x80000000) v = 0;
-      h1 = Math.imul(h1 ^ v, 16777619);
-      h2 = Math.imul(h2 ^ (v + j), 2246822519);
-    }
-    underH1 = h1;
-    underH2 = h2;
-    underNowN = off;
-    underWhole = 0;
+    // (each row once: the shapes' runs of rows in order, those that meet or touch made one; shapes that share their
+    // pieces would otherwise have the slot keep and compare the same rows once each)
+    rowsN = rowsMerged(rowsN);
+    for (let r = 0; r < rowsN; r += 2) floats += (underRows[r + 1] - underRows[r]) * INST;
+    underNowN = floats;
     underPicked = picked;
+    underRowsN = rowsN;
     return true;
   }
 
@@ -4555,17 +4624,55 @@
     return true;
   }
 
+  // underRows' first `n` ([first, end) pairs) in order of their first, those that overlap or touch joined: how many
+  // are left
+  function rowsMerged(n) {
+    if (n <= 2) return n;
+    let ordered = true;
+    for (let r = 2; r < n; r += 2) if (underRows[r] <= underRows[r - 1]) { ordered = false; break; }
+    if (ordered) return n;
+    const pairs = [];
+    for (let r = 0; r < n; r += 2) pairs.push([underRows[r], underRows[r + 1]]);
+    pairs.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+    let k = 0;
+    for (const [a, b] of pairs) {
+      if (k > 0 && a <= underRows[k - 1]) {
+        if (b > underRows[k - 1]) underRows[k - 1] = b;
+      } else {
+        underRows[k++] = a;
+        underRows[k++] = b;
+      }
+    }
+    return k;
+  }
+
+  // A slot that holds the blur of what is under `m` now (underTake), `key` its target's size, scale and ground: its
+  // copy compared with the frame's where that is (f32), the first difference ending it (as a moved canvas has one in
+  // its first moved instance under the glass).
   function slotSame(m, key) {
     for (let i = 0; i < GLASS_SLOTS; i++) {
       const s = glassSlots[i];
-      if (!s.valid || s.underN !== underNowN || s.whole !== underWhole || s.picked !== underPicked || s.h1 !== underH1 || s.h2 !== underH2) continue;
+      if (!s.valid || s.underN !== underNowN || s.picked !== underPicked) continue;
       let eq = true;
       for (let j = 0; j < 6; j++) if (s.key[j] !== key[j]) { eq = false; break; }
       if (!eq || !grabSame(s.grab, m)) continue;
-      for (let j = 0; j < underNowN; j++) if (s.under[j] !== underNow[j]) { eq = false; break; }
-      if (eq) return s;
+      if (underSame(s.under)) return s;
     }
     return null;
+  }
+  // (whether `kept`, a slot's copy, is what is under the capture now: the instances underIdx says, then underRows' rows)
+  function underSame(kept) {
+    let off = 0;
+    for (let p = 0; p < underPicked; p++) {
+      const b = underIdx[p] * INST;
+      for (let j = 0; j < INST; j++) if (kept[off + j] !== f32[b + j]) return false;
+      off += INST;
+    }
+    for (let r = 0; r < underRowsN; r += 2) {
+      const b0 = underRows[r] * INST, b1 = underRows[r + 1] * INST;
+      for (let j = b0; j < b1; j++) if (kept[off++] !== f32[j]) return false;
+    }
+    return true;
   }
 
   // Donors (pure progressive frosted glass, a scroll edge's): bare adaptive words drawn after a liquid capsule whose own
@@ -4588,6 +4695,8 @@
     if (donorOfBuf.length < count) donorOfBuf = new Int32Array(count);
     donorOfBuf.fill(0, 0, count);
     const topTidCounts = new Map();
+    // (whether any pure progressive frosted glass could be a donor at all: none, and no words are served by one)
+    let anyDonor = false;
     for (let k = 0; k < count; ) {
       const ko = k * INST;
       const kk = Math.round(f32[ko + 5]);
@@ -4599,9 +4708,13 @@
         continue;
       }
       const t = f32[ko + 20] | 0;
-      if (t < 0) topTidCounts.set(t, (topTidCounts.get(t) || 0) + 1);
+      if (t < 0) {
+        topTidCounts.set(t, (topTidCounts.get(t) || 0) + 1);
+        if (kk === 5 && f32[ko + 22] < -0.5) anyDonor = true;
+      }
       k++;
     }
+    if (!anyDonor) return 0;
     const elig = [];
     let curGlassStart = -1, curGlassKind = 0, curGlassTid = 0, curGlassMargin = 0;
     const pad = 1.0 / (sc > 0 ? sc : 1.0);
@@ -4790,12 +4903,20 @@
     if (!s.under || s.under.length < underNowN || s.under.length > Math.max(underNowN * 4, INST * 64)) {
       s.under = new Float32Array(Math.max(underNowN, INST));
     }
-    if (underNowN > 0) s.under.set(underNow.subarray(0, underNowN), 0);
+    const kept = s.under;
+    let off = 0;
+    for (let p = 0; p < underPicked; p++) {
+      const b = underIdx[p] * INST;
+      for (let j = 0; j < INST; j++) kept[off + j] = f32[b + j];
+      off += INST;
+    }
+    for (let r = 0; r < underRowsN; r += 2) {
+      const b0 = underRows[r] * INST, b1 = underRows[r + 1] * INST;
+      kept.set(f32.subarray(b0, b1), off);
+      off += b1 - b0;
+    }
     s.underN = underNowN;
-    s.whole = underWhole;
     s.picked = underPicked;
-    s.h1 = underH1;
-    s.h2 = underH2;
     // (a copy: grabOf fills the same shapes, corners and edge again for the next capture)
     s.grab = {
       ...m,
@@ -4862,42 +4983,57 @@
 
   // The pieces of the frame's shapes (src/ui/shape.mbt: the instances of kind 12 after every one drawn), for the
   // shader to read (u_segs): a float texture of SEGS_ROW fours a row (136 instances' 15), as many rows as they take.
+  // segsHad holds what the texture does (its first segsHadN floats the pieces last uploaded, -1: nothing yet): only
+  // the rows of it that differ from the frame's are uploaded, a run of them at a time, none where none does (a list
+  // scrolled, a canvas moved: their bands moved and not their shares, as the GLES host's segs_upload), not all of
+  // them again for a shape changed.
   const SEGS_ROW = 2040;
-  let segsTex = null, segsRows = 0, segsHad = null, segsHadRows = 0;
+  let segsTex = null, segsRows = 0, segsHad = null, segsHadN = -1;
   function segsUpload(n) {
     let d = n;
     while (d > 0 && Math.round(f32[(d - 1) * INST + 5]) === 12) d--;
     if (d === n) return;
-    const rows = Math.ceil((n - d) * (INST / 4) / SEGS_ROW);
+    const len = (n - d) * INST, rowF = SEGS_ROW * 4;
+    const rows = Math.ceil(len / rowF);
     gl.activeTexture(gl.TEXTURE3);
-    if (!segsTex || rows > segsRows) {
+    if (!segsTex || rows > segsRows || !segsHad) {
       if (segsTex) gl.deleteTexture(segsTex);
       segsTex = gl.createTexture();
       gl.bindTexture(gl.TEXTURE_2D, segsTex);
       segsRows = rows * 2;
-      segsHad = null;
+      segsHad = new Float32Array(segsRows * rowF);
+      segsHadN = -1;
       gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA32F, SEGS_ROW, segsRows);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
     }
     gl.bindTexture(gl.TEXTURE_2D, segsTex);
-    const from = d * INST, need = rows * SEGS_ROW * 4;
-    // (the same pieces as the texture holds, as a list scrolled has them, its bands moved and not their shares:
-    // nothing to upload, as the GLES host's segs_upload)
-    const pieces = f32.subarray(from, n * INST);
-    if (segsHad && segsHad.length === pieces.length && segsHadRows === rows) {
-      let same = true;
-      for (let i = 0; i < pieces.length; i++) if (pieces[i] !== segsHad[i]) { same = false; break; }
-      if (same) return;
+    const from = d * INST, had = segsHadN;
+    // (compared as words: what the texture would hold, to the bit)
+    const now = new Int32Array(f32.buffer, f32.byteOffset + from * 4, len);
+    const was = new Int32Array(segsHad.buffer, segsHad.byteOffset, segsHad.length);
+    // (the first word that differs, in one pass; none, and the same length: nothing to upload)
+    const both = Math.min(len, had);
+    let first = 0;
+    while (first < both && now[first] === was[first]) first++;
+    if (first === both && len === had) return;
+    let run = -1;
+    for (let r = Math.floor(first / rowF); r <= rows; r++) {
+      let differs = false;
+      if (r < rows) {
+        const a0 = r * rowF, a1 = Math.min(len, a0 + rowF);
+        differs = a1 > had;
+        for (let j = a0; !differs && j < a1; j++) if (now[j] !== was[j]) differs = true;
+      }
+      if (differs) {
+        if (run < 0) run = r;
+      } else if (run >= 0) {
+        segsHad.set(f32.subarray(from + run * rowF, from + Math.min(len, r * rowF)), run * rowF);
+        gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, run, SEGS_ROW, r - run, gl.RGBA, gl.FLOAT, segsHad, run * rowF);
+        run = -1;
+      }
     }
-    segsHad = pieces.slice();
-    segsHadRows = rows;
-    let data = f32.subarray(from, from + need);
-    if (data.length < need) {
-      data = new Float32Array(need);
-      data.set(pieces);
-    }
-    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, SEGS_ROW, rows, gl.RGBA, gl.FLOAT, data);
+    segsHadN = len;
   }
 
   // ---- banded scissor strips (src/host/bands.h) ----
@@ -5234,7 +5370,7 @@
   function flipLayerUVs(arr, count) {
     for (let i = 0; i < count; i++) {
       const b = i * INST;
-      if (Math.round(arr[b + 5]) === 4 && (arr[b + 20] | 0) > LAYER_TEX) {
+      if ((arr[b + 20] | 0) > LAYER_TEX && Math.round(arr[b + 5]) === 4) {
         arr[b + 13] = 1 - arr[b + 13];
         arr[b + 15] = -arr[b + 15];
       }
@@ -5271,6 +5407,7 @@
       flipLayerUVs(layerF32, count);
     }
     layerF32.fill(0, len, len + INST);
+    f32Gen++;
 
     const savedF32 = f32;
     const savedTarget = target;
@@ -5316,14 +5453,12 @@
     cvOk = false;
   };
 
+  // The frame last presented (in f32) drawn: whole, or where it was told changed (H.renderDirty) into cv and that shown.
+  // `fromCache`: drawn again as it was, for adaptive glass easing (scheduleAdRaf): f32 and what the GPU holds of it
+  // (frameUpload) as they are, nothing copied or uploaded again.
   function presentCached(fromCache = false) {
     const n = lastN, r = lastR, g = lastG, b = lastB;
-    if (fromCache) {
-      const need = n * INST + INST;
-      if (!lastF32 || lastF32.length < need) return;
-      if (f32.length < need) f32 = new Float32Array(need);
-      f32.set(lastF32.subarray(0, need), 0);
-    }
+    if (fromCache && !lastKept) return;
     adMode = 1;
     adCurDt = adNextDt();
     adFrameSerial++;
@@ -5413,6 +5548,14 @@
   // A frame presented: whole-screen frames straight onto the default framebuffer (null); once the app reports partial
   // dirty rects, into cv (building a baseline if !cvOk, then scissor-updating dirty rects) and blitted onto null.
   H.present = (buf, n, r, g, b) => {
+    if (presentQuiet()) {
+      // (the frame counted still: its clock for adaptive glass's easing, and glass not drawn for GLASS_IDLE frames let
+      // go of, as a frame drawn with no part did)
+      adNextDt();
+      glassIdleTick();
+      schedulePrewarm();
+      return;
+    }
     const len = n * INST;
     // (and the frame's ground after it: a rect over all the window, opaque, a part drawn again first)
     if (f32.length < len + INST) f32 = new Float32Array(len * 2 + INST);
@@ -5423,22 +5566,32 @@
     f32[len] = -16; f32[len + 1] = -16; f32[len + 2] = cssW + 32; f32[len + 3] = cssH + 32;
     f32[len + 8] = r; f32[len + 9] = g; f32[len + 10] = b; f32[len + 11] = 1;
     f32[len + 16] = -1e9; f32[len + 17] = -1e9; f32[len + 18] = 1e9; f32[len + 19] = 1e9;
-    lastN = n; lastR = r; lastG = g; lastB = b;
+    // (another frame in f32: what was worked out of the last (frameIndex) and uploaded of it (frameUpload) is not this)
+    f32Gen++;
+    uploadedFor = -1;
+    lastN = n; lastR = r; lastG = g; lastB = b; lastKept = true;
     presentCached(false);
-    // (kept only while adaptive glass eases: its frames drawn again from it, scheduleAdRaf; a copy of every frame
-    // otherwise costs a frame's worth of copying for nothing)
-    if (adSettling) {
-      const need = len + INST;
-      if (!lastF32 || lastF32.length < need) lastF32 = new Float32Array(need);
-      lastF32.set(f32.subarray(0, need), 0);
-    }
     schedulePrewarm();
   };
+  // Whether the frame being presented draws nothing again (h_present told it of no part: render_dirty(0, 0, 0, 0))
+  // over a picture kept whole in cv, the size of the canvas, nothing in it drawn short (missing) and no adaptive
+  // glass easing: then nothing of it is copied, uploaded or drawn, and the canvas is left alone (a canvas not drawn
+  // into keeps showing the last frame drawn into it). Not where a picture is read back after it (a run to a declared
+  // moment, mbui-render, H.refFrame): those read the drawing buffer, which only a frame drawn fills.
+  // A pointer moved over the canvas, changing nothing, uploaded the whole frame and its shapes' pieces each time.
+  function presentQuiet() {
+    if (!dirtyTold || dirtyWhole || dirty.length !== 0 || missing || adSettling || !cv || !cvOk) return false;
+    if (cv.w !== canvas.width || cv.h !== canvas.height || shotAt >= 0 || rendering || refFrameName !== null) return false;
+    dirtyTold = false;
+    return true;
+  }
 
   // The frame's `n` instances (in f32, its ground after them) and its shapes' pieces into the GPU's buffer and texture:
   // once a frame (H.present), each part drawn from them.
+  // uploadedFor: the count of the frame the GPU holds, -1 where f32 has been written since (another frame, a layer's).
   let uploadedFor = -1;
   function frameUpload(n) {
+    if (uploadedFor === n) return;
     gl.bindBuffer(gl.ARRAY_BUFFER, instBuf);
     gl.bufferData(gl.ARRAY_BUFFER, f32.subarray(0, n * INST + INST), gl.STREAM_DRAW);
     segsUpload(n);
@@ -9107,7 +9260,7 @@
     setupGL();
     glassLost();
     layers.clear();
-    segsTex = null; segsRows = 0; segsHad = null; segsHadRows = 0;
+    segsTex = null; segsRows = 0; segsHad = null; segsHadN = -1;
     uploadedFor = -1;
     textChanged();
     for (const s of streams.values()) { s.tex = null; uploadStream(s); }
@@ -9868,9 +10021,9 @@
       canvas, gl, vs, prog, progs, progFlat, ufVp, progRect, urVp, urScale, urTop, progGen, progNow, post, adProg, vao, instBuf, blCompVao, blCompBuf, atlasTex, standTex, ta, pw, U, PU, ADU,
       extParallel, pvs, progsAll, progsScans, glGen, prewarmQueued, pendingProgs, pendingFlat, pendingRect, pendingPost, pendingAd,
       cssW, cssH, dpr, curW, curH, curScale, rectLeft, rectTop, rectValid, sizeDirty, sizeObserver,
-      lv, lvW, lvH, bdTex, blTex, blFb, blW, blH, blPy, blPyW, blPyH, glassSlots, glassSlotsClock, glassFrameSeq, adTex, adFb, adCur, adSlots, veil, adLastTime, adFrameSerial, adSettling, adRaf, lastN, lastR, lastG, lastB, lastF32,
+      lv, lvW, lvH, bdTex, blTex, blFb, blW, blH, blPy, blPyW, blPyH, glassSlots, glassSlotsClock, glassFrameSeq, adTex, adFb, adCur, adSlots, veil, adLastTime, adFrameSerial, adSettling, adRaf, lastN, lastR, lastG, lastB, lastKept, f32,
       cv, cvOk, target, dirty, dirtyWhole, dirtyTold, missing, drewMissing, cutOn,
-      segsTex, segsRows, segsHad, segsHadRows, uploadedFor, imeActive, composing, compHasData, imeX, imeY, imeH, imePendingPos, taHad, imeKind, viewLayer,
+      segsTex, segsRows, segsHad, segsHadN, uploadedFor, imeActive, composing, compHasData, imeX, imeY, imeH, imePendingPos, taHad, imeKind, viewLayer,
       under, coverBoxes, takePresses, doc, hostWin, glassIdle,
     });
   }
@@ -9879,9 +10032,9 @@
       canvas, gl, vs, prog, progs, progFlat, ufVp, progRect, urVp, urScale, urTop, progGen, progNow, post, adProg, vao, instBuf, blCompVao, blCompBuf, atlasTex, standTex, ta, pw, U, PU, ADU,
       extParallel, pvs, progsAll, progsScans, glGen, prewarmQueued, pendingProgs, pendingFlat, pendingRect, pendingPost, pendingAd,
       cssW, cssH, dpr, curW, curH, curScale, rectLeft, rectTop, rectValid, sizeDirty, sizeObserver,
-      lv, lvW, lvH, bdTex, blTex, blFb, blW, blH, blPy, blPyW, blPyH, glassSlots, glassSlotsClock, glassFrameSeq, adTex, adFb, adCur, adSlots, veil, adLastTime, adFrameSerial, adSettling, adRaf, lastN, lastR, lastG, lastB, lastF32,
+      lv, lvW, lvH, bdTex, blTex, blFb, blW, blH, blPy, blPyW, blPyH, glassSlots, glassSlotsClock, glassFrameSeq, adTex, adFb, adCur, adSlots, veil, adLastTime, adFrameSerial, adSettling, adRaf, lastN, lastR, lastG, lastB, lastKept, f32,
       cv, cvOk, target, dirty, dirtyWhole, dirtyTold, missing, drewMissing, cutOn,
-      segsTex, segsRows, segsHad, segsHadRows, uploadedFor, imeActive, composing, compHasData, imeX, imeY, imeH, imePendingPos, taHad, imeKind, viewLayer,
+      segsTex, segsRows, segsHad, segsHadN, uploadedFor, imeActive, composing, compHasData, imeX, imeY, imeH, imePendingPos, taHad, imeKind, viewLayer,
       under, coverBoxes, takePresses, doc, hostWin, glassIdle,
     } = s);
   }
@@ -10123,8 +10276,8 @@
       progGen: 0, progNow: null, post: null, vao: null, instBuf: null, blCompVao: null, blCompBuf: null, atlasTex: null, standTex: null, segsTex: null, segsHad: null,
       lv: null, lvW: 0, lvH: 0, bdTex: null, blTex: [null, null, null, null], blFb: [null, null, null, null], blW: 0, blH: 0, blPy: null, blPyW: 0, blPyH: 0, glassSlots: makeGlassSlots(), glassSlotsClock: 0, glassFrameSeq: 0,
       adProg: null, ADU: {}, adTex: [null, null], adFb: [null, null], adCur: 0, adSlots: makeAdSlots(), veil: makeVeil(),
-      adLastTime: 0, adFrameSerial: 0, adSettling: false, adRaf: 0, lastN: 0, lastR: 0, lastG: 0, lastB: 0, lastF32: null,
-      cv: null, cvOk: false, target: null,
+      adLastTime: 0, adFrameSerial: 0, adSettling: false, adRaf: 0, lastN: 0, lastR: 0, lastG: 0, lastB: 0, lastKept: false,
+      f32: new Float32Array(INST), cv: null, cvOk: false, target: null,
     });
     // (the views it showed, the app's still where it keeps them: out of its document, placed again where it next shows
     // one, H.viewPlace)
@@ -10245,10 +10398,10 @@
       sizeDirty: true, sizeObserver: null,
       lv: null, lvW: 0, lvH: 0, bdTex: null, blTex: [null, null, null, null], blFb: [null, null, null, null], blW: 0, blH: 0, blPy: null, blPyW: 0, blPyH: 0, glassSlots: makeGlassSlots(), glassSlotsClock: 0, glassFrameSeq: 0,
       adProg: null, ADU: {}, adTex: [null, null], adFb: [null, null], adCur: 0, adSlots: makeAdSlots(), veil: makeVeil(),
-      adLastTime: 0, adFrameSerial: 0, adSettling: false, adRaf: 0, lastN: 0, lastR: 0, lastG: 0, lastB: 0, lastF32: null,
-      cv: null, cvOk: false, target: null, dirty: [],
+      adLastTime: 0, adFrameSerial: 0, adSettling: false, adRaf: 0, lastN: 0, lastR: 0, lastG: 0, lastB: 0, lastKept: false,
+      f32: new Float32Array(INST * 256), cv: null, cvOk: false, target: null, dirty: [],
       dirtyWhole: false, dirtyTold: false, missing: false, drewMissing: false, cutOn: false, segsTex: null,
-      segsRows: 0, segsHad: null, segsHadRows: 0, uploadedFor: -1, imeActive: false, composing: false, compHasData: false, imeX: 0, imeY: 0, imeH: 20, imePendingPos: null, taHad: '',
+      segsRows: 0, segsHad: null, segsHadN: -1, uploadedFor: -1, imeActive: false, composing: false, compHasData: false, imeX: 0, imeY: 0, imeH: 20, imePendingPos: null, taHad: '',
       imeKind: 0, viewLayer: null, under: null, coverBoxes: [], takePresses: null, doc: cdoc, hostWin: child,
       glassIdle: 0,
     };
@@ -10300,7 +10453,7 @@
     s.canvas.addEventListener('webglcontextrestored', () => inWin(wid, () => {
       setupGL();
       glassLost();
-      segsTex = null; segsRows = 0; segsHad = null; segsHadRows = 0;
+      segsTex = null; segsRows = 0; segsHad = null; segsHadN = -1;
       uploadedFor = -1;
       s.texs.clear();
       slotAtlas();
@@ -10438,6 +10591,7 @@
   // The canvas the size a window's would be, its text at the list's scale; a frame is drawn into it as any
   // (H.present) and read back at once (the drawing buffer is not kept past the task), top row first.
   H.renderInit = (w, h, scale) => {
+    rendering = true;
     canvas = document.getElementById('c');
     cssW = w;
     cssH = h;
