@@ -1,0 +1,272 @@
+#!/usr/bin/env node
+// What web/host.js's H.present hands the GPU each frame: nothing for a frame told unchanged, nothing again for the
+// frame drawn again as adaptive glass eases, only the rows of the shapes' pieces that changed, and glass captures
+// blurred again only as what is under them changes, on a dense canvas under many glass islands.
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { INST, inst, liquid, makeHost, presentDamaged, presentQuiet, whiteboard } from './test-host-present-lib.mjs';
+
+const small = (o = {}) => whiteboard({ elements: 120, glyphs: 6, ...o });
+// (a card's box: whiteboard's grid)
+const cardRect = (e, pan = 0) => [20 + (e % 22) * 130 - pan * 0.7, 30 + Math.floor(e / 22) * 110 - pan * 0.4, 116, 92];
+// (the frame's instances as the GPU is given them: f32, its ground after them as H.present puts it)
+const asF32 = (frame) => Float32Array.from(frame.buf.subarray(0, frame.n * INST));
+// (the frame's shapes' pieces: its kind-12 rows, after every instance drawn)
+function piecesOf(frame) {
+  let d = frame.n;
+  while (d > 0 && frame.buf[(d - 1) * INST + 5] === 12) d--;
+  return Float32Array.from(frame.buf.subarray(d * INST, frame.n * INST));
+}
+// (copies made for glass captures: every blit but the partial canvas shown, cv's whole to the screen's, and the adaptive
+// ink's state, a row of one pixel a slot)
+const captureBlits = (gl, w, h) => gl.ops.filter((o) => o[0] === 'blitFramebuffer' && o[4] - o[2] > 1 &&
+  !(o[1] === 0 && o[2] === 0 && o[3] === w && o[4] === h && o[5] === 0 && o[6] === 0 && o[7] === w && o[8] === h)).length;
+// (a host whose partial canvas holds the frame: drawn whole, then a part)
+function settled(frame, opts = {}) {
+  const host = makeHost({ shadow: true, ...opts });
+  presentDamaged(host.H, frame);
+  presentDamaged(host.H, frame, [[0, 0, 1, 1]]);
+  return host;
+}
+
+test('a frame told unchanged copies, uploads, draws and shows nothing; the next one changed draws it', () => {
+  const frame = small();
+  const { H, gl } = settled(frame);
+  gl.reset();
+  for (let i = 0; i < 3; i++) presentQuiet(H, frame);
+  assert.equal(gl.stats.calls, 0, 'not a call to the context');
+  assert.equal(gl.stats.bufferData + gl.stats.bufferSubData, 0, 'no instance bytes');
+  assert.equal(gl.stats.texSub, 0, 'no pieces');
+  const tinted = small({ tint: 27 });
+  gl.reset();
+  presentDamaged(H, tinted, [cardRect(27)]);
+  assert.ok(gl.stats.draws > 0, 'the changed part drawn');
+  assert.equal(gl.stats.bufferData, (tinted.n + 1) * INST * 4, 'the frame and its ground uploaded once');
+  assert.deepEqual(gl.held.inst.subarray(0, tinted.n * INST), asF32(tinted), 'the GPU holds the new frame');
+  // (told unchanged again: what was told before it is not carried over)
+  gl.reset();
+  presentQuiet(H, tinted);
+  assert.equal(gl.stats.calls, 0);
+});
+
+test('a frame told unchanged is drawn where the picture is not kept whole', () => {
+  const frame = small();
+  // (the first frame: no partial canvas yet)
+  const first = makeHost({ shadow: true });
+  presentQuiet(first.H, frame);
+  assert.ok(first.gl.stats.draws > 0 && first.gl.stats.bufferData > 0, 'the first frame drawn');
+  // (the canvas resized: the partial canvas made again)
+  const resized = settled(frame);
+  resized.canvas.width += 2;
+  resized.gl.reset();
+  presentQuiet(resized.H, frame);
+  assert.ok(resized.gl.stats.draws > 0, 'drawn whole after a resize');
+  // (an image still to come drawn short: drawn again till it is)
+  const withImage = { buf: new Float64Array((frame.n + 1) * INST), n: frame.n + 1 };
+  withImage.buf.set(frame.buf.subarray(0, INST), 0);
+  withImage.buf.set(inst(300, 300, 64, 64, 4, 77), INST);
+  withImage.buf.set(frame.buf.subarray(INST), 2 * INST);
+  const missing = settled(withImage);
+  missing.gl.reset();
+  presentQuiet(missing.H, withImage);
+  assert.ok(missing.gl.stats.draws > 0, 'drawn again while an image is missing');
+  // (told the whole changed)
+  const whole = settled(frame);
+  whole.gl.reset();
+  presentDamaged(whole.H, frame);
+  assert.ok(whole.gl.stats.draws > 0);
+});
+
+test('adaptive glass easing draws the frame kept again without copying or uploading it', () => {
+  // (a page, a liquid capsule, bare adaptive words beside it: their ink eases over frames, scheduleAdRaf)
+  const parts = [inst(0, 0, 400, 300, 0)];
+  parts[0][8] = parts[0][9] = parts[0][10] = 1;
+  const pill = liquid(300, 8, 80, 30, -2);
+  parts.push(pill);
+  const words = inst(20, 10, 16, 16, 7);
+  words[6] = 7; words[14] = 16; words[15] = 16; words[21] = 28; words[22] = 18; words[23] = -(8 * 4096 + 8);
+  parts.push(words);
+  const shape = inst(40, 100, 100, 50, 11);
+  shape[12] = 0; shape[13] = 6;
+  parts.push(shape);
+  const row = new Float64Array(INST);
+  row.fill(0.25);
+  row[5] = 12;
+  parts.push(row);
+  const frameOf = () => {
+    const f = { buf: new Float64Array(parts.length * INST), n: parts.length };
+    parts.forEach((p, i) => f.buf.set(p, i * INST));
+    return f;
+  };
+  const before = frameOf();
+  // (what is behind the capsule changed: the words' ink eases to it)
+  parts[0][8] = 0.2;
+  const frame = frameOf();
+  const { H, gl, rafs } = makeHost({ w: 400, h: 300, shadow: true });
+  presentDamaged(H, before);
+  presentDamaged(H, frame);
+  assert.ok(rafs.length > 0, 'the words ease: a frame asked for');
+  let eased = 0;
+  for (let i = 0; i < 4 && rafs.length; i++) {
+    gl.reset();
+    rafs.shift()();
+    assert.equal(gl.stats.bufferData + gl.stats.bufferSubData, 0, 'the instances not uploaded again');
+    assert.equal(gl.stats.texSub, 0, 'the pieces not uploaded again');
+    if (gl.stats.draws > 0) eased++;
+  }
+  assert.ok(eased > 0, 'drawn again as the words ease');
+  assert.deepEqual(gl.held.inst.subarray(0, frame.n * INST).subarray(INST * 3), asF32(frame).subarray(INST * 3),
+    'the GPU still holds the frame');
+});
+
+test('glass captures over a dense canvas: kept while what is under them stays, blurred again as it moves', () => {
+  const W = 2560, Hh = 1600;
+  const frame = whiteboard({ elements: 160, glyphs: 6 });
+  const { H, gl } = settled(frame);
+  gl.recording(true);
+  // (a part away from the glass: no capture is in it)
+  presentDamaged(H, frame, [cardRect(27)]);
+  assert.ok(gl.ops.some((o) => o[0] === 'drawArraysInstanced'), 'the part drawn');
+  assert.equal(captureBlits(gl, W, Hh), 0, 'no capture for a part away from the glass');
+  // (a part over the first island and all it captures, nothing under it changed: its blur kept)
+  const island = [170, 0, 210, 90];
+  gl.recording(true);
+  presentDamaged(H, frame, [island]);
+  assert.equal(captureBlits(gl, W, Hh), 0, 'the island\'s blur kept');
+  // (a card under it changed: blurred again, and kept again after)
+  const tinted = whiteboard({ elements: 160, glyphs: 6, tint: 1 });
+  gl.recording(true);
+  presentDamaged(H, tinted, [island]);
+  assert.ok(captureBlits(gl, W, Hh) > 0, 'blurred again over what changed');
+  gl.recording(true);
+  presentDamaged(H, tinted, [island]);
+  assert.equal(captureBlits(gl, W, Hh), 0, 'and kept again');
+  // (the canvas moved under every island: each blurred again; the same frame again: all kept)
+  const moved = whiteboard({ elements: 160, glyphs: 6, pan: 9 });
+  gl.recording(true);
+  presentDamaged(H, moved);
+  assert.ok(captureBlits(gl, W, Hh) >= 10, `every island blurred again (${captureBlits(gl, W, Hh)})`);
+  gl.recording(true);
+  presentDamaged(H, moved);
+  assert.equal(captureBlits(gl, W, Hh), 0, 'every island kept');
+});
+
+// (how many runs of changed pieces two lists of the same length have, a shape's each)
+function changedShapes(a, b) {
+  let runs = 0, inRun = false;
+  for (let i = 0; i < a.length; i += INST) {
+    let d = false;
+    for (let j = i; j < i + INST; j++) if (a[j] !== b[j]) { d = true; break; }
+    if (d && !inRun) runs++;
+    inRun = d;
+  }
+  return runs;
+}
+
+test('shapes\' pieces: only the rows that changed uploaded, the texture always the frame\'s', () => {
+  // (40 shapes of 120 pieces: 6 rows of the texture, one shape's within 2)
+  const dense = (o = {}) => small({ segsPer: 120, ...o });
+  const frames = [
+    dense(),
+    dense(),
+    dense({ edit: 0 }),
+    dense({ edit: 0 }),
+    dense(),
+    dense({ edit: 117 }),
+    dense({ elements: 90 }),
+    dense({ elements: 120, edit: 60 }),
+    dense({ segsPer: 100 }),
+    dense(),
+  ];
+  const { H, gl } = makeHost({ shadow: true });
+  let prev = null;
+  for (const [k, frame] of frames.entries()) {
+    gl.reset();
+    presentDamaged(H, frame);
+    const want = piecesOf(frame);
+    assert.deepEqual(gl.held.segs.subarray(0, want.length), want, `frame ${k}: the texture holds its pieces`);
+    if (prev && prev.length === want.length) {
+      let changed = 0;
+      for (let i = 0; i < want.length; i++) if (want[i] !== prev[i]) changed++;
+      if (changed === 0) assert.equal(gl.stats.texSub, 0, `frame ${k}: unchanged pieces not uploaded`);
+      else assert.ok(gl.stats.segsRows <= 2 * changedShapes(prev, want), `frame ${k}: ${gl.stats.segsRows} rows uploaded`);
+    }
+    prev = want;
+  }
+});
+
+test('shapes\' pieces over many frames of shapes edited, added and taken away: the texture always the frame\'s', () => {
+  // (mulberry32)
+  let seed = 0x9e3779b9;
+  const rnd = (k) => {
+    seed = (seed + 0x6d2b79f5) | 0;
+    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return (((t ^ (t >>> 14)) >>> 0) % k);
+  };
+  const { H, gl } = makeHost({ shadow: true });
+  let edits = 0;
+  for (let f = 0; f < 40; f++) {
+    const elements = 60 + rnd(120);
+    // (a shape that is there: every third element has one)
+    const edit = rnd(4) === 0 ? -1 : 3 * rnd(Math.floor((elements - 1) / 3) + 1);
+    if (edit >= 0) edits++;
+    const frame = small({ elements, segsPer: 20 + rnd(3) * 40, edit });
+    presentDamaged(H, frame);
+    const want = piecesOf(frame);
+    assert.deepEqual(gl.held.segs.subarray(0, want.length), want, `frame ${f}`);
+  }
+  assert.ok(edits > 0, `shapes edited in ${edits} frames`);
+});
+
+test('shapes sharing their pieces under one glass: each row of them kept and compared once', () => {
+  // (a page, 64 shapes reading the same 600 pieces (100 rows), a liquid island over them, the rows after)
+  const parts = [inst(0, 0, 640, 480, 0)];
+  parts[0][8] = parts[0][9] = parts[0][10] = 0.9;
+  for (let k = 0; k < 64; k++) {
+    const sh = inst(120 + (k % 8) * 30, 120 + Math.floor(k / 8) * 20, 28, 18, 11);
+    sh[12] = 0; sh[13] = 600;
+    parts.push(sh);
+  }
+  parts.push(liquid(100, 100, 300, 200, -1));
+  for (let r = 0; r < 100; r++) {
+    const row = new Float64Array(INST);
+    row.fill((r % 7) / 7);
+    row[5] = 12;
+    parts.push(row);
+  }
+  const frame = { buf: new Float64Array(parts.length * INST), n: parts.length };
+  parts.forEach((p, i) => frame.buf.set(p, i * INST));
+  const allocs = [];
+  const { H, gl } = makeHost({ w: 640, h: 480, allocs });
+  // (the frame's buffers grown first, by a larger frame with no glass)
+  presentDamaged(H, small());
+  allocs.length = 0;
+  presentDamaged(H, frame);
+  // (what the slot keeps: the page and the 64 shapes, then the 100 rows once)
+  const once = (1 + 64) * INST + 100 * INST;
+  assert.ok(allocs.includes(once), `the slot's copy ${once} floats (made: ${allocs.join(', ')})`);
+  assert.ok(Math.max(...allocs) < 64 * 100 * INST, `no copy of the rows once a shape (made: ${allocs.join(', ')})`);
+  // (and it is kept: the same frame again blurs nothing again)
+  gl.recording(true);
+  presentDamaged(H, frame);
+  assert.equal(captureBlits(gl, 1280, 960), 0, 'kept');
+});
+
+test('frames told unchanged still let glass not drawn for GLASS_IDLE frames go, as frames drawn with no part did', () => {
+  const W = 400, Hh = 300;
+  const { H, gl } = makeHost({ w: W, h: Hh });
+  // (a canvas with glass, then a page with none, its partial canvas made)
+  const glassy = small();
+  presentDamaged(H, glassy);
+  const plain = { buf: new Float64Array(INST), n: 1 };
+  plain.buf.set(inst(0, 0, W, Hh, 0));
+  presentDamaged(H, plain);
+  presentDamaged(H, plain, [[0, 0, 1, 1]]);
+  gl.recording(true);
+  for (let i = 0; i < 185; i++) presentQuiet(H, plain);
+  const freed = gl.ops.filter((o) => o[0] === 'deleteTexture').length;
+  assert.ok(freed > 0, `the glass's textures let go (${freed})`);
+  assert.equal(gl.ops.filter((o) => o[0] !== 'deleteTexture' && o[0] !== 'deleteFramebuffer').length, 0,
+    'nothing else done for frames told unchanged');
+});
