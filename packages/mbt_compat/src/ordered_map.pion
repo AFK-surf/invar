@@ -594,6 +594,7 @@ impl MapKey for Unit {
 
 let SLOT_EMPTY : Int = -1
 let SLOT_DELETED : Int = -2
+let SMALL_MAP_CAP : Int = 8
 
 struct OrderedKeys[K] {
   hash_fn : (K) -> Int
@@ -693,10 +694,23 @@ fn ordered_keys_new_raw[K](
     ekeys: [],
     ehash: [],
     elive: [],
-    slots: empty_slots(8),
+    slots: [],
     count: 0,
     used: 0,
   }
+}
+
+fn str_map_key_hash(k : String) -> Int {
+  k.key_hash()
+}
+
+fn str_map_key_eq(a : String, b : String) -> Bool {
+  a == b
+}
+
+/// Empty `String`-keyed `OrderedMap` without per-instance closure allocation.
+pub fn ordered_map_new_str[V]() -> OrderedMap[String, V] {
+  ordered_map_new_raw(str_map_key_hash, str_map_key_eq, false)
 }
 
 fn ordered_map_new_raw[K, V](
@@ -756,7 +770,7 @@ pub fn ordered_map_from_array[K : MapKey, V](
 ) -> OrderedMap[K, V] {
   let m : OrderedMap[K, V] = ordered_map_new()
   for p in pairs {
-    m.set(p.0, p.1)
+    ordered_map_set_mapkey(m, p.0, p.1)
   }
   m
 }
@@ -980,6 +994,17 @@ pub fn ordered_map_from_iter_array[K : MapKey, V](
 
 /// Entry index holding `k`, or -1. Callers check `count == 0` inline on hot paths.
 fn OrderedKeys::find_entry[K](self : OrderedKeys[K], k : K) -> Int {
+  if self.slots.length() == 0 {
+    let n = self.ekeys.length()
+    let mut i = 0
+    while i < n {
+      if self.elive[i] && self.eq_fn(self.ekeys[i], k) {
+        return i
+      }
+      i = i + 1
+    }
+    return -1
+  }
   let h = self.hash_fn(k)
   let mask = self.slots.length() - 1
   let mut i = h & mask
@@ -1006,6 +1031,17 @@ fn OrderedKeys::find_entry_mapkey[K : MapKey](
   if self.is_custom_by {
     panic(fn_name + ": custom new_by comparator is not allowed")
   }
+  if self.slots.length() == 0 {
+    let n = self.ekeys.length()
+    let mut i = 0
+    while i < n {
+      if self.elive[i] && self.ekeys[i].key_eq(key) {
+        return i
+      }
+      i = i + 1
+    }
+    return -1
+  }
   let h = key.key_hash()
   let mask = self.slots.length() - 1
   let mut i = h & mask
@@ -1022,11 +1058,29 @@ fn OrderedKeys::find_entry_mapkey[K : MapKey](
   -1
 }
 
-/// Probes `slots` for `set(k, v)` and commits directly when no grow is needed:
+/// Probes for `set(k, v)` and commits directly when no grow/promotion is needed:
 /// - returns `e >= 0` if `k` already exists (caller updates `evals[e] = v`),
 /// - returns `-1` if `k` was newly appended without grow (caller does `evals.push(v)`),
-/// - returns `-2` if table must grow first (caller compacts `evals`, calls `grow_and_append` and `evals.push(v)`).
+/// - returns `-2` if table must grow or promote to hash mode first (caller compacts `evals`,
+///   calls `grow_and_append` and `evals.push(v)`).
 fn OrderedKeys::probe_or_insert[K](self : OrderedKeys[K], k : K) -> Int {
+  if self.slots.length() == 0 {
+    let n = self.ekeys.length()
+    let mut i = 0
+    while i < n {
+      if self.elive[i] && self.eq_fn(self.ekeys[i], k) {
+        return i
+      }
+      i = i + 1
+    }
+    if n < SMALL_MAP_CAP {
+      self.ekeys.push(k)
+      self.elive.push(true)
+      self.count = self.count + 1
+      return -1
+    }
+    return -2
+  }
   let h = self.hash_fn(k)
   let mask = self.slots.length() - 1
   let mut ins = h & mask
@@ -1064,10 +1118,139 @@ fn OrderedKeys::probe_or_insert[K](self : OrderedKeys[K], k : K) -> Int {
   -1
 }
 
+/// Pure `MapKey` variant of `probe_or_insert` with zero closure calls.
+fn OrderedKeys::probe_or_insert_mapkey[K : MapKey](self : OrderedKeys[K], k : K) -> Int {
+  if self.slots.length() == 0 {
+    let n = self.ekeys.length()
+    let mut i = 0
+    while i < n {
+      if self.elive[i] && self.ekeys[i].key_eq(k) {
+        return i
+      }
+      i = i + 1
+    }
+    if n < SMALL_MAP_CAP {
+      self.ekeys.push(k)
+      self.elive.push(true)
+      self.count = self.count + 1
+      return -1
+    }
+    return -2
+  }
+  let h = k.key_hash()
+  let mask = self.slots.length() - 1
+  let mut ins = h & mask
+  if self.count > 0 || self.used > 0 {
+    let mut i = ins
+    let mut first_del = -1
+    while true {
+      let e = self.slots[i]
+      if e == SLOT_EMPTY {
+        ins = if first_del >= 0 { first_del } else { i }
+        break
+      }
+      if e >= 0 {
+        if self.ehash[e] == h && self.ekeys[e].key_eq(k) {
+          return e
+        }
+      } else if first_del < 0 {
+        first_del = i
+      }
+      i = (i + 1) & mask
+    }
+  }
+  if (self.used + 1) * 4 >= self.slots.length() * 3 {
+    return -2
+  }
+  let idx = self.ekeys.length()
+  self.ekeys.push(k)
+  self.ehash.push(h)
+  self.elive.push(true)
+  if self.slots[ins] == SLOT_EMPTY {
+    self.used = self.used + 1
+  }
+  self.slots[ins] = idx
+  self.count = self.count + 1
+  -1
+}
+
 /// Rebuilds the key table and slot metadata at capacity `cap`, dropping tombstones.
 /// Callers must compact `evals` against the old `elive` before calling this.
 fn OrderedKeys::rebuild_keys[K](self : OrderedKeys[K], cap : Int) -> Unit {
   let entry_cap = map_rebuild_entry_cap(self.count, cap)
+  if self.ehash.length() == 0 {
+    let nk : Array[K] = Array::with_capacity(entry_cap)
+    let nh : Array[Int] = Array::with_capacity(entry_cap)
+    let nl : Array[Bool] = Array::with_capacity(entry_cap)
+    let slots = empty_slots(cap)
+    let mask = cap - 1
+    let n = self.ekeys.length()
+    let mut i = 0
+    while i < n {
+      if self.elive[i] {
+        let key = self.ekeys[i]
+        let idx = nk.length()
+        let h = self.hash_fn(key)
+        nk.push(key)
+        nh.push(h)
+        nl.push(true)
+        let mut j = h & mask
+        while slots[j] != SLOT_EMPTY {
+          j = (j + 1) & mask
+        }
+        slots[j] = idx
+      }
+      i = i + 1
+    }
+    self.ekeys = nk
+    self.ehash = nh
+    self.elive = nl
+    self.slots = slots
+    self.used = self.count
+    return
+  }
+  let nk = compact_live_array(self.ekeys, self.elive, entry_cap)
+  let (nh, nl, slots) = map_rebuild_meta(self.ehash, self.elive, entry_cap, cap)
+  self.ekeys = nk
+  self.ehash = nh
+  self.elive = nl
+  self.slots = slots
+  self.used = self.count
+}
+
+fn OrderedKeys::rebuild_keys_mapkey[K : MapKey](self : OrderedKeys[K], cap : Int) -> Unit {
+  let entry_cap = map_rebuild_entry_cap(self.count, cap)
+  if self.ehash.length() == 0 {
+    let nk : Array[K] = Array::with_capacity(entry_cap)
+    let nh : Array[Int] = Array::with_capacity(entry_cap)
+    let nl : Array[Bool] = Array::with_capacity(entry_cap)
+    let slots = empty_slots(cap)
+    let mask = cap - 1
+    let n = self.ekeys.length()
+    let mut i = 0
+    while i < n {
+      if self.elive[i] {
+        let key = self.ekeys[i]
+        let idx = nk.length()
+        let h = key.key_hash()
+        nk.push(key)
+        nh.push(h)
+        nl.push(true)
+        let mut j = h & mask
+        while slots[j] != SLOT_EMPTY {
+          j = (j + 1) & mask
+        }
+        slots[j] = idx
+      }
+      i = i + 1
+    }
+    self.ekeys = nk
+    self.ehash = nh
+    self.elive = nl
+    self.slots = slots
+    self.used = self.count
+    return
+  }
   let nk = compact_live_array(self.ekeys, self.elive, entry_cap)
   let (nh, nl, slots) = map_rebuild_meta(self.ehash, self.elive, entry_cap, cap)
   self.ekeys = nk
@@ -1094,7 +1277,39 @@ fn OrderedKeys::grow_and_append[K](
   self.count = self.count + 1
 }
 
+fn OrderedKeys::grow_and_append_mapkey[K : MapKey](
+  self : OrderedKeys[K],
+  cap : Int,
+  k : K,
+) -> Unit {
+  self.rebuild_keys_mapkey(cap)
+  let h = k.key_hash()
+  let ins = map_find_free_slot(self.slots, h)
+  let idx = self.ekeys.length()
+  self.ekeys.push(k)
+  self.ehash.push(h)
+  self.elive.push(true)
+  self.slots[ins] = idx
+  self.used = self.used + 1
+  self.count = self.count + 1
+}
+
 fn OrderedKeys::copy_keys[K](self : OrderedKeys[K]) -> OrderedKeys[K] {
+  if self.slots.length() == 0 {
+    let nk = compact_live_array(self.ekeys, self.elive, self.count)
+    let nl = Array::make(nk.length(), true)
+    return OrderedKeys::{
+      hash_fn: self.hash_fn,
+      eq_fn: self.eq_fn,
+      is_custom_by: self.is_custom_by,
+      ekeys: nk,
+      ehash: [],
+      elive: nl,
+      slots: [],
+      count: nk.length(),
+      used: 0,
+    }
+  }
   let cap = table_cap_for(self.count)
   let nk = compact_live_array(self.ekeys, self.elive, self.count)
   let (nh, nl, slots) = map_rebuild_meta(self.ehash, self.elive, self.count, cap)
@@ -1113,6 +1328,19 @@ fn OrderedKeys::copy_keys[K](self : OrderedKeys[K]) -> OrderedKeys[K] {
 
 /// Marks `k` deleted and returns `true` iff dead entries now require compaction.
 fn OrderedKeys::remove_key[K](self : OrderedKeys[K], k : K) -> Bool {
+  if self.slots.length() == 0 {
+    let n = self.ekeys.length()
+    let mut i = 0
+    while i < n {
+      if self.elive[i] && self.eq_fn(self.ekeys[i], k) {
+        self.elive[i] = false
+        self.count = self.count - 1
+        return false
+      }
+      i = i + 1
+    }
+    return false
+  }
   let h = self.hash_fn(k)
   let mask = self.slots.length() - 1
   let mut i = h & mask
@@ -1139,7 +1367,11 @@ fn OrderedKeys::clear_keys[K](self : OrderedKeys[K]) -> Int {
   if self.count == 0 && self.used == 0 && self.ekeys.length() == 0 {
     return 0
   }
-  let mode = if self.slots.length() <= 4096 {
+  let mode = if self.slots.length() == 0 {
+    self.ekeys.clear()
+    self.elive.clear()
+    1
+  } else if self.slots.length() <= 4096 {
     self.ekeys.clear()
     self.ehash.clear()
     self.elive.clear()
@@ -1149,7 +1381,7 @@ fn OrderedKeys::clear_keys[K](self : OrderedKeys[K]) -> Int {
     self.ekeys = []
     self.ehash = []
     self.elive = []
-    self.slots = empty_slots(8)
+    self.slots = []
     2
   }
   self.count = 0
@@ -1240,6 +1472,26 @@ pub fn OrderedMap::copy[K, V](self : OrderedMap[K, V]) -> OrderedMap[K, V] {
     keys_tbl: kt.copy_keys(),
     evals: nv,
   }
+}
+
+/// Pure `MapKey` insert/update for `OrderedMap`: fails closed if constructed via `new_by`,
+/// otherwise probes and inserts directly with `MapKey::key_hash`/`key_eq` and zero closure calls.
+pub fn ordered_map_set_mapkey[K : MapKey, V](m : OrderedMap[K, V], key : K, value : V) -> Unit {
+  let kt = m.keys_tbl
+  if kt.is_custom_by {
+    panic("ordered_map_set_mapkey: custom new_by comparator is not allowed")
+  }
+  let r = kt.probe_or_insert_mapkey(key)
+  if r >= 0 {
+    m.evals[r] = value
+    return
+  }
+  if r == -2 {
+    let cap = table_cap_for(kt.count + 1)
+    m.evals = compact_live_array(m.evals, kt.elive, map_rebuild_entry_cap(kt.count, cap))
+    kt.grow_and_append_mapkey(cap, key)
+  }
+  m.evals.push(value)
 }
 
 /// Pure `MapKey` lookup for `OrderedMap`: fails closed if constructed via `new_by`,

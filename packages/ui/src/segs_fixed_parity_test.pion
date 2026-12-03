@@ -1,0 +1,63 @@
+// Release-enforced parity tests for `Ctx.segs` FixedArray backing + `SegPack.flat` blit_to path.
+
+fn segs_p404_assert(ok : Bool, msg : String) -> Unit {
+  if !ok {
+    panic("segs_fixed_parity_test: " + msg)
+  }
+}
+
+test "segs_fixed_parity 01: Ctx::segs_put cold/warm/hot blit_to, growth >256, segs_cut & emit_segs bit-exact" {
+  // Build a 300-double (75-piece) segment array so growth past initial 256-double buffer is exercised
+  let segs : Array[Double] = []
+  for i in 0..<300 {
+    segs.push((i + 1).to_double() * 0.25)
+  }
+  let pack = SegPack::new()
+
+  // Frame 1 (cold: pack.seen == false, pack.flat == None)
+  let c1 = Ctx::new()
+  seg_runs.clear()
+  c1.segs_put(segs, pack)
+  segs_p404_assert(c1.nsegs == 300, "frame 1 nsegs == 300")
+  segs_p404_assert(pack.flat is Option::None, "cold segs_put must not eagerly allocate flat")
+  c1.emit_segs()
+  segs_p404_assert(pack.seen, "emit_segs marks pack.seen after frame 1")
+  let out1 = mbt_compat::fixed_array_makei(c1.ninst * inst_size, fn(i) { c1.inst[i] })
+
+  // Frame 2 (warm: pack.seen == true -> populates pack.flat)
+  let c2 = Ctx::new()
+  seg_runs.clear()
+  c2.segs_put(segs, pack)
+  segs_p404_assert(c2.nsegs == 300, "frame 2 nsegs == 300")
+  segs_p404_assert(pack.flat is Some(_), "warm segs_put caches pack.flat")
+  c2.emit_segs()
+  let out2 = mbt_compat::fixed_array_makei(c2.ninst * inst_size, fn(i) { c2.inst[i] })
+
+  // Frame 3 (hot: pack.flat is Some -> uses FixedArray::blit_to memcpy + pack.packed blit_to)
+  let c3 = Ctx::new()
+  seg_runs.clear()
+  c3.segs_put(segs, pack)
+  segs_p404_assert(c3.nsegs == 300, "frame 3 nsegs == 300")
+  segs_p404_assert(c3.segs_slice(0, c3.nsegs) == segs, "hot blit_to segs content matches source")
+  c3.emit_segs()
+  let out3 = mbt_compat::fixed_array_makei(c3.ninst * inst_size, fn(i) { c3.inst[i] })
+
+  segs_p404_assert(out1.length() == out2.length() && out2.length() == out3.length(), "instance length parity")
+  for i in 0..<out1.length() {
+    segs_p404_assert(out1[i].to_bits() == out2[i].to_bits(), "frame 1 vs 2 inst bit mismatch at \{i}")
+    segs_p404_assert(out1[i].to_bits() == out3[i].to_bits(), "frame 1 vs 3 inst bit mismatch at \{i}")
+  }
+
+  // segs_whole padding & segs_cut truncation
+  let c4 = Ctx::new()
+  seg_runs.clear()
+  c4.segs_push(1.0)
+  c4.segs_push(2.0)
+  c4.segs_push(3.0)
+  c4.segs_push(4.0)
+  c4.segs_whole()
+  segs_p404_assert(c4.nsegs == 24, "segs_whole pads 4 -> 24")
+  segs_p404_assert(c4.segs[23].to_bits() == 0L, "segs_whole pads with +0.0")
+  c4.segs_cut(4)
+  segs_p404_assert(c4.nsegs == 4 && c4.segs_from(0) == [1.0, 2.0, 3.0, 4.0], "segs_cut & segs_from")
+}

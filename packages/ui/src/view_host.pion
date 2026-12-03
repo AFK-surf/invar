@@ -3895,7 +3895,7 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, c : view::Content, edge_after? 
   let start = self.ninst
   // (its shapes' pieces, counted from 0 as it is composed (Ctx::view_blit): its words' torn grounds' too, put as its
   // words are drawn (Ctx::paint_run_grounds), before its own shapes)
-  let seg_start = self.segs.length()
+  let seg_start = self.nsegs
   // (who drew what kept: the node's, each glyph's cell as it is made)
   let (was, was_tree) = (inst_owners.painting, inst_owners.tree_painting)
   inst_owners.painting = -1
@@ -4330,7 +4330,7 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, c : view::Content, edge_after? 
     } else {
       None
     }
-    let mut use_bands_segs = self.segs.length() == seg_start
+    let mut use_bands_segs = self.nsegs == seg_start
     if use_bands_segs {
       let mut any_emitted = false
       for k, s in shapes {
@@ -4396,23 +4396,22 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, c : view::Content, edge_after? 
   // (every band it drew, its words' grounds' and its shapes', by its own pieces)
   let (segs, pack) = match (reuse_segs, reuse_pack) {
     (Some(s), Some(p)) => {
-      guard self.segs.length() == seg_start else {
+      guard self.nsegs == seg_start else {
         halt::saying("view_made: unexpected segs appended after ShapeBands reuse", loc="view_host.pion:view_made")
       }
       (s, p)
     }
     _ => {
       let base = (seg_start / 4).to_double()
-      if self.segs.length() > seg_start {
+      if self.nsegs > seg_start {
         for i in start..<self.ninst {
           if self.inst[i * inst_size + 5] == 11.0 {
             self.inst[i * inst_size + 12] = self.inst[i * inst_size + 12] - base
           }
         }
       }
-      let owned_segs = if self.segs.length() > seg_start {
-        let __mbt_sl_174 = self.segs
-        mbt_compat::array_slice_clamp(__mbt_sl_174, seg_start, __mbt_sl_174.length())
+      let owned_segs = if self.nsegs > seg_start {
+        self.segs_slice(seg_start, self.nsegs)
       } else {
         []
       }
@@ -4858,7 +4857,7 @@ fn Ctx::view_blit(self : Ctx, id : view::NodeId, made : ViewBlock, x : Double, y
     0.0
   } else {
     self.segs_whole()
-    let base = (self.segs.length() / 4).to_double()
+    let base = (self.nsegs / 4).to_double()
     self.segs_put(made.segs, made.pack)
     base
   }

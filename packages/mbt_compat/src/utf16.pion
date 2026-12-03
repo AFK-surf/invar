@@ -116,7 +116,7 @@ fn seq_units(n : Int) -> Int {
 // cannot be freed and reused by another string while the entry exists, and
 // strings are immutable: a key match is always the same string.
 
-let U16_CACHE_MIN : Int = 64
+let U16_CACHE_MIN : Int = 256
 
 let U16_CACHE_MAX : Int = 1048576
 
@@ -209,6 +209,9 @@ fn u16_build(s : String, addr : Int64) -> U16Index {
 }
 
 /// The cached index of `s` (built and inserted on a miss).
+/// Strings above `U16_CACHE_MAX` (1 MiB) are cached only in the single `last`
+/// MRU slot (never pinned in the 16-slot ring) so repeated indexing on large
+/// payloads stays O(1) without retaining multiple multi-megabyte buffers.
 fn u16_index(s : String) -> U16Index {
   let addr = ptr_addr(str_data_ptr(s))
   let n = s.length()
@@ -217,18 +220,22 @@ fn u16_index(s : String) -> U16Index {
       Some(e) if e.addr == addr && e.nbytes == n => return e
       _ => ()
     }
-    for e in c.entries {
-      if e.addr == addr && e.nbytes == n {
-        c.last = Some(e)
-        return e
+    if n <= U16_CACHE_MAX {
+      for e in c.entries {
+        if e.addr == addr && e.nbytes == n {
+          c.last = Some(e)
+          return e
+        }
       }
     }
     let e = u16_build(s, addr)
-    if c.entries.length() < U16_CACHE_SLOTS {
-      c.entries.push(e)
-    } else {
-      c.entries[c.next] = e
-      c.next = (c.next + 1) % U16_CACHE_SLOTS
+    if n <= U16_CACHE_MAX {
+      if c.entries.length() < U16_CACHE_SLOTS {
+        c.entries.push(e)
+      } else {
+        c.entries[c.next] = e
+        c.next = (c.next + 1) % U16_CACHE_SLOTS
+      }
     }
     c.last = Some(e)
     e
@@ -236,14 +243,30 @@ fn u16_index(s : String) -> U16Index {
 }
 
 fn u16_can_cache(s : String) -> Bool {
-  let n = s.length()
-  n >= U16_CACHE_MIN && n <= U16_CACHE_MAX
+  s.length() >= U16_CACHE_MIN
 }
 
 fn utf16_len_scan(s : String) -> Int {
   let n = s.length()
   let mut i = 0
-  let mut units = 0
+  let lim = n - 3
+  while i < lim {
+    let m = s.code_unit_at(i) |
+      s.code_unit_at(i + 1) |
+      s.code_unit_at(i + 2) |
+      s.code_unit_at(i + 3)
+    if m >= 0x80 {
+      break
+    }
+    i = i + 4
+  }
+  while i < n && s.code_unit_at(i) < 0x80 {
+    i = i + 1
+  }
+  if i == n {
+    return n
+  }
+  let mut units = i
   while i < n {
     if s.code_unit_at(i) < 0x80 {
       i = i + 1
@@ -262,6 +285,30 @@ fn code_unit_from(s : String, idx : Int, i0 : Int, u0 : Int) -> Int {
   let n = s.length()
   let mut i = i0
   let mut u = u0
+  let target = i0 + (idx - u0)
+  if target < n {
+    let lim = target - 3
+    while i < lim {
+      let m = s.code_unit_at(i) |
+        s.code_unit_at(i + 1) |
+        s.code_unit_at(i + 2) |
+        s.code_unit_at(i + 3)
+      if m >= 0x80 {
+        break
+      }
+      i = i + 4
+    }
+    while i < target && s.code_unit_at(i) < 0x80 {
+      i = i + 1
+    }
+    if i == target {
+      let b = s.code_unit_at(i)
+      if b < 0x80 {
+        return b
+      }
+    }
+    u = u0 + (i - i0)
+  }
   while i < n {
     let b = s.code_unit_at(i)
     if b < 0x80 {
@@ -312,6 +359,27 @@ fn utf16_to_utf8_from(s : String, utf16_off : Int, i0 : Int, u0 : Int) -> Int {
   let n = s.length()
   let mut i = i0
   let mut u = u0
+  let target = i0 + (utf16_off - u0)
+  if target <= n {
+    let lim = target - 3
+    while i < lim {
+      let m = s.code_unit_at(i) |
+        s.code_unit_at(i + 1) |
+        s.code_unit_at(i + 2) |
+        s.code_unit_at(i + 3)
+      if m >= 0x80 {
+        break
+      }
+      i = i + 4
+    }
+    while i < target && s.code_unit_at(i) < 0x80 {
+      i = i + 1
+    }
+    if i == target {
+      return i
+    }
+    u = u0 + (i - i0)
+  }
   while i < n {
     if u == utf16_off {
       return i

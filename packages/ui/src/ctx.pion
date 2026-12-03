@@ -411,7 +411,8 @@ pub struct Ctx {
   mut press_tree_stack : Int
   mut inst : FixedArray[Double]
   mut ninst : Int
-  mut segs : Array[Double]
+  mut segs : FixedArray[Double]
+  mut nsegs : Int
   mut ime_sig : String
   mut ime_action_told : Int
   mut ime_session_seq : Int
@@ -661,7 +662,8 @@ fn Ctx::new() -> Ctx {
     press_tree_stack: -2,
     inst: FixedArray::make(inst_size * 4096, 0.0),
     ninst: 0,
-    segs: [],
+    segs: FixedArray::make(256, 0.0),
+    nsegs: 0,
     ime_sig: "",
     ime_action_told: 0,
     ime_session_seq: 0,
@@ -797,7 +799,7 @@ fn Ctx::let_go(self : Ctx) -> Unit {
   self.focus_island.clear()
   self.focus_returned = false
   self.segs_cut(0)
-  self.segs = []
+  self.segs = FixedArray::make(256, 0.0)
 }
 
 // ---------------------------------------------------------------------------

@@ -1687,8 +1687,8 @@ pub fn Ctx::draw_drawing(self : Ctx, d : Drawing, rel : Int, look : Look, apart?
     a[base + q] = d.insts[q]
   }
   // its shapes' pieces among this frame's
-  let seg0 = (self.segs.length() / 4).to_double()
-  mbt_compat::arr_append(self.segs, d.segs)
+  let seg0 = (self.nsegs / 4).to_double()
+  self.segs_append_arr(d.segs)
   for j in 0..<count {
     let b = base + j * inst_size
     if a[b + 5] == 11.0 {
