@@ -54,9 +54,9 @@ test "perf91: ByNode at-based accessors and each match NodeId operations" {
 }
 
 test "perf91: seg_inst_put full-6 and partial tail match reference over dirty buffer" {
-  let segs : Array[Double] = []
+  let segs = FixedArray::make(9 * 4, 0.0)
   for i in 0..<(9 * 4) {
-    segs.push((i + 1).to_double() * 0.125)
+    segs[i] = (i + 1).to_double() * 0.125
   }
   let n = 9
   let fast = FixedArray::make(2 * inst_size, 777.0)

@@ -142,7 +142,7 @@ fn shape_pieces_key(c : Ctx, k : Int) -> Double {
   let count = c.inst[b + 13].to_int()
   let mut h = 0x811C9DC5
   for v in (first * 4)..<((first + count) * 4) {
-    if v >= 0 && v < c.segs.length() {
+    if v >= 0 && v < c.nsegs {
       h = (h ^ (c.segs[v] * 64.0).round().to_int()) * 0x01000193
     }
   }

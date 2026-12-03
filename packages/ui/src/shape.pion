@@ -255,8 +255,8 @@ fn Ctx::emit_bands(self : Ctx, ox : Double, oy : Double, bands : Array[ShapeBand
     None
   }
   for b in bands {
-    let first = self.segs.length() / 4
-    mbt_compat::arr_append(self.segs, b.pieces)
+    let first = self.nsegs / 4
+    self.segs_append_arr(b.pieces)
     let (dx, dy) = match center {
       Some((scx, scy)) => (scx - (b.x + b.w * 0.5), scy - (b.y + b.h * 0.5))
       Option::None => (0.0, 0.0)
@@ -534,12 +534,13 @@ fn push_shape_band(out : Array[ShapeBand], segs : Array[Double], mine : Array[In
 /// first), one put once (drawn anew, a list kept again as a row comes in) packed for nothing never.
 struct SegPack {
   mut packed : Option[FixedArray[Double]]
+  mut flat : Option[FixedArray[Double]]
   mut seen : Bool
 }
 
 ///|
 fn SegPack::new() -> SegPack {
-  SegPack::{ packed: Option::None, seen: false }
+  SegPack::{ packed: Option::None, flat: Option::None, seen: false }
 }
 
 ///|
@@ -558,16 +559,111 @@ struct SegRun {
 // moved to 00_init_order.pion: seg_runs
 
 ///|
+fn Ctx::segs_ensure(self : Ctx, need : Int) -> Unit {
+  if need <= self.segs.length() {
+    return
+  }
+  let mut cap = if self.segs.length() > 0 { self.segs.length() } else { 256 }
+  while cap < need {
+    cap = cap * 2
+  }
+  let grown = FixedArray::make(cap, 0.0)
+  if self.nsegs > 0 {
+    self.segs.blit_to(grown, len=self.nsegs)
+  }
+  self.segs = grown
+}
+
+///|
+fn Ctx::segs_push(self : Ctx, v : Double) -> Unit {
+  self.segs_ensure(self.nsegs + 1)
+  self.segs[self.nsegs] = v
+  self.nsegs = self.nsegs + 1
+}
+
+///|
+fn Ctx::segs_append_fixed(self : Ctx, src : FixedArray[Double], n : Int) -> Unit {
+  if n <= 0 {
+    return
+  }
+  let base = self.nsegs
+  self.segs_ensure(base + n)
+  src.blit_to(self.segs, len=n, dst_offset=base)
+  self.nsegs = base + n
+}
+
+///|
+fn Ctx::segs_append_arr(self : Ctx, src : Array[Double]) -> Unit {
+  let n = src.length()
+  if n == 0 {
+    return
+  }
+  let base = self.nsegs
+  self.segs_ensure(base + n)
+  let dst = self.segs
+  let mut i = 0
+  while i < n {
+    dst[base + i] = src[i]
+    i = i + 1
+  }
+  self.nsegs = base + n
+}
+
+///|
+fn Ctx::segs_slice(self : Ctx, from : Int, to : Int) -> Array[Double] {
+  let start = if from < 0 { 0 } else if from > self.nsegs { self.nsegs } else { from }
+  let stop = if to < start { start } else if to > self.nsegs { self.nsegs } else { to }
+  let n = stop - start
+  if n <= 0 {
+    return []
+  }
+  let out : Array[Double] = Array::with_capacity(n)
+  let src = self.segs
+  let mut i = start
+  while i < stop {
+    out.push(src[i])
+    i = i + 1
+  }
+  out
+}
+
+///|
 /// Pieces `segs`, the same as the last time `pack` went with them, put after the frame's: packed as they were, each
 /// frame only copied (Ctx::emit_segs).
 fn Ctx::segs_put(self : Ctx, segs : Array[Double], pack : SegPack) -> Unit {
-  if segs.is_empty() {
+  let n = segs.length()
+  if n == 0 {
     return
   }
   self.segs_whole()
-  let at = self.segs.length() / 4
-  mbt_compat::arr_append(self.segs, segs)
-  if segs.length() >= 4 {
+  let at = self.nsegs / 4
+  match pack.flat {
+    Some(f) if f.length() == n => self.segs_append_fixed(f, n)
+    _ => {
+      let base = self.nsegs
+      self.segs_ensure(base + n)
+      let dst = self.segs
+      if pack.seen {
+        let f = FixedArray::make(n, 0.0)
+        let mut i = 0
+        while i < n {
+          let v = segs[i]
+          f[i] = v
+          dst[base + i] = v
+          i = i + 1
+        }
+        pack.flat = Some(f)
+      } else {
+        let mut i = 0
+        while i < n {
+          dst[base + i] = segs[i]
+          i = i + 1
+        }
+      }
+      self.nsegs = base + n
+    }
+  }
+  if n >= 4 {
     seg_runs.push(SegRun::{ at: at, segs: segs, pack: pack, tail_clean: false })
   }
 }
@@ -581,12 +677,22 @@ fn Ctx::segs_whole(self : Ctx) -> Unit {
   let n_runs = seg_runs.length()
   if n_runs > 0 {
     let last = seg_runs[n_runs - 1]
-    if !last.tail_clean && self.segs.length() == 4 * last.at + last.segs.length() {
+    if !last.tail_clean && self.nsegs == 4 * last.at + last.segs.length() {
       last.tail_clean = true
     }
   }
-  while mbt_compat::mod_checked_i32(self.segs.length(), (4 * 6)) != 0 {
-    self.segs.push(0.0)
+  let rem = mbt_compat::mod_checked_i32(self.nsegs, (4 * 6))
+  if rem != 0 {
+    let pad = (4 * 6) - rem
+    let base = self.nsegs
+    self.segs_ensure(base + pad)
+    let dst = self.segs
+    let mut i = 0
+    while i < pad {
+      dst[base + i] = 0.0
+      i = i + 1
+    }
+    self.nsegs = base + pad
   }
 }
 
@@ -594,23 +700,25 @@ fn Ctx::segs_whole(self : Ctx) -> Unit {
 /// Where the next pieces the window's tree puts among the frame's begin (Ctx::segs_whole), none made up yet: so what
 /// is begun to be kept and puts none adds none.
 fn Ctx::segs_whole_at(self : Ctx) -> Int {
-  (self.segs.length() / 4 + 5) / 6 * 6
+  (self.nsegs / 4 + 5) / 6 * 6
 }
 
 ///|
 /// The frame's pieces from the `at`th on (none where it put none from there: Ctx::segs_whole_at).
 fn Ctx::segs_from(self : Ctx, at : Int) -> Array[Double] {
-  if at * 4 >= self.segs.length() {
+  if at * 4 >= self.nsegs {
     []
   } else {
-    ({ let __mbt_sl_135 = self.segs; mbt_compat::array_slice_clamp(__mbt_sl_135, at * 4, __mbt_sl_135.length()) })
+    self.segs_slice(at * 4, self.nsegs)
   }
 }
 
 ///|
 /// The frame's pieces cut to the first `len` numbers, and the runs among those cut off forgotten.
 fn Ctx::segs_cut(self : Ctx, len : Int) -> Unit {
-  self.segs.truncate(len)
+  if len < self.nsegs {
+    self.nsegs = if len < 0 { 0 } else { len }
+  }
   while seg_runs.length() > 0 {
     let last = seg_runs[seg_runs.length() - 1]
     if 4 * last.at + last.segs.length() <= len {
@@ -626,7 +734,7 @@ fn Ctx::segs_cut(self : Ctx, len : Int) -> Unit {
 
 ///|
 /// Instance `j` of the frame's kind 12 written at `b` in `a` from the frame's pieces (`n` of them).
-fn seg_inst_put(a : FixedArray[Double], b : Int, segs : Array[Double], j : Int, n : Int) -> Unit {
+fn seg_inst_put(a : FixedArray[Double], b : Int, segs : FixedArray[Double], j : Int, n : Int) -> Unit {
   let first = j * 6
   if first + 6 <= n {
     // (all six pieces: slots 0..31 written whole (the six pieces at seg_slots 0, 2, 3, 4, 6, 7 and seg_inst's own
@@ -682,7 +790,7 @@ fn seg_inst_put(a : FixedArray[Double], b : Int, segs : Array[Double], j : Int, 
 }
 
 ///|
-fn segs_tail_zero(segs : Array[Double], start : Int, stop : Int) -> Bool {
+fn segs_tail_zero(segs : FixedArray[Double], start : Int, stop : Int) -> Bool {
   let mut p = start
   while p < stop {
     if segs[p].to_bits() != 0L {
@@ -698,7 +806,7 @@ fn segs_tail_zero(segs : Array[Double], start : Int, stop : Int) -> Bool {
 /// kind 12, which the renderers draw nothing of. Those of a run put as before (Ctx::segs_put) whose instances (including
 /// any zero-padded tail instance) are self-contained are copied as packed then.
 fn Ctx::emit_segs(self : Ctx) -> Unit {
-  let n = self.segs.length() / 4
+  let n = self.nsegs / 4
   if n == 0 {
     return
   }
@@ -708,7 +816,7 @@ fn Ctx::emit_segs(self : Ctx) -> Unit {
   }
   let a = self.inst
   let segs = self.segs
-  let segs_len = segs.length()
+  let segs_len = self.nsegs
   let base = self.ninst
   let mut j = 0
   let mut r = 0

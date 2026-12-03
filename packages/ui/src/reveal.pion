@@ -109,7 +109,9 @@ pub fn reveal_from(x : Double, y : Double, dark? : () -> Bool) -> Unit {
   reveal.floats = n * inst_size
   reveal.insts = FixedArray::make(reveal.floats, 0.0)
   self.inst.blit_to(reveal.insts, len=reveal.floats)
-  mbt_compat::arr_append(reveal.segs, self.segs)
+  for i in 0..<self.nsegs {
+    reveal.segs.push(self.segs[i])
+  }
   reveal.on = true
   reveal.x = x
   reveal.y = y

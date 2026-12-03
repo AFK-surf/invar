@@ -117,8 +117,8 @@ test "perf88: ShapeBands segs/pack reuse matches emit_bands including alpha-0 fi
   }
   u88_check(c_fast.ninst == c_ref.ninst, "ninst mismatch")
   u88_check(off * 4 == bands.segs.length(), "seg_off end mismatch")
-  u88_check(c_ref.segs == bands.segs, "bands.segs content mismatch")
-  u88_check(c_fast.segs.length() == 0, "emit_bands_at must not append to ctx.segs")
+  u88_check(c_ref.segs_slice(0, c_ref.nsegs) == bands.segs, "bands.segs content mismatch")
+  u88_check(c_fast.nsegs == 0, "emit_bands_at must not append to ctx.segs")
   for i in 0..<(c_ref.ninst * inst_size) {
     u88_check(
       c_fast.inst[i].to_bits() == c_ref.inst[i].to_bits(),

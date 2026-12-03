@@ -1081,7 +1081,7 @@ fn Ctx::ride_again(self : Ctx, k : RideKept, dx : Double, dy : Double) -> Unit {
     0.0
   } else {
     self.segs_whole()
-    let by = (self.segs.length() / 4 - k.seg0).to_double()
+    let by = (self.nsegs / 4 - k.seg0).to_double()
     self.segs_put(k.segs, k.pack)
     by
   }
@@ -1908,12 +1908,12 @@ fn island_still(id : view::NodeId, built : Int) -> Bool {
 fn Ctx::island_painted(self : Ctx, c : view::Content, paint : () -> Unit) -> Unit {
   // (its pieces from an instance's first on, whether it is kept or drawn anew: Ctx::segs_whole; rolled back where it
   // put none, as Ctx::segs_whole_at adds none)
-  let seg_before = self.segs.length()
+  let seg_before = self.nsegs
   self.segs_whole()
-  let seg_padded = self.segs.length()
+  let seg_padded = self.nsegs
   guard riding_now() is Some(r) && r.island && r.id == c.id else {
     paint()
-    if self.segs.length() == seg_padded {
+    if self.nsegs == seg_padded {
       self.segs_cut(seg_before)
     }
     return
@@ -1950,7 +1950,7 @@ fn Ctx::island_painted(self : Ctx, c : view::Content, paint : () -> Unit) -> Uni
   self.wake_at = -1.0
   self.cycling = false
   w.watch.read(paint)
-  if self.segs.length() == seg_padded {
+  if self.nsegs == seg_padded {
     self.segs_cut(seg_before)
   }
   let asked = self.wants_frame ||
@@ -2645,7 +2645,7 @@ fn Ctx::list_again(self : Ctx, k : RideKept, id : view::NodeId, bx : Double, by 
     0.0
   } else {
     self.segs_whole()
-    let by = (self.segs.length() / 4 - k.seg0).to_double()
+    let by = (self.nsegs / 4 - k.seg0).to_double()
     self.segs_put(k.segs, k.pack)
     by
   }

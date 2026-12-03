@@ -902,6 +902,11 @@ INVAR_EXT_GUARDS = {
         "fn next_epoch(cur : Int, stamps : Array[Int]) -> Int",
         "fn next_epoch_pair(cur : Int, stamps_a : Array[Int], stamps_b : Array[Int]) -> Int",
     ],
+    "packages/pixels/src/path.pion": [
+        "// INVAR-EXT: SVG path grammar tokens are strictly ASCII; index UTF-8 bytes directly to avoid U16_CACHE lock & rc_freeze.",
+        "fn path_unit(s : String, i : Int) -> Int",
+        "let n = self.s.length()",
+    ],
 }
 
 def is_allowed_overlay(fname: str) -> bool:

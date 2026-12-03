@@ -430,9 +430,9 @@ fn Ctx::row_replay(self : Ctx, d : RowDrawing, i : Int, dx : Double, dy : Double
     // (a band of a shape: its pieces put now among the frame's)
     if a[b + 5] == 11.0 {
       let first = (a[b + 12].to_int() - d.seg_from) * 4
-      a[b + 12] = (self.segs.length() / 4).to_double()
+      a[b + 12] = (self.nsegs / 4).to_double()
       for v in first..<(first + a[b + 13].to_int() * 4) {
-        self.segs.push(d.segs[v])
+        self.segs_push(d.segs[v])
       }
     }
     if d.tracks_owners {
@@ -558,7 +558,7 @@ fn Ctx::paint_list_row(self : Ctx, i : Int, alpha : Double) -> Unit {
   // (its targets kept with what it drew: found again with it)
   d.hits_valid = false
   let start = self.ninst
-  let segs = self.segs.length()
+  let segs = self.nsegs
   // (what of it lay outside what cuts it and was not painted: shown once moved, so not kept as drawn)
   let culled = paint_culled.v
   // (and what read the clock as it was painted, or waits for a moment: drawn as the clock goes)
@@ -653,7 +653,7 @@ fn Ctx::paint_list_row(self : Ctx, i : Int, alpha : Double) -> Unit {
     self.inst.blit_to(d.inst, len=floats, src_offset=start * inst_size)
     d.seg_from = segs / 4
     d.segs.clear()
-    for q in segs..<self.segs.length() {
+    for q in segs..<self.nsegs {
       d.segs.push(self.segs[q])
     }
     if plain {

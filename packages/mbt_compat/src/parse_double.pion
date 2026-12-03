@@ -11,14 +11,8 @@ struct ParseDecimal {
 }
 
 fn decimal_new() -> ParseDecimal {
-  let digits : Array[Byte] = []
-  let mut k = 0
-  while k < 800 {
-    digits.push(0.to_byte())
-    k = k + 1
-  }
   ParseDecimal::{
-    digits: digits,
+    digits: Array::make(800, 0.to_byte()),
     digits_num: 0,
     decimal_point: 0,
     negative: false,
@@ -380,11 +374,32 @@ fn check_double_underscore(s : String) -> Bool {
 
 /// Exact powers of 10 in IEEE-754 binary64 for Clinger's fast path (0..=22).
 fn exact_pow10(exp : Int) -> Double {
-  let tbl : Array[Double] = [
-    1.0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11,
-    1e12, 1e13, 1e14, 1e15, 1e16, 1e17, 1e18, 1e19, 1e20, 1e21, 1e22,
-  ]
-  tbl[exp]
+  match exp {
+    0 => 1.0
+    1 => 1e1
+    2 => 1e2
+    3 => 1e3
+    4 => 1e4
+    5 => 1e5
+    6 => 1e6
+    7 => 1e7
+    8 => 1e8
+    9 => 1e9
+    10 => 1e10
+    11 => 1e11
+    12 => 1e12
+    13 => 1e13
+    14 => 1e14
+    15 => 1e15
+    16 => 1e16
+    17 => 1e17
+    18 => 1e18
+    19 => 1e19
+    20 => 1e20
+    21 => 1e21
+    22 => 1e22
+    _ => 1.0
+  }
 }
 
 /// MoonBit `@strconv.parse_double(s)` / `@string.parse_double(s)` non-panicking `Result` form.
@@ -399,23 +414,22 @@ pub fn str_try_parse_double(s : String) -> Result[Double, String] {
   if n == 0 {
     return Err("parse_double: empty string")
   }
-  if !check_double_underscore(s) {
-    return Err("parse_double: invalid underscore")
-  }
   let mut i = 0
   let mut neg = false
-  if s.code_unit_at(0) == 45 {
+  let first_c = s.code_unit_at(0)
+  if first_c == 45 {
     neg = true
     i = 1
-  } else if s.code_unit_at(0) == 43 {
+  } else if first_c == 43 {
     i = 1
   }
   if i >= n {
     return Err("parse_double: no digits")
   }
-  // Special literals (cannot contain underscores; already validated)
+  // Special literals (only allocate slice/lower when first byte is n/N/i/I and length matches 3 or 8)
   let rest_len = n - i
-  if rest_len == 3 || rest_len == 8 {
+  let c0 = s.code_unit_at(i)
+  if (rest_len == 3 || rest_len == 8) && (c0 == 110 || c0 == 78 || c0 == 105 || c0 == 73) {
     let rest_lower = str_to_lower(s.slice(i, n))
     if rest_lower == "nan" {
       return Ok(double_nan())
@@ -425,34 +439,23 @@ pub fn str_try_parse_double(s : String) -> Result[Double, String] {
     }
   }
 
-  let d = decimal_new()
-  d.negative = neg
-  let mut has_dp = false
-  let mut has_digits = false
-  // Fast-path accumulator (Clinger)
+  let digits_start = i
+  let mut saw_underscore = false
+
+  // Zero-allocation Clinger fast path: handles exact single-rounding IEEE-754 floats
+  // without allocating the 800-byte ParseDecimal buffer.
+  let mut fast_has_dp = false
+  let mut fast_has_digits = false
   let mut fast_mant : UInt64 = 0UL
   let mut fast_many = false
   let mut fast_frac_digits = 0
 
   while i < n {
     let c = s.code_unit_at(i)
-    if c == 95 {
-      i = i + 1
-      continue
-    }
-    if c == 46 {
-      if has_dp {
-        return Err("parse_double: multiple decimal points")
-      }
-      has_dp = true
-      d.decimal_point = d.digits_num
-      i = i + 1
-      continue
-    }
     if c >= 48 && c <= 57 {
-      has_digits = true
+      fast_has_digits = true
       let dig = c - 48
-      if has_dp {
+      if fast_has_dp {
         fast_frac_digits = fast_frac_digits + 1
       }
       if !fast_many {
@@ -462,6 +465,108 @@ pub fn str_try_parse_double(s : String) -> Result[Double, String] {
           fast_many = true
         }
       }
+      i = i + 1
+      continue
+    }
+    if c == 46 {
+      if fast_has_dp {
+        return Err("parse_double: multiple decimal points")
+      }
+      fast_has_dp = true
+      i = i + 1
+      continue
+    }
+    if c == 95 {
+      if !saw_underscore {
+        if !check_double_underscore(s) {
+          return Err("parse_double: invalid underscore")
+        }
+        saw_underscore = true
+      }
+      i = i + 1
+      continue
+    }
+    break
+  }
+  if !fast_has_digits {
+    return Err("parse_double: no digits")
+  }
+
+  let mut fast_exp_val = 0
+  let mut fast_exp_sign = 1
+  if i < n && (s.code_unit_at(i) == 101 || s.code_unit_at(i) == 69) {
+    i = i + 1
+    if i < n && s.code_unit_at(i) == 43 {
+      i = i + 1
+    } else if i < n && s.code_unit_at(i) == 45 {
+      fast_exp_sign = -1
+      i = i + 1
+    }
+    if i < n && s.code_unit_at(i) == 95 {
+      return Err("parse_double: invalid underscore")
+    }
+    if i >= n || !(s.code_unit_at(i) >= 48 && s.code_unit_at(i) <= 57) {
+      return Err("parse_double: invalid exponent")
+    }
+    while i < n {
+      let c = s.code_unit_at(i)
+      if c >= 48 && c <= 57 {
+        if fast_exp_val < 100000 {
+          fast_exp_val = fast_exp_val * 10 + (c - 48)
+        } else {
+          fast_many = true
+        }
+        i = i + 1
+      } else if c == 95 {
+        if !saw_underscore {
+          if !check_double_underscore(s) {
+            return Err("parse_double: invalid underscore")
+          }
+          saw_underscore = true
+        }
+        i = i + 1
+      } else {
+        break
+      }
+    }
+  }
+  if i != n {
+    return Err("parse_double: trailing characters")
+  }
+
+  if !fast_many && fast_mant <= 9007199254740992UL {
+    let total_exp = fast_exp_sign * fast_exp_val - fast_frac_digits
+    if total_exp >= -22 && total_exp <= 22 {
+      let mut v = fast_mant.reinterpret_as_int64().to_double()
+      if total_exp > 0 {
+        v = v * exact_pow10(total_exp)
+      } else if total_exp < 0 {
+        v = v / exact_pow10(-total_exp)
+      }
+      return Ok(if neg { -v } else { v })
+    }
+  }
+
+  // Exact arbitrary-precision ParseDecimal slow path (subnormals, >15 digits, extreme exponents).
+  let d = decimal_new()
+  d.negative = neg
+  let mut has_dp = false
+  i = digits_start
+
+  while i < n {
+    let c = s.code_unit_at(i)
+    if c == 95 {
+      i = i + 1
+      continue
+    }
+    if c == 46 {
+      has_dp = true
+      d.decimal_point = d.digits_num
+      i = i + 1
+      continue
+    }
+    if c >= 48 && c <= 57 {
+      let dig = c - 48
       if dig == 0 && d.digits_num == 0 {
         if has_dp && d.decimal_point > -1000000 {
           d.decimal_point = d.decimal_point - 1
@@ -485,9 +590,6 @@ pub fn str_try_parse_double(s : String) -> Result[Double, String] {
     }
     break
   }
-  if !has_digits {
-    return Err("parse_double: no digits")
-  }
   if !has_dp {
     d.decimal_point = d.digits_num
   }
@@ -501,9 +603,6 @@ pub fn str_try_parse_double(s : String) -> Result[Double, String] {
     } else if i < n && s.code_unit_at(i) == 45 {
       exp_sign = -1
       i = i + 1
-    }
-    if i >= n || !(s.code_unit_at(i) >= 48 && s.code_unit_at(i) <= 57) {
-      return Err("parse_double: invalid exponent")
     }
     let effective_dp = d.decimal_point + d.overflowed
     let exp_limit = if exp_sign > 0 {
@@ -532,23 +631,6 @@ pub fn str_try_parse_double(s : String) -> Result[Double, String] {
       }
     }
     d.decimal_point = d.decimal_point + exp_sign * exp_val
-  }
-  if i != n {
-    return Err("parse_double: trailing characters")
-  }
-
-  // Clinger fast path: exact IEEE-754 single rounding when mantissa <= 2^53 and -22 <= exp <= 22
-  if !fast_many && d.overflowed == 0 && !d.truncated && fast_mant <= 9007199254740992UL {
-    let total_exp = exp_sign * exp_val - fast_frac_digits
-    if total_exp >= -22 && total_exp <= 22 {
-      let mut v = fast_mant.reinterpret_as_int64().to_double()
-      if total_exp > 0 {
-        v = v * exact_pow10(total_exp)
-      } else if total_exp < 0 {
-        v = v / exact_pow10(-total_exp)
-      }
-      return Ok(if neg { -v } else { v })
-    }
   }
 
   decimal_trim(d)

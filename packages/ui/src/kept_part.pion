@@ -321,8 +321,8 @@ fn Ctx::insts_replay(self : Ctx, insts : FixedArray[Double], floats : Int, segs 
   let a = self.inst
   let base = i0 * inst_size
   insts.blit_to(a, len=floats, dst_offset=base)
-  let seg0 = (self.segs.length() / 4).to_double()
-  mbt_compat::arr_append(self.segs, segs)
+  let seg0 = (self.nsegs / 4).to_double()
+  self.segs_append_arr(segs)
   let caps : mbt_compat::OrderedMap[Int, Int] = mbt_compat::ordered_map_new()
   for j in 0..<count {
     let b = base + j * inst_size
