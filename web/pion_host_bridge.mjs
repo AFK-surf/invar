@@ -123,9 +123,6 @@ export function attachHostBridge(rt, perfHooks = {}) {
   let modsHeld = 0;
   let desktopListenersAttached = false;
   const keyUpEvents = [];
-  let lastFrameWall = 0;
-  let framesDropped = 0;
-  let cpuMsTotal = 0;
 
   // Pointer lock delta accumulator
   let pointerDx = 0;
@@ -875,13 +872,8 @@ export function attachHostBridge(rt, perfHooks = {}) {
           const exp = rt.getExports();
           if (!exp || !exp.web_frame) return;
           const t0 = performance.now();
-          if (lastFrameWall > 0 && t0 - lastFrameWall > 34 && t0 - lastFrameWall < 1000) {
-            framesDropped += Math.max(0, Math.floor((t0 - lastFrameWall) / 16.67) - 1);
-          }
-          lastFrameWall = t0;
           exp.web_frame(w, h, scale, now);
           const dt = performance.now() - t0;
-          cpuMsTotal += dt;
           frameTimes.push(dt);
           if (frameTimes.length > 240) frameTimes.shift();
           if (!firstFrameReported) {
@@ -2061,11 +2053,13 @@ export function attachHostBridge(rt, perfHooks = {}) {
       const mem = rt.getMemory();
       return mem ? mem.buffer.byteLength : 0;
     },
+    // How many frames the app made were never drawn (none here: the page draws each frame as it is made).
     mb_web_frames_dropped() {
-      return framesDropped | 0;
+      return 0;
     },
+    // A browser does not report per-process/thread CPU time (-1: not known here).
     mb_web_cpu_ms() {
-      return cpuMsTotal;
+      return -1;
     },
     mb_web_perf_state() {
       return perfRecording ? 1 : 0;
