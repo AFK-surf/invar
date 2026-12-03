@@ -1525,6 +1525,23 @@ pub fn Tree::node_cycles(self : Tree, id : NodeId) -> Bool {
   }
 }
 
-
-
+///|
+/// Whether any node strictly below `outer` down to and including `inner` opted out of pointer events
+/// (`View::points(Is(false))`). Used by `drive`'s `tree_reaches_at` to reject decorative non-interactive
+/// descendants behind a `points(false)` veil even when an unrelated outer ancestor above `outer`
+/// also has `points(false)`, while still reaching interactive buttons inside a `points(false)` overlay.
+pub fn Tree::points_cut_between(self : Tree, outer : NodeId, inner : NodeId) -> Bool {
+  if !self.alive_id(outer) || !self.alive_id(inner) {
+    return false
+  }
+  let mut i = inner.at
+  while i >= 0 && i != outer.at {
+    let m = self.nodes[i]
+    if m.points_said && !m.points {
+      return true
+    }
+    i = m.parent
+  }
+  false
+}
 

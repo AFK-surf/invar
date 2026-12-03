@@ -515,26 +515,31 @@ fn reachable(c : Ctx, what : String) -> Array[(Double, Double)] {
 }
 
 ///|
-/// Whether a finger at (x, y) reaches node `target` of the window's tree: what a press there goes to is it, or holds it;
+/// Whether a finger at (x, y) reaches node `target` of the window's tree: what a press there goes to is it, or holds it
+/// (with no `points(false)` boundary strictly between the press target and `target`, matching runtime `Tree::target_at`
+/// which still hits interactive buttons inside a pass-through `points(false)` overlay while keeping decorative
+/// non-interactive descendants behind a `points(false)` veil unreachable);
 /// or, where a press goes to nothing (words that take no press of their own, nothing that does over them), what is
 /// found there first is it, what holds it, or what it holds, nothing lying over it. Or words that take no press of
 /// their own over what takes it under them (a sheet's title over the top that drags the sheet): what takes the press
 /// drawn before them, there in its own box (not a small button's finger room grown past its box), and what is drawn
 /// first there them; never a press of something they hold (a card's own ✕) nor of what lies over them.
 fn tree_reaches_at(c : Ctx, tree : view::Tree, target : view::NodeId, x : Double, y : Double) -> Bool {
-  if !tree.takes_points(target) {
-    return false
-  }
+  // INVAR-EXT: allow reaching interactive targets inside a `points(false)` pass-through overlay while blocking
+  // decorative descendants separated from their press ancestor by a `points(false)` boundary.
+  let takes = tree.takes_points(target)
   match view_presses_at(x, y) {
     Some(id) =>
-    tree.holds(id, target) ||
+    (tree.holds(id, target) && !tree.points_cut_between(id, target)) ||
     (
+      takes &&
       !tree.holds(target, id) &&
       tree_point_in(tree, id, x, y) &&
       (tree.drop_at(x, y) is Some(.OnNode(d)) && (tree.holds(d, target) || tree.holds(target, d))) &&
       tree.drawn_later(target, id)
     )
     Option::None =>
+    takes &&
     !old_root_hit(c, x, y, pressed=true) &&
     tree.drop_at(x, y) is Some(.OnNode(id)) &&
     (tree.holds(id, target) || tree.holds(target, id))
