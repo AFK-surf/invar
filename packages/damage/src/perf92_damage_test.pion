@@ -1,5 +1,5 @@
 // Perf-92 parity tests for `packages/damage/src/damage.pion` (halt-based checks that also run under `--release`):
-// - Fully unrolled `same_pair_diff` matches a chunked loop reference across all 60 slots, `-0.0 == +0.0`, and
+// - Compact 4-way loop `same_pair_diff` matches a chunked loop reference across all 60 slots, `-0.0 == +0.0`, and
 //   `NaN != NaN`.
 // - `common_sorted` multiplicity formula matches an independent multiset-difference reference of `(ra, rb)` with
 //   duplicates and disjoint sets.
