@@ -725,6 +725,8 @@ fn ordered_map_new_raw[K, V](
 }
 
 /// Empty map whose keys hash and compare with `hash` / `eq` (any key type).
+/// Callers must maintain the standard hash/eq contract (`eq(a, b) => hash(a) == hash(b)`):
+/// small maps (`<= 8` entries) compare keys directly with `eq` without hashing.
 pub fn OrderedMap::new_by[K, V](
   hash : (K) -> Int,
   eq : (K, K) -> Bool,
