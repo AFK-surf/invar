@@ -16941,8 +16941,10 @@ fn Tree::each_drawn_in_order(self : Tree, f : (Int, Int, Content, Double, Double
   let passing = drawing is Some(_)
   if drawing is Some(draws) && !kept {
     let mut next = len
+    let nodes = self.nodes
+    let order = self.order
     for let mut j = len - 1; j >= 0; j = j - 1 {
-      match self.nodes[self.order[j]].content {
+      match nodes[order[j]].content {
         Some(c) if draws(c) => next = j
         _ => ()
       }
@@ -16963,32 +16965,304 @@ fn Tree::each_drawn_in_order(self : Tree, f : (Int, Int, Content, Double, Double
   // (what flies: a container's old copy draws what it holds fainter than itself, Tree::held_a)
   let flying = self.flights.length() > 0
   let has_shared_moving = !self.shared_moving.is_empty()
-  // INVAR-EXT: hoist invariant arrays/flags and short-circuit rows_at >= 0 before grown_cut_at
-  let nodes = self.nodes
-  let order = self.order
-  let order_holder = self.order_holder
-  let order_end = self.order_end
   let has_stickies = !self.stickies.is_empty()
   let has_sec_stickies = !self.section_stickies.is_empty()
   let has_reveals = !self.reveals.is_empty()
   let has_map_checks = has_stickies || has_sec_stickies || has_reveals
   let paint_bits = if want_flags || has_map_checks { self.paint_map_bits_arr() } else { empty_paint_bits }
   let paint_bits_len = paint_bits.length()
+  if !flying && !has_shared_moving && offsets is None {
+    self.each_drawn_walk_fast(
+      f, wx, wy, wa, ws, ux, uy, nd, passing, inputs_only, want_flags,
+      has_stickies, has_sec_stickies, has_reveals, has_map_checks,
+      paint_bits, paint_bits_len, g, rg, len,
+    )
+  } else {
+    self.each_drawn_walk_full(
+      f, offsets, wx, wy, wa, ws, ux, uy, nd, passing, inputs_only, want_flags,
+      flying, has_shared_moving, has_stickies, has_sec_stickies, has_reveals, has_map_checks,
+      paint_bits, paint_bits_len, g, rg, len,
+    )
+  }
+  self.walking = self.walking - 1
+}
+
+///|
+// INVAR-EXT: Cold row-grid undo helper extracted from Tree::each_drawn_in_order.
+// (grown from its top on its block's way (flip_in's), or cut as tall as that way has it (Tree::grown_cut_of):
+// where that way has it, its row's put on the grid taken back, so that its foot, which the way holds where it
+// is, is not seen to shake by half a pixel as its row is put on the grid frame by frame against its growth)
+// (never over the top of what cuts it as it is drawn, its row's or one in it: cut there as it opens)
+fn Tree::each_drawn_row_grid_adjust(
+  self : Tree,
+  node_at : Int,
+  rows_at : Int,
+  y : Double,
+  wy : FixedArray[Double],
+) -> Double {
+  let (r, cut) = self.grid_row_of(node_at, rows_at, wy)
+  if r >= 0 {
+    dmax(y - self.nodes[r].grid_put, dmin(y, cut))
+  } else {
+    y
+  }
+}
+
+///|
+// INVAR-EXT: Cold sticky/reveal helper extracted from Tree::each_drawn_in_order.
+fn Tree::each_drawn_apply_map_checks(
+  self : Tree,
+  i : Int,
+  node_at : Int,
+  n : Node,
+  y0 : Double,
+  ly0 : Double,
+  a0 : Double,
+  s : Double,
+  map_bits : Int,
+  wy : FixedArray[Double],
+  ws : FixedArray[Double],
+  has_stickies : Bool,
+  has_sec_stickies : Bool,
+  has_reveals : Bool,
+) -> (Double, Double, Double) {
+  let mut y = y0
+  let mut ly = ly0
+  let mut a = a0
+  // (held at a top as what scrolls it moves: View::sticky / View::sticky_section; none said, nothing looked at)
+  if has_stickies && (map_bits & paint_map_sticky) != 0 && mbt_compat::ordered_map_contains_mapkey(self.stickies, node_at) {
+    let dy = self.sticky_dy_plain_arrays(i, node_at, n, y, s, wy, ws)
+    if dy != 0.0 {
+      y = y + dy
+      ly = ly + dy
+    }
+  } else if has_sec_stickies && (map_bits & paint_map_sec_sticky) != 0 && mbt_compat::ordered_map_contains_mapkey(self.section_stickies, node_at) {
+    let dy = self.sticky_dy_section_arrays(node_at, n, y, s, ws)
+    if dy != 0.0 {
+      y = y + dy
+      ly = ly + dy
+    }
+  }
+  // (what reveals what it holds, its reveal not yet begun (a face still on its way to it): none of it seen, it
+  // and all it holds, as the paint draws none of it: View::spatial_reveal)
+  if has_reveals && (map_bits & paint_map_reveal) != 0 && self.reveal_waits(node_at, n.gen) {
+    a = 0.0
+  }
+  (y, ly, a)
+}
+
+///|
+// INVAR-EXT: Compact non-flying walk extracted from Tree::each_drawn_in_order (when !flying && !has_shared_moving &&
+// offsets is None) to cut register spills & RC overhead. Mirrors `each_drawn_walk_full` line-for-line on all shared
+// steps: any upstream sync or behavior change MUST update both `each_drawn_walk_full` and `each_drawn_walk_fast`.
+fn Tree::each_drawn_walk_fast(
+  self : Tree,
+  f : (Int, Int, Content, Double, Double, Double, Double, Double, Double) -> Bool,
+  wx : FixedArray[Double],
+  wy : FixedArray[Double],
+  wa : FixedArray[Double],
+  ws : FixedArray[Double],
+  ux : FixedArray[Double],
+  uy : FixedArray[Double],
+  nd : FixedArray[Int],
+  passing : Bool,
+  inputs_only : Bool,
+  want_flags : Bool,
+  has_stickies : Bool,
+  has_sec_stickies : Bool,
+  has_reveals : Bool,
+  has_map_checks : Bool,
+  paint_bits : Array[Int],
+  paint_bits_len : Int,
+  g : Double,
+  rg : Double,
+  len : Int,
+) -> Unit {
+  let nodes = self.nodes
+  let order = self.order
+  let order_holder = self.order_holder
+  let order_end = self.order_end
+  let mut rows_at = -1
+  let mut i = 0
+  let mut cur_len = len
+  while i < cur_len {
+    let h = order_holder[i]
+    if passing && h > 0 && nd[i] >= order_end[i] {
+      i = order_end[i]
+      continue
+    }
+    let node_at = order[i]
+    let n = nodes[node_at]
+    if n.out || (inputs_only && n.inputs_in == 0) {
+      i = order_end[i]
+      continue
+    }
+    let mut ox = 0.0
+    let mut oy = 0.0
+    {
+      let doff = n.look.drawn_off
+      ox = doff.0
+      oy = doff.1
+    }
+    if (ox != 0.0 || oy != 0.0) && g > 0.0 && !n.look.drawn_exact {
+      ox = (ox * g).round() / g
+      oy = (oy * g).round() / g
+    }
+    let mut s = n.ls
+    let mut lx = n.lx
+    let mut ly = n.ly
+    let mut x = lx + ox
+    let mut y = ly + oy
+    if s != 1.0 {
+      let d = 1.0 - s
+      x = x + d * n.lpx
+      y = y + d * n.lpy
+    }
+    let mut a = n.la
+    if n.scroll_off is Some(_) {
+      if n.list_rows && rg > 0.0 {
+        rows_at = i
+      }
+      let (sx, sy) = self.scroll_off_now(n)
+      x = x + sx
+      y = y + sy
+      lx = lx + sx
+      ly = ly + sy
+    }
+    if h >= 0 {
+      let bs = ws[h]
+      if bs != 1.0 {
+        x = wx[h] + bs * x
+        y = wy[h] + bs * y
+        s = bs * s
+      } else {
+        x = wx[h] + x
+        y = wy[h] + y
+      }
+      a = wa[h] * a
+      lx = ux[h] + lx
+      ly = uy[h] + ly
+      if rows_at >= 0 {
+        if h == rows_at {
+          if s == 1.0 {
+            let was = y
+            y = row_on_grid(y, rg)
+            ly = row_on_grid(ly, rg)
+            n.grid_put = y - was - n.near_rest
+          } else {
+            n.grid_put = 0.0
+          }
+        } else {
+          let mut need_grid_adj = false
+          let mut check_grown_cut = false
+          {
+            let fi = n.flip_in
+            if fi.2 != 1.0 {
+              need_grid_adj = true
+            } else if fi.1 > 0.0 {
+              check_grown_cut = true
+            }
+          }
+          if need_grid_adj || (check_grown_cut && self.grown_cut_at(node_at) > 0.0) {
+            y = self.each_drawn_row_grid_adjust(node_at, rows_at, y, wy)
+          }
+        }
+      }
+    }
+    let mut map_bits = 0
+    if has_map_checks || want_flags {
+      if node_at < paint_bits_len {
+        map_bits = paint_bits[node_at]
+      }
+      if has_map_checks && (map_bits & paint_map_walk_checks) != 0 {
+        let (ny, nly, na) = self.each_drawn_apply_map_checks(
+          i, node_at, n, y, ly, a, s, map_bits, wy, ws,
+          has_stickies, has_sec_stickies, has_reveals,
+        )
+        y = ny
+        ly = nly
+        a = na
+      }
+    }
+    { wx[i] = x }
+    { wy[i] = y }
+    { wa[i] = a }
+    { ws[i] = s }
+    { ux[i] = lx }
+    { uy[i] = ly }
+    match n.content {
+      Some(c) => {
+        let pflags = if want_flags {
+          let holder_at = if h >= 0 { order[h] } else { -1 }
+          self.node_paint_flags_fast(node_at, holder_at, n, n.look, map_bits, paint_bits, paint_bits_len, false)
+        } else {
+          0
+        }
+        let skip = f(i, pflags, c, x, y, a, s, lx, ly)
+        let o_len = self.order.length()
+        if o_len < cur_len {
+          cur_len = o_len
+        }
+        if skip {
+          i = if i < cur_len { order_end[i] } else { cur_len }
+          continue
+        }
+      }
+      None => ()
+    }
+    i = i + 1
+  }
+}
+
+///|
+// INVAR-EXT: Full walk (flights, shared_moving, or custom scroll offsets) extracted from Tree::each_drawn_in_order;
+// preserves upstream comments verbatim for 1:1 sync traceability (keep `each_drawn_walk_fast` in sync).
+fn Tree::each_drawn_walk_full(
+  self : Tree,
+  f : (Int, Int, Content, Double, Double, Double, Double, Double, Double) -> Bool,
+  offsets : Option[(Content) -> Bool],
+  wx : FixedArray[Double],
+  wy : FixedArray[Double],
+  wa : FixedArray[Double],
+  ws : FixedArray[Double],
+  ux : FixedArray[Double],
+  uy : FixedArray[Double],
+  nd : FixedArray[Int],
+  passing : Bool,
+  inputs_only : Bool,
+  want_flags : Bool,
+  flying : Bool,
+  has_shared_moving : Bool,
+  has_stickies : Bool,
+  has_sec_stickies : Bool,
+  has_reveals : Bool,
+  has_map_checks : Bool,
+  paint_bits : Array[Int],
+  paint_bits_len : Int,
+  g : Double,
+  rg : Double,
+  len : Int,
+) -> Unit {
+  // INVAR-EXT: hoist invariant arrays/flags and short-circuit rows_at >= 0 before grown_cut_at
+  let nodes = self.nodes
+  let order = self.order
+  let order_holder = self.order_holder
+  let order_end = self.order_end
   let mut rows_at = -1
   let mut i = 0
   let mut cur_len = len
   while i < cur_len {
     // (each read and written unchecked: `i` within `cur_len <= order.length()`, the order's three arrays as long as it,
     // each node it names one of the tree's, what holds it before it in the order, the walk's room fitted to `len`)
-    let node_at = order[i]
-    let n = nodes[node_at]
     let h = order_holder[i]
-    // (left out: it and all it holds, the order's run of them passed over at once)
-    if n.out || (inputs_only && n.inputs_in == 0) {
+    if passing && h > 0 && nd[i] >= order_end[i] {
       i = order_end[i]
       continue
     }
-    if passing && h > 0 && nd[i] >= order_end[i] {
+    let node_at = order[i]
+    let n = nodes[node_at]
+    // (left out: it and all it holds, the order's run of them passed over at once)
+    if n.out || (inputs_only && n.inputs_in == 0) {
       i = order_end[i]
       continue
     }
@@ -16996,29 +17270,33 @@ fn Tree::each_drawn_in_order(self : Tree, f : (Int, Int, Content, Double, Double
     // as that leaves it)
     // (drawn off where it is laid out, drawn only, by whole pixels where the host says how many a point, or exactly as
     // far as said where it says so: View::drawn_off)
-    let look = n.look
-    let mut ox = look.drawn_off.0
-    let mut oy = look.drawn_off.1
+    let mut ox = 0.0
+    let mut oy = 0.0
+    {
+      let doff = n.look.drawn_off
+      ox = doff.0
+      oy = doff.1
+    }
     // (whole pixels of the host's, in its own terms, as an old view's look's dx is before what holds it is drawn
     // bigger or smaller: draw.mbt's on_pixels(look.dx, scale))
-    if (ox != 0.0 || oy != 0.0) && g > 0.0 && !look.drawn_exact {
+    if (ox != 0.0 || oy != 0.0) && g > 0.0 && !n.look.drawn_exact {
       ox = (ox * g).round() / g
       oy = (oy * g).round() / g
     }
     // (numbers each its own, no tuple of them made for each node)
     let mut s = n.ls
-    let mut x = n.lx + ox
-    let mut y = n.ly + oy
+    // (and were nothing grown or shrunk nor drawn off: its words set on the pixels there, then drawn off by whole
+    // pixels, as an old view's are painted where they are laid out and then moved by its look)
+    let mut lx = n.lx
+    let mut ly = n.ly
+    let mut x = lx + ox
+    let mut y = ly + oy
     if s != 1.0 {
       let d = 1.0 - s
       x = x + d * n.lpx
       y = y + d * n.lpy
     }
     let mut a = n.la
-    // (and were nothing grown or shrunk nor drawn off: its words set on the pixels there, then drawn off by whole
-    // pixels, as an old view's are painted where they are laid out and then moved by its look)
-    let mut lx = n.lx
-    let mut ly = n.ly
     // (as far as a column scrolls it now (Node's scroll_off), but where `offsets` says it is not: what it holds drawn
     // as it is placed in it, it drawn off as a whole by what hosts it, a page's list's header)
     if n.scroll_off is Some(_) {
@@ -17075,23 +17353,34 @@ fn Tree::each_drawn_in_order(self : Tree, f : (Int, Int, Content, Double, Double
       }
       // (a page's list's row on its host's pixels, drawn as big as it is laid out: its top the grid's own number for
       // where it is, however it was summed there: row_on_grid)
-      if h == rows_at {
-        if s == 1.0 {
-          let was = y
-          y = row_on_grid(y, rg)
-          ly = row_on_grid(ly, rg)
-          n.grid_put = y - was - n.near_rest
+      if rows_at >= 0 {
+        if h == rows_at {
+          if s == 1.0 {
+            let was = y
+            y = row_on_grid(y, rg)
+            ly = row_on_grid(ly, rg)
+            n.grid_put = y - was - n.near_rest
+          } else {
+            n.grid_put = 0.0
+          }
         } else {
-          n.grid_put = 0.0
-        }
-      } else if rows_at >= 0 && (n.flip_in.2 != 1.0 || self.grown_cut_at(node_at) > 0.0) {
-        // (grown from its top on its block's way (flip_in's), or cut as tall as that way has it (Tree::grown_cut_of):
-        // where that way has it, its row's put on the grid taken back, so that its foot, which the way holds where it
-        // is, is not seen to shake by half a pixel as its row is put on the grid frame by frame against its growth)
-        // (never over the top of what cuts it as it is drawn, its row's or one in it: cut there as it opens)
-        let (r, cut) = self.grid_row_of(node_at, rows_at, wy)
-        if r >= 0 {
-          y = dmax(y - nodes[r].grid_put, dmin(y, cut))
+          // (grown from its top on its block's way (flip_in's), or cut as tall as that way has it (Tree::grown_cut_of):
+          // where that way has it, its row's put on the grid taken back, so that its foot, which the way holds where it
+          // is, is not seen to shake by half a pixel as its row is put on the grid frame by frame against its growth)
+          // (never over the top of what cuts it as it is drawn, its row's or one in it: cut there as it opens)
+          let mut need_grid_adj = false
+          let mut check_grown_cut = false
+          {
+            let fi = n.flip_in
+            if fi.2 != 1.0 {
+              need_grid_adj = true
+            } else if fi.1 > 0.0 {
+              check_grown_cut = true
+            }
+          }
+          if need_grid_adj || (check_grown_cut && self.grown_cut_at(node_at) > 0.0) {
+            y = self.each_drawn_row_grid_adjust(node_at, rows_at, y, wy)
+          }
         }
       }
     }
@@ -17117,26 +17406,14 @@ fn Tree::each_drawn_in_order(self : Tree, f : (Int, Int, Content, Double, Double
       if node_at < paint_bits_len {
         map_bits = paint_bits[node_at]
       }
-      if has_map_checks && map_bits != 0 {
-        // (held at a top as what scrolls it moves: View::sticky / View::sticky_section; none said, nothing looked at)
-        if has_stickies && (map_bits & paint_map_sticky) != 0 && mbt_compat::ordered_map_contains_mapkey(self.stickies, node_at) {
-          let dy = self.sticky_dy_plain_arrays(i, node_at, n, y, s, wy, ws)
-          if dy != 0.0 {
-            y = y + dy
-            ly = ly + dy
-          }
-        } else if has_sec_stickies && (map_bits & paint_map_sec_sticky) != 0 && mbt_compat::ordered_map_contains_mapkey(self.section_stickies, node_at) {
-          let dy = self.sticky_dy_section_arrays(node_at, n, y, s, ws)
-          if dy != 0.0 {
-            y = y + dy
-            ly = ly + dy
-          }
-        }
-        // (what reveals what it holds, its reveal not yet begun (a face still on its way to it): none of it seen, it
-        // and all it holds, as the paint draws none of it: View::spatial_reveal)
-        if has_reveals && (map_bits & paint_map_reveal) != 0 && self.reveal_waits(node_at, n.gen) {
-          a = 0.0
-        }
+      if has_map_checks && (map_bits & paint_map_walk_checks) != 0 {
+        let (ny, nly, na) = self.each_drawn_apply_map_checks(
+          i, node_at, n, y, ly, a, s, map_bits, wy, ws,
+          has_stickies, has_sec_stickies, has_reveals,
+        )
+        y = ny
+        ly = nly
+        a = na
       }
     }
     { wx[i] = x }
@@ -17149,7 +17426,7 @@ fn Tree::each_drawn_in_order(self : Tree, f : (Int, Int, Content, Double, Double
       Some(c) => {
         let pflags = if want_flags {
           let holder_at = if h >= 0 { order[h] } else { -1 }
-          self.node_paint_flags_fast(node_at, holder_at, n, look, map_bits, paint_bits, paint_bits_len, flying)
+          self.node_paint_flags_fast(node_at, holder_at, n, n.look, map_bits, paint_bits, paint_bits_len, flying)
         } else {
           0
         }
@@ -17170,7 +17447,6 @@ fn Tree::each_drawn_in_order(self : Tree, f : (Int, Int, Content, Double, Double
     }
     i = i + 1
   }
-  self.walking = self.walking - 1
 }
 
 ///|
@@ -17258,9 +17534,12 @@ pub fn Tree::drawn_one(self : Tree, id : NodeId) -> Option[(Content, Double, Dou
       } else if rows_kids {
         row_put = 0.0
         cut_y = mbt_compat::double_neg_inf()
-      } else if n.flip_in.2 != 1.0 || self.grown_cut_at(self.order[path[k]]) > 0.0 {
-        // (as Tree::each_drawn_in_order: its row's put on the grid taken back, never over what cuts it)
-        ny = dmax(ny - row_put, dmin(ny, cut_y))
+      } else {
+        let fi = n.flip_in
+        if fi.2 != 1.0 || (fi.1 > 0.0 && self.grown_cut_at(self.order[path[k]]) > 0.0) {
+          // (as Tree::each_drawn_in_order: its row's put on the grid taken back, never over what cuts it)
+          ny = dmax(ny - row_put, dmin(ny, cut_y))
+        }
       }
       if n.look.clips && ny > cut_y {
         cut_y = ny

@@ -414,15 +414,29 @@ pub fn hash_combine(a : Int, b : Int) -> Int {
 }
 
 /// FNV-1a over the UTF-8 bytes of `s`, finalized with `hash_mix`.
+/// Keep the 4-byte-unrolled body in sync with `impl MapKey for String::key_hash`
+/// (inlined there to remain a zero-call leaf function; parity enforced in `ordered_map_test.pion`).
 pub fn hash_string(s : String) -> Int {
   let mut h = -2128831035
   let n = s.length()
   let mut i = 0
+  let lim = n - 3
+  while i < lim {
+    h = (h ^ s.code_unit_at(i)) * 16777619
+    h = (h ^ s.code_unit_at(i + 1)) * 16777619
+    h = (h ^ s.code_unit_at(i + 2)) * 16777619
+    h = (h ^ s.code_unit_at(i + 3)) * 16777619
+    i = i + 4
+  }
   while i < n {
     h = (h ^ s.code_unit_at(i)) * 16777619
     i = i + 1
   }
-  hash_mix(h)
+  h = h ^ ((h >> 16) & 0xFFFF)
+  h = h * -2048144789
+  h = h ^ ((h >> 13) & 0x7FFFF)
+  h = h * -1028477387
+  h ^ ((h >> 16) & 0xFFFF)
 }
 
 impl MapKey for Int {
@@ -536,7 +550,28 @@ impl MapKey for String {
   fn key_hash(self : String) -> Int {
     // Fast FNV-1a over raw UTF-8 code units (internal bucket placement only;
     // `MbtHash` / `mbt_hash` retains bit-for-bit MoonBit UTF-16 xxHash32).
-    hash_string(self)
+    // Inlined directly from `hash_string` to remain a zero-call leaf function;
+    // keep both implementations identical (parity enforced in `ordered_map_test.pion`).
+    let mut h = -2128831035
+    let n = self.length()
+    let mut i = 0
+    let lim = n - 3
+    while i < lim {
+      h = (h ^ self.code_unit_at(i)) * 16777619
+      h = (h ^ self.code_unit_at(i + 1)) * 16777619
+      h = (h ^ self.code_unit_at(i + 2)) * 16777619
+      h = (h ^ self.code_unit_at(i + 3)) * 16777619
+      i = i + 4
+    }
+    while i < n {
+      h = (h ^ self.code_unit_at(i)) * 16777619
+      i = i + 1
+    }
+    h = h ^ ((h >> 16) & 0xFFFF)
+    h = h * -2048144789
+    h = h ^ ((h >> 13) & 0x7FFFF)
+    h = h * -1028477387
+    h ^ ((h >> 16) & 0xFFFF)
   }
 
   fn key_eq(self : String, other : String) -> Bool {
@@ -962,6 +997,7 @@ fn OrderedKeys::find_entry[K](self : OrderedKeys[K], k : K) -> Int {
 }
 
 /// Pure `MapKey` entry lookup; panics if constructed via `new_by`.
+/// Callers check `count == 0` (and `is_custom_by`) inline on hot paths.
 fn OrderedKeys::find_entry_mapkey[K : MapKey](
   self : OrderedKeys[K],
   key : K,
@@ -969,9 +1005,6 @@ fn OrderedKeys::find_entry_mapkey[K : MapKey](
 ) -> Int {
   if self.is_custom_by {
     panic(fn_name + ": custom new_by comparator is not allowed")
-  }
-  if self.count == 0 {
-    return -1
   }
   let h = key.key_hash()
   let mask = self.slots.length() - 1
@@ -1212,7 +1245,14 @@ pub fn OrderedMap::copy[K, V](self : OrderedMap[K, V]) -> OrderedMap[K, V] {
 /// Pure `MapKey` lookup for `OrderedMap`: fails closed if constructed via `new_by`,
 /// otherwise probes directly with `MapKey::key_hash`/`key_eq` and zero closure calls.
 pub fn ordered_map_get_mapkey[K : MapKey, V](m : OrderedMap[K, V], key : K) -> Option[V] {
-  let e = m.keys_tbl.find_entry_mapkey(key, "ordered_map_get_mapkey")
+  let kt = m.keys_tbl
+  if kt.count == 0 {
+    if kt.is_custom_by {
+      panic("ordered_map_get_mapkey: custom new_by comparator is not allowed")
+    }
+    return None
+  }
+  let e = kt.find_entry_mapkey(key, "ordered_map_get_mapkey")
   if e < 0 {
     None
   } else {
@@ -1223,7 +1263,14 @@ pub fn ordered_map_get_mapkey[K : MapKey, V](m : OrderedMap[K, V], key : K) -> O
 /// Pure `MapKey` membership test for `OrderedMap`: fails closed if constructed via `new_by`,
 /// otherwise probes directly with `MapKey::key_hash`/`key_eq` and zero closure calls.
 pub fn ordered_map_contains_mapkey[K : MapKey, V](m : OrderedMap[K, V], key : K) -> Bool {
-  m.keys_tbl.find_entry_mapkey(key, "ordered_map_contains_mapkey") >= 0
+  let kt = m.keys_tbl
+  if kt.count == 0 {
+    if kt.is_custom_by {
+      panic("ordered_map_contains_mapkey: custom new_by comparator is not allowed")
+    }
+    return false
+  }
+  kt.find_entry_mapkey(key, "ordered_map_contains_mapkey") >= 0
 }
 
 /// True iff `m` was constructed with a custom `new_by` comparator.
