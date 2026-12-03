@@ -1,0 +1,328 @@
+// End-to-end `lg::assert_apple_ui` & `ui::Tester::assert_ui_craft` regression gates for
+// `liquid_bottom_tabs_node`, `liquid_collapsible_tabs_node`, and overlay/navigation components.
+
+import "signals"
+import "ui"
+import "view"
+
+test "lg_bottom_tabs_standalone_and_keyboard_focus_passes_apple_ui_light_and_dark" {
+  let darks = [false, true]
+  let heights = [tabs_h, 44.0]
+  for dark in darks {
+    for h in heights {
+      set_dark(Some(dark))
+      let sel = signals::signal(0)
+      let t = ui::Tester::tree(fn(root : view::View) {
+        let _ = root
+        .fill()
+        .ground(view::Live::By(fn() { surface().canvas }))
+        .padding(view::Live::Is((16.0, 24.0, 16.0, 24.0)))
+        let _ = liquid_bottom_tabs_node(
+          root,
+          ["Overview", "Mesh", "Inspector", "Rules"],
+          fn() { sel.get() },
+          fn(i) { sel.set(i) },
+          label="Navigation",
+          height=h,
+        )
+      }, w=390.0, h=400.0)
+      let tag = "bottom_tabs_standalone_dark=\{dark}_h=\{h}"
+      assert_apple_ui(t, label=tag)
+      // Verify keyboard Tab focus ring on edge and middle tabs satisfies concentric corners + focus_visible
+      t.key(ui::key_tab)
+      t.frame()
+      assert_apple_ui(t, label="\{tag}_focused_first")
+      t.key(ui::key_code_right)
+      t.run_shown(400.0)
+      debug_assert(sel.get() == 1, "ArrowRight from first tab must select index 1, got \{sel.get()}")
+      assert_apple_ui(t, label="\{tag}_focused_middle")
+      // Tap switches tab cleanly
+      t.tap_by_name("Rules")
+      t.run_shown(600.0)
+      debug_assert(sel.get() == 3, "tapping Rules must select index 3")
+      assert_apple_ui(t, label="\{tag}_after_tap")
+      // Cross-tab drag from Rules (index 3) back to Overview (index 0)
+      let from = match t.drawn_by_name("Rules") {
+        Some(b) => b
+        None => abort("missing Rules tab")
+      }
+      let to = match t.drawn_by_name("Overview") {
+        Some(b) => b
+        None => abort("missing Overview tab")
+      }
+      t.drag(from.x + from.w / 2.0, from.y + from.h / 2.0, to.x + to.w / 2.0, to.y + to.h / 2.0)
+      t.run_shown(600.0)
+      debug_assert(sel.get() == 0, "dragging Rules -> Overview must select index 0, got \{sel.get()}")
+      assert_apple_ui(t, label="\{tag}_after_drag")
+      t.dispose()
+    }
+  }
+  set_dark(None)
+}
+
+test "lg_page_shell_with_bottom_tabs_390x844_light_and_dark_before_and_after_scroll" {
+  let darks = [false, true]
+  for dark in darks {
+    set_dark(Some(dark))
+    let sel = signals::signal(2)
+    let content_hits = signals::signal(0)
+    let sc = view::Scroll::new()
+    let t = ui::Tester::tree(fn(root : view::View) {
+      let _ = page_shell_node(
+        root,
+        fn(body : view::View) {
+          let _ = body.padding(view::Live::Is((16.0, 8.0, 16.0, 8.0))).gap(view::Live::Is(12.0))
+          let mut i = 0
+          while i < 18 {
+            let idx = i
+            let _ = surface_card_node(body, fn(c : view::View) {
+              let _ = c.row(view::Live::Is(true)).lies_along(view::Live::Is(view::Lies::Between)).lines_up(view::Live::Is(Some(view::Along::Middle)))
+              let _ = c.words(view::Live::Is("Flow item \{idx}"), look=words_at(14.0, weight=500)).ink(view::Live::By(fn() { surface().ink }))
+              let _ = liquid_button_node(c, fn() { "Inspect \{idx}" }, fn() { content_hits.set(content_hits.get() + 1) }, flat=true, height=30.0)
+            })
+            i += 1
+          }
+        },
+        title=fn() { "Overview" },
+        bottom_height=tabs_h,
+        scroll=sc,
+        bottom=fn(bot : view::View) {
+          let _ = liquid_bottom_tabs_node(
+            bot,
+            ["Overview", "Mesh", "Inspector", "Rules"],
+            fn() { sel.get() },
+            fn(i) { sel.set(i) },
+            label="Navigation",
+          )
+        },
+      )
+    }, w=390.0, h=844.0)
+    assert_apple_ui(t, label="page_shell_bottom_tabs_rest_dark=\{dark}")
+    // Scroll content underneath the floating BottomTabs bar and re-audit
+    t.wheel(195.0, 400.0, -240.0)
+    t.run_shown(400.0)
+    assert_apple_ui(t, label="page_shell_bottom_tabs_scrolled_dark=\{dark}")
+    // Tapping the outer 8pt capsule padding on left and right must select first/last tab and NEVER click through to scrolled content underneath
+    let first = match t.drawn_by_name("Overview", role=view::Role::Tab) {
+      Some(b) => b
+      None => abort("missing Overview tab in PageShell")
+    }
+    let last = match t.drawn_by_name("Rules", role=view::Role::Tab) {
+      Some(b) => b
+      None => abort("missing Rules tab in PageShell")
+    }
+    t.tap(first.x - 4.0, first.y + first.h / 2.0)
+    t.run_shown(600.0)
+    debug_assert(sel.get() == 0, "tapping left 8pt capsule edge must select tab 0, got \{sel.get()}")
+    debug_assert(content_hits.get() == 0, "tapping left 8pt capsule edge must not click through to content, got \{content_hits.get()}")
+    t.tap(last.x + last.w + 4.0, last.y + last.h / 2.0)
+    t.run_shown(600.0)
+    debug_assert(sel.get() == 3, "tapping right 8pt capsule edge must select tab 3, got \{sel.get()}")
+    debug_assert(content_hits.get() == 0, "tapping right 8pt capsule edge must not click through to content, got \{content_hits.get()}")
+    // Drag starting inside left 8pt capsule padding across to Inspector (index 2)
+    let mid = match t.drawn_by_name("Inspector", role=view::Role::Tab) {
+      Some(b) => b
+      None => abort("missing Inspector tab in PageShell")
+    }
+    t.drag(first.x - 4.0, first.y + first.h / 2.0, mid.x + mid.w / 2.0, mid.y + mid.h / 2.0, steps=40)
+    t.run_shown(600.0)
+    debug_assert(sel.get() == 2, "dragging from left 8pt edge to Inspector must select index 2, got \{sel.get()}")
+    debug_assert(content_hits.get() == 0, "dragging from left 8pt edge must not click through, got \{content_hits.get()}")
+    assert_apple_ui(t, label="page_shell_bottom_tabs_switched_dark=\{dark}")
+    t.dispose()
+  }
+  set_dark(None)
+}
+
+test "lg_collapsible_tabs_expanded_and_minimized_passes_apple_ui_light_and_dark" {
+  let darks = [false, true]
+  for dark in darks {
+    set_dark(Some(dark))
+    let sel = signals::signal(0)
+    let min = signals::signal(false)
+    let t = ui::Tester::tree(fn(root : view::View) {
+      let _ = root
+      .fill()
+      .ground(view::Live::By(fn() { surface().canvas }))
+      .padding(view::Live::Is((16.0, 24.0, 16.0, 24.0)))
+      let _ = liquid_collapsible_tabs_node(
+        root,
+        ["Home", "Search", "Settings"],
+        fn() { sel.get() },
+        fn(i) { sel.set(i) },
+        fn() { min.get() },
+        fn() { min.set(false) },
+        fn() { () },
+      )
+    }, w=390.0, h=400.0)
+    assert_apple_ui(t, label="collapsible_tabs_expanded_dark=\{dark}")
+    // Tap switches tab cleanly
+    t.tap_by_name("Settings")
+    t.run_shown(600.0)
+    debug_assert(sel.get() == 2, "tapping Settings in CollapsibleTabs must select index 2")
+    assert_apple_ui(t, label="collapsible_tabs_tapped_dark=\{dark}")
+    // Cross-tab drag from Settings (index 2) back to Home (index 0)
+    let from = match t.drawn_by_name("Settings") {
+      Some(b) => b
+      None => abort("missing Settings tab")
+    }
+    let to = match t.drawn_by_name("Home") {
+      Some(b) => b
+      None => abort("missing Home tab")
+    }
+    t.drag(from.x + from.w / 2.0, from.y + from.h / 2.0, to.x + to.w / 2.0, to.y + to.h / 2.0)
+    t.run_shown(600.0)
+    debug_assert(sel.get() == 0, "dragging Settings -> Home must select index 0, got \{sel.get()}")
+    assert_apple_ui(t, label="collapsible_tabs_dragged_dark=\{dark}")
+    // Outer 8pt left and right capsule edge padding selects first/last tab without falling through
+    t.tap(from.x + from.w + 4.0, from.y + from.h / 2.0)
+    t.run_shown(600.0)
+    debug_assert(sel.get() == 2, "tapping CollapsibleTabs right 8pt edge must select index 2, got \{sel.get()}")
+    t.tap(to.x - 4.0, to.y + to.h / 2.0)
+    t.run_shown(600.0)
+    debug_assert(sel.get() == 0, "tapping CollapsibleTabs left 8pt edge must select index 0, got \{sel.get()}")
+    // Keyboard focus passes audit
+    t.key(ui::key_tab)
+    t.frame()
+    assert_apple_ui(t, label="collapsible_tabs_focused_dark=\{dark}")
+    // Minimized state passes audit
+    min.set(true)
+    t.run_shown(600.0)
+    assert_apple_ui(t, label="collapsible_tabs_minimized_dark=\{dark}")
+    t.dispose()
+  }
+  set_dark(None)
+}
+
+test "lg_overlays_and_navigation_pass_apple_ui" {
+  let darks = [false, true]
+  for dark in darks {
+    set_dark(Some(dark))
+
+    // 1. Dialog (including 30pt capsules inside 36pt hit wrappers)
+    let open_d = signals::signal(true)
+    let td = ui::Tester::tree(fn(root : view::View) {
+      let _ = root.fill().ground(view::Live::By(fn() { surface().canvas }))
+      let _ = liquid_dialog_node(
+        root,
+        fn() { open_d.get() },
+        fn() { open_d.set(false) },
+        fn() { "Delete Rule" },
+        fn() { "This action cannot be undone." },
+        on_action=fn() { open_d.set(false) },
+      )
+    }, w=420.0, h=500.0)
+    td.run_shown(400.0)
+    assert_apple_ui(td, label="liquid_dialog_dark=\{dark}", allow_large_overlay=true)
+    td.dispose()
+
+    // 2. Drawer (after slide-in transition completes)
+    let open_dr = signals::signal(true)
+    let tdr = ui::Tester::tree(fn(root : view::View) {
+      let _ = root.fill().ground(view::Live::By(fn() { surface().canvas }))
+      let _ = liquid_drawer_node(
+        root,
+        fn() { open_dr.get() },
+        fn() { open_dr.set(false) },
+        fn() { "Inspector" },
+        fn(b : view::View) {
+          let _ = b.words(view::Live::Is("Inspector details"), look=words_at(14.0)).ink(view::Live::By(fn() { surface().ink }))
+        },
+      )
+    }, w=800.0, h=640.0)
+    tdr.run_shown(500.0)
+    assert_apple_ui(tdr, label="liquid_drawer_dark=\{dark}", allow_large_overlay=true)
+    tdr.dispose()
+
+    // 3. Sheet (wide & narrow after presentation transition completes)
+    let open_sh = signals::signal(true)
+    let tsh = ui::Tester::tree(fn(root : view::View) {
+      let _ = root.fill().ground(view::Live::By(fn() { surface().canvas }))
+      let _ = liquid_sheet_node(
+        root,
+        fn() { open_sh.get() },
+        fn() { open_sh.set(false) },
+        fn() { "Filter Rules" },
+        fn(b : view::View) {
+          let _ = b.words(view::Live::Is("Sheet details"), look=words_at(14.0)).ink(view::Live::By(fn() { surface().ink }))
+        },
+      )
+    }, w=420.0, h=700.0)
+    tsh.run_shown(500.0)
+    assert_apple_ui(tsh, label="liquid_sheet_dark=\{dark}", allow_large_overlay=true)
+    tsh.dispose()
+
+    // 4. Toast
+    let open_t = signals::signal(true)
+    let tt = ui::Tester::tree(fn(root : view::View) {
+      let _ = root.fill().ground(view::Live::By(fn() { surface().canvas }))
+      let _ = liquid_toast_node(
+        root,
+        fn() { open_t.get() },
+        fn() { "Copied to clipboard" },
+        action_label=fn() { "Undo" },
+        on_action=fn() { open_t.set(false) },
+      )
+    }, w=420.0, h=300.0)
+    tt.run_shown(400.0)
+    assert_apple_ui(tt, label="liquid_toast_dark=\{dark}")
+    tt.dispose()
+
+    // 5. Toolbar + Small (30pt) icon button inside card/toolbar
+    let ttb = ui::Tester::tree(fn(root : view::View) {
+      let _ = root.fill().ground(view::Live::By(fn() { surface().canvas })).padding(view::Live::Is((24.0, 24.0, 24.0, 24.0))).gap(view::Live::Is(16.0))
+      let _ = liquid_toolbar_node(root, fn(tb : view::View) {
+        let _ = liquid_button_node(tb, fn() { "Run" }, fn() { () }, flat=true, ghost=true, height=30.0)
+        let _ = liquid_button_node(tb, fn() { "Stop" }, fn() { () }, flat=true, ghost=true, height=30.0)
+      })
+      let _ = surface_card_node(root, fn(card : view::View) {
+        let _ = card.row(view::Live::Is(true)).gap(view::Live::Is(12.0)).lines_up(view::Live::Is(Some(view::Along::Middle)))
+        let _ = card.words(view::Live::Is("Compact actions"), look=words_at(14.0, weight=500)).ink(view::Live::By(fn() { surface().ink }))
+        let _ = liquid_icon_button_node(
+          card,
+          fn() { "Refresh" },
+          fn(v : view::View, ink : () -> Int64) { let _ = icon_node(v, IconKind::Search, size=14.0, ink=ink) },
+          fn() { () },
+          size=LiquidButtonSize::Small,
+        )
+      })
+    }, w=420.0, h=300.0)
+    assert_apple_ui(ttb, label="liquid_toolbar_and_small_icon_dark=\{dark}")
+    ttb.dispose()
+
+    // 6. Segmented + Disclosure + List
+    let seg_sel = signals::signal(0)
+    let disc_open = signals::signal(true)
+    let tnav = ui::Tester::tree(fn(root : view::View) {
+      let _ = root.fill().ground(view::Live::By(fn() { surface().canvas })).padding(view::Live::Is((20.0, 20.0, 20.0, 20.0))).gap(view::Live::Is(16.0))
+      let _ = liquid_segmented_node(
+        root,
+        fn() { ["All", "Active", "Errors"] },
+        fn() { seg_sel.get() },
+        fn(v) { seg_sel.set(v) },
+      )
+      let _ = liquid_disclosure_node(
+        root,
+        fn() { "Advanced" },
+        fn() { disc_open.get() },
+        fn(v) { disc_open.set(v) },
+        fn(body : view::View) {
+          let _ = body.words(view::Live::Is("Proxy port 8080"), look=words_at(14.0)).ink(view::Live::By(fn() { surface().ink }))
+        },
+      )
+      let _ = liquid_list_node(
+        root,
+        fn() {
+          [
+            LiquidListRow::new(title="TLS Inspection", value="On", chevron=true, on_press=fn() { () }),
+            LiquidListRow::new(title="SOCKS5 Listener", value="1080", chevron=true, on_press=fn() { () }),
+          ]
+        },
+        header=fn() { "Network" },
+      )
+    }, w=420.0, h=500.0)
+    assert_apple_ui(tnav, label="liquid_segmented_disclosure_list_dark=\{dark}")
+    tnav.dispose()
+  }
+  set_dark(None)
+}

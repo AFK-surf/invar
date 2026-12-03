@@ -1,4 +1,4 @@
-// Liquid Glass bottom tab bar with unified bar-level gesture, distance-adaptive spring,
+// Liquid Glass bottom tab bar with per-tab gesture routing, distance-adaptive spring,
 // speed-stretch capsule physics, and lifted clear refraction loupe.
 
 import "headless"
@@ -92,19 +92,18 @@ pub fn liquid_bottom_tab_node(
   lit : (view::View) -> Double,
   scale : (view::View) -> Double,
   height~ : Double = tabs_h,
+  hit_margin~ : (Double, Double, Double, Double) = (0.0, 0.0, 0.0, 0.0),
   press? : (view::Drag) -> Unit,
   tap? : (view::Drag) -> Unit,
   hold? : (Double, (view::Drag) -> Unit),
   drag? : (view::Drag) -> Unit,
   loc~ : String = "",
 ) -> view::View {
-  let lens_h = dmax(12.0, height - 2.0 * tabs_pad)
   rg.item(loc=loc, g, fn() { index }, fn() { label }, fn(t : view::View, it : headless::RadioItem) -> Unit {
     let _ = t
     .grow(view::Live::Is(1.0))
     .basis(view::Live::Is(Some(0.0)))
     .height(view::Live::Is(Some(height)))
-    .radius(view::Live::Is(lens_h / 2.0))
     .lines_up(view::Live::Is(Some(view::Along::Middle)))
     .lies_along(view::Live::Is(view::Lies::Middle))
     let _ = t.box(fn(f : view::View) -> Unit {
@@ -117,7 +116,7 @@ pub fn liquid_bottom_tab_node(
     let has_g = press.is_some() || tap.is_some() || hold.is_some() || drag.is_some()
     if has_g {
       let _ = t.box(fn(hit : view::View) -> Unit {
-        let _ = hit.over(view::Live::Is(true)).gesture(
+        let _ = hit.over(view::Live::Is(true)).margin(view::Live::Is(hit_margin)).gesture(
           ui::touch_slop(),
           press=fn(d : view::Drag) -> Unit { match press { Some(f) => f(d); None => () } },
           tap=fn(d : view::Drag) -> Unit { match tap { Some(f) => f(d); None => () } },
@@ -126,8 +125,15 @@ pub fn liquid_bottom_tab_node(
         )
       })
     }
+    let focus_h = dmax(12.0, height - 2.0 * tabs_pad)
+    let focus_hx = -(tab_bar_edge - tabs_pad)
     t.show(fn() { it.focus_shown() }, fn(ring : view::View) -> Unit {
-      let _ = ring.over(view::Live::Is(true)).points(view::Live::Is(false)).radius(view::Live::Is(lens_h / 2.0)).edge(view::Live::By(fn() { (2.0, colors().accent) }))
+      let _ = ring
+      .over(view::Live::Is(true))
+      .points(view::Live::Is(false))
+      .margin(view::Live::Is((focus_hx, tabs_pad, focus_hx, tabs_pad)))
+      .radius(view::Live::Is(focus_h / 2.0))
+      .edge(view::Live::By(fn() { (2.0, colors().accent) }))
     })
   })
 }
@@ -397,6 +403,11 @@ pub fn liquid_bottom_tabs_node(
             Some(fs) => if idx < fs.length() { fs[idx] } else { tab_face(name) }
             None => tab_face(name)
           }
+          let hit_left = if idx == 0 { -tab_bar_edge } else { 0.0 }
+          let hit_right = if idx == count - 1 { -tab_bar_edge } else { 0.0 }
+          let tab_px = fn(ww : Double, lx : Double) -> Double {
+            tab_bar_edge + idx.to_double() * tab_bar_item_w(ww, count) + hit_left + lx
+          }
           let _ = liquid_bottom_tab_node(
             row,
             rg,
@@ -410,6 +421,71 @@ pub fn liquid_bottom_tabs_node(
             },
             fn(_n : view::View) -> Double { 1.0 },
             height=height,
+            hit_margin=(hit_left, 0.0, hit_right, 0.0),
+            press=fn(d : view::Drag) -> Unit {
+              let ww = w()
+              let px = tab_px(ww, d.x)
+              held_flag.v = false
+              felt_idx.v = signals::untracked(selected)
+              ih.down(px, d.y, ww, height)
+            },
+            hold=(
+              tab_bar_hold_ms,
+              fn(d : view::Drag) -> Unit {
+                let ww = w()
+                let px = tab_px(ww, d.x)
+                held_flag.v = true
+                drag_x.v = px
+                let j = tab_bar_nearest(ww, count, px)
+                felt_idx.v = j
+                active_under.set(j)
+                ui::haptic(ui::Haptic::LongPress)
+                sync_drag(ww, px)
+              },
+            ),
+            tap=fn(d : view::Drag) -> Unit {
+              let ww = w()
+              let px = tab_px(ww, d.x)
+              held_flag.v = false
+              drag_x.v = -1.0
+              active_under.set(-1)
+              let j = tab_bar_nearest(ww, count, px)
+              current.v = j
+              slide_ball_to(ww, j)
+              dd.slide_to(j.to_double())
+              if j != signals::untracked(selected) {
+                ui::haptic(ui::Haptic::TextHandleMove)
+                select(j)
+              }
+              ih.up()
+            },
+            drag=fn(d : view::Drag) -> Unit {
+              let ww = w()
+              let px = tab_px(ww, d.x)
+              match d.kind {
+                Down | Moved => {
+                  held_flag.v = false
+                  drag_x.v = px
+                  let j = tab_bar_nearest(ww, count, px)
+                  if j != felt_idx.v {
+                    ui::haptic(ui::Haptic::TextHandleMove)
+                    felt_idx.v = j
+                  }
+                  active_under.set(j)
+                  sync_drag(ww, px)
+                }
+                Up => {
+                  let target_px = if held_flag.v {
+                    px
+                  } else {
+                    tab_bar_flung(px, d.vx(), ww, count)
+                  }
+                  let j = tab_bar_nearest(ww, count, target_px)
+                  finish_drag(ww, j, true)
+                }
+                Off => finish_drag(ww, signals::untracked(selected), false)
+              }
+            },
           )
           i += 1
         }
@@ -453,71 +529,6 @@ pub fn liquid_bottom_tabs_node(
           }
         }))
         .ground_drawn(view::Live::By(fn() { ball_shape(lens, true) }))
-      })
-      // Unified bar-level gesture overlay
-      let _ = inner.box(fn(bar_hit : view::View) -> Unit {
-        let _ = bar_hit.over(view::Live::Is(true)).gesture(
-          ui::touch_slop(),
-          press=fn(d : view::Drag) -> Unit {
-            held_flag.v = false
-            felt_idx.v = signals::untracked(selected)
-            ih.down(d.x, d.y, w(), height)
-          },
-          hold=(
-            tab_bar_hold_ms,
-            fn(d : view::Drag) -> Unit {
-              let ww = w()
-              held_flag.v = true
-              drag_x.v = d.x
-              let j = tab_bar_nearest(ww, count, d.x)
-              felt_idx.v = j
-              active_under.set(j)
-              ui::haptic(ui::Haptic::LongPress)
-              sync_drag(ww, d.x)
-            },
-          ),
-          tap=fn(d : view::Drag) -> Unit {
-            let ww = w()
-            held_flag.v = false
-            drag_x.v = -1.0
-            active_under.set(-1)
-            let j = tab_bar_nearest(ww, count, d.x)
-            current.v = j
-            slide_ball_to(ww, j)
-            dd.slide_to(j.to_double())
-            if j != signals::untracked(selected) {
-              ui::haptic(ui::Haptic::TextHandleMove)
-              select(j)
-            }
-            ih.up()
-          },
-          drag=fn(d : view::Drag) -> Unit {
-            let ww = w()
-            match d.kind {
-              Down | Moved => {
-                held_flag.v = false
-                drag_x.v = d.x
-                let j = tab_bar_nearest(ww, count, d.x)
-                if j != felt_idx.v {
-                  ui::haptic(ui::Haptic::TextHandleMove)
-                  felt_idx.v = j
-                }
-                active_under.set(j)
-                sync_drag(ww, d.x)
-              }
-              Up => {
-                let target_px = if held_flag.v {
-                  d.x
-                } else {
-                  tab_bar_flung(d.x, d.vx(), ww, count)
-                }
-                let j = tab_bar_nearest(ww, count, target_px)
-                finish_drag(ww, j, true)
-              }
-              Off => finish_drag(ww, signals::untracked(selected), false)
-            }
-          },
-        )
       })
     })
   })
