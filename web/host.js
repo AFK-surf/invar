@@ -8463,7 +8463,10 @@
   };
 
   // ---- input ----
-  let imeActive = false, composing = false;
+  let imeActive = false, composing = false, compHasData = false;
+  // [x, y, h] deferred while composing so the browser's OS IME candidate window stays anchored
+  // where composition started instead of chasing the moving end of the preedit on every frame
+  let imePendingPos = null;
   // what the textarea held after the last edit of it (setIme's, or one the input event below has told the app of)
   let taHad = '';
   // The hidden password input beside a window's textarea (`ref`), the input method's field for a secret's field
@@ -8490,9 +8493,14 @@
   H.setIme = (active, x, y, w, h, text, s, e) => {
     imeActive = active;
     const el = imeEl(), other = el === ta ? pw : ta;
-    el.style.left = `${x}px`;
-    el.style.top = `${y}px`;
-    el.style.height = `${h}px`;
+    if (active && composing && doc.activeElement === el) {
+      imePendingPos = [x, y, h];
+    } else {
+      imePendingPos = null;
+      el.style.left = `${x}px`;
+      el.style.top = `${y}px`;
+      el.style.height = `${h}px`;
+    }
     // (the other one holds nothing and has no focus: a secret left in neither)
     if (other) {
       if (other.value) other.value = '';
@@ -8506,11 +8514,25 @@
     // NSTextInputClient, Android's InputConnection): an input method reads what is before the caret (WeChat's puts a
     // space between Chinese and Latin by it); left alone while it composes
     if (active && !composing) {
+      const changed = el.value !== text || el.selectionStart !== s || el.selectionEnd !== e;
       if (el.value !== text) el.value = text;
       if (el.selectionStart !== s || el.selectionEnd !== e) el.setSelectionRange(s, e);
+      // pre-scroll the hidden field to the caret so the first IME keystroke does not snap scrollTop/scrollLeft
+      if (changed && typeof el.scrollWidth === 'number') {
+        if (s === 0 && e === 0) {
+          el.scrollTop = 0;
+          el.scrollLeft = 0;
+        } else if (s === text.length && e === text.length) {
+          el.scrollTop = el.scrollHeight;
+          el.scrollLeft = el.scrollWidth;
+        }
+      }
       taHad = text;
     }
     if (!active) {
+      composing = false;
+      compHasData = false;
+      imePendingPos = null;
       // (a secret is not kept once its field lets go)
       if (pw && pw.value) {
         pw.value = '';
@@ -8550,10 +8572,16 @@
     }
     // (moving between the textarea and the password input: what the one let go held is not kept, a secret's least)
     if (prevEl !== nextEl) {
+      composing = false;
+      compHasData = false;
+      imePendingPos = null;
       prevEl.value = '';
       taHad = '';
     }
     if (doc.activeElement === prevEl) {
+      composing = false;
+      compHasData = false;
+      imePendingPos = null;
       imeRefocus = true;
       prevEl.blur();
       imeRefocus = false;
@@ -8821,11 +8849,30 @@
     // (with no field focused, what is pasted goes to the page: a chat's ⌘V of a picture with the composer not focused)
     on(win, 'paste', (e) => { if (!isImeEl(e.target)) pasted(e); });
     for (const field of imeEls) {
-      on(field, 'compositionstart', () => { composing = true; });
-      on(field, 'compositionupdate', (e) => cb.text(1, e.data || '', (e.data || '').length, 0));
+      on(field, 'compositionstart', () => {
+        composing = true;
+        compHasData = false;
+        imePendingPos = null;
+      });
+      on(field, 'compositionupdate', (e) => {
+        const data = e.data || '';
+        if (data) compHasData = true;
+        cb.text(1, data, data.length, 0);
+      });
     }
     for (const field of imeEls) on(field, 'compositionend', (e) => {
+      const hadData = compHasData;
       composing = false;
+      compHasData = false;
+      if (imePendingPos) {
+        const [px, py, ph] = imePendingPos;
+        imePendingPos = null;
+        if (e.data || !hadData) {
+          field.style.left = `${px}px`;
+          field.style.top = `${py}px`;
+          field.style.height = `${ph}px`;
+        }
+      }
       taHad = field.value;
       cb.text(1, '', 0, 0);
       if (e.data) cb.text(0, e.data, 0, 0);
@@ -9704,6 +9751,7 @@
     document.title = title;
     canvas = document.getElementById('c');
     ta = document.getElementById('ime');
+    if (ta && ta.style) ta.style.whiteSpace = 'nowrap';
     pw = makePasswordInput(document, ta);
     canvas.addEventListener('webglcontextlost', contextLost);
     canvas.addEventListener('webglcontextrestored', () => inWin(0, contextRestored));
@@ -9756,7 +9804,7 @@
       cssW, cssH, dpr, curW, curH, curScale, rectLeft, rectTop, rectValid, sizeDirty, sizeObserver,
       lv, lvW, lvH, bdTex, blTex, blFb, blW, blH, blPy, blPyW, blPyH, glassSlots, glassSlotsClock, glassFrameSeq, adTex, adFb, adCur, adSlots, veil, adLastTime, adFrameSerial, adSettling, adRaf, lastN, lastR, lastG, lastB, lastF32,
       cv, cvOk, target, dirty, dirtyWhole, dirtyTold, missing, drewMissing, cutOn,
-      segsTex, segsRows, segsHad, segsHadRows, uploadedFor, imeActive, composing, taHad, imeKind, viewLayer,
+      segsTex, segsRows, segsHad, segsHadRows, uploadedFor, imeActive, composing, compHasData, imePendingPos, taHad, imeKind, viewLayer,
       under, coverBoxes, takePresses, doc, hostWin, glassIdle,
     });
   }
@@ -9767,7 +9815,7 @@
       cssW, cssH, dpr, curW, curH, curScale, rectLeft, rectTop, rectValid, sizeDirty, sizeObserver,
       lv, lvW, lvH, bdTex, blTex, blFb, blW, blH, blPy, blPyW, blPyH, glassSlots, glassSlotsClock, glassFrameSeq, adTex, adFb, adCur, adSlots, veil, adLastTime, adFrameSerial, adSettling, adRaf, lastN, lastR, lastG, lastB, lastF32,
       cv, cvOk, target, dirty, dirtyWhole, dirtyTold, missing, drewMissing, cutOn,
-      segsTex, segsRows, segsHad, segsHadRows, uploadedFor, imeActive, composing, taHad, imeKind, viewLayer,
+      segsTex, segsRows, segsHad, segsHadRows, uploadedFor, imeActive, composing, compHasData, imePendingPos, taHad, imeKind, viewLayer,
       under, coverBoxes, takePresses, doc, hostWin, glassIdle,
     } = s);
   }
@@ -10110,7 +10158,7 @@
       'canvas{position:fixed;inset:0;width:100%;height:100%;touch-action:none;display:block;user-select:none;' +
       '-webkit-user-select:none;-webkit-touch-callout:none;z-index:1}' +
       'textarea{position:fixed;left:0;top:0;width:2px;height:20px;opacity:0;padding:0;border:0;resize:none;' +
-      'overflow:hidden;font-size:16px;caret-color:transparent;color:transparent;background:transparent;outline:none}';
+      'white-space:nowrap;overflow:hidden;font-size:16px;caret-color:transparent;color:transparent;background:transparent;outline:none}';
     (cdoc.head || cdoc.documentElement).appendChild(style);
     const ccanvas = cdoc.createElement('canvas'), cta = cdoc.createElement('textarea');
     const pageTa = winActive === 0 ? ta : page.ta;
@@ -10134,7 +10182,7 @@
       adLastTime: 0, adFrameSerial: 0, adSettling: false, adRaf: 0, lastN: 0, lastR: 0, lastG: 0, lastB: 0, lastF32: null,
       cv: null, cvOk: false, target: null, dirty: [],
       dirtyWhole: false, dirtyTold: false, missing: false, drewMissing: false, cutOn: false, segsTex: null,
-      segsRows: 0, segsHad: null, segsHadRows: 0, uploadedFor: -1, imeActive: false, composing: false, taHad: '',
+      segsRows: 0, segsHad: null, segsHadRows: 0, uploadedFor: -1, imeActive: false, composing: false, compHasData: false, imePendingPos: null, taHad: '',
       imeKind: 0, viewLayer: null, under: null, coverBoxes: [], takePresses: null, doc: cdoc, hostWin: child,
       glassIdle: 0,
     };
