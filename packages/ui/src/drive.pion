@@ -2031,6 +2031,8 @@ fn key_named(name : String) -> Option[(Int, Int)] {
     "pagedown" => key_page_down
     "backspace" => key_backspace
     "delete" => key_delete
+    // (the system's Select All: an Edit menu's item, a text menu's, ⌘A where the host takes it so)
+    "selectall" => key_select_all
     s if mbt_compat::utf16_len(s) == 1 => {
       let mut code = -1
       { let __mbt_s_2028 = s; let __mbt_sn_2028 = mbt_compat::str_byte_len(__mbt_s_2028); let mut __mbt_sp_2028 = 0; while __mbt_sp_2028 < __mbt_sn_2028 { let (__mbt_ch_2028, __mbt_spn_2028) = mbt_compat::str_cursor_step(__mbt_s_2028, __mbt_sp_2028); __mbt_sp_2028 = __mbt_spn_2028; let ch = __mbt_ch_2028;

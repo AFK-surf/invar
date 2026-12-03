@@ -240,6 +240,24 @@ fn picked_now_tell() -> Unit {
 fn picked_now_worked() -> Option[WordsPicked] {
   guard picked.layer is .TreeScope(_, within) && !picked.dragging else { return Option::None }
   guard tree_scope_live(within) else { return Option::None }
+  // (a document picked whole: all of its words, of none of its paragraphs, ending in the document itself, where what
+  // goes beside it goes by what of it is seen, picked_end_piece)
+  if picked.all is Some((scope_, words, _)) {
+    return Some(WordsPicked::{
+      text: words,
+      of: [],
+      within: scope_,
+      strays: 0,
+      ends_in: scope_,
+      first_in: Option::None,
+      ends_at_start: false,
+      first_at: 0,
+      last_at: 0,
+      first_before: "",
+      finger: picked.finger,
+      made: picked.made,
+    })
+  }
   guard picked_in_order() is Some((spans, end)) else { return Option::None }
   guard picked_shown.get(end) is Some((ends_in, _, end_scope)) && end_scope == within else { return Option::None }
   guard picked_end_live(ends_in, end, within) else { return Option::None }
@@ -290,6 +308,14 @@ fn picked_now_worked() -> Option[WordsPicked] {
 pub fn picked_end_piece(p : WordsPicked) -> (Double, Double) -> Option[(Double, Double, Double, Double)] {
   fn(w, _h) {
     guard picked.made == p.made && view_app.v is Some(tree) else { return None }
+    // (a document picked whole: the foot of what of it is seen, in its middle)
+    if picked.all is Some((scope_, _, _)) && scope_ == p.ends_in {
+      guard tree.view_of(scope_) is Some(v) else { return None }
+      let (rx, ry, _, _) = v.rect()
+      let (x0, y0, x1, y1) = tree_seen_box(tree, v)
+      guard x1 > x0 && y1 > y0 else { return None }
+      return Some(((x0 + x1) / 2.0 - rx, y1 - ry - 1.0, 0.0, 1.0))
+    }
     guard tree.view_of(p.ends_in) is Some(v) else { return None }
     let base = tree_key(v)
     guard picked_in_order() is Some((_, end)) && base == end else { return None }

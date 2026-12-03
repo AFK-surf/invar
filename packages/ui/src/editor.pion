@@ -2854,7 +2854,13 @@ fn Ctx::sync_edit_can(self : Ctx) -> Unit {
     (if st.redos.length() > 0 && st.marked == "" { hostapi::text_menu_redo } else { 0 })
     Option::None =>
     pointer |
-    (if self.dev.catchers.contains(self.typing_allowed()) { hostapi::text_menu_paste } else { 0 })
+    (if self.dev.catchers.contains(self.typing_allowed()) {
+      hostapi::text_menu_paste
+    } else if tree_select_all_can() {
+      hostapi::text_menu_select_all
+    } else {
+      0
+    })
   }
   if can == self.edit_can_told {
     return

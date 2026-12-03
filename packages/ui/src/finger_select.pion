@@ -256,6 +256,18 @@ fn finger_menu() -> Option[(Double, Double, Double, Double, Int)] {
   }
   // (and the app's own items where what holds the words it ends in offers some: picked_menu)
   let own = if picked_menu_own().is_empty() { 0 } else { hostapi::text_menu_own_item }
+  // (a document picked whole: over what of it is seen, its select all not offered again: tree_select_all)
+  match (picked.all, view_app.v) {
+    (Some((scope_, _, _)), Some(tree)) =>
+    return match tree.view_of(scope_) {
+      Some(v) if !v.shown_nowhere() => {
+        let (x0, y0, x1, y1) = tree_seen_box(tree, v)
+        Some((x0, y0, x1 - x0, y1 - y0, hostapi::text_menu_copy | own))
+      }
+      _ => Option::None
+    }
+    _ => ()
+  }
   match g().selection_box() {
     Some((x, y, w, h)) => Some((x, y, w, h, hostapi::text_menu_copy | hostapi::text_menu_select_all | own))
     Option::None => Option::None

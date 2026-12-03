@@ -371,6 +371,10 @@ struct Picked {
   mut handle : Int
   mut grab_x : Double
   mut grab_y : Double
+  /// a document picked whole (⌘A, Edit › Select All: tree_select_all): its scope (words_picked, every paragraph of it
+  /// drawn picked, rows scrolled in later too) and what is copied of it (words_select_all's, its words and their HTML,
+  /// as it was when it was picked)
+  mut all : Option[(view::NodeId, String, String)]
 }
 
 ///|
@@ -976,6 +980,9 @@ fn tsv_cell_escape(s : String) -> String {
 /// table selections serialize as TSV (tabs between columns, padding skipped empty columns, quoting cells containing
 /// tabs/newlines/quotes), while single-cell selections output the raw substring.
 fn selected_words() -> String {
+  if picked.all is Some((_, words, _)) {
+    return words
+  }
   let spans : Array[SelSpan] = []
   picked.spans.each(fn(k, s) {
     if s.a < s.b {
@@ -987,28 +994,35 @@ fn selected_words() -> String {
     return ""
   }
   mbt_compat::arr_sort_by(spans, fn(p, q) { order_cmp(p.at, q.at) })
-  if spans.length() == 1 {
-    let s = spans[0]
-    return mbt_compat::str_to_owned(mbt_compat::str_clamped_view(s.text, start=s.a, end=s.b))
+  copied_words(mbt_compat::arr_map(spans, fn(s) { (s.shape, mbt_compat::str_to_owned(mbt_compat::str_clamped_view(s.text, start=s.a, end=s.b))) }))
+}
+
+///|
+/// Paragraphs' words (what each is, the words of it copied) in the page's order as they are copied, each on a line of
+/// its own: those of a table's cells as TSV (tabs between columns, skipped empty columns padded, cells holding tabs,
+/// line ends or quotes quoted; one cell's paragraphs one cell), one cell's alone as they are.
+fn copied_words(parts : Array[(Option[WordsShape], String)]) -> String {
+  if parts.length() == 1 {
+    return parts[0].1
   }
-  // Check whether any span is a table cell; if not, keep the fast newline join.
+  // Check whether any part is a table cell; if not, keep the fast newline join.
   let mut has_cell = false
-  for s in spans {
-    if s.shape is Some(WordsShape::Cell(_, _, _, _)) {
+  for p in parts {
+    if p.0 is Some(WordsShape::Cell(_, _, _, _)) {
       has_cell = true
       break
     }
   }
   if !has_cell {
-    return mbt_compat::arr_map(spans, fn(s) { mbt_compat::str_to_owned(mbt_compat::str_clamped_view(s.text, start=s.a, end=s.b)) }).join("\n")
+    return mbt_compat::arr_map(parts, fn(p) { p.1 }).join("\n")
   }
-  // Group consecutive spans belonging to the exact same (table_id, row, col) cell.
+  // Group consecutive parts belonging to the exact same (table_id, row, col) cell.
   let grouped : Array[(Option[WordsShape], String)] = []
-  for s in spans {
-    let piece = mbt_compat::str_to_owned(mbt_compat::str_clamped_view(s.text, start=s.a, end=s.b))
-    match (mbt_compat::arr_last(grouped), s.shape) {
+  for p in parts {
+    let (shape, piece) = p
+    match (mbt_compat::arr_last(grouped), shape) {
       (Some((Some(Cell(ptid, prow, pcol, phead)), prev)), Some(Cell(tid, row, col, _))) if ptid == tid && prow == row && pcol == col => grouped[grouped.length() - 1] = (Some(WordsShape::Cell(ptid, prow, pcol, phead)), prev + "\n" + piece)
-      _ => grouped.push((s.shape, piece))
+      _ => grouped.push((shape, piece))
     }
   }
   if grouped.length() == 1 {
@@ -1053,6 +1067,15 @@ fn selected_words() -> String {
 ///|
 /// Nothing picked with the pointer.
 fn select_none() -> Unit {
+  picked_reset()
+  picked_told()
+}
+
+///|
+/// Nothing picked with the pointer, not told yet (picked_told): what picks anew starts from (select_none,
+/// tree_select_all).
+fn picked_reset() -> Unit {
+  select_all_owed.v.set(Option::None)
   picked.from = no_spot
   picked.to = no_spot
   picked.spans.clear()
@@ -1061,9 +1084,9 @@ fn select_none() -> Unit {
   picked.finger = false
   picked.island = None
   picked.snap = false
+  picked.all = Option::None
   finger_let_go()
   select_edge_stop()
-  picked_told()
 }
 
 ///|
@@ -1396,6 +1419,8 @@ fn sel_spot_at(laid : Array[SelTarget], x : Double, y : Double) -> Option[(SelTa
 /// those not laid out now (scrolled out of view) kept as they were while they lie between, let go once they do not
 /// (the one the press went down in kept, empty).
 fn Ctx::select_to(self : Ctx, x : Double, y : Double) -> Unit {
+  // (what the pointer picks now its own: a document picked whole no more, tree_select_all)
+  picked.all = Option::None
   // (a finger's handle: the end where it was off the finger, not under it)
   let x = x + picked.grab_x
   let y = y + picked.grab_y
