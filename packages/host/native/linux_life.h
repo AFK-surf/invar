@@ -998,38 +998,14 @@ int32_t mb_host_auto_launch(void) {
   return access(file, F_OK) == 0 ? 1 : 0;
 }
 
-// Resolve the root compatibility wrapper (`<root>/app/<base>`) when running inside an immutable slot
-// (`<root>/releases/<build>/<base>`) so login autostart enters via `*-updater launch-slot` and survives old-slot GC.
+#include "linux_slot_path.h"
+
 static int launcher_exec_path(char *out, size_t cap) {
   char exe[1024];
   ssize_t n = readlink("/proc/self/exe", exe, sizeof exe - 1);
   if (n <= 0) return 0;
   exe[n] = 0;
-  char *leaf = strrchr(exe, '/');
-  if (leaf) {
-    char dir[1024];
-    size_t dlen = (size_t)(leaf - exe);
-    if (dlen > 0 && dlen < sizeof dir) {
-      memcpy(dir, exe, dlen);
-      dir[dlen] = 0;
-      char *s1 = strrchr(dir, '/');
-      if (s1) {
-        *s1 = 0;
-        char *s2 = strrchr(dir, '/');
-        if (s2 && strcmp(s2 + 1, "releases") == 0) {
-          *s2 = 0;
-          char cand[1280];
-          int r = snprintf(cand, sizeof cand, "%s/app/%s", dir, leaf + 1);
-          if (r > 0 && (size_t)r < sizeof cand && access(cand, X_OK) == 0) {
-            g_strlcpy(out, cand, cap);
-            return 1;
-          }
-        }
-      }
-    }
-  }
-  g_strlcpy(out, exe, cap);
-  return 1;
+  return mb_linux_launcher_exec_path_from(exe, out, cap);
 }
 
 int32_t mb_host_set_auto_launch(int32_t enabled) {
@@ -1059,6 +1035,8 @@ static void auto_launch_heal(void) {
   const char *w = getenv("MBUI_WINDOW");
   const char *wo = getenv("MBUI_WINDOW_OF");
   if ((w && *w) || (wo && *wo)) return;
+  char resolved[1280];
+  if (!launcher_exec_path(resolved, sizeof resolved) || strstr(resolved, "/releases/")) return;
   char dir[1024], file[1280];
   if (!autostart_paths(dir, sizeof dir, file, sizeof file)) return;
   gchar *text = NULL;

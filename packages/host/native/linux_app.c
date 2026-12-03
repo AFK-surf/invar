@@ -235,10 +235,12 @@ static void schedule_all(void) {
 // asked for from any thread (an image decoded, a message posted): its frame on the main thread
 static gint waking;
 static gint posting;  // a told of what was posted asked of the main loop, not yet run (mb_post_wake)
+static void update_commit_health_once(void);
 static gboolean wake_idle(gpointer data) {
   (void)data;
   g_atomic_int_set(&waking, 0);
   schedule_all();
+  if (window_hidden) update_commit_health_once();
   return G_SOURCE_REMOVE;
 }
 
@@ -458,7 +460,6 @@ static void pick_tell(mb_outside_fn tell);    // the files picked
 static void drop_start(void);                 // what is let go on the window in place taken
 static int drop_drive(const char *text);      // a scripted run's drop
 static void update_tell(mb_outside_fn tell);  // linux_update.h: how an update goes
-static void update_commit_health_once(void);
 static void update_on_quit(void);
 void mb_host_set_cursor(int32_t kind);
 
@@ -1912,7 +1913,10 @@ int32_t mb_host_bench_mode(void) {
   return b ? atoi(b) : 0;
 }
 
-void mb_host_exit(int32_t code) { exit(code); }
+void mb_host_exit(int32_t code) {
+  if (code == 0) update_on_quit();
+  exit(code);
+}
 
 void mb_host_set_back(mb_back_fn f) { back_cb = f; }
 void mb_host_back_enabled(int32_t on) { if (ws) ws->back_on = on ? 1 : 0; }
