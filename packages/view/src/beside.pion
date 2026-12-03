@@ -6,7 +6,7 @@
 // source_commit: d536ee5d02ecf50c56bc60c39e79b8e6f219ca10
 // api_map_sha256: none
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 6eedae5ebc60d314c6e1f872624ad3fe86f1013416c4e6d8013a7832d0fb82f4
+// abi-sha256: 7f0e99800649112824789b17cfdcc0c66b34a311d7112d9e658b98a9bf93cb99
 
 import "mbt_compat"
 import "signals"
@@ -803,8 +803,15 @@ pub fn Tree::went_down(self : Tree, at : Double, x? : Double, y? : Double) -> Un
 ///|
 /// What went down in the window let go (or called off) at `at`, wherever it is: nothing held anywhere from then, told to
 /// what follows it (View::window_held).
-pub fn Tree::went_up(self : Tree, at : Double) -> Unit {
-  self.event(at, fn() { self.held_anywhere.set(false) })
+/// `called_off`: the host called it off (the system took the touch, the pointer left the window, another finger came
+/// down while it was down), not one finger let go alone.
+// INVAR-EXT: called_off said to View::window_called_off (zz_invar_list_lift.pion)
+pub fn Tree::went_up(self : Tree, at : Double, called_off? : Bool) -> Unit {
+  let called_off = match called_off { Some(__mbt_v) => __mbt_v, None => false }
+  self.event(at, fn() {
+    let_go_called_off.v = called_off
+    self.held_anywhere.set(false)
+  })
 }
 
 ///|

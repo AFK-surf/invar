@@ -1,0 +1,95 @@
+// Invar extension for `packages/view`: a key lifted out of its list and moved over its neighbours (a list reordered by
+// hand): View::drawn_over_in, View::drawn_clear_while, Scroll::edge_reaches and View::window_called_off, as the
+// upstream view package says them, till its next publish carries them.
+
+import "mbt_compat"
+
+///|
+/// Whether what was let go last (Tree::went_up) was called off, as it said: set in that change and read in it, by what
+/// follows the window's hold (View::window_held), so no other window's comes between.
+// kept across runs: said by each let go, before anything reads it
+let let_go_called_off : mbt_compat::Ref[Bool] = mbt_compat::ref_new(false)
+
+///|
+/// Whether what was let go in the window last (Tree::went_up) was called off (the system took the touch, the pointer
+/// left the window, another finger came down while it was down) rather than one finger let go alone, as of that change:
+/// what acts as the hand lets go (View::window_held gone false) acts on nothing then. Not followed.
+pub fn View::window_called_off(self : View) -> Bool {
+  ignore(self)
+  let_go_called_off.v
+}
+
+///|
+/// Drawn over the rest of what `list` (a node holding it) draws while `on` holds: a key lifted out of its list and
+/// moved over its neighbours. The paint's order alone, as a page's list's block on its way whole (Tree::raised_blocks):
+/// cut and faded as where it is; found by a press, read out and gone to by Tab where it is in the tree. Let go, as it
+/// was. Never on a page's list (`list` a View::scrolls_window's node): that list sets its own blocks drawn over it
+/// whole (`comes_whole`), and would put this one's out. One level only: one raised while another that holds it or that
+/// it holds is (the paint moves one block at a time) is a fault, and is not raised.
+pub fn View::drawn_over_in(self : View, list : View, on : Live[Bool]) -> View {
+  let id = self.id()
+  let set = fn(v : Bool) {
+    let was = mbt_compat::ordered_map_get_mapkey(self.tree.list_raised, list.at).unwrap_or([])
+    let now : Array[NodeId] = []
+    for b in was {
+      if b != id {
+        now.push(b)
+      }
+    }
+    if v && self.tree.alive_id(id) {
+      let mut nested = false
+      for r in self.tree.raised_blocks() {
+        if r.1 != id && (self.tree.holds_in_order(r.1, id) || self.tree.holds_in_order(id, r.1)) {
+          nested = true
+        }
+      }
+      if nested {
+        self.fault("View::drawn_over_in: raised inside another raised node, or holding one (one level only)")
+      } else {
+        now.push(id)
+      }
+    }
+    self.tree.raise_in_list(list.at, now)
+  }
+  match on {
+    Live::Is(v) => set(v)
+    Live::By(f) => self.reacts(f, set)
+  }
+  self.owns(fn() { set(false) }) |> ignore
+  self
+}
+
+///|
+/// Drawn clear of how `by` (what holds it) draws what it holds, as View::drawn_clear_of, only while `on` holds: a key
+/// lifted out of its list and held at the edge of what scrolls it drawn whole there, faded again as it rests in its
+/// slot. Paint's.
+pub fn View::drawn_clear_while(self : View, by : View, on : Live[Bool]) -> View {
+  let set = fn(v : Bool) {
+    guard self.live() is Some(n) else { return }
+    let now = if v { Some(by.id()) } else { Option::None }
+    if n.drawn_clear != now {
+      n.drawn_clear = now
+      // (drawn otherwise: painted again)
+      self.tree.draws_rev = self.tree.draws_rev + 1
+      self.tree.draws_any_rev = self.tree.draws_any_rev + 1
+      self.tree.drawn_due = true
+      self.tree.marked()
+    }
+  }
+  match on {
+    Live::Is(v) => set(v)
+    Live::By(f) => self.reacts(f, set)
+  }
+  self
+}
+
+///|
+/// `f` told once, at the moment the hand held past its edge (Scroll::edge_toward, as it goes now) brings it to `x`, a
+/// moment of `v`'s timeline: what moves with where it is (a key held still over it coming to another's slot) worked
+/// out then, no frame's. None where it goes on by nothing, away from `x`, or stops short of it. What calls it off.
+pub fn Scroll::edge_reaches(self : Scroll, v : View, x : Double, f : () -> Unit) -> () -> Unit {
+  guard self.edge.untracked() is Some(e) && !e.parked && e.v != 0.0 else { return fn() { } }
+  let t = e.t0 + (x - e.x0) / e.v
+  guard t >= e.t0 && t <= e.end_t else { return fn() { } }
+  v.at_moment(t, f)
+}
