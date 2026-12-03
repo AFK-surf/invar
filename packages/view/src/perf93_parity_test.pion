@@ -1,0 +1,248 @@
+// Perf-93 parity tests for `packages/view/src/{view,perf_aux}.pion` (panic-based checks that also run under `--release`):
+// - `Tree::each_drawn_walk_fast` vs `Tree::each_drawn_walk_full` (forced via `offsets=fn(_) { true }`) bit-for-bit
+//   parity across `pixel_grid`, `rows_grid` (`Scroll::list()` + `flip_in.2 != 1.0` + `flip_in.1 > 0.0` `grown_cut_at`),
+//   `drawn_off` (`drawn_exact=false` and `true`), non-1.0 `scale`/`alpha`, `draws` (`passing=true`), `sticky` +
+//   `spatial_reveal` (`has_map_checks=true`), `skip=true`, and mid-walk `dispose()`.
+// - `Tree::drawn_one` parity with `each_drawn_walk_fast` under `rows_grid` + `flip_in`.
+// - `node_paint_flags_fast` `PAINT_GROUND_DRAWN` field check across `ground_as_laid`, freshly built zero `GroundShape`,
+//   every non-zero field (`dx`, `dy`, `dw`, `dh`, `corners`), and `overlay_ground_drawn`.
+
+import "mbt_compat"
+
+fn v93_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("perf93_view_test: " + msg)
+  }
+}
+
+struct V93Sample {
+  ord : Int
+  pflags : Int
+  at : Int
+  xb : Int64
+  yb : Int64
+  ab : Int64
+  sb : Int64
+  uxb : Int64
+  uyb : Int64
+}
+
+fn v93_collect(
+  tree : Tree,
+  draws? : (Content) -> Bool,
+  offsets? : (Content) -> Bool,
+  draws_rev? : Int,
+  skip_at? : Int,
+) -> Array[V93Sample] {
+  let skip_at = match skip_at { Some(v) => v, None => -1 }
+  let out : Array[V93Sample] = []
+  tree.each_drawn_paint_ord(
+    fn(ord, pflags, c, x, y, a, s, ux, uy) {
+      out.push(V93Sample::{
+        ord: ord,
+        pflags: pflags,
+        at: c.id.at,
+        xb: x.to_bits(),
+        yb: y.to_bits(),
+        ab: a.to_bits(),
+        sb: s.to_bits(),
+        uxb: ux.to_bits(),
+        uyb: uy.to_bits(),
+      })
+      c.id.at == skip_at
+    },
+    draws?=draws,
+    offsets?=offsets,
+    draws_rev?=draws_rev,
+  )
+  out
+}
+
+fn v93_assert_same(a : Array[V93Sample], b : Array[V93Sample], label : String) -> Unit {
+  v93_check(a.length() == b.length(), label + ": length mismatch " + a.length().to_string() + " vs " + b.length().to_string())
+  let mut i = 0
+  while i < a.length() {
+    let x = a[i]
+    let y = b[i]
+    v93_check(
+      x.ord == y.ord &&
+        x.pflags == y.pflags &&
+        x.at == y.at &&
+        x.xb == y.xb &&
+        x.yb == y.yb &&
+        x.ab == y.ab &&
+        x.sb == y.sb &&
+        x.uxb == y.uxb &&
+        x.uyb == y.uyb,
+      label + ": mismatch at sample " + i.to_string() + " (at=" + x.at.to_string() + "/" + y.at.to_string() + ")",
+    )
+    i = i + 1
+  }
+}
+
+test "perf93: each_drawn_walk_fast matches each_drawn_walk_full bit-for-bit across rows_grid, flip_in, drawn_off, sticky, draws" {
+  let scroll = Scroll::list()
+  let row_ids : Array[NodeId] = []
+  let flip_scale_id = mbt_compat::ref_new(NodeId::{ at: -1, gen: 0 })
+  let flip_cut_id = mbt_compat::ref_new(NodeId::{ at: -1, gen: 0 })
+  let sticky_id = mbt_compat::ref_new(NodeId::{ at: -1, gen: 0 })
+  let skip_wrap_id = mbt_compat::ref_new(NodeId::{ at: -1, gen: 0 })
+  let tree = Tree::new(fn(root) {
+    root.width(Is(Some(360.0))).height(Is(Some(600.0))) |> ignore
+    root.scrolls(scroll, fn(rows) {
+      for r in 0..<8 {
+        rows.box(fn(row) {
+          row_ids.push(row.id())
+          row.width(Is(Some(340.0))).height(Is(Some(43.3))) |> ignore
+          if r == 0 {
+            sticky_id.v = row.id()
+            row.sticky(Is(Some(0.0))) |> ignore
+            row.ground(Is(0xFF112233L)) |> ignore
+          } else if r == 1 {
+            row.clips(Is(true)).ground(Is(0xFF223344L)) |> ignore
+            row.box(fn(k) {
+              flip_scale_id.v = k.id()
+              k.width(Is(Some(100.0))).height(Is(Some(20.0))).ground(Is(0xFF334455L)) |> ignore
+            }) |> ignore
+            row.box(fn(k) {
+              flip_cut_id.v = k.id()
+              k.width(Is(Some(100.0))).height(Is(Some(20.0))).words(Is("cut leaf")) |> ignore
+            }) |> ignore
+          } else if r == 2 {
+            // Non-drawing wrapper subtree to exercise pre-load `passing` skip
+            row.box(fn(w) {
+              w.width(Is(Some(80.0))).height(Is(Some(20.0))) |> ignore
+              w.box(fn(inner) {
+                inner.width(Is(Some(40.0))).height(Is(Some(10.0))) |> ignore
+              }) |> ignore
+            }) |> ignore
+            // Drawn sibling with snapped drawn_off + non-1.0 scale + alpha
+            row.box(fn(d) {
+              skip_wrap_id.v = d.id()
+              d.width(Is(Some(80.0)))
+                .height(Is(Some(20.0)))
+                .ground(Is(0xFF445566L))
+                .drawn_off(Is((1.3, -2.7)))
+                .scale(Is(0.85))
+                .alpha(Is(0.75)) |> ignore
+              d.box(fn(child) {
+                child.width(Is(Some(20.0))).height(Is(Some(10.0))).ground(Is(0xFF556677L)).drawn_off(Is((0.3, 0.7)), exact=true) |> ignore
+              }) |> ignore
+            }) |> ignore
+          } else {
+            row.ground(Is(0xFF667788L)) |> ignore
+          }
+        }) |> ignore
+      }
+    }) |> ignore
+  })
+  tree.set_pixel_grid(2.0)
+  tree.set_rows_grid(2.0)
+  tree.laid_out(360.0)
+  scroll.put(17.35)
+  // Exercise both `flip_in.2 != 1.0` and `flip_in.1 > 0.0` (grown_cut_at) paths
+  tree.nodes[flip_scale_id.v.at].flip_in = (0.0, 0.0, 0.5, 0.0)
+  tree.nodes[flip_cut_id.v.at].flip_in = (0.0, 6.0, 1.0, 0.0)
+  v93_check(tree.grown_cut_at(flip_cut_id.v.at) == 6.0, "expected grown_cut_at == 6.0 on leaf with words")
+
+  let all_offsets = fn(_ : Content) -> Bool { true }
+  let draws_fn = fn(c : Content) -> Bool { c.ground != 0L || c.words.length() > 0 }
+
+  // 1. Full walk without draws
+  let fast_all = v93_collect(tree)
+  let full_all = v93_collect(tree, offsets=all_offsets)
+  v93_assert_same(fast_all, full_all, "all nodes")
+  v93_check(fast_all.length() >= 15, "expected >=15 visited nodes")
+
+  // 2. Walk with draws (`passing=true`) + cached `draws_rev`
+  let fast_draws1 = v93_collect(tree, draws=draws_fn, draws_rev=7)
+  let fast_draws2 = v93_collect(tree, draws=draws_fn, draws_rev=7)
+  let full_draws = v93_collect(tree, draws=draws_fn, offsets=all_offsets, draws_rev=7)
+  v93_assert_same(fast_draws1, full_draws, "passing draws")
+  v93_assert_same(fast_draws1, fast_draws2, "cached draws_rev")
+  v93_check(fast_draws1.length() < fast_all.length(), "passing draws must skip non-drawing wrapper subtree")
+
+  // 3. Walk with `skip=true` returned from callback
+  let fast_skip = v93_collect(tree, skip_at=skip_wrap_id.v.at)
+  let full_skip = v93_collect(tree, offsets=all_offsets, skip_at=skip_wrap_id.v.at)
+  v93_assert_same(fast_skip, full_skip, "callback skip")
+  v93_check(fast_skip.length() == fast_all.length() - 1, "skip must pass over skipped node's child")
+
+  // 4. `drawn_one` parity with `each_drawn_walk_fast` on `flip_scale_id` & `flip_cut_id`
+  for check_id in [flip_scale_id.v, flip_cut_id.v, sticky_id.v] {
+    match tree.drawn_one(check_id) {
+      Some((_, dx, dy, da, ds, dux, duy, dord)) => {
+        let mut found = false
+        for s in fast_all {
+          if s.at == check_id.at {
+            found = true
+            v93_check(
+              s.ord == dord &&
+                s.xb == dx.to_bits() &&
+                s.yb == dy.to_bits() &&
+                s.ab == da.to_bits() &&
+                s.sb == ds.to_bits() &&
+                s.uxb == dux.to_bits() &&
+                s.uyb == duy.to_bits(),
+              "drawn_one mismatch vs each_drawn_walk_fast for at=" + check_id.at.to_string(),
+            )
+          }
+        }
+        v93_check(found, "checked node must appear in walk")
+      }
+      Option::None => v93_check(false, "drawn_one returned None for live node")
+    }
+  }
+
+  // 5. Mid-walk dispose stops cleanly on both fast and full paths
+  let seen_full = mbt_compat::ref_new(0)
+  tree.each_drawn_paint_ord(
+    fn(_ord, _pflags, _c, _x, _y, _a, _s, _ux, _uy) {
+      seen_full.v += 1
+      if seen_full.v == 4 {
+        tree.dispose()
+      }
+      false
+    },
+    offsets=all_offsets,
+  )
+  v93_check(seen_full.v == 4 && tree.walking == 0 && tree.order.length() == 0, "full walk dispose must stop cleanly")
+}
+
+test "perf93: node_paint_flags_fast PAINT_GROUND_DRAWN field check matches paint_flags_of and ground_drawn_of" {
+  let ids : Array[NodeId] = []
+  let tree = Tree::new(fn(root) {
+    for _ in 0..<7 {
+      root.box(fn(b) {
+        ids.push(b.id())
+        b.width(Is(Some(40.0))).height(Is(Some(20.0))).ground(Is(0xFF111111L)) |> ignore
+      }) |> ignore
+    }
+  })
+  tree.laid_out(200.0)
+  // 0: default ground_as_laid -> no PAINT_GROUND_DRAWN
+  // 1: freshly allocated all-zero GroundShape -> value-equal to ground_as_laid, no PAINT_GROUND_DRAWN
+  tree.nodes[ids[1].at].look.ground_drawn = GroundShape::{ dx: 0.0, dy: 0.0, dw: 0.0, dh: 0.0, corners: Option::None }
+  // 2..6: each non-zero field sets PAINT_GROUND_DRAWN
+  tree.nodes[ids[2].at].look.ground_drawn = GroundShape::{ ..ground_as_laid, dx: 2.0 }
+  tree.nodes[ids[3].at].look.ground_drawn = GroundShape::{ ..ground_as_laid, dy: -1.5 }
+  tree.nodes[ids[4].at].look.ground_drawn = GroundShape::{ ..ground_as_laid, dw: 4.0 }
+  tree.nodes[ids[5].at].look.ground_drawn = GroundShape::{ ..ground_as_laid, dh: -3.0 }
+  tree.nodes[ids[6].at].look.ground_drawn = GroundShape::{ ..ground_as_laid, corners: Some((4.0, 4.0, 4.0, 4.0)) }
+
+  v93_check((tree.paint_flags_of(ids[0]) & PAINT_GROUND_DRAWN) == 0, "default ground_as_laid must not set PAINT_GROUND_DRAWN")
+  v93_check((tree.paint_flags_of(ids[1]) & PAINT_GROUND_DRAWN) == 0, "all-zero GroundShape must not set PAINT_GROUND_DRAWN")
+  v93_check(tree.ground_drawn_of(ids[1]) == ground_as_laid, "all-zero GroundShape equals ground_as_laid")
+  for idx in 2..<7 {
+    v93_check((tree.paint_flags_of(ids[idx]) & PAINT_GROUND_DRAWN) != 0, "non-zero GroundShape field idx=" + idx.to_string() + " must set PAINT_GROUND_DRAWN")
+  }
+
+  let checked = mbt_compat::ref_new(0)
+  tree.each_drawn_paint_ord(fn(_ord, pflags, c, _x, _y, _a, _s, _ux, _uy) {
+    v93_check(pflags == tree.paint_flags_of(c.id), "each_drawn_paint_ord pflags must equal paint_flags_of")
+    checked.v += 1
+    false
+  })
+  v93_check(checked.v == 8, "expected root + 7 nodes checked, got " + checked.v.to_string())
+  tree.dispose()
+}

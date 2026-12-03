@@ -498,6 +498,7 @@ let paint_map_scroll_held : Int = 8
 let paint_map_sticky : Int = 16
 let paint_map_sec_sticky : Int = 32
 let paint_map_reveal : Int = 64
+let paint_map_walk_checks : Int = paint_map_sticky | paint_map_sec_sticky | paint_map_reveal
 let paint_map_magnifies : Int = 128
 let paint_map_cut_across : Int = 256
 let paint_map_notch : Int = 512
@@ -810,7 +811,11 @@ fn Tree::node_paint_flags_fast(
       flags = flags | PAINT_GROWN_CUT
     }
   } else if ((map_bits & paint_map_shown_by) != 0 && self.shown_bys.contains(at)) ||
-    !physical_equal(look.ground_drawn, ground_as_laid) ||
+    look.ground_drawn.dx != 0.0 ||
+    look.ground_drawn.dy != 0.0 ||
+    look.ground_drawn.dw != 0.0 ||
+    look.ground_drawn.dh != 0.0 ||
+    look.ground_drawn.corners is Some(_) ||
     n.overlay_ground_drawn is Some(_) ||
     n.overlay_ground_drawn_fn is Some(_) ||
     n.flip_across.1 != 0.0 ||

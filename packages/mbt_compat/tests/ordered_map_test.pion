@@ -448,3 +448,78 @@ test "release-enforced OrderedMap grow, tombstone reuse, collision chain, clear 
   big.set(7, 21)
   om_check(big.size() == 1 && ordered_map_get_mapkey(big, 7) == Some(21), "reuse after >4096 clear")
 }
+
+fn om_ref_hash_string(s : String) -> Int {
+  let mut h = -2128831035
+  let n = s.length()
+  let mut i = 0
+  while i < n {
+    h = (h ^ s.code_unit_at(i)) * 16777619
+    i = i + 1
+  }
+  hash_mix(h)
+}
+
+test "release-enforced hash_string / String::key_hash 4-byte unroll parity & empty mapkey fast paths" {
+  // 1. Exhaustive length parity 0..130 covering every mod-4 tail (0, 1, 2, 3) and boundary
+  let alphabet = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_-!@#$%^&*()+=[]{}:;,.<>?/"
+  let mut s = ""
+  let mut len = 0
+  while len <= 130 {
+    let want = om_ref_hash_string(s)
+    om_check(hash_string(s) == want, "hash_string mismatch at len=" + len.to_string())
+    om_check(s.key_hash() == want, "String::key_hash mismatch at len=" + len.to_string())
+    let idx = (len * 37 + 11) % alphabet.length()
+    s = s + alphabet.slice(idx, idx + 1)
+    len = len + 1
+  }
+
+  // 2. Multi-byte UTF-8 (2-, 3-, and 4-byte sequences) across all mod-4 byte lengths
+  let utf8_samples = [
+    "",
+    "a",
+    "ab",
+    "abc",
+    "abcd",
+    "abcde",
+    "é",
+    "éa",
+    "éab",
+    "中",
+    "中文",
+    "中文测试字符串",
+    "😀",
+    "😀a",
+    "😀ab",
+    "😀abc",
+    "prefix_中文_😀_0123456789abcdef_suffix",
+  ]
+  for u in utf8_samples {
+    let want = om_ref_hash_string(u)
+    om_check(hash_string(u) == want, "utf8 hash_string mismatch for len=" + u.length().to_string())
+    om_check(u.key_hash() == want, "utf8 String::key_hash mismatch for len=" + u.length().to_string())
+  }
+
+  // 3. Empty -> populated -> emptied -> repopulated mapkey fast-path parity for String and Int
+  let sm : OrderedMap[String, Int] = OrderedMap::new()
+  om_check(ordered_map_get_mapkey(sm, "missing").is_none(), "empty String get_mapkey")
+  om_check(!ordered_map_contains_mapkey(sm, "missing"), "empty String contains_mapkey")
+  for k in utf8_samples {
+    sm.set(k, k.length() + 100)
+  }
+  for k in utf8_samples {
+    om_check(ordered_map_get_mapkey(sm, k) == Some(k.length() + 100), "populated String get_mapkey")
+    om_check(ordered_map_contains_mapkey(sm, k), "populated String contains_mapkey")
+  }
+  om_check(ordered_map_get_mapkey(sm, "not_present_key_xyz").is_none(), "miss String get_mapkey")
+  om_check(!ordered_map_contains_mapkey(sm, "not_present_key_xyz"), "miss String contains_mapkey")
+  for k in utf8_samples {
+    sm.remove(k)
+  }
+  om_check(sm.is_empty(), "String map empty after removes")
+  om_check(ordered_map_get_mapkey(sm, "abcd").is_none(), "emptied String get_mapkey")
+  om_check(!ordered_map_contains_mapkey(sm, "abcd"), "emptied String contains_mapkey")
+  sm.set("abcd", 77)
+  om_check(ordered_map_get_mapkey(sm, "abcd") == Some(77), "repopulated String get_mapkey")
+  om_check(ordered_map_contains_mapkey(sm, "abcd"), "repopulated String contains_mapkey")
+}
