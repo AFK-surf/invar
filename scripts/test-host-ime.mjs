@@ -509,4 +509,103 @@ assert.equal(ev.defaultPrevented, false, "window Cmd+Shift+R does not preventDef
   assert.equal(iosDoc.activeElement, iosDoc.body, "textarea is blurred after tapping outside");
 }
 
-console.log("test-host-ime: OK (8 cases)");
+// 9. IME anchor stays fixed while composing (no chasing the moving preedit end, no 2px wrapping, no scrollLeft drift).
+{
+  assert.equal(ta.style.whiteSpace, "pre", "hidden #ime textarea sets white-space: pre to avoid 2px wrapping without collapsing spaces");
+  assert.equal(ta.style.overflowWrap, "normal", "hidden #ime textarea sets overflow-wrap: normal");
+  assert.equal(ta.style.pointerEvents, "none", "hidden #ime textarea sets pointer-events: none so widened composition box never intercepts clicks");
+  assert.equal(ta.style.tabSize, "8", "hidden #ime textarea sets tab-size: 8 to match prefix tab expansion");
+  ta.scrollTop = 0;
+  ta.scrollLeft = 0;
+  ta.scrollHeight = 66;
+  ta.scrollWidth = 310;
+  H.imeAction(0);
+  H.setIme(true, 400, 120, 2, 22, "你好世界", 4, 4);
+  assert.equal(ta.style.left, "400px");
+  assert.equal(ta.style.top, "120px");
+  assert.equal(ta.style.height, "22px");
+  assert.equal(ta.scrollTop, 66, "caret at end pre-scrolls scrollTop to scrollHeight");
+  assert.equal(ta.scrollLeft, 310, "caret at end pre-scrolls scrollLeft to scrollWidth");
+
+  // Begin composition: textarea widens and shifts left by prefix offset with scrollLeft=0 so growing preedit
+  // never triggers horizontal scrolling, and subsequent setIme updates must not drag #ime.
+  ta.dispatch("compositionstart");
+  assert.equal(ta.style.left, "90px", "compositionstart shifts left by prefix offset (400 - 310)");
+  assert.equal(ta.style.width, "1334px", "compositionstart widens textarea (310 + 1024) so preedit cannot scroll");
+  assert.equal(ta.scrollLeft, 0, "compositionstart resets scrollLeft to 0");
+  ta.dispatch("compositionupdate", { data: "b" });
+  H.setIme(true, 409, 120, 2, 22, "你好世界", 4, 4);
+  ta.dispatch("compositionupdate", { data: "bi'ru" });
+  H.setIme(true, 435, 142, 2, 22, "你好世界", 4, 4);
+  assert.equal(ta.style.left, "90px", "left stays locked at compositionstart offset");
+  assert.equal(ta.style.top, "120px", "top stays anchored at composition start");
+  assert.equal(ta.style.width, "1334px", "width stays expanded during composition");
+
+  // Cancel composition (Esc -> empty data): restore pre-composition anchor and 2px width instead of jumping to preedit end.
+  ta.dispatch("compositionend", { data: "" });
+  assert.equal(ta.style.width, "", "cancel restores CSS 2px width");
+  assert.equal(ta.style.left, "400px", "cancel restores left to composition start");
+  assert.equal(ta.style.top, "120px", "cancel keeps top at composition start");
+
+  // Commit composition: width restores and deferred position flushes immediately before next rAF.
+  ta.scrollLeft = 310;
+  ta.dispatch("compositionstart");
+  assert.equal(ta.style.left, "90px");
+  ta.dispatch("compositionupdate", { data: "bi'ru" });
+  H.setIme(true, 435, 120, 2, 22, "你好世界", 4, 4);
+  assert.equal(ta.style.left, "90px", "left remains locked during second composition");
+  ta.value = "你好世界比如";
+  ta.setSelectionRange(6, 6);
+  ta.dispatch("compositionend", { data: "比如" });
+  assert.equal(ta.style.width, "", "commit restores CSS 2px width");
+  assert.equal(ta.style.left, "435px", "commit flushes deferred position before next rAF");
+  H.setIme(true, 432, 120, 2, 22, "你好世界比如", 6, 6);
+  assert.equal(ta.style.left, "432px", "post-commit setIme refines to exact caret x");
+
+  // Deactivating the field while composing resets composing and width so the next field positions normally.
+  ta.dispatch("compositionstart");
+  ta.dispatch("compositionupdate", { data: "a" });
+  H.setIme(false, 0, 0, 0, 0, "", 0, 0);
+  assert.equal(ta.style.width, "", "deactivating mid-composition restores width");
+  H.setIme(true, 100, 50, 2, 20, "", 0, 0);
+  assert.equal(ta.style.left, "100px", "new field after blur-during-composing positions normally");
+  assert.equal(ta.style.top, "50px");
+  assert.equal(ta.scrollTop, 0, "caret at start resets scrollTop");
+  assert.equal(ta.scrollLeft, 0, "caret at start resets scrollLeft");
+}
+
+// 10. measureImePrefix expands tabs to 8-column stops when canvas 2D measureText is available.
+{
+  const measured = [];
+  const prevCreate = doc.createElement;
+  doc.createElement = (tag) => {
+    if (tag === "canvas") {
+      return {
+        getContext() {
+          return {
+            font: "",
+            measureText(str) {
+              measured.push(str);
+              return { width: str.length * 10 };
+            },
+          };
+        },
+      };
+    }
+    return prevCreate(tag);
+  };
+  try {
+    H.setIme(true, 400, 120, 2, 22, "\tab\t", 4, 4);
+    ta.dispatch("compositionstart");
+    // "\t" -> 8 spaces, "ab" -> col 10, "\t" -> 6 spaces (to col 16) => total 16 chars * 10px = 160px.
+    assert.equal(measured.at(-1), "        ab      ", "tabs expand to 8-column stops before canvas measureText");
+    assert.equal(ta.style.left, "240px", "compositionstart shifts left by measured tab-expanded prefix (400 - 160)");
+    ta.dispatch("compositionend", { data: "" });
+    assert.equal(ta.style.left, "400px");
+    assert.equal(ta.style.width, "");
+  } finally {
+    doc.createElement = prevCreate;
+  }
+}
+
+console.log("test-host-ime: OK (10 cases)");
