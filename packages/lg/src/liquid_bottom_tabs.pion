@@ -125,13 +125,14 @@ pub fn liquid_bottom_tab_node(
         )
       })
     }
-    let focus_r = dmax(0.0, height / 2.0 - tab_bar_edge)
+    let focus_h = dmax(12.0, height - 2.0 * tabs_pad)
+    let focus_hx = -(tab_bar_edge - tabs_pad)
     t.show(fn() { it.focus_shown() }, fn(ring : view::View) -> Unit {
       let _ = ring
       .over(view::Live::Is(true))
       .points(view::Live::Is(false))
-      .margin(view::Live::Is((0.0, tab_bar_edge, 0.0, tab_bar_edge)))
-      .radius(view::Live::Is(focus_r))
+      .margin(view::Live::Is((focus_hx, tabs_pad, focus_hx, tabs_pad)))
+      .radius(view::Live::Is(focus_h / 2.0))
       .edge(view::Live::By(fn() { (2.0, colors().accent) }))
     })
   })
