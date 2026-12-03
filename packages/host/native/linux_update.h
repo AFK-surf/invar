@@ -2,7 +2,7 @@
 // does (mac_app.m's Updates), where it is installed as an app: an identity (MBUI_APP_ID) and its version in a VERSION
 // file beside its program (0.1.<n>, which the Linux install script puts there with it). A newer build the core
 // found (`app.update`: the release's .tar.gz of the app's folder, the Linux release archive) downloaded into
-// the app's cache ($XDG_CACHE_HOME/<id>/updates), picking up where a cut connection left off (the bytes so far kept in
+// the durable updater folder ($XDG_DATA_HOME/<id>/updater/updates), picking up where a cut connection left off (the bytes so far kept in
 // `<name>.part`, the rest asked for as a range, a few times over with a growing pause while each try gets further),
 // checked against its size and SHA-256 (update_fetch: ready); asked to (update_apply), unpacked there, and taken only
 // when it is for this machine (its name says its
@@ -30,12 +30,16 @@ static char *update_file, *update_ready, *update_ready_sha256;
 static int update_percent = -1;
 static char *update_error;
 static int update_working, update_told = 1;
-static int update_app_ready, update_health_sent, update_applying_now;
+static gint update_app_ready;
+static int update_health_sent, update_applying_now;
 
 // Contract: every Linux app bundling an updater helper MUST call `mb_host_update_mark_ready()` once its
 // core/app initialization completes so the first healthy frame commits update health; otherwise the slot
 // launcher watchdog rolls back and quarantines the new build after its 20s health timeout.
-void mb_host_update_mark_ready(void) { update_app_ready = 1; }
+void mb_host_update_mark_ready(void) {
+  g_atomic_int_set(&update_app_ready, 1);
+  mb_app_wake();
+}
 
 static int update_is_child_window(void) {
   const char *w = getenv("MBUI_WINDOW");
@@ -167,10 +171,11 @@ static gpointer update_commit_health_work(gpointer data) {
 }
 
 // First-frame Boot Commit: confirms health ONLY after the app confirmed core readiness via
-// `mb_host_update_mark_ready()` and the first real frame rendered cleanly. Zero helper spawns
-// when `state.json` does not have an active matching trial.
+// `mb_host_update_mark_ready()` and the first real frame rendered cleanly (or main-loop wake for `window_hidden`).
+// Zero helper spawns during scripted runs (`MBUI_SCRIPT`) or when `state.json` has no active matching trial.
 static void update_commit_health_once(void) {
-  if (update_health_sent || !update_app_ready || update_is_child_window()) return;
+  const char *sc = getenv("MBUI_SCRIPT");
+  if (update_health_sent || !g_atomic_int_get(&update_app_ready) || update_is_child_window() || (sc && *sc)) return;
   int32_t cur = mb_host_app_version();
   if (cur <= 0) return;
   update_health_sent = 1;
@@ -193,8 +198,8 @@ static void update_commit_health_once(void) {
   g_thread_unref(g_thread_new("update-health", update_commit_health_work, NULL));
 }
 
-// What an update did, on the log and in the app's cache (update.log: a program the desktop starts writes to nowhere
-// else), where the shell that opens the new build adds its own line.
+// What an update did, on the log and in `$XDG_DATA_HOME/<id>/updater/update.log` (a program the desktop starts writes
+// to nowhere else), where the shell that opens the new build adds its own line.
 static void update_log(const char *s) {
   fprintf(stdout, "update: %s\n", s);
   fflush(stdout);

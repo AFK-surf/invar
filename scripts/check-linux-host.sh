@@ -49,6 +49,7 @@ if [ "$REUSE_ARCHIVE" = "1" ] \
   && [ -x "$OUT_DIR/app_calls_post_utf8_test" ] \
   && [ -x "$OUT_DIR/linux_text_test" ] \
   && [ -x "$OUT_DIR/linux_launch_test" ] \
+  && [ -x "$OUT_DIR/linux_updater_test" ] \
   && [ -x "$OUT_DIR/stream_pace_test" ] \
   && [ -x "$OUT_DIR/frame_pace_test" ] \
   && [ -f "$CACHE_META" ] \
@@ -295,16 +296,21 @@ PID_TEXT=$!
 
 (
   set -euo pipefail
-  echo "==> Linux launch (linux_launch.h), stream pacing (stream_pace.h) and frame pacing (frame_pace.h) unit tests"
+  echo "==> Linux launch (linux_launch.h), updater (linux_update.h), stream pacing (stream_pace.h) and frame pacing (frame_pace.h) unit tests"
   if [ "$REUSE_OK" -ne 1 ]; then
     $CC -O2 -Wall -Wextra -Werror -std=c11 -Ipackages/host/native \
       packages/host/tests/linux_launch_test.c -o "$OUT_DIR/linux_launch_test"
+    $CC -O2 -Wall -Wextra -Werror -Wno-unused-function -Ipackages/host/compat -Ipackages/host/native \
+      $(pkg-config --cflags glib-2.0 libsoup-3.0 zlib) \
+      packages/host/tests/linux_updater_test.c -o "$OUT_DIR/linux_updater_test" \
+      $(pkg-config --libs glib-2.0 libsoup-3.0 zlib)
     $CC -O2 -Wall -Wextra -Werror -std=c11 -Ipackages/host/native \
       packages/host/tests/stream_pace_test.c -o "$OUT_DIR/stream_pace_test" -lm
     $CC -O2 -Wall -Wextra -Werror -Ipackages/host/native \
       packages/host/tests/frame_pace_test.c -o "$OUT_DIR/frame_pace_test" -lm
   fi
   "$OUT_DIR/linux_launch_test"
+  "$OUT_DIR/linux_updater_test"
   "$OUT_DIR/stream_pace_test"
   "$OUT_DIR/frame_pace_test"
 ) > "$TEST_LOG_DIR/pace_launch_test.log" 2>&1 &

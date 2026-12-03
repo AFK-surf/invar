@@ -33,8 +33,9 @@ int32_t mb_host_app_version(void) {
   if (version >= 0) return version;
   version = 0;
   if (!*app_id()) return 0;
-  // Prefer full decimal `MBUI_BUILD` from embedded `MBUI_ENV` (avoids 16-bit PE FILEVERSION wrap at 65536).
-  const WCHAR *env_build = app_env(L"MBUI_BUILD");
+  // Prefer full decimal `MBUI_BUILD` from embedded `MBUI_ENV` only (avoids 16-bit PE FILEVERSION wrap at 65536
+  // without letting an inherited shell `MBUI_BUILD` override the installed binary's real build number).
+  const WCHAR *env_build = own_env_get(L"MBUI_BUILD");
   if (env_build && *env_build) {
     wchar_t *end = NULL;
     long long parsed = _wcstoi64(env_build, &end, 10);
@@ -70,7 +71,10 @@ static ULONGLONG system_powering_off_at;
 // Contract: every Windows app bundling an updater helper MUST call `mb_host_update_mark_ready()` once its
 // core/app initialization completes so the first healthy frame commits update health; otherwise the slot
 // launcher watchdog rolls back and quarantines the new build after its 20s health timeout.
-void mb_host_update_mark_ready(void) { InterlockedExchange(&update_app_ready, 1); }
+void mb_host_update_mark_ready(void) {
+  InterlockedExchange(&update_app_ready, 1);
+  if (hwnd) mb_app_wake();
+}
 
 static void update_mark_powering_off(void) {
   system_powering_off_at = GetTickCount64();
@@ -160,10 +164,11 @@ static void update_log(const WCHAR *fmt, ...) {
   }
 }
 
-// Parse build number from standard Windows release filenames (`*-0.1.<N>-x64-win.exe` or `*-<N>-x64-win.exe`).
+// Parse build number from standard Windows release filenames (`*-0.1.<N>-<x64|arm64>-win.exe` or `*-<N>-<x64|arm64>-win.exe`).
 static long long update_build_from_filename(const WCHAR *name) {
   if (!name || !*name) return 0;
   const WCHAR *suffix = wcsstr(name, L"-x64-win.exe");
+  if (!suffix) suffix = wcsstr(name, L"-arm64-win.exe");
   if (!suffix || suffix <= name) return 0;
   const WCHAR *end = suffix;
   const WCHAR *p = end;
@@ -269,7 +274,9 @@ static DWORD WINAPI update_commit_health_thread(void *arg) {
   if (!update_fmt_path(cmd, MAX_PATH * 6, L"\"%ls\" commit-health --state-dir \"%ls\" --build %d --pid %lu",
                        helper, sdir, (int)cur, (unsigned long)GetCurrentProcessId()))
     return 0;
-  STARTUPINFOW si = {sizeof si};
+  STARTUPINFOW si;
+  memset(&si, 0, sizeof si);
+  si.cb = sizeof si;
   PROCESS_INFORMATION pi;
   memset(&pi, 0, sizeof pi);
   if (CreateProcessW(helper, cmd, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, sdir, &si, &pi)) {
@@ -292,11 +299,12 @@ static DWORD WINAPI update_commit_health_thread(void *arg) {
 }
 
 // First-frame Boot Commit: confirms health ONLY after the app explicitly confirmed core readiness via
-// `mb_host_update_mark_ready()` and the first real visible frame rendered cleanly. Zero helper spawns
-// when `state.json` does not have an active matching trial.
+// `mb_host_update_mark_ready()` and the first real visible frame rendered cleanly (or main-loop wake for `window_hidden`).
+// Zero helper spawns during scripted runs (`MBUI_SCRIPT`) or when `state.json` has no active matching trial.
 static void update_commit_health_once(void) {
+  const WCHAR *sc = _wgetenv(L"MBUI_SCRIPT");
   if (InterlockedCompareExchange(&update_health_sent, 0, 0) != 0) return;
-  if (InterlockedCompareExchange(&update_app_ready, 0, 0) == 0 || window_run()) return;
+  if (InterlockedCompareExchange(&update_app_ready, 0, 0) == 0 || window_run() || (sc && *sc)) return;
   int32_t cur = mb_host_app_version();
   if (cur <= 0) return;
   if (InterlockedExchange(&update_health_sent, 1) != 0) return;
@@ -789,8 +797,11 @@ static void update_on_quit(void) {
     update_log(L"not run as this one quits: update path too long");
     return;
   }
-  STARTUPINFOW si = {sizeof si};
+  STARTUPINFOW si;
+  memset(&si, 0, sizeof si);
+  si.cb = sizeof si;
   PROCESS_INFORMATION pi;
+  memset(&pi, 0, sizeof pi);
   if (CreateProcessW(file, command, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, dir, &si, &pi)) {
     CloseHandle(pi.hThread);
     CloseHandle(pi.hProcess);
@@ -913,8 +924,11 @@ void mb_host_update_apply(moonbit_string_t said) {
     update_say("failed", -1, L"update path too long");
     return;
   }
-  STARTUPINFOW si = {sizeof si};
+  STARTUPINFOW si;
+  memset(&si, 0, sizeof si);
+  si.cb = sizeof si;
   PROCESS_INFORMATION pi;
+  memset(&pi, 0, sizeof pi);
   if (CreateProcessW(file, command, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, dir, &si, &pi)) {
     CloseHandle(pi.hThread);
     CloseHandle(pi.hProcess);
