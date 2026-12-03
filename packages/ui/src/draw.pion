@@ -1078,6 +1078,9 @@ fn Ctx::drawn_paint(self : Ctx, i : Int, alpha : Double) -> Bool {
     )
     // (the window's edges moved with it are still the window's: what cuts nothing drawn)
     clip_say_window(clip_is_window(clip_top() - clip_n))
+    if !clip_out_depths.is_empty() {
+      clip_out_suspend.push(clip_stack.length())
+    }
   }
   if look.circle > 0.0 {
     // (about its point as it is drawn)
@@ -1384,10 +1387,6 @@ fn inst_outer_chosen(a : FixedArray[Double], b : Int, here : Int) -> Unit {
   if inst_has_outer_out(a, b) {
     return
   }
-  if clip_has_outer_out(here) {
-    inst_outer_from(a, b, here + 12)
-    return
-  }
   let x0 = a[b + 16]
   let y0 = a[b + 17]
   let x1 = a[b + 18]
@@ -1426,6 +1425,10 @@ fn inst_outer_chosen(a : FixedArray[Double], b : Int, here : Int) -> Unit {
         a[b + j] = 0.0
       }
     }
+  }
+  let co = clip_out_top()
+  if co >= 0 {
+    clip_out_apply_inst(a, b, co, a[b], a[b + 1], a[b + 2], a[b + 3], a[b + 4], a[b + 5], a[b + 6], a[b + 7], x0, y0, x1, y1)
   }
 }
 
@@ -1500,6 +1503,12 @@ fn turn_insts_raw(a : FixedArray[Double], i0 : Int, i1 : Int, rot : Double, px :
     (a[b + 18] - c2).abs() <= t2 &&
     (a[b + 19] - c3).abs() <= t3
     a[b + 35] = if screen { 1.0 } else { 0.0 }
+    let co = clip_out_top()
+    if co >= 0 && !inst_has_outer_out(a, b) && clip_out_hits_rect(co, a[b + 16], a[b + 17], a[b + 18], a[b + 19]) {
+      for j in 0..<12 {
+        a[b + 40 + j] = clip_out_stack[co + j]
+      }
+    }
     let was = a[b + 32]
     if was == 0.0 {
       a[b + 32] = rot

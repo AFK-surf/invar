@@ -20,49 +20,20 @@ fn cof_rgba(px : FixedArray[Byte], w : Int, x : Int, y : Int) -> (Int, Int, Int,
   (px[off].to_int(), px[off + 1].to_int(), px[off + 2].to_int(), px[off + 3].to_int())
 }
 
-test "film: View::clip_out punches rounded capsule hole and preserves corner crescents on GPU" {
-  if !is_supported() {
-    return
-  }
-  let w = 240
-  let h = 100
-  let png_path = "/tmp/invar_clip_out_film_test.png"
+fn cof_render_rgba(w : Int, h : Int, tag : String, build : (view::View) -> Unit) -> FixedArray[Byte] {
+  let png_path = "/tmp/invar_clip_out_film_\{tag}_\{process_id()}.png"
   let ok = picture(
-    fn(root : view::View) {
-      root.box(fn(bg) {
-        bg
-          .width(view::Live::Is(Some(240.0)))
-          .height(view::Live::Is(Some(100.0)))
-          .ground(view::Live::Is(ui::rgba(255, 255, 255, 255)))
-          |> ignore
-        bg.box(fn(layer) {
-          layer
-            .width(view::Live::Is(Some(240.0)))
-            .height(view::Live::Is(Some(100.0)))
-            .clip_out(view::Live::Is(Some((70.0, 10.0, 100.0, 80.0, 40.0))))
-            |> ignore
-          // Plain unrounded solid red rect — specifically exercises the `is_simple_rect` guard (`b[44..47] == 0`).
-          layer.box(fn(red) {
-            red
-              .width(view::Live::Is(Some(240.0)))
-              .height(view::Live::Is(Some(100.0)))
-              .ground(view::Live::Is(ui::rgba(255, 0, 0, 255)))
-              |> ignore
-          }) |> ignore
-        }) |> ignore
-      }) |> ignore
-    },
+    build,
     path=png_path,
-    w=240.0,
-    h=100.0,
+    w=w.to_double(),
+    h=h.to_double(),
     scale=1.0,
     dark=false,
   )
-  cof_check(ok, "film::picture must succeed")
-
+  cof_check(ok, "film::picture must succeed for " + tag)
   host::install()
   let img_id = hostapi::image_load(png_path, 512)
-  cof_check(img_id > 0, "image_load must return positive id")
+  cof_check(img_id > 0, "image_load must return positive id for " + tag)
   let info = FixedArray::make(4, 0.0)
   let mut st = hostapi::image_info(img_id, info)
   let mut tries = 0
@@ -71,9 +42,43 @@ test "film: View::clip_out punches rounded capsule hole and preserves corner cre
     st = hostapi::image_info(img_id, info)
     tries += 1
   }
-  cof_check(st == 1, "decoded PNG must reach ready state")
+  let _ = remove_file(png_path)
+  cof_check(st == 1, "decoded PNG must reach ready state for " + tag)
   let px = FixedArray::make(w * h * 4, 0 as Byte)
-  cof_check(hostapi::image_pixels(img_id, px), "image_pixels must read back RGBA pixels")
+  cof_check(hostapi::image_pixels(img_id, px), "image_pixels must read back RGBA pixels for " + tag)
+  px
+}
+
+test "film: View::clip_out punches rounded capsule hole and preserves corner crescents on GPU" {
+  if !is_supported() {
+    return
+  }
+  let w = 240
+  let h = 100
+  let px = cof_render_rgba(w, h, "capsule", fn(root : view::View) {
+    root.box(fn(bg) {
+      bg
+        .width(view::Live::Is(Some(240.0)))
+        .height(view::Live::Is(Some(100.0)))
+        .ground(view::Live::Is(ui::rgba(255, 255, 255, 255)))
+        |> ignore
+      bg.box(fn(layer) {
+        layer
+          .width(view::Live::Is(Some(240.0)))
+          .height(view::Live::Is(Some(100.0)))
+          .clip_out(view::Live::Is(Some((70.0, 10.0, 100.0, 80.0, 40.0))))
+          |> ignore
+        // Plain unrounded solid red rect — specifically exercises the `is_simple_rect` guard (`b[44..47] == 0`).
+        layer.box(fn(red) {
+          red
+            .width(view::Live::Is(Some(240.0)))
+            .height(view::Live::Is(Some(100.0)))
+            .ground(view::Live::Is(ui::rgba(255, 0, 0, 255)))
+            |> ignore
+        }) |> ignore
+      }) |> ignore
+    }) |> ignore
+  })
 
   // 1. Center of capsule cutout (120, 50) must show white background (excluded).
   let (cr, cg, cb, _) = cof_rgba(px, w, 120, 50)
@@ -89,4 +94,64 @@ test "film: View::clip_out punches rounded capsule hole and preserves corner cre
   // 3. Outside cutout (20, 50) must remain red.
   let (or, og, ob, _) = cof_rgba(px, w, 20, 50)
   cof_check(or > 240 && og < 15 && ob < 15, "outside cutout must remain red, got (" + or.to_string() + "," + og.to_string() + "," + ob.to_string() + ")")
+}
+
+test "film: View::clip_out preserves parent rounded clip on padded clipped child outside cutout on GPU" {
+  if !is_supported() {
+    return
+  }
+  let w = 300
+  let h = 80
+  let build_scene = fn(with_cutout : Bool) -> (view::View) -> Unit {
+    fn(root : view::View) {
+      root.box(fn(bg) {
+        bg
+          .width(view::Live::Is(Some(300.0)))
+          .height(view::Live::Is(Some(80.0)))
+          .ground(view::Live::Is(ui::rgba(255, 255, 255, 255)))
+          |> ignore
+        bg.box(fn(bar) {
+          bar
+            .width(view::Live::Is(Some(300.0)))
+            .height(view::Live::Is(Some(80.0)))
+            .clips(view::Live::Is(true))
+            .radius(view::Live::Is(40.0))
+            .pad_all(4.0)
+            |> ignore
+          if with_cutout {
+            bar.clip_out(view::Live::Is(Some((180.0, 4.0, 100.0, 72.0, 36.0)))) |> ignore
+          }
+          bar.box(fn(sub) {
+            sub
+              .width(view::Live::Is(Some(150.0)))
+              .height(view::Live::Is(Some(72.0)))
+              .clips(view::Live::Is(true))
+              |> ignore
+            sub.box(fn(fill) {
+              fill
+                .width(view::Live::Is(Some(150.0)))
+                .height(view::Live::Is(Some(72.0)))
+                .ground(view::Live::Is(ui::rgba(255, 0, 0, 255)))
+                |> ignore
+            }) |> ignore
+          }) |> ignore
+        }) |> ignore
+      }) |> ignore
+    }
+  }
+  let base_px = cof_render_rgba(w, h, "nested_base", build_scene(false))
+  let cut_px = cof_render_rgba(w, h, "nested_cutout", build_scene(true))
+
+  // Pixel (6, 8) lies outside bar's r=40 corner arc: MUST remain pure white with zero red corner leak.
+  let (lr, lg, lb, _) = cof_rgba(cut_px, w, 6, 8)
+  cof_check(lr > 245 && lg > 245 && lb > 245, "corner (6,8) outside bar r=40 must stay white, got (" + lr.to_string() + "," + lg.to_string() + "," + lb.to_string() + ")")
+
+  // Entire 300x80 frame must match baseline bit-for-bit since cutout [180..280] does not touch child [4..154].
+  let mut diff_px = 0
+  for i in 0..<(w * h * 4) {
+    if base_px[i] != cut_px[i] {
+      diff_px += 1
+    }
+  }
+  cof_check(diff_px == 0, "nested padded child outside cutout must have 0 differing bytes vs baseline, got " + diff_px.to_string())
 }

@@ -380,50 +380,31 @@ fn in_inst_clip(a : FixedArray[Double], b : Int, px : Double, py : Double) -> Bo
     return inst_in_round(a, b + 40, b + 44, px, py)
   }
   if a[b + 44] < 0.0 || a[b + 45] < 0.0 || a[b + 46] < 0.0 || a[b + 47] < 0.0 {
-    return !inst_in_round_neg(a, b + 40, b + 44, px, py)
+    return !inst_in_round(a, b + 40, b + 44, px, py, negate=true)
   }
   true
 }
 
 ///|
-/// Whether (`px`, `py`) is within the rounded rect x0 y0 x1 y1 at `at` whose negated radii are stored at `radii`
-/// (negative-radius exclusion clip `View::clip_out`).
-fn inst_in_round_neg(a : FixedArray[Double], at : Int, radii : Int, px : Double, py : Double) -> Bool {
-  let r0 = -a[radii]
-  let r1 = -a[radii + 1]
-  let r2 = -a[radii + 2]
-  let r3 = -a[radii + 3]
+/// Whether (`px`, `py`) is within the rounded rect x0 y0 x1 y1 at `at` of instance numbers `a`, its corners' radii at
+/// `radii` and their smoothness the four after them, as the renderers cut it (sd_clip). With `negate=true`, radii are
+/// negated (for negative-radius exclusion cutouts `View::clip_out`) and points outside `[x0, x1] x [y0, y1]` return false.
+fn inst_in_round(a : FixedArray[Double], at : Int, radii : Int, px : Double, py : Double, negate~ : Bool = false) -> Bool {
+  let sign = if negate { -1.0 } else { 1.0 }
+  let r0 = a[radii] * sign
+  let r1 = a[radii + 1] * sign
+  let r2 = a[radii + 2] * sign
+  let r3 = a[radii + 3] * sign
+  if !negate && r0 <= 0.0 && r1 <= 0.0 && r2 <= 0.0 && r3 <= 0.0 {
+    return true
+  }
   let x0 = a[at]
   let y0 = a[at + 1]
   let x1 = a[at + 2]
   let y1 = a[at + 3]
-  if px < x0 || px > x1 || py < y0 || py > y1 {
+  if negate && (px < x0 || px > x1 || py < y0 || py > y1) {
     return false
   }
-  let rm = dmax(dmax(r0, r1), dmax(r2, r3))
-  let margin = rm * 1.75
-  if (px >= x0 + margin && px <= x1 - margin) || (py >= y0 + margin && py <= y1 - margin) {
-    return true
-  }
-  paint::sd_clip(px, py, x0, y0, x1, y1, (r0, r1, r2, r3), (a[radii + 4], a[radii + 5], a[radii + 6], a[radii + 7])) <=
-  0.0
-}
-
-///|
-/// Whether (`px`, `py`) is within the rounded rect x0 y0 x1 y1 at `at` of instance numbers `a`, its corners' radii at
-/// `radii` and their smoothness the four after them, as the renderers cut it (sd_clip).
-fn inst_in_round(a : FixedArray[Double], at : Int, radii : Int, px : Double, py : Double) -> Bool {
-  let r0 = a[radii]
-  let r1 = a[radii + 1]
-  let r2 = a[radii + 2]
-  let r3 = a[radii + 3]
-  if r0 <= 0.0 && r1 <= 0.0 && r2 <= 0.0 && r3 <= 0.0 {
-    return true
-  }
-  let x0 = a[at]
-  let y0 = a[at + 1]
-  let x1 = a[at + 2]
-  let y1 = a[at + 3]
   let rm = dmax(dmax(r0, r1), dmax(r2, r3))
   let margin = rm * 1.75
   if px >= x0 && px <= x1 && py >= y0 && py <= y1 &&

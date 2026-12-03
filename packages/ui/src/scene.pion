@@ -298,13 +298,12 @@ fn push_clip_r(x0 : Double, y0 : Double, x1 : Double, y1 : Double, r : (Double, 
   let outer_whole = match outer_whole { Some(__mbt_v) => __mbt_v, None => false }
 
   let has_outer = clip_has_outer(k)
-  let outer_out = clip_has_outer_out(k)
   // (an outer apart from the clip it is in, where that is laid out (clip_apart): not measured against it, kept unless
   // the clip it is in cuts it; the look's own transform_insts chooses again where it is drawn)
   let apart = has_outer && clip_is_apart(k)
   let from = if outer_whole {
     k
-  } else if outer_kept || outer_out {
+  } else if outer_kept {
     k + 12
   } else {
     match clip_cutting(k, if has_outer && !apart { k + 12 } else { -1 }, clip_stack, x0, y0, x1, y1, r, sm) {
@@ -327,8 +326,8 @@ fn push_clip_r(x0 : Double, y0 : Double, x1 : Double, y1 : Double, r : (Double, 
   for j in 0..<12 {
     clip_stack.push(if from >= 0 { clip_stack[from + j] } else { 0.0 })
   }
-  // (its outer apart from it where it takes one that is: a look's, an exclusion cutout, or one inherited from where that is laid out)
-  clip_say_apart(from == k + 12 && has_outer && (outer_kept || apart || outer_out))
+  // (its outer apart from it where it takes one that is: a look's, or one inherited from where that is laid out)
+  clip_say_apart(from == k + 12 && has_outer && (outer_kept || apart))
   // (a square clip holding all of the window's edges it is in, a frame's whole, is those edges still)
   let s = clip_stack
   clip_say_window(clip_is_window(k) &&
@@ -353,58 +352,108 @@ fn push_unclipped() -> Unit {
   for _ in 0..<20 {
     clip_stack.push(0.0)
   }
+  if !clip_out_depths.is_empty() {
+    clip_out_suspend.push(clip_stack.length())
+  }
 }
 
 ///|
-/// Push a rounded-rectangle exclusion clip (`View::clip_out`): preserves the current inner clip (`0..11`) and stores
-/// `(x0, y0, x1, y1)` with negative radii `-max(r, 1e-4)` and smoothness `sm` in outer slots (`12..23`).
+/// Push a rounded-rectangle exclusion clip (`View::clip_out`) onto `clip_out_stack`, keeping `clip_stack` intact so
+/// ancestor rounded intersection clips remain preserved for descendant instances that do not intersect the cutout.
 fn push_clip_out(x0 : Double, y0 : Double, x1 : Double, y1 : Double, r : Double, sm : Double) -> Unit {
-  let k = clip_top()
-  let parent_empty = k >= 0 && (clip_stack[k + 2] <= clip_stack[k] || clip_stack[k + 3] <= clip_stack[k + 1])
-  if parent_empty {
-    clip_stack.push(0.0)
-    clip_stack.push(0.0)
-    clip_stack.push(-1.0)
-    clip_stack.push(-1.0)
-    for _ in 0..<20 {
-      clip_stack.push(0.0)
-    }
-    clip_say_apart(false)
-    clip_say_window(false)
+  let nr = -dmax(r, 1.0e-4)
+  clip_out_stack.push(x0)
+  clip_out_stack.push(y0)
+  clip_out_stack.push(x1)
+  clip_out_stack.push(y1)
+  clip_out_stack.push(nr)
+  clip_out_stack.push(nr)
+  clip_out_stack.push(nr)
+  clip_out_stack.push(nr)
+  clip_out_stack.push(sm)
+  clip_out_stack.push(sm)
+  clip_out_stack.push(sm)
+  clip_out_stack.push(sm)
+  clip_out_depths.push(clip_stack.length())
+}
+
+///|
+/// Pop the innermost `View::clip_out` entry from `clip_out_stack`.
+fn pop_clip_out() -> Unit {
+  let len = clip_out_stack.length() - 12
+  clip_out_stack.truncate(if len < 0 { 0 } else { len })
+  if !clip_out_depths.is_empty() {
+    clip_out_depths.pop() |> ignore
+  }
+}
+
+///|
+/// Offset into `clip_out_stack` of the active exclusion cutout, or `-1` when none is active (empty or suspended
+/// inside `push_unclipped()` / a transformed `look`).
+fn clip_out_top() -> Int {
+  let dn = clip_out_depths.length()
+  if dn == 0 {
+    return -1
+  }
+  let sn = clip_out_suspend.length()
+  if sn > 0 && clip_out_depths[dn - 1] < clip_out_suspend[sn - 1] {
+    return -1
+  }
+  clip_out_stack.length() - 12
+}
+
+///|
+/// Whether exclusion cutout at `co` in `clip_out_stack` intersects rect `(rx0, ry0, rx1, ry1)`.
+fn clip_out_hits_rect(co : Int, rx0 : Double, ry0 : Double, rx1 : Double, ry1 : Double) -> Bool {
+  !(clip_out_stack[co + 2] <= rx0 || clip_out_stack[co] >= rx1 || clip_out_stack[co + 3] <= ry0 || clip_out_stack[co + 1] >= ry1)
+}
+
+///|
+/// Compute the clipped painted bounding box of instance `(x, y, w, h, radius, kind, bw, blur)` against inner clip
+/// `(cx0, cy0, cx1, cy1)` and, if it intersects active cutout `co`, write the exclusion cutout into `a[b + 40..51]`.
+fn clip_out_apply_inst(
+  a : FixedArray[Double],
+  b : Int,
+  co : Int,
+  x : Double,
+  y : Double,
+  w : Double,
+  h : Double,
+  radius : Double,
+  kind : Double,
+  bw : Double,
+  blur : Double,
+  cx0 : Double,
+  cy0 : Double,
+  cx1 : Double,
+  cy1 : Double,
+) -> Unit {
+  if kind == 12.0 || kind == 13.0 || kind == 14.0 || kind == 15.0 {
     return
   }
-  for j in 0..<12 {
-    clip_stack.push(clip_stack[k + j])
+  let pad = if blur > 0.0 {
+    3.0 * blur + 2.0
+  } else if kind == 10.0 || kind == 11.0 {
+    dmax(radius, 0.0) + 2.0
+  } else {
+    dmax(bw, 0.0) + 1.0
   }
-  let nr = -dmax(r, 1.0e-4)
-  clip_stack.push(x0)
-  clip_stack.push(y0)
-  clip_stack.push(x1)
-  clip_stack.push(y1)
-  clip_stack.push(nr)
-  clip_stack.push(nr)
-  clip_stack.push(nr)
-  clip_stack.push(nr)
-  clip_stack.push(sm)
-  clip_stack.push(sm)
-  clip_stack.push(sm)
-  clip_stack.push(sm)
-  clip_say_apart(true)
-  clip_say_window(false)
+  let rx0 = dmax(dmin(x, x + w) - pad, cx0)
+  let ry0 = dmax(dmin(y, y + h) - pad, cy0)
+  let rx1 = dmin(dmax(x, x + w) + pad, cx1)
+  let ry1 = dmin(dmax(y, y + h) + pad, cy1)
+  if rx1 > rx0 && ry1 > ry0 && clip_out_hits_rect(co, rx0, ry0, rx1, ry1) {
+    for j in 0..<12 {
+      a[b + 40 + j] = clip_out_stack[co + j]
+    }
+  }
 }
 
 ///|
-/// Whether the level at `k` has an outer clip (its radii not all 0: positive for intersection, negative for exclusion).
+/// Whether the level at `k` has an outer clip (its radii not all 0).
 fn clip_has_outer(k : Int) -> Bool {
   let s = clip_stack
-  s[k + 16] != 0.0 || s[k + 17] != 0.0 || s[k + 18] != 0.0 || s[k + 19] != 0.0
-}
-
-///|
-/// Whether the level at `k` carries a negative-radius exclusion outer clip (`View::clip_out`).
-fn clip_has_outer_out(k : Int) -> Bool {
-  let s = clip_stack
-  s[k + 16] < 0.0 || s[k + 17] < 0.0 || s[k + 18] < 0.0 || s[k + 19] < 0.0
+  s[k + 16] > 0.0 || s[k + 17] > 0.0 || s[k + 18] > 0.0 || s[k + 19] > 0.0
 }
 
 ///|
@@ -664,6 +713,9 @@ fn pop_clip() -> Unit {
   }
   while clip_apart.length() > mbt_compat::div_checked_i32(clip_stack.length(), clip_n) {
     clip_apart.pop() |> ignore
+  }
+  while !clip_out_suspend.is_empty() && clip_out_suspend[clip_out_suspend.length() - 1] > clip_stack.length() {
+    clip_out_suspend.pop() |> ignore
   }
 }
 
@@ -992,6 +1044,10 @@ fn Ctx::push_inst(self : Ctx, x : Double, y : Double, w : Double, h : Double, ra
     // the clip outside it its own cuts through, if any (40-51)
     for j in 0..<12 {
       { a[b + 40 + j] = clip_stack[k + 12 + j] }
+    }
+    let co = clip_out_top()
+    if co >= 0 {
+      clip_out_apply_inst(a, b, co, x, y, w, h, radius, kind, bw, blur, clip_stack[k], clip_stack[k + 1], clip_stack[k + 2], clip_stack[k + 3])
     }
     // the image it shows, if any
     { a[b + 20] = 0.0 }

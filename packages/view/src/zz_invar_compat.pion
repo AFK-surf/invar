@@ -1547,7 +1547,15 @@ pub fn Tree::points_cut_between(self : Tree, outer : NodeId, inner : NodeId) -> 
 
 ///|
 /// Excludes a rounded rectangle `(x, y, w, h, r)` (in this node's local coordinates, scaling with the node like
-/// `ground_drawn`) from what this node and its descendants paint; `None` disables the exclusion. Paint-phase binding.
+/// `ground_drawn`) from what this node's descendants paint; `None` disables the exclusion. Paint-phase binding.
+///
+/// Semantics and limits:
+/// - Applies to descendants (matching `View::clips`), not to this node's own ground, border, or shadow.
+/// - Paint-only: pointer hit testing follows the node's clip rect and is unaffected by the cutout.
+/// - Nested `clip_out` scopes stack cleanly; while inside an inner `clip_out`, the innermost cutout is active.
+/// - Shares the per-instance outer rounded-clip slot (`40..51`): instances whose visible bounds do not intersect
+///   the cutout retain any ancestor rounded outer clip; if a single instance simultaneously intersects both an
+///   ancestor rounded outer clip and the cutout, the cutout takes precedence.
 pub fn View::clip_out(
   self : View,
   cutout : Live[Option[(Double, Double, Double, Double, Double)]],

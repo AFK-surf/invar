@@ -83,13 +83,14 @@ fn clip_into(k : Int, c : FixedArray[Double]) -> Unit {
   c[1] = y0
   c[2] = x1
   c[3] = y1
-  // its outer: preserve exclusion cutout (`< 0.0`); else pick the intersection outer whose curves cut deepest
+  // its outer: preserve exclusion cutout (`< 0.0`); else apply active clip_out if intersecting, or pick deepest intersection outer
   if c[16] < 0.0 || c[17] < 0.0 || c[18] < 0.0 || c[19] < 0.0 {
     return
   }
-  if clip_has_outer_out(k) {
+  let co = clip_out_top()
+  if co >= 0 && clip_out_hits_rect(co, x0, y0, x1, y1) {
     for m in 0..<12 {
-      c[12 + m] = s[k + 12 + m]
+      c[12 + m] = clip_out_stack[co + m]
     }
     return
   }

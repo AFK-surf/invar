@@ -76,3 +76,82 @@ test "ui: inst_cut_to clamps inner clip while preserving negative-orc exclusion 
   cou_check(s[40] == 100.0 && s[41] == 10.0 && s[42] == 200.0 && s[43] == 90.0, "exclusion cutout must not be clamped")
   cou_check(s[44] == -40.0 && s[47] == -40.0, "negative exclusion radii must remain intact")
 }
+
+test "ui: View::clip_out preserves ancestor rounded outer clip on padded clipped descendants outside the cutout" {
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(bar) {
+      bar
+        .width(view::Live::Is(Some(300.0)))
+        .height(view::Live::Is(Some(80.0)))
+        .clips(view::Live::Is(true))
+        .radius(view::Live::Is(40.0))
+        .pad_all(4.0)
+        .clip_out(view::Live::Is(Some((180.0, 4.0, 100.0, 72.0, 36.0))))
+        |> ignore
+      bar.box(fn(r) {
+        r.row(view::Live::Is(true)).width(view::Live::Is(Some(292.0))).height(view::Live::Is(Some(72.0))) |> ignore
+        // Left clipped child [4..154]: disjoint from cutout [180..280], MUST keep bar's r=40 outer clip!
+        r.box(fn(left_sub) {
+          left_sub
+            .width(view::Live::Is(Some(150.0)))
+            .height(view::Live::Is(Some(72.0)))
+            .clips(view::Live::Is(true))
+            .radius(view::Live::Is(12.0))
+            |> ignore
+          left_sub.box(fn(left_fill) {
+            left_fill
+              .width(view::Live::Is(Some(150.0)))
+              .height(view::Live::Is(Some(72.0)))
+              .ground(view::Live::Is(rgba(255, 0, 0, 255)))
+              |> ignore
+          }) |> ignore
+        }) |> ignore
+        // Right clipped child [154..296]: overlaps cutout [180..280], MUST receive negative exclusion cutout!
+        r.box(fn(right_sub) {
+          right_sub
+            .width(view::Live::Is(Some(142.0)))
+            .height(view::Live::Is(Some(72.0)))
+            .clips(view::Live::Is(true))
+            |> ignore
+          right_sub.box(fn(right_fill) {
+            right_fill
+              .width(view::Live::Is(Some(142.0)))
+              .height(view::Live::Is(Some(72.0)))
+              .ground(view::Live::Is(rgba(0, 0, 255, 255)))
+              |> ignore
+          }) |> ignore
+        }) |> ignore
+      }) |> ignore
+    }) |> ignore
+  }, w=320.0, h=100.0)
+
+  let c = g()
+  let mut left_b = -1
+  let mut right_b = -1
+  for k in 0..<c.ninst {
+    let b = k * inst_size
+    if c.inst[b + 5] == 0.0 && c.inst[b + 8] > 0.9 && c.inst[b + 10] < 0.1 {
+      left_b = b
+    } else if c.inst[b + 5] == 0.0 && c.inst[b + 10] > 0.9 && c.inst[b + 8] < 0.1 {
+      right_b = b
+    }
+  }
+  cou_check(left_b >= 0, "left red fill instance must exist")
+  cou_check(right_b >= 0, "right blue fill instance must exist")
+
+  // Left child does NOT intersect cutout [180..280]: MUST preserve bar's positive rounded outer clip [0..300, r=40]!
+  cou_check(c.inst[left_b + 40] == 0.0 && c.inst[left_b + 42] == 300.0, "left child must keep bar outer X [0, 300]")
+  cou_check(c.inst[left_b + 44] == 40.0 && c.inst[left_b + 47] == 40.0, "left child must keep positive outer radius +40")
+  // (8, 14) is outside bar's r=40 top-left corner arc -> must be clipped out!
+  cou_check(!in_inst_clip(c.inst, left_b, 8.0, 14.0), "left child (8,14) outside bar r=40 corner must stay clipped")
+  // (60, 40) is inside both -> must stay visible!
+  cou_check(in_inst_clip(c.inst, left_b, 60.0, 40.0), "left child interior (60,40) must remain visible")
+
+  // Right child overlaps cutout [180..280]: MUST carry negative cutout and exclude (230, 40) while keeping crescent (183, 7)!
+  cou_check(c.inst[right_b + 40] == 180.0 && c.inst[right_b + 42] == 280.0, "right child must carry exclusion cutout X [180, 280]")
+  cou_check(c.inst[right_b + 44] == -36.0 && c.inst[right_b + 47] == -36.0, "right child must carry negative radius -36")
+  cou_check(!in_inst_clip(c.inst, right_b, 230.0, 40.0), "right child center of cutout (230,40) must be excluded")
+  cou_check(in_inst_clip(c.inst, right_b, 183.0, 7.0), "right child top-left crescent (183,7) must remain visible")
+
+  t.dispose()
+}
