@@ -311,6 +311,11 @@ jobs:
           STEP_START=$(date +%s)
           progress() { printf '[+%3ds] %s\n' "$(( $(date +%s) - STEP_START ))" "$1" >&3 || true; }
           mkdir -p "${{ runner.temp }}/ci-logs" target
+          # Refresh mtimes of restored cstub_* files (restored without index.tsv across PION_ID bumps or pre-#295 CAS)
+          # so pionc's orphan sweep does not evict them before first hit backfills index.tsv.
+          if [ -d "$PION_CACHE_DIR/obj" ]; then
+            find "$PION_CACHE_DIR/obj" -maxdepth 1 -name 'cstub_*' -exec touch {} +
+          fi
           rm -f "$CI_JSON_DIR/native_cas.ready" "$CI_JSON_DIR/web_check.ready" "$CI_JSON_DIR/web_check.json" "$CI_JSON_DIR/web_check.json.tmp" "$RUNNER_TEMP/ci-bg.pids"
           track_pid() { printf '%s\n' "$1" >> "$RUNNER_TEMP/ci-bg.pids"; }
           progress "start pipelined checks (macos-arm64)"
@@ -982,6 +987,11 @@ jobs:
           STEP_START=$(date +%s)
           progress() { printf '[+%3ds] %s\n' "$(( $(date +%s) - STEP_START ))" "$1" >&3 || true; }
           mkdir -p "${{ runner.temp }}/ci-logs" target
+          # Refresh mtimes of restored cstub_* files (restored without index.tsv across PION_ID bumps or pre-#295 CAS)
+          # so pionc's orphan sweep does not evict them before first hit backfills index.tsv.
+          if [ -d "$PION_CACHE_DIR/obj" ]; then
+            find "$PION_CACHE_DIR/obj" -maxdepth 1 -name 'cstub_*' -exec touch {} +
+          fi
           rm -f "$CI_JSON_DIR/native_cas.ready" "$CI_JSON_DIR/web_check.ready" "$CI_JSON_DIR/web_check.json" "$CI_JSON_DIR/web_check.json.tmp" "$RUNNER_TEMP/ci-bg.pids"
           track_pid() { printf '%s\n' "$1" >> "$RUNNER_TEMP/ci-bg.pids"; }
           progress "start pipelined checks (linux-x86_64)"
