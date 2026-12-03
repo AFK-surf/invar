@@ -1767,6 +1767,20 @@ fn ride_spoil() -> Unit {
 }
 
 ///|
+/// A live frame-rate cycling node (`View::cycle`) painted inside a row or grouped list spoils only its own row and
+/// keeps the surrounding `ListRiding` rows in their cached `kind 13` headers instead of rebuilding a whole-list host
+/// group every tick (which also preserves `Damage::pair_step` so `frame_pace` can throttle the cycle). Resident 10 Hz
+/// marks (`View::cycle_resident`) stay outside this path so long lists retain header-only scrolling between steps.
+fn ride_note_cycling(tree : view::Tree, id : view::NodeId) -> Unit {
+  if (!ridings.is_empty() || list_riding.v is Some(_)) && tree.node_cycles(id) {
+    ride_spoil()
+    if list_riding.v is Some(_) {
+      list_riding_moving_gif.v = true
+    }
+  }
+}
+
+///|
 /// Whether node `c`, not a list's row, is begun to be kept with what it holds as it is drawn (Riding's `holder`), at
 /// (x, y) as opaque as `a`, as of the count of changes `rev` it is drawn at: gone through to paint it ride_holder_after
 /// times running with nothing of it changed, where it was and as opaque (it would be drawn as it was; what changes or

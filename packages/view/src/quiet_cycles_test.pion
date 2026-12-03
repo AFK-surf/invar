@@ -1,0 +1,125 @@
+// Package-internal regression tests for `View::quiet_cycles` and `View::cycle_resident(wake_from?)`
+// side-table accounting, slot recycling, multi-tree `phys_id` isolation, and `Tree::dispose` cleanup.
+
+import "mbt_compat"
+import "signals"
+
+fn assert_qc(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("quiet_cycles_test: " + msg)
+  }
+}
+
+test "quiet_cycles unmount decrements active count to 0, slot reuse does not inherit quiet, and dispose clears side tables" {
+  let show_q = signals::signal(true)
+  let q_flag = signals::signal(true)
+  let show_reuse = signals::signal(false)
+  let t = Tree::new(fn(root : View) {
+    root.show(at_once=true, fn() { show_q.get() }, fn(v : View) {
+      let _ = v
+      .width(Live::Is(Some(40.0)))
+      .height(Live::Is(Some(40.0)))
+      .quiet_cycles(Live::By(fn() { q_flag.get() }))
+    })
+    root.show(at_once=true, fn() { show_reuse.get() }, fn(v : View) {
+      let _ = v
+      .width(Live::Is(Some(40.0)))
+      .height(Live::Is(Some(40.0)))
+      .ground(Live::Is(0x3366CCFFL))
+      .alpha(Live::By(fn() { 0.5 + 0.5 * v.cycle(800.0) }))
+    })
+  })
+  let _ = t.frame(200.0, 200.0, now=0.0)
+  match t.quiet_cycles_opt() {
+    Some((c, _, nodes)) => {
+      assert_qc(c.v == 1, "mounted quiet subtree must have count == 1, got \{c.v}")
+      assert_qc(nodes.length() == 1, "mounted quiet subtree must have 1 node entry")
+    }
+    Option::None => assert_qc(false, "quiet_cycles_opt must exist after mounting quiet_cycles")
+  }
+  // Unmounting the quiet subtree must decrement count back to 0 (pins let_go_at / retire_parked_at clear).
+  show_q.set(false)
+  let _ = t.frame(200.0, 200.0, now=16.0)
+  match t.quiet_cycles_opt() {
+    Some((c, _, nodes)) => {
+      assert_qc(c.v == 0, "after unmount count must be 0, got \{c.v}")
+      assert_qc(nodes.is_empty(), "after unmount quiet node map must be empty")
+    }
+    Option::None => assert_qc(false, "quiet_cycles_opt remains allocated until dispose")
+  }
+  // Flipping the detached signal while unmounted must not corrupt count.
+  q_flag.set(false)
+  q_flag.set(true)
+  let _ = t.frame(200.0, 200.0, now=32.0)
+  match t.quiet_cycles_opt() {
+    Some((c, _, _)) => assert_qc(c.v == 0, "toggling detached signal must keep count == 0, got \{c.v}")
+    Option::None => ()
+  }
+  // Mounting a cycling node that reuses freed node slots must NOT inherit quiet_cycles.
+  show_reuse.set(true)
+  let _ = t.frame(200.0, 200.0, now=48.0)
+  assert_qc(t.cycle_read(), "newly mounted node reusing freed slots must not inherit quiet_cycles")
+  // Remounting quiet subtree restores count == 1; clearing restores count == 0.
+  show_q.set(true)
+  let _ = t.frame(200.0, 200.0, now=64.0)
+  match t.quiet_cycles_opt() {
+    Some((c, _, _)) => assert_qc(c.v == 1, "remounted quiet subtree must restore count == 1, got \{c.v}")
+    Option::None => assert_qc(false, "quiet_cycles_opt missing on remount")
+  }
+  q_flag.set(false)
+  let _ = t.frame(200.0, 200.0, now=80.0)
+  match t.quiet_cycles_opt() {
+    Some((c, _, _)) => assert_qc(c.v == 0, "clearing quiet_cycles must bring count == 0, got \{c.v}")
+    Option::None => assert_qc(false, "quiet_cycles_opt missing after clear")
+  }
+  // Dispose must remove per-Tree entries from both side tables.
+  t.dispose()
+  assert_qc(t.quiet_cycles_opt() is Option::None, "dispose must remove tree from quiet_cycles side table")
+  assert_qc(t.resident_windows_opt() is Option::None, "dispose must remove tree from resident_windows side table")
+}
+
+test "quiet_cycles and resident_windows isolate two concurrent trees across alternating frames" {
+  let t1 = Tree::new(fn(root : View) {
+    let _ = root.box(fn(p : View) {
+      let _ = p.width(Live::Is(Some(40.0))).height(Live::Is(Some(40.0))).quiet_cycles(Live::Is(true))
+      let _ = p.box(fn(c : View) {
+        let _ = c
+        .width(Live::Is(Some(16.0)))
+        .height(Live::Is(Some(16.0)))
+        .ground(Live::Is(0x112233FFL))
+        .alpha(Live::By(fn() { 0.5 + 0.5 * c.cycle(800.0) }))
+      })
+    })
+  })
+  let t2 = Tree::new(fn(root : View) {
+    let _ = root.box(fn(c : View) {
+      let _ = c
+      .width(Live::Is(Some(16.0)))
+      .height(Live::Is(Some(16.0)))
+      .ground(Live::Is(0x3366CCFFL))
+      .alpha(Live::By(fn() { 0.5 + 0.5 * c.cycle(800.0) }))
+    })
+    let _ = root.box(fn(r : View) {
+      let _ = r
+      .width(Live::Is(Some(16.0)))
+      .height(Live::Is(Some(16.0)))
+      .ground(Live::Is(0x00AA44FFL))
+      .alpha(Live::By(fn() { 0.5 + 0.5 * r.cycle_resident(5000.0, wake_from=4200.0) }))
+    })
+  })
+  for i in 0..<4 {
+    let now = i.to_double() * 100.0
+    let _ = t1.frame(200.0, 200.0, now=now)
+    let _ = t2.frame(200.0, 200.0, now=now)
+    assert_qc(!t1.cycle_read(), "t1 must stay quiet on alternating frame \{i}")
+    assert_qc(t2.cycle_read(), "t2 must stay active on alternating frame \{i}")
+    assert_qc(t2.resident_next() == 4200.0, "t2 resident_next must stay 4200.0 on frame \{i}, got \{t2.resident_next()}")
+  }
+  t1.dispose()
+  // Disposing t1 must not disturb t2's side tables.
+  let _ = t2.frame(200.0, 200.0, now=500.0)
+  assert_qc(t2.cycle_read(), "t2 cycle_read must remain active after t1.dispose()")
+  assert_qc(t2.resident_next() == 4200.0, "t2 resident_next must remain 4200.0 after t1.dispose()")
+  t2.dispose()
+  assert_qc(t2.resident_windows_opt() is Option::None, "t2.dispose() must clear resident_windows")
+}

@@ -1311,5 +1311,220 @@ pub fn Tree::each_drawn_paint_ord(
   )
 }
 
+// ── Idle wakeup elimination: quiet_cycles, wake_from windows, node_cycles ──
+
+// kept across runs: per-Tree side table + 1-slot MRU cache for `View::cycle_resident` wake_from windows, cleared on `Tree::dispose`
+let tree_resident_windows : signals::Ref[Array[(Int, mbt_compat::OrderedMap[Int, (Int, Double, Double)])]] = signals::ref_new([])
+let last_resident_windows : signals::Ref[Option[(Int, mbt_compat::OrderedMap[Int, (Int, Double, Double)])]] = signals::ref_new(None)
+
+fn Tree::resident_windows_opt(self : Tree) -> Option[mbt_compat::OrderedMap[Int, (Int, Double, Double)]] {
+  let tid = self.phys_id
+  match last_resident_windows.v {
+    Some((t, m)) if t == tid => return Some(m)
+    _ => ()
+  }
+  for entry in tree_resident_windows.v {
+    if entry.0 == tid {
+      last_resident_windows.v = Some(entry)
+      return Some(entry.1)
+    }
+  }
+  Option::None
+}
+
+fn Tree::resident_windows_get(self : Tree) -> mbt_compat::OrderedMap[Int, (Int, Double, Double)] {
+  let tid = self.phys_id
+  match last_resident_windows.v {
+    Some((t, m)) if t == tid => return m
+    _ => ()
+  }
+  for entry in tree_resident_windows.v {
+    if entry.0 == tid {
+      last_resident_windows.v = Some(entry)
+      return entry.1
+    }
+  }
+  let m : mbt_compat::OrderedMap[Int, (Int, Double, Double)] = mbt_compat::ordered_map_new()
+  let pair = (tid, m)
+  tree_resident_windows.v.push(pair)
+  last_resident_windows.v = Some(pair)
+  m
+}
+
+// kept across runs: per-Tree side state + 1-slot MRU cache for `View::quiet_cycles` (active count, change signal, per-node set), cleared on `Tree::dispose`
+let tree_quiet_cycles : signals::Ref[Array[(Int, signals::Ref[Int], signals::Signal[Int], mbt_compat::OrderedMap[Int, Bool])]] = signals::ref_new([])
+let last_quiet_cycles : signals::Ref[Option[(Int, signals::Ref[Int], signals::Signal[Int], mbt_compat::OrderedMap[Int, Bool])]] = signals::ref_new(None)
+
+fn Tree::quiet_cycles_opt(self : Tree) -> Option[(signals::Ref[Int], signals::Signal[Int], mbt_compat::OrderedMap[Int, Bool])] {
+  let tid = self.phys_id
+  match last_quiet_cycles.v {
+    Some((t, c, s, nodes)) if t == tid => return Some((c, s, nodes))
+    _ => ()
+  }
+  for entry in tree_quiet_cycles.v {
+    if entry.0 == tid {
+      last_quiet_cycles.v = Some(entry)
+      return Some((entry.1, entry.2, entry.3))
+    }
+  }
+  Option::None
+}
+
+fn Tree::quiet_cycles_ensure(self : Tree) -> (signals::Ref[Int], signals::Signal[Int], mbt_compat::OrderedMap[Int, Bool]) {
+  match self.quiet_cycles_opt() {
+    Some(triple) => triple
+    Option::None => {
+      let c : signals::Ref[Int] = signals::ref_new(0)
+      let s = signals::signal(0)
+      let nodes : mbt_compat::OrderedMap[Int, Bool] = mbt_compat::ordered_map_new()
+      let entry = (self.phys_id, c, s, nodes)
+      tree_quiet_cycles.v.push(entry)
+      last_quiet_cycles.v = Some(entry)
+      (c, s, nodes)
+    }
+  }
+}
+
+fn Tree::quiet_cycles_set_node(self : Tree, at : Int, q : Bool) -> Bool {
+  let (c, s, nodes) = self.quiet_cycles_ensure()
+  let had = mbt_compat::ordered_map_contains_mapkey(nodes, at)
+  if had == q {
+    return false
+  }
+  if q {
+    nodes.set(at, true)
+    c.v = c.v + 1
+  } else {
+    nodes.remove(at)
+    c.v = if c.v - 1 < 0 { 0 } else { c.v - 1 }
+  }
+  s.set(s.untracked() + 1)
+  true
+}
+
+fn Tree::quiet_cycles_clear_node(self : Tree, at : Int) -> Unit {
+  match self.quiet_cycles_opt() {
+    Some((c, s, nodes)) if c.v > 0 =>
+      if mbt_compat::ordered_map_contains_mapkey(nodes, at) {
+        nodes.remove(at)
+        c.v = if c.v - 1 < 0 { 0 } else { c.v - 1 }
+        s.set(s.untracked() + 1)
+      }
+    _ => ()
+  }
+}
+
+fn Tree::quiet_cycles_active_nodes(self : Tree) -> Option[mbt_compat::OrderedMap[Int, Bool]] {
+  match self.quiet_cycles_opt() {
+    Some((c, _, nodes)) if c.v > 0 => Some(nodes)
+    _ => Option::None
+  }
+}
+
+///|
+/// Whether node `at` is inside a `View::quiet_cycles` scope (tracks changes so cycling bindings wake up when cleared).
+fn Tree::quiet_cycles_at(self : Tree, at : Int) -> Bool {
+  match self.quiet_cycles_opt() {
+    Option::None => false
+    Some((c, s, nodes)) => {
+      let _ = s.get()
+      if c.v == 0 {
+        return false
+      }
+      let mut i = at
+      while i >= 0 {
+        if mbt_compat::ordered_map_contains_mapkey(nodes, i) {
+          return true
+        }
+        i = self.nodes[i].parent
+      }
+      false
+    }
+  }
+}
+
+fn Tree::cycle_extra_clear(self : Tree) -> Unit {
+  let tid = self.phys_id
+  match last_resident_windows.v {
+    Some((t, _)) if t == tid => last_resident_windows.v = Option::None
+    _ => ()
+  }
+  let warr = tree_resident_windows.v
+  let mut wfound = -1
+  for let mut i = 0; i < warr.length(); i = i + 1 {
+    if warr[i].0 == tid {
+      wfound = i
+      break
+    }
+  }
+  if wfound >= 0 {
+    let (_, m) = mbt_compat::arr_remove(warr, wfound)
+    m.clear()
+    if warr.is_empty() {
+      tree_resident_windows.v = []
+    }
+  }
+  match last_quiet_cycles.v {
+    Some((t, _, _, _)) if t == tid => last_quiet_cycles.v = Option::None
+    _ => ()
+  }
+  let qarr = tree_quiet_cycles.v
+  let mut qfound = -1
+  for let mut i = 0; i < qarr.length(); i = i + 1 {
+    if qarr[i].0 == tid {
+      qfound = i
+      break
+    }
+  }
+  if qfound >= 0 {
+    let (_, _, _, nodes) = mbt_compat::arr_remove(qarr, qfound)
+    nodes.clear()
+    if qarr.is_empty() {
+      tree_quiet_cycles.v = []
+    }
+  }
+}
+
+///|
+/// Whether ambient endless cycles (`View::cycle`, `View::cycle_resident`) under this node are silenced from waking the
+/// host while it remains drawn (e.g. a peeking panel covered behind the active panel on a medium-screen tape).
+pub fn View::quiet_cycles(self : View, quiet : Live[Bool]) -> View {
+  guard self.live() is Some(n) else { return self }
+  n.prop_stop(Prop::QuietCycles.ord())
+  let _ = self.tree.quiet_cycles_ensure()
+  let set = fn(q : Bool) {
+    guard self.live() is Some(_) else { return }
+    guard self.tree.quiet_cycles_set_node(self.at, q) else { return }
+    self.tree.marked()
+  }
+  match quiet {
+    Live::Is(v) => set(v)
+    Live::By(f) =>
+      self.owning(fn() {
+        let stop = self.tree.structured(f, fn(v) { self.owning(fn() { set(v) }) })
+        n.prop_set(Prop::QuietCycles.ord(), stop)
+      })
+  }
+  self
+}
+
+///|
+/// Whether node `id` read the frame cycle (`View::cycle`) on the current frame's clock tick. Resident 10 Hz marks
+/// (`View::cycle_resident`) are intentionally excluded so lists containing a working mark still keep single-group
+/// header-only scrolling (`looks_alone`) between 100 ms steps.
+pub fn Tree::node_cycles(self : Tree, id : NodeId) -> Bool {
+  let at = id.at
+  let gen = id.gen
+  match self.cycle_readers_opt() {
+    Some(readers) if !readers.is_empty() =>
+      match mbt_compat::ordered_map_get_mapkey(readers, at) {
+        Some((g, t)) if g == gen && t == self.beat.untracked() => true
+        _ => false
+      }
+    _ => false
+  }
+}
+
+
 
 
