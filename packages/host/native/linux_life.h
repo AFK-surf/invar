@@ -569,9 +569,13 @@ static int tray_left_event;
 static void tray_chose(int i) {
   if (i < 0 || i >= tray_n) return;
   if (!strcmp(tray_items[i].role, "quit")) quit();
-  bring_back();
+  if (!strcmp(tray_items[i].role, "show")) {
+    bring_back();
+    return;
+  }
   const char *a = tray_items[i].action;
-  if (strcmp(tray_items[i].role, "show") == 0 || !a || !*a) return;
+  if (!a || !*a) return;
+  if (!tray_left_event) bring_back();
   GString *b = g_string_new("{\"menu\":\"");
   json_put(b, a);
   g_string_append(b, "\"}");

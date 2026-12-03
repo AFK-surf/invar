@@ -6,7 +6,7 @@
 // source_commit: 774921c64ed4d9846cb87148d636bede9764ba46
 // api_map_sha256: none
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: d7c17163e959b3dc307f502c38e2a64f4200fee5624e5a97f15451e60504b7b7
+// abi-sha256: 11d391fcc2434cbc827a9c787d7920f0e957c6e8b489d824e06aedde62bcbb83
 
 // What every host shares, whatever its target.
 

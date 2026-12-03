@@ -236,8 +236,7 @@ int main(void) {
 
     // Verify exact Cocoa bottom-left <-> unified top-left conversion at menubar anchor (y=0, h=24) & round-trip.
     {
-      NSScreen *primary = NSScreen.screens.firstObject;
-      double ph = primary ? primary.frame.size.height : 900.0;
+      double ph = primary_screen_height();
       NSRect menubarCocoa = NSMakeRect(980.0, ph - 24.0, 28.0, 24.0);
       NSRect menubarTopLeft = cocoa_to_top_left(menubarCocoa);
       CHECK(fabs(menubarTopLeft.origin.x - 980.0) < 0.01);

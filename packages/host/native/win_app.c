@@ -1825,7 +1825,9 @@ void mb_app_next_clear_ex(int clear, int no_activate) {
 
 static double panel_dip_scale(HWND h, int is_panel, double x, double y) {
   if (is_panel && tray_last_mon && tray_last_scale > 0.0) {
-    MONITORINFO mi = {sizeof mi};
+    MONITORINFO mi;
+    memset(&mi, 0, sizeof mi);
+    mi.cbSize = sizeof mi;
     if (GetMonitorInfoW(tray_last_mon, &mi)) {
       LONG px = (LONG)lround(x * tray_last_scale);
       LONG py = (LONG)lround(y * tray_last_scale);
