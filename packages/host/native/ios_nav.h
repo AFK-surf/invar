@@ -491,6 +491,7 @@ API_AVAILABLE(ios(18.0))
 @property(nonatomic, copy) NSArray<NSDictionary *> *overflowPlaces;
 // Number of regular tabs shown directly alongside our own `nav_more_id` tab (0 = not collapsed, showing allPlaces).
 @property(nonatomic) NSUInteger visibleRegularCap;
+@property(nonatomic) NSUInteger displayedRegularCount;
 @property(nonatomic, copy) NSString *overflowLayoutKey;
 @property(nonatomic) BOOL overflowCheckProvisional;
 @property(nonatomic) BOOL reconcilingOverflow;
@@ -531,6 +532,16 @@ API_AVAILABLE(ios(18.0))
 // kept here only (the chosen place itself while that is in the menu; the first of the menu's till one was chosen).
 @property(nonatomic, copy) NSString *overflowShownId;
 @property(nonatomic, copy) NSString *moreArtKey;
+@property(nonatomic, strong) UIImage *renderedMoreNormal;
+@property(nonatomic, strong) UIImage *renderedMoreSelected;
+@property(nonatomic, strong) UIView *moreTransitionView;
+@property(nonatomic, strong) UIViewPropertyAnimator *moreTransitionAnimator;
+@property(nonatomic, strong) UIViewPropertyAnimator *moreTransitionIconAnimator;
+@property(nonatomic) BOOL moreTransitionActive;
+@property(nonatomic) BOOL moreTransitionTarget;
+@property(nonatomic, copy) NSDictionary *pendingMoreTransitionPlace;
+@property(nonatomic) BOOL wasOverflowSelected;
+@property(nonatomic, copy) NSDictionary *lastOverflowPlace;
 // The overflow slot as the app says it (a place carrying a menu of places): the place it stands for, and its menu's.
 @property(nonatomic, copy) NSDictionary *moreSpec;
 @property(nonatomic, copy) NSArray<NSDictionary *> *menuPlaces;
@@ -552,6 +563,9 @@ API_AVAILABLE(ios(18.0))
 - (void)openOverflowFromTab;
 - (void)refreshMoreTab;
 - (void)dotsSaid:(NSSet<NSString *> *)tabIds;
+- (NSDictionary *)overflowShownPlace;
+- (void)animateMoreSlotTransitionToSelected:(BOOL)toSelected place:(NSDictionary *)place;
+- (void)cancelMoreSlotTransition;
 @end
 #endif
 
@@ -666,6 +680,11 @@ static void nav_title(UINavigationItem *item, NSString *title, UIColor *ink) {
   self.slotsById = [NSMutableDictionary dictionary];
   self.tabsById = [NSMutableDictionary dictionary];
   self.customizableViewControllers = @[];
+#ifdef __IPHONE_26_0
+  if (@available(iOS 26.0, *)) {
+    self.tabBarMinimizeBehavior = UITabBarMinimizeBehaviorNever;
+  }
+#endif
   __weak MBTabs *weakSelf = self;
   NSMutableArray<UITrait> *traits = [NSMutableArray arrayWithObjects:
       UITraitHorizontalSizeClass.class, UITraitVerticalSizeClass.class,
@@ -679,6 +698,7 @@ static void nav_title(UINavigationItem *item, NSString *title, UIColor *ink) {
     if (!s) return;
     nav_invalidate_corners();
 #ifdef __IPHONE_26_0
+    [s cancelMoreSlotTransition];
     [s forgetRestingBar];
 #endif
     [s washAction];
@@ -690,6 +710,9 @@ static void nav_title(UINavigationItem *item, NSString *title, UIColor *ink) {
 - (void)viewWillTransitionToSize:(CGSize)size withTransitionCoordinator:(id<UIViewControllerTransitionCoordinator>)coordinator {
   [super viewWillTransitionToSize:size withTransitionCoordinator:coordinator];
   nav_invalidate_corners();
+#ifdef __IPHONE_26_0
+  [self cancelMoreSlotTransition];
+#endif
   [self dismissMorePopover];
   __weak MBTabs *weakSelf = self;
   [coordinator animateAlongsideTransition:^(id<UIViewControllerTransitionCoordinatorContext> ctx) {
@@ -710,6 +733,7 @@ static void nav_title(UINavigationItem *item, NSString *title, UIColor *ink) {
     self.lastLayoutBounds = self.view.bounds;
     nav_invalidate_corners();
 #ifdef __IPHONE_26_0
+    [self cancelMoreSlotTransition];
     [self forgetRestingBar];
     [self dismissOverflowMenu];
 #endif
@@ -1314,11 +1338,27 @@ static void nav_title(UINavigationItem *item, NSString *title, UIColor *ink) {
   if (!want || (self.action.length && [want.identifier isEqualToString:self.action]))
     want = self.tabs.firstObject;
   if (want) [self ensureSlotBarItemsForIdent:want.identifier animate:NO];
+  BOOL wasOverflow = self.wasOverflowSelected;
+  NSDictionary *prevOverflow = self.lastOverflowPlace;
   if (want && self.selectedTab != want) {
     self.choosing = YES;
     self.selectedTab = want;
     self.choosing = NO;
   }
+  BOOL isOverflow = (self.selectedTab != nil && [self.selectedTab.identifier isEqualToString:nav_more_id]);
+  self.wasOverflowSelected = isOverflow;
+#ifdef __IPHONE_26_0
+  if (@available(iOS 26.0, *)) {
+    NSDictionary *curOverflow = [self overflowShownPlace];
+    if (curOverflow) self.lastOverflowPlace = curOverflow;
+    [self refreshMoreTab];
+    if (wasOverflow != isOverflow && ![self overflowMenuActive] &&
+        (!self.moreTransitionActive || self.moreTransitionTarget != isOverflow)) {
+      NSDictionary *animPlace = isOverflow ? curOverflow : (prevOverflow ?: curOverflow);
+      if (animPlace) [self animateMoreSlotTransitionToSelected:isOverflow place:animPlace];
+    }
+  }
+#endif
   [self ensureSlotBarItemsForIdent:self.selectedTab.identifier animate:NO];
   MBSlot *slot = [self slotFor:self.selectedTab.identifier];
   if (slot) nav_put(slot);
@@ -1326,11 +1366,13 @@ static void nav_title(UINavigationItem *item, NSString *title, UIColor *ink) {
 }
 - (BOOL)rebuildDisplayedTabs {
   NSArray<NSDictionary *> *places = self.allPlaces ?: @[];
+  NSUInteger visibleCount = mb_ios_nav_visible_regular_count(places.count, self.moreSpec != nil, self.visibleRegularCap);
+  self.displayedRegularCount = visibleCount;
   NSArray<NSDictionary *> *visible = places;
   NSArray<NSDictionary *> *overflow = @[];
-  if (self.visibleRegularCap > 0 && self.visibleRegularCap < places.count) {
-    visible = [places subarrayWithRange:NSMakeRange(0, self.visibleRegularCap)];
-    overflow = [places subarrayWithRange:NSMakeRange(self.visibleRegularCap, places.count - self.visibleRegularCap)];
+  if (visibleCount < places.count) {
+    visible = [places subarrayWithRange:NSMakeRange(0, visibleCount)];
+    overflow = [places subarrayWithRange:NSMakeRange(visibleCount, places.count - visibleCount)];
   }
   // (the app's own overflow slot: its menu's places after any of the bar's own the system had no room for, which
   // come first; the slot is there whatever fits)
@@ -1355,6 +1397,9 @@ static void nav_title(UINavigationItem *item, NSString *title, UIColor *ink) {
     }
     if (overflow.count) {
       NSString *moreTitle = [NSLocale.preferredLanguages.firstObject hasPrefix:@"zh"] ? @"\u66F4\u591A" : @"More";
+#ifdef __IPHONE_26_0
+      if (@available(iOS 26.0, *)) moreTitle = @"";
+#endif
       UIImage *moreImage = [UIImage systemImageNamed:@"ellipsis"] ?: (self.moreIconData.length ? nav_icon(self.moreIconData, 26) : nil);
       UITab *moreTab = [self tabFor:nav_more_id title:moreTitle image:moreImage];
       moreTab.preferredPlacement = UITabPlacementDefault;
@@ -1455,6 +1500,7 @@ static void nav_title(UINavigationItem *item, NSString *title, UIColor *ink) {
   }
 #ifdef __IPHONE_26_0
   if (tabsChanged) {
+    [self cancelMoreSlotTransition];
     [self forgetRestingBar];
     [self dismissOverflowMenu];
     self.moreArtKey = nil;
@@ -1490,7 +1536,8 @@ static void nav_title(UINavigationItem *item, NSString *title, UIColor *ink) {
     CGRect r = t ? [t frameInView:self.view] : CGRectZero;
     if (!CGRectIsNull(r) && !CGRectIsInfinite(r) && r.size.width > 0 && r.size.height > 0) vis++;
   }
-  MBIosNavOverflowAction action = mb_ios_nav_overflow_action(itemCount, tabCount, vis, self.allPlaces.count);
+  NSUInteger regularCount = self.displayedRegularCount > 0 ? self.displayedRegularCount : self.allPlaces.count;
+  MBIosNavOverflowAction action = mb_ios_nav_overflow_action(itemCount, tabCount, vis, regularCount);
   if (action == MBIosNavOverflowActionNoOverflowCache) {
     self.overflowLayoutKey = lkey;
     return;
@@ -1568,6 +1615,9 @@ static void nav_title(UINavigationItem *item, NSString *title, UIColor *ink) {
 }
 // No tabs: one tab, the bar hidden, the app's controller in it.
 - (void)applyNone {
+#ifdef __IPHONE_26_0
+  [self cancelMoreSlotTransition];
+#endif
   [self dismissMorePopover];
   [self floatingItems:@[] ink:UIColor.labelColor inkVal:0 bare:NO];
   self.allPlaces = nil;
@@ -1583,6 +1633,9 @@ static void nav_title(UINavigationItem *item, NSString *title, UIColor *ink) {
   self.selectedPlaceId = nil;
   self.overflowPlaces = @[];
   self.visibleRegularCap = 0;
+  self.displayedRegularCount = 0;
+  self.wasOverflowSelected = NO;
+  self.lastOverflowPlace = nil;
   self.overflowLayoutKey = nil;
   self.overflowCheckProvisional = NO;
   UINavigationController *nav = [self navFor:@""];
@@ -1626,9 +1679,9 @@ static void nav_title(UINavigationItem *item, NSString *title, UIColor *ink) {
       // over the page the navigation bar's item)
       if ([d[@"prominent"] boolValue]) act = d;
       else if ([d[@"id"] hasPrefix:@"act/"] || [d[@"id"] hasPrefix:@"lead/"]) [buttons addObject:d];
-      // (a place with a menu of places: the overflow slot as the app says it, itself the place the slot stands for
-      // now, its rows the places in its menu; the places before it are the bar's own, whether or not more would fit)
-      else if (!more && [d[@"id"] hasPrefix:@"place/"] && [d[@"menu"] isKindOfClass:NSArray.class] && [d[@"menu"] count]) more = d;
+      // (a place or settings item with a menu of destinations: the overflow slot as the app says it, itself the item
+      // the slot stands for now, its rows the items in its menu; the places before it are the bar's own)
+      else if (!more && mb_ios_nav_is_more_item(d)) more = d;
       else [places addObject:d];
     }
   }
@@ -1779,6 +1832,16 @@ static void nav_title(UINavigationItem *item, NSString *title, UIColor *ink) {
     if (!self.choosing) [self toggleMorePopover:tab];
     return;
   }
+#ifdef __IPHONE_26_0
+  if (@available(iOS 26.0, *)) {
+    if ([was.identifier isEqualToString:nav_more_id] && ![tab.identifier isEqualToString:nav_more_id] &&
+        ![self overflowMenuActive]) {
+      self.wasOverflowSelected = NO;
+      NSDictionary *prevOverflow = self.lastOverflowPlace ?: [self overflowShownPlace];
+      if (prevOverflow) [self animateMoreSlotTransitionToSelected:NO place:prevOverflow];
+    }
+  }
+#endif
   [self ensureSlotBarItemsForIdent:tab.identifier animate:NO];
   MBSlot *slot = [self slotFor:tab.identifier];
   if (slot) nav_put(slot);
