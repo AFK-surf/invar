@@ -279,6 +279,52 @@ int main(void) {
       CHECK(canvas_as_whole());
     }
     printf("apple_render_sleep_test: ios_sleep_lifecycle_and_aborted_cb_recovery ok\n");
+
+    // Memory warning + lazy ltmp + portrait<->landscape rotation level reset:
+    {
+      // Verify mb_render_memory_warning drops pool_bufs, ltmp, bl_tex, read_tex, and slot_bt, then recovers cleanly.
+      ensure_blur_layer(0, 64, 64);
+      CHECK(bl_tex[0] != nil);
+      mb_render_memory_warning();
+      int any_pool = 0, any_slot = 0, any_bl = 0;
+      os_unfair_lock_lock(&present_mu);
+      for (int i = 0; i < MB_POOL; i++) {
+        if (pool_bufs[i] != NULL || pool_caps[i] != 0) any_pool = 1;
+      }
+      os_unfair_lock_unlock(&present_mu);
+      for (int i = 0; i < MB_GLASS_SLOTS; i++) {
+        if (slot_bt[i] != nil || slots[i].valid) any_slot = 1;
+      }
+      for (int i = 0; i < MB_BLUR_LAYERS; i++) {
+        if (bl_tex[i] != nil) any_bl = 1;
+      }
+      CHECK(any_pool == 0);
+      CHECK(any_slot == 0);
+      CHECK(any_bl == 0 && bl_w == 0 && bl_h == 0);
+      CHECK(ltmp == nil && read_tex == nil);
+
+      // Subsequent frame after memory warning re-renders glass cleanly.
+      mb_render_present(sc, 5, bg[0], bg[1], bg[2]);
+      present_drain();
+      CHECK(canvas_ok == 1);
+      CHECK(canvas_as_whole());
+
+      // Portrait -> landscape rotation must reset obsolete height rather than growing to square max(W,H)^2,
+      // and ensure_levels must keep ltmp nil until ensure_ltmp allocates only the needed dimensions.
+      glass_free();
+      at_w = 400.0; at_h = 800.0; at_scale = 1.0;
+      ensure_levels(400, 800, 400, 800);
+      CHECK(lv_w == 400 && lv_h == 800);
+      CHECK(ltmp == nil);
+      at_w = 800.0; at_h = 400.0; at_scale = 1.0;
+      ensure_levels(800, 200, 800, 400);
+      CHECK(lv_w == 800 && lv_h <= 400);
+      CHECK(ltmp == nil);
+      ensure_ltmp(200, 100);
+      CHECK(ltmp != nil && (int)ltmp.width == 200 && (int)ltmp.height == 100);
+      glass_free();
+    }
+    printf("apple_render_sleep_test: memory_warning_and_rotation_levels ok\n");
   }
   if (!failed) printf("apple_render_sleep_test: OK\n");
   return failed;

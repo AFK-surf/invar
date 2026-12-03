@@ -140,6 +140,10 @@ REQUIRED_SYMS=(
   _mb_host_wake_now_ptr
   _mb_stream_route_acks
   _mb_stream_route_acks_wait
+  _mb_render_memory_warning
+  _mb_host_picked_read
+  _mb_host_picked_hash
+  _mb_host_picked_release
   _invar_host_app_calls_utf8
   _invar_host_app_said_utf8
   _invar_host_app_tell_utf8

@@ -852,7 +852,8 @@ fn moving_forget(key : String) -> Unit {
 /// frame past its first not used in `frame_no` is let go of (and its decoder once it is not drawn); then, if past
 /// gif_frames_budget, of those not drawn in `frame_no`, the one drawn longest ago first, all of its frames past its
 /// first let go of and its decoder with them (made again from its bytes as one is wanted again: GifCycle::make).
-fn trim_gif_frames(frame_no : Int) -> Unit {
+fn trim_gif_frames(frame_no : Int, budget? : Int) -> Unit {
+  let budget = match budget { Some(__mbt_v) => __mbt_v, None => gif_frames_budget.v }
   { let __mbt_mit_584 = mbt_compat::ordered_map_iter_lazy(moving_images); while true { match (__mbt_mit_584.next)() { Some((_, m)) => {
     if m.streaming {
       for k in 1..<m.keys.length() {
@@ -866,7 +867,7 @@ fn trim_gif_frames(frame_no : Int) -> Unit {
       }
     }
   }, None => break } } }
-  guard gif_expanded_bytes.v > gif_frames_budget.v else { return }
+  guard gif_expanded_bytes.v > budget else { return }
   let all : Array[GifCycle] = []
   { let __mbt_mit_598 = mbt_compat::ordered_map_iter_lazy(moving_images); while true { match (__mbt_mit_598.next)() { Some((_, m)) => {
     if m.last_used < frame_no {
@@ -875,7 +876,7 @@ fn trim_gif_frames(frame_no : Int) -> Unit {
   }, None => break } } }
   mbt_compat::arr_sort_by(all, fn(a, b) { mbt_compat::int_compare(a.last_used, b.last_used) })
   for m in all {
-    if gif_expanded_bytes.v <= gif_frames_budget.v {
+    if gif_expanded_bytes.v <= budget {
       break
     }
     for k in 1..<m.keys.length() {

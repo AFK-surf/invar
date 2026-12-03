@@ -11,14 +11,19 @@
 #import <SafariServices/SafariServices.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import <UserNotifications/UserNotifications.h>
+#import <CommonCrypto/CommonDigest.h>
 #import <mach/mach.h>
 #import <os/log.h>
 #import "apple.h"
+#include <fcntl.h>
+#include <os/lock.h>
 #include <stdatomic.h>
 #include <pthread.h>
 #include <sys/resource.h>
+#include <sys/stat.h>
 #include <sys/time.h>
 #include <sys/utsname.h>
+#include <unistd.h>
 #include <dlfcn.h>
 #include <mach-o/dyld.h>
 #include "post.h"
@@ -287,14 +292,16 @@ static double drawn_for;
   [super layoutSubviews];
   CGSize s = self.bounds.size;
   if (self.window && frames_drawn > 0 && !script && !in_frame && !app_in_background() && !CGSizeEqualToSize(s, self.drawnSize)) {
-    CAMetalLayer *l = (CAMetalLayer *)self.layer;
-    l.presentsWithTransaction = YES;
-    frame_late = 0;
-    // (never before the frame drawn last: the app's time goes on)
-    [self drawFor:MAX(CACurrentMediaTime() * 1000.0, drawn_for)];
-    l.presentsWithTransaction = NO;
-    last_target = -1;
-    last_settle_ms = -1;
+    @autoreleasepool {
+      CAMetalLayer *l = (CAMetalLayer *)self.layer;
+      l.presentsWithTransaction = YES;
+      frame_late = 0;
+      // (never before the frame drawn last: the app's time goes on)
+      [self drawFor:MAX(CACurrentMediaTime() * 1000.0, drawn_for)];
+      l.presentsWithTransaction = NO;
+      last_target = -1;
+      last_settle_ms = -1;
+    }
   }
   [self requestFrame];
 }
@@ -356,45 +363,47 @@ static double drawn_for;
 
 // A frame for the time `target` it will be on the screen (ms, CACurrentMediaTime's clock as the touches' times are).
 - (void)drawFor:(double)target {
-  if (app_in_background()) {
-    self.wantFrame = YES;
-    mb_render_background();
-    return;
+  @autoreleasepool {
+    if (app_in_background()) {
+      self.wantFrame = YES;
+      mb_render_background();
+      return;
+    }
+    mb_render_foreground();
+    drawn_for = target;
+    CGSize s = self.bounds.size;
+    self.drawnSize = s;
+    // (the display's scale as this view's traits have it, said again as it changes: MBController's viewDidLoad; before
+    // the view has one, the scale it was drawn at last)
+    double scale = self.traitCollection.displayScale;
+    if (scale <= 0) scale = self.layer.contentsScale;
+    self.layer.contentsScale = scale;
+    mb_text_set_scale(scale);
+    mb_render_set_size(s.width, s.height, scale);
+    self.wantFrame = NO;
+    double t0 = frames_drawn == 0 ? mb_now_ms() : 0;
+    // edge to edge, the soft keyboard over the view's foot (where the system has it in this frame of its motion): the
+    // app laid out above it, the drawable keeping its size (as Android's: resizing it each step would be far too slow);
+    // while it moves, a frame each display frame
+    double h = edge ? MAX(1, s.height - ime_over()) : s.height;
+    if (edge && ime_moving()) self.wantFrame = YES;
+    // the frame's time is the display's: when this frame will be on screen (the display link's target, on
+    // CACurrentMediaTime's clock as the touches' times are), as Android's is its vsync's, not when it happens to be built;
+    // in one Core Animation transaction, the native views' moves and the drawable that shows their holes (mac_app.m's)
+    [CATransaction begin];
+    // (what it waits for said again by the frame, if it still does)
+    wake_for = -1;
+    building_for = target;
+    in_frame = YES;
+    mb_cb.frame(s.width, h, scale, target);
+    in_frame = NO;
+    building_for = -1;
+    [CATransaction commit];
+    if (frames_drawn == 0)
+      say([NSString stringWithFormat:@"ios: first frame %.0fx%.0f @%.0fx in %.0f ms", s.width, s.height, scale, mb_now_ms() - t0]);
+    frames_drawn++;
+    if (script) run_script_step(frames_drawn);
   }
-  mb_render_foreground();
-  drawn_for = target;
-  CGSize s = self.bounds.size;
-  self.drawnSize = s;
-  // (the display's scale as this view's traits have it, said again as it changes: MBController's viewDidLoad; before
-  // the view has one, the scale it was drawn at last)
-  double scale = self.traitCollection.displayScale;
-  if (scale <= 0) scale = self.layer.contentsScale;
-  self.layer.contentsScale = scale;
-  mb_text_set_scale(scale);
-  mb_render_set_size(s.width, s.height, scale);
-  self.wantFrame = NO;
-  double t0 = frames_drawn == 0 ? mb_now_ms() : 0;
-  // edge to edge, the soft keyboard over the view's foot (where the system has it in this frame of its motion): the
-  // app laid out above it, the drawable keeping its size (as Android's: resizing it each step would be far too slow);
-  // while it moves, a frame each display frame
-  double h = edge ? MAX(1, s.height - ime_over()) : s.height;
-  if (edge && ime_moving()) self.wantFrame = YES;
-  // the frame's time is the display's: when this frame will be on screen (the display link's target, on
-  // CACurrentMediaTime's clock as the touches' times are), as Android's is its vsync's, not when it happens to be built;
-  // in one Core Animation transaction, the native views' moves and the drawable that shows their holes (mac_app.m's)
-  [CATransaction begin];
-  // (what it waits for said again by the frame, if it still does)
-  wake_for = -1;
-  building_for = target;
-  in_frame = YES;
-  mb_cb.frame(s.width, h, scale, target);
-  in_frame = NO;
-  building_for = -1;
-  [CATransaction commit];
-  if (frames_drawn == 0)
-    say([NSString stringWithFormat:@"ios: first frame %.0fx%.0f @%.0fx in %.0f ms", s.width, s.height, scale, mb_now_ms() - t0]);
-  frames_drawn++;
-  if (script) run_script_step(frames_drawn);
 }
 
 // ---- touch ----
@@ -2240,7 +2249,10 @@ static void watch_shown(void) {
   [nc addObserverForName:UIApplicationDidReceiveMemoryWarningNotification object:nil queue:NSOperationQueue.mainQueue
               usingBlock:^(NSNotification *n) {
     (void)n;
+    mb_perf_note("ios: memory warning");
     if (app_in_background()) mb_render_background();
+    mb_render_memory_warning();
+    say_system(@{@"memory_warning" : @YES});
   }];
   [nc addObserverForName:UIApplicationWillEnterForegroundNotification object:nil queue:NSOperationQueue.mainQueue
               usingBlock:^(NSNotification *n) {
@@ -3390,40 +3402,231 @@ int32_t mb_host_gamepads(double *out) { (void)out; return 0; }
 // MBUI_PICK_FILES="<path>|<path>…" answers every ask with those files at once, no picker (scripted runs; the
 // simulator's app reads the Mac's paths).
 
+@interface MBHeldFile : NSObject
+@property(nonatomic, copy) NSString *path;
+@property(nonatomic) uint64_t size;
+@property(nonatomic) BOOL owned;
+@end
+@implementation MBHeldFile
+@end
+
+static const uint64_t kPickWholeMax = 16ull << 20;
+static const uint64_t kPickMax = 1ull << 30;
+static NSMutableDictionary<NSNumber *, MBHeldFile *> *held_files;
+static int32_t next_held = 1;
+static os_unfair_lock held_mu = OS_UNFAIR_LOCK_INIT;
+
+static NSString *held_dir(void) {
+  static NSString *dir;
+  static dispatch_once_t once;
+  dispatch_once(&once, ^{
+    dir = [NSTemporaryDirectory() stringByAppendingPathComponent:@"invar-picked"];
+    NSFileManager *fm = NSFileManager.defaultManager;
+    // Clear stale temp files left by a prior run before staging new held picks.
+    [fm removeItemAtPath:dir error:nil];
+    [fm createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
+  });
+  return dir;
+}
+
+static BOOL pick_url_size(NSURL *u, uint64_t *out_size) {
+  struct stat st;
+  if (!u.isFileURL || stat(u.fileSystemRepresentation, &st) != 0 || !S_ISREG(st.st_mode)) return NO;
+  if (st.st_size < 0) return NO;
+  *out_size = (uint64_t)st.st_size;
+  return YES;
+}
+
+static int32_t held_stage_url(NSURL *u, uint64_t size, BOOL copy_to_tmp) {
+  os_unfair_lock_lock(&held_mu);
+  if (!held_files) held_files = [NSMutableDictionary new];
+  int32_t hid = next_held++;
+  os_unfair_lock_unlock(&held_mu);
+
+  NSString *path = u.path;
+  BOOL owned = NO;
+  if (copy_to_tmp) {
+    NSString *dstPath = [held_dir() stringByAppendingPathComponent:[NSString stringWithFormat:@"held-%d", hid]];
+    NSURL *dst = [NSURL fileURLWithPath:dstPath];
+    NSFileManager *fm = NSFileManager.defaultManager;
+    [fm removeItemAtURL:dst error:nil];
+    if (![fm copyItemAtURL:u toURL:dst error:nil]) return 0;
+    path = dstPath;
+    owned = YES;
+  }
+  if (!path.length) return 0;
+  MBHeldFile *hf = [MBHeldFile new];
+  hf.path = path;
+  hf.size = size;
+  hf.owned = owned;
+  os_unfair_lock_lock(&held_mu);
+  held_files[@(hid)] = hf;
+  os_unfair_lock_unlock(&held_mu);
+  return hid;
+}
+
+int mb_host_picked_read(int32_t file, int64_t start, int64_t end, uint8_t **out, size_t *out_len) {
+  if (!out || !out_len || start < 0 || end < start) return -1;
+  *out = NULL;
+  *out_len = 0;
+  NSString *path = nil;
+  uint64_t fsize = 0;
+  os_unfair_lock_lock(&held_mu);
+  MBHeldFile *hf = held_files[@(file)];
+  if (hf) {
+    path = hf.path;
+    fsize = hf.size;
+  }
+  os_unfair_lock_unlock(&held_mu);
+  if (!path.length) return -1;
+  uint64_t ustart = (uint64_t)start;
+  uint64_t uend = (uint64_t)end;
+  if (ustart >= fsize) return 0;
+  if (uend > fsize) uend = fsize;
+  uint64_t want = uend - ustart;
+  if (want == 0) return 0;
+  if (want > (uint64_t)SIZE_MAX) return -1;
+  int fd = open(path.fileSystemRepresentation, O_RDONLY);
+  if (fd < 0) return -1;
+  uint8_t *buf = (uint8_t *)malloc((size_t)want);
+  if (!buf) {
+    close(fd);
+    return -1;
+  }
+  size_t got = 0;
+  while (got < (size_t)want) {
+    ssize_t r = pread(fd, buf + got, (size_t)want - got, (off_t)(ustart + got));
+    if (r < 0) {
+      if (errno == EINTR) continue;
+      free(buf);
+      close(fd);
+      return -1;
+    }
+    if (r == 0) break;
+    got += (size_t)r;
+  }
+  close(fd);
+  *out = buf;
+  *out_len = got;
+  return 0;
+}
+
+int mb_host_picked_hash(int32_t file, char out_hex[65]) {
+  if (!out_hex) return -1;
+  NSString *path = nil;
+  os_unfair_lock_lock(&held_mu);
+  MBHeldFile *hf = held_files[@(file)];
+  if (hf) path = hf.path;
+  os_unfair_lock_unlock(&held_mu);
+  if (!path.length) return -1;
+  int fd = open(path.fileSystemRepresentation, O_RDONLY);
+  if (fd < 0) return -1;
+  const size_t kChunk = 1 << 20;
+  uint8_t *buf = (uint8_t *)malloc(kChunk);
+  if (!buf) {
+    close(fd);
+    return -1;
+  }
+  CC_SHA256_CTX ctx;
+  CC_SHA256_Init(&ctx);
+  int rc = 0;
+  for (;;) {
+    ssize_t r = read(fd, buf, kChunk);
+    if (r < 0) {
+      if (errno == EINTR) continue;
+      rc = -1;
+      break;
+    }
+    if (r == 0) break;
+    CC_SHA256_Update(&ctx, buf, (CC_LONG)r);
+  }
+  free(buf);
+  close(fd);
+  if (rc != 0) return -1;
+  unsigned char digest[CC_SHA256_DIGEST_LENGTH];
+  CC_SHA256_Final(digest, &ctx);
+  static const char hex[] = "0123456789abcdef";
+  for (int i = 0; i < CC_SHA256_DIGEST_LENGTH; i++) {
+    out_hex[i * 2] = hex[(digest[i] >> 4) & 0xF];
+    out_hex[i * 2 + 1] = hex[digest[i] & 0xF];
+  }
+  out_hex[64] = '\0';
+  return 0;
+}
+
+void mb_host_picked_release(int32_t file) {
+  if (file <= 0) return;
+  MBHeldFile *hf = nil;
+  os_unfair_lock_lock(&held_mu);
+  hf = held_files[@(file)];
+  if (hf) [held_files removeObjectForKey:@(file)];
+  os_unfair_lock_unlock(&held_mu);
+  if (hf && hf.owned && hf.path.length) {
+    unlink(hf.path.fileSystemRepresentation);
+  }
+}
+
 @interface MBPicker : NSObject <PHPickerViewControllerDelegate, UIDocumentPickerDelegate, UIImagePickerControllerDelegate,
                                 UINavigationControllerDelegate>
 @property(nonatomic) int32_t pid;
+@property(nonatomic) BOOL hold;
 @end
 
 static NSMutableDictionary<NSNumber *, NSMutableDictionary *> *picks;
 static NSMutableDictionary<NSNumber *, MBPicker *> *pickers;
 static int32_t next_pick = 1;
 
-static void pick_done(int32_t pid, NSArray<NSString *> *names, NSArray<NSData *> *datas) {
+static void pick_done(int32_t pid, NSArray<NSString *> *names, NSArray<NSData *> *datas, NSArray<NSString *> *infos,
+                      NSArray<NSNumber *> *heldIds) {
   dispatch_async(dispatch_get_main_queue(), ^{
     [pickers removeObjectForKey:@(pid)];
     NSMutableDictionary *p = picks[@(pid)];
-    if (!p) return;
+    if (!p) {
+      for (NSNumber *hid in heldIds) mb_host_picked_release(hid.intValue);
+      return;
+    }
     p[@"names"] = names;
     p[@"datas"] = datas;
+    p[@"infos"] = infos;
+    p[@"held_ids"] = heldIds;
     p[@"state"] = @(names.count > 0 ? 1 : -1);
     mb_host_outside(MB_OUTSIDE_PICK, pid, names.count > 0 ? 1 : -1);
     [the_view requestFrame];
   });
 }
 
-static void pick_answer(int32_t pid, NSArray<NSURL *> *urls) {
+static void pick_answer(int32_t pid, NSArray<NSURL *> *urls, BOOL hold, BOOL copy_to_tmp) {
   dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-    NSMutableArray *names = [NSMutableArray new], *datas = [NSMutableArray new];
-    for (NSURL *u in urls) {
-      BOOL scoped = [u startAccessingSecurityScopedResource];
-      NSData *d = [NSData dataWithContentsOfURL:u options:NSDataReadingMappedIfSafe error:nil];
-      if (scoped) [u stopAccessingSecurityScopedResource];
-      if (!d || d.length > (1ull << 30)) continue;  // unreadable, or over 1 GB (over 1 GB limit)
-      [names addObject:u.lastPathComponent ?: @"file"];
-      [datas addObject:d];
+    @autoreleasepool {
+      NSMutableArray *names = [NSMutableArray new], *datas = [NSMutableArray new];
+      NSMutableArray *infos = [NSMutableArray new], *heldIds = [NSMutableArray new];
+      for (NSURL *u in urls) {
+        BOOL scoped = [u startAccessingSecurityScopedResource];
+        uint64_t fsize = 0;
+        BOOL hasSize = pick_url_size(u, &fsize);
+        if (hasSize && fsize > kPickMax) {
+          if (scoped) [u stopAccessingSecurityScopedResource];
+          continue;
+        }
+        if (hold && hasSize && fsize > kPickWholeMax) {
+          int32_t hid = held_stage_url(u, fsize, copy_to_tmp);
+          if (scoped) [u stopAccessingSecurityScopedResource];
+          if (hid <= 0) continue;
+          [names addObject:u.lastPathComponent ?: @"file"];
+          [datas addObject:[NSData data]];
+          [infos addObject:[NSString stringWithFormat:@"%d\t%llu\t", hid, (unsigned long long)fsize]];
+          [heldIds addObject:@(hid)];
+          continue;
+        }
+        NSData *d = [NSData dataWithContentsOfURL:u options:NSDataReadingMappedIfSafe error:nil];
+        if (scoped) [u stopAccessingSecurityScopedResource];
+        if (!d || d.length > kPickMax) continue;  // unreadable, or over 1 GB (over 1 GB limit)
+        [names addObject:u.lastPathComponent ?: @"file"];
+        [datas addObject:d];
+        [infos addObject:[NSString stringWithFormat:@"0\t%lu\t", (unsigned long)d.length]];
+      }
+      pick_done(pid, names, datas, infos, heldIds);
     }
-    pick_done(pid, names, datas);
   });
 }
 
@@ -3431,16 +3634,20 @@ static void pick_answer(int32_t pid, NSArray<NSURL *> *urls) {
 - (void)picker:(PHPickerViewController *)picker didFinishPicking:(NSArray<PHPickerResult *> *)results {
   [picker dismissViewControllerAnimated:YES completion:nil];
   int32_t pid = self.pid;
+  BOOL hold = self.hold;
   if (!results.count) {
-    pick_done(pid, @[], @[]);
+    pick_done(pid, @[], @[], @[], @[]);
     return;
   }
   // each picture as its own file (the photo library's original: HEIC, JPEG, PNG…), in the order picked
   NSUInteger n = results.count;
   NSMutableArray *names = [NSMutableArray arrayWithCapacity:n], *datas = [NSMutableArray arrayWithCapacity:n];
+  NSMutableArray *infos = [NSMutableArray arrayWithCapacity:n], *heldIds = [NSMutableArray arrayWithCapacity:n];
   for (NSUInteger i = 0; i < n; i++) {
     [names addObject:[NSNull null]];
     [datas addObject:[NSNull null]];
+    [infos addObject:[NSNull null]];
+    [heldIds addObject:@0];
   }
   dispatch_group_t g = dispatch_group_create();
   [results enumerateObjectsUsingBlock:^(PHPickerResult *r, NSUInteger i, BOOL *stop) {
@@ -3450,11 +3657,33 @@ static void pick_answer(int32_t pid, NSArray<NSURL *> *urls) {
                                                                                                 : UTTypeImage.identifier;
     [r.itemProvider loadFileRepresentationForTypeIdentifier:type
                                           completionHandler:^(NSURL *url, NSError *error) {
-      NSData *d = url ? [NSData dataWithContentsOfURL:url options:NSDataReadingMappedIfSafe error:nil] : nil;
-      @synchronized(names) {
-        if (d) {
-          names[i] = url.lastPathComponent ?: @"photo";
-          datas[i] = d;
+      @autoreleasepool {
+        if (url) {
+          uint64_t fsize = 0;
+          BOOL hasSize = pick_url_size(url, &fsize);
+          if (!(hasSize && fsize > kPickMax)) {
+            if (hold && hasSize && fsize > kPickWholeMax) {
+              // loadFileRepresentation's URL is deleted once this handler returns; clone into held_dir() now.
+              int32_t hid = held_stage_url(url, fsize, YES);
+              if (hid > 0) {
+                @synchronized(names) {
+                  names[i] = url.lastPathComponent ?: @"photo";
+                  datas[i] = [NSData data];
+                  infos[i] = [NSString stringWithFormat:@"%d\t%llu\t", hid, (unsigned long long)fsize];
+                  heldIds[i] = @(hid);
+                }
+              }
+            } else {
+              NSData *d = [NSData dataWithContentsOfURL:url options:NSDataReadingMappedIfSafe error:nil];
+              if (d && d.length <= kPickMax) {
+                @synchronized(names) {
+                  names[i] = url.lastPathComponent ?: @"photo";
+                  datas[i] = d;
+                  infos[i] = [NSString stringWithFormat:@"0\t%lu\t", (unsigned long)d.length];
+                }
+              }
+            }
+          }
         }
       }
       dispatch_group_leave(g);
@@ -3462,35 +3691,41 @@ static void pick_answer(int32_t pid, NSArray<NSURL *> *urls) {
   }];
   dispatch_group_notify(g, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
     NSMutableArray *nn = [NSMutableArray new], *dd = [NSMutableArray new];
+    NSMutableArray *ii = [NSMutableArray new], *hh = [NSMutableArray new];
     for (NSUInteger i = 0; i < n; i++) {
       if (datas[i] == [NSNull null]) continue;
       [nn addObject:names[i]];
       [dd addObject:datas[i]];
+      [ii addObject:infos[i]];
+      int32_t hid = [heldIds[i] intValue];
+      if (hid > 0) [hh addObject:@(hid)];
     }
-    pick_done(pid, nn, dd);
+    pick_done(pid, nn, dd, ii, hh);
   });
 }
 - (void)documentPicker:(UIDocumentPickerViewController *)c didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
-  pick_answer(self.pid, urls);
+  pick_answer(self.pid, urls, self.hold, YES);
 }
 - (void)documentPickerWasCancelled:(UIDocumentPickerViewController *)c {
-  pick_done(self.pid, @[], @[]);
+  pick_done(self.pid, @[], @[], @[], @[]);
 }
 - (void)imagePickerController:(UIImagePickerController *)c didFinishPickingMediaWithInfo:(NSDictionary *)info {
   [c dismissViewControllerAnimated:YES completion:nil];
   UIImage *im = info[UIImagePickerControllerOriginalImage];
   NSData *d = im ? UIImageJPEGRepresentation(im, 0.9) : nil;
   NSString *name = [NSString stringWithFormat:@"photo-%.0f.jpg", NSDate.date.timeIntervalSince1970 * 1000];
-  pick_done(self.pid, d ? @[ name ] : @[], d ? @[ d ] : @[]);
+  NSString *inf = d ? [NSString stringWithFormat:@"0\t%lu\t", (unsigned long)d.length] : nil;
+  pick_done(self.pid, d ? @[ name ] : @[], d ? @[ d ] : @[], inf ? @[ inf ] : @[], @[]);
 }
 - (void)imagePickerControllerDidCancel:(UIImagePickerController *)c {
   [c dismissViewControllerAnimated:YES completion:nil];
-  pick_done(self.pid, @[], @[]);
+  pick_done(self.pid, @[], @[], @[], @[]);
 }
 @end
 
 int32_t mb_host_pick_start(int32_t kind) {
-  kind &= 15;  // (16: a big file may be held: none is here, each read whole)
+  BOOL hold = (kind & 16) != 0;
+  kind &= 15;
   if (kind < 1 || kind > 3) return 0;
   // (no camera: the simulator's, an iPod's)
   if (kind == 3 && !getenv("MBUI_PICK_FILES") && ![UIImagePickerController isSourceTypeAvailable:UIImagePickerControllerSourceTypeCamera]) return 0;
@@ -3503,11 +3738,12 @@ int32_t mb_host_pick_start(int32_t kind) {
     NSMutableArray *urls = [NSMutableArray new];
     for (NSString *path in [@(canned) componentsSeparatedByString:@"|"])
       if (path.length) [urls addObject:[NSURL fileURLWithPath:path]];
-    pick_answer(pid, urls);
+    pick_answer(pid, urls, hold, NO);
     return pid;
   }
   MBPicker *d = [MBPicker new];
   d.pid = pid;
+  d.hold = hold;
   pickers[@(pid)] = d;
   dispatch_async(dispatch_get_main_queue(), ^{
     UIViewController *vc;
@@ -3549,8 +3785,13 @@ moonbit_string_t mb_host_pick_name(int32_t pid, int32_t i) {
   return mb_string_from_ns(i >= 0 && i < (int32_t)names.count ? names[i] : @"");
 }
 
-// every file read whole here (none held: pick.mbt's Picked.held)
-moonbit_string_t mb_host_pick_info(int32_t pid, int32_t i) { return moonbit_make_string_raw(0); }
+moonbit_string_t mb_host_pick_info(int32_t pid, int32_t i) {
+  NSMutableDictionary *p = picks[@(pid)];
+  if (!p) return moonbit_make_string_raw(0);
+  p[@"taken"] = @YES;
+  NSArray *infos = p[@"infos"];
+  return mb_string_from_ns(i >= 0 && i < (int32_t)infos.count ? infos[i] : @"");
+}
 
 moonbit_bytes_t mb_host_pick_bytes(int32_t pid, int32_t i) {
   NSArray<NSData *> *datas = picks[@(pid)][@"datas"];
@@ -3560,7 +3801,13 @@ moonbit_bytes_t mb_host_pick_bytes(int32_t pid, int32_t i) {
   return b;
 }
 
-void mb_host_pick_end(int32_t pid) { [picks removeObjectForKey:@(pid)]; }
+void mb_host_pick_end(int32_t pid) {
+  NSMutableDictionary *p = picks[@(pid)];
+  if (p && ![p[@"taken"] boolValue]) {
+    for (NSNumber *hid in p[@"held_ids"]) mb_host_picked_release(hid.intValue);
+  }
+  [picks removeObjectForKey:@(pid)];
+}
 
 // ---- the gallery (gallery.mbt): the photo library, for ＋'s recent photos, as Android's Gallery.java ----
 // How much of it the app may read (Photos' leave: all of it, or the photos the person chose: Android 14's
@@ -3706,7 +3953,7 @@ int32_t mb_host_pick_photo(moonbit_string_t s) {
   picks[@(pid)] = [@{@"state" : @0} mutableCopy];
   PHAsset *a = [PHAsset fetchAssetsWithLocalIdentifiers:@[ [src substringFromIndex:5] ] options:nil].firstObject;
   if (!a) {
-    pick_done(pid, @[], @[]);
+    pick_done(pid, @[], @[], @[], @[]);
     return pid;
   }
   PHImageRequestOptions *o = [PHImageRequestOptions new];
@@ -3716,9 +3963,12 @@ int32_t mb_host_pick_photo(moonbit_string_t s) {
   [PHImageManager.defaultManager requestImageDataAndOrientationForAsset:a options:o
                                                           resultHandler:^(NSData *d, NSString *uti, CGImagePropertyOrientation orient, NSDictionary *info) {
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-      NSString *name = named;
-      NSData *data = d ? photo_compatible(d, &name) : nil;
-      pick_done(pid, data ? @[ name ] : @[], data ? @[ data ] : @[]);
+      @autoreleasepool {
+        NSString *name = named;
+        NSData *data = d ? photo_compatible(d, &name) : nil;
+        NSString *inf = data ? [NSString stringWithFormat:@"0\t%lu\t", (unsigned long)data.length] : nil;
+        pick_done(pid, data ? @[ name ] : @[], data ? @[ data ] : @[], inf ? @[ inf ] : @[], @[]);
+      }
     });
   }];
   return pid;
