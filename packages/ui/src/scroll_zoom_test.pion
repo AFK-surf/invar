@@ -1,0 +1,314 @@
+import "signals"
+import "view"
+
+fn sz_assert(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    abort("scroll_zoom_test failed: " + msg)
+  }
+}
+
+fn sz_assert_eq_strs(got : Array[String], want : Array[String], label : String) -> Unit {
+  if got != want {
+    abort("scroll_zoom_test " + label + " mismatch: got=\{got.length()} want=\{want.length()}")
+  }
+}
+
+test "a list that zooms: two fingers on a gesture over it hand it both and pinch it; one let go, the other scrolls on; another down pinches again; one alone stays the gesture's" {
+  let seen : Array[String] = []
+  let t = Tester::new(fn(_c) { () })
+  t.check_looks(false)
+  let s = view::Scroll::new()
+  set_view_app(fn(root : view::View) {
+    let _ = root.box(fn(b : view::View) {
+      let _ = b.over(view::Live::Is(true))
+      let _ = b.box(fn(l : view::View) {
+        let _ = l.height(view::Live::Is(Some(400.0)))
+        let _ = l.scrolls(s, fn(c : view::View) {
+          let _ = c.box(fn(h : view::View) {
+            let _ = h
+            .height(view::Live::Is(Some(2000.0)))
+            .gesture(
+              touch_slop(),
+              tap=fn(_) { seen.push("tap") },
+              drag=fn(d : view::Drag) { seen.push("drag \{d.kind.to_string()}") },
+            )
+          })
+        })
+        let _ = l.zooms(s, fn() { false }, fn(h : view::ScrollHand) {
+          match h {
+            view::ScrollHand::HandPinch(k, x, y, apart, _) => {
+              seen.push("pinch \{k.to_string()} \{x.to_int()},\{y.to_int()} \{apart.to_int()}")
+            }
+            view::ScrollHand::HandDown(_) => seen.push("down")
+            _ => ()
+          }
+        })
+      })
+    })
+  })
+  t.draw()
+  t.drawn_now()
+  let t0 = t.time()
+  let step = fn(i : Int, e : (Int, Int, Double, Double)) {
+    t.touch_raw(e.0, e.1, e.2, e.3, t0 + 10.0 * (i + 1).to_double())
+  }
+  for i, e in [(0, 7, 100.0, 200.0), (0, 9, 200.0, 200.0), (1, 9, 250.0, 200.0), (2, 9, 250.0, 200.0)] {
+    step(i, e)
+  }
+  t.drawn_now()
+  sz_assert_eq_strs(
+    seen,
+    ["drag Off", "down", "pinch Down 150,200 100", "pinch Moved 175,200 150", "pinch Up 175,200 150"],
+    "first pinch",
+  )
+  // (the one left scrolls the list on from where it is; another down pinches again)
+  seen.clear()
+  let before = s.at(mbt_compat::opt_unwrap(view_tree()))
+  for i, e in [
+    (1, 7, 100.0, 150.0),
+    (1, 7, 100.0, 100.0),
+    (0, 11, 200.0, 100.0),
+    (1, 11, 300.0, 100.0),
+    (2, 11, 300.0, 100.0),
+    (2, 7, 100.0, 100.0),
+  ] {
+    step(i + 4, e)
+  }
+  t.drawn_now()
+  let after = s.at(mbt_compat::opt_unwrap(view_tree()))
+  sz_assert(
+    after > before + 50.0,
+    "scrolled by the one left: \{after} from \{before}",
+  )
+  sz_assert_eq_strs(
+    seen,
+    ["pinch Down 150,100 100", "pinch Moved 200,100 200", "pinch Up 200,100 200"],
+    "second pinch",
+  )
+  // (one finger alone: the gesture's, as ever)
+  seen.clear()
+  t.tap(100.0, 200.0)
+  sz_assert_eq_strs(seen, ["tap"], "single tap")
+  t.dispose()
+}
+
+test "scroll_zoom: pinch keeps last release position, ignores off-list second finger, and hands off to 3rd finger" {
+  let seen : Array[String] = []
+  let t = Tester::new(fn(_c) { () }, w=600.0, h=400.0)
+  t.check_looks(false)
+  let s = view::Scroll::new()
+  set_view_app(fn(root : view::View) {
+    let _ = root.box(fn(row : view::View) {
+      let _ = row.row(view::Live::Is(true)).width(view::Live::Is(Some(600.0))).height(view::Live::Is(Some(400.0)))
+      let _ = row.box(fn(l : view::View) {
+        let _ = l.width(view::Live::Is(Some(400.0))).height(view::Live::Is(Some(400.0)))
+        let _ = l.scrolls(s, fn(c : view::View) {
+          let _ = c.box(fn(h : view::View) {
+            let _ = h
+            .width(view::Live::Is(Some(400.0)))
+            .height(view::Live::Is(Some(2000.0)))
+            .gesture(
+              touch_slop(),
+              tap=fn(_) { seen.push("tap") },
+              drag=fn(d : view::Drag) { seen.push("drag \{d.kind.to_string()}") },
+            )
+          })
+        })
+        let _ = l.zooms(s, fn() { false }, fn(h : view::ScrollHand) {
+          match h {
+            view::ScrollHand::HandPinch(k, x, y, apart, _) => {
+              seen.push("pinch \{k.to_string()} \{x.to_int()},\{y.to_int()} \{apart.to_int()}")
+            }
+            view::ScrollHand::HandDown(_) => seen.push("down")
+            view::ScrollHand::HandLetGo(_, _) => seen.push("letgo")
+            _ => ()
+          }
+        })
+      })
+      // Sibling column beside the zooming list (like a sidebar/notes pane).
+      let _ = row.box(fn(side : view::View) {
+        let _ = side
+        .width(view::Live::Is(Some(200.0)))
+        .height(view::Live::Is(Some(400.0)))
+        .presses(view::Live::Is(true))
+        .on_press(fn() { seen.push("side") })
+      })
+    })
+  })
+  t.draw()
+  t.drawn_now()
+  let t0 = t.time()
+  let step = fn(i : Int, e : (Int, Int, Double, Double)) {
+    t.touch_raw(e.0, e.1, e.2, e.3, t0 + 10.0 * (i + 1).to_double())
+  }
+
+  // 1. Pinch last-place retention: 100 apart -> moved to 150 -> lifted at 170 must emit Up with 170 (not 150).
+  for i, e in [
+    (0, 1, 100.0, 200.0),
+    (0, 2, 200.0, 200.0),
+    (1, 2, 250.0, 200.0),
+    (2, 2, 270.0, 200.0),
+    (2, 1, 100.0, 200.0),
+  ] {
+    step(i, e)
+  }
+  t.drawn_now()
+  sz_assert_eq_strs(
+    seen,
+    ["drag Off", "down", "pinch Down 150,200 100", "pinch Moved 175,200 150", "pinch Up 185,200 170", "letgo"],
+    "release keeps last place",
+  )
+
+  // 2a. Second finger landing OFF the list (x=500 in sibling sidebar) while a waiting gesture holds finger 1
+  //     must NOT hand off to the list or emit HandDown/HandPinch/HandLetGo (locks Tree::zoom_hand on_list guard).
+  seen.clear()
+  for i, e in [(0, 3, 100.0, 200.0), (0, 4, 500.0, 200.0), (2, 4, 500.0, 200.0), (2, 3, 100.0, 200.0)] {
+    step(i + 10, e)
+  }
+  t.drawn_now()
+  sz_assert_eq_strs(seen, ["drag Off"], "off-list second finger on waiting gesture must not hand off")
+
+  // 2b. List ALREADY holds finger 1 (after vertical scroll claim); second finger landing OFF the list (x=500)
+  //     must neither pair nor pinch, and finger 1 continues scrolling (locks Scroll::zoom_hand on_list guard).
+  seen.clear()
+  let before_off = s.at(mbt_compat::opt_unwrap(view_tree()))
+  for i, e in [
+    (0, 5, 100.0, 300.0),
+    (1, 5, 100.0, 200.0),
+    (0, 6, 500.0, 200.0),
+    (1, 6, 550.0, 200.0),
+    (2, 6, 550.0, 200.0),
+    (1, 5, 100.0, 150.0),
+    (2, 5, 100.0, 150.0),
+  ] {
+    step(i + 14, e)
+  }
+  t.drawn_now()
+  let after_off = s.at(mbt_compat::opt_unwrap(view_tree()))
+  sz_assert(after_off > before_off + 100.0, "finger 1 keeps scrolling while off-list finger 2 is ignored")
+  sz_assert_eq_strs(seen, ["drag Off", "down", "letgo"], "off-list second finger on held list must not pinch")
+
+  // 3. Third finger joins a handed-off pinch (via Tree::max_fingers following handed_to),
+  //    lifting finger 1 seamlessly pairs fingers 2 and 3.
+  seen.clear()
+  for i, e in [
+    (0, 20, 100.0, 200.0),
+    (0, 21, 200.0, 200.0),
+    (0, 22, 300.0, 200.0),
+    (2, 20, 100.0, 200.0),
+    (1, 22, 350.0, 200.0),
+    (2, 22, 350.0, 200.0),
+    (2, 21, 200.0, 200.0),
+  ] {
+    step(i + 20, e)
+  }
+  t.drawn_now()
+  sz_assert_eq_strs(
+    seen,
+    [
+      "drag Off",
+      "down",
+      "pinch Down 150,200 100",
+      "pinch Up 150,200 100",
+      "pinch Down 250,200 100",
+      "pinch Moved 275,200 150",
+      "pinch Up 275,200 150",
+      "letgo",
+    ],
+    "3-finger takeover via max_fingers",
+  )
+  t.dispose()
+}
+
+test "scroll_zoom: zoomed 2D horizontal pan claims slop, emits HandAcross/HandLetGo, and cleans up on unmount" {
+  let zoomed = signals::signal(false)
+  let show_list = signals::signal(true)
+  let show_plain_reuse = signals::signal(false)
+  let across_dx = signals::ref_new(0.0)
+  let down_count = signals::ref_new(0)
+  let let_go_count = signals::ref_new(0)
+  let t = Tester::new(fn(_c) { () }, w=400.0, h=400.0)
+  t.check_looks(false)
+  let s = view::Scroll::new()
+  set_view_app(fn(root : view::View) {
+    let _ = root.show(fn() { show_list.get() }, fn(v : view::View) {
+      let _ = v.box(fn(l : view::View) {
+        let _ = l.width(view::Live::Is(Some(400.0))).height(view::Live::Is(Some(400.0)))
+        let _ = l.scrolls(s, slop=touch_slop(), fn(c : view::View) {
+          let _ = c.box(fn(h : view::View) {
+            let _ = h
+            .width(view::Live::Is(Some(400.0)))
+            .height(view::Live::Is(Some(2000.0)))
+            .gesture(touch_slop(), tap=fn(_) { () }, drag=fn(_) { () })
+          })
+        })
+        let _ = l.zooms(s, fn() { zoomed.get() }, fn(h : view::ScrollHand) {
+          match h {
+            view::ScrollHand::HandDown(_) => down_count.v = down_count.v + 1
+            view::ScrollHand::HandAcross(dx, _) => across_dx.v = across_dx.v + dx
+            view::ScrollHand::HandLetGo(_, _) => let_go_count.v = let_go_count.v + 1
+            _ => ()
+          }
+        })
+      })
+    })
+    // Re-mount the SAME Scroll serial without View::zooms after unmount to prove View::owns removed it.
+    let _ = root.show(fn() { show_plain_reuse.get() }, fn(v : view::View) {
+      let _ = v.box(fn(l : view::View) {
+        let _ = l.width(view::Live::Is(Some(400.0))).height(view::Live::Is(Some(400.0)))
+        let _ = l.scrolls(s, slop=touch_slop(), fn(c : view::View) {
+          let _ = c.box(fn(h : view::View) {
+            let _ = h
+            .width(view::Live::Is(Some(400.0)))
+            .height(view::Live::Is(Some(2000.0)))
+            .gesture(touch_slop(), tap=fn(_) { () }, drag=fn(_) { () })
+          })
+        })
+      })
+    })
+  })
+  t.draw()
+  t.drawn_now()
+  let t0 = t.time()
+
+  // Unzoomed: purely horizontal drag does NOT get claimed by the vertical scroll list.
+  t.touch_raw(0, 1, 200.0, 200.0, t0 + 10.0)
+  t.touch_raw(1, 1, 140.0, 200.0, t0 + 20.0)
+  t.touch_raw(2, 1, 140.0, 200.0, t0 + 30.0)
+  t.drawn_now()
+  sz_assert(across_dx.v == 0.0, "unzoomed horizontal drag should not emit HandAcross, got \{across_dx.v}")
+
+  // Zoomed: purely horizontal drag IS claimed past slop, subtracting touch_slop() on first claimed move.
+  zoomed.set(true)
+  t.drawn_now()
+  t.touch_raw(0, 2, 200.0, 200.0, t0 + 100.0)
+  t.touch_raw(1, 2, 150.0, 200.0, t0 + 116.0)
+  t.touch_raw(1, 2, 120.0, 200.0, t0 + 132.0)
+  t.touch_raw(2, 2, 120.0, 200.0, t0 + 148.0)
+  t.drawn_now()
+  // Moved -50 (first move subtracts touch_slop()) then -30 -> total -80 + touch_slop().
+  let expected = -80.0 + touch_slop()
+  sz_assert(
+    (across_dx.v - expected).abs() < 0.001,
+    "zoomed horizontal pan HandAcross total expected \{expected}, got \{across_dx.v}",
+  )
+  sz_assert(let_go_count.v == 1, "HandLetGo emitted once on lift, got \{let_go_count.v}")
+
+  // Unmount removes the zoom registration via View::owns: re-mounting the same Scroll without zooms
+  // must neither claim horizontal drags nor invoke the old zoomed callbacks.
+  show_list.set(false)
+  show_plain_reuse.set(true)
+  t.drawn_now()
+  across_dx.v = 0.0
+  down_count.v = 0
+  let_go_count.v = 0
+  t.touch_raw(0, 3, 200.0, 200.0, t0 + 200.0)
+  t.touch_raw(1, 3, 120.0, 200.0, t0 + 216.0)
+  t.touch_raw(2, 3, 120.0, 200.0, t0 + 232.0)
+  t.drawn_now()
+  sz_assert(
+    across_dx.v == 0.0 && down_count.v == 0 && let_go_count.v == 0,
+    "unmounted zooms callback must not fire after View::owns cleanup",
+  )
+  t.dispose()
+}

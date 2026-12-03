@@ -6,7 +6,7 @@
 // source_commit: d536ee5d02ecf50c56bc60c39e79b8e6f219ca10
 // api_map_sha256: none
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: f23575659ff73e12a9f9984cae3fb94724eaa06e50164e6905d7da8d778f444e
+// abi-sha256: 6eedae5ebc60d314c6e1f872624ad3fe86f1013416c4e6d8013a7832d0fb82f4
 
 import "flex"
 import "halt"
@@ -9348,6 +9348,8 @@ pub fn Tree::drag_at(self : Tree, id : NodeId, kind : DragIs, x : Double, y : Do
     if !self.moves_unlaid {
       self.laid_now(via=9) |> ignore
     }
+    // INVAR-EXT: follow hold handed to a zooming list (scroll_zoom)
+    let id = self.handed_to(id)
     let holding = match self.held {
       Some(h) => h == id
       Option::None => false
@@ -9420,6 +9422,9 @@ pub fn Tree::drag_at(self : Tree, id : NodeId, kind : DragIs, x : Double, y : Do
             self.downs.push(finger)
             took.v = true
             told(DragIs::Down, finger, track_now(true))
+          } else if self.zoom_hand(id, finger, x, y, t) {
+            // INVAR-EXT: hand waiting gesture hold to zooming list on second finger (scroll_zoom)
+            took.v = true
           } else {
             // (one more than it takes: the hold called off)
             off()
@@ -9495,6 +9500,8 @@ fn bound_still(n : Node, id : NodeId, said : Int) -> Bool {
 ///|
 /// Maximum number of simultaneous fingers accepted by node `id`'s `on_drag` (0 if not live).
 pub fn Tree::max_fingers(self : Tree, id : NodeId) -> Int {
+  // INVAR-EXT: follow hold handed to a zooming list (scroll_zoom)
+  let id = self.handed_to(id)
   if self.alive_id(id) {
     self.nodes[id.at].fingers
   } else {
