@@ -159,19 +159,34 @@ test "scroll_zoom: pinch keeps last release position, ignores off-list second fi
     "release keeps last place",
   )
 
-  // 2. Second finger landing OFF the list (x=500 in sibling sidebar) must NOT hand off or pinch.
+  // 2a. Second finger landing OFF the list (x=500 in sibling sidebar) while a waiting gesture holds finger 1
+  //     must NOT hand off to the list or emit HandDown/HandPinch/HandLetGo (locks Tree::zoom_hand on_list guard).
   seen.clear()
   for i, e in [(0, 3, 100.0, 200.0), (0, 4, 500.0, 200.0), (2, 4, 500.0, 200.0), (2, 3, 100.0, 200.0)] {
     step(i + 10, e)
   }
   t.drawn_now()
-  let mut saw_pinch = false
-  for s_ev in seen {
-    if s_ev.contains("pinch") {
-      saw_pinch = true
-    }
+  sz_assert_eq_strs(seen, ["drag Off"], "off-list second finger on waiting gesture must not hand off")
+
+  // 2b. List ALREADY holds finger 1 (after vertical scroll claim); second finger landing OFF the list (x=500)
+  //     must neither pair nor pinch, and finger 1 continues scrolling (locks Scroll::zoom_hand on_list guard).
+  seen.clear()
+  let before_off = s.at(mbt_compat::opt_unwrap(view_tree()))
+  for i, e in [
+    (0, 5, 100.0, 300.0),
+    (1, 5, 100.0, 200.0),
+    (0, 6, 500.0, 200.0),
+    (1, 6, 550.0, 200.0),
+    (2, 6, 550.0, 200.0),
+    (1, 5, 100.0, 150.0),
+    (2, 5, 100.0, 150.0),
+  ] {
+    step(i + 14, e)
   }
-  sz_assert(!saw_pinch, "off-list second finger must not pinch")
+  t.drawn_now()
+  let after_off = s.at(mbt_compat::opt_unwrap(view_tree()))
+  sz_assert(after_off > before_off + 100.0, "finger 1 keeps scrolling while off-list finger 2 is ignored")
+  sz_assert_eq_strs(seen, ["drag Off", "down", "letgo"], "off-list second finger on held list must not pinch")
 
   // 3. Third finger joins a handed-off pinch (via Tree::max_fingers following handed_to),
   //    lifting finger 1 seamlessly pairs fingers 2 and 3.
@@ -208,7 +223,9 @@ test "scroll_zoom: pinch keeps last release position, ignores off-list second fi
 test "scroll_zoom: zoomed 2D horizontal pan claims slop, emits HandAcross/HandLetGo, and cleans up on unmount" {
   let zoomed = signals::signal(false)
   let show_list = signals::signal(true)
+  let show_plain_reuse = signals::signal(false)
   let across_dx = signals::ref_new(0.0)
+  let down_count = signals::ref_new(0)
   let let_go_count = signals::ref_new(0)
   let t = Tester::new(fn(_c) { () }, w=400.0, h=400.0)
   t.check_looks(false)
@@ -227,10 +244,25 @@ test "scroll_zoom: zoomed 2D horizontal pan claims slop, emits HandAcross/HandLe
         })
         let _ = l.zooms(s, fn() { zoomed.get() }, fn(h : view::ScrollHand) {
           match h {
+            view::ScrollHand::HandDown(_) => down_count.v = down_count.v + 1
             view::ScrollHand::HandAcross(dx, _) => across_dx.v = across_dx.v + dx
             view::ScrollHand::HandLetGo(_, _) => let_go_count.v = let_go_count.v + 1
             _ => ()
           }
+        })
+      })
+    })
+    // Re-mount the SAME Scroll serial without View::zooms after unmount to prove View::owns removed it.
+    let _ = root.show(fn() { show_plain_reuse.get() }, fn(v : view::View) {
+      let _ = v.box(fn(l : view::View) {
+        let _ = l.width(view::Live::Is(Some(400.0))).height(view::Live::Is(Some(400.0)))
+        let _ = l.scrolls(s, slop=touch_slop(), fn(c : view::View) {
+          let _ = c.box(fn(h : view::View) {
+            let _ = h
+            .width(view::Live::Is(Some(400.0)))
+            .height(view::Live::Is(Some(2000.0)))
+            .gesture(touch_slop(), tap=fn(_) { () }, drag=fn(_) { () })
+          })
         })
       })
     })
@@ -246,7 +278,7 @@ test "scroll_zoom: zoomed 2D horizontal pan claims slop, emits HandAcross/HandLe
   t.drawn_now()
   sz_assert(across_dx.v == 0.0, "unzoomed horizontal drag should not emit HandAcross, got \{across_dx.v}")
 
-  // Zoomed: purely horizontal drag IS claimed past slop, subtracting slop on first claimed move.
+  // Zoomed: purely horizontal drag IS claimed past slop, subtracting touch_slop() on first claimed move.
   zoomed.set(true)
   t.drawn_now()
   t.touch_raw(0, 2, 200.0, 200.0, t0 + 100.0)
@@ -254,7 +286,7 @@ test "scroll_zoom: zoomed 2D horizontal pan claims slop, emits HandAcross/HandLe
   t.touch_raw(1, 2, 120.0, 200.0, t0 + 132.0)
   t.touch_raw(2, 2, 120.0, 200.0, t0 + 148.0)
   t.drawn_now()
-  // Moved -50 (first move subtracts slop=touch_slop()=10 -> -40) then -30 -> total -70 (or exact slop subtraction).
+  // Moved -50 (first move subtracts touch_slop()) then -30 -> total -80 + touch_slop().
   let expected = -80.0 + touch_slop()
   sz_assert(
     (across_dx.v - expected).abs() < 0.001,
@@ -262,8 +294,21 @@ test "scroll_zoom: zoomed 2D horizontal pan claims slop, emits HandAcross/HandLe
   )
   sz_assert(let_go_count.v == 1, "HandLetGo emitted once on lift, got \{let_go_count.v}")
 
-  // Unmount removes the zoom registration via View::owns without crashing.
+  // Unmount removes the zoom registration via View::owns: re-mounting the same Scroll without zooms
+  // must neither claim horizontal drags nor invoke the old zoomed callbacks.
   show_list.set(false)
+  show_plain_reuse.set(true)
   t.drawn_now()
+  across_dx.v = 0.0
+  down_count.v = 0
+  let_go_count.v = 0
+  t.touch_raw(0, 3, 200.0, 200.0, t0 + 200.0)
+  t.touch_raw(1, 3, 120.0, 200.0, t0 + 216.0)
+  t.touch_raw(2, 3, 120.0, 200.0, t0 + 232.0)
+  t.drawn_now()
+  sz_assert(
+    across_dx.v == 0.0 && down_count.v == 0 && let_go_count.v == 0,
+    "unmounted zooms callback must not fire after View::owns cleanup",
+  )
   t.dispose()
 }
