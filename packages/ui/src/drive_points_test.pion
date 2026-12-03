@@ -101,3 +101,71 @@ test "drive_points 03: decorative label inside points(false) overlay with no pre
     _ => panic("drive_points_test: missing tree or veil_id")
   }
 }
+
+test "drive_points 04: nested points(false) veil inside interactive layer inside outer points(false) stays unreachable" {
+  let canvas_clicks = mbt_compat::ref_new(0)
+  let veil_id : mbt_compat::Ref[Option[view::NodeId]] = mbt_compat::ref_new(Option::None)
+  let t = Tester::new(fn(_c) { }, w=400.0, h=200.0)
+  t.check_looks(false)
+  set_view_app(fn(root) {
+    root.width(.Is(Some(400.0))).height(.Is(Some(200.0))) |> ignore
+    // Outer pass-through overlay hosting an interactive canvas, which in turn has an inner points(false) veil
+    root.box(fn(outer_ov) {
+      outer_ov.over(.Is(true)).width(.Is(Some(400.0))).height(.Is(Some(200.0))).points(.Is(false)) |> ignore
+      outer_ov.box(fn(canvas) {
+        canvas
+        .width(.Is(Some(400.0)))
+        .height(.Is(Some(200.0)))
+        .on_press(fn() { canvas_clicks.v = canvas_clicks.v + 1 })
+        |> ignore
+        canvas.box(fn(veil) {
+          veil.over(.Is(true)).width(.Is(Some(400.0))).height(.Is(Some(200.0))).points(.Is(false)) |> ignore
+          veil.box(fn(lbl) {
+            lbl.offset(.Is((100.0, 80.0))).width(.Is(Some(140.0))).height(.Is(Some(30.0))) |> ignore
+            lbl.words(.Is("NestedWatermark"), look=view::words_plain) |> ignore
+            veil_id.v = Some(lbl.id())
+          })
+          |> ignore
+        })
+        |> ignore
+      })
+      |> ignore
+    })
+    |> ignore
+  })
+  t.draw()
+  match (view_app.v, veil_id.v) {
+    (Some(tree), Some(vid)) => {
+      dp_assert(!tree_reaches_at(t.ctx(), tree, vid, 140.0, 95.0), "nested decorative label behind inner points(false) veil must stay unreachable")
+    }
+    _ => panic("drive_points_test: missing tree or veil_id")
+  }
+  let log = t.drive("tap NestedWatermark")
+  dp_assert(log.contains("EXIT 1") && !log.contains("DRIVE PASS"), "drive tap NestedWatermark must fail, log=" + log.join("; "))
+  dp_assert(canvas_clicks.v == 0, "canvas on_press must not fire on unreachable nested watermark, got \{canvas_clicks.v}")
+}
+
+test "drive_points 05: interactive button that sets points(false) on itself stays reachable" {
+  let clicks = mbt_compat::ref_new(0)
+  let t = Tester::new(fn(_c) { }, w=400.0, h=200.0)
+  t.check_looks(false)
+  set_view_app(fn(root) {
+    root.width(.Is(Some(400.0))).height(.Is(Some(200.0))) |> ignore
+    root.box(fn(btn) {
+      btn
+      .offset(.Is((120.0, 60.0)))
+      .width(.Is(Some(120.0)))
+      .height(.Is(Some(40.0)))
+      .points(.Is(false))
+      .on_press(fn() { clicks.v = clicks.v + 1 })
+      |> ignore
+      btn.words(.Is("SelfPass"), look=view::words_plain) |> ignore
+    })
+    |> ignore
+  })
+  t.draw()
+  let log = t.drive("tap SelfPass")
+  dp_assert(log.contains("DRIVE PASS") && log.contains("EXIT 0"), "drive tap SelfPass must pass, log=" + log.join("; "))
+  dp_assert(clicks.v == 1, "SelfPass on_press must fire once, got \{clicks.v}")
+}
+
