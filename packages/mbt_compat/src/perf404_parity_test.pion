@@ -266,7 +266,8 @@ test "perf404 04: utf16 <256B ASCII fast path and >1 MiB single-slot MRU cache" 
   sb_write_substring(sb_sub, cjk, 0, cjk_units.length())
   p404_assert(sb_sub.to_string() == cjk, "cjk sb_write_substring")
 
-  // Alternating two >1 MiB strings does not thrash c.last on single hits, while 2 consecutive hits admit to c.last
+  // Alternating two >1 MiB strings does not thrash c.last on single hits, while 2 consecutive hits admit to c.last.
+  // Note: asserts process-global U16_CACHE.last assuming serial test execution within a test binary.
   let sb2 = StringBuilder()
   let chunk2 = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210" // 64 B
   let mut k2 = 0

@@ -186,7 +186,17 @@ pub fn glass_ext(glass_paint : GlassPaint) -> Double {
   frost
 }
 EOF
-  mkdir -p "$dir/packages/flex/src" "$dir/packages/motion/src" "$dir/packages/view/src"
+  mkdir -p "$dir/packages/flex/src" "$dir/packages/motion/src" "$dir/packages/view/src" "$dir/packages/pixels/src"
+  cat > "$dir/packages/pixels/src/path.pion" <<'EOF'
+// INVAR-EXT: SVG path grammar tokens are strictly ASCII; index UTF-8 bytes directly to avoid U16_CACHE lock & rc_freeze.
+fn path_unit(s : String, i : Int) -> Int {
+  s.code_unit_at(i)
+}
+fn path_skip(self : PathReader) -> Int {
+  let n = self.s.length()
+  n
+}
+EOF
   cat > "$dir/packages/ui/src/shot.pion" <<'EOF'
 pub fn shot_ext(raw : Bytes, dpi : Double) -> Bytes {
   // INVAR-EXT: embed PNG pHYs DPI metadata when dpi > 0
