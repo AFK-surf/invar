@@ -217,16 +217,49 @@ static const WCHAR *started_with(void) {
   return link;
 }
 
+// Resolve the root thin stub launcher (`<install_dir>\<exe>.exe`) when running from an immutable release slot
+// (`<install_dir>\releases\<build>\<exe>.exe`) so protocol links and login auto-launch always enter via the stub
+// and `*-updater launch-slot` instead of bypassing updates or breaking after old-slot GC.
+static int launcher_exe_path(WCHAR *out, size_t cap) {
+  WCHAR self[MAX_PATH * 2];
+  DWORD n = GetModuleFileNameW(NULL, self, MAX_PATH * 2);
+  if (!n || n >= MAX_PATH * 2) return 0;
+  WCHAR *leaf = wcsrchr(self, L'\\');
+  if (leaf) {
+    WCHAR dir[MAX_PATH * 2];
+    size_t dlen = (size_t)(leaf - self);
+    if (dlen > 0 && dlen < MAX_PATH * 2) {
+      memcpy(dir, self, dlen * sizeof(WCHAR));
+      dir[dlen] = 0;
+      WCHAR *s1 = wcsrchr(dir, L'\\');
+      if (s1) {
+        *s1 = 0;
+        WCHAR *s2 = wcsrchr(dir, L'\\');
+        if (s2 && !_wcsicmp(s2 + 1, L"releases")) {
+          *s2 = 0;
+          WCHAR cand[MAX_PATH * 2];
+          int r = _snwprintf(cand, MAX_PATH * 2, L"%ls\\%ls", dir, leaf + 1);
+          if (r > 0 && (size_t)r < MAX_PATH * 2 && GetFileAttributesW(cand) != INVALID_FILE_ATTRIBUTES) {
+            lstrcpynW(out, cand, (int)cap);
+            return 1;
+          }
+        }
+      }
+    }
+  }
+  lstrcpynW(out, self, (int)cap);
+  return 1;
+}
+
 // The app's links its own (MBUI_OWN: built as the primary desktop app, its schemes that app's): each of its
-// schemes opens this program, as that app's setAsDefaultProtocolClient had them (HKCU\Software\Classes\<scheme>,
-// shell\open\command "<this program>" "%1"), said again as it starts (it may have moved, or another taken them)
+// schemes opens the root stub launcher (HKCU\Software\Classes\<scheme>\shell\open\command "<launcher>" "%1"),
+// said again as it starts (it may have moved, or another taken them)
 static void links_claimed(void) {
   if (window_run()) return;
   const WCHAR *own = app_env(L"MBUI_OWN"), *schemes = app_env(L"MBUI_SCHEMES");
   if (!own || wcscmp(own, L"1") != 0 || !schemes || !*schemes) return;
   WCHAR exe[MAX_PATH * 2], command[MAX_PATH * 2 + 16], key[256], label[300];
-  DWORD n = GetModuleFileNameW(NULL, exe, MAX_PATH * 2);
-  if (!n || n >= MAX_PATH * 2) return;
+  if (!launcher_exe_path(exe, MAX_PATH * 2)) return;
   _snwprintf(command, MAX_PATH * 2 + 16, L"\"%ls\" \"%%1\"", exe);
   command[MAX_PATH * 2 + 15] = 0;
   for (const WCHAR *p = schemes; *p;) {
@@ -796,10 +829,13 @@ static void tray_gone(void) {
   tray_on = 0;
 }
 
+static void update_on_quit(void);
+
 // the app quits: its icon taken from the notification area first (else it lingers there until pointed at)
 static void quit(void) {
   place_keep();
   tray_gone();
+  update_on_quit();
   exit(0);
 }
 
@@ -1031,15 +1067,14 @@ int32_t mb_host_set_auto_launch(int32_t enabled) {
   }
   LSTATUS st;
   if (enabled) {
-    WCHAR exe[MAX_PATH];
-    DWORD n = GetModuleFileNameW(NULL, exe, MAX_PATH);
-    if (n == 0 || n >= MAX_PATH) {
+    WCHAR exe[MAX_PATH * 2];
+    if (!launcher_exe_path(exe, MAX_PATH * 2)) {
       RegCloseKey(key);
       return 0;
     }
-    WCHAR cmd[MAX_PATH + 8];
-    _snwprintf(cmd, MAX_PATH + 8, L"\"%ls\"", exe);
-    cmd[MAX_PATH + 7] = 0;
+    WCHAR cmd[MAX_PATH * 2 + 8];
+    _snwprintf(cmd, MAX_PATH * 2 + 8, L"\"%ls\"", exe);
+    cmd[MAX_PATH * 2 + 7] = 0;
     st = RegSetValueExW(key, name, 0, REG_SZ, (const BYTE *)cmd, (DWORD)((wcslen(cmd) + 1) * sizeof(WCHAR)));
   } else {
     st = RegDeleteValueW(key, name);
@@ -1047,6 +1082,25 @@ int32_t mb_host_set_auto_launch(int32_t enabled) {
   }
   RegCloseKey(key);
   return st == ERROR_SUCCESS ? 1 : 0;
+}
+
+// Self-heal an existing Run entry that still points directly into `\releases\<build>\` so login auto-launch
+// routes through the root stub launcher and never breaks after old-slot GC.
+static void auto_launch_heal(void) {
+  if (window_run()) return;
+  WCHAR name[256];
+  auto_launch_value_name(name, 256);
+  HKEY key = NULL;
+  if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Run", 0, KEY_READ, &key) !=
+      ERROR_SUCCESS)
+    return;
+  WCHAR val[MAX_PATH * 2 + 32] = L"";
+  DWORD type = 0, sz = sizeof val;
+  LSTATUS st = RegQueryValueExW(key, name, NULL, &type, (LPBYTE)val, &sz);
+  RegCloseKey(key);
+  if (st == ERROR_SUCCESS && (type == REG_SZ || type == REG_EXPAND_SZ) && val[0]) {
+    if (wcsstr(val, L"\\releases\\") || wcsstr(val, L"\\RELEASES\\")) mb_host_set_auto_launch(1);
+  }
 }
 
 // ---- global hotkeys (@hostapi.hotkey_set / hotkey_clear) ----
