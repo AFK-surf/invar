@@ -150,25 +150,39 @@ test "loupe_cursor 03: single-line horizontal scroll predicts same-frame scrolle
   t.draw()
   let st = f.st
   loupe_ui_check(st.handle_on, "single-line caret handle raised")
+  // Tap initially focuses the field with caret near the right end (already scrolled right);
+  // drag LEFT past the left edge in steps so the field actively scrolls left on this frame,
+  // and read finger_reads() BEFORE t.draw() to prove same-frame scroll prediction catches M2.
   let (hx, hy) = (st.handle_x, st.handle_y + handle_r + 4.0)
   t.press_at(hx, hy)
   t.draw()
-  t.move_to(260.0, hy)
-  t.draw()
-  let tl = match st.tl {
-    Some(x) => x
-    Option::None => {
-      panic("expected laid out text")
-      abort("")
+  let mut scrolled_steps = 0
+  let mut x = hx
+  for _ in 0..<8 {
+    x = x - 20.0
+    let scroll_before = st.scroll_x
+    t.move_to(x, hy)
+    let pre_draw = finger_reads()
+    t.draw()
+    if (st.scroll_x - scroll_before).abs() > 0.5 {
+      scrolled_steps += 1
+      let tl = match st.tl {
+        Some(x) => x
+        Option::None => {
+          panic("expected laid out text")
+          abort("")
+        }
+      }
+      let (cx, cl) = st.place_of(tl, st.caret)
+      let expected_x = st.ox + cx
+      let expected_y = st.oy + (cl.to_double() + 0.5) * tl.line_h
+      loupe_ui_eq_pt(pre_draw, expected_x, expected_y, "single-line pre-draw same-frame horizontal scroll prediction")
+      loupe_ui_eq_pt(finger_reads(), expected_x, expected_y, "single-line post-draw scrolled caret")
+      loupe_ui_check(expected_x >= 20.0 - 0.5 && expected_x <= 160.0 + 0.5, "loupe must stay inside scrolled field box")
     }
   }
-  loupe_ui_check(st.scroll_x > 0.0, "expected horizontal scroll when dragging past right edge")
-  let (cx, cl) = st.place_of(tl, st.caret)
-  let expected_x = st.ox + cx
-  let expected_y = st.oy + (cl.to_double() + 0.5) * tl.line_h
-  loupe_ui_eq_pt(finger_reads(), expected_x, expected_y, "single-line scrolled caret")
-  loupe_ui_check(expected_x <= 160.0 + 0.5, "loupe must stay inside scrolled field box")
-  t.release(260.0, hy)
+  loupe_ui_check(scrolled_steps > 0, "expected >= 1 active horizontal scroll step while dragging left")
+  t.release(x, hy)
   t.draw()
   loupe_ui_check(finger_reads() is Option::None, "released single-line handle clears finger_reads")
   t.dispose()
@@ -188,25 +202,39 @@ test "loupe_cursor 04: multi-line vertical scroll predicts same-frame scrolled c
   t.draw()
   let st = f.st
   loupe_ui_check(st.handle_on, "multi-line caret handle raised")
+  // Initial focus places caret on the last line (scrolled to bottom); drag UP past the top of
+  // the 2-line viewport so the field actively scrolls up on this frame, and read finger_reads()
+  // BEFORE t.draw() to prove same-frame vertical scroll prediction catches M2.
   let (hx, hy) = (st.handle_x, st.handle_y + handle_r + 4.0)
   t.press_at(hx, hy)
   t.draw()
-  t.move_to(260.0, hy + 140.0)
-  t.draw()
-  let tl = match st.tl {
-    Some(x) => x
-    Option::None => {
-      panic("expected laid out text")
-      abort("")
+  let mut scrolled_steps = 0
+  let mut y = hy
+  for _ in 0..<8 {
+    y = y - 18.0
+    let scroll_before = st.scroll
+    t.move_to(hx, y)
+    let pre_draw = finger_reads()
+    t.draw()
+    if (st.scroll - scroll_before).abs() > 0.5 {
+      scrolled_steps += 1
+      let tl = match st.tl {
+        Some(x) => x
+        Option::None => {
+          panic("expected laid out text")
+          abort("")
+        }
+      }
+      let (cx, cl) = st.place_of(tl, st.caret)
+      let expected_x = st.ox + cx
+      let expected_y = st.oy + (cl.to_double() + 0.5) * tl.line_h
+      loupe_ui_eq_pt(pre_draw, expected_x, expected_y, "multi-line pre-draw same-frame vertical scroll prediction")
+      loupe_ui_eq_pt(finger_reads(), expected_x, expected_y, "multi-line post-draw scrolled caret")
+      loupe_ui_check(expected_y >= 80.0 - 0.5 && expected_y <= 80.0 + 2.0 * tl.line_h + 1.0, "loupe y must stay inside visible field lines")
     }
   }
-  loupe_ui_check(st.scroll > 0.0, "expected vertical scroll when dragging past bottom of 2-line field")
-  let (cx, cl) = st.place_of(tl, st.caret)
-  let expected_x = st.ox + cx
-  let expected_y = st.oy + (cl.to_double() + 0.5) * tl.line_h
-  loupe_ui_eq_pt(finger_reads(), expected_x, expected_y, "multi-line scrolled caret")
-  loupe_ui_check(expected_y >= 80.0 && expected_y <= 80.0 + 2.0 * tl.line_h + 1.0, "loupe y must stay inside visible field lines")
-  t.release(260.0, hy + 140.0)
+  loupe_ui_check(scrolled_steps > 0, "expected >= 1 active vertical scroll step while dragging up")
+  t.release(hx, y)
   t.draw()
   loupe_ui_check(finger_reads() is Option::None, "released multi-line handle clears finger_reads")
   t.dispose()

@@ -139,6 +139,7 @@ pub fn liquid_lens_overlay_node(parent : view::View, lens : () -> Double, height
 pub fn liquid_loupe_node(root : view::View, active : () -> Bool, target : () -> Option[(Double, Double)], bg? : () -> Int64, solid? : () -> Int64, shadow_color? : () -> Int64, width? : Double, height? : Double, zoom? : Double, lift? : Double, side_inset? : Double, grow? : Double, shadow_blur? : Double, shadow_y? : Double, loc~ : String = "") -> Unit {
   let bg = match bg { Some(__mbt_v) => __mbt_v, None => fn() { colors().paper } }
   let solid = match solid { Some(__mbt_v) => __mbt_v, None => fn() { colors().paper } }
+  // INVAR-EXT: iOS 27 text loupe defaults (115x85, r=42.5, zoom=1.25, lift=75, grow=1.0, shadow 9/5, droplet_role=5)
   let shadow_color = match shadow_color { Some(__mbt_v) => __mbt_v, None => liquid_loupe_shadow_color }
   let width = match width { Some(__mbt_v) => __mbt_v, None => 115.0 }
   let height = match height { Some(__mbt_v) => __mbt_v, None => 85.0 }

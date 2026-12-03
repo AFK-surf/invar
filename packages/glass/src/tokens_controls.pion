@@ -337,6 +337,7 @@ pub fn liquid_tab_lens_still_glass(press : Double, solid? : Int64) -> paint::Gla
 }
 
 ///|
+// INVAR-EXT: iOS 27 text loupe glass recipe (droplet_role=5) and outer elevation shadow token
 /// Clear iOS 27 text magnifier loupe lens (`droplet_role = 5`, `zoom = 1.0` since `View::magnifies` supplies 1.25x
 /// content magnification). Calibrated against real iOS 27.0 `UITextLoupeSession` 3x captures: monotonic inward Snell
 /// rim refraction (`d = 0..14 pt`) with high-Abbe RGB chromatic dispersion (`ior = 1.38 / 1.52 / 1.70`) and zero dark
