@@ -1837,3 +1837,94 @@ test "over_scrim 17: startup over_scrim_floor survives opening second window and
   over_scrim_floor.v = prev_floor
   t.dispose()
 }
+
+test "over_scrim 18: blur ancestor and bordered over_scrim in LAST row of scrolled ListRiding close in screen coords before list_ride_end" {
+  let c_item = c64(0x6644, 0xEEFF)
+  let c_border = c64(0x22DD, 0x88FF)
+  let c_scrim = c64(0x0000, 0x0066)
+  let scroll = view::Scroll::list()
+  let tok_ref = ref_new(0)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      tok_ref.v = push_over_scrim_floor(fn(_w : Double, _h : Double) { Some((420.0, 180.0)) })
+      let _ = root.box(fn(col : view::View) {
+        let _ = col.width(view::Live::Is(Some(400.0))).height(view::Live::Is(Some(600.0)))
+        let _ = col.scrolls(scroll, fn(rows : view::View) {
+          for r in 0..<30 {
+            let row_idx = r
+            let _ = rows.box(fn(row : view::View) {
+              let _ = row.width(view::Live::Is(Some(380.0))).height(view::Live::Is(Some(100.0)))
+              if row_idx == 29 {
+                // Last row: unscrolled y=2900, scroll_y=2400 -> screen y=500.
+                let _ = row.blur(view::Live::Is(5.0))
+                let _ = row.box(fn(pic : view::View) {
+                  let _ = pic
+                  .width(view::Live::Is(Some(200.0)))
+                  .height(view::Live::Is(Some(80.0)))
+                  .ground(view::Live::Is(c_item))
+                  .edge(view::Live::Is((1.0, c_border)))
+                  .over_scrim(view::Live::Is(true))
+                  let _ = pic.box(fn(inner : view::View) {
+                    let _ = inner.width(view::Live::Is(Some(100.0))).height(view::Live::Is(Some(40.0))).ground(view::Live::Is(c_item))
+                  })
+                })
+              }
+            })
+          }
+        })
+      })
+      let _ = root.box(fn(scrim : view::View) {
+        let _ = scrim.over(view::Live::Is(true)).scrim_under().ground(view::Live::Is(c_scrim))
+      })
+    },
+    w=400.0,
+    h=600.0,
+  )
+  scroll.put(2400.0)
+  t.frame(ms=16.0)
+  let sc = t.scene()
+  let idx_scrim = find_rect_index_by_rgb(sc, c_scrim)
+  let idx_item = find_rect_index_by_rgb(sc, c_item)
+  let br_r = ((c_border >> 24) & 0xFFL).to_double() / 255.0
+  let br_g = ((c_border >> 16) & 0xFFL).to_double() / 255.0
+  let br_b = ((c_border >> 8) & 0xFFL).to_double() / 255.0
+  let mut idx_border = -1
+  let mut bi = 0
+  while bi < sc.ninst {
+    let b = bi * inst_size
+    if (sc.inst[b + 5] - 0.0).abs() < 0.01 &&
+    sc.inst[b + 6] > 0.5 &&
+    (sc.inst[b + 12] - br_r).abs() < 0.02 &&
+    (sc.inst[b + 13] - br_g).abs() < 0.02 &&
+    (sc.inst[b + 14] - br_b).abs() < 0.02 {
+      idx_border = bi
+      break
+    }
+    bi += 1
+  }
+  os_check(idx_scrim >= 0 && idx_item > idx_scrim, "last-row over_scrim item must lift above scrim")
+  os_check(idx_border > idx_scrim, "last-row over_scrim deferred border must also lift above scrim (closed before raise_close)")
+  let y_border = sc.inst[idx_border * inst_size + 1]
+  os_check((y_border - 328.0).abs() < 1.0, "last-row lifted border must land at y=328, got " + y_border.to_string())
+  let y_item = sc.inst[idx_item * inst_size + 1]
+  // Screen y=500, h=80 -> foot=580 > 420-12=408 -> dy = -172 -> lifted y = 328.
+  os_check((y_item - 328.0).abs() < 1.0, "last-row lifted item must land at y=328, got " + y_item.to_string())
+  let mut pre_open = 0
+  let mut pre_close = 0
+  let mut k = 0
+  while k < idx_scrim {
+    let b = k * inst_size
+    let kd = sc.inst[b + 5]
+    if (kd - 14.0).abs() < 0.01 {
+      pre_open += 1
+      os_check((sc.inst[b + 1] - 500.0).abs() < 1.0, "pre-scrim blur kind==14 must be at screen y=500, got " + sc.inst[b + 1].to_string())
+    } else if (kd - 15.0).abs() < 0.01 {
+      pre_close += 1
+      os_check((sc.inst[b + 1] - 500.0).abs() < 1.0, "pre-scrim blur kind==15 must close before list_ride_end at screen y=500 (not 2900), got " + sc.inst[b + 1].to_string())
+    }
+    k += 1
+  }
+  os_check(pre_open == 1 && pre_close == 1, "expected balanced pre-scrim blur markers in list, got open=" + pre_open.to_string() + " close=" + pre_close.to_string())
+  remove_over_scrim_floor(tok_ref.v)
+  t.dispose()
+}

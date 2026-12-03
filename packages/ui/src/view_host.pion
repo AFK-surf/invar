@@ -1834,6 +1834,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
   let rm_nav_clip = 128
   let rm_nav_scope = 256
   let rm_blurring = 512
+  // INVAR-EXT: block ride caching while a blur scope is open so cached rows never capture an unbalanced kind 14/15 marker.
   let rm_ride_block = rm_fading | rm_stretching | rm_unveiling | rm_particling | rm_blurring
   let rm_cull_block = rm_stretching | rm_particling
   let rare_open : mbt_compat::Ref[Int] = mbt_compat::ref_new(0)
@@ -2439,6 +2440,8 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
           self.inst.blit_to(snap, len=inst_size, src_offset=hidx * inst_size, dst_offset=0)
           match list_riding.v {
             Some(l) if hidx >= l.k0 =>
+              // INVAR-EXT: translate lens header to post-list_put screen space without inst_cut_to(l.hc)
+              // so the lifted replay is not clipped back to the scroll viewport.
               list_move(snap, 0, ride_moves(snap, 0, l.clip), l.dx, l.dy)
             _ => ()
           }
@@ -3577,7 +3580,7 @@ fn Ctx::tree_over_scrim_clear(self : Ctx, leaving : Bool, box_ys~ : Array[(Doubl
     for k in r.0..<r.1 {
       let b = k * inst_size
       // INVAR-EXT: release each square edge matching `tree_over_scrim_cut` independently while preserving edges
-      // bounded by internal rounded clip corners (adjacent corner radius > 0).
+      // bounded by internal rounded clip corners (adjacent corner radius > 0), on both primary (16..19) and outer (40..43) clips.
       if a[b + 16] == x0 && a[b + 24] <= 0.0 && a[b + 27] <= 0.0 {
         a[b + 16] = dmin(x0, 0.0)
       }
