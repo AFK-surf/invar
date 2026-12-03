@@ -3595,6 +3595,10 @@ let view_down_slot0 : mbt_compat::Ref[Bool] = mbt_compat::ref_new(false)
 
 // origin: view_host.pion:161:1:76:95
 let view_down2 : mbt_compat::Ref[Option[(Double, Double, Array[(Double, Double, Double)])]] = mbt_compat::ref_new(None)
+/// Whether another finger came down while the first of this press was down (what goes up last no one finger's let go:
+/// Tree::went_up's `called_off`).
+// kept across runs: a window's, put back with it (window_kept.pion); begun anew by each press
+let view_touch_joined : mbt_compat::Ref[Bool] = mbt_compat::ref_new(false)
 
 // origin: view_host.pion:166:1:85:104
 let view_down_extra : mbt_compat::OrderedMap[Int, (Double, Double, Array[(Double, Double, Double)])] = mbt_compat::ordered_map_new()

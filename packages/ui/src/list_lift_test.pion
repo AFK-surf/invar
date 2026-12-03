@@ -1,0 +1,166 @@
+// A key lifted out of its list (view's zz_invar_list_lift.pion), as the host and the paint take it: what went up last
+// called off or not (View::window_called_off), and a key said drawn over the rest of what holds it
+// (View::drawn_over_in) drawn after the rest where it is, in the tree's order again once not said so or gone, as the
+// upstream ui package's own tests check them.
+
+import "mbt_compat"
+import "signals"
+import "view"
+
+fn lift_check(ok : Bool, said : String) -> Unit {
+  if !ok {
+    abort("list_lift_test: " + said)
+  }
+}
+
+test "a touch let go alone is no touch called off; one called off, or joined by another finger, is" {
+  let seen : Array[Bool] = []
+  let t = Tester::new(fn(_c) { () }, w=300.0, h=300.0, platform=1)
+  set_view_app(fn(root : view::View) {
+    let _ = root.box(fn(b : view::View) {
+      let _ = b.width(view::Live::Is(Some(300.0))).height(view::Live::Is(Some(300.0)))
+      b.reacts(fn() { b.window_held() }, at_start=false, fn(down : Bool) {
+        if !down {
+          seen.push(b.window_called_off())
+        }
+      })
+    })
+  })
+  t.draw()
+  // let go alone
+  t.touch_raw(0, 1, 100.0, 100.0, t.time())
+  t.draw()
+  t.touch_raw(2, 1, 100.0, 100.0, t.time())
+  t.draw()
+  // called off
+  t.touch_raw(0, 1, 100.0, 100.0, t.time())
+  t.draw()
+  t.touch_raw(3, 1, 100.0, 100.0, t.time())
+  t.draw()
+  // another finger down and up while it is down, then it let go
+  t.touch_raw(0, 1, 100.0, 100.0, t.time())
+  t.draw()
+  t.touch_raw(0, 2, 200.0, 200.0, t.time())
+  t.draw()
+  t.touch_raw(2, 2, 200.0, 200.0, t.time())
+  t.draw()
+  t.touch_raw(2, 1, 100.0, 100.0, t.time())
+  t.draw()
+  // alone again: what came before forgotten
+  t.touch_raw(0, 1, 100.0, 100.0, t.time())
+  t.draw()
+  t.touch_raw(2, 1, 100.0, 100.0, t.time())
+  t.draw()
+  lift_check(seen == [false, true, true, false], "called off as let go: \{seen.length()} seen")
+}
+
+/// A column of keys 0, 1 and 2 (40 tall, 100, 110 and 120 wide), key 0 drawn 40 down (over key 1) and said drawn over
+/// the column while `on`, there while `shown`. The Tester.
+fn over_in_case(on : signals::Signal[Bool], shown : signals::Signal[Bool]) -> Tester {
+  let t = Tester::new(fn(_c) { () }, w=300.0, h=300.0, platform=0)
+  set_view_app(fn(root : view::View) {
+    let _ = root.box(fn(col : view::View) {
+      let _ = col.width(view::Live::Is(Some(300.0)))
+      let _ = col.show(fn() { shown.get() }, fn(k : view::View) {
+        let _ = k
+        .width(view::Live::Is(Some(100.0)))
+        .height(view::Live::Is(Some(40.0)))
+        .shrink(view::Live::Is(0.0))
+        .ground(view::Live::Is(0x204060FFL))
+        .offset(view::Live::Is((0.0, 40.0)))
+        .drawn_over_in(col, view::Live::By(fn() { on.get() }))
+      })
+      for w in [110.0, 120.0] {
+        let _ = col.box(fn(k : view::View) {
+          let _ = k.width(view::Live::Is(Some(w))).height(view::Live::Is(Some(40.0))).shrink(view::Live::Is(0.0)).ground(view::Live::Is(0x406080FFL))
+        })
+      }
+    })
+  })
+  t.draw()
+  t
+}
+
+/// Where among the grounds drawn the key `w` wide is (-1: not drawn), and where it is drawn (its y).
+fn over_in_at(t : Tester, w : Double) -> (Int, Double) {
+  let mut at = (-1, 0.0)
+  let drawn = t.drawn_order()
+  for i = 0; i < drawn.length(); i = i + 1 {
+    let (kind, _, y, ow, _, _) = drawn[i]
+    if kind == 0 && (ow - w).abs() < 0.01 {
+      at = (i, y)
+    }
+  }
+  at
+}
+
+fn over_in_raised() -> Int {
+  match view_tree() {
+    Some(tree) => tree.raised_blocks().length()
+    None => 0
+  }
+}
+
+test "a key said drawn over its column is drawn after the rest of it where it is; not said so, in the tree's order; gone, nothing left raised" {
+  let on = signals::signal(false, same=fn(a, b) { a == b })
+  let shown = signals::signal(true, same=fn(a, b) { a == b })
+  let t = over_in_case(on, shown)
+  let (k0, y0) = over_in_at(t, 100.0)
+  let (k1, y1) = over_in_at(t, 110.0)
+  let (k2, _) = over_in_at(t, 120.0)
+  lift_check(k0 >= 0 && k0 < k1 && k1 < k2, "in the tree's order: \{k0} \{k1} \{k2}")
+  lift_check(y0 == y1, "drawn over key 1")
+  lift_check(over_in_raised() == 0, "none raised at first")
+  // said drawn over: after the rest, where it was
+  view_event(fn() { on.set(true) })
+  t.draw()
+  let (k0, y) = over_in_at(t, 100.0)
+  lift_check(k0 > over_in_at(t, 110.0).0 && k0 > over_in_at(t, 120.0).0, "drawn after the rest: \{k0}")
+  lift_check(y == y0, "where it was")
+  lift_check(over_in_raised() == 1, "raised")
+  // not said so: in the tree's order again
+  view_event(fn() { on.set(false) })
+  t.draw()
+  lift_check(over_in_at(t, 100.0).0 < over_in_at(t, 110.0).0, "in the tree's order again")
+  lift_check(over_in_raised() == 0, "none raised once not said so")
+  // said so, then gone: nothing of it left raised
+  view_event(fn() { on.set(true) })
+  t.draw()
+  lift_check(over_in_raised() == 1, "raised again")
+  view_event(fn() { shown.set(false) })
+  t.run_for(move_most_ms)
+  lift_check(over_in_at(t, 100.0).0 == -1, "gone")
+  lift_check(over_in_raised() == 0, "nothing left raised")
+}
+
+test "a key said drawn over its column inside another said so is a fault and is not raised: one level only" {
+  let told : Array[String] = []
+  let stop_was = view::faults_stop.v
+  let told_was = view::fault_told.v
+  let t = Tester::new(fn(_c) { () }, w=300.0, h=300.0, platform=0)
+  view::faults_stop.v = false
+  view::fault_told.v = Some(fn(s : String) { told.push(s) })
+  set_view_app(fn(root : view::View) {
+    let _ = root.box(fn(col : view::View) {
+      let _ = col.width(view::Live::Is(Some(300.0)))
+      let _ = col.box(fn(outer : view::View) {
+        let _ = outer.width(view::Live::Is(Some(200.0))).height(view::Live::Is(Some(80.0))).shrink(view::Live::Is(0.0)).drawn_over_in(col, view::Live::Is(true))
+        let _ = outer.box(fn(inner : view::View) {
+          let _ = inner.width(view::Live::Is(Some(100.0))).height(view::Live::Is(Some(40.0))).shrink(view::Live::Is(0.0)).ground(view::Live::Is(0x204060FFL)).drawn_over_in(outer, view::Live::Is(true))
+        })
+      })
+    })
+  })
+  t.draw()
+  let raised = over_in_raised()
+  view::faults_stop.v = stop_was
+  view::fault_told.v = told_was
+  lift_check(raised == 1, "the outer one alone raised: \{raised}")
+  let mut said = false
+  for s in told {
+    if s.contains("one level only") {
+      said = true
+    }
+  }
+  lift_check(said, "told one level only: \{told.length()}")
+}
