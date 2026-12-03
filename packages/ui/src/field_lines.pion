@@ -1,0 +1,257 @@
+import "mbt_compat"
+import "signals"
+
+// A field's lines as it shows them, for an app that steps through other words in it (a composer's history, Up and Down
+// from its first and last lines): whether its caret is on its first or its last line, where the first line of other
+// words would end laid out as its words are now, and what it holds kept whole and put back (its words, its selection,
+// its caret's side of a wrap and its edits to undo and redo) as the app goes to other words and back.
+
+///|
+/// How a field's words were last laid out (Ctx::lay_out_field): its room for them, its size, weight, line and wrap.
+/// Beside the field, not in it (an editor's state as it is laid out in memory is what every unit that reads one was
+/// compiled with), the last few fields laid out alone: looked up by which field it is.
+struct FieldRoom {
+  st : EditorState
+  w : Double
+  font_size : Double
+  weight : Int
+  line_h : Double
+  wrap : Bool
+  trim : Bool
+}
+
+///|
+/// The last fields laid out (Ctx::lay_out_field), the latest last: a few, those in use.
+// kept across runs: put back as a run begins (field_sets_forget, with the tree's fields)
+// moved to 00_init_order.pion: field_rooms
+
+///|
+/// How many fields' rooms are kept (field_rooms): those shown at once.
+// moved to 00_init_order.pion: field_rooms_most
+
+///|
+/// Field `st` laid out in `w` of `fb` (Ctx::lay_out_field's): kept as its room (field_rooms).
+fn field_room_said(st : EditorState, fb : FieldBox, w : Double) -> Unit {
+  let rooms = field_rooms.v
+  match mbt_compat::arr_search_by(rooms, fn(r) { physical_equal(r.st, st) }) {
+    Some(at) => {
+      let r = rooms[at]
+      if at == rooms.length() - 1 &&
+      r.w == w &&
+      r.font_size == fb.font_size &&
+      r.weight == fb.weight &&
+      r.line_h == fb.line_h &&
+      r.wrap == fb.wrap &&
+      r.trim == fb.trim {
+        return
+      }
+      mbt_compat::arr_remove(rooms, at) |> ignore
+    }
+    None => ()
+  }
+  rooms.push(
+    FieldRoom::{
+      st,
+      w,
+      font_size: fb.font_size,
+      weight: fb.weight,
+      line_h: fb.line_h,
+      wrap: fb.wrap,
+      trim: fb.trim,
+    },
+  )
+  if rooms.length() > field_rooms_most {
+    mbt_compat::arr_remove(rooms, 0) |> ignore
+  }
+}
+
+///|
+fn field_rooms_forget() -> Unit {
+  field_rooms.v = []
+}
+
+///|
+/// `text` laid out as field `st`'s words were last (its room, its look and stretches set apart as they would show
+/// it, nothing composed); None where it has not been laid out.
+fn EditorState::laid_as_now(self : EditorState, text : String) -> Option[TextLayout] {
+  guard mbt_compat::arr_search_by(field_rooms.v, fn(r) { physical_equal(r.st, self) }) is Some(at) else {
+    return Option::None
+  }
+  let r = field_rooms.v[at]
+  let shown = if self.secret {
+    let b = StringBuilder()
+    for _ in 0..<mbt_compat::utf16_len(text) {
+      b.write_char('\u{2022}')
+    }
+    b.to_string()
+  } else {
+    match self.look {
+      Some(f) => {
+        let (o, _) = f(text)
+        if mbt_compat::utf16_len(o) == mbt_compat::utf16_len(text) {
+          o
+        } else {
+          text
+        }
+      }
+      Option::None => text
+    }
+  }
+  let set = if self.secret {
+    []
+  } else {
+    match mbt_compat::arr_search_by(field_sets.v, fn(k) { physical_equal(k.0, self) }) {
+      Some(i) => (field_sets.v[i].1)(text)
+      Option::None => []
+    }
+  }
+  Some(
+    layout_text(
+      shown,
+      r.font_size,
+      r.weight,
+      r.w,
+      r.wrap,
+      line=r.line_h,
+      trim=r.trim,
+      style=faces_style(self.words, 0),
+      set=set,
+    ),
+  )
+}
+
+///|
+/// Whether its caret shows on its first line and whether on its last (both where its words take one line), as it was
+/// last laid out (the caret's side of a wrap as it shows: EditorState's `upstream`); its words changed since it was,
+/// or never laid out, by its line breaks alone (no line break before the caret, none after it). Neither while what is
+/// picked is more than a caret or the input method composes.
+pub fn Field::caret_lines(self : Field) -> (Bool, Bool) {
+  let st = self.st
+  if st.marked != "" || st.anchor != st.caret {
+    return (false, false)
+  }
+  let t = st.text
+  let n = mbt_compat::utf16_len(t)
+  let off = imin(imax(st.caret, 0), n)
+  match st.tl {
+    Some(tl) if tl.text == st.shown() => {
+      let (_, line) = st.place_of(tl, off)
+      (line <= 0, line >= tl.line_start.length() - 1)
+    }
+    _ => {
+      let mut before = false
+      for i in 0..<off {
+        if is_nl(mbt_compat::utf16_code_unit_at(t, i).to_int()) {
+          before = true
+          break
+        }
+      }
+      let mut after = false
+      for i in off..<n {
+        if is_nl(mbt_compat::utf16_code_unit_at(t, i).to_int()) {
+          after = true
+          break
+        }
+      }
+      (!before, !after)
+    }
+  }
+}
+
+///|
+/// Where the first line `text` would show on in it ends, laid out as its words are now (its room, size and look):
+/// the offset, and whether a caret there shows at the end of that line where it wraps into the next (`upstream`):
+/// before its line break where one ends it. By the line breaks alone where it has not been laid out.
+pub fn Field::first_line_end(self : Field, text : String) -> (Int, Bool) {
+  match self.st.laid_as_now(text) {
+    Some(tl) if tl.line_start.length() > 0 => tl.line_end_at(0, false, 1)
+    _ => (paragraph_end(text, 0, 1), false)
+  }
+}
+
+///|
+/// What a field holds, kept whole (Field::kept), to be put back as it was (Field::put_kept): its words, what is picked,
+/// its caret's side of a wrap, and its edits to undo and to do again.
+pub struct FieldKept {
+  text : String
+  anchor : Int
+  caret : Int
+  upstream : Int
+  undos : Array[(String, Int, Int)]
+  redos : Array[(String, Int, Int)]
+}
+
+///|
+/// What it holds now, kept whole (its edits copied: what it does after does not change them).
+pub fn Field::kept(self : Field) -> FieldKept {
+  let st = self.st
+  FieldKept::{
+    text: st.text,
+    anchor: st.anchor,
+    caret: st.caret,
+    upstream: st.upstream,
+    undos: mbt_compat::arr_copy(st.undos),
+    redos: mbt_compat::arr_copy(st.redos),
+  }
+}
+
+///|
+/// `k` put back in it as it was kept (Field::kept): its words, what was picked, its caret's side of a wrap, and its
+/// edits to undo and to do again in place of what it had. What the input method was composing is let go.
+pub fn Field::put_kept(self : Field, k : FieldKept) -> Unit {
+  self.put(
+    k.text,
+    k.caret,
+    upstream=k.upstream == k.caret,
+    undos=k.undos,
+    redos=k.redos,
+    anchor=k.anchor,
+  )
+}
+
+///|
+/// `text` in place of what it holds, the caret at `caret` (`upstream`: shown at the end of the line before where a
+/// line wraps into the next there), what was picked from `anchor` (none: nothing); its edits to undo and to do again
+/// those given (none: none), as an app's own step to other words (a composer's history), not the person's edit.
+pub fn Field::put(
+  self : Field,
+  text : String,
+  caret : Int,
+  upstream? : Bool,
+  undos? : Array[(String, Int, Int)],
+  redos? : Array[(String, Int, Int)],
+  anchor? : Int,
+) -> Unit {
+  let upstream = match upstream {
+    Some(v) => v
+    Option::None => false
+  }
+  let undos = match undos {
+    Some(v) => v
+    Option::None => []
+  }
+  let redos = match redos {
+    Some(v) => v
+    Option::None => []
+  }
+  let st = self.st
+  signals::start_batch()
+  self.set(text, caret=caret)
+  let at = st.caret
+  st.anchor = match anchor {
+    Some(a) => imin(imax(a, 0), mbt_compat::utf16_len(st.text))
+    Option::None => at
+  }
+  st.upstream = if upstream { at } else { -1 }
+  st.undos.clear()
+  mbt_compat::arr_append(st.undos, undos)
+  st.redos.clear()
+  mbt_compat::arr_append(st.redos, redos)
+  st.typed = Option::None
+  st.pref_x = -1.0
+  st.blink_again = true
+  st.words_told()
+  st.written.set(st.written.untracked() + 1)
+  field_written()
+  signals::end_batch()
+}
