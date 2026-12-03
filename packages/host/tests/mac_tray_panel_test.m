@@ -234,6 +234,23 @@ int main(void) {
     CHECK(ta[@"x"] != nil && ta[@"y"] != nil && ta[@"w"] != nil && ta[@"h"] != nil);
     CHECK(ta[@"work_x"] != nil && ta[@"work_y"] != nil && ta[@"work_w"] != nil && ta[@"work_h"] != nil);
 
+    // Verify exact Cocoa bottom-left <-> unified top-left conversion at menubar anchor (y=0, h=24) & round-trip.
+    {
+      double ph = primary_screen_height();
+      NSRect menubarCocoa = NSMakeRect(980.0, ph - 24.0, 28.0, 24.0);
+      NSRect menubarTopLeft = cocoa_to_top_left(menubarCocoa);
+      CHECK(fabs(menubarTopLeft.origin.x - 980.0) < 0.01);
+      CHECK(fabs(menubarTopLeft.origin.y - 0.0) < 0.01);
+      CHECK(fabs(menubarTopLeft.size.width - 28.0) < 0.01);
+      CHECK(fabs(menubarTopLeft.size.height - 24.0) < 0.01);
+      NSRect roundTrip = top_left_to_cocoa(menubarTopLeft.origin.x, menubarTopLeft.origin.y,
+                                           menubarTopLeft.size.width, menubarTopLeft.size.height);
+      CHECK(fabs(roundTrip.origin.x - menubarCocoa.origin.x) < 0.01);
+      CHECK(fabs(roundTrip.origin.y - menubarCocoa.origin.y) < 0.01);
+      CHECK(fabs(roundTrip.size.width - menubarCocoa.size.width) < 0.01);
+      CHECK(fabs(roundTrip.size.height - menubarCocoa.size.height) < 0.01);
+    }
+
     // Switching back to default tray (no "left": "event") rebinds tray_item.menu and clears button target/action.
     NSString *trayDefaultJson =
         @"[{\"role\":\"tray\",\"macos\":true,\"title\":\"T\",\"items\":["

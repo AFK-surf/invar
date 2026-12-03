@@ -167,7 +167,11 @@ pub fn window_hide() -> Unit {
 
 /// Moves and resizes window `wid` (`0` = primary window, `> 0` = secondary window from `window_open_id`)
 /// in unified top-left logical screen coordinates (macOS points / Windows DIPs, primary display top-left `(0, 0)`).
-/// Preserves the window's GPU context and ignores invalid dimensions or non-finite coordinates.
+/// For borderless/panel windows outer frame equals content size; titled windows follow OS window frame bounds.
+/// On Windows, panel windows placed within the last tray-activated monitor convert DIPs using that monitor's DPI,
+/// while all other calls use `GetDpiForWindow` for the window's current monitor. On Linux/GTK4, `x` and `y` are
+/// always ignored (on both Wayland and X11) and only `w` and `h` resize the window. Preserves the window's GPU
+/// context and ignores invalid dimensions or non-finite inputs.
 pub fn window_set_frame(wid : Int, x : Double, y : Double, w : Double, h : Double) -> Unit {
   if wid < 0 || !(x - x == 0.0 && y - y == 0.0 && w - w == 0.0 && h - h == 0.0 && w > 0.0 && h > 0.0) {
     return

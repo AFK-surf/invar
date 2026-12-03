@@ -876,7 +876,7 @@ static void tray_chose(int i) {
   size_t o = (size_t)snprintf(b, sizeof b, "{\"menu\":\"");
   o = json_put(b, o, sizeof b - 3, w, n - 1);
   o += (size_t)snprintf(b + o, sizeof b - o, "\"}");
-  bring_back();
+  if (!tray_left_event) bring_back();
   say_system(b, o);
 }
 
@@ -905,7 +905,9 @@ static void tray_said(WPARAM wp, LPARAM lp) {
           rc.bottom = rc.top + smy;
         }
         HMONITOR mon = MonitorFromRect(&rc, MONITOR_DEFAULTTONEAREST);
-        MONITORINFO mi = {sizeof mi};
+        MONITORINFO mi;
+        memset(&mi, 0, sizeof mi);
+        mi.cbSize = sizeof mi;
         if (!mon || !GetMonitorInfoW(mon, &mi)) memset(&mi.rcWork, 0, sizeof mi.rcWork);
         double scale = monitor_scale(mon);
         if (scale <= 0.0) scale = 1.0;
