@@ -347,6 +347,8 @@ pub fn native_host_ext() -> hostapi::HostExt {
   ext.atlas_pages = atlas_pages
   ext.ime_field_session = dv_ime_field_session
   ext.update_mark_ready = update_mark_ready
+  ext.window_set_frame = window_set_frame
+  ext.window_set_visible = window_set_visible
   ext
 }
 

@@ -20,6 +20,8 @@ pub struct HostExt {
   pub mut atlas_pages : (Bool, Int) -> Bool
   pub mut ime_field_session : (Int) -> Unit
   pub mut update_mark_ready : () -> Unit
+  pub mut window_set_frame : (Int, Double, Double, Double, Double) -> Unit
+  pub mut window_set_visible : (Int, Bool) -> Unit
 }
 
 /// Default no-op extension callbacks.
@@ -47,6 +49,8 @@ pub fn HostExt::noop() -> HostExt {
     atlas_pages: fn(_colour : Bool, n : Int) -> Bool { n == 1 },
     ime_field_session: fn(_session : Int) -> Unit { () },
     update_mark_ready: fn() -> Unit { () },
+    window_set_frame: fn(_wid : Int, _x : Double, _y : Double, _w : Double, _h : Double) -> Unit { () },
+    window_set_visible: fn(_wid : Int, _visible : Bool) -> Unit { () },
   }
 }
 
@@ -159,6 +163,110 @@ pub fn window_center() -> Unit {
 
 pub fn window_hide() -> Unit {
   (current_host_ext.ext.window_hide)()
+}
+
+/// Moves and resizes window `wid` (`0` = primary window, `> 0` = secondary window from `window_open_id`)
+/// in unified top-left logical screen coordinates (macOS points / Windows DIPs, primary display top-left `(0, 0)`).
+/// Preserves the window's GPU context and ignores invalid dimensions or non-finite coordinates.
+pub fn window_set_frame(wid : Int, x : Double, y : Double, w : Double, h : Double) -> Unit {
+  if wid < 0 || !(x - x == 0.0 && y - y == 0.0 && w - w == 0.0 && h - h == 0.0 && w > 0.0 && h > 0.0) {
+    return
+  }
+  (current_host_ext.ext.window_set_frame)(wid, x, y, w, h)
+}
+
+/// Shows or hides window `wid` without destroying its GPU context or UI tree, enabling low-latency
+/// warm re-display for floating panels and popovers (`orderOut:` / `ShowWindow(SW_HIDE)`).
+pub fn window_set_visible(wid : Int, visible : Bool) -> Unit {
+  if wid < 0 {
+    return
+  }
+  (current_host_ext.ext.window_set_visible)(wid, visible)
+}
+
+/// Tray activation payload delivered on `system_channel` under `"tray_activate"` when a tray menu
+/// configured with `"left": "event"` is activated by primary click or keyboard.
+/// All coordinates are unified top-left logical screen coordinates (macOS points / Windows DIPs).
+pub struct TrayActivate {
+  pub kind : String
+  pub x : Double
+  pub y : Double
+  pub w : Double
+  pub h : Double
+  pub work_x : Double
+  pub work_y : Double
+  pub work_w : Double
+  pub work_h : Double
+  pub scale : Double
+}
+
+fn ext_json_num(o : mbt_compat::OrderedMap[String, mbt_compat::MbtJson], k : String) -> Double {
+  match o.get(k) {
+    Some(mbt_compat::MbtJson::Number(n, _)) => n
+    _ => 0.0
+  }
+}
+
+fn ext_json_str(o : mbt_compat::OrderedMap[String, mbt_compat::MbtJson], k : String) -> String {
+  match o.get(k) {
+    Some(mbt_compat::MbtJson::String(s)) => s
+    _ => ""
+  }
+}
+
+/// Parses a `"tray_activate"` event from a `system_channel` JSON payload, if present.
+pub fn system_tray_activate(json : String) -> Option[TrayActivate] {
+  let v = match mbt_compat::mbt_json_parse(json) {
+    Ok(parsed) => parsed
+    Err(_) => return None
+  }
+  guard v is .Object(m) else { return None }
+  match m.get("tray_activate") {
+    Some(.Object(a)) => {
+      let raw_kind = ext_json_str(a, "kind")
+      let kind = if raw_kind == "keyboard" { "keyboard" } else { "primary" }
+      let raw_scale = ext_json_num(a, "scale")
+      let scale = if raw_scale > 0.0 { raw_scale } else { 1.0 }
+      Some(TrayActivate::{
+        kind: kind,
+        x: ext_json_num(a, "x"),
+        y: ext_json_num(a, "y"),
+        w: ext_json_num(a, "w"),
+        h: ext_json_num(a, "h"),
+        work_x: ext_json_num(a, "work_x"),
+        work_y: ext_json_num(a, "work_y"),
+        work_w: ext_json_num(a, "work_w"),
+        work_h: ext_json_num(a, "work_h"),
+        scale: scale,
+      })
+    }
+    _ => None
+  }
+}
+
+/// Parses a `"window_blur"` event (`{"window_blur": wid}` or `{"window_blur": {"wid": wid}}`)
+/// from a `system_channel` JSON payload, returning the blurred window id if present and non-negative.
+pub fn system_window_blur(json : String) -> Option[Int] {
+  let v = match mbt_compat::mbt_json_parse(json) {
+    Ok(parsed) => parsed
+    Err(_) => return None
+  }
+  guard v is .Object(m) else { return None }
+  match m.get("window_blur") {
+    Some(mbt_compat::MbtJson::Number(n, _)) => {
+      let wid = n.to_int()
+      if wid >= 0 { Some(wid) } else { None }
+    }
+    Some(.Object(o)) =>
+      match o.get("wid") {
+        Some(mbt_compat::MbtJson::Number(n, _)) => {
+          let wid = n.to_int()
+          if wid >= 0 { Some(wid) } else { None }
+        }
+        _ => None
+      }
+    _ => None
+  }
 }
 
 ///|

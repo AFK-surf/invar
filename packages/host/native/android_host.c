@@ -3009,6 +3009,10 @@ void mb_host_wake_now(void) {
 void mb_host_set_window_close(int32_t (*f)(void)) { (void)f; }
 void mb_host_window_center(void) {}
 void mb_host_window_hide(void) {}
+void mb_host_window_set_frame(int32_t wid, double x, double y, double w, double h) {
+  (void)wid; (void)x; (void)y; (void)w; (void)h;
+}
+void mb_host_window_set_visible(int32_t wid, int32_t visible) { (void)wid; (void)visible; }
 
 void mb_images_upload(void) {
   JNIEnv *env = env_();

@@ -746,6 +746,24 @@ static struct {
   int separator;
 } tray_items[TRAY_MOST];
 static int tray_n;
+static int tray_left_event;
+static HMONITOR tray_last_mon;
+static double tray_last_scale;
+
+typedef HRESULT(WINAPI *mb_get_dpi_for_monitor_fn)(HMONITOR, int, UINT *, UINT *);
+static double monitor_scale(HMONITOR mon) {
+  static mb_get_dpi_for_monitor_fn fn;
+  static int loaded;
+  if (!loaded) {
+    loaded = 1;
+    HMODULE m = LoadLibraryW(L"shcore.dll");
+    if (m) fn = (mb_get_dpi_for_monitor_fn)GetProcAddress(m, "GetDpiForMonitor");
+  }
+  UINT dx = 0, dy = 0;
+  if (mon && fn && SUCCEEDED(fn(mon, 0, &dx, &dy)) && dx > 0) return dx / 96.0;
+  UINT dpi = hwnd ? GetDpiForWindow(hwnd) : 96;
+  return dpi > 0 ? dpi / 96.0 : 1.0;
+}
 
 // the program's own icon (its resource 1) at the size asked for, the system's default where it has none
 static HICON own_icon(int size) {
@@ -753,8 +771,8 @@ static HICON own_icon(int size) {
   return i ? i : LoadIcon(NULL, IDI_APPLICATION);
 }
 
-static void tray_put(void) {
-  if (!*app_id() || window_run() || !hwnd) return;
+static void tray_put_ex(int force) {
+  if ((!force && !*app_id()) || window_run() || !hwnd) return;
   memset(&tray, 0, sizeof tray);
   tray.cbSize = sizeof tray;
   tray.hWnd = hwnd;
@@ -770,6 +788,8 @@ static void tray_put(void) {
     Shell_NotifyIconW(NIM_SETVERSION, &tray);
   }
 }
+
+static void tray_put(void) { tray_put_ex(0); }
 
 static void tray_gone(void) {
   if (tray_on) Shell_NotifyIconW(NIM_DELETE, &tray);
@@ -816,6 +836,8 @@ void mb_host_menu_setup(moonbit_string_t json_s) {
   for (int i = 0; ok && i < menus.n; i++) {
     const jv *m = &menus.at[i];
     if (strcmp(jtext(m, "role"), "tray") != 0) continue;
+    tray_left_event = strcmp(jtext(m, "left"), "event") == 0;
+    if (tray_left_event && !tray_on) tray_put_ex(1);
     const jv *items = jget(m, "items");
     if (!items || items->kind != 'a') break;
     for (int k = 0; k < tray_n; k++) free(tray_items[k].title), free(tray_items[k].action);
@@ -863,7 +885,45 @@ static void tray_said(WPARAM wp, LPARAM lp) {
   switch (LOWORD(lp)) {
     case NIN_SELECT:
     case NIN_KEYSELECT:
-      bring_back();
+      if (!tray_left_event) {
+        bring_back();
+      } else {
+        NOTIFYICONIDENTIFIER nid;
+        memset(&nid, 0, sizeof nid);
+        nid.cbSize = sizeof nid;
+        nid.hWnd = hwnd;
+        nid.uID = 1;
+        RECT rc = {0, 0, 0, 0};
+        if (FAILED(Shell_NotifyIconGetRect(&nid, &rc)) || (rc.right <= rc.left && rc.bottom <= rc.top)) {
+          int px = GET_X_LPARAM(wp), py = GET_Y_LPARAM(wp);
+          UINT dpi0 = hwnd ? GetDpiForWindow(hwnd) : 96;
+          int smx = GetSystemMetricsForDpi(SM_CXSMICON, dpi0 ? dpi0 : 96);
+          int smy = GetSystemMetricsForDpi(SM_CYSMICON, dpi0 ? dpi0 : 96);
+          rc.left = px - smx / 2;
+          rc.top = py - smy / 2;
+          rc.right = rc.left + smx;
+          rc.bottom = rc.top + smy;
+        }
+        HMONITOR mon = MonitorFromRect(&rc, MONITOR_DEFAULTTONEAREST);
+        MONITORINFO mi = {sizeof mi};
+        if (!mon || !GetMonitorInfoW(mon, &mi)) memset(&mi.rcWork, 0, sizeof mi.rcWork);
+        double scale = monitor_scale(mon);
+        if (scale <= 0.0) scale = 1.0;
+        tray_last_mon = mon;
+        tray_last_scale = scale;
+        const char *kind = LOWORD(lp) == NIN_KEYSELECT ? "keyboard" : "primary";
+        char b[512];
+        int n = snprintf(
+            b, sizeof b,
+            "{\"tray_activate\":{\"kind\":\"%s\",\"x\":%.4f,\"y\":%.4f,\"w\":%.4f,\"h\":%.4f,"
+            "\"work_x\":%.4f,\"work_y\":%.4f,\"work_w\":%.4f,\"work_h\":%.4f,\"scale\":%.4f}}",
+            kind,
+            rc.left / scale, rc.top / scale, (rc.right - rc.left) / scale, (rc.bottom - rc.top) / scale,
+            mi.rcWork.left / scale, mi.rcWork.top / scale,
+            (mi.rcWork.right - mi.rcWork.left) / scale, (mi.rcWork.bottom - mi.rcWork.top) / scale,
+            scale);
+        if (n > 0 && (size_t)n < sizeof b) say_system(b, (size_t)n);
+      }
       break;
     case WM_CONTEXTMENU: {
       if (tray_n == 0) return;
@@ -1126,7 +1186,7 @@ static void life_start(const WCHAR *title) {
 // the window's messages of the app's life: 1 when taken (*r its answer)
 static int life_message(UINT msg, WPARAM wp, LPARAM lp, LRESULT *r) {
   if (taskbar_created && msg == taskbar_created) {
-    tray_put();
+    tray_put_ex(tray_left_event);
     return 0;
   }
   switch (msg) {

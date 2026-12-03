@@ -173,6 +173,8 @@ if [ -n "$NDK_CC" ]; then
     mb_host_window_center
     mb_host_window_hide
     mb_host_window_show
+    mb_host_window_set_frame
+    mb_host_window_set_visible
     mb_host_wake_now
     mb_host_wake_now_ptr
     mb_host_set_ime

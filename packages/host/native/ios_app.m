@@ -3342,6 +3342,10 @@ void mb_host_window_hold(void) {}
 void mb_host_window_show(void) {}
 void mb_host_window_center(void) {}
 void mb_host_window_hide(void) {}
+void mb_host_window_set_frame(int32_t wid, double x, double y, double w, double h) {
+  (void)wid; (void)x; (void)y; (void)w; (void)h;
+}
+void mb_host_window_set_visible(int32_t wid, int32_t visible) { (void)wid; (void)visible; }
 void mb_host_set_window_close(int32_t (*f)(void)) { (void)f; }
 
 void mb_host_window_setup(double min_w, double min_h, double w, double h, int32_t inset) {

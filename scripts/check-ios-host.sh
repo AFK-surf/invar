@@ -144,6 +144,8 @@ REQUIRED_SYMS=(
   _mb_host_picked_read
   _mb_host_picked_hash
   _mb_host_picked_release
+  _mb_host_window_set_frame
+  _mb_host_window_set_visible
   _invar_host_app_calls_utf8
   _invar_host_app_said_utf8
   _invar_host_app_tell_utf8
@@ -192,7 +194,8 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
     && [ -x "$OUT_DIR/apple_stream_ack_test" ] \
     && [ -x "$OUT_DIR/app_calls_post_utf8_test" ] \
     && [ -x "$OUT_DIR/bands_test" ] \
-    && [ -x "$OUT_DIR/mac_updater_test" ]; then
+    && [ -x "$OUT_DIR/mac_updater_test" ] \
+    && [ -x "$OUT_DIR/mac_tray_panel_test" ]; then
     TESTS_REUSE=1
     echo "==> Running cached Apple native tests in parallel"
   else
@@ -319,6 +322,18 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
   ) > "$TEST_LOG_DIR/mac-updater.log" 2>&1 &
   PID_MAC_UPDATER=$!
 
+  (
+    set -euo pipefail
+    if [ "$TESTS_REUSE" -ne 1 ]; then
+      cc -Wall -Werror -Wno-deprecated-declarations -fobjc-arc -Ipackages/host/compat -Ipackages/host/native \
+        packages/host/tests/mac_tray_panel_test.m \
+        -framework Cocoa -framework QuartzCore -framework Metal -framework UserNotifications -framework Security \
+        -o "$OUT_DIR/mac_tray_panel_test"
+    fi
+    "$OUT_DIR/mac_tray_panel_test"
+  ) > "$TEST_LOG_DIR/mac-tray-panel.log" 2>&1 &
+  PID_MAC_TRAY_PANEL=$!
+
   AN_FAIL=0
   wait "$PID_GRAB" || AN_FAIL=1
   wait "$PID_TEXT" || AN_FAIL=1
@@ -330,7 +345,8 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
   wait "$PID_APP_CALLS" || AN_FAIL=1
   wait "$PID_BANDS" || AN_FAIL=1
   wait "$PID_MAC_UPDATER" || AN_FAIL=1
-  cat "$TEST_LOG_DIR/grab-nav.log" "$TEST_LOG_DIR/text.log" "$TEST_LOG_DIR/raw-premul.log" "$TEST_LOG_DIR/ios-ime.log" "$TEST_LOG_DIR/apple-render-sleep.log" "$TEST_LOG_DIR/apple-views.log" "$TEST_LOG_DIR/apple-stream-ack.log" "$TEST_LOG_DIR/app-calls-post-utf8.log" "$TEST_LOG_DIR/bands.log" "$TEST_LOG_DIR/mac-updater.log"
+  wait "$PID_MAC_TRAY_PANEL" || AN_FAIL=1
+  cat "$TEST_LOG_DIR/grab-nav.log" "$TEST_LOG_DIR/text.log" "$TEST_LOG_DIR/raw-premul.log" "$TEST_LOG_DIR/ios-ime.log" "$TEST_LOG_DIR/apple-render-sleep.log" "$TEST_LOG_DIR/apple-views.log" "$TEST_LOG_DIR/apple-stream-ack.log" "$TEST_LOG_DIR/app-calls-post-utf8.log" "$TEST_LOG_DIR/bands.log" "$TEST_LOG_DIR/mac-updater.log" "$TEST_LOG_DIR/mac-tray-panel.log"
   if [ "$AN_FAIL" -ne 0 ]; then
     echo "ERROR: One or more Apple native unit tests failed!" >&2
     exit 1

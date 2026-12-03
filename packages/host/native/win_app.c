@@ -101,8 +101,8 @@ typedef struct WinSlot {
   int touch_moving;
   // a window beside the first, out of sight (cloaked) till its first frame is presented (win_open, held_shown)
   int held;
-  // transparent borderless child window (win_open clear) and app-managed cloak override (mb_app_window_keep_cloaked)
-  int clear, keep_cloaked;
+  // transparent borderless child window (win_open clear), floating panel mode, and app-managed visibility/cloak override
+  int clear, panel, no_activate, hidden_by_app, keep_cloaked;
   // what the app opened it as (mb_host_windows' 1, its spec; the first's, window_setup): its role (its place and size
   // kept under it as it closes, a second of the role set down and to the right of the one before), when it opened,
   // its least size (points) and whether its top row is the app's (an inset window: WM_NCCALCSIZE and the rest)
@@ -479,6 +479,11 @@ static void held_shown_now(void) {
     WinSlot *w = &win_slots[k];
     if (!w->h || w->held != 2) continue;
     w->held = 0;
+    if (w->hidden_by_app) {
+      ShowWindow(w->h, SW_HIDE);
+      if (!w->keep_cloaked) cloak(w->h, FALSE);
+      continue;
+    }
     if (!w->keep_cloaked) cloak(w->h, FALSE);
   }
   if (win0_reveal == 2 && hwnd) {
@@ -1084,6 +1089,13 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
   if (h != hwnd) {
     switch (msg) {
       case WM_ACTIVATE:
+        if (LOWORD(wp) == WA_INACTIVE && win_active > 0) {
+          char b[64];
+          int bn = snprintf(b, sizeof b, "{\"window_blur\":%d}", win_active);
+          if (bn > 0 && (size_t)bn < sizeof b) mb_post("system", b, (size_t)bn, NULL, 0);
+        }
+        PostMessageW(hwnd, WM_MB_STATE, 0, 0);
+        break;
       case WM_SHOWWINDOW:
       case WM_SIZE: PostMessageW(hwnd, WM_MB_STATE, 0, 0); break;
       case WM_DESTROY:
@@ -1811,6 +1823,21 @@ void mb_app_next_clear_ex(int clear, int no_activate) {
   next_win_no_activate = no_activate != 0;
 }
 
+static double panel_dip_scale(HWND h, int is_panel, double x, double y) {
+  if (is_panel && tray_last_mon && tray_last_scale > 0.0) {
+    MONITORINFO mi = {sizeof mi};
+    if (GetMonitorInfoW(tray_last_mon, &mi)) {
+      LONG px = (LONG)lround(x * tray_last_scale);
+      LONG py = (LONG)lround(y * tray_last_scale);
+      if (px >= mi.rcMonitor.left && px < mi.rcMonitor.right && py >= mi.rcMonitor.top && py < mi.rcMonitor.bottom)
+        return tray_last_scale;
+    }
+  }
+  HWND ref = h ? h : hwnd;
+  UINT dpi = ref ? GetDpiForWindow(ref) : 96;
+  return dpi > 0 ? dpi / 96.0 : 1.0;
+}
+
 static int win_open(moonbit_string_t what) {
   int clear = next_win_clear;
   int no_activate = next_win_no_activate;
@@ -1834,13 +1861,26 @@ static int win_open(moonbit_string_t what) {
     jv_free(&spec);
     memset(&spec, 0, sizeof spec);
   }
+  const jv *panel_v = jget(&spec, "panel");
+  int panel = panel_v && panel_v->kind == 't';
+  const jv *clear_v = jget(&spec, "clear");
+  if (clear_v && (clear_v->kind == 't' || clear_v->kind == 'f')) clear = clear_v->kind == 't';
+  else if (panel) clear = 1;
+  const jv *no_act_v = jget(&spec, "noActivate");
+  if (no_act_v && (no_act_v->kind == 't' || no_act_v->kind == 'f')) no_activate = no_act_v->kind == 't';
+  const jv *vis_v = jget(&spec, "visible");
+  int want_visible = !(vis_v && vis_v->kind == 'f');
+  const jv *x_v = jget(&spec, "x"), *y_v = jget(&spec, "y");
+  int has_x = x_v && x_v->kind == 'n', has_y = y_v && y_v->kind == 'n';
+  double spec_x = has_x ? jnum(&spec, "x", 0.0) : 0.0, spec_y = has_y ? jnum(&spec, "y", 0.0) : 0.0;
   const jv *inset_v = jget(&spec, "inset");
   WinSlot *w = &win_slots[wid];
   win_slot_fresh(w);
   snprintf(w->role, sizeof w->role, "%s", jtext(&spec, "role"));
   w->min_w = jnum(&spec, "minW", 0) > 0 ? jnum(&spec, "minW", 0) : setup_min_w;
   w->min_h = jnum(&spec, "minH", 0) > 0 ? jnum(&spec, "minH", 0) : setup_min_h;
-  w->inset = inset_v && (inset_v->kind == 't' || inset_v->kind == 'f') ? inset_v->kind == 't' : setup_inset;
+  w->inset = (panel || clear) ? 0
+                              : (inset_v && (inset_v->kind == 't' || inset_v->kind == 'f') ? inset_v->kind == 't' : setup_inset);
   static int opened;
   w->opened = ++opened;
   RECT fr;
@@ -1852,8 +1892,8 @@ static int win_open(moonbit_string_t what) {
   }
   title[255] = 0;
   UINT dpi = GetDpiForWindow(hwnd);
-  double k = dpi ? dpi / 96.0 : 1;
-  // its size: the spec's (points, a client area at the first's scale, framed as the window's: window_for_client),
+  double k = (has_x || has_y) ? panel_dip_scale(NULL, panel, spec_x, spec_y) : (dpi ? dpi / 96.0 : 1.0);
+  // its size: the spec's (points, a client area at the target scale, framed as the window's: window_for_client),
   // else the first's
   int x = fr.left + (int)lround(32 * wid * k), y = fr.top + (int)lround(32 * wid * k);
   int cx = fr.right - fr.left, cy = fr.bottom - fr.top;
@@ -1863,31 +1903,34 @@ static int win_open(moonbit_string_t what) {
     GetClientRect(hwnd, &c);
     RECT r = {0, 0, spec_w > 0 ? (LONG)lround(spec_w * k) : c.right - c.left,
               spec_h > 0 ? (LONG)lround(spec_h * k) : c.bottom - c.top};
-    window_for_client(&r, dpi, w->inset);
+    if (!panel && !clear) window_for_client(&r, dpi, w->inset);
     cx = r.right - r.left, cy = r.bottom - r.top;
   }
-  // its place: down and to the right of the last of its role open now, else where the last of it was left
-  const WinSlot *same = NULL;
-  for (int i = 1; i < MB_WINS && w->role[0]; i++)
-    if (i != wid && win_slots[i].h && !strcmp(win_slots[i].role, w->role) && (!same || win_slots[i].opened > same->opened))
-      same = &win_slots[i];
-  const RECT *kept = role_kept(w->role);
-  if (same) {
-    RECT sr;
-    GetWindowRect(same->h, &sr);
-    int step = (int)lround(28 * (GetDpiForWindow(same->h) / 96.0));
-    x = sr.left + step, y = sr.top + step;
-  } else if (kept) {
-    x = kept->left, y = kept->top, cx = kept->right - kept->left, cy = kept->bottom - kept->top;
+  if (has_x || has_y) {
+    if (has_x) x = (int)lround(spec_x * k);
+    if (has_y) y = (int)lround(spec_y * k);
+  } else if (!panel) {
+    // its place: down and to the right of the last of its role open now, else where the last of it was left
+    const WinSlot *same = NULL;
+    for (int i = 1; i < MB_WINS && w->role[0]; i++)
+      if (i != wid && win_slots[i].h && !strcmp(win_slots[i].role, w->role) && (!same || win_slots[i].opened > same->opened))
+        same = &win_slots[i];
+    const RECT *kept = role_kept(w->role);
+    if (same) {
+      RECT sr;
+      GetWindowRect(same->h, &sr);
+      int step = (int)lround(28 * (GetDpiForWindow(same->h) / 96.0));
+      x = sr.left + step, y = sr.top + step;
+    } else if (kept) {
+      x = kept->left, y = kept->top, cx = kept->right - kept->left, cy = kept->bottom - kept->top;
+    }
   }
-  const jv *clear_v = jget(&spec, "clear");
-  if (clear_v && clear_v->kind == 't') clear = 1;
-  const jv *no_act_v = jget(&spec, "noActivate");
-  if (no_act_v && (no_act_v->kind == 't' || no_act_v->kind == 'f')) no_activate = no_act_v->kind == 't';
   jv_free(&spec);
   free(u);
-  DWORD ex = clear ? (WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW) : 0;
-  DWORD st = clear ? WS_POPUP : WS_OVERLAPPEDWINDOW;
+  DWORD ex = 0;
+  if (panel) ex = WS_EX_TOOLWINDOW | WS_EX_TOPMOST | (clear ? WS_EX_NOREDIRECTIONBITMAP : 0);
+  else if (clear) ex = WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW;
+  DWORD st = (panel || clear) ? WS_POPUP : WS_OVERLAPPEDWINDOW;
   win_making = wid;
   HWND h = CreateWindowExW(ex, win_class, title, st, x, y, cx, cy, NULL, NULL, GetModuleHandleW(NULL),
                            NULL);
@@ -1898,10 +1941,14 @@ static int win_open(moonbit_string_t what) {
   }
   w->h = h;
   w->clear = clear;
-  if (!clear) allow_taskbar_button_msg(h);
+  w->panel = panel;
+  w->no_activate = no_activate;
+  w->hidden_by_app = !want_visible;
+  if (!clear && !panel) allow_taskbar_button_msg(h);
   w->scale = GetDpiForWindow(h) / 96.0;
   // (an inset window's frame without the title bar, as the first's: WM_NCCALCSIZE)
-  if (!clear) SetWindowPos(h, NULL, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+  if (!clear && !panel) SetWindowPos(h, NULL, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+  else if (panel) SetWindowPos(h, HWND_TOPMOST, x, y, cx, cy, SWP_NOACTIVATE);
   ImmAssociateContextEx(h, NULL, 0);
   if (!mb_render_open(wid, h)) {
     win_slot_fresh(w);
@@ -1912,7 +1959,7 @@ static int win_open(moonbit_string_t what) {
   else title_dark_of(h);
   drop_start(wid);
   w->held = cloak(h, TRUE) ? 1 : 0;
-  ShowWindow(h, no_activate ? SW_SHOWNOACTIVATE : SW_SHOW);
+  ShowWindow(h, (!want_visible || no_activate) ? SW_SHOWNOACTIVATE : SW_SHOW);
   w->want_frame = 1;
   return wid;
 }
@@ -1960,6 +2007,50 @@ int32_t mb_host_windows(int32_t op, int32_t wid, moonbit_string_t what) {
       return !presenting;
     default: return 0;
   }
+}
+
+void mb_host_window_set_frame(int32_t wid, double x, double y, double w, double h) {
+  if (wid < 0 || wid >= MB_WINS || !win_slots[wid].h) return;
+  if (!isfinite(x) || !isfinite(y) || !isfinite(w) || !isfinite(h) || w <= 0 || h <= 0) return;
+  WinSlot *s = &win_slots[wid];
+  double k = panel_dip_scale(s->h, s->panel, x, y);
+  int px = (int)lround(x * k), py = (int)lround(y * k);
+  int pw = (int)lround(w * k), ph = (int)lround(h * k);
+  HWND z = s->panel ? HWND_TOPMOST : NULL;
+  UINT flags = SWP_NOACTIVATE | (s->panel ? 0 : SWP_NOZORDER);
+  SetWindowPos(s->h, z, px, py, pw, ph, flags);
+  s->want_frame = 1;
+}
+
+void mb_host_window_set_visible(int32_t wid, int32_t visible) {
+  if (wid == 0) {
+    if (visible) mb_host_window_show();
+    else mb_host_window_hide();
+    return;
+  }
+  if (wid < 0 || wid >= MB_WINS || !win_slots[wid].h) return;
+  WinSlot *s = &win_slots[wid];
+  if (!visible) {
+    s->hidden_by_app = 1;
+    ShowWindow(s->h, SW_HIDE);
+    tell_state();
+    return;
+  }
+  s->hidden_by_app = 0;
+  if (s->panel) {
+    SetWindowPos(s->h, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    if (s->no_activate) {
+      ShowWindow(s->h, SW_SHOWNOACTIVATE);
+    } else {
+      ShowWindow(s->h, SW_SHOW);
+      SetForegroundWindow(s->h);
+    }
+  } else {
+    ShowWindow(s->h, IsIconic(s->h) ? SW_RESTORE : SW_SHOW);
+    SetForegroundWindow(s->h);
+  }
+  s->want_frame = 1;
+  tell_state();
 }
 
 double mb_app_scale(void) { return ws->scale; }
