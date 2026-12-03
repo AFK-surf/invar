@@ -2235,3 +2235,9 @@ fn finish_shot_done(done : (Option[Bytes]) -> Unit, png : Option[Bytes]) -> Unit
 pub fn a11y_handle_action(json : String) -> Unit {
   a11y_took(json)
 }
+
+/// Signals to the host that application startup/core initialization completed cleanly, allowing
+/// crash-safe updaters (e.g. macOS helper trials) to commit health once the first real frame draws.
+pub fn update_mark_ready() -> Unit {
+  hostapi::update_mark_ready()
+}

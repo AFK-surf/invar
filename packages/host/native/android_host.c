@@ -1166,6 +1166,8 @@ moonbit_string_t mb_host_update_state(void) {
   return out;
 }
 
+void mb_host_update_mark_ready(void) {}
+
 void mb_host_wake_after(double ms) {
   JNIEnv *env = env_();
   (*env)->CallStaticVoidMethod(env, host_cls, m_wake_after, ms);

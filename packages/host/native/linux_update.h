@@ -581,3 +581,5 @@ moonbit_string_t mb_host_update_state(void) {
   g_string_free(b, TRUE);
   return s;
 }
+
+void mb_host_update_mark_ready(void) {}

@@ -111,6 +111,8 @@ test "native_host_install_and_system_probes" {
   assert(hostapi::atlas_size(true) == 1024, "colour glyph atlas must be 1024")
   assert(hostapi::rows_on_pixels(), "native host draws rows on pixels")
   assert(hostapi::groups_here(), "native renderer supports groups")
+  // Verify native mb_host_update_mark_ready links and executes cleanly on macOS/Linux.
+  hostapi::update_mark_ready()
   if plat == 0 {
     assert(hostapi::h264_here(), "VideoToolbox H.264 must be available on macOS")
   }

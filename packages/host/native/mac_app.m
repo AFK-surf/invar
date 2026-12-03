@@ -9,6 +9,12 @@
 #import <CommonCrypto/CommonDigest.h>
 #import <Security/Security.h>
 #include <sys/resource.h>
+#include <sys/mount.h>
+#include <sys/stat.h>
+#include <sys/file.h>
+#include <signal.h>
+#include <spawn.h>
+#include <crt_externs.h>
 #include <dlfcn.h>
 #import <objc/runtime.h>
 #import <objc/message.h>
@@ -254,6 +260,13 @@ static void rebind_all_links(void);
 static void trim_all_renders(void);
 static void clear_stale_sleep_if_active(NSWindow *w);
 static void screen_changed(NSWindow *w);
+static BOOL system_powering_off;
+static double system_powering_off_at;
+static BOOL update_startup_check(void);
+static void update_commit_health_once(void);
+static void update_apply_at_quit(void);
+static void update_log(NSString *s);
+void mb_host_update_mark_ready(void);
 // Whether the window can be seen now (tell_state's `shown`: not hidden, minimized, covered or asleep).
 static int window_seen = 1;
 static uint64_t put_away_at;  // CLOCK_MONOTONIC's ns as the window was closed (0: it is out)
@@ -631,6 +644,7 @@ static double record_t0 = -1;
   [CATransaction commit];
   in_app_frame = NO;
   window_shown_now();
+  update_commit_health_once();
 }
 
 // A frame drawn now and shown with the change of the window's that called for it (its size: a resize, going in and out
@@ -2408,6 +2422,10 @@ static void bring_back(void) {
   (void)sender;
   bring_back();
 }
+- (void)applicationWillTerminate:(NSNotification *)n {
+  (void)n;
+  update_apply_at_quit();
+}
 @end
 static MBAppDelegate *app_delegate;
 
@@ -2482,6 +2500,13 @@ static void watch_sleep(void) {
                 rebind_all_links();
                 tell_state_with_rebind(YES);
                 mb_host_request_frame();
+              }];
+  [ws addObserverForName:NSWorkspaceWillPowerOffNotification object:nil queue:NSOperationQueue.mainQueue
+              usingBlock:^(NSNotification *n) {
+                (void)n;
+                system_powering_off = YES;
+                system_powering_off_at = mb_now_ms();
+                update_log(@"system power-off detected; deferring any pending update swap");
               }];
 }
 
@@ -2975,6 +3000,9 @@ void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointe
     // the app's life (put away as its window closes, back from the Dock) and its menu bar's items: MBAppDelegate
     if (!app_delegate) app_delegate = [MBAppDelegate new];
     NSApp.delegate = app_delegate;
+    // Run startup updater recovery / deferred next-launch handoff BEFORE creating any window so a
+    // handoff to the external updater helper never flashes a window and always runs under watchdog supervision.
+    if (update_startup_check()) return;
     if (window_run()) {
       [NSDistributedNotificationCenter.defaultCenter addObserver:app_delegate
                                                         selector:@selector(windowFrontHeard:)
@@ -3147,8 +3175,13 @@ void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointe
                                                       else if ([name isEqualToString:NSApplicationDidUnhideNotification] ||
                                                                [name isEqualToString:NSApplicationDidBecomeActiveNotification])
                                                         mb_views_set_app_hidden(0);
-                                                      if ([name isEqualToString:NSApplicationDidBecomeActiveNotification])
+                                                      if ([name isEqualToString:NSApplicationDidBecomeActiveNotification]) {
                                                         clear_stale_sleep_if_active(nil);
+                                                        if (system_powering_off && (mb_now_ms() - system_powering_off_at) >= 5000.0) {
+                                                          system_powering_off = NO;
+                                                          system_powering_off_at = 0;
+                                                        }
+                                                      }
                                                       tell_state();
                                                     }];
     }
@@ -4089,38 +4122,301 @@ void mb_host_install_package(moonbit_string_t name, moonbit_bytes_t data) {
 }
 
 // ---- Updates (@hostapi.app_version, update_fetch, update_apply, update_state) ----
-// The app keeping itself current, as a desktop app does (Electron's autoUpdater; on macOS Squirrel's
-// ShipIt): a newer build the core found (`app.update`: the release's zip) downloaded by itself into the app's caches
-// (update_fetch), picking up where a cut connection left off (the bytes so far kept in `<name>.part`, the rest asked
-// for as a range, a few times over with a growing pause while each try gets further: Android's Updates.java), checked
-// against its size and SHA-256, unzipped beside the app (on its volume), and taken only when it is this app, newer,
-// and signed as this one is (its signature valid and meeting this app's designated requirement: the app's team and
-// this app's id; a build signed ad hoc, a developer's, takes none): ready. Asked to (update_apply), it is put in this
-// app's place (the bundles swapped, this one's thrown away), and opened as this one quits (a shell waits for this
-// process to end first: two cores never share the data); the app quit with one ready, it is put in place as it goes
-// (update_at_quit), not opened. How it goes the app reads (`update_state`: the phase, how
-// far, what went wrong, the build), told each time it changes (MB_OUTSIDE_UPDATE, id 1: 0 while the host works at it,
-// 1 once it is ready, -1 failed). Only an app's bundle has a version here (a build run as a bare program, 0, never
-// asks).
-// Where the core says a delta from this build (update_fetch's `delta`), that is tried first, on the same worker: it is
-// downloaded as the zip would be (`<name>.delta`), applied to this bundle's files (update_delta.h) into the release's
-// raw zip (`<name>.raw`: the same app, its entries stored), checked against the size and SHA-256 the feed says for it,
-// and staged as the zip would be. Anything wrong with it (the made zip refused by update_stage as well) is said on the
-// update's log and the zip downloaded whole as ever: no one sees a delta fail. The made zip, kept until the build is in
-// place or another is asked for, is taken again by a later start as it is; the delta goes once it is applied.
+// Crash-safe macOS updates backed by the bundled native updater helper (Info.plist `MBUIUpdaterHelper`):
+// - Durable state, logs, downloads, and staging live under `~/Library/Application Support/<bundle_id>/updater/`
+//   (never in `Caches` or `NSItemReplacementDirectory` / `TemporaryItems`). If the installed bundle sits on a
+//   different volume, staging uses a durable hidden sibling directory on the target volume so APFS `RENAME_SWAP`
+//   stays single-syscall atomic.
+// - Downloads (delta first via `update_delta.h`, falling back to full resumable Range download) are verified by size,
+//   SHA-256, `CFBundleIdentifier`, monotonic `CFBundleVersion`, `LSMinimumSystemVersion`, executable bit, and strict
+//   nested `SecStaticCodeCheckValidity` against this process's designated requirement.
+// - Never uses `atexit()` for destructive swaps. `NSWorkspaceWillPowerOffNotification` marks `system_powering_off`
+//   (auto-clearing if shutdown is cancelled and the app becomes active again) so OS shutdown/reboot defers swaps.
+// - On quit with a ready update, `applicationWillTerminate:` records `pending-apply.json` without modifying the
+//   running bundle; the known-good app hands off to the external helper (`apply-mac --reopen 1 --accept-file ...`)
+//   on next launch before creating any window so 100% of swaps run under live watchdog + health-gate + auto-rollback.
+// - `mb_host_update_apply` and startup handoff copy the bundled helper atomically outside `.app` into
+//   `<state_dir>/bin/updater-<build>` and wait for the helper's preflight `--accept-file` handshake before terminating
+//   the running app; any preflight rejection (unwritable target dir, quarantined build, lock busy, signature mismatch)
+//   keeps the app open and reports the error.
+// - On startup before window creation, `update_startup_check()` hands off interrupted `swapping`/`rolling_back`/
+//   orphaned `trial` recovery (`recover --caller-pid --reopen 1 --accept-file`), consumes valid `pending-apply.json`,
+//   and garbage-collects orphaned `stage-*` directories.
+// - After the app confirms core/startup readiness via `mb_host_update_mark_ready()` and the first real frame renders,
+//   `update_commit_health_once()` invokes `commit-health --bundle-path ...` to commit the active trial.
+//   Contract: every macOS app that bundles an updater helper in `Contents/Helpers/` MUST call
+//   `mb_host_update_mark_ready()` once its core/app initialization succeeds; otherwise the updater watchdog will roll
+//   back and quarantine the new build after its 20s health timeout.
 
 static NSString *update_phase = @"idle";  // idle | downloading | retrying | ready | installing | failed
 static int update_percent = -1;
 static NSString *update_error = @"";
 static BOOL update_working;
-// the build asked for (its file's name), and once ready, its app unzipped and checked beside this one
+static BOOL update_applying_now;
+static BOOL update_app_ready;
+static BOOL update_health_sent;
+// the build asked for (its file's name), and once ready, its extracted .app bundle and version
 static NSString *update_file = @"";
 static NSURL *update_staged;
+static long long update_staged_build;
 
-int32_t mb_host_app_version(void) {
+void mb_host_update_mark_ready(void) {
+  update_app_ready = YES;
+}
+
+static BOOL update_is_child_window(void) {
+  const char *w = getenv("MBUI_WINDOW");
+  const char *wo = getenv("MBUI_WINDOW_OF");
+  return (w && *w) || (wo && *wo);
+}
+
+static BOOL update_powering_off_now(void) {
+  if (!system_powering_off) return NO;
+  if (system_powering_off_at > 0 && (mb_now_ms() - system_powering_off_at) >= 30000.0) {
+    system_powering_off = NO;
+    system_powering_off_at = 0;
+    return NO;
+  }
+  return YES;
+}
+
+static BOOL update_paths_equal(NSString *a, NSString *b) {
+  if (!a.length || !b.length) return NO;
+  NSString *sa = a.stringByResolvingSymlinksInPath.stringByStandardizingPath;
+  NSString *sb = b.stringByResolvingSymlinksInPath.stringByStandardizingPath;
+  return [sa isEqualToString:sb];
+}
+
+#ifndef MB_MAC_APP_VERSION
+static int32_t mac_default_app_version(void) {
   NSBundle *b = NSBundle.mainBundle;
   if (!b.bundleIdentifier || ![b.bundlePath.pathExtension isEqualToString:@"app"]) return 0;
   return [[b objectForInfoDictionaryKey:@"CFBundleVersion"] intValue];
+}
+#define MB_MAC_APP_VERSION() mac_default_app_version()
+#endif
+
+int32_t mb_host_app_version(void) { return MB_MAC_APP_VERSION(); }
+
+static NSString *update_bundle_id(void) {
+  return NSBundle.mainBundle.bundleIdentifier ?: @"dev.invar.app";
+}
+
+#ifndef MB_MAC_UPDATER_STATE_DIR
+static NSString *mac_default_updater_state_dir(void) {
+  NSString *appSupport =
+      NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, YES).firstObject;
+  if (!appSupport.length) appSupport = [NSHomeDirectory() stringByAppendingPathComponent:@"Library/Application Support"];
+  return [[appSupport stringByAppendingPathComponent:update_bundle_id()] stringByAppendingPathComponent:@"updater"];
+}
+#define MB_MAC_UPDATER_STATE_DIR() mac_default_updater_state_dir()
+#endif
+
+static NSString *update_state_dir(void) { return MB_MAC_UPDATER_STATE_DIR(); }
+
+#ifndef MB_MAC_UPDATER_HELPER
+static NSString *mac_default_updater_helper(void) {
+  NSString *rel = [NSBundle.mainBundle objectForInfoDictionaryKey:@"MBUIUpdaterHelper"];
+  if (![rel isKindOfClass:NSString.class] || !rel.length) rel = @"Contents/Helpers/mbui-updater";
+  return [NSBundle.mainBundle.bundlePath stringByAppendingPathComponent:rel];
+}
+#define MB_MAC_UPDATER_HELPER() mac_default_updater_helper()
+#endif
+
+#ifndef MB_MAC_UPDATER_HELPER_CONFIGURED
+static BOOL mac_default_updater_helper_configured(void) {
+  NSString *rel = [NSBundle.mainBundle objectForInfoDictionaryKey:@"MBUIUpdaterHelper"];
+  if ([rel isKindOfClass:NSString.class] && rel.length) return YES;
+  NSString *def = [NSBundle.mainBundle.bundlePath stringByAppendingPathComponent:@"Contents/Helpers/mbui-updater"];
+  return [NSFileManager.defaultManager isExecutableFileAtPath:def];
+}
+#define MB_MAC_UPDATER_HELPER_CONFIGURED() mac_default_updater_helper_configured()
+#endif
+
+#ifndef MB_MAC_TERMINATE
+#define MB_MAC_TERMINATE() [NSApp terminate:nil]
+#endif
+
+#ifndef MB_MAC_UPDATER_REOPEN
+static void mac_default_updater_reopen(NSString *appPath, NSString *logPath) {
+  NSTask *again = [NSTask new];
+  again.launchPath = @"/bin/sh";
+  again.arguments = @[
+    @"-c",
+    [NSString stringWithFormat:@"while /bin/kill -0 %d 2>/dev/null; do /bin/sleep 0.2; done; "
+                               @"/usr/bin/open \"$0\" && echo \"$(/bin/date) opened $0\" >> \"$1\"",
+                               getpid()],
+    appPath, logPath,
+  ];
+  [again launch];
+}
+#define MB_MAC_UPDATER_REOPEN(app_path, log_path) mac_default_updater_reopen((app_path), (log_path))
+#endif
+
+#ifndef MB_MAC_UPDATER_ACCEPT_TIMEOUT_MS
+#define MB_MAC_UPDATER_ACCEPT_TIMEOUT_MS 8000.0
+#endif
+
+__attribute__((unused)) static BOOL mac_default_spawn_helper_pid(NSString *exe, NSArray<NSString *> *args, BOOL detached,
+                                                                 pid_t *out_pid, NSString **why) {
+  if (out_pid) *out_pid = 0;
+  if (!exe.length) {
+    if (why) *why = @"updater helper path is empty";
+    return NO;
+  }
+  NSUInteger argc = 1 + args.count;
+  char **argv = calloc(argc + 1, sizeof(char *));
+  if (!argv) {
+    if (why) *why = @"out of memory";
+    return NO;
+  }
+  argv[0] = (char *)exe.fileSystemRepresentation;
+  for (NSUInteger i = 0; i < args.count; i++) argv[i + 1] = (char *)args[i].UTF8String;
+  argv[argc] = NULL;
+
+  posix_spawnattr_t attr;
+  posix_spawn_file_actions_t actions;
+  posix_spawnattr_init(&attr);
+  posix_spawn_file_actions_init(&actions);
+  short flags = POSIX_SPAWN_CLOEXEC_DEFAULT;
+  if (detached) {
+#ifdef POSIX_SPAWN_SETSID
+    flags |= POSIX_SPAWN_SETSID;
+#endif
+  }
+  posix_spawnattr_setflags(&attr, flags);
+  posix_spawn_file_actions_addopen(&actions, STDIN_FILENO, "/dev/null", O_RDONLY, 0);
+  posix_spawn_file_actions_addopen(&actions, STDOUT_FILENO, "/dev/null", O_WRONLY, 0);
+  posix_spawn_file_actions_addopen(&actions, STDERR_FILENO, "/dev/null", O_WRONLY, 0);
+
+  pid_t child = 0;
+  int rc = posix_spawn(&child, exe.fileSystemRepresentation, &actions, &attr, argv, *_NSGetEnviron());
+  posix_spawn_file_actions_destroy(&actions);
+  posix_spawnattr_destroy(&attr);
+  free(argv);
+  if (rc != 0) {
+    if (why) *why = [NSString stringWithFormat:@"failed to launch updater helper (%s)", strerror(rc)];
+    return NO;
+  }
+  if (out_pid) *out_pid = child;
+  if (!detached && child > 0) {
+    int st = 0;
+    while (waitpid(child, &st, 0) < 0 && errno == EINTR) {}
+    if (!WIFEXITED(st) || WEXITSTATUS(st) != 0) {
+      if (why) *why = [NSString stringWithFormat:@"updater helper exited with status %d", WIFEXITED(st) ? WEXITSTATUS(st) : -1];
+      return NO;
+    }
+  }
+  return YES;
+}
+
+__attribute__((unused)) static BOOL mac_default_spawn_helper(NSString *exe, NSArray<NSString *> *args, BOOL detached,
+                                                             NSString **why) {
+  return mac_default_spawn_helper_pid(exe, args, detached, NULL, why);
+}
+
+__attribute__((unused)) static BOOL mac_default_spawn_accept(NSString *exe, NSArray<NSString *> *args, NSString *acceptPath,
+                                                             NSString **why) {
+  NSFileManager *fm = NSFileManager.defaultManager;
+  [fm removeItemAtPath:acceptPath error:NULL];
+  pid_t child = 0;
+  if (!mac_default_spawn_helper_pid(exe, args, YES, &child, why)) return NO;
+  // Wait up to MB_MAC_UPDATER_ACCEPT_TIMEOUT_MS (default 8s) for the helper to pass all preflight checks and write `acceptPath`,
+  // or exit early on preflight rejection (unwritable target, quarantined build, bad signature, lock busy).
+  double deadline = mb_now_ms() + (double)(MB_MAC_UPDATER_ACCEPT_TIMEOUT_MS);
+  struct timespec tick = {0, 20 * 1000 * 1000};
+  while (mb_now_ms() < deadline) {
+    if ([fm fileExistsAtPath:acceptPath]) {
+      [fm removeItemAtPath:acceptPath error:NULL];
+      return YES;
+    }
+    int st = 0;
+    pid_t wp = child > 0 ? waitpid(child, &st, WNOHANG) : 0;
+    if (wp == child) {
+      if ([fm fileExistsAtPath:acceptPath]) {
+        [fm removeItemAtPath:acceptPath error:NULL];
+        return YES;
+      }
+      int code = WIFEXITED(st) ? WEXITSTATUS(st) : -1;
+      if (why) *why = [NSString stringWithFormat:@"updater helper rejected handoff (status %d)", code];
+      return NO;
+    }
+    nanosleep(&tick, NULL);
+  }
+  if ([fm fileExistsAtPath:acceptPath]) {
+    [fm removeItemAtPath:acceptPath error:NULL];
+    return YES;
+  }
+  // Terminate and reap a timed-out helper so it cannot linger as a zombie or swap the bundle unexpectedly later.
+  if (child > 0) {
+    int st = 0;
+    pid_t wp = waitpid(child, &st, WNOHANG);
+    if (wp == 0) {
+      kill(child, SIGTERM);
+      struct timespec killTick = {0, 20 * 1000 * 1000};
+      for (int i = 0; i < 10; i++) {
+        if (waitpid(child, &st, WNOHANG) == child) {
+          wp = child;
+          break;
+        }
+        nanosleep(&killTick, NULL);
+      }
+      if (wp != child) {
+        kill(child, SIGKILL);
+        while (waitpid(child, &st, 0) < 0 && errno == EINTR) {}
+      }
+    }
+  }
+  [fm removeItemAtPath:acceptPath error:NULL];
+  if (why) *why = @"updater helper did not confirm preflight in time";
+  return NO;
+}
+#ifndef MB_MAC_UPDATER_SPAWN
+#define MB_MAC_UPDATER_SPAWN(exe, args, detached, why) mac_default_spawn_helper((exe), (args), (detached), (why))
+#define MB_MAC_UPDATER_SPAWN_ACCEPT(exe, args, accept_path, why) mac_default_spawn_accept((exe), (args), (accept_path), (why))
+#endif
+
+#ifndef MB_MAC_UPDATER_SPAWN_ACCEPT
+#define MB_MAC_UPDATER_SPAWN_ACCEPT(exe, args, accept_path, why) MB_MAC_UPDATER_SPAWN((exe), (args), YES, (why))
+#endif
+
+// Always copy the bundled updater helper atomically outside `.app` into `<state_dir>/bin/updater-<build>` so
+// `apply-mac` never holds open executable vnodes inside the bundle being swapped and never trusts unverified cached bytes.
+static NSString *update_prepare_helper(NSString **why) {
+  NSString *src = MB_MAC_UPDATER_HELPER();
+  NSFileManager *fm = NSFileManager.defaultManager;
+  if (!src.length || ![fm isExecutableFileAtPath:src]) {
+    if (why) *why = @"updater helper missing from app bundle";
+    return nil;
+  }
+  NSString *binDir = [update_state_dir() stringByAppendingPathComponent:@"bin"];
+  NSError *e = nil;
+  if (![fm createDirectoryAtPath:binDir withIntermediateDirectories:YES attributes:nil error:&e]) {
+    if (why) *why = [NSString stringWithFormat:@"cannot create updater bin dir: %@", e.localizedDescription];
+    return nil;
+  }
+  NSString *dst = [binDir stringByAppendingPathComponent:[NSString stringWithFormat:@"updater-%d", mb_host_app_version()]];
+  NSString *tmp = [binDir stringByAppendingPathComponent:[NSString stringWithFormat:@".updater-%d-%d-%u", mb_host_app_version(),
+                                                                                    (int)getpid(), arc4random()]];
+  [fm removeItemAtPath:tmp error:NULL];
+  if (![fm copyItemAtPath:src toPath:tmp error:&e]) {
+    [fm removeItemAtPath:tmp error:NULL];
+    if (why) *why = [NSString stringWithFormat:@"cannot copy updater helper: %@", e.localizedDescription];
+    return nil;
+  }
+  chmod(tmp.fileSystemRepresentation, 0755);
+  if (rename(tmp.fileSystemRepresentation, dst.fileSystemRepresentation) != 0) {
+    int err = errno;
+    [fm removeItemAtPath:tmp error:NULL];
+    if (why) *why = [NSString stringWithFormat:@"cannot install updater helper (%s)", strerror(err)];
+    return nil;
+  }
+  // Prune older cached updater binaries from previous versions (keeping current `dst`).
+  for (NSString *entry in [fm contentsOfDirectoryAtPath:binDir error:NULL]) {
+    if ([entry hasPrefix:@"updater-"] && ![entry isEqualToString:dst.lastPathComponent])
+      [fm removeItemAtPath:[binDir stringByAppendingPathComponent:entry] error:NULL];
+  }
+  return dst;
 }
 
 // How it goes, from the worker: kept and told on the main thread (where the frames read it).
@@ -4140,11 +4436,9 @@ static void update_say(NSString *phase, int percent, NSString *error) {
   });
 }
 
-// What an update did, on the log and in the app's caches (<caches>/<id>/update.log: an app's stdout goes nowhere), where
-// the shell that opens the new build adds its own line.
+// Durable host update log in Application Support beside `updater.log` (never in Caches).
 static NSString *update_log_path(void) {
-  NSString *caches = NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES).firstObject;
-  return [[caches stringByAppendingPathComponent:NSBundle.mainBundle.bundleIdentifier] stringByAppendingPathComponent:@"update.log"];
+  return [update_state_dir() stringByAppendingPathComponent:@"host-update.log"];
 }
 
 static void update_log(NSString *s) {
@@ -4163,6 +4457,249 @@ static void update_log(NSString *s) {
   [h closeFile];
 }
 
+// Fast JSON read of `<state_dir>/state.json` (nil if absent or unreadable).
+static NSDictionary *update_read_journal(void) {
+  NSString *path = [update_state_dir() stringByAppendingPathComponent:@"state.json"];
+  NSData *data = [NSData dataWithContentsOfFile:path];
+  if (!data.length) return nil;
+  id obj = [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL];
+  return [obj isKindOfClass:NSDictionary.class] ? (NSDictionary *)obj : nil;
+}
+
+static NSString *update_pending_apply_path(void) {
+  return [update_state_dir() stringByAppendingPathComponent:@"pending-apply.json"];
+}
+
+static NSDictionary *update_read_pending_apply(void) {
+  NSData *data = [NSData dataWithContentsOfFile:update_pending_apply_path()];
+  if (!data.length) return nil;
+  id obj = [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL];
+  return [obj isKindOfClass:NSDictionary.class] ? (NSDictionary *)obj : nil;
+}
+
+static BOOL update_is_bad_build(long long build) {
+  if (build <= 0) return NO;
+  NSDictionary *j = update_read_journal();
+  NSArray *bad = [j[@"badBuilds"] isKindOfClass:NSArray.class] ? j[@"badBuilds"] : nil;
+  for (id item in bad) {
+    if ([item isKindOfClass:NSNumber.class] && [item longLongValue] == build) return YES;
+  }
+  return NO;
+}
+
+// Check whether an external updater helper currently holds `<state_dir>/updater.lock` (shared non-blocking probe).
+static BOOL update_helper_lock_held(void) {
+  NSString *lockPath = [update_state_dir() stringByAppendingPathComponent:@"updater.lock"];
+  int fd = open(lockPath.fileSystemRepresentation, O_RDONLY);
+  if (fd < 0) return NO;
+  BOOL held = (flock(fd, LOCK_SH | LOCK_NB) != 0 && errno == EWOULDBLOCK);
+  if (!held) flock(fd, LOCK_UN);
+  close(fd);
+  return held;
+}
+
+static NSURL *update_home(void);
+static NSString *update_stage_root(NSURL *target);
+
+// Remove orphaned `stage-*` directories left behind by interrupted downloads, power-off quits, or completed swaps,
+// preserving any directory still referenced by `keepStageDir`, `activeStagedPath`, `state.json`, or `pending-apply.json`.
+// Strictly operates on direct real-directory children under `root` and refuses to follow symlinks out of `root`.
+// Callers on background queues MUST snapshot `update_staged.path` on the main thread before passing `activeStagedPath`.
+static void update_gc_staged(NSString *keepStageDir, NSString *activeStagedPath) {
+  NSFileManager *fm = NSFileManager.defaultManager;
+  NSString *root = update_stage_root(update_home());
+  struct stat rootSt;
+  if (lstat(root.fileSystemRepresentation, &rootSt) != 0 || !S_ISDIR(rootSt.st_mode)) return;
+  NSArray<NSString *> *items = [fm contentsOfDirectoryAtPath:root error:NULL];
+  if (!items.count) return;
+  NSString *rootStd = root.stringByResolvingSymlinksInPath.stringByStandardizingPath;
+  NSMutableSet<NSString *> *keep = [NSMutableSet set];
+  void (^protectPath)(NSString *) = ^(NSString *p) {
+    if (![p isKindOfClass:NSString.class] || !p.length) return;
+    NSString *std = p.stringByResolvingSymlinksInPath.stringByStandardizingPath;
+    [keep addObject:std];
+    [keep addObject:std.stringByDeletingLastPathComponent];
+  };
+  protectPath(keepStageDir);
+  if (activeStagedPath.length) protectPath(activeStagedPath);
+  NSDictionary *j = update_read_journal();
+  if (j) {
+    protectPath(j[@"stagedPath"]);
+    protectPath(j[@"backupPath"]);
+  }
+  NSDictionary *pa = update_read_pending_apply();
+  if (pa) protectPath(pa[@"stagedPath"]);
+  for (NSString *name in items) {
+    if (![name hasPrefix:@"stage-"] || [name containsString:@"/"]) continue;
+    NSString *direct = [root stringByAppendingPathComponent:name];
+    struct stat itemSt;
+    if (lstat(direct.fileSystemRepresentation, &itemSt) != 0) continue;
+    if (S_ISLNK(itemSt.st_mode) || !S_ISDIR(itemSt.st_mode)) continue;
+    NSString *checkStd = [rootStd stringByAppendingPathComponent:name];
+    if ([keep containsObject:checkStd]) continue;
+    [fm removeItemAtPath:direct error:NULL];
+  }
+}
+
+// Startup recovery & deferred next-launch update handoff (called before creating any window).
+// Returns YES when the external updater helper accepted handoff and this process is terminating.
+// Zero helper spawns on normal `idle`/`committed`/absent journal with no pending quit-time update.
+static BOOL update_startup_check(void) {
+  int32_t cur = mb_host_app_version();
+  if (cur <= 0 || script || update_is_child_window() || getenv("MBUI_DRIVE") || getenv("MBUI_DRIVE_B64")) return NO;
+  NSString *stateDir = update_state_dir();
+  NSFileManager *fm = NSFileManager.defaultManager;
+  NSDictionary *j = update_read_journal();
+  NSString *phase = (j && [j[@"phase"] isKindOfClass:NSString.class]) ? j[@"phase"] : @"";
+  long long trialBuild = (j && [j[@"trialBuild"] isKindOfClass:NSNumber.class]) ? [j[@"trialBuild"] longLongValue] : 0;
+  long long trialPid = (j && [j[@"trialPid"] isKindOfClass:NSNumber.class]) ? [j[@"trialPid"] longLongValue] : 0;
+
+  // 1. Interrupted swap/rollback or orphaned trial recovery.
+  // Never spawn `recover` while `apply-mac` is actively supervising this trial process.
+  BOOL needRecover = NO;
+  if ([phase isEqualToString:@"swapping"] || [phase isEqualToString:@"rolling_back"]) {
+    needRecover = YES;
+  } else if ([phase isEqualToString:@"trial"]) {
+    if (trialBuild != (long long)cur) {
+      needRecover = YES;
+    } else if (trialPid > 0 && trialPid != (long long)getpid()) {
+      needRecover = YES;
+    } else if (trialPid < 0 && !update_helper_lock_held()) {
+      needRecover = YES;
+    }
+  }
+  if (needRecover) {
+    NSString *why = nil;
+    NSString *helper = update_prepare_helper(&why);
+    if (!helper) {
+      update_log([NSString stringWithFormat:@"startup recovery skipped: %@", why ?: @"no helper"]);
+    } else {
+      NSString *acceptPath = [stateDir stringByAppendingPathComponent:[NSString stringWithFormat:@".recover-accept-%d-%u",
+                                                                                                 (int)getpid(), arc4random()]];
+      NSArray<NSString *> *args = @[
+        @"recover",
+        @"--state-dir", stateDir,
+        @"--caller-pid", [NSString stringWithFormat:@"%d", (int)getpid()],
+        @"--reopen", @"1",
+        @"--accept-file", acceptPath,
+      ];
+      if (MB_MAC_UPDATER_SPAWN_ACCEPT(helper, args, acceptPath, &why)) {
+        update_log([NSString stringWithFormat:@"startup recovery accepted handoff for phase %@; exiting for restore", phase]);
+        update_applying_now = YES;
+        MB_MAC_TERMINATE();
+        return YES;
+      }
+      [fm removeItemAtPath:acceptPath error:NULL];
+      update_log([NSString stringWithFormat:@"startup recovery completed in-place for phase %@", phase]);
+    }
+    return NO;
+  }
+
+  // 2. Deferred next-launch handoff from a prior quit-time ready update (`pending-apply.json`).
+  // Runs from the known-good old binary before window creation so 100% of swaps get full watchdog + rollback.
+  // Verify targetPath ownership BEFORE removing `pending-apply.json` so another installation with the same
+  // bundle ID never consumes or GCs this installation's pending update.
+  if (!phase.length || [phase isEqualToString:@"idle"] || [phase isEqualToString:@"committed"]) {
+    NSDictionary *pa = update_read_pending_apply();
+    if (pa) {
+      NSString *stagedPath = [pa[@"stagedPath"] isKindOfClass:NSString.class] ? pa[@"stagedPath"] : nil;
+      NSString *targetPath = [pa[@"targetPath"] isKindOfClass:NSString.class] ? pa[@"targetPath"] : nil;
+      long long newBuild = [pa[@"build"] isKindOfClass:NSNumber.class] ? [pa[@"build"] longLongValue] : 0;
+      NSURL *here = update_home();
+      if (!targetPath.length || update_paths_equal(targetPath, here.path)) {
+        if (!stagedPath.length || newBuild <= (long long)cur || update_is_bad_build(newBuild) ||
+            ![fm fileExistsAtPath:stagedPath]) {
+          [fm removeItemAtPath:update_pending_apply_path() error:NULL];
+        } else if ([fm isWritableFileAtPath:here.URLByDeletingLastPathComponent.path]) {
+          NSString *why = nil;
+          NSString *helper = update_prepare_helper(&why);
+          if (helper) {
+            NSString *acceptPath = [stateDir stringByAppendingPathComponent:[NSString stringWithFormat:@".apply-accept-%d-%u",
+                                                                                                       (int)getpid(), arc4random()]];
+            NSArray<NSString *> *args = @[
+              @"apply-mac",
+              @"--target", here.path,
+              @"--staged", stagedPath,
+              @"--state-dir", stateDir,
+              @"--build", [NSString stringWithFormat:@"%lld", newBuild],
+              @"--prev-build", [NSString stringWithFormat:@"%d", cur],
+              @"--wait-pid", [NSString stringWithFormat:@"%d", (int)getpid()],
+              @"--reopen", @"1",
+              @"--health-timeout-ms", @"20000",
+              @"--require-signed", @"1",
+              @"--accept-file", acceptPath,
+            ];
+            if (MB_MAC_UPDATER_SPAWN_ACCEPT(helper, args, acceptPath, &why)) {
+              [fm removeItemAtPath:update_pending_apply_path() error:NULL];
+              update_log([NSString stringWithFormat:@"deferred next-launch handoff accepted for build %lld; exiting", newBuild]);
+              update_applying_now = YES;
+              MB_MAC_TERMINATE();
+              return YES;
+            }
+            [fm removeItemAtPath:acceptPath error:NULL];
+            // Preserve pending-apply.json on slow-disk preflight timeout; remove on explicit helper rejection.
+            if (!why || ![why containsString:@"in time"]) {
+              [fm removeItemAtPath:update_pending_apply_path() error:NULL];
+            }
+            update_log([NSString stringWithFormat:@"deferred next-launch handoff rejected (%@); continuing in build %d",
+                                                  why ?: @"unknown", cur]);
+          } else {
+            [fm removeItemAtPath:update_pending_apply_path() error:NULL];
+            update_log([NSString stringWithFormat:@"deferred next-launch handoff skipped: %@", why ?: @"no helper"]);
+          }
+        }
+      }
+    }
+    update_gc_staged(nil, update_staged.path);
+  }
+  return NO;
+}
+
+// First-frame Boot Commit: confirms health to the updater helper ONLY after the app explicitly confirmed
+// core/startup readiness (`mb_host_update_mark_ready`) and the first real frame rendered cleanly.
+// Zero helper spawns when no matching trial is active in `state.json`.
+static void update_commit_health_once(void) {
+  if (update_health_sent || !update_app_ready || settle || record_dir || script || update_is_child_window()) return;
+  int32_t cur = mb_host_app_version();
+  if (cur <= 0) return;
+  update_health_sent = YES;
+  NSDictionary *j = update_read_journal();
+  if (!j) return;
+  NSString *phase = [j[@"phase"] isKindOfClass:NSString.class] ? j[@"phase"] : @"";
+  long long trialBuild = [j[@"trialBuild"] isKindOfClass:NSNumber.class] ? [j[@"trialBuild"] longLongValue] : 0;
+  NSString *targetPath = [j[@"targetPath"] isKindOfClass:NSString.class] ? j[@"targetPath"] : @"";
+  NSURL *here = update_home();
+  if (![phase isEqualToString:@"trial"] || trialBuild != (long long)cur) return;
+  if (targetPath.length && !update_paths_equal(here.path, targetPath)) {
+    update_log([NSString stringWithFormat:@"commit-health skipped: running bundle %@ does not match trial target %@",
+                                          here.path, targetPath]);
+    return;
+  }
+
+  NSString *stateDir = update_state_dir();
+  NSString *bundlePath = here.path;
+  pid_t myPid = getpid();
+  dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+    NSString *why = nil;
+    NSString *helper = update_prepare_helper(&why);
+    if (!helper) {
+      update_log([NSString stringWithFormat:@"commit-health skipped: %@", why ?: @"no helper"]);
+      return;
+    }
+    NSArray<NSString *> *args = @[
+      @"commit-health",
+      @"--state-dir", stateDir,
+      @"--build", [NSString stringWithFormat:@"%d", cur],
+      @"--pid", [NSString stringWithFormat:@"%d", (int)myPid],
+      @"--bundle-path", bundlePath,
+    ];
+    if (MB_MAC_UPDATER_SPAWN(helper, args, NO, &why))
+      update_log([NSString stringWithFormat:@"committed health for build %d (pid %d)", cur, (int)myPid]);
+    else
+      update_log([NSString stringWithFormat:@"commit-health failed: %@", why ?: @"unknown"]);
+  });
+}
+
 // One try of the download (a data task, its bytes appended to the part as they come): whether the file is whole, or
 // why not (`retry`: a cut connection or the server's trouble, tried again; else given up at once).
 @interface MBUpdateFetch : NSObject <NSURLSessionDataDelegate>
@@ -4179,7 +4716,6 @@ static void update_log(NSString *s) {
      completionHandler:(void (^)(NSURLSessionResponseDisposition))h {
   self.status = [(NSHTTPURLResponse *)r statusCode];
   if (self.status == 200) {
-    // the whole file again (the server took no range): from its start
     [self.out truncateFileAtOffset:0];
     self.done = 0;
   }
@@ -4215,7 +4751,7 @@ static BOOL update_fetch(NSURL *url, NSString *part, long long size, BOOL *retry
   [session finishTasksAndInvalidate];
   [f.out closeFile];
   *retry = NO;
-  if (f.status == 416) return YES;  // asked from its end: it is all here
+  if (f.status == 416) return YES;
   if (f.status != 200 && f.status != 206) {
     *why = f.status ? [NSString stringWithFormat:@"status %ld", (long)f.status] : (f.error.localizedDescription ?: @"failed");
     *retry = f.status == 0 || f.status >= 500;
@@ -4254,7 +4790,6 @@ static NSString *update_sha256(NSString *path) {
   return s;
 }
 
-// What is in `dir` taken away but the files named (and `dir` made where it is not).
 static void update_leave_only(NSString *dir, NSArray<NSString *> *keep) {
   NSFileManager *fm = NSFileManager.defaultManager;
   [fm createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:NULL];
@@ -4262,8 +4797,6 @@ static void update_leave_only(NSString *dir, NSArray<NSString *> *keep) {
     if (![keep containsObject:f]) [fm removeItemAtPath:[dir stringByAppendingPathComponent:f] error:NULL];
 }
 
-// The release downloaded whole into `dir` (what is there from before kept only if it is the part of this one), checked
-// against its SHA-256: its path, or nil and why not.
 static NSString *update_get(NSString *dir, NSURL *url, NSString *sha256, long long size, NSString *name, NSString **why);
 static NSString *update_download(NSString *dir, NSURL *url, NSString *sha256, long long size, NSString *name,
                                  NSString **why) {
@@ -4271,8 +4804,6 @@ static NSString *update_download(NSString *dir, NSURL *url, NSString *sha256, lo
   return update_get(dir, url, sha256, size, name, why);
 }
 
-// `name` downloaded into `dir` (its bytes so far in `<name>.part`; the file there already taken where its SHA-256 is
-// the one asked for), checked against its SHA-256: its path, or nil and why not.
 static NSString *update_get(NSString *dir, NSURL *url, NSString *sha256, long long size, NSString *name, NSString **why) {
   NSFileManager *fm = NSFileManager.defaultManager;
   NSString *zip = [dir stringByAppendingPathComponent:name];
@@ -4283,15 +4814,12 @@ static NSString *update_get(NSString *dir, NSURL *url, NSString *sha256, long lo
   }
   long long have = (long long)[[fm attributesOfItemAtPath:part error:NULL] fileSize];
   if (size > 0 && have > size) [fm removeItemAtPath:part error:NULL], have = 0;
-  // how far from the first: what an earlier try kept (0 none), not "not known" till the first bytes come
   if (size > 0) update_say(@"downloading", (int)(have * 100 / size), nil);
-  // tries in a row that got no further before it gives up (pauses of 1, 2, 4, 8, 16 s between them)
   const int retries = 6;
   int failures = 0;
   for (;;) {
     long long before = (long long)[[fm attributesOfItemAtPath:part error:NULL] fileSize];
     BOOL retry = NO;
-    // (why an earlier try failed is not this one's: left, the build staged after it was thrown away as failed)
     *why = nil;
     if (update_fetch(url, part, size, &retry, why)) break;
     if (!retry) return nil;
@@ -4315,7 +4843,6 @@ static NSString *update_get(NSString *dir, NSURL *url, NSString *sha256, long lo
   return zip;
 }
 
-// One of this bundle's files for the delta (update_delta.h's ud_read_fn): its bytes, or NULL.
 static unsigned char *update_old_file(void *root, const char *rel, size_t *size) {
   NSString *path = [(__bridge NSString *)root stringByAppendingPathComponent:@(rel)];
   FILE *f = fopen(path.fileSystemRepresentation, "rb");
@@ -4333,9 +4860,6 @@ static unsigned char *update_old_file(void *root, const char *rel, size_t *size)
 
 static int update_made_bytes(void *out, const unsigned char *b, size_t n) { return fwrite(b, 1, n, (FILE *)out) == n; }
 
-// The release's raw zip made from the delta the core says (`d`: url, sha256, size, makes_sha256, makes_size) and this
-// bundle, in `dir` beside what update_download keeps: its path, or nil and why not (nil and no why: the zip is here
-// already, the delta not wanted).
 static NSString *update_by_delta(NSString *dir, NSDictionary *d, NSString *name, NSString **why) {
   NSFileManager *fm = NSFileManager.defaultManager;
   NSString *(^text)(NSString *) = ^NSString *(NSString *key) {
@@ -4390,9 +4914,6 @@ static NSString *update_by_delta(NSString *dir, NSDictionary *d, NSString *name,
   return out;
 }
 
-// Whether the app at `app` is signed as this one must be: valid, all of it, and meeting this app's designated
-// requirement (its id and its signer's team); why not otherwise. (Security's code signing calls found as they are
-// first needed: an app of mbui's links what its own moon.pkg says, which need not name Security.)
 static BOOL update_signed_as_this(NSURL *app, NSString **why) {
   static OSStatus (*copy_self)(SecCSFlags, SecCodeRef *);
   static OSStatus (*copy_designated)(SecStaticCodeRef, SecCSFlags, SecRequirementRef *);
@@ -4426,12 +4947,19 @@ static BOOL update_signed_as_this(NSURL *app, NSString **why) {
   return st == errSecSuccess;
 }
 
-// Where this app lives: its bundle, or where it was opened from when macOS runs it translocated (an app opened, with the
-// quarantine on it, from where Finder did not move it, e.g. Downloads, is run from a read-only copy under
-// /private/var/folders/.../AppTranslocation/, beside which nothing can be written). The update goes in place there; the
-// app it puts there carries no quarantine, so it is opened from where it is from then on. (Security's calls found as
-// they are first needed, as below.)
-static NSURL *update_home(void) {
+static BOOL update_os_satisfies(NSString *minVer) {
+  if (![minVer isKindOfClass:NSString.class] || !minVer.length) return YES;
+  NSArray<NSString *> *parts = [minVer componentsSeparatedByString:@"."];
+  NSOperatingSystemVersion cur = NSProcessInfo.processInfo.operatingSystemVersion;
+  long req[3] = {0, 0, 0};
+  for (NSUInteger i = 0; i < parts.count && i < 3; i++) req[i] = parts[i].integerValue;
+  if (cur.majorVersion != req[0]) return cur.majorVersion > req[0];
+  if (cur.minorVersion != req[1]) return cur.minorVersion > req[1];
+  return cur.patchVersion >= req[2];
+}
+
+#ifndef MB_MAC_UPDATER_HOME
+static NSURL *mac_default_update_home(void) {
   static Boolean (*is_translocated)(CFURLRef, bool *, CFErrorRef *);
   static CFURLRef (*original_of)(CFURLRef, CFErrorRef *);
   static dispatch_once_t once;
@@ -4447,17 +4975,46 @@ static NSURL *update_home(void) {
   CFURLRef from = original_of((__bridge CFURLRef)here, NULL);
   return from ? (NSURL *)CFBridgingRelease(from) : here;
 }
+#define MB_MAC_UPDATER_HOME() mac_default_update_home()
+#endif
 
-// The zip unzipped beside this app (a folder the system gives for replacing it, on its volume) and its app checked:
-// the app, or nil and why not.
-static NSURL *update_stage(NSString *zip, NSString **why) {
+static NSURL *update_home(void) { return MB_MAC_UPDATER_HOME(); }
+
+static BOOL update_same_volume(NSString *a, NSString *b) {
+  struct statfs sa, sb;
+  if (statfs(a.fileSystemRepresentation, &sa) != 0 || statfs(b.fileSystemRepresentation, &sb) != 0) return NO;
+  return sa.f_fsid.val[0] == sb.f_fsid.val[0] && sa.f_fsid.val[1] == sb.f_fsid.val[1];
+}
+
+// Durable staging root: Application Support when on the same APFS volume as the installed app (standard macOS layout),
+// otherwise a durable hidden sibling directory on the target volume so APFS `RENAME_SWAP` stays atomic.
+static NSString *update_stage_root(NSURL *target) {
+  NSString *stateDir = update_state_dir();
+  NSFileManager *fm = NSFileManager.defaultManager;
+  [fm createDirectoryAtPath:stateDir withIntermediateDirectories:YES attributes:nil error:NULL];
+  NSString *targetParent = target.URLByDeletingLastPathComponent.path ?: @"/Applications";
+  if (update_same_volume(stateDir, targetParent)) {
+    return [stateDir stringByAppendingPathComponent:@"staged"];
+  }
+  return [targetParent stringByAppendingPathComponent:[NSString stringWithFormat:@".%@.updater-stage", update_bundle_id()]];
+}
+
+// Unzip the release into a durable staging directory (never NSItemReplacementDirectory) and verify bundle integrity,
+// version, OS minimum, executable bit, and strict code signature.
+static NSURL *update_stage(NSString *zip, NSString *activeStagedPath, long long *outBuild, NSString **why) {
   NSFileManager *fm = NSFileManager.defaultManager;
   NSURL *here = update_home();
+  NSString *root = update_stage_root(here);
   NSError *e = nil;
-  NSURL *stage = [fm URLForDirectory:NSItemReplacementDirectory inDomain:NSUserDomainMask appropriateForURL:here
-                              create:YES error:&e];
-  if (!stage) {
-    *why = [NSString stringWithFormat:@"can't write beside %@: %@", here.path, e.localizedDescription];
+  if (![fm createDirectoryAtPath:root withIntermediateDirectories:YES attributes:nil error:&e]) {
+    *why = [NSString stringWithFormat:@"can't create staging dir %@: %@", root, e.localizedDescription];
+    return nil;
+  }
+  NSString *slotName = [NSString stringWithFormat:@"stage-%d-%u", (int)getpid(), arc4random()];
+  NSURL *stage = [NSURL fileURLWithPath:[root stringByAppendingPathComponent:slotName]];
+  update_gc_staged(stage.path, activeStagedPath);
+  if (![fm createDirectoryAtURL:stage withIntermediateDirectories:YES attributes:nil error:&e]) {
+    *why = [NSString stringWithFormat:@"can't write stage %@: %@", stage.path, e.localizedDescription];
     return nil;
   }
   NSTask *unzip = [NSTask new];
@@ -4469,50 +5026,109 @@ static NSURL *update_stage(NSString *zip, NSString **why) {
   for (NSURL *u in [fm contentsOfDirectoryAtURL:stage includingPropertiesForKeys:nil options:0 error:NULL])
     if ([u.pathExtension isEqualToString:@"app"]) app = u;
   NSBundle *b = app ? [NSBundle bundleWithURL:app] : nil;
+  long long ver = b ? [[b objectForInfoDictionaryKey:@"CFBundleVersion"] longLongValue] : 0;
+  NSString *minOs = b ? [b objectForInfoDictionaryKey:@"LSMinimumSystemVersion"] : nil;
+  NSString *exeName = b ? [b objectForInfoDictionaryKey:@"CFBundleExecutable"] : nil;
+  NSString *exePath = (app && exeName.length) ? [app.path stringByAppendingPathComponent:[@"Contents/MacOS" stringByAppendingPathComponent:exeName]] : nil;
   if (unzip.terminationStatus != 0 || !b) *why = @"incomplete";
   else if (![b.bundleIdentifier isEqualToString:NSBundle.mainBundle.bundleIdentifier])
     *why = [NSString stringWithFormat:@"another app (%@)", b.bundleIdentifier];
-  else if ([[b objectForInfoDictionaryKey:@"CFBundleVersion"] intValue] <= mb_host_app_version())
+  else if (ver <= (long long)mb_host_app_version())
     *why = @"not newer";
+  else if (update_is_bad_build(ver))
+    *why = [NSString stringWithFormat:@"build %lld was quarantined after a previous failed update", ver];
+  else if (!update_os_satisfies(minOs))
+    *why = [NSString stringWithFormat:@"requires macOS %@ or later", minOs];
+  else if (!exePath.length || ![fm isExecutableFileAtPath:exePath])
+    *why = @"missing executable";
   else update_signed_as_this(app, why);
   if (*why) {
     [fm removeItemAtURL:stage error:NULL];
     return nil;
   }
+  if (outBuild) *outBuild = ver;
   return app;
 }
 
-// The app quitting with a build ready (the person never said 重启更新): put in its place as it goes, not opened (the
-// next time the person opens the app, it is the newer build).
-static void update_at_quit(void) {
+// Defer quit-time updates to the next launch of this known-good bundle by writing `<state_dir>/pending-apply.json`
+// when an external updater helper is configured; for standalone apps without a bundled helper, falls back to atomic
+// in-place `replaceItemAtURL` (skipped during OS power-off/reboot).
+static void update_apply_at_quit(void) {
+  if (update_powering_off_now() || update_applying_now || update_is_child_window()) return;
   NSURL *app = update_staged;
-  if (!app || ![update_phase isEqualToString:@"ready"]) return;
+  long long newBuild = update_staged_build;
+  if (!app || newBuild <= 0 || ![update_phase isEqualToString:@"ready"]) return;
   update_staged = nil;
+  update_staged_build = 0;
+  update_applying_now = YES;
   NSFileManager *fm = NSFileManager.defaultManager;
-  NSError *e = nil;
-  if ([fm replaceItemAtURL:update_home() withItemAtURL:app backupItemName:nil options:0
-          resultingItemURL:NULL error:&e])
-    update_log(@"in place as this one quits");
+  NSURL *here = update_home();
+  if (!MB_MAC_UPDATER_HELPER_CONFIGURED()) {
+    NSError *e = nil;
+    if ([fm replaceItemAtURL:here withItemAtURL:app backupItemName:nil options:0 resultingItemURL:NULL error:&e])
+      update_log([NSString stringWithFormat:@"build %lld replaced in place as this one quits (no updater helper)", newBuild]);
+    else
+      update_log([NSString stringWithFormat:@"not put in place as this one quits: %@", e.localizedDescription]);
+    [fm removeItemAtURL:app.URLByDeletingLastPathComponent error:NULL];
+    return;
+  }
+  NSString *helperSrc = MB_MAC_UPDATER_HELPER();
+  if (!helperSrc.length || ![fm isExecutableFileAtPath:helperSrc]) {
+    update_log(@"quit-time update skipped: updater helper missing from app bundle");
+    return;
+  }
+  NSDictionary *pa = @{
+    @"stagedPath" : app.path,
+    @"targetPath" : here.path,
+    @"build" : @(newBuild),
+    @"prevBuild" : @(mb_host_app_version()),
+  };
+  NSData *json = [NSJSONSerialization dataWithJSONObject:pa options:0 error:NULL];
+  NSString *path = update_pending_apply_path();
+  [fm createDirectoryAtPath:path.stringByDeletingLastPathComponent
+      withIntermediateDirectories:YES attributes:nil error:NULL];
+  if (json && [json writeToFile:path atomically:YES])
+    update_log([NSString stringWithFormat:@"recorded deferred next-launch update for build %lld", newBuild]);
   else
-    update_log([NSString stringWithFormat:@"not put in place as this one quits: %@", e.localizedDescription]);
-  [fm removeItemAtURL:app.URLByDeletingLastPathComponent error:NULL];
+    update_log([NSString stringWithFormat:@"failed to write deferred next-launch update for build %lld", newBuild]);
+}
+
+// Extract numeric build from standard release filenames (`*-0.1.<N>-arm64-mac.zip` or `*-<N>-arm64-mac.zip`)
+// so quarantined builds in `state.json["badBuilds"]` are skipped BEFORE downloading.
+static long long update_build_from_filename(NSString *name) {
+  if (!name.length) return 0;
+  NSRegularExpression *re = [NSRegularExpression regularExpressionWithPattern:@"(?:0\\.1\\.|-)([0-9]{2,})-arm64-mac\\.zip$"
+                                                                      options:0 error:NULL];
+  NSTextCheckingResult *m = [re firstMatchInString:name options:0 range:NSMakeRange(0, name.length)];
+  if (!m || m.numberOfRanges < 2) return 0;
+  NSRange r = [m rangeAtIndex:1];
+  return r.location != NSNotFound ? [[name substringWithRange:r] longLongValue] : 0;
 }
 
 void mb_host_update_fetch(moonbit_string_t url_s, moonbit_string_t sha256_s, double size, moonbit_string_t name_s,
                           int32_t now, moonbit_string_t delta_s) {
-  (void)now;  // (no network here costs more than another)
+  (void)now;
   if (update_working || mb_host_app_version() <= 0) return;
   NSURL *url = [NSURL URLWithString:mb_ns_from_string(url_s)];
   NSString *sha256 = mb_ns_from_string(sha256_s), *name = mb_ns_from_string(name_s).lastPathComponent;
   NSData *delta_json = [mb_ns_from_string(delta_s) dataUsingEncoding:NSUTF8StringEncoding];
   if (!url || !name.length) return;
-  // (installing any build, or this build already ready)
   if ([update_phase isEqualToString:@"installing"] ||
       ([name isEqualToString:update_file] && [update_phase isEqualToString:@"ready"]))
     return;
+  long long hintedBuild = update_build_from_filename(name);
+  if (hintedBuild > 0 && update_is_bad_build(hintedBuild)) {
+    update_log([NSString stringWithFormat:@"skipping fetch of %@: build %lld was quarantined after a previous failed update",
+                                          name, hintedBuild]);
+    update_phase = @"idle";
+    update_percent = -1;
+    update_error = @"";
+    return;
+  }
   NSURL *old_staged = update_staged;
   update_staged = nil;
-  NSString *bundle_id = NSBundle.mainBundle.bundleIdentifier;
+  update_staged_build = 0;
+  NSString *dl_dir = [update_state_dir() stringByAppendingPathComponent:@"downloads"];
   update_working = YES;
   update_file = name;
   update_phase = @"downloading";
@@ -4521,36 +5137,31 @@ void mb_host_update_fetch(moonbit_string_t url_s, moonbit_string_t sha256_s, dou
   mb_host_outside(MB_OUTSIDE_UPDATE, 1, 0);
   dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
     if (old_staged) [NSFileManager.defaultManager removeItemAtURL:old_staged.URLByDeletingLastPathComponent error:NULL];
-    NSString *caches = NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES).firstObject;
-    NSString *dir = [[caches stringByAppendingPathComponent:bundle_id] stringByAppendingPathComponent:@"updates"];
     NSString *why = nil;
     NSURL *app = nil;
-    // the delta first, where there is one: on any trouble, said and left for the zip downloaded whole
+    long long stagedBuild = 0;
     if (delta_json.length) {
       id d = [NSJSONSerialization JSONObjectWithData:delta_json options:0 error:NULL];
-      NSString *made = update_by_delta(dir, d, name, &why);
+      NSString *made = update_by_delta(dl_dir, d, name, &why);
       if (made) {
         why = nil;
-        app = update_stage(made, &why);
+        app = update_stage(made, nil, &stagedBuild, &why);
         if (!app) [NSFileManager.defaultManager removeItemAtPath:made error:NULL];
       }
       if (!app && why) update_log([NSString stringWithFormat:@"delta not used: %@", why]);
       why = nil;
     }
-    NSString *zip = app ? nil : update_download(dir, url, sha256, (long long)size, name, &why);
-    if (!app) app = zip ? update_stage(zip, &why) : nil;
+    NSString *zip = app ? nil : update_download(dl_dir, url, sha256, (long long)size, name, &why);
+    if (!app) app = zip ? update_stage(zip, nil, &stagedBuild, &why) : nil;
     if (!app) {
       update_log([NSString stringWithFormat:@"failed: %@", why]);
       update_say(@"failed", -1, why);
       return;
     }
-    update_log([NSString stringWithFormat:@"%@ ready", app.path]);
+    update_log([NSString stringWithFormat:@"%@ (build %lld) ready in durable staging", app.path, stagedBuild]);
     dispatch_async(dispatch_get_main_queue(), ^{
       update_staged = app;
-      static dispatch_once_t once;
-      dispatch_once(&once, ^{
-        atexit(update_at_quit);
-      });
+      update_staged_build = stagedBuild;
       BOOL changed = ![@"ready" isEqualToString:update_phase] || update_percent != -1;
       update_phase = @"ready";
       update_percent = -1;
@@ -4565,48 +5176,120 @@ void mb_host_update_fetch(moonbit_string_t url_s, moonbit_string_t sha256_s, dou
 }
 
 void mb_host_update_apply(moonbit_string_t said) {
-  (void)said;  // (opened again here: nothing to say)
+  (void)said;
+  if (update_powering_off_now()) {
+    update_log(@"refusing update apply during system power-off");
+    update_say(@"failed", -1, @"system is shutting down");
+    return;
+  }
   NSURL *app = update_staged;
-  if (!app || ![update_phase isEqualToString:@"ready"]) return;
+  long long newBuild = update_staged_build;
+  if (!app || newBuild <= 0 || ![update_phase isEqualToString:@"ready"]) return;
+  NSString *stateDir = update_state_dir();
+  NSURL *here = update_home();
+  int32_t curBuild = mb_host_app_version();
+  NSFileManager *fm = NSFileManager.defaultManager;
+  if (update_is_bad_build(newBuild)) {
+    NSString *msg = [NSString stringWithFormat:@"build %lld was quarantined after a previous failed update", newBuild];
+    update_log(msg);
+    update_staged = nil;
+    update_staged_build = 0;
+    update_say(@"failed", -1, msg);
+    return;
+  }
+  if (![fm isWritableFileAtPath:here.URLByDeletingLastPathComponent.path]) {
+    NSString *msg = [NSString stringWithFormat:@"cannot write to %@", here.URLByDeletingLastPathComponent.path];
+    update_log(msg);
+    update_say(@"failed", -1, msg);
+    return;
+  }
+  if (![fm fileExistsAtPath:app.path]) {
+    update_log(@"staged update bundle missing");
+    update_staged = nil;
+    update_staged_build = 0;
+    update_say(@"failed", -1, @"staged update bundle missing");
+    return;
+  }
   NSString *applied_file = [update_file copy];
-  NSString *bundle_id = NSBundle.mainBundle.bundleIdentifier;
+  BOOL helperConfigured = MB_MAC_UPDATER_HELPER_CONFIGURED();
   update_staged = nil;
+  update_staged_build = 0;
   update_phase = @"installing";
   update_percent = -1;
+  update_applying_now = YES;
   mb_host_outside(MB_OUTSIDE_UPDATE, 1, 0);
   dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
-    NSFileManager *fm = NSFileManager.defaultManager;
-    NSURL *here = update_home();
-    NSError *e = nil;
     NSString *why = nil;
-    if (![fm replaceItemAtURL:here withItemAtURL:app backupItemName:nil options:0 resultingItemURL:NULL error:&e])
-      why = [NSString stringWithFormat:@"can't replace %@: %@", here.path, e.localizedDescription];
-    [fm removeItemAtURL:app.URLByDeletingLastPathComponent error:NULL];
-    if (why) {
+    if (!helperConfigured) {
+      NSError *e = nil;
+      if (![fm replaceItemAtURL:here withItemAtURL:app backupItemName:nil options:0 resultingItemURL:NULL error:&e]) {
+        why = [NSString stringWithFormat:@"can't replace %@: %@", here.path, e.localizedDescription];
+      }
+      [fm removeItemAtURL:app.URLByDeletingLastPathComponent error:NULL];
+      if (why) {
+        update_log([NSString stringWithFormat:@"failed: %@", why]);
+        dispatch_async(dispatch_get_main_queue(), ^{ update_applying_now = NO; });
+        update_say(@"failed", -1, why);
+        return;
+      }
+      NSString *dl_dir = [stateDir stringByAppendingPathComponent:@"downloads"];
+      if (applied_file.length) {
+        [fm removeItemAtPath:[dl_dir stringByAppendingPathComponent:applied_file] error:NULL];
+        [fm removeItemAtPath:[dl_dir stringByAppendingPathComponent:[applied_file stringByAppendingString:@".raw"]]
+                       error:NULL];
+      }
+      update_log([NSString stringWithFormat:@"build %lld replaced in place (no updater helper); reopening", newBuild]);
+      NSString *appPath = here.path;
+      NSString *logPath = update_log_path();
+      dispatch_async(dispatch_get_main_queue(), ^{
+        MB_MAC_UPDATER_REOPEN(appPath, logPath);
+        MB_MAC_TERMINATE();
+      });
+      return;
+    }
+    NSString *helper = update_prepare_helper(&why);
+    if (!helper) {
       update_log([NSString stringWithFormat:@"failed: %@", why]);
+      dispatch_async(dispatch_get_main_queue(), ^{
+        update_applying_now = NO;
+        update_staged = app;
+        update_staged_build = newBuild;
+      });
       update_say(@"failed", -1, why);
       return;
     }
-    NSString *caches = NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES).firstObject;
-    NSString *updates = [[caches stringByAppendingPathComponent:bundle_id] stringByAppendingPathComponent:@"updates"];
-    // (the zip it came of, downloaded or made from a delta)
-    [fm removeItemAtPath:[updates stringByAppendingPathComponent:applied_file] error:NULL];
-    [fm removeItemAtPath:[updates stringByAppendingPathComponent:[applied_file stringByAppendingString:@".raw"]] error:NULL];
-    update_log(@"in place; opened again as this one quits");
+    NSString *acceptPath = [stateDir stringByAppendingPathComponent:[NSString stringWithFormat:@".apply-accept-%d-%u",
+                                                                                               (int)getpid(), arc4random()]];
+    NSArray<NSString *> *args = @[
+      @"apply-mac",
+      @"--target", here.path,
+      @"--staged", app.path,
+      @"--state-dir", stateDir,
+      @"--build", [NSString stringWithFormat:@"%lld", newBuild],
+      @"--prev-build", [NSString stringWithFormat:@"%d", curBuild],
+      @"--wait-pid", [NSString stringWithFormat:@"%d", (int)getpid()],
+      @"--reopen", @"1",
+      @"--health-timeout-ms", @"20000",
+      @"--require-signed", @"1",
+      @"--accept-file", acceptPath,
+    ];
+    // Wait for helper preflight acceptance BEFORE closing the app so rejections keep the user's session open.
+    if (!MB_MAC_UPDATER_SPAWN_ACCEPT(helper, args, acceptPath, &why)) {
+      [NSFileManager.defaultManager removeItemAtPath:acceptPath error:NULL];
+      update_log([NSString stringWithFormat:@"updater helper rejected apply: %@", why ?: @"unknown"]);
+      dispatch_async(dispatch_get_main_queue(), ^{
+        update_applying_now = NO;
+        if (!update_is_bad_build(newBuild)) {
+          update_staged = app;
+          update_staged_build = newBuild;
+        }
+      });
+      update_say(@"failed", -1, why ?: @"updater rejected update");
+      return;
+    }
+    update_log([NSString stringWithFormat:@"updater helper accepted build %lld; terminating app", newBuild]);
     dispatch_async(dispatch_get_main_queue(), ^{
-      // opened again once this process has ended, said on the update's log (the app's path as $0, the log's as $1:
-      // nothing in them read as the shell's)
-      NSTask *again = [NSTask new];
-      again.launchPath = @"/bin/sh";
-      again.arguments = @[
-        @"-c",
-        [NSString stringWithFormat:@"while /bin/kill -0 %d 2>/dev/null; do /bin/sleep 0.2; done; "
-                                   @"/usr/bin/open \"$0\" && echo \"$(/bin/date) opened $0\" >> \"$1\"",
-                                   getpid()],
-        here.path, update_log_path()
-      ];
-      [again launch];
-      [NSApp terminate:nil];
+      MB_MAC_TERMINATE();
     });
   });
 }

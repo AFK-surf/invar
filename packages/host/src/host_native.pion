@@ -257,6 +257,7 @@ extern "C" fn c_update_fetch(
 ) -> Unit = "pion_host_update_fetch"
 extern "C" fn c_update_apply(said : Ptr, said_len : Int64) -> Unit = "pion_host_update_apply"
 extern "C" fn c_update_state() -> Ptr = "pion_host_update_state"
+extern "C" fn c_update_mark_ready() -> Unit = "mb_host_update_mark_ready"
 extern "C" fn c_install_package(name : Ptr, name_len : Int64, data : Ptr, data_len : Int64) -> Unit = "pion_host_install_package"
 
 extern "C" fn c_window_setup(min_w : Double, min_h : Double, w : Double, h : Double, inset : Int) -> Unit = "mb_host_window_setup"
@@ -797,6 +798,7 @@ fn update_fetch(url : String, sha256 : String, size : Double, name : String, now
 
 fn update_apply(said : String) -> Unit { c_update_apply(str_data_ptr(said), said.length().to_int64()) }
 fn update_state() -> String { take_c_str(c_update_state()) }
+fn update_mark_ready() -> Unit { c_update_mark_ready() }
 
 fn install_package(name : String, data : Bytes) -> Unit {
   c_install_package(str_data_ptr(name), name.length().to_int64(), bytes_data_ptr(data), data.length().to_int64())

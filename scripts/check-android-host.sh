@@ -177,6 +177,7 @@ if [ -n "$NDK_CC" ]; then
     mb_host_wake_now_ptr
     mb_host_set_ime
     mb_host_ime_field_session
+    mb_host_update_mark_ready
     mb_host_ime_let_go
     mb_host_shape
     mb_host_image_load

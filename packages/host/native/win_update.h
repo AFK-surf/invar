@@ -92,6 +92,8 @@ moonbit_string_t mb_host_update_state(void) {
   return s;
 }
 
+void mb_host_update_mark_ready(void) {}
+
 static void update_log(const WCHAR *fmt, ...) {
   WCHAR line[600];
   va_list a;

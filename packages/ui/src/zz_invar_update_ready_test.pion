@@ -1,0 +1,18 @@
+// Regression test proving `ui::update_mark_ready()` forwards cleanly to `hostapi::update_mark_ready()`
+// in both debug and `--release` builds.
+import "hostapi"
+
+test "ui_update_mark_ready_forwards_to_host_ext" {
+  let prev = hostapi::host_ext()
+  let calls = [0]
+  let ext = hostapi::HostExt::noop()
+  ext.update_mark_ready = fn() -> Unit {
+    calls[0] = calls[0] + 1
+  }
+  hostapi::set_host_ext(ext)
+  update_mark_ready()
+  hostapi::set_host_ext(prev)
+  if calls[0] != 1 {
+    panic("ui::update_mark_ready must invoke hostapi::update_mark_ready")
+  }
+}
