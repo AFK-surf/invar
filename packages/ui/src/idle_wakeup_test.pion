@@ -253,3 +253,70 @@ test "cycle_resident wake_from sleeps resident_next until active phase and respe
   assert_idle_wakeup(next5 == 9300.0, "re-quieting sibling must restore resident_next to 9300.0, got \{next5}")
   t.dispose()
 }
+
+test "quiet_cycles short-circuits View::cycle evaluation while a sibling active spinner drives beat" {
+  let quiet = signals::signal(true)
+  let quiet_evals : mbt_compat::Ref[Int] = mbt_compat::ref_new(0)
+  let active_evals : mbt_compat::Ref[Int] = mbt_compat::ref_new(0)
+  let t = Tester::new(fn(_c) { () }, w=300.0, h=200.0, platform=0)
+  set_view_app(fn(root : view::View) {
+    let _ = root.box(fn(panel : view::View) {
+      let _ = panel
+      .width(view::Live::Is(Some(80.0)))
+      .height(view::Live::Is(Some(80.0)))
+      .quiet_cycles(view::Live::By(fn() { quiet.get() }))
+      let _ = panel.box(fn(spin : view::View) {
+        let _ = spin
+        .width(view::Live::Is(Some(16.0)))
+        .height(view::Live::Is(Some(16.0)))
+        .ground(view::Live::Is(0x3366CCFFL))
+        .turn(
+          view::Live::By(fn() {
+            quiet_evals.v = quiet_evals.v + 1
+            spin.cycle(800.0) * 2.0 * 3.141592653589793
+          }),
+          drawn=true,
+        )
+      })
+    })
+    // Active sibling spinner outside quiet_cycles drives `beat` every frame.
+    let _ = root.box(fn(live : view::View) {
+      let _ = live
+      .width(view::Live::Is(Some(16.0)))
+      .height(view::Live::Is(Some(16.0)))
+      .ground(view::Live::Is(0xCC3333FFL))
+      .turn(
+        view::Live::By(fn() {
+          active_evals.v = active_evals.v + 1
+          live.cycle(800.0) * 2.0 * 3.141592653589793
+        }),
+        drawn=true,
+      )
+    })
+  })
+  t.draw()
+  let q0 = quiet_evals.v
+  let a0 = active_evals.v
+  let t0 = t.time()
+  for i in 1..<6 {
+    t.frame_at(t0 + i.to_double() * 16.0)
+  }
+  assert_idle_wakeup(
+    active_evals.v > a0 + 3,
+    "active sibling spinner must keep advancing beat (\{a0} -> \{active_evals.v})",
+  )
+  assert_idle_wakeup(
+    quiet_evals.v == q0,
+    "quiet_cycles must short-circuit View::cycle before subscribing to beat (\{q0} -> \{quiet_evals.v})",
+  )
+  // Clearing quiet_cycles resumes beat subscription immediately.
+  quiet.set(false)
+  t.frame_at(t0 + 6.0 * 16.0)
+  let q1 = quiet_evals.v
+  t.frame_at(t0 + 7.0 * 16.0)
+  assert_idle_wakeup(
+    quiet_evals.v > q1,
+    "clearing quiet_cycles must resume View::cycle evaluation on beat (\{q1} -> \{quiet_evals.v})",
+  )
+  t.dispose()
+}
