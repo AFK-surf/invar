@@ -1,0 +1,255 @@
+// Regression tests for idle UI wakeup elimination:
+// 1. View::quiet_cycles silences both View::cycle and View::cycle_resident under a visible peeking subtree
+//    and resumes immediately when cleared (plus clean teardown/unmount accounting).
+// 2. A spinning View::cycle node inside a grouped Scroll::list paces below full display rate without
+//    rebuilding the list host group or triggering whole-window redraws, and returns to single-group
+//    caching after unmount.
+// 3. Resident 10 Hz marks (View::cycle_resident) inside a grouped Scroll::list remain outside
+//    ride_note_cycling so the list keeps single-group header-only caching between 100 ms steps.
+// 4. View::cycle_resident(..., wake_from=...) sleeps Tree::resident_next until the first 100 ms step
+//    at or after wake_from, ticks every 100 ms in the active phase, and takes the minimum across
+//    multiple visible resident readers.
+
+import "mbt_compat"
+import "paint"
+import "signals"
+import "view"
+
+fn assert_idle_wakeup(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("idle_wakeup_test: " + msg)
+  }
+}
+
+test "quiet_cycles silences both wait and resident cycles under a visible peeking subtree and resumes immediately" {
+  let quiet = signals::signal(true)
+  let show_quiet_panel = signals::signal(true)
+  let t = Tester::new(fn(_c) { () }, w=300.0, h=200.0, platform=0)
+  set_view_app(fn(root : view::View) {
+    let _ = root.box(fn(panel : view::View) {
+      let _ = panel
+      .width(view::Live::Is(Some(100.0)))
+      .height(view::Live::Is(Some(100.0)))
+      .quiet_cycles(view::Live::By(fn() { quiet.get() }))
+      let _ = panel.box(fn(spin : view::View) {
+        let _ = spin
+        .width(view::Live::Is(Some(16.0)))
+        .height(view::Live::Is(Some(16.0)))
+        .ground(view::Live::Is(0x3366CCFFL))
+        .turn(view::Live::By(fn() { spin.cycle(800.0) * 2.0 * 3.141592653589793 }), drawn=true)
+      })
+      let _ = panel.box(fn(res : view::View) {
+        let _ = res
+        .width(view::Live::Is(Some(16.0)))
+        .height(view::Live::Is(Some(16.0)))
+        .ground(view::Live::Is(0xFF0000FFL))
+        .alpha(view::Live::By(fn() { 0.5 + 0.5 * res.cycle_resident(800.0) }))
+      })
+    })
+    // Unmounted quiet_cycles node must cleanly decrement counter on let_go_at / retire.
+    root.show(at_once=true, fn() { show_quiet_panel.get() }, fn(extra : view::View) {
+      let _ = extra
+      .width(view::Live::Is(Some(20.0)))
+      .height(view::Live::Is(Some(20.0)))
+      .quiet_cycles(view::Live::Is(true))
+    })
+  })
+  t.draw()
+  let tree = mbt_compat::opt_unwrap(view_tree())
+  assert_idle_wakeup(!tree.cycle_read(), "quiet_cycles must silence cycle_read on peeking subtree")
+  assert_idle_wakeup(!tree.resident_read(), "quiet_cycles must silence resident_read on peeking subtree")
+  assert_idle_wakeup(t.wanted_after() == mbt_compat::double_inf(), "quiet_cycles must ask host for no frames")
+  // Unmount the extra static quiet_cycles node; main panel is still quiet.
+  show_quiet_panel.set(false)
+  t.draw()
+  assert_idle_wakeup(!tree.cycle_read(), "main quiet_cycles panel remains silenced after sibling unmount")
+  assert_idle_wakeup(!tree.resident_read(), "main quiet_cycles resident remains silenced after sibling unmount")
+  // Clear quiet_cycles on main panel: both cycles must resume immediately.
+  quiet.set(false)
+  t.draw()
+  assert_idle_wakeup(tree.cycle_read(), "clearing quiet_cycles must resume cycle_read immediately")
+  assert_idle_wakeup(tree.resident_read(), "clearing quiet_cycles must resume resident_read immediately")
+  assert_idle_wakeup(t.wanted_after() == 0.0, "clearing quiet_cycles must resume waking frames")
+  // Toggle back to quiet: must silence again cleanly.
+  quiet.set(true)
+  t.draw()
+  assert_idle_wakeup(!tree.cycle_read(), "re-enabling quiet_cycles must silence cycle_read")
+  assert_idle_wakeup(!tree.resident_read(), "re-enabling quiet_cycles must silence resident_read")
+  assert_idle_wakeup(t.wanted_after() == mbt_compat::double_inf(), "re-enabling quiet_cycles must ask for no frames")
+  t.dispose()
+}
+
+test "a spinning node inside a grouped Scroll::list still paces below full display rate without rebuilding the list group" {
+  let s = view::Scroll::list()
+  let active = signals::signal(true)
+  let t = Tester::new(fn(_c) { () }, platform=2, w=400.0, h=600.0)
+  t.set_groups(true)
+  set_view_app(fn(root : view::View) {
+    let _ = root.box(fn(col : view::View) {
+      let _ = col.width(view::Live::Is(Some(400.0))).height(view::Live::Is(Some(600.0)))
+      let _ = col.scrolls_window(
+        s,
+        fn() { mbt_compat::arr_makei(20, fn(k) { k }) },
+        est=48.0,
+        follows=fn() { false },
+        fn(row : view::View, i : Int) {
+          let _ = row
+          .height(view::Live::Is(Some(48.0)))
+          .ground(view::Live::Is(if i % 2 == 0 { 0x3366CCFFL } else { 0xEEEEEEFFL }))
+          if i == 2 {
+            row.show(at_once=true, fn() { active.get() }, fn(spin : view::View) {
+              let _ = spin
+              .width(view::Live::Is(Some(12.0)))
+              .height(view::Live::Is(Some(12.0)))
+              .lines(
+                view::Live::Is([
+                  paint::line(
+                    paint::arc(6.0, 6.0, 5.0, from=0.0, sweep=2.0 * 3.141592653589793),
+                    width=2.0,
+                    color=0xCCCCCCFFL,
+                  ),
+                  paint::line(
+                    paint::arc(6.0, 6.0, 5.0, from=0.0, sweep=0.5 * 3.141592653589793),
+                    width=2.0,
+                    color=0x3366CCFFL,
+                  ),
+                ]),
+              )
+              .turn(view::Live::By(fn() { spin.cycle(800.0) * 2.0 * 3.141592653589793 }), drawn=true)
+            })
+          }
+        },
+      )
+    })
+  })
+  t.draw()
+  t.check_looks(false)
+  // One warm-up frame after disabling looks_check so Damage compares grouped vs grouped.
+  t.frame_at(t.time() + 1000.0 / 120.0)
+  let g0 = ride_groups_made.v
+  let t0 = t.time()
+  let mut max_share = 0.0
+  let mut whole_count = 0
+  let rates : Array[Double] = []
+  for i in 0..<6 {
+    t.frame_at(t0 + (i + 1).to_double() * 1000.0 / 120.0)
+    if presented_share.v > max_share {
+      max_share = presented_share.v
+    }
+    if presented.why() == 5 {
+      whole_count = whole_count + 1
+    }
+    rates.push(t.frames_paced())
+  }
+  let g1 = ride_groups_made.v
+  assert_idle_wakeup(g1 - g0 == 0, "spinning child in grouped Scroll::list rebuilt \{g1 - g0} host groups")
+  assert_idle_wakeup(whole_count == 0, "spinning child triggered \{whole_count} whole-window redraws (max_share=\{max_share})")
+  assert_idle_wakeup(max_share < 0.05, "spinning child damaged \{max_share} of window")
+  assert_idle_wakeup(rates[5] == 30.0, "12pt spinner in grouped Scroll::list should pace to 30 Hz, got \{rates[5]}")
+  // Scrolling with a live spinner still matches built-whole identically.
+  t.check_looks(true)
+  t.wheel(200.0, 200.0, -80.0)
+  t.frame_at(t.time() + 16.0)
+  // Once the spinner unmounts, the list returns to single-group caching.
+  t.check_looks(false)
+  active.set(false)
+  t.draw()
+  t.frame_at(t.time() + 16.0)
+  assert_idle_wakeup(list_heads.length() == 1, "list should resume single-group caching after spinner unmounts, got \{list_heads.length()}")
+  t.dispose()
+}
+
+test "resident 10 Hz mark inside grouped Scroll::list retains single-group header caching" {
+  let s = view::Scroll::list()
+  let t = Tester::new(fn(_c) { () }, platform=2, w=400.0, h=600.0)
+  t.set_groups(true)
+  set_view_app(fn(root : view::View) {
+    let _ = root.box(fn(col : view::View) {
+      let _ = col.width(view::Live::Is(Some(400.0))).height(view::Live::Is(Some(600.0)))
+      let _ = col.scrolls_window(
+        s,
+        fn() { mbt_compat::arr_makei(20, fn(k) { k }) },
+        est=48.0,
+        follows=fn() { false },
+        fn(row : view::View, i : Int) {
+          let _ = row
+          .height(view::Live::Is(Some(48.0)))
+          .ground(view::Live::Is(if i % 2 == 0 { 0x3366CCFFL } else { 0xEEEEEEFFL }))
+          if i == 2 {
+            let _ = row.box(fn(mark : view::View) {
+              let _ = mark
+              .width(view::Live::Is(Some(12.0)))
+              .height(view::Live::Is(Some(12.0)))
+              .ground(view::Live::Is(0xFF8800FFL))
+              .alpha(view::Live::By(fn() { 0.4 + 0.6 * mark.cycle_resident(1000.0) }))
+            })
+          }
+        },
+      )
+    })
+  })
+  t.draw()
+  t.check_looks(false)
+  t.frame_at(t.time() + 16.0)
+  assert_idle_wakeup(list_heads.length() == 1, "resident 10 Hz mark in Scroll::list must retain single-group list_heads==1, got \{list_heads.length()}")
+  t.dispose()
+}
+
+test "cycle_resident wake_from sleeps resident_next until active phase and respects sibling readers" {
+  let quiet_fast = signals::signal(true)
+  let t = Tester::new(fn(_c) { () }, w=300.0, h=200.0, platform=0)
+  set_view_app(fn(root : view::View) {
+    let _ = root.box(fn(eye : view::View) {
+      let _ = eye
+      .width(view::Live::Is(Some(20.0)))
+      .height(view::Live::Is(Some(20.0)))
+      .ground(view::Live::Is(0x3366CCFFL))
+      .alpha(view::Live::By(fn() {
+        let p = eye.cycle_resident(5000.0, wake_from=4250.0)
+        if p >= 0.85 { 0.5 } else { 1.0 }
+      }))
+    })
+    let _ = root.box(fn(sib_wrap : view::View) {
+      let _ = sib_wrap
+      .width(view::Live::Is(Some(20.0)))
+      .height(view::Live::Is(Some(20.0)))
+      .quiet_cycles(view::Live::By(fn() { quiet_fast.get() }))
+      let _ = sib_wrap.box(fn(sib : view::View) {
+        let _ = sib
+        .width(view::Live::Is(Some(16.0)))
+        .height(view::Live::Is(Some(16.0)))
+        .ground(view::Live::Is(0x00AA44FFL))
+        .alpha(view::Live::By(fn() { 0.5 + 0.5 * sib.cycle_resident(1000.0) }))
+      })
+    })
+  })
+  t.frame_at(0.0)
+  let tree = mbt_compat::opt_unwrap(view_tree())
+  assert_idle_wakeup(tree.resident_read(), "wake_from reader must report resident_read() == true")
+  // wake_from=4250.0 rounds up to first 100 ms resident step = 4300.0.
+  let next0 = tree.resident_next()
+  assert_idle_wakeup(next0 == 4300.0, "at t=0 resident_next must sleep to 4300.0, got \{next0}")
+  // Mid-sleep phase at t=1500.0 still sleeps to 4300.0.
+  t.frame_at(1500.0)
+  let next1 = tree.resident_next()
+  assert_idle_wakeup(next1 == 4300.0, "at t=1500 resident_next must sleep to 4300.0, got \{next1}")
+  // Inside active phase at t=4300.0: ticks every 100 ms.
+  t.frame_at(4300.0)
+  let next2 = tree.resident_next()
+  assert_idle_wakeup(next2 == 4400.0, "at t=4300 active phase must tick at 4400.0, got \{next2}")
+  // Next period static phase at t=5000.0: sleeps to 5000 + 4300 = 9300.0.
+  t.frame_at(5000.0)
+  let next3 = tree.resident_next()
+  assert_idle_wakeup(next3 == 9300.0, "at t=5000 next period must sleep to 9300.0, got \{next3}")
+  // Un-quiet normal sibling reader at t=5000.0: minimum next step must drop to 5100.0.
+  quiet_fast.set(false)
+  t.frame_at(5000.0)
+  let next4 = tree.resident_next()
+  assert_idle_wakeup(next4 == 5100.0, "visible normal resident sibling must pull resident_next to 5100.0, got \{next4}")
+  // Re-quiet normal sibling: resident_next returns to 9300.0.
+  quiet_fast.set(true)
+  t.frame_at(5000.0)
+  let next5 = tree.resident_next()
+  assert_idle_wakeup(next5 == 9300.0, "re-quieting sibling must restore resident_next to 9300.0, got \{next5}")
+  t.dispose()
+}

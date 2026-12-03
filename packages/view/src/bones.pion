@@ -6,7 +6,7 @@
 // source_commit: d536ee5d02ecf50c56bc60c39e79b8e6f219ca10
 // api_map_sha256: none
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 820f06d987a04cea127d17aa077f7a39114b9e930f7c8200089d5547d84dc300
+// abi-sha256: f23575659ff73e12a9f9984cae3fb94724eaa06e50164e6905d7da8d778f444e
 
 // Bones (a skeleton): what is waited on, drawn as it will be (ui's bones.mbt, an old view's Ctx::bones, the one way
 // both are drawn). A node said to be in its bones (View::bones) and all it holds are drawn so by what draws the tree:

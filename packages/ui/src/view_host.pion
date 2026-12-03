@@ -2352,6 +2352,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
       }
     }
     if a <= 0.002 {
+      ride_note_cycling(tree, cid)
       if c.image is Some(_) && c.bones == 0L {
         self.ride_spot(c, x, y, s, a, false)
       }
@@ -2366,6 +2367,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
     if turn != 0.0 {
       ride_spoil()
     }
+    ride_note_cycling(tree, cid)
     let ground_drawn = if (pflags & view::PAINT_GROUND_DRAWN) != 0 { tree.ground_drawn_of(c.id) } else { view::ground_as_laid }
     // (in the window's stack of layers, held by the root after what is in none of it: what clipped before it is none
     // of its, out of the way by now; the old layers under it first)
@@ -3406,6 +3408,7 @@ fn Ctx::view_drawn(self : Ctx, tree : view::Tree, c : view::Content, x : Double,
     }
     turn_insts_clip(self.inst, i0, self.ninst, r, px, py, clip_top())
   }
+  ride_note_cycling(tree, cid)
   if block_hit {
     view_paint_work.copied = view_paint_work.copied + 1
   }

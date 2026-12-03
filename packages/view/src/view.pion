@@ -6,7 +6,7 @@
 // source_commit: d536ee5d02ecf50c56bc60c39e79b8e6f219ca10
 // api_map_sha256: none
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 820f06d987a04cea127d17aa077f7a39114b9e930f7c8200089d5547d84dc300
+// abi-sha256: f23575659ff73e12a9f9984cae3fb94724eaa06e50164e6905d7da8d778f444e
 
 import "flex"
 import "halt"
@@ -1412,6 +1412,8 @@ fn Tree::made(self : Tree, parent : Int, words_as_said? : Bool, loc? : String) -
         self.behind_set -= 1
       }
       n.behind = false
+      // INVAR-EXT: clear quiet_cycles side-table entry on slot reuse
+      self.quiet_cycles_clear_node(i)
       if n.transitions_only {
         self.transitions_only_set -= 1
       }
@@ -2076,6 +2078,8 @@ fn Tree::cycle_readers_clear(self : Tree) -> Unit {
       tree_cycle_readers.v = []
     }
   }
+  // INVAR-EXT: clear per-Tree resident_windows and quiet_cycles side tables on Tree::dispose
+  self.cycle_extra_clear()
 }
 
 ///|
@@ -2084,6 +2088,10 @@ fn Tree::cycle_readers_clear(self : Tree) -> Unit {
 /// (Tree::cycle_read); as Ctx::cycle is an old view's.
 pub fn View::cycle(self : View, period : Double) -> Double {
   self.tree.clock_read_in_binding("cycle")
+  // INVAR-EXT: quiet_cycles silences ambient cycles on covered/peeking subtrees
+  if self.tree.quiet_cycles_at(self.at) {
+    return 0.0
+  }
   let t = self.tree.beat.get()
   let readers = self.tree.cycle_readers_get()
   let read = (self.gen, t)
@@ -2123,12 +2131,30 @@ fn Tree::beat_set(self : Tree, ms : Double) -> Unit {
 /// Where a cycle of `period` ms is on the resident clock's steps (0 to 1, from moment 0 on), followed: for an endless
 /// decoration (a working mark's spokes, a waiting mark's breath) drawn anew only at each step, as an old view's resident
 /// cycle is (Ctx::cycle's `resident`): what hosts the tree wakes for its next step, said `later` (Tree::resident_next),
-/// not a frame after each frame.
-pub fn View::cycle_resident(self : View, period : Double) -> Double {
+/// not a frame after each frame. When `wake_from` > 0 (ms into each period), the decoration stays static during
+/// `[0, wake_from)` so `Tree::resident_next` sleeps until the first resident step at or after `wake_from`.
+// INVAR-EXT: quiet_cycles + wake_from sleep window support on View::cycle_resident
+pub fn View::cycle_resident(self : View, period : Double, wake_from? : Double) -> Double {
+  let wake_from = match wake_from { Some(__mbt_v) => __mbt_v, None => 0.0 }
+  if self.tree.quiet_cycles_at(self.at) {
+    return 0.0
+  }
   let t = self.tree.resident.get()
   let read = (self.gen, t)
   if mbt_compat::ordered_map_get_mapkey(self.tree.resident_readers, self.at) != Some(read) {
     self.tree.resident_readers.set(self.at, read)
+  }
+  if wake_from > 0.0 && period > resident_step_ms {
+    let windows = self.tree.resident_windows_get()
+    let win = (self.gen, period, wake_from)
+    if mbt_compat::ordered_map_get_mapkey(windows, self.at) != Some(win) {
+      windows.set(self.at, win)
+    }
+  } else {
+    match self.tree.resident_windows_opt() {
+      Some(windows) if mbt_compat::ordered_map_contains_mapkey(windows, self.at) => windows.remove(self.at)
+      _ => ()
+    }
   }
   if period <= 0.0 {
     return 0.0
@@ -2193,10 +2219,16 @@ fn Tree::node_visible(self : Tree, at : Int, allow_self_alpha_zero~ : Bool) -> B
   let mut held_s = 1.0
   let mut held_lh = 0.0
   let mut extra = 0.0
+  // INVAR-EXT: hoist active quiet_cycles map once per node_visible walk
+  let quiet_nodes = self.quiet_cycles_active_nodes()
   for let mut k = chain.length() - 1; k >= 0; k = k - 1 {
     let idx = chain[k]
     let m = self.nodes[idx]
-    if m.out {
+    let is_quiet = match quiet_nodes {
+      Some(qn) => mbt_compat::ordered_map_contains_mapkey(qn, idx)
+      Option::None => false
+    }
+    if m.out || is_quiet {
       return false
     }
     if sticks {
@@ -2301,8 +2333,16 @@ fn Tree::resident_found(self : Tree, now : Double) -> Bool {
       gone.push(at)
     }
   }, None => break } } }
-  for at in gone {
-    self.resident_readers.remove(at)
+  // INVAR-EXT: drop stale resident_windows alongside gone resident_readers
+  if !gone.is_empty() {
+    let windows = self.resident_windows_opt()
+    for at in gone {
+      self.resident_readers.remove(at)
+      match windows {
+        Some(w) => w.remove(at)
+        Option::None => ()
+      }
+    }
   }
   if self.resident_readers.is_empty() {
     return false
@@ -2378,9 +2418,52 @@ fn Tree::resident_found(self : Tree, now : Double) -> Bool {
 }
 
 ///|
-/// The resident clock's next step after the moment drawn now (Tree::drawn_at's).
+/// The resident clock's next active step after the moment drawn now (Tree::drawn_at's): respects `wake_from` windows
+/// declared via `View::cycle_resident` so decorations with long static phases sleep until their next changing step.
+// INVAR-EXT: wake_from sleep window scheduling in Tree::resident_next
 pub fn Tree::resident_next(self : Tree) -> Double {
-  resident_of(self.clock.untracked()) + resident_step_ms
+  let now = resident_of(self.clock.untracked())
+  let step_next = now + resident_step_ms
+  let windows = match self.resident_windows_opt() {
+    Some(w) if !w.is_empty() => w
+    _ => return step_next
+  }
+  let cur = self.resident.untracked()
+  let mut best = 0.0
+  let mut has_best = false
+  { let __mbt_mit = mbt_compat::ordered_map_iter_lazy(self.resident_readers); while true { match (__mbt_mit.next)() { Some((at, r)) => {
+    let (gen, read) = r
+    if !self.alive_id(NodeId::{ at: at, gen: gen }) || read != cur || !self.resident_visible(at) {
+      continue
+    }
+    let next = match mbt_compat::ordered_map_get_mapkey(windows, at) {
+      Some((wgen, period, wake_from)) if wgen == gen && period > resident_step_ms && wake_from > 0.0 => {
+        let cycle_start = (now / period).floor() * period
+        let phase = now - cycle_start
+        if phase < wake_from {
+          let wake_step = (wake_from / resident_step_ms).ceil() * resident_step_ms
+          let target = cycle_start + wake_step
+          if target > now {
+            target
+          } else {
+            step_next
+          }
+        } else {
+          step_next
+        }
+      }
+      _ => step_next
+    }
+    if !has_best || next < best {
+      best = next
+      has_best = true
+    }
+  }, None => break } } }
+  if has_best {
+    best
+  } else {
+    step_next
+  }
 }
 
 ///|
@@ -4115,6 +4198,7 @@ enum Prop {
   WordsTabular
   ContentLens
   CutMiddle
+  QuietCycles
 }
 
 ///|
@@ -4239,6 +4323,7 @@ pub fn Prop::to_string(self : Prop) -> String {
       .WordsTabular => "WordsTabular"
       .ContentLens => "ContentLens"
       .CutMiddle => "CutMiddle"
+      .QuietCycles => "QuietCycles"
     })
   }
   __mbt_show_run()
@@ -4399,6 +4484,7 @@ fn Prop::ord(self : Prop) -> Int {
     .FitKeeps => 110
     .Blur => 111
     .CutMiddle => 112
+    .QuietCycles => 113
   }
 }
 
@@ -10664,6 +10750,8 @@ fn Tree::let_go_at(self : Tree, at : Int, gen : Int) -> Unit {
   }
   n.transitions_only = false
   n.behind = false
+  // INVAR-EXT: clear quiet_cycles side-table entry on let_go_at
+  self.quiet_cycles_clear_node(at)
   if n.default_press {
     self.defaults_set -= 1
   }
@@ -10878,6 +10966,8 @@ fn Tree::retire_parked_at(self : Tree, at : Int, gen : Int) -> Unit {
   }
   n.transitions_only = false
   n.behind = false
+  // INVAR-EXT: clear quiet_cycles side-table entry on retire_parked_at
+  self.quiet_cycles_clear_node(at)
   if n.default_press {
     self.defaults_set -= 1
   }
@@ -14329,6 +14419,8 @@ fn Tree::drain_parked_garbage(self : Tree) -> Unit {
     n.forward_when = Option::None
     n.said = Option::None
     n.said_hidden = false
+    // INVAR-EXT: clear quiet_cycles side-table entry on drain_parked_garbage
+    self.quiet_cycles_clear_node(at)
     n.bone_whole = false
     n.cut = false
     n.pressed_cell = Option::None
