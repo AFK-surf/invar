@@ -16989,6 +16989,10 @@ fn Tree::each_drawn_in_order(self : Tree, f : (Int, Int, Content, Double, Double
 
 ///|
 // INVAR-EXT: Cold row-grid undo helper extracted from Tree::each_drawn_in_order.
+// (grown from its top on its block's way (flip_in's), or cut as tall as that way has it (Tree::grown_cut_of):
+// where that way has it, its row's put on the grid taken back, so that its foot, which the way holds where it
+// is, is not seen to shake by half a pixel as its row is put on the grid frame by frame against its growth)
+// (never over the top of what cuts it as it is drawn, its row's or one in it: cut there as it opens)
 fn Tree::each_drawn_row_grid_adjust(
   self : Tree,
   node_at : Int,
@@ -17025,6 +17029,7 @@ fn Tree::each_drawn_apply_map_checks(
   let mut y = y0
   let mut ly = ly0
   let mut a = a0
+  // (held at a top as what scrolls it moves: View::sticky / View::sticky_section; none said, nothing looked at)
   if has_stickies && (map_bits & paint_map_sticky) != 0 && mbt_compat::ordered_map_contains_mapkey(self.stickies, node_at) {
     let dy = self.sticky_dy_plain_arrays(i, node_at, n, y, s, wy, ws)
     if dy != 0.0 {
@@ -17038,6 +17043,8 @@ fn Tree::each_drawn_apply_map_checks(
       ly = ly + dy
     }
   }
+  // (what reveals what it holds, its reveal not yet begun (a face still on its way to it): none of it seen, it
+  // and all it holds, as the paint draws none of it: View::spatial_reveal)
   if has_reveals && (map_bits & paint_map_reveal) != 0 && self.reveal_waits(node_at, n.gen) {
     a = 0.0
   }
@@ -17045,7 +17052,9 @@ fn Tree::each_drawn_apply_map_checks(
 }
 
 ///|
-// INVAR-EXT: Compact non-flying walk extracted from Tree::each_drawn_in_order to cut register spills & RC overhead.
+// INVAR-EXT: Compact non-flying walk extracted from Tree::each_drawn_in_order (when !flying && !has_shared_moving &&
+// offsets is None) to cut register spills & RC overhead. Mirrors `each_drawn_walk_full` line-for-line on all shared
+// steps: any upstream sync or behavior change MUST update both `each_drawn_walk_full` and `each_drawn_walk_fast`.
 fn Tree::each_drawn_walk_fast(
   self : Tree,
   f : (Int, Int, Content, Double, Double, Double, Double, Double, Double) -> Bool,
@@ -17206,7 +17215,8 @@ fn Tree::each_drawn_walk_fast(
 }
 
 ///|
-// INVAR-EXT: Full walk (flights, shared_moving, or custom scroll offsets) extracted from Tree::each_drawn_in_order.
+// INVAR-EXT: Full walk (flights, shared_moving, or custom scroll offsets) extracted from Tree::each_drawn_in_order;
+// preserves upstream comments verbatim for 1:1 sync traceability (keep `each_drawn_walk_fast` in sync).
 fn Tree::each_drawn_walk_full(
   self : Tree,
   f : (Int, Int, Content, Double, Double, Double, Double, Double, Double) -> Bool,
@@ -17233,6 +17243,7 @@ fn Tree::each_drawn_walk_full(
   rg : Double,
   len : Int,
 ) -> Unit {
+  // INVAR-EXT: hoist invariant arrays/flags and short-circuit rows_at >= 0 before grown_cut_at
   let nodes = self.nodes
   let order = self.order
   let order_holder = self.order_holder
@@ -17241,6 +17252,8 @@ fn Tree::each_drawn_walk_full(
   let mut i = 0
   let mut cur_len = len
   while i < cur_len {
+    // (each read and written unchecked: `i` within `cur_len <= order.length()`, the order's three arrays as long as it,
+    // each node it names one of the tree's, what holds it before it in the order, the walk's room fitted to `len`)
     let h = order_holder[i]
     if passing && h > 0 && nd[i] >= order_end[i] {
       i = order_end[i]
@@ -17248,10 +17261,15 @@ fn Tree::each_drawn_walk_full(
     }
     let node_at = order[i]
     let n = nodes[node_at]
+    // (left out: it and all it holds, the order's run of them passed over at once)
     if n.out || (inputs_only && n.inputs_in == 0) {
       i = order_end[i]
       continue
     }
+    // (where it is in what holds it, drawn as big as that is; its own scale about its point: its origin drawn in as far
+    // as that leaves it)
+    // (drawn off where it is laid out, drawn only, by whole pixels where the host says how many a point, or exactly as
+    // far as said where it says so: View::drawn_off)
     let mut ox = 0.0
     let mut oy = 0.0
     {
@@ -17259,11 +17277,16 @@ fn Tree::each_drawn_walk_full(
       ox = doff.0
       oy = doff.1
     }
+    // (whole pixels of the host's, in its own terms, as an old view's look's dx is before what holds it is drawn
+    // bigger or smaller: draw.mbt's on_pixels(look.dx, scale))
     if (ox != 0.0 || oy != 0.0) && g > 0.0 && !n.look.drawn_exact {
       ox = (ox * g).round() / g
       oy = (oy * g).round() / g
     }
+    // (numbers each its own, no tuple of them made for each node)
     let mut s = n.ls
+    // (and were nothing grown or shrunk nor drawn off: its words set on the pixels there, then drawn off by whole
+    // pixels, as an old view's are painted where they are laid out and then moved by its look)
     let mut lx = n.lx
     let mut ly = n.ly
     let mut x = lx + ox
@@ -17274,10 +17297,13 @@ fn Tree::each_drawn_walk_full(
       y = y + d * n.lpy
     }
     let mut a = n.la
+    // (as far as a column scrolls it now (Node's scroll_off), but where `offsets` says it is not: what it holds drawn
+    // as it is placed in it, it drawn off as a whole by what hosts it, a page's list's header)
     if n.scroll_off is Some(_) {
       if n.list_rows && rg > 0.0 {
         rows_at = i
       }
+      // INVAR-EXT: check offsets before matching n.content to avoid copying 50-field Content when offsets is None
       if (match offsets {
         Some(o) => match n.content {
           Some(c) => o(c)
@@ -17304,6 +17330,7 @@ fn Tree::each_drawn_walk_full(
       }
       if flying {
         a = wa[h] * a * self.held_a(order[h])
+        // (what flies apart from an old copy that holds it drawn nowhere in it: View::flies_apart)
         if self.apart_hidden(node_at) {
           a = 0.0
         }
@@ -17312,6 +17339,7 @@ fn Tree::each_drawn_walk_full(
       }
       lx = ux[h] + lx
       ly = uy[h] + ly
+      // (a mark over what flies: at its own size by its nearest corner, going as the way goes: Tree::mark_on_flight)
       if flying && n.flight_mark {
         match self.mark_on_flight(node_at, fn(o) { (wx[o], wy[o], ws[o]) }) {
           Some((mx, my, ms, ma)) => {
@@ -17323,6 +17351,8 @@ fn Tree::each_drawn_walk_full(
           Option::None => ()
         }
       }
+      // (a page's list's row on its host's pixels, drawn as big as it is laid out: its top the grid's own number for
+      // where it is, however it was summed there: row_on_grid)
       if rows_at >= 0 {
         if h == rows_at {
           if s == 1.0 {
@@ -17334,6 +17364,10 @@ fn Tree::each_drawn_walk_full(
             n.grid_put = 0.0
           }
         } else {
+          // (grown from its top on its block's way (flip_in's), or cut as tall as that way has it (Tree::grown_cut_of):
+          // where that way has it, its row's put on the grid taken back, so that its foot, which the way holds where it
+          // is, is not seen to shake by half a pixel as its row is put on the grid frame by frame against its growth)
+          // (never over the top of what cuts it as it is drawn, its row's or one in it: cut there as it opens)
           let mut need_grid_adj = false
           let mut check_grown_cut = false
           {
@@ -17350,6 +17384,7 @@ fn Tree::each_drawn_walk_full(
         }
       }
     }
+    // (on a flight's way: where the flight has it in the window, nothing that holds it counted, shared.mbt)
     if flying {
       match n.lift {
         Some(l) => {
@@ -17396,11 +17431,14 @@ fn Tree::each_drawn_walk_full(
           0
         }
         let skip = f(i, pflags, c, x, y, a, s, lx, ly)
+        // (only `f` can dispose or shrink `order` (the tree let go of from inside `f`: nothing more of it walked, as it
+        // went before); sync `cur_len` here instead of calling `order.length()` on every node)
         let o_len = self.order.length()
         if o_len < cur_len {
           cur_len = o_len
         }
         if skip {
+          // (what it holds drawn by `f` as it was: passed over, as one left out is)
           i = if i < cur_len { order_end[i] } else { cur_len }
           continue
         }

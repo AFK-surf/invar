@@ -414,6 +414,8 @@ pub fn hash_combine(a : Int, b : Int) -> Int {
 }
 
 /// FNV-1a over the UTF-8 bytes of `s`, finalized with `hash_mix`.
+/// Keep the 4-byte-unrolled body in sync with `impl MapKey for String::key_hash`
+/// (inlined there to remain a zero-call leaf function; parity enforced in `ordered_map_test.pion`).
 pub fn hash_string(s : String) -> Int {
   let mut h = -2128831035
   let n = s.length()
@@ -548,7 +550,8 @@ impl MapKey for String {
   fn key_hash(self : String) -> Int {
     // Fast FNV-1a over raw UTF-8 code units (internal bucket placement only;
     // `MbtHash` / `mbt_hash` retains bit-for-bit MoonBit UTF-16 xxHash32).
-    // Inlined directly to avoid nested `hash_string` + `hash_mix` calls on every lookup.
+    // Inlined directly from `hash_string` to remain a zero-call leaf function;
+    // keep both implementations identical (parity enforced in `ordered_map_test.pion`).
     let mut h = -2128831035
     let n = self.length()
     let mut i = 0
