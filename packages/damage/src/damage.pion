@@ -1065,87 +1065,27 @@ fn Damage::pair_step_from(
 
 /// Compare instance `ka` of `a` and `kb` of `b`, returning `-1` when all 60 numbers match or the 8-slot chunk offset
 /// (`0, 8, 16, ..., 56`) of the first differing chunk.
+/// Kept as a compact 4-slot loop (`60 = 15 * 4`, zero tail branch): fully unrolling all 60 indexed checks emits >2 KB
+/// of bounds-checked Wasm bytecode that blows past V8's inlining/tiering threshold (3.2x–3.8x hover/idle regression on
+/// Wasm32) and also hurts native I-cache footprint.
 fn same_pair_diff(a : FixedArray[Double], ka : Int, b : FixedArray[Double], kb : Int) -> Int {
   let oa = ka * inst_size
   let ob = kb * inst_size
   guard oa >= 0 && ob >= 0 && oa + inst_size <= a.length() && ob + inst_size <= b.length() else {
     halt::saying("damage: an instance past its frame", loc="damage.pion:same_pair_diff")
   }
-  if a[oa] != b[ob] ||
-  a[oa + 1] != b[ob + 1] ||
-  a[oa + 2] != b[ob + 2] ||
-  a[oa + 3] != b[ob + 3] ||
-  a[oa + 4] != b[ob + 4] ||
-  a[oa + 5] != b[ob + 5] ||
-  a[oa + 6] != b[ob + 6] ||
-  a[oa + 7] != b[ob + 7] {
-    return 0
-  }
-  if a[oa + 8] != b[ob + 8] ||
-  a[oa + 9] != b[ob + 9] ||
-  a[oa + 10] != b[ob + 10] ||
-  a[oa + 11] != b[ob + 11] ||
-  a[oa + 12] != b[ob + 12] ||
-  a[oa + 13] != b[ob + 13] ||
-  a[oa + 14] != b[ob + 14] ||
-  a[oa + 15] != b[ob + 15] {
-    return 8
-  }
-  if a[oa + 16] != b[ob + 16] ||
-  a[oa + 17] != b[ob + 17] ||
-  a[oa + 18] != b[ob + 18] ||
-  a[oa + 19] != b[ob + 19] ||
-  a[oa + 20] != b[ob + 20] ||
-  a[oa + 21] != b[ob + 21] ||
-  a[oa + 22] != b[ob + 22] ||
-  a[oa + 23] != b[ob + 23] {
-    return 16
-  }
-  if a[oa + 24] != b[ob + 24] ||
-  a[oa + 25] != b[ob + 25] ||
-  a[oa + 26] != b[ob + 26] ||
-  a[oa + 27] != b[ob + 27] ||
-  a[oa + 28] != b[ob + 28] ||
-  a[oa + 29] != b[ob + 29] ||
-  a[oa + 30] != b[ob + 30] ||
-  a[oa + 31] != b[ob + 31] {
-    return 24
-  }
-  if a[oa + 32] != b[ob + 32] ||
-  a[oa + 33] != b[ob + 33] ||
-  a[oa + 34] != b[ob + 34] ||
-  a[oa + 35] != b[ob + 35] ||
-  a[oa + 36] != b[ob + 36] ||
-  a[oa + 37] != b[ob + 37] ||
-  a[oa + 38] != b[ob + 38] ||
-  a[oa + 39] != b[ob + 39] {
-    return 32
-  }
-  if a[oa + 40] != b[ob + 40] ||
-  a[oa + 41] != b[ob + 41] ||
-  a[oa + 42] != b[ob + 42] ||
-  a[oa + 43] != b[ob + 43] ||
-  a[oa + 44] != b[ob + 44] ||
-  a[oa + 45] != b[ob + 45] ||
-  a[oa + 46] != b[ob + 46] ||
-  a[oa + 47] != b[ob + 47] {
-    return 40
-  }
-  if a[oa + 48] != b[ob + 48] ||
-  a[oa + 49] != b[ob + 49] ||
-  a[oa + 50] != b[ob + 50] ||
-  a[oa + 51] != b[ob + 51] ||
-  a[oa + 52] != b[ob + 52] ||
-  a[oa + 53] != b[ob + 53] ||
-  a[oa + 54] != b[ob + 54] ||
-  a[oa + 55] != b[ob + 55] {
-    return 48
-  }
-  if a[oa + 56] != b[ob + 56] ||
-  a[oa + 57] != b[ob + 57] ||
-  a[oa + 58] != b[ob + 58] ||
-  a[oa + 59] != b[ob + 59] {
-    return 56
+  let end = oa + inst_size
+  let mut ia = oa
+  let mut ib = ob
+  while ia < end {
+    if a[ia] != b[ib] ||
+      a[ia + 1] != b[ib + 1] ||
+      a[ia + 2] != b[ib + 2] ||
+      a[ia + 3] != b[ib + 3] {
+      return (ia - oa) & -8
+    }
+    ia = ia + 4
+    ib = ib + 4
   }
   -1
 }
