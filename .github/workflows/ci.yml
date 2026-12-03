@@ -9,7 +9,7 @@ permissions:
   contents: read
 
 env:
-  PION_SHA: 330e3df837d8ce2a4a42b0baf8421ad038f6815c
+  PION_SHA: b43a0a189d1e09ecda6b22413b4babeae3ea2af4
 
 jobs:
   macos-arm64:
@@ -590,6 +590,8 @@ jobs:
 
       - name: Save pion CAS cache
         if: ${{ !startsWith(steps.cas-cache.outputs.cache-matched-key, format('{0}-full-', steps.pion-env.outputs.cas_base)) }}
+        timeout-minutes: 1
+        continue-on-error: true
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ${{ runner.temp }}/pion-cas
@@ -927,8 +929,8 @@ jobs:
           CC_FP=$(cc --version 2>&1 | head -n 1 | tr -cs 'A-Za-z0-9._' '-' | cut -c1-36)
           echo "env_fp=${ImageOS:-linux}-${CC_FP}" >> "$GITHUB_OUTPUT"
           echo "pion_id=${PION_ID}" >> "$GITHUB_OUTPUT"
-          # check-linux-host.sh --reuse-archive also verifies pkg-config --modversion via cache-meta.txt.
-          echo "native_host_key=native-host-v1-linux-x86_64-${ImageOS:-linux}-${CC_FP}-${NATIVE_HASH}" >> "$GITHUB_OUTPUT"
+          # check-linux-host.sh --reuse-archive also verifies pkg-config --modversion via cache-meta.txt; bump v2 when cache layout changes.
+          echo "native_host_key=native-host-v2-linux-x86_64-${ImageOS:-linux}-${CC_FP}-${NATIVE_HASH}" >> "$GITHUB_OUTPUT"
           CSTUB_PREFIX="pion-cstub-v1-linux-x86_64-${ImageOS:-linux}-${CC_FP}"
           echo "cstub_prefix=${CSTUB_PREFIX}" >> "$GITHUB_OUTPUT"
           echo "cstub_key=${CSTUB_PREFIX}-${CSTUB_HASH}" >> "$GITHUB_OUTPUT"
@@ -950,6 +952,7 @@ jobs:
             target/linux-host/app_calls_post_utf8_test
             target/linux-host/linux_text_test
             target/linux-host/linux_launch_test
+            target/linux-host/linux_updater_test
             target/linux-host/stream_pace_test
             target/linux-host/frame_pace_test
           key: ${{ steps.pion-env.outputs.native_host_key }}
@@ -1313,6 +1316,7 @@ jobs:
             target/linux-host/app_calls_post_utf8_test
             target/linux-host/linux_text_test
             target/linux-host/linux_launch_test
+            target/linux-host/linux_updater_test
             target/linux-host/stream_pace_test
             target/linux-host/frame_pace_test
           key: ${{ steps.pion-env.outputs.native_host_key }}
@@ -1328,6 +1332,8 @@ jobs:
 
       - name: Save pion CAS cache
         if: ${{ !startsWith(steps.cas-cache.outputs.cache-matched-key, format('{0}-full-', steps.pion-env.outputs.cas_base)) }}
+        timeout-minutes: 1
+        continue-on-error: true
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ${{ runner.temp }}/pion-cas
