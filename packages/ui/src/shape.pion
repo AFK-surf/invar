@@ -117,6 +117,7 @@ fn Ctx::paint_shapes(self : Ctx, n : Node, alpha : Double) -> Unit {
 /// What shapes come to as bands (shape_band_of), each one's fill and stroke, for the shapes they are of (`of`).
 struct ShapeBands {
   of : Array[paint::Shape]
+  split_strokes : Bool
   fills : Array[Array[ShapeBand]]
   strokes : Array[Array[ShapeBand]]
   segs : Array[Double]
@@ -157,7 +158,7 @@ fn ShapeBands::fits(self : ShapeBands, shapes : Array[paint::Shape]) -> Bool {
 }
 
 ///|
-fn shape_bands(shapes : Array[paint::Shape]) -> ShapeBands {
+fn shape_bands(shapes : Array[paint::Shape], split_strokes~ : Bool = false) -> ShapeBands {
   let fills : Array[Array[ShapeBand]] = []
   let strokes : Array[Array[ShapeBand]] = []
   let segs : Array[Double] = []
@@ -168,7 +169,7 @@ fn shape_bands(shapes : Array[paint::Shape]) -> ShapeBands {
     }
     fills.push(f)
     let st = if s.stroke != 0L && s.width > 0.0 {
-      shape_band_of(s.outlines, false, s.width / 2.0, false)
+      shape_band_of(s.outlines, false, s.width / 2.0, false, split=split_strokes)
     } else {
       []
     }
@@ -177,7 +178,7 @@ fn shape_bands(shapes : Array[paint::Shape]) -> ShapeBands {
     }
     strokes.push(st)
   }
-  ShapeBands::{ of: shapes, fills: fills, strokes: strokes, segs: segs, pack: SegPack::new() }
+  ShapeBands::{ of: shapes, split_strokes: split_strokes, fills: fills, strokes: strokes, segs: segs, pack: SegPack::new() }
 }
 
 ///|
@@ -308,7 +309,7 @@ fn Ctx::emit_bands_at(self : Ctx, ox : Double, oy : Double, bands : Array[ShapeB
 /// reach it, as shares of the band. Worked out in its own coordinates: the same numbers wherever it is drawn (moved,
 /// kept_nodes.pion), and once for the same outlines wherever they are drawn again (a row's icon in the row that takes its
 /// place, an old view's shape each frame: shape_bands_known).
-fn shape_band_of(outlines : Array[(Array[Double], Bool)], fill : Bool, hw : Double, even_odd : Bool) -> Array[ShapeBand] {
+fn shape_band_of(outlines : Array[(Array[Double], Bool)], fill : Bool, hw : Double, even_odd : Bool, split~ : Bool = false) -> Array[ShapeBand] {
   let mut total_segs = 0
   for o in outlines {
     let (pts, closed) = o
@@ -326,20 +327,20 @@ fn shape_band_of(outlines : Array[(Array[Double], Bool)], fill : Bool, hw : Doub
     }
   }
   if total_segs > 32 {
-    return shape_band_made(outlines, fill, hw, even_odd)
+    return shape_band_made(outlines, fill, hw, even_odd, split=split)
   }
-  let key : ShapeBandsKey = ShapeBandsKey::{ outlines: outlines, fill: fill, hw: hw, even_odd: even_odd }
+  let key : ShapeBandsKey = ShapeBandsKey::{ outlines: outlines, fill: fill, hw: hw, even_odd: even_odd, split: split }
   match shape_bands_known.get(key) {
     Some(b) => return b
     Option::None => ()
   }
-  let out = shape_band_made(outlines, fill, hw, even_odd)
+  let out = shape_band_made(outlines, fill, hw, even_odd, split=split)
   // (a few hundred kept, all let go at once past them: what is drawn now is soon among them again)
   if shape_bands_known.length() >= 1024 {
     shape_bands_known.clear()
   }
   // (by a copy of its outlines: one of theirs changed after is not the outlines these were made of)
-  shape_bands_known.set(ShapeBandsKey::{ outlines: mbt_compat::arr_map(outlines, fn(o) { (o.0.copy(), o.1) }), fill: fill, hw: hw, even_odd: even_odd }, out)
+  shape_bands_known.set(ShapeBandsKey::{ outlines: mbt_compat::arr_map(outlines, fn(o) { (o.0.copy(), o.1) }), fill: fill, hw: hw, even_odd: even_odd, split: split }, out)
   out
 }
 
@@ -358,6 +359,7 @@ struct ShapeBandsKey {
   fill : Bool
   hw : Double
   even_odd : Bool
+  split : Bool
 }
 impl mbt_compat::MbtHash for ShapeBandsKey {
   fn hash_combine(self : ShapeBandsKey, hasher : mbt_compat::MbtHasher) -> Unit {
@@ -365,6 +367,7 @@ impl mbt_compat::MbtHash for ShapeBandsKey {
     self.fill.hash_combine(hasher)
     self.hw.hash_combine(hasher)
     self.even_odd.hash_combine(hasher)
+    self.split.hash_combine(hasher)
   }
 }
 
@@ -382,7 +385,7 @@ impl mbt_compat::MapKey for ShapeBandsKey {
 }
 
 ///|
-fn shape_band_made(outlines : Array[(Array[Double], Bool)], fill : Bool, hw : Double, even_odd : Bool) -> Array[ShapeBand] {
+fn shape_band_made(outlines : Array[(Array[Double], Bool)], fill : Bool, hw : Double, even_odd : Bool, split~ : Bool = false) -> Array[ShapeBand] {
   let out = []
   let segs : Array[Double] = []
   for o in outlines {
@@ -464,19 +467,64 @@ fn shape_band_made(outlines : Array[(Array[Double], Bool)], fill : Bool, hw : Do
       }
       let bx = x0 - m
       let bw = x1 - x0 + 2.0 * m
-      let cur_b0 = b0s[bi]
-      let bh = b1s[bi] - cur_b0
-      let pieces : Array[Double] = []
-      for k in mine {
-        pieces.push((segs[4 * k] - bx) / bw)
-        pieces.push((segs[4 * k + 1] - cur_b0) / bh)
-        pieces.push((segs[4 * k + 2] - bx) / bw)
-        pieces.push((segs[4 * k + 3] - cur_b0) / bh)
+      let by = b0s[bi]
+      let bh = b1s[bi] - by
+      if split && !fill && bw > 64.0 && mine.length() > 1 {
+        split_stroke_band(out, segs, mine, bx, bx + bw, by, bh, m)
+      } else {
+        push_shape_band(out, segs, mine, bx, bw, by, bh, fill && even_odd)
       }
-      out.push(ShapeBand::{ x: bx, y: cur_b0, w: bw, h: bh, pieces: pieces, even_odd: fill && even_odd })
     }
   }
   out
+}
+
+/// A stroke uses the minimum distance to its segments. Split the quad into disjoint halves, copying a segment
+/// across the cut only when its padded x extent reaches both halves. Trim empty space from each half. A fill
+/// must keep its full list of crossings to accumulate the winding number.
+fn split_stroke_band(out : Array[ShapeBand], segs : Array[Double], mine : Array[Int], x0 : Double, x1 : Double, y : Double, h : Double, margin : Double) -> Unit {
+  let w = x1 - x0
+  let mid = x0 + w * 0.5
+  if w > 64.0 && mine.length() > 1 && mid > x0 && mid < x1 {
+    let left : Array[Int] = []
+    let right : Array[Int] = []
+    let mut left_end = x0
+    let mut right_start = x1
+    for k in mine {
+      let lo = dmin(segs[4 * k], segs[4 * k + 2]) - margin
+      let hi = dmax(segs[4 * k], segs[4 * k + 2]) + margin
+      if lo < mid {
+        left.push(k)
+        left_end = dmax(left_end, hi)
+      }
+      if hi > mid {
+        right.push(k)
+        right_start = dmin(right_start, lo)
+      }
+    }
+    // If every segment crosses the cut, splitting only duplicates the work.
+    if left.length() != mine.length() || right.length() != mine.length() {
+      if !left.is_empty() {
+        split_stroke_band(out, segs, left, x0, dmin(mid, left_end), y, h, margin)
+      }
+      if !right.is_empty() {
+        split_stroke_band(out, segs, right, dmax(mid, right_start), x1, y, h, margin)
+      }
+      return
+    }
+  }
+  push_shape_band(out, segs, mine, x0, w, y, h, false)
+}
+
+fn push_shape_band(out : Array[ShapeBand], segs : Array[Double], mine : Array[Int], x : Double, w : Double, y : Double, h : Double, even_odd : Bool) -> Unit {
+  let pieces = Array::make(mine.length() * 4, 0.0)
+  for i, k in mine {
+    pieces[4 * i] = (segs[4 * k] - x) / w
+    pieces[4 * i + 1] = (segs[4 * k + 1] - y) / h
+    pieces[4 * i + 2] = (segs[4 * k + 2] - x) / w
+    pieces[4 * i + 3] = (segs[4 * k + 3] - y) / h
+  }
+  out.push(ShapeBand::{ x: x, y: y, w: w, h: h, pieces: pieces, even_odd: even_odd })
 }
 
 ///|

@@ -1,0 +1,78 @@
+import "signals"
+import "view"
+
+test "glyph zoom uses quarter octaves and caps node magnification" {
+  let cases : Array[(Double, Double)] = [
+    (0.25, 0.25), (0.95, 0.95), (1.0, 1.0), (1.08, 1.0), (1.10, 1.189207115002721),
+    (1.29, 1.189207115002721), (1.30, 1.4142135623730951), (1.54, 1.4142135623730951), (1.55, 1.681792830507429),
+  ]
+  for pair in cases {
+    let (scale, want) = pair
+    debug_assert(glyph_zoom_bucket(scale) == want, "bucket at \{scale}")
+  }
+  debug_assert(glyph_zoom_bucket(4.0) == 4.0 && glyph_zoom_bucket(50.0) == 4.0, "limit atlas size")
+  debug_assert(view_glyph_raster(3.0, 1.5, 0.9) == (3.0, 1.5), "shrinking keeps the original raster context")
+  debug_assert(view_glyph_raster(3.0, 1.5, 2.0) == (6.0, 3.0), "node scale composes with independent capture scale")
+}
+
+test "glyph zoom reuses atlas entries while mixed text wraps and hit-tests at actual scale" {
+  let zoom = signals::signal(1.30)
+  let sample = "Latin 中文 wraps here and 中文 runs onto another line.\nSecond line 第二行."
+  let look = view::WordsLook::{ ..view::words_plain, size: 17.0, line: 24.0, wrap: true }
+  let t = Tester::tree(fn(root : view::View) {
+    words_picked(root)
+    let _ = root.box(fn(b : view::View) {
+      let _ = b.width(view::Live::Is(Some(175.0)))
+      .scale(view::Live::By(fn() { zoom.get() }), about=view::Pivot::At(0.0, 0.0))
+      .words_runs(view::Live::Is([view::words_run(sample)]), look=look)
+    })
+    let _ = root.box(fn(b : view::View) {
+      let _ = b.width(view::Live::Is(Some(175.0)))
+      .scale(view::Live::By(fn() { zoom.get() }), about=view::Pivot::At(0.0, 0.0))
+      .words(view::Live::Is(sample), look=look)
+    })
+  }, w=500.0, h=600.0, scale=2.0, pointing=Pointing::Mouse)
+  st_sized_glyphs(t)
+  let base = tree_sels()[0]
+  let mut raster_frames = 1
+  let mut last_put = t.fake.glyphs_put
+  let base_put = last_put
+  for i in 0..=16 {
+    let scale = 1.30 + (1.53 - 1.30) * i.to_double() / 16.0
+    zoom.set(scale)
+    t.frame()
+    let target = tree_sels()[0]
+    debug_assert((target.sc - scale).abs() < 1.0e-10, "the hit target uses actual scale")
+    debug_assert(target.lay.line_w.length() >= 3, "mixed text must actually wrap")
+    debug_assert(target.lay.line_w == base.lay.line_w && target.lay.line_y == base.lay.line_y && target.lay.line_base == base.lay.line_base, "line widths and baselines stay in world coordinates")
+    for offset in [0, 9, 21, 50] {
+      debug_assert(target.lay.caret(offset) == base.lay.caret(offset), "caret geometry stays in world coordinates")
+    }
+    for point in [(15.1, 8.0), (71.7, 12.0), (42.3, 31.0), (82.7, 59.0)] {
+      let (x, y) = point
+      let px = target.ox + x * scale
+      let py = target.oy + y * scale
+      match tree_sel_at(px, py) {
+        Some(hit) => {
+          debug_assert(hit.node == target.node, "the transformed hit stays inside the same text node")
+          debug_assert(hit.offset_at(px, py) == base.lay.offset_at(x, y), "bucketed raster must not move the hit offset")
+        }
+        Option::None => debug_assert(false, "expected a text hit inside the scaled node")
+      }
+    }
+    if t.fake.glyphs_put > last_put {
+      raster_frames += 1
+    }
+    last_put = t.fake.glyphs_put
+  }
+  debug_assert(raster_frames <= 2, "expected at most two atlas sizes in 17 zoom positions, got \{raster_frames}")
+  debug_assert(last_put == base_put, "all 17 samples in the sqrt(2) bucket reuse the first atlas upload")
+  zoom.set(1.55)
+  t.frame()
+  debug_assert(t.fake.glyphs_put > last_put, "crossing the next threshold requests another raster size")
+  let crossing = t.fake.glyphs_put
+  zoom.set(1.53)
+  t.frame()
+  debug_assert(t.fake.glyphs_put == crossing, "returning to a warm bucket does not upload again")
+  t.dispose()
+}

@@ -272,6 +272,7 @@ struct ViewBlock {
   inst : FixedArray[Double]
   cells : Array[(Double, Double)]
   marks : Array[Int]
+  split_strokes : Bool
   segs : Array[Double]
   pack : SegPack
   glass_at : Int
@@ -3261,10 +3262,14 @@ fn Ctx::view_drawn(self : Ctx, tree : view::Tree, c : view::Content, x : Double,
   let plain_glyphs = c.halo.0 <= 0.0 && tree.glyphs_of(cid) is Option::None
   let prev_zoom = words_zoom.v
   let prev_scale = self.scale
+  let glyph_raster = view_glyph_raster(prev_scale, prev_zoom, s)
   if s > 1.0 {
     words_zoom.v = prev_zoom * s
     self.scale = prev_scale * s
   }
+  // A stroke's AA edge reaches half a device pixel beyond its half width. The one-point margin in the
+  // generated bands covers it at this scale. Keep the original span at smaller projected scales.
+  let split_strokes = prev_scale * s > 0.5
   let mut block_hit = false
   let i0 = self.ninst
   let mut drawn_mid = (0.0, 0.0)
@@ -3272,7 +3277,7 @@ fn Ctx::view_drawn(self : Ctx, tree : view::Tree, c : view::Content, x : Double,
   let mut ring_count = 0
   if c.draws_any {
     let block = match (if view_blocks_enabled.v && c.image is Option::None { view_blocks.get_at(cat, cgen) } else { Option::None }) {
-      Option::Some(b) if (c.glass is Option::None || (b.solid == glass_paint.solid && b.glass_material == glass_paint.material && b.glass_contrast == glass_paint.contrast)) && (c.picture is Option::None || b.scale == self.scale) && (b.glyphs.is_empty() || (b.scale == self.scale && (b.zoom - words_zoom.v).abs() < 1.0e-6 && (ride_whole(origin_x - b.ux, prev_scale) || (plain_glyphs && self.view_rephase(b, origin_x))))) && (b.kept.is_empty() || glyphs_still(b.kept, prev_scale)) && b.edge_after == edge_after && b.edge_dashed == edge_dashed => {
+      Option::Some(b) if (c.glass is Option::None || (b.solid == glass_paint.solid && b.glass_material == glass_paint.material && b.glass_contrast == glass_paint.contrast)) && (c.picture is Option::None || b.scale == self.scale) && (b.glyphs.is_empty() || (b.scale == self.scale && (b.zoom - words_zoom.v).abs() < 1.0e-6 && (ride_whole(origin_x - b.ux, prev_scale) || (plain_glyphs && self.view_rephase(b, origin_x, raster=glyph_raster))))) && (b.kept.is_empty() || glyphs_still(b.kept, prev_scale)) && b.split_strokes == split_strokes && b.edge_after == edge_after && b.edge_dashed == edge_dashed => {
         block_hit = true
         b
       }
@@ -3288,7 +3293,7 @@ fn Ctx::view_drawn(self : Ctx, tree : view::Tree, c : view::Content, x : Double,
         glass_paint.ink_line = saved_ink_r > 0.0
         let short_before = text_cache.short
         text_cache.short = false
-        let b = self.view_made(tree, c, edge_after=edge_after, edge_dashed=edge_dashed)
+        let b = self.view_made(tree, c, edge_after=edge_after, edge_dashed=edge_dashed, split_strokes=split_strokes, glyph_raster=glyph_raster)
         let dropped_glyph = text_cache.short
         text_cache.short = short_before || dropped_glyph
         glass_paint.ink_r = saved_ink_r
@@ -3880,7 +3885,7 @@ fn optical_shift_y(text : String, size : Double, ascent : Double, line_h : Doubl
 /// Content `c`'s instances made (its ground, its words) where it is its own (its top left at 0, 0, wholly opaque), out
 /// of the frame's: what is kept for it, composed wherever it is drawn (Ctx::view_blit). Its words at the size of words
 /// `tree` says its node's are at (Tree::words_scale_of), as they were measured.
-fn Ctx::view_made(self : Ctx, tree : view::Tree, c : view::Content, edge_after? : Bool, edge_dashed? : Bool) -> ViewBlock {
+fn Ctx::view_made(self : Ctx, tree : view::Tree, c : view::Content, edge_after? : Bool, edge_dashed? : Bool, split_strokes~ : Bool, glyph_raster~ : (Double, Double)) -> ViewBlock {
   let edge_after = match edge_after { Some(__mbt_v) => __mbt_v, None => false }
   let edge_dashed = match edge_dashed { Some(__mbt_v) => __mbt_v, None => false }
 
@@ -4202,7 +4207,13 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, c : view::Content, edge_after? 
     self.paint_run_grounds(r, lay, 0.0, 0.0, 1.0, fn(k) { held >= 0 && link_first(r.runs, k) == held }, fn(_, _, _, _, _) { }, center_in=center_in)
     // (the halo they are drawn on, over their grounds, under them: View::words_halo, halo.pion)
     let halo_at = self.halo_start(c.halo.0, c.halo.1)
+    let saved_scale = self.scale
+    let saved_zoom = words_zoom.v
+    self.scale = glyph_raster.0
+    words_zoom.v = glyph_raster.1
     self.emit_rich_glyphs(r, lay, 0.0, dy, colors, 1.0, clip_stack[k + 1], clip_stack[k + 3], unplaced=glyphs, center_in=center_in)
+    self.scale = saved_scale
+    words_zoom.v = saved_zoom
     self.halo_fill(halo_at, c.halo.0)
     self.paint_run_lines(r, lay, 0.0, dy, colors, 1.0, center_in=center_in)
     // (past its box where it says so, View::ellipsis_past: as its plain words, below)
@@ -4237,6 +4248,10 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, c : view::Content, edge_after? 
       0.0
     }
     let (edge_out, edge_ink) = tree.words_edge_of(c.id)
+    let saved_scale = self.scale
+    let saved_zoom = words_zoom.v
+    self.scale = glyph_raster.0
+    words_zoom.v = glyph_raster.1
     if edge_out > 0.0 && (edge_ink & 0xFFL) != 0L {
       let n_was = glyph_n.v
       for o in words_edge_ways {
@@ -4247,6 +4262,8 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, c : view::Content, edge_after? 
     }
     // (each line in the middle of its width where it says so, as an old view's centred words: Ctx::text's `center`)
     self.emit_text(tl, 0.0, dy, ink, 1.0, unplaced=glyphs, center_in=if c.words_center { c.w } else { -1.0 }, font=(size, k.weight, style, spacing))
+    self.scale = saved_scale
+    words_zoom.v = saved_zoom
     self.halo_fill(halo_at, c.halo.0)
     // (cut short to less than its ellipsis: no further than its box, as an old view's line is in the box that clips it;
     // or, said so, its ellipsis drawn past it as an old view's words cut short (`w=Cut`) are: View::ellipsis_past)
@@ -4281,17 +4298,17 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, c : view::Content, edge_after? 
   let mut reuse_pack : Option[SegPack] = Option::None
   if bones == 0L && shapes.length() > 0 {
     let bands = match view_shape_bands.get(c.id) {
-      Option::Some(b) if physical_equal(b.of, shapes) => b
+      Option::Some(b) if b.split_strokes == split_strokes && physical_equal(b.of, shapes) => b
       // (the same outlines in other colours, an icon's parts breathing: the bands they come to as they were)
       // (the same outlines in other colours, an icon's parts breathing: the bands they come to as they were)
-      Option::Some(b) if b.fits(shapes) => {
+      Option::Some(b) if b.split_strokes == split_strokes && b.fits(shapes) => {
         let b = ShapeBands::{ ..b, of: shapes }
         view_shape_bands.put(c.id, b)
         b
       }
       _ => {
         view_bands_made.v = view_bands_made.v + 1
-        let b = shape_bands(shapes)
+        let b = shape_bands(shapes, split_strokes=split_strokes)
         view_shape_bands.put(c.id, b)
         b
       }
@@ -4433,6 +4450,7 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, c : view::Content, edge_after? 
     gl.at = gl.at - start
   }
   ViewBlock::{
+    split_strokes: split_strokes,
     inst: inst,
     cells: cells,
     marks: marks,
@@ -4580,8 +4598,10 @@ fn Ctx::view_paint_ahead_visible(self : Ctx, tree : view::Tree) -> Unit {
       return false
     }
     let origin_x = ux - carried_x
+    let (raster_sc, raster_zoom) = view_glyph_raster(sc, zoom, s)
+    let draw_scale = sc * dmax(1.0, s)
     match view_blocks.get(c.id) {
-      Some(b) if b.scale == sc => {
+      Some(b) if b.scale == draw_scale && (b.zoom - zoom * dmax(1.0, s)).abs() < 1.0e-6 => {
         if b.glyphs.is_empty() || ride_whole(origin_x - b.ux, sc) {
           return false
         }
@@ -4592,7 +4612,7 @@ fn Ctx::view_paint_ahead_visible(self : Ctx, tree : view::Tree) -> Unit {
             break
           }
           let gl = b.glyphs[i]
-          let key = glyph_sub_at(gl.key, origin_x + gl.x, sc, gl.z)
+          let key = glyph_sub_at(gl.key, origin_x + gl.x, raster_sc, gl.z)
           if has_kept && key == b.kept[i].0 {
             continue
           }
@@ -4616,7 +4636,9 @@ fn Ctx::view_paint_ahead_visible(self : Ctx, tree : view::Tree) -> Unit {
       let ink = if c.ink < 0L { signals::untracked(fn() { tree_theme().fg }) } else { c.ink }
       let colors = r.run_colors(ink)
       let center_in = if c.words_center { c.w } else { -1.0 }
+      words_zoom.v = raster_zoom
       let zoomed = rich_zoomed_keys(r, lay)
+      words_zoom.v = zoom
       let rn = lay.starts.length()
       for i in 0..<rn {
         if paint_ahead_buf.length() >= glyphs_ahead_most {
@@ -4637,10 +4659,10 @@ fn Ctx::view_paint_ahead_visible(self : Ctx, tree : view::Tree) -> Unit {
           0.0
         }
         let (base_key, z) = match zoomed {
-          Some(big) if big[i] >= 0 => (big[i], zoom)
+          Some(big) if big[i] >= 0 => (big[i], raster_zoom)
           _ => (key, 1.0)
         }
-        paint_ahead_push(glyph_sub_at(base_key, origin_x + dx + lay.xs[i] + lay.pre[i], sc, z))
+        paint_ahead_push(glyph_sub_at(base_key, origin_x + dx + lay.xs[i] + lay.pre[i], raster_sc, z))
       }
     } else if c.words_drawn.unwrap_or(c.words) != "" {
       let ink = if c.ink < 0L { signals::untracked(fn() { tree_theme().fg }) } else { c.ink }
@@ -4677,9 +4699,11 @@ fn Ctx::view_paint_ahead_visible(self : Ctx, tree : view::Tree) -> Unit {
         tl
       }
       let s_shaped = tl.shaped
+      words_zoom.v = raster_zoom
       let zoomed = zoomed_keys(tl.text, s_shaped, size, k.weight, style, spacing)
+      words_zoom.v = zoom
       let (keys, z) = match zoomed {
-        Some(big) => (big, zoom)
+        Some(big) => (big, raster_zoom)
         Option::None => (s_shaped.keys, 1.0)
       }
       let center_in = if c.words_center { c.w } else { -1.0 }
@@ -4702,7 +4726,7 @@ fn Ctx::view_paint_ahead_visible(self : Ctx, tree : view::Tree) -> Unit {
         } else {
           0.0
         }
-        paint_ahead_push(glyph_sub_at(base_key, origin_x + dx + tl.pen_x(i), sc, z))
+        paint_ahead_push(glyph_sub_at(base_key, origin_x + dx + tl.pen_x(i), raster_sc, z))
       }
     }
     false
@@ -4713,10 +4737,9 @@ fn Ctx::view_paint_ahead_visible(self : Ctx, tree : view::Tree) -> Unit {
 ///|
 /// Updates a cached `ViewBlock`'s subpixel glyph keys (glyph_sub_at), offsets, and atlas rects in place when `origin_x`
 /// (`ux - glyphs_carried[0]`) shifts by a non-integer pixel amount, avoiding a full `view_made` rebuild.
-fn Ctx::view_rephase(self : Ctx, b : ViewBlock, origin_x : Double) -> Bool {
-  let sc = self.scale
+fn Ctx::view_rephase(self : Ctx, b : ViewBlock, origin_x : Double, raster? : (Double, Double)) -> Bool {
+  let (sc, zoom) = raster.unwrap_or((self.scale, words_zoom.v))
   let n = b.glyphs.length()
-  let zoom = words_zoom.v
   if paint_phase.v == 1 && n >= paint_ahead_min_batch && paint_ahead_able() {
     let has_kept = b.kept.length() == n
     for i in 0..<n {

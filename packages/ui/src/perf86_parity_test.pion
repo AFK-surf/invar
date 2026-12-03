@@ -202,6 +202,7 @@ test "perf86: Ctx::view_blit plain-clip fast path matches general clip copy" {
   inst[b1 + 33] = 42.0
   inst[b1 + 34] = 52.0
   let blk = ViewBlock::{
+    split_strokes: false,
     inst: inst,
     cells: [],
     marks: [],
