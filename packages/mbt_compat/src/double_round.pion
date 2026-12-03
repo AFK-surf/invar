@@ -1,0 +1,26 @@
+///| mbt_compat/double_round: MoonBit `Double::round` (IEEE-754 round-half-up toward +infinity,
+///| matching ECMAScript `Math.round` and MoonBit `core/builtin/double_round_nonjs.mbt`).
+///|
+///| Unlike Pion's built-in `Double::round()` (which rounds halves away from zero, e.g.
+///| `(-562.5).round() == -563.0`), MoonBit rounds halves toward +infinity (`-562.5 -> -562.0`),
+///| preserves `NaN`, `±Infinity`, `±0.0`, and integers with `|x| >= 2^52`, returns `-0.0` for
+///| inputs in `[-0.5, 0.0)`, and returns `+0.0` for inputs in `(0.0, 0.5)` (including
+///| `nextDown(0.5) = 0.49999999999999994` where `(x + 0.5).floor()` would wrongly yield `1.0`).
+
+/// MoonBit `Double::round(self)` — IEEE-754 round half toward +infinity.
+pub fn double_round(x : Double) -> Double {
+  if x == 0.0 || x != x || x.abs() >= 4503599627370496.0 {
+    return x
+  }
+  if x > 0.0 {
+    if x < 0.5 {
+      0.0
+    } else {
+      (x + 0.5).floor()
+    }
+  } else if x >= -0.5 {
+    Double::from_bits(0x8000000000000000UL.reinterpret_as_int64())
+  } else {
+    (x + 0.5).floor()
+  }
+}
