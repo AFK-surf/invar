@@ -338,6 +338,112 @@ pub fn picked_end_piece(p : WordsPicked) -> (Double, Double) -> Option[(Double, 
 }
 
 ///|
+/// The visible union bounding box of all paragraphs selected in `p`, expressed in `p.ends_in`'s local coordinates
+/// for `View::beside(..., piece=...)`. Vertically clipped to the anchor's visible scroll band (`stays_bounds_of`),
+/// returning `None` when none of the selected lines are visible, and expanded on the side of any visible touch
+/// selection handle (`11pt` above on iOS for the start knob; `2 * handle_r` on Android or `11pt` on iOS below for
+/// hanging handles) so a floating selection bar never covers selected text or collides with handles when placed
+/// above or flipped below.
+pub fn picked_box_piece(p : WordsPicked) -> (Double, Double) -> Option[(Double, Double, Double, Double)] {
+  fn(_w, _h) {
+    guard picked.made == p.made && view_app.v is Some(tree) else { return Option::None }
+    guard picked_in_order() is Some((spans, _)) else { return Option::None }
+    guard tree.beside_place_of(p.ends_in) is Some((anchor_x, anchor_y, _, _, anchor_scale)) && anchor_scale > 0.0 else {
+      return Option::None
+    }
+    let win_h = g().height
+    let mut has_vis = false
+    let mut wx0 = 0.0
+    let mut wy0 = 0.0
+    let mut wx1 = 0.0
+    let mut wy1 = 0.0
+    let mut first_rect : Option[(Double, Double, Double, Double)] = Option::None
+    let mut last_rect : Option[(Double, Double, Double, Double)] = Option::None
+    let n_spans = spans.length()
+    for i in 0..<n_spans {
+      let key = spans[i].0
+      guard picked_shown.get(key) is Some((nid, _, sc)) && sc == p.within else { continue }
+      guard tree.view_of(nid) is Some(pv) && !pv.shown_nowhere() else { continue }
+      guard tree.beside_place_of(nid) is Some((px, py, pw, ph, pscale)) && pscale > 0.0 else { continue }
+      let (_, sy0, _, sy1) = tree.stays_bounds_of(nid)
+      let vy0 = dmax(sy0, 0.0)
+      let vy1 = if win_h > 0.0 { dmin(sy1, win_h) } else { sy1 }
+      if vy1 <= vy0 || py + ph * pscale <= vy0 || py >= vy1 {
+        continue
+      }
+      let (rs, look, set) = pv.runs_set_now()
+      if rs.is_empty() {
+        continue
+      }
+      let (_, lay, _) = view_runs_laid(rs, look, set, pw, tree.words_scale_of(nid), kept=pv.words_breaks_now(), tabular=pv.words_tabular_now())
+      let rects = selected_rects(key, lay)
+      let n_rects = rects.length()
+      for j in 0..<n_rects {
+        let r = rects[j]
+        let shift = rich_shift_at(lay, r.1 + r.3 / 2.0, if pv.words_centered_now() { pw } else { -1.0 })
+        let rx0 = px + (r.0 + shift) * pscale
+        let ry0 = py + r.1 * pscale
+        let rx1 = rx0 + r.2 * pscale
+        let ry1 = ry0 + r.3 * pscale
+        if i == 0 && j == 0 {
+          first_rect = Some((ry0, ry1, vy0, vy1))
+        }
+        if i == n_spans - 1 && j == n_rects - 1 {
+          last_rect = Some((ry0, ry1, vy0, vy1))
+        }
+        if ry1 <= vy0 || ry0 >= vy1 {
+          continue
+        }
+        let cy0 = dmax(ry0, vy0)
+        let cy1 = dmin(ry1, vy1)
+        if !has_vis {
+          has_vis = true
+          wx0 = rx0
+          wy0 = cy0
+          wx1 = rx1
+          wy1 = cy1
+        } else {
+          if rx0 < wx0 { wx0 = rx0 }
+          if cy0 < wy0 { wy0 = cy0 }
+          if rx1 > wx1 { wx1 = rx1 }
+          if cy1 > wy1 { wy1 = cy1 }
+        }
+      }
+    }
+    if !has_vis {
+      return Option::None
+    }
+    let feel = h_feel()
+    let mut top_y = wy0
+    let mut bot_y = wy1
+    match first_rect {
+      Some((fy0, fy1, fvy0, fvy1)) => {
+        if fy0 >= fvy0 && fy0 < fvy1 && feel != 2 {
+          top_y = dmin(top_y, fy0 - 11.0)
+        }
+        if fy1 > fvy0 && fy1 <= fvy1 && feel == 2 {
+          bot_y = dmax(bot_y, fy1 + 2.0 * handle_r)
+        }
+      }
+      Option::None => ()
+    }
+    match last_rect {
+      Some((_, ly1, lvy0, lvy1)) => {
+        if ly1 > lvy0 && ly1 <= lvy1 {
+          if feel == 2 {
+            bot_y = dmax(bot_y, ly1 + 2.0 * handle_r)
+          } else {
+            bot_y = dmax(bot_y, ly1 + 11.0)
+          }
+        }
+      }
+      Option::None => ()
+    }
+    Some(((wx0 - anchor_x) / anchor_scale, (top_y - anchor_y) / anchor_scale, (wx1 - wx0) / anchor_scale, (bot_y - top_y) / anchor_scale))
+  }
+}
+
+///|
 /// What a node offers to do with words a finger picked in what it holds, in the system's floating text menu
 /// (picked_menu): its items for what is picked, each its words and what choosing it does.
 // kept across runs: what each node lends (View::lends), let go with it

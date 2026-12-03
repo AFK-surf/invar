@@ -1,0 +1,281 @@
+// Regression tests for touch selection bubble placement (`picked_box_piece`), handle Z-order strictly
+// below `over_all` overlays, and Android vertical boundary anchor stems in `paint_finger_ends`.
+
+fn sel_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    halt::saying(msg)
+  }
+}
+
+///|
+fn multi_line_pick_tester(platform : Int) -> (Tester, Array[Option[view::NodeId]]) {
+  let bar_id : Array[Option[view::NodeId]] = [Option::None]
+  let t = Tester::new(fn(_c) { () }, w=390.0, h=500.0, platform=platform)
+  t.check_looks(false)
+  let long_runs : Array[text::Run] = [
+    text::Run::{
+      text: "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi rho sigma tau upsilon phi chi psi omega",
+      weight: 400,
+      italic: false,
+      emph: false,
+      code: false,
+      mono: false,
+      serif: false,
+      face: Option::None,
+      scale: 1.0,
+      color: 0x222222FFL,
+      bg: 0L,
+      ground: Option::None,
+      strike: false,
+      underline: false,
+      link: "",
+      drawing: Option::None,
+      tabular: Option::None,
+      diagonal_fractions: false,
+    },
+  ]
+  set_view_app(fn(root) {
+    let _ = root.box(fn(page) {
+      let _ = page.padding(view::Live::Is((16.0, 140.0, 16.0, 16.0)))
+      words_picked(page)
+      let _ = picked_bar(page)
+      let _ = page.box(fn(n) {
+        let _ = n
+        .width(view::Live::Is(Some(320.0)))
+        .words_runs(
+          view::Live::Is(long_runs),
+          ink=0x222222FFL,
+          look=view::WordsLook::{
+            size: 15.0,
+            weight: 400,
+            line: 22.0,
+            wrap: true,
+            tracking: view::letters_own,
+            balance: false,
+            max_lines: 0,
+            tabular: Option::None,
+            diagonal_fractions: false,
+          },
+        )
+      })
+      let _ = root.box(fn(over_layer) {
+        let _ = over_layer.over(view::Live::Is(true)).over_all(view::Live::Is(true))
+        let _ = over_layer.show(
+          fn() { picked_now() is Some(p) && p.finger },
+          fn(holds) {
+            guard signals::untracked(fn() { picked_now() }) is Some(p) else { return }
+            let _ = holds.box(fn(b) {
+              bar_id[0] = Some(b.id())
+              let _ = keeps_picked(b)
+              .width(view::Live::Is(Some(240.0)))
+              .height(view::Live::Is(Some(40.0)))
+              .ground(view::Live::Is(0x334455FFL))
+              .beside(p.ends_in, side=view::Side::Top, offset=12.0, piece=picked_box_piece(p), while_seen=true)
+            })
+          },
+        )
+      })
+    })
+  })
+  t.draw()
+  t.drawn_now()
+  (t, bar_id)
+}
+
+///|
+fn drawn_box_of(id_opt : Option[view::NodeId]) -> view::Drawn {
+  let tree = match view_app.v {
+    Some(v) => v
+    Option::None => halt::saying("no view_app tree")
+  }
+  let id = match id_opt {
+    Some(v) => v
+    Option::None => halt::saying("missing bar node id")
+  }
+  match tree.drawn_of(id) {
+    Some(d) => d
+    Option::None => halt::saying("bar node not drawn")
+  }
+}
+
+///|
+test "selection bubble: picked_box_piece sits above line 1 of multi-line selection, handles paint below over_all, and Android handles have vertical boundary stems" {
+  let (t, bar_id) = multi_line_pick_tester(2)
+  t.press_at(40.0, 150.0)
+  t.run_for(long_press_ms)
+  t.release(40.0, 150.0)
+  t.draw()
+  picked_select_all()
+  t.draw()
+
+  let mut min_sel_y = 99999.0
+  let mut sel_count = 0
+  let sel_color = desk.sel_color
+  for r in t.drawn_rects() {
+    if r.4 == sel_color {
+      sel_count = sel_count + 1
+      if r.1 < min_sel_y {
+        min_sel_y = r.1
+      }
+    }
+  }
+  sel_check(sel_count >= 3, "expected >= 3 wrapped selected lines, got \{sel_count}")
+  let bar = drawn_box_of(bar_id[0])
+  sel_check(bar.y + bar.h <= min_sel_y - 11.5, "bar bottom \{bar.y + bar.h} must be >=12pt above line1_top \{min_sel_y}")
+
+  let all = t.drawn_instances()
+  let mut bar_idx = -1
+  let mut max_handle_idx = -1
+  let mut stem_count = 0
+  let ch = fn(v : Double) -> Int64 { (v * 255.0).round().to_int64() }
+  let handle_ink = desk.sel_color | 0xFFL
+  for i in 0..<all.length() {
+    let a = all[i]
+    if a.length() >= 12 && a[5] == 0.0 {
+      let c = (ch(a[8]) << 24) | (ch(a[9]) << 16) | (ch(a[10]) << 8) | ch(a[11])
+      if c == 0x334455FFL {
+        bar_idx = i
+      } else if c == handle_ink {
+        if i > max_handle_idx {
+          max_handle_idx = i
+        }
+        if a[2] <= 3.5 && a[3] >= 18.0 {
+          stem_count = stem_count + 1
+        }
+      }
+    }
+  }
+  sel_check(bar_idx >= 0, "expected bar rect in drawn instances")
+  sel_check(max_handle_idx >= 0, "expected handle rects in drawn instances")
+  sel_check(max_handle_idx < bar_idx, "handles (idx \{max_handle_idx}) must paint BEFORE over_all bar (idx \{bar_idx})")
+  sel_check(stem_count == 2, "expected 2 Android vertical boundary stems (start + end), got \{stem_count}")
+}
+
+///|
+test "selection bubble: iOS picked_box_piece clears the 11pt top start knob above line 1" {
+  let (t, bar_id) = multi_line_pick_tester(1)
+  t.press_at(40.0, 150.0)
+  t.run_for(long_press_ms)
+  t.release(40.0, 150.0)
+  t.draw()
+  picked_select_all()
+  t.draw()
+  let mut min_sel_y = 99999.0
+  let mut sel_count = 0
+  let sel_color = desk.sel_color
+  for r in t.drawn_rects() {
+    if r.4 == sel_color {
+      sel_count = sel_count + 1
+      if r.1 < min_sel_y {
+        min_sel_y = r.1
+      }
+    }
+  }
+  sel_check(sel_count >= 3, "expected >= 3 wrapped selected lines")
+  let bar = drawn_box_of(bar_id[0])
+  sel_check(bar.y + bar.h <= min_sel_y - 22.5, "iOS bar bottom \{bar.y + bar.h} must clear 11pt start knob above \{min_sel_y}")
+}
+
+///|
+test "selection bubble: picked_box_piece uses per-paragraph stays_bounds when selection ends inside a clipped container" {
+  let bar_id : Array[Option[view::NodeId]] = [Option::None]
+  let p1_id : Array[Option[view::NodeId]] = [Option::None]
+  let p2_id : Array[Option[view::NodeId]] = [Option::None]
+  let t = Tester::new(fn(_c) { () }, w=390.0, h=600.0, platform=1)
+  t.check_looks(false)
+  let mk_run = fn(s : String) -> Array[text::Run] {
+    [
+      text::Run::{
+        text: s,
+        weight: 400,
+        italic: false,
+        emph: false,
+        code: false,
+        mono: false,
+        serif: false,
+        face: Option::None,
+        scale: 1.0,
+        color: 0x222222FFL,
+        bg: 0L,
+        ground: Option::None,
+        strike: false,
+        underline: false,
+        link: "",
+        drawing: Option::None,
+        tabular: Option::None,
+        diagonal_fractions: false,
+      },
+    ]
+  }
+  let look = view::WordsLook::{
+    size: 15.0,
+    weight: 400,
+    line: 22.0,
+    wrap: true,
+    tracking: view::letters_own,
+    balance: false,
+    max_lines: 0,
+    tabular: Option::None,
+    diagonal_fractions: false,
+  }
+  set_view_app(fn(root) {
+    let _ = root.box(fn(page) {
+      let _ = page.padding(view::Live::Is((16.0, 120.0, 16.0, 16.0))).gap(view::Live::Is(28.0))
+      words_picked(page)
+      let _ = picked_bar(page)
+      let _ = page.box(fn(n) {
+        p1_id[0] = Some(n.id())
+        let _ = n.width(view::Live::Is(Some(320.0))).words_runs(view::Live::Is(mk_run("First paragraph outside clipped container with several words")), ink=0x222222FFL, look=look)
+      })
+      let _ = page.box(fn(cb) {
+        let _ = cb.clips(view::Live::Is(true)).padding(view::Live::Is((8.0, 8.0, 8.0, 8.0)))
+        let _ = cb.box(fn(n) {
+          p2_id[0] = Some(n.id())
+          let _ = n.width(view::Live::Is(Some(300.0))).words_runs(view::Live::Is(mk_run("Second paragraph inside clipped code box")), ink=0x222222FFL, look=look)
+        })
+      })
+      let _ = root.box(fn(over_layer) {
+        let _ = over_layer.over(view::Live::Is(true)).over_all(view::Live::Is(true))
+        let _ = over_layer.show(
+          fn() { picked_now() is Some(p) && p.finger },
+          fn(holds) {
+            guard signals::untracked(fn() { picked_now() }) is Some(p) else { return }
+            let _ = holds.box(fn(b) {
+              bar_id[0] = Some(b.id())
+              let _ = keeps_picked(b)
+              .width(view::Live::Is(Some(220.0)))
+              .height(view::Live::Is(Some(40.0)))
+              .ground(view::Live::Is(0x334455FFL))
+              .beside(p.ends_in, side=view::Side::Top, offset=12.0, piece=picked_box_piece(p), while_seen=true)
+            })
+          },
+        )
+      })
+    })
+  })
+  t.draw()
+  t.drawn_now()
+  let p1 = drawn_box_of(p1_id[0])
+  let p2 = drawn_box_of(p2_id[0])
+  t.press_at(p1.x + 12.0, p1.y + 10.0)
+  t.run_for(long_press_ms)
+  t.move_to(p2.x + 80.0, p2.y + 10.0)
+  t.run_for(60.0)
+  t.release(p2.x + 80.0, p2.y + 10.0)
+  t.draw()
+  let picked = match picked_now() {
+    Some(v) => v
+    Option::None => halt::saying("expected active selection")
+  }
+  let p2_nid = match p2_id[0] {
+    Some(v) => v
+    Option::None => halt::saying("missing p2_id")
+  }
+  sel_check(picked.ends_in == p2_nid, "selection must end inside clipped p2")
+  let bar = drawn_box_of(bar_id[0])
+  // Bar must sit ABOVE p1 (clearing iOS 11pt top knob + 12pt offset), NOT clipped down to p2's clip_box!
+  sel_check(
+    bar.y + bar.h <= p1.y - 22.5,
+    "bar bottom \{bar.y + bar.h} overlapped or fell below p1 top \{p1.y} (p2 top=\{p2.y})",
+  )
+}

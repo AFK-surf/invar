@@ -892,6 +892,7 @@ fn frame_paint(c : Ctx, root : Int, alone? : Bool) -> Unit {
   }
   // (the window's tree in its order, the old frame or its old views in their places in it: view_host.pion)
   let underlay_n = c.ninst
+  finger_ends_done.v = false
   c.view_paint(root)
   if fake.v is Some(_) {
     record_frame_damage(c)
@@ -917,6 +918,7 @@ fn frame_paint(c : Ctx, root : Int, alone? : Bool) -> Unit {
       let saved_dry = dry_run_glyphs.v
       dry_run_glyphs.v = true
       c.ninst = underlay_n
+      finger_ends_done.v = false
       c.view_paint(root)
       let ref_sc = view_scene_last()
       dry_run_glyphs.v = saved_dry
@@ -946,10 +948,12 @@ fn frame_paint(c : Ctx, root : Int, alone? : Bool) -> Unit {
   c.paint_raised()
   c.paint_over_cover()
   c.raise_tops()
+  // (fallback for selections whose stack had no higher tree layer: paint handles strictly below over_all overlays)
+  if !finger_ends_done.v {
+    c.paint_finger_ends()
+  }
   // (what is over everything, the layers over the page too)
   c.paint_over_layers()
-  // (the handles of words a finger picked, over everything, as a field's: finger_select.pion)
-  c.paint_finger_ends()
   // what was shaped as it was painted and not drawn, for the host to draw ahead while it presents this frame (text.pion)
   glyphs_ahead()
   c.emit_segs()

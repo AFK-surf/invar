@@ -42,6 +42,7 @@ fn finger_reset() -> Unit {
     next_finger_ends[k] = Option::None
     finger_ends[k] = Option::None
   }
+  finger_ends_done.v = false
 }
 
 ///|
@@ -58,6 +59,7 @@ fn finger_let_go() -> Unit {
 fn finger_frame_end() -> Unit {
   finger_ends[0] = next_finger_ends[0]
   finger_ends[1] = next_finger_ends[1]
+  finger_ends_done.v = false
 }
 
 ///|
@@ -374,7 +376,10 @@ fn Ctx::finger_select_all(self : Ctx) -> Unit {
 /// it is laid out now), a line down the end's side with a knob in the colour it is picked in (over the start's line,
 /// under the end's: iOS's), on Android a drop hanging from the end's foot (a field's: Compose's SelectionHandle); each
 /// where a finger takes it (finger_ends).
+let finger_ends_done : mbt_compat::Ref[Bool] = mbt_compat::ref_new(false)
+
 fn Ctx::paint_finger_ends(self : Ctx) -> Unit {
+  finger_ends_done.v = true
   next_finger_ends[0] = Option::None
   next_finger_ends[1] = Option::None
   if !picked.finger {
@@ -406,18 +411,33 @@ fn Ctx::paint_finger_ends(self : Ctx) -> Unit {
     let x = t.ox + (if k == 0 { r.0 } else { r.0 + r.2 }) * t.sc
     let top = t.oy + r.1 * t.sc
     let h = r.3 * t.sc
-    // (its line out of the part of the paragraph shown, scrolled under what cuts it: no handle)
-    if top + h <= t.y0 || top >= t.y1 || x < t.x0 - 1.0 || x > t.x1 + 1.0 {
+    let (vis_x0, vis_y0, vis_x1, vis_y1) = match (t.node, view_app.v) {
+      (Some(nid), Some(tree)) => {
+        let (sx0, sy0, sx1, sy1) = tree.stays_bounds_of(nid)
+        (dmax(t.x0, sx0), dmax(t.y0, sy0), dmin(t.x1, sx1), dmin(t.y1, sy1))
+      }
+      _ => (t.x0, t.y0, t.x1, t.y1)
+    }
+    // (its line out of the part of the paragraph shown, scrolled under what cuts it or floating chrome: no handle)
+    if top + h <= vis_y0 || top >= vis_y1 || x < vis_x0 - 1.0 || x > vis_x1 + 1.0 {
       continue
     }
     if h_feel() == 2 {
       let rr = handle_r
+      let cw_px = on_pixels(caret_w, self.scale)
       if k == 0 {
-        self.emit_rect(x - 2.0 * rr, top + h, 2.0 * rr, 2.0 * rr, rr, ink, 0.0, 0L, 1.0)
-        self.emit_rect(x - rr, top + h, rr, rr, 0.0, ink, 0.0, 0L, 1.0)
+        // start boundary anchor bar + teardrop aligned to the same pixel edge with 1pt overlap into tip (no notch)
+        let ax_bar = on_pixels(x - caret_w, self.scale)
+        let ax_edge = ax_bar + cw_px
+        self.emit_rect(ax_bar, top, cw_px, h + 1.0, cw_px / 2.0, ink, 0.0, 0L, 1.0)
+        self.emit_rect(ax_edge - 2.0 * rr, top + h, 2.0 * rr, 2.0 * rr, rr, ink, 0.0, 0L, 1.0)
+        self.emit_rect(ax_edge - rr, top + h, rr, rr, 0.0, ink, 0.0, 0L, 1.0)
       } else {
-        self.emit_rect(x, top + h, 2.0 * rr, 2.0 * rr, rr, ink, 0.0, 0L, 1.0)
-        self.emit_rect(x, top + h, rr, rr, 0.0, ink, 0.0, 0L, 1.0)
+        // end boundary anchor bar + teardrop aligned to the same pixel edge with 1pt overlap into tip (no notch)
+        let bx_bar = on_pixels(x, self.scale)
+        self.emit_rect(bx_bar, top, cw_px, h + 1.0, cw_px / 2.0, ink, 0.0, 0L, 1.0)
+        self.emit_rect(bx_bar, top + h, 2.0 * rr, 2.0 * rr, rr, ink, 0.0, 0L, 1.0)
+        self.emit_rect(bx_bar, top + h, rr, rr, 0.0, ink, 0.0, 0L, 1.0)
       }
     } else {
       self.emit_rect(x - 1.0, top, 2.0, h, 0.0, ink, 0.0, 0L, 1.0)

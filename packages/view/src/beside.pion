@@ -6,7 +6,7 @@
 // source_commit: d536ee5d02ecf50c56bc60c39e79b8e6f219ca10
 // api_map_sha256: none
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 48efc0e286d7cb799a47454ac58024239cd6a1739ef60daa56bba3285356bc38
+// abi-sha256: ac1d2936ac76ab20b4f81e688ff7992dabf59a586dc24e8189abb84234e43771
 
 import "mbt_compat"
 import "signals"
@@ -1191,13 +1191,29 @@ fn __mbt_local_Tree__besides_placed_place_one_1(__mbt_cap_1_refused : (Int) -> U
   }
   // (holding the side it is on: kept there while it has the room there, or unconditionally while locked)
   let on = if b.holds_side || b.lock_side { n.went } else { None }
-  let (x, y, went) = place_beside(rect, n.lw * hs, n.lh * hs, __mbt_cap_1_self.last_w, __mbt_cap_1_self.last_h, side=b.side, on?=on, lock_side=b.lock_side, along=b.along, offset=b.offset, along_offset=b.along_offset * hs, padding=b.padding, flip=b.flip, clear=__mbt_cap_1_self.clear.untracked(), away?=__mbt_cap_1_self.away)
+  let (ct, cr, cb, cl) = __mbt_cap_1_self.clear.untracked()
+  // INVAR-EXT: merge scroll-column stays_clear (top nav cover / bottom pinned foot) when while_seen=true
+  let beside_clear = if b.while_seen {
+    match __mbt_cap_1_self.stays_clear(b.anchor.at) {
+      Some((top_clear, foot_clear)) =>
+      (
+        dmax(ct, dmax(top_clear, 0.0)),
+        cr,
+        dmax(cb, dmax(__mbt_cap_1_self.last_h - foot_clear, 0.0)),
+        cl,
+      )
+      Option::None => (ct, cr, cb, cl)
+    }
+  } else {
+    (ct, cr, cb, cl)
+  }
+  let (x, y, went) = place_beside(rect, n.lw * hs, n.lh * hs, __mbt_cap_1_self.last_w, __mbt_cap_1_self.last_h, side=b.side, on?=on, lock_side=b.lock_side, along=b.along, offset=b.offset, along_offset=b.along_offset * hs, padding=b.padding, flip=b.flip, clear=beside_clear, away?=__mbt_cap_1_self.away)
   let (x, y) = match n.beside_slide {
     Some(f) =>
     match signals::untracked(f) {
       Some((x_from, y_from, w_to, h_to, sp)) if sp < 0.999 =>
       if w_to > 0.0 && h_to > 0.0 {
-        let (x_to, y_to, _) = place_beside(rect, w_to * hs, h_to * hs, __mbt_cap_1_self.last_w, __mbt_cap_1_self.last_h, side=b.side, on=went, lock_side=true, along=b.along, offset=b.offset, along_offset=b.along_offset * hs, padding=b.padding, flip=b.flip, clear=__mbt_cap_1_self.clear.untracked(), away?=__mbt_cap_1_self.away)
+        let (x_to, y_to, _) = place_beside(rect, w_to * hs, h_to * hs, __mbt_cap_1_self.last_w, __mbt_cap_1_self.last_h, side=b.side, on=went, lock_side=true, along=b.along, offset=b.offset, along_offset=b.along_offset * hs, padding=b.padding, flip=b.flip, clear=beside_clear, away?=__mbt_cap_1_self.away)
         (x_from + (x_to - x_from) * sp, y_from + (y_to - y_from) * sp)
       } else {
         (x_from, y_from)

@@ -2410,6 +2410,12 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
         rare_open.v = rare_open.v & rm_particling.lnot()
         raise_close(Option::None)
         paint_layers_under(stack)
+        if !finger_ends_done.v && picked.finger {
+          match picked.layer {
+            TreeScope(sel_stack, _) if stack > sel_stack => self.paint_finger_ends()
+            _ => ()
+          }
+        }
       }
     }
     if (rare_open.v & rm_raising) == 0 && (!dr.scrims.is_empty() || has_tree_scrims) && (pflags & view::PAINT_OVER_SCRIM) != 0 {
