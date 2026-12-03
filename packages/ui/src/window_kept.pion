@@ -394,7 +394,7 @@ fn window_kept_ui_11() -> Array[WindowKept] {
     words_over.window_put(WordsOver::{ held: true, file: "", pairs: mbt_compat::ordered_set_from_array([]), frames: [] })
     words_over.held = held
     words_over.file = file
-  }), kept_array(words_over_closing_pairs, fn() { [] }), kept_by_node(tree_terminals), kept_ref(tree_terminals_rev, fn() { 0 }), kept_ref(drive_acting, fn() { false }), kept_array(over_scrim_stack, fn() { [] }), kept_ref(over_scrim_floor, fn() { fn(_) { None } })]
+  }), kept_array(words_over_closing_pairs, fn() { [] }), kept_by_node(tree_terminals), kept_ref(tree_terminals_rev, fn() { 0 }), kept_ref(drive_acting, fn() { false }), kept_array(over_scrim_stack, fn() { [] })]
 }
 
 ///|
