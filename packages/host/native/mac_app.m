@@ -3221,6 +3221,9 @@ void mb_host_frame_awaiting(int32_t n, moonbit_string_t what) {
 
 void mb_host_outside(int32_t kind, int32_t id, int32_t state) {
   if (outside_cb) outside_cb(kind, id, state);
+  if (!outside_cb || (kind == MB_OUTSIDE_IMAGE && settle && awaiting > 0)) {
+    mb_host_request_frame();
+  }
 }
 
 double mb_host_event_time(void) { return event_time; }

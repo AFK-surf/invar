@@ -1443,6 +1443,9 @@ let gif_frame_pixel_budget : mbt_compat::Ref[Int] = mbt_compat::ref_new(gif_fram
 // origin: gif.pion:537:1:45:64
 let moving_images : mbt_compat::OrderedMap[String, GifCycle] = mbt_compat::ordered_map_new()
 
+// origin: gif.pion:539:1:65:65
+let gif_catch_up : mbt_compat::OrderedMap[String, (Double, Double, Int)] = mbt_compat::ordered_map_new()
+
 // origin: gif.pion:541:1:37:49
 let gif_expanded_bytes : mbt_compat::Ref[Int] = mbt_compat::ref_new(0)
 
@@ -3803,6 +3806,9 @@ let stretch_painted_most : Int = 16
 
 // origin: view_ride.pion:176:1:38:57
 let list_riding : mbt_compat::Ref[Option[ListRiding]] = mbt_compat::ref_new(None)
+
+// origin: view_ride.pion:178:1:54:54
+let list_riding_moving_gif : mbt_compat::Ref[Bool] = mbt_compat::ref_new(false)
 
 // origin: view_ride.pion:212:1:36:36
 let ride_kept : ByNode[RideKept] = ByNode::new()

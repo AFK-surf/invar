@@ -12,6 +12,7 @@
 #include <math.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 
 #define MB_RAW_PREMUL_HEADER_BYTES 16u
@@ -52,12 +53,213 @@ static inline void mb_raw_premul_target_size(int w, int h, int max_px, int devic
   *th = rh;
 }
 
+static inline void mb_raw_premul_hrow(const uint8_t *row, int sw, int dw, uint32_t *hrow) {
+  const uint32_t udw = (uint32_t)dw;
+  const uint32_t usw = (uint32_t)sw;
+  int sx = 0;
+  uint32_t rem = udw;
+  for (int x = 0; x < dw; x++) {
+    uint32_t need = usw;
+    uint32_t r, g, b, a;
+    if (rem < need) {
+      const uint8_t *p0 = row + (size_t)sx * 4u;
+      r = (uint32_t)p0[0] * rem;
+      g = (uint32_t)p0[1] * rem;
+      b = (uint32_t)p0[2] * rem;
+      a = (uint32_t)p0[3] * rem;
+      need -= rem;
+      sx++;
+      if (need >= udw) {
+        uint32_t mr = 0u, mg = 0u, mb = 0u, ma = 0u;
+        do {
+          const uint8_t *p = row + (size_t)sx * 4u;
+          mr += p[0];
+          mg += p[1];
+          mb += p[2];
+          ma += p[3];
+          sx++;
+          need -= udw;
+        } while (need >= udw);
+        r += mr * udw;
+        g += mg * udw;
+        b += mb * udw;
+        a += ma * udw;
+      }
+      if (need > 0u) {
+        const uint8_t *p1 = row + (size_t)sx * 4u;
+        r += (uint32_t)p1[0] * need;
+        g += (uint32_t)p1[1] * need;
+        b += (uint32_t)p1[2] * need;
+        a += (uint32_t)p1[3] * need;
+        rem = udw - need;
+      } else {
+        rem = udw;
+      }
+    } else {
+      const uint8_t *p0 = row + (size_t)sx * 4u;
+      r = (uint32_t)p0[0] * need;
+      g = (uint32_t)p0[1] * need;
+      b = (uint32_t)p0[2] * need;
+      a = (uint32_t)p0[3] * need;
+      rem -= need;
+      if (rem == 0u) {
+        sx++;
+        rem = udw;
+      }
+    }
+    size_t k = (size_t)x * 4u;
+    hrow[k + 0u] = r;
+    hrow[k + 1u] = g;
+    hrow[k + 2u] = b;
+    hrow[k + 3u] = a;
+  }
+}
+
 static inline void mb_raw_premul_downscale(const uint8_t *src, int sw, int sh, uint8_t *dst, int dw, int dh) {
-  double sx_scale = (double)sw / (double)dw;
-  double sy_scale = (double)sh / (double)dh;
+  if (sw <= 0 || sh <= 0 || dw <= 0 || dh <= 0) return;
+  if (dw == sw && dh == sh) {
+    size_t n = (size_t)sw * (size_t)sh;
+    for (size_t i = 0; i < n; i++) {
+      size_t k = i * 4u;
+      uint8_t a = src[k + 3u];
+      uint8_t r = src[k + 0u];
+      uint8_t g = src[k + 1u];
+      uint8_t b = src[k + 2u];
+      dst[k + 0u] = r > a ? a : r;
+      dst[k + 1u] = g > a ? a : g;
+      dst[k + 2u] = b > a ? a : b;
+      dst[k + 3u] = a;
+    }
+    return;
+  }
   if (dw <= sw && dh <= sh) {
-    // Exact integer-weight box / area averaging (Fant filter): prevents aliasing, vanishing 1px lines, and animated
-    // flicker at >2x downscale ratios while keeping bit-exact half-up rounding across all hosts with zero allocation.
+    // Exact rational separable integer box / area averaging (Fant filter): each source row is horizontally filtered
+    // once and cached across shared vertical boundaries, preserving premultiplied RGBA8888 invariants and 1px detail
+    // at >2x downscale ratios with zero floating-point arithmetic in the inner loops.
+    const size_t n4 = (size_t)dw * 4u;
+    const uint64_t denom = (uint64_t)sw * (uint64_t)sh;
+    const uint32_t udh = (uint32_t)dh;
+    const uint32_t ush = (uint32_t)sh;
+    enum { MB_RAW_PREMUL_STACK_DW = 1024 };
+    uint32_t stack_hrow[MB_RAW_PREMUL_STACK_DW * 4];
+    uint32_t *heap_hrow = NULL;
+    uint32_t *hrow = stack_hrow;
+    if (dw > MB_RAW_PREMUL_STACK_DW) {
+      heap_hrow = (uint32_t *)malloc(n4 * sizeof(uint32_t));
+      hrow = heap_hrow;
+    }
+    if (hrow != NULL && denom <= 10000000ULL) {
+      uint32_t stack_acc[MB_RAW_PREMUL_STACK_DW * 4];
+      uint32_t *heap_acc = NULL;
+      uint32_t *acc = stack_acc;
+      if (dw > MB_RAW_PREMUL_STACK_DW) {
+        heap_acc = (uint32_t *)malloc(n4 * sizeof(uint32_t));
+        acc = heap_acc;
+      }
+      if (acc != NULL) {
+        // Exact bit-exact reciprocal for all 0 <= x <= 255.5 * denom when denom <= 10,000,000:
+        // x * inv55 < 2^63 + 2.56e9 < 2^64 and error < 257 * denom < 2^55 / denom.
+        const uint32_t half32 = (uint32_t)(denom >> 1);
+        const uint64_t inv55 = ((1ULL << 55) + denom - 1ULL) / denom;
+        int sy = 0;
+        uint32_t yrem = udh;
+        int cached_sy = -1;
+        for (int y = 0; y < dh; y++) {
+          memset(acc, 0, n4 * sizeof(uint32_t));
+          uint32_t yneed = ush;
+          while (yneed > 0u) {
+            uint32_t wy = yrem < yneed ? yrem : yneed;
+            if (cached_sy != sy) {
+              mb_raw_premul_hrow(src + (size_t)sy * (size_t)sw * 4u, sw, dw, hrow);
+              cached_sy = sy;
+            }
+            for (size_t i = 0; i < n4; i++) {
+              acc[i] += hrow[i] * wy;
+            }
+            yneed -= wy;
+            yrem -= wy;
+            if (yrem == 0u) {
+              sy++;
+              yrem = udh;
+            }
+          }
+          uint8_t *out = dst + (size_t)y * n4;
+          for (int x = 0; x < dw; x++) {
+            size_t k = (size_t)x * 4u;
+            uint32_t a = (uint32_t)(((uint64_t)(acc[k + 3u] + half32) * inv55) >> 55);
+            if (a > 255u) a = 255u;
+            uint32_t r = (uint32_t)(((uint64_t)(acc[k + 0u] + half32) * inv55) >> 55);
+            uint32_t g = (uint32_t)(((uint64_t)(acc[k + 1u] + half32) * inv55) >> 55);
+            uint32_t b = (uint32_t)(((uint64_t)(acc[k + 2u] + half32) * inv55) >> 55);
+            if (r > a) r = a;
+            if (g > a) g = a;
+            if (b > a) b = a;
+            out[k + 0u] = (uint8_t)r;
+            out[k + 1u] = (uint8_t)g;
+            out[k + 2u] = (uint8_t)b;
+            out[k + 3u] = (uint8_t)a;
+          }
+        }
+        free(heap_acc);
+        free(heap_hrow);
+        return;
+      }
+    } else if (hrow != NULL) {
+      uint64_t stack_acc64[MB_RAW_PREMUL_STACK_DW * 4];
+      uint64_t *heap_acc64 = NULL;
+      uint64_t *acc64 = stack_acc64;
+      if (dw > MB_RAW_PREMUL_STACK_DW) {
+        heap_acc64 = (uint64_t *)malloc(n4 * sizeof(uint64_t));
+        acc64 = heap_acc64;
+      }
+      if (acc64 != NULL) {
+        const uint64_t half64 = denom >> 1;
+        int sy = 0;
+        uint32_t yrem = udh;
+        int cached_sy = -1;
+        for (int y = 0; y < dh; y++) {
+          memset(acc64, 0, n4 * sizeof(uint64_t));
+          uint32_t yneed = ush;
+          while (yneed > 0u) {
+            uint32_t wy = yrem < yneed ? yrem : yneed;
+            if (cached_sy != sy) {
+              mb_raw_premul_hrow(src + (size_t)sy * (size_t)sw * 4u, sw, dw, hrow);
+              cached_sy = sy;
+            }
+            for (size_t i = 0; i < n4; i++) {
+              acc64[i] += (uint64_t)hrow[i] * (uint64_t)wy;
+            }
+            yneed -= wy;
+            yrem -= wy;
+            if (yrem == 0u) {
+              sy++;
+              yrem = udh;
+            }
+          }
+          uint8_t *out = dst + (size_t)y * n4;
+          for (int x = 0; x < dw; x++) {
+            size_t k = (size_t)x * 4u;
+            uint64_t a = (acc64[k + 3u] + half64) / denom;
+            if (a > 255u) a = 255u;
+            uint64_t r = (acc64[k + 0u] + half64) / denom;
+            uint64_t g = (acc64[k + 1u] + half64) / denom;
+            uint64_t b = (acc64[k + 2u] + half64) / denom;
+            if (r > a) r = a;
+            if (g > a) g = a;
+            if (b > a) b = a;
+            out[k + 0u] = (uint8_t)r;
+            out[k + 1u] = (uint8_t)g;
+            out[k + 2u] = (uint8_t)b;
+            out[k + 3u] = (uint8_t)a;
+          }
+        }
+        free(heap_acc64);
+        free(heap_hrow);
+        return;
+      }
+    }
+    free(heap_hrow);
+    // Allocation-free exact integer-weight fallback when dw > MB_RAW_PREMUL_STACK_DW and heap allocation fails.
     uint64_t sw64 = (uint64_t)sw;
     uint64_t sh64 = (uint64_t)sh;
     uint64_t dw64 = (uint64_t)dw;
@@ -131,6 +333,8 @@ static inline void mb_raw_premul_downscale(const uint8_t *src, int sw, int sh, u
     }
     return;
   }
+  double sx_scale = (double)sw / (double)dw;
+  double sy_scale = (double)sh / (double)dh;
   for (int y = 0; y < dh; y++) {
     double fy = ((double)y + 0.5) * sy_scale - 0.5;
     int y0 = fy < 0.0 ? 0 : (int)fy;

@@ -13,8 +13,6 @@
 #import <UIKit/UIKit.h>
 #endif
 
-void mb_host_request_frame(void);
-
 @interface MBImage : NSObject
 @property int state; // 0 decoding, 1 ready, -1 failed
 @property int w, h, ow, oh;
@@ -44,8 +42,9 @@ static void finish(int iid, int state, int w, int h, int ow, int oh, id<MTLTextu
     im.w = w; im.h = h; im.ow = ow; im.oh = oh;
     im.tex = tex;
     im.state = state;
+    // Notify the app; tracked decodes wake a frame via their signal watchers, while untracked prefetches (e.g.
+    // animated GIF next-frame lookahead) do not trigger redundant full on_frame wakeups.
     mb_host_outside(MB_OUTSIDE_IMAGE, iid, state);
-    mb_host_request_frame();
   });
 }
 

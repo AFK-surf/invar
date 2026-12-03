@@ -1010,6 +1010,11 @@ fn Ctx::moving_key_pick(self : Ctx, src : String, bw : Double, bh : Double, fit 
   let max_px = match max_px { Some(__mbt_v) => __mbt_v, None => 8192 }
   match moving_images.get(src) {
     Some(m) => {
+      // A live animated GIF inside a `ListRiding` list keeps each row's own host group header instead of collapsing
+      // the entire list into a single host group that rebuilds on every GIF tick.
+      if list_riding.v is Some(_) {
+        list_riding_moving_gif.v = true
+      }
       // (drawn this frame: its frames kept while it is, trim_gif_frames)
       m.last_used = self.frame_no
       let px = dmin(self.image_px(m.keys[0], bw, bh, fit), max_px.to_double())
@@ -1017,6 +1022,20 @@ fn Ctx::moving_key_pick(self : Ctx, src : String, bw : Double, bh : Double, fit 
       let length = m.ends[m.ends.length() - 1]
       let want = moving_frame(m, self.loop_at(length, m.ends) / length)
       let next = mbt_compat::mod_checked_i32((want + 1), m.keys.length())
+      let want_delay = if want == 0 { m.ends[0] } else { m.ends[want] - m.ends[want - 1] }
+      let cu_key = m.keys[0]
+      let (last_used_at, cu_at0, cu_shown0) = match gif_catch_up.get(cu_key) {
+        Some(v) => v
+        Option::None => (-1.0, -1.0, -1)
+      }
+      let mut catch_up_at = cu_at0
+      let mut catch_up_shown = cu_shown0
+      if last_used_at < 0.0 ||
+        self.clock < last_used_at ||
+        self.clock - last_used_at > dmax(want_delay, 250.0) {
+        catch_up_at = -1.0
+        catch_up_shown = -1
+      }
       // (made as it is painted, bounded by the per-frame pixel decode budget so large GIF catch-up never stalls the UI
       // thread; every visible GIF is guaranteed >=1 frame per paint for fairness, paused catch-up publishes its furthest
       // rendered frame fail-open so slow CPUs never freeze, and deterministic `shooting` snapshots bypass the cap without
@@ -1032,20 +1051,17 @@ fn Ctx::moving_key_pick(self : Ctx, src : String, bw : Double, bh : Double, fit 
       }
       let want_made = got == want
       if want_made {
+        catch_up_at = -1.0
+        catch_up_shown = -1
         if next != want && !m.made[next] {
           let next_cost = m.frame_meta[next].cost_px
-          // When `want` was already cached (zero work spent on this GIF this paint), allow `next` to take this GIF's
-          // guaranteed frame even on oversized frames or tight shared budgets; otherwise prefetch `next` only if budget
-          // remains, deferring to the next paint when full.
-          if unbounded || budget <= 0 || want_was_made || (spent.v < budget && next_cost <= budget - spent.v) {
+          // When `want` was already cached AND nothing has spent the shared frame budget yet (`spent.v == 0`), allow
+          // `next` to take one guaranteed frame even if a single frame exceeds `budget`; once the shared budget has
+          // been consumed by earlier GIFs in the same paint, defer remaining `next` prefetches to subsequent frames so
+          // N visible GIFs do not bypass the shared budget together.
+          if unbounded || budget <= 0 || (want_was_made && spent.v == 0) || (spent.v < budget && next_cost <= budget - spent.v) {
             let next_got = m.make_budgeted(next, spent, budget, unbounded)
             if next_got != next {
-              if next_got >= 0 && m.made[next_got] {
-                if m.streaming {
-                  m.frame_used[next_got] = self.frame_no
-                }
-                self.image_prefetch(m.keys[next_got], px)
-              }
               self.wake_in(gif_budget_wake_ms, later=true)
             }
           } else {
@@ -1053,14 +1069,30 @@ fn Ctx::moving_key_pick(self : Ctx, src : String, bw : Double, bh : Double, fit 
           }
         }
       } else {
-        if got >= 0 && m.made[got] {
-          if m.streaming {
-            m.frame_used[got] = self.frame_no
-          }
+        // Hold frame 0 during fast catch-up (e.g. returning from another view after `trim_gif_frames` evicted the
+        // streaming decoder) so intermediate frames are neither uploaded to the host nor flashed at 60-120 fps
+        // fast-forward; only promote an intermediate frame for fail-open display if catch-up stalls past 500 ms (and
+        // never faster than the GIF's own frame cadence thereafter).
+        if catch_up_at < 0.0 || self.clock < catch_up_at {
+          catch_up_at = self.clock
+          catch_up_shown = -1
+        }
+        let fail_open_ms = if catch_up_shown < 0 {
+          dmax(want_delay, 500.0)
+        } else {
+          dmax(want_delay, 100.0)
+        }
+        if got >= 0 && m.made[got] && self.clock - catch_up_at >= fail_open_ms {
+          catch_up_shown = got
+          catch_up_at = self.clock
           self.image_prefetch(m.keys[got], px)
+        }
+        if m.streaming && catch_up_shown >= 0 && m.made[catch_up_shown] {
+          m.frame_used[catch_up_shown] = self.frame_no
         }
         self.wake_in(gif_budget_wake_ms, later=true)
       }
+      gif_catch_up.set(cu_key, (self.clock, catch_up_at, catch_up_shown))
       if !unbounded {
         self.gif_pixels_spent = spent.v
       }
@@ -1085,6 +1117,17 @@ fn Ctx::moving_key_pick(self : Ctx, src : String, bw : Double, bh : Double, fit 
           self.image_prefetch(m.keys[next], px)
         }
         (m.keys[want], false)
+      } else if !want_made {
+        if catch_up_shown >= 0 && m.made[catch_up_shown] && self.image_ready_cached(m.keys[catch_up_shown], px) {
+          if m.streaming {
+            m.frame_used[catch_up_shown] = self.frame_no
+          }
+          (m.keys[catch_up_shown], true)
+        } else if self.image_ready_cached(src, px) {
+          (src, true)
+        } else {
+          (src, false)
+        }
       } else {
         let mut best = -1
         let mut i = want - 1

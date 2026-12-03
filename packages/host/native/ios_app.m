@@ -2123,7 +2123,11 @@ void mb_host_frame_awaiting(int32_t awaiting, moonbit_string_t what) {
   (void)what;
 }
 void mb_host_outside(int32_t kind, int32_t id, int32_t state) {
-  if (outside_cb) outside_cb(kind, id, state);
+  if (outside_cb) {
+    outside_cb(kind, id, state);
+  } else {
+    mb_host_request_frame();
+  }
 }
 
 int32_t mb_host_bench_mode(void) {
