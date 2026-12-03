@@ -1260,10 +1260,12 @@ fn Ctx::transform_insts_raw(self : Ctx, i0 : Int, i1 : Int, ox : Double, oy : Do
   let scales = sx != 1.0 || sy != 1.0
   let sm = dmin(sx, sy)
   let here = clip_top()
+  let co = clip_out_top()
   let mut b = i0 * inst_size
   for _ in i0..<i1 {
-    // an outer from its subtree (not the one painted in now's): moved with it
-    if inst_has_outer(a, b) && !inst_outer_is(a, b, here + 12) {
+    let is_anc_co = co >= 0 && inst_outer_is_clip_out(a, b, co)
+    // an outer from its subtree (not the one painted in now's, nor an ancestor screen-space clip_out): moved with it
+    if inst_has_outer(a, b) && !inst_outer_is(a, b, here + 12) && !is_anc_co {
       a[b + 40] = ox + (a[b + 40] - ox) * sx + dx
       a[b + 41] = oy + (a[b + 41] - oy) * sy + dy
       a[b + 42] = ox + (a[b + 42] - ox) * sx + dx
@@ -1373,6 +1375,17 @@ fn Ctx::transform_insts_raw(self : Ctx, i0 : Int, i1 : Int, ox : Double, oy : Do
       let m3 = oy + (a19 - oy) * sy + dy
       clamp_inst_clip_raw(a, b, m0, m1, m2, m3, c0, c1, c2, c3, r0, r1, r2, r3, s0, s1, s2, s3)
       inst_outer_chosen(a, b, here)
+    } else if co >= 0 && (is_anc_co || !inst_has_outer_out(a, b)) {
+      if is_anc_co {
+        if clip_has_outer(here) {
+          inst_outer_from(a, b, here + 12)
+        } else {
+          for j in 40..<52 {
+            a[b + j] = 0.0
+          }
+        }
+      }
+      clip_out_apply_inst(a, b, co, a[b], a[b + 1], a[b + 2], a[b + 3], a[b + 4], a[b + 5], a[b + 6], a[b + 7], a16, a17, a18, a19)
     }
     b = b + inst_size
   }
@@ -1384,7 +1397,8 @@ fn Ctx::transform_insts_raw(self : Ctx, i0 : Int, i1 : Int, ox : Double, oy : Do
 /// one's outer, the one whose curves cut into its clip the most; none where none does (an outer apart from `here`,
 /// clip_apart: that, unless another cuts).
 fn inst_outer_chosen(a : FixedArray[Double], b : Int, here : Int) -> Unit {
-  if inst_has_outer_out(a, b) {
+  let co = clip_out_top()
+  if inst_has_outer_out(a, b) && !(co >= 0 && inst_outer_is_clip_out(a, b, co)) {
     return
   }
   let x0 = a[b + 16]
@@ -1426,7 +1440,6 @@ fn inst_outer_chosen(a : FixedArray[Double], b : Int, here : Int) -> Unit {
       }
     }
   }
-  let co = clip_out_top()
   if co >= 0 {
     clip_out_apply_inst(a, b, co, a[b], a[b + 1], a[b + 2], a[b + 3], a[b + 4], a[b + 5], a[b + 6], a[b + 7], x0, y0, x1, y1)
   }
@@ -1455,6 +1468,17 @@ fn inst_has_outer_out(a : FixedArray[Double], b : Int) -> Bool {
 fn inst_outer_is(a : FixedArray[Double], b : Int, k : Int) -> Bool {
   for j in 0..<12 {
     if a[b + 40 + j] != clip_stack[k + j] {
+      return false
+    }
+  }
+  true
+}
+
+///|
+/// Whether instance `b`'s outer clip is the exclusion cutout at `co` in `clip_out_stack` (its 12 numbers).
+fn inst_outer_is_clip_out(a : FixedArray[Double], b : Int, co : Int) -> Bool {
+  for j in 0..<12 {
+    if a[b + 40 + j] != clip_out_stack[co + j] {
       return false
     }
   }
