@@ -1,0 +1,229 @@
+// Regression tests for Nav::pop_onto (back-direction slide onto a page not under the top).
+// All assertions use `halt::saying` so they run in both debug and `--release`.
+
+///|
+fn npo_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    halt::saying("nav_pop_onto_test: \{msg}")
+  }
+}
+
+///|
+test "Nav::pop_onto slides top off to the right onto inserted page at depth 2 and depth 1" {
+  // Depth 2: ["root", "sub"] -> pop_onto("parent") -> ["root", "parent"] with "sub" sliding out right.
+  let left_pages : Array[String] = []
+  let nav = Nav::new("root", on_leave=fn(p) { left_pages.push(p) })
+  nav.push("sub")
+  let t = Tester::new(fn(_c) { }, w=400.0, h=400.0, platform=1)
+  set_view_app(fn(root : view::View) {
+    nav_view(root, nav, fn(_c, _p) { }) |> ignore
+  })
+  t.draw()
+  t.run_for(move_most_ms)
+  npo_check(nav.depth() == 2, "initial depth must be 2, got \{nav.depth()}")
+  npo_check(nav.top() == "sub", "initial top must be sub")
+  let sub_serial = nav.pages[1].serial
+
+  nav.pop_onto("parent")
+  let parent_serial = nav.pages[1].serial
+  npo_check(
+    nav.depth() == 2,
+    "depth after pop_onto from depth 2 must stay 2, got \{nav.depth()}",
+  )
+  npo_check(
+    nav.top() == "parent",
+    "top after pop_onto must be parent, got \{nav.top()}",
+  )
+  npo_check(
+    nav.under() == Some("root"),
+    "under after pop_onto must be Some(root)",
+  )
+  npo_check(
+    nav.mode == 2,
+    "pop_onto must enter back-slide mode (2), got \{nav.mode}",
+  )
+  match nav.leaving {
+    Some(e) => {
+      npo_check(e.page == "sub", "leaving page must be sub, got \{e.page}")
+      npo_check(
+        e.under == Some("parent"),
+        "leaving.under must be updated to Some(parent)",
+      )
+    }
+    Option::None => halt::saying("nav_pop_onto_test: leaving must be Some(sub)")
+  }
+  t.draw()
+  t.advance(60.0)
+  t.draw()
+  let now = g().clock
+  let (sub_dx, _) = nav.shift_of(sub_serial, fn() { now }, under_parallax=0.3)
+  let (parent_dx, _) = nav.shift_of(
+    parent_serial,
+    fn() { now },
+    under_parallax=0.3,
+  )
+  npo_check(sub_dx > 0.0, "leaving sub must slide right (+x), got \{sub_dx}")
+  npo_check(
+    parent_dx < 0.0,
+    "inserted parent must enter from left (-x), got \{parent_dx}",
+  )
+  t.run_for(move_most_ms)
+  t.draw()
+  npo_check(nav.mode == 0 && nav.top() == "parent", "nav must settle on parent")
+  npo_check(
+    left_pages.length() == 1 && left_pages[0] == "sub",
+    "on_leave must fire for sub after settle, got \{left_pages.length()}",
+  )
+  t.dispose()
+
+  // Depth 1 (root-only stack): ["only_sub"] -> pop_onto("only_parent") -> ["only_parent"] with under == None.
+  let root_only_left : Array[String] = []
+  let nav1 = Nav::new("only_sub", on_leave=fn(p) { root_only_left.push(p) })
+  let t1 = Tester::new(fn(_c) { }, w=400.0, h=400.0, platform=1)
+  set_view_app(fn(root : view::View) {
+    nav_view(root, nav1, fn(_c, _p) { }) |> ignore
+  })
+  t1.draw()
+  let only_sub_serial = nav1.pages[0].serial
+  nav1.pop_onto("only_parent")
+  let only_parent_serial = nav1.pages[0].serial
+  npo_check(
+    nav1.depth() == 1,
+    "depth after pop_onto from depth 1 must stay 1, got \{nav1.depth()}",
+  )
+  npo_check(nav1.top() == "only_parent", "top must be only_parent")
+  npo_check(nav1.under() is Option::None, "under at depth 1 must be None")
+  npo_check(
+    nav1.mode == 2,
+    "depth-1 pop_onto must enter back-slide mode (2), got \{nav1.mode}",
+  )
+  match nav1.leaving {
+    Some(e) => {
+      npo_check(e.page == "only_sub", "depth-1 leaving must be only_sub")
+      npo_check(
+        e.under == Some("only_parent"),
+        "depth-1 leaving.under must be Some(only_parent)",
+      )
+    }
+    Option::None =>
+    halt::saying("nav_pop_onto_test: depth-1 leaving must be Some(only_sub)")
+  }
+  t1.draw()
+  t1.advance(60.0)
+  t1.draw()
+  let now1 = g().clock
+  let (sub1_dx, _) = nav1.shift_of(
+    only_sub_serial,
+    fn() { now1 },
+    under_parallax=0.3,
+  )
+  let (par1_dx, _) = nav1.shift_of(
+    only_parent_serial,
+    fn() { now1 },
+    under_parallax=0.3,
+  )
+  npo_check(
+    sub1_dx > 0.0,
+    "depth-1 leaving must slide right (+x), got \{sub1_dx}",
+  )
+  npo_check(
+    par1_dx < 0.0,
+    "depth-1 inserted parent must enter from left (-x), got \{par1_dx}",
+  )
+  t1.run_for(move_most_ms)
+  t1.draw()
+  npo_check(
+    root_only_left.length() == 1 && root_only_left[0] == "only_sub",
+    "on_leave must fire for only_sub after settle",
+  )
+  t1.dispose()
+}
+
+///|
+test "Nav::pop_onto settles prior slide, reuses kept_left entry, and updates from_left under" {
+  let seen_under : Array[Option[String]] = []
+  let parked_serials : Array[Int] = []
+  let nav = Nav::new(
+    "root",
+    on_entry_park=fn(serial, _p) { parked_serials.push(serial) },
+    from_left=fn(p, u) {
+      if p == "sub" {
+        seen_under.push(u)
+      }
+      u == Some("left_parent")
+    },
+  )
+  let t = Tester::new(fn(_c) { }, w=400.0, h=400.0, platform=1)
+  set_view_app(fn(root : view::View) {
+    nav_view(
+      root,
+      nav,
+      fn(_c, _p) { },
+      made=fn(_p) { Some(("chat", fn(_m, _pg, _u, _st, _ser) { })) },
+      keeps_left=fn(p) { Some((p, "chat")) },
+    )
+    |> ignore
+  })
+  t.draw()
+
+  // Push and show kept_parent so shown_once=true, then pop so it parks in kept_left.
+  nav.push("kept_parent")
+  t.draw()
+  t.run_for(move_most_ms)
+  t.draw()
+  let kept_serial = nav.pages[1].serial
+  let _ = nav.pop()
+  t.draw()
+  t.run_for(move_most_ms)
+  t.draw()
+  npo_check(
+    parked_serials.length() == 1 && parked_serials[0] == kept_serial,
+    "kept_parent must park in kept_left with serial \{kept_serial}",
+  )
+
+  // Push sub without settling (mode == 1 in flight), then pop_onto("kept_parent"):
+  // must settle push first, reuse kept_serial from kept_left, and slide sub back out.
+  nav.push("sub")
+  npo_check(nav.mode == 1, "push must start in mode 1")
+  nav.pop_onto("kept_parent")
+  npo_check(
+    nav.pages[1].serial == kept_serial,
+    "pop_onto must reuse kept_left entry serial \{kept_serial}, got \{nav.pages[1].serial}",
+  )
+  npo_check(
+    nav.pages[1].taken_back,
+    "reused kept_left entry must have taken_back=true",
+  )
+  t.draw()
+  t.run_for(move_most_ms)
+  t.draw()
+
+  // Verify leaving.under == Some("left_parent") reaches from_left during shift calculation.
+  nav.push("sub")
+  t.draw()
+  t.run_for(move_most_ms)
+  t.draw()
+  let sub2_serial = nav.pages[2].serial
+  nav.pop_onto("left_parent")
+  t.draw()
+  t.advance(60.0)
+  t.draw()
+  let now = g().clock
+  let (sub2_dx, _) = nav.shift_of(sub2_serial, fn() { now }, under_parallax=0.3)
+  npo_check(
+    seen_under.length() > 0 &&
+    seen_under[seen_under.length() - 1] == Some("left_parent"),
+    "from_left must receive updated under Some(left_parent)",
+  )
+  npo_check(
+    sub2_dx < 0.0,
+    "from_left=true with updated under must flip slide direction to -x, got \{sub2_dx}",
+  )
+  t.run_for(move_most_ms)
+  t.draw()
+  npo_check(
+    nav.depth() == 3 && nav.top() == "left_parent" && nav.under() == Some("kept_parent"),
+    "stack after depth-3 pop_onto must be [root, kept_parent, left_parent]",
+  )
+  t.dispose()
+}
