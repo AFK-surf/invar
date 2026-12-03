@@ -1,0 +1,110 @@
+// Regression tests for iOS/host memory pressure & background image/GIF trim.
+
+import "hostapi"
+import "mbt_compat"
+
+fn assert_mem_pressure(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("memory_pressure_test: " + msg)
+  }
+}
+
+fn mem_kept_bytes() -> Double {
+  let mut total = 0.0
+  let it = mbt_compat::ordered_map_iter_lazy(image_cache)
+  while true {
+    match (it.next)() {
+      Some((_, list)) => {
+        for e in list {
+          if e.state == 1 {
+            total = total + e.w * e.h * 4.0
+          }
+        }
+      }
+      None => break
+    }
+  }
+  total
+}
+
+test "memory_warning and background trim off-screen decoded images while preserving visible ones" {
+  let shown : mbt_compat::Ref[Array[String]] = mbt_compat::ref_new(["offscreen.jpg", "visible.jpg"])
+  let t = Tester::new(
+    fn(c) {
+      for src in shown.v {
+        c.image(src, w=Px(100.0), h=Px(100.0)) |> ignore
+      }
+    },
+    images=[("offscreen.jpg", 256, 256), ("visible.jpg", 256, 256)],
+  )
+  t.draw()
+  assert_mem_pressure(image_cache.contains("offscreen.jpg"), "offscreen initially decoded")
+  assert_mem_pressure(image_cache.contains("visible.jpg"), "visible initially decoded")
+
+  // Hide offscreen.jpg so only visible.jpg is drawn on the current frame.
+  shown.v = ["visible.jpg"]
+  t.draw()
+  assert_mem_pressure(image_cache.contains("offscreen.jpg"), "offscreen stays cached under normal budget")
+  assert_mem_pressure(image_cache.contains("visible.jpg"), "visible stays cached")
+
+  // Malformed or false memory_warning payloads must not evict cached images.
+  t.post(hostapi::system_channel, "{\"memory_warning\":false}")
+  t.post(hostapi::system_channel, "{\"memory_warning\":")
+  t.draw()
+  assert_mem_pressure(image_cache.contains("offscreen.jpg"), "false/malformed memory_warning must not evict off-screen image")
+
+  // Memory warning on system channel drops offscreen.jpg while keeping visible.jpg.
+  t.post(hostapi::system_channel, "{\"memory_warning\":true}")
+  t.draw()
+  assert_mem_pressure(!image_cache.contains("offscreen.jpg"), "memory_warning drops off-screen image")
+  assert_mem_pressure(image_cache.contains("visible.jpg"), "memory_warning preserves current-frame image")
+  assert_mem_pressure(image_bytes.v == mem_kept_bytes(), "image_bytes matches kept_bytes after memory_warning")
+
+  // Re-show offscreen.jpg, then hide it and transition to background (app_state 0): background trim drops it.
+  shown.v = ["offscreen.jpg", "visible.jpg"]
+  t.draw()
+  assert_mem_pressure(image_cache.contains("offscreen.jpg"), "offscreen re-decoded when shown again")
+  shown.v = ["visible.jpg"]
+  t.draw()
+  assert_mem_pressure(image_cache.contains("offscreen.jpg"), "offscreen cached before background")
+  on_app_state(0)
+  assert_mem_pressure(!image_cache.contains("offscreen.jpg"), "background entry drops off-screen image")
+  assert_mem_pressure(image_cache.contains("visible.jpg"), "background entry preserves current-frame image")
+  assert_mem_pressure(image_bytes.v == mem_kept_bytes(), "image_bytes matches kept_bytes after background trim")
+}
+
+test "memory_warning trims off-screen animated GIF expanded frames to zero budget while keeping visible GIF frames" {
+  let gif_off = gif_test_full_rect_frames_gif(8, 6, 4)
+  let gif_vis = gif_test_full_rect_frames_gif(8, 6, 4)
+  let show_off : mbt_compat::Ref[Bool] = mbt_compat::ref_new(true)
+  let t = Tester::new(
+    fn(c) {
+      if show_off.v {
+        c.image("mem:mp-gif-off", w=Px(80.0), h=Px(60.0), fade=false) |> ignore
+      }
+      c.image("mem:mp-gif-vis", w=Px(80.0), h=Px(60.0), fade=false) |> ignore
+    },
+  )
+  add_image("mem:mp-gif-off", gif_off)
+  add_image("mem:mp-gif-vis", gif_vis)
+  t.draw()
+  let m_off = mbt_compat::opt_unwrap(moving_images.get("mem:mp-gif-off"))
+  let m_vis = mbt_compat::opt_unwrap(moving_images.get("mem:mp-gif-vis"))
+  let frame_ms = m_off.ends[0]
+  t.run_for(frame_ms)
+  t.run_for(frame_ms)
+  assert_mem_pressure(m_off.made[1], "off-screen GIF expanded frame 1 before hiding")
+  assert_mem_pressure(m_vis.made[1], "visible GIF expanded frame 1 before hiding")
+
+  // Hide the off-screen GIF: under normal budget its expanded frames stay cached.
+  show_off.v = false
+  t.draw()
+  assert_mem_pressure(m_off.made[1], "off-screen GIF keeps expanded frame under normal budget")
+
+  // Memory warning invokes trim_gif_frames(..., budget=0), dropping off-screen GIF frames while keeping visible ones.
+  t.post(hostapi::system_channel, "{\"memory_warning\":true}")
+  t.draw()
+  assert_mem_pressure(!m_off.made[1], "memory_warning drops off-screen GIF expanded frames")
+  assert_mem_pressure(m_vis.made[1], "memory_warning preserves visible GIF expanded frames")
+  assert_mem_pressure(image_bytes.v == mem_kept_bytes(), "image_bytes matches kept_bytes after GIF pressure trim")
+}

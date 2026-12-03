@@ -2563,24 +2563,43 @@ static int kept_ok;
 static void slots_invalidate(void);
 static void glass_forget(void);
 
-static void ensure_levels(int w, int h) {
+static void ensure_levels(int w, int h, int cap_w, int cap_h) {
   if (lv_w >= w && lv_h >= h && lv[0]) return;
+  int prev_w = lv_w, prev_h = lv_h;
+  // Reset obsolete dimensions when target shrinks or rotates (portrait <-> landscape) to avoid square bloat.
+  if ((cap_w > 0 && prev_w > cap_w) || (cap_h > 0 && prev_h > cap_h)) {
+    prev_w = 0;
+    prev_h = 0;
+  }
   int nw = (w + 255) & ~255;
   int nh = (h + 255) & ~255;
   int rt_w = (int)ceil(at_w * at_scale);
   int rt_h = (int)ceil(at_h * at_scale);
   if (rt_w > 0 && nw > rt_w) nw = rt_w;
   if (rt_h > 0 && nh > rt_h) nh = rt_h;
+  if (cap_w > 0 && nw > cap_w) nw = cap_w;
+  if (cap_h > 0 && nh > cap_h) nh = cap_h;
   if (nw < w) nw = w;
   if (nh < h) nh = h;
-  lv_w = nw > lv_w ? nw : lv_w;
-  lv_h = nh > lv_h ? nh : lv_h;
+  lv_w = nw > prev_w ? nw : prev_w;
+  lv_h = nh > prev_h ? nh : prev_h;
   for (int j = 0; j < 4; j++)
     lv[j] = level_tex(j == 0 ? MTLPixelFormatBGRA8Unorm : MTLPixelFormatRGBA16Float, (lv_w + (1 << j) - 1) >> j,
                       (lv_h + (1 << j) - 1) >> j);
-  ltmp = level_tex(MTLPixelFormatRGBA16Float, lv_w, lv_h);
+  ltmp = nil;
   // Each cached slot owns its own texture (`slot_bt[i]`) and `show_blur` reads `gtex.width`/`height` directly,
   // so growing the shared scratch pyramid must not invalidate cached glass slots.
+}
+
+static void ensure_ltmp(int w, int h) {
+  if (ltmp && (int)ltmp.width >= w && (int)ltmp.height >= h) return;
+  int prev_w = ltmp && (int)ltmp.width <= lv_w ? (int)ltmp.width : 0;
+  int prev_h = ltmp && (int)ltmp.height <= lv_h ? (int)ltmp.height : 0;
+  int nw = w > prev_w ? w : prev_w;
+  int nh = h > prev_h ? h : prev_h;
+  if (nw < 1) nw = 1;
+  if (nh < 1) nh = 1;
+  ltmp = level_tex(MTLPixelFormatRGBA16Float, nw, nh);
 }
 
 // Offscreen blur layers (kind == 14 PUSH_BLUR_LAYER / kind == 15 POP_BLUR_LAYER): lazily allocated on first use.
@@ -3015,7 +3034,7 @@ static int blurs_made;
 
 static void blur(id<MTLCommandBuffer> cb, id<MTLTexture> target, const Grab *m) {
   blurs_made++;
-  ensure_levels(m->w, m->h);
+  ensure_levels(m->w, m->h, (int)target.width, (int)target.height);
   id<MTLBlitCommandEncoder> bl = [cb blitCommandEncoder];
   [bl copyFromTexture:target sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(m->px0, m->py0, 0)
            sourceSize:MTLSizeMake(m->w, m->h, 1) toTexture:lv[0] destinationSlice:0 destinationLevel:0
@@ -3025,6 +3044,7 @@ static void blur(id<MTLCommandBuffer> cb, id<MTLTexture> target, const Grab *m) 
   grab_levels(m, lw, lh);
   int k = m->k;
   if (m->dual_scale) {
+    ensure_ltmp(lw[k], lh[k]);
     for (int j = 1; j <= 3; j++) {
       post_pass(cb, lv[j - 1], lw[j - 1], lh[j - 1], lv[j], lw[j], lh[j], 1, 0, 0, 0, NULL);
     }
@@ -3056,6 +3076,7 @@ static void blur(id<MTLCommandBuffer> cb, id<MTLTexture> target, const Grab *m) 
     return;
   }
   if (m->progressive) {
+    ensure_ltmp(lw[0], lh[0]);
     float prev_var = 0.0f;
     for (int j = 1; j <= k; j++) {
       post_pass(cb, lv[j - 1], lw[j - 1], lh[j - 1], lv[j], lw[j], lh[j], 1, 0, 0, 0, NULL);
@@ -3086,10 +3107,14 @@ static void blur(id<MTLCommandBuffer> cb, id<MTLTexture> target, const Grab *m) 
     post_pass_ex(cb, lv[0], lw[0], lh[0], ltmp, lw[0], lh[0], 4, 0, 0, 0, &prog, 0, &sc_vis);
     return;
   }
-  if (m->contained) post_pass(cb, lv[0], lw[0], lh[0], ltmp, lw[0], lh[0], 3, 0, 0, 0, &m->edge);
+  if (m->contained) {
+    ensure_ltmp(lw[0], lh[0]);
+    post_pass(cb, lv[0], lw[0], lh[0], ltmp, lw[0], lh[0], 3, 0, 0, 0, &m->edge);
+  }
   for (int j = 1; j <= k; j++) post_pass(cb, j == 1 && m->contained ? ltmp : lv[j - 1], lw[j - 1], lh[j - 1], lv[j], lw[j], lh[j], 1, 0, 0, 0, NULL);
   if (m->sg > 0.3f) {
     id<MTLTexture> from = grab_blurred(m);
+    if (!(m->contained && k == 0)) ensure_ltmp(lw[k], lh[k]);
     id<MTLTexture> tmp = m->contained && k == 0 ? lv[0] : ltmp;
     post_pass(cb, from, lw[k], lh[k], tmp, lw[k], lh[k], 2, m->sg, 1, 0, NULL);
     post_pass(cb, tmp, lw[k], lh[k], from, lw[k], lh[k], 2, m->sg, 0, 1, NULL);
@@ -4433,7 +4458,7 @@ static void size_levels_once(const float *f, int32_t from, int32_t count, int tw
     }
     s0 = e0;
   }
-  if (max_w > lv_w || max_h > lv_h) ensure_levels(max_w, max_h);
+  if (max_w > lv_w || max_h > lv_h) ensure_levels(max_w, max_h, tw, th);
 }
 
 // `part`: only that part of the target drawn again, over what it holds (the frame's ground first: the instance after
@@ -4614,7 +4639,7 @@ static void encode(id<MTLCommandBuffer> cb, id<MTLTexture> target, id<MTLRenderP
         continue;
       }
       [enc endEncoding];
-      ensure_levels(L.w, L.h);
+      ensure_levels(L.w, L.h, tw, th);
       float sp = L.sigma * sc_f;
       int k = 0;
       while (k < 3 && sp / (float)(1 << (k + 1)) >= 2.0f) k++;
@@ -4636,6 +4661,7 @@ static void encode(id<MTLCommandBuffer> cb, id<MTLTexture> target, id<MTLRenderP
       for (int j = 1; j <= k; j++)
         post_pass_clear(cb, lv[j - 1], lw[j - 1], lh[j - 1], lv[j], lw[j], lh[j], 1, 0, 0, 0, NULL);
       if (sg > 0.3f) {
+        ensure_ltmp(lw[k], lh[k]);
         post_pass_clear(cb, lv[k], lw[k], lh[k], ltmp, lw[k], lh[k], 2, sg, 1, 0, NULL);
         post_pass_clear(cb, ltmp, lw[k], lh[k], lv[k], lw[k], lh[k], 2, sg, 0, 1, NULL);
       }
@@ -4745,7 +4771,7 @@ static void encode(id<MTLCommandBuffer> cb, id<MTLTexture> target, id<MTLRenderP
       if (pw > max_dim_w) pw = max_dim_w;
       if (ph > max_dim_h) ph = max_dim_h;
       [enc endEncoding];
-      ensure_levels(pw, ph);
+      ensure_levels(pw, ph, max_dim_w, max_dim_h);
       // Pass 1: render child subtree into lv[0] cleared to transparent
       id<MTLRenderCommandEncoder> lenc = begin_pass_ex(cb, lv[0], p, buf, 1, 0, 0, 0, 0,
                                                        ox, oy, (float)pw / sc_f, (float)ph / sc_f, 0, pw, ph);
@@ -4789,6 +4815,7 @@ static void encode(id<MTLCommandBuffer> cb, id<MTLTexture> target, id<MTLRenderP
           post_pass_ex(cb, lv[j - 1], lw[j - 1], lh[j - 1], lv[j], lw[j], lh[j], 1, 0, 0, 0, NULL, 0, NULL);
         }
         if (sg > 0.3f) {
+          ensure_ltmp(lw[lk], lh[lk]);
           post_pass_ex(cb, lv[lk], lw[lk], lh[lk], ltmp, lw[lk], lh[lk], 2, sg, 1, 0, NULL, 0, NULL);
           post_pass_ex(cb, ltmp, lw[lk], lh[lk], lv[lk], lw[lk], lh[lk], 2, sg, 0, 1, NULL, 0, NULL);
         }
@@ -5226,12 +5253,36 @@ void mb_render_background(void) {
   glass_free();
   glass_idle_frames = 0;
   read_tex = nil;
+  os_unfair_lock_lock(&present_mu);
+  for (int i = 0; i < MB_POOL; i++) {
+    free(pool_bufs[i]);
+    pool_bufs[i] = NULL;
+    pool_caps[i] = 0;
+  }
+  os_unfair_lock_unlock(&present_mu);
   for (int i = 0; i < MB_WINS; i++) {
     render_wins[i].cv = nil;
     render_wins[i].cv_ok = 0;
     render_wins[i].win_shown_ok = 0;
     render_wins[i].said = (MBDirty){.told = 1, .whole = 1};
   }
+}
+
+void mb_render_memory_warning(void) {
+  present_drain();
+  os_unfair_lock_lock(&present_mu);
+  for (int i = 0; i < MB_POOL; i++) {
+    free(pool_bufs[i]);
+    pool_bufs[i] = NULL;
+    pool_caps[i] = 0;
+  }
+  os_unfair_lock_unlock(&present_mu);
+  read_tex = nil;
+  ltmp = nil;
+  for (int j = 0; j < MB_BLUR_LAYERS; j++) bl_tex[j] = nil;
+  bl_w = bl_h = 0;
+  slots_invalidate();
+  slots_drop_textures();
 }
 
 void mb_render_foreground(void) {
@@ -5463,15 +5514,17 @@ void mb_render_present(const double *inst, int32_t count, double r, double g, do
   }
   if (mlayer.presentsWithTransaction || with_views || partial_checking()) {
     // drawn here, in the main thread's transaction, once the queue has drawn what it holds
-    present_drain();
-    if (opaque_changed) mlayer.opaque = want_opaque;
-    if (with_views) mlayer.presentsWithTransaction = YES;
-    fr->inst = f;
-    int had = draw_frame(rw, fr, mlayer.presentsWithTransaction, 1);
-    fr->inst = NULL;
-    if (with_views) mlayer.presentsWithTransaction = NO;
-    keep_last(count, r, g, b);
-    shown_ok = had;
+    @autoreleasepool {
+      present_drain();
+      if (opaque_changed) mlayer.opaque = want_opaque;
+      if (with_views) mlayer.presentsWithTransaction = YES;
+      fr->inst = f;
+      int had = draw_frame(rw, fr, mlayer.presentsWithTransaction, 1);
+      fr->inst = NULL;
+      if (with_views) mlayer.presentsWithTransaction = NO;
+      keep_last(count, r, g, b);
+      shown_ok = had;
+    }
   } else {
     size_t n = (size_t)(count > 0 ? count : 0) * MB_INST * sizeof(float);
     fr->inst = pool_take(n > 0 ? n : sizeof(float), &fr->cap);
@@ -5539,51 +5592,53 @@ int mb_render_adaptive_settling_of(int wid) {
 }
 
 int mb_render_adaptive_step(int wid) {
-  if (wid < 0 || wid >= MB_WINS || atomic_load(&render_bg)) return 0;
-  MBRenderWin *w = &render_wins[wid];
-  if (!w->inst || !w->layer) return 0;
-  if (!atomic_load(&w->ad_settling)) {
-    if (atomic_load(&w->ad_has_adaptive)) {
-      os_unfair_lock_lock(&present_mu);
-      int q = w->queued;
-      os_unfair_lock_unlock(&present_mu);
-      if (q || atomic_load(&w->ad_drawing)) return 1;
+  @autoreleasepool {
+    if (wid < 0 || wid >= MB_WINS || atomic_load(&render_bg)) return 0;
+    MBRenderWin *w = &render_wins[wid];
+    if (!w->inst || !w->layer) return 0;
+    if (!atomic_load(&w->ad_settling)) {
+      if (atomic_load(&w->ad_has_adaptive)) {
+        os_unfair_lock_lock(&present_mu);
+        int q = w->queued;
+        os_unfair_lock_unlock(&present_mu);
+        if (q || atomic_load(&w->ad_drawing)) return 1;
+      }
+      return 0;
     }
-    return 0;
+    os_unfair_lock_lock(&present_mu);
+    MBDirty sd = w->ad_settle_dirty;
+    os_unfair_lock_unlock(&present_mu);
+    if (!sd.told) return 0;
+    MBFrame *fr = [MBFrame new];
+    fr->count = w->count;
+    fr->bg[0] = w->bg[0]; fr->bg[1] = w->bg[1]; fr->bg[2] = w->bg[2];
+    fr->w = w->w; fr->h = w->h; fr->scale = w->scale;
+    fr->tw = (int)w->layer.drawableSize.width;
+    fr->th = (int)w->layer.drawableSize.height;
+    fr->glass = 1;
+    fr->parts = sd;
+    fr->through_n = w->last_through_n;
+    memcpy(fr->through_tid, w->last_through_tid, sizeof fr->through_tid);
+    fr->atlas_seq = atlas_seq;
+    fr->lat = -1;
+    size_t n = (size_t)(w->count > 0 ? w->count : 0) * MB_INST * sizeof(float);
+    fr->inst = pool_take(n > 0 ? n : sizeof(float), &fr->cap);
+    if (n > 0) memcpy(fr->inst, w->inst, n);
+    fr->texs = frame_texs(w->inst, w->count);
+    __attribute__((objc_precise_lifetime)) MBFrame *was = nil;
+    os_unfair_lock_lock(&present_mu);
+    was = w->pending;
+    if (was) dirty_join(&fr->parts, &was->parts);
+    w->pending = fr;
+    int go = !w->queued;
+    w->queued = 1;
+    os_unfair_lock_unlock(&present_mu);
+    was = nil;
+    if (go) dispatch_async(present_q, ^{
+      present_job(w);
+    });
+    return 1;
   }
-  os_unfair_lock_lock(&present_mu);
-  MBDirty sd = w->ad_settle_dirty;
-  os_unfair_lock_unlock(&present_mu);
-  if (!sd.told) return 0;
-  MBFrame *fr = [MBFrame new];
-  fr->count = w->count;
-  fr->bg[0] = w->bg[0]; fr->bg[1] = w->bg[1]; fr->bg[2] = w->bg[2];
-  fr->w = w->w; fr->h = w->h; fr->scale = w->scale;
-  fr->tw = (int)w->layer.drawableSize.width;
-  fr->th = (int)w->layer.drawableSize.height;
-  fr->glass = 1;
-  fr->parts = sd;
-  fr->through_n = w->last_through_n;
-  memcpy(fr->through_tid, w->last_through_tid, sizeof fr->through_tid);
-  fr->atlas_seq = atlas_seq;
-  fr->lat = -1;
-  size_t n = (size_t)(w->count > 0 ? w->count : 0) * MB_INST * sizeof(float);
-  fr->inst = pool_take(n > 0 ? n : sizeof(float), &fr->cap);
-  if (n > 0) memcpy(fr->inst, w->inst, n);
-  fr->texs = frame_texs(w->inst, w->count);
-  __attribute__((objc_precise_lifetime)) MBFrame *was = nil;
-  os_unfair_lock_lock(&present_mu);
-  was = w->pending;
-  if (was) dirty_join(&fr->parts, &was->parts);
-  w->pending = fr;
-  int go = !w->queued;
-  w->queued = 1;
-  os_unfair_lock_unlock(&present_mu);
-  was = nil;
-  if (go) dispatch_async(present_q, ^{
-    present_job(w);
-  });
-  return 1;
 }
 
 // MBUI_SAFE's bands (mac_app.m), in points, and their ground

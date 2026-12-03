@@ -52,6 +52,11 @@ void mb_render_trim(void);
 // preserving CAMetalLayer's last valid full-size drawable for the App Switcher, then force a fresh whole frame on resume
 void mb_render_background(void);
 void mb_render_foreground(void);
+void mb_render_memory_warning(void);
+// Held picked files (Picked.held, > 16 MiB): chunked read, streaming SHA-256, and release/cleanup.
+int mb_host_picked_read(int32_t file, int64_t start, int64_t end, uint8_t **out, size_t *out_len);
+int mb_host_picked_hash(int32_t file, char out_hex[65]);
+void mb_host_picked_release(int32_t file);
 // renders the last presented frame again into memory and writes a PNG
 int mb_render_snapshot(const char *path);
 // bands above and under the app's view (points) filled with `ground` (0xRRGGBB) in what snapshots write: a phone's
