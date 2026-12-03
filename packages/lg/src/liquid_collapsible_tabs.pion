@@ -276,8 +276,10 @@ pub fn liquid_collapsible_tabs_node(
                     None => tab_face(name)
                   }
                 }
+                let hit_left = if idx == 0 { -tab_bar_edge } else { 0.0 }
+                let hit_right = if idx == n - 1 { -tab_bar_edge } else { 0.0 }
                 let tab_px = fn(lx : Double) -> Double {
-                  tab_bar_edge + idx.to_double() * tab_bar_item_w(bar_w, n) + lx
+                  tab_bar_edge + idx.to_double() * tab_bar_item_w(bar_w, n) + hit_left + lx
                 }
                 let _ = liquid_bottom_tab_node(
                   g,
@@ -292,6 +294,7 @@ pub fn liquid_collapsible_tabs_node(
                   },
                   fn(_n : view::View) -> Double { 1.0 },
                   height=ctab_h,
+                  hit_margin=(hit_left, 0.0, hit_right, 0.0),
                   press=fn(_d : view::Drag) -> Unit {
                     held_flag.v = false
                     felt_idx.v = signals::untracked(chosen)

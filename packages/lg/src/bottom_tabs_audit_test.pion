@@ -64,7 +64,8 @@ test "lg_page_shell_with_bottom_tabs_390x844_light_and_dark_before_and_after_scr
   let darks = [false, true]
   for dark in darks {
     set_dark(Some(dark))
-    let sel = signals::signal(0)
+    let sel = signals::signal(2)
+    let content_hits = signals::signal(0)
     let sc = view::Scroll::new()
     let t = ui::Tester::tree(fn(root : view::View) {
       let _ = page_shell_node(
@@ -77,7 +78,7 @@ test "lg_page_shell_with_bottom_tabs_390x844_light_and_dark_before_and_after_scr
             let _ = surface_card_node(body, fn(c : view::View) {
               let _ = c.row(view::Live::Is(true)).lies_along(view::Live::Is(view::Lies::Between)).lines_up(view::Live::Is(Some(view::Along::Middle)))
               let _ = c.words(view::Live::Is("Flow item \{idx}"), look=words_at(14.0, weight=500)).ink(view::Live::By(fn() { surface().ink }))
-              let _ = liquid_button_node(c, fn() { "Inspect \{idx}" }, fn() { () }, flat=true, height=30.0)
+              let _ = liquid_button_node(c, fn() { "Inspect \{idx}" }, fn() { content_hits.set(content_hits.get() + 1) }, flat=true, height=30.0)
             })
             i += 1
           }
@@ -101,10 +102,32 @@ test "lg_page_shell_with_bottom_tabs_390x844_light_and_dark_before_and_after_scr
     t.wheel(195.0, 400.0, -240.0)
     t.run_shown(400.0)
     assert_apple_ui(t, label="page_shell_bottom_tabs_scrolled_dark=\{dark}")
-    // Switch tabs via tap while scrolled
-    t.tap_by_name("Inspector")
+    // Tapping the outer 8pt capsule padding on left and right must select first/last tab and NEVER click through to scrolled content underneath
+    let first = match t.drawn_by_name("Overview", role=view::Role::Tab) {
+      Some(b) => b
+      None => abort("missing Overview tab in PageShell")
+    }
+    let last = match t.drawn_by_name("Rules", role=view::Role::Tab) {
+      Some(b) => b
+      None => abort("missing Rules tab in PageShell")
+    }
+    t.tap(first.x - 4.0, first.y + first.h / 2.0)
     t.run_shown(600.0)
-    debug_assert(sel.get() == 2, "tapping Inspector in PageShell must select index 2")
+    debug_assert(sel.get() == 0, "tapping left 8pt capsule edge must select tab 0, got \{sel.get()}")
+    debug_assert(content_hits.get() == 0, "tapping left 8pt capsule edge must not click through to content, got \{content_hits.get()}")
+    t.tap(last.x + last.w + 4.0, last.y + last.h / 2.0)
+    t.run_shown(600.0)
+    debug_assert(sel.get() == 3, "tapping right 8pt capsule edge must select tab 3, got \{sel.get()}")
+    debug_assert(content_hits.get() == 0, "tapping right 8pt capsule edge must not click through to content, got \{content_hits.get()}")
+    // Drag starting inside left 8pt capsule padding across to Inspector (index 2)
+    let mid = match t.drawn_by_name("Inspector", role=view::Role::Tab) {
+      Some(b) => b
+      None => abort("missing Inspector tab in PageShell")
+    }
+    t.drag(first.x - 4.0, first.y + first.h / 2.0, mid.x + mid.w / 2.0, mid.y + mid.h / 2.0, steps=40)
+    t.run_shown(600.0)
+    debug_assert(sel.get() == 2, "dragging from left 8pt edge to Inspector must select index 2, got \{sel.get()}")
+    debug_assert(content_hits.get() == 0, "dragging from left 8pt edge must not click through, got \{content_hits.get()}")
     assert_apple_ui(t, label="page_shell_bottom_tabs_switched_dark=\{dark}")
     t.dispose()
   }
@@ -151,6 +174,13 @@ test "lg_collapsible_tabs_expanded_and_minimized_passes_apple_ui_light_and_dark"
     t.run_shown(600.0)
     debug_assert(sel.get() == 0, "dragging Settings -> Home must select index 0, got \{sel.get()}")
     assert_apple_ui(t, label="collapsible_tabs_dragged_dark=\{dark}")
+    // Outer 8pt left and right capsule edge padding selects first/last tab without falling through
+    t.tap(from.x + from.w + 4.0, from.y + from.h / 2.0)
+    t.run_shown(600.0)
+    debug_assert(sel.get() == 2, "tapping CollapsibleTabs right 8pt edge must select index 2, got \{sel.get()}")
+    t.tap(to.x - 4.0, to.y + to.h / 2.0)
+    t.run_shown(600.0)
+    debug_assert(sel.get() == 0, "tapping CollapsibleTabs left 8pt edge must select index 0, got \{sel.get()}")
     // Keyboard focus passes audit
     t.key(ui::key_tab)
     t.frame()

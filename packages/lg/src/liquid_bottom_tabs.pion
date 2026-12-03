@@ -1,4 +1,4 @@
-// Liquid Glass bottom tab bar with unified bar-level gesture, distance-adaptive spring,
+// Liquid Glass bottom tab bar with per-tab gesture routing, distance-adaptive spring,
 // speed-stretch capsule physics, and lifted clear refraction loupe.
 
 import "headless"
@@ -92,6 +92,7 @@ pub fn liquid_bottom_tab_node(
   lit : (view::View) -> Double,
   scale : (view::View) -> Double,
   height~ : Double = tabs_h,
+  hit_margin~ : (Double, Double, Double, Double) = (0.0, 0.0, 0.0, 0.0),
   press? : (view::Drag) -> Unit,
   tap? : (view::Drag) -> Unit,
   hold? : (Double, (view::Drag) -> Unit),
@@ -115,7 +116,7 @@ pub fn liquid_bottom_tab_node(
     let has_g = press.is_some() || tap.is_some() || hold.is_some() || drag.is_some()
     if has_g {
       let _ = t.box(fn(hit : view::View) -> Unit {
-        let _ = hit.over(view::Live::Is(true)).gesture(
+        let _ = hit.over(view::Live::Is(true)).margin(view::Live::Is(hit_margin)).gesture(
           ui::touch_slop(),
           press=fn(d : view::Drag) -> Unit { match press { Some(f) => f(d); None => () } },
           tap=fn(d : view::Drag) -> Unit { match tap { Some(f) => f(d); None => () } },
@@ -401,8 +402,10 @@ pub fn liquid_bottom_tabs_node(
             Some(fs) => if idx < fs.length() { fs[idx] } else { tab_face(name) }
             None => tab_face(name)
           }
+          let hit_left = if idx == 0 { -tab_bar_edge } else { 0.0 }
+          let hit_right = if idx == count - 1 { -tab_bar_edge } else { 0.0 }
           let tab_px = fn(ww : Double, lx : Double) -> Double {
-            tab_bar_edge + idx.to_double() * tab_bar_item_w(ww, count) + lx
+            tab_bar_edge + idx.to_double() * tab_bar_item_w(ww, count) + hit_left + lx
           }
           let _ = liquid_bottom_tab_node(
             row,
@@ -417,6 +420,7 @@ pub fn liquid_bottom_tabs_node(
             },
             fn(_n : view::View) -> Double { 1.0 },
             height=height,
+            hit_margin=(hit_left, 0.0, hit_right, 0.0),
             press=fn(d : view::Drag) -> Unit {
               let ww = w()
               let px = tab_px(ww, d.x)
