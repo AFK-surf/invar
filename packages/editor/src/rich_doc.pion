@@ -2922,6 +2922,9 @@ fn escape_md_line_start(s : String) -> String {
   if lead_sp >= 4 {
     return "&#x20;" + str_slice(s, 1, n)
   }
+  if lead_sp >= n {
+    return s
+  }
   let b0 = s.code_unit_at(lead_sp)
   // Escape ATX heading '#', bullet '-'/'+', or thematic break '---' after optional 0..3 indent spaces.
   if lead_sp < n && (b0 == 0x23 || b0 == 0x2D || b0 == 0x2B) {
@@ -3043,6 +3046,50 @@ fn split_outer_ws(s : String) -> (String, String, String) {
   (str_slice(s, 0, lo), str_slice(s, lo, hi), str_slice(s, hi, n))
 }
 
+fn is_md_ws_cp(cp : Int) -> Bool {
+  cp == 0x20 || cp == 0x09 || cp == 0x0A || cp == 0x0D || cp == 0xA0 || cp == 0x3000
+}
+
+fn is_md_punct_cp(cp : Int) -> Bool {
+  (cp >= 0x21 && cp <= 0x2F) ||
+  (cp >= 0x3A && cp <= 0x40) ||
+  (cp >= 0x5B && cp <= 0x60) ||
+  (cp >= 0x7B && cp <= 0x7E) ||
+  (cp >= 0x2000 && cp <= 0x206F) ||
+  (cp >= 0x3001 && cp <= 0x303F) ||
+  (cp >= 0xFF01 && cp <= 0xFF0F) ||
+  (cp >= 0xFF1A && cp <= 0xFF20) ||
+  (cp >= 0xFF3B && cp <= 0xFF40) ||
+  (cp >= 0xFF5B && cp <= 0xFF65)
+}
+
+fn first_cp_of(s : String) -> Int {
+  if s.length() == 0 { -1 } else { utf8_code_point_at(s, 0) }
+}
+
+fn last_cp_of(s : String) -> Int {
+  if s.length() == 0 { -1 } else { utf8_code_point_at(s, utf8_cp_before(s, s.length())) }
+}
+
+/// Whether wrapping `inner` (already Markdown-escaped) in `*`/`**`/`~~` satisfies CommonMark §6.2
+/// left- and right-flanking rules given the surrounding code points `prev_cp` and `next_cp` (`-1` = boundary).
+fn md_flanking_safe(prev_cp : Int, inner : String, next_cp : Int) -> Bool {
+  let fc = first_cp_of(inner)
+  let lc = last_cp_of(inner)
+  if fc < 0 || lc < 0 || is_md_ws_cp(fc) || is_md_ws_cp(lc) {
+    return false
+  }
+  let prev_is_word = prev_cp >= 0 && !is_md_ws_cp(prev_cp) && !is_md_punct_cp(prev_cp)
+  let next_is_word = next_cp >= 0 && !is_md_ws_cp(next_cp) && !is_md_punct_cp(next_cp)
+  if is_md_punct_cp(fc) && prev_is_word {
+    return false
+  }
+  if is_md_punct_cp(lc) && next_is_word {
+    return false
+  }
+  true
+}
+
 fn format_inline_markdown(blk : RichBlock, escape_start : Bool) -> String {
   let sb = StringBuilder::new()
   let n = blk.text.length()
@@ -3076,11 +3123,22 @@ fn format_inline_markdown(blk : RichBlock, escape_start : Bool) -> String {
       }
       let full_seg = str_slice(blk.text, sp.start, spans[grp_end].end)
       let (grp_lead, grp_core, grp_trail) = split_outer_ws(full_seg)
-      sb.write_string(grp_lead)
+      let lead_out = if at_start && grp_lead.length() >= 4 { escape_md_line_start(grp_lead) } else { grp_lead }
+      sb.write_string(lead_out)
       if grp_core.length() > 0 {
         let inner_sb = StringBuilder::new()
         let grp_start_byte = sp.start + grp_lead.length()
         let grp_end_byte = spans[grp_end].end - grp_trail.length()
+        let grp_prev_cp = if grp_start_byte > 0 {
+          utf8_code_point_at(blk.text, utf8_cp_before(blk.text, grp_start_byte))
+        } else {
+          -1
+        }
+        let grp_next_cp = if grp_end_byte < n {
+          utf8_code_point_at(blk.text, grp_end_byte)
+        } else {
+          -1
+        }
         let mut gi = si
         while gi <= grp_end {
           let gsp = spans[gi]
@@ -3090,10 +3148,28 @@ fn format_inline_markdown(blk : RichBlock, escape_start : Bool) -> String {
             let gseg = str_slice(blk.text, gs, ge)
             let gm = gsp.marks
             let (lw, c, tw) = if gm.italic || gm.strike { split_outer_ws(gseg) } else { ("", gseg, "") }
-            let mut w = escape_md_inline(c)
+            let esc_c = escape_md_inline(c)
+            let mut w = esc_c
             if c.length() > 0 {
-              if gm.strike { w = "~~" + w + "~~" }
-              if gm.italic { w = "*" + w + "*" }
+              let sub_start = gs + lw.length()
+              let sub_end = ge - tw.length()
+              let sub_prev = if sub_start > grp_start_byte {
+                utf8_code_point_at(blk.text, utf8_cp_before(blk.text, sub_start))
+              } else {
+                grp_prev_cp
+              }
+              let sub_next = if sub_end < grp_end_byte {
+                utf8_code_point_at(blk.text, sub_end)
+              } else {
+                grp_next_cp
+              }
+              let sub_safe = md_flanking_safe(sub_prev, esc_c, sub_next)
+              if gm.strike {
+                w = if sub_safe { "~~" + w + "~~" } else { "<del>" + w + "</del>" }
+              }
+              if gm.italic {
+                w = if sub_safe { "*" + w + "*" } else { "<em>" + w + "</em>" }
+              }
             }
             inner_sb.write_string(lw)
             inner_sb.write_string(w)
@@ -3101,8 +3177,15 @@ fn format_inline_markdown(blk : RichBlock, escape_start : Bool) -> String {
           }
           gi += 1
         }
-        sb.write_string("**" + inner_sb.to_string() + "**")
-        prev_ended_star = grp_trail.length() == 0
+        let inner_str = inner_sb.to_string()
+        let grp_safe = !prev_ended_star && md_flanking_safe(grp_prev_cp, inner_str, grp_next_cp)
+        if grp_safe {
+          sb.write_string("**" + inner_str + "**")
+          prev_ended_star = grp_trail.length() == 0
+        } else {
+          sb.write_string("<strong>" + inner_str + "</strong>")
+          prev_ended_star = false
+        }
       } else {
         prev_ended_star = false
       }
@@ -3116,12 +3199,7 @@ fn format_inline_markdown(blk : RichBlock, escape_start : Bool) -> String {
     let seg = str_slice(blk.text, sp.start, sp.end)
     let has_flanking_delim = m.bold || m.italic || m.strike
     let (lead_ws, core, trail_ws) = if has_flanking_delim && !m.code {
-      let (lw, c, tw) = split_outer_ws(seg)
-      if c.length() == 0 && m.link != "" {
-        ("", seg, "")
-      } else {
-        (lw, c, tw)
-      }
+      split_outer_ws(seg)
     } else {
       ("", seg, "")
     }
@@ -3136,33 +3214,64 @@ fn format_inline_markdown(blk : RichBlock, escape_start : Bool) -> String {
         esc
       }
     }
-    let next_starts_star = si + 1 < scount &&
+    let core_start = sp.start + lead_ws.length()
+    let core_end = sp.end - trail_ws.length()
+    let prev_cp = if m.link != "" {
+      0x5B // '[' precedes inner inside link
+    } else if core_start > 0 {
+      utf8_code_point_at(blk.text, utf8_cp_before(blk.text, core_start))
+    } else {
+      -1
+    }
+    let next_cp = if m.link != "" {
+      0x5D // ']' follows inner inside link
+    } else if core_end < n {
+      utf8_code_point_at(blk.text, core_end)
+    } else {
+      -1
+    }
+    let next_starts_star = m.link == "" && trail_ws.length() == 0 && si + 1 < scount &&
     spans[si + 1].start == sp.end &&
     spans[si + 1].marks.link == "" &&
     !spans[si + 1].marks.code &&
     (spans[si + 1].marks.bold || spans[si + 1].marks.italic)
-    let use_underscore_italic = !m.bold && m.italic && m.link == "" &&
-    ((prev_ended_star && lead_ws.length() == 0) || (next_starts_star && trail_ws.length() == 0))
+    let star_collision = (prev_ended_star && lead_ws.length() == 0 && m.link == "") || next_starts_star
+    let use_md_flanking = !star_collision && md_flanking_safe(prev_cp, inner, next_cp)
     let mut wrapped = inner
     if core.length() > 0 && has_flanking_delim {
-      if m.strike { wrapped = "~~" + wrapped + "~~" }
-      if m.italic {
-        if use_underscore_italic {
-          wrapped = "_" + wrapped + "_"
-        } else {
-          wrapped = "*" + wrapped + "*"
-        }
+      if use_md_flanking {
+        if m.strike { wrapped = "~~" + wrapped + "~~" }
+        if m.italic { wrapped = "*" + wrapped + "*" }
+        if m.bold { wrapped = "**" + wrapped + "**" }
+      } else {
+        if m.strike { wrapped = "<del>" + wrapped + "</del>" }
+        if m.italic { wrapped = "<em>" + wrapped + "</em>" }
+        if m.bold { wrapped = "<strong>" + wrapped + "</strong>" }
       }
-      if m.bold { wrapped = "**" + wrapped + "**" }
     }
     if m.link != "" {
-      wrapped = "[" + wrapped + "](" + escape_md_link_dest(m.link) + ")"
+      let ws_only_link = core.length() == 0 && has_flanking_delim && !m.code
+      let link_body = if ws_only_link { escape_md_inline(seg) } else { wrapped }
+      wrapped = "[" + link_body + "](" + escape_md_link_dest(m.link) + ")"
+      let out_lead = if ws_only_link {
+        ""
+      } else if at_start && lead_ws.length() >= 4 {
+        escape_md_line_start(lead_ws)
+      } else {
+        lead_ws
+      }
+      sb.write_string(out_lead)
+      sb.write_string(wrapped)
+      sb.write_string(if ws_only_link { "" } else { trail_ws })
+      prev_ended_star = false
+    } else {
+      let out_lead = if at_start && lead_ws.length() >= 4 { escape_md_line_start(lead_ws) } else { lead_ws }
+      sb.write_string(out_lead)
+      sb.write_string(wrapped)
+      sb.write_string(trail_ws)
+      prev_ended_star = !m.code && trail_ws.length() == 0 && core.length() > 0 && use_md_flanking &&
+      (m.bold || m.italic)
     }
-    sb.write_string(lead_ws)
-    sb.write_string(wrapped)
-    sb.write_string(trail_ws)
-    prev_ended_star = m.link == "" && !m.code && trail_ws.length() == 0 && core.length() > 0 &&
-    (m.bold || (m.italic && !use_underscore_italic))
     at_start = false
     pos = sp.end
     si += 1
@@ -3191,9 +3300,10 @@ fn same_tight_list(a : RichBlockKind, b : RichBlockKind) -> Bool {
 /// - Escapes literal Markdown syntax, HTML entities (`&`), line-start markers (in paragraphs, lists, and blockquotes),
 ///   4+ leading spaces (`&#x20;`), and trailing ATX heading `#`
 /// - Uses fence lengths strictly longer than any backtick run inside `CodeBlock`
-/// - Moves outer spaces outside `**`/`*`/`~~` delimiters and groups adjacent bold spans cleanly
-/// (Note: `underline`, `color`, and `bg` have no standard GFM syntax and are preserved in `RichBlock`/`to_runs()`;
-/// per CommonMark §6.2 flanking rules, emphasis markers directly adjacent to CJK/full-width punctuation may need spaces.)
+/// - Moves outer spaces outside `**`/`*`/`~~` delimiters, groups adjacent bold spans cleanly,
+///   and falls back to GFM inline HTML (`<strong>`/`<em>`/`<del>`) whenever punctuation or adjacent
+///   delimiters would violate CommonMark §6.2 flanking rules
+/// (Note: `underline`, `color`, and `bg` have no standard GFM syntax and are preserved in `RichBlock`/`to_runs()`.)
 pub fn RichDocCore::to_markdown(self : RichDocCore) -> String {
   let bs = self.blocks_sig.get()
   let sb = StringBuilder::new()

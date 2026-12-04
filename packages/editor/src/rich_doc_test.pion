@@ -772,9 +772,50 @@ test "rich_doc: R2 regression probes (IME edit/implicit-commit, GFM escapes, CRL
     RichBlock::{ id: 7, kind: RichBlockKind::Paragraph, text: "dup", marks: [] },
   ])
   rd_assert(crlf_doc.block_count() == 3, "CRLF split + dup block")
-  rd_assert(crlf_doc.blocks()[0].marks.length() == 1 && crlf_doc.blocks()[0].marks[0].marks.bold, "CRLF first line kept bold")
-  rd_assert(crlf_doc.blocks()[1].marks.length() == 1 && crlf_doc.blocks()[1].marks[0].marks.italic, "CRLF second line kept italic")
+  rd_assert(
+    crlf_doc.blocks()[0].marks.length() == 1 &&
+    crlf_doc.blocks()[0].marks[0].marks.bold &&
+    crlf_doc.blocks()[0].marks[0].start == 0 &&
+    crlf_doc.blocks()[0].marks[0].end == 2,
+    "CRLF first line kept bold [0,2)",
+  )
+  rd_assert(
+    crlf_doc.blocks()[1].marks.length() == 1 &&
+    crlf_doc.blocks()[1].marks[0].marks.italic &&
+    crlf_doc.blocks()[1].marks[0].start == 0 &&
+    crlf_doc.blocks()[1].marks[0].end == 2,
+    "CRLF second line kept exact remapped italic [0,2)",
+  )
   rd_assert(crlf_doc.blocks()[0].id == 7 && crlf_doc.blocks()[2].id != 7, "from_blocks deduplicated duplicate id 7")
+
+  // 3b. Space-only blocks (1..4 spaces) on Paragraph / BulletItem / Blockquote never panic in to_markdown,
+  // and punctuation-flanking / whitespace-only link emphasis falls back cleanly to GFM inline HTML.
+  let sp1 = RichDocCore::from_plain_text("Title\n ")
+  rd_assert(sp1.to_markdown() == "Title\n\n ", "1-space paragraph exports safely")
+  let sp3 = RichDocCore::from_plain_text("   ")
+  sp3.set_block_kind(RichBlockKind::BulletItem)
+  rd_assert(sp3.to_markdown() == "-    ", "3-space bullet exports safely")
+  let spq = RichDocCore::from_plain_text("  ")
+  spq.set_block_kind(RichBlockKind::Blockquote)
+  rd_assert(spq.to_markdown() == ">   ", "2-space blockquote exports safely")
+
+  let fp = RichDocCore::from_plain_text(",.)ex")
+  let _ = fp.set_selection(RichPoint::new(0, 0), RichPoint::new(0, 3))
+  fp.toggle_bold()
+  rd_assert(fp.to_markdown() == "<strong>,.)</strong>ex", "punctuation-vs-word bold falls back to <strong>: " + fp.to_markdown())
+
+  let wsl = RichDocCore::from_plain_text(" ")
+  let _ = wsl.select_all()
+  wsl.toggle_italic()
+  wsl.set_link("https://example.test")
+  rd_assert(wsl.to_markdown() == "[ ](https://example.test)", "whitespace-only italic link omits literal stars: " + wsl.to_markdown())
+
+  let adj = RichDocCore::from_plain_text("abx")
+  let _ = adj.set_selection(RichPoint::new(0, 0), RichPoint::new(0, 1))
+  adj.toggle_bold()
+  let _ = adj.set_selection(RichPoint::new(0, 1), RichPoint::new(0, 2))
+  adj.toggle_italic()
+  rd_assert(adj.to_markdown() == "<strong>a</strong>*b*x", "disjoint adjacent bold+italic avoids intraword underscore/star collision: " + adj.to_markdown())
 
   // 4. Forward grapheme snap on combining mark insertion ('e' then 'f' before U+0301 keeps 'e' first).
   let cdoc = RichDocCore::from_plain_text("\u{0301}x")
@@ -871,6 +912,10 @@ test "rich_doc: R2 regression probes (IME edit/implicit-commit, GFM escapes, CRL
   let rt_frag = match rt.cut_fragment() { Some(f) => f, None => RichFragment::{ blocks: [] } }
   rt.paste_fragment(rt_frag)
   rd_assert(rt.to_markdown() == rt_before, "full cut+paste roundtrip matched markdown")
+  // Pasting a Heading-first multi-block fragment into a fresh empty Paragraph adopts Heading(1).
+  let empty_para = RichDocCore::new()
+  empty_para.paste_fragment(rt_frag)
+  rd_assert(empty_para.blocks()[0].kind == RichBlockKind::Heading(1), "empty Paragraph adopted first fragment block kind Heading(1)")
 
   // 7. Semantic paragraph & line-end delete keys (28, 29, 33, 34, 35).
   let pk = RichDocCore::from_plain_text("alpha\nbeta gamma")
