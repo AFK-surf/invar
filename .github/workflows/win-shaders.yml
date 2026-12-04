@@ -34,7 +34,7 @@ jobs:
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: build_win_shaders/bin
-          key: win-shaders-bin-v2-${{ steps.win-env.outputs.env_fp }}-${{ hashFiles('packages/host/native/**', 'packages/host/compat/**', 'packages/host/tools/bake_win_shaders.c', 'packages/host/tests/win_*.cpp', 'packages/host/tests/win_*.c', 'packages/host/tests/raw_premul_test.c', 'packages/host/tests/bands_test.c', 'packages/film/native/film_bridge.c', 'packages/film/tests/win_film_bridge_test.c', '.github/workflows/win-shaders.yml') }}
+          key: win-shaders-bin-v2-${{ steps.win-env.outputs.env_fp }}-${{ hashFiles('packages/host/native/**', 'packages/host/compat/**', 'packages/host/tools/bake_win_shaders.c', 'packages/host/tests/win_*.cpp', 'packages/host/tests/win_*.c', 'packages/host/tests/raw_premul_test.c', 'packages/host/tests/bands_test.c', 'packages/film/native/film_bridge.c', 'packages/film/native/film_bridge.h', 'packages/film/tests/win_film_bridge_test.c', '.github/workflows/win-shaders.yml') }}
 
       - name: Setup MSVC Developer Environment
         if: steps.bin-cache.outputs.cache-hit != 'true'
@@ -57,9 +57,9 @@ jobs:
             @{ Name = 'win_image_test'; Args = @('/nologo','/O2','/EHsc','/W3','/WX','/utf-8','/D_CRT_SECURE_NO_WARNINGS','/Ipackages\host\native','packages\host\tests\win_image_test.cpp','/Fo:build_win_shaders\obj\win_image_test\','/Fe:build_win_shaders\bin\win_image_test.exe','/link','d3d11.lib','windowscodecs.lib','ole32.lib','urlmon.lib','shlwapi.lib','shcore.lib','runtimeobject.lib') },
             @{ Name = 'win_player_test'; Args = @('/nologo','/O2','/EHsc','/W3','/WX','/utf-8','/D_CRT_SECURE_NO_WARNINGS','/Ipackages\host\native','packages\host\tests\win_player_test.cpp','/Fo:build_win_shaders\obj\win_player_test\','/Fe:build_win_shaders\bin\win_player_test.exe','/link','mfplat.lib','mfreadwrite.lib','mfuuid.lib','d3d11.lib','dwmapi.lib','dxgi.lib','windowscodecs.lib','ole32.lib','oleaut32.lib','user32.lib') },
             @{ Name = 'win_updater_test'; Args = @('/nologo','/O2','/W3','/WX','/utf-8','/D_CRT_SECURE_NO_WARNINGS','/Ipackages\host\native','packages\host\tests\win_updater_test.c','/Fo:build_win_shaders\obj\win_updater_test\','/Fe:build_win_shaders\bin\win_updater_test.exe','/link','shell32.lib','ole32.lib','advapi32.lib','user32.lib','winhttp.lib','bcrypt.lib','version.lib') },
-            @{ Name = 'win_film_bridge_test'; Args = @('/nologo','/O2','/W3','/WX','/utf-8','/D_CRT_SECURE_NO_WARNINGS','/Ipackages\host\compat','packages\film\tests\win_film_bridge_test.c','packages\film\native\film_bridge.c','packages\host\native\film_none.c','/Fo:build_win_shaders\obj\win_film_bridge_test\','/Fe:build_win_shaders\bin\win_film_bridge_test.exe') },
+            @{ Name = 'win_film_bridge_test'; Args = @('/nologo','/O2','/W3','/WX','/utf-8','/D_CRT_SECURE_NO_WARNINGS','/Ipackages\host\compat','/Ipackages\film\native','packages\film\tests\win_film_bridge_test.c','packages\film\native\film_bridge.c','packages\host\native\film_none.c','/Fo:build_win_shaders\obj\win_film_bridge_test\','/Fe:build_win_shaders\bin\win_film_bridge_test.exe') },
             @{ Name = 'win_app_compile'; Exe = 'clang'; Args = @('--target=x86_64-pc-windows-msvc','-c','-O2','-Ipackages/host/compat','-Ipackages/host/native','packages/host/native/win_app.c','-o','build_win_shaders/obj/win_app_compile/win_app.obj') },
-            @{ Name = 'win_film_bridge_compile'; Exe = 'clang'; Args = @('--target=x86_64-pc-windows-msvc','-c','-O2','packages/film/native/film_bridge.c','-o','build_win_shaders/obj/win_film_bridge_compile/film_bridge.obj') }
+            @{ Name = 'win_film_bridge_compile'; Exe = 'clang'; Args = @('--target=x86_64-pc-windows-msvc','-c','-O2','-Wall','-Werror','-D_CRT_SECURE_NO_WARNINGS','-Ipackages/film/native','packages/film/native/film_bridge.c','-o','build_win_shaders/obj/win_film_bridge_compile/film_bridge.obj') }
           )
           $procs = @()
           foreach ($t in $targets) {
@@ -85,7 +85,7 @@ jobs:
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: build_win_shaders/bin
-          key: win-shaders-bin-v2-${{ steps.win-env.outputs.env_fp }}-${{ hashFiles('packages/host/native/**', 'packages/host/compat/**', 'packages/host/tools/bake_win_shaders.c', 'packages/host/tests/win_*.cpp', 'packages/host/tests/win_*.c', 'packages/host/tests/raw_premul_test.c', 'packages/host/tests/bands_test.c', 'packages/film/native/film_bridge.c', 'packages/film/tests/win_film_bridge_test.c', '.github/workflows/win-shaders.yml') }}
+          key: win-shaders-bin-v2-${{ steps.win-env.outputs.env_fp }}-${{ hashFiles('packages/host/native/**', 'packages/host/compat/**', 'packages/host/tools/bake_win_shaders.c', 'packages/host/tests/win_*.cpp', 'packages/host/tests/win_*.c', 'packages/host/tests/raw_premul_test.c', 'packages/host/tests/bands_test.c', 'packages/film/native/film_bridge.c', 'packages/film/native/film_bridge.h', 'packages/film/tests/win_film_bridge_test.c', '.github/workflows/win-shaders.yml') }}
 
       - name: Run unit tests, Pass 1 fresh D3DCompile WARP smoke, and Pass 2 baked verification (parallel)
         shell: pwsh
