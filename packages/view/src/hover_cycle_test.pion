@@ -42,7 +42,7 @@ test "a hover that moves itself cannot keep a layout running forever" {
       .width(By(fn() { Some(50.0 + other_width.get()) }))
       .height(Is(Some(20.0)))
     })
-  })
+  }, takes_changes=true)
   let _ = t.frame(300.0, 300.0)
   t.point_at(30.0, 10.0)
   let _ = t.frame(300.0, 300.0)
