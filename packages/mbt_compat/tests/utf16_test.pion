@@ -215,10 +215,33 @@ test "indexed long strings agree with the plain scan" {
   debug_assert(utf16_slice(mixed, 6, 9) == "de", "slice moves past the pair")
 }
 
+test "indexed UTF-16 offsets at surrogate checkpoints and string boundaries" {
+  let ascii = repeat("a", 256)
+  check_utf16(utf16_code_unit_at(ascii, 0) == 97, "first cached ASCII unit")
+  check_utf16(utf16_code_unit_at(ascii, 255) == 97, "last cached ASCII unit")
+  check_utf16(utf16_to_utf8_off(ascii, 256) == 256, "cached ASCII end")
+
+  // The low surrogate is unit 16, exactly at a checkpoint. Exercise both
+  // the direct unit table and the sparse index above its byte-size limit.
+  for suffix in [repeat("b", 64), repeat("b", 4096)] {
+    let s = repeat("a", 14) + "中😀" + suffix
+    let end = 17 + suffix.length()
+    check_utf16(utf16_len(s) == end, "mixed index length")
+    check_utf16(utf16_code_unit_at(s, 14) == 0x4E2D, "BMP unit")
+    check_utf16(utf16_code_unit_at(s, 15) == 0xD83D, "high surrogate")
+    check_utf16(utf16_code_unit_at(s, 16) == 0xDE00, "low surrogate")
+    check_utf16(utf16_to_utf8_off(s, 16) == 17, "split offset floors")
+    check_utf16(utf16_to_utf8_off(s, 17) == 21, "offset after pair")
+    check_utf16(utf16_to_utf8_off(s, end) == s.length(), "mixed index end")
+    check_utf16(utf16_get_view(s, 0, end + 1).is_none(), "past end")
+    check_utf16(utf16_get_view(s, -1, end).is_none(), "negative start")
+  }
+}
+
 test "index cache survives more strings than slots" {
   let ss : Array[String] = []
   let mut k = 0
-  while k < 7 {
+  while k < 18 {
     ss.push(repeat("ab😀" + k.to_string(), 30 + k))
     k = k + 1
   }
