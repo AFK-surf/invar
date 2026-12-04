@@ -816,6 +816,7 @@ fn Ctx::paint_tree_terminal(self : Ctx, _id : view::NodeId, tt : TreeTerminal, x
 fn tree_terminal_gone(id : view::NodeId) -> Unit {
   if tree_terminals.contains(id) {
     tree_terminals.remove(id)
+    tree_draw_detach(id)
     tree_terminals_rev.v = tree_terminals_rev.v + 1
   }
 }
@@ -865,7 +866,7 @@ pub fn terminal_grid(parent : view::View, term : () -> Option[hostapi::Terminal]
     }
     in_tree_window(b.tree, fn() {
       tree_terminals_rev.v = tree_terminals_rev.v + 1
-      tree_terminals.put(id, entry)
+      tree_draw_put(tree_terminals, id, entry)
     })
     b.grow(view::Live::Is(1.0)).min_height(view::Live::Is(Some(0.0))).owns(fn() { in_tree_window(b.tree, fn() { tree_terminal_gone(id) }) }) |> ignore
   })

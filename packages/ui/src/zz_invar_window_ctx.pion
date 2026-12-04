@@ -15,7 +15,7 @@ struct InvarUiCtxSnap {
   window_corner : signals::Signal[Double]
   window_zoom : signals::Signal[Double]
   theme_said : signals::Signal[Option[Theme]]
-  theme_of : signals::Signal[Option[() -> Theme]]
+  theme_of : signals::Signal[Option[TreeThemeProvider]]
   inset_said : signals::Signal[Option[Bool]]
   glass_forced : signals::Signal[Int]
   glass_material : signals::Signal[GlassMaterial]
@@ -164,7 +164,7 @@ fn snapshot_all_window_slots_detached() -> Array[() -> Unit] {
   let saved_corner = signals::signal(tree_window_corner.v.untracked(), same=fn(a, b) { a == b })
   let saved_zoom = signals::signal(tree_window_zoom.v.untracked(), same=fn(a, b) { a == b })
   let saved_theme_said = signals::signal_ref(tree_theme_said.v.untracked())
-  let saved_theme_of = signals::signal_ref(tree_theme_of.v.untracked())
+  let saved_theme_of = signals::signal_ref(tree_theme_provider_detached())
   let saved_inset_said = signals::signal(tree_inset_said.v.untracked(), same=fn(a, b) { a == b })
   let saved_glass = signals::signal(glass_forced_said.v.untracked(), same=fn(a, b) { a == b })
   let saved_material = signals::signal(glass_material_said.v.untracked(), same=fn(a, b) { a == b })
@@ -179,6 +179,11 @@ fn snapshot_all_window_slots_detached() -> Array[() -> Unit] {
     tree_window_zoom.v = saved_zoom
     tree_theme_said.v = saved_theme_said
     tree_theme_of.v = saved_theme_of
+    // The detached slot restores registry contents captured during the interrupted build.
+    // Derive the index from those registries if the live slot was edited in the meantime.
+    if tree_draw_slots.v is Some(_) {
+      tree_draw_rebuild()
+    }
     tree_inset_said.v = saved_inset_said
     glass_forced_said.v = saved_glass
     glass_material_said.v = saved_material
@@ -625,6 +630,7 @@ pub fn in_window(wid : Int, body : () -> Unit) -> Unit {
 }
 
 fn dispose_secondary_window_runtime() -> Unit {
+  set_tree_theme_provider(None)
   made_forget()
   targets_forget()
   nodes_forget()

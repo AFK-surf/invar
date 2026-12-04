@@ -1,0 +1,108 @@
+import "mbt_compat"
+import "view"
+
+// INVAR-EXT: One slot lookup for content supplied by UI rather than by view::Content.
+// Multiple kinds can attach at the same (slot, generation). Keep other generations
+// until their owners dispose them, even if the slot has already been reused.
+struct TreeDrawSlot {
+  gen : Int
+  mut count : Int
+  mut next : Option[TreeDrawSlot]
+}
+
+let tree_draw_slots : mbt_compat::Ref[Option[Array[Option[TreeDrawSlot]]]] = mbt_compat::ref_new(Some([]))
+
+fn tree_draws_overlay_at(at : Int, gen : Int) -> Bool {
+  match tree_draw_slots.v {
+    Some(slots) => {
+      if at < 0 || at >= slots.length() { return false }
+      let mut entry = slots[at]
+      while entry is Some(slot) {
+        if slot.gen == gen { return true }
+        entry = slot.next
+      }
+      false
+    }
+    // The offscreen shot temporarily hides two of the window's registries.
+    None => tree_fields.contains_at(at, gen) ||
+      tree_streams.contains_at(at, gen) ||
+      tree_terminals.contains_at(at, gen) ||
+      (!tree_natives.is_empty() && tree_natives.contains(view::NodeId::{ at, gen }))
+  }
+}
+
+fn tree_draw_attach(id : view::NodeId) -> Unit {
+  guard tree_draw_slots.v is Some(slots) && id.at >= 0 else { return }
+  while slots.length() <= id.at { slots.push(None) }
+  let head = slots[id.at]
+  let mut entry = head
+  while entry is Some(slot) {
+    if slot.gen == id.gen {
+      slot.count += 1
+      return
+    }
+    entry = slot.next
+  }
+  slots[id.at] = Some(TreeDrawSlot::{ gen: id.gen, count: 1, next: head })
+}
+
+fn tree_draw_detach_gen(at : Int, gen : Int) -> Unit {
+  guard tree_draw_slots.v is Some(slots) && at >= 0 && at < slots.length() else { return }
+  let mut entry = slots[at]
+  let mut previous : Option[TreeDrawSlot] = None
+  while entry is Some(slot) {
+    if slot.gen == gen {
+      slot.count -= 1
+      if slot.count == 0 {
+        match previous {
+          Some(prev) => prev.next = slot.next
+          None => slots[at] = slot.next
+        }
+      }
+      return
+    }
+    previous = entry
+    entry = slot.next
+  }
+}
+
+fn tree_draw_detach(id : view::NodeId) -> Unit {
+  tree_draw_detach_gen(id.at, id.gen)
+}
+
+fn tree_draw_put[V](registry : ByNode[V], id : view::NodeId, value : V) -> Unit {
+  if !registry.contains(id) {
+    if id.at >= 0 && id.at < registry.gens.length() {
+      let previous = registry.gens[id.at]
+      if previous >= 0 { tree_draw_detach_gen(id.at, previous) }
+    }
+    tree_draw_attach(id)
+  }
+  registry.put(id, value)
+}
+
+fn tree_draw_rebuild() -> Unit {
+  tree_draw_slots.v = Some([])
+  tree_fields.each(fn(id, _) { tree_draw_attach(id) })
+  tree_streams.each(fn(id, _) { tree_draw_attach(id) })
+  tree_terminals.each(fn(id, _) { tree_draw_attach(id) })
+  for id in mbt_compat::ordered_map_keys_iter(tree_natives).collect() {
+    tree_draw_attach(id)
+  }
+}
+
+// Return a deferred instance span from view_drawn without allocating a tuple per painted node.
+// The signed high word holds the starting instance (-1 for none); the low word holds the count.
+let no_view_rings : Int64 = -4294967296L
+
+fn view_rings(at : Int, count : Int) -> Int64 {
+  (at.to_int64() << 32) | count.to_int64()
+}
+
+fn view_ring_at(rings : Int64) -> Int {
+  (rings >> 32).to_int()
+}
+
+fn view_ring_count(rings : Int64) -> Int {
+  rings.to_int()
+}

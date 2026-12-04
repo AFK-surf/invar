@@ -299,7 +299,7 @@ pub fn field(parent : view::View, field : Field, placeholder? : String, font_siz
     // (its editor and the scroll of its words that window's too, g()'s there: in_tree_window)
     in_tree_window(f.tree, fn() {
       tree_fields_rev.v = tree_fields_rev.v + 1
-      tree_fields.put(id, entry)
+      tree_draw_put(tree_fields, id, entry)
       g().editors.set(tree_said_id(id), st)
       // (more lines than it shows: its words scroll in it as an old view's field's do, the wheel, a finger
       // (Ctx::editor's scroll_state), how far the layout's (Ctx::lay_out_field))
@@ -859,6 +859,7 @@ fn tree_field_gone(id : view::NodeId) -> Unit {
   match tree_fields.get(id) {
     Some(tf) => {
       tree_fields.remove(id)
+      tree_draw_detach(id)
       tree_fields_rev.v = tree_fields_rev.v + 1
       match tree_said_of.get(id) {
         Option::Some(k) => {

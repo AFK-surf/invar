@@ -608,7 +608,7 @@ fn blurred_under(a : FixedArray[Double], j : Int, blur : Double) -> Double {
 fn Ctx::contrast_fallback_bg(self : Ctx) -> Int64 {
   if view_app.v is Some(_) {
     match signals::untracked(fn() { tree_theme_of.v.get() }) {
-      Some(f) => return signals::untracked(f).bg
+      Some(provider) => return signals::untracked(fn() { provider.get().bg })
       Option::None => ()
     }
   }

@@ -350,12 +350,17 @@ pub fn set_view_app(make : (view::View) -> Unit, around? : (Ctx) -> Unit, theme?
     Option::None =>
     if around is Option::None {
       signals::untracked(fn() {
-        set_tree_theme(fn() {
+        // INVAR-EXT: the host's default refreshes host settings on each read,
+        // while reusing each of this tree's two default themes.
+        let light = Theme::light()
+        let dark = Theme::dark()
+        let read = fn() {
           match tree_theme_said.v.get() {
-            Option::Some(t) if t != Theme::light() => t
-            _ => if system_dark() { Theme::dark() } else { Theme::light() }
+            Some(t) if t != theme_light_kept => t
+            _ => if system_dark() { dark } else { light }
           }
-        })
+        }
+        set_tree_theme_provider(Some(tree_theme_provider(read, reactive=false)))
       })
     }
   }
@@ -704,6 +709,7 @@ fn view_forget_inner(clear_hooks : Bool, preserve_primary_build~ : Bool = false)
   tree_natives.clear()
   tree_streams.clear()
   tree_terminals.clear()
+  tree_draw_slots.v = Some([])
   term_glyph_cache.clear()
   term_glyph_cache_gen.v = -1
   term_metrics_cache.clear()
@@ -725,8 +731,7 @@ fn view_forget_inner(clear_hooks : Bool, preserve_primary_build~ : Bool = false)
   tree_links.clear()
   view_app.v = None
   signals::untracked(fn() {
-    tree_theme_paint_cache.v = None
-    tree_theme_of.v.set(None)
+    set_tree_theme_provider(None)
     tree_inset_said.v.set(None)
     field_menu_now_said.v.set(None)
     tree_finger_read.v.set(None)
@@ -2998,8 +3003,8 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
           _ => ()
         }
       }
-      ring_at = r_at.0
-      ring_count = r_at.1
+      ring_at = view_ring_at(r_at)
+      ring_count = view_ring_count(r_at)
     }
     // (then, after all it draws itself however it ends, as each of its own was done on the way out: written here, not
     // deferred, a deferred block being a closure made for each node drawn)
@@ -3467,7 +3472,7 @@ fn push_node_clip(c : view::Content, ground_drawn : view::GroundShape, x : Doubl
 /// (`ux`, `uy`), as opaque as `a`, turned as far as `turn`, its ground drawn as `ground_drawn` says: its block made or
 /// kept and composed into the frame, its picture and its field over it. Where among the frame's instances its edge was
 /// composed, drawn after what it holds (-1: none).
-fn Ctx::view_drawn(self : Ctx, tree : view::Tree, c : view::Content, x : Double, y : Double, a : Double, s : Double, ux : Double, uy : Double, turn : Double, ground_drawn : view::GroundShape) -> (Int, Int) {
+fn Ctx::view_drawn(self : Ctx, tree : view::Tree, c : view::Content, x : Double, y : Double, a : Double, s : Double, ux : Double, uy : Double, turn : Double, ground_drawn : view::GroundShape) -> Int64 {
   let cid = c.id
   let cat = cid.at
   let cgen = cid.gen
@@ -3478,7 +3483,7 @@ fn Ctx::view_drawn(self : Ctx, tree : view::Tree, c : view::Content, x : Double,
     view_blocks.remove_at(cat, cgen)
     view_pictures.remove_at(cat, cgen)
     view_shape_bands.remove_at(cat, cgen)
-    return (-1, 0)
+    return no_view_rings
   }
   // (its edge after what it holds and what it draws of its own over its ground (its picture, its words, its shapes, its
   // field, an old view it hosts): border_over's, a clear one too: its ground inside it, its band left clear, as an old
@@ -3493,17 +3498,13 @@ fn Ctx::view_drawn(self : Ctx, tree : view::Tree, c : view::Content, x : Double,
     !c.shapes.is_empty() ||
     !c.lines.is_empty() ||
     c.hosted ||
-    tree_fields.contains_at(cat, cgen) ||
-    (!tree_natives.is_empty() && tree_natives.contains(cid)) ||
-    tree_streams.contains_at(cat, cgen) ||
-    tree_terminals.contains_at(cat, cgen)
+    tree_draws_overlay_at(cat, cgen)
   )
   let edge_dashed = c.edge.0 > 0.0 && tree.edge_dashed_of(cid)
   let origin_x = ux - glyphs_carried[0]
   let plain_glyphs = c.halo.0 <= 0.0 && tree.glyphs_of(cid) is Option::None
   let prev_zoom = words_zoom.v
   let prev_scale = self.scale
-  let glyph_raster = view_glyph_raster(prev_scale, prev_zoom, s)
   if s > 1.0 {
     words_zoom.v = prev_zoom * s
     self.scale = prev_scale * s
@@ -3513,12 +3514,13 @@ fn Ctx::view_drawn(self : Ctx, tree : view::Tree, c : view::Content, x : Double,
   let split_strokes = prev_scale * s > 0.5
   let mut block_hit = false
   let i0 = self.ninst
-  let mut drawn_mid = (0.0, 0.0)
+  let mut drawn_mid_x = 0.0
+  let mut drawn_mid_y = 0.0
   let mut ring_at = -1
   let mut ring_count = 0
   if c.draws_any {
     let block = match (if view_blocks_enabled.v && c.image is Option::None { view_blocks.get_at(cat, cgen) } else { Option::None }) {
-      Option::Some(b) if (c.glass is Option::None || (b.solid == glass_paint.solid && b.glass_material == glass_paint.material && b.glass_contrast == glass_paint.contrast)) && (c.picture is Option::None || b.scale == self.scale) && (b.glyphs.is_empty() || (b.scale == self.scale && (b.zoom - words_zoom.v).abs() < 1.0e-6 && (ride_whole(origin_x - b.ux, prev_scale) || (plain_glyphs && self.view_rephase(b, origin_x, raster=glyph_raster))))) && (b.kept.is_empty() || glyphs_still(b.kept, prev_scale)) && b.split_strokes == split_strokes && b.edge_after == edge_after && b.edge_dashed == edge_dashed => {
+      Option::Some(b) if (c.glass is Option::None || (b.solid == glass_paint.solid && b.glass_material == glass_paint.material && b.glass_contrast == glass_paint.contrast)) && (c.picture is Option::None || b.scale == self.scale) && (b.glyphs.is_empty() || (b.scale == self.scale && (b.zoom - words_zoom.v).abs() < 1.0e-6 && (ride_whole(origin_x - b.ux, prev_scale) || (plain_glyphs && self.view_rephase(b, origin_x, raster=view_glyph_raster(prev_scale, prev_zoom, s)))))) && (b.kept.is_empty() || glyphs_still(b.kept, prev_scale)) && b.split_strokes == split_strokes && b.edge_after == edge_after && b.edge_dashed == edge_dashed => {
         block_hit = true
         b
       }
@@ -3534,7 +3536,7 @@ fn Ctx::view_drawn(self : Ctx, tree : view::Tree, c : view::Content, x : Double,
         glass_paint.ink_line = saved_ink_r > 0.0
         let short_before = text_cache.short
         text_cache.short = false
-        let b = self.view_made(tree, c, edge_after=edge_after, edge_dashed=edge_dashed, split_strokes=split_strokes, glyph_raster=glyph_raster)
+        let b = self.view_made(tree, c, edge_after=edge_after, edge_dashed=edge_dashed, split_strokes=split_strokes, glyph_raster=view_glyph_raster(prev_scale, prev_zoom, s))
         let dropped_glyph = text_cache.short
         text_cache.short = short_before || dropped_glyph
         glass_paint.ink_r = saved_ink_r
@@ -3558,7 +3560,8 @@ fn Ctx::view_drawn(self : Ctx, tree : view::Tree, c : view::Content, x : Double,
     // glyphs set on the pixels where they would be were nothing grown or shrunk, as an old view's are painted where they
     // are laid out and then its looks)
     self.view_blit(cid, block, x, y, a, ux, uy, ground=ground_drawn, adaptive_ink=c.adaptive_ink)
-    drawn_mid = block.drawn_mid
+    drawn_mid_x = block.drawn_mid.0
+    drawn_mid_y = block.drawn_mid.1
     ring_at = block.ring_at
     ring_count = block.ring_count
   } else {
@@ -3650,7 +3653,7 @@ fn Ctx::view_drawn(self : Ctx, tree : view::Tree, c : view::Content, x : Double,
     } else if c.image is Some(_) {
       inst_range_middle(self.inst, i0, self.ninst)
     } else {
-      (x + drawn_mid.0 * s, y + drawn_mid.1 * s)
+      (x + drawn_mid_x * s, y + drawn_mid_y * s)
     }
     turn_insts_clip(self.inst, i0, self.ninst, r, px, py, clip_top())
   }
@@ -3659,9 +3662,9 @@ fn Ctx::view_drawn(self : Ctx, tree : view::Tree, c : view::Content, x : Double,
     view_paint_work.copied = view_paint_work.copied + 1
   }
   if ring_at >= 0 && ring_count > 0 {
-    (i0 + ring_at, ring_count)
+    view_rings(i0 + ring_at, ring_count)
   } else {
-    (-1, 0)
+    no_view_rings
   }
 }
 
@@ -10815,11 +10818,8 @@ fn Ctx::view_unseen(self : Ctx, c : view::Content, s : Double) -> Unit {
 /// Whether the window's paint draws anything for content `c` of its own (Tree::each_drawn_laid_or_past: what holds
 /// nothing that does passed over): what the tree says it draws, its words set in runs or as drawn, a field of its own.
 fn view_draws_at(c : view::Content, at : Int, gen : Int) -> Bool {
-  c.draws_any ||
-  tree_fields.contains_at(at, gen) ||
-  (!tree_natives.is_empty() && tree_natives.contains(c.id)) ||
-  tree_streams.contains_at(at, gen) ||
-  tree_terminals.contains_at(at, gen)
+  // INVAR-EXT: the four registries already store generation markers indexed by slot.
+  c.draws_any || tree_draws_overlay_at(at, gen)
 }
 
 ///|

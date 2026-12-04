@@ -1,0 +1,99 @@
+import "signals"
+import "view"
+
+test "draw hotpath: four attachment kinds disappear on unmount and can be mounted again" {
+  let shown = signals::signal(true)
+  let ids : Array[view::NodeId] = []
+  let t = Tester::tree(fn(root : view::View) {
+    root.show(fn() { shown.get() }, fn(host : view::View) {
+      ids.push(field(host, Field::new(), label="Attachment test field").id())
+      ids.push(native(host, NativeView::page("<html>native</html>")).id())
+      ids.push(stream(host, Stream::new(shown=fn(_) { () }, broken=fn() { () })).id())
+      ids.push(terminal_grid(
+        host, fn() { None }, fn() { 0 }, fn() { 14.0 }, fn() { 18.0 },
+        fn() { (0.0, 0.0) }, fn() { false }, fn() { "" },
+      ).id())
+    }, at_once=true)
+  })
+  debug_assert(ids.length() == 4, "all four nodes mounted")
+  for id in ids {
+    debug_assert(tree_draws_overlay_at(id.at, id.gen), "each attachment participates in drawing")
+    debug_assert(!tree_draws_overlay_at(id.at, id.gen + 1), "another generation is absent")
+  }
+  let native_id = ids[1]
+  in_window(202, fn() {
+    debug_assert(!tree_draws_overlay_at(native_id.at, native_id.gen), "a secondary window starts without the primary's attachments")
+  })
+  debug_assert(tree_draws_overlay_at(native_id.at, native_id.gen), "restoring the primary restores its attachments")
+  shown.set(false)
+  t.frame(ms=16.0)
+  for id in ids {
+    debug_assert(!tree_draws_overlay_at(id.at, id.gen), "unmount removes the attachment")
+  }
+  shown.set(true)
+  t.frame(ms=16.0)
+  debug_assert(ids.length() == 8, "all four nodes remounted")
+  for k in 4..<8 {
+    let id = ids[k]
+    debug_assert(tree_draws_overlay_at(id.at, id.gen), "remounted attachment draws")
+  }
+  t.dispose()
+  for id in ids {
+    debug_assert(!tree_draws_overlay_at(id.at, id.gen), "dispose clears the index")
+  }
+}
+
+test "draw hotpath: replacing a registry's slot keeps attachments of other kinds and generations" {
+  let original = tree_draw_slots.v
+  tree_draw_slots.v = Some([])
+  let fields : ByNode[Int] = ByNode::new()
+  let streams : ByNode[Int] = ByNode::new()
+  let old = view::NodeId::{ at: 63, gen: 4 }
+  let newer = view::NodeId::{ at: 63, gen: 5 }
+  tree_draw_put(fields, old, 1)
+  tree_draw_put(fields, old, 2)
+  tree_draw_put(streams, old, 1)
+  tree_draw_put(fields, newer, 3)
+  debug_assert(tree_draws_overlay_at(old.at, old.gen), "the stream still belongs to the previous generation")
+  debug_assert(tree_draws_overlay_at(newer.at, newer.gen), "the replacement field belongs to the new generation")
+  streams.remove(old)
+  tree_draw_detach(old)
+  debug_assert(!tree_draws_overlay_at(old.at, old.gen), "replacement and removal consumed both old registrations")
+  debug_assert(tree_draws_overlay_at(newer.at, newer.gen), "removing an old generation leaves the new one")
+  fields.remove(newer)
+  tree_draw_detach(newer)
+  debug_assert(!tree_draws_overlay_at(newer.at, newer.gen), "the now-empty slot has no attachment")
+  tree_draw_slots.v = original
+}
+
+test "draw hotpath: theme reads reuse providers and follow both updated and switched dependencies" {
+  let t = Tester::tree(fn(_root : view::View) { () })
+  let choose = signals::signal(false)
+  let left = signals::signal(false)
+  let right = signals::signal(true)
+  let calls = mbt_compat::ref_new(0)
+  set_tree_theme(fn() {
+    calls.v += 1
+    let dark = if choose.get() { right.get() } else { left.get() }
+    if dark { Theme::dark() } else { Theme::light() }
+  })
+  let light = tree_theme()
+  for _ in 0..<100 {
+    debug_assert(physical_equal(light, tree_theme()), "unchanged provider returns the same theme")
+  }
+  debug_assert(calls.v == 1 && !light.dark, "one evaluation of the light theme")
+  left.set(true)
+  debug_assert(tree_theme().dark && calls.v == 2, "the present dependency updates the theme")
+  choose.set(true)
+  debug_assert(tree_theme().dark && calls.v == 3, "switch branches even when the theme is equal")
+  left.set(false)
+  debug_assert(tree_theme().dark && calls.v == 3, "the discarded branch no longer invalidates")
+  right.set(false)
+  debug_assert(!tree_theme().dark && calls.v == 4, "the new branch updates the theme")
+  clear_tree_theme()
+  debug_assert(physical_equal(tree_theme(), g().theme_for(t.w)), "clearing the provider restores the window theme")
+  let owned = Theme::light()
+  owned.corner_ladder.push(9.0)
+  debug_assert(Theme::light().corner_ladder.is_empty(), "public theme constructors each own their ladder")
+  t.dispose()
+}

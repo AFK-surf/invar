@@ -1,0 +1,58 @@
+import "view"
+
+bench "draw hotpath: 42000 overlay lookups with one field and one native view" {
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(v) { v.height(view::Live::Is(Some(1.0))) |> ignore }) |> ignore
+    field(root, Field::new(), label="Search") |> ignore
+    native(root, NativeView::page("<html>one</html>")) |> ignore
+  }, w=400.0, h=300.0)
+  let drawn : Array[view::Content] = []
+  guard view_app.v is Some(tree) else { panic("benchmark tree is missing") }
+  tree.each_drawn_scaled(fn(c, _, _, _, _) {
+    if !c.draws_any { drawn.push(c) }
+  })
+  if drawn.is_empty() { panic("lookup starts with a container that draws nothing") }
+  let nodes : Array[view::Content] = []
+  for at in 0..<42000 {
+    nodes.push(view::Content::{ ..drawn[0], id: view::NodeId::{ at, gen: 0 } })
+  }
+  bench_loop {
+    let mut hits = 0
+    for c in nodes {
+      if view_draws_at(c, c.id.at, c.id.gen) { hits += 1 }
+    }
+    black_box(hits) |> ignore
+  }
+  t.dispose()
+}
+
+bench "draw hotpath: 36140 reads of a reactive light theme" {
+  let t = Tester::tree(fn(_root : view::View) { () }, theme=fn() { Theme::light() })
+  bench_loop {
+    let mut acc = 0L
+    for _ in 0..<36140 {
+      acc = acc + tree_theme().fg
+    }
+    black_box(acc) |> ignore
+  }
+  t.dispose()
+}
+
+bench "draw hotpath: frame with 3000 kept plain blocks" {
+  let t = Tester::tree(fn(root : view::View) {
+    for _ in 0..<100 {
+      root.box(fn(group : view::View) {
+        for _ in 0..<30 {
+          group.box(fn(v) {
+            v.height(view::Live::Is(Some(1.0))).bg(0x446688FFL) |> ignore
+          }) |> ignore
+        }
+      }) |> ignore
+    }
+  }, w=400.0, h=3100.0)
+  bench_loop {
+    t.fake.wants = true
+    t.frame(ms=16.0)
+  }
+  t.dispose()
+}
