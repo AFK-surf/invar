@@ -461,15 +461,17 @@ static void life_ensure_single(void) {
   life_single_checked = 1;
   const char *id = app_id();
   if (!*id) return;
-  // (a window of its own, or single-instance opted out: runs beside any existing instance, not handed to it)
-  if (window_run() || single_instance_disabled()) return;
+  // (a window of its own: beside the one run, not handed to it, no tray/unique GApplication)
+  if (window_run()) return;
   if (!g_application_id_is_valid(id)) {
     fprintf(stdout, "linux: MBUI_APP_ID %s is no application id: not once for its person\n", id);
     fflush(stdout);
     return;
   }
   read_started_with();
-  life_app = g_object_new(mb_life_app_get_type(), "application-id", id, "flags", G_APPLICATION_HANDLES_OPEN, NULL);
+  int no_single = single_instance_disabled();
+  GApplicationFlags flags = (GApplicationFlags)(G_APPLICATION_HANDLES_OPEN | (no_single ? G_APPLICATION_NON_UNIQUE : 0));
+  life_app = g_object_new(mb_life_app_get_type(), "application-id", id, "flags", flags, NULL);
   GSimpleAction *q = g_simple_action_new("quit", NULL);
   g_signal_connect(q, "activate", G_CALLBACK(on_life_quit), NULL);
   g_action_map_add_action(G_ACTION_MAP(life_app), G_ACTION(q));
@@ -487,7 +489,7 @@ static void life_ensure_single(void) {
     g_clear_object(&life_app);
     return;
   }
-  if (!g_application_get_is_remote(G_APPLICATION(life_app))) {
+  if (no_single || !g_application_get_is_remote(G_APPLICATION(life_app))) {
     g_signal_connect(life_app, "activate", G_CALLBACK(on_life_activate), NULL);
     g_signal_connect(life_app, "open", G_CALLBACK(on_life_open), NULL);
     return;
@@ -504,7 +506,7 @@ static void life_ensure_single(void) {
   if (bus) g_dbus_connection_flush_sync(bus, NULL, NULL);
   fprintf(stdout, "linux: the app runs already: handed to it%s\n", started_link ? " with a link" : "");
   fflush(stdout);
-  exit(0);
+  _exit(0);
 }
 
 // As the program starts, before main (its constructors): set prgname and, unless MBUI_SINGLE_INSTANCE=gui

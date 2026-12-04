@@ -138,6 +138,10 @@ int main(void) {
   CHECK(mb_single_instance_disabled_str("false") == 0);
   CHECK(mb_single_instance_disabled_str("FALSE") == 0);
   CHECK(mb_single_instance_disabled_str("False") == 0);
+  CHECK(mb_single_instance_disabled_str("no") == 0);
+  CHECK(mb_single_instance_disabled_str("NO") == 0);
+  CHECK(mb_single_instance_disabled_str("off") == 0);
+  CHECK(mb_single_instance_disabled_str("OFF") == 0);
   CHECK(mb_single_instance_disabled_str("1") == 1);
   CHECK(mb_single_instance_disabled_str("true") == 1);
   CHECK(mb_single_instance_disabled_str("yes") == 1);
@@ -156,6 +160,10 @@ int main(void) {
   CHECK(mb_single_instance_disabled_w(L"0") == 0);
   CHECK(mb_single_instance_disabled_w(L"false") == 0);
   CHECK(mb_single_instance_disabled_w(L"FALSE") == 0);
+  CHECK(mb_single_instance_disabled_w(L"no") == 0);
+  CHECK(mb_single_instance_disabled_w(L"NO") == 0);
+  CHECK(mb_single_instance_disabled_w(L"off") == 0);
+  CHECK(mb_single_instance_disabled_w(L"OFF") == 0);
   CHECK(mb_single_instance_disabled_w(L"1") == 1);
   CHECK(mb_single_instance_disabled_w(L"true") == 1);
 

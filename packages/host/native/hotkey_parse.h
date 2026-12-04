@@ -1,6 +1,8 @@
 // Shared desktop global hotkey accelerator parser (macOS Carbon & Win32 RegisterHotKey).
-// Parses strings like "CmdOrCtrl+Shift+Space", "Alt+K", "Ctrl+Alt+1", "Super+P" into
+// Parses strings like "CmdOrCtrl+Shift+Space", "Alt+,", "Ctrl+Alt+1", "Super+P" into
 // canonical modifier bits and key ids, rejecting bare keys (no modifier) or unknown tokens.
+// Note: punctuation keys map to physical US ANSI keycodes (kVK_ANSI_*) on macOS Carbon and
+// layout-dependent virtual keys (VK_OEM_*) on Win32, matching standard accelerator conventions.
 #ifndef MB_HOTKEY_PARSE_H
 #define MB_HOTKEY_PARSE_H
 #include <ctype.h>
