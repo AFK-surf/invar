@@ -15,6 +15,7 @@
 #import <mach/mach.h>
 #import <os/log.h>
 #import "apple.h"
+#import "ios_theme_pref.h"
 #include <fcntl.h>
 #include <os/lock.h>
 #include <stdatomic.h>
@@ -64,11 +65,13 @@ static void read_info(void) {
 }
 
 // Whether the app starts dark, before it has drawn anything: as the theme the person chose in it says (the app keeps
-// "light", "dark" or "system" in the user defaults' invar.theme_pref as it changes, as Android's Host.saveThemePref),
-// else as `tc` is (the system's). Only the choice is kept, never what the app last drew (mb_host_set_dark: a film's or a
-// reader's page dark for a while).
+// "light", "dark" or "system" in user defaults under `invar.theme_pref`, falling back to legacy `mbui.theme_pref`
+// when unset, matching Android's ThemePrefs), else as `tc` is (the system's). Only the choice is kept, never what the
+// app last drew (mb_host_set_dark: a film's or a reader's page dark for a while).
 static BOOL initial_dark(UITraitCollection *tc) {
-  NSString *pref = [NSUserDefaults.standardUserDefaults stringForKey:@"invar.theme_pref"];
+  NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
+  NSString *pref =
+      mb_ios_theme_pref_pick([d stringForKey:MB_THEME_PREF_KEY], [d stringForKey:MB_THEME_PREF_LEGACY_KEY]);
   if ([pref isEqualToString:@"dark"]) return YES;
   if ([pref isEqualToString:@"light"]) return NO;
   return tc.userInterfaceStyle == UIUserInterfaceStyleDark;
@@ -1818,6 +1821,17 @@ static void watch_heat(void) {
     heat_timer_set();
 }
 
+// Background push prefetch hook implemented by an embedding app's core (weak no-op when absent).
+// `away`: ms since backgrounding or the previous push wake, -1 when never foregrounded. `finish` runs once on main.
+__attribute__((weak)) void mb_core_pushed(NSString *workspace, NSString *station, NSString *session, NSString *seq, double away,
+                                          void (^finish)(BOOL brought)) {
+  (void)workspace, (void)station, (void)session, (void)seq, (void)away;
+  finish(NO);
+}
+
+static uint64_t hidden_at;
+static uint64_t push_woke_at;
+
 @implementation MBAppDelegate
 - (BOOL)application:(UIApplication *)app didFinishLaunchingWithOptions:(NSDictionary *)opts {
   watch_heat();
@@ -1833,6 +1847,26 @@ static void watch_heat(void) {
 }
 - (void)application:(UIApplication *)app didFailToRegisterForRemoteNotificationsWithError:(NSError *)e {
   say([NSString stringWithFormat:@"push: no token: %@", e.localizedDescription]);
+}
+// Background remote notification prefetch: let the app core fetch the referenced item before a user tap opens it.
+- (void)application:(UIApplication *)app
+    didReceiveRemoteNotification:(NSDictionary *)info
+          fetchCompletionHandler:(void (^)(UIBackgroundFetchResult))done {
+  NSString *(^text)(NSString *) = ^NSString *(NSString *key) {
+    return [info[key] isKindOfClass:NSString.class] ? info[key] : nil;
+  };
+  NSString *workspace = text(@"workspace"), *station = text(@"station"), *session = text(@"session");
+  if (app.applicationState != UIApplicationStateBackground || ![text(@"type") isEqualToString:@"notice"] || !workspace.length ||
+      !station.length || !session.length) {
+    done(UIBackgroundFetchResultNoData);
+    return;
+  }
+  uint64_t now = clock_gettime_nsec_np(CLOCK_MONOTONIC);
+  double away = hidden_at ? (now - MAX(hidden_at, push_woke_at)) / 1e6 : -1;
+  push_woke_at = now;
+  mb_core_pushed(workspace, station, session, text(@"seq"), away, ^(BOOL brought) {
+    done(brought ? UIBackgroundFetchResultNewData : UIBackgroundFetchResultFailed);
+  });
 }
 - (UISceneConfiguration *)application:(UIApplication *)app
     configurationForConnectingSceneSession:(UISceneSession *)session
@@ -2221,7 +2255,6 @@ static void tell_state(void) {
 }
 // Off the screen (in the background) and back: how long it was away said to the app (the system's `shown`, as
 // Android's after onStop: a clock that counts the device's sleep), not as it first starts.
-static uint64_t hidden_at;
 static void watch_shown(void) {
   NSNotificationCenter *nc = NSNotificationCenter.defaultCenter;
   [nc addObserverForName:UIApplicationWillResignActiveNotification object:nil queue:NSOperationQueue.mainQueue

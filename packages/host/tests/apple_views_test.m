@@ -11,8 +11,9 @@
 // frosts asked for with no window in place, or with no numbers, putting nothing.
 //   cc -Wall -Werror -fobjc-arc -Ipackages/host/compat -Ipackages/host/native packages/host/tests/apple_views_test.m -framework Cocoa \
 //     -framework QuartzCore -framework CoreGraphics -framework CoreText -framework ImageIO -framework CoreVideo \
-//     -framework AVFoundation -framework CoreMedia -framework WebKit -framework VideoToolbox \
+//     -framework AVFoundation -framework CoreMedia -framework WebKit -framework VideoToolbox -framework JavaScriptCore \
 //     -o target/apple_views_test && target/apple_views_test
+#import <JavaScriptCore/JavaScriptCore.h>
 #include <fcntl.h>
 #include <stdio.h>
 #include <unistd.h>
@@ -417,6 +418,62 @@ static void run(void) {
   // (left as made: the first's root alone, in place and empty)
   CHECK(views_root == r0 && r0.subviews.count == 0);
   for (int w = 1; w < MB_WINS; w++) CHECK(views_roots[w] == nil);
+
+  // apple_webm.h: execute the real embedded <script> in JavaScriptCore to verify `waiting` clears whenever
+  // the player is paused, ended, or in quiet-seek mode (never leaving a stuck buffering spinner).
+  NSRange s0 = [kWebVideoHTML rangeOfString:@"<script>"];
+  NSRange s1 = [kWebVideoHTML rangeOfString:@"</script>"];
+  CHECK(s0.location != NSNotFound && s1.location != NSNotFound && s1.location > NSMaxRange(s0));
+  if (s0.location != NSNotFound && s1.location != NSNotFound && s1.location > NSMaxRange(s0)) {
+    NSString *script = [kWebVideoHTML substringWithRange:NSMakeRange(NSMaxRange(s0), s1.location - NSMaxRange(s0))];
+    JSContext *ctx = [JSContext new];
+    __block NSString *jsErr = nil;
+    ctx.exceptionHandler = ^(JSContext *c, JSValue *e) {
+      (void)c;
+      jsErr = [e toString];
+    };
+    [ctx evaluateScript:
+             @"var __posted = [], __listeners = {};\n"
+              "var __v = {\n"
+              "  duration: 10, currentTime: 2, paused: false, ended: false, seeking: false,\n"
+              "  muted: false, playbackRate: 1, videoWidth: 640, videoHeight: 360, readyState: 4,\n"
+              "  error: null, buffered: { length: 1, start: function(){return 0;}, end: function(){return 5;} },\n"
+              "  addEventListener: function(e, fn){ (__listeners[e] = __listeners[e] || []).push(fn); },\n"
+              "  removeEventListener: function(){},\n"
+              "  pause: function(){ this.paused = true; },\n"
+              "  play: function(){ this.paused = false; return { catch: function(){} }; },\n"
+              "  load: function(){}\n"
+              "};\n"
+              "var document = { getElementById: function(){ return __v; } };\n"
+              "var window = { webkit: { messageHandlers: { mbvideo: { postMessage: function(o){ __posted.push(o); } } } } };\n"
+              "function requestAnimationFrame() {}\n"
+              "function __emit(e){ (__listeners[e] || []).forEach(function(fn){ fn(); }); }\n"];
+    [ctx evaluateScript:script];
+    CHECK(jsErr == nil);
+    // 1. Actively playing & stalled -> waiting == true, playing == true.
+    [ctx evaluateScript:@"__posted.length = 0; __v.paused = false; __v.ended = false; __emit('waiting');"];
+    CHECK([[ctx evaluateScript:@"__posted[__posted.length - 1].waiting"] toBool] == YES);
+    CHECK([[ctx evaluateScript:@"__posted[__posted.length - 1].playing"] toBool] == YES);
+    // 2. Paused while waiting -> waiting MUST become false (not stuck true).
+    [ctx evaluateScript:@"__posted.length = 0; __v.paused = true; __emit('pause');"];
+    CHECK([[ctx evaluateScript:@"__posted[__posted.length - 1].waiting"] toBool] == NO);
+    CHECK([[ctx evaluateScript:@"__posted[__posted.length - 1].playing"] toBool] == NO);
+    // 3. Resumed & stalled, then ended -> waiting MUST become false.
+    [ctx evaluateScript:@"__posted.length = 0; __v.paused = false; __emit('waiting');"];
+    CHECK([[ctx evaluateScript:@"__posted[__posted.length - 1].waiting"] toBool] == YES);
+    [ctx evaluateScript:@"__posted.length = 0; __v.ended = true; __emit('ended');"];
+    CHECK([[ctx evaluateScript:@"__posted[__posted.length - 1].waiting"] toBool] == NO);
+    CHECK([[ctx evaluateScript:@"__posted[__posted.length - 1].playing"] toBool] == NO);
+    // 4. Quiet-seek mode while stalled -> waiting MUST be false.
+    [ctx evaluateScript:@"__posted.length = 0; __v.paused = false; __v.ended = false; quiet = {muted:false,rate:1}; __emit('waiting');"];
+    CHECK([[ctx evaluateScript:@"__posted[__posted.length - 1].waiting"] toBool] == NO);
+    CHECK([[ctx evaluateScript:@"__posted[__posted.length - 1].playing"] toBool] == NO);
+    // 5. Normal playback resumes and canplay clears waiting.
+    [ctx evaluateScript:@"__posted.length = 0; quiet = null; __emit('canplay');"];
+    CHECK([[ctx evaluateScript:@"__posted[__posted.length - 1].waiting"] toBool] == NO);
+    CHECK([[ctx evaluateScript:@"__posted[__posted.length - 1].playing"] toBool] == YES);
+    CHECK(jsErr == nil);
+  }
 }
 
 int main(void) {

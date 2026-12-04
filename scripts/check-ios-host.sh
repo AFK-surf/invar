@@ -146,6 +146,7 @@ REQUIRED_SYMS=(
   _mb_host_picked_release
   _mb_host_window_set_frame
   _mb_host_window_set_visible
+  _mb_core_pushed
   _invar_host_app_calls_utf8
   _invar_host_app_said_utf8
   _invar_host_app_tell_utf8
@@ -173,6 +174,18 @@ if [ "$MISSING" -ne 0 ]; then
   echo "ERROR: Missing required iOS host symbols!" >&2
   exit 1
 fi
+
+NM_M_OUT="$(nm -m "$LIB")"
+if ! grep -q "weak external _mb_core_pushed$" <<< "$NM_M_OUT"; then
+  echo "ERROR: _mb_core_pushed must have weak external linkage in $LIB!" >&2
+  exit 1
+fi
+NM_ALL_OUT="$(nm "$LIB")"
+if ! grep -q "MBAppDelegate application:didReceiveRemoteNotification:fetchCompletionHandler:" <<< "$NM_ALL_OUT"; then
+  echo "ERROR: MBAppDelegate missing application:didReceiveRemoteNotification:fetchCompletionHandler: in $LIB!" >&2
+  exit 1
+fi
+echo "  OK   weak external _mb_core_pushed + MBAppDelegate didReceiveRemoteNotification"
 
 ls -lh "$LIB"
 echo "==> iOS Metal host check PASSED ($OBJS_LABEL)"
@@ -269,7 +282,7 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
       cc -Wall -Werror -fobjc-arc -Ipackages/host/compat -Ipackages/host/native packages/host/tests/apple_views_test.m \
         -framework Cocoa -framework QuartzCore -framework CoreGraphics -framework CoreText -framework ImageIO \
         -framework CoreVideo -framework AVFoundation -framework CoreMedia -framework WebKit -framework VideoToolbox \
-        -o "$OUT_DIR/apple_views_test"
+        -framework JavaScriptCore -o "$OUT_DIR/apple_views_test"
     fi
     "$OUT_DIR/apple_views_test"
   ) > "$TEST_LOG_DIR/apple-views.log" 2>&1 &
