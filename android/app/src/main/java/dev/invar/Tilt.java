@@ -14,13 +14,14 @@ import android.hardware.SensorManager;
  * in radians aligned with iOS CoreMotion to {@code android_host.c}.
  */
 final class Tilt {
-    private static final int STATE_ACTIVE = 2;
     private static final int STATE_UNAVAILABLE = 4;
     private static final long MIN_INTERVAL_NS = 15_000_000L;
 
     private static boolean active;
+    private static boolean paused;
     private static int generation;
     private static SensorManager manager;
+    private static Sensor activeSensor;
     private static SensorEventListener listener;
     private static long lastSentNs;
 
@@ -82,12 +83,36 @@ final class Tilt {
             return false;
         }
         active = true;
+        paused = false;
         generation = gen;
         manager = sm;
+        activeSensor = sensor;
         listener = l;
         lastSentNs = 0L;
-        Native.tiltState(STATE_ACTIVE, gen);
         return true;
+    }
+
+    static synchronized void onPause() {
+        if (!active || paused) return;
+        paused = true;
+        SensorManager sm = manager;
+        SensorEventListener l = listener;
+        if (sm != null && l != null) {
+            try { sm.unregisterListener(l); } catch (Throwable ignored) {}
+        }
+    }
+
+    static synchronized void onResume() {
+        if (!active || !paused) return;
+        paused = false;
+        SensorManager sm = manager;
+        Sensor s = activeSensor;
+        SensorEventListener l = listener;
+        if (sm != null && s != null && l != null) {
+            try {
+                sm.registerListener(l, s, SensorManager.SENSOR_DELAY_GAME, Host.main);
+            } catch (Throwable ignored) {}
+        }
     }
 
     static synchronized void stop() {
@@ -96,11 +121,13 @@ final class Tilt {
 
     private static void stopLocked() {
         active = false;
+        paused = false;
         generation++;
         lastSentNs = 0L;
         SensorManager sm = manager;
         SensorEventListener l = listener;
         manager = null;
+        activeSensor = null;
         listener = null;
         if (sm != null && l != null) {
             try { sm.unregisterListener(l); } catch (Throwable ignored) {}

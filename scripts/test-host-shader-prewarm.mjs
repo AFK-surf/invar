@@ -658,4 +658,28 @@ test('H.tiltStart / H.tiltStop / H.tiltPoll handle DeviceOrientationEvent, iOS r
   assert.equal(out[0], 0, 'tiltStop resets to Idle');
   assert.equal(out[2], 0);
   assert.equal((b2.win.listeners.get('deviceorientation') || []).length, 0, 'tiltStop detaches listener');
+
+  // 4. Insecure context -> Unavailable immediately; silent desktop probe timeout -> Unavailable after 1000 ms
+  const b3 = makeBrowser({ parallel: false });
+  b3.win.DeviceOrientationEvent = function DeviceOrientationEvent() {};
+  b3.win.isSecureContext = false;
+  assert.equal(b3.H.tiltStart(), 0);
+  b3.H.tiltPoll(out, 5);
+  assert.equal(out[0], 4, 'non-secure context reports Unavailable immediately');
+
+  const b4 = makeBrowser({ parallel: false });
+  const timers = [];
+  b4.win.setTimeout = (fn, ms) => { timers.push({ fn, ms, cleared: false }); return timers.length; };
+  b4.win.clearTimeout = (id) => { if (timers[id - 1]) timers[id - 1].cleared = true; };
+  b4.win.DeviceOrientationEvent = function DeviceOrientationEvent() {};
+  const ev4 = [];
+  b4.H.setOutside((k, id, st) => ev4.push([k, id, st]));
+  assert.equal(b4.H.tiltStart(), 1);
+  assert.equal(timers.length, 1);
+  assert.equal(timers[0].ms, 1000);
+  timers[0].fn();
+  b4.H.tiltPoll(out, 5);
+  assert.equal(out[0], 4, 'silent desktop browser times out to Unavailable');
+  assert.equal((b4.win.listeners.get('deviceorientation') || []).length, 0, 'detaches listener on probe timeout');
+  assert.equal(ev4[ev4.length - 1][1], 4);
 });

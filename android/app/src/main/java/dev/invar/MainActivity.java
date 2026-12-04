@@ -559,11 +559,13 @@ public class MainActivity extends Activity {
         Host.resumed = false;
         Host.tellAppState();
         WebAuth.paused();
+        Tilt.onPause();
     }
 
     @Override
     protected void onResume() {
         super.onResume();
+        Tilt.onResume();
         // the host's this activity's again (the app over another app, OverActivity, came and went meanwhile)
         Host.attachView(this, mbView);
         NativeViews.moveTo(layer);

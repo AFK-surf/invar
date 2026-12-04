@@ -77,10 +77,10 @@ int32_t mb_host_tilt_start(void) {
     os_unfair_lock_lock(&g_tilt_lock);
     g_tilt_gen += 1;
     gen = g_tilt_gen;
-    g_tilt_state = MB_TILT_STATE_ACTIVE;
+    g_tilt_state = MB_TILT_STATE_STARTING;
     g_tilt_seq += 1;
     g_tilt_pitch = g_tilt_roll = g_tilt_yaw = 0.0;
-    g_tilt_notify_dirty = 1;
+    g_tilt_notify_dirty = 0;
     os_unfair_lock_unlock(&g_tilt_lock);
 
     g_tilt_mgr.deviceMotionUpdateInterval = 1.0 / 60.0;
@@ -109,7 +109,6 @@ int32_t mb_host_tilt_start(void) {
                                       os_unfair_lock_unlock(&g_tilt_lock);
                                       if (wake) mb_tilt_schedule_notify();
                                     }];
-    mb_tilt_schedule_notify();
     return 1;
   }
 #else

@@ -108,12 +108,40 @@ test "ui: TiltStream saves/restores hostapi tilt hooks around Tester and clamps 
   let nan = 0.0 / 0.0
   t.tilt_push(nan, 10.0, -10.0)
   tilt_check(s.pitch() == 0.0, "NaN pitch clamped to 0")
-  tilt_check((s.roll() - 3.141592653589793).abs() < 1.0e-9, "+10 rad roll clamped to +pi")
-  tilt_check((s.yaw() + 3.141592653589793).abs() < 1.0e-9, "-10 rad yaw clamped to -pi")
+  tilt_check((s.roll().abs() - 3.141592653589793).abs() < 1.0e-9, "+10 rad roll wrapped/clamped to +/-pi")
+  tilt_check((s.yaw().abs() - 3.141592653589793).abs() < 1.0e-9, "-10 rad yaw wrapped/clamped to +/-pi")
   t.dispose()
   // Previously installed hostapi tilt hooks must be restored after Tester::dispose().
   if !hostapi::tilt_start() || sentinel[0] != 1 {
     panic("Tester::dispose must restore prior hostapi tilt hooks")
   }
   hostapi::reset_tilt_hooks()
+}
+
+test "ui: TiltStream EMA smoothing wraps roll and yaw across +/-pi along shortest arc" {
+  tilt_clear_all()
+  let s_ref : Array[Option[TiltStream]] = [None]
+  let t = Tester::tree(
+    fn(root : view::View) -> Unit {
+      let s = TiltStream::new(smoothing=0.5)
+      s.bind(root)
+      s_ref[0] = Some(s)
+    },
+    w=120.0,
+    h=80.0,
+  )
+  let s = match s_ref[0] { Some(v) => v; None => panic("missing stream") }
+  t.tilt_enable()
+  tilt_check(s.start(), "start succeeds")
+  for _ in 0..<12 {
+    t.tilt_push(0.2, 3.1, 3.1)
+  }
+  tilt_check(s.roll() > 3.05 && s.yaw() > 3.05, "roll and yaw settle near +3.1 rad")
+  // Cross the +/-pi discontinuity (physical delta ~ +0.083 rad): shortest-arc EMA stays near +/-pi, never jumps through 0.
+  t.tilt_push(0.2, -3.1, -3.1)
+  tilt_check(s.roll().abs() > 3.05, "roll crosses +/-pi without jumping through 0 (got \{s.roll()})")
+  tilt_check(s.yaw().abs() > 3.05, "yaw crosses +/-pi without jumping through 0 (got \{s.yaw()})")
+  let samp = s.sample()
+  tilt_check((samp.roll - s.roll()).abs() < 1.0e-9 && (samp.yaw - s.yaw()).abs() < 1.0e-9, "sample() matches reactive roll/yaw signals")
+  t.dispose()
 }

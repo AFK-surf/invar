@@ -16,6 +16,7 @@ import "signals"
 import "view"
 
 let tilt_pi : Double = 3.141592653589793
+let tilt_two_pi : Double = 6.283185307179586
 let tilt_default_max_rad : Double = 0.7853981633974483 // pi / 4 (45 degrees)
 
 /// Lifecycle state of a `TiltStream`.
@@ -77,6 +78,33 @@ fn tilt_clamp_angle(v : Double) -> Double {
   }
 }
 
+fn tilt_wrap_pi(v : Double) -> Double {
+  // Reject NaN and +/-Infinity cleanly, then wrap in O(1) into (-pi, pi].
+  if !(v - v == 0.0) {
+    return 0.0
+  }
+  let mut r = v
+  if r > tilt_pi || r <= -tilt_pi {
+    let turns = ((r + tilt_pi) / tilt_two_pi).floor()
+    r = r - turns * tilt_two_pi
+    if r <= -tilt_pi {
+      r = r + tilt_two_pi
+    }
+    if r > tilt_pi {
+      r = r - tilt_two_pi
+    }
+  }
+  r
+}
+
+fn tilt_ema_angle(prev : Double, raw : Double, sm : Double) -> Double {
+  if sm <= 0.0 {
+    return tilt_wrap_pi(raw)
+  }
+  let d = tilt_wrap_pi(raw - prev)
+  tilt_wrap_pi(prev + d * (1.0 - sm))
+}
+
 fn tilt_clamp_unit(v : Double) -> Double {
   if !(v == v) {
     return 0.0
@@ -100,11 +128,17 @@ fn tilt_clamp_smoothing(s : Double) -> Double {
   }
 }
 
-/// Snapshot of smoothed device orientation angles in radians (`pitch`, `roll`, `yaw`).
+/// Snapshot of smoothed device orientation angles in radians (`pitch`, `roll`, `yaw`) in the
+/// device's natural portrait coordinate frame (landscape apps should remap `pitch`/`roll` if
+/// screen-relative axes are desired).
 ///
-/// - `pitch`: front-back tilt (radians)
-/// - `roll`: left-right tilt (radians)
-/// - `yaw`: rotation around the screen normal (radians)
+/// - `pitch`: front-back tilt in radians (`[-pi/2, pi/2]` on iOS/Android; `[-pi, pi]` on Web `beta`)
+/// - `roll`: left-right tilt in radians (`[-pi, pi]` on iOS/Android; `[-pi/2, pi/2]` on Web `gamma`)
+/// - `yaw`: rotation around the vertical gravity axis in radians (`[-pi, pi]`; reference zero is
+///   arbitrary on iOS `xArbitraryZVertical` / Android `TYPE_GAME_ROTATION_VECTOR`, and magnetic
+///   north on `TYPE_ROTATION_VECTOR` fallback / Web `alpha`). Euler angle order varies slightly
+///   between CoreMotion, Android `SensorManager.getOrientation`, and W3C `DeviceOrientationEvent`
+///   (Z-X'-Y'').
 /// - `seq`: monotonic host sample sequence number
 pub struct TiltSample {
   pub pitch : Double
@@ -206,13 +240,13 @@ fn tilt_stream_apply_poll(s : TiltStream, n : Int) -> Unit {
   s.last_state_code = st_code
   s.last_seq = seq
   let raw_p = tilt_clamp_angle(tilt_poll_buf[2])
-  let raw_r = tilt_clamp_angle(tilt_poll_buf[3])
-  let raw_y = tilt_clamp_angle(tilt_poll_buf[4])
+  let raw_r = tilt_wrap_pi(tilt_poll_buf[3])
+  let raw_y = tilt_wrap_pi(tilt_poll_buf[4])
   let sm = s.smoothing
   let alpha = 1.0 - sm
   let next_p = tilt_clamp_angle(s.smooth_pitch.v * sm + raw_p * alpha)
-  let next_r = tilt_clamp_angle(s.smooth_roll.v * sm + raw_r * alpha)
-  let next_y = tilt_clamp_angle(s.smooth_yaw.v * sm + raw_y * alpha)
+  let next_r = tilt_ema_angle(s.smooth_roll.v, raw_r, sm)
+  let next_y = tilt_ema_angle(s.smooth_yaw.v, raw_y, sm)
   s.smooth_pitch.v = next_p
   s.smooth_roll.v = next_r
   s.smooth_yaw.v = next_y
@@ -345,12 +379,11 @@ pub fn TiltStream::state(self : TiltStream) -> TiltState {
 
 /// Current reactive smoothed orientation sample snapshot.
 pub fn TiltStream::sample(self : TiltStream) -> TiltSample {
-  let seq = self.seq_sig.get()
   TiltSample::{
-    pitch: self.smooth_pitch.v,
-    roll: self.smooth_roll.v,
-    yaw: self.smooth_yaw.v,
-    seq: seq,
+    pitch: self.pitch_sig.get(),
+    roll: self.roll_sig.get(),
+    yaw: self.yaw_sig.get(),
+    seq: self.seq_sig.get(),
   }
 }
 

@@ -6248,6 +6248,7 @@ void main() {
   let tiltYaw = 0;
   let tiltListener = null;
   let tiltLastMs = -1;
+  let tiltProbeTimer = 0;
 
   function tiltZero() {
     tiltPitch = 0;
@@ -6255,7 +6256,15 @@ void main() {
     tiltYaw = 0;
   }
 
+  function tiltClearProbeTimer() {
+    if (tiltProbeTimer) {
+      try { clearTimeout(tiltProbeTimer); } catch (_) {}
+      tiltProbeTimer = 0;
+    }
+  }
+
   function tiltTeardown() {
+    tiltClearProbeTimer();
     if (tiltListener && typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
       try { window.removeEventListener('deviceorientation', tiltListener); } catch (_) {}
     }
@@ -6278,6 +6287,7 @@ void main() {
   function tiltAttach(gen) {
     const onOrient = (ev) => {
       if (gen !== tiltGen) return;
+      tiltClearProbeTimer();
       const beta = ev && ev.beta != null ? Number(ev.beta) : Number.NaN;
       const gamma = ev && ev.gamma != null ? Number(ev.gamma) : Number.NaN;
       const alpha = ev && ev.alpha != null ? Number(ev.alpha) : Number.NaN;
@@ -6303,6 +6313,14 @@ void main() {
     };
     tiltListener = onOrient;
     window.addEventListener('deviceorientation', onOrient);
+    if (typeof setTimeout === 'function') {
+      tiltProbeTimer = setTimeout(() => {
+        tiltProbeTimer = 0;
+        if (gen !== tiltGen || tiltState !== 1) return;
+        tiltTeardown();
+        tiltSetState(4); // UNAVAILABLE (no sensor events delivered within probe window)
+      }, 1000);
+    }
   }
 
   H.tiltStart = () => {
@@ -6313,7 +6331,8 @@ void main() {
     const DOE = typeof DeviceOrientationEvent !== 'undefined'
       ? DeviceOrientationEvent
       : (typeof window !== 'undefined' ? window.DeviceOrientationEvent : null);
-    if (!DOE || typeof window === 'undefined' || typeof window.addEventListener !== 'function') {
+    const insecure = typeof window !== 'undefined' && window.isSecureContext === false;
+    if (insecure || !DOE || typeof window === 'undefined' || typeof window.addEventListener !== 'function') {
       tiltState = 4; // UNAVAILABLE
       tiltSeq++;
       return 0;
