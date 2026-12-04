@@ -1344,8 +1344,14 @@ fn image_said(src : String) -> ImageSaid {
   match images_said.get(src) {
     Some(s) => s
     Option::None => {
+      // INVAR-EXT: initialize natural size from host gallery metadata when available so the
+      // first thumbnail decode already picks the final FitCover resolution bucket.
+      let init_size = match hostapi::gallery_photo_dims(src) {
+        Some((w, h)) if w > 0 && h > 0 => Some((w.to_double(), h.to_double()))
+        _ => Option::None
+      }
       let s = ImageSaid::{
-        size: signals::signal(Option::None, same=fn(a, b) { a == b }),
+        size: signals::signal(init_size, same=fn(a, b) { a == b }),
         decodes: signals::signal(0),
         bytes: signals::signal(!mbt_compat::str_has_prefix(src, "mem:") || image_data.contains(src), same=fn(a, b) { a == b }),
         sizes: mbt_compat::ordered_map_new(),

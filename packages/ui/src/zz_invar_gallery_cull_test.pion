@@ -1,0 +1,193 @@
+// Regression tests for shadow-aware culling, bounded offscreen image prefetch (`view_unseen`),
+// and gallery metadata natural-dimension seeding before first thumbnail decode.
+
+import "hostapi"
+import "mbt_compat"
+import "signals"
+import "view"
+
+fn gc_assert(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("zz_invar_gallery_cull_test: " + msg)
+  }
+}
+
+fn gc_shadow_count(t : Tester) -> Int {
+  let mut n = 0
+  for inst in t.drawn_instances() {
+    if inst[5] == 2.0 {
+      n = n + 1
+    }
+  }
+  n
+}
+
+test "shadowed nodes far outside clip are culled while bleeding shadows remain drawn" {
+  let scroll = view::Scroll::across()
+  let t = Tester::new(
+    fn(_c) { () },
+    tree=fn(root : view::View) {
+      let _ = root.box(fn(strip : view::View) {
+        let _ = strip
+          .width(view::Live::Is(Some(300.0)))
+          .height(view::Live::Is(Some(140.0)))
+          .clips(view::Live::Is(true))
+          .scrolls(scroll, fn(inner : view::View) {
+            let _ = inner.row(view::Live::Is(true)).gap(view::Live::Is(8.0))
+            for _ in 0..<20 {
+              let _ = inner.box(fn(tile : view::View) {
+                let _ = tile
+                  .width(view::Live::Is(Some(104.0)))
+                  .height(view::Live::Is(Some(128.0)))
+                  .bg(0xFFFFFFFFL)
+                  .shadow(view::Live::Is((10.0, 2.0, 0x00000040L)))
+              })
+            }
+          })
+      })
+    },
+    w=300.0,
+    h=200.0,
+  )
+  t.draw()
+  // Visible strip width is 300pt; tile stride is 112pt:
+  // tile 0 [0,104], tile 1 [112,216], tile 2 [224,328] intersect clip [0,300];
+  // tile 3 starts at 336 with shadow pad 3*10+2=32 -> sx0 = 304 > 300 (wholly outside!).
+  let shadows0 = gc_shadow_count(t)
+  gc_assert(shadows0 == 3, "expected 3 shadows drawn for visible tiles, got \{shadows0}")
+
+  // Shift scroll by 10pt: tile 3 moves to x=326, so its shadow halo [294..462] bleeds into [0..300].
+  scroll.put(10.0)
+  t.draw()
+  let shadows1 = gc_shadow_count(t)
+  gc_assert(shadows1 == 4, "expected 4 shadows when tile 3 shadow halo bleeds into clip, got \{shadows1}")
+}
+
+test "offscreen strip images stay deferred beyond near-clip margin both when faded out and visible" {
+  let scroll = view::Scroll::across()
+  let alpha = signals::signal(0.0)
+  let imgs : Array[(String, Int, Int)] = []
+  for i in 0..<30 {
+    imgs.push(("strip/img_\{i}.png", 512, 512))
+  }
+  let t = Tester::new(
+    fn(_c) { () },
+    tree=fn(root : view::View) {
+      let _ = root.box(fn(wrap : view::View) {
+        let _ = wrap
+          .width(view::Live::Is(Some(360.0)))
+          .height(view::Live::Is(Some(140.0)))
+          .alpha(view::Live::By(fn() { alpha.get() }))
+        let _ = wrap.box(fn(strip : view::View) {
+          let _ = strip
+            .width(view::Live::Is(Some(360.0)))
+            .height(view::Live::Is(Some(140.0)))
+            .clips(view::Live::Is(true))
+            .scrolls(scroll, fn(inner : view::View) {
+              let _ = inner.row(view::Live::Is(true)).gap(view::Live::Is(8.0))
+              for i in 0..<30 {
+                let src = "strip/img_\{i}.png"
+                let _ = inner.box(fn(tile : view::View) {
+                  let _ = tile
+                    .width(view::Live::Is(Some(104.0)))
+                    .height(view::Live::Is(Some(128.0)))
+                    .image(view::Live::Is(Some((src, "", 2048))))
+                    .image_covers(view::Live::Is(true))
+                })
+              }
+            })
+        })
+      })
+    },
+    w=390.0,
+    h=300.0,
+    images=imgs,
+  )
+  // Frame at opacity=0.0: only visible + near-clip (160pt) tiles may prefetch.
+  t.draw()
+  let loads_faded = t.image_loads().length()
+  gc_assert(loads_faded > 0 && loads_faded <= 6, "expected 1..6 faded prefetches, got \{loads_faded}")
+  gc_assert(!mbt_compat::arr_iter(t.image_loads()).any(fn(l) { l.0 == "strip/img_29.png" }), "far tile 29 must not decode at alpha=0")
+
+  // Fade to opacity=1.0: still only visible + near-clip tiles decode.
+  alpha.set(1.0)
+  t.draw()
+  let loads_visible = t.image_loads().length()
+  gc_assert(loads_visible <= 6, "expected <= 6 visible+near prefetches, got \{loads_visible}")
+  gc_assert(!mbt_compat::arr_iter(t.image_loads()).any(fn(l) { l.0 == "strip/img_29.png" }), "far tile 29 must not decode before scroll")
+
+  // Scroll to the end: tile 29 comes into view and decodes on demand.
+  scroll.put(3000.0)
+  t.draw()
+  gc_assert(mbt_compat::arr_iter(t.image_loads()).any(fn(l) { l.0 == "strip/img_29.png" }), "tile 29 must decode once scrolled into view")
+}
+
+test "gallery metadata seeds image_natural before decode so tall FitCover decodes once at final bucket" {
+  let srcs : signals::Signal[Array[String]] = signals::signal_by([], same=fn(_, _) { false })
+  let read_ref : mbt_compat::Ref[Option[GalleryRead]] = mbt_compat::ref_new(Option::None)
+  let t = Tester::new(
+    fn(_c) { () },
+    tree=fn(root : view::View) {
+      let _ = root.box(fn(row : view::View) {
+        let _ = row.row(view::Live::Is(true)).gap(view::Live::Is(8.0))
+        row.each(
+          fn() { srcs.get() },
+          fn(s) { s },
+          fn(holder : view::View, item : signals::Signal[String]) {
+            let _ = holder.box(fn(tile : view::View) {
+              let _ = tile
+                .width(view::Live::Is(Some(104.0)))
+                .height(view::Live::Is(Some(128.0)))
+                .image(view::Live::By(fn() {
+                  let src = item.get()
+                  let most = match image_natural(src) {
+                    Some((w, h)) if w > 0.0 && h > 0.0 && h / w > 1.8 => 2048
+                    _ => 384
+                  }
+                  Some((src, "", most))
+                }))
+                .image_covers(view::Live::Is(true))
+            })
+          },
+        )
+      })
+    },
+    w=390.0,
+    h=300.0,
+    scale=3.0,
+    images=[("gallery/tall.png", 1080, 2400)],
+  )
+  t.gallery([
+    hostapi::GalleryPhoto::{
+      id: 1L,
+      src: "gallery/tall.png",
+      added: 1_700_000_000L,
+      modified: 1_700_000_000L,
+      taken: 1_700_000_000L,
+      video: false,
+    },
+  ])
+  read_ref.v = gallery_read()
+  t.draw()
+  // Next frame completes the fake gallery read.
+  t.draw()
+  match read_ref.v {
+    Some(r) =>
+      match r.photos() {
+        Some(got) => {
+          // Natural size is known immediately from gallery metadata before any decode has run.
+          gc_assert(image_natural("gallery/tall.png") == Some((1080.0, 2400.0)), "expected image_natural seeded from gallery metadata")
+          gc_assert(t.image_loads().is_empty(), "no decode should have run before mounting tile")
+          srcs.set(mbt_compat::arr_map(got, fn(p) { p.src }))
+        }
+        Option::None => gc_assert(false, "expected gallery read ready")
+      }
+    Option::None => gc_assert(false, "expected gallery_read() Some")
+  }
+  t.draw()
+  t.run_for(50.0)
+  let tall_loads = mbt_compat::arr_filter(t.image_loads(), fn(l) { l.0 == "gallery/tall.png" })
+  // Must decode ONCE directly at the high-res FitCover bucket (1024), never a wasted 512 decode first.
+  gc_assert(tall_loads.length() == 1, "expected exactly 1 decode for tall gallery photo, got \{tall_loads.length()}")
+  gc_assert(tall_loads[0].1 >= 1024, "expected final high-res bucket >= 1024 on first decode, got \{tall_loads[0].1}")
+}

@@ -258,12 +258,20 @@ pub fn Tester::gallery(self : Tester, photos : Array[hostapi::GalleryPhoto], lim
 fn FakeHost::gallery_read(self : FakeHost) -> Int {
   match self.gallery {
     Some(photos) => {
-      // (rows as a host writes them: id, src, added, modified, taken, video, a tab between)
+      // (rows as a host writes them: id, src, added, modified, taken, video[, w, h], a tab between)
+      // INVAR-EXT: include registered image dimensions (columns 6 & 7) to match Android/iOS hosts.
       let rows = StringBuilder()
       for p in photos {
-        rows.write_string(
-          "\{p.id}\t\{p.src}\t\{p.added}\t\{p.modified}\t\{p.taken}\t\{if p.video { 1 } else { 0 }}\n",
-        )
+        match self.image_sizes.get(p.src) {
+          Some((w, h)) if w > 0 && h > 0 =>
+            rows.write_string(
+              "\{p.id}\t\{p.src}\t\{p.added}\t\{p.modified}\t\{p.taken}\t\{if p.video { 1 } else { 0 }}\t\{w}\t\{h}\n",
+            )
+          _ =>
+            rows.write_string(
+              "\{p.id}\t\{p.src}\t\{p.added}\t\{p.modified}\t\{p.taken}\t\{if p.video { 1 } else { 0 }}\n",
+            )
+        }
       }
       self.gallery_reads.push(FakeGalleryRead::{ rows: rows.to_string(), frame: self.gallery_frame, ended: false })
       self.wants = true
@@ -305,7 +313,16 @@ pub fn GalleryRead::photos(self : GalleryRead) -> Option[Array[hostapi::GalleryP
     return Option::None
   }
   let got = self.host.photos()
-  if got is Some(_) {
+  if got is Some(photos) {
+    // INVAR-EXT: seed any existing `images_said` entries with host-reported gallery dimensions
+    // so `image_natural` / `image_px` know aspect ratio before the first thumbnail decode.
+    for p in photos {
+      match (images_said.get(p.src), hostapi::gallery_photo_dims(p.src)) {
+        (Some(s), Some((w, h))) if w > 0 && h > 0 && s.size.untracked() is Option::None =>
+          s.size.set(Some((w.to_double(), h.to_double())))
+        _ => ()
+      }
+    }
     answer_taken(outside_gallery, self.host.id())
     outside_end(outside_gallery, self.host.id())
   }
