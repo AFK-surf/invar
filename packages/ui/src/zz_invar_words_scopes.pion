@@ -1,0 +1,194 @@
+// INVAR-EXT: where the window's tree has words picked with the pointer (words_picked), known without walking it.
+//
+// What a mouse is over is asked as often as it moves (tree_words_under: the pointer's I-beam), and where a press or a
+// drag goes, what can be picked (tree_sels). Each went through every node the tree draws to find the few whose words
+// are picked so: a page of 40,000 nodes walked whole at every move, though none of them were.
+//
+// Only a node said so by words_picked lends what it holds its scope (`words_picks`, the one place it is lent), so a node
+// can be picked only where it is such a node or held by one. Each such node is kept here, by its tree
+// (Tree::phys_id: none holds the tree itself) and its place and making (NodeId), from the moment it lends till it is let
+// go (View::owns, as the lending itself is let go: View::lends): a node lent twice kept once. A tree none of whose
+// nodes lend is walked not at all.
+//
+// Where some do, the walk passes over at once all a node holds (`return true`) where it can hold none of what is
+// picked: neither one of those nodes nor holding one, nor held by one (WordsRegion::skips); and, for a point, all a node
+// cutting what it holds holds where the point lies outside what of that is seen (Tree::seen_bounds: alike for all it
+// holds directly, what they hold seen in that or less: WordsRegion::cuts_away), and all that is left once one is found.
+// Each is passed over only where none of it could be found anyway: what is found is what the whole walk found.
+
+import "mbt_compat"
+import "view"
+
+///|
+/// The nodes lending a scope of words picked with the pointer (words_picked), each tree's by its physical identity
+/// (Tree::phys_id): each node's place to its making. Each is let go as its node is (View::owns), a tree's all at once
+/// as the run lets it go (view_forget).
+let words_scope_lenders : Map[Int, Map[Int, Int]] = Map::new()
+
+///|
+/// How many times what is over a point (tree_words_under) or what can be picked (tree_sels) went through a tree, and how
+/// many nodes those walks were handed, since the trees were last let go (tests).
+let words_scope_walks : mbt_compat::Ref[Int] = mbt_compat::ref_new(0)
+
+let words_scope_seen : mbt_compat::Ref[Int] = mbt_compat::ref_new(0)
+
+///|
+/// Node `v` lends a scope of words picked with the pointer (words_picked): kept, once, till it is let go.
+fn words_scope_note(v : view::View) -> Unit {
+  guard v.alive() else { return }
+  let phys = v.tree_id()
+  let id = v.id()
+  let m = match words_scope_lenders.get(phys) {
+    Some(m) => m
+    None => {
+      let m : Map[Int, Int] = Map::new()
+      words_scope_lenders.set(phys, m)
+      m
+    }
+  }
+  if m.get(id.at) == Some(id.gen) {
+    return
+  }
+  m.set(id.at, id.gen)
+  v.owns(fn() { words_scope_drop(phys, id) }) |> ignore
+}
+
+///|
+/// Node `id` of tree `phys` lends no more (let go): what is kept of it let go, the tree's with its last.
+fn words_scope_drop(phys : Int, id : view::NodeId) -> Unit {
+  guard words_scope_lenders.get(phys) is Some(m) else { return }
+  if m.get(id.at) == Some(id.gen) {
+    m.remove(id.at)
+  }
+  if m.length() == 0 {
+    words_scope_lenders.remove(phys)
+  }
+}
+
+///|
+/// All kept of tree `phys` let go (the tree let go: view_forget).
+fn words_scope_forget_tree(phys : Int) -> Unit {
+  words_scope_lenders.remove(phys)
+}
+
+///|
+/// How many nodes of tree `phys` are kept as lending a scope (tests).
+fn words_scope_count(phys : Int) -> Int {
+  match words_scope_lenders.get(phys) {
+    Some(m) => m.length()
+    None => 0
+  }
+}
+
+///|
+/// What a walk of tree `tree` for what can be picked knows of where it is: the nodes lending a scope, kept (`lenders`);
+/// those and every node holding one (`marks`: place to making; None where none are made, nothing passed over so); where
+/// in the order the scopes it went through end (`inside_until`: what comes before it in the order is held by one, or
+/// may be taken as so: all of it, where no marks are made).
+struct WordsRegion {
+  tree : view::Tree
+  lenders : Map[Int, Int]
+  marks : Option[Map[Int, Int]]
+  mut inside_until : Int
+}
+
+///|
+/// What a walk of `tree` needs to pass over what holds nothing that can be picked, made as it begins; None where no
+/// node of it lends a scope (nothing in it can be picked: no walk at all).
+fn words_region_of(tree : view::Tree) -> Option[WordsRegion] {
+  guard words_scope_lenders.get(tree.phys_id()) is Some(lenders) else { return None }
+  // (let go without being told: lends nothing, View::lent finds it nowhere)
+  let gone : Array[Int] = []
+  let mut held = 0
+  for at in lenders.keys() {
+    let id = view::NodeId::{ at: at, gen: lenders.get(at).unwrap_or(-1) }
+    if tree.lives(id) {
+      held = held + tree.held_count(id) + 1
+    } else {
+      gone.push(at)
+    }
+  }
+  for at in gone {
+    lenders.remove(at)
+  }
+  if lenders.length() == 0 {
+    words_scope_lenders.remove(tree.phys_id())
+    return None
+  }
+  words_scope_walks.v = words_scope_walks.v + 1
+  // What lies outside every scope is passed over only where there is more of it than there are scopes to mark it by
+  // (each marked going up from its node, as View::lent goes, a node and its holder found for each): where nearly all
+  // the tree is in one (a list every row of which is picked), the marks would cost more than the little they pass
+  // over, and none are made (nothing passed over so, all else as it is).
+  let outside = tree.alive() - held
+  guard outside > 2 * lenders.length() else {
+    return Some(WordsRegion::{ tree: tree, lenders: lenders, marks: None, inside_until: 0x7FFFFFFF })
+  }
+  let marks : Map[Int, Int] = Map::new()
+  for at in lenders.keys() {
+    let gen = lenders.get(at).unwrap_or(-1)
+    // (it and all that holds it, up to the root or to one marked already)
+    let mut cur = tree.view_of(view::NodeId::{ at: at, gen: gen })
+    while cur is Some(u) {
+      let uid = u.id()
+      if marks.get(uid.at) == Some(uid.gen) {
+        break
+      }
+      marks.set(uid.at, uid.gen)
+      cur = u.parent()
+    }
+  }
+  Some(WordsRegion::{ tree: tree, lenders: lenders, marks: Some(marks), inside_until: -1 })
+}
+
+///|
+/// Whether node `id`, at `ord` in the order the walk goes through, holds nothing that can be picked, nor is: neither a
+/// node lending a scope (words_picked) nor holding one, nor held by one. What lends one is
+/// marked as it is gone through: all it holds, coming next in the order, held by it.
+fn WordsRegion::skips(self : WordsRegion, ord : Int, id : view::NodeId) -> Bool {
+  guard self.marks is Some(marks) && ord >= self.inside_until else { return false }
+  if marks.get(id.at) == Some(id.gen) {
+    if self.lenders.get(id.at) == Some(id.gen) {
+      let end = ord + self.tree.held_count(id) + 1
+      if end > self.inside_until {
+        self.inside_until = end
+      }
+    }
+    return false
+  }
+  // (held by a scope the walk was never handed, none of its own drawn: found going up, as View::lent finds it)
+  !self.held_by_scope(id)
+}
+
+///|
+/// Whether anything holding node `id` lends a scope.
+fn WordsRegion::held_by_scope(self : WordsRegion, id : view::NodeId) -> Bool {
+  guard self.tree.view_of(id) is Some(v) else { return false }
+  let mut cur = v.parent()
+  while cur is Some(u) {
+    let uid = u.id()
+    if self.lenders.get(uid.at) == Some(uid.gen) {
+      return true
+    }
+    cur = u.parent()
+  }
+  false
+}
+
+///|
+/// For a point (x, y), once node `c` itself is gone through: whether all it holds lies where the point is not seen.
+/// Where `c` cuts what it holds (View::clips), each node it holds is seen in what each held by it directly is
+/// (Tree::seen_bounds: all that cuts it, `c` with it, alike for every one of them) or less; the point outside that, none
+/// of them is found. Asked of nodes cutting something alone: no other node pays for it.
+fn WordsRegion::cuts_away(self : WordsRegion, c : view::Content, x : Double, y : Double) -> Bool {
+  if !c.clips || self.tree.held_count(c.id) == 0 {
+    return false
+  }
+  guard self.tree.view_of(c.id) is Some(v) else { return false }
+  let kids = v.kids()
+  if kids.is_empty() {
+    return false
+  }
+  let (bx0, by0, bx1, by1) = self.tree.seen_bounds(kids[0].id())
+  x < bx0 || y < by0 || x >= bx1 || y >= by1
+}

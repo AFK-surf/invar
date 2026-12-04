@@ -1,0 +1,133 @@
+// INVAR-EXT: What a mouse moving over a 3,000-row dashboard (~39k nodes) costs to find whether it is over words picked
+// with the pointer (tree_words_under, zz_invar_words_scopes.pion), against the walk of every node it replaced: with no
+// row picked, a few, and every one.
+
+import "view"
+
+///|
+/// tree_words_under as it was: laid out as of now, as it is, then every node the tree draws walked, none passed over.
+fn wub_whole(x : Double, y : Double) -> Bool {
+  guard view_app.v is Some(tree) else { return false }
+  tree.laid_as_now()
+  let found = mbt_compat::ref_new(false)
+  tree.each_drawn_scaled(fn(c, cx, cy, a, s) {
+    if found.v || c.runs.is_empty() || a <= 0.0 || !tree.allows(c.id) {
+      return
+    }
+    if x < cx || y < cy || x >= cx + c.w * s || y >= cy + c.h * s {
+      return
+    }
+    let (bx0, by0, bx1, by1) = tree.seen_bounds(c.id)
+    if x < bx0 || y < by0 || x >= bx1 || y >= by1 {
+      return
+    }
+    match tree.view_of(c.id) {
+      Some(v) if v.lent(words_picks) is Some(_) && mbt_compat::opt_map(v.lent(view::runs_picker), fn(f) { physical_equal(f, words_picker) }) == Some(true) => found.v = true
+      _ => ()
+    }
+  })
+  found.v
+}
+
+///|
+/// A scrolling page of `rows` rows, each four cells of words and a dot; each `picked_every`th row's words picked (0:
+/// none), drawn once.
+fn wub_tree(rows : Int, picked_every : Int) -> Tester {
+  let scroll = view::Scroll::new()
+  let t = Tester::tree(fn(root : view::View) {
+    root.scroll_box(fn(body : view::View) {
+      for i in 0..<rows {
+        let idx = i
+        body.box(fn(row : view::View) {
+          row.row(view::Live::Is(true)).height(view::Live::Is(Some(30.0))).pad_xy(6.0, 4.0) |> ignore
+          if picked_every > 0 && idx % picked_every == 0 {
+            words_picked(row)
+          }
+          for k in 0..<4 {
+            let col = k
+            row.box(fn(cell : view::View) {
+              cell.width(view::Live::Is(Some(100.0))).bg(if col % 2 == 0 { 0xF4F6FAFFL } else { 0xFFFFFFFFL }) |> ignore
+              cell.box(fn(tx : view::View) {
+                tx.width(view::Live::Is(Some(60.0))).words_runs(view::Live::Is([text::plain("r\{idx} c\{col}")]), ink=0x333333FFL, look=view::WordsLook::of(13.0, line=18.0)) |> ignore
+              })
+              |> ignore
+              cell.box(fn(dot : view::View) {
+                dot.width(view::Live::Is(Some(6.0))).height(view::Live::Is(Some(6.0))).bg(0x3366FFFFL) |> ignore
+              })
+              |> ignore
+            })
+            |> ignore
+          }
+        })
+        |> ignore
+      }
+    }, scroll=scroll)
+    |> ignore
+  }, w=480.0, h=360.0)
+  t.draw()
+  t
+}
+
+bench "words_under 3k rows none picked: whole walk" {
+  let t = wub_tree(3000, 0)
+  bench_loop {
+    black_box(wub_whole(black_box(450.0), 340.0)) |> ignore
+  }
+  t.dispose()
+}
+
+bench "words_under 3k rows none picked: pruned" {
+  let t = wub_tree(3000, 0)
+  bench_loop {
+    black_box(tree_words_under(black_box(450.0), 340.0)) |> ignore
+  }
+  t.dispose()
+}
+
+bench "words_under 3k rows 6 picked: whole walk" {
+  let t = wub_tree(3000, 500)
+  bench_loop {
+    black_box(wub_whole(black_box(450.0), 340.0)) |> ignore
+  }
+  t.dispose()
+}
+
+bench "words_under 3k rows 6 picked: pruned" {
+  let t = wub_tree(3000, 500)
+  bench_loop {
+    black_box(tree_words_under(black_box(450.0), 340.0)) |> ignore
+  }
+  t.dispose()
+}
+
+bench "words_under 3k rows all picked, over words: whole walk" {
+  let t = wub_tree(3000, 1)
+  bench_loop {
+    black_box(wub_whole(black_box(14.0), 12.0)) |> ignore
+  }
+  t.dispose()
+}
+
+bench "words_under 3k rows all picked, over words: pruned" {
+  let t = wub_tree(3000, 1)
+  bench_loop {
+    black_box(tree_words_under(black_box(14.0), 12.0)) |> ignore
+  }
+  t.dispose()
+}
+
+bench "words_under 3k rows all picked, over nothing: whole walk" {
+  let t = wub_tree(3000, 1)
+  bench_loop {
+    black_box(wub_whole(black_box(450.0), 340.0)) |> ignore
+  }
+  t.dispose()
+}
+
+bench "words_under 3k rows all picked, over nothing: pruned" {
+  let t = wub_tree(3000, 1)
+  bench_loop {
+    black_box(tree_words_under(black_box(450.0), 340.0)) |> ignore
+  }
+  t.dispose()
+}
