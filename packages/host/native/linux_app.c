@@ -54,6 +54,12 @@ typedef struct WinSlot {
   double frame_w, frame_h;  // the last frame's size in points
   int ime_active;
   guint space_keycode;  // Match release by physical key even if modifiers changed its symbol.
+  // Hardware keycode -> exact framework key code dispatched to mb_cb.key on key-pressed (paired for MB_OUTSIDE_KEY_UP).
+  struct {
+    guint keycode;
+    int32_t code;
+  } held_keys[32];
+  int held_key_count;
   int key_catching;     // a key catcher's focus in this window (linux_device.h mb_host_key_catch)
   double caret[4];  // x, y, w, h in points, from set_ime
   char *ime_words;  // the field's words (UTF-8) and its selection's ends in them, for the input method
@@ -672,25 +678,75 @@ int32_t mb_host_mods_held(void);
 
 // ---- keys ----
 
+static void linux_held_record(guint keycode, int32_t code) {
+  if (!keycode || !code) return;
+  for (int i = 0; i < ws->held_key_count; i++) {
+    if (ws->held_keys[i].keycode == keycode) {
+      ws->held_keys[i].code = code;
+      return;
+    }
+  }
+  if (ws->held_key_count < 32) {
+    ws->held_keys[ws->held_key_count].keycode = keycode;
+    ws->held_keys[ws->held_key_count].code = code;
+    ws->held_key_count++;
+  }
+}
+
+static int32_t linux_held_take(guint keycode) {
+  for (int i = 0; i < ws->held_key_count; i++) {
+    if (ws->held_keys[i].keycode == keycode) {
+      int32_t code = ws->held_keys[i].code;
+      ws->held_keys[i] = ws->held_keys[--ws->held_key_count];
+      return code;
+    }
+  }
+  return 0;
+}
+
+static void linux_held_release_all(void) {
+  if (!ws->held_key_count) return;
+  int32_t codes[32];
+  int n = ws->held_key_count;
+  for (int i = 0; i < n; i++) codes[i] = ws->held_keys[i].code;
+  ws->held_key_count = 0;
+  if (outside_cb) {
+    for (int i = 0; i < n; i++) {
+      if (codes[i]) outside_cb(MB_OUTSIDE_KEY_UP, codes[i], 0);
+    }
+  }
+}
+
+static void linux_emit_key(guint keycode, int32_t code, int32_t mods) {
+  if (code != 0) linux_held_record(keycode, code);
+  mb_cb.key(code, mods);
+}
+
 static gboolean on_key_here(GtkEventControllerKey *k, guint keyval, guint keycode, GdkModifierType state, gpointer data) {
-  (void)k, (void)keycode, (void)data;
+  (void)k, (void)data;
   int mods = mods_of(state);
   // a key catcher's focus (linux_device.h): its keys (a composition under way keeps them)
-  if (ws->key_catching && ws->ime_active && ws->marked_len == 0 && catch_key(keyval, mods)) return TRUE;
+  if (ws->key_catching && ws->ime_active && ws->marked_len == 0) {
+    int caught = catch_key(keyval, mods);
+    if (caught) {
+      linux_held_record(keycode, caught);
+      return TRUE;
+    }
+  }
   if ((mods & 4) && !(mods & 2) && keyval == GDK_KEY_Left) {
     return go_back() ? TRUE : FALSE;
   }
   // Alt+Right: forward, the app's key (key_forward)
   if ((mods & 4) && !(mods & 2) && keyval == GDK_KEY_Right) {
-    mb_cb.key(40, 0);
+    linux_emit_key(keycode, 40, 0);
     return TRUE;
   }
   if (mods & 2) {
     int ch = key_char(keyval);
     switch (ch) {
-      case 'a': mb_cb.key(12, mods); return TRUE;
-      case 'c': mb_cb.key(13, mods); return TRUE;
-      case 'x': mb_cb.key(14, mods); return TRUE;
+      case 'a': linux_emit_key(keycode, 12, mods); return TRUE;
+      case 'c': linux_emit_key(keycode, 13, mods); return TRUE;
+      case 'x': linux_emit_key(keycode, 14, mods); return TRUE;
       case 'v': {
         // files or a picture on it: the app's Ctrl+V (1000 + v), which reads the clipboard for it (@hostapi.clip_read),
         // as a page's paste takes them as files; else its words
@@ -698,14 +754,14 @@ static gboolean on_key_here(GtkEventControllerKey *k, guint keyval, guint keycod
         int app = gdk_content_formats_contain_gtype(f, GDK_TYPE_FILE_LIST) ||
                   gdk_content_formats_contain_gtype(f, GDK_TYPE_TEXTURE);
         gdk_content_formats_unref(f);
-        if (app) mb_cb.key(1000 + 'v', mods);
+        if (app) linux_emit_key(keycode, 1000 + 'v', mods);
         else gdk_clipboard_read_text_async(gtk_widget_get_clipboard(ws->area), NULL, paste_done, GINT_TO_POINTER(win_active));
         return TRUE;
       }
     }
     // any other Ctrl key with a character: the app's shortcut (1000 + the character, lower case)
     if (ch && !named_key(keyval)) {
-      mb_cb.key(1000 + ch, mods);
+      linux_emit_key(keycode, 1000 + ch, mods);
       return TRUE;
     }
   }
@@ -713,14 +769,14 @@ static gboolean on_key_here(GtkEventControllerKey *k, guint keyval, guint keycod
   // without a field to type in, these scroll the list under the pointer
   if ((code == 15 || code == 16) && ws->ime_active) code = 0;
   if (code) {
-    mb_cb.key(code, mods);
+    linux_emit_key(keycode, code, mods);
     return TRUE;
   }
   // a character with no field to take it (Space, a letter): the app's, as 1000 + it
   if (!ws->ime_active) {
     int ch = key_char(keyval);
     if (ch) {
-      mb_cb.key(1000 + ch, mods);
+      linux_emit_key(keycode, 1000 + ch, mods);
       return TRUE;
     }
   }
@@ -985,8 +1041,13 @@ static gboolean on_space_event(GtkEventControllerLegacy *controller, GdkEvent *e
   if (type != GDK_KEY_PRESS && type != GDK_KEY_RELEASE) return FALSE;
   int back = win_in(data);
   guint keycode = gdk_key_event_get_keycode(event);
-  if (type == GDK_KEY_RELEASE && ws->space_keycode == keycode) {
-    release_space();
+  if (type == GDK_KEY_RELEASE) {
+    if (ws->space_keycode == keycode) release_space();
+    int32_t code = linux_held_take(keycode);
+    if (code && outside_cb) {
+      int mods = mods_of(gdk_event_get_modifier_state(event));
+      outside_cb(MB_OUTSIDE_KEY_UP, code, mods);
+    }
   } else if (type == GDK_KEY_PRESS && outside_cb && !ws->ime_active && !ws->space_keycode &&
              gdk_key_event_get_keyval(event) == GDK_KEY_space) {
     ws->space_keycode = keycode;
@@ -1017,6 +1078,7 @@ static void on_focus_in(GtkEventControllerFocus *f, gpointer data) {
 static void on_focus_out(GtkEventControllerFocus *f, gpointer data) {
   int back = win_in(data);
   release_space();
+  linux_held_release_all();
   mb_cb.key(0, 0);
   on_focus_out_here(f, data);
   win_put_back(back);
@@ -1081,6 +1143,7 @@ static void on_active(GObject *o, GParamSpec *p, gpointer data) {
     }
     int back = win_in(data);
     release_space();
+    linux_held_release_all();
     win_put_back(back);
   }
   app_state();

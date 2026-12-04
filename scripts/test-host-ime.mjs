@@ -360,9 +360,13 @@ assert.equal(ev.defaultPrevented, false, "window Cmd+Shift+R does not preventDef
   H.setIme(false, 0, 0, 0, 0, "", 0, 0);
 }
 
-// Physical Space takes the host-to-Wasm path even if focus changes before keyup.
+// Physical Space & paired key-up take the host-to-Wasm path even if focus changes before keyup.
 {
+  // Clear any keys left held by earlier keydown-only test sections before observing outside events.
+  win.dispatch("blur");
   const edges = [];
+  const spaceEdges = () => edges.filter(([kind]) => kind === 18);
+  const keyUpEdges = () => edges.filter(([kind]) => kind === 19);
   const { bridge } = attachHostBridge({
     imports: { pion_rt: {} },
     getExports: () => ({ web_outside: (...event) => edges.push(event) }),
@@ -379,22 +383,68 @@ assert.equal(ev.defaultPrevented, false, "window Cmd+Shift+R does not preventDef
   win.dispatch("keydown", space);
   assert.deepEqual(keys, [[1032, 0]], "Space keeps its normal keydown event");
   win.dispatch("keydown", { ...space, repeat: true });
-  assert.deepEqual(edges, [[18, 0, 1]], "repeat keeps a single press edge");
+  assert.deepEqual(spaceEdges(), [[18, 0, 1]], "repeat keeps a single press edge");
 
   H.setIme(true, 10, 50, 100, 24, "hello", 5, 5);
   win.dispatch("keyup", { ...space, target: ta });
   win.dispatch("keydown", { ...space, target: ta });
-  assert.deepEqual(edges, [[18, 0, 1], [18, 0, 0]], "IME receives no Space press edge");
+  assert.deepEqual(spaceEdges(), [[18, 0, 1], [18, 0, 0]], "IME receives no Space press edge");
+  assert.deepEqual(keyUpEdges(), [[19, 1032, 0]], "Space pressed on canvas releases paired OUTSIDE_KEY_UP even after IME focus");
+
+  // Space pressed inside IME (not dispatched via cb.key) and composing keys must NOT emit OUTSIDE_KEY_UP.
+  win.dispatch("keyup", { ...space, target: ta });
+  win.dispatch("keydown", { key: "a", code: "KeyA", isComposing: true, target: ta });
+  win.dispatch("keyup", { key: "a", code: "KeyA", isComposing: true, target: ta });
+  win.dispatch("keydown", { key: "Process", code: "KeyB", keyCode: 229, target: ta });
+  win.dispatch("keyup", { key: "b", code: "KeyB", keyCode: 229, target: ta });
+  assert.deepEqual(keyUpEdges(), [[19, 1032, 0]], "IME typing and composition emit no stray OUTSIDE_KEY_UP");
   H.setIme(false, 0, 0, 0, 0, "", 0, 0);
 
+  // DOM input targets and browser shortcuts emit no OUTSIDE_KEY_UP.
+  const domInput = doc.createElement("input");
+  win.dispatch("keydown", { key: "x", code: "KeyX", target: domInput });
+  win.dispatch("keyup", { key: "x", code: "KeyX", target: domInput });
+  win.dispatch("keydown", { key: "r", code: "KeyR", metaKey: true, ctrlKey: false, altKey: false, shiftKey: false });
+  win.dispatch("keyup", { key: "r", code: "KeyR", metaKey: true, ctrlKey: false, altKey: false, shiftKey: false });
+  assert.deepEqual(keyUpEdges(), [[19, 1032, 0]], "DOM input and browser shortcuts emit no OUTSIDE_KEY_UP");
+
+  // Shift+1 ('!' down, then Shift released before keyup) preserves exact keydown code on keyup.
+  keys.length = 0;
+  win.dispatch("keydown", { key: "!", code: "Digit1", shiftKey: true, ctrlKey: false, altKey: false, metaKey: false });
+  assert.deepEqual(keys, [[1000 + "!".charCodeAt(0), 1]], "Shift+1 dispatches '!' on keydown");
+  win.dispatch("keyup", { key: "1", code: "Digit1", shiftKey: false, ctrlKey: false, altKey: false, metaKey: false });
+  assert.deepEqual(keyUpEdges().slice(-1), [[19, 1000 + "!".charCodeAt(0), 0]],
+    "keyup emits exact paired code from keydown even if Shift released first");
+
+  const spaceBefore = spaceEdges().length;
+  const keyUpBefore = keyUpEdges().length;
   win.dispatch("keydown", space);
   win.dispatch("blur");
   win.dispatch("keydown", space);
   doc.hidden = true;
   doc.dispatch("visibilitychange");
   doc.hidden = false;
-  assert.deepEqual(edges.slice(2), [[18, 0, 1], [18, 0, 0], [18, 0, 1], [18, 0, 0]],
+  assert.deepEqual(spaceEdges().slice(spaceBefore), [[18, 0, 1], [18, 0, 0], [18, 0, 1], [18, 0, 0]],
     "window blur and hiding the document each release Space");
+  assert.deepEqual(keyUpEdges().slice(keyUpBefore), [[19, 1032, 0], [19, 1032, 0]],
+    "window blur and hiding the document each release held keys cleanly");
+  // Blur with no keys held emits no extra OUTSIDE_KEY_UP.
+  win.dispatch("blur");
+  assert.equal(keyUpEdges().length, keyUpBefore + 2, "blur with no keys held emits no extra key-up");
+
+  // macOS browsers suppress non-modifier keyup while Meta is held; releasing Meta flushes those keys.
+  const metaBefore = keyUpEdges().length;
+  win.dispatch("keydown", { key: "k", code: "KeyK", metaKey: true, ctrlKey: false, altKey: false, shiftKey: false });
+  win.dispatch("keyup", { key: "Meta", code: "MetaLeft", metaKey: false, ctrlKey: false, altKey: false, shiftKey: false });
+  assert.deepEqual(keyUpEdges().slice(metaBefore), [[19, 1000 + "k".charCodeAt(0), 0]],
+    "releasing Meta flushes Meta-held keys whose keyup was suppressed");
+  // If keyup arrived normally before Meta release, releasing Meta must NOT double-emit.
+  const metaBefore2 = keyUpEdges().length;
+  win.dispatch("keydown", { key: "j", code: "KeyJ", metaKey: true, ctrlKey: false, altKey: false, shiftKey: false });
+  win.dispatch("keyup", { key: "j", code: "KeyJ", metaKey: true, ctrlKey: false, altKey: false, shiftKey: false });
+  win.dispatch("keyup", { key: "Meta", code: "MetaLeft", metaKey: false, ctrlKey: false, altKey: false, shiftKey: false });
+  assert.deepEqual(keyUpEdges().slice(metaBefore2), [[19, 1000 + "j".charCodeAt(0), 8]],
+    "normal keyup before Meta release does not double-emit on Meta keyup");
 }
 
 // 7. iOS WebKit: touchend listener is non-passive and prevents default while an editor is active

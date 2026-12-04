@@ -359,8 +359,18 @@ fn window_gone(wid : Int) -> Unit {
     window_put_in(0) |> ignore
     window_slots.remove(wid)
   }
+  match window_trees.get(wid) {
+    Some(t) => {
+      let r = t.root()
+      if r.alive() {
+        key_down_target_by_tree.remove(r.tree_id())
+      }
+    }
+    None => ()
+  }
   windows_beside.remove(wid)
   window_trees.remove(wid)
+  window_key_up_by_win.remove(wid)
   // (a scripted run acting in it acts in the first from now on)
   match driver.v {
     Some(d) if d.wid == wid => d.wid = 0

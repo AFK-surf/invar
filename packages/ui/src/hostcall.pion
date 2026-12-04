@@ -1109,6 +1109,10 @@ fn on_outside(kind : Int, id : Int, state : Int) -> Unit {
     in_host_window(fn() { space_held_changed(state != 0) })
     return
   }
+  if kind == outside_key_up {
+    in_host_window(fn() { on_key_up_host(id, state) })
+    return
+  }
   // (a window beside the first closed: let go of between frames, the first window's state in place)
   if kind == outside_window {
     window_closed_heard(id)

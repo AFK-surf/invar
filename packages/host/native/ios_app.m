@@ -501,6 +501,32 @@ static void touches_sent(int kind, NSSet<UITouch *> *t, UIEvent *e, UIView *v) {
   touches_sent(13, t, e, self);
 }
 
+static NSMutableDictionary<NSNumber *, NSNumber *> *ios_held_keys;
+
+static void ios_held_record(UIKeyboardHIDUsage usage, int32_t code) {
+  if (code == 0) return;
+  if (!ios_held_keys) ios_held_keys = [NSMutableDictionary dictionary];
+  ios_held_keys[@((NSInteger)usage)] = @(code);
+}
+
+static int32_t ios_held_take(UIKeyboardHIDUsage usage) {
+  if (!ios_held_keys.count) return 0;
+  NSNumber *k = @((NSInteger)usage);
+  NSNumber *n = ios_held_keys[k];
+  if (!n) return 0;
+  [ios_held_keys removeObjectForKey:k];
+  return n.intValue;
+}
+
+static void ios_held_release_all(void) {
+  if (!ios_held_keys.count) return;
+  NSArray<NSNumber *> *codes = [ios_held_keys.allValues copy];
+  [ios_held_keys removeAllObjects];
+  for (NSNumber *n in codes) {
+    if (n.intValue) mb_host_outside(MB_OUTSIDE_KEY_UP, n.intValue, 0);
+  }
+}
+
 // ---- hardware keys ----
 
 - (void)pressesBegan:(NSSet<UIPress *> *)presses withEvent:(UIPressesEvent *)event {
@@ -511,7 +537,11 @@ static void touches_sent(int kind, NSSet<UITouch *> *t, UIEvent *e, UIView *v) {
     if (self.marked.location != NSNotFound) continue;
     // a key catcher's focus (apple_device.h): its keys
     if (key_catching) {
-      if (catch_press(p)) handled = YES;
+      int caught = catch_press(p);
+      if (caught) {
+        ios_held_record(p.key.keyCode, caught);
+        handled = YES;
+      }
       continue;
     }
     // what is held with it (ui's mod_*): ⌘← to the line's start, ⌥← by words, as an iPad's fields have them
@@ -527,6 +557,7 @@ static void touches_sent(int kind, NSSet<UITouch *> *t, UIEvent *e, UIView *v) {
       default: break;
     }
     if (code) {
+      ios_held_record(p.key.keyCode, code);
       mb_cb.key(code, mods);
       handled = YES;
     }
@@ -1147,26 +1178,73 @@ static void say_activity(NSUserActivity *a) {
 
 static void tell_state(void);
 
-// Observe hardware Space in the window even when the canvas has no text responder.
+static BOOL ios_view_has_first_responder(UIView *v) {
+  if (!v || v == the_view) return NO;
+  if (v.isFirstResponder) return YES;
+  for (UIView *sub in v.subviews) {
+    if (ios_view_has_first_responder(sub)) return YES;
+  }
+  return NO;
+}
+
+static BOOL ios_other_subview_focused(void) {
+  UIView *root = the_view.superview;
+  if (!root) return NO;
+  for (UIView *sub in root.subviews) {
+    if (sub != the_view && ios_view_has_first_responder(sub)) return YES;
+  }
+  return NO;
+}
+
+// Observe hardware keys in the window even when the canvas has no text responder (e.g. iPad keyboard without IME).
 @interface MBInputWindow : UIWindow
 @end
 @implementation MBInputWindow
 - (void)sendEvent:(UIEvent *)event {
   if (event.type == UIEventTypePresses) {
-    for (UIPress *press in ((UIPressesEvent *)event).allPresses) {
-      if (!press.key || press.key.keyCode != UIKeyboardHIDUsageKeyboardSpacebar) continue;
-      if (press.phase == UIPressPhaseBegan && !the_view.imeActive) {
+    NSSet<UIPress *> *presses = ((UIPressesEvent *)event).allPresses;
+    BOOL otherFocused = !the_view.imeActive && ios_other_subview_focused();
+    for (UIPress *press in presses) {
+      if (!press.key || press.phase != UIPressPhaseBegan || the_view.imeActive || otherFocused) continue;
+      if (press.key.keyCode == UIKeyboardHIDUsageKeyboardSpacebar) {
         mb_host_outside(MB_OUTSIDE_SPACE, 0, 1);
-      } else if (press.phase == UIPressPhaseEnded || press.phase == UIPressPhaseCancelled) {
-        mb_host_outside(MB_OUTSIDE_SPACE, 0, 0);
+      }
+      int32_t code = ios_key_up_code(press.key);
+      if (code) {
+        UIKeyModifierFlags m = press.key.modifierFlags;
+        int mods = ((m & UIKeyModifierShift) ? 1 : 0) | ((m & UIKeyModifierControl) ? 2 : 0) |
+                   ((m & UIKeyModifierAlternate) ? 4 : 0) | ((m & UIKeyModifierCommand) ? 8 : 0);
+        ios_held_record(press.key.keyCode, code);
+        mb_cb.key(code, mods);
       }
     }
+    [super sendEvent:event];
+    for (UIPress *press in presses) {
+      if (!press.key) continue;
+      if (press.phase == UIPressPhaseEnded || press.phase == UIPressPhaseCancelled) {
+        if (press.key.keyCode == UIKeyboardHIDUsageKeyboardSpacebar) {
+          mb_host_outside(MB_OUTSIDE_SPACE, 0, 0);
+        }
+        int32_t code = ios_held_take(press.key.keyCode);
+        if (code) {
+          int mods = 0;
+          if (press.phase == UIPressPhaseEnded) {
+            UIKeyModifierFlags m = press.key.modifierFlags;
+            mods = ((m & UIKeyModifierShift) ? 1 : 0) | ((m & UIKeyModifierControl) ? 2 : 0) |
+                   ((m & UIKeyModifierAlternate) ? 4 : 0) | ((m & UIKeyModifierCommand) ? 8 : 0);
+          }
+          mb_host_outside(MB_OUTSIDE_KEY_UP, code, mods);
+        }
+      }
+    }
+    return;
   }
   [super sendEvent:event];
 }
 
 - (void)resignKeyWindow {
   mb_host_outside(MB_OUTSIDE_SPACE, 0, 0);
+  ios_held_release_all();
   [super resignKeyWindow];
 }
 @end

@@ -811,9 +811,12 @@ export function attachHostBridge(rt, perfHooks = {}) {
 
     window.addEventListener("keyup", (e) => {
       modsHeld = modsFromEvent(e);
+      if (e.isComposing || e.keyCode === 229) return;
       const code = keyCodeOf(e);
       keyUpEvents.push({ code, mods: modsHeld, key: e.key });
       if (keyUpEvents.length > 64) keyUpEvents.shift();
+      // Legacy web-only trampoline (`host_web::set_key_up_handler`); cross-platform `ui::on_key_up`
+      // uses `host.js`'s paired `OUTSIDE_KEY_UP = 19` channel via `web_outside` (no double delivery).
       const exp = rt.getExports();
       if (exp && exp.web_key_up) {
         exp.web_key_up(code | 0, modsHeld | 0);

@@ -6,7 +6,7 @@
 // source_commit: d536ee5d02ecf50c56bc60c39e79b8e6f219ca10
 // api_map_sha256: none
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 131710635f470d3cbe1b3e565754ce9a430dda568a3b108b9a2050ec44df390e
+// abi-sha256: c6cbc76851bd33ee810c368820b57f68d9b20ce5e0e32288c5ddaa2e25b862e5
 
 import "flex"
 import "halt"
@@ -8790,8 +8790,10 @@ pub fn Tree::key_at(self : Tree, code : Int, mods : Int, at : Double, above? : I
   let within = match within { Some(__mbt_v) => __mbt_v, None => Option::None }
 
   if self.nodes.length() == 0 || !self.nodes[0].live {
+    last_key_taker_id.v = Option::None // INVAR-EXT: clear before early return
     return false
   }
+  last_key_taker_id.v = Option::None // INVAR-EXT: reset exact key-down taker before dispatch
   let t = if self.cause_at >= 0.0 { self.cause_at } else { at }
   if self.cause_at < 0.0 {
     self.bring_to(t)
@@ -8825,6 +8827,7 @@ pub fn Tree::key_at(self : Tree, code : Int, mods : Int, at : Double, above? : I
         continue
       }
       if signals::untracked(fn() { f(Key::{ code: code, mods: mods, at: t }) }) {
+        last_key_taker_id.v = Some(id) // INVAR-EXT: record exact key-down taker for paired key-up
         took.v = true
         break
       }

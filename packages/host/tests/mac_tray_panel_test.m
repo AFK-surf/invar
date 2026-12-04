@@ -77,6 +77,18 @@ static int render_clear_last_on = -1;
 static int views_visible_calls;
 static int views_visible_last_wid = -1;
 static int views_visible_last_on = -1;
+static int keyup_space_releases;
+static int keyup_events;
+static int keyup_last_code;
+static int keyup_last_mods;
+static void test_outside_cb(int32_t kind, int32_t id, int32_t state) {
+  if (kind == 18 && state == 0) keyup_space_releases++;
+  if (kind == 19) {
+    keyup_events++;
+    keyup_last_code = id;
+    keyup_last_mods = state;
+  }
+}
 static BOOL fake_in_bundle = NO;
 #define MB_MAC_IN_BUNDLE() (fake_in_bundle)
 
@@ -781,6 +793,251 @@ int main(void) {
       fw.delegate = nil;
       s0.win = w0;
       fake_in_bundle = NO;
+    }
+
+    // 7. Paired hardware/logical key-up emission (MB_OUTSIDE_KEY_UP = 19) via MBView keyDown -> mb_window_send_event_pre.
+    {
+      crash_stage = 61;
+      mb_host_set_outside(test_outside_cb);
+      v0.imeActive = NO;
+      v0.markedLen = 0;
+      v0.keyCatching = 0;
+      [s0.heldKeys removeAllObjects];
+      keyup_space_releases = 0;
+      keyup_events = 0;
+      keyup_last_code = 0;
+      keyup_last_mods = 0;
+
+      // Stray KeyUp without prior canvas KeyDown (e.g. native subview / WKWebView) emits NO MB_OUTSIDE_KEY_UP.
+      NSEvent *e_stray = [NSEvent keyEventWithType:NSEventTypeKeyUp
+                                          location:NSZeroPoint
+                                     modifierFlags:0
+                                         timestamp:1.0
+                                      windowNumber:w0.windowNumber
+                                           context:nil
+                                        characters:@"a"
+                       charactersIgnoringModifiers:@"a"
+                                         isARepeat:NO
+                                           keyCode:0];
+      (void)mb_window_send_event_pre(w0, e_stray);
+      CHECK(keyup_events == 0);
+
+      // Space down -> up emits both MB_OUTSIDE_SPACE (0) and paired MB_OUTSIDE_KEY_UP (1032, 0).
+      NSEvent *e_space_dn = [NSEvent keyEventWithType:NSEventTypeKeyDown
+                                             location:NSZeroPoint
+                                        modifierFlags:0
+                                            timestamp:1.05
+                                         windowNumber:w0.windowNumber
+                                              context:nil
+                                           characters:@" "
+                          charactersIgnoringModifiers:@" "
+                                            isARepeat:NO
+                                              keyCode:49];
+      NSEvent *e_space_up = [NSEvent keyEventWithType:NSEventTypeKeyUp
+                                             location:NSZeroPoint
+                                        modifierFlags:0
+                                            timestamp:1.10
+                                         windowNumber:w0.windowNumber
+                                              context:nil
+                                           characters:@" "
+                          charactersIgnoringModifiers:@" "
+                                            isARepeat:NO
+                                              keyCode:49];
+      [v0 keyDown:e_space_dn];
+      (void)mb_window_send_event_pre(w0, e_space_up);
+      CHECK(keyup_space_releases == 1);
+      CHECK(keyup_events == 1 && keyup_last_code == 1032 && keyup_last_mods == 0);
+
+      // Shift+1 ('!' down, then Shift released before '1' up) emits exact paired code (1000 + '!').
+      NSEvent *e_bang_dn = [NSEvent keyEventWithType:NSEventTypeKeyDown
+                                            location:NSZeroPoint
+                                       modifierFlags:NSEventModifierFlagShift
+                                           timestamp:1.15
+                                        windowNumber:w0.windowNumber
+                                             context:nil
+                                          characters:@"!"
+                         charactersIgnoringModifiers:@"!"
+                                           isARepeat:NO
+                                             keyCode:18];
+      NSEvent *e_bang_up = [NSEvent keyEventWithType:NSEventTypeKeyUp
+                                            location:NSZeroPoint
+                                       modifierFlags:0
+                                           timestamp:1.20
+                                        windowNumber:w0.windowNumber
+                                             context:nil
+                                          characters:@"1"
+                         charactersIgnoringModifiers:@"1"
+                                           isARepeat:NO
+                                             keyCode:18];
+      [v0 keyDown:e_bang_dn];
+      (void)mb_window_send_event_pre(w0, e_bang_up);
+      CHECK(keyup_events == 2 && keyup_last_code == (1000 + '!') && keyup_last_mods == 0);
+
+      // Ctrl+1 on AZERTY ('&' on physical keyCode 18): down dispatches 1049, up emits exact paired 1049.
+      NSEvent *e_ctrl1_dn = [NSEvent keyEventWithType:NSEventTypeKeyDown
+                                             location:NSZeroPoint
+                                        modifierFlags:NSEventModifierFlagControl
+                                            timestamp:1.25
+                                         windowNumber:w0.windowNumber
+                                              context:nil
+                                           characters:@"&"
+                          charactersIgnoringModifiers:@"&"
+                                            isARepeat:NO
+                                              keyCode:18];
+      NSEvent *e_ctrl1_up = [NSEvent keyEventWithType:NSEventTypeKeyUp
+                                             location:NSZeroPoint
+                                        modifierFlags:NSEventModifierFlagControl
+                                            timestamp:1.30
+                                         windowNumber:w0.windowNumber
+                                              context:nil
+                                           characters:@"&"
+                          charactersIgnoringModifiers:@"&"
+                                            isARepeat:NO
+                                              keyCode:18];
+      [v0 keyDown:e_ctrl1_dn];
+      (void)mb_window_send_event_pre(w0, e_ctrl1_up);
+      CHECK(keyup_events == 3 && keyup_last_code == (1000 + '1') && keyup_last_mods == 2);
+
+      // Cmd+【 (keyCode 33, non-Latin IME char 0x3010): down sends 1000+0x3010, up emits exact paired 1000+0x3010.
+      NSEvent *e_cmd_br_dn = [NSEvent keyEventWithType:NSEventTypeKeyDown
+                                              location:NSZeroPoint
+                                         modifierFlags:NSEventModifierFlagCommand
+                                             timestamp:1.35
+                                          windowNumber:w0.windowNumber
+                                               context:nil
+                                            characters:@"\u3010"
+                           charactersIgnoringModifiers:@"\u3010"
+                                             isARepeat:NO
+                                               keyCode:33];
+      NSEvent *e_cmd_br_up = [NSEvent keyEventWithType:NSEventTypeKeyUp
+                                              location:NSZeroPoint
+                                         modifierFlags:NSEventModifierFlagCommand
+                                             timestamp:1.40
+                                          windowNumber:w0.windowNumber
+                                               context:nil
+                                            characters:@"\u3010"
+                           charactersIgnoringModifiers:@"\u3010"
+                                             isARepeat:NO
+                                               keyCode:33];
+      [v0 keyDown:e_cmd_br_dn];
+      (void)mb_window_send_event_pre(w0, e_cmd_br_up);
+      CHECK(keyup_events == 4 && keyup_last_code == (1000 + 0x3010) && keyup_last_mods == 8);
+
+      // IME composition (markedLen > 0) suppresses Escape key-down -> no MB_OUTSIDE_KEY_UP on release.
+      v0.imeActive = YES;
+      v0.markedLen = 2;
+      NSEvent *e_esc_dn = [NSEvent keyEventWithType:NSEventTypeKeyDown
+                                           location:NSZeroPoint
+                                      modifierFlags:0
+                                          timestamp:1.45
+                                       windowNumber:w0.windowNumber
+                                            context:nil
+                                         characters:@"\x1b"
+                        charactersIgnoringModifiers:@"\x1b"
+                                          isARepeat:NO
+                                            keyCode:53];
+      NSEvent *e_esc_up = [NSEvent keyEventWithType:NSEventTypeKeyUp
+                                           location:NSZeroPoint
+                                      modifierFlags:0
+                                          timestamp:1.50
+                                       windowNumber:w0.windowNumber
+                                            context:nil
+                                         characters:@"\x1b"
+                        charactersIgnoringModifiers:@"\x1b"
+                                          isARepeat:NO
+                                            keyCode:53];
+      [v0 keyDown:e_esc_dn];
+      (void)mb_window_send_event_pre(w0, e_esc_up);
+      CHECK(keyup_events == 4);
+      v0.imeActive = NO;
+      v0.markedLen = 0;
+
+      // Focus loss (window_modifiers active=NO) releases any held key with mods=0 and clears the table.
+      NSEvent *e_ret_dn = [NSEvent keyEventWithType:NSEventTypeKeyDown
+                                           location:NSZeroPoint
+                                      modifierFlags:NSEventModifierFlagShift
+                                          timestamp:1.55
+                                       windowNumber:w0.windowNumber
+                                            context:nil
+                                         characters:@"\r"
+                        charactersIgnoringModifiers:@"\r"
+                                          isARepeat:NO
+                                            keyCode:36];
+      NSEvent *e_ret_up = [NSEvent keyEventWithType:NSEventTypeKeyUp
+                                           location:NSZeroPoint
+                                      modifierFlags:0
+                                          timestamp:1.60
+                                       windowNumber:w0.windowNumber
+                                            context:nil
+                                         characters:@"\r"
+                        charactersIgnoringModifiers:@"\r"
+                                          isARepeat:NO
+                                            keyCode:36];
+      [v0 keyDown:e_ret_dn];
+      window_modifiers(0, NO);
+      CHECK(keyup_events == 5 && keyup_last_code == 7 && keyup_last_mods == 0);
+      (void)mb_window_send_event_pre(w0, e_ret_up);
+      CHECK(keyup_events == 5);
+
+      // Real [NSApp sendEvent:] dispatch with local NSEventMaskKeyUp monitor:
+      // AppKit swallows Command+KeyUp before NSWindow sendEvent:, so only the local monitor catches it;
+      // plain Space key-up reaches both monitor and MBWindow and must deduplicate (no double emit).
+      mac_install_key_up_monitor();
+      [w0 makeKeyAndOrderFront:nil];
+      [w0 makeFirstResponder:v0];
+      [NSApp activateIgnoringOtherApps:YES];
+
+      NSEvent *e_app_cmd_k_dn = [NSEvent keyEventWithType:NSEventTypeKeyDown
+                                                 location:NSZeroPoint
+                                            modifierFlags:NSEventModifierFlagCommand
+                                                timestamp:1.70
+                                             windowNumber:w0.windowNumber
+                                                  context:nil
+                                               characters:@"k"
+                              charactersIgnoringModifiers:@"k"
+                                                isARepeat:NO
+                                                  keyCode:40];
+      NSEvent *e_app_cmd_k_up = [NSEvent keyEventWithType:NSEventTypeKeyUp
+                                                 location:NSZeroPoint
+                                            modifierFlags:NSEventModifierFlagCommand
+                                                timestamp:1.75
+                                             windowNumber:w0.windowNumber
+                                                  context:nil
+                                               characters:@"k"
+                              charactersIgnoringModifiers:@"k"
+                                                isARepeat:NO
+                                                  keyCode:40];
+      [NSApp sendEvent:e_app_cmd_k_dn];
+      [NSApp sendEvent:e_app_cmd_k_up];
+      CHECK(keyup_events == 6 && keyup_last_code == (1000 + 'k') && keyup_last_mods == 8);
+
+      int space_before = keyup_space_releases;
+      NSEvent *e_app_sp_dn = [NSEvent keyEventWithType:NSEventTypeKeyDown
+                                              location:NSZeroPoint
+                                         modifierFlags:0
+                                             timestamp:1.80
+                                          windowNumber:w0.windowNumber
+                                               context:nil
+                                            characters:@" "
+                           charactersIgnoringModifiers:@" "
+                                             isARepeat:NO
+                                               keyCode:49];
+      NSEvent *e_app_sp_up = [NSEvent keyEventWithType:NSEventTypeKeyUp
+                                              location:NSZeroPoint
+                                         modifierFlags:0
+                                             timestamp:1.85
+                                          windowNumber:w0.windowNumber
+                                               context:nil
+                                            characters:@" "
+                           charactersIgnoringModifiers:@" "
+                                             isARepeat:NO
+                                               keyCode:49];
+      [NSApp sendEvent:e_app_sp_dn];
+      [NSApp sendEvent:e_app_sp_up];
+      CHECK(keyup_space_releases == space_before + 1);
+      CHECK(keyup_events == 7 && keyup_last_code == 1032 && keyup_last_mods == 0);
+
+      mb_host_set_outside(NULL);
     }
   }
   crash_stage = 7;
