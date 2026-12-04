@@ -719,7 +719,7 @@ pub fn Tester::assert_rooms(self : Tester, label~ : String = "") -> Unit {
     for f in faults {
       msg = "\{msg}\n  - \{f}"
     }
-    debug_assert(false, msg)
+    panic(msg)
   }
 }
 
@@ -1025,7 +1025,7 @@ pub fn Tester::assert_scrollable(self : Tester, label~ : String = "") -> Unit {
     for f in faults {
       msg = "\{msg}\n  - \{f}"
     }
-    debug_assert(false, msg)
+    panic(msg)
   }
 }
 

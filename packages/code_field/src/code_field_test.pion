@@ -47,7 +47,8 @@ test "code_field 02: matching_bracket finds nested () [] {} pairs" {
 test "code_field 03: auto-indent Enter and selection indent/dedent" {
   let cf = CodeField::new(text="if ok {", tab_size=2)
   // Caret is at end right after '{' -> Enter inserts "\n  "
-  debug_assert(cf.handle_key(ui::key_enter, 0), "Enter handled")
+  let handled = cf.handle_key(ui::key_enter, 0)
+  debug_assert(handled, "Enter handled")
   debug_assert(cf.text() == "if ok {\n  ", "auto-indent added 2 spaces after '{'")
 
   // Multi-line selection indent & dedent
@@ -69,7 +70,8 @@ test "code_field 04: Tester::tree mounts CodeField with gutter and handles editi
   })
   t.frame(ms=16.0)
   cf.field.focus()
-  debug_assert(cf.handle_key(ui::key_enter, 0), "Enter inserts newline")
+  let inserted = cf.handle_key(ui::key_enter, 0)
+  debug_assert(inserted, "Enter inserts newline")
   debug_assert(cf.line_count() == 3, "line count grew to 3")
   t.frame(ms=16.0)
   t.dispose()

@@ -6,6 +6,12 @@ extern "C" fn c_group_set(id : Int, inst : Ptr, moves : Ptr, n : Int) -> Unit = 
 extern "C" fn c_group_drop(id : Int) -> Unit = "mb_host_group_drop"
 extern "C" fn c_floats(bits : Ptr, frame : Ptr, count : Int) -> Int = "groups_parity_floats"
 
+fn assert_parity(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic(msg)
+  }
+}
+
 struct Rnd {
   mut s : Int
 }
@@ -113,9 +119,9 @@ fn frame_same(r : Rnd, gs : damage::Groups) -> Int {
     }
   }
   let bits = zeros(n * 60)
-  debug_assert(c_floats(array_data_ptr(bits), array_data_ptr(a), n) == 1, "drawn out")
+  assert_parity(c_floats(array_data_ptr(bits), array_data_ptr(a), n) == 1, "drawn out")
   let fs = gs.draw_out_floats(a, n)
-  debug_assert(fs.length() == n * 60, "as many")
+  assert_parity(fs.length() == n * 60, "as many")
   for j in 0..<(n * 60) {
     if fs[j].to_bits().to_double() != bits[j] {
       panic("float " + (j % 60).to_string() + " of instance " + (j / 60).to_string())
@@ -140,7 +146,7 @@ test "groups: drawn out by groups.h and by damage::Groups, every float the same 
       compared += frame_same(r, gs)
     }
   }
-  debug_assert(compared > 500000, "many compared: " + compared.to_string())
+  assert_parity(compared > 500000, "many compared: " + compared.to_string())
 }
 
 /// A rounded clip (0, 0)-(100, 100), its corners 26, cut by a header to (-50, -50)-(150, `foot`), drawn out by both:
@@ -165,7 +171,7 @@ fn cut_foot_corner(id : Int, foot : Double) -> Double {
   a[18] = 150.0
   a[19] = foot
   let bits = zeros(60)
-  debug_assert(c_floats(array_data_ptr(bits), array_data_ptr(a), 1) == 1, "drawn out")
+  assert_parity(c_floats(array_data_ptr(bits), array_data_ptr(a), 1) == 1, "drawn out")
   let fs = gs.draw_out_floats(a, 1)
   for j in 0..<60 {
     if fs[j].to_bits().to_double() != bits[j] {
@@ -174,13 +180,13 @@ fn cut_foot_corner(id : Int, foot : Double) -> Double {
   }
   c_group_drop(id)
   let out = gs.draw_out(a, 1)
-  debug_assert(out[24] == 26.0 && out[25] == 26.0 && out[28] == 26.0 && out[29] == 26.0, "the top's corners as they were")
+  assert_parity(out[24] == 26.0 && out[25] == 26.0 && out[28] == 26.0 && out[29] == 26.0, "the top's corners as they were")
   if out[26] == out[27] && out[26] == out[30] && out[26] == out[31] { out[26] } else { -1.0 }
 }
 
 test "groups: a cut by a hair keeps a rounded clip's corners, one by more squares them, in groups.h and damage::Groups the same" {
-  debug_assert(cut_foot_corner(901, 99.7) == 26.0, "a cut of 0.3 keeps them")
-  debug_assert(cut_foot_corner(902, 99.5) == 26.0, "a cut of 0.5 keeps them")
-  debug_assert(cut_foot_corner(903, 99.4) == 0.0, "a cut of 0.6 squares them")
-  debug_assert(cut_foot_corner(904, 98.0) == 0.0, "a cut of 2 squares them")
+  assert_parity(cut_foot_corner(901, 99.7) == 26.0, "a cut of 0.3 keeps them")
+  assert_parity(cut_foot_corner(902, 99.5) == 26.0, "a cut of 0.5 keeps them")
+  assert_parity(cut_foot_corner(903, 99.4) == 0.0, "a cut of 0.6 squares them")
+  assert_parity(cut_foot_corner(904, 98.0) == 0.0, "a cut of 2 squares them")
 }

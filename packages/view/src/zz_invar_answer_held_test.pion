@@ -132,7 +132,8 @@ test "waking a kept branch settles scrolls_reused removals, reacts propagation, 
   )
   now.v = 216.0
   tree.at(216.0)
-  debug_assert(!tree.frame(260.0, 400.0, now=216.0), "no follow-up animation frame after quiet wake")
+  let wake_more = tree.frame(260.0, 400.0, now=216.0)
+  debug_assert(!wake_more, "no follow-up animation frame after quiet wake")
   debug_assert(!answer_marks_left(), "answer marks left set after wake")
 
   // 4. Re-add "r2" in the middle via answering(...):
@@ -152,7 +153,8 @@ test "waking a kept branch settles scrolls_reused removals, reacts propagation, 
   )
   now.v = 248.0
   tree.at(248.0)
-  debug_assert(!tree.frame(260.0, 400.0, now=248.0), "no follow-up animation frame after answering re-addition")
+  let add_more = tree.frame(260.0, 400.0, now=248.0)
+  debug_assert(!add_more, "no follow-up animation frame after answering re-addition")
   debug_assert(!answer_marks_left(), "answer marks left set after answering re-addition")
 
   // 5. Same quiet-wake invariant for View::pick(keeps=true, keeps_max=2): waking a parked pick branch
@@ -344,5 +346,6 @@ test "waking parked branch with flips=true settles reordered list_window quietly
   )
   now.v = 216.0
   tree.at(216.0)
-  debug_assert(!tree.frame(260.0, 400.0, now=216.0), "no follow-up FLIP frame after quiet wake")
+  let flip_more = tree.frame(260.0, 400.0, now=216.0)
+  debug_assert(!flip_more, "no follow-up FLIP frame after quiet wake")
 }

@@ -173,9 +173,11 @@ test "UndoStack coalescing: 1000ms pause, 32-unit bound, insert/delete switch, s
   debug_assert(ed.undo_stack.undo_len() == 3, "consecutive deletes coalesce")
 
   // 5. Undo & Redo via keyboard shortcuts
-  debug_assert(ed.handle_key(key_of_char('z'), mod_cmd, platform_macos, now=2300.0), "Cmd+Z handled")
+  let undo_key = ed.handle_key(key_of_char('z'), mod_cmd, platform_macos, now=2300.0)
+  debug_assert(undo_key, "Cmd+Z handled")
   debug_assert(ed.text == "hellox", "undo restored deleted chars")
-  debug_assert(ed.handle_key(key_of_char('z'), mod_cmd | mod_shift, platform_macos, now=2400.0), "Cmd+Shift+Z handled")
+  let redo_key = ed.handle_key(key_of_char('z'), mod_cmd | mod_shift, platform_macos, now=2400.0)
+  debug_assert(redo_key, "Cmd+Shift+Z handled")
   debug_assert(ed.text == "hell", "redo re-applied deletes")
 
   // 6. 32-unit length boundary splits long typing burst
@@ -186,7 +188,8 @@ test "UndoStack coalescing: 1000ms pause, 32-unit bound, insert/delete switch, s
     t += 10.0
   }
   debug_assert(ed2.undo_stack.undo_len() == 2, "35 fast chars split at 32-unit boundary into 2 steps")
-  debug_assert(ed2.undo(), "undo second burst")
+  let undone_burst = ed2.undo()
+  debug_assert(undone_burst, "undo second burst")
   debug_assert(ed2.text.length() == 32, "first burst had 32 units")
 
   // 7. Programmatic set() clears undo/redo history
@@ -230,7 +233,8 @@ test "IME marked composition, cancel, commit, and look span offset shifting" {
   ed.compose_commit("你好 ", now=500.0)
   debug_assert(!ed.is_composing(), "commit ends composing")
   debug_assert(ed.text == "hi 你好 @alice!", "commit inserted CJK text")
-  debug_assert(ed.undo(), "IME commit is undoable in 1 step")
+  let undone_ime = ed.undo()
+  debug_assert(undone_ime, "IME commit is undoable in 1 step")
   debug_assert(ed.text == "hi @alice!", "undo reverted entire IME commit")
 }
 
@@ -240,11 +244,13 @@ test "paste_limit interception and max_len grapheme clamping" {
   let ed = EditorState::new(text="ok", config=cfg)
 
   // Short paste succeeds
-  debug_assert(ed.paste("123", now=100.0), "short paste accepted")
+  let short_pasted = ed.paste("123", now=100.0)
+  debug_assert(short_pasted, "short paste accepted")
   debug_assert(ed.text == "ok123" && ed.result().pasted.is_none(), "short paste inserted")
 
   // Long paste (>= 10 bytes) is intercepted and exposed in result().pasted
-  debug_assert(!ed.paste("0123456789long", now=200.0), "long paste intercepted")
+  let long_pasted = ed.paste("0123456789long", now=200.0)
+  debug_assert(!long_pasted, "long paste intercepted")
   debug_assert(ed.text == "ok123", "text unchanged on intercepted paste")
   match ed.take_pasted() {
     Some(p) => debug_assert(p == "0123456789long", "intercepted paste payload preserved")
@@ -264,7 +270,8 @@ test "touch selection handle drag, crossover identity flip, and long-press word 
   let _ = ed.layout_lines(300.0, test_measure, 20.0)
 
   // Long-press on "two" (x=55, y=10 -> byte 5..6)
-  debug_assert(long_press_select_word(ed, 55.0, 10.0), "long press selected word")
+  let selected_word = long_press_select_word(ed, 55.0, 10.0)
+  debug_assert(selected_word, "long press selected word")
   debug_assert(ed.selected_text() == "two", "selected 'two' [4, 7)")
 
   // Verify handles exist and hit-testing works
@@ -338,9 +345,11 @@ test "UndoStack word-boundary split and max_depth eviction" {
   ed.insert_text("a", now=60.0)
   ed.insert_text("r", now=70.0)
   debug_assert(ed.undo_stack.undo_len() == 2, "new word after space starts step 2")
-  debug_assert(ed.undo(), "undo 'bar'")
+  let undone_bar = ed.undo()
+  debug_assert(undone_bar, "undo 'bar'")
   debug_assert(ed.text == "foo ", "reverted to 'foo '")
-  debug_assert(ed.undo(), "undo 'foo '")
+  let undone_foo = ed.undo()
+  debug_assert(undone_foo, "undo 'foo '")
   debug_assert(ed.text == "", "reverted to empty")
 
   // Bounded depth (e.g. max_depth = 5; default is undo_depth = 1000)
@@ -368,33 +377,41 @@ test "keyboard dispatch: Enter/Shift+Enter, Tab, word/line navigation, cut/copy/
   debug_assert(ed.focused_signal().untracked(), "focused_signal true after focus()")
 
   // Shift+Enter inserts newline even when enter_sends=true
-  debug_assert(ed.handle_key(key_enter, mod_shift, platform_macos, now=100.0), "Shift+Enter handled")
+  let shift_enter_ok = ed.handle_key(key_enter, mod_shift, platform_macos, now=100.0)
+  debug_assert(shift_enter_ok, "Shift+Enter handled")
   debug_assert(ed.text == "hello world\n" && ed.result().submitted.is_none(), "Shift+Enter inserted newline")
 
   // Tab inserts '\t' when tab_inserts=true
-  debug_assert(ed.handle_key(key_tab, 0, platform_macos, now=150.0), "Tab handled")
+  let tab_ok = ed.handle_key(key_tab, 0, platform_macos, now=150.0)
+  debug_assert(tab_ok, "Tab handled")
   debug_assert(ed.text == "hello world\n\t", "Tab inserted")
 
   // Plain Enter submits when enter_sends=true
-  debug_assert(ed.handle_key(key_enter, 0, platform_macos, now=200.0), "Enter handled")
+  let enter_ok = ed.handle_key(key_enter, 0, platform_macos, now=200.0)
+  debug_assert(enter_ok, "Enter handled")
   match ed.take_submitted() {
     Some(s) => debug_assert(s == "hello world\n\t", "Enter submitted text")
     None => debug_assert(false, "expected submitted text")
   }
 
   // Cmd+A select all, Cmd+C copy, Cmd+X cut
-  debug_assert(ed.handle_key(key_of_char('a'), mod_cmd, platform_macos, now=300.0), "Cmd+A")
+  let cmd_a_ok = ed.handle_key(key_of_char('a'), mod_cmd, platform_macos, now=300.0)
+  debug_assert(cmd_a_ok, "Cmd+A")
   debug_assert(ed.copy() == "hello world\n\t", "copy returns full text")
-  debug_assert(ed.handle_key(key_of_char('x'), mod_cmd, platform_macos, now=400.0), "Cmd+X")
+  let cmd_x_ok = ed.handle_key(key_of_char('x'), mod_cmd, platform_macos, now=400.0)
+  debug_assert(cmd_x_ok, "Cmd+X")
   debug_assert(ed.text == "", "Cmd+X cleared text")
-  debug_assert(ed.undo(), "cut is undoable")
+  let undone_cut = ed.undo()
+  debug_assert(undone_cut, "cut is undoable")
   debug_assert(ed.text == "hello world\n\t", "undo restored cut text")
 
   // Alt+Left / Alt+Backspace on macOS
   ed.set("alpha beta gamma")
-  debug_assert(ed.handle_key(key_left, mod_alt, platform_macos, now=500.0), "Alt+Left")
+  let alt_left_ok = ed.handle_key(key_left, mod_alt, platform_macos, now=500.0)
+  debug_assert(alt_left_ok, "Alt+Left")
   debug_assert(ed.caret == 11, "Alt+Left jumped to 'gamma' start")
-  debug_assert(ed.handle_key(key_backspace, mod_alt, platform_macos, now=600.0), "Alt+Backspace")
+  let alt_bs_ok = ed.handle_key(key_backspace, mod_alt, platform_macos, now=600.0)
+  debug_assert(alt_bs_ok, "Alt+Backspace")
   debug_assert(ed.text == "alpha gamma", "Alt+Backspace deleted 'beta '")
 }
 
@@ -446,12 +463,14 @@ test "layout lines cache invalidates on text edits, IME composition, set, undo a
   debug_assert(cp_cancel.line == 1 && cp_cancel.x == 30.0, "caret_pos restored after compose_cancel")
 
   // Undo invalidates layout back to 1 line
-  debug_assert(ed.undo(), "undo newline insert")
+  let undone_nl = ed.undo()
+  debug_assert(undone_nl, "undo newline insert")
   let cp_undo = ed.caret_pos(ed.caret)
   debug_assert(cp_undo.line == 0 && cp_undo.x == 30.0 && ed.lines.length() == 1, "layout invalidated on undo")
 
   // Redo invalidates layout back to 2 lines
-  debug_assert(ed.redo(), "redo newline insert")
+  let redone_nl = ed.redo()
+  debug_assert(redone_nl, "redo newline insert")
   let cp_redo = ed.caret_pos(ed.caret)
   debug_assert(cp_redo.line == 1 && cp_redo.x == 30.0 && ed.lines.length() == 2, "layout invalidated on redo")
 

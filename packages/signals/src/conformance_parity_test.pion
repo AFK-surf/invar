@@ -360,7 +360,8 @@ test "action concurrency modes: begin_if_idle, begin_switching, on_cancel, cance
   debug_assert(act.in_flight().get() == 1, "only s2 in flight")
   debug_assert(events.length() == 2 && events[0] == "cancel:1" && events[1] == "revert:1", "cancel then revert")
   // Late succeed on cancelled s1 is ignored
-  debug_assert(!s1.succeed("stale", fn(_r : String) -> Unit { events.push("bad") }), "stale s1 ignored")
+  let s1_stale = s1.succeed("stale", fn(_r : String) -> Unit { events.push("bad") })
+  debug_assert(!s1_stale, "stale s1 ignored")
   // Attaching on_cancel after cancellation fires immediately
   let late_cancel = [0]
   let _ = s1.on_cancel(fn() -> Unit { late_cancel[0] += 1 })
@@ -377,7 +378,8 @@ test "action concurrency modes: begin_if_idle, begin_switching, on_cancel, cance
   let s4 = act.begin()
   let s4_cancel = [0]
   let _ = s4.on_cancel(fn() -> Unit { s4_cancel[0] += 1 })
-  debug_assert(s4.succeed("ok", fn(_r : String) -> Unit { () }), "s4 succeeds")
+  let s4_ok = s4.succeed("ok", fn(_r : String) -> Unit { () })
+  debug_assert(s4_ok, "s4 succeeds")
   let _ = s4.on_cancel(fn() -> Unit { s4_cancel[0] += 1 })
   debug_assert(s4_cancel[0] == 0 && !s4.is_cancelled(), "succeeded ticket never fires on_cancel")
 }
@@ -422,7 +424,8 @@ test "action callbacks see decremented in_flight so begin_if_idle succeeds insid
       None => ()
     }
   })
-  debug_assert(t1.cancel(), "t1 cancelled")
+  let t1_cancelled = t1.cancel()
+  debug_assert(t1_cancelled, "t1 cancelled")
   debug_assert(act.active.length() == 0, "cancel() immediately removes ticket from active list")
   debug_assert(restarted[0] == 1 && act.in_flight().get() == 0, "begin_if_idle succeeded inside cancel on_cancel")
 

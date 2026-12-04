@@ -118,7 +118,7 @@ pub fn assert_no_nested_glass(
     for f in faults {
       msg = "\{msg}\n  - \{f}"
     }
-    debug_assert(false, msg)
+    panic(msg)
   }
 }
 
