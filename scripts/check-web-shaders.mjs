@@ -115,9 +115,9 @@ function extractShaders(hostJsPath, atlasSide) {
   const endIdx = src.indexOf('function compileRaw(', startIdx);
   if (endIdx < 0) throw new Error('Could not locate end of shader declarations in web/host.js');
 
-  const snippet = `${atlasMatch[0]}\n${src.slice(startIdx, endIdx)}\nreturn { VS, CORNERS, CONTAINED_GLSL, FS, FS_FLAT, FS_RECT, PVS, PFS, AD_FS, VEIL_FS };`;
+  const snippet = `${atlasMatch[0]}\n${src.slice(startIdx, endIdx)}\nreturn { VS, VS_AD, CORNERS, CONTAINED_GLSL, FS, FS_FLAT, FS_RECT, PVS, PFS, AD_FS, VEIL_FS };`;
   const shaders = new Function(snippet)();
-  for (const key of ['VS', 'CORNERS', 'CONTAINED_GLSL', 'FS', 'FS_FLAT', 'FS_RECT', 'PVS', 'PFS', 'AD_FS', 'VEIL_FS']) {
+  for (const key of ['VS', 'VS_AD', 'CORNERS', 'CONTAINED_GLSL', 'FS', 'FS_FLAT', 'FS_RECT', 'PVS', 'PFS', 'AD_FS', 'VEIL_FS']) {
     if (typeof shaders[key] !== 'string' || !shaders[key].length) {
       throw new Error(`Extracted shader ${key} is empty or invalid`);
     }
@@ -131,11 +131,12 @@ function buildTestPrograms(shaders) {
     throw new Error('FS does not start with #version 300 es');
   }
   const fsTail = shaders.FS.slice(fsHeader.length);
+  const needsVsAd = (kind) => kind === -1 || kind === 0 || kind === 7 || kind === 10 || kind === 11;
   const programs = [];
   for (const kind of ONE_KINDS) {
     programs.push({
       name: `FS(ONE_KIND=${kind})`,
-      vs: shaders.VS,
+      vs: needsVsAd(kind) ? shaders.VS_AD : shaders.VS,
       fs: `${fsHeader}#define ONE_KIND ${kind}\n${fsTail}`,
     });
   }
@@ -1651,6 +1652,101 @@ function buildHtmlPage(programs) {
           [r3(rSamePol.glassR), r3(rSamePol.ink), mcPx[0]],
           'samePol glass>0.62 ink<0.25, dark_mc r in 60..112');
 
+        // V17: VS_AD dark-glass adaptive ink contrast boost, local bright-patch scan, and u_ad_cur slot disambiguation
+        {
+          const runDarkInk = (bgFn, slots, curMask) => {
+            const bgBuf = new Uint8Array(W3 * H3 * 4);
+            for (let y = 0; y < H3; y++) {
+              const yPt = (H3 - 1 - y) / S3;
+              for (let x = 0; x < W3; x++) {
+                const c = bgFn(x / S3, yPt);
+                const idx = (y * W3 + x) * 4;
+                bgBuf[idx] = c[0]; bgBuf[idx + 1] = c[1]; bgBuf[idx + 2] = c[2]; bgBuf[idx + 3] = 255;
+              }
+            }
+            gl.activeTexture(gl.TEXTURE0);
+            gl.bindTexture(gl.TEXTURE_2D, bdTex);
+            gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, W3, H3, 0, gl.RGBA, gl.UNSIGNED_BYTE, bgBuf);
+            const cur = adC, nxt = 1 - cur;
+            gl.disable(gl.BLEND);
+            gl.bindFramebuffer(gl.FRAMEBUFFER, adF[nxt]);
+            gl.viewport(0, 0, 16, 1);
+            gl.enable(gl.SCISSOR_TEST);
+            gl.useProgram(adP);
+            gl.activeTexture(gl.TEXTURE0);
+            gl.bindTexture(gl.TEXTURE_2D, bdTex);
+            gl.uniform1i(gl.getUniformLocation(adP, 'u_bd'), 0);
+            gl.activeTexture(gl.TEXTURE1);
+            gl.bindTexture(gl.TEXTURE_2D, adT[cur]);
+            gl.uniform1i(gl.getUniformLocation(adP, 'u_prev'), 1);
+            gl.uniform4f(gl.getUniformLocation(adP, 'u_map'), 1.0 / wPt, 1.0 / hPt, 0.0, 0.0);
+            gl.uniform4f(gl.getUniformLocation(adP, 'u_uvc'), 0.5 / W3, 0.5 / H3, 1.0 - 0.5 / W3, 1.0 - 0.5 / H3);
+            for (let si = 0; si < slots.length; si++) {
+              const s = slots[si];
+              gl.scissor(si, 0, 1, 1);
+              gl.uniform4f(gl.getUniformLocation(adP, 'u_box'), s.cx, s.cy, s.hx, s.hy);
+              gl.uniform4f(gl.getUniformLocation(adP, 'u_param'), s.p0, 1.0, 1.0 / 60.0, si);
+              gl.drawArrays(gl.TRIANGLES, 0, 3);
+            }
+            gl.disable(gl.SCISSOR_TEST);
+            adC = nxt;
+            gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+            gl.viewport(0, 0, W3, H3);
+            gl.clearColor(0, 0, 0, 1);
+            gl.clear(gl.COLOR_BUFFER_BIT);
+            gl.useProgram(inkP);
+            const ui = (n) => gl.getUniformLocation(inkP, n);
+            gl.activeTexture(gl.TEXTURE0);
+            gl.bindTexture(gl.TEXTURE_2D, bdTex);
+            gl.activeTexture(gl.TEXTURE4);
+            gl.bindTexture(gl.TEXTURE_2D, adT[adC]);
+            gl.uniform1i(ui('u_bd'), 0);
+            gl.uniform1i(ui('u_ad'), 4);
+            gl.uniform1i(ui('u_ad_n'), slots.length);
+            gl.uniform1i(ui('u_ad_cur'), curMask);
+            for (let si = 0; si < slots.length; si++) {
+              const s = slots[si];
+              gl.uniform4f(ui('u_ad_box[' + si + ']'), s.cx, s.cy, s.hx, s.hy);
+            }
+            gl.uniform2f(ui('u_vp'), wPt, hPt);
+            gl.uniform2f(ui('u_origin'), 0.0, 0.0);
+            gl.uniform1f(ui('u_scale'), S3);
+            gl.uniform1f(ui('u_top'), H3);
+            gl.uniform4f(ui('u_map'), 1.0 / wPt, 1.0 / hPt, 0.0, 0.0);
+            gl.uniform4f(ui('u_uvc'), 0.5 / W3, 0.5 / H3, 1.0 - 0.5 / W3, 1.0 - 0.5 / H3);
+            gl.vertexAttrib4f(0, 192.0, 142.0, 16.0, 16.0);
+            gl.vertexAttrib4f(1, 6.0, 10.0, 0.0, 0.0);
+            gl.vertexAttrib4f(2, 0.68, 0.68, 0.68, 1.0);
+            gl.vertexAttrib4f(3, 0.1, 0.5, 0.9, 0.5);
+            gl.vertexAttrib4f(4, 0.0, 0.0, 1e9, 1e9);
+            gl.vertexAttrib4f(5, 0.0, 200.0, 150.0, 40.0);
+            gl.vertexAttrib4f(9, 6.0, 6.0, 6.0, 6.0);
+            gl.drawArrays(gl.TRIANGLES, 0, 6);
+            const o = new Uint8Array(4);
+            gl.readPixels(Math.round(200 * S3), H3 - 1 - Math.round(150 * S3), 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, o);
+            return o[0];
+          };
+          const dkSlot = { cx: 200.0, cy: 150.0, hx: 70.0, hy: 20.0, p0: 1.0 + 0.32 };
+          const ltSlot = { cx: 200.0, cy: 150.0, hx: 70.0, hy: 20.0, p0: -0.404 };
+          const ltInner = { cx: 200.0, cy: 150.0, hx: 30.0, hy: 20.0, p0: -0.404 };
+          const brightDk = runDarkInk(() => [255, 255, 255], [dkSlot], 1);
+          const darkDk = runDarkInk(() => [3, 3, 3], [dkSlot], 1);
+          const brightLt = runDarkInk(() => [255, 255, 255], [ltSlot], 1);
+          const patchDk = runDarkInk(
+            (x, y) => (x >= 195 && x <= 205 && y >= 145 && y <= 155) ? [255, 255, 255] : [3, 3, 3],
+            [dkSlot], 1,
+          );
+          const overlapLt = runDarkInk(() => [255, 255, 255], [dkSlot, ltInner], 2);
+          const v17Ok = brightDk >= 235 &&
+            darkDk >= 150 && darkDk <= 195 && darkDk < brightDk - 40 &&
+            brightLt >= 150 && brightLt <= 195 &&
+            patchDk >= 235 &&
+            overlapLt >= 150 && overlapLt <= 195;
+          pushVec('V17 VS_AD dark-glass adaptive ink (bright/dark/light/local-patch/u_ad_cur overlap)', v17Ok,
+            [brightDk, darkDk, brightLt, patchDk, overlapLt],
+            'brightDk>=235, darkDk in 150..195, brightLt in 150..195, patchDk>=235, overlapLt in 150..195');
+        }
+
         gl.useProgram(prog);
         gl.uniform1i(u('u_ad_n'), 0);
         for (let i = 0; i < 2; i++) { gl.deleteFramebuffer(adF[i]); gl.deleteTexture(adT[i]); }
@@ -1723,7 +1819,7 @@ function buildHtmlPage(programs) {
     }
 
     report = {
-      ok: passed === programs.length && drawPassed === drawChecks.length && drawChecks.length > 0 && vectorsPassed === vectorResults.length && vectorResults.length === 18,
+      ok: passed === programs.length && drawPassed === drawChecks.length && drawChecks.length > 0 && vectorsPassed === vectorResults.length && vectorResults.length === 19,
       passed,
       total: programs.length,
       drawPassed,
@@ -1845,7 +1941,7 @@ runCheck()
     if (JSON_MODE) {
       process.stdout.write(JSON.stringify(report, null, 2) + '\n');
     } else {
-      console.log(`WebGL2 Shader Gate (${report.passed}/${report.total} compile/link, ${report.drawPassed || 0}/${report.drawTotal || 0} draw/readPixels, ${report.vectorsPassed || 0}/${report.vectorsTotal || 0} V1..V16) — ${report.ok ? 'PASS' : 'FAIL'}`);
+      console.log(`WebGL2 Shader Gate (${report.passed}/${report.total} compile/link, ${report.drawPassed || 0}/${report.drawTotal || 0} draw/readPixels, ${report.vectorsPassed || 0}/${report.vectorsTotal || 0} V1..V17) — ${report.ok ? 'PASS' : 'FAIL'}`);
       if (report.renderer) console.log(`  renderer: ${report.renderer}`);
       if (report.version) console.log(`  version : ${report.version}`);
       for (const r of report.results || []) {

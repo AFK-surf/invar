@@ -2034,6 +2034,96 @@ int main(void) {
       use_prog(MB_PROG_UI);
       CHECK(use_program_calls == up0 + 2 && prog_cur == &progs[MB_PROG_UI]);
       printf("gles_render: use_prog_elision ok\n");
+
+      // Dark-glass adaptive ink contrast boost + local bright-patch scan + overlapping ad_cur_mask disambiguation
+      {
+        int f0 = failed;
+        double dsc[4 * MB_INST];
+        size_t px_center = ((size_t)(fb_h - 1 - 2 * 120) * (size_t)fb_w + 2 * 75) * 4;
+        // Case 1: white backdrop + dark adaptive glass (5,100,140,40) + 0.68 gray icon stroke (kind=10) -> lifted >= 235
+        rect_at(dsc + 0 * MB_INST, 0, 0, 150, 300, 0, 1.0, 1.0, 1.0, 0, 150.0, 300.0);
+        rect_at(dsc + 1 * MB_INST, 5, 100, 140, 40, 6, 0.05, 0.05, 0.06, -80, 150.0, 300.0);
+        dsc[1 * MB_INST + 4] = 20.0; dsc[1 * MB_INST + 6] = 1.0; dsc[1 * MB_INST + 7] = 2.0;
+        dsc[1 * MB_INST + 11] = 0.32; dsc[1 * MB_INST + 14] = -1.0; dsc[1 * MB_INST + 15] = 1.0;
+        dsc[1 * MB_INST + 21] = 4.0;
+        rect_at(dsc + 2 * MB_INST, 67, 112, 16, 16, 10, 0.68, 0.68, 0.68, 0, 150.0, 300.0);
+        dsc[2 * MB_INST + 4] = 4.0;
+        dsc[2 * MB_INST + 12] = 0.1; dsc[2 * MB_INST + 13] = 0.5;
+        dsc[2 * MB_INST + 14] = 0.9; dsc[2 * MB_INST + 15] = 0.5;
+        dsc[2 * MB_INST + 21] = 75.0; dsc[2 * MB_INST + 22] = 120.0; dsc[2 * MB_INST + 23] = 40.0;
+        glass_forget(); gl_adaptive_reset(); canvas_lost();
+        for (int k = 0; k < 4; k++) gl_present(dsc, 3, 1.0, 1.0, 1.0);
+        unsigned char *p1 = pixels_of_fb(test_fb);
+        int bright_dk = p1[px_center];
+        free(p1);
+        CHECK(bright_dk >= 235);
+
+        // Case 2: dark backdrop (0.01) + same dark adaptive glass -> stays near 0.68 (~173)
+        dsc[0 * MB_INST + 8] = dsc[0 * MB_INST + 9] = dsc[0 * MB_INST + 10] = 0.01;
+        glass_forget(); gl_adaptive_reset(); canvas_lost();
+        for (int k = 0; k < 4; k++) gl_present(dsc, 3, 0.01, 0.01, 0.01);
+        unsigned char *p2 = pixels_of_fb(test_fb);
+        int dark_dk = p2[px_center];
+        free(p2);
+        CHECK(dark_dk >= 150 && dark_dk <= 195 && dark_dk < bright_dk - 40);
+
+        // Case 3: white backdrop + light adaptive glass -> stays near 0.68 (~173)
+        dsc[0 * MB_INST + 8] = dsc[0 * MB_INST + 9] = dsc[0 * MB_INST + 10] = 1.0;
+        dsc[1 * MB_INST + 8] = dsc[1 * MB_INST + 9] = dsc[1 * MB_INST + 10] = 1.0;
+        dsc[1 * MB_INST + 11] = 0.404;
+        glass_forget(); gl_adaptive_reset(); canvas_lost();
+        for (int k = 0; k < 4; k++) gl_present(dsc, 3, 1.0, 1.0, 1.0);
+        unsigned char *p3 = pixels_of_fb(test_fb);
+        int bright_lt = p3[px_center];
+        free(p3);
+        CHECK(bright_lt >= 150 && bright_lt <= 195);
+
+        // Case 4: dark backdrop (0.01) + small 10x10 white patch at (70,115) under dark adaptive glass -> local scan lifts >= 235
+        rect_at(dsc + 0 * MB_INST, 0, 0, 150, 300, 0, 0.01, 0.01, 0.01, 0, 150.0, 300.0);
+        rect_at(dsc + 1 * MB_INST, 70, 115, 10, 10, 0, 1.0, 1.0, 1.0, 0, 150.0, 300.0);
+        rect_at(dsc + 2 * MB_INST, 5, 100, 140, 40, 6, 0.05, 0.05, 0.06, -81, 150.0, 300.0);
+        dsc[2 * MB_INST + 4] = 20.0; dsc[2 * MB_INST + 6] = 1.0; dsc[2 * MB_INST + 7] = 2.0;
+        dsc[2 * MB_INST + 11] = 0.32; dsc[2 * MB_INST + 14] = -1.0; dsc[2 * MB_INST + 15] = 1.0;
+        dsc[2 * MB_INST + 21] = 4.0;
+        rect_at(dsc + 3 * MB_INST, 67, 112, 16, 16, 10, 0.68, 0.68, 0.68, 0, 150.0, 300.0);
+        dsc[3 * MB_INST + 4] = 4.0;
+        dsc[3 * MB_INST + 12] = 0.1; dsc[3 * MB_INST + 13] = 0.5;
+        dsc[3 * MB_INST + 14] = 0.9; dsc[3 * MB_INST + 15] = 0.5;
+        dsc[3 * MB_INST + 21] = 75.0; dsc[3 * MB_INST + 22] = 120.0; dsc[3 * MB_INST + 23] = 40.0;
+        glass_forget(); gl_adaptive_reset(); canvas_lost();
+        for (int k = 0; k < 4; k++) gl_present(dsc, 4, 0.01, 0.01, 0.01);
+        unsigned char *p4 = pixels_of_fb(test_fb);
+        int patch_dk = p4[px_center];
+        free(p4);
+        CHECK(patch_dk >= 235);
+
+        // Case 5: overlapping same-center dark capsule (tid=-82) then light capsule (tid=-83) over white backdrop -> ad_cur_mask beats prefer_dark
+        rect_at(dsc + 0 * MB_INST, 0, 0, 150, 300, 0, 1.0, 1.0, 1.0, 0, 150.0, 300.0);
+        rect_at(dsc + 1 * MB_INST, 5, 100, 140, 40, 6, 0.05, 0.05, 0.06, -82, 150.0, 300.0);
+        dsc[1 * MB_INST + 4] = 20.0; dsc[1 * MB_INST + 6] = 1.0; dsc[1 * MB_INST + 7] = 2.0;
+        dsc[1 * MB_INST + 11] = 0.32; dsc[1 * MB_INST + 14] = -1.0; dsc[1 * MB_INST + 15] = 1.0;
+        dsc[1 * MB_INST + 21] = 4.0;
+        rect_at(dsc + 2 * MB_INST, 45, 100, 60, 40, 6, 1.0, 1.0, 1.0, -83, 150.0, 300.0);
+        dsc[2 * MB_INST + 4] = 20.0; dsc[2 * MB_INST + 6] = 1.0; dsc[2 * MB_INST + 7] = 2.0;
+        dsc[2 * MB_INST + 11] = 0.404; dsc[2 * MB_INST + 14] = -1.0; dsc[2 * MB_INST + 15] = 1.0;
+        dsc[2 * MB_INST + 21] = 4.0;
+        rect_at(dsc + 3 * MB_INST, 67, 112, 16, 16, 10, 0.68, 0.68, 0.68, 0, 150.0, 300.0);
+        dsc[3 * MB_INST + 4] = 4.0;
+        dsc[3 * MB_INST + 12] = 0.1; dsc[3 * MB_INST + 13] = 0.5;
+        dsc[3 * MB_INST + 14] = 0.9; dsc[3 * MB_INST + 15] = 0.5;
+        dsc[3 * MB_INST + 21] = 75.0; dsc[3 * MB_INST + 22] = 120.0; dsc[3 * MB_INST + 23] = 40.0;
+        glass_forget(); gl_adaptive_reset(); canvas_lost();
+        for (int k = 0; k < 4; k++) gl_present(dsc, 4, 1.0, 1.0, 1.0);
+        unsigned char *p5 = pixels_of_fb(test_fb);
+        int overlap_lt = p5[px_center];
+        free(p5);
+        CHECK(overlap_lt >= 150 && overlap_lt <= 195);
+        CHECK(feedback_loops == 0 && glGetError() == GL_NO_ERROR);
+        if (failed == f0) {
+          printf("gles_render: dark_glass_adaptive_ink_and_cur_mask ok (bright_dk=%d dark_dk=%d bright_lt=%d patch_dk=%d overlap_lt=%d)\n",
+                 bright_dk, dark_dk, bright_lt, patch_dk, overlap_lt);
+        }
+      }
     }
   }
 

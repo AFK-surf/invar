@@ -247,7 +247,7 @@ static const char *VS =
     "    int code = int(floor(clamp(capsuleLatch, 0.0, 1.0) * 255.0 + 0.5));\n"
     "    if (code < 48 || code > 95) return rgb;\n"
     "    float bgL = capsuleBgL;\n"
-    "    if (origL < 0.94 && u_uvc.z > u_uvc.x && u_uvc.w > u_uvc.y) {\n"
+    "    if (bgL < 0.08 && origL < 0.94 && u_uvc.z > u_uvc.x && u_uvc.w > u_uvc.y) {\n"
     "      vec2 samplePos = rect.xy + rect.zw * 0.5 + sample_off;\n"
     "      if (is_icon) {\n"
     "        for (int iy = -1; iy <= 1; iy++) {\n"

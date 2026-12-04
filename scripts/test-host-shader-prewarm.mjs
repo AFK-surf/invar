@@ -278,7 +278,7 @@ test('setupGL compiles and links every first program in one batch, a frame readi
   assert.equal(count('getProgramParameter'), 0, 'setupGL never stalls on LINK_STATUS: all of it read by the first frame');
   assert.equal(count('linkProgram'), 4 + BOOT.length, 'flat, rect, post and adaptive with the 6 first kinds: one batch');
   assert.deepEqual(b.gl.oneKinds(), [...BOOT], 'the first kinds, no other, at start');
-  assert.equal(b.gl.createdVs.size, 2, 'two vertex shaders: the instances\' and the passes\'');
+  assert.equal(b.gl.createdVs.size, 3, 'three vertex shaders: the instances\', the adaptive instances\' and the passes\'');
 
   // (a sharp box, a box with corners, a word: the rect's program, kind 0's and kind 1's, all three among the first)
   const sharp = makeInst(0);
@@ -291,8 +291,9 @@ test('setupGL compiles and links every first program in one batch, a frame readi
   assert.ok(checks.length >= 3 && checks.length < 4 + BOOT.length,
     `the first frame waits only for the programs it draws with (${checks.length} of ${4 + BOOT.length})`);
   assert.ok(checks[0] > links[4 + BOOT.length - 1], 'every first link is submitted before the first status is read');
-  const [instVs] = [...b.gl.createdVs];
+  const [instVs, instVsAd] = [...b.gl.createdVs];
   assert.ok(!b.gl.deletedShaders.has(instVs), 'the instances\' vertex shader is kept for programs linked later');
+  assert.ok(!b.gl.deletedShaders.has(instVsAd), 'the adaptive instances\' vertex shader is kept for programs linked later');
 });
 
 test('the first frame prewarms the 7 other programs heaviest first, and a merged liquid frame adopts them unlinked', async () => {
@@ -423,8 +424,9 @@ test('a failed link says its program\'s and shader\'s logs and lets go of both; 
   assert.ok(fail.gl.deletedShaders.has(failedFs), 'the failed fragment shader is deleted');
   const failedProg = [...fail.gl.progShaders].find(([, ss]) => ss.some((s) => s.id === failedFs))[0];
   assert.ok(fail.gl.deletedProgs.has(failedProg), 'the failed program is deleted');
-  const [instVs] = [...fail.gl.createdVs];
+  const [instVs, instVsAd] = [...fail.gl.createdVs];
   assert.ok(!fail.gl.deletedShaders.has(instVs), 'a failed link keeps the shared vertex shader');
+  assert.ok(!fail.gl.deletedShaders.has(instVsAd), 'a failed link keeps the shared adaptive vertex shader');
 
   // a window beside the page: its first frame prewarms in its own context, its closing deletes every program and
   // shader it made, prewarmed ones not yet adopted among them

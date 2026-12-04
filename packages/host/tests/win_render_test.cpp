@@ -1208,6 +1208,76 @@ static int run_warp_smoke(void) {
     mb_render_present(ad_inst, 0, 0.08, 0.08, 0.08);
   }
 
+  // V15-Dark-Glass-Adaptive-Ink: VS adaptive-ink dark-glass contrast boost, local bright-patch scan, and ad_cur_mask overlap
+  {
+    const int W = 320, H = 240;
+    static uint8_t pxbuf[320 * 240 * 4];
+    double d_inst[5 * INST_SIZE];
+    auto run_dk = [&](int n, double bgr) -> int {
+      mb_host_render_dirty(0.0, 0.0, -1.0, -1.0);
+      mb_render_present(d_inst, 0, bgr, bgr, bgr);
+      for (int k = 0; k < 4; k++) {
+        mb_host_render_dirty(0.0, 0.0, 160.0, 120.0);
+        mb_render_present(d_inst, n, bgr, bgr, bgr);
+      }
+      memset(pxbuf, 0, sizeof pxbuf);
+      g_test_buf_len = sizeof pxbuf;
+      if (!mb_render_drawn_pixels(0, 0, W, H, pxbuf)) return -1;
+      return (int)pxbuf[(120 * W + 160) * 4];
+    };
+    // Case 1: white backdrop + dark adaptive glass (10,40,140,40) + 0.68 gray icon stroke -> lifted >= 235
+    int n = 0;
+    push_inst(d_inst, &n, 0.0, 0.0, 160.0, 120.0, 0.0, 0.0, 0.0, 0.0,
+              1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+    push_inst(d_inst, &n, 10.0, 40.0, 140.0, 40.0, 20.0, 6.0, 1.0, 2.0,
+              0.05, 0.05, 0.06, 0.32, 0.0, 4.0, -1.0, 1.0, -60.0, 4.0, 0.0, 0.0);
+    push_inst(d_inst, &n, 72.0, 52.0, 16.0, 16.0, 4.0, 10.0, 0.0, 0.0,
+              0.68, 0.68, 0.68, 1.0, 0.1, 0.5, 0.9, 0.5, 0.0, 80.0, 60.0, 40.0);
+    int bright_dk = run_dk(n, 1.0);
+    // Case 2: dark backdrop (0.01) + same dark adaptive glass -> stays ~173
+    d_inst[0 * INST_SIZE + 8] = d_inst[0 * INST_SIZE + 9] = d_inst[0 * INST_SIZE + 10] = 0.01;
+    d_inst[1 * INST_SIZE + 20] = -61.0;
+    int dark_dk = run_dk(n, 0.01);
+    // Case 3: white backdrop + light adaptive glass -> stays ~173
+    d_inst[0 * INST_SIZE + 8] = d_inst[0 * INST_SIZE + 9] = d_inst[0 * INST_SIZE + 10] = 1.0;
+    d_inst[1 * INST_SIZE + 8] = d_inst[1 * INST_SIZE + 9] = d_inst[1 * INST_SIZE + 10] = 1.0;
+    d_inst[1 * INST_SIZE + 11] = 0.404;
+    d_inst[1 * INST_SIZE + 20] = -62.0;
+    int bright_lt = run_dk(n, 1.0);
+    // Case 4: dark backdrop (0.01) + small 10x10 white patch at (75,55) under dark glass -> local scan lifts >= 235
+    n = 0;
+    push_inst(d_inst, &n, 0.0, 0.0, 160.0, 120.0, 0.0, 0.0, 0.0, 0.0,
+              0.01, 0.01, 0.01, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+    push_inst(d_inst, &n, 75.0, 55.0, 10.0, 10.0, 0.0, 0.0, 0.0, 0.0,
+              1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+    push_inst(d_inst, &n, 10.0, 40.0, 140.0, 40.0, 20.0, 6.0, 1.0, 2.0,
+              0.05, 0.05, 0.06, 0.32, 0.0, 4.0, -1.0, 1.0, -63.0, 4.0, 0.0, 0.0);
+    push_inst(d_inst, &n, 72.0, 52.0, 16.0, 16.0, 4.0, 10.0, 0.0, 0.0,
+              0.68, 0.68, 0.68, 1.0, 0.1, 0.5, 0.9, 0.5, 0.0, 80.0, 60.0, 40.0);
+    int patch_dk = run_dk(n, 0.01);
+    // Case 5: overlapping same-center dark capsule (-64) then light capsule (-65) over white -> ad_cur_mask beats prefer_dark
+    n = 0;
+    push_inst(d_inst, &n, 0.0, 0.0, 160.0, 120.0, 0.0, 0.0, 0.0, 0.0,
+              1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+    push_inst(d_inst, &n, 10.0, 40.0, 140.0, 40.0, 20.0, 6.0, 1.0, 2.0,
+              0.05, 0.05, 0.06, 0.32, 0.0, 4.0, -1.0, 1.0, -64.0, 4.0, 0.0, 0.0);
+    push_inst(d_inst, &n, 50.0, 40.0, 60.0, 40.0, 20.0, 6.0, 1.0, 2.0,
+              1.0, 1.0, 1.0, 0.404, 0.0, 4.0, -1.0, 1.0, -65.0, 4.0, 0.0, 0.0);
+    push_inst(d_inst, &n, 72.0, 52.0, 16.0, 16.0, 4.0, 10.0, 0.0, 0.0,
+              0.68, 0.68, 0.68, 1.0, 0.1, 0.5, 0.9, 0.5, 0.0, 80.0, 60.0, 40.0);
+    int overlap_lt = run_dk(n, 1.0);
+    int v15_ok = (bright_dk >= 235) &&
+                 (dark_dk >= 150 && dark_dk <= 195 && dark_dk < bright_dk - 40) &&
+                 (bright_lt >= 150 && bright_lt <= 195) &&
+                 (patch_dk >= 235) &&
+                 (overlap_lt >= 150 && overlap_lt <= 195);
+    printf("  [%s] V15-Dark-Glass-Adaptive-Ink: bright_dk=%d dark_dk=%d bright_lt=%d patch_dk=%d overlap_lt=%d\n",
+           v15_ok ? "PASS" : "FAIL", bright_dk, dark_dk, bright_lt, patch_dk, overlap_lt);
+    ok &= v15_ok;
+    mb_host_render_dirty(0.0, 0.0, -1.0, -1.0);
+    mb_render_present(d_inst, 0, 0.08, 0.08, 0.08);
+  }
+
   // V14-Catmull-Rom-Picture: exercise kind == 4 mb_sample_pic on 1:1, upscale (9-tap), downscale 0.5x & 0.25x (25-tap + CR mips)
   {
     ID3D11Device *d = (ID3D11Device *)mb_render_device();

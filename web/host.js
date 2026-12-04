@@ -44,7 +44,7 @@
       under: null, underN: 0, picked: 0, grab: null, key: null, valid: false, used: 0, lastFrame: 0,
     }));
   }
-  let canvas, gl, vs, prog, progs = new Array(MB_KINDS + 1).fill(null), progFlat, ufVp, progRect, urVp, urScale, urTop, progGen = 0, progNow = null, post, vao, instBuf, atlasTex, standTex, ta, pw;
+  let canvas, gl, vs, vsAd, prog, progs = new Array(MB_KINDS + 1).fill(null), progFlat, ufVp, progRect, urVp, urScale, urTop, progGen = 0, progNow = null, post, vao, instBuf, atlasTex, standTex, ta, pw;
   // the glyphs' atlas's pages, every window's texture of it as many (H.atlasPages), and how far each is filled
   let atlasPagesN = 1, atlasUsed = [[0, 0]], atlasLayersMost = 256;
   let extParallel = null, pvs = null, progsAll = false, progsScans = 0;
@@ -899,6 +899,260 @@
     return mb_bare_ink_for(rgb, r.x);
   }
 `;
+  // Adaptive-ink vertex shader for kinds that resolve adaptive / bare ink (0, 7, 10, 11, -1): computes ink once on the
+  // two provoking vertices (vid == 2 || vid == 5 in WebGL2 / GLES3) instead of per-fragment.
+  const VS_AD = `#version 300 es
+  layout(location=0) in vec4 a_rect;
+  layout(location=1) in vec4 a_p;
+  layout(location=2) in vec4 a_color;
+  layout(location=3) in vec4 a_c2;
+  layout(location=4) in vec4 a_clip;
+  layout(location=5) in vec4 a_pad;
+  layout(location=6) in vec4 a_rc;
+  layout(location=7) in vec4 a_rs;
+  layout(location=8) in vec4 a_rot;
+  layout(location=9) in vec4 a_rr;
+  layout(location=10) in vec4 a_oclip;
+  layout(location=11) in vec4 a_orc;
+  layout(location=12) in vec4 a_ors;
+  layout(location=13) in vec4 a_fade;
+  layout(location=14) in vec4 a_fadex;
+  uniform vec2 u_vp;
+  uniform vec2 u_origin;
+  uniform vec4 u_gb;
+  uniform highp sampler2D u_bd;
+  uniform vec4 u_map;
+  uniform vec4 u_uvc;
+  uniform float u_through;
+  uniform highp sampler2D u_ad;
+  uniform vec4 u_ad_box[16];
+  uniform int u_ad_n;
+  uniform int u_ad_cur;
+  uniform highp sampler2D u_veil;
+  vec4 backdrop4(vec2 p) {
+    return textureLod(u_bd, clamp(p * u_map.xy + u_map.zw, u_uvc.xy, u_uvc.zw), 0.0);
+  }
+  vec3 backdrop(vec2 p) {
+    return backdrop4(p).rgb;
+  }
+  float luma(vec3 c) { return dot(c, vec3(0.2126, 0.7152, 0.0722)); }
+  float mb_ink_luma(vec3 c) { return dot(c * c, vec3(0.2126, 0.7152, 0.0722)); }
+  float mb_backdrop_luma_rect(vec2 c, vec2 h, float hole_y) {
+    float sum = 0.0;
+    float mx1 = -1.0, mx2 = -1.0;
+    float mn1 = 2.0, mn2 = 2.0;
+    for (int iy = -1; iy <= 1; iy++) {
+      float py = c.y + float(iy) * (h.y * 0.60);
+      for (int ix = -2; ix <= 2; ix++) {
+        float px = c.x + float(ix) * (h.x * 0.38);
+        vec4 smp = backdrop4(vec2(px, py));
+        float a = (u_through > 0.5) ? clamp(smp.a, 0.0, 1.0) : 1.0;
+        float y = mb_ink_luma(clamp(smp.rgb + vec3((1.0 - a) * hole_y), 0.0, 1.0));
+        sum += y;
+        if (y > mx1) { mx2 = mx1; mx1 = y; } else if (y > mx2) { mx2 = y; }
+        if (y < mn1) { mn2 = mn1; mn1 = y; } else if (y < mn2) { mn2 = y; }
+      }
+    }
+    return (sum - mx1 - mx2 - mn1 - mn2) / 11.0;
+  }
+  float mb_unpack16(vec2 rg) {
+    float hi = floor(clamp(rg.x, 0.0, 1.0) * 255.0 + 0.5);
+    float lo = floor(clamp(rg.y, 0.0, 1.0) * 255.0 + 0.5);
+    return (hi * 256.0 + lo) / 65535.0;
+  }
+  vec3 ad_sample_ink(vec2 ac, vec2 self_c, float fallback_r, bool prefer_dark, out vec2 capCenter, out vec2 capHalf) {
+    if (u_ad_n > 0) {
+      int best = -1, best_score = -1;
+      float best_d = 1e9;
+      for (int i = 0; i < 16; i++) {
+        if (i >= u_ad_n) break;
+        vec4 box = u_ad_box[i];
+        float d = length(ac - box.xy);
+        if (d <= 2.0) {
+          vec4 px = texelFetch(u_ad, ivec2(i, 0), 0);
+          int code = int(floor(clamp(px.b, 0.0, 1.0) * 255.0 + 0.5));
+          bool slot_dark = (code >= 48 && code <= 95);
+          bool in_strict = (abs(self_c.x - box.x) <= box.z && abs(self_c.y - box.y) <= box.w);
+          bool in_box = (abs(self_c.x - box.x) <= box.z + 2.0 && abs(self_c.y - box.y) <= box.w + 2.0);
+          bool in_cur = ((u_ad_cur & (1 << i)) != 0);
+          int score = (in_strict ? 8 : (in_box ? 4 : 0)) + (in_cur ? 2 : 0) + (slot_dark == prefer_dark ? 1 : 0);
+          if (score > best_score || (score == best_score && d < best_d)) {
+            best = i; best_score = score; best_d = d;
+          }
+        }
+      }
+      if (best < 0) {
+        best_score = -1;
+        best_d = 1e9;
+        for (int i = 0; i < 16; i++) {
+          if (i >= u_ad_n) break;
+          vec4 box = u_ad_box[i];
+          vec2 diff = abs(ac - box.xy);
+          if (diff.x <= box.z + 2.0 && diff.y <= box.w + 2.0) {
+            float d = length(diff);
+            vec4 px = texelFetch(u_ad, ivec2(i, 0), 0);
+            int code = int(floor(clamp(px.b, 0.0, 1.0) * 255.0 + 0.5));
+            bool slot_dark = (code >= 48 && code <= 95);
+            bool in_strict = (abs(self_c.x - box.x) <= box.z && abs(self_c.y - box.y) <= box.w);
+            bool in_box = (abs(self_c.x - box.x) <= box.z + 2.0 && abs(self_c.y - box.y) <= box.w + 2.0);
+            bool in_cur = ((u_ad_cur & (1 << i)) != 0);
+            int score = (in_strict ? 8 : (in_box ? 4 : 0)) + (in_cur ? 2 : 0) + (slot_dark == prefer_dark ? 1 : 0);
+            if (score > best_score || (score == best_score && d < best_d)) {
+              best = i; best_score = score; best_d = d;
+            }
+          }
+        }
+      }
+      if (best >= 0) {
+        vec4 px = texelFetch(u_ad, ivec2(best, 0), 0);
+        capCenter = u_ad_box[best].xy;
+        capHalf = u_ad_box[best].zw;
+        return vec3(mb_unpack16(px.rg), px.a, px.b);
+      }
+    }
+    capCenter = ac;
+    capHalf = vec2(0.0);
+    float bgL = mb_backdrop_luma_rect(ac, vec2(max(fallback_r, 1.0)), prefer_dark ? 0.0 : 1.0);
+    float fbLatch = prefer_dark ? (64.0 / 255.0) : 0.0;
+    return vec3(1.0 - smoothstep(0.06, 0.34, bgL), bgL, fbLatch);
+  }
+  vec3 mb_adaptive_ink_at(vec3 rgb, vec2 ac, float fallback_r, vec4 rect, vec2 sample_off, bool is_icon) {
+    float ch = max(max(rgb.r, rgb.g), rgb.b) - min(min(rgb.r, rgb.g), rgb.b);
+    float origL = luma(rgb);
+    if (ch > 0.08) return rgb;
+    vec2 capCenter, capHalf;
+    vec3 cap = ad_sample_ink(ac, rect.xy + rect.zw * 0.5, fallback_r, origL >= 0.5, capCenter, capHalf);
+    float capsuleDarkT = cap.x;
+    float capsuleBgL = cap.y;
+    float capsuleLatch = cap.z;
+    if (origL >= 0.5) {
+      if (capHalf.x <= 0.0) return rgb;
+      int code = int(floor(clamp(capsuleLatch, 0.0, 1.0) * 255.0 + 0.5));
+      if (code < 48 || code > 95) return rgb;
+      float bgL = capsuleBgL;
+      if (bgL < 0.08 && origL < 0.94 && u_uvc.z > u_uvc.x && u_uvc.w > u_uvc.y) {
+        vec2 samplePos = rect.xy + rect.zw * 0.5 + sample_off;
+        if (is_icon) {
+          for (int iy = -1; iy <= 1; iy++) {
+            float py = clamp(samplePos.y + float(iy) * 5.0, capCenter.y - capHalf.y, capCenter.y + capHalf.y);
+            for (int ix = -2; ix <= 2; ix++) {
+              float px = samplePos.x + float(ix) * 4.0;
+              if (px >= capCenter.x - capHalf.x && px <= capCenter.x + capHalf.x) {
+                vec2 guv = vec2(px, py) * u_map.xy + u_map.zw;
+                if (guv.x >= u_uvc.x && guv.x <= u_uvc.z && guv.y >= u_uvc.y && guv.y <= u_uvc.w) {
+                  bgL = max(bgL, mb_ink_luma(backdrop(vec2(px, py))));
+                }
+              }
+            }
+          }
+        } else {
+          for (int iy = -1; iy <= 1; iy++) {
+            float py = clamp(samplePos.y + float(iy) * 5.0, capCenter.y - capHalf.y, capCenter.y + capHalf.y);
+            for (int ix = -12; ix <= 12; ix++) {
+              float px = samplePos.x + float(ix) * 8.0;
+              if (px >= capCenter.x - capHalf.x && px <= capCenter.x + capHalf.x) {
+                vec2 guv = vec2(px, py) * u_map.xy + u_map.zw;
+                if (guv.x >= u_uvc.x && guv.x <= u_uvc.z && guv.y >= u_uvc.y && guv.y <= u_uvc.w) {
+                  bgL = max(bgL, mb_ink_luma(backdrop(vec2(px, py))));
+                }
+              }
+            }
+          }
+        }
+      }
+      float liftW = smoothstep(0.03, 0.08, bgL);
+      return mix(rgb, max(rgb, vec3(0.95)), liftW);
+    }
+    int code = int(floor(clamp(capsuleLatch, 0.0, 1.0) * 255.0 + 0.5));
+    if (code >= 160) {
+      float inkT = smoothstep(0.0, 1.0, capsuleDarkT);
+      float lightL = clamp(1.06 - origL, 0.68, 0.98);
+      return mix(rgb, vec3(lightL), inkT);
+    }
+    if (origL > 0.16) {
+      float darkT = smoothstep(0.0, 1.0, capsuleDarkT);
+      return mix(rgb, min(rgb, vec3(0.20)), darkT);
+    }
+    return rgb;
+  }
+  ${BARE_INK_GLSL}
+  vec3 mb_bare_adaptive_ink_at(vec3 rgb, vec2 ac, vec2 h) {
+    return mb_bare_ink_pick(rgb, mb_backdrop_wcag_range(ac, max(h, vec2(1.0))));
+  }
+  // (bare words' ink, their box ac ± h: between their ink on the light side of grey and on the dark side as their state
+  // says (st.g, eased over time: VEIL_FS), or picked now where they have none)
+  vec3 mb_bare_ink_held(vec3 rgb, vec2 ac, vec2 h, vec4 st) {
+    if (st.a < 0.5) return mb_bare_adaptive_ink_at(rgb, ac, h);
+    float bg = mb_backdrop_wcag_luma_rect(ac, max(h, vec2(1.0)));
+    return mix(mb_bare_ink_for(rgb, min(bg, 0.1791)), mb_bare_ink_for(rgb, max(bg, 0.1792)), st.g);
+  }
+  // (the state of bare words whose slot the host put in p.z, as -(slot + 1); none: a = 0)
+  vec4 mb_bare_state(float pz) {
+    return pz < 0.0 ? texelFetch(u_veil, ivec2(int(-pz + 0.5) - 1, 0), 0) : vec4(0.0);
+  }
+  flat out vec4 v_rot;
+  flat out vec4 v_rect; flat out vec4 v_p; flat out vec4 v_color; flat out vec4 v_c2; flat out vec4 v_clip; flat out vec4 v_pad;
+  flat out vec4 v_rc; flat out vec4 v_rs; flat out vec4 v_rr; flat out vec4 v_oclip; flat out vec4 v_orc; flat out vec4 v_ors;
+  out vec4 v_ramp;
+  void main() {
+    int vid = gl_VertexID;
+    vec2 corner = vec2((vid == 1 || vid == 4 || vid == 5) ? 1.0 : 0.0, (vid == 2 || vid == 3 || vid == 5) ? 1.0 : 0.0);
+    int kind = int(a_p.y + 0.5);
+    bool merged_liquid = kind == 6 && a_pad.w > 0.0;
+    bool tail_05 = (kind == 0 || kind == 5) && a_pad.w < -0.5 && a_pad.w > -2.5 && a_pad.y == 0.0 && a_pad.z == 0.0;
+    float grow = kind == 2 ? a_p.w * 3.0 + 2.0 : (kind == 6 && a_pad.w <= 0.0) ? ((a_pad.w < -0.5) ? 9.0 : 2.0) : (tail_05 ? 9.0 : ((kind == 0 || kind == 4 || kind == 5 || kind == 8) ? 1.0 : 0.0));
+    vec2 pos = a_rect.xy - grow + corner * (a_rect.zw + 2.0 * grow);
+    if (merged_liquid) pos = mix(u_gb.xy, u_gb.zw, corner);
+    if (kind == 12) pos = vec2(0.0);
+    vec2 at = pos;
+    vec4 vrot = vec4(0.0);
+    if (a_rot.x != 0.0) {
+      float c = cos(a_rot.x), s = sin(a_rot.x);
+      vec2 d = pos - a_rot.yz;
+      at = a_rot.yz + vec2(c * d.x - s * d.y, s * d.x + c * d.y);
+      float k = a_rot.w > 0.5 ? 2.0 : 1.0;
+      vrot = vec4(c * k, s * k, a_rot.yz);
+    }
+    vec2 rel = at - u_origin;
+    gl_Position = vec4(rel.x / u_vp.x * 2.0 - 1.0, 1.0 - rel.y / u_vp.y * 2.0, 0.0, 1.0);
+    v_rot = vrot;
+    v_rect = a_rect; v_p = a_p; v_color = a_color; v_c2 = a_c2; v_clip = a_clip; v_pad = a_pad; v_rc = a_rc; v_rs = a_rs; v_rr = a_rr;
+    if (vid == 2 || vid == 5) {
+      if (kind == 7) {
+        // inked by how light what is under its glass is, looked at round the glass's middle and locally
+        // (bare, slot 23 below 0: one ink for the whole text, from its own box, held over time as its state says)
+        v_color.rgb = a_pad.w < 0.0 ? mb_bare_ink_held(a_color.rgb, a_pad.yz, mb_bare_half(-a_pad.w), mb_bare_state(a_p.z))
+                                    : mb_adaptive_ink_at(a_color.rgb, a_pad.yz, a_pad.w * 0.5, a_rect, a_p.zw, false);
+      } else if (kind == 10 || kind == 11) {
+        // (bare: inked by what is behind the line's or the shape's own middle (a shape's offset in p.zw), one ink for all of it)
+        if (a_pad.w > 0.0) v_color.rgb = mb_adaptive_ink_at(a_color.rgb, a_pad.yz, a_pad.w * 0.5, a_rect, kind == 11 ? a_p.zw : vec2(0.0), true);
+        else if (a_pad.w < 0.0)
+          v_color.rgb = mb_bare_adaptive_ink_at(a_color.rgb, a_rect.xy + a_rect.zw * 0.5 + (kind == 11 ? a_p.zw : vec2(0.0)),
+                                                vec2(max(-a_pad.w * 0.5, 1.0)));
+      } else if (kind == 0 && a_pad.w < 0.0 && !tail_05) {
+        vec4 col = a_color;
+        float ch = max(max(col.r, col.g), col.b) - min(min(col.r, col.g), col.b);
+        vec2 capCenter, capHalf;
+        vec3 cap = ad_sample_ink(a_pad.yz, a_rect.xy + a_rect.zw * 0.5, -a_pad.w * 0.5, false, capCenter, capHalf);
+        int code = int(floor(clamp(cap.z, 0.0, 1.0) * 255.0 + 0.5));
+        float darkT = (code >= 160) ? cap.x : 0.0;
+        if (ch <= 0.08 && luma(col.rgb) < 0.5) {
+          col.rgb = mix(col.rgb, vec3(1.0), darkT);
+          col.a = mix(col.a, (col.a >= 0.75) ? col.a : min(col.a * 1.45, 0.28), darkT);
+        } else if (ch > 0.08 && luma(col.rgb) < 0.35) {
+          col.rgb = mix(col.rgb, min(col.rgb * 1.65 + vec3(0.28, 0.20, 0.18), vec3(1.0)), darkT);
+          col.a = mix(col.a, (col.a >= 0.75) ? col.a : min(col.a * 1.45, 0.36), darkT);
+        }
+        v_color = col;
+      }
+    }
+    if (kind == 1 || kind == 3 || kind == 7) v_p.x = a_rot.x;
+    if (kind == 4 && a_pad.z > 0.5) v_pad.x = a_rot.w;
+    v_oclip = a_oclip; v_orc = a_orc; v_ors = a_ors;
+    vec2 cq = a_rot.w > 0.5 ? at : pos;
+    v_ramp = vec4(a_fadex.y > 0.0 ? (cq.x - a_fadex.x) / a_fadex.y : 2.0, a_fade.y > 0.0 ? (cq.y - a_fade.x) / a_fade.y : 2.0,
+      a_fadex.w > 0.0 ? (a_fadex.z - cq.x) / a_fadex.w : 2.0, a_fade.w > 0.0 ? (a_fade.z - cq.y) / a_fade.w : 2.0);
+  }`;
   const FS = `#version 300 es
   precision highp float;
   precision highp int;
@@ -939,9 +1193,6 @@
   uniform highp sampler2D u_ad;
   uniform vec4 u_ad_box[16];
   uniform int u_ad_n;
-  uniform int u_ad_cur;
-  // the state of bare adaptive words over time (VEIL_FS): a texel a slot, the slot as -(slot + 1) in their p.z
-  uniform highp sampler2D u_veil;
   // the pieces of the frame's shapes (src/ui/shape.mbt: the instances of kind 12 after every one drawn), 2040 fours
   // (136 instances) a row
   uniform highp sampler2D u_segs;
@@ -1200,7 +1451,7 @@
     return vec2(mb_snell_intersect(s_lip - s_cap, ior, H_opt), s_lip);
   }
   #endif
-  #if ONE_KIND < 0 || ONE_KIND == 0 || ONE_KIND == 5 || ONE_KIND == 6 || ONE_KIND == 7 || ONE_KIND == 10 || ONE_KIND == 11 || ONE_KIND == 13
+  #if ONE_KIND < 0 || ONE_KIND == 5 || ONE_KIND == 6 || ONE_KIND == 13
   vec4 backdrop4(vec2 p) {
     return textureLod(u_bd, clamp(p * u_map.xy + u_map.zw, u_uvc.xy, u_uvc.zw), 0.0);
   }
@@ -1210,7 +1461,7 @@
   float luma(vec3 c) { return dot(c, vec3(0.2126, 0.7152, 0.0722)); }
   float mb_ink_luma(vec3 c) { return dot(c * c, vec3(0.2126, 0.7152, 0.0722)); }
   #endif
-  #if ONE_KIND < 0 || ONE_KIND == 0 || ONE_KIND == 6 || ONE_KIND == 7 || ONE_KIND == 10 || ONE_KIND == 11 || ONE_KIND == 13
+  #if ONE_KIND < 0 || ONE_KIND == 6 || ONE_KIND == 13
   float mb_backdrop_luma_rect(vec2 c, vec2 h, float hole_y) {
     float sum = 0.0;
     float mx1 = -1.0, mx2 = -1.0;
@@ -1279,140 +1530,6 @@
     float effBgL = c_eq * c_eq;
     return vec2((1.0 - smoothstep(0.06, 0.34, effBgL)) * (1.0 - extra), 0.0);
   }
-  #endif
-  #if ONE_KIND < 0 || ONE_KIND == 0 || ONE_KIND == 7 || ONE_KIND == 10 || ONE_KIND == 11
-  vec3 ad_sample_ink(vec2 ac, vec2 self_c, float fallback_r, bool prefer_dark, out vec2 capCenter, out vec2 capHalf) {
-    if (u_ad_n > 0) {
-      int best = -1, best_score = -1;
-      float best_d = 1e9;
-      for (int i = 0; i < 16; i++) {
-        if (i >= u_ad_n) break;
-        vec4 box = u_ad_box[i];
-        float d = length(ac - box.xy);
-        if (d <= 2.0) {
-          vec4 px = texelFetch(u_ad, ivec2(i, 0), 0);
-          int code = int(floor(clamp(px.b, 0.0, 1.0) * 255.0 + 0.5));
-          bool slot_dark = (code >= 48 && code <= 95);
-          bool in_strict = (abs(self_c.x - box.x) <= box.z && abs(self_c.y - box.y) <= box.w);
-          bool in_box = (abs(self_c.x - box.x) <= box.z + 2.0 && abs(self_c.y - box.y) <= box.w + 2.0);
-          bool in_cur = ((u_ad_cur & (1 << i)) != 0);
-          int score = (in_strict ? 8 : (in_box ? 4 : 0)) + (in_cur ? 2 : 0) + (slot_dark == prefer_dark ? 1 : 0);
-          if (score > best_score || (score == best_score && d < best_d)) {
-            best = i; best_score = score; best_d = d;
-          }
-        }
-      }
-      if (best < 0) {
-        best_score = -1;
-        best_d = 1e9;
-        for (int i = 0; i < 16; i++) {
-          if (i >= u_ad_n) break;
-          vec4 box = u_ad_box[i];
-          vec2 diff = abs(ac - box.xy);
-          if (diff.x <= box.z + 2.0 && diff.y <= box.w + 2.0) {
-            float d = length(diff);
-            vec4 px = texelFetch(u_ad, ivec2(i, 0), 0);
-            int code = int(floor(clamp(px.b, 0.0, 1.0) * 255.0 + 0.5));
-            bool slot_dark = (code >= 48 && code <= 95);
-            bool in_strict = (abs(self_c.x - box.x) <= box.z && abs(self_c.y - box.y) <= box.w);
-            bool in_box = (abs(self_c.x - box.x) <= box.z + 2.0 && abs(self_c.y - box.y) <= box.w + 2.0);
-            bool in_cur = ((u_ad_cur & (1 << i)) != 0);
-            int score = (in_strict ? 8 : (in_box ? 4 : 0)) + (in_cur ? 2 : 0) + (slot_dark == prefer_dark ? 1 : 0);
-            if (score > best_score || (score == best_score && d < best_d)) {
-              best = i; best_score = score; best_d = d;
-            }
-          }
-        }
-      }
-      if (best >= 0) {
-        vec4 px = texelFetch(u_ad, ivec2(best, 0), 0);
-        capCenter = u_ad_box[best].xy;
-        capHalf = u_ad_box[best].zw;
-        return vec3(mb_unpack16(px.rg), px.a, px.b);
-      }
-    }
-    capCenter = ac;
-    capHalf = vec2(0.0);
-    float bgL = mb_backdrop_luma_rect(ac, vec2(max(fallback_r, 1.0)), prefer_dark ? 0.0 : 1.0);
-    float fbLatch = prefer_dark ? (64.0 / 255.0) : 0.0;
-    return vec3(1.0 - smoothstep(0.06, 0.34, bgL), bgL, fbLatch);
-  }
-  vec3 mb_adaptive_ink_at(vec3 rgb, vec2 ac, float fallback_r, vec4 rect, vec2 sample_off, bool is_icon) {
-    float ch = max(max(rgb.r, rgb.g), rgb.b) - min(min(rgb.r, rgb.g), rgb.b);
-    float origL = luma(rgb);
-    if (ch > 0.08) return rgb;
-    vec2 capCenter, capHalf;
-    vec3 cap = ad_sample_ink(ac, rect.xy + rect.zw * 0.5, fallback_r, origL >= 0.5, capCenter, capHalf);
-    float capsuleDarkT = cap.x;
-    float capsuleBgL = cap.y;
-    float capsuleLatch = cap.z;
-    if (origL >= 0.5) {
-      if (capHalf.x <= 0.0) return rgb;
-      int code = int(floor(clamp(capsuleLatch, 0.0, 1.0) * 255.0 + 0.5));
-      if (code < 48 || code > 95) return rgb;
-      float bgL = capsuleBgL;
-      if (origL < 0.94 && u_uvc.z > u_uvc.x && u_uvc.w > u_uvc.y) {
-        vec2 samplePos = rect.xy + rect.zw * 0.5 + sample_off;
-        if (is_icon) {
-          for (int iy = -1; iy <= 1; iy++) {
-            float py = clamp(samplePos.y + float(iy) * 5.0, capCenter.y - capHalf.y, capCenter.y + capHalf.y);
-            for (int ix = -2; ix <= 2; ix++) {
-              float px = samplePos.x + float(ix) * 4.0;
-              if (px >= capCenter.x - capHalf.x && px <= capCenter.x + capHalf.x) {
-                vec2 guv = vec2(px, py) * u_map.xy + u_map.zw;
-                if (guv.x >= u_uvc.x && guv.x <= u_uvc.z && guv.y >= u_uvc.y && guv.y <= u_uvc.w) {
-                  bgL = max(bgL, mb_ink_luma(backdrop(vec2(px, py))));
-                }
-              }
-            }
-          }
-        } else {
-          for (int iy = -1; iy <= 1; iy++) {
-            float py = clamp(samplePos.y + float(iy) * 5.0, capCenter.y - capHalf.y, capCenter.y + capHalf.y);
-            for (int ix = -12; ix <= 12; ix++) {
-              float px = samplePos.x + float(ix) * 8.0;
-              if (px >= capCenter.x - capHalf.x && px <= capCenter.x + capHalf.x) {
-                vec2 guv = vec2(px, py) * u_map.xy + u_map.zw;
-                if (guv.x >= u_uvc.x && guv.x <= u_uvc.z && guv.y >= u_uvc.y && guv.y <= u_uvc.w) {
-                  bgL = max(bgL, mb_ink_luma(backdrop(vec2(px, py))));
-                }
-              }
-            }
-          }
-        }
-      }
-      float liftW = smoothstep(0.03, 0.08, bgL);
-      return mix(rgb, max(rgb, vec3(0.95)), liftW);
-    }
-    int code = int(floor(clamp(capsuleLatch, 0.0, 1.0) * 255.0 + 0.5));
-    if (code >= 160) {
-      float inkT = smoothstep(0.0, 1.0, capsuleDarkT);
-      float lightL = clamp(1.06 - origL, 0.68, 0.98);
-      return mix(rgb, vec3(lightL), inkT);
-    }
-    if (origL > 0.16) {
-      float darkT = smoothstep(0.0, 1.0, capsuleDarkT);
-      return mix(rgb, min(rgb, vec3(0.20)), darkT);
-    }
-    return rgb;
-  }
-  #if ONE_KIND < 0 || ONE_KIND == 7 || ONE_KIND == 10 || ONE_KIND == 11
-  ${BARE_INK_GLSL}
-  vec3 mb_bare_adaptive_ink_at(vec3 rgb, vec2 ac, vec2 h) {
-    return mb_bare_ink_pick(rgb, mb_backdrop_wcag_range(ac, max(h, vec2(1.0))));
-  }
-  // (bare words' ink, their box ac ± h: between their ink on the light side of grey and on the dark side as their state
-  // says (st.g, eased over time: VEIL_FS), or picked now where they have none)
-  vec3 mb_bare_ink_held(vec3 rgb, vec2 ac, vec2 h, vec4 st) {
-    if (st.a < 0.5) return mb_bare_adaptive_ink_at(rgb, ac, h);
-    float bg = mb_backdrop_wcag_luma_rect(ac, max(h, vec2(1.0)));
-    return mix(mb_bare_ink_for(rgb, min(bg, 0.1791)), mb_bare_ink_for(rgb, max(bg, 0.1792)), st.g);
-  }
-  // (the state of bare words whose slot the host put in p.z, as -(slot + 1); none: a = 0)
-  vec4 mb_bare_state(float pz) {
-    return pz < 0.0 ? texelFetch(u_veil, ivec2(int(-pz + 0.5) - 1, 0), 0) : vec4(0.0);
-  }
-  #endif
   #endif
   // how much of the pixel at p its rounded clip keeps (r: the corners' radii, top left, then clockwise; s: how smooth
   // each is), its edge covered as a box's own (0.5 - d * scale), so what it cuts meets the ground of the box that cuts it
@@ -1506,9 +1623,6 @@
         for (int i = first; i < first + n; i++) { int t = (i / 6) * 15 + mb_seg_slot(i); w += mb_path_rows(texelFetch(u_segs, ivec2(t % 2040, t / 2040), 0), v_rect, p, u_scale); }
         a = mb_path_cover(w, v_c2.z);
       }
-      if (v_pad.w > 0.0) col.rgb = mb_adaptive_ink_at(col.rgb, v_pad.yz, v_pad.w * 0.5, v_rect, v_p.zw, true);
-      // (bare: inked by what is behind the shape's own middle, its offset in p.zw, one ink for all of it)
-      else if (v_pad.w < 0.0) col.rgb = mb_bare_adaptive_ink_at(col.rgb, v_rect.xy + v_rect.zw * 0.5 + v_p.zw, vec2(max(-v_pad.w * 0.5, 1.0)));
       o = vec4(col.rgb, 1.0) * col.a * a;
       return;
     }
@@ -1529,8 +1643,6 @@
         float h = clamp(dot(lp - a, ab) / max(dot(ab, ab), 1e-8), 0.0, 1.0);
         d = length(lp - a - ab * h) - v_p.x;
       }
-      if (v_pad.w > 0.0) col.rgb = mb_adaptive_ink_at(col.rgb, v_pad.yz, v_pad.w * 0.5, v_rect, vec2(0.0), true);
-      else if (v_pad.w < 0.0) col.rgb = mb_bare_adaptive_ink_at(col.rgb, v_rect.xy + v_rect.zw * 0.5, vec2(max(-v_pad.w * 0.5, 1.0)));
       o = vec4(col.rgb, 1.0) * col.a * clamp(0.5 - d * u_scale, 0.0, 1.0);
       return;
     }
@@ -1550,17 +1662,7 @@
       vec2 at = vec2(v_c2.x, v_c2.y - layer * ${ATLAS}.0);
       vec2 uv = clamp(at + tex, at + 0.5, at + v_c2.zw - 0.5) / ${ATLAS}.0;
       vec4 t = texture(u_atlas, vec3(uv, layer));
-      #if ONE_KIND < 0 || ONE_KIND == 7
-      if (kind == 7) {
-        // inked by how light what is under its glass is, looked at round the glass's middle and locally
-        // (bare, slot 23 below 0: one ink for the whole text, from its own box, held over time as its state says)
-        vec3 ink = v_pad.w < 0.0 ? mb_bare_ink_held(col.rgb, v_pad.yz, mb_bare_half(-v_pad.w), mb_bare_state(v_p.z))
-                                 : mb_adaptive_ink_at(col.rgb, v_pad.yz, v_pad.w * 0.5, v_rect, v_p.zw, false);
-        o = vec4(ink, 1.0) * (t.a * col.a);
-        return;
-      }
-      #endif
-      o = kind == 1 ? vec4(col.rgb, 1.0) * (t.a * col.a) : t * col.a;
+      o = (kind == 1 || kind == 7) ? vec4(col.rgb, 1.0) * (t.a * col.a) : t * col.a;
       return;
     }
     #endif
@@ -2643,20 +2745,6 @@
     }
     #endif
     #if ONE_KIND < 0 || ONE_KIND == 0
-    if (kind == 0 && v_pad.w < 0.0 && !tail_05) {
-      float ch = max(max(col.r, col.g), col.b) - min(min(col.r, col.g), col.b);
-      vec2 capCenter, capHalf;
-      vec3 cap = ad_sample_ink(v_pad.yz, v_rect.xy + v_rect.zw * 0.5, -v_pad.w * 0.5, false, capCenter, capHalf);
-      int code = int(floor(clamp(cap.z, 0.0, 1.0) * 255.0 + 0.5));
-      float darkT = (code >= 160) ? cap.x : 0.0;
-      if (ch <= 0.08 && luma(col.rgb) < 0.5) {
-        col.rgb = mix(col.rgb, vec3(1.0), darkT);
-        col.a = mix(col.a, (col.a >= 0.75) ? col.a : min(col.a * 1.45, 0.28), darkT);
-      } else if (ch > 0.08 && luma(col.rgb) < 0.35) {
-        col.rgb = mix(col.rgb, min(col.rgb * 1.65 + vec3(0.28, 0.20, 0.18), vec3(1.0)), darkT);
-        col.a = mix(col.a, (col.a >= 0.75) ? col.a : min(col.a * 1.45, 0.36), darkT);
-      }
-    }
     vec4 fill = vec4(col.rgb, 1.0) * col.a;
     if (v_p.z > 0.0) {
       float inner = clamp(0.5 - (d + v_p.z) * u_scale, 0.0, 1.0);
@@ -3142,9 +3230,10 @@
   }
 
   // program `idx` (MB_KINDS: of any kind) compiled and linked, not waited for
+  const needsVsAd = (kind) => kind === -1 || kind === 0 || kind === 7 || kind === 10 || kind === 11;
   function startProg(idx) {
     const kind = idx === MB_KINDS ? -1 : idx;
-    return startLink(vs, `#version 300 es\n#define ONE_KIND ${kind}\n` + FS.slice('#version 300 es\n'.length), 'kind ' + kind);
+    return startLink(needsVsAd(kind) ? vsAd : vs, `#version 300 es\n#define ONE_KIND ${kind}\n` + FS.slice('#version 300 es\n'.length), 'kind ' + kind);
   }
 
   // a kind's program waited for and its samplers set, or null where its context is lost
@@ -3374,6 +3463,7 @@
     PU = {};
     ADU = {};
     vs = compileRaw(gl.VERTEX_SHADER, VS);
+    vsAd = compileRaw(gl.VERTEX_SHADER, VS_AD);
     // (the programs nearly every frame draws with, started now and linked while the program starts; none waited for
     // here, each as a frame first draws with it, so a frame never waits on one it does not draw with)
     pendingRect = startLink(vs, FS_RECT, 'rect');
@@ -10140,7 +10230,7 @@
   const rolesKept = new Map();
   function winSave(s) {
     Object.assign(s, {
-      canvas, gl, vs, prog, progs, progFlat, ufVp, progRect, urVp, urScale, urTop, progGen, progNow, post, adProg, vao, instBuf, blCompVao, blCompBuf, atlasTex, standTex, ta, pw, U, PU, ADU,
+      canvas, gl, vs, vsAd, prog, progs, progFlat, ufVp, progRect, urVp, urScale, urTop, progGen, progNow, post, adProg, vao, instBuf, blCompVao, blCompBuf, atlasTex, standTex, ta, pw, U, PU, ADU,
       extParallel, pvs, progsAll, progsScans, glGen, prewarmQueued, pendingProgs, pendingFlat, pendingRect, pendingPost, pendingAd,
       cssW, cssH, dpr, curW, curH, curScale, rectLeft, rectTop, rectValid, sizeDirty, sizeObserver,
       lv, lvW, lvH, bdTex, blTex, blFb, blW, blH, blPy, blPyW, blPyH, glassSlots, glassSlotsClock, glassFrameSeq, adTex, adFb, adCur, adSlots, veil, adLastTime, adFrameSerial, adSettling, adRaf, lastN, lastR, lastG, lastB, lastKept, f32,
@@ -10151,7 +10241,7 @@
   }
   function winLoad(s) {
     ({
-      canvas, gl, vs, prog, progs, progFlat, ufVp, progRect, urVp, urScale, urTop, progGen, progNow, post, adProg, vao, instBuf, blCompVao, blCompBuf, atlasTex, standTex, ta, pw, U, PU, ADU,
+      canvas, gl, vs, vsAd, prog, progs, progFlat, ufVp, progRect, urVp, urScale, urTop, progGen, progNow, post, adProg, vao, instBuf, blCompVao, blCompBuf, atlasTex, standTex, ta, pw, U, PU, ADU,
       extParallel, pvs, progsAll, progsScans, glGen, prewarmQueued, pendingProgs, pendingFlat, pendingRect, pendingPost, pendingAd,
       cssW, cssH, dpr, curW, curH, curScale, rectLeft, rectTop, rectValid, sizeDirty, sizeObserver,
       lv, lvW, lvH, bdTex, blTex, blFb, blW, blH, blPy, blPyW, blPyH, glassSlots, glassSlotsClock, glassFrameSeq, adTex, adFb, adCur, adSlots, veil, adLastTime, adFrameSerial, adSettling, adRaf, lastN, lastR, lastG, lastB, lastKept, f32,
@@ -10387,12 +10477,13 @@
           for (const t of s.veil.tex) if (t) sg.deleteTexture(t);
         }
         if (s.vs) sg.deleteShader(s.vs);
+        if (s.vsAd) sg.deleteShader(s.vsAd);
         const loser = sg.getExtension('WEBGL_lose_context');
         if (loser) loser.loseContext();
       } catch (err) { /* its context gone */ }
     }
     Object.assign(s, {
-      gl: null, vs: null, prog: null, progs: new Array(MB_KINDS + 1).fill(null), progFlat: null, ufVp: null, progRect: null, urVp: null, urScale: null, urTop: null,
+      gl: null, vs: null, vsAd: null, prog: null, progs: new Array(MB_KINDS + 1).fill(null), progFlat: null, ufVp: null, progRect: null, urVp: null, urScale: null, urTop: null,
       extParallel: null, pvs: null, progsAll: false, progsScans: 0, pendingFlat: null, pendingRect: null, pendingPost: null, pendingAd: null,
       glGen: (s.glGen || 0) + 1, prewarmQueued: false, pendingProgs: new Array(MB_KINDS + 1).fill(null),
       progGen: 0, progNow: null, post: null, vao: null, instBuf: null, blCompVao: null, blCompBuf: null, atlasTex: null, standTex: null, segsTex: null, segsHad: null,
@@ -10512,7 +10603,7 @@
     const s = {
       wid, win: child, role, minW, minH, closed: false, closing: false, pending: false, raf: 0, wake: { at: -1 },
       texs: new Map(),
-      canvas: ccanvas, gl: null, vs: null, prog: null, progs: new Array(MB_KINDS + 1).fill(null), progFlat: null,
+      canvas: ccanvas, gl: null, vs: null, vsAd: null, prog: null, progs: new Array(MB_KINDS + 1).fill(null), progFlat: null,
       extParallel: null, pvs: null, progsAll: false, progsScans: 0, pendingFlat: null, pendingRect: null, pendingPost: null, pendingAd: null,
       glGen: 0, prewarmQueued: false, pendingProgs: new Array(MB_KINDS + 1).fill(null),
       ufVp: null, progRect: null, urVp: null, urScale: null, urTop: null, progGen: 0, progNow: null, post: null, vao: null, instBuf: null, blCompVao: null, blCompBuf: null, atlasTex: null, standTex: null, ta: cta, pw: cpw,
