@@ -19,8 +19,8 @@
 // ready in the archive's place. Anything wrong with it is said on the update's log and the archive downloaded whole as
 // ever. The made tar, kept until it is in place or another build is asked for, is taken again by a later start.
 #include <glib/gstdio.h>
-#include <libsoup/soup.h>
 #include <sys/utsname.h>
+#include "linux_soup.h"
 #include "update_delta.h"
 
 static char *own_exe;  // the program's path as it started (inside `$XDG_DATA_HOME/<id>/releases/<build>/`)
@@ -255,8 +255,13 @@ static void update_tell(mb_outside_fn tell) {
 
 // One try of the download (its bytes appended to the part as they come): whether the file is whole, or why not
 // (`retry`: a cut connection or the server's trouble, tried again; else given up at once).
-static int update_fetch(const char *url, const char *part, gint64 size, int *retry, char **why) {
+static int update_fetch_with_soup(const MbSoupApi *soup, const char *url, const char *part, gint64 size, int *retry,
+                                  char **why) {
   *retry = 0;
+  if (!soup) {
+    *why = g_strdup("libsoup-3.0 not available");
+    return 0;
+  }
   FILE *out = fopen(part, "ab");
   if (!out) {
     *why = g_strdup_printf("can't write %s", part);
@@ -264,19 +269,25 @@ static int update_fetch(const char *url, const char *part, gint64 size, int *ret
   }
   fseeko(out, 0, SEEK_END);
   gint64 done = ftello(out);
-  SoupSession *s = soup_session_new_with_options("timeout", 30, NULL);
-  SoupMessage *m = soup_message_new("GET", url);
+  SoupSession *s = soup->soup_session_new();
+  if (!s) {
+    *why = g_strdup("soup_session_new failed");
+    fclose(out);
+    return 0;
+  }
+  soup->soup_session_set_timeout(s, 30);
+  SoupMessage *m = soup->soup_message_new("GET", url);
   int ok = 0;
   if (!m) {
     *why = g_strdup_printf("no such address: %s", url);
     goto end;
   }
-  SoupMessageHeaders *h = soup_message_get_request_headers(m);
-  soup_message_headers_append(h, "Cache-Control", "no-cache");
-  if (done > 0) soup_message_headers_set_range(h, done, -1);
+  SoupMessageHeaders *h = soup->soup_message_get_request_headers(m);
+  soup->soup_message_headers_append(h, "Cache-Control", "no-cache");
+  if (done > 0) soup->soup_message_headers_set_range(h, done, -1);
   GError *e = NULL;
-  GInputStream *in = soup_session_send(s, m, NULL, &e);
-  guint status = soup_message_get_status(m);
+  GInputStream *in = soup->soup_session_send(s, m, NULL, &e);
+  guint status = soup->soup_message_get_status(m);
   // asked from its end: it is all here
   if (status == 416) {
     ok = 1;
@@ -316,6 +327,10 @@ end:
   g_object_unref(s);
   if (out) fclose(out);
   return ok;
+}
+
+static int update_fetch(const char *url, const char *part, gint64 size, int *retry, char **why) {
+  return update_fetch_with_soup(mb_soup_load(), url, part, size, retry, why);
 }
 
 static char *update_sha256(const char *path) {

@@ -24,8 +24,8 @@
 #include <string.h>
 #include <gtk/gtk.h>
 #include <gdk-pixbuf/gdk-pixbuf.h>
-#include <libsoup/soup.h>
 #include "linux.h"
+#include "linux_soup.h"
 #include "mini_json.h"  // the app's head of an answer
 #include "web_audio_hook.h"
 
@@ -640,11 +640,12 @@ static void on_scheme(void *request, gpointer data) {
   g_string_append(e, ",\"headers\":[");
   int page = 0, first = 1;
   SoupMessageHeaders *hs = wk.webkit_uri_scheme_request_get_http_headers(request);
-  if (hs) {
-    SoupMessageHeadersIter it;
+  const MbSoupApi *soup = hs ? mb_soup_load() : NULL;
+  if (hs && soup) {
+    MbSoupMessageHeadersIter it;
     const char *k, *val;
-    soup_message_headers_iter_init(&it, hs);
-    while (soup_message_headers_iter_next(&it, &k, &val)) {
+    soup->soup_message_headers_iter_init(&it, hs);
+    while (soup->soup_message_headers_iter_next(&it, &k, &val)) {
       if (!first) g_string_append_c(e, ',');
       first = 0;
       g_string_append_c(e, '[');
@@ -1181,7 +1182,7 @@ moonbit_bytes_t mb_host_view_site_body(int32_t vid, int32_t req) {
 }
 
 // [[k,v]…] as JSON text (the app's head) as the answer's headers, its Content-Type its type
-static void head_pairs(const char *json, SoupMessageHeaders *hs, char **type) {
+static void head_pairs(const char *json, const MbSoupApi *soup, SoupMessageHeaders *hs, char **type) {
   jv head = {0};
   const char *p = json;
   if (json && jparse(&p, &head, 0) && head.kind == 'a')
@@ -1192,7 +1193,7 @@ static void head_pairs(const char *json, SoupMessageHeaders *hs, char **type) {
         g_free(*type);
         *type = g_strdup(kv->at[1].s);
       }
-      soup_message_headers_append(hs, kv->at[0].s, kv->at[1].s);
+      if (soup && hs) soup->soup_message_headers_append(hs, kv->at[0].s, kv->at[1].s);
     }
   jv_free(&head);
 }
@@ -1204,9 +1205,10 @@ void mb_host_view_site_head(int32_t vid, int32_t req, int32_t status, moonbit_st
   q->headed = 1;
   // a redirect's status as Android's: 200
   if (status < 200 || status > 599 || (status >= 300 && status <= 399)) status = 200;
-  SoupMessageHeaders *hs = soup_message_headers_new(SOUP_MESSAGE_HEADERS_RESPONSE);
+  const MbSoupApi *soup = mb_soup_load();
+  SoupMessageHeaders *hs = soup ? soup->soup_message_headers_new(MB_SOUP_HEADERS_RESPONSE) : NULL;
   char *json = utf8(headers), *type = NULL;
-  head_pairs(json, hs, &type);
+  head_pairs(json, soup, hs, &type);
   g_free(json);
   // its body as the app sends it: the page has each part as it comes (an event stream's events as they are sent)
   q->answer = g_object_new(body_get_type(), NULL);
@@ -1214,7 +1216,7 @@ void mb_host_view_site_head(int32_t vid, int32_t req, int32_t status, moonbit_st
   void *r = wk.webkit_uri_scheme_response_new(G_INPUT_STREAM(q->answer), -1);
   wk.webkit_uri_scheme_response_set_status(r, (guint)status, NULL);
   if (type) wk.webkit_uri_scheme_response_set_content_type(r, type);
-  wk.webkit_uri_scheme_response_set_http_headers(r, hs);  // (its own now)
+  if (hs) wk.webkit_uri_scheme_response_set_http_headers(r, hs);  // (its own now)
   wk.webkit_uri_scheme_request_finish_with_response(q->request, r);
   g_object_unref(r);
   g_free(type);

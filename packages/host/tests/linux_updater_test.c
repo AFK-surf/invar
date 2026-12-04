@@ -1,12 +1,15 @@
 // Native unit test for Linux slot-trial updater host hooks (`linux_update.h` + `linux_life.h` path helper).
 #define _POSIX_C_SOURCE 200809L
+#include <arpa/inet.h>
 #include <assert.h>
 #include <errno.h>
 #include <glib.h>
+#include <netinet/in.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -222,6 +225,193 @@ static void test_bad_build_and_health_commit(const char *tmp) {
   g_free(xdg_data);
 }
 
+typedef struct {
+  int listen_fd;
+  int saw_range_8;
+  int saw_range_16;
+  int saw_no_cache;
+} SoupLoopbackServer;
+
+static void send_all(int fd, const char *data, size_t len) {
+  size_t off = 0;
+  while (off < len) {
+    ssize_t n = send(fd, data + off, len - off, MSG_NOSIGNAL);
+    if (n <= 0) break;
+    off += (size_t)n;
+  }
+}
+
+static gpointer soup_loopback_thread(gpointer arg) {
+  SoupLoopbackServer *srv = (SoupLoopbackServer *)arg;
+  for (int i = 0; i < 4; i++) {
+    int cfd = accept(srv->listen_fd, NULL, NULL);
+    if (cfd < 0) break;
+    char req[4096];
+    size_t got = 0;
+    while (got + 1 < sizeof req) {
+      ssize_t n = recv(cfd, req + got, sizeof req - 1 - got, 0);
+      if (n <= 0) break;
+      got += (size_t)n;
+      req[got] = '\0';
+      if (strstr(req, "\r\n\r\n")) break;
+    }
+    if (i == 0) {
+      if (strstr(req, "Cache-Control: no-cache") || strstr(req, "cache-control: no-cache")) srv->saw_no_cache = 1;
+      const char *resp =
+          "HTTP/1.1 200 OK\r\n"
+          "Content-Length: 16\r\n"
+          "Connection: close\r\n\r\n"
+          "01234567";
+      send_all(cfd, resp, strlen(resp));
+    } else if (i == 1) {
+      if (strstr(req, "Range: bytes=8-") || strstr(req, "range: bytes=8-")) srv->saw_range_8 = 1;
+      const char *resp =
+          "HTTP/1.1 206 Partial Content\r\n"
+          "Content-Length: 8\r\n"
+          "Content-Range: bytes 8-15/16\r\n"
+          "Connection: close\r\n\r\n"
+          "89abcdef";
+      send_all(cfd, resp, strlen(resp));
+    } else if (i == 2) {
+      if (strstr(req, "Range: bytes=16-") || strstr(req, "range: bytes=16-")) srv->saw_range_16 = 1;
+      const char *resp =
+          "HTTP/1.1 416 Range Not Satisfiable\r\n"
+          "Content-Length: 0\r\n"
+          "Connection: close\r\n\r\n";
+      send_all(cfd, resp, strlen(resp));
+    } else {
+      const char *resp =
+          "HTTP/1.1 200 OK\r\n"
+          "Content-Length: 4\r\n"
+          "Connection: close\r\n\r\n"
+          "PNG!";
+      send_all(cfd, resp, strlen(resp));
+    }
+    close(cfd);
+  }
+  close(srv->listen_fd);
+  return NULL;
+}
+
+static void test_dlopen_libsoup(const char *tmp) {
+  // 1. Missing shared object MUST fail cleanly and zero all function pointers.
+  MbSoupApi missing;
+  memset(&missing, 0x5a, sizeof missing);
+  assert(mb_soup_load_from("libinvar_nonexistent_soup_999.so.0", &missing) == 0);
+  assert(missing.soup_session_new == NULL);
+  assert(missing.soup_message_headers_iter_next == NULL);
+
+  // 2. When libsoup is unavailable, `update_fetch_with_soup(NULL, ...)` fails cleanly without retry or creating `.part`.
+  char *no_soup_part = g_build_filename(tmp, "no_soup.part", NULL);
+  int retry = 1;
+  char *why = NULL;
+  assert(update_fetch_with_soup(NULL, "http://127.0.0.1:1/pkg.tar.gz", no_soup_part, 16, &retry, &why) == 0);
+  assert(retry == 0);
+  assert(why != NULL && strstr(why, "libsoup-3.0") != NULL);
+  assert(!g_file_test(no_soup_part, G_FILE_TEST_EXISTS));
+  g_free(why);
+  g_free(no_soup_part);
+
+  // 3. Live dlopen("libsoup-3.0.so.0") ABI + loopback HTTP download/resume + header iterator round-trip.
+  const MbSoupApi *soup = mb_soup_load();
+  const char *req_soup = getenv("INVAR_REQUIRE_LIBSOUP");
+  if (!soup) {
+    assert(!(req_soup && strcmp(req_soup, "1") == 0));
+    printf("linux_updater_test: libsoup-3.0.so.0 not installed; skipped live HTTP dlopen subtest\n");
+    return;
+  }
+
+  // Exercise SoupMessageHeaders + MbSoupMessageHeadersIter layout used by linux_views.c.
+  SoupMessageHeaders *hdrs = soup->soup_message_headers_new(MB_SOUP_HEADERS_RESPONSE);
+  assert(hdrs != NULL);
+  soup->soup_message_headers_append(hdrs, "Content-Type", "text/html");
+  soup->soup_message_headers_append(hdrs, "X-Invar-Test", "dlopen-ok");
+  MbSoupMessageHeadersIter it;
+  const char *k = NULL, *v = NULL;
+  int saw_ct = 0, saw_custom = 0;
+  soup->soup_message_headers_iter_init(&it, hdrs);
+  while (soup->soup_message_headers_iter_next(&it, &k, &v)) {
+    if (!g_ascii_strcasecmp(k, "Content-Type") && !strcmp(v, "text/html")) saw_ct = 1;
+    if (!g_ascii_strcasecmp(k, "X-Invar-Test") && !strcmp(v, "dlopen-ok")) saw_custom = 1;
+  }
+  assert(saw_ct == 1 && saw_custom == 1);
+  soup->soup_message_headers_unref(hdrs);
+
+  // Start ephemeral loopback server on 127.0.0.1:0 (bypass any ambient HTTP proxy env vars).
+  unsetenv("http_proxy");
+  unsetenv("HTTP_PROXY");
+  unsetenv("all_proxy");
+  unsetenv("ALL_PROXY");
+  assert(setenv("no_proxy", "127.0.0.1,localhost", 1) == 0);
+  assert(setenv("NO_PROXY", "127.0.0.1,localhost", 1) == 0);
+  int lfd = socket(AF_INET, SOCK_STREAM, 0);
+  assert(lfd >= 0);
+  struct sockaddr_in addr;
+  memset(&addr, 0, sizeof addr);
+  addr.sin_family = AF_INET;
+  addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  addr.sin_port = 0;
+  assert(bind(lfd, (struct sockaddr *)&addr, sizeof addr) == 0);
+  assert(listen(lfd, 8) == 0);
+  socklen_t alen = sizeof addr;
+  assert(getsockname(lfd, (struct sockaddr *)&addr, &alen) == 0);
+  uint16_t port = ntohs(addr.sin_port);
+
+  SoupLoopbackServer srv = {.listen_fd = lfd, .saw_range_8 = 0, .saw_range_16 = 0, .saw_no_cache = 0};
+  GThread *th = g_thread_new("soup-loopback", soup_loopback_thread, &srv);
+  char *url = g_strdup_printf("http://127.0.0.1:%u/pkg.tar.gz", (unsigned)port);
+  char *part = g_build_filename(tmp, "dlopen_resume.part", NULL);
+
+  // Attempt 1: truncated 200 OK (8/16 bytes) -> retryable partial download.
+  why = NULL;
+  assert(update_fetch(url, part, 16, &retry, &why) == 0);
+  assert(retry == 1);
+  assert(why != NULL);
+  g_free(why);
+  gchar *body = NULL;
+  gsize body_len = 0;
+  assert(g_file_get_contents(part, &body, &body_len, NULL));
+  assert(body_len == 8 && memcmp(body, "01234567", 8) == 0);
+  g_free(body);
+
+  // Attempt 2: Range: bytes=8- -> 206 Partial Content -> completes exact 16-byte payload.
+  why = NULL;
+  assert(update_fetch(url, part, 16, &retry, &why) == 1);
+  assert(why == NULL);
+  body = NULL;
+  body_len = 0;
+  assert(g_file_get_contents(part, &body, &body_len, NULL));
+  assert(body_len == 16 && memcmp(body, "0123456789abcdef", 16) == 0);
+  g_free(body);
+
+  // Attempt 3: already-complete file -> Range: bytes=16- -> 416 -> treated as complete.
+  why = NULL;
+  assert(update_fetch(url, part, 16, &retry, &why) == 1);
+  assert(why == NULL);
+
+  // Attempt 4: soup_session_send_and_read path used by linux_image.c.
+  SoupSession *s = soup->soup_session_new();
+  assert(s != NULL);
+  SoupMessage *m = soup->soup_message_new("GET", url);
+  assert(m != NULL);
+  GBytes *img_bytes = soup->soup_session_send_and_read(s, m, NULL, NULL);
+  assert(img_bytes != NULL);
+  assert(soup->soup_message_get_status(m) == MB_SOUP_STATUS_OK);
+  gsize img_len = 0;
+  const char *img_ptr = (const char *)g_bytes_get_data(img_bytes, &img_len);
+  assert(img_len == 4 && memcmp(img_ptr, "PNG!", 4) == 0);
+  g_bytes_unref(img_bytes);
+  g_object_unref(m);
+  g_object_unref(s);
+
+  g_thread_join(th);
+  assert(srv.saw_no_cache == 1);
+  assert(srv.saw_range_8 == 1);
+  assert(srv.saw_range_16 == 1);
+  g_free(part);
+  g_free(url);
+}
+
 int main(void) {
   char tmpl[] = "/tmp/invar_linux_updater_test_XXXXXX";
   char *tmp = mkdtemp(tmpl);
@@ -234,6 +424,7 @@ int main(void) {
   test_build_from_filename();
   test_slot_launcher_resolution(tmp);
   test_bad_build_and_health_commit(tmp);
+  test_dlopen_libsoup(tmp);
 
   char *rm_argv[] = {"rm", "-rf", tmp, NULL};
   g_spawn_sync(NULL, rm_argv, NULL, G_SPAWN_SEARCH_PATH, NULL, NULL, NULL, NULL, NULL, NULL);

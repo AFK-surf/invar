@@ -687,7 +687,7 @@ def cmd_doctor(args):
     if sys_os == "linux":
         cc = shutil.which("cc") or shutil.which("gcc") or shutil.which("clang")
         pkg_cfg = shutil.which("pkg-config")
-        req_libs = ["gtk4", "epoxy", "pangocairo", "pangoft2", "fontconfig", "gdk-pixbuf-2.0", "libsoup-3.0", "zlib"]
+        req_libs = ["gtk4", "epoxy", "pangocairo", "pangoft2", "fontconfig", "gdk-pixbuf-2.0", "zlib"]
         missing_libs = []
         if pkg_cfg:
             for lib in req_libs:
