@@ -3471,7 +3471,7 @@ static int ad_advance_cur_mask(MBRenderWin *w, const float *f, int32_t start, in
         float cy = merged_liquid ? (gb[1] + gb[3]) * 0.5f : (b[1] + b[3] * 0.5f);
         int sid = -1;
         for (int s = 0; s < MB_ADAPTIVE_MAX; s++) {
-          if (w->ad_slots[s].active && w->ad_slots[s].seen_serial == serial &&
+          if (w->ad_slots[s].active && (serial == 0 || w->ad_slots[s].seen_serial == serial) &&
               ((w->ad_slots[s].is_dark > 0) == (is_dark > 0)) &&
               hypotf(cx - w->ad_slots[s].cx, cy - w->ad_slots[s].cy) <= 2.0f) {
             sid = s;
@@ -5076,7 +5076,7 @@ static void encode(id<MTLCommandBuffer> cb, id<MTLTexture> target, id<MTLRenderP
       }
       // merged liquid (merge > 0): the group as one shape, drawn once; unmerged liquid and frosted: each instance
       if (shows) {
-        if (ad_dt >= 0.0 && cur_target == target &&
+        if (at_win && cur_target == target &&
             ad_advance_cur_mask(at_win, f, start, end, gu.gb, ad_serial, new_capture)) {
           ad_fill_gu(at_win);
           [enc setVertexBytes:&gu length:sizeof gu atIndex:2];

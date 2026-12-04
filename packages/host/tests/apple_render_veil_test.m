@@ -257,6 +257,18 @@ int main(void) {
       int overlap_lt[3];
       pixel_at(160, 120, overlap_lt);
       CHECK(overlap_lt[0] >= 150 && overlap_lt[0] <= 195);
+      // Also verify read-only snapshot/drawn_pixels path (ad_mode == 0) preserves ad_cur_mask
+      {
+        int fw = 0, fh = 0;
+        uint8_t *snap = read_last(&fw, &fh);
+        CHECK(snap != NULL && fw == 800 && fh == 600);
+        if (snap && fw == 800 && fh == 600) {
+          size_t si = ((size_t)(120 * 2) * (size_t)fw + (size_t)(160 * 2)) * 4;
+          int snap_r = snap[si + 2];
+          CHECK(snap_r >= 150 && snap_r <= 195);
+        }
+        free(snap);
+      }
 
       // Case 5: mostly dark backdrop (0.01) + small 10x10 white patch directly behind the 0.68 gray glyph
       // under dark adaptive glass (140x40). Only 1 of 15 capsule samples hits the patch, so the trimmed mean

@@ -3918,7 +3918,7 @@ static int ad_advance_cur_mask(RenderWin *w, const float *f, int32_t start, int3
                                uint64_t serial, int reset) {
   if (!w) return 0;
   uint32_t mask = reset ? 0u : w->ad_cur_mask;
-  if (ad_mode > 0 && start < end) {
+  if (ad_mode >= 0 && start < end) {
     const float *a = f + (size_t)start * MB_INST;
     if ((int)(a[5] + 0.5f) == 6) {
       int merged_liquid = a[23] > 0.0f;
@@ -3935,7 +3935,7 @@ static int ad_advance_cur_mask(RenderWin *w, const float *f, int32_t start, int3
         float cy = merged_liquid ? (gb[1] + gb[3]) * 0.5f : (b[1] + b[3] * 0.5f);
         int sid = -1;
         for (int s = 0; s < MB_ADAPTIVE_MAX; s++) {
-          if (w->ad_slots[s].active && w->ad_slots[s].seen_serial == serial &&
+          if (w->ad_slots[s].active && (ad_mode == 0 || w->ad_slots[s].seen_serial == serial) &&
               ((w->ad_slots[s].is_dark > 0) == (is_dark > 0)) &&
               hypotf(cx - w->ad_slots[s].cx, cy - w->ad_slots[s].cy) <= 2.0f) {
             sid = s;

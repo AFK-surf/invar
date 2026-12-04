@@ -2118,10 +2118,18 @@ int main(void) {
         int overlap_lt = p5[px_center];
         free(p5);
         CHECK(overlap_lt >= 150 && overlap_lt <= 195);
+        // Also verify read-only snapshot path (draw_kept_read: ad_mode == 0) preserves ad_cur_mask
+        draw_kept_read();
+        unsigned char *p5r = pixels_of_fb(read_fb);
+        int overlap_lt_rd = p5r[px_center];
+        free(p5r);
+        epoxy_glBindFramebuffer(GL_FRAMEBUFFER, test_fb);
+        current_draw_fb = test_fb;
+        CHECK(overlap_lt_rd >= 150 && overlap_lt_rd <= 195);
         CHECK(feedback_loops == 0 && glGetError() == GL_NO_ERROR);
         if (failed == f0) {
-          printf("gles_render: dark_glass_adaptive_ink_and_cur_mask ok (bright_dk=%d dark_dk=%d bright_lt=%d patch_dk=%d overlap_lt=%d)\n",
-                 bright_dk, dark_dk, bright_lt, patch_dk, overlap_lt);
+          printf("gles_render: dark_glass_adaptive_ink_and_cur_mask ok (bright_dk=%d dark_dk=%d bright_lt=%d patch_dk=%d overlap_lt=%d/%d)\n",
+                 bright_dk, dark_dk, bright_lt, patch_dk, overlap_lt, overlap_lt_rd);
         }
       }
     }

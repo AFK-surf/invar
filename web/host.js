@@ -3895,7 +3895,7 @@
   }
   function adAdvanceCurMask(start, end, gb, serial, reset) {
     let mask = reset ? 0 : adCurMask;
-    if (adMode > 0 && start < end) {
+    if (adMode >= 0 && start < end) {
       const a = start * INST;
       if (Math.round(f32[a + 5]) === 6) {
         const mergedLiquid = f32[a + 23] > 0;
@@ -3913,7 +3913,7 @@
           let sid = -1;
           for (let s = 0; s < AD_MAX; s++) {
             const sl = adSlots[s];
-            if (sl.active && sl.seenSerial === serial && ((sl.isDark > 0) === (isDark > 0)) &&
+            if (sl.active && (adMode === 0 || sl.seenSerial === serial) && ((sl.isDark > 0) === (isDark > 0)) &&
                 Math.hypot(cx - sl.cx, cy - sl.cy) <= 2.0) {
               sid = s;
               break;
