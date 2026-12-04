@@ -24,6 +24,20 @@ final class GalleryTopN {
         return maxSec > (Long.MAX_VALUE - 999L) / 1000L ? Long.MAX_VALUE : maxSec * 1000L + 999L;
     }
 
+    /**
+     * Builds an explicit per-column descending SQL ORDER BY clause (e.g. {@code "date_added DESC, _id DESC"}).
+     * Android's {@code ContentResolver.createSqlSortClause} joins {@code QUERY_ARG_SORT_COLUMNS} with {@code ", "}
+     * and appends {@code " DESC"} only once at the end, which SQLite evaluates as {@code col1 ASC, col2 DESC}.
+     */
+    static String descSortOrder(String... cols) {
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < cols.length; i++) {
+            if (i > 0) sb.append(", ");
+            sb.append(cols[i]).append(" DESC");
+        }
+        return sb.toString();
+    }
+
     final int limit;
     final long nowSec;
     final long[] ids;

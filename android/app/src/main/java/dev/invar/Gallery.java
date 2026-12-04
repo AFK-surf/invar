@@ -115,12 +115,14 @@ final class Gallery {
     }
 
     private static int queryBounded(
-            ContentResolver cr, Uri from, String[] cols, String selection, String[] sortCols, int limit, GalleryTopN top) {
+            ContentResolver cr, Uri from, String[] cols, String selection, String sortOrder, int limit, GalleryTopN top) {
         Bundle args = new Bundle();
         args.putString(ContentResolver.QUERY_ARG_SQL_SELECTION, selection);
-        if (sortCols != null && sortCols.length > 0) {
-            args.putStringArray(ContentResolver.QUERY_ARG_SORT_COLUMNS, sortCols);
-            args.putInt(ContentResolver.QUERY_ARG_SORT_DIRECTION, ContentResolver.QUERY_SORT_DIRECTION_DESCENDING);
+        if (sortOrder != null && !sortOrder.isEmpty()) {
+            // Use QUERY_ARG_SQL_SORT_ORDER instead of QUERY_ARG_SORT_COLUMNS + QUERY_ARG_SORT_DIRECTION:
+            // AOSP ContentResolver.createSqlSortClause appends " DESC" only to the final column, turning
+            // multi-column sorts like {date_added, _id} into "date_added ASC, _id DESC" (oldest rows first).
+            args.putString(ContentResolver.QUERY_ARG_SQL_SORT_ORDER, sortOrder);
         }
         args.putInt(ContentResolver.QUERY_ARG_LIMIT, limit);
         try (Cursor c = cr.query(from, cols, args, null)) {
@@ -140,31 +142,31 @@ final class Gallery {
         try {
             // Pass 1: normal rows with believed second-precision date_added (indexed top-N inside MediaProvider).
             String normalAdded = visual + " AND " + colAdded + " >= 1 AND " + colAdded + " <= " + maxSec;
-            queryBounded(cr, from, cols, normalAdded, new String[] {colAdded, colId}, limit, top);
+            queryBounded(cr, from, cols, normalAdded, GalleryTopN.descSortOrder(colAdded, colId), limit, top);
 
             // Pass 2: outliers (null/zero/future/ms date_added). On normal phones this returns < limit rows
             // (typically 0), giving an exact match to a full-table scan in just two tiny bounded IPCs.
             String outliers = visual + " AND (" + colAdded + " IS NULL OR " + colAdded + " < 1 OR " + colAdded + " > " + maxSec + ")";
-            int outlierRows = queryBounded(cr, from, cols, outliers, new String[] {colId}, limit, top);
+            int outlierRows = queryBounded(cr, from, cols, outliers, GalleryTopN.descSortOrder(colId), limit, top);
             if (outlierRows >= limit) {
                 // Rare device with >= limit outlier rows: run bounded passes for ms date_added and fallback timestamps.
                 long msMin = GalleryTopN.MS_THRESHOLD;
                 String msAdded = visual + " AND " + colAdded + " > " + msMin + " AND " + colAdded + " <= " + maxMs;
-                queryBounded(cr, from, cols, msAdded, new String[] {colAdded, colId}, limit, top);
+                queryBounded(cr, from, cols, msAdded, GalleryTopN.descSortOrder(colAdded, colId), limit, top);
 
                 String badAdded = visual + " AND (" + colAdded + " IS NULL OR " + colAdded + " < 1 OR ("
                         + colAdded + " > " + maxSec + " AND " + colAdded + " <= " + msMin + ") OR " + colAdded + " > " + maxMs + ")";
                 queryBounded(cr, from, cols,
                         badAdded + " AND " + colModified + " >= 1 AND " + colModified + " <= " + maxSec,
-                        new String[] {colModified, colId}, limit, top);
+                        GalleryTopN.descSortOrder(colModified, colId), limit, top);
                 queryBounded(cr, from, cols,
                         badAdded + " AND " + colModified + " > " + msMin + " AND " + colModified + " <= " + maxMs,
-                        new String[] {colModified, colId}, limit, top);
+                        GalleryTopN.descSortOrder(colModified, colId), limit, top);
                 queryBounded(cr, from, cols,
                         badAdded + " AND " + colTaken + " >= 1000 AND " + colTaken + " <= " + maxMs,
-                        new String[] {colTaken, colId}, limit, top);
+                        GalleryTopN.descSortOrder(colTaken, colId), limit, top);
                 if (top.size < limit) {
-                    queryBounded(cr, from, cols, badAdded, new String[] {colId}, limit, top);
+                    queryBounded(cr, from, cols, badAdded, GalleryTopN.descSortOrder(colId), limit, top);
                 }
             }
             return top;
