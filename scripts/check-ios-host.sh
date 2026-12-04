@@ -362,6 +362,12 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
   cat "$TEST_LOG_DIR/grab-nav.log" "$TEST_LOG_DIR/text.log" "$TEST_LOG_DIR/raw-premul.log" "$TEST_LOG_DIR/ios-ime.log" "$TEST_LOG_DIR/apple-render-sleep.log" "$TEST_LOG_DIR/apple-views.log" "$TEST_LOG_DIR/apple-stream-ack.log" "$TEST_LOG_DIR/app-calls-post-utf8.log" "$TEST_LOG_DIR/bands.log" "$TEST_LOG_DIR/mac-updater.log" "$TEST_LOG_DIR/mac-tray-panel.log"
   if [ "$AN_FAIL" -ne 0 ]; then
     echo "ERROR: One or more Apple native unit tests failed!" >&2
+    if [ -d "$HOME/Library/Logs/DiagnosticReports" ]; then
+      while IFS= read -r ips; do
+        echo "=== macOS crash report: $ips ===" >&2
+        head -n 60 "$ips" >&2 || true
+      done < <(find "$HOME/Library/Logs/DiagnosticReports" -maxdepth 1 -type f -name '*_test*.ips' -mmin -3 2>/dev/null | head -n 2)
+    fi
     exit 1
   fi
 fi

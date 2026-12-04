@@ -16,10 +16,59 @@
 //     -framework UserNotifications -framework Security -o target/mac_tray_panel_test && target/mac_tray_panel_test
 #import <Cocoa/Cocoa.h>
 #import <QuartzCore/QuartzCore.h>
+#include <execinfo.h>
 #include <math.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
+
+static volatile sig_atomic_t crash_stage;
+
+static void write_dec_stderr(int val) {
+  char buf[16];
+  int n = 0;
+  if (val <= 0) {
+    buf[n++] = '0';
+  } else {
+    char rev[16];
+    int rn = 0;
+    while (val > 0 && rn < 15) {
+      rev[rn++] = (char)('0' + (val % 10));
+      val /= 10;
+    }
+    while (rn > 0) buf[n++] = rev[--rn];
+  }
+  (void)write(STDERR_FILENO, buf, (size_t)n);
+}
+
+static void crash_signal_handler(int sig) {
+  static const char p1[] = "mac_tray_panel_test: fatal signal sig=";
+  static const char p2[] = " stage=";
+  static const char p3[] = "\n";
+  (void)write(STDERR_FILENO, p1, sizeof(p1) - 1);
+  write_dec_stderr(sig);
+  (void)write(STDERR_FILENO, p2, sizeof(p2) - 1);
+  write_dec_stderr((int)crash_stage);
+  (void)write(STDERR_FILENO, p3, sizeof(p3) - 1);
+  void *frames[64];
+  int nf = backtrace(frames, 64);
+  if (nf > 0) backtrace_symbols_fd(frames, nf, STDERR_FILENO);
+  signal(sig, SIG_DFL);
+  raise(sig);
+}
+
+static void install_crash_handlers(void) {
+  // Pre-warm libunwind/dyld outside signal context so backtrace() is safe inside the handler.
+  void *warm[1];
+  (void)backtrace(warm, 1);
+  signal(SIGSEGV, crash_signal_handler);
+  signal(SIGBUS, crash_signal_handler);
+  signal(SIGABRT, crash_signal_handler);
+  signal(SIGILL, crash_signal_handler);
+  signal(SIGTRAP, crash_signal_handler);
+}
 
 static int render_forget_calls;
 static int render_clear_calls;
@@ -142,6 +191,11 @@ const char *mb_views_touch_at(double x, double y, double *slop) {
 void mb_views_snap_all(void) {}
 int mb_views_snapping(void) { return 0; }
 
+static int frame_calls;
+static void dummy_frame(double w, double h, double scale, double t) {
+  (void)w, (void)h, (void)scale, (void)t;
+  frame_calls++;
+}
 static void dummy_key(int32_t k, int32_t m) { (void)k, (void)m; }
 
 static NSMutableArray<NSDictionary *> *drain_system_posts(void) {
@@ -168,8 +222,17 @@ static int failed;
   } while (0)
 
 int main(void) {
+  setvbuf(stdout, NULL, _IONBF, 0);
+  install_crash_handlers();
   @autoreleasepool {
+    crash_stage = 1;
     [NSApplication sharedApplication];
+    // Wire both mb_cb.frame and app_cb.key: when >0.25s elapses between requestFrame calls on a
+    // visible secondary window (mac_app.m:562 wedged-display-link recovery) or on drawWithWindow,
+    // mac_app.m invokes mb_cb.frame synchronously. Leaving mb_cb.frame NULL caused intermittent
+    // SIGSEGV under headless CI load.
+    mb_cb.frame = dummy_frame;
+    mb_cb.key = dummy_key;
     app_cb.key = dummy_key;
     // Set up primary slot 0 so win_open / win_use / win_slots operate identically to a live run.
     win_slots = [NSMutableDictionary new];
@@ -195,6 +258,7 @@ int main(void) {
     win_slots[@0] = s0;
 
     // 1. G1a: menu_setup with role="tray", macos=true, left="event" works even BEFORE app_delegate was created.
+    crash_stage = 2;
     CHECK(app_delegate == nil);
     NSString *trayEventJson =
         @"[{\"role\":\"tray\",\"macos\":true,\"left\":\"event\",\"title\":\"T\",\"items\":["
@@ -266,6 +330,7 @@ int main(void) {
     CHECK(tray_item == nil && tray_left_event == NO);
 
     // 2. G1b: window_open_id with panel=true, visible=false, explicit top-left x/y/w/h.
+    crash_stage = 3;
     render_forget_calls = 0;
     render_clear_calls = 0;
     NSString *panelSpec =
@@ -323,7 +388,13 @@ int main(void) {
     CHECK(fabs(got.origin.x - 220.0) < 1.0 && fabs(got.size.width - 380.0) < 1.0);
 
     // 4. G1b: window_set_visible(wid, true / false / true) preserves exact NSWindow* and GPU slot.
+    // Also deterministically exercise the >0.25s wedged-display-link fallback (mac_app.m:562)
+    // so a NULL mb_cb.frame regression reproduces immediately instead of flaking under CI load.
+    crash_stage = 4;
+    frame_calls = 0;
+    ps.view.linkAskedAt = CACurrentMediaTime() - 0.5;
     mb_host_window_set_visible(wid, 1);
+    CHECK(frame_calls >= 1);
     CHECK(ps.hiddenByApp == NO);
     CHECK(win_slots[@(wid)].win == panelPtr);
     CHECK(render_forget_calls == 0);
@@ -351,12 +422,14 @@ int main(void) {
     CHECK(render_forget_calls == 0);
 
     // Clean up panel window cleanly (prevent bare-run win_closed exit(0) before our final CHECK summary).
+    crash_stage = 5;
     setenv("MBUI_WINDOW", "1", 1);
     [panelPtr close];
     unsetenv("MBUI_WINDOW");
     CHECK(win_slots[@(wid)] == nil);
     CHECK(render_forget_calls == 1);
   }
+  crash_stage = 6;
   if (failed) return 1;
   printf("mac_tray_panel_test: ok\n");
   return 0;
