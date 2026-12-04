@@ -333,3 +333,23 @@ fn startup_default_host() -> Host {
   }
   h
 }
+
+let gallery_dims : mbt_compat::OrderedMap[String, (Int, Int)] = mbt_compat::ordered_map_new()
+
+/// Records the oriented natural pixel dimensions `(w, h)` reported by the host gallery for `src`.
+fn gallery_dims_put(src : String, w : Int, h : Int) -> Unit {
+  if w > 0 && h > 0 {
+    gallery_dims.set(src, (w, h))
+  }
+}
+
+/// Clears host-reported gallery photo dimensions (called on each fresh gallery read and test reset).
+pub fn gallery_dims_clear() -> Unit {
+  gallery_dims.clear()
+}
+
+/// Returns the oriented natural pixel dimensions `(w, h)` reported by the host gallery for `src`,
+/// when available before the first thumbnail decode runs.
+pub fn gallery_photo_dims(src : String) -> Option[(Int, Int)] {
+  gallery_dims.get(src)
+}

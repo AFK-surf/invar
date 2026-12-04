@@ -84,7 +84,7 @@ final class Gallery {
         return answers;
     }
 
-    /** A read: 0 reading, 1 read, -1 failed; its rows (id, src, added, modified, taken, video: a tab between, a line each). */
+    /** A read: 0 reading, 1 read, -1 failed; its rows (id, src, added, modified, taken, video, w, h: a tab between, a line each). */
     static final class Read {
         volatile int state;
         volatile String rows = "";
@@ -101,24 +101,48 @@ final class Gallery {
         reads.put(id, r);
         new Thread(() -> {
             // photos and videos (its media type), each by its own collection's
-            // address (Images' or Video's: what the thumbnail and the read take)
+            // address (Images' or Video's: what the thumbnail and the read take);
+            // keep only the newest GalleryTopN.DEFAULT_LIMIT rows off the UI thread so
+            // large libraries do not allocate tens of thousands of URIs or multi-MB TSV strings.
             Uri from = MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL);
             String type = MediaStore.Files.FileColumns.MEDIA_TYPE;
-            String[] cols = {MediaStore.Files.FileColumns._ID, MediaStore.Files.FileColumns.DATE_ADDED,
-                    MediaStore.Files.FileColumns.DATE_MODIFIED, MediaStore.Files.FileColumns.DATE_TAKEN, type};
+            String[] cols = {
+                    MediaStore.Files.FileColumns._ID,
+                    MediaStore.Files.FileColumns.DATE_ADDED,
+                    MediaStore.Files.FileColumns.DATE_MODIFIED,
+                    MediaStore.Files.FileColumns.DATE_TAKEN,
+                    type,
+                    MediaStore.Files.FileColumns.WIDTH,
+                    MediaStore.Files.FileColumns.HEIGHT,
+                    MediaStore.Files.FileColumns.ORIENTATION,
+            };
             String visual = type + " IN (" + MediaStore.Files.FileColumns.MEDIA_TYPE_IMAGE + ", " + MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO + ")";
-            StringBuilder out = new StringBuilder();
+            GalleryTopN top = new GalleryTopN(GalleryTopN.DEFAULT_LIMIT, System.currentTimeMillis() / 1000L);
             try (Cursor c = a.getContentResolver().query(from, cols, visual, null, null)) {
                 while (c != null && c.moveToNext()) {
                     long id_ = c.getLong(0);
+                    long added = c.isNull(1) ? -1L : c.getLong(1);
+                    long modified = c.isNull(2) ? -1L : c.getLong(2);
+                    // taken is in milliseconds: in seconds as the others
+                    long taken = c.isNull(3) ? -1L : c.getLong(3) / 1000L;
                     boolean video = c.getInt(4) == MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO;
+                    int w = c.isNull(5) ? 0 : c.getInt(5);
+                    int h = c.isNull(6) ? 0 : c.getInt(6);
+                    int orient = c.isNull(7) ? 0 : c.getInt(7);
+                    top.offer(id_, added, modified, taken, video, w, h, orient);
+                }
+                StringBuilder out = new StringBuilder(top.size * 96);
+                for (int idx : top.sortedIndices()) {
+                    long id_ = top.ids[idx];
+                    boolean video = top.videos[idx];
                     Uri collection = video ? MediaStore.Video.Media.EXTERNAL_CONTENT_URI : MediaStore.Images.Media.EXTERNAL_CONTENT_URI;
                     out.append(id_).append('\t').append(ContentUris.withAppendedId(collection, id_)).append('\t')
-                            .append(c.isNull(1) ? -1 : c.getLong(1)).append('\t')
-                            .append(c.isNull(2) ? -1 : c.getLong(2)).append('\t')
-                            // taken is in milliseconds: in seconds as the others
-                            .append(c.isNull(3) ? -1 : c.getLong(3) / 1000).append('\t')
-                            .append(video ? 1 : 0).append('\n');
+                            .append(top.addeds[idx]).append('\t')
+                            .append(top.modifieds[idx]).append('\t')
+                            .append(top.takens[idx]).append('\t')
+                            .append(video ? 1 : 0).append('\t')
+                            .append(top.widths[idx]).append('\t')
+                            .append(top.heights[idx]).append('\n');
                 }
                 r.rows = out.toString();
                 r.state = 1;

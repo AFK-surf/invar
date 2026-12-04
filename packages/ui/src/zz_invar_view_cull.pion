@@ -1,0 +1,55 @@
+// Invar-specific culling and offscreen image prefetch helpers for `view_host.pion`.
+
+import "view"
+
+/// Minimum distance in logical points outside the active clip rect within which culled or
+/// faded-out image nodes still trigger offscreen pre-decoding (`view_unseen`).
+let view_unseen_prefetch_min : Double = 160.0
+
+/// Maximum horizontal prefetch margin in logical points so wide strips stay tightly bounded.
+let view_unseen_prefetch_max_x : Double = 360.0
+
+/// Maximum vertical prefetch margin in logical points so fast vertical scroll lists keep
+/// up to one viewport of lookahead ahead of inertial flings.
+let view_unseen_prefetch_max_y : Double = 800.0
+
+/// Returns whether rect `(x, y, w, h)` intersects `clip_stack[k..k+4]` expanded by an adaptive
+/// per-axis prefetch margin scaled by `s`: horizontally `clamp(clip_w * 0.5, 160 * s, 360 * s)`
+/// (keeping horizontal strips to ~1–3 tiles ahead) and vertically `clamp(clip_h, 160 * s, 800 * s)`
+/// (preserving ~1 viewport of lookahead for fast vertical lists). Returns `false` for empty clips.
+fn view_near_clip(x : Double, y : Double, w : Double, h : Double, k : Int, s : Double) -> Bool {
+  if k < 0 {
+    return true
+  }
+  let cx0 = clip_stack[k]
+  let cy0 = clip_stack[k + 1]
+  let cx1 = clip_stack[k + 2]
+  let cy1 = clip_stack[k + 3]
+  if cx1 <= cx0 || cy1 <= cy0 {
+    return false
+  }
+  let sc = dmax(s, 0.0)
+  let min_m = view_unseen_prefetch_min * sc
+  let mx = dclamp((cx1 - cx0) * 0.5, min_m, view_unseen_prefetch_max_x * sc)
+  let my = dclamp(cy1 - cy0, min_m, view_unseen_prefetch_max_y * sc)
+  !(x > cx1 + mx || y > cy1 + my || x + w < cx0 - mx || y + h < cy0 - my)
+}
+
+/// Returns whether node `c` at `(x, y)` scaled by `s` — expanded by its drop shadow halo
+/// (`3 * |blur| * s + 2` around `(x, y + dy * s, w * s, h * s)`, matching Metal and GLES
+/// shadow quad expansion) when it casts a shadow — lies wholly outside `clip_stack[k..k+4]`.
+fn view_box_outside_clip(c : view::Content, x : Double, y : Double, s : Double, k : Int) -> Bool {
+  let mut x0 = x
+  let mut y0 = y
+  let mut x1 = x + c.w * s
+  let mut y1 = y + c.h * s
+  if (c.shadow.2 & 0xFFL) != 0L && c.shadow.0 != 0.0 {
+    let pad = c.shadow.0.abs() * 3.0 * s + 2.0
+    let sdy = c.shadow.1 * s
+    x0 = x0 - pad
+    x1 = x1 + pad
+    y0 = dmin(y0, y + sdy - pad)
+    y1 = dmax(y1, y + c.h * s + sdy + pad)
+  }
+  x0 > clip_stack[k + 2] || y0 > clip_stack[k + 3] || x1 < clip_stack[k] || y1 < clip_stack[k + 1]
+}

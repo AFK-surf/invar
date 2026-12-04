@@ -4010,10 +4010,63 @@ void mb_host_gallery_ask(void) {
 
 int32_t mb_host_gallery_answers(void) { return gallery_answers_n; }
 
-// A read: 0 reading, 1 read, -1 failed; its rows (id, src, added, modified, taken: a tab between, a line each). The
+// A read: 0 reading, 1 read, -1 failed; its rows (id, src, added, modified, taken, video, w, h: a tab between, a line each). The
 // id is the photo's place in the library oldest first (a newer one's higher, as Android's MediaStore ids are).
 static NSMutableDictionary<NSNumber *, NSMutableDictionary *> *gallery_reads;
 static int32_t gallery_next = 1;
+
+enum { MB_GALLERY_TOP_LIMIT = 64 };
+
+// Must stay aligned with the UI's believed-timestamp tolerance (60s ahead of now).
+static const long long MB_GALLERY_FUTURE_SLACK_SEC = 60LL;
+
+static long long mb_gallery_believed(long long t, long long now_sec) {
+  if (t <= 0) return -1;
+  long long s = t > 100000000000LL ? t / 1000LL : t;
+  return (s < 1 || s > now_sec + MB_GALLERY_FUTURE_SLACK_SEC) ? -1 : s;
+}
+
+static long long mb_gallery_rank(long long added, long long modified, long long taken, long long now_sec) {
+  long long a = mb_gallery_believed(added, now_sec);
+  if (a > 0) return a;
+  long long m = mb_gallery_believed(modified, now_sec);
+  long long t = mb_gallery_believed(taken, now_sec);
+  return m >= t ? m : t;
+}
+
+typedef struct {
+  unsigned long id;
+  long long added;
+  long long modified;
+  long long taken;
+  long long rank;
+  NSUInteger index;
+} MBGalleryPick;
+
+static int mb_gallery_better(const MBGalleryPick *a, const MBGalleryPick *b) {
+  return a->rank > b->rank || (a->rank == b->rank && a->id > b->id);
+}
+
+static void mb_gallery_offer(MBGalleryPick *top, int *count, int *worst, const MBGalleryPick *cand) {
+  if (*count < MB_GALLERY_TOP_LIMIT) {
+    top[(*count)++] = *cand;
+    if (*count == MB_GALLERY_TOP_LIMIT) {
+      int w = 0;
+      for (int k = 1; k < *count; k++) {
+        if (mb_gallery_better(&top[w], &top[k])) w = k;
+      }
+      *worst = w;
+    }
+    return;
+  }
+  if (!mb_gallery_better(cand, &top[*worst])) return;
+  top[*worst] = *cand;
+  int w = 0;
+  for (int k = 1; k < *count; k++) {
+    if (mb_gallery_better(&top[w], &top[k])) w = k;
+  }
+  *worst = w;
+}
 
 int32_t mb_host_gallery_read(void) {
   if (!gallery_reads) gallery_reads = [NSMutableDictionary new];
@@ -4025,11 +4078,69 @@ int32_t mb_host_gallery_read(void) {
       PHFetchOptions *o = [PHFetchOptions new];
       o.sortDescriptors = @[ [NSSortDescriptor sortDescriptorWithKey:@"creationDate" ascending:YES] ];
       PHFetchResult<PHAsset *> *all = [PHAsset fetchAssetsWithMediaType:PHAssetMediaTypeImage options:o];
-      [all enumerateObjectsUsingBlock:^(PHAsset *a, NSUInteger i, BOOL *stop) {
+      NSUInteger total = all.count;
+      long long now_sec = (long long)[[NSDate date] timeIntervalSince1970];
+      MBGalleryPick top[MB_GALLERY_TOP_LIMIT];
+      int top_n = 0;
+      int top_worst = 0;
+      NSUInteger tail_stop = 0;
+      int valid_seen = 0;
+      // Scan from the newest end backwards: `all` is sorted by `creationDate` ascending, so once we collect
+      // MB_GALLERY_TOP_LIMIT assets with believed creationDate, no earlier valid-creationDate asset can outrank them.
+      for (NSUInteger rev = total; rev > 0; rev--) {
+        NSUInteger i = rev - 1;
+        PHAsset *a = all[i];
         long long made = a.creationDate ? (long long)a.creationDate.timeIntervalSince1970 : -1;
         long long changed = a.modificationDate ? (long long)a.modificationDate.timeIntervalSince1970 : -1;
-        [rows appendFormat:@"%lu\tph://%@\t%lld\t%lld\t%lld\n", (unsigned long)i + 1, a.localIdentifier, made, changed, made];
-      }];
+        MBGalleryPick cand = {
+          .id = (unsigned long)i + 1,
+          .added = made,
+          .modified = changed,
+          .taken = made,
+          .rank = mb_gallery_rank(made, changed, made, now_sec),
+          .index = i,
+        };
+        mb_gallery_offer(top, &top_n, &top_worst, &cand);
+        if (mb_gallery_believed(made, now_sec) > 0) {
+          valid_seen++;
+          if (valid_seen >= MB_GALLERY_TOP_LIMIT) {
+            tail_stop = i;
+            break;
+          }
+        }
+      }
+      // Also inspect any leading assets with missing/non-positive creationDate (ranked by modificationDate).
+      for (NSUInteger i = 0; i < tail_stop; i++) {
+        PHAsset *a = all[i];
+        long long made = a.creationDate ? (long long)a.creationDate.timeIntervalSince1970 : -1;
+        if (mb_gallery_believed(made, now_sec) > 0) break;
+        long long changed = a.modificationDate ? (long long)a.modificationDate.timeIntervalSince1970 : -1;
+        MBGalleryPick cand = {
+          .id = (unsigned long)i + 1,
+          .added = made,
+          .modified = changed,
+          .taken = made,
+          .rank = mb_gallery_rank(made, changed, made, now_sec),
+          .index = i,
+        };
+        mb_gallery_offer(top, &top_n, &top_worst, &cand);
+      }
+      // Sort top_n descending by (rank, id).
+      for (int i = 1; i < top_n; i++) {
+        MBGalleryPick cur = top[i];
+        int j = i - 1;
+        while (j >= 0 && mb_gallery_better(&cur, &top[j])) {
+          top[j + 1] = top[j];
+          j--;
+        }
+        top[j + 1] = cur;
+      }
+      for (int i = 0; i < top_n; i++) {
+        PHAsset *a = all[top[i].index];
+        [rows appendFormat:@"%lu\tph://%@\t%lld\t%lld\t%lld\t0\t%lu\t%lu\n",
+            top[i].id, a.localIdentifier, top[i].added, top[i].modified, top[i].taken,
+            (unsigned long)a.pixelWidth, (unsigned long)a.pixelHeight];
+      }
     }
     dispatch_async(dispatch_get_main_queue(), ^{
       NSMutableDictionary *r = gallery_reads[@(id)];
