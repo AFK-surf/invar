@@ -1,0 +1,506 @@
+// What a mouse is over (tree_words_under) and what can be picked (tree_sels) without walking what holds nothing picked
+// (zz_invar_words_scopes.pion): no walk at all in a tree where nothing lends a scope, and where something does, exactly
+// what the whole walk finds, over every point of scenes with what lies past its box, scaled, cut, faded, lent another
+// picker, scrolled, shown and hidden.
+
+import "signals"
+import "view"
+
+fn wu_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    halt::saying("words_under_test: " + msg, loc="zz_invar_words_under_test.pion")
+  }
+}
+
+///|
+/// What tree_words_under found walking every node, none passed over (as it was before it passed over any).
+fn wu_whole(x : Double, y : Double) -> Bool {
+  guard pointing() is Pointing::Mouse && view_app.v is Some(tree) else { return false }
+  tree.laid_as_now()
+  let found = mbt_compat::ref_new(false)
+  tree.each_drawn_scaled(fn(c, cx, cy, a, s) {
+    if found.v || c.runs.is_empty() || a <= 0.0 || !tree.allows(c.id) {
+      return
+    }
+    if x < cx || y < cy || x >= cx + c.w * s || y >= cy + c.h * s {
+      return
+    }
+    let (bx0, by0, bx1, by1) = tree.seen_bounds(c.id)
+    if x < bx0 || y < by0 || x >= bx1 || y >= by1 {
+      return
+    }
+    match tree.view_of(c.id) {
+      Some(v) if v.lent(words_picks) is Some(_) && mbt_compat::opt_map(v.lent(view::runs_picker), fn(f) { physical_equal(f, words_picker) }) == Some(true) => found.v = true
+      _ => ()
+    }
+  })
+  found.v
+}
+
+///|
+/// The nodes tree_sels finds walking every node, none passed over, in the order it finds them (its own test of each,
+/// what it reads of each not made).
+fn wu_sels_whole() -> Array[view::NodeId] {
+  let out : Array[view::NodeId] = []
+  guard pointing() is Pointing::Mouse && view_app.v is Some(tree) else { return out }
+  tree.laid_as_now()
+  tree.each_drawn_scaled(fn(c, x, y, a, s) {
+    if c.runs.is_empty() || a <= 0.0 || !tree.allows(c.id) {
+      return
+    }
+    match tree.view_of(c.id) {
+      Some(v) if v.lent(words_picks) is Some(_) && mbt_compat::opt_map(v.lent(view::runs_picker), fn(f) { physical_equal(f, words_picker) }) == Some(true) => {
+        let (bx0, by0, bx1, by1) = tree.seen_bounds(c.id)
+        let x0 = dmax(x, bx0)
+        let y0 = dmax(y, by0)
+        let x1 = dmin(x + c.w * s, bx1)
+        let y1 = dmin(y + c.h * s, by1)
+        let (hx0, hy0, hx1, hy1) = match mbt_compat::opt_bind(v.lent(words_hit_boxes), fn(bid) { tree.view_of(bid) }) {
+          Some(box_v) => tree_seen_box(tree, box_v)
+          None => (x0, y0, x1, y1)
+        }
+        if (hx1 <= hx0 || hy1 <= hy0) && (x1 <= x0 || y1 <= y0) {
+          return
+        }
+        out.push(c.id)
+      }
+      _ => ()
+    }
+  })
+  out
+}
+
+///|
+/// Over every point of a grid on the window (`step` apart), what tree_words_under finds is what the whole walk finds,
+/// and what tree_sels finds the same nodes in the same order: how many points are over words picked.
+fn wu_same_everywhere(label : String, w : Double, h : Double, step : Double) -> Int {
+  let mut hits = 0
+  let mut y = 0.5
+  while y < h {
+    let mut x = 0.5
+    while x < w {
+      let whole = wu_whole(x, y)
+      let pruned = tree_words_under(x, y)
+      wu_check(whole == pruned, "\{label}: at (\{x}, \{y}) the whole walk says \{whole}, the pruned one \{pruned}")
+      if whole {
+        hits = hits + 1
+      }
+      x = x + step
+    }
+    y = y + step
+  }
+  let whole = wu_sels_whole()
+  let sels = tree_sels()
+  wu_check(sels.length() == whole.length(), "\{label}: tree_sels finds \{sels.length()}, the whole walk \{whole.length()}")
+  for i in 0..<sels.length() {
+    wu_check(sels[i].node == Some(whole[i]), "\{label}: tree_sels' \{i}th the whole walk's")
+  }
+  hits
+}
+
+///|
+/// At a few points of each of the first `rows` rows on the window (30 tall from `top`: on the words, between them, on
+/// a dot, in the gap, past the cells), what tree_words_under finds is what the whole walk finds (a grid over a tree of
+/// 3,000 rows walked whole at each point takes minutes): how many are over words picked; and tree_sels as the whole
+/// walk's. `few`: two heights and four places a row (on the words, past them, in the next cell's, past the cells), for
+/// trees so big that each whole walk counts.
+fn wu_same_on_rows(label : String, top : Double, rows : Int, few~ : Bool = false) -> Int {
+  let dys = if few { [10.0, 27.0] } else { [3.0, 10.0, 16.0, 27.0] }
+  let xs = if few { [14.0, 70.0, 112.0, 478.0] } else { [2.0, 8.0, 14.0, 40.0, 70.0, 104.0, 112.0, 214.0, 420.0, 478.0] }
+  let mut hits = 0
+  for r in 0..<rows {
+    for dy in dys {
+      for x in xs {
+        let y = top + r.to_double() * 30.0 + dy
+        let whole = wu_whole(x, y)
+        let pruned = tree_words_under(x, y)
+        wu_check(whole == pruned, "\{label}: at (\{x}, \{y}) the whole walk says \{whole}, the pruned one \{pruned}")
+        if whole {
+          hits = hits + 1
+        }
+      }
+    }
+  }
+  let whole = wu_sels_whole()
+  let sels = tree_sels()
+  wu_check(sels.length() == whole.length(), "\{label}: tree_sels finds \{sels.length()}, the whole walk \{whole.length()}")
+  for i in 0..<sels.length() {
+    wu_check(sels[i].node == Some(whole[i]), "\{label}: tree_sels' \{i}th the whole walk's")
+  }
+  hits
+}
+
+///|
+/// How many nodes the window's tree has live (what a whole walk goes through, or near it).
+fn wu_nodes() -> Int {
+  match view_app.v {
+    Some(tree) => {
+      let n = mbt_compat::ref_new(0)
+      tree.each_drawn_scaled(fn(_, _, _, _, _) { n.v = n.v + 1 })
+      n.v
+    }
+    None => 0
+  }
+}
+
+fn wu_phys() -> Int {
+  match view_app.v {
+    Some(tree) => tree.phys_id()
+    None => -1
+  }
+}
+
+fn wu_runs(s : String) -> view::Live[Array[text::Run]] {
+  view::Live::Is([text::plain(s)])
+}
+
+fn wu_text(v : view::View, s : String, w : Double) -> Unit {
+  v.box(fn(t : view::View) {
+    t.width(view::Live::Is(Some(w))).words_runs(wu_runs(s), ink=0x333333FFL, look=view::WordsLook::of(13.0, line=18.0)) |> ignore
+  })
+  |> ignore
+}
+
+///|
+/// A page that scrolls, `rows` rows of it, each some 14 nodes deep and wide (a dashboard's table): each `picked_every`th
+/// row's words picked with the pointer (0: none).
+fn wu_rows(root : view::View, scroll : view::Scroll, rows : Int, picked_every : Int) -> Unit {
+  root.scroll_box(fn(body : view::View) {
+    for i in 0..<rows {
+      let idx = i
+      body.box(fn(row : view::View) {
+        row.row(view::Live::Is(true)).height(view::Live::Is(Some(30.0))).pad_xy(6.0, 4.0) |> ignore
+        if picked_every > 0 && idx % picked_every == 0 {
+          words_picked(row)
+        }
+        for k in 0..<4 {
+          let col = k
+          row.box(fn(cell : view::View) {
+            cell.width(view::Live::Is(Some(100.0))).bg(if col % 2 == 0 { 0xF4F6FAFFL } else { 0xFFFFFFFFL }) |> ignore
+            wu_text(cell, "r\{idx} c\{col}", 60.0)
+            cell.box(fn(dot : view::View) {
+              dot.width(view::Live::Is(Some(6.0))).height(view::Live::Is(Some(6.0))).bg(0x3366FFFFL) |> ignore
+            })
+            |> ignore
+          })
+          |> ignore
+        }
+      })
+      |> ignore
+    }
+  }, scroll=scroll)
+  |> ignore
+}
+
+test "words_under: a tree none of whose nodes lends a scope is never walked, 3,000 rows or none" {
+  let scroll = view::Scroll::new()
+  let t = Tester::tree(fn(root : view::View) { wu_rows(root, scroll, 3000, 0) }, w=480.0, h=360.0)
+  t.draw()
+  let nodes = wu_nodes()
+  wu_check(nodes > 35000, "a dashboard-sized tree (\{nodes} nodes)")
+  wu_check(words_scope_count(wu_phys()) == 0, "nothing kept as lending")
+  let walks0 = words_scope_walks.v
+  let seen0 = words_scope_seen.v
+  for p in [(10.0, 10.0), (20.0, 12.0), (230.0, 100.0), (450.0, 340.0)] {
+    let (x, y) = p
+    t.move_to(x, y)
+    wu_check(t.cursor() != view::Cursor::IBeam, "no I-beam where nothing is picked at (\{x}, \{y})")
+    wu_check(!tree_words_under(x, y), "nothing found at (\{x}, \{y})")
+    wu_check(!wu_whole(x, y), "nor by the whole walk at (\{x}, \{y})")
+  }
+  wu_check(tree_sels().is_empty(), "nothing to pick")
+  scroll.put(30000.0)
+  t.frame(ms=16.0)
+  t.move_to(40.0, 40.0)
+  wu_check(words_scope_walks.v == walks0, "no walk at all (\{words_scope_walks.v - walks0})")
+  wu_check(words_scope_seen.v == seen0, "no node handed to one (\{words_scope_seen.v - seen0})")
+  t.dispose()
+}
+
+test "words_under: a few rows of 3,000 picked: found exactly as the whole walk, the rest passed over" {
+  let scroll = view::Scroll::new()
+  let t = Tester::tree(fn(root : view::View) { wu_rows(root, scroll, 3000, 500) }, w=480.0, h=360.0)
+  t.draw()
+  let nodes = wu_nodes()
+  wu_check(words_scope_count(wu_phys()) == 6, "six rows lend (\{words_scope_count(wu_phys())})")
+  let hits0 = wu_same_on_rows("rows 0, 500, ...", 0.0, 2, few=true)
+  wu_check(hits0 > 0, "row 0's words found")
+  // (one point: the walk is handed what holds the six rows and each row once, passed over whole there: nothing a row
+  // holds, but the six's)
+  let seen0 = words_scope_seen.v
+  let _ = tree_words_under(470.0, 300.0)
+  let per = words_scope_seen.v - seen0
+  wu_check(per < 3000 + 200, "a point goes through \{per} of \{nodes} nodes")
+  t.move_to(14.0, 12.0)
+  wu_check(t.cursor() == view::Cursor::IBeam, "an I-beam over row 0's words")
+  t.move_to(14.0, 45.0)
+  wu_check(t.cursor() != view::Cursor::IBeam, "none over row 1's")
+  // (scrolled to row 500, the second that lends)
+  scroll.put(500.0 * 30.0)
+  t.frame(ms=16.0)
+  let hits1 = wu_same_on_rows("scrolled to row 500", 0.0, 1, few=true)
+  wu_check(hits1 > 0, "row 500's words found")
+  t.dispose()
+}
+
+test "words_under: every row of 150 picked: the same as the whole walk at every place of each row on the window, and done once found" {
+  let scroll = view::Scroll::new()
+  let t = Tester::tree(fn(root : view::View) { wu_rows(root, scroll, 150, 1) }, w=480.0, h=360.0)
+  t.draw()
+  wu_check(words_scope_count(wu_phys()) == 150, "each row lends")
+  let hits0 = wu_same_on_rows("every row", 0.0, 12)
+  wu_check(hits0 > 0, "words found")
+  // (over row 0's first words: what comes after them passed over, a row at a time; a list of 3,000 rows, every one
+  // picked, takes seconds to make in a test and is walked the same: the bench times it)
+  let nodes = wu_nodes()
+  let seen0 = words_scope_seen.v
+  wu_check(tree_words_under(14.0, 12.0), "row 0's words")
+  let per = words_scope_seen.v - seen0
+  wu_check(per < nodes / 4, "found, the rest passed over: \{per} of \{nodes} nodes")
+  scroll.put(70.0 * 30.0 + 11.0)
+  t.frame(ms=16.0)
+  let hits1 = wu_same_on_rows("scrolled into row 70", -11.0, 12)
+  wu_check(hits1 > 0, "words found scrolled")
+  t.dispose()
+}
+
+test "words_under: a node said picked twice is kept once and let go with its node, shown and hidden" {
+  let on = signals::signal(true)
+  let t = Tester::tree(fn(root : view::View) {
+    root.show(fn() { on.get() }, fn(s : view::View) {
+      words_picked(s)
+      words_picked(s)
+      s.box(fn(inner : view::View) {
+        // (an inner one inheriting the scope, and one apart: each lends)
+        words_picked(inner)
+        words_picked(inner, apart=true)
+        wu_text(inner, "inner words picked", 200.0)
+      })
+      |> ignore
+      wu_text(s, "outer words picked", 200.0)
+    }, at_once=true)
+  }, w=320.0, h=200.0)
+  t.draw()
+  let phys = wu_phys()
+  wu_check(words_scope_count(phys) == 2, "two nodes lend, each once (\{words_scope_count(phys)})")
+  wu_check(tree_words_under(10.0, 8.0), "words found shown")
+  let _ = wu_same_everywhere("shown", 320.0, 200.0, 5.0)
+  on.set(false)
+  t.frame(ms=16.0)
+  t.frame(ms=1000.0)
+  t.frame(ms=1000.0)
+  wu_check(words_scope_count(phys) == 0, "let go with their nodes (\{words_scope_count(phys)})")
+  wu_check(!words_scope_lenders.contains(phys), "nothing of the tree kept")
+  let walks0 = words_scope_walks.v
+  wu_check(!tree_words_under(10.0, 8.0), "nothing found hidden")
+  wu_check(words_scope_walks.v == walks0, "and no walk")
+  on.set(true)
+  t.frame(ms=16.0)
+  t.frame(ms=1000.0)
+  wu_check(words_scope_count(phys) == 2, "kept again shown again (\{words_scope_count(phys)})")
+  wu_check(tree_words_under(10.0, 8.0), "words found again")
+  let _ = wu_same_everywhere("shown again", 320.0, 200.0, 5.0)
+  t.dispose()
+}
+
+test "words_under: what lies past its box, scaled, cut, faded or lent another picker is found as the whole walk finds it" {
+  let fade = signals::signal(1.0)
+  let t = Tester::tree(fn(root : view::View) {
+    root.gap(view::Live::Is(6.0)) |> ignore
+    // (a scope: its words, some placed far past its box, some scaled, a block in it lent another picker)
+    root.box(fn(a : view::View) {
+      a.height(view::Live::Is(Some(60.0))).width(view::Live::Is(Some(220.0))) |> ignore
+      words_picked(a)
+      wu_text(a, "scope words", 120.0)
+      a.box(fn(far : view::View) {
+        far.over_xy(260.0, 150.0) |> ignore
+        wu_text(far, "placed past its scope", 120.0)
+      })
+      |> ignore
+      a.box(fn(big : view::View) {
+        big.scale(view::Live::Is(1.6)) |> ignore
+        wu_text(big, "scaled words", 90.0)
+      })
+      |> ignore
+      a.box(fn(quote : view::View) {
+        quote.lends(view::runs_picker, fn(_v : view::View) { view::Live::Is((0, 0)) }) |> ignore
+        wu_text(quote, "a quote picked by none", 140.0)
+      })
+      |> ignore
+    })
+    |> ignore
+    // (a scope cut to a small box: words past it never found)
+    root.box(fn(cut : view::View) {
+      cut.width(view::Live::Is(Some(90.0))).height(view::Live::Is(Some(20.0))).clips(view::Live::Is(true)) |> ignore
+      words_picked(cut)
+      cut.box(fn(inner : view::View) {
+        inner.width(view::Live::Is(Some(240.0))).height(view::Live::Is(Some(80.0))) |> ignore
+        wu_text(inner, "words cut by what holds them, a long line of them", 240.0)
+        inner.box(fn(o : view::View) {
+          o.over_xy(150.0, 40.0) |> ignore
+          wu_text(o, "placed past the cut", 100.0)
+        })
+        |> ignore
+      })
+      |> ignore
+    })
+    |> ignore
+    // (a scope fading)
+    root.box(fn(f : view::View) {
+      f.alpha(view::Live::By(fn() { fade.get() })) |> ignore
+      words_picked(f)
+      wu_text(f, "fading words", 120.0)
+    })
+    |> ignore
+    // (words of no scope)
+    wu_text(root, "words picked by none", 160.0)
+    // (a scope scaled down, its words past its box)
+    root.box(fn(sm : view::View) {
+      sm.scale(view::Live::Is(0.5)).height(view::Live::Is(Some(10.0))) |> ignore
+      words_picked(sm)
+      sm.box(fn(o : view::View) {
+        o.over_xy(30.0, 30.0) |> ignore
+        wu_text(o, "small and past", 100.0)
+      })
+      |> ignore
+    })
+    |> ignore
+  }, w=420.0, h=320.0)
+  t.draw()
+  let hits = wu_same_everywhere("edges", 420.0, 320.0, 3.0)
+  wu_check(hits > 0, "words found")
+  fade.set(0.0)
+  t.frame(ms=16.0)
+  let hits_faded = wu_same_everywhere("faded", 420.0, 320.0, 3.0)
+  wu_check(hits_faded < hits, "fewer found faded (\{hits_faded} of \{hits})")
+  t.dispose()
+}
+
+test "words_under: two panes cut to themselves: a point in one goes through none of the other" {
+  let left = view::Scroll::new()
+  let right = view::Scroll::new()
+  let t = Tester::tree(fn(root : view::View) {
+    root.row(view::Live::Is(true)) |> ignore
+    for side in [left, right] {
+      let sc = side
+      root.box(fn(pane : view::View) {
+        pane.width(view::Live::Is(Some(240.0))).fill() |> ignore
+        wu_rows(pane, sc, 100, 1)
+      })
+      |> ignore
+    }
+  }, w=480.0, h=360.0)
+  t.draw()
+  let nodes = wu_nodes()
+  let _ = wu_same_everywhere("two panes", 480.0, 360.0, 11.0)
+  // (between two cells of the left pane's row 0: nothing found, nothing of the right pane gone through)
+  let seen0 = words_scope_seen.v
+  let at_gap = tree_words_under(236.0, 40.0)
+  wu_check(at_gap == wu_whole(236.0, 40.0), "the same at a gap")
+  let per = words_scope_seen.v - seen0
+  wu_check(per < nodes * 6 / 10, "a point in the left pane goes through \{per} of \{nodes} nodes")
+  t.dispose()
+}
+
+test "words_under: each tree kept apart, let go with it" {
+  let sa = view::Scroll::new()
+  let a = Tester::tree(fn(root : view::View) { wu_rows(root, sa, 50, 5) }, w=480.0, h=360.0)
+  a.draw()
+  let phys_a = wu_phys()
+  wu_check(words_scope_count(phys_a) == 10, "the first tree's ten")
+  let _ = wu_same_everywhere("first tree", 480.0, 360.0, 13.0)
+  a.dispose()
+  wu_check(words_scope_count(phys_a) == 0 && !words_scope_lenders.contains(phys_a), "let go with it")
+  // (another tree at the same places, none lending: nothing of the first's found in it, no walk)
+  let sb = view::Scroll::new()
+  let b = Tester::tree(fn(root : view::View) { wu_rows(root, sb, 50, 0) }, w=480.0, h=360.0)
+  b.draw()
+  wu_check(wu_phys() != phys_a, "another tree")
+  let walks0 = words_scope_walks.v
+  wu_check(!tree_words_under(14.0, 12.0), "nothing found in the second")
+  wu_check(words_scope_walks.v == walks0, "no walk of it")
+  b.dispose()
+}
+
+test "words_under: words on a flight's way found as the whole walk finds them, nothing passed over while it flies" {
+  let linear = view::Flight::{
+    way: fn(_far : Double) -> (Double, (Double) -> Double) {
+      (200.0, fn(t : Double) -> Double { dclamp(t / 200.0, 0.0, 1.0) })
+    },
+  }
+  // (a route that has what opens drawn among what the list's column holds all its way (`in_stays`): what flies drawn in
+  // a node that does not hold it, the list, which holds nothing picked)
+  let route = view::FlightRoute::{
+    far: fn(_e : view::FlightEnds) { 200.0 },
+    place: fn(e : view::FlightEnds, p : Double) {
+      let (fx, fy, fw, fh) = e.from
+      let (tx, ty, tw, th) = e.to
+      (fx + (tx - fx) * p, fy + (ty - fy) * p, fw + (tw - fw) * p, fh + (th - fh) * p)
+    },
+    opened: fn(_e : view::FlightEnds, p : Double) { p },
+    in_stays: fn(_e : view::FlightEnds, _p : Double) { true },
+  }
+  let open = signals::signal(false)
+  let scroll = view::Scroll::new()
+  let t = Tester::tree(fn(root : view::View) {
+    root.scroll_box(fn(body : view::View) {
+      for i in 0..<40 {
+        let idx = i
+        body.box(fn(row : view::View) {
+          row.row(view::Live::Is(true)).height(view::Live::Is(Some(40.0))).bg(0xF4F6FAFFL) |> ignore
+          wu_text(row, "row \{idx}", 80.0)
+          if idx == 2 || idx == 5 {
+            // (a card, its end of the flight staying in the list, nothing of the list picked)
+            row.box(fn(card : view::View) {
+              card.width(view::Live::Is(Some(120.0))).height(view::Live::Is(Some(32.0))).bg(0xCC3333FFL)
+                .shared(view::Live::Is("card \{idx}"), linear, stays=true) |> ignore
+              wu_text(card, "card \{idx}", 110.0)
+            })
+            |> ignore
+          }
+        })
+        |> ignore
+      }
+    }, scroll=scroll)
+    |> ignore
+    for idx in [2, 5] {
+      let k = idx
+      // (what opens from it over everything, its words picked)
+      root.show(fn() { open.get() }, fn(v : view::View) {
+        v.over(view::Live::Is(true)).offset(view::Live::Is((40.0 + k.to_double() * 10.0, 40.0 + k.to_double() * 20.0)))
+          .width(view::Live::Is(Some(240.0))).height(view::Live::Is(Some(60.0))).bg(0xCC3333FFL)
+          .shared(view::Live::Is("card \{k}"), linear, with_stays=true, route=route) |> ignore
+        words_picked(v)
+        wu_text(v, "card \{k} opened, its words picked", 220.0)
+      })
+    }
+    // (more outside what is picked than in it: what holds none of it is passed over where nothing flies)
+    for j in 0..<6 {
+      wu_text(root, "words picked by none \{j}", 160.0)
+    }
+  }, w=400.0, h=300.0)
+  t.draw()
+  let _ = wu_same_everywhere("before", 400.0, 300.0, 4.0)
+  open.set(true)
+  t.fake.wants = true
+  t.frame(ms=16.0)
+  let tree = match view_app.v {
+    Some(tr) => tr
+    None => {
+      wu_check(false, "tree")
+      return
+    }
+  }
+  let mut hits = 0
+  for step in 0..<4 {
+    wu_check(tree.flies_now(), "a flight on its way (\{step})")
+    hits = hits + wu_same_everywhere("flying \{step}", 400.0, 300.0, 4.0)
+    t.frame(ms=40.0)
+  }
+  wu_check(hits > 0, "words found on their way")
+  t.frame(ms=1000.0)
+  t.frame(ms=1000.0)
+  let landed = wu_same_everywhere("landed", 400.0, 300.0, 4.0)
+  wu_check(landed > 0, "words found landed")
+  t.dispose()
+}

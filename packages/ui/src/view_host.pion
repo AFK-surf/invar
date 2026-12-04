@@ -654,9 +654,16 @@ fn view_forget_inner(clear_hooks : Bool, preserve_primary_build~ : Bool = false)
     view_app.v = None
   }
   match old_tree {
-    Some(t) => dispose_primary_tree(t)
+    Some(t) => {
+      dispose_primary_tree(t)
+      // INVAR-EXT: the nodes lending a scope of picked words let go with their tree, all at once (each let go as its
+      // node is, View::owns: this whatever of them were not), and what was counted of walks (zz_invar_words_scopes.pion)
+      words_scope_forget_tree(t.phys_id())
+    }
     Option::None => ()
   }
+  words_scope_walks.v = 0
+  words_scope_seen.v = 0
   if ui_ctx_epoch.v != start_epoch {
     replacing_app.v = prev_replacing
     return false
