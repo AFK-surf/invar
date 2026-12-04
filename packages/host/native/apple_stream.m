@@ -1854,3 +1854,5 @@ int mb_stream_grab(int sid, mb_stream_grabbed_fn done, void *arg) {
   [cb commit];
   return 1;
 }
+
+#include "apple_mic.h"

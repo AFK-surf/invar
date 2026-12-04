@@ -188,6 +188,9 @@ if [ -n "$NDK_CC" ]; then
     mb_host_shader_create
     mb_host_shader_destroy
     mb_host_shader_run
+    mb_host_mic_start
+    mb_host_mic_stop
+    mb_host_mic_poll
     mb_host_glass_light_angle
     mb_host_window_center
     mb_host_window_hide
@@ -227,6 +230,8 @@ if [ -n "$NDK_CC" ]; then
     Java_dev_invar_Native_start
     Java_dev_invar_Native_frame
     Java_dev_invar_Native_surfaceCreated
+    Java_dev_invar_Native_micPcm
+    Java_dev_invar_Native_micState
     Java_dev_invar_MBView_glDrawn
     Java_dev_invar_NativeViews_part
     Java_dev_invar_NativeViews_texture

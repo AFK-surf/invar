@@ -618,3 +618,58 @@ test "shader_hooks_validation_self_aliasing_and_reset" {
     panic("set_host_ext must reset shader hooks")
   }
 }
+
+test "mic hooks clamp bands, validate poll bounds, and reset/restore around set_host_ext" {
+  let prev = host_ext()
+  let last_bands = [0]
+  let stops = [0]
+  set_mic_hooks(
+    fn(bands : Int) -> Bool {
+      last_bands[0] = bands
+      true
+    },
+    fn() -> Unit { stops[0] = stops[0] + 1 },
+    fn(out : FixedArray[Double], max_len : Int) -> Int {
+      out[0] = mic_state_active.to_double()
+      out[1] = 7.0
+      out[2] = 0.42
+      out[3] = 0.85
+      let nb = if max_len - 4 < 4 { max_len - 4 } else { 4 }
+      for i = 0; i < nb; i = i + 1 {
+        out[4 + i] = 0.1 * (i + 1).to_double()
+      }
+      4 + nb
+    },
+  )
+  // Clamps bands to [1, mic_max_bands]
+  if !mic_start(0) || last_bands[0] != 1 {
+    panic("mic_start(0) must clamp to 1")
+  }
+  if !mic_start(99) || last_bands[0] != mic_max_bands {
+    panic("mic_start(99) must clamp to mic_max_bands")
+  }
+  let buf = FixedArray::make(8, 0.0)
+  if mic_poll(buf, 3) != 0 || mic_poll(buf, 9) != 0 {
+    panic("mic_poll must reject max_len < 4 or > out.length()")
+  }
+  let n = mic_poll(buf, 8)
+  if n != 8 || buf[0] != 2.0 || buf[1] != 7.0 || buf[2] != 0.42 || buf[7] != 0.4 {
+    panic("mic_poll must populate state, seq, rms, peak, and bands")
+  }
+  mic_stop()
+  if stops[0] != 1 {
+    panic("mic_stop must forward to hook")
+  }
+  // save_mic_hooks + set_host_ext + restore_mic_hooks
+  save_mic_hooks()
+  set_host_ext(prev)
+  if mic_start(4) || mic_poll(buf, 8) != 0 {
+    panic("set_host_ext must reset mic hooks")
+  }
+  restore_mic_hooks()
+  if !mic_start(6) || last_bands[0] != 6 {
+    panic("restore_mic_hooks must restore saved hooks")
+  }
+  // Leave clean
+  set_host_ext(prev)
+}

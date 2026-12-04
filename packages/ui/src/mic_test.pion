@@ -1,0 +1,190 @@
+import "hostapi"
+import "signals"
+import "view"
+
+test "mic_stream_lifecycle_refcount_smoothing_and_resampling" {
+  let t = Tester::tree(fn(root : view::View) {
+    let _ = root.box(fn(_v : view::View) { () })
+  })
+  t.frame()
+
+  // Without mic_enable, host hooks are no-op -> start returns false and state becomes Unavailable.
+  let unavail = MicStream::new(bands=8, smoothing=0.0)
+  if unavail.start() {
+    panic("expected MicStream::start to fail on noop host")
+  }
+  if unavail.state().to_code() != hostapi::mic_state_unavailable {
+    panic("expected Unavailable state on noop host")
+  }
+  unavail.destroy()
+
+  // Enable fake mic and test multi-stream refcounting + band expansion + resampling.
+  t.mic_enable()
+  let s4 = MicStream::new(bands=4, smoothing=0.0)
+  let s8 = MicStream::new(bands=8, smoothing=0.5)
+
+  if !s4.start() {
+    panic("s4.start() must succeed")
+  }
+  if fake_mic.start_calls != 1 || fake_mic.last_start_bands != hostapi::mic_max_bands || mic_active_count() != 1 {
+    panic("expected 1 hardware start at full mic_max_bands (16)")
+  }
+  if !s4.is_active() {
+    panic("s4 must be Active")
+  }
+
+  // Starting s8 shares the single 16-band hardware capture session with zero hardware restart.
+  if !s8.start() {
+    panic("s8.start() must succeed")
+  }
+  if fake_mic.start_calls != 1 || mic_active_count() != 2 {
+    panic("starting s8 must reuse hardware capture without restarting")
+  }
+
+  // images_reset() clears image/GPU caches only and must NOT destroy live MicStream instances.
+  images_reset()
+  if mic_active_count() != 2 || mic_stream_live_count() != 2 || fake_mic.stop_calls != 0 {
+    panic("images_reset() must leave active MicStream instances untouched")
+  }
+
+  // Push 8-band sample: s4 resamples 8 -> 4 via Parseval energy sum sqrt(b0^2 + b1^2) (smoothing=0.0), s8 applies 0.5 EMA.
+  t.mic_push(0.6, 0.9, [0.3, 0.4, 0.0, 0.8, 0.6, 0.8, 0.5, 0.0])
+  if (s4.rms() - 0.6).abs() > 1e-6 || (s4.peak() - 0.9).abs() > 1e-6 {
+    panic("s4 unsmoothed rms/peak mismatch")
+  }
+  let b4 = s4.bands()
+  if b4.length() != 4 ||
+     (b4[0] - 0.5).abs() > 1e-6 ||
+     (b4[1] - 0.8).abs() > 1e-6 ||
+     (b4[2] - 1.0).abs() > 1e-6 ||
+     (b4[3] - 0.5).abs() > 1e-6 {
+    panic("s4 8->4 Parseval energy resampling mismatch")
+  }
+  if (s8.rms() - 0.3).abs() > 1e-6 || (s8.peak() - 0.45).abs() > 1e-6 {
+    panic("s8 0.5 EMA rms/peak mismatch")
+  }
+  if (s8.bands()[4] - 0.3).abs() > 1e-6 {
+    panic("s8 0.5 EMA band[4] mismatch")
+  }
+
+  // Push 16-band single-tone sample (0.8 in sub-band 4, 0.0 in sub-band 5):
+  // s8 (8-band) and s4 (4-band) must preserve full 0.8 amplitude without 50% attenuation.
+  let tone16 : Array[Double] = [0.0, 0.0, 0.0, 0.0, 0.8, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+  t.mic_push(0.6, 0.9, tone16)
+  if (s4.bands()[1] - 0.8).abs() > 1e-6 {
+    panic("s4 16->4 single-tone Parseval energy must preserve 0.8")
+  }
+  if (s8.rms() - 0.45).abs() > 1e-6 {
+    panic("s8 second EMA step mismatch")
+  }
+  // s8 band[2] had EMA 0.0*0.5 + 0.0*0.5 = 0.0 before, now 0.0*0.5 + 0.8*0.5 = 0.4.
+  if (s8.bands()[2] - 0.4).abs() > 1e-6 {
+    panic("s8 16->8 single-tone Parseval energy must not halve amplitude")
+  }
+
+  // Stopping s4 keeps hardware alive for s8.
+  s4.stop()
+  if fake_mic.stop_calls != 0 || mic_active_count() != 1 || s4.state().to_code() != hostapi::mic_state_idle || s4.rms() != 0.0 {
+    panic("stopping s4 must not stop hardware while s8 is active")
+  }
+
+  // Stopping s8 releases hardware.
+  s8.stop()
+  if fake_mic.stop_calls != 1 || mic_active_count() != 0 || s8.state().to_code() != hostapi::mic_state_idle {
+    panic("stopping last stream must release hardware")
+  }
+
+  s4.destroy()
+  s8.destroy()
+  if mic_stream_live_count() != 0 {
+    panic("all mic streams should be cleaned up")
+  }
+  t.dispose()
+}
+
+test "mic_stream_view_bind_auto_cleanup_and_denied_transition" {
+  let mounted = signals::signal(false)
+  let captured_rms = [0.0]
+  let captured_state = [hostapi::mic_state_idle]
+
+  let t = Tester::tree(fn(root : view::View) {
+    let _ = root.box(fn(c : view::View) {
+      let _ = c.size(200.0, 80.0).show(
+        fn() { mounted.get() },
+        fn(v : view::View) {
+          let mic = MicStream::new(bands=6, smoothing=0.0)
+          mic.bind(v)
+          let _ = mic.start()
+          let _ = v.box(fn(b : view::View) {
+            let _ = b.size(40.0, 40.0).alpha(view::Live::By(fn() {
+              captured_rms[0] = mic.rms()
+              captured_state[0] = mic.state().to_code()
+              0.2 + captured_rms[0] * 0.8
+            }))
+          })
+        },
+      )
+    })
+  })
+  t.mic_enable()
+  mounted.set(true)
+  t.frame()
+
+  if mic_active_count() != 1 || mic_stream_live_count() != 1 || captured_state[0] != hostapi::mic_state_active {
+    panic("mounted view must have 1 active MicStream")
+  }
+
+  t.mic_push(0.75, 0.95, [0.1, 0.2, 0.3, 0.4, 0.5, 0.6])
+  if (captured_rms[0] - 0.75).abs() > 1e-6 {
+    panic("reactive view must receive rms=0.75")
+  }
+
+  // Permission denial stops hardware refcount and surfaces MicState::Denied reactively.
+  t.mic_set_state(MicState::Denied)
+  if captured_state[0] != hostapi::mic_state_denied || mic_active_count() != 0 || captured_rms[0] != 0.0 {
+    panic("Denied state must propagate reactively and drop active count to 0")
+  }
+
+  // Re-enable, re-mount, then unmount -> v.owns must destroy stream & call host mic_stop.
+  t.mic_enable()
+  mounted.set(false)
+  t.frame()
+  if mic_stream_live_count() != 0 {
+    panic("unmount must destroy bound MicStream")
+  }
+
+  mounted.set(true)
+  t.frame()
+  if mic_active_count() != 1 {
+    panic("remount must restart MicStream")
+  }
+  let stops_before = fake_mic.stop_calls
+  mounted.set(false)
+  t.frame()
+  if mic_active_count() != 0 || mic_stream_live_count() != 0 || fake_mic.stop_calls != stops_before + 1 {
+    panic("unmount must stop hardware microphone cleanly")
+  }
+  t.dispose()
+}
+
+test "mic_hooks_saved_and_restored_across_tester_dispose" {
+  let prev = hostapi::host_ext()
+  let sentinel = [0]
+  hostapi::set_mic_hooks(
+    fn(_b : Int) -> Bool {
+      sentinel[0] = sentinel[0] + 1
+      true
+    },
+    fn() -> Unit { () },
+    fn(_o : FixedArray[Double], _m : Int) -> Int { 0 },
+  )
+  let t = Tester::tree(fn(root : view::View) {
+    let _ = root.box(fn(_v : view::View) { () })
+  })
+  t.frame()
+  t.dispose()
+  if !hostapi::mic_start(4) || sentinel[0] != 1 {
+    panic("Tester::dispose must restore outer mic hooks")
+  }
+  hostapi::set_host_ext(prev)
+}

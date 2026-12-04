@@ -138,6 +138,9 @@ REQUIRED_SYMS=(
   _mb_host_shader_create
   _mb_host_shader_destroy
   _mb_host_shader_run
+  _mb_host_mic_start
+  _mb_host_mic_stop
+  _mb_host_mic_poll
   _mb_host_wake_now
   _mb_text_flush_ahead
   _mb_host_wake_now_ptr
@@ -329,6 +332,9 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
     cc -Wall -Wextra -Werror -O2 -Ipackages/host/native packages/host/tests/hotkey_and_single_instance_test.c \
       -o "$OUT_DIR/hotkey_and_single_instance_test"
     "$OUT_DIR/hotkey_and_single_instance_test"
+    cc -Wall -Wextra -Werror -O2 -Ipackages/host/native packages/host/tests/mic_dsp_test.c \
+      -lm -o "$OUT_DIR/mic_dsp_test"
+    "$OUT_DIR/mic_dsp_test"
   ) > "$TEST_LOG_DIR/raw-premul.log" 2>&1 &
   PID_PREMUL=$!
 

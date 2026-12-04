@@ -162,6 +162,10 @@ REQUIRED_SYMS=(
   mb_host_shader_create
   mb_host_shader_destroy
   mb_host_shader_run
+  mb_host_mic_start
+  mb_host_mic_stop
+  mb_host_mic_poll
+  mb_mic_tell
   mb_host_wake_now
   mb_host_wake_now_ptr
   invar_host_app_calls_utf8
@@ -275,6 +279,10 @@ PID_GROUPS=$!
   $CC -O2 -Wall -Wextra -Werror \
     -Ipackages/host/native packages/host/tests/hotkey_and_single_instance_test.c -o "$OUT_DIR/hotkey_and_single_instance_test"
   "$OUT_DIR/hotkey_and_single_instance_test"
+  echo "==> microphone DSP (mic_dsp.h) unit test"
+  $CC -O2 -Wall -Wextra -Werror \
+    -Ipackages/host/native packages/host/tests/mic_dsp_test.c -o "$OUT_DIR/mic_dsp_test" -lm
+  "$OUT_DIR/mic_dsp_test"
 ) > "$TEST_LOG_DIR/raw_premul_test.log" 2>&1 &
 PID_PREMUL=$!
 

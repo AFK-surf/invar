@@ -30,6 +30,7 @@
 #include "app_calls.h"  // the app's own calls
 #include "done_watch.h"
 #include "corner_sl.h"
+#include "mic_dsp.h"
 
 #define LOG(...) __android_log_print(ANDROID_LOG_INFO, "invar", __VA_ARGS__)
 
@@ -70,6 +71,13 @@ static jclass autofills_cls;
 static jmethodID m_af_able, m_af_ask, m_af_take, m_af_end;
 static jclass passkeys_cls;
 static jmethodID m_wa_able, m_wa_get, m_wa_out, m_wa_end;
+static jclass mic_cls;
+static jmethodID m_mic_start, m_mic_stop;
+static pthread_mutex_t g_mic_lock = PTHREAD_MUTEX_INITIALIZER;
+static MBMicDSP g_mic_dsp;
+static int32_t g_mic_gen = 0;
+static void mb_mic_tell_android(void);
+void mb_host_wake_now(void);
 static jmethodID m_face_add, m_face_add_bytes, m_face_clear, m_face_set_ligatures, m_ahead, m_flush, m_atlas_pages;
 static jmethodID m_cs_known, m_cs_decode;
 static jmethodID m_v_text, m_v_still, m_v_lost;
@@ -184,6 +192,9 @@ JNIEXPORT jint JNI_OnLoad(JavaVM *v, void *reserved) {
   m_wa_get = (*env)->GetStaticMethodID(env, passkeys_cls, "get", "(Ljava/lang/String;)I");
   m_wa_out = (*env)->GetStaticMethodID(env, passkeys_cls, "out", "(I)Ljava/lang/String;");
   m_wa_end = (*env)->GetStaticMethodID(env, passkeys_cls, "end", "(I)V");
+  mic_cls = (*env)->NewGlobalRef(env, (*env)->FindClass(env, "dev/invar/Mic"));
+  m_mic_start = (*env)->GetStaticMethodID(env, mic_cls, "start", "(II)Z");
+  m_mic_stop = (*env)->GetStaticMethodID(env, mic_cls, "stop", "()V");
   m_open_tab = (*env)->GetStaticMethodID(env, login_cls, "openTab", "(Ljava/lang/String;)Z");
   holds_cls = (*env)->NewGlobalRef(env, (*env)->FindClass(env, "dev/invar/LoginService"));
   m_hold_words = (*env)->GetStaticMethodID(env, holds_cls, "words",
@@ -842,6 +853,7 @@ JNIEXPORT jboolean JNICALL Java_dev_invar_Native_frame(JNIEnv *env, jclass c, jf
   // (the frame takes all that was posted as it begins: what is posted after asks to be told again; Host.posted, which
   // tells nothing while there is no view, left none owed)
   atomic_store_explicit(&post_woken, 0, memory_order_release);
+  mb_mic_tell_android();
   if (cb.frame) cb.frame(w, h, scale, now);
   return want_frame ? JNI_TRUE : JNI_FALSE;
 }
@@ -1447,7 +1459,7 @@ int32_t mb_host_reduce_motion(void) {
 // onDrawFrame); ready or failed once per item, a ready one told again as a new context has it uploaded anew. Also
 // (Native.tell) what the pickers gave, the gallery read, marks drawn, a video's frame grabbed, an update's progress: the
 // kinds named as src/ui/hostcall.mbt's outside_* and Native.java's OUTSIDE_*.
-enum { MB_OUTSIDE_IMAGE = 1, MB_OUTSIDE_VIEW = 2, MB_OUTSIDE_POSTED = 11, MB_OUTSIDE_STREAMED = 12 };
+enum { MB_OUTSIDE_IMAGE = 1, MB_OUTSIDE_VIEW = 2, MB_OUTSIDE_POSTED = 11, MB_OUTSIDE_STREAMED = 12, MB_OUTSIDE_MIC = 20 };
 static void (*outside_cb)(int32_t, int32_t, int32_t);
 int32_t mb_host_set_outside(void (*f)(int32_t, int32_t, int32_t)) {
   outside_cb = f;
@@ -3031,6 +3043,100 @@ int32_t mb_host_shader_run(int32_t shader_id, int32_t target_layer_id, int32_t p
   if (shader_id <= 0 || target_layer_id <= 0 || pw <= 0 || ph <= 0) return 0;
   MBShaderRunArgs args = {target_layer_id, pw, ph, n_uniforms, n_tex, flags, uniforms, tex_ids};
   return gl_sync(8, shader_id, &args, 0, 0, 0, 0, 0, 0, 0, 0, 0, NULL);
+}
+
+static double android_mic_now_ms(void) {
+  struct timespec ts;
+  clock_gettime(CLOCK_MONOTONIC, &ts);
+  return (double)ts.tv_sec * 1000.0 + (double)ts.tv_nsec / 1e6;
+}
+
+static void mb_mic_tell_android(void) {
+  int32_t st = 0, seq = 0;
+  pthread_mutex_lock(&g_mic_lock);
+  int has = mb_mic_dsp_take_notify(&g_mic_dsp, &st, &seq);
+  pthread_mutex_unlock(&g_mic_lock);
+  if (has && outside_cb) outside_cb(MB_OUTSIDE_MIC, st, seq);
+}
+
+int32_t mb_host_mic_start(int32_t bands) {
+  int32_t nb = mb_mic_clamp_bands(bands);
+  pthread_mutex_lock(&g_mic_lock);
+  g_mic_gen = (g_mic_gen >= 0x7FFFFFFE) ? 1 : (g_mic_gen + 1);
+  int32_t gen = g_mic_gen;
+  mb_mic_dsp_init(&g_mic_dsp, nb, 48000.0);
+  mb_mic_dsp_set_state(&g_mic_dsp, MB_MIC_STATE_STARTING);
+  pthread_mutex_unlock(&g_mic_lock);
+  JNIEnv *env = env_();
+  if (!env || !mic_cls || !m_mic_start) return 0;
+  jboolean ok = (*env)->CallStaticBooleanMethod(env, mic_cls, m_mic_start, (jint)nb, (jint)gen);
+  if ((*env)->ExceptionCheck(env)) {
+    (*env)->ExceptionClear(env);
+    return 0;
+  }
+  return ok ? 1 : 0;
+}
+
+void mb_host_mic_stop(void) {
+  pthread_mutex_lock(&g_mic_lock);
+  g_mic_gen = (g_mic_gen >= 0x7FFFFFFE) ? 1 : (g_mic_gen + 1);
+  mb_mic_dsp_set_state(&g_mic_dsp, MB_MIC_STATE_IDLE);
+  g_mic_dsp.wake_pending = 0;
+  pthread_mutex_unlock(&g_mic_lock);
+  JNIEnv *env = env_();
+  if (env && mic_cls && m_mic_stop) {
+    (*env)->CallStaticVoidMethod(env, mic_cls, m_mic_stop);
+    if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+  }
+}
+
+int32_t mb_host_mic_poll(double *out, int32_t max_len) {
+  pthread_mutex_lock(&g_mic_lock);
+  int32_t n = mb_mic_dsp_read(&g_mic_dsp, out, max_len);
+  pthread_mutex_unlock(&g_mic_lock);
+  return n;
+}
+
+JNIEXPORT void JNICALL Java_dev_invar_Native_micPcm(JNIEnv *env, jclass c, jshortArray samples, jint count,
+                                                    jint sampleRate, jint gen) {
+  (void)c;
+  if (!samples || count <= 0) return;
+  jsize arr_len = (*env)->GetArrayLength(env, samples);
+  int32_t total = count < arr_len ? (int32_t)count : (int32_t)arr_len;
+  double now = android_mic_now_ms();
+  double sr = sampleRate > 0 ? (double)sampleRate : 48000.0;
+  jshort tmp[512];
+  int woke = 0;
+  int32_t pos = 0;
+  while (pos < total) {
+    int32_t chunk = total - pos;
+    if (chunk > 512) chunk = 512;
+    (*env)->GetShortArrayRegion(env, samples, pos, chunk, tmp);
+    if ((*env)->ExceptionCheck(env)) {
+      (*env)->ExceptionClear(env);
+      break;
+    }
+    pthread_mutex_lock(&g_mic_lock);
+    if (gen == g_mic_gen && g_mic_dsp.state == MB_MIC_STATE_ACTIVE) {
+      if (mb_mic_dsp_push_i16(&g_mic_dsp, (const int16_t *)tmp, chunk, 1, sr, now)) woke = 1;
+    }
+    pthread_mutex_unlock(&g_mic_lock);
+    pos += chunk;
+  }
+  if (woke) mb_host_wake_now();
+}
+
+JNIEXPORT void JNICALL Java_dev_invar_Native_micState(JNIEnv *env, jclass c, jint state, jint gen) {
+  (void)env;
+  (void)c;
+  int updated = 0;
+  pthread_mutex_lock(&g_mic_lock);
+  if (gen == g_mic_gen) {
+    mb_mic_dsp_set_state(&g_mic_dsp, (int32_t)state);
+    updated = 1;
+  }
+  pthread_mutex_unlock(&g_mic_lock);
+  if (updated) mb_host_wake_now();
 }
 
 void mb_host_wake_now(void) {

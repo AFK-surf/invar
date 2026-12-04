@@ -98,7 +98,13 @@ public final class Native {
     static final int OUTSIDE_IMAGE = 1, OUTSIDE_VIEW = 2, OUTSIDE_PICK = 3, OUTSIDE_GALLERY = 4, OUTSIDE_MARKS = 5,
             OUTSIDE_GRAB = 6, OUTSIDE_UPDATE = 7, OUTSIDE_CLIP = 9, OUTSIDE_NATIVE = 10, OUTSIDE_POSTED = 11,
             OUTSIDE_STREAMED = 12, OUTSIDE_STOOD = 13, OUTSIDE_AUTOFILL = 16, OUTSIDE_SPACE = 18,
-            OUTSIDE_KEY_UP = 19;
+            OUTSIDE_KEY_UP = 19, OUTSIDE_MIC = 20;
+
+    /** Feeds captured mono PCM-16 samples into the native microphone DSP snapshot for session `gen`. */
+    static native void micPcm(short[] samples, int count, int sampleRate, int gen);
+
+    /** Reports an asynchronous microphone state transition for session `gen`. */
+    static native void micState(int state, int gen);
 
     /** Something posted since (Host.posted, on the app's thread): the app told, or a frame asked for (android_host.c). */
     static native void posted();

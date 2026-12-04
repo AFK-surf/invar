@@ -358,6 +358,7 @@ pub fn install() -> Unit {
   hostapi::set_host(native_host())
   hostapi::set_host_ext(native_host_ext())
   hostapi::set_shader_hooks(shader_create, shader_destroy, shader_run)
+  hostapi::set_mic_hooks(mic_start, mic_stop, mic_poll)
   hostapi::set_native_wake(wake_now_ptr())
 }
 

@@ -1267,6 +1267,22 @@ export function attachHostBridge(rt, perfHooks = {}) {
       }
       return H.shaderRun(shaderId | 0, targetLayerId | 0, physW | 0, physH | 0, u, nu, tids, nt, flags | 0) ? 1 : 0;
     },
+    mb_web_mic_start(bands) {
+      const H = host();
+      return H && H.micStart ? (H.micStart(bands | 0) ? 1 : 0) : 0;
+    },
+    mb_web_mic_stop() {
+      const H = host();
+      if (H && H.micStop) H.micStop();
+    },
+    mb_web_mic_poll(outPtr, maxLen) {
+      const H = host();
+      const n = maxLen | 0;
+      if (!H || !H.micPoll || n < 4) return 0;
+      const out = f64View(outPtr, n);
+      if (out.length < 4) return 0;
+      return H.micPoll(out, n) | 0;
+    },
 
     // IME, text menu & clipboard
     mb_web_set_ime(active, x, y, w, h, textPtr, textLen, selStart, selEnd) {

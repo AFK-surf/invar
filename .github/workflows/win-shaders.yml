@@ -34,7 +34,7 @@ jobs:
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: build_win_shaders/bin
-          key: win-shaders-bin-v2-${{ steps.win-env.outputs.env_fp }}-${{ hashFiles('packages/host/native/**', 'packages/host/compat/**', 'packages/host/tools/bake_win_shaders.c', 'packages/host/tests/win_*.cpp', 'packages/host/tests/win_*.c', 'packages/host/tests/raw_premul_test.c', 'packages/host/tests/bands_test.c', 'packages/host/tests/hotkey_and_single_instance_test.c', 'packages/film/native/film_bridge.c', 'packages/film/native/film_bridge.h', 'packages/film/tests/win_film_bridge_test.c', '.github/workflows/win-shaders.yml') }}
+          key: win-shaders-bin-v2-${{ steps.win-env.outputs.env_fp }}-${{ hashFiles('packages/host/native/**', 'packages/host/compat/**', 'packages/host/tools/bake_win_shaders.c', 'packages/host/tests/win_*.cpp', 'packages/host/tests/win_*.c', 'packages/host/tests/raw_premul_test.c', 'packages/host/tests/bands_test.c', 'packages/host/tests/hotkey_and_single_instance_test.c', 'packages/host/tests/mic_dsp_test.c', 'packages/film/native/film_bridge.c', 'packages/film/native/film_bridge.h', 'packages/film/tests/win_film_bridge_test.c', '.github/workflows/win-shaders.yml') }}
 
       - name: Setup MSVC Developer Environment
         if: steps.bin-cache.outputs.cache-hit != 'true'
@@ -55,6 +55,8 @@ jobs:
             @{ Name = 'raw_premul_test'; Args = @('/nologo','/O2','/W4','/WX','/Ipackages\host\native','packages\host\tests\raw_premul_test.c','/Fo:build_win_shaders\obj\raw_premul_test\','/Fe:build_win_shaders\bin\raw_premul_test.exe') },
             @{ Name = 'bands_test'; Args = @('/nologo','/O2','/W4','/WX','/D_CRT_SECURE_NO_WARNINGS','/Ipackages\host\native','packages\host\tests\bands_test.c','/Fo:build_win_shaders\obj\bands_test\','/Fe:build_win_shaders\bin\bands_test.exe') },
             @{ Name = 'hotkey_and_single_instance_test'; Args = @('/nologo','/O2','/W4','/WX','/D_CRT_SECURE_NO_WARNINGS','/Ipackages\host\native','packages\host\tests\hotkey_and_single_instance_test.c','/Fo:build_win_shaders\obj\hotkey_and_single_instance_test\','/Fe:build_win_shaders\bin\hotkey_and_single_instance_test.exe') },
+            @{ Name = 'mic_dsp_test'; Args = @('/nologo','/O2','/W4','/WX','/D_CRT_SECURE_NO_WARNINGS','/Ipackages\host\native','packages\host\tests\mic_dsp_test.c','/Fo:build_win_shaders\obj\mic_dsp_test\','/Fe:build_win_shaders\bin\mic_dsp_test.exe') },
+            @{ Name = 'win_mic_test'; Args = @('/nologo','/O2','/EHsc','/W3','/WX','/utf-8','/D_CRT_SECURE_NO_WARNINGS','/Ipackages\host\native','packages\host\tests\win_mic_test.cpp','/Fo:build_win_shaders\obj\win_mic_test\','/Fe:build_win_shaders\bin\win_mic_test.exe','/link','ole32.lib') },
             @{ Name = 'win_image_test'; Args = @('/nologo','/O2','/EHsc','/W3','/WX','/utf-8','/D_CRT_SECURE_NO_WARNINGS','/Ipackages\host\native','packages\host\tests\win_image_test.cpp','/Fo:build_win_shaders\obj\win_image_test\','/Fe:build_win_shaders\bin\win_image_test.exe','/link','d3d11.lib','windowscodecs.lib','ole32.lib','urlmon.lib','shlwapi.lib','shcore.lib','runtimeobject.lib') },
             @{ Name = 'win_player_test'; Args = @('/nologo','/O2','/EHsc','/W3','/WX','/utf-8','/D_CRT_SECURE_NO_WARNINGS','/Ipackages\host\native','packages\host\tests\win_player_test.cpp','/Fo:build_win_shaders\obj\win_player_test\','/Fe:build_win_shaders\bin\win_player_test.exe','/link','mfplat.lib','mfreadwrite.lib','mfuuid.lib','d3d11.lib','dwmapi.lib','dxgi.lib','windowscodecs.lib','ole32.lib','oleaut32.lib','user32.lib') },
             @{ Name = 'win_updater_test'; Args = @('/nologo','/O2','/W3','/WX','/utf-8','/D_CRT_SECURE_NO_WARNINGS','/Ipackages\host\native','packages\host\tests\win_updater_test.c','/Fo:build_win_shaders\obj\win_updater_test\','/Fe:build_win_shaders\bin\win_updater_test.exe','/link','shell32.lib','ole32.lib','advapi32.lib','user32.lib','winhttp.lib','bcrypt.lib','version.lib') },
@@ -86,7 +88,7 @@ jobs:
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: build_win_shaders/bin
-          key: win-shaders-bin-v2-${{ steps.win-env.outputs.env_fp }}-${{ hashFiles('packages/host/native/**', 'packages/host/compat/**', 'packages/host/tools/bake_win_shaders.c', 'packages/host/tests/win_*.cpp', 'packages/host/tests/win_*.c', 'packages/host/tests/raw_premul_test.c', 'packages/host/tests/bands_test.c', 'packages/host/tests/hotkey_and_single_instance_test.c', 'packages/film/native/film_bridge.c', 'packages/film/native/film_bridge.h', 'packages/film/tests/win_film_bridge_test.c', '.github/workflows/win-shaders.yml') }}
+          key: win-shaders-bin-v2-${{ steps.win-env.outputs.env_fp }}-${{ hashFiles('packages/host/native/**', 'packages/host/compat/**', 'packages/host/tools/bake_win_shaders.c', 'packages/host/tests/win_*.cpp', 'packages/host/tests/win_*.c', 'packages/host/tests/raw_premul_test.c', 'packages/host/tests/bands_test.c', 'packages/host/tests/hotkey_and_single_instance_test.c', 'packages/host/tests/mic_dsp_test.c', 'packages/film/native/film_bridge.c', 'packages/film/native/film_bridge.h', 'packages/film/tests/win_film_bridge_test.c', '.github/workflows/win-shaders.yml') }}
 
       - name: Run unit tests, Pass 1 fresh D3DCompile WARP smoke, and Pass 2 baked verification (parallel)
         shell: pwsh
@@ -129,6 +131,8 @@ jobs:
             (Start-TestProc 'raw_premul_test' "$binDir\raw_premul_test.exe" @() @{}),
             (Start-TestProc 'bands_test' "$binDir\bands_test.exe" @() @{}),
             (Start-TestProc 'hotkey_and_single_instance_test' "$binDir\hotkey_and_single_instance_test.exe" @() @{}),
+            (Start-TestProc 'mic_dsp_test' "$binDir\mic_dsp_test.exe" @() @{}),
+            (Start-TestProc 'win_mic_test' "$binDir\win_mic_test.exe" @() @{}),
             (Start-TestProc 'win_player_test' "$binDir\win_player_test.exe" @() @{}),
             (Start-TestProc 'win_updater_test' "$binDir\win_updater_test.exe" @() @{}),
             (Start-TestProc 'win_film_bridge_test' "$binDir\win_film_bridge_test.exe" @() @{}),

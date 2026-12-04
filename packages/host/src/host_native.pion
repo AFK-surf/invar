@@ -178,6 +178,9 @@ extern "C" fn c_shader_run(
   n_tex : Int,
   flags : Int,
 ) -> Int = "pion_host_shader_run"
+extern "C" fn c_mic_start(bands : Int) -> Int = "mb_host_mic_start"
+extern "C" fn c_mic_stop() -> Unit = "mb_host_mic_stop"
+extern "C" fn c_mic_poll(out : Ptr, max_len : Int) -> Int = "mb_host_mic_poll"
 
 extern "C" fn c_text_menu(shown : Int, x : Double, y : Double, w : Double, h : Double, can : Int) -> Unit = "mb_host_text_menu"
 extern "C" fn c_text_menu_own(words : Ptr, words_len : Int64) -> Unit = "pion_host_text_menu_own"
@@ -705,6 +708,21 @@ pub fn shader_run(
   let up = if n_uniforms == 0 { ptr_null() } else { array_data_ptr(uniforms) }
   let tp = if n_tex == 0 { ptr_null() } else { array_data_ptr(tex_ids) }
   c_shader_run(shader_id, target_layer_id, phys_w, phys_h, up, n_uniforms, tp, n_tex, flags) != 0
+}
+
+pub fn mic_start(bands : Int) -> Bool {
+  c_mic_start(bands) != 0
+}
+
+pub fn mic_stop() -> Unit {
+  c_mic_stop()
+}
+
+pub fn mic_poll(out : FixedArray[Double], max_len : Int) -> Int {
+  if max_len < 4 || max_len > out.length() {
+    return 0
+  }
+  c_mic_poll(array_data_ptr(out), max_len)
 }
 
 fn set_ime(
