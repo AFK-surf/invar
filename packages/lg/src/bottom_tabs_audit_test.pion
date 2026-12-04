@@ -326,3 +326,99 @@ test "lg_overlays_and_navigation_pass_apple_ui" {
   }
   set_dark(None)
 }
+
+// Note: `ui::Tester` uses synthetic 6x10 glyphs; real CoreText margins are verified via offscreen Metal `film::picture` renders.
+test "lg_bottom_tabs_compact_height_default_face_stays_inside_capsule" {
+  set_dark(Some(false))
+  // Verify tab_icon_size is monotonic and preserves exact 28pt at default tabs_h (60pt)
+  let sz44 = tab_icon_size(44.0)
+  let sz50 = tab_icon_size(50.0)
+  let sz55 = tab_icon_size(55.0)
+  let sz60 = tab_icon_size(tabs_h)
+  if !(sz44 == 16.0 && sz44 < sz50 && sz50 < sz55 && sz55 < sz60 && sz60 == 28.0) {
+    panic("tab_icon_size must scale monotonically: 44=\{sz44} 50=\{sz50} 55=\{sz55} tabs_h=\{sz60}")
+  }
+  let check_tabs = fn(
+    labels : Array[String],
+    h : Double,
+    faces : Option[Array[(view::View, () -> Int64) -> Unit]],
+    tag : String,
+  ) -> Double {
+    let sel = signals::signal(0)
+    let t = ui::Tester::tree(fn(root : view::View) {
+      let _ = root
+      .fill()
+      .ground(view::Live::By(fn() { surface().canvas }))
+      .padding(view::Live::Is((16.0, 24.0, 16.0, 24.0)))
+      let _ = liquid_bottom_tabs_node(
+        root,
+        labels,
+        fn() { sel.get() },
+        fn(i) { sel.set(i) },
+        label="CompactTabs",
+        height=h,
+        faces?=faces,
+      )
+    }, w=390.0, h=200.0)
+    t.run_shown(400.0)
+    assert_apple_ui(t, label=tag)
+    let tab0 = match t.drawn_by_name(labels[0], role=view::Role::Tab) {
+      Some(b) => b
+      None => panic("missing tab 0 in " + tag)
+    }
+    let cap_top = tab0.y + tabs_pad
+    let cap_bot = tab0.y + h - tabs_pad
+    let sc = t.scene()
+    let mut checked = 0
+    let mut max_dot_h = 0.0
+    let mut i = 0
+    while i < sc.ninst {
+      let b = i * 60
+      let kind = (sc.inst[b + 5] + 0.5).to_int()
+      let iy = sc.inst[b + 1]
+      let ih = sc.inst[b + 3]
+      let edge_w = sc.inst[b + 6]
+      // Check tab content glyphs (1/7), icon strokes/paths (10/11), and fallback dot ring (kind 0 with edge inside tab)
+      let is_dot = kind == 0 && edge_w > 0.0 && ih < h - 4.0
+      let is_content = kind == 1 || kind == 7 || kind == 10 || kind == 11 || is_dot
+      if is_dot && ih > max_dot_h {
+        max_dot_h = ih
+      }
+      if is_content {
+        checked += 1
+        if iy < cap_top + 1.0 || iy + ih > cap_bot - 1.0 {
+          panic(
+            "\{tag}: tab face instance kind=\{kind} y=[\{iy}, \{iy + ih}] overflows capsule [\{cap_top}, \{cap_bot}]",
+          )
+        }
+      }
+      i += 1
+    }
+    if checked < 4 {
+      panic("\{tag}: expected tab face content instances, got \{checked}")
+    }
+    t.dispose()
+    max_dot_h
+  }
+  let _ = check_tabs(["Home", "Search", "Sliders", "Settings"], 44.0, None, "compact_44_icons")
+  let _ = check_tabs(
+    ["概览", "搜索", "调校", "设置"],
+    44.0,
+    Some([
+      icon_tab_face(IconKind::Home, "概览", icon_size=tab_icon_size(44.0)),
+      icon_tab_face(IconKind::Search, "搜索", icon_size=tab_icon_size(44.0)),
+      icon_tab_face(IconKind::Sliders, "调校", icon_size=tab_icon_size(44.0)),
+      icon_tab_face(IconKind::Settings, "设置", icon_size=tab_icon_size(44.0)),
+    ]),
+    "compact_44_explicit_icon_tab_face",
+  )
+  let dot44 = check_tabs(["Overview", "Mesh", "Inspector", "Rules"], 44.0, None, "compact_44_fallback")
+  let dot50 = check_tabs(["Overview", "Mesh", "Inspector", "Rules"], 50.0, None, "compact_50_fallback")
+  let dot55 = check_tabs(["Overview", "Mesh", "Inspector", "Rules"], 55.0, None, "compact_55_fallback")
+  let dot60 = check_tabs(["Overview", "Mesh", "Inspector", "Rules"], tabs_h, None, "default_tabs_h_fallback")
+  if !(dot44 > 0.0 && dot44 < dot50 && dot50 < dot55 && dot55 < dot60 && (dot60 - 16.0).abs() < 0.01) {
+    panic("fallback dot size must scale monotonically up to 16pt: 44=\{dot44} 50=\{dot50} 55=\{dot55} tabs_h=\{dot60}")
+  }
+  let _ = check_tabs(["Home", "Search", "Sliders", "Settings"], tabs_h, None, "default_tabs_h_icons")
+  set_dark(None)
+}

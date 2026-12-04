@@ -123,7 +123,8 @@ let inner_r = lg::concentric(lg::r_card, 8.0) // 12.0
 - **适用场景**：页面顶部导航栏（默认 `height=46.0`、透明布局层 `glass=false`，左右槽托管独立单层玻璃岛）。
 
 ### 7. `lg::liquid_bottom_tabs_node`、`lg::liquid_collapsible_tabs_node` & `lg::liquid_search_morph_node`
-- **适用场景**：iOS 26/27 浮动液态玻璃底部 Tab 栏（按压拖拽触发折射放大镜）、滚动自动折叠 Tab 栏与双岛变形搜索框。
+- **适用场景**：iOS 26/27 浮动液态玻璃底部 Tab 栏（默认 `tabs_h = 60.0pt`，按压拖拽触发折射放大镜）、滚动自动折叠 Tab 栏与双岛变形搜索框。
+- **紧凑高度（`height < 56.0`，图标+标签下限 `36.0pt`）**：默认 `tab_face` 自动按 `tab_icon_size(height)` 缩放；显式自定义本地化标签传 `faces=[icon_tab_face(kind, label, icon_size=tab_icon_size(height)), ...]`，确保图标与文字留在选中/焦点胶囊内。
 
 ---
 
