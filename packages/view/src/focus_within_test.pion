@@ -160,3 +160,92 @@ test "view: Live::resolve prefers explicit by getter over Live value" {
   let g3 = Live::Is(5).resolve(Some(fn() { sig.get() + 1 }))
   fw_assert(g3() == 21, "explicit by getter must take precedence over Live value")
 }
+
+test "view: focus_within stays consistent under synchronous focus redirect from keys_ended effect" {
+  let nodes : Array[View] = []
+  let km = Keymap::new([
+    Binding::{
+      keys: [Stroke::{ code: 65, mods: 0 }, Stroke::{ code: 66, mods: 0 }],
+      action: "x",
+      when: KeyWhen::Always,
+    },
+  ])
+  let tree = Tree::new(
+    fn(root : View) {
+      let _ = root.keymap(Live::Is(km)).on_action("x", fn(_) { true })
+      for i = 0; i < 3; i = i + 1 {
+        let v = root.box(fn(_ : View) { () }).focusable(Live::Is(true))
+        nodes.push(v)
+      }
+    },
+    time=fn() { 0.0 },
+  )
+  let _ = tree.frame(200.0, 100.0)
+  let _ = nodes[0].ask_focus()
+  let _ = nodes[1].focus_within()
+  let _ = nodes[2].focus_within()
+  let stop = signals::effect(fn() {
+    if tree.keys_ended() == KeysEnd::FocusMoved {
+      let _ = nodes[2].ask_focus()
+    }
+  })
+  fw_assert(
+    tree.stroke(65, 0, 1.0, from=Some(nodes[0].id())) && tree.keys_pending().length() == 1,
+    "expected pending chord after first key",
+  )
+  let _ = nodes[1].ask_focus()
+  let real = nodes[2].has_focus_within()
+  let b = nodes[1].focus_within()
+  let c = nodes[2].focus_within()
+  stop()
+  tree.dispose()
+  fw_assert(real && !b && c, "redirected focus_within mismatch: C_real=\{real}, B=\{b}, C=\{c}")
+}
+
+test "view: focus_within skips common ancestor suffix cleanly on deep sibling switch" {
+  let none_v : Option[View] = Option::None
+  let leaf_a_ref : mbt_compat::Ref[Option[View]] = mbt_compat::ref_new(none_v)
+  let leaf_b_ref : mbt_compat::Ref[Option[View]] = mbt_compat::ref_new(none_v)
+  let mid_ref : mbt_compat::Ref[Option[View]] = mbt_compat::ref_new(none_v)
+  let tree = Tree::new(
+    fn(root : View) {
+      let mut cur = root
+      for d = 0; d < 64; d = d + 1 {
+        let next_ref : mbt_compat::Ref[Option[View]] = mbt_compat::ref_new(none_v)
+        let _ = cur.box(fn(child : View) {
+          next_ref.v = Some(child)
+        })
+        cur = fw_some(next_ref.v, "chain child missing")
+        if d == 32 {
+          mid_ref.v = Some(cur)
+        }
+      }
+      let _ = cur.box(fn(a : View) {
+        let _ = a.focusable(Live::Is(true))
+        leaf_a_ref.v = Some(a)
+      })
+      let _ = cur.box(fn(b : View) {
+        let _ = b.focusable(Live::Is(true))
+        leaf_b_ref.v = Some(b)
+      })
+    },
+    time=fn() { 0.0 },
+  )
+  let leaf_a = fw_some(leaf_a_ref.v, "leaf_a missing")
+  let leaf_b = fw_some(leaf_b_ref.v, "leaf_b missing")
+  let mid = fw_some(mid_ref.v, "mid missing")
+  // Switch focus before any reader exists -> zero-cost path; then subscribe and verify seeded chain & common suffix.
+  tree.focus_to(Some(leaf_a.id()), visible=true)
+  let mid_evals = mbt_compat::ref_new(0)
+  let mid_fw = signals::computed(fn(_prev : Option[Bool]) -> Bool {
+    mid_evals.v = mid_evals.v + 1
+    mid.focus_within()
+  })
+  fw_assert(mid_fw.get() && leaf_a.focus_within() && !leaf_b.focus_within(), "seeded chain must reflect leaf_a")
+  let mid_before = mid_evals.v
+  tree.focus_to(Some(leaf_b.id()), visible=true)
+  fw_assert(!leaf_a.focus_within() && leaf_b.focus_within() && mid_fw.get(), "deep sibling switch must flip leaves while keeping mid true")
+  fw_assert(mid_evals.v == mid_before, "shared ancestor mid must not recompute on sibling focus switch")
+  mid_fw.dispose()
+  tree.dispose()
+}

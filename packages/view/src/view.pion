@@ -592,6 +592,7 @@ pub struct Tree {
   mut forwarding : Option[(NodeId, Int)]
   mut focused : Option[NodeId]
   focus_within_chain : Array[NodeId]
+  mut has_focus_within_readers : Bool
   mut focus_visible : Bool
   mut focus_row_list : Option[NodeId]
   mut focus_row_n : Int
@@ -988,6 +989,7 @@ pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, D
     forwarding: Option::None,
     focused: Option::None,
     focus_within_chain: [],
+    has_focus_within_readers: false,
     focus_row_list: Option::None,
     focus_row_n: 0,
     focus_parked: Option::None,
@@ -2187,6 +2189,7 @@ pub fn Tree::dispose(self : Tree) -> Unit {
   self.slot_order_revs.clear()
   self.parked_slots.clear()
   self.focus_within_chain.clear()
+  self.has_focus_within_readers = false
   self.looks_due.clear()
   self.places_due.clear()
   self.hits_place_due = false

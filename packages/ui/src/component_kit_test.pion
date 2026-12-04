@@ -179,3 +179,54 @@ test "ui: GpuPass and GpuCanvas compile lazily, cap DPI, reuse target, fallback 
   t.dispose()
   hostapi::restore_shader_hooks()
 }
+
+test "ui: GpuCanvas::fit returns None without leaking on headless host and shared GpuPass survives sibling unmount" {
+  hostapi::save_shader_hooks()
+  // 1. Direct fit() when hostapi::layer_supported() == false returns None and allocates 0 targets.
+  let root_ref : signals::Ref[Option[view::View]] = ref_new(None)
+  let t_no = Tester::tree(fn(v : view::View) { root_ref.v = Some(v) }, w=80.0, h=80.0)
+  t_no.draw()
+  hostapi::set_host_ext(hostapi::HostExt::noop())
+  hostapi::reset_shader_hooks()
+  let count_before = shader_target_live_count()
+  let c_no = GpuCanvas::new(ck_some(root_ref.v, "root missing"))
+  let got = c_no.fit(40.0, 40.0)
+  ck_assert(got is Option::None && shader_target_live_count() == count_before, "fit() without layer support must return None and allocate 0 targets")
+  t_no.dispose()
+
+  // 2. Shared GpuPass across sibling canvases A and B: unmounting A lets surviving B recompile cleanly.
+  let visible = signals::signal(true)
+  let va : signals::Ref[Option[view::View]] = ref_new(None)
+  let vb : signals::Ref[Option[view::View]] = ref_new(None)
+  let t_sh = Tester::tree(
+    fn(root : view::View) {
+      root.show(fn() { visible.get() }, fn(a : view::View) { va.v = Some(a) })
+      let _ = root.box(fn(b : view::View) { vb.v = Some(b) })
+    },
+    w=80.0,
+    h=80.0,
+  )
+  t_sh.draw()
+  let compiles = ref_new(0)
+  let ext = hostapi::HostExt::noop()
+  ext.layer_supported = fn() -> Bool { true }
+  hostapi::set_host_ext(ext)
+  hostapi::set_shader_hooks(
+    fn(_id, _m, _g, _h) -> Bool {
+      compiles.v = compiles.v + 1
+      true
+    },
+    fn(_id) -> Unit { () },
+    fn(_sid, _lid, _w, _h, _u, _nu, _tids, _nt, _flags) -> Bool { true },
+  )
+  let pass = GpuPass::portable("vec4 invar_frag(vec2 uv) { return vec4(1.0); }")
+  let ca = GpuCanvas::new(ck_some(va.v, "owner A"))
+  let cb = GpuCanvas::new(ck_some(vb.v, "owner B"))
+  ck_assert(ca.draw(pass, 40.0, 40.0) && cb.draw(pass, 40.0, 40.0) && compiles.v == 1, "shared pass must compile once for A and B")
+  visible.set(false)
+  t_sh.draw()
+  ck_assert(!pass.ready(), "unmounting A tears down A-bound shader")
+  ck_assert(cb.draw(pass, 40.0, 40.0) && pass.ready() && compiles.v == 2, "surviving B must recompile shared GpuPass cleanly")
+  t_sh.dispose()
+  hostapi::restore_shader_hooks()
+}

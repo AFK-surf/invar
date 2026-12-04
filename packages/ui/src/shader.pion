@@ -834,42 +834,47 @@ pub fn ping_pong_view(v : view::View, target : PingPongTarget, fit~ : Int = 2) -
 }
 
 /// Lazily compiled `CustomShader` lifecycle wrapper: compiles on first `get(v)`, binds cleanup to `v`'s
-/// unmount via `CustomShader::bind(v)`, and returns `None` gracefully when GPU shader hooks are unavailable.
+/// unmount via `CustomShader::bind(v)`, recompiles if a prior bound owner unmounted while another live owner
+/// still uses this pass, and returns `None` gracefully when GPU shader hooks are unavailable or fail.
 pub struct GpuPass {
   priv src : ShaderSource
   priv mut shader : Option[CustomShader]
-  priv mut tried : Bool
+  priv mut compile_failed : Bool
 }
 
 /// Create a lazy GPU pass from portable GLSL ES 3.00 fragment body (`vec4 invar_frag(vec2 uv)`).
 pub fn GpuPass::portable(body : String) -> GpuPass {
-  GpuPass::{ src: ShaderSource::portable(body), shader: Option::None, tried: false }
+  GpuPass::{ src: ShaderSource::portable(body), shader: Option::None, compile_failed: false }
 }
 
 /// Create a lazy GPU pass from a pre-built `ShaderSource` (portable or per-backend).
 pub fn GpuPass::from_source(src : ShaderSource) -> GpuPass {
-  GpuPass::{ src, shader: Option::None, tried: false }
+  GpuPass::{ src, shader: Option::None, compile_failed: false }
 }
 
-/// Return the compiled shader, compiling on first ask and binding cleanup to `v`.
-/// Returns `None` if shaders are unsupported or compilation failed.
+/// Return the compiled shader, compiling on first ask (or recompiling for `v` if a previous bound owner unmounted)
+/// and binding cleanup to `v`. Returns `None` if `v` is dead, shaders are unsupported, or compilation failed.
 pub fn GpuPass::get(self : GpuPass, v : view::View) -> Option[CustomShader] {
   if !v.alive() {
     return Option::None
   }
-  if !self.tried {
-    self.tried = true
-    match CustomShader::compile(self.src) {
-      Some(s) => {
-        s.bind(v)
-        self.shader = Some(s)
-      }
-      Option::None => ()
-    }
-  }
   match self.shader {
-    Some(s) if s.is_alive() => Some(s)
-    _ => Option::None
+    Some(s) if s.is_alive() => return Some(s)
+    _ => ()
+  }
+  if self.compile_failed {
+    return Option::None
+  }
+  match CustomShader::compile(self.src) {
+    Some(s) => {
+      s.bind(v)
+      self.shader = Some(s)
+      Some(s)
+    }
+    Option::None => {
+      self.compile_failed = true
+      Option::None
+    }
   }
 }
 
@@ -924,9 +929,10 @@ pub fn GpuCanvas::pixels(self : GpuCanvas, w : Double, h : Double) -> (Int, Int)
 }
 
 /// Allocate or resize the backing `ShaderTarget` for logical size `w × h` points.
-/// Returns `None` if `w < 1.0 || h < 1.0` or if GPU target creation is unavailable.
+/// Returns `None` if `owner` is dead, `hostapi::layer_supported()` is false, `w < 1.0 || h < 1.0`,
+/// or GPU target creation fails.
 pub fn GpuCanvas::fit(self : GpuCanvas, w : Double, h : Double) -> Option[ShaderTarget] {
-  if !self.owner.alive() || w < 1.0 || h < 1.0 {
+  if !self.owner.alive() || !hostapi::layer_supported() || w < 1.0 || h < 1.0 {
     return Option::None
   }
   let (pw, ph) = self.pixels(w, h)
