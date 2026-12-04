@@ -14,7 +14,9 @@
 // picked: neither one of those nodes nor holding one, nor held by one (WordsRegion::skips); and, for a point, all a node
 // cutting what it holds holds where the point lies outside what of that is seen (Tree::seen_bounds: alike for all it
 // holds directly, what they hold seen in that or less: WordsRegion::cuts_away), and all that is left once one is found.
-// Each is passed over only where none of it could be found anyway: what is found is what the whole walk found.
+// Each is passed over only where none of it could be found anyway: what is found is what the whole walk found. While
+// anything is on a flight's way (Tree::flies_now: drawn in the order of what does not hold it), nothing is passed over
+// but all once one is found.
 
 import "mbt_compat"
 import "view"
@@ -84,12 +86,14 @@ fn words_scope_count(phys : Int) -> Int {
 /// What a walk of tree `tree` for what can be picked knows of where it is: the nodes lending a scope, kept (`lenders`);
 /// those and every node holding one (`marks`: place to making; None where none are made, nothing passed over so); where
 /// in the order the scopes it went through end (`inside_until`: what comes before it in the order is held by one, or
-/// may be taken as so: all of it, where no marks are made).
+/// may be taken as so: all of it, where no marks are made); whether anything of the tree is on a flight's way
+/// (`flying`: Tree::flies_now).
 struct WordsRegion {
   tree : view::Tree
   lenders : Map[Int, Int]
   marks : Option[Map[Int, Int]]
   mut inside_until : Int
+  flying : Bool
 }
 
 ///|
@@ -116,13 +120,20 @@ fn words_region_of(tree : view::Tree) -> Option[WordsRegion] {
     return None
   }
   words_scope_walks.v = words_scope_walks.v + 1
+  // Anything on a flight's way is drawn where its flight has it (Tree::each_drawn_in_order's `flying`): in the order of
+  // a node that does not hold it (the column of the end that stays, FlightRoute's `in_stays`), cut as that alone cuts it.
+  // What holds nothing picked, or cuts it away, may then draw what is: nothing passed over while anything flies, as the
+  // viewport's skip passes over nothing then (zz_invar_view_skip.pion), but all once one is found.
+  if tree.flies_now() {
+    return Some(WordsRegion::{ tree: tree, lenders: lenders, marks: None, inside_until: 0x7FFFFFFF, flying: true })
+  }
   // What lies outside every scope is passed over only where there is more of it than there are scopes to mark it by
   // (each marked going up from its node, as View::lent goes, a node and its holder found for each): where nearly all
   // the tree is in one (a list every row of which is picked), the marks would cost more than the little they pass
   // over, and none are made (nothing passed over so, all else as it is).
   let outside = tree.alive() - held
   guard outside > 2 * lenders.length() else {
-    return Some(WordsRegion::{ tree: tree, lenders: lenders, marks: None, inside_until: 0x7FFFFFFF })
+    return Some(WordsRegion::{ tree: tree, lenders: lenders, marks: None, inside_until: 0x7FFFFFFF, flying: false })
   }
   let marks : Map[Int, Int] = Map::new()
   for at in lenders.keys() {
@@ -138,7 +149,7 @@ fn words_region_of(tree : view::Tree) -> Option[WordsRegion] {
       cur = u.parent()
     }
   }
-  Some(WordsRegion::{ tree: tree, lenders: lenders, marks: Some(marks), inside_until: -1 })
+  Some(WordsRegion::{ tree: tree, lenders: lenders, marks: Some(marks), inside_until: -1, flying: false })
 }
 
 ///|
@@ -181,7 +192,7 @@ fn WordsRegion::held_by_scope(self : WordsRegion, id : view::NodeId) -> Bool {
 /// (Tree::seen_bounds: all that cuts it, `c` with it, alike for every one of them) or less; the point outside that, none
 /// of them is found. Asked of nodes cutting something alone: no other node pays for it.
 fn WordsRegion::cuts_away(self : WordsRegion, c : view::Content, x : Double, y : Double) -> Bool {
-  if !c.clips || self.tree.held_count(c.id) == 0 {
+  if self.flying || !c.clips || self.tree.held_count(c.id) == 0 {
     return false
   }
   guard self.tree.view_of(c.id) is Some(v) else { return false }

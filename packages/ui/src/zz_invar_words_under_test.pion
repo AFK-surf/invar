@@ -421,3 +421,86 @@ test "words_under: each tree kept apart, let go with it" {
   wu_check(words_scope_walks.v == walks0, "no walk of it")
   b.dispose()
 }
+
+test "words_under: words on a flight's way found as the whole walk finds them, nothing passed over while it flies" {
+  let linear = view::Flight::{
+    way: fn(_far : Double) -> (Double, (Double) -> Double) {
+      (200.0, fn(t : Double) -> Double { dclamp(t / 200.0, 0.0, 1.0) })
+    },
+  }
+  // (a route that has what opens drawn among what the list's column holds all its way (`in_stays`): what flies drawn in
+  // a node that does not hold it, the list, which holds nothing picked)
+  let route = view::FlightRoute::{
+    far: fn(_e : view::FlightEnds) { 200.0 },
+    place: fn(e : view::FlightEnds, p : Double) {
+      let (fx, fy, fw, fh) = e.from
+      let (tx, ty, tw, th) = e.to
+      (fx + (tx - fx) * p, fy + (ty - fy) * p, fw + (tw - fw) * p, fh + (th - fh) * p)
+    },
+    opened: fn(_e : view::FlightEnds, p : Double) { p },
+    in_stays: fn(_e : view::FlightEnds, _p : Double) { true },
+  }
+  let open = signals::signal(false)
+  let scroll = view::Scroll::new()
+  let t = Tester::tree(fn(root : view::View) {
+    root.scroll_box(fn(body : view::View) {
+      for i in 0..<40 {
+        let idx = i
+        body.box(fn(row : view::View) {
+          row.row(view::Live::Is(true)).height(view::Live::Is(Some(40.0))).bg(0xF4F6FAFFL) |> ignore
+          wu_text(row, "row \{idx}", 80.0)
+          if idx == 2 || idx == 5 {
+            // (a card, its end of the flight staying in the list, nothing of the list picked)
+            row.box(fn(card : view::View) {
+              card.width(view::Live::Is(Some(120.0))).height(view::Live::Is(Some(32.0))).bg(0xCC3333FFL)
+                .shared(view::Live::Is("card \{idx}"), linear, stays=true) |> ignore
+              wu_text(card, "card \{idx}", 110.0)
+            })
+            |> ignore
+          }
+        })
+        |> ignore
+      }
+    }, scroll=scroll)
+    |> ignore
+    for idx in [2, 5] {
+      let k = idx
+      // (what opens from it over everything, its words picked)
+      root.show(fn() { open.get() }, fn(v : view::View) {
+        v.over(view::Live::Is(true)).offset(view::Live::Is((40.0 + k.to_double() * 10.0, 40.0 + k.to_double() * 20.0)))
+          .width(view::Live::Is(Some(240.0))).height(view::Live::Is(Some(60.0))).bg(0xCC3333FFL)
+          .shared(view::Live::Is("card \{k}"), linear, with_stays=true, route=route) |> ignore
+        words_picked(v)
+        wu_text(v, "card \{k} opened, its words picked", 220.0)
+      })
+    }
+    // (more outside what is picked than in it: what holds none of it is passed over where nothing flies)
+    for j in 0..<6 {
+      wu_text(root, "words picked by none \{j}", 160.0)
+    }
+  }, w=400.0, h=300.0)
+  t.draw()
+  let _ = wu_same_everywhere("before", 400.0, 300.0, 4.0)
+  open.set(true)
+  t.fake.wants = true
+  t.frame(ms=16.0)
+  let tree = match view_app.v {
+    Some(tr) => tr
+    None => {
+      wu_check(false, "tree")
+      return
+    }
+  }
+  let mut hits = 0
+  for step in 0..<4 {
+    wu_check(tree.flies_now(), "a flight on its way (\{step})")
+    hits = hits + wu_same_everywhere("flying \{step}", 400.0, 300.0, 4.0)
+    t.frame(ms=40.0)
+  }
+  wu_check(hits > 0, "words found on their way")
+  t.frame(ms=1000.0)
+  t.frame(ms=1000.0)
+  let landed = wu_same_everywhere("landed", 400.0, 300.0, 4.0)
+  wu_check(landed > 0, "words found landed")
+  t.dispose()
+}
