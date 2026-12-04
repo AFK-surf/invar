@@ -1,0 +1,107 @@
+// Regression tests ensuring PressFeel::sink uses v.placed_now() (O(1), no layout)
+// when neither PressFeel::down nor size= was given, so sink_px applies proportionally
+// to wide controls instead of falling back to sink_most * 0.6 (~2%).
+
+import "mbt_compat"
+import "ui"
+import "view"
+
+fn unwrap_pf(r : mbt_compat::Ref[Option[PressFeel]]) -> PressFeel {
+  match r.v {
+    Some(p) => p
+    None => panic("missing PressFeel")
+  }
+}
+
+fn unwrap_v(r : mbt_compat::Ref[Option[view::View]]) -> view::View {
+  match r.v {
+    Some(v) => v
+    None => panic("missing View")
+  }
+}
+
+test "press_feel: wide control without size uses placed_now so sink_px applies" {
+  ui::set_reduced_motion(Some(false))
+  let pf_ref : mbt_compat::Ref[Option[PressFeel]] = mbt_compat::ref_new(Option::None)
+  let node_ref : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+  let t = ui::Tester::tree(fn(root : view::View) -> Unit {
+    let _ = root.box(fn(b : view::View) -> Unit {
+      node_ref.v = Some(b)
+      let pf = press_feel(b, sink_px=1.0, sink_most=0.04, hovers=false)
+      pf_ref.v = Some(pf)
+      let _ = b
+      .width(view::Live::Is(Some(200.0)))
+      .height(view::Live::Is(Some(34.0)))
+      .ground(view::Live::Is(0x333333FFL))
+      .presses(view::Live::Is(true))
+      .on_press(fn() { () })
+      .says(view::Live::Is(Some(view::said(view::Role::Button, label="wide"))))
+    })
+  }, w=300.0, h=100.0, platform=0)
+  t.frame(ms=16.0)
+  t.touch(0, 100.0, 17.0)
+  t.frame(ms=120.0)
+  let pf = unwrap_pf(pf_ref)
+  let b = unwrap_v(node_ref)
+  let sc = pf.scale_on(b)
+  // Expected depth = min(0.04, 1.0 / 200.0) = 0.005 -> scale ~ 0.995
+  // Old fallback was 0.04 * 0.6 = 0.024 -> scale ~ 0.976
+  let (_, _, pw, ph) = b.placed_now()
+  debug_assert(
+    sc > 0.992 && sc < 0.998,
+    "wide 200pt node with sink_px=1.0 should sink ~0.5% (got scale \{sc}, pressed=\{b.press_shown()}, held=\{b.window_held()}, pw=\{pw}, ph=\{ph})",
+  )
+  t.touch(2, 100.0, 17.0)
+  t.frame(ms=400.0)
+  debug_assert(
+    (pf.scale_on(b) - 1.0).abs() < 0.0005,
+    "scale must return to 1.0 after release",
+  )
+  t.dispose()
+}
+
+test "press_feel: small control clamps to sink_most and explicit size still overrides" {
+  ui::set_reduced_motion(Some(false))
+  let small_pf : mbt_compat::Ref[Option[PressFeel]] = mbt_compat::ref_new(Option::None)
+  let small_v : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+  let explicit_pf : mbt_compat::Ref[Option[PressFeel]] = mbt_compat::ref_new(Option::None)
+  let explicit_v : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+  let t = ui::Tester::tree(fn(root : view::View) -> Unit {
+    let _ = root.box(fn(col : view::View) -> Unit {
+      let _ = col.gap(view::Live::Is(8.0))
+      let _ = col.box(fn(b : view::View) -> Unit {
+        small_v.v = Some(b)
+        small_pf.v = Some(press_feel(b, sink_px=1.5, sink_most=0.038, hovers=false))
+        let _ = b.width(view::Live::Is(Some(28.0))).height(view::Live::Is(Some(28.0))).ground(view::Live::Is(0x333333FFL)).presses(view::Live::Is(true)).on_press(fn() { () }).says(view::Live::Is(Some(view::said(view::Role::Button, label="small"))))
+      })
+      let _ = col.box(fn(b : view::View) -> Unit {
+        explicit_v.v = Some(b)
+        explicit_pf.v = Some(press_feel(b, sink_px=1.0, sink_most=0.04, hovers=false, size=(100.0, 20.0)))
+        let _ = b.width(view::Live::Is(Some(250.0))).height(view::Live::Is(Some(28.0))).ground(view::Live::Is(0x333333FFL)).presses(view::Live::Is(true)).on_press(fn() { () }).says(view::Live::Is(Some(view::said(view::Role::Button, label="explicit"))))
+      })
+    })
+  }, w=300.0, h=120.0, platform=0)
+  t.frame(ms=16.0)
+  t.touch(0, 14.0, 14.0)
+  t.frame(ms=120.0)
+  let sc1 = unwrap_pf(small_pf).scale_on(unwrap_v(small_v))
+  // 1.5 / 28.0 = 0.0535 clamped to 0.038 -> scale ~ 0.962
+  debug_assert(
+    sc1 > 0.958 && sc1 < 0.966,
+    "small 28pt node should clamp to sink_most=0.038 (got scale \{sc1})",
+  )
+  t.touch(2, 14.0, 14.0)
+  t.frame(ms=400.0)
+
+  t.touch(0, 50.0, 50.0)
+  t.frame(ms=120.0)
+  let sc2 = unwrap_pf(explicit_pf).scale_on(unwrap_v(explicit_v))
+  // explicit size=(100,20) overrides 250pt laid width -> depth = 1.0/100.0 = 0.01 -> scale ~ 0.990
+  debug_assert(
+    sc2 > 0.987 && sc2 < 0.993,
+    "explicit size=(100,20) should override placed width (got scale \{sc2})",
+  )
+  t.touch(2, 50.0, 50.0)
+  t.frame(ms=400.0)
+  t.dispose()
+}

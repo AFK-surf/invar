@@ -134,7 +134,11 @@ fn PressFeel::sink(self : PressFeel, v : view::View) -> Unit {
   let (w, h) = match (self.told, self.size) {
     (Some((_, w, h)), _) => (w, h)
     (None, Some(s)) => s
-    (None, None) => (0.0, 0.0)
+    // INVAR-EXT: fall back to last placed size (O(1), no layout) so sink_px scales with real node size
+    (None, None) => {
+      let (_, _, pw, ph) = v.placed_now()
+      (pw, ph)
+    }
   }
   self.told = Option::None
   let side = dmax(w, h)
