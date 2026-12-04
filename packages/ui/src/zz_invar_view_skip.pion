@@ -1,0 +1,349 @@
+// INVAR-EXT: viewport subtree skip for `Ctx::view_paint` (`view_host.pion`).
+//
+// A node wholly past the clip it is drawn in is culled (`view_box_outside_clip`): nothing of its own drawn or made.
+// What it holds is still gone through, node by node, each culled in turn, as what it holds may lie anywhere (laid out
+// past its box, drawn off, absolutely placed). In a long page that is every row below the fold, every frame.
+//
+// So what each such node holds is measured as it is gone through: the union of the boxes the cull looks at (the box
+// with its drop shadow's halo, `view_box_outside_clip`), relative to where the node itself is drawn, kept with the
+// node's count of changes (`Tree::drawn_rev`: it, or anything it holds, changed how or where it is drawn in its place).
+// While that count stands, the node is drawn as big, and the union so moved lies past the clip by more than the
+// prefetch margin (`view_near_clip`), every node it holds would be culled and asked nothing (no picture near enough
+// to decode, no glyph ahead): the walk passes over all of it at once (`return true`), drawing exactly what it drew.
+//
+// What could draw past the box the cull looks at, draw over or under what is elsewhere in the frame, or move by the
+// clock without a change counted is never kept (`view_skip_special`): turned, reshaped or grown, flying, a lens,
+// fading, stretched, over a scrim, in the window's stack of layers, words edged or haloed, an outer ring, glass,
+// adaptive ink, bones, blur, an old view hosted, a section's slot, cut to itself, scaled apart from its holder, a column
+// scrolled by its offset alone (`offsets`), what is held at a top, or what holds what was drawn as kept (ride_again).
+// Frames that draw any of the rarer scopes (reveals, perspective, particles, the navigation's veils and clips, a flight
+// seen the frame before) keep nothing and pass over nothing.
+
+import "view"
+
+///|
+/// What is kept per node of one tree (by its place `at`): its generation (-1: nothing kept), the paint's count of
+/// changes it was measured as of (kept while the node's own is no more than it, as Ctx::ride_kept_for keeps a row),
+/// and (5 numbers each) the union relative to where it is drawn (x0, y0, x1, y1) and how big it was drawn.
+struct ViewSkipKept {
+  gen : Array[Int]
+  rev : Array[Int]
+  box : Array[Double]
+}
+
+///|
+/// Each window's tree's (by its physical identity, Tree::phys_id; none holds the tree itself): let go as a run's
+/// trees are (view_forget).
+let view_skip_kept : Map[Int, ViewSkipKept] = Map::new()
+
+///|
+/// The kept measures of the tree the paint now goes through.
+let view_skip_now : mbt_compat::Ref[ViewSkipKept] = mbt_compat::ref_new(ViewSkipKept::{ gen: [], rev: [], box: [] })
+
+///|
+/// Whether the paint now going through the tree passes over what lies far past its clip (set as `Ctx::view_paint`
+/// begins its walk, cleared as it ends).
+let view_skip_active : mbt_compat::Ref[Bool] = mbt_compat::ref_new(false)
+
+///|
+/// Whether the paint may pass over what lies far past its clip at all (the cull's own switch, set_view_cull_enabled,
+/// turns it off too): off, every node is gone through as before (tests compare the two).
+let view_skip_enabled : mbt_compat::Ref[Bool] = mbt_compat::ref_new(true)
+
+///|
+/// Whether a node on a flight's way was drawn this frame, and the frame before: what flies is drawn where its flight
+/// has it, not where what holds it is; none is passed over while any flies.
+let view_skip_lift_now : mbt_compat::Ref[Bool] = mbt_compat::ref_new(false)
+
+let view_skip_lift_seen : mbt_compat::Ref[Bool] = mbt_compat::ref_new(false)
+
+///|
+/// The count of changes the paint now going through the tree took as it began (Tree::drawn_rev_taken): what is
+/// measured is kept as of it, a node changed since (as the paint went on) not kept.
+let view_skip_paint_rev : mbt_compat::Ref[Int] = mbt_compat::ref_new(-1)
+
+///|
+/// The nodes being measured, the innermost last: each one's id, and (8 numbers each)
+/// where it is drawn (x, y), how big (s), the union so far in the window (x0, y0, x1, y1), and whether anything in it
+/// may not be passed over (1.0).
+let view_skip_ids : Array[view::NodeId] = []
+
+let view_skip_meas : Array[Double] = []
+
+///|
+/// The box the cull looks at for one node, written to `view_skip_scratch[0..4]` (no pair made for it).
+let view_skip_scratch : FixedArray[Double] = FixedArray::make(4, 0.0)
+
+///|
+/// How many nodes the walk passed over whole, with all they hold, since the trees were last let go (tests).
+let view_skip_passed : mbt_compat::Ref[Int] = mbt_compat::ref_new(0)
+
+///|
+/// Kept measures all let go, with the trees they are of (view_forget).
+fn view_skip_forget() -> Unit {
+  view_skip_kept.clear()
+  view_skip_now.v = ViewSkipKept::{ gen: [], rev: [], box: [] }
+  view_skip_passed.v = 0
+  view_skip_ids.clear()
+  view_skip_meas.clear()
+  view_skip_lift_now.v = false
+  view_skip_lift_seen.v = false
+  view_skip_active.v = false
+}
+
+///|
+/// As a paint of tree `phys` begins its walk: whether it may pass over what lies far past its clip (`allowed`, what
+/// the frame draws considered), the measures of another tree let go.
+fn view_skip_begin(phys : Int, paint_rev : Int, allowed : Bool) -> Unit {
+  view_skip_now.v = match view_skip_kept.get(phys) {
+    Some(k) => k
+    None => {
+      let k = ViewSkipKept::{ gen: [], rev: [], box: [] }
+      view_skip_kept.set(phys, k)
+      k
+    }
+  }
+  view_skip_ids.clear()
+  view_skip_meas.clear()
+  view_skip_paint_rev.v = paint_rev
+  view_skip_lift_seen.v = view_skip_lift_now.v
+  view_skip_lift_now.v = false
+  view_skip_active.v = view_skip_enabled.v && allowed && !view_skip_lift_seen.v
+}
+
+///|
+/// As the walk ends: what is being measured all kept, the innermost first.
+fn view_skip_end() -> Unit {
+  while view_skip_ids.length() > 0 {
+    view_skip_close()
+  }
+  view_skip_active.v = false
+}
+
+///|
+/// Writes the box the cull looks at for node `c` drawn at (x, y) as big as `s` (view_box_outside_clip's: its box,
+/// grown by its drop shadow's halo where it casts one) to `view_skip_scratch`.
+fn view_skip_box_of(c : view::Content, x : Double, y : Double, s : Double) -> Unit {
+  let mut x0 = x
+  let mut y0 = y
+  let mut x1 = x + c.w * s
+  let mut y1 = y + c.h * s
+  if (c.shadow.2 & 0xFFL) != 0L && c.shadow.0 != 0.0 {
+    let pad = c.shadow.0.abs() * 3.0 * s + 2.0
+    let sdy = c.shadow.1 * s
+    x0 = x0 - pad
+    x1 = x1 + pad
+    y0 = dmin(y0, y + sdy - pad)
+    y1 = dmax(y1, y + c.h * s + sdy + pad)
+  }
+  view_skip_scratch[0] = dmin(x0, x1)
+  view_skip_scratch[1] = dmin(y0, y1)
+  view_skip_scratch[2] = dmax(x0, x1)
+  view_skip_scratch[3] = dmax(y0, y1)
+}
+
+///|
+/// Whether node `c` (with the walk's paint flags `pflags`) may draw elsewhere than the box the cull looks at, draw
+/// apart from the frame's order, or move by the clock with no change counted: never passed over with what holds it.
+fn view_skip_special(tree : view::Tree, c : view::Content, pflags : Int, scrims : Bool) -> Bool {
+  (pflags & view_skip_flags) != 0 ||
+  c.hosted ||
+  c.glass is Some(_) ||
+  c.adaptive_ink ||
+  c.bones != 0L ||
+  c.blur > 0.0 ||
+  c.clips_self ||
+  c.ring.0 != 0.0 ||
+  c.halo.0 > 0.0 ||
+  (scrims && tree.scrim_of(c.id))
+}
+
+///|
+/// The paint flags of what is never passed over (view_skip_special): turned, its ground drawn in a box of its own,
+/// in the window's stack of layers, grown and cut, flying, a lens, fading or cut softly, stretched, a section's slot,
+/// over a scrim, its words edged.
+let view_skip_flags : Int = view::PAINT_TURN |
+view::PAINT_GROUND_DRAWN |
+view::PAINT_ROOT_STACK |
+view::PAINT_GROWN_CUT |
+view::PAINT_LIFT |
+view::PAINT_LENS |
+view::PAINT_FADES_OR_SOFT |
+view::PAINT_STRETCH |
+view::PAINT_SECTION_SLOT |
+view::PAINT_OVER_SCRIM |
+view::PAINT_WORDS_EDGE
+
+///|
+/// The innermost node being measured closed: kept, where nothing in it may not be passed over, as of its count of
+/// changes as it began; what holds it measured with it.
+fn view_skip_close() -> Unit {
+  let n = view_skip_ids.length() - 1
+  let id = view_skip_ids[n]
+  let rev = view_skip_paint_rev.v
+  let b = n * 8
+  let m = view_skip_meas
+  let x = m[b]
+  let y = m[b + 1]
+  let s = m[b + 2]
+  let x0 = m[b + 3]
+  let y0 = m[b + 4]
+  let x1 = m[b + 5]
+  let y1 = m[b + 6]
+  let special = m[b + 7]
+  let at = id.at
+  if at >= 0 {
+    let kept = view_skip_now.v
+    while kept.gen.length() <= at {
+      kept.gen.push(-1)
+      kept.rev.push(-1)
+      for _ in 0..<5 {
+        kept.box.push(0.0)
+      }
+    }
+    if special == 0.0 {
+      kept.gen[at] = id.gen
+      kept.rev[at] = rev
+      let kb = at * 5
+      kept.box[kb] = x0 - x
+      kept.box[kb + 1] = y0 - y
+      kept.box[kb + 2] = x1 - x
+      kept.box[kb + 3] = y1 - y
+      kept.box[kb + 4] = s
+    } else {
+      kept.gen[at] = -1
+    }
+  }
+  view_skip_ids.pop() |> ignore
+  m.truncate(b)
+  if n > 0 {
+    view_skip_union(x0, y0, x1, y1, special)
+  }
+}
+
+///|
+/// What is being measured and does not hold node `id` closed, the innermost first.
+fn view_skip_close_to(tree : view::Tree, id : view::NodeId) -> Unit {
+  while view_skip_ids.length() > 0 && !tree.holds_in_order(view_skip_ids[view_skip_ids.length() - 1], id) {
+    view_skip_close()
+  }
+}
+
+///|
+/// The box (x0, y0, x1, y1) in the window, and whether what it is of may not be passed over (`special` 1.0), taken into
+/// the innermost node being measured.
+fn view_skip_union(x0 : Double, y0 : Double, x1 : Double, y1 : Double, special : Double) -> Unit {
+  let n = view_skip_ids.length()
+  if n == 0 {
+    return
+  }
+  let m = view_skip_meas
+  let b = (n - 1) * 8
+  if x0 < m[b + 3] {
+    m[b + 3] = x0
+  }
+  if y0 < m[b + 4] {
+    m[b + 4] = y0
+  }
+  if x1 > m[b + 5] {
+    m[b + 5] = x1
+  }
+  if y1 > m[b + 6] {
+    m[b + 6] = y1
+  }
+  if special != 0.0 {
+    m[b + 7] = 1.0
+  }
+}
+
+///|
+/// What is being measured holds something whose extent is not known (drawn as kept, its column scrolled by its offset
+/// alone): none of it kept.
+fn view_skip_spoil() -> Unit {
+  let n = view_skip_ids.length()
+  if n > 0 {
+    view_skip_meas[(n - 1) * 8 + 7] = 1.0
+  }
+}
+
+///|
+/// Called by the walk at node `c` (what no longer holds it closed by now): whether all it holds, it with it, may be
+/// passed over (drawn at (x, y) as big as `s`, its measure kept and standing, wholly past the clip `k` and its prefetch
+/// margin). Passed over, its extent is taken into what holds it being measured.
+fn view_skip_try(tree : view::Tree, c : view::Content, x : Double, y : Double, s : Double, k : Int) -> Bool {
+  let id = c.id
+  let at = id.at
+  let kept = view_skip_now.v
+  if k < 0 || at < 0 || at >= kept.gen.length() || kept.gen[at] != id.gen {
+    return false
+  }
+  let kb = at * 5
+  let box = kept.box
+  if box[kb + 4] != s || tree.drawn_rev(id) > kept.rev[at] {
+    return false
+  }
+  let x0 = x + box[kb]
+  let y0 = y + box[kb + 1]
+  let x1 = x + box[kb + 2]
+  let y1 = y + box[kb + 3]
+  if view_near_clip(x0, y0, x1 - x0, y1 - y0, k, s) {
+    return false
+  }
+  view_skip_union(x0, y0, x1, y1, 0.0)
+  view_skip_passed.v = view_skip_passed.v + 1
+  true
+}
+
+///|
+/// Called by the walk at node `c` it goes through (drawn at (x, y) as big as `s`, its paint flags `pflags`): taken into
+/// what is being measured; itself measured from here where its box lies past the clip `k` and its prefetch margin, it
+/// holds anything and nothing of it changed since the paint before (what may be passed over next time).
+fn view_skip_enter(tree : view::Tree, c : view::Content, x : Double, y : Double, s : Double, pflags : Int, k : Int, scrims : Bool, unsteady : Bool) -> Unit {
+  view_skip_box_of(c, x, y, s)
+  let sb = view_skip_scratch
+  let x0 = sb[0]
+  let y0 = sb[1]
+  let x1 = sb[2]
+  let y1 = sb[3]
+  let open = view_skip_ids.length()
+  // (a node holding nothing kept no measure: passing over it alone saves nothing its cull does not; nor one changed
+  // since the paint before, just built or still changing: measured once it holds still, not on the frame that built it)
+  let far = k >= 0 &&
+  !view_near_clip(x0, y0, x1 - x0, y1 - y0, k, s) &&
+  tree.held_count(c.id) > 0 &&
+  tree.drawn_rev(c.id) < view_skip_paint_rev.v
+  if open == 0 && !far {
+    return
+  }
+  let special = view_skip_special(tree, c, pflags, scrims) ||
+  unsteady ||
+  (open > 0 && view_skip_meas[(open - 1) * 8 + 2] != s)
+  let sp = if special { 1.0 } else { 0.0 }
+  if open > 0 {
+    view_skip_union(x0, y0, x1, y1, sp)
+  }
+  if far {
+    view_skip_ids.push(c.id)
+    let m = view_skip_meas
+    m.push(x)
+    m.push(y)
+    m.push(s)
+    m.push(x0)
+    m.push(y0)
+    m.push(x1)
+    m.push(y1)
+    m.push(sp)
+  }
+}
+
+///|
+/// Whether node `id` holds any of what scrolled since it was last painted (`scrolled`): each such is drawn anew where it
+/// shows (damage_known), as it is come to; not passed over.
+fn view_skip_holds_scrolled(tree : view::Tree, id : view::NodeId, scrolled : Array[view::NodeId]) -> Bool {
+  for sid in scrolled {
+    if sid == id || tree.holds_in_order(id, sid) {
+      return true
+    }
+  }
+  false
+}

@@ -1,0 +1,234 @@
+// The viewport subtree skip (zz_invar_view_skip.pion): what lies far past the clip is passed over whole once measured,
+// and the frame encodes exactly what it encoded going through it node by node.
+
+import "signals"
+import "view"
+
+fn skip_scene_copy(sc : Scene) -> Array[Double] {
+  let out : Array[Double] = []
+  for i in 0..<(sc.ninst * inst_size) {
+    out.push(sc.inst[i])
+  }
+  out
+}
+
+fn skip_same(a : Array[Double], b : Array[Double]) -> Bool {
+  if a.length() != b.length() {
+    return false
+  }
+  for i in 0..<a.length() {
+    if a[i] != b[i] {
+      return false
+    }
+  }
+  true
+}
+
+/// A frame of `t` drawn going through every node (`skip` off), and the same frame again passing over what may be
+/// (measured on the frame before): both scenes' instances.
+fn skip_frames(t : Tester) -> (Array[Double], Array[Double]) {
+  view_skip_enabled.v = false
+  t.fake.wants = true
+  t.frame(ms=16.0)
+  let whole = skip_scene_copy(t.scene())
+  view_skip_enabled.v = true
+  // (measured)
+  t.fake.wants = true
+  t.frame(ms=16.0)
+  // (passed over)
+  t.fake.wants = true
+  t.frame(ms=16.0)
+  let skipped = skip_scene_copy(t.scene())
+  (whole, skipped)
+}
+
+/// A card of `rows` rows in a page that scrolls, cut to its rounded corners and casting a shadow (as a dashboard's
+/// table): each row a few boxes deep, every fifth with a child placed far above itself (`over_xy`), every seventh with
+/// one moved by `lift_y`.
+fn skip_page(root : view::View, scroll : view::Scroll, rows : Int, lift_y : signals::Signal[Double]) -> Unit {
+  let _ = root.scroll_box(fn(body : view::View) {
+    let _ = body.box(fn(card : view::View) {
+      let _ = card.bg(0xFFFFFFFFL).r(12.0).shadow(view::Live::Is((6.0, 4.0, 0x0000001AL))).clips(view::Live::Is(true))
+      let _ = card.corners(view::Live::Is(Some((0.0, 0.0, 12.0, 12.0))))
+      for i in 0..<rows {
+        let idx = i
+        let _ = card.box(fn(row : view::View) {
+          let _ = row.row(view::Live::Is(true)).height(view::Live::Is(Some(40.0))).pad_xy(8.0, 4.0)
+          let _ = row.bg(if idx % 2 == 0 { 0xF4F6FAFFL } else { 0xFFFFFFFFL })
+          let _ = row.shadow(view::Live::Is(if idx % 4 == 0 { (3.0, 1.0, 0x00000022L) } else { (0.0, 0.0, 0L) }))
+          let _ = row.box(fn(cell : view::View) {
+            let _ = cell.width(view::Live::Is(Some(120.0))).box(fn(t : view::View) {
+              let _ = t.words(view::Live::Is("row \{idx}"))
+            })
+          })
+          let _ = row.box(fn(pill : view::View) {
+            let _ = pill.bg(0xE8EEF8FFL).r(6.0).words(view::Live::Is("#\{idx}"))
+          })
+          if idx % 5 == 3 {
+            // (placed past its row: far above it, into what the window shows from rows far below)
+            let _ = row.box(fn(far : view::View) {
+              let _ = far.over_xy(200.0, -40.0 * idx.to_double() + 120.0).width(view::Live::Is(Some(24.0))).height(view::Live::Is(Some(12.0))).bg(0xFF0000FFL)
+            })
+          }
+          if idx % 7 == 6 {
+            let _ = row.box(fn(mv : view::View) {
+              let _ = mv.width(view::Live::Is(Some(16.0))).height(view::Live::Is(Some(16.0))).bg(0x00AA00FFL)
+              .offset(view::Live::By(fn() { (0.0, lift_y.get()) }))
+            })
+          }
+        })
+      }
+    })
+  }, scroll=scroll)
+}
+
+test "view_skip: a long list encodes the same instances passing over what lies far past the clip" {
+  set_view_cull_enabled(true)
+  let lift_y = signals::signal(0.0)
+  let scroll = view::Scroll::new()
+  let t = Tester::tree(fn(root : view::View) { skip_page(root, scroll, 400, lift_y) }, w=480.0, h=360.0, scale=2.0)
+  let passed0 = view_skip_passed.v
+  for at in [0.0, 1234.5, 6000.0, 15999.0] {
+    scroll.put(at)
+    let (whole, skipped) = skip_frames(t)
+    debug_assert(skip_same(whole, skipped), "the same instances at scroll \{at} (\{whole.length() / inst_size} vs \{skipped.length() / inst_size})")
+  }
+  debug_assert(view_skip_passed.v > passed0 + 100, "rows far past the clip passed over (\{view_skip_passed.v - passed0})")
+  t.dispose()
+}
+
+test "view_skip: what is placed past its row into sight is drawn though its row is far past the clip" {
+  set_view_cull_enabled(true)
+  let lift_y = signals::signal(0.0)
+  let scroll = view::Scroll::new()
+  let t = Tester::tree(fn(root : view::View) { skip_page(root, scroll, 120, lift_y) }, w=480.0, h=360.0, scale=2.0)
+  scroll.put(0.0)
+  let (whole, skipped) = skip_frames(t)
+  debug_assert(skip_same(whole, skipped), "the same instances")
+  // (the far children of rows 3, 8, 13, … all land at y = 40·idx + 120 - 40·idx = 120: every one of them in sight)
+  let mut reds = 0
+  let n = skipped.length() / inst_size
+  for i in 0..<n {
+    let b = i * inst_size
+    if skipped[b + 2] == 24.0 && skipped[b + 3] == 12.0 && skipped[b + 1] == 120.0 {
+      reds += 1
+    }
+  }
+  debug_assert(reds >= 20, "every row's far child drawn in sight (\{reds})")
+  t.dispose()
+}
+
+test "view_skip: a change far past the clip that moves something into sight shows at once" {
+  set_view_cull_enabled(true)
+  let lift_y = signals::signal(0.0)
+  let scroll = view::Scroll::new()
+  let t = Tester::tree(fn(root : view::View) { skip_page(root, scroll, 200, lift_y) }, w=480.0, h=360.0, scale=2.0)
+  scroll.put(0.0)
+  let (whole, skipped) = skip_frames(t)
+  debug_assert(skip_same(whole, skipped), "the same instances before")
+  let before = view_skip_passed.v
+  t.fake.wants = true
+  t.frame(ms=16.0)
+  debug_assert(view_skip_passed.v > before, "rows far below passed over")
+  // (row 195's green box moved up 195 rows' worth: into sight, though its row was passed over the frame before)
+  lift_y.set(-40.0 * 190.0)
+  t.fake.wants = true
+  t.frame(ms=16.0)
+  let moved = skip_scene_copy(t.scene())
+  view_skip_enabled.v = false
+  t.fake.wants = true
+  t.frame(ms=16.0)
+  let moved_whole = skip_scene_copy(t.scene())
+  view_skip_enabled.v = true
+  debug_assert(skip_same(moved, moved_whole), "the moved boxes drawn as going through every node draws them")
+  let mut greens = 0
+  for i in 0..<(moved.length() / inst_size) {
+    let b = i * inst_size
+    if moved[b + 2] == 16.0 && moved[b + 3] == 16.0 && moved[b + 1] >= 0.0 && moved[b + 1] < 360.0 {
+      greens += 1
+    }
+  }
+  debug_assert(greens > 0, "a moved box in sight (\{greens})")
+  t.dispose()
+}
+
+test "view_skip: off with the cull, nothing passed over" {
+  let lift_y = signals::signal(0.0)
+  let scroll = view::Scroll::new()
+  let t = Tester::tree(fn(root : view::View) { skip_page(root, scroll, 200, lift_y) }, w=480.0, h=360.0, scale=2.0)
+  set_view_cull_enabled(false)
+  let before = view_skip_passed.v
+  for _ in 0..<3 {
+    t.fake.wants = true
+    t.frame(ms=16.0)
+  }
+  debug_assert(view_skip_passed.v == before, "no node passed over without the cull")
+  set_view_cull_enabled(true)
+  t.dispose()
+}
+
+test "theme: kinds made once share what cannot change and give each caller its own corner ladder" {
+  let a = Theme::light()
+  let b = Theme::light()
+  debug_assert(a == b, "the same theme")
+  debug_assert(physical_equal(a.text, b.text), "its text scale made once")
+  debug_assert(physical_equal(TextScale::tailwind(), TextScale::tailwind()), "Tailwind's text scale made once")
+  debug_assert(!physical_equal(a.corner_ladder, b.corner_ladder), "each its own corner ladder")
+  a.corner_ladder.push(4.0)
+  debug_assert(Theme::light().corner_ladder.is_empty(), "a ladder changed in place changes no other theme")
+  debug_assert(Theme::dark().dark && !Theme::light().dark, "dark is dark")
+  debug_assert(Theme::narrow_dark().dark && Theme::narrow_dark().font == 15.0, "narrow dark from dark")
+  debug_assert(Theme::ios_dark().dark, "iOS dark")
+}
+
+test "view_skip: sections with headers held at the top encode the same while scrolled through" {
+  set_view_cull_enabled(true)
+  let scroll = view::Scroll::new()
+  let t = Tester::tree(fn(root : view::View) {
+    let _ = root.scroll_box(fn(body : view::View) {
+      for s in 0..<30 {
+        let sec = s
+        let _ = body.box(fn(section : view::View) {
+          let _ = section.box(fn(head : view::View) {
+            let _ = head.height(view::Live::Is(Some(28.0))).bg(0xDDE3EAFFL).sticky(view::Live::Is(Some(0.0)))
+            let _ = head.box(fn(w : view::View) { let _ = w.words(view::Live::Is("Section \{sec}")) })
+          })
+          for r in 0..<20 {
+            let idx = r
+            let _ = section.box(fn(row : view::View) {
+              let _ = row.row(view::Live::Is(true)).height(view::Live::Is(Some(36.0))).pad_xy(8.0, 4.0)
+              let _ = row.bg(if idx % 2 == 0 { 0xF7F7F9FFL } else { 0xFFFFFFFFL })
+              let _ = row.box(fn(w : view::View) { let _ = w.words(view::Live::Is("\{sec}.\{idx}")) })
+            })
+          }
+        })
+      }
+    }, scroll=scroll)
+  }, w=400.0, h=320.0, scale=2.0)
+  let passed0 = view_skip_passed.v
+  for at in [0.0, 500.0, 760.5, 3000.0, 12000.0, 21000.0] {
+    scroll.put(at)
+    let (whole, skipped) = skip_frames(t)
+    debug_assert(skip_same(whole, skipped), "the same instances at scroll \{at}")
+  }
+  debug_assert(view_skip_passed.v > passed0, "rows far past the clip passed over (\{view_skip_passed.v - passed0})")
+  t.dispose()
+}
+
+test "view_skip: with 3,000 rows a frame goes through what is in sight, not the whole list" {
+  set_view_cull_enabled(true)
+  let lift_y = signals::signal(0.0)
+  let scroll = view::Scroll::new()
+  let t = Tester::tree(fn(root : view::View) { skip_page(root, scroll, 3000, lift_y) }, w=480.0, h=360.0, scale=2.0)
+  // (measured once, then each frame passes over every row past the clip and its prefetch margin)
+  t.fake.wants = true
+  t.frame(ms=16.0)
+  let before = view_skip_passed.v
+  t.fake.wants = true
+  t.frame(ms=16.0)
+  let per_frame = view_skip_passed.v - before
+  debug_assert(per_frame >= 2900, "rows passed over in one frame (\{per_frame} of 3000)")
+  let (whole, skipped) = skip_frames(t)
+  debug_assert(skip_same(whole, skipped), "the same instances")
+  t.dispose()
+}
