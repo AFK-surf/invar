@@ -6249,6 +6249,7 @@ typedef struct {
   GLuint fb;
   int pw, ph;
   int is_f16;
+  int f16_oom;
 } MBOffLayer;
 static MBOffLayer *gl_layers;
 static int gl_layers_n, gl_layers_cap;
@@ -6358,6 +6359,7 @@ static int32_t gl_layer_render(int32_t id, int32_t pw, int32_t ph, double scale,
     if (L->fb) glDeleteFramebuffers(1, &L->fb);
     if (L->tex) glDeleteTextures(1, &L->tex);
     L->fb = L->tex = 0;
+    L->f16_oom = 0;
     L->pw = L->ph = 0;
     L->is_f16 = 0;
     glGenTextures(1, &L->tex);
@@ -6607,7 +6609,9 @@ static int32_t gl_shader_run(int32_t shader_id, int32_t target_layer_id, int32_t
     L->id = target_layer_id;
   }
 
-  int want_f16 = ((flags & 1) != 0 && gl_f16_rt_ok != 0) ? 1 : 0;
+  // Reset per-layer transient f16 OOM flag on resize so a shrunk or resized target retries RGBA16F once.
+  if (L->pw != pw || L->ph != ph) L->f16_oom = 0;
+  int want_f16 = ((flags & 1) != 0 && gl_f16_rt_ok != 0 && !L->f16_oom) ? 1 : 0;
   GLint prev_fb = 0;
   GLint prev_vp[4] = {0, 0, 0, 0};
   glGetIntegerv(GL_FRAMEBUFFER_BINDING, &prev_fb);
@@ -6625,25 +6629,45 @@ static int32_t gl_shader_run(int32_t shader_id, int32_t target_layer_id, int32_t
       glGenTextures(1, &L->tex);
       glBindTexture(GL_TEXTURE_2D, L->tex);
       glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA16F, pw, ph);
-      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-      glGenFramebuffers(1, &L->fb);
-      glBindFramebuffer(GL_FRAMEBUFFER, L->fb);
-      glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, L->tex, 0);
-      GLenum f16_err = glGetError();
-      GLenum f16_status =
-          (f16_err == GL_NO_ERROR) ? glCheckFramebufferStatus(GL_FRAMEBUFFER) : GL_FRAMEBUFFER_UNSUPPORTED;
-      if (f16_err == GL_NO_ERROR && f16_status == GL_FRAMEBUFFER_COMPLETE) {
+      int f16_saw_oom = 0;
+      int f16_saw_err = 0;
+      GLenum e;
+      while ((e = glGetError()) != GL_NO_ERROR) {
+        if (e == GL_OUT_OF_MEMORY) f16_saw_oom = 1;
+        else f16_saw_err = 1;
+      }
+      GLenum f16_status = GL_FRAMEBUFFER_UNSUPPORTED;
+      if (!f16_saw_oom && !f16_saw_err) {
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        glGenFramebuffers(1, &L->fb);
+        glBindFramebuffer(GL_FRAMEBUFFER, L->fb);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, L->tex, 0);
+        while ((e = glGetError()) != GL_NO_ERROR) {
+          if (e == GL_OUT_OF_MEMORY) f16_saw_oom = 1;
+          else f16_saw_err = 1;
+        }
+        if (!f16_saw_oom && !f16_saw_err) {
+          f16_status = glCheckFramebufferStatus(GL_FRAMEBUFFER);
+        }
+      }
+      if (!f16_saw_oom && !f16_saw_err && f16_status == GL_FRAMEBUFFER_COMPLETE) {
         gl_f16_rt_ok = 1;
         L->is_f16 = 1;
+        L->f16_oom = 0;
         got_ok = 1;
       } else {
-        // Only cache permanent format unavailability; transient GL_OUT_OF_MEMORY should retry later.
-        if (f16_err != GL_OUT_OF_MEMORY) gl_f16_rt_ok = 0;
-        glDeleteFramebuffers(1, &L->fb);
-        glDeleteTextures(1, &L->tex);
+        // Transient GL_OUT_OF_MEMORY sticks per-layer until resize (preventing per-frame realloc thrashing)
+        // without globally poisoning RGBA16F for other layers; permanent format errors disable gl_f16_rt_ok.
+        if (f16_saw_oom && !f16_saw_err) {
+          L->f16_oom = 1;
+        } else {
+          gl_f16_rt_ok = 0;
+        }
+        if (L->fb) glDeleteFramebuffers(1, &L->fb);
+        if (L->tex) glDeleteTextures(1, &L->tex);
         L->fb = L->tex = 0;
         while (glGetError() != GL_NO_ERROR) {}
       }

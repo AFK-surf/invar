@@ -650,7 +650,8 @@ test "Damage::mark_tex_dirty scopes dirty rects to matching layer instances inst
   // Damage::moved must bail out to None without consuming dirty_tids.
   let mv = d.moved(frame, 4, 800.0, 600.0, 1.0, 0.0, 0.0, 0.0, [])
   check(mv is None, "Damage::moved must return None when dirty_tids is non-empty")
-  let p2 = d.next(frame, 4, 800.0, 600.0, 1.0, 0.0, 0.0, 0.0)
+  let p2 = d.next(frame, 4, 800.0, 600.0, 1.0, 0.0, 0.0, 0.0, track_step=true)
+  check(d.step() is None, "dirty_tids frame must not report a valid step")
   check(p2.length() == 1, "expected exactly 1 scoped dirty rect for tid_a, got \{p2.length()}")
   check(p2[0].2 > 0.0 && p2[0].2 < 120.0 && p2[0].3 > 0.0 && p2[0].3 < 100.0, "dirty rect must be scoped to tid_a card")
   check(p2[0].0 >= 95.0 && p2[0].0 <= 100.0 && p2[0].1 >= 95.0 && p2[0].1 <= 100.0, "dirty rect origin must match tid_a")
@@ -683,12 +684,20 @@ test "Damage::mark_tex_dirty scopes dirty rects to matching layer instances inst
   let p6 = d.next(frame5, 5, 800.0, 600.0, 1.0, 0.0, 0.0, 0.0)
   check(p6.length() == 2, "seg!=seg_old with dirty tid_a must dirty both tid_a and new sibling, got \{p6.length()}")
 
-  // Multi-window isolation: window_take/window_fresh keeps dirty_tids per window.
+  // Multi-window isolation: window_take/window_fresh keeps dirty_tids per window,
+  // and marking window B dirty must NOT leak into window A.
   d.mark_tex_dirty(tid_a)
-  let restore = d.window_take()
+  let restore_a = d.window_take()
   d.window_fresh()
   let _ = d.next(frame5, 5, 800.0, 600.0, 1.0, 0.0, 0.0, 0.0)
-  restore()
+  d.mark_tex_dirty(tid_b)
+  let restore_b = d.window_take()
+  restore_a()
   let p7 = d.next(frame5, 5, 800.0, 600.0, 1.0, 0.0, 0.0, 0.0)
-  check(p7.length() == 1 && p7[0].0 >= 95.0 && p7[0].0 <= 100.0, "window_take/restore must preserve dirty_tids")
+  check(p7.length() == 1 && p7[0].0 >= 95.0 && p7[0].0 <= 100.0, "window A must only see tid_a, never tid_b from window B")
+  let p7_idle = d.next(frame5, 5, 800.0, 600.0, 1.0, 0.0, 0.0, 0.0)
+  check(p7_idle.length() == 0, "window A idle frame after consuming tid_a must be empty")
+  restore_b()
+  let p8 = d.next(frame5, 5, 800.0, 600.0, 1.0, 0.0, 0.0, 0.0)
+  check(p8.length() == 2 && p8[0].0 >= 495.0 && p8[1].0 >= 495.0, "window B must preserve its own tid_b dirty_tids")
 }

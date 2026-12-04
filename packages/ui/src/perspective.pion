@@ -462,6 +462,7 @@ struct PerspectiveNodeState {
   mut last_scale : Double
   mut last_total : Int
   mut last_buf : FixedArray[Double]
+  mut last_tex_revs : Array[(Int, Int)]
 }
 
 /// Internal per-node state for `ui::perspective_strips`.
@@ -493,6 +494,63 @@ let perspective_strip_nodes : mbt_compat::OrderedMap[Int, mbt_compat::OrderedMap
 let perspective_strips_rev : mbt_compat::Ref[Int] = mbt_compat::ref_new(0)
 let perspective_live_layers : mbt_compat::OrderedMap[Int, Int] = mbt_compat::ordered_map_new()
 let perspective_next_id : mbt_compat::Ref[Int] = mbt_compat::ref_new(2097152)
+let layer_tex_revs : mbt_compat::OrderedMap[Int, Int] = mbt_compat::ordered_map_new()
+let pending_window_dirty_tids : mbt_compat::OrderedMap[Int, Array[Int]] = mbt_compat::ordered_map_new()
+
+fn bump_layer_tex_rev(tid : Int) -> Unit {
+  let prev = match layer_tex_revs.get(tid) {
+    Some(r) => r
+    Option::None => 0
+  }
+  layer_tex_revs.set(tid, prev + 1)
+}
+
+fn layer_tex_rev(tid : Int) -> Int {
+  match layer_tex_revs.get(tid) {
+    Some(r) => r
+    Option::None => 0
+  }
+}
+
+fn clear_layer_tex_rev(tid : Int) -> Unit {
+  layer_tex_revs.remove(tid)
+}
+
+/// Route offscreen layer / custom-shader dirty-texture notification to its owning window `wid`.
+/// Active window marks `presented` directly; inactive windows queue until `window_put_in(wid)` restores them.
+fn mark_window_tex_dirty(wid : Int, tid : Int) -> Unit {
+  if wid == window_now.now {
+    presented.mark_tex_dirty(tid)
+    return
+  }
+  match pending_window_dirty_tids.get(wid) {
+    Some(arr) => {
+      for existing in arr {
+        if existing == tid {
+          return
+        }
+      }
+      arr.push(tid)
+    }
+    Option::None => pending_window_dirty_tids.set(wid, [tid])
+  }
+}
+
+fn drain_window_dirty_tids(wid : Int) -> Unit {
+  match pending_window_dirty_tids.get(wid) {
+    Some(arr) => {
+      pending_window_dirty_tids.remove(wid)
+      for tid in arr {
+        presented.mark_tex_dirty(tid)
+      }
+    }
+    Option::None => ()
+  }
+}
+
+fn clear_window_dirty_tids(wid : Int) -> Unit {
+  pending_window_dirty_tids.remove(wid)
+}
 
 fn perspective_has_tree(tree_id : Int) -> Bool {
   match perspective_nodes.get(tree_id) {
@@ -547,6 +605,7 @@ fn alloc_perspective_layer_id(wid : Int) -> Option[Int] {
 fn free_perspective_layer_id(id : Int) -> Unit {
   if id > 0 && perspective_live_layers.contains(id) {
     perspective_live_layers.remove(id)
+    clear_layer_tex_rev(hostapi::layer_tex_base + id)
     hostapi::layer_destroy(id)
   }
 }
@@ -560,6 +619,8 @@ pub fn perspective_live_count() -> Int {
 /// (called on `reset_globals`, `Tester::end_run`, and `images_reset`).
 fn perspective_clear_all() -> Unit {
   perspective_nodes.clear()
+  layer_tex_revs.clear()
+  pending_window_dirty_tids.clear()
   if !perspective_strip_nodes.is_empty() {
     perspective_strip_nodes.clear()
     perspective_strips_rev.v = perspective_strips_rev.v + 1
@@ -712,6 +773,7 @@ pub fn perspective_3d(v : view::View, spec : () -> Perspective3D) -> Unit {
     last_scale: 0.0,
     last_total: -1,
     last_buf: FixedArray::make(0, 0.0),
+    last_tex_revs: [],
   }
   bucket.set(nid, st)
   v.reacts_by(spec, fn(_, _) { false }, fn(next) {
@@ -1140,6 +1202,7 @@ fn Ctx::perspective_apply(self : Ctx, at : PerspectiveAt, end : Int) -> Unit {
   let dy = -at.y
   let seg_delta = at.seg0.to_double()
   let mut has_dynamic_tex = false
+  let tex_revs : Array[(Int, Int)] = []
   for i in 0..<sub_n {
     let src_b = (at.k0 + i) * inst_size
     let dst_b = i * inst_size
@@ -1149,7 +1212,13 @@ fn Ctx::perspective_apply(self : Ctx, at : PerspectiveAt, end : Int) -> Unit {
     let ik = (buf[dst_b + 5] + 0.5).to_int()
     let tid = (buf[dst_b + 20] + 0.5).to_int()
     if (ik == 4 || ik == 17 || ik == 9) && tid >= hostapi::stream_tex_base {
-      has_dynamic_tex = true
+      // Streams, native view holes, and manual `Scene::emit_layer` IDs (< snapshot_id_min) can mutate
+      // outside framework rev tracking; snapshot/perspective/shader bands use exact `layer_tex_revs`.
+      if tid < hostapi::layer_tex_base + snapshot_id_min {
+        has_dynamic_tex = true
+      } else {
+        tex_revs.push((tid, layer_tex_rev(tid)))
+      }
     }
     shift_layer_inst(buf, dst_b, dx, dy, seg_delta)
   }
@@ -1164,16 +1233,26 @@ fn Ctx::perspective_apply(self : Ctx, at : PerspectiveAt, end : Int) -> Unit {
     }
   }
   // Exact-match subtree texture cache: when only the 3D angle/transform animates while the card's
-  // own local instances are byte-for-byte unchanged (and contain no nested offscreen layers,
-  // video streams, or view holes whose contents can change without mutating instance floats),
-  // reuse the retained GPU layer without re-rendering.
+  // own local instances and any nested layer/shader revisions are unchanged (and there are no video
+  // streams or native view holes whose contents mutate externally), reuse the retained GPU layer.
   let mut same_layer = reused_layer &&
   !has_dynamic_tex &&
   at.state.last_pw == phys_w &&
   at.state.last_ph == phys_h &&
   at.state.last_scale == sc &&
   at.state.last_total == total &&
-  at.state.last_buf.length() == buf.length()
+  at.state.last_buf.length() == buf.length() &&
+  at.state.last_tex_revs.length() == tex_revs.length()
+  if same_layer {
+    for i in 0..<tex_revs.length() {
+      let a = tex_revs[i]
+      let b = at.state.last_tex_revs[i]
+      if a.0 != b.0 || a.1 != b.1 {
+        same_layer = false
+        break
+      }
+    }
+  }
   if same_layer {
     let mut k = 0
     while k < buf.length() {
@@ -1194,11 +1273,17 @@ fn Ctx::perspective_apply(self : Ctx, at : PerspectiveAt, end : Int) -> Unit {
       restore_outer_clips_range(self.inst, at.k0, end, at.outer_clip, at.outer_clip_out)
       return
     }
+    let out_tid = hostapi::layer_tex_base + layer_id
+    bump_layer_tex_rev(out_tid)
+    if !shooting.v {
+      mark_window_tex_dirty(at.state.wid, out_tid)
+    }
     at.state.last_pw = phys_w
     at.state.last_ph = phys_h
     at.state.last_scale = sc
     at.state.last_total = total
     at.state.last_buf = buf
+    at.state.last_tex_revs = tex_revs
   }
   self.ninst = at.k0
   trim_inst_owners_to(at.k0)

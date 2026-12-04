@@ -128,6 +128,9 @@ static int sim_max_3d;
 static int sim_reject_3d_over;
 static int sim_tex_storage_3d_calls;
 static int sim_tex_storage_3d_fails;
+static GLenum sim_f16_2d_err;
+static int sim_f16_2d_calls;
+static int sim_rgba8_2d_calls;
 static GLenum sim_gl_err;
 
 static void checked_get_integerv(GLenum pname, GLint *params) {
@@ -140,6 +143,19 @@ static void checked_get_integerv(GLenum pname, GLint *params) {
     return;
   }
   epoxy_glGetIntegerv(pname, params);
+}
+
+static void checked_tex_storage_2d(GLenum target, GLsizei levels, GLenum internalformat, GLsizei width, GLsizei height) {
+  if (internalformat == GL_RGBA16F) {
+    sim_f16_2d_calls++;
+    if (sim_f16_2d_err != GL_NO_ERROR) {
+      sim_gl_err = sim_f16_2d_err;
+      return;
+    }
+  } else if (internalformat == GL_RGBA8) {
+    sim_rgba8_2d_calls++;
+  }
+  epoxy_glTexStorage2D(target, levels, internalformat, width, height);
 }
 
 static void checked_tex_storage_3d(GLenum target, GLsizei levels, GLenum internalformat, GLsizei width, GLsizei height,
@@ -189,6 +205,8 @@ static void checked_uniform4fv(GLint loc, GLsizei count, const GLfloat *val) {
 #define glDrawArraysInstanced checked_draw_arrays_instanced
 #undef glGetIntegerv
 #define glGetIntegerv checked_get_integerv
+#undef glTexStorage2D
+#define glTexStorage2D checked_tex_storage_2d
 #undef glTexStorage3D
 #define glTexStorage3D checked_tex_storage_3d
 #undef glGetError
@@ -2448,6 +2466,68 @@ int main(void) {
         if (failed == f0) {
           printf("gles_render: custom_shader_f16_ping_pong ok (f16=%d tl=%d/%d/%d trB=%d blG=%d)\n",
                  gl_f16_rt_ok, tl0, tl1, tl2, tr2, bl1);
+        }
+      }
+
+      // Custom shader RGBA16F transient GL_OUT_OF_MEMORY vs permanent format unavailability:
+      // OOM must stick per-layer until resize (no per-frame realloc thrashing) without poisoning
+      // gl_f16_rt_ok for other layers; non-OOM errors must cache gl_f16_rt_ok = 0 globally.
+      {
+        int f0 = failed;
+        const int LOOM_A = 4000020, LOOM_B = 4000021, LOOM_C = 4000022;
+        const char *gs = "vec4 invar_frag(vec2 uv) { return vec4(uv, 0.5, 1.0); }\n";
+        CHECK(gl_shader_create(20, gs) == 1);
+        int saved_f16_ok = gl_f16_rt_ok;
+        gl_f16_rt_ok = -1;
+
+        // 1. Transient GL_OUT_OF_MEMORY on LOOM_A -> falls back to RGBA8, leaves gl_f16_rt_ok unpoisoned.
+        sim_f16_2d_err = GL_OUT_OF_MEMORY;
+        sim_f16_2d_calls = 0;
+        sim_rgba8_2d_calls = 0;
+        CHECK(gl_shader_run(20, LOOM_A, 64, 64, NULL, 0, NULL, 0, 1) == 1);
+        CHECK(sim_f16_2d_calls == 1 && sim_rgba8_2d_calls == 1);
+        CHECK(gl_f16_rt_ok != 0);
+
+        // 2. Subsequent runs on LOOM_A at same size stay stably on RGBA8 (0 reallocations, no thrashing).
+        sim_f16_2d_err = GL_NO_ERROR;
+        sim_f16_2d_calls = 0;
+        sim_rgba8_2d_calls = 0;
+        CHECK(gl_shader_run(20, LOOM_A, 64, 64, NULL, 0, NULL, 0, 1) == 1);
+        CHECK(sim_f16_2d_calls == 0 && sim_rgba8_2d_calls == 0);
+
+        // 3. Another layer LOOM_B still attempts RGBA16F because gl_f16_rt_ok was NOT poisoned.
+        sim_f16_2d_calls = 0;
+        sim_rgba8_2d_calls = 0;
+        CHECK(gl_shader_run(20, LOOM_B, 64, 64, NULL, 0, NULL, 0, 1) == 1);
+        CHECK(sim_f16_2d_calls == 1);
+
+        // 4. Resizing LOOM_A clears L->f16_oom and retries RGBA16F once.
+        sim_f16_2d_calls = 0;
+        CHECK(gl_shader_run(20, LOOM_A, 128, 64, NULL, 0, NULL, 0, 1) == 1);
+        CHECK(sim_f16_2d_calls == 1);
+
+        // 5. Permanent format error (GL_INVALID_ENUM) caches gl_f16_rt_ok = 0 globally.
+        gl_f16_rt_ok = -1;
+        sim_f16_2d_err = GL_INVALID_ENUM;
+        sim_f16_2d_calls = 0;
+        sim_rgba8_2d_calls = 0;
+        CHECK(gl_shader_run(20, LOOM_C, 64, 64, NULL, 0, NULL, 0, 1) == 1);
+        CHECK(sim_f16_2d_calls == 1 && sim_rgba8_2d_calls == 1);
+        CHECK(gl_f16_rt_ok == 0);
+        sim_f16_2d_err = GL_NO_ERROR;
+        sim_f16_2d_calls = 0;
+        sim_rgba8_2d_calls = 0;
+        CHECK(gl_shader_run(20, LOOM_C, 96, 64, NULL, 0, NULL, 0, 1) == 1);
+        CHECK(sim_f16_2d_calls == 0 && sim_rgba8_2d_calls == 1);
+
+        gl_shader_destroy(20);
+        gl_layer_destroy(LOOM_A);
+        gl_layer_destroy(LOOM_B);
+        gl_layer_destroy(LOOM_C);
+        gl_f16_rt_ok = saved_f16_ok;
+        CHECK(glGetError() == GL_NO_ERROR);
+        if (failed == f0) {
+          printf("gles_render: custom_shader_f16_oom_guard ok\n");
         }
       }
 

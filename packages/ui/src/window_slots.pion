@@ -333,6 +333,7 @@ fn window_put_in(wid : Int) -> Bool {
     Some(put) => {
       window_slots.remove(wid)
       run_window_restores(put)
+      drain_window_dirty_tids(wid)
       glyphs_moved_since()
       false
     }
@@ -340,6 +341,7 @@ fn window_put_in(wid : Int) -> Bool {
       for k in windows_kept {
         (k.fresh)()
       }
+      clear_window_dirty_tids(wid)
       bump_ui_ctx_slots_rev()
       true
     }
@@ -358,6 +360,7 @@ fn window_gone(wid : Int) -> Unit {
     the_ctx.v.let_go()
     window_put_in(0) |> ignore
     window_slots.remove(wid)
+    clear_window_dirty_tids(wid)
   }
   match window_trees.get(wid) {
     Some(t) => {
