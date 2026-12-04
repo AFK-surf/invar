@@ -2,6 +2,7 @@
 // `surface_code_block_node` horizontal scrolling (640pt & 320pt), JSX wrappers, and `audit_glass` / `assert_apple_ui`.
 
 import "signals"
+import "text"
 import "ui"
 import "view"
 
@@ -207,4 +208,151 @@ test "lg_audit_glass_catches_content_layer_misuse" {
   let ok_override = audit_glass(t, label="modal_override", allow_large_overlay=true)
   debug_assert(ok_override.length() == 0, "allow_large_overlay=true must permit modal overlays")
   t.dispose()
+}
+
+fn find_words_breaks_node(v : view::View) -> Option[view::View] {
+  if v.words_breaks_now() {
+    return Some(v)
+  }
+  for k in v.kids() {
+    match find_words_breaks_node(k) {
+      Some(found) => return Some(found)
+      None => ()
+    }
+  }
+  None
+}
+
+test "lg_surface_code_block_preserves_multiline_breaks_and_scroll" {
+  let single_code = "let x = 42"
+  let multiline_code =
+  "[profile.dev]\n" +
+  "  host = \"127.0.0.1\"\n" +
+  "\n" +
+  "  # Long comment verifying horizontal scroll stays intact across wide and 320pt viewports\n" +
+  "  tls = true"
+  let six_line_code =
+  "line 1\nline 2\nline 3: very_long_identifier_for_horizontal_scroll_inside_max_height_viewport\nline 4\nline 5\nline 6"
+
+  let widths : Array[Double] = [640.0, 320.0]
+  let modes : Array[Bool] = [false, true]
+  for dark in modes {
+    set_dark(Some(dark))
+    for vw in widths {
+      let dynamic_code = signals::signal(single_code)
+      let single_ref : Array[view::View] = []
+      let multi_ref : Array[view::View] = []
+      let runs_ref : Array[view::View] = []
+      let capped_ref : Array[view::View] = []
+      let dyn_ref : Array[view::View] = []
+
+      let t = ui::Tester::tree(
+        fn(root : view::View) -> Unit {
+          let _ = root
+          .ground(view::Live::By(fn() { surface().canvas }))
+          .padding(view::Live::Is((12.0, 12.0, 12.0, 12.0)))
+          .gap(view::Live::Is(10.0))
+
+          single_ref.push(<CodeBlock in={root} code={single_code} lang="pion" />)
+          multi_ref.push(<CodeBlock in={root} code={multiline_code} lang="toml" />)
+          runs_ref.push(
+            <CodeBlock
+              in={root}
+              code="pub fn hi() -> Unit {\n  let x = 1\n}"
+              lang="pion"
+              runs_by={fn() {
+                [
+                  text::Run::{ ..text::plain("pub fn "), mono: true, color: surface().accent },
+                  text::Run::{ ..text::plain("hi() -> Unit {\n  let x = 1\n}"), mono: true },
+                ]
+              }}
+            />,
+          )
+          capped_ref.push(<CodeBlock in={root} code={six_line_code} lang="pion" max_height={72.0} />)
+          dyn_ref.push(<CodeBlock in={root} code_by={fn() { dynamic_code.get() }} lang="pion" />)
+        },
+        w=vw,
+        h=900.0,
+        scale=2.0,
+        theme=ui_theme,
+      )
+      t.run_shown(springs_out)
+
+      let single_v = single_ref[0]
+      let multi_v = multi_ref[0]
+      let runs_v = runs_ref[0]
+      let capped_v = capped_ref[0]
+      let dyn_v = dyn_ref[0]
+
+      let single_txt = match find_words_breaks_node(single_v) {
+        Some(v) => v
+        None => abort("single CodeBlock must enable words_breaks")
+      }
+      let multi_txt = match find_words_breaks_node(multi_v) {
+        Some(v) => v
+        None => abort("multiline CodeBlock must enable words_breaks")
+      }
+      let runs_txt = match find_words_breaks_node(runs_v) {
+        Some(v) => v
+        None => abort("custom-runs CodeBlock must enable words_breaks")
+      }
+      let capped_txt = match find_words_breaks_node(capped_v) {
+        Some(v) => v
+        None => abort("max_height CodeBlock must enable words_breaks")
+      }
+
+      let (_, _, _, single_h) = single_v.rect()
+      let (_, _, _, multi_h) = multi_v.rect()
+      let (_, _, _, runs_h) = runs_v.rect()
+      let (_, _, _, capped_h) = capped_v.rect()
+      let (_, _, _, single_txt_h) = single_txt.rect()
+      let (_, _, multi_txt_w, multi_txt_h) = multi_txt.rect()
+      let (_, _, _, runs_txt_h) = runs_txt.rect()
+      let (_, _, capped_txt_w, capped_txt_h) = capped_txt.rect()
+
+      if multi_h - single_h < 60.0 {
+        abort("5-line CodeBlock must expand vertically (single_h=\{single_h}, multi_h=\{multi_h})")
+      }
+      if multi_txt_h < single_txt_h * 3.5 {
+        abort("5-line text height must scale with lines (single=\{single_txt_h}, multi=\{multi_txt_h})")
+      }
+      if runs_h - single_h < 30.0 {
+        abort("3-line custom-runs CodeBlock must expand vertically (single_h=\{single_h}, runs_h=\{runs_h})")
+      }
+      if runs_txt_h < single_txt_h * 2.2 {
+        abort("3-line custom-runs text height must scale with lines (single=\{single_txt_h}, runs=\{runs_txt_h})")
+      }
+      if capped_h > 36.0 + 0.5 + 72.0 + 2.0 {
+        abort("max_height=72 CodeBlock must cap total height (got \{capped_h})")
+      }
+      if capped_txt_h < 90.0 {
+        abort("max_height CodeBlock inner text must still measure all 6 lines (got \{capped_txt_h})")
+      }
+      if vw <= 320.0 {
+        if multi_txt_w <= vw {
+          abort("long line in multiline CodeBlock at 320pt must remain unwrapped for scroll_row (w=\{multi_txt_w})")
+        }
+        if capped_txt_w <= vw {
+          abort("long line in max_height CodeBlock at 320pt must remain unwrapped for scroll_row (w=\{capped_txt_w})")
+        }
+      }
+      if count_liquid_glass(t) != 0 {
+        abort("multiline CodeBlock must emit 0 Glass::liquid")
+      }
+      assert_apple_ui(t, label="code_block_multiline_dark_\{dark}_w_\{vw}")
+
+      // Reactive update: 1-line -> 4-line must grow CodeBlock height dynamically
+      let (_, _, _, dyn_h_before) = dyn_v.rect()
+      dynamic_code.set("a = 1\nb = 2\nc = 3\nd = 4")
+      t.frame(ms=16.0)
+      let (_, _, _, dyn_h_after) = dyn_v.rect()
+      if dyn_h_after - dyn_h_before < 45.0 {
+        abort("reactive multiline update must grow CodeBlock height (before=\{dyn_h_before}, after=\{dyn_h_after})")
+      }
+      assert_apple_ui(t, label="code_block_multiline_reactive_dark_\{dark}_w_\{vw}")
+
+      t.dispose()
+    }
+  }
+  set_dark(None)
 }
