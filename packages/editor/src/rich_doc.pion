@@ -1,0 +1,1855 @@
+// Pure Pion block-structured rich-text document & mixed inline-style editing kernel.
+// Reuses `packages/editor`'s UAX #29 grapheme boundaries, platform shortcuts, and emits
+// `Array[text::Run]` directly for `View::words_runs` with zero intermediate glue.
+// Zero view, layout, or renderer dependencies; native and wasm32 compatible.
+
+import "signals"
+import "text"
+
+/// Inline formatting marks applied to a UTF-8 byte span inside a `RichBlock`.
+#derive(Eq)
+pub struct RichMarks {
+  pub bold : Bool
+  pub italic : Bool
+  pub underline : Bool
+  pub strike : Bool
+  pub code : Bool
+  pub link : String
+  pub color : Int64
+  pub bg : Int64
+}
+
+/// Plain (unformatted) inline marks.
+pub fn RichMarks::plain() -> RichMarks {
+  RichMarks::{
+    bold: false,
+    italic: false,
+    underline: false,
+    strike: false,
+    code: false,
+    link: "",
+    color: 0L,
+    bg: 0L,
+  }
+}
+
+/// Whether all inline marks are unset.
+pub fn RichMarks::is_plain(self : RichMarks) -> Bool {
+  !self.bold &&
+  !self.italic &&
+  !self.underline &&
+  !self.strike &&
+  !self.code &&
+  self.link == "" &&
+  self.color == 0L &&
+  self.bg == 0L
+}
+
+/// Convert `slice` styled with `self` directly into a `text::Run` for `View::words_runs`.
+pub fn RichMarks::to_run(self : RichMarks, slice : String) -> text::Run {
+  text::span(
+    slice,
+    bold=self.bold,
+    italic=self.italic,
+    underline=self.underline,
+    strike=self.strike,
+    code=self.code,
+    link=self.link,
+    color=self.color,
+    bg=self.bg,
+  )
+}
+
+/// Non-empty half-open UTF-8 byte span `[start, end)` carrying non-plain `RichMarks`.
+#derive(Eq)
+pub struct RichSpan {
+  pub start : Int
+  pub end : Int
+  pub marks : RichMarks
+}
+
+/// Structural kind of a rich-text document block.
+#derive(Eq)
+pub enum RichBlockKind {
+  Paragraph
+  Heading(Int)
+  BulletItem
+  OrderedItem
+  CheckItem(Bool)
+  Blockquote
+  CodeBlock(String)
+  Divider
+}
+
+fn sanitize_block_kind(kind : RichBlockKind) -> RichBlockKind {
+  match kind {
+    RichBlockKind::Heading(lvl) => RichBlockKind::Heading(iclamp(lvl, 1, 6))
+    other => other
+  }
+}
+
+fn is_plain_text_block(kind : RichBlockKind) -> Bool {
+  match kind {
+    RichBlockKind::CodeBlock(_) | RichBlockKind::Divider => true
+    _ => false
+  }
+}
+
+/// A single block in a rich-text document with a stable unique `id`, UTF-8 `text`,
+/// and canonical (sorted, non-overlapping, non-empty, coalesced, non-plain) `marks`.
+#derive(Eq)
+pub struct RichBlock {
+  pub id : Int
+  pub kind : RichBlockKind
+  pub text : String
+  pub marks : Array[RichSpan]
+}
+
+fn rich_span_arr_eq(a : Array[RichSpan], b : Array[RichSpan]) -> Bool {
+  if a.length() != b.length() {
+    return false
+  }
+  let mut i = 0
+  while i < a.length() {
+    if a[i] != b[i] {
+      return false
+    }
+    i += 1
+  }
+  true
+}
+
+fn rich_block_eq(a : RichBlock, b : RichBlock) -> Bool {
+  a.id == b.id && a.kind == b.kind && a.text == b.text && rich_span_arr_eq(a.marks, b.marks)
+}
+
+fn rich_block_arr_eq(a : Array[RichBlock], b : Array[RichBlock]) -> Bool {
+  if a.length() != b.length() {
+    return false
+  }
+  let mut i = 0
+  while i < a.length() {
+    if !rich_block_eq(a[i], b[i]) {
+      return false
+    }
+    i += 1
+  }
+  true
+}
+
+fn clone_spans(spans : Array[RichSpan]) -> Array[RichSpan] {
+  let out : Array[RichSpan] = []
+  for s in spans {
+    out.push(s)
+  }
+  out
+}
+
+fn clone_blocks(blocks : Array[RichBlock]) -> Array[RichBlock] {
+  let out : Array[RichBlock] = []
+  for b in blocks {
+    out.push(RichBlock::{ id: b.id, kind: b.kind, text: b.text, marks: clone_spans(b.marks) })
+  }
+  out
+}
+
+/// Canonicalize spans against `text`: clamp & snap to UTF-8 grapheme boundaries, drop empty/plain spans,
+/// sort by `start`, resolve overlaps (later spans win on overlap), and coalesce adjacent identical marks.
+fn normalize_spans(spans : Array[RichSpan], content : String) -> Array[RichSpan] {
+  let n = content.length()
+  if n == 0 || spans.length() == 0 {
+    return []
+  }
+  // Collect clamped valid spans.
+  let raw : Array[RichSpan] = []
+  for s in spans {
+    if !s.marks.is_plain() {
+      let st = snap_to_grapheme(content, iclamp(s.start, 0, n))
+      let en = snap_to_grapheme(content, iclamp(s.end, 0, n))
+      if en > st {
+        raw.push(RichSpan::{ start: st, end: en, marks: s.marks })
+      }
+    }
+  }
+  if raw.length() == 0 {
+    return []
+  }
+  // Collect sorted unique boundary points across all spans.
+  let pts : Array[Int] = []
+  for s in raw {
+    pts.push(s.start)
+    pts.push(s.end)
+  }
+  // Insertion sort boundary points.
+  let mut i = 1
+  while i < pts.length() {
+    let key = pts[i]
+    let mut j = i - 1
+    while j >= 0 && pts[j] > key {
+      pts[j + 1] = pts[j]
+      j -= 1
+    }
+    pts[j + 1] = key
+    i += 1
+  }
+  let uniq : Array[Int] = []
+  for p in pts {
+    if uniq.length() == 0 || uniq[uniq.length() - 1] != p {
+      uniq.push(p)
+    }
+  }
+  // Build elementary non-overlapping segments (last covering span wins) and coalesce.
+  let out : Array[RichSpan] = []
+  let mut k = 0
+  while k + 1 < uniq.length() {
+    let seg_s = uniq[k]
+    let seg_e = uniq[k + 1]
+    if seg_e > seg_s {
+      let mut winning : Option[RichMarks] = None
+      for s in raw {
+        if s.start <= seg_s && s.end >= seg_e {
+          winning = Some(s.marks)
+        }
+      }
+      match winning {
+        Some(m) if !m.is_plain() => {
+          let olen = out.length()
+          if olen > 0 && out[olen - 1].end == seg_s && out[olen - 1].marks == m {
+            let prev = out[olen - 1]
+            out[olen - 1] = RichSpan::{ start: prev.start, end: seg_e, marks: m }
+          } else {
+            out.push(RichSpan::{ start: seg_s, end: seg_e, marks: m })
+          }
+        }
+        _ => ()
+      }
+    }
+    k += 1
+  }
+  out
+}
+
+/// Convert a `RichBlock` directly into contiguous `Array[text::Run]` for `View::words_runs`.
+/// Returns `[]` for empty blocks or `Divider`.
+pub fn RichBlock::to_runs(self : RichBlock) -> Array[text::Run] {
+  let n = self.text.length()
+  if n == 0 || self.kind == RichBlockKind::Divider {
+    return []
+  }
+  match self.kind {
+    RichBlockKind::CodeBlock(_) => return [text::span(self.text, mono=true)]
+    _ => ()
+  }
+  let out : Array[text::Run] = []
+  let mut pos = 0
+  for sp in self.marks {
+    if sp.start > pos {
+      out.push(text::plain(str_slice(self.text, pos, sp.start)))
+    }
+    if sp.end > sp.start {
+      out.push(sp.marks.to_run(str_slice(self.text, sp.start, sp.end)))
+    }
+    pos = sp.end
+  }
+  if pos < n {
+    out.push(text::plain(str_slice(self.text, pos, n)))
+  }
+  out
+}
+
+/// Document position addressed by 0-based `block` index and UTF-8 grapheme-aligned byte `offset`.
+#derive(Eq)
+pub struct RichPoint {
+  pub block : Int
+  pub offset : Int
+}
+
+pub fn RichPoint::new(block : Int, offset : Int) -> RichPoint {
+  RichPoint::{ block, offset }
+}
+
+/// Three-way comparison returning `-1`, `0`, or `1`.
+pub fn RichPoint::compare(self : RichPoint, other : RichPoint) -> Int {
+  if self.block != other.block {
+    if self.block < other.block { -1 } else { 1 }
+  } else if self.offset != other.offset {
+    if self.offset < other.offset { -1 } else { 1 }
+  } else {
+    0
+  }
+}
+
+/// Directed selection from `anchor` to `focus` (caret).
+#derive(Eq)
+pub struct RichSelection {
+  pub anchor : RichPoint
+  pub focus : RichPoint
+}
+
+pub fn RichSelection::collapsed(block : Int, offset : Int) -> RichSelection {
+  let p = RichPoint::new(block, offset)
+  RichSelection::{ anchor: p, focus: p }
+}
+
+pub fn RichSelection::is_collapsed(self : RichSelection) -> Bool {
+  self.anchor == self.focus
+}
+
+/// Return `(start, end)` ordered so `start <= end`.
+pub fn RichSelection::ordered(self : RichSelection) -> (RichPoint, RichPoint) {
+  if self.anchor.compare(self.focus) <= 0 {
+    (self.anchor, self.focus)
+  } else {
+    (self.focus, self.anchor)
+  }
+}
+
+struct RichUndoSnap {
+  blocks : Array[RichBlock]
+  selection : RichSelection
+}
+
+fn opt_marks_eq(a : Option[RichMarks], b : Option[RichMarks]) -> Bool {
+  match (a, b) {
+    (None, None) => true
+    (Some(x), Some(y)) => x == y
+    _ => false
+  }
+}
+
+/// Reactive block-structured rich-text editing kernel.
+pub struct RichDocCore {
+  priv max_undo : Int
+  priv next_id_ref : signals::Ref[Int]
+  priv blocks_sig : signals::Signal[Array[RichBlock]]
+  priv selection_sig : signals::Signal[RichSelection]
+  priv stored_marks_sig : signals::Signal[Option[RichMarks]]
+  priv undos : Array[RichUndoSnap]
+  priv redos : Array[RichUndoSnap]
+  priv history_ver_sig : signals::Signal[Int]
+}
+
+fn clamp_point_in(blocks : Array[RichBlock], p : RichPoint) -> RichPoint {
+  let bi = iclamp(p.block, 0, blocks.length() - 1)
+  let blk = blocks[bi]
+  let off = if blk.kind == RichBlockKind::Divider {
+    0
+  } else {
+    snap_to_grapheme(blk.text, iclamp(p.offset, 0, blk.text.length()))
+  }
+  RichPoint::new(bi, off)
+}
+
+fn clamp_selection_in(blocks : Array[RichBlock], sel : RichSelection) -> RichSelection {
+  RichSelection::{
+    anchor: clamp_point_in(blocks, sel.anchor),
+    focus: clamp_point_in(blocks, sel.focus),
+  }
+}
+
+/// Create an empty rich-text document with a single empty `Paragraph` block.
+pub fn RichDocCore::new(max_undo~ : Int = 200) -> RichDocCore {
+  let first = RichBlock::{ id: 1, kind: RichBlockKind::Paragraph, text: "", marks: [] }
+  RichDocCore::{
+    max_undo: imax(1, max_undo),
+    next_id_ref: signals::ref_new(2),
+    blocks_sig: signals::signal_by([first], same=rich_block_arr_eq),
+    selection_sig: signals::signal_by(RichSelection::collapsed(0, 0), same=fn(a, b) { a == b }),
+    stored_marks_sig: signals::signal_by(None, same=opt_marks_eq),
+    undos: [],
+    redos: [],
+    history_ver_sig: signals::signal(0),
+  }
+}
+
+fn normalize_newlines(s : String) -> String {
+  let sb = StringBuilder::new()
+  let n = s.length()
+  let mut i = 0
+  while i < n {
+    let b = s.code_unit_at(i)
+    if b == 0x0D {
+      sb.write_char('\n')
+      if i + 1 < n && s.code_unit_at(i + 1) == 0x0A {
+        i += 2
+      } else {
+        i += 1
+      }
+    } else {
+      let step = utf8_cp_len_at(s, i)
+      sb.write_string(str_slice(s, i, i + step))
+      i += if step > 0 { step } else { 1 }
+    }
+  }
+  sb.to_string()
+}
+
+fn split_lines_lf(s : String) -> Array[String] {
+  let out : Array[String] = []
+  let n = s.length()
+  let mut start = 0
+  let mut i = 0
+  while i < n {
+    if s.code_unit_at(i) == 0x0A {
+      out.push(str_slice(s, start, i))
+      start = i + 1
+    }
+    i += 1
+  }
+  out.push(str_slice(s, start, n))
+  out
+}
+
+/// Create a `RichDocCore` initialized from plain text (splitting lines into `Paragraph` blocks).
+pub fn RichDocCore::from_plain_text(content : String, max_undo~ : Int = 200) -> RichDocCore {
+  let norm = normalize_newlines(content)
+  let lines = split_lines_lf(norm)
+  let blocks : Array[RichBlock] = []
+  let mut id = 1
+  for line in lines {
+    blocks.push(RichBlock::{ id, kind: RichBlockKind::Paragraph, text: line, marks: [] })
+    id += 1
+  }
+  if blocks.length() == 0 {
+    blocks.push(RichBlock::{ id: 1, kind: RichBlockKind::Paragraph, text: "", marks: [] })
+    id = 2
+  }
+  RichDocCore::{
+    max_undo: imax(1, max_undo),
+    next_id_ref: signals::ref_new(id),
+    blocks_sig: signals::signal_by(blocks, same=rich_block_arr_eq),
+    selection_sig: signals::signal_by(RichSelection::collapsed(0, 0), same=fn(a, b) { a == b }),
+    stored_marks_sig: signals::signal_by(None, same=opt_marks_eq),
+    undos: [],
+    redos: [],
+    history_ver_sig: signals::signal(0),
+  }
+}
+
+fn RichDocCore::alloc_id(self : RichDocCore) -> Int {
+  let id = self.next_id_ref.v
+  self.next_id_ref.v = id + 1
+  id
+}
+
+/// All document blocks in order (reactive). Always contains at least 1 block.
+pub fn RichDocCore::blocks(self : RichDocCore) -> Array[RichBlock] {
+  self.blocks_sig.get()
+}
+
+/// Number of blocks in the document (reactive).
+pub fn RichDocCore::block_count(self : RichDocCore) -> Int {
+  self.blocks_sig.get().length()
+}
+
+/// Direct `Array[text::Run]` for block `index` ready for `View::words_runs` (reactive).
+pub fn RichDocCore::block_runs(self : RichDocCore, index : Int) -> Array[text::Run] {
+  let bs = self.blocks_sig.get()
+  if index < 0 || index >= bs.length() {
+    return []
+  }
+  bs[index].to_runs()
+}
+
+/// Current selection `(anchor, focus)` (reactive).
+pub fn RichDocCore::selection(self : RichDocCore) -> RichSelection {
+  self.selection_sig.get()
+}
+
+/// Pending caret formatting marks if explicitly toggled at a collapsed caret (reactive).
+pub fn RichDocCore::stored_marks(self : RichDocCore) -> Option[RichMarks] {
+  self.stored_marks_sig.get()
+}
+
+/// Whether `undo()` can step back (reactive).
+pub fn RichDocCore::can_undo(self : RichDocCore) -> Bool {
+  let _ = self.history_ver_sig.get()
+  self.undos.length() > 0
+}
+
+/// Whether `redo()` can step forward (reactive).
+pub fn RichDocCore::can_redo(self : RichDocCore) -> Bool {
+  let _ = self.history_ver_sig.get()
+  self.redos.length() > 0
+}
+
+fn RichDocCore::push_undo(self : RichDocCore) -> Unit {
+  let snap = RichUndoSnap::{
+    blocks: clone_blocks(self.blocks_sig.untracked()),
+    selection: self.selection_sig.untracked(),
+  }
+  self.undos.push(snap)
+  while self.undos.length() > self.max_undo {
+    array_shift_left(self.undos)
+  }
+  self.redos.clear()
+  self.history_ver_sig.set(self.history_ver_sig.untracked() + 1)
+}
+
+fn marks_at_byte(spans : Array[RichSpan], byte_pos : Int) -> RichMarks {
+  for s in spans {
+    if byte_pos >= s.start && byte_pos < s.end {
+      return s.marks
+    }
+  }
+  RichMarks::plain()
+}
+
+fn caret_inherited_marks(blk : RichBlock, offset : Int) -> RichMarks {
+  if is_plain_text_block(blk.kind) || offset <= 0 || blk.text.length() == 0 {
+    return RichMarks::plain()
+  }
+  let before = marks_at_byte(blk.marks, offset - 1)
+  if before.link == "" {
+    return before
+  }
+  // Links only inherit when caret is strictly inside the same link (both before and after).
+  let after_same = offset < blk.text.length() && marks_at_byte(blk.marks, offset).link == before.link
+  if after_same {
+    before
+  } else {
+    RichMarks::{ ..before, link: "" }
+  }
+}
+
+/// Compute active toolbar formatting marks at the current selection (reactive).
+/// For a collapsed caret, returns `stored_marks()` if set else the caret's inherited marks.
+/// For a non-collapsed range, a boolean mark is `true` iff 100% of covered non-empty formattable
+/// text carries that mark; `link`/`color`/`bg` are returned iff uniform across all covered text.
+pub fn RichDocCore::active_marks(self : RichDocCore) -> RichMarks {
+  let bs = self.blocks_sig.get()
+  let sel = self.selection_sig.get()
+  let stored = self.stored_marks_sig.get()
+  if sel.is_collapsed() {
+    match stored {
+      Some(m) => return m
+      None => {
+        let p = clamp_point_in(bs, sel.focus)
+        return caret_inherited_marks(bs[p.block], p.offset)
+      }
+    }
+  }
+  let (s, e) = sel.ordered()
+  let sb = iclamp(s.block, 0, bs.length() - 1)
+  let eb = iclamp(e.block, sb, bs.length() - 1)
+  let mut saw_any = false
+  let mut all_bold = true
+  let mut all_italic = true
+  let mut all_underline = true
+  let mut all_strike = true
+  let mut all_code = true
+  let mut common_link : Option[String] = None
+  let mut common_color : Option[Int64] = None
+  let mut common_bg : Option[Int64] = None
+  let mut bi = sb
+  while bi <= eb {
+    let blk = bs[bi]
+    if !is_plain_text_block(blk.kind) {
+      let lo = if bi == sb { iclamp(s.offset, 0, blk.text.length()) } else { 0 }
+      let hi = if bi == eb { iclamp(e.offset, lo, blk.text.length()) } else { blk.text.length() }
+      if hi > lo {
+        // Walk elementary intervals across [lo, hi).
+        let mut pos = lo
+        for sp in blk.marks {
+          if sp.end <= lo {
+            continue
+          }
+          if sp.start >= hi {
+            break
+          }
+          if sp.start > pos {
+            // Plain gap inside selection -> breaks every active mark.
+            saw_any = true
+            all_bold = false
+            all_italic = false
+            all_underline = false
+            all_strike = false
+            all_code = false
+            common_link = Some("")
+            common_color = Some(0L)
+            common_bg = Some(0L)
+          }
+          let ov_s = imax(sp.start, pos)
+          let ov_e = imin(sp.end, hi)
+          if ov_e > ov_s {
+            saw_any = true
+            let m = sp.marks
+            if !m.bold { all_bold = false }
+            if !m.italic { all_italic = false }
+            if !m.underline { all_underline = false }
+            if !m.strike { all_strike = false }
+            if !m.code { all_code = false }
+            common_link = match common_link {
+              None => Some(m.link)
+              Some(v) => Some(if v == m.link { v } else { "" })
+            }
+            common_color = match common_color {
+              None => Some(m.color)
+              Some(v) => Some(if v == m.color { v } else { 0L })
+            }
+            common_bg = match common_bg {
+              None => Some(m.bg)
+              Some(v) => Some(if v == m.bg { v } else { 0L })
+            }
+            pos = ov_e
+          }
+        }
+        if pos < hi {
+          saw_any = true
+          all_bold = false
+          all_italic = false
+          all_underline = false
+          all_strike = false
+          all_code = false
+          common_link = Some("")
+          common_color = Some(0L)
+          common_bg = Some(0L)
+        }
+      }
+    }
+    bi += 1
+  }
+  if !saw_any {
+    return RichMarks::plain()
+  }
+  RichMarks::{
+    bold: all_bold,
+    italic: all_italic,
+    underline: all_underline,
+    strike: all_strike,
+    code: all_code,
+    link: common_link.unwrap_or(""),
+    color: common_color.unwrap_or(0L),
+    bg: common_bg.unwrap_or(0L),
+  }
+}
+
+/// Set selection explicitly (clamped to valid blocks and grapheme boundaries), clearing `stored_marks`.
+pub fn RichDocCore::set_selection(self : RichDocCore, anchor : RichPoint, focus : RichPoint) -> RichSelection {
+  let bs = self.blocks_sig.untracked()
+  let next = clamp_selection_in(bs, RichSelection::{ anchor, focus })
+  signals::batch(fn() {
+    self.selection_sig.set(next)
+    self.stored_marks_sig.set(None)
+  })
+  next
+}
+
+/// Move collapsed caret to `(block, offset)` (clamped & grapheme-snapped).
+pub fn RichDocCore::set_caret(self : RichDocCore, block : Int, offset : Int) -> RichSelection {
+  let p = RichPoint::new(block, offset)
+  self.set_selection(p, p)
+}
+
+/// Select the entire document from `(0, 0)` to the end of the last block.
+pub fn RichDocCore::select_all(self : RichDocCore) -> RichSelection {
+  let bs = self.blocks_sig.untracked()
+  let last = bs.length() - 1
+  let last_len = if bs[last].kind == RichBlockKind::Divider { 0 } else { bs[last].text.length() }
+  self.set_selection(RichPoint::new(0, 0), RichPoint::new(last, last_len))
+}
+
+fn splice_block_spans_delete(spans : Array[RichSpan], del_s : Int, del_e : Int, new_text : String) -> Array[RichSpan] {
+  let del_len = del_e - del_s
+  if del_len <= 0 {
+    return clone_spans(spans)
+  }
+  let next : Array[RichSpan] = []
+  for sp in spans {
+    if sp.end <= del_s {
+      next.push(sp)
+    } else if sp.start >= del_e {
+      next.push(RichSpan::{ start: sp.start - del_len, end: sp.end - del_len, marks: sp.marks })
+    } else {
+      let left_len = if sp.start < del_s { del_s - sp.start } else { 0 }
+      let right_len = if sp.end > del_e { sp.end - del_e } else { 0 }
+      let total = left_len + right_len
+      if total > 0 {
+        let ns = if sp.start < del_s { sp.start } else { del_s }
+        next.push(RichSpan::{ start: ns, end: ns + total, marks: sp.marks })
+      }
+    }
+  }
+  normalize_spans(next, new_text)
+}
+
+fn splice_block_spans_insert(
+  spans : Array[RichSpan],
+  at : Int,
+  ins_len : Int,
+  ins_marks : RichMarks,
+  new_text : String,
+) -> Array[RichSpan] {
+  if ins_len <= 0 {
+    return clone_spans(spans)
+  }
+  let next : Array[RichSpan] = []
+  for sp in spans {
+    if sp.end <= at {
+      next.push(sp)
+    } else if sp.start >= at {
+      next.push(RichSpan::{ start: sp.start + ins_len, end: sp.end + ins_len, marks: sp.marks })
+    } else {
+      // Split span around insertion point so inserted text strictly receives `ins_marks`.
+      if at > sp.start {
+        next.push(RichSpan::{ start: sp.start, end: at, marks: sp.marks })
+      }
+      if sp.end > at {
+        next.push(RichSpan::{ start: at + ins_len, end: sp.end + ins_len, marks: sp.marks })
+      }
+    }
+  }
+  if !ins_marks.is_plain() {
+    next.push(RichSpan::{ start: at, end: at + ins_len, marks: ins_marks })
+  }
+  normalize_spans(next, new_text)
+}
+
+fn slice_spans_range(spans : Array[RichSpan], lo : Int, hi : Int, shift : Int) -> Array[RichSpan] {
+  let out : Array[RichSpan] = []
+  for sp in spans {
+    let s = imax(sp.start, lo)
+    let e = imin(sp.end, hi)
+    if e > s {
+      out.push(RichSpan::{ start: s - lo + shift, end: e - lo + shift, marks: sp.marks })
+    }
+  }
+  out
+}
+
+/// Delete non-collapsed selection inside `blocks`, returning `(next_blocks, collapsed_caret)`.
+fn delete_selection_in(blocks : Array[RichBlock], sel : RichSelection) -> (Array[RichBlock], RichPoint) {
+  let (s, e) = sel.ordered()
+  if s == e {
+    return (clone_blocks(blocks), s)
+  }
+  let out : Array[RichBlock] = []
+  if s.block == e.block {
+    let mut i = 0
+    while i < blocks.length() {
+      if i == s.block {
+        let b = blocks[i]
+        if b.kind == RichBlockKind::Divider {
+          out.push(b)
+        } else {
+          let new_text = str_slice(b.text, 0, s.offset) + str_slice(b.text, e.offset, b.text.length())
+          let new_marks = splice_block_spans_delete(b.marks, s.offset, e.offset, new_text)
+          out.push(RichBlock::{ id: b.id, kind: b.kind, text: new_text, marks: new_marks })
+        }
+      } else {
+        let b = blocks[i]
+        out.push(RichBlock::{ id: b.id, kind: b.kind, text: b.text, marks: clone_spans(b.marks) })
+      }
+      i += 1
+    }
+    return (out, s)
+  }
+  // Cross-block deletion: merge prefix of start block with suffix of end block.
+  let sb = blocks[s.block]
+  let eb = blocks[e.block]
+  let prefix_text = if sb.kind == RichBlockKind::Divider { "" } else { str_slice(sb.text, 0, s.offset) }
+  let suffix_text = if eb.kind == RichBlockKind::Divider { "" } else { str_slice(eb.text, e.offset, eb.text.length()) }
+  let merged_kind = if sb.kind == RichBlockKind::Divider {
+    if eb.kind == RichBlockKind::Divider { RichBlockKind::Paragraph } else { eb.kind }
+  } else {
+    sb.kind
+  }
+  let merged_text = prefix_text + suffix_text
+  let merged_marks = if is_plain_text_block(merged_kind) {
+    []
+  } else {
+    let raw = slice_spans_range(sb.marks, 0, prefix_text.length(), 0)
+    let right = slice_spans_range(eb.marks, e.offset, eb.text.length(), prefix_text.length())
+    for sp in right {
+      raw.push(sp)
+    }
+    normalize_spans(raw, merged_text)
+  }
+  let mut i = 0
+  while i < blocks.length() {
+    if i == s.block {
+      out.push(RichBlock::{ id: sb.id, kind: merged_kind, text: merged_text, marks: merged_marks })
+    } else if i > s.block && i <= e.block {
+      ()
+    } else {
+      let b = blocks[i]
+      out.push(RichBlock::{ id: b.id, kind: b.kind, text: b.text, marks: clone_spans(b.marks) })
+    }
+    i += 1
+  }
+  (out, RichPoint::new(s.block, prefix_text.length()))
+}
+
+fn continuation_kind_after_split(kind : RichBlockKind) -> RichBlockKind {
+  match kind {
+    RichBlockKind::Heading(_) => RichBlockKind::Paragraph
+    RichBlockKind::CheckItem(_) => RichBlockKind::CheckItem(false)
+    other => other
+  }
+}
+
+/// Insert `input` text at the current selection (deleting any active selection first).
+/// Normalizes `\r\n`/`\r` to `\n`. Multi-line inserts split into consecutive blocks outside `CodeBlock`,
+/// while keeping raw `\n` inside `CodeBlock`. Inserting while on a `Divider` creates a new `Paragraph` after it.
+pub fn RichDocCore::insert_text(self : RichDocCore, input : String) -> Unit {
+  let sel = self.selection_sig.untracked()
+  if input.length() == 0 && sel.is_collapsed() {
+    return
+  }
+  let cur_blocks = self.blocks_sig.untracked()
+  let ins_marks_opt = self.stored_marks_sig.untracked()
+
+  // Capture replacement marks BEFORE deleting selection so typing over a styled word preserves its marks.
+  let pre_marks : Option[RichMarks] = match ins_marks_opt {
+    Some(m) => Some(m)
+    None =>
+    if !sel.is_collapsed() {
+      let (s, _) = sel.ordered()
+      let sp = clamp_point_in(cur_blocks, s)
+      let sb = cur_blocks[sp.block]
+      if !is_plain_text_block(sb.kind) && sp.offset < sb.text.length() {
+        Some(marks_at_byte(sb.marks, sp.offset))
+      } else {
+        None
+      }
+    } else {
+      None
+    }
+  }
+
+  let (work_blocks, start_pt) = delete_selection_in(cur_blocks, sel)
+  let norm = normalize_newlines(input)
+  if norm.length() == 0 {
+    signals::batch(fn() {
+      self.push_undo()
+      self.blocks_sig.set(work_blocks)
+      self.selection_sig.set(RichSelection::collapsed(start_pt.block, start_pt.offset))
+      self.stored_marks_sig.set(None)
+    })
+    return
+  }
+
+  let mut bi = start_pt.block
+  let mut off = start_pt.offset
+  // If caret rests on a Divider, insert a new Paragraph right after it.
+  if work_blocks[bi].kind == RichBlockKind::Divider {
+    let new_blk = RichBlock::{ id: self.alloc_id(), kind: RichBlockKind::Paragraph, text: "", marks: [] }
+    let next_bs : Array[RichBlock] = []
+    let mut i = 0
+    while i < work_blocks.length() {
+      next_bs.push(work_blocks[i])
+      if i == bi {
+        next_bs.push(new_blk)
+      }
+      i += 1
+    }
+    work_blocks.clear()
+    for b in next_bs {
+      work_blocks.push(b)
+    }
+    bi += 1
+    off = 0
+  }
+
+  let blk = work_blocks[bi]
+  let active_m = match pre_marks {
+    Some(m) => if is_plain_text_block(blk.kind) { RichMarks::plain() } else { m }
+    None => caret_inherited_marks(blk, off)
+  }
+
+  match blk.kind {
+    RichBlockKind::CodeBlock(_) => {
+      let new_text = str_slice(blk.text, 0, off) + norm + str_slice(blk.text, off, blk.text.length())
+      work_blocks[bi] = RichBlock::{ id: blk.id, kind: blk.kind, text: new_text, marks: [] }
+      let end_off = off + norm.length()
+      signals::batch(fn() {
+        self.push_undo()
+        self.blocks_sig.set(work_blocks)
+        self.selection_sig.set(RichSelection::collapsed(bi, end_off))
+        self.stored_marks_sig.set(None)
+      })
+    }
+    _ => {
+      let lines = split_lines_lf(norm)
+      if lines.length() == 1 {
+        let seg = lines[0]
+        let new_text = str_slice(blk.text, 0, off) + seg + str_slice(blk.text, off, blk.text.length())
+        let new_marks = splice_block_spans_insert(blk.marks, off, seg.length(), active_m, new_text)
+        work_blocks[bi] = RichBlock::{ id: blk.id, kind: blk.kind, text: new_text, marks: new_marks }
+        let end_off = off + seg.length()
+        signals::batch(fn() {
+          self.push_undo()
+          self.blocks_sig.set(work_blocks)
+          self.selection_sig.set(RichSelection::collapsed(bi, end_off))
+          self.stored_marks_sig.set(None)
+        })
+      } else {
+        // Multi-line paste: split current block at `off` and create intermediate blocks.
+        let left_text = str_slice(blk.text, 0, off)
+        let right_text = str_slice(blk.text, off, blk.text.length())
+        let first_text = left_text + lines[0]
+        let first_spans = slice_spans_range(blk.marks, 0, off, 0)
+        if lines[0].length() > 0 && !active_m.is_plain() {
+          first_spans.push(RichSpan::{ start: off, end: off + lines[0].length(), marks: active_m })
+        }
+        let first_blk = RichBlock::{
+          id: blk.id,
+          kind: blk.kind,
+          text: first_text,
+          marks: normalize_spans(first_spans, first_text),
+        }
+        let cont_kind = continuation_kind_after_split(blk.kind)
+        let inserted : Array[RichBlock] = [first_blk]
+        let last_line_idx = lines.length() - 1
+        let mut li = 1
+        while li < last_line_idx {
+          let lt = lines[li]
+          let lm = if lt.length() > 0 && !active_m.is_plain() {
+            [RichSpan::{ start: 0, end: lt.length(), marks: active_m }]
+          } else {
+            []
+          }
+          inserted.push(RichBlock::{ id: self.alloc_id(), kind: cont_kind, text: lt, marks: lm })
+          li += 1
+        }
+        let last_ins = lines[last_line_idx]
+        let last_text = last_ins + right_text
+        let last_spans : Array[RichSpan] = []
+        if last_ins.length() > 0 && !active_m.is_plain() {
+          last_spans.push(RichSpan::{ start: 0, end: last_ins.length(), marks: active_m })
+        }
+        let right_spans = slice_spans_range(blk.marks, off, blk.text.length(), last_ins.length())
+        for sp in right_spans {
+          last_spans.push(sp)
+        }
+        inserted.push(RichBlock::{
+          id: self.alloc_id(),
+          kind: cont_kind,
+          text: last_text,
+          marks: normalize_spans(last_spans, last_text),
+        })
+
+        let final_bs : Array[RichBlock] = []
+        let mut i = 0
+        while i < work_blocks.length() {
+          if i == bi {
+            for nb in inserted {
+              final_bs.push(nb)
+            }
+          } else {
+            final_bs.push(work_blocks[i])
+          }
+          i += 1
+        }
+        let end_block = bi + last_line_idx
+        let end_off = last_ins.length()
+        signals::batch(fn() {
+          self.push_undo()
+          self.blocks_sig.set(final_bs)
+          self.selection_sig.set(RichSelection::collapsed(end_block, end_off))
+          self.stored_marks_sig.set(None)
+        })
+      }
+    }
+  }
+}
+
+/// Split the active block at the caret (`Enter`).
+/// - Inside `CodeBlock`: inserts a raw newline `\n`.
+/// - On an empty `Heading`/`BulletItem`/`OrderedItem`/`CheckItem`/`Blockquote`: lifts it back to `Paragraph`.
+/// - On a `Divider`: inserts a new empty `Paragraph` right after it.
+/// - Otherwise splits text & inline marks cleanly into two blocks.
+pub fn RichDocCore::split_block(self : RichDocCore) -> Unit {
+  let sel = self.selection_sig.untracked()
+  let cur_blocks = self.blocks_sig.untracked()
+
+  let (work_blocks, pt) = delete_selection_in(cur_blocks, sel)
+  let bi = pt.block
+  let off = pt.offset
+  let blk = work_blocks[bi]
+
+  match blk.kind {
+    RichBlockKind::CodeBlock(_) => {
+      let new_text = str_slice(blk.text, 0, off) + "\n" + str_slice(blk.text, off, blk.text.length())
+      work_blocks[bi] = RichBlock::{ id: blk.id, kind: blk.kind, text: new_text, marks: [] }
+      signals::batch(fn() {
+        self.push_undo()
+        self.blocks_sig.set(work_blocks)
+        self.selection_sig.set(RichSelection::collapsed(bi, off + 1))
+        self.stored_marks_sig.set(None)
+      })
+      return
+    }
+    RichBlockKind::Divider => {
+      let next_bs : Array[RichBlock] = []
+      let mut i = 0
+      while i < work_blocks.length() {
+        next_bs.push(work_blocks[i])
+        if i == bi {
+          next_bs.push(RichBlock::{ id: self.alloc_id(), kind: RichBlockKind::Paragraph, text: "", marks: [] })
+        }
+        i += 1
+      }
+      signals::batch(fn() {
+        self.push_undo()
+        self.blocks_sig.set(next_bs)
+        self.selection_sig.set(RichSelection::collapsed(bi + 1, 0))
+        self.stored_marks_sig.set(None)
+      })
+      return
+    }
+    RichBlockKind::Paragraph => ()
+    _ =>
+    if blk.text.length() == 0 {
+      work_blocks[bi] = RichBlock::{ id: blk.id, kind: RichBlockKind::Paragraph, text: "", marks: [] }
+      signals::batch(fn() {
+        self.push_undo()
+        self.blocks_sig.set(work_blocks)
+        self.selection_sig.set(RichSelection::collapsed(bi, 0))
+        self.stored_marks_sig.set(None)
+      })
+      return
+    }
+  }
+
+  let left_text = str_slice(blk.text, 0, off)
+  let right_text = str_slice(blk.text, off, blk.text.length())
+  let left_marks = normalize_spans(slice_spans_range(blk.marks, 0, off, 0), left_text)
+  let right_marks = normalize_spans(slice_spans_range(blk.marks, off, blk.text.length(), 0), right_text)
+  let left_blk = RichBlock::{ id: blk.id, kind: blk.kind, text: left_text, marks: left_marks }
+  let right_blk = RichBlock::{
+    id: self.alloc_id(),
+    kind: continuation_kind_after_split(blk.kind),
+    text: right_text,
+    marks: right_marks,
+  }
+  let next_bs : Array[RichBlock] = []
+  let mut i = 0
+  while i < work_blocks.length() {
+    if i == bi {
+      next_bs.push(left_blk)
+      next_bs.push(right_blk)
+    } else {
+      next_bs.push(work_blocks[i])
+    }
+    i += 1
+  }
+  signals::batch(fn() {
+    self.push_undo()
+    self.blocks_sig.set(next_bs)
+    self.selection_sig.set(RichSelection::collapsed(bi + 1, 0))
+    self.stored_marks_sig.set(None)
+  })
+}
+
+/// Delete selection, or delete one grapheme backward, or lift block kind / merge with previous block at offset 0.
+pub fn RichDocCore::backspace(self : RichDocCore) -> Bool {
+  let sel = self.selection_sig.untracked()
+  let cur_blocks = self.blocks_sig.untracked()
+  if !sel.is_collapsed() {
+    let (next_bs, pt) = delete_selection_in(cur_blocks, sel)
+    signals::batch(fn() {
+      self.push_undo()
+      self.blocks_sig.set(next_bs)
+      self.selection_sig.set(RichSelection::collapsed(pt.block, pt.offset))
+      self.stored_marks_sig.set(None)
+    })
+    return true
+  }
+  let pt = clamp_point_in(cur_blocks, sel.focus)
+  let bi = pt.block
+  let off = pt.offset
+  let blk = cur_blocks[bi]
+  if off > 0 && blk.kind != RichBlockKind::Divider {
+    let prev = prev_grapheme_boundary(blk.text, off)
+    if prev < off {
+      let next_bs = clone_blocks(cur_blocks)
+      let new_text = str_slice(blk.text, 0, prev) + str_slice(blk.text, off, blk.text.length())
+      let new_marks = splice_block_spans_delete(blk.marks, prev, off, new_text)
+      next_bs[bi] = RichBlock::{ id: blk.id, kind: blk.kind, text: new_text, marks: new_marks }
+      signals::batch(fn() {
+        self.push_undo()
+        self.blocks_sig.set(next_bs)
+        self.selection_sig.set(RichSelection::collapsed(bi, prev))
+        self.stored_marks_sig.set(None)
+      })
+      return true
+    }
+    return false
+  }
+  // At offset 0: if non-Paragraph (and non-Divider), lift to Paragraph first.
+  match blk.kind {
+    RichBlockKind::Paragraph => ()
+    RichBlockKind::Divider => {
+      if cur_blocks.length() == 1 {
+        let next_bs = [RichBlock::{ id: blk.id, kind: RichBlockKind::Paragraph, text: "", marks: [] }]
+        signals::batch(fn() {
+          self.push_undo()
+          self.blocks_sig.set(next_bs)
+          self.selection_sig.set(RichSelection::collapsed(0, 0))
+          self.stored_marks_sig.set(None)
+        })
+        return true
+      }
+      let next_bs : Array[RichBlock] = []
+      let mut i = 0
+      while i < cur_blocks.length() {
+        if i != bi {
+          let b = cur_blocks[i]
+          next_bs.push(RichBlock::{ id: b.id, kind: b.kind, text: b.text, marks: clone_spans(b.marks) })
+        }
+        i += 1
+      }
+      let target_b = if bi > 0 { bi - 1 } else { 0 }
+      let target_off = if next_bs[target_b].kind == RichBlockKind::Divider { 0 } else { next_bs[target_b].text.length() }
+      signals::batch(fn() {
+        self.push_undo()
+        self.blocks_sig.set(next_bs)
+        self.selection_sig.set(RichSelection::collapsed(target_b, target_off))
+        self.stored_marks_sig.set(None)
+      })
+      return true
+    }
+    _ => {
+      let next_bs = clone_blocks(cur_blocks)
+      next_bs[bi] = RichBlock::{ id: blk.id, kind: RichBlockKind::Paragraph, text: blk.text, marks: clone_spans(blk.marks) }
+      signals::batch(fn() {
+        self.push_undo()
+        self.blocks_sig.set(next_bs)
+        self.selection_sig.set(RichSelection::collapsed(bi, 0))
+        self.stored_marks_sig.set(None)
+      })
+      return true
+    }
+  }
+  // At offset 0 of a Paragraph: merge into previous block if any.
+  if bi == 0 {
+    return false
+  }
+  let prev_blk = cur_blocks[bi - 1]
+  let next_bs : Array[RichBlock] = []
+  if prev_blk.kind == RichBlockKind::Divider {
+    // Delete the preceding Divider block.
+    let mut i = 0
+    while i < cur_blocks.length() {
+      if i != bi - 1 {
+        let b = cur_blocks[i]
+        next_bs.push(RichBlock::{ id: b.id, kind: b.kind, text: b.text, marks: clone_spans(b.marks) })
+      }
+      i += 1
+    }
+    signals::batch(fn() {
+      self.push_undo()
+      self.blocks_sig.set(next_bs)
+      self.selection_sig.set(RichSelection::collapsed(bi - 1, 0))
+      self.stored_marks_sig.set(None)
+    })
+    return true
+  }
+  let join_off = prev_blk.text.length()
+  let merged_text = prev_blk.text + blk.text
+  let merged_marks = if is_plain_text_block(prev_blk.kind) {
+    []
+  } else {
+    let raw = clone_spans(prev_blk.marks)
+    let shifted = slice_spans_range(blk.marks, 0, blk.text.length(), join_off)
+    for sp in shifted {
+      raw.push(sp)
+    }
+    normalize_spans(raw, merged_text)
+  }
+  let mut i = 0
+  while i < cur_blocks.length() {
+    if i == bi - 1 {
+      next_bs.push(RichBlock::{ id: prev_blk.id, kind: prev_blk.kind, text: merged_text, marks: merged_marks })
+    } else if i == bi {
+      ()
+    } else {
+      let b = cur_blocks[i]
+      next_bs.push(RichBlock::{ id: b.id, kind: b.kind, text: b.text, marks: clone_spans(b.marks) })
+    }
+    i += 1
+  }
+  signals::batch(fn() {
+    self.push_undo()
+    self.blocks_sig.set(next_bs)
+    self.selection_sig.set(RichSelection::collapsed(bi - 1, join_off))
+    self.stored_marks_sig.set(None)
+  })
+  true
+}
+
+/// Delete selection, or delete one grapheme forward, or merge the following block at end of block.
+pub fn RichDocCore::delete_forward(self : RichDocCore) -> Bool {
+  let sel = self.selection_sig.untracked()
+  let cur_blocks = self.blocks_sig.untracked()
+  if !sel.is_collapsed() {
+    let (next_bs, pt) = delete_selection_in(cur_blocks, sel)
+    signals::batch(fn() {
+      self.push_undo()
+      self.blocks_sig.set(next_bs)
+      self.selection_sig.set(RichSelection::collapsed(pt.block, pt.offset))
+      self.stored_marks_sig.set(None)
+    })
+    return true
+  }
+  let pt = clamp_point_in(cur_blocks, sel.focus)
+  let bi = pt.block
+  let off = pt.offset
+  let blk = cur_blocks[bi]
+  if blk.kind == RichBlockKind::Divider {
+    return self.backspace()
+  }
+  if off < blk.text.length() {
+    let next_off = next_grapheme_boundary(blk.text, off)
+    if next_off > off {
+      let next_bs = clone_blocks(cur_blocks)
+      let new_text = str_slice(blk.text, 0, off) + str_slice(blk.text, next_off, blk.text.length())
+      let new_marks = splice_block_spans_delete(blk.marks, off, next_off, new_text)
+      next_bs[bi] = RichBlock::{ id: blk.id, kind: blk.kind, text: new_text, marks: new_marks }
+      signals::batch(fn() {
+        self.push_undo()
+        self.blocks_sig.set(next_bs)
+        self.selection_sig.set(RichSelection::collapsed(bi, off))
+        self.stored_marks_sig.set(None)
+      })
+      return true
+    }
+    return false
+  }
+  if bi + 1 >= cur_blocks.length() {
+    return false
+  }
+  let next_blk = cur_blocks[bi + 1]
+  let next_bs : Array[RichBlock] = []
+  if next_blk.kind == RichBlockKind::Divider {
+    let mut i = 0
+    while i < cur_blocks.length() {
+      if i != bi + 1 {
+        let b = cur_blocks[i]
+        next_bs.push(RichBlock::{ id: b.id, kind: b.kind, text: b.text, marks: clone_spans(b.marks) })
+      }
+      i += 1
+    }
+    signals::batch(fn() {
+      self.push_undo()
+      self.blocks_sig.set(next_bs)
+      self.selection_sig.set(RichSelection::collapsed(bi, off))
+      self.stored_marks_sig.set(None)
+    })
+    return true
+  }
+  let join_off = blk.text.length()
+  let merged_text = blk.text + next_blk.text
+  let merged_marks = if is_plain_text_block(blk.kind) {
+    []
+  } else {
+    let raw = clone_spans(blk.marks)
+    let shifted = slice_spans_range(next_blk.marks, 0, next_blk.text.length(), join_off)
+    for sp in shifted {
+      raw.push(sp)
+    }
+    normalize_spans(raw, merged_text)
+  }
+  let mut i = 0
+  while i < cur_blocks.length() {
+    if i == bi {
+      next_bs.push(RichBlock::{ id: blk.id, kind: blk.kind, text: merged_text, marks: merged_marks })
+    } else if i == bi + 1 {
+      ()
+    } else {
+      let b = cur_blocks[i]
+      next_bs.push(RichBlock::{ id: b.id, kind: b.kind, text: b.text, marks: clone_spans(b.marks) })
+    }
+    i += 1
+  }
+  signals::batch(fn() {
+    self.push_undo()
+    self.blocks_sig.set(next_bs)
+    self.selection_sig.set(RichSelection::collapsed(bi, join_off))
+    self.stored_marks_sig.set(None)
+  })
+  true
+}
+
+fn transform_block_marks(
+  blk : RichBlock,
+  lo : Int,
+  hi : Int,
+  f : (RichMarks) -> RichMarks,
+) -> RichBlock {
+  if is_plain_text_block(blk.kind) || hi <= lo || blk.text.length() == 0 {
+    return blk
+  }
+  let n = blk.text.length()
+  let a = snap_to_grapheme(blk.text, iclamp(lo, 0, n))
+  let b = snap_to_grapheme(blk.text, iclamp(hi, a, n))
+  if b <= a {
+    return blk
+  }
+  // Build elementary spans over [0, n) with transformed marks inside [a, b).
+  let next : Array[RichSpan] = []
+  let mut pos = 0
+  for sp in blk.marks {
+    if sp.start > pos {
+      // Plain gap [pos, sp.start)
+      let gs = pos
+      let ge = sp.start
+      let ov_s = imax(gs, a)
+      let ov_e = imin(ge, b)
+      if ov_e > ov_s {
+        let tm = f(RichMarks::plain())
+        if !tm.is_plain() {
+          next.push(RichSpan::{ start: ov_s, end: ov_e, marks: tm })
+        }
+      }
+    }
+    // Styled span [sp.start, sp.end)
+    if sp.end <= a || sp.start >= b {
+      next.push(sp)
+    } else {
+      if sp.start < a {
+        next.push(RichSpan::{ start: sp.start, end: a, marks: sp.marks })
+      }
+      let ov_s = imax(sp.start, a)
+      let ov_e = imin(sp.end, b)
+      if ov_e > ov_s {
+        let tm = f(sp.marks)
+        if !tm.is_plain() {
+          next.push(RichSpan::{ start: ov_s, end: ov_e, marks: tm })
+        }
+      }
+      if sp.end > b {
+        next.push(RichSpan::{ start: b, end: sp.end, marks: sp.marks })
+      }
+    }
+    pos = sp.end
+  }
+  if pos < n {
+    let ov_s = imax(pos, a)
+    let ov_e = imin(n, b)
+    if ov_e > ov_s {
+      let tm = f(RichMarks::plain())
+      if !tm.is_plain() {
+        next.push(RichSpan::{ start: ov_s, end: ov_e, marks: tm })
+      }
+    }
+  }
+  RichBlock::{ id: blk.id, kind: blk.kind, text: blk.text, marks: normalize_spans(next, blk.text) }
+}
+
+/// Apply a mark transformation `f` across the current selection (or `stored_marks` if collapsed).
+/// Ignored inside plain-text blocks (`CodeBlock`, `Divider`).
+pub fn RichDocCore::update_marks(self : RichDocCore, f : (RichMarks) -> RichMarks) -> Unit {
+  let sel = self.selection_sig.untracked()
+  let bs = self.blocks_sig.untracked()
+  if sel.is_collapsed() {
+    let p = clamp_point_in(bs, sel.focus)
+    if is_plain_text_block(bs[p.block].kind) {
+      return
+    }
+    let base = match self.stored_marks_sig.untracked() {
+      Some(m) => m
+      None => caret_inherited_marks(bs[p.block], p.offset)
+    }
+    self.stored_marks_sig.set(Some(f(base)))
+    return
+  }
+  let (s, e) = sel.ordered()
+  let sb = iclamp(s.block, 0, bs.length() - 1)
+  let eb = iclamp(e.block, sb, bs.length() - 1)
+  let next = clone_blocks(bs)
+  let mut changed = false
+  let mut bi = sb
+  while bi <= eb {
+    let blk = next[bi]
+    let lo = if bi == sb { s.offset } else { 0 }
+    let hi = if bi == eb { e.offset } else { blk.text.length() }
+    let updated = transform_block_marks(blk, lo, hi, f)
+    if !rich_block_eq(updated, blk) {
+      next[bi] = updated
+      changed = true
+    }
+    bi += 1
+  }
+  if changed {
+    signals::batch(fn() {
+      self.push_undo()
+      self.blocks_sig.set(next)
+    })
+  }
+}
+
+pub fn RichDocCore::toggle_bold(self : RichDocCore) -> Unit {
+  let target = !self.active_marks().bold
+  self.update_marks(fn(m : RichMarks) -> RichMarks { RichMarks::{ ..m, bold: target } })
+}
+
+pub fn RichDocCore::toggle_italic(self : RichDocCore) -> Unit {
+  let target = !self.active_marks().italic
+  self.update_marks(fn(m : RichMarks) -> RichMarks { RichMarks::{ ..m, italic: target } })
+}
+
+pub fn RichDocCore::toggle_underline(self : RichDocCore) -> Unit {
+  let target = !self.active_marks().underline
+  self.update_marks(fn(m : RichMarks) -> RichMarks { RichMarks::{ ..m, underline: target } })
+}
+
+pub fn RichDocCore::toggle_strike(self : RichDocCore) -> Unit {
+  let target = !self.active_marks().strike
+  self.update_marks(fn(m : RichMarks) -> RichMarks { RichMarks::{ ..m, strike: target } })
+}
+
+pub fn RichDocCore::toggle_code(self : RichDocCore) -> Unit {
+  let target = !self.active_marks().code
+  self.update_marks(fn(m : RichMarks) -> RichMarks { RichMarks::{ ..m, code: target } })
+}
+
+pub fn RichDocCore::set_link(self : RichDocCore, href : String) -> Unit {
+  self.update_marks(fn(m : RichMarks) -> RichMarks { RichMarks::{ ..m, link: href } })
+}
+
+pub fn RichDocCore::set_color(self : RichDocCore, color : Int64) -> Unit {
+  self.update_marks(fn(m : RichMarks) -> RichMarks { RichMarks::{ ..m, color } })
+}
+
+pub fn RichDocCore::set_bg(self : RichDocCore, bg : Int64) -> Unit {
+  self.update_marks(fn(m : RichMarks) -> RichMarks { RichMarks::{ ..m, bg } })
+}
+
+pub fn RichDocCore::clear_marks(self : RichDocCore) -> Unit {
+  self.update_marks(fn(_m : RichMarks) -> RichMarks { RichMarks::plain() })
+}
+
+/// Set the structural `RichBlockKind` of all blocks covered by the current selection.
+pub fn RichDocCore::set_block_kind(self : RichDocCore, kind : RichBlockKind) -> Unit {
+  let safe_k = sanitize_block_kind(kind)
+  let bs = self.blocks_sig.untracked()
+  let sel = self.selection_sig.untracked()
+  let (s, e) = sel.ordered()
+  let sb = iclamp(s.block, 0, bs.length() - 1)
+  let eb = iclamp(e.block, sb, bs.length() - 1)
+  let next = clone_blocks(bs)
+  let mut changed = false
+  let mut bi = sb
+  while bi <= eb {
+    let b = next[bi]
+    let next_text = if safe_k == RichBlockKind::Divider { "" } else { b.text }
+    let next_marks = if is_plain_text_block(safe_k) { [] } else { b.marks }
+    let updated = RichBlock::{ id: b.id, kind: safe_k, text: next_text, marks: next_marks }
+    if !rich_block_eq(updated, b) {
+      next[bi] = updated
+      changed = true
+    }
+    bi += 1
+  }
+  if changed {
+    let clamped_sel = clamp_selection_in(next, sel)
+    signals::batch(fn() {
+      self.push_undo()
+      self.blocks_sig.set(next)
+      self.selection_sig.set(clamped_sel)
+      self.stored_marks_sig.set(None)
+    })
+  }
+}
+
+/// Toggle the checked state of a `CheckItem` block at `block_index`. Returns `true` if toggled.
+pub fn RichDocCore::toggle_check_item(self : RichDocCore, block_index : Int) -> Bool {
+  let bs = self.blocks_sig.untracked()
+  if block_index < 0 || block_index >= bs.length() {
+    return false
+  }
+  let b = bs[block_index]
+  match b.kind {
+    RichBlockKind::CheckItem(checked) => {
+      let next = clone_blocks(bs)
+      next[block_index] = RichBlock::{
+        id: b.id,
+        kind: RichBlockKind::CheckItem(!checked),
+        text: b.text,
+        marks: clone_spans(b.marks),
+      }
+      signals::batch(fn() {
+        self.push_undo()
+        self.blocks_sig.set(next)
+      })
+      true
+    }
+    _ => false
+  }
+}
+
+/// Insert a new empty block of `kind` after `block_index` (clamped), moving caret into it.
+pub fn RichDocCore::insert_block_after(self : RichDocCore, block_index : Int, kind : RichBlockKind) -> Int {
+  let bs = self.blocks_sig.untracked()
+  let at = iclamp(block_index, 0, bs.length() - 1)
+  let new_blk = RichBlock::{ id: self.alloc_id(), kind: sanitize_block_kind(kind), text: "", marks: [] }
+  let next : Array[RichBlock] = []
+  let mut i = 0
+  while i < bs.length() {
+    let b = bs[i]
+    next.push(RichBlock::{ id: b.id, kind: b.kind, text: b.text, marks: clone_spans(b.marks) })
+    if i == at {
+      next.push(new_blk)
+    }
+    i += 1
+  }
+  let target = at + 1
+  signals::batch(fn() {
+    self.push_undo()
+    self.blocks_sig.set(next)
+    self.selection_sig.set(RichSelection::collapsed(target, 0))
+    self.stored_marks_sig.set(None)
+  })
+  target
+}
+
+/// Reorder block `from_idx` to `to_idx` (e.g. drag handle), remapping single-block selection by block `id`.
+/// Cross-block selections collapse cleanly to the remapped `focus` block/offset so reordering never
+/// expands selection across intervening unselected blocks.
+pub fn RichDocCore::move_block(self : RichDocCore, from_idx : Int, to_idx : Int) -> Bool {
+  let bs = self.blocks_sig.untracked()
+  let n = bs.length()
+  if from_idx < 0 || from_idx >= n || to_idx < 0 || to_idx >= n || from_idx == to_idx {
+    return false
+  }
+  let sel = self.selection_sig.untracked()
+  let same_block = sel.anchor.block == sel.focus.block
+  let foc_id = bs[iclamp(sel.focus.block, 0, n - 1)].id
+  let moved = bs[from_idx]
+  let without : Array[RichBlock] = []
+  let mut i = 0
+  while i < n {
+    if i != from_idx {
+      let b = bs[i]
+      without.push(RichBlock::{ id: b.id, kind: b.kind, text: b.text, marks: clone_spans(b.marks) })
+    }
+    i += 1
+  }
+  let next : Array[RichBlock] = []
+  let mut j = 0
+  while j < without.length() {
+    if j == to_idx {
+      next.push(RichBlock::{ id: moved.id, kind: moved.kind, text: moved.text, marks: clone_spans(moved.marks) })
+    }
+    next.push(without[j])
+    j += 1
+  }
+  if to_idx >= without.length() {
+    next.push(RichBlock::{ id: moved.id, kind: moved.kind, text: moved.text, marks: clone_spans(moved.marks) })
+  }
+  let mut new_foc_b = 0
+  let mut k = 0
+  while k < next.length() {
+    if next[k].id == foc_id { new_foc_b = k }
+    k += 1
+  }
+  let raw_sel = if same_block {
+    RichSelection::{
+      anchor: RichPoint::new(new_foc_b, sel.anchor.offset),
+      focus: RichPoint::new(new_foc_b, sel.focus.offset),
+    }
+  } else {
+    RichSelection::collapsed(new_foc_b, sel.focus.offset)
+  }
+  let next_sel = clamp_selection_in(next, raw_sel)
+  signals::batch(fn() {
+    self.push_undo()
+    self.blocks_sig.set(next)
+    self.selection_sig.set(next_sel)
+    self.stored_marks_sig.set(None)
+  })
+  true
+}
+
+/// Undo the most recent document edit.
+pub fn RichDocCore::undo(self : RichDocCore) -> Bool {
+  match self.undos.pop() {
+    None => false
+    Some(snap) => {
+      self.redos.push(RichUndoSnap::{
+        blocks: clone_blocks(self.blocks_sig.untracked()),
+        selection: self.selection_sig.untracked(),
+      })
+      signals::batch(fn() {
+        self.blocks_sig.set(snap.blocks)
+        self.selection_sig.set(snap.selection)
+        self.stored_marks_sig.set(None)
+        self.history_ver_sig.set(self.history_ver_sig.untracked() + 1)
+      })
+      true
+    }
+  }
+}
+
+/// Redo the most recently undone edit.
+pub fn RichDocCore::redo(self : RichDocCore) -> Bool {
+  match self.redos.pop() {
+    None => false
+    Some(snap) => {
+      self.undos.push(RichUndoSnap::{
+        blocks: clone_blocks(self.blocks_sig.untracked()),
+        selection: self.selection_sig.untracked(),
+      })
+      signals::batch(fn() {
+        self.blocks_sig.set(snap.blocks)
+        self.selection_sig.set(snap.selection)
+        self.stored_marks_sig.set(None)
+        self.history_ver_sig.set(self.history_ver_sig.untracked() + 1)
+      })
+      true
+    }
+  }
+}
+
+fn step_point_left(bs : Array[RichBlock], p : RichPoint) -> RichPoint {
+  let blk = bs[p.block]
+  if p.offset > 0 && blk.kind != RichBlockKind::Divider {
+    RichPoint::new(p.block, prev_grapheme_boundary(blk.text, p.offset))
+  } else if p.block > 0 {
+    let pb = bs[p.block - 1]
+    let end_off = if pb.kind == RichBlockKind::Divider { 0 } else { pb.text.length() }
+    RichPoint::new(p.block - 1, end_off)
+  } else {
+    p
+  }
+}
+
+fn step_point_right(bs : Array[RichBlock], p : RichPoint) -> RichPoint {
+  let blk = bs[p.block]
+  if blk.kind != RichBlockKind::Divider && p.offset < blk.text.length() {
+    RichPoint::new(p.block, next_grapheme_boundary(blk.text, p.offset))
+  } else if p.block + 1 < bs.length() {
+    RichPoint::new(p.block + 1, 0)
+  } else {
+    p
+  }
+}
+
+fn RichDocCore::move_focus_to(self : RichDocCore, next_focus : RichPoint, extend : Bool) -> Unit {
+  let bs = self.blocks_sig.untracked()
+  let sel = self.selection_sig.untracked()
+  let clamped = clamp_point_in(bs, next_focus)
+  let next_sel = if extend {
+    RichSelection::{ anchor: clamp_point_in(bs, sel.anchor), focus: clamped }
+  } else {
+    RichSelection::collapsed(clamped.block, clamped.offset)
+  }
+  signals::batch(fn() {
+    self.selection_sig.set(next_sel)
+    self.stored_marks_sig.set(None)
+  })
+}
+
+/// Handle a keyboard event using `packages/editor`'s standard `Int` key codes, `mods` bitmask, and `platform`.
+/// Supports:
+/// - Navigation: Left/Right (with `rtl` mirroring, UAX #29 graphemes, cross-block), Up/Down, Home/End (with Cmd/Ctrl doc start/end), Shift extend
+/// - Editing: Backspace, Delete, Enter (`split_block`)
+/// - Formatting & History: Cmd/Ctrl+B (bold), I (italic), U (underline), E (code), Cmd/Ctrl+Shift+X (strike), Cmd/Ctrl+A / `key_select_all`, Undo/Redo (`undo_step_of`)
+pub fn RichDocCore::handle_key(
+  self : RichDocCore,
+  code : Int,
+  mods : Int,
+  platform~ : Int = platform_macos,
+  rtl~ : Bool = false,
+) -> Bool {
+  match undo_step_of(code, mods, platform) {
+    Some(UndoStep::Undo) => return self.undo()
+    Some(UndoStep::Redo) => return self.redo()
+    None => ()
+  }
+  let cmd = match platform {
+    0 | 1 => mod_cmd
+    _ => mod_ctrl
+  }
+  let held = mods & (mod_shift | mod_ctrl | mod_alt | mod_cmd)
+  let shift = (held & mod_shift) != 0
+  let has_cmd = (held & cmd) != 0
+
+  if code == key_select_all || (code == key_of_char('a') && held == cmd) {
+    let _ = self.select_all()
+    return true
+  }
+  if code == key_of_char('b') && held == cmd {
+    self.toggle_bold()
+    return true
+  }
+  if code == key_of_char('i') && held == cmd {
+    self.toggle_italic()
+    return true
+  }
+  if code == key_of_char('u') && held == cmd {
+    self.toggle_underline()
+    return true
+  }
+  if code == key_of_char('e') && held == cmd {
+    self.toggle_code()
+    return true
+  }
+  if code == key_of_char('x') && held == (cmd | mod_shift) {
+    self.toggle_strike()
+    return true
+  }
+  if code == key_backspace {
+    return self.backspace()
+  }
+  if code == key_delete {
+    return self.delete_forward()
+  }
+  if code == key_enter {
+    self.split_block()
+    return true
+  }
+
+  let bs = self.blocks_sig.untracked()
+  let sel = self.selection_sig.untracked()
+  let foc = clamp_point_in(bs, sel.focus)
+  if code == key_left || code == key_right {
+    let forward = (code == key_right && !rtl) || (code == key_left && rtl)
+    if !shift && !sel.is_collapsed() {
+      let (s, e) = sel.ordered()
+      self.move_focus_to(if forward { e } else { s }, false)
+    } else {
+      let next_p = if forward { step_point_right(bs, foc) } else { step_point_left(bs, foc) }
+      self.move_focus_to(next_p, shift)
+    }
+    return true
+  }
+  if code == key_up {
+    if foc.block > 0 {
+      self.move_focus_to(RichPoint::new(foc.block - 1, foc.offset), shift)
+    } else {
+      self.move_focus_to(RichPoint::new(0, 0), shift)
+    }
+    return true
+  }
+  if code == key_down {
+    if foc.block + 1 < bs.length() {
+      self.move_focus_to(RichPoint::new(foc.block + 1, foc.offset), shift)
+    } else {
+      let last = bs.length() - 1
+      let last_len = if bs[last].kind == RichBlockKind::Divider { 0 } else { bs[last].text.length() }
+      self.move_focus_to(RichPoint::new(last, last_len), shift)
+    }
+    return true
+  }
+  if code == key_home {
+    let target = if has_cmd { RichPoint::new(0, 0) } else { RichPoint::new(foc.block, 0) }
+    self.move_focus_to(target, shift)
+    return true
+  }
+  if code == key_end {
+    let target = if has_cmd {
+      let last = bs.length() - 1
+      let last_len = if bs[last].kind == RichBlockKind::Divider { 0 } else { bs[last].text.length() }
+      RichPoint::new(last, last_len)
+    } else {
+      let len = if bs[foc.block].kind == RichBlockKind::Divider { 0 } else { bs[foc.block].text.length() }
+      RichPoint::new(foc.block, len)
+    }
+    self.move_focus_to(target, shift)
+    return true
+  }
+  false
+}
+
+/// Export the document as plain text (blocks joined by `\n`; dividers rendered as `---`).
+pub fn RichDocCore::to_plain_text(self : RichDocCore) -> String {
+  let bs = self.blocks_sig.get()
+  let sb = StringBuilder::new()
+  let mut i = 0
+  while i < bs.length() {
+    if i > 0 {
+      sb.write_char('\n')
+    }
+    if bs[i].kind == RichBlockKind::Divider {
+      sb.write_string("---")
+    } else {
+      sb.write_string(bs[i].text)
+    }
+    i += 1
+  }
+  sb.to_string()
+}
+
+fn format_inline_markdown(blk : RichBlock) -> String {
+  let sb = StringBuilder::new()
+  let n = blk.text.length()
+  let mut pos = 0
+  for sp in blk.marks {
+    if sp.start > pos {
+      sb.write_string(str_slice(blk.text, pos, sp.start))
+    }
+    let seg = str_slice(blk.text, sp.start, sp.end)
+    let m = sp.marks
+    let mut wrapped = if m.code { "`" + seg + "`" } else { seg }
+    if m.strike { wrapped = "~~" + wrapped + "~~" }
+    if m.italic { wrapped = "*" + wrapped + "*" }
+    if m.bold { wrapped = "**" + wrapped + "**" }
+    if m.link != "" { wrapped = "[" + wrapped + "](" + m.link + ")" }
+    sb.write_string(wrapped)
+    pos = sp.end
+  }
+  if pos < n {
+    sb.write_string(str_slice(blk.text, pos, n))
+  }
+  sb.to_string()
+}
+
+/// Export the document as GitHub-Flavored Markdown (note: `underline`, `color`, and `bg` have no
+/// standard GFM syntax and are preserved in `RichBlock`/`to_runs()` but omitted in Markdown output).
+pub fn RichDocCore::to_markdown(self : RichDocCore) -> String {
+  let bs = self.blocks_sig.get()
+  let sb = StringBuilder::new()
+  let mut ordered_num = 0
+  let mut i = 0
+  while i < bs.length() {
+    if i > 0 {
+      sb.write_char('\n')
+    }
+    let b = bs[i]
+    match b.kind {
+      RichBlockKind::OrderedItem => ordered_num += 1
+      _ => ordered_num = 0
+    }
+    match b.kind {
+      RichBlockKind::Paragraph => sb.write_string(format_inline_markdown(b))
+      RichBlockKind::Heading(lvl) => {
+        let mut h = 0
+        while h < iclamp(lvl, 1, 6) {
+          sb.write_char('#')
+          h += 1
+        }
+        sb.write_char(' ')
+        sb.write_string(format_inline_markdown(b))
+      }
+      RichBlockKind::BulletItem => {
+        sb.write_string("- ")
+        sb.write_string(format_inline_markdown(b))
+      }
+      RichBlockKind::OrderedItem => {
+        sb.write_string("\{ordered_num}. ")
+        sb.write_string(format_inline_markdown(b))
+      }
+      RichBlockKind::CheckItem(checked) => {
+        sb.write_string(if checked { "- [x] " } else { "- [ ] " })
+        sb.write_string(format_inline_markdown(b))
+      }
+      RichBlockKind::Blockquote => {
+        sb.write_string("> ")
+        sb.write_string(format_inline_markdown(b))
+      }
+      RichBlockKind::CodeBlock(lang) => {
+        sb.write_string("```")
+        sb.write_string(lang)
+        sb.write_char('\n')
+        sb.write_string(b.text)
+        sb.write_string("\n```")
+      }
+      RichBlockKind::Divider => sb.write_string("---")
+    }
+    i += 1
+  }
+  sb.to_string()
+}
