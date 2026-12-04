@@ -1154,7 +1154,7 @@ jobs:
               if [ "${{ steps.native-host-cache.outputs.cache-hit }}" = "true" ]; then
                 LINUX_HOST_ARGS+=(--reuse-archive)
               fi
-              INVAR_LINUX_CC_JOBS=2 bash scripts/check-linux-host.sh "${LINUX_HOST_ARGS[@]}"
+              INVAR_LINUX_CC_JOBS=2 nice -n 10 bash scripts/check-linux-host.sh "${LINUX_HOST_ARGS[@]}"
             ) > "${{ runner.temp }}/ci-logs/linux-host.log" 2>&1 &
             PID_HOST=$!; track_pid "$PID_HOST"
           else

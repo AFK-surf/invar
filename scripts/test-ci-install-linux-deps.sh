@@ -167,31 +167,61 @@ run_scenario() {
     bash "$ROOT/scripts/ci-install-linux-deps.sh" --cache-hit true --debs-dir "$sdir/debs" >"$sdir/out.log" 2>&1
 }
 
+assert_grep() {
+  local pat="$1" file="$2"
+  if ! grep -q "$pat" "$file"; then
+    echo "FAIL: expected match for '$pat' in $file:" >&2
+    cat "$file" >&2
+    exit 1
+  fi
+}
+
+assert_grep_e() {
+  local pat="$1" file="$2"
+  if ! grep -qE "$pat" "$file"; then
+    echo "FAIL: expected ERE match for '$pat' in $file:" >&2
+    cat "$file" >&2
+    exit 1
+  fi
+}
+
+assert_not_grep() {
+  local pat="$1" file="$2"
+  if grep -q "$pat" "$file"; then
+    echo "FAIL: unexpected match for '$pat' in $file:" >&2
+    cat "$file" >&2
+    exit 1
+  fi
+}
+
 # 2a. Happy path: pre-lib downgrade + main pass, zero retry, zero apt-get fallback.
 run_scenario happy
-grep -q "dpkg -i --force-unsafe-io --force-confold --no-triggers .*libmount1_" "$TMP_DIR/sc_happy/calls.log"
-grep -q "dpkg -i --force-unsafe-io --force-confold .*libmount-dev_.*mount_" "$TMP_DIR/sc_happy/calls.log"
-! grep -q "apt-get" "$TMP_DIR/sc_happy/calls.log"
-! grep -q "UNEXPECTED_FLAG" "$TMP_DIR/sc_happy/calls.log"
+assert_grep "dpkg -i --force-unsafe-io --force-confold --no-triggers .*libmount1_" "$TMP_DIR/sc_happy/calls.log"
+assert_grep "dpkg -i --force-unsafe-io --force-confold .*libmount-dev_.*mount_" "$TMP_DIR/sc_happy/calls.log"
+assert_not_grep "apt-get" "$TMP_DIR/sc_happy/calls.log"
+assert_not_grep "UNEXPECTED_FLAG" "$TMP_DIR/sc_happy/calls.log"
 
 # 2b. Retry path: pass 2 fails with mount left unpacked -> retries mount without --skip-same-version,
 # runs dpkg --configure -a and dpkg --audit -> succeeds offline with zero apt-get fallback.
 run_scenario retry_ok
-grep -q "Retrying 1 remaining .deb package" "$TMP_DIR/sc_retry_ok/out.log"
-grep -q "dpkg --configure -a" "$TMP_DIR/sc_retry_ok/calls.log"
-grep -q "dpkg --audit" "$TMP_DIR/sc_retry_ok/calls.log"
-! grep -q "apt-get" "$TMP_DIR/sc_retry_ok/calls.log"
+assert_grep "Retrying 1 remaining .deb package" "$TMP_DIR/sc_retry_ok/out.log"
+assert_grep "dpkg --configure -a" "$TMP_DIR/sc_retry_ok/calls.log"
+assert_grep "dpkg --audit" "$TMP_DIR/sc_retry_ok/calls.log"
+assert_not_grep "apt-get" "$TMP_DIR/sc_retry_ok/calls.log"
+assert_not_grep "UNEXPECTED_FLAG" "$TMP_DIR/sc_retry_ok/calls.log"
 
 # 2c. Non-empty dpkg --audit triggers two-step online fallback:
 # step 1: apt-get install -f WITHOUT package names; step 2: apt-get install libmount-dev.
 run_scenario audit_fail "mount is unpacked"
-grep -q "apt-get update -q" "$TMP_DIR/sc_audit_fail/calls.log"
-grep -qE "apt-get install -f -y -q --no-install-recommends .*-o Dpkg::Options::=--force-confold$" "$TMP_DIR/sc_audit_fail/calls.log"
-grep -qE "apt-get install -y -q --no-install-recommends .* libmount-dev$" "$TMP_DIR/sc_audit_fail/calls.log"
+assert_grep "apt-get update -q" "$TMP_DIR/sc_audit_fail/calls.log"
+assert_grep_e "apt-get install -f -y -q --no-install-recommends .*-o Dpkg::Options::=--force-confold$" "$TMP_DIR/sc_audit_fail/calls.log"
+assert_grep_e "apt-get install -y -q --no-install-recommends .* libmount-dev$" "$TMP_DIR/sc_audit_fail/calls.log"
+assert_not_grep "UNEXPECTED_FLAG" "$TMP_DIR/sc_audit_fail/calls.log"
 
 # 2d. Filter error (dpkg-query fails) is NOT swallowed silently; triggers online fallback.
 run_scenario filter_err "" 1
-grep -q "Cached .deb filter failed" "$TMP_DIR/sc_filter_err/out.log"
-grep -q "apt-get update -q" "$TMP_DIR/sc_filter_err/calls.log"
+assert_grep "Cached .deb filter failed" "$TMP_DIR/sc_filter_err/out.log"
+assert_grep "apt-get update -q" "$TMP_DIR/sc_filter_err/calls.log"
+assert_not_grep "UNEXPECTED_FLAG" "$TMP_DIR/sc_filter_err/calls.log"
 
 echo "test-ci-install-linux-deps: ok"
