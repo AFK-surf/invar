@@ -290,6 +290,13 @@ PID_GROUPS=$!
     packages/host/tests/compat_int32_stride_test.c "$OUT_DIR/compat_int32_stride_compat.o" \
     -o "$OUT_DIR/compat_int32_stride_test"
   "$OUT_DIR/compat_int32_stride_test"
+  echo "==> Linux grab_page / player op 23 cancel (linux_views.c / linux_player.h) unit test"
+  $CC -O1 -g -Wall -Wextra -Werror -Wno-unused-function -Wno-unused-parameter \
+    -fsanitize=address,undefined -fno-sanitize-recover=all \
+    -Ipackages/host/compat -Ipackages/host/native $PKG_CFLAGS \
+    packages/host/tests/linux_grab_page_test.c -o "$OUT_DIR/linux_grab_page_test" \
+    $(pkg-config --libs gtk4 gdk-pixbuf-2.0 epoxy) -lm
+  "$OUT_DIR/linux_grab_page_test"
 ) > "$TEST_LOG_DIR/raw_premul_test.log" 2>&1 &
 PID_PREMUL=$!
 

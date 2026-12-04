@@ -367,9 +367,10 @@ typedef struct View {
   char audio_tok[40];
   char touch[16];
   GArray *covers;
-  // a page grabbed (PNG; still_state 1 grabbing, 2 here, -1 failed)
+  // a page grabbed (PNG; still_state 1 grabbing, 2 here, -1 failed; op 23 cancels by bumping grab_gen)
   GBytes *still;
   int still_state;
+  unsigned int grab_gen;
   struct View *next;  // as they are stacked: the last opened (or raised: view_tell 5) on top
 } View;
 
@@ -763,10 +764,19 @@ static gboolean on_policy(GtkWidget *web, void *decision, int type, gpointer dat
   return TRUE;
 }
 
+typedef struct {
+  int vid;
+  unsigned int gen;
+} GrabReq;
+
 static void grab_done(GObject *web, GAsyncResult *res, gpointer data) {
-  View *v = find(GPOINTER_TO_INT(data));
+  GrabReq *req = data;
+  int vid = req->vid;
+  unsigned int gen = req->gen;
+  g_free(req);
+  View *v = find(vid);
   GdkTexture *t = wk.webkit_web_view_get_snapshot_finish(web, res, NULL);
-  if (!v) {
+  if (!v || v->grab_gen != gen) {
     if (t) g_object_unref(t);
     return;
   }
@@ -782,19 +792,22 @@ static void grab_done(GObject *web, GAsyncResult *res, gpointer data) {
   mb_host_request_frame();
 }
 
-// What its page shows now, as a PNG: `still` once it is here, told as a grab.
+// What its page shows now, as a PNG: `still` once it is here, told as a grab (op 23 cancels; stale results dropped).
 static void grab_page(View *v) {
+  unsigned int gen = ++v->grab_gen;
   v->still_state = 1;
   g_clear_pointer(&v->still, g_bytes_unref);
-  if (!v->web) {
+  if (!v->web || v->w <= 0 || v->h <= 0) {
     v->still_state = -1;
     g_queue_push_tail(&grabs, GINT_TO_POINTER(v->vid));
     g_queue_push_tail(&grabs, GINT_TO_POINTER(-1));
     mb_host_request_frame();
     return;
   }
-  wk.webkit_web_view_get_snapshot(v->web, WK_SNAPSHOT_VISIBLE, WK_SNAPSHOT_NONE, NULL, grab_done,
-                                  GINT_TO_POINTER(v->vid));
+  GrabReq *req = g_new(GrabReq, 1);
+  req->vid = v->vid;
+  req->gen = gen;
+  wk.webkit_web_view_get_snapshot(v->web, WK_SNAPSHOT_VISIBLE, WK_SNAPSHOT_NONE, NULL, grab_done, req);
 }
 
 static void on_load(GtkWidget *web, int event, gpointer data) {
@@ -1028,8 +1041,15 @@ void mb_host_view_control(int32_t vid, int32_t op, double value) {
     return;
   }
   View *v = find(vid);
-  if (v && op == 21) {
+  if (v && (v->kind == 2 || v->kind == 3) && op == 21) {
     grab_page(v);
+    return;
+  }
+  if (v && (v->kind == 2 || v->kind == 3) && op == 23) {
+    if (v->still_state == 1) {
+      v->grab_gen++;
+      v->still_state = 0;
+    }
     return;
   }
   if (!v || v->kind != 3 || !v->web) return;

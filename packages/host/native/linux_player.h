@@ -326,6 +326,11 @@ static void on_grab_error(void *bus, void *msg, gpointer data) {
 }
 
 // paused with a frame: at its start, sought to `ms` (accurately: the frame showing then); there, that frame as a PNG
+static void free_pixbuf_pixels(guchar *px, gpointer data) {
+  (void)data;
+  g_free(px);
+}
+
 static void on_grab_done(void *bus, void *msg, gpointer data) {
   (void)bus, (void)msg;
   Player *p = player_of(GPOINTER_TO_INT(data));
@@ -345,7 +350,7 @@ static void on_grab_done(void *bus, void *msg, gpointer data) {
   uint8_t *px = sample ? sample_pixels(sample, &w, &h) : NULL;
   if (px) {
     GdkPixbuf *pb =
-        gdk_pixbuf_new_from_data(px, GDK_COLORSPACE_RGB, TRUE, 8, w, h, w * 4, (GdkPixbufDestroyNotify)g_free, NULL);
+        gdk_pixbuf_new_from_data(px, GDK_COLORSPACE_RGB, TRUE, 8, w, h, w * 4, free_pixbuf_pixels, NULL);
     char *out = NULL;
     gsize n = 0;
     if (gdk_pixbuf_save_to_buffer(pb, &out, &n, "png", NULL, NULL)) png = g_bytes_new_take(out, n);
@@ -591,7 +596,7 @@ static void player_grab(Player *p, double side) {
   // (its colours worked out here, on the CPU: a frame grabbed, not drawn)
   uint8_t *px = p->frame.data ? mb_yuv_rgba(&p->frame) : NULL;
   GdkPixbuf *pb = px ? gdk_pixbuf_new_from_data(px, GDK_COLORSPACE_RGB, TRUE, 8, p->frame.w, p->frame.h,
-                                                p->frame.w * 4, (GdkPixbufDestroyNotify)g_free, NULL)
+                                                p->frame.w * 4, free_pixbuf_pixels, NULL)
                      : NULL;
   g_mutex_unlock(&p->lock);
   GBytes *still = NULL;
@@ -656,6 +661,12 @@ static void player_control(Player *p, int op, double value) {
     case 22:
       grab_end(p);
       player_grab(p, value);
+      break;
+    case 23:
+      if (p->still_state == 1) {
+        grab_end(p);
+        p->still_state = 0;
+      }
       break;
   }
 }
