@@ -714,10 +714,26 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
     // Pending post-eglSwapBuffers timing (GL thread only): GLSurfaceView.GLThread drains mEventQueue right after
     // mEglHelper.swap() without triggering another render, so afterSwap captures GPU backpressure in eglSwapBuffers.
     private boolean swapPending;
+    private boolean swapHadApp;
+    private boolean firstAppFrameSwapped;
+    private volatile Runnable onFirstFrame;
     private long swapD0, swapEnd, swapCpu0, swapCpuEnd;
     private boolean swapPaced;
     private int swapDropped, swapCtx;
     private final Runnable afterSwap = this::finishSwap;
+
+    /** Registers a one-shot callback invoked on the main thread after the first app frame swaps onto the surface. */
+    void onFirstFrame(Runnable r) {
+        onFirstFrame = r;
+    }
+
+    private void notifyFirstFrame() {
+        if (firstAppFrameSwapped) return;
+        firstAppFrameSwapped = true;
+        Runnable cb = onFirstFrame;
+        onFirstFrame = null;
+        if (cb != null) Host.main.post(cb);
+    }
 
     private void recordGlTiming(FramePacer.GlTiming timing, int dropped) {
         lastGlTiming = timing;
@@ -737,6 +753,7 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
     private void finishSwap() {
         if (!swapPending) return;
         swapPending = false;
+        if (swapHadApp) notifyFirstFrame();
         if (paused || mine != swapCtx || !glCurrent()) return;
         long s1 = System.nanoTime();
         long cpu1 = android.os.Debug.threadCpuTimeNanos();
@@ -761,6 +778,7 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
     private void drawOnGl() {
         if (swapPending) {
             swapPending = false;
+            if (swapHadApp) notifyFirstFrame();
             if (!paused && mine == swapCtx) {
                 FramePacer.GlTiming timing = FramePacer.measureGl(
                         swapD0, swapEnd, swapEnd, FramePacer.cpuDeltaNanos(swapCpu0, swapCpuEnd), swapPaced, false);
@@ -827,6 +845,7 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
         swapPaced = framePaced;
         swapDropped = mail.takeDropped();
         swapCtx = mine;
+        swapHadApp = t.took;
         swapPending = true;
         queueEvent(afterSwap);
     }

@@ -217,6 +217,27 @@ public class MainActivity extends Activity {
                 if (now != null && now.isVisible(WindowInsets.Type.ime())) Host.imeAwaited = false;
             }
         });
+        // Android 12+ system splash handoff: keep the system splash visible until MBView has swapped its first app
+        // frame (capped at 500 ms) and remove the splash overlay immediately on exit (0 ms, no default fade-out over
+        // an empty root or mid-flight launch intro).
+        if (!over() && !MBView.ONE && Build.VERSION.SDK_INT >= 31) {
+            getSplashScreen().setOnExitAnimationListener(splashView -> splashView.remove());
+            final boolean[] splashReady = {false};
+            final android.view.ViewTreeObserver.OnPreDrawListener[] preDraw = new android.view.ViewTreeObserver.OnPreDrawListener[1];
+            final Runnable[] release = new Runnable[1];
+            release[0] = () -> {
+                if (splashReady[0]) return;
+                splashReady[0] = true;
+                root.removeCallbacks(release[0]);
+                android.view.ViewTreeObserver vto = root.getViewTreeObserver();
+                if (vto.isAlive() && preDraw[0] != null) vto.removeOnPreDrawListener(preDraw[0]);
+                root.invalidate();
+            };
+            preDraw[0] = () -> splashReady[0];
+            root.getViewTreeObserver().addOnPreDrawListener(preDraw[0]);
+            view.onFirstFrame(release[0]);
+            root.postDelayed(release[0], 500L);
+        }
         setContentView(root);
         // edge to edge on every version, as Android 15 and later make it (an app targeting them): the view takes the
         // insets itself, the bars' and the keyboard's (above). Before it (Android 14, API 34) the decor fitted the

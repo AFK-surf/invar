@@ -21,6 +21,7 @@ final class WarmUp {
             EGLDisplay d = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY);
             int[] version = new int[2];
             if (d != EGL14.EGL_NO_DISPLAY) EGL14.eglInitialize(d, version, 0, version, 1);
+            MBText.warmUp();
             Streams.h264Here();
         }, "mbui-warm-up");
         t.start();
