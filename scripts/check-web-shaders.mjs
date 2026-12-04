@@ -1885,6 +1885,7 @@ function buildHtmlPage(programs) {
           gl.drawArrays(gl.TRIANGLES, 0, 6);
           const atRnd = readPx();
           const gCornerOut = atRnd(42, 42)[0];
+          const gCornerIn = atRnd(120, 80);
 
           // 2a. kind == 2 sharp inset top highlight (c2=(-1, 0, 1.0, 0), blur=0): top edge lit, side & center 0
           gl.clearColor(0, 0, 0, 1);
@@ -1915,17 +1916,64 @@ function buildHtmlPage(programs) {
           const inSoftTop = atSoft(120, 44)[0];
           const inSoftOut = atSoft(120, 36)[0];
 
+          // 2c. Specialized single-kind FS(ONE_KIND=2) (VS): must match FS(ONE_KIND=-1) for sharp & soft inset shadow
+          const k2Item = programs.find((p) => p.name === 'FS(ONE_KIND=2)');
+          const k2P = mkProg(k2Item);
+          const uk2 = (n) => gl.getUniformLocation(k2P, n);
+          gl.useProgram(k2P);
+          gl.uniform2f(uk2('u_vp'), 160.0, 120.0);
+          gl.uniform2f(uk2('u_origin'), 0.0, 0.0);
+          gl.uniform1f(uk2('u_scale'), Ss);
+          gl.uniform1f(uk2('u_top'), Hs);
+          if (uk2('u_img')) gl.uniform1i(uk2('u_img'), 1);
+          if (uk2('u_bd')) gl.uniform1i(uk2('u_bd'), 2);
+          if (uk2('u_segs')) gl.uniform1i(uk2('u_segs'), 3);
+          if (uk2('u_ad')) gl.uniform1i(uk2('u_ad'), 4);
+          if (uk2('u_veil')) gl.uniform1i(uk2('u_veil'), 5);
+          if (uk2('u_atlas')) gl.uniform1i(uk2('u_atlas'), 6);
+
+          gl.clearColor(0, 0, 0, 1);
+          gl.clear(gl.COLOR_BUFFER_BIT);
+          resetAttrs();
+          gl.vertexAttrib4f(0, 20.0, 20.0, 80.0, 40.0);
+          gl.vertexAttrib4f(1, 8.0, 2.0, 0.0, 0.0);
+          gl.vertexAttrib4f(2, 1.0, 1.0, 1.0, 1.0);
+          gl.vertexAttrib4f(3, -1.0, 0.0, 1.0, 0.0);
+          gl.vertexAttrib4f(9, 8.0, 8.0, 8.0, 8.0);
+          gl.drawArrays(gl.TRIANGLES, 0, 6);
+          const atSharp2 = readPx();
+          const in2SharpTop = atSharp2(120, 40)[0];
+          const in2SharpSide = atSharp2(40, 80)[0];
+          const in2SharpMid = atSharp2(120, 80)[0];
+
+          gl.clearColor(0, 0, 0, 1);
+          gl.clear(gl.COLOR_BUFFER_BIT);
+          resetAttrs();
+          gl.vertexAttrib4f(0, 20.0, 20.0, 80.0, 40.0);
+          gl.vertexAttrib4f(1, 8.0, 2.0, 0.0, 2.0);
+          gl.vertexAttrib4f(2, 1.0, 1.0, 1.0, 1.0);
+          gl.vertexAttrib4f(3, -1.0, 0.0, 4.0, 0.0);
+          gl.vertexAttrib4f(9, 8.0, 8.0, 8.0, 8.0);
+          gl.drawArrays(gl.TRIANGLES, 0, 6);
+          const atSoft2 = readPx();
+          const in2SoftTop = atSoft2(120, 44)[0];
+          const in2SoftOut = atSoft2(120, 36)[0];
+          gl.deleteProgram(k2P);
+
           const v18Ok =
             gFringe >= 85 && gFringe <= 125 &&
             gTop[0] >= 230 && gTop[2] <= 25 &&
             gMid[0] >= 115 && gMid[0] <= 140 && gMid[2] >= 115 && gMid[2] <= 140 &&
             gBot[2] >= 230 && gBot[0] <= 25 &&
             gCornerOut === 0 &&
+            gCornerIn[0] >= 115 && gCornerIn[0] <= 140 && gCornerIn[2] >= 115 && gCornerIn[2] <= 140 &&
             inSharpTop >= 230 && inSharpSide <= 2 && inSharpMid === 0 &&
-            inSoftTop >= 100 && inSoftOut === 0;
-          pushVec('V18 surface layers (kind 16 gradient + VS_AD grow AA fringe, kind 2 sharp & soft inset shadow)', v18Ok,
-            [gFringe, gTop[0], gMid[0], gMid[2], gBot[2], gCornerOut, inSharpTop, inSharpSide, inSharpMid, inSoftTop, inSoftOut],
-            'fringe [85..125], topR>=230, midRB [115..140], botB>=230, cornerOut==0, sharpTop>=230/side<=2/mid==0, softTop>=100/out==0');
+            inSoftTop >= 100 && inSoftOut === 0 &&
+            in2SharpTop === inSharpTop && in2SharpSide === inSharpSide && in2SharpMid === inSharpMid &&
+            in2SoftTop === inSoftTop && in2SoftOut === inSoftOut;
+          pushVec('V18 surface layers (kind 16 gradient + VS_AD grow AA fringe, kind 2 sharp & soft inset via FS(-1) & FS(2))', v18Ok,
+            [gFringe, gTop[0], gMid[0], gMid[2], gBot[2], gCornerOut, gCornerIn[0], gCornerIn[2], inSharpTop, inSharpSide, inSharpMid, inSoftTop, inSoftOut, in2SharpTop, in2SharpSide, in2SharpMid, in2SoftTop, in2SoftOut],
+            'fringe [85..125], topR>=230, midRB [115..140], botB>=230, cornerOut==0, cornerInRB [115..140], sharpTop>=230/side<=2/mid==0, softTop>=100/out==0, FS(2)==FS(-1)');
           gl.deleteProgram(monoP);
         }
       }

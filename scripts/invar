@@ -3169,6 +3169,65 @@ def cmd_audit(args):
     # E012: Guard against test-only dependencies creeping into [dependencies]
     _run_dep_hygiene_audit(target_dir, add_diag)
 
+    # E014: Non-test UI/lg/glass framework sources MUST use `panic(...)`, never release-elided `debug_assert(...)`
+    e014_pkgs = ("ui", "lg", "glass")
+    debug_assert_pat = re.compile(r"\bdebug_assert\s*\(")
+    str_lit_pat = re.compile(r'"(?:\\.|[^"\\])*"')
+    e014_root = os.path.abspath(target_dir) if target_dir else os.path.abspath(INVAR_ROOT)
+    auditing_invar_root = e014_root == os.path.abspath(INVAR_ROOT)
+    for pkg_name in e014_pkgs:
+        pkg_src = os.path.join(e014_root, "packages", pkg_name, "src")
+        if not os.path.isdir(pkg_src):
+            if auditing_invar_root:
+                add_diag(
+                    "INVAR_E014_RELEASE_ELIDED_AUDIT_GATE",
+                    "error",
+                    f"packages/{pkg_name}/src",
+                    1,
+                    f"Expected framework source directory `packages/{pkg_name}/src` is missing",
+                    "Update the E014 package list in scripts/invar if the package moved.",
+                )
+            continue
+        for r_d, _ds, fs in os.walk(pkg_src):
+            for fn in sorted(fs):
+                if not fn.endswith(".pion") or fn.endswith("_test.pion"):
+                    continue
+                fp_gate = os.path.join(r_d, fn)
+                rel_gate = os.path.relpath(fp_gate, e014_root).replace(os.sep, "/")
+                in_block_comment = False
+                with open(fp_gate, "r", encoding="utf-8", errors="replace") as f:
+                    for ln, raw_line in enumerate(f, 1):
+                        # Strip string literals, /* ... */ block comments, and // line comments
+                        s = str_lit_pat.sub('""', raw_line)
+                        out_chars = []
+                        i = 0
+                        n = len(s)
+                        while i < n:
+                            if in_block_comment:
+                                if i + 1 < n and s[i] == "*" and s[i + 1] == "/":
+                                    in_block_comment = False
+                                    i += 2
+                                else:
+                                    i += 1
+                            elif i + 1 < n and s[i] == "/" and s[i + 1] == "/":
+                                break
+                            elif i + 1 < n and s[i] == "/" and s[i + 1] == "*":
+                                in_block_comment = True
+                                i += 2
+                            else:
+                                out_chars.append(s[i])
+                                i += 1
+                        code_part = "".join(out_chars)
+                        if debug_assert_pat.search(code_part):
+                            add_diag(
+                                "INVAR_E014_RELEASE_ELIDED_AUDIT_GATE",
+                                "error",
+                                rel_gate,
+                                ln,
+                                f"Framework source `{rel_gate}` uses `debug_assert(...)`, which is stripped under `--release` builds",
+                                "Replace `debug_assert(...)` with `if !cond { panic(msg) }` so gates remain enforced in `--release`.",
+                            )
+
     # W005: Stale brand & internal host leak check across tracked repository files
     w005_skip_dirs = {".git", ".pion", "target", ".pion_cache", "out", "LICENSES", "node_modules", "__pycache__", "build"}
     w005_skip_files = {
