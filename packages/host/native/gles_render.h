@@ -6632,12 +6632,16 @@ static int32_t gl_shader_run(int32_t shader_id, int32_t target_layer_id, int32_t
       glGenFramebuffers(1, &L->fb);
       glBindFramebuffer(GL_FRAMEBUFFER, L->fb);
       glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, L->tex, 0);
-      if (glGetError() == GL_NO_ERROR && glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE) {
+      GLenum f16_err = glGetError();
+      GLenum f16_status =
+          (f16_err == GL_NO_ERROR) ? glCheckFramebufferStatus(GL_FRAMEBUFFER) : GL_FRAMEBUFFER_UNSUPPORTED;
+      if (f16_err == GL_NO_ERROR && f16_status == GL_FRAMEBUFFER_COMPLETE) {
         gl_f16_rt_ok = 1;
         L->is_f16 = 1;
         got_ok = 1;
       } else {
-        gl_f16_rt_ok = 0;
+        // Only cache permanent format unavailability; transient GL_OUT_OF_MEMORY should retry later.
+        if (f16_err != GL_OUT_OF_MEMORY) gl_f16_rt_ok = 0;
         glDeleteFramebuffers(1, &L->fb);
         glDeleteTextures(1, &L->tex);
         L->fb = L->tex = 0;

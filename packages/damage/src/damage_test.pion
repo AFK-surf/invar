@@ -604,3 +604,91 @@ test "damage: last_frame re-expands compacted kind==13 ride groups across next, 
     None => panic("expected Some after grouped->flat transition")
   }
 }
+
+test "Damage::mark_tex_dirty scopes dirty rects to matching layer instances instead of full window" {
+  let check = fn(cond : Bool, msg : String) -> Unit {
+    if !cond {
+      panic(msg)
+    }
+  }
+  let tid_a = 12582913 // MB_LAYER_TEX + 1
+  let tid_b = 12582914 // MB_LAYER_TEX + 2
+  let tid_offscreen = 12582999
+  let d = Damage::new()
+
+  // Frame: static rect (10,10,60,40), kind==4 shader A (100,100,80,60), kind==4 shader B (500,100,80,60),
+  // and kind==17 perspective quad referencing shader B (500,300,100,80).
+  let frame = mk_frame([
+    (10.0, 10.0, 60.0, 40.0, 0),
+    (100.0, 100.0, 80.0, 60.0, 4),
+    (500.0, 100.0, 80.0, 60.0, 4),
+    (500.0, 300.0, 100.0, 80.0, 17),
+  ])
+  frame[1 * 60 + 20] = tid_a.to_double()
+  frame[2 * 60 + 20] = tid_b.to_double()
+  frame[3 * 60 + 20] = tid_b.to_double()
+  frame[3 * 60 + 32] = 500.0
+  frame[3 * 60 + 33] = 300.0
+  frame[3 * 60 + 34] = 600.0
+  frame[3 * 60 + 35] = 300.0
+  frame[3 * 60 + 36] = 600.0
+  frame[3 * 60 + 37] = 380.0
+  frame[3 * 60 + 38] = 500.0
+  frame[3 * 60 + 39] = 380.0
+
+  // Frame 1: initial full present.
+  let p0 = d.next(frame, 4, 800.0, 600.0, 1.0, 0.0, 0.0, 0.0)
+  check(p0.length() == 1 && p0[0].2 < 0.0, "initial frame is full")
+
+  // Frame 2: steady frame without dirty_tids -> empty damage.
+  let p1 = d.next(frame, 4, 800.0, 600.0, 1.0, 0.0, 0.0, 0.0)
+  check(p1.length() == 0, "unchanged frame with no dirty_tids must emit 0 parts")
+
+  // Frame 3: mark tid_a dirty (dedup twice) -> ONLY tid_a's scoped rect (around 100,100,80,60), NOT full window.
+  d.mark_tex_dirty(tid_a)
+  d.mark_tex_dirty(tid_a)
+  // Damage::moved must bail out to None without consuming dirty_tids.
+  let mv = d.moved(frame, 4, 800.0, 600.0, 1.0, 0.0, 0.0, 0.0, [])
+  check(mv is None, "Damage::moved must return None when dirty_tids is non-empty")
+  let p2 = d.next(frame, 4, 800.0, 600.0, 1.0, 0.0, 0.0, 0.0)
+  check(p2.length() == 1, "expected exactly 1 scoped dirty rect for tid_a, got \{p2.length()}")
+  check(p2[0].2 > 0.0 && p2[0].2 < 120.0 && p2[0].3 > 0.0 && p2[0].3 < 100.0, "dirty rect must be scoped to tid_a card")
+  check(p2[0].0 >= 95.0 && p2[0].0 <= 100.0 && p2[0].1 >= 95.0 && p2[0].1 <= 100.0, "dirty rect origin must match tid_a")
+  // Consumed after next: following steady frame must be empty.
+  let p3 = d.next(frame, 4, 800.0, 600.0, 1.0, 0.0, 0.0, 0.0)
+  check(p3.length() == 0, "dirty_tids must clear after Damage::next")
+
+  // Frame 4: mark tid_b dirty -> BOTH kind==4 (500,100) and kind==17 (500,300) dirty, tid_a untouched.
+  d.mark_tex_dirty(tid_b)
+  let p4 = d.next(frame, 4, 800.0, 600.0, 1.0, 0.0, 0.0, 0.0)
+  check(p4.length() == 2, "expected 2 scoped rects for tid_b (kind 4 + kind 17), got \{p4.length()}")
+  check(p4[0].0 >= 495.0 && p4[1].0 >= 495.0, "both tid_b rects must stay on right half (x >= 495)")
+
+  // Frame 5: offscreen/unmounted tid dirty -> 0 damage rects.
+  d.mark_tex_dirty(tid_offscreen)
+  let p5 = d.next(frame, 4, 800.0, 600.0, 1.0, 0.0, 0.0, 0.0)
+  check(p5.length() == 0, "offscreen dirty tid must emit 0 damage rects, got \{p5.length()}")
+
+  // Frame 6: seg != seg_old (new sibling inserted while tid_a is dirty) -> both sibling and tid_a dirty.
+  let frame5 = make_doubles(5 * 60, 0.0)
+  frame.blit_to(frame5, len=4 * 60, src_offset=0, dst_offset=0)
+  frame5[4 * 60 + 0] = 700.0
+  frame5[4 * 60 + 1] = 500.0
+  frame5[4 * 60 + 2] = 40.0
+  frame5[4 * 60 + 3] = 40.0
+  frame5[4 * 60 + 11] = 1.0
+  frame5[4 * 60 + 18] = 1.0e9
+  frame5[4 * 60 + 19] = 1.0e9
+  d.mark_tex_dirty(tid_a)
+  let p6 = d.next(frame5, 5, 800.0, 600.0, 1.0, 0.0, 0.0, 0.0)
+  check(p6.length() == 2, "seg!=seg_old with dirty tid_a must dirty both tid_a and new sibling, got \{p6.length()}")
+
+  // Multi-window isolation: window_take/window_fresh keeps dirty_tids per window.
+  d.mark_tex_dirty(tid_a)
+  let restore = d.window_take()
+  d.window_fresh()
+  let _ = d.next(frame5, 5, 800.0, 600.0, 1.0, 0.0, 0.0, 0.0)
+  restore()
+  let p7 = d.next(frame5, 5, 800.0, 600.0, 1.0, 0.0, 0.0, 0.0)
+  check(p7.length() == 1 && p7[0].0 >= 95.0 && p7[0].0 <= 100.0, "window_take/restore must preserve dirty_tids")
+}
