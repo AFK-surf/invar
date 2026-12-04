@@ -760,7 +760,11 @@ jobs:
             if [ "${{ steps.apt-cache.outputs.cache-hit }}" = "true" ] && ls /tmp/apt-debs/*.deb >/dev/null 2>&1; then
               echo "Installing cached .deb packages from /tmp/apt-debs"
               DPKG_OK=1
-              sudo dpkg -i --force-unsafe-io --force-confold /tmp/apt-debs/*.deb || DPKG_OK=0
+              if ! sudo dpkg -i --force-unsafe-io --force-confold /tmp/apt-debs/*.deb; then
+                # Retry once skipping already-configured versions so PreDepends packages (e.g. mount/util-linux)
+                # install cleanly after their updated libraries were configured in pass 1.
+                sudo dpkg -i --force-unsafe-io --force-confold --skip-same-version /tmp/apt-debs/*.deb || DPKG_OK=0
+              fi
               APT_OK=1
               for pkg in $APT_PKGS; do
                 if [ "$(dpkg-query -W -f='${Status}' "$pkg" 2>/dev/null || true)" != "install ok installed" ]; then
@@ -772,7 +776,7 @@ jobs:
                 echo "Cached .deb install incomplete; falling back to online apt-get install"
                 sudo apt-get update -q
                 # shellcheck disable=SC2086
-                sudo apt-get install -y -q --no-install-recommends $APT_PKGS
+                sudo apt-get install -f -y -q --no-install-recommends $APT_PKGS
               fi
             else
               mkdir -p /tmp/apt-debs
@@ -1016,7 +1020,11 @@ jobs:
               if [ "${{ steps.apt-cache.outputs.cache-hit }}" = "true" ] && ls /tmp/apt-debs/*.deb >/dev/null 2>&1; then
                 echo "Installing cached .deb packages from /tmp/apt-debs"
                 DPKG_OK=1
-                sudo nice -n -5 dpkg -i --force-unsafe-io --force-confold /tmp/apt-debs/*.deb || DPKG_OK=0
+                if ! sudo nice -n -5 dpkg -i --force-unsafe-io --force-confold /tmp/apt-debs/*.deb; then
+                  # Retry once skipping already-configured versions so PreDepends packages (e.g. mount/util-linux)
+                  # install cleanly after their updated libraries were configured in pass 1.
+                  sudo nice -n -5 dpkg -i --force-unsafe-io --force-confold --skip-same-version /tmp/apt-debs/*.deb || DPKG_OK=0
+                fi
                 APT_OK=1
                 for pkg in $APT_PKGS; do
                   if [ "$(dpkg-query -W -f='${Status}' "$pkg" 2>/dev/null || true)" != "install ok installed" ]; then
@@ -1028,7 +1036,7 @@ jobs:
                   echo "Cached .deb install incomplete; falling back to online apt-get install"
                   sudo apt-get update -q
                   # shellcheck disable=SC2086
-                  sudo apt-get install -y -q --no-install-recommends $APT_PKGS
+                  sudo apt-get install -f -y -q --no-install-recommends $APT_PKGS
                 fi
               else
                 mkdir -p /tmp/apt-debs
