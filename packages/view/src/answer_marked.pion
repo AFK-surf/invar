@@ -97,7 +97,7 @@ pub fn Tree::on_way_at(self : Tree, at : Int, t : Double, within? : Int) -> Bool
     if going(q) {
       return true
     }
-    match n.moved_ends {
+    match n.motion.moved_ends {
       Some(ends) if ends(n.flex.width, n.flex.height) > t => return true
       _ => ()
     }
@@ -105,7 +105,7 @@ pub fn Tree::on_way_at(self : Tree, at : Int, t : Double, within? : Int) -> Bool
       Some(ends) if signals::untracked(ends) > t => return true
       _ => ()
     }
-    if n.lift is Some(_) && mbt_compat::arr_iter(self.flights).any(fn(f) { f.node.at == q && f.start + f.dur > t }) {
+    if n.motion.lift is Some(_) && mbt_compat::arr_iter(self.flights).any(fn(f) { f.node.at == q && f.start + f.dur > t }) {
       return true
     }
     if q == within {

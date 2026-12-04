@@ -71,7 +71,7 @@ pub fn View::resizes(self : View, spec? : (Double, (Double) -> Double), foot? : 
     signals::after_flush(fn() {
       guard self.live() is Some(m) && m.coming && st.come_at == at else { return }
       if st.come_v == 0.0 && st.come_goal == st.come_goal && (st.come_goal - st.come_from).abs() < 1.0e-9 {
-        (m.come_off)()
+        (m.motion.come_off)()
         come_done(tree, self, m)
       }
     })
@@ -270,11 +270,11 @@ pub fn View::height_going_now(self : View) -> (Double, Double) {
 /// `View::resizes`), read at draw time without laying out: `1.0` at rest or when `self` already covers `item`.
 pub fn View::come_share_of(self : View, item : View) -> Double {
   guard self.live() is Some(m) && item.live() is Some(it) else { return 1.0 }
-  let said = match m.come_said {
+  let said = match m.motion.come_said {
     Some(s) => s
     Option::None => {
       let s = signals::signal(0)
-      m.come_said = Some(s)
+      m.motion_mut().come_said = Some(s)
       s
     }
   }

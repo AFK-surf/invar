@@ -46,7 +46,7 @@ test "drawn and drawn_held single-pass unfold preserves cut, radius, corners, tu
 
   let _ = tree.frame(400.0, 300.0, now=0.0)
   // Trigger grown_cut_of > 0.0 on the words node.
-  tree.nodes[id_cut.v].flip_in = (0.0, 12.0, 0.0, 0.0)
+  tree.nodes[id_cut.v].set_flip_in((0.0, 12.0, 0.0, 0.0))
 
   let drawn = tree.drawn()
   let scales : Array[Double] = []

@@ -68,10 +68,10 @@ fn Tree::scroll_under_pointer(self : Tree) -> Option[Int] {
   self.each_drawn_scaled(fn(c, cx, cy, _, s) {
     if self.finger_on(c, cx, cy, s, px, py, now, tracked=false) {
       let n = self.nodes[c.id.at]
-      if n.on_wheel is Some(_) ||
-      n.on_drag is Some(_) ||
-      n.on_press is Some(_) ||
-      n.top_row ||
+      if n.input.on_wheel is Some(_) ||
+      n.input.on_drag is Some(_) ||
+      n.input.on_press is Some(_) ||
+      n.input.top_row ||
       (n.hosted && signals::untracked(fn() { (self.old_there)(c.id, px, py) })) {
         found.v = Some(c.id.at)
       }

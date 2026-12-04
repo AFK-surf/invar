@@ -35,7 +35,8 @@ fn Tree::pointer_box(self : Tree, at : Int) -> PointerBox {
 ///|
 fn Tree::pointer_observations(self : Tree) -> PointerStill {
   let within = []
-  for __mbt_for_16 in self.withins_at { let (at, gen) = __mbt_for_16;
+  let ws = self.withins_at
+  for let mut w = 0; w + 1 < ws.length(); w = w + 2 { let at = ws[w]; let gen = ws[w + 1];
     if at < 0 || at >= self.nodes.length() {
       continue
     }
@@ -43,11 +44,11 @@ fn Tree::pointer_observations(self : Tree) -> PointerStill {
     if !n.live || n.gen != gen {
       continue
     }
-    let (inside, last_inside) = match n.within_cell {
+    let (inside, last_inside) = match n.input.within_cell {
       Some(cell) => (Some(self.within(at)), Some(cell.untracked()))
       Option::None => (Option::None, None)
     }
-    let (piece, last_piece) = match n.piece_cell {
+    let (piece, last_piece) = match n.input.piece_cell {
       Some((cell, f)) => (Some(self.piece_in(at, f)), Some(cell.untracked()))
       Option::None => (Option::None, None)
     }
@@ -63,12 +64,12 @@ fn Tree::pointer_observations(self : Tree) -> PointerStill {
     if !n.live || n.gen != gen {
       continue
     }
-    guard n.bar_near_cell is Some(cell) else { continue }
+    guard n.input.bar_near_cell is Some(cell) else { continue }
     bars.push((
       self.pointer_box(at),
       self.input_bounds(NodeId::{ at: at, gen: gen, }),
-      n.bar_near,
-      n.bar_across,
+      n.input.bar_near,
+      n.input.bar_across,
       cell.untracked(),
       bar_at == Some(at),
     ))

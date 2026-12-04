@@ -266,8 +266,8 @@ pub struct SaidNode {
 pub fn View::says(self : View, said : Live[Option[Said]], loc~ : String = "") -> View {
   self.bind(loc=loc, .Says, said, Phase::Said, fn(s) {
     let n = self.tree.nodes[self.at]
-    let was = n.said is Some(_)
-    n.said = s
+    let was = n.input.said is Some(_)
+    n.set_said(s)
     if was != (s is Some(_)) {
       self.tree.kids_seek_invalidate()
     }
@@ -279,7 +279,7 @@ pub fn View::says(self : View, said : Live[Option[Said]], loc~ : String = "") ->
 /// What node `id` is called as it says (View::says: its label; "" none, or no live node).
 pub fn Tree::said_label(self : Tree, id : NodeId) -> String {
   if self.alive_id(id) {
-    match self.nodes[id.at].said {
+    match self.nodes[id.at].input.said {
       Some(s) => s.label
       Option::None => ""
     }
@@ -292,7 +292,7 @@ pub fn Tree::said_label(self : Tree, id : NodeId) -> String {
 /// What node `id` says it is (View::says; None: nothing, or no live node).
 pub fn Tree::said_of(self : Tree, id : NodeId) -> Option[Said] {
   if self.alive_id(id) {
-    self.nodes[id.at].said
+    self.nodes[id.at].input.said
   } else {
     Option::None
   }
@@ -301,7 +301,7 @@ pub fn Tree::said_of(self : Tree, id : NodeId) -> Option[Said] {
 ///|
 /// Whether node `id` says it is a picture (View::says: Role Image; no live node, not).
 pub fn Tree::says_picture(self : Tree, id : NodeId) -> Bool {
-  self.alive_id(id) && (match self.nodes[id.at].said { Option::Some(__mbt_sp_24) if ((match __mbt_sp_24.role { Role::Image => true, _ => false })) => true, _ => false })
+  self.alive_id(id) && (match self.nodes[id.at].input.said { Option::Some(__mbt_sp_24) if ((match __mbt_sp_24.role { Role::Image => true, _ => false })) => true, _ => false })
 }
 
 ///|
@@ -354,7 +354,7 @@ pub fn Tree::said_order(self : Tree) -> Array[SaidNode] {
 /// shown and not there to be used), whatever it says; drawn and pressed as ever.
 
 pub fn View::hides(self : View, hidden : Live[Bool], loc~ : String = "") -> View {
-  self.bind(loc=loc, .Hides, hidden, Phase::Said, fn(h) { self.tree.nodes[self.at].said_hidden = h })
+  self.bind(loc=loc, .Hides, hidden, Phase::Said, fn(h) { self.tree.nodes[self.at].input_mut().said_hidden = h })
   self
 }
 
@@ -438,7 +438,7 @@ fn Tree::said_entry_at(self : Tree, at : Int) -> Bool {
   if n.hosted || at == 0 {
     return false
   }
-  n.said is Some(_) || (n.parent >= 0 && self.nodes[n.parent].scroll_held == at)
+  n.input.said is Some(_) || (n.parent >= 0 && self.nodes[n.parent].scroll_held == at)
 }
 
 ///|
@@ -530,7 +530,7 @@ pub fn Tree::said_pass(self : Tree, known : (NodeId) -> Bool, hosted : (NodeId) 
     let id = NodeId::{ at: at, gen: n.gen }
     visited.set(at, true)
     let crossed = mbt_compat::ref_new(false)
-    let label = match n.said {
+    let label = match n.input.said {
       Some(said) if said.label != "" => Some(said.label)
       Some(said) if words && said.role.named_by_held() =>
       Some(self.words_within(id, fn(h) {
@@ -558,7 +558,7 @@ pub fn Tree::said_pass(self : Tree, known : (NodeId) -> Bool, hosted : (NodeId) 
     } else if words && kids {
       self.said_again.remove(at)
     }
-    if n.said is Option::None {
+    if n.input.said is Option::None {
       self.said_helds.set(at, n.gen)
     }
     let rect = match n.content {
@@ -567,7 +567,7 @@ pub fn Tree::said_pass(self : Tree, known : (NodeId) -> Bool, hosted : (NodeId) 
     }
     entries.push(SaidEntry::{
       id: id,
-      said: n.said,
+      said: n.input.said,
       rect: rect,
       disabled: self.pressless_at(at),
       presses: self.presses_do(id),
@@ -589,7 +589,7 @@ pub fn Tree::said_pass(self : Tree, known : (NodeId) -> Bool, hosted : (NodeId) 
     let i : mbt_compat::MbtCell[Int] = mbt_compat::MbtCell::{ v: at }
     while i.v >= 0 {
       let m = self.nodes[i.v]
-      if !m.live || m.out || m.said_hidden || m.left_at >= 0.0 || m.bones != 0L {
+      if !m.live || m.out || m.input.said_hidden || m.left_at >= 0.0 || m.input.bones != 0L {
         return false
       }
       i.v = m.parent
@@ -623,7 +623,7 @@ pub fn Tree::said_pass(self : Tree, known : (NodeId) -> Bool, hosted : (NodeId) 
     if mbt_compat::ordered_map_contains_mapkey(visited, at) {
       continue
     }
-    if !shown(at, gen) || self.nodes[at].said is Some(_) {
+    if !shown(at, gen) || self.nodes[at].input.said is Some(_) {
       self.said_helds.remove(at)
       continue
     }
@@ -693,10 +693,10 @@ fn said_order_walk_fast(
     return
   }
   // (leaving, or in its bones: none of it read out, View::bones)
-  let hid = hid || n.said_hidden || n.left_at >= 0.0 || n.bones != 0L
-  let cur_pressless_own = pressless_own || n.left_at >= 0.0 || n.inert || n.bones != 0L
+  let hid = hid || n.input.said_hidden || n.left_at >= 0.0 || n.input.bones != 0L
+  let cur_pressless_own = pressless_own || n.left_at >= 0.0 || n.inert || n.input.bones != 0L
   let cur_in_modal = in_modal || at == modal_at
-  let cur_fast = fast_proj && n.lift is Option::None
+  let cur_fast = fast_proj && n.motion.lift is Option::None
   let mut cur_x = px
   let mut cur_y = py
   let mut cur_dx = pdx
@@ -715,7 +715,7 @@ fn said_order_walk_fast(
   }
   let mut next_parent = parent
   let mut next_depth = depth
-  if n.said is Some(_) || n.hosted {
+  if n.input.said is Some(_) || n.hosted {
     let id = NodeId::{ at: at, gen: n.gen }
     let rect = if anc_out {
       (0.0, 0.0, 0.0, 0.0)
@@ -741,7 +741,7 @@ fn said_order_walk_fast(
     }
     out.push(SaidNode::{
       id: id,
-      said: n.said,
+      said: n.input.said,
       hosted: n.hosted,
       allowed: allowed,
       hidden: hid,
@@ -757,7 +757,7 @@ fn said_order_walk_fast(
     let layers = self.root_layers()
     for k in layers {
       let kn = self.nodes[k]
-      let k_stack = if kn.over_all { 2147483647 } else { kn.stack }
+      let k_stack = if kn.input.over_all { 2147483647 } else { kn.motion.stack }
       let (k_pressless, k_anc_out) = if kn.parent == 0 {
         (cur_pressless_own, anc_out)
       } else {
@@ -836,10 +836,10 @@ fn words_within_walk_fast(
   }
   for k in self.kids_in_order(at) {
     let kn = self.nodes[k]
-    if !kn.live || kn.out || kn.said_hidden || kn.left_at >= 0.0 || kn.bones != 0L {
+    if !kn.live || kn.out || kn.input.said_hidden || kn.left_at >= 0.0 || kn.input.bones != 0L {
       continue
     }
-    match kn.said {
+    match kn.input.said {
       Some(s) if s.label != "" => put(s.label)
       _ =>
       if kn.hosted {
@@ -858,7 +858,7 @@ fn words_within_walk_fast(
 
 fn __mbt_local_Tree__said_pass_gather_one_13(__mbt_cap_13_read : (Int) -> Bool, __mbt_cap_13_self : Tree, k : Int, out : Array[SaidKid], crossed : mbt_compat::Ref[Bool]) -> Unit {
   let kn = __mbt_cap_13_self.nodes[k]
-  if !kn.live || kn.out || kn.said_hidden || kn.left_at >= 0.0 || kn.bones != 0L {
+  if !kn.live || kn.out || kn.input.said_hidden || kn.left_at >= 0.0 || kn.input.bones != 0L {
     return
   }
   let id = NodeId::{ at: k, gen: kn.gen }
@@ -876,7 +876,7 @@ fn __mbt_local_Tree__said_pass_gather_one_13(__mbt_cap_13_read : (Int) -> Bool, 
 
 fn __mbt_local_Tree__said_pass_walk_14(__mbt_cap_14_entry : (Int, Option[NodeId], Double, Double, Double, Bool, Bool) -> Unit, __mbt_cap_14_known : (NodeId) -> Bool, __mbt_cap_14_read : (Int) -> Bool, __mbt_cap_14_seen : Int, __mbt_cap_14_self : Tree, __mbt_cap_14_sticks_any : Bool, at : Int, parent : Option[NodeId], px : Double, py : Double, ps : Double, room_y : Double, room_s : Double, held_y : Double, held_s : Double, held_lh : Double, extra : Double, all : Bool, forced : Bool) -> Unit {
   let n = __mbt_cap_14_self.nodes[at]
-  if !n.live || n.out || n.said_hidden || n.left_at >= 0.0 || n.bones != 0L {
+  if !n.live || n.out || n.input.said_hidden || n.left_at >= 0.0 || n.input.bones != 0L {
     return
   }
   // (nothing of it changed, nor what holds it: as the pass before found it)
@@ -936,7 +936,7 @@ fn __mbt_local_Tree__said_pass_says_any_15(__mbt_cap_15_self : Tree, k : Int) ->
   if !n.live || n.out {
     return false
   }
-  if n.said is Some(_) || n.hosted {
+  if n.input.said is Some(_) || n.hosted {
     return true
   }
   let kids = __mbt_cap_15_self.kids_in_order(k)

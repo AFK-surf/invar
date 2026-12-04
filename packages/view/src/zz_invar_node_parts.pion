@@ -1,0 +1,2000 @@
+// INVAR-EXT: what a node holds past what every node reads, shared until it is its own.
+//
+// A node (Tree::made) is one slab object of what every node reads as it is laid out, placed and drawn (Node). How it
+// looks (Look), and what few nodes have (its input, motion and life parts: NodeInput, NodeMotion, NodeLife), each start
+// as one value shared by every node that says nothing of them (`default_look`, `no_node_input`, ...), never written;
+// read straight through (`n.input.on_press`), and made the node's own the first time anything of them is written
+// (Node::input_mut and the others, or Node's set_* where the value may be the default: no part is made to hold a
+// default). A shared one has `owned` false: writing a default back is skipped where it is not the node's own. Empty
+// arrays, tuples and closures a node starts with are shared the same way (`no_kids`, `zero4`, ...): a tuple or a
+// closure is never written in place, and kids only through Node::kids_mut.
+//
+// A node let go keeps its parts (as its fields were kept) until its slot is made again: its input and motion parts and
+// its look are then shared again; its life part (what it owns, and what is counted across its lives: drags said,
+// backs said) is kept, as it was.
+
+// kept across runs, never changed (a tuple is never written in place, an array only through Node::kids_mut, a
+// closure only called): what every node starts with, shared by all, nothing made for it
+let no_kids : Array[Int] = []
+let zero2 : (Double, Double) = (0.0, 0.0)
+let zero4 : (Double, Double, Double, Double) = (0.0, 0.0, 0.0, 0.0)
+let flip_none : (Double, Double, Double, Double) = (0.0, 0.0, 1.0, 1.0)
+let come_off_none : () -> Unit = fn() { }
+
+///|
+/// Its own kids to change (push, insert, remove): made the first time one is put in it (each node starts sharing
+/// `no_kids`, never written).
+fn Node::kids_mut(self : Node) -> Array[Int] {
+  if physical_equal(self.kids, no_kids) {
+    let k : Array[Int] = []
+    self.kids = k
+    k
+  } else {
+    self.kids
+  }
+}
+
+///|
+/// The picture a look draws and how (View::image, image_cover, image_contain, image_cover_at, image_fade, image_for,
+/// image_in): few looks draw one.
+#derive(Eq)
+struct LookImage {
+  // (whether it is a look's own: false only in `no_look_image`)
+  owned : Bool
+  mut image : Option[(String, String, Int)]
+  mut image_for : (Double, Double)
+  mut image_cover : Bool
+  mut image_contain : Bool
+  mut image_cover_at : Option[(Double, Double)]
+  mut image_fade : Bool
+  mut image_in : Option[((Double, Double, Double, Double), Int64)]
+}
+
+// kept across runs, never written: what every look that draws no picture reads (Look::image_mut makes its own)
+let no_look_image : LookImage = LookImage::{
+  owned: false,
+  image: Option::None,
+  image_for: (0.0, 0.0),
+  image_cover: false,
+  image_contain: false,
+  image_cover_at: Option::None,
+  image_fade: false,
+  image_in: Option::None,
+}
+
+///|
+/// Its own picture part to write into, made from `no_look_image` the first time it is written.
+fn Look::image_mut(self : Look) -> LookImage {
+  if !self.image_part.owned {
+    let p = LookImage::{ ..no_look_image, owned: true }
+    self.image_part = p
+    p
+  } else {
+    self.image_part
+  }
+}
+
+// kept across runs, never written: how every node looks that says nothing of how it looks (a box that only holds and
+// lays out others), shared by all of them; Node::look_mut makes a node its own the first time it is written. Its
+// arrays are never changed in place either (each set anew), so a look made from it may share them.
+let default_look : Look = Look::fresh()
+
+///|
+/// How a node looks that says nothing of how it looks, made anew.
+fn Look::fresh() -> Look {
+  Look::{
+    owned: false,
+    ground: 0L,
+    ground_over: 0L,
+    ink: 0L,
+    words: "",
+    words_drawn: Option::None,
+    words_look: words_plain,
+    runs: [],
+    runs_look: runs_plain,
+    runs_pressed: -1,
+    runs_picked: (0, 0),
+    runs_marks: [],
+    shadow: (0.0, 0.0, 0L),
+    halo: (0.0, 0L),
+    rects: [],
+    shapes: [],
+    tint: 0L,
+    lines: [],
+    edge: (0.0, 0L),
+    ring: (0.0, 0.0, 0L),
+    focus_ring: Option::None,
+    image_part: no_look_image,
+    stretch: 0.0,
+    radius: 0.0,
+    corners: Option::None,
+    glass: Option::None,
+    blur: 0.0,
+    adaptive_ink: false,
+    content_lens: paint::ContentLens::none(),
+    alpha: 1.0,
+    dx: 0.0,
+    dy: 0.0,
+    sx: 0.0,
+    sy: 0.0,
+    scale: 1.0,
+    pivot: Pivot::At(0.5, 0.5),
+    scale_shift: 0.0,
+    scale_peak: 0.0,
+    scale_for_beside: true,
+    turn: 0.0,
+    turn_drawn: false,
+    fades: (0.0, 0.0, 0.0, 0.0),
+    drawn_off: (0.0, 0.0),
+    drawn_exact: false,
+    ground_drawn: ground_as_laid,
+    cut_soft: false,
+    drawn_as: "",
+    clips: false,
+    clips_past: 0.0,
+    fades_past_in: Option::None,
+    fades_past: 0.0,
+    words_center: false,
+    words_breaks: false,
+    words_optical: false,
+    words_tabular: Option::None,
+    glyphs_said: 0,
+    ellipsis_past: false,
+    picture: Option::None,
+  }
+}
+
+///|
+/// Its own look to write into (how it is drawn), made from `default_look` the first time it is written.
+fn Node::look_mut(self : Node) -> Look {
+  if !self.look.owned {
+    let l = Look::{ ..default_look, owned: true }
+    self.look = l
+    l
+  } else {
+    self.look
+  }
+}
+
+///|
+/// What a node takes input with or answers to (presses, keys, wheels, cells read, focus, claims, drags, what it says it
+/// is): made as first written.
+struct NodeInput {
+  // (whether it is a node's own: false only in `no_node_input`, read as the defaults of every node without one)
+  owned : Bool
+  mut bones : Int64
+  // (what it says it is: View::says)
+  mut said : Option[Said]
+  mut words_as_said : Bool
+  mut allow_ellipsis : Bool
+  mut cut_middle : Bool
+  mut offset_snap : Bool
+  mut on_press : Option[() -> Unit]
+  mut on_double_press : Option[() -> Unit]
+  mut on_step : Option[(Int) -> Unit]
+  mut top_row : Bool
+  mut moves_window : Bool
+  mut on_menu : Option[(Menu) -> Unit]
+  mut on_wheel : Option[(Wheel) -> Bool]
+  mut wheel_said : Int
+  mut wheel_passes : Bool
+  mut on_key : Option[(Key) -> Bool]
+  // INVAR-EXT: priority key handler flag (View::on_key_first)
+  mut key_first : Bool
+  mut key_said : Int
+  mut on_back : Option[() -> Unit]
+  mut on_back_step : Option[(BackStep) -> Unit]
+  mut on_forward : Option[() -> Unit]
+  mut on_forward_step : Option[(BackStep) -> Unit]
+  mut forward_when : Option[() -> Bool]
+  mut pressed_cell : Option[signals::Signal[Bool]]
+  mut pointed_cell : Option[signals::Signal[Bool]]
+  mut ground_read : Int
+  mut ground_over_read : Int
+  mut on_pointer_moved : Option[() -> Unit]
+  mut pointed_in_cell : Option[signals::Signal[Bool]]
+  mut within_cell : Option[signals::Signal[Bool]]
+  mut piece_cell : Option[(signals::Signal[Int], (Double, Double) -> Int)]
+  mut said_cell : Option[signals::Signal[Int]]
+  mut each_row : Bool
+  mut structure_box : Bool
+  mut structure_own : Bool
+  mut structure_synced : Bool
+  mut input_cell : Option[signals::Signal[Bool]]
+  mut focusable : Bool
+  mut cursor : Option[Cursor]
+  mut as_ground : Bool
+  mut beside : Option[Beside]
+  mut beside_last : Option[(Double, Double, Double, Double)]
+  mut beside_slide : Option[() -> Option[(Double, Double, Double, Double, Double)]]
+  mut beside_unplaced : Bool
+  mut beside_point : Option[(Double, Double)]
+  mut beside_piece : Option[(Double, Double) -> Option[(Double, Double, Double, Double)]]
+  mut default_press : Bool
+  mut focus_keys : Int
+  mut focus_tab : Bool
+  mut tab_by_stop : Bool
+  mut focused_cell : Option[signals::Signal[Bool]]
+  mut row_cell : Option[signals::Signal[Bool]]
+  mut grow_said : Bool
+  mut size_cell : Option[signals::Signal[Option[(Double, Double)]]]
+  mut size_seen : Bool
+  mut bounds_input : Bool
+  mut tucked_under : Option[(Int, () -> Double)]
+  mut drawn_clear : Option[NodeId]
+  mut bar_near : Double
+  mut bar_across : Bool
+  mut points : Bool
+  mut points_said : Bool
+  mut takes_unseen : Bool
+  mut bar_near_cell : Option[signals::Signal[Bool]]
+  mut inputs_own : Bool
+  mut shows : Option[(Double, Double) -> Double]
+  mut shows_across : Bool
+  mut shows_room : Option[() -> (Double, Double, Double)]
+  mut claims : Option[(Double, Double) -> Bool]
+  mut claims_from : Option[(Double, Double) -> Bool]
+  mut claims_said : Int
+  mut yields : Bool
+  mut hold_only : Option[(Double, Double)]
+  mut claims_scroll : Bool
+  mut claims_for : Option[NodeId]
+  mut list_rows : Bool
+  mut focus_shown_cell : Option[signals::Signal[Bool]]
+  mut on_drag : Option[(Drag) -> Unit]
+  mut drags_whole : Bool
+  mut drag_captures : Bool
+  mut takes : Option[Takes]
+  mut takes_units : Array[(signals::Computed[Array[(Double, Double, Double, Double)]], Double, Double, Double)]
+  mut takes_ver : Option[signals::Signal[Int]]
+  mut drag_end : Option[() -> Unit]
+  mut along_row : Bool
+  mut alone : Bool
+  mut said_hidden : Bool
+  mut behind : Bool
+  mut transitions_only : Bool
+  mut bone_whole : Bool
+  mut cut : Bool
+  mut list_key_way : Bool
+  mut modal : Bool
+  mut back_goes_on : Bool
+  mut leaves_typing : Bool
+  mut over_all : Bool
+  mut over_scrim : Bool
+  mut scrim : Bool
+}
+
+///|
+fn NodeInput::new() -> NodeInput {
+  NodeInput::{
+    owned: true,
+    bones: 0L,
+    said: Option::None,
+    words_as_said: false,
+    allow_ellipsis: false,
+    cut_middle: false,
+    offset_snap: false,
+    on_press: Option::None,
+    on_double_press: Option::None,
+    on_step: Option::None,
+    top_row: false,
+    moves_window: false,
+    on_menu: Option::None,
+    on_wheel: Option::None,
+    wheel_said: 0,
+    wheel_passes: false,
+    on_key: Option::None,
+    key_first: false,
+    key_said: 0,
+    on_back: Option::None,
+    on_back_step: Option::None,
+    on_forward: Option::None,
+    on_forward_step: Option::None,
+    forward_when: Option::None,
+    pressed_cell: Option::None,
+    pointed_cell: Option::None,
+    ground_read: 0,
+    ground_over_read: 0,
+    on_pointer_moved: Option::None,
+    pointed_in_cell: Option::None,
+    within_cell: Option::None,
+    piece_cell: Option::None,
+    said_cell: Option::None,
+    each_row: false,
+    structure_box: false,
+    structure_own: false,
+    structure_synced: false,
+    input_cell: Option::None,
+    focusable: false,
+    cursor: Option::None,
+    as_ground: false,
+    beside: Option::None,
+    beside_last: Option::None,
+    beside_slide: Option::None,
+    beside_unplaced: false,
+    beside_point: Option::None,
+    beside_piece: Option::None,
+    default_press: false,
+    focus_keys: 0,
+    focus_tab: true,
+    tab_by_stop: false,
+    focused_cell: Option::None,
+    row_cell: Option::None,
+    grow_said: false,
+    size_cell: Option::None,
+    size_seen: false,
+    bounds_input: false,
+    tucked_under: Option::None,
+    drawn_clear: Option::None,
+    bar_near: 0.0,
+    bar_across: false,
+    points: false,
+    points_said: false,
+    takes_unseen: false,
+    bar_near_cell: Option::None,
+    inputs_own: false,
+    shows: Option::None,
+    shows_across: false,
+    shows_room: Option::None,
+    claims: Option::None,
+    claims_from: Option::None,
+    claims_said: 0,
+    yields: false,
+    hold_only: Option::None,
+    claims_scroll: false,
+    claims_for: Option::None,
+    list_rows: false,
+    focus_shown_cell: Option::None,
+    on_drag: Option::None,
+    drags_whole: false,
+    drag_captures: false,
+    takes: Option::None,
+    takes_units: [],
+    takes_ver: Option::None,
+    drag_end: Option::None,
+    along_row: false,
+    alone: false,
+    said_hidden: false,
+    behind: false,
+    transitions_only: false,
+    bone_whole: false,
+    cut: false,
+    list_key_way: false,
+    modal: false,
+    back_goes_on: false,
+    leaves_typing: false,
+    over_all: false,
+    over_scrim: false,
+    scrim: false,
+  }
+}
+
+// kept across runs: read as the defaults of every node without its own (never written: Node::input_mut makes one)
+let no_node_input : NodeInput = NodeInput::{ ..NodeInput::new(), owned: false }
+
+///|
+/// Its own input part to write into, made (from the defaults) the first time it is written.
+fn Node::input_mut(self : Node) -> NodeInput {
+  if !self.input.owned {
+    let p = NodeInput::new()
+    self.input = p
+    p
+  } else {
+    self.input
+  }
+}
+
+///|
+/// How a node moves, comes and goes, flies and is laid out past the common (offsets, flips, flights, overlays,
+/// scrolling, sizes said): made as first written.
+struct NodeMotion {
+  // (whether it is a node's own: false only in `no_node_motion`, read as the defaults of every node without one)
+  owned : Bool
+  mut drawn_words : Int
+  mut went : Option[Side]
+  mut alpha_animating : Bool
+  mut line_gap : Option[Double]
+  mut shorter : Array[String]
+  mut shrink_said : Option[Double]
+  mut min_w_said : Option[Option[Double]]
+  mut max_w_said : Option[Option[Double]]
+  mut min_w_within : Bool
+  mut max_w_within : Bool
+  mut scroll_across : Bool
+  // INVAR-EXT: track pre-existing siblings when View::scrolls is called for Tree::scroll_faults
+  mut scroll_had_siblings : Int
+  mut scroll_shown : Option[(Double, Double)]
+  mut scroll_by : Int
+  mut drawn_off : (Double, Double, Double, Double)
+  mut glyphs_fn : Option[(GlyphAt) -> GlyphLook]
+  mut moved_by : Option[(Double, Double, Double) -> (Double, Double)]
+  mut moved : (Double, Double)
+  mut flip_in : (Double, Double, Double, Double)
+  mut flip_across : (Double, Double)
+  mut flip_round : Option[(Double, Double, Double, Double)]
+  mut moved_holds : Option[(Double, Double) -> Double]
+  mut moved_ends : Option[(Double, Double) -> Double]
+  mut span : Double
+  mut back_at : Double
+  mut back_from : Double
+  mut going : Option[signals::Signal[Int]]
+  mut come_said : Option[signals::Signal[Int]]
+  mut come_off : () -> Unit
+  mut come_wake : Option[() -> Unit]
+  mut clips_said : Bool
+  mut clips_down : Bool
+  mut come_uncut : Bool
+  mut come_open_top : Bool
+  mut stack : Int
+  mut share : Option[String]
+  mut share_flight : Option[Flight]
+  mut share_route : Option[FlightRoute]
+  mut in_flight : Option[Flight]
+  mut share_stays : Bool
+  mut share_with_stays : Bool
+  mut share_told : Option[(Double, Double, (Double) -> Double) -> Unit]
+  mut flight_mark : Bool
+  mut flights_within : Bool
+  mut lift : Option[Lift]
+  // INVAR-EXT: composable morph_overlay channels
+  mut overlay_alpha : Double
+  mut overlay_dx : Double
+  mut overlay_dy : Double
+  mut overlay_scale : Double
+  mut overlay_ground_drawn : Option[GroundShape]
+  mut overlay_ground_drawn_fn : Option[(Double, Double, Double, Double) -> GroundShape]
+  mut overlay_slots : Array[MorphOverlaySlot]
+  mut overlay_next : Int
+}
+
+///|
+fn NodeMotion::new() -> NodeMotion {
+  NodeMotion::{
+    owned: true,
+    drawn_words: 0,
+    went: Option::None,
+    alpha_animating: false,
+    line_gap: Option::None,
+    shorter: [],
+    shrink_said: Option::None,
+    min_w_said: Option::None,
+    max_w_said: Option::None,
+    min_w_within: false,
+    max_w_within: false,
+    scroll_across: false,
+    scroll_had_siblings: 0,
+    scroll_shown: Option::None,
+    scroll_by: -1,
+    drawn_off: zero4,
+    glyphs_fn: Option::None,
+    moved_by: Option::None,
+    moved: zero2,
+    flip_in: flip_none,
+    flip_across: zero2,
+    flip_round: Option::None,
+    moved_holds: Option::None,
+    moved_ends: Option::None,
+    span: 0.0,
+    back_at: -1.0,
+    back_from: 0.0,
+    going: Option::None,
+    come_said: Option::None,
+    come_off: come_off_none,
+    come_wake: Option::None,
+    clips_said: false,
+    clips_down: false,
+    come_uncut: false,
+    come_open_top: false,
+    stack: -1,
+    share: Option::None,
+    share_flight: Option::None,
+    share_route: Option::None,
+    in_flight: Option::None,
+    share_stays: false,
+    share_with_stays: false,
+    share_told: Option::None,
+    flight_mark: false,
+    flights_within: false,
+    lift: Option::None,
+    overlay_alpha: 1.0,
+    overlay_dx: 0.0,
+    overlay_dy: 0.0,
+    overlay_scale: 1.0,
+    overlay_ground_drawn: Option::None,
+    overlay_ground_drawn_fn: Option::None,
+    overlay_slots: [],
+    overlay_next: 0,
+  }
+}
+
+// kept across runs: read as the defaults of every node without its own (never written: Node::motion_mut makes one)
+let no_node_motion : NodeMotion = NodeMotion::{ ..NodeMotion::new(), owned: false }
+
+///|
+/// Its own motion part to write into, made (from the defaults) the first time it is written.
+fn Node::motion_mut(self : Node) -> NodeMotion {
+  if !self.motion.owned {
+    let p = NodeMotion::new()
+    self.motion = p
+    p
+  } else {
+    self.motion
+  }
+}
+
+///|
+/// What a node owns and runs as it is let go, and what it keeps from one life to the next in its slot: made as first
+/// written, kept as its slot is made again.
+struct NodeLife {
+  // (whether it is a node's own: false only in `no_node_life`, read as the defaults of every node without one)
+  owned : Bool
+  mut drops : Array[(Int, () -> Unit)]
+  mut drop_next : Int
+  // INVAR-EXT: keyed leavings/backs so on_leaving_while/on_back_while remove entries cleanly
+  mut leavings : Array[(Int, () -> Unit)]
+  mut backs : Array[(Int, () -> Unit)]
+  mut props : Array[(Int, () -> Unit)]
+  // INVAR-EXT: O(1) bitmask mirror of `props` ordinals (0..127) for Node::prop_has
+  mut prop_mask_lo : Int64
+  mut prop_mask_hi : Int64
+  mut back_said : Int
+  mut forward_said : Int
+  mut fingers : Int
+  mut fault_to : Option[(String) -> Unit]
+  mut grid_put : Double
+  mut near_rest : Double
+  mut before_let_go : Option[() -> Unit]
+  mut source : Option[Source]
+}
+
+///|
+fn NodeLife::new() -> NodeLife {
+  NodeLife::{
+    owned: true,
+    drops: [],
+    drop_next: 0,
+    leavings: [],
+    backs: [],
+    props: [],
+    prop_mask_lo: 0L,
+    prop_mask_hi: 0L,
+    back_said: 0,
+    forward_said: 0,
+    fingers: 1,
+    fault_to: Option::None,
+    grid_put: 0.0,
+    near_rest: 0.0,
+    before_let_go: Option::None,
+    source: Option::None,
+  }
+}
+
+// kept across runs: read as the defaults of every node without its own (never written: Node::life_mut makes one)
+let no_node_life : NodeLife = NodeLife::{ ..NodeLife::new(), owned: false }
+
+///|
+/// Its own life part to write into, made (from the defaults) the first time it is written.
+fn Node::life_mut(self : Node) -> NodeLife {
+  if !self.life.owned {
+    let p = NodeLife::new()
+    self.life = p
+    p
+  } else {
+    self.life
+  }
+}
+
+///|
+/// Whether it holds only the defaults (what the shared one must always hold: never written).
+fn NodeInput::holds_defaults(self : NodeInput) -> Bool {
+  self.bones == 0L &&
+  self.said is Option::None &&
+  self.words_as_said == false &&
+  self.allow_ellipsis == false &&
+  self.cut_middle == false &&
+  self.offset_snap == false &&
+  self.on_press is Option::None &&
+  self.on_double_press is Option::None &&
+  self.on_step is Option::None &&
+  self.top_row == false &&
+  self.moves_window == false &&
+  self.on_menu is Option::None &&
+  self.on_wheel is Option::None &&
+  self.wheel_said == 0 &&
+  self.wheel_passes == false &&
+  self.on_key is Option::None &&
+  self.key_first == false &&
+  self.key_said == 0 &&
+  self.on_back is Option::None &&
+  self.on_back_step is Option::None &&
+  self.on_forward is Option::None &&
+  self.on_forward_step is Option::None &&
+  self.forward_when is Option::None &&
+  self.pressed_cell is Option::None &&
+  self.pointed_cell is Option::None &&
+  self.ground_read == 0 &&
+  self.ground_over_read == 0 &&
+  self.on_pointer_moved is Option::None &&
+  self.pointed_in_cell is Option::None &&
+  self.within_cell is Option::None &&
+  self.piece_cell is Option::None &&
+  self.said_cell is Option::None &&
+  self.each_row == false &&
+  self.structure_box == false &&
+  self.structure_own == false &&
+  self.structure_synced == false &&
+  self.input_cell is Option::None &&
+  self.focusable == false &&
+  self.cursor is Option::None &&
+  self.as_ground == false &&
+  self.beside is Option::None &&
+  self.beside_last is Option::None &&
+  self.beside_slide is Option::None &&
+  self.beside_unplaced == false &&
+  self.beside_point is Option::None &&
+  self.beside_piece is Option::None &&
+  self.default_press == false &&
+  self.focus_keys == 0 &&
+  self.focus_tab == true &&
+  self.tab_by_stop == false &&
+  self.focused_cell is Option::None &&
+  self.row_cell is Option::None &&
+  self.grow_said == false &&
+  self.size_cell is Option::None &&
+  self.size_seen == false &&
+  self.bounds_input == false &&
+  self.tucked_under is Option::None &&
+  self.drawn_clear is Option::None &&
+  self.bar_near == 0.0 &&
+  self.bar_across == false &&
+  self.points == false &&
+  self.points_said == false &&
+  self.takes_unseen == false &&
+  self.bar_near_cell is Option::None &&
+  self.inputs_own == false &&
+  self.shows is Option::None &&
+  self.shows_across == false &&
+  self.shows_room is Option::None &&
+  self.claims is Option::None &&
+  self.claims_from is Option::None &&
+  self.claims_said == 0 &&
+  self.yields == false &&
+  self.hold_only is Option::None &&
+  self.claims_scroll == false &&
+  self.claims_for is Option::None &&
+  self.list_rows == false &&
+  self.focus_shown_cell is Option::None &&
+  self.on_drag is Option::None &&
+  self.drags_whole == false &&
+  self.drag_captures == false &&
+  self.takes is Option::None &&
+  self.takes_units.length() == 0 &&
+  self.takes_ver is Option::None &&
+  self.drag_end is Option::None &&
+  self.along_row == false &&
+  self.alone == false &&
+  self.said_hidden == false &&
+  self.behind == false &&
+  self.transitions_only == false &&
+  self.bone_whole == false &&
+  self.cut == false &&
+  self.list_key_way == false &&
+  self.modal == false &&
+  self.back_goes_on == false &&
+  self.leaves_typing == false &&
+  self.over_all == false &&
+  self.over_scrim == false &&
+  self.scrim == false
+}
+
+///|
+/// Whether it holds only the defaults (what the shared one must always hold: never written).
+fn NodeMotion::holds_defaults(self : NodeMotion) -> Bool {
+  self.drawn_words == 0 &&
+  self.went is Option::None &&
+  self.alpha_animating == false &&
+  self.line_gap is Option::None &&
+  self.shorter.length() == 0 &&
+  self.shrink_said is Option::None &&
+  self.min_w_said is Option::None &&
+  self.max_w_said is Option::None &&
+  self.min_w_within == false &&
+  self.max_w_within == false &&
+  self.scroll_across == false &&
+  self.scroll_had_siblings == 0 &&
+  self.scroll_shown is Option::None &&
+  self.scroll_by == -1 &&
+  self.drawn_off == zero4 &&
+  self.glyphs_fn is Option::None &&
+  self.moved_by is Option::None &&
+  self.moved == zero2 &&
+  self.flip_in == flip_none &&
+  self.flip_across == zero2 &&
+  self.flip_round is Option::None &&
+  self.moved_holds is Option::None &&
+  self.moved_ends is Option::None &&
+  self.span == 0.0 &&
+  self.back_at == -1.0 &&
+  self.back_from == 0.0 &&
+  self.going is Option::None &&
+  self.come_said is Option::None &&
+  physical_equal(self.come_off, come_off_none) &&
+  self.come_wake is Option::None &&
+  self.clips_said == false &&
+  self.clips_down == false &&
+  self.come_uncut == false &&
+  self.come_open_top == false &&
+  self.stack == -1 &&
+  self.share is Option::None &&
+  self.share_flight is Option::None &&
+  self.share_route is Option::None &&
+  self.in_flight is Option::None &&
+  self.share_stays == false &&
+  self.share_with_stays == false &&
+  self.share_told is Option::None &&
+  self.flight_mark == false &&
+  self.flights_within == false &&
+  self.lift is Option::None &&
+  self.overlay_alpha == 1.0 &&
+  self.overlay_dx == 0.0 &&
+  self.overlay_dy == 0.0 &&
+  self.overlay_scale == 1.0 &&
+  self.overlay_ground_drawn is Option::None &&
+  self.overlay_ground_drawn_fn is Option::None &&
+  self.overlay_slots.length() == 0 &&
+  self.overlay_next == 0
+}
+
+///|
+/// Whether it holds only the defaults (what the shared one must always hold: never written).
+fn NodeLife::holds_defaults(self : NodeLife) -> Bool {
+  self.drops.length() == 0 &&
+  self.drop_next == 0 &&
+  self.leavings.length() == 0 &&
+  self.backs.length() == 0 &&
+  self.props.length() == 0 &&
+  self.prop_mask_lo == 0L &&
+  self.prop_mask_hi == 0L &&
+  self.back_said == 0 &&
+  self.forward_said == 0 &&
+  self.fingers == 1 &&
+  self.fault_to is Option::None &&
+  self.grid_put == 0.0 &&
+  self.near_rest == 0.0 &&
+  self.before_let_go is Option::None &&
+  self.source is Option::None
+}
+
+///|
+/// Whether it holds only the defaults (what the shared one must always hold: never written).
+fn LookImage::holds_defaults(self : LookImage) -> Bool {
+  self.image is Option::None &&
+  self.image_for == (0.0, 0.0) &&
+  self.image_cover == false &&
+  self.image_contain == false &&
+  self.image_cover_at is Option::None &&
+  self.image_fade == false &&
+  self.image_in is Option::None
+}
+
+///|
+/// Whether every value shared by the nodes that say nothing of it still holds what it started with (nothing wrote
+/// into one): checked as a tree is let go, in tests and dev builds.
+fn shared_defaults_untouched() -> Bool {
+  no_kids.length() == 0 &&
+  !no_node_input.owned &&
+  no_node_input.holds_defaults() &&
+  !no_node_motion.owned &&
+  no_node_motion.holds_defaults() &&
+  !no_node_life.owned &&
+  no_node_life.holds_defaults() &&
+  !no_look_image.owned &&
+  no_look_image.holds_defaults() &&
+  default_look == Look::fresh()
+}
+// ---------------------------------------------------------------------------------------------------------------
+// Fields written where the value may be the default: into the node's own part, or a part made only for what is not the
+// default (a node told the default of what it never had has nothing made for it).
+// ---------------------------------------------------------------------------------------------------------------
+
+///|
+fn Node::set_bones(self : Node, v : Int64) -> Unit {
+  if self.input.owned {
+    self.input.bones = v
+  } else if v != 0L {
+    self.input_mut().bones = v
+  }
+}
+
+///|
+fn Node::set_said(self : Node, v : Option[Said]) -> Unit {
+  if self.input.owned {
+    self.input.said = v
+  } else if v is Some(_) {
+    self.input_mut().said = v
+  }
+}
+
+///|
+fn Node::set_moves_window(self : Node, v : Bool) -> Unit {
+  if self.input.owned {
+    self.input.moves_window = v
+  } else if v != false {
+    self.input_mut().moves_window = v
+  }
+}
+
+///|
+fn Node::set_wheel_said(self : Node, v : Int) -> Unit {
+  if self.input.owned {
+    self.input.wheel_said = v
+  } else if v != 0 {
+    self.input_mut().wheel_said = v
+  }
+}
+
+///|
+fn Node::set_key_said(self : Node, v : Int) -> Unit {
+  if self.input.owned {
+    self.input.key_said = v
+  } else if v != 0 {
+    self.input_mut().key_said = v
+  }
+}
+
+///|
+fn Node::set_forward_when(self : Node, v : Option[() -> Bool]) -> Unit {
+  if self.input.owned {
+    self.input.forward_when = v
+  } else if v is Some(_) {
+    self.input_mut().forward_when = v
+  }
+}
+
+///|
+fn Node::set_ground_read(self : Node, v : Int) -> Unit {
+  if self.input.owned {
+    self.input.ground_read = v
+  } else if v != 0 {
+    self.input_mut().ground_read = v
+  }
+}
+
+///|
+fn Node::set_ground_over_read(self : Node, v : Int) -> Unit {
+  if self.input.owned {
+    self.input.ground_over_read = v
+  } else if v != 0 {
+    self.input_mut().ground_over_read = v
+  }
+}
+
+///|
+fn Node::set_focusable(self : Node, v : Bool) -> Unit {
+  if self.input.owned {
+    self.input.focusable = v
+  } else if v != false {
+    self.input_mut().focusable = v
+  }
+}
+
+///|
+fn Node::set_cursor(self : Node, v : Option[Cursor]) -> Unit {
+  if self.input.owned {
+    self.input.cursor = v
+  } else if v is Some(_) {
+    self.input_mut().cursor = v
+  }
+}
+
+///|
+fn Node::set_beside_unplaced(self : Node, v : Bool) -> Unit {
+  if self.input.owned {
+    self.input.beside_unplaced = v
+  } else if v != false {
+    self.input_mut().beside_unplaced = v
+  }
+}
+
+///|
+fn Node::set_beside_piece(self : Node, v : Option[(Double, Double) -> Option[(Double, Double, Double, Double)]]) -> Unit {
+  if self.input.owned {
+    self.input.beside_piece = v
+  } else if v is Some(_) {
+    self.input_mut().beside_piece = v
+  }
+}
+
+///|
+fn Node::set_default_press(self : Node, v : Bool) -> Unit {
+  if self.input.owned {
+    self.input.default_press = v
+  } else if v != false {
+    self.input_mut().default_press = v
+  }
+}
+
+///|
+fn Node::set_focus_keys(self : Node, v : Int) -> Unit {
+  if self.input.owned {
+    self.input.focus_keys = v
+  } else if v != 0 {
+    self.input_mut().focus_keys = v
+  }
+}
+
+///|
+fn Node::set_focus_tab(self : Node, v : Bool) -> Unit {
+  if self.input.owned {
+    self.input.focus_tab = v
+  } else if v != true {
+    self.input_mut().focus_tab = v
+  }
+}
+
+///|
+fn Node::set_bounds_input(self : Node, v : Bool) -> Unit {
+  if self.input.owned {
+    self.input.bounds_input = v
+  } else if v != false {
+    self.input_mut().bounds_input = v
+  }
+}
+
+///|
+fn Node::set_drawn_clear(self : Node, v : Option[NodeId]) -> Unit {
+  if self.input.owned {
+    self.input.drawn_clear = v
+  } else if v is Some(_) {
+    self.input_mut().drawn_clear = v
+  }
+}
+
+///|
+fn Node::set_bar_near(self : Node, v : Double) -> Unit {
+  if self.input.owned {
+    self.input.bar_near = v
+  } else if v != 0.0 {
+    self.input_mut().bar_near = v
+  }
+}
+
+///|
+fn Node::set_bar_across(self : Node, v : Bool) -> Unit {
+  if self.input.owned {
+    self.input.bar_across = v
+  } else if v != false {
+    self.input_mut().bar_across = v
+  }
+}
+
+///|
+fn Node::set_points(self : Node, v : Bool) -> Unit {
+  if self.input.owned {
+    self.input.points = v
+  } else if v != false {
+    self.input_mut().points = v
+  }
+}
+
+///|
+fn Node::set_takes_unseen(self : Node, v : Bool) -> Unit {
+  if self.input.owned {
+    self.input.takes_unseen = v
+  } else if v != false {
+    self.input_mut().takes_unseen = v
+  }
+}
+
+///|
+fn Node::set_inputs_own(self : Node, v : Bool) -> Unit {
+  if self.input.owned {
+    self.input.inputs_own = v
+  } else if v != false {
+    self.input_mut().inputs_own = v
+  }
+}
+
+///|
+fn Node::set_shows_across(self : Node, v : Bool) -> Unit {
+  if self.input.owned {
+    self.input.shows_across = v
+  } else if v != false {
+    self.input_mut().shows_across = v
+  }
+}
+
+///|
+fn Node::set_shows_room(self : Node, v : Option[() -> (Double, Double, Double)]) -> Unit {
+  if self.input.owned {
+    self.input.shows_room = v
+  } else if v is Some(_) {
+    self.input_mut().shows_room = v
+  }
+}
+
+///|
+fn Node::set_claims_from(self : Node, v : Option[(Double, Double) -> Bool]) -> Unit {
+  if self.input.owned {
+    self.input.claims_from = v
+  } else if v is Some(_) {
+    self.input_mut().claims_from = v
+  }
+}
+
+///|
+fn Node::set_claims_said(self : Node, v : Int) -> Unit {
+  if self.input.owned {
+    self.input.claims_said = v
+  } else if v != 0 {
+    self.input_mut().claims_said = v
+  }
+}
+
+///|
+fn Node::set_yields(self : Node, v : Bool) -> Unit {
+  if self.input.owned {
+    self.input.yields = v
+  } else if v != false {
+    self.input_mut().yields = v
+  }
+}
+
+///|
+fn Node::set_claims_scroll(self : Node, v : Bool) -> Unit {
+  if self.input.owned {
+    self.input.claims_scroll = v
+  } else if v != false {
+    self.input_mut().claims_scroll = v
+  }
+}
+
+///|
+fn Node::set_claims_for(self : Node, v : Option[NodeId]) -> Unit {
+  if self.input.owned {
+    self.input.claims_for = v
+  } else if v is Some(_) {
+    self.input_mut().claims_for = v
+  }
+}
+
+///|
+fn Node::set_drags_whole(self : Node, v : Bool) -> Unit {
+  if self.input.owned {
+    self.input.drags_whole = v
+  } else if v != false {
+    self.input_mut().drags_whole = v
+  }
+}
+
+///|
+fn Node::set_drag_captures(self : Node, v : Bool) -> Unit {
+  if self.input.owned {
+    self.input.drag_captures = v
+  } else if v != false {
+    self.input_mut().drag_captures = v
+  }
+}
+
+///|
+fn Node::set_behind(self : Node, v : Bool) -> Unit {
+  if self.input.owned {
+    self.input.behind = v
+  } else if v != false {
+    self.input_mut().behind = v
+  }
+}
+
+///|
+fn Node::set_bone_whole(self : Node, v : Bool) -> Unit {
+  if self.input.owned {
+    self.input.bone_whole = v
+  } else if v != false {
+    self.input_mut().bone_whole = v
+  }
+}
+
+///|
+fn Node::set_cut(self : Node, v : Bool) -> Unit {
+  if self.input.owned {
+    self.input.cut = v
+  } else if v != false {
+    self.input_mut().cut = v
+  }
+}
+
+///|
+fn Node::set_modal(self : Node, v : Bool) -> Unit {
+  if self.input.owned {
+    self.input.modal = v
+  } else if v != false {
+    self.input_mut().modal = v
+  }
+}
+
+///|
+fn Node::set_over_all(self : Node, v : Bool) -> Unit {
+  if self.input.owned {
+    self.input.over_all = v
+  } else if v != false {
+    self.input_mut().over_all = v
+  }
+}
+
+///|
+fn Node::set_drawn_words(self : Node, v : Int) -> Unit {
+  if self.motion.owned {
+    self.motion.drawn_words = v
+  } else if v != 0 {
+    self.motion_mut().drawn_words = v
+  }
+}
+
+///|
+fn Node::set_alpha_animating(self : Node, v : Bool) -> Unit {
+  if self.motion.owned {
+    self.motion.alpha_animating = v
+  } else if v != false {
+    self.motion_mut().alpha_animating = v
+  }
+}
+
+///|
+fn Node::set_line_gap(self : Node, v : Option[Double]) -> Unit {
+  if self.motion.owned {
+    self.motion.line_gap = v
+  } else if v is Some(_) {
+    self.motion_mut().line_gap = v
+  }
+}
+
+///|
+fn Node::set_shorter(self : Node, v : Array[String]) -> Unit {
+  if self.motion.owned {
+    self.motion.shorter = v
+  } else if v.length() > 0 {
+    self.motion_mut().shorter = v
+  }
+}
+
+///|
+fn Node::set_min_w_within(self : Node, v : Bool) -> Unit {
+  if self.motion.owned {
+    self.motion.min_w_within = v
+  } else if v != false {
+    self.motion_mut().min_w_within = v
+  }
+}
+
+///|
+fn Node::set_max_w_within(self : Node, v : Bool) -> Unit {
+  if self.motion.owned {
+    self.motion.max_w_within = v
+  } else if v != false {
+    self.motion_mut().max_w_within = v
+  }
+}
+
+///|
+fn Node::set_scroll_across(self : Node, v : Bool) -> Unit {
+  if self.motion.owned {
+    self.motion.scroll_across = v
+  } else if v != false {
+    self.motion_mut().scroll_across = v
+  }
+}
+
+///|
+fn Node::set_scroll_had_siblings(self : Node, v : Int) -> Unit {
+  if self.motion.owned {
+    self.motion.scroll_had_siblings = v
+  } else if v != 0 {
+    self.motion_mut().scroll_had_siblings = v
+  }
+}
+
+///|
+fn Node::set_scroll_by(self : Node, v : Int) -> Unit {
+  if self.motion.owned {
+    self.motion.scroll_by = v
+  } else if v != -1 {
+    self.motion_mut().scroll_by = v
+  }
+}
+
+///|
+fn Node::set_drawn_off(self : Node, v : (Double, Double, Double, Double)) -> Unit {
+  if self.motion.owned {
+    self.motion.drawn_off = v
+  } else if v != (0.0, 0.0, 0.0, 0.0) {
+    self.motion_mut().drawn_off = v
+  }
+}
+
+///|
+fn Node::set_moved(self : Node, v : (Double, Double)) -> Unit {
+  if self.motion.owned {
+    self.motion.moved = v
+  } else if v != (0.0, 0.0) {
+    self.motion_mut().moved = v
+  }
+}
+
+///|
+fn Node::set_flip_in(self : Node, v : (Double, Double, Double, Double)) -> Unit {
+  if self.motion.owned {
+    self.motion.flip_in = v
+  } else if v != (0.0, 0.0, 1.0, 1.0) {
+    self.motion_mut().flip_in = v
+  }
+}
+
+///|
+fn Node::set_flip_across(self : Node, v : (Double, Double)) -> Unit {
+  if self.motion.owned {
+    self.motion.flip_across = v
+  } else if v != (0.0, 0.0) {
+    self.motion_mut().flip_across = v
+  }
+}
+
+///|
+fn Node::set_flip_round(self : Node, v : Option[(Double, Double, Double, Double)]) -> Unit {
+  if self.motion.owned {
+    self.motion.flip_round = v
+  } else if v is Some(_) {
+    self.motion_mut().flip_round = v
+  }
+}
+
+///|
+fn Node::set_moved_holds(self : Node, v : Option[(Double, Double) -> Double]) -> Unit {
+  if self.motion.owned {
+    self.motion.moved_holds = v
+  } else if v is Some(_) {
+    self.motion_mut().moved_holds = v
+  }
+}
+
+///|
+fn Node::set_span(self : Node, v : Double) -> Unit {
+  if self.motion.owned {
+    self.motion.span = v
+  } else if v != 0.0 {
+    self.motion_mut().span = v
+  }
+}
+
+///|
+fn Node::set_back_at(self : Node, v : Double) -> Unit {
+  if self.motion.owned {
+    self.motion.back_at = v
+  } else if v != -1.0 {
+    self.motion_mut().back_at = v
+  }
+}
+
+///|
+fn Node::set_back_from(self : Node, v : Double) -> Unit {
+  if self.motion.owned {
+    self.motion.back_from = v
+  } else if v != 0.0 {
+    self.motion_mut().back_from = v
+  }
+}
+
+///|
+fn Node::set_clips_said(self : Node, v : Bool) -> Unit {
+  if self.motion.owned {
+    self.motion.clips_said = v
+  } else if v != false {
+    self.motion_mut().clips_said = v
+  }
+}
+
+///|
+fn Node::set_clips_down(self : Node, v : Bool) -> Unit {
+  if self.motion.owned {
+    self.motion.clips_down = v
+  } else if v != false {
+    self.motion_mut().clips_down = v
+  }
+}
+
+///|
+fn Node::set_come_open_top(self : Node, v : Bool) -> Unit {
+  if self.motion.owned {
+    self.motion.come_open_top = v
+  } else if v != false {
+    self.motion_mut().come_open_top = v
+  }
+}
+
+///|
+fn Node::set_stack(self : Node, v : Int) -> Unit {
+  if self.motion.owned {
+    self.motion.stack = v
+  } else if v != -1 {
+    self.motion_mut().stack = v
+  }
+}
+
+///|
+fn Node::set_share_route(self : Node, v : Option[FlightRoute]) -> Unit {
+  if self.motion.owned {
+    self.motion.share_route = v
+  } else if v is Some(_) {
+    self.motion_mut().share_route = v
+  }
+}
+
+///|
+fn Node::set_share_stays(self : Node, v : Bool) -> Unit {
+  if self.motion.owned {
+    self.motion.share_stays = v
+  } else if v != false {
+    self.motion_mut().share_stays = v
+  }
+}
+
+///|
+fn Node::set_share_with_stays(self : Node, v : Bool) -> Unit {
+  if self.motion.owned {
+    self.motion.share_with_stays = v
+  } else if v != false {
+    self.motion_mut().share_with_stays = v
+  }
+}
+
+///|
+fn Node::set_share_told(self : Node, v : Option[(Double, Double, (Double) -> Double) -> Unit]) -> Unit {
+  if self.motion.owned {
+    self.motion.share_told = v
+  } else if v is Some(_) {
+    self.motion_mut().share_told = v
+  }
+}
+
+///|
+fn Node::set_overlay_alpha(self : Node, v : Double) -> Unit {
+  if self.motion.owned {
+    self.motion.overlay_alpha = v
+  } else if v != 1.0 {
+    self.motion_mut().overlay_alpha = v
+  }
+}
+
+///|
+fn Node::set_overlay_dx(self : Node, v : Double) -> Unit {
+  if self.motion.owned {
+    self.motion.overlay_dx = v
+  } else if v != 0.0 {
+    self.motion_mut().overlay_dx = v
+  }
+}
+
+///|
+fn Node::set_overlay_dy(self : Node, v : Double) -> Unit {
+  if self.motion.owned {
+    self.motion.overlay_dy = v
+  } else if v != 0.0 {
+    self.motion_mut().overlay_dy = v
+  }
+}
+
+///|
+fn Node::set_overlay_scale(self : Node, v : Double) -> Unit {
+  if self.motion.owned {
+    self.motion.overlay_scale = v
+  } else if v != 1.0 {
+    self.motion_mut().overlay_scale = v
+  }
+}
+
+///|
+fn Node::set_overlay_ground_drawn(self : Node, v : Option[GroundShape]) -> Unit {
+  if self.motion.owned {
+    self.motion.overlay_ground_drawn = v
+  } else if v is Some(_) {
+    self.motion_mut().overlay_ground_drawn = v
+  }
+}
+
+///|
+fn Node::set_overlay_ground_drawn_fn(self : Node, v : Option[(Double, Double, Double, Double) -> GroundShape]) -> Unit {
+  if self.motion.owned {
+    self.motion.overlay_ground_drawn_fn = v
+  } else if v is Some(_) {
+    self.motion_mut().overlay_ground_drawn_fn = v
+  }
+}
+
+///|
+fn Node::set_overlay_next(self : Node, v : Int) -> Unit {
+  if self.motion.owned {
+    self.motion.overlay_next = v
+  } else if v != 0 {
+    self.motion_mut().overlay_next = v
+  }
+}
+
+///|
+fn Node::set_drop_next(self : Node, v : Int) -> Unit {
+  if self.life.owned {
+    self.life.drop_next = v
+  } else if v != 0 {
+    self.life_mut().drop_next = v
+  }
+}
+
+///|
+fn Node::set_prop_mask_lo(self : Node, v : Int64) -> Unit {
+  if self.life.owned {
+    self.life.prop_mask_lo = v
+  } else if v != 0L {
+    self.life_mut().prop_mask_lo = v
+  }
+}
+
+///|
+fn Node::set_prop_mask_hi(self : Node, v : Int64) -> Unit {
+  if self.life.owned {
+    self.life.prop_mask_hi = v
+  } else if v != 0L {
+    self.life_mut().prop_mask_hi = v
+  }
+}
+
+///|
+fn Node::set_back_said(self : Node, v : Int) -> Unit {
+  if self.life.owned {
+    self.life.back_said = v
+  } else if v != 0 {
+    self.life_mut().back_said = v
+  }
+}
+
+///|
+fn Node::set_forward_said(self : Node, v : Int) -> Unit {
+  if self.life.owned {
+    self.life.forward_said = v
+  } else if v != 0 {
+    self.life_mut().forward_said = v
+  }
+}
+
+///|
+fn Node::set_fingers(self : Node, v : Int) -> Unit {
+  if self.life.owned {
+    self.life.fingers = v
+  } else if v != 1 {
+    self.life_mut().fingers = v
+  }
+}
+
+///|
+fn Node::set_grid_put(self : Node, v : Double) -> Unit {
+  if self.life.owned {
+    self.life.grid_put = v
+  } else if v != 0.0 {
+    self.life_mut().grid_put = v
+  }
+}
+
+///|
+fn Node::set_near_rest(self : Node, v : Double) -> Unit {
+  if self.life.owned {
+    self.life.near_rest = v
+  } else if v != 0.0 {
+    self.life_mut().near_rest = v
+  }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// How it looks written where the value may be what every node starts with: into its own look, or a look made only
+// for what is not that (a node told the default of how it looks shares default_look still).
+// ---------------------------------------------------------------------------------------------------------------
+
+///|
+fn Node::set_look_adaptive_ink(self : Node, v : Bool) -> Unit {
+  if self.look.owned {
+    self.look.adaptive_ink = v
+  } else if v != default_look.adaptive_ink {
+    self.look_mut().adaptive_ink = v
+  }
+}
+
+///|
+fn Node::set_look_alpha(self : Node, v : Double) -> Unit {
+  if self.look.owned {
+    self.look.alpha = v
+  } else if v != default_look.alpha {
+    self.look_mut().alpha = v
+  }
+}
+
+///|
+fn Node::set_look_blur(self : Node, v : Double) -> Unit {
+  if self.look.owned {
+    self.look.blur = v
+  } else if v != default_look.blur {
+    self.look_mut().blur = v
+  }
+}
+
+///|
+fn Node::set_look_clips(self : Node, v : Bool) -> Unit {
+  if self.look.owned {
+    self.look.clips = v
+  } else if v != default_look.clips {
+    self.look_mut().clips = v
+  }
+}
+
+///|
+fn Node::set_look_clips_past(self : Node, v : Double) -> Unit {
+  if self.look.owned {
+    self.look.clips_past = v
+  } else if v != default_look.clips_past {
+    self.look_mut().clips_past = v
+  }
+}
+
+///|
+fn Node::set_look_content_lens(self : Node, v : paint::ContentLens) -> Unit {
+  if self.look.owned {
+    self.look.content_lens = v
+  } else if v != default_look.content_lens {
+    self.look_mut().content_lens = v
+  }
+}
+
+///|
+fn Node::set_look_corners(self : Node, v : Option[(Double, Double, Double, Double)]) -> Unit {
+  if self.look.owned {
+    self.look.corners = v
+  } else if v is Some(_) {
+    self.look_mut().corners = v
+  }
+}
+
+///|
+fn Node::set_look_cut_soft(self : Node, v : Bool) -> Unit {
+  if self.look.owned {
+    self.look.cut_soft = v
+  } else if v != default_look.cut_soft {
+    self.look_mut().cut_soft = v
+  }
+}
+
+///|
+fn Node::set_look_drawn_as(self : Node, v : String) -> Unit {
+  if self.look.owned {
+    self.look.drawn_as = v
+  } else if v != default_look.drawn_as {
+    self.look_mut().drawn_as = v
+  }
+}
+
+///|
+fn Node::set_look_drawn_exact(self : Node, v : Bool) -> Unit {
+  if self.look.owned {
+    self.look.drawn_exact = v
+  } else if v != default_look.drawn_exact {
+    self.look_mut().drawn_exact = v
+  }
+}
+
+///|
+fn Node::set_look_drawn_off(self : Node, v : (Double, Double)) -> Unit {
+  if self.look.owned {
+    self.look.drawn_off = v
+  } else if v != default_look.drawn_off {
+    self.look_mut().drawn_off = v
+  }
+}
+
+///|
+fn Node::set_look_dx(self : Node, v : Double) -> Unit {
+  if self.look.owned {
+    self.look.dx = v
+  } else if v != default_look.dx {
+    self.look_mut().dx = v
+  }
+}
+
+///|
+fn Node::set_look_dy(self : Node, v : Double) -> Unit {
+  if self.look.owned {
+    self.look.dy = v
+  } else if v != default_look.dy {
+    self.look_mut().dy = v
+  }
+}
+
+///|
+fn Node::set_look_edge(self : Node, v : (Double, Int64)) -> Unit {
+  if self.look.owned {
+    self.look.edge = v
+  } else if v != default_look.edge {
+    self.look_mut().edge = v
+  }
+}
+
+///|
+fn Node::set_look_ellipsis_past(self : Node, v : Bool) -> Unit {
+  if self.look.owned {
+    self.look.ellipsis_past = v
+  } else if v != default_look.ellipsis_past {
+    self.look_mut().ellipsis_past = v
+  }
+}
+
+///|
+fn Node::set_look_fades(self : Node, v : (Double, Double, Double, Double)) -> Unit {
+  if self.look.owned {
+    self.look.fades = v
+  } else if v != default_look.fades {
+    self.look_mut().fades = v
+  }
+}
+
+///|
+fn Node::set_look_fades_past(self : Node, v : Double) -> Unit {
+  if self.look.owned {
+    self.look.fades_past = v
+  } else if v != default_look.fades_past {
+    self.look_mut().fades_past = v
+  }
+}
+
+///|
+fn Node::set_look_fades_past_in(self : Node, v : Option[NodeId]) -> Unit {
+  if self.look.owned {
+    self.look.fades_past_in = v
+  } else if v is Some(_) {
+    self.look_mut().fades_past_in = v
+  }
+}
+
+///|
+fn Node::set_look_focus_ring(self : Node, v : Option[(Double, Double, Int64)]) -> Unit {
+  if self.look.owned {
+    self.look.focus_ring = v
+  } else if v is Some(_) {
+    self.look_mut().focus_ring = v
+  }
+}
+
+///|
+fn Node::set_look_glass(self : Node, v : Option[paint::Glass]) -> Unit {
+  if self.look.owned {
+    self.look.glass = v
+  } else if v is Some(_) {
+    self.look_mut().glass = v
+  }
+}
+
+///|
+fn Node::set_look_glyphs_said(self : Node, v : Int) -> Unit {
+  if self.look.owned {
+    self.look.glyphs_said = v
+  } else if v != default_look.glyphs_said {
+    self.look_mut().glyphs_said = v
+  }
+}
+
+///|
+fn Node::set_look_ground(self : Node, v : Int64) -> Unit {
+  if self.look.owned {
+    self.look.ground = v
+  } else if v != default_look.ground {
+    self.look_mut().ground = v
+  }
+}
+
+///|
+fn Node::set_look_ground_drawn(self : Node, v : GroundShape) -> Unit {
+  if self.look.owned {
+    self.look.ground_drawn = v
+  } else if v != default_look.ground_drawn {
+    self.look_mut().ground_drawn = v
+  }
+}
+
+///|
+fn Node::set_look_ground_over(self : Node, v : Int64) -> Unit {
+  if self.look.owned {
+    self.look.ground_over = v
+  } else if v != default_look.ground_over {
+    self.look_mut().ground_over = v
+  }
+}
+
+///|
+fn Node::set_look_halo(self : Node, v : (Double, Int64)) -> Unit {
+  if self.look.owned {
+    self.look.halo = v
+  } else if v != default_look.halo {
+    self.look_mut().halo = v
+  }
+}
+
+///|
+fn Node::set_look_ink(self : Node, v : Int64) -> Unit {
+  if self.look.owned {
+    self.look.ink = v
+  } else if v != default_look.ink {
+    self.look_mut().ink = v
+  }
+}
+
+///|
+fn Node::set_look_lines(self : Node, v : Array[paint::Line]) -> Unit {
+  if self.look.owned {
+    self.look.lines = v
+  } else if v.length() > 0 {
+    self.look_mut().lines = v
+  }
+}
+
+///|
+fn Node::set_look_picture(self : Node, v : Option[pixels::Vector]) -> Unit {
+  if self.look.owned {
+    self.look.picture = v
+  } else if v is Some(_) {
+    self.look_mut().picture = v
+  }
+}
+
+///|
+fn Node::set_look_pivot(self : Node, v : Pivot) -> Unit {
+  if self.look.owned {
+    self.look.pivot = v
+  } else if v != default_look.pivot {
+    self.look_mut().pivot = v
+  }
+}
+
+///|
+fn Node::set_look_radius(self : Node, v : Double) -> Unit {
+  if self.look.owned {
+    self.look.radius = v
+  } else if v != default_look.radius {
+    self.look_mut().radius = v
+  }
+}
+
+///|
+fn Node::set_look_rects(self : Node, v : Array[paint::Rect]) -> Unit {
+  if self.look.owned {
+    self.look.rects = v
+  } else if v.length() > 0 {
+    self.look_mut().rects = v
+  }
+}
+
+///|
+fn Node::set_look_ring(self : Node, v : (Double, Double, Int64)) -> Unit {
+  if self.look.owned {
+    self.look.ring = v
+  } else if v != default_look.ring {
+    self.look_mut().ring = v
+  }
+}
+
+///|
+fn Node::set_look_runs(self : Node, v : Array[text::Run]) -> Unit {
+  if self.look.owned {
+    self.look.runs = v
+  } else if v.length() > 0 {
+    self.look_mut().runs = v
+  }
+}
+
+///|
+fn Node::set_look_runs_look(self : Node, v : RunsLook) -> Unit {
+  if self.look.owned {
+    self.look.runs_look = v
+  } else if v != default_look.runs_look {
+    self.look_mut().runs_look = v
+  }
+}
+
+///|
+fn Node::set_look_runs_marks(self : Node, v : Array[RunsMark]) -> Unit {
+  if self.look.owned {
+    self.look.runs_marks = v
+  } else if v.length() > 0 {
+    self.look_mut().runs_marks = v
+  }
+}
+
+///|
+fn Node::set_look_runs_picked(self : Node, v : (Int, Int)) -> Unit {
+  if self.look.owned {
+    self.look.runs_picked = v
+  } else if v != default_look.runs_picked {
+    self.look_mut().runs_picked = v
+  }
+}
+
+///|
+fn Node::set_look_runs_pressed(self : Node, v : Int) -> Unit {
+  if self.look.owned {
+    self.look.runs_pressed = v
+  } else if v != default_look.runs_pressed {
+    self.look_mut().runs_pressed = v
+  }
+}
+
+///|
+fn Node::set_look_scale(self : Node, v : Double) -> Unit {
+  if self.look.owned {
+    self.look.scale = v
+  } else if v != default_look.scale {
+    self.look_mut().scale = v
+  }
+}
+
+///|
+fn Node::set_look_scale_for_beside(self : Node, v : Bool) -> Unit {
+  if self.look.owned {
+    self.look.scale_for_beside = v
+  } else if v != default_look.scale_for_beside {
+    self.look_mut().scale_for_beside = v
+  }
+}
+
+///|
+fn Node::set_look_scale_peak(self : Node, v : Double) -> Unit {
+  if self.look.owned {
+    self.look.scale_peak = v
+  } else if v != default_look.scale_peak {
+    self.look_mut().scale_peak = v
+  }
+}
+
+///|
+fn Node::set_look_scale_shift(self : Node, v : Double) -> Unit {
+  if self.look.owned {
+    self.look.scale_shift = v
+  } else if v != default_look.scale_shift {
+    self.look_mut().scale_shift = v
+  }
+}
+
+///|
+fn Node::set_look_shadow(self : Node, v : (Double, Double, Int64)) -> Unit {
+  if self.look.owned {
+    self.look.shadow = v
+  } else if v != default_look.shadow {
+    self.look_mut().shadow = v
+  }
+}
+
+///|
+fn Node::set_look_shapes(self : Node, v : Array[paint::Shape]) -> Unit {
+  if self.look.owned {
+    self.look.shapes = v
+  } else if v.length() > 0 {
+    self.look_mut().shapes = v
+  }
+}
+
+///|
+fn Node::set_look_stretch(self : Node, v : Double) -> Unit {
+  if self.look.owned {
+    self.look.stretch = v
+  } else if v != default_look.stretch {
+    self.look_mut().stretch = v
+  }
+}
+
+///|
+fn Node::set_look_sx(self : Node, v : Double) -> Unit {
+  if self.look.owned {
+    self.look.sx = v
+  } else if v != default_look.sx {
+    self.look_mut().sx = v
+  }
+}
+
+///|
+fn Node::set_look_sy(self : Node, v : Double) -> Unit {
+  if self.look.owned {
+    self.look.sy = v
+  } else if v != default_look.sy {
+    self.look_mut().sy = v
+  }
+}
+
+///|
+fn Node::set_look_tint(self : Node, v : Int64) -> Unit {
+  if self.look.owned {
+    self.look.tint = v
+  } else if v != default_look.tint {
+    self.look_mut().tint = v
+  }
+}
+
+///|
+fn Node::set_look_turn(self : Node, v : Double) -> Unit {
+  if self.look.owned {
+    self.look.turn = v
+  } else if v != default_look.turn {
+    self.look_mut().turn = v
+  }
+}
+
+///|
+fn Node::set_look_turn_drawn(self : Node, v : Bool) -> Unit {
+  if self.look.owned {
+    self.look.turn_drawn = v
+  } else if v != default_look.turn_drawn {
+    self.look_mut().turn_drawn = v
+  }
+}
+
+///|
+fn Node::set_look_words(self : Node, v : String) -> Unit {
+  if self.look.owned {
+    self.look.words = v
+  } else if v != default_look.words {
+    self.look_mut().words = v
+  }
+}
+
+///|
+fn Node::set_look_words_breaks(self : Node, v : Bool) -> Unit {
+  if self.look.owned {
+    self.look.words_breaks = v
+  } else if v != default_look.words_breaks {
+    self.look_mut().words_breaks = v
+  }
+}
+
+///|
+fn Node::set_look_words_center(self : Node, v : Bool) -> Unit {
+  if self.look.owned {
+    self.look.words_center = v
+  } else if v != default_look.words_center {
+    self.look_mut().words_center = v
+  }
+}
+
+///|
+fn Node::set_look_words_drawn(self : Node, v : Option[String]) -> Unit {
+  if self.look.owned {
+    self.look.words_drawn = v
+  } else if v is Some(_) {
+    self.look_mut().words_drawn = v
+  }
+}
+
+///|
+fn Node::set_look_words_look(self : Node, v : WordsLook) -> Unit {
+  if self.look.owned {
+    self.look.words_look = v
+  } else if v != default_look.words_look {
+    self.look_mut().words_look = v
+  }
+}
+
+///|
+fn Node::set_look_words_optical(self : Node, v : Bool) -> Unit {
+  if self.look.owned {
+    self.look.words_optical = v
+  } else if v != default_look.words_optical {
+    self.look_mut().words_optical = v
+  }
+}
+
+///|
+fn Node::set_look_words_tabular(self : Node, v : Option[Bool]) -> Unit {
+  if self.look.owned {
+    self.look.words_tabular = v
+  } else if v is Some(_) {
+    self.look_mut().words_tabular = v
+  }
+}

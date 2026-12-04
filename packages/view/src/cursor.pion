@@ -92,15 +92,15 @@ pub fn Cursor::code(self : Cursor) -> Int {
 
 pub fn View::cursor(self : View, shape : Live[Option[Cursor]], loc~ : String = "") -> View {
   guard self.live() is Some(n) else { return self }
-  match n.source {
+  match n.life.source {
     Some(s) => s.said.set(Prop::Cursor.ord(), (Prop::Cursor, loc))
     Option::None => ()
   }
   n.prop_stop(Prop::Cursor.ord())
   let set = fn(c : Option[Cursor]) {
     guard self.live() is Some(n) else { return }
-    if n.cursor != c {
-      n.cursor = c
+    if n.input.cursor != c {
+      n.set_cursor(c)
       // (a still pointer over it shown it anew at once, what hosts the tree told (Tree::on_cursor: ui's
       // view_cursor_tell): nothing drawn for a shape, no frame asked)
       (self.tree.on_cursor)()
@@ -135,14 +135,14 @@ fn role_is_interactive(role : Role) -> Bool {
 pub fn Tree::cursor_of(self : Tree, id : NodeId) -> Cursor {
   guard self.alive_id(id) else { return Cursor::Arrow }
   let n = self.nodes[id.at]
-  match n.cursor {
+  match n.input.cursor {
     Some(c) => c
     Option::None => {
-      let interactive_role = match n.said {
-        Some(s) if !n.as_ground => role_is_interactive(s.role)
+      let interactive_role = match n.input.said {
+        Some(s) if !n.input.as_ground => role_is_interactive(s.role)
         _ => false
       }
-      if (n.on_press is Some(_) || interactive_role) && !n.points && self.takes_presses(id) {
+      if (n.input.on_press is Some(_) || interactive_role) && !n.input.points && self.takes_presses(id) {
         self.pressed_shape()
       } else {
         Cursor::Arrow
@@ -182,12 +182,12 @@ pub fn Tree::pressed_shape(self : Tree) -> Cursor {
 /// over it (View::cursor: that is how it looks, not what it is).
 pub fn View::as_ground(self : View) -> View {
   guard self.live() is Some(n) else { return self }
-  n.as_ground = true
+  n.input_mut().as_ground = true
   self
 }
 
 ///|
 /// Whether node `id` is a ground, no control (View::as_ground); none gone is.
 pub fn Tree::is_ground(self : Tree, id : NodeId) -> Bool {
-  self.alive_id(id) && self.nodes[id.at].as_ground
+  self.alive_id(id) && self.nodes[id.at].input.as_ground
 }

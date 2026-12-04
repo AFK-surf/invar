@@ -47,13 +47,13 @@ pub fn Tree::laid_facts(self : Tree, id : NodeId) -> Option[LaidFacts] {
   guard self.alive_id(id) else { return Option::None }
   let n = self.nodes[id.at]
   let st = n.flex.style
-  let max_w = match n.max_w_said {
+  let max_w = match n.motion.max_w_said {
     Some(Some(w)) => w
     _ => mbt_compat::double_inf()
   }
   let apart = if st.position != flex::PositionType::Absolute {
     0
-  } else if n.beside is Some(_) {
+  } else if n.input.beside is Some(_) {
     2
   } else if st.get_inset_left() == flex::Dim::Pt(0.0) &&
   st.get_inset_top() == flex::Dim::Pt(0.0) &&
@@ -76,24 +76,24 @@ pub fn Tree::laid_facts(self : Tree, id : NodeId) -> Option[LaidFacts] {
     grow: st.grow,
     shrink: st.shrink,
     keeps: st.min_held,
-    min_w: match n.min_w_said {
+    min_w: match n.motion.min_w_said {
       Some(Some(w)) => w
       _ => mbt_compat::double_nan()
     },
-    min_within: n.min_w_within,
+    min_within: n.motion.min_w_within,
     max_w: max_w,
     apart: apart,
-    off: (n.look.dx + n.moved.0, n.look.dy + n.moved.1),
+    off: (n.look.dx + n.motion.moved.0, n.look.dy + n.motion.moved.1),
     // (a binding of its offset is kept among its properties while it is bound: View::bind's `props`)
-    moves_own: n.prop_has(Prop::Offset.ord()) || n.moved_by is Some(_),
+    moves_own: n.prop_has(Prop::Offset.ord()) || n.motion.moved_by is Some(_),
     scrolls: if n.scroll_held < 0 {
       0
-    } else if n.scroll_across {
+    } else if n.motion.scroll_across {
       2
     } else {
       1
     },
     drop: st.drop,
-    shorter: n.shorter,
+    shorter: n.motion.shorter,
   })
 }

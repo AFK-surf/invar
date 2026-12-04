@@ -24,7 +24,7 @@ pub fn WaySet::__mbt_debug_repr(self : WaySet) -> mbt_compat::MbtDebugRepr {
 ///|
 /// Node `at` set out on a way of `kind` at `t`: kept where the tree keeps sources.
 fn Tree::way_set(self : Tree, at : Int, kind : String, t : Double) -> Unit {
-  guard at >= 0 && at < self.nodes.length() && self.nodes[at].source is Some(_) else { return }
+  guard at >= 0 && at < self.nodes.length() && self.nodes[at].life.source is Some(_) else { return }
   let (made, part) = self.source_of(NodeId::{ at: at, gen: self.nodes[at].gen })
   // (none read for long: the oldest half let go of, so what is kept stays small)
   if self.ways_set.length() >= 4096 {

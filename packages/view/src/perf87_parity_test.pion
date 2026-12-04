@@ -69,7 +69,7 @@ test "perf87: Tree::each_drawn_paint_ord pflags match paint_flags_of across all 
   })
   tree.laid_out(300.0)
   // Exercise Invar's overlay_ground_drawn extension on `scrim_id`.
-  tree.nodes[scrim_id.v.at].overlay_ground_drawn = Some(GroundShape::{ dx: 1.0, dy: 0.0, dw: 0.0, dh: 0.0, corners: Option::None })
+  tree.nodes[scrim_id.v.at].motion_mut().overlay_ground_drawn = Some(GroundShape::{ dx: 1.0, dy: 0.0, dw: 0.0, dh: 0.0, corners: Option::None })
   let visited = mbt_compat::ref_new(0)
   let mismatches : Array[(Int, Int, Int)] = []
   tree.each_drawn_paint_ord(fn(_ord, pflags, c, _x, _y, _a, _s, _ux, _uy) {

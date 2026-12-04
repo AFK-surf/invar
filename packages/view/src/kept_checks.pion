@@ -225,7 +225,7 @@ fn Tree::boxes_kept_said(self : Tree) -> Option[String] {
 fn Tree::inputs_kept_said(self : Tree) -> Option[String] {
   for at in self.inputs_at {
     guard at >= 0 && at < self.nodes.length() && self.nodes[at].live else { continue }
-    match self.nodes[at].input_cell {
+    match self.nodes[at].input.input_cell {
       Some(s) => {
         let whole = !self.pressless_at(at)
         if s.untracked() != whole {
@@ -245,8 +245,8 @@ fn Tree::input_why(self : Tree, at : Int) -> String {
   let mut i = at
   while i >= 0 {
     let n = self.nodes[i]
-    if n.left_at >= 0.0 || n.inert || n.out || n.bones != 0L {
-      return "node \{i} holding it (leaving \{n.left_at >= 0.0}, said to take none \{n.inert}, left out \{n.out}, in its bones \{n.bones != 0L})"
+    if n.left_at >= 0.0 || n.inert || n.out || n.input.bones != 0L {
+      return "node \{i} holding it (leaving \{n.left_at >= 0.0}, said to take none \{n.inert}, left out \{n.out}, in its bones \{n.input.bones != 0L})"
     }
     i = n.parent
   }

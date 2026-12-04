@@ -92,7 +92,7 @@ fn Tree::least_now(self : Tree) -> Double {
 /// Whether node `n` is pressed only where it is drawn, no room grown round it: a column's edge or a corner, its pointer's
 /// shape a resize (6px horizontal hit slop on each side, matching web; ui's as_drawn).
 fn Node::as_drawn(self : Node) -> Bool {
-  (match self.cursor { Option::Some(Cursor::ResizeX) | Option::Some(Cursor::ResizeY) | Option::Some(Cursor::ResizeNWSE) | Option::Some(Cursor::ResizeNESW) => true, _ => false })
+  (match self.input.cursor { Option::Some(Cursor::ResizeX) | Option::Some(Cursor::ResizeY) | Option::Some(Cursor::ResizeNWSE) | Option::Some(Cursor::ResizeNESW) => true, _ => false })
 }
 
 ///|
@@ -154,7 +154,7 @@ fn Tree::covers_over(self : Tree, under : NodeId, cover : NodeId) -> Bool {
   let mut i = cover.at
   while i >= 0 && !self.holds(NodeId::{ at: i, gen: self.nodes[i].gen }, under) {
     let n = self.nodes[i]
-    if n.flex.style.position is .Absolute || n.over_all {
+    if n.flex.style.position is .Absolute || n.input.over_all {
       return true
     }
     i = n.parent
@@ -230,7 +230,7 @@ pub fn Tree::over_all_of(self : Tree, id : NodeId) -> Int {
   guard self.alive_id(id) else { return -1 }
   let mut i = id.at
   while i >= 0 {
-    if self.nodes[i].over_all {
+    if self.nodes[i].input.over_all {
       return i
     }
     i = self.nodes[i].parent
@@ -254,15 +254,15 @@ pub fn Tree::pressed_as_drawn(self : Tree, id : NodeId) -> Bool {
 /// (View::takes), one hosting an old view (whose own are its). Only arithmetic on what the walk gives it, but for one that near.
 // INVAR-EXT: the target made only for one kept (asked of every pressable node the walk passes, far from the point)
 fn Tree::near_said(self : Tree, n : Node, c : Content, cx : Double, cy : Double, s : Double, x : Double, y : Double, least : Double, order : Int, out : Array[Near]) -> Unit {
-  let dragged = n.on_drag is Some(_) && n.claims is Option::None
-  if !dragged && n.on_press is Option::None {
+  let dragged = n.input.on_drag is Some(_) && n.input.claims is Option::None
+  if !dragged && n.input.on_press is Option::None {
     return
   }
   let (x0, y0, x1, y1) = (cx, cy, cx + c.w * s, cy + c.h * s)
   if x < x0 - least || x >= x1 + least || y < y0 - least || y >= y1 + least || !press_small(x0, y0, x1, y1, least) {
     return
   }
-  if n.points || n.hosted || n.takes is Some(_) || n.as_drawn() {
+  if n.input.points || n.hosted || n.input.takes is Some(_) || n.as_drawn() {
     return
   }
   if self.pressless_at(c.id.at) {
@@ -315,7 +315,7 @@ pub fn Tree::press_room_found(self : Tree, id : NodeId, box : (Double, Double, D
 /// 1024th of a point (a place the layout gives, a half's or a third's, read as it is, no hair of a halving left on it).
 fn Tree::reached_past(self : Tree, id : NodeId, x : Double, y : Double, dx : Double, dy : Double, far : Double) -> Double {
   // (one answering a hold alone: what a finger held there holds, Tree::hold_at; else what a press there is on)
-  let held = self.alive_id(id) && self.nodes[id.at].hold_only is Some(_)
+  let held = self.alive_id(id) && self.nodes[id.at].input.hold_only is Some(_)
   let layer = self.over_all_of(id)
   let on = fn(d : Double) {
     let (px, py) = (x + dx * d, y + dy * d)
@@ -395,7 +395,7 @@ fn Tree::reached(self : Tree, top : Target, top_order : Int, top_box : (Double, 
       }
       (window, false)
     }
-    Target::Dragged(id) if self.nodes[id.at].drags_whole => return top
+    Target::Dragged(id) if self.nodes[id.at].input.drags_whole => return top
     _ => (top_box, true)
   }
   let mut best = top

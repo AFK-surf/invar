@@ -257,11 +257,11 @@ pub fn View::shared(self : View, id : Live[String], flight : Flight, stays? : Bo
 
   guard self.live() is Some(n) else { return self }
   ignore(loc)
-  n.share_flight = Some(flight)
-  n.share_stays = stays
-  n.share_with_stays = with_stays && !stays
-  n.share_told = if stays { Option::None } else { told }
-  n.share_route = if stays { Option::None } else { route }
+  n.motion_mut().share_flight = Some(flight)
+  n.set_share_stays(stays)
+  n.set_share_with_stays(with_stays && !stays)
+  n.set_share_told(if stays { Option::None } else { told })
+  n.set_share_route(if stays { Option::None } else { route })
   let tree = self.tree
   let at = self.at
   let gen = self.gen
@@ -269,21 +269,21 @@ pub fn View::shared(self : View, id : Live[String], flight : Flight, stays? : Bo
   let set = fn(s : String) {
     let n = tree.nodes[at]
     guard n.live && n.gen == gen else { return }
-    match n.share {
+    match n.motion.share {
       Some(was) if was == s => return
       Some(was) => tree.share_counted(at, was, -1)
       Option::None => ()
     }
     // ("": shared by nothing while it says so, made or let go of as any node is)
     if s == "" {
-      n.share = Option::None
+      if n.motion.owned { n.motion.share = Option::None }
       first.v = false
       return
     }
-    n.share = Some(s)
+    n.motion_mut().share = Some(s)
     tree.share_counted(at, s, 1)
     // (made in a change: one that may pair with one let go of in it, as it is committed whole; one that stays never)
-    if first.v && tree.in_change() && !n.share_stays {
+    if first.v && tree.in_change() && !n.motion.share_stays {
       tree.arrivals.push(NodeId::{ at: at, gen: gen })
       tree.pairs_due()
     }
@@ -400,7 +400,7 @@ pub fn View::flies_in(self : View, flight : Flight, from : ((Double, Double, Dou
 
   ignore(loc)
   guard self.live() is Some(n) && (self.tree.in_change() || (container && self.tree.laying)) else { return self }
-  n.in_flight = Some(flight)
+  n.motion_mut().in_flight = Some(flight)
   self.tree.incoming.push(Incoming::{
     node: NodeId::{ at: self.at, gen: self.gen },
     from: from,
@@ -425,7 +425,7 @@ fn Tree::incoming_now(self : Tree, all : Array[Incoming], ends : Array[Option[((
   let carry = match carry { Some(__mbt_v) => __mbt_v, None => true }
 
   let led_of = fn(_j : Int, i : Incoming) {
-    let led = match self.nodes[i.node.at].in_flight {
+    let led = match self.nodes[i.node.at].motion.in_flight {
       Some(fl) => mbt_compat::opt_map(mbt_compat::arr_search_by(leads, fn(l) { physical_equal(l.0, fl) }), fn(x) { leads[x] })
       Option::None => None
     }
@@ -483,7 +483,7 @@ fn Tree::incoming_ends(self : Tree, all : Array[Incoming]) -> Array[Option[((Dou
 /// Flight is yet.
 fn Tree::incoming_leads(self : Tree, all : Array[Incoming], ends : Array[Option[((Double, Double, Double, Double), (Double, Double, Double, Double))]], leads : Array[(Flight, NodeId, (Double, (Double) -> Double))]) -> Unit {
   for j, i in all {
-    guard i.lead && ends[j] is Some((from, to)) && self.nodes[i.node.at].in_flight is Some(fl) else { continue }
+    guard i.lead && ends[j] is Some((from, to)) && self.nodes[i.node.at].motion.in_flight is Some(fl) else { continue }
     guard mbt_compat::arr_search_by(leads, fn(l) { physical_equal(l.0, fl) }) is None else { continue }
     let far = self.flight_far_for(i.node.at, from, to, i.far_of)
     let (ms, along) = (fl.way)(far)
@@ -512,7 +512,7 @@ fn Tree::incoming_host(self : Tree, at : Int, from : (Double, Double, Double, Do
     let holds = n.live &&
     !n.slot &&
     (
-      n.flights_within ||
+      n.motion.flights_within ||
       (match mbt_compat::ordered_map_get_mapkey(self.scrolls_at, i) {
         Some(sc) => !sc.across && sc.foot_at >= 0
         Option::None => false
@@ -608,7 +608,7 @@ fn Tree::rides_said_way(self : Tree, at : Int) -> Bool {
   let mut p = at
   while p >= 0 {
     let n = self.nodes[p]
-    if n.live && n.coming && (mbt_compat::ordered_map_contains_mapkey(self.come_ways_lead, p) || (n.list_key_way && n.flex.style.come_spec is Some(_))) {
+    if n.live && n.coming && (mbt_compat::ordered_map_contains_mapkey(self.come_ways_lead, p) || (n.input.list_key_way && n.flex.style.come_spec is Some(_))) {
       return true
     }
     // (or a page's list's block on its one way (`flips`, Tree's flip_rows): drawn off where it is laid out as that way
@@ -625,7 +625,7 @@ fn Tree::rides_said_way(self : Tree, at : Int) -> Bool {
 /// The id it is shared by (View::shared), none where it is not.
 pub fn View::shared_id(self : View) -> Option[String] {
   guard self.live() is Some(n) else { return Option::None }
-  n.share
+  n.motion.share
 }
 
 ///|
@@ -635,7 +635,7 @@ pub fn Tree::flight_drawn(self : Tree, id : String) -> Option[((Double, Double, 
   for f in self.flights {
     guard self.alive_id(f.node) else { continue }
     let n = self.nodes[f.node.at]
-    guard n.share == Some(id) && n.lift is Some(l) else { continue }
+    guard n.motion.share == Some(id) && n.motion.lift is Some(l) else { continue }
     return Some((self.lift_rect(l), self.look_from(f.node.at, 1.0).corners))
   }
   Option::None
@@ -645,11 +645,11 @@ pub fn Tree::flight_drawn(self : Tree, id : String) -> Option[((Double, Double, 
 /// Whether any active flight on this tree uses particle dissolve-and-reassemble rendering.
 pub fn Tree::has_particle_flights(self : Tree) -> Bool {
   for f in self.flights {
-    if self.alive_id(f.node) && self.nodes[f.node.at].lift is Some(l) && l.particle {
+    if self.alive_id(f.node) && self.nodes[f.node.at].motion.lift is Some(l) && l.particle {
       return true
     }
     match f.ghost {
-      Some(g) if self.alive_id(g) && self.nodes[g.at].lift is Some(l) && l.particle => return true
+      Some(g) if self.alive_id(g) && self.nodes[g.at].motion.lift is Some(l) && l.particle => return true
       _ => ()
     }
   }
@@ -665,7 +665,7 @@ pub fn Tree::in_particle_flight(self : Tree, id : NodeId) -> Bool {
   while i >= 0 {
     let n = self.nodes[i]
     guard n.live else { break }
-    match n.lift {
+    match n.motion.lift {
       Some(l) if l.particle => return true
       _ => ()
     }
@@ -719,7 +719,7 @@ pub fn Tree::same_scroll_foot_split(self : Tree, a : NodeId, b : NodeId) -> Bool
 ///|
 /// Render-layer particle flight state for lifted node `id`, or `None` when not mid-flight (`t_lin <= 0.001` or `t_lin >= 0.999`).
 pub fn Tree::lift_particle_of(self : Tree, id : NodeId) -> Option[LiftParticle] {
-  guard self.alive_id(id) && self.nodes[id.at].lift is Some(l) && l.particle else { return Option::None }
+  guard self.alive_id(id) && self.nodes[id.at].motion.lift is Some(l) && l.particle else { return Option::None }
   guard l.t_lin > 0.001 && l.t_lin < 0.999 else { return Option::None }
   let (fx, fy, fw, fh) = l.origin
   let (x0, y0, tw, th) = self.placed_window(l.follow)
@@ -758,7 +758,7 @@ pub fn Tree::flight_ends_at(self : Tree, id : String) -> Option[Double] {
   for f in self.flights {
     guard self.alive_id(f.node) else { continue }
     let n = self.nodes[f.node.at]
-    guard n.share == Some(id) && n.lift is Some(_) else { continue }
+    guard n.motion.share == Some(id) && n.motion.lift is Some(_) else { continue }
     return Some(f.start + f.dur)
   }
   Option::None
@@ -772,7 +772,7 @@ pub fn Tree::flight_ends_at(self : Tree, id : String) -> Option[Double] {
 /// on one flown in from words a field had scrolled (View::flies_in's `cut_from`), what of them was seen opening to all
 /// of it; none, on any other flight or none.
 pub fn Tree::lift_cut(self : Tree, id : NodeId) -> Option[(Double, Double, Double, Double)] {
-  guard self.alive_id(id) && self.nodes[id.at].lift is Some(l) else { return Option::None }
+  guard self.alive_id(id) && self.nodes[id.at].motion.lift is Some(l) else { return Option::None }
   // (a container: its box as the way has it, what it holds past its box at rest (its ✕) with it; within where a node
   // said View::flights_within is seen too, where it is drawn within one)
   if l.box {
@@ -828,7 +828,7 @@ pub fn Tree::lift_cut(self : Tree, id : NodeId) -> Option[(Double, Double, Doubl
 /// so that what is seen of it on its way, cut to the window or to that room, is as round as the flight has it; within a
 /// node said View::flights_within, that node's as it is drawn; none where Tree::lift_cut gives none.
 pub fn Tree::lift_cut_corners(self : Tree, id : NodeId) -> Option[(Double, Double, Double, Double)] {
-  guard self.alive_id(id) && self.nodes[id.at].lift is Some(l) else { return Option::None }
+  guard self.alive_id(id) && self.nodes[id.at].motion.lift is Some(l) else { return Option::None }
   // (a container's as its corners go; square where what it holds hangs past either side of a corner)
   if l.box {
     let (a, b, c, d) = self.look_from(id.at, 1.0).corners
@@ -925,7 +925,7 @@ pub fn Tree::lift_cut_corners(self : Tree, id : NodeId) -> Option[(Double, Doubl
 pub fn View::flights_within(self : View, loc~ : String = "") -> View {
   ignore(loc)
   guard self.live() is Some(n) else { return self }
-  n.flights_within = true
+  n.motion_mut().flights_within = true
   self
 }
 
@@ -935,7 +935,7 @@ fn Tree::flights_within_of(self : Tree, at : Int) -> Option[NodeId] {
   let mut i = at
   while i >= 0 {
     let n = self.nodes[i]
-    if n.live && n.flights_within {
+    if n.live && n.motion.flights_within {
       return Some(NodeId::{ at: i, gen: n.gen })
     }
     i = n.parent
@@ -949,7 +949,7 @@ fn Tree::flights_within_of(self : Tree, at : Int) -> Option[NodeId] {
 /// View::flights_within, whose cut is only its own box, there to keep what it holds within it. At rest what it casts
 /// lies outside its box; cut to it on the way, it would come all at once as it lands.
 pub fn Tree::lift_casts_uncut(self : Tree, id : NodeId) -> Bool {
-  guard self.alive_id(id) && self.nodes[id.at].lift is Some(l) else { return false }
+  guard self.alive_id(id) && self.nodes[id.at].motion.lift is Some(l) else { return false }
   l.box && self.within_cut(l) is Option::None
 }
 
@@ -981,7 +981,7 @@ fn Tree::within_rect(self : Tree, w : NodeId) -> Option[(Double, Double, Double,
 pub fn View::flight_mark(self : View, loc~ : String = "") -> View {
   ignore(loc)
   guard self.live() is Some(n) else { return self }
-  n.flight_mark = true
+  n.motion_mut().flight_mark = true
   self.tree.look_marked_at(self.at)
   self
 }
@@ -990,7 +990,7 @@ pub fn View::flight_mark(self : View, loc~ : String = "") -> View {
 /// Whether it is drawn on a flight's way now (View::shared): the new one or the old one's copy.
 pub fn View::flies(self : View) -> Bool {
   guard self.live() is Some(n) else { return false }
-  n.lift is Some(_)
+  n.motion.lift is Some(_)
 }
 
 ///|
@@ -1010,7 +1010,7 @@ fn Tree::share_count(self : Tree, id : String, by : Int) -> Unit {
 /// one that moves comes to be or no longer is, what stays of its id drawn again (Tree::stays_marked).
 fn Tree::share_counted(self : Tree, at : Int, id : String, by : Int) -> Unit {
   self.share_count(id, by)
-  if self.nodes[at].share_stays {
+  if self.nodes[at].motion.share_stays {
     let all = mbt_compat::ordered_map_get_mapkey(self.shared_stays, id).unwrap_or([])
     if by > 0 {
       if !all.contains(at) {
@@ -1044,7 +1044,7 @@ fn Tree::share_counted(self : Tree, at : Int, id : String, by : Int) -> Unit {
 ///|
 /// Whether node `n` (one that stays: View::shared's `stays`) is drawn nowhere now: one of its id that moves lives.
 fn Tree::stays_hidden(self : Tree, n : Node) -> Bool {
-  match n.share {
+  match n.motion.share {
     Some(id) => mbt_compat::ordered_map_get_mapkey(self.shared_moving, id).unwrap_or(0) > 0
     Option::None => false
   }
@@ -1259,9 +1259,9 @@ fn Tree::stays_of(self : Tree, at : Int, at_start : Bool) -> StaysEnd {
     if foot_kept { held_corners.3 } else { 0.0 },
   )
   StaysEnd::{
-    cover: n.look.image_cover,
-    cover_at: n.look.image_cover_at,
-    contain: n.look.image_contain,
+    cover: n.look.image_part.image_cover,
+    cover_at: n.look.image_part.image_cover_at,
+    contain: n.look.image_part.image_contain,
     cut: (bx0, by0, bx1, by1),
     held_cut: held_cut,
     cut_corners: cut_corners,
@@ -1286,8 +1286,8 @@ fn Tree::shared_in(self : Tree, at : Int, out : Array[Int]) -> Unit {
   let n = self.nodes[at]
   // (one that moves: one that stays never flies out as it goes, View::shared; one said View::shared whose id is none
   // now, its id may be said by what lets it go, Tree::departed)
-  if !n.share_stays &&
-  (n.share is Some(_) || (n.share_flight is Some(_) && (match self.shared_how_of(at) { Option::Some(__mbt_sp_44) if ((match __mbt_sp_44.refresh { Some(_) => true, _ => false })) => true, _ => false }))) {
+  if !n.motion.share_stays &&
+  (n.motion.share is Some(_) || (n.motion.share_flight is Some(_) && (match self.shared_how_of(at) { Option::Some(__mbt_sp_44) if ((match __mbt_sp_44.refresh { Some(_) => true, _ => false })) => true, _ => false }))) {
     out.push(at)
     return
   }
@@ -1377,14 +1377,14 @@ fn Tree::mark_on_flight(self : Tree, at : Int, drawn : (Int) -> (Double, Double,
   let mut rx = n.lx
   let mut ry = n.ly
   let mut p = n.parent
-  while p >= 0 && self.nodes[p].lift is Option::None {
+  while p >= 0 && self.nodes[p].motion.lift is Option::None {
     rx = rx + self.nodes[p].lx
     ry = ry + self.nodes[p].ly
     p = self.nodes[p].parent
   }
   guard p >= 0 && p < self.order_of.length() && self.order_of[p] >= 0 else { return Option::None }
   let holder = self.nodes[p]
-  guard holder.lift is Some(l) && holder.lw > 0.0 && holder.lh > 0.0 else { return Option::None }
+  guard holder.motion.lift is Some(l) && holder.lw > 0.0 && holder.lh > 0.0 else { return Option::None }
   let (_, _, bs) = drawn(self.order_of[p])
   let (hx, hy, hw, hh) = self.lift_rect(l)
   let grown = lift_scale(holder, l, hw)
@@ -1491,7 +1491,7 @@ fn Tree::resting_in_clip(self : Tree, at : Int) -> ((Double, Double, Double), (D
     y = y + s * (m.ly + sy + oy + (1.0 - m.ls) * m.lpy)
     s = s * m.ls
     if idx != at {
-      match m.lift {
+      match m.motion.lift {
         Some(l) => {
           let (fx, fy, _, fs) = self.lifted_place(m, l)
           x = fx
@@ -1508,9 +1508,9 @@ fn Tree::resting_in_clip(self : Tree, at : Int) -> ((Double, Double, Double), (D
       }
     }
     if idx != at && m.look.clips {
-      let clips_self = m.look.clips && m.coming && !m.come_uncut
-      let way = if m.clips_said {
-        if m.clips_down {
+      let clips_self = m.look.clips && m.coming && !m.motion.come_uncut
+      let way = if m.motion.clips_said {
+        if m.motion.clips_down {
           1
         } else {
           0
@@ -1518,7 +1518,7 @@ fn Tree::resting_in_clip(self : Tree, at : Int) -> ((Double, Double, Double), (D
       // INVAR-EXT: clip horizontally (way=2) for any active come_across resize as well as along_row slots
       } else if (m.coming && m.flex.style.come_across) || self.along_row_at(idx) {
         2
-      } else if m.come_open_top {
+      } else if m.motion.come_open_top {
         3
       } else {
         1
@@ -1594,7 +1594,7 @@ fn Tree::seen_corners(self : Tree, at : Int, scale? : Double) -> (Double, Double
 /// it is drawn (`s`) and ink; one on a flight's way as it is drawn there.
 fn Tree::look_from(self : Tree, at : Int, s : Double) -> FromLook {
   let n = self.nodes[at]
-  match n.lift {
+  match n.motion.lift {
     Some(l) => {
       let p = lift_look_p(l)
       let to = self.nodes[l.follow].look
@@ -1746,7 +1746,7 @@ fn Tree::departed(self : Tree, found : Array[Int], held : NodeId, leaving : Bool
       Option::Some(__mbt_sp_57) if (match __mbt_sp_57.refresh { Some(r) => true, _ => false }) => match __mbt_sp_57.refresh { Some(r) => r(), _ => panic("unreachable") }
       _ => ()
     }
-    guard n.share is Some(id) else { continue }
+    guard n.motion.share is Some(id) else { continue }
     // (told once a change: one leaving with what holds it as that leaves too (a row of a show said to pop out of the
     // flow with it, pop_leave.mbt) is one departure, not two)
     // (told already, as much a departure kept for as one told now)
@@ -1754,7 +1754,7 @@ fn Tree::departed(self : Tree, found : Array[Int], held : NodeId, leaving : Bool
       any = true
       continue
     }
-    let (from, from_s, look) = match n.lift {
+    let (from, from_s, look) = match n.motion.lift {
       Some(l) => {
         // (on a flight's way: where it is drawn as of the change's moment, as it looks there; that flight over)
         match self.flying_of(at) {
@@ -1776,7 +1776,7 @@ fn Tree::departed(self : Tree, found : Array[Int], held : NodeId, leaving : Bool
     }
     // (what held it, for where it meets the one made (Tree::flight_host); what it holds drawn past its box, where it
     // may fly as a container's: View::shared's `container` is said of the one made, not known yet)
-    let hang = if n.lift is Option::None { self.hang_of(at) } else { (0.0, 0.0, 0.0, 0.0) }
+    let hang = if n.motion.lift is Option::None { self.hang_of(at) } else { (0.0, 0.0, 0.0, 0.0) }
     self.departures.push(Departure::{
       id: id,
       node: NodeId::{ at: at, gen: n.gen },
@@ -1847,7 +1847,7 @@ fn Tree::pairs_now(self : Tree) -> Unit {
   // (made in it, there still, in the window's tree (none in what was let go of meanwhile), each once)
   let made : Array[NodeId] = []
   for a in arrs {
-    if self.alive_id(a) && self.attached(a.at) && !made.contains(a) && self.nodes[a.at].share is Some(_) {
+    if self.alive_id(a) && self.attached(a.at) && !made.contains(a) && self.nodes[a.at].motion.share is Some(_) {
       made.push(a)
     }
   }
@@ -1858,7 +1858,7 @@ fn Tree::pairs_now(self : Tree) -> Unit {
     }
   }
   for a in made {
-    match self.nodes[a.at].share {
+    match self.nodes[a.at].motion.share {
       Some(id) if !ids.contains(id) => ids.push(id)
       _ => ()
     }
@@ -1877,7 +1877,7 @@ fn Tree::pairs_now(self : Tree) -> Unit {
   let went_alone = mbt_compat::ref_new(false)
   for id in ids {
     let gone = mbt_compat::arr_filter(deps, fn(d) { d.id == id })
-    let come = mbt_compat::arr_filter(made, fn(a) { self.nodes[a.at].share == Some(id) })
+    let come = mbt_compat::arr_filter(made, fn(a) { self.nodes[a.at].motion.share == Some(id) })
     // (those that move: one that stays is none of them, View::shared's `stays`)
     let living = mbt_compat::ordered_map_get_mapkey(self.shared_moving, id).unwrap_or(0) - gone.length()
     if gone.length() > 1 || come.length() > 1 {
@@ -1893,7 +1893,7 @@ fn Tree::pairs_now(self : Tree) -> Unit {
     } else if gone.length() == 1 && come.length() == 1 {
       // (one said `with_stays` made in the place of another that moves: the same thing made again, there at once, the
       // old let go of with the rest)
-      if !self.nodes[come[0].at].share_with_stays {
+      if !self.nodes[come[0].at].motion.share_with_stays {
         pairs.push((gone[0], come[0]))
       }
     } else if come.length() == 1 && gone.length() == 0 {
@@ -1932,7 +1932,7 @@ fn Tree::pairs_now(self : Tree) -> Unit {
   self.incoming_leads(incoming, ends, leads)
   for p in pairs {
     let (d, to) = p
-    guard self.shared_how_of(to.at) is Some(how) && how.lead && self.nodes[to.at].share_flight is Some(fl) else {
+    guard self.shared_how_of(to.at) is Some(how) && how.lead && self.nodes[to.at].motion.share_flight is Some(fl) else {
       continue
     }
     guard mbt_compat::arr_search_by(leads, fn(l) { physical_equal(l.0, fl) }) is None && self.alive_id(d.node) else { continue }
@@ -2058,7 +2058,7 @@ fn Tree::paired(self : Tree, d : Departure, to : NodeId, leads : Array[(Flight, 
     self.left_at_set(h, -1.0)
     // INVAR-EXT: invalidate come_set_out_in cache on left_at reset
     self.comes_invalidate()
-    h.back_at = -1.0
+    if h.motion.owned { h.motion.back_at = -1.0 }
     told_going(h)
     mbt_compat::arr_retain(self.timeline, fn(e) {
       match e {
@@ -2095,16 +2095,16 @@ fn Tree::paired(self : Tree, d : Departure, to : NodeId, leads : Array[(Flight, 
   // INVAR-EXT: counted (zz_invar_hit_hot.pion)
   self.inert_set(g, true)
   self.modals_told(within=ghost)
-  g.said_hidden = true
-  match g.share {
+  g.input_mut().said_hidden = true
+  match g.motion.share {
     Some(id) => {
       self.share_counted(ghost, id, -1)
-      g.share = Option::None
+      if g.motion.owned { g.motion.share = Option::None }
     }
     Option::None => ()
   }
   let to_v = self.handle(to.at)
-  let flight = match self.nodes[to.at].share_flight {
+  let flight = match self.nodes[to.at].motion.share_flight {
     Some(f) => f
     Option::None => return Option::None
   }
@@ -2170,7 +2170,7 @@ fn Tree::paired(self : Tree, d : Departure, to : NodeId, leads : Array[(Flight, 
   // (a container's hang: what each end holds past its box, at rest)
   let hang_to = if box { self.hang_of(to.at) } else { (0.0, 0.0, 0.0, 0.0) }
   let hang_from = if box { d.hang } else { (0.0, 0.0, 0.0, 0.0) }
-  self.nodes[to.at].lift = Some(Lift::{
+  self.nodes[to.at].motion_mut().lift = Some(Lift::{
     follow: to.at,
     top: top,
     host: host,
@@ -2195,7 +2195,7 @@ fn Tree::paired(self : Tree, d : Departure, to : NodeId, leads : Array[(Flight, 
     t_lin: 0.0,
     has_old: true,
   })
-  g.lift = Some(Lift::{
+  g.motion_mut().lift = Some(Lift::{
     follow: to.at,
     top: top,
     host: host,
@@ -2243,7 +2243,7 @@ fn Tree::from_stays(self : Tree, st : Int, to : NodeId) -> Unit {
   let n = self.nodes[st]
   let (x, y, _, s) = self.projected(st, drawn=true)
   let e = self.stays_of(st, true)
-  e.route = self.nodes[to.at].share_route
+  e.route = self.nodes[to.at].motion.share_route
   if self.fly_stays(to, (x, y, n.lw * s, n.lh * s), self.look_from(st, s), e) {
     self.stays_told(to.at, to.at)
   }
@@ -2257,7 +2257,7 @@ fn Tree::to_stays(self : Tree, d : Departure, st : Int) -> Bool {
   guard self.alive_id(d.node) && self.alive_id(d.held) else { return false }
   let to : NodeId = NodeId::{ at: st, gen: self.nodes[st].gen }
   let e = self.stays_of(st, false)
-  e.route = self.nodes[d.node.at].share_route
+  e.route = self.nodes[d.node.at].motion.share_route
   if !self.fly_stays(to, d.from, d.look, e) {
     return false
   }
@@ -2292,9 +2292,9 @@ fn Tree::to_stays(self : Tree, d : Departure, st : Int) -> Bool {
 /// The one that moves at `mover` (View::shared's `told`) told of the flight of node `flies` with an end that stays that
 /// set out now: when it set out and ends, and how far along its way it is at each moment.
 fn Tree::stays_told(self : Tree, mover : Int, flies : Int) -> Unit {
-  guard self.nodes[mover].share_told is Some(told) &&
+  guard self.nodes[mover].motion.share_told is Some(told) &&
   self.flying_of(flies) is Some(f) &&
-  self.nodes[flies].lift is Some(l) &&
+  self.nodes[flies].motion.lift is Some(l) &&
   l.stays is Some(_) else {
     return
   }
@@ -2342,9 +2342,9 @@ fn Tree::fly_from(self : Tree, to : NodeId, from : (Double, Double, Double, Doub
   // (one flying in from what is none of the tree's on that way of its own, View::flies_in; else as it flies with
   // another of its id, View::shared)
   guard self.alive_id(to) else { return false }
-  let flight = match (from_fn, self.nodes[to.at].in_flight) {
+  let flight = match (from_fn, self.nodes[to.at].motion.in_flight) {
     (Some(_), Some(f)) => Some(f)
-    _ => self.nodes[to.at].share_flight
+    _ => self.nodes[to.at].motion.share_flight
   }
   guard flight is Some(flight) else { return false }
   let to_v = self.handle(to.at)
@@ -2430,7 +2430,7 @@ fn Tree::fly_from(self : Tree, to : NodeId, from : (Double, Double, Double, Doub
   // where it set out, going with it, so that it and the list rise as one; any other from its fixed start)
   let fixed = if stays is Option::None && !self.rides_said_way(to.at) { Some(from) } else { None }
   let hang_to = if container { self.hang_of(to.at) } else { (0.0, 0.0, 0.0, 0.0) }
-  self.nodes[to.at].lift = Some(Lift::{
+  self.nodes[to.at].motion_mut().lift = Some(Lift::{
     follow: to.at,
     top: top,
     host: host,
@@ -2496,7 +2496,7 @@ fn Tree::flights_refresh_now(self : Tree) -> Unit {
     let to = self.handle(f.node.at).laid_window_now()
     due.push((f, from_fn(to), to))
     // (what of where it sets out is seen, said anew with it)
-    match (f.cut_fn, self.nodes[f.node.at].lift) {
+    match (f.cut_fn, self.nodes[f.node.at].motion.lift) {
       (Some(c), Some(l)) => l.from_cut = c(to)
       _ => ()
     }
@@ -2519,7 +2519,7 @@ fn Tree::flights_refresh_now(self : Tree) -> Unit {
       guard !physical_equal(f, lf) && f.ghost is Some(_) && f.start == start && self.alive_id(f.node) else {
         continue
       }
-      guard self.nodes[f.node.at].share_flight is Some(sf) && physical_equal(sf, fl) && ms != f.dur else { continue }
+      guard self.nodes[f.node.at].motion.share_flight is Some(sf) && physical_equal(sf, fl) && ms != f.dur else { continue }
       f.along = along
       f.dur = ms
       (f.stop_end)()
@@ -2604,7 +2604,7 @@ fn Tree::flights_refresh_now(self : Tree) -> Unit {
   // once carried, whichever of them came first)
   for g in going {
     let (f, from, to) = g
-    match self.nodes[f.node.at].lift {
+    match self.nodes[f.node.at].motion.lift {
       Some(l) => {
         let (hx, hy) = self.held_off(l.follow)
         l.d = (from.0 - (to.0 + hx), from.1 - (to.1 + hy), from.2 - to.2, from.3 - to.3)
@@ -2620,9 +2620,9 @@ fn Tree::flights_refresh_now(self : Tree) -> Unit {
 ///|
 /// The Flight node `at` flies on: its own in from outside the tree (View::flies_in), else the one it is shared by.
 fn Tree::flight_of_node(self : Tree, at : Int) -> Option[Flight] {
-  match self.nodes[at].in_flight {
+  match self.nodes[at].motion.in_flight {
     Some(fl) => Some(fl)
-    Option::None => self.nodes[at].share_flight
+    Option::None => self.nodes[at].motion.share_flight
   }
 }
 
@@ -2655,7 +2655,7 @@ fn Tree::flight_at(self : Tree, f : Flying, t : Double) -> Unit {
   let a_in = dmin(1.0, dmax(0.0, p * 2.0))
   let a_out = dmin(1.0, dmax(0.0, (1.0 - p) * 2.0))
   if self.alive_id(f.node) {
-    match self.nodes[f.node.at].lift {
+    match self.nodes[f.node.at].motion.lift {
       Some(l) => {
         l.k = k
         l.ky = ky
@@ -2702,7 +2702,7 @@ fn Tree::flight_at(self : Tree, f : Flying, t : Double) -> Unit {
   }
   match f.ghost {
     Some(g) if self.alive_id(g) =>
-    match self.nodes[g.at].lift {
+    match self.nodes[g.at].motion.lift {
       Some(l) => {
         l.k = k
         l.ky = ky
@@ -2750,7 +2750,7 @@ fn Tree::kids_marked(self : Tree, at : Int) -> Unit {
 /// How opaque what node `h` holds is drawn for it, beside how opaque it is: a container's old copy on its way, what it
 /// holds fading as it alone stays whole under the one made (Lift's `kids_a`); 1 else.
 fn Tree::held_a(self : Tree, h : Int) -> Double {
-  match self.nodes[h].lift {
+  match self.nodes[h].motion.lift {
     Some(l) if l.box && l.old => l.kids_a
     _ => 1.0
   }
@@ -2793,7 +2793,7 @@ fn Tree::fills_lifted(self : Tree, at : Int) -> Option[(Double, Double)] {
     guard h.live && h.lw > 0.0 && h.lh > 0.0 && (n.lw - h.lw).abs() < 0.5 && (n.lh - h.lh).abs() < 0.5 else {
       return Option::None
     }
-    match h.lift {
+    match h.motion.lift {
       Some(l) => {
         if l.box || (l.particle && l.t_lin > 0.001 && l.t_lin < 0.999) {
           return Option::None
@@ -2837,7 +2837,7 @@ fn Tree::fillers_marked(self : Tree, at : Int) -> Unit {
   if n.lw <= 0.0 || n.lh <= 0.0 {
     return
   }
-  match n.lift {
+  match n.motion.lift {
     Some(l) if l.box => return
     _ => ()
   }
@@ -2851,7 +2851,7 @@ fn Tree::fillers_marked_in(self : Tree, at : Int, lw : Double, lh : Double) -> U
     if c.slot {
       self.fillers_marked_in(k, lw, lh)
     } else if c.live &&
-    c.lift is Option::None &&
+    c.motion.lift is Option::None &&
     c.lx.abs() < 0.5 &&
     c.ly.abs() < 0.5 &&
     (c.lw - lw).abs() < 0.5 &&
@@ -2872,12 +2872,12 @@ fn Tree::flight_over(self : Tree, f : Flying) -> Unit {
   f.stop = fn() { }
   stop()
   if self.alive_id(f.node) {
-    let was_box = match self.nodes[f.node.at].lift {
+    let was_box = match self.nodes[f.node.at].motion.lift {
       Some(l) => l.box
       Option::None => false
     }
     self.flight_told(f.node.at)
-    self.nodes[f.node.at].lift = Option::None
+    if self.nodes[f.node.at].motion.owned { self.nodes[f.node.at].motion.lift = Option::None }
     self.places_rev = self.places_rev + 1
     self.look_marked_at(f.node.at)
     if !was_box {
@@ -3126,7 +3126,7 @@ fn Tree::ordered_lifted(self : Tree, host : Int, after : Int, me : Int, top : In
       _ => ()
     }
     if self.alive_id(f.node) && f.node.at != host {
-      match self.nodes[f.node.at].lift {
+      match self.nodes[f.node.at].motion.lift {
         Some(l) if !self.lifted_over(self.nodes[f.node.at], l) => ()
         _ => {
           self.lifting = true
@@ -3147,7 +3147,7 @@ fn Tree::ordered_lifted(self : Tree, host : Int, after : Int, me : Int, top : In
 fn Tree::lifted_over(self : Tree, n : Node, l : Lift) -> Bool {
   match l.stays {
     Some(e) =>
-    if n.share_stays {
+    if n.motion.share_stays {
       true
     } else {
       match e.route {
@@ -3163,32 +3163,36 @@ fn Tree::lifted_over(self : Tree, n : Node, l : Lift) -> Bool {
 /// Node `at` let go of: a flight it is the new one of over (its old copy let go of), its id no more counted.
 fn Tree::share_let_go(self : Tree, at : Int) -> Unit {
   let n = self.nodes[at]
-  match n.share {
+  match n.motion.share {
     Some(id) => {
       self.share_counted(at, id, -1)
-      n.share = Option::None
+      if n.motion.owned { n.motion.share = Option::None }
     }
     Option::None => ()
   }
-  n.share_stays = false
-  n.share_with_stays = false
-  n.share_told = Option::None
-  n.share_route = Option::None
+  if n.motion.owned {
+    n.motion.share_stays = false
+    n.motion.share_with_stays = false
+    n.motion.share_told = Option::None
+    n.motion.share_route = Option::None
+  }
   // (what it said of how it flies let go with it)
-  if n.share_flight is Some(_) {
+  if n.motion.share_flight is Some(_) {
     let how = self.motion_aux().shared_how
     if mbt_compat::ordered_map_contains_mapkey(how, at) {
       how.remove(at)
     }
   }
-  n.share_flight = Option::None
-  n.in_flight = Option::None
-  if n.lift is Some(_) {
+  if n.motion.owned {
+    n.motion.share_flight = Option::None
+    n.motion.in_flight = Option::None
+  }
+  if n.motion.lift is Some(_) {
     match self.flying_of(at) {
       Some(f) => self.flight_over(f)
       Option::None => ()
     }
-    n.lift = Option::None
+    if n.motion.owned { n.motion.lift = Option::None }
     self.places_rev = self.places_rev + 1
   }
 }
@@ -3353,8 +3357,8 @@ fn Tree::feet_carried(self : Tree, slot : Int, cause : Double, way : (Double, (D
     // (done at its end as it is now, sooner or later than the Move it was said on)
     if st.come_ends == st.come_ends {
       let v = self.handle(at)
-      (m.come_off)()
-      m.come_off = v.at_moment(st.come_ends, fn() { come_done(self, v, m) })
+      (m.motion.come_off)()
+      m.motion_mut().come_off = v.at_moment(st.come_ends, fn() { come_done(self, v, m) })
       self.hand_at_end(st.come_ends)
     }
     self.marked()
@@ -3368,7 +3372,7 @@ fn Tree::lead_way(self : Tree, at : Int, way : (Double, (Double) -> Double)) -> 
   guard self.nodes[at].live else { return }
   let n = self.nodes[at]
   let st = n.flex.style
-  n.list_key_way = true
+  n.input_mut().list_key_way = true
   st.come_spec = Some(way)
   self.come_ways_lead.set(at, way)
   match st.come_group {
@@ -3406,7 +3410,7 @@ fn Tree::held_off(self : Tree, at : Int) -> (Double, Double) {
 /// Whether node `at` is drawn on a flight's way now (the new one or the old one's copy): placed in the window's terms,
 /// whatever holds it among the rest (a Tester's judges measure it so, in no row).
 pub fn Tree::lifted_at(self : Tree, at : Int) -> Bool {
-  at >= 0 && at < self.nodes.length() && self.nodes[at].live && self.nodes[at].lift is Some(_)
+  at >= 0 && at < self.nodes.length() && self.nodes[at].live && self.nodes[at].motion.lift is Some(_)
 }
 
 ///|
@@ -3489,7 +3493,7 @@ fn Tree::apart_hidden(self : Tree, at : Int) -> Bool {
   guard !apart.is_empty() && mbt_compat::ordered_map_get_mapkey(apart, at) == Some(self.nodes[at].gen) else { return false }
   let mut i = self.nodes[at].parent
   while i >= 0 {
-    match self.nodes[i].lift {
+    match self.nodes[i].motion.lift {
       Some(l) if l.box && l.old => return true
       _ => ()
     }
@@ -3529,7 +3533,7 @@ fn Tree::sharing(self : Tree) -> Bool {
 fn Tree::incoming_carry(self : Tree, all : Array[Incoming], ends : Array[Option[((Double, Double, Double, Double), (Double, Double, Double, Double))]], leads : Array[(Flight, NodeId, (Double, (Double) -> Double))]) -> Unit {
   for j, i in all {
     guard ends[j] is Some((from, to)) else { continue }
-    let led = match self.nodes[i.node.at].in_flight {
+    let led = match self.nodes[i.node.at].motion.in_flight {
       Some(fl) => mbt_compat::opt_map(mbt_compat::arr_search_by(leads, fn(l) { physical_equal(l.0, fl) }), fn(x) { leads[x] })
       Option::None => None
     }
@@ -3550,7 +3554,7 @@ fn Tree::incoming_carry(self : Tree, all : Array[Incoming], ends : Array[Option[
 /// this change, that key carried by its flight (Tree::carried), as one flying in from outside the tree carries it; one
 /// led, by its lead alone. Before any of the change sets out (Tree::incoming_carry).
 fn Tree::paired_carry(self : Tree, d : Departure, to : NodeId, leads : Array[(Flight, NodeId, (Double, (Double) -> Double))]) -> Unit {
-  guard self.alive_id(to) && self.nodes[to.at].share_flight is Some(flight) else { return }
+  guard self.alive_id(to) && self.nodes[to.at].motion.share_flight is Some(flight) else { return }
   let (late, far_of) = match self.shared_how_of(to.at) {
     Some(h) => (h.late, h.far_of)
     Option::None => (0.0, None)

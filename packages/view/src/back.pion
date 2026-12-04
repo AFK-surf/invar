@@ -54,12 +54,12 @@ pub fn BackStep::to_string(self : BackStep) -> String {
 /// takes it before any other (Tree::back_taker). Said in the place of what it followed back by (View::follows_back).
 pub fn View::takes_back(self : View, f : () -> Unit) -> View {
   guard self.live() is Some(n) else { return self }
-  if n.on_back is Option::None && n.on_back_step is Option::None {
+  if n.input.on_back is Option::None && n.input.on_back_step is Option::None {
     self.tree.backs.push(self.at)
   }
-  n.on_back = Some(f)
-  n.on_back_step = Option::None
-  n.back_said = n.back_said + 1
+  n.input_mut().on_back = Some(f)
+  if n.input.owned { n.input.on_back_step = Option::None }
+  n.set_back_said(n.life.back_said + 1)
   // (what takes back changed: what hosts the tree told, once the change is committed whole: Tree::on_modals)
   self.tree.modals_told()
   self
@@ -71,7 +71,7 @@ pub fn View::takes_back(self : View, f : () -> Unit) -> View {
 /// (Tree::back_taker). Not said, a modal layer over what holds a gesture calls it off (Tree::back_lost_in).
 pub fn View::held_back_goes_on(self : View) -> View {
   guard self.live() is Some(n) else { return self }
-  n.back_goes_on = true
+  n.input_mut().back_goes_on = true
   self
 }
 
@@ -82,12 +82,12 @@ pub fn View::held_back_goes_on(self : View) -> View {
 /// back by (View::takes_back); said anew, a gesture under way goes on to it no more.
 pub fn View::follows_back(self : View, f : (BackStep) -> Unit) -> View {
   guard self.live() is Some(n) else { return self }
-  if n.on_back is Option::None && n.on_back_step is Option::None {
+  if n.input.on_back is Option::None && n.input.on_back_step is Option::None {
     self.tree.backs.push(self.at)
   }
-  n.on_back_step = Some(f)
-  n.on_back = Option::None
-  n.back_said = n.back_said + 1
+  n.input_mut().on_back_step = Some(f)
+  if n.input.owned { n.input.on_back = Option::None }
+  n.set_back_said(n.life.back_said + 1)
   self.tree.modals_told()
   self
 }
@@ -105,7 +105,7 @@ pub fn Tree::back_taker(self : Tree) -> Option[NodeId] {
   let mut top_path : Array[Int] = []
   for at in self.backs {
     let n = self.nodes[at]
-    if !n.live || (n.on_back is Option::None && n.on_back_step is Option::None) || self.pressless_at(at) || !self.held_from_root(at) {
+    if !n.live || (n.input.on_back is Option::None && n.input.on_back_step is Option::None) || self.pressless_at(at) || !self.held_from_root(at) {
       continue
     }
     if top < 0 {
@@ -160,10 +160,10 @@ pub fn Tree::back_step(self : Tree, id : NodeId, step : BackStep, at : Double) -
   self.event(at, fn() {
     guard self.alive_id(id) else { return }
     let n = self.nodes[id.at]
-    let mine = Some((id, n.back_said))
+    let mine = Some((id, n.life.back_said))
     match step {
       BackStep::Began(_, _) | BackStep::Back => {
-        if self.pressless_at(id.at) || (n.on_back is Option::None && n.on_back_step is Option::None) {
+        if self.pressless_at(id.at) || (n.input.on_back is Option::None && n.input.on_back_step is Option::None) {
           return
         }
         if step is BackStep::Began(_, _) {
@@ -194,7 +194,7 @@ pub fn Tree::back_done(self : Tree, id : NodeId, at : Double) -> Bool {
     guard self.backing is Some((held, said)) && held == id else { return }
     // (let go of first: what it does as it is told finds no gesture held)
     self.backing = Option::None
-    guard self.alive_id(id) && self.nodes[id.at].back_said == said else { return }
+    guard self.alive_id(id) && self.nodes[id.at].life.back_said == said else { return }
     took.v = true
     back_told(self.nodes[id.at], BackStep::Back)
   })
@@ -205,7 +205,7 @@ pub fn Tree::back_done(self : Tree, id : NodeId, at : Double) -> Bool {
 /// Node `n` told back's step (Tree::back_step): what follows it each, what takes it once back done (let go, or none
 /// followed), outside any tracking.
 fn back_told(n : Node, step : BackStep) -> Unit {
-  match (n.on_back_step, n.on_back, step) {
+  match (n.input.on_back_step, n.input.on_back, step) {
     (Some(f), _, _) => signals::untracked(fn() { f(step) })
     (None, Some(f), LetGo(_, _)) | (None, Some(f), Back) => signals::untracked(f)
     _ => ()
@@ -231,7 +231,7 @@ fn Tree::back_lost_in(self : Tree, at : Int) -> Unit {
     return
   }
   self.backing = Option::None
-  if self.alive_id(id) && self.nodes[id.at].back_said == said {
+  if self.alive_id(id) && self.nodes[id.at].life.back_said == said {
     back_told(self.nodes[id.at], BackStep::CalledOff)
   }
 }
@@ -242,13 +242,13 @@ fn Tree::back_lost_in(self : Tree, at : Int) -> Unit {
 /// it before any other (Tree::forward_taker). Said in the place of what it followed forward by (View::follows_forward).
 pub fn View::takes_forward(self : View, when? : () -> Bool, f : () -> Unit) -> View {
   guard self.live() is Some(n) else { return self }
-  if n.on_forward is Option::None && n.on_forward_step is Option::None {
+  if n.input.on_forward is Option::None && n.input.on_forward_step is Option::None {
     self.tree.forwards.push(self.at)
   }
-  n.on_forward = Some(f)
-  n.on_forward_step = Option::None
-  n.forward_when = when
-  n.forward_said = n.forward_said + 1
+  n.input_mut().on_forward = Some(f)
+  if n.input.owned { n.input.on_forward_step = Option::None }
+  n.set_forward_when(when)
+  n.set_forward_said(n.life.forward_said + 1)
   self
 }
 
@@ -259,19 +259,19 @@ pub fn View::takes_forward(self : View, when? : () -> Bool, f : () -> Unit) -> V
 /// said anew, a gesture under way goes on to it no more.
 pub fn View::follows_forward(self : View, when? : () -> Bool, f : (BackStep) -> Unit) -> View {
   guard self.live() is Some(n) else { return self }
-  if n.on_forward is Option::None && n.on_forward_step is Option::None {
+  if n.input.on_forward is Option::None && n.input.on_forward_step is Option::None {
     self.tree.forwards.push(self.at)
   }
-  n.on_forward_step = Some(f)
-  n.on_forward = Option::None
-  n.forward_when = when
-  n.forward_said = n.forward_said + 1
+  n.input_mut().on_forward_step = Some(f)
+  if n.input.owned { n.input.on_forward = Option::None }
+  n.set_forward_when(when)
+  n.set_forward_said(n.life.forward_said + 1)
   self
 }
 
 ///|
 fn forward_node_ready(n : Node) -> Bool {
-  match n.forward_when {
+  match n.input.forward_when {
     Some(when) => signals::untracked(when)
     Option::None => true
   }
@@ -289,7 +289,7 @@ pub fn Tree::forward_taker(self : Tree) -> Option[NodeId] {
   for at in self.forwards {
     let n = self.nodes[at]
     if !n.live ||
-    (n.on_forward is Option::None && n.on_forward_step is Option::None) ||
+    (n.input.on_forward is Option::None && n.input.on_forward_step is Option::None) ||
     self.pressless_at(at) ||
     !self.held_from_root(at) ||
     !forward_node_ready(n) {
@@ -329,10 +329,10 @@ pub fn Tree::forward_step(self : Tree, id : NodeId, step : BackStep, at : Double
   self.event(at, fn() {
     guard self.alive_id(id) else { return }
     let n = self.nodes[id.at]
-    let mine = Some((id, n.forward_said))
+    let mine = Some((id, n.life.forward_said))
     match step {
       BackStep::Began(_, _) | BackStep::Back => {
-        if self.pressless_at(id.at) || (n.on_forward is Option::None && n.on_forward_step is Option::None) || !forward_node_ready(n) {
+        if self.pressless_at(id.at) || (n.input.on_forward is Option::None && n.input.on_forward_step is Option::None) || !forward_node_ready(n) {
           return
         }
         if step is BackStep::Began(_, _) {
@@ -354,7 +354,7 @@ pub fn Tree::forward_step(self : Tree, id : NodeId, step : BackStep, at : Double
 
 ///|
 fn forward_told(n : Node, step : BackStep) -> Unit {
-  match (n.on_forward_step, n.on_forward, step) {
+  match (n.input.on_forward_step, n.input.on_forward, step) {
     (Some(f), _, _) => signals::untracked(fn() { f(step) })
     (None, Some(f), LetGo(_, _)) | (None, Some(f), Back) => signals::untracked(f)
     _ => ()
@@ -380,7 +380,7 @@ fn Tree::forward_lost_in(self : Tree, at : Int) -> Unit {
     return
   }
   self.forwarding = Option::None
-  if self.alive_id(id) && self.nodes[id.at].forward_said == said {
+  if self.alive_id(id) && self.nodes[id.at].life.forward_said == said {
     forward_told(self.nodes[id.at], BackStep::CalledOff)
   }
 }
@@ -392,6 +392,6 @@ fn Tree::forward_lost_in(self : Tree, at : Int) -> Unit {
 /// field's or anything else's under it.
 pub fn View::leaves_typing(self : View) -> View {
   guard self.live() is Some(n) else { return self }
-  n.leaves_typing = true
+  n.input_mut().leaves_typing = true
   self
 }

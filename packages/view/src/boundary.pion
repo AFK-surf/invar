@@ -51,7 +51,7 @@ pub fn Tree::fault(self : Tree, id : NodeId, said : String) -> Unit {
 fn Tree::fault_boundary_only(self : Tree, id : NodeId, said : String) -> Unit {
   let mut at = if self.alive_id(id) { id.at } else { -1 }
   while at >= 0 {
-    match self.nodes[at].fault_to {
+    match self.nodes[at].life.fault_to {
       Some(f) => {
         f(said)
         return
@@ -74,7 +74,7 @@ pub fn View::fault(self : View, said : String) -> Unit {
 pub fn View::faults_to(self : View, shown : (String) -> Unit) -> View {
   guard self.live() is Some(n) else { return self }
   let told = mbt_compat::ref_new(false)
-  n.fault_to = Some(fn(said) {
+  n.life_mut().fault_to = Some(fn(said) {
     if !told.v {
       told.v = true
       self.at_moment(self.tree.logic_said(), fn() { shown(said) }) |> ignore

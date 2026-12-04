@@ -3,7 +3,7 @@ import "mbt_compat"
 
 // Per-Tree auxiliary caches for hot view operations (layout dirty-mark early stop, O(1) alone_due dedup,
 // O(1) drawn-pivot guard, O(1) marked_up kids-seek early stop, and lazy memoized `estimate_origin_x`),
-// kept beside `Tree` so `Tree` and `Node` C struct layouts stay unchanged.
+// held by the tree itself (Tree's `perf`): read with no lookup, let go with it.
 
 ///|
 struct PerfAux {
@@ -65,6 +65,10 @@ struct PerfAux {
   // holder: Tree::pressless_own_at and Tree::drawn_clear_of answer at once where none is (zz_invar_hit_hot.pion)
   mut pressless_marks : Int
   mut drawn_clears : Int
+  // INVAR-EXT: of those, how many are drawn clear of each node (by its index: View::drawn_clear_of's `by`), so that
+  // Tree::drawn_clear_of answers at once for a `by` none is drawn clear of (a column's bar drawn clear of its column
+  // leaves every other asked of none)
+  drawn_clear_bys : Array[Int]
   // INVAR-EXT: Tree::projected's chain, a stack each call pushes onto and cuts back to where it found it (nested calls
   // from what a column's offset or a flight reads keep theirs above it)
   projected_buf : Array[Int]
@@ -75,160 +79,205 @@ struct PerfAux {
   wheel_marks : Array[Int]
   mut wheel_epoch : Int
   mut wheel_walking : Int
+  // INVAR-EXT: where each holder is placed (x, y, alpha, scale: 4 a node), kept through a pass that asks it of many it
+  // holds (Tree::withins_told: Tree::projected, nothing sticking or flying), stamped by the pass's epoch; on only for it
+  mut proj_memo_on : Bool
+  mut proj_memo_epoch : Int
+  proj_memo_seen : Array[Int]
+  proj_memo_v : Array[Double]
+  // INVAR-EXT: cleared as its tree is disposed (Tree::perf_aux_clear): none to Tree::perf_aux_opt till it is used again
+  mut cleared : Bool
 }
 
 ///|
-// kept across runs: per-Tree side table + 1-slot MRU cache, cleared on `Tree::dispose`
-// moved to 00_init_order.pion: tree_perf_auxs
+fn perf_aux_new() -> PerfAux {
+  PerfAux::{
+    layout_mark_epoch: 1,
+    layout_mark_seen: [],
+    alone_epoch: 1,
+    alone_queued_epoch: [],
+    drawn_pivots: 0,
+    kids_seek_epoch: 1,
+    kids_seek_seen: [],
+    measuring_at: -1,
+    measuring_ox_ready: false,
+    ox_rev: 1,
+    ox_cache_rev: 0,
+    ox_cache_places_rev: -1,
+    ox_cache_draws_rev: -1,
+    ox_cache_flex_gen: -1,
+    ox_cache_epoch: 1,
+    ox_eval_ok: true,
+    ox_unplaced_epoch: [],
+    ox_unplaced_val: [],
+    ox_placed_epoch: [],
+    ox_placed_val: [],
+    is_reused_slot: [],
+    reused_root_epoch: 1,
+    reused_root_seen: [],
+    reused_root_val: [],
+    reused_epoch_val: [],
+    reused_root_path: [],
+    comes_rev: 1,
+    comes_flow_rev: 0,
+    comes_flow_places_rev: -1,
+    comes_flow_draws_rev: -1,
+    comes_flow_draws_any_rev: -1,
+    comes_flow_flex_gen: -1,
+    comes_flow_epoch: 1,
+    comes_flow_seen: [],
+    comes_flow_val: [],
+    come_set_out_rev: 0,
+    come_set_out_places_rev: -1,
+    come_set_out_draws_any_rev: -1,
+    come_set_out_epoch: 1,
+    come_set_out_time: 0.0,
+    come_set_out_has_future: false,
+    come_set_out_seen: [],
+    come_set_out_val: [],
+    come_set_out_left: [],
+    paint_map_bits: [],
+    hand_ends_arr: [],
+    hand_ends_max: -1.0,
+    drag_destination: Option::None,
+    margin_items: mbt_compat::ordered_map_new(),
+    pressless_marks: 0,
+    drawn_clears: 0,
+    drawn_clear_bys: [],
+    projected_buf: [],
+    wheel_nodes: [],
+    wheel_marks: [],
+    wheel_epoch: 0,
+    wheel_walking: 0,
+    proj_memo_on: false,
+    proj_memo_epoch: 1,
+    proj_memo_seen: [],
+    proj_memo_v: [],
+    cleared: false,
+  }
+}
 
 ///|
-// kept across runs: 1-slot MRU cache for `Tree::perf_aux` / `perf_aux_opt`, cleared on `Tree::dispose`
-// moved to 00_init_order.pion: last_perf_aux
+/// Back to as it was made, everything it kept let go.
+fn PerfAux::reset(self : PerfAux) -> Unit {
+  self.layout_mark_epoch = 1
+  self.layout_mark_seen.clear()
+  self.alone_epoch = 1
+  self.alone_queued_epoch.clear()
+  self.drawn_pivots = 0
+  self.kids_seek_epoch = 1
+  self.kids_seek_seen.clear()
+  self.measuring_at = -1
+  self.measuring_ox_ready = false
+  self.ox_rev = 1
+  self.ox_cache_rev = 0
+  self.ox_cache_places_rev = -1
+  self.ox_cache_draws_rev = -1
+  self.ox_cache_flex_gen = -1
+  self.ox_cache_epoch = 1
+  self.ox_eval_ok = true
+  self.ox_unplaced_epoch.clear()
+  self.ox_unplaced_val.clear()
+  self.ox_placed_epoch.clear()
+  self.ox_placed_val.clear()
+  self.is_reused_slot.clear()
+  self.reused_root_epoch = 1
+  self.reused_root_seen.clear()
+  self.reused_root_val.clear()
+  self.reused_epoch_val.clear()
+  self.reused_root_path.clear()
+  self.comes_rev = 1
+  self.comes_flow_rev = 0
+  self.comes_flow_places_rev = -1
+  self.comes_flow_draws_rev = -1
+  self.comes_flow_draws_any_rev = -1
+  self.comes_flow_flex_gen = -1
+  self.comes_flow_epoch = 1
+  self.comes_flow_seen.clear()
+  self.comes_flow_val.clear()
+  self.come_set_out_rev = 0
+  self.come_set_out_places_rev = -1
+  self.come_set_out_draws_any_rev = -1
+  self.come_set_out_epoch = 1
+  self.come_set_out_time = 0.0
+  self.come_set_out_has_future = false
+  self.come_set_out_seen.clear()
+  self.come_set_out_val.clear()
+  self.come_set_out_left.clear()
+  self.paint_map_bits.clear()
+  self.hand_ends_arr.clear()
+  self.hand_ends_max = -1.0
+  self.drag_destination = Option::None
+  self.margin_items.clear()
+  self.pressless_marks = 0
+  self.drawn_clears = 0
+  self.drawn_clear_bys.clear()
+  self.projected_buf.clear()
+  self.wheel_nodes.clear()
+  self.wheel_marks.clear()
+  self.wheel_epoch = 0
+  self.wheel_walking = 0
+  self.proj_memo_on = false
+  self.proj_memo_epoch = 1
+  self.proj_memo_seen.clear()
+  self.proj_memo_v.clear()
+}
 
 ///|
-// kept across runs: zero-alloc scratch accumulators reset at the start of every `estimate_row_before_fast` call
-// moved to 00_init_order.pion: est_row_acc
-
-///|
-// kept across runs: zero-alloc scratch counter reset at the start of every `estimate_row_before_fast` call
-// moved to 00_init_order.pion: est_row_count
-
-///|
-// INVAR-EXT: key by Tree.phys_id instead of Tree reference so module global never freezes Tree
+// INVAR-EXT: the tree's own (Tree's `perf`), none once the tree is disposed till it is used again
 fn Tree::perf_aux_opt(self : Tree) -> Option[PerfAux] {
-  let tid = self.phys_id
-  match last_perf_aux.v {
-    Some((t, aux)) if t == tid => return Some(aux)
-    _ => ()
+  let aux = self.perf
+  if aux.cleared {
+    Option::None
+  } else {
+    Some(aux)
   }
-  for entry in tree_perf_auxs.v {
-    if entry.0 == tid {
-      last_perf_aux.v = Some(entry)
-      return Some(entry.1)
-    }
-  }
-  Option::None
 }
 
 ///|
 fn Tree::perf_aux(self : Tree) -> PerfAux {
-  match self.perf_aux_opt() {
-    Some(aux) => aux
-    Option::None => {
-      let aux : PerfAux = PerfAux::{
-        layout_mark_epoch: 1,
-        layout_mark_seen: [],
-        alone_epoch: 1,
-        alone_queued_epoch: [],
-        drawn_pivots: 0,
-        kids_seek_epoch: 1,
-        kids_seek_seen: [],
-        measuring_at: -1,
-        measuring_ox_ready: false,
-        ox_rev: 1,
-        ox_cache_rev: 0,
-        ox_cache_places_rev: -1,
-        ox_cache_draws_rev: -1,
-        ox_cache_flex_gen: -1,
-        ox_cache_epoch: 1,
-        ox_eval_ok: true,
-        ox_unplaced_epoch: [],
-        ox_unplaced_val: [],
-        ox_placed_epoch: [],
-        ox_placed_val: [],
-        is_reused_slot: [],
-        reused_root_epoch: 1,
-        reused_root_seen: [],
-        reused_root_val: [],
-        reused_epoch_val: [],
-        reused_root_path: [],
-        comes_rev: 1,
-        comes_flow_rev: 0,
-        comes_flow_places_rev: -1,
-        comes_flow_draws_rev: -1,
-        comes_flow_draws_any_rev: -1,
-        comes_flow_flex_gen: -1,
-        comes_flow_epoch: 1,
-        comes_flow_seen: [],
-        comes_flow_val: [],
-        come_set_out_rev: 0,
-        come_set_out_places_rev: -1,
-        come_set_out_draws_any_rev: -1,
-        come_set_out_epoch: 1,
-        come_set_out_time: 0.0,
-        come_set_out_has_future: false,
-        come_set_out_seen: [],
-        come_set_out_val: [],
-        come_set_out_left: [],
-        paint_map_bits: [],
-        hand_ends_arr: [],
-        hand_ends_max: -1.0,
-        drag_destination: Option::None,
-        margin_items: mbt_compat::ordered_map_new(),
-        pressless_marks: 0,
-        drawn_clears: 0,
-        projected_buf: [],
-        wheel_nodes: [],
-        wheel_marks: [],
-        wheel_epoch: 0,
-        wheel_walking: 0,
-      }
-      let pair = (self.phys_id, aux)
-      tree_perf_auxs.v.push(pair)
-      last_perf_aux.v = Some(pair)
-      aux
-    }
+  let aux = self.perf
+  if aux.cleared {
+    aux.cleared = false
   }
+  aux
 }
 
 ///|
 fn Tree::perf_aux_clear(self : Tree) -> Unit {
-  let tid = self.phys_id
-  match last_perf_aux.v {
-    Some((t, _)) if t == tid => last_perf_aux.v = Option::None
-    _ => ()
+  let aux = self.perf
+  aux.reset()
+  aux.cleared = true
+}
+
+///|
+/// Whether where node `at` is placed is kept in this pass (Tree::projected).
+fn proj_memo_has(aux : PerfAux, at : Int) -> Bool {
+  at < aux.proj_memo_seen.length() && aux.proj_memo_seen[at] == aux.proj_memo_epoch
+}
+
+///|
+fn proj_memo_put(aux : PerfAux, at : Int, x : Double, y : Double, a : Double, s : Double) -> Unit {
+  let seen = aux.proj_memo_seen
+  let v = aux.proj_memo_v
+  while seen.length() <= at {
+    seen.push(0)
+    v.push(0.0)
+    v.push(0.0)
+    v.push(0.0)
+    v.push(1.0)
   }
-  let arr = tree_perf_auxs.v
-  let mut found = -1
-  for let mut i = 0; i < arr.length(); i = i + 1 {
-    if arr[i].0 == tid {
-      found = i
-      break
-    }
-  }
-  if found >= 0 {
-    let (_, aux) = mbt_compat::arr_remove(arr, found)
-    aux.layout_mark_seen.clear()
-    aux.alone_queued_epoch.clear()
-    aux.kids_seek_seen.clear()
-    aux.ox_unplaced_epoch.clear()
-    aux.ox_unplaced_val.clear()
-    aux.ox_placed_epoch.clear()
-    aux.ox_placed_val.clear()
-    aux.is_reused_slot.clear()
-    aux.reused_root_seen.clear()
-    aux.reused_root_val.clear()
-    aux.reused_epoch_val.clear()
-    aux.reused_root_path.clear()
-    aux.comes_flow_seen.clear()
-    aux.comes_flow_val.clear()
-    aux.come_set_out_seen.clear()
-    aux.come_set_out_val.clear()
-    aux.come_set_out_left.clear()
-    aux.paint_map_bits.clear()
-    aux.hand_ends_arr.clear()
-    aux.hand_ends_max = -1.0
-    aux.drag_destination = Option::None
-    aux.margin_items.clear()
-    aux.pressless_marks = 0
-    aux.drawn_clears = 0
-    aux.projected_buf.clear()
-    aux.wheel_nodes.clear()
-    aux.wheel_marks.clear()
-    aux.wheel_epoch = 0
-    aux.wheel_walking = 0
-    { let __mbt_r = tree_perf_auxs; __mbt_r.v = (if arr.is_empty() { [] } else { arr.copy() }) }
-  }
+  seen[at] = aux.proj_memo_epoch
+  v[at * 4] = x
+  v[at * 4 + 1] = y
+  v[at * 4 + 2] = a
+  v[at * 4 + 3] = s
+}
+
+///|
+/// What was kept of where holders are placed no longer holds (something was told, and may have moved anything).
+fn proj_memo_forget(aux : PerfAux) -> Unit {
+  aux.proj_memo_epoch = next_epoch(aux.proj_memo_epoch, aux.proj_memo_seen)
 }
 
 ///|
@@ -613,7 +662,7 @@ fn Tree::ox_eval_placed(self : Tree, aux : PerfAux, epoch : Int, start : Int) ->
   let mut self_x = m.lx
   let mut cacheable = true
   if m.scroll_off is Some(_) {
-    self_x = self_x + self.scroll_off_now(m).0
+    self_x = self_x + self.scroll_off_x_now(m)
     cacheable = false
   }
   let above_x = self.ox_eval_placed(aux, epoch, m.parent)
@@ -644,7 +693,7 @@ fn Tree::ox_eval(self : Tree, aux : PerfAux, epoch : Int, at : Int) -> Double {
     let mut self_x = n.lx
     let mut cacheable = true
     if n.scroll_off is Some(_) {
-      self_x = self_x + self.scroll_off_now(n).0
+      self_x = self_x + self.scroll_off_x_now(n)
       cacheable = false
     }
     let above_x = self.ox_eval_placed(aux, epoch, n.parent)
@@ -784,28 +833,18 @@ fn Tree::hand_ends_max(self : Tree) -> Double {
   if self.hand_ends.is_empty() {
     return -1.0
   }
-  let tid = self.phys_id
-  match last_perf_aux.v {
-    Some((t, aux)) if t == tid => aux.hand_ends_max
-    _ =>
-      match self.perf_aux_opt() {
-        Some(aux) => aux.hand_ends_max
-        Option::None => self.hand_ends_scan_fallback()
-      }
+  match self.perf_aux_opt() {
+    Some(aux) => aux.hand_ends_max
+    Option::None => self.hand_ends_scan_fallback()
   }
 }
 
 ///|
 // INVAR-EXT: Perf-87 fused paint_map_bits fetch and per-node PAINT_* bitmask computation
 fn Tree::paint_map_bits_arr(self : Tree) -> Array[Int] {
-  let tid = self.phys_id
-  match last_perf_aux.v {
-    Some((t, aux)) if t == tid => aux.paint_map_bits
-    _ =>
-      match self.perf_aux_opt() {
-        Some(aux) => aux.paint_map_bits
-        Option::None => empty_paint_bits
-      }
+  match self.perf_aux_opt() {
+    Some(aux) => aux.paint_map_bits
+    Option::None => empty_paint_bits
   }
 }
 
@@ -825,7 +864,7 @@ fn Tree::node_paint_flags_fast(
   if look.turn != 0.0 {
     flags = flags | PAINT_TURN
   }
-  let fi1 = n.flip_in.1
+  let fi1 = n.motion.flip_in.1
   if fi1 != 0.0 {
     flags = flags | PAINT_GROUND_DRAWN
     if fi1 > 0.0 {
@@ -837,13 +876,13 @@ fn Tree::node_paint_flags_fast(
     look.ground_drawn.dw != 0.0 ||
     look.ground_drawn.dh != 0.0 ||
     look.ground_drawn.corners is Some(_) ||
-    n.overlay_ground_drawn is Some(_) ||
-    n.overlay_ground_drawn_fn is Some(_) ||
-    n.flip_across.1 != 0.0 ||
-    n.flip_round is Some(_) {
+    n.motion.overlay_ground_drawn is Some(_) ||
+    n.motion.overlay_ground_drawn_fn is Some(_) ||
+    n.motion.flip_across.1 != 0.0 ||
+    n.motion.flip_round is Some(_) {
     flags = flags | PAINT_GROUND_DRAWN
   }
-  let has_lift = flying && n.lift is Some(_)
+  let has_lift = flying && n.motion.lift is Some(_)
   if has_lift {
     flags = flags | PAINT_LIFT
   }
@@ -860,7 +899,7 @@ fn Tree::node_paint_flags_fast(
   if look.stretch != 0.0 {
     flags = flags | PAINT_STRETCH
   }
-  if n.over_scrim {
+  if n.input.over_scrim {
     flags = flags | PAINT_OVER_SCRIM
   }
   let mut is_sec_slot = false
@@ -882,7 +921,7 @@ fn Tree::node_paint_flags_fast(
   // INVAR-EXT: Perf-88 reuse non-slot order_holder when neither lifted nor deferred section slot
   if holder_at >= 0 && !has_lift && !is_sec_slot {
     if holder_at == 0 {
-      if at > 0 && !n.slot && (n.over_all || n.stack >= 0) {
+      if at > 0 && !n.slot && (n.input.over_all || n.motion.stack >= 0) {
         flags = flags | PAINT_ROOT_STACK
       }
     } else if holder_at < paint_bits_len && (paint_bits[holder_at] & paint_map_scroll_held) != 0 {
@@ -896,7 +935,7 @@ fn Tree::node_paint_flags_fast(
   }
   let mut p = n.parent
   if p == 0 {
-    if at > 0 && !n.slot && (n.over_all || n.stack >= 0) {
+    if at > 0 && !n.slot && (n.input.over_all || n.motion.stack >= 0) {
       flags = flags | PAINT_ROOT_STACK
     }
   } else if p > 0 {
@@ -911,7 +950,7 @@ fn Tree::node_paint_flags_fast(
         pn = nodes[p]
       }
       if p == 0 {
-        if at > 0 && !n.slot && (n.over_all || n.stack >= 0) {
+        if at > 0 && !n.slot && (n.input.over_all || n.motion.stack >= 0) {
           flags = flags | PAINT_ROOT_STACK
         }
       } else if p > 0 && p < paint_bits_len && (paint_bits[p] & paint_map_scroll_held) != 0 {
