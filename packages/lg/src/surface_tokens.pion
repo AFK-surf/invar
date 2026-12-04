@@ -350,6 +350,7 @@ pub fn surface_code_block_node(
             }
             let _ = w
             .words_runs(code_runs, look=words_at(12.5, weight=400, wrap=false))
+            .words_breaks(view::Live::Is(true))
             .ink(view::Live::By(fn() { surface().ink }))
           })
         },
