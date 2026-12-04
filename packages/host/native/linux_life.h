@@ -30,6 +30,7 @@
 #include <errno.h>
 #include <signal.h>
 #include "mini_json.h"  // the menu the app gives (menu_setup)
+#include "single_instance_env.h"
 
 static GtkApplication *life_app;  // the app's, registered as the program started (NULL: the program is none)
 static char *started_link;        // the link the program was started with (NULL: none)
@@ -338,6 +339,14 @@ static int window_run(void) {
   return w && *w;
 }
 
+static int single_instance_disabled(void) {
+  return mb_single_instance_disabled_str(getenv("MBUI_NO_SINGLE_INSTANCE"));
+}
+
+static int single_instance_deferred(void) {
+  return mb_single_instance_deferred_str(getenv("MBUI_SINGLE_INSTANCE"));
+}
+
 // Another window of the app's (@hostapi.window_open): the program run again (/proc/self/exe), its environment this
 // one's with MBUI_WINDOW=<what>; a run of its own beside this one (window_run), ending as its window closes or as this
 // run ends. (GLib reaps it: no G_SPAWN_DO_NOT_REAP_CHILD.) Its stdin is a pipe from this run (MBUI_WINDOW_OF says so): a
@@ -445,15 +454,15 @@ static void on_life_quit(GSimpleAction *q, GVariant *v, gpointer data) {
   quit();
 }
 
-// As the program starts, before main (its constructors): whether it is the app's one run (else it has handed what it
-// was started with over to the one that runs, and ends here).
-__attribute__((constructor)) static void life_begin(void) {
+static int life_single_checked;
+
+static void life_ensure_single(void) {
+  if (life_single_checked) return;
+  life_single_checked = 1;
   const char *id = app_id();
   if (!*id) return;
-  // what the desktop knows its window by (Wayland's app id, X11's class), its icon's name
-  g_set_prgname(id);
-  // (a window of its own: beside the one run, not handed to it)
-  if (window_run()) return;
+  // (a window of its own, or single-instance opted out: runs beside any existing instance, not handed to it)
+  if (window_run() || single_instance_disabled()) return;
   if (!g_application_id_is_valid(id)) {
     fprintf(stdout, "linux: MBUI_APP_ID %s is no application id: not once for its person\n", id);
     fflush(stdout);
@@ -496,6 +505,16 @@ __attribute__((constructor)) static void life_begin(void) {
   fprintf(stdout, "linux: the app runs already: handed to it%s\n", started_link ? " with a link" : "");
   fflush(stdout);
   exit(0);
+}
+
+// As the program starts, before main (its constructors): set prgname and, unless MBUI_SINGLE_INSTANCE=gui
+// defers registration to mb_host_run(), check whether this is the app's one run.
+__attribute__((constructor)) static void life_begin(void) {
+  const char *id = app_id();
+  if (!*id) return;
+  // what the desktop knows its window by (Wayland's app id, X11's class), its icon's name
+  g_set_prgname(id);
+  if (!single_instance_deferred()) life_ensure_single();
 }
 
 // ---- its icon among the desktop's apps' icons (StatusNotifierItem), and its menu (dbusmenu) ----

@@ -1521,7 +1521,9 @@ void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointe
   mb_cb = (mb_callbacks){frame, pointer_fn, wheel_fn, key, text};
   script = getenv("MBUI_SCRIPT");
   shot_dir = _wgetenv(L"MBUI_SHOT_DIR");
-  // (an app's console, its one run and its identity: decided as the program started, win_life.h life_begin)
+  // (an app's console is attached in win_life.h life_begin; single-instance/identity/logs run there by
+  // default, or here when MBUI_SINGLE_INSTANCE=gui defers GUI lifecycle past CLI argument handling)
+  life_ensure_started();
   SetConsoleOutputCP(CP_UTF8);
   SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
   // (OLE's, for the drop target: COM's single-threaded apartment with it)
