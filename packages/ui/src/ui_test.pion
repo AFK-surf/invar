@@ -945,7 +945,7 @@ test "36c a box's edge is drawn over what it holds" {
         edge_at = i
       } else if sc.inst[b + 11] > 0.9 {
         ground_at = i
-        debug_assert(sc.inst[b + 6] == 0.0 || sc.inst[b + 15] == 0.0, "the ground under its child keeps only its fill")
+        debug_assert(sc.inst[b + 6] == 0.0 || sc.inst[b + 15] <= 0.0, "the ground under its child keeps only its fill (negative c2.a carries Pass 2 ring alpha)")
       }
     }
     i += 1

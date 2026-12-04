@@ -2618,6 +2618,94 @@ int main(void) {
           printf("gles_render: glass_levels_floor_and_shrink_hysteresis ok\n");
         }
       }
+
+      // 2-pass border_over / edge_after Porter-Duff inverse compensation parity vs single-pass
+      // at 1x and 2x across: same-color, dark, semi-transparent bg + opaque/translucent border,
+      // rounded parent clip (cover<1), plus unsplit leaf transparent border AA preservation.
+      {
+        int f0 = failed;
+        double saved_w = cur_w, saved_h = cur_h, saved_sc = cur_scale;
+        int max_diff_1x = 0, max_diff_2x = 0, leaf_mid_1x = 0;
+        double scales[2] = {1.0, 2.0};
+        for (int si = 0; si < 2; si++) {
+          double sc = scales[si];
+          cur_scale = sc;
+          cur_w = (double)fb_w / sc;
+          cur_h = (double)fb_h / sc;
+          double bg_v = 25.0 / 255.0;
+          double inst[16 * MB_INST];
+          int n = 0;
+          struct { double bg, bga, oc, oca; int rclip; } cards[5] = {
+            { 242.0/255.0, 1.0, 242.0/255.0, 1.0,  0 },
+            { 242.0/255.0, 1.0,  40.0/255.0, 1.0,  0 },
+            { 242.0/255.0, 0.5,  40.0/255.0, 1.0,  0 }, // semi-transparent bg + opaque border
+            { 242.0/255.0, 0.3, 123.0/255.0, 0.51, 0 }, // semi-transparent bg + translucent border
+            { 242.0/255.0, 0.5,  40.0/255.0, 1.0,  1 }, // rounded parent clip (cover<1)
+          };
+          for (int i = 0; i < 5; i++) {
+            double x = 4.0 + i * 28.0;
+            double *p1 = inst + (n++) * MB_INST;
+            rect_at(p1, x, 10.0, 24.0, 32.0, 0, cards[i].bg, cards[i].bg, cards[i].bg, 0, cur_w, cur_h);
+            p1[4] = 7.0; p1[6] = 1.0; p1[11] = cards[i].bga; p1[15] = -cards[i].oca;
+            p1[36] = p1[37] = p1[38] = p1[39] = 7.0;
+            double *p2 = inst + (n++) * MB_INST;
+            rect_at(p2, x, 10.0, 24.0, 32.0, 0, 0.0, 0.0, 0.0, 0, cur_w, cur_h);
+            p2[4] = 7.0; p2[6] = 1.0; p2[11] = 0.0;
+            p2[12] = cards[i].oc; p2[13] = cards[i].oc; p2[14] = cards[i].oc; p2[15] = cards[i].oca;
+            p2[36] = p2[37] = p2[38] = p2[39] = 7.0;
+            double *rf = inst + (n++) * MB_INST;
+            rect_at(rf, x, 56.0, 24.0, 32.0, 0, cards[i].bg, cards[i].bg, cards[i].bg, 0, cur_w, cur_h);
+            rf[4] = 7.0; rf[6] = 1.0; rf[11] = cards[i].bga;
+            rf[12] = cards[i].oc; rf[13] = cards[i].oc; rf[14] = cards[i].oc; rf[15] = cards[i].oca;
+            rf[36] = rf[37] = rf[38] = rf[39] = 7.0;
+            if (cards[i].rclip) {
+              double *arr[3] = {p1, p2, rf};
+              double ys[3] = {10.0, 10.0, 56.0};
+              for (int k = 0; k < 3; k++) {
+                arr[k][16] = x + 0.5; arr[k][17] = ys[k] + 0.5;
+                arr[k][18] = x + 23.5; arr[k][19] = ys[k] + 31.5;
+                arr[k][24] = arr[k][25] = arr[k][26] = arr[k][27] = 8.0;
+              }
+            }
+          }
+          // Leaf transparent border (bw=1, c2.a=0, no Pass 2) below reference row
+          double *lf = inst + (n++) * MB_INST;
+          rect_at(lf, 10.5, 110.0, 30.0, 32.0, 0, 242.0/255.0, 242.0/255.0, 242.0/255.0, 0, cur_w, cur_h);
+          lf[4] = 8.0; lf[6] = 1.0; lf[11] = 1.0; lf[15] = 0.0;
+          lf[36] = lf[37] = lf[38] = lf[39] = 8.0;
+
+          glass_forget(); canvas_lost();
+          gl_present(inst, n, bg_v, bg_v, bg_v);
+          unsigned char *px = pixels_of_fb(test_fb);
+          int md = 0;
+          int y_top = (int)(8.0 * sc), y_bot = (int)(54.0 * sc), rh = (int)(36.0 * sc);
+          int max_x = (int)(146.0 * sc);
+          if (max_x > fb_w) max_x = fb_w;
+          for (int dy = 0; dy < rh; dy++) {
+            int row_top = fb_h - 1 - (y_top + dy);
+            int row_bot = fb_h - 1 - (y_bot + dy);
+            for (int x = 0; x < max_x; x++) {
+              int d = abs((int)px[((size_t)row_top * (size_t)fb_w + (size_t)x) * 4u] -
+                          (int)px[((size_t)row_bot * (size_t)fb_w + (size_t)x) * 4u]);
+              if (d > md) md = d;
+            }
+          }
+          if (si == 0) {
+            int row_lf = fb_h - 1 - 126;
+            leaf_mid_1x = px[((size_t)row_lf * (size_t)fb_w + 11u) * 4u];
+            CHECK(leaf_mid_1x >= 120 && leaf_mid_1x <= 148);
+          }
+          free(px);
+          if (si == 0) max_diff_1x = md; else max_diff_2x = md;
+          CHECK(md <= 2);
+        }
+        cur_w = saved_w; cur_h = saved_h; cur_scale = saved_sc;
+        CHECK(feedback_loops == 0 && glGetError() == GL_NO_ERROR);
+        if (failed == f0) {
+          printf("gles_render: border_over_2pass_parity ok (max_diff_1x=%d max_diff_2x=%d leaf_aa=%d)\n",
+                 max_diff_1x, max_diff_2x, leaf_mid_1x);
+        }
+      }
     }
   }
 

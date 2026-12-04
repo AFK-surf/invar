@@ -1569,6 +1569,78 @@ static int run_warp_smoke(void) {
     ok &= v19_ok;
   }
 
+  // V20-Border-Over-Seam: D3D11 WARP pixel parity for 2-pass border_over / edge_after vs single-pass
+  // at 1x and 2x across same-color, contrasting gray/dark borders, and fading opacity (alpha=0.5).
+  {
+    static uint8_t pbuf[320 * 240 * 4];
+    int max_diff_1x = 0, max_diff_2x = 0, leaf_mid_1x = 0, v20_ok = 1;
+    double scales[2] = {1.0, 2.0};
+    for (int si = 0; si < 2; si++) {
+      double sc = scales[si];
+      int rw = (int)(160.0 * sc), rh_fb = (int)(120.0 * sc);
+      double bg_v = 25.0 / 255.0;
+      double inst[16 * INST_SIZE];
+      int n = 0;
+      struct { double bg, bga, oc, oca; int rclip; } cards[5] = {
+        { 242.0/255.0, 1.0, 242.0/255.0, 1.0,  0 },
+        { 242.0/255.0, 1.0,  40.0/255.0, 1.0,  0 },
+        { 242.0/255.0, 0.5,  40.0/255.0, 1.0,  0 },
+        { 242.0/255.0, 0.3, 123.0/255.0, 0.51, 0 },
+        { 242.0/255.0, 0.5,  40.0/255.0, 1.0,  1 },
+      };
+      for (int i = 0; i < 5; i++) {
+        double x = 4.0 + i * 30.0;
+        int i1 = n;
+        push_inst(inst, &n, x, 6.0, 26.0, 28.0, 7.0, 0.0, 1.0, 0.0,
+                  cards[i].bg, cards[i].bg, cards[i].bg, cards[i].bga, 0.0, 0.0, 0.0, -cards[i].oca, 0.0, 0.0, 0.0, 0.0);
+        inst[i1 * INST_SIZE + 36] = inst[i1 * INST_SIZE + 37] = inst[i1 * INST_SIZE + 38] = inst[i1 * INST_SIZE + 39] = 7.0;
+        int i2 = n;
+        push_inst(inst, &n, x, 6.0, 26.0, 28.0, 7.0, 0.0, 1.0, 0.0,
+                  0.0, 0.0, 0.0, 0.0, cards[i].oc, cards[i].oc, cards[i].oc, cards[i].oca, 0.0, 0.0, 0.0, 0.0);
+        inst[i2 * INST_SIZE + 36] = inst[i2 * INST_SIZE + 37] = inst[i2 * INST_SIZE + 38] = inst[i2 * INST_SIZE + 39] = 7.0;
+        int ir = n;
+        push_inst(inst, &n, x, 42.0, 26.0, 28.0, 7.0, 0.0, 1.0, 0.0,
+                  cards[i].bg, cards[i].bg, cards[i].bg, cards[i].bga, cards[i].oc, cards[i].oc, cards[i].oc, cards[i].oca, 0.0, 0.0, 0.0, 0.0);
+        inst[ir * INST_SIZE + 36] = inst[ir * INST_SIZE + 37] = inst[ir * INST_SIZE + 38] = inst[ir * INST_SIZE + 39] = 7.0;
+        if (cards[i].rclip) {
+          int idxs[3] = {i1, i2, ir};
+          double ys[3] = {6.0, 6.0, 42.0};
+          for (int k = 0; k < 3; k++) {
+            double *b = inst + idxs[k] * INST_SIZE;
+            b[16] = x + 0.5; b[17] = ys[k] + 0.5; b[18] = x + 25.5; b[19] = ys[k] + 27.5;
+            b[24] = b[25] = b[26] = b[27] = 8.0;
+          }
+        }
+      }
+      int il = n;
+      push_inst(inst, &n, 10.5, 80.0, 30.0, 30.0, 8.0, 0.0, 1.0, 0.0,
+                242.0/255.0, 242.0/255.0, 242.0/255.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+      inst[il * INST_SIZE + 36] = inst[il * INST_SIZE + 37] = inst[il * INST_SIZE + 38] = inst[il * INST_SIZE + 39] = 8.0;
+      int d_ok = render_rgba(inst, n, bg_v, bg_v, bg_v, sc, rw, rh_fb, pbuf);
+      int md = 0;
+      if (d_ok) {
+        int y_top = (int)(4.0 * sc), y_bot = (int)(40.0 * sc), bh = (int)(32.0 * sc);
+        for (int dy = 0; dy < bh; dy++) {
+          for (int x = 0; x < rw; x++) {
+            int d = abs((int)pbuf[((y_top + dy) * rw + x) * 4] - (int)pbuf[((y_bot + dy) * rw + x) * 4]);
+            if (d > md) md = d;
+          }
+        }
+        if (si == 0) {
+          leaf_mid_1x = pbuf[(95 * rw + 11) * 4];
+          if (leaf_mid_1x < 120 || leaf_mid_1x > 148) v20_ok = 0;
+        }
+      } else {
+        v20_ok = 0;
+      }
+      if (si == 0) max_diff_1x = md; else max_diff_2x = md;
+      if (md > 2) v20_ok = 0;
+    }
+    printf("  [%s] V20-Border-Over-Seam: max_diff_1x=%d max_diff_2x=%d leaf_aa=%d (expected <=2, 120..148)\n",
+           v20_ok ? "PASS" : "FAIL", max_diff_1x, max_diff_2x, leaf_mid_1x);
+    ok &= v20_ok;
+  }
+
   // V14-Catmull-Rom-Picture: exercise kind == 4 mb_sample_pic on 1:1, upscale (9-tap), downscale 0.5x & 0.25x (25-tap + CR mips)
   {
     ID3D11Device *d = (ID3D11Device *)mb_render_device();

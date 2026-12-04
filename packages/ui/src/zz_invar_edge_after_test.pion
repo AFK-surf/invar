@@ -82,8 +82,9 @@ test "view_host edge_after: leaf swatch keeps raw translucent edge; unclipped co
       let bg = (c2.inst[b + 13] * 255.0).round().to_int()
       let bb = (c2.inst[b + 14] * 255.0).round().to_int()
       let ba = (c2.inst[b + 15] * 255.0).round().to_int()
-      if fill_a > 0.5 && ba == 0 {
+      if fill_a > 0.5 && ba <= 0 {
         fill_count = fill_count + 1
+        debug_assert(ba == -exp_a, "edge_after Pass 1 must encode -ring_a in c2.a (expected -\{exp_a}, got \{ba})")
       } else if fill_a < 0.01 && ba > 0 {
         ring_count = ring_count + 1
         debug_assert(br == exp_r && bg == exp_g && bb == exp_b && ba == exp_a, "edge_after ring must pre-composite over(ground_c, edge_c)")
@@ -93,4 +94,44 @@ test "view_host edge_after: leaf swatch keeps raw translucent edge; unclipped co
   }
   debug_assert(fill_count == 1 && ring_count == 1, "unclipped container with child must emit split fill + ring (edge_after)")
   t2.dispose()
+
+  // 3. Semi-transparent ground + opaque border + fading opacity=0.5: Pass 1 must carry -ring_a * 0.5 = -0.5
+  //    (matching Pass 2's composited ring alpha 0.5, NOT -bg.a * 0.5 = -0.25).
+  let t3 = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.box(fn(card : view::View) {
+        let _ = card
+          .width(view::Live::Is(Some(80.0)))
+          .height(view::Live::Is(Some(40.0)))
+          .ground(view::Live::Is(0xF2F2F280L))
+          .edge(view::Live::Is((1.0, 0x282828FFL)))
+          .alpha(view::Live::Is(0.5))
+        let _ = card.box(fn(ch : view::View) {
+          let _ = ch.width(view::Live::Is(Some(10.0))).height(view::Live::Is(Some(10.0))).ground(view::Live::Is(0xFFFFFFFFL))
+        })
+      })
+    },
+    w=200.0,
+    h=200.0,
+    platform=0,
+  )
+  let c3 = g()
+  let mut p1_seen = false
+  let mut p2_seen = false
+  let mut m = 0
+  while m < c3.ninst {
+    let b = m * inst_size
+    if (c3.inst[b + 5] - 0.0).abs() < 0.01 && (c3.inst[b + 2] - 80.0).abs() < 0.5 && (c3.inst[b + 6] - 1.0).abs() < 0.1 {
+      if c3.inst[b + 11] > 0.1 {
+        p1_seen = true
+        debug_assert((c3.inst[b + 15] + 0.5).abs() < 0.01, "semi-transparent bg + opaque border at opacity=0.5 must encode c2.a=-0.5, got \{c3.inst[b + 15]}")
+      } else {
+        p2_seen = true
+        debug_assert((c3.inst[b + 15] - 0.5).abs() < 0.01, "Pass 2 ring at opacity=0.5 must have c2.a=0.5, got \{c3.inst[b + 15]}")
+      }
+    }
+    m = m + 1
+  }
+  debug_assert(p1_seen && p2_seen, "expected both Pass 1 and Pass 2 instances for faded semi-transparent container")
+  t3.dispose()
 }

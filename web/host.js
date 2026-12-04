@@ -1536,7 +1536,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
   }
   #endif
   // what it shows at p, as if uncut
-  void shade(vec2 p, float fade_r) {
+  void shade(vec2 p, float fade_r, float cover) {
     int kind = ONE_KIND == 13 ? 6 : (ONE_KIND >= 0 ? ONE_KIND : int(v_p.y + 0.5));
     #if ONE_KIND < 0
     if (kind == 9) { vec2 hh = v_rect.zw * 0.5; float rr = min(mb_corner_of(p - v_rect.xy - hh, v_rr), min(hh.x, hh.y)); vec2 q = abs(p - v_rect.xy - hh) - hh + rr; if (length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - rr > 0.0) discard; o = vec4(0.0); return; }
@@ -2728,6 +2728,12 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     vec4 fill = vec4(col.rgb, 1.0) * col.a;
     if (v_p.z > 0.0) {
       float inner = clamp(0.5 - (d + v_p.z) * u_scale, 0.0, 1.0);
+      if (v_c2.a < 0.0) {
+        float ra = min(-v_c2.a, 1.0);
+        float denom = 1.0 - a * (1.0 - inner) * cover * ra;
+        o = (col.a > 0.0 && denom > 1e-4 && cover > 1e-4) ? fill * min((a * inner) / denom, 1.0 / cover) : vec4(0.0);
+        return;
+      }
       vec4 bc = vec4(v_c2.rgb, 1.0) * v_c2.a;
       fill = mix(bc, fill, inner);
     }
@@ -2773,7 +2779,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
         if (cover <= 0.0) discard;
       }
     }
-    shade(p, fade_r);
+    shade(p, fade_r, cover);
     o *= cover;
   }`;
   // the flat pipeline: a ground's colour where it is covered whole, cut by straight clips alone (bands.h mb_pieces)

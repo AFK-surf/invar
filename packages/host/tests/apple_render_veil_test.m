@@ -604,6 +604,95 @@ int main(void) {
                p_tl[0], p_tl[1], p_tl[2], p_tr[0], p_tr[1], p_tr[2], p_bl[0], p_bl[1], p_bl[2]);
       }
     }
+
+    // 2-pass border_over / edge_after Porter-Duff inverse compensation:
+    // Pass 1 (bg, bw>0, c2.a=-ring_a) + Pass 2 (bg=0, bw>0, c2=over(bg,bc)) must match single-pass
+    // at both 1x and 2x across: same-color, dark border, faded opacity, semi-transparent bg + opaque/translucent
+    // border, and rounded parent clip (cover<1). Also verify unsplit leaf transparent border (c2.a==0) keeps AA.
+    {
+      int f0 = failed;
+      int max_diff_1x = 0, max_diff_2x = 0, leaf_mid_1x = 0;
+      double scales[2] = {1.0, 2.0};
+      for (int si = 0; si < 2; si++) {
+        double sc = scales[si];
+        mb_render_set_size(400, 180, sc);
+        double bg_v = 25.0 / 255.0;
+        double inst[20 * MB_INST];
+        int n = 0;
+        // Cards 0..5: 2-pass vs single-pass parity (including semi-transparent bg, faded opacity, rounded parent clip)
+        struct { double bg, bga, oc, oca; int rclip; } cards[6] = {
+          { 242.0/255.0, 1.0, 242.0/255.0, 1.0,  0 }, // same-color opaque
+          { 242.0/255.0, 1.0,  40.0/255.0, 1.0,  0 }, // dark border opaque
+          { 242.0/255.0, 0.5,  40.0/255.0, 0.5,  0 }, // faded opacity=0.5
+          { 242.0/255.0, 0.5,  40.0/255.0, 1.0,  0 }, // semi-transparent bg (0.5) + opaque border (over_a=1.0)
+          { 242.0/255.0, 0.3, 123.0/255.0, 0.51, 0 }, // semi-transparent bg (0.3) + translucent border (0.3 -> over_a=0.51)
+          { 242.0/255.0, 0.5,  40.0/255.0, 1.0,  1 }, // semi-transparent bg + opaque border under rounded parent clip (cover<1)
+        };
+        for (int i = 0; i < 6; i++) {
+          double x = 8.0 + i * 54.0;
+          double *p1 = inst + (n++) * MB_INST;
+          rect_at(p1, x, 16.0, 46.0, 52.0, 0, cards[i].bg, cards[i].bg, cards[i].bg, 0);
+          p1[4] = 12.0; p1[6] = 1.0; p1[11] = cards[i].bga; p1[15] = -cards[i].oca;
+          p1[36] = p1[37] = p1[38] = p1[39] = 12.0;
+          double *p2 = inst + (n++) * MB_INST;
+          rect_at(p2, x, 16.0, 46.0, 52.0, 0, 0.0, 0.0, 0.0, 0);
+          p2[4] = 12.0; p2[6] = 1.0; p2[11] = 0.0;
+          p2[12] = cards[i].oc; p2[13] = cards[i].oc; p2[14] = cards[i].oc; p2[15] = cards[i].oca;
+          p2[36] = p2[37] = p2[38] = p2[39] = 12.0;
+          double *rf = inst + (n++) * MB_INST;
+          rect_at(rf, x, 96.0, 46.0, 52.0, 0, cards[i].bg, cards[i].bg, cards[i].bg, 0);
+          rf[4] = 12.0; rf[6] = 1.0; rf[11] = cards[i].bga;
+          rf[12] = cards[i].oc; rf[13] = cards[i].oc; rf[14] = cards[i].oc; rf[15] = cards[i].oca;
+          rf[36] = rf[37] = rf[38] = rf[39] = 12.0;
+          if (cards[i].rclip) {
+            double *arr[3] = {p1, p2, rf};
+            double ys[3] = {16.0, 16.0, 96.0};
+            for (int k = 0; k < 3; k++) {
+              arr[k][16] = x + 0.5; arr[k][17] = ys[k] + 0.5;
+              arr[k][18] = x + 45.5; arr[k][19] = ys[k] + 51.5;
+              arr[k][24] = arr[k][25] = arr[k][26] = arr[k][27] = 13.0;
+            }
+          }
+        }
+        // Card 6: unsplit leaf transparent border (bw=1, c2.a=0, no Pass 2) at x=340.5 to hit inner=0.5 at 1x
+        double *lf = inst + (n++) * MB_INST;
+        rect_at(lf, 340.5, 16.0, 46.0, 52.0, 0, 242.0/255.0, 242.0/255.0, 242.0/255.0, 0);
+        lf[4] = 12.0; lf[6] = 1.0; lf[11] = 1.0; lf[15] = 0.0;
+        lf[36] = lf[37] = lf[38] = lf[39] = 12.0;
+
+        glass_forget();
+        mb_host_render_dirty(0, 0, 400, 180);
+        mb_render_present(inst, n, bg_v, bg_v, bg_v);
+        present_drain();
+        int pw = 0, ph = 0;
+        uint8_t *px = read_texture(canvas, &pw, &ph);
+        CHECK(px != NULL);
+        int md = 0;
+        if (px) {
+          int y_top = (int)(14.0 * sc), y_bot = (int)(94.0 * sc), rh = (int)(56.0 * sc);
+          int max_x = (int)(336.0 * sc);
+          for (int dy = 0; dy < rh; dy++) {
+            for (int x = 0; x < max_x; x++) {
+              int d = abs((int)px[((y_top + dy) * pw + x) * 4 + 2] - (int)px[((y_bot + dy) * pw + x) * 4 + 2]);
+              if (d > md) md = d;
+            }
+          }
+          if (si == 0) {
+            // At x=340.5, bw=1.0 -> inner edge at x=341.5 -> pixel x=341 (center 341.5) has inner=0.5 -> ~133
+            leaf_mid_1x = px[(42 * pw + 341) * 4 + 2];
+            CHECK(leaf_mid_1x >= 120 && leaf_mid_1x <= 148);
+          }
+          free(px);
+        }
+        if (si == 0) max_diff_1x = md; else max_diff_2x = md;
+        CHECK(md <= 1);
+      }
+      mb_render_set_size(400, 300, 2);
+      if (failed == f0) {
+        printf("apple_render_veil_test: border_over_2pass_parity ok (max_diff_1x=%d max_diff_2x=%d leaf_aa=%d)\n",
+               max_diff_1x, max_diff_2x, leaf_mid_1x);
+      }
+    }
   }
   if (!failed) printf("apple_render_veil_test: OK\n");
   return failed ? 1 : 0;

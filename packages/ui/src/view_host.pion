@@ -4274,15 +4274,21 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, c : view::Content, edge_after? 
         }
       }
     } else {
+      // (as it shows over its own ground, whatever is under it: one colour all along it, as border_over's)
+      let ec_over = if (ground_c & 0xFFL) != 0L { over(ground_c, ec) } else { ec }
       if (ground_c & 0xFFL) != 0L {
         self.emit_rect(0.0, 0.0, c.w, c.h, c.radius, ground_c, ew, 0L, 1.0)
+        // Encode Pass 2 ring alpha as negative c2.a (scaled with node opacity by view_blit) for exact
+        // Porter-Duff inverse seam compensation without disturbing leaf transparent borders (c2.a == 0).
+        let ring_a = (ec_over & 0xFFL).to_double() / 255.0
+        if ring_a > 0.0 {
+          self.inst[(self.ninst - 1) * inst_size + 15] = -ring_a
+        }
         notched()
         each()
       }
       ring_at = self.ninst - start
-      // (as it shows over its own ground, whatever is under it: one colour all along it, as border_over's)
-      let ec = if (ground_c & 0xFFL) != 0L { over(ground_c, ec) } else { ec }
-      self.emit_rect(0.0, 0.0, c.w, c.h, c.radius, 0L, ew, ec, 1.0)
+      self.emit_rect(0.0, 0.0, c.w, c.h, c.radius, 0L, ew, ec_over, 1.0)
       notched()
       each()
       ring_count = 1
