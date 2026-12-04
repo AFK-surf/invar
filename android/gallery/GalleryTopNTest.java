@@ -28,21 +28,34 @@ public final class GalleryTopNTest {
                     "strict descending order at " + k);
         }
 
-        // 2. Bogus future timestamps (> now + 86400) are rejected; fallback to modified/taken works; ms -> s conversion works.
-        GalleryTopN bogus = new GalleryTopN(4, now);
-        bogus.offer(1L, now + 100_000L, now - 100L, -1L, false, 1000, 2000, 0); // future added -> falls back to modified (now-100)
+        // 2. Bogus future timestamps (> now + 60) are rejected; fallback to modified/taken works; ms -> s conversion works.
+        GalleryTopN bogus = new GalleryTopN(5, now);
+        bogus.offer(1L, now + 100_000L, now - 100L, -1L, false, 1000, 2000, 0); // far-future added -> falls back to modified (now-100)
         bogus.offer(2L, (now - 50L) * 1000L, -1L, -1L, false, 1000, 2000, 0);   // ms added -> now-50
         bogus.offer(3L, -1L, -1L, now - 10L, true, 1920, 1080, 90);             // taken -> now-10, 90 deg -> 1080x1920
         bogus.offer(4L, now + 9_999_999L, now + 9_999_999L, now + 9_999_999L, false, 500, 500, 0); // all future -> rank -1
         bogus.offer(5L, now - 200L, now - 200L, now - 200L, false, 800, 600, 270); // 270 deg -> 600x800
+        // Timestamps in (now + 60, now + 86400] (e.g. NTP clock jump / timezone offset) must NOT be believed:
+        // id=6 has added=now+61 (rejected) -> falls back to modified=now-150; id=7 has added=now+60 (believed).
+        bogus.offer(6L, now + 61L, now - 150L, -1L, false, 900, 900, 0);
+        bogus.offer(7L, now + 60L, now - 500L, -1L, false, 900, 900, 0);
         int[] bo = bogus.sortedIndices();
-        check(bo.length == 4, "bogus capped at 4");
-        check(bogus.ids[bo[0]] == 3L && bogus.widths[bo[0]] == 1080 && bogus.heights[bo[0]] == 1920 && bogus.videos[bo[0]],
-                "id 3 should be first with swapped 1080x1920");
-        check(bogus.ids[bo[1]] == 2L, "id 2 (ms timestamp) should be second");
-        check(bogus.ids[bo[2]] == 1L, "id 1 (fallback modified) should be third");
-        check(bogus.ids[bo[3]] == 5L && bogus.widths[bo[3]] == 600 && bogus.heights[bo[3]] == 800,
-                "id 5 (270 deg swapped) should beat all-future id 4");
+        check(bo.length == 5, "bogus capped at 5");
+        check(bogus.ids[bo[0]] == 7L, "id 7 (added == now+60 boundary) must be first, got " + bogus.ids[bo[0]]);
+        check(bogus.ids[bo[1]] == 3L && bogus.widths[bo[1]] == 1080 && bogus.heights[bo[1]] == 1920 && bogus.videos[bo[1]],
+                "id 3 should be second with swapped 1080x1920");
+        check(bogus.ids[bo[2]] == 2L, "id 2 (ms timestamp) should be third");
+        check(bogus.ids[bo[3]] == 1L, "id 1 (fallback modified now-100) should be fourth");
+        check(bogus.ids[bo[4]] == 6L, "id 6 (now+61 rejected -> fallback now-150) should be fifth, beating id 5 (now-200) and id 4");
+        check(GalleryTopN.believed(now + 61L, now) == -1L, "now+61 must be rejected");
+        check(GalleryTopN.believed(now + 3600L, now) == -1L, "now+3600 must be rejected");
+        check(GalleryTopN.believed(now + 86_400L, now) == -1L, "now+86400 must be rejected");
+        check(GalleryTopN.believed(now + 60L, now) == now + 60L, "now+60 must be believed");
+
+        // 2b. Orientation 270 deg swap check.
+        GalleryTopN rot = new GalleryTopN(1, now);
+        rot.offer(5L, now - 200L, now - 200L, now - 200L, false, 800, 600, 270);
+        check(rot.widths[0] == 600 && rot.heights[0] == 800, "270 deg must swap 800x600 -> 600x800");
 
         // 3. Invalid/zero dimensions normalize to 0x0.
         GalleryTopN dims = new GalleryTopN(2, now);

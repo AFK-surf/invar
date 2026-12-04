@@ -4017,10 +4017,13 @@ static int32_t gallery_next = 1;
 
 enum { MB_GALLERY_TOP_LIMIT = 64 };
 
+// Must stay aligned with the UI's believed-timestamp tolerance (60s ahead of now).
+static const long long MB_GALLERY_FUTURE_SLACK_SEC = 60LL;
+
 static long long mb_gallery_believed(long long t, long long now_sec) {
   if (t <= 0) return -1;
   long long s = t > 100000000000LL ? t / 1000LL : t;
-  return (s < 1 || s > now_sec + 86400LL) ? -1 : s;
+  return (s < 1 || s > now_sec + MB_GALLERY_FUTURE_SLACK_SEC) ? -1 : s;
 }
 
 static long long mb_gallery_rank(long long added, long long modified, long long taken, long long now_sec) {

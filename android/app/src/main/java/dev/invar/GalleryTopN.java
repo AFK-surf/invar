@@ -4,16 +4,16 @@ import java.util.Arrays;
 
 /**
  * Bounded Top-N selector for device gallery rows on a background thread.
- * Ranks photos and videos by the same believed-timestamp rule used in the UI
- * (valid seconds in {@code [1, nowSec + 86400]}, converting millisecond values
- * {@code > 1e11} to seconds; {@code added} preferred, else {@code max(modified, taken)},
- * tie-broken by higher {@code id}), keeping only the newest {@code limit} entries
- * with zero per-row object or String allocations while scanning a MediaStore cursor.
+ * Ranks photos and videos by the exact same believed-timestamp rule used by downstream UI
+ * ({@code [1, nowSec + 60]}, converting millisecond values {@code > 1e11} to seconds;
+ * {@code added} preferred, else {@code max(modified, taken)}, tie-broken by higher {@code id}),
+ * keeping only the newest {@code limit} entries with zero per-row object or String allocations
+ * while scanning a MediaStore cursor.
  */
 final class GalleryTopN {
     static final int DEFAULT_LIMIT = 64;
     private static final long MS_THRESHOLD = 100_000_000_000L;
-    private static final long FUTURE_SLACK_SEC = 86_400L;
+    private static final long FUTURE_SLACK_SEC = 60L;
 
     final int limit;
     final long nowSec;

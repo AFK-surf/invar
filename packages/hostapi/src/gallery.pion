@@ -77,7 +77,12 @@ pub fn GalleryRead::id(self : GalleryRead) -> Int {
 }
 
 ///|
-/// The gallery's photos read (as many as the app may read): None where there is no gallery.
+/// The gallery's recent photos read: None where there is no gallery.
+/// INVAR-EXT: Android and iOS hosts rank items off the UI thread by believed timestamp
+/// (`added` preferred, else `max(modified, taken)`, valid within `[1, now + 60s]`, tie-broken by
+/// higher `id`), emit at most the newest 64 items, and include optional oriented natural dimensions
+/// (`w`, `h`) as tab-separated columns 6 & 7 (cached in `gallery_photo_dims`). Test hosts
+/// (`FakeHost`) emit all fixture photos supplied by the test.
 pub fn gallery_read() -> Option[GalleryRead] {
   match ga_read() {
     0 => Option::None

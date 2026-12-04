@@ -2373,15 +2373,15 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
     }
     if a <= 0.002 {
       ride_note_cycling(tree, cid)
-      // INVAR-EXT: bound offscreen prefetch to `view_unseen_prefetch_margin` against the active
-      // clip, then push clipping containers' clips for their children so off-screen strip tiles
-      // stay bounded even while faded out or scaled down.
-      if c.image is Some(_) && c.bones == 0L && view_near_clip(x, y, c.w * s, c.h * s, clip_top(), view_unseen_prefetch_margin * s) {
+      // INVAR-EXT: bound offscreen prefetch to near-clip margin against the active clip,
+      // then push clipping containers' clips (respecting `clips_way`) for their children so
+      // off-screen strip tiles stay bounded even while faded out or scaled down.
+      if c.image is Some(_) && c.bones == 0L && view_near_clip(x, y, c.w * s, c.h * s, clip_top(), s) {
         self.ride_spot(c, x, y, s, a, false)
       }
       if c.clips && !c.clips_self {
         let ch = dmax(0.0, c.h + tree.clips_past_of(c.id)) * s
-        push_clip_intersect(x, y, x + c.w * s, y + ch)
+        push_node_clip(c, view::ground_as_laid, x, y, ch, s) |> ignore
         clipping.push(c.id)
       }
       return false
@@ -2708,8 +2708,8 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
           }
         }
       }
-      // INVAR-EXT: only prefetch culled images within `view_unseen_prefetch_margin` of the active clip.
-      if c.image is Some(_) && c.bones == 0L && view_near_clip(x, y, c.w * s, c.h * s, k, view_unseen_prefetch_margin * s) {
+      // INVAR-EXT: only prefetch culled images within adaptive near-clip margin of the active clip.
+      if c.image is Some(_) && c.bones == 0L && view_near_clip(x, y, c.w * s, c.h * s, k, s) {
         self.ride_spot(c, x, y, s, a, false)
       }
       (-1, 0)
