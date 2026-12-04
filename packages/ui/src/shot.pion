@@ -568,7 +568,7 @@ pub fn Tester::shot_drawn(self : Tester) -> Array[((Int, Int), Array[String])] {
 /// keeps of its nodes (their indexes the window's), and let go after: nothing of it kept from one frame to the next.
 /// Not here, as nothing a picture is made of has it: old views, lists drawn by their offset alone, what fades or
 /// stretches at its edges, layers.
-fn Ctx::tree_shot_paint(self : Ctx, tree : view::Tree) -> Unit {
+fn Ctx::tree_shot_paint(self : Ctx, tree : view::Tree, only_under~ : Option[view::NodeId] = Option::None) -> Unit {
   // (what the window's tree keeps of its nodes, by their indexes, put aside while this one's are painted)
   let blocks : ByNode[ViewBlock] = ByNode::new()
   let pictures : ByNode[ViewPicture] = ByNode::new()
@@ -617,6 +617,10 @@ fn Ctx::tree_shot_paint(self : Ctx, tree : view::Tree) -> Unit {
     }
   }
   tree.each_drawn_laid(fn(c, x, y, a, s, ux, uy) {
+    match only_under {
+      Some(rid) => if !tree.holds_in_order(rid, c.id) { return }
+      Option::None => ()
+    }
     close_to(Some(c.id))
     // (the root draws nothing of its own)
     if c.id.at == 0 {
