@@ -426,14 +426,17 @@ jobs:
             PID_AG_GEN=$!
             nice -n 10 bash scripts/test-ci-install-linux-deps.sh > "$AG_LOGS/ci-apt-test.log" 2>&1 &
             PID_AG_APT=$!
+            nice -n 10 bash scripts/check-android-host.sh --static-only > "$AG_LOGS/android-static.log" 2>&1 &
+            PID_AG_AND=$!
             nice -n 10 python3 scripts/invar audit --json --require-reactive > "$CI_JSON_DIR/audit.json" 2> "$AG_LOGS/audit.err" &
             PID_AG_AUD=$!
             AG_FAIL=0
             wait "$PID_AG_DOC" || AG_FAIL=1
             wait "$PID_AG_GEN" || AG_FAIL=1
             wait "$PID_AG_APT" || AG_FAIL=1
+            wait "$PID_AG_AND" || AG_FAIL=1
             wait "$PID_AG_AUD" || AG_FAIL=1
-            cat "$AG_LOGS/doctor.log" "$AG_LOGS/check-gen.log" "$AG_LOGS/ci-apt-test.log" "$AG_LOGS/audit.err"
+            cat "$AG_LOGS/doctor.log" "$AG_LOGS/check-gen.log" "$AG_LOGS/ci-apt-test.log" "$AG_LOGS/android-static.log" "$AG_LOGS/audit.err"
             exit "$AG_FAIL"
           ) > "${{ runner.temp }}/ci-logs/audit-gen.log" 2>&1 &
           PID_AUDIT=$!; track_pid "$PID_AUDIT"
@@ -922,8 +925,8 @@ jobs:
           CC_FP=$(cc --version 2>&1 | head -n 1 | tr -cs 'A-Za-z0-9._' '-' | cut -c1-36)
           echo "env_fp=${ImageOS:-linux}-${CC_FP}" >> "$GITHUB_OUTPUT"
           echo "pion_id=${PION_ID}" >> "$GITHUB_OUTPUT"
-          # check-linux-host.sh --reuse-archive also verifies pkg-config --modversion via cache-meta.txt; bump v2 when cache layout changes.
-          echo "native_host_key=native-host-v2-linux-x86_64-${ImageOS:-linux}-${CC_FP}-${NATIVE_HASH}" >> "$GITHUB_OUTPUT"
+          # check-linux-host.sh --reuse-archive also verifies pkg-config --modversion via cache-meta.txt; bump v3 when cache layout changes.
+          echo "native_host_key=native-host-v3-linux-x86_64-${ImageOS:-linux}-${CC_FP}-${NATIVE_HASH}" >> "$GITHUB_OUTPUT"
           CSTUB_PREFIX="pion-cstub-v1-linux-x86_64-${ImageOS:-linux}-${CC_FP}"
           echo "cstub_prefix=${CSTUB_PREFIX}" >> "$GITHUB_OUTPUT"
           echo "cstub_key=${CSTUB_PREFIX}-${CSTUB_HASH}" >> "$GITHUB_OUTPUT"
@@ -946,6 +949,7 @@ jobs:
             target/linux-host/linux_text_test
             target/linux-host/linux_launch_test
             target/linux-host/linux_updater_test
+            target/linux-host/linux_single_instance_test
             target/linux-host/stream_pace_test
             target/linux-host/frame_pace_test
           key: ${{ steps.pion-env.outputs.native_host_key }}
@@ -1077,13 +1081,16 @@ jobs:
             PID_AG_GEN=$!
             nice -n 10 bash scripts/test-ci-install-linux-deps.sh > "$AG_LOGS/ci-apt-test.log" 2>&1 &
             PID_AG_APT=$!
+            nice -n 10 bash scripts/check-android-host.sh --static-only > "$AG_LOGS/android-static.log" 2>&1 &
+            PID_AG_AND=$!
             nice -n 10 python3 scripts/invar audit --json --require-reactive > "$CI_JSON_DIR/audit.json" 2> "$AG_LOGS/audit.err" &
             PID_AG_AUD=$!
             AG_FAIL=0
             wait "$PID_AG_GEN" || AG_FAIL=1
             wait "$PID_AG_APT" || AG_FAIL=1
+            wait "$PID_AG_AND" || AG_FAIL=1
             wait "$PID_AG_AUD" || AG_FAIL=1
-            cat "$AG_LOGS/check-gen.log" "$AG_LOGS/ci-apt-test.log" "$AG_LOGS/audit.err"
+            cat "$AG_LOGS/check-gen.log" "$AG_LOGS/ci-apt-test.log" "$AG_LOGS/android-static.log" "$AG_LOGS/audit.err"
             exit "$AG_FAIL"
           ) > "${{ runner.temp }}/ci-logs/audit-gen.log" 2>&1 &
           PID_AUDIT=$!; track_pid "$PID_AUDIT"
@@ -1302,6 +1309,7 @@ jobs:
             target/linux-host/linux_text_test
             target/linux-host/linux_launch_test
             target/linux-host/linux_updater_test
+            target/linux-host/linux_single_instance_test
             target/linux-host/stream_pace_test
             target/linux-host/frame_pace_test
           key: ${{ steps.pion-env.outputs.native_host_key }}

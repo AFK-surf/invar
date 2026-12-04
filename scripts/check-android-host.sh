@@ -14,6 +14,17 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
+STATIC_ONLY=0
+for arg in "$@"; do
+  case "$arg" in
+    --static-only) STATIC_ONLY=1 ;;
+    *)
+      echo "Unknown argument: $arg" >&2
+      exit 2
+      ;;
+  esac
+done
+
 TMP_DIRS=()
 cleanup() {
   for d in "${TMP_DIRS[@]:-}"; do
@@ -24,9 +35,11 @@ cleanup() {
 }
 trap cleanup EXIT
 
-echo "==> [1/5] Checking JDK & running pure-JDK Android host unit tests"
 JAVAC_BIN=""
 JAVA_BIN=""
+NDK_CC=""
+if [ "$STATIC_ONLY" -eq 0 ]; then
+echo "==> [1/5] Checking JDK & running pure-JDK Android host unit tests"
 if command -v javac >/dev/null 2>&1 && command -v java >/dev/null 2>&1; then
   JAVAC_BIN="$(command -v javac)"
   JAVA_BIN="$(command -v java)"
@@ -281,6 +294,7 @@ PY
 else
   echo "  NDK not found; skipping NDK archive build"
 fi
+fi
 
 echo "==> [3/5] Static bidirectional JNI parity & mb_* symbol coverage check"
 NDK_CC="$NDK_CC" python3 - <<'PY'
@@ -444,6 +458,7 @@ if missing_mbf:
 print(f"  OK   packages/film/pion.toml [link.android] + all {len(want_mbf)} mbf_* symbols covered by film_none.c")
 PY
 
+if [ "$STATIC_ONLY" -eq 0 ]; then
 echo "==> [4/5] Verifying full dev/invar/*.java compilation against Android SDK android.jar"
 ANDROID_JAR=""
 for cand in \
@@ -688,6 +703,7 @@ PY
 else
   echo "  SKIP: javac or Android SDK android.jar not found on this machine"
 fi
+fi
 
 echo "==> [5/5] Brand hygiene gate"
 BAD_PATTERN='still\.fail|stillfail|ui\.monoid|\bmonoid\b|youdid\.wtf|dev\.mbui|libmbui|\.agents/skills/'
@@ -701,4 +717,8 @@ if grep -rnEi "$BAD_PATTERN" \
   exit 1
 fi
 echo "  OK   Zero forbidden brand identifiers found"
-echo "==> Android host check PASSED"
+if [ "$STATIC_ONLY" -eq 1 ]; then
+  echo "==> Android host check PASSED (static-only)"
+else
+  echo "==> Android host check PASSED"
+fi
