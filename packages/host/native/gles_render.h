@@ -329,7 +329,14 @@ static const char *VS =
     "  // there too or (35: one from outside what turned) where it is drawn (v_cpos)\n"
     "  vec2 at = pos;\n"
     "  vec4 vrot = vec4(0.0);\n"
-    "  if (a_rot.x != 0.0) {\n"
+    "  float pw = 1.0;\n"
+    "  vec2 pq = vec2(0.0);\n"
+    "  if (kind == 17) {\n"
+    "    at = (vid == 0) ? a_rot.xy : ((vid == 1 || vid == 4) ? a_rot.zw : ((vid == 2 || vid == 3) ? a_rr.xy : a_rr.zw));\n"
+    "    pw = max((vid == 0) ? a_fade.x : ((vid == 1 || vid == 4) ? a_fade.y : ((vid == 2 || vid == 3) ? a_fade.z : a_fade.w)), 1e-4);\n"
+    "    float lpad = max(a_pad.y, 0.0);\n"
+    "    pq = vec2(-lpad, -lpad) + corner * (a_p.zw + 2.0 * lpad);\n"
+    "  } else if (a_rot.x != 0.0) {\n"
     "    float c = cos(a_rot.x), s = sin(a_rot.x);\n"
     "    vec2 d = pos - a_rot.yz;\n"
     "    at = a_rot.yz + vec2(c * d.x - s * d.y, s * d.x + c * d.y);\n"
@@ -337,7 +344,8 @@ static const char *VS =
     "    vrot = vec4(c * k, s * k, a_rot.yz);\n"
     "  }\n"
     "  vec2 rel = at - u_origin;\n"
-    "  gl_Position = vec4(rel.x / u_vp.x * 2.0 - 1.0, 1.0 - rel.y / u_vp.y * 2.0, 0.0, 1.0);\n"
+    "  vec2 ndc = vec2(rel.x / u_vp.x * 2.0 - 1.0, 1.0 - rel.y / u_vp.y * 2.0);\n"
+    "  gl_Position = vec4(ndc * pw, 0.0, pw);\n"
     "  v_rot = vrot; v_rect = a_rect; v_p = a_p; v_color = a_color; v_c2 = a_c2; v_clip = a_clip; v_pad = a_pad; v_rc = a_rc; v_rs = a_rs; v_rr = a_rr;\n"
     "#if MB_VS_ADAPTIVE\n"
     "  if (vid == 2 || vid == 5) {\n"
@@ -374,9 +382,14 @@ static const char *VS =
     "  // (a glyph's p.x, which it has no use for: how it is turned, for its texels taken whole where it is not)\n"
     "  if (kind == 1 || kind == 3 || kind == 7) v_p.x = a_rot.x;\n"
     "  v_oclip = a_oclip; v_orc = a_orc; v_ors = a_ors;\n"
-    "  vec2 cq = a_rot.w > 0.5 ? at : pos;\n"
-    "  v_ramp = vec4(a_fadex.y > 0.0 ? (cq.x - a_fadex.x) / a_fadex.y : 2.0, a_fade.y > 0.0 ? (cq.y - a_fade.x) / a_fade.y : 2.0,\n"
-    "    a_fadex.w > 0.0 ? (a_fadex.z - cq.x) / a_fadex.w : 2.0, a_fade.w > 0.0 ? (a_fade.z - cq.y) / a_fade.w : 2.0);\n"
+    "  if (kind == 17) {\n"
+    "    v_rr = a_fadex;\n"
+    "    v_ramp = vec4(pq, 0.0, 0.0);\n"
+    "  } else {\n"
+    "    vec2 cq = a_rot.w > 0.5 ? at : pos;\n"
+    "    v_ramp = vec4(a_fadex.y > 0.0 ? (cq.x - a_fadex.x) / a_fadex.y : 2.0, a_fade.y > 0.0 ? (cq.y - a_fade.x) / a_fade.y : 2.0,\n"
+    "      a_fadex.w > 0.0 ? (a_fadex.z - cq.x) / a_fadex.w : 2.0, a_fade.w > 0.0 ? (a_fade.z - cq.y) / a_fade.w : 2.0);\n"
+    "  }\n"
     "}\n";
 
 // (after its version, ONE_KIND: the kind of what the program draws, fixed (use_prog); -1 any, as the instance says)
@@ -1887,6 +1900,27 @@ static const char *FS =
     "    return;\n"
     "  }\n"
     "#endif\n"
+    "#if MB_HAS(17)\n"
+    "  if (kind == 17) {\n"
+    "    vec2 lp = v_ramp.xy;\n"
+    "    vec2 sz = max(v_p.zw, vec2(1e-6));\n"
+    "    vec2 lhs = sz * 0.5;\n"
+    "    vec2 lq = lp - lhs;\n"
+    "    vec4 r4 = max(max(v_rr.x, v_rr.y), max(v_rr.z, v_rr.w)) > 0.0 ? v_rr : vec4(v_p.x);\n"
+    "    float kband = v_pad.z > 0.0 ? v_pad.z : 1e9;\n"
+    "    float ld = mb_sd_box(lq, lhs, mb_corner_of(lq, r4), kband);\n"
+    "    float fw = max(length(vec2(dFdx(ld), dFdy(ld))), 1e-4);\n"
+    "    float edge = clamp(0.5 - ld / fw, 0.0, 1.0);\n"
+    "    vec2 uv_raw = v_c2.xy + (lp / sz) * v_c2.zw;\n"
+    "    vec2 uv = v_c2.xy + clamp(lp / sz, 0.0, 1.0) * v_c2.zw;\n"
+    "    vec2 dudx = dFdx(uv_raw);\n"
+    "    vec2 dudy = dFdy(uv_raw);\n"
+    "    vec4 pic = textureGrad(u_img, clamp(uv, 0.0, 1.0), dudx, dudy);\n"
+    "    pic.rgb *= col.rgb;\n"
+    "    o = pic * (col.a * edge);\n"
+    "    return;\n"
+    "  }\n"
+    "#endif\n"
     "#if MB_HAS(2)\n"
     "  if (kind == 2) {\n"
     "    // inside its box alone (c2.x below 0, CSS's inset box-shadow): what lies outside the hole its edge makes (moved\n"
@@ -1990,12 +2024,15 @@ static const char *FS =
     "  // and faded out towards a cut, each pixel by where it is (scene.mbt 52-59)\n"
     "  int kind = ONE_KIND == 13 ? 6 : (ONE_KIND >= 0 ? ONE_KIND : int(v_p.y + 0.5));\n"
     "  bool prog_glass = (kind == 5 && v_pad.z < -0.5);\n"
-    "  vec4 ramp = clamp(v_ramp, 0.0, 1.0);\n"
-    "  float fade_r = ramp.x * ramp.y * ramp.z * ramp.w;\n"
-    "  if (fade_r <= 0.0) discard;\n"
-    "  if (!prog_glass) {\n"
-    "    cover *= fade_r;\n"
-    "    if (cover <= 0.0) discard;\n"
+    "  float fade_r = 1.0;\n"
+    "  if (kind != 17) {\n"
+    "    vec4 ramp = clamp(v_ramp, 0.0, 1.0);\n"
+    "    fade_r = ramp.x * ramp.y * ramp.z * ramp.w;\n"
+    "    if (fade_r <= 0.0) discard;\n"
+    "    if (!prog_glass) {\n"
+    "      cover *= fade_r;\n"
+    "      if (cover <= 0.0) discard;\n"
+    "    }\n"
     "  }\n"
     "  shade(p, fade_r);\n"
     "  o *= cover;\n"
@@ -2808,7 +2845,7 @@ static prog_src prog_src_of(int slot, char *fs_head, size_t fs_head_n) {
     int one_kind, vs_ad, droplet;
     const char *has;
   } groups[MB_PROGS] = {
-      [MB_PROG_UI] = {"ui", -1, 0, 0, "(K) == 0 || (K) == 1 || (K) == 2 || (K) == 3 || (K) == 4 || (K) == 9 || (K) == 10 || (K) == 16"},
+      [MB_PROG_UI] = {"ui", -1, 0, 0, "(K) == 0 || (K) == 1 || (K) == 2 || (K) == 3 || (K) == 4 || (K) == 9 || (K) == 10 || (K) == 16 || (K) == 17"},
       [MB_PROG_UI_AD] = {"ui_ad", -2, 1, 0, "(K) == 0 || (K) == 2 || (K) == 7 || (K) == 10"},
       [MB_PROG_PATH] = {"path", 11, 0, 0, "(K) == 11"},
       [MB_PROG_PATH_AD] = {"path_ad", 11, 1, 0, "(K) == 11"},
@@ -4942,7 +4979,7 @@ static int reaches(const float *f, int32_t i, int32_t run, const float g[4]) {
   float rx0 = fminf(b[0], b[0] + b[2]) - e, rx1 = fmaxf(b[0], b[0] + b[2]) + e;
   float ry0 = fminf(b[1], b[1] + b[3]) - e, ry1 = fmaxf(b[1], b[1] + b[3]) + e;
   float x0 = rx0, x1 = rx1, y0 = ry0, y1 = ry1;
-  if (b[32] != 0.0f) {
+  if (kind != 17 && b[32] != 0.0f) {
     float c = cosf(b[32]), s = sinf(b[32]);
     float ox = b[33], oy = b[34];
     float px[4] = {rx0, rx1, rx0, rx1};
@@ -5714,7 +5751,7 @@ static int grab_in_any_rect(const Grab *m, const int (*rects)[4], int n_rects) {
 static int inst_in_px_rect(const float *b, float sx, float sy, int rx0, int ry0, int rx1, int ry1) {
   int kind = (int)(b[5] + 0.5f);
   if (kind == 12) return 0;
-  if (b[32] != 0.0f) return 1;
+  if (kind != 17 && b[32] != 0.0f) return 1;
   int tail_05 = (kind == 0 || kind == 5) && b[21] == 0.0f && b[22] == 0.0f && b[23] < -0.5f && b[23] > -2.5f;
   float grow = kind == 2 ? fabsf(b[7]) * 3.0f + 2.0f
              : (kind == 6 && b[23] <= 0.0f) ? ((b[23] < -0.5f) ? 9.0f : 2.0f)
@@ -6232,11 +6269,12 @@ static void gl_layer_destroy(int32_t id) {
   }
 }
 
-// GLES3 FBOs have Y=0 at the bottom, whereas callers supply top-down UV coordinates for kind == 4 layer samples.
+// GLES3 FBOs have Y=0 at the bottom, whereas callers supply top-down UV coordinates for kind == 4 / 17 layer samples.
 static void flip_layer_uvs(float *buf, int32_t count) {
   for (int32_t i = 0; i < count; i++) {
     size_t b = (size_t)i * MB_INST;
-    if ((int)(buf[b + 5] + 0.5f) == 4 && (int)buf[b + 20] > MB_LAYER_TEX) {
+    int k = (int)(buf[b + 5] + 0.5f);
+    if ((k == 4 || k == 17) && (int)buf[b + 20] > MB_LAYER_TEX) {
       buf[b + 13] = 1.0f - buf[b + 13];
       buf[b + 15] = -buf[b + 15];
     }

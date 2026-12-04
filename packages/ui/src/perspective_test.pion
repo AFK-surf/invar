@@ -1,0 +1,526 @@
+// Unit tests for 3D perspective quad projection (`PerspectiveQuad`, `Perspective3D`),
+// `Scene::emit_perspective_quad`, reactive `ui::perspective_3d` subtree layer capture + lifecycle isolation,
+// `ui::perspective_strips`, and graceful fallback when `hostapi::layer_render` is unavailable.
+
+import "hostapi"
+import "mbt_compat"
+import "signals"
+import "view"
+
+fn p3d_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    abort("perspective_test: " + msg)
+  }
+}
+
+test "ui: PerspectiveQuad::from_transform math, foreshortening, backface detection, and near-plane guard" {
+  // 1. Flat identity: w == 1 at all corners, front-facing, exact card bounds + aa_pad.
+  let flat = PerspectiveQuad::from_transform(40.0, 30.0, 120.0, 80.0, aa_pad=0.0)
+  p3d_check(flat.is_valid(), "flat quad must be valid")
+  p3d_check(flat.is_front_facing(), "flat quad must be front-facing")
+  let (bx, by, bw, bh) = flat.bounds()
+  p3d_check((bx - 40.0).abs() < 1.0e-6 && (by - 30.0).abs() < 1.0e-6 && (bw - 120.0).abs() < 1.0e-6 && (bh - 80.0).abs() < 1.0e-6, "flat bounds must match input rect")
+  let (c0, c1, c2, c3) = flat.corners()
+  p3d_check((c0.2 - 1.0).abs() < 1.0e-6 && (c1.2 - 1.0).abs() < 1.0e-6 && (c2.2 - 1.0).abs() < 1.0e-6 && (c3.2 - 1.0).abs() < 1.0e-6, "flat w must be 1.0")
+
+  // 2. Positive rotate_y (+0.5 rad): right edge (+X) recedes (-Z -> w > 1 -> shorter),
+  // left edge (-X) approaches (+Z -> w < 1 -> taller).
+  let ry = PerspectiveQuad::from_transform(40.0, 30.0, 120.0, 80.0, rotate_y=0.5, perspective=500.0, aa_pad=0.0)
+  p3d_check(ry.is_valid() && ry.is_front_facing(), "rotate_y=0.5 must be valid and front-facing")
+  let (tl, tr, bl, br) = ry.corners()
+  p3d_check(tl.2 < 0.96 && tr.2 > 1.04, "rotate_y=+0.5 must make w_left < 1 < w_right")
+  let left_h = bl.1 - tl.1
+  let right_h = br.1 - tr.1
+  p3d_check(left_h > 80.0 && right_h < 80.0 && left_h > right_h + 6.0, "left edge must project taller than right edge")
+
+  // 3. Flipped past 90 degrees (rotate_y = 2.2 rad ~ 126 deg): front_facing must be false.
+  let back = PerspectiveQuad::from_transform(40.0, 30.0, 120.0, 80.0, rotate_y=2.2, perspective=600.0, aa_pad=0.0)
+  p3d_check(back.is_valid() && !back.is_front_facing(), "rotate_y=2.2 must report front_facing=false")
+
+  // 4. Behind camera near plane (translate_z >= perspective): valid must be false.
+  let behind = PerspectiveQuad::from_transform(40.0, 30.0, 120.0, 80.0, translate_z=500.0, perspective=500.0)
+  p3d_check(!behind.is_valid(), "quad at/behind camera plane must be invalid")
+
+  // 5. PerspectiveQuad::from_corners direct homography constructor.
+  let hc = PerspectiveQuad::from_corners(30.0, 10.0, 0.75, 130.0, 25.0, 1.25, 30.0, 110.0, 0.75, 130.0, 95.0, 1.25, 100.0, 80.0)
+  p3d_check(hc.is_valid() && hc.is_front_facing(), "from_corners valid & front-facing")
+  let (hbx, hby, hbw, hbh) = hc.bounds()
+  p3d_check((hbx - 30.0).abs() < 1.0e-6 && (hby - 10.0).abs() < 1.0e-6 && (hbw - 100.0).abs() < 1.0e-6 && (hbh - 100.0).abs() < 1.0e-6, "from_corners exact AABB")
+}
+
+test "ui: Scene::emit_perspective_quad encodes exact 60-float kind==17 layout" {
+  let sc = Scene::new()
+  let q = PerspectiveQuad::from_corners(10.0, 20.0, 0.8, 110.0, 28.0, 1.2, 10.0, 100.0, 0.8, 110.0, 92.0, 1.2, 100.0, 80.0, local_pad=2.0)
+  let tid = hostapi::layer_tex_base + 77
+  let idx = sc.emit_perspective_quad(
+    q,
+    tid,
+    uv=(0.25, 0.0, 0.5, 1.0),
+    radius=12.0,
+    radii=Some((8.0, 10.0, 12.0, 14.0)),
+    smooth=1.528,
+    tint=rgba(200, 150, 100, 255),
+    alpha=0.8,
+  )
+  p3d_check(idx == 0 && sc.ninst == 1, "emits single kind==17 instance")
+  p3d_check((sc.inst[5] - 17.0).abs() < 1.0e-6, "kind == 17")
+  p3d_check((sc.inst[6] - 100.0).abs() < 1.0e-6 && (sc.inst[7] - 80.0).abs() < 1.0e-6, "p.zw == local (lw, lh)")
+  p3d_check((sc.inst[12] - 0.25).abs() < 1.0e-6 && (sc.inst[14] - 0.5).abs() < 1.0e-6, "c2 UV slice")
+  p3d_check((sc.inst[20] - tid.to_double()).abs() < 1.0e-6 && (sc.inst[21] - 2.0).abs() < 1.0e-6 && (sc.inst[22] - 1.528).abs() < 1.0e-6, "pad=(tex_id, local_pad, smooth)")
+  p3d_check((sc.inst[32] - 10.0).abs() < 1.0e-6 && (sc.inst[34] - 110.0).abs() < 1.0e-6 && (sc.inst[37] - 100.0).abs() < 1.0e-6 && (sc.inst[39] - 92.0).abs() < 1.0e-6, "rot/rr 4 corners")
+  p3d_check((sc.inst[52] - 0.8).abs() < 1.0e-6 && (sc.inst[53] - 1.2).abs() < 1.0e-6 && (sc.inst[54] - 0.8).abs() < 1.0e-6 && (sc.inst[55] - 1.2).abs() < 1.0e-6, "fade 4 homogeneous w weights")
+  p3d_check((sc.inst[56] - 8.0).abs() < 1.0e-6 && (sc.inst[59] - 14.0).abs() < 1.0e-6, "fadex per-corner radii")
+  p3d_check((sc.inst[11] - 0.8).abs() < 1.0e-6, "alpha encoded")
+}
+
+test "ui: perspective_3d reactive subtree capture, resting zero-cost bypass, unmount cleanup, and backface culling" {
+  let render_ids : Array[Int] = []
+  let destroy_ids : Array[Int] = []
+  let ry = signals::signal(0.0)
+  let show_card = signals::signal(true)
+  let bf_vis = signals::signal(true)
+  let inner_hot = signals::signal(false)
+
+  let t = Tester::tree(
+    fn(root : view::View) -> Unit {
+      let _ = root.fill().ground(view::Live::Is(rgba(16, 18, 24, 255)))
+      let _ = root.show(
+        fn() { show_card.get() },
+        fn(card : view::View) -> Unit {
+          let _ = card
+          .over_xy(40.0, 30.0)
+          .width(view::Live::Is(Some(120.0)))
+          .height(view::Live::Is(Some(80.0)))
+          .radius(view::Live::Is(12.0))
+          .ground(view::Live::Is(rgba(220, 60, 60, 255)))
+          perspective_3d(card, fn() {
+            Perspective3D::of(rotate_y=ry.get(), perspective=500.0, backface_visible=bf_vis.get())
+          })
+          let _ = card.box(fn(inner : view::View) -> Unit {
+            let _ = inner
+            .over_xy(10.0, 10.0)
+            .width(view::Live::Is(Some(40.0)))
+            .height(view::Live::Is(Some(40.0)))
+            .ground(view::Live::By(fn() { if inner_hot.get() { rgba(40, 220, 100, 255) } else { rgba(255, 255, 255, 255) } }))
+          })
+        },
+      )
+    },
+    w=240.0,
+    h=180.0,
+    scale=2.0,
+  )
+  let ext = hostapi::host_ext()
+  ext.layer_render = fn(id, _pw, _ph, _sc, _inst, _cnt) {
+    render_ids.push(id)
+    true
+  }
+  ext.layer_destroy = fn(id) { destroy_ids.push(id) }
+
+  // Frame 1: resting flat (ry == 0) -> zero offscreen layer allocated, no kind==17 emitted.
+  t.frame(ms=16.0)
+  p3d_check(perspective_live_count() == 0 && render_ids.length() == 0, "resting identity must not allocate offscreen layer")
+
+  // Tilt card (ry = 0.5) -> allocates 1 layer in [2_097_152, 4_000_000], emits 1 kind==17 quad.
+  ry.set(0.5)
+  t.frame(ms=16.0)
+  p3d_check(perspective_live_count() == 1 && render_ids.length() == 1, "tilted card must allocate & render 1 offscreen layer (live=\{perspective_live_count()}, renders=\{render_ids.length()})")
+  let lid = render_ids[0]
+  p3d_check(lid >= 2097152 && lid <= 4000000, "perspective layer_id in disjoint float32-safe band")
+  let sc = t.scene()
+  let mut k17 = -1
+  for i in 0..<sc.ninst {
+    let b = i * inst_size
+    if (sc.inst[b + 5] - 17.0).abs() < 0.01 {
+      k17 = b
+      break
+    }
+  }
+  p3d_check(k17 >= 0, "tilted card must emit kind==17 instance")
+  p3d_check((sc.inst[k17 + 20] - (hostapi::layer_tex_base + lid).to_double()).abs() < 0.01, "kind==17 samples layer_tex_base + lid")
+  p3d_check((sc.inst[k17 + 4] - 12.0).abs() < 0.01, "kind==17 inherits card radius=12")
+  p3d_check(sc.inst[k17 + 52] < 0.96 && sc.inst[k17 + 53] > 1.04, "kind==17 carries true homogeneous w weights")
+
+  // Animating angle while card content is unchanged reuses the cached GPU layer (zero extra layer_render!).
+  ry.set(0.65)
+  t.frame(ms=16.0)
+  p3d_check(render_ids.length() == 1, "angle-only animation must reuse cached GPU layer (renders=\{render_ids.length()})")
+
+  // Mutating inner content immediately re-renders the retained GPU layer.
+  inner_hot.set(true)
+  t.frame(ms=16.0)
+  p3d_check(render_ids.length() == 2 && render_ids[1] == lid, "content change must re-render existing layer_id")
+
+  // Backface hidden when flipped past 90 deg and backface_visible=false.
+  bf_vis.set(false)
+  ry.set(2.2)
+  t.frame(ms=16.0)
+  let sc_bf = t.scene()
+  let mut has_k17_bf = false
+  for i in 0..<sc_bf.ninst {
+    if (sc_bf.inst[i * inst_size + 5] - 17.0).abs() < 0.01 {
+      has_k17_bf = true
+    }
+  }
+  p3d_check(!has_k17_bf, "backface_visible=false must hide flipped card")
+
+  // Returning to flat identity releases the GPU layer immediately.
+  ry.set(0.0)
+  t.frame(ms=16.0)
+  p3d_check(perspective_live_count() == 0 && destroy_ids.length() == 1 && destroy_ids[0] == lid, "returning to identity destroys layer")
+
+  // Tilt again then unmount card -> v.owns destroys layer automatically.
+  ry.set(0.4)
+  t.frame(ms=16.0)
+  p3d_check(perspective_live_count() == 1, "re-tilted card allocates layer")
+  show_card.set(false)
+  t.frame(ms=16.0)
+  p3d_check(perspective_live_count() == 0 && destroy_ids.length() == 2, "unmounting card destroys layer")
+  t.dispose()
+}
+
+test "ui: perspective_3d isolates secondary window close and falls back gracefully when layer_render declines" {
+  let allow_layer = signals::signal(false)
+  let ry = signals::signal(0.0)
+  let t = Tester::tree(
+    fn(root : view::View) -> Unit {
+      let _ = root.fill().ground(view::Live::Is(rgba(12, 16, 22, 255)))
+      let _ = root.box(fn(card : view::View) -> Unit {
+        let _ = card.over_xy(20.0, 20.0).width(view::Live::Is(Some(100.0))).height(view::Live::Is(Some(80.0))).ground(view::Live::Is(rgba(220, 40, 40, 255)))
+        perspective_3d(card, fn() { Perspective3D::of(rotate_y=ry.get(), perspective=500.0) })
+      })
+    },
+    w=160.0,
+    h=120.0,
+    scale=2.0,
+  )
+  let ext = hostapi::host_ext()
+  ext.layer_render = fn(_id, _pw, _ph, _sc, _inst, _cnt) { allow_layer.get() }
+  ext.layer_destroy = fn(_id) { () }
+
+  // When layer_render returns false, must not leak layer_id and must fall back cleanly to flat rect.
+  ry.set(0.45)
+  t.frame(ms=16.0)
+  p3d_check(perspective_live_count() == 0, "declined layer_render must not leak layer_id")
+  let sc_flat = t.scene()
+  let mut has_k17 = false
+  let mut has_red = false
+  for i in 0..<sc_flat.ninst {
+    let b = i * inst_size
+    if (sc_flat.inst[b + 5] - 17.0).abs() < 0.01 { has_k17 = true }
+    if sc_flat.inst[b + 5].abs() < 0.01 && sc_flat.inst[b + 8] > 0.8 && sc_flat.inst[b + 9] < 0.25 { has_red = true }
+  }
+  p3d_check(!has_k17 && has_red, "declined layer_render must preserve flat card subtree")
+
+  // Enable layer_render -> window 0 allocates layer; closing secondary window 2 via window_closed_heard must preserve window 0 layer.
+  allow_layer.set(true)
+  ry.set(0.5)
+  t.frame(ms=16.0)
+  p3d_check(perspective_live_count() == 1, "window 0 perspective layer allocated")
+  windows_beside.set(2, "aux")
+  window_use(2)
+  window_put_in(0) |> ignore
+  window_closed_heard(2)
+  p3d_check(perspective_live_count() == 1, "closing secondary window 2 must not destroy window 0 perspective layer")
+  t.dispose()
+  p3d_check(perspective_live_count() == 0, "dispose clears perspective layers")
+}
+
+test "ui: perspective_strips emits multi-strip mesh from FrameSnapshot and handles unavailable layer_render" {
+  let t = Tester::tree(
+    fn(root : view::View) -> Unit {
+      let _ = root.fill().ground(view::Live::Is(rgba(20, 30, 40, 255)))
+      let _ = root.box(fn(mesh : view::View) -> Unit {
+        let _ = mesh.over_xy(20.0, 20.0).width(view::Live::Is(Some(120.0))).height(view::Live::Is(Some(80.0)))
+        perspective_strips(mesh, fn(x, y, w, h) {
+          let out : Array[PerspectiveStrip] = []
+          for i in 0..<4 {
+            let u0 = i.to_double() * 0.25
+            let sx = x + u0 * w
+            let sw = w * 0.25
+            let q = PerspectiveQuad::from_transform(sx, y, sw, h, rotate_y=0.25, perspective=600.0, aa_pad=0.0)
+            out.push(PerspectiveStrip::of(q, PerspectiveSource::Layer(500), uv=(u0, 0.0, 0.25, 1.0)))
+          }
+          out
+        })
+      })
+    },
+    w=200.0,
+    h=140.0,
+    scale=2.0,
+  )
+  t.frame(ms=16.0)
+  let sc = t.scene()
+  let mut strips = 0
+  for i in 0..<sc.ninst {
+    let b = i * inst_size
+    if (sc.inst[b + 5] - 17.0).abs() < 0.01 && (sc.inst[b + 20] - (hostapi::layer_tex_base + 500).to_double()).abs() < 0.01 {
+      strips += 1
+    }
+  }
+  p3d_check(strips == 4, "perspective_strips must emit all 4 contiguous kind==17 strips")
+  t.dispose()
+}
+
+test "ui: blurred ancestor of perspective_3d keeps kind 14/15 balanced (LIFO scope closing)" {
+  let t = Tester::tree(
+    fn(root : view::View) -> Unit {
+      let _ = root.fill().ground(view::Live::Is(rgba(16, 18, 24, 255)))
+      let _ = root.box(fn(blurred : view::View) -> Unit {
+        let _ = blurred.over_xy(10.0, 10.0).width(view::Live::Is(Some(200.0))).height(view::Live::Is(Some(140.0))).blur_is(4.0)
+        let _ = blurred.box(fn(card : view::View) -> Unit {
+          let _ = card.over_xy(20.0, 20.0).width(view::Live::Is(Some(120.0))).height(view::Live::Is(Some(80.0))).ground(view::Live::Is(rgba(220, 60, 60, 255)))
+          perspective_3d(card, fn() { Perspective3D::of(rotate_y=0.4, perspective=500.0) })
+          let _ = card.box(fn(inner : view::View) -> Unit {
+            let _ = inner.over_xy(10.0, 10.0).width(view::Live::Is(Some(30.0))).height(view::Live::Is(Some(30.0))).ground(view::Live::Is(rgba(255, 255, 255, 255)))
+          })
+        })
+      })
+      let _ = root.box(fn(after : view::View) -> Unit {
+        let _ = after.over_xy(10.0, 160.0).width(view::Live::Is(Some(40.0))).height(view::Live::Is(Some(10.0))).ground(view::Live::Is(rgba(0, 255, 0, 255)))
+      })
+    },
+    w=240.0,
+    h=180.0,
+    scale=2.0,
+  )
+  let ext = hostapi::host_ext()
+  ext.layer_render = fn(_id, _pw, _ph, _sc, _inst, _cnt) { true }
+  ext.layer_destroy = fn(_id) { () }
+  t.frame(ms=16.0)
+  let sc = t.scene()
+  let mut k14_idx = -1
+  let mut k15_idx = -1
+  let mut k17_idx = -1
+  let mut k14 = 0
+  let mut k15 = 0
+  let mut k17 = 0
+  for i in 0..<sc.ninst {
+    let k = (sc.inst[i * inst_size + 5] + 0.5).to_int()
+    if k == 14 { k14 += 1; k14_idx = i }
+    if k == 15 { k15 += 1; k15_idx = i }
+    if k == 17 { k17 += 1; k17_idx = i }
+  }
+  p3d_check(k14 == 1 && k15 == 1 && k17 == 1, "blur ancestor + perspective child must emit balanced k14=1, k15=1, k17=1")
+  p3d_check(k14_idx < k17_idx && k17_idx < k15_idx, "kind==17 must sit strictly inside kind==14..15 blur scope")
+  t.dispose()
+}
+
+test "ui: perspective_3d ancestor captures blurred child with balanced kind 14/15 inside layer" {
+  let captured_k14 = mbt_compat::ref_new(0)
+  let captured_k15 = mbt_compat::ref_new(0)
+  let ry = signals::signal(0.0)
+  let t = Tester::tree(
+    fn(root : view::View) -> Unit {
+      let _ = root.fill().ground(view::Live::Is(rgba(16, 18, 24, 255)))
+      let _ = root.box(fn(card : view::View) -> Unit {
+        let _ = card.over_xy(20.0, 20.0).width(view::Live::Is(Some(140.0))).height(view::Live::Is(Some(100.0))).ground(view::Live::Is(rgba(220, 60, 60, 255)))
+        perspective_3d(card, fn() { Perspective3D::of(rotate_y=ry.get(), perspective=500.0) })
+        let _ = card.box(fn(blurred : view::View) -> Unit {
+          let _ = blurred.over_xy(10.0, 10.0).width(view::Live::Is(Some(80.0))).height(view::Live::Is(Some(60.0))).blur_is(3.0).ground(view::Live::Is(rgba(255, 255, 255, 255)))
+        })
+      })
+    },
+    w=240.0,
+    h=180.0,
+    scale=2.0,
+  )
+  let ext = hostapi::host_ext()
+  ext.layer_render = fn(_id, _pw, _ph, _sc, inst, cnt) {
+    let mut n14 = 0
+    let mut n15 = 0
+    for i in 0..<cnt {
+      let k = (inst[i * inst_size + 5] + 0.5).to_int()
+      if k == 14 { n14 += 1 }
+      if k == 15 { n15 += 1 }
+    }
+    captured_k14.v = n14
+    captured_k15.v = n15
+    true
+  }
+  ext.layer_destroy = fn(_id) { () }
+  ry.set(0.35)
+  t.frame(ms=16.0)
+  let sc = t.scene()
+  let mut outer_k14 = 0
+  let mut outer_k15 = 0
+  let mut outer_k17 = 0
+  for i in 0..<sc.ninst {
+    let k = (sc.inst[i * inst_size + 5] + 0.5).to_int()
+    if k == 14 { outer_k14 += 1 }
+    if k == 15 { outer_k15 += 1 }
+    if k == 17 { outer_k17 += 1 }
+  }
+  p3d_check(captured_k14.v == 1 && captured_k15.v == 1, "child blur markers must be balanced inside captured layer (k14=\{captured_k14.v}, k15=\{captured_k15.v}, outer=\{outer_k14}/\{outer_k15}/\{outer_k17})")
+  p3d_check(outer_k14 == 0 && outer_k15 == 0 && outer_k17 == 1, "outer scene must contain only the kind==17 quad")
+  t.dispose()
+}
+
+test "ui: nested perspective_3d inner content change re-renders outer layer without stale cache" {
+  let renders : Array[Int] = []
+  let active = signals::signal(false)
+  let inner_hot = signals::signal(false)
+  let t = Tester::tree(
+    fn(root : view::View) -> Unit {
+      let _ = root.fill().ground(view::Live::Is(rgba(16, 18, 24, 255)))
+      let _ = root.box(fn(outer : view::View) -> Unit {
+        let _ = outer.over_xy(20.0, 20.0).width(view::Live::Is(Some(160.0))).height(view::Live::Is(Some(120.0))).ground(view::Live::Is(rgba(200, 200, 200, 255)))
+        perspective_3d(outer, fn() { Perspective3D::of(rotate_y=if active.get() { 0.3 } else { 0.0 }, perspective=500.0) })
+        let _ = outer.box(fn(inner : view::View) -> Unit {
+          let _ = inner.over_xy(20.0, 20.0).width(view::Live::Is(Some(80.0))).height(view::Live::Is(Some(60.0))).ground(view::Live::Is(rgba(40, 40, 200, 255)))
+          perspective_3d(inner, fn() { Perspective3D::of(rotate_x=if active.get() { 0.4 } else { 0.0 }, perspective=500.0) })
+          let _ = inner.box(fn(dot : view::View) -> Unit {
+            let _ = dot.over_xy(10.0, 10.0).width(view::Live::Is(Some(20.0))).height(view::Live::Is(Some(20.0)))
+              .ground(view::Live::By(fn() { if inner_hot.get() { rgba(40, 220, 100, 255) } else { rgba(255, 255, 255, 255) } }))
+          })
+        })
+      })
+    },
+    w=240.0,
+    h=180.0,
+    scale=2.0,
+  )
+  let ext = hostapi::host_ext()
+  ext.layer_render = fn(id, _pw, _ph, _sc, _inst, _cnt) {
+    renders.push(id)
+    true
+  }
+  ext.layer_destroy = fn(_id) { () }
+  active.set(true)
+  t.frame(ms=16.0)
+  p3d_check(renders.length() == 2, "initial frame must render inner and outer layers (got \{renders.length()}, live=\{perspective_live_count()})")
+  let inner_id = renders[0]
+  let outer_id = renders[1]
+  p3d_check(inner_id != outer_id, "inner and outer layers must have distinct IDs")
+  let before = renders.length()
+  inner_hot.set(true)
+  t.frame(ms=16.0)
+  let mut saw_inner = false
+  let mut saw_outer = false
+  for i in before..<renders.length() {
+    if renders[i] == inner_id { saw_inner = true }
+    if renders[i] == outer_id { saw_outer = true }
+  }
+  p3d_check(saw_inner && saw_outer, "inner content change must re-render both inner and outer perspective layers")
+  t.dispose()
+}
+
+test "ui: perspective_3d isolates identical NodeIds across distinct Trees (multi-window safety)" {
+  let t2 = Tester::tree(
+    fn(root : view::View) -> Unit {
+      let _ = root.fill().ground(view::Live::Is(rgba(16, 18, 24, 255)))
+      let _ = root.box(fn(plain : view::View) -> Unit {
+        let _ = plain.over_xy(20.0, 20.0).width(view::Live::Is(Some(100.0))).height(view::Live::Is(Some(60.0))).ground(view::Live::Is(rgba(40, 220, 40, 255)))
+      })
+    },
+    w=200.0,
+    h=120.0,
+    scale=2.0,
+  )
+  // Build a second independent Tree whose first child has the exact same NodeId (at=1, gen=0).
+  let aux_card_id = mbt_compat::ref_new(view::NodeId::{ at: -1, gen: -1 })
+  let aux_tree = view::Tree::new(fn(root : view::View) -> Unit {
+    let _ = root.fill().ground(view::Live::Is(rgba(16, 18, 24, 255)))
+    let _ = root.box(fn(card : view::View) -> Unit {
+      aux_card_id.v = card.id()
+      let _ = card.over_xy(20.0, 20.0).width(view::Live::Is(Some(100.0))).height(view::Live::Is(Some(60.0))).ground(view::Live::Is(rgba(220, 40, 40, 255)))
+      perspective_3d(card, fn() { Perspective3D::of(rotate_y=0.5, perspective=600.0) })
+    })
+  })
+  aux_tree.frame(200.0, 120.0) |> ignore
+  p3d_check(perspective_node_active(aux_tree.phys_id(), aux_card_id.v), "aux tree card has active perspective_3d")
+  let ext = hostapi::host_ext()
+  ext.layer_render = fn(_id, _pw, _ph, _sc, _inst, _cnt) { true }
+  ext.layer_destroy = fn(_id) { () }
+  t2.frame(ms=16.0)
+  let sc2 = t2.scene()
+  let mut k17_2 = 0
+  for i in 0..<sc2.ninst { if (sc2.inst[i * inst_size + 5] - 17.0).abs() < 0.01 { k17_2 += 1 } }
+  p3d_check(k17_2 == 0, "primary tree plain node with same NodeId must NOT inherit aux tree perspective_3d")
+  aux_tree.dispose()
+  p3d_check(!perspective_node_active(aux_tree.phys_id(), aux_card_id.v), "disposing aux tree cleans up its perspective bucket")
+  t2.dispose()
+}
+
+test "ui: perspective_3d fallback restores ancestor clip when layer_render fails" {
+  let ry = signals::signal(0.0)
+  let t = Tester::tree(
+    fn(root : view::View) -> Unit {
+      let _ = root.fill().ground(view::Live::Is(rgba(16, 18, 24, 255)))
+      let _ = root.box(fn(clipper : view::View) -> Unit {
+        let _ = clipper.over_xy(10.0, 10.0).width(view::Live::Is(Some(80.0))).height(view::Live::Is(Some(60.0))).clips(view::Live::Is(true))
+        let _ = clipper.box(fn(card : view::View) -> Unit {
+          let _ = card.over_xy(0.0, 0.0).width(view::Live::Is(Some(120.0))).height(view::Live::Is(Some(100.0))).ground(view::Live::Is(rgba(220, 60, 60, 255)))
+          perspective_3d(card, fn() { Perspective3D::of(rotate_y=ry.get(), perspective=500.0) })
+        })
+      })
+    },
+    w=200.0,
+    h=140.0,
+    scale=2.0,
+  )
+  let ext = hostapi::host_ext()
+  ext.layer_render = fn(_id, _pw, _ph, _sc, _inst, _cnt) { false }
+  ry.set(0.4)
+  t.frame(ms=16.0)
+  let sc = t.scene()
+  let mut checked_card = false
+  for i in 0..<sc.ninst {
+    let b = i * inst_size
+    if (sc.inst[b + 2] - 120.0).abs() < 0.01 && (sc.inst[b + 3] - 100.0).abs() < 0.01 {
+      checked_card = true
+      p3d_check((sc.inst[b + 16] - 10.0).abs() < 0.01 && (sc.inst[b + 18] - 90.0).abs() < 0.01, "fallback card must restore ancestor horizontal clip [10, 90]")
+      p3d_check((sc.inst[b + 17] - 10.0).abs() < 0.01 && (sc.inst[b + 19] - 70.0).abs() < 0.01, "fallback card must restore ancestor vertical clip [10, 70]")
+    }
+  }
+  p3d_check(checked_card, "fallback flat card instance must be present (ninst=\{sc.ninst})")
+  t.dispose()
+}
+
+test "ui: kind==17 ride_moves/list_move shifts corners 32..39 without touching w0..w3 and aa_pad compensates scale" {
+  let q_small = PerspectiveQuad::from_transform(20.0, 20.0, 100.0, 60.0, scale_x=0.25, scale_y=0.25, aa_pad=2.0)
+  p3d_check(q_small.is_valid() && q_small.local_pad >= 7.5, "shrunk scale must compensate local aa_pad for crisp screen AA")
+  let q = PerspectiveQuad::from_transform(40.0, 30.0, 80.0, 60.0, rotate_y=0.5, perspective=400.0)
+  let buf = FixedArray::make(inst_size, 0.0)
+  write_perspective_inst(buf, 0, q, hostapi::layer_tex_base + 1, (0.0, 0.0, 1.0, 1.0), 0.0, Option::None, 0.0, 0xFFFFFFFFL, 1.0, (-1.0e9, -1.0e9, 1.0e9, 1.0e9))
+  let env = FixedArray::make(24, 0.0)
+  env[0] = -1.0e9; env[1] = -1.0e9; env[2] = 1.0e9; env[3] = 1.0e9
+  let mv = ride_moves(buf, 0, env)
+  p3d_check((mv & 8192) != 0 && (mv & (256 | 512 | 1024 | 2048 | 4096)) == 0, "ride_moves must set bit 8192 for kind==17 without fade/rot bits")
+  let w0 = buf[52]; let w1 = buf[53]; let w2 = buf[54]; let w3 = buf[55]
+  let x0 = buf[32]; let y0 = buf[33]; let x3 = buf[38]; let y3 = buf[39]
+  list_move(buf, 0, mv, 15.0, -7.0)
+  p3d_check((buf[32] - (x0 + 15.0)).abs() < 1.0e-9 && (buf[33] - (y0 - 7.0)).abs() < 1.0e-9, "list_move shifts corner 0")
+  p3d_check((buf[38] - (x3 + 15.0)).abs() < 1.0e-9 && (buf[39] - (y3 - 7.0)).abs() < 1.0e-9, "list_move shifts corner 3")
+  p3d_check(buf[52] == w0 && buf[53] == w1 && buf[54] == w2 && buf[55] == w3, "list_move must preserve homogeneous w0..w3 untouched")
+}
+
+test "ui: perspective_strips reacts to signals read inside draw callback" {
+  let ang = signals::signal(0.1)
+  let t = Tester::tree(
+    fn(root : view::View) -> Unit {
+      let _ = root.fill().ground(view::Live::Is(rgba(20, 30, 40, 255)))
+      let _ = root.box(fn(mesh : view::View) -> Unit {
+        let _ = mesh.over_xy(20.0, 20.0).width(view::Live::Is(Some(120.0))).height(view::Live::Is(Some(80.0)))
+        perspective_strips(mesh, fn(x, y, w, h) {
+          let q = PerspectiveQuad::from_transform(x, y, w, h, rotate_y=ang.get(), perspective=600.0, aa_pad=0.0)
+          [PerspectiveStrip::of(q, PerspectiveSource::Layer(500))]
+        })
+      })
+    },
+    w=200.0,
+    h=140.0,
+    scale=2.0,
+  )
+  t.frame(ms=16.0)
+  let first = t.scene()
+  let mut x1_a = 0.0
+  for i in 0..<first.ninst { if (first.inst[i * inst_size + 5] - 17.0).abs() < 0.01 { x1_a = first.inst[i * inst_size + 34] } }
+  ang.set(0.9)
+  t.frame(ms=16.0)
+  let second = t.scene()
+  let mut x1_b = 0.0
+  for i in 0..<second.ninst { if (second.inst[i * inst_size + 5] - 17.0).abs() < 0.01 { x1_b = second.inst[i * inst_size + 34] } }
+  p3d_check((x1_b - x1_a).abs() > 1.0, "perspective_strips must re-paint reactively when signal changes")
+  t.dispose()
+}

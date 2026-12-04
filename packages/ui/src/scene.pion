@@ -437,7 +437,9 @@ fn clip_out_apply_inst(
   if kind == 12.0 || kind == 13.0 || kind == 14.0 || kind == 15.0 {
     return
   }
-  let pad = if blur > 0.0 {
+  let pad = if kind == 17.0 {
+    1.0
+  } else if blur > 0.0 {
     3.0 * blur + 2.0
   } else if kind == 10.0 || kind == 11.0 {
     dmax(radius, 0.0) + 2.0

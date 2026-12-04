@@ -584,12 +584,16 @@ fn ride_moves(a : FixedArray[Double], b : Int, e : FixedArray[Double]) -> Int {
         }
       }
     }
-    if a[b + 32] != 0.0 {
-      m = m | 256
-    }
-    for j in 0..<4 {
-      if a[b + 53 + 2 * j] > 0.0 {
-        m = m | (512 << j)
+    if a[b + 5] == 17.0 {
+      m = m | 8192
+    } else {
+      if a[b + 32] != 0.0 {
+        m = m | 256
+      }
+      for j in 0..<4 {
+        if a[b + 53 + 2 * j] > 0.0 {
+          m = m | (512 << j)
+        }
       }
     }
     m
@@ -667,11 +671,15 @@ fn ride_moves_fast(a : FixedArray[Double], b : Int, e0 : Double, e1 : Double, e2
     if a42 != e2 && (e_none || a42 != eo2) { mv = mv | 64 }
     if a43 != e3 && (e_none || a43 != eo3) { mv = mv | 128 }
   }
-  if a[b + 32] != 0.0 { mv = mv | 256 }
-  if a[b + 53] > 0.0 { mv = mv | 512 }
-  if a[b + 55] > 0.0 { mv = mv | 1024 }
-  if a[b + 57] > 0.0 { mv = mv | 2048 }
-  if a[b + 59] > 0.0 { mv = mv | 4096 }
+  if a[b + 5] == 17.0 {
+    mv = mv | 8192
+  } else {
+    if a[b + 32] != 0.0 { mv = mv | 256 }
+    if a[b + 53] > 0.0 { mv = mv | 512 }
+    if a[b + 55] > 0.0 { mv = mv | 1024 }
+    if a[b + 57] > 0.0 { mv = mv | 2048 }
+    if a[b + 59] > 0.0 { mv = mv | 4096 }
+  }
   mv
 }
 
@@ -727,14 +735,18 @@ fn ride_scan_range(
       if a42 != e2 && (e_none || a42 != eo2) { mv = mv | 64 }
       if a43 != e3 && (e_none || a43 != eo3) { mv = mv | 128 }
     }
-    if inst[b + 32] != 0.0 { mv = mv | 256 }
-    if inst[b + 53] > 0.0 { mv = mv | 512 }
-    if inst[b + 55] > 0.0 { mv = mv | 1024 }
-    if inst[b + 57] > 0.0 { mv = mv | 2048 }
-    if inst[b + 59] > 0.0 { mv = mv | 4096 }
+    let kind = inst[b + 5]
+    if kind == 17.0 {
+      mv = mv | 8192
+    } else {
+      if inst[b + 32] != 0.0 { mv = mv | 256 }
+      if inst[b + 53] > 0.0 { mv = mv | 512 }
+      if inst[b + 55] > 0.0 { mv = mv | 1024 }
+      if inst[b + 57] > 0.0 { mv = mv | 2048 }
+      if inst[b + 59] > 0.0 { mv = mv | 4096 }
+    }
     moves[i] = mv
     moves_union = moves_union | mv
-    let kind = inst[b + 5]
     let t = inst[b + 20]
     if t < 0.0 {
       groupable = false
@@ -1444,12 +1456,12 @@ fn ride_put(k : RideKept, i0 : Int, n : Int, s : FixedArray[Double], at : Int, d
   }
   let has_dx = dx != 0.0
   let has_dy = dy != 0.0
-  // Axis bitmasks over `moves` (bits 0..12): Y-axis slots = 2|8|32|128|256|512|1024 (0x7AA),
-  // X-axis slots = 1|4|16|64|256|2048|4096 (0x1955).
-  let y_mask = 0x7AA
-  let x_mask = 0x1955
-  let y_high_mask = 0x7A0
-  let x_high_mask = 0x1950
+  // Axis bitmasks over `moves` (bits 0..13): Y-axis slots = 2|8|32|128|256|512|1024|8192 (0x27AA),
+  // X-axis slots = 1|4|16|64|256|2048|4096|8192 (0x3955).
+  let y_mask = 0x27AA
+  let x_mask = 0x3955
+  let y_high_mask = 0x27A0
+  let x_high_mask = 0x3950
   let no_y_extra = (union & y_mask) == 0
   let no_x_extra = (union & x_mask) == 0
   if (!has_cut || (e_valid && (union & 15) == 0)) &&
@@ -1508,6 +1520,12 @@ fn ride_put(k : RideKept, i0 : Int, n : Int, s : FixedArray[Double], at : Int, d
               if (m & 256) != 0 { s[b + 34] = s[b + 34] + dy }
               if (m & 512) != 0 { s[b + 52] = s[b + 52] + dy }
               if (m & 1024) != 0 { s[b + 54] = s[b + 54] + dy }
+              if (m & 8192) != 0 {
+                s[b + 33] = s[b + 33] + dy
+                s[b + 35] = s[b + 35] + dy
+                s[b + 37] = s[b + 37] + dy
+                s[b + 39] = s[b + 39] + dy
+              }
             }
           }
         }
@@ -1539,6 +1557,12 @@ fn ride_put(k : RideKept, i0 : Int, n : Int, s : FixedArray[Double], at : Int, d
               if (m & 256) != 0 { s[b + 33] = s[b + 33] + dx }
               if (m & 2048) != 0 { s[b + 56] = s[b + 56] + dx }
               if (m & 4096) != 0 { s[b + 58] = s[b + 58] + dx }
+              if (m & 8192) != 0 {
+                s[b + 32] = s[b + 32] + dx
+                s[b + 34] = s[b + 34] + dx
+                s[b + 36] = s[b + 36] + dx
+                s[b + 38] = s[b + 38] + dx
+              }
             }
           }
         }
@@ -1566,6 +1590,12 @@ fn ride_put(k : RideKept, i0 : Int, n : Int, s : FixedArray[Double], at : Int, d
             if (m & 256) != 0 { s[b + 34] = s[b + 34] + dy }
             if (m & 512) != 0 { s[b + 52] = s[b + 52] + dy }
             if (m & 1024) != 0 { s[b + 54] = s[b + 54] + dy }
+            if (m & 8192) != 0 {
+              s[b + 33] = s[b + 33] + dy
+              s[b + 35] = s[b + 35] + dy
+              s[b + 37] = s[b + 37] + dy
+              s[b + 39] = s[b + 39] + dy
+            }
           }
         }
         if (m & 15) == 0 {
@@ -1625,6 +1655,20 @@ fn ride_put(k : RideKept, i0 : Int, n : Int, s : FixedArray[Double], at : Int, d
             if has_dy && (m & 1024) != 0 { s[b + 54] = s[b + 54] + dy }
             if has_dx && (m & 2048) != 0 { s[b + 56] = s[b + 56] + dx }
             if has_dx && (m & 4096) != 0 { s[b + 58] = s[b + 58] + dx }
+            if (m & 8192) != 0 {
+              if has_dx {
+                s[b + 32] = s[b + 32] + dx
+                s[b + 34] = s[b + 34] + dx
+                s[b + 36] = s[b + 36] + dx
+                s[b + 38] = s[b + 38] + dx
+              }
+              if has_dy {
+                s[b + 33] = s[b + 33] + dy
+                s[b + 35] = s[b + 35] + dy
+                s[b + 37] = s[b + 37] + dy
+                s[b + 39] = s[b + 39] + dy
+              }
+            }
           }
         }
       }
@@ -1659,6 +1703,12 @@ fn ride_put(k : RideKept, i0 : Int, n : Int, s : FixedArray[Double], at : Int, d
               if (m & 256) != 0 { s[b + 34] = s[b + 34] + dy }
               if (m & 512) != 0 { s[b + 52] = s[b + 52] + dy }
               if (m & 1024) != 0 { s[b + 54] = s[b + 54] + dy }
+              if (m & 8192) != 0 {
+                s[b + 33] = s[b + 33] + dy
+                s[b + 35] = s[b + 35] + dy
+                s[b + 37] = s[b + 37] + dy
+                s[b + 39] = s[b + 39] + dy
+              }
             }
           }
         }
@@ -1691,6 +1741,12 @@ fn ride_put(k : RideKept, i0 : Int, n : Int, s : FixedArray[Double], at : Int, d
               if (m & 256) != 0 { s[b + 33] = s[b + 33] + dx }
               if (m & 2048) != 0 { s[b + 56] = s[b + 56] + dx }
               if (m & 4096) != 0 { s[b + 58] = s[b + 58] + dx }
+              if (m & 8192) != 0 {
+                s[b + 32] = s[b + 32] + dx
+                s[b + 34] = s[b + 34] + dx
+                s[b + 36] = s[b + 36] + dx
+                s[b + 38] = s[b + 38] + dx
+              }
             }
           }
         }
@@ -1733,6 +1789,16 @@ fn ride_put(k : RideKept, i0 : Int, n : Int, s : FixedArray[Double], at : Int, d
               if (m & 1024) != 0 { s[b + 54] = s[b + 54] + dy }
               if (m & 2048) != 0 { s[b + 56] = s[b + 56] + dx }
               if (m & 4096) != 0 { s[b + 58] = s[b + 58] + dx }
+              if (m & 8192) != 0 {
+                s[b + 32] = s[b + 32] + dx
+                s[b + 33] = s[b + 33] + dy
+                s[b + 34] = s[b + 34] + dx
+                s[b + 35] = s[b + 35] + dy
+                s[b + 36] = s[b + 36] + dx
+                s[b + 37] = s[b + 37] + dy
+                s[b + 38] = s[b + 38] + dx
+                s[b + 39] = s[b + 39] + dy
+              }
             }
           }
         }
@@ -2593,6 +2659,16 @@ fn list_move(s : FixedArray[Double], b : Int, m : Int, dx : Double, dy : Double)
         if (m & 1024) != 0 { s[b + 54] = s[b + 54] + dy }
         if (m & 2048) != 0 { s[b + 56] = s[b + 56] + dx }
         if (m & 4096) != 0 { s[b + 58] = s[b + 58] + dx }
+        if (m & 8192) != 0 {
+          s[b + 32] = s[b + 32] + dx
+          s[b + 33] = s[b + 33] + dy
+          s[b + 34] = s[b + 34] + dx
+          s[b + 35] = s[b + 35] + dy
+          s[b + 36] = s[b + 36] + dx
+          s[b + 37] = s[b + 37] + dy
+          s[b + 38] = s[b + 38] + dx
+          s[b + 39] = s[b + 39] + dy
+        }
       }
     }
   }

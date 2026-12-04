@@ -1814,6 +1814,42 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
       glass_slots[idx].sub_end = self.ninst
     }
   }
+  let close_scopes_inside = fn(owner : view::NodeId) {
+    while true {
+      let clip_in = clipping.length() > 0 && tree.holds_in_order(owner, clipping[clipping.length() - 1])
+      let ring_in = rings.length() > 0 && tree.holds_in_order(owner, rings[rings.length() - 1].0)
+      if !clip_in && !ring_in {
+        break
+      }
+      let clip_first = clip_in &&
+      (!ring_in || tree.holds_in_order(rings[rings.length() - 1].0, clipping[clipping.length() - 1]))
+      if clip_first {
+        clipping.pop() |> ignore
+        pop_clip()
+      } else {
+        let (_, held, by) = mbt_compat::opt_unwrap(rings.pop())
+        self.view_ring_put(held, by)
+      }
+    }
+    while clipping_out.length() > 0 && tree.holds_in_order(owner, clipping_out[clipping_out.length() - 1]) {
+      clipping_out.pop() |> ignore
+      pop_clip_out()
+    }
+    while lens_open.length() > 0 && tree.holds_in_order(owner, lens_open[lens_open.length() - 1].0) {
+      let (_, hdr_idx) = mbt_compat::opt_unwrap(lens_open.pop())
+      let child_n = self.ninst - hdr_idx - 1
+      if child_n > 0 {
+        self.inst[hdr_idx * inst_size + 12] = child_n.to_double()
+      } else {
+        self.inst[hdr_idx * inst_size + 12] = 0.0
+        self.inst[hdr_idx * inst_size + 11] = 0.0
+      }
+    }
+    while glass_open.length() > 0 && tree.holds_in_order(owner, glass_slots[glass_open[glass_open.length() - 1]].id) {
+      let idx = mbt_compat::opt_unwrap(glass_open.pop())
+      glass_slots[idx].sub_end = self.ninst
+    }
+  }
   // (what was opened since there were `c0` clips and `r0` edges open closed, the innermost first: a row being drawn ended,
   // Ctx::ride_end)
   let close_down = fn(c0 : Int, r0 : Int) {
@@ -1845,10 +1881,15 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
   let rm_nav_clip = 128
   let rm_nav_scope = 256
   let rm_blurring = 512
-  // INVAR-EXT: block ride caching while a blur scope is open so cached rows never capture an unbalanced kind 14/15 marker.
-  let rm_ride_block = rm_fading | rm_stretching | rm_unveiling | rm_particling | rm_blurring
-  let rm_cull_block = rm_stretching | rm_particling
+  let rm_perspectiving = 1024
+  // INVAR-EXT: block ride caching while a blur or 3D perspective scope is open so cached rows never capture unbalanced markers/layers.
+  let rm_ride_block = rm_fading | rm_stretching | rm_unveiling | rm_particling | rm_blurring | rm_perspectiving
+  let rm_cull_block = rm_stretching | rm_particling | rm_perspectiving
   let rare_open : mbt_compat::Ref[Int] = mbt_compat::ref_new(0)
+  let tree_phys_id = tree.phys_id()
+  let has_perspectives = dr.mode != mode_hits && perspective_has_tree(tree_phys_id)
+  let has_perspective_strips = dr.mode != mode_hits && perspective_strips_has_tree(tree_phys_id)
+  let perspectiving : Array[PerspectiveAt] = []
   // (the nodes what they hold fades out towards the edges of now, where each is drawn and how far before each edge it
   // fades, the innermost last: View::fades)
   let fading : Array[(view::NodeId, (Double, Double, Double, Double), (Double, Double, Double, Double))] = []
@@ -1876,6 +1917,62 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
     }
     if fast_fade_scopes.is_empty() {
       rare_open.v = rare_open.v & rm_fast_fade.lnot()
+    }
+  }
+  let rm_nested_effects = rm_blurring | rm_perspectiving | rm_particling
+  // Close ready `blurring`, `perspectiving`, and `particling` scopes in strict LIFO order
+  // (deepest descendant first; for equal NodeId, inverse of push order: blur -> perspective -> particle),
+  // closing any clips/rings/lenses/glass strictly inside each scope before finalizing it.
+  let close_nested_effects = fn(should_close : (view::NodeId) -> Bool) -> Unit {
+    while true {
+      let has_b = !blurring.is_empty() && should_close(blurring[blurring.length() - 1].0)
+      let has_p = !perspectiving.is_empty() && should_close(perspectiving[perspectiving.length() - 1].id)
+      let has_k = !particling.is_empty() && should_close(particling[particling.length() - 1].id)
+      if !has_b && !has_p && !has_k {
+        break
+      }
+      let mut pick = 0
+      if has_b {
+        let bid = blurring[blurring.length() - 1].0
+        let p_strictly_inside = has_p && perspectiving[perspectiving.length() - 1].id != bid && tree.holds_in_order(bid, perspectiving[perspectiving.length() - 1].id)
+        let k_strictly_inside = has_k && particling[particling.length() - 1].id != bid && tree.holds_in_order(bid, particling[particling.length() - 1].id)
+        if !p_strictly_inside && !k_strictly_inside {
+          pick = 1
+        }
+      }
+      if pick == 0 && has_p {
+        let pid = perspectiving[perspectiving.length() - 1].id
+        let b_inside = has_b && tree.holds_in_order(pid, blurring[blurring.length() - 1].0)
+        let k_strictly_inside = has_k && particling[particling.length() - 1].id != pid && tree.holds_in_order(pid, particling[particling.length() - 1].id)
+        if !b_inside && !k_strictly_inside {
+          pick = 2
+        }
+      }
+      if pick == 0 && has_k {
+        pick = 3
+      }
+      if pick == 1 {
+        let (bid, bx, by, bw, bh, sigma, ba) = mbt_compat::opt_unwrap(blurring.pop())
+        close_scopes_inside(bid)
+        emit_blur_marker(15.0, bx, by, bw, bh, sigma, ba)
+      } else if pick == 2 {
+        let at = mbt_compat::opt_unwrap(perspectiving.pop())
+        close_scopes_inside(at.id)
+        self.perspective_apply(at, self.ninst)
+      } else {
+        let at = mbt_compat::opt_unwrap(particling.pop())
+        close_scopes_inside(at.id)
+        self.particle_apply(at, at.k0, self.ninst)
+      }
+    }
+    if blurring.is_empty() {
+      rare_open.v = rare_open.v & rm_blurring.lnot()
+    }
+    if perspectiving.is_empty() {
+      rare_open.v = rare_open.v & rm_perspectiving.lnot()
+    }
+    if particling.is_empty() {
+      rare_open.v = rare_open.v & rm_particling.lnot()
     }
   }
   // (adaptive liquid glass / bare adaptive ink scopes active during the tree walk, innermost last: saved prior (ink_x, ink_y, ink_r, ink_bare))
@@ -2092,6 +2189,29 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
   let has_unsteady = sticks || reveals
   let has_tree_scrims = tree.scrims_up()
   let close_list_riding = fn(l : ListRiding, next : Option[view::NodeId]) {
+    if (rare_open.v & rm_nested_effects) != 0 && (rare_open.v & rm_raising) != 0 {
+      close_nested_effects(fn(sid) {
+        if !tree.holds_in_order(l.id, sid) {
+          return false
+        }
+        match raising.v {
+          Some((rid, _, _, _, _, _)) => sid == rid || tree.holds_in_order(rid, sid)
+          Option::None => false
+        }
+      })
+    }
+    if (rare_open.v & rm_raising) != 0 {
+      match raising.v {
+        Some((rid, _, _, _, _, _)) if tree.holds_in_order(l.id, rid) => {
+          close_scopes_inside(rid)
+          raise_close(next)
+        }
+        _ => ()
+      }
+    }
+    if (rare_open.v & rm_nested_effects) != 0 {
+      close_nested_effects(fn(sid) { tree.holds_in_order(l.id, sid) })
+    }
     let keep_c = if clipping.length() > l.clips0 { l.clips0 + 1 } else { l.clips0 }
     let keep_r = if rings.length() > l.rings0 && rings[l.rings0].0 == l.id { l.rings0 + 1 } else { l.rings0 }
     close_down(keep_c, keep_r)
@@ -2113,38 +2233,6 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
       let idx = mbt_compat::opt_unwrap(glass_open.pop())
       glass_slots[idx].sub_end = self.ninst
     }
-    if (rare_open.v & rm_blurring) != 0 && (rare_open.v & rm_raising) != 0 {
-      while blurring.length() > 0 && tree.holds_in_order(l.id, blurring[blurring.length() - 1].0) {
-        let bid = blurring[blurring.length() - 1].0
-        let inside_raising = match raising.v {
-          Some((rid, _, _, _, _, _)) => bid == rid || tree.holds_in_order(rid, bid)
-          Option::None => false
-        }
-        if !inside_raising {
-          break
-        }
-        let (_, bx, by, bw, bh, sigma, ba) = mbt_compat::opt_unwrap(blurring.pop())
-        emit_blur_marker(15.0, bx, by, bw, bh, sigma, ba)
-      }
-      if blurring.is_empty() {
-        rare_open.v = rare_open.v & rm_blurring.lnot()
-      }
-    }
-    if (rare_open.v & rm_raising) != 0 {
-      match raising.v {
-        Some((rid, _, _, _, _, _)) if tree.holds_in_order(l.id, rid) => raise_close(next)
-        _ => ()
-      }
-    }
-    if (rare_open.v & rm_blurring) != 0 {
-      while blurring.length() > 0 && tree.holds_in_order(l.id, blurring[blurring.length() - 1].0) {
-        let (_, bx, by, bw, bh, sigma, ba) = mbt_compat::opt_unwrap(blurring.pop())
-        emit_blur_marker(15.0, bx, by, bw, bh, sigma, ba)
-      }
-      if blurring.is_empty() {
-        rare_open.v = rare_open.v & rm_blurring.lnot()
-      }
-    }
     close_down(l.clips0, l.rings0)
     self.list_ride_end()
   }
@@ -2164,52 +2252,37 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
       Some(l) if !tree.holds_in_order(l.id, c.id) => close_list_riding(l, Some(c.id))
       _ => ()
     }
+    if (rare_open.v & (rm_fast_fade | rm_nested_effects | rm_raising)) != 0 {
+      if (rare_open.v & rm_fast_fade) != 0 {
+        close_fast_fade(Some(c.id))
+      }
+      if (rare_open.v & rm_nested_effects) != 0 && (rare_open.v & rm_raising) != 0 {
+        close_nested_effects(fn(sid) {
+          if tree.holds_in_order(sid, c.id) {
+            return false
+          }
+          match raising.v {
+            Some((rid, _, _, _, _, _)) => sid == rid || tree.holds_in_order(rid, sid)
+            Option::None => false
+          }
+        })
+      }
+      if (rare_open.v & rm_raising) != 0 {
+        match raising.v {
+          Some((rid, _, _, _, _, _)) if !tree.holds_in_order(rid, c.id) => close_scopes_inside(rid)
+          _ => ()
+        }
+        raise_close(Some(c.id))
+      }
+      if (rare_open.v & rm_nested_effects) != 0 {
+        close_nested_effects(fn(sid) { !tree.holds_in_order(sid, c.id) })
+      }
+    }
     if !clipping.is_empty() || !rings.is_empty() || !lens_open.is_empty() || !glass_open.is_empty() {
       close_to(Some(c.id))
     }
     if rare_open.v != 0 {
       let ro = rare_open.v
-      if (ro & rm_fast_fade) != 0 {
-        close_fast_fade(Some(c.id))
-      }
-      if (ro & rm_particling) != 0 {
-        while particling.length() > 0 && !tree.holds_in_order(particling[particling.length() - 1].id, c.id) {
-          let at = mbt_compat::opt_unwrap(particling.pop())
-          self.particle_apply(at, at.k0, self.ninst)
-        }
-        if particling.is_empty() {
-          rare_open.v = rare_open.v & rm_particling.lnot()
-        }
-      }
-      if (ro & rm_blurring) != 0 && (ro & rm_raising) != 0 {
-        while blurring.length() > 0 && !tree.holds_in_order(blurring[blurring.length() - 1].0, c.id) {
-          let bid = blurring[blurring.length() - 1].0
-          let inside_raising = match raising.v {
-            Some((rid, _, _, _, _, _)) => bid == rid || tree.holds_in_order(rid, bid)
-            Option::None => false
-          }
-          if !inside_raising {
-            break
-          }
-          let (_, bx, by, bw, bh, sigma, ba) = mbt_compat::opt_unwrap(blurring.pop())
-          emit_blur_marker(15.0, bx, by, bw, bh, sigma, ba)
-        }
-        if blurring.is_empty() {
-          rare_open.v = rare_open.v & rm_blurring.lnot()
-        }
-      }
-      if (ro & rm_raising) != 0 {
-        raise_close(Some(c.id))
-      }
-      if (rare_open.v & rm_blurring) != 0 {
-        while blurring.length() > 0 && !tree.holds_in_order(blurring[blurring.length() - 1].0, c.id) {
-          let (_, bx, by, bw, bh, sigma, ba) = mbt_compat::opt_unwrap(blurring.pop())
-          emit_blur_marker(15.0, bx, by, bw, bh, sigma, ba)
-        }
-        if blurring.is_empty() {
-          rare_open.v = rare_open.v & rm_blurring.lnot()
-        }
-      }
       if (ro & rm_fading) != 0 {
         while fading.length() > 0 && !tree.holds_in_order(fading[fading.length() - 1].0, c.id) {
           fading.pop() |> ignore
@@ -2336,7 +2409,9 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
     nav_clip is None &&
     (!has_raised || !raise_holds(c.id)) &&
     (!has_unsteady || !unsteady(c.id)) &&
-    !(has_particles && tree.lift_particle_of(c.id) is Some(_)) {
+    !(has_particles && tree.lift_particle_of(c.id) is Some(_)) &&
+    !(has_perspectives && perspective_node_active(tree_phys_id, c.id)) &&
+    !(has_perspective_strips && perspective_strip_has(tree_phys_id, c.id)) {
       let row = ridings_rows.v == 0 &&
       ((ride_may(c, x, y) && (pflags & view::PAINT_RIDES_SCROLL) != 0) || island_rides(c))
       if row {
@@ -2397,18 +2472,11 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
         ride_spoil()
         nav_scope_stack.clear()
         rare_open.v = rare_open.v & rm_nav_scope.lnot()
-        close_to(Option::None)
         close_fast_fade(Option::None)
-        while blurring.length() > 0 {
-          let (_, bx, by, bw, bh, sigma, ba) = mbt_compat::opt_unwrap(blurring.pop())
-          emit_blur_marker(15.0, bx, by, bw, bh, sigma, ba)
+        if (rare_open.v & rm_nested_effects) != 0 {
+          close_nested_effects(fn(_) { true })
         }
-        rare_open.v = rare_open.v & rm_blurring.lnot()
-        while particling.length() > 0 {
-          let at = mbt_compat::opt_unwrap(particling.pop())
-          self.particle_apply(at, at.k0, self.ninst)
-        }
-        rare_open.v = rare_open.v & rm_particling.lnot()
+        close_to(Option::None)
         raise_close(Option::None)
         paint_layers_under(stack)
         if !finger_ends_done.v && picked.finger {
@@ -2501,6 +2569,59 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
           rare_open.v = rare_open.v | rm_particling
         }
         None => ()
+      }
+    }
+    if has_perspectives {
+      match perspective_node_get(tree_phys_id, c.id) {
+        Some(pst) => {
+          if !pst.current.is_identity() {
+            ride_spoil()
+            match list_riding.v {
+              Some(l) => l.spoiled = true
+              Option::None => ()
+            }
+            let ck = clip_top()
+            let outer_clip = mbt_compat::fixed_array_makei(24, fn(j) { clip_stack[ck + j] })
+            let co_top = clip_out_top()
+            let outer_clip_out = if co_top >= 0 {
+              Some(mbt_compat::fixed_array_makei(12, fn(j) { clip_out_stack[co_top + j] }))
+            } else {
+              Option::None
+            }
+            let seg0_raw = self.nsegs
+            self.segs_whole()
+            let seg0 = self.segs_whole_at()
+            push_unclipped()
+            perspectiving.push(PerspectiveAt::{
+              id: c.id,
+              state: pst,
+              k0: self.ninst,
+              seg0,
+              seg0_raw,
+              x,
+              y,
+              w: c.w * s,
+              h: c.h * s,
+              a,
+              node_radius: c.radius * s,
+              node_corners: match c.corners {
+                Some((tl, tr, br, bl)) => Some((tl * s, tr * s, br * s, bl * s))
+                Option::None => Option::None
+              },
+              outer_clip,
+              outer_clip_out,
+            })
+            rare_open.v = rare_open.v | rm_perspectiving
+          }
+        }
+        Option::None => ()
+      }
+    }
+    if has_perspective_strips && perspective_strip_has(tree_phys_id, c.id) {
+      ride_spoil()
+      match list_riding.v {
+        Some(l) => l.spoiled = true
+        Option::None => ()
       }
     }
     // (inside an active particle flight: anchor the entire subtree to its static origin at 1:1 scale so view_blit
@@ -2686,7 +2807,8 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
     (c.shadow.2 & 0xFFL) == 0L &&
     c.ring.0 == 0.0 &&
     c.halo.0 <= 0.0 &&
-    (pflags & view::PAINT_WORDS_EDGE) == 0 {
+    (pflags & view::PAINT_WORDS_EDGE) == 0 &&
+    (perspective_strip_nodes.is_empty() || !perspective_strip_has(tree_phys_id, c.id)) {
       // (wholly outside the clip it is drawn in, where it is drawn (moved, grown, what holds it scrolled): nothing of its own
       // drawn or made, no glyph of its words asked of the host, as the old frame paints nothing of what lies outside its
       // clip where it is drawn (scene.pion's paint, what is moved carried: draw_carries); not where what it draws may lie
@@ -2714,6 +2836,9 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
       if view_shape_bands.count != 0 {
         view_shape_bands.remove_at(cat, cgen)
       }
+      if !is_hits && !perspective_strip_nodes.is_empty() {
+        self.emit_view_perspective_strips(tree_phys_id, c.id, x, y, c.w * s, c.h * s, a)
+      }
       (-1, 0)
     } else {
       if c.blur > 0.0 && !is_hits {
@@ -2728,6 +2853,9 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
         rare_open.v = rare_open.v | rm_blurring
       }
       let r_at = self.view_drawn(tree, c, x, y, a, s, ux, uy, turn, ground_drawn)
+      if !is_hits && !perspective_strip_nodes.is_empty() {
+        self.emit_view_perspective_strips(tree_phys_id, c.id, x, y, c.w * s, c.h * s, a)
+      }
       if c.adaptive_ink &&
       glass_paint.ink_r > 0.0 &&
       !glass_paint.ink_bare &&
@@ -3196,16 +3324,11 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
     glass_paint.ink_r = or_
     glass_paint.ink_bare = ob
   }
-  close_to(Option::None)
   close_fast_fade(Option::None)
-  while blurring.length() > 0 {
-    let (_, bx, by, bw, bh, sigma, ba) = mbt_compat::opt_unwrap(blurring.pop())
-    emit_blur_marker(15.0, bx, by, bw, bh, sigma, ba)
+  if (rare_open.v & rm_nested_effects) != 0 {
+    close_nested_effects(fn(_) { true })
   }
-  while particling.length() > 0 {
-    let at = mbt_compat::opt_unwrap(particling.pop())
-    self.particle_apply(at, at.k0, self.ninst)
-  }
+  close_to(Option::None)
   if glass_slots.length() >= 2 {
     self.merge_liquid_layers(n0, glass_slots)
   }

@@ -326,7 +326,7 @@ fn Damage::hideable(self : Damage, a : FixedArray[Double], k : Int, kind : Int) 
   if kind == 13 {
     return self.groups.contains(a[k * inst_size + 12].to_int())
   }
-  !(kind == 4 && a[k * inst_size + 20] >= stream_tex_base)
+  !((kind == 4 || kind == 17) && a[k * inst_size + 20] >= stream_tex_base)
 }
 
 fn Damage::reads_under(self : Damage, id : Int, depth : Int) -> Bool {

@@ -25,7 +25,9 @@
 static GLuint test_under_white_tex;
 static int test_under_tid;
 static int view_under(int tid) { return test_under_tid && tid == test_under_tid; }
+static GLuint mb_layer_gl_tex(int id);
 static GLuint image_tex(int id) {
+  if (id > MB_LAYER_TEX) return mb_layer_gl_tex(id - MB_LAYER_TEX);
   if (id > MB_VIEW_TEX && id <= MB_LAYER_TEX && view_under(id)) {
     if (!test_under_white_tex) {
       static const uint8_t white[4] = {255, 255, 255, 255};
@@ -2199,6 +2201,57 @@ int main(void) {
         if (failed == f0) {
           printf("gles_render: surface_layers_gradient_and_inset_shadow ok (fringe=%d top=%d mid=%d/%d bot=%d sharp=%d/%d/%d soft=%d/%d)\n",
                  g_fringe, g_top_r, g_mid_r, g_mid_b, g_bot_b, in_sharp_top, in_sharp_side, in_sharp_mid, in_soft_top, in_soft_out);
+        }
+      }
+
+      // kind == 17 hardware perspective-correct textured quad over MB_LAYER_TEX 2x2 checkerboard
+      // (verifies flip_layer_uvs for kind==17, v_ramp reuse within 14 varyings, projective midpoint x=82pt, r=12 clip).
+      {
+        int f0 = failed;
+        const int LID = 2097152;
+        double checker[4 * MB_INST];
+        rect_at(checker + 0 * MB_INST, 0.0, 0.0, 40.0, 30.0, 0, 1.0, 0.0, 0.0, 0, 160.0, 120.0);
+        rect_at(checker + 1 * MB_INST, 40.0, 0.0, 40.0, 30.0, 0, 0.0, 1.0, 0.0, 0, 160.0, 120.0);
+        rect_at(checker + 2 * MB_INST, 0.0, 30.0, 40.0, 30.0, 0, 0.0, 0.0, 1.0, 0, 160.0, 120.0);
+        rect_at(checker + 3 * MB_INST, 40.0, 30.0, 40.0, 30.0, 0, 1.0, 1.0, 0.0, 0, 160.0, 120.0);
+        glass_forget(); canvas_lost();
+        CHECK(gl_layer_render(LID, 160, 120, 2.0, checker, 4) == 1);
+
+        double pq[MB_INST];
+        memset(pq, 0, sizeof pq);
+        pq[0] = 40.0; pq[1] = 10.0; pq[2] = 80.0; pq[3] = 100.0;
+        pq[4] = 12.0; pq[5] = 17.0; pq[6] = 80.0; pq[7] = 60.0;
+        pq[8] = 1.0; pq[9] = 1.0; pq[10] = 1.0; pq[11] = 1.0;
+        pq[12] = 0.0; pq[13] = 0.0; pq[14] = 1.0; pq[15] = 1.0;
+        pq[16] = 0.0; pq[17] = 0.0; pq[18] = 300.0; pq[19] = 300.0;
+        pq[20] = (double)(MB_LAYER_TEX + LID);
+        pq[32] = 40.0; pq[33] = 10.0; pq[34] = 120.0; pq[35] = 30.0;
+        pq[36] = 40.0; pq[37] = 110.0; pq[38] = 120.0; pq[39] = 90.0;
+        pq[52] = 0.75; pq[53] = 1.25; pq[54] = 0.75; pq[55] = 1.25;
+
+        gl_present(pq, 1, 0.0, 0.0, 0.0);
+        unsigned char *pp = pixels_of_fb(test_fb);
+        gl_layer_destroy(LID);
+
+        const unsigned char *p_tl82 = pp + ((size_t)(fb_h - 1 - 90) * (size_t)fb_w + 164) * 4u;
+        const unsigned char *p_bl82 = pp + ((size_t)(fb_h - 1 - 150) * (size_t)fb_w + 164) * 4u;
+        const unsigned char *p_tr98 = pp + ((size_t)(fb_h - 1 - 90) * (size_t)fb_w + 196) * 4u;
+        const unsigned char *p_br98 = pp + ((size_t)(fb_h - 1 - 150) * (size_t)fb_w + 196) * 4u;
+        const unsigned char *p_corner = pp + ((size_t)(fb_h - 1 - 24) * (size_t)fb_w + 82) * 4u;
+        const unsigned char *p_fore_l = pp + ((size_t)(fb_h - 1 - 44) * (size_t)fb_w + 90) * 4u;
+        const unsigned char *p_fore_r = pp + ((size_t)(fb_h - 1 - 44) * (size_t)fb_w + 230) * 4u;
+        CHECK(p_tl82[0] > 220 && p_tl82[1] < 30 && p_tl82[2] < 30);
+        CHECK(p_bl82[2] > 220 && p_bl82[0] < 30 && p_bl82[1] < 30);
+        CHECK(p_tr98[1] > 220 && p_tr98[0] < 30 && p_tr98[2] < 30);
+        CHECK(p_br98[0] > 220 && p_br98[1] > 220 && p_br98[2] < 30);
+        CHECK(p_corner[0] == 0 && p_corner[1] == 0 && p_corner[2] == 0);
+        CHECK(p_fore_l[0] > 220 && p_fore_r[0] == 0 && p_fore_r[1] == 0 && p_fore_r[2] == 0);
+        int tl82_r = p_tl82[0], bl82_b = p_bl82[2], tr98_g = p_tr98[1], br98_r = p_br98[0], c0 = p_corner[0];
+        free(pp);
+        CHECK(feedback_loops == 0 && glGetError() == GL_NO_ERROR);
+        if (failed == f0) {
+          printf("gles_render: perspective_quad_3d_kind17 ok (tl82R=%d bl82B=%d tr98G=%d br98R=%d corner=%d)\n",
+                 tl82_r, bl82_b, tr98_g, br98_r, c0);
         }
       }
     }

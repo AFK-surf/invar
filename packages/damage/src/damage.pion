@@ -920,38 +920,48 @@ fn Damage::pair_step_from(
     }
   }
   // Chunk 32 (slots 32..39): slot 32 is rotation angle (handled below), 35 is flag (3), rest are length/place (0).
+  // For kind == 17 (3D perspective quad), slots 32..39 are projected screen corners -> mark step unknown on change.
   let mut turn = 0.0
   if first_diff <= 32 {
-    let a32 = a[oa + 32]
-    let b32 = b[ob + 32]
-    if a32 != b32 {
-      any = true
-      turn = (b32 - a32).abs()
-    }
-    if a[oa + 33] != b[ob + 33] ||
-      a[oa + 34] != b[ob + 34] ||
-      a[oa + 35] != b[ob + 35] ||
-      a[oa + 36] != b[ob + 36] ||
-      a[oa + 37] != b[ob + 37] ||
-      a[oa + 38] != b[ob + 38] ||
-      a[oa + 39] != b[ob + 39] {
-      if a[oa + 35] != b[ob + 35] {
-        self.step_known = false
-        return
-      }
-      any = true
-      for j in 33..<40 {
-        if j == 35 {
-          continue
+    if kind == 17 {
+      for j in 32..<40 {
+        if a[oa + j] != b[ob + j] {
+          self.step_known = false
+          return
         }
-        let u = a[oa + j]
-        let v = b[ob + j]
-        if u != v {
-          if u.abs() > 1.0e6 || v.abs() > 1.0e6 {
-            self.step_known = false
-            return
+      }
+    } else {
+      let a32 = a[oa + 32]
+      let b32 = b[ob + 32]
+      if a32 != b32 {
+        any = true
+        turn = (b32 - a32).abs()
+      }
+      if a[oa + 33] != b[ob + 33] ||
+        a[oa + 34] != b[ob + 34] ||
+        a[oa + 35] != b[ob + 35] ||
+        a[oa + 36] != b[ob + 36] ||
+        a[oa + 37] != b[ob + 37] ||
+        a[oa + 38] != b[ob + 38] ||
+        a[oa + 39] != b[ob + 39] {
+        if a[oa + 35] != b[ob + 35] {
+          self.step_known = false
+          return
+        }
+        any = true
+        for j in 33..<40 {
+          if j == 35 {
+            continue
           }
-          far = dmax(far, (v - u).abs())
+          let u = a[oa + j]
+          let v = b[ob + j]
+          if u != v {
+            if u.abs() > 1.0e6 || v.abs() > 1.0e6 {
+              self.step_known = false
+              return
+            }
+            far = dmax(far, (v - u).abs())
+          }
         }
       }
     }
@@ -1496,7 +1506,7 @@ fn reach(a : FixedArray[Double], k : Int, into : Rect, cut~ : Bool = true) -> Un
   let mut y0 = ay - grow
   let mut x1 = ax + a[o + 2] + grow
   let mut y1 = ay + a[o + 3] + grow
-  let turned = a[o + 32] != 0.0
+  let turned = kind != 17 && a[o + 32] != 0.0
   if turned {
     let px = a[o + 33]
     let py = a[o + 34]

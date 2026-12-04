@@ -1397,6 +1397,59 @@ static int run_warp_smoke(void) {
     ok &= v17_ok;
   }
 
+  // V18-Perspective-Quad-3D: D3D11 WARP pixel regression for kind == 17 hardware perspective-correct textured quad
+  // over mb_host_layer_render 2x2 checkerboard (w=(0.75, 1.25, 0.75, 1.25) -> x=82pt stays RED/BLUE vs affine x=80pt).
+  {
+    const int W = 320, H = 240;
+    const int LID = 2097152;
+    static uint8_t pbuf[320 * 240 * 4];
+    double checker[4 * INST_SIZE];
+    int nc = 0;
+    push_inst(checker, &nc, 0.0, 0.0, 40.0, 30.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+    push_inst(checker, &nc, 40.0, 0.0, 40.0, 30.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+    push_inst(checker, &nc, 0.0, 30.0, 40.0, 30.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+    push_inst(checker, &nc, 40.0, 30.0, 40.0, 30.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+    int l_ok = mb_host_layer_render(LID, 160, 120, 2.0, checker, nc);
+
+    double pq[INST_SIZE];
+    memset(pq, 0, sizeof pq);
+    pq[0] = 40.0; pq[1] = 10.0; pq[2] = 80.0; pq[3] = 100.0;
+    pq[4] = 12.0; pq[5] = 17.0; pq[6] = 80.0; pq[7] = 60.0;
+    pq[8] = 1.0; pq[9] = 1.0; pq[10] = 1.0; pq[11] = 1.0;
+    pq[12] = 0.0; pq[13] = 0.0; pq[14] = 1.0; pq[15] = 1.0;
+    pq[16] = 0.0; pq[17] = 0.0; pq[18] = 1e9; pq[19] = 1e9;
+    pq[20] = (double)(MB_LAYER_TEX + LID);
+    pq[32] = 40.0; pq[33] = 10.0; pq[34] = 120.0; pq[35] = 30.0;
+    pq[36] = 40.0; pq[37] = 110.0; pq[38] = 120.0; pq[39] = 90.0;
+    pq[52] = 0.75; pq[53] = 1.25; pq[54] = 0.75; pq[55] = 1.25;
+    int d_ok = render_rgba(pq, 1, 0.0, 0.0, 0.0, 2.0, W, H, pbuf);
+    mb_host_layer_destroy(LID);
+
+    auto at_p = [&](int px, int py) -> const uint8_t * {
+      return pbuf + ((size_t)py * (size_t)W + (size_t)px) * 4u;
+    };
+    const uint8_t *p_tl82 = at_p(164, 90);
+    const uint8_t *p_bl82 = at_p(164, 150);
+    const uint8_t *p_tr98 = at_p(196, 90);
+    const uint8_t *p_br98 = at_p(196, 150);
+    const uint8_t *p_corner = at_p(82, 24);
+    const uint8_t *p_fore_l = at_p(90, 44);
+    const uint8_t *p_fore_r = at_p(230, 44);
+    int v18_ok = l_ok && d_ok &&
+                 (p_tl82[0] > 220 && p_tl82[1] < 30 && p_tl82[2] < 30) &&
+                 (p_bl82[2] > 220 && p_bl82[0] < 30 && p_bl82[1] < 30) &&
+                 (p_tr98[1] > 220 && p_tr98[0] < 30 && p_tr98[2] < 30) &&
+                 (p_br98[0] > 220 && p_br98[1] > 220 && p_br98[2] < 30) &&
+                 (p_corner[0] == 0 && p_corner[1] == 0 && p_corner[2] == 0) &&
+                 (p_fore_l[0] > 220 && p_fore_r[0] == 0 && p_fore_r[1] == 0 && p_fore_r[2] == 0);
+    printf("  [%s] V18-Perspective-Quad-3D: layer=%d tl82=(%d,%d,%d) bl82=(%d,%d,%d) tr98=(%d,%d,%d) br98=(%d,%d,%d) corner=%d foreL=(%d,%d,%d) foreR=(%d,%d,%d)\n",
+           v18_ok ? "PASS" : "FAIL", l_ok,
+           p_tl82[0], p_tl82[1], p_tl82[2], p_bl82[0], p_bl82[1], p_bl82[2],
+           p_tr98[0], p_tr98[1], p_tr98[2], p_br98[0], p_br98[1], p_br98[2],
+           p_corner[0], p_fore_l[0], p_fore_l[1], p_fore_l[2], p_fore_r[0], p_fore_r[1], p_fore_r[2]);
+    ok &= v18_ok;
+  }
+
   // V14-Catmull-Rom-Picture: exercise kind == 4 mb_sample_pic on 1:1, upscale (9-tap), downscale 0.5x & 0.25x (25-tap + CR mips)
   {
     ID3D11Device *d = (ID3D11Device *)mb_render_device();

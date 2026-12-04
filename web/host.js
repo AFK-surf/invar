@@ -520,7 +520,14 @@ ${makeVSBody('', '')}`;
     // turned (scene.mbt 32-35): drawn turned about its point; fragment recovers exact p/cp from gl_FragCoord
     vec2 at = pos;
     vec4 vrot = vec4(0.0);
-    if (a_rot.x != 0.0) {
+    float pw = 1.0;
+    vec2 pq = vec2(0.0);
+    if (kind == 17) {
+      at = (vid == 0) ? a_rot.xy : ((vid == 1 || vid == 4) ? a_rot.zw : ((vid == 2 || vid == 3) ? a_rr.xy : a_rr.zw));
+      pw = max((vid == 0) ? a_fade.x : ((vid == 1 || vid == 4) ? a_fade.y : ((vid == 2 || vid == 3) ? a_fade.z : a_fade.w)), 1e-4);
+      float lpad = max(a_pad.y, 0.0);
+      pq = vec2(-lpad, -lpad) + corner * (a_p.zw + 2.0 * lpad);
+    } else if (a_rot.x != 0.0) {
       float c = cos(a_rot.x), s = sin(a_rot.x);
       vec2 d = pos - a_rot.yz;
       at = a_rot.yz + vec2(c * d.x - s * d.y, s * d.x + c * d.y);
@@ -528,16 +535,22 @@ ${makeVSBody('', '')}`;
       vrot = vec4(c * k, s * k, a_rot.yz);
     }
     vec2 rel = at - u_origin;
-    gl_Position = vec4(rel.x / u_vp.x * 2.0 - 1.0, 1.0 - rel.y / u_vp.y * 2.0, 0.0, 1.0);
+    vec2 ndc = vec2(rel.x / u_vp.x * 2.0 - 1.0, 1.0 - rel.y / u_vp.y * 2.0);
+    gl_Position = vec4(ndc * pw, 0.0, pw);
     v_rot = vrot;
     v_rect = a_rect; v_p = a_p; v_color = a_color; v_c2 = a_c2; v_clip = a_clip; v_pad = a_pad; v_rc = a_rc; v_rs = a_rs; v_rr = a_rr;${adBlock}
     // (a glyph's p.x, which it has no use for: how it is turned, for its texels taken whole where it is not)
     if (kind == 1 || kind == 3 || kind == 7) v_p.x = a_rot.x;
     if (kind == 4 && a_pad.z > 0.5) v_pad.x = a_rot.w;
     v_oclip = a_oclip; v_orc = a_orc; v_ors = a_ors;
-    vec2 cq = a_rot.w > 0.5 ? at : pos;
-    v_ramp = vec4(a_fadex.y > 0.0 ? (cq.x - a_fadex.x) / a_fadex.y : 2.0, a_fade.y > 0.0 ? (cq.y - a_fade.x) / a_fade.y : 2.0,
-      a_fadex.w > 0.0 ? (a_fadex.z - cq.x) / a_fadex.w : 2.0, a_fade.w > 0.0 ? (a_fade.z - cq.y) / a_fade.w : 2.0);
+    if (kind == 17) {
+      v_rr = a_fadex;
+      v_ramp = vec4(pq, 0.0, 0.0);
+    } else {
+      vec2 cq = a_rot.w > 0.5 ? at : pos;
+      v_ramp = vec4(a_fadex.y > 0.0 ? (cq.x - a_fadex.x) / a_fadex.y : 2.0, a_fade.y > 0.0 ? (cq.y - a_fade.x) / a_fade.y : 2.0,
+        a_fadex.w > 0.0 ? (a_fadex.z - cq.x) / a_fadex.w : 2.0, a_fade.w > 0.0 ? (a_fade.z - cq.y) / a_fade.w : 2.0);
+    }
   }`;
   }
   const CORNERS = `
@@ -2656,6 +2669,27 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       return;
     }
     #endif
+    #if ONE_KIND < 0
+    if (kind == 17) {
+      vec2 lp = v_ramp.xy;
+      vec2 sz = max(v_p.zw, vec2(1e-6));
+      vec2 lhs = sz * 0.5;
+      vec2 lq = lp - lhs;
+      vec4 r4 = max(max(v_rr.x, v_rr.y), max(v_rr.z, v_rr.w)) > 0.0 ? v_rr : vec4(v_p.x);
+      float kband = v_pad.z > 0.0 ? v_pad.z : 1e9;
+      float ld = mb_sd_box(lq, lhs, mb_corner_of(lq, r4), kband);
+      float fw = max(length(vec2(dFdx(ld), dFdy(ld))), 1e-4);
+      float edge = clamp(0.5 - ld / fw, 0.0, 1.0);
+      vec2 uv_raw = v_c2.xy + (lp / sz) * v_c2.zw;
+      vec2 uv = v_c2.xy + clamp(lp / sz, 0.0, 1.0) * v_c2.zw;
+      vec2 dudx = dFdx(uv_raw);
+      vec2 dudy = dFdy(uv_raw);
+      vec4 pic = textureGrad(u_img, clamp(uv, 0.0, 1.0), dudx, dudy);
+      pic.rgb *= col.rgb;
+      o = pic * (col.a * edge);
+      return;
+    }
+    #endif
     #if ONE_KIND < 0 || ONE_KIND == 2
     if (kind == 2) {
       // inside its box alone (c2.x below 0, CSS's inset box-shadow): what lies outside the hole its edge makes (moved
@@ -2764,12 +2798,15 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     // and faded out towards a cut, each pixel by where it is (scene.mbt 52-59)
     int kind = ONE_KIND == 13 ? 6 : (ONE_KIND >= 0 ? ONE_KIND : int(v_p.y + 0.5));
     bool prog_glass = (kind == 5 && v_pad.z < -0.5);
-    vec4 ramp = clamp(v_ramp, 0.0, 1.0);
-    float fade_r = ramp.x * ramp.y * ramp.z * ramp.w;
-    if (fade_r <= 0.0) discard;
-    if (!prog_glass) {
-      cover *= fade_r;
-      if (cover <= 0.0) discard;
+    float fade_r = 1.0;
+    if (kind != 17) {
+      vec4 ramp = clamp(v_ramp, 0.0, 1.0);
+      fade_r = ramp.x * ramp.y * ramp.z * ramp.w;
+      if (fade_r <= 0.0) discard;
+      if (!prog_glass) {
+        cover *= fade_r;
+        if (cover <= 0.0) discard;
+      }
     }
     shade(p, fade_r);
     o *= cover;
@@ -4562,7 +4599,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
   function reachBox(i, run, out, o) {
     const b = i * INST;
     const kind = Math.round(f32[b + 5]);
-    const angle = f32[b + 32];
+    const angle = kind === 17 ? 0 : f32[b + 32];
     if (angle !== 0 && kind === 6 && (f32[b + 23] > 0 || f32[run * INST + 23] > 0)) {
       out[o] = -Infinity; out[o + 1] = -Infinity; out[o + 2] = Infinity; out[o + 3] = Infinity;
       return;
@@ -5562,7 +5599,8 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
   function flipLayerUVs(arr, count) {
     for (let i = 0; i < count; i++) {
       const b = i * INST;
-      if ((arr[b + 20] | 0) > LAYER_TEX && Math.round(arr[b + 5]) === 4) {
+      const k = Math.round(arr[b + 5]);
+      if ((arr[b + 20] | 0) > LAYER_TEX && (k === 4 || k === 17)) {
         arr[b + 13] = 1 - arr[b + 13];
         arr[b + 15] = -arr[b + 15];
       }
@@ -6023,7 +6061,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
           const cb = ci * INST;
           const ck = Math.round(f32[cb + 5]);
           if (ck === 12 || f32[cb + 2] <= 0 || f32[cb + 3] <= 0) continue;
-          if (f32[cb + 32] !== 0) cHasRot = true;
+          if (ck !== 17 && f32[cb + 32] !== 0) cHasRot = true;
           const hasTail = ck === 0 && f32[cb + 23] < -0.5 && f32[cb + 23] > -2.5 && f32[cb + 21] === 0 && f32[cb + 22] === 0;
           const grow = ck === 2 ? Math.abs(f32[cb + 7]) * 3 + 2 : (hasTail ? 9 : 1);
           const bx0 = f32[cb] - grow, by0 = f32[cb + 1] - grow;
