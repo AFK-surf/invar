@@ -1571,8 +1571,9 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
     public boolean onKeyUp(int code, KeyEvent e) {
         if (code == KeyEvent.KEYCODE_SPACE) {
             tellSpace(false);
-            if (!Host.imeSession.mainActive) return true;
         }
+        tellKeyUp(e);
+        if (code == KeyEvent.KEYCODE_SPACE && !Host.imeSession.mainActive) return true;
         return super.onKeyUp(code, e);
     }
 
@@ -1587,6 +1588,39 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
         if (vgen == 0) return;
         toApp(() -> {
             if (Host.activeViewGen == vgen) Native.outside(Native.OUTSIDE_SPACE, 0, held ? 1 : 0);
+        });
+    }
+
+    static int keyUpCode(KeyEvent e) {
+        int kc = e.getKeyCode();
+        int k = keyCode(kc);
+        if (k != 0) return k;
+        switch (kc) {
+            case KeyEvent.KEYCODE_SPACE: return 1032;
+            case KeyEvent.KEYCODE_PAGE_UP: return 15;
+            case KeyEvent.KEYCODE_PAGE_DOWN: return 16;
+            case KeyEvent.KEYCODE_ESCAPE: return 17;
+            case KeyEvent.KEYCODE_TAB: return 18;
+            case KeyEvent.KEYCODE_INSERT: return 41;
+            default: break;
+        }
+        if (kc >= KeyEvent.KEYCODE_F1 && kc <= KeyEvent.KEYCODE_F12) return 42 + (kc - KeyEvent.KEYCODE_F1);
+        if (kc >= KeyEvent.KEYCODE_A && kc <= KeyEvent.KEYCODE_Z) return 1000 + ('a' + (kc - KeyEvent.KEYCODE_A));
+        if (kc >= KeyEvent.KEYCODE_0 && kc <= KeyEvent.KEYCODE_9) return 1000 + ('0' + (kc - KeyEvent.KEYCODE_0));
+        int ch = e.getUnicodeChar(0);
+        if (ch >= 'A' && ch <= 'Z') ch += 'a' - 'A';
+        if (ch >= 32 && ch != 0x7F && ch < 0xF700) return 1000 + ch;
+        return 0;
+    }
+
+    void tellKeyUp(KeyEvent e) {
+        final int vgen = viewGen;
+        if (vgen == 0) return;
+        final int code = keyUpCode(e);
+        if (code == 0) return;
+        final int mods = Device.keyMods(e);
+        toApp(() -> {
+            if (Host.activeViewGen == vgen) Native.outside(Native.OUTSIDE_KEY_UP, code, mods);
         });
     }
 
@@ -1824,6 +1858,10 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
         @Override
         public boolean sendKeyEvent(KeyEvent e) {
             if (isStale()) return false;
+            if (e.getAction() == KeyEvent.ACTION_UP) {
+                view.tellKeyUp(e);
+                return true;
+            }
             if (e.getAction() != KeyEvent.ACTION_DOWN) return true;
             if (Host.imeSession.mainCatching) {
                 view.catchKey(e);
@@ -2144,6 +2182,10 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
         @Override
         public boolean sendKeyEvent(KeyEvent e) {
             if (isStale()) return false;
+            if (e.getAction() == KeyEvent.ACTION_UP) {
+                view.tellKeyUp(e);
+                return true;
+            }
             if (e.getAction() != KeyEvent.ACTION_DOWN) return true;
             if (e.getKeyCode() == KeyEvent.KEYCODE_PASTE) { view.paste(); return true; }
             if ((e.getKeyCode() == KeyEvent.KEYCODE_DEL || e.getKeyCode() == KeyEvent.KEYCODE_FORWARD_DEL)

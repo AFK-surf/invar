@@ -36,6 +36,7 @@ enum {
   MB_OUTSIDE_OP = 15,
   MB_OUTSIDE_WINDOW = 17,
   MB_OUTSIDE_SPACE = 18,
+  MB_OUTSIDE_KEY_UP = 19,
 };
 
 // The windows of one run (win_app.c: mb_host_windows), the first 0: at most this many open at once

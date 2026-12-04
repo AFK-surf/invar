@@ -1540,12 +1540,17 @@ static BOOL frame_buttons_centred(id self, SEL s) {
 @end
 static BOOL mb_window_send_event_pre(NSWindow *self, NSEvent *e) {
   // Release even if focus moved from the canvas to another responder while held.
-  if (e.type == NSEventTypeKeyUp && e.keyCode == 49) {
+  if (e.type == NSEventTypeKeyUp) {
     MBWinSlot *slot = slot_of_window(self);
     if (slot) {
       int back = win_active;
       win_use(slot.wid);
-      mb_host_outside(MB_OUTSIDE_SPACE, 0, 0);
+      if (e.keyCode == 49) mb_host_outside(MB_OUTSIDE_SPACE, 0, 0);
+      NSEventModifierFlags m = e.modifierFlags;
+      int mods = ((m & NSEventModifierFlagShift) ? 1 : 0) | ((m & NSEventModifierFlagControl) ? 2 : 0) |
+                 ((m & NSEventModifierFlagOption) ? 4 : 0) | ((m & NSEventModifierFlagCommand) ? 8 : 0);
+      int code = mac_key_up_code(e, m);
+      if (code) mb_host_outside(MB_OUTSIDE_KEY_UP, code, mods);
       win_use(back);
     }
   }

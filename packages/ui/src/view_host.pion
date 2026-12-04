@@ -671,6 +671,7 @@ fn view_forget_inner(clear_hooks : Bool, preserve_primary_build~ : Bool = false)
   let my_epoch = ui_ctx_epoch.v
   if clear_hooks {
     before_frame_hooks.clear()
+    window_key_up_reset()
     tree_narrow_below_sig.v.set(700.0)
     if ui_ctx_epoch.v != my_epoch {
       replacing_app.v = prev_replacing

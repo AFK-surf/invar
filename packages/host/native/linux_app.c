@@ -985,8 +985,18 @@ static gboolean on_space_event(GtkEventControllerLegacy *controller, GdkEvent *e
   if (type != GDK_KEY_PRESS && type != GDK_KEY_RELEASE) return FALSE;
   int back = win_in(data);
   guint keycode = gdk_key_event_get_keycode(event);
-  if (type == GDK_KEY_RELEASE && ws->space_keycode == keycode) {
-    release_space();
+  if (type == GDK_KEY_RELEASE) {
+    if (ws->space_keycode == keycode) release_space();
+    if (outside_cb) {
+      guint kv = gdk_key_event_get_keyval(event);
+      int mods = mods_of(gdk_event_get_modifier_state(event));
+      int code = named_key(kv);
+      if (!code) {
+        int ch = key_char(kv);
+        if (ch) code = 1000 + ch;
+      }
+      if (code) outside_cb(MB_OUTSIDE_KEY_UP, code, mods);
+    }
   } else if (type == GDK_KEY_PRESS && outside_cb && !ws->ime_active && !ws->space_keycode &&
              gdk_key_event_get_keyval(event) == GDK_KEY_space) {
     ws->space_keycode = keycode;

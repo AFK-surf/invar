@@ -430,6 +430,7 @@
   // grab asked of a video fails at once, told so)
   const OUTSIDE_IMAGE = 1, OUTSIDE_VIEW = 2, OUTSIDE_GRAB = 6, OUTSIDE_CLIP = 9, OUTSIDE_POSTED = 11, OUTSIDE_STOOD = 13;
   const OUTSIDE_SPACE = 18; // Hardware Space, state 1 down or 0 released.
+  const OUTSIDE_KEY_UP = 19; // Hardware/logical key release, id = key code, state = modifiers.
   let outside = null, awaiting = 0, why = '';
   const told = new Set();
   H.setOutside = (f) => { outside = f; return true; };
@@ -9120,8 +9121,29 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       tellSpace(false);
       tellModifiers(0, true);
     };
+    const keyUpCode = (e) => {
+      if (modifiers.has(e.key)) return 0;
+      const named = keymap[e.key] || catchKeymap[e.key];
+      if (named) return named;
+      if (e.code === 'Space') return 1032;
+      if (e.key && e.key.length === 1) {
+        const ch = e.key.toLowerCase().charCodeAt(0);
+        if (ch >= 32 && ch !== 0x7f && ch < 0xf700) {
+          if ((e.altKey || e.ctrlKey || e.metaKey) && ch >= 127) {
+            const c = codeChar(e.code);
+            if (c) return 1000 + c.charCodeAt(0);
+          }
+          return 1000 + ch;
+        }
+      }
+      const c = codeChar(e.code);
+      return c ? 1000 + c.charCodeAt(0) : 0;
+    };
     on(win, 'keyup', (e) => {
       if (e.code === 'Space') tellSpace(false);
+      if (e.isComposing || e.keyCode === 229) return;
+      const code = keyUpCode(e);
+      if (code) outside?.(OUTSIDE_KEY_UP, code, modsOf(e));
     }, true);
     on(win, 'blur', resetKeys);
     on(doc, 'visibilitychange', () => { if (doc.hidden) resetKeys(); });

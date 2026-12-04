@@ -77,6 +77,18 @@ static int render_clear_last_on = -1;
 static int views_visible_calls;
 static int views_visible_last_wid = -1;
 static int views_visible_last_on = -1;
+static int keyup_space_releases;
+static int keyup_events;
+static int keyup_last_code;
+static int keyup_last_mods;
+static void test_outside_cb(int32_t kind, int32_t id, int32_t state) {
+  if (kind == 18 && state == 0) keyup_space_releases++;
+  if (kind == 19) {
+    keyup_events++;
+    keyup_last_code = id;
+    keyup_last_mods = state;
+  }
+}
 static BOOL fake_in_bundle = NO;
 #define MB_MAC_IN_BUNDLE() (fake_in_bundle)
 
@@ -781,6 +793,89 @@ int main(void) {
       fw.delegate = nil;
       s0.win = w0;
       fake_in_bundle = NO;
+    }
+
+    // 7. Hardware/logical key-up emission (MB_OUTSIDE_KEY_UP = 19) via mb_window_send_event_pre.
+    {
+      crash_stage = 61;
+      mb_host_set_outside(test_outside_cb);
+      keyup_space_releases = 0;
+      keyup_events = 0;
+      keyup_last_code = 0;
+      keyup_last_mods = 0;
+
+      // Space release emits both MB_OUTSIDE_SPACE (0) and MB_OUTSIDE_KEY_UP (1032, 0).
+      NSEvent *e_space = [NSEvent keyEventWithType:NSEventTypeKeyUp
+                                          location:NSZeroPoint
+                                     modifierFlags:0
+                                         timestamp:1.0
+                                      windowNumber:w0.windowNumber
+                                           context:nil
+                                        characters:@" "
+                       charactersIgnoringModifiers:@" "
+                                         isARepeat:NO
+                                           keyCode:49];
+      (void)mb_window_send_event_pre(w0, e_space);
+      CHECK(keyup_space_releases == 1);
+      CHECK(keyup_events == 1 && keyup_last_code == 1032 && keyup_last_mods == 0);
+
+      // Shift+Return -> code 7, mods 1.
+      NSEvent *e_ret = [NSEvent keyEventWithType:NSEventTypeKeyUp
+                                        location:NSZeroPoint
+                                   modifierFlags:NSEventModifierFlagShift
+                                       timestamp:1.1
+                                    windowNumber:w0.windowNumber
+                                         context:nil
+                                      characters:@"\r"
+                     charactersIgnoringModifiers:@"\r"
+                                       isARepeat:NO
+                                         keyCode:36];
+      (void)mb_window_send_event_pre(w0, e_ret);
+      CHECK(keyup_events == 2 && keyup_last_code == 7 && keyup_last_mods == 1);
+
+      // F1 -> code 42, mods 0.
+      NSEvent *e_f1 = [NSEvent keyEventWithType:NSEventTypeKeyUp
+                                       location:NSZeroPoint
+                                  modifierFlags:0
+                                      timestamp:1.2
+                                   windowNumber:w0.windowNumber
+                                        context:nil
+                                     characters:@""
+                    charactersIgnoringModifiers:@""
+                                      isARepeat:NO
+                                        keyCode:122];
+      (void)mb_window_send_event_pre(w0, e_f1);
+      CHECK(keyup_events == 3 && keyup_last_code == 42 && keyup_last_mods == 0);
+
+      // Cmd+K -> code 1000 + 'k', mods 8.
+      NSEvent *e_cmd_k = [NSEvent keyEventWithType:NSEventTypeKeyUp
+                                          location:NSZeroPoint
+                                     modifierFlags:NSEventModifierFlagCommand
+                                         timestamp:1.3
+                                      windowNumber:w0.windowNumber
+                                           context:nil
+                                        characters:@"k"
+                       charactersIgnoringModifiers:@"k"
+                                         isARepeat:NO
+                                           keyCode:40];
+      (void)mb_window_send_event_pre(w0, e_cmd_k);
+      CHECK(keyup_events == 4 && keyup_last_code == (1000 + 'k') && keyup_last_mods == 8);
+
+      // Non-Latin IME under Cmd (e.g. '【' on ANSI keyCode 33 '[') falls back to ANSI '['.
+      NSEvent *e_ime_br = [NSEvent keyEventWithType:NSEventTypeKeyUp
+                                           location:NSZeroPoint
+                                      modifierFlags:NSEventModifierFlagCommand
+                                          timestamp:1.4
+                                       windowNumber:w0.windowNumber
+                                            context:nil
+                                         characters:@"\u3010"
+                        charactersIgnoringModifiers:@"\u3010"
+                                          isARepeat:NO
+                                            keyCode:33];
+      (void)mb_window_send_event_pre(w0, e_ime_br);
+      CHECK(keyup_events == 5 && keyup_last_code == (1000 + '[') && keyup_last_mods == 8);
+
+      mb_host_set_outside(NULL);
     }
   }
   crash_stage = 7;

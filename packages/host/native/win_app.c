@@ -728,6 +728,32 @@ static void paste_key(int mods) {
   }
 }
 
+static int win_key_up_code(WPARAM vk) {
+  switch (vk) {
+    case VK_BACK: return 1;
+    case VK_DELETE: return 2;
+    case VK_LEFT: return 3;
+    case VK_RIGHT: return 4;
+    case VK_UP: return 5;
+    case VK_DOWN: return 6;
+    case VK_RETURN: return 7;
+    case VK_HOME: return 8;
+    case VK_END: return 9;
+    case VK_PRIOR: return 15;
+    case VK_NEXT: return 16;
+    case VK_ESCAPE: return 17;
+    case VK_TAB: return 18;
+    case VK_INSERT: return 41;
+    default: break;
+  }
+  if (vk >= VK_F1 && vk <= VK_F12) return 42 + (int)(vk - VK_F1);
+  if (vk == VK_SHIFT || vk == VK_CONTROL || vk == VK_MENU || vk == VK_LWIN || vk == VK_RWIN) return 0;
+  UINT ch = MapVirtualKeyW((UINT)vk, MAPVK_VK_TO_CHAR) & 0x7FFF;
+  if (ch >= 'A' && ch <= 'Z') ch += 'a' - 'A';
+  if (ch >= 32 && ch != 0x7F) return 1000 + (int)ch;
+  return 0;
+}
+
 static void key_down(WPARAM vk) {
   // a key catcher's focus (win_device.h): its keys (a composition under way keeps them)
   if (ws->key_catching && ws->ime_active && ws->marked_len == 0 && catch_vk(vk)) return;
@@ -1359,6 +1385,10 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_KEYUP:
       if (outside_cb && wp == VK_SPACE) outside_cb(MB_OUTSIDE_SPACE, 0, 0);
       if (wp == VK_SHIFT || wp == VK_CONTROL || wp == VK_MENU) { mb_cb.key(0, mods_now()); return 0; }
+      if (outside_cb) {
+        int code = win_key_up_code(wp);
+        if (code) outside_cb(MB_OUTSIDE_KEY_UP, code, mods_now());
+      }
       break;
     case WM_MB_CAUGHT_KEY:
       if (catch_canvas()) mb_cb.key((int32_t)wp, (int32_t)lp);
@@ -1377,6 +1407,10 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_SYSKEYUP:
       if (outside_cb && wp == VK_SPACE) outside_cb(MB_OUTSIDE_SPACE, 0, 0);
       if (wp == VK_SHIFT || wp == VK_CONTROL || wp == VK_MENU) mb_cb.key(0, mods_now());
+      else if (outside_cb) {
+        int code = win_key_up_code(wp);
+        if (code) outside_cb(MB_OUTSIDE_KEY_UP, code, mods_now());
+      }
       break;
     case WM_XBUTTONUP:
       if (GET_XBUTTON_WPARAM(wp) == XBUTTON1) {

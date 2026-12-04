@@ -33,42 +33,57 @@ static int catch_code(int named, NSString *chars, int mods) {
 
 #if TARGET_OS_IPHONE
 
+static int ios_named_key_code(UIKeyboardHIDUsage keyCode) {
+  switch (keyCode) {
+    case UIKeyboardHIDUsageKeyboardDeleteOrBackspace: return 1;
+    case UIKeyboardHIDUsageKeyboardDeleteForward: return 2;
+    case UIKeyboardHIDUsageKeyboardLeftArrow: return 3;
+    case UIKeyboardHIDUsageKeyboardRightArrow: return 4;
+    case UIKeyboardHIDUsageKeyboardUpArrow: return 5;
+    case UIKeyboardHIDUsageKeyboardDownArrow: return 6;
+    case UIKeyboardHIDUsageKeyboardReturnOrEnter:
+    case UIKeyboardHIDUsageKeypadEnter: return 7;
+    case UIKeyboardHIDUsageKeyboardHome: return 8;
+    case UIKeyboardHIDUsageKeyboardEnd: return 9;
+    case UIKeyboardHIDUsageKeyboardPageUp: return 15;
+    case UIKeyboardHIDUsageKeyboardPageDown: return 16;
+    case UIKeyboardHIDUsageKeyboardEscape: return 17;
+    case UIKeyboardHIDUsageKeyboardTab: return 18;
+    case UIKeyboardHIDUsageKeyboardInsert: return 41;
+    case UIKeyboardHIDUsageKeyboardF1: return 42;
+    case UIKeyboardHIDUsageKeyboardF2: return 43;
+    case UIKeyboardHIDUsageKeyboardF3: return 44;
+    case UIKeyboardHIDUsageKeyboardF4: return 45;
+    case UIKeyboardHIDUsageKeyboardF5: return 46;
+    case UIKeyboardHIDUsageKeyboardF6: return 47;
+    case UIKeyboardHIDUsageKeyboardF7: return 48;
+    case UIKeyboardHIDUsageKeyboardF8: return 49;
+    case UIKeyboardHIDUsageKeyboardF9: return 50;
+    case UIKeyboardHIDUsageKeyboardF10: return 51;
+    case UIKeyboardHIDUsageKeyboardF11: return 52;
+    case UIKeyboardHIDUsageKeyboardF12: return 53;
+    case UIKeyboardHIDUsageKeyboardSpacebar: return 1032;
+    default: return 0;
+  }
+}
+
+static int ios_key_up_code(UIKey *key) {
+  if (!key) return 0;
+  int named = ios_named_key_code(key.keyCode);
+  if (named) return named;
+  NSString *chars = key.charactersIgnoringModifiers.lowercaseString;
+  if (chars.length == 1) {
+    unichar c = [chars characterAtIndex:0];
+    if (c >= 32 && c != 0x7F && c < 0xF700) return 1000 + c;
+  }
+  return 0;
+}
+
 static int catch_press(UIPress *p) {
   UIKeyModifierFlags m = p.key.modifierFlags;
   int mods = ((m & UIKeyModifierShift) ? 1 : 0) | ((m & UIKeyModifierControl) ? 2 : 0) |
              ((m & UIKeyModifierAlternate) ? 4 : 0) | ((m & UIKeyModifierCommand) ? 8 : 0);
-  int named = 0;
-  switch (p.key.keyCode) {
-    case UIKeyboardHIDUsageKeyboardDeleteOrBackspace: named = 1; break;
-    case UIKeyboardHIDUsageKeyboardDeleteForward: named = 2; break;
-    case UIKeyboardHIDUsageKeyboardLeftArrow: named = 3; break;
-    case UIKeyboardHIDUsageKeyboardRightArrow: named = 4; break;
-    case UIKeyboardHIDUsageKeyboardUpArrow: named = 5; break;
-    case UIKeyboardHIDUsageKeyboardDownArrow: named = 6; break;
-    case UIKeyboardHIDUsageKeyboardReturnOrEnter:
-    case UIKeyboardHIDUsageKeypadEnter: named = 7; break;
-    case UIKeyboardHIDUsageKeyboardHome: named = 8; break;
-    case UIKeyboardHIDUsageKeyboardEnd: named = 9; break;
-    case UIKeyboardHIDUsageKeyboardPageUp: named = 15; break;
-    case UIKeyboardHIDUsageKeyboardPageDown: named = 16; break;
-    case UIKeyboardHIDUsageKeyboardEscape: named = 17; break;
-    case UIKeyboardHIDUsageKeyboardTab: named = 18; break;
-    case UIKeyboardHIDUsageKeyboardInsert: named = 41; break;
-    case UIKeyboardHIDUsageKeyboardF1: named = 42; break;
-    case UIKeyboardHIDUsageKeyboardF2: named = 43; break;
-    case UIKeyboardHIDUsageKeyboardF3: named = 44; break;
-    case UIKeyboardHIDUsageKeyboardF4: named = 45; break;
-    case UIKeyboardHIDUsageKeyboardF5: named = 46; break;
-    case UIKeyboardHIDUsageKeyboardF6: named = 47; break;
-    case UIKeyboardHIDUsageKeyboardF7: named = 48; break;
-    case UIKeyboardHIDUsageKeyboardF8: named = 49; break;
-    case UIKeyboardHIDUsageKeyboardF9: named = 50; break;
-    case UIKeyboardHIDUsageKeyboardF10: named = 51; break;
-    case UIKeyboardHIDUsageKeyboardF11: named = 52; break;
-    case UIKeyboardHIDUsageKeyboardF12: named = 53; break;
-    case UIKeyboardHIDUsageKeyboardSpacebar: named = 1032; break;
-    default: break;
-  }
+  int named = ios_named_key_code(p.key.keyCode);
   int code = catch_code(named, p.key.charactersIgnoringModifiers, mods);
   if (code) mb_cb.key(code, mods);
   return code != 0;
@@ -95,43 +110,63 @@ static int mac_ansi_char(unsigned short keyCode) {
   }
 }
 
+static int mac_named_key_code(unsigned short keyCode) {
+  switch (keyCode) {
+    case 51: return 1;            // Delete (Backspace)
+    case 117: return 2;           // Forward Delete
+    case 123: return 3;
+    case 124: return 4;
+    case 126: return 5;
+    case 125: return 6;
+    case 36: case 76: return 7;   // Return, Enter
+    case 115: return 8;           // Home
+    case 119: return 9;           // End
+    case 116: return 15;          // Page Up
+    case 121: return 16;          // Page Down
+    case 53: return 17;           // Escape
+    case 48: return 18;           // Tab
+    case 114: return 41;          // Help / Insert
+    case 122: return 42;          // F1
+    case 120: return 43;          // F2
+    case 99: return 44;           // F3
+    case 118: return 45;          // F4
+    case 96: return 46;           // F5
+    case 97: return 47;           // F6
+    case 98: return 48;           // F7
+    case 100: return 49;          // F8
+    case 101: return 50;          // F9
+    case 109: return 51;          // F10
+    case 103: return 52;          // F11
+    case 111: return 53;          // F12
+    case 49: return 1032;         // Space
+    default: return 0;
+  }
+}
+
+static int mac_key_up_code(NSEvent *e, NSEventModifierFlags m) {
+  int named = mac_named_key_code(e.keyCode);
+  if (named) return named;
+  NSString *c = e.charactersIgnoringModifiers.lowercaseString;
+  int code = 0;
+  if (c.length == 1) {
+    unichar ch = [c characterAtIndex:0];
+    if (ch >= 32 && ch != 0x7F && ch < 0xF700) code = 1000 + ch;
+  }
+  if ((m & (NSEventModifierFlagControl | NSEventModifierFlagOption | NSEventModifierFlagCommand)) &&
+      (code < 1032 || code >= 1127)) {
+    int ansi = mac_ansi_char(e.keyCode);
+    if (ansi) code = 1000 + ansi;
+  }
+  return code;
+}
+
 static int catch_key_down(NSEvent *e) {
   NSEventModifierFlags m = e.modifierFlags;
   int mods = ((m & NSEventModifierFlagShift) ? 1 : 0) | ((m & NSEventModifierFlagControl) ? 2 : 0) |
              ((m & NSEventModifierFlagOption) ? 4 : 0) | ((m & NSEventModifierFlagCommand) ? 8 : 0);
   // ⌘Q quits still
   if ((m & NSEventModifierFlagCommand) && [e.charactersIgnoringModifiers.lowercaseString isEqualToString:@"q"]) return 0;
-  int named = 0;
-  switch (e.keyCode) {
-    case 51: named = 1; break;            // Delete (Backspace)
-    case 117: named = 2; break;           // Forward Delete
-    case 123: named = 3; break;
-    case 124: named = 4; break;
-    case 126: named = 5; break;
-    case 125: named = 6; break;
-    case 36: case 76: named = 7; break;   // Return, Enter
-    case 115: named = 8; break;           // Home
-    case 119: named = 9; break;           // End
-    case 116: named = 15; break;          // Page Up
-    case 121: named = 16; break;          // Page Down
-    case 53: named = 17; break;           // Escape
-    case 48: named = 18; break;           // Tab
-    case 114: named = 41; break;          // Help / Insert
-    case 122: named = 42; break;          // F1
-    case 120: named = 43; break;          // F2
-    case 99: named = 44; break;           // F3
-    case 118: named = 45; break;          // F4
-    case 96: named = 46; break;           // F5
-    case 97: named = 47; break;           // F6
-    case 98: named = 48; break;           // F7
-    case 100: named = 49; break;          // F8
-    case 101: named = 50; break;          // F9
-    case 109: named = 51; break;          // F10
-    case 103: named = 52; break;          // F11
-    case 111: named = 53; break;          // F12
-    case 49: named = 1032; break;         // Space
-    default: break;
-  }
+  int named = mac_named_key_code(e.keyCode);
   int code = catch_code(named, e.charactersIgnoringModifiers, mods);
   if (!named && (mods & (2 | 4 | 8)) && (code < 1032 || code >= 1127)) {
     int ansi = mac_ansi_char(e.keyCode);

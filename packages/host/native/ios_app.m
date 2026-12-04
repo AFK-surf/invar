@@ -534,6 +534,27 @@ static void touches_sent(int kind, NSSet<UITouch *> *t, UIEvent *e, UIView *v) {
   if (!handled) [super pressesBegan:presses withEvent:event];
 }
 
+- (void)mbEmitPressesUp:(NSSet<UIPress *> *)presses {
+  for (UIPress *p in presses) {
+    if (!p.key) continue;
+    UIKeyModifierFlags m = p.key.modifierFlags;
+    int mods = ((m & UIKeyModifierShift) ? 1 : 0) | ((m & UIKeyModifierControl) ? 2 : 0) |
+               ((m & UIKeyModifierAlternate) ? 4 : 0) | ((m & UIKeyModifierCommand) ? 8 : 0);
+    int code = ios_key_up_code(p.key);
+    if (code) mb_host_outside(MB_OUTSIDE_KEY_UP, code, mods);
+  }
+}
+
+- (void)pressesEnded:(NSSet<UIPress *> *)presses withEvent:(UIPressesEvent *)event {
+  [self mbEmitPressesUp:presses];
+  [super pressesEnded:presses withEvent:event];
+}
+
+- (void)pressesCancelled:(NSSet<UIPress *> *)presses withEvent:(UIPressesEvent *)event {
+  [self mbEmitPressesUp:presses];
+  [super pressesCancelled:presses withEvent:event];
+}
+
 // ---- UITextInput ----
 
 - (id<MBImeDelegate>)imeInputDelegate { return (id<MBImeDelegate>)self.inputDelegate; }

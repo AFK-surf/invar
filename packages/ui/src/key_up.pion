@@ -1,0 +1,298 @@
+// Cross-platform hardware/logical key-up event routing (`ui::on_key_up`, `ui::on_window_key_up`,
+// `ui::view_key_up`, and `Tester::key_up`) backed by the 6-platform `outside_key_up` (kind 19)
+// host channel (zero `hostapi` or `view` ABI drift).
+//
+// Routing order on key release (`view_key_up(code, mods)`):
+//   1. Focus-chain `on_key_up` handlers (from currently focused node outward to ancestors within the
+//      active modal layer, deepest first — stopping on first `true`).
+//   2. Remaining live, non-pressless `on_key_up` handlers on or above the active modal layer
+//      (most recently registered / topmost first — stopping on first `true`).
+//   3. Window-scoped `on_window_key_up` listeners for the current window (LIFO — stopping on first `true`).
+//
+// All handlers run inside `signals::untracked` and re-verify node liveness before invocation so an
+// earlier handler unmounting a later node never dispatches to a disposed node.
+
+import "mbt_compat"
+import "signals"
+import "view"
+
+// Host outside event kind for hardware/logical key releases (id = key code, state = modifiers).
+let outside_key_up : Int = 19
+
+struct KeyUpNodeSlot {
+  node : view::View
+  mut handler : (view::Key) -> Bool
+  order : Int
+}
+
+struct WindowKeyUpSlot {
+  id : Int
+  handler : (Int, Int) -> Bool
+}
+
+let key_up_by_tree : mbt_compat::OrderedMap[Int, mbt_compat::OrderedMap[view::NodeId, KeyUpNodeSlot]] = mbt_compat::OrderedMap::new()
+let key_up_order_seq : mbt_compat::Ref[Int] = mbt_compat::ref_new(0)
+let window_key_up_by_win : mbt_compat::OrderedMap[Int, Array[WindowKeyUpSlot]] = mbt_compat::OrderedMap::new()
+let window_key_up_id_seq : mbt_compat::Ref[Int] = mbt_compat::ref_new(0)
+
+/// Attach a key-up handler to `v` (returning `v` for fluent chaining).
+///
+/// - Receives `view::Key::{ code, mods, at }` on key release (same key codes & modifier bitmask as `View::on_key`).
+/// - Return `true` to consume the key-up event and stop further propagation; `false` to let it bubble.
+/// - Re-calling `on_key_up` on the same live `View` replaces its handler in place without duplicating cleanup hooks.
+/// - Automatically cleaned up via `v.owns(...)` when `v` unmounts or its `Tree` is disposed.
+/// - No-op if `!v.alive()`.
+pub fn on_key_up(v : view::View, f : (view::Key) -> Bool) -> view::View {
+  if !v.alive() {
+    return v
+  }
+  let tid = v.tree_id()
+  let nid = v.id()
+  let slots = match key_up_by_tree.get(tid) {
+    Some(existing) => {
+      match existing.get(nid) {
+        Some(slot) => {
+          slot.handler = f
+          return v
+        }
+        None => existing
+      }
+    }
+    None => {
+      let fresh : mbt_compat::OrderedMap[view::NodeId, KeyUpNodeSlot] = mbt_compat::OrderedMap::new()
+      key_up_by_tree.set(tid, fresh)
+      fresh
+    }
+  }
+  key_up_order_seq.v = key_up_order_seq.v + 1
+  slots.set(nid, KeyUpNodeSlot::{ node: v, handler: f, order: key_up_order_seq.v })
+  let _ = v.owns(fn() {
+    match key_up_by_tree.get(tid) {
+      Some(s) => {
+        s.remove(nid)
+        if s.is_empty() {
+          key_up_by_tree.remove(tid)
+        }
+      }
+      None => ()
+    }
+  })
+  v
+}
+
+/// Register a window-scoped key-up listener on the current window (`(code, mods) -> Bool`).
+///
+/// Returns an idempotent dispose closure (can be passed directly to `v.owns(...)`).
+/// Listeners run in LIFO order after tree `on_key_up` handlers and are cleared automatically on window reset.
+pub fn on_window_key_up(f : (Int, Int) -> Bool) -> () -> Unit {
+  let wid = window_now.now
+  window_key_up_id_seq.v = window_key_up_id_seq.v + 1
+  let sid = window_key_up_id_seq.v
+  let arr = match window_key_up_by_win.get(wid) {
+    Some(existing) => existing
+    None => {
+      let fresh : Array[WindowKeyUpSlot] = []
+      window_key_up_by_win.set(wid, fresh)
+      fresh
+    }
+  }
+  arr.push(WindowKeyUpSlot::{ id: sid, handler: f })
+  fn() -> Unit {
+    match window_key_up_by_win.get(wid) {
+      Some(list) => {
+        let kept : Array[WindowKeyUpSlot] = []
+        for entry in list {
+          if entry.id != sid {
+            kept.push(entry)
+          }
+        }
+        if kept.length() == 0 {
+          window_key_up_by_win.remove(wid)
+        } else {
+          window_key_up_by_win.set(wid, kept)
+        }
+      }
+      None => ()
+    }
+  }
+}
+
+fn window_key_up_reset() -> Unit {
+  let wid = window_now.now
+  window_key_up_by_win.remove(wid)
+}
+
+fn node_is_pressless_in_chain(tree : view::Tree, v : view::View) -> Bool {
+  let mut cur : Option[view::View] = Some(v)
+  while cur is Some(n) {
+    if tree.node_pressless_own(n.id()) {
+      return true
+    }
+    cur = n.parent()
+  }
+  false
+}
+
+fn node_depth(v : view::View) -> Int {
+  let mut d = 0
+  let mut cur = v.parent()
+  while cur is Some(p) {
+    d += 1
+    cur = p.parent()
+  }
+  d
+}
+
+fn sort_key_up_candidates_desc(items : Array[(view::NodeId, Int, Int, KeyUpNodeSlot)]) -> Unit {
+  // Insertion sort descending by `(primary, secondary)` (e.g. `(stack, order)` or `(depth, order)`).
+  let mut i = 1
+  while i < items.length() {
+    let cur = items[i]
+    let mut j = i - 1
+    while j >= 0 && (items[j].1 < cur.1 || (items[j].1 == cur.1 && items[j].2 < cur.2)) {
+      items[j + 1] = items[j]
+      j -= 1
+    }
+    items[j + 1] = cur
+    i += 1
+  }
+}
+
+/// Route a key-up event (`code`, `mods`) through the current window's tree and window listeners.
+/// Returns `true` if a handler consumed the event.
+pub fn view_key_up(code : Int, mods : Int) -> Bool {
+  if code == 0 {
+    return false
+  }
+  let now = h_now()
+  match view_app.v {
+    Some(tree) => {
+      let root = tree.root()
+      if root.alive() {
+        let tid = root.tree_id()
+        match key_up_by_tree.get(tid) {
+          Some(slots) if !slots.is_empty() => {
+            let min_stack = match tree.modal_top() {
+              Some(mid) => tree.stack_of(mid)
+              None => -1000000
+            }
+            let focused = tree.focused_now().0
+            let focus_chain : Array[(view::NodeId, Int, Int, KeyUpNodeSlot)] = []
+            let others : Array[(view::NodeId, Int, Int, KeyUpNodeSlot)] = []
+            slots.each(fn(nid : view::NodeId, slot : KeyUpNodeSlot) {
+              if slot.node.alive() && tree.lives(nid) {
+                let st = tree.stack_of(nid)
+                if st >= min_stack && !node_is_pressless_in_chain(tree, slot.node) {
+                  let in_focus = match focused {
+                    Some(fid) => tree.holds(nid, fid)
+                    None => false
+                  }
+                  if in_focus {
+                    focus_chain.push((nid, node_depth(slot.node), slot.order, slot))
+                  } else {
+                    others.push((nid, st, slot.order, slot))
+                  }
+                }
+              }
+            })
+            sort_key_up_candidates_desc(focus_chain)
+            sort_key_up_candidates_desc(others)
+            let ev = view::Key::{ code, mods, at: now }
+            for item in focus_chain {
+              let (nid, _k1, _k2, slot) = item
+              if slot.node.alive() && tree.lives(nid) && !node_is_pressless_in_chain(tree, slot.node) {
+                if signals::untracked(fn() -> Bool { (slot.handler)(ev) }) {
+                  return true
+                }
+              }
+            }
+            for item in others {
+              let (nid, _k1, _k2, slot) = item
+              if slot.node.alive() && tree.lives(nid) && !node_is_pressless_in_chain(tree, slot.node) {
+                if signals::untracked(fn() -> Bool { (slot.handler)(ev) }) {
+                  return true
+                }
+              }
+            }
+          }
+          _ => ()
+        }
+      }
+    }
+    None => ()
+  }
+  let wid = window_now.now
+  match window_key_up_by_win.get(wid) {
+    Some(list) if list.length() > 0 => {
+      // Snapshot before invoking so listeners may safely dispose themselves or others.
+      let snap : Array[WindowKeyUpSlot] = []
+      let mut i = list.length() - 1
+      while i >= 0 {
+        snap.push(list[i])
+        i -= 1
+      }
+      for entry in snap {
+        // Confirm listener is still registered before invoking.
+        let still_live = match window_key_up_by_win.get(wid) {
+          Some(cur) => {
+            let mut found = false
+            for c in cur {
+              if c.id == entry.id {
+                found = true
+                break
+              }
+            }
+            found
+          }
+          None => false
+        }
+        if still_live && signals::untracked(fn() -> Bool { (entry.handler)(code, mods) }) {
+          return true
+        }
+      }
+    }
+    _ => ()
+  }
+  false
+}
+
+fn on_key_up_host(code : Int, mods : Int) -> Unit {
+  sync_ctx_focus_from_tree()
+  if modifiers_said.v.untracked() != mods {
+    view_event(fn() {
+      modifiers_said.v.set(mods)
+      cmd_hover_update(mods=Some(mods))
+      view_cursor_tell()
+    }, what="modifiers")
+    h_request_frame()
+  }
+  if code == 0 {
+    return
+  }
+  view_event(fn() {
+    if view_key_up(code, mods) {
+      h_request_frame()
+    }
+  }, what="key_up")
+}
+
+/// Dispatch a key-up event through the same host `outside_key_up` path as real OS/Web hosts, then draw a frame.
+pub fn Tester::key_up(self : Tester, code : Int, mods? : Int) -> Unit {
+  let mods = match mods { Some(m) => m, None => 0 }
+  posted_tell()
+  on_outside(outside_key_up, code, mods)
+  self.draw()
+}
+
+/// Internal test helper: returns `(active_tree_count, total_node_handlers, active_window_listeners)`.
+fn key_up_debug_counts() -> (Int, Int, Int) {
+  let mut nodes = 0
+  key_up_by_tree.each(fn(_tid, slots) {
+    nodes = nodes + slots.length()
+  })
+  let mut wins = 0
+  window_key_up_by_win.each(fn(_wid, list) {
+    wins = wins + list.length()
+  })
+  (key_up_by_tree.length(), nodes, wins)
+}
