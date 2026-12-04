@@ -738,3 +738,104 @@ test "tree-order-11 scoped slot tracking gives 0 wakeups on unrelated list reord
   t2.dispose()
   assert(rove_stop_cache.is_empty(), "rove_stop_cache must have 0 leaked entries after dispose")
 }
+
+test "tree-order-12 RadioGroup unmounting selected first item transfers Tab stop to next live item" {
+  let rows = signals::signal([0, 1, 2])
+  let ns : Array[view::View] = []
+  let t = make_tree(fn(root : view::View) {
+    let _ = radio_group(root, fn() { "radio" }, fn() { 0 }, fn(_ : Int) { () },
+      fn(v : view::View, rg : RadioGroup[Int]) {
+        v.each(fn() { rows.get() }, fn(k : Int) { k }, fn(r : view::View, it : signals::Signal[Int]) {
+          ns.push(rg.item(r, fn() { it.get() }, fn() { "row" }, fn(_ : view::View, _ : RadioItem) { () }, in_node=true))
+        }, at_once=true)
+      })
+  })
+  let _ = t.frame(300.0, 200.0, now=0.0)
+  assert(t.focus_order().length() == 1 && t.focus_order()[0].id == ns[0].id(), "initial stop on 0")
+  rows.set([1, 2])
+  let _ = t.frame(300.0, 200.0, now=16.0)
+  assert(t.focus_order().length() == 1 && t.focus_order()[0].id == ns[1].id(), "unmounting selected 0 must move Tab stop to 1")
+  t.dispose()
+  assert(rove_stop_cache.is_empty(), "RadioGroup dispose clears shared stop cache")
+}
+
+test "tree-order-13 RadioGroup 200-item reverse keeps selected Tab stop with O(1) key read (not 40,200)" {
+  let init : Array[Int] = []
+  let rev : Array[Int] = []
+  for let mut i = 0; i < 200; i = i + 1 {
+    init.push(i)
+    rev.push(199 - i)
+  }
+  let rows = signals::signal(init)
+  let reads = view::ref_new(0)
+  let ns : Array[view::View] = []
+  let t = make_tree(fn(root : view::View) {
+    let _ = radio_group(root, fn() { "radio" }, fn() { 199 }, fn(_ : Int) { () },
+      fn(v : view::View, rg : RadioGroup[Int]) {
+        v.each(fn() { rows.get() }, fn(k : Int) { k }, fn(r : view::View, it : signals::Signal[Int]) {
+          ns.push(rg.item(r, fn() { reads.v = reads.v + 1; it.get() }, fn() { "row" }, fn(_ : view::View, _ : RadioItem) { () }, in_node=true))
+        }, at_once=true)
+      })
+  })
+  let _ = t.frame(300.0, 200.0, now=0.0)
+  assert(t.focus_order().length() == 1 && t.focus_order()[0].id == ns[199].id(), "initial selected stop 199")
+  reads.v = 0
+  rows.set(rev)
+  let _ = t.frame(300.0, 200.0, now=16.0)
+  assert(t.focus_order().length() == 1 && t.focus_order()[0].id == ns[199].id(), "selected 199 remains Tab stop after reverse")
+  assert(reads.v <= 1, "reversing 200-item selected RadioGroup must take <=1 key read via prev fast path")
+  t.dispose()
+  assert(rove_stop_cache.is_empty(), "RadioGroup 200-item dispose clears shared stop cache")
+}
+
+test "tree-order-14 200-item reverse then first Down arrow navigates visually in O(N log N)" {
+  let init : Array[Int] = []
+  let rev : Array[Int] = []
+  for let mut i = 0; i < 200; i = i + 1 {
+    init.push(i)
+    rev.push(199 - i)
+  }
+  let rows = signals::signal(init)
+  let ns : Array[view::View] = []
+  let rf = RovingFocus::new()
+  let t = make_tree(fn(root : view::View) {
+    root.each(fn() { rows.get() }, fn(k : Int) { k }, fn(r : view::View, _ : signals::Signal[Int]) {
+      let _ = r.presses(.Is(true)).focusable(.Is(true), keys=view::focus_enter)
+      rf.add(r)
+      ns.push(r)
+    }, at_once=true)
+  })
+  let _ = t.frame(300.0, 200.0, now=0.0)
+  assert(ns[100].ask_focus(visible=true), "focus middle 100")
+  rows.set(rev)
+  let _ = t.frame(300.0, 200.0, now=16.0)
+  let _ = rf.step(group_key_down)
+  assert(ns[99].focused(), "first Down after reversing 200 rows lands on visual successor 99")
+  t.dispose()
+}
+
+test "tree-order-15 dynamic root stacked layer order keeps focus_order synced with stop_at" {
+  let stack = signals::signal(0)
+  let rf = RovingFocus::new()
+  let ns : Array[view::View] = []
+  let t = make_tree(fn(root : view::View) {
+    for let mut i = 0; i < 2; i = i + 1 {
+      let row = root.box(fn(_ : view::View) { () })
+      let _ = row.presses(.Is(true)).focusable(.Is(true), keys=view::focus_enter)
+      if i == 0 {
+        let _ = row.stacked(.By(fn() { stack.get() }))
+      } else {
+        let _ = row.stacked(.Is(1))
+      }
+      rf.add(row)
+      ns.push(row)
+    }
+  })
+  let _ = t.frame(300.0, 200.0, now=0.0)
+  assert(t.focus_order().length() == 1 && t.focus_order()[0].id == ns[0].id(), "initial root layer stop 0")
+  stack.set(2)
+  let _ = t.frame(300.0, 200.0, now=16.0)
+  assert(rf.stop_at() == Some(ns[1].id()), "imperative stop_at sees layer 1 first")
+  assert(t.focus_order().length() == 1 && t.focus_order()[0].id == ns[1].id(), "Tab stop must stay synced with dynamic root stacked layer order")
+  t.dispose()
+}
