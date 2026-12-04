@@ -1212,8 +1212,11 @@ fn Pool::grow(self : Pool) -> Unit {
 /// INVAR-EXT: Room for `n` items at least, before any is added (layout_flex, as many as its container's flow holds):
 /// none of its arrays made again while they are added, so they are read once for all of them.
 fn Pool::reserve(self : Pool, n : Int) -> Unit {
-  if self.flags.length() < n {
-    self.grow_to(if n < 16 { 16 } else { n })
+  let cur = self.flags.length()
+  if cur < n {
+    // (at least twice what it had, as Pool::grow: a flow one longer each layout is not made again each time)
+    let doubled = if cur < 8 { 16 } else { cur * 2 }
+    self.grow_to(if n > doubled { n } else { doubled })
   }
 }
 
@@ -1738,7 +1741,6 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
       { f[i + DECLARED] = if known(declared) && !known(cs.come_now) { fmax(declared, pb_main) } else { undef } }
     }
     // (no more items: their numbers stay where they are)
-    let f = pool.f
     let flags = pool.flags
     let count = pool.count
     let at = pool.at

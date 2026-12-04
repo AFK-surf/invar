@@ -317,3 +317,40 @@ test "alloc: empty and deeply nested trees" {
   debug_assert(at.children[0].width == 10.0, "the deepest leaf laid out")
   debug_assert(root.height == 10.0, "as tall as the leaf")
 }
+
+test "alloc: pool room reserved for a flow one longer each time grows geometrically, not once per item" {
+  let pool = Pool::{
+    count: 0,
+    at: [],
+    aligns: [],
+    f: [],
+    flags: [],
+    line_of: [],
+    gap_before: [],
+    lines: [],
+    line_store: [],
+  }
+  let mut grown = 0
+  let mut last = pool.f
+  for n in 17..<101 {
+    pool.reserve(n)
+    debug_assert(pool.flags.length() >= n, "room for all " + n.to_string())
+    debug_assert(pool.f.length() == pool.flags.length() * ITEM, "its numbers as long")
+    debug_assert(pool.gap_before.length() == pool.flags.length(), "its gaps as long")
+    if !physical_equal(pool.f, last) {
+      grown = grown + 1
+      last = pool.f
+    }
+  }
+  // none -> 17 -> 34 -> 68 -> 136: four times, not 84
+  debug_assert(grown == 4, "grew " + grown.to_string() + " times")
+  // and a whole tree whose one row gets one item longer each layout lays out as a fresh one at every length
+  let row = Node::new()
+  row.style.direction = FlexDirection::Row
+  for n in 1..<101 {
+    row.add(al_leaf(2.0, 3.0))
+    compute(row)
+    debug_assert(row.width == 2.0 * n.to_double(), "row as wide as its items at " + n.to_string())
+    debug_assert(row.children[n - 1].left == 2.0 * (n - 1).to_double(), "its last at its place")
+  }
+}
