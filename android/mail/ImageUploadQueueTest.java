@@ -67,6 +67,24 @@ public final class ImageUploadQueueTest {
         check(errs.equals(List.of("boom")), "error callback invoked");
         check(ok.equals(List.of(1, 2)), "subsequent uploads still ran after error");
 
+        // 4. Pre-draw pacing policy: active animation (60Hz/120Hz) strictly defers to post-swap;
+        // once swaps stop (>35ms) idle drains proceed at <= 1 slice per vsync (>=14ms).
+        long t0 = 1_000_000_000L;
+        // Idle with no prior swap/upload: allowed immediately.
+        check(!ImageUploadQueue.shouldDeferPreDraw(t0, 0L, 0L, false), "idle start drains immediately");
+        // Pending frame always defers.
+        check(ImageUploadQueue.shouldDeferPreDraw(t0, 0L, 0L, true), "pending frame defers");
+        // 120Hz (8.3ms) and 60Hz (16.6ms) active animation swaps defer pre-draw even when framePending is false.
+        check(ImageUploadQueue.shouldDeferPreDraw(t0 + 8_333_333L, t0, t0, false), "120Hz active animation defers");
+        check(ImageUploadQueue.shouldDeferPreDraw(t0 + 16_666_666L, t0, t0, false), "60Hz active animation defers");
+        check(ImageUploadQueue.shouldDeferPreDraw(t0 + 34_999_999L, t0, 0L, false), "within active swap window defers");
+        // Animation stopped (>35ms after last swap) and last upload was >14ms ago: idle drain resumes.
+        check(!ImageUploadQueue.shouldDeferPreDraw(t0 + 35_000_000L, t0, t0, false), "past active swap window drains");
+        // Rapid consecutive idle drains (<14ms apart) are paced to <= 1 slice per vsync.
+        long idleStart = t0 + 50_000_000L;
+        check(ImageUploadQueue.shouldDeferPreDraw(idleStart + 5_000_000L, t0, idleStart, false), "rapid idle slice defers");
+        check(!ImageUploadQueue.shouldDeferPreDraw(idleStart + 14_000_000L, t0, idleStart, false), "next idle vsync drains");
+
         System.out.println("ImageUploadQueueTest: all checks passed");
     }
 }

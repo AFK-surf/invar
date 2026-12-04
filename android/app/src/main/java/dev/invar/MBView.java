@@ -301,6 +301,10 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
     private final java.util.concurrent.atomic.AtomicBoolean uploadDrainScheduled = new java.util.concurrent.atomic.AtomicBoolean();
     private final java.util.concurrent.atomic.AtomicBoolean uploadVsyncScheduled = new java.util.concurrent.atomic.AtomicBoolean();
     private final Choreographer.FrameCallback uploadVsync = this::onUploadVsync;
+    // GL-thread-only timestamps used to keep image uploads strictly post-swap during active animation
+    // and paced to <= 1 budgeted slice per vsync while idle.
+    private long lastSwapNs;
+    private long lastUploadNs;
 
     private void requestUploadDrain() {
         if (!paused && uploadDrainScheduled.compareAndSet(false, true)) {
@@ -310,10 +314,16 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
 
     private void glUploadsDue() {
         uploadDrainScheduled.set(false);
-        if (paused || !glCurrent()) return;
-        // If an app frame is already waiting to draw, let onDrawFrame + eglSwapBuffers finish first;
-        // finishSwap() will drain the budgeted image upload slice right after swap.
+        if (paused || !glCurrent() || imageUploads.isEmpty()) return;
+        // If an app frame is already waiting to draw, finishSwap() will drain the single post-swap slice.
         if (mail.pending()) return;
+        long now = System.nanoTime();
+        if (ImageUploadQueue.shouldDeferPreDraw(now, lastSwapNs, lastUploadNs, false)) {
+            // Active animation (swap within ACTIVE_SWAP_WINDOW_NS) or recent idle slice: do not run
+            // texImage2D on the pre-draw critical path; keep a vsync fallback armed in case animation ends.
+            scheduleImageUploadNextVsync();
+            return;
+        }
         drainImageUploads();
     }
 
@@ -321,6 +331,7 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
         if (imageUploads.isEmpty()) return;
         boolean more = imageUploads.drainBudget(
                 IMAGE_UPLOAD_BUDGET_NS, IMAGE_UPLOAD_MAX_PER_FRAME, System::nanoTime, MBView::logGlTaskError);
+        lastUploadNs = System.nanoTime();
         if (more) scheduleImageUploadNextVsync();
     }
 
@@ -418,6 +429,8 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
         NativeViews.textureMostRead();
         mine = ++setUp;
         glAlive = true;
+        lastSwapNs = 0L;
+        lastUploadNs = 0L;
         if (ONE) {
             systemFrameNeeded = true;
             MBText.reset();
@@ -835,6 +848,7 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
         FramePacer.GlTiming timing = FramePacer.measureGl(
                 swapD0, swapEnd, s1, FramePacer.cpuDeltaNanos(swapCpu0, cpu1), swapPaced, true);
         recordGlTiming(timing, swapDropped);
+        lastSwapNs = s1;
         drainImageUploads();
     }
 

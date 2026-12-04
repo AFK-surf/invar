@@ -5606,7 +5606,8 @@ static void slots_evict_budget(int keep_idx, unsigned frame_clock, int allow_fra
   }
 }
 
-// Picks and prepares the cache slot least lately shown (reusing a compact 128-px-aligned texture when sized cleanly)
+// Picks and prepares the cache slot least lately shown (reusing a compact 128-px-aligned texture when sized cleanly;
+// GLES3 uses 128px buckets rather than Metal/D3D11's 64px to avoid mid-spring FBO reallocations on Android GPUs)
 // and blurs `m` directly into that slot's framebuffer (zero extra post-blur blit or level swap churn).
 static glass_slot *slot_blur(const Grab *m, unsigned frame_clock, int *blur_ok) {
   ensure_levels(m->w, m->h);
