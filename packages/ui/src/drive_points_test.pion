@@ -169,3 +169,126 @@ test "drive_points 05: interactive button that sets points(false) on itself stay
   dp_assert(clicks.v == 1, "SelfPass on_press must fire once, got \{clicks.v}")
 }
 
+test "drive_points 06: labeled button whose inner text sits inside points(false) wrapper remains reachable via drive tap" {
+  let clicks = mbt_compat::ref_new(0)
+  let t = Tester::new(fn(_c) { }, w=400.0, h=200.0)
+  t.check_looks(false)
+  set_view_app(fn(root) {
+    root.width(.Is(Some(400.0))).height(.Is(Some(200.0))) |> ignore
+    root.box(fn(btn) {
+      btn
+      .offset(.Is((120.0, 60.0)))
+      .width(.Is(Some(120.0)))
+      .height(.Is(Some(40.0)))
+      .says(.Is(Some(view::said(view::Role::Button, label="Save"))))
+      .on_press(fn() { clicks.v = clicks.v + 1 })
+      |> ignore
+      btn.box(fn(wrap) {
+        wrap.points(.Is(false)) |> ignore
+        wrap.words(.Is("Save"), look=view::words_plain) |> ignore
+      })
+      |> ignore
+    })
+    |> ignore
+  })
+  t.draw()
+  let log = t.drive("tap Save")
+  dp_assert(log.contains("DRIVE PASS") && log.contains("EXIT 0"), "drive tap Save on labeled button with points(false) wrapper must pass, log=" + log.join("; "))
+  dp_assert(clicks.v == 1, "Save on_press must fire once, got \{clicks.v}")
+  t.dispose()
+}
+
+test "drive_points 07: labeled button whose inner text sets points(false) directly remains reachable via drive tap" {
+  let clicks = mbt_compat::ref_new(0)
+  let t = Tester::new(fn(_c) { }, w=400.0, h=200.0)
+  t.check_looks(false)
+  set_view_app(fn(root) {
+    root.width(.Is(Some(400.0))).height(.Is(Some(200.0))) |> ignore
+    root.box(fn(btn) {
+      btn
+      .offset(.Is((120.0, 60.0)))
+      .width(.Is(Some(140.0)))
+      .height(.Is(Some(40.0)))
+      .says(.Is(Some(view::said(view::Role::Button, label="DirectPass"))))
+      .on_press(fn() { clicks.v = clicks.v + 1 })
+      |> ignore
+      btn.box(fn(lbl) {
+        lbl.points(.Is(false)).words(.Is("DirectPass"), look=view::words_plain) |> ignore
+      })
+      |> ignore
+    })
+    |> ignore
+  })
+  t.draw()
+  let log = t.drive("tap DirectPass")
+  dp_assert(log.contains("DRIVE PASS") && log.contains("EXIT 0"), "drive tap DirectPass on labeled button with points(false) text must pass, log=" + log.join("; "))
+  dp_assert(clicks.v == 1, "DirectPass on_press must fire once, got \{clicks.v}")
+  t.dispose()
+}
+
+test "drive_points 08: non-interactive labeled Group over clickable root does not hijack tap or grid-scan" {
+  let root_clicks = mbt_compat::ref_new(0)
+  let t = Tester::new(fn(_c) { }, w=1024.0, h=768.0)
+  t.check_looks(false)
+  set_view_app(fn(root) {
+    root.width(.Is(Some(1024.0))).height(.Is(Some(768.0))).on_press(fn() { root_clicks.v = root_clicks.v + 1 }) |> ignore
+    root.box(fn(grp) {
+      grp
+      .width(.Is(Some(1024.0)))
+      .height(.Is(Some(768.0)))
+      .says(.Is(Some(view::said(view::Role::Group, label="Save"))))
+      |> ignore
+      grp.box(fn(lbl) {
+        lbl.offset(.Is((120.0, 60.0))).width(.Is(Some(120.0))).height(.Is(Some(40.0))).points(.Is(false)).words(.Is("Save"), look=view::words_plain) |> ignore
+      })
+      |> ignore
+    })
+    |> ignore
+  })
+  t.draw()
+  let walked_before = match view_app.v {
+    Some(tree) => tree.work().found_walked
+    Option::None => 0
+  }
+  let pts = reachable(g(), "Save")
+  let walked_after = match view_app.v {
+    Some(tree) => tree.work().found_walked
+    Option::None => 0
+  }
+  dp_assert(pts.length() == 0, "non-interactive Group(label='Save') must produce 0 reachable points, got \{pts.length()}")
+  dp_assert(walked_after - walked_before < 5000, "non-interactive 1024x768 Group must skip 4pt grid scan (found_walked delta=\{walked_after - walked_before})")
+  let log = t.drive("timeout 100\ntap Save")
+  dp_assert(log.contains("EXIT 1"), "non-interactive Group(label='Save') with points(false) text must NOT route tap to clickable root, log=" + log.join("; "))
+  dp_assert(root_clicks.v == 0, "root on_press must remain 0, got \{root_clicks.v}")
+  t.dispose()
+}
+
+test "drive_points 09: single labeled button with points(false) text still counts as 1 visible match for untiln" {
+  let t = Tester::new(fn(_c) { }, w=400.0, h=200.0)
+  t.check_looks(false)
+  set_view_app(fn(root) {
+    root.width(.Is(Some(400.0))).height(.Is(Some(200.0))) |> ignore
+    root.box(fn(btn) {
+      btn
+      .offset(.Is((120.0, 60.0)))
+      .width(.Is(Some(120.0)))
+      .height(.Is(Some(40.0)))
+      .says(.Is(Some(view::said(view::Role::Button, label="Save"))))
+      .on_press(fn() { () })
+      |> ignore
+      btn.box(fn(wrap) {
+        wrap.points(.Is(false)) |> ignore
+        wrap.words(.Is("Save"), look=view::words_plain) |> ignore
+      })
+      |> ignore
+    })
+    |> ignore
+  })
+  t.draw()
+  let log1 = t.drive("timeout 100\nuntiln 1 Save")
+  dp_assert(log1.contains("DRIVE PASS") && log1.contains("EXIT 0"), "untiln 1 Save must pass, log=" + log1.join("; "))
+  let log2 = t.drive("timeout 100\nuntiln 2 Save")
+  dp_assert(log2.contains("EXIT 1"), "untiln 2 Save on single button must fail (count must be 1, not 2), log=" + log2.join("; "))
+  t.dispose()
+}
+

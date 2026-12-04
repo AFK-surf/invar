@@ -373,7 +373,7 @@ fn tree_on_screen(c : Ctx, what : String) -> Array[(Double, Double, view::NodeId
 /// tree_on_screen's, each with where it is (x0, y0, x1, y1 in the window: its words in pieces their first line's
 /// words looked for, as on_screen_nodes' box of an old view's rich text; else the node's drawn box): where reachable
 /// looks for a point of it a finger reaches (tree_reach_point).
-fn tree_on_screen_nodes(c : Ctx, what : String) -> Array[(Double, Double, view::NodeId, (Double, Double, Double, Double))] {
+fn tree_on_screen_hits(c : Ctx, what : String) -> Array[(Double, Double, view::NodeId, (Double, Double, Double, Double), Bool)] {
   guard view_app.v is Some(tree) else { return [] }
   // (each: where, which, where it is, and whether by its words, not its label alone)
   let hits : Array[(Double, Double, view::NodeId, (Double, Double, Double, Double), Bool)] = []
@@ -435,10 +435,15 @@ fn tree_on_screen_nodes(c : Ctx, what : String) -> Array[(Double, Double, view::
       hits.push((x, y, d.id, box, by_words))
     }
   }
+  hits
+}
+
+fn tree_on_screen_nodes(c : Ctx, what : String) -> Array[(Double, Double, view::NodeId, (Double, Double, Double, Double))] {
+  guard view_app.v is Some(tree) else { return [] }
+  let hits = tree_on_screen_hits(c, what)
   // (one called so that holds words found: those words, once, as an old view's row read out by its words is found by
   // its text alone)
   mbt_compat::arr_map(mbt_compat::arr_filter(hits, fn(h) { h.4 || !arr_any(hits, fn(w) { w.4 && w.2 != h.2 && tree.holds(h.2, w.2) }) }), fn(h) { (h.0, h.1, h.2, h.3) })
-
 }
 
 ///|
@@ -502,16 +507,65 @@ fn reachable(c : Ctx, what : String) -> Array[(Double, Double)] {
   }
   // (of the window's tree: where what a press there goes to is it, or holds it, as the tree finds it then)
   match view_app.v {
-    Some(tree) =>
-    { for p in tree_on_screen_nodes(c, what) {
-      match tree_reach_point(c, tree, p.2, p.0, p.1, p.3) {
-        Some(q) => at.push(q)
-        Option::None => ()
+    Some(tree) => {
+      let hits = tree_on_screen_hits(c, what)
+      for h in hits {
+        let suppressed = !h.4 && arr_any(hits, fn(w) { w.4 && w.2 != h.2 && tree.holds(h.2, w.2) })
+        if !suppressed {
+          match tree_reach_point(c, tree, h.2, h.0, h.1, h.3) {
+            Some(q) => at.push(q)
+            Option::None => ()
+          }
+        } else if tree.press_or_drag_of(h.2) &&
+                  !arr_any(hits, fn(w) { w.4 && w.2 != h.2 && tree.holds(h.2, w.2) && !tree.points_cut_between(h.2, w.2) }) {
+          // INVAR-EXT: a label-matched interactive ancestor whose matching word descendants are all behind points(false)
+          // remains tappable only where the press resolves directly to that ancestor itself (never an enclosing container
+          // or unrelated child control), while non-interactive containers short-circuit before grid scanning and
+          // visibility queries (tree_on_screen_nodes) keep exact 1-hit deduplication.
+          match tree_reach_own_point(c, tree, h.2, h.0, h.1, h.3) {
+            Some(q) => at.push(q)
+            Option::None => ()
+          }
+        }
       }
-    } }
+    }
     Option::None => ()
   }
   at
+}
+
+fn tree_reaches_own_at(target : view::NodeId, x : Double, y : Double) -> Bool {
+  match view_presses_at(x, y) {
+    Some(id) => id == target
+    Option::None => false
+  }
+}
+
+fn tree_reach_own_point(c : Ctx, tree : view::Tree, id : view::NodeId, x : Double, y : Double, box : (Double, Double, Double, Double)) -> Option[(Double, Double)] {
+  if tree_reaches_own_at(id, x, y) {
+    return Some((x, y))
+  }
+  let (sx0, sy0, sx1, sy1) = tree.seen_bounds(id)
+  let x0 = dmax(dmax(box.0, sx0), 0.0)
+  let y0 = dmax(dmax(box.1, sy0), 0.0)
+  let x1 = dmin(dmin(box.2, sx1), c.width)
+  let y1 = dmin(dmin(box.3, sy1), c.height)
+  let mut best : Option[(Double, Double)] = Option::None
+  let mut best_d = mbt_compat::double_inf()
+  let mut py = y0 + reach_step / 2.0
+  while py < y1 {
+    let mut px = x0 + reach_step / 2.0
+    while px < x1 {
+      let d = (px - x) * (px - x) + (py - y) * (py - y)
+      if d < best_d && tree_reaches_own_at(id, px, py) {
+        best = Some((px, py))
+        best_d = d
+      }
+      px = px + reach_step
+    }
+    py = py + reach_step
+  }
+  best
 }
 
 ///|

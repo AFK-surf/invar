@@ -624,3 +624,90 @@ test "lg_bar_pill_group_responds_to_global_glass_frost_and_extra_blur_while_magn
   ui::set_glass_frost(0.0)
   t.dispose()
 }
+
+fn require_true(ok : Bool, msg : String) -> Unit {
+  if !ok {
+    panic(msg)
+  }
+}
+
+test "lg_liquid_bottom_tabs_reselect_tap_hold_drag_and_keys" {
+  let chosen = signals::signal(2)
+  let selects : Array[Int] = []
+  let reselects : Array[Int] = []
+  let t = lg_case(fn(p) {
+    let _ = p.box(fn(b) {
+      let _ = b.width(view::Live::Is(Some(408.0)))
+      let _ = liquid_bottom_tabs_node(
+        b,
+        ["Home", "Inbox", "People", "More"],
+        fn() { chosen.get() },
+        fn(i) { selects.push(i); chosen.set(i) },
+        reselect=fn(i) { reselects.push(i) },
+        label="Main Tabs",
+      )
+    })
+  })
+  let people = require_drawn(t, "People", view::Role::Tab)
+  let more = require_drawn(t, "More", view::Role::Tab)
+  let people_x = people.x + people.w / 2.0
+  let more_x = more.x + more.w / 2.0
+  let mid_y = people.y + people.h / 2.0
+
+  // 1. Tap already-selected tab 2 ("People") -> fires reselect(2), not select.
+  t.tap(people_x, mid_y)
+  t.run_shown(springs_out)
+  require_true(selects.length() == 0 && reselects.length() == 1 && reselects[0] == 2, "tap active People must fire reselect(2)")
+
+  // 2. Tap non-selected tab 3 ("More") -> fires select(3), not reselect.
+  t.tap(more_x, mid_y)
+  t.run_shown(springs_out)
+  require_true(chosen.get() == 3 && selects.length() == 1 && selects[0] == 3 && reselects.length() == 1, "tap inactive More must fire select(3)")
+
+  // 3. Hold (>200ms) on active tab 3 ("More") and release -> droplet lens lifts and release fires reselect(3).
+  t.press_at(more_x, mid_y)
+  t.run_for(300.0)
+  t.release(more_x, mid_y)
+  t.run_shown(springs_out)
+  require_true(selects.length() == 1 && reselects.length() == 2 && reselects[1] == 3, "hold-release on active More must fire reselect(3)")
+
+  // 4. Drag away from active tab 3 toward People then back to tab 3 and release -> fires reselect(3).
+  t.press_at(more_x, mid_y)
+  t.move_to(more_x - 20.0, mid_y)
+  t.run_for(80.0)
+  t.move_to(people_x, mid_y)
+  t.run_for(120.0)
+  t.move_to(more_x, mid_y)
+  t.run_for(120.0)
+  t.release(more_x, mid_y)
+  t.run_shown(springs_out)
+  require_true(selects.length() == 1 && reselects.length() == 3 && reselects[2] == 3, "drag-back release on active More must fire reselect(3)")
+
+  // 5. Keyboard Tab + Enter on active tab 3 -> fires reselect(3), not select.
+  t.key(ui::key_tab)
+  t.key(ui::key_code_enter)
+  t.run_shown(springs_out)
+  require_true(selects.length() == 1 && reselects.length() == 4 && reselects[3] == 3, "Enter on focused active More must fire reselect(3)")
+  t.dispose()
+
+  // 6. Collapsible bottom tabs reselect parity.
+  let c_chosen = signals::signal(1)
+  let c_reselects : Array[Int] = []
+  let tc = lg_case(fn(p) {
+    let _ = liquid_collapsible_tabs_node(
+      p,
+      ["Home", "More"],
+      fn() { c_chosen.get() },
+      fn(i) { c_chosen.set(i) },
+      fn() { false },
+      fn() { () },
+      fn() { () },
+      reselect=fn(i) { c_reselects.push(i) },
+    )
+  })
+  let c_more = require_drawn(tc, "More", view::Role::Tab)
+  tc.tap(c_more.x + c_more.w / 2.0, c_more.y + c_more.h / 2.0)
+  tc.run_shown(springs_out)
+  require_true(c_reselects.length() == 1 && c_reselects[0] == 1, "collapsible tabs reselect(1) must fire on active tab tap")
+  tc.dispose()
+}

@@ -383,7 +383,7 @@ fn Ctx::semantics_old(self : Ctx) -> (Array[SemNode], Array[Int]) {
       s.role != .Menu && s.role != .Toolbar && s.role != .RadioGroup && s.role != .TabList &&
       s.role != .TabPanel && s.role != .Region && s.role != .Form && s.role != .MenuBar &&
       s.role != .Listbox && s.role != .ScrollArea && s.role != .Navigation && s.role != .Table &&
-      s.role != .Row && s.role != .List && s.role != .ListItem
+      s.role != .Row && s.role != .List && (s.role != .ListItem || s.label == "")
     } else if self.press_target(i) {
       // a box pressed and saying nothing: a button, named by its label or its own words (not a widget's in it)
       let label = if n.label != "" { n.label } else { self.own_words(i) }
