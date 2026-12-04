@@ -9,7 +9,7 @@ permissions:
   contents: read
 
 env:
-  PION_SHA: 8d24b653f91acb73959ec0a1265f0d3f6b0ba2fd
+  PION_SHA: a4e0c18c21bcc08ee62fe1c854214b52c2e75ff3
 
 jobs:
   macos-arm64:
