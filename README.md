@@ -41,7 +41,7 @@ scope(world, fn(s : Scope) -> Unit {
 | **macOS** | Apple Metal | CoreText / AppKit / AVFoundation | `packages/host/native/apple_*.m`, `mac_app.m` | `invar host-check` / `packages/lg_shots` |
 | **iOS** | Apple Metal | CoreText / UIKit | `packages/host/native/apple_*.m`, `ios_app.m`, `ios_share.m` | `bash scripts/check-ios-host.sh` |
 | **Android** | EGL / GLES3 | NDK / JNI / FramePacer / Android Text | `packages/host/native/gles_render.h`, `android_host.c`, `android/` | `bash scripts/check-android-host.sh` |
-| **Linux** | EGL / GLES3 | GTK4 / Pango / Cairo / libsoup-3.0 | `packages/host/native/gles_render.h`, `linux_*.c` | `bash scripts/check-linux-host.sh` |
+| **Linux** | EGL / GLES3 | GTK4 / Pango / Cairo (`libsoup-3.0` / WebKit via `dlopen`) | `packages/host/native/gles_render.h`, `linux_*.c` | `bash scripts/check-linux-host.sh` |
 | **Windows** | Direct3D 11 | DirectWrite / Win32 | `packages/host/native/win_render.cpp`, `win_*.c*` | 四端着色器同步门禁 |
 | **Web** | WebGL2 | `wasm32` + JS Host Bridge（支持 `wasm-opt -Oz`） | `packages/host_web`, `web/host.js`, `web/pion_host_bridge.mjs` | `invar web build && invar web check` |
 

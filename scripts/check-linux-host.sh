@@ -26,11 +26,11 @@ OBJ_DIR="$OUT_DIR/obj"
 LIB="$OUT_DIR/libinvar_host_linux.a"
 CACHE_META="$OUT_DIR/cache-meta.txt"
 
-PKG_LIBS="gtk4 epoxy pangocairo pangoft2 fontconfig gdk-pixbuf-2.0 libsoup-3.0 zlib"
+PKG_LIBS="gtk4 epoxy pangocairo pangoft2 fontconfig gdk-pixbuf-2.0 zlib"
 if ! pkg-config --exists $PKG_LIBS; then
   echo "ERROR: Missing Linux dev libraries. Required pkg-config modules:" >&2
   echo "  $PKG_LIBS" >&2
-  echo "On Debian/Ubuntu install: sudo apt-get install -y libgtk-4-dev libsoup-3.0-dev libepoxy-dev" >&2
+  echo "On Debian/Ubuntu install: sudo apt-get install -y libgtk-4-dev libepoxy-dev" >&2
   exit 1
 fi
 
@@ -218,6 +218,13 @@ if [ "$MISSING" -ne 0 ]; then
   exit 1
 fi
 
+if nm -u "$LIB" | grep -E '[[:space:]][Uw][[:space:]]+soup_' >/dev/null; then
+  echo "ERROR: $LIB has direct undefined libsoup symbols (libsoup-3.0 must be loaded via dlopen)!" >&2
+  nm -u "$LIB" | grep -E '[[:space:]][Uw][[:space:]]+soup_' >&2
+  exit 1
+fi
+echo "  OK   no direct libsoup-3.0 link dependency in $LIB"
+
 ls -lh "$LIB"
 echo "==> Linux EGL/GLES3 host archive check PASSED ($OBJS_LABEL)"
 
@@ -301,16 +308,25 @@ PID_TEXT=$!
     $CC -O2 -Wall -Wextra -Werror -std=c11 -Ipackages/host/native \
       packages/host/tests/linux_launch_test.c -o "$OUT_DIR/linux_launch_test"
     $CC -O2 -Wall -Wextra -Werror -Wno-unused-function -Ipackages/host/compat -Ipackages/host/native \
-      $(pkg-config --cflags glib-2.0 libsoup-3.0 zlib) \
+      $(pkg-config --cflags glib-2.0 gio-2.0 gobject-2.0 zlib) \
       packages/host/tests/linux_updater_test.c -o "$OUT_DIR/linux_updater_test" \
-      $(pkg-config --libs glib-2.0 libsoup-3.0 zlib)
+      $(pkg-config --libs glib-2.0 gio-2.0 gobject-2.0 zlib) -ldl
     $CC -O2 -Wall -Wextra -Werror -std=c11 -Ipackages/host/native \
       packages/host/tests/stream_pace_test.c -o "$OUT_DIR/stream_pace_test" -lm
     $CC -O2 -Wall -Wextra -Werror -Ipackages/host/native \
       packages/host/tests/frame_pace_test.c -o "$OUT_DIR/frame_pace_test" -lm
   fi
+  if command -v readelf >/dev/null 2>&1 && readelf -d "$OUT_DIR/linux_updater_test" | grep -q 'libsoup'; then
+    echo "ERROR: linux_updater_test unexpectedly has DT_NEEDED on libsoup!" >&2
+    readelf -d "$OUT_DIR/linux_updater_test" | grep 'NEEDED' >&2
+    exit 1
+  fi
   "$OUT_DIR/linux_launch_test"
-  "$OUT_DIR/linux_updater_test"
+  if ldconfig -p 2>/dev/null | grep -q 'libsoup-3\.0\.so\.0'; then
+    INVAR_REQUIRE_LIBSOUP=1 "$OUT_DIR/linux_updater_test"
+  else
+    "$OUT_DIR/linux_updater_test"
+  fi
   "$OUT_DIR/stream_pace_test"
   "$OUT_DIR/frame_pace_test"
 ) > "$TEST_LOG_DIR/pace_launch_test.log" 2>&1 &

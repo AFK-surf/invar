@@ -8,12 +8,12 @@
 #include <epoxy/gl.h>
 #include <gdk-pixbuf/gdk-pixbuf.h>
 #include <glib.h>
-#include <libsoup/soup.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include "linux.h"
+#include "linux_soup.h"
 #include "raw_premul.h"
 #include "cr_mips.h"
 
@@ -70,15 +70,18 @@ static void size_prepared(GdkPixbufLoader *l, int w, int h, gpointer data) {
 }
 
 static GBytes *fetch(const char *url) {
+  const MbSoupApi *soup = mb_soup_load();
+  if (!soup) return NULL;
   static SoupSession *session;
   static GMutex once;
   g_mutex_lock(&once);
-  if (!session) session = soup_session_new();
+  if (!session) session = soup->soup_session_new();
   g_mutex_unlock(&once);
-  SoupMessage *m = soup_message_new("GET", url);
+  if (!session) return NULL;
+  SoupMessage *m = soup->soup_message_new("GET", url);
   if (!m) return NULL;
-  GBytes *b = soup_session_send_and_read(session, m, NULL, NULL);
-  if (b && soup_message_get_status(m) != SOUP_STATUS_OK) {
+  GBytes *b = soup->soup_session_send_and_read(session, m, NULL, NULL);
+  if (b && soup->soup_message_get_status(m) != MB_SOUP_STATUS_OK) {
     g_bytes_unref(b);
     b = NULL;
   }

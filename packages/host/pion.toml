@@ -93,9 +93,9 @@ frameworks = [
 libs = ["z"]
 
 [link.linux]
-# Linux EGL/GLES3 + GTK4 + Pango/Cairo + GdkPixbuf + libsoup-3.0 native host.
-# System packages on Debian/Ubuntu: libgtk-4-dev libsoup-3.0-dev libepoxy-dev
-# (WebKit/GStreamer are loaded dynamically via dlopen when present at runtime).
+# Linux EGL/GLES3 + GTK4 + Pango/Cairo + GdkPixbuf native host.
+# System packages on Debian/Ubuntu: libgtk-4-dev libepoxy-dev
+# (libsoup-3.0, WebKitGTK, GStreamer and Poppler are loaded dynamically via dlopen when present at runtime).
 c_sources = [
   "compat/pion_mb_compat.c",
   "native/linux_render.c",
@@ -127,7 +127,6 @@ cc_flags = [
   "-I/usr/include/graphene-1.0",
   "-I/usr/lib/x86_64-linux-gnu/graphene-1.0/include",
   "-I/usr/lib/aarch64-linux-gnu/graphene-1.0/include",
-  "-I/usr/include/libsoup-3.0",
   "-pthread",
 ]
 libs = [
@@ -143,7 +142,6 @@ libs = [
   "fontconfig",
   "freetype",
   "gdk_pixbuf-2.0",
-  "soup-3.0",
   "gmodule-2.0",
   "gio-2.0",
   "gobject-2.0",
