@@ -114,12 +114,32 @@ fn hot_drawn_clear_ref(t : Tree, id : NodeId, by : NodeId) -> Bool {
   false
 }
 
+// Each `by`'s count (PerfAux's drawn_clear_bys) equals the live nodes drawn clear of a node at its index.
+fn hot_check_bys(t : Tree, label : String) -> Unit {
+  let bys = t.perf_aux().drawn_clear_bys
+  let mut most = t.nodes.length()
+  if bys.length() > most {
+    most = bys.length()
+  }
+  for j in 0..<most {
+    let mut live = 0
+    for n in t.nodes {
+      if n.live && n.drawn_clear is Some(b) && b.at == j {
+        live = live + 1
+      }
+    }
+    let counted = if j < bys.length() { bys[j] } else { 0 }
+    debug_assert(counted == live, "\{label}: drawn clear of \{j} counted \{counted}, live nodes carry \{live}")
+  }
+}
+
 fn hot_check(t : Tree, label : String) -> Unit {
   let (marks, clears, bones) = hot_recount(t)
   let (cm, cc) = t.hot_marks_counted()
   debug_assert(cm == marks, "\{label}: pressless marks counted \{cm}, live nodes carry \{marks}")
   debug_assert(cc == clears, "\{label}: drawn clears counted \{cc}, live nodes carry \{clears}")
   debug_assert(t.bones_set == bones, "\{label}: bones_set \{t.bones_set}, live nodes in bones \{bones}")
+  hot_check_bys(t, label)
   for i in 0..<t.nodes.length() {
     let n = t.nodes[i]
     if n.live {
@@ -437,7 +457,7 @@ test "Tree::projected nested inside a column's offset keeps the outer chain and 
   debug_assert(held >= 0, "the row's column holder found")
   let was = t.nodes[held].scroll_off
   let nested = ref_new(0)
-  t.nodes[held].scroll_off = Some(fn(at : Double) {
+  t.nodes[held].scroll_off = Some(ScrollOff::{ across: false, by: fn(at : Double) {
     nested.v = nested.v + 1
     // (once: the nested call reads this offset too)
     if nested.v == 1 {
@@ -445,10 +465,10 @@ test "Tree::projected nested inside a column's offset keeps the outer chain and 
       debug_assert(inner_place == before, "the nested call answers as the outer")
     }
     match was {
-      Some(f) => f(at)
-      None => (0.0, 0.0)
+      Some(o) => (o.by)(at)
+      None => 0.0
     }
-  })
+  } })
   let after = t.drawn_place(row)
   debug_assert(nested.v >= 2, "the offset was read, once nested: \{nested.v}")
   debug_assert(before == after, "the outer chain kept")

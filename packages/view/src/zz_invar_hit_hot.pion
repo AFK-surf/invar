@@ -60,13 +60,35 @@ fn Tree::out_set(self : Tree, n : Node, v : Bool) -> Unit {
 ///|
 /// Node `n`'s `drawn_clear` (what it is drawn clear of, View::drawn_clear_of), counted.
 fn Tree::drawn_clear_set(self : Tree, n : Node, v : Option[NodeId]) -> Unit {
-  let was = n.drawn_clear is Some(_)
-  let now = v is Some(_)
+  let old = n.drawn_clear
   n.drawn_clear = v
-  if n.live && was != now {
+  if n.live && old != v {
     let aux = self.perf_aux()
-    aux.drawn_clears = aux.drawn_clears + (if was { -1 } else { 1 })
+    drawn_clear_count(aux, old, -1)
+    drawn_clear_count(aux, v, 1)
   }
+}
+
+///|
+/// One more (`d` 1) or one less (-1) live node drawn clear of `by`, where it is of one.
+fn drawn_clear_count(aux : PerfAux, by : Option[NodeId], d : Int) -> Unit {
+  guard by is Some(b) else { return }
+  aux.drawn_clears = aux.drawn_clears + d
+  if b.at >= 0 {
+    let bys = aux.drawn_clear_bys
+    while bys.length() <= b.at {
+      bys.push(0)
+    }
+    bys[b.at] = bys[b.at] + d
+  }
+}
+
+///|
+/// Whether no live node is drawn clear of node `by` (of what is at its index): Tree::drawn_clear_of answers false at
+/// once.
+fn Tree::drawn_clear_none_of(self : Tree, by : NodeId) -> Bool {
+  let aux = self.perf_aux()
+  aux.drawn_clears == 0 || by.at < 0 || by.at >= aux.drawn_clear_bys.length() || aux.drawn_clear_bys[by.at] == 0
 }
 
 ///|
@@ -75,8 +97,7 @@ fn Tree::hot_marks_dead(self : Tree, n : Node) -> Unit {
   guard n.live else { return }
   self.pressless_marks_add(-n.pressless_marks())
   if n.drawn_clear is Some(_) {
-    let aux = self.perf_aux()
-    aux.drawn_clears = aux.drawn_clears - 1
+    drawn_clear_count(self.perf_aux(), n.drawn_clear, -1)
   }
 }
 
@@ -97,12 +118,6 @@ fn Tree::pressless_marked_none(self : Tree) -> Bool {
 }
 
 ///|
-/// Whether no live node is drawn clear of a holder: Tree::drawn_clear_of answers false at once.
-fn Tree::drawn_clear_none(self : Tree) -> Bool {
-  self.perf_aux().drawn_clears == 0
-}
-
-///|
 /// The counts as kept, for tests checking them against the nodes: (pressless_marks, drawn_clears).
 fn Tree::hot_marks_counted(self : Tree) -> (Int, Int) {
   let aux = self.perf_aux()
@@ -114,21 +129,22 @@ fn Tree::hot_marks_counted(self : Tree) -> (Int, Int) {
 // thunk closing over the offset and the moment is made anew at each call, for every scrolling column of every walk.
 // One thunk is made once instead, reading what it is to call from these slots, which each call fills just before and
 // the thunk empties before it calls (so nothing is kept past the call, and a call nested inside one fills its own).
+// The offset is one number along its column's way (ScrollOff), so reading it makes no pair either.
 // kept across runs: filled and emptied around each read
-let scroll_off_slot_f : mbt_compat::Ref[(Double) -> (Double, Double)] = mbt_compat::ref_new(fn(_) { (0.0, 0.0) })
+let scroll_off_slot_f : mbt_compat::Ref[(Double) -> Double] = mbt_compat::ref_new(fn(_) { 0.0 })
 
 ///|
 // kept across runs: filled before each read
 let scroll_off_slot_t : mbt_compat::Ref[Double] = mbt_compat::ref_new(0.0)
 
 ///|
-fn scroll_off_none(_t : Double) -> (Double, Double) {
-  (0.0, 0.0)
+fn scroll_off_none(_t : Double) -> Double {
+  0.0
 }
 
 ///|
 // kept across runs: the one thunk, closing over nothing
-let scroll_off_thunk : () -> (Double, Double) = fn() {
+let scroll_off_thunk : () -> Double = fn() {
   let f = scroll_off_slot_f.v
   let t = scroll_off_slot_t.v
   scroll_off_slot_f.v = scroll_off_none
@@ -137,10 +153,29 @@ let scroll_off_thunk : () -> (Double, Double) = fn() {
 
 ///|
 /// `f` read at `t`, nothing followed, nothing made to call it.
-fn scroll_off_untracked(f : (Double) -> (Double, Double), t : Double) -> (Double, Double) {
+fn scroll_off_untracked(f : (Double) -> Double, t : Double) -> Double {
   scroll_off_slot_f.v = f
   scroll_off_slot_t.v = t
   signals::untracked(scroll_off_thunk)
+}
+
+///|
+/// How far a column draws a node off by its offset alone (Node's scroll_off): `by(t)` along its way, across (x) or down
+/// (y). One number, so that reading it at each level of each walk makes nothing.
+struct ScrollOff {
+  by : (Double) -> Double
+  across : Bool
+}
+
+///|
+/// The offset as (x, y) at `t`, nothing followed.
+fn ScrollOff::at(self : ScrollOff, t : Double) -> (Double, Double) {
+  let v = scroll_off_untracked(self.by, t)
+  if self.across {
+    (v, 0.0)
+  } else {
+    (0.0, v)
+  }
 }
 
 ///|

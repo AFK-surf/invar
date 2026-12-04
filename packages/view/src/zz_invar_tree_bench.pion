@@ -1,0 +1,104 @@
+// INVAR-EXT: Tree-scale benchmarks of the view tree itself (pionc bench, stripped from every other build): a 3,000-row
+// document of ~42k nodes in one column that scrolls with its bar, each row read as the pointer comes into it
+// (View::pointer_within), built, made again into the slots it let go, and scrolled under a still pointer.
+
+import "signals"
+
+///|
+fn tree_bench_bar() -> ScrollBar {
+  {
+    drawn: fn() { true },
+    ink: fn() { 0x80808060L },
+    ink_held: fn() { 0x808080A0L },
+    ease: fn(t) { t },
+    size: 6.0,
+    inset: 2.0,
+    least: 24.0,
+    near: 12.0,
+    grab: 4.0,
+    hold_ms: 800.0,
+    fade_ms: 200.0,
+  }
+}
+
+///|
+/// One row: a gutter's words, a wrapping run of 9 words and a padded badge's words (14 nodes), read as the pointer
+/// comes into it.
+fn tree_bench_row(held : View, i : Int, hovered : signals::Signal[Int]) -> Unit {
+  let _ = held.box(fn(r : View) {
+    let _ = r.row(Is(true)).pad(Is(2.0)).gap(Is(4.0)).on_press(fn() { () })
+    r.reacts(fn() { r.pointer_within() }, fn(on) { if on { hovered.set(i) } })
+    let _ = r.box(fn(g : View) { let _ = g.width(Is(Some(40.0))).words(Is(i.to_string())) })
+    let _ = r.box(fn(run : View) {
+      let _ = run.row(Is(true)).wraps(Is(Some(3.0))).grow(Is(1.0)).gap(Is(3.0))
+      for k in 0..<9 {
+        let _ = run.box(fn(w : View) { let _ = w.words(Is("w" + ((i * 7 + k * 3) % 11).to_string())) })
+      }
+    })
+    let _ = r.box(fn(b : View) {
+      let _ = b.pad(Is(1.0)).box(fn(bw : View) { let _ = bw.words(Is("#" + (i % 3).to_string())) })
+    })
+  })
+}
+
+///|
+fn tree_bench_doc(rows : Int, shown : signals::Signal[Bool], scroll : Scroll, hovered : signals::Signal[Int]) -> Tree {
+  let tree = Tree::new(fn(root : View) {
+    let _ = root.width(Is(Some(1280.0))).height(Is(Some(800.0)))
+    let _ = root.box(fn(col : View) {
+      let _ = col.fill().scrolls(scroll, bar=tree_bench_bar(), fn(held : View) {
+        held.show(fn() { shown.get() }, fn(body : View) {
+          for i in 0..<rows {
+            tree_bench_row(body, i, hovered)
+          }
+        }, at_once=true)
+      })
+    })
+  })
+  let _ = tree.frame(1280.0, 800.0, now=0.0)
+  tree
+}
+
+///|
+bench "view build 3000 rows 42k nodes" {
+  bench_loop {
+    let tree = tree_bench_doc(3000, signals::signal(true), Scroll::new(), signals::signal(-1))
+    black_box(tree.nodes.length()) |> ignore
+    tree.dispose()
+  }
+}
+
+///|
+bench "view made again 3000 rows into let go slots" {
+  let shown = signals::signal(true)
+  let tree = tree_bench_doc(3000, shown, Scroll::new(), signals::signal(-1))
+  let mut now = 16.0
+  bench_loop {
+    shown.set(false)
+    let _ = tree.frame(1280.0, 800.0, now=now)
+    shown.set(true)
+    let _ = tree.frame(1280.0, 800.0, now=now + 16.0)
+    now = now + 32.0
+    black_box(tree.nodes.length()) |> ignore
+  }
+  tree.dispose()
+}
+
+///|
+bench "view scroll 65 frames under a still pointer" {
+  let scroll = Scroll::new()
+  let hovered = signals::signal(-1)
+  let tree = tree_bench_doc(3000, signals::signal(true), scroll, hovered)
+  tree.pointer_is(600.0, 300.0)
+  let _ = tree.frame(1280.0, 800.0, now=16.0)
+  let mut now = 32.0
+  bench_loop {
+    for f in 0..<65 {
+      scroll.put((f * 37 % 2000).to_double())
+      let _ = tree.frame(1280.0, 800.0, now=now)
+      now = now + 16.0
+    }
+    black_box(hovered.untracked()) |> ignore
+  }
+  tree.dispose()
+}

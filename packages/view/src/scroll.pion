@@ -1467,7 +1467,7 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
       hn.scroll_by = self.at
       let tree = self.tree
       let at = held.at
-      hn.scroll_off = Some(fn(t) { (0.0, s.held_dy(tree, at, if s.goes_on() { t } else { 0.0 })) })
+      hn.scroll_off = Some(ScrollOff::{ by: fn(t) { s.held_dy(tree, at, if s.goes_on() { t } else { 0.0 }) }, across: false })
       held.shrink(Live::Is(0.0)) |> ignore
     } else {
       held

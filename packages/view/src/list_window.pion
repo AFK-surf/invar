@@ -2533,7 +2533,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
             }
           }
           let x_drawn = if held_node.v >= 0 && held_node.v < self.tree.nodes.length() {
-            -self.tree.scroll_off_now(self.tree.nodes[held_node.v]).1
+            -self.tree.scroll_off_y_now(self.tree.nodes[held_node.v])
           } else {
             signals::untracked(fn() { s.drawn(self.tree) })
           }
@@ -3226,7 +3226,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
           }
         }
         let x = if held_node.v >= 0 && held_node.v < self.tree.nodes.length() {
-          -self.tree.scroll_off_now(self.tree.nodes[held_node.v]).1
+          -self.tree.scroll_off_y_now(self.tree.nodes[held_node.v])
         } else {
           signals::untracked(fn() { s.drawn(self.tree) })
         }
@@ -6864,7 +6864,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
                 if !m.slot {
                   let oy = m.look.drawn_off.1
                   let oy = if g > 0.0 && !m.look.drawn_exact { (oy * g).round() / g } else { oy }
-                  base.v = m.ls * base.v + m.ly + oy + self.tree.scroll_off_now(m).1
+                  base.v = m.ls * base.v + m.ly + oy + self.tree.scroll_off_y_now(m)
                   scale = scale * m.ls
                 }
                 up = m.parent

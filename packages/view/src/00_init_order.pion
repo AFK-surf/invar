@@ -168,13 +168,6 @@ let fill_passes : mbt_compat::Ref[Int] = mbt_compat::ref_new(0)
 // origin: passes.mbt:15:1:38:38
 let pass_vias : FixedArray[String] = ["frame", "brought", "now", "settled", "pointer", "now for the pointer", "now for the pointer on the timeline", "now for a wheel", "now for what is asked", "now for a drag", "now for what the focus holds", "now for what shows across", "now as asked", "now for the hand through"]
 
-// origin: perf_aux.mbt:31:1:52:64
-// INVAR-EXT: key by Tree.phys_id instead of Tree reference so module global never freezes Tree
-let tree_perf_auxs : mbt_compat::Ref[Array[(Int, PerfAux)]] = mbt_compat::ref_new([])
-
-// origin: perf_aux.mbt:35:1:45:64
-let last_perf_aux : mbt_compat::Ref[Option[(Int, PerfAux)]] = mbt_compat::ref_new(Option::None)
-
 // origin: perf_aux.mbt:39:1:33:45
 let est_row_acc : mbt_compat::Ref[Double] = mbt_compat::ref_new(0.0)
 

@@ -363,7 +363,8 @@ pub fn View::pointer_piece(self : View, piece : (Double, Double) -> Int) -> Int 
       let c = signals::signal(signals::untracked(fn() { self.tree.piece_in(self.at, piece) }), same=fn(a, b) { a == b })
       n.piece_cell = Some((c, piece))
       if n.within_cell is Option::None {
-        self.tree.withins_at.push((self.at, n.gen))
+        self.tree.withins_at.push(self.at)
+        self.tree.withins_at.push(n.gen)
       }
       c
     }

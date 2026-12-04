@@ -481,7 +481,7 @@ pub struct Node {
   priv mut scroll_across : Bool
   // INVAR-EXT: track pre-existing siblings when View::scrolls is called for Tree::scroll_faults
   priv mut scroll_had_siblings : Int
-  priv mut scroll_off : Option[(Double) -> (Double, Double)]
+  priv mut scroll_off : Option[ScrollOff]
   priv mut scroll_shown : Option[(Double, Double)]
   priv mut scroll_by : Int
   priv mut list_rows : Bool
@@ -587,6 +587,8 @@ pub struct Node {
 pub struct Tree {
   // INVAR-EXT: physical tree identity & paired room signal for multi-window isolation
   phys_id : Int
+  // INVAR-EXT: the tree's own hot-path caches (perf_aux.pion), read with no lookup
+  perf : PerfAux
   room : signals::Signal[(Double, Double)]
   clock : signals::Signal[Double]
   mut frame_ms : Double
@@ -775,7 +777,8 @@ pub struct Tree {
   mut gone : Bool
   besides_at : Array[Int]
   beside_widths : mbt_compat::OrderedMap[Int, Double]
-  withins_at : Array[(Int, Int)]
+  // (each node whose being under the pointer is read, as (at, gen) side by side: Tree::withins_told)
+  withins_at : Array[Int]
   mut withins_passing : Bool
   priv mut pointer_still : Option[PointerStill]
   priv mut pointer_again : Bool
@@ -966,6 +969,7 @@ pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, D
   }
   let t : Tree = Tree::{
     phys_id: next_phys_id(),
+    perf: perf_aux_new(),
     room: signals::signal_by((0.0, 0.0), same=pair_dd_eq),
     clock: signals::signal(start, same=fn(a, b) { a == b }),
     frame_ms: start,
@@ -5521,7 +5525,9 @@ pub fn View::drawn_clear_of(self : View, by : View) -> View {
 /// under `by`, said clear of `by`'s).
 // INVAR-EXT: O(1) where no live node is drawn clear of a holder (zz_invar_hit_hot.pion)
 pub fn Tree::drawn_clear_of(self : Tree, id : NodeId, by : NodeId) -> Bool {
-  if self.drawn_clear_none() {
+  // INVAR-EXT: at once where no live node is drawn clear of `by` (a column's bar drawn clear of its column leaves every
+  // other `by` asked of none), and only then is `id` looked at and walked up from
+  if self.drawn_clear_none_of(by) {
     return false
   }
   guard self.alive_id(id) else { return false }
@@ -7207,7 +7213,7 @@ fn Tree::rows_laid_y(self : Tree, at : Int) -> Double {
     if !m.slot {
       y = y + m.flex.top
       if m.parent >= 0 && self.nodes[m.parent].scroll_held == i {
-        y = y + m.look.dy + self.scroll_off_now(m).1
+        y = y + m.look.dy + self.scroll_off_y_now(m)
       }
     }
     i = m.parent
@@ -15558,7 +15564,7 @@ fn Tree::scrolls_shown_at(self : Tree, t : Double) -> Unit {
     guard n.live && n.scroll_held >= 0 && n.scroll_held < self.nodes.length() else { continue }
     let h = self.nodes[n.scroll_held]
     match h.scroll_off {
-      Some(f) if h.live => h.scroll_shown = Some(signals::untracked(fn() { f(t) }))
+      Some(o) if h.live => h.scroll_shown = Some(o.at(t))
       _ => ()
     }
   }, None => break } } }
@@ -18226,24 +18232,37 @@ fn Tree::projected(self : Tree, at : Int, drawn? : Bool, for_beside? : Bool) -> 
   // INVAR-EXT: the chain kept on the tree's stack (PerfAux's `projected_buf`) from `base` to `top`, nothing made: a call
   // made inside this one (what a column's offset or a flight reads) pushes above `top` and cuts back to it, as this one
   // cuts back to `base` as it ends
-  let chain = self.perf_aux().projected_buf
+  let aux = self.perf_aux()
+  let chain = aux.projected_buf
   let base = chain.length()
+  // (held at a top as what scrolls it moves, as the walk of the drawn has it (View::sticky, Tree::sticky_dy): the top
+  // of the room the nearest column that scrolls shows in, how big that is, what holds each and how far past its foot
+  // what holds one lets it go; none said, none of it looked at)
+  let sticks = !self.stickies.is_empty() || !self.section_stickies.is_empty()
+  // INVAR-EXT: in a pass that keeps them (Tree::withins_told), where each holder is placed is kept as it is worked out
+  // and taken up again from the nearest kept: where nothing sticks and nothing flies, where a node is placed is worked
+  // out from its holders' alone, in order down from the root, so what is kept of one holder is the same for all it holds
+  let memo = aux.proj_memo_on && !drawn && !for_beside && !sticks && self.flights.length() == 0
+  let mut x = 0.0
+  let mut y = 0.0
+  let mut a = 1.0
+  let mut s = 1.0
   let mut i = at
   while i >= 0 {
     if !self.nodes[i].slot {
+      if memo && i != at && proj_memo_has(aux, i) {
+        let v = aux.proj_memo_v
+        x = v[i * 4]
+        y = v[i * 4 + 1]
+        a = v[i * 4 + 2]
+        s = v[i * 4 + 3]
+        break
+      }
       chain.push(i)
     }
     i = self.nodes[i].parent
   }
   let top = chain.length()
-  let mut x = 0.0
-  let mut y = 0.0
-  let mut a = 1.0
-  let mut s = 1.0
-  // (held at a top as what scrolls it moves, as the walk of the drawn has it (View::sticky, Tree::sticky_dy): the top
-  // of the room the nearest column that scrolls shows in, how big that is, what holds each and how far past its foot
-  // what holds one lets it go; none said, none of it looked at)
-  let sticks = !self.stickies.is_empty() || !self.section_stickies.is_empty()
   let mut room_y = 0.0
   let mut room_s = 1.0
   let mut held_y = 0.0
@@ -18271,9 +18290,9 @@ fn Tree::projected(self : Tree, at : Int, drawn? : Bool, for_beside? : Bool) -> 
     let mut sx = 0.0
     let mut sy = 0.0
     if m.scroll_off is Some(_) {
-      let off = self.scroll_off_now(m)
-      sx = off.0
-      sy = off.1
+      let (ox, oy) = self.scroll_off_now(m)
+      sx = ox
+      sy = oy
     }
     // (and, asked `drawn`, as far as it is drawn off where it is laid out: View::drawn_off, as the paint has it; what
     // places an old view, takes a finger or is read out goes by where it is laid out, the old view moved where it is
@@ -18306,6 +18325,9 @@ fn Tree::projected(self : Tree, at : Int, drawn? : Bool, for_beside? : Bool) -> 
       if dy != 0.0 {
         y = y + dy
       }
+    }
+    if memo && k > base {
+      proj_memo_put(aux, chain[k], x, y, a, s)
     }
   }
   chain.truncate(base)
@@ -18892,8 +18914,26 @@ fn Tree::offset_told(self : Tree, at : Int) -> Unit {
 // INVAR-EXT: read untracked with nothing made to read it (scroll_off_untracked, zz_invar_hit_hot.pion)
 fn Tree::scroll_off_now(self : Tree, n : Node) -> (Double, Double) {
   match n.scroll_off {
-    Some(f) => scroll_off_untracked(f, self.clock.untracked())
+    Some(o) => o.at(self.clock.untracked())
     Option::None => (0.0, 0.0)
+  }
+}
+
+///|
+/// How far across (x) or down (y) alone node `n` is drawn off by the column that scrolls it now (Tree::scroll_off_now):
+/// one number, nothing made.
+fn Tree::scroll_off_x_now(self : Tree, n : Node) -> Double {
+  match n.scroll_off {
+    Some(o) if o.across => scroll_off_untracked(o.by, self.clock.untracked())
+    _ => 0.0
+  }
+}
+
+///|
+fn Tree::scroll_off_y_now(self : Tree, n : Node) -> Double {
+  match n.scroll_off {
+    Some(o) if !o.across => scroll_off_untracked(o.by, self.clock.untracked())
+    _ => 0.0
   }
 }
 
@@ -18903,7 +18943,7 @@ fn Tree::scroll_off_now(self : Tree, n : Node) -> (Double, Double) {
 pub fn Tree::scroll_off_of(self : Tree, id : NodeId, t : Double) -> Option[(Double, Double)] {
   guard self.alive_id(id) else { return Option::None }
   match self.nodes[id.at].scroll_off {
-    Some(f) => Some(signals::untracked(fn() { f(t) }))
+    Some(o) => Some(o.at(t))
     Option::None => Option::None
   }
 }
@@ -19662,7 +19702,8 @@ pub fn View::pointer_within(self : View) -> Bool {
       n.within_cell = Some(s)
       // (once for it and which piece of it the pointer is over: View::pointer_piece)
       if n.piece_cell is Option::None {
-        self.tree.withins_at.push((self.at, n.gen))
+        self.tree.withins_at.push(self.at)
+        self.tree.withins_at.push(n.gen)
       }
       s
     }
@@ -19691,11 +19732,32 @@ fn Tree::withins_told(self : Tree) -> Bool {
   if self.withins_at.length() == 0 {
     return changed
   }
+  // INVAR-EXT: where the holders are placed kept through the pass (Tree::projected), all of it forgotten as soon as any
+  // is told (what it sets may move anything) and as the pass ends
+  let aux = self.perf_aux()
+  let memo_was = aux.proj_memo_on
+  aux.proj_memo_on = true
+  proj_memo_forget(aux)
+  // INVAR-EXT: first only looked at, nothing changed: those before the first that is let go or reads otherwise now
+  // would each only be kept as it is (none told, none dropped), so the pass begins at that one; with none, the pass
+  // leaves them all as they are
+  let first = self.withins_first_told()
+  if first < 0 {
+    aux.proj_memo_on = memo_was
+    proj_memo_forget(aux)
+    return changed
+  }
+  // (kept as (at, gen) pairs side by side: Tree's `withins_at`)
   let was = self.withins_at.copy()
   self.withins_at.clear()
-  let keep : Array[(Int, Int)] = []
-  for w in was {
-    let (at, gen) = w
+  let keep : Array[Int] = []
+  for let mut k = 0; k < first * 2; k = k + 1 {
+    keep.push(was[k])
+  }
+  let len = was.length() / 2
+  for let mut w = first; w < len; w = w + 1 {
+    let at = was[w * 2]
+    let gen = was[w * 2 + 1]
     if at < 0 || at >= self.nodes.length() {
       continue
     }
@@ -19704,7 +19766,8 @@ fn Tree::withins_told(self : Tree) -> Bool {
       continue
     }
     if self.pointer_within_still(at, gen) {
-      keep.push(w)
+      keep.push(at)
+      keep.push(gen)
       continue
     }
     match n.within_cell {
@@ -19712,7 +19775,11 @@ fn Tree::withins_told(self : Tree) -> Bool {
         let now = self.within(at)
         if cell.untracked() != now {
           changed = true
+          // (nothing kept while it is told: what it runs may move anything, and ask where)
+          aux.proj_memo_on = false
           cell.set(now)
+          aux.proj_memo_on = true
+          proj_memo_forget(aux)
         }
       }
       Option::None => ()
@@ -19722,23 +19789,33 @@ fn Tree::withins_told(self : Tree) -> Bool {
         let now = self.piece_in(at, piece)
         if cell.untracked() != now {
           changed = true
+          // (nothing kept while it is told: what it runs may move anything, and ask where)
+          aux.proj_memo_on = false
           cell.set(now)
+          aux.proj_memo_on = true
+          proj_memo_forget(aux)
         }
       }
       Option::None => ()
     }
     let n3 = self.nodes[at]
     if n3.live && n3.gen == gen && (n3.within_cell is Some(_) || n3.piece_cell is Some(_)) {
-      keep.push(w)
+      keep.push(at)
+      keep.push(gen)
     }
   }
+  aux.proj_memo_on = memo_was
+  proj_memo_forget(aux)
   if self.withins_at.length() > 0 {
-    for added in self.withins_at {
-      let (at, gen) = added
+    let added = self.withins_at
+    for let mut k = 0; k + 1 < added.length(); k = k + 2 {
+      let at = added[k]
+      let gen = added[k + 1]
       if at >= 0 && at < self.nodes.length() {
         let na = self.nodes[at]
-        if na.live && na.gen == gen && (na.within_cell is Some(_) || na.piece_cell is Some(_)) && !has_node_gen(keep, at, gen) {
-          keep.push(added)
+        if na.live && na.gen == gen && (na.within_cell is Some(_) || na.piece_cell is Some(_)) && !has_at_gen(keep, at, gen) {
+          keep.push(at)
+          keep.push(gen)
         }
       }
     }
@@ -19746,6 +19823,52 @@ fn Tree::withins_told(self : Tree) -> Bool {
   }
   mbt_compat::arr_append(self.withins_at, keep)
   changed
+}
+
+///|
+/// Which of the nodes whose being under the pointer is read (Tree::withins_at, in pairs) is the first let go, read by
+/// nothing, or reading otherwise than it is now: Tree::withins_told begins there. -1 where none is: every one lives and
+/// reads as it is now. Nothing told nor changed in finding out.
+fn Tree::withins_first_told(self : Tree) -> Int {
+  let ws = self.withins_at
+  let len = ws.length() / 2
+  for let mut w = 0; w < len; w = w + 1 {
+    let at = ws[w * 2]
+    let gen = ws[w * 2 + 1]
+    if at < 0 || at >= self.nodes.length() {
+      return w
+    }
+    let n = self.nodes[at]
+    if !n.live || n.gen != gen {
+      return w
+    }
+    if self.pointer_within_still(at, gen) {
+      continue
+    }
+    if n.within_cell is Option::None && n.piece_cell is Option::None {
+      return w
+    }
+    match n.within_cell {
+      Some(cell) => if cell.untracked() != self.within(at) { return w }
+      Option::None => ()
+    }
+    match n.piece_cell {
+      Some((cell, piece)) => if cell.untracked() != self.piece_in(at, piece) { return w }
+      Option::None => ()
+    }
+  }
+  -1
+}
+
+///|
+/// Whether (at, gen) is among the pairs side by side in `xs`.
+fn has_at_gen(xs : Array[Int], at : Int, gen : Int) -> Bool {
+  for let mut k = 0; k + 1 < xs.length(); k = k + 2 {
+    if xs[k] == at && xs[k + 1] == gen {
+      return true
+    }
+  }
+  false
 }
 
 ///|

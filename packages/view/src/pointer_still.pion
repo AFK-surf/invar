@@ -35,7 +35,8 @@ fn Tree::pointer_box(self : Tree, at : Int) -> PointerBox {
 ///|
 fn Tree::pointer_observations(self : Tree) -> PointerStill {
   let within = []
-  for __mbt_for_16 in self.withins_at { let (at, gen) = __mbt_for_16;
+  let ws = self.withins_at
+  for let mut w = 0; w + 1 < ws.length(); w = w + 2 { let at = ws[w]; let gen = ws[w + 1];
     if at < 0 || at >= self.nodes.length() {
       continue
     }

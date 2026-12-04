@@ -910,7 +910,7 @@ fn SectionWindowHost::ensure_hooks(self : SectionWindowHost, held : View, slot_k
     let solve_for_walk = fn() {
       let all = (self.places_of.v)((self.laid_untracked)())
       let vh = list_vh_now()
-      let x = -tree.scroll_off_now(tree.nodes[held_at]).1
+      let x = -tree.scroll_off_y_now(tree.nodes[held_at])
       (self.solve_now(all, x, vh), vh)
     }
     tree.section_lists.set(held_at, SectionListHooks::{

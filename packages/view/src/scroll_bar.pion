@@ -324,13 +324,9 @@ fn View::scroll_bar(self : View, s : Scroll, b : ScrollBar, bar : BarState, bar_
       // nothing of it placed again as it scrolls)
       let tn = self.tree.nodes[me.at]
       tn.scroll_by = self.at
-      tn.scroll_off = Some(fn(t) {
-        let by = track_along(s.where_at(if s.goes_on() { t } else { 0.0 })).0 - track_along(0.0).0
-        if across {
-          (by, 0.0)
-        } else {
-          (0.0, by)
-        }
+      tn.scroll_off = Some(ScrollOff::{
+        by: fn(t) { track_along(s.where_at(if s.goes_on() { t } else { 0.0 })).0 - track_along(0.0).0 },
+        across: across,
       })
       thumb.owns(fn() { if mbt_compat::ordered_map_get_mapkey(self.tree.thumbs, me.at) == Some(me) { self.tree.thumbs.remove(me.at) } }) |> ignore
       let held_y = mbt_compat::ref_new(0.0)
