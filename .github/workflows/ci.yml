@@ -424,13 +424,16 @@ jobs:
             PID_AG_DOC=$!
             nice -n 10 bash scripts/test-check-generated.sh > "$AG_LOGS/check-gen.log" 2>&1 &
             PID_AG_GEN=$!
+            nice -n 10 bash scripts/test-ci-install-linux-deps.sh > "$AG_LOGS/ci-apt-test.log" 2>&1 &
+            PID_AG_APT=$!
             nice -n 10 python3 scripts/invar audit --json --require-reactive > "$CI_JSON_DIR/audit.json" 2> "$AG_LOGS/audit.err" &
             PID_AG_AUD=$!
             AG_FAIL=0
             wait "$PID_AG_DOC" || AG_FAIL=1
             wait "$PID_AG_GEN" || AG_FAIL=1
+            wait "$PID_AG_APT" || AG_FAIL=1
             wait "$PID_AG_AUD" || AG_FAIL=1
-            cat "$AG_LOGS/doctor.log" "$AG_LOGS/check-gen.log" "$AG_LOGS/audit.err"
+            cat "$AG_LOGS/doctor.log" "$AG_LOGS/check-gen.log" "$AG_LOGS/ci-apt-test.log" "$AG_LOGS/audit.err"
             exit "$AG_FAIL"
           ) > "${{ runner.temp }}/ci-logs/audit-gen.log" 2>&1 &
           PID_AUDIT=$!; track_pid "$PID_AUDIT"
@@ -756,38 +759,9 @@ jobs:
           (
             set -eu
             SECONDS=0; trap 'echo "apt ${SECONDS}s rc=$?" >> "$RUNNER_TEMP/timings.txt"' EXIT
-            APT_PKGS="libgtk-4-dev libsoup-3.0-dev libepoxy-dev libpango1.0-dev libfontconfig1-dev libgdk-pixbuf-2.0-dev zlib1g-dev pkg-config libgl1-mesa-dri ffmpeg lld"
-            if [ "${{ steps.apt-cache.outputs.cache-hit }}" = "true" ] && ls /tmp/apt-debs/*.deb >/dev/null 2>&1; then
-              echo "Installing cached .deb packages from /tmp/apt-debs"
-              DPKG_OK=1
-              if ! sudo dpkg -i --force-unsafe-io --force-confold /tmp/apt-debs/*.deb; then
-                # Retry once skipping already-configured versions so PreDepends packages (e.g. mount/util-linux)
-                # install cleanly after their updated libraries were configured in pass 1.
-                sudo dpkg -i --force-unsafe-io --force-confold --skip-same-version /tmp/apt-debs/*.deb || DPKG_OK=0
-              fi
-              APT_OK=1
-              for pkg in $APT_PKGS; do
-                if [ "$(dpkg-query -W -f='${Status}' "$pkg" 2>/dev/null || true)" != "install ok installed" ]; then
-                  APT_OK=0
-                  break
-                fi
-              done
-              if [ "$DPKG_OK" -ne 1 ] || [ "$APT_OK" -ne 1 ]; then
-                echo "Cached .deb install incomplete; falling back to online apt-get install"
-                sudo apt-get update -q
-                # shellcheck disable=SC2086
-                sudo apt-get install -f -y -q --no-install-recommends $APT_PKGS
-              fi
-            else
-              mkdir -p /tmp/apt-debs
-              sudo apt-get update -q
-              # shellcheck disable=SC2086
-              sudo apt-get install -y -q --no-install-recommends \
-                -o Dir::Cache::Archives=/tmp/apt-debs \
-                $APT_PKGS
-              sudo rm -rf /tmp/apt-debs/lock /tmp/apt-debs/partial
-              sudo chmod -R a+rX /tmp/apt-debs
-            fi
+            bash scripts/ci-install-linux-deps.sh \
+              --cache-hit "${{ steps.apt-cache.outputs.cache-hit }}" \
+              --debs-dir /tmp/apt-debs
             touch "${{ runner.temp }}/apt-installed"
           ) > "${{ runner.temp }}/ci-logs/apt.log" 2>&1 &
           PID_APT=$!
@@ -1016,38 +990,10 @@ jobs:
             (
               set -eu
               SECONDS=0; trap 'rc=$?; echo "apt ${SECONDS}s rc=$rc" >> "$RUNNER_TEMP/timings.txt" || true; progress "done apt (${SECONDS}s, rc=$rc)"' EXIT
-              APT_PKGS="libgtk-4-dev libsoup-3.0-dev libepoxy-dev libpango1.0-dev libfontconfig1-dev libgdk-pixbuf-2.0-dev zlib1g-dev pkg-config libgl1-mesa-dri ffmpeg lld"
-              if [ "${{ steps.apt-cache.outputs.cache-hit }}" = "true" ] && ls /tmp/apt-debs/*.deb >/dev/null 2>&1; then
-                echo "Installing cached .deb packages from /tmp/apt-debs"
-                DPKG_OK=1
-                if ! sudo nice -n -5 dpkg -i --force-unsafe-io --force-confold /tmp/apt-debs/*.deb; then
-                  # Retry once skipping already-configured versions so PreDepends packages (e.g. mount/util-linux)
-                  # install cleanly after their updated libraries were configured in pass 1.
-                  sudo nice -n -5 dpkg -i --force-unsafe-io --force-confold --skip-same-version /tmp/apt-debs/*.deb || DPKG_OK=0
-                fi
-                APT_OK=1
-                for pkg in $APT_PKGS; do
-                  if [ "$(dpkg-query -W -f='${Status}' "$pkg" 2>/dev/null || true)" != "install ok installed" ]; then
-                    APT_OK=0
-                    break
-                  fi
-                done
-                if [ "$DPKG_OK" -ne 1 ] || [ "$APT_OK" -ne 1 ]; then
-                  echo "Cached .deb install incomplete; falling back to online apt-get install"
-                  sudo apt-get update -q
-                  # shellcheck disable=SC2086
-                  sudo apt-get install -f -y -q --no-install-recommends $APT_PKGS
-                fi
-              else
-                mkdir -p /tmp/apt-debs
-                sudo apt-get update -q
-                # shellcheck disable=SC2086
-                sudo apt-get install -y -q --no-install-recommends \
-                  -o Dir::Cache::Archives=/tmp/apt-debs \
-                  $APT_PKGS
-                sudo rm -rf /tmp/apt-debs/lock /tmp/apt-debs/partial
-                sudo chmod -R a+rX /tmp/apt-debs
-              fi
+              bash scripts/ci-install-linux-deps.sh \
+                --cache-hit "${{ steps.apt-cache.outputs.cache-hit }}" \
+                --debs-dir /tmp/apt-debs \
+                --nice -5
               touch "${{ runner.temp }}/apt-installed"
             ) > "${{ runner.temp }}/ci-logs/apt.log" 2>&1 &
             PID_APT=$!; track_pid "$PID_APT"
@@ -1129,12 +1075,15 @@ jobs:
             mkdir -p "$AG_LOGS"
             nice -n 10 bash scripts/test-check-generated.sh > "$AG_LOGS/check-gen.log" 2>&1 &
             PID_AG_GEN=$!
+            nice -n 10 bash scripts/test-ci-install-linux-deps.sh > "$AG_LOGS/ci-apt-test.log" 2>&1 &
+            PID_AG_APT=$!
             nice -n 10 python3 scripts/invar audit --json --require-reactive > "$CI_JSON_DIR/audit.json" 2> "$AG_LOGS/audit.err" &
             PID_AG_AUD=$!
             AG_FAIL=0
             wait "$PID_AG_GEN" || AG_FAIL=1
+            wait "$PID_AG_APT" || AG_FAIL=1
             wait "$PID_AG_AUD" || AG_FAIL=1
-            cat "$AG_LOGS/check-gen.log" "$AG_LOGS/audit.err"
+            cat "$AG_LOGS/check-gen.log" "$AG_LOGS/ci-apt-test.log" "$AG_LOGS/audit.err"
             exit "$AG_FAIL"
           ) > "${{ runner.temp }}/ci-logs/audit-gen.log" 2>&1 &
           PID_AUDIT=$!; track_pid "$PID_AUDIT"
@@ -1148,9 +1097,10 @@ jobs:
 
           (
             set -euo pipefail
-            SECONDS=0; trap 'rc=$?; echo "damage-parity-rel ${SECONDS}s rc=$rc" >> "$RUNNER_TEMP/timings.txt" || true; progress "done damage-parity-rel (${SECONDS}s, rc=$rc)"' EXIT
+            SECONDS=0; trap 'rc=$?; echo "damage-parity ${SECONDS}s rc=$rc" >> "$RUNNER_TEMP/timings.txt" || true; progress "done damage-parity (${SECONDS}s, rc=$rc)"' EXIT
             # packages/damage/parity has zero GTK/apt deps and its own anchor_root (distinct CAS keys);
-            # run its --release check during the apt window so scripts/check-linux-host.sh keeps native-host-v2 warm.
+            # run both debug and --release checks during the apt window so linux-host does not wait on it post-apt.
+            nice -n 10 "$PIONC" test packages/damage/parity
             nice -n 10 "$PIONC" test --release packages/damage/parity
           ) > "${{ runner.temp }}/ci-logs/damage-parity-rel.log" 2>&1 &
           PID_DAMAGE_REL=$!; track_pid "$PID_DAMAGE_REL"
@@ -1200,7 +1150,7 @@ jobs:
             (
               set -euo pipefail
               SECONDS=0; trap 'rc=$?; echo "linux-host ${SECONDS}s rc=$rc" >> "$RUNNER_TEMP/timings.txt" || true; progress "done linux-host (${SECONDS}s, rc=$rc)"' EXIT
-              LINUX_HOST_ARGS=(--skip-workspace-pion-tests)
+              LINUX_HOST_ARGS=(--skip-workspace-pion-tests --skip-damage-parity)
               if [ "${{ steps.native-host-cache.outputs.cache-hit }}" = "true" ]; then
                 LINUX_HOST_ARGS+=(--reuse-archive)
               fi
@@ -1285,7 +1235,7 @@ jobs:
             FAIL=1
           }
           wait "$PID_REACTIVE" || { echo "::error::Reactive audit tests failed"; FAIL=1; }
-          wait "$PID_DAMAGE_REL" || { echo "::error::packages/damage/parity --release tests failed"; FAIL=1; }
+          wait "$PID_DAMAGE_REL" || { echo "::error::packages/damage/parity (debug + --release) tests failed"; FAIL=1; }
           wait "$PID_WEB_JAVA" || { echo "::error::Web/Java checks failed"; FAIL=1; }
           wait "$PID_MT" || { echo "::error::MT stress failed"; FAIL=1; }
           if [ -n "$PID_DOCTOR" ]; then
@@ -1312,7 +1262,7 @@ jobs:
           cat "${{ runner.temp }}/ci-logs/ws-check.log"
           echo "=== Reactive audit tests ==="
           cat "${{ runner.temp }}/ci-logs/reactive-audit.log"
-          echo "=== damage/parity (--release) ==="
+          echo "=== damage/parity (debug + --release) ==="
           cat "${{ runner.temp }}/ci-logs/damage-parity-rel.log"
           echo "=== Web check (lg_web) ==="
           cat "${{ runner.temp }}/ci-logs/web-check.log"

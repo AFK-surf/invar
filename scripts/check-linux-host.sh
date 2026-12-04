@@ -8,10 +8,12 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
 SKIP_WS_PION_TESTS="${INVAR_SKIP_WORKSPACE_PION_TESTS:-0}"
+SKIP_DAMAGE_PARITY="${INVAR_SKIP_DAMAGE_PARITY:-0}"
 REUSE_ARCHIVE=0
 for arg in "$@"; do
   case "$arg" in
     --skip-workspace-pion-tests) SKIP_WS_PION_TESTS=1 ;;
+    --skip-damage-parity) SKIP_DAMAGE_PARITY=1 ;;
     --reuse-archive) REUSE_ARCHIVE=1 ;;
     *)
       echo "Unknown argument: $arg" >&2
@@ -68,7 +70,7 @@ cleanup_parity() {
   return "$rc"
 }
 trap cleanup_parity EXIT
-if [ -n "$PIONC" ]; then
+if [ -n "$PIONC" ] && [ "$SKIP_DAMAGE_PARITY" != "1" ]; then
   (
     set -euo pipefail
     # packages/damage/parity is not a root workspace member, so pionc assigns it its own anchor_root
