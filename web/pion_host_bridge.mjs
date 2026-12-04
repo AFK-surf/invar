@@ -1262,7 +1262,8 @@ export function attachHostBridge(rt, perfHooks = {}) {
         const tp = Number(texPtr);
         if (!mem || !tp) return 0;
         const dv = new DataView(mem.buffer);
-        for (let i = 0; i < nt; i++) tids[i] = dv.getInt32(tp + i * 8, true);
+        // (a Pion FixedArray[Int]'s data: 4-byte slots)
+        for (let i = 0; i < nt; i++) tids[i] = dv.getInt32(tp + i * 4, true);
       }
       return H.shaderRun(shaderId | 0, targetLayerId | 0, physW | 0, physH | 0, u, nu, tids, nt, flags | 0) ? 1 : 0;
     },
