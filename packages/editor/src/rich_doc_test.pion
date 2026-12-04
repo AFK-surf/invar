@@ -700,3 +700,188 @@ test "rich_doc: O(N) span scaling (1500 spans) and structural undo sharing (1500
   }
   rd_assert(big_doc.blocks()[0].text == "line" && big_doc.blocks()[19].text == "line", "all 20 edits undone cleanly")
 }
+
+test "rich_doc: R2 regression probes (IME edit/implicit-commit, GFM escapes, CRLF spans, Divider paste, coalescing guards)" {
+  // 1. IME: explicit insert_text discards pre-edit (no duplication), caret move implicitly commits as own undo step.
+  let ime1 = RichDocCore::new()
+  ime1.compose_update("ni")
+  ime1.insert_text("你")
+  rd_assert(!ime1.is_composing() && ime1.to_plain_text() == "你", "insert_text while composing must not duplicate marked text")
+
+  let ime2 = RichDocCore::new()
+  ime2.insert_text("abc")
+  ime2.break_undo_group()
+  ime2.compose_update("ni")
+  let _ = ime2.set_caret(0, 0)
+  rd_assert(!ime2.is_composing() && ime2.to_plain_text() == "abcni", "caret move committed pre-edit")
+  rd_assert(ime2.undo() && ime2.to_plain_text() == "abc", "undo after implicit commit kept prior 'abc' step intact")
+
+  // toggle_check_item during compose commits pre-edit cleanly and stays checked on next compose_update.
+  let ime3 = RichDocCore::from_plain_text("task")
+  ime3.set_block_kind(RichBlockKind::CheckItem(false))
+  let _ = ime3.set_caret(0, 4)
+  ime3.compose_update("x")
+  rd_assert(ime3.toggle_check_item(0), "toggle check during compose")
+  ime3.compose_update("xy")
+  rd_assert(ime3.blocks()[0].kind == RichBlockKind::CheckItem(true), "check toggle preserved across later compose_update")
+
+  // 2. CommonMark/GFM edge cases: list/quote line-start escape, 4-space indent, trailing heading '#', '&' entities,
+  // adjacent bold + bold+italic grouping, tight mixed bullet + check list.
+  let ml = RichDocCore::from_plain_text("1. x")
+  ml.set_block_kind(RichBlockKind::BulletItem)
+  rd_assert(ml.to_markdown() == "- 1\\. x", "list item escapes leading ordered marker: " + ml.to_markdown())
+
+  let mq = RichDocCore::from_plain_text("# x")
+  mq.set_block_kind(RichBlockKind::Blockquote)
+  rd_assert(mq.to_markdown() == "> \\# x", "blockquote escapes leading heading marker: " + mq.to_markdown())
+
+  let m4 = RichDocCore::from_plain_text("    not code")
+  rd_assert(m4.to_markdown() == "&#x20;   not code", "4 leading spaces escaped against indented code block: " + m4.to_markdown())
+
+  let mh = RichDocCore::from_plain_text("Issue #")
+  mh.set_block_kind(RichBlockKind::Heading(2))
+  rd_assert(mh.to_markdown() == "## Issue \\#", "heading escapes trailing '#': " + mh.to_markdown())
+
+  let me = RichDocCore::from_plain_text("AT&T &copy;")
+  rd_assert(me.to_markdown() == "AT\\&T \\&copy;", "ampersand entities escaped: " + me.to_markdown())
+
+  let mbi = RichDocCore::from_plain_text("ab")
+  let _ = mbi.select_all()
+  mbi.toggle_bold()
+  let _ = mbi.set_selection(RichPoint::new(0, 1), RichPoint::new(0, 2))
+  mbi.toggle_italic()
+  rd_assert(mbi.to_markdown() == "**a*b***", "adjacent bold + bold+italic grouped without colliding stars: " + mbi.to_markdown())
+
+  let mlist = RichDocCore::from_plain_text("bullet\ntodo")
+  let _ = mlist.set_caret(0, 0)
+  mlist.set_block_kind(RichBlockKind::BulletItem)
+  let _ = mlist.set_caret(1, 0)
+  mlist.set_block_kind(RichBlockKind::CheckItem(false))
+  rd_assert(mlist.to_markdown() == "- bullet\n- [ ] todo", "bullet + check item remain a tight list: " + mlist.to_markdown())
+
+  // 3. from_blocks preserves marks across CRLF split AND enforces unique IDs in O(N).
+  let bold_m = RichMarks::{ ..RichMarks::plain(), bold: true }
+  let ital_m = RichMarks::{ ..RichMarks::plain(), italic: true }
+  let crlf_doc = RichDocCore::from_blocks([
+    RichBlock::{
+      id: 7,
+      kind: RichBlockKind::Paragraph,
+      text: "ab\r\ncd",
+      marks: [RichSpan::{ start: 0, end: 2, marks: bold_m }, RichSpan::{ start: 4, end: 6, marks: ital_m }],
+    },
+    RichBlock::{ id: 7, kind: RichBlockKind::Paragraph, text: "dup", marks: [] },
+  ])
+  rd_assert(crlf_doc.block_count() == 3, "CRLF split + dup block")
+  rd_assert(crlf_doc.blocks()[0].marks.length() == 1 && crlf_doc.blocks()[0].marks[0].marks.bold, "CRLF first line kept bold")
+  rd_assert(crlf_doc.blocks()[1].marks.length() == 1 && crlf_doc.blocks()[1].marks[0].marks.italic, "CRLF second line kept italic")
+  rd_assert(crlf_doc.blocks()[0].id == 7 && crlf_doc.blocks()[2].id != 7, "from_blocks deduplicated duplicate id 7")
+
+  // 4. Forward grapheme snap on combining mark insertion ('e' then 'f' before U+0301 keeps 'e' first).
+  let cdoc = RichDocCore::from_plain_text("\u{0301}x")
+  let _ = cdoc.set_caret(0, 0)
+  cdoc.insert_text("e")
+  cdoc.insert_text("f")
+  rd_assert(cdoc.to_plain_text() == "e\u{0301}fx", "caret snapped forward after combining cluster: got " + cdoc.to_plain_text())
+
+  // 5. All 5 typing-undo coalescing guards locked (pause, 32-cp run size, word boundary, insert/delete switch, offset continuity).
+  let c_run = RichDocCore::new()
+  let mut ci = 0
+  while ci < 40 {
+    c_run.insert_text("x", now=ci.to_double())
+    ci += 1
+  }
+  rd_assert(c_run.undo() && c_run.to_plain_text().length() == 32, "32-cp run-size guard split 40 chars into 32 + 8")
+
+  let c_word = RichDocCore::new()
+  c_word.insert_text("hi", now=10.0)
+  c_word.insert_text(" ", now=20.0)
+  c_word.insert_text("go", now=30.0)
+  rd_assert(c_word.undo() && c_word.to_plain_text() == "hi ", "word-boundary guard split 'hi ' and 'go'")
+
+  let c_dir = RichDocCore::new()
+  c_dir.insert_text("ab", now=10.0)
+  rd_assert(c_dir.backspace(now=20.0), "delete 'b'")
+  rd_assert(c_dir.undo() && c_dir.to_plain_text() == "ab", "insert/delete switch guard kept separate undo step")
+
+  let c_off = RichDocCore::from_plain_text("abcd")
+  let _ = c_off.set_caret(0, 1)
+  c_off.insert_text("X", now=10.0)
+  let _ = c_off.set_caret(0, 4)
+  c_off.insert_text("Y", now=20.0)
+  rd_assert(c_off.undo() && c_off.to_plain_text() == "aXbcd", "offset continuity guard split non-adjacent inserts")
+
+  // 6. Paste fragment: leading Divider, trailing Divider, trailing CodeBlock, multi-block last kind, CodeBlock caret, full roundtrip.
+  let ld_src = RichDocCore::from_plain_text("x\nb")
+  let _ = ld_src.set_caret(0, 0)
+  ld_src.set_block_kind(RichBlockKind::Divider)
+  let _ = ld_src.set_selection(RichPoint::new(0, 0), RichPoint::new(1, 1))
+  let ld_frag = match ld_src.copy_fragment() { Some(f) => f, None => RichFragment::{ blocks: [] } }
+  let ld_dst = RichDocCore::from_plain_text("LR")
+  let _ = ld_dst.set_caret(0, 1)
+  ld_dst.paste_fragment(ld_frag)
+  rd_assert(ld_dst.block_count() == 3 && ld_dst.blocks()[1].kind == RichBlockKind::Divider, "leading Divider preserved")
+
+  let td_src = RichDocCore::from_plain_text("a\nx")
+  let _ = td_src.set_caret(1, 0)
+  td_src.set_block_kind(RichBlockKind::Divider)
+  let _ = td_src.set_selection(RichPoint::new(0, 0), RichPoint::new(1, 0))
+  let td_frag = match td_src.copy_fragment() { Some(f) => f, None => RichFragment::{ blocks: [] } }
+  let td_dst = RichDocCore::from_plain_text("LR")
+  let _ = td_dst.set_caret(0, 1)
+  td_dst.paste_fragment(td_frag)
+  rd_assert(td_dst.block_count() == 3 && td_dst.blocks()[1].kind == RichBlockKind::Divider && td_dst.blocks()[2].text == "R", "trailing Divider & right text preserved")
+
+  // Trailing CodeBlock does not swallow non-code right suffix.
+  let tc_src = RichDocCore::from_plain_text("hi\ncode")
+  let _ = tc_src.set_caret(1, 0)
+  tc_src.set_block_kind(RichBlockKind::CodeBlock("pion"))
+  let _ = tc_src.select_all()
+  let tc_frag = match tc_src.copy_fragment() { Some(f) => f, None => RichFragment::{ blocks: [] } }
+  let tc_dst = RichDocCore::from_plain_text("LR")
+  let _ = tc_dst.set_caret(0, 1)
+  tc_dst.paste_fragment(tc_frag)
+  rd_assert(tc_dst.block_count() == 3 && tc_dst.blocks()[1].kind == RichBlockKind::CodeBlock("pion") && tc_dst.blocks()[1].text == "code" && tc_dst.blocks()[2].text == "R", "trailing CodeBlock kept separate from right suffix")
+
+  // Multi-block paste preserves last block kind & exact caret inside CodeBlock paste.
+  let mk_src = RichDocCore::from_plain_text("Head\nTail")
+  let _ = mk_src.set_caret(1, 0)
+  mk_src.set_block_kind(RichBlockKind::Heading(3))
+  let _ = mk_src.select_all()
+  let mk_frag = match mk_src.copy_fragment() { Some(f) => f, None => RichFragment::{ blocks: [] } }
+  let mk_dst = RichDocCore::from_plain_text("XY")
+  let _ = mk_dst.set_caret(0, 1)
+  mk_dst.paste_fragment(mk_frag)
+  rd_assert(mk_dst.blocks()[1].kind == RichBlockKind::Heading(3) && mk_dst.blocks()[1].text == "TailY", "multi-block paste preserved last block Heading(3)")
+
+  let cb_p = RichDocCore::new()
+  cb_p.set_block_kind(RichBlockKind::CodeBlock("txt"))
+  cb_p.insert_text("[]")
+  let _ = cb_p.set_caret(0, 1)
+  cb_p.paste_fragment(mk_frag)
+  rd_assert(cb_p.selection() == RichSelection::collapsed(0, 10), "paste into CodeBlock placed caret at exact offset 10")
+
+  // Full select-all + cut + paste roundtrip.
+  let rt = RichDocCore::from_plain_text("Title\nbody text\nlast")
+  let _ = rt.set_caret(0, 0)
+  rt.set_block_kind(RichBlockKind::Heading(1))
+  let _ = rt.set_selection(RichPoint::new(1, 0), RichPoint::new(1, 4))
+  rt.toggle_bold()
+  let rt_before = rt.to_markdown()
+  let _ = rt.select_all()
+  let rt_frag = match rt.cut_fragment() { Some(f) => f, None => RichFragment::{ blocks: [] } }
+  rt.paste_fragment(rt_frag)
+  rd_assert(rt.to_markdown() == rt_before, "full cut+paste roundtrip matched markdown")
+
+  // 7. Semantic paragraph & line-end delete keys (28, 29, 33, 34, 35).
+  let pk = RichDocCore::from_plain_text("alpha\nbeta gamma")
+  let _ = pk.set_caret(1, 5)
+  rd_assert(pk.handle_key(key_paragraph_back, 0) && pk.selection() == RichSelection::collapsed(1, 0), "key_paragraph_back -> block start")
+  rd_assert(pk.handle_key(key_paragraph_back, 0) && pk.selection() == RichSelection::collapsed(0, 0), "key_paragraph_back at 0 -> prev block start")
+  rd_assert(pk.handle_key(key_paragraph_on, 0) && pk.selection() == RichSelection::collapsed(0, 5), "key_paragraph_on -> block end")
+  rd_assert(pk.handle_key(key_paragraph_on, 0) && pk.selection() == RichSelection::collapsed(1, 10), "key_paragraph_on at end -> next block end")
+  let _ = pk.set_caret(1, 4)
+  rd_assert(pk.handle_key(key_delete_line_on, 0) && pk.blocks()[1].text == "beta", "key_delete_line_on deleted to block end")
+  let _ = pk.set_caret(0, 2)
+  rd_assert(pk.handle_key(key_delete_paragraph_back, 0) && pk.blocks()[0].text == "pha", "key_delete_paragraph_back")
+  rd_assert(pk.handle_key(key_delete_paragraph_on, 0) && pk.blocks()[0].text == "", "key_delete_paragraph_on")
+}
