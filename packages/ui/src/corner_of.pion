@@ -1,4 +1,5 @@
 import "paint"
+import "signals"
 import "view"
 
 // Corners linked (ui/paint's corner.pion): what a corner is worked out from where the old views ask it.
@@ -52,20 +53,21 @@ pub fn tree_corner_roots_now() -> paint::CornerRoots {
 let tree_theme_paint_cache : mbt_compat::Ref[Option[Theme]] = mbt_compat::ref_new(None)
 
 pub fn tree_theme() -> Theme {
-  if paint_phase.v == 1 {
+  let painting = paint_phase.v == 1
+  if painting {
     match tree_theme_paint_cache.v {
       Some(t) => return t
       Option::None => ()
     }
   }
   let res = match tree_theme_of.v.get() {
-    Option::Some(f) => f()
+    Option::Some(provider) => provider.get()
     Option::None => match tree_theme_said.v.get() {
       Option::Some(t) => t
       Option::None => g().theme
     }
   }
-  if paint_phase.v == 1 {
+  if painting {
     tree_theme_paint_cache.v = Some(res)
   }
   res
@@ -79,11 +81,45 @@ pub fn tree_theme() -> Theme {
 
 ///|
 /// The theme the window's tree is drawn in, as the app has it (what its old views are built in: Ctx::with_theme's),
-/// read where it is drawn so it follows as it changes (a signal read in `f`): told as the tree is made, before its
-/// first node is (run_tree's, Tester::tree's and set_view_app's `theme` tell it so).
+/// The tree reuses the result until a signal read by `f` changes or the provider is replaced. Set it as the
+/// tree is made, before its first node (run_tree's, Tester::tree's and set_view_app's `theme` tell it so).
 pub fn set_tree_theme(f : () -> Theme) -> Unit {
+  set_tree_theme_provider(Some(tree_theme_provider(f, reactive=true)))
+}
+
+// INVAR-EXT: Memoize the result of an app's reactive provider across mount, layout and paint.
+struct TreeThemeProvider {
+  read : () -> Theme
+  resolved : Option[signals::Computed[Theme]]
+}
+
+fn tree_theme_provider(read : () -> Theme, reactive~ : Bool) -> TreeThemeProvider {
+  let resolved = if reactive { Some(signals::computed(fn(_) { read() })) } else { None }
+  TreeThemeProvider::{ read, resolved }
+}
+
+fn TreeThemeProvider::get(self : TreeThemeProvider) -> Theme {
+  match self.resolved {
+    Some(memo) => memo.get()
+    None => (self.read)()
+  }
+}
+
+fn set_tree_theme_provider(provider : Option[TreeThemeProvider]) -> Unit {
   tree_theme_paint_cache.v = None
-  tree_theme_of.v.set(Some(f))
+  let previous = tree_theme_of.v.untracked()
+  tree_theme_of.v.set(provider)
+  match previous {
+    Some(p) if p.resolved is Some(memo) => memo.dispose()
+    _ => ()
+  }
+}
+
+fn tree_theme_provider_detached() -> Option[TreeThemeProvider] {
+  match tree_theme_of.v.untracked() {
+    Some(p) => Some(tree_theme_provider(p.read, reactive=false))
+    None => None
+  }
 }
 
 ///|

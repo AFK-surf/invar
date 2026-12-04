@@ -79,7 +79,7 @@ pub fn ease_at(self : Ease, t : Double) -> Double {
 }
 
 pub fn clear_tree_theme() -> Unit {
-  tree_theme_of.v.set(None)
+  set_tree_theme_provider(None)
 }
 
 // --- Scroll view convenience wrappers ---

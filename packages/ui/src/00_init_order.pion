@@ -283,13 +283,7 @@ let tree_theme_said : mbt_compat::Ref[signals::Signal[Option[Theme]]] = mbt_comp
 }))
 
 // origin: corner_of.pion:70:1:60:77
-let tree_theme_of : mbt_compat::Ref[signals::Signal[Option[() -> Theme]]] = mbt_compat::ref_new(signals::signal_by(None, same=fn(a, b) {
-  match (a, b) {
-    (Some(x), Some(y)) => physical_equal(x, y)
-    (None, None) => true
-    _ => false
-  }
-}))
+let tree_theme_of : mbt_compat::Ref[signals::Signal[Option[TreeThemeProvider]]] = mbt_compat::ref_new(signals::signal_ref(None))
 
 // origin: corner_of.pion:90:1:53:72
 let tree_inset_said : mbt_compat::Ref[signals::Signal[Option[Bool]]] = mbt_compat::ref_new(signals::signal(None, same=fn(a, b) { a == b }))

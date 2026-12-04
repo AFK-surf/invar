@@ -69,12 +69,14 @@ pub fn native(parent : view::View, view : NativeView, corners? : () -> (Double, 
       }, None => break } } }
       for o in gone {
         tree_natives.remove(o)
+        tree_draw_detach(o)
         tree_natives_rev.v = tree_natives_rev.v + 1
       }
       if live_dup {
         b.fault("native: one native view given to two nodes of the tree's: a view is shown in one place")
       }
       tree_natives_rev.v = tree_natives_rev.v + 1
+      if !tree_natives.contains(id) { tree_draw_attach(id) }
       tree_natives.set(id, TreeNative::{ view: view, corners: corners, kept: kept })
     })
     b.owns(fn() { in_tree_window(tree, fn() { tree_native_gone(id) }) }) |> ignore
@@ -87,6 +89,7 @@ pub fn native(parent : view::View, view : NativeView, corners? : () -> (Double, 
 fn tree_native_gone(id : view::NodeId) -> Unit {
   guard tree_natives.get(id) is Some(tn) else { return }
   tree_natives.remove(id)
+  tree_draw_detach(id)
   tree_natives_rev.v = tree_natives_rev.v + 1
   if !tn.kept {
     tn.view.close()

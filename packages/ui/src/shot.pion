@@ -581,6 +581,11 @@ fn Ctx::tree_shot_paint(self : Ctx, tree : view::Tree, only_under~ : Option[view
   // (the window's native views none of this one's: a picture shows none, NativeView::paint_in)
   let natives = tree_natives.copy()
   tree_natives.clear()
+  // INVAR-EXT: shots see a temporary registry. Keep the window's index for restoration.
+  let draw_slots = tree_draw_slots.v
+  let stream_rev = tree_streams_rev.v
+  let terminal_rev = tree_terminals_rev.v
+  tree_draw_slots.v = None
   let words = inst_owners.tree_words.copy()
   let work = ViewPaintWork::{ ..view_paint_work }
   if only_under is Option::None {
@@ -648,7 +653,9 @@ fn Ctx::tree_shot_paint(self : Ctx, tree : view::Tree, only_under~ : Option[view
       clipping.push(c.id)
     }
     let ground_drawn = tree.ground_drawn_of(c.id)
-    let (ring_at, ring_count) = self.view_drawn(tree, c, x, y, a, s, ux, uy, tree.turn_angle_of(c.id), ground_drawn)
+    let rings_drawn = self.view_drawn(tree, c, x, y, a, s, ux, uy, tree.turn_angle_of(c.id), ground_drawn)
+    let ring_at = view_ring_at(rings_drawn)
+    let ring_count = view_ring_count(rings_drawn)
     let outer_ring_at = self.emit_outer_ring(c, x, y, a, s)
     // (as the window's tree cuts it (Ctx::view_paint): past its foot as it says, to its ground as it is drawn)
     if c.clips && !c.clips_self {
@@ -703,6 +710,10 @@ fn Ctx::tree_shot_paint(self : Ctx, tree : view::Tree, only_under~ : Option[view
   { let __mbt_mit_653 = mbt_compat::ordered_map_iter_lazy(natives); while true { match (__mbt_mit_653.next)() { Some((id, n)) => {
     tree_natives.set(id, n)
   }, None => break } } }
+  tree_draw_slots.v = draw_slots
+  if draw_slots is Some(_) && (stream_rev != tree_streams_rev.v || terminal_rev != tree_terminals_rev.v) {
+    tree_draw_rebuild()
+  }
   inst_owners.tree_words.clear()
   { let __mbt_mit_657 = mbt_compat::ordered_map_iter_lazy(words); while true { match (__mbt_mit_657.next)() { Some((id, w)) => {
     inst_owners.tree_words.set(id, w)

@@ -69,13 +69,14 @@ pub fn stream(parent : view::View, s : Stream, fit? : Fit, closes? : Bool, layer
       })
       for o in gone {
         tree_streams.remove(o)
+        tree_draw_detach(o)
         tree_streams_rev.v = tree_streams_rev.v + 1
       }
       if live_dup.v {
         b.fault("stream: one stream given to two nodes of the tree's: a stream is drawn in one place")
       }
       tree_streams_rev.v = tree_streams_rev.v + 1
-      tree_streams.put(id, TreeStream::{ stream: s, fit: fit, closes: closes, layer: layer })
+      tree_draw_put(tree_streams, id, TreeStream::{ stream: s, fit: fit, closes: closes, layer: layer })
     })
     b.owns(fn() { in_tree_window(tree, fn() { tree_stream_gone(id) }) }) |> ignore
   })
@@ -86,6 +87,7 @@ pub fn stream(parent : view::View, s : Stream, fit? : Fit, closes? : Bool, layer
 fn tree_stream_gone(id : view::NodeId) -> Unit {
   guard tree_streams.get(id) is Some(ts) else { return }
   tree_streams.remove(id)
+  tree_draw_detach(id)
   tree_streams_rev.v = tree_streams_rev.v + 1
   if ts.closes {
     ts.stream.close()

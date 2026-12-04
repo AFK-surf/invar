@@ -1,0 +1,52 @@
+import "signals"
+import "view"
+
+fn draw_hotpath_scenes(indexed : Bool) -> Array[Scene] {
+  let scroll_pos = view::Scroll::new()
+  let active = signals::signal(false)
+  let t = Tester::tree(fn(root : view::View) {
+    let _ = root.scroll_box(fn(body : view::View) {
+      for i in 0..<15 {
+        let n = i
+        let _ = body.box(fn(card : view::View) {
+          let _ = card.height(view::Live::Is(Some(34.0))).bg(0xFFFFFFFEL).r(5.0)
+          if n % 3 == 0 {
+            let _ = card.edge(view::Live::Is((2.0, 0x2255AAFFL))).edge_dashed(view::Live::Is(true)).clip()
+          }
+          if n % 3 == 1 {
+            let _ = card.scale(view::Live::Is(1.2)).turn(view::Live::Is(0.09))
+          }
+          let _ = card.ring(view::Live::By(fn() { if active.get() && n == 4 { (2.0, 1.0, 0x2255AAFFL) } else { (0.0, 0.0, 0L) } }))
+          let _ = card.box(fn(label : view::View) { label.words(view::Live::Is("Card \{n}")) |> ignore })
+        })
+      }
+    }, scroll=scroll_pos)
+    let _ = field(root, Field::new(text="Search"))
+  }, w=390.0, h=220.0, scale=2.0, platform=0, theme=fn() { Theme::light() })
+  if !indexed {
+    tree_draw_slots.v = None
+  }
+  let scenes : Array[Scene] = []
+  for step in 0..<4 {
+    active.set(step % 2 == 1)
+    scroll_pos.put(step.to_double() * 35.5)
+    t.fake.wants = true
+    t.frame(ms=16.0)
+    scenes.push(t.scene())
+  }
+  t.dispose()
+  scenes
+}
+
+test "draw hotpath: indexed and registry-based drawing produce the same instance bits" {
+  let reference = draw_hotpath_scenes(false)
+  let indexed = draw_hotpath_scenes(true)
+  for frame in 0..<reference.length() {
+    let a = reference[frame]
+    let b = indexed[frame]
+    debug_assert(a.ninst == b.ninst && a.ninst > 0, "same nonempty instance stream")
+    for lane in 0..<(a.ninst * inst_size) {
+      debug_assert(a.inst[lane].to_bits() == b.inst[lane].to_bits(), "frame \{frame}, lane \{lane}")
+    }
+  }
+}
