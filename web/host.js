@@ -5589,6 +5589,11 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
   const LAYER_TEX = 12582912;
   const layers = new Map();
   let layerF32 = new Float32Array(INST * 256);
+  const customShaders = new Map();
+  let shaderVao = null;
+  let shaderF16Ok = null;
+  const shaderUBuf = new Float32Array(64);
+  const shaderFlipBuf = new Float32Array(4);
 
   function texSourceOf(tid) {
     return tid > LAYER_TEX
@@ -5615,7 +5620,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
   H.layerRender = (id, physW, physH, scale, f64, count) => {
     if (!gl || id <= 0 || physW <= 0 || physH <= 0 || !(scale > 0) || count < 0) return 0;
     let L = layers.get(id);
-    if (!L || L.w !== physW || L.h !== physH) {
+    if (!L || L.w !== physW || L.h !== physH || L.isF16) {
       if (L) {
         if (L.fb) gl.deleteFramebuffer(L.fb);
         if (L.tex) gl.deleteTexture(L.tex);
@@ -5630,7 +5635,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       const fb = gl.createFramebuffer();
       gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
       gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
-      L = { tex, fb, w: physW, h: physH };
+      L = { tex, fb, w: physW, h: physH, isF16: false };
       layers.set(id, L);
     }
     const len = count * INST;
@@ -5685,6 +5690,205 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     }
     slotsForget(LAYER_TEX + id);
     cvOk = false;
+  };
+
+  const CUSTOM_VS = `#version 300 es
+void main() {
+  gl_Position = vec4(gl_VertexID == 1 ? 3.0 : -1.0, gl_VertexID == 2 ? -3.0 : 1.0, 0.0, 1.0);
+}`;
+  const CUSTOM_FS_PRE = `#version 300 es
+precision highp float;
+precision highp int;
+uniform vec2 invar_res;
+uniform vec4 u_data[16];
+uniform vec4 u_flip;
+uniform sampler2D u_tex0;
+uniform sampler2D u_tex1;
+uniform sampler2D u_tex2;
+uniform sampler2D u_tex3;
+vec4 invar_u(int i) { return u_data[clamp(i, 0, 15)]; }
+vec2 _iv_uv(vec2 uv, float fl) { return vec2(uv.x, mix(uv.y, 1.0 - uv.y, fl)); }
+vec4 invar_tex0(vec2 uv) { return texture(u_tex0, _iv_uv(uv, u_flip.x)); }
+vec4 invar_tex1(vec2 uv) { return texture(u_tex1, _iv_uv(uv, u_flip.y)); }
+vec4 invar_tex2(vec2 uv) { return texture(u_tex2, _iv_uv(uv, u_flip.z)); }
+vec4 invar_tex3(vec2 uv) { return texture(u_tex3, _iv_uv(uv, u_flip.w)); }
+`;
+  const CUSTOM_FS_SUF = `
+out vec4 _invar_out;
+void main() {
+  vec2 uv = vec2(gl_FragCoord.x / invar_res.x, 1.0 - gl_FragCoord.y / invar_res.y);
+  _invar_out = invar_frag(uv);
+}`;
+
+  function buildCustomShader(sh) {
+    if (!gl || !sh || !sh.src) return false;
+    const vsS = gl.createShader(gl.VERTEX_SHADER);
+    gl.shaderSource(vsS, CUSTOM_VS);
+    gl.compileShader(vsS);
+    if (!gl.getShaderParameter(vsS, gl.COMPILE_STATUS)) {
+      gl.deleteShader(vsS);
+      return false;
+    }
+    const fsS = gl.createShader(gl.FRAGMENT_SHADER);
+    gl.shaderSource(fsS, CUSTOM_FS_PRE + sh.src + CUSTOM_FS_SUF);
+    gl.compileShader(fsS);
+    if (!gl.getShaderParameter(fsS, gl.COMPILE_STATUS)) {
+      console.error('invar custom shader compile failed:', gl.getShaderInfoLog(fsS));
+      gl.deleteShader(vsS);
+      gl.deleteShader(fsS);
+      return false;
+    }
+    const p = gl.createProgram();
+    gl.attachShader(p, vsS);
+    gl.attachShader(p, fsS);
+    gl.linkProgram(p);
+    gl.deleteShader(vsS);
+    gl.deleteShader(fsS);
+    if (!gl.getProgramParameter(p, gl.LINK_STATUS)) {
+      console.error('invar custom shader link failed:', gl.getProgramInfoLog(p));
+      gl.deleteProgram(p);
+      return false;
+    }
+    if (sh.prog) gl.deleteProgram(sh.prog);
+    sh.prog = p;
+    sh.uRes = gl.getUniformLocation(p, 'invar_res');
+    sh.uData = gl.getUniformLocation(p, 'u_data');
+    sh.uFlip = gl.getUniformLocation(p, 'u_flip');
+    sh.uTex = [
+      gl.getUniformLocation(p, 'u_tex0'),
+      gl.getUniformLocation(p, 'u_tex1'),
+      gl.getUniformLocation(p, 'u_tex2'),
+      gl.getUniformLocation(p, 'u_tex3'),
+    ];
+    return true;
+  }
+
+  H.shaderCreate = (id, glsl) => {
+    if (!gl || id <= 0 || !glsl) return 0;
+    const sh = { id, src: glsl, prog: null, uRes: null, uData: null, uFlip: null, uTex: [] };
+    if (!buildCustomShader(sh)) return 0;
+    const prev = customShaders.get(id);
+    if (prev && prev.prog) gl.deleteProgram(prev.prog);
+    customShaders.set(id, sh);
+    return 1;
+  };
+
+  H.shaderDestroy = (id) => {
+    const sh = customShaders.get(id);
+    if (!sh) return;
+    customShaders.delete(id);
+    if (gl && sh.prog) gl.deleteProgram(sh.prog);
+  };
+
+  H.shaderRun = (shaderId, targetLayerId, physW, physH, uniforms, nUniforms, texIds, nTex, flags) => {
+    if (!gl || shaderId <= 0 || targetLayerId <= 0 || physW <= 0 || physH <= 0) return 0;
+    const nt = Math.min(4, Math.max(0, nTex | 0));
+    const targetTid = LAYER_TEX + targetLayerId;
+    for (let i = 0; i < nt; i++) {
+      if ((texIds[i] | 0) === targetTid) return 0;
+    }
+    const sh = customShaders.get(shaderId);
+    if (!sh) return 0;
+    if (!sh.prog && !buildCustomShader(sh)) return 0;
+
+    if (shaderF16Ok === null) {
+      shaderF16Ok = !!gl.getExtension('EXT_color_buffer_float');
+    }
+    const wantF16 = ((flags & 1) !== 0) && shaderF16Ok;
+    let L = layers.get(targetLayerId);
+    if (!L || L.w !== physW || L.h !== physH || L.isF16 !== wantF16) {
+      if (L) {
+        if (L.fb) gl.deleteFramebuffer(L.fb);
+        if (L.tex) gl.deleteTexture(L.tex);
+      }
+      let useF16 = wantF16;
+      let tex = null, fb = null;
+      if (useF16) {
+        tex = gl.createTexture();
+        gl.bindTexture(gl.TEXTURE_2D, tex);
+        gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA16F, physW, physH);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+        fb = gl.createFramebuffer();
+        gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
+        gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+        if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) {
+          gl.deleteFramebuffer(fb);
+          gl.deleteTexture(tex);
+          tex = null; fb = null;
+          useF16 = false;
+          shaderF16Ok = false;
+        }
+      }
+      if (!tex) {
+        tex = gl.createTexture();
+        gl.bindTexture(gl.TEXTURE_2D, tex);
+        gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA8, physW, physH);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+        fb = gl.createFramebuffer();
+        gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
+        gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+        if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) {
+          gl.deleteFramebuffer(fb);
+          gl.deleteTexture(tex);
+          gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+          return 0;
+        }
+      }
+      L = { tex, fb, w: physW, h: physH, isF16: useF16 };
+      layers.set(targetLayerId, L);
+    }
+
+    if (!shaderVao) shaderVao = gl.createVertexArray();
+    shaderUBuf.fill(0);
+    const nu = Math.min(64, Math.max(0, nUniforms | 0));
+    for (let i = 0; i < nu; i++) shaderUBuf[i] = uniforms[i];
+    shaderFlipBuf.fill(0);
+    const inTex = [standTex, standTex, standTex, standTex];
+    for (let i = 0; i < nt; i++) {
+      const tid = texIds[i] | 0;
+      if (tid <= 0) continue;
+      const src = texSourceOf(tid);
+      if (src && src.tex) {
+        inTex[i] = src.tex;
+        if (tid > LAYER_TEX) shaderFlipBuf[i] = 1.0;
+      }
+    }
+
+    gl.bindFramebuffer(gl.FRAMEBUFFER, L.fb);
+    gl.viewport(0, 0, physW, physH);
+    gl.disable(gl.SCISSOR_TEST);
+    gl.disable(gl.BLEND);
+    gl.useProgram(sh.prog);
+    if (sh.uRes) gl.uniform2f(sh.uRes, physW, physH);
+    if (sh.uData) gl.uniform4fv(sh.uData, shaderUBuf);
+    if (sh.uFlip) gl.uniform4fv(sh.uFlip, shaderFlipBuf);
+    for (let i = 0; i < 4; i++) {
+      gl.activeTexture(gl.TEXTURE0 + i);
+      gl.bindTexture(gl.TEXTURE_2D, inTex[i]);
+      if (sh.uTex[i]) gl.uniform1i(sh.uTex[i], i);
+    }
+    gl.bindVertexArray(shaderVao);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    for (let i = 0; i < 4; i++) {
+      gl.activeTexture(gl.TEXTURE0 + i);
+      gl.bindTexture(gl.TEXTURE_2D, standTex);
+    }
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindVertexArray(null);
+    gl.useProgram(null);
+    gl.enable(gl.BLEND);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    progNow = null;
+    progGen++;
+    slotsForget(LAYER_TEX + targetLayerId);
+    cvOk = false;
+    return 1;
   };
 
   // The frame last presented (in f32) drawn: whole, or where it was told changed (H.renderDirty) into cv and that shown.
@@ -9529,6 +9733,9 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     setupGL();
     glassLost();
     layers.clear();
+    for (const sh of customShaders.values()) sh.prog = null;
+    shaderVao = null;
+    shaderF16Ok = null;
     segsTex = null; segsRows = 0; segsHad = null; segsHadN = -1;
     uploadedFor = -1;
     textChanged();

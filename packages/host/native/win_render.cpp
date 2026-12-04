@@ -3121,6 +3121,7 @@ static void win_layers_release(void);
 static ID3D11Buffer *bl_comp_vbuf;
 static ID3D11Buffer *layer_vbuf;
 static size_t layer_vbuf_cap;
+static ID3D11Buffer *custom_cb;
 
 static void gpu_q_free(void);
 
@@ -3143,6 +3144,7 @@ static void release_pipeline(void) {
   }
   if (bl_comp_vbuf) { bl_comp_vbuf->Release(); bl_comp_vbuf = NULL; }
   if (layer_vbuf) { layer_vbuf->Release(); layer_vbuf = NULL; layer_vbuf_cap = 0; }
+  if (custom_cb) { custom_cb->Release(); custom_cb = NULL; }
   if (rect_ps) { rect_ps->Release(); rect_ps = NULL; }
   if (under_ps) { under_ps->Release(); under_ps = NULL; }
   if (prog_ps) { prog_ps->Release(); prog_ps = NULL; }
@@ -4386,16 +4388,25 @@ static int ensure_bl_comp_vbuf(void) {
   return 1;
 }
 
-// Physical-pixel offscreen tile layers (MB_LAYER_TEX + id): lazily allocated B8G8R8A8_UNORM texture + RTV + SRV.
+// Physical-pixel offscreen tile layers (MB_LAYER_TEX + id): lazily allocated B8G8R8A8_UNORM or R16G16B16A16_FLOAT texture + RTV + SRV.
 struct MBWinLayer {
   int32_t id;
   ID3D11Texture2D *t;
   ID3D11RenderTargetView *rt;
   ID3D11ShaderResourceView *srv;
   int pw, ph;
+  int is_f16;
 };
 static MBWinLayer *win_layers;
 static int win_layers_n, win_layers_cap;
+
+struct MBWinCustomShader {
+  int32_t id;
+  char *src;
+  ID3D11PixelShader *ps;
+};
+static MBWinCustomShader *win_shaders;
+static int win_shaders_n, win_shaders_cap;
 
 static ID3D11ShaderResourceView *mb_layer_srv(int id) {
   for (int i = 0; i < win_layers_n; i++)
@@ -4405,8 +4416,8 @@ static ID3D11ShaderResourceView *mb_layer_srv(int id) {
 
 static void win_layers_release(void) {
   if (ctx) {
-    ID3D11ShaderResourceView *none[3] = {NULL, NULL, NULL};
-    ctx->PSSetShaderResources(0, 3, none);
+    ID3D11ShaderResourceView *none[4] = {NULL, NULL, NULL, NULL};
+    ctx->PSSetShaderResources(0, 4, none);
     ctx->VSSetShaderResources(0, 3, none);
   }
   for (int i = 0; i < win_layers_n; i++) {
@@ -4417,6 +4428,12 @@ static void win_layers_release(void) {
   free(win_layers);
   win_layers = NULL;
   win_layers_n = win_layers_cap = 0;
+  for (int i = 0; i < win_shaders_n; i++) {
+    if (win_shaders[i].ps) {
+      win_shaders[i].ps->Release();
+      win_shaders[i].ps = NULL;
+    }
+  }
 }
 
 // The pieces of the frame's shapes (src/ui/shape.mbt: the instances of kind 12 after every one drawn), for the pixel
@@ -7863,9 +7880,9 @@ extern "C" int32_t mb_host_layer_render(int32_t id, int32_t pw, int32_t ph, doub
     memset(L, 0, sizeof *L);
     L->id = id;
   }
-  ID3D11ShaderResourceView *none = NULL;
-  ctx->PSSetShaderResources(1, 1, &none);
-  if (!L->t || L->pw != pw || L->ph != ph) {
+  ID3D11ShaderResourceView *none[4] = {NULL, NULL, NULL, NULL};
+  ctx->PSSetShaderResources(0, 4, none);
+  if (!L->t || L->pw != pw || L->ph != ph || L->is_f16 != 0) {
     if (L->srv) L->srv->Release();
     if (L->rt) L->rt->Release();
     if (L->t) L->t->Release();
@@ -7873,6 +7890,7 @@ extern "C" int32_t mb_host_layer_render(int32_t id, int32_t pw, int32_t ph, doub
     L->rt = NULL;
     L->t = NULL;
     L->pw = L->ph = 0;
+    L->is_f16 = 0;
     D3D11_TEXTURE2D_DESC td = {};
     td.Width = (UINT)pw;
     td.Height = (UINT)ph;
@@ -7936,6 +7954,272 @@ extern "C" int32_t mb_host_layer_render(int32_t id, int32_t pw, int32_t ph, doub
     off_ok = 0;
   }
   return ok ? 1 : 0;
+}
+
+static int win_custom_build_ps(MBWinCustomShader *sh) {
+  if (!dev || !sh || !sh->src || !sh->src[0]) return 0;
+  static const char *kPre =
+      "cbuffer _InvarU : register(b0) { float4 _invar_res; float4 _u[16]; };\n"
+      "Texture2D _t0 : register(t0);\n"
+      "Texture2D _t1 : register(t1);\n"
+      "Texture2D _t2 : register(t2);\n"
+      "Texture2D _t3 : register(t3);\n"
+      "SamplerState _s : register(s0);\n"
+      "#define invar_res (_invar_res.xy)\n"
+      "float4 invar_u(int i) { return _u[clamp(i, 0, 15)]; }\n"
+      "float4 invar_tex0(float2 uv) { return _t0.SampleLevel(_s, uv, 0); }\n"
+      "float4 invar_tex1(float2 uv) { return _t1.SampleLevel(_s, uv, 0); }\n"
+      "float4 invar_tex2(float2 uv) { return _t2.SampleLevel(_s, uv, 0); }\n"
+      "float4 invar_tex3(float2 uv) { return _t3.SampleLevel(_s, uv, 0); }\n"
+      "float2 _iv_v2(float x) { return float2(x, x); }\n"
+      "float2 _iv_v2(float x, float y) { return float2(x, y); }\n"
+      "float2 _iv_v2(float2 v) { return v; }\n"
+      "float3 _iv_v3(float x) { return float3(x, x, x); }\n"
+      "float3 _iv_v3(float x, float y, float z) { return float3(x, y, z); }\n"
+      "float3 _iv_v3(float2 v, float z) { return float3(v, z); }\n"
+      "float3 _iv_v3(float x, float2 v) { return float3(x, v); }\n"
+      "float3 _iv_v3(float3 v) { return v; }\n"
+      "float4 _iv_v4(float x) { return float4(x, x, x, x); }\n"
+      "float4 _iv_v4(float x, float y, float z, float w) { return float4(x, y, z, w); }\n"
+      "float4 _iv_v4(float2 v, float z, float w) { return float4(v, z, w); }\n"
+      "float4 _iv_v4(float x, float2 v, float w) { return float4(x, v, w); }\n"
+      "float4 _iv_v4(float x, float y, float2 v) { return float4(x, y, v); }\n"
+      "float4 _iv_v4(float2 a, float2 b) { return float4(a, b); }\n"
+      "float4 _iv_v4(float3 v, float w) { return float4(v, w); }\n"
+      "float4 _iv_v4(float x, float3 v) { return float4(x, v); }\n"
+      "float4 _iv_v4(float4 v) { return v; }\n"
+      "float mix(float a, float b, float t) { return lerp(a, b, t); }\n"
+      "float2 mix(float2 a, float2 b, float t) { return lerp(a, b, t); }\n"
+      "float2 mix(float2 a, float2 b, float2 t) { return lerp(a, b, t); }\n"
+      "float3 mix(float3 a, float3 b, float t) { return lerp(a, b, t); }\n"
+      "float3 mix(float3 a, float3 b, float3 t) { return lerp(a, b, t); }\n"
+      "float4 mix(float4 a, float4 b, float t) { return lerp(a, b, t); }\n"
+      "float4 mix(float4 a, float4 b, float4 t) { return lerp(a, b, t); }\n"
+      "float fract(float x) { return frac(x); }\n"
+      "float2 fract(float2 x) { return frac(x); }\n"
+      "float3 fract(float3 x) { return frac(x); }\n"
+      "float4 fract(float4 x) { return frac(x); }\n"
+      "float invar_mod(float x, float y) { return x - y * floor(x / y); }\n"
+      "float2 invar_mod(float2 x, float y) { return x - y * floor(x / y); }\n"
+      "float2 invar_mod(float2 x, float2 y) { return x - y * floor(x / y); }\n"
+      "float3 invar_mod(float3 x, float y) { return x - y * floor(x / y); }\n"
+      "float3 invar_mod(float3 x, float3 y) { return x - y * floor(x / y); }\n"
+      "float4 invar_mod(float4 x, float y) { return x - y * floor(x / y); }\n"
+      "float4 invar_mod(float4 x, float4 y) { return x - y * floor(x / y); }\n";
+  static const char *kSuf =
+      "\nfloat4 _invar_fs(float4 pos : SV_Position) : SV_Target {\n"
+      "  return invar_frag(pos.xy / invar_res);\n"
+      "}\n";
+  size_t npre = strlen(kPre), nbody = strlen(sh->src), nsuf = strlen(kSuf);
+  char *full = (char *)malloc(npre + nbody + nsuf + 1);
+  if (!full) return 0;
+  memcpy(full, kPre, npre);
+  memcpy(full + npre, sh->src, nbody);
+  memcpy(full + npre + nbody, kSuf, nsuf + 1);
+  ID3DBlob *code = NULL, *err = NULL;
+  HRESULT hr = D3DCompile(full, npre + nbody + nsuf, "invar_custom", NULL, NULL, "_invar_fs", "ps_4_0",
+                          D3DCOMPILE_OPTIMIZATION_LEVEL1, 0, &code, &err);
+  free(full);
+  if (FAILED(hr) || !code) {
+    if (err) {
+      fprintf(stderr, "win_render: custom shader compile failed: %.*s\n", (int)err->GetBufferSize(),
+              (const char *)err->GetBufferPointer());
+      err->Release();
+    }
+    if (code) code->Release();
+    return 0;
+  }
+  if (err) err->Release();
+  ID3D11PixelShader *out_ps = NULL;
+  hr = dev->CreatePixelShader(code->GetBufferPointer(), code->GetBufferSize(), NULL, &out_ps);
+  code->Release();
+  if (FAILED(hr) || !out_ps) return 0;
+  if (sh->ps) sh->ps->Release();
+  sh->ps = out_ps;
+  return 1;
+}
+
+extern "C" int32_t mb_host_shader_create(int32_t id, const char *msl, const char *glsl, const char *hlsl) {
+  (void)msl;
+  (void)glsl;
+  if (!dev || id <= 0 || !hlsl || !hlsl[0]) return 0;
+  MBWinCustomShader tmp = {};
+  tmp.id = id;
+  size_t len = strlen(hlsl);
+  tmp.src = (char *)malloc(len + 1);
+  if (!tmp.src) return 0;
+  memcpy(tmp.src, hlsl, len + 1);
+  if (!win_custom_build_ps(&tmp)) {
+    free(tmp.src);
+    return 0;
+  }
+  for (int i = 0; i < win_shaders_n; i++) {
+    if (win_shaders[i].id == id) {
+      if (win_shaders[i].ps) win_shaders[i].ps->Release();
+      free(win_shaders[i].src);
+      win_shaders[i] = tmp;
+      return 1;
+    }
+  }
+  if (win_shaders_n == win_shaders_cap) {
+    int ncap = win_shaders_cap ? win_shaders_cap * 2 : 16;
+    MBWinCustomShader *grown = (MBWinCustomShader *)realloc(win_shaders, (size_t)ncap * sizeof(MBWinCustomShader));
+    if (!grown) {
+      if (tmp.ps) tmp.ps->Release();
+      free(tmp.src);
+      return 0;
+    }
+    win_shaders = grown;
+    win_shaders_cap = ncap;
+  }
+  win_shaders[win_shaders_n++] = tmp;
+  return 1;
+}
+
+extern "C" void mb_host_shader_destroy(int32_t id) {
+  if (id <= 0) return;
+  for (int i = 0; i < win_shaders_n; i++) {
+    if (win_shaders[i].id != id) continue;
+    if (win_shaders[i].ps) win_shaders[i].ps->Release();
+    free(win_shaders[i].src);
+    win_shaders[i] = win_shaders[--win_shaders_n];
+    return;
+  }
+}
+
+extern "C" int32_t mb_host_shader_run(int32_t shader_id, int32_t target_layer_id, int32_t pw, int32_t ph,
+                                      const double *uniforms, int32_t n_uniforms, const int32_t *tex_ids, int32_t n_tex,
+                                      int32_t flags) {
+  if (!dev || !ctx || !pvs || shader_id <= 0 || target_layer_id <= 0 || pw <= 0 || ph <= 0) return 0;
+  if (n_uniforms < 0 || (n_uniforms > 0 && !uniforms)) return 0;
+  if (n_tex < 0 || (n_tex > 0 && !tex_ids)) return 0;
+  int32_t nt = n_tex > 4 ? 4 : n_tex;
+  int32_t target_tid = MB_LAYER_TEX + target_layer_id;
+  for (int32_t i = 0; i < nt; i++) {
+    if (tex_ids[i] == target_tid) return 0;
+  }
+  MBWinCustomShader *sh = NULL;
+  for (int i = 0; i < win_shaders_n; i++) {
+    if (win_shaders[i].id == shader_id) {
+      sh = &win_shaders[i];
+      break;
+    }
+  }
+  if (!sh) return 0;
+  if (!sh->ps && !win_custom_build_ps(sh)) return 0;
+
+  if (!custom_cb) {
+    D3D11_BUFFER_DESC bd = {};
+    bd.ByteWidth = (4 + 64) * sizeof(float);
+    bd.Usage = D3D11_USAGE_DEFAULT;
+    bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+    if (FAILED(dev->CreateBuffer(&bd, NULL, &custom_cb)) || !custom_cb) {
+      custom_cb = NULL;
+      return 0;
+    }
+  }
+
+  MBWinLayer *L = NULL;
+  for (int i = 0; i < win_layers_n; i++) {
+    if (win_layers[i].id == target_layer_id) {
+      L = &win_layers[i];
+      break;
+    }
+  }
+  if (!L) {
+    if (win_layers_n == win_layers_cap) {
+      int ncap = win_layers_cap ? win_layers_cap * 2 : 16;
+      MBWinLayer *grown = (MBWinLayer *)realloc(win_layers, (size_t)ncap * sizeof(MBWinLayer));
+      if (!grown) return 0;
+      win_layers = grown;
+      win_layers_cap = ncap;
+    }
+    L = &win_layers[win_layers_n++];
+    memset(L, 0, sizeof *L);
+    L->id = target_layer_id;
+  }
+
+  int want_f16 = (flags & 1) != 0 ? 1 : 0;
+  ID3D11ShaderResourceView *nulls[4] = {NULL, NULL, NULL, NULL};
+  ctx->PSSetShaderResources(0, 4, nulls);
+
+  if (!L->t || L->pw != pw || L->ph != ph || L->is_f16 != want_f16) {
+    if (L->srv) L->srv->Release();
+    if (L->rt) L->rt->Release();
+    if (L->t) L->t->Release();
+    L->srv = NULL;
+    L->rt = NULL;
+    L->t = NULL;
+    L->pw = L->ph = 0;
+    L->is_f16 = 0;
+    D3D11_TEXTURE2D_DESC td = {};
+    td.Width = (UINT)pw;
+    td.Height = (UINT)ph;
+    td.MipLevels = td.ArraySize = 1;
+    td.Format = want_f16 ? DXGI_FORMAT_R16G16B16A16_FLOAT : DXGI_FORMAT_B8G8R8A8_UNORM;
+    td.SampleDesc.Count = 1;
+    td.Usage = D3D11_USAGE_DEFAULT;
+    td.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+    if (FAILED(dev->CreateTexture2D(&td, NULL, &L->t)) || !L->t) {
+      L->t = NULL;
+      return 0;
+    }
+    if (FAILED(dev->CreateRenderTargetView(L->t, NULL, &L->rt)) || !L->rt) {
+      L->t->Release();
+      L->t = NULL;
+      L->rt = NULL;
+      return 0;
+    }
+    if (FAILED(dev->CreateShaderResourceView(L->t, NULL, &L->srv)) || !L->srv) {
+      L->rt->Release();
+      L->t->Release();
+      L->rt = NULL;
+      L->t = NULL;
+      L->srv = NULL;
+      return 0;
+    }
+    L->pw = pw;
+    L->ph = ph;
+    L->is_f16 = want_f16;
+  }
+
+  float udata[4 + 64];
+  memset(udata, 0, sizeof udata);
+  udata[0] = (float)pw;
+  udata[1] = (float)ph;
+  int32_t nu = n_uniforms > 64 ? 64 : n_uniforms;
+  for (int32_t i = 0; i < nu; i++) udata[4 + i] = (float)uniforms[i];
+  ctx->UpdateSubresource(custom_cb, 0, NULL, udata, 0, 0);
+
+  ID3D11ShaderResourceView *in_srv[4] = {stand_srv, stand_srv, stand_srv, stand_srv};
+  for (int32_t i = 0; i < nt; i++) {
+    int32_t tid = tex_ids[i];
+    if (tid <= 0) continue;
+    ID3D11ShaderResourceView *s = tid > MB_LAYER_TEX ? mb_layer_srv(tid - MB_LAYER_TEX)
+                                : tid > MB_STREAM_TEX ? (ID3D11ShaderResourceView *)mb_stream_srv(tid - MB_STREAM_TEX)
+                                : (ID3D11ShaderResourceView *)mb_image_srv(tid);
+    if (s) in_srv[i] = s;
+  }
+
+  D3D11_VIEWPORT vp = {0.0f, 0.0f, (float)pw, (float)ph, 0.0f, 1.0f};
+  ctx->OMSetRenderTargets(1, &L->rt, NULL);
+  ctx->RSSetViewports(1, &vp);
+  ctx->RSSetState(raster);
+  ctx->OMSetBlendState(NULL, NULL, 0xffffffff);
+  ctx->IASetInputLayout(NULL);
+  ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+  ctx->VSSetShader(pvs, NULL, 0);
+  ctx->PSSetShader(sh->ps, NULL, 0);
+  ctx->PSSetConstantBuffers(0, 1, &custom_cb);
+  ctx->PSSetSamplers(0, 1, &sampler);
+  ctx->PSSetShaderResources(0, 4, in_srv);
+  ctx->Draw(3, 0);
+  ctx->PSSetShaderResources(0, 4, nulls);
+  if (rtv) ctx->OMSetRenderTargets(1, &rtv, NULL);
+  else ctx->OMSetRenderTargets(0, NULL, NULL);
+  for (int k = 0; k < MB_WINS; k++) render_win_invalidate_layer(&render_wins[k]);
+  off_ok = 0;
+  return 1;
 }
 
 // ---- the glyphs' atlas's pages (atlas_pages.h) ----

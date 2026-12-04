@@ -550,6 +550,60 @@ int main(void) {
                p_corner[0], p_fore_l[0], p_fore_r[0]);
       }
     }
+
+    // Custom fragment shader + RGBA16F ping-pong + top-left UV + self-aliasing & invalid-shader guards.
+    {
+      int f0 = failed;
+      const int LA = 4000010, LB = 4000011;
+      CHECK(mb_host_shader_create(10, "this is not valid msl !!!", "", "") == 0);
+      const char *msl1 =
+          "float4 invar_frag(float2 uv) {\n"
+          "  return float4(-0.5, 0.25, uv.x, uv.y);\n"
+          "}\n";
+      const char *msl2 =
+          "float4 invar_frag(float2 uv) {\n"
+          "  float4 p = invar_tex0(uv);\n"
+          "  float g = uv.y < 0.5 ? (p.g + invar_u(0).x) : p.a;\n"
+          "  return float4(p.r + 1.0, g, p.b, 1.0);\n"
+          "}\n";
+      CHECK(mb_host_shader_create(11, msl1, "", "") == 1);
+      CHECK(mb_host_shader_create(12, msl2, "", "") == 1);
+
+      // Pass 1 -> LA (RGBA16F)
+      CHECK(mb_host_shader_run(11, LA, 160, 120, NULL, 0, NULL, 0, 1) == 1);
+      // Self-aliasing must be rejected
+      int32_t self_tid[1] = {MB_LAYER_TEX + LB};
+      CHECK(mb_host_shader_run(12, LB, 160, 120, NULL, 0, self_tid, 1, 0) == 0);
+      // Pass 2: LA -> LB (BGRA8) with uniform u[0].x = 0.25
+      double u2[4] = {0.25, 0.0, 0.0, 0.0};
+      int32_t in_a[1] = {MB_LAYER_TEX + LA};
+      CHECK(mb_host_shader_run(12, LB, 160, 120, u2, 4, in_a, 1, 0) == 1);
+
+      // Draw LB on screen via kind == 4
+      double q[MB_INST];
+      rect_at(q, 0.0, 0.0, 80.0, 60.0, 4, 1.0, 1.0, 1.0, (double)(MB_LAYER_TEX + LB));
+      q[12] = 0.0; q[13] = 0.0; q[14] = 1.0; q[15] = 1.0;
+      glass_forget();
+      mb_host_render_dirty(0, 0, 400, 300);
+      mb_render_present(q, 1, 0.0, 0.0, 0.0);
+      present_drain();
+
+      int p_tl[3], p_tr[3], p_bl[3];
+      pixel_at_px(16, 12, p_tl);   // uv=(0.1, 0.1): R~128 (f16 -0.5+1), G~128 (0.25+0.25), B~26
+      pixel_at_px(144, 12, p_tr);  // uv=(0.9, 0.1): R~128, G~128, B~230
+      pixel_at_px(16, 108, p_bl);  // uv=(0.1, 0.9): R~128, G~230 (uv.y bottom), B~26
+      CHECK(p_tl[0] >= 120 && p_tl[0] <= 136 && p_tl[1] >= 120 && p_tl[1] <= 136 && p_tl[2] <= 40);
+      CHECK(p_tr[0] >= 120 && p_tr[0] <= 136 && p_tr[1] >= 120 && p_tr[1] <= 136 && p_tr[2] >= 215);
+      CHECK(p_bl[0] >= 120 && p_bl[0] <= 136 && p_bl[1] >= 215 && p_bl[2] <= 40);
+      mb_host_shader_destroy(11);
+      mb_host_shader_destroy(12);
+      mb_host_layer_destroy(LA);
+      mb_host_layer_destroy(LB);
+      if (failed == f0) {
+        printf("apple_render_veil_test: custom_shader_f16_ping_pong ok (tl=%d/%d/%d tr=%d/%d/%d bl=%d/%d/%d)\n",
+               p_tl[0], p_tl[1], p_tl[2], p_tr[0], p_tr[1], p_tr[2], p_bl[0], p_bl[1], p_bl[2]);
+      }
+    }
   }
   if (!failed) printf("apple_render_veil_test: OK\n");
   return failed ? 1 : 0;

@@ -543,3 +543,78 @@ test "host_ext_update_mark_ready_forwards" {
     panic("hostapi::update_mark_ready must forward to HostExt.update_mark_ready")
   }
 }
+
+test "shader_hooks_validation_self_aliasing_and_reset" {
+  let prev = host_ext()
+  let creates = [0]
+  let destroys = [0]
+  let runs = [0]
+  let last_flags = [0]
+  set_shader_hooks(
+    fn(_id : Int, _m : String, _g : String, _h : String) -> Bool {
+      creates[0] = creates[0] + 1
+      true
+    },
+    fn(_id : Int) -> Unit {
+      destroys[0] = destroys[0] + 1
+    },
+    fn(
+      _sid : Int,
+      _lid : Int,
+      _pw : Int,
+      _ph : Int,
+      _u : FixedArray[Double],
+      _nu : Int,
+      _tex : FixedArray[Int],
+      _nt : Int,
+      flags : Int,
+    ) -> Bool {
+      runs[0] = runs[0] + 1
+      last_flags[0] = flags
+      true
+    },
+  )
+  let u = FixedArray::make(4, 1.0)
+  let t = FixedArray::make(2, 0)
+  // Invalid ids/dims/counts rejected before reaching hooks
+  if shader_create(0, "", "", "") || shader_create(-1, "", "", "") {
+    panic("shader_create must reject id <= 0")
+  }
+  shader_destroy(0)
+  shader_destroy(-2)
+  if shader_run(0, 1, 16, 16, u, 4, t, 0, 0) ||
+     shader_run(1, 0, 16, 16, u, 4, t, 0, 0) ||
+     shader_run(1, 1, 0, 16, u, 4, t, 0, 0) ||
+     shader_run(1, 1, 16, -4, u, 4, t, 0, 0) ||
+     shader_run(1, 1, 16, 16, u, -1, t, 0, 0) ||
+     shader_run(1, 1, 16, 16, u, 5, t, 0, 0) ||
+     shader_run(1, 1, 16, 16, u, 4, t, -1, 0) ||
+     shader_run(1, 1, 16, 16, u, 4, t, 3, 0) {
+    panic("shader_run must reject invalid ids, dims, or slice bounds")
+  }
+  // Self-aliasing: target layer id 7 cannot also be bound as an input texture
+  t[0] = layer_tex_base + 7
+  if shader_run(1, 7, 16, 16, u, 4, t, 1, 0) {
+    panic("shader_run must reject self-aliasing target layer as input texture")
+  }
+  if creates[0] != 0 || destroys[0] != 0 || runs[0] != 0 {
+    panic("rejected calls must never invoke hooks")
+  }
+  // Valid create, run (reading layer 8 into layer 7 with float16 flag), destroy
+  t[0] = layer_tex_base + 8
+  if !shader_create(3, "m", "g", "h") {
+    panic("valid shader_create must succeed")
+  }
+  if !shader_run(3, 7, 32, 32, u, 4, t, 1, shader_flag_float16) {
+    panic("valid shader_run must succeed")
+  }
+  shader_destroy(3)
+  if creates[0] != 1 || runs[0] != 1 || destroys[0] != 1 || last_flags[0] != shader_flag_float16 {
+    panic("valid shader calls must forward to hooks")
+  }
+  // set_host_ext must automatically reset shader hooks to no-ops
+  set_host_ext(prev)
+  if shader_create(3, "m", "g", "h") || shader_run(3, 7, 32, 32, u, 4, t, 1, 0) {
+    panic("set_host_ext must reset shader hooks")
+  }
+}

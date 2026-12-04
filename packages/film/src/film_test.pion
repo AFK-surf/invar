@@ -2124,3 +2124,81 @@ test "film_perspective_3d_real_gpu_pixels" {
   let (cr, cg, cb) = at(120, 90)
   film_check(cr > 235 && cg > 235 && cb > 235, "center white vector diamond must render inside 3D card (got rgb=(\{cr},\{cg},\{cb}))")
 }
+
+test "film_custom_shader_f16_ping_pong_real_gpu_pixels" {
+  // Real Apple Metal / Linux GLES3 E2E verification of portable GLSL->MSL/GLES3 custom fragment shaders,
+  // RGBA16F signed ping-pong accumulation, uniform passing, top-left UV orientation, and ui::ping_pong_view.
+  host::install()
+  let w = 160.0
+  let h = 120.0
+  let scale = 2.0
+  film_check(init_offscreen(w, h, scale), "init_offscreen")
+
+  let pp_ref : signals::Ref[Option[ui::PingPongTarget]] = ui::ref_new(None)
+  let disp_ref : signals::Ref[Option[ui::ShaderTarget]] = ui::ref_new(None)
+  let build = fn(root : view::View) -> Unit {
+    // Compile and run inside build (after Tester::tree calls reset_globals -> shader_clear_all)
+    let bad = ui::CustomShader::compile(ui::ShaderSource::portable("not valid shader syntax !!!"))
+    film_check(bad.is_none(), "invalid shader must fail compile cleanly")
+
+    let src_init = ui::ShaderSource::portable(
+      "vec4 invar_frag(vec2 uv) {\n" +
+      "  return vec4(-0.5, 0.25, uv.x, uv.y);\n" +
+      "}\n",
+    )
+    let src_step = ui::ShaderSource::portable(
+      "const float R_BIAS = 1.0;\n" +
+      "vec4 invar_frag(vec2 uv) {\n" +
+      "  const float HALF = 0.5;\n" +
+      "  vec4 p = invar_tex0(uv);\n" +
+      "  float g = uv.y < HALF ? (p.g + invar_u(0).x) : p.a;\n" +
+      "  return vec4(p.r + R_BIAS, g, p.b, 1.0);\n" +
+      "}\n",
+    )
+    let sh_init = match ui::CustomShader::compile(src_init) {
+      Some(s) => s
+      None => panic("portable init shader compile failed")
+    }
+    let sh_step = match ui::CustomShader::compile(src_step) {
+      Some(s) => s
+      None => panic("portable step shader compile failed")
+    }
+    let pp = ui::PingPongTarget::new(320, 240, float16=true)
+    let display_tgt = ui::ShaderTarget::new(320, 240, float16=false)
+    pp_ref.v = Some(pp)
+    disp_ref.v = Some(display_tgt)
+
+    // Step 1: write signed RGBA16F into PingPongTarget
+    film_check(pp.step(sh_init), "ping-pong init step must succeed")
+    // Step 2: read RGBA16F ping-pong front buffer + uniform 0.25 into display RGBA8 target
+    film_check(
+      sh_step.run(display_tgt, uniforms=[0.25, 0.0, 0.0, 0.0], inputs=[pp.texture_id()]),
+      "step 2 reading f16 ping-pong target must succeed",
+    )
+    let _ = root.box(fn(img : view::View) -> Unit {
+      let _ = ui::shader_view(img.fill(), display_tgt)
+    })
+  }
+  let t = native_tester(build, w, h, scale, Option::None, false, -1, true, false, 0.0)
+  let _ = (pp_ref.v, disp_ref.v)
+  t.frame(ms=16.0)
+  let out_path = "/tmp/invar_film_custom_shader_\{process_id()}.png"
+  film_check(snapshot_tester(t, w, h, scale, true, out_path, false, false), "custom shader PNG must render")
+  t.dispose()
+
+  let px = decode_png_rgba(out_path, 320, 240)
+  let _ = remove_file(out_path)
+  let at = fn(xpx : Int, ypx : Int) -> (Int, Int, Int) {
+    let idx = (ypx * 320 + xpx) * 4
+    (px[idx].to_int(), px[idx + 1].to_int(), px[idx + 2].to_int())
+  }
+  let (tlr, tlg, tlb) = at(32, 24)
+  let (trr, trg, trb) = at(288, 24)
+  let (blr, blg, blb) = at(32, 216)
+  // Top-left (0.1, 0.1): R~128 (f16 -0.5+1.0), G~128 (0.25+0.25), B~26
+  film_check(tlr >= 118 && tlr <= 138 && tlg >= 118 && tlg <= 138 && tlb <= 42, "TL f16+uniform+uv.x mismatch: (\{tlr},\{tlg},\{tlb})")
+  // Top-right (0.9, 0.1): B~230
+  film_check(trr >= 118 && trr <= 138 && trg >= 118 && trg <= 138 && trb >= 215, "TR uv.x mismatch: (\{trr},\{trg},\{trb})")
+  // Bottom-left (0.1, 0.9): G~230 (proves top-left->bottom-right uv.y orientation!)
+  film_check(blr >= 118 && blr <= 138 && blg >= 215 && blb <= 42, "BL uv.y mismatch: (\{blr},\{blg},\{blb})")
+}

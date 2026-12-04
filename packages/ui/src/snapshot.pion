@@ -30,11 +30,14 @@ let snapshot_next_id : mbt_compat::Ref[Int] = mbt_compat::ref_new(1048576)
 let snapshot_warn_threshold : Int = 8
 
 fn is_snapshot_src(src : String) -> Bool {
-  mbt_compat::str_has_prefix(src, snapshot_src_prefix)
+  mbt_compat::str_has_prefix(src, snapshot_src_prefix) || is_shader_target_src(src)
 }
 
 fn snapshot_entry(src : String) -> Option[ImageEntry] {
-  if !is_snapshot_src(src) {
+  if is_shader_target_src(src) {
+    return shader_target_entry(src)
+  }
+  if !mbt_compat::str_has_prefix(src, snapshot_src_prefix) {
     return Option::None
   }
   snapshot_entries.get(src)

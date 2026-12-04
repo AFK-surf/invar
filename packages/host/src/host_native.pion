@@ -157,6 +157,27 @@ extern "C" fn c_group_drop(id : Int) -> Unit = "mb_host_group_drop"
 extern "C" fn c_layer_supported() -> Int = "mb_host_layer_supported"
 extern "C" fn c_layer_render(id : Int, phys_w : Int, phys_h : Int, scale : Double, inst : Ptr, count : Int) -> Int = "mb_host_layer_render"
 extern "C" fn c_layer_destroy(id : Int) -> Unit = "mb_host_layer_destroy"
+extern "C" fn c_shader_create(
+  id : Int,
+  msl : Ptr,
+  msl_len : Int64,
+  glsl : Ptr,
+  glsl_len : Int64,
+  hlsl : Ptr,
+  hlsl_len : Int64,
+) -> Int = "pion_host_shader_create"
+extern "C" fn c_shader_destroy(id : Int) -> Unit = "mb_host_shader_destroy"
+extern "C" fn c_shader_run(
+  shader_id : Int,
+  target_layer_id : Int,
+  phys_w : Int,
+  phys_h : Int,
+  uniforms : Ptr,
+  n_uniforms : Int,
+  tex_ids : Ptr,
+  n_tex : Int,
+  flags : Int,
+) -> Int = "pion_host_shader_run"
 
 extern "C" fn c_text_menu(shown : Int, x : Double, y : Double, w : Double, h : Double, can : Int) -> Unit = "mb_host_text_menu"
 extern "C" fn c_text_menu_own(words : Ptr, words_len : Int64) -> Unit = "pion_host_text_menu_own"
@@ -652,6 +673,38 @@ pub fn layer_render(
 
 pub fn layer_destroy(id : Int) -> Unit {
   c_layer_destroy(id)
+}
+
+pub fn shader_create(id : Int, msl : String, glsl : String, hlsl : String) -> Bool {
+  c_shader_create(
+    id,
+    str_data_ptr(msl), msl.length().to_int64(),
+    str_data_ptr(glsl), glsl.length().to_int64(),
+    str_data_ptr(hlsl), hlsl.length().to_int64(),
+  ) != 0
+}
+
+pub fn shader_destroy(id : Int) -> Unit {
+  c_shader_destroy(id)
+}
+
+pub fn shader_run(
+  shader_id : Int,
+  target_layer_id : Int,
+  phys_w : Int,
+  phys_h : Int,
+  uniforms : FixedArray[Double],
+  n_uniforms : Int,
+  tex_ids : FixedArray[Int],
+  n_tex : Int,
+  flags : Int,
+) -> Bool {
+  if n_uniforms < 0 || n_uniforms > uniforms.length() || n_tex < 0 || n_tex > tex_ids.length() {
+    return false
+  }
+  let up = if n_uniforms == 0 { ptr_null() } else { array_data_ptr(uniforms) }
+  let tp = if n_tex == 0 { ptr_null() } else { array_data_ptr(tex_ids) }
+  c_shader_run(shader_id, target_layer_id, phys_w, phys_h, up, n_uniforms, tp, n_tex, flags) != 0
 }
 
 fn set_ime(

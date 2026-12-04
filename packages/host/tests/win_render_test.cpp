@@ -1485,6 +1485,60 @@ static int run_warp_smoke(void) {
     ok &= v18_ok;
   }
 
+  // V19-Custom-Shader-PingPong: D3D11 WARP runtime pixel verification for mb_host_shader_create /
+  // mb_host_shader_run (RGBA16F signed round-trip + uniform + top-left UV + self-aliasing guard).
+  {
+    const int W = 320, H = 240;
+    const int LA = 4000010, LB = 4000011;
+    static uint8_t pbuf[320 * 240 * 4];
+    int bad_ok = (mb_host_shader_create(10, "", "", "invalid hlsl !!!") == 0);
+    const char *h1 =
+        "float4 invar_frag(float2 uv) {\n"
+        "  return _iv_v4(-0.5, 0.25, uv.x, uv.y);\n"
+        "}\n";
+    const char *h2 =
+        "static const float H_BIAS = 1.0;\n"
+        "float4 invar_frag(float2 uv) {\n"
+        "  float4 p = invar_tex0(uv);\n"
+        "  float g = uv.y < 0.5 ? (p.g + invar_u(0).x) : p.a;\n"
+        "  return _iv_v4(p.r + H_BIAS, g, p.b, 1.0);\n"
+        "}\n";
+    int c1 = mb_host_shader_create(11, "", "", h1);
+    int c2 = mb_host_shader_create(12, "", "", h2);
+    int r1 = mb_host_shader_run(11, LA, 160, 120, NULL, 0, NULL, 0, 1);
+    int32_t self_tid[1] = {MB_LAYER_TEX + LB};
+    int alias_ok = (mb_host_shader_run(12, LB, 160, 120, NULL, 0, self_tid, 1, 0) == 0);
+    double u2[4] = {0.25, 0.0, 0.0, 0.0};
+    int32_t in_a[1] = {MB_LAYER_TEX + LA};
+    int r2 = mb_host_shader_run(12, LB, 160, 120, u2, 4, in_a, 1, 0);
+
+    double q[INST_SIZE];
+    int nq = 0;
+    push_inst(q, &nq, 0.0, 0.0, 80.0, 60.0, 0.0, 4.0, 0.0, 0.0,
+              1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0);
+    q[20] = (double)(MB_LAYER_TEX + LB);
+    int d_ok = render_rgba(q, 1, 0.0, 0.0, 0.0, 2.0, W, H, pbuf);
+    mb_host_shader_destroy(11);
+    mb_host_shader_destroy(12);
+    mb_host_layer_destroy(LA);
+    mb_host_layer_destroy(LB);
+
+    auto at_p = [&](int px, int py) -> const uint8_t * {
+      return pbuf + ((size_t)py * (size_t)W + (size_t)px) * 4u;
+    };
+    const uint8_t *p_tl = at_p(16, 12);
+    const uint8_t *p_tr = at_p(144, 12);
+    const uint8_t *p_bl = at_p(16, 108);
+    int v19_ok = bad_ok && c1 && c2 && r1 && alias_ok && r2 && d_ok &&
+                 (p_tl[0] >= 120 && p_tl[0] <= 136 && p_tl[1] >= 120 && p_tl[1] <= 136 && p_tl[2] <= 40) &&
+                 (p_tr[0] >= 120 && p_tr[0] <= 136 && p_tr[1] >= 120 && p_tr[1] <= 136 && p_tr[2] >= 215) &&
+                 (p_bl[0] >= 120 && p_bl[0] <= 136 && p_bl[1] >= 215 && p_bl[2] <= 40);
+    printf("  [%s] V19-Custom-Shader-PingPong: bad=%d c=%d/%d r=%d/%d alias=%d tl=(%d,%d,%d) tr=(%d,%d,%d) bl=(%d,%d,%d)\n",
+           v19_ok ? "PASS" : "FAIL", bad_ok, c1, c2, r1, r2, alias_ok,
+           p_tl[0], p_tl[1], p_tl[2], p_tr[0], p_tr[1], p_tr[2], p_bl[0], p_bl[1], p_bl[2]);
+    ok &= v19_ok;
+  }
+
   // V14-Catmull-Rom-Picture: exercise kind == 4 mb_sample_pic on 1:1, upscale (9-tap), downscale 0.5x & 0.25x (25-tap + CR mips)
   {
     ID3D11Device *d = (ID3D11Device *)mb_render_device();

@@ -135,6 +135,9 @@ REQUIRED_SYMS=(
   _mb_host_layer_supported
   _mb_host_layer_render
   _mb_host_layer_destroy
+  _mb_host_shader_create
+  _mb_host_shader_destroy
+  _mb_host_shader_run
   _mb_host_wake_now
   _mb_text_flush_ahead
   _mb_host_wake_now_ptr

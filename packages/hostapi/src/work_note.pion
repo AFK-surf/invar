@@ -6,7 +6,7 @@
 // source_commit: 774921c64ed4d9846cb87148d636bede9764ba46
 // api_map_sha256: none
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: ad9e04cb263dbebb3b06f4f0254d9abe54571f1e40d63ef472caea219eb912ab
+// abi-sha256: 66749e0021173d5ef5baafe7aa708693eabd7cfbb90e22bd7b7fa207959893a6
 
 // What a piece of the window thread's work went on, by part, for the hangs found in it (mbui's src/ui/journal.mbt): a
 // part of the app or of mbui that may take long (a message of the core's taken, a kept part or an old view built again)

@@ -271,6 +271,27 @@ void mb_host_layer_destroy(int32_t id) {
   gl_layer_destroy(id);
 }
 
+int32_t mb_host_shader_create(int32_t id, const char *msl, const char *glsl, const char *hlsl) {
+  (void)msl;
+  (void)hlsl;
+  if (!ready) return 0;
+  return gl_shader_create(id, glsl);
+}
+
+void mb_host_shader_destroy(int32_t id) {
+  if (!ready) return;
+  gl_shader_destroy(id);
+}
+
+int32_t mb_host_shader_run(int32_t shader_id, int32_t target_layer_id, int32_t pw, int32_t ph,
+                           const double *uniforms, int32_t n_uniforms, const int32_t *tex_ids, int32_t n_tex,
+                           int32_t flags) {
+  if (!ready) return 0;
+  mb_images_upload();
+  mb_streams_upload();
+  return gl_shader_run(shader_id, target_layer_id, pw, ph, uniforms, n_uniforms, tex_ids, n_tex, flags);
+}
+
 // (the window's frame is GTK's once drawn: drawn again into a framebuffer of its own)
 int mb_render_snapshot(const char *path) {
   if (!ready || !kept_presented || fb_w <= 0 || fb_h <= 0 || kept_count < 0) return 0;

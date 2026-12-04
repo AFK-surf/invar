@@ -74,6 +74,11 @@ void mb_images_lost(void);
 int32_t mb_host_layer_supported(void);
 int32_t mb_host_layer_render(int32_t id, int32_t pw, int32_t ph, double scale, const double *inst, int32_t count);
 void mb_host_layer_destroy(int32_t id);
+int32_t mb_host_shader_create(int32_t id, const char *msl, const char *glsl, const char *hlsl);
+void mb_host_shader_destroy(int32_t id);
+int32_t mb_host_shader_run(int32_t shader_id, int32_t target_layer_id, int32_t pw, int32_t ph,
+                           const double *uniforms, int32_t n_uniforms, const int32_t *tex_ids, int32_t n_tex,
+                           int32_t flags);
 unsigned mb_stream_tex(int id);
 void mb_streams_upload(void);
 void mb_streams_lost(void);
