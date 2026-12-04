@@ -316,6 +316,10 @@ fn has_live_stream_instance(inst : FixedArray[Double], count : Int) -> Bool {
 fn offscreen_native_host(prev : hostapi::Host) -> hostapi::Host {
   let h = host::native_host()
   h.system_dark = prev.system_dark
+  h.platform = prev.platform
+  h.keys_platform = prev.keys_platform
+  h.pointing = prev.pointing
+  h.native_pointing = prev.native_pointing
   h.exit = prev.exit
   h.log = prev.log
   h

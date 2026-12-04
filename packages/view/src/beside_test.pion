@@ -1,0 +1,49 @@
+///|
+test "beside while_seen respects scroll top_covered and flips below floating top bar" {
+  let scroll = Scroll::new()
+  let mut id_a : Option[NodeId] = Option::None
+  let mut id_b : Option[NodeId] = Option::None
+  let t = Tree::new(
+    fn(root) {
+      let _ = root.box(fn(col) {
+        let _ = col
+        .width(Live::Is(Some(390.0)))
+        .height(Live::Is(Some(400.0)))
+        .scrolls(scroll, top_covered=fn() { 70.0 }, fn(held) {
+          let _ = held.box(fn(pad) { let _ = pad.height(Live::Is(Some(80.0))) })
+          let _ = held.box(fn(r) {
+            id_a = Some(r.id())
+            let _ = r.width(Live::Is(Some(300.0))).height(Live::Is(Some(30.0)))
+          })
+          let _ = held.box(fn(rest) { let _ = rest.height(Live::Is(Some(600.0))) })
+        })
+      })
+      let _ = root.box(fn(b) {
+        id_b = Some(b.id())
+        match id_a {
+          Some(a) => {
+            let _ = b
+            .over(Live::Is(true))
+            .width(Live::Is(Some(180.0)))
+            .height(Live::Is(Some(40.0)))
+            .beside(a, side=Side::Top, offset=12.0, while_seen=true)
+          }
+          Option::None => ()
+        }
+      })
+    },
+    time=fn() { 0.0 },
+  )
+  let _ = t.frame(390.0, 400.0)
+  match id_b {
+    Some(bid) =>
+    match t.drawn_of(bid) {
+      Some(placed) =>
+      if placed.y < 121.0 {
+        halt::saying("expected bar to flip below row, got y=\{placed.y}")
+      }
+      Option::None => halt::saying("expected bar to be drawn")
+    }
+    Option::None => halt::saying("missing bar id")
+  }
+}

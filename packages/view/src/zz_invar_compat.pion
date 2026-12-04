@@ -1600,3 +1600,30 @@ pub fn Tree::clip_out_of(self : Tree, id : NodeId) -> Option[(Double, Double, Do
 }
 
 
+
+///|
+/// The vertical visible band `(x0, y0, x1, y1)` in window coordinates for node `id`, clipped by all
+/// clipping ancestors and any top cover / bottom foot pinned over a vertical scroll column holding it
+/// (`Tree::stays_bounds`). Returns `(0.0, 0.0, 0.0, 0.0)` if `id` is no longer live.
+pub fn Tree::stays_bounds_of(self : Tree, id : NodeId) -> (Double, Double, Double, Double) {
+  if !self.alive_id(id) {
+    return (0.0, 0.0, 0.0, 0.0)
+  }
+  self.stays_bounds(id.at)
+}
+
+///|
+/// The window-space placement and layout size `(x, y, lw, lh, scale)` of node `id` as used by `View::beside`
+/// (`for_beside=true`, skipping transient press scales). Returns `None` if `id` is no longer live.
+pub fn Tree::beside_place_of(self : Tree, id : NodeId) -> Option[(Double, Double, Double, Double, Double)] {
+  if !self.alive_id(id) {
+    return Option::None
+  }
+  match self.window_place(id.at, for_beside=true) {
+    Some((x, y, s)) => {
+      let n = self.nodes[id.at]
+      Some((x, y, n.lw, n.lh, s))
+    }
+    Option::None => Option::None
+  }
+}
