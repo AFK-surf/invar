@@ -3100,14 +3100,25 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     if (is_dark > 0.5) {
       outBgL = max(bgL, mx1);
       if (outBgL < 0.08 && u_uvc.z > u_uvc.x && u_uvc.w > u_uvc.y) {
-        for (int iy = -1; iy <= 1; iy++) {
-          float py = c.y + float(iy) * (h.y * 0.60);
-          for (int ix = -10; ix <= 10; ix++) {
-            float px = c.x + float(ix) * (h.x * 0.09);
+        float rx = max(h.x - 4.0, 0.0);
+        float ry = max(h.y - 4.0, 0.0);
+        int nx = rx > 0.0 ? int(clamp(ceil(rx / 8.0), 1.0, 64.0)) : 0;
+        int ny = ry > 0.0 ? int(clamp(ceil(ry / 8.0), 1.0, 8.0)) : 0;
+        float sx = nx > 0 ? rx / float(nx) : 0.0;
+        float sy = ny > 0 ? ry / float(ny) : 0.0;
+        for (int iy = 0; iy <= 16; iy++) {
+          if (iy > ny * 2) break;
+          float py = c.y + float(iy - ny) * sy;
+          for (int ix = 0; ix <= 128; ix++) {
+            if (ix > nx * 2) break;
+            float px = c.x + float(ix - nx) * sx;
             vec2 guv = vec2(px, py) * u_map.xy + u_map.zw;
             if (guv.x >= u_uvc.x && guv.x <= u_uvc.z && guv.y >= u_uvc.y && guv.y <= u_uvc.w) {
               float y = mb_ink_luma(clamp(texture(u_bd, guv).rgb, 0.0, 1.0));
-              if (y > outBgL) outBgL = y;
+              if (y > outBgL) {
+                outBgL = y;
+                if (outBgL >= 0.08) break;
+              }
             }
           }
           if (outBgL >= 0.08) break;

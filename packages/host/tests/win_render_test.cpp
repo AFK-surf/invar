@@ -1255,10 +1255,39 @@ static int run_warp_smoke(void) {
     push_inst(d_inst, &n, 72.0, 52.0, 16.0, 16.0, 4.0, 10.0, 0.0, 0.0,
               0.68, 0.68, 0.68, 1.0, 0.1, 0.5, 0.9, 0.5, 0.0, 80.0, 60.0, 40.0);
     int patch_dk = run_dk(n, 0.01);
-    // Case 4b: off-grid 10x10 white patch at (40,55) -> AD_FS 3x21 sweep lifts >= 235
+    // Case 4b: off-grid 10x10 white patch at (40,55) -> AD_FS <=8pt sweep lifts >= 235
     d_inst[1 * INST_SIZE + 0] = 40.0;
     d_inst[2 * INST_SIZE + 20] = -66.0;
     int patch_off_dk = run_dk(n, 0.01);
+    // Case 4c: wide dark capsule (310x48, hx=155 >= 150) at scale=1.0 with 10x10 white patch at worst horizontal phase
+    // swept across 5 vertical scroll positions -> every position lifts >= 235 (zero flicker)
+    int patch_wide_min = 255;
+    mb_render_set_size(320, 240, 320.0, 240.0, 1.0);
+    {
+      const double scroll_ys[5] = {98.0, 106.0, 114.0, 122.0, 130.0};
+      for (int si = 0; si < 5; si++) {
+        int wn = 0;
+        push_inst(d_inst, &wn, 0.0, 0.0, 320.0, 240.0, 0.0, 0.0, 0.0, 0.0,
+                  0.01, 0.01, 0.01, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+        push_inst(d_inst, &wn, 190.0, scroll_ys[si], 10.0, 10.0, 0.0, 0.0, 0.0, 0.0,
+                  1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+        push_inst(d_inst, &wn, 5.0, 96.0, 310.0, 48.0, 24.0, 6.0, 1.0, 2.0,
+                  0.05, 0.05, 0.06, 0.32, 0.0, 4.0, -1.0, 1.0, -67.0 - (double)si, 4.0, 0.0, 0.0);
+        push_inst(d_inst, &wn, 152.0, 112.0, 16.0, 16.0, 4.0, 10.0, 0.0, 0.0,
+                  0.68, 0.68, 0.68, 1.0, 0.1, 0.5, 0.9, 0.5, 0.0, 160.0, 120.0, 48.0);
+        mb_host_render_dirty(0.0, 0.0, -1.0, -1.0);
+        mb_render_present(d_inst, 0, 0.01, 0.01, 0.01);
+        for (int k = 0; k < 2; k++) {
+          mb_host_render_dirty(0.0, 0.0, 320.0, 240.0);
+          mb_render_present(d_inst, wn, 0.01, 0.01, 0.01);
+        }
+        memset(pxbuf, 0, sizeof pxbuf);
+        g_test_buf_len = sizeof pxbuf;
+        int v = mb_render_drawn_pixels(0, 0, W, H, pxbuf) ? (int)pxbuf[(120 * W + 160) * 4] : -1;
+        if (v < patch_wide_min) patch_wide_min = v;
+      }
+    }
+    mb_render_set_size(320, 240, 160.0, 120.0, 2.0);
     // Case 5: overlapping same-center dark capsule (-64) then light capsule (-65) over white -> ad_cur_mask beats prefer_dark
     n = 0;
     push_inst(d_inst, &n, 0.0, 0.0, 160.0, 120.0, 0.0, 0.0, 0.0, 0.0,
@@ -1275,9 +1304,10 @@ static int run_warp_smoke(void) {
                  (bright_lt >= 150 && bright_lt <= 195) &&
                  (patch_dk >= 235) &&
                  (patch_off_dk >= 235) &&
+                 (patch_wide_min >= 235) &&
                  (overlap_lt >= 150 && overlap_lt <= 195);
-    printf("  [%s] V15-Dark-Glass-Adaptive-Ink: bright_dk=%d dark_dk=%d bright_lt=%d patch_dk=%d patch_off=%d overlap_lt=%d\n",
-           v15_ok ? "PASS" : "FAIL", bright_dk, dark_dk, bright_lt, patch_dk, patch_off_dk, overlap_lt);
+    printf("  [%s] V15-Dark-Glass-Adaptive-Ink: bright_dk=%d dark_dk=%d bright_lt=%d patch_dk=%d patch_off=%d patch_wide_min=%d overlap_lt=%d\n",
+           v15_ok ? "PASS" : "FAIL", bright_dk, dark_dk, bright_lt, patch_dk, patch_off_dk, patch_wide_min, overlap_lt);
     ok &= v15_ok;
     mb_host_render_dirty(0.0, 0.0, -1.0, -1.0);
     mb_render_present(d_inst, 0, 0.08, 0.08, 0.08);

@@ -2117,7 +2117,7 @@ int main(void) {
         free(p4);
         CHECK(patch_dk >= 235);
 
-        // Case 4b: off-grid 10x10 white patch at (35,115) (between 3x5 grid columns 21.8 and 48.4) -> AD_FS 3x21 sweep lifts >= 235
+        // Case 4b: off-grid 10x10 white patch at (35,115) (between 3x5 grid columns 21.8 and 48.4) -> AD_FS <=8pt sweep lifts >= 235
         rect_at(dsc + 1 * MB_INST, 35, 115, 10, 10, 0, 1.0, 1.0, 1.0, 0, 150.0, 300.0);
         glass_forget(); gl_adaptive_reset(); canvas_lost();
         for (int k = 0; k < 4; k++) gl_present(dsc, 4, 0.01, 0.01, 0.01);
@@ -2125,6 +2125,53 @@ int main(void) {
         int patch_off_dk = p4b[px_center];
         free(p4b);
         CHECK(patch_off_dk >= 235);
+
+        // Case 4c: wide dark capsule (340x48, hx=170 >= 150) with 10x10 white patch at worst horizontal phase
+        // (midway between coarse 21-col samples) swept across 5 vertical scroll positions -> every frame lifts >= 235 (zero flicker)
+        int patch_wide_min = 255;
+        {
+          GLuint wtex = 0, wfb = 0;
+          int prev_fb_w = fb_w, prev_fb_h = fb_h;
+          double prev_cw = cur_w, prev_ch = cur_h, prev_sc = cur_scale;
+          GLuint prev_tfb = target_fb;
+          fb_w = 400; fb_h = 200; cur_w = 400.0; cur_h = 200.0; cur_scale = 1.0;
+          glGenTextures(1, &wtex);
+          glBindTexture(GL_TEXTURE_2D, wtex);
+          glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, fb_w, fb_h);
+          glGenFramebuffers(1, &wfb);
+          epoxy_glBindFramebuffer(GL_FRAMEBUFFER, wfb);
+          glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, wtex, 0);
+          CHECK(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
+          target_fb = wfb; current_draw_fb = wfb;
+          double wsc[4 * MB_INST];
+          rect_at(wsc + 0 * MB_INST, 0, 0, 400, 200, 0, 0.01, 0.01, 0.01, 0, 400.0, 200.0);
+          rect_at(wsc + 2 * MB_INST, 30, 76, 340, 48, 6, 0.05, 0.05, 0.06, -86, 400.0, 200.0);
+          wsc[2 * MB_INST + 4] = 24.0; wsc[2 * MB_INST + 6] = 1.0; wsc[2 * MB_INST + 7] = 2.0;
+          wsc[2 * MB_INST + 11] = 0.32; wsc[2 * MB_INST + 14] = -1.0; wsc[2 * MB_INST + 15] = 1.0;
+          wsc[2 * MB_INST + 21] = 4.0;
+          rect_at(wsc + 3 * MB_INST, 192, 92, 16, 16, 10, 0.68, 0.68, 0.68, 0, 400.0, 200.0);
+          wsc[3 * MB_INST + 4] = 4.0;
+          wsc[3 * MB_INST + 12] = 0.1; wsc[3 * MB_INST + 13] = 0.5;
+          wsc[3 * MB_INST + 14] = 0.9; wsc[3 * MB_INST + 15] = 0.5;
+          wsc[3 * MB_INST + 21] = 200.0; wsc[3 * MB_INST + 22] = 100.0; wsc[3 * MB_INST + 23] = 48.0;
+          const double scroll_ys[5] = {78.0, 86.0, 94.0, 102.0, 110.0};
+          size_t wcenter = ((size_t)(fb_h - 1 - 100) * (size_t)fb_w + (size_t)200) * 4;
+          for (int si = 0; si < 5; si++) {
+            rect_at(wsc + 1 * MB_INST, 233.0, scroll_ys[si], 10.0, 10.0, 0, 1.0, 1.0, 1.0, 0, 400.0, 200.0);
+            glass_forget(); gl_adaptive_reset(); canvas_lost();
+            for (int k = 0; k < 2; k++) gl_present(wsc, 4, 0.01, 0.01, 0.01);
+            unsigned char *pw = pixels_of_fb(wfb);
+            if ((int)pw[wcenter] < patch_wide_min) patch_wide_min = (int)pw[wcenter];
+            free(pw);
+          }
+          CHECK(patch_wide_min >= 235);
+          glass_forget(); gl_adaptive_reset(); canvas_lost();
+          glDeleteFramebuffers(1, &wfb);
+          glDeleteTextures(1, &wtex);
+          fb_w = prev_fb_w; fb_h = prev_fb_h; cur_w = prev_cw; cur_h = prev_ch; cur_scale = prev_sc;
+          target_fb = prev_tfb; current_draw_fb = prev_tfb;
+          epoxy_glBindFramebuffer(GL_FRAMEBUFFER, test_fb);
+        }
 
         // Case 5: overlapping same-center dark capsule (tid=-82) then light capsule (tid=-83) over white backdrop -> ad_cur_mask beats prefer_dark
         rect_at(dsc + 0 * MB_INST, 0, 0, 150, 300, 0, 1.0, 1.0, 1.0, 0, 150.0, 300.0);
@@ -2157,8 +2204,8 @@ int main(void) {
         CHECK(overlap_lt_rd >= 150 && overlap_lt_rd <= 195);
         CHECK(feedback_loops == 0 && glGetError() == GL_NO_ERROR);
         if (failed == f0) {
-          printf("gles_render: dark_glass_adaptive_ink_and_cur_mask ok (bright_dk=%d dark_dk=%d bright_lt=%d patch_dk=%d patch_off=%d overlap_lt=%d/%d)\n",
-                 bright_dk, dark_dk, bright_lt, patch_dk, patch_off_dk, overlap_lt, overlap_lt_rd);
+          printf("gles_render: dark_glass_adaptive_ink_and_cur_mask ok (bright_dk=%d dark_dk=%d bright_lt=%d patch_dk=%d patch_off=%d patch_wide_min=%d overlap_lt=%d/%d)\n",
+                 bright_dk, dark_dk, bright_lt, patch_dk, patch_off_dk, patch_wide_min, overlap_lt, overlap_lt_rd);
         }
 
         // Scroll hot-path invariants:

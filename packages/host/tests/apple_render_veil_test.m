@@ -327,6 +327,40 @@ int main(void) {
       pixel_at(160, 120, patch_off_dk);
       CHECK(patch_off_dk[0] >= 235 && patch_off_dk[1] >= 235 && patch_off_dk[2] >= 235);
 
+      // Case 5c: wide dark capsule (340x48, hx=170 >= 150) with 10x10 white patch at worst horizontal phase
+      // swept across 5 vertical scroll positions -> every position lifts >= 235 (zero flicker)
+      double sc4w[4 * MB_INST];
+      rect_at(sc4w + 0 * MB_INST, 0, 0, 400, 300, 0, 0.01, 0.01, 0.01, 0);
+      rect_at(sc4w + 2 * MB_INST, 30, 100, 340, 48, 6, 0.05, 0.05, 0.06, -3);
+      sc4w[2 * MB_INST + 4] = 24.0;
+      sc4w[2 * MB_INST + 6] = 1.0;
+      sc4w[2 * MB_INST + 7] = 2.0;
+      sc4w[2 * MB_INST + 11] = 0.32;
+      sc4w[2 * MB_INST + 14] = -1.0;
+      sc4w[2 * MB_INST + 15] = 1.0;
+      sc4w[2 * MB_INST + 21] = 4.0;
+      rect_at(sc4w + 3 * MB_INST, 192, 116, 16, 16, 7, 0.68, 0.68, 0.68, 0);
+      sc4w[3 * MB_INST + 14] = 16.0;
+      sc4w[3 * MB_INST + 15] = 16.0;
+      sc4w[3 * MB_INST + 21] = 200.0;
+      sc4w[3 * MB_INST + 22] = 124.0;
+      sc4w[3 * MB_INST + 23] = 48.0;
+      const double scroll_ys[5] = {102.0, 110.0, 118.0, 126.0, 134.0};
+      int patch_wide_min = 255;
+      for (int si = 0; si < 5; si++) {
+        rect_at(sc4w + 1 * MB_INST, 233.0, scroll_ys[si], 10.0, 10.0, 0, 1.0, 1.0, 1.0, 0);
+        glass_forget();
+        for (int k = 0; k < 2; k++) {
+          mb_host_render_dirty(0, 0, 400, 300);
+          mb_render_present(sc4w, 4, 0.01, 0.01, 0.01);
+          present_drain();
+        }
+        int pw[3];
+        pixel_at(200, 124, pw);
+        if (pw[0] < patch_wide_min) patch_wide_min = pw[0];
+      }
+      CHECK(patch_wide_min >= 235);
+
       // Case 6: kind == 10 adaptive line/icon ink resolved in vertex shader (bright backdrop lifts; dark stays ~173)
       double sc5[3 * MB_INST];
       rect_at(sc5 + 0 * MB_INST, 0, 0, 400, 300, 0, 1.0, 1.0, 1.0, 0);
@@ -368,8 +402,8 @@ int main(void) {
       CHECK(icon_dark[0] >= 150 && icon_dark[0] <= 195);
 
       if (failed == f0) {
-        printf("apple_render_veil_test: dark_glass_adaptive_ink_and_cur_mask ok (bright_dk=%d dark_dk=%d bright_lt=%d overlap_lt=%d patch_dk=%d icon=%d/%d)\n",
-               bright_dk[0], dark_dk[0], bright_lt[0], overlap_lt[0], patch_dk[0], icon_bright[0], icon_dark[0]);
+        printf("apple_render_veil_test: dark_glass_adaptive_ink_and_cur_mask ok (bright_dk=%d dark_dk=%d bright_lt=%d overlap_lt=%d patch_dk=%d patch_off=%d patch_wide_min=%d icon=%d/%d)\n",
+               bright_dk[0], dark_dk[0], bright_lt[0], overlap_lt[0], patch_dk[0], patch_off_dk[0], patch_wide_min, icon_bright[0], icon_dark[0]);
       }
     }
 
