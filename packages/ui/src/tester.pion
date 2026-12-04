@@ -719,6 +719,7 @@ fn tester_make(around : Option[(Ctx) -> Unit], tree : (view::View) -> Unit, them
   }
   f.atlas_pages_ext(ext)
   f.ime_ext(ext)
+  f.layer_ext(ext)
   hostapi::set_host_ext(ext)
   reset_globals(keep_glyph_atlas?=keep_glyph_atlas)
   // (each pass of a frame's build that kept rows built again keeping none and compared: tester_rows.pion)

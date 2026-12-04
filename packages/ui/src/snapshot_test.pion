@@ -1,0 +1,245 @@
+// Unit tests for zero-readback GPU previous-frame snapshot (`ui::capture_frame_snapshot`, `ui::FrameSnapshot`),
+// covering lifecycle, `View::image` + `View::clip_out` composition, instant frame-0 readiness (zero fade /
+// zero `image_load`), `bind(v)` auto-release on unmount, rapid double-capture isolation, graceful fallback
+// when `layer_render` is unavailable, and cleanup on `Tester::dispose()`.
+
+import "hostapi"
+import "signals"
+import "view"
+
+fn snap_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    abort("snapshot_test: " + msg)
+  }
+}
+
+test "ui: capture_frame_snapshot lifecycle, ground rect prepend, clip_out composition, and zero image_load" {
+  let render_ids : Array[Int] = []
+  let render_dims : Array[(Int, Int, Double, Int)] = []
+  let render_bg : Array[(Double, Double, Double, Double)] = []
+  let destroy_ids : Array[Int] = []
+  let image_load_calls : Array[String] = []
+
+  let dark = signals::signal(false)
+  let snap_src = signals::signal("")
+  let hole_r = signals::signal(40.0)
+  let show_overlay = signals::signal(false)
+  let ready_seen : Array[Bool] = []
+  let captured : Array[FrameSnapshot] = []
+
+  let t = Tester::tree(
+    fn(root : view::View) -> Unit {
+      let _ = root.fill().ground(
+        view::Live::By(fn() { if dark.get() { rgba(20, 40, 220, 255) } else { rgba(220, 40, 40, 255) } }),
+      )
+      let _ = root.box(fn(content : view::View) -> Unit {
+        let _ = content
+        .width(view::Live::Is(Some(120.0)))
+        .height(view::Live::Is(Some(60.0)))
+        .ground(view::Live::Is(rgba(255, 255, 255, 255)))
+      })
+      let _ = root.show(
+        fn() { show_overlay.get() },
+        fn(ov : view::View) -> Unit {
+          if captured.length() > 0 {
+            let _ = captured[captured.length() - 1].bind(ov)
+          }
+          let _ = ov
+          .over(view::Live::Is(true))
+          .fill()
+          .clip_out(
+            view::Live::By(fn() {
+              let r = hole_r.get()
+              if r > 0.0 {
+                Some((160.0 - r, 120.0 - r, r * 2.0, r * 2.0, r))
+              } else {
+                Option::None
+              }
+            }),
+          )
+          let _ = ov.box(fn(img : view::View) -> Unit {
+            let src = snap_src.get()
+            ready_seen.push(img.image_ready(src, 640.0))
+            let _ = img
+            .fill()
+            .image(view::Live::By(fn() {
+              let s = snap_src.get()
+              if s == "" { Option::None } else { Some((s, "", 0)) }
+            }))
+          })
+        },
+      )
+    },
+    w=320.0,
+    h=240.0,
+    scale=2.0,
+  )
+  let h = hostapi::host()
+  let orig_load = h.image_load
+  h.image_load = fn(src : String, max_px : Int) -> Int {
+    image_load_calls.push(src)
+    orig_load(src, max_px)
+  }
+  let ext = hostapi::host_ext()
+  ext.layer_render = fn(
+    id : Int,
+    phys_w : Int,
+    phys_h : Int,
+    scale : Double,
+    inst : FixedArray[Double],
+    count : Int,
+  ) -> Bool {
+    render_ids.push(id)
+    render_dims.push((phys_w, phys_h, scale, count))
+    if count >= 1 && inst.length() >= 12 {
+      render_bg.push((inst[8], inst[9], inst[10], inst[11]))
+    }
+    true
+  }
+  ext.layer_destroy = fn(id : Int) -> Unit { destroy_ids.push(id) }
+
+  // When no frame is retained (after presented.forget()), capture returns None cleanly.
+  presented.forget()
+  snap_check(snapshot_live_count() == 0, "live count starts at 0")
+  snap_check(capture_frame_snapshot() is Option::None, "capture with no presented frame must return None")
+
+  // Present Frame 1 (light red page).
+  t.frame(ms=16.0)
+  let snap = match capture_frame_snapshot() {
+    Some(s) => s
+    Option::None => abort("capture after first frame must succeed")
+  }
+  captured.push(snap)
+  snap_check(snap.is_live(), "captured snapshot must be live")
+  snap_check(snapshot_live_count() == 1, "live count must be 1 after capture")
+  snap_check(snap.layer_id() >= 1048576 && snap.layer_id() <= 4000000, "layer_id must stay in float32-safe reserved band")
+  snap_check(snap.width() == 320.0 && snap.height() == 240.0, "logical dimensions match viewport")
+  snap_check(snap.phys_size() == (640, 480) && snap.scale() == 2.0, "physical dimensions match viewport * scale")
+  snap_check(render_ids.length() == 1 && render_ids[0] == snap.layer_id(), "hostapi::layer_render called with snapshot layer_id")
+  snap_check(render_dims[0].0 == 640 && render_dims[0].1 == 480 && render_dims[0].2 == 2.0 && render_dims[0].3 >= 2, "layer_render received ground rect + frame instances")
+  snap_check((render_bg[0].3 - 1.0).abs() < 1.0e-6, "instance 0 must be opaque background clear rect")
+
+  // Switch theme to dark blue and mount snapshot overlay with circular clip_out.
+  dark.set(true)
+  snap_src.set(snap.src())
+  show_overlay.set(true)
+  t.frame(ms=16.0)
+
+  snap_check(ready_seen.length() == 1 && ready_seen[0], "View::image_ready must be true immediately on frame 0")
+  snap_check(image_load_calls.length() == 0, "snapshot src must never invoke hostapi::image_load")
+
+  // Verify emitted scene contains kind==4 image referencing `layer_tex_base + layer_id`, full alpha (no fade),
+  // exact (0,0,1,1) UV, and negative `orc` exclusion clip_out cutout.
+  let sc = t.scene()
+  let want_tid = (hostapi::layer_tex_base + snap.layer_id()).to_double()
+  let mut found = -1
+  for i in 0..<sc.ninst {
+    let b = i * inst_size
+    if (sc.inst[b + 5] - 4.0).abs() < 0.01 && (sc.inst[b + 20] - want_tid).abs() < 0.01 {
+      found = b
+      break
+    }
+  }
+  snap_check(found >= 0, "scene must emit kind==4 instance sampling layer_tex_base + layer_id")
+  snap_check((sc.inst[found + 11] - 1.0).abs() < 1.0e-6, "snapshot image must draw at full alpha=1.0 without fade-in")
+  snap_check(
+    sc.inst[found + 12].abs() < 1.0e-6 &&
+    sc.inst[found + 13].abs() < 1.0e-6 &&
+    (sc.inst[found + 14] - 1.0).abs() < 1.0e-6 &&
+    (sc.inst[found + 15] - 1.0).abs() < 1.0e-6,
+    "snapshot image UVs must cover full (0,0,1,1)",
+  )
+  snap_check(
+    sc.inst[found + 44] < -39.0 && sc.inst[found + 45] < -39.0,
+    "snapshot image under View::clip_out must carry negative exclusion corner radius",
+  )
+
+  // Unmounting the bound overlay auto-releases the GPU layer cleanly via `snap.bind(ov)`.
+  show_overlay.set(false)
+  t.frame(ms=16.0)
+  snap_check(!snap.is_live(), "snapshot must be released when bound view unmounts")
+  snap_check(snap.src() == "", "released snapshot src() must be empty")
+  snap_check(snapshot_live_count() == 0, "live count must return to 0 after bound unmount")
+  snap_check(destroy_ids.length() == 1 && destroy_ids[0] == snap.layer_id(), "hostapi::layer_destroy called once on unmount")
+
+  // Idempotent double-release does not call layer_destroy again.
+  snap.release()
+  snap_check(destroy_ids.length() == 1, "release() must be idempotent")
+
+  // Stale snapshot src string left on a mounted View::image must NEVER trigger hostapi::image_load.
+  show_overlay.set(true)
+  t.frame(ms=16.0)
+  snap_check(image_load_calls.length() == 0, "stale released snapshot src must never fall through to hostapi::image_load")
+
+  t.dispose()
+}
+
+test "ui: capture_frame_snapshot double-capture isolation, noop fallback, and dispose cleanup" {
+  let destroy_ids : Array[Int] = []
+  let allow_layer = signals::signal(true)
+
+  let t = Tester::tree(
+    fn(root : view::View) -> Unit {
+      let _ = root.fill().ground(view::Live::Is(rgba(30, 120, 210, 255)))
+    },
+    w=200.0,
+    h=150.0,
+    scale=1.0,
+  )
+  let ext = hostapi::host_ext()
+  ext.layer_render = fn(_id, _pw, _ph, _sc, _inst, _cnt) { allow_layer.get() }
+  ext.layer_destroy = fn(id) { destroy_ids.push(id) }
+  t.frame(ms=16.0)
+
+  // Rapid double capture allocates distinct monotonic IDs; releasing first preserves second.
+  let s1 = match capture_frame_snapshot() { Some(s) => s; Option::None => abort("s1 must succeed") }
+  let s2 = match capture_frame_snapshot() { Some(s) => s; Option::None => abort("s2 must succeed") }
+  snap_check(s1.layer_id() != s2.layer_id(), "consecutive snapshots must have distinct layer_ids")
+  snap_check(snapshot_live_count() == 2, "both snapshots live simultaneously")
+  s1.release()
+  snap_check(!s1.is_live() && s2.is_live() && snapshot_live_count() == 1, "releasing s1 leaves s2 live")
+
+  // Graceful fallback when layer_render returns false.
+  allow_layer.set(false)
+  snap_check(capture_frame_snapshot() is Option::None, "capture must return None when layer_render declines")
+  snap_check(snapshot_live_count() == 1, "failed capture must not leak snapshot entries")
+
+  // Tester::dispose() destroys any remaining unreleased snapshot layers cleanly.
+  t.dispose()
+  snap_check(snapshot_live_count() == 0, "dispose must clear all remaining snapshots")
+  snap_check(!s2.is_live(), "s2 must report not live after dispose")
+  snap_check(destroy_ids.length() == 2 && destroy_ids[1] == s2.layer_id(), "dispose must call layer_destroy on s2")
+}
+
+test "ui: capture_frame_snapshot works out of the box on default Tester FakeHost and bind(dead_view) releases immediately" {
+  let show_dead = signals::signal(true)
+  let dead_ref : Array[view::View] = []
+  let t = Tester::tree(
+    fn(root : view::View) -> Unit {
+      let _ = root.fill().ground(view::Live::Is(rgba(10, 20, 30, 255)))
+      let _ = root.show(
+        fn() { show_dead.get() },
+        fn(child : view::View) -> Unit {
+          dead_ref.push(child)
+        },
+      )
+    },
+    w=160.0,
+    h=120.0,
+    scale=2.0,
+  )
+  // Default FakeHost (no custom host_patch) supports layer_render / layer_destroy out of the box.
+  let s = match capture_frame_snapshot() {
+    Some(v) => v
+    Option::None => abort("default Tester FakeHost must support capture_frame_snapshot")
+  }
+  snap_check(s.is_live() && s.phys_size() == (320, 240) && snapshot_live_count() == 1, "default FakeHost snapshot must be live")
+
+  // Unmount child, then bind snapshot to the dead view -> must immediately release without leaking.
+  show_dead.set(false)
+  t.frame(ms=16.0)
+  snap_check(!dead_ref[0].alive(), "unmounted child must be dead")
+  let _ = s.bind(dead_ref[0])
+  snap_check(!s.is_live() && snapshot_live_count() == 0, "bind(dead_view) must release snapshot immediately")
+  t.dispose()
+}

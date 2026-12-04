@@ -783,6 +783,39 @@ fn FakeHost::atlas_pages_ext(self : FakeHost, ext : hostapi::HostExt) -> Unit {
 }
 
 ///|
+/// Retained offscreen GPU layer stubs for headless `Tester` runs (forwards to live `HostExt` when attached).
+fn FakeHost::layer_ext(self : FakeHost, ext : hostapi::HostExt) -> Unit {
+  let outside = fn() -> Option[hostapi::HostExt] {
+    match (self.live, host_ext_outside.v) {
+      (Some(_), Some(o)) => Some(o)
+      _ => Option::None
+    }
+  }
+  let layers : mbt_compat::OrderedMap[Int, (Int, Int, Double, Int)] = mbt_compat::ordered_map_new()
+  ext.layer_render = fn(id : Int, phys_w : Int, phys_h : Int, scale : Double, _inst : FixedArray[Double], count : Int) -> Bool {
+    match outside() {
+      Some(o) => return (o.layer_render)(id, phys_w, phys_h, scale, _inst, count)
+      Option::None => ()
+    }
+    if id <= 0 || phys_w <= 0 || phys_h <= 0 || scale <= 0.0 || count < 0 {
+      return false
+    }
+    layers.set(id, (phys_w, phys_h, scale, count))
+    true
+  }
+  ext.layer_destroy = fn(id : Int) -> Unit {
+    match outside() {
+      Some(o) => {
+        (o.layer_destroy)(id)
+        return
+      }
+      Option::None => ()
+    }
+    layers.remove(id)
+  }
+}
+
+///|
 /// Records IME causal edit epochs on `HostExt` without altering `ime_trace`.
 fn FakeHost::ime_ext(self : FakeHost, ext : hostapi::HostExt) -> Unit {
   ext.ime_field_session = fn(s : Int) -> Unit {

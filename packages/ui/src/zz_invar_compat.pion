@@ -253,6 +253,7 @@ pub fn images_reset() -> Unit {
   image_by_id.clear()
   image_bytes.v = 0.0
   image_data.clear()
+  snapshot_clear_all()
 }
 
 pub fn glyph_atlas_epoch() -> Int {

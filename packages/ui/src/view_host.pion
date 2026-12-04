@@ -695,6 +695,7 @@ fn view_forget_inner(clear_hooks : Bool, preserve_primary_build~ : Bool = false)
   tree_natives.clear()
   tree_streams.clear()
   tree_terminals.clear()
+  snapshot_clear_all()
   term_glyph_cache.clear()
   term_glyph_cache_gen.v = -1
   term_metrics_cache.clear()
