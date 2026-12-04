@@ -166,6 +166,7 @@ int main(void) {
     // Dark adaptive liquid glass over a bright backdrop boosts light-gray ink (origL >= 0.5) toward 0.95,
     // stays neutral over a dark backdrop or light glass, and disambiguates same-center light/dark slots via ad_cur_mask.
     {
+      int f0 = failed;
       double sc2[4 * MB_INST];
       // Case 1: white backdrop + dark adaptive liquid glass + 0.68 gray glyph -> boosted >= 235
       rect_at(sc2 + 0 * MB_INST, 0, 0, 400, 300, 0, 1.0, 1.0, 1.0, 0);
@@ -256,8 +257,94 @@ int main(void) {
       int overlap_lt[3];
       pixel_at(160, 120, overlap_lt);
       CHECK(overlap_lt[0] >= 150 && overlap_lt[0] <= 195);
-      printf("apple_render_veil_test: dark_glass_adaptive_ink_and_cur_mask ok (bright_dk=%d dark_dk=%d bright_lt=%d overlap_lt=%d)\n",
-             bright_dk[0], dark_dk[0], bright_lt[0], overlap_lt[0]);
+      // Also verify read-only snapshot/drawn_pixels path (ad_mode == 0) preserves ad_cur_mask
+      {
+        int fw = 0, fh = 0;
+        uint8_t *snap = read_last(&fw, &fh);
+        CHECK(snap != NULL && fw == 800 && fh == 600);
+        if (snap && fw == 800 && fh == 600) {
+          size_t si = ((size_t)(120 * 2) * (size_t)fw + (size_t)(160 * 2)) * 4;
+          int snap_r = snap[si + 2];
+          CHECK(snap_r >= 150 && snap_r <= 195);
+        }
+        free(snap);
+      }
+
+      // Case 5: mostly dark backdrop (0.01) + small 10x10 white patch directly behind the 0.68 gray glyph
+      // under dark adaptive glass (140x40). Only 1 of 15 capsule samples hits the patch, so the trimmed mean
+      // capsuleBgL stays ~0.0001 (< 0.03); the local 3x25 scan in mb_adaptive_ink_at must detect the bright patch
+      // and lift the glyph ink to >= 235 (kills any regression that disables local scanning).
+      double sc4[4 * MB_INST];
+      rect_at(sc4 + 0 * MB_INST, 0, 0, 400, 300, 0, 0.01, 0.01, 0.01, 0);
+      rect_at(sc4 + 1 * MB_INST, 155, 115, 10, 10, 0, 1.0, 1.0, 1.0, 0);
+      rect_at(sc4 + 2 * MB_INST, 90, 100, 140, 40, 6, 0.05, 0.05, 0.06, -1);
+      sc4[2 * MB_INST + 4] = 20.0;
+      sc4[2 * MB_INST + 6] = 1.0;
+      sc4[2 * MB_INST + 7] = 2.0;
+      sc4[2 * MB_INST + 11] = 0.32;
+      sc4[2 * MB_INST + 14] = -1.0;
+      sc4[2 * MB_INST + 15] = 1.0;
+      sc4[2 * MB_INST + 21] = 4.0;
+      rect_at(sc4 + 3 * MB_INST, 152, 112, 16, 16, 7, 0.68, 0.68, 0.68, 0);
+      sc4[3 * MB_INST + 14] = 16.0;
+      sc4[3 * MB_INST + 15] = 16.0;
+      sc4[3 * MB_INST + 21] = 160.0;
+      sc4[3 * MB_INST + 22] = 120.0;
+      sc4[3 * MB_INST + 23] = 40.0;
+      glass_forget();
+      for (int k = 0; k < 4; k++) {
+        mb_host_render_dirty(0, 0, 400, 300);
+        mb_render_present(sc4, 4, 0.01, 0.01, 0.01);
+        present_drain();
+      }
+      int patch_dk[3];
+      pixel_at(160, 120, patch_dk);
+      CHECK(patch_dk[0] >= 235 && patch_dk[1] >= 235 && patch_dk[2] >= 235);
+
+      // Case 6: kind == 10 adaptive line/icon ink resolved in vertex shader (bright backdrop lifts; dark stays ~173)
+      double sc5[3 * MB_INST];
+      rect_at(sc5 + 0 * MB_INST, 0, 0, 400, 300, 0, 1.0, 1.0, 1.0, 0);
+      rect_at(sc5 + 1 * MB_INST, 90, 100, 140, 40, 6, 0.05, 0.05, 0.06, -1);
+      sc5[1 * MB_INST + 4] = 20.0;
+      sc5[1 * MB_INST + 6] = 1.0;
+      sc5[1 * MB_INST + 7] = 2.0;
+      sc5[1 * MB_INST + 11] = 0.32;
+      sc5[1 * MB_INST + 14] = -1.0;
+      sc5[1 * MB_INST + 15] = 1.0;
+      sc5[1 * MB_INST + 21] = 4.0;
+      rect_at(sc5 + 2 * MB_INST, 152, 112, 16, 16, 10, 0.68, 0.68, 0.68, 0);
+      sc5[2 * MB_INST + 4] = 4.0;
+      sc5[2 * MB_INST + 12] = 0.1;
+      sc5[2 * MB_INST + 13] = 0.5;
+      sc5[2 * MB_INST + 14] = 0.9;
+      sc5[2 * MB_INST + 15] = 0.5;
+      sc5[2 * MB_INST + 21] = 160.0;
+      sc5[2 * MB_INST + 22] = 120.0;
+      sc5[2 * MB_INST + 23] = 40.0;
+      glass_forget();
+      for (int k = 0; k < 4; k++) {
+        mb_host_render_dirty(0, 0, 400, 300);
+        mb_render_present(sc5, 3, 1.0, 1.0, 1.0);
+        present_drain();
+      }
+      int icon_bright[3];
+      pixel_at(160, 120, icon_bright);
+      CHECK(icon_bright[0] >= 235 && icon_bright[1] >= 235 && icon_bright[2] >= 235);
+      sc5[0 * MB_INST + 8] = sc5[0 * MB_INST + 9] = sc5[0 * MB_INST + 10] = 0.01;
+      glass_forget();
+      for (int k = 0; k < 4; k++) {
+        mb_host_render_dirty(0, 0, 400, 300);
+        mb_render_present(sc5, 3, 0.01, 0.01, 0.01);
+        present_drain();
+      }
+      int icon_dark[3];
+      pixel_at(160, 120, icon_dark);
+      CHECK(icon_dark[0] >= 150 && icon_dark[0] <= 195);
+
+      if (failed == f0) {
+        printf("apple_render_veil_test: dark_glass_adaptive_ink_and_cur_mask ok (bright_dk=%d dark_dk=%d bright_lt=%d overlap_lt=%d patch_dk=%d icon=%d/%d)\n",
+               bright_dk[0], dark_dk[0], bright_lt[0], overlap_lt[0], patch_dk[0], icon_bright[0], icon_dark[0]);
+      }
     }
   }
   if (!failed) printf("apple_render_veil_test: OK\n");
