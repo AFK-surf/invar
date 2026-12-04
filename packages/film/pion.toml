@@ -13,6 +13,7 @@ ui = { path = "../ui" }
 [dev-dependencies]
 paint = { path = "../paint" }
 pixels = { path = "../pixels" }
+headless = { path = "../headless" }
 
 [link.macos]
 c_sources = [
