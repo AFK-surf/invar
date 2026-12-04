@@ -1975,7 +1975,7 @@ function buildHtmlPage(programs) {
             [gFringe, gTop[0], gMid[0], gMid[2], gBot[2], gCornerOut, gCornerIn[0], gCornerIn[2], inSharpTop, inSharpSide, inSharpMid, inSoftTop, inSoftOut, in2SharpTop, in2SharpSide, in2SharpMid, in2SoftTop, in2SoftOut],
             'fringe [85..125], topR>=230, midRB [115..140], botB>=230, cornerOut==0, cornerInRB [115..140], sharpTop>=230/side<=2/mid==0, softTop>=100/out==0, FS(2)==FS(-1)');
 
-          // V19: Offscreen layer FBO capture (MB_LAYER_TEX) + WebGL2 flip_layer_uvs (v0=1, dv=-1) + circular clip_out (orc < 0).
+          // V19: Shader-level WebGL2 FBO offscreen layer sampling with flipped-UV (v0=1, dv=-1) + circular clip_out (orc < 0).
           const layerTex = gl.createTexture();
           gl.activeTexture(gl.TEXTURE1);
           gl.bindTexture(gl.TEXTURE_2D, layerTex);
@@ -2058,7 +2058,7 @@ function buildHtmlPage(programs) {
     }
 
     report = {
-      ok: passed === programs.length && drawPassed === drawChecks.length && drawChecks.length > 0 && vectorsPassed === vectorResults.length && vectorResults.length === 20,
+      ok: passed === programs.length && drawPassed === drawChecks.length && drawChecks.length > 0 && vectorsPassed === vectorResults.length && vectorResults.length === 21,
       passed,
       total: programs.length,
       drawPassed,
