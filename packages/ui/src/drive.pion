@@ -516,11 +516,12 @@ fn reachable(c : Ctx, what : String) -> Array[(Double, Double)] {
             Some(q) => at.push(q)
             Option::None => ()
           }
-        } else if arr_any(hits, fn(w) { w.4 && w.2 != h.2 && tree.holds(h.2, w.2) && tree.points_cut_between(h.2, w.2) }) &&
+        } else if tree.press_or_drag_of(h.2) &&
                   !arr_any(hits, fn(w) { w.4 && w.2 != h.2 && tree.holds(h.2, w.2) && !tree.points_cut_between(h.2, w.2) }) {
           // INVAR-EXT: a label-matched interactive ancestor whose matching word descendants are all behind points(false)
           // remains tappable only where the press resolves directly to that ancestor itself (never an enclosing container
-          // or unrelated child control), while visibility queries (tree_on_screen_nodes) keep exact 1-hit deduplication.
+          // or unrelated child control), while non-interactive containers short-circuit before grid scanning and
+          // visibility queries (tree_on_screen_nodes) keep exact 1-hit deduplication.
           match tree_reach_own_point(c, tree, h.2, h.0, h.1, h.3) {
             Some(q) => at.push(q)
             Option::None => ()

@@ -226,27 +226,37 @@ test "drive_points 07: labeled button whose inner text sets points(false) direct
   t.dispose()
 }
 
-test "drive_points 08: non-interactive labeled Group over clickable root does not hijack tap to root" {
+test "drive_points 08: non-interactive labeled Group over clickable root does not hijack tap or grid-scan" {
   let root_clicks = mbt_compat::ref_new(0)
-  let t = Tester::new(fn(_c) { }, w=400.0, h=200.0)
+  let t = Tester::new(fn(_c) { }, w=1024.0, h=768.0)
   t.check_looks(false)
   set_view_app(fn(root) {
-    root.width(.Is(Some(400.0))).height(.Is(Some(200.0))).on_press(fn() { root_clicks.v = root_clicks.v + 1 }) |> ignore
+    root.width(.Is(Some(1024.0))).height(.Is(Some(768.0))).on_press(fn() { root_clicks.v = root_clicks.v + 1 }) |> ignore
     root.box(fn(grp) {
       grp
-      .offset(.Is((120.0, 60.0)))
-      .width(.Is(Some(120.0)))
-      .height(.Is(Some(40.0)))
+      .width(.Is(Some(1024.0)))
+      .height(.Is(Some(768.0)))
       .says(.Is(Some(view::said(view::Role::Group, label="Save"))))
       |> ignore
       grp.box(fn(lbl) {
-        lbl.points(.Is(false)).words(.Is("Save"), look=view::words_plain) |> ignore
+        lbl.offset(.Is((120.0, 60.0))).width(.Is(Some(120.0))).height(.Is(Some(40.0))).points(.Is(false)).words(.Is("Save"), look=view::words_plain) |> ignore
       })
       |> ignore
     })
     |> ignore
   })
   t.draw()
+  let walked_before = match view_app.v {
+    Some(tree) => tree.work().found_walked
+    Option::None => 0
+  }
+  let pts = reachable(g(), "Save")
+  let walked_after = match view_app.v {
+    Some(tree) => tree.work().found_walked
+    Option::None => 0
+  }
+  dp_assert(pts.length() == 0, "non-interactive Group(label='Save') must produce 0 reachable points, got \{pts.length()}")
+  dp_assert(walked_after - walked_before < 5000, "non-interactive 1024x768 Group must skip 4pt grid scan (found_walked delta=\{walked_after - walked_before})")
   let log = t.drive("timeout 100\ntap Save")
   dp_assert(log.contains("EXIT 1"), "non-interactive Group(label='Save') with points(false) text must NOT route tap to clickable root, log=" + log.join("; "))
   dp_assert(root_clicks.v == 0, "root on_press must remain 0, got \{root_clicks.v}")
