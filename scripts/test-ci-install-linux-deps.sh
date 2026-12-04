@@ -13,6 +13,7 @@ mkdir -p "$DEBS"
 touch \
   "$DEBS/libgtk-4-dev_4.14.2+ds-1ubuntu1_amd64.deb" \
   "$DEBS/libx11-6_2%3a1.8.7-1build1_amd64.deb" \
+  "$DEBS/libkrb5-3_1.22.1-2ubuntu4.3_amd64v3.deb" \
   "$DEBS/libc6_2.39-0ubuntu8.3_amd64.deb" \
   "$DEBS/libmount1_2.39.3-9ubuntu6.2_amd64.deb" \
   "$DEBS/lld_1%3a18.0-59~exp2_amd64.deb" \
@@ -26,6 +27,7 @@ STATUS="$TMP_DIR/status.tsv"
 cat > "$STATUS" <<'EOF'
 libgtk-4-dev	amd64	4.14.2+ds-1ubuntu1	install ok installed
 libx11-6	amd64	2:1.8.7-1build1	install ok installed
+libkrb5-3	amd64	1.22.1-2ubuntu4.3	install ok installed
 libc6	amd64	2.39-0ubuntu8.4	install ok installed
 libmount1	amd64	2.39.3-9ubuntu6.1	install ok installed
 ffmpeg	amd64	7:6.1.1-3ubuntu5	deinstall ok config-files
@@ -52,7 +54,7 @@ if [ "$NAMES" != "$EXPECTED" ]; then
   exit 1
 fi
 
-grep -q "5/10 to install (5 already installed or newer)" "$TMP_DIR/err.log" || {
+grep -q "5/11 to install (6 already installed or newer)" "$TMP_DIR/err.log" || {
   echo "FAIL: unexpected stderr summary:" >&2
   cat "$TMP_DIR/err.log" >&2
   exit 1

@@ -243,12 +243,14 @@ fi
 
 (
   set -euo pipefail
+  SECONDS=0
   echo "==> Kept groups (groups.h) unit test"
   if [ "$REUSE_OK" -ne 1 ]; then
     $CC -O1 -g -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover=all \
       -Ipackages/host/native packages/host/native/groups_test.c -o "$OUT_DIR/groups_test" -lm
   fi
   "$OUT_DIR/groups_test"
+  echo "  [timing] groups_test: ${SECONDS}s"
 ) > "$TEST_LOG_DIR/groups_test.log" 2>&1 &
 PID_GROUPS=$!
 
@@ -270,6 +272,7 @@ PID_PREMUL=$!
 
 (
   set -euo pipefail
+  SECONDS=0
   echo "==> GLES3 renderer (gles_render.h) llvmpipe regression test"
   if [ "$REUSE_OK" -ne 1 ]; then
     $CC -O2 -Wall -Wextra -Wno-unused-function -Wno-unused-parameter \
@@ -277,6 +280,7 @@ PID_PREMUL=$!
       packages/host/tests/gles_render_test.c -o "$OUT_DIR/gles_render_test" $EPOXY_ZLIB_FLAGS -lm
   fi
   LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe "$OUT_DIR/gles_render_test"
+  echo "  [timing] gles_render_test: ${SECONDS}s"
 ) > "$TEST_LOG_DIR/gles_render_test.log" 2>&1 &
 PID_GLES=$!
 
@@ -309,6 +313,7 @@ PID_TEXT=$!
 
 (
   set -euo pipefail
+  SECONDS=0
   echo "==> Linux launch (linux_launch.h), updater (linux_update.h), stream pacing (stream_pace.h) and frame pacing (frame_pace.h) unit tests"
   if [ "$REUSE_OK" -ne 1 ]; then
     $CC -O2 -Wall -Wextra -Werror -std=c11 -Ipackages/host/native \
@@ -368,6 +373,7 @@ EOF
   fi
   "$OUT_DIR/stream_pace_test"
   "$OUT_DIR/frame_pace_test"
+  echo "  [timing] pace_launch_updater_tests: ${SECONDS}s"
 ) > "$TEST_LOG_DIR/pace_launch_test.log" 2>&1 &
 PID_PACE=$!
 

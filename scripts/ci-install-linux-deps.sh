@@ -161,6 +161,8 @@ for p in paths:
     pkg, raw_ver, arch = m.group(1), m.group(2), m.group(3)
     ver = urllib.parse.unquote(raw_ver)
     inst_ver = installed.get((pkg, arch))
+    if inst_ver is None and arch.startswith("amd64") and arch != "amd64":
+        inst_ver = installed.get((pkg, "amd64"))
     if inst_ver is None and arch == "all":
         entries = installed_any.get(pkg)
         if entries:
@@ -195,11 +197,20 @@ if [ "$CACHE_HIT" = "true" ] && ls "$DEBS_DIR"/*.deb >/dev/null 2>&1; then
 
   INSTALL_OK=1
   if [ "${#FILTERED_DEBS[@]}" -gt 0 ]; then
+    EMPTY_LISTS="$(mktemp -d)"
+    trap 'rm -rf "$EMPTY_LISTS"' EXIT
+    # Isolate apt-get from /var/lib/apt/lists and sources.list so it resolves strictly
+    # against /var/lib/dpkg/status + the local cached .deb set in one topological pass.
     sudo ${NICE_PREFIX[@]+"${NICE_PREFIX[@]}"} env DEBIAN_FRONTEND=noninteractive \
       apt-get install -y -q --no-download --no-install-recommends \
+      -o Dir::State::Lists="$EMPTY_LISTS" \
+      -o Dir::Etc::sourcelist=/dev/null \
+      -o Dir::Etc::sourceparts=- \
       -o Dpkg::Options::="--force-unsafe-io" \
       -o Dpkg::Options::="--force-confold" \
       "${FILTERED_DEBS[@]}" || INSTALL_OK=0
+    rm -rf "$EMPTY_LISTS"
+    trap - EXIT
   fi
 
   APT_OK=1
