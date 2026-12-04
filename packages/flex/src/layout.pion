@@ -820,7 +820,8 @@ fn size_uncached(node : Node, kw : Double, kh : Double, aw : Double, ah : Double
       s.come_now = now
       let wide = come_height(s, natural)
       if known(wide) {
-        size_uncached(node, natural, kh, aw, ah, cb_w, cb_h, perform) |> ignore
+        // INVAR-EXT: lay out come_across children in max(natural, wide) so shrinking centered content stays centered while growing content clips cleanly from natural width
+        size_uncached(node, fmax(natural, wide), kh, aw, ah, cb_w, cb_h, perform) |> ignore
         return wide
       }
     } else if perform && s.come_k < 1.0 && s.come_whole > kw {

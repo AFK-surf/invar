@@ -19,8 +19,9 @@ import "signals"
 // its column's one way (flex's ComeGroup, Tree::come_group_join), in a page's list's foot the list's; alone, as its
 // spec says, else a Move by how far. Come out the same height, nothing, nothing kept: the declaration is of that one
 // commit, dropped by the change's layout whatever came of it. Not declared, a height change is at once, as ever. What
-// it holds is laid out at the size it comes to from the start, shown through it as it goes; what draws a ground by how
-// tall it shows is given that where it is drawn (View::shown_by).
+// it holds is laid out at the size it comes to from the start down a column (or max(natural, wide) along a row via
+// `across=true`, so shrinking centered content stays centered while growing content clips cleanly), shown through it
+// as it goes; what draws a ground by how tall it shows is given that where it is drawn (View::shown_by).
 
 ///|
 /// In the change the handler it is said in commits, this node coming out another height is for that change's cause:
@@ -33,16 +34,17 @@ import "signals"
 /// holds it, or not laid out in its turn down a column nor along a row its structure said so: Tree::makes_way), it is
 /// a fault (resizes_never_said), said with `loc`, the line that said it: it would only ever change at once.
 
-pub fn View::resizes(self : View, spec? : (Double, (Double) -> Double), foot? : Bool, uncut? : Bool, open_top? : Bool, loc~ : String = "") -> View {
+// INVAR-EXT: add across? : Bool for horizontal row-sibling resize in layout
+pub fn View::resizes(self : View, spec? : (Double, (Double) -> Double), foot? : Bool, uncut? : Bool, open_top? : Bool, across? : Bool, loc~ : String = "") -> View {
   let foot = match foot { Some(__mbt_v) => __mbt_v, None => false }
   let uncut = match uncut { Some(__mbt_v) => __mbt_v, None => false }
   let open_top = match open_top { Some(__mbt_v) => __mbt_v, None => false }
+  let across = match across { Some(__mbt_v) => __mbt_v, None => false }
 
   guard self.live() is Some(n) else { return self }
   let tree = self.tree
-  match tree.resizes_never_said(self.at, loc) {
-    // (no boundary's: what it does is only whether a height goes its way, nothing to show another part for)
-    // (no boundary's: what it does is only whether a height goes its way, nothing to show another part for)
+  match tree.resizes_never_said(self.at, loc, across=across) {
+    // (no boundary's: what it does is only whether a height/width goes its way, nothing to show another part for)
     Some(said) => {
       fault(said)
       return self
@@ -50,16 +52,22 @@ pub fn View::resizes(self : View, spec? : (Double, (Double) -> Double), foot? : 
     Option::None => ()
   }
   let st = n.flex.style
-  // (as tall as last actually placed on screen (n.lh), avoiding mid-flush Tree::measured_now() temporary layout
-  // pollution before sibling structural updates; unplaced nodes fall back to n.flex.height)
-  let from = if n.placed { n.lh } else { n.flex.height }
+  // (as tall/wide as last actually placed on screen (n.lh / n.lw), avoiding mid-flush Tree::measured_now() temporary
+  // layout pollution before sibling structural updates; unplaced nodes fall back to n.flex.height / n.flex.width)
+  let from = if across {
+    if n.placed { n.lw } else { n.flex.width }
+  } else if n.placed {
+    n.lh
+  } else {
+    n.flex.height
+  }
   // (its way and its foot said with it: told outside a change, what comes is measured and its end fixed in
   // View::comes itself)
-  guard self.comes(self, from, 1.0, spec?=spec, foot=foot, uncut=uncut, open_top=open_top) else { return self }
+  guard self.comes(self, from, 1.0, spec?=spec, foot=foot, uncut=uncut, open_top=open_top, across=across) else { return self }
   let at = st.come_at
   // (in a page's list's foot on no way said: what a flight that carries a key in at this moment rises by, if one does
   // (Tree::feet_carried); those of another moment forgotten as one is said)
-  if foot && spec is Option::None && tree.list_of(self.at) != self.at {
+  if !across && foot && spec is Option::None && tree.list_of(self.at) != self.at {
     let resized = tree.motion_aux().feet_resized
     let gone = mbt_compat::ordered_map_iter_lazy(resized).filter(fn(e) { e.1 != at }).map(fn(e) { e.0 }).to_array()
     for g in gone {
@@ -79,6 +87,15 @@ pub fn View::resizes(self : View, spec? : (Double, (Double) -> Double), foot? : 
     })
   })
   self
+}
+
+///|
+/// Whether `self` can resize horizontally along its row (`View::resizes(across=true)`): laid out in its turn in a
+/// non-wrapping row with at least one other room-taking sibling (not absolute, not grown, auto width).
+// INVAR-EXT: expose View::can_resize_across for horizontal row-sibling resize checks
+pub fn View::can_resize_across(self : View) -> Bool {
+  guard self.live() is Some(_) else { return false }
+  self.tree.in_row_with_siblings(self.at)
 }
 
 ///|
@@ -199,16 +216,29 @@ pub fn Tree::holds_to_foot(self : Tree, id : NodeId) -> Bool {
 /// or where it is not known yet (the tree never laid out). Only what its place in the tree decides, whatever the moment:
 /// reduced motion, an answer's change or a height that comes out the same are no fault (they do it at once, or nothing,
 /// as asked), being grown, over what holds it, or laid out by a row it makes no way along is.
-fn Tree::resizes_never_said(self : Tree, at : Int, loc : String) -> Option[String] {
-  if self.last_w < 0.0 || self.makes_way(at) {
+// INVAR-EXT: width-specific diagnostics for View::resizes(across=true)
+fn Tree::resizes_never_said(self : Tree, at : Int, loc : String, across? : Bool) -> Option[String] {
+  let across = match across { Some(__mbt_v) => __mbt_v, None => false }
+  if self.last_w < 0.0 || (if across { self.in_row_with_siblings(at) } else { self.makes_way(at) }) {
     return Option::None
   }
   let n = self.nodes[at]
   let st = n.flex.style
+  let dim = if across { "width" } else { "height" }
   let why = if st.position == flex::PositionType::Absolute {
-    "it is over what holds it (absolute), no turn of its own down a column"
+    if across {
+      "it is over what holds it (absolute), no turn of its own along a row"
+    } else {
+      "it is over what holds it (absolute), no turn of its own down a column"
+    }
   } else if st.grow > 0.0 {
-    "it is grown (grow \{mbt_compat::double_to_string(st.grow)}): as tall as what holds it leaves it, never as tall as it comes out"
+    if across {
+      "it is grown (grow \{mbt_compat::double_to_string(st.grow)}): as wide as what holds it leaves it, never as wide as it comes out"
+    } else {
+      "it is grown (grow \{mbt_compat::double_to_string(st.grow)}): as tall as what holds it leaves it, never as tall as it comes out"
+    }
+  } else if across && st.width_kind() != flex::LEN_AUTO {
+    "it has a width said, not as wide as what it holds comes out"
   } else {
     let mut p = n.parent
     while p >= 0 && self.nodes[p].slot {
@@ -216,6 +246,8 @@ fn Tree::resizes_never_said(self : Tree, at : Int, loc : String) -> Option[Strin
     }
     if p < 0 {
       "it is held by nothing that lays it out"
+    } else if across {
+      "it is not laid out in a non-wrapping row with another room-taking sibling"
     } else {
       "what lays it out is a row, which it makes no way along (no structure of the row said so: View::comes)"
     }
@@ -228,7 +260,7 @@ fn Tree::resizes_never_said(self : Tree, at : Int, loc : String) -> Option[Strin
   } else {
     ", the node made at \{made}"
   }
-  Some("View::resizes said at \{source_place(loc)} of a node whose height can make no way: \{why}\{made_said}; its height changes at once",)
+  Some("View::resizes said at \{source_place(loc)} of a node whose \{dim} can make no way: \{why}\{made_said}; its \{dim} changes at once",)
 }
 
 ///|

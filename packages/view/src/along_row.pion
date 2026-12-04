@@ -69,6 +69,55 @@ fn Tree::along_row_at(self : Tree, at : Int) -> Bool {
 }
 
 ///|
+/// Whether node `at` is laid out in its turn along a non-wrapping row with at least one other room-taking sibling
+/// (not absolute, not grown, auto width), walking up through slots and transparent single-child auto-width wrappers:
+/// what can resize horizontally along its row (`View::resizes(across=true)`).
+// INVAR-EXT: horizontal layout resize eligibility along a non-wrapping row with siblings
+fn Tree::in_row_with_siblings(self : Tree, at : Int) -> Bool {
+  let n = self.nodes[at]
+  if n.flex.style.position == flex::PositionType::Absolute ||
+    n.flex.style.grow > 0.0 ||
+    n.flex.style.width_kind() != flex::LEN_AUTO {
+    return false
+  }
+  let mut cur = at
+  let mut steps = 0
+  while steps < 16 {
+    steps = steps + 1
+    let mut p = self.nodes[cur].parent
+    while p >= 0 && self.nodes[p].slot {
+      p = self.nodes[p].parent
+    }
+    guard p >= 0 else { return false }
+    let ps = self.nodes[p].flex.style
+    let mut item = cur
+    while item >= 0 && self.nodes[item].parent != p {
+      item = self.nodes[item].parent
+    }
+    if ps.direction == flex::FlexDirection::Row {
+      guard ps.wrap == flex::FlexWrap::NoWrap else { return false }
+      for k in self.nodes[p].kids {
+        if k != item && self.takes_room(k) {
+          return true
+        }
+      }
+    }
+    if ps.position == flex::PositionType::Absolute ||
+      ps.grow > 0.0 ||
+      ps.width_kind() != flex::LEN_AUTO {
+      return false
+    }
+    for k in self.nodes[p].kids {
+      if k != item && self.takes_room(k) {
+        return false
+      }
+    }
+    cur = p
+  }
+  false
+}
+
+///|
 /// Whether node `at` makes its way as it comes or goes: down a column (Tree::in_column), or along a row where its
 /// structure said so (Tree::along_row_at).
 fn Tree::makes_way(self : Tree, at : Int) -> Bool {

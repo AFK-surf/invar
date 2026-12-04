@@ -1525,7 +1525,8 @@ fn Tree::resting_in_clip(self : Tree, at : Int) -> ((Double, Double, Double), (D
         } else {
           0
         }
-      } else if self.along_row_at(idx) {
+      // INVAR-EXT: clip horizontally (way=2) for any active come_across resize as well as along_row slots
+      } else if (m.coming && m.flex.style.come_across) || self.along_row_at(idx) {
         2
       } else if m.come_open_top {
         3

@@ -1,0 +1,211 @@
+import "flex"
+import "halt"
+import "signals"
+
+fn ra_assert(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    halt::saying(msg)
+  }
+}
+
+fn ra_near(got : Double, want : Double, msg : String) -> Unit {
+  if (got - want).abs() > 0.6 {
+    halt::saying("\{msg}: got \{got}, want \{want}")
+  }
+}
+
+///|
+test "View::resizes(across=true): shrink, centered content, mid-flight reversal, and zero-delta" {
+  let inner_w = signals::signal(100.0, same=fn(a, b) { a == b })
+  let mut btn_ref : Option[View] = Option::None
+  let mut left_id : Option[NodeId] = Option::None
+  let mut mid_id : Option[NodeId] = Option::None
+  let mut right_id : Option[NodeId] = Option::None
+  let mut now_ms = 0.0
+  let t = Tree::new(
+    fn(root) {
+      let _ = root.box(fn(r) {
+        let _ = r.row(Live::Is(true)).width(Live::Is(Some(300.0)))
+        let _ = r.box(fn(sp) { let _ = sp.grow(Live::Is(1.0)) })
+        let _ = r.box(fn(left) {
+          left_id = Some(left.id())
+          let _ = left.width(Live::Is(Some(40.0))).height(Live::Is(Some(24.0)))
+        })
+        r.show(fn() { true }, at_once=true, fn(wrap) {
+          let b = wrap.box(fn(v) {
+            let _ = v.row(Live::Is(true)).lies_along(Live::Is(Lies::Middle)).padding(Live::Is((10.0, 4.0, 10.0, 4.0)))
+            let _ = v.box(fn(c) {
+              mid_id = Some(c.id())
+              let _ = c.width(Live::By(fn() { Some(inner_w.get()) })).height(Live::Is(Some(16.0)))
+            })
+          })
+          btn_ref = Some(b)
+        })
+        let _ = r.box(fn(right) {
+          right_id = Some(right.id())
+          let _ = right.width(Live::Is(Some(30.0))).height(Live::Is(Some(24.0)))
+        })
+      })
+    },
+    time=fn() { now_ms },
+  )
+  let _ = t.frame(300.0, 200.0, now=0.0)
+  let btn = match btn_ref { Some(b) => b, Option::None => { halt::saying("missing btn"); return } }
+  let lid = match left_id { Some(id) => id, Option::None => { halt::saying("missing left"); return } }
+  let mid = match mid_id { Some(id) => id, Option::None => { halt::saying("missing mid"); return } }
+  let rid = match right_id { Some(id) => id, Option::None => { halt::saying("missing right"); return } }
+
+  ra_assert(btn.can_resize_across(), "button inside transparent show wrapper in row with siblings")
+  let l0 = match t.drawn_of(lid) { Some(p) => p, Option::None => { halt::saying("left not drawn"); return } }
+  let r0 = match t.drawn_of(rid) { Some(p) => p, Option::None => { halt::saying("right not drawn"); return } }
+  ra_near(l0.x, 110.0, "rest left x")
+  ra_near(r0.x, 270.0, "rest right x")
+
+  // Shrink 120 -> 60 (inner_w 100 -> 40): left glides 110 -> 170 and mid stays centered inside btn
+  now_ms = 100.0
+  t.event(100.0, fn() {
+    let _ = btn.resizes(across=true)
+    inner_w.set(40.0)
+  })
+  for m in [100.0, 130.0, 175.0, 225.0] {
+    now_ms = m
+    let _ = t.frame(300.0, 200.0, now=m)
+    let (way, _) = flex::come_way(120.0, 0.0, 60.0, m - 100.0)
+    let lp = match t.drawn_of(lid) { Some(p) => p, Option::None => { halt::saying("left missing"); return } }
+    let mp = match t.drawn_of(mid) { Some(p) => p, Option::None => { halt::saying("mid missing"); return } }
+    ra_near(lp.x, 230.0 - way, "shrink left x")
+    ra_near(mp.x + mp.w / 2.0, 270.0 - way / 2.0, "shrink mid centered")
+    ra_assert(lp.x + 40.0 <= 270.0 - way + 0.5, "no overlap during shrink")
+  }
+
+  // Mid-flight reversal back to 120 at t=225: continuous without jump, glides back, settles at 110
+  let left_at_rev = match t.drawn_of(lid) { Some(p) => p.x, Option::None => { halt::saying("rev left missing"); return } }
+  now_ms = 225.0
+  t.event(225.0, fn() {
+    let _ = btn.resizes(across=true)
+    inner_w.set(100.0)
+  })
+  let _ = t.frame(300.0, 200.0, now=225.0)
+  let rev_start = match t.drawn_of(lid) { Some(p) => p.x, Option::None => { halt::saying("rev start missing"); return } }
+  ra_near(rev_start, left_at_rev, "reversal start continuous")
+
+  now_ms = 350.0
+  let _ = t.frame(300.0, 200.0, now=350.0)
+  let left_mid_grow = match t.drawn_of(lid) { Some(p) => p.x, Option::None => { halt::saying("mid grow missing"); return } }
+  ra_assert(left_mid_grow > 110.5 && left_mid_grow < left_at_rev, "growing glides back smoothly")
+
+  now_ms = 1200.0
+  let _ = t.frame(300.0, 200.0, now=1200.0)
+  let settled = match t.drawn_of(lid) { Some(p) => p.x, Option::None => { halt::saying("settled missing"); return } }
+  ra_near(settled, 110.0, "reversal settled")
+
+  // Zero-delta resizes(across=true) cancels cleanly without keeping clock active
+  now_ms = 1300.0
+  t.event(1300.0, fn() { let _ = btn.resizes(across=true) })
+  let _ = t.frame(300.0, 200.0, now=1300.0)
+  ra_assert(!t.clock_read(), "zero-delta resizes(across=true) leaves no clock read")
+}
+
+///|
+test "View::resizes(across=true) rejects column, fixed-width, and lone row nodes with width diagnostics" {
+  let mut col_child : Option[View] = Option::None
+  let mut fixed_child : Option[View] = Option::None
+  let mut alone_child : Option[View] = Option::None
+  let mut now_ms = 0.0
+  let t = Tree::new(
+    fn(root) {
+      col_child = Some(root.box(fn(b) { let _ = b.height(Live::Is(Some(20.0))) }))
+      let _ = root.box(fn(r) {
+        let _ = r.row(Live::Is(true))
+        fixed_child = Some(r.box(fn(b) { let _ = b.width(Live::Is(Some(60.0))).height(Live::Is(Some(20.0))) }))
+        let _ = r.box(fn(s) { let _ = s.width(Live::Is(Some(20.0))).height(Live::Is(Some(20.0))) })
+      })
+      let _ = root.box(fn(r) {
+        let _ = r.row(Live::Is(true))
+        alone_child = Some(r.box(fn(b) { let _ = b.height(Live::Is(Some(20.0))) }))
+      })
+    },
+    time=fn() { now_ms },
+  )
+  let _ = t.frame(300.0, 200.0, now=0.0)
+  let c1 = match col_child { Some(v) => v, Option::None => { halt::saying("c1"); return } }
+  let c2 = match fixed_child { Some(v) => v, Option::None => { halt::saying("c2"); return } }
+  let c3 = match alone_child { Some(v) => v, Option::None => { halt::saying("c3"); return } }
+  ra_assert(!c1.can_resize_across(), "column child cannot resize across")
+  ra_assert(!c2.can_resize_across(), "fixed-width row child cannot resize across")
+  ra_assert(!c3.can_resize_across(), "lone row child cannot resize across")
+
+  let faults : Array[String] = []
+  faults_stop.v = false
+  fault_told.v = Some(fn(s) { faults.push(s) })
+  now_ms = 100.0
+  t.event(100.0, fn() {
+    let _ = c1.resizes(across=true, loc="resizes_across_test:col")
+    let _ = c2.resizes(across=true, loc="resizes_across_test:fixed")
+    let _ = c3.resizes(across=true, loc="resizes_across_test:alone")
+  })
+  faults_stop.v = true
+  fault_told.v = Option::None
+  ra_assert(faults.length() == 3, "expected 3 width diagnostics")
+  for s in faults {
+    ra_assert(s.contains("whose width can make no way"), "expected width diagnostic: \{s}")
+  }
+  ra_assert(faults[0].contains("non-wrapping row with another room-taking sibling"), "column diagnostic reason")
+  ra_assert(faults[1].contains("fixed") || faults[1].contains("own") || faults[1].contains("said"), "fixed-width diagnostic reason: \{faults[1]}")
+  ra_assert(faults[2].contains("non-wrapping row with another room-taking sibling"), "lone-row diagnostic reason")
+}
+
+///|
+test "View::resizes(across=true) clips horizontally during grow and clears clip at rest" {
+  let wide = signals::signal(false, same=fn(a, b) { a == b })
+  let mut box_v : Option[View] = Option::None
+  let mut box_id : Option[NodeId] = Option::None
+  let mut now_ms = 0.0
+  let t = Tree::new(
+    fn(root) {
+      let _ = root.box(fn(r) {
+        let _ = r.row(Live::Is(true)).width(Live::Is(Some(400.0)))
+        box_v = Some(
+          r.box(fn(b) {
+            box_id = Some(b.id())
+            let _ = b.height(Live::Is(Some(32.0)))
+            let _ = b.box(fn(inner) {
+              let _ = inner
+                .width(Live::By(fn() { if wide.get() { Some(180.0) } else { Some(100.0) } }))
+                .height(Live::Is(Some(16.0)))
+            })
+          }),
+        )
+        let _ = r.box(fn(sib) {
+          let _ = sib.width(Live::Is(Some(50.0))).height(Live::Is(Some(32.0)))
+        })
+      })
+    },
+    time=fn() { now_ms },
+  )
+  let _ = t.frame(400.0, 200.0, now=0.0)
+  let bv = match box_v { Some(v) => v, Option::None => { halt::saying("bv"); return } }
+  let bid = match box_id { Some(id) => id, Option::None => { halt::saying("bid"); return } }
+
+  let b0 = match t.drawn_of(bid) { Some(p) => p, Option::None => { halt::saying("b0"); return } }
+  ra_near(b0.w, 100.0, "rest width before grow")
+  ra_assert(!b0.clips && !b0.clips_self, "at rest must not clip")
+
+  now_ms = 100.0
+  t.event(100.0, fn() {
+    wide.set(true)
+    let _ = bv.resizes(across=true)
+  })
+  let _ = t.frame(400.0, 200.0, now=100.0)
+  now_ms = 140.0
+  let _ = t.frame(400.0, 200.0, now=140.0)
+  let b_mid = match t.drawn_of(bid) { Some(p) => p, Option::None => { halt::saying("b_mid"); return } }
+  ra_assert(b_mid.w > 100.5 && b_mid.w < 179.5, "mid-flight grow width must be between 100 and 180")
+  ra_assert(b_mid.clips && b_mid.clips_self && b_mid.clips_way == 2, "mid-flight grow must clip horizontally (clips_way == 2)")
+
+  now_ms = 1200.0
+  let _ = t.frame(400.0, 200.0, now=1200.0)
+  let b_end = match t.drawn_of(bid) { Some(p) => p, Option::None => { halt::saying("b_end"); return } }
+  ra_near(b_end.w, 180.0, "settled grow width")
+  ra_assert(!b_end.clips && !b_end.clips_self, "settled grow must clear clip")
+}

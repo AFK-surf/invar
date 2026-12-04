@@ -12920,13 +12920,15 @@ fn View::come_back(self : View, v : View) -> Unit {
 /// as it is measured here, below: said after, its curve was run to a Move's end by how far, not its own). `anew`: from
 /// `from` still, at rest, on a way it set out on at this same moment (a show's in the place of one closing its way at
 /// it: View::goes), which has had it nowhere yet.
-fn View::comes(self : View, v : View, from : Double, to : Double, stays? : Bool, fill? : Bool, spec? : (Double, (Double) -> Double), foot? : Bool, anew? : Bool, uncut? : Bool, open_top? : Bool) -> Bool {
+// INVAR-EXT: support across? : Bool on View::comes for View::resizes(across=true)
+fn View::comes(self : View, v : View, from : Double, to : Double, stays? : Bool, fill? : Bool, spec? : (Double, (Double) -> Double), foot? : Bool, anew? : Bool, uncut? : Bool, open_top? : Bool, across? : Bool) -> Bool {
   let stays = match stays { Some(__mbt_v) => __mbt_v, None => false }
   let fill = match fill { Some(__mbt_v) => __mbt_v, None => false }
   let foot = match foot { Some(__mbt_v) => __mbt_v, None => false }
   let anew = match anew { Some(__mbt_v) => __mbt_v, None => false }
   let uncut = match uncut { Some(__mbt_v) => __mbt_v, None => false }
   let open_top = match open_top { Some(__mbt_v) => __mbt_v, None => false }
+  let across = match across { Some(__mbt_v) => __mbt_v, None => false }
 
   let tree = self.tree
   // (in a block of a page's list said `flips`: there at once, the list setting it out with the rest of its column)
@@ -12959,7 +12961,7 @@ fn View::comes(self : View, v : View, from : Double, to : Double, stays? : Bool,
   !signals::untracked(tree.motion_reduced) &&
   // (in what is laid out nowhere (a page under the one on top): there at once, as it is shown again (Tree::nowhere_at))
   !tree.nowhere_at(self.at) &&
-  tree.makes_way(v.at) &&
+  (if across { tree.in_row_with_siblings(v.at) } else { tree.makes_way(v.at) }) &&
   !tree.holds_shared(v.at, stays_ok=uncut || open_top) &&
   // (made or let go as an answer told it, a block given another key or woken: at once, answering.mbt; but one on a
   // way a cause set it on, turned back by an answer (a show's shown again as it closes), turns back on that way as
@@ -12977,8 +12979,8 @@ fn View::comes(self : View, v : View, from : Double, to : Double, stays? : Bool,
   let st = n.flex.style
   let at = tree.cause_now()
   tree.way_set(v.at, if to <= 0.0 { "closes" } else { "comes" }, at)
-  // (along a row its structure said so: its width's way, Style's come_across)
-  st.come_across = !tree.in_column(v.at)
+  // (along a row its structure or resizes(across=true) said so: its width's way, Style's come_across)
+  st.come_across = across || !tree.in_column(v.at)
   // (set off again on its way: from where that way had it at this moment and as fast, not from rest, stopped dead as
   // it turned. Its end and how tall it goes to are known by then whether a frame was drawn since or not: going, it goes
   // to nothing, said with it (below); coming, it is measured as the change that said it is over (after_flush, below).
@@ -16480,7 +16482,8 @@ fn Tree::made_again_inner(self : Tree, at : Int, already_touched : Bool) -> Unit
       } else {
         0
       }
-    } else if self.along_row_at(at) {
+    // INVAR-EXT: clip horizontally (way=2) for any active come_across resize as well as along_row slots
+    } else if (n.coming && n.flex.style.come_across) || self.along_row_at(at) {
       2
     } else if n.come_open_top {
       3
