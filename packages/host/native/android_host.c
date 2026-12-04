@@ -1427,7 +1427,7 @@ int32_t mb_host_reduce_motion(void) {
 // onDrawFrame); ready or failed once per item, a ready one told again as a new context has it uploaded anew. Also
 // (Native.tell) what the pickers gave, the gallery read, marks drawn, a video's frame grabbed, an update's progress: the
 // kinds named as src/ui/hostcall.mbt's outside_* and Native.java's OUTSIDE_*.
-enum { MB_OUTSIDE_IMAGE = 1, MB_OUTSIDE_VIEW = 2, MB_OUTSIDE_POSTED = 11, MB_OUTSIDE_STREAMED = 12, MB_OUTSIDE_SPACE = 18, MB_OUTSIDE_KEY_UP = 19 };
+enum { MB_OUTSIDE_IMAGE = 1, MB_OUTSIDE_VIEW = 2, MB_OUTSIDE_POSTED = 11, MB_OUTSIDE_STREAMED = 12 };
 static void (*outside_cb)(int32_t, int32_t, int32_t);
 int32_t mb_host_set_outside(void (*f)(int32_t, int32_t, int32_t)) {
   outside_cb = f;

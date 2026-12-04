@@ -1,194 +1,328 @@
-// Comprehensive unit, focus-chain, modal-isolation, lifecycle/leak, and end-to-end tests
-// for `packages/ui/src/key_up.pion`.
+// Regression & adversarial tests for cross-platform `key-up` routing:
+//   - `ui::on_key_up`, `ui::on_window_key_up`, `ui::view_key_up`, `Tester::key_release`
+//   - Paired key-down -> key-up targeting (including focus shift mid-hold)
+//   - Focus-chain priority (including reverse registration), bubbling, consumption, modifier sync
+//   - Modal isolation (both stacked & same-stack `View::modal`), z-stack & `topmost_from` draw order
+//   - Focused `Field` `within` scoping (no leak to unrelated siblings), pressless skip, in-place replacement
+//   - 200x mount/unmount leak check, mid-dispatch unmount (focus-chain + others), window listener disposal,
+//     re-entrant registration, dead view no-op, and secondary window `window_gone` cleanup.
 
+import "mbt_compat"
 import "signals"
 import "view"
 
 fn ku_assert(cond : Bool, msg : String) -> Unit {
   if !cond {
-    panic("key_up_test: " + msg)
+    panic(msg)
   }
 }
 
-test "key_up: focus-chain priority, bubbling, consumption, and modifier sync" {
+test "key_up: focus-chain priority (reverse reg), bubbling, consumption, and modifier sync" {
   let log : Array[String] = []
-  let child_consume = signals::ref_new(true)
+  let consume_child = signals::ref_new(false)
   let t = Tester::tree(fn(root : view::View) {
     let _ = root.box(fn(parent : view::View) {
-      let _ = on_key_up(parent, fn(k : view::Key) -> Bool {
-        log.push("parent:\{k.code}:\{k.mods}")
-        true
-      })
       let _ = parent.box(fn(child : view::View) {
-        let _ = child.width(view::Live::Is(Some(100.0)))
+        let _ = child.width(view::Live::Is(Some(80.0)))
         .height(view::Live::Is(Some(40.0)))
-        .focusable(view::Live::Is(true))
+        .focusable(view::Live::Is(true), keys=0)
+        // Register child BEFORE parent to prove depth ordering does not depend on registration order.
         let _ = on_key_up(child, fn(k : view::Key) -> Bool {
           log.push("child:\{k.code}:\{k.mods}")
-          child_consume.v
+          consume_child.v
         })
+      })
+      let _ = on_key_up(parent, fn(k : view::Key) -> Bool {
+        log.push("parent:\{k.code}:\{k.mods}")
+        false
       })
     })
     let _ = root.box(fn(sib : view::View) {
       let _ = on_key_up(sib, fn(k : view::Key) -> Bool {
         log.push("sib:\{k.code}:\{k.mods}")
-        true
+        false
       })
     })
   })
-
-  // Focus child via Tab.
+  // Focus `child` via Tab.
   t.key(key_tab)
-  // 1. Child consumes key_up -> parent and sibling are NOT invoked.
-  t.key_up(key_space, mods=mod_shift | mod_cmd)
-  ku_assert(log.length() == 1 && log[0] == "child:1032:9", "focused child consumed key_up first: got \{log.length()}")
-  ku_assert(key_modifiers() == (mod_shift | mod_cmd), "key_modifiers synced on key_up")
+  t.key_release(key_space, mods=mod_shift | mod_cmd)
+  ku_assert(log.length() == 3, "expected 3 handlers on unconsumed bubble, got \{log.length()}")
+  ku_assert(log[0] == "child:1032:9", "focused child runs first, got \{log[0]}")
+  ku_assert(log[1] == "parent:1032:9", "ancestor runs second, got \{log[1]}")
+  ku_assert(log[2] == "sib:1032:9", "sibling runs last, got \{log[2]}")
+  ku_assert(key_modifiers() == (mod_shift | mod_cmd), "key_modifiers synced from key_release")
 
-  // 2. Child declines (returns false) -> bubbles to focused parent (before sibling!).
-  child_consume.v = false
   log.clear()
-  t.key_up(key_of_char('k'), mods=mod_ctrl)
-  ku_assert(log.length() == 2 && log[0] == "child:1107:2" && log[1] == "parent:1107:2", "bubbled child -> parent, stopped before sibling")
-  ku_assert(key_modifiers() == mod_ctrl, "key_modifiers updated to Ctrl")
+  consume_child.v = true
+  t.key_release(key_of_char('k'), mods=mod_ctrl)
+  ku_assert(log.length() == 1 && log[0] == "child:1107:2", "consuming child stops bubbling")
+  ku_assert(key_modifiers() == mod_ctrl, "key_modifiers updated on second key_release")
 
-  // 3. Code 0 updates modifiers without dispatching key_up handlers.
+  // code == 0 still updates modifiers without invoking key-up handlers.
   log.clear()
-  t.key_up(0, mods=0)
-  ku_assert(log.length() == 0 && key_modifiers() == 0, "code 0 cleared modifiers without firing key_up")
-
+  t.key_release(0, mods=0)
+  ku_assert(log.length() == 0, "code=0 must not invoke key_up handlers")
+  ku_assert(key_modifiers() == 0, "code=0 cleared key_modifiers")
   t.dispose()
-  let (trees, nodes, wins) = key_up_debug_counts()
-  ku_assert(trees == 0 && nodes == 0 && wins == 0, "zero leaked handlers after dispose: (\{trees},\{nodes},\{wins})")
 }
 
-test "key_up: modal isolation, z-stack ordering, pressless skip, and in-place replacement" {
-  let show_modal = signals::signal(false)
+test "key_up: stacked & same-stack modal isolation, z-stack (reverse reg), pressless skip, and replacement" {
   let log : Array[String] = []
+  let show_modal = signals::signal(false)
   let t = Tester::tree(fn(root : view::View) {
-    let _ = root.box(fn(bg : view::View) {
-      // Replace handler in place -> only the second handler should run (never duplicated).
-      let _ = on_key_up(bg, fn(_k : view::Key) -> Bool {
-        log.push("stale")
+    // Register higher-stack overlay BEFORE lower-stack bg to kill stack-sort mutations.
+    let _ = root.box(fn(top_overlay : view::View) {
+      let _ = top_overlay.stacked(view::Live::Is(10))
+      let _ = on_key_up(top_overlay, fn(k : view::Key) -> Bool {
+        log.push("top:\{k.code}")
         false
       })
+    })
+    let _ = root.box(fn(bg : view::View) {
+      let _ = on_key_up(bg, fn(_k : view::Key) -> Bool {
+        log.push("stale-bg")
+        false
+      })
+      // In-place replacement: stale handler must never fire.
       let _ = on_key_up(bg, fn(k : view::Key) -> Bool {
         log.push("bg:\{k.code}")
-        true
+        false
       })
     })
     let _ = root.box(fn(disabled_box : view::View) {
       let _ = disabled_box.presses(view::Live::Is(false))
       let _ = on_key_up(disabled_box, fn(k : view::Key) -> Bool {
-        log.push("pressless:\{k.code}")
-        true
-      })
-    })
-    let _ = root.box(fn(top_overlay : view::View) {
-      let _ = top_overlay.stacked(view::Live::Is(10))
-      let _ = on_key_up(top_overlay, fn(k : view::Key) -> Bool {
-        log.push("overlay:\{k.code}")
+        log.push("disabled:\{k.code}")
         false
       })
     })
     let _ = root.show(fn() { show_modal.get() }, fn(host : view::View) {
-      let _ = host.modal(view::Live::Is(true)).stacked(view::Live::Is(20))
+      let _ = host.stacked(view::Live::Is(20)).modal(view::Live::Is(true))
       let _ = on_key_up(host, fn(k : view::Key) -> Bool {
         log.push("modal:\{k.code}")
         false
       })
     })
   })
+  t.key_release(key_enter)
+  ku_assert(log.length() == 2 && log[0] == "top:7" && log[1] == "bg:7", "higher z-stack fires before lower regardless of reg order, pressless skipped")
 
-  // Without modal: stacked(10) overlay runs before bg; pressless is skipped; stale replaced handler never runs.
-  t.key_up(key_enter)
-  ku_assert(log.length() == 2 && log[0] == "overlay:7" && log[1] == "bg:7", "overlay(stack 10) -> bg, skipped pressless & stale")
-
-  // Open modal: background & lower overlay MUST NOT receive key_up even if modal returns false!
+  // Stacked modal blocks lower stacks.
+  log.clear()
   show_modal.set(true)
   t.draw()
-  log.clear()
-  t.key_up(key_escape)
-  ku_assert(log.length() == 1 && log[0] == "modal:17", "modal blocked bg & lower overlay key_up")
+  t.key_release(key_escape)
+  ku_assert(log.length() == 1 && log[0] == "modal:17", "stacked modal blocks lower layers")
 
-  // Close modal -> unmount cleans up modal handler automatically.
+  // Closing modal restores normal routing.
+  log.clear()
   show_modal.set(false)
   t.draw()
-  log.clear()
-  t.key_up(key_enter)
-  ku_assert(log.length() == 2 && log[0] == "overlay:7" && log[1] == "bg:7", "after modal unmount, bg receives key_up again")
-
+  t.key_release(key_enter)
+  ku_assert(log.length() == 2 && log[0] == "top:7" && log[1] == "bg:7", "closing modal restores routing")
   t.dispose()
-  let (trees, nodes, wins) = key_up_debug_counts()
-  ku_assert(trees == 0 && nodes == 0 && wins == 0, "clean dispose after modal test")
+
+  // Same-stack modal (View::modal without View::stacked): matches Tree::key_at / Tree::takes_presses.
+  log.clear()
+  let t2 = Tester::tree(fn(root : view::View) {
+    let _ = root.box(fn(outside : view::View) {
+      let _ = outside.on_key(fn(k : view::Key) -> Bool {
+        log.push("down-outside:\{k.code}")
+        false
+      })
+      let _ = on_key_up(outside, fn(k : view::Key) -> Bool {
+        log.push("up-outside:\{k.code}")
+        false
+      })
+    })
+    let _ = root.box(fn(m : view::View) {
+      let _ = m.modal(view::Live::Is(true))
+      let _ = m.on_key(fn(k : view::Key) -> Bool {
+        log.push("down-modal:\{k.code}")
+        false
+      })
+      let _ = on_key_up(m, fn(k : view::Key) -> Bool {
+        log.push("up-modal:\{k.code}")
+        false
+      })
+    })
+  })
+  t2.draw()
+  let _ = view_key(key_escape, 0)
+  t2.key_release(key_escape)
+  ku_assert(!log.contains("down-outside:17"), "same-stack modal blocks key-down outside")
+  ku_assert(!log.contains("up-outside:17"), "same-stack modal blocks key-up outside like key-down")
+  ku_assert(log.contains("up-modal:17"), "same-stack modal still receives key-up inside")
+  t2.dispose()
 }
 
-test "key_up: 200x mount/unmount leak check, mid-dispatch unmount safety, and window listeners" {
-  let visible = signals::signal(false)
+test "key_up: topmost_from draw-order parity and focused Field within scoping" {
+  // Draw-order parity: node A mounted later via `show` (child 0) vs node B (child 1).
+  // Both key-down and key-up must pick B (drawn later / topmost).
+  let log : Array[String] = []
+  let on = signals::signal(false)
+  let t = Tester::tree(fn(root : view::View) {
+    let _ = root.show(fn() { on.get() }, fn(a : view::View) {
+      let _ = a.on_key(fn(k : view::Key) -> Bool {
+        log.push("down-A:\{k.code}")
+        true
+      })
+      let _ = on_key_up(a, fn(k : view::Key) -> Bool {
+        log.push("up-A:\{k.code}")
+        true
+      })
+    })
+    let _ = root.box(fn(b : view::View) {
+      let _ = b.on_key(fn(k : view::Key) -> Bool {
+        log.push("down-B:\{k.code}")
+        true
+      })
+      let _ = on_key_up(b, fn(k : view::Key) -> Bool {
+        log.push("up-B:\{k.code}")
+        true
+      })
+    })
+  })
+  on.set(true)
+  t.draw()
+  let _ = view_key(key_escape, 0)
+  t.key_release(key_escape)
+  ku_assert(log.length() == 2 && log[0] == "down-B:17" && log[1] == "up-B:17",
+    "draw-order parity: key_down and key_up both pick topmost B, got \{log.length()}")
+  t.dispose()
+
+  // Focused Field scoping: key-up must NOT leak to an unrelated sibling, while a wrapper holding the Field still receives it.
+  log.clear()
+  let fld = Field::new()
+  let t2 = Tester::tree(fn(root : view::View) {
+    let _ = root.box(fn(sib : view::View) {
+      let _ = on_key_up(sib, fn(k : view::Key) -> Bool {
+        log.push("up-sib:\{k.code}")
+        false
+      })
+    })
+    let _ = root.box(fn(wrap : view::View) {
+      let _ = on_key_up(wrap, fn(k : view::Key) -> Bool {
+        log.push("up-wrap:\{k.code}")
+        false
+      })
+      let _ = field(wrap, fld, label="F")
+    })
+  })
+  fld.focus()
+  t2.draw()
+  t2.key_release(key_of_char('a'))
+  ku_assert(!log.contains("up-sib:1097"), "focused Field must block key-up leak to unrelated sibling")
+  ku_assert(log.contains("up-wrap:1097"), "ancestor holding focused Field still receives key-up")
+  t2.dispose()
+}
+
+test "key_up: 200x leak check, mid-dispatch unmount (focus-chain + others), window dispose & window_gone" {
+  let mounted = signals::signal(true)
   let log : Array[String] = []
   let t = Tester::tree(fn(root : view::View) {
-    let _ = root.show(fn() { visible.get() }, fn(pane : view::View) {
+    let _ = root.show(fn() { mounted.get() }, fn(pane : view::View) {
       let _ = on_key_up(pane, fn(k : view::Key) -> Bool {
         log.push("pane:\{k.code}")
         false
       })
       let _ = pane.box(fn(inner : view::View) {
+        let _ = inner.width(view::Live::Is(Some(80.0)))
+        .height(view::Live::Is(Some(40.0)))
+        .focusable(view::Live::Is(true), keys=0)
+        // Focused inner disables/unmounts `pane` mid-dispatch and returns false: focus-chain ancestor `pane` must NOT run.
         let _ = on_key_up(inner, fn(k : view::Key) -> Bool {
           log.push("inner:\{k.code}")
-          // Disable/unmount `pane` mid-dispatch -> outer `pane` must NOT run afterwards!
           let _ = pane.presses(view::Live::Is(false))
-          visible.set(false)
+          mounted.set(false)
           false
         })
       })
     })
   })
-
-  // 200x mount/unmount cycle must leave 0 leaked node handlers.
   let mut i = 0
   while i < 200 {
-    visible.set(true)
+    mounted.set(false)
     t.draw()
-    visible.set(false)
+    let (trees0, nodes0, _wins0) = key_up_debug_counts()
+    ku_assert(trees0 == 0 && nodes0 == 0, "unmount cycle \{i} leaked key_up slots: (\{trees0},\{nodes0})")
+    mounted.set(true)
     t.draw()
+    let (trees1, nodes1, _wins1) = key_up_debug_counts()
+    ku_assert(trees1 == 1 && nodes1 == 2, "mount cycle \{i} expected (1,2), got (\{trees1},\{nodes1})")
     i += 1
   }
-  let (t0, n0, w0) = key_up_debug_counts()
-  ku_assert(t0 == 0 && n0 == 0 && w0 == 0, "200x mount/unmount left 0 leaks: (\{t0},\{n0},\{w0})")
 
-  // Mid-dispatch unmount safety: inner unmounts subtree -> pane must not be called.
-  visible.set(true)
-  t.draw()
-  log.clear()
-  t.key_up(key_of_char('a'))
-  ku_assert(log.length() == 1 && log[0] == "inner:1097", "mid-dispatch unmount prevented stale pane invocation")
+  // Focus `inner` so both `inner` and `pane` are on the focus chain; unmounting mid-dispatch must skip `pane`.
+  t.key(key_tab)
+  t.key_release(key_of_char('a'))
+  ku_assert(log.length() == 1 && log[0] == "inner:1097", "mid-dispatch focus-chain unmount prevented stale ancestor invocation")
 
-  // Window-scoped on_window_key_up: LIFO order, self-dispose, idempotent dispose, and Tester::dispose cleanup.
+  // Window-scoped on_window_key_up: LIFO, mid-dispatch cross-dispose (`still_live`), idempotent dispose, and re-entrancy.
   log.clear()
+  let d1_ref : mbt_compat::Ref[() -> Unit] = mbt_compat::ref_new(fn() { () })
   let d1 = on_window_key_up(fn(code : Int, mods : Int) -> Bool {
     log.push("w1:\{code}:\{mods}")
     false
   })
+  d1_ref.v = d1
   let d2 = on_window_key_up(fn(code : Int, mods : Int) -> Bool {
     log.push("w2:\{code}:\{mods}")
+    // Disposing w1 mid-dispatch must prevent w1 from running on this same event.
+    (d1_ref.v)()
     false
   })
-  t.key_up(key_of_char('z'), mods=mod_alt)
-  ku_assert(log.length() == 2 && log[0] == "w2:1122:4" && log[1] == "w1:1122:4", "on_window_key_up runs LIFO")
+  t.key_release(key_of_char('z'), mods=mod_alt)
+  ku_assert(log.length() == 1 && log[0] == "w2:1122:4", "mid-dispatch dispose of w1 skipped stale listener")
   d2()
   d2() // idempotent double-dispose
-  log.clear()
-  t.key_up(key_of_char('z'), mods=0)
-  ku_assert(log.length() == 1 && log[0] == "w1:1122:0", "disposed w2 no longer fires")
-  let _ = d1
 
+  // Secondary window cleanup via window_gone(wid).
+  let prev_win = window_now.now
+  windows_beside.set(2, "test")
+  window_now.now = 2
+  let _ = on_window_key_up(fn(_c : Int, _m : Int) -> Bool { false })
+  let (_ta, _na, w_before) = key_up_debug_counts()
+  ku_assert(w_before == 1, "secondary window listener registered")
+  window_now.now = prev_win
+  window_gone(2)
+  let (_tb, _nb, w_after) = key_up_debug_counts()
+  ku_assert(w_after == 0, "window_gone(2) cleaned secondary window key_up listeners")
+
+  // Re-entrant window listener registration from inside a node handler & dead view no-op.
+  log.clear()
+  let dead_ref : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(None)
+  let t3 = Tester::tree(fn(root : view::View) {
+    let _ = root.box(fn(b : view::View) {
+      dead_ref.v = Some(b)
+      let _ = on_key_up(b, fn(_k : view::Key) -> Bool {
+        let _ = on_window_key_up(fn(c : Int, _m : Int) -> Bool {
+          log.push("late:\{c}")
+          false
+        })
+        false
+      })
+    })
+  })
+  t3.key_release(key_enter)
+  ku_assert(log.length() == 1 && log[0] == "late:7", "re-entrant window listener registered safely")
+  t3.dispose()
+  match dead_ref.v {
+    Some(dead_v) => {
+      let _ = on_key_up(dead_v, fn(_k : view::Key) -> Bool { false })
+    }
+    None => ()
+  }
   t.dispose()
   let (tf, nf, wf) = key_up_debug_counts()
-  ku_assert(tf == 0 && nf == 0 && wf == 0, "dispose cleared remaining window listener: (\{tf},\{nf},\{wf})")
+  ku_assert(tf == 0 && nf == 0 && wf == 0, "dispose + dead view left zero leaked entries: (\{tf},\{nf},\{wf})")
 }
 
-test "key_up: HoldToConfirm end-to-end hold and release cycle" {
+test "key_up: HoldToConfirm paired down-to-up survives mid-hold focus shift" {
   let holding = signals::signal(false)
   let released_count = signals::ref_new(0)
+  let other_got_up = signals::ref_new(0)
   let t = Tester::tree(fn(root : view::View) {
     let _ = root.box(fn(btn : view::View) {
       let _ = btn.width(view::Live::Is(Some(140.0)))
@@ -212,11 +346,22 @@ test "key_up: HoldToConfirm end-to-end hold and release cycle" {
         }
       })
     })
+    let _ = root.box(fn(other : view::View) {
+      let _ = other.width(view::Live::Is(Some(140.0)))
+      .height(view::Live::Is(Some(44.0)))
+      .focusable(view::Live::Is(true), keys=0)
+      let _ = on_key_up(other, fn(_k : view::Key) -> Bool {
+        other_got_up.v = other_got_up.v + 1
+        true
+      })
+    })
   })
-  t.key(key_tab)
-  t.key(key_space)
+  t.key(key_tab) // focus btn
+  t.key(key_space) // start hold on btn
   ku_assert(holding.untracked() && released_count.v == 0, "Space down started hold")
-  t.key_up(key_space)
-  ku_assert(!holding.untracked() && released_count.v == 1, "Space up released hold cleanly")
+  t.key(key_tab) // shift focus to other while Space is still held
+  t.key_release(key_space) // paired target delivers release back to btn first!
+  ku_assert(!holding.untracked() && released_count.v == 1 && other_got_up.v == 0,
+    "paired Space release returned to btn despite focus shift")
   t.dispose()
 }

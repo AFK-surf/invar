@@ -69,6 +69,8 @@ static int ios_named_key_code(UIKeyboardHIDUsage keyCode) {
 
 static int ios_key_up_code(UIKey *key) {
   if (!key) return 0;
+  if (key.keyCode >= UIKeyboardHIDUsageKeyboardLeftControl && key.keyCode <= UIKeyboardHIDUsageKeyboardRightGUI)
+    return 0;
   int named = ios_named_key_code(key.keyCode);
   if (named) return named;
   NSString *chars = key.charactersIgnoringModifiers.lowercaseString;
@@ -86,7 +88,7 @@ static int catch_press(UIPress *p) {
   int named = ios_named_key_code(p.key.keyCode);
   int code = catch_code(named, p.key.charactersIgnoringModifiers, mods);
   if (code) mb_cb.key(code, mods);
-  return code != 0;
+  return code;
 }
 
 #else
@@ -143,23 +145,6 @@ static int mac_named_key_code(unsigned short keyCode) {
   }
 }
 
-static int mac_key_up_code(NSEvent *e, NSEventModifierFlags m) {
-  int named = mac_named_key_code(e.keyCode);
-  if (named) return named;
-  NSString *c = e.charactersIgnoringModifiers.lowercaseString;
-  int code = 0;
-  if (c.length == 1) {
-    unichar ch = [c characterAtIndex:0];
-    if (ch >= 32 && ch != 0x7F && ch < 0xF700) code = 1000 + ch;
-  }
-  if ((m & (NSEventModifierFlagControl | NSEventModifierFlagOption | NSEventModifierFlagCommand)) &&
-      (code < 1032 || code >= 1127)) {
-    int ansi = mac_ansi_char(e.keyCode);
-    if (ansi) code = 1000 + ansi;
-  }
-  return code;
-}
-
 static int catch_key_down(NSEvent *e) {
   NSEventModifierFlags m = e.modifierFlags;
   int mods = ((m & NSEventModifierFlagShift) ? 1 : 0) | ((m & NSEventModifierFlagControl) ? 2 : 0) |
@@ -173,7 +158,7 @@ static int catch_key_down(NSEvent *e) {
     if (ansi) code = 1000 + ansi;
   }
   if (code) mb_cb.key(code, mods);
-  return code != 0;
+  return code;
 }
 
 #endif

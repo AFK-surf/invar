@@ -75,6 +75,14 @@ typedef struct WinSlot {
   // first half
   int ime_active;
   int key_catching;
+  // Physical VK -> exact framework key code dispatched to mb_cb.key on key-down (paired for MB_OUTSIDE_KEY_UP).
+  struct {
+    uint16_t vk;
+    int32_t code;
+  } held_keys[32];
+  int held_key_count;
+  uint16_t cur_down_vk;
+  int cur_down_active;
   double caret[4];
   int marked_len;
   WCHAR high_surrogate;
@@ -715,6 +723,50 @@ static void keys_set_catching(int on) { ws->key_catching = on != 0; }
 // the app keeping itself current: a newer build's installer downloaded, checked, run
 #include "win_update.h"
 
+static void win_held_record(uint16_t vk, int32_t code) {
+  if (!vk || !code) return;
+  for (int i = 0; i < ws->held_key_count; i++) {
+    if (ws->held_keys[i].vk == vk) {
+      ws->held_keys[i].code = code;
+      return;
+    }
+  }
+  if (ws->held_key_count < 32) {
+    ws->held_keys[ws->held_key_count].vk = vk;
+    ws->held_keys[ws->held_key_count].code = code;
+    ws->held_key_count++;
+  }
+}
+
+static int32_t win_held_take(uint16_t vk) {
+  for (int i = 0; i < ws->held_key_count; i++) {
+    if (ws->held_keys[i].vk == vk) {
+      int32_t code = ws->held_keys[i].code;
+      ws->held_keys[i] = ws->held_keys[--ws->held_key_count];
+      return code;
+    }
+  }
+  return 0;
+}
+
+static void win_held_release_all(void) {
+  if (!ws->held_key_count) return;
+  int32_t codes[32];
+  int n = ws->held_key_count;
+  for (int i = 0; i < n; i++) codes[i] = ws->held_keys[i].code;
+  ws->held_key_count = 0;
+  if (outside_cb) {
+    for (int i = 0; i < n; i++) {
+      if (codes[i]) outside_cb(MB_OUTSIDE_KEY_UP, codes[i], 0);
+    }
+  }
+}
+
+static void win_emit_key(int32_t code, int32_t mods) {
+  if (ws->cur_down_active && code != 0) win_held_record(ws->cur_down_vk, code);
+  mb_cb.key(code, mods);
+}
+
 // A paste by key (`mods` the app's Ctrl with what else is held): files on it (Explorer's copied ones) or a picture (PNG,
 // or a bitmap): the app's Ctrl+V (1000 + v), which reads the clipboard for them (@hostapi.clip_read), as a page's paste
 // takes them as files; else its words
@@ -722,46 +774,34 @@ static void paste_key(int mods) {
   if (IsClipboardFormatAvailable(CF_HDROP) ||
       IsClipboardFormatAvailable(RegisterClipboardFormatW(L"PNG")) || IsClipboardFormatAvailable(CF_DIB) ||
       IsClipboardFormatAvailable(CF_DIBV5) || IsClipboardFormatAvailable(CF_BITMAP)) {
-    mb_cb.key(1000 + 'v', mods);
+    win_emit_key(1000 + 'v', mods);
   } else {
     paste();
   }
 }
 
-static int win_key_up_code(WPARAM vk) {
-  switch (vk) {
-    case VK_BACK: return 1;
-    case VK_DELETE: return 2;
-    case VK_LEFT: return 3;
-    case VK_RIGHT: return 4;
-    case VK_UP: return 5;
-    case VK_DOWN: return 6;
-    case VK_RETURN: return 7;
-    case VK_HOME: return 8;
-    case VK_END: return 9;
-    case VK_PRIOR: return 15;
-    case VK_NEXT: return 16;
-    case VK_ESCAPE: return 17;
-    case VK_TAB: return 18;
-    case VK_INSERT: return 41;
-    default: break;
-  }
-  if (vk >= VK_F1 && vk <= VK_F12) return 42 + (int)(vk - VK_F1);
-  if (vk == VK_SHIFT || vk == VK_CONTROL || vk == VK_MENU || vk == VK_LWIN || vk == VK_RWIN) return 0;
-  UINT ch = MapVirtualKeyW((UINT)vk, MAPVK_VK_TO_CHAR) & 0x7FFF;
-  if (ch >= 'A' && ch <= 'Z') ch += 'a' - 'A';
-  if (ch >= 32 && ch != 0x7F) return 1000 + (int)ch;
-  return 0;
-}
-
 static void key_down(WPARAM vk) {
+  uint16_t prev_vk = ws->cur_down_vk;
+  int prev_active = ws->cur_down_active;
+  ws->cur_down_vk = (uint16_t)vk;
+  ws->cur_down_active = 1;
   // a key catcher's focus (win_device.h): its keys (a composition under way keeps them)
-  if (ws->key_catching && ws->ime_active && ws->marked_len == 0 && catch_vk(vk)) return;
+  if (ws->key_catching && ws->ime_active && ws->marked_len == 0) {
+    int caught = catch_vk(vk);
+    if (caught) {
+      win_held_record((uint16_t)vk, caught);
+      ws->cur_down_vk = prev_vk;
+      ws->cur_down_active = prev_active;
+      return;
+    }
+  }
   int mods = mods_now(), code = 0;
   // Shift+Insert: the system's other key for a paste, what a clipboard manager may press for one (Raycast does): as
   // Ctrl+V
   if (vk == VK_INSERT && mods == 1) {
     paste_key(2);
+    ws->cur_down_vk = prev_vk;
+    ws->cur_down_active = prev_active;
     return;
   }
   if (mods & 2) {
@@ -769,14 +809,20 @@ static void key_down(WPARAM vk) {
       case 'A': code = 12; break;
       case 'C': code = 13; break;
       case 'X': code = 14; break;
-      case 'V': paste_key(mods); return;
+      case 'V':
+        paste_key(mods);
+        ws->cur_down_vk = prev_vk;
+        ws->cur_down_active = prev_active;
+        return;
     }
     // any other Ctrl key with a character: the app's shortcut (1000 + the character, lower case)
     if (!code) {
       UINT ch = MapVirtualKeyW((UINT)vk, MAPVK_VK_TO_CHAR) & 0x7FFF;
       if (ch >= 'A' && ch <= 'Z') ch += 'a' - 'A';
       if (ch >= 32) {
-        mb_cb.key(1000 + (int)ch, mods);
+        win_emit_key(1000 + (int)ch, mods);
+        ws->cur_down_vk = prev_vk;
+        ws->cur_down_active = prev_active;
         return;
       }
     }
@@ -799,15 +845,19 @@ static void key_down(WPARAM vk) {
   }
   if (!code && vk >= VK_F1 && vk <= VK_F12) code = 100 + (int)(vk - VK_F1);
   if (code) {
-    mb_cb.key(code, mods);
+    win_emit_key(code, mods);
+    ws->cur_down_vk = prev_vk;
+    ws->cur_down_active = prev_active;
     return;
   }
   // a character with no field to take it (Space, a letter): the app's, as 1000 + it
   if (!ws->ime_active) {
     UINT ch = MapVirtualKeyW((UINT)vk, MAPVK_VK_TO_CHAR) & 0x7FFF;
     if (ch >= 'A' && ch <= 'Z') ch += 'a' - 'A';
-    if (ch >= 32) mb_cb.key(1000 + (int)ch, mods);
+    if (ch >= 32) win_emit_key(1000 + (int)ch, mods);
   }
+  ws->cur_down_vk = prev_vk;
+  ws->cur_down_active = prev_active;
 }
 
 static void char_in(WCHAR c) {
@@ -1382,36 +1432,44 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         outside_cb(MB_OUTSIDE_SPACE, 0, 1);
       if (wp == VK_SHIFT || wp == VK_CONTROL || wp == VK_MENU) mb_cb.key(0, mods_now());
       key_down(wp); return 0;
-    case WM_KEYUP:
+    case WM_KEYUP: {
       if (outside_cb && wp == VK_SPACE) outside_cb(MB_OUTSIDE_SPACE, 0, 0);
       if (wp == VK_SHIFT || wp == VK_CONTROL || wp == VK_MENU) { mb_cb.key(0, mods_now()); return 0; }
-      if (outside_cb) {
-        int code = win_key_up_code(wp);
-        if (code) outside_cb(MB_OUTSIDE_KEY_UP, code, mods_now());
-      }
+      int32_t code = win_held_take((uint16_t)wp);
+      if (code && outside_cb) outside_cb(MB_OUTSIDE_KEY_UP, code, mods_now());
       break;
+    }
     case WM_MB_CAUGHT_KEY:
       if (catch_canvas()) mb_cb.key((int32_t)wp, (int32_t)lp);
       return 0;
     case WM_SYSKEYDOWN:
       if (wp == VK_SHIFT || wp == VK_CONTROL || wp == VK_MENU) mb_cb.key(0, mods_now());
       // Alt with a key: a key catcher's shortcut (win_device.h)
-      if (ws->key_catching && ws->ime_active && ws->marked_len == 0 && catch_vk(wp)) return 0;
+      if (ws->key_catching && ws->ime_active && ws->marked_len == 0) {
+        int caught = catch_vk(wp);
+        if (caught) {
+          win_held_record((uint16_t)wp, caught);
+          return 0;
+        }
+      }
       if (wp == VK_LEFT && go_back()) return 0;
       // Alt+Right: forward, the app's key (key_forward)
       if (wp == VK_RIGHT) {
+        win_held_record((uint16_t)wp, 40);
         mb_cb.key(40, 0);
         return 0;
       }
       break;
-    case WM_SYSKEYUP:
+    case WM_SYSKEYUP: {
       if (outside_cb && wp == VK_SPACE) outside_cb(MB_OUTSIDE_SPACE, 0, 0);
-      if (wp == VK_SHIFT || wp == VK_CONTROL || wp == VK_MENU) mb_cb.key(0, mods_now());
-      else if (outside_cb) {
-        int code = win_key_up_code(wp);
-        if (code) outside_cb(MB_OUTSIDE_KEY_UP, code, mods_now());
+      if (wp == VK_SHIFT || wp == VK_CONTROL || wp == VK_MENU) {
+        mb_cb.key(0, mods_now());
+      } else {
+        int32_t code = win_held_take((uint16_t)wp);
+        if (code && outside_cb) outside_cb(MB_OUTSIDE_KEY_UP, code, mods_now());
       }
       break;
+    }
     case WM_XBUTTONUP:
       if (GET_XBUTTON_WPARAM(wp) == XBUTTON1) {
         if (go_back()) return TRUE;
@@ -1435,6 +1493,7 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       if (lock_win == win_active) lock_set(0);
       if (render_ready) {
         if (outside_cb) outside_cb(MB_OUTSIDE_SPACE, 0, 0);
+        win_held_release_all();
         mb_cb.key(0, 0);
       }
       catch_keys_focus(0); DestroyCaret(); return 0;

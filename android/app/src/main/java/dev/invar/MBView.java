@@ -1503,6 +1503,7 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
         if (epoch == 0 || vgen == 0 || vgen != Host.activeViewGen) return false;
         int[] k = Device.catchKey(e);
         if (k != null) {
+            heldKeys.put(e.getKeyCode(), k[0]);
             toApp(() -> {
                 if (Host.appImeEpoch != epoch || Host.activeViewGen != vgen) return;
                 Native.key(k[0], k[1]);
@@ -1522,6 +1523,7 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
     @Override
     public boolean onKeyDown(int code, KeyEvent e) {
         if (code == KeyEvent.KEYCODE_SPACE && !Host.imeSession.mainActive) {
+            heldKeys.put(code, 1032);
             if (e.getRepeatCount() == 0) tellSpace(true);
             return true;
         }
@@ -1535,6 +1537,7 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
         final boolean targeted = Host.imeSession.mainActive && epoch != 0;
         int sk = shortcutKey(e);
         if (sk != 0) {
+            heldKeys.put(code, sk);
             int mods = Device.keyMods(e);
             toApp(() -> {
                 if (Host.activeViewGen != vgen) return;
@@ -1545,6 +1548,7 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
         }
         int k = keyCode(code);
         if (k != 0) {
+            heldKeys.put(code, k);
             int mods = Device.keyMods(e);
             toApp(() -> {
                 if (Host.activeViewGen != vgen) return;
@@ -1567,12 +1571,18 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
         return super.onKeyDown(code, e);
     }
 
+    /** Hardware keyCode -> exact framework key code dispatched to Native.key on key-down (paired for OUTSIDE_KEY_UP). */
+    private final java.util.HashMap<Integer, Integer> heldKeys = new java.util.HashMap<>();
+
     @Override
     public boolean onKeyUp(int code, KeyEvent e) {
         if (code == KeyEvent.KEYCODE_SPACE) {
             tellSpace(false);
         }
-        tellKeyUp(e);
+        Integer recorded = heldKeys.remove(code);
+        if (recorded != null) {
+            tellKeyUpCode(recorded, Device.keyMods(e));
+        }
         if (code == KeyEvent.KEYCODE_SPACE && !Host.imeSession.mainActive) return true;
         return super.onKeyUp(code, e);
     }
@@ -1580,7 +1590,10 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
     @Override
     protected void onFocusChanged(boolean focused, int direction, android.graphics.Rect previous) {
         super.onFocusChanged(focused, direction, previous);
-        if (!focused) tellSpace(false);
+        if (!focused) {
+            tellSpace(false);
+            releaseHeldKeys();
+        }
     }
 
     private void tellSpace(boolean held) {
@@ -1591,37 +1604,21 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
         });
     }
 
-    static int keyUpCode(KeyEvent e) {
-        int kc = e.getKeyCode();
-        int k = keyCode(kc);
-        if (k != 0) return k;
-        switch (kc) {
-            case KeyEvent.KEYCODE_SPACE: return 1032;
-            case KeyEvent.KEYCODE_PAGE_UP: return 15;
-            case KeyEvent.KEYCODE_PAGE_DOWN: return 16;
-            case KeyEvent.KEYCODE_ESCAPE: return 17;
-            case KeyEvent.KEYCODE_TAB: return 18;
-            case KeyEvent.KEYCODE_INSERT: return 41;
-            default: break;
-        }
-        if (kc >= KeyEvent.KEYCODE_F1 && kc <= KeyEvent.KEYCODE_F12) return 42 + (kc - KeyEvent.KEYCODE_F1);
-        if (kc >= KeyEvent.KEYCODE_A && kc <= KeyEvent.KEYCODE_Z) return 1000 + ('a' + (kc - KeyEvent.KEYCODE_A));
-        if (kc >= KeyEvent.KEYCODE_0 && kc <= KeyEvent.KEYCODE_9) return 1000 + ('0' + (kc - KeyEvent.KEYCODE_0));
-        int ch = e.getUnicodeChar(0);
-        if (ch >= 'A' && ch <= 'Z') ch += 'a' - 'A';
-        if (ch >= 32 && ch != 0x7F && ch < 0xF700) return 1000 + ch;
-        return 0;
-    }
-
-    void tellKeyUp(KeyEvent e) {
+    private void tellKeyUpCode(final int code, final int mods) {
         final int vgen = viewGen;
-        if (vgen == 0) return;
-        final int code = keyUpCode(e);
-        if (code == 0) return;
-        final int mods = Device.keyMods(e);
+        if (vgen == 0 || code == 0) return;
         toApp(() -> {
             if (Host.activeViewGen == vgen) Native.outside(Native.OUTSIDE_KEY_UP, code, mods);
         });
+    }
+
+    private void releaseHeldKeys() {
+        if (heldKeys.isEmpty()) return;
+        java.util.ArrayList<Integer> codes = new java.util.ArrayList<>(heldKeys.values());
+        heldKeys.clear();
+        for (int c : codes) {
+            tellKeyUpCode(c, 0);
+        }
     }
 
     /** A letter or digit with Ctrl or Meta held (a hardware keyboard's shortcut, which types no character): Ctrl+A, C
@@ -1650,7 +1647,8 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
             case KeyEvent.KEYCODE_DPAD_RIGHT: return 4;
             case KeyEvent.KEYCODE_DPAD_UP: return 5;
             case KeyEvent.KEYCODE_DPAD_DOWN: return 6;
-            case KeyEvent.KEYCODE_ENTER: return 7;
+            case KeyEvent.KEYCODE_ENTER:
+            case KeyEvent.KEYCODE_NUMPAD_ENTER: return 7;
             case KeyEvent.KEYCODE_MOVE_HOME: return 8;
             case KeyEvent.KEYCODE_MOVE_END: return 9;
             default: return 0;
@@ -1858,10 +1856,6 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
         @Override
         public boolean sendKeyEvent(KeyEvent e) {
             if (isStale()) return false;
-            if (e.getAction() == KeyEvent.ACTION_UP) {
-                view.tellKeyUp(e);
-                return true;
-            }
             if (e.getAction() != KeyEvent.ACTION_DOWN) return true;
             if (Host.imeSession.mainCatching) {
                 view.catchKey(e);
@@ -2182,10 +2176,6 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
         @Override
         public boolean sendKeyEvent(KeyEvent e) {
             if (isStale()) return false;
-            if (e.getAction() == KeyEvent.ACTION_UP) {
-                view.tellKeyUp(e);
-                return true;
-            }
             if (e.getAction() != KeyEvent.ACTION_DOWN) return true;
             if (e.getKeyCode() == KeyEvent.KEYCODE_PASTE) { view.paste(); return true; }
             if ((e.getKeyCode() == KeyEvent.KEYCODE_DEL || e.getKeyCode() == KeyEvent.KEYCODE_FORWARD_DEL)

@@ -9117,33 +9117,31 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     on(win, 'keydown', modifierKey, true);
     on(win, 'keyup', modifierKey, true);
     const tellSpace = (held) => outside?.(OUTSIDE_SPACE, 0, held ? 1 : 0);
+    // Physical key (e.code || e.key) -> exact framework key code dispatched to cb.key on keydown.
+    // Paired so keyup never leaks IME composition, DOM inputs, or browser shortcuts, and always matches keydown's code.
+    const heldKeys = new Map();
+    const emitKey = (e, code, mods) => {
+      if (code && e) heldKeys.set(e.code || e.key, code);
+      cb.key(code, mods);
+    };
     const resetKeys = () => {
       tellSpace(false);
-      tellModifiers(0, true);
-    };
-    const keyUpCode = (e) => {
-      if (modifiers.has(e.key)) return 0;
-      const named = keymap[e.key] || catchKeymap[e.key];
-      if (named) return named;
-      if (e.code === 'Space') return 1032;
-      if (e.key && e.key.length === 1) {
-        const ch = e.key.toLowerCase().charCodeAt(0);
-        if (ch >= 32 && ch !== 0x7f && ch < 0xf700) {
-          if ((e.altKey || e.ctrlKey || e.metaKey) && ch >= 127) {
-            const c = codeChar(e.code);
-            if (c) return 1000 + c.charCodeAt(0);
-          }
-          return 1000 + ch;
-        }
+      if (heldKeys.size) {
+        const pending = [...heldKeys.values()];
+        heldKeys.clear();
+        for (const code of pending) outside?.(OUTSIDE_KEY_UP, code, 0);
       }
-      const c = codeChar(e.code);
-      return c ? 1000 + c.charCodeAt(0) : 0;
+      tellModifiers(0, true);
     };
     on(win, 'keyup', (e) => {
       if (e.code === 'Space') tellSpace(false);
       if (e.isComposing || e.keyCode === 229) return;
-      const code = keyUpCode(e);
-      if (code) outside?.(OUTSIDE_KEY_UP, code, modsOf(e));
+      const k = e.code || e.key;
+      const code = heldKeys.get(k);
+      if (code) {
+        heldKeys.delete(k);
+        outside?.(OUTSIDE_KEY_UP, code, modsOf(e));
+      }
     }, true);
     on(win, 'blur', resetKeys);
     on(doc, 'visibilitychange', () => { if (doc.hidden) resetKeys(); });
@@ -9168,7 +9166,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       // a key catcher's focus (device, below): Insert and F1-F12 its own, and Alt too makes a shortcut; select all,
       // copy, cut are its keys
       if (catching && catchKeymap[e.key]) {
-        cb.key(catchKeymap[e.key], mods);
+        emitKey(e, catchKeymap[e.key], mods);
         e.preventDefault();
         return;
       }
@@ -9177,24 +9175,24 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
         if (e.getModifierState?.('AltGraph') && !e.metaKey) return;
         const ascii = e.key.length === 1 && e.key.charCodeAt(0) >= 32 && e.key.charCodeAt(0) < 127;
         const c = ascii ? e.key.toLowerCase() : codeChar(e.code);
-        if (c && !browserKey(e, c)) { cb.key(1000 + c.charCodeAt(0), mods); e.preventDefault(); }
+        if (c && !browserKey(e, c)) { emitKey(e, 1000 + c.charCodeAt(0), mods); e.preventDefault(); }
         return;
       }
       // Cocoa's Control-O inserts a newline and leaves the caret before it (two text commands).
       if (!catching && keysCmd() === 8 && e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey && e.key.toLowerCase() === 'o') {
-        cb.key(7, 1); cb.key(3, 0); e.preventDefault(); return;
+        emitKey(e, 7, 1); cb.key(3, 0); e.preventDefault(); return;
       }
       const edit = !catching && macEdit(e);
-      if (edit) { cb.key(edit, e.shiftKey ? 1 : 0); e.preventDefault(); return; }
+      if (edit) { emitKey(e, edit, e.shiftKey ? 1 : 0); e.preventDefault(); return; }
       if ((e.metaKey || e.ctrlKey) && !keymap[e.key]) {
         const c = e.key.toLowerCase();
         const own = command(e) ? { a: 12, c: 13, x: 14 }[c] : undefined;
-        if (own) { cb.key(own, mods); e.preventDefault(); }
-        else if (c.length === 1 && !browserKey(e, c)) { cb.key(1000 + c.charCodeAt(0), mods); e.preventDefault(); }
+        if (own) { emitKey(e, own, mods); e.preventDefault(); }
+        else if (c.length === 1 && !browserKey(e, c)) { emitKey(e, 1000 + c.charCodeAt(0), mods); e.preventDefault(); }
         return; // paste arrives as a paste event
       }
       const code = keymap[e.key];
-      if (code) { cb.key(code, mods); e.preventDefault(); }
+      if (code) { emitKey(e, code, mods); e.preventDefault(); }
     });
     // with no field focused, the keys are the app's (its shortcuts, Escape, the arrows; a character as 1000 + it)
     on(win, 'keydown', (e) => {
@@ -9207,14 +9205,14 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       }
       const mods = modsOf(e);
       const code = keymap[e.key];
-      if (code) { cb.key(code, mods); e.preventDefault(); return; }
+      if (code) { emitKey(e, code, mods); e.preventDefault(); return; }
       const c = e.key.length === 1 ? e.key.toLowerCase() : '';
       if (!c) return;
       if (browserKey(e, c)) return;
       if (e.code === 'Space' && !e.repeat) tellSpace(true);
       // select all, copy (the words picked with the pointer), cut: the editor's codes
       const own = command(e) ? { a: 12, c: 13, x: 14 }[c] : undefined;
-      cb.key(own ?? 1000 + c.charCodeAt(0), mods);
+      emitKey(e, own ?? 1000 + c.charCodeAt(0), mods);
       e.preventDefault();
     });
     on(win, 'mouseup', (e) => { if (e.button === 3) goBack(e); });

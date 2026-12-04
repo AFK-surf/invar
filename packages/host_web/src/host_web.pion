@@ -29,7 +29,9 @@ let cb_slots : WebCbSlots = WebCbSlots::{
   app_state: fn(_st : Int) -> Unit { () },
 }
 
-/// Register a callback invoked on browser `keyup` events (`code`, `mods`).
+/// Legacy Web-only raw `keyup` callback (`code`, `mods`).
+/// Prefer cross-platform `ui::on_key_up` / `ui::on_window_key_up` (which receive paired `OUTSIDE_KEY_UP = 19`
+/// via `web_outside` across all 6 platforms); do not wire both to the same app handler.
 pub fn set_key_up_handler(f : (Int, Int) -> Unit) -> Unit {
   cb_slots.key_up = f
 }

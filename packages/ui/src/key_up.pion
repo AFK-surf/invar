@@ -1,16 +1,18 @@
 // Cross-platform hardware/logical key-up event routing (`ui::on_key_up`, `ui::on_window_key_up`,
-// `ui::view_key_up`, and `Tester::key_up`) backed by the 6-platform `outside_key_up` (kind 19)
+// `ui::view_key_up`, and `Tester::key_release`) backed by the 6-platform `outside_key_up` (kind 19)
 // host channel (zero `hostapi` or `view` ABI drift).
 //
 // Routing order on key release (`view_key_up(code, mods)`):
-//   1. Focus-chain `on_key_up` handlers (from currently focused node outward to ancestors within the
-//      active modal layer, deepest first — stopping on first `true`).
-//   2. Remaining live, non-pressless `on_key_up` handlers on or above the active modal layer
-//      (most recently registered / topmost first — stopping on first `true`).
-//   3. Window-scoped `on_window_key_up` listeners for the current window (LIFO — stopping on first `true`).
+//   1. Paired key-down target node (if the corresponding key-down was handled by a node with `on_key_up`
+//      that is still alive and allowed by modal/pressless/old-layer/field scope).
+//   2. Focus-chain `on_key_up` handlers (deepest focused node outward to ancestors, matching `Tree::takes_presses`).
+//   3. Remaining live, allowed `on_key_up` handlers (`Tree::takes_presses`, respecting active modal,
+//      old-frame layers, and focused-Field `within` scope) in `(stack DESC, exact Tree::topmost_from draw order)`.
+//   4. Window-scoped `on_window_key_up` listeners for the current window (LIFO — stopping on first `true`).
 //
-// All handlers run inside `signals::untracked` and re-verify node liveness before invocation so an
-// earlier handler unmounting a later node never dispatches to a disposed node.
+// All handlers run inside `signals::untracked` and re-verify node liveness & `Tree::takes_presses`
+// immediately before invocation so an earlier handler unmounting or disabling a later node never
+// dispatches to a stale target.
 
 import "mbt_compat"
 import "signals"
@@ -22,7 +24,6 @@ let outside_key_up : Int = 19
 struct KeyUpNodeSlot {
   node : view::View
   mut handler : (view::Key) -> Bool
-  order : Int
 }
 
 struct WindowKeyUpSlot {
@@ -30,8 +31,15 @@ struct WindowKeyUpSlot {
   handler : (Int, Int) -> Bool
 }
 
+struct KeyUpCand {
+  nid : view::NodeId
+  stack : Int
+  path : Array[view::View]
+  slot : KeyUpNodeSlot
+}
+
 let key_up_by_tree : mbt_compat::OrderedMap[Int, mbt_compat::OrderedMap[view::NodeId, KeyUpNodeSlot]] = mbt_compat::OrderedMap::new()
-let key_up_order_seq : mbt_compat::Ref[Int] = mbt_compat::ref_new(0)
+let key_down_target_by_tree : mbt_compat::OrderedMap[Int, mbt_compat::OrderedMap[Int, view::NodeId]] = mbt_compat::OrderedMap::new()
 let window_key_up_by_win : mbt_compat::OrderedMap[Int, Array[WindowKeyUpSlot]] = mbt_compat::OrderedMap::new()
 let window_key_up_id_seq : mbt_compat::Ref[Int] = mbt_compat::ref_new(0)
 
@@ -64,14 +72,14 @@ pub fn on_key_up(v : view::View, f : (view::Key) -> Bool) -> view::View {
       fresh
     }
   }
-  key_up_order_seq.v = key_up_order_seq.v + 1
-  slots.set(nid, KeyUpNodeSlot::{ node: v, handler: f, order: key_up_order_seq.v })
+  slots.set(nid, KeyUpNodeSlot::{ node: v, handler: f })
   let _ = v.owns(fn() {
     match key_up_by_tree.get(tid) {
       Some(s) => {
         s.remove(nid)
         if s.is_empty() {
           key_up_by_tree.remove(tid)
+          key_down_target_by_tree.remove(tid)
         }
       }
       None => ()
@@ -120,41 +128,192 @@ pub fn on_window_key_up(f : (Int, Int) -> Bool) -> () -> Unit {
 fn window_key_up_reset() -> Unit {
   let wid = window_now.now
   window_key_up_by_win.remove(wid)
+  match view_app.v {
+    Some(tree) => {
+      let root = tree.root()
+      if root.alive() {
+        key_down_target_by_tree.remove(root.tree_id())
+      }
+    }
+    None => ()
+  }
 }
 
-fn node_is_pressless_in_chain(tree : view::Tree, v : view::View) -> Bool {
+fn ancestor_views(v : view::View) -> Array[view::View] {
+  let rev : Array[view::View] = []
   let mut cur : Option[view::View] = Some(v)
   while cur is Some(n) {
-    if tree.node_pressless_own(n.id()) {
-      return true
-    }
+    rev.push(n)
     cur = n.parent()
   }
-  false
-}
-
-fn node_depth(v : view::View) -> Int {
-  let mut d = 0
-  let mut cur = v.parent()
-  while cur is Some(p) {
-    d += 1
-    cur = p.parent()
+  let out : Array[view::View] = []
+  let mut i = rev.length() - 1
+  while i >= 0 {
+    out.push(rev[i])
+    i -= 1
   }
-  d
+  out
 }
 
-fn sort_key_up_candidates_desc(items : Array[(view::NodeId, Int, Int, KeyUpNodeSlot)]) -> Unit {
-  // Insertion sort descending by `(primary, secondary)` (e.g. `(stack, order)` or `(depth, order)`).
+/// Exact reverse post-order comparison matching `view::Tree::topmost_from`:
+/// descendants come before ancestors, and later siblings come before earlier siblings.
+fn comes_before_topmost(va : Array[view::View], vb : Array[view::View]) -> Bool {
+  let min_len = if va.length() < vb.length() { va.length() } else { vb.length() }
+  let mut i = 0
+  while i < min_len && va[i].id() == vb[i].id() {
+    i += 1
+  }
+  if i == min_len {
+    return va.length() > vb.length()
+  }
+  if i == 0 {
+    return false
+  }
+  let kids = va[i - 1].kids()
+  let id_a = va[i].id()
+  let id_b = vb[i].id()
+  let mut idx_a = -1
+  let mut idx_b = -1
+  let mut k = 0
+  while k < kids.length() {
+    let kid = kids[k].id()
+    if kid == id_a {
+      idx_a = k
+    }
+    if kid == id_b {
+      idx_b = k
+    }
+    k += 1
+  }
+  idx_a > idx_b
+}
+
+fn key_up_cand_before(a : KeyUpCand, b : KeyUpCand) -> Bool {
+  if a.stack != b.stack {
+    return a.stack > b.stack
+  }
+  comes_before_topmost(a.path, b.path)
+}
+
+fn sort_key_up_cands(items : Array[KeyUpCand]) -> Unit {
   let mut i = 1
   while i < items.length() {
     let cur = items[i]
     let mut j = i - 1
-    while j >= 0 && (items[j].1 < cur.1 || (items[j].1 == cur.1 && items[j].2 < cur.2)) {
+    while j >= 0 && key_up_cand_before(cur, items[j]) {
       items[j + 1] = items[j]
       j -= 1
     }
     items[j + 1] = cur
     i += 1
+  }
+}
+
+fn record_down_slot(tid : Int, code : Int, nid : view::NodeId) -> Unit {
+  let map = match key_down_target_by_tree.get(tid) {
+    Some(existing) => existing
+    None => {
+      let fresh : mbt_compat::OrderedMap[Int, view::NodeId] = mbt_compat::OrderedMap::new()
+      key_down_target_by_tree.set(tid, fresh)
+      fresh
+    }
+  }
+  map.set(code, nid)
+}
+
+/// Record the `on_key_up` target paired with a handled `view_key(code, mods)` press so release
+/// reaches the same node first even if focus changes while the key is held.
+fn key_up_record_down(tree : view::Tree, code : Int, preferred : Option[view::NodeId], above : Int, within : Option[view::NodeId]) -> Unit {
+  if code == 0 {
+    return
+  }
+  let root = tree.root()
+  if !root.alive() {
+    return
+  }
+  let tid = root.tree_id()
+  let slots = match key_up_by_tree.get(tid) {
+    Some(s) if !s.is_empty() => s
+    _ => return
+  }
+  match preferred {
+    Some(pref_id) => {
+      // Exact preferred node (e.g. focus_press_node) or its nearest ancestor with `on_key_up`.
+      let mut best : Option[(Int, view::NodeId)] = None
+      slots.each(fn(nid : view::NodeId, slot : KeyUpNodeSlot) {
+        if slot.node.alive() && tree.takes_presses(nid) && tree.holds(nid, pref_id) {
+          let depth = ancestor_views(slot.node).length()
+          match best {
+            Some((bd, _)) if bd >= depth => ()
+            _ => best = Some((depth, nid))
+          }
+        }
+      })
+      match best {
+        Some((_, nid)) => {
+          record_down_slot(tid, code, nid)
+          return
+        }
+        None => ()
+      }
+    }
+    None => ()
+  }
+  // Pick the topmost `on_key_up` candidate that also carries `on_key` within the same scope.
+  let mut best_cand : Option[KeyUpCand] = None
+  slots.each(fn(nid : view::NodeId, slot : KeyUpNodeSlot) {
+    if slot.node.alive() && tree.takes_presses(nid) && tree.has_on_key(nid) {
+      let st = tree.stack_of(nid)
+      let ok_above = above <= -3 || st > above
+      let ok_within = match within {
+        Some(w) => tree.holds(nid, w)
+        None => true
+      }
+      if ok_above && ok_within {
+        let cand = KeyUpCand::{ nid, stack: st, path: ancestor_views(slot.node), slot }
+        match best_cand {
+          Some(prev) => {
+            if key_up_cand_before(cand, prev) {
+              best_cand = Some(cand)
+            }
+          }
+          None => best_cand = Some(cand)
+        }
+      }
+    }
+  })
+  match best_cand {
+    Some(c) => record_down_slot(tid, code, c.nid)
+    None => ()
+  }
+}
+
+fn key_up_take_down_target(tid : Int, code : Int) -> Option[view::NodeId] {
+  match key_down_target_by_tree.get(tid) {
+    Some(map) => {
+      let found = map.get(code)
+      if found is Some(_) {
+        map.remove(code)
+        if map.is_empty() {
+          key_down_target_by_tree.remove(tid)
+        }
+      }
+      found
+    }
+    None => None
+  }
+}
+
+fn key_up_node_allowed(tree : view::Tree, nid : view::NodeId, old_keys : Int, within : Option[view::NodeId]) -> Bool {
+  if !tree.takes_presses(nid) {
+    return false
+  }
+  if old_keys > -3 && tree.stack_of(nid) <= old_keys {
+    return false
+  }
+  match within {
+    Some(w) => tree.holds(nid, w)
+    None => true
   }
 }
 
@@ -170,47 +329,93 @@ pub fn view_key_up(code : Int, mods : Int) -> Bool {
       let root = tree.root()
       if root.alive() {
         let tid = root.tree_id()
+        let paired = key_up_take_down_target(tid, code)
         match key_up_by_tree.get(tid) {
           Some(slots) if !slots.is_empty() => {
-            let min_stack = match tree.modal_top() {
-              Some(mid) => tree.stack_of(mid)
-              None => -1000000
+            let c = g()
+            let focus = c.focus_allowed()
+            let held = focus_node_of(c.focus)
+            let old_keys = old_layer_key_stack(c, code)
+            let modal = tree.modal_stack()
+            let under_modal = match held {
+              Some(nid) => modal > tree.stack_of(nid)
+              None => true
             }
-            let focused = tree.focused_now().0
-            let focus_chain : Array[(view::NodeId, Int, Int, KeyUpNodeSlot)] = []
-            let others : Array[(view::NodeId, Int, Int, KeyUpNodeSlot)] = []
-            slots.each(fn(nid : view::NodeId, slot : KeyUpNodeSlot) {
-              if slot.node.alive() && tree.lives(nid) {
-                let st = tree.stack_of(nid)
-                if st >= min_stack && !node_is_pressless_in_chain(tree, slot.node) {
-                  let in_focus = match focused {
+            let over = match held {
+              Some(nid) => tree.stack_of(nid) > old_keys
+              None => false
+            }
+            let tree_blocked_by_old = old_keys > -3 && !over && !(under_modal && modal > old_keys)
+            if !tree_blocked_by_old {
+              let (field_ed, _) = view_key_editor(c, focus)
+              let field = field_ed is Some(_)
+              let modal_covers_focus = match tree.modal_top() {
+                Some(m) => {
+                  match held {
+                    Some(nid) => tree.stack_of(nid) <= modal && !tree.holds(m, nid)
+                    None => true
+                  }
+                }
+                None => false
+              }
+              // Match `view_key`: when a Field is focused (not covered by a modal), scope key-up to
+              // nodes holding the focused Field so typing never leaks to unrelated siblings.
+              let within : Option[view::NodeId] = if field && !modal_covers_focus { held } else { None }
+              let ev = view::Key::{ code, mods, at: now }
+              let mut skip_paired : Option[view::NodeId] = None
+              match paired {
+                Some(pnid) => {
+                  match slots.get(pnid) {
+                    Some(slot) if slot.node.alive() && key_up_node_allowed(tree, pnid, old_keys, within) => {
+                      if signals::untracked(fn() -> Bool { (slot.handler)(ev) }) {
+                        return true
+                      }
+                      skip_paired = Some(pnid)
+                    }
+                    _ => ()
+                  }
+                }
+                None => ()
+              }
+              let focus_chain : Array[KeyUpCand] = []
+              let others : Array[KeyUpCand] = []
+              slots.each(fn(nid : view::NodeId, slot : KeyUpNodeSlot) {
+                let already = match skip_paired {
+                  Some(p) => p == nid
+                  None => false
+                }
+                if !already && slot.node.alive() && key_up_node_allowed(tree, nid, old_keys, within) {
+                  let st = tree.stack_of(nid)
+                  let in_focus = match held {
                     Some(fid) => tree.holds(nid, fid)
                     None => false
                   }
+                  let cand = KeyUpCand::{ nid, stack: st, path: ancestor_views(slot.node), slot }
                   if in_focus {
-                    focus_chain.push((nid, node_depth(slot.node), slot.order, slot))
+                    focus_chain.push(cand)
                   } else {
-                    others.push((nid, st, slot.order, slot))
+                    others.push(cand)
+                  }
+                }
+              })
+              if focus_chain.length() > 1 {
+                sort_key_up_cands(focus_chain)
+              }
+              if others.length() > 1 {
+                sort_key_up_cands(others)
+              }
+              for item in focus_chain {
+                if item.slot.node.alive() && key_up_node_allowed(tree, item.nid, old_keys, within) {
+                  if signals::untracked(fn() -> Bool { (item.slot.handler)(ev) }) {
+                    return true
                   }
                 }
               }
-            })
-            sort_key_up_candidates_desc(focus_chain)
-            sort_key_up_candidates_desc(others)
-            let ev = view::Key::{ code, mods, at: now }
-            for item in focus_chain {
-              let (nid, _k1, _k2, slot) = item
-              if slot.node.alive() && tree.lives(nid) && !node_is_pressless_in_chain(tree, slot.node) {
-                if signals::untracked(fn() -> Bool { (slot.handler)(ev) }) {
-                  return true
-                }
-              }
-            }
-            for item in others {
-              let (nid, _k1, _k2, slot) = item
-              if slot.node.alive() && tree.lives(nid) && !node_is_pressless_in_chain(tree, slot.node) {
-                if signals::untracked(fn() -> Bool { (slot.handler)(ev) }) {
-                  return true
+              for item in others {
+                if item.slot.node.alive() && key_up_node_allowed(tree, item.nid, old_keys, within) {
+                  if signals::untracked(fn() -> Bool { (item.slot.handler)(ev) }) {
+                    return true
+                  }
                 }
               }
             }
@@ -277,7 +482,7 @@ fn on_key_up_host(code : Int, mods : Int) -> Unit {
 }
 
 /// Dispatch a key-up event through the same host `outside_key_up` path as real OS/Web hosts, then draw a frame.
-pub fn Tester::key_up(self : Tester, code : Int, mods? : Int) -> Unit {
+pub fn Tester::key_release(self : Tester, code : Int, mods? : Int) -> Unit {
   let mods = match mods { Some(m) => m, None => 0 }
   posted_tell()
   on_outside(outside_key_up, code, mods)

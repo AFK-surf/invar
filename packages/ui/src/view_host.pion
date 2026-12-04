@@ -7979,6 +7979,7 @@ fn view_key(code : Int, mods : Int) -> Bool {
   let field_own = field && !field_leaves && (field_key(code) || (mods & (mod_cmd | mod_ctrl)) != 0)
   // (what takes keys first while shown over all else, before keymap and focused Field; not mid-IME-composition)
   if !field_composing && tree.key_at(code, mods, view_moment(), first_only=true) {
+    key_up_record_down(tree, code, None, -3, None)
     return true
   }
   // (the old frame's layers take the keys; where the focus is on what of the tree is over all of them (View::over_all),
@@ -8033,6 +8034,7 @@ fn view_key(code : Int, mods : Int) -> Bool {
           return true
         }
         if held is Some(_) && tree.key_at(code, mods, view_moment(), above=old_keys, within=held) {
+          key_up_record_down(tree, code, None, old_keys, held)
           return true
         }
       } else if field_own {
@@ -8059,13 +8061,18 @@ fn view_key(code : Int, mods : Int) -> Bool {
       if tree.press_focused_at(nid, view_moment()) {
         h_frame_owed()
       }
+      key_up_record_down(tree, code, Some(nid), old_keys, None)
       return true
     }
     Option::None => ()
   }
   // (a node's own keys first (View::on_key: a panel's Escape), then the keymap's actions; Enter none of them took, the
   // default of the layer the focus is in: View::default_press)
-  tree.key_at(code, mods, view_moment(), above=old_keys, within=if field { held } else { None }) ||
+  let key_within = if field { held } else { None }
+  if tree.key_at(code, mods, view_moment(), above=old_keys, within=key_within) {
+    key_up_record_down(tree, code, None, old_keys, key_within)
+    return true
+  }
   actions() ||
   (mods == 0 && code == key_enter && !field && view_default_pressed(tree, held))
 }

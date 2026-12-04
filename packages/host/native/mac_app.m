@@ -134,6 +134,8 @@ static NSView *the_box;
 @property(nonatomic) BOOL panel;
 @property(nonatomic) BOOL noActivate;
 @property(nonatomic) BOOL hiddenByApp;
+// Hardware keyCode -> exact framework key code dispatched to mb_cb.key on keyDown (paired for MB_OUTSIDE_KEY_UP).
+@property(nonatomic, strong) NSMutableDictionary<NSNumber *, NSNumber *> *heldKeys;
 @end
 @implementation MBWinSlot
 @end
@@ -241,6 +243,37 @@ static void win_wheel(double x, double y, double dx, double dy, int32_t ph) {
 }
 static void win_key(int32_t k, int32_t m) { IN_EVENT_WINDOW(app_cb.key(k, m)); }
 static void win_text(int32_t k, moonbit_string_t s, int32_t a, int32_t b) { IN_EVENT_WINDOW(app_cb.text(k, s, a, b)); }
+static BOOL cur_key_down_active;
+static unsigned short cur_key_down_kc;
+static MBWinSlot *cur_key_down_slot;
+
+static void mac_held_record(MBWinSlot *slot, unsigned short kc, int32_t code) {
+  if (!slot || code == 0) return;
+  if (!slot.heldKeys) slot.heldKeys = [NSMutableDictionary dictionary];
+  slot.heldKeys[@(kc)] = @(code);
+}
+static int32_t mac_held_take(MBWinSlot *slot, unsigned short kc) {
+  if (!slot || !slot.heldKeys.count) return 0;
+  NSNumber *n = slot.heldKeys[@(kc)];
+  if (!n) return 0;
+  [slot.heldKeys removeObjectForKey:@(kc)];
+  return n.intValue;
+}
+static void mac_held_release_all(MBWinSlot *slot) {
+  if (!slot || !slot.heldKeys.count) return;
+  NSArray<NSNumber *> *codes = [slot.heldKeys.allValues copy];
+  [slot.heldKeys removeAllObjects];
+  for (NSNumber *n in codes) {
+    if (n.intValue) mb_host_outside(MB_OUTSIDE_KEY_UP, n.intValue, 0);
+  }
+}
+static void mac_send_key(int32_t code, int32_t mods) {
+  if (cur_key_down_active && code != 0 && cur_key_down_slot) {
+    mac_held_record(cur_key_down_slot, cur_key_down_kc, code);
+  }
+  mb_cb.key(code, mods);
+}
+
 // A focus notice names its window explicitly; the current NSEvent may belong to a different one.
 static void window_modifiers(int wid, BOOL active) {
   NSEventModifierFlags m = active ? [NSEvent modifierFlags] : 0;
@@ -248,7 +281,10 @@ static void window_modifiers(int wid, BOOL active) {
              ((m & NSEventModifierFlagOption) ? 4 : 0) | ((m & NSEventModifierFlagCommand) ? 8 : 0);
   int back = win_active;
   win_use(wid);
-  if (!active) mb_host_outside(MB_OUTSIDE_SPACE, 0, 0);
+  if (!active) {
+    mb_host_outside(MB_OUTSIDE_SPACE, 0, 0);
+    mac_held_release_all(win_slots[@(wid)]);
+  }
   app_cb.key(0, mods);
   win_use(back);
 }
@@ -354,7 +390,7 @@ static void paste_now(int mods) {
   NSPasteboard *pb = [NSPasteboard generalPasteboard];
   BOOL files = [pb canReadObjectForClasses:@[ NSURL.class ] options:@{NSPasteboardURLReadingFileURLsOnlyKey : @YES}];
   if (files || [pb canReadItemWithDataConformingToTypes:@[ NSPasteboardTypePNG, NSPasteboardTypeTIFF, @"public.image" ]]) {
-    mb_cb.key(1000 + 'v', mods);
+    mac_send_key(1000 + 'v', mods);
   } else {
     NSString *s = [pb stringForType:NSPasteboardTypeString];
     if (s.length) send_text(8, s, 0, 0);
@@ -1103,12 +1139,31 @@ static int mac_char_key_code(NSEvent *e, NSEventModifierFlags m) {
 }
 
 - (void)keyDown:(NSEvent *)e {
+  BOOL prevActive = cur_key_down_active;
+  unsigned short prevKc = cur_key_down_kc;
+  MBWinSlot *prevSlot = cur_key_down_slot;
+  cur_key_down_active = YES;
+  cur_key_down_kc = e.keyCode;
+  cur_key_down_slot = slot_of_window(self.window);
+  [self handleKeyDown:e];
+  cur_key_down_active = prevActive;
+  cur_key_down_kc = prevKc;
+  cur_key_down_slot = prevSlot;
+}
+
+- (void)handleKeyDown:(NSEvent *)e {
   clear_stale_sleep_if_active(self.window);
   if (e.keyCode == 49 && !e.isARepeat && !self.imeActive) {
     IN_EVENT_WINDOW(mb_host_outside(MB_OUTSIDE_SPACE, 0, 1));
   }
   // a key catcher's focus (apple_device.h): its keys (a composition under way keeps them)
-  if (self.keyCatching && self.imeActive && self.markedLen == 0 && catch_key_down(e)) return;
+  if (self.keyCatching && self.imeActive && self.markedLen == 0) {
+    int caught = catch_key_down(e);
+    if (caught) {
+      if (cur_key_down_slot) mac_held_record(cur_key_down_slot, e.keyCode, caught);
+      return;
+    }
+  }
   NSEventModifierFlags m = e.modifierFlags;
   int mods = ((m & NSEventModifierFlagShift) ? 1 : 0) | ((m & NSEventModifierFlagControl) ? 2 : 0) |
              ((m & NSEventModifierFlagOption) ? 4 : 0) | ((m & NSEventModifierFlagCommand) ? 8 : 0);
@@ -1120,35 +1175,35 @@ static int mac_char_key_code(NSEvent *e, NSEventModifierFlags m) {
     NSString *c = e.charactersIgnoringModifiers.lowercaseString;
     if (editing) {
       if (self.imeActive) [self interpretKeyEvents:@[ e ]];
-      else mb_cb.key(editing, mods);
+      else mac_send_key(editing, mods);
     } else if (e.keyCode == 36 || e.keyCode == 76) {
       // ⌘Return: the Enter key held with ⌘ (a message sent where Enter is a new line); a composition under way keeps it
       if (self.markedLen > 0) [self interpretKeyEvents:@[ e ]];
-      else mb_cb.key(7, mods);
+      else mac_send_key(7, mods);
     } else if ([c isEqualToString:@"q"]) [NSApp terminate:nil];
-    else if ([c isEqualToString:@"a"]) mb_cb.key(12, mods);
-    else if ([c isEqualToString:@"c"]) mb_cb.key(13, mods);
-    else if ([c isEqualToString:@"x"]) mb_cb.key(14, mods);
+    else if ([c isEqualToString:@"a"]) mac_send_key(12, mods);
+    else if ([c isEqualToString:@"c"]) mac_send_key(13, mods);
+    else if ([c isEqualToString:@"x"]) mac_send_key(14, mods);
     else if ([c isEqualToString:@"v"]) paste_now(mods);
     else if (c.length == 1) {
       // any other ⌘ key: the app's shortcut (1000 + the character)
-      mb_cb.key(1000 + [c characterAtIndex:0], mods);
+      mac_send_key(1000 + [c characterAtIndex:0], mods);
     }
     return;
   }
   // Escape and Tab are the app's (a composition under way keeps its Escape)
   if (e.keyCode == 53 && self.markedLen == 0) {
-    mb_cb.key(17, mods);
+    mac_send_key(17, mods);
     return;
   }
   if (e.keyCode == 48 && self.markedLen == 0) {
-    mb_cb.key(18, mods);
+    mac_send_key(18, mods);
     return;
   }
   if (self.imeActive) {
     // ⌥ with an arrow and an empty field: the app's (the chat before or after)
     if (arrow && (m & NSEventModifierFlagOption) && self.mirror.length == 0 && self.markedLen == 0) {
-      mb_cb.key(arrow, mods);
+      mac_send_key(arrow, mods);
       return;
     }
     NSUInteger wasMarked = self.markedLen;
@@ -1158,32 +1213,32 @@ static int mac_char_key_code(NSEvent *e, NSEventModifierFlags m) {
     // Cocoa Control editing bindings (⌃A, ⌃E, ⌃K, and user key bindings) already ran in doCommandBySelector:.
     if (!self.imeHandled && wasMarked == 0 && self.markedLen == 0 && (m & NSEventModifierFlagControl)) {
       if (arrow) {
-        mb_cb.key(arrow, mods);
+        mac_send_key(arrow, mods);
       } else if (!editing && e.keyCode != 36 && e.keyCode != 76) {
         int code = mac_char_key_code(e, m);
-        if (code) mb_cb.key(code, mods);
+        if (code) mac_send_key(code, mods);
       }
     }
     return;
   }
   // without a field to type in: keys that scroll the list under the pointer
   switch (e.keyCode) {
-    case 115: mb_cb.key(8, mods); break;   // Home
-    case 119: mb_cb.key(9, mods); break;   // End
-    case 116: mb_cb.key(15, mods); break;  // Page Up
-    case 121: mb_cb.key(16, mods); break;  // Page Down
-    case 126: mb_cb.key(5, mods); break;   // up
-    case 125: mb_cb.key(6, mods); break;   // down
-    case 123: mb_cb.key(3, mods); break;   // left
-    case 124: mb_cb.key(4, mods); break;   // right
-    case 51: mb_cb.key(1, mods); break;    // Delete (Backspace)
-    case 117: mb_cb.key(2, mods); break;   // forward Delete
+    case 115: mac_send_key(8, mods); break;   // Home
+    case 119: mac_send_key(9, mods); break;   // End
+    case 116: mac_send_key(15, mods); break;  // Page Up
+    case 121: mac_send_key(16, mods); break;  // Page Down
+    case 126: mac_send_key(5, mods); break;   // up
+    case 125: mac_send_key(6, mods); break;   // down
+    case 123: mac_send_key(3, mods); break;   // left
+    case 124: mac_send_key(4, mods); break;   // right
+    case 51: mac_send_key(1, mods); break;    // Delete (Backspace)
+    case 117: mac_send_key(2, mods); break;   // forward Delete
     case 36:
-    case 76: mb_cb.key(7, mods); break;    // Return, Enter
+    case 76: mac_send_key(7, mods); break;    // Return, Enter
     default: {
       // a character with no field to take it (Space, a letter): the app's, as 1000 + it
       int code = mac_char_key_code(e, m);
-      if (code) mb_cb.key(code, mods);
+      if (code) mac_send_key(code, mods);
     }
   }
 }
@@ -1230,7 +1285,7 @@ static int shift_down(void) {
   if (code == 7 && shift_down()) mods |= 1;
   if (code) {
     self.imeHandled = YES;
-    mb_cb.key(code, mods);
+    mac_send_key(code, mods);
   }
 }
 
@@ -1539,18 +1594,21 @@ static BOOL frame_buttons_centred(id self, SEL s) {
 @interface MBWindow : NSWindow
 @end
 static BOOL mb_window_send_event_pre(NSWindow *self, NSEvent *e) {
-  // Release even if focus moved from the canvas to another responder while held.
+  // Release even if focus moved from the canvas to another responder while held; emit MB_OUTSIDE_KEY_UP
+  // only for physical keys whose press was dispatched to the canvas, with the exact same code.
   if (e.type == NSEventTypeKeyUp) {
     MBWinSlot *slot = slot_of_window(self);
     if (slot) {
       int back = win_active;
       win_use(slot.wid);
       if (e.keyCode == 49) mb_host_outside(MB_OUTSIDE_SPACE, 0, 0);
-      NSEventModifierFlags m = e.modifierFlags;
-      int mods = ((m & NSEventModifierFlagShift) ? 1 : 0) | ((m & NSEventModifierFlagControl) ? 2 : 0) |
-                 ((m & NSEventModifierFlagOption) ? 4 : 0) | ((m & NSEventModifierFlagCommand) ? 8 : 0);
-      int code = mac_key_up_code(e, m);
-      if (code) mb_host_outside(MB_OUTSIDE_KEY_UP, code, mods);
+      int32_t code = mac_held_take(slot, e.keyCode);
+      if (code) {
+        NSEventModifierFlags m = e.modifierFlags;
+        int mods = ((m & NSEventModifierFlagShift) ? 1 : 0) | ((m & NSEventModifierFlagControl) ? 2 : 0) |
+                   ((m & NSEventModifierFlagOption) ? 4 : 0) | ((m & NSEventModifierFlagCommand) ? 8 : 0);
+        mb_host_outside(MB_OUTSIDE_KEY_UP, code, mods);
+      }
       win_use(back);
     }
   }
