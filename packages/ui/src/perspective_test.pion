@@ -588,8 +588,9 @@ test "ui: perspective_strips on nested empty container (no ground/edge/children)
       })
     Option::None => p3d_check(false, "late_view must be captured")
   }
-  // Frame 2 must re-evaluate draws_rev and invoke the newly attached perspective_strips callback.
-  t2.frame(ms=16.0)
+  // Frame 2 must redraw under real host frame-demand semantics (frame_as_host),
+  // invalidate cached draws_rev & retained ride instances, and invoke the newly attached callback.
+  let drew = t2.frame_as_host()
   let sc2 = t2.scene()
   let mut k17_2 = 0
   for i in 0..<sc2.ninst {
@@ -597,6 +598,7 @@ test "ui: perspective_strips on nested empty container (no ground/edge/children)
       k17_2 += 1
     }
   }
+  p3d_check(drew, "late-attached perspective_strips must request a host frame (frame_as_host)")
   p3d_check(late_calls[0] > 0, "late-attached perspective_strips must invalidate cached draws_rev")
   p3d_check(k17_2 == 1, "late-attached perspective_strips must emit 1 kind==17 quad (got \{k17_2})")
   t2.dispose()

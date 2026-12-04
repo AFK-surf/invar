@@ -3363,7 +3363,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
       }
     }
     false
-  }, draws=if perspective_strip_nodes.is_empty() {
+  }, draws=if !perspective_strips_has_tree(tree_phys_id) {
     view_draws
   } else {
     fn(c : view::Content) -> Bool {
