@@ -156,6 +156,68 @@ static void pump_ui(View *v, const std::vector<uint8_t> *file_bytes, double tota
   }
 }
 
+struct CountingCallback : IMFAsyncCallback {
+  volatile LONG ref = 1;
+  int calls = 0;
+  ULONG got = 0;
+  HRESULT hr = E_FAIL;
+  ComPtr<IMFByteStream> stream;
+  HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid, void **ppv) override {
+    if (!ppv) return E_POINTER;
+    if (iid == __uuidof(IUnknown) || iid == __uuidof(IMFAsyncCallback)) {
+      *ppv = static_cast<IMFAsyncCallback *>(this);
+      AddRef();
+      return S_OK;
+    }
+    *ppv = NULL;
+    return E_NOINTERFACE;
+  }
+  ULONG STDMETHODCALLTYPE AddRef() override { return (ULONG)InterlockedIncrement(&ref); }
+  ULONG STDMETHODCALLTYPE Release() override {
+    ULONG n = (ULONG)InterlockedDecrement(&ref);
+    if (n == 0) delete this;
+    return n;
+  }
+  HRESULT STDMETHODCALLTYPE GetParameters(DWORD *, DWORD *) override { return E_NOTIMPL; }
+  HRESULT STDMETHODCALLTYPE Invoke(IMFAsyncResult *res) override {
+    hr = stream->EndRead(res, &got);
+    InterlockedIncrement((volatile LONG *)&calls);
+    SetEvent(done);
+    return S_OK;
+  }
+  HANDLE done = CreateEventW(NULL, FALSE, FALSE, NULL);
+  ~CountingCallback() { CloseHandle(done); }
+};
+
+// Answers each read one piece per pump, the way the core's file parts arrive: a read's bytes come over several pumps.
+struct PieceRead {
+  int rid;
+  size_t off, end;
+};
+
+static void pump_pieces(View *v, const std::vector<uint8_t> &file_bytes, std::vector<PieceRead> &open, size_t piece) {
+  pump_ui(v, NULL, 0.0, 0);
+  double req_out[2] = {};
+  for (int rid = win_player_read_next(v, req_out); rid > 0; rid = win_player_read_next(v, req_out)) {
+    size_t off = req_out[0] > 0.0 ? (size_t)req_out[0] : 0;
+    size_t want = req_out[1] > 0.0 ? (size_t)req_out[1] : 0;
+    size_t end = off + want < file_bytes.size() ? off + want : file_bytes.size();
+    open.push_back({rid, off, end < off ? off : end});
+  }
+  for (size_t i = 0; i < open.size();) {
+    PieceRead &r = open[i];
+    size_t n = r.end - r.off < piece ? r.end - r.off : piece;
+    int more = r.off + n < r.end ? 1 : 0;
+    win_player_read_answer(v, r.rid, n ? file_bytes.data() + r.off : NULL, (int32_t)n, (double)file_bytes.size(), more);
+    r.off += n;
+    if (more) {
+      ++i;
+    } else {
+      open.erase(open.begin() + i);
+    }
+  }
+}
+
 static bool load_file(const char *path, std::vector<uint8_t> &out) {
   FILE *f = fopen(path, "rb");
   if (!f) return false;
@@ -226,6 +288,46 @@ int main(void) {
 
     std::wstring frames = win_mp4_parse_frames(cache);
     CHECK(frames == L"0.000,100.000,200.000,300.000,400.000,500.000,600.000,700.000,800.000,900.000");
+    cache->close();
+    cache->release();
+  }
+
+  // Test 1c: a BeginRead over bytes only partly cached stays pending until all of them are cached, then completes
+  // once with all of them (a short read before the end would read as the end of the stream).
+  {
+    CHECK(win_player_ensure_mf());
+    WinMediaCache *cache = new WinMediaCache(101);
+    EnterCriticalSection(&cache->mu);
+    cache->total = (int64_t)mp4.size();
+    CHECK(cache->write_store_locked(0, mp4.data(), 512));
+    cache->add_range_locked(0, 512);
+    LeaveCriticalSection(&cache->mu);
+    WinByteStream *stream = new WinByteStream(cache, L"video/mp4", L"");
+    CountingCallback *cb = new CountingCallback;
+    cb->stream = stream;
+    std::vector<uint8_t> buf(1024);
+    CHECK(SUCCEEDED(stream->BeginRead(buf.data(), 1024, cb, NULL)));
+    EnterCriticalSection(&cache->mu);
+    CHECK(cache->pending_async.size() == 1);
+    LeaveCriticalSection(&cache->mu);
+    std::vector<ComPtr<IMFAsyncResult>> ready;
+    EnterCriticalSection(&cache->mu);
+    CHECK(cache->write_store_locked(512, mp4.data() + 512, 512));
+    cache->add_range_locked(512, 1024);
+    cache->collect_ready_async_locked(ready);
+    LeaveCriticalSection(&cache->mu);
+    CHECK(ready.size() == 1);
+    cache->invoke_ready(ready);
+    CHECK(WaitForSingleObject(cb->done, 5000) == WAIT_OBJECT_0);
+    CHECK(cb->calls == 1 && cb->hr == S_OK && cb->got == 1024);
+    CHECK(memcmp(buf.data(), mp4.data(), 1024) == 0);
+    QWORD at = 0;
+    CHECK(SUCCEEDED(stream->GetCurrentPosition(&at)) && at == 1024);
+    pump_ui(NULL, NULL, 0.0, 0);
+    cb->stream.Reset();
+    cb->Release();
+    stream->Close();
+    stream->Release();
     cache->close();
     cache->release();
   }
@@ -317,6 +419,32 @@ int main(void) {
     CHECK(gw == 64 && gh == 48);
     CHECK(r > 200 && g < 60 && b < 60);
 
+    views.erase(v->vid);
+    v->closed = true;
+    win_player_close(v);
+    delete v;
+  }
+
+  // Test 2b: an MP4 whose moov trails its mdat, its reads answered one 512-byte piece per pump. The engine starts
+  // once the first piece says the length, and Media Foundation's MP4 source takes a short read as the stream's end,
+  // so a read must wait for all its bytes rather than answer with the first piece cached.
+  {
+    std::vector<uint8_t> trailing;
+    CHECK(load_file("packages/host/tests/fixtures/playcheck-bframes.mp4", trailing));
+    View *v = new View;
+    v->vid = 4;
+    v->kind = 1;
+    CHECK(win_player_init(v, L"video/mp4"));
+    views[v->vid] = v;
+    v->player->cache->start_probe();
+    std::vector<PieceRead> open;
+    ULONGLONG t0 = GetTickCount64();
+    while (!v->ready && !v->failed && GetTickCount64() - t0 < 15000) {
+      pump_pieces(v, trailing, open, 512);
+      Sleep(5);
+    }
+    CHECK(v->ready == 1 && !v->failed);
+    CHECK(v->vw == 64 && v->vh == 36);
     views.erase(v->vid);
     v->closed = true;
     win_player_close(v);
