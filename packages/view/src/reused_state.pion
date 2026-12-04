@@ -259,7 +259,7 @@ fn Tree::reused_path(self : Tree, root : Int, at : Int) -> String {
   while i != root && i >= 0 && i < self.nodes.length() {
     let p = self.nodes[i].parent
     guard p >= 0 else { break }
-    steps.push(mbt_compat::arr_search(self.nodes[p].kids, i).unwrap_or(-1))
+    steps.push(mbt_compat::arr_search(self.nodes[p].kids(), i).unwrap_or(-1))
     i = p
   }
   let b = StringBuilder()

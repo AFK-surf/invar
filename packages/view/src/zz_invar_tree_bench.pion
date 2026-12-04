@@ -102,3 +102,55 @@ bench "view scroll 65 frames under a still pointer" {
   }
   tree.dispose()
 }
+
+fn tree_bench_keyed(items : signals::Signal[Array[Int]]) -> Tree {
+  let tree = Tree::new(fn(root : View) {
+    root.each(fn() { items.get() }, fn(i) { i }, fn(row, _) {
+      let _ = row.height(Is(Some(20.0))).box(fn(label : View) { let _ = label.words(Is("row")) })
+    }, at_once=true)
+  })
+  let _ = tree.frame(1280.0, 800.0, now=0.0)
+  tree
+}
+
+bench "view search 3000 keyed rows" {
+  let all : Array[Int] = []
+  let selected : Array[Int] = []
+  for i in 0..<3000 {
+    all.push(i)
+    if i % 30 == 0 { selected.push(i) }
+  }
+  let items = signals::signal(all)
+  let tree = tree_bench_keyed(items)
+  let mut now = 16.0
+  bench_loop {
+    items.set(selected)
+    let _ = tree.frame(1280.0, 800.0, now=now)
+    items.set(all)
+    let _ = tree.frame(1280.0, 800.0, now=now + 16.0)
+    now += 32.0
+    black_box(tree.nodes.length()) |> ignore
+  }
+  tree.dispose()
+}
+
+bench "view sort 3000 keyed rows" {
+  let ascending : Array[Int] = []
+  let descending : Array[Int] = []
+  for i in 0..<3000 {
+    ascending.push(i)
+    descending.push(2999 - i)
+  }
+  let items = signals::signal(ascending)
+  let tree = tree_bench_keyed(items)
+  let mut now = 16.0
+  bench_loop {
+    items.set(descending)
+    let _ = tree.frame(1280.0, 800.0, now=now)
+    items.set(ascending)
+    let _ = tree.frame(1280.0, 800.0, now=now + 16.0)
+    now += 32.0
+    black_box(tree.places_rev()) |> ignore
+  }
+  tree.dispose()
+}

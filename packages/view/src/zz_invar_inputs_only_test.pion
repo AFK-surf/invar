@@ -61,7 +61,7 @@ fn assert_targets_eq(a : Array[Target], b : Array[Target], label : String) -> Un
 fn count_inputs_in(t : Tree, at : Int) -> Int {
   let n = t.nodes[at]
   let mut c = if n.input.inputs_own { 1 } else { 0 }
-  for k in n.kids {
+  for k in n.kids() {
     c = c + count_inputs_in(t, k)
   }
   c
@@ -123,9 +123,9 @@ test "let_go detaches inputs_in before drops so recycling the parent into a live
     time=fn() { 0.0 },
   )
   let _ = t.frame(390.0, 844.0)
-  let row = t.handle(t.nodes[0].kids[0])
-  let outer = t.handle(t.nodes[0].kids[1])
-  let inner = t.handle(t.nodes[outer.at].kids[0])
+  let row = t.handle(t.nodes[0].kids()[0])
+  let outer = t.handle(t.nodes[0].kids()[1])
+  let inner = t.handle(t.nodes[outer.at].kids()[0])
   let recycled = mbt_compat::ref_new(false)
   let _ = inner.owns(fn() {
     t.root().drop(outer)
@@ -155,7 +155,7 @@ test "re-entrant let_go on parent during child teardown does not double-free or 
     time=fn() { 0.0 },
   )
   let _ = t.frame(390.0, 844.0)
-  let outer = t.handle(t.nodes[0].kids[0])
+  let outer = t.handle(t.nodes[0].kids()[0])
   t.root().drop(outer)
   let _ = t.frame(390.0, 844.0)
   debug_assert(inputs_miscounted(t).length() == 0, "expected zero miscounted inputs_in")
@@ -202,9 +202,9 @@ test "order_spliced handles sibling lives_with tip dropped mid-ancestor teardown
     time=fn() { 0.0 },
   )
   let _ = t2.frame(390.0, 844.0)
-  let page = t2.handle(t2.nodes[0].kids[0])
-  let outer = t2.handle(t2.nodes[page.at].kids[1])
-  outer.drop(t2.handle(t2.nodes[outer.at].kids[0]))
+  let page = t2.handle(t2.nodes[0].kids()[0])
+  let outer = t2.handle(t2.nodes[page.at].kids()[1])
+  outer.drop(t2.handle(t2.nodes[outer.at].kids()[0]))
   let _ = t2.frame(390.0, 844.0)
   debug_assert(inputs_miscounted(t2).length() == 0, "t2: expected zero miscounted inputs_in")
   assert_no_dup_free(t2)
@@ -340,9 +340,9 @@ test "parking an already-parked or mismatched-parent node does not double-subtra
     time=fn() { 0.0 },
   )
   let _ = t.frame(390.0, 844.0)
-  let a = t.handle(t.nodes[0].kids[0])
-  let other = t.handle(t.nodes[0].kids[1])
-  let b = t.handle(t.nodes[a.at].kids[0])
+  let a = t.handle(t.nodes[0].kids()[0])
+  let other = t.handle(t.nodes[0].kids()[1])
+  let b = t.handle(t.nodes[a.at].kids()[0])
   debug_assert(
     t.nodes[a.at].inputs_in == 2 && t.nodes[other.at].inputs_in == 1 && t.nodes[0].inputs_in == 3,
     "initial inputs_in should be (2, 1, 3)",

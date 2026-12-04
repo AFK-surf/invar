@@ -1120,7 +1120,7 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
 
   guard self.live() is Some(_) else { return self }
   // INVAR-EXT: record sibling count before View::scrolls for Tree::scroll_faults
-  let prev_kids = self.tree.nodes[self.at].kids.length()
+  let prev_kids = self.tree.nodes[self.at].kids().length()
   if prev_kids > 0 {
     self.tree.nodes[self.at].set_scroll_had_siblings(prev_kids)
   }
@@ -1300,7 +1300,7 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
       while i >= 0 && i != held.at {
         let up = tree.nodes[i].parent
         if up >= 0 && tree.nodes[up].flex.style.direction is .Column {
-          for c in tree.nodes[up].kids {
+          for c in tree.nodes[up].kids() {
             if c == i {
               break
             }

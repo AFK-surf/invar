@@ -230,7 +230,7 @@ fn count_scroll_each_in(tree : Tree, at : Int, scroll_at : Int, limit : Int, out
   }
   if n.slot {
     let mut rows = 0
-    for k in n.kids {
+    for k in n.kids() {
       if k >= 0 && k < tree.nodes.length() && tree.nodes[k].live && tree.nodes[k].input.each_row {
         rows += 1
       }
@@ -254,7 +254,7 @@ fn count_scroll_each_in(tree : Tree, at : Int, scroll_at : Int, limit : Int, out
         "Fix: use View::list_reused or View::scrolls_reused for large scrollable lists.")
     }
   }
-  for k in n.kids {
+  for k in n.kids() {
     count_scroll_each_in(tree, k, scroll_at, limit, out)
   }
 }

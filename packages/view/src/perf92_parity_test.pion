@@ -78,7 +78,7 @@ test "perf92: handle-free let_go_at tears a subtree down once per node and leave
   }
   v92_check(v92_no_dup_free(t), "no index may be freed twice")
   v92_check(let_go_kids_at.length() == 0 && let_go_kids_gen.length() == 0, "scratch stacks must be empty")
-  v92_check(t.root().alive() && t.nodes[0].kids.length() == 0, "root must stay with no kids")
+  v92_check(t.root().alive() && t.nodes[0].kids().length() == 0, "root must stay with no kids")
   t.dispose()
   v92_check(let_go_kids_at.length() == 0 && let_go_kids_gen.length() == 0, "scratch stacks empty after dispose")
 }
@@ -132,7 +132,7 @@ test "perf92: handle-free retire_parked_at parks a whole subtree once per node" 
     seen[at] = true
   }
   v92_check(let_go_kids_at.length() == 0 && let_go_kids_gen.length() == 0, "scratch stacks must be empty")
-  v92_check(t.nodes[0].kids.length() == 0, "root must hold no kids after retiring A")
+  v92_check(t.nodes[0].kids().length() == 0, "root must hold no kids after retiring A")
   t.dispose()
   v92_check(t.parked_garbage.length() == 0, "parked garbage drained by dispose")
 }

@@ -140,7 +140,7 @@ fn Tree::inputs_at_prune(self : Tree) -> Unit {
 /// as soon as a second direct flex child is seen (zero allocations, O(1) early exit on multi-child containers).
 fn Tree::single_flex_kid_in(self : Tree, at : Int, found : Int) -> Int {
   let mut res = found
-  for k in self.nodes[at].kids {
+  for k in self.nodes[at].kids() {
     let nk = self.nodes[k]
     if !nk.live {
       continue

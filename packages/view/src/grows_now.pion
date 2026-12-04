@@ -142,7 +142,7 @@ fn Tree::coming_under(self : Tree, k : Int, coming : Array[(Int, Double)]) -> Un
   if m.coming && st.come_now == st.come_now {
     coming.push((k, st.come_now))
   }
-  for c in m.kids {
+  for c in m.kids() {
     self.coming_under(c, coming)
   }
 }

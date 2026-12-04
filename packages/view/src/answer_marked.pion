@@ -13,13 +13,19 @@ import "signals"
 /// Node `at` changed at once as an answer told it, at the moment of the change it is done in.
 fn Tree::answer_mark(self : Tree, at : Int) -> Unit {
   guard at >= 0 && at < self.nodes.length() else { return }
-  // (none read for long: the oldest half let go of, so what is kept stays small)
-  if self.answer_marks.length() >= 4096 {
-    let keep = ({ let __mbt_sl_1 = self.answer_marks; mbt_compat::array_slice_clamp(__mbt_sl_1, 2048, __mbt_sl_1.length()) })
-    self.answer_marks.clear()
-    mbt_compat::arr_push_iter(self.answer_marks, mbt_compat::arr_iter(keep))
+  let ats = self.answer_marks_at
+  let times = self.answer_marks_time
+  if ats.length() >= 4096 {
+    // Keep the newest half when marks have not been consumed.
+    for i in 0..<2048 {
+      ats[i] = ats[i + 2048]
+      times[i] = times[i + 2048]
+    }
+    ats.truncate(2048)
+    times.truncate(2048)
   }
-  self.answer_marks.push((at, self.cause_now()))
+  ats.push(at)
+  times.push(self.cause_now())
 }
 
 ///|
@@ -29,9 +35,10 @@ fn Tree::answer_mark(self : Tree, at : Int) -> Unit {
 /// none and an answer's first value done at once was said a jolt).
 pub fn Tree::answered_in(self : Tree, from : Double, to : Double) -> Array[Int] {
   let out : Array[Int] = []
-  for m in self.answer_marks {
-    if m.1 >= from && m.1 <= to && m.0 < self.nodes.length() && self.nodes[m.0].live && !out.contains(m.0) {
-      out.push(m.0)
+  for i, at in self.answer_marks_at {
+    let time = self.answer_marks_time[i]
+    if time >= from && time <= to && at < self.nodes.length() && self.nodes[at].live && !out.contains(at) {
+      out.push(at)
     }
   }
   out
@@ -43,16 +50,21 @@ pub fn Tree::answered_in(self : Tree, from : Double, to : Double) -> Array[Int] 
 /// left marked at `from` was told after it, between frames at that one moment).
 pub fn Tree::answered_between(self : Tree, from : Double, to : Double) -> Array[Int] {
   let out : Array[Int] = []
-  let keep : Array[(Int, Double)] = []
-  for m in self.answer_marks {
-    if m.1 > to {
-      keep.push(m)
-    } else if m.1 >= from && m.0 < self.nodes.length() && self.nodes[m.0].live && !out.contains(m.0) {
-      out.push(m.0)
+  let ats = self.answer_marks_at
+  let times = self.answer_marks_time
+  let mut keep = 0
+  for i, at in ats {
+    let time = times[i]
+    if time > to {
+      ats[keep] = at
+      times[keep] = time
+      keep += 1
+    } else if time >= from && at < self.nodes.length() && self.nodes[at].live && !out.contains(at) {
+      out.push(at)
     }
   }
-  self.answer_marks.clear()
-  mbt_compat::arr_push_iter(self.answer_marks, mbt_compat::arr_iter(keep))
+  ats.truncate(keep)
+  times.truncate(keep)
   out
 }
 
@@ -62,13 +74,7 @@ pub fn Tree::answered_between(self : Tree, from : Double, to : Double) -> Array[
 /// takes them (ui's rows_steady.mbt, whose page's lists are judged on the frame ahead of sizes_steady.mbt, which takes
 /// them: read so there, they were gone for it, and each answer's step at once was said a jolt).
 pub fn Tree::answered_seen(self : Tree, from : Double, to : Double) -> Array[Int] {
-  let out : Array[Int] = []
-  for m in self.answer_marks {
-    if m.1 >= from && m.1 <= to && m.0 < self.nodes.length() && self.nodes[m.0].live && !out.contains(m.0) {
-      out.push(m.0)
-    }
-  }
-  out
+  self.answered_in(from, to)
 }
 
 ///|
@@ -122,7 +128,7 @@ pub fn Tree::on_way_at(self : Tree, at : Int, t : Double, within? : Int) -> Bool
         p = self.nodes[p].parent
       }
     } else if p >= 0 && p < self.nodes.length() {
-      let pkids = self.nodes[p].kids
+      let pkids = self.nodes[p].kids()
       if pkids.length() > 1 {
         let (aux, ep) = match flow_aux {
           Some(pair) => pair
@@ -156,7 +162,7 @@ fn Tree::comes_end_flow_cached(self : Tree, aux : PerfAux, ep : Int, at : Int) -
   } else {
     let e = n.flex.style.come_ends
     let mut end = if e == e { e } else { -1.0 }
-    for k in n.kids {
+    for k in n.kids() {
       let r = self.comes_end_flow_cached(aux, ep, k)
       if r > end {
         end = r

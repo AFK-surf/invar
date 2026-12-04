@@ -89,7 +89,7 @@ fn __mbt_local_Tree__styled_walk_2(__mbt_cap_2_out : Array[Styled], __mbt_cap_2_
     ground: l.ground,
     edge: if l.edge.0 > 0.0 { l.edge.1 } else { 0L },
   })
-  for kid in n.kids {
+  for kid in n.kids() {
     __mbt_local_Tree__styled_walk_2(__mbt_cap_2_out, __mbt_cap_2_pt, __mbt_cap_2_self, kid)
   }
 }

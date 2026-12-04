@@ -117,7 +117,7 @@ fn __mbt_local_Tree__hand_nodes_walk_4(__mbt_cap_4_out : Array[HandNode], __mbt_
     weights: if words { hand_weights(n.look) } else { [] },
     line: if words { n.look.words_look.line } else { 0.0 },
   })
-  for kid in n.kids {
+  for kid in n.kids() {
     __mbt_local_Tree__hand_nodes_walk_4(__mbt_cap_4_out, __mbt_cap_4_self, kid, key)
   }
 }

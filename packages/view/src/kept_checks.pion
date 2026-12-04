@@ -205,7 +205,7 @@ fn Tree::boxes_kept_said(self : Tree) -> Option[String] {
     let n = self.nodes[at]
     guard n.live && !n.slot && !n.boxes_due else { continue }
     let whole : Array[flex::Node] = []
-    for k in n.kids {
+    for k in n.kids() {
       self.boxes(k, whole)
     }
     let kept = n.flex.children
