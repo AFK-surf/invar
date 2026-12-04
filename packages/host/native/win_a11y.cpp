@@ -311,6 +311,9 @@ class Item : public IRawElementProviderSimple,
         if (n->role == L"Status") put_i4(v, Polite);
         else if (n->role == L"Alert") put_i4(v, Assertive);
         break;
+      case UIA_LocalizedControlTypePropertyId:
+        if (n->role == L"Alert") put_bstr(v, L"alert");
+        break;
       case UIA_LandmarkTypePropertyId:
         if (n->role == L"Navigation") put_i4(v, UIA_NavigationLandmarkTypeId);
         else if (n->role == L"Form") put_i4(v, UIA_FormLandmarkTypeId);

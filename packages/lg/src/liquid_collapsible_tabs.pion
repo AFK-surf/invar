@@ -45,6 +45,7 @@ pub fn liquid_collapsible_tabs_node(
   minimized : () -> Bool,
   on_expand : () -> Unit,
   on_action : () -> Unit,
+  reselect? : (Int) -> Unit,
   action_label~ : () -> String = fn() { "Search" },
   action_icon? : (view::View, () -> Int64) -> Unit,
   faces? : Array[(view::View, () -> Int64) -> Unit],
@@ -122,8 +123,15 @@ pub fn liquid_collapsible_tabs_node(
       let target_i = if commit { clamped_i } else { signals::untracked(chosen) }
       current.v = target_i
       slide_ball_to(target_i)
-      if commit && target_i != signals::untracked(chosen) {
-        choose(target_i)
+      if commit {
+        if target_i != signals::untracked(chosen) {
+          choose(target_i)
+        } else {
+          match reselect {
+            Some(f) => f(target_i)
+            None => ()
+          }
+        }
       }
     }
     wrap.reacts(at_start=false, chosen, fn(i : Int) -> Unit {
@@ -281,7 +289,7 @@ pub fn liquid_collapsible_tabs_node(
                 let tab_px = fn(lx : Double) -> Double {
                   tab_bar_edge + idx.to_double() * tab_bar_item_w(bar_w, n) + hit_left + lx
                 }
-                let _ = liquid_bottom_tab_node(
+                let tab_v = liquid_bottom_tab_node(
                   g,
                   rg,
                   idx,
@@ -323,6 +331,11 @@ pub fn liquid_collapsible_tabs_node(
                     if j != signals::untracked(chosen) {
                       ui::haptic(ui::Haptic::TextHandleMove)
                       choose(j)
+                    } else {
+                      match reselect {
+                        Some(f) => f(j)
+                        None => ()
+                      }
                     }
                   },
                   drag=fn(d : view::Drag) -> Unit {
@@ -352,6 +365,18 @@ pub fn liquid_collapsible_tabs_node(
                     }
                   },
                 )
+                match reselect {
+                  Some(f) => {
+                    let _ = tab_v.on_press(fn() {
+                      if signals::untracked(chosen) != idx {
+                        choose(idx)
+                      } else {
+                        f(idx)
+                      }
+                    })
+                  }
+                  None => ()
+                }
                 i += 1
               }
             },

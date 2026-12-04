@@ -437,7 +437,8 @@ fn tree_on_screen_nodes(c : Ctx, what : String) -> Array[(Double, Double, view::
   }
   // (one called so that holds words found: those words, once, as an old view's row read out by its words is found by
   // its text alone)
-  mbt_compat::arr_map(mbt_compat::arr_filter(hits, fn(h) { h.4 || !arr_any(hits, fn(w) { w.4 && w.2 != h.2 && tree.holds(h.2, w.2) }) }), fn(h) { (h.0, h.1, h.2, h.3) })
+  // INVAR-EXT: only drop a label-matched ancestor when its word-matched descendant is not cut off by a points(false) boundary.
+  mbt_compat::arr_map(mbt_compat::arr_filter(hits, fn(h) { h.4 || !arr_any(hits, fn(w) { w.4 && w.2 != h.2 && tree.holds(h.2, w.2) && !tree.points_cut_between(h.2, w.2) }) }), fn(h) { (h.0, h.1, h.2, h.3) })
 
 }
 

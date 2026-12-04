@@ -223,6 +223,7 @@ pub fn liquid_bottom_tabs_node(
   labels : Array[String],
   selected : () -> Int,
   select : (Int) -> Unit,
+  reselect? : (Int) -> Unit,
   label~ : String = "",
   height~ : Double = tabs_h,
   faces? : Array[(view::View, () -> Int64) -> Unit],
@@ -334,8 +335,15 @@ pub fn liquid_bottom_tabs_node(
         } else {
           dd.slide_to(target_i.to_double())
         }
-        if commit && target_i != signals::untracked(selected) {
-          select(target_i)
+        if commit {
+          if target_i != signals::untracked(selected) {
+            select(target_i)
+          } else {
+            match reselect {
+              Some(f) => f(target_i)
+              None => ()
+            }
+          }
         }
         ih.up()
       }
@@ -428,7 +436,7 @@ pub fn liquid_bottom_tabs_node(
           let tab_px = fn(ww : Double, lx : Double) -> Double {
             tab_bar_edge + idx.to_double() * tab_bar_item_w(ww, count) + hit_left + lx
           }
-          let _ = liquid_bottom_tab_node(
+          let tab_v = liquid_bottom_tab_node(
             row,
             rg,
             idx,
@@ -476,6 +484,11 @@ pub fn liquid_bottom_tabs_node(
               if j != signals::untracked(selected) {
                 ui::haptic(ui::Haptic::TextHandleMove)
                 select(j)
+              } else {
+                match reselect {
+                  Some(f) => f(j)
+                  None => ()
+                }
               }
               ih.up()
             },
@@ -507,6 +520,18 @@ pub fn liquid_bottom_tabs_node(
               }
             },
           )
+          match reselect {
+            Some(f) => {
+              let _ = tab_v.on_press(fn() {
+                if signals::untracked(selected) != idx {
+                  select(idx)
+                } else {
+                  f(idx)
+                }
+              })
+            }
+            None => ()
+          }
           i += 1
         }
       })

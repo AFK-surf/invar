@@ -169,3 +169,60 @@ test "drive_points 05: interactive button that sets points(false) on itself stay
   dp_assert(clicks.v == 1, "SelfPass on_press must fire once, got \{clicks.v}")
 }
 
+test "drive_points 06: labeled button whose inner text sits inside points(false) wrapper remains reachable via drive tap" {
+  let clicks = mbt_compat::ref_new(0)
+  let t = Tester::new(fn(_c) { }, w=400.0, h=200.0)
+  t.check_looks(false)
+  set_view_app(fn(root) {
+    root.width(.Is(Some(400.0))).height(.Is(Some(200.0))) |> ignore
+    root.box(fn(btn) {
+      btn
+      .offset(.Is((120.0, 60.0)))
+      .width(.Is(Some(120.0)))
+      .height(.Is(Some(40.0)))
+      .says(.Is(Some(view::said(view::Role::Button, label="Save"))))
+      .on_press(fn() { clicks.v = clicks.v + 1 })
+      |> ignore
+      btn.box(fn(wrap) {
+        wrap.points(.Is(false)) |> ignore
+        wrap.words(.Is("Save"), look=view::words_plain) |> ignore
+      })
+      |> ignore
+    })
+    |> ignore
+  })
+  t.draw()
+  let log = t.drive("tap Save")
+  dp_assert(log.contains("DRIVE PASS") && log.contains("EXIT 0"), "drive tap Save on labeled button with points(false) wrapper must pass, log=" + log.join("; "))
+  dp_assert(clicks.v == 1, "Save on_press must fire once, got \{clicks.v}")
+  t.dispose()
+}
+
+test "drive_points 07: labeled button whose inner text sets points(false) directly remains reachable via drive tap" {
+  let clicks = mbt_compat::ref_new(0)
+  let t = Tester::new(fn(_c) { }, w=400.0, h=200.0)
+  t.check_looks(false)
+  set_view_app(fn(root) {
+    root.width(.Is(Some(400.0))).height(.Is(Some(200.0))) |> ignore
+    root.box(fn(btn) {
+      btn
+      .offset(.Is((120.0, 60.0)))
+      .width(.Is(Some(140.0)))
+      .height(.Is(Some(40.0)))
+      .says(.Is(Some(view::said(view::Role::Button, label="DirectPass"))))
+      .on_press(fn() { clicks.v = clicks.v + 1 })
+      |> ignore
+      btn.box(fn(lbl) {
+        lbl.points(.Is(false)).words(.Is("DirectPass"), look=view::words_plain) |> ignore
+      })
+      |> ignore
+    })
+    |> ignore
+  })
+  t.draw()
+  let log = t.drive("tap DirectPass")
+  dp_assert(log.contains("DRIVE PASS") && log.contains("EXIT 0"), "drive tap DirectPass on labeled button with points(false) text must pass, log=" + log.join("; "))
+  dp_assert(clicks.v == 1, "DirectPass on_press must fire once, got \{clicks.v}")
+  t.dispose()
+}
+
