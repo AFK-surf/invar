@@ -2358,3 +2358,125 @@ test "film_frame_snapshot_preserves_ride_groups_and_trailing_content" {
   let (tr, tg, tb) = at(120, 180)
   film_check(tb >= 200 && tg >= 110 && tr <= 60, "trailing blue card after ride-group must be captured: rgb=(\{tr},\{tg},\{tb})")
 }
+
+test "film_capture_subtree_and_node_snapshot_with_custom_shader_real_gpu" {
+  // Real Metal/GLES3 GPU pixel test for Wave 4a primitives:
+  // 1. `ui::capture_subtree_snapshot` renders an unmounted rounded coral card with a white center dot
+  //    on a transparent background and exposes `snap.texture_id()` to `CustomShader::run(inputs=[...])`.
+  // 2. `CustomShader` swaps R<->B for opaque pixels and paints green where alpha < 0.1, proving
+  //    both real subtree rasterization and crisp transparent rounded corners.
+  // 3. `ui::capture_node_snapshot` captures an offset mounted green card shifted to (0, 0),
+  //    excluding an adjacent red sibling.
+  host::install()
+  let w = 180.0
+  let h = 160.0
+  let scale = 2.0
+  film_check(init_offscreen(w, h, scale), "init_offscreen must succeed")
+
+  let green_card_ref : Array[view::View] = []
+  let node_snap_src = signals::signal("")
+  let shader_tgt_ref : Array[Option[ui::ShaderTarget]] = [None]
+  let shader_ref : Array[Option[ui::CustomShader]] = [None]
+  let sub_snap_ref : Array[Option[ui::FrameSnapshot]] = [None]
+  let node_snap_ref : Array[Option[ui::FrameSnapshot]] = [None]
+
+  let build = fn(root : view::View) -> Unit {
+    let _ = root.fill().ground(view::Live::Is(ui::rgba(16, 16, 20, 255)))
+    // Top-right: red sibling at (10, 10) and target green card at (100, 10)
+    let _ = root.box(fn(red_sib : view::View) -> Unit {
+      let _ = red_sib.over_xy(100.0, 10.0).width(view::Live::Is(Some(60.0))).height(view::Live::Is(Some(40.0)))
+        .ground(view::Live::Is(ui::rgba(220, 30, 30, 255)))
+    })
+    let _ = root.box(fn(green_card : view::View) -> Unit {
+      green_card_ref.push(green_card)
+      let _ = green_card.over_xy(100.0, 60.0).width(view::Live::Is(Some(60.0))).height(view::Live::Is(Some(40.0)))
+        .ground(view::Live::Is(ui::rgba(30, 210, 80, 255)))
+    })
+    // Top-left (10, 10, 80, 60): shader output sampling unmounted `capture_subtree_snapshot`
+    let sh = match ui::CustomShader::compile(
+      ui::ShaderSource::portable(
+        "vec4 invar_frag(vec2 uv) {\n  vec4 s = invar_tex0(uv);\n  if (s.a < 0.1) return vec4(0.0, 0.9, 0.0, 1.0);\n  return vec4(s.b, s.g, s.r, 1.0);\n}\n",
+      ),
+    ) {
+      Some(s) => s
+      Option::None => abort("custom shader compile must succeed")
+    }
+    let tgt = ui::ShaderTarget::new(160, 120, float16=false)
+    sh.bind(root)
+    tgt.bind(root)
+    shader_ref[0] = Some(sh)
+    shader_tgt_ref[0] = Some(tgt)
+    let _ = root.box(fn(v : view::View) -> Unit {
+      let _ = ui::shader_view(v.over_xy(10.0, 10.0).width(view::Live::Is(Some(80.0))).height(view::Live::Is(Some(60.0))), tgt)
+    })
+    // Bottom-left (10, 90, 60, 40): displays `capture_node_snapshot(green_card)`
+    let _ = root.box(fn(v : view::View) -> Unit {
+      let _ = v.over_xy(10.0, 90.0).width(view::Live::Is(Some(60.0))).height(view::Live::Is(Some(40.0)))
+        .image(view::Live::By(fn() {
+          let s = node_snap_src.get()
+          if s == "" { Option::None } else { Some((s, "", 0)) }
+        }))
+    })
+  }
+
+  let t = native_tester(build, w, h, scale, Option::None, false, -1, true, false, 0.0)
+  t.frame(ms=16.0)
+
+  // 1. Capture unmounted rounded coral card (80x60 @ 2x) with transparent corners + white center dot.
+  let sub_snap = match ui::capture_subtree_snapshot(
+    80.0,
+    60.0,
+    fn(card : view::View) -> Unit {
+      let _ = card.ground(view::Live::Is(ui::rgba(220, 40, 40, 255)))
+        .corners(view::Live::Is(Some((20.0, 20.0, 20.0, 20.0))))
+      let _ = card.box(fn(dot : view::View) -> Unit {
+        let _ = dot.over_xy(30.0, 20.0).width(view::Live::Is(Some(20.0))).height(view::Live::Is(Some(20.0)))
+          .ground(view::Live::Is(ui::rgba(255, 255, 255, 255)))
+      })
+    },
+    scale=2.0,
+  ) {
+    Some(s) => s
+    Option::None => abort("capture_subtree_snapshot must succeed on GPU host")
+  }
+  sub_snap_ref[0] = Some(sub_snap)
+  let sh = match shader_ref[0] { Some(s) => s; Option::None => abort("missing shader") }
+  let tgt = match shader_tgt_ref[0] { Some(x) => x; Option::None => abort("missing target") }
+  film_check(sh.run(tgt, inputs=[sub_snap.texture_id()]), "shader run with subtree snapshot texture_id must succeed")
+
+  // 2. Capture offset mounted green card via capture_node_snapshot.
+  let node_snap = match ui::capture_node_snapshot(green_card_ref[0]) {
+    Some(s) => s
+    Option::None => abort("capture_node_snapshot must succeed on mounted green card")
+  }
+  node_snap_ref[0] = Some(node_snap)
+  node_snap_src.set(node_snap.src())
+  t.frame(ms=16.0)
+
+  let out_path = "/tmp/invar_film_subtree_snapshot_\{process_id()}.png"
+  film_check(snapshot_tester(t, w, h, scale, true, out_path, false, false), "subtree snapshot GPU PNG must render")
+  match sub_snap_ref[0] { Some(s) => s.release(); Option::None => () }
+  match node_snap_ref[0] { Some(s) => s.release(); Option::None => () }
+  t.dispose()
+
+  let pw = (w * scale).to_int()
+  let ph = (h * scale).to_int()
+  let px = decode_png_rgba(out_path, pw, ph)
+  let _ = remove_file(out_path)
+  let at = fn(xpt : Int, ypt : Int) -> (Int, Int, Int) {
+    let idx = ((ypt * 2) * pw + (xpt * 2)) * 4
+    (px[idx].to_int(), px[idx + 1].to_int(), px[idx + 2].to_int())
+  }
+  // Corner outside rounded radius (11, 11): shader mapped alpha<0.1 -> bright green (~0, 230, 0).
+  let (cr, cg, cb) = at(11, 11)
+  film_check(cg >= 200 && cr <= 30 && cb <= 30, "transparent rounded corner must read alpha==0 in shader: rgb=(\{cr},\{cg},\{cb})")
+  // Coral body (24, 40) R<->B swapped by shader -> bright blue (~40, 40, 220).
+  let (br, bg, bb) = at(24, 40)
+  film_check(bb >= 190 && br <= 70 && bg <= 70, "subtree coral body sampled by shader must swap to blue: rgb=(\{br},\{bg},\{bb})")
+  // Center white dot (50, 40) stays white (~255, 255, 255).
+  let (wr, wg, wb) = at(50, 40)
+  film_check(wr >= 220 && wg >= 220 && wb >= 220, "subtree white dot must survive into shader output: rgb=(\{wr},\{wg},\{wb})")
+  // Captured offset green card displayed at (10, 90, 60, 40) -> center (40, 110) must be green (~30, 210, 80).
+  let (nr, ng, nb) = at(40, 110)
+  film_check(ng >= 180 && nr <= 60 && nb <= 110, "capture_node_snapshot must shift offset green card to (0,0): rgb=(\{nr},\{ng},\{nb})")
+}

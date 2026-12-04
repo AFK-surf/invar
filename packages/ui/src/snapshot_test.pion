@@ -362,3 +362,158 @@ test "ui: capture_frame_snapshot forwards expanded kind==13 ride-group placehold
   snap.release()
   t.dispose()
 }
+
+test "ui: capture_subtree_snapshot renders unmounted subtree with transparent/explicit bg, custom scale, texture_id, and zero active-window mutation" {
+  let seen_dims : Array[(Int, Int, Double, Int)] = []
+  let seen_inst0 : Array[(Double, Double, Double, Double, Double, Double)] = []
+  let destroy_ids : Array[Int] = []
+  let allow_layer = signals::signal(true)
+
+  let t = Tester::tree(
+    fn(root : view::View) -> Unit {
+      let _ = root.fill().ground(view::Live::Is(rgba(16, 18, 24, 255)))
+    },
+    w=300.0,
+    h=200.0,
+    scale=2.0,
+  )
+  let ext = hostapi::host_ext()
+  ext.layer_supported = fn() -> Bool { allow_layer.get() }
+  ext.layer_render = fn(_id, pw, ph, sc, inst, cnt) {
+    if !allow_layer.get() {
+      return false
+    }
+    seen_dims.push((pw, ph, sc, cnt))
+    if cnt >= 1 && inst.length() >= 12 {
+      seen_inst0.push((inst[0], inst[1], inst[2], inst[3], inst[8], inst[11]))
+    }
+    true
+  }
+  ext.layer_destroy = fn(id) { destroy_ids.push(id) }
+  t.frame(ms=16.0)
+  let scale_before = g().scale
+  let ninst_before = g().ninst
+
+  // 1. Default transparent background + custom scale=3.0.
+  let snap1 = match capture_subtree_snapshot(
+    140.0,
+    90.0,
+    fn(box : view::View) -> Unit {
+      let _ = box.ground(view::Live::Is(rgba(220, 40, 40, 255)))
+    },
+    scale=3.0,
+  ) {
+    Some(s) => s
+    Option::None => abort("capture_subtree_snapshot with transparent bg must succeed")
+  }
+  snap_check(snap1.is_live() && snapshot_live_count() == 1, "snap1 must be live")
+  snap_check(snap1.width() == 140.0 && snap1.height() == 90.0 && snap1.scale() == 3.0, "snap1 logical size & custom scale match")
+  snap_check(snap1.phys_size() == (420, 270), "snap1 physical size matches 140x90 * 3.0")
+  snap_check(snap1.texture_id() == hostapi::layer_tex_base + snap1.layer_id(), "snap1.texture_id matches layer_tex_base + layer_id")
+  snap_check(seen_dims.length() == 1 && seen_dims[0].0 == 420 && seen_dims[0].1 == 270 && seen_dims[0].2 == 3.0 && seen_dims[0].3 == 1, "transparent subtree must not prepend background rect (got count=\{seen_dims[0].3})")
+  snap_check(seen_inst0[0].0 == 0.0 && seen_inst0[0].1 == 0.0 && seen_inst0[0].2 == 140.0 && seen_inst0[0].3 == 90.0 && seen_inst0[0].4 > 0.8, "instance 0 must be the red box itself")
+  snap_check(g().scale == scale_before && g().ninst == ninst_before, "active window Ctx state must remain untouched")
+
+  // 2. Explicit opaque bg=(0.1, 0.2, 0.3, 1.0) + default active window scale (2.0).
+  let snap2 = match capture_subtree_snapshot(
+    80.0,
+    50.0,
+    fn(box : view::View) -> Unit {
+      let _ = box.ground(view::Live::Is(rgba(40, 200, 60, 255)))
+    },
+    bg=(0.1, 0.2, 0.3, 1.0),
+  ) {
+    Some(s) => s
+    Option::None => abort("capture_subtree_snapshot with explicit bg must succeed")
+  }
+  snap_check(snap2.phys_size() == (160, 100) && snap2.scale() == 2.0, "default scale inherits active window scale 2.0")
+  snap_check(seen_dims[1].3 == 2 && seen_inst0[1].0 == -16.0 && (seen_inst0[1].4 - 0.1).abs() < 1.0e-6 && (seen_inst0[1].5 - 1.0).abs() < 1.0e-6, "explicit bg must prepend background rect at slot 0")
+
+  // 3. Invalid sizes and unsupported host return None without leaking.
+  snap_check(capture_subtree_snapshot(0.0, 50.0, fn(_) { () }) is Option::None, "zero width returns None")
+  snap_check(capture_subtree_snapshot(50.0, -4.0, fn(_) { () }) is Option::None, "negative height returns None")
+  allow_layer.set(false)
+  snap_check(capture_subtree_snapshot(50.0, 50.0, fn(_) { () }) is Option::None, "unsupported host returns None")
+  snap_check(snapshot_live_count() == 2, "failed captures must not leak entries")
+
+  snap1.release()
+  snap_check(snap1.texture_id() == 0 && snap1.src() == "", "released snapshot must return texture_id=0 and empty src")
+  snap2.release()
+  snap_check(snapshot_live_count() == 0 && destroy_ids.length() == 2, "both snapshots released cleanly")
+  t.dispose()
+}
+
+test "ui: capture_node_snapshot captures offset mounted subtree shifted to (0,0) excluding siblings" {
+  let captured_boxes : Array[(Double, Double, Double, Double, Double, Double)] = []
+  let show_card = signals::signal(true)
+  let card_ref : Array[view::View] = []
+  let t = Tester::tree(
+    fn(root : view::View) -> Unit {
+      let _ = root.fill().ground(view::Live::Is(rgba(12, 14, 18, 255)))
+      // Blue sibling outside the target subtree.
+      let _ = root.box(fn(sib : view::View) -> Unit {
+        let _ = sib.over_xy(10.0, 10.0).width(view::Live::Is(Some(50.0))).height(view::Live::Is(Some(40.0)))
+          .ground(view::Live::Is(rgba(30, 80, 240, 255)))
+      })
+      // Target coral card offset at (80, 50) with a white dot child at local (12, 14).
+      let _ = root.show(
+        fn() { show_card.get() },
+        fn(card : view::View) -> Unit {
+          card_ref.push(card)
+          let _ = card.over_xy(80.0, 50.0).width(view::Live::Is(Some(100.0))).height(view::Live::Is(Some(60.0)))
+            .ground(view::Live::Is(rgba(220, 60, 50, 255)))
+          let _ = card.box(fn(dot : view::View) -> Unit {
+            let _ = dot.over_xy(12.0, 14.0).width(view::Live::Is(Some(20.0))).height(view::Live::Is(Some(20.0)))
+              .ground(view::Live::Is(rgba(255, 255, 255, 255)))
+          })
+        },
+      )
+    },
+    w=240.0,
+    h=160.0,
+    scale=2.0,
+  )
+  let ext = hostapi::host_ext()
+  ext.layer_supported = fn() -> Bool { true }
+  ext.layer_render = fn(_id, _pw, _ph, _sc, inst, cnt) {
+    captured_boxes.clear()
+    for i in 0..<cnt {
+      let b = i * inst_size
+      captured_boxes.push((inst[b], inst[b + 1], inst[b + 2], inst[b + 3], inst[b + 8], inst[b + 10]))
+    }
+    true
+  }
+  ext.layer_destroy = fn(_id) { () }
+  t.frame(ms=16.0)
+
+  let snap = match capture_node_snapshot(card_ref[0]) {
+    Some(s) => s
+    Option::None => abort("capture_node_snapshot must succeed on live laid-out card")
+  }
+  snap_check(snap.width() == 100.0 && snap.height() == 60.0 && snap.phys_size() == (200, 120), "node snapshot dimensions match laid-out card")
+  snap_check(snap.texture_id() == hostapi::layer_tex_base + snap.layer_id(), "node snapshot texture_id matches")
+  snap_check(captured_boxes.length() == 2, "must capture ONLY card + child dot, excluding root and blue sibling (got \{captured_boxes.length()})")
+  // Card shifted from (80, 50) to (0, 0); dot shifted from (92, 64) to (12, 14).
+  snap_check(
+    captured_boxes[0].0.abs() < 1.0e-6 &&
+    captured_boxes[0].1.abs() < 1.0e-6 &&
+    (captured_boxes[0].2 - 100.0).abs() < 1.0e-6 &&
+    (captured_boxes[0].3 - 60.0).abs() < 1.0e-6 &&
+    captured_boxes[0].4 > 0.8,
+    "card rect must shift cleanly to (0, 0)",
+  )
+  snap_check(
+    (captured_boxes[1].0 - 12.0).abs() < 1.0e-6 &&
+    (captured_boxes[1].1 - 14.0).abs() < 1.0e-6 &&
+    (captured_boxes[1].2 - 20.0).abs() < 1.0e-6 &&
+    (captured_boxes[1].3 - 20.0).abs() < 1.0e-6,
+    "child dot must shift cleanly to local (12, 14)",
+  )
+  snap.release()
+
+  // Unmounted view must return None cleanly.
+  show_card.set(false)
+  t.frame(ms=16.0)
+  snap_check(capture_node_snapshot(card_ref[0]) is Option::None, "dead view must return None")
+  t.dispose()
+}

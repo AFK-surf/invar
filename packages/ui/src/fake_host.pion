@@ -798,6 +798,12 @@ fn FakeHost::layer_ext(self : FakeHost, ext : hostapi::HostExt) -> Unit {
     }
   }
   let layers : mbt_compat::OrderedMap[Int, (Int, Int, Double, Int)] = mbt_compat::ordered_map_new()
+  ext.layer_supported = fn() -> Bool {
+    match outside() {
+      Some(o) => (o.layer_supported)()
+      Option::None => true
+    }
+  }
   ext.layer_render = fn(id : Int, phys_w : Int, phys_h : Int, scale : Double, _inst : FixedArray[Double], count : Int) -> Bool {
     match outside() {
       Some(o) => return (o.layer_render)(id, phys_w, phys_h, scale, _inst, count)

@@ -156,6 +156,40 @@ pub struct FrameSnapshot {
   mut released : Bool
 }
 
+fn register_snapshot_layer(
+  layer_id : Int,
+  w : Double,
+  h : Double,
+  phys_w : Int,
+  phys_h : Int,
+  scale : Double,
+) -> FrameSnapshot {
+  let key = snapshot_src_prefix + layer_id.to_string()
+  let entry = ImageEntry::{
+    id: hostapi::layer_tex_base + layer_id,
+    px: if phys_w > phys_h { phys_w } else { phys_h },
+    state: 1,
+    w: phys_w.to_double(),
+    h: phys_h.to_double(),
+    ow: phys_w.to_double(),
+    oh: phys_h.to_double(),
+    used: g().frame_no,
+    ready_at: -1.0e9,
+    follows: Option::None,
+    mover: Mover::new(),
+    fade_told: true,
+  }
+  snapshot_entries.set(key, entry)
+  snapshot_layer_ids.set(key, layer_id)
+  snapshot_window_ids.set(key, window_now.now)
+  if snapshot_entries.length() == snapshot_warn_threshold {
+    hostapi::log(
+      "[invar] frame snapshot leak warning: \{snapshot_entries.length()} live GPU snapshots; call release() or bind(view)",
+    )
+  }
+  FrameSnapshot::{ layer_id, key, width: w, height: h, phys_w, phys_h, scale, released: false }
+}
+
 /// Capture the previously presented frame of the active window into a retained GPU texture synchronously
 /// (zero CPU readback).
 ///
@@ -207,30 +241,247 @@ pub fn capture_frame_snapshot() -> Option[FrameSnapshot] {
   if !hostapi::layer_render(layer_id, phys_w, phys_h, scale, buf, total) {
     return Option::None
   }
-  let key = snapshot_src_prefix + layer_id.to_string()
-  let entry = ImageEntry::{
-    id: hostapi::layer_tex_base + layer_id,
-    px: if phys_w > phys_h { phys_w } else { phys_h },
-    state: 1,
-    w: phys_w.to_double(),
-    h: phys_h.to_double(),
-    ow: phys_w.to_double(),
-    oh: phys_h.to_double(),
-    used: g().frame_no,
-    ready_at: -1.0e9,
-    follows: Option::None,
-    mover: Mover::new(),
-    fade_told: true,
+  Some(register_snapshot_layer(layer_id, w, h, phys_w, phys_h, scale))
+}
+
+fn snapshot_paint_tree_to_layer(
+  tree : view::Tree,
+  ox : Double,
+  oy : Double,
+  w : Double,
+  h : Double,
+  sc : Double,
+  bg : Option[(Double, Double, Double, Double)],
+  only_under : Option[view::NodeId],
+) -> Option[FrameSnapshot] {
+  if w <= 0.0 || h <= 0.0 || sc <= 0.0 || !hostapi::layer_supported() {
+    return Option::None
   }
-  snapshot_entries.set(key, entry)
-  snapshot_layer_ids.set(key, layer_id)
-  snapshot_window_ids.set(key, window_now.now)
-  if snapshot_entries.length() == snapshot_warn_threshold {
-    hostapi::log(
-      "[invar] frame snapshot leak warning: \{snapshot_entries.length()} live GPU snapshots; call release() or bind(view)",
+  let phys_w = dmax(1.0, (w * sc).round()).to_int()
+  let phys_h = dmax(1.0, (h * sc).round()).to_int()
+  let layer_id = match alloc_snapshot_layer_id() {
+    Some(id) => id
+    Option::None => return Option::None
+  }
+  let c = g()
+  let saved_inst = c.inst
+  let saved_ninst = c.ninst
+  let saved_spans = ride_spans.copy()
+  let saved_segs_n = c.nsegs
+  let saved_segs = FixedArray::make(if saved_segs_n > 0 { saved_segs_n } else { 1 }, 0.0)
+  if saved_segs_n > 0 {
+    c.segs.blit_to(saved_segs, len=saved_segs_n)
+  }
+  let saved_runs = seg_runs.copy()
+  let saved_tops = dr.tops.copy()
+  let saved_scale = c.scale
+  let saved_words_zoom = words_zoom.v
+  let saved_shooting = shooting.v
+  let saved_shot_waits = shot_waits.v
+
+  c.inst = FixedArray::make(inst_size * 256, 0.0)
+  c.ninst = 0
+  ride_spans.clear()
+  c.segs_cut(0)
+  dr.tops.clear()
+  shooting.v = true
+  shot_waits.v = false
+  let base_scale = if saved_scale > 0.0 { saved_scale } else { sc }
+  c.scale = sc
+  words_zoom.v = sc / base_scale
+
+  let mut bg_start = 0
+  match bg {
+    Some((r, gg, b, a)) if a > 0.0 => {
+      c.inst[0] = -16.0
+      c.inst[1] = -16.0
+      c.inst[2] = w + 32.0
+      c.inst[3] = h + 32.0
+      c.inst[8] = r
+      c.inst[9] = gg
+      c.inst[10] = b
+      c.inst[11] = a
+      c.inst[16] = -1.0e9
+      c.inst[17] = -1.0e9
+      c.inst[18] = 1.0e9
+      c.inst[19] = 1.0e9
+      c.ninst = 1
+      bg_start = 1
+    }
+    _ => ()
+  }
+
+  push_clip(ox, oy, ox + w, oy + h)
+  c.tree_shot_paint(tree, only_under=only_under)
+  c.land_flying()
+  pop_clip()
+  c.raise_tops()
+  c.cycle_looks()
+  c.emit_segs()
+
+  let buf = c.inst
+  let total = c.ninst
+  if ox != 0.0 || oy != 0.0 {
+    let dx = -ox
+    let dy = -oy
+    let mut i = bg_start
+    while i < total {
+      shift_layer_inst(buf, i * inst_size, dx, dy, 0.0)
+      i += 1
+    }
+  }
+
+  // Restore all active window paint buffers & state before invoking the GPU host hook.
+  c.inst = saved_inst
+  c.ninst = saved_ninst
+  ride_spans.clear()
+  mbt_compat::arr_append(ride_spans, saved_spans)
+  c.segs_cut(0)
+  c.segs_append_fixed(saved_segs, saved_segs_n)
+  mbt_compat::arr_append(seg_runs, saved_runs)
+  dr.tops.clear()
+  mbt_compat::arr_append(dr.tops, saved_tops)
+  c.scale = saved_scale
+  words_zoom.v = saved_words_zoom
+  shooting.v = saved_shooting
+  shot_waits.v = saved_shot_waits
+
+  if !hostapi::layer_render(layer_id, phys_w, phys_h, sc, buf, total) {
+    return Option::None
+  }
+  Some(register_snapshot_layer(layer_id, w, h, phys_w, phys_h, sc))
+}
+
+/// Render an arbitrary standalone/unmounted UI subtree (`build`) at logical size `(w, h)` directly
+/// into a retained GPU texture (`FrameSnapshot`, zero CPU readback) without mutating the active
+/// window tree or focus state.
+///
+/// Defaults `scale` to the active window scale (or `1.0`) and leaves the layer background transparent
+/// unless `bg=(r, g, b, a)` is specified. Feed the resulting snapshot into `View::image` (`snap.src()`),
+/// `PerspectiveSource::Snapshot(snap)` (`ui::perspective_strips` page-curl back faces), or
+/// `CustomShader::run(inputs=[snap.texture_id()])` (reflection / holographic shaders).
+/// Always release finished snapshots via `snap.release()` or `snap.bind(v)`.
+pub fn capture_subtree_snapshot(
+  w : Double,
+  h : Double,
+  build : (view::View) -> Unit,
+  scale? : Double,
+  bg? : (Double, Double, Double, Double),
+) -> Option[FrameSnapshot] {
+  if w <= 0.0 || h <= 0.0 || !hostapi::layer_supported() {
+    return Option::None
+  }
+  let sc = match scale {
+    Some(s) if s > 0.0 => s
+    _ => {
+      let cur = g().scale
+      if cur > 0.0 { cur } else { 1.0 }
+    }
+  }
+  let made : mbt_compat::Ref[Option[view::Tree]] = mbt_compat::ref_new(None)
+  let measuring_tab = fn() {
+    match made.v {
+      Some(tree) => tree.measuring_tabular()
+      Option::None => None
+    }
+  }
+  let measuring_ox = fn() {
+    match made.v {
+      Some(tree) => tree.measuring_origin_x()
+      Option::None => 0.0
+    }
+  }
+  let measuring_ox_known = fn() {
+    match made.v {
+      Some(tree) => tree.measuring_origin_known()
+      Option::None => false
+    }
+  }
+  let tree = signals::untracked(fn() {
+    view::Tree::new(
+      fn(root) {
+        made.v = Some(root.tree)
+        root.tree.drawn_by(
+          words_scale=fn() { font_scale() },
+          pixel_scale=fn() { sc },
+          glass_solid=fn() { true },
+          image_ready=fn(src, _) { image_ready_asking_none(src) },
+          image_ask=fn(src, px) { g().image_ready(src, px) |> ignore },
+        )
+        root.box(fn(b) {
+          let _ = b.width(view::Live::Is(Some(w))).height(view::Live::Is(Some(h)))
+          build(b)
+        })
+        |> ignore
+      },
+      measure=fn(words, look, width, s) {
+        with_measuring_origin_pair(measuring_ox(), measuring_ox_known(), fn() {
+          view_words_measure(words, look, width, s, tabular=measuring_tab())
+        })
+      },
+      measure_runs=fn(runs, look, set, width, s) {
+        with_measuring_origin_pair(measuring_ox(), measuring_ox_known(), fn() {
+          view_runs_measure(runs, look, set, width, s, tabular=measuring_tab())
+        })
+      },
+      measure_kept=fn(words, look, width, s) {
+        with_measuring_origin_pair(measuring_ox(), measuring_ox_known(), fn() {
+          view_words_measure_kept(words, look, width, s, tabular=measuring_tab())
+        })
+      },
+      measure_runs_kept=fn(runs, look, set, width, s) {
+        with_measuring_origin_pair(measuring_ox(), measuring_ox_known(), fn() {
+          view_runs_measure_kept(runs, look, set, width, s, tabular=measuring_tab())
+        })
+      },
+      measure_runs_least=fn(runs, look, set, s) {
+        with_measuring_origin_double(measuring_ox(), measuring_ox_known(), fn() {
+          view_runs_least(runs, look, set, s, tabular=measuring_tab())
+        })
+      },
+      measure_shorter=fn(words, shorter, look, width, s) {
+        with_measuring_origin_double(measuring_ox(), measuring_ox_known(), fn() {
+          view_shorter_measure(words, shorter, look, width, s, tabular=measuring_tab())
+        })
+      },
+      time=fn() { h_event_time() },
     )
+  })
+  let now = view_logic_at.v
+  signals::untracked(fn() {
+    tree.at(now)
+    tree.frame(w, h, now=now) |> ignore
+  })
+  let snap = snapshot_paint_tree_to_layer(tree, 0.0, 0.0, w, h, sc, bg, Option::None)
+  tree.dispose()
+  snap
+}
+
+/// Capture an already-mounted, laid-out `view::View` subtree into a retained GPU texture (`FrameSnapshot`,
+/// zero CPU readback) at its current laid-out box `(w, h)`, shifted to local `(0, 0)` origin.
+///
+/// Returns `None` if `v` is not alive, has zero laid-out size, or the host does not support offscreen layers.
+/// Always release finished snapshots via `snap.release()` or `snap.bind(owner)`.
+pub fn capture_node_snapshot(
+  v : view::View,
+  scale? : Double,
+  bg? : (Double, Double, Double, Double),
+) -> Option[FrameSnapshot] {
+  if !v.alive() || !hostapi::layer_supported() {
+    return Option::None
   }
-  Some(FrameSnapshot::{ layer_id, key, width: w, height: h, phys_w, phys_h, scale, released: false })
+  let (nx, ny, nw, nh) = v.rect()
+  if nw <= 0.0 || nh <= 0.0 {
+    return Option::None
+  }
+  let sc = match scale {
+    Some(s) if s > 0.0 => s
+    _ => {
+      let cur = g().scale
+      if cur > 0.0 { cur } else { 1.0 }
+    }
+  }
+  snapshot_paint_tree_to_layer(v.tree, nx, ny, nw, nh, sc, bg, Some(v.id()))
 }
 
 /// The image source string for `View::image`, or `""` after `release()`.
@@ -241,6 +492,13 @@ pub fn FrameSnapshot::src(self : FrameSnapshot) -> String {
 /// The underlying `hostapi::layer_render` ID (always in `[1_048_576, 4_000_000]`).
 pub fn FrameSnapshot::layer_id(self : FrameSnapshot) -> Int {
   self.layer_id
+}
+
+/// The GPU texture ID (`hostapi::layer_tex_base + layer_id`) for passing directly into
+/// `CustomShader::run(inputs=[snap.texture_id()])` or `Scene::emit_perspective_quad`,
+/// or `0` after `release()`.
+pub fn FrameSnapshot::texture_id(self : FrameSnapshot) -> Int {
+  if self.is_live() { hostapi::layer_tex_base + self.layer_id } else { 0 }
 }
 
 /// Logical width in points of the captured frame.
