@@ -327,6 +327,11 @@ fn offscreen_native_host(prev : hostapi::Host) -> hostapi::Host {
 
 /// The Tester's tree settled (`settle_images`) and written to `path` as a PNG in one step (`save_snapshot_inst`):
 /// drawn as a present of its scene then `save_snapshot` drew it, without a frame handed to be shown between.
+/// The scene is encoded under the Tester's own host, as every frame before it was: its clock, settings and env are the
+/// tree's (the native text, pictures and ride groups are already in it: `patch_native_text_and_images`). Encoded under
+/// the native host instead, the frame read the machine's clock (`view_logic_at` from `hostapi::now`) and settings, so
+/// what is timed by the tree's clock (a toast's time out, anything `View::at_moment` schedules) was past due in the
+/// picture and dropped from it while the Tester still drew it.
 fn snapshot_tester(
   t : ui::Tester,
   w : Double,
@@ -338,13 +343,14 @@ fn snapshot_tester(
   async_write : Bool,
 ) -> Bool {
   let (r, g, b) = clear_rgb_from_theme(dark)
-  let prev = hostapi::host()
-  hostapi::set_host(offscreen_native_host(prev))
-  let scene = settle_images(t, w, h, scale)
-  let (inst, count) = prepare_metal_instances(scene)
-  let ok = save_snapshot_inst(inst, count, r, g, b, path, transparent=transparent, async_write=async_write)
-  hostapi::set_host(prev)
-  ok
+  let (inst, count) = prepare_metal_instances(snapshot_scene(t, w, h, scale))
+  save_snapshot_inst(inst, count, r, g, b, path, transparent=transparent, async_write=async_write)
+}
+
+/// The scene a snapshot of the Tester's tree draws: its frame once its pictures are settled (`settle_images`), encoded
+/// under the Tester's own host (see `snapshot_tester`).
+fn snapshot_scene(t : ui::Tester, w : Double, h : Double, scale : Double) -> ui::Scene {
+  settle_images(t, w, h, scale)
 }
 
 let picture_bytes_seq : signals::Ref[Int] = ui::ref_new(0)

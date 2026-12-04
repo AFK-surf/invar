@@ -1,0 +1,253 @@
+// Offscreen GPU pixel tests for what floats over all of the window (View::over_all) and is timed by the tree's clock
+// (a toast that goes after its time, a modal closed by a timer), on real Metal (macOS) / GLES3 (Linux): the picture is
+// the Tester's frame. A toast in the bottom-right corner (edges right and foot) and a modal in the window's middle, in
+// an over_all layer, are drawn as the Tester draws them while their time runs, and are gone once it is out.
+// With INVAR_OVER_ALL_SHOTS set to a directory, the pictures are also written there (for review).
+
+import "headless"
+import "host"
+import "hostapi"
+import "signals"
+import "ui"
+import "view"
+
+let oaf_w : Int = 400
+let oaf_h : Int = 300
+let oaf_red : Int64 = ui::rgba(220, 30, 30, 255)
+let oaf_blue : Int64 = ui::rgba(30, 30, 220, 255)
+
+fn oaf_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("over_all_film_test: " + msg)
+  }
+}
+
+fn oaf_rgba(px : FixedArray[Byte], x : Int, y : Int) -> (Int, Int, Int) {
+  let off = (y * oaf_w + x) * 4
+  (px[off].to_int(), px[off + 1].to_int(), px[off + 2].to_int())
+}
+
+fn oaf_str(c : (Int, Int, Int)) -> String {
+  "(" + c.0.to_string() + "," + c.1.to_string() + "," + c.2.to_string() + ")"
+}
+
+fn oaf_is(c : (Int, Int, Int), r : Int, g : Int, b : Int) -> Bool {
+  (c.0 - r).abs() <= 3 && (c.1 - g).abs() <= 3 && (c.2 - b).abs() <= 3
+}
+
+///|
+/// The page: a white ground, a "Show toast" button, and an over_all layer holding a toast in its bottom-right corner
+/// (16pt in from the right and the foot, 120×40 red) and a modal in its middle (200×100 blue). The toast is
+/// `headless::toaster`'s (`toaster`) or a `View::show` of its own; each goes after `stays` ms of the tree's clock.
+fn oaf_page(toaster : Bool, shown_at_start : Bool, stays : Double) -> (view::View) -> Unit {
+  fn(root : view::View) {
+    root.fill().ground(view::Live::Is(ui::rgba(255, 255, 255, 255))) |> ignore
+    let toasts : signals::Signal[Array[Int]] = signals::signal(if shown_at_start { [1] } else { [] })
+    let modal_on = signals::signal(shown_at_start)
+    let show = fn() {
+      toasts.set([1])
+      modal_on.set(true)
+      // (the modal closed by a timer on the tree's clock, as the toast goes by its own time)
+      root.at_moment(root.cause_at() + stays, fn() { modal_on.set(false) }) |> ignore
+    }
+    root.box(fn(c) {
+      c.pad_all(20.0) |> ignore
+      headless::button(c, fn() { "Show toast" }, fn(_v) { show() }, fn(b, _btn) {
+        b.width(view::Live::Is(Some(120.0))).height(view::Live::Is(Some(32.0))).ground(view::Live::Is(ui::rgba(200, 200, 200, 255))) |> ignore
+      }) |> ignore
+    }) |> ignore
+    if shown_at_start {
+      root.at_moment(root.cause_at() + stays, fn() { modal_on.set(false) }) |> ignore
+    }
+    root.box(fn(layer) {
+      layer.over(view::Live::Is(true)).over_all(view::Live::Is(true)) |> ignore
+      let card = fn(v : view::View) {
+        v.box(fn(t) {
+          t.width(view::Live::Is(Some(120.0))).height(view::Live::Is(Some(40.0))).ground(view::Live::Is(oaf_red)) |> ignore
+        }) |> ignore
+      }
+      if toaster {
+        layer.box(fn(col) {
+          col.over(view::Live::Is(true)).lies_along(view::Live::Is(view::Lies::End)).lines_up(view::Live::Is(Some(view::Along::End)))
+          .padding(view::Live::Is((16.0, 16.0, 16.0, 16.0))) |> ignore
+          headless::toaster(
+            col,
+            fn() { toasts.get() },
+            fn(t : Int) -> String { "\{t}" },
+            fn(_t : Int) -> (String, String) { ("Saved", "") },
+            fn(_t : Int) -> Double { stays },
+            fn(region) { region.lines_up(view::Live::Is(Some(view::Along::End))) |> ignore },
+            fn(row, _s) { card(row) },
+            fn(_id) { () },
+            fn(_id) { toasts.set([]) },
+            key="over-all-film-toast",
+            label="Notifications",
+            leave=200.0,
+          ) |> ignore
+        }) |> ignore
+      } else {
+        layer.box(fn(h) {
+          h.over(view::Live::Is(true)) |> ignore
+          h.show(fn() { toasts.get().length() > 0 }, fn(s) {
+            s.over(view::Live::Is(true)) |> ignore
+            s.box(fn(at) {
+              at.over(view::Live::Is(true), edges=(None, None, Some(16.0), Some(16.0))) |> ignore
+              card(at)
+            }) |> ignore
+            s.at_moment(s.cause_at() + stays, fn() { toasts.set([]) }) |> ignore
+          })
+        }) |> ignore
+      }
+      layer.box(fn(h) {
+        h.over(view::Live::Is(true)) |> ignore
+        h.show(fn() { modal_on.get() }, fn(s) {
+          s.over(view::Live::Is(true)).lines_up(view::Live::Is(Some(view::Along::Middle))).lies_along(view::Live::Is(view::Lies::Middle)) |> ignore
+          s.box(fn(p) {
+            p.width(view::Live::Is(Some(200.0))).height(view::Live::Is(Some(100.0))).ground(view::Live::Is(oaf_blue)) |> ignore
+          }) |> ignore
+        })
+      }) |> ignore
+    }) |> ignore
+  }
+}
+
+fn oaf_render(tag : String, build : (view::View) -> Unit, script : String, at : Double) -> FixedArray[Byte] {
+  host::install()
+  let dir = hostapi::env("INVAR_OVER_ALL_SHOTS")
+  let png_path = if dir != "" { dir + "/" + tag + ".png" } else { "/tmp/invar_over_all_film_\{tag}_\{process_id()}.png" }
+  let ok = picture(build, path=png_path, w=oaf_w.to_double(), h=oaf_h.to_double(), scale=1.0, script=script, at=at)
+  oaf_check(ok, "film::picture must succeed for " + tag)
+  let img_id = hostapi::image_load(png_path, 1024)
+  oaf_check(img_id > 0, "image_load must return a positive id for " + tag)
+  let info = FixedArray::make(4, 0.0)
+  let mut st = hostapi::image_info(img_id, info)
+  let mut tries = 0
+  while st == 0 && tries < 100 {
+    host::pump_main_loop(10.0)
+    st = hostapi::image_info(img_id, info)
+    tries += 1
+  }
+  if dir == "" {
+    let _ = remove_file(png_path)
+  }
+  oaf_check(st == 1, "decoded PNG must be ready for " + tag)
+  let px = FixedArray::make(oaf_w * oaf_h * 4, 0 as Byte)
+  oaf_check(hostapi::image_pixels(img_id, px), "image_pixels must read back RGBA for " + tag)
+  px
+}
+
+///|
+/// The toast's and the modal's places on the picture: red over all of the toast (its box at 264,244 120×40), blue over
+/// all of the modal (100,100 200×100) while `on`, and the page's white there once they are gone; the page white
+/// around them all the same.
+fn oaf_assert(tag : String, px : FixedArray[Byte], on : Bool) -> Array[String] {
+  let faults : Array[String] = []
+  let oaf_check = fn(cond : Bool, msg : String) {
+    if !cond {
+      faults.push(msg)
+    }
+  }
+  for p in [(266, 246), (324, 264), (381, 281)] {
+    let c = oaf_rgba(px, p.0, p.1)
+    if on {
+      oaf_check(oaf_is(c, 220, 30, 30), tag + ": the bottom-right toast is drawn at " + p.0.to_string() + "," + p.1.to_string() + ", got " + oaf_str(c))
+    } else {
+      oaf_check(oaf_is(c, 255, 255, 255), tag + ": the toast is gone at " + p.0.to_string() + "," + p.1.to_string() + ", got " + oaf_str(c))
+    }
+  }
+  for p in [(102, 102), (200, 150), (297, 197)] {
+    let c = oaf_rgba(px, p.0, p.1)
+    if on {
+      oaf_check(oaf_is(c, 30, 30, 220), tag + ": the middle modal is drawn at " + p.0.to_string() + "," + p.1.to_string() + ", got " + oaf_str(c))
+    } else {
+      oaf_check(oaf_is(c, 255, 255, 255), tag + ": the modal is gone at " + p.0.to_string() + "," + p.1.to_string() + ", got " + oaf_str(c))
+    }
+  }
+  for p in [(262, 264), (386, 264), (324, 242), (324, 286), (40, 150), (98, 150), (302, 150), (200, 98), (200, 202)] {
+    let c = oaf_rgba(px, p.0, p.1)
+    oaf_check(oaf_is(c, 255, 255, 255), tag + ": the page stays white around them at " + p.0.to_string() + "," + p.1.to_string() + ", got " + oaf_str(c))
+  }
+  faults
+}
+
+fn oaf_held(faults : Array[String]) -> Unit {
+  for f in faults {
+    say("over_all_film_test: " + f)
+  }
+  oaf_check(faults.length() == 0, faults.length().to_string() + " pixel checks failed, first: " + (if faults.length() > 0 { faults[0] } else { "" }))
+}
+
+test "film: an over_all toast and modal timed by the tree's clock are in the picture while their time runs" {
+  if !is_supported() {
+    return
+  }
+  let faults : Array[String] = []
+  for toaster in [true, false] {
+    let kind = if toaster { "toaster" } else { "show" }
+    // (shown as the tree is made, pictured 1.5 s on: 2.5 s of their 4 s left)
+    for f in oaf_assert(kind + "_start", oaf_render(kind + "_start", oaf_page(toaster, true, 4000.0), "", 1500.0), true) {
+      faults.push(f)
+    }
+    // (shown by a press, as a person would, then 0.6 s and 1.5 s on)
+    for f in oaf_assert(kind + "_tap", oaf_render(kind + "_tap", oaf_page(toaster, false, 4000.0), "tap Show toast\nwait 600", 1500.0), true) {
+      faults.push(f)
+    }
+  }
+  oaf_held(faults)
+}
+
+test "film: an over_all toast and modal timed by the tree's clock are gone from the picture once their time is out" {
+  if !is_supported() {
+    return
+  }
+  let faults : Array[String] = []
+  for toaster in [true, false] {
+    let kind = if toaster { "toaster" } else { "show" }
+    for f in oaf_assert(kind + "_out", oaf_render(kind + "_out", oaf_page(toaster, true, 1000.0), "", 1500.0), false) {
+      faults.push(f)
+    }
+  }
+  oaf_held(faults)
+}
+
+///|
+/// Whether `sc` holds an instance of colour `ink` (its RGBA in slots 8..11) laid at x, y, w, h (slots 0..3).
+fn oaf_has_rect(sc : ui::Scene, ink : Int64, x : Double, y : Double, w : Double, h : Double) -> Bool {
+  let r = ((ink >> 24) & 0xFFL).to_double() / 255.0
+  let g = ((ink >> 16) & 0xFFL).to_double() / 255.0
+  let b = ((ink >> 8) & 0xFFL).to_double() / 255.0
+  let near = fn(a : Double, e : Double) { (a - e).abs() < 0.002 }
+  let mut i = 0
+  while i < sc.ninst {
+    let k = i * ui::inst_size
+    if near(sc.inst[k], x) && near(sc.inst[k + 1], y) && near(sc.inst[k + 2], w) && near(sc.inst[k + 3], h) &&
+    near(sc.inst[k + 8], r) && near(sc.inst[k + 9], g) && near(sc.inst[k + 10], b) {
+      return true
+    }
+    i += 1
+  }
+  false
+}
+
+test "film: the scene a snapshot of an over_all toast and modal draws is the Tester's frame, on its clock" {
+  if !is_supported() {
+    return
+  }
+  let prev = hostapi::host()
+  hostapi::set_host(offscreen_native_host(prev))
+  let ok_init = init_offscreen(oaf_w.to_double(), oaf_h.to_double(), 1.0)
+  hostapi::set_host(prev)
+  oaf_check(ok_init, "offscreen renderer must initialize")
+  for toaster in [false, true] {
+    let t = native_tester(oaf_page(toaster, true, 4000.0), oaf_w.to_double(), oaf_h.to_double(), 1.0, None, true, 0, false, false, 0.0)
+    t.set_frame_period(1000.0 / film_fps.to_double())
+    t.run_shown(1500.0)
+    let shown = t.scene()
+    oaf_check(oaf_has_rect(shown, oaf_red, 264.0, 244.0, 120.0, 40.0), "the Tester draws the toast in the bottom-right corner (toaster=\{toaster})")
+    oaf_check(oaf_has_rect(shown, oaf_blue, 100.0, 100.0, 200.0, 100.0), "the Tester draws the modal in the middle (toaster=\{toaster})")
+    let snap = snapshot_scene(t, oaf_w.to_double(), oaf_h.to_double(), 1.0)
+    oaf_check(snap.ninst == shown.ninst, "the snapshot draws as many instances as the Tester's frame (toaster=\{toaster}): \{snap.ninst} vs \{shown.ninst}")
+    oaf_check(instances_equal(snap.inst, shown.inst, shown.ninst * inst_size), "the snapshot's instances are the Tester's frame's")
+    dispose_keeping_atlas(t, 1.0)
+  }
+}
