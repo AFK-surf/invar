@@ -47,30 +47,39 @@ test "mic_stream_lifecycle_refcount_smoothing_and_resampling" {
     panic("images_reset() must leave active MicStream instances untouched")
   }
 
-  // Push 8-band sample: s4 resamples 8 -> 4 via pairwise average (smoothing=0.0), s8 applies 0.5 EMA.
-  t.mic_push(0.6, 0.9, [0.2, 0.4, 0.6, 0.8, 1.0, 0.0, 0.5, 0.5])
+  // Push 8-band sample: s4 resamples 8 -> 4 via Parseval energy sum sqrt(b0^2 + b1^2) (smoothing=0.0), s8 applies 0.5 EMA.
+  t.mic_push(0.6, 0.9, [0.3, 0.4, 0.0, 0.8, 0.6, 0.8, 0.5, 0.0])
   if (s4.rms() - 0.6).abs() > 1e-6 || (s4.peak() - 0.9).abs() > 1e-6 {
     panic("s4 unsmoothed rms/peak mismatch")
   }
   let b4 = s4.bands()
   if b4.length() != 4 ||
-     (b4[0] - 0.3).abs() > 1e-6 ||
-     (b4[1] - 0.7).abs() > 1e-6 ||
-     (b4[2] - 0.5).abs() > 1e-6 ||
+     (b4[0] - 0.5).abs() > 1e-6 ||
+     (b4[1] - 0.8).abs() > 1e-6 ||
+     (b4[2] - 1.0).abs() > 1e-6 ||
      (b4[3] - 0.5).abs() > 1e-6 {
-    panic("s4 8->4 band resampling mismatch")
+    panic("s4 8->4 Parseval energy resampling mismatch")
   }
   if (s8.rms() - 0.3).abs() > 1e-6 || (s8.peak() - 0.45).abs() > 1e-6 {
     panic("s8 0.5 EMA rms/peak mismatch")
   }
-  if (s8.bands()[4] - 0.5).abs() > 1e-6 {
+  if (s8.bands()[4] - 0.3).abs() > 1e-6 {
     panic("s8 0.5 EMA band[4] mismatch")
   }
 
-  // Second push converges s8 EMA: 0.3 * 0.5 + 0.6 * 0.5 = 0.45.
-  t.mic_push(0.6, 0.9, [0.2, 0.4, 0.6, 0.8, 1.0, 0.0, 0.5, 0.5])
+  // Push 16-band single-tone sample (0.8 in sub-band 4, 0.0 in sub-band 5):
+  // s8 (8-band) and s4 (4-band) must preserve full 0.8 amplitude without 50% attenuation.
+  let tone16 : Array[Double] = [0.0, 0.0, 0.0, 0.0, 0.8, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+  t.mic_push(0.6, 0.9, tone16)
+  if (s4.bands()[1] - 0.8).abs() > 1e-6 {
+    panic("s4 16->4 single-tone Parseval energy must preserve 0.8")
+  }
   if (s8.rms() - 0.45).abs() > 1e-6 {
     panic("s8 second EMA step mismatch")
+  }
+  // s8 band[2] had EMA 0.0*0.5 + 0.0*0.5 = 0.0 before, now 0.0*0.5 + 0.8*0.5 = 0.4.
+  if (s8.bands()[2] - 0.4).abs() > 1e-6 {
+    panic("s8 16->8 single-tone Parseval energy must not halve amplitude")
   }
 
   // Stopping s4 keeps hardware alive for s8.

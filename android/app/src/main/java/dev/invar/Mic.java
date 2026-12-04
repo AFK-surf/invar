@@ -144,12 +144,20 @@ final class Mic {
             cleanup(gen, rec, STATE_ERROR);
             return;
         }
+        boolean shouldRelease = false;
         synchronized (Mic.class) {
             if (!active || gen != generation) {
-                cleanupLocked(gen, rec, 0);
-                return;
+                shouldRelease = cleanupDetachLocked(gen, rec, 0);
+            } else {
+                Native.micState(STATE_ACTIVE, gen);
             }
-            Native.micState(STATE_ACTIVE, gen);
+        }
+        if (shouldRelease) {
+            releaseRecordOffLock(rec);
+            return;
+        }
+        synchronized (Mic.class) {
+            if (!active || gen != generation) return;
         }
         short[] buf = new short[512];
         while (true) {
@@ -168,21 +176,25 @@ final class Mic {
     }
 
     private static void cleanup(int gen, AudioRecord rec, int errorState) {
+        boolean owned;
         synchronized (Mic.class) {
-            cleanupLocked(gen, rec, errorState);
+            owned = cleanupDetachLocked(gen, rec, errorState);
         }
+        if (owned) releaseRecordOffLock(rec);
     }
 
-    private static void cleanupLocked(int gen, AudioRecord rec, int errorState) {
+    private static boolean cleanupDetachLocked(int gen, AudioRecord rec, int errorState) {
         boolean owned = (recorder == rec);
         if (owned) recorder = null;
         if (errorState != 0 && active && gen == generation) {
             active = false;
             Native.micState(errorState, gen);
         }
-        if (owned) {
-            try { rec.stop(); } catch (Throwable ignored) {}
-            try { rec.release(); } catch (Throwable ignored) {}
-        }
+        return owned;
+    }
+
+    private static void releaseRecordOffLock(AudioRecord rec) {
+        try { rec.stop(); } catch (Throwable ignored) {}
+        try { rec.release(); } catch (Throwable ignored) {}
     }
 }

@@ -153,13 +153,12 @@ fn mic_resample_band(buf : FixedArray[Double], raw_n : Int, dst_n : Int, dst_i :
   if hi > raw_n {
     hi = raw_n
   }
-  let mut sum = 0.0
-  let mut cnt = 0
+  let mut sum_sq = 0.0
   for b = lo; b < hi; b = b + 1 {
-    sum = sum + mic_clamp01(buf[4 + b])
-    cnt = cnt + 1
+    let v = mic_clamp01(buf[4 + b])
+    sum_sq = sum_sq + v * v
   }
-  if cnt > 0 { mic_clamp01(sum / cnt.to_double()) } else { 0.0 }
+  mic_clamp01(sum_sq.sqrt())
 }
 
 fn mic_has_running_stream() -> Bool {
@@ -425,6 +424,7 @@ pub fn mic_on_outside(state_code : Int, seq : Int) -> Unit {
   }
   if terminal && mic_hw_running.v {
     mic_hw_running.v = false
+    hostapi::mic_stop()
   }
 }
 

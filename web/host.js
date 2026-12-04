@@ -6108,7 +6108,7 @@ void main() {
       micRecomputeBands(ctx.sampleRate || 48000, micNumBands);
       for (const tr of stream.getAudioTracks()) {
         tr.addEventListener('ended', () => {
-          if (gen === micGen && micState === 2) {
+          if (gen === micGen && (micState === 1 || micState === 2)) {
             micTeardown();
             micSetState(5);
           }
