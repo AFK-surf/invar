@@ -960,10 +960,11 @@ ${makeVSBody('', '')}`;
     float lo = floor(clamp(rg.y, 0.0, 1.0) * 255.0 + 0.5);
     return (hi * 256.0 + lo) / 65535.0;
   }
-  vec3 ad_sample_ink(vec2 ac, vec2 self_c, float fallback_r, bool prefer_dark, out vec2 capCenter, out vec2 capHalf) {
+  vec4 ad_sample_ink(vec2 ac, vec2 self_c, float fallback_r, bool prefer_dark) {
     if (u_ad_n > 0) {
       int best = -1, best_score = -1;
       float best_d = 1e9;
+      vec4 best_px = vec4(0.0);
       for (int i = 0; i < 16; i++) {
         if (i >= u_ad_n) break;
         vec4 box = u_ad_box[i];
@@ -977,7 +978,7 @@ ${makeVSBody('', '')}`;
           bool in_cur = ((u_ad_cur & (1 << i)) != 0);
           int score = (in_strict ? 8 : (in_box ? 4 : 0)) + (in_cur ? 2 : 0) + (slot_dark == prefer_dark ? 1 : 0);
           if (score > best_score || (score == best_score && d < best_d)) {
-            best = i; best_score = score; best_d = d;
+            best = i; best_score = score; best_d = d; best_px = px;
           }
         }
       }
@@ -998,69 +999,32 @@ ${makeVSBody('', '')}`;
             bool in_cur = ((u_ad_cur & (1 << i)) != 0);
             int score = (in_strict ? 8 : (in_box ? 4 : 0)) + (in_cur ? 2 : 0) + (slot_dark == prefer_dark ? 1 : 0);
             if (score > best_score || (score == best_score && d < best_d)) {
-              best = i; best_score = score; best_d = d;
+              best = i; best_score = score; best_d = d; best_px = px;
             }
           }
         }
       }
       if (best >= 0) {
-        vec4 px = texelFetch(u_ad, ivec2(best, 0), 0);
-        capCenter = u_ad_box[best].xy;
-        capHalf = u_ad_box[best].zw;
-        return vec3(mb_unpack16(px.rg), px.a, px.b);
+        return vec4(mb_unpack16(best_px.rg), best_px.a, best_px.b, 1.0);
       }
     }
-    capCenter = ac;
-    capHalf = vec2(0.0);
     float bgL = mb_backdrop_luma_rect(ac, vec2(max(fallback_r, 1.0)), prefer_dark ? 0.0 : 1.0);
     float fbLatch = prefer_dark ? (64.0 / 255.0) : 0.0;
-    return vec3(1.0 - smoothstep(0.06, 0.34, bgL), bgL, fbLatch);
+    return vec4(1.0 - smoothstep(0.06, 0.34, bgL), bgL, fbLatch, 0.0);
   }
-  vec3 mb_adaptive_ink_at(vec3 rgb, vec2 ac, float fallback_r, vec4 rect, vec2 sample_off, bool is_icon) {
+  vec3 mb_adaptive_ink_at(vec3 rgb, vec2 ac, float fallback_r, vec4 rect) {
     float ch = max(max(rgb.r, rgb.g), rgb.b) - min(min(rgb.r, rgb.g), rgb.b);
     float origL = luma(rgb);
     if (ch > 0.08) return rgb;
-    vec2 capCenter, capHalf;
-    vec3 cap = ad_sample_ink(ac, rect.xy + rect.zw * 0.5, fallback_r, origL >= 0.5, capCenter, capHalf);
+    vec4 cap = ad_sample_ink(ac, rect.xy + rect.zw * 0.5, fallback_r, origL >= 0.5);
     float capsuleDarkT = cap.x;
     float capsuleBgL = cap.y;
     float capsuleLatch = cap.z;
     if (origL >= 0.5) {
-      if (capHalf.x <= 0.0) return rgb;
+      if (cap.w < 0.5) return rgb;
       int code = int(floor(clamp(capsuleLatch, 0.0, 1.0) * 255.0 + 0.5));
       if (code < 48 || code > 95) return rgb;
-      float bgL = capsuleBgL;
-      if (bgL < 0.08 && origL < 0.94 && u_uvc.z > u_uvc.x && u_uvc.w > u_uvc.y) {
-        vec2 samplePos = rect.xy + rect.zw * 0.5 + sample_off;
-        if (is_icon) {
-          for (int iy = -1; iy <= 1; iy++) {
-            float py = clamp(samplePos.y + float(iy) * 5.0, capCenter.y - capHalf.y, capCenter.y + capHalf.y);
-            for (int ix = -2; ix <= 2; ix++) {
-              float px = samplePos.x + float(ix) * 4.0;
-              if (px >= capCenter.x - capHalf.x && px <= capCenter.x + capHalf.x) {
-                vec2 guv = vec2(px, py) * u_map.xy + u_map.zw;
-                if (guv.x >= u_uvc.x && guv.x <= u_uvc.z && guv.y >= u_uvc.y && guv.y <= u_uvc.w) {
-                  bgL = max(bgL, mb_ink_luma(backdrop(vec2(px, py))));
-                }
-              }
-            }
-          }
-        } else {
-          for (int iy = -1; iy <= 1; iy++) {
-            float py = clamp(samplePos.y + float(iy) * 5.0, capCenter.y - capHalf.y, capCenter.y + capHalf.y);
-            for (int ix = -12; ix <= 12; ix++) {
-              float px = samplePos.x + float(ix) * 8.0;
-              if (px >= capCenter.x - capHalf.x && px <= capCenter.x + capHalf.x) {
-                vec2 guv = vec2(px, py) * u_map.xy + u_map.zw;
-                if (guv.x >= u_uvc.x && guv.x <= u_uvc.z && guv.y >= u_uvc.y && guv.y <= u_uvc.w) {
-                  bgL = max(bgL, mb_ink_luma(backdrop(vec2(px, py))));
-                }
-              }
-            }
-          }
-        }
-      }
-      float liftW = smoothstep(0.03, 0.08, bgL);
+      float liftW = smoothstep(0.03, 0.08, capsuleBgL);
       return mix(rgb, max(rgb, vec3(0.95)), liftW);
     }
     int code = int(floor(clamp(capsuleLatch, 0.0, 1.0) * 255.0 + 0.5));
@@ -1096,18 +1060,17 @@ ${makeVSBody('', '')}`;
         // inked by how light what is under its glass is, looked at round the glass's middle and locally
         // (bare, slot 23 below 0: one ink for the whole text, from its own box, held over time as its state says)
         v_color.rgb = a_pad.w < 0.0 ? mb_bare_ink_held(a_color.rgb, a_pad.yz, mb_bare_half(-a_pad.w), mb_bare_state(a_p.z))
-                                    : mb_adaptive_ink_at(a_color.rgb, a_pad.yz, a_pad.w * 0.5, a_rect, a_p.zw, false);
+                                    : mb_adaptive_ink_at(a_color.rgb, a_pad.yz, a_pad.w * 0.5, a_rect);
       } else if (kind == 10 || kind == 11) {
         // (bare: inked by what is behind the line's or the shape's own middle (a shape's offset in p.zw), one ink for all of it)
-        if (a_pad.w > 0.0) v_color.rgb = mb_adaptive_ink_at(a_color.rgb, a_pad.yz, a_pad.w * 0.5, a_rect, kind == 11 ? a_p.zw : vec2(0.0), true);
+        if (a_pad.w > 0.0) v_color.rgb = mb_adaptive_ink_at(a_color.rgb, a_pad.yz, a_pad.w * 0.5, a_rect);
         else if (a_pad.w < 0.0)
           v_color.rgb = mb_bare_adaptive_ink_at(a_color.rgb, a_rect.xy + a_rect.zw * 0.5 + (kind == 11 ? a_p.zw : vec2(0.0)),
                                                 vec2(max(-a_pad.w * 0.5, 1.0)));
       } else if (kind == 0 && a_pad.w < 0.0 && !tail_05) {
         vec4 col = a_color;
         float ch = max(max(col.r, col.g), col.b) - min(min(col.r, col.g), col.b);
-        vec2 capCenter, capHalf;
-        vec3 cap = ad_sample_ink(a_pad.yz, a_rect.xy + a_rect.zw * 0.5, -a_pad.w * 0.5, false, capCenter, capHalf);
+        vec4 cap = ad_sample_ink(a_pad.yz, a_rect.xy + a_rect.zw * 0.5, -a_pad.w * 0.5, false);
         int code = int(floor(clamp(cap.z, 0.0, 1.0) * 255.0 + 0.5));
         float darkT = (code >= 160) ? cap.x : 0.0;
         if (ch <= 0.08 && luma(col.rgb) < 0.5) {
@@ -1458,6 +1421,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     if (u_ad_n > 0) {
       int best = -1;
       float best_d = 1e9;
+      vec4 best_px = vec4(0.0);
       for (int i = 0; i < 16; i++) {
         if (i >= u_ad_n) break;
         float d = length(ac - u_ad_box[i].xy);
@@ -1466,7 +1430,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
           int code = int(floor(clamp(px.b, 0.0, 1.0) * 255.0 + 0.5));
           bool slot_dark = (code >= 48 && code <= 95);
           if (slot_dark != is_dark_glass) continue;
-          best = i; best_d = d;
+          best = i; best_d = d; best_px = px;
         }
       }
       if (best < 0) {
@@ -1481,14 +1445,13 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
               int code = int(floor(clamp(px.b, 0.0, 1.0) * 255.0 + 0.5));
               bool slot_dark = (code >= 48 && code <= 95);
               if (slot_dark != is_dark_glass) continue;
-              best = i; best_d = d;
+              best = i; best_d = d; best_px = px;
             }
           }
         }
       }
       if (best >= 0) {
-        vec4 px = texelFetch(u_ad, ivec2(best, 0), 0);
-        return vec2(mb_unpack16(px.rg), 1.0);
+        return vec2(mb_unpack16(best_px.rg), 1.0);
       }
     }
     float bgL = mb_backdrop_luma_rect(ac, vec2(max(fallback_r, 1.0)), is_dark_glass ? 0.0 : 1.0);
@@ -3133,7 +3096,36 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       nextT = mix(prevT, target, 1.0 - exp(-dt / 0.070));
       if (abs(nextT - target) < 0.003) nextT = target;
     }
-    o = vec4(mb_pack16(nextT), latch, clamp(bgL, 0.0, 1.0));
+    float outBgL = bgL;
+    if (is_dark > 0.5) {
+      outBgL = max(bgL, mx1);
+      if (outBgL < 0.08 && u_uvc.z > u_uvc.x && u_uvc.w > u_uvc.y) {
+        float rx = max(h.x - 4.0, 0.0);
+        float ry = max(h.y - 4.0, 0.0);
+        int nx = rx > 0.0 ? int(clamp(ceil(rx / 8.0), 1.0, 64.0)) : 0;
+        int ny = ry > 0.0 ? int(clamp(ceil(ry / 8.0), 1.0, 8.0)) : 0;
+        float sx = nx > 0 ? rx / float(nx) : 0.0;
+        float sy = ny > 0 ? ry / float(ny) : 0.0;
+        for (int iy = 0; iy <= 16; iy++) {
+          if (iy > ny * 2) break;
+          float py = c.y + float(iy - ny) * sy;
+          for (int ix = 0; ix <= 128; ix++) {
+            if (ix > nx * 2) break;
+            float px = c.x + float(ix - nx) * sx;
+            vec2 guv = vec2(px, py) * u_map.xy + u_map.zw;
+            if (guv.x >= u_uvc.x && guv.x <= u_uvc.z && guv.y >= u_uvc.y && guv.y <= u_uvc.w) {
+              float y = mb_ink_luma(clamp(texture(u_bd, guv).rgb, 0.0, 1.0));
+              if (y > outBgL) {
+                outBgL = y;
+                if (outBgL >= 0.08) break;
+              }
+            }
+          }
+          if (outBgL >= 0.08) break;
+        }
+      }
+    }
+    o = vec4(mb_pack16(nextT), latch, clamp(outBgL, 0.0, 1.0));
   }`;
   // The state of bare adaptive words over time (veilRunUpdates): each slot's texel tracks which side of grey its words
   // sit on (g: 1 dark) and how far short of 4.5:1 what is behind them leaves them (r), eased towards what is behind them
@@ -3271,7 +3263,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     if (u.u_segs) gl.uniform1i(u.u_segs, 3);
     if (u.u_ad) gl.uniform1i(u.u_ad, 4);
     if (u.u_veil) gl.uniform1i(u.u_veil, 5);
-    return { p, u, gen: progGen - 1 };
+    return { p, u, gen: progGen - 1, adCurSent: -1 };
   }
 
   const progIdx = (kind) => (kind >= 0 && hasOwnProg(kind) ? kind : MB_KINDS);
@@ -3412,11 +3404,20 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     const k = getProg(kind);
     if (!k) return;
     progCur = k;
+    const needAll = k.gen !== progGen;
+    const needAdCur = Boolean(k.u.u_ad_cur) && k.adCurSent !== adCurMask;
+    if (progNow === k.p && !needAll && !needAdCur) return;
     if (progNow !== k.p) {
       progNow = k.p;
       gl.useProgram(k.p);
     }
-    if (k.gen === progGen) return;
+    if (!needAll) {
+      if (needAdCur) {
+        k.adCurSent = adCurMask;
+        gl.uniform1i(k.u.u_ad_cur, adCurMask);
+      }
+      return;
+    }
     k.gen = progGen;
     const u = k.u;
     // The framebuffer's rounded size may not be exactly cssW*dpr. Mapping to cssW would stretch its pixels by that
@@ -3436,7 +3437,10 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     if (u.u_glight) gl.uniform2f(u.u_glight, Math.cos(glassLightAngle), Math.sin(glassLightAngle));
     if (u.u_ad_box) gl.uniform4fv(u.u_ad_box, gadBox);
     if (u.u_ad_n) gl.uniform1i(u.u_ad_n, gadN);
-    if (u.u_ad_cur) gl.uniform1i(u.u_ad_cur, adCurMask);
+    if (u.u_ad_cur) {
+      k.adCurSent = adCurMask;
+      gl.uniform1i(u.u_ad_cur, adCurMask);
+    }
   }
 
   // The glyphs' atlas in context `g`, `pages` pages ATLAS square: a texture array however many, as the shader takes it;
@@ -6219,7 +6223,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
           }
         }
         if (shows) {
-          if (bstack.length === 0 && adAdvanceCurMask(start, end, ggb, adFrameSerial, newCapture)) progGen++;
+          if (bstack.length === 0) adAdvanceCurMask(start, end, ggb, adFrameSerial, newCapture);
           // merged liquid (merge > 0): the group as one shape, drawn once; unmerged liquid and frosted: each instance
           const mergedLiquid = kind === 6 && f32[start * INST + 23] > 0;
           const gkind = kind === 6 ? (mergedLiquid ? 6 : MB_KIND_LIQUID_SINGLE) : (hasOwnProg(kind) ? kind : -1);

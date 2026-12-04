@@ -177,10 +177,11 @@ static const char *VS =
     "uniform int u_ad_cur;\n"
     "uniform highp sampler2D u_veil;\n"
     MB_BACKDROP_GLSL
-    "vec3 ad_sample_ink(vec2 ac, vec2 self_c, float fallback_r, bool prefer_dark, out vec2 capCenter, out vec2 capHalf) {\n"
+    "vec4 ad_sample_ink(vec2 ac, vec2 self_c, float fallback_r, bool prefer_dark) {\n"
     "  if (u_ad_n > 0) {\n"
     "    int best = -1, best_score = -1;\n"
     "    float best_d = 1e9;\n"
+    "    vec4 best_px = vec4(0.0);\n"
     "    for (int i = 0; i < 16; i++) {\n"
     "      if (i >= u_ad_n) break;\n"
     "      vec4 box = u_ad_box[i];\n"
@@ -194,7 +195,7 @@ static const char *VS =
     "        bool in_cur = ((u_ad_cur & (1 << i)) != 0);\n"
     "        int score = (in_strict ? 8 : (in_box ? 4 : 0)) + (in_cur ? 2 : 0) + (slot_dark == prefer_dark ? 1 : 0);\n"
     "        if (score > best_score || (score == best_score && d < best_d)) {\n"
-    "          best = i; best_score = score; best_d = d;\n"
+    "          best = i; best_score = score; best_d = d; best_px = px;\n"
     "        }\n"
     "      }\n"
     "    }\n"
@@ -215,69 +216,32 @@ static const char *VS =
     "          bool in_cur = ((u_ad_cur & (1 << i)) != 0);\n"
     "          int score = (in_strict ? 8 : (in_box ? 4 : 0)) + (in_cur ? 2 : 0) + (slot_dark == prefer_dark ? 1 : 0);\n"
     "          if (score > best_score || (score == best_score && d < best_d)) {\n"
-    "            best = i; best_score = score; best_d = d;\n"
+    "            best = i; best_score = score; best_d = d; best_px = px;\n"
     "          }\n"
     "        }\n"
     "      }\n"
     "    }\n"
     "    if (best >= 0) {\n"
-    "      vec4 px = texelFetch(u_ad, ivec2(best, 0), 0);\n"
-    "      capCenter = u_ad_box[best].xy;\n"
-    "      capHalf = u_ad_box[best].zw;\n"
-    "      return vec3(mb_unpack16(px.rg), px.a, px.b);\n"
+    "      return vec4(mb_unpack16(best_px.rg), best_px.a, best_px.b, 1.0);\n"
     "    }\n"
     "  }\n"
-    "  capCenter = ac;\n"
-    "  capHalf = vec2(0.0);\n"
     "  float bgL = mb_backdrop_luma_rect(ac, vec2(max(fallback_r, 1.0)), prefer_dark ? 0.0 : 1.0);\n"
     "  float fbLatch = prefer_dark ? (64.0 / 255.0) : 0.0;\n"
-    "  return vec3(1.0 - smoothstep(0.06, 0.34, bgL), bgL, fbLatch);\n"
+    "  return vec4(1.0 - smoothstep(0.06, 0.34, bgL), bgL, fbLatch, 0.0);\n"
     "}\n"
-    "vec3 mb_adaptive_ink_at(vec3 rgb, vec2 ac, float fallback_r, vec4 rect, vec2 sample_off, bool is_icon) {\n"
+    "vec3 mb_adaptive_ink_at(vec3 rgb, vec2 ac, float fallback_r, vec4 rect) {\n"
     "  float ch = max(max(rgb.r, rgb.g), rgb.b) - min(min(rgb.r, rgb.g), rgb.b);\n"
     "  float origL = luma(rgb);\n"
     "  if (ch > 0.08) return rgb;\n"
-    "  vec2 capCenter, capHalf;\n"
-    "  vec3 cap = ad_sample_ink(ac, rect.xy + rect.zw * 0.5, fallback_r, origL >= 0.5, capCenter, capHalf);\n"
+    "  vec4 cap = ad_sample_ink(ac, rect.xy + rect.zw * 0.5, fallback_r, origL >= 0.5);\n"
     "  float capsuleDarkT = cap.x;\n"
     "  float capsuleBgL = cap.y;\n"
     "  float capsuleLatch = cap.z;\n"
     "  if (origL >= 0.5) {\n"
-    "    if (capHalf.x <= 0.0) return rgb;\n"
+    "    if (cap.w < 0.5) return rgb;\n"
     "    int code = int(floor(clamp(capsuleLatch, 0.0, 1.0) * 255.0 + 0.5));\n"
     "    if (code < 48 || code > 95) return rgb;\n"
-    "    float bgL = capsuleBgL;\n"
-    "    if (bgL < 0.08 && origL < 0.94 && u_uvc.z > u_uvc.x && u_uvc.w > u_uvc.y) {\n"
-    "      vec2 samplePos = rect.xy + rect.zw * 0.5 + sample_off;\n"
-    "      if (is_icon) {\n"
-    "        for (int iy = -1; iy <= 1; iy++) {\n"
-    "          float py = clamp(samplePos.y + float(iy) * 5.0, capCenter.y - capHalf.y, capCenter.y + capHalf.y);\n"
-    "          for (int ix = -2; ix <= 2; ix++) {\n"
-    "            float px = samplePos.x + float(ix) * 4.0;\n"
-    "            if (px >= capCenter.x - capHalf.x && px <= capCenter.x + capHalf.x) {\n"
-    "              vec2 guv = vec2(px, py) * u_map.xy + u_map.zw;\n"
-    "              if (guv.x >= u_uvc.x && guv.x <= u_uvc.z && guv.y >= u_uvc.y && guv.y <= u_uvc.w) {\n"
-    "                bgL = max(bgL, mb_ink_luma(backdrop(vec2(px, py))));\n"
-    "              }\n"
-    "            }\n"
-    "          }\n"
-    "        }\n"
-    "      } else {\n"
-    "        for (int iy = -1; iy <= 1; iy++) {\n"
-    "          float py = clamp(samplePos.y + float(iy) * 5.0, capCenter.y - capHalf.y, capCenter.y + capHalf.y);\n"
-    "          for (int ix = -12; ix <= 12; ix++) {\n"
-    "            float px = samplePos.x + float(ix) * 8.0;\n"
-    "            if (px >= capCenter.x - capHalf.x && px <= capCenter.x + capHalf.x) {\n"
-    "              vec2 guv = vec2(px, py) * u_map.xy + u_map.zw;\n"
-    "              if (guv.x >= u_uvc.x && guv.x <= u_uvc.z && guv.y >= u_uvc.y && guv.y <= u_uvc.w) {\n"
-    "                bgL = max(bgL, mb_ink_luma(backdrop(vec2(px, py))));\n"
-    "              }\n"
-    "            }\n"
-    "          }\n"
-    "        }\n"
-    "      }\n"
-    "    }\n"
-    "    float liftW = smoothstep(0.03, 0.08, bgL);\n"
+    "    float liftW = smoothstep(0.03, 0.08, capsuleBgL);\n"
     "    return mix(rgb, max(rgb, vec3(0.95)), liftW);\n"
     "  }\n"
     "  int code = int(floor(clamp(capsuleLatch, 0.0, 1.0) * 255.0 + 0.5));\n"
@@ -353,18 +317,17 @@ static const char *VS =
     "      // inked by how light what is under its glass is, looked at round the glass's middle and locally\n"
     "      // (bare, slot 23 below 0: one ink for the whole text, from its own box, held over time as its state says)\n"
     "      v_color.rgb = a_pad.w < 0.0 ? mb_bare_ink_held(a_color.rgb, a_pad.yz, mb_bare_half(-a_pad.w), mb_bare_state(a_p.z))\n"
-    "                                  : mb_adaptive_ink_at(a_color.rgb, a_pad.yz, a_pad.w * 0.5, a_rect, a_p.zw, false);\n"
+    "                                  : mb_adaptive_ink_at(a_color.rgb, a_pad.yz, a_pad.w * 0.5, a_rect);\n"
     "    } else if (kind == 10 || kind == 11) {\n"
     "      // (bare: inked by what is behind the line's or the shape's own middle (a shape's offset in p.zw), one ink for all of it)\n"
-    "      if (a_pad.w > 0.0) v_color.rgb = mb_adaptive_ink_at(a_color.rgb, a_pad.yz, a_pad.w * 0.5, a_rect, kind == 11 ? a_p.zw : vec2(0.0), true);\n"
+    "      if (a_pad.w > 0.0) v_color.rgb = mb_adaptive_ink_at(a_color.rgb, a_pad.yz, a_pad.w * 0.5, a_rect);\n"
     "      else if (a_pad.w < 0.0)\n"
     "        v_color.rgb = mb_bare_adaptive_ink_at(a_color.rgb, a_rect.xy + a_rect.zw * 0.5 + (kind == 11 ? a_p.zw : vec2(0.0)),\n"
     "                                              vec2(max(-a_pad.w * 0.5, 1.0)));\n"
     "    } else if (kind == 0 && a_pad.w < 0.0 && !tail_05) {\n"
     "      vec4 col = a_color;\n"
     "      float ch = max(max(col.r, col.g), col.b) - min(min(col.r, col.g), col.b);\n"
-    "      vec2 capCenter, capHalf;\n"
-    "      vec3 cap = ad_sample_ink(a_pad.yz, a_rect.xy + a_rect.zw * 0.5, -a_pad.w * 0.5, false, capCenter, capHalf);\n"
+    "      vec4 cap = ad_sample_ink(a_pad.yz, a_rect.xy + a_rect.zw * 0.5, -a_pad.w * 0.5, false);\n"
     "      int code = int(floor(clamp(cap.z, 0.0, 1.0) * 255.0 + 0.5));\n"
     "      float darkT = (code >= 160) ? cap.x : 0.0;\n"
     "      if (ch <= 0.08 && luma(col.rgb) < 0.5) {\n"
@@ -687,6 +650,7 @@ static const char *FS =
     "  if (u_ad_n > 0) {\n"
     "    int best = -1;\n"
     "    float best_d = 1e9;\n"
+    "    vec4 best_px = vec4(0.0);\n"
     "    for (int i = 0; i < 16; i++) {\n"
     "      if (i >= u_ad_n) break;\n"
     "      float d = length(ac - u_ad_box[i].xy);\n"
@@ -695,7 +659,7 @@ static const char *FS =
     "        int code = int(floor(clamp(px.b, 0.0, 1.0) * 255.0 + 0.5));\n"
     "        bool slot_dark = (code >= 48 && code <= 95);\n"
     "        if (slot_dark != is_dark_glass) continue;\n"
-    "        best = i; best_d = d;\n"
+    "        best = i; best_d = d; best_px = px;\n"
     "      }\n"
     "    }\n"
     "    if (best < 0) {\n"
@@ -710,14 +674,13 @@ static const char *FS =
     "            int code = int(floor(clamp(px.b, 0.0, 1.0) * 255.0 + 0.5));\n"
     "            bool slot_dark = (code >= 48 && code <= 95);\n"
     "            if (slot_dark != is_dark_glass) continue;\n"
-    "            best = i; best_d = d;\n"
+    "            best = i; best_d = d; best_px = px;\n"
     "          }\n"
     "        }\n"
     "      }\n"
     "    }\n"
     "    if (best >= 0) {\n"
-    "      vec4 px = texelFetch(u_ad, ivec2(best, 0), 0);\n"
-    "      return vec2(mb_unpack16(px.rg), 1.0);\n"
+    "      return vec2(mb_unpack16(best_px.rg), 1.0);\n"
     "    }\n"
     "  }\n"
     "  float bgL = mb_backdrop_luma_rect(ac, vec2(max(fallback_r, 1.0)), is_dark_glass ? 0.0 : 1.0);\n"
@@ -2371,7 +2334,36 @@ static const char *AD_FS =
     "    nextT = mix(prevT, target, 1.0 - exp(-dt / 0.070));\n"
     "    if (abs(nextT - target) < 0.003) nextT = target;\n"
     "  }\n"
-    "  o = vec4(mb_pack16(nextT), latch, clamp(bgL, 0.0, 1.0));\n"
+    "  float outBgL = bgL;\n"
+    "  if (is_dark > 0.5) {\n"
+    "    outBgL = max(bgL, mx1);\n"
+    "    if (outBgL < 0.08 && u_uvc.z > u_uvc.x && u_uvc.w > u_uvc.y) {\n"
+    "      float rx = max(h.x - 4.0, 0.0);\n"
+    "      float ry = max(h.y - 4.0, 0.0);\n"
+    "      int nx = rx > 0.0 ? int(clamp(ceil(rx / 8.0), 1.0, 64.0)) : 0;\n"
+    "      int ny = ry > 0.0 ? int(clamp(ceil(ry / 8.0), 1.0, 8.0)) : 0;\n"
+    "      float sx = nx > 0 ? rx / float(nx) : 0.0;\n"
+    "      float sy = ny > 0 ? ry / float(ny) : 0.0;\n"
+    "      for (int iy = 0; iy <= 16; iy++) {\n"
+    "        if (iy > ny * 2) break;\n"
+    "        float py = c.y + float(iy - ny) * sy;\n"
+    "        for (int ix = 0; ix <= 128; ix++) {\n"
+    "          if (ix > nx * 2) break;\n"
+    "          float px = c.x + float(ix - nx) * sx;\n"
+    "          vec2 guv = vec2(px, py) * u_map.xy + u_map.zw;\n"
+    "          if (guv.x >= u_uvc.x && guv.x <= u_uvc.z && guv.y >= u_uvc.y && guv.y <= u_uvc.w) {\n"
+    "            float y = mb_ink_luma(clamp(texture(u_bd, guv).rgb, 0.0, 1.0));\n"
+    "            if (y > outBgL) {\n"
+    "              outBgL = y;\n"
+    "              if (outBgL >= 0.08) break;\n"
+    "            }\n"
+    "          }\n"
+    "        }\n"
+    "        if (outBgL >= 0.08) break;\n"
+    "      }\n"
+    "    }\n"
+    "  }\n"
+    "  o = vec4(mb_pack16(nextT), latch, clamp(outBgL, 0.0, 1.0));\n"
     "}\n";
 
 // The state of bare adaptive words over time (veil_run_updates): each slot's texel tracks which side of grey its words
@@ -2497,6 +2489,7 @@ typedef struct {
   GLuint p;
   GLint vp, origin, scale, top, map, uvc, gb, shape, rad, n, through, glight, ad_box, ad_n, ad_cur, img_mips;
   unsigned gen;
+  uint32_t ad_cur_sent;
 } kprog;
 static kprog progs[MB_PROGS];
 // (tests: a run of instances broken where their kind changes, as if each kind had a program of its own: what the
@@ -3028,6 +3021,7 @@ static kprog make_prog_impl(int slot, int cache_only) {
   k.img_mips = glGetUniformLocation(k.p, "u_img_mips");
   // (its uniforms set as it is first used: use_prog)
   k.gen = prog_gen - 1;
+  k.ad_cur_sent = ~0u;
   prog_now = k.p;
   glUseProgram(k.p);
   GLint loc;
@@ -3988,17 +3982,8 @@ static int blur_into(const Grab *m, level *out) {
   // (the copy and the passes whole, not cut to the part: a blit is cut by the scissor too)
   glDisable(GL_SCISSOR_TEST);
   int raw_copy = !m->dual_scale && !m->progressive && !contained && k == 0 && m->sg <= 0.3f;
+  if (!out->fb || (!raw_copy && !lv[0].fb)) return 0;
   glBindFramebuffer(GL_READ_FRAMEBUFFER, target_fb);
-  if (glCheckFramebufferStatus(GL_READ_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
-    glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
-    return 0;
-  }
-  GLenum pre_err = GL_NO_ERROR;
-  for (int i = 0; i < 16 && (pre_err = glGetError()) != GL_NO_ERROR; i++) {}
-  if (pre_err != GL_NO_ERROR) {
-    glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
-    return 0;
-  }
   glBindFramebuffer(GL_DRAW_FRAMEBUFFER, raw_copy ? out->fb : lv[0].fb);
 #ifdef GL_ES_VERSION_3_0
   {
@@ -4007,10 +3992,6 @@ static int blur_into(const Grab *m, level *out) {
   }
 #endif
   glBlitFramebuffer(m->px0, m->pb0, m->px0 + w, m->pb0 + h, 0, 0, w, h, GL_COLOR_BUFFER_BIT, GL_NEAREST);
-  if (glGetError() != GL_NO_ERROR) {
-    glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
-    return 0;
-  }
   if (raw_copy) return 1;
   ensure_post();
   glUseProgram(post);
@@ -6121,12 +6102,20 @@ static void use_prog(int group) {
   // (made on first use: gl_setup compiles none)
   if (!k->p) *k = make_prog(g);
   prog_cur = k;
-  if (prog_now == k->p && k->gen == prog_gen) return;
+  int need_all = (k->gen != prog_gen);
+  int need_ad_cur = (k->ad_cur >= 0 && k->ad_cur_sent != ad_cur_mask);
+  if (prog_now == k->p && !need_all && !need_ad_cur) return;
   if (prog_now != k->p) {
     prog_now = k->p;
     glUseProgram(k->p);
   }
-  if (k->gen == prog_gen) return;
+  if (!need_all) {
+    if (need_ad_cur) {
+      k->ad_cur_sent = ad_cur_mask;
+      glUniform1i(k->ad_cur, (int)ad_cur_mask);
+    }
+    return;
+  }
   k->gen = prog_gen;
   if (k->vp >= 0) glUniform2f(k->vp, cur_vpw > 0.0f ? cur_vpw : (float)cur_w, cur_vph > 0.0f ? cur_vph : (float)cur_h);
   if (k->origin >= 0) glUniform2f(k->origin, cur_ox, cur_oy);
@@ -6145,7 +6134,10 @@ static void use_prog(int group) {
   }
   if (k->ad_box >= 0) glUniform4fv(k->ad_box, MB_ADAPTIVE_MAX, gad_box);
   if (k->ad_n >= 0) glUniform1i(k->ad_n, gad_n);
-  if (k->ad_cur >= 0) glUniform1i(k->ad_cur, (int)ad_cur_mask);
+  if (k->ad_cur >= 0) {
+    k->ad_cur_sent = ad_cur_mask;
+    glUniform1i(k->ad_cur, (int)ad_cur_mask);
+  }
 }
 
 // the main programs' state (after the passes)
@@ -6725,6 +6717,16 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
   target_fb = fb;
   encode_missing = 0;
   cut_on = 0;
+  // Validate external/default targets once pre-pass (before any draws) instead of per-blur mid-pass in blur_into;
+  // canvas_fb and offscreen FBOs are already verified complete at creation time.
+  if (fb == 0 || (fb != canvas_fb && !(offscreen && fb == was))) {
+    glBindFramebuffer(GL_FRAMEBUFFER, fb);
+    if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
+      encode_missing = 1;
+      target_fb = was;
+      return;
+    }
+  }
   // the app drawn in the surface's top part, as tall as it was told (the soft keyboard over the rest)
   int vh = (int)(cur_h * cur_scale + 0.5);
   vy0 = 0;
@@ -7359,7 +7361,7 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
           }
         }
         if (shows) {
-          if (bdepth == 0 && ad_advance_cur_mask(fbuf, start, end, ggb, ad_frame_serial, new_capture)) prog_gen++;
+          if (bdepth == 0) ad_advance_cur_mask(fbuf, start, end, ggb, ad_frame_serial, new_capture);
           // merged liquid (merge > 0): the group as one shape, drawn once; unmerged liquid and frosted: each instance
           int merged_liquid = kind == 6 && fbuf[start * MB_INST + 23] > 0.0f;
           use_prog(grp);
