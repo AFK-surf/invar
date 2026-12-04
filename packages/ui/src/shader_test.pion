@@ -516,6 +516,9 @@ test "shader_run_routes_dirty_tex_to_owning_window_without_leaking_to_other_wind
 
 test "shader_target_read_rgba_and_encode_png_roundtrip_and_guards" {
   shader_clear_all()
+  // Ensure any unclosed Tester from a prior test in a shared batch is closed before installing sentinel.
+  let t0 = Tester::tree(fn(_r : view::View) { () }, w=64.0, h=64.0)
+  t0.dispose()
   let ext = hostapi::HostExt::noop()
   ext.layer_supported = fn() -> Bool { true }
   hostapi::set_host_ext(ext)

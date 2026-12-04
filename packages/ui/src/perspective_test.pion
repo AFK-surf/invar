@@ -603,3 +603,41 @@ test "ui: perspective_strips on nested empty container (no ground/edge/children)
   p3d_check(k17_2 == 1, "late-attached perspective_strips must emit 1 kind==17 quad (got \{k17_2})")
   t2.dispose()
 }
+
+test "ui: perspective_3d treats manual Scene::emit_layer IDs below snapshot_id_min as dynamic across frames" {
+  let layer_renders = [0]
+  let t = Tester::tree(
+    fn(root : view::View) -> Unit {
+      let _ = root.fill().ground(view::Live::Is(rgba(16, 18, 24, 255)))
+      let _ = root.box(fn(card : view::View) -> Unit {
+        let _ = card.over_xy(20.0, 20.0).width(view::Live::Is(Some(120.0))).height(view::Live::Is(Some(80.0)))
+        perspective_3d(card, fn() {
+          Perspective3D::of(rotate_y=0.2, perspective=600.0)
+        })
+        let _ = card.box(fn(layer_host : view::View) -> Unit {
+          let _ = layer_host.fill()
+          perspective_strips(layer_host, fn(x, y, w, h) {
+            let q = PerspectiveQuad::from_transform(x, y, w, h, rotate_y=0.1, perspective=600.0, aa_pad=0.0)
+            // Manual host layer ID 42 (< snapshot_id_min 1_048_576): host may update pixels externally.
+            [PerspectiveStrip::of(q, PerspectiveSource::Layer(42))]
+          })
+        })
+      })
+    },
+    w=200.0,
+    h=140.0,
+    scale=1.0,
+  )
+  let ext = hostapi::host_ext()
+  ext.layer_render = fn(_id, _pw, _ph, _sc, _inst, _cnt) {
+    layer_renders[0] = layer_renders[0] + 1
+    true
+  }
+  t.frame(ms=16.0)
+  let after_f1 = layer_renders[0]
+  t.frame(ms=16.0)
+  let after_f2 = layer_renders[0]
+  p3d_check(after_f1 >= 1, "frame 1 renders outer perspective_3d layer")
+  p3d_check(after_f2 > after_f1, "frame 2 must re-render outer perspective_3d when inner manual Layer(42) is present")
+  t.dispose()
+}

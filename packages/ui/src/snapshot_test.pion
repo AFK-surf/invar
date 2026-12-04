@@ -563,3 +563,52 @@ test "ui: FrameSnapshot::read_rgba and encode_png unpremultiply alpha and reject
   snap_check(snap.read_rgba() is Option::None && snap.encode_png() is Option::None, "released snapshot returns None")
   t.dispose()
 }
+
+test "ui: FrameSnapshot::complete reports pending images and capture_node_snapshot preserves active tree pixel grid" {
+  let card_ref : Array[Option[view::View]] = [None]
+  let t = Tester::tree(
+    fn(root : view::View) -> Unit {
+      let _ = root.fill().ground(view::Live::Is(rgba(16, 18, 24, 255)))
+      let _ = root.box(fn(card : view::View) -> Unit {
+        let _ = card.over_xy(10.0, 10.0).width(view::Live::Is(Some(80.0))).height(view::Live::Is(Some(40.0)))
+          .ground(view::Live::Is(rgba(60, 100, 180, 255)))
+        card_ref[0] = Some(card)
+      })
+    },
+    w=160.0,
+    h=120.0,
+    scale=2.0,
+  )
+  t.frame(ms=16.0)
+  // Solid subtree -> complete() == true
+  let solid = match capture_subtree_snapshot(40.0, 20.0, fn(b : view::View) {
+    let _ = b.ground(view::Live::Is(rgba(200, 50, 50, 255)))
+  }, scale=2.0) {
+    Some(s) => s
+    Option::None => abort("solid subtree snapshot must succeed")
+  }
+  snap_check(solid.complete(), "solid subtree snapshot must report complete() == true")
+  solid.release()
+
+  // Subtree referencing an undecoded image (`mem:` bytes not yet provided) -> complete() == false
+  let pending = match capture_subtree_snapshot(40.0, 20.0, fn(b : view::View) {
+    let _ = b.image(view::Live::Is(Some(("mem:pending-photo", "", 0))))
+  }, scale=2.0) {
+    Some(s) => s
+    Option::None => abort("subtree with pending image must still return snapshot")
+  }
+  snap_check(!pending.complete(), "subtree with undecoded image must report complete() == false")
+  pending.release()
+
+  // capture_node_snapshot at a different scale (3.0 vs window 2.0) must not disturb active window tree state
+  let card = match card_ref[0] { Some(v) => v; Option::None => abort("missing card") }
+  let rev_before = card.tree.places_rev()
+  let nsnap = match capture_node_snapshot(card, scale=3.0) {
+    Some(s) => s
+    Option::None => abort("capture_node_snapshot must succeed")
+  }
+  snap_check(nsnap.complete(), "solid mounted node snapshot must report complete() == true")
+  snap_check(card.tree.places_rev() == rev_before, "capture_node_snapshot must not mutate active tree pixel_grid / places_rev")
+  nsnap.release()
+  t.dispose()
+}

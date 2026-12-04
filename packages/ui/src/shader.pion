@@ -594,6 +594,8 @@ pub fn ShaderTarget::read_rgba(self : ShaderTarget) -> Option[(Int, Int, FixedAr
 }
 
 /// Synchronously read back this target's GPU texture and encode it as a standard RGBA PNG (`Bytes`).
+/// Writes the shader's raw RGBA output as-is (expecting opaque or straight-alpha output, unlike
+/// `FrameSnapshot::encode_png` which unpremultiplies GPU-composited UI layers).
 /// Intended strictly for on-demand export (e.g. Save PNG), never per-frame animation loops.
 pub fn ShaderTarget::encode_png(self : ShaderTarget) -> Option[Bytes] {
   match self.read_rgba() {
