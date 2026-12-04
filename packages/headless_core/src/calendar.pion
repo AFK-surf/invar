@@ -144,6 +144,8 @@ fn pad4(n : Int) -> String {
 }
 
 /// Format as ISO-8601 `"YYYY-MM-DD"`.
+/// Negative years format as `"-YYYY-MM-DD"` and years `>= 10000` emit full digits;
+/// note that `CalDate::parse_iso` strictly parses 4-digit non-negative `"YYYY-MM-DD"`.
 pub fn CalDate::format_iso(self : CalDate) -> String {
   pad4(self.year) + "-" + pad2(self.month) + "-" + pad2(self.day)
 }
@@ -334,6 +336,7 @@ fn clamp_ym_bounds(year : Int, month : Int, min_d : Option[CalDate], max_d : Opt
 /// Create a reactive `CalendarCore` controller.
 ///
 /// - `initial`: initial focused date & displayed month (clamped to `[min_date, max_date]`).
+///   If both `min_date` and `max_date` are valid with `min_date > max_date`, they are swapped.
 /// - `mode`: `Single`, `Range`, or `Multiple` (default `Single`).
 /// - `week_start`: `0` for Sunday (default), `1` for Monday, ..., `6` for Saturday.
 /// - `fixed_weeks`: `true` emits a fixed 42-cell (6-week) grid; `false` emits 4/5/6 tight weeks.
@@ -351,13 +354,17 @@ pub fn CalendarCore::new(
   allow_disabled_in_range~ : Bool = true,
 ) -> CalendarCore {
   let safe_init = if initial.is_valid() { initial } else { CalDate::new(1970, 1, 1) }
-  let min_opt = match min_date {
+  let raw_min = match min_date {
     Some(d) if d.is_valid() => Some(d)
     _ => None
   }
-  let max_opt = match max_date {
+  let raw_max = match max_date {
     Some(d) if d.is_valid() => Some(d)
     _ => None
+  }
+  let (min_opt, max_opt) = match (raw_min, raw_max) {
+    (Some(lo), Some(hi)) if lo.compare(hi) > 0 => (Some(hi), Some(lo))
+    pair => pair
   }
   let focused = clamp_date_bounds(safe_init, min_opt, max_opt)
   let today_opt = match today {
@@ -483,6 +490,8 @@ fn CalendarCore::range_has_disabled(self : CalendarCore, r : DateRange) -> Bool 
 }
 
 /// Live range preview while `pending_start` is active (uses `hovered` if present, else `focused`).
+/// Returns `None` if the target date is disabled or if `allow_disabled_in_range == false` and the
+/// preview range spans a disabled date.
 pub fn CalendarCore::preview_range(self : CalendarCore) -> Option[DateRange] {
   if self.mode != CalendarMode::Range {
     return None
@@ -494,7 +503,14 @@ pub fn CalendarCore::preview_range(self : CalendarCore) -> Option[DateRange] {
         Some(h) => h
         None => self.focused_sig.get()
       }
-      Some(DateRange::normalized(anchor, target))
+      if self.is_disabled(target) {
+        return None
+      }
+      let cand = DateRange::normalized(anchor, target)
+      if !self.allow_disabled_in_range && self.range_has_disabled(cand) {
+        return None
+      }
+      Some(cand)
     }
   }
 }
@@ -598,8 +614,12 @@ pub fn CalendarCore::select(self : CalendarCore, date : CalDate) -> Bool {
   }
 }
 
-/// Programmatically commit a normalized range (no-op if invalid or blocked by disabled rules).
+/// Programmatically commit a normalized range in `CalendarMode::Range`
+/// (returns `false` in non-Range modes, or if invalid or blocked by disabled rules).
 pub fn CalendarCore::set_range(self : CalendarCore, range : Option[DateRange]) -> Bool {
+  if self.mode != CalendarMode::Range {
+    return false
+  }
   match range {
     None => {
       self.range_sig.set(None)
@@ -644,47 +664,46 @@ pub fn CalendarCore::clear(self : CalendarCore) -> Unit {
   self.multiple_sig.set([])
 }
 
-/// Handle WAI-ARIA APG calendar grid keyboard navigation:
-/// `ArrowLeft`/`ArrowRight` (±1 day), `ArrowUp`/`ArrowDown` (±7 days),
-/// `Home`/`End` (week start/end), `PageUp`/`PageDown` (±1 month),
-/// `Shift+PageUp`/`Shift+PageDown` (±1 year), `Enter`/`Space` (select), `Escape` (cancel pending).
-pub fn CalendarCore::on_key(self : CalendarCore, key : String) -> Bool {
+/// Handle WAI-ARIA APG calendar grid keyboard navigation using Invar's standard `Int` key codes:
+/// `key_left`/`key_right` (±1 day, mirrored when `rtl=true`), `key_up`/`key_down` (±7 days),
+/// `key_home`/`key_end` (week start/end), `key_page_up`/`key_page_down` (±1 month, or ±1 year when `shift=true`),
+/// `key_enter`/`key_space` (select), `key_escape` (cancel pending range anchor).
+pub fn CalendarCore::on_key(
+  self : CalendarCore,
+  code : Int,
+  shift~ : Bool = false,
+  rtl~ : Bool = false,
+) -> Bool {
   let cur = self.focused_sig.untracked()
-  if key == "ArrowLeft" {
-    self.focus_date(cur.add_days(-1))
+  if code == key_left {
+    self.focus_date(cur.add_days(if rtl { 1 } else { -1 }))
     true
-  } else if key == "ArrowRight" {
-    self.focus_date(cur.add_days(1))
+  } else if code == key_right {
+    self.focus_date(cur.add_days(if rtl { -1 } else { 1 }))
     true
-  } else if key == "ArrowUp" {
+  } else if code == key_up {
     self.focus_date(cur.add_days(-7))
     true
-  } else if key == "ArrowDown" {
+  } else if code == key_down {
     self.focus_date(cur.add_days(7))
     true
-  } else if key == "Home" {
+  } else if code == key_home {
     let offset = cal_mod_pos(cur.weekday() - self.week_start, 7)
     self.focus_date(cur.add_days(0 - offset))
     true
-  } else if key == "End" {
+  } else if code == key_end {
     let offset = cal_mod_pos(cur.weekday() - self.week_start, 7)
     self.focus_date(cur.add_days(6 - offset))
     true
-  } else if key == "PageUp" {
-    self.focus_date(cur.add_months(-1))
+  } else if code == key_page_up {
+    self.focus_date(if shift { cur.add_years(-1) } else { cur.add_months(-1) })
     true
-  } else if key == "PageDown" {
-    self.focus_date(cur.add_months(1))
+  } else if code == key_page_down {
+    self.focus_date(if shift { cur.add_years(1) } else { cur.add_months(1) })
     true
-  } else if key == "Shift+PageUp" {
-    self.focus_date(cur.add_years(-1))
-    true
-  } else if key == "Shift+PageDown" {
-    self.focus_date(cur.add_years(1))
-    true
-  } else if key == "Enter" || key == "Space" || key == " " {
+  } else if code == key_enter || code == key_space {
     self.select(cur)
-  } else if key == "Escape" {
+  } else if code == key_escape {
     self.cancel_pending()
   } else {
     false

@@ -10,10 +10,13 @@ fn chart_is_finite(x : Double) -> Bool {
 
 fn chart_nice_step(raw_step : Double, round_nearest : Bool) -> Double {
   if !chart_is_finite(raw_step) || raw_step <= 0.0 {
-    return 1.0
+    return 0.0
   }
   let exp = dmath::floor(dmath::log10(raw_step))
   let base = dmath::pow(10.0, exp)
+  if !chart_is_finite(base) || base <= 0.0 {
+    return 0.0
+  }
   let frac = raw_step / base
   let nice_frac = if round_nearest {
     if frac < 1.5 {
@@ -34,12 +37,40 @@ fn chart_nice_step(raw_step : Double, round_nearest : Bool) -> Double {
   } else {
     10.0
   }
-  nice_frac * base
+  let step = nice_frac * base
+  if chart_is_finite(step) && step > 0.0 { step } else { 0.0 }
 }
 
 fn chart_clean_zero(v : Double, step : Double) -> Double {
   let eps = step * 1.0e-9
   if v.abs() <= eps { 0.0 } else { v }
+}
+
+/// For fractional nice steps (`step < 1`, e.g. `0.1`, `0.2`, `0.05`), return `Some(round(1 / step))`
+/// so tick values compute as `k / inv` (exact IEEE-754 decimals like `0.3` and `0.6`, avoiding `k * step` drift).
+fn chart_step_inv(step : Double) -> Option[Double] {
+  if step > 0.0 && step < 1.0 {
+    let inv = dmath::round(1.0 / step)
+    if chart_is_finite(inv) && inv >= 1.0 {
+      return Some(inv)
+    }
+  }
+  None
+}
+
+fn chart_tick_value(k : Double, step : Double, inv : Option[Double]) -> Double {
+  let raw = match inv {
+    Some(d) => k / d
+    None => k * step
+  }
+  chart_clean_zero(raw, step)
+}
+
+fn chart_div_step(v : Double, step : Double, inv : Option[Double]) -> Double {
+  match inv {
+    Some(d) => v * d
+    None => v / step
+  }
 }
 
 /// Continuous linear mapping between `[domain_min, domain_max]` and `[range_min, range_max]`.
@@ -105,22 +136,39 @@ pub fn LinearScale::nice(self : LinearScale, tick_count~ : Int = 5) -> LinearSca
   let lo = if ascending { self.domain_min } else { self.domain_max }
   let hi = if ascending { self.domain_max } else { self.domain_min }
   let span = hi - lo
+  if !chart_is_finite(span) {
+    return self
+  }
   if span == 0.0 {
     let pad = if lo == 0.0 { 1.0 } else { lo.abs() * 0.1 }
     let step = chart_nice_step(pad, false)
-    let nlo = chart_clean_zero(dmath::floor((lo - pad) / step) * step, step)
-    let nhi = chart_clean_zero(dmath::ceil((hi + pad) / step) * step, step)
+    if step <= 0.0 {
+      return self
+    }
+    let inv = chart_step_inv(step)
+    let nlo = chart_tick_value(dmath::floor(chart_div_step(lo - pad, step, inv)), step, inv)
+    let nhi = chart_tick_value(dmath::ceil(chart_div_step(hi + pad, step, inv)), step, inv)
+    if !chart_is_finite(nlo) || !chart_is_finite(nhi) {
+      return self
+    }
     return if ascending {
       LinearScale::new(nlo, nhi, self.range_min, self.range_max)
     } else {
       LinearScale::new(nhi, nlo, self.range_min, self.range_max)
     }
   }
-  let target = if tick_count < 2 { 2 } else { tick_count }
+  let target = if tick_count < 2 { 2 } else if tick_count > 256 { 256 } else { tick_count }
   let nice_range = chart_nice_step(span, false)
   let step = chart_nice_step(nice_range / (target - 1).to_double(), true)
-  let nlo = chart_clean_zero(dmath::floor(lo / step) * step, step)
-  let nhi = chart_clean_zero(dmath::ceil(hi / step) * step, step)
+  if step <= 0.0 {
+    return self
+  }
+  let inv = chart_step_inv(step)
+  let nlo = chart_tick_value(dmath::floor(chart_div_step(lo, step, inv)), step, inv)
+  let nhi = chart_tick_value(dmath::ceil(chart_div_step(hi, step, inv)), step, inv)
+  if !chart_is_finite(nlo) || !chart_is_finite(nhi) {
+    return self
+  }
   if ascending {
     LinearScale::new(nlo, nhi, self.range_min, self.range_max)
   } else {
@@ -130,6 +178,7 @@ pub fn LinearScale::nice(self : LinearScale, tick_count~ : Int = 5) -> LinearSca
 
 /// Generate clean ascending (or descending when `domain_min > domain_max`) axis tick values
 /// strictly inside `[min(domain), max(domain)]` (with floating-point tolerance).
+/// Target counts above 256 are clamped to 256 so the full domain is covered without truncation.
 pub fn LinearScale::ticks(self : LinearScale, count~ : Int = 5) -> Array[Double] {
   if count <= 0 || !chart_is_finite(self.domain_min) || !chart_is_finite(self.domain_max) {
     return []
@@ -140,25 +189,37 @@ pub fn LinearScale::ticks(self : LinearScale, count~ : Int = 5) -> Array[Double]
   if lo == hi {
     return [lo]
   }
-  let target = if count < 2 { 2 } else { count }
-  let step = chart_nice_step((hi - lo) / (target - 1).to_double(), true)
+  let span = hi - lo
+  if !chart_is_finite(span) {
+    return []
+  }
+  let target = if count < 2 { 2 } else if count > 256 { 256 } else { count }
+  let step = chart_nice_step(span / (target - 1).to_double(), true)
+  if step <= 0.0 {
+    return []
+  }
+  let inv = chart_step_inv(step)
   let eps = step * 1.0e-7
-  let start_k = dmath::ceil((lo - eps) / step)
-  let end_k = dmath::floor((hi + eps) / step)
+  let start_k = dmath::ceil(chart_div_step(lo - eps, step, inv))
+  let end_k = dmath::floor(chart_div_step(hi + eps, step, inv))
   let out : Array[Double] = []
   if !chart_is_finite(start_k) || !chart_is_finite(end_k) || end_k < start_k {
     return out
   }
-  let max_ticks = 256
+  let max_ticks = 512
   let mut i = 0
   while i < max_ticks {
     let k = start_k + i.to_double()
     if k > end_k {
       break
     }
-    // Multiply exact tick index by step (in Double so epoch-ms domains never overflow 32-bit Int).
-    let raw = k * step
-    let v = chart_clean_zero(raw, step)
+    let v = chart_tick_value(k, step, inv)
+    if !chart_is_finite(v) {
+      break
+    }
+    if out.length() > 0 && v == out[out.length() - 1] {
+      break
+    }
     out.push(v)
     i = i + 1
   }
@@ -342,6 +403,8 @@ pub fn ChartBrushCore::reset(self : ChartBrushCore) -> Unit {
 }
 
 /// Begin creating a new brush selection anchored at normalized position `t` in `[0.0, 1.0]`.
+/// A click without movement (`begin_create` followed immediately by `end_drag` without `update`)
+/// preserves the previous brush window.
 pub fn ChartBrushCore::begin_create(self : ChartBrushCore, t : Double) -> Unit {
   let ct = if chart_is_finite(t) { clamp_double(t, 0.0, 1.0) } else { 0.0 }
   self.anchor_t.v = ct
@@ -405,12 +468,14 @@ pub fn ChartBrushCore::update(self : ChartBrushCore, t : Double) -> Unit {
     }
     BrushDragMode::ResizeStart => {
       let max_lo = self.orig_end.v - self.min_span
-      let lo = clamp_double(ct, 0.0, max_lo)
+      let delta = ct - self.anchor_t.v
+      let lo = clamp_double(self.orig_start.v + delta, 0.0, max_lo)
       self.window_sig.set((lo, self.orig_end.v))
     }
     BrushDragMode::ResizeEnd => {
       let min_hi = self.orig_start.v + self.min_span
-      let hi = clamp_double(ct, min_hi, 1.0)
+      let delta = ct - self.anchor_t.v
+      let hi = clamp_double(self.orig_end.v + delta, min_hi, 1.0)
       self.window_sig.set((self.orig_start.v, hi))
     }
   }
@@ -430,11 +495,16 @@ pub fn ChartBrushCore::zoom_around(self : ChartBrushCore, anchor_t : Double, fac
   let (lo, hi) = self.window_sig.untracked()
   let old_span = hi - lo
   let new_span = clamp_double(old_span / factor, self.min_span, 1.0)
+  if new_span >= 1.0 {
+    self.window_sig.set((0.0, 1.0))
+    return
+  }
   let anchor = clamp_double(anchor_t, 0.0, 1.0)
   let rel = if old_span > 0.0 { clamp_double((anchor - lo) / old_span, 0.0, 1.0) } else { 0.5 }
   let raw_lo = anchor - rel * new_span
   let next_lo = clamp_double(raw_lo, 0.0, 1.0 - new_span)
-  self.window_sig.set((next_lo, next_lo + new_span))
+  let next_hi = clamp_double(next_lo + new_span, next_lo + self.min_span, 1.0)
+  self.window_sig.set((next_lo, next_hi))
 }
 
 /// Pan the brush window by `delta_t` while preserving its exact span.
@@ -535,7 +605,7 @@ pub fn hit_polar_slice(
 ) -> Option[Int] {
   let n = if start_angles.length() < end_angles.length() { start_angles.length() } else { end_angles.length() }
   let eff_inner = dmath::max(0.0, inner_r)
-  if n == 0 || !chart_is_finite(px) || !chart_is_finite(py) || !chart_is_finite(inner_r) || !chart_is_finite(outer_r) || outer_r < eff_inner {
+  if n == 0 || !chart_is_finite(cx) || !chart_is_finite(cy) || !chart_is_finite(px) || !chart_is_finite(py) || !chart_is_finite(inner_r) || !chart_is_finite(outer_r) || outer_r < eff_inner {
     return None
   }
   let dx = px - cx
