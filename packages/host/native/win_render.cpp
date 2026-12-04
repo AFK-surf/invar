@@ -620,7 +620,7 @@ static const char *shader_src =
     "  int kind = int(I.p.y + 0.5);\n"
     "  bool merged_liquid = kind == 6 && I.pd.w > 0.0;\n"
     "  bool tail_05 = (kind == 0 || kind == 5) && I.pd.w < -0.5 && I.pd.w > -2.5 && I.pd.y == 0.0 && I.pd.z == 0.0;\n"
-    "  float grow = kind == 2 ? I.p.w * 3.0 + 2.0 : (kind == 6 && I.pd.w <= 0.0) ? ((I.pd.w < -0.5) ? 9.0 : 2.0) : (tail_05 ? 9.0 : ((kind == 0 || kind == 4 || kind == 5 || kind == 8) ? 1.0 : 0.0));\n"
+    "  float grow = kind == 2 ? I.p.w * 3.0 + 2.0 : (kind == 6 && I.pd.w <= 0.0) ? ((I.pd.w < -0.5) ? 9.0 : 2.0) : (tail_05 ? 9.0 : ((kind == 0 || kind == 4 || kind == 5 || kind == 8 || kind == 16) ? 1.0 : 0.0));\n"
     "  float2 pos = I.rect.xy - grow + corner * (I.rect.zw + 2.0 * grow);\n"
     "  if (merged_liquid) pos = lerp(ggb.xy, ggb.zw, corner);\n"
     "  // the pieces of shapes (kind 12): nothing drawn\n"
@@ -2120,6 +2120,18 @@ static const char *shader_src =
     "    return (pic * (col.a * edge)) * cover;\n"
     "  }\n"
     "  if (kind == 2) {\n"
+    "    // inside its box alone (c2.x below 0, CSS's inset box-shadow): what lies outside the hole its edge makes (moved\n"
+    "    // by c2.yz, pulled in by c2.w, its corners less c2.w) inside the box, blurred by p.w (0: a sharp edge, the\n"
+    "    // box's cover less the hole's, so an edge the hole shares with the box leaves nothing)\n"
+    "    if (I.c2.x < -0.5) {\n"
+    "      float2 q = p - c - I.c2.yz;\n"
+    "      float2 hh = max(hs - float2(I.c2.w, I.c2.w), float2(0.0, 0.0));\n"
+    "      float hr = max(mb_corner_of(q, I.rr) - I.c2.w, 0.0);\n"
+    "      float inb = saturate(0.5 - d * scale);\n"
+    "      float sa = I.prm.w > 0.0 ? inb * (1.0 - mb_shadow(q, hh, hr, I.prm.w))\n"
+    "                               : max(inb - saturate(0.5 - mb_sd_box(q, hh, hr, band) * scale), 0.0);\n"
+    "      return (float4(col.rgb, 1.0) * col.a * sa) * cover;\n"
+    "    }\n"
     "    // as Core Animation's: the shape blurred, sigma its radius (corner.sl mb_shadow)\n"
     "    float a = mb_shadow(p - c, hs, rad, max(I.prm.w, 0.25));\n"
     "    // glass's: only outside its box (c2.y above it)\n"
@@ -2131,6 +2143,16 @@ static const char *shader_src =
     "    return (float4(col.rgb, 1.0) * col.a * a) * cover;\n"
     "  }\n"
     "  float a = clamp(0.5 - d * scale, 0.0, 1.0);\n"
+    "  if (kind == 16) {\n"
+    "    // a linear gradient (CSS's): col at its start, c2 at its end, along pad.yz through its middle, as long as its\n"
+    "    // corners need; mixed premultiplied, dithered as it is written to 8 bits (corner.sl mb_dither)\n"
+    "    float2 gd = I.pd.yz / max(length(I.pd.yz), 1e-6);\n"
+    "    float gt = saturate(dot(p - c, gd) / max(abs(I.rect.z * gd.x) + abs(I.rect.w * gd.y), 1e-6) + 0.5);\n"
+    "    float4 gf = lerp(float4(col.rgb, 1.0) * col.a, float4(I.c2.rgb, 1.0) * I.c2.a, gt);\n"
+    "    float gn = mb_dither(p * scale) * gf.a / 255.0;\n"
+    "    gf.rgb = clamp(gf.rgb + float3(gn, gn, gn), float3(0.0, 0.0, 0.0), float3(gf.a, gf.a, gf.a));\n"
+    "    return (gf * a) * cover;\n"
+    "  }\n"
     "  if (kind == 5) {\n"
     "    // frosted: the blurred copy, saturated, the tint over it; the rim (a hairline inside the edge, the top left lit,\n"
     "    // the foot and right less), 0.5 wide\n"
@@ -5832,7 +5854,7 @@ static int inst_in_px_rect(const float *b, float sx, float sy, int rx0, int ry0,
   float grow = kind == 2 ? fabsf(b[7]) * 3.0f + 2.0f
              : (kind == 6 && b[23] <= 0.0f) ? ((b[23] < -0.5f) ? 9.0f : 2.0f)
              : tail_05 ? 9.0f
-             : ((kind == 0 || kind == 4 || kind == 5 || kind == 8) ? 1.0f : 0.0f);
+             : ((kind == 0 || kind == 4 || kind == 5 || kind == 8 || kind == 16) ? 1.0f : 0.0f);
   float x0 = fminf(b[0], b[0] + b[2]) - grow;
   float x1 = fmaxf(b[0], b[0] + b[2]) + grow;
   float y0 = fminf(b[1], b[1] + b[3]) - grow;

@@ -508,7 +508,7 @@
     int kind = int(a_p.y + 0.5);
     bool merged_liquid = kind == 6 && a_pad.w > 0.0;
     bool tail_05 = (kind == 0 || kind == 5) && a_pad.w < -0.5 && a_pad.w > -2.5 && a_pad.y == 0.0 && a_pad.z == 0.0;
-    float grow = kind == 2 ? a_p.w * 3.0 + 2.0 : (kind == 6 && a_pad.w <= 0.0) ? ((a_pad.w < -0.5) ? 9.0 : 2.0) : (tail_05 ? 9.0 : ((kind == 0 || kind == 4 || kind == 5 || kind == 8) ? 1.0 : 0.0));
+    float grow = kind == 2 ? a_p.w * 3.0 + 2.0 : (kind == 6 && a_pad.w <= 0.0) ? ((a_pad.w < -0.5) ? 9.0 : 2.0) : (tail_05 ? 9.0 : ((kind == 0 || kind == 4 || kind == 5 || kind == 8 || kind == 16) ? 1.0 : 0.0));
     vec2 pos = a_rect.xy - grow + corner * (a_rect.zw + 2.0 * grow);
     if (merged_liquid) pos = mix(u_gb.xy, u_gb.zw, corner);
     // the pieces of shapes (kind 12): nothing drawn
@@ -2702,6 +2702,19 @@
     #endif
     #if ONE_KIND < 0 || ONE_KIND == 2
     if (kind == 2) {
+      // inside its box alone (c2.x below 0, CSS's inset box-shadow): what lies outside the hole its edge makes (moved
+      // by c2.yz, pulled in by c2.w, its corners less c2.w) inside the box, blurred by p.w (0: a sharp edge, the
+      // box's cover less the hole's, so an edge the hole shares with the box leaves nothing)
+      if (v_c2.x < -0.5) {
+        vec2 q = p - c - v_c2.yz;
+        vec2 hh = max(hs - vec2(v_c2.w), vec2(0.0));
+        float hr = max(mb_corner_of(q, v_rr) - v_c2.w, 0.0);
+        float inb = clamp(0.5 - d * u_scale, 0.0, 1.0);
+        float sa = v_p.w > 0.0 ? inb * (1.0 - mb_shadow(q, hh, hr, v_p.w))
+                               : max(inb - clamp(0.5 - mb_sd_box(q, hh, hr, band) * u_scale, 0.0, 1.0), 0.0);
+        o = vec4(col.rgb, 1.0) * col.a * sa;
+        return;
+      }
       // as Core Animation's: the shape blurred, sigma its radius (corner.sl mb_shadow)
       float a = mb_shadow(p - c, hs, rad, max(v_p.w, 0.25));
       // glass's: only outside its box (c2.y above it)
@@ -2716,6 +2729,18 @@
     #endif
     #if ONE_KIND < 0 || ONE_KIND == 0 || ONE_KIND == 5
     float a = clamp(0.5 - d * u_scale, 0.0, 1.0);
+    #if ONE_KIND < 0
+    if (kind == 16) {
+      // a linear gradient (CSS's): col at its start, c2 at its end, along pad.yz through its middle, as long as its
+      // corners need; mixed premultiplied, dithered as it is written to 8 bits (corner.sl mb_dither)
+      vec2 gd = v_pad.yz / max(length(v_pad.yz), 1e-6);
+      float gt = clamp(dot(p - c, gd) / max(abs(v_rect.z * gd.x) + abs(v_rect.w * gd.y), 1e-6) + 0.5, 0.0, 1.0);
+      vec4 gf = mix(vec4(col.rgb, 1.0) * col.a, vec4(v_c2.rgb, 1.0) * v_c2.a, gt);
+      gf.rgb = clamp(gf.rgb + vec3(mb_dither(p * u_scale) * gf.a / 255.0), vec3(0.0), vec3(gf.a));
+      o = gf * a;
+      return;
+    }
+    #endif
     #if ONE_KIND < 0 || ONE_KIND == 5
     if (kind == 5) {
       // frosted: the blurred copy, saturated, the tint over it; the rim (a hairline inside the edge, the top left lit,
@@ -5409,6 +5434,8 @@
     // own shape and ink, never the flat colour's or a box's bands)
     if (f32[a + 32] !== 0 || f32[a + 20] !== 0 || f32[a + 23] < 0) return -1;
     if (kind === 2) {
+      // (inside its box alone, an inset shadow: drawn whole)
+      if (f32[a + 12] < -0.5) return -1;
       if (f32[a + 12] > 0.5) {
         if (!mbInside(a, f32[a + 13], 0, scale, bandHole)) return -1;
       } else {

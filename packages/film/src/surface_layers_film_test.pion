@@ -1,0 +1,253 @@
+// Offscreen GPU pixel tests for the surface layers over a node's ground (View::gradient, View::inset_shadows) on real
+// Metal (macOS) / GLES3 (Linux): the gradient runs the way its angle says and stays inside the rounded outline; a sharp
+// inset highlight lights the top edge alone (no side or corner leak); a soft inset shadow shades inside, never outside.
+// With INVAR_SURFACE_SHOTS set to a directory, the keycap sheet is also written there before and after (for review).
+
+import "host"
+import "hostapi"
+import "paint"
+import "ui"
+import "view"
+
+fn slf_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("surface_layers_film_test: " + msg)
+  }
+}
+
+fn slf_rgba(px : FixedArray[Byte], w : Int, x : Int, y : Int) -> (Int, Int, Int, Int) {
+  let off = (y * w + x) * 4
+  (px[off].to_int(), px[off + 1].to_int(), px[off + 2].to_int(), px[off + 3].to_int())
+}
+
+fn slf_str(c : (Int, Int, Int, Int)) -> String {
+  "(" + c.0.to_string() + "," + c.1.to_string() + "," + c.2.to_string() + ")"
+}
+
+fn slf_render(w : Int, h : Int, tag : String, build : (view::View) -> Unit) -> FixedArray[Byte] {
+  let png_path = "/tmp/invar_surface_film_\{tag}_\{process_id()}.png"
+  let ok = picture(build, path=png_path, w=w.to_double(), h=h.to_double(), scale=2.0, dark=false)
+  slf_check(ok, "film::picture must succeed for " + tag)
+  host::install()
+  let img_id = hostapi::image_load(png_path, 1024)
+  slf_check(img_id > 0, "image_load must return a positive id for " + tag)
+  let info = FixedArray::make(4, 0.0)
+  let mut st = hostapi::image_info(img_id, info)
+  let mut tries = 0
+  while st == 0 && tries < 100 {
+    host::pump_main_loop(10.0)
+    st = hostapi::image_info(img_id, info)
+    tries += 1
+  }
+  let _ = remove_file(png_path)
+  slf_check(st == 1, "decoded PNG must be ready for " + tag)
+  let px = FixedArray::make(w * 2 * h * 2 * 4, 0 as Byte)
+  slf_check(hostapi::image_pixels(img_id, px), "image_pixels must read back RGBA for " + tag)
+  px
+}
+
+///|
+/// One box `bw` by `bh` at (20, 20) on a ground `bg`, set up by `look`.
+fn slf_scene(w : Int, h : Int, bg : Int64, bw : Double, bh : Double, look : (view::View) -> Unit) -> (view::View) -> Unit {
+  fn(root : view::View) {
+    root.box(fn(back) {
+      back.width(view::Live::Is(Some(w.to_double()))).height(view::Live::Is(Some(h.to_double()))).ground(view::Live::Is(bg)).pad_all(20.0) |> ignore
+      back.box(fn(b) {
+        b.width(view::Live::Is(Some(bw))).height(view::Live::Is(Some(bh))) |> ignore
+        look(b)
+      }) |> ignore
+    }) |> ignore
+  }
+}
+
+fn slf_luma(c : (Int, Int, Int, Int)) -> Int {
+  (c.0 * 3 + c.1 * 6 + c.2) / 10
+}
+
+test "film: View::gradient runs along its angle, inside its rounded outline, on GPU" {
+  if !is_supported() {
+    return
+  }
+  let (w, h) = (240, 100)
+  // 180deg: white 40% at the top fading to none at the foot over a blue key, radius 16
+  let px = slf_render(w, h, "grad180", slf_scene(w, h, ui::rgba(255, 255, 255, 255), 200.0, 60.0, fn(b) {
+    b.radius(view::Live::Is(16.0)).ground(view::Live::Is(ui::rgba(40, 110, 240, 255)))
+    .gradient(view::Live::Is(Some(paint::linear_gradient(from=0xFFFFFF66L, to=0xFFFFFF00L)))) |> ignore
+  }))
+  let ws = w * 2
+  let top = slf_rgba(px, ws, 240, 42)
+  let mid = slf_rgba(px, ws, 240, 100)
+  let foot = slf_rgba(px, ws, 240, 157)
+  slf_check(top.0 > mid.0 && mid.0 > foot.0, "180deg: lighter at the top, got top " + slf_str(top) + " mid " + slf_str(mid) + " foot " + slf_str(foot))
+  // (its foot the key's own blue: the gradient's end is clear)
+  slf_check((foot.0 - 40).abs() <= 3 && (foot.2 - 240).abs() <= 3, "180deg: the foot is the ground's blue, got " + slf_str(foot))
+  // (outside the rounded corner: the page's white, no gradient leaking past the curve)
+  let corner = slf_rgba(px, ws, 41, 41)
+  slf_check(corner.0 > 250 && corner.1 > 250 && corner.2 > 250, "corner outside the curve stays white, got " + slf_str(corner))
+
+  // 90deg: red at the left to blue at the right, no ground
+  let px = slf_render(w, h, "grad90", slf_scene(w, h, ui::rgba(255, 255, 255, 255), 200.0, 60.0, fn(b) {
+    b.radius(view::Live::Is(8.0))
+    .gradient(view::Live::Is(Some(paint::linear_gradient(from=0xFF0000FFL, to=0x0000FFFFL, angle=90.0)))) |> ignore
+  }))
+  let l = slf_rgba(px, ws, 44, 100)
+  let r = slf_rgba(px, ws, 436, 100)
+  let m = slf_rgba(px, ws, 240, 100)
+  slf_check(l.0 > 240 && l.2 < 15, "90deg: red at the left, got " + slf_str(l))
+  slf_check(r.2 > 240 && r.0 < 15, "90deg: blue at the right, got " + slf_str(r))
+  slf_check((m.0 - 128).abs() <= 4 && (m.2 - 128).abs() <= 4, "90deg: half way in the middle, got " + slf_str(m))
+
+  // 0deg: bottom to top (dark at the top)
+  let px = slf_render(w, h, "grad0", slf_scene(w, h, ui::rgba(255, 255, 255, 255), 200.0, 60.0, fn(b) {
+    b.gradient(view::Live::Is(Some(paint::linear_gradient(from=0xFFFFFFFFL, to=0x000000FFL, angle=0.0)))) |> ignore
+  }))
+  let t0 = slf_rgba(px, ws, 240, 41)
+  let f0 = slf_rgba(px, ws, 240, 158)
+  slf_check(t0.0 < 10 && f0.0 > 245, "0deg: black at the top, white at the foot, got " + slf_str(t0) + " / " + slf_str(f0))
+}
+
+test "film: a sharp inset highlight lights the top edge alone, inside the curve, on GPU" {
+  if !is_supported() {
+    return
+  }
+  let (w, h) = (240, 100)
+  let ws = w * 2
+  let scene = fn(on : Bool) {
+    slf_scene(w, h, ui::rgba(255, 255, 255, 255), 200.0, 60.0, fn(b) {
+      b.radius(view::Live::Is(14.0)).ground(view::Live::Is(ui::rgba(30, 30, 30, 255))) |> ignore
+      if on {
+        b.inset_shadows(view::Live::Is([paint::inset_shadow(color=0xFFFFFFCCL, dy=1.0)])) |> ignore
+      }
+    })
+  }
+  let base = slf_render(w, h, "hl_off", scene(false))
+  let lit = slf_render(w, h, "hl_on", scene(true))
+  // (the top 1pt: two device rows at 2x, 40 and 41, lit; the third, 42, as before)
+  let r40 = slf_rgba(lit, ws, 240, 40)
+  let r41 = slf_rgba(lit, ws, 240, 41)
+  let r42 = slf_rgba(lit, ws, 240, 42)
+  let b42 = slf_rgba(base, ws, 240, 42)
+  slf_check(slf_luma(r40) > 150 && slf_luma(r41) > 150, "top 1pt lit, got " + slf_str(r40) + " " + slf_str(r41))
+  slf_check(r42 == b42, "below the highlight unchanged, got " + slf_str(r42) + " vs " + slf_str(b42))
+  // (no leak down the sides or along the foot: the left and right edges' columns and the foot's rows as before)
+  for y in [80, 100, 120, 150, 158, 159] {
+    for x in [40, 41, 438, 439] {
+      let a = slf_rgba(lit, ws, x, y)
+      let b = slf_rgba(base, ws, x, y)
+      slf_check(a == b, "edge pixel (" + x.to_string() + "," + y.to_string() + ") must not change, got " + slf_str(a) + " vs " + slf_str(b))
+    }
+  }
+  // (outside the curve: white as before; the curve's own pixels lit where the top bends, never past the outline)
+  let mut changed_outside = 0
+  for y in 36..<70 {
+    for x in 36..<70 {
+      let a = slf_rgba(lit, ws, x, y)
+      let b = slf_rgba(base, ws, x, y)
+      if b.0 > 250 && a != b {
+        changed_outside += 1
+      }
+    }
+  }
+  slf_check(changed_outside == 0, "no pixel outside the rounded outline may change, got " + changed_outside.to_string())
+}
+
+test "film: a soft inset shadow shades inside its box, never outside, on GPU" {
+  if !is_supported() {
+    return
+  }
+  let (w, h) = (240, 100)
+  let ws = w * 2
+  let scene = fn(on : Bool) {
+    slf_scene(w, h, ui::rgba(20, 20, 24, 255), 200.0, 60.0, fn(b) {
+      b.radius(view::Live::Is(10.0)).ground(view::Live::Is(ui::rgba(235, 235, 235, 255))) |> ignore
+      if on {
+        b.inset_shadows(view::Live::Is([paint::inset_shadow(color=0x00000080L, dy=1.0, blur=4.0)])) |> ignore
+      }
+    })
+  }
+  let base = slf_render(w, h, "sh_off", scene(false))
+  let sh = slf_render(w, h, "sh_on", scene(true))
+  let top = slf_rgba(sh, ws, 240, 41)
+  let mid = slf_rgba(sh, ws, 240, 100)
+  slf_check(slf_luma(top) + 20 < slf_luma(mid), "top inside darker than the middle, got " + slf_str(top) + " / " + slf_str(mid))
+  slf_check(mid == slf_rgba(base, ws, 240, 100), "the middle as before")
+  // (outside the box: the page as before, all round it)
+  let mut changed_outside = 0
+  for y in 0..<(h * 2) {
+    for x in 0..<ws {
+      let inside = x >= 40 && x < 440 && y >= 40 && y < 160
+      if !inside && slf_rgba(sh, ws, x, y) != slf_rgba(base, ws, x, y) {
+        changed_outside += 1
+      }
+    }
+  }
+  slf_check(changed_outside == 0, "nothing outside the box may change, got " + changed_outside.to_string())
+}
+
+///|
+/// The keycap sheet: blue and red raised keys (a top-down sheen and a 1pt top highlight) and pressed ones (a soft inset
+/// shadow), on light and dark pages, radii 6 and 14, and 0/90/180deg gradients; with `on` false, the same grounds bare.
+fn slf_sheet(on : Bool) -> (view::View) -> Unit {
+  fn(root : view::View) {
+    root.box(fn(page) {
+      page.width(view::Live::Is(Some(480.0))).height(view::Live::Is(Some(300.0))).gap(view::Live::Is(0.0)) |> ignore
+      for dark in [false, true] {
+        page.box(fn(band) {
+          band.width(view::Live::Is(Some(480.0))).height(view::Live::Is(Some(150.0))).pad_all(16.0).gap(view::Live::Is(12.0))
+          .ground(view::Live::Is(if dark { ui::rgba(22, 22, 26, 255) } else { ui::rgba(246, 246, 248, 255) })) |> ignore
+          for radius in [6.0, 14.0] {
+            band.box(fn(row) {
+              row.row(view::Live::Is(true)).gap(view::Live::Is(12.0)) |> ignore
+              let keys : Array[(Int64, Int)] = [
+                (ui::rgba(37, 99, 235, 255), 0), (ui::rgba(220, 38, 38, 255), 0),
+                (ui::rgba(37, 99, 235, 255), 1), (ui::rgba(220, 38, 38, 255), 1),
+                (ui::rgba(120, 120, 128, 255), 2), (ui::rgba(120, 120, 128, 255), 3),
+              ]
+              for key in keys {
+                let (ground, mode) = key
+                row.box(fn(k) {
+                  k.width(view::Live::Is(Some(64.0))).height(view::Live::Is(Some(44.0))).radius(view::Live::Is(radius))
+                  .ground(view::Live::Is(ground)) |> ignore
+                  if on {
+                    match mode {
+                      0 => {
+                        // raised: a sheen from the top and a sharp 1pt highlight along it
+                        k.gradient(view::Live::Is(Some(paint::linear_gradient(from=0xFFFFFF1AL, to=0xFFFFFF00L))))
+                        .inset_shadows(view::Live::Is([paint::inset_shadow(color=0xFFFFFF33L, dy=1.0)])) |> ignore
+                      }
+                      1 => {
+                        // pressed: a soft shadow inside
+                        k.inset_shadows(view::Live::Is([paint::inset_shadow(color=0x0000001FL, dy=1.0, blur=2.0)])) |> ignore
+                      }
+                      2 => {
+                        // 90deg: across, half-clear white to clear
+                        k.gradient(view::Live::Is(Some(paint::linear_gradient(from=0xFFFFFF80L, to=0xFFFFFF00L, angle=90.0)))) |> ignore
+                      }
+                      _ => {
+                        // 0deg: from the foot up, black to clear
+                        k.gradient(view::Live::Is(Some(paint::linear_gradient(from=0x00000080L, to=0x00000000L, angle=0.0)))) |> ignore
+                      }
+                    }
+                  }
+                }) |> ignore
+              }
+            }) |> ignore
+          }
+        }) |> ignore
+      }
+    }) |> ignore
+  }
+}
+
+test "film: keycap sheet before and after (written where INVAR_SURFACE_SHOTS says)" {
+  if !is_supported() {
+    return
+  }
+  host::install()
+  let dir = hostapi::env("INVAR_SURFACE_SHOTS")
+  if dir == "" {
+    return
+  }
+  slf_check(picture(slf_sheet(false), path=dir + "/surface_before.png", w=480.0, h=300.0, scale=2.0), "before sheet")
+  slf_check(picture(slf_sheet(true), path=dir + "/surface_after.png", w=480.0, h=300.0, scale=2.0), "after sheet")
+}

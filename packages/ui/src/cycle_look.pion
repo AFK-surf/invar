@@ -188,8 +188,8 @@ fn look_inst(a : FixedArray[Double], b : Int, l : Look, px : Double, py : Double
   let kind = a[b + 5]
   if l.alpha != 1.0 {
     a[b + 11] = a[b + 11] * l.alpha
-    // (a rect's border colour)
-    if kind == 0.0 {
+    // (a rect's border colour, a gradient's end)
+    if kind == 0.0 || kind == 16.0 {
       a[b + 15] = a[b + 15] * l.alpha
     }
   }
@@ -212,6 +212,12 @@ fn look_inst(a : FixedArray[Double], b : Int, l : Look, px : Double, py : Double
     }
     a[b + 6] = a[b + 6] * sm
     a[b + 7] = a[b + 7] * sm
+    // an inset shadow's offset and spread (kind 2, 12 < 0: scene.pion emit_inset_shadow)
+    if kind == 2.0 && a[b + 12] < -0.5 {
+      a[b + 13] = a[b + 13] * l.sx
+      a[b + 14] = a[b + 14] * l.sy
+      a[b + 15] = a[b + 15] * sm
+    }
     // a rect's notch (scene.pion); preserve solid bubble-tail marker
     if kind == 0.0 {
       let is_solid_tail = a[b + 21] == 0.0 && a[b + 22] == 0.0 && a[b + 23] < -0.5 && a[b + 23] > -2.5

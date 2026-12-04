@@ -4105,6 +4105,35 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, c : view::Content, edge_after? 
     notched()
     each()
   }
+  // INVAR-EXT: its surface layers (View::gradient, View::inset_shadows) over its ground, inside its edge (CSS's padding
+  // box: its corners' radii less the edge's width), under what it holds: none in bones or on glass
+  if bones == 0L && c.glass is Option::None {
+    let grad = tree.gradient_of(c.id)
+    let insets = tree.inset_shadows_of(c.id)
+    if grad is Some(_) || !insets.is_empty() {
+      let inset = if ew > 0.0 { ew } else { 0.0 }
+      let (r0, r1, r2, r3) = match c.corners {
+        Some(cs) => cs
+        Option::None => (c.radius, c.radius, c.radius, c.radius)
+      }
+      let (r0, r1, r2, r3) = (dmax(r0 - inset, 0.0), dmax(r1 - inset, 0.0), dmax(r2 - inset, 0.0), dmax(r3 - inset, 0.0))
+      let (px, py, pw, ph) = (inset, inset, c.w - 2.0 * inset, c.h - 2.0 * inset)
+      if pw > 0.0 && ph > 0.0 {
+        match grad {
+          Some(g) => {
+            self.emit_gradient(px, py, pw, ph, g, 1.0)
+            notched()
+            self.corners_last_each(r0, r1, r2, r3)
+          }
+          Option::None => ()
+        }
+        for s in insets {
+          self.emit_inset_shadow(px, py, pw, ph, s, 1.0)
+          self.corners_last_each(r0, r1, r2, r3)
+        }
+      }
+    }
+  }
   // (its ground's instances: its shadow, its glass, its fill and edge, drawn off and bigger as it says, View::ground_drawn)
   let ground_n = self.ninst - start
   // (its bones' own: from here to bone_to, each instance a bone, View::bones)
@@ -5096,9 +5125,9 @@ fn Ctx::view_blit(self : Ctx, id : view::NodeId, made : ViewBlock, x : Double, y
             { s[b + 23] = -ink_r }
           }
         }
-        // (a box's, a shadow's, frosted glass's border colour, liquid glass's opacity: faded with it; a glyph's 12-15 are
-        // where it is in the atlas)
-        if a != 1.0 && (kind == 0.0 || kind == 2.0 || kind == 5.0 || kind == 6.0) {
+        // (a box's, a shadow's, frosted glass's border colour, liquid glass's opacity, a gradient's end: faded with it; a
+        // glyph's 12-15 are where it is in the atlas, an inset shadow's its hole's offset and spread)
+        if a != 1.0 && (kind == 0.0 || (kind == 2.0 && s[b + 12] >= -0.5) || kind == 5.0 || kind == 6.0 || kind == 16.0) {
           { s[b + 15] = s[b + 15] * a }
         }
         if need_frost && i == made.glass_at && (kind == 5.0 || kind == 6.0) {

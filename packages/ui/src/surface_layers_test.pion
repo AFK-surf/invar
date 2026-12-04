@@ -1,0 +1,121 @@
+// Tests for the surface layers over a node's ground (View::gradient, View::inset_shadows) as the window's paint emits
+// them: a kind 16 gradient and kind 2 inset shadows (12 = -1) over the ground, inside the edge, in order.
+
+fn sl_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    halt::saying("surface_layers_test: " + msg, loc="surface_layers_test.pion")
+  }
+}
+
+fn sl_near(a : Double, b : Double) -> Bool {
+  (a - b).abs() < 1.0e-6
+}
+
+///|
+/// The offsets (into the frame's instances) of every instance of kind `kind`, in the order drawn.
+fn sl_of_kind(c : Ctx, kind : Double) -> Array[Int] {
+  let out : Array[Int] = []
+  for k in 0..<c.ninst {
+    let b = k * inst_size
+    if c.inst[b + 5] == kind {
+      out.push(b)
+    }
+  }
+  out
+}
+
+test "ui: View::gradient and View::inset_shadows emit kind 16 and inset kind 2 over the ground, inside the edge" {
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(btn) {
+      btn
+      .width(view::Live::Is(Some(120.0)))
+      .height(view::Live::Is(Some(40.0)))
+      .radius(view::Live::Is(10.0))
+      .ground(view::Live::Is(rgba(40, 110, 240, 255)))
+      .edge(view::Live::Is((1.0, rgba(0, 0, 0, 40))))
+      .gradient(view::Live::Is(Some(paint::linear_gradient(from=0xFFFFFF1AL, to=0xFFFFFF00L))))
+      .inset_shadows(view::Live::Is([
+        paint::inset_shadow(color=0xFFFFFF33L, dy=1.0),
+        paint::inset_shadow(color=0x0000001FL, dy=1.0, blur=2.0, spread=0.5),
+      ]))
+      |> ignore
+    }) |> ignore
+  }, w=200.0, h=100.0)
+  let c = g()
+  let grads = sl_of_kind(c, 16.0)
+  sl_check(grads.length() == 1, "one gradient instance, got " + grads.length().to_string())
+  let gb = grads[0]
+  // (inside its 1pt edge: the padding box, its corners 10 - 1)
+  sl_check(sl_near(c.inst[gb + 2], 118.0) && sl_near(c.inst[gb + 3], 38.0), "gradient fills the padding box")
+  sl_check(sl_near(c.inst[gb + 36], 9.0) && sl_near(c.inst[gb + 39], 9.0) && sl_near(c.inst[gb + 4], 9.0), "gradient corners are the radius less the edge")
+  sl_check(sl_near(c.inst[gb + 8], 1.0) && sl_near(c.inst[gb + 11], 26.0 / 255.0), "gradient start colour in 8-11")
+  sl_check(sl_near(c.inst[gb + 12], 1.0) && sl_near(c.inst[gb + 15], 0.0), "gradient end colour in 12-15")
+  sl_check(c.inst[gb + 21].abs() < 1.0e-9 && sl_near(c.inst[gb + 22], 1.0), "180deg runs top to bottom (0, 1)")
+  sl_check(c.inst[gb + 6] == 0.0 && c.inst[gb + 7] == 0.0 && c.inst[gb + 23] == 0.0, "no border, blur or adaptive ink")
+  let insets : Array[Int] = []
+  for b in sl_of_kind(c, 2.0) {
+    if c.inst[b + 12] < -0.5 {
+      insets.push(b)
+    }
+  }
+  sl_check(insets.length() == 2, "two inset shadows, got " + insets.length().to_string())
+  let (s0, s1) = (insets[0], insets[1])
+  sl_check(s0 > gb && s1 > s0, "inset shadows after the gradient, in the order given")
+  sl_check(sl_near(c.inst[s0 + 13], 0.0) && sl_near(c.inst[s0 + 14], 1.0) && sl_near(c.inst[s0 + 15], 0.0) && c.inst[s0 + 7] == 0.0, "sharp 1pt highlight")
+  sl_check(sl_near(c.inst[s0 + 11], 51.0 / 255.0), "highlight alpha 0.2")
+  sl_check(sl_near(c.inst[s1 + 14], 1.0) && sl_near(c.inst[s1 + 15], 0.5) && sl_near(c.inst[s1 + 7], 1.0), "soft shadow: blur 2 is deviation 1, spread 0.5")
+  sl_check(sl_near(c.inst[s1 + 2], 118.0) && sl_near(c.inst[s1 + 38], 9.0), "inset shadows inside the edge")
+  // (the ground first, under all of them)
+  let mut ground = -1
+  for b in sl_of_kind(c, 0.0) {
+    if ground < 0 && sl_near(c.inst[b + 2], 120.0) && c.inst[b + 11] > 0.99 {
+      ground = b
+    }
+  }
+  sl_check(ground >= 0 && ground < gb, "the ground is drawn under the gradient")
+  t.dispose()
+}
+
+test "ui: a gradient alone draws with no ground, and is faded with its node" {
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(b) {
+      b
+      .width(view::Live::Is(Some(80.0)))
+      .height(view::Live::Is(Some(30.0)))
+      .alpha(view::Live::Is(0.5))
+      .gradient(view::Live::Is(Some(paint::linear_gradient(from=0xFF0000FFL, to=0x0000FFFFL, angle=90.0))))
+      |> ignore
+    }) |> ignore
+  }, w=100.0, h=50.0)
+  let c = g()
+  let grads = sl_of_kind(c, 16.0)
+  sl_check(grads.length() == 1, "a node with a gradient and no ground still draws it")
+  let gb = grads[0]
+  sl_check(sl_near(c.inst[gb + 21], 1.0) && c.inst[gb + 22].abs() < 1.0e-9, "90deg runs left to right (1, 0)")
+  sl_check(sl_near(c.inst[gb + 11], 0.5) && sl_near(c.inst[gb + 15], 0.5), "both ends faded with the node")
+  t.dispose()
+}
+
+test "ui: clearing View::gradient and View::inset_shadows emits nothing" {
+  let on = signals::signal(true)
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(b) {
+      b
+      .width(view::Live::Is(Some(80.0)))
+      .height(view::Live::Is(Some(30.0)))
+      .ground(view::Live::Is(rgba(200, 30, 30, 255)))
+      .gradient(view::Live::By(fn() { if on.get() { Some(paint::linear_gradient(from=0xFFFFFF40L, to=0xFFFFFF00L)) } else { None } }))
+      .inset_shadows(view::Live::By(fn() { if on.get() { [paint::inset_shadow(color=0x00000040L, blur=4.0)] } else { [] } }))
+      |> ignore
+    }) |> ignore
+  }, w=100.0, h=50.0)
+  sl_check(sl_of_kind(g(), 16.0).length() == 1, "gradient drawn while set")
+  on.set(false)
+  t.frame()
+  let c = g()
+  sl_check(sl_of_kind(c, 16.0).length() == 0, "no gradient once cleared")
+  for b in sl_of_kind(c, 2.0) {
+    sl_check(c.inst[b + 12] >= -0.5, "no inset shadow once cleared")
+  }
+  t.dispose()
+}

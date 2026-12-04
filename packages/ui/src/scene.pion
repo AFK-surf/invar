@@ -35,7 +35,9 @@ import "view"
 //   (none where 53, 55 are 0); 56-59 the same across: from its left, 0 at 56
 //   and whole 57 right of it; from its right, 0 at 58 and whole 59 left of it.
 // kinds: 0 rounded rect, 1 glyph (alpha mask), 2 shadow (12 > 0: only
-// outside its box, which is 13 above it), 3 color glyph, 4 image (12-15 its
+// outside its box, which is 13 above it; 12 < 0: only inside its box, cast by
+// its edge moved by 13, 14 and pulled in by 15, CSS's inset box-shadow:
+// emit_inset_shadow), 3 color glyph, 4 image (12-15 its
 // uv rect, 0-1), 5 frosted glass, 6 liquid glass, 7 a glyph in liquid glass
 // inked by what is under it (glass.pion), 9 a hole where a native view shows
 // (written transparent, without blending: native.pion), 10 a piece of a line
@@ -51,7 +53,11 @@ import "view"
 // it, unwritten; 15 how far on its shapes' pieces are among the frame's).
 // What works on the frame's instances where they are draws a header out first
 // (Ctx::flat_from), or passes over its room (inst_after); a Tester's frame is
-// drawn out as its paint ends, as a host draws it (src/host/groups.h).
+// drawn out as its paint ends, as a host draws it (src/host/groups.h). 14, 15
+// push and pop a blur layer. 16 a linear gradient filling a rounded rect (as
+// kind 0's, no border, no notch): 8-11 its colour at the start, 12-15 at the
+// end, along the direction 21, 22 (x y, unit, on the screen), the gradient
+// line through the rect's middle as long as CSS's (emit_gradient).
 
 ///|
 // moved to 00_init_order.pion: inst_size
@@ -1000,7 +1006,7 @@ fn Ctx::push_inst(self : Ctx, x : Double, y : Double, w : Double, h : Double, ra
   let (y, alpha, c2d) = match glyph_look.v {
     Some(f) if !glyph_pushing.v => {
       let l = f({ index: glyph_n.v, x: x, y: y, h: h, top: glyph_cut.v.0, foot: glyph_cut.v.1, line: -1, cx: 0.0 })
-      (y + l.dy, alpha * l.alpha, if kind == 0.0 { c2d * l.alpha } else { c2d })
+      (y + l.dy, alpha * l.alpha, if kind == 0.0 || kind == 16.0 { c2d * l.alpha } else { c2d })
     }
     _ => (y, alpha, c2d)
   }
@@ -1020,7 +1026,7 @@ fn Ctx::push_inst(self : Ctx, x : Double, y : Double, w : Double, h : Double, ra
   { a[b + 10] = ((color >> 8) & 0xFFL).to_double() / 255.0 }
   // (what the looks it is in hold, fainter by them: words_alpha; a box's edge as its ground, glyph_look's way)
   let alpha = alpha * words_alpha.v
-  let c2d = if kind == 0.0 { c2d * words_alpha.v } else { c2d }
+  let c2d = if kind == 0.0 || kind == 16.0 { c2d * words_alpha.v } else { c2d }
   { a[b + 11] = (color & 0xFFL).to_double() / 255.0 * alpha }
   { a[b + 12] = c2a }
   { a[b + 13] = c2b }
@@ -1137,6 +1143,26 @@ fn Ctx::notch_last_at(self : Ctx, y : Double, r : Double, f : Double) -> Unit {
   self.inst[b + 21] = y
   self.inst[b + 22] = r
   self.inst[b + 23] = f
+}
+
+///|
+/// A linear gradient (kind 16) filling the rect (`x`, `y`, `w`, `h`), square cornered (its corners after it:
+/// corners_last_each): `g`'s colours (8-11 from, 12-15 to) along its direction (21, 22), as faint as `alpha`.
+fn Ctx::emit_gradient(self : Ctx, x : Double, y : Double, w : Double, h : Double, g : paint::LinearGradient, alpha : Double) -> Unit {
+  let to = g.to
+  self.push_inst(x, y, w, h, 0.0, 16.0, 0.0, 0.0, g.from, alpha, ((to >> 24) & 0xFFL).to_double() / 255.0, ((to >> 16) & 0xFFL).to_double() / 255.0, ((to >> 8) & 0xFFL).to_double() / 255.0, (to & 0xFFL).to_double() / 255.0 * alpha)
+  let (dx, dy) = g.direction()
+  let b = (self.ninst - 1) * inst_size
+  self.inst[b + 21] = dx
+  self.inst[b + 22] = dy
+}
+
+///|
+/// A shadow cast inside the rect (`x`, `y`, `w`, `h`), square cornered (its corners after it: corners_last_each): kind
+/// 2 with 12 -1, the hole its edge makes moved by 13, 14 and pulled in by 15 (CSS's inset box-shadow), its blur's
+/// deviation (7) half CSS's blur radius, as faint as `alpha`.
+fn Ctx::emit_inset_shadow(self : Ctx, x : Double, y : Double, w : Double, h : Double, s : paint::InsetShadow, alpha : Double) -> Unit {
+  self.push_inst(x, y, w, h, 0.0, 2.0, 0.0, dmax(s.blur, 0.0) / 2.0, s.color, alpha, -1.0, s.dx, s.dy, s.spread)
 }
 
 ///|
