@@ -165,6 +165,10 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
         if (settleScheduled.getAndSet(false)) {
             Host.main.post(() -> Choreographer.getInstance().removeFrameCallback(settleVsync));
         }
+        uploadDrainScheduled.set(false);
+        if (uploadVsyncScheduled.getAndSet(false)) {
+            Host.main.post(() -> Choreographer.getInstance().removeFrameCallback(uploadVsync));
+        }
         pacer.setImeMoving(false);
         pacer.resetContinuity(0L);
         // queued before the GL thread pauses (it takes its queue first): its context still current there
@@ -194,6 +198,9 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
             logic.post(this::wakeHints);
         } else {
             queueEvent(this::wakeHints);
+        }
+        if (!ONE && !imageUploads.isEmpty()) {
+            requestUploadDrain();
         }
         wantFrame();
     }
@@ -267,6 +274,85 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
             android.util.Log.e("mbui", "gl task", e);
         }
     });
+
+    private static final long IMAGE_UPLOAD_BUDGET_NS = 2_000_000L;
+    private static final int IMAGE_UPLOAD_MAX_PER_FRAME = 2;
+    private static final ImageUploadQueue imageUploads = new ImageUploadQueue();
+
+    private static void logGlTaskError(RuntimeException e) {
+        Host.log("gl: " + e);
+        android.util.Log.e("mbui", "gl task", e);
+    }
+
+    /**
+     * Enqueues a decoded image texture upload for budgeted execution on the GL thread (after {@code eglSwapBuffers}
+     * during active animation, or immediately when idle). With ONE, queues directly on the GL thread.
+     */
+    static void enqueueImageUpload(Runnable r) {
+        MBView v = Host.view;
+        if (ONE) {
+            if (v != null) v.queueEvent(r);
+            return;
+        }
+        imageUploads.enqueue(r);
+        if (v != null) v.requestUploadDrain();
+    }
+
+    private final java.util.concurrent.atomic.AtomicBoolean uploadDrainScheduled = new java.util.concurrent.atomic.AtomicBoolean();
+    private final java.util.concurrent.atomic.AtomicBoolean uploadVsyncScheduled = new java.util.concurrent.atomic.AtomicBoolean();
+    private final Choreographer.FrameCallback uploadVsync = this::onUploadVsync;
+    // GL-thread-only timestamps used to keep image uploads strictly post-swap during active animation
+    // and paced to <= 1 budgeted slice per vsync while idle.
+    private long lastSwapNs;
+    private long lastUploadNs;
+
+    private void requestUploadDrain() {
+        if (!paused && uploadDrainScheduled.compareAndSet(false, true)) {
+            queueEvent(this::glUploadsDue);
+        }
+    }
+
+    private void glUploadsDue() {
+        uploadDrainScheduled.set(false);
+        if (paused || !glCurrent() || imageUploads.isEmpty()) return;
+        // If an app frame is already waiting to draw, finishSwap() will drain the single post-swap slice.
+        if (mail.pending()) return;
+        long now = System.nanoTime();
+        if (ImageUploadQueue.shouldDeferPreDraw(now, lastSwapNs, lastUploadNs, false)) {
+            // Active animation (swap within ACTIVE_SWAP_WINDOW_NS) or recent idle slice: do not run
+            // texImage2D on the pre-draw critical path; keep a vsync fallback armed in case animation ends.
+            scheduleImageUploadNextVsync();
+            return;
+        }
+        drainImageUploads();
+    }
+
+    private void drainImageUploads() {
+        if (imageUploads.isEmpty()) return;
+        boolean more = imageUploads.drainBudget(
+                IMAGE_UPLOAD_BUDGET_NS, IMAGE_UPLOAD_MAX_PER_FRAME, System::nanoTime, MBView::logGlTaskError);
+        lastUploadNs = System.nanoTime();
+        if (more) scheduleImageUploadNextVsync();
+    }
+
+    private void scheduleImageUploadNextVsync() {
+        if (paused || Host.view != this) return;
+        if (uploadVsyncScheduled.compareAndSet(false, true)) {
+            Host.main.post(() -> {
+                if (paused || Host.view != this || imageUploads.isEmpty()) {
+                    uploadVsyncScheduled.set(false);
+                    return;
+                }
+                Choreographer.getInstance().postFrameCallback(uploadVsync);
+            });
+        }
+    }
+
+    private void onUploadVsync(long t) {
+        uploadVsyncScheduled.set(false);
+        if (paused || Host.view != this || imageUploads.isEmpty()) return;
+        requestUploadDrain();
+    }
 
     /**
      * {@code r} run on the GL thread (its context current): after the frames handed over before it are drawn, before
@@ -343,6 +429,8 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
         NativeViews.textureMostRead();
         mine = ++setUp;
         glAlive = true;
+        lastSwapNs = 0L;
+        lastUploadNs = 0L;
         if (ONE) {
             systemFrameNeeded = true;
             MBText.reset();
@@ -760,6 +848,8 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
         FramePacer.GlTiming timing = FramePacer.measureGl(
                 swapD0, swapEnd, s1, FramePacer.cpuDeltaNanos(swapCpu0, cpu1), swapPaced, true);
         recordGlTiming(timing, swapDropped);
+        lastSwapNs = s1;
+        drainImageUploads();
     }
 
     /**
@@ -876,6 +966,7 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
                     mail.runTasks(t.seq);
                     MBText.upload(t.glyphs);
                 }
+                imageUploads.drainAll(MBView::logGlTaskError);
                 Native.glSync();
                 state[0] = true;
                 done.notify();

@@ -76,11 +76,13 @@ if [ -n "$JAVAC_BIN" ]; then
     android/app/src/main/java/dev/invar/NoticesQueue.java \
     android/app/src/main/java/dev/invar/ThemePrefs.java \
     android/app/src/main/java/dev/invar/GalleryTopN.java \
+    android/app/src/main/java/dev/invar/ImageUploadQueue.java \
     android/pacer/FramePacerTest.java \
     android/pacer/FrameSchedulerPropertyTest.java \
     android/ime/ImeRequestTest.java \
     android/ime/ImeSessionTest.java \
     android/mail/FrameMailTest.java \
+    android/mail/ImageUploadQueueTest.java \
     android/touch/TouchMovesTest.java \
     android/mail/RawPremulTest.java \
     android/text/GlyphsAheadTest.java \
@@ -97,6 +99,7 @@ if [ -n "$JAVAC_BIN" ]; then
   "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.ImeRequestTest
   "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.ImeSessionTest
   "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.FrameMailTest
+  "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.ImageUploadQueueTest
   "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.TouchMovesTest
   "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.RawPremulTest
   "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.GlyphsAheadTest

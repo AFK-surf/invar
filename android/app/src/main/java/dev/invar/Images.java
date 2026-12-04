@@ -104,13 +104,13 @@ final class Images {
         for (Runnable r; (r = heldUploads.poll()) != null; ) r.run();
     }
 
-    /** {@code r} on the GL thread (MBView.toRender), or kept for mbui-render's pump. */
+    /** {@code r} on the GL thread (budgeted image upload queue), or kept for mbui-render's pump. */
     static void toRender(Runnable r) {
         if (held) {
             heldUploads.add(r);
             return;
         }
-        MBView.toRender(r);
+        MBView.enqueueImageUpload(r);
     }
 
     /**
@@ -193,7 +193,9 @@ final class Images {
                 return;
             }
             if (data == null && r.src.startsWith("content://")) {
-                android.content.ContentResolver cr = Host.activity.getContentResolver();
+                android.app.Activity a = Host.activity;
+                if (a == null) throw new IOException("no activity");
+                android.content.ContentResolver cr = a.getContentResolver();
                 android.net.Uri uri = android.net.Uri.parse(r.src);
                 // a photo or video of the gallery (Gallery.java), or a file held by its address (Picks.java):
                 // its thumbnail first (a video's still, a photo's cached preview), else the image itself

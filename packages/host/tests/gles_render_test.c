@@ -2450,6 +2450,58 @@ int main(void) {
                  gl_f16_rt_ok, tl0, tl1, tl2, tr2, bl1);
         }
       }
+
+      // Scratch glass level floor (512px) & aligned shrink hysteresis: opening a floating card
+      // above a small pill must not trigger cold 5-FBO rebuilds or idle shrink oscillation.
+      {
+        int f0 = failed;
+        glass_free();
+        int prev_fb_w = fb_w, prev_fb_h = fb_h;
+        fb_w = 1080;
+        fb_h = 2400;
+        levels_rebuilt = 0;
+
+        ensure_levels(1000, 172);
+        CHECK(levels_rebuilt == 1);
+        CHECK(lv_w >= 1000 && lv_h == 512);
+
+        // Opening an attach card (360px tall) fits inside the 512px floor with 0 rebuilds.
+        ensure_levels(720, 360);
+        CHECK(levels_rebuilt == 1);
+
+        // Full-screen sheet grows lv, then MB_GLASS_IDLE frames of small pill shrinks back to aligned 512px floor.
+        ensure_levels(1080, 2400);
+        CHECK(levels_rebuilt == 2 && lv_h == 2400);
+        int reb_before_shrink = levels_rebuilt;
+        for (int i = 0; i < MB_GLASS_IDLE; i++) {
+          glass_drawn = 1;
+          lv_frame_max_w = 1000;
+          lv_frame_max_h = 172;
+          glass_idle_tick();
+        }
+        CHECK(levels_rebuilt == reb_before_shrink + 1);
+        CHECK(lv_w == 1024 && lv_h == 512);
+
+        // Next MB_GLASS_IDLE frames of small pill must not shrink/oscillate further, and 360px card stays 0 rebuilds.
+        int reb_after_shrink = levels_rebuilt;
+        for (int i = 0; i < MB_GLASS_IDLE; i++) {
+          glass_drawn = 1;
+          lv_frame_max_w = 1000;
+          lv_frame_max_h = 172;
+          glass_idle_tick();
+        }
+        CHECK(levels_rebuilt == reb_after_shrink);
+        ensure_levels(720, 360);
+        CHECK(levels_rebuilt == reb_after_shrink);
+
+        glass_free();
+        fb_w = prev_fb_w;
+        fb_h = prev_fb_h;
+        CHECK(glGetError() == GL_NO_ERROR);
+        if (failed == f0) {
+          printf("gles_render: glass_levels_floor_and_shrink_hysteresis ok\n");
+        }
+      }
     }
   }
 
