@@ -593,13 +593,14 @@ jobs:
         if: ${{ !startsWith(steps.cas-cache.outputs.cache-matched-key, format('{0}-full-', steps.pion-env.outputs.cas_base)) }}
         run: |
           ELAPSED=$(( $(date +%s) - JOB_START_EPOCH ))
-          # Keep >=35s headroom inside timeout-minutes: 3 (180s, incl. ~5s setup/post) so a slow
-          # cache upload after a cold bootstrap never cancels a passing run.
+          # Best-effort budget guard: keep >=35s headroom inside timeout-minutes: 3 (180s, incl. ~5s setup/post)
+          # while letting normal ~90-140s runs persist full CAS. Because step timeout-minutes is integer-minute
+          # bounded (1m = 60s), a ~55s upload stall starting earlier (e.g. ~125s) can still hit the cap.
           if [ "$ELAPSED" -le 145 ]; then
             echo "allow=true" >> "$GITHUB_OUTPUT"
           else
             echo "allow=false" >> "$GITHUB_OUTPUT"
-            echo "::notice title=Skip full CAS cache save::Skipping Save pion CAS cache on ${{ github.job }} (elapsed ${ELAPSED}s > 145s budget inside 180s cap; toolchain/native-host/cstub caches already saved)"
+            echo "::notice title=Skip full CAS cache save::Skipping Save pion CAS cache on ${{ github.job }} (elapsed ${ELAPSED}s > 145s best-effort budget inside 180s cap; this run's full CAS is skipped and deferred to the next warm run, while toolchain/native-host/cstub caches are already saved)"
           fi
 
       - name: Save pion CAS cache
@@ -1349,13 +1350,14 @@ jobs:
         if: ${{ !startsWith(steps.cas-cache.outputs.cache-matched-key, format('{0}-full-', steps.pion-env.outputs.cas_base)) }}
         run: |
           ELAPSED=$(( $(date +%s) - JOB_START_EPOCH ))
-          # Keep >=35s headroom inside timeout-minutes: 3 (180s, incl. ~5s setup/post) so a slow
-          # cache upload after a cold bootstrap never cancels a passing run.
+          # Best-effort budget guard: keep >=35s headroom inside timeout-minutes: 3 (180s, incl. ~5s setup/post)
+          # while letting normal ~90-140s runs persist full CAS. Because step timeout-minutes is integer-minute
+          # bounded (1m = 60s), a ~55s upload stall starting earlier (e.g. ~125s) can still hit the cap.
           if [ "$ELAPSED" -le 145 ]; then
             echo "allow=true" >> "$GITHUB_OUTPUT"
           else
             echo "allow=false" >> "$GITHUB_OUTPUT"
-            echo "::notice title=Skip full CAS cache save::Skipping Save pion CAS cache on ${{ github.job }} (elapsed ${ELAPSED}s > 145s budget inside 180s cap; toolchain/native-host/cstub caches already saved)"
+            echo "::notice title=Skip full CAS cache save::Skipping Save pion CAS cache on ${{ github.job }} (elapsed ${ELAPSED}s > 145s best-effort budget inside 180s cap; this run's full CAS is skipped and deferred to the next warm run, while toolchain/native-host/cstub caches are already saved)"
           fi
 
       - name: Save pion CAS cache

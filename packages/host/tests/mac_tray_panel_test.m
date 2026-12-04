@@ -60,17 +60,15 @@ static void crash_signal_handler(int sig) {
 }
 
 static void install_crash_handlers(void) {
+  // Pre-warm libunwind/dyld outside signal context so backtrace() is safe inside the handler.
+  void *warm[1];
+  (void)backtrace(warm, 1);
   signal(SIGSEGV, crash_signal_handler);
   signal(SIGBUS, crash_signal_handler);
   signal(SIGABRT, crash_signal_handler);
   signal(SIGILL, crash_signal_handler);
   signal(SIGTRAP, crash_signal_handler);
 }
-
-// This test never runs NSRunLoop or exercises display-link ticks; stub out CADisplayLink so
-// headless macOS CI runners do not spawn background CVDisplayLink/QuartzCore threads that
-// race against process teardown.
-#define MB_MAKE_DISPLAY_LINK(view, target, sel) ((CADisplayLink *)nil)
 
 static int render_forget_calls;
 static int render_clear_calls;
@@ -193,6 +191,11 @@ const char *mb_views_touch_at(double x, double y, double *slop) {
 void mb_views_snap_all(void) {}
 int mb_views_snapping(void) { return 0; }
 
+static int frame_calls;
+static void dummy_frame(double w, double h, double scale, double t) {
+  (void)w, (void)h, (void)scale, (void)t;
+  frame_calls++;
+}
 static void dummy_key(int32_t k, int32_t m) { (void)k, (void)m; }
 
 static NSMutableArray<NSDictionary *> *drain_system_posts(void) {
@@ -224,6 +227,12 @@ int main(void) {
   @autoreleasepool {
     crash_stage = 1;
     [NSApplication sharedApplication];
+    // Wire both mb_cb.frame and app_cb.key: when >0.25s elapses between requestFrame calls on a
+    // visible secondary window (mac_app.m:562 wedged-display-link recovery) or on drawWithWindow,
+    // mac_app.m invokes mb_cb.frame synchronously. Leaving mb_cb.frame NULL caused intermittent
+    // SIGSEGV under headless CI load.
+    mb_cb.frame = dummy_frame;
+    mb_cb.key = dummy_key;
     app_cb.key = dummy_key;
     // Set up primary slot 0 so win_open / win_use / win_slots operate identically to a live run.
     win_slots = [NSMutableDictionary new];
@@ -232,7 +241,6 @@ int main(void) {
                                                styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable
                                                  backing:NSBackingStoreBuffered
                                                    defer:NO];
-    w0.releasedWhenClosed = NO;
     NSView *box0 = [[NSView alloc] initWithFrame:r0];
     box0.wantsLayer = YES;
     MBView *v0 = [[MBView alloc] initWithFrame:r0];
@@ -380,8 +388,13 @@ int main(void) {
     CHECK(fabs(got.origin.x - 220.0) < 1.0 && fabs(got.size.width - 380.0) < 1.0);
 
     // 4. G1b: window_set_visible(wid, true / false / true) preserves exact NSWindow* and GPU slot.
+    // Also deterministically exercise the >0.25s wedged-display-link fallback (mac_app.m:562)
+    // so a NULL mb_cb.frame regression reproduces immediately instead of flaking under CI load.
     crash_stage = 4;
+    frame_calls = 0;
+    ps.view.linkAskedAt = CACurrentMediaTime() - 0.5;
     mb_host_window_set_visible(wid, 1);
+    CHECK(frame_calls >= 1);
     CHECK(ps.hiddenByApp == NO);
     CHECK(win_slots[@(wid)].win == panelPtr);
     CHECK(render_forget_calls == 0);
@@ -415,23 +428,8 @@ int main(void) {
     unsetenv("MBUI_WINDOW");
     CHECK(win_slots[@(wid)] == nil);
     CHECK(render_forget_calls == 1);
-
-    // Tear down slot 0 and module-level AppKit references cleanly before exit().
-    crash_stage = 6;
-    [v0.link invalidate];
-    v0.link = nil;
-    [w0 orderOut:nil];
-    w0.contentView = nil;
-    [w0 close];
-    [win_slots removeAllObjects];
-    win_slots = nil;
-    the_view = nil;
-    the_box = nil;
-    made_tray_menu = nil;
-    made_tray_items = nil;
-    app_delegate = nil;
   }
-  crash_stage = 7;
+  crash_stage = 6;
   if (failed) return 1;
   printf("mac_tray_panel_test: ok\n");
   return 0;
