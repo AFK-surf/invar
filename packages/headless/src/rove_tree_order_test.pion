@@ -558,3 +558,183 @@ test "tree-order-07 Tab stop (focus_order) updates on View::each leading insert,
   t2.dispose()
 }
 
+test "tree-order-08 parked keeps rows excluded from live()/step(End), plain park updates Tab stop, and all-parked unpark restores Tab stop" {
+  // Part A: parking middle row `1` excludes it from `live()` so End lands on `2`.
+  let rows1 = signals::signal([0, 1, 2])
+  let ns1 : Array[view::View] = []
+  let rf1 = RovingFocus::new()
+  let t1 = make_tree(fn(root : view::View) {
+    root.each(fn() { rows1.get() }, fn(k : Int) { k }, fn(v : view::View, _ : signals::Signal[Int]) {
+      let _ = v.presses(.Is(true)).focusable(.Is(true), keys=view::focus_enter)
+      rf1.add(v)
+      ns1.push(v)
+    }, at_once=true, keeps=fn() { [1] })
+  })
+  let _ = t1.frame(300.0, 200.0, now=0.0)
+  rows1.set([0, 2])
+  let _ = t1.frame(300.0, 200.0, now=16.0)
+  assert(rf1.live().length() == 2, "parked row 1 must be excluded from live()")
+  assert(ns1[0].ask_focus(visible=true), "focus 0")
+  let _ = rf1.step(group_key_end)
+  assert(ns1[2].focused(), "End must land on visible last item 2, not parked row 1")
+  t1.dispose()
+
+  // Part B: plain park of visual-first item `0` (without reordering remaining siblings) moves Tab stop to `1`.
+  let rows2 = signals::signal([0, 1, 2])
+  let ns2 : Array[view::View] = []
+  let rf2 = RovingFocus::new()
+  let t2 = make_tree(fn(root : view::View) {
+    root.each(fn() { rows2.get() }, fn(k : Int) { k }, fn(v : view::View, _ : signals::Signal[Int]) {
+      let _ = v.presses(.Is(true)).focusable(.Is(true), keys=view::focus_enter)
+      rf2.add(v)
+      ns2.push(v)
+    }, at_once=true, keeps=fn() { [0] })
+  })
+  let _ = t2.frame(300.0, 200.0, now=0.0)
+  assert(t2.focus_order().length() == 1 && t2.focus_order()[0].id == ns2[0].id(), "initial stop 0")
+  rows2.set([1, 2])
+  let _ = t2.frame(300.0, 200.0, now=16.0)
+  assert(t2.focus_order().length() == 1 && t2.focus_order()[0].id == ns2[1].id(), "plain park of 0 moves Tab stop to 1")
+  t2.dispose()
+
+  // Part C: parking ALL kept rows then unparking restores Tab stop cleanly.
+  let rows3 = signals::signal([0])
+  let ns3 : Array[view::View] = []
+  let rf3 = RovingFocus::new()
+  let t3 = make_tree(fn(root : view::View) {
+    root.each(fn() { rows3.get() }, fn(k : Int) { k }, fn(v : view::View, _ : signals::Signal[Int]) {
+      let _ = v.presses(.Is(true)).focusable(.Is(true), keys=view::focus_enter)
+      rf3.add(v)
+      ns3.push(v)
+    }, at_once=true, keeps=fn() { [0] })
+  })
+  let _ = t3.frame(300.0, 200.0, now=0.0)
+  assert(t3.focus_order().length() == 1 && t3.focus_order()[0].id == ns3[0].id(), "initial single stop 0")
+  rows3.set([])
+  let _ = t3.frame(300.0, 200.0, now=16.0)
+  assert(t3.focus_order().length() == 0, "all-parked leaves zero Tab stops")
+  rows3.set([0])
+  let _ = t3.frame(300.0, 200.0, now=32.0)
+  assert(t3.focus_order().length() == 1 && t3.focus_order()[0].id == ns3[0].id(), "unparking restores Tab stop 0")
+  t3.dispose()
+}
+
+test "tree-order-09 RadioGroup parking currently selected radio transfers Tab stop to visual-first attached item" {
+  let rows = signals::signal([0, 1, 2])
+  let ns : Array[view::View] = []
+  let t = make_tree(fn(root : view::View) {
+    let _ = radio_group(root, fn() { "radio" }, fn() { 1 }, fn(_ : Int) { () },
+      fn(v : view::View, rg : RadioGroup[Int]) {
+        v.each(fn() { rows.get() }, fn(k : Int) { k }, fn(r : view::View, it : signals::Signal[Int]) {
+          ns.push(rg.item(r, fn() { it.get() }, fn() { "row" }, fn(_ : view::View, _ : RadioItem) { () }, in_node=true))
+        }, at_once=true, keeps=fn() { [1] })
+      })
+  })
+  let _ = t.frame(300.0, 200.0, now=0.0)
+  assert(t.focus_order().length() == 1 && t.focus_order()[0].id == ns[1].id(), "initial stop on selected 1")
+  rows.set([2, 0])
+  let _ = t.frame(300.0, 200.0, now=16.0)
+  assert(t.focus_order().length() == 1 && t.focus_order()[0].id == ns[2].id(), "parking selected radio 1 transfers Tab stop to visual-first 2")
+  t.dispose()
+}
+
+test "tree-order-10 RovingFocus::live() memo tracks pure View::each reorder and focused reorder-then-removal recovers visually" {
+  // Part A: focused reorder-then-removal with NO intermediate live() calls recovers to visual successor `0`.
+  let rows1 = signals::signal([0, 1, 2])
+  let ns1 : Array[view::View] = []
+  let rf1 = RovingFocus::new()
+  let t1 = make_tree(fn(root : view::View) {
+    root.each(fn() { rows1.get() }, fn(k : Int) { k }, fn(v : view::View, _ : signals::Signal[Int]) {
+      let _ = v.presses(.Is(true)).focusable(.Is(true), keys=view::focus_enter)
+      rf1.add(v)
+      ns1.push(v)
+    }, at_once=true)
+  })
+  let _ = t1.frame(300.0, 200.0, now=0.0)
+  assert(ns1[1].ask_focus(visible=true), "focus 1")
+  rows1.set([2, 1, 0])
+  let _ = t1.frame(300.0, 200.0, now=16.0)
+  rows1.set([2, 0])
+  let _ = t1.frame(300.0, 200.0, now=32.0)
+  assert(!ns1[2].focused() && ns1[0].focused(), "focused reorder-then-removal must recover to visual successor 0")
+  t1.dispose()
+
+  // Part B: memoized `rf.live()[0].id()` reactively tracks pure View::each reorder.
+  let rows2 = signals::signal([0, 1, 2])
+  let ns2 : Array[view::View] = []
+  let rf2 = RovingFocus::new()
+  let t2 = make_tree(fn(root : view::View) {
+    root.each(fn() { rows2.get() }, fn(k : Int) { k }, fn(v : view::View, _ : signals::Signal[Int]) {
+      let _ = v.presses(.Is(true)).focusable(.Is(true), keys=view::focus_enter)
+      rf2.add(v)
+      ns2.push(v)
+    }, at_once=true)
+  })
+  let _ = t2.frame(300.0, 200.0, now=0.0)
+  let first = t2.root().memo(fn() { rf2.live()[0].id() })
+  assert(first() == ns2[0].id(), "initial memoized live()[0] is 0")
+  rows2.set([2, 1, 0])
+  let _ = t2.frame(300.0, 200.0, now=16.0)
+  assert(rf2.live()[0].id() == ns2[2].id(), "direct live()[0] is 2")
+  assert(first() == ns2[2].id(), "memoized live()[0] tracks pure View::each reorder to 2")
+  t2.dispose()
+}
+
+test "tree-order-11 scoped slot tracking gives 0 wakeups on unrelated list reorder and shared stop_at gives 1x pass on own 200-item reorder" {
+  // Part A: 200-item static RovingFocus + unrelated 2-row keyed list reorder -> 0 preferred reads.
+  let seq = signals::signal([1, 2])
+  let static_calls = view::ref_new(0)
+  let rf_static = RovingFocus::new()
+  let t1 = make_tree(fn(root : view::View) {
+    let _ = root.box(fn(parent : view::View) {
+      for let mut i = 0; i < 200; i = i + 1 {
+        let v = parent.box(fn(_ : view::View) { () })
+        let _ = v.presses(.Is(true)).focusable(.Is(true), keys=view::focus_enter)
+        rf_static.add(v, preferred=fn() { static_calls.v = static_calls.v + 1; false })
+      }
+    })
+    root.each(fn() { seq.get() }, fn(k : Int) { k }, fn(_ : view::View, _ : signals::Signal[Int]) { () }, at_once=true)
+  })
+  let _ = t1.frame(300.0, 200.0, now=0.0)
+  static_calls.v = 0
+  seq.set([2, 1])
+  let _ = t1.frame(300.0, 200.0, now=16.0)
+  assert(static_calls.v == 0, "unrelated list reorder must cause 0 preferred reads in static 200-item RovingFocus")
+  t1.dispose()
+
+  // Part B: 200-item View::each RovingFocus reordering ITSELF -> shared stop_at evaluates ONCE (200 reads, not 40,000).
+  let init : Array[Int] = []
+  let rev : Array[Int] = []
+  for let mut i = 0; i < 200; i = i + 1 {
+    init.push(i)
+    rev.push(199 - i)
+  }
+  let own_rows = signals::signal(init)
+  let own_calls = view::ref_new(0)
+  let rf_own = RovingFocus::new()
+  let first_v : signals::Ref[Option[view::View]] = view::ref_new(None)
+  let last_v : signals::Ref[Option[view::View]] = view::ref_new(None)
+  let t2 = make_tree(fn(root : view::View) {
+    root.each(fn() { own_rows.get() }, fn(k : Int) { k }, fn(v : view::View, it : signals::Signal[Int]) {
+      let idx = it.untracked()
+      let _ = v.presses(.Is(true)).focusable(.Is(true), keys=view::focus_enter)
+      rf_own.add(v, preferred=fn() { own_calls.v = own_calls.v + 1; false })
+      if idx == 0 {
+        first_v.v = Some(v)
+      } else if idx == 199 {
+        last_v.v = Some(v)
+      }
+    }, at_once=true)
+  })
+  let _ = t2.frame(300.0, 600.0, now=0.0)
+  let f0 = tree_order_unwrap_view(first_v, "f0")
+  let f199 = tree_order_unwrap_view(last_v, "f199")
+  assert(t2.focus_order().length() == 1 && t2.focus_order()[0].id == f0.id(), "initial 200-item stop is 0")
+  own_calls.v = 0
+  own_rows.set(rev)
+  let _ = t2.frame(300.0, 600.0, now=16.0)
+  assert(t2.focus_order().length() == 1 && t2.focus_order()[0].id == f199.id(), "reversed 200-item stop is 199")
+  assert(own_calls.v == 200, "shared stop_at must evaluate once per group reorder (200 preferred reads, not 40,000)")
+  t2.dispose()
+  assert(rove_stop_cache.is_empty(), "rove_stop_cache must have 0 leaked entries after dispose")
+}

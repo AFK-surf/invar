@@ -650,8 +650,9 @@ pub struct Tree {
   scrolled_ats : Array[NodeId]
   mut drawn_revs : Int
   priv mut places_rev : Int
-  // INVAR-EXT: lazy reactive revision bumped by `each_place` when child order actually changes.
-  priv mut kids_order_rev : Option[signals::Signal[Int]]
+  // INVAR-EXT: per-slot reactive order/park revisions & parked child -> source slot map.
+  priv slot_order_revs : mbt_compat::OrderedMap[Int, signals::Signal[Int]]
+  priv parked_slots : mbt_compat::OrderedMap[Int, Int]
   mut said_revs : Int
   mut said_seen : Int
   mut said_modal : (Int, Int, Int, Int)
@@ -1040,7 +1041,8 @@ pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, D
     scrolled_ats: [],
     drawn_revs: 1,
     places_rev: 0,
-    kids_order_rev: Option::None,
+    slot_order_revs: mbt_compat::ordered_map_new(),
+    parked_slots: mbt_compat::ordered_map_new(),
     said_revs: 1,
     said_seen: 0,
     said_modal: (-3, -3, -3, -3),
@@ -2175,6 +2177,9 @@ pub fn Tree::dispose(self : Tree) -> Unit {
   self.untracked_read_log_clear()
   self.hold_log_clear()
   self.drawn_marks.clear()
+  // INVAR-EXT: clear per-slot order revision and parked-slot tables on dispose.
+  self.slot_order_revs.clear()
+  self.parked_slots.clear()
   self.looks_due.clear()
   self.places_due.clear()
   self.hits_place_due = false
@@ -2245,6 +2250,9 @@ pub fn View::box(self : View, make : (View) -> Unit, made_for? : String, words_a
     Option::None => ()
   }
   n.kids_mut().push(v.at)
+  // INVAR-EXT: clear parked source slot and notify scoped slot-order readers.
+  self.tree.parked_slots.remove(v.at)
+  self.tree.bump_slot_order_rev(self.at)
   if self.at == 0 {
     self.tree.top_last()
   }
@@ -2268,6 +2276,9 @@ fn View::structure_box(self : View, make : (View) -> Unit, loc~ : String = "") -
   let v = self.tree.made(self.at, words_as_said=n.input.words_as_said, loc=loc)
   self.tree.nodes[v.at].input_mut().structure_box = true
   n.kids_mut().push(v.at)
+  // INVAR-EXT: clear parked source slot and notify scoped slot-order readers.
+  self.tree.parked_slots.remove(v.at)
+  self.tree.bump_slot_order_rev(self.at)
   if self.at == 0 {
     self.tree.top_last()
   }
@@ -10133,6 +10144,11 @@ fn Tree::let_go_at(self : Tree, at : Int, gen : Int) -> Unit {
     self.hits_bump()
   }
   n.parent = -1
+  // INVAR-EXT: drop per-slot order revision / parked-slot entries for disposed nodes.
+  self.parked_slots.remove(at)
+  if n.slot {
+    self.slot_order_revs.remove(at)
+  }
   // INVAR-EXT: invalidate reused_root and comes caches on detach
   self.reparent_invalidate()
   if n.input.owned { n.input.inputs_own = false }
@@ -10547,6 +10563,9 @@ fn View::slot(self : View, loc : String) -> View {
   self.tree.nodes[v.at].slot = true
   self.tree.soft_min_applied(v.at)
   n.kids_mut().push(v.at)
+  // INVAR-EXT: clear parked source slot and notify scoped slot-order readers.
+  self.tree.parked_slots.remove(v.at)
+  self.tree.bump_slot_order_rev(self.at)
   self.tree.order_marked_in(self.at)
   if self.at == 0 {
     self.tree.top_last()
@@ -10906,6 +10925,9 @@ fn View::park(self : View, v : View, rest? : Bool) -> () -> Unit {
   }
   m.parent = -1
   self.tree.reparent_invalidate()
+  // INVAR-EXT: record parking source slot and notify scoped slot-order readers.
+  self.tree.parked_slots.set(v.at, self.at)
+  self.tree.bump_slot_order_rev(self.at)
   self.tree.marked_up(self.at, true, true, false, false, true)
   self.tree.order_marked_in(self.at)
   self.tree.said_marked(self.at, holds=true)
@@ -11375,6 +11397,9 @@ fn View::take_in(self : View, v : View) -> Unit {
   m.parent = self.at
   self.tree.reparent_invalidate()
   n.kids_mut().push(v.at)
+  // INVAR-EXT: clear parked source slot and notify scoped slot-order readers.
+  self.tree.parked_slots.remove(v.at)
+  self.tree.bump_slot_order_rev(self.at)
   if m.inputs_in != 0 {
     self.tree.inputs_count(self.at, m.inputs_in)
   }
@@ -12187,11 +12212,8 @@ fn each_place(slot : View, sn : Node, order : Array[Int], made? : Array[Int]) ->
     for v in order {
       kids.push(v)
     }
-    // INVAR-EXT: notify reactive order readers (e.g. roving Tab-stop bindings) after `sn.kids` reflects `order`.
-    match tree.kids_order_rev {
-      Some(sig) => sig.set(sig.untracked() + 1)
-      Option::None => ()
-    }
+    // INVAR-EXT: notify scoped readers of this slot after `sn.kids` reflects `order`.
+    tree.bump_slot_order_rev(slot.at)
     let h = tree.box_holder(mbt_compat::arr_get(made, 0).unwrap_or(slot.at))
     let mut one_by_one = few
     if one_by_one {
@@ -19636,18 +19658,45 @@ pub fn Tree::drawn_later(self : Tree, a : NodeId, b : NodeId) -> Bool {
   }
 }
 
+fn Tree::bump_slot_order_rev(self : Tree, slot_at : Int) -> Unit {
+  match self.slot_order_revs.get(slot_at) {
+    Some(sig) => sig.set(sig.untracked() + 1)
+    Option::None => ()
+  }
+}
+
 ///|
-/// Reactive revision counter incremented whenever a `View::each` / `View::each_of` slot reorders
-/// or inserts children out of append order. Tracked when read inside a binding.
-// INVAR-EXT: allows composite roving Tab-stop bindings to re-evaluate after `each_place` finishes.
-pub fn Tree::kids_order_rev(self : Tree) -> Int {
-  match self.kids_order_rev {
-    Some(sig) => sig.get()
-    Option::None => {
-      let sig = signals::signal(0)
-      self.kids_order_rev = Some(sig)
-      sig.get()
+/// Track structural child-order and park/unpark changes on ancestor slots of `id` (including the
+/// parking source slot when `id` or an ancestor is currently parked). Static subtrees with no
+/// ancestor slots subscribe to zero signals; unrelated slots elsewhere in the tree never wake this reader.
+// INVAR-EXT: scoped ancestor-slot order tracking for roving focus and composite entry lists.
+pub fn Tree::track_order_of(self : Tree, id : NodeId) -> Unit {
+  guard self.alive_id(id) else { return }
+  let mut cur = id.at
+  let mut p = self.nodes[cur].parent
+  while true {
+    if p < 0 {
+      match self.parked_slots.get(cur) {
+        Some(slot_at) if slot_at >= 0 && slot_at < self.nodes.length() && self.nodes[slot_at].live => {
+          p = slot_at
+        }
+        _ => break
+      }
     }
+    let pn = self.nodes[p]
+    if pn.slot {
+      let sig = match self.slot_order_revs.get(p) {
+        Some(s) => s
+        Option::None => {
+          let s = signals::signal(0)
+          self.slot_order_revs.set(p, s)
+          s
+        }
+      }
+      sig.get() |> ignore
+    }
+    cur = p
+    p = pn.parent
   }
 }
 

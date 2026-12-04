@@ -1,5 +1,6 @@
 // INVAR-EXT: Invar-specific headless extensions kept out of generated files.
 
+import "mbt_compat"
 import "signals"
 import "view"
 
@@ -92,5 +93,64 @@ fn sort_views_by_tree_order[T](arr : Array[T], node_of : (T) -> view::View) -> U
     if j != i {
       arr[j] = cur
     }
+  }
+}
+
+// INVAR-EXT: subscribe to ancestor slot order/park revisions for items, deduplicating consecutive siblings.
+fn track_views_slot_order[T](arr : Array[T], node_of : (T) -> view::View) -> Unit {
+  let mut last_parent : Option[view::NodeId] = Option::None
+  for let mut i = 0; i < arr.length(); i = i + 1 {
+    let v = node_of(arr[i])
+    match v.parent() {
+      Some(p) => {
+        let pid = p.id()
+        if last_parent == Some(pid) {
+          continue
+        }
+        last_parent = Some(pid)
+        v.tree.track_order_of(v.id())
+      }
+      Option::None => v.tree.track_order_of(v.id())
+    }
+  }
+}
+
+// INVAR-EXT: shared per-RovingFocus Computed[Option[NodeId]] for Tab-stop resolution so N members
+// compute `stop_at()` once per group change instead of N times; disposed when the last member unmounts.
+let rove_stop_cache : Array[(RovingFocus, signals::Computed[Option[view::NodeId]])] = []
+
+fn opt_node_id_eq(a : Option[view::NodeId], b : Option[view::NodeId]) -> Bool {
+  match (a, b) {
+    (Option::None, Option::None) => true
+    (Some(x), Some(y)) => x == y
+    _ => false
+  }
+}
+
+fn rove_stop_cached(rf : RovingFocus) -> Option[view::NodeId] {
+  for let mut i = 0; i < rove_stop_cache.length(); i = i + 1 {
+    if physical_equal(rove_stop_cache[i].0, rf) {
+      return rove_stop_cache[i].1.get()
+    }
+  }
+  let depth = signals::push_owner(Option::None)
+  let c = signals::computed_by(fn(_) { rf.stop_at() }, same=opt_node_id_eq)
+  signals::pop_owner(depth)
+  rove_stop_cache.push((rf, c))
+  c.get()
+}
+
+fn rove_stop_cache_drop(rf : RovingFocus) -> Unit {
+  let mut i = 0
+  while i < rove_stop_cache.length() {
+    if physical_equal(rove_stop_cache[i].0, rf) {
+      let (_, c) = mbt_compat::arr_remove(rove_stop_cache, i)
+      c.dispose()
+      if rove_stop_cache.is_empty() {
+        mbt_compat::arr_shrink_to_fit(rove_stop_cache)
+      }
+      return
+    }
+    i = i + 1
   }
 }
