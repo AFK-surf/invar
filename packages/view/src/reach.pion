@@ -6,7 +6,7 @@
 // source_commit: d536ee5d02ecf50c56bc60c39e79b8e6f219ca10
 // api_map_sha256: none
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: c6cbc76851bd33ee810c368820b57f68d9b20ce5e0e32288c5ddaa2e25b862e5
+// abi-sha256: e97e8988f27615f58cd7e730ae129fa73d107a5e7db7d2ae3f41a6c179ed76ba
 
 import "mbt_compat"
 import "signals"
@@ -262,12 +262,10 @@ pub fn Tree::pressed_as_drawn(self : Tree, id : NodeId) -> Bool {
 /// taking over holds), drawn smaller than its room, taking presses now; not one only pointed at (View::points), nor
 /// one pressed only where it is drawn: a column's edge (Node::as_drawn), one saying where it takes a finger
 /// (View::takes), one hosting an old view (whose own are its). Only arithmetic on what the walk gives it, but for one that near.
+// INVAR-EXT: the target made only for one kept (asked of every pressable node the walk passes, far from the point)
 fn Tree::near_said(self : Tree, n : Node, c : Content, cx : Double, cy : Double, s : Double, x : Double, y : Double, least : Double, order : Int, out : Array[Near]) -> Unit {
-  let target = if n.on_drag is Some(_) && n.claims is Option::None {
-    Dragged(c.id)
-  } else if n.on_press is Some(_) {
-    Pressed(c.id)
-  } else {
+  let dragged = n.on_drag is Some(_) && n.claims is Option::None
+  if !dragged && n.on_press is Option::None {
     return
   }
   let (x0, y0, x1, y1) = (cx, cy, cx + c.w * s, cy + c.h * s)
@@ -280,6 +278,7 @@ fn Tree::near_said(self : Tree, n : Node, c : Content, cx : Double, cy : Double,
   if self.pressless_at(c.id.at) {
     return
   }
+  let target = if dragged { Dragged(c.id) } else { Pressed(c.id) }
   self.work.near_kept = self.work.near_kept + 1
   out.push(Near::{ order: order, target: target, box: (x0, y0, x1, y1) })
 }

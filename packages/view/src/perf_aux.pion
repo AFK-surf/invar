@@ -6,7 +6,7 @@
 // source_commit: d536ee5d02ecf50c56bc60c39e79b8e6f219ca10
 // api_map_sha256: none
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: c6cbc76851bd33ee810c368820b57f68d9b20ce5e0e32288c5ddaa2e25b862e5
+// abi-sha256: e97e8988f27615f58cd7e730ae129fa73d107a5e7db7d2ae3f41a6c179ed76ba
 
 import "flex"
 import "mbt_compat"
@@ -71,6 +71,20 @@ struct PerfAux {
   mut drag_destination : Option[NodeId]
   // INVAR-EXT: floating margin items grouped by column owner (View::in_margin)
   margin_items : mbt_compat::OrderedMap[NodeId, MarginItem]
+  // INVAR-EXT: live nodes leaving / said to take no press / left out (one each), and live nodes drawn clear of a
+  // holder: Tree::pressless_own_at and Tree::drawn_clear_of answer at once where none is (zz_invar_hit_hot.pion)
+  mut pressless_marks : Int
+  mut drawn_clears : Int
+  // INVAR-EXT: Tree::projected's chain, a stack each call pushes onto and cuts back to where it found it (nested calls
+  // from what a column's offset or a flight reads keep theirs above it)
+  projected_buf : Array[Int]
+  // INVAR-EXT: nodes said to take a wheel (View::on_wheel), checked as a wheel's walk begins, and the walk's marks on them
+  // and what holds them, so the walk passes over what holds none of them nor anything else a wheel can land on
+  // (Tree::wheel_marks_now, zz_invar_hit_hot.pion)
+  wheel_nodes : Array[NodeId]
+  wheel_marks : Array[Int]
+  mut wheel_epoch : Int
+  mut wheel_walking : Int
 }
 
 ///|
@@ -161,6 +175,13 @@ fn Tree::perf_aux(self : Tree) -> PerfAux {
         hand_ends_max: -1.0,
         drag_destination: Option::None,
         margin_items: mbt_compat::ordered_map_new(),
+        pressless_marks: 0,
+        drawn_clears: 0,
+        projected_buf: [],
+        wheel_nodes: [],
+        wheel_marks: [],
+        wheel_epoch: 0,
+        wheel_walking: 0,
       }
       let pair = (self.phys_id, aux)
       tree_perf_auxs.v.push(pair)
@@ -209,6 +230,13 @@ fn Tree::perf_aux_clear(self : Tree) -> Unit {
     aux.hand_ends_max = -1.0
     aux.drag_destination = Option::None
     aux.margin_items.clear()
+    aux.pressless_marks = 0
+    aux.drawn_clears = 0
+    aux.projected_buf.clear()
+    aux.wheel_nodes.clear()
+    aux.wheel_marks.clear()
+    aux.wheel_epoch = 0
+    aux.wheel_walking = 0
     { let __mbt_r = tree_perf_auxs; __mbt_r.v = (if arr.is_empty() { [] } else { arr.copy() }) }
   }
 }

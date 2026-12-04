@@ -1,0 +1,242 @@
+import "mbt_compat"
+import "signals"
+
+// Invar extension for `packages/view`: what keeps the hit test and the paint's per-node questions from walking up the
+// tree where nothing up it can answer yes.
+//
+// Invariant (each tree, at every moment): PerfAux's `pressless_marks` is the number of live nodes leaving
+// (`left_at >= 0`), plus those said to take no press (`inert`), plus those left out of their row (`out`); its
+// `drawn_clears` the number of live nodes drawn clear of a holder (`drawn_clear is Some`). Each is written only by
+// the setters below, which count a change on a live node; a node's own marks leave the counts as it dies
+// (Tree::hot_marks_dead, just before `live` goes false: View::let_go, View::retire_parked) and a dead slot's stale ones
+// are wiped before it lives again (Node::hot_marks_reborn, Tree::made). So where a count is 0 no live node has the
+// mark, and a walk up from a live node, whose holders are live, finds none (Tree::pressless_own_at, with
+// Tree::bones_set for `bones`; Tree::drawn_clear_of). Hit tests and paint only walk what the order holds: live nodes.
+
+///|
+/// How many of the marks Tree::pressless_own_at looks for besides `bones` node `n` carries of its own (0 to 3).
+fn Node::pressless_marks(self : Node) -> Int {
+  (if self.left_at >= 0.0 { 1 } else { 0 }) + (if self.inert { 1 } else { 0 }) + (if self.out { 1 } else { 0 })
+}
+
+///|
+fn Tree::pressless_marks_add(self : Tree, d : Int) -> Unit {
+  if d != 0 {
+    let aux = self.perf_aux()
+    aux.pressless_marks = aux.pressless_marks + d
+  }
+}
+
+///|
+/// Node `n`'s `left_at` (leaving since then; -1 not), counted.
+fn Tree::left_at_set(self : Tree, n : Node, v : Double) -> Unit {
+  let was = n.left_at >= 0.0
+  n.left_at = v
+  if n.live && was != (v >= 0.0) {
+    self.pressless_marks_add(if was { -1 } else { 1 })
+  }
+}
+
+///|
+/// Node `n`'s `inert` (said to take no press, View::presses), counted.
+fn Tree::inert_set(self : Tree, n : Node, v : Bool) -> Unit {
+  let was = n.inert
+  n.inert = v
+  if n.live && was != v {
+    self.pressless_marks_add(if was { -1 } else { 1 })
+  }
+}
+
+///|
+/// Node `n`'s `out` (left out of its row, laid out nowhere), counted.
+fn Tree::out_set(self : Tree, n : Node, v : Bool) -> Unit {
+  let was = n.out
+  n.out = v
+  if n.live && was != v {
+    self.pressless_marks_add(if was { -1 } else { 1 })
+  }
+}
+
+///|
+/// Node `n`'s `drawn_clear` (what it is drawn clear of, View::drawn_clear_of), counted.
+fn Tree::drawn_clear_set(self : Tree, n : Node, v : Option[NodeId]) -> Unit {
+  let was = n.drawn_clear is Some(_)
+  let now = v is Some(_)
+  n.drawn_clear = v
+  if n.live && was != now {
+    let aux = self.perf_aux()
+    aux.drawn_clears = aux.drawn_clears + (if was { -1 } else { 1 })
+  }
+}
+
+///|
+/// Live node `n` about to die: its marks counted no more (they stay on it, read of a dead node as ever).
+fn Tree::hot_marks_dead(self : Tree, n : Node) -> Unit {
+  guard n.live else { return }
+  self.pressless_marks_add(-n.pressless_marks())
+  if n.drawn_clear is Some(_) {
+    let aux = self.perf_aux()
+    aux.drawn_clears = aux.drawn_clears - 1
+  }
+}
+
+///|
+/// Dead slot `self` about to live again: what marks it kept wiped, none of them counted (Tree::made).
+fn Node::hot_marks_reborn(self : Node) -> Unit {
+  guard !self.live else { return }
+  self.left_at = -1.0
+  self.inert = false
+  self.out = false
+  self.drawn_clear = Option::None
+}
+
+///|
+/// Whether no live node carries a mark Tree::pressless_own_at looks for: it answers false at once.
+fn Tree::pressless_marked_none(self : Tree) -> Bool {
+  self.bones_set == 0 && self.perf_aux().pressless_marks == 0
+}
+
+///|
+/// Whether no live node is drawn clear of a holder: Tree::drawn_clear_of answers false at once.
+fn Tree::drawn_clear_none(self : Tree) -> Bool {
+  self.perf_aux().drawn_clears == 0
+}
+
+///|
+/// The counts as kept, for tests checking them against the nodes: (pressless_marks, drawn_clears).
+fn Tree::hot_marks_counted(self : Tree) -> (Int, Int) {
+  let aux = self.perf_aux()
+  (aux.pressless_marks, aux.drawn_clears)
+}
+
+///|
+// Zero-allocation untracked read of a column's offset (Tree::scroll_off_now): `signals::untracked` takes a thunk, and a
+// thunk closing over the offset and the moment is made anew at each call, for every scrolling column of every walk.
+// One thunk is made once instead, reading what it is to call from these slots, which each call fills just before and
+// the thunk empties before it calls (so nothing is kept past the call, and a call nested inside one fills its own).
+// kept across runs: filled and emptied around each read
+let scroll_off_slot_f : mbt_compat::Ref[(Double) -> (Double, Double)] = mbt_compat::ref_new(fn(_) { (0.0, 0.0) })
+
+///|
+// kept across runs: filled before each read
+let scroll_off_slot_t : mbt_compat::Ref[Double] = mbt_compat::ref_new(0.0)
+
+///|
+fn scroll_off_none(_t : Double) -> (Double, Double) {
+  (0.0, 0.0)
+}
+
+///|
+// kept across runs: the one thunk, closing over nothing
+let scroll_off_thunk : () -> (Double, Double) = fn() {
+  let f = scroll_off_slot_f.v
+  let t = scroll_off_slot_t.v
+  scroll_off_slot_f.v = scroll_off_none
+  f(t)
+}
+
+///|
+/// `f` read at `t`, nothing followed, nothing made to call it.
+fn scroll_off_untracked(f : (Double) -> (Double, Double), t : Double) -> (Double, Double) {
+  scroll_off_slot_f.v = f
+  scroll_off_slot_t.v = t
+  signals::untracked(scroll_off_thunk)
+}
+
+///|
+/// Node `id` said to take a wheel (View::on_wheel, View::on_wheel_moves): known to a wheel's walk till it no longer does.
+fn Tree::wheel_node_said(self : Tree, id : NodeId) -> Unit {
+  let ws = self.perf_aux().wheel_nodes
+  if !ws.contains(id) {
+    ws.push(id)
+  }
+}
+
+///|
+/// As a wheel's walk begins: each node taking a wheel now marked, it and all that holds it, with a mark of this walk's
+/// own (the marks and the mark); the rest of what was said to take one, let go of or no longer taking one, forgotten.
+/// With what takes input some other way (Node's `inputs_in`), what the walk must reach: a wheel lands only on what
+/// takes one, presses, is held, hosts an old view or is a top row (Tree::wheel_at).
+fn Tree::wheel_marks_now(self : Tree) -> (Array[Int], Int) {
+  let aux = self.perf_aux()
+  aux.wheel_epoch = next_epoch(aux.wheel_epoch, aux.wheel_marks)
+  let e = aux.wheel_epoch
+  let marks = aux.wheel_marks
+  let ws = aux.wheel_nodes
+  let mut w = 0
+  for k in 0..<ws.length() {
+    let id = ws[k]
+    guard self.alive_id(id) && self.nodes[id.at].on_wheel is Some(_) else { continue }
+    { ws[w] = id }
+    w = w + 1
+    let mut i = id.at
+    while i >= 0 {
+      ensure_int_slot(marks, i)
+      if marks[i] == e {
+        break
+      }
+      { marks[i] = e }
+      i = self.nodes[i].parent
+    }
+  }
+  ws.truncate(w)
+  (marks, e)
+}
+
+///|
+/// Whether node `at` carries this wheel walk's mark (Tree::wheel_marks_now; `epoch` -1: no wheel walk, none does).
+fn wheel_marked(marks : Array[Int], epoch : Int, at : Int) -> Bool {
+  epoch > 0 && at < marks.length() && marks[at] == epoch
+}
+
+///|
+/// Whether (x, y) in the window is outside node `at` (`n`), which bounds the input of what it holds (View::bounds_input),
+/// as Tree::input_bounds places it (where it is drawn, Tree::placed): so outside the input bounds of all it holds but what
+/// is on a flight's way (Node's `lift`, none while nothing flies), and of all a press is reached from round them
+/// (Tree::reached keeps a reach within those bounds), which Tree::finger_on and Tree::near_said then find nowhere there.
+fn Tree::point_outside_bounds(self : Tree, at : Int, n : Node, x : Double, y : Double) -> Bool {
+  let (bx, by, sc) = self.placed(at, drawn=true)
+  x < bx || y < by || x >= bx + n.flex.width * sc || y >= by + n.flex.height * sc
+}
+
+///|
+/// Each walk finding what takes a point walked as it was before it passed over anything for it (Tree::each_drawn_found):
+/// what tests set to show the walk that passes over finds the same.
+// kept across runs: false but while a test compares the two
+let hit_walk_whole : mbt_compat::Ref[Bool] = mbt_compat::ref_new(false)
+
+///|
+/// The scene as Tree::each_drawn_scaled goes through it for what finds what takes the point (x, y): what holds nothing
+/// that takes a finger or the pointer passed over whole (its `inputs_only`), and with `wheels` nothing taking a wheel
+/// either (Tree::wheel_marks_now); what a node bounding input holds passed over where (x, y) is outside it
+/// (Tree::point_outside_bounds). A walk inside another's `f` marks nothing of its own: it walks what takes input or a
+/// wheel whatever the marks (none passed over for want of a mark the outer one wrote).
+fn Tree::each_drawn_found(self : Tree, f : (Content, Double, Double, Double, Double) -> Unit, x : Double, y : Double, wheels? : Bool) -> Unit {
+  let wheels = match wheels { Some(v) => v, None => false }
+  let g = fn(_ : Int, _ : Int, c : Content, cx : Double, cy : Double, a : Double, s : Double, _ : Double, _ : Double) -> Bool {
+    f(c, cx, cy, a, s)
+    false
+  }
+  if hit_walk_whole.v {
+    // (as it was walked before: a wheel's over everything, a press's or the pointer's over what takes input)
+    if wheels {
+      self.each_drawn_in_order(g)
+    } else {
+      self.each_drawn_in_order(g, inputs_only=true)
+    }
+    return
+  }
+  if wheels {
+    let aux = self.perf_aux()
+    if aux.wheel_walking > 0 {
+      // (nested: every node walked, as a wheel's walk was before marks)
+      self.each_drawn_in_order(g, point=(x, y))
+      return
+    }
+    aux.wheel_walking = aux.wheel_walking + 1
+    self.each_drawn_in_order(g, inputs_only=true, wheels=true, point=(x, y))
+    aux.wheel_walking = aux.wheel_walking - 1
+  } else {
+    self.each_drawn_in_order(g, inputs_only=true, point=(x, y))
+  }
+}

@@ -6,7 +6,7 @@
 // source_commit: d536ee5d02ecf50c56bc60c39e79b8e6f219ca10
 // api_map_sha256: none
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: c6cbc76851bd33ee810c368820b57f68d9b20ce5e0e32288c5ddaa2e25b862e5
+// abi-sha256: e97e8988f27615f58cd7e730ae129fa73d107a5e7db7d2ae3f41a6c179ed76ba
 
 import "flex"
 import "halt"
@@ -1360,6 +1360,8 @@ fn Tree::made(self : Tree, parent : Int, words_as_said? : Bool, loc? : String) -
       self.perf_slot_recycled(i)
       let n = self.nodes[i]
       n.gen = n.gen + 1
+      // INVAR-EXT: a dead slot's marks wiped uncounted before it lives again (zz_invar_hit_hot.pion)
+      n.hot_marks_reborn()
       n.live = true
       n.flex = flex::Node::new()
       n.look.ground = 0L
@@ -1549,7 +1551,7 @@ fn Tree::made(self : Tree, parent : Int, words_as_said? : Bool, loc? : String) -
       n.size_seen = false
       n.bounds_input = false
       n.tucked_under = Option::None
-      n.drawn_clear = Option::None
+      self.drawn_clear_set(n, Option::None)
       n.bar_near = 0.0
       n.bar_across = false
       n.points = false
@@ -1598,7 +1600,7 @@ fn Tree::made(self : Tree, parent : Int, words_as_said? : Bool, loc? : String) -
       n.place_due = false
       n.placed = false
       n.unwalked_from = -1
-      n.out = false
+      self.out_set(n, false)
       n.lx = 0.0
       n.ly = 0.0
       n.la = 1.0
@@ -1613,7 +1615,7 @@ fn Tree::made(self : Tree, parent : Int, words_as_said? : Bool, loc? : String) -
       n.content = Option::None
       self.draws_rev = self.draws_rev + 1
       self.draws_any_rev = self.draws_any_rev + 1
-      n.left_at = -1.0
+      self.left_at_set(n, -1.0)
       n.span = 0.0
       n.back_at = -1.0
       n.back_from = 0.0
@@ -1629,7 +1631,7 @@ fn Tree::made(self : Tree, parent : Int, words_as_said? : Bool, loc? : String) -
       n.come_uncut = false
       n.come_open_top = false
       n.list_key_way = false
-      n.inert = false
+      self.inert_set(n, false)
       n.takes_unseen = false
       n.alpha_animating = false
       n.modal = false
@@ -5518,7 +5520,8 @@ pub fn Tree::claimer_of(self : Tree, chain : Array[(NodeId, Int)], dx : Double, 
 /// what holds both. Paint's.
 pub fn View::drawn_clear_of(self : View, by : View) -> View {
   guard self.live() is Some(n) else { return self }
-  n.drawn_clear = Some(by.id())
+  // INVAR-EXT: counted (zz_invar_hit_hot.pion)
+  self.tree.drawn_clear_set(n, Some(by.id()))
   self.tree.marked()
   self
 }
@@ -5526,7 +5529,11 @@ pub fn View::drawn_clear_of(self : View, by : View) -> View {
 ///|
 /// Whether node `id` is drawn clear of how node `by` draws what it holds (View::drawn_clear_of: it, or what holds it
 /// under `by`, said clear of `by`'s).
+// INVAR-EXT: O(1) where no live node is drawn clear of a holder (zz_invar_hit_hot.pion)
 pub fn Tree::drawn_clear_of(self : Tree, id : NodeId, by : NodeId) -> Bool {
+  if self.drawn_clear_none() {
+    return false
+  }
   guard self.alive_id(id) else { return false }
   let mut i = id.at
   while i >= 0 && i != by.at {
@@ -7553,7 +7560,8 @@ pub fn View::presses(self : View, on : Live[Bool]) -> View {
   n.prop_stop(Prop::Presses.ord())
   let set = fn(on : Bool) {
     guard self.live() is Some(n) else { return }
-    n.inert = !on
+    // INVAR-EXT: counted (zz_invar_hit_hot.pion)
+    self.tree.inert_set(n, !on)
     self.tree.soft_min_applied(self.at)
     self.tree.soft_min_applied_kids(self.at)
     self.tree.said_marked(self.at, words=false, state=true)
@@ -8601,6 +8609,8 @@ pub fn View::on_wheel(self : View, f : (Wheel) -> Unit) -> View {
     true
   })
   n.wheel_said = n.wheel_said + 1
+  // INVAR-EXT: known to a wheel's walk (Tree::wheel_marks_now)
+  self.tree.wheel_node_said(self.id())
   self
 }
 
@@ -8612,6 +8622,8 @@ pub fn View::on_wheel_moves(self : View, f : (Wheel) -> Bool) -> View {
   guard self.live() is Some(n) else { return self }
   n.on_wheel = Some(f)
   n.wheel_said = n.wheel_said + 1
+  // INVAR-EXT: known to a wheel's walk (Tree::wheel_marks_now)
+  self.tree.wheel_node_said(self.id())
   self
 }
 
@@ -8671,7 +8683,9 @@ pub fn Tree::wheel_at(self : Tree, x : Double, y : Double, dx : Double, dy : Dou
     // (all that takes it there, in the order drawn: the last the topmost)
     let hits : Array[NodeId] = []
     let now = self.logic_said()
-    self.each_drawn_scaled(fn(c, cx, cy, _, s) {
+    // INVAR-EXT: only what holds what a wheel can land on walked (what takes input, Node's `inputs_in`, or a wheel,
+    // Tree::wheel_marks_now), what bounds input passed over where (x, y) is outside it (Tree::each_drawn_found)
+    self.each_drawn_found(fn(c, cx, cy, _, s) {
       if self.finger_on(c, cx, cy, s, x, y, now, tracked=false, wheel=true) {
         let n = self.nodes[c.id.at]
         if n.on_wheel is Some(_) ||
@@ -8682,7 +8696,7 @@ pub fn Tree::wheel_at(self : Tree, x : Double, y : Double, dx : Double, dy : Dou
           hits.push(c.id)
         }
       }
-    })
+    }, x, y, wheels=true)
     match mbt_compat::arr_last(hits) {
       Some(f) => {
         wheel_last.found_at = f.at
@@ -10615,6 +10629,8 @@ fn Tree::let_go_at(self : Tree, at : Int, gen : Int) -> Unit {
   // closing menu's `gone` may synchronously tear down this node's parent and recycle that slot into an unrelated live
   // subtree, so `inputs_count`, `marked_up` and `order_taken_out` must run against the real parent first, and `n.live`
   // must already be false so no callback can re-enter `let_go` on this node)
+  // INVAR-EXT: its marks counted no more as it dies (zz_invar_hit_hot.pion)
+  self.hot_marks_dead(n)
   n.live = false
   // INVAR-EXT: clear making_box/making_view if the node under construction is disposed mid-make
   if making_box.v is Some((btid, bat, bgen, _, _, _)) && btid == self.phys_id && bat == at && bgen == gen {
@@ -10813,7 +10829,7 @@ fn Tree::let_go_at(self : Tree, at : Int, gen : Int) -> Unit {
   n.claims_from = Option::None
   n.bounds_input = false
   n.tucked_under = Option::None
-  n.drawn_clear = Option::None
+  self.drawn_clear_set(n, Option::None)
   n.bar_near = 0.0
   n.bar_across = false
   n.points = false
@@ -10870,6 +10886,8 @@ fn Tree::retire_parked_at(self : Tree, at : Int, gen : Int) -> Unit {
   guard self.live_node_at(at, gen) is Some(_) else { return }
   self.share_let_go(at)
   guard self.live_node_at(at, gen) is Some(n) else { return }
+  // INVAR-EXT: its marks counted no more as it dies (zz_invar_hit_hot.pion)
+  self.hot_marks_dead(n)
   n.live = false
   // INVAR-EXT: clear making_box/making_view if the node under construction is disposed mid-make
   if making_box.v is Some((btid, bat, bgen, _, _, _)) && btid == self.phys_id && bat == at && bgen == gen {
@@ -12853,7 +12871,8 @@ fn View::leave(self : View, v : View, ms : Double) -> Unit {
   self.tree.way_set(v.at, "fades", now)
   let p = gone_at(n, now)
   n.span = ms
-  n.left_at = now - p * ms
+  // INVAR-EXT: counted (zz_invar_hit_hot.pion)
+  self.tree.left_at_set(n, now - p * ms)
   // INVAR-EXT: invalidate come_set_out_in cache on left_at write
   self.tree.comes_invalidate()
   self.tree.said_marked(v.at, state=true, kids=true)
@@ -12879,7 +12898,8 @@ fn View::come_back(self : View, v : View) -> Unit {
   let now = self.tree.cause_now()
   n.back_from = gone_at(n, now)
   n.back_at = now
-  n.left_at = -1.0
+  // INVAR-EXT: counted (zz_invar_hit_hot.pion)
+  self.tree.left_at_set(n, -1.0)
   // INVAR-EXT: invalidate come_set_out_in cache on left_at reset
   self.tree.comes_invalidate()
   // (it and what it holds told it is back: told anew as it next starts leaving)
@@ -13907,7 +13927,11 @@ fn Tree::wheelless_at(self : Tree, at : Int) -> Bool {
 /// Whether node `at` or what holds it is leaving, said to take no press or left out of its row (View::drops: laid out
 /// nowhere), whatever a modal layer says of it.
 // INVAR-EXT: bind n once per hop without retaining self.nodes in pressless_own_at / out_at
+// INVAR-EXT: O(1) where no live node carries any of these marks (zz_invar_hit_hot.pion)
 fn Tree::pressless_own_at(self : Tree, at : Int) -> Bool {
+  if self.pressless_marked_none() {
+    return false
+  }
   let mut i = at
   while i >= 0 {
     // (in its bones: not there yet, View::bones)
@@ -14476,7 +14500,7 @@ fn Tree::drain_parked_garbage(self : Tree) -> Unit {
     n.claims_from = Option::None
     n.bounds_input = false
     n.tucked_under = Option::None
-    n.drawn_clear = Option::None
+    self.drawn_clear_set(n, Option::None)
     n.bar_near = 0.0
     n.bar_across = false
     n.points = false
@@ -16371,7 +16395,8 @@ fn Tree::place(self : Tree, at : Int) -> Unit {
   // otherwise: Tree::said_marked)
   let came = !n.placed || out != n.out
   if out != n.out {
-    n.out = out
+    // INVAR-EXT: counted (zz_invar_hit_hot.pion)
+    self.out_set(n, out)
     self.outs_changed = true
     self.sizes_due = true
     // (what of it is let go of, and whether what it holds takes input, told once all of the layout is done:
@@ -17020,10 +17045,21 @@ pub fn Tree::each_drawn_laid_or_past(self : Tree, f : (Content, Double, Double, 
 /// The scene gone through as each_drawn_laid goes through it, `f` given besides each one's place in the order (Tree's
 /// `order`, what holds it there `order_holder`'s) and optionally its `PAINT_*` bitmask (`want_flags`).
 // INVAR-EXT: Perf-87 fused PAINT_* bitmask emission in Tree::each_drawn_in_order
-fn Tree::each_drawn_in_order(self : Tree, f : (Int, Int, Content, Double, Double, Double, Double, Double, Double) -> Bool, drawing? : (Content) -> Bool, offsets? : (Content) -> Bool, drawing_rev? : Int, inputs_only? : Bool, want_flags? : Bool) -> Unit {
+// INVAR-EXT: `wheels` (with `inputs_only`): what holds a node taking a wheel walked too (Tree::wheel_marks_now);
+// `point`: what a node bounding input (View::bounds_input) holds passed over where the point is outside it, none of it
+// found there (Tree::input_bounds), on the walk without flights
+fn Tree::each_drawn_in_order(self : Tree, f : (Int, Int, Content, Double, Double, Double, Double, Double, Double) -> Bool, drawing? : (Content) -> Bool, offsets? : (Content) -> Bool, drawing_rev? : Int, inputs_only? : Bool, want_flags? : Bool, wheels? : Bool, point? : (Double, Double)) -> Unit {
   let drawing_rev = match drawing_rev { Some(__mbt_v) => __mbt_v, None => -1 }
   let inputs_only = match inputs_only { Some(__mbt_v) => __mbt_v, None => false }
   let want_flags = match want_flags { Some(__mbt_v) => __mbt_v, None => false }
+  let (wmarks, wepoch) = match wheels {
+    Some(true) if inputs_only => self.wheel_marks_now()
+    _ => (empty_paint_bits, -1)
+  }
+  let (has_point, px, py) = match point {
+    Some((x, y)) => (true, x, y)
+    None => (false, 0.0, 0.0)
+  }
 
   // (where each in the order is drawn, how opaque, how big, and where it would be were nothing grown, shrunk or drawn
   // off: kept for the next walk, one for each walk inside another's `f`; each place written
@@ -17090,13 +17126,13 @@ fn Tree::each_drawn_in_order(self : Tree, f : (Int, Int, Content, Double, Double
     self.each_drawn_walk_fast(
       f, wx, wy, wa, ws, ux, uy, nd, passing, inputs_only, want_flags,
       has_stickies, has_sec_stickies, has_reveals, has_map_checks,
-      paint_bits, paint_bits_len, g, rg, len,
+      paint_bits, paint_bits_len, g, rg, len, wmarks, wepoch, has_point, px, py,
     )
   } else {
     self.each_drawn_walk_full(
       f, offsets, wx, wy, wa, ws, ux, uy, nd, passing, inputs_only, want_flags,
       flying, has_shared_moving, has_stickies, has_sec_stickies, has_reveals, has_map_checks,
-      paint_bits, paint_bits_len, g, rg, len,
+      paint_bits, paint_bits_len, g, rg, len, wmarks, wepoch,
     )
   }
   self.walking = self.walking - 1
@@ -17192,6 +17228,11 @@ fn Tree::each_drawn_walk_fast(
   g : Double,
   rg : Double,
   len : Int,
+  wmarks : Array[Int],
+  wepoch : Int,
+  has_point : Bool,
+  px : Double,
+  py : Double,
 ) -> Unit {
   let nodes = self.nodes
   let order = self.order
@@ -17208,7 +17249,7 @@ fn Tree::each_drawn_walk_fast(
     }
     let node_at = order[i]
     let n = nodes[node_at]
-    if n.out || (inputs_only && n.inputs_in == 0) {
+    if n.out || (inputs_only && n.inputs_in == 0 && !wheel_marked(wmarks, wepoch, node_at)) {
       i = order_end[i]
       continue
     }
@@ -17325,6 +17366,12 @@ fn Tree::each_drawn_walk_fast(
       }
       None => ()
     }
+    // INVAR-EXT: a point outside what bounds input holds: none of what it holds is found there (each_drawn_in_order's
+    // `point`, Tree::point_outside_bounds), passed over as one left out is
+    if has_point && n.bounds_input && i < cur_len && self.point_outside_bounds(node_at, n, px, py) {
+      i = order_end[i]
+      continue
+    }
     i = i + 1
   }
 }
@@ -17357,6 +17404,8 @@ fn Tree::each_drawn_walk_full(
   g : Double,
   rg : Double,
   len : Int,
+  wmarks : Array[Int],
+  wepoch : Int,
 ) -> Unit {
   // INVAR-EXT: hoist invariant arrays/flags and short-circuit rows_at >= 0 before grown_cut_at
   let nodes = self.nodes
@@ -17377,7 +17426,7 @@ fn Tree::each_drawn_walk_full(
     let node_at = order[i]
     let n = nodes[node_at]
     // (left out: it and all it holds, the order's run of them passed over at once)
-    if n.out || (inputs_only && n.inputs_in == 0) {
+    if n.out || (inputs_only && n.inputs_in == 0 && !wheel_marked(wmarks, wepoch, node_at)) {
       i = order_end[i]
       continue
     }
@@ -18184,7 +18233,11 @@ fn Tree::projected(self : Tree, at : Int, drawn? : Bool, for_beside? : Bool) -> 
   let drawn = match drawn { Some(__mbt_v) => __mbt_v, None => false }
   let for_beside = match for_beside { Some(__mbt_v) => __mbt_v, None => false }
 
-  let chain = []
+  // INVAR-EXT: the chain kept on the tree's stack (PerfAux's `projected_buf`) from `base` to `top`, nothing made: a call
+  // made inside this one (what a column's offset or a flight reads) pushes above `top` and cuts back to it, as this one
+  // cuts back to `base` as it ends
+  let chain = self.perf_aux().projected_buf
+  let base = chain.length()
   let mut i = at
   while i >= 0 {
     if !self.nodes[i].slot {
@@ -18192,6 +18245,7 @@ fn Tree::projected(self : Tree, at : Int, drawn? : Bool, for_beside? : Bool) -> 
     }
     i = self.nodes[i].parent
   }
+  let top = chain.length()
   let mut x = 0.0
   let mut y = 0.0
   let mut a = 1.0
@@ -18206,7 +18260,7 @@ fn Tree::projected(self : Tree, at : Int, drawn? : Bool, for_beside? : Bool) -> 
   let mut held_s = 1.0
   let mut held_lh = 0.0
   let mut extra = 0.0
-  for let mut k = chain.length() - 1; k >= 0; k = k - 1 {
+  for let mut k = top - 1; k >= base; k = k - 1 {
     let m = self.nodes[chain[k]]
     if sticks {
       if m.scroll_off is Some(_) {
@@ -18220,18 +18274,31 @@ fn Tree::projected(self : Tree, at : Int, drawn? : Bool, for_beside? : Bool) -> 
       }
       held_y = y
       held_s = s
-      held_lh = if k < chain.length() - 1 { self.nodes[chain[k + 1]].lh } else { 0.0 }
+      held_lh = if k < top - 1 { self.nodes[chain[k + 1]].lh } else { 0.0 }
     }
     // (and as far as a column scrolls it now: Node's scroll_off)
-    let (sx, sy) = self.scroll_off_now(m)
+    // INVAR-EXT: read into numbers, no pair made where none is said (one each level of each call, every node placed)
+    let mut sx = 0.0
+    let mut sy = 0.0
+    if m.scroll_off is Some(_) {
+      let off = self.scroll_off_now(m)
+      sx = off.0
+      sy = off.1
+    }
     // (and, asked `drawn`, as far as it is drawn off where it is laid out: View::drawn_off, as the paint has it; what
     // places an old view, takes a finger or is read out goes by where it is laid out, the old view moved where it is
     // drawn as it is painted, Ctx::moved_shift)
-    let (ox, oy) = if drawn { m.look.drawn_off } else { (0.0, 0.0) }
+    let mut ox = 0.0
+    let mut oy = 0.0
+    if drawn {
+      let doff = m.look.drawn_off
+      ox = doff.0
+      oy = doff.1
+    }
     let ms = if for_beside && !m.look.scale_for_beside { 1.0 } else { m.ls }
     x = x + s * (m.lx + sx + ox + (1.0 - ms) * m.lpx)
     y = y + s * (m.ly + sy + oy + (1.0 - ms) * m.lpy)
-    a = a * m.la * (if k < chain.length() - 1 && self.flights.length() > 0 { self.held_a(chain[k + 1]) } else { 1.0 })
+    a = a * m.la * (if k < top - 1 && self.flights.length() > 0 { self.held_a(chain[k + 1]) } else { 1.0 })
     s = s * ms
     // (on a flight's way: where the flight has it, shared.mbt)
     match m.lift {
@@ -18244,13 +18311,14 @@ fn Tree::projected(self : Tree, at : Int, drawn? : Bool, for_beside? : Bool) -> 
       }
       Option::None => if m.share_stays && self.stays_hidden(m) { a = 0.0 }
     }
-    if sticks && k < chain.length() - 1 {
+    if sticks && k < top - 1 {
       let dy = self.sticky_offset_for(chain[k], m, y, s, room_y, room_s, held_y, held_s, held_lh, extra, with_drawn_off=drawn)
       if dy != 0.0 {
         y = y + dy
       }
     }
   }
+  chain.truncate(base)
   (x, y, a, s)
 }
 
@@ -18563,9 +18631,14 @@ pub fn Tree::target_at(self : Tree, x : Double, y : Double) -> Target {
 fn Tree::finger_on(self : Tree, c : Content, cx : Double, cy : Double, s : Double, x : Double, y : Double, at : Double, tracked~ : Bool, wheel? : Bool) -> Bool {
   let wheel = match wheel { Some(__mbt_v) => __mbt_v, None => false }
 
+  // INVAR-EXT: where it is drawn asked first, in a few comparisons: whether it takes the point at all is asked only of
+  // what is under it (that walks up what holds it; what it reads makes no answer of the walk's, it being false here)
+  if x < cx || y < cy || x >= cx + c.w * s || y >= cy + c.h * s {
+    return false
+  }
   // (a wheel's: as a press's, but on under a modal layer that lets the wheel through, Tree::wheelless_at)
   let kept = if wheel { self.wheelless_at(c.id.at) } else { self.pressless_at(c.id.at) }
-  if x < cx || y < cy || x >= cx + c.w * s || y >= cy + c.h * s || kept {
+  if kept {
     return false
   }
   // (within what holds it bounds it to: View::bounds_input)
@@ -18598,7 +18671,8 @@ fn Tree::target_in(self : Tree, x : Double, y : Double, tracked~ : Bool) -> (Tar
   let order = mbt_compat::ref_new(0)
   // (the last drawn there that hides what is under it: Node::covers)
   let covered = mbt_compat::ref_new(-1)
-  self.each_drawn_scaled(fn(c, cx, cy, a, s) {
+  // INVAR-EXT: what bounds input passed over where (x, y) is outside it (Tree::each_drawn_found)
+  self.each_drawn_found(fn(c, cx, cy, a, s) {
     let o = order.v
     order.v = o + 1
     self.work.found_walked = self.work.found_walked + 1
@@ -18657,7 +18731,7 @@ fn Tree::target_in(self : Tree, x : Double, y : Double, tracked~ : Bool) -> (Tar
     } else {
       self.near_said(n, c, cx, cy, s, x, y, least, o, near)
     }
-  }, inputs_only=true)
+  }, x, y)
   let top = self.chosen(found, x, y)
   let (top_order, top_box) = match mbt_compat::arr_search(found, top) {
     Option::Some(i) => (orders[i], boxes[i])
@@ -18708,7 +18782,8 @@ pub fn Tree::points_now(self : Tree) -> Option[NodeId] {
 fn Tree::points_over(self : Tree, x : Double, y : Double) -> Option[NodeId] {
   let at = self.logic_said()
   let found : mbt_compat::Ref[Option[NodeId]] = mbt_compat::ref_new(Option::None)
-  self.each_drawn_scaled(fn(c, cx, cy, a, s) {
+  // INVAR-EXT: what bounds input passed over where (x, y) is outside it (Tree::each_drawn_found)
+  self.each_drawn_found(fn(c, cx, cy, a, s) {
     let n = self.nodes[c.id.at]
     if a <= unseen_alpha && !n.takes_unseen && self.unseen_at_rest(c.id.at) {
       return
@@ -18728,7 +18803,7 @@ fn Tree::points_over(self : Tree, x : Double, y : Double) -> Option[NodeId] {
         }
       }
     }
-  }, inputs_only=true)
+  }, x, y)
   found.v
 }
 
@@ -18824,9 +18899,10 @@ fn Tree::offset_told(self : Tree, at : Int) -> Unit {
 ///|
 /// How far node `n` is drawn off by the column that scrolls it (Node's scroll_off) at the moment what is drawn is drawn,
 /// read once, nothing followed: what moves it says so (Tree::on_offset). Nothing where none does.
+// INVAR-EXT: read untracked with nothing made to read it (scroll_off_untracked, zz_invar_hit_hot.pion)
 fn Tree::scroll_off_now(self : Tree, n : Node) -> (Double, Double) {
   match n.scroll_off {
-    Some(f) => signals::untracked(fn() { f(self.clock.get()) })
+    Some(f) => scroll_off_untracked(f, self.clock.untracked())
     Option::None => (0.0, 0.0)
   }
 }
