@@ -62,14 +62,7 @@ impl mbt_compat::MbtHash for NodeId {
 }
 
 pub fn NodeId::hash(self : NodeId) -> Int {
-  // MbtHasher with seed 0 and two combine_int calls, with the accumulator kept in a scalar.
-  let at = 0x165667B5U + self.at.reinterpret_as_uint() * 0xC2B2AE3DU
-  let acc = ((at << 17) | (at >> 15)) * 0x27D4EB2FU
-  let gen = acc + 4U + self.gen.reinterpret_as_uint() * 0xC2B2AE3DU
-  let mut hash = ((gen << 17) | (gen >> 15)) * 0x27D4EB2FU
-  hash = (hash ^ (hash >> 15)) * 0x85EBCA77U
-  hash = (hash ^ (hash >> 13)) * 0xC2B2AE3DU
-  (hash ^ (hash >> 16)).reinterpret_as_int()
+  mbt_compat::mbt_hash_int2(self.at, self.gen)
 }
 
 impl mbt_compat::MapKey for NodeId {
@@ -658,6 +651,9 @@ pub struct Tree {
   scrolled_ats : Array[NodeId]
   mut drawn_revs : Int
   priv mut places_rev : Int
+  // INVAR-EXT: per-slot reactive order/park revisions & parked child -> source slot map.
+  priv slot_order_revs : mbt_compat::OrderedMap[Int, signals::Signal[Int]]
+  priv parked_slots : mbt_compat::OrderedMap[Int, Int]
   mut said_revs : Int
   mut said_seen : Int
   mut said_modal : (Int, Int, Int, Int)
@@ -1048,6 +1044,8 @@ pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, D
     scrolled_ats: [],
     drawn_revs: 1,
     places_rev: 0,
+    slot_order_revs: mbt_compat::ordered_map_new(),
+    parked_slots: mbt_compat::ordered_map_new(),
     said_revs: 1,
     said_seen: 0,
     said_modal: (-3, -3, -3, -3),
@@ -2183,6 +2181,9 @@ pub fn Tree::dispose(self : Tree) -> Unit {
   self.untracked_read_log_clear()
   self.hold_log_clear()
   self.drawn_marks.clear()
+  // INVAR-EXT: clear per-slot order revision and parked-slot tables on dispose.
+  self.slot_order_revs.clear()
+  self.parked_slots.clear()
   self.looks_due.clear()
   self.places_due.clear()
   self.hits_place_due = false
@@ -2253,6 +2254,14 @@ pub fn View::box(self : View, make : (View) -> Unit, made_for? : String, words_a
     Option::None => ()
   }
   n.kids_mut().push(v.at)
+  // INVAR-EXT: clear parked source slot and notify both source (on cross-slot transfer) and destination slots.
+  let old_slot = self.tree.parked_slots.get(v.at)
+  self.tree.parked_slots.remove(v.at)
+  match old_slot {
+    Some(old_at) if old_at != self.at => self.tree.bump_slot_order_rev(old_at)
+    _ => ()
+  }
+  self.tree.bump_slot_order_rev(self.at)
   if self.at == 0 {
     self.tree.top_last()
   }
@@ -2276,6 +2285,14 @@ fn View::structure_box(self : View, make : (View) -> Unit, loc~ : String = "") -
   let v = self.tree.made(self.at, words_as_said=n.input.words_as_said, loc=loc)
   self.tree.nodes[v.at].input_mut().structure_box = true
   n.kids_mut().push(v.at)
+  // INVAR-EXT: clear parked source slot and notify both source (on cross-slot transfer) and destination slots.
+  let old_slot = self.tree.parked_slots.get(v.at)
+  self.tree.parked_slots.remove(v.at)
+  match old_slot {
+    Some(old_at) if old_at != self.at => self.tree.bump_slot_order_rev(old_at)
+    _ => ()
+  }
+  self.tree.bump_slot_order_rev(self.at)
   if self.at == 0 {
     self.tree.top_last()
   }
@@ -10147,6 +10164,11 @@ fn Tree::let_go_at(self : Tree, at : Int, gen : Int) -> Unit {
     self.hits_bump()
   }
   n.parent = -1
+  // INVAR-EXT: drop per-slot order revision / parked-slot entries for disposed nodes.
+  self.parked_slots.remove(at)
+  if n.slot {
+    self.slot_order_revs.remove(at)
+  }
   // INVAR-EXT: invalidate reused_root and comes caches on detach
   self.reparent_invalidate()
   if n.input.owned { n.input.inputs_own = false }
@@ -10558,6 +10580,14 @@ fn View::slot(self : View, loc : String) -> View {
   self.tree.nodes[v.at].slot = true
   self.tree.soft_min_applied(v.at)
   n.kids_mut().push(v.at)
+  // INVAR-EXT: clear parked source slot and notify both source (on cross-slot transfer) and destination slots.
+  let old_slot = self.tree.parked_slots.get(v.at)
+  self.tree.parked_slots.remove(v.at)
+  match old_slot {
+    Some(old_at) if old_at != self.at => self.tree.bump_slot_order_rev(old_at)
+    _ => ()
+  }
+  self.tree.bump_slot_order_rev(self.at)
   self.tree.order_marked_in(self.at)
   if self.at == 0 {
     self.tree.top_last()
@@ -10911,6 +10941,9 @@ fn View::park(self : View, v : View, rest? : Bool) -> () -> Unit {
   }
   m.parent = -1
   self.tree.reparent_invalidate()
+  // INVAR-EXT: record parking source slot and notify scoped slot-order readers.
+  self.tree.parked_slots.set(v.at, self.at)
+  self.tree.bump_slot_order_rev(self.at)
   self.tree.marked_up(self.at, true, true, false, false, true)
   self.tree.order_marked_in(self.at)
   self.tree.said_marked(self.at, holds=true)
@@ -11380,6 +11413,14 @@ fn View::take_in(self : View, v : View) -> Unit {
   m.parent = self.at
   self.tree.reparent_invalidate()
   n.kids_mut().push(v.at)
+  // INVAR-EXT: clear parked source slot and notify both source (on cross-slot transfer) and destination slots.
+  let old_slot = self.tree.parked_slots.get(v.at)
+  self.tree.parked_slots.remove(v.at)
+  match old_slot {
+    Some(old_at) if old_at != self.at => self.tree.bump_slot_order_rev(old_at)
+    _ => ()
+  }
+  self.tree.bump_slot_order_rev(self.at)
   if m.inputs_in != 0 {
     self.tree.inputs_count(self.at, m.inputs_in)
   }
@@ -12199,6 +12240,8 @@ fn each_place(slot : View, sn : Node, order : Array[Int], made? : Array[Int]) ->
     for v in order {
       kids.push(v)
     }
+    // INVAR-EXT: notify scoped readers of this slot after `sn.kids()` reflects `order`.
+    tree.bump_slot_order_rev(slot.at)
     let h = tree.box_holder(mbt_compat::arr_get(made, 0).unwrap_or(slot.at))
     let mut one_by_one = few
     if one_by_one {
@@ -19683,6 +19726,168 @@ pub fn Tree::drawn_later(self : Tree, a : NodeId, b : NodeId) -> Bool {
     (Some(pa), Some(pb)) => drawn_after(pa, pb)
     _ => false
   }
+}
+
+fn Tree::bump_slot_order_rev(self : Tree, slot_at : Int) -> Unit {
+  match self.slot_order_revs.get(slot_at) {
+    Some(sig) => sig.set(sig.untracked() + 1)
+    Option::None => ()
+  }
+}
+
+///|
+/// Track structural child-order and park/unpark changes on ancestor slots of `id` (including the
+/// parking source slot when `id` or an ancestor is currently parked) and root-layer ordering via
+/// `Tree::places_read()` (`View::stacked` and `View::over_all`). Unrelated slots elsewhere in the
+/// tree never wake this reader.
+// INVAR-EXT: scoped ancestor-slot and root-layer order tracking for roving focus and composite entry lists.
+pub fn Tree::track_order_of(self : Tree, id : NodeId) -> Unit {
+  guard self.alive_id(id) else { return }
+  let mut cur = id.at
+  let mut p = self.nodes[cur].parent
+  while true {
+    if p < 0 {
+      match self.parked_slots.get(cur) {
+        Some(slot_at) if slot_at >= 0 && slot_at < self.nodes.length() && self.nodes[slot_at].live => {
+          p = slot_at
+        }
+        _ => break
+      }
+    }
+    let pn = self.nodes[p]
+    if p == 0 {
+      self.places_read()
+    } else if pn.slot {
+      let sig = match self.slot_order_revs.get(p) {
+        Some(s) => s
+        Option::None => {
+          let s = signals::signal(0)
+          self.slot_order_revs.set(p, s)
+          s
+        }
+      }
+      sig.get() |> ignore
+    }
+    cur = p
+    p = pn.parent
+  }
+}
+
+///|
+/// Return a monotonic visual-preorder rank for each node in `ids` (`-1` when dead, root, or not
+/// attached to root), strictly matching `Tree::drawn_later` in O(N) / O(N log N) bulk time.
+// INVAR-EXT: O(1)-amortized bulk visual-order ranking for composite focus/entry sorting.
+pub fn Tree::visual_ranks(self : Tree, ids : Array[NodeId]) -> Array[Int] {
+  let n = ids.length()
+  let out : Array[Int] = Array::make(n, -1)
+  if n == 0 {
+    return out
+  }
+  if !self.order_due && self.flights.is_empty() && self.section_slots.is_empty() {
+    let of_len = self.order_of.length()
+    let mut fast_ok = true
+    for let mut i = 0; i < n; i = i + 1 {
+      let id = ids[i]
+      if !self.alive_id(id) || id.at == 0 {
+        out[i] = -1
+        continue
+      }
+      if self.nodes[id.at].slot {
+        fast_ok = false
+        break
+      }
+      if id.at < of_len && self.order_of[id.at] >= 0 && self.order_gen[id.at] == id.gen {
+        out[i] = self.order_of[id.at]
+      } else if self.top_of(id.at) < 0 {
+        out[i] = -1
+      } else {
+        fast_ok = false
+        break
+      }
+    }
+    if fast_ok {
+      return out
+    }
+    for let mut i = 0; i < n; i = i + 1 {
+      out[i] = -1
+    }
+  }
+  let root_rank : mbt_compat::OrderedMap[Int, Int] = mbt_compat::ordered_map_new()
+  let rls = self.root_layers()
+  for let mut i = 0; i < rls.length(); i = i + 1 {
+    root_rank.set(rls[i], i)
+  }
+  let kid_rank : mbt_compat::OrderedMap[Int, Int] = mbt_compat::ordered_map_new()
+  let indexed_parents : mbt_compat::OrderedSet[Int] = mbt_compat::ordered_set_from_array([])
+  let paths : Array[Option[Array[Int]]] = Array::make(n, Option::None)
+  let attached : Array[Int] = []
+  for let mut i = 0; i < n; i = i + 1 {
+    let id = ids[i]
+    if !self.alive_id(id) || id.at == 0 {
+      continue
+    }
+    let top = self.top_of(id.at)
+    if top < 0 {
+      continue
+    }
+    match root_rank.get(top) {
+      Option::None => continue
+      Some(rr) => {
+        let path : Array[Int] = []
+        let mut cur = id.at
+        let mut ok = true
+        while cur != top {
+          let p = self.nodes[cur].parent
+          if p < 0 {
+            ok = false
+            break
+          }
+          if !indexed_parents.contains(p) {
+            indexed_parents.add(p)
+            let p_kids = self.nodes[p].kids()
+            for let mut k = 0; k < p_kids.length(); k = k + 1 {
+              kid_rank.set(p_kids[k], k)
+            }
+          }
+          match kid_rank.get(cur) {
+            Some(k) => path.push(k)
+            Option::None => {
+              ok = false
+              break
+            }
+          }
+          cur = p
+        }
+        if ok {
+          path.push(rr)
+          mbt_compat::arr_rev_in_place(path)
+          paths[i] = Some(path)
+          attached.push(i)
+        }
+      }
+    }
+  }
+  mbt_compat::arr_sort_by(attached, fn(a, b) {
+    match (paths[a], paths[b]) {
+      (Some(pa), Some(pb)) =>
+      if drawn_after(pa, pb) {
+        1
+      } else if drawn_after(pb, pa) {
+        -1
+      } else {
+        mbt_compat::int_compare(a, b)
+      }
+      _ => mbt_compat::int_compare(a, b)
+    }
+  })
+  let mut cur_rank = 0
+  for let mut r = 0; r < attached.length(); r = r + 1 {
+    if r > 0 && ids[attached[r]] != ids[attached[r - 1]] {
+      cur_rank = cur_rank + 1
+    }
+    out[attached[r]] = cur_rank
+  }
+  out
 }
 
 ///|

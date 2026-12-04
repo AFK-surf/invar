@@ -153,3 +153,27 @@ test "MapKey key_hash and MbtHasher xxHash32 and arr_retain/arr_filter_map" {
     debug_assert(s.key_hash() == hash_string(s), "MapKey::key_hash(String) == hash_string(String)")
   }
 }
+
+test "direct MapKey removal preserves set iteration through compaction" {
+  let s : OrderedSet[Int] = OrderedSet::new()
+  ordered_set_remove_mapkey(s, 0)
+  for k in 0..<128 {
+    s.add(k)
+  }
+  for k in 0..<128 {
+    if k % 8 != 0 {
+      ordered_set_remove_mapkey(s, k)
+      ordered_set_remove_mapkey(s, k)
+    }
+  }
+  let expected : Array[Int] = []
+  for k in 0..<128 {
+    if k % 8 == 0 {
+      expected.push(k)
+      assert_true(s.contains(k), "survivor still present")
+    }
+  }
+  assert_true(s.to_array() == expected, "survivor order")
+  s.add(1)
+  assert_true(s.to_array()[s.size() - 1] == 1, "reinsertion is last")
+}

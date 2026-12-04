@@ -6,7 +6,7 @@
 // source_commit: 06b51f9732f0ca4a02f08024378c4d36c4104483
 // api_map_sha256: none
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 594cba986783be13e22156f878905691a84f33451aa1e76b52fa67f1644d173e
+// abi-sha256: d15269a19906313cc26c6c3c3c2aeb11835496c3a55696e1b971c179c96ada49
 
 import "mbt_compat"
 import "signals"
@@ -253,13 +253,66 @@ pub fn radio_group[K : Eq](parent : view::View, label : () -> String, chosen : (
 }
 
 ///|
+/// Shared per-group Tab-stop calculation in visual tree order (tracks membership via `self.rove.made`
+/// and scoped ancestor slot/root order changes, with O(1) previous-winner fast path on reorder).
+// INVAR-EXT: single shared Tab-stop candidate evaluation for RadioGroup / TabList.
+fn RadioGroup::stop_at_id[K : Eq](self : RadioGroup[K], prev : Option[Option[view::NodeId]]) -> Option[view::NodeId] {
+  if (self.off)() {
+    return Option::None
+  }
+  self.rove.made.get() |> ignore
+  track_views_slot_order(self.items, fn(e) { e.node })
+  let cur = (self.now)()
+  match prev {
+    Some(Some(prev_id)) => {
+      for let mut i = 0; i < self.items.length(); i = i + 1 {
+        let e = self.items[i]
+        if e.node.id() == prev_id {
+          if view_attached(e.node) && e.node.takes_input() && !(e.off)() && (e.key)() == cur {
+            return Some(prev_id)
+          }
+          break
+        }
+      }
+    }
+    _ => ()
+  }
+  let matched : Array[view::View] = []
+  let enabled : Array[view::View] = []
+  for let mut i = 0; i < self.items.length(); i = i + 1 {
+    let e = self.items[i]
+    if view_attached(e.node) && e.node.takes_input() && !(e.off)() {
+      let e_key = (e.key)()
+      if e_key == cur {
+        matched.push(e.node)
+      } else if matched.is_empty() {
+        enabled.push(e.node)
+      }
+    }
+  }
+  if !matched.is_empty() {
+    match earliest_view_by_tree_order(matched) {
+      Some(node) => Some(node.id())
+      Option::None => Option::None
+    }
+  } else {
+    match earliest_view_by_tree_order(enabled) {
+      Some(node) => Some(node.id())
+      Option::None => Option::None
+    }
+  }
+}
+
+///|
 /// The keyboard handed on after the tab it was on closed (`RadioGroup::refocus`): to the enabled item chosen now, the
 /// closed one aside; where what is chosen is another key that no enabled item has, to the first enabled one. While the
 /// closed one's key is still the one chosen (its caller has not said what comes in front yet), it waits.
 fn RadioGroup::hand_on[K : Eq](self : RadioGroup[K]) -> Unit {
   guard self.refocus.v is Some((gone, gone_key)) else { return }
   let cur = signals::untracked(self.now)
-  let live = mbt_compat::arr_filter(self.items, fn(e) { e.node.alive() && e.node.id() != gone.id() && !signals::untracked(e.off) })
+  // INVAR-EXT: sort radio/tab entries in visual tree order and exclude parked/leaving items on close fallback.
+  sort_views_by_tree_order(self.items, fn(e) { e.node })
+  let live = mbt_compat::arr_filter(self.items, fn(e) { view_attached(e.node) && signals::untracked(fn() { e.node.takes_input() }) && e.node.id() != gone.id() && !signals::untracked(e.off) })
   let mut matched : Option[GroupEntry[K]] = Option::None
   for let mut i = 0; i < live.length(); i = i + 1 {
     let e = live[i]
@@ -302,6 +355,8 @@ pub fn RadioGroup::item[K : Eq](self : RadioGroup[K], parent : view::View, key :
     let able = fn() { !off() }
     let on = fn() { (self.now)() == key() }
     self.items.push(GroupEntry::{ node: v, key: key, off: disabled })
+    // INVAR-EXT: keep radio/tab items in visual tree order as dynamic items mount.
+    insert_last_by_tree_order(self.items, fn(e) { e.node })
     self.rove.add(v, disabled=off)
     v.owns(fn() {
       mbt_compat::arr_retain(self.items, fn(e) { e.node.id() != v.id() })
@@ -379,33 +434,9 @@ pub fn RadioGroup::item[K : Eq](self : RadioGroup[K], parent : view::View, key :
         }
       }
     }
+    // INVAR-EXT: share one Computed Tab-stop calculation across all items of this RadioGroup.
     let stop = fn() {
-      let cur = (self.now)()
-      let mut any_on = false
-      let mut first_id : Option[view::NodeId] = Option::None
-      for e in self.items {
-        if e.node.alive() {
-          let e_off = (e.off)()
-          let e_key = (e.key)()
-          if !e_off {
-            if first_id is Option::None {
-              first_id = Some(e.node.id())
-            }
-            if e_key == cur {
-              any_on = true
-            }
-          }
-        }
-      }
-      if off() {
-        false
-      } else if on() {
-        true
-      } else if any_on {
-        false
-      } else {
-        first_id == Some(v.id())
-      }
+      rove_stop_cached_with(self.rove, fn(prev) { self.stop_at_id(prev) }) == Some(v.id())
     }
     let keys = if space_only { view::focus_space } else { view::focus_enter | view::focus_space }
     v
@@ -435,11 +466,8 @@ pub fn RadioGroup::item[K : Eq](self : RadioGroup[K], parent : view::View, key :
     let bind_stop = fn() { v.tab_stop(.By(stop)) |> ignore }
     self.stops.push((v, bind_stop))
     if !self.building.v {
-      for s in self.stops {
-        if s.0.alive() {
-          (s.1)()
-        }
-      }
+      // INVAR-EXT: existing items react automatically via shared Computed (`self.rove.made`); only bind `v`.
+      bind_stop()
     }
     // (the tab chosen after a close made only now: the keyboard handed on to it)
     if self.refocus.v is Some(_) && !self.building.v {

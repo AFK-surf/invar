@@ -1,0 +1,43 @@
+test "direct xxHash32 matches the hasher for integer keys and tuples" {
+  let ints = [0, -1, 1, -2147483648, 2147483647]
+  for a in ints {
+    assert_true(mbt_hash_int(a) == mbt_hash(a), "Int hash parity")
+    let u = a.reinterpret_as_uint()
+    assert_true(mbt_hash_uint(u) == mbt_hash(u), "UInt hash parity")
+    for b in ints {
+      assert_true(mbt_hash_int2(a, b) == mbt_hash_pair((a, b)), "pair hash parity")
+      for c in ints {
+        assert_true(mbt_hash_int3(a, b, c) == mbt_hash_triple((a, b, c)), "triple hash parity")
+      }
+    }
+  }
+  for a in [0L, -1L, 1L, -9223372036854775808L, 9223372036854775807L, 0x123456789ABCDEF0L] {
+    assert_true(mbt_hash_int64(a) == mbt_hash(a), "Int64 hash parity")
+    let u = a.reinterpret_as_uint64()
+    assert_true(mbt_hash_uint64(u) == mbt_hash(u), "UInt64 hash parity")
+  }
+}
+
+test "direct xxHash32 matches the hasher for floating-point and text keys" {
+  for bits in [0UL, 0x8000000000000000UL, 0x7FF8000000000001UL, 0xFFF8000000000123UL, 0x7FF0000000000000UL, 1UL] {
+    let x = Double::from_bits(bits.reinterpret_as_int64())
+    assert_true(mbt_hash_double(x) == mbt_hash(x), "Double hash parity")
+  }
+  for bits in [0U, 0x80000000U, 0x7FC00001U, 0xFFC00023U, 0x7F800000U, 1U] {
+    let x = Float::from_bits(bits.reinterpret_as_int())
+    assert_true(mbt_hash_float(x) == mbt_hash(x), "Float hash parity")
+  }
+  for x in [false, true] {
+    assert_true(mbt_hash_bool(x) == mbt_hash(x), "Bool hash parity")
+  }
+  for x in ['\u{0}', 'a', '中', '😀', '\u{10FFFF}'] {
+    assert_true(mbt_hash_char(x) == mbt_hash(x), "Char hash parity")
+  }
+  for i in [0, 127, 128, 255] {
+    let x = i.to_byte()
+    assert_true(mbt_hash_byte(x) == mbt_hash(x), "Byte hash parity")
+  }
+  for x in ["", "ascii", "a\u{0}b", "é中😀", "a\xFFb\xE4\xB8", str_repeat("abcdé中😀", 1000)] {
+    assert_true(mbt_hash_string(x) == mbt_hash(x), "String hash parity")
+  }
+}

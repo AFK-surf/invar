@@ -213,37 +213,37 @@ fn u16_build(s : String, addr : Int64) -> U16Index {
 }
 
 /// The cached index of `s` (built and inserted on a miss).
-/// Strings above `U16_CACHE_MAX` (1 MiB) are cached only in the single `last`
-/// MRU slot (never pinned in the 16-slot ring) so repeated indexing on large
-/// payloads stays O(1) without retaining multiple multi-megabyte buffers.
+/// Used for strings up to `U16_CACHE_MAX`. Keep the lookup in a separate
+/// function so early returns release the lock without a capturing closure.
 fn u16_index(s : String) -> U16Index {
   let addr = ptr_addr(str_data_ptr(s))
   let n = s.length()
-  U16_CACHE.with_lock(fn(c : U16Cache) -> U16Index {
-    match c.last {
-      Some(e) if e.addr == addr && e.nbytes == n => return e
-      _ => ()
+  let cache = U16_CACHE.lock()
+  let index = u16_lookup_or_build(cache, s, addr, n)
+  U16_CACHE.unlock()
+  index
+}
+
+fn u16_lookup_or_build(c : U16Cache, s : String, addr : Int64, n : Int) -> U16Index {
+  match c.last {
+    Some(e) if e.addr == addr && e.nbytes == n => return e
+    _ => ()
+  }
+  for e in c.entries {
+    if e.addr == addr && e.nbytes == n {
+      c.last = Some(e)
+      return e
     }
-    if n <= U16_CACHE_MAX {
-      for e in c.entries {
-        if e.addr == addr && e.nbytes == n {
-          c.last = Some(e)
-          return e
-        }
-      }
-    }
-    let e = u16_build(s, addr)
-    if n <= U16_CACHE_MAX {
-      if c.entries.length() < U16_CACHE_SLOTS {
-        c.entries.push(e)
-      } else {
-        c.entries[c.next] = e
-        c.next = (c.next + 1) % U16_CACHE_SLOTS
-      }
-    }
-    c.last = Some(e)
-    e
-  })
+  }
+  let e = u16_build(s, addr)
+  if c.entries.length() < U16_CACHE_SLOTS {
+    c.entries.push(e)
+  } else {
+    c.entries[c.next] = e
+    c.next = (c.next + 1) % U16_CACHE_SLOTS
+  }
+  c.last = Some(e)
+  e
 }
 
 /// Single-lock lookup/admission for strings larger than `U16_CACHE_MAX` (1 MiB).
@@ -255,24 +255,30 @@ fn u16_index(s : String) -> U16Index {
 fn u16_big_index_if_ok(s : String) -> Option[U16Index] {
   let addr = ptr_addr(str_data_ptr(s))
   let n = s.length()
-  U16_CACHE.with_lock(fn(c : U16Cache) -> Option[U16Index] {
-    match c.last {
-      Some(e) if e.addr == addr && e.nbytes == n => {
-        c.big_addr = addr
-        c.big_n = n
-        return Some(e)
-      }
-      _ => ()
+  let cache = U16_CACHE.lock()
+  let index = u16_lookup_or_admit_big(cache, s, addr, n)
+  U16_CACHE.unlock()
+  index
+}
+
+fn u16_lookup_or_admit_big(c : U16Cache, s : String, addr : Int64, n : Int) -> Option[U16Index] {
+  let last = c.last
+  match last {
+    Some(e) if e.addr == addr && e.nbytes == n => {
+      c.big_addr = addr
+      c.big_n = n
+      return last
     }
-    if c.big_addr == addr && c.big_n == n {
-      let e = u16_build(s, addr)
-      c.last = Some(e)
-      return Some(e)
-    }
-    c.big_addr = addr
-    c.big_n = n
-    None
-  })
+    _ => ()
+  }
+  if c.big_addr == addr && c.big_n == n {
+    let index = Some(u16_build(s, addr))
+    c.last = index
+    return index
+  }
+  c.big_addr = addr
+  c.big_n = n
+  None
 }
 
 fn u16_has_non_ascii(s : String, n : Int) -> Bool {

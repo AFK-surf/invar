@@ -6,7 +6,7 @@
 // source_commit: 06b51f9732f0ca4a02f08024378c4d36c4104483
 // api_map_sha256: none
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 594cba986783be13e22156f878905691a84f33451aa1e76b52fa67f1644d173e
+// abi-sha256: d15269a19906313cc26c6c3c3c2aeb11835496c3a55696e1b971c179c96ada49
 
 import "mbt_compat"
 import "signals"
@@ -69,11 +69,24 @@ pub fn RovingFocus::add(self : RovingFocus, v : view::View, disabled? : () -> Bo
 
   let removed_pos : mbt_compat::Ref[Option[Int]] = mbt_compat::ref_new(Option::None)
   self.items.push(RoveEntry::{ node: v, off: disabled, first: preferred })
+  // INVAR-EXT: keep roving members in visual tree order as dynamic items mount.
+  insert_last_by_tree_order(self.items, fn(e) { e.node })
   self.made.set(self.made.untracked() + 1)
   let fallback = fn() -> Option[view::View] {
     let n = self.items.length()
     if n == 0 {
       return Option::None
+    }
+    // INVAR-EXT: when `v` is still attached (e.g. disabled recovery), sync live tree order first.
+    let mut has_v = false
+    for let mut i = 0; i < n; i = i + 1 {
+      if self.items[i].node.id() == v.id() {
+        has_v = true
+        break
+      }
+    }
+    if has_v && view_attached(v) {
+      sort_views_by_tree_order(self.items, fn(e) { e.node })
     }
     let mut found_idx : Option[Int] = Option::None
     for let mut i = 0; i < n; i = i + 1 {
@@ -91,14 +104,14 @@ pub fn RovingFocus::add(self : RovingFocus, v : view::View, disabled? : () -> Bo
     }
     for i in start_fwd..<n {
       let e = self.items[i]
-      if e.node.id() != v.id() && e.node.takes_input() && !(e.off)() {
+      if e.node.id() != v.id() && view_attached(e.node) && e.node.takes_input() && !(e.off)() {
         return Some(e.node)
       }
     }
     let mut i = if start_bwd < n { start_bwd } else { n - 1 }
     while i >= 0 {
       let e = self.items[i]
-      if e.node.id() != v.id() && e.node.takes_input() && !(e.off)() {
+      if e.node.id() != v.id() && view_attached(e.node) && e.node.takes_input() && !(e.off)() {
         return Some(e.node)
       }
       i = i - 1
@@ -119,28 +132,45 @@ pub fn RovingFocus::add(self : RovingFocus, v : view::View, disabled? : () -> Bo
     mbt_compat::arr_retain(self.items, fn(e) { e.node.id() != v.id() })
     if self.items.is_empty() {
       self.items = []
+      // INVAR-EXT: dispose shared stop_at memo once the last member unmounts.
+      rove_stop_cache_drop(self)
     }
     self.made.set(self.made.untracked() + 1)
   })
   |> ignore
   if self.roving {
-    v.tab_stop(.By(fn() { self.stop_at() == Some(v.id()) })) |> ignore
-    v.reacts(fn() { v.focused() }, fn(f) { if f { self.last.set(Some(v.id())) } })
+    // INVAR-EXT: share one Computed stop_at across all members of this RovingFocus.
+    v.tab_stop(.By(fn() { rove_stop_cached(self) == Some(v.id()) })) |> ignore
+    v.reacts(fn() { v.focused() }, fn(f) {
+      if f {
+        // INVAR-EXT: sync tree order on focus so unmount recovery uses visual order after live reorders.
+        sort_views_by_tree_order(self.items, fn(e) { e.node })
+        self.last.set(Some(v.id()))
+      }
+    })
   }
 }
 
 ///|
-/// The live enabled members that currently take input, in registration order. Tracked when read inside a binding.
+/// The live enabled members that currently take input, in visual tree order. Tracked when read inside a binding.
 pub fn RovingFocus::live(self : RovingFocus) -> Array[view::View] {
-  mbt_compat::arr_filter_map(self.items, fn(e) { if e.node.takes_input() && !(e.off)() { Some(e.node) } else { Option::None } })
+  // INVAR-EXT: track membership & ancestor slot order/park changes, sort in visual tree order, and exclude parked nodes.
+  self.made.get() |> ignore
+  track_views_slot_order(self.items, fn(e) { e.node })
+  sort_views_by_tree_order(self.items, fn(e) { e.node })
+  mbt_compat::arr_filter_map(self.items, fn(e) { if view_attached(e.node) && e.node.takes_input() && !(e.off)() { Some(e.node) } else { Option::None } })
 }
 
 ///|
-/// The member Tab stops on: the last that had focus while still live and enabled, else the first preferred live member,
-/// else the first live member; `None` when none can take focus. Tracked when read inside a binding.
+/// The member Tab stops on: the last that had focus while still live and enabled, else the first preferred live member
+/// in visual tree order, else the first live member in visual tree order; `None` when none can take focus. Tracked when
+/// read inside a binding.
 pub fn RovingFocus::stop_at(self : RovingFocus) -> Option[view::NodeId] {
   self.made.get() |> ignore
-  let live = mbt_compat::arr_filter(self.items, fn(e) { e.node.takes_input() && !(e.off)() })
+  // INVAR-EXT: track ancestor slot order/park changes so parking `last` or reordering items updates the Tab stop,
+  // while static subtrees and unrelated lists elsewhere in the tree subscribe to zero signals.
+  track_views_slot_order(self.items, fn(e) { e.node })
+  let live = mbt_compat::arr_filter(self.items, fn(e) { view_attached(e.node) && e.node.takes_input() && !(e.off)() })
   match self.last.get() {
     Some(id) =>
     { for let mut i = 0; i < live.length(); i = i + 1 {
@@ -150,16 +180,24 @@ pub fn RovingFocus::stop_at(self : RovingFocus) -> Option[view::NodeId] {
     } }
     Option::None => ()
   }
+  // INVAR-EXT: pick earliest preferred / live member in O(N) via bulk visual_ranks (0 comparisons for <=1 preferred).
+  let pref_nodes : Array[view::View] = []
   for let mut i = 0; i < live.length(); i = i + 1 {
     let e = live[i]
     if (e.first)() {
-      return Some(e.node.id())
+      pref_nodes.push(e.node)
     }
   }
-  match live {
-    __mbt_ap_3 if (__mbt_ap_3).length() >= 1 && (match __mbt_ap_3[0] { e => true, _ => false }) => match __mbt_ap_3[0] { e => Some(e.node.id()), _ => panic("unreachable") }
-    __mbt_ap_4 if (__mbt_ap_4).length() == 0 => Option::None
-    _ => panic("unreachable")
+  if !pref_nodes.is_empty() {
+    return match earliest_view_by_tree_order(pref_nodes) {
+      Some(node) => Some(node.id())
+      Option::None => Option::None
+    }
+  }
+  let live_nodes = mbt_compat::arr_map(live, fn(e) { e.node })
+  match earliest_view_by_tree_order(live_nodes) {
+    Some(node) => Some(node.id())
+    Option::None => Option::None
   }
 }
 

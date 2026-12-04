@@ -209,6 +209,66 @@ fn mbt_hash_u64(u : UInt64) -> Int {
   a.reinterpret_as_int()
 }
 
+/// MoonBit's seed-zero xxHash32 for a single Int.
+pub fn mbt_hash_int(v : Int) -> Int {
+  mbt_hash_u32(v.reinterpret_as_uint())
+}
+
+/// MoonBit's seed-zero xxHash32 for two Int fields, in order.
+pub fn mbt_hash_int2(a : Int, b : Int) -> Int {
+  let acc = mbt_xxh_consume4(0x165667B1U, a.reinterpret_as_uint())
+  mbt_xxh_finalize(mbt_xxh_consume4(acc, b.reinterpret_as_uint()))
+}
+
+/// MoonBit's seed-zero xxHash32 for three Int fields, in order.
+pub fn mbt_hash_int3(a : Int, b : Int, c : Int) -> Int {
+  let acc = mbt_xxh_consume4(0x165667B1U, a.reinterpret_as_uint())
+  let acc = mbt_xxh_consume4(acc, b.reinterpret_as_uint())
+  mbt_xxh_finalize(mbt_xxh_consume4(acc, c.reinterpret_as_uint()))
+}
+
+/// MoonBit's seed-zero xxHash32 for a single Int64.
+pub fn mbt_hash_int64(v : Int64) -> Int {
+  mbt_hash_u64(v.reinterpret_as_uint64())
+}
+
+/// MoonBit's seed-zero xxHash32 for a single UInt.
+pub fn mbt_hash_uint(v : UInt) -> Int {
+  mbt_hash_u32(v)
+}
+
+/// MoonBit's seed-zero xxHash32 for a single UInt64.
+pub fn mbt_hash_uint64(v : UInt64) -> Int {
+  mbt_hash_u64(v)
+}
+
+/// MoonBit's seed-zero xxHash32 for a Double, with signed zero normalized.
+pub fn mbt_hash_double(v : Double) -> Int {
+  let bits = v.to_bits().reinterpret_as_uint64()
+  mbt_hash_u64(if bits == 0x8000000000000000UL { 0UL } else { bits })
+}
+
+/// MoonBit's seed-zero xxHash32 for a Float, with signed zero normalized.
+pub fn mbt_hash_float(v : Float) -> Int {
+  let bits = v.reinterpret_as_uint()
+  mbt_hash_u32(if bits == 0x80000000U { 0U } else { bits })
+}
+
+/// MoonBit's seed-zero xxHash32 for a single Byte.
+pub fn mbt_hash_byte(v : Byte) -> Int {
+  mbt_xxh_finalize(mbt_xxh_consume1(0x165667B1U, v))
+}
+
+/// MoonBit's seed-zero xxHash32 for a single Bool.
+pub fn mbt_hash_bool(v : Bool) -> Int {
+  mbt_hash_u32(if v { 1U } else { 0U })
+}
+
+/// MoonBit's seed-zero xxHash32 for a single Char.
+pub fn mbt_hash_char(v : Char) -> Int {
+  mbt_hash_u32(v.to_int().reinterpret_as_uint())
+}
+
 pub fn MbtHasher::combine_string(self : MbtHasher, s : String) -> Unit {
   self.acc = mbt_xxh_combine_string_acc(self.acc, s)
 }
@@ -459,7 +519,7 @@ impl MapKey for Int {
 
 impl MapKey for Int64 {
   fn key_hash(self : Int64) -> Int {
-    mbt_hash_u64(self.reinterpret_as_uint64())
+    mbt_hash_int64(self)
   }
 
   fn key_eq(self : Int64, other : Int64) -> Bool {
@@ -485,7 +545,7 @@ impl MapKey for UInt {
 
 impl MapKey for UInt64 {
   fn key_hash(self : UInt64) -> Int {
-    mbt_hash_u64(self)
+    mbt_hash_uint64(self)
   }
 
   fn key_eq(self : UInt64, other : UInt64) -> Bool {
@@ -495,9 +555,7 @@ impl MapKey for UInt64 {
 
 impl MapKey for Double {
   fn key_hash(self : Double) -> Int {
-    let b = self.to_bits()
-    let norm = if b == 0x8000000000000000UL.reinterpret_as_int64() { 0UL } else { b.reinterpret_as_uint64() }
-    mbt_hash_u64(norm)
+    mbt_hash_double(self)
   }
 
   fn key_eq(self : Double, other : Double) -> Bool {
@@ -507,8 +565,7 @@ impl MapKey for Double {
 
 impl MapKey for Float {
   fn key_hash(self : Float) -> Int {
-    let bits = self.reinterpret_as_uint()
-    mbt_hash_u32(if bits == 0x80000000U { 0U } else { bits })
+    mbt_hash_float(self)
   }
 
   fn key_eq(self : Float, other : Float) -> Bool {
@@ -518,7 +575,7 @@ impl MapKey for Float {
 
 impl MapKey for Byte {
   fn key_hash(self : Byte) -> Int {
-    mbt_xxh_finalize(mbt_xxh_consume1(0x165667B1U, self))
+    mbt_hash_byte(self)
   }
 
   fn key_eq(self : Byte, other : Byte) -> Bool {
@@ -528,7 +585,7 @@ impl MapKey for Byte {
 
 impl MapKey for Char {
   fn key_hash(self : Char) -> Int {
-    mbt_hash_u32(self.to_int().reinterpret_as_uint())
+    mbt_hash_char(self)
   }
 
   fn key_eq(self : Char, other : Char) -> Bool {
@@ -538,7 +595,7 @@ impl MapKey for Char {
 
 impl MapKey for Bool {
   fn key_hash(self : Bool) -> Int {
-    mbt_hash_u32(if self { 1U } else { 0U })
+    mbt_hash_bool(self)
   }
 
   fn key_eq(self : Bool, other : Bool) -> Bool {
@@ -1352,11 +1409,46 @@ fn OrderedKeys::remove_key[K](self : OrderedKeys[K], k : K) -> Bool {
       return false
     }
     if e >= 0 && self.ehash[e] == h && self.eq_fn(self.ekeys[e], k) {
-      self.slots[i] = SLOT_DELETED
-      self.elive[e] = false
-      self.count = self.count - 1
-      let dead = self.ekeys.length() - self.count
-      return dead > 8 && dead > self.count
+      return self.mark_slot_removed(i, e)
+    }
+    i = (i + 1) & mask
+  }
+  false
+}
+
+/// Marks a probed slot deleted and reports whether the table needs compaction.
+fn OrderedKeys::mark_slot_removed[K](self : OrderedKeys[K], slot : Int, entry : Int) -> Bool {
+  self.slots[slot] = SLOT_DELETED
+  self.elive[entry] = false
+  self.count = self.count - 1
+  let dead = self.ekeys.length() - self.count
+  dead > 8 && dead > self.count
+}
+
+fn OrderedKeys::remove_key_mapkey[K : MapKey](self : OrderedKeys[K], key : K) -> Bool {
+  if self.slots.length() == 0 {
+    let n = self.ekeys.length()
+    let mut i = 0
+    while i < n {
+      if self.elive[i] && self.ekeys[i].key_eq(key) {
+        self.elive[i] = false
+        self.count = self.count - 1
+        return false
+      }
+      i = i + 1
+    }
+    return false
+  }
+  let h = key.key_hash()
+  let mask = self.slots.length() - 1
+  let mut i = h & mask
+  while true {
+    let e = self.slots[i]
+    if e == SLOT_EMPTY {
+      return false
+    }
+    if e >= 0 && self.ehash[e] == h && self.ekeys[e].key_eq(key) {
+      return self.mark_slot_removed(i, e)
     }
     i = (i + 1) & mask
   }
@@ -1548,10 +1640,26 @@ pub fn OrderedMap::remove[K, V](self : OrderedMap[K, V], k : K) -> Unit {
     return
   }
   if kt.remove_key(k) {
-    let cap = table_cap_for(kt.count)
-    self.evals = compact_live_array(self.evals, kt.elive, map_rebuild_entry_cap(kt.count, cap))
-    kt.rebuild_keys(cap)
+    self.compact_after_remove()
   }
+}
+
+/// Removes a key directly with MapKey. Maps created with new_by require remove.
+pub fn ordered_map_remove_mapkey[K : MapKey, V](m : OrderedMap[K, V], key : K) -> Unit {
+  let kt = m.keys_tbl
+  if kt.is_custom_by {
+    panic("ordered_map_remove_mapkey: custom new_by comparator is not allowed")
+  }
+  if kt.count > 0 && kt.remove_key_mapkey(key) {
+    m.compact_after_remove()
+  }
+}
+
+fn OrderedMap::compact_after_remove[K, V](self : OrderedMap[K, V]) -> Unit {
+  let kt = self.keys_tbl
+  let cap = table_cap_for(kt.count)
+  self.evals = compact_live_array(self.evals, kt.elive, map_rebuild_entry_cap(kt.count, cap))
+  kt.rebuild_keys(cap)
 }
 
 /// MoonBit `m.size()` / `m.length()`.

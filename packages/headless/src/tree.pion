@@ -6,7 +6,7 @@
 // source_commit: 06b51f9732f0ca4a02f08024378c4d36c4104483
 // api_map_sha256: none
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 594cba986783be13e22156f878905691a84f33451aa1e76b52fa67f1644d173e
+// abi-sha256: d15269a19906313cc26c6c3c3c2aeb11835496c3a55696e1b971c179c96ada49
 
 import "mbt_compat"
 import "signals"
@@ -284,7 +284,7 @@ pub fn Tree::focus_key[K : Eq](self : Tree[K], key : K, visible? : Bool) -> Bool
 
   for let mut i = 0; i < self.entries.length(); i = i + 1 {
     let e = self.entries[i]
-    if e.key == key && e.node.takes_input() && !(e.off)() {
+    if e.key == key && view_attached(e.node) && e.node.takes_input() && !(e.off)() {
       return e.node.ask_focus(visible=visible)
     }
   }
@@ -380,12 +380,14 @@ fn Tree::keys_of[K](self : Tree[K], ids : Array[view::NodeId]) -> Array[K] {
 }
 
 ///|
-/// All living item NodeIds in registration order, currently selected IDs, and a disabled predicate on NodeId.
+/// All living item NodeIds in visual tree order, currently selected IDs, and a disabled predicate on NodeId.
 fn Tree::selection_inputs[K](self : Tree[K]) -> (Array[view::NodeId], Array[view::NodeId], (view::NodeId) -> Bool) {
+  // INVAR-EXT: sort tree entries in visual tree order so Shift-range and Ctrl+A match display order.
+  sort_views_by_tree_order(self.entries, fn(e) { e.node })
   let all_ids : Array[view::NodeId] = []
   let cur_ids : Array[view::NodeId] = []
   for e in self.entries {
-    if e.node.alive() {
+    if e.node.alive() && view_attached(e.node) {
       let id = e.node.id()
       all_ids.push(id)
       if signals::untracked(fn() { (self.is_selected)(e.key) }) {
@@ -427,6 +429,7 @@ fn Tree::living_ancestor[K : Eq](self : Tree[K], start_parent : Option[K], exclu
       Some(e) =>
       if e.node.id() != exclude_id &&
       e.node.alive() &&
+      view_attached(e.node) &&
       signals::untracked(fn() { e.node.takes_input() && !(e.off)() }) {
         return Some(e.node)
       } else {
@@ -527,9 +530,11 @@ pub fn tree[K : Eq](parent : view::View, label : () -> String, is_selected : (K)
                   (tr.set_expanded)(e.key, true)
                   return true
                 } else {
+                  // INVAR-EXT: sync entries to visual tree order before descending to first enabled child.
+                  sort_views_by_tree_order(tr.entries, fn(x) { x.node })
                   for let mut i = 0; i < tr.entries.length(); i = i + 1 {
                     let c = tr.entries[i]
-                    if c.parent_key == Some(e.key) && c.node.takes_input() && !(c.off)() {
+                    if c.parent_key == Some(e.key) && view_attached(c.node) && c.node.takes_input() && !(c.off)() {
                       c.node.ask_focus(visible=true) |> ignore
                       return true
                     }
@@ -618,6 +623,8 @@ pub fn Tree::item[K : Eq](self : Tree[K], parent : view::View, key : K, label : 
     }
     let removed_pos : mbt_compat::Ref[Option[Int]] = mbt_compat::ref_new(Option::None)
     self.entries.push(TreeEntry::{ node: v, key: key, parent_key: parent_key, has_children: has_children, off: off, text: text.unwrap_or(label) })
+    // INVAR-EXT: keep tree entries in visual tree order as dynamic branches mount.
+    insert_last_by_tree_order(self.entries, fn(e) { e.node })
     let ancestor_fallback = fn() -> Option[view::View] {
       if self.living_ancestor(parent_key, v.id()) is Some(anc) {
         return Some(anc)
@@ -625,6 +632,17 @@ pub fn Tree::item[K : Eq](self : Tree[K], parent : view::View, key : K, label : 
       let n = self.entries.length()
       if n == 0 {
         return Option::None
+      }
+      // INVAR-EXT: when `v` is still attached, sync live tree order before fallback neighbor scan.
+      let mut has_v = false
+      for let mut i = 0; i < n; i = i + 1 {
+        if self.entries[i].node.id() == v.id() {
+          has_v = true
+          break
+        }
+      }
+      if has_v && view_attached(v) {
+        sort_views_by_tree_order(self.entries, fn(e) { e.node })
       }
       let mut found_idx : Option[Int] = Option::None
       for let mut i = 0; i < n; i = i + 1 {
@@ -642,14 +660,14 @@ pub fn Tree::item[K : Eq](self : Tree[K], parent : view::View, key : K, label : 
       }
       for i in start_fwd..<n {
         let e = self.entries[i]
-        if e.node.id() != v.id() && e.node.alive() && e.node.takes_input() && !(e.off)() {
+        if e.node.id() != v.id() && e.node.alive() && view_attached(e.node) && e.node.takes_input() && !(e.off)() {
           return Some(e.node)
         }
       }
       let mut i = if start_bwd < n { start_bwd } else { n - 1 }
       while i >= 0 {
         let e = self.entries[i]
-        if e.node.id() != v.id() && e.node.alive() && e.node.takes_input() && !(e.off)() {
+        if e.node.id() != v.id() && e.node.alive() && view_attached(e.node) && e.node.takes_input() && !(e.off)() {
           return Some(e.node)
         }
         i = i - 1

@@ -344,26 +344,29 @@ pub fn ordered_set_contains_mapkey[K : MapKey](s : OrderedSet[K], key : K) -> Bo
   if s.size == 0 {
     return false
   }
-  let h = key.key_hash()
-  let mask = s.buckets.length() - 1
+  s.find_bucket_mapkey(key, key.key_hash()) >= 0
+}
+
+fn OrderedSet::find_bucket_mapkey[K : MapKey](self : OrderedSet[K], key : K, h : Int) -> Int {
+  let mask = self.buckets.length() - 1
   let mut i = h & mask
   while true {
-    let slot = s.buckets[i]
+    let slot = self.buckets[i]
     if slot == SET_BUCKET_EMPTY {
-      return false
+      return -1
     }
     if slot >= 0 {
-      match s.nodes[slot] {
+      match self.nodes[slot] {
         Some(nd) =>
         if nd.hash == h && nd.key.key_eq(key) {
-          return true
+          return i
         }
         None => ()
       }
     }
     i = (i + 1) & mask
   }
-  false
+  -1
 }
 
 /// True iff `s` was constructed with a custom `new_by` comparator.
@@ -378,6 +381,25 @@ pub fn OrderedSet::remove_and_check[K](self : OrderedSet[K], k : K) -> Bool {
   if b < 0 {
     return false
   }
+  self.remove_bucket(b)
+  true
+}
+
+/// Removes a key directly with MapKey. Sets created with new_by require remove.
+pub fn ordered_set_remove_mapkey[K : MapKey](s : OrderedSet[K], key : K) -> Unit {
+  if s.is_custom_by {
+    panic("ordered_set_remove_mapkey: custom new_by comparator is not allowed")
+  }
+  if s.size == 0 {
+    return
+  }
+  let b = s.find_bucket_mapkey(key, key.key_hash())
+  if b >= 0 {
+    s.remove_bucket(b)
+  }
+}
+
+fn OrderedSet::remove_bucket[K](self : OrderedSet[K], b : Int) -> Unit {
   let slot = self.buckets[b]
   self.buckets[b] = SET_BUCKET_DELETED
   match self.nodes[slot] {
@@ -410,7 +432,6 @@ pub fn OrderedSet::remove_and_check[K](self : OrderedSet[K], k : K) -> Bool {
   if self.nodes.length() >= 64 && self.size * 4 <= self.nodes.length() {
     self.compact_nodes()
   }
-  true
 }
 
 /// MoonBit `s.remove(k)`: no-op when absent.
