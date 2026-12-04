@@ -162,6 +162,103 @@ int main(void) {
     free(whole);
     free(parts);
     printf("apple_render_veil_test: parts_as_whole ok\n");
+
+    // Dark adaptive liquid glass over a bright backdrop boosts light-gray ink (origL >= 0.5) toward 0.95,
+    // stays neutral over a dark backdrop or light glass, and disambiguates same-center light/dark slots via ad_cur_mask.
+    {
+      double sc2[4 * MB_INST];
+      // Case 1: white backdrop + dark adaptive liquid glass + 0.68 gray glyph -> boosted >= 235
+      rect_at(sc2 + 0 * MB_INST, 0, 0, 400, 300, 0, 1.0, 1.0, 1.0, 0);
+      rect_at(sc2 + 1 * MB_INST, 100, 100, 120, 40, 6, 0.05, 0.05, 0.06, -1);
+      sc2[1 * MB_INST + 4] = 20.0;
+      sc2[1 * MB_INST + 6] = 1.0;
+      sc2[1 * MB_INST + 7] = 2.0;
+      sc2[1 * MB_INST + 11] = 0.32;
+      sc2[1 * MB_INST + 14] = -1.0;
+      sc2[1 * MB_INST + 15] = 1.0;
+      sc2[1 * MB_INST + 21] = 4.0;
+      rect_at(sc2 + 2 * MB_INST, 152, 112, 16, 16, 7, 0.68, 0.68, 0.68, 0);
+      sc2[2 * MB_INST + 14] = 16.0;
+      sc2[2 * MB_INST + 15] = 16.0;
+      sc2[2 * MB_INST + 21] = 160.0;
+      sc2[2 * MB_INST + 22] = 120.0;
+      sc2[2 * MB_INST + 23] = 40.0;
+
+      glass_forget();
+      for (int k = 0; k < 4; k++) {
+        mb_host_render_dirty(0, 0, 400, 300);
+        mb_render_present(sc2, 3, 1.0, 1.0, 1.0);
+        present_drain();
+      }
+      int bright_dk[3];
+      pixel_at(160, 120, bright_dk);
+      CHECK(bright_dk[0] >= 235 && bright_dk[1] >= 235 && bright_dk[2] >= 235);
+
+      // Case 2: dark backdrop + same dark adaptive glass + 0.68 gray glyph -> stays near 0.68 (no spurious boost)
+      sc2[0 * MB_INST + 8] = sc2[0 * MB_INST + 9] = sc2[0 * MB_INST + 10] = 0.01;
+      glass_forget();
+      for (int k = 0; k < 4; k++) {
+        mb_host_render_dirty(0, 0, 400, 300);
+        mb_render_present(sc2, 3, 0.01, 0.01, 0.01);
+        present_drain();
+      }
+      int dark_dk[3];
+      pixel_at(160, 120, dark_dk);
+      CHECK(dark_dk[0] >= 150 && dark_dk[0] <= 195 && dark_dk[0] < bright_dk[0] - 40);
+
+      // Case 3: white backdrop + light adaptive glass + 0.68 gray glyph -> stays near 0.68 (not dark glass)
+      sc2[0 * MB_INST + 8] = sc2[0 * MB_INST + 9] = sc2[0 * MB_INST + 10] = 1.0;
+      sc2[1 * MB_INST + 8] = sc2[1 * MB_INST + 9] = sc2[1 * MB_INST + 10] = 1.0;
+      sc2[1 * MB_INST + 11] = 0.404;
+      glass_forget();
+      for (int k = 0; k < 4; k++) {
+        mb_host_render_dirty(0, 0, 400, 300);
+        mb_render_present(sc2, 3, 1.0, 1.0, 1.0);
+        present_drain();
+      }
+      int bright_lt[3];
+      pixel_at(160, 120, bright_lt);
+      CHECK(bright_lt[0] >= 150 && bright_lt[0] <= 195);
+
+      // Case 4: same-center overlapping dark glass (tid=-1) then light glass (tid=-2) over white backdrop.
+      // Glyph on top of the light glass has origL=0.68 (prefer_dark=true) and sits strictly inside both capsules;
+      // ad_cur_mask (+2) must outrank prefer_dark (+1) so it resolves to the active light slot (no boost).
+      double sc3[4 * MB_INST];
+      rect_at(sc3 + 0 * MB_INST, 0, 0, 400, 300, 0, 1.0, 1.0, 1.0, 0);
+      rect_at(sc3 + 1 * MB_INST, 90, 100, 140, 40, 6, 0.05, 0.05, 0.06, -1); // dark outer capsule, center (160,120)
+      sc3[1 * MB_INST + 4] = 20.0;
+      sc3[1 * MB_INST + 6] = 1.0;
+      sc3[1 * MB_INST + 7] = 2.0;
+      sc3[1 * MB_INST + 11] = 0.32;
+      sc3[1 * MB_INST + 14] = -1.0;
+      sc3[1 * MB_INST + 15] = 1.0;
+      sc3[1 * MB_INST + 21] = 4.0;
+      rect_at(sc3 + 2 * MB_INST, 130, 100, 60, 40, 6, 1.0, 1.0, 1.0, -2); // light inner capsule, same center (160,120)
+      sc3[2 * MB_INST + 4] = 20.0;
+      sc3[2 * MB_INST + 6] = 1.0;
+      sc3[2 * MB_INST + 7] = 2.0;
+      sc3[2 * MB_INST + 11] = 0.404;
+      sc3[2 * MB_INST + 14] = -1.0;
+      sc3[2 * MB_INST + 15] = 1.0;
+      sc3[2 * MB_INST + 21] = 4.0;
+      rect_at(sc3 + 3 * MB_INST, 152, 112, 16, 16, 7, 0.68, 0.68, 0.68, 0); // glyph on light inner capsule
+      sc3[3 * MB_INST + 14] = 16.0;
+      sc3[3 * MB_INST + 15] = 16.0;
+      sc3[3 * MB_INST + 21] = 160.0;
+      sc3[3 * MB_INST + 22] = 120.0;
+      sc3[3 * MB_INST + 23] = 40.0;
+      glass_forget();
+      for (int k = 0; k < 4; k++) {
+        mb_host_render_dirty(0, 0, 400, 300);
+        mb_render_present(sc3, 4, 1.0, 1.0, 1.0);
+        present_drain();
+      }
+      int overlap_lt[3];
+      pixel_at(160, 120, overlap_lt);
+      CHECK(overlap_lt[0] >= 150 && overlap_lt[0] <= 195);
+      printf("apple_render_veil_test: dark_glass_adaptive_ink_and_cur_mask ok (bright_dk=%d dark_dk=%d bright_lt=%d overlap_lt=%d)\n",
+             bright_dk[0], dark_dk[0], bright_lt[0], overlap_lt[0]);
+    }
   }
   if (!failed) printf("apple_render_veil_test: OK\n");
   return failed;

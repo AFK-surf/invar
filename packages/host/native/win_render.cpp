@@ -210,6 +210,7 @@ struct RenderWin {
   level ad_tex[2];
   int ad_cur;
   MBAdSlot ad_slots[MB_ADAPTIVE_MAX];
+  uint32_t ad_cur_mask;
   level veil_tex[2];
   int veil_cur;
   MBVeilSlot veil_slots[MB_VEIL_MAX];
@@ -692,42 +693,112 @@ static const char *shader_src =
     "  float effBgL = c_eq * c_eq;\n"
     "  return float2((1.0 - smoothstep(0.06, 0.34, effBgL)) * (1.0 - extra), 0.0);\n"
     "}\n"
-    "float3 ad_sample_ink(float2 ac, float fallback_r) {\n"
+    "float3 ad_sample_ink(float2 ac, float2 self_c, float fallback_r, bool prefer_dark, out float2 capCenter, out float2 capHalf) {\n"
     "  int ad_n = int(gad_meta.x + 0.5);\n"
+    "  int ad_cur = int(gad_meta.y + 0.5);\n"
     "  [branch] if (ad_n > 0) {\n"
-    "    int best = -1;\n"
+    "    int best = -1, best_score = -1;\n"
     "    float best_d = 1e9;\n"
-    "    for (int i = 0; i < 16; i++) {\n"
+    "    [loop] for (int i = 0; i < 16; i++) {\n"
     "      if (i >= ad_n) break;\n"
-    "      float d = length(ac - gad_box[i].xy);\n"
-    "      if (d <= 2.0 && d < best_d) { best = i; best_d = d; }\n"
+    "      float4 box = gad_box[i];\n"
+    "      float d = length(ac - box.xy);\n"
+    "      if (d <= 2.0) {\n"
+    "        float4 px = ad_tex.Load(int3(i, 0, 0));\n"
+    "        int code = int(floor(saturate(px.b) * 255.0 + 0.5));\n"
+    "        bool slot_dark = (code >= 48 && code <= 95);\n"
+    "        bool in_strict = (abs(self_c.x - box.x) <= box.z && abs(self_c.y - box.y) <= box.w);\n"
+    "        bool in_box = (abs(self_c.x - box.x) <= box.z + 2.0 && abs(self_c.y - box.y) <= box.w + 2.0);\n"
+    "        bool in_cur = ((ad_cur & (1 << i)) != 0);\n"
+    "        int score = (in_strict ? 8 : (in_box ? 4 : 0)) + (in_cur ? 2 : 0) + (slot_dark == prefer_dark ? 1 : 0);\n"
+    "        if (score > best_score || (score == best_score && d < best_d)) {\n"
+    "          best = i; best_score = score; best_d = d;\n"
+    "        }\n"
+    "      }\n"
     "    }\n"
     "    if (best < 0) {\n"
+    "      best_score = -1;\n"
     "      best_d = 1e9;\n"
-    "      for (int i = 0; i < 16; i++) {\n"
+    "      [loop] for (int i = 0; i < 16; i++) {\n"
     "        if (i >= ad_n) break;\n"
-    "        float2 diff = abs(ac - gad_box[i].xy);\n"
-    "        if (diff.x <= gad_box[i].z + 2.0 && diff.y <= gad_box[i].w + 2.0) {\n"
+    "        float4 box = gad_box[i];\n"
+    "        float2 diff = abs(ac - box.xy);\n"
+    "        if (diff.x <= box.z + 2.0 && diff.y <= box.w + 2.0) {\n"
     "          float d = length(diff);\n"
-    "          if (d < best_d) { best = i; best_d = d; }\n"
+    "          float4 px = ad_tex.Load(int3(i, 0, 0));\n"
+    "          int code = int(floor(saturate(px.b) * 255.0 + 0.5));\n"
+    "          bool slot_dark = (code >= 48 && code <= 95);\n"
+    "          bool in_strict = (abs(self_c.x - box.x) <= box.z && abs(self_c.y - box.y) <= box.w);\n"
+    "          bool in_box = (abs(self_c.x - box.x) <= box.z + 2.0 && abs(self_c.y - box.y) <= box.w + 2.0);\n"
+    "          bool in_cur = ((ad_cur & (1 << i)) != 0);\n"
+    "          int score = (in_strict ? 8 : (in_box ? 4 : 0)) + (in_cur ? 2 : 0) + (slot_dark == prefer_dark ? 1 : 0);\n"
+    "          if (score > best_score || (score == best_score && d < best_d)) {\n"
+    "            best = i; best_score = score; best_d = d;\n"
+    "          }\n"
     "        }\n"
     "      }\n"
     "    }\n"
     "    if (best >= 0) {\n"
     "      float4 px = ad_tex.Load(int3(best, 0, 0));\n"
+    "      capCenter = gad_box[best].xy;\n"
+    "      capHalf = gad_box[best].zw;\n"
     "      return float3(mb_unpack16(px.rg), px.a, px.b);\n"
     "    }\n"
     "  }\n"
-    "  float bgL = mb_backdrop_luma_rect(ac, float2(max(fallback_r, 1.0), max(fallback_r, 1.0)), 1.0);\n"
-    "  return float3(1.0 - smoothstep(0.06, 0.34, bgL), bgL, 0.0);\n"
+    "  capCenter = ac;\n"
+    "  capHalf = float2(0.0, 0.0);\n"
+    "  float bgL = mb_backdrop_luma_rect(ac, float2(max(fallback_r, 1.0), max(fallback_r, 1.0)), prefer_dark ? 0.0 : 1.0);\n"
+    "  float fbLatch = prefer_dark ? (64.0 / 255.0) : 0.0;\n"
+    "  return float3(1.0 - smoothstep(0.06, 0.34, bgL), bgL, fbLatch);\n"
     "}\n"
-    "float3 mb_adaptive_ink_at(float3 rgb, float2 ac, float fallback_r, float4 rect) {\n"
+    "float3 mb_adaptive_ink_at(float3 rgb, float2 ac, float fallback_r, float4 rect, float2 sample_off, bool is_icon) {\n"
     "  float ch = max(max(rgb.r, rgb.g), rgb.b) - min(min(rgb.r, rgb.g), rgb.b);\n"
     "  float origL = luma(rgb);\n"
-    "  if (ch > 0.08 || origL >= 0.5) return rgb;\n"
-    "  float3 cap = ad_sample_ink(ac, fallback_r);\n"
+    "  if (ch > 0.08) return rgb;\n"
+    "  float2 capCenter, capHalf;\n"
+    "  float3 cap = ad_sample_ink(ac, rect.xy + rect.zw * 0.5, fallback_r, origL >= 0.5, capCenter, capHalf);\n"
     "  float capsuleDarkT = cap.x;\n"
-    "  int code = int(floor(saturate(cap.z) * 255.0 + 0.5));\n"
+    "  float capsuleBgL = cap.y;\n"
+    "  float capsuleLatch = cap.z;\n"
+    "  if (origL >= 0.5) {\n"
+    "    if (capHalf.x <= 0.0) return rgb;\n"
+    "    int code = int(floor(saturate(capsuleLatch) * 255.0 + 0.5));\n"
+    "    if (code < 48 || code > 95) return rgb;\n"
+    "    float bgL = capsuleBgL;\n"
+    "    [branch] if (origL < 0.94 && guvc.z > guvc.x && guvc.w > guvc.y) {\n"
+    "      float2 samplePos = rect.xy + rect.zw * 0.5 + sample_off;\n"
+    "      [branch] if (is_icon) {\n"
+    "        [unroll] for (int iy = -1; iy <= 1; iy++) {\n"
+    "          float py = clamp(samplePos.y + float(iy) * 5.0, capCenter.y - capHalf.y, capCenter.y + capHalf.y);\n"
+    "          [loop] for (int ix = -2; ix <= 2; ix++) {\n"
+    "            float px = samplePos.x + float(ix) * 4.0;\n"
+    "            if (px >= capCenter.x - capHalf.x && px <= capCenter.x + capHalf.x) {\n"
+    "              float2 guv = float2(px, py) * gmap.xy + gmap.zw;\n"
+    "              if (guv.x >= guvc.x && guv.x <= guvc.z && guv.y >= guvc.y && guv.y <= guvc.w) {\n"
+    "                bgL = max(bgL, mb_ink_luma(backdrop(float2(px, py))));\n"
+    "              }\n"
+    "            }\n"
+    "          }\n"
+    "        }\n"
+    "      } else {\n"
+    "        [unroll] for (int iy = -1; iy <= 1; iy++) {\n"
+    "          float py = clamp(samplePos.y + float(iy) * 5.0, capCenter.y - capHalf.y, capCenter.y + capHalf.y);\n"
+    "          [loop] for (int ix = -12; ix <= 12; ix++) {\n"
+    "            float px = samplePos.x + float(ix) * 8.0;\n"
+    "            if (px >= capCenter.x - capHalf.x && px <= capCenter.x + capHalf.x) {\n"
+    "              float2 guv = float2(px, py) * gmap.xy + gmap.zw;\n"
+    "              if (guv.x >= guvc.x && guv.x <= guvc.z && guv.y >= guvc.y && guv.y <= guvc.w) {\n"
+    "                bgL = max(bgL, mb_ink_luma(backdrop(float2(px, py))));\n"
+    "              }\n"
+    "            }\n"
+    "          }\n"
+    "        }\n"
+    "      }\n"
+    "    }\n"
+    "    float liftW = smoothstep(0.03, 0.08, bgL);\n"
+    "    return lerp(rgb, max(rgb, float3(0.95, 0.95, 0.95)), liftW);\n"
+    "  }\n"
+    "  int code = int(floor(saturate(capsuleLatch) * 255.0 + 0.5));\n"
     "  if (code >= 160) {\n"
     "    float inkT = smoothstep(0.0, 1.0, capsuleDarkT);\n"
     "    float lightL = clamp(1.06 - origL, 0.68, 0.98);\n"
@@ -973,7 +1044,7 @@ static const char *shader_src =
     "      for (int i = first; i < first + n; i++) w += mb_path_rows(segs.Load((i / 6) * 15 + mb_seg_slot(i)), I.rect, p, scale);\n"
     "      a = mb_path_cover(w, I.c2.z);\n"
     "    }\n"
-    "    [branch] if (I.pd.w > 0.0) col.rgb = mb_adaptive_ink_at(col.rgb, I.pd.yz, I.pd.w * 0.5, I.rect);\n"
+    "    [branch] if (I.pd.w > 0.0) col.rgb = mb_adaptive_ink_at(col.rgb, I.pd.yz, I.pd.w * 0.5, I.rect, I.prm.zw, true);\n"
     "    // (bare: inked by what is behind the shape's own middle, its offset in p.zw, one ink for all of it)\n"
     "    else if (I.pd.w < 0.0) col.rgb = mb_bare_adaptive_ink_at(col.rgb, I.rect.xy + I.rect.zw * 0.5 + I.prm.zw, float2(max(-I.pd.w * 0.5, 1.0), max(-I.pd.w * 0.5, 1.0)));\n"
     "    return (float4(col.rgb, 1.0) * col.a * a) * cover;\n"
@@ -996,7 +1067,7 @@ static const char *shader_src =
     "      float h = saturate(dot(lp - a, ab) / max(dot(ab, ab), 1e-8));\n"
     "      d = length(lp - a - ab * h) - I.prm.x;\n"
     "    }\n"
-    "    [branch] if (I.pd.w > 0.0) col.rgb = mb_adaptive_ink_at(col.rgb, I.pd.yz, I.pd.w * 0.5, I.rect);\n"
+    "    [branch] if (I.pd.w > 0.0) col.rgb = mb_adaptive_ink_at(col.rgb, I.pd.yz, I.pd.w * 0.5, I.rect, float2(0.0, 0.0), true);\n"
     "    else if (I.pd.w < 0.0) col.rgb = mb_bare_adaptive_ink_at(col.rgb, I.rect.xy + I.rect.zw * 0.5, float2(max(-I.pd.w * 0.5, 1.0), max(-I.pd.w * 0.5, 1.0)));\n"
     "    return (float4(col.rgb, 1.0) * col.a * saturate(0.5 - d * scale)) * cover;\n"
     "  }\n"
@@ -1029,7 +1100,7 @@ static const char *shader_src =
     "      // inked by how light what is under its glass is, looked at round the glass's middle and locally\n"
     "      // (bare, slot 23 below 0: one ink for the whole text, from its own box, held over time as its state says)\n"
     "      float3 ink = I.pd.w < 0.0 ? mb_bare_ink_held(col.rgb, I.pd.yz, mb_bare_half(-I.pd.w), mb_bare_state(I.prm.z))\n"
-    "                                : mb_adaptive_ink_at(col.rgb, I.pd.yz, I.pd.w * 0.5, I.rect);\n"
+    "                                : mb_adaptive_ink_at(col.rgb, I.pd.yz, I.pd.w * 0.5, I.rect, I.prm.zw, false);\n"
     "      return (float4(ink, 1.0) * (t.a * col.a)) * cover;\n"
     "    }\n"
     "    return (t * col.a) * cover;\n"
@@ -2074,7 +2145,8 @@ static const char *shader_src =
     "  }\n"
     "  [branch] if (kind == 0 && I.pd.w < 0.0 && !tail_05) {\n"
     "    float ch = max(max(col.r, col.g), col.b) - min(min(col.r, col.g), col.b);\n"
-    "    float3 cap = ad_sample_ink(I.pd.yz, -I.pd.w * 0.5);\n"
+    "    float2 capCenter, capHalf;\n"
+    "    float3 cap = ad_sample_ink(I.pd.yz, I.rect.xy + I.rect.zw * 0.5, -I.pd.w * 0.5, false, capCenter, capHalf);\n"
     "    int code = int(floor(saturate(cap.z) * 255.0 + 0.5));\n"
     "    float darkT = (code >= 160) ? cap.x : 0.0;\n"
     "    if (ch <= 0.08 && luma(col.rgb) < 0.5) {\n"
@@ -3635,6 +3707,7 @@ static void ad_forget(RenderWin *w) {
   if (!w) return;
   memset(w->ad_slots, 0, sizeof w->ad_slots);
   memset(w->veil_slots, 0, sizeof w->veil_slots);
+  w->ad_cur_mask = 0;
   w->ad_last_time = 0.0;
   w->ad_settling = 0;
 }
@@ -3653,6 +3726,7 @@ static int ensure_ad_tex(RenderWin *w) {
 static void ad_fill_gu(RenderWin *w) {
   if (!w || ad_mode < 0) {
     gu.ad_meta[0] = 0.0f;
+    gu.ad_meta[1] = 0.0f;
     return;
   }
   int max_active = 0;
@@ -3671,6 +3745,7 @@ static void ad_fill_gu(RenderWin *w) {
     }
   }
   gu.ad_meta[0] = (float)max_active;
+  gu.ad_meta[1] = (float)w->ad_cur_mask;
 }
 
 struct WinAdPend {
@@ -3834,6 +3909,53 @@ static int ad_collect_and_match(RenderWin *w, const float *f, int32_t start, int
     }
   }
   return n_upd;
+}
+
+static int ad_advance_cur_mask(RenderWin *w, const float *f, int32_t start, int32_t end, const float gb[4],
+                               uint64_t serial, int reset) {
+  if (!w) return 0;
+  uint32_t mask = reset ? 0u : w->ad_cur_mask;
+  if (ad_mode > 0 && start < end) {
+    const float *a = f + (size_t)start * MB_INST;
+    if ((int)(a[5] + 0.5f) == 6) {
+      int merged_liquid = a[23] > 0.0f;
+      int32_t lim = merged_liquid ? (start + 1) : end;
+      for (int32_t i = start; i < lim; i++) {
+        const float *b = f + (size_t)i * MB_INST;
+        if ((int)(b[5] + 0.5f) != 6) continue;
+        if (!merged_liquid && b[23] > 0.0f) continue;
+        int is_clear = (b[7] <= 0.1f && b[11] < 0.12f);
+        if (b[14] >= -0.5f || is_clear) continue;
+        float lum = 0.2126f * b[8] + 0.7152f * b[9] + 0.0722f * b[10];
+        int is_dark = (b[11] >= 0.05f && lum < 0.35f) ? (b[11] > 0.42f ? 2 : 1) : 0;
+        float cx = merged_liquid ? (gb[0] + gb[2]) * 0.5f : (b[0] + b[2] * 0.5f);
+        float cy = merged_liquid ? (gb[1] + gb[3]) * 0.5f : (b[1] + b[3] * 0.5f);
+        int sid = -1;
+        for (int s = 0; s < MB_ADAPTIVE_MAX; s++) {
+          if (w->ad_slots[s].active && w->ad_slots[s].seen_serial == serial &&
+              ((w->ad_slots[s].is_dark > 0) == (is_dark > 0)) &&
+              hypotf(cx - w->ad_slots[s].cx, cy - w->ad_slots[s].cy) <= 2.0f) {
+            sid = s;
+            break;
+          }
+        }
+        if (sid >= 0) {
+          for (int p = 0; p < MB_ADAPTIVE_MAX; p++) {
+            if ((mask & (1u << p)) && w->ad_slots[p].active &&
+                hypotf(cx - w->ad_slots[p].cx, cy - w->ad_slots[p].cy) <= 2.0f) {
+              mask &= ~(1u << p);
+            }
+          }
+          mask |= (1u << sid);
+        }
+      }
+    }
+  }
+  if (mask != w->ad_cur_mask) {
+    w->ad_cur_mask = mask;
+    return 1;
+  }
+  return 0;
 }
 
 static void ad_run_updates(RenderWin *w, const WinAdPend *pend, int n_upd, double dt) {
@@ -5772,6 +5894,7 @@ static void encode_rects(ID3D11RenderTargetView *target, int pw, int ph, int32_t
     cut_on = is_partial;
     if (is_partial) cut = parts[ri];
     memset(&gu, 0, sizeof gu);
+    if (rw) rw->ad_cur_mask = 0;
     ad_fill_gu(rw);
     gsrv = NULL;
     main_state(target, pw, ph);
@@ -5930,6 +6053,7 @@ static void encode_rects(ID3D11RenderTargetView *target, int pw, int ph, int32_t
       int32_t end = start + 1;
       while (end < count && (int)f[end * MB_INST + 20] == tid) end++;
       if (tid < 0) {
+        int new_capture = (tid != bound);
         glass_drawn = 1;
         if (tid != bound) {
           shows = capture(cur_rtv, pw, ph, f, start, end, count, cur_rtv == target, pieces, bg, clear_win, donor_of);
@@ -5953,6 +6077,10 @@ static void encode_rects(ID3D11RenderTargetView *target, int pw, int ph, int32_t
         int gkind = gkind_raw == 5 ? 5 : (gkind_raw == 6 ? (merged_liquid ? 6 : MB_KIND_LIQUID_SINGLE) : -1);
         ctx->PSSetShader(kind_ps(gkind), NULL, 0);
         if (shows) {
+          if (cur_rtv == target && rw && ad_advance_cur_mask(rw, f, start, end, gu.gb, rw->ad_frame_serial, new_capture)) {
+            ad_fill_gu(rw);
+            ctx->UpdateSubresource(gbuf, 0, NULL, &gu, 0, 0);
+          }
           ctx->DrawInstanced(6, merged_liquid ? 1 : (UINT)(end - start), 0, (UINT)start);
           encode_inst_submitted += merged_liquid ? 1 : (end - start);
         }

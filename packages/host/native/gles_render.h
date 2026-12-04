@@ -174,43 +174,113 @@ static const char *VS =
     "uniform highp sampler2D u_ad;\n"
     "uniform vec4 u_ad_box[16];\n"
     "uniform int u_ad_n;\n"
+    "uniform int u_ad_cur;\n"
     "uniform highp sampler2D u_veil;\n"
     MB_BACKDROP_GLSL
-    "vec3 ad_sample_ink(vec2 ac, float fallback_r) {\n"
+    "vec3 ad_sample_ink(vec2 ac, vec2 self_c, float fallback_r, bool prefer_dark, out vec2 capCenter, out vec2 capHalf) {\n"
     "  if (u_ad_n > 0) {\n"
-    "    int best = -1;\n"
+    "    int best = -1, best_score = -1;\n"
     "    float best_d = 1e9;\n"
     "    for (int i = 0; i < 16; i++) {\n"
     "      if (i >= u_ad_n) break;\n"
-    "      float d = length(ac - u_ad_box[i].xy);\n"
-    "      if (d <= 2.0 && d < best_d) { best = i; best_d = d; }\n"
+    "      vec4 box = u_ad_box[i];\n"
+    "      float d = length(ac - box.xy);\n"
+    "      if (d <= 2.0) {\n"
+    "        vec4 px = texelFetch(u_ad, ivec2(i, 0), 0);\n"
+    "        int code = int(floor(clamp(px.b, 0.0, 1.0) * 255.0 + 0.5));\n"
+    "        bool slot_dark = (code >= 48 && code <= 95);\n"
+    "        bool in_strict = (abs(self_c.x - box.x) <= box.z && abs(self_c.y - box.y) <= box.w);\n"
+    "        bool in_box = (abs(self_c.x - box.x) <= box.z + 2.0 && abs(self_c.y - box.y) <= box.w + 2.0);\n"
+    "        bool in_cur = ((u_ad_cur & (1 << i)) != 0);\n"
+    "        int score = (in_strict ? 8 : (in_box ? 4 : 0)) + (in_cur ? 2 : 0) + (slot_dark == prefer_dark ? 1 : 0);\n"
+    "        if (score > best_score || (score == best_score && d < best_d)) {\n"
+    "          best = i; best_score = score; best_d = d;\n"
+    "        }\n"
+    "      }\n"
     "    }\n"
     "    if (best < 0) {\n"
+    "      best_score = -1;\n"
     "      best_d = 1e9;\n"
     "      for (int i = 0; i < 16; i++) {\n"
     "        if (i >= u_ad_n) break;\n"
-    "        vec2 diff = abs(ac - u_ad_box[i].xy);\n"
-    "        if (diff.x <= u_ad_box[i].z + 2.0 && diff.y <= u_ad_box[i].w + 2.0) {\n"
+    "        vec4 box = u_ad_box[i];\n"
+    "        vec2 diff = abs(ac - box.xy);\n"
+    "        if (diff.x <= box.z + 2.0 && diff.y <= box.w + 2.0) {\n"
     "          float d = length(diff);\n"
-    "          if (d < best_d) { best = i; best_d = d; }\n"
+    "          vec4 px = texelFetch(u_ad, ivec2(i, 0), 0);\n"
+    "          int code = int(floor(clamp(px.b, 0.0, 1.0) * 255.0 + 0.5));\n"
+    "          bool slot_dark = (code >= 48 && code <= 95);\n"
+    "          bool in_strict = (abs(self_c.x - box.x) <= box.z && abs(self_c.y - box.y) <= box.w);\n"
+    "          bool in_box = (abs(self_c.x - box.x) <= box.z + 2.0 && abs(self_c.y - box.y) <= box.w + 2.0);\n"
+    "          bool in_cur = ((u_ad_cur & (1 << i)) != 0);\n"
+    "          int score = (in_strict ? 8 : (in_box ? 4 : 0)) + (in_cur ? 2 : 0) + (slot_dark == prefer_dark ? 1 : 0);\n"
+    "          if (score > best_score || (score == best_score && d < best_d)) {\n"
+    "            best = i; best_score = score; best_d = d;\n"
+    "          }\n"
     "        }\n"
     "      }\n"
     "    }\n"
     "    if (best >= 0) {\n"
     "      vec4 px = texelFetch(u_ad, ivec2(best, 0), 0);\n"
+    "      capCenter = u_ad_box[best].xy;\n"
+    "      capHalf = u_ad_box[best].zw;\n"
     "      return vec3(mb_unpack16(px.rg), px.a, px.b);\n"
     "    }\n"
     "  }\n"
-    "  float bgL = mb_backdrop_luma_rect(ac, vec2(max(fallback_r, 1.0)), 1.0);\n"
-    "  return vec3(1.0 - smoothstep(0.06, 0.34, bgL), bgL, 0.0);\n"
+    "  capCenter = ac;\n"
+    "  capHalf = vec2(0.0);\n"
+    "  float bgL = mb_backdrop_luma_rect(ac, vec2(max(fallback_r, 1.0)), prefer_dark ? 0.0 : 1.0);\n"
+    "  float fbLatch = prefer_dark ? (64.0 / 255.0) : 0.0;\n"
+    "  return vec3(1.0 - smoothstep(0.06, 0.34, bgL), bgL, fbLatch);\n"
     "}\n"
-    "vec3 mb_adaptive_ink_at(vec3 rgb, vec2 ac, float fallback_r, vec4 rect) {\n"
+    "vec3 mb_adaptive_ink_at(vec3 rgb, vec2 ac, float fallback_r, vec4 rect, vec2 sample_off, bool is_icon) {\n"
     "  float ch = max(max(rgb.r, rgb.g), rgb.b) - min(min(rgb.r, rgb.g), rgb.b);\n"
     "  float origL = luma(rgb);\n"
-    "  if (ch > 0.08 || origL >= 0.5) return rgb;\n"
-    "  vec3 cap = ad_sample_ink(ac, fallback_r);\n"
+    "  if (ch > 0.08) return rgb;\n"
+    "  vec2 capCenter, capHalf;\n"
+    "  vec3 cap = ad_sample_ink(ac, rect.xy + rect.zw * 0.5, fallback_r, origL >= 0.5, capCenter, capHalf);\n"
     "  float capsuleDarkT = cap.x;\n"
-    "  int code = int(floor(clamp(cap.z, 0.0, 1.0) * 255.0 + 0.5));\n"
+    "  float capsuleBgL = cap.y;\n"
+    "  float capsuleLatch = cap.z;\n"
+    "  if (origL >= 0.5) {\n"
+    "    if (capHalf.x <= 0.0) return rgb;\n"
+    "    int code = int(floor(clamp(capsuleLatch, 0.0, 1.0) * 255.0 + 0.5));\n"
+    "    if (code < 48 || code > 95) return rgb;\n"
+    "    float bgL = capsuleBgL;\n"
+    "    if (origL < 0.94 && u_uvc.z > u_uvc.x && u_uvc.w > u_uvc.y) {\n"
+    "      vec2 samplePos = rect.xy + rect.zw * 0.5 + sample_off;\n"
+    "      if (is_icon) {\n"
+    "        for (int iy = -1; iy <= 1; iy++) {\n"
+    "          float py = clamp(samplePos.y + float(iy) * 5.0, capCenter.y - capHalf.y, capCenter.y + capHalf.y);\n"
+    "          for (int ix = -2; ix <= 2; ix++) {\n"
+    "            float px = samplePos.x + float(ix) * 4.0;\n"
+    "            if (px >= capCenter.x - capHalf.x && px <= capCenter.x + capHalf.x) {\n"
+    "              vec2 guv = vec2(px, py) * u_map.xy + u_map.zw;\n"
+    "              if (guv.x >= u_uvc.x && guv.x <= u_uvc.z && guv.y >= u_uvc.y && guv.y <= u_uvc.w) {\n"
+    "                bgL = max(bgL, mb_ink_luma(backdrop(vec2(px, py))));\n"
+    "              }\n"
+    "            }\n"
+    "          }\n"
+    "        }\n"
+    "      } else {\n"
+    "        for (int iy = -1; iy <= 1; iy++) {\n"
+    "          float py = clamp(samplePos.y + float(iy) * 5.0, capCenter.y - capHalf.y, capCenter.y + capHalf.y);\n"
+    "          for (int ix = -12; ix <= 12; ix++) {\n"
+    "            float px = samplePos.x + float(ix) * 8.0;\n"
+    "            if (px >= capCenter.x - capHalf.x && px <= capCenter.x + capHalf.x) {\n"
+    "              vec2 guv = vec2(px, py) * u_map.xy + u_map.zw;\n"
+    "              if (guv.x >= u_uvc.x && guv.x <= u_uvc.z && guv.y >= u_uvc.y && guv.y <= u_uvc.w) {\n"
+    "                bgL = max(bgL, mb_ink_luma(backdrop(vec2(px, py))));\n"
+    "              }\n"
+    "            }\n"
+    "          }\n"
+    "        }\n"
+    "      }\n"
+    "    }\n"
+    "    float liftW = smoothstep(0.03, 0.08, bgL);\n"
+    "    return mix(rgb, max(rgb, vec3(0.95)), liftW);\n"
+    "  }\n"
+    "  int code = int(floor(clamp(capsuleLatch, 0.0, 1.0) * 255.0 + 0.5));\n"
     "  if (code >= 160) {\n"
     "    float inkT = smoothstep(0.0, 1.0, capsuleDarkT);\n"
     "    float lightL = clamp(1.06 - origL, 0.68, 0.98);\n"
@@ -275,17 +345,18 @@ static const char *VS =
     "      // inked by how light what is under its glass is, looked at round the glass's middle and locally\n"
     "      // (bare, slot 23 below 0: one ink for the whole text, from its own box, held over time as its state says)\n"
     "      v_color.rgb = a_pad.w < 0.0 ? mb_bare_ink_held(a_color.rgb, a_pad.yz, mb_bare_half(-a_pad.w), mb_bare_state(a_p.z))\n"
-    "                                  : mb_adaptive_ink_at(a_color.rgb, a_pad.yz, a_pad.w * 0.5, a_rect);\n"
+    "                                  : mb_adaptive_ink_at(a_color.rgb, a_pad.yz, a_pad.w * 0.5, a_rect, a_p.zw, false);\n"
     "    } else if (kind == 10 || kind == 11) {\n"
     "      // (bare: inked by what is behind the line's or the shape's own middle (a shape's offset in p.zw), one ink for all of it)\n"
-    "      if (a_pad.w > 0.0) v_color.rgb = mb_adaptive_ink_at(a_color.rgb, a_pad.yz, a_pad.w * 0.5, a_rect);\n"
+    "      if (a_pad.w > 0.0) v_color.rgb = mb_adaptive_ink_at(a_color.rgb, a_pad.yz, a_pad.w * 0.5, a_rect, kind == 11 ? a_p.zw : vec2(0.0), true);\n"
     "      else if (a_pad.w < 0.0)\n"
     "        v_color.rgb = mb_bare_adaptive_ink_at(a_color.rgb, a_rect.xy + a_rect.zw * 0.5 + (kind == 11 ? a_p.zw : vec2(0.0)),\n"
     "                                              vec2(max(-a_pad.w * 0.5, 1.0)));\n"
     "    } else if (kind == 0 && a_pad.w < 0.0 && !tail_05) {\n"
     "      vec4 col = a_color;\n"
     "      float ch = max(max(col.r, col.g), col.b) - min(min(col.r, col.g), col.b);\n"
-    "      vec3 cap = ad_sample_ink(a_pad.yz, -a_pad.w * 0.5);\n"
+    "      vec2 capCenter, capHalf;\n"
+    "      vec3 cap = ad_sample_ink(a_pad.yz, a_rect.xy + a_rect.zw * 0.5, -a_pad.w * 0.5, false, capCenter, capHalf);\n"
     "      int code = int(floor(clamp(cap.z, 0.0, 1.0) * 255.0 + 0.5));\n"
     "      float darkT = (code >= 160) ? cap.x : 0.0;\n"
     "      if (ch <= 0.08 && luma(col.rgb) < 0.5) {\n"
@@ -2362,7 +2433,7 @@ static int image_mips(int id) {
 
 typedef struct {
   GLuint p;
-  GLint vp, origin, scale, top, map, uvc, gb, shape, rad, n, through, glight, ad_box, ad_n, img_mips;
+  GLint vp, origin, scale, top, map, uvc, gb, shape, rad, n, through, glight, ad_box, ad_n, ad_cur, img_mips;
   unsigned gen;
 } kprog;
 static kprog progs[MB_PROGS];
@@ -2891,6 +2962,7 @@ static kprog make_prog_impl(int slot, int cache_only) {
   k.glight = glGetUniformLocation(k.p, "u_glight");
   k.ad_box = glGetUniformLocation(k.p, "u_ad_box");
   k.ad_n = glGetUniformLocation(k.p, "u_ad_n");
+  k.ad_cur = glGetUniformLocation(k.p, "u_ad_cur");
   k.img_mips = glGetUniformLocation(k.p, "u_img_mips");
   // (its uniforms set as it is first used: use_prog)
   k.gen = prog_gen - 1;
@@ -4097,6 +4169,7 @@ static int ad_mode = 1;
 static double ad_cur_dt = 0.0;
 static float gad_box[MB_ADAPTIVE_MAX * 4];
 static int gad_n;
+static uint32_t ad_cur_mask;
 
 static void ad_forget(void) {
   memset(ad_slots, 0, sizeof ad_slots);
@@ -4108,6 +4181,7 @@ static void ad_forget(void) {
   ad_last_time = 0.0;
   __atomic_store_n(&ad_settling, 0, __ATOMIC_RELEASE);
   gad_n = 0;
+  ad_cur_mask = 0;
 }
 
 static void ensure_ad_tex(void) {
@@ -4342,6 +4416,52 @@ static int ad_collect_and_match(const float *f, int32_t start, int32_t end, int3
     }
   }
   return n_upd;
+}
+
+static int ad_advance_cur_mask(const float *f, int32_t start, int32_t end, const float gb[4], uint64_t serial,
+                               int reset) {
+  uint32_t mask = reset ? 0u : ad_cur_mask;
+  if (ad_mode > 0 && start < end) {
+    const float *a = f + (size_t)start * MB_INST;
+    if ((int)(a[5] + 0.5f) == 6) {
+      int merged_liquid = a[23] > 0.0f;
+      int32_t lim = merged_liquid ? (start + 1) : end;
+      for (int32_t i = start; i < lim; i++) {
+        const float *b = f + (size_t)i * MB_INST;
+        if ((int)(b[5] + 0.5f) != 6) continue;
+        if (!merged_liquid && b[23] > 0.0f) continue;
+        int is_clear = (b[7] <= 0.1f && b[11] < 0.12f);
+        if (b[14] >= -0.5f || is_clear) continue;
+        float lum = 0.2126f * b[8] + 0.7152f * b[9] + 0.0722f * b[10];
+        int is_dark = (b[11] >= 0.05f && lum < 0.35f) ? (b[11] > 0.42f ? 2 : 1) : 0;
+        float cx = merged_liquid ? (gb[0] + gb[2]) * 0.5f : (b[0] + b[2] * 0.5f);
+        float cy = merged_liquid ? (gb[1] + gb[3]) * 0.5f : (b[1] + b[3] * 0.5f);
+        int sid = -1;
+        for (int s = 0; s < MB_ADAPTIVE_MAX; s++) {
+          if (ad_slots[s].active && ad_slots[s].seen_serial == serial &&
+              ((ad_slots[s].is_dark > 0) == (is_dark > 0)) &&
+              hypotf(cx - ad_slots[s].cx, cy - ad_slots[s].cy) <= 2.0f) {
+            sid = s;
+            break;
+          }
+        }
+        if (sid >= 0) {
+          for (int p = 0; p < MB_ADAPTIVE_MAX; p++) {
+            if ((mask & (1u << p)) && ad_slots[p].active &&
+                hypotf(cx - ad_slots[p].cx, cy - ad_slots[p].cy) <= 2.0f) {
+              mask &= ~(1u << p);
+            }
+          }
+          mask |= (1u << sid);
+        }
+      }
+    }
+  }
+  if (mask != ad_cur_mask) {
+    ad_cur_mask = mask;
+    return 1;
+  }
+  return 0;
 }
 
 typedef struct {
@@ -5963,6 +6083,7 @@ static void use_prog(int group) {
   }
   if (k->ad_box >= 0) glUniform4fv(k->ad_box, MB_ADAPTIVE_MAX, gad_box);
   if (k->ad_n >= 0) glUniform1i(k->ad_n, gad_n);
+  if (k->ad_cur >= 0) glUniform1i(k->ad_cur, (int)ad_cur_mask);
 }
 
 // the main programs' state (after the passes)
@@ -6728,6 +6849,7 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
     memset(ggb, 0, sizeof ggb);
     gn = 0;
     gthrough = 0.0f;
+    ad_cur_mask = 0;
     ad_fill_uniforms();
     main_state();
     if (cut_on) {
@@ -7093,6 +7215,7 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
         end++;
       }
       if (tid < 0) {
+        int new_capture = (tid != bound);
         glass_drawn = 1;
         if (!levels_sized) {
           levels_sized = 1;
@@ -7173,6 +7296,7 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
           }
         }
         if (shows) {
+          if (bdepth == 0 && ad_advance_cur_mask(fbuf, start, end, ggb, ad_frame_serial, new_capture)) prog_gen++;
           // merged liquid (merge > 0): the group as one shape, drawn once; unmerged liquid and frosted: each instance
           int merged_liquid = kind == 6 && fbuf[start * MB_INST + 23] > 0.0f;
           use_prog(grp);
