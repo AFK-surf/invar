@@ -1756,6 +1756,15 @@ fn Ctx::paint_node(self : Ctx, i : Int, alpha_in : Double) -> Unit {
     // clear: a border seen through is over what is behind the box, as one drawn with its ground is, never over the
     // box's own ground: a panel's line over its white was a pale ring round it on a dimmed page)
     self.emit_rect(n.x, n.y, n.fw, n.fh, n.radius, bg, if n.dashed { 0.0 } else { n.border_w }, if border_over { 0L } else { border_c }, alpha)
+    if border_over && !n.dashed && (bg & 0xFFL) != 0L {
+      // Encode Pass 2 ring alpha as negative c2.a so shaders apply exact Porter-Duff inverse coverage compensation
+      // without affecting unsplit leaf boxes that have a transparent border (c2.a == 0).
+      let ring_c = over(bg, border_c)
+      let ring_a = (ring_c & 0xFFL).to_double() / 255.0 * alpha
+      if ring_a > 0.0 {
+        self.inst[(self.ninst - 1) * inst_size + 15] = -ring_a
+      }
+    }
     self.notch_last(n)
     self.corners_last(n)
     if n.dashed && n.border_w > 0.0 && !border_over {

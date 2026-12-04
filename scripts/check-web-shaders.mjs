@@ -2216,6 +2216,77 @@ function buildHtmlPage(programs) {
           pushVec('V21 custom fragment shader + RGBA16F ping-pong + u_flip top-left UV parity', csOk, csGot,
             'f16=1, tl=(128,128,<40), trB>=215, blG>=215');
 
+          // V22: 2-pass border_over / edge_after Porter-Duff inverse compensation parity vs single-pass
+          // (opaque, semi-transparent bg + opaque/translucent border, rounded parent clip cover<1, plus leaf transparent AA)
+          let maxDiff1x = 0, maxDiff2x = 0, leafMid1x = 0;
+          const bCards = [
+            [242 / 255, 1.0, 242 / 255, 1.0, false],
+            [242 / 255, 1.0, 40 / 255, 1.0, false],
+            [242 / 255, 0.5, 40 / 255, 1.0, false],
+            [242 / 255, 0.3, 123 / 255, 0.51, false],
+            [242 / 255, 0.5, 40 / 255, 1.0, true],
+          ];
+          for (const sc of [1.0, 2.0]) {
+            const rw = Math.round(160 * sc), rh = Math.round(120 * sc);
+            canvas.width = rw;
+            canvas.height = rh;
+            gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+            gl.viewport(0, 0, rw, rh);
+            gl.useProgram(monoP);
+            gl.uniform2f(um('u_vp'), 160.0, 120.0);
+            gl.uniform1f(um('u_scale'), sc);
+            gl.uniform1f(um('u_top'), rh);
+            gl.clearColor(25 / 255, 25 / 255, 25 / 255, 1.0);
+            gl.clear(gl.COLOR_BUFFER_BIT);
+            gl.enable(gl.BLEND);
+            gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+            const drawBox = (x, y, w, h, r, bg, aBg, bc, aBc, rclip) => {
+              resetAttrs();
+              gl.vertexAttrib4f(0, x, y, w, h);
+              gl.vertexAttrib4f(1, r, 0.0, 1.0, 0.0);
+              gl.vertexAttrib4f(2, bg, bg, bg, aBg);
+              gl.vertexAttrib4f(3, bc, bc, bc, aBc);
+              gl.vertexAttrib4f(9, r, r, r, r);
+              if (rclip) {
+                gl.vertexAttrib4f(4, x + 0.5, y + 0.5, x + w - 0.5, y + h - 0.5);
+                gl.vertexAttrib4f(6, r + 1.0, r + 1.0, r + 1.0, r + 1.0);
+              }
+              gl.drawArrays(gl.TRIANGLES, 0, 6);
+            };
+            for (let i = 0; i < bCards.length; i++) {
+              const x = 4.0 + i * 30.0;
+              const [bg, bga, oc, oca, rc] = bCards[i];
+              drawBox(x, 6.0, 26.0, 28.0, 7.0, bg, bga, 0.0, -oca, rc);
+              drawBox(x, 6.0, 26.0, 28.0, 7.0, 0.0, 0.0, oc, oca, rc);
+              drawBox(x, 42.0, 26.0, 28.0, 7.0, bg, bga, oc, oca, rc);
+            }
+            // Leaf transparent border (bw=1, c2.a=0, no Pass 2)
+            drawBox(10.5, 80.0, 30.0, 30.0, 8.0, 242 / 255, 1.0, 0.0, 0.0, false);
+            const buf = new Uint8Array(rw * rh * 4);
+            gl.readPixels(0, 0, rw, rh, gl.RGBA, gl.UNSIGNED_BYTE, buf);
+            let md = 0;
+            const yTop = Math.round(4 * sc), yBot = Math.round(40 * sc), bh = Math.round(32 * sc);
+            for (let dy = 0; dy < bh; dy++) {
+              const rTop = rh - 1 - (yTop + dy);
+              const rBot = rh - 1 - (yBot + dy);
+              for (let x = 0; x < rw; x++) {
+                const d = Math.abs(buf[(rTop * rw + x) * 4] - buf[(rBot * rw + x) * 4]);
+                if (d > md) md = d;
+              }
+            }
+            if (sc === 1.0) {
+              maxDiff1x = md;
+              leafMid1x = buf[((rh - 1 - 95) * rw + 11) * 4];
+            } else {
+              maxDiff2x = md;
+            }
+          }
+          canvas.width = Ws;
+          canvas.height = Hs;
+          pushVec('V22 2-pass border_over Porter-Duff inverse compensation parity (opaque, semi-bg, rclip, leaf AA)',
+            maxDiff1x <= 1 && maxDiff2x <= 1 && leafMid1x >= 120 && leafMid1x <= 148,
+            [maxDiff1x, maxDiff2x, leafMid1x],
+            'maxDiff1x<=1, maxDiff2x<=1, leafMid1x in [120,148]');
           gl.deleteFramebuffer(pqFbo);
           gl.deleteTexture(pqTex);
           gl.deleteFramebuffer(layerFbo);
@@ -2234,7 +2305,7 @@ function buildHtmlPage(programs) {
     }
 
     report = {
-      ok: passed === programs.length && drawPassed === drawChecks.length && drawChecks.length > 0 && vectorsPassed === vectorResults.length && vectorResults.length === 23,
+      ok: passed === programs.length && drawPassed === drawChecks.length && drawChecks.length > 0 && vectorsPassed === vectorResults.length && vectorResults.length === 24,
       passed,
       total: programs.length,
       drawPassed,
@@ -2356,7 +2427,7 @@ runCheck()
     if (JSON_MODE) {
       process.stdout.write(JSON.stringify(report, null, 2) + '\n');
     } else {
-      console.log(`WebGL2 Shader Gate (${report.passed}/${report.total} compile/link, ${report.drawPassed || 0}/${report.drawTotal || 0} draw/readPixels, ${report.vectorsPassed || 0}/${report.vectorsTotal || 0} V1..V20) — ${report.ok ? 'PASS' : 'FAIL'}`);
+      console.log(`WebGL2 Shader Gate (${report.passed}/${report.total} compile/link, ${report.drawPassed || 0}/${report.drawTotal || 0} draw/readPixels, ${report.vectorsPassed || 0}/${report.vectorsTotal || 0} V1..V22) — ${report.ok ? 'PASS' : 'FAIL'}`);
       if (report.renderer) console.log(`  renderer: ${report.renderer}`);
       if (report.version) console.log(`  version : ${report.version}`);
       for (const r of report.results || []) {
