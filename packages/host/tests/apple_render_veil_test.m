@@ -27,7 +27,7 @@ static int failed;
   do {                                                                \
     if (!(c)) {                                                       \
       fprintf(stderr, "%s:%d: failed: %s\n", __FILE__, __LINE__, #c); \
-      failed = 1;                                                     \
+      failed++;                                                       \
     }                                                                 \
   } while (0)
 

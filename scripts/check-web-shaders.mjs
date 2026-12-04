@@ -1807,6 +1807,127 @@ function buildHtmlPage(programs) {
           gl.vertexAttrib4f(13, 0.0, 0.0, 0.0, 0.0);
           gl.deleteProgram(frostP);
         }
+
+        // V18: Surface layers on WebGL2 via FS(ONE_KIND=-1) (VS_AD):
+        // (1) kind == 16 linear gradient endpoints, midpoint, rounded corner clip, and fractional-edge grow=1.0 AA fringe;
+        // (2) kind == 2 inset shadow (v_c2.x = -1.0) sharp top highlight (zero side leak) and soft inset shadow (zero outer leak).
+        {
+          const monoItem = programs.find((p) => p.name === 'FS(ONE_KIND=-1)');
+          const monoP = mkProg(monoItem);
+          const um = (n) => gl.getUniformLocation(monoP, n);
+          const Ws = 320, Hs = 240, Ss = 2.0;
+          canvas.width = Ws;
+          canvas.height = Hs;
+          gl.viewport(0, 0, Ws, Hs);
+          gl.useProgram(monoP);
+          gl.enable(gl.BLEND);
+          gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+          gl.uniform2f(um('u_vp'), 160.0, 120.0);
+          gl.uniform2f(um('u_origin'), 0.0, 0.0);
+          gl.uniform1f(um('u_scale'), Ss);
+          gl.uniform1f(um('u_top'), Hs);
+          gl.uniform1i(um('u_ad_n'), 0);
+          if (um('u_img')) gl.uniform1i(um('u_img'), 1);
+          if (um('u_bd')) gl.uniform1i(um('u_bd'), 2);
+          if (um('u_segs')) gl.uniform1i(um('u_segs'), 3);
+          if (um('u_ad')) gl.uniform1i(um('u_ad'), 4);
+          if (um('u_veil')) gl.uniform1i(um('u_veil'), 5);
+          if (um('u_atlas')) gl.uniform1i(um('u_atlas'), 6);
+          const resetAttrs = () => {
+            gl.vertexAttrib4f(4, 0.0, 0.0, 1e9, 1e9);
+            gl.vertexAttrib4f(5, 0.0, 0.0, 0.0, 0.0);
+            gl.vertexAttrib4f(6, 0.0, 0.0, 0.0, 0.0);
+            gl.vertexAttrib4f(7, 0.0, 0.0, 0.0, 0.0);
+            gl.vertexAttrib4f(8, 0.0, 0.0, 0.0, 0.0);
+            gl.vertexAttrib4f(9, 0.0, 0.0, 0.0, 0.0);
+            gl.vertexAttrib4f(10, 0.0, 0.0, 1e9, 1e9);
+            gl.vertexAttrib4f(11, 0.0, 0.0, 0.0, 0.0);
+            gl.vertexAttrib4f(12, 0.0, 0.0, 0.0, 0.0);
+            gl.vertexAttrib4f(13, 0.0, 0.0, 0.0, 0.0);
+            gl.vertexAttrib4f(14, 0.0, 0.0, 0.0, 0.0);
+          };
+          const readPx = () => {
+            const buf = new Uint8Array(Ws * Hs * 4);
+            gl.readPixels(0, 0, Ws, Hs, gl.RGBA, gl.UNSIGNED_BYTE, buf);
+            return (px, py) => {
+              const i = ((Hs - 1 - py) * Ws + px) * 4;
+              return [buf[i], buf[i + 1], buf[i + 2], buf[i + 3]];
+            };
+          };
+
+          // 1a. kind == 16 vertical red->blue gradient at y=20.30 (40.6px): row py=40 (center 40.5px, 0.1px outside top)
+          // requires VS_AD grow=1.0 to rasterize the anti-aliased fringe.
+          gl.clearColor(0, 0, 0, 1);
+          gl.clear(gl.COLOR_BUFFER_BIT);
+          resetAttrs();
+          gl.vertexAttrib4f(0, 20.0, 20.30, 80.0, 40.0);
+          gl.vertexAttrib4f(1, 0.0, 16.0, 0.0, 0.0);
+          gl.vertexAttrib4f(2, 1.0, 0.0, 0.0, 1.0);
+          gl.vertexAttrib4f(3, 0.0, 0.0, 1.0, 1.0);
+          gl.vertexAttrib4f(5, 0.0, 0.0, 1.0, 0.0);
+          gl.drawArrays(gl.TRIANGLES, 0, 6);
+          const atGrad = readPx();
+          const gFringe = atGrad(120, 40)[0];
+          const gTop = atGrad(120, 44);
+          const gMid = atGrad(120, 81);
+          const gBot = atGrad(120, 118);
+
+          // 1b. kind == 16 rounded rect (r=12): outer corner stays black, interior is shaded
+          gl.clearColor(0, 0, 0, 1);
+          gl.clear(gl.COLOR_BUFFER_BIT);
+          resetAttrs();
+          gl.vertexAttrib4f(0, 20.0, 20.0, 80.0, 40.0);
+          gl.vertexAttrib4f(1, 12.0, 16.0, 0.0, 0.0);
+          gl.vertexAttrib4f(2, 1.0, 0.0, 0.0, 1.0);
+          gl.vertexAttrib4f(3, 0.0, 0.0, 1.0, 1.0);
+          gl.vertexAttrib4f(5, 0.0, 0.0, 1.0, 0.0);
+          gl.vertexAttrib4f(9, 12.0, 12.0, 12.0, 12.0);
+          gl.drawArrays(gl.TRIANGLES, 0, 6);
+          const atRnd = readPx();
+          const gCornerOut = atRnd(42, 42)[0];
+
+          // 2a. kind == 2 sharp inset top highlight (c2=(-1, 0, 1.0, 0), blur=0): top edge lit, side & center 0
+          gl.clearColor(0, 0, 0, 1);
+          gl.clear(gl.COLOR_BUFFER_BIT);
+          resetAttrs();
+          gl.vertexAttrib4f(0, 20.0, 20.0, 80.0, 40.0);
+          gl.vertexAttrib4f(1, 8.0, 2.0, 0.0, 0.0);
+          gl.vertexAttrib4f(2, 1.0, 1.0, 1.0, 1.0);
+          gl.vertexAttrib4f(3, -1.0, 0.0, 1.0, 0.0);
+          gl.vertexAttrib4f(9, 8.0, 8.0, 8.0, 8.0);
+          gl.drawArrays(gl.TRIANGLES, 0, 6);
+          const atSharp = readPx();
+          const inSharpTop = atSharp(120, 40)[0];
+          const inSharpSide = atSharp(40, 80)[0];
+          const inSharpMid = atSharp(120, 80)[0];
+
+          // 2b. kind == 2 soft inset shadow (c2=(-1, 0, 4.0, 0), sigma=2.0): inside top shaded, outside 0
+          gl.clearColor(0, 0, 0, 1);
+          gl.clear(gl.COLOR_BUFFER_BIT);
+          resetAttrs();
+          gl.vertexAttrib4f(0, 20.0, 20.0, 80.0, 40.0);
+          gl.vertexAttrib4f(1, 8.0, 2.0, 0.0, 2.0);
+          gl.vertexAttrib4f(2, 1.0, 1.0, 1.0, 1.0);
+          gl.vertexAttrib4f(3, -1.0, 0.0, 4.0, 0.0);
+          gl.vertexAttrib4f(9, 8.0, 8.0, 8.0, 8.0);
+          gl.drawArrays(gl.TRIANGLES, 0, 6);
+          const atSoft = readPx();
+          const inSoftTop = atSoft(120, 44)[0];
+          const inSoftOut = atSoft(120, 36)[0];
+
+          const v18Ok =
+            gFringe >= 85 && gFringe <= 125 &&
+            gTop[0] >= 230 && gTop[2] <= 25 &&
+            gMid[0] >= 115 && gMid[0] <= 140 && gMid[2] >= 115 && gMid[2] <= 140 &&
+            gBot[2] >= 230 && gBot[0] <= 25 &&
+            gCornerOut === 0 &&
+            inSharpTop >= 230 && inSharpSide <= 2 && inSharpMid === 0 &&
+            inSoftTop >= 100 && inSoftOut === 0;
+          pushVec('V18 surface layers (kind 16 gradient + VS_AD grow AA fringe, kind 2 sharp & soft inset shadow)', v18Ok,
+            [gFringe, gTop[0], gMid[0], gMid[2], gBot[2], gCornerOut, inSharpTop, inSharpSide, inSharpMid, inSoftTop, inSoftOut],
+            'fringe [85..125], topR>=230, midRB [115..140], botB>=230, cornerOut==0, sharpTop>=230/side<=2/mid==0, softTop>=100/out==0');
+          gl.deleteProgram(monoP);
+        }
       }
 
       gl.deleteTexture(bdTex);
@@ -1819,7 +1940,7 @@ function buildHtmlPage(programs) {
     }
 
     report = {
-      ok: passed === programs.length && drawPassed === drawChecks.length && drawChecks.length > 0 && vectorsPassed === vectorResults.length && vectorResults.length === 19,
+      ok: passed === programs.length && drawPassed === drawChecks.length && drawChecks.length > 0 && vectorsPassed === vectorResults.length && vectorResults.length === 20,
       passed,
       total: programs.length,
       drawPassed,
@@ -1941,7 +2062,7 @@ runCheck()
     if (JSON_MODE) {
       process.stdout.write(JSON.stringify(report, null, 2) + '\n');
     } else {
-      console.log(`WebGL2 Shader Gate (${report.passed}/${report.total} compile/link, ${report.drawPassed || 0}/${report.drawTotal || 0} draw/readPixels, ${report.vectorsPassed || 0}/${report.vectorsTotal || 0} V1..V17) — ${report.ok ? 'PASS' : 'FAIL'}`);
+      console.log(`WebGL2 Shader Gate (${report.passed}/${report.total} compile/link, ${report.drawPassed || 0}/${report.drawTotal || 0} draw/readPixels, ${report.vectorsPassed || 0}/${report.vectorsTotal || 0} V1..V18) — ${report.ok ? 'PASS' : 'FAIL'}`);
       if (report.renderer) console.log(`  renderer: ${report.renderer}`);
       if (report.version) console.log(`  version : ${report.version}`);
       for (const r of report.results || []) {

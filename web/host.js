@@ -477,8 +477,11 @@
   }
 
   // ---- WebGL2 renderer ----
+  // Shared vertex-shader body builder so VS and VS_AD stay in lockstep on geometry, grow, rotation, and fades.
   const VS = `#version 300 es
-  layout(location=0) in vec4 a_rect;
+${makeVSBody('', '')}`;
+  function makeVSBody(adDecls, adBlock) {
+    return `  layout(location=0) in vec4 a_rect;
   layout(location=1) in vec4 a_p;
   layout(location=2) in vec4 a_color;
   layout(location=3) in vec4 a_c2;
@@ -495,7 +498,7 @@
   layout(location=14) in vec4 a_fadex;
   uniform vec2 u_vp;
   uniform vec2 u_origin;
-  uniform vec4 u_gb;
+  uniform vec4 u_gb;${adDecls}
   flat out vec4 v_rot;
   flat out vec4 v_rect; flat out vec4 v_p; flat out vec4 v_color; flat out vec4 v_c2; flat out vec4 v_clip; flat out vec4 v_pad;
   flat out vec4 v_rc; flat out vec4 v_rs; flat out vec4 v_rr; flat out vec4 v_oclip; flat out vec4 v_orc; flat out vec4 v_ors;
@@ -526,7 +529,7 @@
     vec2 rel = at - u_origin;
     gl_Position = vec4(rel.x / u_vp.x * 2.0 - 1.0, 1.0 - rel.y / u_vp.y * 2.0, 0.0, 1.0);
     v_rot = vrot;
-    v_rect = a_rect; v_p = a_p; v_color = a_color; v_c2 = a_c2; v_clip = a_clip; v_pad = a_pad; v_rc = a_rc; v_rs = a_rs; v_rr = a_rr;
+    v_rect = a_rect; v_p = a_p; v_color = a_color; v_c2 = a_c2; v_clip = a_clip; v_pad = a_pad; v_rc = a_rc; v_rs = a_rs; v_rr = a_rr;${adBlock}
     // (a glyph's p.x, which it has no use for: how it is turned, for its texels taken whole where it is not)
     if (kind == 1 || kind == 3 || kind == 7) v_p.x = a_rot.x;
     if (kind == 4 && a_pad.z > 0.5) v_pad.x = a_rot.w;
@@ -535,6 +538,7 @@
     v_ramp = vec4(a_fadex.y > 0.0 ? (cq.x - a_fadex.x) / a_fadex.y : 2.0, a_fade.y > 0.0 ? (cq.y - a_fade.x) / a_fade.y : 2.0,
       a_fadex.w > 0.0 ? (a_fadex.z - cq.x) / a_fadex.w : 2.0, a_fade.w > 0.0 ? (a_fade.z - cq.y) / a_fade.w : 2.0);
   }`;
+  }
   const CORNERS = `
   // corner.sl begin (scripts/chk corner-sl: not edited here)
   #define float2 vec2
@@ -901,25 +905,7 @@
 `;
   // Adaptive-ink vertex shader for kinds that resolve adaptive / bare ink (0, 7, 10, 11, -1): computes ink once on the
   // two provoking vertices (vid == 2 || vid == 5 in WebGL2 / GLES3) instead of per-fragment.
-  const VS_AD = `#version 300 es
-  layout(location=0) in vec4 a_rect;
-  layout(location=1) in vec4 a_p;
-  layout(location=2) in vec4 a_color;
-  layout(location=3) in vec4 a_c2;
-  layout(location=4) in vec4 a_clip;
-  layout(location=5) in vec4 a_pad;
-  layout(location=6) in vec4 a_rc;
-  layout(location=7) in vec4 a_rs;
-  layout(location=8) in vec4 a_rot;
-  layout(location=9) in vec4 a_rr;
-  layout(location=10) in vec4 a_oclip;
-  layout(location=11) in vec4 a_orc;
-  layout(location=12) in vec4 a_ors;
-  layout(location=13) in vec4 a_fade;
-  layout(location=14) in vec4 a_fadex;
-  uniform vec2 u_vp;
-  uniform vec2 u_origin;
-  uniform vec4 u_gb;
+  const VS_AD_DECLS = `
   uniform highp sampler2D u_bd;
   uniform vec4 u_map;
   uniform vec4 u_uvc;
@@ -1089,34 +1075,8 @@
   // (the state of bare words whose slot the host put in p.z, as -(slot + 1); none: a = 0)
   vec4 mb_bare_state(float pz) {
     return pz < 0.0 ? texelFetch(u_veil, ivec2(int(-pz + 0.5) - 1, 0), 0) : vec4(0.0);
-  }
-  flat out vec4 v_rot;
-  flat out vec4 v_rect; flat out vec4 v_p; flat out vec4 v_color; flat out vec4 v_c2; flat out vec4 v_clip; flat out vec4 v_pad;
-  flat out vec4 v_rc; flat out vec4 v_rs; flat out vec4 v_rr; flat out vec4 v_oclip; flat out vec4 v_orc; flat out vec4 v_ors;
-  out vec4 v_ramp;
-  void main() {
-    int vid = gl_VertexID;
-    vec2 corner = vec2((vid == 1 || vid == 4 || vid == 5) ? 1.0 : 0.0, (vid == 2 || vid == 3 || vid == 5) ? 1.0 : 0.0);
-    int kind = int(a_p.y + 0.5);
-    bool merged_liquid = kind == 6 && a_pad.w > 0.0;
-    bool tail_05 = (kind == 0 || kind == 5) && a_pad.w < -0.5 && a_pad.w > -2.5 && a_pad.y == 0.0 && a_pad.z == 0.0;
-    float grow = kind == 2 ? a_p.w * 3.0 + 2.0 : (kind == 6 && a_pad.w <= 0.0) ? ((a_pad.w < -0.5) ? 9.0 : 2.0) : (tail_05 ? 9.0 : ((kind == 0 || kind == 4 || kind == 5 || kind == 8) ? 1.0 : 0.0));
-    vec2 pos = a_rect.xy - grow + corner * (a_rect.zw + 2.0 * grow);
-    if (merged_liquid) pos = mix(u_gb.xy, u_gb.zw, corner);
-    if (kind == 12) pos = vec2(0.0);
-    vec2 at = pos;
-    vec4 vrot = vec4(0.0);
-    if (a_rot.x != 0.0) {
-      float c = cos(a_rot.x), s = sin(a_rot.x);
-      vec2 d = pos - a_rot.yz;
-      at = a_rot.yz + vec2(c * d.x - s * d.y, s * d.x + c * d.y);
-      float k = a_rot.w > 0.5 ? 2.0 : 1.0;
-      vrot = vec4(c * k, s * k, a_rot.yz);
-    }
-    vec2 rel = at - u_origin;
-    gl_Position = vec4(rel.x / u_vp.x * 2.0 - 1.0, 1.0 - rel.y / u_vp.y * 2.0, 0.0, 1.0);
-    v_rot = vrot;
-    v_rect = a_rect; v_p = a_p; v_color = a_color; v_c2 = a_c2; v_clip = a_clip; v_pad = a_pad; v_rc = a_rc; v_rs = a_rs; v_rr = a_rr;
+  }`;
+  const VS_AD_BODY = `
     if (vid == 2 || vid == 5) {
       if (kind == 7) {
         // inked by how light what is under its glass is, looked at round the glass's middle and locally
@@ -1145,14 +1105,9 @@
         }
         v_color = col;
       }
-    }
-    if (kind == 1 || kind == 3 || kind == 7) v_p.x = a_rot.x;
-    if (kind == 4 && a_pad.z > 0.5) v_pad.x = a_rot.w;
-    v_oclip = a_oclip; v_orc = a_orc; v_ors = a_ors;
-    vec2 cq = a_rot.w > 0.5 ? at : pos;
-    v_ramp = vec4(a_fadex.y > 0.0 ? (cq.x - a_fadex.x) / a_fadex.y : 2.0, a_fade.y > 0.0 ? (cq.y - a_fade.x) / a_fade.y : 2.0,
-      a_fadex.w > 0.0 ? (a_fadex.z - cq.x) / a_fadex.w : 2.0, a_fade.w > 0.0 ? (a_fade.z - cq.y) / a_fade.w : 2.0);
-  }`;
+    }`;
+  const VS_AD = `#version 300 es
+${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
   const FS = `#version 300 es
   precision highp float;
   precision highp int;

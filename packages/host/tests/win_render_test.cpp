@@ -1278,6 +1278,63 @@ static int run_warp_smoke(void) {
     mb_render_present(d_inst, 0, 0.08, 0.08, 0.08);
   }
 
+  // V16-Surface-Layers: D3D11 WARP pixel regression for kind == 16 linear gradient (endpoints, midpoint, rounded clip,
+  // fractional-edge grow=1.0 AA fringe) and kind == 2 inset shadow (c2.x < -0.5: sharp top highlight & soft inset shadow).
+  {
+    const int W = 320, H = 240;
+    static uint8_t sbuf[320 * 240 * 4];
+    double s_inst[2 * INST_SIZE];
+    auto at_px = [&](int px, int py) -> const uint8_t * {
+      return sbuf + ((size_t)py * (size_t)W + (size_t)px) * 4u;
+    };
+
+    // 1a. kind == 16 vertical red->blue gradient at y=20.30 (40.6px): row py=40 checks grow=1.0 AA fringe
+    int ns = 0;
+    push_inst(s_inst, &ns, 20.0, 20.30, 80.0, 40.0, 0.0, 16.0, 0.0, 0.0,
+              1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0, 0.0);
+    if (!render_rgba(s_inst, ns, 0.0, 0.0, 0.0, 2.0, W, H, sbuf)) return 0;
+    int g_fringe = at_px(120, 40)[0];
+    int g_top_r = at_px(120, 44)[0], g_top_b = at_px(120, 44)[2];
+    int g_mid_r = at_px(120, 81)[0], g_mid_b = at_px(120, 81)[2];
+    int g_bot_r = at_px(120, 118)[0], g_bot_b = at_px(120, 118)[2];
+
+    // 1b. kind == 16 rounded rect (r=12): outer corner stays black
+    ns = 0;
+    push_inst(s_inst, &ns, 20.0, 20.0, 80.0, 40.0, 12.0, 16.0, 0.0, 0.0,
+              1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0, 0.0);
+    if (!render_rgba(s_inst, ns, 0.0, 0.0, 0.0, 2.0, W, H, sbuf)) return 0;
+    int g_corner_out = at_px(42, 42)[0];
+
+    // 2a. kind == 2 sharp inset top highlight (c2=(-1, 0, 1.0, 0), blur=0): top lit, side & mid 0
+    ns = 0;
+    push_inst(s_inst, &ns, 20.0, 20.0, 80.0, 40.0, 8.0, 2.0, 0.0, 0.0,
+              1.0, 1.0, 1.0, 1.0, -1.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+    if (!render_rgba(s_inst, ns, 0.0, 0.0, 0.0, 2.0, W, H, sbuf)) return 0;
+    int in_sharp_top = at_px(120, 40)[0];
+    int in_sharp_side = at_px(40, 80)[0];
+    int in_sharp_mid = at_px(120, 80)[0];
+
+    // 2b. kind == 2 soft inset shadow (c2=(-1, 0, 4.0, 0), sigma=2.0): inside top shaded, outside 0
+    ns = 0;
+    push_inst(s_inst, &ns, 20.0, 20.0, 80.0, 40.0, 8.0, 2.0, 0.0, 2.0,
+              1.0, 1.0, 1.0, 1.0, -1.0, 0.0, 4.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+    if (!render_rgba(s_inst, ns, 0.0, 0.0, 0.0, 2.0, W, H, sbuf)) return 0;
+    int in_soft_top = at_px(120, 44)[0];
+    int in_soft_out = at_px(120, 36)[0];
+
+    int v16_ok = (g_fringe >= 85 && g_fringe <= 125) &&
+                 (g_top_r >= 230 && g_top_b <= 25) &&
+                 (g_mid_r >= 115 && g_mid_r <= 140 && g_mid_b >= 115 && g_mid_b <= 140) &&
+                 (g_bot_b >= 230 && g_bot_r <= 25) &&
+                 (g_corner_out == 0) &&
+                 (in_sharp_top >= 230 && in_sharp_side <= 2 && in_sharp_mid == 0) &&
+                 (in_soft_top >= 100 && in_soft_out == 0);
+    printf("  [%s] V16-Surface-Layers: fringe=%d topR=%d mid=(%d,%d) botB=%d corner=%d sharp=(%d,%d,%d) soft=(%d,%d)\n",
+           v16_ok ? "PASS" : "FAIL", g_fringe, g_top_r, g_mid_r, g_mid_b, g_bot_b, g_corner_out,
+           in_sharp_top, in_sharp_side, in_sharp_mid, in_soft_top, in_soft_out);
+    ok &= v16_ok;
+  }
+
   // V14-Catmull-Rom-Picture: exercise kind == 4 mb_sample_pic on 1:1, upscale (9-tap), downscale 0.5x & 0.25x (25-tap + CR mips)
   {
     ID3D11Device *d = (ID3D11Device *)mb_render_device();
