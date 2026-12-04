@@ -2132,6 +2132,75 @@ int main(void) {
                  bright_dk, dark_dk, bright_lt, patch_dk, overlap_lt, overlap_lt_rd);
         }
       }
+
+      // Surface layers: kind == 16 linear gradient (endpoints, midpoint, rounded clip, fractional-edge grow=1.0 AA
+      // fringe) and kind == 2 inset shadow (c2.x < -0.5: sharp top highlight with zero side leak & soft inset shadow).
+      {
+        int f0 = failed;
+        double sl[MB_INST];
+        // 1a. kind == 16 vertical red->blue gradient at (20, 20.30, 80, 40) @ 2x
+        rect_at(sl, 20.0, 20.30, 80.0, 40.0, 16, 1.0, 0.0, 0.0, 0, 150.0, 300.0);
+        sl[12] = 0.0; sl[13] = 0.0; sl[14] = 1.0; sl[15] = 1.0;
+        sl[21] = 0.0; sl[22] = 1.0;
+        glass_forget(); gl_adaptive_reset(); canvas_lost();
+        gl_present(sl, 1, 0.0, 0.0, 0.0);
+        unsigned char *pg = pixels_of_fb(test_fb);
+        size_t o_fringe = ((size_t)(fb_h - 1 - 40) * (size_t)fb_w + 120) * 4;
+        size_t o_top = ((size_t)(fb_h - 1 - 44) * (size_t)fb_w + 120) * 4;
+        size_t o_mid = ((size_t)(fb_h - 1 - 81) * (size_t)fb_w + 120) * 4;
+        size_t o_bot = ((size_t)(fb_h - 1 - 118) * (size_t)fb_w + 120) * 4;
+        int g_fringe = pg[o_fringe];
+        int g_top_r = pg[o_top], g_top_b = pg[o_top + 2];
+        int g_mid_r = pg[o_mid], g_mid_b = pg[o_mid + 2];
+        int g_bot_r = pg[o_bot], g_bot_b = pg[o_bot + 2];
+        free(pg);
+        CHECK(g_fringe >= 85 && g_fringe <= 125);
+        CHECK(g_top_r >= 230 && g_top_b <= 25);
+        CHECK(g_mid_r >= 115 && g_mid_r <= 140 && g_mid_b >= 115 && g_mid_b <= 140);
+        CHECK(g_bot_b >= 230 && g_bot_r <= 25);
+
+        // 1b. kind == 16 rounded rect (r=12): outer corner stays black
+        rect_at(sl, 20.0, 20.0, 80.0, 40.0, 16, 1.0, 0.0, 0.0, 0, 150.0, 300.0);
+        sl[4] = 12.0; sl[36] = sl[37] = sl[38] = sl[39] = 12.0;
+        sl[12] = 0.0; sl[13] = 0.0; sl[14] = 1.0; sl[15] = 1.0;
+        sl[21] = 0.0; sl[22] = 1.0;
+        glass_forget(); canvas_lost();
+        gl_present(sl, 1, 0.0, 0.0, 0.0);
+        unsigned char *pr = pixels_of_fb(test_fb);
+        int g_corner = pr[((size_t)(fb_h - 1 - 42) * (size_t)fb_w + 42) * 4];
+        free(pr);
+        CHECK(g_corner == 0);
+
+        // 2a. kind == 2 sharp inset top highlight (c2=(-1, 0, 1.0, 0), blur=0)
+        rect_at(sl, 20.0, 20.0, 80.0, 40.0, 2, 1.0, 1.0, 1.0, 0, 150.0, 300.0);
+        sl[4] = 8.0; sl[36] = sl[37] = sl[38] = sl[39] = 8.0;
+        sl[12] = -1.0; sl[13] = 0.0; sl[14] = 1.0; sl[15] = 0.0;
+        glass_forget(); canvas_lost();
+        gl_present(sl, 1, 0.0, 0.0, 0.0);
+        unsigned char *ps = pixels_of_fb(test_fb);
+        int in_sharp_top = ps[((size_t)(fb_h - 1 - 40) * (size_t)fb_w + 120) * 4];
+        int in_sharp_side = ps[((size_t)(fb_h - 1 - 80) * (size_t)fb_w + 40) * 4];
+        int in_sharp_mid = ps[((size_t)(fb_h - 1 - 80) * (size_t)fb_w + 120) * 4];
+        free(ps);
+        CHECK(in_sharp_top >= 230 && in_sharp_side <= 2 && in_sharp_mid == 0);
+
+        // 2b. kind == 2 soft inset shadow (c2=(-1, 0, 4.0, 0), sigma=2.0)
+        rect_at(sl, 20.0, 20.0, 80.0, 40.0, 2, 1.0, 1.0, 1.0, 0, 150.0, 300.0);
+        sl[4] = 8.0; sl[7] = 2.0; sl[36] = sl[37] = sl[38] = sl[39] = 8.0;
+        sl[12] = -1.0; sl[13] = 0.0; sl[14] = 4.0; sl[15] = 0.0;
+        glass_forget(); canvas_lost();
+        gl_present(sl, 1, 0.0, 0.0, 0.0);
+        unsigned char *pf = pixels_of_fb(test_fb);
+        int in_soft_top = pf[((size_t)(fb_h - 1 - 44) * (size_t)fb_w + 120) * 4];
+        int in_soft_out = pf[((size_t)(fb_h - 1 - 36) * (size_t)fb_w + 120) * 4];
+        free(pf);
+        CHECK(in_soft_top >= 100 && in_soft_out == 0);
+        CHECK(feedback_loops == 0 && glGetError() == GL_NO_ERROR);
+        if (failed == f0) {
+          printf("gles_render: surface_layers_gradient_and_inset_shadow ok (fringe=%d top=%d mid=%d/%d bot=%d sharp=%d/%d/%d soft=%d/%d)\n",
+                 g_fringe, g_top_r, g_mid_r, g_mid_b, g_bot_b, in_sharp_top, in_sharp_side, in_sharp_mid, in_soft_top, in_soft_out);
+        }
+      }
     }
   }
 
