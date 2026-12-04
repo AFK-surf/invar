@@ -35,3 +35,11 @@ c_sources = [
   "native/film_bridge.c",
 ]
 cc_flags = ["-O2"]
+
+# Windows: the same bridge (film_bridge.c has its _WIN32 paths) over the host's film_none.c, so a program that links
+# film (an app with a pictures mode) links on Windows; film::is_supported() answers false there.
+[link.windows]
+c_sources = [
+  "native/film_bridge.c",
+]
+cc_flags = ["-O2"]
