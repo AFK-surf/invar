@@ -115,9 +115,13 @@ function extractShaders(hostJsPath, atlasSide) {
   const endIdx = src.indexOf('function compileRaw(', startIdx);
   if (endIdx < 0) throw new Error('Could not locate end of shader declarations in web/host.js');
 
-  const snippet = `${atlasMatch[0]}\n${src.slice(startIdx, endIdx)}\nreturn { VS, VS_AD, CORNERS, CONTAINED_GLSL, FS, FS_FLAT, FS_RECT, PVS, PFS, AD_FS, VEIL_FS };`;
+  const cStart = src.indexOf('const CUSTOM_VS = `#version 300 es');
+  const cEnd = cStart >= 0 ? src.indexOf('function buildCustomShader(', cStart) : -1;
+  if (cStart < 0 || cEnd < 0) throw new Error('Could not locate CUSTOM_VS/CUSTOM_FS_PRE/CUSTOM_FS_SUF in web/host.js');
+
+  const snippet = `${atlasMatch[0]}\n${src.slice(startIdx, endIdx)}\n${src.slice(cStart, cEnd)}\nreturn { VS, VS_AD, CORNERS, CONTAINED_GLSL, FS, FS_FLAT, FS_RECT, PVS, PFS, AD_FS, VEIL_FS, CUSTOM_VS, CUSTOM_FS_PRE, CUSTOM_FS_SUF };`;
   const shaders = new Function(snippet)();
-  for (const key of ['VS', 'VS_AD', 'CORNERS', 'CONTAINED_GLSL', 'FS', 'FS_FLAT', 'FS_RECT', 'PVS', 'PFS', 'AD_FS', 'VEIL_FS']) {
+  for (const key of ['VS', 'VS_AD', 'CORNERS', 'CONTAINED_GLSL', 'FS', 'FS_FLAT', 'FS_RECT', 'PVS', 'PFS', 'AD_FS', 'VEIL_FS', 'CUSTOM_VS', 'CUSTOM_FS_PRE', 'CUSTOM_FS_SUF']) {
     if (typeof shaders[key] !== 'string' || !shaders[key].length) {
       throw new Error(`Extracted shader ${key} is empty or invalid`);
     }
@@ -146,6 +150,8 @@ function buildTestPrograms(shaders) {
     { name: 'PFS', vs: shaders.PVS, fs: shaders.PFS },
     { name: 'AD_FS', vs: shaders.PVS, fs: shaders.AD_FS },
     { name: 'VEIL_FS', vs: shaders.PVS, fs: shaders.VEIL_FS },
+    { name: 'CUSTOM_SHADER_INIT', vs: shaders.CUSTOM_VS, fs: shaders.CUSTOM_FS_PRE + 'vec4 invar_frag(vec2 uv) {\n  return vec4(-0.5, 0.25, uv.x, uv.y);\n}\n' + shaders.CUSTOM_FS_SUF },
+    { name: 'CUSTOM_SHADER_STEP', vs: shaders.CUSTOM_VS, fs: shaders.CUSTOM_FS_PRE + 'vec4 invar_frag(vec2 uv) {\n  vec4 p = invar_tex0(uv);\n  float g = uv.y < 0.5 ? (p.g + invar_u(0).x) : p.a;\n  return vec4(p.r + 1.0, g, p.b, 1.0);\n}\n' + shaders.CUSTOM_FS_SUF },
   );
   return programs;
 }
@@ -2107,6 +2113,109 @@ function buildHtmlPage(programs) {
           pushVec('V20 kind 17 3D perspective quad (true projective midpoint x=82pt, flipped-UV upright, r=12 corner AA)', v20Ok,
             [pqTl82[0], pqBl82[2], pqTr98[1], pqBr98[0], pqCorner[0], pqForeL[0], pqForeR[0]],
             'tl82R>220, bl82B>220, tr98G>220, br98R>220, corner==0, foreL>220/foreR==0');
+
+          // Custom fragment shader + RGBA16F ping-pong + u_flip top-left UV + kind==4 display
+          const csInitSpec = programs.find((p) => p.name === 'CUSTOM_SHADER_INIT');
+          const csStepSpec = programs.find((p) => p.name === 'CUSTOM_SHADER_STEP');
+          let csOk = false;
+          let csGot = [];
+          if (csInitSpec && csStepSpec) {
+            const mkProg = (spec) => {
+              const v = gl.createShader(gl.VERTEX_SHADER);
+              gl.shaderSource(v, spec.vs); gl.compileShader(v);
+              const f = gl.createShader(gl.FRAGMENT_SHADER);
+              gl.shaderSource(f, spec.fs); gl.compileShader(f);
+              const p = gl.createProgram();
+              gl.attachShader(p, v); gl.attachShader(p, f); gl.linkProgram(p);
+              gl.deleteShader(v); gl.deleteShader(f);
+              return p;
+            };
+            const pInit = mkProg(csInitSpec);
+            const pStep = mkProg(csStepSpec);
+            const f16Ext = !!gl.getExtension('EXT_color_buffer_float');
+            const makeTarget = (wantF16) => {
+              const t = gl.createTexture();
+              gl.bindTexture(gl.TEXTURE_2D, t);
+              gl.texStorage2D(gl.TEXTURE_2D, 1, wantF16 ? gl.RGBA16F : gl.RGBA8, 160, 120);
+              gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+              gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+              gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+              gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+              const fb = gl.createFramebuffer();
+              gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
+              gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, t, 0);
+              const complete = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
+              return { t, fb, complete };
+            };
+            let tA = makeTarget(f16Ext);
+            let isF16 = f16Ext && tA.complete;
+            if (!tA.complete) {
+              gl.deleteFramebuffer(tA.fb); gl.deleteTexture(tA.t);
+              tA = makeTarget(false);
+              isF16 = false;
+            }
+            const tB = makeTarget(false);
+            const cVao = gl.createVertexArray();
+            // Pass 1: init into tA (RGBA16F)
+            gl.bindFramebuffer(gl.FRAMEBUFFER, tA.fb);
+            gl.viewport(0, 0, 160, 120);
+            gl.disable(gl.BLEND);
+            gl.useProgram(pInit);
+            gl.uniform2f(gl.getUniformLocation(pInit, 'invar_res'), 160, 120);
+            gl.bindVertexArray(cVao);
+            gl.drawArrays(gl.TRIANGLES, 0, 3);
+            // Pass 2: step reading tA (u_flip.x = 1.0) + u_data[0].x = 0.25 into tB (RGBA8)
+            gl.bindFramebuffer(gl.FRAMEBUFFER, tB.fb);
+            gl.viewport(0, 0, 160, 120);
+            gl.useProgram(pStep);
+            gl.uniform2f(gl.getUniformLocation(pStep, 'invar_res'), 160, 120);
+            const uData = new Float32Array(64); uData[0] = 0.25;
+            gl.uniform4fv(gl.getUniformLocation(pStep, 'u_data'), uData);
+            gl.uniform4fv(gl.getUniformLocation(pStep, 'u_flip'), new Float32Array([1.0, 0.0, 0.0, 0.0]));
+            gl.activeTexture(gl.TEXTURE0);
+            gl.bindTexture(gl.TEXTURE_2D, tA.t);
+            gl.uniform1i(gl.getUniformLocation(pStep, 'u_tex0'), 0);
+            gl.drawArrays(gl.TRIANGLES, 0, 3);
+            // Composite tB via kind == 4 with flipped UVs onto screen (160x120 at 2x)
+            gl.bindVertexArray(null);
+            gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+            gl.viewport(0, 0, Ws, Hs);
+            gl.clearColor(0, 0, 0, 1);
+            gl.clear(gl.COLOR_BUFFER_BIT);
+            gl.enable(gl.BLEND);
+            gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+            gl.useProgram(monoP);
+            gl.uniform2f(um('u_vp'), 150.0, 100.0);
+            gl.uniform1f(um('u_scale'), 2.0);
+            gl.uniform1f(um('u_top'), Hs);
+            gl.activeTexture(gl.TEXTURE1);
+            gl.bindTexture(gl.TEXTURE_2D, tB.t);
+            gl.uniform1i(um('u_img'), 1);
+            gl.uniform1i(um('u_img_mips'), 1);
+            resetAttrs();
+            gl.vertexAttrib4f(0, 0.0, 0.0, 80.0, 60.0);
+            gl.vertexAttrib4f(1, 0.0, 4.0, 0.0, 0.0);
+            gl.vertexAttrib4f(2, 1.0, 1.0, 1.0, 1.0);
+            gl.vertexAttrib4f(3, 0.0, 1.0, 1.0, -1.0);
+            gl.drawArrays(gl.TRIANGLES, 0, 6);
+            const atCs = readPx();
+            const cTl = atCs(16, 12);
+            const cTr = atCs(144, 12);
+            const cBl = atCs(16, 108);
+            const rLo = isF16 ? 120 : 245, rHi = isF16 ? 136 : 255;
+            csOk =
+              cTl[0] >= rLo && cTl[0] <= rHi && cTl[1] >= 120 && cTl[1] <= 136 && cTl[2] <= 40 &&
+              cTr[0] >= rLo && cTr[0] <= rHi && cTr[1] >= 120 && cTr[1] <= 136 && cTr[2] >= 215 &&
+              cBl[0] >= rLo && cBl[0] <= rHi && cBl[1] >= 215 && cBl[2] <= 40;
+            csGot = [isF16 ? 1 : 0, cTl[0], cTl[1], cTl[2], cTr[2], cBl[1]];
+            gl.deleteVertexArray(cVao);
+            gl.deleteFramebuffer(tA.fb); gl.deleteTexture(tA.t);
+            gl.deleteFramebuffer(tB.fb); gl.deleteTexture(tB.t);
+            gl.deleteProgram(pInit); gl.deleteProgram(pStep);
+          }
+          pushVec('V21 custom fragment shader + RGBA16F ping-pong + u_flip top-left UV parity', csOk, csGot,
+            'f16=1, tl=(128,128,<40), trB>=215, blG>=215');
+
           gl.deleteFramebuffer(pqFbo);
           gl.deleteTexture(pqTex);
           gl.deleteFramebuffer(layerFbo);
@@ -2125,7 +2234,7 @@ function buildHtmlPage(programs) {
     }
 
     report = {
-      ok: passed === programs.length && drawPassed === drawChecks.length && drawChecks.length > 0 && vectorsPassed === vectorResults.length && vectorResults.length === 22,
+      ok: passed === programs.length && drawPassed === drawChecks.length && drawChecks.length > 0 && vectorsPassed === vectorResults.length && vectorResults.length === 23,
       passed,
       total: programs.length,
       drawPassed,

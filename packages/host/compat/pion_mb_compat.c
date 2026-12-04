@@ -423,6 +423,50 @@ extern moonbit_bytes_t mb_host_term_mouse(int32_t id, int32_t action, int32_t bu
 extern int32_t mb_host_native_call(moonbit_string_t name, moonbit_string_t params);
 extern moonbit_string_t mb_host_native_result(int32_t id);
 
+// custom GPU fragment shaders (apple_render.m, linux_render.c, android_host.c, win_render.cpp)
+extern int32_t mb_host_shader_create(int32_t id, const char *msl, const char *glsl, const char *hlsl);
+extern void mb_host_shader_destroy(int32_t id);
+extern int32_t mb_host_shader_run(int32_t shader_id, int32_t target_layer_id, int32_t pw, int32_t ph,
+                                  const double *uniforms, int32_t n_uniforms, const int32_t *tex_ids, int32_t n_tex,
+                                  int32_t flags);
+
+static char *pion_dup_cstr(const char *s, int64_t len) {
+  if (!s || len <= 0) {
+    char *empty = (char *)malloc(1);
+    if (empty) empty[0] = '\0';
+    return empty;
+  }
+  char *out = (char *)malloc((size_t)len + 1);
+  if (!out) return NULL;
+  memcpy(out, s, (size_t)len);
+  out[len] = '\0';
+  return out;
+}
+
+int32_t pion_host_shader_create(int32_t id, const char *msl, int64_t msl_len, const char *glsl, int64_t glsl_len,
+                                const char *hlsl, int64_t hlsl_len) {
+  char *c_msl = pion_dup_cstr(msl, msl_len);
+  char *c_glsl = pion_dup_cstr(glsl, glsl_len);
+  char *c_hlsl = pion_dup_cstr(hlsl, hlsl_len);
+  int32_t ok = (c_msl && c_glsl && c_hlsl) ? mb_host_shader_create(id, c_msl, c_glsl, c_hlsl) : 0;
+  free(c_msl);
+  free(c_glsl);
+  free(c_hlsl);
+  return ok;
+}
+
+int32_t pion_host_shader_run(int32_t shader_id, int32_t target_layer_id, int32_t pw, int32_t ph,
+                             const double *uniforms, int32_t n_uniforms, const int64_t *tex_slots, int32_t n_tex,
+                             int32_t flags) {
+  int32_t nt = n_tex > 4 ? 4 : (n_tex < 0 ? 0 : n_tex);
+  int32_t tids[4] = {0, 0, 0, 0};
+  if (nt > 0) {
+    if (!tex_slots) return 0;
+    for (int32_t i = 0; i < nt; i++) tids[i] = (int32_t)tex_slots[i];
+  }
+  return mb_host_shader_run(shader_id, target_layer_id, pw, ph, uniforms, n_uniforms, tids, nt, flags);
+}
+
 // ---- Offscreen & event loop helpers ----
 
 static int pion_offscreen_active = 0;

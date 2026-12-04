@@ -255,6 +255,7 @@ pub fn images_reset() -> Unit {
   image_data.clear()
   snapshot_clear_all()
   perspective_clear_all()
+  shader_clear_all()
 }
 
 pub fn glyph_atlas_epoch() -> Int {

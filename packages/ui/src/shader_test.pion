@@ -1,0 +1,235 @@
+// Unit tests for custom GPU fragment shader & FBO ping-pong primitive
+// (`ShaderSource::portable`/`per_backend`, `CustomShader`, `ShaderTarget`, `PingPongTarget`,
+// `ui::shader_view`, `ui::ping_pong_view`, view unmount & window cleanup, self-aliasing guards).
+
+fn sh_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("shader_test failed: " + msg)
+  }
+}
+
+test "shader_portable_translator_rewrites_glsl_to_msl_and_hlsl_safely" {
+  let body =
+    "// vec2 comment should stay vec2\n" +
+    "/* mod(a, b) block comment */\n" +
+    "vec2 helper(vec2 p, float t) {\n" +
+    "  vec3 c = vec3(1.0);\n" +
+    "  float ang = atan(p.y, p.x) + atan(t);\n" +
+    "  float m = mod(p.x, 1.0) + inversesqrt(2.0);\n" +
+    "  vec4 v = vec4(c, m + ang);\n" +
+    "  return v.xy + dFdx(p) + dFdy(p);\n" +
+    "}\n" +
+    "vec4 invar_frag(vec2 uv) {\n" +
+    "  vec2 q = helper(uv, invar_u(0).x);\n" +
+    "  return vec4(q, 0.0, 1.0);\n" +
+    "}\n"
+  let src = ShaderSource::portable(body)
+  sh_check(src.glsl() == body, "GLSL output must stay verbatim")
+
+  // MSL checks
+  let msl = src.msl()
+  sh_check(msl.contains("// vec2 comment should stay vec2"), "MSL preserves // comments")
+  sh_check(msl.contains("/* mod(a, b) block comment */"), "MSL preserves /* */ comments")
+  sh_check(msl.contains("float2 helper(float2 p, float t)"), "MSL rewrites vec2 -> float2")
+  sh_check(msl.contains("float3 c = float3(1.0);"), "MSL rewrites vec3 -> float3")
+  sh_check(msl.contains("atan2(p.y, p.x) + atan(t)"), "MSL rewrites 2-arg atan only")
+  sh_check(msl.contains("invar_mod(p.x, 1.0) + rsqrt(2.0)"), "MSL rewrites mod & inversesqrt")
+  sh_check(msl.contains("dfdx(p) + dfdy(p)"), "MSL rewrites dFdx/dFdy -> dfdx/dfdy")
+  sh_check(msl.contains("float4 invar_frag(float2 uv)"), "MSL rewrites invar_frag signature")
+
+  // HLSL checks
+  let hlsl = src.hlsl()
+  sh_check(hlsl.contains("// vec2 comment should stay vec2"), "HLSL preserves // comments")
+  sh_check(hlsl.contains("float2 helper(float2 p, float t)"), "HLSL rewrites type vec2 -> float2")
+  sh_check(hlsl.contains("float3 c = _iv_v3(1.0);"), "HLSL rewrites vec3(...) constructor -> _iv_v3(...)")
+  sh_check(hlsl.contains("float4 v = _iv_v4(c, m + ang);"), "HLSL rewrites vec4(...) -> _iv_v4(...)")
+  sh_check(hlsl.contains("atan2(p.y, p.x) + atan(t)"), "HLSL rewrites 2-arg atan only")
+  sh_check(hlsl.contains("invar_mod(p.x, 1.0) + rsqrt(2.0)"), "HLSL rewrites mod & inversesqrt")
+  sh_check(hlsl.contains("ddx(p) + ddy(p)"), "HLSL rewrites dFdx/dFdy -> ddx/ddy")
+  sh_check(hlsl.contains("float4 invar_frag(float2 uv)"), "HLSL rewrites invar_frag signature")
+}
+
+test "shader_compile_run_ping_pong_and_lifecycle" {
+  shader_clear_all()
+  let created_ids : Array[Int] = []
+  let destroyed_ids : Array[Int] = []
+  let destroyed_layers : Array[Int] = []
+  let run_log : Array[(Int, Int, Int, Int, Int, Int, Int)] = [] // (sid, lid, pw, ph, nu, tex0, flags)
+  let fail_next_run = [false]
+  let fail_next_create = [false]
+
+  let ext = hostapi::HostExt::noop()
+  ext.layer_supported = fn() -> Bool { true }
+  ext.layer_destroy = fn(id : Int) -> Unit { destroyed_layers.push(id) }
+  hostapi::set_host_ext(ext)
+  hostapi::set_shader_hooks(
+    fn(id : Int, _m : String, _g : String, _h : String) -> Bool {
+      if fail_next_create[0] {
+        fail_next_create[0] = false
+        return false
+      }
+      created_ids.push(id)
+      true
+    },
+    fn(id : Int) -> Unit { destroyed_ids.push(id) },
+    fn(
+      sid : Int,
+      lid : Int,
+      pw : Int,
+      ph : Int,
+      _u : FixedArray[Double],
+      nu : Int,
+      tids : FixedArray[Int],
+      nt : Int,
+      flags : Int,
+    ) -> Bool {
+      if fail_next_run[0] {
+        fail_next_run[0] = false
+        return false
+      }
+      let t0 = if nt > 0 { tids[0] } else { 0 }
+      run_log.push((sid, lid, pw, ph, nu, t0, flags))
+      true
+    },
+  )
+
+  let src = ShaderSource::portable("vec4 invar_frag(vec2 uv) { return vec4(uv, 0.0, 1.0); }")
+
+  // Failed compile returns None and leaks 0 live shaders
+  fail_next_create[0] = true
+  sh_check(CustomShader::compile(src).is_none(), "compile failure returns None")
+  sh_check(shader_live_count() == 0, "failed compile leaks 0 shaders")
+
+  // Successful compile
+  let sh = match CustomShader::compile(src) {
+    Some(s) => s
+    None => {
+      panic("expected shader compile success")
+    }
+  }
+  sh_check(sh.is_alive() && sh.id() > 0 && shader_live_count() == 1, "compiled shader is alive")
+
+  // Single ShaderTarget
+  let tgt = ShaderTarget::new(64, 48, float16=false)
+  sh_check(tgt.is_alive() && tgt.layer_id() >= 4000001 && tgt.layer_id() <= 4194303, "layer id in reserved float32-safe band")
+  sh_check(tgt.texture_id() == hostapi::layer_tex_base + tgt.layer_id(), "texture_id = layer_tex_base + layer_id")
+  sh_check(shader_target_live_count() == 1, "1 live target")
+
+  // Self-aliasing rejected cleanly
+  sh_check(!sh.run(tgt, uniforms=[1.0, 2.0], inputs=[tgt.texture_id()]), "self-aliasing rejected")
+  sh_check(run_log.length() == 0 && tgt.rev() == 0, "rejected run does not bump rev")
+
+  // Valid run bumps rev and forwards args
+  sh_check(sh.run(tgt, uniforms=[0.5, 0.25, 1.0]), "valid run succeeds")
+  sh_check(tgt.rev() == 1 && run_log.length() == 1, "valid run bumps rev")
+  sh_check(run_log[0].1 == tgt.layer_id() && run_log[0].2 == 64 && run_log[0].3 == 48 && run_log[0].4 == 3 && run_log[0].6 == 0, "single target run args")
+
+  // Resize updates width/height for next run
+  tgt.resize(128, 96)
+  sh_check(tgt.width() == 128 && tgt.height() == 96, "resize updates dims")
+  sh_check(sh.run(tgt), "post-resize run succeeds")
+  sh_check(run_log[1].2 == 128 && run_log[1].3 == 96, "post-resize run passes new dims")
+
+  // PingPongTarget: float16=true by default, atomic swap on success, no swap on failure
+  let pp = PingPongTarget::new(32, 32)
+  sh_check(pp.is_alive() && pp.read().is_float16() && shader_target_live_count() == 3, "ping-pong allocates 2 float16 targets")
+  let id_a = pp.read().layer_id()
+  let id_b = pp.write().layer_id()
+  sh_check(id_a != id_b, "ping-pong read and write have distinct layer ids")
+
+  // Step 1: reads A, writes B, swaps -> read is now B
+  sh_check(pp.step(sh, uniforms=[1.0]), "ping-pong step 1 succeeds")
+  sh_check(run_log[2].1 == id_b && run_log[2].5 == hostapi::layer_tex_base + id_a && run_log[2].6 == hostapi::shader_flag_float16, "step 1 read A -> wrote B with float16")
+  sh_check(pp.read().layer_id() == id_b && pp.write().layer_id() == id_a, "step 1 swapped front to B")
+
+  // Failed step does NOT swap buffers
+  fail_next_run[0] = true
+  sh_check(!pp.step(sh, uniforms=[2.0]), "failed step returns false")
+  sh_check(pp.read().layer_id() == id_b, "failed step must not swap buffers")
+
+  // Step 2: reads B, writes A, swaps -> read is now A
+  sh_check(pp.step(sh, uniforms=[3.0]), "ping-pong step 2 succeeds")
+  sh_check(run_log[3].1 == id_a && run_log[3].5 == hostapi::layer_tex_base + id_b, "step 2 read B -> wrote A")
+  sh_check(pp.read().layer_id() == id_a, "step 2 swapped front back to A")
+
+  // Idempotent destroy & leak check
+  tgt.destroy()
+  tgt.destroy()
+  pp.destroy()
+  sh.destroy()
+  sh.destroy()
+  sh_check(shader_live_count() == 0 && shader_target_live_count() == 0, "all shaders & targets freed with 0 leaks")
+  sh_check(destroyed_ids.length() == 1 && destroyed_layers.length() == 3, "destroy called exactly once per resource")
+
+  hostapi::set_host_ext(hostapi::HostExt::noop())
+}
+
+test "shader_view_emits_kind4_layer_and_unmount_cleans_up" {
+  let show = signals::signal(false)
+  let captured_lid = [0]
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.width(view::Live::Is(Some(160.0))).height(view::Live::Is(Some(120.0))).show(
+        fn() { show.get() },
+        fn(v : view::View) {
+          let sh = match CustomShader::compile(ShaderSource::portable("vec4 invar_frag(vec2 uv) { return vec4(1.0); }")) {
+            Some(s) => s
+            None => panic("compile failed")
+          }
+          let tgt = ShaderTarget::new(160, 120)
+          sh.bind(v)
+          tgt.bind(v)
+          captured_lid[0] = tgt.layer_id()
+          let _ = sh.run(tgt)
+          let _ = shader_view(v.width(view::Live::Is(Some(160.0))).height(view::Live::Is(Some(120.0))), tgt)
+        },
+      )
+    },
+    w=160.0,
+    h=120.0,
+  )
+  let ext = hostapi::HostExt::noop()
+  ext.layer_supported = fn() -> Bool { true }
+  let destroyed_layers : Array[Int] = []
+  let destroyed_progs : Array[Int] = []
+  ext.layer_destroy = fn(id : Int) -> Unit { destroyed_layers.push(id) }
+  hostapi::set_host_ext(ext)
+  hostapi::set_shader_hooks(
+    fn(_id : Int, _m : String, _g : String, _h : String) -> Bool { true },
+    fn(id : Int) -> Unit { destroyed_progs.push(id) },
+    fn(
+      _sid : Int,
+      _lid : Int,
+      _pw : Int,
+      _ph : Int,
+      _u : FixedArray[Double],
+      _nu : Int,
+      _tids : FixedArray[Int],
+      _nt : Int,
+      _flags : Int,
+    ) -> Bool {
+      true
+    },
+  )
+
+  show.set(true)
+  t.frame()
+  let sc = t.scene()
+  let want_tid = (hostapi::layer_tex_base + captured_lid[0]).to_double()
+  let mut found = false
+  for i = 0; i < sc.ninst; i = i + 1 {
+    let b = i * inst_size
+    if (sc.inst[b + 5] - 4.0).abs() < 0.01 && (sc.inst[b + 20] - want_tid).abs() < 0.01 {
+      found = true
+    }
+  }
+  sh_check(found, "shader_view must emit kind==4 image referencing layer_tex_base + layer_id")
+  sh_check(shader_live_count() == 1 && shader_target_live_count() == 1, "1 shader & 1 target live while mounted")
+
+  // Unmount must automatically release both shader and target via v.owns
+  show.set(false)
+  t.frame()
+  sh_check(shader_live_count() == 0 && shader_target_live_count() == 0, "unmount destroys bound shader & target")
+  sh_check(destroyed_progs.length() == 1 && destroyed_layers.length() == 1, "unmount invoked host destroy hooks")
+  t.dispose()
+}

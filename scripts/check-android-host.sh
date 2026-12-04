@@ -185,6 +185,9 @@ if [ -n "$NDK_CC" ]; then
     mb_host_layer_supported
     mb_host_layer_render
     mb_host_layer_destroy
+    mb_host_shader_create
+    mb_host_shader_destroy
+    mb_host_shader_run
     mb_host_glass_light_angle
     mb_host_window_center
     mb_host_window_hide

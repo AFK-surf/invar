@@ -1240,6 +1240,32 @@ export function attachHostBridge(rt, perfHooks = {}) {
       const H = host();
       if (H && H.layerDestroy) H.layerDestroy(id | 0);
     },
+    mb_web_shader_create(id, glslPtr, glslLen) {
+      const H = host();
+      if (!H || !H.shaderCreate) return 0;
+      const glsl = rt.readUtf8(glslPtr, glslLen);
+      return H.shaderCreate(id | 0, glsl) ? 1 : 0;
+    },
+    mb_web_shader_destroy(id) {
+      const H = host();
+      if (H && H.shaderDestroy) H.shaderDestroy(id | 0);
+    },
+    mb_web_shader_run(shaderId, targetLayerId, physW, physH, uPtr, nU, texPtr, nTex, flags) {
+      const H = host();
+      if (!H || !H.shaderRun) return 0;
+      const nu = Math.min(64, Math.max(0, nU | 0));
+      const nt = Math.min(4, Math.max(0, nTex | 0));
+      const u = nu > 0 ? f64View(uPtr, nu) : new Float64Array(0);
+      const tids = new Int32Array(nt);
+      if (nt > 0) {
+        const mem = rt.getMemory();
+        const tp = Number(texPtr);
+        if (!mem || !tp) return 0;
+        const dv = new DataView(mem.buffer);
+        for (let i = 0; i < nt; i++) tids[i] = dv.getInt32(tp + i * 8, true);
+      }
+      return H.shaderRun(shaderId | 0, targetLayerId | 0, physW | 0, physH | 0, u, nu, tids, nt, flags | 0) ? 1 : 0;
+    },
 
     // IME, text menu & clipboard
     mb_web_set_ime(active, x, y, w, h, textPtr, textLen, selStart, selEnd) {

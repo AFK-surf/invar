@@ -66,15 +66,71 @@ struct WakeSlot {
   mut f : () -> Unit
 }
 
+struct ShaderHooks {
+  mut create : (Int, String, String, String) -> Bool
+  mut destroy : (Int) -> Unit
+  mut run : (Int, Int, Int, Int, FixedArray[Double], Int, FixedArray[Int], Int, Int) -> Bool
+}
+
+fn shader_hooks_noop() -> ShaderHooks {
+  ShaderHooks::{
+    create: fn(_id : Int, _msl : String, _glsl : String, _hlsl : String) -> Bool { false },
+    destroy: fn(_id : Int) -> Unit { () },
+    run: fn(
+      _sid : Int,
+      _lid : Int,
+      _pw : Int,
+      _ph : Int,
+      _u : FixedArray[Double],
+      _nu : Int,
+      _tex : FixedArray[Int],
+      _nt : Int,
+      _flags : Int,
+    ) -> Bool {
+      false
+    },
+  }
+}
+
 let current_host_ext : HostExtBox = HostExtBox::{ ext: HostExt::noop() }
 let wake_lock : Mutex[Int] = Mutex::new(0)
 let wake_slot : WakeSlot = WakeSlot::{ f: fn() -> Unit { () } }
 let wake_seq : AtomicInt = AtomicInt::new(0)
 let wake_owner_tid : AtomicInt = AtomicInt::new(0)
+let shader_hooks : ShaderHooks = shader_hooks_noop()
 
 /// Base texture id for retained physical-pixel GPU offscreen layers (`layer_tex_base + id`).
 /// `3 << 22 = 12582912` stays strictly inside IEEE-754 f32 exact integer range (`<= 2^24`).
 pub let layer_tex_base : Int = 12582912
+
+/// Flag bit for `shader_run`: request an `RGBA16F` half-float offscreen target texture
+/// when supported by the GPU (falling back gracefully to 8-bit RGBA when unavailable).
+pub let shader_flag_float16 : Int = 1
+
+/// Maximum scalar float uniforms accepted by `shader_run` (16 `vec4` slots = 64 floats).
+pub let shader_max_uniforms : Int = 64
+
+/// Maximum input texture bindings accepted by `shader_run` (`invar_tex0`..`invar_tex3`).
+pub let shader_max_textures : Int = 4
+
+/// Installs the active custom fragment shader hooks alongside `HostExt`.
+pub fn set_shader_hooks(
+  create : (Int, String, String, String) -> Bool,
+  destroy : (Int) -> Unit,
+  run : (Int, Int, Int, Int, FixedArray[Double], Int, FixedArray[Int], Int, Int) -> Bool,
+) -> Unit {
+  shader_hooks.create = create
+  shader_hooks.destroy = destroy
+  shader_hooks.run = run
+}
+
+/// Resets custom fragment shader hooks to no-ops (also called automatically by `set_host_ext`).
+pub fn reset_shader_hooks() -> Unit {
+  let d = shader_hooks_noop()
+  shader_hooks.create = d.create
+  shader_hooks.destroy = d.destroy
+  shader_hooks.run = d.run
+}
 
 /// Installs a lock-free C function pointer `void (*)(void)` invoked by `wake_now()`
 /// from any OS thread without touching Pion closures or biased RC.
@@ -89,10 +145,11 @@ pub fn host_ext() -> HostExt {
 }
 
 /// Installs the active Invar host extension table.
-/// Clears any previously registered native wake callback and updates the owning thread's
-/// `wake_slot.f` closure under `wake_lock`.
+/// Clears any previously registered native wake callback, resets custom shader hooks,
+/// and updates the owning thread's `wake_slot.f` closure under `wake_lock`.
 pub fn set_host_ext(ext : HostExt) -> Unit {
   c_set_native_wake(ptr_null())
+  reset_shader_hooks()
   current_host_ext.ext = ext
   let wf = ext.wake_now
   wake_owner_tid.store(pion_cur_tid().to_int())
@@ -151,6 +208,56 @@ pub fn layer_destroy(id : Int) -> Unit {
   if id > 0 {
     (current_host_ext.ext.layer_destroy)(id)
   }
+}
+
+/// Compiles and caches a custom fragment shader under `id` (`> 0`).
+/// Each backend compiles only its own source string (`msl` on Apple Metal, `glsl` on GLES3/WebGL2,
+/// `hlsl` on Windows D3D11). Re-creating an existing `id` replaces the compiled pipeline.
+/// Returns `false` if `id <= 0`, shader hooks are not installed, or compilation fails.
+pub fn shader_create(id : Int, msl : String, glsl : String, hlsl : String) -> Bool {
+  if id <= 0 {
+    return false
+  }
+  (shader_hooks.create)(id, msl, glsl, hlsl)
+}
+
+/// Releases the cached custom fragment shader `id` (`> 0`), if any.
+pub fn shader_destroy(id : Int) -> Unit {
+  if id > 0 {
+    (shader_hooks.destroy)(id)
+  }
+}
+
+/// Executes compiled shader `shader_id` (`> 0`) into offscreen layer `target_layer_id` (`> 0`,
+/// sampled later via `layer_tex_base + target_layer_id`) of physical size `phys_w x phys_h`.
+/// Passes up to `shader_max_uniforms` (64) scalar uniforms and up to `shader_max_textures` (4)
+/// input texture ids (`invar_tex0`..`invar_tex3`). Rejects self-aliasing where any input texture
+/// equals `layer_tex_base + target_layer_id`.
+pub fn shader_run(
+  shader_id : Int,
+  target_layer_id : Int,
+  phys_w : Int,
+  phys_h : Int,
+  uniforms : FixedArray[Double],
+  n_uniforms : Int,
+  tex_ids : FixedArray[Int],
+  n_tex : Int,
+  flags : Int,
+) -> Bool {
+  if shader_id <= 0 || target_layer_id <= 0 || phys_w <= 0 || phys_h <= 0 {
+    return false
+  }
+  if n_uniforms < 0 || n_uniforms > uniforms.length() || n_tex < 0 || n_tex > tex_ids.length() {
+    return false
+  }
+  let target_tid = layer_tex_base + target_layer_id
+  let check_tex = if n_tex > shader_max_textures { shader_max_textures } else { n_tex }
+  for i = 0; i < check_tex; i = i + 1 {
+    if tex_ids[i] == target_tid {
+      return false
+    }
+  }
+  (shader_hooks.run)(shader_id, target_layer_id, phys_w, phys_h, uniforms, n_uniforms, tex_ids, n_tex, flags)
 }
 
 pub fn set_window_close(f : () -> Bool) -> Unit {

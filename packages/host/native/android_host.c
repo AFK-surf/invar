@@ -672,6 +672,12 @@ static jclass mbview_cls;
 static jmethodID m_gl_sync;
 static int32_t image_pixels_gl(int32_t id, int w, int h, moonbit_bytes_t out);
 
+typedef struct {
+  int32_t target_layer_id, pw, ph, n_uniforms, n_tex, flags;
+  const double *uniforms;
+  const int32_t *tex_ids;
+} MBShaderRunArgs;
+
 static int32_t gl_sync_run(void) {
   switch (sync_ask.kind) {
     case 1: return gles_drawn_pixels(sync_ask.x, sync_ask.y, sync_ask.w, sync_ask.h, sync_ask.out);
@@ -691,6 +697,17 @@ static int32_t gl_sync_run(void) {
     case 5:
       gl_layer_destroy(sync_ask.id);
       return 1;
+    case 6:
+      return gl_shader_create(sync_ask.id, (const char *)sync_ask.in);
+    case 7:
+      gl_shader_destroy(sync_ask.id);
+      return 1;
+    case 8: {
+      const MBShaderRunArgs *a = (const MBShaderRunArgs *)sync_ask.in;
+      if (!a) return 0;
+      return gl_shader_run(sync_ask.id, a->target_layer_id, a->pw, a->ph, a->uniforms, a->n_uniforms, a->tex_ids,
+                           a->n_tex, a->flags);
+    }
   }
   return 0;
 }
@@ -2991,6 +3008,26 @@ int32_t mb_host_layer_render(int32_t id, int32_t pw, int32_t ph, double scale, c
 
 void mb_host_layer_destroy(int32_t id) {
   (void)gl_sync(5, id, NULL, 0, 0, 0, 0, 0, 0, 0, 0, 0, NULL);
+}
+
+int32_t mb_host_shader_create(int32_t id, const char *msl, const char *glsl, const char *hlsl) {
+  (void)msl;
+  (void)hlsl;
+  if (id <= 0 || !glsl || !glsl[0]) return 0;
+  return gl_sync(6, id, glsl, 0, 0, 0, 0, 0, 0, 0, 0, 0, NULL);
+}
+
+void mb_host_shader_destroy(int32_t id) {
+  if (id <= 0) return;
+  (void)gl_sync(7, id, NULL, 0, 0, 0, 0, 0, 0, 0, 0, 0, NULL);
+}
+
+int32_t mb_host_shader_run(int32_t shader_id, int32_t target_layer_id, int32_t pw, int32_t ph,
+                           const double *uniforms, int32_t n_uniforms, const int32_t *tex_ids, int32_t n_tex,
+                           int32_t flags) {
+  if (shader_id <= 0 || target_layer_id <= 0 || pw <= 0 || ph <= 0) return 0;
+  MBShaderRunArgs args = {target_layer_id, pw, ph, n_uniforms, n_tex, flags, uniforms, tex_ids};
+  return gl_sync(8, shader_id, &args, 0, 0, 0, 0, 0, 0, 0, 0, 0, NULL);
 }
 
 void mb_host_wake_now(void) {

@@ -2399,6 +2399,57 @@ int main(void) {
                  tl82_r, bl82_b, tr98_g, br98_r, c0);
         }
       }
+
+      // Custom fragment shader + RGBA16F ping-pong + top-left UV + self-aliasing & invalid-shader guards.
+      {
+        int f0 = failed;
+        const int LA = 4000010, LB = 4000011;
+        CHECK(gl_shader_create(10, "invalid glsl syntax !!!") == 0);
+        const char *g1 =
+            "vec4 invar_frag(vec2 uv) {\n"
+            "  return vec4(-0.5, 0.25, uv.x, uv.y);\n"
+            "}\n";
+        const char *g2 =
+            "vec4 invar_frag(vec2 uv) {\n"
+            "  vec4 p = invar_tex0(uv);\n"
+            "  float g = uv.y < 0.5 ? (p.g + invar_u(0).x) : p.a;\n"
+            "  return vec4(p.r + 1.0, g, p.b, 1.0);\n"
+            "}\n";
+        CHECK(gl_shader_create(11, g1) == 1);
+        CHECK(gl_shader_create(12, g2) == 1);
+        CHECK(gl_shader_run(11, LA, 160, 120, NULL, 0, NULL, 0, 1) == 1);
+        int32_t self_tid[1] = {MB_LAYER_TEX + LB};
+        CHECK(gl_shader_run(12, LB, 160, 120, NULL, 0, self_tid, 1, 0) == 0);
+        double u2[4] = {0.25, 0.0, 0.0, 0.0};
+        int32_t in_a[1] = {MB_LAYER_TEX + LA};
+        CHECK(gl_shader_run(12, LB, 160, 120, u2, 4, in_a, 1, 0) == 1);
+
+        double q[MB_INST];
+        rect_at(q, 0.0, 0.0, 80.0, 60.0, 4, 1.0, 1.0, 1.0, (double)(MB_LAYER_TEX + LB), 150.0, 300.0);
+        q[12] = 0.0; q[13] = 0.0; q[14] = 1.0; q[15] = 1.0;
+        gl_present(q, 1, 0.0, 0.0, 0.0);
+        unsigned char *pp = pixels_of_fb(test_fb);
+        const unsigned char *p_tl = pp + ((size_t)(fb_h - 1 - 12) * (size_t)fb_w + 16) * 4u;
+        const unsigned char *p_tr = pp + ((size_t)(fb_h - 1 - 12) * (size_t)fb_w + 144) * 4u;
+        const unsigned char *p_bl = pp + ((size_t)(fb_h - 1 - 108) * (size_t)fb_w + 16) * 4u;
+        // On Mesa llvmpipe (which supports EXT_color_buffer_float), R~128; if f16 unsupported, R~255.
+        int expect_r_lo = gl_f16_rt_ok ? 120 : 245;
+        int expect_r_hi = gl_f16_rt_ok ? 136 : 255;
+        CHECK(p_tl[0] >= expect_r_lo && p_tl[0] <= expect_r_hi && p_tl[1] >= 120 && p_tl[1] <= 136 && p_tl[2] <= 40);
+        CHECK(p_tr[0] >= expect_r_lo && p_tr[0] <= expect_r_hi && p_tr[1] >= 120 && p_tr[1] <= 136 && p_tr[2] >= 215);
+        CHECK(p_bl[0] >= expect_r_lo && p_bl[0] <= expect_r_hi && p_bl[1] >= 215 && p_bl[2] <= 40);
+        int tl0 = p_tl[0], tl1 = p_tl[1], tl2 = p_tl[2], tr2 = p_tr[2], bl1 = p_bl[1];
+        free(pp);
+        gl_shader_destroy(11);
+        gl_shader_destroy(12);
+        gl_layer_destroy(LA);
+        gl_layer_destroy(LB);
+        CHECK(feedback_loops == 0 && glGetError() == GL_NO_ERROR);
+        if (failed == f0) {
+          printf("gles_render: custom_shader_f16_ping_pong ok (f16=%d tl=%d/%d/%d trB=%d blG=%d)\n",
+                 gl_f16_rt_ok, tl0, tl1, tl2, tr2, bl1);
+        }
+      }
     }
   }
 

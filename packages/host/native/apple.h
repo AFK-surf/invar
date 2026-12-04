@@ -87,6 +87,11 @@ int mb_stream_grab(int sid, mb_stream_grabbed_fn done, void *arg);
 int32_t mb_host_layer_supported(void);
 int32_t mb_host_layer_render(int32_t layer_id, int32_t phys_w, int32_t phys_h, double scale, const double *inst, int32_t count);
 void mb_host_layer_destroy(int32_t layer_id);
+int32_t mb_host_shader_create(int32_t shader_id, const char *msl, const char *glsl, const char *hlsl);
+void mb_host_shader_destroy(int32_t shader_id);
+int32_t mb_host_shader_run(int32_t shader_id, int32_t target_layer_id, int32_t phys_w, int32_t phys_h,
+                           const double *uniforms, int32_t n_uniforms, const int32_t *tex_ids, int32_t n_tex,
+                           int32_t flags);
 // the layer stream sid's frames are put on as they are shown as well (their IOSurfaces, the contents of a native view's
 // of kind 4, apple_views.m), nil none: what it shows now on it at once
 void mb_stream_attach_layer(int sid, CALayer *layer);

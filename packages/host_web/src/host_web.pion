@@ -152,6 +152,19 @@ extern "C" fn mb_web_glass_light_angle(rad : Double) -> Unit = "mb_web_glass_lig
 extern "C" fn web_layer_supported() -> Int = "mb_web_layer_supported"
 extern "C" fn web_layer_render(id : Int, phys_w : Int, phys_h : Int, scale : Double, inst : Ptr, count : Int) -> Int = "mb_web_layer_render"
 extern "C" fn web_layer_destroy(id : Int) -> Unit = "mb_web_layer_destroy"
+extern "C" fn web_shader_create(id : Int, glsl : Ptr, glsl_len : Int64) -> Int = "mb_web_shader_create"
+extern "C" fn web_shader_destroy(id : Int) -> Unit = "mb_web_shader_destroy"
+extern "C" fn web_shader_run(
+  shader_id : Int,
+  target_layer_id : Int,
+  phys_w : Int,
+  phys_h : Int,
+  uniforms : Ptr,
+  n_uniforms : Int,
+  tex_ids : Ptr,
+  n_tex : Int,
+  flags : Int,
+) -> Int = "mb_web_shader_run"
 
 // IME, text menu & clipboard
 extern "C" fn mb_web_set_ime(
@@ -951,6 +964,29 @@ fn web_ws_host() -> hostapi::WsHost {
 pub fn install() -> Unit {
   hostapi::set_host(web_host())
   hostapi::set_host_ext(web_host_ext())
+  hostapi::set_shader_hooks(
+    fn(id : Int, _msl : String, glsl : String, _hlsl : String) -> Bool {
+      web_shader_create(id, str_data_ptr(glsl), glsl.length().to_int64()) != 0
+    },
+    fn(id : Int) -> Unit {
+      web_shader_destroy(id)
+    },
+    fn(
+      shader_id : Int,
+      target_layer_id : Int,
+      phys_w : Int,
+      phys_h : Int,
+      uniforms : FixedArray[Double],
+      n_uniforms : Int,
+      tex_ids : FixedArray[Int],
+      n_tex : Int,
+      flags : Int,
+    ) -> Bool {
+      let up = if n_uniforms == 0 { ptr_null() } else { array_data_ptr(uniforms) }
+      let tp = if n_tex == 0 { ptr_null() } else { array_data_ptr(tex_ids) }
+      web_shader_run(shader_id, target_layer_id, phys_w, phys_h, up, n_uniforms, tp, n_tex, flags) != 0
+    },
+  )
   hostapi::set_http_host(web_http_host())
   hostapi::set_ws_host(web_ws_host())
 }

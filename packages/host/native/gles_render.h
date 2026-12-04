@@ -6234,9 +6234,21 @@ typedef struct {
   GLuint tex;
   GLuint fb;
   int pw, ph;
+  int is_f16;
 } MBOffLayer;
 static MBOffLayer *gl_layers;
 static int gl_layers_n, gl_layers_cap;
+
+typedef struct {
+  int32_t id;
+  char *src;
+  GLuint prog;
+  GLint u_res, u_data, u_flip, u_tex[4];
+} MBGlCustomShader;
+static MBGlCustomShader *gl_shaders;
+static int gl_shaders_n, gl_shaders_cap;
+static GLuint gl_shader_vao;
+static int gl_f16_rt_ok = -1;
 
 static GLuint mb_layer_gl_tex(int id) {
   for (int i = 0; i < gl_layers_n; i++)
@@ -6248,6 +6260,11 @@ static void gl_layers_lost(void) {
   free(gl_layers);
   gl_layers = NULL;
   gl_layers_n = gl_layers_cap = 0;
+  for (int i = 0; i < gl_shaders_n; i++) {
+    gl_shaders[i].prog = 0;
+  }
+  gl_shader_vao = 0;
+  gl_f16_rt_ok = -1;
 }
 
 static void gl_layer_destroy(int32_t id) {
@@ -6323,11 +6340,12 @@ static int32_t gl_layer_render(int32_t id, int32_t pw, int32_t ph, double scale,
   }
   GLint prev_fb = 0;
   glGetIntegerv(GL_FRAMEBUFFER_BINDING, &prev_fb);
-  if (!L->fb || L->pw != pw || L->ph != ph) {
+  if (!L->fb || L->pw != pw || L->ph != ph || L->is_f16 != 0) {
     if (L->fb) glDeleteFramebuffers(1, &L->fb);
     if (L->tex) glDeleteTextures(1, &L->tex);
     L->fb = L->tex = 0;
     L->pw = L->ph = 0;
+    L->is_f16 = 0;
     glGenTextures(1, &L->tex);
     glBindTexture(GL_TEXTURE_2D, L->tex);
     glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, pw, ph);
@@ -6393,6 +6411,293 @@ static int32_t gl_layer_render(int32_t id, int32_t pw, int32_t ph, double scale,
   cur_scale = ks;
   free(lf);
   glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)prev_fb);
+  canvas_ok = 0;
+  return 1;
+}
+
+static GLuint gl_custom_compile(GLenum type, const char *src) {
+  GLuint s = glCreateShader(type);
+  if (!s) return 0;
+  glShaderSource(s, 1, &src, NULL);
+  glCompileShader(s);
+  GLint ok = 0;
+  glGetShaderiv(s, GL_COMPILE_STATUS, &ok);
+  if (!ok) {
+    char log[512];
+    GLsizei len = 0;
+    glGetShaderInfoLog(s, (GLsizei)sizeof log, &len, log);
+    fprintf(stderr, "invar custom shader compile failed: %.*s\n", (int)len, log);
+    glDeleteShader(s);
+    return 0;
+  }
+  return s;
+}
+
+static int gl_custom_build_prog(MBGlCustomShader *sh) {
+  if (!sh || !sh->src || !sh->src[0]) return 0;
+  static const char *kVS =
+      "#version 300 es\n"
+      "void main() {\n"
+      "  gl_Position = vec4(gl_VertexID == 1 ? 3.0 : -1.0, gl_VertexID == 2 ? -3.0 : 1.0, 0.0, 1.0);\n"
+      "}\n";
+  static const char *kFSPre =
+      "#version 300 es\n"
+      "precision highp float;\n"
+      "precision highp int;\n"
+      "uniform vec2 invar_res;\n"
+      "uniform vec4 u_data[16];\n"
+      "uniform vec4 u_flip;\n"
+      "uniform sampler2D u_tex0;\n"
+      "uniform sampler2D u_tex1;\n"
+      "uniform sampler2D u_tex2;\n"
+      "uniform sampler2D u_tex3;\n"
+      "vec4 invar_u(int i) { return u_data[clamp(i, 0, 15)]; }\n"
+      "vec2 _iv_uv(vec2 uv, float fl) { return vec2(uv.x, mix(uv.y, 1.0 - uv.y, fl)); }\n"
+      "vec4 invar_tex0(vec2 uv) { return texture(u_tex0, _iv_uv(uv, u_flip.x)); }\n"
+      "vec4 invar_tex1(vec2 uv) { return texture(u_tex1, _iv_uv(uv, u_flip.y)); }\n"
+      "vec4 invar_tex2(vec2 uv) { return texture(u_tex2, _iv_uv(uv, u_flip.z)); }\n"
+      "vec4 invar_tex3(vec2 uv) { return texture(u_tex3, _iv_uv(uv, u_flip.w)); }\n";
+  static const char *kFSSuf =
+      "\nout vec4 _invar_out;\n"
+      "void main() {\n"
+      "  vec2 uv = vec2(gl_FragCoord.x / invar_res.x, 1.0 - gl_FragCoord.y / invar_res.y);\n"
+      "  _invar_out = invar_frag(uv);\n"
+      "}\n";
+  size_t npre = strlen(kFSPre), nbody = strlen(sh->src), nsuf = strlen(kFSSuf);
+  char *fs_src = (char *)malloc(npre + nbody + nsuf + 1);
+  if (!fs_src) return 0;
+  memcpy(fs_src, kFSPre, npre);
+  memcpy(fs_src + npre, sh->src, nbody);
+  memcpy(fs_src + npre + nbody, kFSSuf, nsuf + 1);
+  GLuint vs = gl_custom_compile(GL_VERTEX_SHADER, kVS);
+  GLuint fs = vs ? gl_custom_compile(GL_FRAGMENT_SHADER, fs_src) : 0;
+  free(fs_src);
+  if (!vs || !fs) {
+    if (vs) glDeleteShader(vs);
+    if (fs) glDeleteShader(fs);
+    return 0;
+  }
+  GLuint p = glCreateProgram();
+  glAttachShader(p, vs);
+  glAttachShader(p, fs);
+  glLinkProgram(p);
+  glDeleteShader(vs);
+  glDeleteShader(fs);
+  GLint ok = 0;
+  glGetProgramiv(p, GL_LINK_STATUS, &ok);
+  if (!ok) {
+    char log[512];
+    GLsizei len = 0;
+    glGetProgramInfoLog(p, (GLsizei)sizeof log, &len, log);
+    fprintf(stderr, "invar custom shader link failed: %.*s\n", (int)len, log);
+    glDeleteProgram(p);
+    return 0;
+  }
+  if (sh->prog) glDeleteProgram(sh->prog);
+  sh->prog = p;
+  sh->u_res = glGetUniformLocation(p, "invar_res");
+  sh->u_data = glGetUniformLocation(p, "u_data");
+  sh->u_flip = glGetUniformLocation(p, "u_flip");
+  sh->u_tex[0] = glGetUniformLocation(p, "u_tex0");
+  sh->u_tex[1] = glGetUniformLocation(p, "u_tex1");
+  sh->u_tex[2] = glGetUniformLocation(p, "u_tex2");
+  sh->u_tex[3] = glGetUniformLocation(p, "u_tex3");
+  return 1;
+}
+
+static int32_t gl_shader_create(int32_t id, const char *glsl) {
+  if (id <= 0 || !glsl || !glsl[0]) return 0;
+  MBGlCustomShader tmp;
+  memset(&tmp, 0, sizeof tmp);
+  tmp.id = id;
+  size_t len = strlen(glsl);
+  tmp.src = (char *)malloc(len + 1);
+  if (!tmp.src) return 0;
+  memcpy(tmp.src, glsl, len + 1);
+  if (!gl_custom_build_prog(&tmp)) {
+    free(tmp.src);
+    return 0;
+  }
+  for (int i = 0; i < gl_shaders_n; i++) {
+    if (gl_shaders[i].id == id) {
+      if (gl_shaders[i].prog) glDeleteProgram(gl_shaders[i].prog);
+      free(gl_shaders[i].src);
+      gl_shaders[i] = tmp;
+      return 1;
+    }
+  }
+  if (gl_shaders_n == gl_shaders_cap) {
+    int ncap = gl_shaders_cap ? gl_shaders_cap * 2 : 16;
+    MBGlCustomShader *grown = (MBGlCustomShader *)realloc(gl_shaders, (size_t)ncap * sizeof(MBGlCustomShader));
+    if (!grown) {
+      if (tmp.prog) glDeleteProgram(tmp.prog);
+      free(tmp.src);
+      return 0;
+    }
+    gl_shaders = grown;
+    gl_shaders_cap = ncap;
+  }
+  gl_shaders[gl_shaders_n++] = tmp;
+  return 1;
+}
+
+static void gl_shader_destroy(int32_t id) {
+  if (id <= 0) return;
+  for (int i = 0; i < gl_shaders_n; i++) {
+    if (gl_shaders[i].id != id) continue;
+    if (gl_shaders[i].prog) glDeleteProgram(gl_shaders[i].prog);
+    free(gl_shaders[i].src);
+    gl_shaders[i] = gl_shaders[--gl_shaders_n];
+    return;
+  }
+}
+
+static int32_t gl_shader_run(int32_t shader_id, int32_t target_layer_id, int32_t pw, int32_t ph,
+                             const double *uniforms, int32_t n_uniforms, const int32_t *tex_ids, int32_t n_tex,
+                             int32_t flags) {
+  if (shader_id <= 0 || target_layer_id <= 0 || pw <= 0 || ph <= 0) return 0;
+  if (n_uniforms < 0 || (n_uniforms > 0 && !uniforms)) return 0;
+  if (n_tex < 0 || (n_tex > 0 && !tex_ids)) return 0;
+  int32_t nt = n_tex > 4 ? 4 : n_tex;
+  int32_t target_tid = MB_LAYER_TEX + target_layer_id;
+  for (int32_t i = 0; i < nt; i++) {
+    if (tex_ids[i] == target_tid) return 0;
+  }
+  MBGlCustomShader *sh = NULL;
+  for (int i = 0; i < gl_shaders_n; i++) {
+    if (gl_shaders[i].id == shader_id) {
+      sh = &gl_shaders[i];
+      break;
+    }
+  }
+  if (!sh) return 0;
+  if (!sh->prog && !gl_custom_build_prog(sh)) return 0;
+
+  MBOffLayer *L = NULL;
+  for (int i = 0; i < gl_layers_n; i++) {
+    if (gl_layers[i].id == target_layer_id) {
+      L = &gl_layers[i];
+      break;
+    }
+  }
+  if (!L) {
+    if (gl_layers_n == gl_layers_cap) {
+      int ncap = gl_layers_cap ? gl_layers_cap * 2 : 16;
+      MBOffLayer *grown = (MBOffLayer *)realloc(gl_layers, (size_t)ncap * sizeof(MBOffLayer));
+      if (!grown) return 0;
+      gl_layers = grown;
+      gl_layers_cap = ncap;
+    }
+    L = &gl_layers[gl_layers_n++];
+    memset(L, 0, sizeof *L);
+    L->id = target_layer_id;
+  }
+
+  int want_f16 = ((flags & 1) != 0 && gl_f16_rt_ok != 0) ? 1 : 0;
+  GLint prev_fb = 0;
+  GLint prev_vp[4] = {0, 0, 0, 0};
+  glGetIntegerv(GL_FRAMEBUFFER_BINDING, &prev_fb);
+  glGetIntegerv(GL_VIEWPORT, prev_vp);
+
+  if (!L->fb || L->pw != pw || L->ph != ph || L->is_f16 != want_f16) {
+    if (L->fb) glDeleteFramebuffers(1, &L->fb);
+    if (L->tex) glDeleteTextures(1, &L->tex);
+    L->fb = L->tex = 0;
+    L->pw = L->ph = 0;
+    L->is_f16 = 0;
+    int got_ok = 0;
+    if (want_f16) {
+      while (glGetError() != GL_NO_ERROR) {}
+      glGenTextures(1, &L->tex);
+      glBindTexture(GL_TEXTURE_2D, L->tex);
+      glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA16F, pw, ph);
+      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+      glGenFramebuffers(1, &L->fb);
+      glBindFramebuffer(GL_FRAMEBUFFER, L->fb);
+      glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, L->tex, 0);
+      if (glGetError() == GL_NO_ERROR && glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE) {
+        gl_f16_rt_ok = 1;
+        L->is_f16 = 1;
+        got_ok = 1;
+      } else {
+        gl_f16_rt_ok = 0;
+        glDeleteFramebuffers(1, &L->fb);
+        glDeleteTextures(1, &L->tex);
+        L->fb = L->tex = 0;
+        while (glGetError() != GL_NO_ERROR) {}
+      }
+    }
+    if (!got_ok) {
+      glGenTextures(1, &L->tex);
+      glBindTexture(GL_TEXTURE_2D, L->tex);
+      glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, pw, ph);
+      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+      glGenFramebuffers(1, &L->fb);
+      glBindFramebuffer(GL_FRAMEBUFFER, L->fb);
+      glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, L->tex, 0);
+      if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
+        glDeleteFramebuffers(1, &L->fb);
+        glDeleteTextures(1, &L->tex);
+        L->fb = L->tex = 0;
+        glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)prev_fb);
+        return 0;
+      }
+      L->is_f16 = 0;
+    }
+    L->pw = pw;
+    L->ph = ph;
+  }
+
+  if (!gl_shader_vao) glGenVertexArrays(1, &gl_shader_vao);
+  float udata[64];
+  memset(udata, 0, sizeof udata);
+  int32_t nu = n_uniforms > 64 ? 64 : n_uniforms;
+  for (int32_t i = 0; i < nu; i++) udata[i] = (float)uniforms[i];
+  float flip[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+  GLuint in_tex[4] = {stand_tex, stand_tex, stand_tex, stand_tex};
+  for (int32_t i = 0; i < nt; i++) {
+    int32_t tid = tex_ids[i];
+    if (tid <= 0) continue;
+    GLuint t = image_tex(tid);
+    if (t) {
+      in_tex[i] = t;
+      if (tid > MB_LAYER_TEX) flip[i] = 1.0f;
+    }
+  }
+
+  glBindFramebuffer(GL_FRAMEBUFFER, L->fb);
+  glViewport(0, 0, pw, ph);
+  glDisable(GL_SCISSOR_TEST);
+  glDisable(GL_BLEND);
+  glUseProgram(sh->prog);
+  if (sh->u_res >= 0) glUniform2f(sh->u_res, (float)pw, (float)ph);
+  if (sh->u_data >= 0) glUniform4fv(sh->u_data, 16, udata);
+  if (sh->u_flip >= 0) glUniform4fv(sh->u_flip, 1, flip);
+  for (int i = 0; i < 4; i++) {
+    glActiveTexture(GL_TEXTURE0 + (GLenum)i);
+    glBindTexture(GL_TEXTURE_2D, in_tex[i]);
+    if (sh->u_tex[i] >= 0) glUniform1i(sh->u_tex[i], i);
+  }
+  glBindVertexArray(gl_shader_vao);
+  glDrawArrays(GL_TRIANGLES, 0, 3);
+  for (int i = 0; i < 4; i++) {
+    glActiveTexture(GL_TEXTURE0 + (GLenum)i);
+    glBindTexture(GL_TEXTURE_2D, stand_tex);
+  }
+  glActiveTexture(GL_TEXTURE0);
+  glBindVertexArray(0);
+  glUseProgram(0);
+  glEnable(GL_BLEND);
+  glViewport(prev_vp[0], prev_vp[1], prev_vp[2], prev_vp[3]);
+  glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)prev_fb);
+  prog_now = 0;
+  prog_cur = NULL;
   canvas_ok = 0;
   return 1;
 }
