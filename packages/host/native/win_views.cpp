@@ -253,6 +253,7 @@ struct View {
   std::vector<double> covers;
   std::vector<uint8_t> still;
   int still_state = 0;
+  unsigned int grab_gen = 0;
   // a player's frames' times (view_text 1: ms, comma between; empty, none read), once read
   std::wstring frames;
   bool frames_said = false;
@@ -1244,6 +1245,7 @@ extern "C" void mb_host_view_close(int32_t vid) {
   if (!v) return;
   views.erase(vid);
   v->closed = true;
+  v->grab_gen++;
   for (auto &kv : v->reqs) {
     if (kv.second->deferral) kv.second->deferral->Complete();
     delete kv.second;
@@ -1276,13 +1278,14 @@ extern "C" void mb_host_view_close(int32_t vid) {
   delete v;
 }
 
-// What its page shows now, as a PNG (CapturePreview): `still` once it is here, told as a grab.
+// What its page shows now, as a PNG (CapturePreview): `still` once it is here, told as a grab (op 23 cancels; stale results dropped).
 static void grab_page(View *v) {
+  unsigned int gen = ++v->grab_gen;
   v->still_state = 1;
   v->still.clear();
   int vid = v->vid;
   ComPtr<IStream> st;
-  if (!v->web || FAILED(CreateStreamOnHGlobal(NULL, TRUE, &st))) {
+  if (!v->web || v->w <= 0 || v->h <= 0 || FAILED(CreateStreamOnHGlobal(NULL, TRUE, &st))) {
     v->still_state = -1;
     grabs.push_back({vid, -1});
     apply_visibility(v);
@@ -1292,9 +1295,9 @@ static void grab_page(View *v) {
   apply_visibility(v);
   HRESULT hr = v->web->CapturePreview(
       COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG, st.Get(),
-      Callback<ICoreWebView2CapturePreviewCompletedHandler>([vid, st](HRESULT r) -> HRESULT {
+      Callback<ICoreWebView2CapturePreviewCompletedHandler>([vid, gen, st](HRESULT r) -> HRESULT {
         View *v = find(vid);
-        if (!v) return S_OK;
+        if (!v || v->closed || v->grab_gen != gen) return S_OK;
         STATSTG info = {};
         if (SUCCEEDED(r) && SUCCEEDED(st->Stat(&info, STATFLAG_NONAME)) && info.cbSize.QuadPart > 0) {
           v->still.resize((size_t)info.cbSize.QuadPart);
@@ -1311,7 +1314,7 @@ static void grab_page(View *v) {
         mb_host_request_frame();
         return S_OK;
       }).Get());
-  if (FAILED(hr)) {
+  if (FAILED(hr) && v->grab_gen == gen && v->still_state == 1) {
     v->still_state = -1;
     grabs.push_back({vid, -1});
     apply_visibility(v);
@@ -1325,8 +1328,16 @@ extern "C" void mb_host_view_control(int32_t vid, int32_t op, double value) {
     win_player_control(v, op, value);
     return;
   }
-  if (v && op == 21) {
+  if (v && (v->kind == 2 || v->kind == 3) && op == 21) {
     grab_page(v);
+    return;
+  }
+  if (v && (v->kind == 2 || v->kind == 3) && op == 23) {
+    if (v->still_state == 1) {
+      v->grab_gen++;
+      v->still_state = 0;
+      apply_visibility(v);
+    }
     return;
   }
   if (!v || (v->kind != 2 && v->kind != 3)) return;
