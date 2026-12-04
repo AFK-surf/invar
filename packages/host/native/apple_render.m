@@ -310,6 +310,7 @@ static id<MTLRenderPipelineState> ppipe, ppipe_deep, cpipe, adpipe, veilpipe;
 static id<MTLTexture> lv[4], ltmp;
 static int lv_w, lv_h;
 static double last_gpu = -1;
+static _Atomic uint64_t gpu_total_us;
 static double ad_fixed_dt = 0.0;
 // The size, in points, and the pixels a point of the frame being drawn (encode and what it draws by): its MBFrame's on
 // present_q, the window's or a picture's own (read_of) on the main thread.
@@ -5571,7 +5572,9 @@ static int draw_frame(MBRenderWin *w, MBFrame *fr, int tx, int check) {
     }
     double g0 = ccb && ccb.GPUEndTime > ccb.GPUStartTime ? ccb.GPUEndTime - ccb.GPUStartTime : 0;
     double g1 = done.GPUEndTime > done.GPUStartTime ? done.GPUEndTime - done.GPUStartTime : 0;
-    last_gpu = (g0 + g1) * 1000.0;
+    double g_sec = g0 + g1;
+    last_gpu = g_sec * 1000.0;
+    if (g_sec > 0) atomic_fetch_add_explicit(&gpu_total_us, (uint64_t)(g_sec * 1e6 + 0.5), memory_order_relaxed);
     dispatch_semaphore_signal(sem);
   }];
   if (drawable) mb_latency_presenting(drawable, fr->lat, p0, p1, p2, p3);
@@ -6355,6 +6358,8 @@ void mb_render_draw_timed(const double *inst, int32_t count, double r, double g,
 
 // The GPU's time for the last frame presented that it finished (ms).
 double mb_host_gpu_ms(void) { return last_gpu; }
+
+uint64_t mb_host_gpu_total_us(void) { return atomic_load_explicit(&gpu_total_us, memory_order_relaxed); }
 
 int32_t mb_host_frames_dropped(void) { return present_dropped; }
 
