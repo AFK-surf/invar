@@ -2,21 +2,31 @@
 // token / environment inheritance across `view::View` subtrees.
 //
 // Design properties:
-// - 100% statically typed (token-keyed `Context[T]`, zero `Any`/downcast, multiple
+// - 100% statically typed (token-keyed `Context[T]`, zero `Any`/downcast; multiple
 //   distinct contexts of the same type `T` never collide).
-// - Multi-tree isolated by `(View::tree_id(), View::id())`, safe across multi-window
-//   apps and parallel `Tester` instances.
+// - Container-first contract: call `provide` / `provide_is` / `provide_by` on a
+//   container node before mounting its children or reading this context on that
+//   node. Re-calling `provide` on the same live node updates its value in place
+//   reactively at any time. For conditional overrides, pass a reactive closure to
+//   `provide_by` up front or mount a conditional subtree via `View::show`/`pick`.
+// - Memoized per-provider slot: `Live::By(...)` is backed by a `signals::Computed[T]`
+//   owned by the provider node, so the producer closure evaluates once per upstream
+//   change (rather than once per consumer) and respects optional `same` equality.
+// - True multi-tree & sibling isolation: zero global revision signals, zero
+//   cross-tree wakeups, and zero wakeups on unrelated subtrees when mounting or
+//   unmounting provider containers (e.g. modals/popovers).
 // - Leak-free lifecycle: each provided node registers a single `View::owns` cleanup
-//   that removes its slot on subtree unmount or `Tree::dispose()`, and drops empty
-//   per-tree tables automatically.
-// - Fine-grained reactivity: `Live::By(...)` providers track their inner signals
-//   directly in each consumer; in-place re-provides update only that provider's
-//   slot signal; normal container-first `provide` and modal mount/unmount trigger
-//   zero wakeups on unrelated subtrees.
+//   that disposes its `Computed[T]`, removes its slot on unmount or `Tree::dispose()`,
+//   and drops empty per-tree tables automatically.
 
 import "mbt_compat"
 import "signals"
 import "view"
+
+struct ContextSlot[T] {
+  source : signals::Signal[view::Live[T]]
+  memo : signals::Computed[T]
+}
 
 /// A statically typed, tree-scoped reactive context key.
 ///
@@ -24,19 +34,16 @@ import "view"
 /// ```pion
 /// pub let my_tokens : ui::Context[MyTokens] = ui::Context::new(fn() { MyTokens::light() })
 ///
-/// // Provide static or reactive values on any subtree root:
+/// // Provide static or reactive values on a container before building its children:
 /// my_tokens.provide_by(panel, fn() { if dark.get() { MyTokens::dark() } else { MyTokens::light() } })
 ///
-/// // Consume from any descendant (reactive inside `view::Live::By`):
+/// // Consume from any descendant (reactive inside `view::Live::By` or `View::reacts`):
 /// child.ground(view::Live::By(fn() { my_tokens.get(child).bg }))
 /// ```
 pub struct Context[T] {
   priv default_fn : () -> T
-  priv by_tree : mbt_compat::OrderedMap[Int, mbt_compat::OrderedMap[view::NodeId, signals::Signal[view::Live[T]]]]
-  priv late_rev : signals::Signal[Int]
-  priv mut last_miss_tid : Int
-  priv mut last_miss_at : Int
-  priv mut last_miss_gen : Int
+  priv same : (T, T) -> Bool
+  priv by_tree : mbt_compat::OrderedMap[Int, mbt_compat::OrderedMap[view::NodeId, ContextSlot[T]]]
 }
 
 fn eval_live_ctx[T](v : view::Live[T]) -> T {
@@ -48,25 +55,31 @@ fn eval_live_ctx[T](v : view::Live[T]) -> T {
 
 /// Create a typed context key with a lazy default factory evaluated when no
 /// ancestor in the node's tree provides a value.
-pub fn Context::new[T](default_fn : () -> T) -> Context[T] {
+///
+/// Pass optional `same` to suppress downstream notifications when a re-provided
+/// `Live::Is` value or recomputed `Live::By` value equals the previous value.
+pub fn Context::new[T](default_fn : () -> T, same? : (T, T) -> Bool) -> Context[T] {
+  let cmp = match same {
+    Some(f) => f
+    None => fn(_a : T, _b : T) -> Bool { false }
+  }
   Context::{
-    default_fn: default_fn,
+    default_fn,
+    same: cmp,
     by_tree: mbt_compat::OrderedMap::new(),
-    late_rev: signals::signal_by(0, same=fn(a, b) { a == b }),
-    last_miss_tid: -1,
-    last_miss_at: -1,
-    last_miss_gen: -1,
   }
 }
 
 /// Provide a static (`view::Live::Is`) or reactive (`view::Live::By`) value on
 /// `v`'s subtree.
 ///
+/// - Must be called on `v` before mounting `v`'s children or reading this context
+///   on `v` (container-first contract).
 /// - Calling `provide` on a disposed `View` (`!v.alive()`) is a no-op.
 /// - Re-calling `provide` on the same live `View` updates its slot in place
 ///   without registering duplicate cleanup hooks or waking unrelated subtrees.
-/// - Disposing `v` (subtree unmount or `Tree::dispose()`) automatically removes
-///   the slot via `v.owns(...)`.
+/// - Disposing `v` (subtree unmount or `Tree::dispose()`) automatically disposes
+///   the slot's memoized `Computed[T]` and removes the entry via `v.owns(...)`.
 pub fn Context::provide[T](self : Context[T], v : view::View, value : view::Live[T]) -> Unit {
   if !v.alive() {
     return
@@ -77,28 +90,26 @@ pub fn Context::provide[T](self : Context[T], v : view::View, value : view::Live
     Some(existing) => {
       match existing.get(nid) {
         Some(slot) => {
-          slot.set(value)
+          slot.source.set(value)
           return
         }
         None => existing
       }
     }
     None => {
-      let fresh : mbt_compat::OrderedMap[view::NodeId, signals::Signal[view::Live[T]]] = mbt_compat::OrderedMap::new()
+      let fresh : mbt_compat::OrderedMap[view::NodeId, ContextSlot[T]] = mbt_compat::OrderedMap::new()
       self.by_tree.set(tid, fresh)
       fresh
     }
   }
-  let self_missed = self.last_miss_tid == tid && self.last_miss_at == nid.at && self.last_miss_gen == nid.gen
-  let is_late = v.kid_count() > 0 || v.binding_count() > 0 || self_missed
-  let slot = signals::signal_by(value, same=fn(_, _) { false })
-  slots.set(nid, slot)
-  if self_missed {
-    self.last_miss_tid = -1
-    self.last_miss_at = -1
-    self.last_miss_gen = -1
-  }
+  let source = signals::signal_by(value, same=fn(_, _) { false })
+  let memo = signals::computed_by(
+    fn(_prev : Option[T]) -> T { eval_live_ctx(source.get()) },
+    same=self.same,
+  )
+  slots.set(nid, ContextSlot::{ source, memo })
   let _ = v.owns(fn() {
+    memo.dispose()
     match self.by_tree.get(tid) {
       Some(s) => {
         s.remove(nid)
@@ -109,10 +120,6 @@ pub fn Context::provide[T](self : Context[T], v : view::View, value : view::Live
       None => ()
     }
   })
-  if is_late {
-    let rev = self.late_rev.untracked()
-    self.late_rev.set(rev + 1)
-  }
 }
 
 /// Convenience shorthand for `self.provide(v, view::Live::Is(value))`.
@@ -128,41 +135,24 @@ pub fn Context::provide_by[T](self : Context[T], v : view::View, get : () -> T) 
 /// Walk `v -> v.parent() -> ... -> root` and return the nearest provided value,
 /// or `None` if `v` is disposed or no ancestor provides this context.
 ///
-/// Reactive: subscribes to the matched provider's slot signal and any signals
-/// read inside a `view::Live::By(...)` provider.
+/// Reactive: subscribes to the matched provider's memoized `Computed[T]`.
 pub fn Context::try_get[T](self : Context[T], v : view::View) -> Option[T] {
   if !v.alive() {
     return None
   }
-  self.late_rev.get() |> ignore
   let tid = v.tree_id()
-  let vid = v.id()
-  match self.by_tree.get(tid) {
-    None => {
-      self.last_miss_tid = tid
-      self.last_miss_at = vid.at
-      self.last_miss_gen = vid.gen
-      None
-    }
-    Some(slots) => {
-      match slots.get(vid) {
-        Some(slot) => return Some(eval_live_ctx(slot.get()))
-        None => {
-          self.last_miss_tid = tid
-          self.last_miss_at = vid.at
-          self.last_miss_gen = vid.gen
-        }
-      }
-      let mut cur = v.parent()
-      while cur is Some(node) {
-        match slots.get(node.id()) {
-          Some(slot) => return Some(eval_live_ctx(slot.get()))
-          None => cur = node.parent()
-        }
-      }
-      None
+  let slots = match self.by_tree.get(tid) {
+    Some(s) => s
+    None => return None
+  }
+  let mut cur : Option[view::View] = Some(v)
+  while cur is Some(node) {
+    match slots.get(node.id()) {
+      Some(slot) => return Some(slot.memo.get())
+      None => cur = node.parent()
     }
   }
+  None
 }
 
 /// Resolve the nearest provided value along `v`'s ancestor chain, falling back
