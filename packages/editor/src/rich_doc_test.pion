@@ -804,6 +804,17 @@ test "rich_doc: R2 regression probes (IME edit/implicit-commit, GFM escapes, CRL
   fp.toggle_bold()
   rd_assert(fp.to_markdown() == "<strong>,.)</strong>ex", "punctuation-vs-word bold falls back to <strong>: " + fp.to_markdown())
 
+  let fp2 = RichDocCore::from_plain_text("x(a")
+  let _ = fp2.set_selection(RichPoint::new(0, 1), RichPoint::new(0, 3))
+  fp2.toggle_bold()
+  rd_assert(fp2.to_markdown() == "x<strong>(a</strong>", "word-before-leading-punct bold falls back to <strong>: " + fp2.to_markdown())
+  rd_assert(!md_flanking_safe(-1, " a", -1) && !md_flanking_safe(-1, "a ", -1), "md_flanking_safe rejects outer whitespace")
+
+  let bang_link = RichDocCore::from_plain_text("Wow!docs")
+  let _ = bang_link.set_selection(RichPoint::new(0, 4), RichPoint::new(0, 8))
+  bang_link.set_link("https://example.test/a.png")
+  rd_assert(bang_link.to_markdown() == "Wow\\![docs](https://example.test/a.png)", "'!' before link escaped to avoid image syntax: " + bang_link.to_markdown())
+
   let wsl = RichDocCore::from_plain_text(" ")
   let _ = wsl.select_all()
   wsl.toggle_italic()

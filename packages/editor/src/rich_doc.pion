@@ -3090,6 +3090,15 @@ fn md_flanking_safe(prev_cp : Int, inner : String, next_cp : Int) -> Bool {
   true
 }
 
+fn escape_trailing_bang_before_link(s : String) -> String {
+  let n = s.length()
+  if n > 0 && s.code_unit_at(n - 1) == 0x21 {
+    str_slice(s, 0, n - 1) + "\\!"
+  } else {
+    s
+  }
+}
+
 fn format_inline_markdown(blk : RichBlock, escape_start : Bool) -> String {
   let sb = StringBuilder::new()
   let n = blk.text.length()
@@ -3103,7 +3112,8 @@ fn format_inline_markdown(blk : RichBlock, escape_start : Bool) -> String {
     let sp = spans[si]
     if sp.start > pos {
       let plain_raw = escape_md_inline(str_slice(blk.text, pos, sp.start))
-      let plain_out = if at_start { escape_md_line_start(plain_raw) } else { plain_raw }
+      let plain_s = if at_start { escape_md_line_start(plain_raw) } else { plain_raw }
+      let plain_out = if sp.marks.link != "" { escape_trailing_bang_before_link(plain_s) } else { plain_s }
       sb.write_string(plain_out)
       at_start = false
       prev_ended_star = false
@@ -3266,8 +3276,15 @@ fn format_inline_markdown(blk : RichBlock, escape_start : Bool) -> String {
       prev_ended_star = false
     } else {
       let out_lead = if at_start && lead_ws.length() >= 4 { escape_md_line_start(lead_ws) } else { lead_ws }
+      let next_is_link = trail_ws.length() == 0 && si + 1 < scount &&
+      spans[si + 1].start == sp.end && spans[si + 1].marks.link != ""
+      let out_wrapped = if next_is_link && !m.code && !has_flanking_delim {
+        escape_trailing_bang_before_link(wrapped)
+      } else {
+        wrapped
+      }
       sb.write_string(out_lead)
-      sb.write_string(wrapped)
+      sb.write_string(out_wrapped)
       sb.write_string(trail_ws)
       prev_ended_star = !m.code && trail_ws.length() == 0 && core.length() > 0 && use_md_flanking &&
       (m.bold || m.italic)
