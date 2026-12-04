@@ -1,0 +1,560 @@
+// Visual tree-order regression tests for RovingFocus, Tree, Listbox, and RadioGroup
+// under dynamic View::show mounts and live View::each reorders/insertions.
+
+import "signals"
+import "view"
+
+fn tree_order_str_arr_eq(a : Array[String], b : Array[String]) -> Bool {
+  if a.length() != b.length() {
+    return false
+  }
+  for let mut i = 0; i < a.length(); i = i + 1 {
+    if a[i] != b[i] {
+      return false
+    }
+  }
+  true
+}
+
+fn tree_order_unwrap_view(r : signals::Ref[Option[view::View]], msg : String) -> view::View {
+  match r.v {
+    Some(v) => v
+    None => panic(msg)
+  }
+}
+
+test "tree-order-01 Tree dynamic branch expansion keeps arrows, Home/End, Shift-range, Ctrl+A, and typeahead in visual order" {
+  let expanded_a = signals::signal(false)
+  let selected : signals::Signal[Array[String]] = signals::signal([])
+  let root_a : signals::Ref[Option[view::View]] = view::ref_new(None)
+  let child_a1 : signals::Ref[Option[view::View]] = view::ref_new(None)
+  let child_a2 : signals::Ref[Option[view::View]] = view::ref_new(None)
+  let root_b : signals::Ref[Option[view::View]] = view::ref_new(None)
+
+  let t = make_tree(fn(root : view::View) {
+    let _ = tree(
+      root,
+      fn() -> String { "Explorer" },
+      fn(k : String) -> Bool { str_array_contains(selected.get(), k) },
+      fn(k : String) { selected.set([k]) },
+      fn(k : String) -> Bool { k == "root-a" && expanded_a.get() },
+      fn(k : String, open : Bool) { if k == "root-a" { expanded_a.set(open) } },
+      fn(v : view::View, tr : Tree[String]) {
+        root_a.v = Some(tr.item(
+          v,
+          "root-a",
+          fn() -> String { "Alpha" },
+          fn(_n : view::View, _it : TreeItem) { () },
+          has_children=fn() -> Bool { true },
+        ))
+        v.show(fn() -> Bool { expanded_a.get() }, fn(s : view::View) {
+          child_a1.v = Some(tr.item(
+            s,
+            "child-a1",
+            fn() -> String { "BranchChild" },
+            fn(_n : view::View, _it : TreeItem) { () },
+            parent_key="root-a",
+            level=2,
+          ))
+          child_a2.v = Some(tr.item(
+            s,
+            "child-a2",
+            fn() -> String { "Delta" },
+            fn(_n : view::View, _it : TreeItem) { () },
+            parent_key="root-a",
+            level=2,
+          ))
+        }, at_once=true)
+        root_b.v = Some(tr.item(
+          v,
+          "root-b",
+          fn() -> String { "BetaRoot" },
+          fn(_n : view::View, _it : TreeItem) { () },
+        ))
+      },
+      multiple=true,
+      on_select_many=fn(next : Array[String]) { selected.set(next) },
+    )
+  })
+  let _ = t.frame(300.0, 200.0, now=0.0)
+  let ra = tree_order_unwrap_view(root_a, "root_a")
+  let rb = tree_order_unwrap_view(root_b, "root_b")
+
+  // Focus root-a and expand via Right arrow: child-a1 and child-a2 mount AFTER root-b in registration time,
+  // but BEFORE root-b in visual tree order.
+  assert(ra.ask_focus(visible=true), "focus root-a")
+  assert(t.key_at(group_key_right, 0, 16.0) && expanded_a.get(), "Right expands root-a")
+  let _ = t.frame(300.0, 200.0, now=16.0)
+  let ca1 = tree_order_unwrap_view(child_a1, "child_a1")
+  let ca2 = tree_order_unwrap_view(child_a2, "child_a2")
+
+  // Down arrow walks visual order: root-a -> child-a1 -> child-a2 -> root-b.
+  assert(t.key_at(group_key_down, 0, 32.0) && ca1.focused(), "Down from root-a must land on child-a1, not root-b")
+  assert(t.key_at(group_key_down, 0, 48.0) && ca2.focused(), "Down from child-a1 lands on child-a2")
+  assert(t.key_at(group_key_down, 0, 64.0) && rb.focused(), "Down from child-a2 lands on root-b")
+
+  // Up arrow walks reverse visual order: root-b -> child-a2 -> child-a1 -> root-a.
+  assert(t.key_at(group_key_up, 0, 80.0) && ca2.focused(), "Up from root-b lands on child-a2")
+  assert(t.key_at(group_key_up, 0, 96.0) && ca1.focused(), "Up from child-a2 lands on child-a1")
+  assert(t.key_at(group_key_up, 0, 112.0) && ra.focused(), "Up from child-a1 lands on root-a")
+
+  // End / Home follow visual order.
+  assert(t.key_at(group_key_end, 0, 128.0) && rb.focused(), "End lands on root-b (visual last)")
+  assert(t.key_at(group_key_home, 0, 144.0) && ra.focused(), "Home lands on root-a (visual first)")
+
+  // Typeahead: from root-a, typing 'b' matches BranchChild before BetaRoot.
+  assert(t.key_at(typeahead_key_char + 'b'.to_int(), 0, 160.0) && ca1.focused(), "typeahead 'b' matches BranchChild before BetaRoot")
+
+  // Shift+Down range selection from root-a selects [root-a, child-a1] (must NOT include root-b!).
+  assert(ra.ask_focus(visible=true), "refocus root-a")
+  assert(t.key_at(group_key_down, mod_shift, 800.0) && ca1.focused(), "Shift+Down moves to child-a1")
+  assert(tree_order_str_arr_eq(selected.get(), ["root-a", "child-a1"]), "Shift+Down range must follow visual order without jumping over root-b")
+
+  // Ctrl+A selects all items in visual tree order.
+  assert(t.key_at(listbox_key_select_all, mod_ctrl, 816.0), "Ctrl+A selects all")
+  assert(tree_order_str_arr_eq(selected.get(), ["root-a", "child-a1", "child-a2", "root-b"]), "Ctrl+A keys must be in visual tree order")
+
+  t.dispose()
+}
+
+test "tree-order-02 Tree Right arrow on expanded parent descends to visual-first dynamically mounted child" {
+  let show_first_child = signals::signal(false)
+  let root_a : signals::Ref[Option[view::View]] = view::ref_new(None)
+  let child_1 : signals::Ref[Option[view::View]] = view::ref_new(None)
+  let child_2 : signals::Ref[Option[view::View]] = view::ref_new(None)
+
+  let t = make_tree(fn(root : view::View) {
+    let _ = tree(
+      root,
+      fn() -> String { "Dirs" },
+      fn(_k : String) -> Bool { false },
+      fn(_k : String) { () },
+      fn(k : String) -> Bool { k == "root-a" },
+      fn(_k : String, _open : Bool) { () },
+      fn(v : view::View, tr : Tree[String]) {
+        root_a.v = Some(tr.item(
+          v,
+          "root-a",
+          fn() -> String { "src" },
+          fn(_n : view::View, _it : TreeItem) { () },
+          has_children=fn() -> Bool { true },
+        ))
+        v.show(fn() -> Bool { show_first_child.get() }, fn(s : view::View) {
+          child_1.v = Some(tr.item(
+            s,
+            "child-1",
+            fn() -> String { "a.pion" },
+            fn(_n : view::View, _it : TreeItem) { () },
+            parent_key="root-a",
+            level=2,
+          ))
+        }, at_once=true)
+        child_2.v = Some(tr.item(
+          v,
+          "child-2",
+          fn() -> String { "b.pion" },
+          fn(_n : view::View, _it : TreeItem) { () },
+          parent_key="root-a",
+          level=2,
+        ))
+      },
+    )
+  })
+  let _ = t.frame(300.0, 200.0, now=0.0)
+  let ra = tree_order_unwrap_view(root_a, "root_a")
+
+  // Dynamically mount child-1 BEFORE child-2 in tree order.
+  show_first_child.set(true)
+  let _ = t.frame(300.0, 200.0, now=16.0)
+  let c1 = tree_order_unwrap_view(child_1, "child_1")
+  let c2 = tree_order_unwrap_view(child_2, "child_2")
+
+  assert(ra.ask_focus(visible=true), "focus root-a")
+  assert(t.key_at(group_key_right, 0, 32.0) && c1.focused() && !c2.focused(), "Right on expanded parent must focus visual-first child-1")
+  t.dispose()
+}
+
+test "tree-order-03 RovingFocus dynamic show leading/middle items: stop_at, preferred tie-break, step, and disabled recovery" {
+  let show_first = signals::signal(false)
+  let show_mid = signals::signal(false)
+  let mid_disabled = signals::signal(false)
+  let pref_first = signals::signal(false)
+  let pref_last = signals::signal(true)
+
+  let n_first : signals::Ref[Option[view::View]] = view::ref_new(None)
+  let n_1 : signals::Ref[Option[view::View]] = view::ref_new(None)
+  let n_mid : signals::Ref[Option[view::View]] = view::ref_new(None)
+  let n_2 : signals::Ref[Option[view::View]] = view::ref_new(None)
+
+  let rf = RovingFocus::new(axis=GroupAxis::Vertical, roving=true, wraps=false)
+  let t = make_tree(fn(root : view::View) {
+    root.show(fn() -> Bool { show_first.get() }, fn(s : view::View) {
+      let v = s.box(fn(b : view::View) {
+        let _ = b.presses(view::Live::Is(true)).focusable(view::Live::Is(true), keys=view::focus_enter)
+      })
+      rf.add(v, preferred=fn() -> Bool { pref_first.get() })
+      n_first.v = Some(v)
+    }, at_once=true)
+    let v1 = root.box(fn(b : view::View) {
+      let _ = b.presses(view::Live::Is(true)).focusable(view::Live::Is(true), keys=view::focus_enter)
+    })
+    rf.add(v1)
+    n_1.v = Some(v1)
+    root.show(fn() -> Bool { show_mid.get() }, fn(s : view::View) {
+      let v = s.box(fn(b : view::View) {
+        let _ = b.presses(view::Live::Is(true)).focusable(view::Live::Is(true), keys=view::focus_enter)
+      })
+      rf.add(v, disabled=fn() -> Bool { mid_disabled.get() })
+      n_mid.v = Some(v)
+    }, at_once=true)
+    let v2 = root.box(fn(b : view::View) {
+      let _ = b.presses(view::Live::Is(true)).focusable(view::Live::Is(true), keys=view::focus_enter)
+    })
+    rf.add(v2, preferred=fn() -> Bool { pref_last.get() })
+    n_2.v = Some(v2)
+  })
+  let _ = t.frame(300.0, 200.0, now=0.0)
+  let v1 = tree_order_unwrap_view(n_1, "v1")
+  let v2 = tree_order_unwrap_view(n_2, "v2")
+
+  // Initially v2 is the sole preferred item.
+  assert(rf.stop_at() == Some(v2.id()), "initial preferred stop is v2")
+
+  // Mount leading item `first` with preferred=true too: stop_at must pick visual-first preferred (`first`, not `v2`).
+  pref_first.set(true)
+  show_first.set(true)
+  let _ = t.frame(300.0, 200.0, now=16.0)
+  let vf = tree_order_unwrap_view(n_first, "vf")
+  assert(rf.stop_at() == Some(vf.id()), "preferred tie-break must pick visual-first member vf")
+
+  // Clear preferred on all: stop_at still picks visual-first live member `vf`.
+  pref_first.set(false)
+  pref_last.set(false)
+  let _ = t.frame(300.0, 200.0, now=32.0)
+  assert(rf.stop_at() == Some(vf.id()), "non-preferred stop_at must pick visual-first member vf")
+
+  // Mount middle item `mid` between v1 and v2: Down walks vf -> v1 -> mid -> v2.
+  show_mid.set(true)
+  let _ = t.frame(300.0, 200.0, now=48.0)
+  let vm = tree_order_unwrap_view(n_mid, "vm")
+  assert(v1.ask_focus(visible=true), "focus v1")
+  let _ = rf.step(group_key_down)
+  assert(vm.focused(), "Down from v1 lands on dynamic middle item vm")
+
+  // Disable `vm` via predicate alone: FocusRecovery must move forward in visual order to `v2`, NOT back to `v1`!
+  mid_disabled.set(true)
+  let _ = t.frame(300.0, 200.0, now=64.0)
+  assert(v2.focused(), "disabling dynamic middle item must recover focus forward to v2")
+  t.dispose()
+}
+
+test "tree-order-04 View::each live reorder and leading insert update Listbox roving, Shift-range, and Tab stop" {
+  let rows : signals::Signal[Array[String]] = signals::signal(["a", "b", "c"])
+  let selected : signals::Signal[Array[String]] = signals::signal([])
+  let nodes : Array[(String, view::View)] = []
+  let lb_ref : signals::Ref[Option[Listbox[String]]] = view::ref_new(None)
+
+  let find_node = fn(k : String) -> view::View {
+    for let mut i = 0; i < nodes.length(); i = i + 1 {
+      if nodes[i].0 == k {
+        return nodes[i].1
+      }
+    }
+    panic("missing node " + k)
+  }
+
+  let t = make_tree(fn(root : view::View) {
+    let _ = listbox(
+      root,
+      fn() -> String { "Items" },
+      fn(k : String) -> Bool { str_array_contains(selected.get(), k) },
+      fn(k : String) { selected.set([k]) },
+      fn(v : view::View, lb : Listbox[String]) {
+        lb_ref.v = Some(lb)
+        v.each(
+          fn() -> Array[String] { rows.get() },
+          fn(x : String) -> String { x },
+          fn(row_v : view::View, item : signals::Signal[String]) {
+            let k = item.untracked()
+            let opt = lb.option(
+              row_v,
+              k,
+              fn() -> String { item.get() },
+              fn(_n : view::View, _o : ListOption) { () },
+              in_node=true,
+            )
+            nodes.push((k, opt))
+          },
+          at_once=true,
+        )
+      },
+      multiple=true,
+      on_select_many=fn(next : Array[String]) { selected.set(next) },
+    )
+  })
+  let _ = t.frame(300.0, 200.0, now=0.0)
+  let lb = match lb_ref.v { Some(x) => x; None => panic("lb") }
+
+  // Live reorder [a, b, c] -> [c, a, b] without unmounting any row.
+  rows.set(["c", "a", "b"])
+  let _ = t.frame(300.0, 200.0, now=16.0)
+  let na = find_node("a")
+  let nb = find_node("b")
+  let nc = find_node("c")
+
+  // focus_stop (no prior focus, no selection) must land on visual-first `c`.
+  assert(lb.focus_stop(visible=true) && nc.focused(), "focus_stop after reorder lands on visual-first c")
+  // Down walks [c -> a -> b].
+  assert(t.key_at(group_key_down, 0, 32.0) && na.focused(), "Down from c lands on a")
+  assert(t.key_at(group_key_down, 0, 48.0) && nb.focused(), "Down from a lands on b")
+  // Home / End follow reordered visual order.
+  assert(t.key_at(group_key_home, 0, 64.0) && nc.focused(), "Home lands on c")
+  assert(t.key_at(group_key_end, 0, 80.0) && nb.focused(), "End lands on b")
+
+  // Shift+Down from c selects [c, a] (contiguous in visual order, NOT [a, b, c]).
+  assert(nc.ask_focus(visible=true), "focus c")
+  assert(t.key_at(group_key_down, mod_shift, 96.0) && na.focused(), "Shift+Down moves c -> a")
+  assert(tree_order_str_arr_eq(selected.get(), ["c", "a"]), "Shift+Down after reorder must select [c, a]")
+
+  // Insert brand-new leading row `x` at index 0 ([x, c, a, b]): make_row runs BEFORE each_place!
+  // Verify arrows & Home put `x` first even though `x` was registered last.
+  rows.set(["x", "c", "a", "b"])
+  let _ = t.frame(300.0, 200.0, now=112.0)
+  let nx = find_node("x")
+  assert(t.key_at(group_key_home, 0, 128.0) && nx.focused(), "Home lands on newly inserted leading row x")
+  assert(t.key_at(group_key_down, 0, 144.0) && nc.focused(), "Down from x lands on c")
+  t.dispose()
+}
+
+test "tree-order-05 RadioGroup Tab dynamic leading item and View::each reorder close fallback follow visual order" {
+  let tabs : signals::Signal[Array[String]] = signals::signal(["t1", "t2", "t3"])
+  let chosen = signals::signal("missing")
+  let nodes : Array[(String, view::View)] = []
+  let closes : Array[(String, () -> Unit)] = []
+
+  let find_node = fn(k : String) -> view::View {
+    for let mut i = 0; i < nodes.length(); i = i + 1 {
+      if nodes[i].0 == k {
+        return nodes[i].1
+      }
+    }
+    panic("missing tab " + k)
+  }
+  let close_tab = fn(k : String) -> Unit {
+    for let mut i = 0; i < closes.length(); i = i + 1 {
+      if closes[i].0 == k {
+        (closes[i].1)()
+        return
+      }
+    }
+    panic("missing close " + k)
+  }
+
+  let t = make_tree(fn(root : view::View) {
+    let _ = radio_group(
+      root,
+      fn() -> String { "Tabs" },
+      fn() -> String { chosen.get() },
+      fn(k : String) { chosen.set(k) },
+      fn(v : view::View, rg : RadioGroup[String]) {
+        v.each(
+          fn() -> Array[String] { tabs.get() },
+          fn(x : String) -> String { x },
+          fn(row_v : view::View, item : signals::Signal[String]) {
+            let k = item.untracked()
+            let n = rg.item(
+              row_v,
+              fn() -> String { item.get() },
+              fn() -> String { item.get() },
+              fn(_v : view::View, ri : RadioItem) {
+                closes.push((k, fn() { ri.close() }))
+              },
+              on_close=fn() {
+                let next : Array[String] = []
+                for x in tabs.untracked() {
+                  if x != k {
+                    next.push(x)
+                  }
+                }
+                tabs.set(next)
+                chosen.set("other-missing")
+              },
+              in_node=true,
+            )
+            nodes.push((k, n))
+          },
+          at_once=true,
+        )
+      },
+      kind=GroupKind::Tab,
+    )
+  })
+  let _ = t.frame(300.0, 200.0, now=0.0)
+
+  // Reorder [t1, t2, t3] -> [t3, t1, t2], then verify Tab stop moves to visual-first `t3`,
+  // and closing focused `t2` while chosen points to no tab falls back to visual-first remaining tab `t3`!
+  tabs.set(["t3", "t1", "t2"])
+  let _ = t.frame(300.0, 200.0, now=16.0)
+  let nt2 = find_node("t2")
+  let nt3 = find_node("t3")
+  let fo_tabs = t.focus_order()
+  assert(fo_tabs.length() == 1 && fo_tabs[0].id == nt3.id(), "reordering RadioGroup tabs moves Tab stop to visual-first t3")
+  assert(nt2.ask_focus(visible=true), "focus t2")
+  close_tab("t2")
+  let _ = t.frame(300.0, 200.0, now=32.0)
+  assert(nt3.focused(), "closing tab with unmatched chosen must fall back to visual-first tab t3")
+  t.dispose()
+}
+
+test "tree-order-06 RovingFocus 200-item View::each mount + reorder sanity" {
+  let init : Array[Int] = []
+  for let mut i = 0; i < 200; i = i + 1 {
+    init.push(i)
+  }
+  let items = signals::signal(init)
+  let rf = RovingFocus::new(axis=GroupAxis::Vertical, roving=true, wraps=false)
+  let first_node : signals::Ref[Option[view::View]] = view::ref_new(None)
+  let last_node : signals::Ref[Option[view::View]] = view::ref_new(None)
+
+  let t = make_tree(fn(root : view::View) {
+    root.each(
+      fn() -> Array[Int] { items.get() },
+      fn(x : Int) -> Int { x },
+      fn(row_v : view::View, item : signals::Signal[Int]) {
+        let idx = item.untracked()
+        let _ = row_v.presses(view::Live::Is(true)).focusable(view::Live::Is(true), keys=view::focus_enter)
+        rf.add(row_v)
+        if idx == 0 {
+          first_node.v = Some(row_v)
+        } else if idx == 199 {
+          last_node.v = Some(row_v)
+        }
+      },
+      at_once=true,
+    )
+  })
+  let _ = t.frame(300.0, 600.0, now=0.0)
+  let f0 = tree_order_unwrap_view(first_node, "f0")
+  let f199 = tree_order_unwrap_view(last_node, "f199")
+  assert(rf.stop_at() == Some(f0.id()), "200-item initial stop_at is item 0")
+
+  // Reverse the 200 items in place.
+  let rev : Array[Int] = []
+  for let mut i = 199; i >= 0; i = i - 1 {
+    rev.push(i)
+  }
+  items.set(rev)
+  let _ = t.frame(300.0, 600.0, now=16.0)
+  assert(rf.stop_at() == Some(f199.id()), "200-item reversed stop_at is item 199")
+  assert(rf.focus_first(visible=true) && f199.focused(), "focus_first on reversed 200 items lands on 199")
+  assert(rf.focus_last(visible=true) && f0.focused(), "focus_last on reversed 200 items lands on 0")
+  t.dispose()
+}
+
+test "tree-order-07 Tab stop (focus_order) updates on View::each leading insert, RadioGroup leading show, and parked kept rows" {
+  // Part A: Listbox with View::each inserting a brand-new leading row `x` before `a` (no prior focus).
+  let rows : signals::Signal[Array[String]] = signals::signal(["a", "b"])
+  let kept_rows : signals::Signal[Array[String]] = signals::signal(["b"])
+  let nodes : Array[(String, view::View)] = []
+  let find_node = fn(k : String) -> view::View {
+    for let mut i = 0; i < nodes.length(); i = i + 1 {
+      if nodes[i].0 == k {
+        return nodes[i].1
+      }
+    }
+    panic("missing node " + k)
+  }
+  let t1 = make_tree(fn(root : view::View) {
+    let _ = listbox(
+      root,
+      fn() -> String { "Leading" },
+      fn(_k : String) -> Bool { false },
+      fn(_k : String) { () },
+      fn(v : view::View, lb : Listbox[String]) {
+        v.each(
+          fn() -> Array[String] { rows.get() },
+          fn(x : String) -> String { x },
+          fn(row_v : view::View, item : signals::Signal[String]) {
+            let k = item.untracked()
+            let opt = lb.option(
+              row_v,
+              k,
+              fn() -> String { item.get() },
+              fn(_n : view::View, _o : ListOption) { () },
+              in_node=true,
+            )
+            nodes.push((k, opt))
+          },
+          keeps=fn() -> Array[String] { kept_rows.get() },
+          at_once=true,
+        )
+      },
+    )
+  })
+  let _ = t1.frame(300.0, 200.0, now=0.0)
+  let na = find_node("a")
+  let fo0 = t1.focus_order()
+  assert(fo0.length() == 1 && fo0[0].id == na.id(), "initial Tab stop is a")
+
+  // Park `b` (alive but detached) and insert `x` at index 0 -> [x, a] with `b` parked.
+  rows.set(["x", "a"])
+  let _ = t1.frame(300.0, 200.0, now=16.0)
+  let nx = find_node("x")
+  let fo1 = t1.focus_order()
+  assert(fo1.length() == 1 && fo1[0].id == nx.id(), "leading View::each insert moves Tab stop to x even with parked row b")
+
+  // Pure live reorder [x, a] -> [a, x] without adding/removing items also moves Tab stop to visual-first `a`.
+  rows.set(["a", "x"])
+  let _ = t1.frame(300.0, 200.0, now=24.0)
+  let fo2 = t1.focus_order()
+  assert(fo2.length() == 1 && fo2[0].id == na.id(), "pure View::each reorder moves Tab stop to visual-first a")
+
+  // Reorder back to [x, a] and verify arrows walk [x -> a] cleanly with parked `b` not blocking sort.
+  rows.set(["x", "a"])
+  let _ = t1.frame(300.0, 200.0, now=28.0)
+  let fo3 = t1.focus_order()
+  assert(fo3.length() == 1 && fo3[0].id == nx.id(), "reordering back to [x, a] restores Tab stop on x")
+  assert(nx.ask_focus(visible=true), "focus x")
+  assert(t1.key_at(group_key_down, 0, 32.0) && na.focused(), "Down from x lands on a with b parked")
+
+  // Bring `b` back in the middle: [x, b, a].
+  rows.set(["x", "b", "a"])
+  let _ = t1.frame(300.0, 200.0, now=48.0)
+  let nb = find_node("b")
+  assert(nx.ask_focus(visible=true), "refocus x")
+  assert(t1.key_at(group_key_down, 0, 64.0) && nb.focused(), "Down from x lands on unparked b")
+  assert(t1.key_at(group_key_down, 0, 80.0) && na.focused(), "Down from b lands on a")
+  t1.dispose()
+
+  // Part B: RadioGroup dynamic leading show moves Tab stop when chosen matches no item.
+  let show_t0 = signals::signal(false)
+  let t0_ref : signals::Ref[Option[view::View]] = view::ref_new(None)
+  let t1_ref : signals::Ref[Option[view::View]] = view::ref_new(None)
+  let t2 = make_tree(fn(root : view::View) {
+    let _ = radio_group(
+      root,
+      fn() -> String { "Tabs" },
+      fn() -> String { "none" },
+      fn(_k : String) { () },
+      fn(v : view::View, rg : RadioGroup[String]) {
+        v.show(fn() -> Bool { show_t0.get() }, fn(s : view::View) {
+          t0_ref.v = Some(rg.item(s, fn() -> String { "t0" }, fn() -> String { "T0" }, fn(_n : view::View, _ri : RadioItem) { () }))
+        }, at_once=true)
+        t1_ref.v = Some(rg.item(v, fn() -> String { "t1" }, fn() -> String { "T1" }, fn(_n : view::View, _ri : RadioItem) { () }))
+      },
+      kind=GroupKind::Tab,
+    )
+  })
+  let _ = t2.frame(300.0, 200.0, now=0.0)
+  let nt1 = tree_order_unwrap_view(t1_ref, "nt1")
+  let rfo0 = t2.focus_order()
+  assert(rfo0.length() == 1 && rfo0[0].id == nt1.id(), "initial RadioGroup Tab stop is t1")
+
+  show_t0.set(true)
+  let _ = t2.frame(300.0, 200.0, now=16.0)
+  let nt0 = tree_order_unwrap_view(t0_ref, "nt0")
+  let rfo1 = t2.focus_order()
+  assert(rfo1.length() == 1 && rfo1[0].id == nt0.id(), "dynamic leading RadioGroup item t0 becomes Tab stop")
+  t2.dispose()
+}
+

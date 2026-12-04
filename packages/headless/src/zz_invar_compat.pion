@@ -42,3 +42,55 @@ pub fn window_tooltip_group(v : view::View) -> TooltipGroup[Int] {
     }
   }
 }
+
+// INVAR-EXT: visual tree order helpers for roving focus and composite entry lists.
+fn view_attached(v : view::View) -> Bool {
+  let root_id = v.tree.root().id()
+  v.id() != root_id && v.tree.holds(root_id, v.id())
+}
+
+fn view_drawn_after(a : view::View, b : view::View) -> Bool {
+  if !physical_equal(a.tree, b.tree) {
+    return false
+  }
+  let a_in = view_attached(a)
+  let b_in = view_attached(b)
+  if a_in && b_in {
+    a.tree.drawn_later(a.id(), b.id())
+  } else {
+    !a_in && b_in
+  }
+}
+
+fn insert_last_by_tree_order[T](arr : Array[T], node_of : (T) -> view::View) -> Unit {
+  let n = arr.length()
+  if n <= 1 {
+    return
+  }
+  let cur = arr[n - 1]
+  let cur_node = node_of(cur)
+  let mut j = n - 1
+  while j > 0 && view_drawn_after(node_of(arr[j - 1]), cur_node) {
+    arr[j] = arr[j - 1]
+    j = j - 1
+  }
+  if j != n - 1 {
+    arr[j] = cur
+  }
+}
+
+fn sort_views_by_tree_order[T](arr : Array[T], node_of : (T) -> view::View) -> Unit {
+  let n = arr.length()
+  for let mut i = 1; i < n; i = i + 1 {
+    let cur = arr[i]
+    let cur_node = node_of(cur)
+    let mut j = i
+    while j > 0 && view_drawn_after(node_of(arr[j - 1]), cur_node) {
+      arr[j] = arr[j - 1]
+      j = j - 1
+    }
+    if j != i {
+      arr[j] = cur
+    }
+  }
+}

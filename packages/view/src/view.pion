@@ -650,6 +650,8 @@ pub struct Tree {
   scrolled_ats : Array[NodeId]
   mut drawn_revs : Int
   priv mut places_rev : Int
+  // INVAR-EXT: lazy reactive revision bumped by `each_place` when child order actually changes.
+  priv mut kids_order_rev : Option[signals::Signal[Int]]
   mut said_revs : Int
   mut said_seen : Int
   mut said_modal : (Int, Int, Int, Int)
@@ -1038,6 +1040,7 @@ pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, D
     scrolled_ats: [],
     drawn_revs: 1,
     places_rev: 0,
+    kids_order_rev: Option::None,
     said_revs: 1,
     said_seen: 0,
     said_modal: (-3, -3, -3, -3),
@@ -12184,6 +12187,11 @@ fn each_place(slot : View, sn : Node, order : Array[Int], made? : Array[Int]) ->
     for v in order {
       kids.push(v)
     }
+    // INVAR-EXT: notify reactive order readers (e.g. roving Tab-stop bindings) after `sn.kids` reflects `order`.
+    match tree.kids_order_rev {
+      Some(sig) => sig.set(sig.untracked() + 1)
+      Option::None => ()
+    }
     let h = tree.box_holder(mbt_compat::arr_get(made, 0).unwrap_or(slot.at))
     let mut one_by_one = few
     if one_by_one {
@@ -19625,6 +19633,21 @@ pub fn Tree::drawn_later(self : Tree, a : NodeId, b : NodeId) -> Bool {
   match (self.layer_path(a.at), self.layer_path(b.at)) {
     (Some(pa), Some(pb)) => drawn_after(pa, pb)
     _ => false
+  }
+}
+
+///|
+/// Reactive revision counter incremented whenever a `View::each` / `View::each_of` slot reorders
+/// or inserts children out of append order. Tracked when read inside a binding.
+// INVAR-EXT: allows composite roving Tab-stop bindings to re-evaluate after `each_place` finishes.
+pub fn Tree::kids_order_rev(self : Tree) -> Int {
+  match self.kids_order_rev {
+    Some(sig) => sig.get()
+    Option::None => {
+      let sig = signals::signal(0)
+      self.kids_order_rev = Some(sig)
+      sig.get()
+    }
   }
 }
 

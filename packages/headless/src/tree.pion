@@ -6,7 +6,7 @@
 // source_commit: 06b51f9732f0ca4a02f08024378c4d36c4104483
 // api_map_sha256: none
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 594cba986783be13e22156f878905691a84f33451aa1e76b52fa67f1644d173e
+// abi-sha256: 279c3a48d16b10bb809c439cd1e0f6f66ecfa905aa2fbf06a8d4b688bc233050
 
 import "mbt_compat"
 import "signals"
@@ -380,8 +380,10 @@ fn Tree::keys_of[K](self : Tree[K], ids : Array[view::NodeId]) -> Array[K] {
 }
 
 ///|
-/// All living item NodeIds in registration order, currently selected IDs, and a disabled predicate on NodeId.
+/// All living item NodeIds in visual tree order, currently selected IDs, and a disabled predicate on NodeId.
 fn Tree::selection_inputs[K](self : Tree[K]) -> (Array[view::NodeId], Array[view::NodeId], (view::NodeId) -> Bool) {
+  // INVAR-EXT: sort tree entries in visual tree order so Shift-range and Ctrl+A match display order.
+  sort_views_by_tree_order(self.entries, fn(e) { e.node })
   let all_ids : Array[view::NodeId] = []
   let cur_ids : Array[view::NodeId] = []
   for e in self.entries {
@@ -527,6 +529,8 @@ pub fn tree[K : Eq](parent : view::View, label : () -> String, is_selected : (K)
                   (tr.set_expanded)(e.key, true)
                   return true
                 } else {
+                  // INVAR-EXT: sync entries to visual tree order before descending to first enabled child.
+                  sort_views_by_tree_order(tr.entries, fn(x) { x.node })
                   for let mut i = 0; i < tr.entries.length(); i = i + 1 {
                     let c = tr.entries[i]
                     if c.parent_key == Some(e.key) && c.node.takes_input() && !(c.off)() {
@@ -618,6 +622,8 @@ pub fn Tree::item[K : Eq](self : Tree[K], parent : view::View, key : K, label : 
     }
     let removed_pos : mbt_compat::Ref[Option[Int]] = mbt_compat::ref_new(Option::None)
     self.entries.push(TreeEntry::{ node: v, key: key, parent_key: parent_key, has_children: has_children, off: off, text: text.unwrap_or(label) })
+    // INVAR-EXT: keep tree entries in visual tree order as dynamic branches mount.
+    insert_last_by_tree_order(self.entries, fn(e) { e.node })
     let ancestor_fallback = fn() -> Option[view::View] {
       if self.living_ancestor(parent_key, v.id()) is Some(anc) {
         return Some(anc)
@@ -625,6 +631,17 @@ pub fn Tree::item[K : Eq](self : Tree[K], parent : view::View, key : K, label : 
       let n = self.entries.length()
       if n == 0 {
         return Option::None
+      }
+      // INVAR-EXT: when `v` is still attached, sync live tree order before fallback neighbor scan.
+      let mut has_v = false
+      for let mut i = 0; i < n; i = i + 1 {
+        if self.entries[i].node.id() == v.id() {
+          has_v = true
+          break
+        }
+      }
+      if has_v && view_attached(v) {
+        sort_views_by_tree_order(self.entries, fn(e) { e.node })
       }
       let mut found_idx : Option[Int] = Option::None
       for let mut i = 0; i < n; i = i + 1 {
