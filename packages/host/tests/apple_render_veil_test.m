@@ -59,6 +59,21 @@ static void pixel_at(double x, double y, int rgb[3]) {
   free(px);
 }
 
+// (the canvas's pixel at exact physical pixel coordinates px_x, px_y, as RGB)
+static void pixel_at_px(int px_x, int px_y, int rgb[3]) {
+  int w = 0, h = 0;
+  uint8_t *px = read_texture(canvas, &w, &h);
+  if (px && px_x >= 0 && px_x < w && px_y >= 0 && px_y < h) {
+    size_t at = ((size_t)px_y * (size_t)w + (size_t)px_x) * 4;
+    rgb[0] = px[at + 2];
+    rgb[1] = px[at + 1];
+    rgb[2] = px[at];
+  } else {
+    rgb[0] = rgb[1] = rgb[2] = -1;
+  }
+  free(px);
+}
+
 int main(void) {
   @autoreleasepool {
     if (!MTLCreateSystemDefaultDevice()) {
@@ -346,7 +361,99 @@ int main(void) {
                bright_dk[0], dark_dk[0], bright_lt[0], overlap_lt[0], patch_dk[0], icon_bright[0], icon_dark[0]);
       }
     }
+
+    // Surface layers: kind == 16 linear gradient (endpoints, midpoint, rounded corner clip & interior,
+    // fractional-edge grow=1.0 AA fringe) and kind == 2 inset shadow (c2.x < -0.5: sharp top highlight with
+    // zero side leak & soft inset shadow with zero outer leak), matching GLES3 / D3D11 / WebGL2 pixel tests.
+    {
+      int f0 = failed;
+      double sl[MB_INST];
+
+      // 1a. kind == 16 vertical red->blue gradient at (20, 20.30, 80, 40) @ 2x
+      rect_at(sl, 20.0, 20.30, 80.0, 40.0, 16, 1.0, 0.0, 0.0, 0);
+      sl[12] = 0.0;
+      sl[13] = 0.0;
+      sl[14] = 1.0;
+      sl[15] = 1.0;
+      sl[21] = 0.0;
+      sl[22] = 1.0;
+      glass_forget();
+      mb_host_render_dirty(0, 0, 400, 300);
+      mb_render_present(sl, 1, 0.0, 0.0, 0.0);
+      present_drain();
+      int g_fringe[3], g_top[3], g_mid[3], g_bot[3];
+      pixel_at_px(120, 40, g_fringe);
+      pixel_at_px(120, 44, g_top);
+      pixel_at_px(120, 81, g_mid);
+      pixel_at_px(120, 118, g_bot);
+      CHECK(g_fringe[0] >= 85 && g_fringe[0] <= 125);
+      CHECK(g_top[0] >= 230 && g_top[2] <= 25);
+      CHECK(g_mid[0] >= 115 && g_mid[0] <= 140 && g_mid[2] >= 115 && g_mid[2] <= 140);
+      CHECK(g_bot[2] >= 230 && g_bot[0] <= 25);
+
+      // 1b. kind == 16 rounded rect (r=12): outer corner stays black, interior is shaded
+      rect_at(sl, 20.0, 20.0, 80.0, 40.0, 16, 1.0, 0.0, 0.0, 0);
+      sl[4] = 12.0;
+      sl[36] = sl[37] = sl[38] = sl[39] = 12.0;
+      sl[12] = 0.0;
+      sl[13] = 0.0;
+      sl[14] = 1.0;
+      sl[15] = 1.0;
+      sl[21] = 0.0;
+      sl[22] = 1.0;
+      glass_forget();
+      mb_host_render_dirty(0, 0, 400, 300);
+      mb_render_present(sl, 1, 0.0, 0.0, 0.0);
+      present_drain();
+      int g_corner_out[3], g_corner_in[3];
+      pixel_at_px(42, 42, g_corner_out);
+      pixel_at_px(120, 80, g_corner_in);
+      CHECK(g_corner_out[0] == 0 && g_corner_out[1] == 0 && g_corner_out[2] == 0);
+      CHECK(g_corner_in[0] >= 115 && g_corner_in[0] <= 140 && g_corner_in[2] >= 115 && g_corner_in[2] <= 140);
+
+      // 2a. kind == 2 sharp inset top highlight (c2=(-1, 0, 1.0, 0), blur=0)
+      rect_at(sl, 20.0, 20.0, 80.0, 40.0, 2, 1.0, 1.0, 1.0, 0);
+      sl[4] = 8.0;
+      sl[36] = sl[37] = sl[38] = sl[39] = 8.0;
+      sl[12] = -1.0;
+      sl[13] = 0.0;
+      sl[14] = 1.0;
+      sl[15] = 0.0;
+      glass_forget();
+      mb_host_render_dirty(0, 0, 400, 300);
+      mb_render_present(sl, 1, 0.0, 0.0, 0.0);
+      present_drain();
+      int in_sharp_top[3], in_sharp_side[3], in_sharp_mid[3];
+      pixel_at_px(120, 40, in_sharp_top);
+      pixel_at_px(40, 80, in_sharp_side);
+      pixel_at_px(120, 80, in_sharp_mid);
+      CHECK(in_sharp_top[0] >= 230 && in_sharp_side[0] <= 2 && in_sharp_mid[0] == 0);
+
+      // 2b. kind == 2 soft inset shadow (c2=(-1, 0, 4.0, 0), sigma=2.0)
+      rect_at(sl, 20.0, 20.0, 80.0, 40.0, 2, 1.0, 1.0, 1.0, 0);
+      sl[4] = 8.0;
+      sl[7] = 2.0;
+      sl[36] = sl[37] = sl[38] = sl[39] = 8.0;
+      sl[12] = -1.0;
+      sl[13] = 0.0;
+      sl[14] = 4.0;
+      sl[15] = 0.0;
+      glass_forget();
+      mb_host_render_dirty(0, 0, 400, 300);
+      mb_render_present(sl, 1, 0.0, 0.0, 0.0);
+      present_drain();
+      int in_soft_top[3], in_soft_out[3];
+      pixel_at_px(120, 44, in_soft_top);
+      pixel_at_px(120, 36, in_soft_out);
+      CHECK(in_soft_top[0] >= 100 && in_soft_out[0] == 0);
+
+      if (failed == f0) {
+        printf("apple_render_veil_test: surface_layers_gradient_and_inset_shadow ok (fringe=%d top=%d mid=%d/%d bot=%d corner_in=%d/%d sharp=%d/%d/%d soft=%d/%d)\n",
+               g_fringe[0], g_top[0], g_mid[0], g_mid[2], g_bot[2], g_corner_in[0], g_corner_in[2],
+               in_sharp_top[0], in_sharp_side[0], in_sharp_mid[0], in_soft_top[0], in_soft_out[0]);
+      }
+    }
   }
   if (!failed) printf("apple_render_veil_test: OK\n");
-  return failed;
+  return failed ? 1 : 0;
 }

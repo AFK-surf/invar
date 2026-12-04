@@ -3169,6 +3169,32 @@ def cmd_audit(args):
     # E012: Guard against test-only dependencies creeping into [dependencies]
     _run_dep_hygiene_audit(target_dir, add_diag)
 
+    # E014: UI/lg audit gate implementations MUST use `panic(...)`, never release-elided `debug_assert(...)`
+    audit_gate_files = [
+        "packages/ui/src/audit_gates.pion",
+        "packages/ui/src/tester_rooms.pion",
+        "packages/ui/src/tester_scroll.pion",
+        "packages/lg/src/audit.pion",
+    ]
+    debug_assert_pat = re.compile(r"\bdebug_assert\s*\(")
+    str_lit_pat = re.compile(r'"(?:\\.|[^"\\])*"')
+    for rel_gate in audit_gate_files:
+        fp_gate = os.path.join(INVAR_ROOT, rel_gate)
+        if not os.path.isfile(fp_gate):
+            continue
+        with open(fp_gate, "r", encoding="utf-8", errors="replace") as f:
+            for ln, raw_line in enumerate(f, 1):
+                code_part = str_lit_pat.sub('""', raw_line).split("//", 1)[0]
+                if debug_assert_pat.search(code_part):
+                    add_diag(
+                        "INVAR_E014_RELEASE_ELIDED_AUDIT_GATE",
+                        "error",
+                        rel_gate,
+                        ln,
+                        f"Audit gate `{rel_gate}` uses `debug_assert(...)`, which is stripped under `--release` builds",
+                        "Replace `debug_assert(...)` with `if !cond { panic(msg) }` so audit gates remain enforced in `--release`.",
+                    )
+
     # W005: Stale brand & internal host leak check across tracked repository files
     w005_skip_dirs = {".git", ".pion", "target", ".pion_cache", "out", "LICENSES", "node_modules", "__pycache__", "build"}
     w005_skip_files = {
