@@ -373,13 +373,11 @@ pub struct Work {
 
 pub struct Node {
   priv mut gen : Int
-  priv mut drawn_id : NodeId
   priv mut live : Bool
   priv mut flex : flex::Node
   priv mut look : Look
   priv mut parent : Int
   priv mut kids_raw : Array[Int]
-  priv mut kids_removing : Option[KidsRemoval]
   priv mut owner : Option[signals::ReactiveNode]
   priv mut stop : Option[() -> Unit]
   priv mut leave_told : Bool
@@ -1283,13 +1281,11 @@ fn Tree::made(self : Tree, parent : Int, words_as_said? : Bool, loc? : String) -
     Option::None => {
       self.nodes.push(Node::{
         gen: 0,
-        drawn_id: empty_node_id,
         live: true,
         flex: flex::Node::new(),
         look: default_look,
         parent: parent,
         kids_raw: no_kids,
-        kids_removing: Option::None,
         boxes_due: false,
         inputs_in: 0,
         scroll_held: -1,
@@ -10047,14 +10043,16 @@ fn Node::let_go_held(self : Node) -> Unit {
     self.motion.going = Option::None
     self.motion.come_said = Option::None
   }
-  if self.life.owned { self.life.source = Option::None }
+  if self.life.owned {
+    self.life.source = Option::None
+    self.life.kids_removing = Option::None
+  }
   if self.motion.owned {
     self.motion.lift = Option::None
     self.motion.share_flight = Option::None
     self.motion.in_flight = Option::None
   }
   self.content = Option::None
-  self.drawn_id = empty_node_id
   if self.motion.owned { self.motion.scroll_shown = Option::None }
   if self.input.owned {
     self.input.claims = Option::None
@@ -16136,7 +16134,7 @@ fn Tree::ordered(self : Tree, at : Int, holder : Int, top : Int) -> Unit {
   let kids = if at == 0 {
     self.root_layers()
   } else {
-    if n.kids_removing is Some(_) { n.finish_kids_removal() }
+    if n.life.kids_removing is Some(_) { n.finish_kids_removal() }
     n.kids_raw
   }
   for k in kids {

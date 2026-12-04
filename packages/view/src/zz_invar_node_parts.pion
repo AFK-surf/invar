@@ -25,10 +25,10 @@ let come_off_none : () -> Unit = fn() { }
 
 /// Composition and content share the immutable handle for this generation.
 fn Node::drawn_id_at(self : Node, at : Int) -> NodeId {
-  if self.drawn_id.gen != self.gen {
-    self.drawn_id = NodeId::{ at, gen: self.gen }
+  match self.content {
+    Some(c) if c.id.gen == self.gen => c.id
+    _ => NodeId::{ at, gen: self.gen }
   }
-  self.drawn_id
 }
 
 struct KidsRemoval {
@@ -38,7 +38,7 @@ struct KidsRemoval {
 
 /// The ordered children as of this read. Interleaved tree reads and edits fall back to dense removal.
 fn Node::kids(self : Node) -> Array[Int] {
-  self.finish_kids_removal()
+  if self.life.kids_removing is Some(_) { self.finish_kids_removal() }
   self.kids_raw
 }
 
@@ -62,12 +62,13 @@ fn Node::begin_kids_removal(self : Node) -> Unit {
   for i, at in kids {
     positions.set(at, i)
   }
-  self.kids_removing = Some(KidsRemoval::{ positions, removed: Array::make(kids.length(), false) })
+  self.life_mut().kids_removing = Some(KidsRemoval::{ positions, removed: Array::make(kids.length(), false) })
 }
 
 fn Node::finish_kids_removal(self : Node) -> Unit {
-  guard self.kids_removing is Some(batch) else { return }
-  self.kids_removing = Option::None
+  let life = self.life
+  guard life.kids_removing is Some(batch) else { return }
+  life.kids_removing = Option::None
   let kids = self.kids_raw
   let mut keep = 0
   for i, k in kids {
@@ -81,7 +82,7 @@ fn Node::finish_kids_removal(self : Node) -> Unit {
 
 fn Node::remove_kid(self : Node, at : Int) -> Unit {
   let kids = self.kids_raw
-  match self.kids_removing {
+  match self.life.kids_removing {
     Some(batch) => {
       if mbt_compat::ordered_map_get_mapkey(batch.positions, at) is Some(i) {
         batch.removed[i] = true
@@ -608,6 +609,7 @@ struct NodeLife {
   mut near_rest : Double
   mut before_let_go : Option[() -> Unit]
   mut source : Option[Source]
+  mut kids_removing : Option[KidsRemoval]
 }
 
 ///|
@@ -629,6 +631,7 @@ fn NodeLife::new() -> NodeLife {
     near_rest: 0.0,
     before_let_go: Option::None,
     source: Option::None,
+    kids_removing: Option::None,
   }
 }
 
@@ -680,6 +683,7 @@ fn NodeInput::holds_defaults(self : NodeInput) -> Bool {
   self.on_pointer_moved is Option::None &&
   self.pointed_in_cell is Option::None &&
   self.within_cell is Option::None &&
+  self.within_last == false &&
   self.piece_cell is Option::None &&
   self.said_cell is Option::None &&
   self.each_row == false &&
@@ -825,7 +829,8 @@ fn NodeLife::holds_defaults(self : NodeLife) -> Bool {
   self.grid_put == 0.0 &&
   self.near_rest == 0.0 &&
   self.before_let_go is Option::None &&
-  self.source is Option::None
+  self.source is Option::None &&
+  self.kids_removing is Option::None
 }
 
 ///|
