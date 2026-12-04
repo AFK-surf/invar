@@ -1,0 +1,806 @@
+// Pure Layer-0 proleptic Gregorian calendar math & reactive calendar / date-range
+// selection state machine. Zero view, layout, or renderer dependencies.
+
+import "signals"
+
+fn cal_mod_pos(a : Int, m : Int) -> Int {
+  let r = a % m
+  if r < 0 { r + m } else { r }
+}
+
+/// Whether `year` is a leap year in the proleptic Gregorian calendar.
+pub fn is_leap_year(year : Int) -> Bool {
+  (cal_mod_pos(year, 4) == 0 && cal_mod_pos(year, 100) != 0) || cal_mod_pos(year, 400) == 0
+}
+
+/// Number of days in `(year, month)` (`month` in `1..=12`), or `0` for invalid months.
+pub fn days_in_month(year : Int, month : Int) -> Int {
+  if month == 1 || month == 3 || month == 5 || month == 7 || month == 8 || month == 10 || month == 12 {
+    31
+  } else if month == 4 || month == 6 || month == 9 || month == 11 {
+    30
+  } else if month == 2 {
+    if is_leap_year(year) { 29 } else { 28 }
+  } else {
+    0
+  }
+}
+
+/// Calendar date in the proleptic Gregorian calendar (`month` 1..=12, `day` 1..=31).
+#derive(Eq)
+pub struct CalDate {
+  pub year : Int
+  pub month : Int
+  pub day : Int
+}
+
+impl CoreEq for CalDate {
+  fn eq(self : CalDate, other : CalDate) -> Bool {
+    self == other
+  }
+}
+
+/// Construct a `CalDate`. Use `CalDate::is_valid` to validate ranges.
+pub fn CalDate::new(year : Int, month : Int, day : Int) -> CalDate {
+  CalDate::{ year, month, day }
+}
+
+/// Whether `month` is in `1..=12` and `day` is in `1..=days_in_month(year, month)`.
+pub fn CalDate::is_valid(self : CalDate) -> Bool {
+  if self.month < 1 || self.month > 12 {
+    return false
+  }
+  let dim = days_in_month(self.year, self.month)
+  self.day >= 1 && self.day <= dim
+}
+
+/// Signed days since `1970-01-01` using Howard Hinnant's exact civil-to-days formula.
+pub fn CalDate::to_epoch_days(self : CalDate) -> Int {
+  let y = if self.month <= 2 { self.year - 1 } else { self.year }
+  let era = if y >= 0 { y / 400 } else { (y - 399) / 400 }
+  let yoe = y - era * 400
+  let mp = if self.month > 2 { self.month - 3 } else { self.month + 9 }
+  let doy = (153 * mp + 2) / 5 + self.day - 1
+  let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+  era * 146097 + doe - 719468
+}
+
+/// Convert signed days since `1970-01-01` back to a proleptic Gregorian `CalDate`.
+pub fn CalDate::from_epoch_days(days : Int) -> CalDate {
+  let z = days + 719468
+  let era = if z >= 0 { z / 146097 } else { (z - 146096) / 146097 }
+  let doe = z - era * 146097
+  let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+  let y = yoe + era * 400
+  let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+  let mp = (5 * doy + 2) / 153
+  let d = doy - (153 * mp + 2) / 5 + 1
+  let m = if mp < 10 { mp + 3 } else { mp - 9 }
+  let year = if m <= 2 { y + 1 } else { y }
+  CalDate::{ year, month: m, day: d }
+}
+
+/// Day of week in `0..=6` where `0 = Sunday`, `1 = Monday`, ..., `6 = Saturday`.
+pub fn CalDate::weekday(self : CalDate) -> Int {
+  // 1970-01-01 was a Thursday (4).
+  cal_mod_pos(self.to_epoch_days() + 4, 7)
+}
+
+/// Three-way comparison returning `-1`, `0`, or `1`.
+pub fn CalDate::compare(self : CalDate, other : CalDate) -> Int {
+  if self.year != other.year {
+    if self.year < other.year { -1 } else { 1 }
+  } else if self.month != other.month {
+    if self.month < other.month { -1 } else { 1 }
+  } else if self.day != other.day {
+    if self.day < other.day { -1 } else { 1 }
+  } else {
+    0
+  }
+}
+
+/// Return the date shifted by `delta` days.
+pub fn CalDate::add_days(self : CalDate, delta : Int) -> CalDate {
+  CalDate::from_epoch_days(self.to_epoch_days() + delta)
+}
+
+/// Return the date shifted by `delta_months`, clamping `day` to the target month's length
+/// (e.g. `2024-01-31` + 1 month -> `2024-02-29`).
+pub fn CalDate::add_months(self : CalDate, delta_months : Int) -> CalDate {
+  let total = self.year * 12 + (self.month - 1) + delta_months
+  let rem = cal_mod_pos(total, 12)
+  let new_year = (total - rem) / 12
+  let new_month = rem + 1
+  let dim = days_in_month(new_year, new_month)
+  let clamped_day = if self.day > dim { dim } else if self.day < 1 { 1 } else { self.day }
+  CalDate::{ year: new_year, month: new_month, day: clamped_day }
+}
+
+/// Return the date shifted by `delta_years`, clamping Feb 29 to Feb 28 in non-leap years.
+pub fn CalDate::add_years(self : CalDate, delta_years : Int) -> CalDate {
+  self.add_months(delta_years * 12)
+}
+
+fn pad2(n : Int) -> String {
+  if n < 10 { "0\{n}" } else { "\{n}" }
+}
+
+fn pad4(n : Int) -> String {
+  if n < 0 {
+    let pos = 0 - n
+    if pos < 10 { "-000\{pos}" }
+    else if pos < 100 { "-00\{pos}" }
+    else if pos < 1000 { "-0\{pos}" }
+    else { "-\{pos}" }
+  } else if n < 10 {
+    "000\{n}"
+  } else if n < 100 {
+    "00\{n}"
+  } else if n < 1000 {
+    "0\{n}"
+  } else {
+    "\{n}"
+  }
+}
+
+/// Format as ISO-8601 `"YYYY-MM-DD"`.
+pub fn CalDate::format_iso(self : CalDate) -> String {
+  pad4(self.year) + "-" + pad2(self.month) + "-" + pad2(self.day)
+}
+
+fn parse_ascii_digits(s : String, start : Int, len : Int) -> Option[Int] {
+  if start < 0 || len <= 0 || start + len > s.length() {
+    return None
+  }
+  let mut acc = 0
+  let mut i = 0
+  while i < len {
+    let cu = s.code_unit_at(start + i)
+    if cu < 48 || cu > 57 {
+      return None
+    }
+    acc = acc * 10 + (cu - 48)
+    i = i + 1
+  }
+  Some(acc)
+}
+
+/// Strictly parse `"YYYY-MM-DD"` (4-digit non-negative year) and validate calendar existence.
+pub fn CalDate::parse_iso(s : String) -> Option[CalDate] {
+  if s.length() != 10 {
+    return None
+  }
+  if s.code_unit_at(4) != 45 || s.code_unit_at(7) != 45 {
+    return None
+  }
+  let year = match parse_ascii_digits(s, 0, 4) {
+    Some(v) => v
+    None => return None
+  }
+  let month = match parse_ascii_digits(s, 5, 2) {
+    Some(v) => v
+    None => return None
+  }
+  let day = match parse_ascii_digits(s, 8, 2) {
+    Some(v) => v
+    None => return None
+  }
+  let d = CalDate::{ year, month, day }
+  if d.is_valid() { Some(d) } else { None }
+}
+
+/// Inclusive calendar date range (normalized `start <= end`).
+#derive(Eq)
+pub struct DateRange {
+  pub start : CalDate
+  pub end : CalDate
+}
+
+impl CoreEq for DateRange {
+  fn eq(self : DateRange, other : DateRange) -> Bool {
+    self == other
+  }
+}
+
+/// Create a normalized `DateRange` with `start <= end`.
+pub fn DateRange::normalized(a : CalDate, b : CalDate) -> DateRange {
+  if a.compare(b) <= 0 {
+    DateRange::{ start: a, end: b }
+  } else {
+    DateRange::{ start: b, end: a }
+  }
+}
+
+/// Inclusive day count (`1` when `start == end`).
+pub fn DateRange::days(self : DateRange) -> Int {
+  let diff = self.end.to_epoch_days() - self.start.to_epoch_days()
+  if diff < 0 { 0 } else { diff + 1 }
+}
+
+/// Whether `date` falls within `[self.start, self.end]` inclusive.
+pub fn DateRange::contains(self : DateRange, date : CalDate) -> Bool {
+  date.compare(self.start) >= 0 && date.compare(self.end) <= 0
+}
+
+/// Selection mode for `CalendarCore`.
+#derive(Eq)
+pub enum CalendarMode {
+  Single
+  Range
+  Multiple
+}
+
+/// View-model cell emitted by `CalendarCore::month_grid`.
+#derive(Eq)
+pub struct CalendarCell {
+  pub date : CalDate
+  pub in_month : Bool
+  pub is_today : Bool
+  pub is_disabled : Bool
+  pub is_focused : Bool
+  pub is_selected : Bool
+  pub is_range_start : Bool
+  pub is_range_end : Bool
+  pub is_in_range : Bool
+  pub is_preview_range : Bool
+}
+
+fn opt_date_eq(a : Option[CalDate], b : Option[CalDate]) -> Bool {
+  match (a, b) {
+    (None, None) => true
+    (Some(x), Some(y)) => x == y
+    _ => false
+  }
+}
+
+fn opt_range_eq(a : Option[DateRange], b : Option[DateRange]) -> Bool {
+  match (a, b) {
+    (None, None) => true
+    (Some(x), Some(y)) => x == y
+    _ => false
+  }
+}
+
+fn date_arr_eq(a : Array[CalDate], b : Array[CalDate]) -> Bool {
+  if a.length() != b.length() {
+    return false
+  }
+  let mut i = 0
+  while i < a.length() {
+    if a[i] != b[i] {
+      return false
+    }
+    i = i + 1
+  }
+  true
+}
+
+/// Pure reactive calendar & date-range selection state machine.
+pub struct CalendarCore {
+  mode : CalendarMode
+  week_start : Int
+  fixed_weeks : Bool
+  allow_disabled_in_range : Bool
+  min_date : Option[CalDate]
+  max_date : Option[CalDate]
+  disabled_fn : Option[(CalDate) -> Bool]
+  today_sig : signals::Signal[Option[CalDate]]
+  view_ym_sig : signals::Signal[(Int, Int)]
+  focused_sig : signals::Signal[CalDate]
+  selected_sig : signals::Signal[Option[CalDate]]
+  range_sig : signals::Signal[Option[DateRange]]
+  pending_start_sig : signals::Signal[Option[CalDate]]
+  hovered_sig : signals::Signal[Option[CalDate]]
+  multiple_sig : signals::Signal[Array[CalDate]]
+}
+
+fn clamp_date_bounds(d : CalDate, min_d : Option[CalDate], max_d : Option[CalDate]) -> CalDate {
+  let mut cur = d
+  match min_d {
+    Some(lo) => if cur.compare(lo) < 0 { cur = lo }
+    None => ()
+  }
+  match max_d {
+    Some(hi) => if cur.compare(hi) > 0 { cur = hi }
+    None => ()
+  }
+  cur
+}
+
+fn clamp_ym_bounds(year : Int, month : Int, min_d : Option[CalDate], max_d : Option[CalDate]) -> (Int, Int) {
+  let mut y = year
+  let mut m = if month < 1 { 1 } else if month > 12 { 12 } else { month }
+  match min_d {
+    Some(lo) => {
+      if y < lo.year || (y == lo.year && m < lo.month) {
+        y = lo.year
+        m = lo.month
+      }
+    }
+    None => ()
+  }
+  match max_d {
+    Some(hi) => {
+      if y > hi.year || (y == hi.year && m > hi.month) {
+        y = hi.year
+        m = hi.month
+      }
+    }
+    None => ()
+  }
+  (y, m)
+}
+
+/// Create a reactive `CalendarCore` controller.
+///
+/// - `initial`: initial focused date & displayed month (clamped to `[min_date, max_date]`).
+/// - `mode`: `Single`, `Range`, or `Multiple` (default `Single`).
+/// - `week_start`: `0` for Sunday (default), `1` for Monday, ..., `6` for Saturday.
+/// - `fixed_weeks`: `true` emits a fixed 42-cell (6-week) grid; `false` emits 4/5/6 tight weeks.
+/// - `allow_disabled_in_range`: when `false`, selecting a second endpoint whose range spans any
+///   disabled date restarts the pending anchor at the clicked date instead of committing.
+pub fn CalendarCore::new(
+  initial : CalDate,
+  mode~ : CalendarMode = CalendarMode::Single,
+  today? : CalDate,
+  week_start~ : Int = 0,
+  fixed_weeks~ : Bool = true,
+  min_date? : CalDate,
+  max_date? : CalDate,
+  is_disabled? : (CalDate) -> Bool,
+  allow_disabled_in_range~ : Bool = true,
+) -> CalendarCore {
+  let safe_init = if initial.is_valid() { initial } else { CalDate::new(1970, 1, 1) }
+  let min_opt = match min_date {
+    Some(d) if d.is_valid() => Some(d)
+    _ => None
+  }
+  let max_opt = match max_date {
+    Some(d) if d.is_valid() => Some(d)
+    _ => None
+  }
+  let focused = clamp_date_bounds(safe_init, min_opt, max_opt)
+  let today_opt = match today {
+    Some(d) if d.is_valid() => Some(d)
+    _ => None
+  }
+  CalendarCore::{
+    mode,
+    week_start: cal_mod_pos(week_start, 7),
+    fixed_weeks,
+    allow_disabled_in_range,
+    min_date: min_opt,
+    max_date: max_opt,
+    disabled_fn: is_disabled,
+    today_sig: signals::signal_by(today_opt, same=opt_date_eq),
+    view_ym_sig: signals::signal_by((focused.year, focused.month), same=fn(a, b) { a.0 == b.0 && a.1 == b.1 }),
+    focused_sig: signals::signal_by(focused, same=fn(a, b) { a == b }),
+    selected_sig: signals::signal_by(None, same=opt_date_eq),
+    range_sig: signals::signal_by(None, same=opt_range_eq),
+    pending_start_sig: signals::signal_by(None, same=opt_date_eq),
+    hovered_sig: signals::signal_by(None, same=opt_date_eq),
+    multiple_sig: signals::signal_by([], same=date_arr_eq),
+  }
+}
+
+pub fn CalendarCore::mode(self : CalendarCore) -> CalendarMode {
+  self.mode
+}
+
+pub fn CalendarCore::week_start(self : CalendarCore) -> Int {
+  self.week_start
+}
+
+/// Currently displayed `(year, month)` (reactive).
+pub fn CalendarCore::view_month(self : CalendarCore) -> (Int, Int) {
+  self.view_ym_sig.get()
+}
+
+/// Currently focused date for roving keyboard navigation (reactive).
+pub fn CalendarCore::focused(self : CalendarCore) -> CalDate {
+  self.focused_sig.get()
+}
+
+/// Selected date in `Single` mode (reactive).
+pub fn CalendarCore::selected(self : CalendarCore) -> Option[CalDate] {
+  self.selected_sig.get()
+}
+
+/// Committed date range in `Range` mode (reactive).
+pub fn CalendarCore::range(self : CalendarCore) -> Option[DateRange] {
+  self.range_sig.get()
+}
+
+/// First endpoint anchor while picking a range in `Range` mode (reactive).
+pub fn CalendarCore::pending_start(self : CalendarCore) -> Option[CalDate] {
+  self.pending_start_sig.get()
+}
+
+/// Currently hovered date (reactive).
+pub fn CalendarCore::hovered(self : CalendarCore) -> Option[CalDate] {
+  self.hovered_sig.get()
+}
+
+/// Sorted selected dates in `Multiple` mode (reactive).
+pub fn CalendarCore::selected_many(self : CalendarCore) -> Array[CalDate] {
+  self.multiple_sig.get()
+}
+
+/// Update the highlighted "today" marker.
+pub fn CalendarCore::set_today(self : CalendarCore, today : Option[CalDate]) -> Unit {
+  match today {
+    Some(d) if d.is_valid() => self.today_sig.set(Some(d))
+    _ => self.today_sig.set(None)
+  }
+}
+
+/// Update the hovered date (used for live range preview).
+pub fn CalendarCore::set_hover(self : CalendarCore, date : Option[CalDate]) -> Unit {
+  match date {
+    Some(d) if d.is_valid() => self.hovered_sig.set(Some(d))
+    _ => self.hovered_sig.set(None)
+  }
+}
+
+/// Whether `date` is invalid, outside `[min_date, max_date]`, or rejected by `is_disabled`.
+pub fn CalendarCore::is_disabled(self : CalendarCore, date : CalDate) -> Bool {
+  if !date.is_valid() {
+    return true
+  }
+  match self.min_date {
+    Some(lo) => if date.compare(lo) < 0 { return true }
+    None => ()
+  }
+  match self.max_date {
+    Some(hi) => if date.compare(hi) > 0 { return true }
+    None => ()
+  }
+  match self.disabled_fn {
+    Some(f) => f(date)
+    None => false
+  }
+}
+
+fn CalendarCore::range_has_disabled(self : CalendarCore, r : DateRange) -> Bool {
+  if self.is_disabled(r.start) || self.is_disabled(r.end) {
+    return true
+  }
+  match self.disabled_fn {
+    None => false
+    Some(f) => {
+      let lo = r.start.to_epoch_days() + 1
+      let hi = r.end.to_epoch_days() - 1
+      let mut d = lo
+      while d <= hi {
+        if f(CalDate::from_epoch_days(d)) {
+          return true
+        }
+        d = d + 1
+      }
+      false
+    }
+  }
+}
+
+/// Live range preview while `pending_start` is active (uses `hovered` if present, else `focused`).
+pub fn CalendarCore::preview_range(self : CalendarCore) -> Option[DateRange] {
+  if self.mode != CalendarMode::Range {
+    return None
+  }
+  match self.pending_start_sig.get() {
+    None => None
+    Some(anchor) => {
+      let target = match self.hovered_sig.get() {
+        Some(h) => h
+        None => self.focused_sig.get()
+      }
+      Some(DateRange::normalized(anchor, target))
+    }
+  }
+}
+
+/// Navigate the displayed month (clamped to `[min_date, max_date]`), keeping `focused` in sync.
+pub fn CalendarCore::go_to_month(self : CalendarCore, year : Int, month : Int) -> Unit {
+  let (cy, cm) = clamp_ym_bounds(year, month, self.min_date, self.max_date)
+  self.view_ym_sig.set((cy, cm))
+  let cur = self.focused_sig.untracked()
+  let dim = days_in_month(cy, cm)
+  let day = if cur.day > dim { dim } else { cur.day }
+  self.focused_sig.set(clamp_date_bounds(CalDate::new(cy, cm, day), self.min_date, self.max_date))
+}
+
+pub fn CalendarCore::prev_month(self : CalendarCore) -> Unit {
+  let (y, m) = self.view_ym_sig.untracked()
+  let next = CalDate::new(y, m, 1).add_months(-1)
+  self.go_to_month(next.year, next.month)
+}
+
+pub fn CalendarCore::next_month(self : CalendarCore) -> Unit {
+  let (y, m) = self.view_ym_sig.untracked()
+  let next = CalDate::new(y, m, 1).add_months(1)
+  self.go_to_month(next.year, next.month)
+}
+
+pub fn CalendarCore::prev_year(self : CalendarCore) -> Unit {
+  let (y, m) = self.view_ym_sig.untracked()
+  self.go_to_month(y - 1, m)
+}
+
+pub fn CalendarCore::next_year(self : CalendarCore) -> Unit {
+  let (y, m) = self.view_ym_sig.untracked()
+  self.go_to_month(y + 1, m)
+}
+
+/// Move focus to `date` (clamped to `[min_date, max_date]`) and sync `view_month`.
+pub fn CalendarCore::focus_date(self : CalendarCore, date : CalDate) -> Unit {
+  if !date.is_valid() {
+    return
+  }
+  let target = clamp_date_bounds(date, self.min_date, self.max_date)
+  self.focused_sig.set(target)
+  self.view_ym_sig.set((target.year, target.month))
+}
+
+/// Select `date` according to the active `CalendarMode`. Returns `false` if `date` is disabled.
+pub fn CalendarCore::select(self : CalendarCore, date : CalDate) -> Bool {
+  if self.is_disabled(date) {
+    return false
+  }
+  self.focus_date(date)
+  match self.mode {
+    CalendarMode::Single => {
+      self.selected_sig.set(Some(date))
+      true
+    }
+    CalendarMode::Range => {
+      match self.pending_start_sig.untracked() {
+        None => {
+          self.pending_start_sig.set(Some(date))
+          self.range_sig.set(None)
+          true
+        }
+        Some(anchor) => {
+          let candidate = DateRange::normalized(anchor, date)
+          if !self.allow_disabled_in_range && self.range_has_disabled(candidate) {
+            self.pending_start_sig.set(Some(date))
+            self.range_sig.set(None)
+            true
+          } else {
+            self.range_sig.set(Some(candidate))
+            self.pending_start_sig.set(None)
+            true
+          }
+        }
+      }
+    }
+    CalendarMode::Multiple => {
+      let cur = self.multiple_sig.untracked()
+      let next : Array[CalDate] = []
+      let mut removed = false
+      let mut inserted = false
+      for d in cur {
+        if d == date {
+          removed = true
+        } else {
+          if !removed && !inserted && date.compare(d) < 0 {
+            next.push(date)
+            inserted = true
+          }
+          next.push(d)
+        }
+      }
+      if !removed && !inserted {
+        next.push(date)
+      }
+      self.multiple_sig.set(next)
+      true
+    }
+  }
+}
+
+/// Programmatically commit a normalized range (no-op if invalid or blocked by disabled rules).
+pub fn CalendarCore::set_range(self : CalendarCore, range : Option[DateRange]) -> Bool {
+  match range {
+    None => {
+      self.range_sig.set(None)
+      self.pending_start_sig.set(None)
+      true
+    }
+    Some(r) => {
+      if !r.start.is_valid() || !r.end.is_valid() {
+        return false
+      }
+      let norm = DateRange::normalized(r.start, r.end)
+      if self.is_disabled(norm.start) || self.is_disabled(norm.end) {
+        return false
+      }
+      if !self.allow_disabled_in_range && self.range_has_disabled(norm) {
+        return false
+      }
+      self.range_sig.set(Some(norm))
+      self.pending_start_sig.set(None)
+      self.focus_date(norm.start)
+      true
+    }
+  }
+}
+
+/// Cancel an in-progress range pick without clearing committed values.
+pub fn CalendarCore::cancel_pending(self : CalendarCore) -> Bool {
+  match self.pending_start_sig.untracked() {
+    Some(_) => {
+      self.pending_start_sig.set(None)
+      true
+    }
+    None => false
+  }
+}
+
+/// Clear all selections and pending range anchors.
+pub fn CalendarCore::clear(self : CalendarCore) -> Unit {
+  self.selected_sig.set(None)
+  self.range_sig.set(None)
+  self.pending_start_sig.set(None)
+  self.multiple_sig.set([])
+}
+
+/// Handle WAI-ARIA APG calendar grid keyboard navigation:
+/// `ArrowLeft`/`ArrowRight` (±1 day), `ArrowUp`/`ArrowDown` (±7 days),
+/// `Home`/`End` (week start/end), `PageUp`/`PageDown` (±1 month),
+/// `Shift+PageUp`/`Shift+PageDown` (±1 year), `Enter`/`Space` (select), `Escape` (cancel pending).
+pub fn CalendarCore::on_key(self : CalendarCore, key : String) -> Bool {
+  let cur = self.focused_sig.untracked()
+  if key == "ArrowLeft" {
+    self.focus_date(cur.add_days(-1))
+    true
+  } else if key == "ArrowRight" {
+    self.focus_date(cur.add_days(1))
+    true
+  } else if key == "ArrowUp" {
+    self.focus_date(cur.add_days(-7))
+    true
+  } else if key == "ArrowDown" {
+    self.focus_date(cur.add_days(7))
+    true
+  } else if key == "Home" {
+    let offset = cal_mod_pos(cur.weekday() - self.week_start, 7)
+    self.focus_date(cur.add_days(0 - offset))
+    true
+  } else if key == "End" {
+    let offset = cal_mod_pos(cur.weekday() - self.week_start, 7)
+    self.focus_date(cur.add_days(6 - offset))
+    true
+  } else if key == "PageUp" {
+    self.focus_date(cur.add_months(-1))
+    true
+  } else if key == "PageDown" {
+    self.focus_date(cur.add_months(1))
+    true
+  } else if key == "Shift+PageUp" {
+    self.focus_date(cur.add_years(-1))
+    true
+  } else if key == "Shift+PageDown" {
+    self.focus_date(cur.add_years(1))
+    true
+  } else if key == "Enter" || key == "Space" || key == " " {
+    self.select(cur)
+  } else if key == "Escape" {
+    self.cancel_pending()
+  } else {
+    false
+  }
+}
+
+fn date_in_array(arr : Array[CalDate], target : CalDate) -> Bool {
+  for d in arr {
+    if d == target {
+      return true
+    }
+  }
+  false
+}
+
+/// Generate the reactive cell grid for `(year, month)` (defaults to `view_month()` when
+/// called via `month_grid()`), including leading/trailing out-of-month filler days.
+pub fn CalendarCore::month_grid_for(self : CalendarCore, year : Int, month : Int) -> Array[CalendarCell] {
+  let safe_m = if month < 1 { 1 } else if month > 12 { 12 } else { month }
+  let first = CalDate::new(year, safe_m, 1)
+  let lead = cal_mod_pos(first.weekday() - self.week_start, 7)
+  let dim = days_in_month(year, safe_m)
+  let total_cells = if self.fixed_weeks {
+    42
+  } else {
+    let raw = lead + dim
+    let rem = raw % 7
+    if rem == 0 { raw } else { raw + (7 - rem) }
+  }
+  let start_epoch = first.to_epoch_days() - lead
+  let today = self.today_sig.get()
+  let focused = self.focused_sig.get()
+  let sel = self.selected_sig.get()
+  let committed_range = self.range_sig.get()
+  let pending = self.pending_start_sig.get()
+  let preview = self.preview_range()
+  let many = self.multiple_sig.get()
+
+  let out : Array[CalendarCell] = []
+  let mut i = 0
+  while i < total_cells {
+    let d = CalDate::from_epoch_days(start_epoch + i)
+    let in_month = d.year == year && d.month == safe_m
+    let is_today = match today {
+      Some(td) => d == td
+      None => false
+    }
+    let is_disabled = self.is_disabled(d)
+    let is_focused = d == focused
+
+    let mut is_selected = false
+    let mut is_range_start = false
+    let mut is_range_end = false
+    let mut is_in_range = false
+    let mut is_preview_range = false
+
+    match self.mode {
+      CalendarMode::Single => {
+        match sel {
+          Some(s) => is_selected = d == s
+          None => ()
+        }
+      }
+      CalendarMode::Range => {
+        match committed_range {
+          Some(r) => {
+            is_range_start = d == r.start
+            is_range_end = d == r.end
+            is_in_range = r.contains(d)
+            is_selected = is_range_start || is_range_end
+          }
+          None => {
+            match pending {
+              Some(p) => {
+                if d == p {
+                  is_selected = true
+                  is_range_start = true
+                }
+              }
+              None => ()
+            }
+          }
+        }
+        match preview {
+          Some(pr) => {
+            if pr.contains(d) {
+              is_preview_range = true
+            }
+          }
+          None => ()
+        }
+      }
+      CalendarMode::Multiple => {
+        is_selected = date_in_array(many, d)
+      }
+    }
+
+    out.push(CalendarCell::{
+      date: d,
+      in_month,
+      is_today,
+      is_disabled,
+      is_focused,
+      is_selected,
+      is_range_start,
+      is_range_end,
+      is_in_range,
+      is_preview_range,
+    })
+    i = i + 1
+  }
+  out
+}
+
+/// Reactive grid for the currently displayed `view_month()`.
+pub fn CalendarCore::month_grid(self : CalendarCore) -> Array[CalendarCell] {
+  let (y, m) = self.view_ym_sig.get()
+  self.month_grid_for(y, m)
+}

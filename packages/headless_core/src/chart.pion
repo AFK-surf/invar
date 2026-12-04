@@ -1,0 +1,592 @@
+// Pure Layer-0 chart scale, nice axis ticks, reactive zoom/brush controller,
+// and series/polar/rect hit-testing math. Zero view, layout, or renderer dependencies.
+
+import "dmath"
+import "signals"
+
+fn chart_is_finite(x : Double) -> Bool {
+  !dmath::is_nan(x) && !dmath::is_inf(x)
+}
+
+fn chart_nice_step(raw_step : Double, round_nearest : Bool) -> Double {
+  if !chart_is_finite(raw_step) || raw_step <= 0.0 {
+    return 1.0
+  }
+  let exp = dmath::floor(dmath::log10(raw_step))
+  let base = dmath::pow(10.0, exp)
+  let frac = raw_step / base
+  let nice_frac = if round_nearest {
+    if frac < 1.5 {
+      1.0
+    } else if frac < 3.0 {
+      2.0
+    } else if frac < 7.0 {
+      5.0
+    } else {
+      10.0
+    }
+  } else if frac <= 1.0 {
+    1.0
+  } else if frac <= 2.0 {
+    2.0
+  } else if frac <= 5.0 {
+    5.0
+  } else {
+    10.0
+  }
+  nice_frac * base
+}
+
+fn chart_clean_zero(v : Double, step : Double) -> Double {
+  let eps = step * 1.0e-9
+  if v.abs() <= eps { 0.0 } else { v }
+}
+
+/// Continuous linear mapping between `[domain_min, domain_max]` and `[range_min, range_max]`.
+/// Supports inverted ranges (e.g. GPU/SVG Y-axis `range_min > range_max`) and inverted domains.
+#derive(Eq)
+pub struct LinearScale {
+  pub domain_min : Double
+  pub domain_max : Double
+  pub range_min : Double
+  pub range_max : Double
+}
+
+pub fn LinearScale::new(
+  domain_min : Double,
+  domain_max : Double,
+  range_min : Double,
+  range_max : Double,
+) -> LinearScale {
+  LinearScale::{ domain_min, domain_max, range_min, range_max }
+}
+
+/// Map a domain value to range coordinates (returns range midpoint on zero-width domain).
+pub fn LinearScale::map(self : LinearScale, v : Double) -> Double {
+  let d = self.domain_max - self.domain_min
+  if !chart_is_finite(d) || d == 0.0 {
+    return (self.range_min + self.range_max) * 0.5
+  }
+  let t = (v - self.domain_min) / d
+  self.range_min + t * (self.range_max - self.range_min)
+}
+
+/// Map a domain value and clamp the output to `[min(range_min, range_max), max(range_min, range_max)]`.
+pub fn LinearScale::map_clamped(self : LinearScale, v : Double) -> Double {
+  let lo = dmath::min(self.range_min, self.range_max)
+  let hi = dmath::max(self.range_min, self.range_max)
+  clamp_double(self.map(v), lo, hi)
+}
+
+/// Invert a range coordinate back into domain space (returns domain midpoint on zero-width range).
+pub fn LinearScale::invert(self : LinearScale, px : Double) -> Double {
+  let r = self.range_max - self.range_min
+  if !chart_is_finite(r) || r == 0.0 {
+    return (self.domain_min + self.domain_max) * 0.5
+  }
+  let t = (px - self.range_min) / r
+  self.domain_min + t * (self.domain_max - self.domain_min)
+}
+
+/// Invert a range coordinate and clamp to `[min(domain_min, domain_max), max(domain_min, domain_max)]`.
+pub fn LinearScale::invert_clamped(self : LinearScale, px : Double) -> Double {
+  let lo = dmath::min(self.domain_min, self.domain_max)
+  let hi = dmath::max(self.domain_min, self.domain_max)
+  clamp_double(self.invert(px), lo, hi)
+}
+
+/// Expand the domain outward to Heckbert/Wilkinson nice tick bounds (`1, 2, 5 × 10^k`),
+/// preserving domain orientation (ascending or descending).
+pub fn LinearScale::nice(self : LinearScale, tick_count~ : Int = 5) -> LinearScale {
+  if !chart_is_finite(self.domain_min) || !chart_is_finite(self.domain_max) {
+    return self
+  }
+  let ascending = self.domain_min <= self.domain_max
+  let lo = if ascending { self.domain_min } else { self.domain_max }
+  let hi = if ascending { self.domain_max } else { self.domain_min }
+  let span = hi - lo
+  if span == 0.0 {
+    let pad = if lo == 0.0 { 1.0 } else { lo.abs() * 0.1 }
+    let step = chart_nice_step(pad, false)
+    let nlo = chart_clean_zero(dmath::floor((lo - pad) / step) * step, step)
+    let nhi = chart_clean_zero(dmath::ceil((hi + pad) / step) * step, step)
+    return if ascending {
+      LinearScale::new(nlo, nhi, self.range_min, self.range_max)
+    } else {
+      LinearScale::new(nhi, nlo, self.range_min, self.range_max)
+    }
+  }
+  let target = if tick_count < 2 { 2 } else { tick_count }
+  let nice_range = chart_nice_step(span, false)
+  let step = chart_nice_step(nice_range / (target - 1).to_double(), true)
+  let nlo = chart_clean_zero(dmath::floor(lo / step) * step, step)
+  let nhi = chart_clean_zero(dmath::ceil(hi / step) * step, step)
+  if ascending {
+    LinearScale::new(nlo, nhi, self.range_min, self.range_max)
+  } else {
+    LinearScale::new(nhi, nlo, self.range_min, self.range_max)
+  }
+}
+
+/// Generate clean ascending (or descending when `domain_min > domain_max`) axis tick values
+/// strictly inside `[min(domain), max(domain)]` (with floating-point tolerance).
+pub fn LinearScale::ticks(self : LinearScale, count~ : Int = 5) -> Array[Double] {
+  if count <= 0 || !chart_is_finite(self.domain_min) || !chart_is_finite(self.domain_max) {
+    return []
+  }
+  let ascending = self.domain_min <= self.domain_max
+  let lo = if ascending { self.domain_min } else { self.domain_max }
+  let hi = if ascending { self.domain_max } else { self.domain_min }
+  if lo == hi {
+    return [lo]
+  }
+  let target = if count < 2 { 2 } else { count }
+  let step = chart_nice_step((hi - lo) / (target - 1).to_double(), true)
+  let eps = step * 1.0e-7
+  let start_k = dmath::ceil((lo - eps) / step)
+  let end_k = dmath::floor((hi + eps) / step)
+  let out : Array[Double] = []
+  if !chart_is_finite(start_k) || !chart_is_finite(end_k) || end_k < start_k {
+    return out
+  }
+  let max_ticks = 256
+  let mut i = 0
+  while i < max_ticks {
+    let k = start_k + i.to_double()
+    if k > end_k {
+      break
+    }
+    // Multiply exact tick index by step (in Double so epoch-ms domains never overflow 32-bit Int).
+    let raw = k * step
+    let v = chart_clean_zero(raw, step)
+    out.push(v)
+    i = i + 1
+  }
+  if !ascending {
+    let rev : Array[Double] = []
+    let mut k = out.length() - 1
+    while k >= 0 {
+      rev.push(out[k])
+      k = k - 1
+    }
+    return rev
+  }
+  out
+}
+
+/// Categorical band scale for bar charts, grouped columns, and heatmap axes.
+#derive(Eq)
+pub struct BandScale {
+  pub count : Int
+  pub range_min : Double
+  pub range_max : Double
+  pub padding_inner : Double
+  pub padding_outer : Double
+}
+
+pub fn BandScale::new(
+  count : Int,
+  range_min : Double,
+  range_max : Double,
+  padding_inner~ : Double = 0.1,
+  padding_outer~ : Double = 0.05,
+) -> BandScale {
+  let n = if count < 0 { 0 } else { count }
+  let pi = clamp_double(padding_inner, 0.0, 0.99)
+  let po = clamp_double(padding_outer, 0.0, 1.0)
+  BandScale::{ count: n, range_min, range_max, padding_inner: pi, padding_outer: po }
+}
+
+/// Distance between starts of consecutive bands (signed when `range_max < range_min`).
+pub fn BandScale::step(self : BandScale) -> Double {
+  if self.count <= 0 {
+    return 0.0
+  }
+  let denom = self.count.to_double() - self.padding_inner + 2.0 * self.padding_outer
+  if denom <= 0.0 {
+    return 0.0
+  }
+  (self.range_max - self.range_min) / denom
+}
+
+/// Non-negative width of each band.
+pub fn BandScale::band_width(self : BandScale) -> Double {
+  self.step().abs() * (1.0 - self.padding_inner)
+}
+
+/// Start coordinate of band `index` (`0..count-1`).
+pub fn BandScale::pos(self : BandScale, index : Int) -> Double {
+  let st = self.step()
+  self.range_min + st * (self.padding_outer + index.to_double())
+}
+
+/// Center coordinate of band `index` (`0..count-1`).
+pub fn BandScale::center(self : BandScale, index : Int) -> Double {
+  let st = self.step()
+  let bw_signed = st * (1.0 - self.padding_inner)
+  self.pos(index) + bw_signed * 0.5
+}
+
+/// Hit-test a range coordinate against all bands, returning the nearest band index inside `[0, count-1]`
+/// (returns `None` when `count == 0` or `px` lies outside `[range_min, range_max]`).
+pub fn BandScale::hit_index(self : BandScale, px : Double) -> Option[Int] {
+  if self.count <= 0 || !chart_is_finite(px) {
+    return None
+  }
+  let lo = dmath::min(self.range_min, self.range_max)
+  let hi = dmath::max(self.range_min, self.range_max)
+  if px < lo || px > hi {
+    return None
+  }
+  let st = self.step()
+  if st == 0.0 {
+    return None
+  }
+  let rel = (px - self.range_min) / st - self.padding_outer
+  let idx = dmath::floor(rel + self.padding_inner * 0.5).to_int()
+  let clamped = if idx < 0 { 0 } else if idx >= self.count { self.count - 1 } else { idx }
+  Some(clamped)
+}
+
+/// Active pointer gesture mode for `ChartBrushCore`.
+#derive(Eq)
+pub enum BrushDragMode {
+  Idle
+  Create
+  Move
+  ResizeStart
+  ResizeEnd
+}
+
+/// Reactive normalized `[0.0, 1.0]` chart zoom & brush window controller.
+pub struct ChartBrushCore {
+  min_span : Double
+  window_sig : signals::Signal[(Double, Double)]
+  mode_sig : signals::Signal[BrushDragMode]
+  anchor_t : signals::Ref[Double]
+  orig_start : signals::Ref[Double]
+  orig_end : signals::Ref[Double]
+}
+
+fn normalize_brush_window(start : Double, end : Double, min_span : Double) -> (Double, Double) {
+  let mut lo = if chart_is_finite(start) { clamp_double(start, 0.0, 1.0) } else { 0.0 }
+  let mut hi = if chart_is_finite(end) { clamp_double(end, 0.0, 1.0) } else { 1.0 }
+  if hi < lo {
+    let tmp = lo
+    lo = hi
+    hi = tmp
+  }
+  let ms = clamp_double(min_span, 1.0e-6, 1.0)
+  if hi - lo < ms {
+    let mid = (lo + hi) * 0.5
+    lo = clamp_double(mid - ms * 0.5, 0.0, 1.0 - ms)
+    hi = lo + ms
+  }
+  (lo, hi)
+}
+
+/// Create a `ChartBrushCore` initialized to `[start, end]` (clamped to `[0.0, 1.0]` with `min_span`).
+pub fn ChartBrushCore::new(
+  start~ : Double = 0.0,
+  end~ : Double = 1.0,
+  min_span~ : Double = 0.02,
+) -> ChartBrushCore {
+  let ms = if chart_is_finite(min_span) { clamp_double(min_span, 1.0e-6, 1.0) } else { 0.02 }
+  let win = normalize_brush_window(start, end, ms)
+  ChartBrushCore::{
+    min_span: ms,
+    window_sig: signals::signal_by(win, same=fn(a, b) { a.0 == b.0 && a.1 == b.1 }),
+    mode_sig: signals::signal_by(BrushDragMode::Idle, same=fn(a, b) { a == b }),
+    anchor_t: ref_new(0.0),
+    orig_start: ref_new(win.0),
+    orig_end: ref_new(win.1),
+  }
+}
+
+/// Normalized window `(start, end)` in `[0.0, 1.0]` (reactive).
+pub fn ChartBrushCore::window(self : ChartBrushCore) -> (Double, Double) {
+  self.window_sig.get()
+}
+
+pub fn ChartBrushCore::start(self : ChartBrushCore) -> Double {
+  self.window_sig.get().0
+}
+
+pub fn ChartBrushCore::end(self : ChartBrushCore) -> Double {
+  self.window_sig.get().1
+}
+
+pub fn ChartBrushCore::span(self : ChartBrushCore) -> Double {
+  let w = self.window_sig.get()
+  w.1 - w.0
+}
+
+pub fn ChartBrushCore::is_zoomed(self : ChartBrushCore) -> Bool {
+  let w = self.window_sig.get()
+  w.0 > 1.0e-9 || w.1 < 1.0 - 1.0e-9
+}
+
+pub fn ChartBrushCore::drag_mode(self : ChartBrushCore) -> BrushDragMode {
+  self.mode_sig.get()
+}
+
+/// Set the brush window directly (clamped and enforcing `min_span`).
+pub fn ChartBrushCore::set_window(self : ChartBrushCore, start : Double, end : Double) -> Unit {
+  self.window_sig.set(normalize_brush_window(start, end, self.min_span))
+}
+
+/// Reset to full `[0.0, 1.0]` range and cancel any active drag.
+pub fn ChartBrushCore::reset(self : ChartBrushCore) -> Unit {
+  self.mode_sig.set(BrushDragMode::Idle)
+  self.window_sig.set((0.0, 1.0))
+}
+
+/// Begin creating a new brush selection anchored at normalized position `t` in `[0.0, 1.0]`.
+pub fn ChartBrushCore::begin_create(self : ChartBrushCore, t : Double) -> Unit {
+  let ct = if chart_is_finite(t) { clamp_double(t, 0.0, 1.0) } else { 0.0 }
+  self.anchor_t.v = ct
+  self.orig_start.v = ct
+  self.orig_end.v = ct
+  self.mode_sig.set(BrushDragMode::Create)
+}
+
+/// Begin panning the existing brush window from pointer position `t`.
+pub fn ChartBrushCore::begin_move(self : ChartBrushCore, t : Double) -> Unit {
+  let w = self.window_sig.untracked()
+  self.anchor_t.v = if chart_is_finite(t) { clamp_double(t, 0.0, 1.0) } else { 0.0 }
+  self.orig_start.v = w.0
+  self.orig_end.v = w.1
+  self.mode_sig.set(BrushDragMode::Move)
+}
+
+/// Begin dragging the start handle.
+pub fn ChartBrushCore::begin_resize_start(self : ChartBrushCore, t : Double) -> Unit {
+  let w = self.window_sig.untracked()
+  self.anchor_t.v = if chart_is_finite(t) { clamp_double(t, 0.0, 1.0) } else { w.0 }
+  self.orig_start.v = w.0
+  self.orig_end.v = w.1
+  self.mode_sig.set(BrushDragMode::ResizeStart)
+}
+
+/// Begin dragging the end handle.
+pub fn ChartBrushCore::begin_resize_end(self : ChartBrushCore, t : Double) -> Unit {
+  let w = self.window_sig.untracked()
+  self.anchor_t.v = if chart_is_finite(t) { clamp_double(t, 0.0, 1.0) } else { w.1 }
+  self.orig_start.v = w.0
+  self.orig_end.v = w.1
+  self.mode_sig.set(BrushDragMode::ResizeEnd)
+}
+
+/// Update active brush drag to normalized pointer position `t`.
+pub fn ChartBrushCore::update(self : ChartBrushCore, t : Double) -> Unit {
+  if !chart_is_finite(t) {
+    return
+  }
+  let ct = clamp_double(t, 0.0, 1.0)
+  match self.mode_sig.untracked() {
+    BrushDragMode::Idle => ()
+    BrushDragMode::Create => {
+      let a = self.anchor_t.v
+      if ct >= a {
+        let hi = dmath::max(ct, dmath::min(1.0, a + self.min_span))
+        let lo = dmath::min(a, hi - self.min_span)
+        self.window_sig.set((clamp_double(lo, 0.0, 1.0), clamp_double(hi, 0.0, 1.0)))
+      } else {
+        let lo = dmath::min(ct, dmath::max(0.0, a - self.min_span))
+        let hi = dmath::max(a, lo + self.min_span)
+        self.window_sig.set((clamp_double(lo, 0.0, 1.0), clamp_double(hi, 0.0, 1.0)))
+      }
+    }
+    BrushDragMode::Move => {
+      let span = self.orig_end.v - self.orig_start.v
+      let delta = ct - self.anchor_t.v
+      let lo = clamp_double(self.orig_start.v + delta, 0.0, 1.0 - span)
+      self.window_sig.set((lo, lo + span))
+    }
+    BrushDragMode::ResizeStart => {
+      let max_lo = self.orig_end.v - self.min_span
+      let lo = clamp_double(ct, 0.0, max_lo)
+      self.window_sig.set((lo, self.orig_end.v))
+    }
+    BrushDragMode::ResizeEnd => {
+      let min_hi = self.orig_start.v + self.min_span
+      let hi = clamp_double(ct, min_hi, 1.0)
+      self.window_sig.set((self.orig_start.v, hi))
+    }
+  }
+}
+
+/// Finish the active brush drag gesture.
+pub fn ChartBrushCore::end_drag(self : ChartBrushCore) -> Unit {
+  self.mode_sig.set(BrushDragMode::Idle)
+}
+
+/// Zoom the brush window around `anchor_t` (`0.0..=1.0`) by `factor`:
+/// `factor > 1.0` zooms in (smaller span); `0.0 < factor < 1.0` zooms out (larger span).
+pub fn ChartBrushCore::zoom_around(self : ChartBrushCore, anchor_t : Double, factor : Double) -> Unit {
+  if !chart_is_finite(anchor_t) || !chart_is_finite(factor) || factor <= 0.0 {
+    return
+  }
+  let (lo, hi) = self.window_sig.untracked()
+  let old_span = hi - lo
+  let new_span = clamp_double(old_span / factor, self.min_span, 1.0)
+  let anchor = clamp_double(anchor_t, 0.0, 1.0)
+  let rel = if old_span > 0.0 { clamp_double((anchor - lo) / old_span, 0.0, 1.0) } else { 0.5 }
+  let raw_lo = anchor - rel * new_span
+  let next_lo = clamp_double(raw_lo, 0.0, 1.0 - new_span)
+  self.window_sig.set((next_lo, next_lo + new_span))
+}
+
+/// Pan the brush window by `delta_t` while preserving its exact span.
+pub fn ChartBrushCore::pan_by(self : ChartBrushCore, delta_t : Double) -> Unit {
+  if !chart_is_finite(delta_t) {
+    return
+  }
+  let (lo, hi) = self.window_sig.untracked()
+  let span = hi - lo
+  let next_lo = clamp_double(lo + delta_t, 0.0, 1.0 - span)
+  self.window_sig.set((next_lo, next_lo + span))
+}
+
+/// Project the current reactive brush window onto `[full_min, full_max]`.
+pub fn ChartBrushCore::visible_domain(
+  self : ChartBrushCore,
+  full_min : Double,
+  full_max : Double,
+) -> (Double, Double) {
+  let (s, e) = self.window_sig.get()
+  let span = full_max - full_min
+  (full_min + s * span, full_min + e * span)
+}
+
+/// O(log N) binary search returning the index of the nearest x-value in an ascending `xs` array.
+/// Returns `None` if `xs` is empty or `target` is `NaN`. Ties prefer the earlier index.
+pub fn bisect_sorted(xs : Array[Double], target : Double) -> Option[Int] {
+  let n = xs.length()
+  if n == 0 || dmath::is_nan(target) {
+    return None
+  }
+  if n == 1 || target <= xs[0] {
+    return Some(0)
+  }
+  if target >= xs[n - 1] {
+    return Some(n - 1)
+  }
+  let mut lo = 0
+  let mut hi = n - 1
+  while lo + 1 < hi {
+    let mid = lo + (hi - lo) / 2
+    if xs[mid] <= target {
+      lo = mid
+    } else {
+      hi = mid
+    }
+  }
+  let d_lo = (target - xs[lo]).abs()
+  let d_hi = (xs[hi] - target).abs()
+  if d_lo <= d_hi { Some(lo) } else { Some(hi) }
+}
+
+/// Return the index of the closest point in `points` to `(px, py)` within `max_dist` (inclusive).
+/// Skips points with non-finite coordinates.
+pub fn nearest_point(points : Array[Point], px : Double, py : Double, max_dist : Double) -> Option[Int] {
+  if !chart_is_finite(px) || !chart_is_finite(py) || !chart_is_finite(max_dist) || max_dist < 0.0 {
+    return None
+  }
+  let limit_sq = max_dist * max_dist
+  let mut best_idx = -1
+  let mut best_sq = limit_sq
+  let mut i = 0
+  while i < points.length() {
+    let pt = points[i]
+    if chart_is_finite(pt.x) && chart_is_finite(pt.y) {
+      let dx = pt.x - px
+      let dy = pt.y - py
+      let d2 = dx * dx + dy * dy
+      if d2 <= best_sq && (best_idx < 0 || d2 < best_sq) {
+        best_sq = d2
+        best_idx = i
+      }
+    }
+    i = i + 1
+  }
+  if best_idx >= 0 { Some(best_idx) } else { None }
+}
+
+fn norm_angle_2pi(a : Double) -> Double {
+  let two_pi = 6.28318530717958647692
+  let k = dmath::floor(a / two_pi)
+  let r = a - k * two_pi
+  if r < 0.0 { r + two_pi } else if r >= two_pi { r - two_pi } else { r }
+}
+
+/// Hit-test a point `(px, py)` against donut / pie / sunburst polar slices centered at `(cx, cy)`
+/// with radii `[inner_r, outer_r]` and angle intervals `[start_angles[i], end_angles[i]]` (radians,
+/// counterclockwise from +X, matching `dmath::atan2`; supports negative start angles and wrap-around).
+pub fn hit_polar_slice(
+  cx : Double,
+  cy : Double,
+  inner_r : Double,
+  outer_r : Double,
+  start_angles : Array[Double],
+  end_angles : Array[Double],
+  px : Double,
+  py : Double,
+) -> Option[Int] {
+  let n = if start_angles.length() < end_angles.length() { start_angles.length() } else { end_angles.length() }
+  let eff_inner = dmath::max(0.0, inner_r)
+  if n == 0 || !chart_is_finite(px) || !chart_is_finite(py) || !chart_is_finite(inner_r) || !chart_is_finite(outer_r) || outer_r < eff_inner {
+    return None
+  }
+  let dx = px - cx
+  let dy = py - cy
+  let r = dmath::sqrt(dx * dx + dy * dy)
+  if r < eff_inner || r > outer_r {
+    return None
+  }
+  if r == 0.0 {
+    // At exact center (only reachable when inner_r <= 0), match the first non-empty slice.
+    let mut i = 0
+    while i < n {
+      if end_angles[i] > start_angles[i] {
+        return Some(i)
+      }
+      i = i + 1
+    }
+    return None
+  }
+  let two_pi = 6.28318530717958647692
+  let theta = norm_angle_2pi(dmath::atan2(dy, dx))
+  let mut i = 0
+  while i < n {
+    let sa = start_angles[i]
+    let ea = end_angles[i]
+    let span = ea - sa
+    if chart_is_finite(sa) && chart_is_finite(ea) && span > 0.0 {
+      if span >= two_pi - 1.0e-9 {
+        return Some(i)
+      }
+      let offset = norm_angle_2pi(theta - norm_angle_2pi(sa))
+      if offset <= span + 1.0e-9 {
+        return Some(i)
+      }
+    }
+    i = i + 1
+  }
+  None
+}
+
+/// Return the last (topmost) rect index containing `(px, py)`, or `None`.
+pub fn hit_rect_index(rects : Array[Rect], px : Double, py : Double) -> Option[Int] {
+  if !chart_is_finite(px) || !chart_is_finite(py) {
+    return None
+  }
+  let mut i = rects.length() - 1
+  while i >= 0 {
+    if rects[i].contains(px, py) {
+      return Some(i)
+    }
+    i = i - 1
+  }
+  None
+}

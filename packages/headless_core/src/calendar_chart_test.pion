@@ -1,0 +1,374 @@
+// Comprehensive unit & property tests for `calendar.pion` and `chart.pion` in `headless_core`.
+
+import "dmath"
+import "signals"
+
+fn cc_assert(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("calendar_chart_test: " + msg)
+  }
+}
+
+fn cc_approx(a : Double, b : Double, eps~ : Double = 1.0e-6) -> Bool {
+  (a - b).abs() <= eps
+}
+
+// ============================================================================
+// Calendar math & state machine tests
+// ============================================================================
+
+test "calendar: leap years, days_in_month, ISO format/parse, and 150k-day epoch roundtrip" {
+  cc_assert(is_leap_year(2000), "2000 is leap")
+  cc_assert(!is_leap_year(1900), "1900 is not leap")
+  cc_assert(!is_leap_year(2100), "2100 is not leap")
+  cc_assert(is_leap_year(2024), "2024 is leap")
+  cc_assert(!is_leap_year(2025), "2025 is not leap")
+  cc_assert(is_leap_year(2400), "2400 is leap")
+  cc_assert(is_leap_year(0), "proleptic year 0 is leap")
+  cc_assert(days_in_month(2024, 2) == 29, "Feb 2024 = 29")
+  cc_assert(days_in_month(2025, 2) == 28, "Feb 2025 = 28")
+  cc_assert(days_in_month(2025, 4) == 30, "Apr = 30")
+  cc_assert(days_in_month(2025, 12) == 31, "Dec = 31")
+  cc_assert(days_in_month(2025, 0) == 0, "month 0 invalid")
+  cc_assert(days_in_month(2025, 13) == 0, "month 13 invalid")
+
+  // Known reference weekdays: 1970-01-01 = Thu(4), 2000-01-01 = Sat(6), 2026-12-04 = Fri(5), 1969-12-31 = Wed(3)
+  cc_assert(CalDate::new(1970, 1, 1).to_epoch_days() == 0, "epoch 0")
+  cc_assert(CalDate::new(1970, 1, 1).weekday() == 4, "1970-01-01 Thu")
+  cc_assert(CalDate::new(1969, 12, 31).to_epoch_days() == -1, "epoch -1")
+  cc_assert(CalDate::new(1969, 12, 31).weekday() == 3, "1969-12-31 Wed")
+  cc_assert(CalDate::new(2000, 1, 1).weekday() == 6, "2000-01-01 Sat")
+  cc_assert(CalDate::new(2026, 12, 4).weekday() == 5, "2026-12-04 Fri")
+
+  // Month/year clamping
+  cc_assert(CalDate::new(2024, 1, 31).add_months(1) == CalDate::new(2024, 2, 29), "Jan 31 + 1m leap")
+  cc_assert(CalDate::new(2025, 1, 31).add_months(1) == CalDate::new(2025, 2, 28), "Jan 31 + 1m non-leap")
+  cc_assert(CalDate::new(2024, 2, 29).add_years(1) == CalDate::new(2025, 2, 28), "Feb 29 + 1y")
+  cc_assert(CalDate::new(2024, 1, 15).add_months(-2) == CalDate::new(2023, 11, 15), "negative add_months")
+
+  // ISO format & strict parse
+  cc_assert(CalDate::new(2026, 4, 7).format_iso() == "2026-04-07", "format_iso")
+  cc_assert(CalDate::parse_iso("2024-02-29") == Some(CalDate::new(2024, 2, 29)), "parse leap day")
+  cc_assert(CalDate::parse_iso("2025-02-29") is None, "reject non-leap Feb 29")
+  cc_assert(CalDate::parse_iso("2025-13-01") is None, "reject month 13")
+  cc_assert(CalDate::parse_iso("2025-01-01x") is None, "reject trailing char")
+  cc_assert(CalDate::parse_iso("2025/01/01") is None, "reject slash sep")
+
+  // Exact bijection across 410+ years (-75,000..+75,000 covers 1764..2175)
+  let mut d = -75000
+  let mut prev = CalDate::from_epoch_days(d - 1)
+  while d <= 75000 {
+    let cur = CalDate::from_epoch_days(d)
+    cc_assert(cur.is_valid(), "from_epoch_days valid")
+    cc_assert(cur.to_epoch_days() == d, "epoch roundtrip")
+    cc_assert(prev.compare(cur) < 0, "strictly monotonic")
+    prev = cur
+    d = d + 1
+  }
+}
+
+test "calendar: single mode, keyboard grid navigation, min/max clamping, and disabled predicate" {
+  let cal = CalendarCore::new(
+    CalDate::new(2026, 3, 15),
+    mode=CalendarMode::Single,
+    today=CalDate::new(2026, 3, 15),
+    week_start=1, // Monday
+    min_date=CalDate::new(2026, 3, 5),
+    max_date=CalDate::new(2026, 4, 20),
+    is_disabled=fn(d : CalDate) -> Bool { d.weekday() == 0 || d.weekday() == 6 }, // weekends disabled
+  )
+
+  // March 2026 starts on Sunday (weekday 0); with Monday week_start, lead = 6 days (Feb 23..28).
+  let grid = cal.month_grid()
+  cc_assert(grid.length() == 42, "fixed 6-week grid = 42 cells")
+  cc_assert(grid[0].date == CalDate::new(2026, 2, 23), "first cell Feb 23")
+  cc_assert(!grid[0].in_month, "leading cell out of month")
+  cc_assert(grid[6].date == CalDate::new(2026, 3, 1) && grid[6].in_month, "Mar 1 at idx 6")
+
+  // Weekend Mar 15 is disabled -> select returns false.
+  cc_assert(cal.is_disabled(CalDate::new(2026, 3, 15)), "Sunday disabled")
+  cc_assert(!cal.select(CalDate::new(2026, 3, 15)), "cannot select disabled")
+  cc_assert(cal.selected() is None, "still unselected")
+
+  // ArrowRight -> Monday Mar 16 -> Enter selects it.
+  cc_assert(cal.on_key("ArrowRight"), "ArrowRight")
+  cc_assert(cal.focused() == CalDate::new(2026, 3, 16), "focused Mar 16")
+  cc_assert(cal.on_key("Enter"), "Enter selects Monday")
+  cc_assert(cal.selected() == Some(CalDate::new(2026, 3, 16)), "selected Mar 16")
+
+  // Home/End with Monday week_start: Mar 18 (Wed) -> Home=Mar 16 (Mon), End=Mar 22 (Sun).
+  cal.focus_date(CalDate::new(2026, 3, 18))
+  cc_assert(cal.on_key("Home") && cal.focused() == CalDate::new(2026, 3, 16), "Home = Monday")
+  cc_assert(cal.on_key("End") && cal.focused() == CalDate::new(2026, 3, 22), "End = Sunday")
+
+  // PageDown crosses into April 2026, clamped to max_date Apr 20.
+  cc_assert(cal.on_key("PageDown"), "PageDown")
+  cc_assert(cal.focused() == CalDate::new(2026, 4, 20), "clamped to max_date")
+  cc_assert(cal.view_month() == (2026, 4), "view_month moved to Apr 2026")
+
+  // PageUp -> back to March 20, ArrowUp x3 clamps to min_date Mar 5.
+  cc_assert(cal.on_key("PageUp") && cal.focused() == CalDate::new(2026, 3, 20), "PageUp to Mar 20")
+  let _ = cal.on_key("ArrowUp")
+  let _ = cal.on_key("ArrowUp")
+  let _ = cal.on_key("ArrowUp")
+  cc_assert(cal.focused() == CalDate::new(2026, 3, 5), "clamped to min_date")
+}
+
+test "calendar: range mode reverse selection, live hover preview, Escape cancel, and disabled-in-range guard" {
+  let blocked = CalDate::new(2026, 5, 12)
+  let cal = CalendarCore::new(
+    CalDate::new(2026, 5, 10),
+    mode=CalendarMode::Range,
+    fixed_weeks=false,
+    is_disabled=fn(d : CalDate) -> Bool { d == blocked },
+    allow_disabled_in_range=false,
+  )
+
+  // Compact weeks for May 2026 (Fri May 1, lead=5, 31 days => 36 => 42 cells; Feb 2026 Sun Feb 1 => 28 cells!)
+  let feb2026 = cal.month_grid_for(2026, 2)
+  cc_assert(feb2026.length() == 28, "Feb 2026 tight grid is exact 4 weeks = 28 cells")
+
+  // Pick anchor May 15 -> hover May 13 -> preview is normalized [May 13, May 15]
+  cc_assert(cal.select(CalDate::new(2026, 5, 15)), "pick anchor May 15")
+  cc_assert(cal.pending_start() == Some(CalDate::new(2026, 5, 15)), "pending anchor set")
+  cal.set_hover(Some(CalDate::new(2026, 5, 13)))
+  cc_assert(
+    cal.preview_range() == Some(DateRange::normalized(CalDate::new(2026, 5, 13), CalDate::new(2026, 5, 15))),
+    "reverse hover preview normalized",
+  )
+
+  // Attempt second click on May 10 spans disabled May 12 -> restarts pending_start at May 10!
+  cc_assert(cal.select(CalDate::new(2026, 5, 10)), "restarts anchor across disabled")
+  cc_assert(cal.range() is None, "illegal range not committed")
+  cc_assert(cal.pending_start() == Some(CalDate::new(2026, 5, 10)), "anchor moved to May 10")
+
+  // Escape cancels pending anchor
+  cc_assert(cal.on_key("Escape"), "Escape cancels pending")
+  cc_assert(cal.pending_start() is None, "pending cleared")
+
+  // Valid reverse range: click May 18, then May 14 -> committed [May 14, May 18] (5 days)
+  cc_assert(cal.select(CalDate::new(2026, 5, 18)), "anchor May 18")
+  cc_assert(cal.select(CalDate::new(2026, 5, 14)), "commit May 14..18")
+  let r = match cal.range() {
+    Some(v) => v
+    None => panic("expected committed range")
+  }
+  cc_assert(r.start == CalDate::new(2026, 5, 14) && r.end == CalDate::new(2026, 5, 18), "normalized range")
+  cc_assert(r.days() == 5, "5 inclusive days")
+
+  // Grid flags match committed range
+  let grid = cal.month_grid()
+  let mut saw_start = false
+  let mut saw_mid = false
+  let mut saw_end = false
+  for cell in grid {
+    if cell.date == CalDate::new(2026, 5, 14) {
+      saw_start = cell.is_range_start && cell.is_in_range && cell.is_selected
+    } else if cell.date == CalDate::new(2026, 5, 16) {
+      saw_mid = cell.is_in_range && !cell.is_range_start && !cell.is_range_end && !cell.is_selected
+    } else if cell.date == CalDate::new(2026, 5, 18) {
+      saw_end = cell.is_range_end && cell.is_in_range && cell.is_selected
+    }
+  }
+  cc_assert(saw_start && saw_mid && saw_end, "grid range flags")
+}
+
+test "calendar: multiple mode keeps sorted unique selection and toggles cleanly" {
+  let cal = CalendarCore::new(CalDate::new(2026, 6, 1), mode=CalendarMode::Multiple)
+  cc_assert(cal.select(CalDate::new(2026, 6, 20)), "select 20")
+  cc_assert(cal.select(CalDate::new(2026, 6, 5)), "select 5")
+  cc_assert(cal.select(CalDate::new(2026, 6, 12)), "select 12")
+  let arr = cal.selected_many()
+  cc_assert(arr.length() == 3, "3 dates")
+  cc_assert(arr[0].day == 5 && arr[1].day == 12 && arr[2].day == 20, "sorted ascending")
+
+  // Toggle 12 off
+  cc_assert(cal.select(CalDate::new(2026, 6, 12)), "toggle 12 off")
+  let arr2 = cal.selected_many()
+  cc_assert(arr2.length() == 2 && arr2[0].day == 5 && arr2[1].day == 20, "12 removed")
+
+  cal.clear()
+  cc_assert(cal.selected_many().length() == 0, "cleared")
+}
+
+// ============================================================================
+// Chart scale, ticks, brush/zoom, and hit-testing tests
+// ============================================================================
+
+test "chart: LinearScale map/invert with inverted Y range, degenerate domain, nice bounds, and ticks" {
+  // Inverted Y-axis: domain [0, 100] -> pixel [300, 20]
+  let ys = LinearScale::new(0.0, 100.0, 300.0, 20.0)
+  cc_assert(cc_approx(ys.map(0.0), 300.0), "map 0 -> 300")
+  cc_assert(cc_approx(ys.map(100.0), 20.0), "map 100 -> 20")
+  cc_assert(cc_approx(ys.map(50.0), 160.0), "map 50 -> 160")
+  cc_assert(cc_approx(ys.invert(160.0), 50.0), "invert 160 -> 50")
+  cc_assert(cc_approx(ys.map_clamped(-50.0), 300.0), "clamped below -> 300")
+  cc_assert(cc_approx(ys.map_clamped(250.0), 20.0), "clamped above -> 20")
+  cc_assert(cc_approx(ys.invert_clamped(500.0), 0.0), "invert_clamped -> 0")
+
+  // Zero-width domain returns midpoint without NaN/Inf
+  let deg = LinearScale::new(42.0, 42.0, 10.0, 90.0)
+  cc_assert(cc_approx(deg.map(42.0), 50.0), "degenerate map midpoint")
+  let deg_nice = deg.nice(tick_count=5)
+  cc_assert(deg_nice.domain_min < 42.0 && deg_nice.domain_max > 42.0, "degenerate nice expands")
+
+  // Nice bounds & clean decimal ticks (no 0.30000000000000004 drift)
+  let s = LinearScale::new(0.03, 0.97, 0.0, 400.0).nice(tick_count=6)
+  cc_assert(cc_approx(s.domain_min, 0.0) && cc_approx(s.domain_max, 1.0), "nice [0.03, 0.97] -> [0, 1]")
+  let ticks = s.ticks(count=6)
+  cc_assert(ticks.length() == 6, "6 ticks for [0, 1]")
+  cc_assert(cc_approx(ticks[0], 0.0) && cc_approx(ticks[5], 1.0), "ticks endpoints")
+  cc_assert(cc_approx(ticks[3], 0.6, eps=1.0e-12), "clean decimal tick")
+
+  // Negative-to-positive domain includes exact 0.0
+  let signed = LinearScale::new(-37.0, 83.0, 0.0, 200.0).nice(tick_count=5)
+  let st = signed.ticks(count=5)
+  let mut has_zero = false
+  for v in st {
+    if v == 0.0 {
+      has_zero = true
+    }
+  }
+  cc_assert(has_zero, "signed nice ticks include 0.0")
+}
+
+test "chart: BandScale layout, padding, and hit_index" {
+  let bs = BandScale::new(4, 0.0, 400.0, padding_inner=0.2, padding_outer=0.1)
+  cc_assert(bs.band_width() > 0.0 && bs.step() > bs.band_width(), "step > band_width")
+  let c0 = bs.center(0)
+  let c3 = bs.center(3)
+  cc_assert(bs.hit_index(c0) == Some(0), "hit band 0")
+  cc_assert(bs.hit_index(c3) == Some(3), "hit band 3")
+  cc_assert(bs.hit_index(-1.0) is None, "out of range left")
+  cc_assert(bs.hit_index(401.0) is None, "out of range right")
+
+  // Empty band scale is safe
+  let empty = BandScale::new(0, 0.0, 100.0)
+  cc_assert(empty.step() == 0.0 && empty.band_width() == 0.0 && empty.hit_index(50.0) is None, "empty band safe")
+}
+
+test "chart: ChartBrushCore create, reverse drag, move clamp, resize min_span, zoom_around, and pan_by" {
+  let b = ChartBrushCore::new(min_span=0.1)
+  cc_assert(!b.is_zoomed() && cc_approx(b.span(), 1.0), "initial full window")
+
+  // Reverse create drag: 0.7 -> 0.3
+  b.begin_create(0.7)
+  cc_assert(b.drag_mode() == BrushDragMode::Create, "mode Create")
+  b.update(0.3)
+  b.end_drag()
+  cc_assert(b.is_zoomed() && cc_approx(b.start(), 0.3) && cc_approx(b.end(), 0.7), "reverse create [0.3, 0.7]")
+
+  // Move right past wall -> preserves exact 0.4 span at [0.6, 1.0]
+  b.begin_move(0.5)
+  b.update(0.95)
+  b.end_drag()
+  cc_assert(cc_approx(b.start(), 0.6) && cc_approx(b.end(), 1.0) && cc_approx(b.span(), 0.4), "move clamps preserving span")
+
+  // Resize start past end - min_span -> clamped to 0.9
+  b.begin_resize_start(0.6)
+  b.update(0.98)
+  b.end_drag()
+  cc_assert(cc_approx(b.start(), 0.9) && cc_approx(b.end(), 1.0), "resize start respects min_span")
+
+  // Zoom around center of [0.2, 0.6]: anchor 0.4, factor 2.0 -> [0.3, 0.5]
+  b.set_window(0.2, 0.6)
+  b.zoom_around(0.4, 2.0)
+  cc_assert(cc_approx(b.start(), 0.3) && cc_approx(b.end(), 0.5), "zoom in around anchor")
+  let dom = b.visible_domain(100.0, 200.0)
+  cc_assert(cc_approx(dom.0, 130.0) && cc_approx(dom.1, 150.0), "visible_domain projection")
+
+  // Pan left past 0.0 -> clamps to [0.0, 0.2] preserving 0.2 span
+  b.pan_by(-0.5)
+  cc_assert(cc_approx(b.start(), 0.0) && cc_approx(b.end(), 0.2), "pan_by clamps preserving span")
+
+  b.reset()
+  cc_assert(!b.is_zoomed() && cc_approx(b.start(), 0.0) && cc_approx(b.end(), 1.0), "reset")
+}
+
+test "chart: bisect_sorted, nearest_point, hit_polar_slice, and hit_rect_index" {
+  // bisect_sorted
+  let xs = [10.0, 20.0, 35.0, 100.0]
+  cc_assert(bisect_sorted([], 5.0) is None, "empty bisect")
+  cc_assert(bisect_sorted(xs, dmath::nan()) is None, "NaN bisect")
+  cc_assert(bisect_sorted(xs, -5.0) == Some(0), "below min -> 0")
+  cc_assert(bisect_sorted(xs, 150.0) == Some(3), "above max -> last")
+  cc_assert(bisect_sorted(xs, 15.0) == Some(0), "tie prefers earlier index")
+  cc_assert(bisect_sorted(xs, 28.0) == Some(2), "28 closer to 35 than 20")
+  cc_assert(bisect_sorted(xs, 27.0) == Some(1), "27 closer to 20 than 35")
+
+  // nearest_point (skips NaN)
+  let pts = [Point::new(dmath::nan(), 0.0), Point::new(10.0, 10.0), Point::new(20.0, 10.0)]
+  cc_assert(nearest_point(pts, 18.0, 10.0, 5.0) == Some(2), "nearest within max_dist")
+  cc_assert(nearest_point(pts, 18.0, 10.0, 1.0) is None, "outside max_dist")
+
+  // hit_polar_slice: 3 slices starting at -pi/2 (12 o'clock) covering [ -pi/2..0, 0..pi, pi..3pi/2 ]
+  let pi = 3.14159265358979323846
+  let starts = [-pi * 0.5, 0.0, pi]
+  let ends = [0.0, pi, pi * 1.5]
+  // Point at (cx+50, cy-50) => angle = -pi/4 => slice 0
+  cc_assert(hit_polar_slice(100.0, 100.0, 30.0, 80.0, starts, ends, 140.0, 60.0) == Some(0), "polar slice 0")
+  // Point at (cx+0, cy+50) => angle = +pi/2 => slice 1
+  cc_assert(hit_polar_slice(100.0, 100.0, 30.0, 80.0, starts, ends, 100.0, 150.0) == Some(1), "polar slice 1")
+  // Point at (cx-40, cy-40) => angle = -3pi/4 == 5pi/4 => slice 2
+  cc_assert(hit_polar_slice(100.0, 100.0, 30.0, 80.0, starts, ends, 60.0, 60.0) == Some(2), "polar slice 2")
+  // Inside donut hole (r=10 < 30) -> None
+  cc_assert(hit_polar_slice(100.0, 100.0, 30.0, 80.0, starts, ends, 110.0, 100.0) is None, "inside hole")
+  // Outside outer radius (r=90 > 80) -> None
+  cc_assert(hit_polar_slice(100.0, 100.0, 30.0, 80.0, starts, ends, 190.0, 100.0) is None, "outside ring")
+
+  // hit_rect_index (overlapping rects return topmost / last)
+  let rects = [Rect::new(0.0, 0.0, 50.0, 50.0), Rect::new(25.0, 25.0, 50.0, 50.0)]
+  cc_assert(hit_rect_index(rects, 10.0, 10.0) == Some(0), "rect 0 only")
+  cc_assert(hit_rect_index(rects, 30.0, 30.0) == Some(1), "overlap -> topmost rect 1")
+  cc_assert(hit_rect_index(rects, 90.0, 90.0) is None, "rect miss")
+}
+
+test "chart & calendar: epoch-ms ticks, inverted BandScale, reactive signal tracking, and calendar year nav" {
+  // Unix epoch-ms domain (~1.796e12) must produce clean ticks without 32-bit Int overflow.
+  let t0 = 1796000000000.0
+  let t1 = t0 + 3600000.0
+  let ts = LinearScale::new(t0, t1, 0.0, 600.0).nice(tick_count=5)
+  let tticks = ts.ticks(count=5)
+  cc_assert(tticks.length() >= 3 && tticks.length() <= 10, "epoch-ms tick count reasonable")
+  cc_assert(tticks[0] >= ts.domain_min - 1.0 && tticks[tticks.length() - 1] <= ts.domain_max + 1.0, "epoch-ms ticks inside nice domain")
+
+  // Inverted BandScale (e.g. horizontal bar chart top-to-bottom or bottom-to-top)
+  let ibs = BandScale::new(3, 300.0, 0.0, padding_inner=0.1, padding_outer=0.05)
+  cc_assert(ibs.step() < 0.0 && ibs.band_width() > 0.0, "inverted BandScale negative step, positive width")
+  cc_assert(ibs.hit_index(ibs.center(0)) == Some(0), "inverted band 0")
+  cc_assert(ibs.hit_index(ibs.center(2)) == Some(2), "inverted band 2")
+
+  // Full-circle pie slice + center point hit when inner_r == 0
+  cc_assert(hit_polar_slice(50.0, 50.0, 0.0, 40.0, [0.0], [6.283185307179586], 50.0, 50.0) == Some(0), "full circle center hit")
+
+  // Reactive tracking on CalendarCore & ChartBrushCore via signals::effect
+  let cal = CalendarCore::new(CalDate::new(2026, 6, 15), mode=CalendarMode::Range)
+  let brush = ChartBrushCore::new(min_span=0.05)
+  let cal_runs = ref_new(0)
+  let brush_runs = ref_new(0)
+  let stop_cal = signals::effect(fn() {
+    let _ = cal.view_month()
+    let _ = cal.preview_range()
+    cal_runs.v = cal_runs.v + 1
+  })
+  let stop_brush = signals::effect(fn() {
+    let _ = brush.visible_domain(0.0, 100.0)
+    brush_runs.v = brush_runs.v + 1
+  })
+  cc_assert(cal_runs.v == 1 && brush_runs.v == 1, "effects ran once initially")
+
+  cal.next_year()
+  cc_assert(cal.view_month() == (2027, 6) && cal_runs.v == 2, "next_year notifies effect")
+  cc_assert(cal.on_key("Shift+PageUp") && cal.view_month() == (2026, 6), "Shift+PageUp back 1 year")
+  cc_assert(cal.select(CalDate::new(2026, 6, 10)), "start range pick")
+  cc_assert(cal.on_key("ArrowRight"), "keyboard focus move updates preview_range without hover")
+  cc_assert(
+    cal.preview_range() == Some(DateRange::normalized(CalDate::new(2026, 6, 10), CalDate::new(2026, 6, 11))),
+    "keyboard preview_range falls back to focused",
+  )
+
+  brush.zoom_around(0.5, 2.0)
+  cc_assert(brush_runs.v == 2, "brush zoom notifies effect")
+  stop_cal()
+  stop_brush()
+}
