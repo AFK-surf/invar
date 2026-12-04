@@ -330,6 +330,15 @@ pub fn Live::to_getter[T](self : Live[T]) -> () -> T {
   }
 }
 
+/// Resolve a dual JSX prop pair (`into x~ : view::Live[T]` + `x_by? : () -> T`) into a single getter:
+/// `by` takes precedence when supplied, otherwise falls back to `self.to_getter()`.
+pub fn Live::resolve[T](self : Live[T], by : Option[() -> T]) -> () -> T {
+  match by {
+    Some(f) => f
+    None => self.to_getter()
+  }
+}
+
 /// Forwarder to `Role::named_by_held`.
 pub fn role_named_by_held(self : Role) -> Bool {
   self.named_by_held()
@@ -415,6 +424,27 @@ pub fn View::on_key_first(self : View, f : (Key) -> Bool) -> View {
     _ => ()
   }
   self
+}
+
+/// Focused-subtree key handler: registers via `View::on_key` and automatically returns `false` unless this node or
+/// one of its descendants currently holds keyboard focus (`View::has_focus_within()`).
+pub fn View::on_focused_key(self : View, f : (Key) -> Bool) -> View {
+  self.on_key(fn(k : Key) -> Bool {
+    if !self.has_focus_within() {
+      return false
+    }
+    f(k)
+  })
+}
+
+/// Priority focused-subtree key handler: like `View::on_key_first`, guarded by `View::has_focus_within()`.
+pub fn View::on_focused_key_first(self : View, f : (Key) -> Bool) -> View {
+  self.on_key_first(fn(k : Key) -> Bool {
+    if !self.has_focus_within() {
+      return false
+    }
+    f(k)
+  })
 }
 
 /// Register a leaving callback and return a disposer that removes it cleanly.

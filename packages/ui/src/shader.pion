@@ -832,3 +832,193 @@ pub fn ping_pong_view(v : view::View, target : PingPongTarget, fit~ : Int = 2) -
     }),
   )
 }
+
+/// Lazily compiled `CustomShader` lifecycle wrapper: compiles on first `get(v)`, binds cleanup to `v`'s
+/// unmount via `CustomShader::bind(v)`, and returns `None` gracefully when GPU shader hooks are unavailable.
+pub struct GpuPass {
+  priv src : ShaderSource
+  priv mut shader : Option[CustomShader]
+  priv mut tried : Bool
+}
+
+/// Create a lazy GPU pass from portable GLSL ES 3.00 fragment body (`vec4 invar_frag(vec2 uv)`).
+pub fn GpuPass::portable(body : String) -> GpuPass {
+  GpuPass::{ src: ShaderSource::portable(body), shader: Option::None, tried: false }
+}
+
+/// Create a lazy GPU pass from a pre-built `ShaderSource` (portable or per-backend).
+pub fn GpuPass::from_source(src : ShaderSource) -> GpuPass {
+  GpuPass::{ src, shader: Option::None, tried: false }
+}
+
+/// Return the compiled shader, compiling on first ask and binding cleanup to `v`.
+/// Returns `None` if shaders are unsupported or compilation failed.
+pub fn GpuPass::get(self : GpuPass, v : view::View) -> Option[CustomShader] {
+  if !v.alive() {
+    return Option::None
+  }
+  if !self.tried {
+    self.tried = true
+    match CustomShader::compile(self.src) {
+      Some(s) => {
+        s.bind(v)
+        self.shader = Some(s)
+      }
+      Option::None => ()
+    }
+  }
+  match self.shader {
+    Some(s) if s.is_alive() => Some(s)
+    _ => Option::None
+  }
+}
+
+/// Whether the pass currently holds a live compiled shader.
+pub fn GpuPass::ready(self : GpuPass) -> Bool {
+  match self.shader {
+    Some(s) => s.is_alive()
+    Option::None => false
+  }
+}
+
+/// Underlying `ShaderSource` (useful for cross-backend translation tests).
+pub fn GpuPass::source(self : GpuPass) -> ShaderSource {
+  self.src
+}
+
+/// DPI-capped, auto-resizing offscreen `ShaderTarget` owned by a `view::View` lifecycle.
+/// Allocates lazily on first `fit()` / `draw()`, resizes in place when logical size or scale changes,
+/// binds reactive display via `show_in()`, and destroys its GPU target automatically when `owner` unmounts.
+pub struct GpuCanvas {
+  priv owner : view::View
+  priv cap : Double
+  priv float16 : Bool
+  priv mut target_ref : Option[ShaderTarget]
+  priv mut shown_t : Option[ShaderTarget]
+  priv shown : signals::Signal[Int]
+}
+
+/// Create a `GpuCanvas` owned by `owner` (automatically destroyed on `owner` unmount).
+/// `cap` bounds the device pixel ratio (`<= 0` falls back to `1.0`).
+pub fn GpuCanvas::new(owner : view::View, cap~ : Double = 2.0, float16~ : Bool = false) -> GpuCanvas {
+  let safe_cap = if cap > 0.0 { cap } else { 1.0 }
+  let c = GpuCanvas::{
+    owner,
+    cap: safe_cap,
+    float16,
+    target_ref: Option::None,
+    shown_t: Option::None,
+    shown: signals::signal(0),
+  }
+  let _ = owner.owns(fn() -> Unit { c.drop() })
+  c
+}
+
+/// Compute the physical pixel dimensions `(pw, ph)` for logical size `w × h` points at this canvas's DPI cap.
+pub fn GpuCanvas::pixels(self : GpuCanvas, w : Double, h : Double) -> (Int, Int) {
+  let raw_scale = self.owner.pixel_scale()
+  let clamped_scale = if raw_scale < 1.0 { 1.0 } else if raw_scale > self.cap { self.cap } else { raw_scale }
+  let pw = (w * clamped_scale).round().to_int()
+  let ph = (h * clamped_scale).round().to_int()
+  (if pw < 1 { 1 } else { pw }, if ph < 1 { 1 } else { ph })
+}
+
+/// Allocate or resize the backing `ShaderTarget` for logical size `w × h` points.
+/// Returns `None` if `w < 1.0 || h < 1.0` or if GPU target creation is unavailable.
+pub fn GpuCanvas::fit(self : GpuCanvas, w : Double, h : Double) -> Option[ShaderTarget] {
+  if !self.owner.alive() || w < 1.0 || h < 1.0 {
+    return Option::None
+  }
+  let (pw, ph) = self.pixels(w, h)
+  match self.target_ref {
+    Some(t) if t.is_alive() => {
+      t.resize(pw, ph)
+      Some(t)
+    }
+    _ => {
+      let t = ShaderTarget::new(pw, ph, float16=self.float16)
+      if !t.is_alive() {
+        return Option::None
+      }
+      self.target_ref = Some(t)
+      Some(t)
+    }
+  }
+}
+
+/// Run `pass` into this canvas at logical size `w × h` points, allocating/resizing lazily and publishing
+/// the target to any `show_in()` view. Returns `false` if GPU shaders/targets are unavailable or the pass fails.
+pub fn GpuCanvas::draw(
+  self : GpuCanvas,
+  pass : GpuPass,
+  w : Double,
+  h : Double,
+  uniforms~ : Array[Double] = [],
+  inputs~ : Array[Int] = [],
+) -> Bool {
+  let shader = match pass.get(self.owner) {
+    Some(s) => s
+    Option::None => return false
+  }
+  let target = match self.fit(w, h) {
+    Some(t) => t
+    Option::None => return false
+  }
+  if !shader.run(target, uniforms=uniforms, inputs=inputs) {
+    return false
+  }
+  let changed = match self.shown_t {
+    Some(prev) => prev.layer_id() != target.layer_id()
+    Option::None => true
+  }
+  if changed {
+    self.shown_t = Some(target)
+    self.shown.set(self.shown.untracked() + 1)
+  }
+  true
+}
+
+/// Bind `v` to display this canvas reactively (renders nothing before the first successful `draw()` or after `drop()`).
+pub fn GpuCanvas::show_in(self : GpuCanvas, v : view::View, fit~ : Int = 2) -> view::View {
+  v.image(
+    view::Live::By(fn() {
+      let _ = self.shown.get()
+      match self.shown_t {
+        Some(t) if t.is_alive() => {
+          let s = t.src()
+          if s == "" { Option::None } else { Some((s, "", fit)) }
+        }
+        _ => Option::None
+      }
+    }),
+  )
+}
+
+/// Whether at least one live frame has been drawn and published on this canvas.
+pub fn GpuCanvas::drawn(self : GpuCanvas) -> Bool {
+  match self.shown_t {
+    Some(t) => t.is_alive()
+    Option::None => false
+  }
+}
+
+/// Access the underlying `ShaderTarget`, if currently allocated and live.
+pub fn GpuCanvas::target(self : GpuCanvas) -> Option[ShaderTarget] {
+  match self.target_ref {
+    Some(t) if t.is_alive() => Some(t)
+    _ => Option::None
+  }
+}
+
+/// Destroy the backing GPU target (safe to call multiple times; called automatically on `owner` unmount).
+pub fn GpuCanvas::drop(self : GpuCanvas) -> Unit {
+  match self.target_ref {
+    Some(t) => t.destroy()
+    Option::None => ()
+  }
+  self.target_ref = Option::None
+  if self.shown_t is Some(_) {
+    self.shown_t = Option::None
+    self.shown.set(self.shown.untracked() + 1)
+  }
+}

@@ -591,6 +591,7 @@ pub struct Tree {
   mut backing : Option[(NodeId, Int)]
   mut forwarding : Option[(NodeId, Int)]
   mut focused : Option[NodeId]
+  focus_within_chain : Array[NodeId]
   mut focus_visible : Bool
   mut focus_row_list : Option[NodeId]
   mut focus_row_n : Int
@@ -986,6 +987,7 @@ pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, D
     backing: Option::None,
     forwarding: Option::None,
     focused: Option::None,
+    focus_within_chain: [],
     focus_row_list: Option::None,
     focus_row_n: 0,
     focus_parked: Option::None,
@@ -2181,9 +2183,10 @@ pub fn Tree::dispose(self : Tree) -> Unit {
   self.untracked_read_log_clear()
   self.hold_log_clear()
   self.drawn_marks.clear()
-  // INVAR-EXT: clear per-slot order revision and parked-slot tables on dispose.
+  // INVAR-EXT: clear per-slot order revision, parked-slot, and focus-within chain tables on dispose.
   self.slot_order_revs.clear()
   self.parked_slots.clear()
+  self.focus_within_chain.clear()
   self.looks_due.clear()
   self.places_due.clear()
   self.hits_place_due = false
@@ -10341,6 +10344,7 @@ fn Tree::let_go_at(self : Tree, at : Int, gen : Int) -> Unit {
     n.input.beside_point = Option::None
     n.input.beside_piece = Option::None
     n.input.focused_cell = Option::None
+    n.input.focus_within_cell = Option::None
     n.input.row_cell = Option::None
     n.input.grow_said = false
     n.input.focus_shown_cell = Option::None
@@ -14054,6 +14058,7 @@ fn Tree::drain_parked_garbage(self : Tree) -> Unit {
       n.input.beside_point = Option::None
       n.input.beside_piece = Option::None
       n.input.focused_cell = Option::None
+      n.input.focus_within_cell = Option::None
       n.input.row_cell = Option::None
       n.input.grow_said = false
       n.input.focus_shown_cell = Option::None

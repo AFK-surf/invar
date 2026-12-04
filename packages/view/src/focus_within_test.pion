@@ -1,0 +1,162 @@
+// Unit tests for View::focus_within, View::has_focus_within, View::on_focused_key,
+// View::on_focused_key_first, and Live::resolve.
+
+import "mbt_compat"
+import "signals"
+
+fn fw_assert(ok : Bool, msg : String) -> Unit {
+  if !ok {
+    panic(msg)
+  }
+}
+
+fn fw_some[T](opt : Option[T], msg : String) -> T {
+  match opt {
+    Some(v) => v
+    None => panic(msg)
+  }
+}
+
+test "view: focus_within tracks direct, descendant, sibling isolation, lazy read, and unmount" {
+  let show_a = signals::signal(true)
+  let none_v : Option[View] = Option::None
+  let box_a_ref : mbt_compat::Ref[Option[View]] = mbt_compat::ref_new(none_v)
+  let btn_a_ref : mbt_compat::Ref[Option[View]] = mbt_compat::ref_new(none_v)
+  let box_b_ref : mbt_compat::Ref[Option[View]] = mbt_compat::ref_new(none_v)
+  let btn_b_ref : mbt_compat::Ref[Option[View]] = mbt_compat::ref_new(none_v)
+  let tree = Tree::new(
+    fn(root : View) -> Unit {
+      root.show(fn() { show_a.get() }, fn(a : View) -> Unit {
+        box_a_ref.v = Some(a)
+        let _ = a.box(fn(inner : View) -> Unit {
+          let _ = inner.focusable(Live::Is(true))
+          btn_a_ref.v = Some(inner)
+        })
+      })
+      let _ = root.box(fn(b : View) -> Unit {
+        box_b_ref.v = Some(b)
+        let _ = b.box(fn(inner : View) -> Unit {
+          let _ = inner.focusable(Live::Is(true))
+          btn_b_ref.v = Some(inner)
+        })
+      })
+    },
+    time=fn() { 0.0 },
+  )
+  let box_a = fw_some(box_a_ref.v, "box_a missing")
+  let btn_a = fw_some(btn_a_ref.v, "btn_a missing")
+  let box_b = fw_some(box_b_ref.v, "box_b missing")
+  let btn_b = fw_some(btn_b_ref.v, "btn_b missing")
+
+  let a_evals = mbt_compat::ref_new(0)
+  let b_evals = mbt_compat::ref_new(0)
+  let a_within = signals::computed(fn(_prev : Option[Bool]) -> Bool {
+    a_evals.v = a_evals.v + 1
+    box_a.focus_within()
+  })
+  let b_within = signals::computed(fn(_prev : Option[Bool]) -> Bool {
+    b_evals.v = b_evals.v + 1
+    box_b.focus_within()
+  })
+
+  fw_assert(!a_within.get() && !b_within.get(), "initially neither container has focus_within")
+  fw_assert(!box_a.has_focus_within() && !box_b.has_focus_within(), "untracked has_focus_within initially false")
+  let b_before = b_evals.v
+
+  // Focus descendant inside A: A flips true, B must NOT even recompute.
+  tree.focus_to(Some(btn_a.id()), visible=true)
+  fw_assert(a_within.get(), "box_a.focus_within() must become true when btn_a is focused")
+  fw_assert(btn_a.focus_within() && btn_a.has_focus_within(), "lazy focus_within on already-focused btn_a must be true")
+  fw_assert(box_a.has_focus_within() && !box_b.has_focus_within(), "untracked has_focus_within must match A=true B=false")
+  fw_assert(!b_within.get() && b_evals.v == b_before, "unrelated sibling B must not recompute when focus enters A")
+
+  // Move focus to descendant inside B: both A and btn_a (which lazily allocated after focus!) flip false, B flips true.
+  tree.focus_to(Some(btn_b.id()), visible=true)
+  fw_assert(!a_within.get() && !btn_a.focus_within(), "A and lazily-read btn_a must flip false when focus moves to B")
+  fw_assert(b_within.get() && box_b.has_focus_within(), "B must become true when btn_b is focused")
+
+  // Move focus back to A, then unmount A: root's chain and any surviving ancestor must clear cleanly.
+  tree.focus_to(Some(btn_a.id()), visible=true)
+  fw_assert(a_within.get() && tree.root().focus_within(), "root and A true while btn_a focused")
+  show_a.set(false)
+  fw_assert(!tree.root().focus_within() && !tree.root().has_focus_within(), "unmounting focused subtree must clear ancestor focus_within")
+  fw_assert(!box_a.focus_within() && !box_a.has_focus_within(), "dead node focus_within must return false")
+
+  a_within.dispose()
+  b_within.dispose()
+  tree.dispose()
+}
+
+test "view: on_focused_key and on_focused_key_first block key stealing from unfocused siblings" {
+  let a_keys : Array[Int] = []
+  let b_keys : Array[Int] = []
+  let b_first_keys : Array[Int] = []
+  let none_v : Option[View] = Option::None
+  let btn_a_ref : mbt_compat::Ref[Option[View]] = mbt_compat::ref_new(none_v)
+  let btn_b_ref : mbt_compat::Ref[Option[View]] = mbt_compat::ref_new(none_v)
+
+  let tree = Tree::new(
+    fn(root : View) -> Unit {
+      let _ = root.box(fn(a : View) -> Unit {
+        let _ = a.on_focused_key(fn(k : Key) -> Bool {
+          a_keys.push(k.code)
+          true
+        })
+        let _ = a.box(fn(inner : View) -> Unit {
+          let _ = inner.focusable(Live::Is(true))
+          btn_a_ref.v = Some(inner)
+        })
+      })
+      // B is drawn AFTER A (topmost in Tree::key_at order): without on_focused_key it would steal A's keys.
+      let _ = root.box(fn(b : View) -> Unit {
+        let _ = b.on_focused_key_first(fn(k : Key) -> Bool {
+          b_first_keys.push(k.code)
+          k.code == 42
+        })
+        let _ = b.box(fn(inner : View) -> Unit {
+          let _ = inner.focusable(Live::Is(true)).on_focused_key(fn(k : Key) -> Bool {
+            b_keys.push(k.code)
+            true
+          })
+          btn_b_ref.v = Some(inner)
+        })
+      })
+    },
+    time=fn() { 0.0 },
+  )
+  let btn_a = fw_some(btn_a_ref.v, "btn_a missing")
+  let btn_b = fw_some(btn_b_ref.v, "btn_b missing")
+  let _ = tree.frame(400.0, 200.0)
+
+  // Nothing focused -> neither handler steals keys.
+  let taken0 = tree.key_at(42, 0, 0.0)
+  fw_assert(!taken0 && a_keys.length() == 0 && b_keys.length() == 0 && b_first_keys.length() == 0, "unfocused controls must ignore keys")
+
+  // Focus btn_a -> A receives key 42; topmost sibling B (both on_focused_key_first and on_focused_key) does NOT steal it.
+  tree.focus_to(Some(btn_a.id()), visible=true)
+  let first_a = tree.key_at(42, 0, 16.0, first_only=true)
+  let taken1 = tree.key_at(42, 0, 16.0)
+  fw_assert(!first_a && taken1 && a_keys.length() == 1 && a_keys[0] == 42 && b_keys.length() == 0 && b_first_keys.length() == 0, "focused A must take key without B stealing it")
+
+  // Focus btn_b -> B's on_focused_key_first runs for 42 (takes it before child), while 43 falls through to btn_b's on_focused_key.
+  tree.focus_to(Some(btn_b.id()), visible=true)
+  let taken2 = tree.key_at(42, 0, 32.0, first_only=true)
+  fw_assert(taken2 && b_first_keys.length() == 1 && b_first_keys[0] == 42 && b_keys.length() == 0, "focused B priority handler must take 42")
+  let first_43 = tree.key_at(43, 0, 48.0, first_only=true)
+  let taken3 = tree.key_at(43, 0, 48.0)
+  fw_assert(!first_43 && taken3 && b_keys.length() == 1 && b_keys[0] == 43 && a_keys.length() == 1, "focused B regular handler must take 43 while A stays silent")
+
+  tree.dispose()
+}
+
+test "view: Live::resolve prefers explicit by getter over Live value" {
+  let sig = signals::signal(10)
+  let g1 = Live::Is(5).resolve(None)
+  fw_assert(g1() == 5, "Live::Is with None must return static value")
+  let g2 = Live::By(fn() { sig.get() }).resolve(None)
+  fw_assert(g2() == 10, "Live::By with None must read live signal")
+  sig.set(20)
+  fw_assert(g2() == 20, "Live::By getter must track updates")
+  let g3 = Live::Is(5).resolve(Some(fn() { sig.get() + 1 }))
+  fw_assert(g3() == 21, "explicit by getter must take precedence over Live value")
+}

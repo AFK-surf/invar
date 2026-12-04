@@ -104,6 +104,49 @@ pub fn View::focused(self : View) -> Bool {
   s.get()
 }
 
+fn Tree::is_focus_within(self : Tree, at : Int) -> Bool {
+  match self.focused {
+    Some(f) if self.alive_id(f) => {
+      let mut i = f.at
+      while i >= 0 && i < self.nodes.length() {
+        if i == at {
+          return true
+        }
+        i = self.nodes[i].parent
+      }
+      false
+    }
+    _ => false
+  }
+}
+
+///|
+/// Whether this node or any of its descendants currently holds keyboard focus (reactive, analogous to CSS
+/// `:focus-within`). Its cell is allocated lazily on first read and updated in O(depth) only for ancestors entering
+/// or leaving the focused chain.
+pub fn View::focus_within(self : View) -> Bool {
+  guard self.live() is Some(n) else { return false }
+  self.tree.ground_reads(ground_read_focus)
+  let s = match n.input.focus_within_cell {
+    Some(s) => s
+    Option::None => {
+      let s = signals::signal(self.tree.is_focus_within(self.at), same=fn(a, b) { a == b })
+      n.input_mut().focus_within_cell = Some(s)
+      s
+    }
+  }
+  s.get()
+}
+
+///|
+/// Untracked O(depth) check for whether this node or any of its descendants currently holds keyboard focus.
+/// Safe to call inside event handlers (`View::on_key`, `View::on_press`, timers) without allocating a signal cell or
+/// recording a reactive dependency.
+pub fn View::has_focus_within(self : View) -> Bool {
+  guard self.live() is Some(_) else { return false }
+  self.tree.is_focus_within(self.at)
+}
+
 ///|
 /// Whether it has the focus and it shows (it came by the keyboard: where a focus ring is drawn, as a browser's
 /// :focus-visible). Its cell made as first read, let go with it.
@@ -265,6 +308,44 @@ fn Tree::focus_set(self : Tree, id : Option[NodeId], visible : Bool) -> Unit {
   if was != id {
     self.hand_told(was, fn(n) { n.input.focused_cell }, false)
     self.hand_told(id, fn(n) { n.input.focused_cell }, true)
+    // Update reactive `:focus-within` cells along the old and new ancestor chains in O(depth).
+    // Track NodeId (with generation) so recycled slots are never touched, and iterate the recorded chain so
+    // ancestors of a just-unmounted focused node (already marked dead) still transition cleanly to false.
+    let new_chain : Array[NodeId] = []
+    match id {
+      Some(to) if self.alive_id(to) => {
+        let mut i = to.at
+        while i >= 0 && i < self.nodes.length() {
+          let m = self.nodes[i]
+          if !m.live {
+            break
+          }
+          new_chain.push(NodeId::{ at: i, gen: m.gen })
+          i = m.parent
+        }
+      }
+      _ => ()
+    }
+    for old_id in self.focus_within_chain {
+      if self.alive_id(old_id) && !new_chain.contains(old_id) {
+        match self.nodes[old_id.at].input.focus_within_cell {
+          Some(s) => s.set(false)
+          Option::None => ()
+        }
+      }
+    }
+    self.focus_within_chain.clear()
+    for anc in new_chain {
+      self.focus_within_chain.push(anc)
+    }
+    for anc in new_chain {
+      if self.alive_id(anc) {
+        match self.nodes[anc.at].input.focus_within_cell {
+          Some(s) => s.set(true)
+          Option::None => ()
+        }
+      }
+    }
   }
   if was != id || shown_was != visible {
     self.hand_told(was, fn(n) { n.input.focus_shown_cell }, false)
