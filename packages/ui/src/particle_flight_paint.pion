@@ -296,7 +296,7 @@ fn Ctx::particle_apply(self : Ctx, at : ParticleAt, from_k : Int, till_k : Int) 
         let b = self.particle_emit_copy(snap, o, keep_owners, ow, cel, tre, mar)
         let a = self.inst
         { a[b + 11] = snap[o + 11] * fade }
-        if kind == 0.0 {
+        if kind == 0.0 || kind == 16.0 {
           { a[b + 15] = snap[o + 15] * fade }
         }
       }

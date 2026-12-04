@@ -6,7 +6,7 @@
 // source_commit: 4b3ff0d41ad23c354f64cc574fdc167988175042
 // api_map_sha256: none
 // recipes_sha256: 1c2792ca05a2dedb43a411cfd5fb61452815f9a34dbe44108be93070e8147699
-// abi-sha256: 26b883722338759ff0f68d44644487d3bea2c362645a6a0de2d0d680ff9b0ba9
+// abi-sha256: 2c765492922717ae25cae7e1da7e16dc6d42d65aa1a5264a53f9a1788ae0d81c
 
 // Corners as drawn; host/corner.sl is the renderers' copy. A corner's radius places things, its smoothing only draws.
 

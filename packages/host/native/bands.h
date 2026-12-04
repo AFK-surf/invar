@@ -222,6 +222,8 @@ static int mb_bands(const float *f, int32_t i, int32_t count, float scale, MBStr
   if (a[32] != 0 || a[20] != 0 || a[23] < 0) return -1;
   MBRound hole;
   if (kind == 2) {
+    // (inside its box alone, an inset shadow: drawn whole)
+    if (a[12] < -0.5f) return -1;
     if (a[12] > 0.5f) {
       // only outside its box, 13 above it: nothing inside the box
       if (!mb_inside(a, a[13], 0, scale, &hole)) return -1;

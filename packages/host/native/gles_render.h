@@ -320,7 +320,7 @@ static const char *VS =
     "  int kind = int(a_p.y + 0.5);\n"
     "  bool merged_liquid = kind == 6 && a_pad.w > 0.0;\n"
     "  bool tail_05 = (kind == 0 || kind == 5) && a_pad.w < -0.5 && a_pad.w > -2.5 && a_pad.y == 0.0 && a_pad.z == 0.0;\n"
-    "  float grow = kind == 2 ? a_p.w * 3.0 + 2.0 : (kind == 6 && a_pad.w <= 0.0) ? ((a_pad.w < -0.5) ? 9.0 : 2.0) : (tail_05 ? 9.0 : ((kind == 0 || kind == 4 || kind == 5 || kind == 8) ? 1.0 : 0.0));\n"
+    "  float grow = kind == 2 ? a_p.w * 3.0 + 2.0 : (kind == 6 && a_pad.w <= 0.0) ? ((a_pad.w < -0.5) ? 9.0 : 2.0) : (tail_05 ? 9.0 : ((kind == 0 || kind == 4 || kind == 5 || kind == 8 || kind == 16) ? 1.0 : 0.0));\n"
     "  vec2 pos = a_rect.xy - grow + corner * (a_rect.zw + 2.0 * grow);\n"
     "  if (merged_liquid) pos = mix(u_gb.xy, u_gb.zw, corner);\n"
     "  // the pieces of shapes (kind 12): nothing drawn\n"
@@ -1889,6 +1889,19 @@ static const char *FS =
     "#endif\n"
     "#if MB_HAS(2)\n"
     "  if (kind == 2) {\n"
+    "    // inside its box alone (c2.x below 0, CSS's inset box-shadow): what lies outside the hole its edge makes (moved\n"
+    "    // by c2.yz, pulled in by c2.w, its corners less c2.w) inside the box, blurred by p.w (0: a sharp edge, the\n"
+    "    // box's cover less the hole's, so an edge the hole shares with the box leaves nothing)\n"
+    "    if (v_c2.x < -0.5) {\n"
+    "      vec2 q = p - c - v_c2.yz;\n"
+    "      vec2 hh = max(hs - vec2(v_c2.w), vec2(0.0));\n"
+    "      float hr = max(mb_corner_of(q, v_rr) - v_c2.w, 0.0);\n"
+    "      float inb = clamp(0.5 - d * u_scale, 0.0, 1.0);\n"
+    "      float sa = v_p.w > 0.0 ? inb * (1.0 - mb_shadow(q, hh, hr, v_p.w))\n"
+    "                             : max(inb - clamp(0.5 - mb_sd_box(q, hh, hr, band) * u_scale, 0.0, 1.0), 0.0);\n"
+    "      o = vec4(col.rgb, 1.0) * col.a * sa;\n"
+    "      return;\n"
+    "    }\n"
     "    // as Core Animation's: the shape blurred, sigma its radius (corner.sl mb_shadow)\n"
     "    float a = mb_shadow(p - c, hs, rad, max(v_p.w, 0.25));\n"
     "    // glass's: only outside its box (c2.y above it)\n"
@@ -1902,6 +1915,18 @@ static const char *FS =
     "  }\n"
     "#endif\n"
     "  float a = clamp(0.5 - d * u_scale, 0.0, 1.0);\n"
+    "#if MB_HAS(16)\n"
+    "  if (kind == 16) {\n"
+    "    // a linear gradient (CSS's): col at its start, c2 at its end, along pad.yz through its middle, as long as its\n"
+    "    // corners need; mixed premultiplied, dithered as it is written to 8 bits (corner.sl mb_dither)\n"
+    "    vec2 gd = v_pad.yz / max(length(v_pad.yz), 1e-6);\n"
+    "    float gt = clamp(dot(p - c, gd) / max(abs(v_rect.z * gd.x) + abs(v_rect.w * gd.y), 1e-6) + 0.5, 0.0, 1.0);\n"
+    "    vec4 gf = mix(vec4(col.rgb, 1.0) * col.a, vec4(v_c2.rgb, 1.0) * v_c2.a, gt);\n"
+    "    gf.rgb = clamp(gf.rgb + vec3(mb_dither(p * u_scale) * gf.a / 255.0), vec3(0.0), vec3(gf.a));\n"
+    "    o = gf * a;\n"
+    "    return;\n"
+    "  }\n"
+    "#endif\n"
     "#if MB_HAS(5)\n"
     "  if (kind == 5) {\n"
     "    // frosted: the blurred copy, saturated, the tint over it; the rim (a hairline inside the edge, the top left lit,\n"
@@ -2783,7 +2808,7 @@ static prog_src prog_src_of(int slot, char *fs_head, size_t fs_head_n) {
     int one_kind, vs_ad, droplet;
     const char *has;
   } groups[MB_PROGS] = {
-      [MB_PROG_UI] = {"ui", -1, 0, 0, "(K) == 0 || (K) == 1 || (K) == 2 || (K) == 3 || (K) == 4 || (K) == 9 || (K) == 10"},
+      [MB_PROG_UI] = {"ui", -1, 0, 0, "(K) == 0 || (K) == 1 || (K) == 2 || (K) == 3 || (K) == 4 || (K) == 9 || (K) == 10 || (K) == 16"},
       [MB_PROG_UI_AD] = {"ui_ad", -2, 1, 0, "(K) == 0 || (K) == 2 || (K) == 7 || (K) == 10"},
       [MB_PROG_PATH] = {"path", 11, 0, 0, "(K) == 11"},
       [MB_PROG_PATH_AD] = {"path_ad", 11, 1, 0, "(K) == 11"},
@@ -5694,7 +5719,7 @@ static int inst_in_px_rect(const float *b, float sx, float sy, int rx0, int ry0,
   float grow = kind == 2 ? fabsf(b[7]) * 3.0f + 2.0f
              : (kind == 6 && b[23] <= 0.0f) ? ((b[23] < -0.5f) ? 9.0f : 2.0f)
              : tail_05 ? 9.0f
-             : ((kind == 0 || kind == 4 || kind == 5 || kind == 8) ? 1.0f : 0.0f);
+             : ((kind == 0 || kind == 4 || kind == 5 || kind == 8 || kind == 16) ? 1.0f : 0.0f);
   float x0 = fminf(b[0], b[0] + b[2]) - grow;
   float x1 = fmaxf(b[0], b[0] + b[2]) + grow;
   float y0 = fminf(b[1], b[1] + b[3]) - grow;

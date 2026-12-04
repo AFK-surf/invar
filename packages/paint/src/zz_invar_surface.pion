@@ -1,0 +1,56 @@
+// Surface layers drawn over a box's ground, inside its rounded outline: a linear gradient and inset shadows, as CSS's
+// `linear-gradient(...)` background layer and `box-shadow: inset ...` (view's View::gradient, View::inset_shadows).
+
+import "dmath"
+
+///|
+/// A linear gradient across a box (CSS `linear-gradient(<angle>, from, to)`): `angle` in degrees, CSS's (0 bottom to
+/// top, 90 left to right, 180 top to bottom), the gradient line through the box's middle and as long as the box's
+/// corners need, so `from` is exactly at one corner (or edge) and `to` at the opposite; colours RRGGBBAA, mixed as
+/// premultiplied colours (a fade to transparent never darkens).
+
+#derive(Eq)
+pub struct LinearGradient {
+  pub angle : Double
+  pub from : Int64
+  pub to : Int64
+}
+
+///|
+/// A linear gradient from `from` to `to` (RRGGBBAA) at `angle` degrees (CSS's; 180, top to bottom, by default).
+pub fn linear_gradient(from~ : Int64, to~ : Int64, angle? : Double) -> LinearGradient {
+  let angle = match angle { Some(v) => v, None => 180.0 }
+  LinearGradient::{ angle: angle, from: from, to: to }
+}
+
+///|
+/// The unit direction of a gradient at `angle` degrees (CSS's), on the screen (y down): 180 is (0, 1).
+pub fn LinearGradient::direction(self : LinearGradient) -> (Double, Double) {
+  let a = self.angle * 3.141592653589793 / 180.0
+  (dmath::sin(a), -dmath::cos(a))
+}
+
+///|
+/// A shadow cast inside a box's outline (CSS `box-shadow: inset dx dy blur spread color`): the box's edge moved by
+/// (`dx`, `dy`) and pulled in by `spread` (its corners' radii less `spread`), what lies outside that inside the box
+/// shaded in `color` (RRGGBBAA), blurred by `blur` (CSS's blur radius: a Gaussian of half its deviation; 0 a sharp
+/// edge, e.g. a 1pt highlight along the top with `dy = 1`).
+
+#derive(Eq)
+pub struct InsetShadow {
+  pub dx : Double
+  pub dy : Double
+  pub blur : Double
+  pub spread : Double
+  pub color : Int64
+}
+
+///|
+/// An inset shadow (see `InsetShadow`); offsets, blur and spread 0 by default.
+pub fn inset_shadow(color~ : Int64, dx? : Double, dy? : Double, blur? : Double, spread? : Double) -> InsetShadow {
+  let dx = match dx { Some(v) => v, None => 0.0 }
+  let dy = match dy { Some(v) => v, None => 0.0 }
+  let blur = match blur { Some(v) => v, None => 0.0 }
+  let spread = match spread { Some(v) => v, None => 0.0 }
+  InsetShadow::{ dx: dx, dy: dy, blur: blur, spread: spread, color: color }
+}

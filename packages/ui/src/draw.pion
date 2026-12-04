@@ -1342,6 +1342,12 @@ fn Ctx::transform_insts_raw(self : Ctx, i0 : Int, i1 : Int, ox : Double, oy : Do
         a[b + 6] = a[b + 6] * sm
         a[b + 7] = a[b + 7] * sm
       }
+      // an inset shadow's offset and spread (kind 2, 12 < 0: scene.pion emit_inset_shadow)
+      if kind == 2.0 && a[b + 12] < -0.5 {
+        a[b + 13] = a[b + 13] * sx
+        a[b + 14] = a[b + 14] * sy
+        a[b + 15] = a[b + 15] * sm
+      }
       // a rect's or frosted glass's notch (scene.pion); preserve progressive blur marker (kind 5, slot 22 < 0)
       // and solid/frosted bubble-tail marker (kind 0 or 5, slots 21..22 == 0, slot 23 in (-2.5, -0.5))
       if kind == 0.0 || kind == 5.0 {
@@ -1754,7 +1760,7 @@ pub fn Ctx::draw_drawing(self : Ctx, d : Drawing, rel : Int, look : Look, apart?
     inst_outer_from(a, b, ck + 12)
     clamp_inst_clip_at(a, b, a[b + 16] + n.x, a[b + 17] + n.y, a[b + 18] + n.x, a[b + 19] + n.y, ck)
     a[b + 11] = a[b + 11] * look.alpha
-    a[b + 15] = if a[b + 5] == 0.0 { a[b + 15] * look.alpha } else { a[b + 15] }
+    a[b + 15] = if a[b + 5] == 0.0 || a[b + 5] == 16.0 { a[b + 15] * look.alpha } else { a[b + 15] }
   }
   self.ninst = i0 + count
   if inst_owners_kept() {

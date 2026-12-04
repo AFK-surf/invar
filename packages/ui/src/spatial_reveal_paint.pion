@@ -95,14 +95,14 @@ fn Ctx::reveal_insts(self : Ctx, at : RevealAt, from : Int, till : Int) -> Unit 
     }
     if p <= 0.0 {
       a[b + 11] = 0.0
-      if kind == 0.0 && a[b + 6] > 0.0 {
+      if (kind == 0.0 && a[b + 6] > 0.0) || kind == 16.0 {
         a[b + 15] = 0.0
       }
       continue
     }
     let k_in = Ease::Out.at(dmin(p / 0.7, 1.0))
     a[b + 11] = a[b + 11] * k_in
-    if kind == 0.0 && a[b + 6] > 0.0 {
+    if (kind == 0.0 && a[b + 6] > 0.0) || kind == 16.0 {
       a[b + 15] = a[b + 15] * k_in
     }
     let dy = r.rise_px * s * (0.7 + 0.6 * j1) * (1.0 - Ease::Out.at(p))

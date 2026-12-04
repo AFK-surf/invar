@@ -1,0 +1,59 @@
+// Tests for `View::gradient` / `View::inset_shadows`, their side tables and paint_map bits, and what a node with them
+// draws (Content::draws_any).
+
+fn svl_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    halt::saying("surface_layers_test: " + msg, loc="surface_layers_test.pion")
+  }
+}
+
+test "view: gradient and inset shadows bind live, set their bits, draw without a ground, and go with the node" {
+  let grad : signals::Signal[Option[paint::LinearGradient]] = signals::signal(Some(paint::linear_gradient(from=0xFFFFFF1AL, to=0xFFFFFF00L)))
+  let shades : signals::Signal[Array[paint::InsetShadow]] = signals::signal([paint::inset_shadow(color=0xFFFFFF33L, dy=1.0)])
+  let box_id : mbt_compat::Ref[NodeId] = mbt_compat::ref_new(NodeId::{ at: -1, gen: 0 })
+  let plain_id : mbt_compat::Ref[NodeId] = mbt_compat::ref_new(NodeId::{ at: -1, gen: 0 })
+  let tree = Tree::new(fn(root) {
+    root.box(fn(b) {
+      box_id.v = b.id()
+      b.width(Is(Some(120.0))).height(Is(Some(40.0)))
+      .gradient(By(fn() { grad.get() }))
+      .inset_shadows(By(fn() { shades.get() }))
+      |> ignore
+    }) |> ignore
+    root.box(fn(b) {
+      plain_id.v = b.id()
+      b.width(Is(Some(120.0))).height(Is(Some(40.0))) |> ignore
+    }) |> ignore
+  })
+  tree.laid_out(200.0)
+  let bid = box_id.v
+  let pid = plain_id.v
+  svl_check(tree.paint_map_has(bid.at, paint_map_gradient), "gradient bit set")
+  svl_check(tree.paint_map_has(bid.at, paint_map_inset_shadows), "inset shadows bit set")
+  svl_check(!tree.paint_map_has(pid.at, paint_map_gradient | paint_map_inset_shadows), "plain node has neither bit")
+  svl_check(tree.gradient_of(bid) == Some(paint::linear_gradient(from=0xFFFFFF1AL, to=0xFFFFFF00L)), "gradient_of matches")
+  svl_check(tree.inset_shadows_of(bid).length() == 1, "inset_shadows_of matches")
+  svl_check(tree.gradient_of(pid) is Option::None && tree.inset_shadows_of(pid).is_empty(), "plain node has none")
+  match tree.drawn_one(bid) {
+    Some(d) => svl_check(d.0.draws_any, "a node with only surface layers draws")
+    Option::None => svl_check(false, "the box is drawn")
+  }
+  match tree.drawn_one(pid) {
+    Some(d) => svl_check(!d.0.draws_any, "a bare node draws nothing")
+    Option::None => ()
+  }
+  let (dx, dy) = paint::linear_gradient(from=0L, to=0L, angle=90.0).direction()
+  svl_check((dx - 1.0).abs() < 1.0e-9 && dy.abs() < 1.0e-9, "90deg runs left to right")
+
+  grad.set(Option::None)
+  shades.set([])
+  tree.laid_out(200.0)
+  svl_check(!tree.paint_map_has(bid.at, paint_map_gradient | paint_map_inset_shadows), "bits clear once cleared")
+  svl_check(!gradients_kept().contains(bid) && !inset_shadows_kept().contains(bid), "side tables cleared")
+
+  shades.set([paint::inset_shadow(color=0x0000001FL, dy=1.0, blur=2.0)])
+  tree.laid_out(200.0)
+  svl_check(inset_shadows_kept().contains(bid), "inset shadows set again")
+  tree.dispose()
+  svl_check(!inset_shadows_kept().contains(bid), "dispose removes the entry")
+}

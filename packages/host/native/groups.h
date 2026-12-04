@@ -137,6 +137,11 @@ static inline int mb_inst_cull_grow(const double *e, double *grow_out) {
     *grow_out = 1.0;
     return 1;
   }
+  // (a gradient: its rect and 1pt of edge, as a rect's; 21, 22 its direction, no notch)
+  if (kind == 16) {
+    *grow_out = 1.0;
+    return 1;
+  }
   if (kind == 2) {
     *grow_out = fabs(e[7]) * 3.0 + 2.0;
     return 1;

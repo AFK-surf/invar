@@ -1,0 +1,98 @@
+// Surface layers over a node's ground (View::gradient, View::inset_shadows): kept beside the tree as notches and
+// cutouts are (only a few nodes ever say them), each the window's own (ui's window_kept), drawn by the window's paint
+// over the node's ground and inside its edge, under what it holds.
+
+import "mbt_compat"
+import "paint"
+
+let gradients : mbt_compat::OrderedMap[NodeId, paint::LinearGradient] = mbt_compat::ordered_map_new()
+
+let inset_shadow_sets : mbt_compat::OrderedMap[NodeId, Array[paint::InsetShadow]] = mbt_compat::ordered_map_new()
+
+///|
+/// A linear gradient laid over its ground, inside its rounded outline and its edge (CSS's `linear-gradient(...)`
+/// background layer over its `background-color`; with no ground, the gradient alone fills it), as it changes (None:
+/// none): paint's. Not drawn on glass.
+pub fn View::gradient(self : View, g : Live[Option[paint::LinearGradient]], loc~ : String = "") -> View {
+  let id = self.id()
+  let tree = self.tree
+  self.owns(fn() {
+    if gradients.contains(id) {
+      gradients.remove(id)
+      tree.paint_map_clear(id.at, paint_map_gradient)
+    }
+  }) |> ignore
+  self.bind(loc=loc, .Gradient, g, .Paint, fn(v) {
+    match v {
+      Some(v) => {
+        gradients.set(id, v)
+        tree.paint_map_set(id.at, paint_map_gradient)
+      }
+      Option::None => {
+        gradients.remove(id)
+        tree.paint_map_clear(id.at, paint_map_gradient)
+      }
+    }
+  })
+  self
+}
+
+///|
+/// Shadows cast inside its rounded outline (CSS's `box-shadow: inset ...`, each as paint::InsetShadow says), drawn
+/// over its ground and its gradient in the order given (the first lowest), inside its edge, under what it holds, as
+/// they change (none: empty): paint's. Not drawn on glass.
+pub fn View::inset_shadows(self : View, s : Live[Array[paint::InsetShadow]], loc~ : String = "") -> View {
+  let id = self.id()
+  let tree = self.tree
+  self.owns(fn() {
+    if inset_shadow_sets.contains(id) {
+      inset_shadow_sets.remove(id)
+      tree.paint_map_clear(id.at, paint_map_inset_shadows)
+    }
+  }) |> ignore
+  self.bind(loc=loc, .InsetShadows, s, .Paint, fn(v) {
+    if v.is_empty() {
+      inset_shadow_sets.remove(id)
+      tree.paint_map_clear(id.at, paint_map_inset_shadows)
+    } else {
+      // (a copy of its own: what is kept beside the tree never shares the array it was given)
+      let kept : Array[paint::InsetShadow] = []
+      for one in v {
+        kept.push(one)
+      }
+      inset_shadow_sets.set(id, kept)
+      tree.paint_map_set(id.at, paint_map_inset_shadows)
+    }
+  })
+  self
+}
+
+///|
+/// The `View::gradient` side table, for per-window state swapping (ui's window_kept).
+pub fn gradients_kept() -> mbt_compat::OrderedMap[NodeId, paint::LinearGradient] {
+  gradients
+}
+
+///|
+/// The `View::inset_shadows` side table, for per-window state swapping (ui's window_kept).
+pub fn inset_shadows_kept() -> mbt_compat::OrderedMap[NodeId, Array[paint::InsetShadow]] {
+  inset_shadow_sets
+}
+
+///|
+/// Node `id`'s gradient (View::gradient; None: none).
+pub fn Tree::gradient_of(self : Tree, id : NodeId) -> Option[paint::LinearGradient] {
+  if gradients.is_empty() || !self.paint_map_has(id.at, paint_map_gradient) || !self.alive_id(id) {
+    return Option::None
+  }
+  gradients.get(id)
+}
+
+///|
+/// Node `id`'s inset shadows (View::inset_shadows; empty: none).
+pub fn Tree::inset_shadows_of(self : Tree, id : NodeId) -> Array[paint::InsetShadow] {
+  if inset_shadow_sets.is_empty() || !self.paint_map_has(id.at, paint_map_inset_shadows) || !self.alive_id(id) {
+    return []
+  }
+  inset_shadow_sets.get(id).unwrap_or([])
+}
