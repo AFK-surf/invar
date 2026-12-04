@@ -135,6 +135,7 @@ REQUIRED_SYMS=(
   _mb_host_layer_supported
   _mb_host_layer_render
   _mb_host_layer_destroy
+  _mb_host_layer_read_rgba
   _mb_host_shader_create
   _mb_host_shader_destroy
   _mb_host_shader_run

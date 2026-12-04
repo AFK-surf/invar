@@ -271,6 +271,11 @@ void mb_host_layer_destroy(int32_t id) {
   gl_layer_destroy(id);
 }
 
+int32_t mb_host_layer_read_rgba(int32_t id, uint8_t *out, int32_t max_len) {
+  if (!ready) return 0;
+  return gl_layer_read_rgba(id, out, max_len);
+}
+
 int32_t mb_host_shader_create(int32_t id, const char *msl, const char *glsl, const char *hlsl) {
   (void)msl;
   (void)hlsl;

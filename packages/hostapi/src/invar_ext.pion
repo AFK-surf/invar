@@ -78,6 +78,14 @@ struct MicHooks {
   mut poll : (FixedArray[Double], Int) -> Int
 }
 
+struct LayerReadHooks {
+  mut read_rgba : (Int, FixedArray[Byte], Int) -> Int
+}
+
+fn layer_read_hooks_noop() -> LayerReadHooks {
+  LayerReadHooks::{ read_rgba: fn(_layer_id : Int, _out : FixedArray[Byte], _max_len : Int) -> Int { 0 } }
+}
+
 fn mic_hooks_noop() -> MicHooks {
   MicHooks::{
     start: fn(_bands : Int) -> Bool { false },
@@ -113,6 +121,7 @@ let wake_seq : AtomicInt = AtomicInt::new(0)
 let wake_owner_tid : AtomicInt = AtomicInt::new(0)
 let shader_hooks : ShaderHooks = shader_hooks_noop()
 let mic_hooks : MicHooks = mic_hooks_noop()
+let layer_read_hooks : LayerReadHooks = layer_read_hooks_noop()
 
 /// Base texture id for retained physical-pixel GPU offscreen layers (`layer_tex_base + id`).
 /// `3 << 22 = 12582912` stays strictly inside IEEE-754 f32 exact integer range (`<= 2^24`).
@@ -222,6 +231,33 @@ pub fn restore_shader_hooks() -> Unit {
   }
 }
 
+/// Installs the active on-demand GPU layer RGBA readback hook alongside `HostExt`.
+pub fn set_layer_read_hook(read_rgba : (Int, FixedArray[Byte], Int) -> Int) -> Unit {
+  layer_read_hooks.read_rgba = read_rgba
+}
+
+/// Resets the GPU layer readback hook to a no-op (also called automatically by `set_host_ext`).
+pub fn reset_layer_read_hook() -> Unit {
+  layer_read_hooks.read_rgba = layer_read_hooks_noop().read_rgba
+}
+
+let saved_layer_read_hooks : LayerReadHooks = layer_read_hooks_noop()
+let has_saved_layer_read_hooks : Array[Bool] = [false]
+
+/// Saves the currently installed layer readback hook so a test harness can restore it after `set_host_ext`.
+pub fn save_layer_read_hook() -> Unit {
+  saved_layer_read_hooks.read_rgba = layer_read_hooks.read_rgba
+  has_saved_layer_read_hooks[0] = true
+}
+
+/// Restores the layer readback hook previously captured by `save_layer_read_hook` (if any).
+pub fn restore_layer_read_hook() -> Unit {
+  if has_saved_layer_read_hooks[0] {
+    has_saved_layer_read_hooks[0] = false
+    layer_read_hooks.read_rgba = saved_layer_read_hooks.read_rgba
+  }
+}
+
 /// Installs a lock-free C function pointer `void (*)(void)` invoked by `wake_now()`
 /// from any OS thread without touching Pion closures or biased RC.
 /// Pass `ptr_null()` to clear.
@@ -241,6 +277,7 @@ pub fn set_host_ext(ext : HostExt) -> Unit {
   c_set_native_wake(ptr_null())
   reset_shader_hooks()
   reset_mic_hooks()
+  reset_layer_read_hook()
   current_host_ext.ext = ext
   let wf = ext.wake_now
   wake_owner_tid.store(pion_cur_tid().to_int())
@@ -299,6 +336,19 @@ pub fn layer_destroy(id : Int) -> Unit {
   if id > 0 {
     (current_host_ext.ext.layer_destroy)(id)
   }
+}
+
+/// Synchronously reads back RGBA8 pixels (top-down row 0 = top) of an offscreen GPU layer or custom
+/// shader target `layer_id` into `out[0..<max_len]`. Intended strictly for on-demand export (e.g.
+/// PNG export), never per-frame animation loops.
+///
+/// Returns the exact number of bytes written (`phys_w * phys_h * 4`) on success, or `0` if the
+/// layer does not exist, readback is unavailable, or `max_len` is smaller than required.
+pub fn layer_read_rgba(layer_id : Int, out : FixedArray[Byte], max_len : Int) -> Int {
+  if layer_id <= 0 || max_len <= 0 || max_len > out.length() {
+    return 0
+  }
+  (layer_read_hooks.read_rgba)(layer_id, out, max_len)
 }
 
 /// Compiles and caches a custom fragment shader under `id` (`> 0`).

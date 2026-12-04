@@ -673,3 +673,43 @@ test "mic hooks clamp bands, validate poll bounds, and reset/restore around set_
   // Leave clean
   set_host_ext(prev)
 }
+
+test "layer_read_hook_validation_save_restore_and_reset" {
+  let prev = host_ext()
+  let buf = FixedArray::make(16, 0.to_byte())
+  if layer_read_rgba(1, buf, 16) != 0 {
+    panic("default noop layer_read_rgba must return 0")
+  }
+  let calls = [0]
+  set_layer_read_hook(fn(id : Int, out : FixedArray[Byte], max_len : Int) -> Int {
+    calls[0] = calls[0] + 1
+    if id == 9 && max_len >= 4 {
+      out[0] = 11.to_byte()
+      out[1] = 22.to_byte()
+      out[2] = 33.to_byte()
+      out[3] = 255.to_byte()
+      return 4
+    }
+    0
+  })
+  // Invalid arguments rejected before reaching hook
+  if layer_read_rgba(0, buf, 16) != 0 || layer_read_rgba(-1, buf, 16) != 0 || layer_read_rgba(9, buf, 0) != 0 || layer_read_rgba(9, buf, 17) != 0 {
+    panic("layer_read_rgba must reject invalid id or max_len")
+  }
+  if calls[0] != 0 {
+    panic("invalid layer_read_rgba args must not invoke hook")
+  }
+  if layer_read_rgba(9, buf, 16) != 4 || buf[0].to_int() != 11 || buf[1].to_int() != 22 || buf[2].to_int() != 33 || buf[3].to_int() != 255 {
+    panic("valid layer_read_rgba must forward and fill bytes")
+  }
+  save_layer_read_hook()
+  set_host_ext(prev)
+  if layer_read_rgba(9, buf, 16) != 0 {
+    panic("set_host_ext must reset layer_read_hook")
+  }
+  restore_layer_read_hook()
+  if layer_read_rgba(9, buf, 16) != 4 {
+    panic("restore_layer_read_hook must restore saved hook")
+  }
+  set_host_ext(prev)
+}

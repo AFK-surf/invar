@@ -8,6 +8,7 @@
 
 import "hostapi"
 import "mbt_compat"
+import "pixels"
 import "signals"
 import "view"
 
@@ -570,6 +571,35 @@ pub fn ShaderTarget::resize(self : ShaderTarget, phys_w : Int, phys_h : Int) -> 
 /// Bind this target's lifetime to `v` so its GPU texture is destroyed automatically when `v` unmounts.
 pub fn ShaderTarget::bind(self : ShaderTarget, v : view::View) -> Unit {
   v.owns(fn() { self.destroy() })
+}
+
+/// Synchronously read back the target's GPU texture into top-down RGBA8 bytes `(phys_w, phys_h, rgba)`.
+/// For `float16=true` targets, half-float channels are clamped to `[0.0, 1.0]` (`NaN -> 0`) and quantized to `0..255`.
+/// Intended strictly for on-demand export (e.g. saving an image), never per-frame animation loops.
+/// Returns `None` if destroyed, not yet rendered (`CustomShader::run`), or the host does not support readback.
+pub fn ShaderTarget::read_rgba(self : ShaderTarget) -> Option[(Int, Int, FixedArray[Byte])] {
+  if !self.alive || self.lid <= 0 || self.pw <= 0 || self.ph <= 0 {
+    return Option::None
+  }
+  if self.pw > 536870911 / self.ph {
+    return Option::None
+  }
+  let need = self.pw * self.ph * 4
+  let buf = FixedArray::make(need, 0.to_byte())
+  let got = hostapi::layer_read_rgba(self.lid, buf, need)
+  if got != need {
+    return Option::None
+  }
+  Some((self.pw, self.ph, buf))
+}
+
+/// Synchronously read back this target's GPU texture and encode it as a standard RGBA PNG (`Bytes`).
+/// Intended strictly for on-demand export (e.g. Save PNG), never per-frame animation loops.
+pub fn ShaderTarget::encode_png(self : ShaderTarget) -> Option[Bytes] {
+  match self.read_rgba() {
+    Some((w, h, rgba)) => Some(pixels::png(w, h, rgba))
+    Option::None => Option::None
+  }
 }
 
 /// Release the underlying GPU offscreen texture immediately (idempotent).

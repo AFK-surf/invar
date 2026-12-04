@@ -2458,10 +2458,46 @@ int main(void) {
         CHECK(p_bl[0] >= expect_r_lo && p_bl[0] <= expect_r_hi && p_bl[1] >= 215 && p_bl[2] <= 40);
         int tl0 = p_tl[0], tl1 = p_tl[1], tl2 = p_tl[2], tr2 = p_tr[2], bl1 = p_bl[1];
         free(pp);
+
+        // Verify gl_layer_read_rgba on both RGBA8 (LB) and RGBA16F (LA), including top-down Y-flip,
+        // f16 [-0.5..1.0] clamping, short-buffer rejection, and GL read-FBO / pack-alignment restore.
+        {
+          size_t need = (size_t)160 * 120 * 4u;
+          uint8_t *rb = (uint8_t *)calloc(need, 1);
+          CHECK(rb != NULL);
+          CHECK(gl_layer_read_rgba(LB, rb, (int32_t)(need - 1)) == 0);
+          CHECK(gl_layer_read_rgba(999999, rb, (int32_t)need) == 0);
+          GLint rfb_before = 0, align_before = 0;
+          glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &rfb_before);
+          glGetIntegerv(GL_PACK_ALIGNMENT, &align_before);
+          CHECK(gl_layer_read_rgba(LB, rb, (int32_t)need) == (int32_t)need);
+          // Top-left (16, 12) vs top-right (144, 12) vs bottom-left (16, 108) in top-down RGBA8:
+          const uint8_t *b_tl = rb + ((size_t)12 * 160u + 16u) * 4u;
+          const uint8_t *b_tr = rb + ((size_t)12 * 160u + 144u) * 4u;
+          const uint8_t *b_bl = rb + ((size_t)108 * 160u + 16u) * 4u;
+          CHECK(b_tl[0] >= expect_r_lo && b_tl[0] <= expect_r_hi && b_tl[1] >= 120 && b_tl[1] <= 136 && b_tl[2] <= 40 && b_tl[3] == 255);
+          CHECK(b_tr[2] >= 215 && b_bl[1] >= 215);
+          // Readback of RGBA16F layer LA: g1 returns (-0.5, 0.25, uv.x, uv.y) -> R clamped to 0, G ~64, B ~25/230, A ~25/230.
+          CHECK(gl_layer_read_rgba(LA, rb, (int32_t)need) == (int32_t)need);
+          const uint8_t *a_tl = rb + ((size_t)12 * 160u + 16u) * 4u;
+          const uint8_t *a_bl = rb + ((size_t)108 * 160u + 16u) * 4u;
+          CHECK(a_tl[0] == 0 && a_tl[1] >= 58 && a_tl[1] <= 70 && a_tl[2] <= 40 && a_tl[3] <= 40);
+          CHECK(a_bl[0] == 0 && a_bl[3] >= 215);
+          GLint rfb_after = 0, align_after = 0;
+          glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &rfb_after);
+          glGetIntegerv(GL_PACK_ALIGNMENT, &align_after);
+          CHECK(rfb_after == rfb_before && align_after == align_before);
+          free(rb);
+        }
+
         gl_shader_destroy(11);
         gl_shader_destroy(12);
         gl_layer_destroy(LA);
         gl_layer_destroy(LB);
+        {
+          uint8_t tiny[4];
+          CHECK(gl_layer_read_rgba(LB, tiny, 4) == 0);
+        }
         CHECK(feedback_loops == 0 && glGetError() == GL_NO_ERROR);
         if (failed == f0) {
           printf("gles_render: custom_shader_f16_ping_pong ok (f16=%d tl=%d/%d/%d trB=%d blG=%d)\n",

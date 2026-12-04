@@ -7840,6 +7840,18 @@ extern "C" int32_t mb_host_frames_dropped(void) { return present_dropped_total; 
 
 extern "C" int32_t mb_host_layer_supported(void) { return dev != NULL ? 1 : 0; }
 
+static uint8_t mb_win_half_to_u8(uint16_t h) {
+  uint32_t sign = (uint32_t)(h >> 15);
+  uint32_t exp = (uint32_t)((h >> 10) & 0x1Fu);
+  uint32_t mant = (uint32_t)(h & 0x3FFu);
+  if (exp == 0x1Fu) return (mant != 0 || sign) ? 0 : 255;
+  if (sign || exp == 0) return 0;
+  if (exp >= 15u) return 255;
+  float v = ldexpf((float)(1024u + mant), (int)exp - 25);
+  int iv = (int)(v * 255.0f + 0.5f);
+  return (uint8_t)(iv < 0 ? 0 : (iv > 255 ? 255 : iv));
+}
+
 extern "C" void mb_host_layer_destroy(int32_t id) {
   for (int i = 0; i < win_layers_n; i++) {
     if (win_layers[i].id != id) continue;
@@ -7855,6 +7867,62 @@ extern "C" void mb_host_layer_destroy(int32_t id) {
     off_ok = 0;
     return;
   }
+}
+
+extern "C" int32_t mb_host_layer_read_rgba(int32_t id, uint8_t *out, int32_t max_len) {
+  if (!dev || !ctx || id <= 0 || !out || max_len <= 0) return 0;
+  MBWinLayer *L = NULL;
+  for (int i = 0; i < win_layers_n; i++) {
+    if (win_layers[i].id == id) {
+      L = &win_layers[i];
+      break;
+    }
+  }
+  if (!L || !L->t || L->pw <= 0 || L->ph <= 0) return 0;
+  int w = L->pw, h = L->ph;
+  if ((size_t)w > (size_t)INT_MAX / 4u / (size_t)h) return 0;
+  size_t row_bytes = (size_t)w * 4u;
+  size_t need = row_bytes * (size_t)h;
+  if ((size_t)max_len < need) return 0;
+
+  D3D11_TEXTURE2D_DESC td = {};
+  td.Width = (UINT)w;
+  td.Height = (UINT)h;
+  td.MipLevels = td.ArraySize = 1;
+  td.Format = L->is_f16 ? DXGI_FORMAT_R16G16B16A16_FLOAT : DXGI_FORMAT_B8G8R8A8_UNORM;
+  td.SampleDesc.Count = 1;
+  td.Usage = D3D11_USAGE_STAGING;
+  td.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+  ID3D11Texture2D *staging = NULL;
+  if (FAILED(dev->CreateTexture2D(&td, NULL, &staging)) || !staging) return 0;
+
+  ctx->CopyResource(staging, L->t);
+  int ok = 0;
+  D3D11_MAPPED_SUBRESOURCE m;
+  if (SUCCEEDED(ctx->Map(staging, 0, D3D11_MAP_READ, 0, &m))) {
+    if (L->is_f16) {
+      for (int y = 0; y < h; y++) {
+        const uint16_t *s = (const uint16_t *)((const uint8_t *)m.pData + (size_t)y * m.RowPitch);
+        uint8_t *d = out + (size_t)y * row_bytes;
+        for (size_t i = 0; i < row_bytes; i++) d[i] = mb_win_half_to_u8(s[i]);
+      }
+    } else {
+      for (int y = 0; y < h; y++) {
+        const uint8_t *s = (const uint8_t *)m.pData + (size_t)y * m.RowPitch;
+        uint8_t *d = out + (size_t)y * row_bytes;
+        for (int x = 0; x < w; x++, s += 4, d += 4) {
+          d[0] = s[2];
+          d[1] = s[1];
+          d[2] = s[0];
+          d[3] = s[3];
+        }
+      }
+    }
+    ctx->Unmap(staging, 0);
+    ok = 1;
+  }
+  staging->Release();
+  return ok ? (int32_t)need : 0;
 }
 
 extern "C" int32_t mb_host_layer_render(int32_t id, int32_t pw, int32_t ph, double scale, const double *inst,
