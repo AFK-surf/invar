@@ -1266,6 +1266,7 @@ extern "C" void mb_host_view_close(int32_t vid) {
     captured = 0;
     ReleaseCapture();
   }
+  if (hovered == vid) hovered = 0;
   if (v->kind == 1 && v->buffering && v->buf_since) {
     ULONGLONG dt = GetTickCount64() - v->buf_since;
     vlog("view %d: closed while buffering for %llu ms (pos=%.0f ms, ahead=%.0f ms, given=%.0f/%.0f, drawn=%d)", vid,
