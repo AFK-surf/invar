@@ -44,8 +44,50 @@ CTFontRef mb_platform_font(double size, int weight, int mono) {
 }
 void mb_stream_attach_layer(int sid, CALayer *layer) { (void)sid, (void)layer; }
 void mb_stream_layout(int sid, double w, double h) { (void)sid, (void)w, (void)h; }
-void mb_host_outside(int32_t kind, int32_t id, int32_t state) { (void)kind, (void)id, (void)state; }
-void mb_host_request_frame(void) {}
+static int outside_count, outside_last_kind, outside_last_id, outside_last_state;
+static int request_frame_count;
+void mb_host_outside(int32_t kind, int32_t id, int32_t state) {
+  outside_count++;
+  outside_last_kind = kind;
+  outside_last_id = id;
+  outside_last_state = state;
+}
+void mb_host_request_frame(void) { request_frame_count++; }
+
+@interface MBFakeSnapshotWeb : NSObject
+@property(nonatomic, strong) NSMutableArray<void (^)(PImage *, NSError *)> *handlers;
+@end
+@implementation MBFakeSnapshotWeb
+- (instancetype)init {
+  if (!(self = [super init])) return nil;
+  _handlers = [NSMutableArray new];
+  return self;
+}
+- (void)takeSnapshotWithConfiguration:(WKSnapshotConfiguration *)cfg
+                    completionHandler:(void (^)(PImage *, NSError *))handler {
+  (void)cfg;
+  if (handler) [self.handlers addObject:[handler copy]];
+}
+- (void)setAllMediaPlaybackSuspended:(BOOL)s completionHandler:(void (^)(void))h { (void)s, (void)h; }
+- (void)stopLoading {}
+- (void)setNavigationDelegate:(id)d { (void)d; }
+- (id)configuration { return nil; }
+- (void)loadHTMLString:(NSString *)s baseURL:(NSURL *)u { (void)s, (void)u; }
+- (void)evaluateJavaScript:(NSString *)js completionHandler:(void (^)(id, NSError *))h { (void)js, (void)h; }
+@end
+
+static NSImage *make_1x1_image(void) {
+  uint32_t px = 0xFF336699;
+  CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+  CGContextRef ctx = CGBitmapContextCreate(&px, 1, 1, 8, 4, cs,
+                                           kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
+  CGImageRef cg = CGBitmapContextCreateImage(ctx);
+  NSImage *img = [[NSImage alloc] initWithCGImage:cg size:NSMakeSize(1, 1)];
+  CGImageRelease(cg);
+  CGContextRelease(ctx);
+  CGColorSpaceRelease(cs);
+  return img;
+}
 
 static int failed;
 
@@ -473,6 +515,87 @@ static void run(void) {
     CHECK([[ctx evaluateScript:@"__posted[__posted.length - 1].waiting"] toBool] == NO);
     CHECK([[ctx evaluateScript:@"__posted[__posted.length - 1].playing"] toBool] == YES);
     CHECK(jsErr == nil);
+  }
+
+  // grabPage: grabGen stale suppression, op 23 (give_up_grab) cancel + retry, fail-open, and close suppression
+  // across both Page (kind == 2) and Site (kind == 3) views.
+  NSImage *img1x1 = make_1x1_image();
+  int kinds[2] = {2, 3};
+  for (int ki = 0; ki < 2; ki++) {
+    int32_t vid = 9000 + ki;
+    MBNative *v = [MBNative new];
+    v.vid = vid;
+    v.kind = kinds[ki];
+    v.w = 200;
+    v.h = 100;
+    MBFakeSnapshotWeb *fake = [MBFakeSnapshotWeb new];
+    v.web = (WKWebView *)fake;
+    views[@(vid)] = v;
+
+    // 1. op 21 -> op 23 cancel -> stale completion must NOT overwrite still/stillState or emit MB_OUTSIDE_GRAB.
+    outside_count = 0;
+    request_frame_count = 0;
+    mb_host_view_control(vid, 21, 0);
+    CHECK(v.stillState == 1);
+    CHECK(fake.handlers.count == 1);
+    int gen_after_first = v.grabGen;
+    mb_host_view_control(vid, 23, 0);
+    CHECK(v.stillState == 0);
+    CHECK(v.grabGen == gen_after_first + 1);
+    // op 23 when stillState != 1 is a no-op.
+    int gen_after_cancel = v.grabGen;
+    mb_host_view_control(vid, 23, 0);
+    CHECK(v.stillState == 0 && v.grabGen == gen_after_cancel);
+    fake.handlers[0](img1x1, nil);
+    CHECK(v.stillState == 0);
+    CHECK(v.still == nil);
+    CHECK(outside_count == 0);
+
+    // 2. Cancel + immediate retry: stale callback dropped, second callback commits PNG & emits OUTSIDE_GRAB +1.
+    [fake.handlers removeAllObjects];
+    outside_count = 0;
+    request_frame_count = 0;
+    mb_host_view_control(vid, 21, 0);
+    mb_host_view_control(vid, 23, 0);
+    mb_host_view_control(vid, 21, 0);
+    CHECK(fake.handlers.count == 2);
+    CHECK(v.stillState == 1);
+    fake.handlers[0](img1x1, nil);
+    CHECK(v.stillState == 1 && v.still == nil && outside_count == 0);
+    fake.handlers[1](img1x1, nil);
+    CHECK(v.stillState == 2 && v.still.length > 0);
+    CHECK(outside_count == 1 && outside_last_kind == MB_OUTSIDE_GRAB && outside_last_id == vid && outside_last_state == 1);
+    CHECK(request_frame_count == 1);
+    // op 23 after completion (stillState == 2) must leave completed grab intact.
+    int gen_done = v.grabGen;
+    mb_host_view_control(vid, 23, 0);
+    CHECK(v.stillState == 2 && v.still.length > 0 && v.grabGen == gen_done);
+
+    // 3. Fail-open on zero size bumps grabGen so an earlier pending snapshot cannot clobber the -1 state.
+    [fake.handlers removeAllObjects];
+    outside_count = 0;
+    request_frame_count = 0;
+    mb_host_view_control(vid, 21, 0);
+    CHECK(fake.handlers.count == 1);
+    v.w = 0;
+    mb_host_view_control(vid, 21, 0);
+    CHECK(v.stillState == -1 && v.still == nil);
+    CHECK(outside_count == 1 && outside_last_kind == MB_OUTSIDE_GRAB && outside_last_id == vid && outside_last_state == -1);
+    CHECK(request_frame_count == 1);
+    fake.handlers[0](img1x1, nil);
+    CHECK(v.stillState == -1 && v.still == nil && outside_count == 1);
+
+    // 4. Closing the view suppresses any in-flight grabPage completion.
+    v.w = 200;
+    [fake.handlers removeAllObjects];
+    outside_count = 0;
+    request_frame_count = 0;
+    mb_host_view_control(vid, 21, 0);
+    CHECK(fake.handlers.count == 1 && v.stillState == 1);
+    mb_host_view_close(vid);
+    CHECK(v.closed == YES);
+    fake.handlers[0](img1x1, nil);
+    CHECK(v.still == nil && outside_count == 0);
   }
 }
 

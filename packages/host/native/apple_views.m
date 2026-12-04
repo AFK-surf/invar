@@ -1267,18 +1267,20 @@ static int32_t player_failure(NSError *error) {
 
 // What its page shows now, at its view's size in device pixels, as a PNG (`still`), told as a grab is.
 - (void)grabPage {
+  int gen = ++self.grabGen;
   self.stillState = 1;
   self.still = nil;
   if (!self.web || self.w <= 0 || self.h <= 0) {
     self.stillState = -1;
     mb_host_outside(MB_OUTSIDE_GRAB, self.vid, -1);
+    mb_host_request_frame();
     return;
   }
   __weak MBNative *me = self;
   [self.web takeSnapshotWithConfiguration:nil
                         completionHandler:^(PImage *img, NSError *e) {
                           MBNative *v = me;
-                          if (!v) return;
+                          if (!v || v.closed || v.grabGen != gen) return;
 #if TARGET_OS_OSX
                           CGImageRef cg = [img CGImageForProposedRect:NULL context:nil hints:nil];
 #else
@@ -1301,6 +1303,7 @@ static int32_t player_failure(NSError *error) {
                             vlog(@"view %d: page not grabbed: %@", v.vid, e.localizedDescription);
                           }
                           mb_host_outside(MB_OUTSIDE_GRAB, v.vid, v.stillState == 2 ? 1 : -1);
+                          mb_host_request_frame();
                         }];
 }
 
@@ -2257,6 +2260,13 @@ void mb_host_view_control(int32_t vid, int32_t op, double value) {
   MBNative *v = views[@(vid)];
   if (v && is_page(v) && op == 21) {
     [v grabPage];
+    return;
+  }
+  if (v && is_page(v) && op == 23) {
+    if (v.stillState == 1) {
+      v.grabGen++;
+      v.stillState = 0;
+    }
     return;
   }
   if (v && is_page(v) && op == 8) {
