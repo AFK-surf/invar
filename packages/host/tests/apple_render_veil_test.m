@@ -285,10 +285,10 @@ int main(void) {
         free(snap);
       }
 
-      // Case 5: mostly dark backdrop (0.01) + small 10x10 white patch directly behind the 0.68 gray glyph
-      // under dark adaptive glass (140x40). Only 1 of 15 capsule samples hits the patch, so the trimmed mean
-      // capsuleBgL stays ~0.0001 (< 0.03); the local 3x25 scan in mb_adaptive_ink_at must detect the bright patch
-      // and lift the glyph ink to >= 235 (kills any regression that disables local scanning).
+      // Case 5: mostly dark backdrop (0.01) + small 10x10 white patch under dark adaptive glass (140x40).
+      // Only 1 of 15 capsule samples (or 0 for the off-grid patch) hits the patch, so the trimmed mean
+      // stays ~0.0001 (< 0.03); AD_FS's dark-glass peak-luma sweep must detect both on-center and off-grid
+      // bright patches and lift the glyph ink to >= 235.
       double sc4[4 * MB_INST];
       rect_at(sc4 + 0 * MB_INST, 0, 0, 400, 300, 0, 0.01, 0.01, 0.01, 0);
       rect_at(sc4 + 1 * MB_INST, 155, 115, 10, 10, 0, 1.0, 1.0, 1.0, 0);
@@ -315,6 +315,17 @@ int main(void) {
       int patch_dk[3];
       pixel_at(160, 120, patch_dk);
       CHECK(patch_dk[0] >= 235 && patch_dk[1] >= 235 && patch_dk[2] >= 235);
+      // Off-grid 10x10 patch at (120, 115), between 3x5 grid columns 106.8 and 133.4
+      rect_at(sc4 + 1 * MB_INST, 120, 115, 10, 10, 0, 1.0, 1.0, 1.0, 0);
+      glass_forget();
+      for (int k = 0; k < 4; k++) {
+        mb_host_render_dirty(0, 0, 400, 300);
+        mb_render_present(sc4, 4, 0.01, 0.01, 0.01);
+        present_drain();
+      }
+      int patch_off_dk[3];
+      pixel_at(160, 120, patch_off_dk);
+      CHECK(patch_off_dk[0] >= 235 && patch_off_dk[1] >= 235 && patch_off_dk[2] >= 235);
 
       // Case 6: kind == 10 adaptive line/icon ink resolved in vertex shader (bright backdrop lifts; dark stays ~173)
       double sc5[3 * MB_INST];

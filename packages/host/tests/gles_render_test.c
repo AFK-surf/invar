@@ -154,13 +154,27 @@ static void checked_tex_storage_3d(GLenum target, GLsizei levels, GLenum interna
   epoxy_glTexStorage3D(target, levels, internalformat, width, height, depth);
 }
 
+static int gl_error_checks;
 static GLenum checked_get_error(void) {
+  gl_error_checks++;
   if (sim_gl_err != GL_NO_ERROR) {
     GLenum e = sim_gl_err;
     sim_gl_err = GL_NO_ERROR;
     return e;
   }
   return epoxy_glGetError();
+}
+
+static int fb_status_checks;
+static GLenum checked_check_fb_status(GLenum target) {
+  fb_status_checks++;
+  return epoxy_glCheckFramebufferStatus(target);
+}
+
+static int uniform4fv_calls;
+static void checked_uniform4fv(GLint loc, GLsizei count, const GLfloat *val) {
+  uniform4fv_calls++;
+  epoxy_glUniform4fv(loc, count, val);
 }
 
 #undef glBufferData
@@ -179,6 +193,10 @@ static GLenum checked_get_error(void) {
 #define glTexStorage3D checked_tex_storage_3d
 #undef glGetError
 #define glGetError checked_get_error
+#undef glCheckFramebufferStatus
+#define glCheckFramebufferStatus checked_check_fb_status
+#undef glUniform4fv
+#define glUniform4fv checked_uniform4fv
 
 // (fences made: the adaptive state's read back, ad_rb_finish, the only one gles_render.h makes)
 static int fences_made;
@@ -2099,6 +2117,15 @@ int main(void) {
         free(p4);
         CHECK(patch_dk >= 235);
 
+        // Case 4b: off-grid 10x10 white patch at (35,115) (between 3x5 grid columns 21.8 and 48.4) -> AD_FS 3x21 sweep lifts >= 235
+        rect_at(dsc + 1 * MB_INST, 35, 115, 10, 10, 0, 1.0, 1.0, 1.0, 0, 150.0, 300.0);
+        glass_forget(); gl_adaptive_reset(); canvas_lost();
+        for (int k = 0; k < 4; k++) gl_present(dsc, 4, 0.01, 0.01, 0.01);
+        unsigned char *p4b = pixels_of_fb(test_fb);
+        int patch_off_dk = p4b[px_center];
+        free(p4b);
+        CHECK(patch_off_dk >= 235);
+
         // Case 5: overlapping same-center dark capsule (tid=-82) then light capsule (tid=-83) over white backdrop -> ad_cur_mask beats prefer_dark
         rect_at(dsc + 0 * MB_INST, 0, 0, 150, 300, 0, 1.0, 1.0, 1.0, 0, 150.0, 300.0);
         rect_at(dsc + 1 * MB_INST, 5, 100, 140, 40, 6, 0.05, 0.05, 0.06, -82, 150.0, 300.0);
@@ -2130,8 +2157,79 @@ int main(void) {
         CHECK(overlap_lt_rd >= 150 && overlap_lt_rd <= 195);
         CHECK(feedback_loops == 0 && glGetError() == GL_NO_ERROR);
         if (failed == f0) {
-          printf("gles_render: dark_glass_adaptive_ink_and_cur_mask ok (bright_dk=%d dark_dk=%d bright_lt=%d patch_dk=%d overlap_lt=%d/%d)\n",
-                 bright_dk, dark_dk, bright_lt, patch_dk, overlap_lt, overlap_lt_rd);
+          printf("gles_render: dark_glass_adaptive_ink_and_cur_mask ok (bright_dk=%d dark_dk=%d bright_lt=%d patch_dk=%d patch_off=%d overlap_lt=%d/%d)\n",
+                 bright_dk, dark_dk, bright_lt, patch_dk, patch_off_dk, overlap_lt, overlap_lt_rd);
+        }
+
+        // Scroll hot-path invariants:
+        // 1) Steady glass re-blurs during scroll issue 0 glGetError driver flushes and 0 per-blur glCheckFramebufferStatus
+        //    (at most 1 pre-pass check per frame on external/default FBOs, and 0 on canvas_fb partial redraws).
+        // 2) Updating ad_cur_mask without bumping prog_gen sends only u_ad_cur (0 glUniform4fv re-uploads).
+        {
+          int sf0 = failed;
+          double ssc[6 * MB_INST];
+          rect_at(ssc + 0 * MB_INST, 0, 0, 150, 300, 0, 0.1, 0.1, 0.1, 0, 150.0, 300.0);
+          rect_at(ssc + 1 * MB_INST, 10, 40, 40, 140, 0, 0.9, 0.4, 0.2, 0, 150.0, 300.0);
+          rect_at(ssc + 2 * MB_INST, 5, 40, 140, 40, 6, 0.05, 0.05, 0.06, -84, 150.0, 300.0);
+          ssc[2 * MB_INST + 4] = 20.0; ssc[2 * MB_INST + 6] = 1.0; ssc[2 * MB_INST + 7] = 2.0;
+          ssc[2 * MB_INST + 11] = 0.32; ssc[2 * MB_INST + 14] = -1.0; ssc[2 * MB_INST + 15] = 1.0;
+          ssc[2 * MB_INST + 21] = 4.0;
+          rect_at(ssc + 3 * MB_INST, 5, 140, 140, 40, 6, 0.05, 0.05, 0.06, -85, 150.0, 300.0);
+          ssc[3 * MB_INST + 4] = 20.0; ssc[3 * MB_INST + 6] = 1.0; ssc[3 * MB_INST + 7] = 2.0;
+          ssc[3 * MB_INST + 11] = 0.32; ssc[3 * MB_INST + 14] = -1.0; ssc[3 * MB_INST + 15] = 1.0;
+          ssc[3 * MB_INST + 21] = 4.0;
+          rect_at(ssc + 4 * MB_INST, 67, 52, 16, 16, 10, 0.68, 0.68, 0.68, 0, 150.0, 300.0);
+          ssc[4 * MB_INST + 4] = 4.0;
+          ssc[4 * MB_INST + 12] = 0.1; ssc[4 * MB_INST + 13] = 0.5;
+          ssc[4 * MB_INST + 14] = 0.9; ssc[4 * MB_INST + 15] = 0.5;
+          ssc[4 * MB_INST + 21] = 75.0; ssc[4 * MB_INST + 22] = 60.0; ssc[4 * MB_INST + 23] = 40.0;
+          rect_at(ssc + 5 * MB_INST, 67, 152, 16, 16, 10, 0.68, 0.68, 0.68, 0, 150.0, 300.0);
+          ssc[5 * MB_INST + 4] = 4.0;
+          ssc[5 * MB_INST + 12] = 0.1; ssc[5 * MB_INST + 13] = 0.5;
+          ssc[5 * MB_INST + 14] = 0.9; ssc[5 * MB_INST + 15] = 0.5;
+          ssc[5 * MB_INST + 21] = 75.0; ssc[5 * MB_INST + 22] = 160.0; ssc[5 * MB_INST + 23] = 40.0;
+          // Warm up levels, slot textures, canvas_fb, and programs first
+          gl_dirty_add(0, 0, 150, 300);
+          gl_present(ssc, 6, 0.1, 0.1, 0.1);
+          // 1a) Full-frame scroll on external FBO: 2 glasses x 4 frames = 8 blurs, <= 4 pre-pass fb checks, 0 glGetError
+          int bl0 = blurs_made, fb0 = fb_status_checks, err0 = gl_error_checks;
+          for (int k = 1; k <= 4; k++) {
+            ssc[1 * MB_INST + 0] = 10.0 + k * 8.0;
+            gl_present(ssc, 6, 0.1, 0.1, 0.1);
+          }
+          int d_bl = blurs_made - bl0;
+          int d_fb = fb_status_checks - fb0;
+          int d_err = gl_error_checks - err0;
+          CHECK(d_bl >= 8 && d_fb <= 4 && d_err == 0);
+          // 1b) Partial-redraw scroll on canvas_fb: 2 glasses x 4 frames = 8 blurs, 0 fb checks, 0 glGetError
+          gl_dirty_add(0, 0, 150, 300);
+          gl_present(ssc, 6, 0.1, 0.1, 0.1);
+          int cbl0 = blurs_made, cfb0 = fb_status_checks, cerr0 = gl_error_checks;
+          for (int k = 5; k <= 8; k++) {
+            ssc[1 * MB_INST + 0] = 10.0 + k * 8.0;
+            gl_dirty_add(0, 0, 150, 300);
+            gl_present(ssc, 6, 0.1, 0.1, 0.1);
+          }
+          int cd_bl = blurs_made - cbl0;
+          int cd_fb = fb_status_checks - cfb0;
+          int cd_err = gl_error_checks - cerr0;
+          CHECK(cd_bl >= 8 && cd_fb == 0 && cd_err == 0);
+
+          // 2) Targeted u_ad_cur update: changing ad_cur_mask alone must not trigger glUniform4fv
+          use_prog(MB_PROG_UI_AD);
+          int u4_0 = uniform4fv_calls;
+          uint32_t saved_mask = ad_cur_mask;
+          ad_cur_mask = saved_mask ^ 3u;
+          use_prog(MB_PROG_UI_AD);
+          int u4_delta = uniform4fv_calls - u4_0;
+          CHECK(u4_delta == 0 && progs[MB_PROG_UI_AD].ad_cur_sent == ad_cur_mask);
+          ad_cur_mask = saved_mask;
+          use_prog(MB_PROG_UI_AD);
+          CHECK(feedback_loops == 0 && epoxy_glGetError() == GL_NO_ERROR);
+          if (failed == sf0) {
+            printf("gles_render: scroll_blur_zero_flushes_and_ad_cur_elision ok (full: blurs=%d fb=%d err=%d; canvas: blurs=%d fb=%d err=%d; u4fv=%d)\n",
+                   d_bl, d_fb, d_err, cd_bl, cd_fb, cd_err, u4_delta);
+          }
         }
       }
 

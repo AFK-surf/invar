@@ -1255,6 +1255,10 @@ static int run_warp_smoke(void) {
     push_inst(d_inst, &n, 72.0, 52.0, 16.0, 16.0, 4.0, 10.0, 0.0, 0.0,
               0.68, 0.68, 0.68, 1.0, 0.1, 0.5, 0.9, 0.5, 0.0, 80.0, 60.0, 40.0);
     int patch_dk = run_dk(n, 0.01);
+    // Case 4b: off-grid 10x10 white patch at (40,55) -> AD_FS 3x21 sweep lifts >= 235
+    d_inst[1 * INST_SIZE + 0] = 40.0;
+    d_inst[2 * INST_SIZE + 20] = -66.0;
+    int patch_off_dk = run_dk(n, 0.01);
     // Case 5: overlapping same-center dark capsule (-64) then light capsule (-65) over white -> ad_cur_mask beats prefer_dark
     n = 0;
     push_inst(d_inst, &n, 0.0, 0.0, 160.0, 120.0, 0.0, 0.0, 0.0, 0.0,
@@ -1270,9 +1274,10 @@ static int run_warp_smoke(void) {
                  (dark_dk >= 150 && dark_dk <= 195 && dark_dk < bright_dk - 40) &&
                  (bright_lt >= 150 && bright_lt <= 195) &&
                  (patch_dk >= 235) &&
+                 (patch_off_dk >= 235) &&
                  (overlap_lt >= 150 && overlap_lt <= 195);
-    printf("  [%s] V15-Dark-Glass-Adaptive-Ink: bright_dk=%d dark_dk=%d bright_lt=%d patch_dk=%d overlap_lt=%d\n",
-           v15_ok ? "PASS" : "FAIL", bright_dk, dark_dk, bright_lt, patch_dk, overlap_lt);
+    printf("  [%s] V15-Dark-Glass-Adaptive-Ink: bright_dk=%d dark_dk=%d bright_lt=%d patch_dk=%d patch_off=%d overlap_lt=%d\n",
+           v15_ok ? "PASS" : "FAIL", bright_dk, dark_dk, bright_lt, patch_dk, patch_off_dk, overlap_lt);
     ok &= v15_ok;
     mb_host_render_dirty(0.0, 0.0, -1.0, -1.0);
     mb_render_present(d_inst, 0, 0.08, 0.08, 0.08);
