@@ -102,12 +102,15 @@ fn wu_same_everywhere(label : String, w : Double, h : Double, step : Double) -> 
 /// At a few points of each of the first `rows` rows on the window (30 tall from `top`: on the words, between them, on
 /// a dot, in the gap, past the cells), what tree_words_under finds is what the whole walk finds (a grid over a tree of
 /// 3,000 rows walked whole at each point takes minutes): how many are over words picked; and tree_sels as the whole
-/// walk's.
-fn wu_same_on_rows(label : String, top : Double, rows : Int) -> Int {
+/// walk's. `few`: two heights and four places a row (on the words, past them, in the next cell's, past the cells), for
+/// trees so big that each whole walk counts.
+fn wu_same_on_rows(label : String, top : Double, rows : Int, few~ : Bool = false) -> Int {
+  let dys = if few { [10.0, 27.0] } else { [3.0, 10.0, 16.0, 27.0] }
+  let xs = if few { [14.0, 70.0, 112.0, 478.0] } else { [2.0, 8.0, 14.0, 40.0, 70.0, 104.0, 112.0, 214.0, 420.0, 478.0] }
   let mut hits = 0
   for r in 0..<rows {
-    for dy in [3.0, 10.0, 16.0, 27.0] {
-      for x in [2.0, 8.0, 14.0, 40.0, 70.0, 104.0, 112.0, 214.0, 420.0, 478.0] {
+    for dy in dys {
+      for x in xs {
         let y = top + r.to_double() * 30.0 + dy
         let whole = wu_whole(x, y)
         let pruned = tree_words_under(x, y)
@@ -220,7 +223,7 @@ test "words_under: a few rows of 3,000 picked: found exactly as the whole walk, 
   t.draw()
   let nodes = wu_nodes()
   wu_check(words_scope_count(wu_phys()) == 6, "six rows lend (\{words_scope_count(wu_phys())})")
-  let hits0 = wu_same_on_rows("rows 0, 500, ...", 0.0, 3)
+  let hits0 = wu_same_on_rows("rows 0, 500, ...", 0.0, 2, few=true)
   wu_check(hits0 > 0, "row 0's words found")
   // (one point: the walk is handed what holds the six rows and each row once, passed over whole there: nothing a row
   // holds, but the six's)
@@ -235,23 +238,29 @@ test "words_under: a few rows of 3,000 picked: found exactly as the whole walk, 
   // (scrolled to row 500, the second that lends)
   scroll.put(500.0 * 30.0)
   t.frame(ms=16.0)
-  let hits1 = wu_same_on_rows("scrolled to row 500", 0.0, 2)
+  let hits1 = wu_same_on_rows("scrolled to row 500", 0.0, 1, few=true)
   wu_check(hits1 > 0, "row 500's words found")
   t.dispose()
 }
 
-test "words_under: every row of 3,000 picked: the same as the whole walk, and done once found" {
+test "words_under: every row of 150 picked: the same as the whole walk at every place of each row on the window, and done once found" {
   let scroll = view::Scroll::new()
-  let t = Tester::tree(fn(root : view::View) { wu_rows(root, scroll, 3000, 1) }, w=480.0, h=360.0)
+  let t = Tester::tree(fn(root : view::View) { wu_rows(root, scroll, 150, 1) }, w=480.0, h=360.0)
   t.draw()
+  wu_check(words_scope_count(wu_phys()) == 150, "each row lends")
+  let hits0 = wu_same_on_rows("every row", 0.0, 12)
+  wu_check(hits0 > 0, "words found")
+  // (over row 0's first words: what comes after them passed over, a row at a time; a list of 3,000 rows, every one
+  // picked, takes seconds to make in a test and is walked the same: the bench times it)
   let nodes = wu_nodes()
-  wu_check(words_scope_count(wu_phys()) == 3000, "each row lends")
-  let _ = wu_same_on_rows("every row", 0.0, 12)
-  // (over row 0's first words: what comes after them passed over, a row at a time)
   let seen0 = words_scope_seen.v
   wu_check(tree_words_under(14.0, 12.0), "row 0's words")
   let per = words_scope_seen.v - seen0
   wu_check(per < nodes / 4, "found, the rest passed over: \{per} of \{nodes} nodes")
+  scroll.put(70.0 * 30.0 + 11.0)
+  t.frame(ms=16.0)
+  let hits1 = wu_same_on_rows("scrolled into row 70", -11.0, 12)
+  wu_check(hits1 > 0, "words found scrolled")
   t.dispose()
 }
 
