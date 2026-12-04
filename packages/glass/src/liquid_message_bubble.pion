@@ -3,13 +3,14 @@
 // target: native
 // mbt2pion_commit: fec22e3e48e3077962e8613abb1db89de37c5acf
 // toolchain_lock: pion-fec22e3e48
-// source_commit: 2da7b4de5e8c732d4363fcbdcb69437cccbab6da
+// source_commit: 792961e653d7f74e3bc80c8a2ee53228f33548ae
 // api_map_sha256: none
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: eab001041fd61099cf1b383ead9e569beb6db008665938a6c446994c424b4052
+// abi-sha256: adba018f3242b575982d40a45db293764045533f43edc2d50da7e1db9069ff08
 
 import "mbt_compat"
 import "paint"
+import "ui"
 import "view"
 
 // iOS 27 Liquid Glass iMessage-style message bubble recipe and interactive node component.
@@ -107,18 +108,51 @@ pub fn liquid_message_bubble_glass(outgoing~ : Bool, accent? : Int64, tail? : Bo
 ///|
 /// Neutral chat message bubble ground: its shape (18pt corners, its tail) drawn in one opaque neutral colour on every
 /// glass material (Glass::ground), no liquid glass, frost or refraction, so its words read the same over anything.
+/// The colour is neutral_bubble_ground's, in the hue of the theme the window's tree is drawn in now (read as it changes).
 pub fn neutral_bubble_glass(outgoing~ : Bool, tail? : Bool, solid? : Int64) -> paint::Glass {
   let tail = match tail { Some(__mbt_v) => __mbt_v, None => true }
   let solid = match solid { Some(__mbt_v) => __mbt_v, None => clear }
 
-  let sol = if solid != clear {
-    solid
-  } else if is_dark() {
-    0x292A2EFFL
-  } else {
-    0xEAE8E4FFL
-  }
+  let sol = if solid != clear { solid } else { neutral_bubble_ground_now() }
   paint::Glass::ground(solid=sol, tail=if tail { if outgoing { 1 } else { -1 } } else { 0 })
+}
+
+///|
+/// The neutral bubble's lightness by day and by night: the warm grey #EAE8E4 the solid fallback had, and #292A2E, the
+/// tone the liquid glass bubble showed over the page (words on frosted panels over it keep 4.5:1).
+// moved to 00_init_order.pion: neutral_bubble_day
+
+///|
+// moved to 00_init_order.pion: neutral_bubble_night
+
+///|
+/// The neutral bubble's ground in the theme drawn now (@ui.tree_theme, light or dark as is_dark says): its lightness
+/// its own, its hue and chroma those of the theme's ground (neutral_bubble_ground). A theme light or dark other than the
+/// one drawn says nothing of its hue: the bubble's own colour then.
+fn neutral_bubble_ground_now() -> Int64 {
+  let d = is_dark()
+  let t = ui::tree_theme()
+  if t.dark == d {
+    neutral_bubble_ground(dark=d, bg=t.bg, surface=t.surface)
+  } else if d {
+    neutral_bubble_night
+  } else {
+    neutral_bubble_day
+  }
+}
+
+///|
+/// The neutral bubble's ground over a theme's grounds: its own OKLab lightness (#EAE8E4's by day, #292A2E's by night),
+/// in the hue and chroma of the ground it is tinted as, the page's (`bg`) by day and what lies over it (`surface`) by
+/// night, the grounds whose tint the bubble's own colour has. Over the warm paper (#F5F3EF, #26272B) it is
+/// those colours exactly; over a colour theme's grounds, theirs at its lightness (blue's: #E4E9F1, #262A32); over
+/// untinted grounds a grey as light. As light as it was, what is read on it reads as it did.
+pub fn neutral_bubble_ground(dark~ : Bool, bg~ : Int64, surface~ : Int64) -> Int64 {
+  let (l, _, _) = oklab_of(if dark { neutral_bubble_night } else { neutral_bubble_day })
+  let (_, a, b) = oklab_of(if dark { surface } else { bg })
+  let (r, g, bl) = srgb_of(l, a, b)
+  let ch = fn(x : Double) -> Int64 { mbt_compat::double_round((clamp(x, 0.0, 1.0) * 255.0)).to_int64() }
+  (ch(r) << 24) | (ch(g) << 16) | (ch(bl) << 8) | 0xFFL
 }
 
 ///|
@@ -189,7 +223,7 @@ pub fn liquid_message_bubble_node(parent : view::View, body : (view::View) -> Un
       |> ignore
     }
     body(b)
-  }, loc="ui/src/glass/liquid_message_bubble.mbt:167:3-236:5")
+  }, loc="ui/src/glass/liquid_message_bubble.mbt:200:3-269:5")
 }
 
 ///|
@@ -208,10 +242,10 @@ pub fn neutral_bubble_decorate(v : view::View, outgoing~ : Bool, tail : () -> Bo
   match max_w {
     Some(mw) =>
     v
-    .radius(.Is(bubble_radius), loc="ui/src/glass/liquid_message_bubble.mbt:258:7-259:33")
+    .radius(.Is(bubble_radius), loc="ui/src/glass/liquid_message_bubble.mbt:291:7-292:33")
     .sets_together(fn() { (mw(), glass_now()) }, fn(p) {
-      v.max_width(.Is(p.0), loc="ui/src/glass/liquid_message_bubble.mbt:261:9-261:29").glass(.Is(p.1), loc="ui/src/glass/liquid_message_bubble.mbt:261:9-261:44") |> ignore
+      v.max_width(.Is(p.0), loc="ui/src/glass/liquid_message_bubble.mbt:294:9-294:29").glass(.Is(p.1), loc="ui/src/glass/liquid_message_bubble.mbt:294:9-294:44") |> ignore
     })
-    Option::None => v.radius(.Is(bubble_radius), loc="ui/src/glass/liquid_message_bubble.mbt:263:13-263:40").glass(.By(glass_now), loc="ui/src/glass/liquid_message_bubble.mbt:263:13-263:61")
+    Option::None => v.radius(.Is(bubble_radius), loc="ui/src/glass/liquid_message_bubble.mbt:296:13-296:40").glass(.By(glass_now), loc="ui/src/glass/liquid_message_bubble.mbt:296:13-296:61")
   }
 }
