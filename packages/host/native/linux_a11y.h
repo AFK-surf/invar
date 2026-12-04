@@ -115,6 +115,10 @@ static GtkAccessibleRole a11y_role(const char *r) {
       {"Row", GTK_ACCESSIBLE_ROLE_ROW},
       {"ColumnHeader", GTK_ACCESSIBLE_ROLE_COLUMN_HEADER},
       {"Cell", GTK_ACCESSIBLE_ROLE_CELL},
+      {"List", GTK_ACCESSIBLE_ROLE_LIST},
+      {"ListItem", GTK_ACCESSIBLE_ROLE_LIST_ITEM},
+      {"Alert", GTK_ACCESSIBLE_ROLE_ALERT},
+      {"Timer", GTK_ACCESSIBLE_ROLE_TIMER},
   };
   for (gsize i = 0; i < G_N_ELEMENTS(roles); i++)
     if (strcmp(roles[i].name, r) == 0) return roles[i].role;

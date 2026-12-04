@@ -1,0 +1,53 @@
+// Unit tests for `view::Role::{List, ListItem, Alert, Timer}` semantics tree behavior,
+// author-naming vs held-text naming (`Role::List.named_by_held() == false`), and serialized
+// host a11y payload parity.
+
+import "view"
+
+test "ui: Role::{List, ListItem, Alert, Timer} expose roles cleanly and respect List author-naming" {
+  let t = Tester::tree(
+    fn(root : view::View) -> Unit {
+      let _ = root.fill().ground(view::Live::Is(rgba(16, 18, 24, 255)))
+      // Unnamed List must NOT concatenate children into its own label; unnamed ListItem DOES inherit held words.
+      let _ = root.box(fn(list : view::View) -> Unit {
+        let _ = list.says(view::Live::Is(Some(view::said(view::Role::List))))
+        let _ = list.box(fn(item : view::View) -> Unit {
+          let _ = item.says(view::Live::Is(Some(view::said(view::Role::ListItem))))
+          let _ = item.words(view::Live::Is("Entry 1"), look=view::words_plain)
+        })
+      })
+      let _ = root.box(fn(al : view::View) -> Unit {
+        let _ = al.says(view::Live::Is(Some(view::said(view::Role::Alert, label="Connection lost"))))
+      })
+      let _ = root.box(fn(tm : view::View) -> Unit {
+        let _ = tm.says(view::Live::Is(Some(view::said(view::Role::Timer, label="00:42"))))
+      })
+    },
+    w=320.0,
+    h=200.0,
+  )
+  t.frame(ms=16.0)
+  let sems = t.semantics()
+  let mut saw_list = false
+  let mut saw_item = false
+  let mut saw_alert = false
+  let mut saw_timer = false
+  for s in sems {
+    if s.role == view::Role::List {
+      if s.label != "" {
+        panic("unnamed Role::List must keep empty label, got: " + s.label)
+      }
+      saw_list = true
+    } else if s.role == view::Role::ListItem && s.label == "Entry 1" {
+      saw_item = true
+    } else if s.role == view::Role::Alert && s.label == "Connection lost" {
+      saw_alert = true
+    } else if s.role == view::Role::Timer && s.label == "00:42" {
+      saw_timer = true
+    }
+  }
+  if !saw_list || !saw_item || !saw_alert || !saw_timer {
+    panic("expected List, ListItem('Entry 1'), Alert('Connection lost'), and Timer('00:42') in semantics")
+  }
+  t.dispose()
+}

@@ -6,7 +6,7 @@
 //   post-frame wall accumulator previously emitted fake `cpu 0ms` deltas).
 // - `frameTimes` and `perfHooks` (`onFirstFrame`, `onFrame`) keep recording real per-frame durations.
 import assert from "node:assert/strict";
-import { attachHostBridge } from "../web/pion_host_bridge.mjs";
+import { a11yRoleSpec, attachHostBridge } from "../web/pion_host_bridge.mjs";
 
 const mem = { buffer: new ArrayBuffer(1 << 16) };
 let top = 8;
@@ -117,6 +117,12 @@ try {
     assert.equal(shaderRunCalls.length, 2);
     assert.deepEqual(shaderRunCalls[0].tids, [11, 22, 33, 44]);
     assert.deepEqual(shaderRunCalls[1].tids, [11, 22, 33, 44], "n_tex > 4 must clamp without over-read");
+  }
+  {
+    assert.deepEqual(a11yRoleSpec("List"), { tag: "div", role: "list" });
+    assert.deepEqual(a11yRoleSpec("ListItem"), { tag: "div", role: "listitem" });
+    assert.deepEqual(a11yRoleSpec("Alert"), { tag: "div", role: "alert" });
+    assert.deepEqual(a11yRoleSpec("Timer"), { tag: "div", role: "timer" });
   }
 } finally {
   performance.now = origPerfNow;

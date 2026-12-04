@@ -1,0 +1,26 @@
+// Unit tests for `Role::{List, ListItem, Alert, Timer}` string serialization, equality,
+// and WAI-ARIA `named_by_held` author-naming contract.
+
+test "view: Role::{List, ListItem, Alert, Timer} to_string, equality, and named_by_held" {
+  if Role::List.to_string() != "List" {
+    panic("Role::List.to_string mismatch")
+  }
+  if Role::ListItem.to_string() != "ListItem" {
+    panic("Role::ListItem.to_string mismatch")
+  }
+  if Role::Alert.to_string() != "Alert" {
+    panic("Role::Alert.to_string mismatch")
+  }
+  if Role::Timer.to_string() != "Timer" {
+    panic("Role::Timer.to_string mismatch")
+  }
+  if Role::List == Role::ListItem || Role::Alert == Role::Timer || Role::List == Role::Listbox {
+    panic("distinct roles must not compare equal")
+  }
+  if Role::List.named_by_held() {
+    panic("Role::List must be named by author alone (named_by_held == false)")
+  }
+  if !Role::ListItem.named_by_held() || !Role::Alert.named_by_held() || !Role::Timer.named_by_held() {
+    panic("Role::ListItem, Alert, and Timer must allow naming from held text")
+  }
+}

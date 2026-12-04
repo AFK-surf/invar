@@ -2702,7 +2702,8 @@ static BOOL a11y_groups(MBA11yNode *n) {
   if (!groups)
     groups = [NSSet setWithArray:@[
       @"Group", @"RadioGroup", @"TabList", @"TabPanel", @"Dialog", @"AlertDialog", @"Menu", @"MenuBar", @"Listbox",
-      @"Toolbar", @"Region", @"Navigation", @"Form", @"ScrollArea", @"Table", @"Row", @"Cell", @"ColumnHeader"
+      @"Toolbar", @"Region", @"Navigation", @"Form", @"ScrollArea", @"Table", @"Row", @"Cell", @"ColumnHeader",
+      @"List", @"ListItem", @"Alert"
     ]];
   return [groups containsObject:n.role] && a11y_shown_kids(n.nid).count > 0;
 }
@@ -2754,7 +2755,7 @@ static void a11y_ask(MBA11yNode *n, NSString *action) {
 }
 - (UIAccessibilityContainerType)accessibilityContainerType {
   NSString *r = self.node.role;
-  if ([r isEqualToString:@"Listbox"] || [r isEqualToString:@"Menu"] || [r isEqualToString:@"ScrollArea"])
+  if ([r isEqualToString:@"Listbox"] || [r isEqualToString:@"List"] || [r isEqualToString:@"Menu"] || [r isEqualToString:@"ScrollArea"])
     return UIAccessibilityContainerTypeList;
   if ([r isEqualToString:@"Navigation"] || [r isEqualToString:@"Region"] || [r isEqualToString:@"Form"])
     return UIAccessibilityContainerTypeLandmark;
@@ -2791,8 +2792,8 @@ static void a11y_ask(MBA11yNode *n, NSString *action) {
   if ([r isEqualToString:@"Link"]) t |= UIAccessibilityTraitLink;
   if ([r isEqualToString:@"Heading"] || [r isEqualToString:@"ColumnHeader"]) t |= UIAccessibilityTraitHeader;
   if ([r isEqualToString:@"Image"]) t |= UIAccessibilityTraitImage;
-  if ([r isEqualToString:@"Text"] || [r isEqualToString:@"Status"]) t |= UIAccessibilityTraitStaticText;
-  if ([r isEqualToString:@"ProgressBar"]) t |= UIAccessibilityTraitUpdatesFrequently;
+  if ([r isEqualToString:@"Text"] || [r isEqualToString:@"Status"] || [r isEqualToString:@"Alert"] || [r isEqualToString:@"Timer"]) t |= UIAccessibilityTraitStaticText;
+  if ([r isEqualToString:@"ProgressBar"] || [r isEqualToString:@"Timer"]) t |= UIAccessibilityTraitUpdatesFrequently;
   if ([r isEqualToString:@"TabList"]) t |= UIAccessibilityTraitTabBar;
   if ([r isEqualToString:@"Slider"] || a11y_has(n.actions, 'i') || a11y_has(n.actions, 'd')) t |= UIAccessibilityTraitAdjustable;
   // (one checked or not: a toggle, on as it is checked)
