@@ -9,7 +9,7 @@ permissions:
   contents: read
 
 env:
-  PION_SHA: 8831d5dd9b127f54a093269c18d185ae8d88ff4c
+  PION_SHA: 8d24b653f91acb73959ec0a1265f0d3f6b0ba2fd
 
 jobs:
   macos-arm64:
@@ -672,8 +672,8 @@ jobs:
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: /tmp/apt-debs
-          # Keep v2 key so existing main caches stay hot (v2 archive is a strict superset of APT_PKGS).
-          key: linux-apt-debs-v2-${{ steps.job-meta.outputs.os_fp }}-gtk4-soup3-epoxy-mesa-ffmpeg
+          # v3 adds lld so pionc2 (#336) auto-selects ld.lld on native Linux ELF hosts.
+          key: linux-apt-debs-v3-${{ steps.job-meta.outputs.os_fp }}-gtk4-soup3-epoxy-mesa-ffmpeg-lld
 
       - name: Download prebuilt pion toolchain (optional)
         if: env.PION_RELEASE_URL != ''
@@ -756,11 +756,15 @@ jobs:
           (
             set -eu
             SECONDS=0; trap 'echo "apt ${SECONDS}s rc=$?" >> "$RUNNER_TEMP/timings.txt"' EXIT
-            APT_PKGS="libgtk-4-dev libsoup-3.0-dev libepoxy-dev libpango1.0-dev libfontconfig1-dev libgdk-pixbuf-2.0-dev zlib1g-dev pkg-config libgl1-mesa-dri ffmpeg"
+            APT_PKGS="libgtk-4-dev libsoup-3.0-dev libepoxy-dev libpango1.0-dev libfontconfig1-dev libgdk-pixbuf-2.0-dev zlib1g-dev pkg-config libgl1-mesa-dri ffmpeg lld"
             if [ "${{ steps.apt-cache.outputs.cache-hit }}" = "true" ] && ls /tmp/apt-debs/*.deb >/dev/null 2>&1; then
               echo "Installing cached .deb packages from /tmp/apt-debs"
               DPKG_OK=1
-              sudo dpkg -i --force-unsafe-io --force-confold /tmp/apt-debs/*.deb || DPKG_OK=0
+              if ! sudo dpkg -i --force-unsafe-io --force-confold /tmp/apt-debs/*.deb; then
+                # Retry once skipping already-configured versions so PreDepends packages (e.g. mount/util-linux)
+                # install cleanly after their updated libraries were configured in pass 1.
+                sudo dpkg -i --force-unsafe-io --force-confold --skip-same-version /tmp/apt-debs/*.deb || DPKG_OK=0
+              fi
               APT_OK=1
               for pkg in $APT_PKGS; do
                 if [ "$(dpkg-query -W -f='${Status}' "$pkg" 2>/dev/null || true)" != "install ok installed" ]; then
@@ -772,7 +776,7 @@ jobs:
                 echo "Cached .deb install incomplete; falling back to online apt-get install"
                 sudo apt-get update -q
                 # shellcheck disable=SC2086
-                sudo apt-get install -y -q --no-install-recommends $APT_PKGS
+                sudo apt-get install -f -y -q --no-install-recommends $APT_PKGS
               fi
             else
               mkdir -p /tmp/apt-debs
@@ -1012,11 +1016,15 @@ jobs:
             (
               set -eu
               SECONDS=0; trap 'rc=$?; echo "apt ${SECONDS}s rc=$rc" >> "$RUNNER_TEMP/timings.txt" || true; progress "done apt (${SECONDS}s, rc=$rc)"' EXIT
-              APT_PKGS="libgtk-4-dev libsoup-3.0-dev libepoxy-dev libpango1.0-dev libfontconfig1-dev libgdk-pixbuf-2.0-dev zlib1g-dev pkg-config libgl1-mesa-dri ffmpeg"
+              APT_PKGS="libgtk-4-dev libsoup-3.0-dev libepoxy-dev libpango1.0-dev libfontconfig1-dev libgdk-pixbuf-2.0-dev zlib1g-dev pkg-config libgl1-mesa-dri ffmpeg lld"
               if [ "${{ steps.apt-cache.outputs.cache-hit }}" = "true" ] && ls /tmp/apt-debs/*.deb >/dev/null 2>&1; then
                 echo "Installing cached .deb packages from /tmp/apt-debs"
                 DPKG_OK=1
-                sudo nice -n -5 dpkg -i --force-unsafe-io --force-confold /tmp/apt-debs/*.deb || DPKG_OK=0
+                if ! sudo nice -n -5 dpkg -i --force-unsafe-io --force-confold /tmp/apt-debs/*.deb; then
+                  # Retry once skipping already-configured versions so PreDepends packages (e.g. mount/util-linux)
+                  # install cleanly after their updated libraries were configured in pass 1.
+                  sudo nice -n -5 dpkg -i --force-unsafe-io --force-confold --skip-same-version /tmp/apt-debs/*.deb || DPKG_OK=0
+                fi
                 APT_OK=1
                 for pkg in $APT_PKGS; do
                   if [ "$(dpkg-query -W -f='${Status}' "$pkg" 2>/dev/null || true)" != "install ok installed" ]; then
@@ -1028,7 +1036,7 @@ jobs:
                   echo "Cached .deb install incomplete; falling back to online apt-get install"
                   sudo apt-get update -q
                   # shellcheck disable=SC2086
-                  sudo apt-get install -y -q --no-install-recommends $APT_PKGS
+                  sudo apt-get install -f -y -q --no-install-recommends $APT_PKGS
                 fi
               else
                 mkdir -p /tmp/apt-debs
@@ -1316,7 +1324,7 @@ jobs:
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: /tmp/apt-debs
-          key: linux-apt-debs-v2-${{ steps.job-meta.outputs.os_fp }}-gtk4-soup3-epoxy-mesa-ffmpeg
+          key: linux-apt-debs-v3-${{ steps.job-meta.outputs.os_fp }}-gtk4-soup3-epoxy-mesa-ffmpeg-lld
 
       - name: Save native host cache (Linux archive + native C test binaries)
         if: ${{ success() && steps.native-host-cache.outputs.cache-hit != 'true' }}
