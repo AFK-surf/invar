@@ -81,6 +81,7 @@ pub fn Tester::end_run(self : Tester, restore : hostapi::Host) -> Unit {
   match fake.v {
     Some(f) if physical_equal(f, self.fake) => {
       run_let_go()
+      snapshot_clear_all()
       let mut had_faces = false
       for face in 1..<faces_given.length() {
         if faces_given[face] {
@@ -205,6 +206,7 @@ fn reset_globals(keep_glyph_atlas? : Bool) -> Unit {
   image_by_id.clear()
   image_bytes.v = 0.0
   images_said.clear()
+  snapshot_clear_all()
   views_told_text.clear()
   views_told_info.clear()
   sites_told_state.clear()

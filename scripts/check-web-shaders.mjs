@@ -1974,6 +1974,76 @@ function buildHtmlPage(programs) {
           pushVec('V18 surface layers (kind 16 gradient + VS_AD grow AA fringe, kind 2 sharp & soft inset via FS(-1) & FS(2))', v18Ok,
             [gFringe, gTop[0], gMid[0], gMid[2], gBot[2], gCornerOut, gCornerIn[0], gCornerIn[2], inSharpTop, inSharpSide, inSharpMid, inSoftTop, inSoftOut, in2SharpTop, in2SharpSide, in2SharpMid, in2SoftTop, in2SoftOut],
             'fringe [85..125], topR>=230, midRB [115..140], botB>=230, cornerOut==0, cornerInRB [115..140], sharpTop>=230/side<=2/mid==0, softTop>=100/out==0, FS(2)==FS(-1)');
+
+          // V19: Offscreen layer FBO capture (MB_LAYER_TEX) + WebGL2 flip_layer_uvs (v0=1, dv=-1) + circular clip_out (orc < 0).
+          const layerTex = gl.createTexture();
+          gl.activeTexture(gl.TEXTURE1);
+          gl.bindTexture(gl.TEXTURE_2D, layerTex);
+          gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, Ws, Hs, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+          gl.bindTexture(gl.TEXTURE_2D, null); // avoid WebGL2 render-to-texture feedback loop on TEXTURE1
+          const layerFbo = gl.createFramebuffer();
+          gl.bindFramebuffer(gl.FRAMEBUFFER, layerFbo);
+          gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, layerTex, 0);
+          gl.useProgram(monoP);
+          gl.viewport(0, 0, Ws, Hs);
+          gl.clearColor(0, 0, 0, 0);
+          gl.clear(gl.COLOR_BUFFER_BIT);
+          // Render previous frame into offscreen layer FBO: red ground + top-left white + bottom-right green.
+          resetAttrs();
+          gl.vertexAttrib4f(0, -16.0, -16.0, 192.0, 152.0);
+          gl.vertexAttrib4f(1, 0.0, 0.0, 0.0, 0.0);
+          gl.vertexAttrib4f(2, 0.92, 0.14, 0.14, 1.0);
+          gl.vertexAttrib4f(3, 0.0, 0.0, 0.0, 0.0);
+          gl.drawArrays(gl.TRIANGLES, 0, 6);
+          gl.vertexAttrib4f(0, 8.0, 8.0, 40.0, 40.0);
+          gl.vertexAttrib4f(2, 1.0, 1.0, 1.0, 1.0);
+          gl.drawArrays(gl.TRIANGLES, 0, 6);
+          gl.vertexAttrib4f(0, 112.0, 72.0, 40.0, 40.0);
+          gl.vertexAttrib4f(2, 0.12, 0.88, 0.24, 1.0);
+          gl.drawArrays(gl.TRIANGLES, 0, 6);
+
+          // Composite back onto default framebuffer: blue new frame + kind==4 layer with flip_layer_uvs + circular clip_out.
+          gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+          gl.viewport(0, 0, Ws, Hs);
+          gl.clearColor(0, 0, 0, 1);
+          gl.clear(gl.COLOR_BUFFER_BIT);
+          resetAttrs();
+          gl.vertexAttrib4f(0, 0.0, 0.0, 160.0, 120.0);
+          gl.vertexAttrib4f(1, 0.0, 0.0, 0.0, 0.0);
+          gl.vertexAttrib4f(2, 0.08, 0.32, 0.94, 1.0);
+          gl.vertexAttrib4f(3, 0.0, 0.0, 0.0, 0.0);
+          gl.drawArrays(gl.TRIANGLES, 0, 6);
+
+          gl.activeTexture(gl.TEXTURE1);
+          gl.bindTexture(gl.TEXTURE_2D, layerTex);
+          resetAttrs();
+          gl.vertexAttrib4f(0, 0.0, 0.0, 160.0, 120.0);
+          gl.vertexAttrib4f(1, 0.0, 4.0, 0.0, 0.0);
+          gl.vertexAttrib4f(2, 1.0, 1.0, 1.0, 1.0);
+          gl.vertexAttrib4f(3, 0.0, 1.0, 1.0, -1.0); // web/host.js flip_layer_uvs(0, 0, 1, 1) -> (0, 1, 1, -1)
+          gl.vertexAttrib4f(10, 50.0, 30.0, 110.0, 90.0);
+          gl.vertexAttrib4f(11, -30.0, -30.0, -30.0, -30.0);
+          gl.drawArrays(gl.TRIANGLES, 0, 6);
+
+          const atSnap = readPx();
+          const sCenter = atSnap(160, 120);
+          const sTl = atSnap(56, 56);
+          const sBr = atSnap(264, 184);
+          const sBl = atSnap(40, 184);
+          const v19Ok =
+            sCenter[2] > 210 && sCenter[0] < 45 &&
+            sTl[0] > 235 && sTl[1] > 235 && sTl[2] > 235 &&
+            sBr[1] > 200 && sBr[0] < 60 && sBr[2] < 90 &&
+            sBl[0] > 200 && sBl[2] < 60;
+          pushVec('V19 frame snapshot FBO layer (flip_layer_uvs upright orientation + circular clip_out cutout)', v19Ok,
+            [sCenter[0], sCenter[2], sTl[0], sTl[1], sTl[2], sBr[0], sBr[1], sBr[2], sBl[0], sBl[2]],
+            'center blue (B>210,R<45), TL white (>235), BR green (G>200,R<60,B<90), BL red (R>200,B<60)');
+          gl.deleteFramebuffer(layerFbo);
+          gl.deleteTexture(layerTex);
           gl.deleteProgram(monoP);
         }
       }
@@ -2110,7 +2180,7 @@ runCheck()
     if (JSON_MODE) {
       process.stdout.write(JSON.stringify(report, null, 2) + '\n');
     } else {
-      console.log(`WebGL2 Shader Gate (${report.passed}/${report.total} compile/link, ${report.drawPassed || 0}/${report.drawTotal || 0} draw/readPixels, ${report.vectorsPassed || 0}/${report.vectorsTotal || 0} V1..V18) — ${report.ok ? 'PASS' : 'FAIL'}`);
+      console.log(`WebGL2 Shader Gate (${report.passed}/${report.total} compile/link, ${report.drawPassed || 0}/${report.drawTotal || 0} draw/readPixels, ${report.vectorsPassed || 0}/${report.vectorsTotal || 0} V1..V19) — ${report.ok ? 'PASS' : 'FAIL'}`);
       if (report.renderer) console.log(`  renderer: ${report.renderer}`);
       if (report.version) console.log(`  version : ${report.version}`);
       for (const r of report.results || []) {

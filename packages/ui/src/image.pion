@@ -781,6 +781,9 @@ fn image_entry_for_opts(src : String, px : Double, used : Int, at : Double, trac
 /// none: what waits for a picture a build asked for reads it so, between frames.
 pub fn image_any_ready(src : String) -> Bool {
   image_decodes_read(src)
+  if is_snapshot_src(src) {
+    return snapshot_entry(src) is Some(_)
+  }
   match image_cache.get(src) {
     Some(list) => mbt_compat::arr_iter(list).any(fn(e) { e.state == 1 })
     Option::None => false

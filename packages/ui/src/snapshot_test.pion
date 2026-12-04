@@ -243,3 +243,65 @@ test "ui: capture_frame_snapshot works out of the box on default Tester FakeHost
   snap_check(!s.is_live() && snapshot_live_count() == 0, "bind(dead_view) must release snapshot immediately")
   t.dispose()
 }
+
+test "ui: capture_frame_snapshot isolates secondary window close, survives set_view_app, and matches image_any_ready" {
+  let destroy_ids : Array[Int] = []
+  let root_ref : Array[view::View] = []
+  let t = Tester::tree(
+    fn(root : view::View) -> Unit {
+      root_ref.push(root)
+      let _ = root.fill().ground(view::Live::Is(rgba(10, 20, 30, 255)))
+    },
+    w=160.0,
+    h=120.0,
+    scale=2.0,
+  )
+  let ext = hostapi::host_ext()
+  ext.layer_render = fn(_id, _pw, _ph, _sc, _inst, _cnt) { true }
+  ext.layer_destroy = fn(id) { destroy_ids.push(id) }
+  t.frame(ms=16.0)
+
+  let s0 = match capture_frame_snapshot() {
+    Some(v) => v
+    Option::None => abort("window 0 capture must succeed")
+  }
+  let s0_src = s0.src()
+  snap_check(image_any_ready(s0_src), "image_any_ready must return true for live snapshot src")
+
+  // Capture a snapshot inside secondary window 2, then close window 2.
+  windows_beside.set(2, "aux")
+  window_use(2)
+  window_put_in(2) |> ignore
+  let fake_inst = FixedArray::make(inst_size, 0.0)
+  let _ = presented.next(fake_inst, 1, 160.0, 120.0, 2.0, 0.1, 0.2, 0.3)
+  let s2 = match capture_frame_snapshot() {
+    Some(v) => v
+    Option::None => abort("window 2 capture must succeed")
+  }
+  window_put_in(0) |> ignore
+  snap_check(snapshot_live_count() == 2, "both window 0 and window 2 snapshots must be live")
+
+  window_gone(2)
+  snap_check(s0.is_live(), "closing secondary window 2 must NOT destroy window 0 snapshot")
+  snap_check(!s2.is_live(), "closing secondary window 2 must destroy window 2 snapshot")
+  snap_check(snapshot_live_count() == 1, "only window 0 snapshot should remain live")
+  snap_check(destroy_ids.length() == 1 && destroy_ids[0] == s2.layer_id(), "only window 2 layer_id destroyed on window_gone(2)")
+
+  // Replacing root via set_view_app must preserve an unbound snapshot captured before the swap,
+  // while releasing any snapshot bound to a view in the old tree.
+  let bound_old = match capture_frame_snapshot() {
+    Some(v) => v
+    Option::None => abort("second window 0 capture must succeed")
+  }
+  let _ = bound_old.bind(root_ref[0])
+  set_view_app(fn(root : view::View) -> Unit {
+    let _ = root.fill().ground(view::Live::Is(rgba(40, 80, 160, 255)))
+  })
+  snap_check(s0.is_live(), "unbound snapshot captured before set_view_app must survive root swap")
+  snap_check(!bound_old.is_live(), "snapshot bound to old tree root must auto-release on set_view_app")
+
+  s0.release()
+  snap_check(!image_any_ready(s0_src), "image_any_ready must return false after release")
+  snap_check(snapshot_live_count() == 0, "all snapshots released cleanly")
+  t.dispose()
+}

@@ -21,10 +21,13 @@ let snapshot_id_min : Int = 1048576
 let snapshot_id_max : Int = 4000000
 
 // Kept across frames until released explicitly (`FrameSnapshot::release`), on owning-view unmount
-// (`FrameSnapshot::bind`), or on run reset (`view_forget` / `images_reset`).
+// (`FrameSnapshot::bind`), on owning-window close (`window_gone`), or on run reset (`reset_globals` /
+// `Tester::end_run` / `images_reset`).
 let snapshot_entries : mbt_compat::OrderedMap[String, ImageEntry] = mbt_compat::ordered_map_new()
 let snapshot_layer_ids : mbt_compat::OrderedMap[String, Int] = mbt_compat::ordered_map_new()
+let snapshot_window_ids : mbt_compat::OrderedMap[String, Int] = mbt_compat::ordered_map_new()
 let snapshot_next_id : mbt_compat::Ref[Int] = mbt_compat::ref_new(1048576)
+let snapshot_warn_threshold : Int = 8
 
 fn is_snapshot_src(src : String) -> Bool {
   mbt_compat::str_has_prefix(src, snapshot_src_prefix)
@@ -64,7 +67,7 @@ fn snapshot_notify_gone(key : String) -> Unit {
   }
 }
 
-/// Destroy all retained frame snapshot GPU layers (called on `view_forget` and `images_reset`).
+/// Destroy all retained frame snapshot GPU layers (called on `reset_globals`, `Tester::end_run`, and `images_reset`).
 fn snapshot_clear_all() -> Unit {
   if snapshot_entries.is_empty() {
     return
@@ -83,6 +86,44 @@ fn snapshot_clear_all() -> Unit {
   }
   snapshot_entries.clear()
   snapshot_layer_ids.clear()
+  snapshot_window_ids.clear()
+  for id in ids {
+    hostapi::layer_destroy(id)
+  }
+  for k in keys {
+    snapshot_notify_gone(k)
+  }
+}
+
+/// Destroy only the retained frame snapshot GPU layers captured on window `wid` (called on `window_gone`).
+fn snapshot_clear_window(wid : Int) -> Unit {
+  if snapshot_entries.is_empty() {
+    return
+  }
+  let keys : Array[String] = []
+  let ids : Array[Int] = []
+  let it = mbt_compat::ordered_map_iter_lazy(snapshot_window_ids)
+  while true {
+    match (it.next)() {
+      Some((k, w)) =>
+      if w == wid {
+        keys.push(k)
+        match snapshot_layer_ids.get(k) {
+          Some(id) => ids.push(id)
+          Option::None => ()
+        }
+      }
+      None => break
+    }
+  }
+  if keys.is_empty() {
+    return
+  }
+  for k in keys {
+    snapshot_entries.remove(k)
+    snapshot_layer_ids.remove(k)
+    snapshot_window_ids.remove(k)
+  }
   for id in ids {
     hostapi::layer_destroy(id)
   }
@@ -112,7 +153,13 @@ pub struct FrameSnapshot {
   mut released : Bool
 }
 
-/// Capture the previously presented frame into a retained GPU texture synchronously (zero CPU readback).
+/// Capture the previously presented frame of the active window into a retained GPU texture synchronously
+/// (zero CPU readback).
+///
+/// Call between frames (e.g. inside click/key/event handlers before the next frame mutates retained
+/// `kind == 13` row groups). Instance 0 paints an opaque viewport background (`alpha = 1.0`) from the
+/// last presented clear color (`Ctx::clear`). Always release finished snapshots via `FrameSnapshot::release`
+/// or `FrameSnapshot::bind(v)` (logs a diagnostic warning once >= 8 snapshots stay live concurrently).
 ///
 /// Returns `None` if no frame has been presented yet or if the active host does not support offscreen
 /// GPU layers (`hostapi::layer_render` returns `false`).
@@ -174,6 +221,12 @@ pub fn capture_frame_snapshot() -> Option[FrameSnapshot] {
   }
   snapshot_entries.set(key, entry)
   snapshot_layer_ids.set(key, layer_id)
+  snapshot_window_ids.set(key, window_now.now)
+  if snapshot_entries.length() == snapshot_warn_threshold {
+    hostapi::log(
+      "[invar] frame snapshot leak warning: \{snapshot_entries.length()} live GPU snapshots; call release() or bind(view)",
+    )
+  }
   Some(FrameSnapshot::{ layer_id, key, width: w, height: h, phys_w, phys_h, scale, released: false })
 }
 
@@ -235,6 +288,7 @@ pub fn FrameSnapshot::release(self : FrameSnapshot) -> Unit {
   let was_live = snapshot_entries.contains(self.key)
   snapshot_entries.remove(self.key)
   snapshot_layer_ids.remove(self.key)
+  snapshot_window_ids.remove(self.key)
   if was_live {
     hostapi::layer_destroy(self.layer_id)
     snapshot_notify_gone(self.key)
