@@ -38,6 +38,7 @@ enum {
   MB_OUTSIDE_SPACE = 18,
   MB_OUTSIDE_KEY_UP = 19,
   MB_OUTSIDE_MIC = 20,
+  MB_OUTSIDE_TILT = 21,
 };
 
 // The windows of one run (win_app.c: mb_host_windows), the first 0: at most this many open at once
@@ -157,6 +158,9 @@ int32_t mb_host_mic_start(int32_t bands);
 void mb_host_mic_stop(void);
 int32_t mb_host_mic_poll(double *out, int32_t max_len);
 void mb_mic_tell(mb_outside_fn f);
+int32_t mb_host_tilt_start(void);
+void mb_host_tilt_stop(void);
+int32_t mb_host_tilt_poll(double *out, int32_t max_len);
 void *mb_stream_srv(int id);
 uint64_t mb_stream_frame_seq(int id);
 // the frame stream id shows, whole, read back for an app's own native code (win_stream.cpp): `done` is handed its

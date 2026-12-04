@@ -1117,6 +1117,10 @@ fn on_outside(kind : Int, id : Int, state : Int) -> Unit {
     mic_on_outside(id, state)
     return
   }
+  if kind == hostapi::outside_tilt {
+    tilt_on_outside(id, state)
+    return
+  }
   // (a window beside the first closed: let go of between frames, the first window's state in place)
   if kind == outside_window {
     window_closed_heard(id)

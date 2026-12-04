@@ -162,7 +162,8 @@ function makeBrowser({ parallel = true, webdriver = false, search = '', failLink
     appendChild() {},
     remove() {},
     addEventListener(name, f) { this.listeners.set(name, [...(this.listeners.get(name) || []), f]); },
-    dispatch(name, e = {}) { for (const f of this.listeners.get(name) || []) f(e); },
+    removeEventListener(name, f) { this.listeners.set(name, (this.listeners.get(name) || []).filter((x) => x !== f)); },
+    dispatch(name, e = {}) { for (const f of [...(this.listeners.get(name) || [])]) f(e); },
   });
   const main = makeMockGl({ parallel, failLink, f16 });
   const canvas = {
@@ -588,4 +589,97 @@ test('H.layerReadRgba Y-flips RGBA8 and clamps RGBA16F while restoring GL read s
   assert.deepEqual([...outF16], [0, 128, 255, 255, 64, 0, 191, 255]);
   assert.equal(f16.packAlign, 8, 'PACK_ALIGNMENT restored after f16');
   assert.equal(f16.readFb, prevFb, 'READ_FRAMEBUFFER restored after f16');
+});
+
+test('H.tiltStart / H.tiltStop / H.tiltPoll handle DeviceOrientationEvent, iOS requestPermission, and null desktop probe', async () => {
+  // 1. Missing DeviceOrientationEvent -> Unavailable (4)
+  const b0 = makeBrowser({ parallel: false });
+  const out = new Float64Array(5);
+  assert.equal(b0.H.tiltStart(), 0);
+  assert.equal(b0.H.tiltPoll(out, 5), 5);
+  assert.equal(out[0], 4, 'missing DeviceOrientationEvent reports Unavailable');
+  assert.equal(b0.H.tiltPoll(out, 4), 0, 'rejects maxLen < 5');
+
+  // 2. Standard browser DeviceOrientationEvent (radians + yaw wrap + null-sensor desktop probe)
+  const b1 = makeBrowser({ parallel: false });
+  let nowMs = 100;
+  b1.win.performance = { now: () => nowMs };
+  b1.win.DeviceOrientationEvent = function DeviceOrientationEvent() {};
+  const events = [];
+  b1.H.setOutside((k, id, st) => events.push([k, id, st]));
+  assert.equal(b1.H.tiltStart(), 1);
+  assert.equal(b1.H.tiltPoll(out, 5), 5);
+  assert.equal(out[0], 1, 'starts in Starting until first sensor reading');
+
+  b1.win.dispatch('deviceorientation', { beta: 45, gamma: -30, alpha: 270 });
+  assert.equal(b1.H.tiltPoll(out, 5), 5);
+  assert.equal(out[0], 2, 'transitions to Active on valid reading');
+  assert.ok(Math.abs(out[2] - Math.PI / 4) < 1e-9, 'beta 45 deg -> +pi/4 rad pitch');
+  assert.ok(Math.abs(out[3] + Math.PI / 6) < 1e-9, 'gamma -30 deg -> -pi/6 rad roll');
+  assert.ok(Math.abs(out[4] + Math.PI / 2) < 1e-9, 'alpha 270 deg wraps to -pi/2 rad yaw');
+  assert.equal(events[events.length - 1][0], 21, 'emits OUTSIDE_TILT (21)');
+
+  // Throttled within 15 ms window
+  const seqBefore = out[1];
+  nowMs = 105;
+  b1.win.dispatch('deviceorientation', { beta: 10, gamma: 10, alpha: 10 });
+  b1.H.tiltPoll(out, 5);
+  assert.equal(out[1], seqBefore, 'throttled within 15 ms');
+
+  // Null desktop probe -> Unavailable and detaches listener
+  nowMs = 130;
+  b1.win.dispatch('deviceorientation', { beta: null, gamma: null, alpha: null });
+  b1.H.tiltPoll(out, 5);
+  assert.equal(out[0], 4, 'all-null deviceorientation reports Unavailable');
+  assert.equal((b1.win.listeners.get('deviceorientation') || []).length, 0, 'detaches listener on Unavailable');
+
+  // 3. iOS Safari requestPermission() granted & denied + stop-cancels-inflight
+  const b2 = makeBrowser({ parallel: false });
+  b2.win.performance = { now: () => 200 };
+  let permResult = 'denied';
+  b2.win.DeviceOrientationEvent = { requestPermission: () => Promise.resolve(permResult) };
+  const ev2 = [];
+  b2.H.setOutside((k, id, st) => ev2.push([k, id, st]));
+  assert.equal(b2.H.tiltStart(), 1);
+  await flushMicrotasks();
+  b2.H.tiltPoll(out, 5);
+  assert.equal(out[0], 3, 'denied permission reports Denied (3)');
+  assert.equal(ev2[ev2.length - 1][1], 3);
+
+  permResult = 'granted';
+  assert.equal(b2.H.tiltStart(), 1);
+  await flushMicrotasks();
+  assert.equal((b2.win.listeners.get('deviceorientation') || []).length, 1, 'attaches listener after grant');
+  b2.win.dispatch('deviceorientation', { beta: 15, gamma: 20, alpha: 0 });
+  b2.H.tiltPoll(out, 5);
+  assert.equal(out[0], 2);
+  b2.H.tiltStop();
+  b2.H.tiltPoll(out, 5);
+  assert.equal(out[0], 0, 'tiltStop resets to Idle');
+  assert.equal(out[2], 0);
+  assert.equal((b2.win.listeners.get('deviceorientation') || []).length, 0, 'tiltStop detaches listener');
+
+  // 4. Insecure context -> Unavailable immediately; silent desktop probe timeout -> Unavailable after 1000 ms
+  const b3 = makeBrowser({ parallel: false });
+  b3.win.DeviceOrientationEvent = function DeviceOrientationEvent() {};
+  b3.win.isSecureContext = false;
+  assert.equal(b3.H.tiltStart(), 0);
+  b3.H.tiltPoll(out, 5);
+  assert.equal(out[0], 4, 'non-secure context reports Unavailable immediately');
+
+  const b4 = makeBrowser({ parallel: false });
+  const timers = [];
+  b4.win.setTimeout = (fn, ms) => { timers.push({ fn, ms, cleared: false }); return timers.length; };
+  b4.win.clearTimeout = (id) => { if (timers[id - 1]) timers[id - 1].cleared = true; };
+  b4.win.DeviceOrientationEvent = function DeviceOrientationEvent() {};
+  const ev4 = [];
+  b4.H.setOutside((k, id, st) => ev4.push([k, id, st]));
+  assert.equal(b4.H.tiltStart(), 1);
+  assert.equal(timers.length, 1);
+  assert.equal(timers[0].ms, 1000);
+  timers[0].fn();
+  b4.H.tiltPoll(out, 5);
+  assert.equal(out[0], 4, 'silent desktop browser times out to Unavailable');
+  assert.equal((b4.win.listeners.get('deviceorientation') || []).length, 0, 'detaches listener on probe timeout');
+  assert.equal(ev4[ev4.length - 1][1], 4);
 });

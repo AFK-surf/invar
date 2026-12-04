@@ -1,0 +1,627 @@
+// Cross-platform device orientation / tilt stream primitive
+// (`TiltState`, `TiltSample`, `TiltStream`, `Tester::tilt_enable`, `Tester::tilt_push`, `Tester::tilt_set_state`).
+//
+// Backed by the 6-platform `hostapi::tilt_start` / `tilt_stop` / `tilt_poll` hooks and the unified
+// `outside_tilt` (21) event channel:
+// - iOS: CoreMotion (`CMMotionManager`, zero Info.plist permissions required)
+// - Android: `SensorManager` `TYPE_GAME_ROTATION_VECTOR` (zero manifest permissions required)
+// - Web: `DeviceOrientationEvent` (transparent iOS Safari `requestPermission()` inside user-gesture `start()`)
+// - macOS / Windows / Linux: graceful `TiltState::Unavailable` fallback
+//
+// Multiple widgets safely share one hardware sensor subscription via refcounting.
+
+import "hostapi"
+import "mbt_compat"
+import "signals"
+import "view"
+
+let tilt_pi : Double = 3.141592653589793
+let tilt_two_pi : Double = 6.283185307179586
+let tilt_default_max_rad : Double = 0.7853981633974483 // pi / 4 (45 degrees)
+
+/// Lifecycle state of a `TiltStream`.
+pub enum TiltState {
+  Idle
+  Starting
+  Active
+  Denied
+  Unavailable
+  Error
+}
+
+/// Converts a raw `hostapi::tilt_state_*` integer code into `TiltState`.
+pub fn TiltState::from_code(code : Int) -> TiltState {
+  if code == hostapi::tilt_state_idle {
+    TiltState::Idle
+  } else if code == hostapi::tilt_state_starting {
+    TiltState::Starting
+  } else if code == hostapi::tilt_state_active {
+    TiltState::Active
+  } else if code == hostapi::tilt_state_denied {
+    TiltState::Denied
+  } else if code == hostapi::tilt_state_unavailable {
+    TiltState::Unavailable
+  } else {
+    TiltState::Error
+  }
+}
+
+/// Converts a `TiltState` to its raw `hostapi::tilt_state_*` integer code.
+pub fn TiltState::to_code(self : TiltState) -> Int {
+  match self {
+    TiltState::Idle => hostapi::tilt_state_idle
+    TiltState::Starting => hostapi::tilt_state_starting
+    TiltState::Active => hostapi::tilt_state_active
+    TiltState::Denied => hostapi::tilt_state_denied
+    TiltState::Unavailable => hostapi::tilt_state_unavailable
+    TiltState::Error => hostapi::tilt_state_error
+  }
+}
+
+fn tilt_is_terminal_error_code(code : Int) -> Bool {
+  code == hostapi::tilt_state_denied ||
+  code == hostapi::tilt_state_unavailable ||
+  code == hostapi::tilt_state_error
+}
+
+fn tilt_clamp_angle(v : Double) -> Double {
+  // Reject NaN cleanly (`v != v`) and bound finite angles to [-pi, pi].
+  if !(v == v) {
+    return 0.0
+  }
+  if v < -tilt_pi {
+    -tilt_pi
+  } else if v > tilt_pi {
+    tilt_pi
+  } else {
+    v
+  }
+}
+
+fn tilt_wrap_pi(v : Double) -> Double {
+  // Reject NaN and +/-Infinity cleanly, then wrap in O(1) into (-pi, pi].
+  if !(v - v == 0.0) {
+    return 0.0
+  }
+  let mut r = v
+  if r > tilt_pi || r <= -tilt_pi {
+    let turns = ((r + tilt_pi) / tilt_two_pi).floor()
+    r = r - turns * tilt_two_pi
+    if r <= -tilt_pi {
+      r = r + tilt_two_pi
+    }
+    if r > tilt_pi {
+      r = r - tilt_two_pi
+    }
+  }
+  r
+}
+
+fn tilt_ema_angle(prev : Double, raw : Double, sm : Double) -> Double {
+  if sm <= 0.0 {
+    return tilt_wrap_pi(raw)
+  }
+  let d = tilt_wrap_pi(raw - prev)
+  tilt_wrap_pi(prev + d * (1.0 - sm))
+}
+
+fn tilt_clamp_unit(v : Double) -> Double {
+  if !(v == v) {
+    return 0.0
+  }
+  if v < -1.0 {
+    -1.0
+  } else if v > 1.0 {
+    1.0
+  } else {
+    v
+  }
+}
+
+fn tilt_clamp_smoothing(s : Double) -> Double {
+  if !(s > 0.0) {
+    0.0
+  } else if s > 0.98 {
+    0.98
+  } else {
+    s
+  }
+}
+
+/// Snapshot of smoothed device orientation angles in radians (`pitch`, `roll`, `yaw`) in the
+/// device's natural portrait coordinate frame (landscape apps should remap `pitch`/`roll` if
+/// screen-relative axes are desired).
+///
+/// - `pitch`: front-back tilt in radians (`[-pi/2, pi/2]` on iOS/Android; `[-pi, pi]` on Web `beta`)
+/// - `roll`: left-right tilt in radians (`[-pi, pi]` on iOS/Android; `[-pi/2, pi/2]` on Web `gamma`)
+/// - `yaw`: rotation around the vertical gravity axis in radians (`[-pi, pi]`; reference zero is
+///   arbitrary on iOS `xArbitraryZVertical` / Android `TYPE_GAME_ROTATION_VECTOR`, and magnetic
+///   north on `TYPE_ROTATION_VECTOR` fallback / Web `alpha`). Euler angle order varies slightly
+///   between CoreMotion, Android `SensorManager.getOrientation`, and W3C `DeviceOrientationEvent`
+///   (Z-X'-Y'').
+/// - `seq`: monotonic host sample sequence number
+pub struct TiltSample {
+  pub pitch : Double
+  pub roll : Double
+  pub yaw : Double
+  pub seq : Int
+}
+
+/// Constructs a zeroed neutral `TiltSample`.
+pub fn TiltSample::zero() -> TiltSample {
+  TiltSample::{ pitch: 0.0, roll: 0.0, yaw: 0.0, seq: 0 }
+}
+
+/// Normalized horizontal tilt in `[-1.0, 1.0]` (`roll / max_rad`, default `pi / 4` = 45 deg).
+pub fn TiltSample::norm_x(self : TiltSample, max_rad~ : Double = 0.7853981633974483) -> Double {
+  let m = if max_rad > 1.0e-6 { max_rad } else { tilt_default_max_rad }
+  tilt_clamp_unit(self.roll / m)
+}
+
+/// Normalized vertical tilt in `[-1.0, 1.0]` (`pitch / max_rad`, default `pi / 4` = 45 deg).
+pub fn TiltSample::norm_y(self : TiltSample, max_rad~ : Double = 0.7853981633974483) -> Double {
+  let m = if max_rad > 1.0e-6 { max_rad } else { tilt_default_max_rad }
+  tilt_clamp_unit(self.pitch / m)
+}
+
+/// Reactive device orientation / tilt stream handle.
+/// Multiple `TiltStream` instances share one underlying OS motion sensor via refcounting.
+/// Call `stream.bind(v)` on the owning `View` (or `stream.destroy()` manually) to guarantee cleanup.
+pub struct TiltStream {
+  id : Int
+  wid : Int
+  smoothing : Double
+  mut running : Bool
+  mut destroyed : Bool
+  mut last_seq : Int
+  mut last_state_code : Int
+  smooth_pitch : mbt_compat::Ref[Double]
+  smooth_roll : mbt_compat::Ref[Double]
+  smooth_yaw : mbt_compat::Ref[Double]
+  state_sig : signals::Signal[TiltState]
+  seq_sig : signals::Signal[Int]
+  pitch_sig : signals::Signal[Double]
+  roll_sig : signals::Signal[Double]
+  yaw_sig : signals::Signal[Double]
+}
+
+let tilt_next_id : mbt_compat::Ref[Int] = mbt_compat::ref_new(1)
+let tilt_streams : mbt_compat::OrderedMap[Int, TiltStream] = mbt_compat::ordered_map_new()
+let tilt_hw_running : mbt_compat::Ref[Bool] = mbt_compat::ref_new(false)
+let tilt_poll_buf : FixedArray[Double] = FixedArray::make(5, 0.0)
+
+fn tilt_has_running_stream() -> Bool {
+  let it = mbt_compat::ordered_map_iter_lazy(tilt_streams)
+  while true {
+    match (it.next)() {
+      Some((_, s)) => {
+        if s.running && !s.destroyed {
+          return true
+        }
+      }
+      None => break
+    }
+  }
+  false
+}
+
+fn tilt_stream_apply_state_only(s : TiltStream, state_code : Int, seq : Int) -> Unit {
+  if s.last_state_code == state_code && s.last_seq == seq && state_code != hostapi::tilt_state_idle {
+    return
+  }
+  s.last_state_code = state_code
+  s.last_seq = seq
+  let st = TiltState::from_code(state_code)
+  s.smooth_pitch.v = 0.0
+  s.smooth_roll.v = 0.0
+  s.smooth_yaw.v = 0.0
+  signals::batch(fn() {
+    s.state_sig.set(st)
+    s.pitch_sig.set(0.0)
+    s.roll_sig.set(0.0)
+    s.yaw_sig.set(0.0)
+    s.seq_sig.set(seq)
+  })
+}
+
+fn tilt_stream_apply_poll(s : TiltStream, n : Int) -> Unit {
+  if n < 5 {
+    return
+  }
+  let st_code = tilt_poll_buf[0].to_int()
+  let seq = tilt_poll_buf[1].to_int()
+  if st_code == s.last_state_code && seq == s.last_seq {
+    return
+  }
+  if st_code != hostapi::tilt_state_active {
+    tilt_stream_apply_state_only(s, st_code, seq)
+    return
+  }
+  s.last_state_code = st_code
+  s.last_seq = seq
+  let raw_p = tilt_clamp_angle(tilt_poll_buf[2])
+  let raw_r = tilt_wrap_pi(tilt_poll_buf[3])
+  let raw_y = tilt_wrap_pi(tilt_poll_buf[4])
+  let sm = s.smoothing
+  let alpha = 1.0 - sm
+  let next_p = tilt_clamp_angle(s.smooth_pitch.v * sm + raw_p * alpha)
+  let next_r = tilt_ema_angle(s.smooth_roll.v, raw_r, sm)
+  let next_y = tilt_ema_angle(s.smooth_yaw.v, raw_y, sm)
+  s.smooth_pitch.v = next_p
+  s.smooth_roll.v = next_r
+  s.smooth_yaw.v = next_y
+  signals::batch(fn() {
+    s.state_sig.set(TiltState::Active)
+    s.pitch_sig.set(next_p)
+    s.roll_sig.set(next_r)
+    s.yaw_sig.set(next_y)
+    s.seq_sig.set(seq)
+  })
+}
+
+/// Creates a new reactive `TiltStream` with exponential moving-average `smoothing`
+/// (default `0.5`, clamped `[0.0, 0.98]`; `0.0` disables smoothing).
+pub fn TiltStream::new(smoothing? : Double) -> TiltStream {
+  let sm = tilt_clamp_smoothing(match smoothing { Some(v) => v, None => 0.5 })
+  let id = tilt_next_id.v
+  tilt_next_id.v = id + 1
+  let s = TiltStream::{
+    id: id,
+    wid: current_window_id(),
+    smoothing: sm,
+    running: false,
+    destroyed: false,
+    last_seq: -1,
+    last_state_code: hostapi::tilt_state_idle,
+    smooth_pitch: mbt_compat::ref_new(0.0),
+    smooth_roll: mbt_compat::ref_new(0.0),
+    smooth_yaw: mbt_compat::ref_new(0.0),
+    state_sig: signals::signal(TiltState::Idle),
+    seq_sig: signals::signal(0),
+    pitch_sig: signals::signal(0.0),
+    roll_sig: signals::signal(0.0),
+    yaw_sig: signals::signal(0.0),
+  }
+  tilt_streams.set(id, s)
+  s
+}
+
+/// Starts listening to device orientation into this stream (idempotent).
+/// Returns `true` if capture was initiated or is already running; returns `false` if destroyed
+/// or if the active platform does not expose a tilt sensor (transitions to `TiltState::Unavailable`).
+pub fn TiltStream::start(self : TiltStream) -> Bool {
+  if self.destroyed {
+    return false
+  }
+  if self.running {
+    return true
+  }
+  self.running = true
+  self.last_seq = -1
+  if !tilt_hw_running.v {
+    let ok = hostapi::tilt_start()
+    if ok {
+      tilt_hw_running.v = true
+    } else {
+      let n = hostapi::tilt_poll(tilt_poll_buf, 5)
+      self.running = false
+      let err_code = if n >= 5 && tilt_is_terminal_error_code(tilt_poll_buf[0].to_int()) {
+        tilt_poll_buf[0].to_int()
+      } else {
+        hostapi::tilt_state_unavailable
+      }
+      let seq = if n >= 5 { tilt_poll_buf[1].to_int() } else { self.last_seq + 1 }
+      tilt_stream_apply_state_only(self, err_code, seq)
+      return false
+    }
+  }
+  let n = hostapi::tilt_poll(tilt_poll_buf, 5)
+  if n >= 5 {
+    tilt_stream_apply_poll(self, n)
+    if tilt_is_terminal_error_code(tilt_poll_buf[0].to_int()) {
+      self.running = false
+      if !tilt_has_running_stream() && tilt_hw_running.v {
+        tilt_hw_running.v = false
+        hostapi::tilt_stop()
+      }
+      return false
+    }
+  } else {
+    tilt_stream_apply_state_only(self, hostapi::tilt_state_starting, 0)
+  }
+  true
+}
+
+/// Stops listening for this stream (idempotent). When the last active stream stops,
+/// the underlying OS motion sensor subscription is released immediately.
+pub fn TiltStream::stop(self : TiltStream) -> Unit {
+  if !self.running {
+    return
+  }
+  self.running = false
+  tilt_stream_apply_state_only(self, hostapi::tilt_state_idle, self.last_seq + 1)
+  if !tilt_has_running_stream() && tilt_hw_running.v {
+    tilt_hw_running.v = false
+    hostapi::tilt_stop()
+  }
+}
+
+/// Pulls the latest hardware tilt snapshot into this stream if it is running.
+pub fn TiltStream::poll(self : TiltStream) -> Unit {
+  if self.destroyed || !self.running {
+    return
+  }
+  let n = hostapi::tilt_poll(tilt_poll_buf, 5)
+  if n >= 5 {
+    tilt_stream_apply_poll(self, n)
+  }
+}
+
+/// Binds this stream's lifetime to `v`: when `v` unmounts, `self.destroy()` runs automatically.
+pub fn TiltStream::bind(self : TiltStream, v : view::View) -> Unit {
+  v.owns(fn() { self.destroy() })
+}
+
+/// Stops capture (if running) and unregisters this stream (idempotent).
+pub fn TiltStream::destroy(self : TiltStream) -> Unit {
+  if self.destroyed {
+    return
+  }
+  self.stop()
+  self.destroyed = true
+  tilt_streams.remove(self.id)
+}
+
+/// Current reactive tilt lifecycle state.
+pub fn TiltStream::state(self : TiltStream) -> TiltState {
+  self.state_sig.get()
+}
+
+/// Current reactive smoothed orientation sample snapshot.
+pub fn TiltStream::sample(self : TiltStream) -> TiltSample {
+  TiltSample::{
+    pitch: self.pitch_sig.get(),
+    roll: self.roll_sig.get(),
+    yaw: self.yaw_sig.get(),
+    seq: self.seq_sig.get(),
+  }
+}
+
+/// Current reactive smoothed pitch angle (radians).
+pub fn TiltStream::pitch(self : TiltStream) -> Double {
+  self.pitch_sig.get()
+}
+
+/// Current reactive smoothed roll angle (radians).
+pub fn TiltStream::roll(self : TiltStream) -> Double {
+  self.roll_sig.get()
+}
+
+/// Current reactive smoothed yaw angle (radians).
+pub fn TiltStream::yaw(self : TiltStream) -> Double {
+  self.yaw_sig.get()
+}
+
+/// Whether this stream is actively receiving device orientation samples (`state() == TiltState::Active`).
+pub fn TiltStream::is_active(self : TiltStream) -> Bool {
+  self.state_sig.get().to_code() == hostapi::tilt_state_active
+}
+
+/// Dispatches a host `outside_tilt` (21) notification to all running `TiltStream` instances.
+pub fn tilt_on_outside(state_code : Int, seq : Int) -> Unit {
+  let n = hostapi::tilt_poll(tilt_poll_buf, 5)
+  let running_list : Array[TiltStream] = []
+  let it = mbt_compat::ordered_map_iter_lazy(tilt_streams)
+  while true {
+    match (it.next)() {
+      Some((_, s)) => {
+        if s.running && !s.destroyed {
+          running_list.push(s)
+        }
+      }
+      None => break
+    }
+  }
+  let eff_code = if n >= 5 { tilt_poll_buf[0].to_int() } else { state_code }
+  let terminal = tilt_is_terminal_error_code(eff_code)
+  for s in running_list {
+    if n >= 5 {
+      tilt_stream_apply_poll(s, n)
+    } else {
+      tilt_stream_apply_state_only(s, state_code, seq)
+    }
+    if terminal {
+      s.running = false
+    }
+  }
+  if terminal && tilt_hw_running.v {
+    tilt_hw_running.v = false
+    hostapi::tilt_stop()
+  }
+}
+
+/// Number of currently running `TiltStream` instances.
+pub fn tilt_active_count() -> Int {
+  let mut cnt = 0
+  let it = mbt_compat::ordered_map_iter_lazy(tilt_streams)
+  while true {
+    match (it.next)() {
+      Some((_, s)) => {
+        if s.running && !s.destroyed {
+          cnt = cnt + 1
+        }
+      }
+      None => break
+    }
+  }
+  cnt
+}
+
+/// Total number of registered (non-destroyed) `TiltStream` instances.
+pub fn tilt_stream_live_count() -> Int {
+  tilt_streams.length()
+}
+
+/// Destroys all `TiltStream` instances owned by secondary window `wid`.
+fn tilt_clear_window(wid : Int) -> Unit {
+  let to_drop : Array[TiltStream] = []
+  let it = mbt_compat::ordered_map_iter_lazy(tilt_streams)
+  while true {
+    match (it.next)() {
+      Some((_, s)) => {
+        if s.wid == wid {
+          to_drop.push(s)
+        }
+      }
+      None => break
+    }
+  }
+  for s in to_drop {
+    s.destroy()
+  }
+}
+
+/// Stops and destroys all live `TiltStream` instances and resets fake test tilt state.
+pub fn tilt_clear_all() -> Unit {
+  let all : Array[TiltStream] = []
+  let it = mbt_compat::ordered_map_iter_lazy(tilt_streams)
+  while true {
+    match (it.next)() {
+      Some((_, s)) => all.push(s)
+      None => break
+    }
+  }
+  for s in all {
+    s.running = false
+    s.destroyed = true
+  }
+  tilt_streams.clear()
+  if tilt_hw_running.v {
+    tilt_hw_running.v = false
+    hostapi::tilt_stop()
+  }
+  fake_tilt_reset()
+}
+
+// ---- Deterministic fake tilt sensor backend for `ui::Tester` ----
+
+struct FakeTilt {
+  mut installed : Bool
+  mut start_ok : Bool
+  mut state_code : Int
+  mut seq : Int
+  mut pitch : Double
+  mut roll : Double
+  mut yaw : Double
+  mut start_calls : Int
+  mut stop_calls : Int
+}
+
+let fake_tilt : FakeTilt = FakeTilt::{
+  installed: false,
+  start_ok: true,
+  state_code: hostapi::tilt_state_idle,
+  seq: 0,
+  pitch: 0.0,
+  roll: 0.0,
+  yaw: 0.0,
+  start_calls: 0,
+  stop_calls: 0,
+}
+
+fn fake_tilt_reset() -> Unit {
+  fake_tilt.installed = false
+  fake_tilt.start_ok = true
+  fake_tilt.state_code = hostapi::tilt_state_idle
+  fake_tilt.seq = 0
+  fake_tilt.pitch = 0.0
+  fake_tilt.roll = 0.0
+  fake_tilt.yaw = 0.0
+  fake_tilt.start_calls = 0
+  fake_tilt.stop_calls = 0
+}
+
+fn fake_tilt_install_hooks() -> Unit {
+  if fake_tilt.installed {
+    return
+  }
+  fake_tilt.installed = true
+  hostapi::set_tilt_hooks(
+    fn() -> Bool {
+      fake_tilt.start_calls = fake_tilt.start_calls + 1
+      if !fake_tilt.start_ok {
+        fake_tilt.seq = fake_tilt.seq + 1
+        return false
+      }
+      fake_tilt.state_code = hostapi::tilt_state_active
+      fake_tilt.seq = fake_tilt.seq + 1
+      true
+    },
+    fn() -> Unit {
+      fake_tilt.stop_calls = fake_tilt.stop_calls + 1
+      fake_tilt.state_code = hostapi::tilt_state_idle
+      fake_tilt.pitch = 0.0
+      fake_tilt.roll = 0.0
+      fake_tilt.yaw = 0.0
+      fake_tilt.seq = fake_tilt.seq + 1
+    },
+    fn(out : FixedArray[Double], max_len : Int) -> Int {
+      if max_len < 5 {
+        return 0
+      }
+      out[0] = fake_tilt.state_code.to_double()
+      out[1] = fake_tilt.seq.to_double()
+      out[2] = fake_tilt.pitch
+      out[3] = fake_tilt.roll
+      out[4] = fake_tilt.yaw
+      5
+    },
+  )
+}
+
+/// Enables a deterministic fake tilt sensor backend for this `Tester` run so `TiltStream::start()`
+/// transitions cleanly into `TiltState::Active` without hardware sensors.
+pub fn Tester::tilt_enable(self : Tester) -> Unit {
+  let _ = self
+  fake_tilt.start_ok = true
+  fake_tilt_install_hooks()
+}
+
+/// Pushes a synthetic device tilt sample `(pitch, roll, yaw)` (radians) through the real
+/// `outside_tilt` (21) host callback path and draws a frame.
+pub fn Tester::tilt_push(
+  self : Tester,
+  pitch : Double,
+  roll : Double,
+  yaw : Double,
+  state? : TiltState,
+) -> Unit {
+  fake_tilt_install_hooks()
+  let st = match state { Some(v) => v, None => TiltState::Active }
+  fake_tilt.state_code = st.to_code()
+  fake_tilt.pitch = tilt_clamp_angle(pitch)
+  fake_tilt.roll = tilt_clamp_angle(roll)
+  fake_tilt.yaw = tilt_clamp_angle(yaw)
+  fake_tilt.seq = fake_tilt.seq + 1
+  on_outside(hostapi::outside_tilt, fake_tilt.state_code, fake_tilt.seq)
+  self.frame()
+}
+
+/// Simulates a tilt sensor state transition (such as `TiltState::Denied`, `TiltState::Unavailable`,
+/// or `TiltState::Error`) through the real `outside_tilt` (21) host callback path and draws a frame.
+pub fn Tester::tilt_set_state(self : Tester, state : TiltState) -> Unit {
+  fake_tilt_install_hooks()
+  let code = state.to_code()
+  fake_tilt.state_code = code
+  if tilt_is_terminal_error_code(code) {
+    fake_tilt.start_ok = false
+    fake_tilt.pitch = 0.0
+    fake_tilt.roll = 0.0
+    fake_tilt.yaw = 0.0
+  } else {
+    fake_tilt.start_ok = true
+  }
+  fake_tilt.seq = fake_tilt.seq + 1
+  on_outside(hostapi::outside_tilt, code, fake_tilt.seq)
+  self.frame()
+}

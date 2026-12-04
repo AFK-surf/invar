@@ -142,6 +142,9 @@ REQUIRED_SYMS=(
   _mb_host_mic_start
   _mb_host_mic_stop
   _mb_host_mic_poll
+  _mb_host_tilt_start
+  _mb_host_tilt_stop
+  _mb_host_tilt_poll
   _mb_host_wake_now
   _mb_text_flush_ahead
   _mb_host_wake_now_ptr

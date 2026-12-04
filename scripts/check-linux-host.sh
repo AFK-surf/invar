@@ -167,6 +167,9 @@ REQUIRED_SYMS=(
   mb_host_mic_stop
   mb_host_mic_poll
   mb_mic_tell
+  mb_host_tilt_start
+  mb_host_tilt_stop
+  mb_host_tilt_poll
   mb_host_wake_now
   mb_host_wake_now_ptr
   invar_host_app_calls_utf8

@@ -82,6 +82,20 @@ struct LayerReadHooks {
   mut read_rgba : (Int, FixedArray[Byte], Int) -> Int
 }
 
+struct TiltHooks {
+  mut start : () -> Bool
+  mut stop : () -> Unit
+  mut poll : (FixedArray[Double], Int) -> Int
+}
+
+fn tilt_hooks_noop() -> TiltHooks {
+  TiltHooks::{
+    start: fn() -> Bool { false },
+    stop: fn() -> Unit { () },
+    poll: fn(_out : FixedArray[Double], _max_len : Int) -> Int { 0 },
+  }
+}
+
 fn layer_read_hooks_noop() -> LayerReadHooks {
   LayerReadHooks::{ read_rgba: fn(_layer_id : Int, _out : FixedArray[Byte], _max_len : Int) -> Int { 0 } }
 }
@@ -122,6 +136,7 @@ let wake_owner_tid : AtomicInt = AtomicInt::new(0)
 let shader_hooks : ShaderHooks = shader_hooks_noop()
 let mic_hooks : MicHooks = mic_hooks_noop()
 let layer_read_hooks : LayerReadHooks = layer_read_hooks_noop()
+let tilt_hooks : TiltHooks = tilt_hooks_noop()
 
 /// Base texture id for retained physical-pixel GPU offscreen layers (`layer_tex_base + id`).
 /// `3 << 22 = 12582912` stays strictly inside IEEE-754 f32 exact integer range (`<= 2^24`).
@@ -150,6 +165,17 @@ pub let mic_max_bands : Int = 16
 
 /// Outside-event kind (`20`) posted by hosts when microphone state or amplitude levels update.
 pub let outside_mic : Int = 20
+
+/// Device orientation / tilt stream state codes returned in `tilt_poll` slot `0` and `outside_tilt` (`21`) events.
+pub let tilt_state_idle : Int = 0
+pub let tilt_state_starting : Int = 1
+pub let tilt_state_active : Int = 2
+pub let tilt_state_denied : Int = 3
+pub let tilt_state_unavailable : Int = 4
+pub let tilt_state_error : Int = 5
+
+/// Outside-event kind (`21`) posted by hosts when device tilt/orientation state or angles update.
+pub let outside_tilt : Int = 21
 
 /// Installs the active microphone amplitude & frequency-band hooks alongside `HostExt`.
 pub fn set_mic_hooks(
@@ -258,6 +284,46 @@ pub fn restore_layer_read_hook() -> Unit {
   }
 }
 
+/// Installs the active device tilt/orientation hooks alongside `HostExt`.
+pub fn set_tilt_hooks(
+  start : () -> Bool,
+  stop : () -> Unit,
+  poll : (FixedArray[Double], Int) -> Int,
+) -> Unit {
+  tilt_hooks.start = start
+  tilt_hooks.stop = stop
+  tilt_hooks.poll = poll
+}
+
+/// Resets device tilt/orientation hooks to no-ops (also called automatically by `set_host_ext`).
+pub fn reset_tilt_hooks() -> Unit {
+  let d = tilt_hooks_noop()
+  tilt_hooks.start = d.start
+  tilt_hooks.stop = d.stop
+  tilt_hooks.poll = d.poll
+}
+
+let saved_tilt_hooks : TiltHooks = tilt_hooks_noop()
+let has_saved_tilt_hooks : Array[Bool] = [false]
+
+/// Saves the currently installed tilt hooks so a test harness can restore them after `set_host_ext`.
+pub fn save_tilt_hooks() -> Unit {
+  saved_tilt_hooks.start = tilt_hooks.start
+  saved_tilt_hooks.stop = tilt_hooks.stop
+  saved_tilt_hooks.poll = tilt_hooks.poll
+  has_saved_tilt_hooks[0] = true
+}
+
+/// Restores tilt hooks previously captured by `save_tilt_hooks` (if any).
+pub fn restore_tilt_hooks() -> Unit {
+  if has_saved_tilt_hooks[0] {
+    has_saved_tilt_hooks[0] = false
+    tilt_hooks.start = saved_tilt_hooks.start
+    tilt_hooks.stop = saved_tilt_hooks.stop
+    tilt_hooks.poll = saved_tilt_hooks.poll
+  }
+}
+
 /// Installs a lock-free C function pointer `void (*)(void)` invoked by `wake_now()`
 /// from any OS thread without touching Pion closures or biased RC.
 /// Pass `ptr_null()` to clear.
@@ -278,6 +344,7 @@ pub fn set_host_ext(ext : HostExt) -> Unit {
   reset_shader_hooks()
   reset_mic_hooks()
   reset_layer_read_hook()
+  reset_tilt_hooks()
   current_host_ext.ext = ext
   let wf = ext.wake_now
   wake_owner_tid.store(pion_cur_tid().to_int())
@@ -422,6 +489,27 @@ pub fn mic_poll(out : FixedArray[Double], max_len : Int) -> Int {
     return 0
   }
   (mic_hooks.poll)(out, max_len)
+}
+
+/// Starts live device orientation / tilt capture. Returns `false` if no tilt sensor backend is
+/// installed or if the platform does not expose a motion/orientation sensor.
+pub fn tilt_start() -> Bool {
+  (tilt_hooks.start)()
+}
+
+/// Stops live device orientation / tilt capture and releases the OS motion sensor subscription.
+pub fn tilt_stop() -> Unit {
+  (tilt_hooks.stop)()
+}
+
+/// Polls the latest device tilt snapshot into `out` (`[state, seq, pitch, roll, yaw]` in radians)
+/// without heap allocation. Returns `5` on success, or `0` if `max_len < 5`, `max_len > out.length()`,
+/// or no host tilt backend is installed.
+pub fn tilt_poll(out : FixedArray[Double], max_len : Int) -> Int {
+  if max_len < 5 || max_len > out.length() {
+    return 0
+  }
+  (tilt_hooks.poll)(out, max_len)
 }
 
 pub fn set_window_close(f : () -> Bool) -> Unit {
