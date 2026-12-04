@@ -10,6 +10,7 @@ import android.media.MediaRecorder;
 /**
  * Live microphone capture via Android {@link AudioRecord} feeding the native DSP snapshot in
  * {@code android_host.c} ({@code Native.micPcm} / {@code Native.micState}).
+ * Start and stop never block the caller (app/render) thread; teardown runs off-thread.
  */
 final class Mic {
     /** Permission request code routed from {@link MainActivity#onRequestPermissionsResult}. */
@@ -23,21 +24,20 @@ final class Mic {
     private static boolean active;
     private static int generation;
     private static AudioRecord recorder;
-    private static Thread worker;
 
     private static boolean hasPermission(Activity a) {
         return a.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED;
     }
 
-    static synchronized boolean start(int bands) {
+    static synchronized boolean start(int bands, int gen) {
         stopLocked();
         Activity a = Host.activity;
         if (a == null) {
-            Native.micState(STATE_UNAVAILABLE);
+            Native.micState(STATE_UNAVAILABLE, gen);
             return false;
         }
         active = true;
-        final int gen = ++generation;
+        generation = gen;
         if (!hasPermission(a)) {
             Host.main.post(() -> {
                 synchronized (Mic.class) {
@@ -62,26 +62,29 @@ final class Mic {
             startCaptureLocked(gen);
         } else {
             active = false;
-            Native.micState(STATE_DENIED);
+            Native.micState(STATE_DENIED, gen);
         }
     }
 
     private static void stopLocked() {
         active = false;
         generation++;
-        AudioRecord r = recorder;
+        final AudioRecord r = recorder;
         recorder = null;
         if (r != null) {
-            try { r.stop(); } catch (Throwable ignored) {}
-            try { r.release(); } catch (Throwable ignored) {}
+            // Release AudioRecord off the app/render thread so stop() is non-blocking.
+            Thread stopper = new Thread(() -> {
+                try { r.stop(); } catch (Throwable ignored) {}
+                try { r.release(); } catch (Throwable ignored) {}
+            }, "invar-mic-stop");
+            stopper.setDaemon(true);
+            stopper.start();
         }
-        worker = null;
     }
 
     private static void startCaptureLocked(final int gen) {
         Thread t = new Thread(() -> runCapture(gen), "invar-mic");
         t.setDaemon(true);
-        worker = t;
         t.start();
     }
 
@@ -110,7 +113,7 @@ final class Mic {
                 synchronized (Mic.class) {
                     if (active && gen == generation) {
                         active = false;
-                        Native.micState(STATE_DENIED);
+                        Native.micState(STATE_DENIED, gen);
                     }
                 }
                 return;
@@ -120,7 +123,7 @@ final class Mic {
             synchronized (Mic.class) {
                 if (active && gen == generation) {
                     active = false;
-                    Native.micState(STATE_UNAVAILABLE);
+                    Native.micState(STATE_UNAVAILABLE, gen);
                 }
             }
             return;
@@ -143,11 +146,11 @@ final class Mic {
         }
         synchronized (Mic.class) {
             if (!active || gen != generation) {
-                cleanup(gen, rec, 0);
+                cleanupLocked(gen, rec, 0);
                 return;
             }
+            Native.micState(STATE_ACTIVE, gen);
         }
-        Native.micState(STATE_ACTIVE);
         short[] buf = new short[512];
         while (true) {
             synchronized (Mic.class) {
@@ -155,7 +158,7 @@ final class Mic {
             }
             int n = rec.read(buf, 0, buf.length);
             if (n > 0) {
-                Native.micPcm(buf, n, chosenRate);
+                Native.micPcm(buf, n, chosenRate, gen);
             } else if (n < 0) {
                 cleanup(gen, rec, STATE_ERROR);
                 return;
@@ -166,13 +169,20 @@ final class Mic {
 
     private static void cleanup(int gen, AudioRecord rec, int errorState) {
         synchronized (Mic.class) {
-            if (recorder == rec) recorder = null;
-            if (errorState != 0 && active && gen == generation) {
-                active = false;
-                Native.micState(errorState);
-            }
+            cleanupLocked(gen, rec, errorState);
         }
-        try { rec.stop(); } catch (Throwable ignored) {}
-        try { rec.release(); } catch (Throwable ignored) {}
+    }
+
+    private static void cleanupLocked(int gen, AudioRecord rec, int errorState) {
+        boolean owned = (recorder == rec);
+        if (owned) recorder = null;
+        if (errorState != 0 && active && gen == generation) {
+            active = false;
+            Native.micState(errorState, gen);
+        }
+        if (owned) {
+            try { rec.stop(); } catch (Throwable ignored) {}
+            try { rec.release(); } catch (Throwable ignored) {}
+        }
     }
 }

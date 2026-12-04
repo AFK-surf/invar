@@ -26,19 +26,25 @@ test "mic_stream_lifecycle_refcount_smoothing_and_resampling" {
   if !s4.start() {
     panic("s4.start() must succeed")
   }
-  if fake_mic.start_calls != 1 || fake_mic.last_start_bands != 4 || mic_active_count() != 1 {
-    panic("expected 1 hardware start with 4 bands")
+  if fake_mic.start_calls != 1 || fake_mic.last_start_bands != hostapi::mic_max_bands || mic_active_count() != 1 {
+    panic("expected 1 hardware start at full mic_max_bands (16)")
   }
   if !s4.is_active() {
     panic("s4 must be Active")
   }
 
-  // Starting s8 (more bands than s4) upgrades hardware capture to 8 bands.
+  // Starting s8 shares the single 16-band hardware capture session with zero hardware restart.
   if !s8.start() {
     panic("s8.start() must succeed")
   }
-  if fake_mic.start_calls != 2 || fake_mic.last_start_bands != 8 || mic_active_count() != 2 {
-    panic("expected hardware upgrade to 8 bands")
+  if fake_mic.start_calls != 1 || mic_active_count() != 2 {
+    panic("starting s8 must reuse hardware capture without restarting")
+  }
+
+  // images_reset() clears image/GPU caches only and must NOT destroy live MicStream instances.
+  images_reset()
+  if mic_active_count() != 2 || mic_stream_live_count() != 2 || fake_mic.stop_calls != 0 {
+    panic("images_reset() must leave active MicStream instances untouched")
   }
 
   // Push 8-band sample: s4 resamples 8 -> 4 via pairwise average (smoothing=0.0), s8 applies 0.5 EMA.

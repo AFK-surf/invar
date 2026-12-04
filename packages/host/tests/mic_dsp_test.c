@@ -32,8 +32,20 @@ int main(void) {
   MBMicDSP dsp;
   double out[4 + MB_MIC_MAX_BANDS];
 
-  // 1. Silence produces zero RMS, peak, and bands.
+  // 1. Silence produces zero RMS, peak, and bands; adjacent FFT bands are strictly disjoint & contiguous.
   mb_mic_dsp_init(&dsp, 8, sr);
+  for (int k = 0; k < 8; k++) {
+    CHECK(dsp.band_lo[k] <= dsp.band_hi[k], "8-band lo <= hi");
+    if (k > 0) CHECK(dsp.band_lo[k] == dsp.band_hi[k - 1] + 1, "8-band adjacent bins strictly disjoint & contiguous");
+  }
+  {
+    MBMicDSP dsp16;
+    mb_mic_dsp_init(&dsp16, 16, sr);
+    for (int k = 0; k < 16; k++) {
+      CHECK(dsp16.band_lo[k] <= dsp16.band_hi[k], "16-band lo <= hi");
+      if (k > 0) CHECK(dsp16.band_lo[k] == dsp16.band_hi[k - 1] + 1, "16-band adjacent bins strictly disjoint & contiguous");
+    }
+  }
   mb_mic_dsp_set_state(&dsp, MB_MIC_STATE_ACTIVE);
   float zeros[512];
   for (int i = 0; i < 512; i++) zeros[i] = 0.0f;

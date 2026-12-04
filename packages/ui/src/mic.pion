@@ -128,7 +128,6 @@ pub struct MicStream {
 let mic_next_id : mbt_compat::Ref[Int] = mbt_compat::ref_new(1)
 let mic_streams : mbt_compat::OrderedMap[Int, MicStream] = mbt_compat::ordered_map_new()
 let mic_hw_running : mbt_compat::Ref[Bool] = mbt_compat::ref_new(false)
-let mic_hw_bands : mbt_compat::Ref[Int] = mbt_compat::ref_new(0)
 let mic_poll_buf : FixedArray[Double] = FixedArray::make(4 + hostapi::mic_max_bands, 0.0)
 
 fn mic_resample_band(buf : FixedArray[Double], raw_n : Int, dst_n : Int, dst_i : Int) -> Double {
@@ -163,20 +162,19 @@ fn mic_resample_band(buf : FixedArray[Double], raw_n : Int, dst_n : Int, dst_i :
   if cnt > 0 { mic_clamp01(sum / cnt.to_double()) } else { 0.0 }
 }
 
-fn mic_recompute_hw_needed() -> Int {
-  let mut max_b = 0
+fn mic_has_running_stream() -> Bool {
   let it = mbt_compat::ordered_map_iter_lazy(mic_streams)
   while true {
     match (it.next)() {
       Some((_, s)) => {
-        if s.running && !s.destroyed && s.req_bands > max_b {
-          max_b = s.req_bands
+        if s.running && !s.destroyed {
+          return true
         }
       }
       None => break
     }
   }
-  max_b
+  false
 }
 
 fn mic_stream_apply_state_only(s : MicStream, state_code : Int, seq : Int) -> Unit {
@@ -280,12 +278,12 @@ pub fn MicStream::start(self : MicStream) -> Bool {
   }
   self.running = true
   self.last_seq = -1
-  let needed = mic_recompute_hw_needed()
-  if !mic_hw_running.v || needed > mic_hw_bands.v {
-    let ok = hostapi::mic_start(needed)
+  if !mic_hw_running.v {
+    // Always capture at full `mic_max_bands` (16) on hardware and resample per stream so
+    // starting another stream with a different band count never restarts the OS audio device.
+    let ok = hostapi::mic_start(hostapi::mic_max_bands)
     if ok {
       mic_hw_running.v = true
-      mic_hw_bands.v = needed
     } else {
       let n = hostapi::mic_poll(mic_poll_buf, 4 + hostapi::mic_max_bands)
       self.running = false
@@ -304,9 +302,8 @@ pub fn MicStream::start(self : MicStream) -> Bool {
     mic_stream_apply_poll(self, n)
     if mic_is_terminal_error_code(mic_poll_buf[0].to_int()) {
       self.running = false
-      if mic_recompute_hw_needed() == 0 && mic_hw_running.v {
+      if !mic_has_running_stream() && mic_hw_running.v {
         mic_hw_running.v = false
-        mic_hw_bands.v = 0
         hostapi::mic_stop()
       }
       return false
@@ -325,9 +322,8 @@ pub fn MicStream::stop(self : MicStream) -> Unit {
   }
   self.running = false
   mic_stream_apply_state_only(self, hostapi::mic_state_idle, self.last_seq + 1)
-  if mic_recompute_hw_needed() == 0 && mic_hw_running.v {
+  if !mic_has_running_stream() && mic_hw_running.v {
     mic_hw_running.v = false
-    mic_hw_bands.v = 0
     hostapi::mic_stop()
   }
 }
@@ -429,7 +425,6 @@ pub fn mic_on_outside(state_code : Int, seq : Int) -> Unit {
   }
   if terminal && mic_hw_running.v {
     mic_hw_running.v = false
-    mic_hw_bands.v = 0
   }
 }
 
@@ -491,7 +486,6 @@ pub fn mic_clear_all() -> Unit {
   mic_streams.clear()
   if mic_hw_running.v {
     mic_hw_running.v = false
-    mic_hw_bands.v = 0
     hostapi::mic_stop()
   }
   fake_mic_reset()

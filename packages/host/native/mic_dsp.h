@@ -33,7 +33,7 @@ enum {
 typedef struct MBMicDSP {
   int32_t state;
   int32_t bands;
-  int32_t seq;
+  uint32_t seq;
   int32_t wake_pending;
   double sample_rate;
   double last_wake_ms;
@@ -77,25 +77,24 @@ static inline void mb_mic_dsp_recompute_bands(MBMicDSP *d) {
   int32_t max_bin = MB_MIC_WIN / 2 - 1;
   double ratio = f_max / f_min;
   double bin_hz = sr / (double)MB_MIC_WIN;
+  int32_t prev_hi = 0;
   for (int32_t k = 0; k < nb; k++) {
-    double f0 = f_min * pow(ratio, (double)k / (double)nb);
-    double f1 = f_min * pow(ratio, (double)(k + 1) / (double)nb);
-    int32_t b0 = (int32_t)floor(f0 / bin_hz + 0.5);
-    int32_t b1 = (int32_t)floor(f1 / bin_hz + 0.5);
+    int32_t rem = nb - 1 - k;
+    int32_t b0 = (k == 0) ? 1 : (prev_hi + 1);
+    if (b0 > max_bin - rem) b0 = max_bin - rem;
     if (b0 < 1) b0 = 1;
-    if (b0 > max_bin) b0 = max_bin;
+    double f1 = f_min * pow(ratio, (double)(k + 1) / (double)nb);
+    int32_t b1 = (int32_t)floor(f1 / bin_hz + 0.5);
     if (b1 < b0) b1 = b0;
-    if (b1 > max_bin) b1 = max_bin;
-    // Keep adjacent bands contiguous without gaps while preserving at least 1 bin per band.
-    if (k > 0 && b0 > d->band_hi[k - 1] + 1) b0 = d->band_hi[k - 1] + 1;
-    if (b1 < b0) b1 = b0;
+    if (b1 > max_bin - rem) b1 = max_bin - rem;
     d->band_lo[k] = b0;
     d->band_hi[k] = b1;
+    prev_hi = b1;
   }
 }
 
 static inline void mb_mic_dsp_init(MBMicDSP *d, int32_t bands, double sample_rate) {
-  int32_t prev_seq = d->seq;
+  uint32_t prev_seq = d->seq;
   memset(d, 0, sizeof(*d));
   d->seq = prev_seq;
   d->state = MB_MIC_STATE_IDLE;
@@ -306,7 +305,7 @@ static inline int32_t mb_mic_dsp_take_notify(MBMicDSP *d, int32_t *out_state, in
   if (!d || !d->wake_pending) return 0;
   d->wake_pending = 0;
   if (out_state) *out_state = d->state;
-  if (out_seq) *out_seq = d->seq;
+  if (out_seq) *out_seq = (int32_t)(d->seq & 0x7FFFFFFFu);
   return 1;
 }
 
@@ -317,7 +316,7 @@ static inline int32_t mb_mic_dsp_read(const MBMicDSP *d, double *out, int32_t ma
   int32_t avail = max_len - 4;
   if (nb > avail) nb = avail;
   out[0] = (double)d->state;
-  out[1] = (double)d->seq;
+  out[1] = (double)(d->seq & 0x7FFFFFFFu);
   out[2] = d->rms;
   out[3] = d->peak;
   for (int32_t k = 0; k < nb; k++) {

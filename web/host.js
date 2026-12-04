@@ -5921,6 +5921,7 @@ void main() {
   let micRaf = 0;
   let micDcX = 0;
   let micDcY = 0;
+  let micGestureCleanup = null;
 
   function micRecomputeBands(sr, nb) {
     const rate = sr >= 8000 && sr <= 192000 ? sr : 48000;
@@ -5930,19 +5931,19 @@ void main() {
     const maxBin = (MIC_WIN >> 1) - 1;
     const ratio = fMax / fMin;
     const binHz = rate / MIC_WIN;
+    let prevHi = 0;
     for (let k = 0; k < nb; k++) {
-      const f0 = fMin * Math.pow(ratio, k / nb);
-      const f1 = fMin * Math.pow(ratio, (k + 1) / nb);
-      let b0 = Math.floor(f0 / binHz + 0.5);
-      let b1 = Math.floor(f1 / binHz + 0.5);
+      const rem = nb - 1 - k;
+      let b0 = k === 0 ? 1 : prevHi + 1;
+      if (b0 > maxBin - rem) b0 = maxBin - rem;
       if (b0 < 1) b0 = 1;
-      if (b0 > maxBin) b0 = maxBin;
+      const f1 = fMin * Math.pow(ratio, (k + 1) / nb);
+      let b1 = Math.floor(f1 / binHz + 0.5);
       if (b1 < b0) b1 = b0;
-      if (b1 > maxBin) b1 = maxBin;
-      if (k > 0 && b0 > micBandHi[k - 1] + 1) b0 = micBandHi[k - 1] + 1;
-      if (b1 < b0) b1 = b0;
+      if (b1 > maxBin - rem) b1 = maxBin - rem;
       micBandLo[k] = b0;
       micBandHi[k] = b1;
+      prevHi = b1;
     }
   }
 
@@ -5990,6 +5991,10 @@ void main() {
   }
 
   function micTeardown() {
+    if (micGestureCleanup) {
+      micGestureCleanup();
+      micGestureCleanup = null;
+    }
     if (micRaf) {
       cancelAnimationFrame(micRaf);
       micRaf = 0;
@@ -6109,11 +6114,35 @@ void main() {
           }
         }, { once: true });
       }
-      if (ctx.state === 'suspended' && typeof ctx.resume === 'function') {
-        ctx.resume().catch(() => {});
+      const beginActive = () => {
+        if (gen !== micGen || micState === 2 || !micCtx || micCtx.state !== 'running') return;
+        if (micGestureCleanup) {
+          micGestureCleanup();
+          micGestureCleanup = null;
+        }
+        micSetState(2); // ACTIVE
+        micRaf = requestAnimationFrame(() => micPump(gen));
+      };
+      if (ctx.state === 'running') {
+        beginActive();
+      } else {
+        const tryResume = () => {
+          if (gen !== micGen || !micCtx) return;
+          if (typeof micCtx.resume === 'function') {
+            micCtx.resume().then(() => beginActive()).catch(() => {});
+          }
+        };
+        if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+          const onGesture = () => tryResume();
+          window.addEventListener('pointerdown', onGesture, { passive: true });
+          window.addEventListener('keydown', onGesture, { passive: true });
+          micGestureCleanup = () => {
+            window.removeEventListener('pointerdown', onGesture);
+            window.removeEventListener('keydown', onGesture);
+          };
+        }
+        tryResume();
       }
-      micSetState(2); // ACTIVE
-      micRaf = requestAnimationFrame(() => micPump(gen));
     }).catch((err) => {
       if (gen !== micGen) return;
       const name = err && err.name ? err.name : '';

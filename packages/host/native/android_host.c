@@ -75,6 +75,7 @@ static jclass mic_cls;
 static jmethodID m_mic_start, m_mic_stop;
 static pthread_mutex_t g_mic_lock = PTHREAD_MUTEX_INITIALIZER;
 static MBMicDSP g_mic_dsp;
+static int32_t g_mic_gen = 0;
 static void mb_mic_tell_android(void);
 void mb_host_wake_now(void);
 static jmethodID m_face_add, m_face_add_bytes, m_face_clear, m_face_set_ligatures, m_ahead, m_flush, m_atlas_pages;
@@ -192,7 +193,7 @@ JNIEXPORT jint JNI_OnLoad(JavaVM *v, void *reserved) {
   m_wa_out = (*env)->GetStaticMethodID(env, passkeys_cls, "out", "(I)Ljava/lang/String;");
   m_wa_end = (*env)->GetStaticMethodID(env, passkeys_cls, "end", "(I)V");
   mic_cls = (*env)->NewGlobalRef(env, (*env)->FindClass(env, "dev/invar/Mic"));
-  m_mic_start = (*env)->GetStaticMethodID(env, mic_cls, "start", "(I)Z");
+  m_mic_start = (*env)->GetStaticMethodID(env, mic_cls, "start", "(II)Z");
   m_mic_stop = (*env)->GetStaticMethodID(env, mic_cls, "stop", "()V");
   m_open_tab = (*env)->GetStaticMethodID(env, login_cls, "openTab", "(Ljava/lang/String;)Z");
   holds_cls = (*env)->NewGlobalRef(env, (*env)->FindClass(env, "dev/invar/LoginService"));
@@ -3061,12 +3062,14 @@ static void mb_mic_tell_android(void) {
 int32_t mb_host_mic_start(int32_t bands) {
   int32_t nb = mb_mic_clamp_bands(bands);
   pthread_mutex_lock(&g_mic_lock);
+  g_mic_gen = (g_mic_gen >= 0x7FFFFFFE) ? 1 : (g_mic_gen + 1);
+  int32_t gen = g_mic_gen;
   mb_mic_dsp_init(&g_mic_dsp, nb, 48000.0);
   mb_mic_dsp_set_state(&g_mic_dsp, MB_MIC_STATE_STARTING);
   pthread_mutex_unlock(&g_mic_lock);
   JNIEnv *env = env_();
   if (!env || !mic_cls || !m_mic_start) return 0;
-  jboolean ok = (*env)->CallStaticBooleanMethod(env, mic_cls, m_mic_start, (jint)nb);
+  jboolean ok = (*env)->CallStaticBooleanMethod(env, mic_cls, m_mic_start, (jint)nb, (jint)gen);
   if ((*env)->ExceptionCheck(env)) {
     (*env)->ExceptionClear(env);
     return 0;
@@ -3076,6 +3079,7 @@ int32_t mb_host_mic_start(int32_t bands) {
 
 void mb_host_mic_stop(void) {
   pthread_mutex_lock(&g_mic_lock);
+  g_mic_gen = (g_mic_gen >= 0x7FFFFFFE) ? 1 : (g_mic_gen + 1);
   mb_mic_dsp_set_state(&g_mic_dsp, MB_MIC_STATE_IDLE);
   g_mic_dsp.wake_pending = 0;
   pthread_mutex_unlock(&g_mic_lock);
@@ -3094,7 +3098,7 @@ int32_t mb_host_mic_poll(double *out, int32_t max_len) {
 }
 
 JNIEXPORT void JNICALL Java_dev_invar_Native_micPcm(JNIEnv *env, jclass c, jshortArray samples, jint count,
-                                                    jint sampleRate) {
+                                                    jint sampleRate, jint gen) {
   (void)c;
   if (!samples || count <= 0) return;
   jsize arr_len = (*env)->GetArrayLength(env, samples);
@@ -3113,7 +3117,7 @@ JNIEXPORT void JNICALL Java_dev_invar_Native_micPcm(JNIEnv *env, jclass c, jshor
       break;
     }
     pthread_mutex_lock(&g_mic_lock);
-    if (g_mic_dsp.state == MB_MIC_STATE_ACTIVE) {
+    if (gen == g_mic_gen && g_mic_dsp.state == MB_MIC_STATE_ACTIVE) {
       if (mb_mic_dsp_push_i16(&g_mic_dsp, (const int16_t *)tmp, chunk, 1, sr, now)) woke = 1;
     }
     pthread_mutex_unlock(&g_mic_lock);
@@ -3122,13 +3126,17 @@ JNIEXPORT void JNICALL Java_dev_invar_Native_micPcm(JNIEnv *env, jclass c, jshor
   if (woke) mb_host_wake_now();
 }
 
-JNIEXPORT void JNICALL Java_dev_invar_Native_micState(JNIEnv *env, jclass c, jint state) {
+JNIEXPORT void JNICALL Java_dev_invar_Native_micState(JNIEnv *env, jclass c, jint state, jint gen) {
   (void)env;
   (void)c;
+  int updated = 0;
   pthread_mutex_lock(&g_mic_lock);
-  mb_mic_dsp_set_state(&g_mic_dsp, (int32_t)state);
+  if (gen == g_mic_gen) {
+    mb_mic_dsp_set_state(&g_mic_dsp, (int32_t)state);
+    updated = 1;
+  }
   pthread_mutex_unlock(&g_mic_lock);
-  mb_host_wake_now();
+  if (updated) mb_host_wake_now();
 }
 
 void mb_host_wake_now(void) {

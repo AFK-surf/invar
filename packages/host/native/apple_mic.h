@@ -10,6 +10,13 @@ static uint64_t g_mic_gen = 0;
 static atomic_int g_mic_notify_pending = 0;
 static dispatch_queue_t g_mic_queue = nil;
 static AVAudioEngine *g_mic_engine = nil;
+static id g_mic_cfg_observer = nil;
+#if TARGET_OS_IPHONE
+static id g_mic_intr_observer = nil;
+static BOOL g_mic_ios_session_active = NO;
+#endif
+
+static void mb_mic_begin_engine_on_queue(uint64_t gen);
 
 static dispatch_queue_t mb_mic_queue(void) {
   static dispatch_once_t once;
@@ -45,13 +52,33 @@ static void mb_mic_set_state_and_notify(uint64_t gen, int32_t state) {
   if (changed) mb_mic_schedule_notify();
 }
 
-static void mb_mic_teardown_engine_on_queue(void) {
+static void mb_mic_teardown_engine_on_queue(BOOL deactivate_session) {
+  if (g_mic_cfg_observer) {
+    [[NSNotificationCenter defaultCenter] removeObserver:g_mic_cfg_observer];
+    g_mic_cfg_observer = nil;
+  }
+#if TARGET_OS_IPHONE
+  if (g_mic_intr_observer) {
+    [[NSNotificationCenter defaultCenter] removeObserver:g_mic_intr_observer];
+    g_mic_intr_observer = nil;
+  }
+#endif
   if (g_mic_engine) {
     AVAudioInputNode *input = g_mic_engine.inputNode;
     if (input) [input removeTapOnBus:0];
     [g_mic_engine stop];
     g_mic_engine = nil;
   }
+#if TARGET_OS_IPHONE
+  if (deactivate_session && g_mic_ios_session_active) {
+    g_mic_ios_session_active = NO;
+    [[AVAudioSession sharedInstance] setActive:NO
+                                   withOptions:AVAudioSessionSetActiveOptionNotifyOthersOnDeactivation
+                                         error:nil];
+  }
+#else
+  (void)deactivate_session;
+#endif
 }
 
 static void mb_mic_begin_engine_on_queue(uint64_t gen) {
@@ -60,7 +87,7 @@ static void mb_mic_begin_engine_on_queue(uint64_t gen) {
   os_unfair_lock_unlock(&g_mic_lock);
   if (stale) return;
 
-  mb_mic_teardown_engine_on_queue();
+  mb_mic_teardown_engine_on_queue(NO);
 
 #if TARGET_OS_IPHONE
   {
@@ -71,6 +98,7 @@ static void mb_mic_begin_engine_on_queue(uint64_t gen) {
     [sess setCategory:AVAudioSessionCategoryPlayAndRecord withOptions:opts error:&sessErr];
     if (!sessErr) {
       [sess setActive:YES error:&sessErr];
+      if (!sessErr) g_mic_ios_session_active = YES;
     }
     if (sessErr) {
       mb_mic_set_state_and_notify(gen, MB_MIC_STATE_ERROR);
@@ -160,6 +188,44 @@ static void mb_mic_begin_engine_on_queue(uint64_t gen) {
   g_mic_engine = engine;
   mb_mic_dsp_set_state(&g_mic_dsp, MB_MIC_STATE_ACTIVE);
   os_unfair_lock_unlock(&g_mic_lock);
+
+  // Recover automatically from audio route / hardware configuration changes (e.g. Bluetooth / USB mic switch).
+  g_mic_cfg_observer = [[NSNotificationCenter defaultCenter]
+      addObserverForName:AVAudioEngineConfigurationChangeNotification
+                  object:engine
+                   queue:nil
+              usingBlock:^(NSNotification *note) {
+                (void)note;
+                dispatch_async(mb_mic_queue(), ^{
+                  os_unfair_lock_lock(&g_mic_lock);
+                  int active_gen = (gen == g_mic_gen);
+                  os_unfair_lock_unlock(&g_mic_lock);
+                  if (active_gen) mb_mic_begin_engine_on_queue(gen);
+                });
+              }];
+
+#if TARGET_OS_IPHONE
+  g_mic_intr_observer = [[NSNotificationCenter defaultCenter]
+      addObserverForName:AVAudioSessionInterruptionNotification
+                  object:[AVAudioSession sharedInstance]
+                   queue:nil
+              usingBlock:^(NSNotification *note) {
+                NSNumber *typeNum = note.userInfo[AVAudioSessionInterruptionTypeKey];
+                NSUInteger type = typeNum ? [typeNum unsignedIntegerValue] : 0;
+                dispatch_async(mb_mic_queue(), ^{
+                  os_unfair_lock_lock(&g_mic_lock);
+                  int active_gen = (gen == g_mic_gen);
+                  os_unfair_lock_unlock(&g_mic_lock);
+                  if (!active_gen) return;
+                  if (type == AVAudioSessionInterruptionTypeBegan) {
+                    mb_mic_set_state_and_notify(gen, MB_MIC_STATE_STARTING);
+                  } else if (type == AVAudioSessionInterruptionTypeEnded) {
+                    mb_mic_begin_engine_on_queue(gen);
+                  }
+                });
+              }];
+#endif
+
   mb_mic_schedule_notify();
 }
 
@@ -228,7 +294,7 @@ void mb_host_mic_stop(void) {
   g_mic_dsp.wake_pending = 0;
   os_unfair_lock_unlock(&g_mic_lock);
   dispatch_async(mb_mic_queue(), ^{
-    mb_mic_teardown_engine_on_queue();
+    mb_mic_teardown_engine_on_queue(YES);
   });
 }
 

@@ -1,5 +1,7 @@
 // Windows live microphone amplitude & multi-band capture via WASAPI (mmdeviceapi.h + audioclient.h)
 // and shared mic_dsp.h. Included from win_stream.cpp (outside extern "C").
+// Every capture session owns its own heap-allocated WinMicSession + stop event so start/stop on the
+// render thread are non-blocking O(1) operations (zero WaitForSingleObject on UI thread).
 #pragma once
 
 #include <audioclient.h>
@@ -9,11 +11,16 @@
 
 namespace {
 
+struct WinMicSession {
+  uint64_t gen;
+  HANDLE stop_ev;
+  volatile LONG stopped;
+};
+
 static INIT_ONCE g_win_mic_once = INIT_ONCE_STATIC_INIT;
 static CRITICAL_SECTION g_win_mic_cs;
 static MBMicDSP g_win_mic_dsp;
-static HANDLE g_win_mic_thread = NULL;
-static HANDLE g_win_mic_stop_ev = NULL;
+static WinMicSession *g_win_mic_sess = NULL;
 static uint64_t g_win_mic_gen = 0;
 
 static BOOL CALLBACK win_mic_init_cs(PINIT_ONCE, PVOID, PVOID *) {
@@ -44,8 +51,13 @@ static void win_mic_set_state_notify(uint64_t gen, int32_t st) {
   if (changed) mb_app_wake();
 }
 
+static bool win_mic_is_stopped(WinMicSession *sess) {
+  return InterlockedCompareExchange(&sess->stopped, 0, 0) != 0;
+}
+
 static DWORD WINAPI win_mic_worker(LPVOID param) {
-  uint64_t gen = (uint64_t)(uintptr_t)param;
+  WinMicSession *sess = (WinMicSession *)param;
+  const uint64_t gen = sess->gen;
   HRESULT hr_com = CoInitializeEx(NULL, COINIT_MULTITHREADED);
   bool com_ok = SUCCEEDED(hr_com);
 
@@ -57,14 +69,18 @@ static DWORD WINAPI win_mic_worker(LPVOID param) {
   HANDLE audio_ev = NULL;
   bool started = false;
 
+  if (win_mic_is_stopped(sess)) goto done;
+
   HRESULT hr = CoCreateInstance(__uuidof(MMDeviceEnumerator), NULL, CLSCTX_ALL,
                                 __uuidof(IMMDeviceEnumerator), (void **)&enumerator);
+  if (win_mic_is_stopped(sess)) goto done;
   if (FAILED(hr) || !enumerator) {
     win_mic_set_state_notify(gen, MB_MIC_STATE_UNAVAILABLE);
     goto done;
   }
 
   hr = enumerator->GetDefaultAudioEndpoint(eCapture, eConsole, &device);
+  if (win_mic_is_stopped(sess)) goto done;
   if (FAILED(hr) || !device) {
     int32_t st = (hr == E_ACCESSDENIED) ? MB_MIC_STATE_DENIED : MB_MIC_STATE_UNAVAILABLE;
     win_mic_set_state_notify(gen, st);
@@ -72,6 +88,7 @@ static DWORD WINAPI win_mic_worker(LPVOID param) {
   }
 
   hr = device->Activate(__uuidof(IAudioClient), CLSCTX_ALL, NULL, (void **)&client);
+  if (win_mic_is_stopped(sess)) goto done;
   if (FAILED(hr) || !client) {
     int32_t st = (hr == E_ACCESSDENIED) ? MB_MIC_STATE_DENIED : MB_MIC_STATE_ERROR;
     win_mic_set_state_notify(gen, st);
@@ -79,6 +96,7 @@ static DWORD WINAPI win_mic_worker(LPVOID param) {
   }
 
   hr = client->GetMixFormat(&pwfx);
+  if (win_mic_is_stopped(sess)) goto done;
   if (FAILED(hr) || !pwfx) {
     win_mic_set_state_notify(gen, MB_MIC_STATE_ERROR);
     goto done;
@@ -108,6 +126,7 @@ static DWORD WINAPI win_mic_worker(LPVOID param) {
   const REFERENCE_TIME buf_dur = 1000000;  // 100 ms in 100 ns units
   DWORD flags = audio_ev ? AUDCLNT_STREAMFLAGS_EVENTCALLBACK : 0;
   hr = client->Initialize(AUDCLNT_SHAREMODE_SHARED, flags, buf_dur, 0, pwfx, NULL);
+  if (win_mic_is_stopped(sess)) goto done;
   if (FAILED(hr)) {
     int32_t st = (hr == E_ACCESSDENIED) ? MB_MIC_STATE_DENIED : MB_MIC_STATE_ERROR;
     win_mic_set_state_notify(gen, st);
@@ -122,12 +141,14 @@ static DWORD WINAPI win_mic_worker(LPVOID param) {
   }
 
   hr = client->GetService(__uuidof(IAudioCaptureClient), (void **)&capture);
+  if (win_mic_is_stopped(sess)) goto done;
   if (FAILED(hr) || !capture) {
     win_mic_set_state_notify(gen, MB_MIC_STATE_ERROR);
     goto done;
   }
 
   hr = client->Start();
+  if (win_mic_is_stopped(sess)) goto done;
   if (FAILED(hr)) {
     int32_t st = (hr == E_ACCESSDENIED) ? MB_MIC_STATE_DENIED : MB_MIC_STATE_ERROR;
     win_mic_set_state_notify(gen, st);
@@ -143,21 +164,21 @@ static DWORD WINAPI win_mic_worker(LPVOID param) {
     memset(silence_f32, 0, sizeof(silence_f32));
 
     HANDLE waits[2];
-    waits[0] = g_win_mic_stop_ev;
+    waits[0] = sess->stop_ev;
     waits[1] = audio_ev;
     DWORD n_waits = audio_ev ? 2 : 1;
 
-    for (;;) {
+    while (!win_mic_is_stopped(sess)) {
       DWORD w = WaitForMultipleObjects(n_waits, waits, FALSE, audio_ev ? 50 : 10);
-      if (w == WAIT_OBJECT_0) break;
+      if (w == WAIT_OBJECT_0 || w == WAIT_FAILED || win_mic_is_stopped(sess)) break;
 
       UINT32 pkt = 0;
       hr = capture->GetNextPacketSize(&pkt);
       if (FAILED(hr)) {
-        win_mic_set_state_notify(gen, MB_MIC_STATE_ERROR);
+        if (!win_mic_is_stopped(sess)) win_mic_set_state_notify(gen, MB_MIC_STATE_ERROR);
         break;
       }
-      while (pkt > 0) {
+      while (pkt > 0 && !win_mic_is_stopped(sess)) {
         BYTE *data = NULL;
         UINT32 n_frames = 0;
         DWORD buf_flags = 0;
@@ -198,52 +219,53 @@ done:
   if (device) device->Release();
   if (enumerator) enumerator->Release();
   if (com_ok) CoUninitialize();
+  // Detach from global slot if still pointing at us, then self-free (render thread never frees sess).
+  EnterCriticalSection(&g_win_mic_cs);
+  if (g_win_mic_sess == sess) g_win_mic_sess = NULL;
+  LeaveCriticalSection(&g_win_mic_cs);
+  if (sess->stop_ev) CloseHandle(sess->stop_ev);
+  free(sess);
   return 0;
 }
 
-static void win_mic_stop_worker(void) {
-  win_mic_ensure_lock();
-  HANDLE th = NULL;
-  HANDLE ev = NULL;
-  EnterCriticalSection(&g_win_mic_cs);
-  if (g_win_mic_stop_ev) SetEvent(g_win_mic_stop_ev);
-  th = g_win_mic_thread;
-  ev = g_win_mic_stop_ev;
-  g_win_mic_thread = NULL;
-  g_win_mic_stop_ev = NULL;
-  LeaveCriticalSection(&g_win_mic_cs);
-  if (th) {
-    WaitForSingleObject(th, 2000);
-    CloseHandle(th);
+static void win_mic_signal_stop_locked(void) {
+  if (g_win_mic_sess) {
+    InterlockedExchange(&g_win_mic_sess->stopped, 1);
+    if (g_win_mic_sess->stop_ev) SetEvent(g_win_mic_sess->stop_ev);
+    g_win_mic_sess = NULL;
   }
-  if (ev) CloseHandle(ev);
 }
 
 }  // namespace
 
 extern "C" int32_t mb_host_mic_start(int32_t bands) {
-  win_mic_stop_worker();
   win_mic_ensure_lock();
   int32_t nb = mb_mic_clamp_bands(bands);
-  HANDLE ev = CreateEventW(NULL, TRUE, FALSE, NULL);
-  if (!ev) return 0;
+  WinMicSession *sess = (WinMicSession *)calloc(1, sizeof(WinMicSession));
+  if (!sess) return 0;
+  sess->stop_ev = CreateEventW(NULL, TRUE, FALSE, NULL);
+  if (!sess->stop_ev) {
+    free(sess);
+    return 0;
+  }
 
   EnterCriticalSection(&g_win_mic_cs);
+  win_mic_signal_stop_locked();
   g_win_mic_gen += 1;
-  uint64_t gen = g_win_mic_gen;
-  g_win_mic_stop_ev = ev;
+  sess->gen = g_win_mic_gen;
   mb_mic_dsp_init(&g_win_mic_dsp, nb, 48000.0);
   mb_mic_dsp_set_state(&g_win_mic_dsp, MB_MIC_STATE_STARTING);
-  HANDLE th = CreateThread(NULL, 0, win_mic_worker, (LPVOID)(uintptr_t)gen, 0, NULL);
+  HANDLE th = CreateThread(NULL, 0, win_mic_worker, sess, 0, NULL);
   if (th) {
-    g_win_mic_thread = th;
+    g_win_mic_sess = sess;
+    CloseHandle(th);  // Worker owns sess and frees it on exit; zero render-thread wait.
   } else {
-    g_win_mic_stop_ev = NULL;
     mb_mic_dsp_set_state(&g_win_mic_dsp, MB_MIC_STATE_ERROR);
   }
   LeaveCriticalSection(&g_win_mic_cs);
   if (!th) {
-    CloseHandle(ev);
+    CloseHandle(sess->stop_ev);
+    free(sess);
     mb_app_wake();
     return 0;
   }
@@ -252,9 +274,9 @@ extern "C" int32_t mb_host_mic_start(int32_t bands) {
 }
 
 extern "C" void mb_host_mic_stop(void) {
-  win_mic_stop_worker();
   win_mic_ensure_lock();
   EnterCriticalSection(&g_win_mic_cs);
+  win_mic_signal_stop_locked();
   g_win_mic_gen += 1;
   mb_mic_dsp_set_state(&g_win_mic_dsp, MB_MIC_STATE_IDLE);
   g_win_mic_dsp.wake_pending = 0;
