@@ -153,3 +153,19 @@ pub fn View::label(
     self.words(Is(text), look=look, loc=loc)
   }
 }
+
+/// Number of direct child nodes currently attached to this live node (`0` if disposed).
+pub fn View::kid_count(self : View) -> Int {
+  match self.live() {
+    Some(n) => n.kids.length()
+    None => 0
+  }
+}
+
+/// Number of reactive `By(...)` property bindings currently attached to this live node (`0` if disposed).
+pub fn View::binding_count(self : View) -> Int {
+  match self.live() {
+    Some(n) => n.props.length()
+    None => 0
+  }
+}

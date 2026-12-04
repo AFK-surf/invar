@@ -1,0 +1,420 @@
+// Unit & adversarial lifecycle tests for `ui::Context[T]` tree-scoped reactive context.
+
+import "mbt_compat"
+import "signals"
+import "view"
+
+struct TestPalette {
+  name : String
+  bg : Int64
+  dark : Bool
+}
+
+fn palette_light() -> TestPalette {
+  TestPalette::{ name: "light", bg: rgba(248, 248, 250, 255), dark: false }
+}
+
+fn palette_dark() -> TestPalette {
+  TestPalette::{ name: "dark", bg: rgba(18, 20, 24, 255), dark: true }
+}
+
+fn palette_accent() -> TestPalette {
+  TestPalette::{ name: "accent", bg: rgba(20, 90, 220, 255), dark: true }
+}
+
+fn ctx_assert(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("context_test failed: " + msg)
+  }
+}
+
+fn ctx_assert_str(got : String, want : String, label : String) -> Unit {
+  if got != want {
+    panic("context_test [" + label + "]: got \"" + got + "\", want \"" + want + "\"")
+  }
+}
+
+fn ctx_assert_int(got : Int, want : Int, label : String) -> Unit {
+  if got != want {
+    panic("context_test [" + label + "]: got \{got}, want \{want}")
+  }
+}
+
+fn ctx_assert_counts(got : (Int, Int), want_trees : Int, want_slots : Int, label : String) -> Unit {
+  if got.0 != want_trees || got.1 != want_slots {
+    panic("context_test [" + label + "]: counts=(\{got.0}, \{got.1}), want=(\{want_trees}, \{want_slots})")
+  }
+}
+
+fn ctx_unwrap_view(opt : Option[view::View], label : String) -> view::View {
+  match opt {
+    Some(v) => v
+    None => panic("context_test [" + label + "]: expected Some(View)")
+  }
+}
+
+test "context: default fallback, ancestor inheritance, and nested subtree override" {
+  let ctx : Context[TestPalette] = Context::new(palette_light)
+  let root_try : mbt_compat::Ref[Bool] = mbt_compat::ref_new(true)
+  let root_read : mbt_compat::Ref[String] = mbt_compat::ref_new("")
+  let outer_read : mbt_compat::Ref[String] = mbt_compat::ref_new("")
+  let inner_read : mbt_compat::Ref[String] = mbt_compat::ref_new("")
+  let sibling_read : mbt_compat::Ref[String] = mbt_compat::ref_new("")
+
+  let t = Tester::tree(fn(root : view::View) {
+    root_try.v = ctx.try_untracked(root) is Some(_)
+    root_read.v = ctx.untracked(root).name
+
+    let _ = root.box(fn(outer : view::View) {
+      ctx.provide(outer, view::Live::Is(palette_dark()))
+      let _ = outer.box(fn(mid : view::View) {
+        outer_read.v = ctx.untracked(mid).name
+        let _ = mid.box(fn(inner : view::View) {
+          ctx.provide_is(inner, palette_accent())
+          let _ = inner.box(fn(leaf : view::View) {
+            inner_read.v = ctx.untracked(leaf).name
+          })
+        })
+      })
+    })
+
+    let _ = root.box(fn(sib : view::View) {
+      sibling_read.v = ctx.untracked(sib).name
+    })
+  })
+
+  ctx_assert(!root_try.v, "root try_get before provide should be None")
+  ctx_assert_str(root_read.v, "light", "root default")
+  ctx_assert_str(outer_read.v, "dark", "outer inheritance")
+  ctx_assert_str(inner_read.v, "accent", "inner override")
+  ctx_assert_str(sibling_read.v, "light", "sibling isolation")
+  ctx_assert_counts(ctx.debug_counts(), 1, 2, "active slots")
+  t.dispose()
+  ctx_assert_counts(ctx.debug_counts(), 0, 0, "post-dispose zero leak")
+}
+
+test "context: two distinct contexts of the same type T never collide" {
+  let density : Context[Int] = Context::new(fn() { 1 })
+  let depth : Context[Int] = Context::new(fn() { 10 })
+  let got_d : mbt_compat::Ref[Int] = mbt_compat::ref_new(0)
+  let got_z : mbt_compat::Ref[Int] = mbt_compat::ref_new(0)
+
+  let t = Tester::tree(fn(root : view::View) {
+    density.provide_is(root, 2)
+    let _ = root.box(fn(child : view::View) {
+      depth.provide_is(child, 42)
+      let _ = child.box(fn(leaf : view::View) {
+        got_d.v = density.untracked(leaf)
+        got_z.v = depth.untracked(leaf)
+      })
+    })
+  })
+
+  ctx_assert_int(got_d.v, 2, "density")
+  ctx_assert_int(got_z.v, 42, "depth")
+  t.dispose()
+  ctx_assert_counts(density.debug_counts(), 0, 0, "density cleanup")
+  ctx_assert_counts(depth.debug_counts(), 0, 0, "depth cleanup")
+}
+
+test "context: reactive provide_by updates descendants fine-grained without waking siblings" {
+  let ctx : Context[TestPalette] = Context::new(palette_light)
+  let is_dark = signals::signal(false)
+  let dark_evals : mbt_compat::Ref[Int] = mbt_compat::ref_new(0)
+  let sib_evals : mbt_compat::Ref[Int] = mbt_compat::ref_new(0)
+  let leaf_ref : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(None)
+  let sib_ref : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(None)
+
+  let t = Tester::tree(fn(root : view::View) {
+    ctx.provide_is(root, palette_light())
+    let _ = root.box(fn(panel : view::View) {
+      ctx.provide_by(panel, fn() {
+        if is_dark.get() { palette_dark() } else { palette_light() }
+      })
+      let leaf = panel.box(fn(c : view::View) {
+        let _ = c.width(view::Live::Is(Some(40.0))).height(view::Live::Is(Some(20.0)))
+        let _ = c.ground(view::Live::By(fn() {
+          dark_evals.v = dark_evals.v + 1
+          ctx.get(c).bg
+        }))
+      })
+      leaf_ref.v = Some(leaf)
+    })
+
+    let sib = root.box(fn(s : view::View) {
+      let _ = s.width(view::Live::Is(Some(40.0))).height(view::Live::Is(Some(20.0)))
+      let _ = s.ground(view::Live::By(fn() {
+        sib_evals.v = sib_evals.v + 1
+        ctx.get(s).bg
+      }))
+    })
+    sib_ref.v = Some(sib)
+  })
+
+  let leaf = ctx_unwrap_view(leaf_ref.v, "leaf")
+  let sib = ctx_unwrap_view(sib_ref.v, "sib")
+  ctx_assert_str(ctx.get(leaf).name, "light", "leaf initial")
+  ctx_assert_str(ctx.get(sib).name, "light", "sib initial")
+  let sib_before = sib_evals.v
+  let dark_before = dark_evals.v
+
+  is_dark.set(true)
+  t.frame()
+  ctx_assert_str(ctx.get(leaf).name, "dark", "leaf updated")
+  ctx_assert_str(ctx.get(sib).name, "light", "sib unchanged")
+  ctx_assert(dark_evals.v > dark_before, "leaf binding should re-run on dark toggle")
+  ctx_assert_int(sib_evals.v, sib_before, "unrelated sibling must not wake")
+
+  t.dispose()
+  ctx_assert_counts(ctx.debug_counts(), 0, 0, "reactive cleanup")
+}
+
+test "context: modal mount and unmount via show cleans slots and wakes 0 unrelated siblings" {
+  let ctx : Context[TestPalette] = Context::new(palette_light)
+  let show_modal = signals::signal(false)
+  let sib_evals : mbt_compat::Ref[Int] = mbt_compat::ref_new(0)
+  let modal_seen : mbt_compat::Ref[String] = mbt_compat::ref_new("")
+
+  let t = Tester::tree(fn(root : view::View) {
+    ctx.provide_is(root, palette_light())
+    let _ = root.box(fn(s : view::View) {
+      let _ = s.width(view::Live::Is(Some(40.0))).height(view::Live::Is(Some(20.0)))
+      let _ = s.ground(view::Live::By(fn() {
+        sib_evals.v = sib_evals.v + 1
+        ctx.get(s).bg
+      }))
+    })
+    let _ = root.show(fn() { show_modal.get() }, fn(m : view::View) {
+      let _ = m.pad(view::Live::Is(12.0))
+      ctx.provide_is(m, palette_dark())
+      let _ = m.box(fn(inner : view::View) {
+        modal_seen.v = ctx.untracked(inner).name
+      })
+    })
+  })
+
+  let sib_before = sib_evals.v
+  ctx_assert_counts(ctx.debug_counts(), 1, 1, "before modal")
+
+  show_modal.set(true)
+  t.frame()
+  ctx_assert_str(modal_seen.v, "dark", "modal dark")
+  ctx_assert_counts(ctx.debug_counts(), 1, 2, "modal mounted")
+  ctx_assert_int(sib_evals.v, sib_before, "modal mount must wake 0 siblings")
+
+  show_modal.set(false)
+  t.frame()
+  ctx_assert_counts(ctx.debug_counts(), 1, 1, "modal unmounted")
+  ctx_assert_int(sib_evals.v, sib_before, "modal unmount must wake 0 siblings")
+
+  t.dispose()
+  ctx_assert_counts(ctx.debug_counts(), 0, 0, "modal dispose")
+}
+
+test "context: re-providing on same node updates in place without duplicate owns" {
+  let ctx : Context[TestPalette] = Context::new(palette_light)
+  let root_ref : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(None)
+  let leaf_ref : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(None)
+  let leaf_bg_evals : mbt_compat::Ref[Int] = mbt_compat::ref_new(0)
+
+  let t = Tester::tree(fn(root : view::View) {
+    root_ref.v = Some(root)
+    ctx.provide_is(root, palette_light())
+    let leaf = root.box(fn(c : view::View) {
+      let _ = c.ground(view::Live::By(fn() {
+        leaf_bg_evals.v = leaf_bg_evals.v + 1
+        ctx.get(c).bg
+      }))
+    })
+    leaf_ref.v = Some(leaf)
+  })
+
+  let root = ctx_unwrap_view(root_ref.v, "root")
+  let leaf = ctx_unwrap_view(leaf_ref.v, "leaf")
+  let owns_after_first = root.owned_count()
+  let evals_before = leaf_bg_evals.v
+
+  ctx.provide(root, view::Live::By(fn() { palette_accent() }))
+  t.frame()
+  ctx_assert_str(ctx.get(leaf).name, "accent", "in-place re-provide")
+  ctx_assert_int(root.owned_count(), owns_after_first, "must not register duplicate owns")
+  ctx_assert_counts(ctx.debug_counts(), 1, 1, "in-place slot count")
+  ctx_assert(leaf_bg_evals.v > evals_before, "leaf must re-evaluate on in-place re-provide")
+
+  t.dispose()
+  ctx_assert_counts(ctx.debug_counts(), 0, 0, "re-provide dispose")
+}
+
+test "context: late provide on existing parent and multiple self-bound nodes updates all consumers" {
+  let ctx : Context[TestPalette] = Context::new(palette_light)
+  let p_ref : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(None)
+  let c_ref : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(None)
+  let s1_ref : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(None)
+  let s2_ref : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(None)
+  let c_seen : mbt_compat::Ref[String] = mbt_compat::ref_new("")
+  let s1_seen : mbt_compat::Ref[String] = mbt_compat::ref_new("")
+  let s2_seen : mbt_compat::Ref[String] = mbt_compat::ref_new("")
+
+  let t = Tester::tree(fn(root : view::View) {
+    let p = root.box(fn(p : view::View) {
+      let c = p.box(fn(c : view::View) {
+        let _ = c.ground(view::Live::By(fn() {
+          let pal = ctx.get(c)
+          c_seen.v = pal.name
+          pal.bg
+        }))
+      })
+      c_ref.v = Some(c)
+    })
+    p_ref.v = Some(p)
+
+    // Two separate self-bound containers both read before either provides.
+    let s1 = root.box(fn(s : view::View) {
+      let _ = s.ground(view::Live::By(fn() {
+        let pal = ctx.get(s)
+        s1_seen.v = pal.name
+        pal.bg
+      }))
+    })
+    s1_ref.v = Some(s1)
+
+    let s2 = root.box(fn(s : view::View) {
+      let _ = s.ground(view::Live::By(fn() {
+        let pal = ctx.get(s)
+        s2_seen.v = pal.name
+        pal.bg
+      }))
+    })
+    s2_ref.v = Some(s2)
+  })
+
+  ctx_assert_str(c_seen.v, "light", "c before late provide")
+  ctx_assert_str(s1_seen.v, "light", "s1 before late provide")
+  ctx_assert_str(s2_seen.v, "light", "s2 before late provide")
+
+  ctx.provide_is(ctx_unwrap_view(p_ref.v, "p"), palette_dark())
+  ctx.provide_is(ctx_unwrap_view(s1_ref.v, "s1"), palette_accent())
+  ctx.provide_is(ctx_unwrap_view(s2_ref.v, "s2"), palette_dark())
+  t.frame()
+  ctx_assert_str(c_seen.v, "dark", "c after late provide")
+  ctx_assert_str(s1_seen.v, "accent", "s1 after late provide")
+  ctx_assert_str(s2_seen.v, "dark", "s2 after late provide")
+  ctx_assert_str(ctx.get(ctx_unwrap_view(c_ref.v, "c")).name, "dark", "c direct read")
+
+  t.dispose()
+  ctx_assert_counts(ctx.debug_counts(), 0, 0, "late provide dispose")
+}
+
+test "context: sibling stays reactive to late root provide after transient modal empties by_tree" {
+  let ctx : Context[TestPalette] = Context::new(palette_light)
+  let show_modal = signals::signal(true)
+  let root_ref : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(None)
+  let sib_seen : mbt_compat::Ref[String] = mbt_compat::ref_new("")
+
+  let t = Tester::tree(fn(root : view::View) {
+    root_ref.v = Some(root)
+    let _ = root.show(fn() { show_modal.get() }, fn(m : view::View) {
+      ctx.provide_is(m, palette_dark())
+    })
+    let _ = root.box(fn(s : view::View) {
+      let _ = s.ground(view::Live::By(fn() {
+        let pal = ctx.get(s)
+        sib_seen.v = pal.name
+        pal.bg
+      }))
+    })
+  })
+
+  ctx_assert_counts(ctx.debug_counts(), 1, 1, "modal present")
+  ctx_assert_str(sib_seen.v, "light", "sib default while modal open")
+
+  // Close the only provider on this tree -> by_tree removes this tree entry.
+  show_modal.set(false)
+  t.frame()
+  ctx_assert_counts(ctx.debug_counts(), 0, 0, "tree emptied")
+
+  // Now late-provide on root -> sibling must still wake and pick up accent.
+  ctx.provide_is(ctx_unwrap_view(root_ref.v, "root"), palette_accent())
+  t.frame()
+  ctx_assert_str(sib_seen.v, "accent", "sib wakes after empty-tree transition")
+
+  t.dispose()
+  ctx_assert_counts(ctx.debug_counts(), 0, 0, "transient modal dispose")
+}
+
+test "context: multi-tree isolation and dead View handle safety" {
+  let ctx : Context[TestPalette] = Context::new(palette_light)
+  let t1 = view::Tree::new(fn(_r : view::View) { () })
+  let t2 = view::Tree::new(fn(_r : view::View) { () })
+  let r1 = t1.root()
+  let r2 = t2.root()
+  ctx_assert(r1.tree_id() != r2.tree_id(), "two trees must have distinct tree_id")
+  ctx.provide_is(r1, palette_dark())
+  ctx.provide_is(r2, palette_accent())
+  let v1 = r1.box(fn(_c : view::View) { () })
+  let v2 = r2.box(fn(_c : view::View) { () })
+
+  ctx_assert_str(ctx.get(v1).name, "dark", "t1 dark")
+  ctx_assert_str(ctx.get(v2).name, "accent", "t2 accent")
+  ctx_assert_counts(ctx.debug_counts(), 2, 2, "two trees isolated")
+
+  t1.dispose()
+  ctx_assert(!v1.alive(), "v1 dead after t1.dispose")
+  ctx_assert(ctx.try_get(v1) is None, "dead try_get returns None")
+  ctx_assert_str(ctx.get(v1).name, "light", "dead get falls back to default")
+  ctx.provide_is(v1, palette_accent())
+  ctx_assert_counts(ctx.debug_counts(), 1, 1, "dead provide must be a no-op")
+  ctx_assert_str(ctx.get(v2).name, "accent", "t2 unaffected by t1 dispose")
+
+  t2.dispose()
+  ctx_assert_counts(ctx.debug_counts(), 0, 0, "all trees cleaned")
+}
+
+test "context: provide inside signals::effect does not self-trigger and View kid/binding counts track lifecycle" {
+  let ctx : Context[Int] = Context::new(fn() { 0 })
+  let step = signals::signal(1)
+  let effect_runs : mbt_compat::Ref[Int] = mbt_compat::ref_new(0)
+  let seen : mbt_compat::Ref[Int] = mbt_compat::ref_new(0)
+  let p_ref : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(None)
+  let c_ref : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(None)
+
+  let t = Tester::tree(fn(root : view::View) {
+    let p = root.box(fn(p : view::View) {
+      let c = p.box(fn(c : view::View) {
+        let _ = c.ground(view::Live::By(fn() {
+          seen.v = ctx.get(c)
+          rgba(10, 10, 10, 255)
+        }))
+      })
+      c_ref.v = Some(c)
+    })
+    p_ref.v = Some(p)
+  })
+
+  let p = ctx_unwrap_view(p_ref.v, "p")
+  let c = ctx_unwrap_view(c_ref.v, "c")
+  ctx_assert_int(p.kid_count(), 1, "p kid_count")
+  ctx_assert_int(p.binding_count(), 0, "p binding_count")
+  ctx_assert_int(c.kid_count(), 0, "c kid_count")
+  ctx_assert_int(c.binding_count(), 1, "c binding_count")
+
+  // Drive a late provide from inside an effect: late_rev.untracked() prevents self-retriggering.
+  let stop = signals::effect(fn() {
+    effect_runs.v = effect_runs.v + 1
+    ctx.provide_is(p, step.get() * 10)
+  })
+  t.frame()
+  ctx_assert_int(effect_runs.v, 1, "effect ran once on initial late provide")
+  ctx_assert_int(seen.v, 10, "consumer saw 10")
+
+  step.set(3)
+  t.frame()
+  ctx_assert_int(effect_runs.v, 2, "effect ran once on step update")
+  ctx_assert_int(seen.v, 30, "consumer saw 30")
+
+  stop()
+  t.dispose()
+  ctx_assert_int(p.kid_count(), 0, "disposed kid_count is 0")
+  ctx_assert_int(c.binding_count(), 0, "disposed binding_count is 0")
+  ctx_assert_counts(ctx.debug_counts(), 0, 0, "effect test cleanup")
+}
