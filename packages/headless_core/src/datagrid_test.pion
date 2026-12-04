@@ -1,0 +1,381 @@
+// Unit, property, boundary, RTL, and reactive tests for `packages/headless_core/src/datagrid.pion`.
+
+import "dmath"
+import "signals"
+
+fn dg_assert(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("datagrid_test: " + msg)
+  }
+}
+
+fn dg_int_eq(a : Array[Int], b : Array[Int]) -> Bool {
+  if a.length() != b.length() {
+    return false
+  }
+  let mut i = 0
+  while i < a.length() {
+    if a[i] != b[i] {
+      return false
+    }
+    i += 1
+  }
+  true
+}
+
+fn dg_sort_eq(a : Array[GridSortEntry], b : Array[GridSortEntry]) -> Bool {
+  if a.length() != b.length() {
+    return false
+  }
+  let mut i = 0
+  while i < a.length() {
+    if a[i] != b[i] {
+      return false
+    }
+    i += 1
+  }
+  true
+}
+
+test "datagrid: grid_window_fixed boundaries, overflow, overscan, overscroll, and reveal" {
+  // Degenerate & overflow inputs.
+  let e0 = grid_window_fixed(0, 32.0, 0.0, 320.0)
+  dg_assert(e0.start == 0 && e0.end == 0 && e0.total_size == 0.0, "empty count")
+
+  let e1 = grid_window_fixed(10, 0.0, 0.0, 320.0)
+  dg_assert(e1.end == 0 && e1.total_size == 0.0, "zero item_size")
+
+  let e2 = grid_window_fixed(10, 32.0, 0.0, 0.0)
+  dg_assert(e2.start == 0 && e2.end == 0 && e2.total_size == 320.0, "zero viewport")
+
+  let e_ovf = grid_window_fixed(10, 1.0e308, 0.0, 100.0)
+  dg_assert(e_ovf.start == 0 && e_ovf.end == 0 && e_ovf.total_size == 0.0, "total overflow safe")
+  dg_assert(grid_scroll_to_reveal_fixed(10, 1.0e308, 5, 0.0, 100.0) == 0.0, "reveal overflow safe")
+
+  // Exact alignment: 1000 rows * 25pt = 25000pt, viewport 100pt, scroll 0, overscan 0 -> [0, 4).
+  let w0 = grid_window_fixed(1000, 25.0, 0.0, 100.0, overscan=0)
+  dg_assert(w0.start == 0 && w0.end == 4 && w0.offset == 0.0 && w0.total_size == 25000.0, "exact [0,4)")
+
+  // Mid-row scroll with overscan=2: scroll 110 -> first_vis=4, last_vis_excl=ceil(210/25)=9 -> [2, 11).
+  let w1 = grid_window_fixed(1000, 25.0, 110.0, 100.0, overscan=2)
+  dg_assert(w1.start == 2 && w1.end == 11 && w1.offset == 50.0, "mid-row overscan [2,11)")
+
+  // Overscrolled past total & NaN scroll.
+  let w_over = grid_window_fixed(10, 20.0, 999.0, 60.0, overscan=2)
+  dg_assert(w_over.start == 8 && w_over.end == 10 && w_over.offset == 160.0, "overscroll tail")
+
+  let w_nan = grid_window_fixed(10, 20.0, dmath::nan(), 60.0, overscan=0)
+  dg_assert(w_nan.start == 0 && w_nan.end == 3, "NaN scroll clamps to 0")
+
+  // Reveal scroll: minimal delta, already visible stays put, tall item reveals top.
+  dg_assert(grid_scroll_to_reveal_fixed(100, 30.0, 5, 100.0, 120.0) == 100.0, "already visible stays")
+  dg_assert(grid_scroll_to_reveal_fixed(100, 30.0, 2, 100.0, 120.0) == 60.0, "above -> item_start")
+  dg_assert(grid_scroll_to_reveal_fixed(100, 30.0, 10, 100.0, 120.0) == 210.0, "below -> bottom align")
+  dg_assert(grid_scroll_to_reveal_fixed(10, 150.0, 3, 0.0, 100.0) == 450.0, "taller than viewport -> top")
+}
+
+test "datagrid: GridAxisSizes O(log N) lookup and variable window parity" {
+  // Include zero-sized, negative, and NaN entries to verify sanitization and zero-skip.
+  let sizes : Array[Double] = [0.0, 20.0, -5.0, dmath::nan(), 30.0, 0.0, 50.0, 0.0]
+  let axis = GridAxisSizes::new(sizes)
+  dg_assert(axis.len() == 8 && axis.total_size() == 100.0, "sanitized len & total")
+  dg_assert(axis.size_at(0) == 0.0 && axis.size_at(1) == 20.0 && axis.size_at(2) == 0.0 && axis.size_at(3) == 0.0 && axis.size_at(4) == 30.0, "sanitized sizes")
+  dg_assert(axis.offset_at(4) == 20.0 && axis.offset_at(6) == 50.0 && axis.offset_at(99) == 100.0, "offsets")
+
+  // index_at_offset skips zero-sized items cleanly.
+  dg_assert(axis.index_at_offset(0.0) == 1, "pos 0 -> idx 1")
+  dg_assert(axis.index_at_offset(19.9) == 1, "pos 19.9 -> idx 1")
+  dg_assert(axis.index_at_offset(20.0) == 4, "pos 20 -> idx 4")
+  dg_assert(axis.index_at_offset(49.9) == 4, "pos 49.9 -> idx 4")
+  dg_assert(axis.index_at_offset(50.0) == 6, "pos 50 -> idx 6")
+  dg_assert(axis.index_at_offset(99.9) == 6, "pos 99.9 -> idx 6")
+  dg_assert(axis.index_at_offset(150.0) == 6, "past end skips trailing zero")
+  dg_assert(axis.index_at_offset(dmath::nan()) == -1, "NaN offset returns -1")
+
+  // Differential check against brute force across 100 variable rows.
+  let many : Array[Double] = []
+  let mut i = 0
+  while i < 100 {
+    many.push((20 + i * 17 % 45).to_double())
+    i += 1
+  }
+  let big = GridAxisSizes::new(many)
+  let probes : Array[Double] = [0.0, 13.5, 250.0, 1234.5, 2900.0, big.total_size() - 40.0]
+  for sc in probes {
+    let vp = 180.0
+    let w = big.visible_window(sc, vp, overscan=0)
+    let mut exp_start = big.len()
+    let mut exp_end = 0
+    let mut idx = 0
+    while idx < big.len() {
+      let s0 = big.offset_at(idx)
+      let s1 = s0 + big.size_at(idx)
+      if s1 > sc && s0 < sc + vp {
+        if idx < exp_start {
+          exp_start = idx
+        }
+        if idx + 1 > exp_end {
+          exp_end = idx + 1
+        }
+      }
+      idx += 1
+    }
+    dg_assert(w.start == exp_start && w.end == exp_end && w.offset == big.offset_at(exp_start), "variable window parity")
+  }
+
+  // Variable reveal scroll.
+  let r0 = big.scroll_offset_to_reveal(50, 0.0, 200.0)
+  dg_assert(r0 + 200.0 == big.offset_at(50) + big.size_at(50), "reveal row 50 bottom")
+  dg_assert(big.scroll_offset_to_reveal(50, r0, 200.0) == r0, "reveal already visible no-op")
+}
+
+test "datagrid: CellRange selection, reverse drag, RTL & LTR keyboard roving" {
+  let g = DataGridCore::new(10, 5, selection_mode=GridSelectionMode::CellRange)
+  dg_assert(g.click_cell(2, 3), "click (2,3)")
+  dg_assert(g.active_cell() == Some(GridCell::new(2, 3)), "active (2,3)")
+  dg_assert(g.cell_range() == Some(GridRange::single(GridCell::new(2, 3))), "single range")
+
+  // Reverse drag toward (0, 1) normalizes corners while keeping anchor at (2, 3).
+  let r1 = g.drag_select_to(0, 1)
+  dg_assert(r1 == Some(GridRange::{ start_row: 0, start_col: 1, end_row: 2, end_col: 3 }), "reverse drag range")
+  dg_assert(g.selection_anchor() == Some(GridCell::new(2, 3)), "anchor preserved")
+  dg_assert(g.is_cell_selected(1, 2) && !g.is_cell_selected(3, 2), "is_cell_selected")
+  match g.cell_range() {
+    Some(rg) => dg_assert(rg.row_count() == 3 && rg.col_count() == 3 && rg.cell_count() == 9, "range dims 3x3=9")
+    None => panic("expected range")
+  }
+
+  // OOB drag clamps to grid bounds.
+  let r2 = g.drag_select_to(99, -5)
+  dg_assert(r2 == Some(GridRange::{ start_row: 2, start_col: 0, end_row: 9, end_col: 3 }), "OOB drag clamp")
+
+  // Keyboard navigation: Ctrl+Home -> (0,0), Shift+Right & Shift+Down extend range.
+  dg_assert(g.on_key(key_home, ctrl_or_meta=true) == GridKeyOutcome::Moved(GridCell::new(0, 0)), "Ctrl+Home")
+  dg_assert(g.on_key(key_right, shift=true) == GridKeyOutcome::Moved(GridCell::new(0, 1)), "Shift+Right")
+  dg_assert(g.on_key(key_down, shift=true) == GridKeyOutcome::Moved(GridCell::new(1, 1)), "Shift+Down")
+  dg_assert(g.cell_range() == Some(GridRange::{ start_row: 0, start_col: 0, end_row: 1, end_col: 1 }), "extended 2x2")
+
+  // RTL swaps left/right arrow directions (including Ctrl/Cmd edge jumps).
+  dg_assert(g.on_key(key_left, rtl=true) == GridKeyOutcome::Moved(GridCell::new(1, 2)), "RTL key_left moves +col")
+  dg_assert(g.on_key(key_right, rtl=true) == GridKeyOutcome::Moved(GridCell::new(1, 1)), "RTL key_right moves -col")
+  dg_assert(g.on_key(key_left, ctrl_or_meta=true, rtl=true) == GridKeyOutcome::Moved(GridCell::new(1, 4)), "RTL Ctrl+Left -> last col")
+  dg_assert(g.on_key(key_right, ctrl_or_meta=true, rtl=true) == GridKeyOutcome::Moved(GridCell::new(1, 0)), "RTL Ctrl+Right -> col 0")
+
+  // Ctrl+Arrow jumps to edge, PageDown/PageUp respect page_size, End goes to row end.
+  dg_assert(g.on_key(key_right, ctrl_or_meta=true) == GridKeyOutcome::Moved(GridCell::new(1, 4)), "Ctrl+Right")
+  dg_assert(g.on_key(key_page_down, page_size=4) == GridKeyOutcome::Moved(GridCell::new(5, 4)), "PageDown")
+  dg_assert(g.on_key(key_page_up, page_size=2) == GridKeyOutcome::Moved(GridCell::new(3, 4)), "PageUp")
+  dg_assert(g.on_key(key_home) == GridKeyOutcome::Moved(GridCell::new(3, 0)), "Home")
+  dg_assert(g.on_key(key_end, ctrl_or_meta=true) == GridKeyOutcome::Moved(GridCell::new(9, 4)), "Ctrl+End")
+
+  // Tab at last cell exits end; Shift+Tab at (0,0) exits start; Tab wraps across rows.
+  dg_assert(g.on_key(key_tab) == GridKeyOutcome::ExitedEnd, "Tab exits end")
+  dg_assert(g.on_key(key_home, ctrl_or_meta=true) == GridKeyOutcome::Moved(GridCell::new(0, 0)), "back to origin")
+  dg_assert(g.on_key(key_tab, shift=true) == GridKeyOutcome::ExitedStart, "Shift+Tab exits start")
+  dg_assert(g.on_key(key_end) == GridKeyOutcome::Moved(GridCell::new(0, 4)), "row end")
+  dg_assert(g.on_key(key_tab) == GridKeyOutcome::Moved(GridCell::new(1, 0)), "Tab wraps to next row")
+  dg_assert(g.on_key(key_tab, shift=true) == GridKeyOutcome::Moved(GridCell::new(0, 4)), "Shift+Tab wraps back")
+
+  // Tab / Shift+Tab entry when active_cell() is None enters (0,0) / (rows-1, cols-1).
+  let fresh1 = DataGridCore::new(4, 3)
+  dg_assert(fresh1.on_key(key_tab) == GridKeyOutcome::Moved(GridCell::new(0, 0)), "Tab enters (0,0)")
+  let fresh2 = DataGridCore::new(4, 3)
+  dg_assert(fresh2.on_key(key_tab, shift=true) == GridKeyOutcome::Moved(GridCell::new(3, 2)), "Shift+Tab enters last")
+
+  // Shift+Space selects entire row; Ctrl+Space selects entire column; Escape clears selection.
+  dg_assert(g.on_key(key_space, shift=true) == GridKeyOutcome::SelectionChanged, "Shift+Space")
+  dg_assert(g.cell_range() == Some(GridRange::{ start_row: 0, start_col: 0, end_row: 0, end_col: 4 }), "full row")
+  dg_assert(g.on_key(key_space, ctrl_or_meta=true) == GridKeyOutcome::SelectionChanged, "Ctrl+Space")
+  dg_assert(g.cell_range() == Some(GridRange::{ start_row: 0, start_col: 4, end_row: 9, end_col: 4 }), "full col")
+  dg_assert(g.on_key(key_escape) == GridKeyOutcome::SelectionChanged, "Escape clears selection")
+  dg_assert(g.cell_range() is None, "cleared")
+  dg_assert(g.on_key(key_escape) == GridKeyOutcome::Ignored, "second Escape ignored")
+}
+
+test "datagrid: MultiRow selection, toggle, range, and dimension shrink pruning" {
+  let g = DataGridCore::new(6, 3, selection_mode=GridSelectionMode::MultiRow)
+  dg_assert(g.click_cell(1, 0), "click row 1")
+  dg_assert(dg_int_eq(g.selected_rows(), [1]), "row 1 selected")
+  dg_assert(g.click_cell(4, 1, ctrl_or_meta=true), "Ctrl+click row 4")
+  dg_assert(dg_int_eq(g.selected_rows(), [1, 4]), "rows [1,4]")
+  // Shift-click from anchor 4 to 2 selects [2, 3, 4].
+  dg_assert(g.click_cell(2, 0, shift=true), "Shift+click row 2")
+  dg_assert(dg_int_eq(g.selected_rows(), [2, 3, 4]), "rows [2,3,4]")
+  dg_assert(g.is_row_selected(3) && g.is_cell_selected(3, 2) && !g.is_row_selected(1), "row predicates")
+  dg_assert(!g.is_cell_selected(3, 99) && !g.is_cell_selected(-1, 0), "OOB is_cell_selected false")
+
+  // Plain ArrowDown updates row_anchor so subsequent Shift+Down selects contiguous from new row.
+  dg_assert(g.on_key(key_down) == GridKeyOutcome::Moved(GridCell::new(3, 0)), "plain Down to row 3")
+  dg_assert(g.on_key(key_down, shift=true) == GridKeyOutcome::Moved(GridCell::new(4, 0)), "Shift+Down -> [3,4]")
+  dg_assert(dg_int_eq(g.selected_rows(), [3, 4]), "anchor moved on plain arrow")
+  let _ = g.set_active_cell(2, 0)
+  let _ = g.select_row(2)
+  let _ = g.select_row(4, shift=true)
+
+  // Space toggles active row; select_all selects every row.
+  dg_assert(g.on_key(key_space) == GridKeyOutcome::SelectionChanged, "Space toggles row 2 off")
+  dg_assert(dg_int_eq(g.selected_rows(), [3, 4]), "rows [3,4]")
+  g.select_all()
+  dg_assert(dg_int_eq(g.selected_rows(), [0, 1, 2, 3, 4, 5]), "select_all rows")
+
+  // Shrinking row_count prunes out-of-bounds rows and clamps active cell.
+  let _ = g.set_active_cell(5, 2)
+  g.set_row_count(3)
+  dg_assert(dg_int_eq(g.selected_rows(), [0, 1, 2]), "pruned rows")
+  dg_assert(g.active_cell() == Some(GridCell::new(2, 2)), "clamped active")
+
+  // Shrinking to 0 clears active and selection cleanly.
+  g.set_row_count(0)
+  dg_assert(dg_int_eq(g.selected_rows(), []), "empty rows")
+  dg_assert(g.active_cell() is None, "empty active")
+}
+
+test "datagrid: inline cell edit lifecycle, normalization, and key interception" {
+  let g = DataGridCore::new(
+    4,
+    3,
+    selection_mode=GridSelectionMode::SingleCell,
+    cell_editable=fn(_r : Int, c : Int) -> Bool { c != 0 },
+  )
+  // Column 0 is read-only.
+  dg_assert(!g.is_cell_editable(0, 0) && g.is_cell_editable(0, 1), "editability predicate")
+  dg_assert(!g.start_edit(0, 0, "id-1"), "read-only rejected")
+  let _ = g.set_active_cell(0, 0)
+  dg_assert(g.on_key(key_enter) == GridKeyOutcome::Ignored, "Enter ignored on read-only")
+
+  // Column 1 is editable: Enter requests edit, start_edit with replace_draft sets dirty.
+  let _ = g.set_active_cell(1, 1)
+  dg_assert(g.on_key(key_enter) == GridKeyOutcome::RequestEdit(GridCell::new(1, 1)), "Enter requests edit")
+  dg_assert(g.start_edit(1, 1, "Alice", replace_draft="A"), "start_edit replace_draft")
+  dg_assert(g.is_editing_cell(1, 1) && g.is_edit_dirty(), "editing & dirty")
+
+  // While editing, arrows & Space are ignored so inline text field owns them.
+  dg_assert(g.on_key(key_left) == GridKeyOutcome::Ignored, "Left ignored while editing")
+  dg_assert(g.on_key(key_space) == GridKeyOutcome::Ignored, "Space ignored while editing")
+  // Enter & Tab request commit without clearing draft prematurely.
+  dg_assert(g.on_key(key_enter) == GridKeyOutcome::RequestCommit(GridCell::new(1, 1)), "Enter requests commit")
+  dg_assert(g.on_key(key_tab) == GridKeyOutcome::RequestCommit(GridCell::new(1, 1)), "Tab requests commit")
+
+  // Update draft and commit with trim + cancel_if_unchanged.
+  g.update_edit_draft("  Bob  ")
+  match g.commit_edit(trim=true, cancel_if_empty=true, cancel_if_unchanged=true) {
+    Some((cell, text)) => dg_assert(cell == GridCell::new(1, 1) && text == "Bob", "committed Bob")
+    None => panic("expected commit")
+  }
+  dg_assert(g.editing() is None, "editing cleared")
+
+  // Unchanged after trim cancels commit.
+  dg_assert(g.start_edit(1, 1, "Bob"), "start_edit unchanged")
+  dg_assert(!g.is_edit_dirty(), "not dirty initially")
+  g.update_edit_draft("  Bob  ")
+  dg_assert(g.commit_edit(trim=true, cancel_if_unchanged=true) is None, "unchanged commit cancelled")
+
+  // Escape during edit cancels cleanly.
+  dg_assert(g.start_edit(2, 2, "42"), "start_edit (2,2)")
+  dg_assert(g.on_key(key_escape) == GridKeyOutcome::EditCancelled(GridCell::new(2, 2)), "Escape cancels edit")
+  dg_assert(g.editing() is None && !g.cancel_edit(), "cancel_edit idempotent")
+}
+
+test "datagrid: columns pinning, visibility, resize clamping, and multi-column sort" {
+  let cols : Array[GridColumnSpec] = [
+    GridColumnSpec::new("id", width=80.0, min_width=60.0, max_width=120.0, pin=GridPin::Left, editable=false),
+    GridColumnSpec::new("name", width=180.0, min_width=100.0, max_width=400.0),
+    GridColumnSpec::new("score", width=100.0, min_width=60.0, max_width=200.0),
+    GridColumnSpec::new("actions", width=90.0, pin=GridPin::Right, sortable=false, editable=false),
+    GridColumnSpec::new("hidden_meta", width=120.0, visible=false),
+  ]
+  let g = DataGridCore::with_columns(5, cols)
+  dg_assert(g.col_count() == 4, "4 visible cols")
+  dg_assert(g.pinned_left_width() == 80.0 && g.pinned_right_width() == 90.0, "pinned widths")
+  dg_assert(g.center_axis_sizes().total_size() == 280.0, "center total width")
+
+  // Pinning "score" to Left moves it ahead of "name" in display_columns().
+  dg_assert(g.set_column_pin("score", GridPin::Left), "pin score left")
+  let disp = g.display_columns()
+  dg_assert(
+    disp.length() == 4 && disp[0].id == "id" && disp[1].id == "score" && disp[2].id == "name" && disp[3].id == "actions",
+    "display order Left -> Unpinned -> Right",
+  )
+  dg_assert(g.pinned_left_width() == 180.0, "updated pinned_left_width")
+
+  // Column editable flags follow display order: col 0 (id) false, col 1 (score) true, col 3 (actions) false.
+  dg_assert(!g.is_cell_editable(0, 0) && g.is_cell_editable(0, 1) && !g.is_cell_editable(0, 3), "column editability")
+
+  // Resize clamps to [min_width, max_width] and ignores NaN.
+  dg_assert(g.resize_column("id", 20.0) == 60.0, "resize min clamp")
+  dg_assert(g.resize_column("id", 500.0) == 120.0, "resize max clamp")
+  dg_assert(g.resize_column("id", dmath::nan()) == 120.0, "resize NaN ignored")
+
+  // Hiding or re-pinning columns remaps active inline edit by col_id, or cancels if edited column is hidden!
+  // Current display order: [0:id, 1:score, 2:name, 3:actions]
+  dg_assert(g.start_edit(2, 2, "old_name"), "edit col 2 (name)")
+  // Hide "score" (col 1) -> "name" shifts from col 2 to col 1 without corrupting target column!
+  dg_assert(g.set_column_visible("score", false), "hide score while editing name")
+  dg_assert(g.col_count() == 3 && g.is_editing_cell(2, 1), "editing remapped to new col 1")
+  // Unpin "id" or pin "name" left -> "name" moves to col 0 (ahead of "id" since id is Left -> wait: id is Left, name becomes Left -> [id, name, actions] so still col 1).
+  // Hide "id" (col 0) -> "name" shifts to col 0!
+  dg_assert(g.set_column_visible("id", false), "hide id while editing name")
+  dg_assert(g.col_count() == 2 && g.is_editing_cell(2, 0), "editing remapped to col 0")
+  // Hiding "name" itself cancels the edit cleanly!
+  dg_assert(g.set_column_visible("name", false), "hide edited column name")
+  dg_assert(g.col_count() == 1 && g.editing() is None, "hiding edited col cancels edit")
+  // Restore columns for sort test
+  dg_assert(g.set_column_visible("id", true) && g.set_column_visible("name", true) && g.set_column_visible("score", true), "restore cols")
+
+  // Sorting: non-sortable column ignored; single-column replaces; multi-column stacks priorities.
+  dg_assert(g.toggle_sort("actions").length() == 0, "non-sortable ignored")
+  dg_assert(dg_sort_eq(g.toggle_sort("id"), [GridSortEntry::{ col_id: "id", dir: GridSortDir::Asc }]), "sort id Asc")
+  dg_assert(
+    dg_sort_eq(g.toggle_sort("name", multi=true), [
+      GridSortEntry::{ col_id: "id", dir: GridSortDir::Asc },
+      GridSortEntry::{ col_id: "name", dir: GridSortDir::Asc },
+    ]),
+    "multi-sort appends name",
+  )
+  dg_assert(g.sort_priority_for("id") == Some(0) && g.sort_priority_for("name") == Some(1), "sort priorities")
+  dg_assert(
+    dg_sort_eq(g.toggle_sort("id", multi=true), [
+      GridSortEntry::{ col_id: "id", dir: GridSortDir::Desc },
+      GridSortEntry::{ col_id: "name", dir: GridSortDir::Asc },
+    ]),
+    "cycle id to Desc in place",
+  )
+  dg_assert(
+    dg_sort_eq(g.toggle_sort("id", multi=true), [GridSortEntry::{ col_id: "name", dir: GridSortDir::Asc }]),
+    "cycle id off removes it",
+  )
+  dg_assert(g.sort_dir_for("id") is None && g.sort_priority_for("name") == Some(0), "promoted priority")
+  // set_columns removing "name" prunes its stale sort entry automatically
+  g.set_columns([GridColumnSpec::new("id", width=80.0)])
+  dg_assert(g.sorts().length() == 0, "set_columns pruned removed sort col")
+  g.clear_sorts()
+  dg_assert(g.sorts().length() == 0, "cleared sorts")
+}
+
+test "datagrid: fine-grained reactive signal notifications without spurious wakeups" {
+  let g = DataGridCore::new(5, 5, selection_mode=GridSelectionMode::CellRange)
+  let active_runs = ref_new(0)
+  let sort_runs = ref_new(0)
+  let stop1 = signals::effect(fn() {
+    let _ = g.active_cell()
+    active_runs.v = active_runs.v + 1
+  })
+  let stop2 = signals::effect(fn() {
+    let _ = g.sorts()
+    sort_runs.v = sort_runs.v + 1
+  })
+  dg_assert(active_runs.v == 1 && sort_runs.v == 1, "initial runs")
+
+  // Changing active cell notifies active_runs once; repeating same cell does not re-fire.
+  let _ = g.set_active_cell(1, 2)
+  dg_assert(active_runs.v == 2 && sort_runs.v == 1, "active changed")
+  let _ = g.set_active_cell(1, 2)
+  dg_assert(active_runs.v == 2, "no spurious wakeup on same active")
+
+  // Toggling sort notifies sort_runs without touching active_runs.
+  let _ = g.toggle_sort("col_a")
+  dg_assert(sort_runs.v == 2 && active_runs.v == 2, "sort changed independently")
+
+  stop1()
+  stop2()
+}
