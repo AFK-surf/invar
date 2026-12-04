@@ -151,7 +151,7 @@ test "View::resizes(across=true) rejects column, fixed-width, and lone row nodes
     ra_assert(s.contains("whose width can make no way"), "expected width diagnostic: \{s}")
   }
   ra_assert(faults[0].contains("non-wrapping row with another room-taking sibling"), "column diagnostic reason")
-  ra_assert(faults[1].contains("fixed") || faults[1].contains("own") || faults[1].contains("said"), "fixed-width diagnostic reason: \{faults[1]}")
+  ra_assert(faults[1].contains("it has a width said, not as wide as what it holds comes out"), "fixed-width diagnostic reason: \{faults[1]}")
   ra_assert(faults[2].contains("non-wrapping row with another room-taking sibling"), "lone-row diagnostic reason")
 }
 
@@ -160,6 +160,7 @@ test "View::resizes(across=true) clips horizontally during grow and clears clip 
   let wide = signals::signal(false, same=fn(a, b) { a == b })
   let mut box_v : Option[View] = Option::None
   let mut box_id : Option[NodeId] = Option::None
+  let mut inner_id : Option[NodeId] = Option::None
   let mut now_ms = 0.0
   let t = Tree::new(
     fn(root) {
@@ -170,6 +171,7 @@ test "View::resizes(across=true) clips horizontally during grow and clears clip 
             box_id = Some(b.id())
             let _ = b.height(Live::Is(Some(32.0)))
             let _ = b.box(fn(inner) {
+              inner_id = Some(inner.id())
               let _ = inner
                 .width(Live::By(fn() { if wide.get() { Some(180.0) } else { Some(100.0) } }))
                 .height(Live::Is(Some(16.0)))
@@ -186,6 +188,7 @@ test "View::resizes(across=true) clips horizontally during grow and clears clip 
   let _ = t.frame(400.0, 200.0, now=0.0)
   let bv = match box_v { Some(v) => v, Option::None => { halt::saying("bv"); return } }
   let bid = match box_id { Some(id) => id, Option::None => { halt::saying("bid"); return } }
+  let iid = match inner_id { Some(id) => id, Option::None => { halt::saying("iid"); return } }
 
   let b0 = match t.drawn_of(bid) { Some(p) => p, Option::None => { halt::saying("b0"); return } }
   ra_near(b0.w, 100.0, "rest width before grow")
@@ -202,10 +205,19 @@ test "View::resizes(across=true) clips horizontally during grow and clears clip 
   let b_mid = match t.drawn_of(bid) { Some(p) => p, Option::None => { halt::saying("b_mid"); return } }
   ra_assert(b_mid.w > 100.5 && b_mid.w < 179.5, "mid-flight grow width must be between 100 and 180")
   ra_assert(b_mid.clips && b_mid.clips_self && b_mid.clips_way == 2, "mid-flight grow must clip horizontally (clips_way == 2)")
+  // Descendant resting_in_clip must also clip horizontally to [b_mid.x, b_mid.x + b_mid.w] with open Y
+  let (_, cclip, _) = t.resting_in_clip(iid.at)
+  let (cx0, cy0, cx1, cy1) = cclip
+  ra_near(cx0, b_mid.x, "descendant resting_in_clip left")
+  ra_near(cx1, b_mid.x + b_mid.w, "descendant resting_in_clip right")
+  ra_assert(cy0 < -1.0e8 && cy1 > 1.0e8, "descendant resting_in_clip Y must stay open during horizontal clip")
 
   now_ms = 1200.0
   let _ = t.frame(400.0, 200.0, now=1200.0)
   let b_end = match t.drawn_of(bid) { Some(p) => p, Option::None => { halt::saying("b_end"); return } }
   ra_near(b_end.w, 180.0, "settled grow width")
   ra_assert(!b_end.clips && !b_end.clips_self, "settled grow must clear clip")
+  let (_, eclip, _) = t.resting_in_clip(iid.at)
+  let (ex0, ey0, ex1, ey1) = eclip
+  ra_assert(ex0 < -1.0e8 && ex1 > 1.0e8 && ey0 < -1.0e8 && ey1 > 1.0e8, "settled descendant resting_in_clip must be unclipped")
 }

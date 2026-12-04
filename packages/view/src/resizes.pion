@@ -19,8 +19,8 @@ import "signals"
 // its column's one way (flex's ComeGroup, Tree::come_group_join), in a page's list's foot the list's; alone, as its
 // spec says, else a Move by how far. Come out the same height, nothing, nothing kept: the declaration is of that one
 // commit, dropped by the change's layout whatever came of it. Not declared, a height change is at once, as ever. What
-// it holds is laid out at the size it comes to from the start down a column (or max(natural, wide) along a row via
-// `across=true`, so shrinking centered content stays centered while growing content clips cleanly), shown through it
+// it holds is laid out at the size it comes to from the start down a column (or along a row via `across=true`: at its
+// animated width while shrinking and at its natural width clipped horizontally while growing), shown through it
 // as it goes; what draws a ground by how tall it shows is given that where it is drawn (View::shown_by).
 
 ///|
