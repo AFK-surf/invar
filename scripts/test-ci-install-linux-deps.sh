@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Unit tests for scripts/ci-install-linux-deps.sh cached .deb filtering logic.
+# Unit tests for scripts/ci-install-linux-deps.sh cached .deb filtering and pre-lib bucketing.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -15,7 +15,8 @@ touch \
   "$DEBS/libx11-6_2%3a1.8.7-1build1_amd64.deb" \
   "$DEBS/libkrb5-3_1.22.1-2ubuntu4.3_amd64v3.deb" \
   "$DEBS/libc6_2.39-0ubuntu8.3_amd64.deb" \
-  "$DEBS/libmount1_2.39.3-9ubuntu6.2_amd64.deb" \
+  "$DEBS/libmount1_2.39.3-9ubuntu6.2_amd64v3.deb" \
+  "$DEBS/libmount-dev_2.39.3-9ubuntu6.2_amd64.deb" \
   "$DEBS/lld_1%3a18.0-59~exp2_amd64.deb" \
   "$DEBS/ffmpeg_7%3a6.1.1-3ubuntu5_amd64.deb" \
   "$DEBS/fonts-dejavu-core_2.37-8_all.deb" \
@@ -37,24 +38,25 @@ tilde-new	amd64	1.0~beta1-1	install ok installed
 EOF
 
 OUT="$(bash "$ROOT/scripts/ci-install-linux-deps.sh" --filter-only --debs-dir "$DEBS" --dpkg-status-file "$STATUS" 2>"$TMP_DIR/err.log")"
-NAMES="$(printf '%s\n' "$OUT" | sed 's#.*/##' | sort)"
+PAIRS="$(printf '%s\n' "$OUT" | awk -F'\t' '{sub(".*/", "", $2); print $1 "\t" $2}' | sort)"
 
 EXPECTED="$(cat <<'EOF'
-ffmpeg_7%3a6.1.1-3ubuntu5_amd64.deb
-libmount1_2.39.3-9ubuntu6.2_amd64.deb
-lld_1%3a18.0-59~exp2_amd64.deb
-tilde-new_1.0-1_amd64.deb
-unparseable-custom.deb
+pre	libmount1_2.39.3-9ubuntu6.2_amd64v3.deb
+rest	ffmpeg_7%3a6.1.1-3ubuntu5_amd64.deb
+rest	libmount-dev_2.39.3-9ubuntu6.2_amd64.deb
+rest	lld_1%3a18.0-59~exp2_amd64.deb
+rest	tilde-new_1.0-1_amd64.deb
+rest	unparseable-custom.deb
 EOF
 )"
 
-if [ "$NAMES" != "$EXPECTED" ]; then
-  echo "FAIL: unexpected filtered .deb list:" >&2
-  diff -u <(printf '%s\n' "$EXPECTED") <(printf '%s\n' "$NAMES") >&2 || true
+if [ "$PAIRS" != "$EXPECTED" ]; then
+  echo "FAIL: unexpected filtered .deb buckets:" >&2
+  diff -u <(printf '%s\n' "$EXPECTED") <(printf '%s\n' "$PAIRS") >&2 || true
   exit 1
 fi
 
-grep -q "5/11 to install (6 already installed or newer)" "$TMP_DIR/err.log" || {
+grep -q "6/12 to install (1 pre-libs, 5 main, 6 already installed or newer)" "$TMP_DIR/err.log" || {
   echo "FAIL: unexpected stderr summary:" >&2
   cat "$TMP_DIR/err.log" >&2
   exit 1

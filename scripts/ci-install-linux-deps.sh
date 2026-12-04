@@ -1,8 +1,12 @@
 #!/usr/bin/env bash
-# Install Linux CI native dependencies using cached .deb packages in a single
-# topologically ordered apt-get --no-download pass (skipping already-installed
-# and older versions to avoid redundant unpacks and downgrades), falling back
-# to online apt-get install if the cache is absent or incomplete.
+# Install Linux CI native dependencies using cached .deb packages with dpkg:
+# 1. Pre-filter cached .debs against dpkg-query (skipping identical or newer
+#    installed versions, including amd64v3 -> amd64 mapping).
+# 2. Configure Pre-Depends target libraries first (--no-triggers) so packages
+#    like mount/util-linux unpack cleanly in a single main dpkg pass.
+# 3. If a future distro update adds an unlisted Pre-Depends edge, re-filter and
+#    retry ONLY the remaining uninstalled .debs (1-2 files instead of all ~230),
+#    falling back to online apt-get only if any required package is still missing.
 set -euo pipefail
 
 CACHE_HIT="false"
@@ -41,6 +45,7 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 
+# Emits tab-separated lines: "<bucket>\t<abs_path>" where bucket is "pre" or "rest".
 filter_debs() {
   python3 - "$DEBS_DIR" "$DPKG_STATUS_FILE" <<'PY'
 import glob
@@ -147,16 +152,42 @@ def _ver_ge(inst_ver, deb_ver):
     return _cmp_part(r1, r2) >= 0
 
 
+# Libraries commonly referenced by Pre-Depends (e.g. mount/util-linux -> libmount1/libblkid1/libsmartcols1/libuuid1).
+PRE_PREFIXES = (
+    "libc6",
+    "libgcc-s1",
+    "libstdc++6",
+    "libblkid",
+    "libmount",
+    "libsmartcols",
+    "libuuid",
+    "liblastlog2",
+    "libtinfo",
+    "libudev",
+    "libsystemd",
+    "libpam",
+    "libzstd1",
+    "zlib1g",
+)
+
+
+def _is_pre_lib(pkg):
+    if pkg.endswith("-dev"):
+        return False
+    return any(pkg == p or pkg.startswith(p) for p in PRE_PREFIXES)
+
+
 deb_re = re.compile(r"^([^_]+)_([^_]+)_([^_]+)\.deb$")
 paths = sorted(glob.glob(os.path.join(debs_dir, "*.deb")))
-kept = []
+pre_kept = []
+rest_kept = []
 skipped = 0
 
 for p in paths:
     name = os.path.basename(p)
     m = deb_re.match(name)
     if not m:
-        kept.append(os.path.abspath(p))
+        rest_kept.append(os.path.abspath(p))
         continue
     pkg, raw_ver, arch = m.group(1), m.group(2), m.group(3)
     ver = urllib.parse.unquote(raw_ver)
@@ -170,11 +201,20 @@ for p in paths:
     if inst_ver is not None and _ver_ge(inst_ver, ver):
         skipped += 1
         continue
-    kept.append(os.path.abspath(p))
+    abs_p = os.path.abspath(p)
+    if _is_pre_lib(pkg):
+        pre_kept.append(abs_p)
+    else:
+        rest_kept.append(abs_p)
 
-sys.stderr.write(f"Cached .deb filter: {len(kept)}/{len(paths)} to install ({skipped} already installed or newer)\n")
-for p in kept:
-    sys.stdout.write(p + "\n")
+sys.stderr.write(
+    f"Cached .deb filter: {len(pre_kept) + len(rest_kept)}/{len(paths)} to install "
+    f"({len(pre_kept)} pre-libs, {len(rest_kept)} main, {skipped} already installed or newer)\n"
+)
+for p in pre_kept:
+    sys.stdout.write("pre\t" + p + "\n")
+for p in rest_kept:
+    sys.stdout.write("rest\t" + p + "\n")
 PY
 }
 
@@ -189,28 +229,36 @@ if [ -n "$NICE_LEVEL" ]; then
 fi
 
 if [ "$CACHE_HIT" = "true" ] && ls "$DEBS_DIR"/*.deb >/dev/null 2>&1; then
-  echo "Installing cached .deb packages from $DEBS_DIR (single-pass apt-get --no-download)"
-  FILTERED_DEBS=()
-  while IFS= read -r line; do
-    [ -n "$line" ] && FILTERED_DEBS+=("$line")
+  echo "Installing cached .deb packages from $DEBS_DIR (filtered single-pass dpkg)"
+  PRE_DEBS=()
+  REST_DEBS=()
+  while IFS=$'\t' read -r bucket path; do
+    [ -n "$path" ] || continue
+    if [ "$bucket" = "pre" ]; then
+      PRE_DEBS+=("$path")
+    else
+      REST_DEBS+=("$path")
+    fi
   done < <(filter_debs)
 
-  INSTALL_OK=1
-  if [ "${#FILTERED_DEBS[@]}" -gt 0 ]; then
-    EMPTY_LISTS="$(mktemp -d)"
-    trap 'rm -rf "$EMPTY_LISTS"' EXIT
-    # Isolate apt-get from /var/lib/apt/lists and sources.list so it resolves strictly
-    # against /var/lib/dpkg/status + the local cached .deb set in one topological pass.
-    sudo ${NICE_PREFIX[@]+"${NICE_PREFIX[@]}"} env DEBIAN_FRONTEND=noninteractive \
-      apt-get install -y -q --no-download --no-install-recommends \
-      -o Dir::State::Lists="$EMPTY_LISTS" \
-      -o Dir::Etc::sourcelist=/dev/null \
-      -o Dir::Etc::sourceparts=- \
-      -o Dpkg::Options::="--force-unsafe-io" \
-      -o Dpkg::Options::="--force-confold" \
-      "${FILTERED_DEBS[@]}" || INSTALL_OK=0
-    rm -rf "$EMPTY_LISTS"
-    trap - EXIT
+  DPKG_OK=1
+  if [ "${#PRE_DEBS[@]}" -gt 0 ]; then
+    sudo ${NICE_PREFIX[@]+"${NICE_PREFIX[@]}"} dpkg -i --force-unsafe-io --force-confold --skip-same-version -G --no-triggers "${PRE_DEBS[@]}" || DPKG_OK=0
+  fi
+  if [ "${#REST_DEBS[@]}" -gt 0 ]; then
+    if ! sudo ${NICE_PREFIX[@]+"${NICE_PREFIX[@]}"} dpkg -i --force-unsafe-io --force-confold --skip-same-version -G "${REST_DEBS[@]}"; then
+      # Retry ONLY the handful of .debs still not installed (e.g. an unlisted Pre-Depends edge).
+      RETRY_DEBS=()
+      while IFS=$'\t' read -r _bucket path; do
+        [ -n "$path" ] && RETRY_DEBS+=("$path")
+      done < <(filter_debs)
+      if [ "${#RETRY_DEBS[@]}" -gt 0 ]; then
+        echo "Retrying ${#RETRY_DEBS[@]} remaining .deb package(s)"
+        sudo ${NICE_PREFIX[@]+"${NICE_PREFIX[@]}"} dpkg -i --force-unsafe-io --force-confold --skip-same-version -G "${RETRY_DEBS[@]}" || DPKG_OK=0
+      fi
+    fi
+  elif [ "${#PRE_DEBS[@]}" -gt 0 ]; then
+    sudo ${NICE_PREFIX[@]+"${NICE_PREFIX[@]}"} dpkg --triggers-only -a || DPKG_OK=0
   fi
 
   APT_OK=1
@@ -221,8 +269,8 @@ if [ "$CACHE_HIT" = "true" ] && ls "$DEBS_DIR"/*.deb >/dev/null 2>&1; then
     fi
   done
 
-  if [ "$INSTALL_OK" -ne 1 ] || [ "$APT_OK" -ne 1 ]; then
-    echo "Cached .deb install incomplete (install_ok=$INSTALL_OK, apt_ok=$APT_OK); falling back to online apt-get install"
+  if [ "$DPKG_OK" -ne 1 ] || [ "$APT_OK" -ne 1 ]; then
+    echo "Cached .deb install incomplete (dpkg_ok=$DPKG_OK, apt_ok=$APT_OK); falling back to online apt-get install"
     sudo env DEBIAN_FRONTEND=noninteractive apt-get update -q
     # shellcheck disable=SC2086
     sudo env DEBIAN_FRONTEND=noninteractive apt-get install -f -y -q --no-install-recommends \
