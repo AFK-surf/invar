@@ -379,16 +379,26 @@ public final class NativeViews {
         final java.util.ArrayList<String> scripts = new java.util.ArrayList<>();
         /** Whether the page there is one scripts run in: loaded, or said something since it started (main thread). */
         boolean there;
-        /** A page grabbed (PNG), and how that stands (0 none asked, 1 grabbing, 2 here, -1 failed), as a video's. */
-        volatile byte[] still = new byte[0];
-        volatile int stillState;
-        volatile int grabGen;
+        /** A frame or page grabbed, generation-guarded across main/worker/GL/app threads. */
+        final GrabState grab = new GrabState();
 
         void cancelGrab() {
-            if (stillState == 1) {
-                grabGen++;
-                stillState = 0;
+            grab.cancel();
+        }
+
+        void commitGrab(int gen, byte[] bytes, String okLog) {
+            if (closed) return;
+            int res = grab.commit(gen, bytes);
+            if (res == 1) {
+                if (okLog != null) Host.log(okLog);
+                Native.tell(Native.OUTSIDE_GRAB, id, 1);
+            } else if (res == -1) {
+                Native.tell(Native.OUTSIDE_GRAB, id, -1);
             }
+        }
+
+        void finishGrab(int gen, byte[] bytes, String okLog) {
+            Host.main.post(() -> commitGrab(gen, bytes, okLog));
         }
 
         void say(String json) {
@@ -448,13 +458,10 @@ public final class NativeViews {
 
         /** What its page shows now, at its view's size, as a PNG (main thread): `still` once it is drawn. */
         void grabPage() {
-            final int gen = ++grabGen;
-            stillState = 1;
-            still = new byte[0];
+            final int gen = grab.begin();
             WebView w = web;
             if (w == null || w.getWidth() == 0 || w.getHeight() == 0) {
-                stillState = -1;
-                Native.tell(Native.OUTSIDE_GRAB, id, -1);
+                commitGrab(gen, null, null);
                 return;
             }
             Bitmap b = null;
@@ -465,34 +472,26 @@ public final class NativeViews {
                 new Thread(() -> {
                     byte[] bytes = null;
                     try {
-                        ByteArrayOutputStream out = new ByteArrayOutputStream();
-                        if (bmp.compress(Bitmap.CompressFormat.PNG, 100, out)) {
-                            bytes = out.toByteArray();
+                        if (grab.isCurrent(gen)) {
+                            ByteArrayOutputStream out = new ByteArrayOutputStream();
+                            if (bmp.compress(Bitmap.CompressFormat.PNG, 100, out)) {
+                                bytes = out.toByteArray();
+                            }
                         }
                     } catch (Throwable e) {
                         Host.log("view " + id + ": page not grabbed: " + e);
                     } finally {
                         bmp.recycle();
                     }
-                    if (gen != grabGen || closed) return;
-                    if (bytes != null) {
-                        still = bytes;
-                        stillState = 2;
-                        Host.log("view " + id + ": page grabbed (" + still.length + " bytes)");
-                        Native.tell(Native.OUTSIDE_GRAB, id, 1);
-                    } else {
-                        stillState = -1;
-                        Native.tell(Native.OUTSIDE_GRAB, id, -1);
-                    }
+                    final byte[] got = bytes;
+                    final String log = got != null ? "view " + id + ": page grabbed (" + got.length + " bytes)" : null;
+                    finishGrab(gen, got, log);
                 }, "mbui-grab").start();
                 b = null;
             } catch (Throwable e) {
                 if (b != null) b.recycle();
                 Host.log("view " + id + ": page not grabbed: " + e);
-                if (gen == grabGen && !closed) {
-                    stillState = -1;
-                    Native.tell(Native.OUTSIDE_GRAB, id, -1);
-                }
+                commitGrab(gen, null, null);
             }
         }
     }
@@ -931,6 +930,7 @@ public final class NativeViews {
             return;
         }
         v.closed = true;
+        v.grab.close();
         Host.log("view " + id + ": closed (" + (long) v.bytes + " bytes given)");
         // (those its own reader reads stopped: the app stops its own as the view closes)
         if (v instanceof Video) {
@@ -1283,9 +1283,9 @@ public final class NativeViews {
         NView v = views.get(id);
         if (v instanceof Video) {
             Video vid = (Video) v;
-            return what == 1 ? vid.frames : Integer.toString(vid.stillState);
+            return what == 1 ? vid.frames : Integer.toString(vid.grab.state());
         }
-        if (v != null && v.kind != 1 && what == 2) return Integer.toString(v.stillState);
+        if (v != null && v.kind != 1 && what == 2) return Integer.toString(v.grab.state());
         return null;
     }
 
@@ -1293,17 +1293,7 @@ public final class NativeViews {
     static byte[] still(int id) {
         NView v = views.get(id);
         if (v == null) return new byte[0];
-        if (v instanceof Video) {
-            Video vid = (Video) v;
-            byte[] b = vid.still;
-            vid.still = new byte[0];
-            if (vid.stillState == 2) vid.stillState = 0;
-            return b;
-        }
-        byte[] b = v.still;
-        v.still = new byte[0];
-        if (v.stillState == 2) v.stillState = 0;
-        return b;
+        return v.grab.takeStill();
     }
 
     /**
@@ -1571,18 +1561,6 @@ public final class NativeViews {
         /** When each frame of its video starts (ms, comma between, in time order): null not read yet, "" none to read. */
         volatile String frames;
         volatile boolean framesAsked;
-        /** A frame grabbed (PNG): its bytes once taken, how that stands (0 none asked, 1 grabbing, 2 here, -1 failed). */
-        volatile byte[] still = new byte[0];
-        volatile int stillState;
-        volatile int grabGen;
-
-        @Override
-        void cancelGrab() {
-            if (stillState == 1) {
-                grabGen++;
-                stillState = 0;
-            }
-        }
 
         Video(int id, String type) {
             super(id, 1);
@@ -2061,9 +2039,7 @@ public final class NativeViews {
          * (CI's, 10 s seen) had it give none at random (mbui-host-android 43901247938, 44250621232).
          */
         void grab(double ms) {
-            final int gen = ++grabGen;
-            stillState = 1;
-            still = new byte[0];
+            final int gen = grab.begin();
             try {
                 new Thread(() -> {
                     Bitmap b = null;
@@ -2082,11 +2058,11 @@ public final class NativeViews {
                     }
                     byte[] bytes = null;
                     try {
-                        if (b == null && !closed && gen == grabGen) {
+                        if (b == null && grab.isCurrent(gen)) {
                             b = grabByCodec(ms);
                             how = " via codec";
                         }
-                        if (gen != grabGen || closed) return;
+                        if (!grab.isCurrent(gen)) return;
                         if (b == null) throw new IOException("no frame at " + ms + " ms");
                         ByteArrayOutputStream out = new ByteArrayOutputStream();
                         if (!b.compress(Bitmap.CompressFormat.PNG, 100, out)) {
@@ -2098,23 +2074,15 @@ public final class NativeViews {
                     } finally {
                         if (b != null) b.recycle();
                     }
-                    if (gen != grabGen || closed) return;
-                    if (bytes != null) {
-                        still = bytes;
-                        stillState = 2;
-                        Host.log("view " + id + ": frame at " + ms + " ms grabbed" + how + " (" + still.length + " bytes)");
-                        Native.tell(Native.OUTSIDE_GRAB, id, 1);
-                    } else {
-                        stillState = -1;
-                        Native.tell(Native.OUTSIDE_GRAB, id, -1);
-                    }
+                    final byte[] got = bytes;
+                    final String log = got != null
+                            ? "view " + id + ": frame at " + ms + " ms grabbed" + how + " (" + got.length + " bytes)"
+                            : null;
+                    finishGrab(gen, got, log);
                 }, "mbui-grab").start();
             } catch (Throwable e) {
                 Host.log("view " + id + ": frame not grabbed: " + e);
-                if (gen == grabGen && !closed) {
-                    stillState = -1;
-                    Native.tell(Native.OUTSIDE_GRAB, id, -1);
-                }
+                commitGrab(gen, null, null);
             }
         }
 
@@ -2271,18 +2239,18 @@ public final class NativeViews {
          * As the app's Android app keeps the frame a video was left at.
          */
         void grabShown(double side) {
-            final int gen = ++grabGen;
-            stillState = 1;
-            still = new byte[0];
+            final int gen = grab.begin();
             Picture p = picture;
+            // Fail open immediately when the host view is absent (required in ONE mode where
+            // MBView.toRender drops runnables, and avoids stalling detached non-ONE views).
             if (p == null || framed <= 0 || nw <= 0 || nh <= 0 || Host.view == null) {
-                grabbedShown(gen, null, 0, 0);
+                commitGrab(gen, null, null);
                 return;
             }
             double k = Math.min(1.0, side / Math.max(nw, nh));
             int gw = Math.max(1, (int) Math.round(nw * k)), gh = Math.max(1, (int) Math.round(nh * k));
             MBView.toRender(() -> {
-                if (gen != grabGen || closed) return;
+                if (!grab.isCurrent(gen)) return;
                 Bitmap b = null;
                 try {
                     b = p.read();
@@ -2295,13 +2263,12 @@ public final class NativeViews {
 
         /** The frame shown, read (null: none), made a JPEG of `gw` × `gh` on a thread of its own. */
         private void grabbedShown(int gen, Bitmap b, int gw, int gh) {
-            if (gen != grabGen || closed) {
+            if (!grab.isCurrent(gen)) {
                 if (b != null) b.recycle();
                 return;
             }
             if (b == null) {
-                stillState = -1;
-                Native.tell(Native.OUTSIDE_GRAB, id, -1);
+                finishGrab(gen, null, null);
                 return;
             }
             try {
@@ -2309,10 +2276,12 @@ public final class NativeViews {
                     Bitmap shot = null;
                     byte[] bytes = null;
                     try {
-                        shot = Bitmap.createScaledBitmap(b, gw, gh, true);
-                        ByteArrayOutputStream out = new ByteArrayOutputStream();
-                        if (shot.compress(Bitmap.CompressFormat.JPEG, 90, out)) {
-                            bytes = out.toByteArray();
+                        if (grab.isCurrent(gen)) {
+                            shot = Bitmap.createScaledBitmap(b, gw, gh, true);
+                            ByteArrayOutputStream out = new ByteArrayOutputStream();
+                            if (shot.compress(Bitmap.CompressFormat.JPEG, 90, out)) {
+                                bytes = out.toByteArray();
+                            }
                         }
                     } catch (Throwable e) {
                         Host.log("view " + id + ": the frame shown not grabbed: " + e);
@@ -2320,24 +2289,16 @@ public final class NativeViews {
                         if (shot != null && shot != b) shot.recycle();
                         b.recycle();
                     }
-                    if (gen != grabGen || closed) return;
-                    if (bytes != null) {
-                        still = bytes;
-                        stillState = 2;
-                        Host.log("view " + id + ": the frame shown grabbed (" + still.length + " bytes)");
-                        Native.tell(Native.OUTSIDE_GRAB, id, 1);
-                    } else {
-                        stillState = -1;
-                        Native.tell(Native.OUTSIDE_GRAB, id, -1);
-                    }
+                    final byte[] got = bytes;
+                    final String log = got != null
+                            ? "view " + id + ": the frame shown grabbed (" + got.length + " bytes)"
+                            : null;
+                    finishGrab(gen, got, log);
                 }, "mbui-grab").start();
             } catch (Throwable e) {
                 b.recycle();
                 Host.log("view " + id + ": the frame shown not grabbed: " + e);
-                if (gen == grabGen && !closed) {
-                    stillState = -1;
-                    Native.tell(Native.OUTSIDE_GRAB, id, -1);
-                }
+                finishGrab(gen, null, null);
             }
         }
 
@@ -2467,10 +2428,8 @@ public final class NativeViews {
             }
             if (player == null) {
                 if (op == 21 || op == 22) {
-                    grabGen++;
-                    still = new byte[0];
-                    stillState = -1;
-                    Native.tell(Native.OUTSIDE_GRAB, id, -1);
+                    int gen = grab.begin();
+                    commitGrab(gen, null, null);
                 }
                 return;
             }
@@ -2511,7 +2470,7 @@ public final class NativeViews {
 
         @Override
         void destroy() {
-            grabGen++;
+            grab.close();
             Host.main.removeCallbacks(tick);
             // its readers and keepers woken: the view is closed (the app stops its reads as it closes it)
             for (Read r : waiting.values()) {
@@ -2787,7 +2746,7 @@ public final class NativeViews {
 
         @Override
         void destroy() {
-            grabGen++;
+            grab.close();
             if (web != null) {
                 clip.removeView(web);
                 web.destroy();
@@ -3119,7 +3078,7 @@ public final class NativeViews {
 
         @Override
         void destroy() {
-            grabGen++;
+            grab.close();
             for (Req q : reqs.values()) {
                 synchronized (q) {
                     q.failed = true;

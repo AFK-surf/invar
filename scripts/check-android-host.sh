@@ -77,6 +77,7 @@ if [ -n "$JAVAC_BIN" ]; then
     android/app/src/main/java/dev/invar/ThemePrefs.java \
     android/app/src/main/java/dev/invar/GalleryTopN.java \
     android/app/src/main/java/dev/invar/ImageUploadQueue.java \
+    android/app/src/main/java/dev/invar/GrabState.java \
     android/pacer/FramePacerTest.java \
     android/pacer/FrameSchedulerPropertyTest.java \
     android/ime/ImeRequestTest.java \
@@ -93,7 +94,8 @@ if [ -n "$JAVAC_BIN" ]; then
     android/updates/UpdatesQueueTest.java \
     android/notices/NoticesQueueTest.java \
     android/theme/ThemePrefsTest.java \
-    android/gallery/GalleryTopNTest.java
+    android/gallery/GalleryTopNTest.java \
+    android/grab/GrabStateTest.java
   "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.FramePacerTest
   "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.FrameSchedulerPropertyTest
   "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.ImeRequestTest
@@ -111,6 +113,7 @@ if [ -n "$JAVAC_BIN" ]; then
   "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.NoticesQueueTest
   "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.ThemePrefsTest
   "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.GalleryTopNTest
+  "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.GrabStateTest
 
   API_TEST_OUT="$(mktemp -d /tmp/invar-android-api-tests.XXXXXX)"
   TMP_DIRS+=("$API_TEST_OUT")
