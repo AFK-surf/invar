@@ -12,6 +12,8 @@
 #include <unistd.h>
 #endif
 
+#include "film_bridge.h"
+
 typedef uint16_t *moonbit_string_t;
 
 extern moonbit_string_t pion_mb_str_from_utf8(const char *utf8, int64_t byte_len);

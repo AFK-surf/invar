@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #ifdef _WIN32
 #include <direct.h>
 #define RMDIR _rmdir
@@ -14,12 +15,14 @@
 #define RMDIR rmdir
 #endif
 
+#include "film_bridge.h"
 #include "moonbit.h"
 
 // Minimal runtime string stubs matching packages/host/compat/moonbit.h layout.
 moonbit_string_t moonbit_make_string_raw(int32_t size) {
   int32_t n = size > 0 ? size : 0;
   uint32_t *hdr = (uint32_t *)calloc(1, 2 * sizeof(uint32_t) + (size_t)(n + 1) * sizeof(uint16_t));
+  if (!hdr) abort();
   hdr[0] = (uint32_t)n;
   hdr[1] = 1u;
   return (moonbit_string_t)(hdr + 2);
@@ -44,32 +47,6 @@ void moonbit_decref(void *p) {
   free(hdr);
 }
 
-// All 22 extern "C" symbols referenced by packages/film/src/film_native.pion.
-extern int32_t pion_film_supported(void);
-extern void pion_film_set_view(double w, double h, double scale);
-extern void pion_film_dirty(double x, double y, double w, double h);
-extern double pion_film_now_ms(void);
-extern void pion_film_spin(double ms);
-extern int32_t pion_film_open(const char *path, int64_t path_len, int32_t w, int32_t h, int32_t fps);
-extern int32_t pion_film_draw(const double *inst, int32_t count, double r, double g, double b);
-extern int32_t pion_film_put(int32_t k);
-extern int32_t pion_film_close(int32_t frames);
-extern int32_t pion_film_finish(int32_t publish);
-extern int32_t pion_film_snapshot(const char *path, int64_t path_len, int32_t transparent);
-extern int32_t pion_film_snapshot_inst(const double *inst, int32_t count, double r, double g, double b,
-                                       int32_t transparent, int32_t async_write, const char *path, int64_t path_len);
-extern int32_t pion_film_flush_snapshots(void);
-extern int32_t pion_film_png_pair(const uint8_t *bgra, int32_t w, int32_t h, const char *fast_path, int64_t fast_len,
-                                  const char *ref_path, int64_t ref_len);
-extern int32_t pion_film_snapshot_reference(const char *path, int64_t path_len, int32_t transparent);
-extern int32_t pion_film_png_verify_strict(const char *path, int64_t path_len);
-extern void pion_film_say(const char *msg, int64_t msg_len);
-extern int64_t pion_film_file_size(const char *path, int64_t path_len);
-extern int64_t pion_film_read_file(const char *path, int64_t path_len, uint8_t *out, int64_t cap);
-extern int32_t pion_film_pid(void);
-extern int32_t pion_film_remove_file(const char *path, int64_t path_len);
-extern int32_t pion_film_ensure_parent_dir(const char *path, int64_t path_len);
-
 static int failed;
 #define CHECK(c)                                                      \
   do {                                                                \
@@ -80,7 +57,7 @@ static int failed;
   } while (0)
 
 int main(void) {
-  // 1. Verify stubbed film_none.c contract through film_bridge.c.
+  // 1. Verify stubbed film_none.c contract through film_bridge.c (all 22 pion_film_* externs).
   CHECK(pion_film_supported() == 0);
   pion_film_set_view(640.0, 480.0, 2.0);
   pion_film_dirty(0.0, 0.0, 10.0, 10.0);
@@ -122,17 +99,8 @@ int main(void) {
   snprintf(conflict_path, sizeof conflict_path, "%s/child.bin", file_path);
 
   CHECK(pion_film_ensure_parent_dir(file_path, (int64_t)strlen(file_path)) == 1);
-  // Second call exercises the EEXIST -> _stat/_S_IFDIR branch.
+  // Second call exercises the EEXIST -> stat/S_IFDIR branch.
   CHECK(pion_film_ensure_parent_dir(file_path, (int64_t)strlen(file_path)) == 1);
-
-#ifdef _WIN32
-  char win_dir_c[512];
-  char win_file[512];
-  snprintf(win_dir_c, sizeof win_dir_c, "%s\\win_c", root_dir);
-  snprintf(win_file, sizeof win_file, "%s\\shot.bin", win_dir_c);
-  CHECK(pion_film_ensure_parent_dir(win_file, (int64_t)strlen(win_file)) == 1);
-  CHECK(pion_film_ensure_parent_dir(win_file, (int64_t)strlen(win_file)) == 1);
-#endif
 
   const char payload[] = "invar-film-bridge-ok";
   FILE *f = fopen(file_path, "wb");
@@ -156,12 +124,50 @@ int main(void) {
   CHECK(pion_film_remove_file(file_path, (int64_t)strlen(file_path)) == 0);
   CHECK(pion_film_file_size(file_path, (int64_t)strlen(file_path)) == -1);
 
+  CHECK(RMDIR(dir_b) == 0);
+  CHECK(RMDIR(dir_a) == 0);
+  CHECK(RMDIR(root_dir) == 0);
+
 #ifdef _WIN32
-  RMDIR(win_dir_c);
+  // 3. Windows backslash-only multi-level path (two brand-new nested dirs under an uncreated root)
+  // so both intermediate '\\' splitting and last_bsep selection are strictly verified on disk.
+  char win_tmp[512];
+  snprintf(win_tmp, sizeof win_tmp, "%s", tmp);
+  for (char *p = win_tmp; *p; p++) {
+    if (*p == '/') *p = '\\';
+  }
+  size_t wlen = strlen(win_tmp);
+  while (wlen > 1 && win_tmp[wlen - 1] == '\\' && !(wlen == 3 && win_tmp[1] == ':')) {
+    win_tmp[--wlen] = '\0';
+  }
+
+  char win_root[512];
+  char win_dir_c[512];
+  char win_dir_d[512];
+  char win_file[512];
+  snprintf(win_root, sizeof win_root, "%s\\invar_film_win_%d", win_tmp, (int)pid);
+  snprintf(win_dir_c, sizeof win_dir_c, "%s\\win_c", win_root);
+  snprintf(win_dir_d, sizeof win_dir_d, "%s\\win_d", win_dir_c);
+  snprintf(win_file, sizeof win_file, "%s\\shot.bin", win_dir_d);
+
+  CHECK(pion_film_ensure_parent_dir(win_file, (int64_t)strlen(win_file)) == 1);
+  CHECK(pion_film_ensure_parent_dir(win_file, (int64_t)strlen(win_file)) == 1);
+
+  struct _stat st;
+  CHECK(_stat(win_dir_d, &st) == 0 && (st.st_mode & _S_IFDIR) != 0);
+
+  FILE *wf = fopen(win_file, "wb");
+  CHECK(wf != NULL);
+  if (wf) {
+    CHECK(fwrite(payload, 1, sizeof payload - 1, wf) == sizeof payload - 1);
+    fclose(wf);
+  }
+  CHECK(pion_film_file_size(win_file, (int64_t)strlen(win_file)) == (int64_t)(sizeof payload - 1));
+  CHECK(pion_film_remove_file(win_file, (int64_t)strlen(win_file)) == 1);
+  CHECK(RMDIR(win_dir_d) == 0);
+  CHECK(RMDIR(win_dir_c) == 0);
+  CHECK(RMDIR(win_root) == 0);
 #endif
-  RMDIR(dir_b);
-  RMDIR(dir_a);
-  RMDIR(root_dir);
 
   if (failed) return 1;
   printf("win_film_bridge_test: ok\n");
