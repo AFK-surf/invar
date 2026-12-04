@@ -6293,6 +6293,65 @@ static void gl_layer_destroy(int32_t id) {
   }
 }
 
+static int32_t gl_layer_read_rgba(int32_t id, uint8_t *out, int32_t max_len) {
+  if (id <= 0 || !out || max_len <= 0) return 0;
+  MBOffLayer *L = NULL;
+  for (int i = 0; i < gl_layers_n; i++) {
+    if (gl_layers[i].id == id) {
+      L = &gl_layers[i];
+      break;
+    }
+  }
+  if (!L || !L->fb || L->pw <= 0 || L->ph <= 0) return 0;
+  int w = L->pw, h = L->ph;
+  if ((size_t)w > (size_t)INT32_MAX / 4u / (size_t)h) return 0;
+  size_t row_bytes = (size_t)w * 4u;
+  size_t need = row_bytes * (size_t)h;
+  if ((size_t)max_len < need) return 0;
+
+  GLint prev_rfb = 0, prev_align = 4;
+  glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &prev_rfb);
+  glGetIntegerv(GL_PACK_ALIGNMENT, &prev_align);
+  glBindFramebuffer(GL_READ_FRAMEBUFFER, L->fb);
+  glPixelStorei(GL_PACK_ALIGNMENT, 1);
+  while (glGetError() != GL_NO_ERROR) {}
+
+  int ok = 0;
+  if (L->is_f16) {
+    float *tmp = (float *)malloc(need * sizeof(float));
+    if (tmp) {
+      glReadPixels(0, 0, w, h, GL_RGBA, GL_FLOAT, tmp);
+      if (glGetError() == GL_NO_ERROR) {
+        for (int y = 0; y < h; y++) {
+          const float *s = tmp + (size_t)(h - 1 - y) * row_bytes;
+          uint8_t *d = out + (size_t)y * row_bytes;
+          for (size_t i = 0; i < row_bytes; i++) {
+            float v = s[i];
+            d[i] = !(v > 0.0f) ? 0 : (v >= 1.0f ? 255 : (uint8_t)(v * 255.0f + 0.5f));
+          }
+        }
+        ok = 1;
+      }
+      free(tmp);
+    }
+  } else {
+    uint8_t *tmp = (uint8_t *)malloc(need);
+    if (tmp) {
+      glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, tmp);
+      if (glGetError() == GL_NO_ERROR) {
+        for (int y = 0; y < h; y++) {
+          memcpy(out + (size_t)y * row_bytes, tmp + (size_t)(h - 1 - y) * row_bytes, row_bytes);
+        }
+        ok = 1;
+      }
+      free(tmp);
+    }
+  }
+  glPixelStorei(GL_PACK_ALIGNMENT, prev_align > 0 ? prev_align : 4);
+  glBindFramebuffer(GL_READ_FRAMEBUFFER, (GLuint)prev_rfb);
+  return ok ? (int32_t)need : 0;
+}
+
 // GLES3 FBOs have Y=0 at the bottom, whereas callers supply top-down UV coordinates for kind == 4 / 17 layer samples.
 static void flip_layer_uvs(float *buf, int32_t count) {
   for (int32_t i = 0; i < count; i++) {

@@ -1233,6 +1233,16 @@ export function attachHostBridge(rt, perfHooks = {}) {
       const H = host();
       if (H && H.layerDestroy) H.layerDestroy(id | 0);
     },
+    mb_web_layer_read_rgba(id, outPtr, maxLen) {
+      const H = host();
+      const n = maxLen | 0;
+      const p = Number(outPtr);
+      if (!H || !H.layerReadRgba || (id | 0) <= 0 || !p || n <= 0) return 0;
+      const mem = rt.getMemory();
+      if (!mem || p < 0 || p + n > mem.buffer.byteLength) return 0;
+      const dst = new Uint8Array(mem.buffer, p, n);
+      return H.layerReadRgba(id | 0, dst) | 0;
+    },
     mb_web_shader_create(id, glslPtr, glslLen) {
       const H = host();
       if (!H || !H.shaderCreate) return 0;

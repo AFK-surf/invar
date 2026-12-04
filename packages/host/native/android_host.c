@@ -722,6 +722,8 @@ static int32_t gl_sync_run(void) {
       return gl_shader_run(sync_ask.id, a->target_layer_id, a->pw, a->ph, a->uniforms, a->n_uniforms, a->tex_ids,
                            a->n_tex, a->flags);
     }
+    case 9:
+      return gl_layer_read_rgba(sync_ask.id, (uint8_t *)sync_ask.out, sync_ask.count);
   }
   return 0;
 }
@@ -3023,6 +3025,11 @@ int32_t mb_host_layer_render(int32_t id, int32_t pw, int32_t ph, double scale, c
 
 void mb_host_layer_destroy(int32_t id) {
   (void)gl_sync(5, id, NULL, 0, 0, 0, 0, 0, 0, 0, 0, 0, NULL);
+}
+
+int32_t mb_host_layer_read_rgba(int32_t id, uint8_t *out, int32_t max_len) {
+  if (id <= 0 || !out || max_len <= 0) return 0;
+  return gl_sync(9, id, NULL, max_len, 0, 0, 0, 0, 0, 0, 0, 0, out);
 }
 
 int32_t mb_host_shader_create(int32_t id, const char *msl, const char *glsl, const char *hlsl) {

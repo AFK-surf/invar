@@ -5692,6 +5692,47 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     slotsForget(LAYER_TEX + id);
     cvOk = false;
   };
+  H.layerReadRgba = (id, dst) => {
+    if (!gl || (id | 0) <= 0 || !dst || !dst.byteLength) return 0;
+    const L = layers.get(id | 0);
+    if (!L || !L.fb || L.w <= 0 || L.h <= 0) return 0;
+    const w = L.w | 0, h = L.h | 0;
+    const rowBytes = w * 4;
+    const need = rowBytes * h;
+    if (need <= 0 || dst.byteLength < need) return 0;
+    const prevReadFb = gl.getParameter(gl.READ_FRAMEBUFFER_BINDING);
+    const prevAlign = gl.getParameter(gl.PACK_ALIGNMENT);
+    try {
+      gl.bindFramebuffer(gl.READ_FRAMEBUFFER, L.fb);
+      gl.pixelStorei(gl.PACK_ALIGNMENT, 1);
+      while (gl.getError() !== gl.NO_ERROR) {}
+      if (L.isF16) {
+        const tmp = new Float32Array(need);
+        gl.readPixels(0, 0, w, h, gl.RGBA, gl.FLOAT, tmp);
+        if (gl.getError() !== gl.NO_ERROR) return 0;
+        for (let y = 0; y < h; y++) {
+          const srcOff = (h - 1 - y) * rowBytes;
+          const dstOff = y * rowBytes;
+          for (let i = 0; i < rowBytes; i++) {
+            const v = tmp[srcOff + i];
+            dst[dstOff + i] = !(v > 0) ? 0 : (v >= 1 ? 255 : Math.round(v * 255));
+          }
+        }
+      } else {
+        const tmp = new Uint8Array(need);
+        gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, tmp);
+        if (gl.getError() !== gl.NO_ERROR) return 0;
+        for (let y = 0; y < h; y++) {
+          const srcOff = (h - 1 - y) * rowBytes;
+          dst.set(tmp.subarray(srcOff, srcOff + rowBytes), y * rowBytes);
+        }
+      }
+      return need;
+    } finally {
+      gl.pixelStorei(gl.PACK_ALIGNMENT, prevAlign || 4);
+      gl.bindFramebuffer(gl.READ_FRAMEBUFFER, prevReadFb);
+    }
+  };
 
   const CUSTOM_VS = `#version 300 es
 void main() {

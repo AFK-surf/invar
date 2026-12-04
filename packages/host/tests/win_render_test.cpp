@@ -1518,10 +1518,40 @@ static int run_warp_smoke(void) {
               1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0);
     q[20] = (double)(MB_LAYER_TEX + LB);
     int d_ok = render_rgba(q, 1, 0.0, 0.0, 0.0, 2.0, W, H, pbuf);
+
+    // Direct GPU layer readback (BGRA8 -> RGBA8 on LB and RGBA16F -> clamped RGBA8 on LA).
+    int rb_ok = 0;
+    {
+      size_t need = (size_t)160 * 120 * 4u;
+      uint8_t *rb = (uint8_t *)calloc(need, 1);
+      if (rb) {
+        int short_rej = (mb_host_layer_read_rgba(LB, rb, (int32_t)(need - 1)) == 0);
+        int b_n = mb_host_layer_read_rgba(LB, rb, (int32_t)need);
+        const uint8_t *b_tl = rb + ((size_t)12 * 160u + 16u) * 4u;
+        const uint8_t *b_tr = rb + ((size_t)12 * 160u + 144u) * 4u;
+        const uint8_t *b_bl = rb + ((size_t)108 * 160u + 16u) * 4u;
+        int b_px = (b_n == (int32_t)need) &&
+                   (b_tl[0] >= 120 && b_tl[0] <= 136 && b_tl[1] >= 120 && b_tl[1] <= 136 && b_tl[2] <= 40 && b_tl[3] == 255) &&
+                   (b_tr[2] >= 215 && b_bl[1] >= 215);
+        int a_n = mb_host_layer_read_rgba(LA, rb, (int32_t)need);
+        const uint8_t *a_tl = rb + ((size_t)12 * 160u + 16u) * 4u;
+        const uint8_t *a_bl = rb + ((size_t)108 * 160u + 16u) * 4u;
+        int a_px = (a_n == (int32_t)need) &&
+                   (a_tl[0] == 0 && a_tl[1] >= 58 && a_tl[1] <= 70 && a_tl[2] <= 40 && a_tl[3] <= 40) &&
+                   (a_bl[0] == 0 && a_bl[3] >= 215);
+        rb_ok = short_rej && b_px && a_px;
+        free(rb);
+      }
+    }
+
     mb_host_shader_destroy(11);
     mb_host_shader_destroy(12);
     mb_host_layer_destroy(LA);
     mb_host_layer_destroy(LB);
+    {
+      uint8_t tiny[4];
+      rb_ok &= (mb_host_layer_read_rgba(LB, tiny, 4) == 0);
+    }
 
     auto at_p = [&](int px, int py) -> const uint8_t * {
       return pbuf + ((size_t)py * (size_t)W + (size_t)px) * 4u;
@@ -1529,12 +1559,12 @@ static int run_warp_smoke(void) {
     const uint8_t *p_tl = at_p(16, 12);
     const uint8_t *p_tr = at_p(144, 12);
     const uint8_t *p_bl = at_p(16, 108);
-    int v19_ok = bad_ok && c1 && c2 && r1 && alias_ok && r2 && d_ok &&
+    int v19_ok = bad_ok && c1 && c2 && r1 && alias_ok && r2 && d_ok && rb_ok &&
                  (p_tl[0] >= 120 && p_tl[0] <= 136 && p_tl[1] >= 120 && p_tl[1] <= 136 && p_tl[2] <= 40) &&
                  (p_tr[0] >= 120 && p_tr[0] <= 136 && p_tr[1] >= 120 && p_tr[1] <= 136 && p_tr[2] >= 215) &&
                  (p_bl[0] >= 120 && p_bl[0] <= 136 && p_bl[1] >= 215 && p_bl[2] <= 40);
-    printf("  [%s] V19-Custom-Shader-PingPong: bad=%d c=%d/%d r=%d/%d alias=%d tl=(%d,%d,%d) tr=(%d,%d,%d) bl=(%d,%d,%d)\n",
-           v19_ok ? "PASS" : "FAIL", bad_ok, c1, c2, r1, r2, alias_ok,
+    printf("  [%s] V19-Custom-Shader-PingPong: bad=%d c=%d/%d r=%d/%d alias=%d rb=%d tl=(%d,%d,%d) tr=(%d,%d,%d) bl=(%d,%d,%d)\n",
+           v19_ok ? "PASS" : "FAIL", bad_ok, c1, c2, r1, r2, alias_ok, rb_ok,
            p_tl[0], p_tl[1], p_tl[2], p_tr[0], p_tr[1], p_tr[2], p_bl[0], p_bl[1], p_bl[2]);
     ok &= v19_ok;
   }

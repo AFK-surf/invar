@@ -6468,11 +6468,106 @@ int32_t mb_host_layer_render(int32_t layer_id, int32_t phys_w, int32_t phys_h, d
   return 1;
 }
 
+static uint8_t mb_half_to_u8(uint16_t h) {
+  uint32_t sign = (uint32_t)(h >> 15);
+  uint32_t exp = (uint32_t)((h >> 10) & 0x1Fu);
+  uint32_t mant = (uint32_t)(h & 0x3FFu);
+  if (exp == 0x1Fu) return (mant != 0 || sign) ? 0 : 255;
+  if (sign || exp == 0) return 0;
+  if (exp >= 15u) return 255;
+  float v = ldexpf((float)(1024u + mant), (int)exp - 25);
+  int iv = (int)(v * 255.0f + 0.5f);
+  return (uint8_t)(iv < 0 ? 0 : (iv > 255 ? 255 : iv));
+}
+
 void mb_host_layer_destroy(int32_t layer_id) {
   if (layer_id <= 0 || !layer_texs) return;
   present_drain();
   [layer_texs removeObjectForKey:@(layer_id)];
   if (rw) shown_ok = 0;
+}
+
+int32_t mb_host_layer_read_rgba(int32_t layer_id, uint8_t *out, int32_t max_len) {
+  if (layer_id <= 0 || !out || max_len <= 0) return 0;
+  dispatch_group_wait(prepared, DISPATCH_TIME_FOREVER);
+  if (!dev || !queue || !layer_texs) return 0;
+  int32_t written = 0;
+  @autoreleasepool {
+    present_drain();
+    id<MTLTexture> src = layer_texs[@(layer_id)];
+    if (!src) return 0;
+    int w = (int)src.width;
+    int h = (int)src.height;
+    if (w <= 0 || h <= 0) return 0;
+    if ((size_t)w > (size_t)INT32_MAX / 4u / (size_t)h) return 0;
+    size_t need = (size_t)w * (size_t)h * 4u;
+    if ((size_t)max_len < need) return 0;
+
+    MTLPixelFormat fmt = src.pixelFormat;
+    int is_f16 = (fmt == MTLPixelFormatRGBA16Float);
+    int is_bgra = (fmt == MTLPixelFormatBGRA8Unorm);
+    int is_rgba = (fmt == MTLPixelFormatRGBA8Unorm);
+    if (!is_f16 && !is_bgra && !is_rgba) return 0;
+
+    MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:fmt
+                                                                                  width:(NSUInteger)w
+                                                                                 height:(NSUInteger)h
+                                                                              mipmapped:NO];
+    td.usage = MTLTextureUsageShaderRead;
+#if TARGET_OS_OSX
+    td.storageMode = [dev supportsFamily:MTLGPUFamilyApple1] ? MTLStorageModeShared : MTLStorageModeManaged;
+#else
+    td.storageMode = MTLStorageModeShared;
+#endif
+    id<MTLTexture> staging = [dev newTextureWithDescriptor:td];
+    if (!staging) return 0;
+
+    id<MTLCommandBuffer> cb = [queue commandBuffer];
+    id<MTLBlitCommandEncoder> bl = [cb blitCommandEncoder];
+    [bl copyFromTexture:src
+              sourceSlice:0
+              sourceLevel:0
+             sourceOrigin:MTLOriginMake(0, 0, 0)
+               sourceSize:MTLSizeMake((NSUInteger)w, (NSUInteger)h, 1)
+                toTexture:staging
+         destinationSlice:0
+         destinationLevel:0
+        destinationOrigin:MTLOriginMake(0, 0, 0)];
+#if TARGET_OS_OSX
+    if (staging.storageMode == MTLStorageModeManaged) {
+      [bl synchronizeResource:staging];
+    }
+#endif
+    [bl endEncoding];
+    [cb commit];
+    [cb waitUntilCompleted];
+    if (cb.status == MTLCommandBufferStatusError) return 0;
+
+    if (is_f16) {
+      size_t bpr = (size_t)w * 8u;
+      uint16_t *tmp = (uint16_t *)malloc(bpr * (size_t)h);
+      if (!tmp) return 0;
+      [staging getBytes:tmp bytesPerRow:bpr fromRegion:MTLRegionMake2D(0, 0, (NSUInteger)w, (NSUInteger)h) mipmapLevel:0];
+      for (size_t i = 0; i < need; i++) out[i] = mb_half_to_u8(tmp[i]);
+      free(tmp);
+    } else if (is_bgra) {
+      size_t bpr = (size_t)w * 4u;
+      uint8_t *tmp = (uint8_t *)malloc(need);
+      if (!tmp) return 0;
+      [staging getBytes:tmp bytesPerRow:bpr fromRegion:MTLRegionMake2D(0, 0, (NSUInteger)w, (NSUInteger)h) mipmapLevel:0];
+      for (size_t i = 0; i < need; i += 4u) {
+        out[i + 0] = tmp[i + 2];
+        out[i + 1] = tmp[i + 1];
+        out[i + 2] = tmp[i + 0];
+        out[i + 3] = tmp[i + 3];
+      }
+      free(tmp);
+    } else {
+      [staging getBytes:out bytesPerRow:(size_t)w * 4u fromRegion:MTLRegionMake2D(0, 0, (NSUInteger)w, (NSUInteger)h) mipmapLevel:0];
+    }
+    written = (int32_t)need;
+  }
+  return written;
 }
 
 static id<MTLRenderPipelineState> custom_shader_pipe(MBCustomShader *sh, MTLPixelFormat fmt) {

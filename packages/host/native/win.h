@@ -147,6 +147,7 @@ int mb_clipboard_image_prepare(const void *data, size_t n, HGLOBAL *out_png, HGL
 int32_t mb_host_layer_supported(void);
 int32_t mb_host_layer_render(int32_t id, int32_t pw, int32_t ph, double scale, const double *inst, int32_t count);
 void mb_host_layer_destroy(int32_t id);
+int32_t mb_host_layer_read_rgba(int32_t id, uint8_t *out, int32_t max_len);
 int32_t mb_host_shader_create(int32_t id, const char *msl, const char *glsl, const char *hlsl);
 void mb_host_shader_destroy(int32_t id);
 int32_t mb_host_shader_run(int32_t shader_id, int32_t target_layer_id, int32_t pw, int32_t ph,

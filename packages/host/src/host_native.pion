@@ -157,6 +157,7 @@ extern "C" fn c_group_drop(id : Int) -> Unit = "mb_host_group_drop"
 extern "C" fn c_layer_supported() -> Int = "mb_host_layer_supported"
 extern "C" fn c_layer_render(id : Int, phys_w : Int, phys_h : Int, scale : Double, inst : Ptr, count : Int) -> Int = "mb_host_layer_render"
 extern "C" fn c_layer_destroy(id : Int) -> Unit = "mb_host_layer_destroy"
+extern "C" fn c_layer_read_rgba(id : Int, out : Ptr, max_len : Int) -> Int = "mb_host_layer_read_rgba"
 extern "C" fn c_shader_create(
   id : Int,
   msl : Ptr,
@@ -676,6 +677,13 @@ pub fn layer_render(
 
 pub fn layer_destroy(id : Int) -> Unit {
   c_layer_destroy(id)
+}
+
+pub fn layer_read_rgba(id : Int, out : FixedArray[Byte], max_len : Int) -> Int {
+  if id <= 0 || max_len <= 0 || max_len > out.length() {
+    return 0
+  }
+  c_layer_read_rgba(id, array_data_ptr(out), max_len)
 }
 
 pub fn shader_create(id : Int, msl : String, glsl : String, hlsl : String) -> Bool {

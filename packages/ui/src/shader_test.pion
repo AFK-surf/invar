@@ -513,3 +513,63 @@ test "shader_run_routes_dirty_tex_to_owning_window_without_leaking_to_other_wind
   sh.destroy()
   t.dispose()
 }
+
+test "shader_target_read_rgba_and_encode_png_roundtrip_and_guards" {
+  shader_clear_all()
+  let ext = hostapi::HostExt::noop()
+  ext.layer_supported = fn() -> Bool { true }
+  hostapi::set_host_ext(ext)
+  let tgt = ShaderTarget::new(2, 2, float16=false)
+  // Without hook -> None
+  sh_check(tgt.read_rgba() is Option::None && tgt.encode_png() is Option::None, "noop read hook must return None")
+
+  // Short byte count -> None
+  hostapi::set_layer_read_hook(fn(_id : Int, _out : FixedArray[Byte], _max : Int) -> Int { 8 })
+  sh_check(tgt.read_rgba() is Option::None, "short read_rgba must return None")
+
+  // Exact byte count -> Some((2, 2, rgba)) and valid PNG with 2x2 IHDR
+  hostapi::set_layer_read_hook(fn(id : Int, out : FixedArray[Byte], max_len : Int) -> Int {
+    if id != tgt.layer_id() || max_len < 16 {
+      return 0
+    }
+    for i in 0..<4 {
+      out[i * 4 + 0] = (10 + i * 20).to_byte()
+      out[i * 4 + 1] = 128.to_byte()
+      out[i * 4 + 2] = 240.to_byte()
+      out[i * 4 + 3] = 255.to_byte()
+    }
+    16
+  })
+  match tgt.read_rgba() {
+    Some((w, h, px)) => {
+      sh_check(w == 2 && h == 2 && px.length() == 16, "read_rgba dimensions match 2x2")
+      sh_check(px[0].to_int() == 10 && px[4].to_int() == 30 && px[15].to_int() == 255, "read_rgba bytes match")
+    }
+    Option::None => sh_check(false, "read_rgba must succeed")
+  }
+  match tgt.encode_png() {
+    Some(png) => {
+      sh_check(png.length() > 33 && png[0].to_int() == 0x89 && png[1].to_int() == 0x50 && png[2].to_int() == 0x4E && png[3].to_int() == 0x47, "encode_png must emit valid PNG signature")
+      let ihdr_w = (png[16].to_int() << 24) | (png[17].to_int() << 16) | (png[18].to_int() << 8) | png[19].to_int()
+      let ihdr_h = (png[20].to_int() << 24) | (png[21].to_int() << 16) | (png[22].to_int() << 8) | png[23].to_int()
+      sh_check(ihdr_w == 2 && ihdr_h == 2, "PNG IHDR must encode 2x2")
+    }
+    Option::None => sh_check(false, "encode_png must succeed")
+  }
+  // Destroyed target returns None
+  tgt.destroy()
+  sh_check(tgt.read_rgba() is Option::None && tgt.encode_png() is Option::None, "destroyed target must return None")
+
+  // Tester::dispose must restore pre-existing layer_read_hook
+  let restored_calls = [0]
+  hostapi::set_layer_read_hook(fn(_id : Int, _out : FixedArray[Byte], _max : Int) -> Int {
+    restored_calls[0] = restored_calls[0] + 1
+    4
+  })
+  let t2 = Tester::tree(fn(_r : view::View) { () }, w=64.0, h=64.0)
+  t2.dispose()
+  let tmp = FixedArray::make(4, 0.to_byte())
+  sh_check(hostapi::layer_read_rgba(1, tmp, 4) == 4 && restored_calls[0] == 1, "Tester::dispose restores pre-existing layer_read_hook")
+  hostapi::reset_layer_read_hook()
+  hostapi::set_host_ext(hostapi::HostExt::noop())
+}

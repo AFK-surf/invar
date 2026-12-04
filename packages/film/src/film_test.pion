@@ -2480,3 +2480,107 @@ test "film_capture_subtree_and_node_snapshot_with_custom_shader_real_gpu" {
   let (nr, ng, nb) = at(40, 110)
   film_check(ng >= 180 && nr <= 60 && nb <= 110, "capture_node_snapshot must shift offset green card to (0,0): rgb=(\{nr},\{ng},\{nb})")
 }
+
+test "film_layer_read_rgba_and_encode_png_real_gpu" {
+  // Real Metal/GLES3 GPU readback + PNG export test for Wave 4b:
+  // 1. CustomShader RGBA8 target: verifies top-down row orientation (top=red, bottom=blue) and PNG decode roundtrip.
+  // 2. CustomShader RGBA16F target: verifies negative (-0.5 -> 0), mid (0.5 -> 128), and >1.0 (2.0 -> 255) clamping.
+  // 3. Subtree FrameSnapshot: verifies transparent corner alpha==0, opaque center, and valid PNG export.
+  host::install()
+  let w = 80.0
+  let h = 60.0
+  let scale = 2.0
+  film_check(init_offscreen(w, h, scale), "init_offscreen must succeed")
+  let t = native_tester(fn(root : view::View) {
+    let _ = root.fill().ground(view::Live::Is(ui::rgba(16, 16, 20, 255)))
+  }, w, h, scale, Option::None, false, -1, true, false, 0.0)
+  t.frame(ms=16.0)
+
+  // 1. RGBA8 shader target: top half red (230, 30, 20), bottom half blue (20, 40, 240).
+  let sh_u8 = match ui::CustomShader::compile(
+    ui::ShaderSource::portable(
+      "vec4 invar_frag(vec2 uv) {\n  if (uv.y < 0.5) return vec4(0.9, 0.12, 0.08, 1.0);\n  return vec4(0.08, 0.16, 0.94, 1.0);\n}\n",
+    ),
+  ) {
+    Some(s) => s
+    Option::None => abort("u8 shader compile must succeed")
+  }
+  let tgt_u8 = ui::ShaderTarget::new(64, 48, float16=false)
+  film_check(sh_u8.run(tgt_u8), "u8 shader run must succeed")
+  let (uw, uh, upx) = match tgt_u8.read_rgba() {
+    Some(v) => v
+    Option::None => abort("tgt_u8.read_rgba() must succeed on GPU host")
+  }
+  film_check(uw == 64 && uh == 48 && upx.length() == 64 * 48 * 4, "u8 read_rgba size must be 64x48")
+  let top_i = (6 * 64 + 32) * 4
+  let bot_i = (42 * 64 + 32) * 4
+  film_check(upx[top_i].to_int() >= 215 && upx[top_i + 2].to_int() <= 35 && upx[top_i + 3].to_int() == 255, "u8 top row must be red (top-down orientation)")
+  film_check(upx[bot_i + 2].to_int() >= 225 && upx[bot_i].to_int() <= 35 && upx[bot_i + 3].to_int() == 255, "u8 bottom row must be blue (top-down orientation)")
+
+  let u8_png = match tgt_u8.encode_png() {
+    Some(b) => b
+    Option::None => abort("tgt_u8.encode_png() must succeed")
+  }
+  film_check(is_png_header(u8_png) && read_be32(u8_png, 16) == 64 && read_be32(u8_png, 20) == 48, "u8 PNG header & 64x48 IHDR must match")
+
+  // 2. RGBA16F shader target: top=(-0.5, 0.5, 2.0, 1.0) -> (0, 128, 255, 255); bottom=(0.25, -1.0, 0.75, 1.0) -> (64, 0, 191, 255).
+  let sh_f16 = match ui::CustomShader::compile(
+    ui::ShaderSource::portable(
+      "vec4 invar_frag(vec2 uv) {\n  if (uv.y < 0.5) return vec4(-0.5, 0.5, 2.0, 1.0);\n  return vec4(0.25, -1.0, 0.75, 1.0);\n}\n",
+    ),
+  ) {
+    Some(s) => s
+    Option::None => abort("f16 shader compile must succeed")
+  }
+  let tgt_f16 = ui::ShaderTarget::new(32, 24, float16=true)
+  film_check(sh_f16.run(tgt_f16), "f16 shader run must succeed")
+  let (fw, fh, fpx) = match tgt_f16.read_rgba() {
+    Some(v) => v
+    Option::None => abort("tgt_f16.read_rgba() must succeed on GPU host")
+  }
+  film_check(fw == 32 && fh == 24, "f16 read_rgba size must be 32x24")
+  let ft = (4 * 32 + 16) * 4
+  let fb = (20 * 32 + 16) * 4
+  film_check(
+    fpx[ft].to_int() == 0 && fpx[ft + 1].to_int() >= 124 && fpx[ft + 1].to_int() <= 132 && fpx[ft + 2].to_int() == 255 && fpx[ft + 3].to_int() == 255,
+    "f16 top pixel must clamp (-0.5,0.5,2.0,1.0) -> (0,128,255,255), got (\{fpx[ft].to_int()},\{fpx[ft+1].to_int()},\{fpx[ft+2].to_int()},\{fpx[ft+3].to_int()})",
+  )
+  film_check(
+    fpx[fb].to_int() >= 60 && fpx[fb].to_int() <= 68 && fpx[fb + 1].to_int() == 0 && fpx[fb + 2].to_int() >= 187 && fpx[fb + 2].to_int() <= 195,
+    "f16 bottom pixel must clamp (0.25,-1.0,0.75,1.0) -> (64,0,191,255), got (\{fpx[fb].to_int()},\{fpx[fb+1].to_int()},\{fpx[fb+2].to_int()},\{fpx[fb+3].to_int()})",
+  )
+
+  // 3. FrameSnapshot (capture_subtree_snapshot) read_rgba + encode_png roundtrip.
+  let snap = match ui::capture_subtree_snapshot(
+    40.0,
+    30.0,
+    fn(card : view::View) -> Unit {
+      let _ = card.ground(view::Live::Is(ui::rgba(40, 200, 120, 255)))
+        .corners(view::Live::Is(Some((12.0, 12.0, 12.0, 12.0))))
+    },
+    scale=2.0,
+  ) {
+    Some(s) => s
+    Option::None => abort("capture_subtree_snapshot must succeed")
+  }
+  let (sw, shh, spx) = match snap.read_rgba() {
+    Some(v) => v
+    Option::None => abort("snap.read_rgba() must succeed")
+  }
+  film_check(sw == 80 && shh == 60, "snap read_rgba must be 80x60")
+  film_check(spx[3].to_int() == 0, "snap rounded corner (0,0) must have alpha==0")
+  let mid_i = (30 * 80 + 40) * 4
+  film_check(spx[mid_i].to_int() <= 55 && spx[mid_i + 1].to_int() >= 185 && spx[mid_i + 2].to_int() >= 105 && spx[mid_i + 3].to_int() == 255, "snap center pixel must be green")
+  let snap_png = match snap.encode_png() {
+    Some(b) => b
+    Option::None => abort("snap.encode_png() must succeed")
+  }
+  film_check(is_png_header(snap_png) && read_be32(snap_png, 16) == 80 && read_be32(snap_png, 20) == 60, "snap PNG header & 80x60 IHDR must match")
+
+  snap.release()
+  tgt_u8.destroy()
+  tgt_f16.destroy()
+  sh_u8.destroy()
+  sh_f16.destroy()
+  t.dispose()
+}

@@ -37,6 +37,12 @@ function makeMockGl({ parallel, failLink = null, f16 = null }) {
       INVALID_ENUM: 0x0500,
       RGBA8: 0x8058,
       RGBA16F: 0x881a,
+      RGBA: 0x1908,
+      UNSIGNED_BYTE: 0x1401,
+      FLOAT: 0x1406,
+      READ_FRAMEBUFFER: 0x8ca8,
+      READ_FRAMEBUFFER_BINDING: 0x8caa,
+      PACK_ALIGNMENT: 0x0d05,
       MAX_TEXTURE_SIZE: 0x0d33,
       FRAMEBUFFER_COMPLETE: 0x8cd5,
       FRAMEBUFFER_UNSUPPORTED: 0x8cdd,
@@ -66,7 +72,29 @@ function makeMockGl({ parallel, failLink = null, f16 = null }) {
             }
           };
         }
-        if (name === 'getParameter') return (p) => (p === 0x0d33 ? 4096 : null);
+        if (name === 'getParameter') {
+          return (p) => {
+            if (p === 0x0d33) return 4096;
+            if (p === 0x0d05) return f16?.packAlign ?? 4;
+            if (p === 0x8caa) return f16?.readFb ?? null;
+            return null;
+          };
+        }
+        if (name === 'pixelStorei') {
+          return (p, v) => {
+            if (f16 && p === 0x0d05) f16.packAlign = v;
+          };
+        }
+        if (name === 'bindFramebuffer') {
+          return (t, fb) => {
+            if (f16 && t === 0x8ca8) f16.readFb = fb;
+          };
+        }
+        if (name === 'readPixels') {
+          return (x, y, w, h, fmt, type, buf) => {
+            if (f16?.onReadPixels) f16.onReadPixels(x, y, w, h, fmt, type, buf);
+          };
+        }
         if (name === 'checkFramebufferStatus') return () => 0x8cd5;
         if (name === 'createShader') {
           return (type) => {
@@ -521,4 +549,43 @@ test('H.shaderRun transient OUT_OF_MEMORY sticks per-layer until resize without 
   assert.equal(b.H.shaderRun(1, 12, 96, 64, new Float32Array(0), 0, new Int32Array(0), 0, 1), 1);
   assert.equal(f16.f16Calls, 0);
   assert.equal(f16.rgba8Calls, 1);
+});
+
+test('H.layerReadRgba Y-flips RGBA8 and clamps RGBA16F while restoring GL read state', () => {
+  const prevFb = { id: 'sentinel-fb' };
+  const f16 = {
+    err: 0, f16Calls: 0, rgba8Calls: 0,
+    packAlign: 8, readFb: prevFb,
+    onReadPixels(_x, _y, _w, _h, _fmt, type, buf) {
+      if (type === 0x1406) {
+        // 1x2 bottom-up float32: GL row 0 (bottom) = [0.25, NaN, 0.75, 1.0], GL row 1 (top) = [-0.5, 0.5, 2.0, 1.0]
+        buf.set([0.25, Number.NaN, 0.75, 1.0, -0.5, 0.5, 2.0, 1.0]);
+      } else {
+        // 1x2 bottom-up u8: GL row 0 (bottom) = [10, 20, 30, 255], GL row 1 (top) = [200, 100, 50, 255]
+        buf.set([10, 20, 30, 255, 200, 100, 50, 255]);
+      }
+    },
+  };
+  const b = makeBrowser({ parallel: false, f16 });
+  assert.equal(b.H.shaderCreate(1, 'vec4 invar_frag(vec2 uv) { return vec4(uv, 0.0, 1.0); }'), 1);
+  assert.equal(b.H.shaderRun(1, 20, 1, 2, new Float32Array(0), 0, new Int32Array(0), 0, 0), 1);
+  assert.equal(b.H.shaderRun(1, 21, 1, 2, new Float32Array(0), 0, new Int32Array(0), 0, 1), 1);
+
+  // Rejects unknown layer and undersized buffer
+  assert.equal(b.H.layerReadRgba(999, new Uint8Array(8)), 0);
+  assert.equal(b.H.layerReadRgba(20, new Uint8Array(7)), 0);
+
+  // RGBA8 top-down Y-flip
+  const outU8 = new Uint8Array(8);
+  assert.equal(b.H.layerReadRgba(20, outU8), 8);
+  assert.deepEqual([...outU8], [200, 100, 50, 255, 10, 20, 30, 255]);
+  assert.equal(f16.packAlign, 8, 'PACK_ALIGNMENT restored');
+  assert.equal(f16.readFb, prevFb, 'READ_FRAMEBUFFER restored');
+
+  // RGBA16F top-down Y-flip + [-0.5, 0.5, 2.0, 1.0] & NaN clamping
+  const outF16 = new Uint8Array(8);
+  assert.equal(b.H.layerReadRgba(21, outF16), 8);
+  assert.deepEqual([...outF16], [0, 128, 255, 255, 64, 0, 191, 255]);
+  assert.equal(f16.packAlign, 8, 'PACK_ALIGNMENT restored after f16');
+  assert.equal(f16.readFb, prevFb, 'READ_FRAMEBUFFER restored after f16');
 });
