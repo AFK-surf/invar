@@ -45,7 +45,9 @@ test "neutral_bubble_glass is an opaque neutral ground with its tail in light an
   check_eq_b(light_out.ground_only, true, "light neutral ground_only")
   check_eq_b(light_out.liquid, false, "light neutral liquid")
   check_eq_i(light_out.tail, 1, "light neutral tail")
-  check_eq_i64(light_out.solid, 0xEAE8E4FFL, "light neutral solid")
+  let th = ui::tree_theme()
+  let want_light = if th.dark { 0xEAE8E4FFL } else { neutral_bubble_ground(dark=false, bg=th.bg, surface=th.surface) }
+  check_eq_i64(light_out.solid, want_light, "light neutral solid matches theme")
   check_eq_i(neutral_bubble_glass(outgoing=true, tail=false).tail, 0, "light neutral no-tail")
   check_eq_i(neutral_bubble_glass(outgoing=false, tail=true).tail, -1, "light neutral incoming tail")
 
@@ -54,8 +56,48 @@ test "neutral_bubble_glass is an opaque neutral ground with its tail in light an
   check_eq_b(dark_out.ground_only, true, "dark neutral ground_only")
   check_eq_b(dark_out.liquid, false, "dark neutral liquid")
   check_eq_i(dark_out.tail, 1, "dark neutral tail")
-  check_eq_i64(dark_out.solid, 0x292A2EFFL, "dark neutral solid")
+  let want_dark = if th.dark { neutral_bubble_ground(dark=true, bg=th.bg, surface=th.surface) } else { 0x292A2EFFL }
+  check_eq_i64(dark_out.solid, want_dark, "dark neutral solid matches theme")
+  check_eq_i64(neutral_bubble_glass(outgoing=true, solid=0x112233FFL).solid, 0x112233FFL, "explicit solid override")
   set_dark(None)
+}
+
+test "neutral_bubble_ground preserves warm paper, tints colour themes at fixed OKLab lightness, and stays grey when untinted" {
+  // Warm paper grounds (#F5F3EF day, #26272B night): unchanged legacy colours.
+  check_eq_i64(neutral_bubble_ground(dark=false, bg=0xF5F3EFFFL, surface=0xFFFFFFFFL), 0xEAE8E4FFL, "warm paper day")
+  check_eq_i64(neutral_bubble_ground(dark=true, bg=0x1B1C1FFFL, surface=0x26272BFFL), 0x292A2EFFL, "warm paper night")
+
+  // Blue theme grounds (#EFF4FC day, #23272F night): cool blue tint at identical OKLab lightness.
+  let blue_day = neutral_bubble_ground(dark=false, bg=0xEFF4FCFFL, surface=0xFFFFFFFFL)
+  let blue_night = neutral_bubble_ground(dark=true, bg=0x181C24FFL, surface=0x23272FFFL)
+  check_eq_i64(blue_day, 0xE4E9F1FFL, "blue theme day")
+  check_eq_i64(blue_night, 0x262A32FFL, "blue theme night")
+  for c in [blue_day, blue_night] {
+    let r = (c >> 24) & 0xFFL
+    let g = (c >> 16) & 0xFFL
+    let b = (c >> 8) & 0xFFL
+    check_eq_b(b > g && g > r, true, "blue theme bubble stays cool")
+  }
+  let (l_orange, _, _) = oklab_of(0xEAE8E4FFL)
+  let (l_blue, _, _) = oklab_of(blue_day)
+  let dl_day = l_orange - l_blue
+  check_eq_b((if dl_day < 0.0 { -dl_day } else { dl_day }) < 0.003, true, "day OKLab lightness preserved")
+  let (l_orange_n, _, _) = oklab_of(0x292A2EFFL)
+  let (l_blue_n, _, _) = oklab_of(blue_night)
+  let dl_night = l_orange_n - l_blue_n
+  check_eq_b((if dl_night < 0.0 { -dl_night } else { dl_night }) < 0.003, true, "night OKLab lightness preserved")
+
+  // Untinted neutral grounds: pure grey at the same lightness.
+  let untinted_day = neutral_bubble_ground(dark=false, bg=0xF3F3F3FFL, surface=0xFFFFFFFFL)
+  let untinted_night = neutral_bubble_ground(dark=true, bg=0x1C1C1CFFL, surface=0x272727FFL)
+  check_eq_i64(untinted_day, 0xE8E8E8FFL, "untinted day grey")
+  check_eq_i64(untinted_night, 0x2A2A2AFFL, "untinted night grey")
+  for c in [untinted_day, untinted_night] {
+    let r = (c >> 24) & 0xFFL
+    let g = (c >> 16) & 0xFFL
+    let b = (c >> 8) & 0xFFL
+    check_eq_b(r == g && g == b, true, "untinted bubble stays neutral grey")
+  }
 }
 
 test "liquid_message_bubble_node packs slot 23 tail markers in liquid mode, frosted mode, and INVAR_GLASS=solid fallback" {
