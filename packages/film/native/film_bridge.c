@@ -4,11 +4,11 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #ifdef _WIN32
 #include <direct.h>
 #include <process.h>
 #else
-#include <sys/stat.h>
 #include <unistd.h>
 #endif
 
