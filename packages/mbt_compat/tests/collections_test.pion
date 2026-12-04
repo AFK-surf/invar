@@ -21,10 +21,12 @@ test "last, insert, remove, append" {
   arr_insert(xs, 4, 4)
   arr_insert(xs, 2, 9)
   debug_assert(arr_map(xs, fn(x : Int) -> String { x.to_string() }).join(",") == "0,1,9,2,3,4", "insert")
-  debug_assert(arr_remove(xs, 2) == 9, "remove returns element")
-  debug_assert(arr_remove(xs, 4) == 4 && xs.length() == 4, "remove last")
+  let r1 = arr_remove(xs, 2)
+  assert_true(r1 == 9, "remove returns element")
+  let r2 = arr_remove(xs, 4)
+  assert_true(r2 == 4 && xs.length() == 4, "remove last")
   arr_append(xs, [7, 8])
-  debug_assert(xs.length() == 6 && xs[5] == 8, "append")
+  assert_true(xs.length() == 6 && xs[5] == 8, "append")
 }
 
 test "sort_by sorts and matches MoonBit tie order" {

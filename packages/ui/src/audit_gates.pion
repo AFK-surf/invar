@@ -43,7 +43,7 @@ fn assert_fault_list(kind : String, faults : Array[String], label : String) -> U
     for f in faults {
       msg = "\{msg}\n  - \{f}"
     }
-    debug_assert(false, msg)
+    panic(msg)
   }
 }
 

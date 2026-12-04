@@ -34,14 +34,16 @@ test "liquid_bond_separated_approach_has_zero_attraction_until_contact" {
   let mut i = 0
   while i < approach.length() {
     let t = (i + 1).to_double() * 16.0
-    debug_assert(bond_is_steady(bond.update(approach[i], at=t)), "no early fuse before contact")
+    let ev = bond.update(approach[i], at=t)
+    debug_assert(bond_is_steady(ev), "no early fuse before contact")
     debug_assert(!bond.is_bonded(), "still unbonded before contact")
     debug_assert(bond.merge_at(t) == 0.0, "strictly zero attraction before contact")
     i += 1
   }
   // Exact contact (gap == 0.0) triggers Fused and blooms merge to merge_max
   let t_hit = 200.0
-  debug_assert(bond_is_fused(bond.update(0.0, at=t_hit)), "exact contact triggers Fused")
+  let ev_hit = bond.update(0.0, at=t_hit)
+  debug_assert(bond_is_fused(ev_hit), "exact contact triggers Fused")
   debug_assert(bond.is_bonded(), "bond is now bonded")
   debug_assert(bond.merge_at(t_hit + 50.0) > 5.0, "merge blooms after contact")
   debug_assert((bond.merge_at(bond.end() + 10.0) - 24.0).abs() < 0.02, "merge settles at merge_max")
@@ -59,14 +61,16 @@ test "liquid_bond_merged_stretch_snaps_cleanly_zero_overshoot_zero_reattraction"
   let mut i = 0
   while i < stretch.length() {
     let t = (i + 1).to_double() * 16.0
-    debug_assert(bond_is_steady(bond.update(stretch[i], at=t)), "bridge holds below break_gap")
+    let ev = bond.update(stretch[i], at=t)
+    debug_assert(bond_is_steady(ev), "bridge holds below break_gap")
     debug_assert(bond.is_bonded(), "stays bonded below break_gap")
     debug_assert(bond.merge_at(t) == 24.0, "merge stays at merge_max while bonded")
     i += 1
   }
   // Crossing break_gap triggers Split immediately
   let t_split = 200.0
-  debug_assert(bond_is_split(bond.update(10.8, at=t_split)), "crossing break_gap triggers Split")
+  let ev_split = bond.update(10.8, at=t_split)
+  debug_assert(bond_is_split(ev_split), "crossing break_gap triggers Split")
   debug_assert(!bond.is_bonded(), "bond is now separated")
   // Critically damped decay: monotonic non-increasing and strictly >= 0.0 (zero bounce)
   let mut prev = bond.merge_at(t_split)
@@ -85,20 +89,23 @@ test "liquid_bond_merged_stretch_snaps_cleanly_zero_overshoot_zero_reattraction"
   let mut j = 0
   while j < reapproach.length() {
     let t = t_rest + (j + 1).to_double() * 16.0
-    debug_assert(bond_is_steady(bond.update(reapproach[j], at=t)), "no magnetic re-attraction after split")
+    let ev = bond.update(reapproach[j], at=t)
+    debug_assert(bond_is_steady(ev), "no magnetic re-attraction after split")
     debug_assert(!bond.is_bonded(), "remains unbonded at positive gap")
     debug_assert(bond.merge_at(t) == 0.0, "merge remains 0.0 at positive gap")
     j += 1
   }
   // Only physical contact again re-fuses
-  debug_assert(bond_is_fused(bond.update(-0.01, at=t_rest + 200.0)), "negative gap physical contact re-fuses")
+  let ev_refuse = bond.update(-0.01, at=t_rest + 200.0)
+  debug_assert(bond_is_fused(ev_refuse), "negative gap physical contact re-fuses")
   debug_assert(bond.is_bonded(), "bonded again after contact")
 }
 
 test "liquid_bond_reset_puts_state_immediately" {
   ui::set_reduced_motion(Some(false))
   let bond = LiquidBond::new(merged=false, merge_max=20.0)
-  debug_assert(bond_is_fused(bond.update(0.0, at=100.0)), "contact fuses bond")
+  let ev_fuse = bond.update(0.0, at=100.0)
+  debug_assert(bond_is_fused(ev_fuse), "contact fuses bond")
   bond.reset(false)
   debug_assert(!bond.is_bonded(), "reset(false) clears bonded")
   debug_assert(bond.merge_at(120.0) == 0.0, "reset(false) clears merge")
@@ -153,8 +160,10 @@ test "liquid_bond_frame_rate_invariance_60_120_24_7_fps" {
   ui::set_reduced_motion(Some(false))
   let make_bond = fn() -> LiquidBond {
     let b = LiquidBond::new(merged=false, merge_max=24.0, break_gap=10.8)
-    debug_assert(bond_is_fused(b.update(0.0, at=100.0)), "make_bond fuses")
-    debug_assert(bond_is_split(b.update(11.0, at=500.0)), "make_bond splits")
+    let ev1 = b.update(0.0, at=100.0)
+    let ev2 = b.update(11.0, at=500.0)
+    debug_assert(bond_is_fused(ev1), "make_bond fuses")
+    debug_assert(bond_is_split(ev2), "make_bond splits")
     b
   }
   let reference = make_bond()

@@ -68,20 +68,20 @@ test "headless p0-1b: held_back_goes_on=true preserves in-flight back gesture ac
   let taker = match tree.back_taker() {
     Some(id) => id
     None => {
-      debug_assert(false, "base taker must exist")
+      assert(false, "base taker must exist")
       return
     }
   }
-  debug_assert(tree.back_step(taker, view::BackStep::Began(10.0, 20.0), 20.0), "Began must succeed")
+  assert(tree.back_step(taker, view::BackStep::Began(10.0, 20.0), 20.0), "Began must succeed")
   dlg_open.set(true)
   ov_open.set(true)
   dr_open.set(true)
   pop_open.set(true)
   let _ = tree.frame(400.0, 300.0, now=30.0)
-  debug_assert(tree.modal_top_lets_back(), "topmost modal with held_back_goes_on=true must report modal_top_lets_back=true")
-  debug_assert(tree.back_step(taker, view::BackStep::Moved(40.0, 40.0), 40.0), "Moved must continue under held_back_goes_on=true modals")
-  debug_assert(tree.back_done(taker, 50.0), "back_done must succeed")
-  debug_assert(steps.length() == 3 && steps[2] == "Back", "must deliver Began, Moved, Back without CalledOff")
+  assert(tree.modal_top_lets_back(), "topmost modal with held_back_goes_on=true must report modal_top_lets_back=true")
+  assert(tree.back_step(taker, view::BackStep::Moved(40.0, 40.0), 40.0), "Moved must continue under held_back_goes_on=true modals")
+  assert(tree.back_done(taker, 50.0), "back_done must succeed")
+  assert(steps.length() == 3 && steps[2] == "Back", "must deliver Began, Moved, Back without CalledOff")
   tree.dispose()
 }
 
@@ -153,16 +153,16 @@ test "headless p0-1b: held_back_goes_on=false cancels in-flight back gesture for
     let taker = match tree.back_taker() {
       Some(id) => id
       None => {
-        debug_assert(false, "base taker must exist")
+        assert(false, "base taker must exist")
         return
       }
     }
-    debug_assert(tree.back_step(taker, view::BackStep::Began(10.0, 20.0), 20.0), "Began must succeed")
+    assert(tree.back_step(taker, view::BackStep::Began(10.0, 20.0), 20.0), "Began must succeed")
     open.set(true)
     let _ = tree.frame(400.0, 300.0, now=30.0)
-    debug_assert(!tree.modal_top_lets_back(), "held_back_goes_on=false modal must report modal_top_lets_back=false")
-    debug_assert(!tree.back_step(taker, view::BackStep::Moved(40.0, 40.0), 40.0), "Moved must fail after cancellation")
-    debug_assert(steps.length() == 2 && steps[1] == "CalledOff", "kind=\{kind} must deliver single CalledOff")
+    assert(!tree.modal_top_lets_back(), "held_back_goes_on=false modal must report modal_top_lets_back=false")
+    assert(!tree.back_step(taker, view::BackStep::Moved(40.0, 40.0), 40.0), "Moved must fail after cancellation")
+    assert(steps.length() == 2 && steps[1] == "CalledOff", "kind=\{kind} must deliver single CalledOff")
     tree.dispose()
   }
   check_cancels(0)

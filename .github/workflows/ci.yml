@@ -1148,6 +1148,15 @@ jobs:
 
           (
             set -euo pipefail
+            SECONDS=0; trap 'rc=$?; echo "damage-parity-rel ${SECONDS}s rc=$rc" >> "$RUNNER_TEMP/timings.txt" || true; progress "done damage-parity-rel (${SECONDS}s, rc=$rc)"' EXIT
+            # packages/damage/parity has zero GTK/apt deps and its own anchor_root (distinct CAS keys);
+            # run its --release check during the apt window so scripts/check-linux-host.sh keeps native-host-v2 warm.
+            nice -n 10 "$PIONC" test --release packages/damage/parity
+          ) > "${{ runner.temp }}/ci-logs/damage-parity-rel.log" 2>&1 &
+          PID_DAMAGE_REL=$!; track_pid "$PID_DAMAGE_REL"
+
+          (
+            set -euo pipefail
             SECONDS=0; trap 'rc=$?; echo "reactive-audit ${SECONDS}s rc=$rc" >> "$RUNNER_TEMP/timings.txt" || true; progress "done reactive-audit (${SECONDS}s, rc=$rc)"' EXIT
             nice -n 10 bash scripts/test-reactive-audit.sh
           ) > "${{ runner.temp }}/ci-logs/reactive-audit.log" 2>&1 &
@@ -1276,6 +1285,7 @@ jobs:
             FAIL=1
           }
           wait "$PID_REACTIVE" || { echo "::error::Reactive audit tests failed"; FAIL=1; }
+          wait "$PID_DAMAGE_REL" || { echo "::error::packages/damage/parity --release tests failed"; FAIL=1; }
           wait "$PID_WEB_JAVA" || { echo "::error::Web/Java checks failed"; FAIL=1; }
           wait "$PID_MT" || { echo "::error::MT stress failed"; FAIL=1; }
           if [ -n "$PID_DOCTOR" ]; then
@@ -1302,6 +1312,8 @@ jobs:
           cat "${{ runner.temp }}/ci-logs/ws-check.log"
           echo "=== Reactive audit tests ==="
           cat "${{ runner.temp }}/ci-logs/reactive-audit.log"
+          echo "=== damage/parity (--release) ==="
+          cat "${{ runner.temp }}/ci-logs/damage-parity-rel.log"
           echo "=== Web check (lg_web) ==="
           cat "${{ runner.temp }}/ci-logs/web-check.log"
           echo "=== Web & Java checks ==="
