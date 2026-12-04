@@ -16,8 +16,9 @@
 // fading, stretched, over a scrim, in the window's stack of layers, words edged or haloed, an outer ring, glass,
 // adaptive ink, bones, blur, an old view hosted, a section's slot, cut to itself, scaled apart from its holder, a column
 // scrolled by its offset alone (`offsets`), what is held at a top, or what holds what was drawn as kept (ride_again).
-// Frames that draw any of the rarer scopes (reveals, perspective, particles, the navigation's veils and clips, a flight
-// seen the frame before) keep nothing and pass over nothing.
+// Frames of a tree with anything on a flight's way (Tree::flies_now: a flight begun counts no change of what holds what
+// flies), raised on its way out of a list (Tree::raised_blocks), or drawing any of the rarer scopes (reveals,
+// perspective, particles, the navigation's veils and clips) pass over nothing.
 
 import "view"
 
@@ -51,13 +52,6 @@ let view_skip_active : mbt_compat::Ref[Bool] = mbt_compat::ref_new(false)
 let view_skip_enabled : mbt_compat::Ref[Bool] = mbt_compat::ref_new(true)
 
 ///|
-/// Whether a node on a flight's way was drawn this frame, and the frame before: what flies is drawn where its flight
-/// has it, not where what holds it is; none is passed over while any flies.
-let view_skip_lift_now : mbt_compat::Ref[Bool] = mbt_compat::ref_new(false)
-
-let view_skip_lift_seen : mbt_compat::Ref[Bool] = mbt_compat::ref_new(false)
-
-///|
 /// The count of changes the paint now going through the tree took as it began (Tree::drawn_rev_taken): what is
 /// measured is kept as of it, a node changed since (as the paint went on) not kept.
 let view_skip_paint_rev : mbt_compat::Ref[Int] = mbt_compat::ref_new(-1)
@@ -86,8 +80,6 @@ fn view_skip_forget() -> Unit {
   view_skip_passed.v = 0
   view_skip_ids.clear()
   view_skip_meas.clear()
-  view_skip_lift_now.v = false
-  view_skip_lift_seen.v = false
   view_skip_active.v = false
 }
 
@@ -106,9 +98,7 @@ fn view_skip_begin(phys : Int, paint_rev : Int, allowed : Bool) -> Unit {
   view_skip_ids.clear()
   view_skip_meas.clear()
   view_skip_paint_rev.v = paint_rev
-  view_skip_lift_seen.v = view_skip_lift_now.v
-  view_skip_lift_now.v = false
-  view_skip_active.v = view_skip_enabled.v && allowed && !view_skip_lift_seen.v
+  view_skip_active.v = view_skip_enabled.v && allowed
 }
 
 ///|
@@ -289,7 +279,10 @@ fn view_skip_try(tree : view::Tree, c : view::Content, x : Double, y : Double, s
   if view_near_clip(x0, y0, x1 - x0, y1 - y0, k, s) {
     return false
   }
-  view_skip_union(x0, y0, x1, y1, 0.0)
+  // (drawn at another scale than what holds it being measured: that one kept nowhere, as view_skip_enter has it)
+  let open = view_skip_ids.length()
+  let sp = if open > 0 && view_skip_meas[(open - 1) * 8 + 2] != s { 1.0 } else { 0.0 }
+  view_skip_union(x0, y0, x1, y1, sp)
   view_skip_passed.v = view_skip_passed.v + 1
   true
 }
@@ -315,12 +308,13 @@ fn view_skip_enter(tree : view::Tree, c : view::Content, x : Double, y : Double,
   if open == 0 && !far {
     return
   }
-  let special = view_skip_special(tree, c, pflags, scrims) ||
-  unsteady ||
-  (open > 0 && view_skip_meas[(open - 1) * 8 + 2] != s)
+  let special = view_skip_special(tree, c, pflags, scrims) || unsteady
   let sp = if special { 1.0 } else { 0.0 }
   if open > 0 {
-    view_skip_union(x0, y0, x1, y1, sp)
+    // (drawn at another scale than what holds it being measured: that one never kept, its prefetch margin not this
+    // one's; this one kept on its own as it may be)
+    let apart = view_skip_meas[(open - 1) * 8 + 2] != s
+    view_skip_union(x0, y0, x1, y1, if apart { 1.0 } else { sp })
   }
   if far {
     view_skip_ids.push(c.id)

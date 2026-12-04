@@ -1,6 +1,7 @@
 // The viewport subtree skip (zz_invar_view_skip.pion): what lies far past the clip is passed over whole once measured,
 // and the frame encodes exactly what it encoded going through it node by node.
 
+import "paint"
 import "signals"
 import "view"
 
@@ -230,5 +231,178 @@ test "view_skip: with 3,000 rows a frame goes through what is in sight, not the 
   debug_assert(per_frame >= 2900, "rows passed over in one frame (\{per_frame} of 3000)")
   let (whole, skipped) = skip_frames(t)
   debug_assert(skip_same(whole, skipped), "the same instances")
+  t.dispose()
+}
+
+/// Whether node `id` of the tree painted last is kept measured (may be passed over).
+fn skip_kept(id : view::NodeId) -> Bool {
+  let kept = view_skip_now.v
+  id.at >= 0 && id.at < kept.gen.length() && kept.gen[id.at] == id.gen
+}
+
+test "view_skip: a group drawn at another scale than what holds it keeps that holder unmeasured, skip on or off alike" {
+  set_view_cull_enabled(true)
+  let scroll = view::Scroll::new()
+  let outer_id : Array[view::NodeId] = []
+  let inner_id : Array[view::NodeId] = []
+  let t = Tester::tree(fn(root : view::View) {
+    let _ = root.scroll_box(fn(body : view::View) {
+      for i in 0..<60 {
+        let idx = i
+        let _ = body.box(fn(row : view::View) {
+          let _ = row.height(view::Live::Is(Some(40.0))).bg(0xF4F6FAFFL)
+          let _ = row.box(fn(w : view::View) { let _ = w.words(view::Live::Is("row \{idx}")) })
+        })
+      }
+      // (far below: a holder at scale 1 of a group at half scale, the group holding something)
+      let _ = body.box(fn(outer : view::View) {
+        outer_id.push(outer.id())
+        let _ = outer.height(view::Live::Is(Some(200.0))).bg(0xEEEEEEFFL)
+        let _ = outer.box(fn(inner : view::View) {
+          inner_id.push(inner.id())
+          let _ = inner.width(view::Live::Is(Some(200.0))).height(view::Live::Is(Some(100.0))).scale(view::Live::Is(0.5))
+          for k in 0..<4 {
+            let kk = k
+            let _ = inner.box(fn(c : view::View) {
+              let _ = c.height(view::Live::Is(Some(20.0))).bg(0x3366CCFFL).words(view::Live::Is("in \{kk}"))
+            })
+          }
+        })
+      })
+    }, scroll=scroll)
+  }, w=400.0, h=300.0, scale=2.0)
+  scroll.put(0.0)
+  // (the inner group measured and kept on its own first, then passed over while its holder is measured)
+  for _ in 0..<4 {
+    let (whole, skipped) = skip_frames(t)
+    debug_assert(skip_same(whole, skipped), "the same instances")
+  }
+  debug_assert(skip_kept(inner_id[0]), "the half-scale group kept")
+  debug_assert(!skip_kept(outer_id[0]), "its holder at another scale never kept")
+  t.dispose()
+}
+
+test "view_skip: what holds glass, a blur or an outer ring far past the clip is never passed over" {
+  set_view_cull_enabled(true)
+  let scroll = view::Scroll::new()
+  let ids : Array[view::NodeId] = []
+  let plain : Array[view::NodeId] = []
+  let t = Tester::tree(fn(root : view::View) {
+    let _ = root.scroll_box(fn(body : view::View) {
+      for i in 0..<80 {
+        let idx = i
+        let _ = body.box(fn(row : view::View) {
+          let _ = row.row(view::Live::Is(true)).height(view::Live::Is(Some(40.0))).pad_xy(8.0, 4.0)
+          let _ = row.box(fn(w : view::View) { let _ = w.words(view::Live::Is("row \{idx}")) })
+          let _ = row.box(fn(c : view::View) {
+            let _ = c.width(view::Live::Is(Some(60.0))).height(view::Live::Is(Some(24.0))).r(8.0).bg(0xFFFFFF80L)
+            if idx % 4 == 1 {
+              let _ = c.glass(view::Live::Is(Some(paint::Glass::frosted(blur=12.0, tint=0xFFFFFF40L, solid=0xF0F0F0FFL))))
+            } else if idx % 4 == 2 {
+              let _ = c.blur(view::Live::Is(6.0))
+            } else if idx % 4 == 3 {
+              let _ = c.ring(view::Live::Is((3.0, 2.0, 0x3366CCFFL)))
+            }
+          })
+          if idx >= 40 {
+            if idx % 4 == 0 { plain.push(row.id()) } else { ids.push(row.id()) }
+          }
+        })
+      }
+    }, scroll=scroll)
+  }, w=400.0, h=300.0, scale=2.0)
+  scroll.put(0.0)
+  for _ in 0..<3 {
+    let (whole, skipped) = skip_frames(t)
+    debug_assert(skip_same(whole, skipped), "the same instances")
+  }
+  for id in ids {
+    debug_assert(!skip_kept(id), "a row holding glass, a blur or a ring never kept (\{id.at})")
+  }
+  debug_assert(plain.length() > 0 && skip_kept(plain[0]), "a plain row far below kept")
+  t.dispose()
+}
+
+test "view_skip: what a tree kept is let go with it, and a tree made after it keeps its own" {
+  set_view_cull_enabled(true)
+  let lift_y = signals::signal(0.0)
+  let scroll_a = view::Scroll::new()
+  let a = Tester::tree(fn(root : view::View) { skip_page(root, scroll_a, 300, lift_y) }, w=480.0, h=360.0, scale=2.0)
+  let (wa, sa) = skip_frames(a)
+  debug_assert(skip_same(wa, sa), "the first tree the same")
+  debug_assert(view_skip_kept.length() > 0, "the first tree's measures kept")
+  a.dispose()
+  debug_assert(view_skip_kept.length() == 0 && view_skip_now.v.gen.is_empty(), "let go with its tree")
+  // (another tree, other rows at the same places: nothing of the first one's passed over in it)
+  let scroll_b = view::Scroll::new()
+  let b = Tester::tree(fn(root : view::View) {
+    let _ = root.scroll_box(fn(body : view::View) {
+      for i in 0..<300 {
+        let idx = i
+        let _ = body.box(fn(row : view::View) {
+          let _ = row.height(view::Live::Is(Some(if idx % 3 == 0 { 64.0 } else { 24.0 }))).bg(0xFAFAFAFFL)
+          let _ = row.box(fn(w : view::View) { let _ = w.words(view::Live::Is("b \{idx}")) })
+        })
+      }
+    }, scroll=scroll_b)
+  }, w=480.0, h=360.0, scale=2.0)
+  for at in [0.0, 2000.0, 7000.0] {
+    scroll_b.put(at)
+    let (wb, sb) = skip_frames(b)
+    debug_assert(skip_same(wb, sb), "the second tree the same at \{at}")
+  }
+  b.dispose()
+}
+
+test "view_skip: nothing passed over while a flight from far past the clip is on its way" {
+  set_view_cull_enabled(true)
+  let linear = view::Flight::{
+    way: fn(_far : Double) -> (Double, (Double) -> Double) {
+      (200.0, fn(t : Double) -> Double { dclamp(t / 200.0, 0.0, 1.0) })
+    },
+  }
+  let open = signals::signal(false)
+  let scroll = view::Scroll::new()
+  let t = Tester::tree(fn(root : view::View) {
+    let _ = root.scroll_box(fn(body : view::View) {
+      for i in 0..<120 {
+        let idx = i
+        let _ = body.box(fn(row : view::View) {
+          let _ = row.row(view::Live::Is(true)).height(view::Live::Is(Some(40.0))).bg(0xF4F6FAFFL)
+          let _ = row.box(fn(w : view::View) { let _ = w.words(view::Live::Is("row \{idx}")) })
+          if idx == 100 {
+            // (a thumbnail far below what the window shows, flown up to where it opens)
+            let _ = row.box(fn(thumb : view::View) {
+              let _ = thumb.width(view::Live::Is(Some(32.0))).height(view::Live::Is(Some(32.0))).bg(0xCC3333FFL)
+              .shared(view::Live::Is("pic"), linear, stays=true)
+            })
+          }
+        })
+      }
+    }, scroll=scroll)
+    root.show(fn() { open.get() }, fn(v : view::View) {
+      let _ = v.over(view::Live::Is(true)).offset(view::Live::Is((40.0, 40.0))).width(view::Live::Is(Some(200.0)))
+      .height(view::Live::Is(Some(120.0))).bg(0xCC3333FFL)
+      .shared(view::Live::Is("pic"), linear, with_stays=true)
+    })
+  }, w=400.0, h=300.0, scale=2.0)
+  scroll.put(0.0)
+  let (w0, s0) = skip_frames(t)
+  debug_assert(skip_same(w0, s0), "the same instances before")
+  open.set(true)
+  t.fake.wants = true
+  t.frame(ms=16.0)
+  let tree = match view_tree() {
+    Some(tr) => tr
+    None => {
+      debug_assert(false, "tree")
+      return
+    }
+  }
+  debug_assert(tree.flies_now(), "a flight on its way")
+  let before = view_skip_passed.v
+  let (w1, s1) = skip_frames(t)
+  debug_assert(skip_same(w1, s1), "the same instances while it flies")
+  debug_assert(view_skip_passed.v == before, "nothing passed over while it flies (\{view_skip_passed.v - before})")
   t.dispose()
 }
