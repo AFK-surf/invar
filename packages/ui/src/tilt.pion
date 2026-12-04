@@ -239,12 +239,11 @@ fn tilt_stream_apply_poll(s : TiltStream, n : Int) -> Unit {
   }
   s.last_state_code = st_code
   s.last_seq = seq
-  let raw_p = tilt_clamp_angle(tilt_poll_buf[2])
+  let raw_p = tilt_wrap_pi(tilt_poll_buf[2])
   let raw_r = tilt_wrap_pi(tilt_poll_buf[3])
   let raw_y = tilt_wrap_pi(tilt_poll_buf[4])
   let sm = s.smoothing
-  let alpha = 1.0 - sm
-  let next_p = tilt_clamp_angle(s.smooth_pitch.v * sm + raw_p * alpha)
+  let next_p = tilt_ema_angle(s.smooth_pitch.v, raw_p, sm)
   let next_r = tilt_ema_angle(s.smooth_roll.v, raw_r, sm)
   let next_y = tilt_ema_angle(s.smooth_yaw.v, raw_y, sm)
   s.smooth_pitch.v = next_p

@@ -154,6 +154,7 @@ pub struct FrameSnapshot {
   phys_w : Int
   phys_h : Int
   scale : Double
+  complete : Bool
   mut released : Bool
 }
 
@@ -164,6 +165,7 @@ fn register_snapshot_layer(
   phys_w : Int,
   phys_h : Int,
   scale : Double,
+  complete~ : Bool = true,
 ) -> FrameSnapshot {
   let key = snapshot_src_prefix + layer_id.to_string()
   let entry = ImageEntry::{
@@ -188,7 +190,7 @@ fn register_snapshot_layer(
       "[invar] frame snapshot leak warning: \{snapshot_entries.length()} live GPU snapshots; call release() or bind(view)",
     )
   }
-  FrameSnapshot::{ layer_id, key, width: w, height: h, phys_w, phys_h, scale, released: false }
+  FrameSnapshot::{ layer_id, key, width: w, height: h, phys_w, phys_h, scale, complete, released: false }
 }
 
 /// Capture the previously presented frame of the active window into a retained GPU texture synchronously
@@ -332,6 +334,7 @@ fn snapshot_paint_tree_to_layer(
     }
   }
 
+  let complete = !shot_waits.v
   // Restore all active window paint buffers & state before invoking the GPU host hook.
   c.inst = saved_inst
   c.ninst = saved_ninst
@@ -350,7 +353,7 @@ fn snapshot_paint_tree_to_layer(
   if !hostapi::layer_render(layer_id, phys_w, phys_h, sc, buf, total) {
     return Option::None
   }
-  Some(register_snapshot_layer(layer_id, w, h, phys_w, phys_h, sc))
+  Some(register_snapshot_layer(layer_id, w, h, phys_w, phys_h, sc, complete=complete))
 }
 
 /// Render an arbitrary standalone/unmounted UI subtree (`build`) at logical size `(w, h)` directly
@@ -450,6 +453,7 @@ pub fn capture_subtree_snapshot(
   })
   let now = view_logic_at.v
   signals::untracked(fn() {
+    tree.set_pixel_grid(sc)
     tree.at(now)
     tree.frame(w, h, now=now) |> ignore
   })
@@ -459,8 +463,12 @@ pub fn capture_subtree_snapshot(
 }
 
 /// Capture an already-mounted, laid-out `view::View` subtree into a retained GPU texture (`FrameSnapshot`,
-/// zero CPU readback) at its current laid-out box `(w, h)`, shifted to local `(0, 0)` origin.
+/// zero CPU readback) at its current laid-out box `(w, h)`, shifted to local `(0, 0)` origin without
+/// mutating the active window tree.
 ///
+/// Ancestor opacity and scale transforms apply to the captured subtree, while ancestor clipping is
+/// intentionally omitted so scrolled or partially offscreen nodes render completely.
+/// Check `snap.complete()` to see whether all referenced images were already decoded at capture time.
 /// Returns `None` if `v` is not alive, has zero laid-out size, or the host does not support offscreen layers.
 /// Always release finished snapshots via `snap.release()` or `snap.bind(owner)`.
 pub fn capture_node_snapshot(
@@ -520,6 +528,12 @@ pub fn FrameSnapshot::phys_size(self : FrameSnapshot) -> (Int, Int) {
 /// Pixel scale (`1.0`, `2.0`, `3.0`, ...) at which the frame was captured.
 pub fn FrameSnapshot::scale(self : FrameSnapshot) -> Double {
   self.scale
+}
+
+/// Whether all images/media referenced during capture were already decoded (`true` if complete,
+/// `false` if any image decode was still pending when the snapshot was taken).
+pub fn FrameSnapshot::complete(self : FrameSnapshot) -> Bool {
+  self.complete
 }
 
 /// Whether this snapshot's GPU texture is still live (not yet released or cleared on run reset).

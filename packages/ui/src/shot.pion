@@ -583,7 +583,9 @@ fn Ctx::tree_shot_paint(self : Ctx, tree : view::Tree, only_under~ : Option[view
   tree_natives.clear()
   let words = inst_owners.tree_words.copy()
   let work = ViewPaintWork::{ ..view_paint_work }
-  tree.set_pixel_grid(self.scale)
+  if only_under is Option::None {
+    tree.set_pixel_grid(self.scale)
+  }
   let clipping : Array[view::NodeId] = []
   let clipping_out : Array[view::NodeId] = []
   let rings : Array[(view::NodeId, FixedArray[Double])] = []
