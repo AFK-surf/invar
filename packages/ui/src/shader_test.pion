@@ -15,7 +15,7 @@ test "shader_portable_translator_rewrites_glsl_to_msl_and_hlsl_safely" {
     "const float PI = 3.14159;\n" +
     "const vec2 K = vec2(1.0);\n" +
     "static const float ALREADY = 2.0;\n" +
-    "vec2 helper(vec2 p, float t) {\n" +
+    "vec2 helper(const vec2 p, float t) {\n" +
     "  const float local_bias = 0.5;\n" +
     "  vec3 c = vec3(1.0);\n" +
     "  float ang = atan(p.y, p.x) + atan(t);\n" +
@@ -34,7 +34,7 @@ test "shader_portable_translator_rewrites_glsl_to_msl_and_hlsl_safely" {
   let msl = src.msl()
   sh_check(msl.contains("// vec2 comment should stay vec2"), "MSL preserves // comments")
   sh_check(msl.contains("/* mod(a, b) block comment */"), "MSL preserves /* */ comments")
-  sh_check(msl.contains("float2 helper(float2 p, float t)"), "MSL rewrites vec2 -> float2")
+  sh_check(msl.contains("float2 helper(const float2 p, float t)"), "MSL rewrites vec2 -> float2")
   sh_check(msl.contains("float3 c = float3(1.0);"), "MSL rewrites vec3 -> float3")
   sh_check(msl.contains("atan2(p.y, p.x) + atan(t)"), "MSL rewrites 2-arg atan only")
   sh_check(msl.contains("invar_mod(p.x, 1.0) + rsqrt(2.0)"), "MSL rewrites mod & inversesqrt")
@@ -48,7 +48,7 @@ test "shader_portable_translator_rewrites_glsl_to_msl_and_hlsl_safely" {
   sh_check(hlsl.contains("static const float2 K = _iv_v2(1.0);"), "HLSL rewrites top-level const vec2 -> static const float2")
   sh_check(!hlsl.contains("static static const"), "HLSL does not double-prefix static const")
   sh_check(hlsl.contains("  const float local_bias = 0.5;"), "HLSL keeps function-local const unchanged")
-  sh_check(hlsl.contains("float2 helper(float2 p, float t)"), "HLSL rewrites type vec2 -> float2")
+  sh_check(hlsl.contains("float2 helper(const float2 p, float t)"), "HLSL preserves const on function parameters without static")
   sh_check(hlsl.contains("float3 c = _iv_v3(1.0);"), "HLSL rewrites vec3(...) constructor -> _iv_v3(...)")
   sh_check(hlsl.contains("float4 v = _iv_v4(c, m + ang + local_bias + PI + ALREADY);"), "HLSL rewrites vec4(...) -> _iv_v4(...)")
   sh_check(hlsl.contains("atan2(p.y, p.x) + atan(t)"), "HLSL rewrites 2-arg atan only")

@@ -245,6 +245,7 @@ fn sh_translate(body : String, target_hlsl : Bool) -> String {
   let mut seg_start = 0
   let mut i = 0
   let mut brace_depth = 0
+  let mut paren_depth = 0
   let mut prev_tok = ""
   let flush = fn(end : Int) -> Unit {
     if end > seg_start {
@@ -304,8 +305,24 @@ fn sh_translate(body : String, target_hlsl : Bool) -> String {
       i = i + 1
       continue
     }
-    if c == 59 || c == 40 || c == 41 || c == 44 {
-      // ';', '(', ')', ','
+    if c == 40 {
+      // '('
+      paren_depth = paren_depth + 1
+      prev_tok = ""
+      i = i + 1
+      continue
+    }
+    if c == 41 {
+      // ')'
+      if paren_depth > 0 {
+        paren_depth = paren_depth - 1
+      }
+      prev_tok = ""
+      i = i + 1
+      continue
+    }
+    if c == 59 || c == 44 {
+      // ';', ','
       prev_tok = ""
       i = i + 1
       continue
@@ -324,7 +341,7 @@ fn sh_translate(body : String, target_hlsl : Bool) -> String {
         let followed_by_lparen = next_ns < n && bytes[next_ns].to_int() == 40
         let repl = if target_hlsl {
           match tok {
-            "const" => if brace_depth == 0 && prev_tok != "static" { "static const" } else { tok }
+            "const" => if brace_depth == 0 && paren_depth == 0 && prev_tok != "static" { "static const" } else { tok }
             "vec2" => if followed_by_lparen { "_iv_v2" } else { "float2" }
             "vec3" => if followed_by_lparen { "_iv_v3" } else { "float3" }
             "vec4" => if followed_by_lparen { "_iv_v4" } else { "float4" }

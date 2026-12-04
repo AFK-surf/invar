@@ -678,6 +678,8 @@ typedef struct {
   const int32_t *tex_ids;
 } MBShaderRunArgs;
 
+void mb_images_upload(void);
+
 static int32_t gl_sync_run(void) {
   switch (sync_ask.kind) {
     case 1: return gles_drawn_pixels(sync_ask.x, sync_ask.y, sync_ask.w, sync_ask.h, sync_ask.out);
