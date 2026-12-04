@@ -1,17 +1,23 @@
 // Real D-Bus lifecycle E2E test for `packages/host/native/linux_life.h`.
 //
 // Directly includes `linux_life.h` (including its `__attribute__((constructor)) life_begin()`)
-// and spawns itself under a real `dbus-run-session` bus to verify all 6 paths without a display:
-//   1. Primary unique instance registers `life_app` in constructor (`is_remote == FALSE`).
+// and spawns itself under a real `dbus-run-session` bus (with Xvfb / active X11 or Wayland display
+// for GTK4 `GtkApplication` registration) to verify all 8 lifecycle cases:
+//   1. Primary unique instance registers `life_app` in constructor (`is_remote == FALSE`), and a
+//      subsequent `life_ensure_single()` call in `main()` (simulating `mb_host_run()`) is idempotent.
 //   2. Duplicate unique launch hands over via `g_application_activate()` and `_exit(0)`s pre-`main`.
 //   3. Duplicate unique launch with scheme URI hands over via `g_application_open()` and `_exit(0)`s
 //      pre-`main`, delivering `say_link` (`{"link":"demoapp://open/42"}`) to primary.
 //   4. `MBUI_NO_SINGLE_INSTANCE=1` registers `G_APPLICATION_NON_UNIQUE`, reaches `main()`, keeps
 //      `life_app != NULL` + D-Bus connection + `started_link`, and does NOT wake primary.
 //   5. `MBUI_SINGLE_INSTANCE=gui` defers `life_ensure_single()` in constructor (`life_app == NULL`,
-//      `prgname` set) so CLI subcommands reach `main()` concurrently without waking primary.
+//      `prgname` set) so CLI subcommands reach `main()` concurrently even with DISPLAY/WAYLAND_DISPLAY
+//      unset (completely headless) without waking primary.
 //   6. `MBUI_SINGLE_INSTANCE=gui` calling `life_ensure_single()` explicitly in `main()` (simulating
 //      `mb_host_run()`) hands over to primary and `_exit(0)`s cleanly.
+//   7. `MBUI_WINDOW=secondary` skips single-instance registration (`life_app == NULL`, reaches `main()`)
+//      without waking primary.
+//   8. Clean primary shutdown with zero leaked child processes.
 
 #define _POSIX_C_SOURCE 200809L
 #include <assert.h>
@@ -27,7 +33,7 @@
 #include <time.h>
 #include <unistd.h>
 
-// Minimal host stubs required to include `linux_life.h` directly in a headless test binary.
+// Minimal host stubs required to include `linux_life.h` directly in a standalone test binary.
 typedef uint16_t *moonbit_string_t;
 static moonbit_string_t moonbit_make_string_raw(int32_t len) {
   return (uint16_t *)calloc((size_t)(len + 1), sizeof(uint16_t));
@@ -54,6 +60,8 @@ static void app_state(void) {}
 static void update_on_quit(void) {}
 
 static const char *g_events_path = NULL;
+static int g_primary_timed_out = 0;
+
 static void log_event(const char *line) {
   if (!g_events_path) return;
   FILE *f = fopen(g_events_path, "a");
@@ -100,6 +108,7 @@ static gboolean poll_stop_file(gpointer data) {
 
 static gboolean safety_timeout(gpointer data) {
   fprintf(stderr, "ERROR: primary GMainLoop timed out waiting for stop file\n");
+  g_primary_timed_out = 1;
   g_main_loop_quit((GMainLoop *)data);
   return G_SOURCE_REMOVE;
 }
@@ -128,6 +137,15 @@ static int run_primary(const char *ready_path, const char *events_path, const ch
     return 14;
   }
 
+  // Verify idempotency guard (`if (life_single_checked) return;`) when `mb_host_run()` calls
+  // `life_ensure_single()` again after constructor registration.
+  GtkApplication *app_before = life_app;
+  life_ensure_single();
+  if (life_app != app_before) {
+    fprintf(stderr, "ERROR: second life_ensure_single() replaced life_app (idempotency broken)\n");
+    return 17;
+  }
+
   g_signal_connect(life_app, "activate", G_CALLBACK(on_test_activate), NULL);
   g_signal_connect(life_app, "open", G_CALLBACK(on_test_open), NULL);
   g_object_set_data(G_OBJECT(life_app), "test-stop-path", (gpointer)stop_path);
@@ -142,7 +160,7 @@ static int run_primary(const char *ready_path, const char *events_path, const ch
   g_timeout_add(10000, safety_timeout, loop);
   g_main_loop_run(loop);
   g_main_loop_unref(loop);
-  return 0;
+  return g_primary_timed_out ? 16 : 0;
 }
 
 static int wait_for_file(const char *path, int timeout_ms) {
@@ -201,11 +219,15 @@ static int spawn_checked(char **argv, char **envp, int *exit_code_out, gchar **s
   return 1;
 }
 
-static char **make_child_env(const char *no_single, const char *single_mode) {
+static char **make_child_env(const char *no_single, const char *single_mode, const char *window_tag, int strip_display) {
   char **env = g_get_environ();
   env = g_environ_setenv(env, "MBUI_APP_ID", "dev.invar.SingleInstanceE2E", TRUE);
   env = g_environ_setenv(env, "MBUI_SCHEMES", "demoapp", TRUE);
-  env = g_environ_unsetenv(env, "MBUI_WINDOW");
+  if (window_tag) {
+    env = g_environ_setenv(env, "MBUI_WINDOW", window_tag, TRUE);
+  } else {
+    env = g_environ_unsetenv(env, "MBUI_WINDOW");
+  }
   if (no_single) {
     env = g_environ_setenv(env, "MBUI_NO_SINGLE_INSTANCE", no_single, TRUE);
   } else {
@@ -216,13 +238,29 @@ static char **make_child_env(const char *no_single, const char *single_mode) {
   } else {
     env = g_environ_unsetenv(env, "MBUI_SINGLE_INSTANCE");
   }
+  if (strip_display) {
+    env = g_environ_unsetenv(env, "DISPLAY");
+    env = g_environ_unsetenv(env, "WAYLAND_DISPLAY");
+  }
   return env;
 }
 
-static int run_orchestrator(const char *self_exe) {
+static int run_orchestrator(const char *argv0) {
+  if (getenv("MBUI_APP_ID") && *getenv("MBUI_APP_ID")) {
+    fprintf(stderr, "ERROR: linux_single_instance_test orchestrator must be run with MBUI_APP_ID unset\n");
+    return 2;
+  }
   if (!getenv("DBUS_SESSION_BUS_ADDRESS")) {
     fprintf(stderr, "ERROR: linux_single_instance_test requires DBUS_SESSION_BUS_ADDRESS (run under dbus-run-session)\n");
     return 2;
+  }
+
+  char exe_buf[4096];
+  const char *self_exe = argv0;
+  ssize_t exe_n = readlink("/proc/self/exe", exe_buf, sizeof exe_buf - 1);
+  if (exe_n > 0) {
+    exe_buf[exe_n] = '\0';
+    self_exe = exe_buf;
   }
 
   char tmpl[] = "/tmp/invar-linux-si-XXXXXX";
@@ -232,9 +270,9 @@ static int run_orchestrator(const char *self_exe) {
   char *events_path = g_build_filename(dir, "events.log", NULL);
   char *stop_path = g_build_filename(dir, "stop", NULL);
 
-  // 1. Spawn primary unique instance
+  // 1. Spawn primary unique instance (also tests `life_ensure_single()` idempotency guard)
   char *primary_argv[] = {(char *)self_exe, "--primary", ready_path, events_path, stop_path, NULL};
-  char **primary_env = make_child_env(NULL, NULL);
+  char **primary_env = make_child_env(NULL, NULL, NULL, 0);
   GPid primary_pid = 0;
   GError *ge = NULL;
   gboolean spawned = g_spawn_async(NULL, primary_argv, primary_env, G_SPAWN_DO_NOT_REAP_CHILD, NULL, NULL, &primary_pid, &ge);
@@ -255,7 +293,7 @@ static int run_orchestrator(const char *self_exe) {
   // 2. Duplicate unique launch (no link) -> constructor hands over and _exit(0)s before main
   {
     char *argv[] = {(char *)self_exe, "--expect-no-main", NULL};
-    char **env = make_child_env(NULL, NULL);
+    char **env = make_child_env(NULL, NULL, NULL, 0);
     int code = -1;
     gchar *out = NULL;
     if (!spawn_checked(argv, env, &code, &out)) {
@@ -281,12 +319,12 @@ static int run_orchestrator(const char *self_exe) {
   // 3. Duplicate unique launch with deep link -> constructor hands over link via open()
   {
     char *argv[] = {(char *)self_exe, "--expect-no-main", "demoapp://open/42", NULL};
-    char **env = make_child_env(NULL, NULL);
+    char **env = make_child_env(NULL, NULL, NULL, 0);
     int code = -1;
     gchar *out = NULL;
     if (!spawn_checked(argv, env, &code, &out)) {
       g_strfreev(env);
-      rc = 50;
+      rc = 51;
       goto cleanup;
     }
     g_strfreev(env);
@@ -309,12 +347,12 @@ static int run_orchestrator(const char *self_exe) {
     int act_before = count_substr_in_file(events_path, "ACTIVATE");
     int open_before = count_substr_in_file(events_path, "OPEN");
     char *argv[] = {(char *)self_exe, "--check-non-unique", "demoapp://self/99", NULL};
-    char **env = make_child_env("1", NULL);
+    char **env = make_child_env("1", NULL, NULL, 0);
     int code = -1;
     gchar *out = NULL;
     if (!spawn_checked(argv, env, &code, &out)) {
       g_strfreev(env);
-      rc = 50;
+      rc = 52;
       goto cleanup;
     }
     g_strfreev(env);
@@ -335,21 +373,23 @@ static int run_orchestrator(const char *self_exe) {
     }
   }
 
-  // 5. MBUI_SINGLE_INSTANCE=gui (CLI subcommand) -> constructor defers life_ensure_single()
+  // 5. MBUI_SINGLE_INSTANCE=gui (CLI subcommand) with DISPLAY & WAYLAND_DISPLAY stripped ->
+  //    constructor defers life_ensure_single() so CLI runs completely headless & concurrently.
   {
     int act_before = count_substr_in_file(events_path, "ACTIVATE");
     char *argv[] = {(char *)self_exe, "--check-deferred-cli", NULL};
-    char **env = make_child_env(NULL, "gui");
+    char **env = make_child_env(NULL, "gui", NULL, 1);
     int code = -1;
     gchar *out = NULL;
     if (!spawn_checked(argv, env, &code, &out)) {
       g_strfreev(env);
-      rc = 50;
+      rc = 53;
       goto cleanup;
     }
     g_strfreev(env);
     if (code != 0 || !out || strstr(out, "DEFERRED_CLI_OK") == NULL) {
-      fprintf(stderr, "ERROR: case 5 MBUI_SINGLE_INSTANCE=gui CLI failed (rc=%d, out=%s)\n", code, out ? out : "(null)");
+      fprintf(stderr, "ERROR: case 5 MBUI_SINGLE_INSTANCE=gui headless CLI failed (rc=%d, out=%s)\n", code,
+              out ? out : "(null)");
       g_free(out);
       rc = 11;
       goto cleanup;
@@ -365,12 +405,12 @@ static int run_orchestrator(const char *self_exe) {
   // 6. MBUI_SINGLE_INSTANCE=gui calling life_ensure_single() in main -> hands over to primary & _exit(0)s
   {
     char *argv[] = {(char *)self_exe, "--check-deferred-gui", NULL};
-    char **env = make_child_env(NULL, "gui");
+    char **env = make_child_env(NULL, "gui", NULL, 0);
     int code = -1;
     gchar *out = NULL;
     if (!spawn_checked(argv, env, &code, &out)) {
       g_strfreev(env);
-      rc = 50;
+      rc = 54;
       goto cleanup;
     }
     g_strfreev(env);
@@ -384,6 +424,35 @@ static int run_orchestrator(const char *self_exe) {
     if (!wait_for_event_count(events_path, "ACTIVATE", 2, 3000)) {
       fprintf(stderr, "ERROR: primary never received second ACTIVATE from deferred GUI handover\n");
       rc = 14;
+      goto cleanup;
+    }
+  }
+
+  // 7. MBUI_WINDOW=secondary -> window_run() skips single-instance registration cleanly
+  {
+    int act_before = count_substr_in_file(events_path, "ACTIVATE");
+    char *argv[] = {(char *)self_exe, "--check-window-run", NULL};
+    char **env = make_child_env(NULL, NULL, "secondary", 0);
+    int code = -1;
+    gchar *out = NULL;
+    if (!spawn_checked(argv, env, &code, &out)) {
+      g_strfreev(env);
+      rc = 55;
+      goto cleanup;
+    }
+    g_strfreev(env);
+    if (code != 0 || !out || strstr(out, "WINDOW_RUN_OK") == NULL) {
+      fprintf(stderr, "ERROR: case 7 MBUI_WINDOW=secondary failed (rc=%d, out=%s)\n", code, out ? out : "(null)");
+      g_free(out);
+      rc = 18;
+      goto cleanup;
+    }
+    g_free(out);
+    struct timespec ts = {0, 80 * 1000 * 1000};
+    nanosleep(&ts, NULL);
+    if (count_substr_in_file(events_path, "ACTIVATE") != act_before) {
+      fprintf(stderr, "ERROR: case 7 MBUI_WINDOW=secondary unexpectedly woke primary\n");
+      rc = 19;
       goto cleanup;
     }
   }
@@ -410,7 +479,7 @@ cleanup: {
 }
 
   if (rc == 0) {
-    printf("PASS: linux_single_instance_test (6 real D-Bus lifecycle cases)\n");
+    printf("PASS: linux_single_instance_test (7 real D-Bus lifecycle cases)\n");
   }
   return rc;
 }
@@ -464,6 +533,14 @@ int main(int argc, char **argv) {
     life_ensure_single();
     printf("AFTER_GUI_HANDOVER\n");
     return 41;
+  }
+  if (argc >= 2 && !strcmp(argv[1], "--check-window-run")) {
+    if (!life_single_checked || life_app != NULL) {
+      fprintf(stderr, "ERROR: window_run expected life_single_checked==1 && life_app==NULL\n");
+      return 45;
+    }
+    printf("WINDOW_RUN_OK\n");
+    return 0;
   }
   return run_orchestrator(argv[0]);
 }

@@ -925,8 +925,8 @@ jobs:
           CC_FP=$(cc --version 2>&1 | head -n 1 | tr -cs 'A-Za-z0-9._' '-' | cut -c1-36)
           echo "env_fp=${ImageOS:-linux}-${CC_FP}" >> "$GITHUB_OUTPUT"
           echo "pion_id=${PION_ID}" >> "$GITHUB_OUTPUT"
-          # check-linux-host.sh --reuse-archive also verifies pkg-config --modversion via cache-meta.txt; bump v2 when cache layout changes.
-          echo "native_host_key=native-host-v2-linux-x86_64-${ImageOS:-linux}-${CC_FP}-${NATIVE_HASH}" >> "$GITHUB_OUTPUT"
+          # check-linux-host.sh --reuse-archive also verifies pkg-config --modversion via cache-meta.txt; bump v3 when cache layout changes.
+          echo "native_host_key=native-host-v3-linux-x86_64-${ImageOS:-linux}-${CC_FP}-${NATIVE_HASH}" >> "$GITHUB_OUTPUT"
           CSTUB_PREFIX="pion-cstub-v1-linux-x86_64-${ImageOS:-linux}-${CC_FP}"
           echo "cstub_prefix=${CSTUB_PREFIX}" >> "$GITHUB_OUTPUT"
           echo "cstub_key=${CSTUB_PREFIX}-${CSTUB_HASH}" >> "$GITHUB_OUTPUT"
@@ -949,6 +949,7 @@ jobs:
             target/linux-host/linux_text_test
             target/linux-host/linux_launch_test
             target/linux-host/linux_updater_test
+            target/linux-host/linux_single_instance_test
             target/linux-host/stream_pace_test
             target/linux-host/frame_pace_test
           key: ${{ steps.pion-env.outputs.native_host_key }}
@@ -1308,6 +1309,7 @@ jobs:
             target/linux-host/linux_text_test
             target/linux-host/linux_launch_test
             target/linux-host/linux_updater_test
+            target/linux-host/linux_single_instance_test
             target/linux-host/stream_pace_test
             target/linux-host/frame_pace_test
           key: ${{ steps.pion-env.outputs.native_host_key }}

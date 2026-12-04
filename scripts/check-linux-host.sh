@@ -52,6 +52,7 @@ if [ "$REUSE_ARCHIVE" = "1" ] \
   && [ -x "$OUT_DIR/linux_text_test" ] \
   && [ -x "$OUT_DIR/linux_launch_test" ] \
   && [ -x "$OUT_DIR/linux_updater_test" ] \
+  && [ -x "$OUT_DIR/linux_single_instance_test" ] \
   && [ -x "$OUT_DIR/stream_pace_test" ] \
   && [ -x "$OUT_DIR/frame_pace_test" ] \
   && [ -f "$CACHE_META" ] \
@@ -271,22 +272,40 @@ PID_GROUPS=$!
   $CC -O2 -Wall -Wextra -Werror \
     -Ipackages/host/native packages/host/tests/hotkey_and_single_instance_test.c -o "$OUT_DIR/hotkey_and_single_instance_test"
   "$OUT_DIR/hotkey_and_single_instance_test"
-  echo "==> Linux single-instance D-Bus lifecycle (linux_life.h) E2E test"
-  $CC -O2 -Wall -Wextra -Werror -Wno-unused-function \
-    -Ipackages/host/compat -Ipackages/host/native $(pkg-config --cflags gtk4) \
-    packages/host/tests/linux_single_instance_test.c -o "$OUT_DIR/linux_single_instance_test" \
-    $(pkg-config --libs gtk4)
-  if command -v dbus-run-session >/dev/null 2>&1; then
-    env -u MBUI_APP_ID -u MBUI_NO_SINGLE_INSTANCE -u MBUI_SINGLE_INSTANCE -u MBUI_WINDOW \
-      dbus-run-session -- "$OUT_DIR/linux_single_instance_test"
-  elif [ "${CI:-}" = "true" ] || [ "${INVAR_REQUIRE_DBUS:-0}" = "1" ]; then
-    echo "ERROR: dbus-run-session not found in CI / INVAR_REQUIRE_DBUS=1" >&2
-    exit 1
-  else
-    echo "  SKIP: dbus-run-session not found on this machine"
-  fi
 ) > "$TEST_LOG_DIR/raw_premul_test.log" 2>&1 &
 PID_PREMUL=$!
+
+(
+  set -euo pipefail
+  SECONDS=0
+  echo "==> Linux single-instance D-Bus lifecycle (linux_life.h) E2E test"
+  if [ "$REUSE_OK" -ne 1 ]; then
+    $CC -O2 -Wall -Wextra -Werror -Wno-unused-function \
+      -Ipackages/host/compat -Ipackages/host/native $(pkg-config --cflags gtk4) \
+      packages/host/tests/linux_single_instance_test.c -o "$OUT_DIR/linux_single_instance_test" \
+      $(pkg-config --libs gtk4)
+  fi
+  if ! command -v dbus-run-session >/dev/null 2>&1; then
+    if [ "${CI:-}" = "true" ] || [ "${INVAR_REQUIRE_DBUS:-0}" = "1" ]; then
+      echo "ERROR: dbus-run-session not found in CI / INVAR_REQUIRE_DBUS=1" >&2
+      exit 1
+    fi
+    echo "  SKIP: dbus-run-session not found on this machine"
+  elif [ -n "${DISPLAY:-}" ] || [ -n "${WAYLAND_DISPLAY:-}" ]; then
+    env -u MBUI_APP_ID -u MBUI_NO_SINGLE_INSTANCE -u MBUI_SINGLE_INSTANCE -u MBUI_WINDOW \
+      dbus-run-session -- "$OUT_DIR/linux_single_instance_test"
+  elif command -v xvfb-run >/dev/null 2>&1; then
+    env -u MBUI_APP_ID -u MBUI_NO_SINGLE_INSTANCE -u MBUI_SINGLE_INSTANCE -u MBUI_WINDOW \
+      xvfb-run -a dbus-run-session -- "$OUT_DIR/linux_single_instance_test"
+  elif [ "${CI:-}" = "true" ] || [ "${INVAR_REQUIRE_DBUS:-0}" = "1" ]; then
+    echo "ERROR: no DISPLAY/WAYLAND_DISPLAY and xvfb-run not found in CI / INVAR_REQUIRE_DBUS=1" >&2
+    exit 1
+  else
+    echo "  SKIP: no DISPLAY/WAYLAND_DISPLAY and xvfb-run not found on this machine"
+  fi
+  echo "  [timing] linux_single_instance_test: ${SECONDS}s"
+) > "$TEST_LOG_DIR/linux_single_instance_test.log" 2>&1 &
+PID_SI=$!
 
 (
   set -euo pipefail
@@ -398,12 +417,14 @@ PID_PACE=$!
 C_TEST_FAIL=0
 wait "$PID_GROUPS" || C_TEST_FAIL=1
 wait "$PID_PREMUL" || C_TEST_FAIL=1
+wait "$PID_SI" || C_TEST_FAIL=1
 wait "$PID_GLES" || C_TEST_FAIL=1
 wait "$PID_APP_CALLS" || C_TEST_FAIL=1
 wait "$PID_TEXT" || C_TEST_FAIL=1
 wait "$PID_PACE" || C_TEST_FAIL=1
-cat "$TEST_LOG_DIR/groups_test.log" "$TEST_LOG_DIR/raw_premul_test.log" "$TEST_LOG_DIR/gles_render_test.log" \
-  "$TEST_LOG_DIR/app_calls_post_utf8_test.log" "$TEST_LOG_DIR/linux_text_test.log" "$TEST_LOG_DIR/pace_launch_test.log"
+cat "$TEST_LOG_DIR/groups_test.log" "$TEST_LOG_DIR/raw_premul_test.log" "$TEST_LOG_DIR/linux_single_instance_test.log" \
+  "$TEST_LOG_DIR/gles_render_test.log" "$TEST_LOG_DIR/app_calls_post_utf8_test.log" \
+  "$TEST_LOG_DIR/linux_text_test.log" "$TEST_LOG_DIR/pace_launch_test.log"
 
 if [ "$C_TEST_FAIL" -eq 0 ] && [ "$REUSE_OK" -ne 1 ]; then
   printf '%s\n' "$CURRENT_META" > "$CACHE_META"

@@ -717,4 +717,8 @@ if grep -rnEi "$BAD_PATTERN" \
   exit 1
 fi
 echo "  OK   Zero forbidden brand identifiers found"
-echo "==> Android host check PASSED"
+if [ "$STATIC_ONLY" -eq 1 ]; then
+  echo "==> Android host check PASSED (static-only)"
+else
+  echo "==> Android host check PASSED"
+fi
