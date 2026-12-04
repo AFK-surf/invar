@@ -53,3 +53,24 @@ test "order_rank: visual_ranks matches drawn_later on clean fast path and dirty 
   order_rank_assert(r2[3] >= 0 && r2[3] < r2[2] && r2[2] < r2[0], "clean fast path reversed order [3, 2, 0]")
   t.dispose()
 }
+
+test "order_rank: repeated NodeIds receive equal ranks matching drawn_later before and after frame" {
+  let t = Tree::new(fn(_ : View) { () }, time=fn() { 0.0 })
+  let a = t.root().box(fn(_ : View) { () })
+  let b = t.root().box(fn(_ : View) { () })
+  let leaf = a.box(fn(_ : View) { () })
+  let ids = [b.id(), leaf.id(), a.id(), leaf.id()]
+  let check = fn(stage : String) {
+    let ranks = t.visual_ranks(ids)
+    for let mut i = 0; i < ids.length(); i = i + 1 {
+      for let mut j = 0; j < ids.length(); j = j + 1 {
+        order_rank_assert((ranks[i] > ranks[j]) == t.drawn_later(ids[i], ids[j]), stage + " pair mismatch")
+      }
+    }
+    order_rank_assert(ranks[1] == ranks[3], stage + " duplicate leaf must have equal rank")
+  }
+  check("before frame")
+  let _ = t.frame(300.0, 200.0)
+  check("after frame")
+  t.dispose()
+}

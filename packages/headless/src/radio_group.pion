@@ -268,7 +268,7 @@ fn RadioGroup::stop_at_id[K : Eq](self : RadioGroup[K], prev : Option[Option[vie
       for let mut i = 0; i < self.items.length(); i = i + 1 {
         let e = self.items[i]
         if e.node.id() == prev_id {
-          if e.node.alive() && view_attached(e.node) && !(e.off)() && (e.key)() == cur {
+          if view_attached(e.node) && e.node.takes_input() && !(e.off)() && (e.key)() == cur {
             return Some(prev_id)
           }
           break
@@ -281,7 +281,7 @@ fn RadioGroup::stop_at_id[K : Eq](self : RadioGroup[K], prev : Option[Option[vie
   let enabled : Array[view::View] = []
   for let mut i = 0; i < self.items.length(); i = i + 1 {
     let e = self.items[i]
-    if e.node.alive() && view_attached(e.node) && !(e.off)() {
+    if view_attached(e.node) && e.node.takes_input() && !(e.off)() {
       let e_key = (e.key)()
       if e_key == cur {
         matched.push(e.node)
@@ -310,9 +310,9 @@ fn RadioGroup::stop_at_id[K : Eq](self : RadioGroup[K], prev : Option[Option[vie
 fn RadioGroup::hand_on[K : Eq](self : RadioGroup[K]) -> Unit {
   guard self.refocus.v is Some((gone, gone_key)) else { return }
   let cur = signals::untracked(self.now)
-  // INVAR-EXT: sort radio/tab entries in visual tree order and exclude parked items on close fallback.
+  // INVAR-EXT: sort radio/tab entries in visual tree order and exclude parked/leaving items on close fallback.
   sort_views_by_tree_order(self.items, fn(e) { e.node })
-  let live = mbt_compat::arr_filter(self.items, fn(e) { e.node.alive() && view_attached(e.node) && e.node.id() != gone.id() && !signals::untracked(e.off) })
+  let live = mbt_compat::arr_filter(self.items, fn(e) { view_attached(e.node) && signals::untracked(fn() { e.node.takes_input() }) && e.node.id() != gone.id() && !signals::untracked(e.off) })
   let mut matched : Option[GroupEntry[K]] = Option::None
   for let mut i = 0; i < live.length(); i = i + 1 {
     let e = live[i]

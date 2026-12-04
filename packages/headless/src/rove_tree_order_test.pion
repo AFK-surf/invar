@@ -839,3 +839,51 @@ test "tree-order-15 dynamic root stacked layer order keeps focus_order synced wi
   assert(t.focus_order().length() == 1 && t.focus_order()[0].id == ns[1].id(), "Tab stop must stay synced with dynamic root stacked layer order")
   t.dispose()
 }
+
+test "tree-order-16 dynamic root over_all layer order keeps focus_order synced with stop_at" {
+  let over = signals::signal(false)
+  let rf = RovingFocus::new()
+  let ns : Array[view::View] = []
+  let t = make_tree(fn(root : view::View) {
+    for let mut i = 0; i < 2; i = i + 1 {
+      let row = root.box(fn(_ : view::View) { () })
+      let _ = row.presses(.Is(true)).focusable(.Is(true), keys=view::focus_enter)
+      if i == 0 {
+        let _ = row.over_all(.By(fn() { over.get() }))
+      } else {
+        let _ = row.over_all(.Is(false))
+      }
+      rf.add(row)
+      ns.push(row)
+    }
+  })
+  let _ = t.frame(300.0, 200.0, now=0.0)
+  assert(t.focus_order().length() == 1 && t.focus_order()[0].id == ns[0].id(), "initial stop 0")
+  over.set(true)
+  let _ = t.frame(300.0, 200.0, now=16.0)
+  assert(rf.stop_at() == Some(ns[1].id()), "imperative stop_at sees non-over_all layer 1 first")
+  assert(t.focus_order().length() == 1 && t.focus_order()[0].id == ns[1].id(), "Tab stop must stay synced after over_all change")
+  t.dispose()
+}
+
+test "tree-order-17 RadioGroup live replacement during leave transition keeps Tab stop on incoming interactive item" {
+  let rows = signals::signal([0])
+  let ns : Array[view::View] = []
+  let t = make_tree(fn(root : view::View) {
+    let _ = radio_group(root, fn() { "radio" }, fn() { 7 }, fn(_ : Int) { () },
+      fn(v : view::View, rg : RadioGroup[Int]) {
+        v.each(fn() { rows.get() }, fn(k : Int) { k }, fn(r : view::View, _ : signals::Signal[Int]) {
+          let _ = r.height(.Is(Some(36.0)))
+          ns.push(rg.item(r, fn() { 7 }, fn() { "Selected" }, fn(_ : view::View, _ : RadioItem) { () }, in_node=true))
+        }, leave=320.0)
+      })
+  })
+  let _ = t.frame(300.0, 200.0, now=0.0)
+  assert(t.focus_order().length() == 1 && t.focus_order()[0].id == ns[0].id(), "initial stop 0")
+  let _ = t.frame(300.0, 200.0, now=500.0)
+  rows.set([1])
+  let _ = t.frame(300.0, 200.0, now=510.0)
+  assert(ns.length() == 2 && ns[0].leaving() && !ns[0].takes_input() && ns[1].takes_input(), "old row leaving, new row interactive")
+  assert(t.focus_order().length() == 1 && t.focus_order()[0].id == ns[1].id(), "replacement must take Tab stop while old row leaves")
+  t.dispose()
+}

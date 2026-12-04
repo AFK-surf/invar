@@ -7204,13 +7204,8 @@ fn Tree::top_of(self : Tree, at : Int) -> Int {
 
 pub fn View::stacked(self : View, stack : Live[Int], loc~ : String = "") -> View {
   self.bind(loc=loc, .Stacked, stack, .Layout, fn(k) {
-    let prev_stack = self.tree.nodes[self.at].motion.stack
     self.tree.nodes[self.at].set_stack(k)
     self.tree.top_last()
-    // INVAR-EXT: notify root-layer order readers when a layer's stack order changes dynamically.
-    if prev_stack != k {
-      self.tree.bump_slot_order_rev(0)
-    }
     // (read out among the root's at its place, over what a modal layer holds or not: Tree::said_pass)
     self.tree.said_marked(self.at, words=false, state=true, kids=true)
     self.tree.places_told()
@@ -19692,8 +19687,9 @@ fn Tree::bump_slot_order_rev(self : Tree, slot_at : Int) -> Unit {
 
 ///|
 /// Track structural child-order and park/unpark changes on ancestor slots of `id` (including the
-/// parking source slot when `id` or an ancestor is currently parked, and root `0` for dynamic
-/// `View::stacked` layer reordering). Unrelated slots elsewhere in the tree never wake this reader.
+/// parking source slot when `id` or an ancestor is currently parked) and root-layer ordering via
+/// `Tree::places_read()` (`View::stacked` and `View::over_all`). Unrelated slots elsewhere in the
+/// tree never wake this reader.
 // INVAR-EXT: scoped ancestor-slot and root-layer order tracking for roving focus and composite entry lists.
 pub fn Tree::track_order_of(self : Tree, id : NodeId) -> Unit {
   guard self.alive_id(id) else { return }
@@ -19709,7 +19705,9 @@ pub fn Tree::track_order_of(self : Tree, id : NodeId) -> Unit {
       }
     }
     let pn = self.nodes[p]
-    if pn.slot || p == 0 {
+    if p == 0 {
+      self.places_read()
+    } else if pn.slot {
       let sig = match self.slot_order_revs.get(p) {
         Some(s) => s
         Option::None => {
@@ -19832,8 +19830,12 @@ pub fn Tree::visual_ranks(self : Tree, ids : Array[NodeId]) -> Array[Int] {
       _ => mbt_compat::int_compare(a, b)
     }
   })
+  let mut cur_rank = 0
   for let mut r = 0; r < attached.length(); r = r + 1 {
-    out[attached[r]] = r
+    if r > 0 && ids[attached[r]] != ids[attached[r - 1]] {
+      cur_rank = cur_rank + 1
+    }
+    out[attached[r]] = cur_rank
   }
   out
 }
