@@ -240,3 +240,12 @@ fn Tree::each_drawn_found(self : Tree, f : (Content, Double, Double, Double, Dou
     self.each_drawn_in_order(g, inputs_only=true, point=(x, y))
   }
 }
+
+///|
+/// INVAR-EXT: Whether anything of the tree is on a flight's way or a shared move now (the walk then draws each node on
+/// it where its flight has it, not where what holds it is: `Tree::each_drawn_in_order`'s `flying` and
+/// `has_shared_moving`). What passes over whole what lies past its clip as it paints (ui's viewport skip) passes over
+/// nothing while this holds, as a flight begun changes no count of changes (`Tree::drawn_rev`) of what holds it.
+pub fn Tree::flies_now(self : Tree) -> Bool {
+  self.flights.length() > 0 || !self.shared_moving.is_empty()
+}
