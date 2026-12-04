@@ -6,7 +6,7 @@
 // source_commit: d536ee5d02ecf50c56bc60c39e79b8e6f219ca10
 // api_map_sha256: none
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: c6cbc76851bd33ee810c368820b57f68d9b20ce5e0e32288c5ddaa2e25b862e5
+// abi-sha256: e97e8988f27615f58cd7e730ae129fa73d107a5e7db7d2ae3f41a6c179ed76ba
 
 import "dmath"
 import "mbt_compat"
@@ -293,23 +293,35 @@ pub fn Scroll::goes_on(self : Scroll) -> Bool {
 ///|
 /// What shows past an end at `t`, followed: its edge, how far (Android: its heights; iOS: the points shown) and on
 /// which platform's way; none, nothing.
+// INVAR-EXT: matched in place, nothing made but the answer (no closure, no tuple to match on): read of each column that
+// scrolls at each walk of the scene (Tree::scroll_off_now)
 fn Scroll::past_at(self : Scroll, t : Double) -> Option[(Int, Double, ListFeel)] {
   match self.fling.get() {
-    Option::Some(__mbt_sp_31) if (match (__mbt_sp_31.way, __mbt_sp_31.end_t, __mbt_sp_31.v0, __mbt_sp_31.t0) { (Some(w), end_t, v0, t0) => true, _ => false }) => match (__mbt_sp_31.way, __mbt_sp_31.end_t, __mbt_sp_31.v0, __mbt_sp_31.t0) { (Some(w), end_t, v0, t0) => if t >= end_t {
-      mbt_compat::opt_map(w.hit, fn(p) { (p.edge, p.shows(t), p.feel) })
-    } else if w.over > 0.0 {
-      let left = dmax(0.0, w.over - w.gone(v0, t - t0) * 4.0 / dmax(w.h, 1.0))
-      if left > 0.0 {
-        Some((w.edge, left, w.feel))
+    Some(fl) =>
+    match fl.way {
+      Some(w) =>
+      if t >= fl.end_t {
+        match w.hit {
+          Some(p) => Some((p.edge, p.shows(t), p.feel))
+          Option::None => Option::None
+        }
+      } else if w.over > 0.0 {
+        let left = dmax(0.0, w.over - w.gone(fl.v0, t - fl.t0) * 4.0 / dmax(w.h, 1.0))
+        if left > 0.0 {
+          Some((w.edge, left, w.feel))
+        } else {
+          Option::None
+        }
       } else {
         Option::None
       }
-    } else {
-      Option::None
-    }, _ => panic("unreachable") }
-    Some(_) => Option::None
-    Option::None => mbt_compat::opt_map(self.past.get(), fn(p) { (p.edge, p.shows(t), p.feel) })
-    _ => panic("unreachable")
+      Option::None => Option::None
+    }
+    Option::None =>
+    match self.past.get() {
+      Some(p) => Some((p.edge, p.shows(t), p.feel))
+      Option::None => Option::None
+    }
   }
 }
 

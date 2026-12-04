@@ -164,7 +164,7 @@ test "come_set_out_in cache tracks future timestamps, monotonic advance, backwar
   debug_assert(tree.come_set_out_in(p, 150.0) == -1.0e9, "backwards now=150.0 must recompute to -1e9")
 
   // left_at sets both value and left flag in come_set_out_in_cached
-  tree.nodes[ch].left_at = 180.0
+  tree.left_at_set(tree.nodes[ch], 180.0)
   tree.comes_invalidate()
   let (c_aux, c_ep) = tree.come_set_out_prepare(200.0)
   let (t_out, left_out) = tree.come_set_out_in_cached(c_aux, c_ep, p, 200.0)

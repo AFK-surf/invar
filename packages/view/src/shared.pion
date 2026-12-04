@@ -6,7 +6,7 @@
 // source_commit: d536ee5d02ecf50c56bc60c39e79b8e6f219ca10
 // api_map_sha256: none
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: c6cbc76851bd33ee810c368820b57f68d9b20ce5e0e32288c5ddaa2e25b862e5
+// abi-sha256: e97e8988f27615f58cd7e730ae129fa73d107a5e7db7d2ae3f41a6c179ed76ba
 
 import "flex"
 import "mbt_compat"
@@ -2064,7 +2064,8 @@ fn Tree::paired(self : Tree, d : Departure, to : NodeId, leads : Array[(Flight, 
   // (leaving: none of it leaves now, it is let go of as the flight takes its place; once, for all it was let go of with)
   if d.leaving && !held_go.contains(d.held) {
     let h = self.nodes[held]
-    h.left_at = -1.0
+    // INVAR-EXT: counted (zz_invar_hit_hot.pion)
+    self.left_at_set(h, -1.0)
     // INVAR-EXT: invalidate come_set_out_in cache on left_at reset
     self.comes_invalidate()
     h.back_at = -1.0
@@ -2101,7 +2102,8 @@ fn Tree::paired(self : Tree, d : Departure, to : NodeId, leads : Array[(Flight, 
   let g = self.nodes[ghost]
   // (taking nothing, read out as nothing, its id none of the living's: what of it reads whether it takes input told so,
   // once the change is committed whole, as a node said to take no press is: View::presses)
-  g.inert = true
+  // INVAR-EXT: counted (zz_invar_hit_hot.pion)
+  self.inert_set(g, true)
   self.modals_told(within=ghost)
   g.said_hidden = true
   match g.share {

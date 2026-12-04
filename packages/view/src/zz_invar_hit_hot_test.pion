@@ -1,0 +1,458 @@
+// Hit-test / paint hot-path fixtures: a 3,000-row pressable table in one scroller (~14 nodes a row, ~42k nodes),
+// beside a 400-row sidebar scroller, as a large desktop table is built.
+
+import "signals"
+
+fn hit_hot_tree(rows : Int) -> (Tree, Array[NodeId]) {
+  let main = Scroll::new()
+  let side = Scroll::new()
+  let row_ids : Array[NodeId] = []
+  let tree = Tree::new(fn(root : View) {
+    let _ = root.width(Is(Some(1200.0))).height(Is(Some(800.0))).row(Is(true))
+    let _ = root.box(fn(sb : View) {
+      let _ = sb.width(Is(Some(240.0))).height(Is(Some(800.0)))
+      .scrolls(side, fn(held : View) {
+        for i in 0..<400 {
+          let _ = held.box(fn(r : View) {
+            let _ = r.height(Is(Some(28.0))).row(Is(true)).on_press(fn() { () })
+            let _ = r.box(fn(c : View) { let _ = c.width(Is(Some(20.0))).height(Is(Some(20.0))) })
+            let _ = r.box(fn(c : View) { let _ = c.width(Is(Some(160.0))).height(Is(Some(20.0))) })
+          })
+          let _ = i
+        }
+      })
+    })
+    let _ = root.box(fn(mb : View) {
+      let _ = mb.width(Is(Some(960.0))).height(Is(Some(800.0)))
+      .scrolls(main, fn(held : View) {
+        for i in 0..<rows {
+          let _ = held.box(fn(r : View) {
+            row_ids.push(r.id())
+            let _ = r.height(Is(Some(28.0))).row(Is(true)).on_press(fn() { () })
+            for k in 0..<6 {
+              let _ = r.box(fn(cell : View) {
+                let _ = cell.width(Is(Some(150.0))).height(Is(Some(24.0)))
+                let _ = cell.box(fn(ink : View) { let _ = ink.width(Is(Some(120.0))).height(Is(Some(16.0))) })
+              })
+              let _ = k
+            }
+            let _ = r.box(fn(more : View) {
+              let _ = more.width(Is(Some(20.0))).height(Is(Some(20.0))).on_press(fn() { () })
+            })
+          })
+          let _ = i
+        }
+      })
+    })
+  })
+  let _ = tree.frame(1200.0, 800.0, now=0.0)
+  (tree, row_ids)
+}
+
+fn hit_hot_nodes(t : Tree) -> Int {
+  let n = ref_new(0)
+  t.each_drawn(fn(_, _, _, _) { n.v = n.v + 1 })
+  n.v
+}
+
+test "hit hot fixture: 3000 rows build ~42k nodes and the walk finds the hovered row" {
+  let (t, rows) = hit_hot_tree(3000)
+  let walked = hit_hot_nodes(t)
+  debug_assert(walked > 40000, "fixture too small: \{walked}")
+  match t.target_at(600.0, 14.0 + 28.0 * 3.0) {
+    Pressed(id) => debug_assert(id == rows[3], "hover found another node")
+    _ => debug_assert(false, "hover found nothing")
+  }
+  t.dispose()
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Counted marks (zz_invar_hit_hot.pion): the counts always equal what the live nodes carry, and the O(1) answers
+// always equal the walk up.
+// ---------------------------------------------------------------------------------------------------------------
+
+fn hot_recount(t : Tree) -> (Int, Int, Int) {
+  let mut marks = 0
+  let mut clears = 0
+  let mut bones = 0
+  for n in t.nodes {
+    if n.live {
+      marks = marks + n.pressless_marks()
+      if n.drawn_clear is Some(_) {
+        clears = clears + 1
+      }
+      if n.bones != 0L {
+        bones = bones + 1
+      }
+    }
+  }
+  (marks, clears, bones)
+}
+
+// The walk up as it was before the counts.
+fn hot_pressless_ref(t : Tree, at : Int) -> Bool {
+  let mut i = at
+  while i >= 0 {
+    let n = t.nodes[i]
+    if n.left_at >= 0.0 || n.inert || n.out || n.bones != 0L {
+      return true
+    }
+    i = n.parent
+  }
+  false
+}
+
+fn hot_drawn_clear_ref(t : Tree, id : NodeId, by : NodeId) -> Bool {
+  guard t.alive_id(id) else { return false }
+  let mut i = id.at
+  while i >= 0 && i != by.at {
+    if t.nodes[i].drawn_clear == Some(by) {
+      return true
+    }
+    i = t.nodes[i].parent
+  }
+  false
+}
+
+fn hot_check(t : Tree, label : String) -> Unit {
+  let (marks, clears, bones) = hot_recount(t)
+  let (cm, cc) = t.hot_marks_counted()
+  debug_assert(cm == marks, "\{label}: pressless marks counted \{cm}, live nodes carry \{marks}")
+  debug_assert(cc == clears, "\{label}: drawn clears counted \{cc}, live nodes carry \{clears}")
+  debug_assert(t.bones_set == bones, "\{label}: bones_set \{t.bones_set}, live nodes in bones \{bones}")
+  for i in 0..<t.nodes.length() {
+    let n = t.nodes[i]
+    if n.live {
+      debug_assert(t.pressless_own_at(i) == hot_pressless_ref(t, i), "\{label}: pressless_own_at(\{i}) differs from the walk up")
+      let id = NodeId::{ at: i, gen: n.gen }
+      for j in 0..<t.nodes.length() {
+        let m = t.nodes[j]
+        if m.live {
+          let by = NodeId::{ at: j, gen: m.gen }
+          debug_assert(t.drawn_clear_of(id, by) == hot_drawn_clear_ref(t, id, by), "\{label}: drawn_clear_of(\{i}, \{j}) differs from the walk up")
+        }
+      }
+    }
+  }
+}
+
+test "hit hot marks: presses, leaving, coming back, left out, bones, drawn clear, park, retire, drop and slot reuse stay counted" {
+  let takes = signals::signal(true)
+  let shown = signals::signal(true)
+  let room = signals::signal(300.0)
+  let bones = signals::signal(0L)
+  let clear_on = signals::signal(false)
+  let extra = signals::signal(0)
+  let holder : signals::Ref[Option[View]] = ref_new(None)
+  let parked_box : signals::Ref[Option[View]] = ref_new(None)
+  let t = Tree::new(
+    fn(root : View) {
+      let _ = root.width(Is(Some(400.0))).height(Is(Some(400.0)))
+      holder.v = Some(root)
+      let _ = root.box(fn(p : View) {
+        let _ = p.presses(Live::By(fn() { takes.get() }))
+        let _ = p.box(fn(b : View) { let _ = b.width(Is(Some(40.0))).height(Is(Some(20.0))).on_press(fn() { () }) })
+      })
+      root.show(fn() { shown.get() }, fn(v : View) {
+        let _ = v.width(Is(Some(60.0))).height(Is(Some(20.0))).on_press(fn() { () }).drawn_clear_of(root)
+        let _ = v.box(fn(k : View) { let _ = k.width(Is(Some(10.0))).height(Is(Some(10.0))).drawn_clear_while(v, Live::By(fn() { clear_on.get() })) })
+      }, leave=200.0)
+      let _ = root.box(fn(r : View) {
+        let _ = r.row(Is(true)).fits(Is(true)).width(Live::By(fn() { Some(room.get()) })).height(Is(Some(20.0)))
+        for _ in 0..<3 {
+          let _ = r.box(fn(c : View) { let _ = c.width(Is(Some(100.0))).height(Is(Some(20.0))).drops(Is(1)).on_press(fn() { () }) })
+        }
+      })
+      let _ = root.box(fn(bx : View) {
+        let _ = bx.bones(Live::By(fn() { bones.get() }))
+        let _ = bx.box(fn(c : View) { let _ = c.width(Is(Some(10.0))).height(Is(Some(10.0))) })
+      })
+      let _ = root.box(fn(pk : View) {
+        parked_box.v = Some(pk)
+        let _ = pk.presses(Is(false)).drawn_clear_of(root)
+        let _ = pk.box(fn(c : View) { let _ = c.width(Is(Some(10.0))).height(Is(Some(10.0))).presses(Is(false)) })
+      })
+      root.show(fn() { extra.get() % 2 == 1 }, fn(v : View) {
+        let _ = v.presses(Is(false)).drawn_clear_of(root)
+        for _ in 0..<4 {
+          let _ = v.box(fn(c : View) { let _ = c.width(Is(Some(5.0))).height(Is(Some(5.0))).presses(Is(false)) })
+        }
+      })
+    },
+    time=fn() { 0.0 },
+  )
+  let mut now = 0.0
+  let seen : Array[(String, Int, Int, Int)] = []
+  let step = fn(label : String) {
+    let _ = t.frame(400.0, 400.0, now=now)
+    hot_check(t, label)
+    let (m, c, b) = hot_recount(t)
+    seen.push((label, m, c, b))
+  }
+  let at = fn(label : String) -> (Int, Int, Int) {
+    for e in seen {
+      if e.0 == label {
+        return (e.1, e.2, e.3)
+      }
+    }
+    panic("no step \{label}")
+  }
+  step("built")
+  takes.set(false)
+  step("presses off")
+  takes.set(true)
+  step("presses on")
+  shown.set(false)
+  now = 50.0
+  step("leaving")
+  shown.set(true)
+  now = 80.0
+  step("came back")
+  clear_on.set(true)
+  step("drawn clear while on")
+  shown.set(false)
+  now = 100.0
+  step("leaving again")
+  now = 400.0
+  t.advance(400.0)
+  step("left and let go")
+  room.set(150.0)
+  step("left out of its row")
+  room.set(400.0)
+  step("back in its row")
+  bones.set(0xFF00FF00L)
+  step("in its bones")
+  bones.set(0L)
+  step("out of its bones")
+  // parked: still live, still counted; taken in again; retired while parked: counted no more
+  let root = match holder.v { Some(v) => v, None => panic("no root") }
+  let pk = match parked_box.v { Some(v) => v, None => panic("no box") }
+  let wake : () -> Unit = root.park(pk)
+  step("parked")
+  root.take_in(pk)
+  wake()
+  step("taken in")
+  let _ = root.park(pk)
+  pk.retire_parked()
+  t.drain_parked_garbage()
+  step("retired")
+  // slot reuse: what was let go of made again in its slots, its old marks wiped uncounted
+  for k in 0..<6 {
+    extra.set(k + 1)
+    now = now + 10.0
+    step("made and let go \{k}")
+  }
+  shown.set(true)
+  now = now + 10.0
+  step("shown in reused slots")
+  // each change seen in the counts it should move (so the checks above ran over each mark set, not none)
+  let (m0, c0, b0) = at("built")
+  debug_assert(m0 == 2 && c0 == 2 && b0 == 0, "built: \{m0} \{c0} \{b0}")
+  debug_assert(at("presses off").0 == m0 + 1, "presses off counted")
+  debug_assert(at("presses on").0 == m0, "presses on counted")
+  debug_assert(at("leaving").0 == m0 + 1, "leaving counted")
+  debug_assert(at("came back").0 == m0, "coming back counted")
+  debug_assert(at("drawn clear while on").1 == c0 + 1, "drawn clear while counted")
+  debug_assert(at("left and let go").0 == m0 && at("left and let go").1 == c0 - 1, "let go after leaving: counted no more")
+  debug_assert(at("left out of its row").0 > m0, "left out counted")
+  debug_assert(at("back in its row").0 == m0, "back in counted")
+  debug_assert(at("in its bones").2 == 1 && at("out of its bones").2 == 0, "bones counted")
+  debug_assert(at("parked").0 == m0 && at("taken in").0 == m0, "parked and taken in: still live, still counted")
+  debug_assert(at("retired").0 == m0 - 2 && at("retired").1 == c0 - 2, "retired: counted no more")
+  debug_assert(at("made and let go 0").0 == m0 - 2 + 5, "made: its five counted")
+  debug_assert(at("made and let go 1").0 == m0 - 2, "let go: its five counted no more")
+  t.dispose()
+  let (cm, cc) = t.hot_marks_counted()
+  debug_assert(cm == 0 && cc == 0, "disposed: counts \{cm}, \{cc}")
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Hit walks passing over (Tree::each_drawn_found): what is found at every point of a grid over and around the window
+// is what the walk over everything (a wheel's) or over all that takes input (a press's, the pointer's) finds, with
+// nested columns, what bounds input, what reaches out of it (over_all, over_at, a child wider than its holder), what
+// goes beside a row of a column, small targets reached from round them across a column's edge, a node taking only a
+// wheel, what takes no press and a hosted old view.
+// ---------------------------------------------------------------------------------------------------------------
+
+fn hit_escape_tree(outer : Scroll, inner : Scroll, anchor : signals::Ref[NodeId]) -> Tree {
+  let t = Tree::new(
+    fn(root : View) {
+      let _ = root.width(Is(Some(400.0))).height(Is(Some(400.0)))
+      // a top bar: a small target at its foot, reached from round it over the column under it
+      let _ = root.box(fn(bar : View) {
+        let _ = bar.height(Is(Some(40.0))).row(Is(true))
+        let _ = bar.box(fn(b : View) { let _ = b.width(Is(Some(12.0))).height(Is(Some(12.0))).margin(Is((100.0, 28.0, 0.0, 0.0))).on_press(fn() { () }) })
+      })
+      let _ = root.box(fn(mid : View) {
+        let _ = mid.row(Is(true)).height(Is(Some(260.0)))
+        let _ = mid.box(fn(col : View) {
+          let _ = col.width(Is(Some(260.0))).height(Is(Some(260.0)))
+          .scrolls(outer, fn(held : View) {
+            for i in 0..<30 {
+              let _ = held.box(fn(r : View) {
+                if i == 3 {
+                  anchor.v = r.id()
+                }
+                let _ = r.height(Is(Some(28.0))).row(Is(true)).on_press(fn() { () })
+                // a small target at the column's right edge, and one wider than its row
+                let _ = r.box(fn(c : View) { let _ = c.width(Is(Some(240.0))).height(Is(Some(20.0))) })
+                let _ = r.box(fn(c : View) { let _ = c.width(Is(Some(12.0))).height(Is(Some(12.0))).on_press(fn() { () }) })
+                if i == 2 {
+                  let _ = r.box(fn(wide : View) { let _ = wide.width(Is(Some(500.0))).height(Is(Some(10.0))).shrink(Is(0.0)).on_drag(fn(_) { () }) })
+                }
+                if i == 5 {
+                  // over all else, placed out past the column's edge
+                  let _ = r.box(fn(pop : View) {
+                    let _ = pop.over_at(Is((Some(270.0), Some(-20.0), None, None))).over_all(Is(true))
+                    .width(Is(Some(80.0))).height(Is(Some(60.0))).on_press(fn() { () })
+                  })
+                }
+                if i == 8 {
+                  // a column in the column, a node in it taking only a wheel
+                  let _ = r.height(Is(Some(90.0)))
+                  let _ = r.box(fn(c2 : View) {
+                    let _ = c2.width(Is(Some(120.0))).height(Is(Some(80.0)))
+                    .scrolls(inner, fn(h2 : View) {
+                      for j in 0..<12 {
+                        let _ = h2.box(fn(r2 : View) {
+                          let _ = r2.height(Is(Some(20.0))).on_press(fn() { () })
+                          let _ = j
+                        })
+                      }
+                      let _ = h2.box(fn(w : View) { let _ = w.height(Is(Some(30.0))).on_wheel_moves(fn(_) { false }) })
+                    })
+                  })
+                }
+                if i == 11 {
+                  let _ = r.presses(Is(false))
+                }
+              })
+            }
+          })
+        })
+        // what bounds input, a child wider than it
+        let _ = mid.box(fn(bx : View) {
+          let _ = bx.width(Is(Some(80.0))).height(Is(Some(100.0))).bounds_input(Is(true))
+          let _ = bx.box(fn(c : View) { let _ = c.width(Is(Some(130.0))).height(Is(Some(150.0))).shrink(Is(0.0)).on_press(fn() { () }) })
+        })
+      })
+      // a node taking only a wheel, nothing taking input round it
+      let _ = root.box(fn(plain : View) {
+        let _ = plain.height(Is(Some(40.0)))
+        let _ = plain.box(fn(w : View) { let _ = w.width(Is(Some(100.0))).height(Is(Some(30.0))).on_wheel(fn(_) { () }) })
+        let _ = plain.box(fn(h : View) { let _ = h.width(Is(Some(60.0))).height(Is(Some(30.0))) ; let _ = h.hosted() })
+      })
+    },
+    time=fn() { 0.0 },
+  )
+  t.press_least(fn() { 44.0 })
+  t
+}
+
+fn hit_grid(t : Tree, now : Double) -> (Array[Target], Array[Option[NodeId]], Array[Int]) {
+  let found : Array[Target] = []
+  let points : Array[Option[NodeId]] = []
+  let wheels : Array[Int] = []
+  let mut y = -10.0
+  while y < 412.0 {
+    let mut x = -10.0
+    while x < 412.0 {
+      found.push(t.target_at(x, y))
+      points.push(t.points_over(x, y))
+      let _ = t.wheel_at(x, y, 0.0, 0.0, 0, now)
+      wheels.push(if wheel_last.found_at >= 0 { wheel_last.found_at * 1000 + wheel_last.found_gen } else { -1 })
+      x = x + 5.0
+    }
+    y = y + 5.0
+  }
+  (found, points, wheels)
+}
+
+fn hit_grid_same(t : Tree, now : Double, label : String) -> Unit {
+  hit_walk_whole.v = true
+  let (f0, p0, w0) = hit_grid(t, now)
+  hit_walk_whole.v = false
+  let (f1, p1, w1) = hit_grid(t, now)
+  let mut found_some = 0
+  let mut wheel_some = 0
+  for i in 0..<f0.length() {
+    debug_assert(f0[i] == f1[i], "\{label}: target at grid \{i} differs")
+    debug_assert(p0[i] == p1[i], "\{label}: pointed at grid \{i} differs")
+    debug_assert(w0[i] == w1[i], "\{label}: wheel found at grid \{i} differs: \{w0[i]} against \{w1[i]}")
+    if f0[i] != Target::Nothing {
+      found_some = found_some + 1
+    }
+    if w0[i] >= 0 {
+      wheel_some = wheel_some + 1
+    }
+  }
+  debug_assert(found_some > 500 && wheel_some > 500, "\{label}: grid found too little (\{found_some}, \{wheel_some})")
+}
+
+test "hit walks passing over what holds nothing found there find what the whole walk finds" {
+  let outer = Scroll::new()
+  let inner = Scroll::new()
+  let anchor : signals::Ref[NodeId] = ref_new(NodeId::{ at: -1, gen: 0 })
+  let t = hit_escape_tree(outer, inner, anchor)
+  let _ = t.frame(400.0, 400.0, now=0.0)
+  hit_grid_same(t, 0.0, "at rest")
+  // scrolled: rows under the column's top and foot, the column in it scrolled too
+  let _ = t.wheel_at(100.0, 150.0, 0.0, 130.0, 0, 10.0)
+  let _ = t.frame(400.0, 400.0, now=2000.0)
+  let _ = t.wheel_at(100.0, 150.0, 0.0, 30.0, 0, 2010.0)
+  let _ = t.frame(400.0, 400.0, now=4000.0)
+  debug_assert(outer.at(t) > 0.0, "outer scrolled")
+  hit_grid_same(t, 4000.0, "scrolled")
+  hit_walk_whole.v = false
+  t.dispose()
+}
+
+test "a wheel over a node taking only a wheel, inside nothing taking input, still reaches it" {
+  let outer = Scroll::new()
+  let inner = Scroll::new()
+  let anchor : signals::Ref[NodeId] = ref_new(NodeId::{ at: -1, gen: 0 })
+  let t = hit_escape_tree(outer, inner, anchor)
+  let _ = t.frame(400.0, 400.0, now=0.0)
+  let _ = t.wheel_at(40.0, 315.0, 0.0, 0.0, 0, 0.0)
+  debug_assert(wheel_last.found_at >= 0 && t.nodes[wheel_last.found_at].on_wheel is Some(_), "the wheel-only node was found")
+  debug_assert(t.nodes[wheel_last.found_at].inputs_in == 0, "it takes no other input")
+  t.dispose()
+}
+
+test "Tree::projected nested inside a column's offset keeps the outer chain and leaves its stack empty" {
+  let outer = Scroll::new()
+  let inner = Scroll::new()
+  let anchor : signals::Ref[NodeId] = ref_new(NodeId::{ at: -1, gen: 0 })
+  let t = hit_escape_tree(outer, inner, anchor)
+  let _ = t.frame(400.0, 400.0, now=0.0)
+  let row = anchor.v
+  let before = t.drawn_place(row)
+  // the column's offset read, as a host's may, asks where another is (a call of Tree::projected inside another)
+  let mut held = -1
+  for i in 0..<t.nodes.length() {
+    if t.nodes[i].live && t.nodes[i].scroll_off is Some(_) && held < 0 && t.holds_at(i, row.at) {
+      held = i
+    }
+  }
+  debug_assert(held >= 0, "the row's column holder found")
+  let was = t.nodes[held].scroll_off
+  let nested = ref_new(0)
+  t.nodes[held].scroll_off = Some(fn(at : Double) {
+    nested.v = nested.v + 1
+    // (once: the nested call reads this offset too)
+    if nested.v == 1 {
+      let inner_place = t.drawn_place(row)
+      debug_assert(inner_place == before, "the nested call answers as the outer")
+    }
+    match was {
+      Some(f) => f(at)
+      None => (0.0, 0.0)
+    }
+  })
+  let after = t.drawn_place(row)
+  debug_assert(nested.v >= 2, "the offset was read, once nested: \{nested.v}")
+  debug_assert(before == after, "the outer chain kept")
+  debug_assert(t.perf_aux().projected_buf.length() == 0, "the stack left empty")
+  t.nodes[held].scroll_off = was
+  t.dispose()
+}
