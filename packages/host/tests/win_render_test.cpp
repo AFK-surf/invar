@@ -1442,11 +1442,11 @@ static int run_warp_smoke(void) {
                  (p_br98[0] > 220 && p_br98[1] > 220 && p_br98[2] < 30) &&
                  (p_corner[0] == 0 && p_corner[1] == 0 && p_corner[2] == 0) &&
                  (p_fore_l[0] > 220 && p_fore_r[0] == 0 && p_fore_r[1] == 0 && p_fore_r[2] == 0);
-    printf("  [%s] V18-Perspective-Quad-3D: layer=%d tl82=(%d,%d,%d) bl82=(%d,%d,%d) tr98=(%d,%d,%d) br98=(%d,%d,%d) corner=%d fore=(%d,%d)\n",
+    printf("  [%s] V18-Perspective-Quad-3D: layer=%d tl82=(%d,%d,%d) bl82=(%d,%d,%d) tr98=(%d,%d,%d) br98=(%d,%d,%d) corner=%d foreL=(%d,%d,%d) foreR=(%d,%d,%d)\n",
            v18_ok ? "PASS" : "FAIL", l_ok,
            p_tl82[0], p_tl82[1], p_tl82[2], p_bl82[0], p_bl82[1], p_bl82[2],
            p_tr98[0], p_tr98[1], p_tr98[2], p_br98[0], p_br98[1], p_br98[2],
-           p_corner[0], p_fore_l[0], p_fore_r[0]);
+           p_corner[0], p_fore_l[0], p_fore_l[1], p_fore_l[2], p_fore_r[0], p_fore_r[1], p_fore_r[2]);
     ok &= v18_ok;
   }
 
