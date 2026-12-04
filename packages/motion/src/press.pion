@@ -56,7 +56,8 @@ pub struct PressFeel {
 /// under the hand its own way says false: nothing of it then watches the pointer). `scale_node`: its node drawn that
 /// much smaller about its middle while it sinks (View::scale, bound as it is first pressed); else the look reads
 /// `pressed_on` itself. `size`: how big it is where its look knows (a box of a side said); else its gesture tells it
-/// (PressFeel::down). Made with `v`, let go with it: what it has due let go then.
+/// (PressFeel::down); else its previous placed size (v.placed_now(), O(1), no layout). Made with `v`, let go with it:
+/// what it has due let go then.
 
 pub fn press_feel(v : view::View, live? : () -> Bool, sink_px? : Double, sink_most? : Double, hover_ms? : Double, hovers? : Bool, scale_node? : Bool, size? : (Double, Double), loc~ : String = "") -> PressFeel {
   let live = match live { Some(__mbt_v) => __mbt_v, None => fn() { true } }
@@ -128,13 +129,17 @@ pub fn PressFeel::down(self : PressFeel, d : view::Drag) -> Unit {
 
 ///|
 /// Sunk from `v`'s cause's moment, as far as how big it is says: as its gesture told it as it went down, else as its
-/// look said it is, else (nothing told: a press no gesture handed on) a share of its most. Nothing read of its layout:
-/// a press of each of many at one moment lays nothing out for any of them.
+/// look said it is, else its previous placed size (`v.placed_now()`, O(1), no layout), else (not yet placed) a share
+/// of its most. No layout pass is triggered: a press of each of many at one moment lays nothing out for any of them.
 fn PressFeel::sink(self : PressFeel, v : view::View) -> Unit {
   let (w, h) = match (self.told, self.size) {
     (Some((_, w, h)), _) => (w, h)
     (None, Some(s)) => s
-    (None, None) => (0.0, 0.0)
+    // INVAR-EXT: fall back to last placed size (O(1), no layout) so sink_px scales with real node size
+    (None, None) => {
+      let (_, _, pw, ph) = v.placed_now()
+      (pw, ph)
+    }
   }
   self.told = Option::None
   let side = dmax(w, h)
