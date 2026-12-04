@@ -335,7 +335,7 @@ static const char *shader_src =
     "  nointerpolation float4 clip : INST4; nointerpolation float4 pd : INST5; nointerpolation float4 rc : INST6;\n"
     "  nointerpolation float4 rs : INST7; nointerpolation float4 rr : INST8;\n"
     "  nointerpolation float4 oclip : INST9; nointerpolation float4 orc : INST10; nointerpolation float4 ors : INST11;\n"
-    "  nointerpolation float4 fade : INST12; nointerpolation float4 fadex : INST13; };\n"
+    "  nointerpolation float4 fade : INST12; nointerpolation float4 fadex : INST13; float2 pq : TEXCOORD0; };\n"
     "float4 backdrop4(float2 p) {\n"
     "  return bd.SampleLevel(samp, clamp(p * gmap.xy + gmap.zw, guvc.xy, guvc.zw), 0);\n"
     "}\n"
@@ -629,7 +629,14 @@ static const char *shader_src =
     "  // there too or (35: one from outside what turned) where it is drawn (o.cp)\n"
     "  float2 at = pos;\n"
     "  float4 vrot = float4(0.0, 0.0, 0.0, 0.0);\n"
-    "  if (I.rot.x != 0.0) {\n"
+    "  float pw = 1.0;\n"
+    "  float2 pq = float2(0.0, 0.0);\n"
+    "  if (kind == 17) {\n"
+    "    at = (vid == 0u) ? I.rot.xy : ((vid == 1u || vid == 4u) ? I.rot.zw : ((vid == 2u || vid == 3u) ? I.rr.xy : I.rr.zw));\n"
+    "    pw = max((vid == 0u) ? I.fade.x : ((vid == 1u || vid == 4u) ? I.fade.y : ((vid == 2u || vid == 3u) ? I.fade.z : I.fade.w)), 1e-4);\n"
+    "    float lpad = max(I.pd.y, 0.0);\n"
+    "    pq = float2(-lpad, -lpad) + corner * (I.p.zw + 2.0 * lpad);\n"
+    "  } else if (I.rot.x != 0.0) {\n"
     "    float c = cos(I.rot.x), s = sin(I.rot.x);\n"
     "    float2 d = pos - I.rot.yz;\n"
     "    at = I.rot.yz + float2(c * d.x - s * d.y, s * d.x + c * d.y);\n"
@@ -664,11 +671,12 @@ static const char *shader_src =
     "  }\n"
     "  VOut o;\n"
     "  float2 rel = at - origin;\n"
-    "  o.pos = float4(rel.x / vp.x * 2.0 - 1.0, 1.0 - rel.y / vp.y * 2.0, 0.0, 1.0);\n"
+    "  float2 ndc = float2(rel.x / vp.x * 2.0 - 1.0, 1.0 - rel.y / vp.y * 2.0);\n"
+    "  o.pos = float4(ndc * pw, 0.0, pw);\n"
     "  o.rot = vrot; o.rect = I.rect; o.prm = I.p; o.color = col; o.c2 = I.c2; o.clip = I.clip; o.pd = I.pd; o.rc = I.rc; o.rs = I.rs; o.rr = I.rr;\n"
     "  if (kind == 1) o.prm.x = I.rot.x;\n"
     "  if (kind == 4 && I.pd.z > 0.5) o.pd.x = I.rot.w;\n"
-    "  o.oclip = I.oclip; o.orc = I.orc; o.ors = I.ors; o.fade = I.fade; o.fadex = I.fadex;\n"
+    "  o.oclip = I.oclip; o.orc = I.orc; o.ors = I.ors; o.fade = I.fade; o.fadex = I.fadex; o.pq = pq;\n"
     "  return o;\n"
     "}\n"
     MB_CORNER_SL
@@ -1045,14 +1053,16 @@ static const char *shader_src =
     "  bool prog_glass = (kind == 5 && I.pd.z < -0.5);\n"
     "  // and faded out towards a cut, each pixel by where it is (scene.mbt 52-59)\n"
     "  float fade_r = 1.0;\n"
-    "  if (I.fade.y > 0.0) fade_r *= saturate((cp.y - I.fade.x) / I.fade.y);\n"
-    "  if (I.fade.w > 0.0) fade_r *= saturate((I.fade.z - cp.y) / I.fade.w);\n"
-    "  if (I.fadex.y > 0.0) fade_r *= saturate((cp.x - I.fadex.x) / I.fadex.y);\n"
-    "  if (I.fadex.w > 0.0) fade_r *= saturate((I.fadex.z - cp.x) / I.fadex.w);\n"
-    "  if (fade_r <= 0.0) discard;\n"
-    "  if (!prog_glass) {\n"
-    "    cover *= fade_r;\n"
-    "    if (cover <= 0.0) discard;\n"
+    "  if (kind != 17) {\n"
+    "    if (I.fade.y > 0.0) fade_r *= saturate((cp.y - I.fade.x) / I.fade.y);\n"
+    "    if (I.fade.w > 0.0) fade_r *= saturate((I.fade.z - cp.y) / I.fade.w);\n"
+    "    if (I.fadex.y > 0.0) fade_r *= saturate((cp.x - I.fadex.x) / I.fadex.y);\n"
+    "    if (I.fadex.w > 0.0) fade_r *= saturate((I.fadex.z - cp.x) / I.fadex.w);\n"
+    "    if (fade_r <= 0.0) discard;\n"
+    "    if (!prog_glass) {\n"
+    "      cover *= fade_r;\n"
+    "      if (cover <= 0.0) discard;\n"
+    "    }\n"
     "  }\n"
     "  if (kind == 9) { float2 hh = I.rect.zw * 0.5; float rr = min(mb_corner_of(p - I.rect.xy - hh, I.rr), min(hh.x, hh.y)); float2 q = abs(p - I.rect.xy - hh) - hh + rr; if (length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - rr > 0.0) discard; return (float4(0.0, 0.0, 0.0, 0.0)) * cover; }\n"
     "  float4 col = I.color;\n"
@@ -2119,6 +2129,24 @@ static const char *shader_src =
     "    }\n"
     "    return (pic * (col.a * edge)) * cover;\n"
     "  }\n"
+    "  if (kind == 17) {\n"
+    "    float2 lp = I.pq;\n"
+    "    float2 sz = max(I.prm.zw, float2(1e-6, 1e-6));\n"
+    "    float2 lhs = sz * 0.5;\n"
+    "    float2 lq = lp - lhs;\n"
+    "    float4 r4 = max(max(I.fadex.x, I.fadex.y), max(I.fadex.z, I.fadex.w)) > 0.0 ? I.fadex : float4(I.prm.x, I.prm.x, I.prm.x, I.prm.x);\n"
+    "    float kband = I.pd.z > 0.0 ? I.pd.z : 1e9;\n"
+    "    float ld = mb_sd_box(lq, lhs, mb_corner_of(lq, r4), kband);\n"
+    "    float fw = max(length(float2(ddx(ld), ddy(ld))), 1e-4);\n"
+    "    float edge = saturate(0.5 - ld / fw);\n"
+    "    float2 uv_raw = I.c2.xy + (lp / sz) * I.c2.zw;\n"
+    "    float2 uv = I.c2.xy + saturate(lp / sz) * I.c2.zw;\n"
+    "    float2 dudx = ddx(uv_raw);\n"
+    "    float2 dudy = ddy(uv_raw);\n"
+    "    float4 pic = img.SampleGrad(samp, saturate(uv), dudx, dudy);\n"
+    "    pic.rgb *= col.rgb;\n"
+    "    return (pic * (col.a * edge)) * cover;\n"
+    "  }\n"
     "  if (kind == 2) {\n"
     "    // inside its box alone (c2.x below 0, CSS's inset box-shadow): what lies outside the hole its edge makes (moved\n"
     "    // by c2.yz, pulled in by c2.w, its corners less c2.w) inside the box, blurred by p.w (0: a sharp edge, the\n"
@@ -2517,7 +2545,7 @@ static const char *rect_src =
     "  nointerpolation float4 clip : INST4; nointerpolation float4 pd : INST5; nointerpolation float4 rc : INST6;\n"
     "  nointerpolation float4 rs : INST7; nointerpolation float4 rr : INST8;\n"
     "  nointerpolation float4 oclip : INST9; nointerpolation float4 orc : INST10; nointerpolation float4 ors : INST11;\n"
-    "  nointerpolation float4 fade : INST12; nointerpolation float4 fadex : INST13; };\n"
+    "  nointerpolation float4 fade : INST12; nointerpolation float4 fadex : INST13; float2 pq : TEXCOORD0; };\n"
     "struct FOut { float4 c : SV_Target0; float4 w : SV_Target1; };\n"
     "FOut frect(VOut I) {\n"
     "  float2 p = I.pos.xy / scale + origin;\n"
@@ -5083,7 +5111,7 @@ static int reaches(const float *f, int32_t i, int32_t run, const float g[4]) {
   float rx0 = fminf(b[0], b[0] + b[2]) - e, rx1 = fmaxf(b[0], b[0] + b[2]) + e;
   float ry0 = fminf(b[1], b[1] + b[3]) - e, ry1 = fmaxf(b[1], b[1] + b[3]) + e;
   float x0 = rx0, x1 = rx1, y0 = ry0, y1 = ry1;
-  if (b[32] != 0.0f) {
+  if (kind != 17 && b[32] != 0.0f) {
     float c = cosf(b[32]), s = sinf(b[32]);
     float ox = b[33], oy = b[34];
     float px[4] = {rx0, rx1, rx0, rx1};
@@ -5849,7 +5877,7 @@ static void draw_banded(const float *f, int32_t start, int32_t end, int32_t coun
 static int inst_in_px_rect(const float *b, float sx, float sy, int rx0, int ry0, int rx1, int ry1) {
   int kind = (int)(b[5] + 0.5f);
   if (kind == 12) return 0;
-  if (b[32] != 0.0f) return 1;
+  if (kind != 17 && b[32] != 0.0f) return 1;
   int tail_05 = (kind == 0 || kind == 5) && b[21] == 0.0f && b[22] == 0.0f && b[23] < -0.5f && b[23] > -2.5f;
   float grow = kind == 2 ? fabsf(b[7]) * 3.0f + 2.0f
              : (kind == 6 && b[23] <= 0.0f) ? ((b[23] < -0.5f) ? 9.0f : 2.0f)

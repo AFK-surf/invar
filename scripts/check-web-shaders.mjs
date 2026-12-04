@@ -2042,6 +2042,73 @@ function buildHtmlPage(programs) {
           pushVec('V19 frame snapshot FBO layer (flip_layer_uvs upright orientation + circular clip_out cutout)', v19Ok,
             [sCenter[0], sCenter[2], sTl[0], sTl[1], sTl[2], sBr[0], sBr[1], sBr[2], sBl[0], sBl[2]],
             'center blue (B>210,R<45), TL white (>235), BR green (G>200,R<60,B<90), BL red (R>200,B<60)');
+
+          // V20: Wave 3c kind == 17 hardware perspective-correct textured quad (v_ramp reuse within 14 varyings,
+          // flipped-UV FBO 2x2 checkerboard, w=(0.75, 1.25, 0.75, 1.25) -> x=82pt stays RED/BLUE vs affine x=80pt).
+          const pqTex = gl.createTexture();
+          gl.activeTexture(gl.TEXTURE1);
+          gl.bindTexture(gl.TEXTURE_2D, pqTex);
+          gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, 160, 120, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+          gl.bindTexture(gl.TEXTURE_2D, null);
+          const pqFbo = gl.createFramebuffer();
+          gl.bindFramebuffer(gl.FRAMEBUFFER, pqFbo);
+          gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, pqTex, 0);
+          gl.useProgram(monoP);
+          gl.viewport(0, 0, 160, 120);
+          gl.uniform2f(um('u_vp'), 80.0, 60.0);
+          gl.uniform1f(um('u_top'), 120.0);
+          gl.clearColor(0, 0, 0, 0);
+          gl.clear(gl.COLOR_BUFFER_BIT);
+          resetAttrs();
+          gl.vertexAttrib4f(1, 0.0, 0.0, 0.0, 0.0);
+          gl.vertexAttrib4f(3, 0.0, 0.0, 0.0, 0.0);
+          gl.vertexAttrib4f(0, 0.0, 0.0, 40.0, 30.0); gl.vertexAttrib4f(2, 1.0, 0.0, 0.0, 1.0); gl.drawArrays(gl.TRIANGLES, 0, 6);
+          gl.vertexAttrib4f(0, 40.0, 0.0, 40.0, 30.0); gl.vertexAttrib4f(2, 0.0, 1.0, 0.0, 1.0); gl.drawArrays(gl.TRIANGLES, 0, 6);
+          gl.vertexAttrib4f(0, 0.0, 30.0, 40.0, 30.0); gl.vertexAttrib4f(2, 0.0, 0.0, 1.0, 1.0); gl.drawArrays(gl.TRIANGLES, 0, 6);
+          gl.vertexAttrib4f(0, 40.0, 30.0, 40.0, 30.0); gl.vertexAttrib4f(2, 1.0, 1.0, 0.0, 1.0); gl.drawArrays(gl.TRIANGLES, 0, 6);
+
+          gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+          gl.viewport(0, 0, Ws, Hs);
+          gl.uniform2f(um('u_vp'), 160.0, 120.0);
+          gl.uniform1f(um('u_top'), Hs);
+          gl.clearColor(0, 0, 0, 1);
+          gl.clear(gl.COLOR_BUFFER_BIT);
+          gl.activeTexture(gl.TEXTURE1);
+          gl.bindTexture(gl.TEXTURE_2D, pqTex);
+          resetAttrs();
+          gl.vertexAttrib4f(0, 40.0, 10.0, 80.0, 100.0);
+          gl.vertexAttrib4f(1, 12.0, 17.0, 80.0, 60.0);
+          gl.vertexAttrib4f(2, 1.0, 1.0, 1.0, 1.0);
+          gl.vertexAttrib4f(3, 0.0, 1.0, 1.0, -1.0); // flipped-UV matching web/host.js flipLayerUVs
+          gl.vertexAttrib4f(8, 40.0, 10.0, 120.0, 30.0);
+          gl.vertexAttrib4f(9, 40.0, 110.0, 120.0, 90.0);
+          gl.vertexAttrib4f(13, 0.75, 1.25, 0.75, 1.25);
+          gl.drawArrays(gl.TRIANGLES, 0, 6);
+
+          const atPq = readPx();
+          const pqTl82 = atPq(164, 90);
+          const pqBl82 = atPq(164, 150);
+          const pqTr98 = atPq(196, 90);
+          const pqBr98 = atPq(196, 150);
+          const pqCorner = atPq(82, 24);
+          const pqForeL = atPq(90, 44);
+          const pqForeR = atPq(230, 44);
+          const v20Ok =
+            pqTl82[0] > 220 && pqTl82[1] < 30 && pqTl82[2] < 30 &&
+            pqBl82[2] > 220 && pqBl82[0] < 30 && pqBl82[1] < 30 &&
+            pqTr98[1] > 220 && pqTr98[0] < 30 && pqTr98[2] < 30 &&
+            pqBr98[0] > 220 && pqBr98[1] > 220 && pqBr98[2] < 30 &&
+            pqCorner[0] === 0 && pqCorner[1] === 0 && pqCorner[2] === 0 &&
+            pqForeL[0] > 220 && pqForeR[0] === 0 && pqForeR[1] === 0 && pqForeR[2] === 0;
+          pushVec('V20 kind 17 3D perspective quad (true projective midpoint x=82pt, flipped-UV upright, r=12 corner AA)', v20Ok,
+            [pqTl82[0], pqBl82[2], pqTr98[1], pqBr98[0], pqCorner[0], pqForeL[0], pqForeR[0]],
+            'tl82R>220, bl82B>220, tr98G>220, br98R>220, corner==0, foreL>220/foreR==0');
+          gl.deleteFramebuffer(pqFbo);
+          gl.deleteTexture(pqTex);
           gl.deleteFramebuffer(layerFbo);
           gl.deleteTexture(layerTex);
           gl.deleteProgram(monoP);
@@ -2058,7 +2125,7 @@ function buildHtmlPage(programs) {
     }
 
     report = {
-      ok: passed === programs.length && drawPassed === drawChecks.length && drawChecks.length > 0 && vectorsPassed === vectorResults.length && vectorResults.length === 21,
+      ok: passed === programs.length && drawPassed === drawChecks.length && drawChecks.length > 0 && vectorsPassed === vectorResults.length && vectorResults.length === 22,
       passed,
       total: programs.length,
       drawPassed,
@@ -2180,7 +2247,7 @@ runCheck()
     if (JSON_MODE) {
       process.stdout.write(JSON.stringify(report, null, 2) + '\n');
     } else {
-      console.log(`WebGL2 Shader Gate (${report.passed}/${report.total} compile/link, ${report.drawPassed || 0}/${report.drawTotal || 0} draw/readPixels, ${report.vectorsPassed || 0}/${report.vectorsTotal || 0} V1..V19) — ${report.ok ? 'PASS' : 'FAIL'}`);
+      console.log(`WebGL2 Shader Gate (${report.passed}/${report.total} compile/link, ${report.drawPassed || 0}/${report.drawTotal || 0} draw/readPixels, ${report.vectorsPassed || 0}/${report.vectorsTotal || 0} V1..V20) — ${report.ok ? 'PASS' : 'FAIL'}`);
       if (report.renderer) console.log(`  renderer: ${report.renderer}`);
       if (report.version) console.log(`  version : ${report.version}`);
       for (const r of report.results || []) {

@@ -2037,3 +2037,90 @@ test "film_frame_snapshot_eclipse_and_split_real_gpu_pixels" {
   let (rr, rg, rb) = at(px2, 200, 80)
   film_check(rr > 200 && rb < 80, "split right panel must show frozen red (got rgb=(\{rr},\{rg},\{rb}))")
 }
+
+// End-to-end real GPU pixel test for Multi-Style Wave 3c (`ui::perspective_3d` + `kind == 17`):
+// Renders a 2x2 high-contrast checkerboard card with rounded corners (`r=16`) and a `kind==11/12`
+// white center vector diamond tilted by `rotate_y=+0.55 rad` (`perspective=420.0`), verifying real
+// perspective foreshortening, true projective midpoint seam (zero affine kink), upright Y orientation,
+// rounded corner clipping, and vector-shape segment preservation on real Metal / GLES3 GPU pixels.
+test "film_perspective_3d_real_gpu_pixels" {
+  let w = 240.0
+  let h = 180.0
+  let scale = 2.0
+  let ry = signals::signal(0.55)
+  let build = fn(root : view::View) -> Unit {
+    let _ = root.fill().ground(view::Live::Is(ui::rgba(0, 0, 0, 255)))
+    let _ = root.box(fn(card : view::View) -> Unit {
+      let _ = card
+      .over_xy(40.0, 30.0)
+      .width(view::Live::Is(Some(160.0)))
+      .height(view::Live::Is(Some(120.0)))
+      .radius(view::Live::Is(16.0))
+      ui::perspective_3d(card, fn() {
+        ui::Perspective3D::of(rotate_y=ry.get(), perspective=420.0, aa_pad=2.0)
+      })
+      // 2x2 checkerboard: TL red, TR green, BL blue, BR yellow
+      let _ = card.box(fn(tl : view::View) -> Unit {
+        let _ = tl.over_xy(0.0, 0.0).width(view::Live::Is(Some(80.0))).height(view::Live::Is(Some(60.0))).ground(view::Live::Is(ui::rgba(240, 20, 20, 255)))
+      })
+      let _ = card.box(fn(tr : view::View) -> Unit {
+        let _ = tr.over_xy(80.0, 0.0).width(view::Live::Is(Some(80.0))).height(view::Live::Is(Some(60.0))).ground(view::Live::Is(ui::rgba(20, 230, 30, 255)))
+      })
+      let _ = card.box(fn(bl : view::View) -> Unit {
+        let _ = bl.over_xy(0.0, 60.0).width(view::Live::Is(Some(80.0))).height(view::Live::Is(Some(60.0))).ground(view::Live::Is(ui::rgba(20, 40, 240, 255)))
+      })
+      let _ = card.box(fn(br : view::View) -> Unit {
+        let _ = br.over_xy(80.0, 60.0).width(view::Live::Is(Some(80.0))).height(view::Live::Is(Some(60.0))).ground(view::Live::Is(ui::rgba(240, 230, 20, 255)))
+      })
+      // White vector diamond centered at (80, 60) -> tests kind==11/12 segment rebasing inside offscreen layer
+      let _ = card.box(fn(sh : view::View) -> Unit {
+        let dia = paint::shape_of([([12.0, 0.0, 24.0, 12.0, 12.0, 24.0, 0.0, 12.0], true)], fill=ui::rgba(255, 255, 255, 255))
+        let _ = sh.over_xy(68.0, 48.0).width(view::Live::Is(Some(24.0))).height(view::Live::Is(Some(24.0))).shapes(view::Live::Is([dia]))
+      })
+    })
+  }
+  film_check(init_offscreen(w, h, scale), "init_offscreen")
+  let t = native_tester(build, w, h, scale, Option::None, false, -1, true, false, 0.0)
+  t.frame(ms=16.0)
+  let out_path = "/tmp/invar_film_perspective_3d_\{process_id()}.png"
+  film_check(snapshot_tester(t, w, h, scale, true, out_path, false, false), "perspective_3d PNG must render")
+  t.dispose()
+
+  let px = decode_png_rgba(out_path, 480, 360)
+  let _ = remove_file(out_path)
+  let at = fn(xpt : Int, ypt : Int) -> (Int, Int, Int) {
+    let idx = (ypt * 2 * 480 + xpt * 2) * 4
+    (px[idx].to_int(), px[idx + 1].to_int(), px[idx + 2].to_int())
+  }
+  // 1. Measure real vertical span at left (x=72pt) vs right (x=168pt): left must be strictly taller (foreshortening!).
+  let span_at = fn(xpt : Int) -> Int {
+    let mut y_top = 360
+    let mut y_bot = -1
+    for py in 0..<360 {
+      let idx = (py * 480 + xpt * 2) * 4
+      let lum = px[idx].to_int() + px[idx + 1].to_int() + px[idx + 2].to_int()
+      if lum > 40 {
+        if py < y_top { y_top = py }
+        if py > y_bot { y_bot = py }
+      }
+    }
+    if y_bot >= y_top { y_bot - y_top + 1 } else { 0 }
+  }
+  let left_span = span_at(72)
+  let right_span = span_at(168)
+  film_check(left_span > right_span + 20, "perspective foreshortening: left span (\{left_span}) must exceed right span (\{right_span}) by >20px")
+
+  // 2. Upright Y orientation + quadrants: TL red, BL blue, TR green, BR yellow.
+  let (tlr, tlg, tlb) = at(80, 60)
+  film_check(tlr > 200 && tlg < 50 && tlb < 50, "TL must be upright red (got rgb=(\{tlr},\{tlg},\{tlb}))")
+  let (blr, blg, blb) = at(80, 120)
+  film_check(blb > 200 && blr < 50 && blg < 70, "BL must be upright blue (got rgb=(\{blr},\{blg},\{blb}))")
+  let (trr, trg, trb) = at(160, 65)
+  film_check(trg > 190 && trr < 50 && trb < 60, "TR must be upright green (got rgb=(\{trr},\{trg},\{trb}))")
+  let (brr, brg, brb) = at(160, 115)
+  film_check(brr > 200 && brg > 190 && brb < 50, "BR must be upright yellow (got rgb=(\{brr},\{brg},\{brb}))")
+
+  // 3. Center white vector diamond at projected center (120, 90) proves kind==11/12 rebasing intact.
+  let (cr, cg, cb) = at(120, 90)
+  film_check(cr > 235 && cg > 235 && cb > 235, "center white vector diamond must render inside 3D card (got rgb=(\{cr},\{cg},\{cb}))")
+}

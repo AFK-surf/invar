@@ -453,6 +453,58 @@ int main(void) {
                in_sharp_top[0], in_sharp_side[0], in_sharp_mid[0], in_soft_top[0], in_soft_out[0]);
       }
     }
+
+    // Wave 3c: kind == 17 hardware perspective-correct textured quad over MB_LAYER_TEX 2x2 checkerboard.
+    // w=(0.75, 1.25, 0.75, 1.25) places true projective seam at x=90pt (vs affine x=80pt): x=82pt must stay RED/BLUE!
+    {
+      int f0 = failed;
+      const int LID = 2097152;
+      double checker[4 * MB_INST];
+      rect_at(checker + 0 * MB_INST, 0.0, 0.0, 40.0, 30.0, 0, 1.0, 0.0, 0.0, 0);
+      rect_at(checker + 1 * MB_INST, 40.0, 0.0, 40.0, 30.0, 0, 0.0, 1.0, 0.0, 0);
+      rect_at(checker + 2 * MB_INST, 0.0, 30.0, 40.0, 30.0, 0, 0.0, 0.0, 1.0, 0);
+      rect_at(checker + 3 * MB_INST, 40.0, 30.0, 40.0, 30.0, 0, 1.0, 1.0, 0.0, 0);
+      CHECK(mb_host_layer_render(LID, 160, 120, 2.0, checker, 4) == 1);
+
+      double pq[MB_INST];
+      memset(pq, 0, sizeof pq);
+      pq[0] = 40.0; pq[1] = 10.0; pq[2] = 80.0; pq[3] = 100.0;
+      pq[4] = 12.0; pq[5] = 17.0; pq[6] = 80.0; pq[7] = 60.0;
+      pq[8] = 1.0; pq[9] = 1.0; pq[10] = 1.0; pq[11] = 1.0;
+      pq[12] = 0.0; pq[13] = 0.0; pq[14] = 1.0; pq[15] = 1.0;
+      pq[16] = 0.0; pq[17] = 0.0; pq[18] = 400.0; pq[19] = 300.0;
+      pq[20] = (double)(MB_LAYER_TEX + LID);
+      pq[32] = 40.0; pq[33] = 10.0; pq[34] = 120.0; pq[35] = 30.0;
+      pq[36] = 40.0; pq[37] = 110.0; pq[38] = 120.0; pq[39] = 90.0;
+      pq[52] = 0.75; pq[53] = 1.25; pq[54] = 0.75; pq[55] = 1.25;
+
+      glass_forget();
+      mb_host_render_dirty(0, 0, 400, 300);
+      mb_render_present(pq, 1, 0.0, 0.0, 0.0);
+      present_drain();
+      mb_host_layer_destroy(LID);
+
+      int p_tl82[3], p_bl82[3], p_tr98[3], p_br98[3], p_corner[3], p_fore_l[3], p_fore_r[3];
+      pixel_at_px(164, 90, p_tl82);   // (82, 45) -> RED (proves perspective, kills affine!)
+      pixel_at_px(164, 150, p_bl82);  // (82, 75) -> BLUE
+      pixel_at_px(196, 90, p_tr98);   // (98, 45) -> GREEN
+      pixel_at_px(196, 150, p_br98);  // (98, 75) -> YELLOW
+      pixel_at_px(82, 24, p_corner);  // (41, 12) -> BLACK (rounded r=12 clipped)
+      pixel_at_px(90, 44, p_fore_l);  // (45, 22) -> RED (tall left edge)
+      pixel_at_px(230, 44, p_fore_r); // (115, 22) -> BLACK (short right edge starts at y=30)
+      CHECK(p_tl82[0] > 220 && p_tl82[1] < 30 && p_tl82[2] < 30);
+      CHECK(p_bl82[2] > 220 && p_bl82[0] < 30 && p_bl82[1] < 30);
+      CHECK(p_tr98[1] > 220 && p_tr98[0] < 30 && p_tr98[2] < 30);
+      CHECK(p_br98[0] > 220 && p_br98[1] > 220 && p_br98[2] < 30);
+      CHECK(p_corner[0] == 0 && p_corner[1] == 0 && p_corner[2] == 0);
+      CHECK(p_fore_l[0] > 220 && p_fore_r[0] == 0 && p_fore_r[1] == 0 && p_fore_r[2] == 0);
+      if (failed == f0) {
+        printf("apple_render_veil_test: perspective_quad_3d_kind17 ok (tl82=%d/%d/%d bl82=%d/%d/%d tr98=%d/%d/%d br98=%d/%d/%d corner=%d fore=%d/%d)\n",
+               p_tl82[0], p_tl82[1], p_tl82[2], p_bl82[0], p_bl82[1], p_bl82[2],
+               p_tr98[0], p_tr98[1], p_tr98[2], p_br98[0], p_br98[1], p_br98[2],
+               p_corner[0], p_fore_l[0], p_fore_r[0]);
+      }
+    }
   }
   if (!failed) printf("apple_render_veil_test: OK\n");
   return failed ? 1 : 0;

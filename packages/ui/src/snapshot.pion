@@ -14,11 +14,11 @@ import "view"
 
 let snapshot_src_prefix : String = "invar://frame-snapshot/"
 
-// Reserve `[1_048_576, 4_000_000]` for snapshot layer IDs so `layer_tex_base (12_582_912) + id`
-// stays strictly below `2^24 = 16_777_216` (exact in float32 GPU instance buffers) and never collides
-// with low manual `layer_id`s (`1..1_000_000`).
+// Reserve `[1_048_576, 2_097_151]` for snapshot layer IDs (`[2_097_152, 4_000_000]` is reserved for
+// `ui::perspective_3d` subtree layers) so `layer_tex_base (12_582_912) + id` stays strictly below
+// `2^24 = 16_777_216` (exact in float32 GPU instance buffers) and never collides with low manual IDs.
 let snapshot_id_min : Int = 1048576
-let snapshot_id_max : Int = 4000000
+let snapshot_id_max : Int = 2097151
 
 // Kept across frames until released explicitly (`FrameSnapshot::release`), on owning-view unmount
 // (`FrameSnapshot::bind`), on owning-window close (`window_gone`), or on run reset (`reset_globals` /

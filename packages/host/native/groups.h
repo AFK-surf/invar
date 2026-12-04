@@ -258,20 +258,28 @@ static void mb_group_inst_moved(double *e, int32_t m, double dx, double dy, doub
   e[0] += dx;
   e[1] += dy;
   if (e[5] == 11.0) e[12] += seg_by;
+  if (e[5] == 17.0) {
+    e[32] += dx; e[33] += dy;
+    e[34] += dx; e[35] += dy;
+    e[36] += dx; e[37] += dy;
+    e[38] += dx; e[39] += dy;
+  }
   if (m) {
     for (int j = 0; j < 4; j++) {
       double by = j % 2 == 0 ? dx : dy;
       if (m & (1 << j)) e[16 + j] += by;
       if (m & (1 << (4 + j))) e[40 + j] += by;
     }
-    if (m & 256) {
-      e[33] += dx;
-      e[34] += dy;
+    if (e[5] != 17.0) {
+      if (m & 256) {
+        e[33] += dx;
+        e[34] += dy;
+      }
+      // (where it fades out towards a cut, 52, 54 down and 56, 58 across: what holds it inside the group said, moved
+      // with it: view_ride.mbt's ride_moves, bits 9-12)
+      for (int j = 0; j < 4; j++)
+        if (m & (512 << j)) e[52 + 2 * j] += j < 2 ? dy : dx;
     }
-    // (where it fades out towards a cut, 52, 54 down and 56, 58 across: what holds it inside the group said, moved
-    // with it: view_ride.mbt's ride_moves, bits 9-12)
-    for (int j = 0; j < 4; j++)
-      if (m & (512 << j)) e[52 + 2 * j] += j < 2 ? dy : dx;
   }
   if (!cut) return;
   if ((e[24] == 0.0 && e[25] == 0.0 && e[26] == 0.0 && e[27] == 0.0) ||

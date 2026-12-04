@@ -1845,10 +1845,14 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
   let rm_nav_clip = 128
   let rm_nav_scope = 256
   let rm_blurring = 512
-  // INVAR-EXT: block ride caching while a blur scope is open so cached rows never capture an unbalanced kind 14/15 marker.
-  let rm_ride_block = rm_fading | rm_stretching | rm_unveiling | rm_particling | rm_blurring
-  let rm_cull_block = rm_stretching | rm_particling
+  let rm_perspectiving = 1024
+  // INVAR-EXT: block ride caching while a blur or 3D perspective scope is open so cached rows never capture unbalanced markers/layers.
+  let rm_ride_block = rm_fading | rm_stretching | rm_unveiling | rm_particling | rm_blurring | rm_perspectiving
+  let rm_cull_block = rm_stretching | rm_particling | rm_perspectiving
   let rare_open : mbt_compat::Ref[Int] = mbt_compat::ref_new(0)
+  let has_perspectives = dr.mode != mode_hits && !perspective_nodes.is_empty()
+  let has_perspective_strips = dr.mode != mode_hits && !perspective_strip_nodes.is_empty()
+  let perspectiving : Array[PerspectiveAt] = []
   // (the nodes what they hold fades out towards the edges of now, where each is drawn and how far before each edge it
   // fades, the innermost last: View::fades)
   let fading : Array[(view::NodeId, (Double, Double, Double, Double), (Double, Double, Double, Double))] = []
@@ -2210,6 +2214,15 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
           rare_open.v = rare_open.v & rm_blurring.lnot()
         }
       }
+      if (rare_open.v & rm_perspectiving) != 0 {
+        while perspectiving.length() > 0 && !tree.holds_in_order(perspectiving[perspectiving.length() - 1].id, c.id) {
+          let at = mbt_compat::opt_unwrap(perspectiving.pop())
+          self.perspective_apply(at, self.ninst)
+        }
+        if perspectiving.is_empty() {
+          rare_open.v = rare_open.v & rm_perspectiving.lnot()
+        }
+      }
       if (ro & rm_fading) != 0 {
         while fading.length() > 0 && !tree.holds_in_order(fading[fading.length() - 1].0, c.id) {
           fading.pop() |> ignore
@@ -2336,7 +2349,9 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
     nav_clip is None &&
     (!has_raised || !raise_holds(c.id)) &&
     (!has_unsteady || !unsteady(c.id)) &&
-    !(has_particles && tree.lift_particle_of(c.id) is Some(_)) {
+    !(has_particles && tree.lift_particle_of(c.id) is Some(_)) &&
+    !(has_perspectives && perspective_nodes.contains(c.id)) &&
+    !(has_perspective_strips && perspective_strip_nodes.contains(c.id)) {
       let row = ridings_rows.v == 0 &&
       ((ride_may(c, x, y) && (pflags & view::PAINT_RIDES_SCROLL) != 0) || island_rides(c))
       if row {
@@ -2404,6 +2419,11 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
           emit_blur_marker(15.0, bx, by, bw, bh, sigma, ba)
         }
         rare_open.v = rare_open.v & rm_blurring.lnot()
+        while perspectiving.length() > 0 {
+          let at = mbt_compat::opt_unwrap(perspectiving.pop())
+          self.perspective_apply(at, self.ninst)
+        }
+        rare_open.v = rare_open.v & rm_perspectiving.lnot()
         while particling.length() > 0 {
           let at = mbt_compat::opt_unwrap(particling.pop())
           self.particle_apply(at, at.k0, self.ninst)
@@ -2501,6 +2521,59 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
           rare_open.v = rare_open.v | rm_particling
         }
         None => ()
+      }
+    }
+    if has_perspectives {
+      match perspective_nodes.get(c.id) {
+        Some(pst) => {
+          ride_spoil()
+          match list_riding.v {
+            Some(l) => l.spoiled = true
+            Option::None => ()
+          }
+          if !pst.current.is_identity() {
+            let ck = clip_top()
+            let outer_clip = mbt_compat::fixed_array_makei(24, fn(j) { clip_stack[ck + j] })
+            let co_top = clip_out_top()
+            let outer_clip_out = if co_top >= 0 {
+              Some(mbt_compat::fixed_array_makei(12, fn(j) { clip_out_stack[co_top + j] }))
+            } else {
+              Option::None
+            }
+            let seg0_raw = self.nsegs
+            self.segs_whole()
+            let seg0 = self.segs_whole_at()
+            push_unclipped()
+            perspectiving.push(PerspectiveAt::{
+              id: c.id,
+              state: pst,
+              k0: self.ninst,
+              seg0,
+              seg0_raw,
+              x,
+              y,
+              w: c.w * s,
+              h: c.h * s,
+              a,
+              node_radius: c.radius * s,
+              node_corners: match c.corners {
+                Some((tl, tr, br, bl)) => Some((tl * s, tr * s, br * s, bl * s))
+                Option::None => Option::None
+              },
+              outer_clip,
+              outer_clip_out,
+            })
+            rare_open.v = rare_open.v | rm_perspectiving
+          }
+        }
+        Option::None => ()
+      }
+    }
+    if has_perspective_strips && perspective_strip_nodes.contains(c.id) {
+      ride_spoil()
+      match list_riding.v {
+        Some(l) => l.spoiled = true
+        Option::None => ()
       }
     }
     // (inside an active particle flight: anchor the entire subtree to its static origin at 1:1 scale so view_blit
@@ -2686,7 +2759,8 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
     (c.shadow.2 & 0xFFL) == 0L &&
     c.ring.0 == 0.0 &&
     c.halo.0 <= 0.0 &&
-    (pflags & view::PAINT_WORDS_EDGE) == 0 {
+    (pflags & view::PAINT_WORDS_EDGE) == 0 &&
+    (perspective_strip_nodes.is_empty() || !perspective_strip_nodes.contains(c.id)) {
       // (wholly outside the clip it is drawn in, where it is drawn (moved, grown, what holds it scrolled): nothing of its own
       // drawn or made, no glyph of its words asked of the host, as the old frame paints nothing of what lies outside its
       // clip where it is drawn (scene.pion's paint, what is moved carried: draw_carries); not where what it draws may lie
@@ -2714,6 +2788,9 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
       if view_shape_bands.count != 0 {
         view_shape_bands.remove_at(cat, cgen)
       }
+      if !is_hits && !perspective_strip_nodes.is_empty() {
+        self.emit_view_perspective_strips(c.id, x, y, c.w * s, c.h * s, a)
+      }
       (-1, 0)
     } else {
       if c.blur > 0.0 && !is_hits {
@@ -2728,6 +2805,9 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
         rare_open.v = rare_open.v | rm_blurring
       }
       let r_at = self.view_drawn(tree, c, x, y, a, s, ux, uy, turn, ground_drawn)
+      if !is_hits && !perspective_strip_nodes.is_empty() {
+        self.emit_view_perspective_strips(c.id, x, y, c.w * s, c.h * s, a)
+      }
       if c.adaptive_ink &&
       glass_paint.ink_r > 0.0 &&
       !glass_paint.ink_bare &&
@@ -3201,6 +3281,10 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
   while blurring.length() > 0 {
     let (_, bx, by, bw, bh, sigma, ba) = mbt_compat::opt_unwrap(blurring.pop())
     emit_blur_marker(15.0, bx, by, bw, bh, sigma, ba)
+  }
+  while perspectiving.length() > 0 {
+    let at = mbt_compat::opt_unwrap(perspectiving.pop())
+    self.perspective_apply(at, self.ninst)
   }
   while particling.length() > 0 {
     let at = mbt_compat::opt_unwrap(particling.pop())

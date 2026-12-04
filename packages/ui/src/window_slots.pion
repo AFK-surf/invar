@@ -372,6 +372,7 @@ fn window_gone(wid : Int) -> Unit {
   window_trees.remove(wid)
   window_key_up_by_win.remove(wid)
   snapshot_clear_window(wid)
+  perspective_clear_window(wid)
   // (a scripted run acting in it acts in the first from now on)
   match driver.v {
     Some(d) if d.wid == wid => d.wid = 0
