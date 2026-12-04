@@ -1972,7 +1972,7 @@ function buildHtmlPage(programs) {
             in2SharpTop === inSharpTop && in2SharpSide === inSharpSide && in2SharpMid === inSharpMid &&
             in2SoftTop === inSoftTop && in2SoftOut === inSoftOut;
           pushVec('V18 surface layers (kind 16 gradient + VS_AD grow AA fringe, kind 2 sharp & soft inset via FS(-1) & FS(2))', v18Ok,
-            [gFringe, gTop[0], gMid[0], gMid[2], gBot[2], gCornerOut, gCornerIn[0], gCornerIn[2], inSharpTop, inSharpSide, inSharpMid, inSoftTop, inSoftOut, in2SharpTop, in2SoftTop],
+            [gFringe, gTop[0], gMid[0], gMid[2], gBot[2], gCornerOut, gCornerIn[0], gCornerIn[2], inSharpTop, inSharpSide, inSharpMid, inSoftTop, inSoftOut, in2SharpTop, in2SharpSide, in2SharpMid, in2SoftTop, in2SoftOut],
             'fringe [85..125], topR>=230, midRB [115..140], botB>=230, cornerOut==0, cornerInRB [115..140], sharpTop>=230/side<=2/mid==0, softTop>=100/out==0, FS(2)==FS(-1)');
           gl.deleteProgram(monoP);
         }

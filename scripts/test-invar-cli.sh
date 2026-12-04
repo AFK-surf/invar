@@ -293,6 +293,43 @@ with tempfile.TemporaryDirectory() as td:
     assert e013_pairs == expected_e013, f"unexpected E013: got {e013_pairs}, want {expected_e013} (raw: {e013})"
 print("OK: INVAR_E012 & INVAR_E013 audit guards (comment strip, nested pion.toml, pionc file rules, glob members)")
 PY
+
+  # 3d. Verify INVAR_E014_RELEASE_ELIDED_AUDIT_GATE across packages/{ui,lg,glass}/src
+  python3 -B - "$INVAR" <<'PY'
+import json, os, subprocess, sys, tempfile
+
+invar_cli = sys.argv[1]
+with tempfile.TemporaryDirectory() as td:
+    ws = os.path.join(td, "ws")
+    for pkg in ("ui", "lg", "glass"):
+        os.makedirs(os.path.join(ws, "packages", pkg, "src"))
+    open(os.path.join(ws, "packages", "ui", "src", "zz_invar_compat.pion"), "w").write(
+        '// debug_assert(false, "comment ignored")\n'
+        '/* debug_assert(false, "block comment ignored") */\n'
+        'pub fn s() -> String { "debug_assert(false, string ignored)" }\n'
+        'pub fn bad_ui() -> Unit { debug_assert(false, "elided in release") }\n'
+    )
+    open(os.path.join(ws, "packages", "ui", "src", "ok_test.pion"), "w").write(
+        'test "ok" { debug_assert(true, "allowed in tests") }\n'
+    )
+    open(os.path.join(ws, "packages", "lg", "src", "audit.pion"), "w").write(
+        'pub fn bad_lg() -> Unit { debug_assert(false, "elided in release") }\n'
+    )
+    open(os.path.join(ws, "packages", "glass", "src", "clean.pion"), "w").write(
+        'pub fn ok() -> Unit { if false { panic("enforced") } }\n'
+    )
+
+    r = subprocess.run([sys.executable, invar_cli, "audit", "--no-reactive", "--json", ws], capture_output=True, text=True)
+    d = json.loads(r.stdout)
+    e014 = sorted((x["file"], x["line"]) for x in d["diagnostics"] if x["code"] == "INVAR_E014_RELEASE_ELIDED_AUDIT_GATE")
+    expected = [
+        ("packages/lg/src/audit.pion", 1),
+        ("packages/ui/src/zz_invar_compat.pion", 4),
+    ]
+    assert r.returncode != 0, f"expected audit to fail on E014, got rc=0: {d}"
+    assert e014 == expected, f"unexpected E014: got {e014}, want {expected}"
+print("OK: INVAR_E014_RELEASE_ELIDED_AUDIT_GATE audit guard (ui/lg/glass non-test scan, comments/strings/tests ignored)")
+PY
 ) > "$TMP/log_s1_3.txt" 2>&1 &
 PID_S1_3=$!
 
