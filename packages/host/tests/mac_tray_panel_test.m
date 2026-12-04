@@ -16,10 +16,61 @@
 //     -framework UserNotifications -framework Security -o target/mac_tray_panel_test && target/mac_tray_panel_test
 #import <Cocoa/Cocoa.h>
 #import <QuartzCore/QuartzCore.h>
+#include <execinfo.h>
 #include <math.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
+
+static volatile sig_atomic_t crash_stage;
+
+static void write_dec_stderr(int val) {
+  char buf[16];
+  int n = 0;
+  if (val <= 0) {
+    buf[n++] = '0';
+  } else {
+    char rev[16];
+    int rn = 0;
+    while (val > 0 && rn < 15) {
+      rev[rn++] = (char)('0' + (val % 10));
+      val /= 10;
+    }
+    while (rn > 0) buf[n++] = rev[--rn];
+  }
+  (void)write(STDERR_FILENO, buf, (size_t)n);
+}
+
+static void crash_signal_handler(int sig) {
+  static const char p1[] = "mac_tray_panel_test: fatal signal sig=";
+  static const char p2[] = " stage=";
+  static const char p3[] = "\n";
+  (void)write(STDERR_FILENO, p1, sizeof(p1) - 1);
+  write_dec_stderr(sig);
+  (void)write(STDERR_FILENO, p2, sizeof(p2) - 1);
+  write_dec_stderr((int)crash_stage);
+  (void)write(STDERR_FILENO, p3, sizeof(p3) - 1);
+  void *frames[64];
+  int nf = backtrace(frames, 64);
+  if (nf > 0) backtrace_symbols_fd(frames, nf, STDERR_FILENO);
+  signal(sig, SIG_DFL);
+  raise(sig);
+}
+
+static void install_crash_handlers(void) {
+  signal(SIGSEGV, crash_signal_handler);
+  signal(SIGBUS, crash_signal_handler);
+  signal(SIGABRT, crash_signal_handler);
+  signal(SIGILL, crash_signal_handler);
+  signal(SIGTRAP, crash_signal_handler);
+}
+
+// This test never runs NSRunLoop or exercises display-link ticks; stub out CADisplayLink so
+// headless macOS CI runners do not spawn background CVDisplayLink/QuartzCore threads that
+// race against process teardown.
+#define MB_MAKE_DISPLAY_LINK(view, target, sel) ((CADisplayLink *)nil)
 
 static int render_forget_calls;
 static int render_clear_calls;
@@ -168,7 +219,10 @@ static int failed;
   } while (0)
 
 int main(void) {
+  setvbuf(stdout, NULL, _IONBF, 0);
+  install_crash_handlers();
   @autoreleasepool {
+    crash_stage = 1;
     [NSApplication sharedApplication];
     app_cb.key = dummy_key;
     // Set up primary slot 0 so win_open / win_use / win_slots operate identically to a live run.
@@ -178,6 +232,7 @@ int main(void) {
                                                styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable
                                                  backing:NSBackingStoreBuffered
                                                    defer:NO];
+    w0.releasedWhenClosed = NO;
     NSView *box0 = [[NSView alloc] initWithFrame:r0];
     box0.wantsLayer = YES;
     MBView *v0 = [[MBView alloc] initWithFrame:r0];
@@ -195,6 +250,7 @@ int main(void) {
     win_slots[@0] = s0;
 
     // 1. G1a: menu_setup with role="tray", macos=true, left="event" works even BEFORE app_delegate was created.
+    crash_stage = 2;
     CHECK(app_delegate == nil);
     NSString *trayEventJson =
         @"[{\"role\":\"tray\",\"macos\":true,\"left\":\"event\",\"title\":\"T\",\"items\":["
@@ -266,6 +322,7 @@ int main(void) {
     CHECK(tray_item == nil && tray_left_event == NO);
 
     // 2. G1b: window_open_id with panel=true, visible=false, explicit top-left x/y/w/h.
+    crash_stage = 3;
     render_forget_calls = 0;
     render_clear_calls = 0;
     NSString *panelSpec =
@@ -323,6 +380,7 @@ int main(void) {
     CHECK(fabs(got.origin.x - 220.0) < 1.0 && fabs(got.size.width - 380.0) < 1.0);
 
     // 4. G1b: window_set_visible(wid, true / false / true) preserves exact NSWindow* and GPU slot.
+    crash_stage = 4;
     mb_host_window_set_visible(wid, 1);
     CHECK(ps.hiddenByApp == NO);
     CHECK(win_slots[@(wid)].win == panelPtr);
@@ -351,12 +409,29 @@ int main(void) {
     CHECK(render_forget_calls == 0);
 
     // Clean up panel window cleanly (prevent bare-run win_closed exit(0) before our final CHECK summary).
+    crash_stage = 5;
     setenv("MBUI_WINDOW", "1", 1);
     [panelPtr close];
     unsetenv("MBUI_WINDOW");
     CHECK(win_slots[@(wid)] == nil);
     CHECK(render_forget_calls == 1);
+
+    // Tear down slot 0 and module-level AppKit references cleanly before exit().
+    crash_stage = 6;
+    [v0.link invalidate];
+    v0.link = nil;
+    [w0 orderOut:nil];
+    w0.contentView = nil;
+    [w0 close];
+    [win_slots removeAllObjects];
+    win_slots = nil;
+    the_view = nil;
+    the_box = nil;
+    made_tray_menu = nil;
+    made_tray_items = nil;
+    app_delegate = nil;
   }
+  crash_stage = 7;
   if (failed) return 1;
   printf("mac_tray_panel_test: ok\n");
   return 0;
