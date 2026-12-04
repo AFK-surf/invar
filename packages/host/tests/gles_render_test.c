@@ -25,7 +25,9 @@
 static GLuint test_under_white_tex;
 static int test_under_tid;
 static int view_under(int tid) { return test_under_tid && tid == test_under_tid; }
+static GLuint mb_layer_gl_tex(int id);
 static GLuint image_tex(int id) {
+  if (id > MB_LAYER_TEX) return mb_layer_gl_tex(id - MB_LAYER_TEX);
   if (id > MB_VIEW_TEX && id <= MB_LAYER_TEX && view_under(id)) {
     if (!test_under_white_tex) {
       static const uint8_t white[4] = {255, 255, 255, 255};
@@ -2212,6 +2214,7 @@ int main(void) {
         rect_at(checker + 1 * MB_INST, 40.0, 0.0, 40.0, 30.0, 0, 0.0, 1.0, 0.0, 0, 160.0, 120.0);
         rect_at(checker + 2 * MB_INST, 0.0, 30.0, 40.0, 30.0, 0, 0.0, 0.0, 1.0, 0, 160.0, 120.0);
         rect_at(checker + 3 * MB_INST, 40.0, 30.0, 40.0, 30.0, 0, 1.0, 1.0, 0.0, 0, 160.0, 120.0);
+        glass_forget(); canvas_lost();
         CHECK(gl_layer_render(LID, 160, 120, 2.0, checker, 4) == 1);
 
         double pq[MB_INST];
@@ -2226,7 +2229,6 @@ int main(void) {
         pq[36] = 40.0; pq[37] = 110.0; pq[38] = 120.0; pq[39] = 90.0;
         pq[52] = 0.75; pq[53] = 1.25; pq[54] = 0.75; pq[55] = 1.25;
 
-        glass_forget(); canvas_lost();
         gl_present(pq, 1, 0.0, 0.0, 0.0);
         unsigned char *pp = pixels_of_fb(test_fb);
         gl_layer_destroy(LID);
