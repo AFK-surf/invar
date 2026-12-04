@@ -1,0 +1,462 @@
+// Style's lengths kept as two bits of kind apiece in one word (`dim_kinds`) and the seldom-set numbers in an ExtraDims
+// made only when one is set to other than +0.0 (no_extra_dims till then); Node's six Ints kept two to a word (`gens`,
+// `marks`, `memo_ns`). Each read and write as it was with a field apiece: kinds and numbers to the bit, `ver` bumped by
+// every setter, no slot written by another's setter.
+
+struct PackDim {
+  name : String
+  cold : Bool
+  default_kind : Int
+  set : (Style, Dim) -> Unit
+  get : (Style) -> Dim
+  kind : (Style) -> Int
+  value : (Style) -> Double
+}
+
+fn pack_dims() -> Array[PackDim] {
+  [
+    PackDim::{
+      name: "basis",
+      cold: true,
+      default_kind: LEN_AUTO,
+      set: fn(s : Style, x : Dim) { s.set_basis(x) },
+      get: fn(s : Style) { s.get_basis() },
+      kind: fn(s : Style) { s.basis_kind() },
+      value: fn(s : Style) { s.basis_value() },
+    },
+    PackDim::{
+      name: "width",
+      cold: false,
+      default_kind: LEN_AUTO,
+      set: fn(s : Style, x : Dim) { s.set_width(x) },
+      get: fn(s : Style) { s.get_width() },
+      kind: fn(s : Style) { s.width_kind() },
+      value: fn(s : Style) { s.width_value() },
+    },
+    PackDim::{
+      name: "height",
+      cold: false,
+      default_kind: LEN_AUTO,
+      set: fn(s : Style, x : Dim) { s.set_height(x) },
+      get: fn(s : Style) { s.get_height() },
+      kind: fn(s : Style) { s.height_kind() },
+      value: fn(s : Style) { s.height_value() },
+    },
+    PackDim::{
+      name: "min_width",
+      cold: true,
+      default_kind: LEN_AUTO,
+      set: fn(s : Style, x : Dim) { s.set_min_width(x) },
+      get: fn(s : Style) { s.get_min_width() },
+      kind: fn(s : Style) { s.min_width_kind() },
+      value: fn(s : Style) { s.min_width_value() },
+    },
+    PackDim::{
+      name: "min_height",
+      cold: true,
+      default_kind: LEN_AUTO,
+      set: fn(s : Style, x : Dim) { s.set_min_height(x) },
+      get: fn(s : Style) { s.get_min_height() },
+      kind: fn(s : Style) { s.min_height_kind() },
+      value: fn(s : Style) { s.min_height_value() },
+    },
+    PackDim::{
+      name: "max_width",
+      cold: true,
+      default_kind: LEN_AUTO,
+      set: fn(s : Style, x : Dim) { s.set_max_width(x) },
+      get: fn(s : Style) { s.get_max_width() },
+      kind: fn(s : Style) { s.max_width_kind() },
+      value: fn(s : Style) { s.max_width_value() },
+    },
+    PackDim::{
+      name: "max_height",
+      cold: true,
+      default_kind: LEN_AUTO,
+      set: fn(s : Style, x : Dim) { s.set_max_height(x) },
+      get: fn(s : Style) { s.get_max_height() },
+      kind: fn(s : Style) { s.max_height_kind() },
+      value: fn(s : Style) { s.max_height_value() },
+    },
+    PackDim::{
+      name: "margin_left",
+      cold: true,
+      default_kind: LEN_PT,
+      set: fn(s : Style, x : Dim) { s.set_margin_left(x) },
+      get: fn(s : Style) { s.get_margin_left() },
+      kind: fn(s : Style) { s.margin_left_kind() },
+      value: fn(s : Style) { s.margin_left_value() },
+    },
+    PackDim::{
+      name: "margin_top",
+      cold: true,
+      default_kind: LEN_PT,
+      set: fn(s : Style, x : Dim) { s.set_margin_top(x) },
+      get: fn(s : Style) { s.get_margin_top() },
+      kind: fn(s : Style) { s.margin_top_kind() },
+      value: fn(s : Style) { s.margin_top_value() },
+    },
+    PackDim::{
+      name: "margin_right",
+      cold: true,
+      default_kind: LEN_PT,
+      set: fn(s : Style, x : Dim) { s.set_margin_right(x) },
+      get: fn(s : Style) { s.get_margin_right() },
+      kind: fn(s : Style) { s.margin_right_kind() },
+      value: fn(s : Style) { s.margin_right_value() },
+    },
+    PackDim::{
+      name: "margin_bottom",
+      cold: true,
+      default_kind: LEN_PT,
+      set: fn(s : Style, x : Dim) { s.set_margin_bottom(x) },
+      get: fn(s : Style) { s.get_margin_bottom() },
+      kind: fn(s : Style) { s.margin_bottom_kind() },
+      value: fn(s : Style) { s.margin_bottom_value() },
+    },
+    PackDim::{
+      name: "padding_left",
+      cold: false,
+      default_kind: LEN_PT,
+      set: fn(s : Style, x : Dim) { s.set_padding_left(x) },
+      get: fn(s : Style) { s.get_padding_left() },
+      kind: fn(s : Style) { s.padding_left_kind() },
+      value: fn(s : Style) { s.padding_left_value() },
+    },
+    PackDim::{
+      name: "padding_top",
+      cold: false,
+      default_kind: LEN_PT,
+      set: fn(s : Style, x : Dim) { s.set_padding_top(x) },
+      get: fn(s : Style) { s.get_padding_top() },
+      kind: fn(s : Style) { s.padding_top_kind() },
+      value: fn(s : Style) { s.padding_top_value() },
+    },
+    PackDim::{
+      name: "padding_right",
+      cold: false,
+      default_kind: LEN_PT,
+      set: fn(s : Style, x : Dim) { s.set_padding_right(x) },
+      get: fn(s : Style) { s.get_padding_right() },
+      kind: fn(s : Style) { s.padding_right_kind() },
+      value: fn(s : Style) { s.padding_right_value() },
+    },
+    PackDim::{
+      name: "padding_bottom",
+      cold: false,
+      default_kind: LEN_PT,
+      set: fn(s : Style, x : Dim) { s.set_padding_bottom(x) },
+      get: fn(s : Style) { s.get_padding_bottom() },
+      kind: fn(s : Style) { s.padding_bottom_kind() },
+      value: fn(s : Style) { s.padding_bottom_value() },
+    },
+    PackDim::{
+      name: "border_left",
+      cold: true,
+      default_kind: LEN_PT,
+      set: fn(s : Style, x : Dim) { s.set_border_left(x) },
+      get: fn(s : Style) { s.get_border_left() },
+      kind: fn(s : Style) { s.border_left_kind() },
+      value: fn(s : Style) { s.border_left_value() },
+    },
+    PackDim::{
+      name: "border_top",
+      cold: true,
+      default_kind: LEN_PT,
+      set: fn(s : Style, x : Dim) { s.set_border_top(x) },
+      get: fn(s : Style) { s.get_border_top() },
+      kind: fn(s : Style) { s.border_top_kind() },
+      value: fn(s : Style) { s.border_top_value() },
+    },
+    PackDim::{
+      name: "border_right",
+      cold: true,
+      default_kind: LEN_PT,
+      set: fn(s : Style, x : Dim) { s.set_border_right(x) },
+      get: fn(s : Style) { s.get_border_right() },
+      kind: fn(s : Style) { s.border_right_kind() },
+      value: fn(s : Style) { s.border_right_value() },
+    },
+    PackDim::{
+      name: "border_bottom",
+      cold: true,
+      default_kind: LEN_PT,
+      set: fn(s : Style, x : Dim) { s.set_border_bottom(x) },
+      get: fn(s : Style) { s.get_border_bottom() },
+      kind: fn(s : Style) { s.border_bottom_kind() },
+      value: fn(s : Style) { s.border_bottom_value() },
+    },
+    PackDim::{
+      name: "inset_left",
+      cold: true,
+      default_kind: LEN_AUTO,
+      set: fn(s : Style, x : Dim) { s.set_inset_left(x) },
+      get: fn(s : Style) { s.get_inset_left() },
+      kind: fn(s : Style) { s.inset_left_kind() },
+      value: fn(s : Style) { s.inset_left_value() },
+    },
+    PackDim::{
+      name: "inset_top",
+      cold: true,
+      default_kind: LEN_AUTO,
+      set: fn(s : Style, x : Dim) { s.set_inset_top(x) },
+      get: fn(s : Style) { s.get_inset_top() },
+      kind: fn(s : Style) { s.inset_top_kind() },
+      value: fn(s : Style) { s.inset_top_value() },
+    },
+    PackDim::{
+      name: "inset_right",
+      cold: true,
+      default_kind: LEN_AUTO,
+      set: fn(s : Style, x : Dim) { s.set_inset_right(x) },
+      get: fn(s : Style) { s.get_inset_right() },
+      kind: fn(s : Style) { s.inset_right_kind() },
+      value: fn(s : Style) { s.inset_right_value() },
+    },
+    PackDim::{
+      name: "inset_bottom",
+      cold: true,
+      default_kind: LEN_AUTO,
+      set: fn(s : Style, x : Dim) { s.set_inset_bottom(x) },
+      get: fn(s : Style) { s.get_inset_bottom() },
+      kind: fn(s : Style) { s.inset_bottom_kind() },
+      value: fn(s : Style) { s.inset_bottom_value() },
+    },
+    PackDim::{
+      name: "gap_row",
+      cold: false,
+      default_kind: LEN_PT,
+      set: fn(s : Style, x : Dim) { s.set_gap_row(x) },
+      get: fn(s : Style) { s.get_gap_row() },
+      kind: fn(s : Style) { s.gap_row_kind() },
+      value: fn(s : Style) { s.gap_row_value() },
+    },
+    PackDim::{
+      name: "gap_col",
+      cold: false,
+      default_kind: LEN_PT,
+      set: fn(s : Style, x : Dim) { s.set_gap_col(x) },
+      get: fn(s : Style) { s.get_gap_col() },
+      kind: fn(s : Style) { s.gap_col_kind() },
+      value: fn(s : Style) { s.gap_col_value() },
+    },
+  ]
+}
+
+fn pack_bits(v : Double) -> Int64 {
+  v.to_bits()
+}
+
+fn pack_dim_of(k : Int, v : Double) -> Dim {
+  if k == LEN_PT {
+    Dim::Pt(v)
+  } else if k == LEN_PCT {
+    Dim::Pct(v)
+  } else if k == LEN_WITHIN {
+    Dim::Within(v)
+  } else {
+    Dim::Auto
+  }
+}
+
+// Every length of `s` its default but `except` (-1 none).
+fn pack_assert_defaults(s : Style, except : Int, msg : String) -> Unit {
+  let dims = pack_dims()
+  for i in 0..<dims.length() {
+    if i != except {
+      let d = dims[i]
+      debug_assert((d.kind)(s) == d.default_kind, msg + ": " + d.name + " kind untouched")
+      debug_assert(pack_bits((d.value)(s)) == 0L, msg + ": " + d.name + " number untouched")
+    }
+  }
+}
+
+test "pack: a new Style's lengths are Yoga's defaults, no ExtraDims of its own" {
+  let s = Style::new()
+  pack_assert_defaults(s, -1, "new")
+  debug_assert(s.dim_kinds == DIM_KINDS_DEFAULT, "default kinds word")
+  debug_assert(physical_equal(s.extra_dims, no_extra_dims), "shares no_extra_dims")
+  debug_assert(pack_dims().length() == 25, "25 lengths")
+  // 25 slots of two bits: the last, gap_col, at bits 48 and 49
+  debug_assert(DIM_GAP_COL == 24, "gap_col the last slot")
+  debug_assert(s.gap_col_kind() == LEN_PT && kind_at(s.dim_kinds, DIM_GAP_COL) == LEN_PT, "gap_col default")
+  debug_assert((s.dim_kinds >> 50) == 0L, "nothing above bit 49")
+}
+
+test "pack: each length set to each kind reads back as set, no other length touched, ver bumped once" {
+  let dims = pack_dims()
+  let kinds = [LEN_AUTO, LEN_PT, LEN_PCT, LEN_WITHIN]
+  for i in 0..<dims.length() {
+    let d = dims[i]
+    for k in kinds {
+      let s = Style::new()
+      let v = if k == LEN_AUTO { 0.0 } else { 12.5 + i.to_double() }
+      let ver0 = s.ver
+      (d.set)(s, pack_dim_of(k, v))
+      debug_assert(s.ver == ver0 + 1, d.name + ": ver bumped once")
+      debug_assert((d.kind)(s) == k, d.name + ": kind as set")
+      debug_assert(pack_bits((d.value)(s)) == pack_bits(v), d.name + ": number as set")
+      debug_assert((d.get)(s) == pack_dim_of(k, v), d.name + ": Dim as set")
+      pack_assert_defaults(s, i, d.name + " set")
+      // a number other than +0.0 in a seldom-set length gives the Style an ExtraDims of its own; any other, none
+      let own = !physical_equal(s.extra_dims, no_extra_dims)
+      debug_assert(own == (d.cold && k != LEN_AUTO), d.name + ": ExtraDims only for a cold number set")
+      // and back to Auto: kind and number as a new Style's Auto, ver bumped again
+      (d.set)(s, Dim::Auto)
+      debug_assert(s.ver == ver0 + 2, d.name + ": ver bumped by Auto too")
+      debug_assert((d.kind)(s) == LEN_AUTO && pack_bits((d.value)(s)) == 0L, d.name + ": Auto again")
+    }
+  }
+  debug_assert(no_extra_dims.margin_left_v == 0.0 && pack_bits(no_extra_dims.basis_v) == 0L, "no_extra_dims never written")
+}
+
+test "pack: all 25 lengths set at once to distinct kinds and numbers keep apart" {
+  let dims = pack_dims()
+  let s = Style::new()
+  for i in 0..<dims.length() {
+    let k = (i + 1) % 4
+    (dims[i].set)(s, pack_dim_of(k, if k == LEN_AUTO { 0.0 } else { 100.0 + i.to_double() }))
+  }
+  for i in 0..<dims.length() {
+    let k = (i + 1) % 4
+    let d = dims[i]
+    debug_assert((d.kind)(s) == k, d.name + ": kind kept apart")
+    let want = if k == LEN_AUTO { 0.0 } else { 100.0 + i.to_double() }
+    debug_assert(pack_bits((d.value)(s)) == pack_bits(want), d.name + ": number kept apart")
+  }
+  // writing the last slot over and over leaves the one under it as it was
+  let below = s.gap_row_kind()
+  for k in [LEN_WITHIN, LEN_AUTO, LEN_PCT, LEN_PT, LEN_WITHIN] {
+    s.set_gap_col(pack_dim_of(k, 3.0))
+    debug_assert(s.gap_col_kind() == k, "gap_col kind")
+    debug_assert(s.gap_row_kind() == below, "gap_row kind untouched")
+  }
+}
+
+test "pack: -0.0, NaN and +0.0 numbers kept to the bit; only +0.0 makes no ExtraDims" {
+  let dims = pack_dims()
+  let neg_zero = Double::from_bits(1L << 63)
+  let nan = 0.0 / 0.0
+  for i in 0..<dims.length() {
+    let d = dims[i]
+    for v in [neg_zero, nan, 0.0] {
+      let s = Style::new()
+      (d.set)(s, Dim::Pt(v))
+      debug_assert(pack_bits((d.value)(s)) == pack_bits(v), d.name + ": number to the bit")
+      debug_assert((d.kind)(s) == LEN_PT, d.name + ": Pt")
+      let own = !physical_equal(s.extra_dims, no_extra_dims)
+      debug_assert(own == (d.cold && pack_bits(v) != 0L), d.name + ": ExtraDims only for a cold number not +0.0")
+    }
+  }
+}
+
+test "pack: Auto and +0.0 in every cold length, as most nodes are styled, make no ExtraDims" {
+  let s = Style::new()
+  s.set_basis(Dim::Pt(0.0))
+  s.set_min_width(Dim::Pt(0.0))
+  s.set_min_height(Dim::Pct(0.0))
+  s.set_max_width(Dim::Auto)
+  s.set_margin(Dim::Pt(0.0))
+  s.set_margin_left(Dim::Auto)
+  s.set_border_top(Dim::Within(0.0))
+  s.set_inset_left(Dim::Pt(0.0))
+  debug_assert(physical_equal(s.extra_dims, no_extra_dims), "none made")
+  debug_assert(s.margin_left_kind() == LEN_AUTO && s.min_height_kind() == LEN_PCT, "kinds kept")
+  debug_assert(s.border_top_kind() == LEN_WITHIN && s.basis_kind() == LEN_PT, "kinds kept")
+  s.set_margin_top(Dim::Pt(4.0))
+  let e = s.extra_dims
+  debug_assert(!physical_equal(e, no_extra_dims), "one made for a margin of 4")
+  s.set_border_left(Dim::Pt(1.0))
+  debug_assert(physical_equal(s.extra_dims, e), "and kept for the next")
+  debug_assert(s.margin_top_value() == 4.0 && s.border_left_value() == 1.0, "numbers kept")
+  debug_assert(no_extra_dims.margin_top_v == 0.0 && no_extra_dims.border_left_v == 0.0, "no_extra_dims never written")
+}
+
+test "pack: reset puts every length back to its default, an ExtraDims of its own zeroed in place" {
+  let dims = pack_dims()
+  let s = Style::new()
+  for i in 0..<dims.length() {
+    (dims[i].set)(s, Dim::Pct(7.0 + i.to_double()))
+  }
+  let e = s.extra_dims
+  debug_assert(!physical_equal(e, no_extra_dims), "made one")
+  let ver0 = s.ver
+  s.reset()
+  debug_assert(s.ver == ver0 + 1, "ver bumped")
+  pack_assert_defaults(s, -1, "reset")
+  debug_assert(physical_equal(s.extra_dims, e), "kept its own, zeroed")
+  let fresh = Style::new()
+  fresh.reset()
+  debug_assert(physical_equal(fresh.extra_dims, no_extra_dims), "one with none still has none")
+  pack_assert_defaults(fresh, -1, "reset fresh")
+}
+
+test "pack: a box from a Style with cold lengths set is the box the same lengths give laid out" {
+  let root = Node::new()
+  root.style.set_width(Dim::Pt(300.0))
+  root.style.set_height(Dim::Pt(200.0))
+  root.style.direction = FlexDirection::Row
+  let a = Node::new()
+  a.style.set_basis(Dim::Pct(25.0))
+  a.style.set_margin_left(Dim::Pt(5.0))
+  a.style.set_border_left(Dim::Pt(2.0))
+  a.style.set_border_right(Dim::Pt(2.0))
+  a.style.set_min_height(Dim::Pt(40.0))
+  a.style.set_max_height(Dim::Pt(60.0))
+  let b = Node::new()
+  b.style.grow = 1.0
+  b.style.set_margin_right(Dim::Pct(10.0))
+  b.style.set_padding(Dim::Pt(3.0))
+  root.add(a)
+  root.add(b)
+  compute(root, width=300.0, height=200.0)
+  debug_assert(a.left == 5.0, "margin left")
+  debug_assert(a.width == 75.0, "basis 25% of 300")
+  debug_assert(a.height == 60.0, "stretched to its max height")
+  debug_assert(b.left == 80.0, "after a and its margin")
+  debug_assert(b.width == 190.0, "the rest less its 10% margin")
+  debug_assert(!physical_equal(b.style.extra_dims, no_extra_dims), "b has its own (its margin)")
+  debug_assert(physical_equal(root.style.extra_dims, no_extra_dims), "root none")
+}
+
+test "pack: Node's six Ints two to a word: new, laid out, left out and hidden as with a field apiece" {
+  let n = Node::new()
+  debug_assert(n.laid_out_at() == -1, "laid out nowhere yet")
+  debug_assert(!n.left_out(), "on line 0")
+  debug_assert((n.gens & LO32).to_int() == -1 && (n.gens >> 32).to_int() == -1, "laid_gen and skip_gen -1")
+  debug_assert((n.marks & LO32).to_int() == -1 && (n.marks >> 32).to_int() == 0, "hidden_gen -1, line 0")
+  debug_assert((n.memo_ns & LO32).to_int() == 0 && (n.memo_ns >> 32).to_int() == -1, "cache_n 0, box_ver -1")
+  let root = Node::new()
+  root.style.direction = FlexDirection::Row
+  root.style.fits = true
+  let kids : Array[Node] = []
+  for _ in 0..<4 {
+    let c = Node::new()
+    c.style.set_width(Dim::Pt(40.0))
+    c.style.set_height(Dim::Pt(10.0))
+    c.style.drop = 1
+    root.add(c)
+    kids.push(c)
+  }
+  let hidden = Node::new()
+  hidden.style.display = Display::DisplayNone
+  root.add(hidden)
+  compute(root, width=100.0, height=20.0)
+  debug_assert(root.laid_out_at() == computes(), "root laid out in this compute")
+  debug_assert(root.laid_out(), "laid out")
+  let mut out = 0
+  for c in kids {
+    if c.left_out() {
+      out = out + 1
+    }
+  }
+  debug_assert(out == 2, "two of 40 do not fit in 100")
+  debug_assert((hidden.marks & LO32).to_int() == hidden.laid_out_at(), "hidden kept as of its last layout")
+  // halves written one at a time leave the other as it was, -1 and the extremes of Int too
+  let w = (0x7FFFFFFF.to_int64() << 32) | (-2147483648).to_int64() & LO32
+  debug_assert((w & LO32).to_int() == -2147483648 && (w >> 32).to_int() == 2147483647, "extremes")
+  let w2 = (w & LO32) | (-1L << 32)
+  debug_assert((w2 & LO32).to_int() == -2147483648 && (w2 >> 32).to_int() == -1, "high -1, low kept")
+  let w3 = (w2 & HI32) | (5.to_int64() & LO32)
+  debug_assert((w3 & LO32).to_int() == 5 && (w3 >> 32).to_int() == -1, "low 5, high kept")
+}

@@ -17,51 +17,51 @@ fn f90_eq_d(a : Double, b : Double, msg : String) -> Unit {
 }
 
 fn perf90_ref_box_of(s : Style, cb_w : Double, cb_h : Double) -> Box {
-  let pad_l = edge_of(s.padding_left_k, s.padding_left_v, cb_w)
-  let pad_r = edge_of(s.padding_right_k, s.padding_right_v, cb_w)
-  let pad_t = edge_of(s.padding_top_k, s.padding_top_v, cb_w)
-  let pad_b = edge_of(s.padding_bottom_k, s.padding_bottom_v, cb_w)
-  let bor_l = edge_of(s.border_left_k, s.border_left_v, cb_w)
-  let bor_r = edge_of(s.border_right_k, s.border_right_v, cb_w)
-  let bor_t = edge_of(s.border_top_k, s.border_top_v, cb_w)
-  let bor_b = edge_of(s.border_bottom_k, s.border_bottom_v, cb_w)
+  let pad_l = edge_of(s.padding_left_kind(), s.padding_left_value(), cb_w)
+  let pad_r = edge_of(s.padding_right_kind(), s.padding_right_value(), cb_w)
+  let pad_t = edge_of(s.padding_top_kind(), s.padding_top_value(), cb_w)
+  let pad_b = edge_of(s.padding_bottom_kind(), s.padding_bottom_value(), cb_w)
+  let bor_l = edge_of(s.border_left_kind(), s.border_left_value(), cb_w)
+  let bor_r = edge_of(s.border_right_kind(), s.border_right_value(), cb_w)
+  let bor_t = edge_of(s.border_top_kind(), s.border_top_value(), cb_w)
+  let bor_b = edge_of(s.border_bottom_kind(), s.border_bottom_value(), cb_w)
   let pbw = pad_l + pad_r + bor_l + bor_r
   let pbh = pad_t + pad_b + bor_t + bor_b
   let content_box = s.box_sizing == BoxSizing::ContentBox
   let adj_w = if content_box { pbw } else { 0.0 }
   let adj_h = if content_box { pbh } else { 0.0 }
-  let mut min_w = resolve_of(s.min_width_k, s.min_width_v, cb_w) + adj_w
-  let mut min_h = resolve_of(s.min_height_k, s.min_height_v, cb_h) + adj_h
+  let mut min_w = resolve_of(s.min_width_kind(), s.min_width_value(), cb_w) + adj_w
+  let mut min_h = resolve_of(s.min_height_kind(), s.min_height_value(), cb_h) + adj_h
   min_w = if known(min_w) { fmax(min_w, pbw) } else { pbw }
   min_h = if known(min_h) { fmax(min_h, pbh) } else { pbh }
   if s.gone_empty {
-    min_h = fmax(resolve_of(s.min_height_k, s.min_height_v, cb_h) + adj_h, bor_t + bor_b)
+    min_h = fmax(resolve_of(s.min_height_kind(), s.min_height_value(), cb_h) + adj_h, bor_t + bor_b)
     min_h = if known(min_h) { min_h } else { bor_t + bor_b }
   }
-  let mar_l = edge_of(s.margin_left_k, s.margin_left_v, cb_w)
-  let mar_t = edge_of(s.margin_top_k, s.margin_top_v, cb_w)
-  let mar_r = edge_of(s.margin_right_k, s.margin_right_v, cb_w)
-  let mar_b = edge_of(s.margin_bottom_k, s.margin_bottom_v, cb_w)
-  let w = resolve_of(s.width_k, s.width_v, cb_w) + adj_w
-  let h = resolve_of(s.height_k, s.height_v, cb_h) + adj_h
-  let max_w = resolve_of(s.max_width_k, s.max_width_v, cb_w) + adj_w
-  let max_h = resolve_of(s.max_height_k, s.max_height_v, cb_h) + adj_h
-  let of_cb_w = s.padding_left_k == LEN_PCT ||
-  s.padding_right_k == LEN_PCT ||
-  s.padding_top_k == LEN_PCT ||
-  s.padding_bottom_k == LEN_PCT ||
-  s.border_left_k == LEN_PCT ||
-  s.border_right_k == LEN_PCT ||
-  s.border_top_k == LEN_PCT ||
-  s.border_bottom_k == LEN_PCT ||
-  s.margin_left_k == LEN_PCT ||
-  s.margin_right_k == LEN_PCT ||
-  s.margin_top_k == LEN_PCT ||
-  s.margin_bottom_k == LEN_PCT ||
-  s.width_k >= LEN_PCT ||
-  s.min_width_k >= LEN_PCT ||
-  s.max_width_k >= LEN_PCT
-  let of_cb_h = s.height_k >= LEN_PCT || s.min_height_k >= LEN_PCT || s.max_height_k >= LEN_PCT
+  let mar_l = edge_of(s.margin_left_kind(), s.margin_left_value(), cb_w)
+  let mar_t = edge_of(s.margin_top_kind(), s.margin_top_value(), cb_w)
+  let mar_r = edge_of(s.margin_right_kind(), s.margin_right_value(), cb_w)
+  let mar_b = edge_of(s.margin_bottom_kind(), s.margin_bottom_value(), cb_w)
+  let w = resolve_of(s.width_kind(), s.width_value(), cb_w) + adj_w
+  let h = resolve_of(s.height_kind(), s.height_value(), cb_h) + adj_h
+  let max_w = resolve_of(s.max_width_kind(), s.max_width_value(), cb_w) + adj_w
+  let max_h = resolve_of(s.max_height_kind(), s.max_height_value(), cb_h) + adj_h
+  let of_cb_w = s.padding_left_kind() == LEN_PCT ||
+  s.padding_right_kind() == LEN_PCT ||
+  s.padding_top_kind() == LEN_PCT ||
+  s.padding_bottom_kind() == LEN_PCT ||
+  s.border_left_kind() == LEN_PCT ||
+  s.border_right_kind() == LEN_PCT ||
+  s.border_top_kind() == LEN_PCT ||
+  s.border_bottom_kind() == LEN_PCT ||
+  s.margin_left_kind() == LEN_PCT ||
+  s.margin_right_kind() == LEN_PCT ||
+  s.margin_top_kind() == LEN_PCT ||
+  s.margin_bottom_kind() == LEN_PCT ||
+  s.width_kind() >= LEN_PCT ||
+  s.min_width_kind() >= LEN_PCT ||
+  s.max_width_kind() >= LEN_PCT
+  let of_cb_h = s.height_kind() >= LEN_PCT || s.min_height_kind() >= LEN_PCT || s.max_height_kind() >= LEN_PCT
   Box::{
     pad_l: pad_l,
     pad_t: pad_t,
