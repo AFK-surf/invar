@@ -222,21 +222,25 @@ public class MainActivity extends Activity {
         // an empty root or mid-flight launch intro).
         if (!over() && !MBView.ONE && Build.VERSION.SDK_INT >= 31) {
             getSplashScreen().setOnExitAnimationListener(splashView -> splashView.remove());
+            final long splashHoldStartNs = System.nanoTime();
             final boolean[] splashReady = {false};
             final android.view.ViewTreeObserver.OnPreDrawListener[] preDraw = new android.view.ViewTreeObserver.OnPreDrawListener[1];
-            final Runnable[] release = new Runnable[1];
-            release[0] = () -> {
+            final Runnable[] timeoutRef = new Runnable[1];
+            final java.util.function.Consumer<String> release = reason -> {
                 if (splashReady[0]) return;
                 splashReady[0] = true;
-                root.removeCallbacks(release[0]);
+                if (timeoutRef[0] != null) root.removeCallbacks(timeoutRef[0]);
                 android.view.ViewTreeObserver vto = root.getViewTreeObserver();
                 if (vto.isAlive() && preDraw[0] != null) vto.removeOnPreDrawListener(preDraw[0]);
+                long heldMs = (System.nanoTime() - splashHoldStartNs) / 1_000_000L;
+                Host.log("splash handoff: " + reason + " in " + heldMs + " ms");
                 root.invalidate();
             };
+            timeoutRef[0] = () -> release.accept("timeout");
             preDraw[0] = () -> splashReady[0];
             root.getViewTreeObserver().addOnPreDrawListener(preDraw[0]);
-            view.onFirstFrame(release[0]);
-            root.postDelayed(release[0], 500L);
+            view.onFirstFrame(() -> release.accept("first_frame"));
+            root.postDelayed(timeoutRef[0], 500L);
         }
         setContentView(root);
         // edge to edge on every version, as Android 15 and later make it (an app targeting them): the view takes the

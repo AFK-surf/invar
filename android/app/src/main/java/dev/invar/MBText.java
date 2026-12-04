@@ -407,33 +407,6 @@ final class MBText {
         return t;
     }
 
-    /**
-     * Primes ICU grapheme break rules, default sans-serif typefaces (weights 400/500/600), and Minikin/HarfBuzz/Skia
-     * shaping caches off the app thread during startup so the first text-bearing frame avoids cold text init stalls.
-     * Safe to call from a background thread: uses only thread-local Paint/BreakIterator and thread-safe {@link #typeface}.
-     */
-    static void warmUp() {
-        try {
-            BreakIterator bi = BreakIterator.getCharacterInstance();
-            bi.setText("Aa\u4eca\u592901");
-            bi.first();
-            bi.next();
-            Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
-            p.setTextSize(42f);
-            char[] sample = "Aa\u4eca\u592901".toCharArray();
-            float[] widths = new float[sample.length];
-            Rect bounds = new Rect();
-            int[] weights = {400, 500, 600};
-            for (int w : weights) {
-                p.setTypeface(typeface(0, w));
-                p.getTextRunAdvances(sample, 0, sample.length, 0, sample.length, false, widths, 0);
-                if (w == 400) p.getTextBounds(sample, 0, sample.length, bounds);
-            }
-        } catch (Throwable ignored) {
-            // Best-effort warmup; the app thread initializes lazily on demand.
-        }
-    }
-
     static synchronized boolean take(int f, Object src, int weight) {
         if (!TextFaces.isSlot(f)) return false;
         // one Android can read as a font, or none taken

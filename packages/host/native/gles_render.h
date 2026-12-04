@@ -2831,23 +2831,36 @@ static GLuint link_prog_impl(const char *tag, GLuint *vs_slot, const char *vs_he
   return p;
 }
 
-// (GL thread) the program of `slot`: made ahead and handed over, else loaded from the binary cache, else (unless
-// `cache_only`: 0) compiled now; claimed (ahead_take) when not only looked for in the cache
-static GLuint slot_prog(int slot, int cache_only) {
+// (GL thread) the program of `slot`:
+// - mode 0: made ahead, else binary cache, else compiled now (claims slot)
+// - mode 1 (gl_setup preload): binary cache only, never compiled
+// - mode 2 (tiny-frame fast path): already-linked ahead program only (zero disk I/O, zero SHA-256)
+static GLuint slot_prog(int slot, int mode) {
+  if (mode == 2) {
+    GLuint p = ahead_take_if_ready(slot);
+    if (p) {
+      char fs_head[MB_FS_HEAD];
+      prog_src s = prog_src_of(slot, fs_head, sizeof fs_head);
+      LOG("program %s taken as made ahead", s.tag);
+    }
+    return p;
+  }
   char fs_head[MB_FS_HEAD];
   prog_src s = prog_src_of(slot, fs_head, sizeof fs_head);
-  GLuint p = cache_only ? ahead_take_if_ready(slot) : ahead_take(slot);
-  if (p) {
-    LOG("program %s taken as made ahead", s.tag);
-    return p;
+  if (mode == 0) {
+    GLuint p = ahead_take(slot);
+    if (p) {
+      LOG("program %s taken as made ahead", s.tag);
+      return p;
+    }
   }
   GLuint *vs_slots[3] = {&vs_main, &vs_main_ad, &vs_post};
   struct timespec t0, t1;
   clock_gettime(CLOCK_MONOTONIC, &t0);
-  p = link_prog_impl(s.tag, vs_slots[s.vs], s.vs_head, s.vs_body, s.fs_head, s.fs_body, cache_only);
-  if (p && cache_only) ahead_take(slot);
+  GLuint p = link_prog_impl(s.tag, vs_slots[s.vs], s.vs_head, s.vs_body, s.fs_head, s.fs_body, mode != 0);
+  if (p && mode != 0) ahead_take(slot);
   // (what a frame waited for a program, in the host's log: a stall to be found there, not guessed at)
-  if (p && !cache_only) {
+  if (p && mode == 0) {
     clock_gettime(CLOCK_MONOTONIC, &t1);
     LOG("program %s made on the GL thread in %.1f ms", s.tag,
         (t1.tv_sec - t0.tv_sec) * 1e3 + (t1.tv_nsec - t0.tv_nsec) / 1e6);
@@ -2924,15 +2937,16 @@ static void ensure_prog_rect_impl(int cache_only) {
   ur_top = glGetUniformLocation(prog_rect, "u_top");
 }
 
-// Frames with at most this many instances (e.g. cold-start launch splash) reuse MB_PROG_UI instead of synchronously
-// compiling auxiliary fast-path programs (prog_rect / prog_flat) on the GL thread; they still take them immediately if
-// already loaded from the binary cache or handed over by gl_progs_ahead.
+// Cold-start Android splash frames emit 6 instances (1 ground + 5 mascot SDF rects; Starting->Stacked emits 8 before
+// Home arrives). Frames with at most 16 instances reuse MB_PROG_UI instead of synchronously compiling auxiliary
+// fast-path programs (prog_rect / prog_flat) on the GL thread; they still pick them up immediately if gl_setup()
+// preloaded them from disk or gl_progs_ahead() finished linking them (mode 2: zero disk I/O or SHA-256 per frame).
 #define MB_TINY_FRAME_PIECES 16
 
-// (GL thread) whether plain rects are drawn by a program of their own: taken from binary cache or ahead if ready, and
-// compiled synchronously only when `allow_compile` (larger frames).
+// (GL thread) whether plain rects are drawn by a program of their own: taken from ahead if ready on tiny frames
+// (mode 2), and compiled synchronously only when `allow_compile` (larger frames).
 static int prog_rect_ready(int allow_compile) {
-  ensure_prog_rect_impl(!allow_compile);
+  ensure_prog_rect_impl(allow_compile ? 0 : 2);
   return prog_rect != 0;
 }
 
@@ -3031,12 +3045,15 @@ static int gl_progs_ahead(unsigned gen) {
       prog_cache_save(dir, path, p);
     }
     // Synchronize only this context's program-link commands via a fence (GLES 3.0 §5.3) instead of global glFinish(),
-    // avoiding cross-context pipeline drains that stall active launch-intro frames on mobile/emulator drivers.
+    // falling back to glFinish() if the fence cannot be created or does not signal within 2 s.
     GLsync sync = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
     if (sync) {
       glFlush();
-      glClientWaitSync(sync, GL_SYNC_FLUSH_COMMANDS_BIT, 2000000000ull);
+      GLenum wait_rc = glClientWaitSync(sync, GL_SYNC_FLUSH_COMMANDS_BIT, 2000000000ull);
       glDeleteSync(sync);
+      if (wait_rc != GL_ALREADY_SIGNALED && wait_rc != GL_CONDITION_SATISFIED) {
+        glFinish();
+      }
     } else {
       glFinish();
     }
@@ -6490,7 +6507,7 @@ static void draw_banded(int32_t start, int32_t end, int32_t count, int allow_fla
         break;
       }
     if (has_flat && !prog_flat) {
-      ensure_prog_flat_impl(!allow_flat_compile);
+      ensure_prog_flat_impl(allow_flat_compile ? 0 : 2);
       if (!prog_flat) continue;
     }
     if (i > s) draw_run(s, i - s);
