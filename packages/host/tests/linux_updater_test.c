@@ -337,7 +337,13 @@ static void test_dlopen_libsoup(const char *tmp) {
   assert(saw_ct == 1 && saw_custom == 1);
   soup->soup_message_headers_unref(hdrs);
 
-  // Start ephemeral loopback server on 127.0.0.1:0.
+  // Start ephemeral loopback server on 127.0.0.1:0 (bypass any ambient HTTP proxy env vars).
+  unsetenv("http_proxy");
+  unsetenv("HTTP_PROXY");
+  unsetenv("all_proxy");
+  unsetenv("ALL_PROXY");
+  assert(setenv("no_proxy", "127.0.0.1,localhost", 1) == 0);
+  assert(setenv("NO_PROXY", "127.0.0.1,localhost", 1) == 0);
   int lfd = socket(AF_INET, SOCK_STREAM, 0);
   assert(lfd >= 0);
   struct sockaddr_in addr;

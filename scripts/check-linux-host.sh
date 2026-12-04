@@ -223,7 +223,11 @@ if nm -u "$LIB" | grep -E '[[:space:]][Uw][[:space:]]+soup_' >/dev/null; then
   nm -u "$LIB" | grep -E '[[:space:]][Uw][[:space:]]+soup_' >&2
   exit 1
 fi
-echo "  OK   no direct libsoup-3.0 link dependency in $LIB"
+if awk '/^\[link\.linux\]/{in_sec=1; next} /^\[/{in_sec=0} in_sec && !/^[[:space:]]*#/ && /soup-3\.0/' packages/host/pion.toml | grep -q .; then
+  echo "ERROR: packages/host/pion.toml [link.linux] must not link or require libsoup-3.0 directly!" >&2
+  exit 1
+fi
+echo "  OK   no direct libsoup-3.0 link dependency in $LIB or packages/host/pion.toml"
 
 ls -lh "$LIB"
 echo "==> Linux EGL/GLES3 host archive check PASSED ($OBJS_LABEL)"
@@ -321,8 +325,41 @@ PID_TEXT=$!
     readelf -d "$OUT_DIR/linux_updater_test" | grep 'NEEDED' >&2
     exit 1
   fi
+  if pkg-config --exists libsoup-3.0 2>/dev/null; then
+    $CC -x c -std=c11 -Wall -Wextra -Werror -Werror=incompatible-pointer-types -Wno-unused-function \
+      -Ipackages/host/native $(pkg-config --cflags glib-2.0 gio-2.0 libsoup-3.0) -fsyntax-only - << 'EOF'
+#include <libsoup/soup.h>
+#include "linux_soup.h"
+_Static_assert(sizeof(MbSoupMessageHeadersIter) == sizeof(SoupMessageHeadersIter), "iter size mismatch");
+_Static_assert(_Alignof(MbSoupMessageHeadersIter) == _Alignof(SoupMessageHeadersIter), "iter align mismatch");
+_Static_assert(sizeof(MbSoupMessageHeadersType) == sizeof(SoupMessageHeadersType), "headers type size mismatch");
+_Static_assert(sizeof(guint) == sizeof(SoupStatus), "status size mismatch");
+_Static_assert((int)MB_SOUP_HEADERS_REQUEST == (int)SOUP_MESSAGE_HEADERS_REQUEST, "REQUEST enum mismatch");
+_Static_assert((int)MB_SOUP_HEADERS_RESPONSE == (int)SOUP_MESSAGE_HEADERS_RESPONSE, "RESPONSE enum mismatch");
+_Static_assert((int)MB_SOUP_HEADERS_MULTIPART == (int)SOUP_MESSAGE_HEADERS_MULTIPART, "MULTIPART enum mismatch");
+_Static_assert((int)MB_SOUP_STATUS_OK == (int)SOUP_STATUS_OK, "STATUS_OK mismatch");
+void invar_soup_abi_check(void) {
+  MbSoupApi a;
+  a.soup_session_new = soup_session_new;
+  a.soup_session_set_timeout = soup_session_set_timeout;
+  a.soup_session_send = soup_session_send;
+  a.soup_session_send_and_read = soup_session_send_and_read;
+  a.soup_message_new = soup_message_new;
+  a.soup_message_get_request_headers = soup_message_get_request_headers;
+  a.soup_message_headers_unref = soup_message_headers_unref;
+  a.soup_message_headers_append = soup_message_headers_append;
+  a.soup_message_headers_set_range = soup_message_headers_set_range;
+  SoupStatus (*fn_status)(SoupMessage *) = soup_message_get_status;
+  SoupMessageHeaders *(*fn_hdrs_new)(SoupMessageHeadersType) = soup_message_headers_new;
+  void (*fn_iter_init)(SoupMessageHeadersIter *, SoupMessageHeaders *) = soup_message_headers_iter_init;
+  gboolean (*fn_iter_next)(SoupMessageHeadersIter *, const char **, const char **) = soup_message_headers_iter_next;
+  (void)a; (void)fn_status; (void)fn_hdrs_new; (void)fn_iter_init; (void)fn_iter_next;
+}
+EOF
+  fi
   "$OUT_DIR/linux_launch_test"
-  if ldconfig -p 2>/dev/null | grep -q 'libsoup-3\.0\.so\.0'; then
+  LDCONFIG_BIN="$(command -v ldconfig || command -v /sbin/ldconfig || command -v /usr/sbin/ldconfig || true)"
+  if ( [ -n "$LDCONFIG_BIN" ] && "$LDCONFIG_BIN" -p 2>/dev/null | grep -q 'libsoup-3\.0\.so\.0' ) || pkg-config --exists libsoup-3.0 2>/dev/null; then
     INVAR_REQUIRE_LIBSOUP=1 "$OUT_DIR/linux_updater_test"
   else
     "$OUT_DIR/linux_updater_test"

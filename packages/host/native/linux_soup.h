@@ -72,8 +72,9 @@ static const MbSoupApi *mb_soup_load(void) {
   static MbSoupApi api;
   static gsize state = 0;  // 0: uninitialized, 1: loaded, 2: unavailable
   if (g_once_init_enter(&state)) {
-    gsize next = mb_soup_load_from("libsoup-3.0.so.0", &api) ? 1 : 2;
-    g_once_init_leave(&state, next);
+    int ok = mb_soup_load_from("libsoup-3.0.so.0", &api);
+    if (!ok) g_warning("libsoup-3.0.so.0 unavailable: HTTP image fetch and built-in updater disabled");
+    g_once_init_leave(&state, ok ? 1 : 2);
   }
   return state == 1 ? &api : NULL;
 }
