@@ -95,3 +95,13 @@ bench "flex layout 42k nodes reuse one dirty word" {
     compute(black_box(root), width=1280.0, height=800.0, round=false, reuse=true)
   }
 }
+
+bench "flex Node::new 42k nodes" {
+  bench_loop {
+    let nodes : Array[Node] = []
+    for _ in 0..<42002 {
+      nodes.push(Node::new())
+    }
+    black_box(nodes) |> ignore
+  }
+}

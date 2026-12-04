@@ -183,26 +183,37 @@ fn box_of(s : Style, cb_w : Double, cb_h : Double) -> Box {
 ///|
 /// INVAR-EXT: box_of written into `o` (its `laid_grid` left as it is).
 fn box_fill(o : Box, s : Style, cb_w : Double, cb_h : Double) -> Unit {
-  let pad_k = s.padding_left_k | s.padding_right_k | s.padding_top_k | s.padding_bottom_k
+  // (every kind read from the one word they are kept in, `dim_kinds`; the seldom-set numbers from `extra_dims`, all
+  // +0.0 while a Style has set none: no_extra_dims)
+  let kinds = s.dim_kinds
+  let pad_lk = kind_at(kinds, DIM_PADDING_LEFT)
+  let pad_tk = kind_at(kinds, DIM_PADDING_TOP)
+  let pad_rk = kind_at(kinds, DIM_PADDING_RIGHT)
+  let pad_bk = kind_at(kinds, DIM_PADDING_BOTTOM)
+  let pad_k = pad_lk | pad_rk | pad_tk | pad_bk
   let (pad_l, pad_r, pad_t, pad_b) = if pad_k == 0 {
     (0.0, 0.0, 0.0, 0.0)
   } else {
     (
-      if s.padding_left_k == LEN_AUTO { 0.0 } else { edge_of(s.padding_left_k, s.padding_left_v, cb_w) },
-      if s.padding_right_k == LEN_AUTO { 0.0 } else { edge_of(s.padding_right_k, s.padding_right_v, cb_w) },
-      if s.padding_top_k == LEN_AUTO { 0.0 } else { edge_of(s.padding_top_k, s.padding_top_v, cb_w) },
-      if s.padding_bottom_k == LEN_AUTO { 0.0 } else { edge_of(s.padding_bottom_k, s.padding_bottom_v, cb_w) },
+      if pad_lk == LEN_AUTO { 0.0 } else { edge_of(pad_lk, s.padding_left_v, cb_w) },
+      if pad_rk == LEN_AUTO { 0.0 } else { edge_of(pad_rk, s.padding_right_v, cb_w) },
+      if pad_tk == LEN_AUTO { 0.0 } else { edge_of(pad_tk, s.padding_top_v, cb_w) },
+      if pad_bk == LEN_AUTO { 0.0 } else { edge_of(pad_bk, s.padding_bottom_v, cb_w) },
     )
   }
-  let bor_k = s.border_left_k | s.border_right_k | s.border_top_k | s.border_bottom_k
+  let bor_lk = kind_at(kinds, DIM_BORDER_LEFT)
+  let bor_tk = kind_at(kinds, DIM_BORDER_TOP)
+  let bor_rk = kind_at(kinds, DIM_BORDER_RIGHT)
+  let bor_bk = kind_at(kinds, DIM_BORDER_BOTTOM)
+  let bor_k = bor_lk | bor_rk | bor_tk | bor_bk
   let (bor_l, bor_r, bor_t, bor_b) = if bor_k == 0 {
     (0.0, 0.0, 0.0, 0.0)
   } else {
     (
-      if s.border_left_k == LEN_AUTO { 0.0 } else { edge_of(s.border_left_k, s.border_left_v, cb_w) },
-      if s.border_right_k == LEN_AUTO { 0.0 } else { edge_of(s.border_right_k, s.border_right_v, cb_w) },
-      if s.border_top_k == LEN_AUTO { 0.0 } else { edge_of(s.border_top_k, s.border_top_v, cb_w) },
-      if s.border_bottom_k == LEN_AUTO { 0.0 } else { edge_of(s.border_bottom_k, s.border_bottom_v, cb_w) },
+      if bor_lk == LEN_AUTO { 0.0 } else { edge_of(bor_lk, s.extra_dims.border_left_v, cb_w) },
+      if bor_rk == LEN_AUTO { 0.0 } else { edge_of(bor_rk, s.extra_dims.border_right_v, cb_w) },
+      if bor_tk == LEN_AUTO { 0.0 } else { edge_of(bor_tk, s.extra_dims.border_top_v, cb_w) },
+      if bor_bk == LEN_AUTO { 0.0 } else { edge_of(bor_bk, s.extra_dims.border_bottom_v, cb_w) },
     )
   }
   let pbw = pad_l + pad_r + bor_l + bor_r
@@ -211,8 +222,10 @@ fn box_fill(o : Box, s : Style, cb_w : Double, cb_h : Double) -> Unit {
   let content_box = s.box_sizing == BoxSizing::ContentBox
   let adj_w = if content_box { pbw } else { 0.0 }
   let adj_h = if content_box { pbh } else { 0.0 }
-  let raw_min_w = if s.min_width_k == LEN_AUTO { undef } else { resolve_of(s.min_width_k, s.min_width_v, cb_w) + adj_w }
-  let raw_min_h = if s.min_height_k == LEN_AUTO { undef } else { resolve_of(s.min_height_k, s.min_height_v, cb_h) + adj_h }
+  let min_wk = kind_at(kinds, DIM_MIN_WIDTH)
+  let min_hk = kind_at(kinds, DIM_MIN_HEIGHT)
+  let raw_min_w = if min_wk == LEN_AUTO { undef } else { resolve_of(min_wk, s.extra_dims.min_width_v, cb_w) + adj_w }
+  let raw_min_h = if min_hk == LEN_AUTO { undef } else { resolve_of(min_hk, s.extra_dims.min_height_v, cb_h) + adj_h }
   // a box is never smaller than its padding and border
   let min_w = if known(raw_min_w) { fmax(raw_min_w, pbw) } else { pbw }
   // (one taking no room holding nothing: its padding top and foot as much as what it holds is there (layout_flex), so
@@ -225,39 +238,47 @@ fn box_fill(o : Box, s : Style, cb_w : Double, cb_h : Double) -> Unit {
   } else {
     pbh
   }
-  let mar_k = s.margin_left_k | s.margin_right_k | s.margin_top_k | s.margin_bottom_k
+  let mar_lk = kind_at(kinds, DIM_MARGIN_LEFT)
+  let mar_tk = kind_at(kinds, DIM_MARGIN_TOP)
+  let mar_rk = kind_at(kinds, DIM_MARGIN_RIGHT)
+  let mar_bk = kind_at(kinds, DIM_MARGIN_BOTTOM)
+  let mar_k = mar_lk | mar_rk | mar_tk | mar_bk
   let (mar_l, mar_t, mar_r, mar_b) = if mar_k == 0 {
     (0.0, 0.0, 0.0, 0.0)
   } else {
     (
-      if s.margin_left_k == LEN_AUTO { 0.0 } else { edge_of(s.margin_left_k, s.margin_left_v, cb_w) },
-      if s.margin_top_k == LEN_AUTO { 0.0 } else { edge_of(s.margin_top_k, s.margin_top_v, cb_w) },
-      if s.margin_right_k == LEN_AUTO { 0.0 } else { edge_of(s.margin_right_k, s.margin_right_v, cb_w) },
-      if s.margin_bottom_k == LEN_AUTO { 0.0 } else { edge_of(s.margin_bottom_k, s.margin_bottom_v, cb_w) },
+      if mar_lk == LEN_AUTO { 0.0 } else { edge_of(mar_lk, s.extra_dims.margin_left_v, cb_w) },
+      if mar_tk == LEN_AUTO { 0.0 } else { edge_of(mar_tk, s.extra_dims.margin_top_v, cb_w) },
+      if mar_rk == LEN_AUTO { 0.0 } else { edge_of(mar_rk, s.extra_dims.margin_right_v, cb_w) },
+      if mar_bk == LEN_AUTO { 0.0 } else { edge_of(mar_bk, s.extra_dims.margin_bottom_v, cb_w) },
     )
   }
-  let w = if s.width_k == LEN_AUTO { undef } else { resolve_of(s.width_k, s.width_v, cb_w) + adj_w }
-  let h = if s.height_k == LEN_AUTO { undef } else { resolve_of(s.height_k, s.height_v, cb_h) + adj_h }
-  let max_w = if s.max_width_k == LEN_AUTO { undef } else { resolve_of(s.max_width_k, s.max_width_v, cb_w) + adj_w }
-  let max_h = if s.max_height_k == LEN_AUTO { undef } else { resolve_of(s.max_height_k, s.max_height_v, cb_h) + adj_h }
-  let w_size_k = s.width_k | s.min_width_k | s.max_width_k
+  let wk = kind_at(kinds, DIM_WIDTH)
+  let hk = kind_at(kinds, DIM_HEIGHT)
+  let max_wk = kind_at(kinds, DIM_MAX_WIDTH)
+  let max_hk = kind_at(kinds, DIM_MAX_HEIGHT)
+  let w = if wk == LEN_AUTO { undef } else { resolve_of(wk, s.width_v, cb_w) + adj_w }
+  let h = if hk == LEN_AUTO { undef } else { resolve_of(hk, s.height_v, cb_h) + adj_h }
+  let max_w = if max_wk == LEN_AUTO { undef } else { resolve_of(max_wk, s.extra_dims.max_width_v, cb_w) + adj_w }
+  let max_h = if max_hk == LEN_AUTO { undef } else { resolve_of(max_hk, s.extra_dims.max_height_v, cb_h) + adj_h }
+  let w_size_k = wk | min_wk | max_wk
   let edge_k = pad_k | bor_k | mar_k
   // LEN_AUTO=0, LEN_PT=1, LEN_PCT=2, LEN_WITHIN=3: `(k & 2) == 0` proves none of the kinds is LEN_PCT or LEN_WITHIN.
   let of_cb_w = (w_size_k & 2) != 0 ||
   ((edge_k & 2) != 0 &&
-    (s.padding_left_k == LEN_PCT ||
-      s.padding_right_k == LEN_PCT ||
-      s.padding_top_k == LEN_PCT ||
-      s.padding_bottom_k == LEN_PCT ||
-      s.border_left_k == LEN_PCT ||
-      s.border_right_k == LEN_PCT ||
-      s.border_top_k == LEN_PCT ||
-      s.border_bottom_k == LEN_PCT ||
-      s.margin_left_k == LEN_PCT ||
-      s.margin_right_k == LEN_PCT ||
-      s.margin_top_k == LEN_PCT ||
-      s.margin_bottom_k == LEN_PCT))
-  let of_cb_h = ((s.height_k | s.min_height_k | s.max_height_k) & 2) != 0
+    (pad_lk == LEN_PCT ||
+      pad_rk == LEN_PCT ||
+      pad_tk == LEN_PCT ||
+      pad_bk == LEN_PCT ||
+      bor_lk == LEN_PCT ||
+      bor_rk == LEN_PCT ||
+      bor_tk == LEN_PCT ||
+      bor_bk == LEN_PCT ||
+      mar_lk == LEN_PCT ||
+      mar_rk == LEN_PCT ||
+      mar_tk == LEN_PCT ||
+      mar_bk == LEN_PCT))
+  let of_cb_h = ((hk | min_hk | max_hk) & 2) != 0
   o.pad_l = pad_l
   o.pad_t = pad_t
   o.pad_r = pad_r
@@ -297,7 +318,7 @@ fn box_for(node : Node, cb_w : Double, cb_h : Double) -> Box {
   // INVAR-EXT: a box it has filled in again in place, no Option made for it again (one made only for its first)
   let b = match node.box_memo {
     Some(b) => {
-      if node.box_ver == s.ver && (!b.of_cb_w || same(node.box_cbw, cb_w)) && (!b.of_cb_h || same(node.box_cbh, cb_h)) {
+      if (node.memo_ns >> 32).to_int() == s.ver && (!b.of_cb_w || same(node.box_cbw, cb_w)) && (!b.of_cb_h || same(node.box_cbh, cb_h)) {
         return b
       }
       box_fill(b, s, cb_w, cb_h)
@@ -311,7 +332,7 @@ fn box_for(node : Node, cb_w : Double, cb_h : Double) -> Box {
   }
   node.box_cbw = cb_w
   node.box_cbh = cb_h
-  node.box_ver = s.ver
+  node.memo_ns = (node.memo_ns & LO32) | (s.ver.to_int64() << 32)
   b
 }
 
@@ -323,7 +344,7 @@ fn touch(node : Node) -> Unit {
   if node.cache_gen != generation.v {
     node.cache_gen = generation.v
     if !reusing.v || node.dirty {
-      node.cache_n = 0
+      node.memo_ns = node.memo_ns & HI32
       node.p_ok = false
       node.dirty = false
       node.pre_gen = -1
@@ -448,7 +469,7 @@ fn row_on_grid(s : Style, size : Double, g : Double) -> Double {
 /// untouched). (A node is laid out at most once in a compute but for
 /// baselines, which reuse does not take.)
 fn kept(n : Node) -> Bool {
-  n.skip_gen == generation.v
+  (n.gens >> 32).to_int() == generation.v
 }
 
 ///|
@@ -511,15 +532,15 @@ pub fn compute(root : Node, width? : Double, height? : Double, round? : Bool, re
   root.height = fh
   let s = root.style
   let dx = if s.position == PositionType::Relative || s.position == PositionType::Absolute {
-    let l = resolve_of(s.inset_left_k, s.inset_left_v, width)
-    let r = resolve_of(s.inset_right_k, s.inset_right_v, width)
+    let l = resolve_of(kind_at(s.dim_kinds, DIM_INSET_LEFT), s.extra_dims.inset_left_v, width)
+    let r = resolve_of(kind_at(s.dim_kinds, DIM_INSET_RIGHT), s.extra_dims.inset_right_v, width)
     if known(l) { l } else if known(r) { -r } else { 0.0 }
   } else {
     0.0
   }
   let dy = if s.position == PositionType::Relative || s.position == PositionType::Absolute {
-    let t = resolve_of(s.inset_top_k, s.inset_top_v, height)
-    let bt = resolve_of(s.inset_bottom_k, s.inset_bottom_v, height)
+    let t = resolve_of(kind_at(s.dim_kinds, DIM_INSET_TOP), s.extra_dims.inset_top_v, height)
+    let bt = resolve_of(kind_at(s.dim_kinds, DIM_INSET_BOTTOM), s.extra_dims.inset_bottom_v, height)
     if known(t) { t } else if known(bt) { -bt } else { 0.0 }
   } else {
     0.0
@@ -542,7 +563,7 @@ pub fn compute(root : Node, width? : Double, height? : Double, round? : Bool, re
 /// its size is then what it was asked, whatever is under it; what is under it may be laid out again alone
 /// (relayout), nothing above it, where what holds it gave it that size by none of what it holds.
 pub fn Node::laid_given(self : Node) -> Bool {
-  self.p_ok && known(self.p_kw) && known(self.p_kh) && self.style.height_kind() == LEN_PT
+  self.p_ok && known(self.p_kw) && known(self.p_kh) && kind_at(self.style.dim_kinds, DIM_HEIGHT) == LEN_PT
 }
 
 ///|
@@ -598,22 +619,22 @@ fn inset_offset(s : Style, cb_w : Double, cb_h : Double, horizontal : Bool) -> D
     return 0.0
   }
   if horizontal {
-    let l = resolve_of(s.inset_left_k, s.inset_left_v, cb_w)
+    let l = resolve_of(kind_at(s.dim_kinds, DIM_INSET_LEFT), s.extra_dims.inset_left_v, cb_w)
     if known(l) {
       return l
     }
-    let r = resolve_of(s.inset_right_k, s.inset_right_v, cb_w)
+    let r = resolve_of(kind_at(s.dim_kinds, DIM_INSET_RIGHT), s.extra_dims.inset_right_v, cb_w)
     if known(r) {
       -r
     } else {
       0.0
     }
   } else {
-    let t = resolve_of(s.inset_top_k, s.inset_top_v, cb_h)
+    let t = resolve_of(kind_at(s.dim_kinds, DIM_INSET_TOP), s.extra_dims.inset_top_v, cb_h)
     if known(t) {
       return t
     }
-    let b = resolve_of(s.inset_bottom_k, s.inset_bottom_v, cb_h)
+    let b = resolve_of(kind_at(s.dim_kinds, DIM_INSET_BOTTOM), s.extra_dims.inset_bottom_v, cb_h)
     if known(b) {
       -b
     } else {
@@ -681,14 +702,14 @@ fn size_node(node : Node, kw : Double, kh : Double, aw : Double, ah : Double, cb
     laid_in_cb(node, kw, kh, cb_w, cb_h) {
       node.p_cbw = cb_w
       node.p_cbh = cb_h
-      node.skip_gen = generation.v
+      node.gens = (node.gens & LO32) | (generation.v.to_int64() << 32)
       counters[1] = counters[1] + 1
       out_h.v = node.p_h
       return node.p_w
     }
   } else {
     let c = node.cache
-    let n = node.cache_n
+    let n = (node.memo_ns & LO32).to_int()
     // a size found in another containing block holds in this one when the
     // node's box takes nothing from it (what is inside it is laid out in
     // the node's own content box), and the node was asked for the same
@@ -735,7 +756,7 @@ fn size_node(node : Node, kw : Double, kh : Double, aw : Double, ah : Double, cb
     node.p_cbh = cb_h
     node.p_w = w
     node.p_h = h
-    node.laid_gen = generation.v
+    node.gens = (node.gens & HI32) | (generation.v.to_int64() & LO32)
     // (the size it was laid out at is looked for again only by a compute
     // that reuses: in one that does not, nothing measures it after its
     // layout, and the next forgets its sizes first)
@@ -744,7 +765,7 @@ fn size_node(node : Node, kw : Double, kh : Double, aw : Double, ah : Double, cb
       return w
     }
   }
-  let mut n = node.cache_n
+  let mut n = (node.memo_ns & LO32).to_int()
   if n >= 8 * 16 {
     n = 0
   }
@@ -765,7 +786,7 @@ fn size_node(node : Node, kw : Double, kh : Double, aw : Double, ah : Double, cb
   c[n + 5] = cb_h
   c[n + 6] = w
   c[n + 7] = h
-  node.cache_n = n + 8
+  node.memo_ns = (node.memo_ns & HI32) | ((n + 8).to_int64() & LO32)
   out_h.v = h
   w
 }
@@ -1320,9 +1341,9 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
   // added in)
   let rows_g = if row { 0.0 } else { s.rows_grid }
   let gap_main = if row {
-    edge_of(s.gap_col_k, s.gap_col_v, inner_main)
+    edge_of(kind_at(s.dim_kinds, DIM_GAP_COL), s.gap_col_v, inner_main)
   } else {
-    let gap = edge_of(s.gap_row_k, s.gap_row_v, inner_main)
+    let gap = edge_of(kind_at(s.dim_kinds, DIM_GAP_ROW), s.gap_row_v, inner_main)
     if rows_g > 0.0 {
       rows_room(gap, rows_g)
     } else {
@@ -1330,9 +1351,9 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
     }
   }
   let gap_cross = if row {
-    edge_of(s.gap_row_k, s.gap_row_v, inner_cross)
+    edge_of(kind_at(s.dim_kinds, DIM_GAP_ROW), s.gap_row_v, inner_cross)
   } else {
-    edge_of(s.gap_col_k, s.gap_col_v, inner_cross)
+    edge_of(kind_at(s.dim_kinds, DIM_GAP_COL), s.gap_col_v, inner_cross)
   }
   // percentages of children resolve against this content box
   let cb_w = inner_w
@@ -1363,7 +1384,7 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
       performing_now.v = was_performing
       if changed > 0.0 {
         node.pre_gen = -1
-        node.cache_n = 0
+        node.memo_ns = node.memo_ns & HI32
         // (what it holds changed as it was measured: its place worked out before no longer to be kept)
         node.p_ok = false
       }
@@ -1448,7 +1469,7 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
         continue
       }
       // (on a line: the measure that put it there writes none, and one left out as it was laid before is not now)
-      c.line = 0
+      c.marks = c.marks & LO32
       // (pool.add written out: called from here too, it is not inlined
       // where every container's items are set up; its room reserved above)
       let k = pool.count
@@ -1462,10 +1483,10 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
       { f[i + MAIN_POS] = pre[p + 2] }
       { f[i + CROSS_POS] = pre[p + 3] }
       { pool.flags[k] = if cs.position == PositionType::Relative &&
-        !(cs.inset_left_k == LEN_AUTO &&
-          cs.inset_right_k == LEN_AUTO &&
-          cs.inset_top_k == LEN_AUTO &&
-          cs.inset_bottom_k == LEN_AUTO) {
+        !(kind_at(cs.dim_kinds, DIM_INSET_LEFT) == LEN_AUTO &&
+          kind_at(cs.dim_kinds, DIM_INSET_RIGHT) == LEN_AUTO &&
+          kind_at(cs.dim_kinds, DIM_INSET_TOP) == LEN_AUTO &&
+          kind_at(cs.dim_kinds, DIM_INSET_BOTTOM) == LEN_AUTO) {
           INSET
         } else {
           0
@@ -1500,7 +1521,7 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
       if c.cache_gen != generation.v {
         c.cache_gen = generation.v
         if !reusing.v || c.dirty {
-          c.cache_n = 0
+          c.memo_ns = c.memo_ns & HI32
           c.p_ok = false
           c.dirty = false
           c.pre_gen = -1
@@ -1509,13 +1530,13 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
       // INVAR-EXT: (filled in again in place: no Option made for it but its first, as box_for)
       let cb = match c.box_memo {
         Some(memo) =>
-        if c.box_ver == cs.ver && (!memo.of_cb_w || same(c.box_cbw, cb_w)) && (!memo.of_cb_h || same(c.box_cbh, cb_h)) {
+        if (c.memo_ns >> 32).to_int() == cs.ver && (!memo.of_cb_w || same(c.box_cbw, cb_w)) && (!memo.of_cb_h || same(c.box_cbh, cb_h)) {
           memo
         } else {
           box_fill(memo, cs, cb_w, cb_h)
           c.box_cbw = cb_w
           c.box_cbh = cb_h
-          c.box_ver = cs.ver
+          c.memo_ns = (c.memo_ns & LO32) | (cs.ver.to_int64() << 32)
           memo
         }
         Option::None => {
@@ -1523,7 +1544,7 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
           c.box_cbw = cb_w
           c.box_cbh = cb_h
           c.box_memo = Some(nb)
-          c.box_ver = cs.ver
+          c.memo_ns = (c.memo_ns & LO32) | (cs.ver.to_int64() << 32)
           nb
         }
       }
@@ -1532,24 +1553,24 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
       let margin_cross = if row { cb.mar_t + cb.mar_b } else { cb.mar_l + cb.mar_r }
       let cross_style = if row { cb.h } else { cb.w }
       let auto_cross_margin = if row {
-        cs.margin_top_k == LEN_AUTO || cs.margin_bottom_k == LEN_AUTO
+        kind_at(cs.dim_kinds, DIM_MARGIN_TOP) == LEN_AUTO || kind_at(cs.dim_kinds, DIM_MARGIN_BOTTOM) == LEN_AUTO
       } else {
-        cs.margin_left_k == LEN_AUTO || cs.margin_right_k == LEN_AUTO
+        kind_at(cs.dim_kinds, DIM_MARGIN_LEFT) == LEN_AUTO || kind_at(cs.dim_kinds, DIM_MARGIN_RIGHT) == LEN_AUTO
       }
       let k = pool.add(j, al)
       let i = k * ITEM
       let stretch = al == Align::Stretch && !known(cross_style) && !auto_cross_margin
       let mut fl = 0
-      if cs.margin_left_k == LEN_AUTO {
+      if kind_at(cs.dim_kinds, DIM_MARGIN_LEFT) == LEN_AUTO {
         fl = fl | AUTO_L
       }
-      if cs.margin_top_k == LEN_AUTO {
+      if kind_at(cs.dim_kinds, DIM_MARGIN_TOP) == LEN_AUTO {
         fl = fl | AUTO_T
       }
-      if cs.margin_right_k == LEN_AUTO {
+      if kind_at(cs.dim_kinds, DIM_MARGIN_RIGHT) == LEN_AUTO {
         fl = fl | AUTO_R
       }
-      if cs.margin_bottom_k == LEN_AUTO {
+      if kind_at(cs.dim_kinds, DIM_MARGIN_BOTTOM) == LEN_AUTO {
         fl = fl | AUTO_B
       }
       if fl != 0 {
@@ -1563,10 +1584,10 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
         }
       }
       if cs.position == PositionType::Relative &&
-      !(cs.inset_left_k == LEN_AUTO &&
-        cs.inset_right_k == LEN_AUTO &&
-        cs.inset_top_k == LEN_AUTO &&
-        cs.inset_bottom_k == LEN_AUTO) {
+      !(kind_at(cs.dim_kinds, DIM_INSET_LEFT) == LEN_AUTO &&
+        kind_at(cs.dim_kinds, DIM_INSET_RIGHT) == LEN_AUTO &&
+        kind_at(cs.dim_kinds, DIM_INSET_TOP) == LEN_AUTO &&
+        kind_at(cs.dim_kinds, DIM_INSET_BOTTOM) == LEN_AUTO) {
         fl = fl | INSET
       }
       { pool.flags[k] = fl }
@@ -1578,7 +1599,7 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
         cross_by_height = true
         col_by_height = true
       }
-      if !row && (cs.basis_k >= LEN_PCT || cs.grow > 0.0) {
+      if !row && (kind_at(cs.dim_kinds, DIM_BASIS) >= LEN_PCT || cs.grow > 0.0) {
         col_by_height = true
       }
       if !row && (cb.mar_t < 0.0 || cb.mar_b < 0.0) {
@@ -1649,8 +1670,8 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
       let grows_in_unknown = cs.grow > 0.0 && !known(inner_main)
       let mut declared = undef
       let mut basis = if known(fixed_main) { fixed_main } else { basis_said(cs, cb, row, inner_main) }
-      if grows_in_unknown && cs.basis_k != LEN_AUTO {
-        let basis_style = resolve_of(cs.basis_k, cs.basis_v, inner_main)
+      if grows_in_unknown && kind_at(cs.dim_kinds, DIM_BASIS) != LEN_AUTO {
+        let basis_style = resolve_of(kind_at(cs.dim_kinds, DIM_BASIS), cs.extra_dims.basis_v, inner_main)
         if known(basis_style) {
           declared = basis
           basis = undef
@@ -2146,7 +2167,10 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
         // row left out as it was laid, and a layout of that row kept after it (p_ok) would leave it so, of no size but
         // not left out: drawn whole where it was released)
         if perform {
-          flow[at[k]].line = pool.line_of[k]
+          {
+            let fc = flow[at[k]]
+            fc.marks = (fc.marks & LO32) | (pool.line_of[k].to_int64() << 32)
+          }
         }
       }
     }
@@ -2190,7 +2214,7 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
       !col_by_height &&
       !any_neg_col_margin &&
       gap_main >= 0.0 &&
-      s.gap_row_k < LEN_PCT &&
+      kind_at(s.dim_kinds, DIM_GAP_ROW) < LEN_PCT &&
       single_line_hyp == main_size &&
       (s.overflow == Overflow::Scroll || !known(avail_inner_h) || avail_inner_h >= main_size) &&
       fmax(fh - pbh, 0.0) == main_size &&
@@ -2271,7 +2295,7 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
         n.p_cbh = cb_h
         n.p_w = rw
         n.p_h = rh
-        n.laid_gen = generation.v
+        n.gens = (n.gens & HI32) | (generation.v.to_int64() & LO32)
         n.width = rw
         n.height = rh
       } else {
@@ -2309,13 +2333,14 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
         // layouts kept, p_ok), none of it walked again, whatever changed in it meanwhile, which is laid out as it shows
         // again; a page under the one on top was forgotten whole again for each change of it or of the page over it,
         // large dynamic lists with hundreds of nodes per change. What is made in it meanwhile is of no size as made)
-        if !(c.hidden_gen >= 0 && c.hidden_gen == c.laid_gen) {
+        let hidden = (c.marks & LO32).to_int()
+        if !(hidden >= 0 && hidden == (c.gens & LO32).to_int()) {
           left_out(c)
           zero(c)
-          c.hidden_gen = c.laid_gen
+          c.marks = (c.marks & HI32) | (c.gens & LO32)
         }
-      } else if c.line < 0 && c.style.position == PositionType::Absolute {
-        c.line = 0
+      } else if (c.marks >> 32).to_int() < 0 && c.style.position == PositionType::Absolute {
+        c.marks = c.marks & LO32
       }
     }
     // (one taking no room holding nothing, so too: Style's gone_empty; none such, none of them read for it)
@@ -2333,8 +2358,8 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
       for c in all {
         if j < flow.length() && physical_equal(flow[j], c) {
           j = j + 1
-          if c.line < 0 {
-            c.line = 0
+          if (c.marks >> 32).to_int() < 0 {
+            c.marks = c.marks & LO32
           }
         } else {
           left_out(c)
@@ -2411,7 +2436,7 @@ fn fit_item_build(c : Node, cb_w : Double, cb_h : Double, hyp_cap : Double) -> F
   }
   if cs.fits && !cs.one_of && is_row(cs.direction) && !known(b.w) {
     let parts = flow_children(c)
-    let gap = edge_of(cs.gap_col_k, cs.gap_col_v, undef)
+    let gap = edge_of(kind_at(cs.dim_kinds, DIM_GAP_COL), cs.gap_col_v, undef)
     let kids = []
     let mut more_idx = -1
     for k in parts {
@@ -2795,7 +2820,7 @@ fn fit_least_held(c : Node, cb : Box, cut_kept : Bool) -> Double {
     n = n + 1
   }
   if n > 1 {
-    w = w + edge_of(c.style.gap_col_k, c.style.gap_col_v, undef) * (n - 1).to_double()
+    w = w + edge_of(kind_at(c.style.dim_kinds, DIM_GAP_COL), c.style.gap_col_v, undef) * (n - 1).to_double()
   }
   w
 }
@@ -2873,7 +2898,7 @@ fn soft_min_of(c : Node, cb : Box) -> Double {
     if !any {
       return undef
     }
-    let gap = edge_of(s.gap_col_k, s.gap_col_v, undef)
+    let gap = edge_of(kind_at(s.dim_kinds, DIM_GAP_COL), s.gap_col_v, undef)
     let raw = cb.pbw() + (if along { sum + (if n > 1 { gap * (n - 1).to_double() } else { 0.0 }) } else { widest })
     return if known(cb.min_w) { fmax(cb.min_w, raw) } else { raw }
   }
@@ -2958,7 +2983,7 @@ fn kept_of(c : Node, cb_w : Double, cb_h : Double) -> Double {
   }
   guard any else { return undef }
   let b = box_for(c, cb_w, cb_h)
-  let gap = edge_of(s.gap_col_k, s.gap_col_v, undef)
+  let gap = edge_of(kind_at(s.dim_kinds, DIM_GAP_COL), s.gap_col_v, undef)
   b.pbw() + (if along { sum + (if n > 1 { gap * (n - 1).to_double() } else { 0.0 }) } else { widest })
 }
 
@@ -2967,8 +2992,8 @@ fn kept_of(c : Node, cb_w : Double, cb_h : Double) -> Double {
 /// along it where known), as compute's line has it: its basis in points, or a share of that room, with its padding and
 /// border in a content box; else its width (its height, in a column); NaN where what it holds decides it.
 fn basis_said(cs : Style, cb : Box, row : Bool, inner_main : Double) -> Double {
-  if cs.basis_k != LEN_AUTO {
-    let basis_style = resolve_of(cs.basis_k, cs.basis_v, inner_main)
+  if kind_at(cs.dim_kinds, DIM_BASIS) != LEN_AUTO {
+    let basis_style = resolve_of(kind_at(cs.dim_kinds, DIM_BASIS), cs.extra_dims.basis_v, inner_main)
     if known(basis_style) {
       return if cs.box_sizing == BoxSizing::ContentBox {
         basis_style + (if row { cb.pbw() } else { cb.pbh() })
@@ -3015,7 +3040,7 @@ fn least_held(c : Node, cb_w : Double, cb_h : Double) -> Double {
     n = n + 1
   }
   if !wraps && n > 1 {
-    content = content + edge_of(c.style.gap_col_k, c.style.gap_col_v, undef) * (n - 1).to_double()
+    content = content + edge_of(kind_at(c.style.dim_kinds, DIM_GAP_COL), c.style.gap_col_v, undef) * (n - 1).to_double()
   }
   b.pbw() + content
 }
@@ -3223,7 +3248,7 @@ fn nothing_made(n : Node) -> Bool {
 /// holds (what reads the results places it so), its last layout forgotten (laid out again as it comes back, where its
 /// positions were let go).
 fn left_out(n : Node) -> Unit {
-  n.line = -1
+  n.marks = (n.marks & LO32) | (-1L << 32)
   forget(n)
 }
 
@@ -3234,7 +3259,7 @@ fn forget(n : Node) -> Unit {
   n.width = 0.0
   n.height = 0.0
   n.p_ok = false
-  n.laid_gen = generation.v
+  n.gens = (n.gens & HI32) | (generation.v.to_int64() & LO32)
   for c in n.children {
     forget(c)
   }
@@ -3557,10 +3582,10 @@ fn place_absolute(cb : Node, parent : Node, c : Node, ox : Double, oy : Double) 
   let cw = cb.width - cbb.bor_l - cbb.bor_r
   let ch = cb.height - cbb.bor_t - cbb.bor_b
   let b = box_of(cs, cw, ch)
-  let l = resolve_of(cs.inset_left_k, cs.inset_left_v, cw)
-  let r = resolve_of(cs.inset_right_k, cs.inset_right_v, cw)
-  let t = resolve_of(cs.inset_top_k, cs.inset_top_v, ch)
-  let bt = resolve_of(cs.inset_bottom_k, cs.inset_bottom_v, ch)
+  let l = resolve_of(kind_at(cs.dim_kinds, DIM_INSET_LEFT), cs.extra_dims.inset_left_v, cw)
+  let r = resolve_of(kind_at(cs.dim_kinds, DIM_INSET_RIGHT), cs.extra_dims.inset_right_v, cw)
+  let t = resolve_of(kind_at(cs.dim_kinds, DIM_INSET_TOP), cs.extra_dims.inset_top_v, ch)
+  let bt = resolve_of(kind_at(cs.dim_kinds, DIM_INSET_BOTTOM), cs.extra_dims.inset_bottom_v, ch)
   let mut w = b.w
   let mut h = b.h
   if !known(w) && known(l) && known(r) {
@@ -3736,10 +3761,10 @@ fn first_line_at(n : Node, kw : Double, kh : Double, cb_w : Double, cb_h : Doubl
     c.style.drop == 0 &&
     c.style.position != PositionType::Absolute &&
     c.style.display != Display::DisplayNone &&
-    c.style.margin_top_kind() != LEN_AUTO &&
-    c.style.margin_bottom_kind() != LEN_AUTO &&
-    c.style.inset_top_kind() == LEN_AUTO &&
-    c.style.inset_bottom_kind() == LEN_AUTO &&
+    kind_at(c.style.dim_kinds, DIM_MARGIN_TOP) != LEN_AUTO &&
+    kind_at(c.style.dim_kinds, DIM_MARGIN_BOTTOM) != LEN_AUTO &&
+    kind_at(c.style.dim_kinds, DIM_INSET_TOP) == LEN_AUTO &&
+    kind_at(c.style.dim_kinds, DIM_INSET_BOTTOM) == LEN_AUTO &&
     (
       (n.style.direction == FlexDirection::Column && n.style.justify == Align::FlexStart) ||
       (

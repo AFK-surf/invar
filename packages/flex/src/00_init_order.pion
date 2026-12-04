@@ -226,6 +226,45 @@ let no_pre : Array[Double] = []
 // that keeps a size its own before writing it, a FixedArray of no length having no slot to write).
 let no_cache : FixedArray[Double] = []
 
+// Where each length's kind sits in a Style's `dim_kinds`: two bits apiece (LEN_AUTO 0, LEN_PT 1, LEN_PCT 2,
+// LEN_WITHIN 3), the slot's number times two up from bit 0, the four sides of the margin, padding, border and inset
+// each four slots in a row.
+let DIM_BASIS : Int = 0
+let DIM_WIDTH : Int = 1
+let DIM_HEIGHT : Int = 2
+let DIM_MIN_WIDTH : Int = 3
+let DIM_MIN_HEIGHT : Int = 4
+let DIM_MAX_WIDTH : Int = 5
+let DIM_MAX_HEIGHT : Int = 6
+let DIM_MARGIN_LEFT : Int = 7
+let DIM_MARGIN_TOP : Int = 8
+let DIM_MARGIN_RIGHT : Int = 9
+let DIM_MARGIN_BOTTOM : Int = 10
+let DIM_PADDING_LEFT : Int = 11
+let DIM_PADDING_TOP : Int = 12
+let DIM_PADDING_RIGHT : Int = 13
+let DIM_PADDING_BOTTOM : Int = 14
+let DIM_BORDER_LEFT : Int = 15
+let DIM_BORDER_TOP : Int = 16
+let DIM_BORDER_RIGHT : Int = 17
+let DIM_BORDER_BOTTOM : Int = 18
+let DIM_INSET_LEFT : Int = 19
+let DIM_INSET_TOP : Int = 20
+let DIM_INSET_RIGHT : Int = 21
+let DIM_INSET_BOTTOM : Int = 22
+let DIM_GAP_ROW : Int = 23
+let DIM_GAP_COL : Int = 24
+
+// The kinds of a new Style's lengths: LEN_PT for the margin, padding, border and gaps, LEN_AUTO for the rest.
+let DIM_KINDS_DEFAULT : Int64 = 0x1401555554000L
+
+// What a Style's `extra_dims` is till it sets a seldom-set length to other than +0.0: all +0.0, never written.
+let no_extra_dims : ExtraDims = ExtraDims::new()
+
+// The low 32 bits of an Int64, and its high (Node's `gens`, `marks`, `memo_ns`: two Ints each).
+let LO32 : Int64 = 0xFFFFFFFFL
+let HI32 : Int64 = LO32.lnot()
+
 // INVAR-EXT: What a container's items have of a row that leaves out what it has not the room for (fit_flow's widths
 // and its flags) where it is no such row (never written: read only below its length, which is 0).
 let no_fit_main : Array[Double] = []
