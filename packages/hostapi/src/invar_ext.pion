@@ -132,6 +132,27 @@ pub fn reset_shader_hooks() -> Unit {
   shader_hooks.run = d.run
 }
 
+let saved_shader_hooks : ShaderHooks = shader_hooks_noop()
+let has_saved_shader_hooks : Array[Bool] = [false]
+
+/// Saves the currently installed shader hooks so a test harness can restore them after `set_host_ext`.
+pub fn save_shader_hooks() -> Unit {
+  saved_shader_hooks.create = shader_hooks.create
+  saved_shader_hooks.destroy = shader_hooks.destroy
+  saved_shader_hooks.run = shader_hooks.run
+  has_saved_shader_hooks[0] = true
+}
+
+/// Restores shader hooks previously captured by `save_shader_hooks` (if any).
+pub fn restore_shader_hooks() -> Unit {
+  if has_saved_shader_hooks[0] {
+    has_saved_shader_hooks[0] = false
+    shader_hooks.create = saved_shader_hooks.create
+    shader_hooks.destroy = saved_shader_hooks.destroy
+    shader_hooks.run = saved_shader_hooks.run
+  }
+}
+
 /// Installs a lock-free C function pointer `void (*)(void)` invoked by `wake_now()`
 /// from any OS thread without touching Pion closures or biased RC.
 /// Pass `ptr_null()` to clear.

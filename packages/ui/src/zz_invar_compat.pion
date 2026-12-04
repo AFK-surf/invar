@@ -996,6 +996,7 @@ pub fn Tester::dispose(self : Tester, keep_glyph_atlas~ : Bool = false) -> Unit 
     Some(ext) => {
       host_ext_outside.v = Option::None
       hostapi::set_host_ext(ext)
+      hostapi::restore_shader_hooks()
     }
     Option::None => ()
   }

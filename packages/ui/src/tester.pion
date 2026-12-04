@@ -715,6 +715,7 @@ fn tester_make(around : Option[(Ctx) -> Unit], tree : (view::View) -> Unit, them
   if fake.v is Option::None {
     host_outside.v = Some(hostapi::host())
     host_ext_outside.v = Some(hostapi::host_ext())
+    hostapi::save_shader_hooks()
   }
   fake.v = Some(f)
   wall_ahead.set(f.wall)

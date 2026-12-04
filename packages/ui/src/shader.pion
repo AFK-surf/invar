@@ -45,6 +45,13 @@ fn shader_target_base_key(src : String) -> String {
   src
 }
 
+fn shader_target_notify_changed(key : String) -> Unit {
+  match images_said.get(key) {
+    Some(said) => said.decodes.set(said.decodes.untracked() + 1)
+    Option::None => ()
+  }
+}
+
 fn shader_target_entry(src : String) -> Option[ImageEntry] {
   if !is_shader_target_src(src) {
     return Option::None
@@ -237,6 +244,8 @@ fn sh_translate(body : String, target_hlsl : Bool) -> String {
   let sb = StringBuilder::new()
   let mut seg_start = 0
   let mut i = 0
+  let mut brace_depth = 0
+  let mut prev_tok = ""
   let flush = fn(end : Int) -> Unit {
     if end > seg_start {
       sb.write_string(body.slice(seg_start, end))
@@ -276,6 +285,29 @@ fn sh_translate(body : String, target_hlsl : Bool) -> String {
           break
         }
       }
+      prev_tok = ""
+      continue
+    }
+    if c == 123 {
+      // '{'
+      brace_depth = brace_depth + 1
+      prev_tok = ""
+      i = i + 1
+      continue
+    }
+    if c == 125 {
+      // '}'
+      if brace_depth > 0 {
+        brace_depth = brace_depth - 1
+      }
+      prev_tok = ""
+      i = i + 1
+      continue
+    }
+    if c == 59 || c == 40 || c == 41 || c == 44 {
+      // ';', '(', ')', ','
+      prev_tok = ""
+      i = i + 1
       continue
     }
     if sh_is_ident_start(c) {
@@ -286,12 +318,13 @@ fn sh_translate(body : String, target_hlsl : Bool) -> String {
       }
       // Do not rewrite member swizzles/fields preceded by '.'
       let prev_dot = tok_start > 0 && bytes[tok_start - 1].to_int() == 46
+      let tok = body.slice(tok_start, i)
       if !prev_dot {
-        let tok = body.slice(tok_start, i)
         let next_ns = sh_next_non_space(bytes, i)
         let followed_by_lparen = next_ns < n && bytes[next_ns].to_int() == 40
         let repl = if target_hlsl {
           match tok {
+            "const" => if brace_depth == 0 && prev_tok != "static" { "static const" } else { tok }
             "vec2" => if followed_by_lparen { "_iv_v2" } else { "float2" }
             "vec3" => if followed_by_lparen { "_iv_v3" } else { "float3" }
             "vec4" => if followed_by_lparen { "_iv_v4" } else { "float4" }
@@ -342,6 +375,7 @@ fn sh_translate(body : String, target_hlsl : Bool) -> String {
           seg_start = i
         }
       }
+      prev_tok = if prev_dot { "" } else { tok }
       continue
     }
     i = i + 1
@@ -368,8 +402,10 @@ pub fn ShaderSource::per_backend(msl~ : String, glsl~ : String, hlsl~ : String) 
 
 /// Build a portable `ShaderSource` from a single GLSL ES 3.00-style fragment body defining
 /// `vec4 invar_frag(vec2 uv) { ... }`. Automatically emits valid MSL, GLSL ES 3.00, and HLSL SM 4.0
-/// (translating `vec2/3/4`, scalar broadcast constructors, `mix`, `fract`, `mod`, 2-arg `atan(y, x)`,
-/// `inversesqrt`, `dFdx`/`dFdy`). For complex matrix/intrinsic shaders, use `ShaderSource::per_backend`.
+/// (translating `vec2/3/4`, float scalar broadcast constructors, top-level `const` -> HLSL `static const`,
+/// `mix`, `fract`, `mod`, 2-arg `atan(y, x)`, `inversesqrt`, `dFdx`/`dFdy`).
+/// Shaders using `mat2/3/4` multiplication, `in`/`out`/`inout` parameter qualifiers, or single-scalar
+/// integer vector constructors should use `ShaderSource::per_backend`.
 pub fn ShaderSource::portable(body : String) -> ShaderSource {
   ShaderSource::{
     msl_src: sh_translate(body, false),
@@ -477,13 +513,14 @@ pub fn ShaderTarget::rev(self : ShaderTarget) -> Int {
   self.rev_n
 }
 
-/// Virtual image URI for `View::image` (tracks reactive updates when read inside `View::Live::By`).
+/// Stable virtual image URI for `View::image` (tracks reactive updates when read inside `View::Live::By`
+/// without allocating a new `images_said` entry per frame).
 pub fn ShaderTarget::src(self : ShaderTarget) -> String {
-  let r = self.rev_sig.get()
+  let _ = self.rev_sig.get()
   if !self.alive || self.lid <= 0 {
     return ""
   }
-  shader_target_src_prefix + self.lid.to_string() + "#" + r.to_string()
+  shader_target_src_prefix + self.lid.to_string()
 }
 
 /// Resize the target's physical dimensions (clamped to `>= 1`); the GPU texture reallocates on next `run`.
@@ -621,6 +658,8 @@ pub fn CustomShader::run(
   if ok {
     target.rev_n = target.rev_n + 1
     target.rev_sig.set(target.rev_n)
+    let key = shader_target_src_prefix + target.lid.to_string()
+    shader_target_notify_changed(key)
     damage_known.push((0.0, 0.0, 1.0e9, 1.0e9))
   }
   ok
@@ -713,6 +752,8 @@ pub fn PingPongTarget::destroy(self : PingPongTarget) -> Unit {
 }
 
 /// Display a `ShaderTarget` inside `v` with automatic reactive repainting on each `CustomShader::run`.
+/// Does not take ownership of `target` (targets may be shared across views); call `target.bind(v)`
+/// if the GPU texture should be destroyed automatically when `v` unmounts.
 pub fn shader_view(v : view::View, target : ShaderTarget, fit~ : Int = 2) -> view::View {
   v.image(
     view::Live::By(fn() {
@@ -723,6 +764,7 @@ pub fn shader_view(v : view::View, target : ShaderTarget, fit~ : Int = 2) -> vie
 }
 
 /// Display the current front buffer of a `PingPongTarget` inside `v` with automatic reactive repainting.
+/// Does not take ownership of `target`; call `target.bind(v)` to tie GPU texture cleanup to `v`'s unmount.
 pub fn ping_pong_view(v : view::View, target : PingPongTarget, fit~ : Int = 2) -> view::View {
   v.image(
     view::Live::By(fn() {

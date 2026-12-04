@@ -705,6 +705,7 @@ static int32_t gl_sync_run(void) {
     case 8: {
       const MBShaderRunArgs *a = (const MBShaderRunArgs *)sync_ask.in;
       if (!a) return 0;
+      if (a->n_tex > 0) mb_images_upload();
       return gl_shader_run(sync_ask.id, a->target_layer_id, a->pw, a->ph, a->uniforms, a->n_uniforms, a->tex_ids,
                            a->n_tex, a->flags);
     }

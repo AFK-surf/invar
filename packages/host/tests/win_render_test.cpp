@@ -1497,10 +1497,11 @@ static int run_warp_smoke(void) {
         "  return _iv_v4(-0.5, 0.25, uv.x, uv.y);\n"
         "}\n";
     const char *h2 =
+        "static const float H_BIAS = 1.0;\n"
         "float4 invar_frag(float2 uv) {\n"
         "  float4 p = invar_tex0(uv);\n"
         "  float g = uv.y < 0.5 ? (p.g + invar_u(0).x) : p.a;\n"
-        "  return _iv_v4(p.r + 1.0, g, p.b, 1.0);\n"
+        "  return _iv_v4(p.r + H_BIAS, g, p.b, 1.0);\n"
         "}\n";
     int c1 = mb_host_shader_create(11, "", "", h1);
     int c2 = mb_host_shader_create(12, "", "", h2);

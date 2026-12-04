@@ -12,12 +12,16 @@ test "shader_portable_translator_rewrites_glsl_to_msl_and_hlsl_safely" {
   let body =
     "// vec2 comment should stay vec2\n" +
     "/* mod(a, b) block comment */\n" +
+    "const float PI = 3.14159;\n" +
+    "const vec2 K = vec2(1.0);\n" +
+    "static const float ALREADY = 2.0;\n" +
     "vec2 helper(vec2 p, float t) {\n" +
+    "  const float local_bias = 0.5;\n" +
     "  vec3 c = vec3(1.0);\n" +
     "  float ang = atan(p.y, p.x) + atan(t);\n" +
     "  float m = mod(p.x, 1.0) + inversesqrt(2.0);\n" +
-    "  vec4 v = vec4(c, m + ang);\n" +
-    "  return v.xy + dFdx(p) + dFdy(p);\n" +
+    "  vec4 v = vec4(c, m + ang + local_bias + PI + ALREADY);\n" +
+    "  return v.xy + K + dFdx(p) + dFdy(p);\n" +
     "}\n" +
     "vec4 invar_frag(vec2 uv) {\n" +
     "  vec2 q = helper(uv, invar_u(0).x);\n" +
@@ -40,9 +44,13 @@ test "shader_portable_translator_rewrites_glsl_to_msl_and_hlsl_safely" {
   // HLSL checks
   let hlsl = src.hlsl()
   sh_check(hlsl.contains("// vec2 comment should stay vec2"), "HLSL preserves // comments")
+  sh_check(hlsl.contains("static const float PI = 3.14159;"), "HLSL rewrites top-level const -> static const")
+  sh_check(hlsl.contains("static const float2 K = _iv_v2(1.0);"), "HLSL rewrites top-level const vec2 -> static const float2")
+  sh_check(!hlsl.contains("static static const"), "HLSL does not double-prefix static const")
+  sh_check(hlsl.contains("  const float local_bias = 0.5;"), "HLSL keeps function-local const unchanged")
   sh_check(hlsl.contains("float2 helper(float2 p, float t)"), "HLSL rewrites type vec2 -> float2")
   sh_check(hlsl.contains("float3 c = _iv_v3(1.0);"), "HLSL rewrites vec3(...) constructor -> _iv_v3(...)")
-  sh_check(hlsl.contains("float4 v = _iv_v4(c, m + ang);"), "HLSL rewrites vec4(...) -> _iv_v4(...)")
+  sh_check(hlsl.contains("float4 v = _iv_v4(c, m + ang + local_bias + PI + ALREADY);"), "HLSL rewrites vec4(...) -> _iv_v4(...)")
   sh_check(hlsl.contains("atan2(p.y, p.x) + atan(t)"), "HLSL rewrites 2-arg atan only")
   sh_check(hlsl.contains("invar_mod(p.x, 1.0) + rsqrt(2.0)"), "HLSL rewrites mod & inversesqrt")
   sh_check(hlsl.contains("ddx(p) + ddy(p)"), "HLSL rewrites dFdx/dFdy -> ddx/ddy")
@@ -225,11 +233,41 @@ test "shader_view_emits_kind4_layer_and_unmount_cleans_up" {
   }
   sh_check(found, "shader_view must emit kind==4 image referencing layer_tex_base + layer_id")
   sh_check(shader_live_count() == 1 && shader_target_live_count() == 1, "1 shader & 1 target live while mounted")
+  // Repeated target runs reuse the same stable virtual URI (zero per-frame images_said allocations)
+  let said_before = images_said.length()
+  let sh2 = match CustomShader::compile(ShaderSource::portable("vec4 invar_frag(vec2 uv) { return vec4(1.0); }")) {
+    Some(s) => s
+    None => panic("sh2 compile failed")
+  }
+  let tgt2 = ShaderTarget::new(32, 32)
+  let uri0 = tgt2.src()
+  for _ in 0..<20 {
+    sh_check(sh2.run(tgt2), "repeat run succeeds")
+    sh_check(tgt2.src() == uri0, "ShaderTarget::src stays stable across runs")
+  }
+  sh_check(images_said.length() == said_before, "repeated runs allocate 0 new images_said entries")
+  tgt2.destroy()
+  sh2.destroy()
 
   // Unmount must automatically release both shader and target via v.owns
   show.set(false)
   t.frame()
   sh_check(shader_live_count() == 0 && shader_target_live_count() == 0, "unmount destroys bound shader & target")
-  sh_check(destroyed_progs.length() == 1 && destroyed_layers.length() == 1, "unmount invoked host destroy hooks")
+  sh_check(destroyed_progs.length() == 2 && destroyed_layers.length() == 2, "unmount invoked host destroy hooks")
   t.dispose()
+
+  // Tester::dispose must restore outer shader hooks installed before Tester::tree
+  let restored_calls = [0]
+  hostapi::set_shader_hooks(
+    fn(_id : Int, _m : String, _g : String, _h : String) -> Bool {
+      restored_calls[0] = restored_calls[0] + 1
+      true
+    },
+    fn(_id : Int) -> Unit { () },
+    fn(_sid : Int, _lid : Int, _pw : Int, _ph : Int, _u : FixedArray[Double], _nu : Int, _tids : FixedArray[Int], _nt : Int, _flags : Int) -> Bool { true },
+  )
+  let t2 = Tester::tree(fn(_r : view::View) { () }, w=80.0, h=80.0)
+  t2.dispose()
+  sh_check(hostapi::shader_create(99, "m", "g", "h") && restored_calls[0] == 1, "Tester::dispose restores pre-existing shader hooks")
+  hostapi::reset_shader_hooks()
 }

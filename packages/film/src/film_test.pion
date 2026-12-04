@@ -2147,10 +2147,12 @@ test "film_custom_shader_f16_ping_pong_real_gpu_pixels" {
       "}\n",
     )
     let src_step = ui::ShaderSource::portable(
+      "const float R_BIAS = 1.0;\n" +
       "vec4 invar_frag(vec2 uv) {\n" +
+      "  const float HALF = 0.5;\n" +
       "  vec4 p = invar_tex0(uv);\n" +
-      "  float g = uv.y < 0.5 ? (p.g + invar_u(0).x) : p.a;\n" +
-      "  return vec4(p.r + 1.0, g, p.b, 1.0);\n" +
+      "  float g = uv.y < HALF ? (p.g + invar_u(0).x) : p.a;\n" +
+      "  return vec4(p.r + R_BIAS, g, p.b, 1.0);\n" +
       "}\n",
     )
     let sh_init = match ui::CustomShader::compile(src_init) {
