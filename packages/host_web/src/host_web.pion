@@ -168,6 +168,9 @@ extern "C" fn web_shader_run(
 extern "C" fn web_mic_start(bands : Int) -> Int = "mb_web_mic_start"
 extern "C" fn web_mic_stop() -> Unit = "mb_web_mic_stop"
 extern "C" fn web_mic_poll(out : Ptr, max_len : Int) -> Int = "mb_web_mic_poll"
+extern "C" fn web_tilt_start() -> Int = "mb_web_tilt_start"
+extern "C" fn web_tilt_stop() -> Unit = "mb_web_tilt_stop"
+extern "C" fn web_tilt_poll(out : Ptr, max_len : Int) -> Int = "mb_web_tilt_poll"
 
 // IME, text menu & clipboard
 extern "C" fn mb_web_set_ime(
@@ -1002,6 +1005,16 @@ pub fn install() -> Unit {
     }
     web_layer_read_rgba(id, array_data_ptr(out), max_len)
   })
+  hostapi::set_tilt_hooks(
+    fn() -> Bool { web_tilt_start() != 0 },
+    fn() -> Unit { web_tilt_stop() },
+    fn(out : FixedArray[Double], max_len : Int) -> Int {
+      if max_len < 5 || max_len > out.length() {
+        return 0
+      }
+      web_tilt_poll(array_data_ptr(out), max_len)
+    },
+  )
   hostapi::set_http_host(web_http_host())
   hostapi::set_ws_host(web_ws_host())
 }

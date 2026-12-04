@@ -986,6 +986,7 @@ fn window_close_inner(wid : Int, notify_host : Bool, caller : String) -> Unit {
   perspective_clear_window(wid)
   shader_clear_window(wid)
   mic_clear_window(wid)
+  tilt_clear_window(wid)
   if notify_host {
     hostapi::window_close_id(wid)
   }

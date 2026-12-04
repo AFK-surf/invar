@@ -86,6 +86,7 @@ frameworks = [
   "UniformTypeIdentifiers",
   "UserNotifications",
   "GameController",
+  "CoreMotion",
   "Photos",
   "PhotosUI",
   "SafariServices",

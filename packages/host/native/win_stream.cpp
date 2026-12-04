@@ -3013,3 +3013,28 @@ int32_t mb_host_av1_here(void) { return av1_decoder_here(); }
 }  // extern "C"
 
 #include "win_mic.h"
+
+// Desktop Windows reports Unavailable (4) cleanly for device-orientation tilt.
+static int32_t g_win_tilt_state = 0;
+static int32_t g_win_tilt_seq = 0;
+
+extern "C" int32_t mb_host_tilt_start(void) {
+  g_win_tilt_state = 4; // UNAVAILABLE
+  g_win_tilt_seq += 1;
+  return 0;
+}
+
+extern "C" void mb_host_tilt_stop(void) {
+  g_win_tilt_state = 0; // IDLE
+  g_win_tilt_seq += 1;
+}
+
+extern "C" int32_t mb_host_tilt_poll(double *out, int32_t max_len) {
+  if (!out || max_len < 5) return 0;
+  out[0] = (double)g_win_tilt_state;
+  out[1] = (double)g_win_tilt_seq;
+  out[2] = 0.0;
+  out[3] = 0.0;
+  out[4] = 0.0;
+  return 5;
+}

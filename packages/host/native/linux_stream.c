@@ -778,3 +778,28 @@ double mb_host_stream_audio_wanted(int32_t id) { (void)id; return 0; }
 void mb_host_stream_audio_volume(int32_t id, double v) { (void)id; (void)v; }
 
 #include "linux_mic.h"
+
+// Desktop Linux has no standard device-orientation tilt sensor; report Unavailable (4) cleanly.
+static int32_t g_linux_tilt_state = 0;
+static int32_t g_linux_tilt_seq = 0;
+
+int32_t mb_host_tilt_start(void) {
+  g_linux_tilt_state = 4; // UNAVAILABLE
+  g_linux_tilt_seq += 1;
+  return 0;
+}
+
+void mb_host_tilt_stop(void) {
+  g_linux_tilt_state = 0; // IDLE
+  g_linux_tilt_seq += 1;
+}
+
+int32_t mb_host_tilt_poll(double *out, int32_t max_len) {
+  if (!out || max_len < 5) return 0;
+  out[0] = (double)g_linux_tilt_state;
+  out[1] = (double)g_linux_tilt_seq;
+  out[2] = 0.0;
+  out[3] = 0.0;
+  out[4] = 0.0;
+  return 5;
+}

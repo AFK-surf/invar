@@ -713,3 +713,54 @@ test "layer_read_hook_validation_save_restore_and_reset" {
   }
   set_host_ext(prev)
 }
+
+test "tilt_hooks_validation_save_restore_and_reset" {
+  let prev = host_ext()
+  let buf = FixedArray::make(5, 0.0)
+  if tilt_start() || tilt_poll(buf, 5) != 0 {
+    panic("default noop tilt hooks must return false / 0")
+  }
+  let starts = [0]
+  let stops = [0]
+  set_tilt_hooks(
+    fn() -> Bool {
+      starts[0] = starts[0] + 1
+      true
+    },
+    fn() -> Unit { stops[0] = stops[0] + 1 },
+    fn(out : FixedArray[Double], max_len : Int) -> Int {
+      if max_len < 5 {
+        return 0
+      }
+      out[0] = tilt_state_active.to_double()
+      out[1] = 12.0
+      out[2] = 0.25
+      out[3] = -0.35
+      out[4] = 0.5
+      5
+    },
+  )
+  if !tilt_start() || starts[0] != 1 {
+    panic("tilt_start must forward to hook")
+  }
+  if tilt_poll(buf, 4) != 0 || tilt_poll(buf, 6) != 0 {
+    panic("tilt_poll must reject max_len < 5 or > out.length()")
+  }
+  if tilt_poll(buf, 5) != 5 || buf[0] != 2.0 || buf[1] != 12.0 || buf[2] != 0.25 || buf[3] != -0.35 || buf[4] != 0.5 {
+    panic("tilt_poll must populate [state, seq, pitch, roll, yaw]")
+  }
+  tilt_stop()
+  if stops[0] != 1 {
+    panic("tilt_stop must forward to hook")
+  }
+  save_tilt_hooks()
+  set_host_ext(prev)
+  if tilt_start() || tilt_poll(buf, 5) != 0 {
+    panic("set_host_ext must reset tilt hooks")
+  }
+  restore_tilt_hooks()
+  if !tilt_start() || starts[0] != 2 {
+    panic("restore_tilt_hooks must restore saved hooks")
+  }
+  set_host_ext(prev)
+}

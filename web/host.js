@@ -432,6 +432,7 @@
   const OUTSIDE_SPACE = 18; // Hardware Space, state 1 down or 0 released.
   const OUTSIDE_KEY_UP = 19; // Hardware/logical key release, id = key code, state = modifiers.
   const OUTSIDE_MIC = 20; // Live microphone state or amplitude update, id = state, state = seq.
+  const OUTSIDE_TILT = 21; // Device orientation / tilt state or angle update, id = state, state = seq.
   let outside = null, awaiting = 0, why = '';
   const told = new Set();
   H.setOutside = (f) => { outside = f; return true; };
@@ -6235,6 +6236,130 @@ void main() {
     out[3] = micPeak;
     for (let k = 0; k < nb; k++) out[4 + k] = micBands[k];
     return 4 + nb;
+  };
+
+  // ---- Device orientation / tilt stream (`DeviceOrientationEvent`, iOS Safari requestPermission) ----
+  const TILT_DEG2RAD = Math.PI / 180;
+  let tiltGen = 0;
+  let tiltState = 0; // 0 IDLE, 1 STARTING, 2 ACTIVE, 3 DENIED, 4 UNAVAILABLE, 5 ERROR
+  let tiltSeq = 0;
+  let tiltPitch = 0;
+  let tiltRoll = 0;
+  let tiltYaw = 0;
+  let tiltListener = null;
+  let tiltLastMs = -1;
+
+  function tiltZero() {
+    tiltPitch = 0;
+    tiltRoll = 0;
+    tiltYaw = 0;
+  }
+
+  function tiltTeardown() {
+    if (tiltListener && typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+      try { window.removeEventListener('deviceorientation', tiltListener); } catch (_) {}
+    }
+    tiltListener = null;
+    tiltLastMs = -1;
+  }
+
+  function tiltNotify() {
+    if (outside) outside(OUTSIDE_TILT, tiltState, tiltSeq);
+    H.requestFrame();
+  }
+
+  function tiltSetState(st) {
+    tiltState = st;
+    if (st !== 2) tiltZero();
+    tiltSeq++;
+    tiltNotify();
+  }
+
+  function tiltAttach(gen) {
+    const onOrient = (ev) => {
+      if (gen !== tiltGen) return;
+      const beta = ev && ev.beta != null ? Number(ev.beta) : Number.NaN;
+      const gamma = ev && ev.gamma != null ? Number(ev.gamma) : Number.NaN;
+      const alpha = ev && ev.alpha != null ? Number(ev.alpha) : Number.NaN;
+      if (!Number.isFinite(beta) && !Number.isFinite(gamma) && !Number.isFinite(alpha)) {
+        tiltTeardown();
+        tiltSetState(4); // UNAVAILABLE (desktop browser null-sensor probe)
+        return;
+      }
+      const now = typeof performance !== 'undefined' && typeof performance.now === 'function'
+        ? performance.now()
+        : Date.now();
+      if (tiltLastMs >= 0 && now - tiltLastMs < 15) return;
+      tiltLastMs = now;
+      tiltPitch = Number.isFinite(beta) ? beta * TILT_DEG2RAD : 0;
+      tiltRoll = Number.isFinite(gamma) ? gamma * TILT_DEG2RAD : 0;
+      let a = Number.isFinite(alpha) ? alpha : 0;
+      a = ((a % 360) + 360) % 360;
+      if (a > 180) a -= 360;
+      tiltYaw = a * TILT_DEG2RAD;
+      tiltState = 2; // ACTIVE
+      tiltSeq++;
+      tiltNotify();
+    };
+    tiltListener = onOrient;
+    window.addEventListener('deviceorientation', onOrient);
+  }
+
+  H.tiltStart = () => {
+    tiltGen++;
+    const gen = tiltGen;
+    tiltTeardown();
+    tiltZero();
+    const DOE = typeof DeviceOrientationEvent !== 'undefined'
+      ? DeviceOrientationEvent
+      : (typeof window !== 'undefined' ? window.DeviceOrientationEvent : null);
+    if (!DOE || typeof window === 'undefined' || typeof window.addEventListener !== 'function') {
+      tiltState = 4; // UNAVAILABLE
+      tiltSeq++;
+      return 0;
+    }
+    tiltState = 1; // STARTING
+    tiltSeq++;
+    if (typeof DOE.requestPermission === 'function') {
+      try {
+        Promise.resolve(DOE.requestPermission()).then((res) => {
+          if (gen !== tiltGen) return;
+          if (res === 'granted') {
+            tiltAttach(gen);
+          } else {
+            tiltSetState(3); // DENIED
+          }
+        }).catch(() => {
+          if (gen !== tiltGen) return;
+          tiltSetState(3); // DENIED
+        });
+      } catch (_) {
+        tiltState = 3; // DENIED
+        tiltSeq++;
+        return 0;
+      }
+      return 1;
+    }
+    tiltAttach(gen);
+    return 1;
+  };
+
+  H.tiltStop = () => {
+    tiltGen++;
+    tiltTeardown();
+    tiltState = 0; // IDLE
+    tiltZero();
+    tiltSeq++;
+  };
+
+  H.tiltPoll = (out, maxLen) => {
+    if (!out || maxLen < 5) return 0;
+    out[0] = tiltState;
+    out[1] = tiltSeq;
+    out[2] = tiltPitch;
+    out[3] = tiltRoll;
+    out[4] = tiltYaw;
+    return 5;
   };
 
   // The frame last presented (in f32) drawn: whole, or where it was told changed (H.renderDirty) into cv and that shown.

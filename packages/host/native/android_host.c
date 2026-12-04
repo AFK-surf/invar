@@ -73,10 +73,19 @@ static jclass passkeys_cls;
 static jmethodID m_wa_able, m_wa_get, m_wa_out, m_wa_end;
 static jclass mic_cls;
 static jmethodID m_mic_start, m_mic_stop;
+static jclass tilt_cls;
+static jmethodID m_tilt_start, m_tilt_stop;
 static pthread_mutex_t g_mic_lock = PTHREAD_MUTEX_INITIALIZER;
 static MBMicDSP g_mic_dsp;
 static int32_t g_mic_gen = 0;
 static void mb_mic_tell_android(void);
+static pthread_mutex_t g_tilt_lock = PTHREAD_MUTEX_INITIALIZER;
+static int32_t g_tilt_gen = 0;
+static int32_t g_tilt_state = 0;
+static int32_t g_tilt_seq = 0;
+static double g_tilt_pitch = 0.0, g_tilt_roll = 0.0, g_tilt_yaw = 0.0;
+static int g_tilt_dirty = 0;
+static void mb_tilt_tell_android(void);
 void mb_host_wake_now(void);
 static jmethodID m_face_add, m_face_add_bytes, m_face_clear, m_face_set_ligatures, m_ahead, m_flush, m_atlas_pages;
 static jmethodID m_cs_known, m_cs_decode;
@@ -195,6 +204,9 @@ JNIEXPORT jint JNI_OnLoad(JavaVM *v, void *reserved) {
   mic_cls = (*env)->NewGlobalRef(env, (*env)->FindClass(env, "dev/invar/Mic"));
   m_mic_start = (*env)->GetStaticMethodID(env, mic_cls, "start", "(II)Z");
   m_mic_stop = (*env)->GetStaticMethodID(env, mic_cls, "stop", "()V");
+  tilt_cls = (*env)->NewGlobalRef(env, (*env)->FindClass(env, "dev/invar/Tilt"));
+  m_tilt_start = (*env)->GetStaticMethodID(env, tilt_cls, "start", "(I)Z");
+  m_tilt_stop = (*env)->GetStaticMethodID(env, tilt_cls, "stop", "()V");
   m_open_tab = (*env)->GetStaticMethodID(env, login_cls, "openTab", "(Ljava/lang/String;)Z");
   holds_cls = (*env)->NewGlobalRef(env, (*env)->FindClass(env, "dev/invar/LoginService"));
   m_hold_words = (*env)->GetStaticMethodID(env, holds_cls, "words",
@@ -856,6 +868,7 @@ JNIEXPORT jboolean JNICALL Java_dev_invar_Native_frame(JNIEnv *env, jclass c, jf
   // tells nothing while there is no view, left none owed)
   atomic_store_explicit(&post_woken, 0, memory_order_release);
   mb_mic_tell_android();
+  mb_tilt_tell_android();
   if (cb.frame) cb.frame(w, h, scale, now);
   return want_frame ? JNI_TRUE : JNI_FALSE;
 }
@@ -1461,7 +1474,7 @@ int32_t mb_host_reduce_motion(void) {
 // onDrawFrame); ready or failed once per item, a ready one told again as a new context has it uploaded anew. Also
 // (Native.tell) what the pickers gave, the gallery read, marks drawn, a video's frame grabbed, an update's progress: the
 // kinds named as src/ui/hostcall.mbt's outside_* and Native.java's OUTSIDE_*.
-enum { MB_OUTSIDE_IMAGE = 1, MB_OUTSIDE_VIEW = 2, MB_OUTSIDE_POSTED = 11, MB_OUTSIDE_STREAMED = 12, MB_OUTSIDE_MIC = 20 };
+enum { MB_OUTSIDE_IMAGE = 1, MB_OUTSIDE_VIEW = 2, MB_OUTSIDE_POSTED = 11, MB_OUTSIDE_STREAMED = 12, MB_OUTSIDE_MIC = 20, MB_OUTSIDE_TILT = 21 };
 static void (*outside_cb)(int32_t, int32_t, int32_t);
 int32_t mb_host_set_outside(void (*f)(int32_t, int32_t, int32_t)) {
   outside_cb = f;
@@ -3144,6 +3157,114 @@ JNIEXPORT void JNICALL Java_dev_invar_Native_micState(JNIEnv *env, jclass c, jin
   }
   pthread_mutex_unlock(&g_mic_lock);
   if (updated) mb_host_wake_now();
+}
+
+static void mb_tilt_tell_android(void) {
+  int32_t st = 0, seq = 0;
+  int has = 0;
+  pthread_mutex_lock(&g_tilt_lock);
+  if (g_tilt_dirty) {
+    g_tilt_dirty = 0;
+    st = g_tilt_state;
+    seq = g_tilt_seq;
+    has = 1;
+  }
+  pthread_mutex_unlock(&g_tilt_lock);
+  if (has && outside_cb) outside_cb(MB_OUTSIDE_TILT, st, seq);
+}
+
+int32_t mb_host_tilt_start(void) {
+  pthread_mutex_lock(&g_tilt_lock);
+  g_tilt_gen = (g_tilt_gen >= 0x7FFFFFFE) ? 1 : (g_tilt_gen + 1);
+  int32_t gen = g_tilt_gen;
+  g_tilt_state = 1; // STARTING
+  g_tilt_seq += 1;
+  g_tilt_pitch = g_tilt_roll = g_tilt_yaw = 0.0;
+  g_tilt_dirty = 0;
+  pthread_mutex_unlock(&g_tilt_lock);
+  JNIEnv *env = env_();
+  if (!env || !tilt_cls || !m_tilt_start) {
+    pthread_mutex_lock(&g_tilt_lock);
+    if (gen == g_tilt_gen) {
+      g_tilt_state = 4; // UNAVAILABLE
+      g_tilt_seq += 1;
+    }
+    pthread_mutex_unlock(&g_tilt_lock);
+    return 0;
+  }
+  jboolean ok = (*env)->CallStaticBooleanMethod(env, tilt_cls, m_tilt_start, (jint)gen);
+  if ((*env)->ExceptionCheck(env)) {
+    (*env)->ExceptionClear(env);
+    pthread_mutex_lock(&g_tilt_lock);
+    if (gen == g_tilt_gen) {
+      g_tilt_state = 4; // UNAVAILABLE
+      g_tilt_seq += 1;
+    }
+    pthread_mutex_unlock(&g_tilt_lock);
+    return 0;
+  }
+  return ok ? 1 : 0;
+}
+
+void mb_host_tilt_stop(void) {
+  pthread_mutex_lock(&g_tilt_lock);
+  g_tilt_gen = (g_tilt_gen >= 0x7FFFFFFE) ? 1 : (g_tilt_gen + 1);
+  g_tilt_state = 0; // IDLE
+  g_tilt_seq += 1;
+  g_tilt_pitch = g_tilt_roll = g_tilt_yaw = 0.0;
+  g_tilt_dirty = 0;
+  pthread_mutex_unlock(&g_tilt_lock);
+  JNIEnv *env = env_();
+  if (env && tilt_cls && m_tilt_stop) {
+    (*env)->CallStaticVoidMethod(env, tilt_cls, m_tilt_stop);
+    if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+  }
+}
+
+int32_t mb_host_tilt_poll(double *out, int32_t max_len) {
+  if (!out || max_len < 5) return 0;
+  pthread_mutex_lock(&g_tilt_lock);
+  out[0] = (double)g_tilt_state;
+  out[1] = (double)g_tilt_seq;
+  out[2] = g_tilt_pitch;
+  out[3] = g_tilt_roll;
+  out[4] = g_tilt_yaw;
+  pthread_mutex_unlock(&g_tilt_lock);
+  return 5;
+}
+
+JNIEXPORT void JNICALL Java_dev_invar_Native_tiltSample(JNIEnv *env, jclass c, jdouble pitch, jdouble roll, jdouble yaw,
+                                                        jint gen) {
+  (void)env;
+  (void)c;
+  int wake = 0;
+  pthread_mutex_lock(&g_tilt_lock);
+  if (gen == g_tilt_gen) {
+    g_tilt_state = 2; // ACTIVE
+    g_tilt_pitch = pitch;
+    g_tilt_roll = roll;
+    g_tilt_yaw = yaw;
+    g_tilt_seq += 1;
+    g_tilt_dirty = 1;
+    wake = 1;
+  }
+  pthread_mutex_unlock(&g_tilt_lock);
+  if (wake) mb_host_wake_now();
+}
+
+JNIEXPORT void JNICALL Java_dev_invar_Native_tiltState(JNIEnv *env, jclass c, jint state, jint gen) {
+  (void)env;
+  (void)c;
+  int wake = 0;
+  pthread_mutex_lock(&g_tilt_lock);
+  if (gen == g_tilt_gen) {
+    g_tilt_state = (int32_t)state;
+    g_tilt_seq += 1;
+    g_tilt_dirty = 1;
+    wake = 1;
+  }
+  pthread_mutex_unlock(&g_tilt_lock);
+  if (wake) mb_host_wake_now();
 }
 
 void mb_host_wake_now(void) {

@@ -435,6 +435,11 @@ extern int32_t mb_host_mic_start(int32_t bands);
 extern void mb_host_mic_stop(void);
 extern int32_t mb_host_mic_poll(double *out, int32_t max_len);
 
+// device orientation / tilt stream (apple_tilt.h, linux_stream.c, win_stream.cpp, android_host.c)
+extern int32_t mb_host_tilt_start(void);
+extern void mb_host_tilt_stop(void);
+extern int32_t mb_host_tilt_poll(double *out, int32_t max_len);
+
 static char *pion_dup_cstr(const char *s, int64_t len) {
   if (!s || len <= 0) {
     char *empty = (char *)malloc(1);

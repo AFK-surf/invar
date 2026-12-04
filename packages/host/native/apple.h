@@ -96,6 +96,9 @@ int32_t mb_host_shader_run(int32_t shader_id, int32_t target_layer_id, int32_t p
 int32_t mb_host_mic_start(int32_t bands);
 void mb_host_mic_stop(void);
 int32_t mb_host_mic_poll(double *out, int32_t max_len);
+int32_t mb_host_tilt_start(void);
+void mb_host_tilt_stop(void);
+int32_t mb_host_tilt_poll(double *out, int32_t max_len);
 // the layer stream sid's frames are put on as they are shown as well (their IOSurfaces, the contents of a native view's
 // of kind 4, apple_views.m), nil none: what it shows now on it at once
 void mb_stream_attach_layer(int sid, CALayer *layer);
@@ -148,6 +151,7 @@ enum {
   MB_OUTSIDE_SPACE = 18,
   MB_OUTSIDE_KEY_UP = 19,
   MB_OUTSIDE_MIC = 20,
+  MB_OUTSIDE_TILT = 21,
 };
 void mb_host_outside(int32_t kind, int32_t id, int32_t state);
 // whether a native view's picture for snapshots is being taken (apple_views.m): a snapshot waits for it

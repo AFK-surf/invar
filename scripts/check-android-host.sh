@@ -198,6 +198,9 @@ if [ -n "$NDK_CC" ]; then
     mb_host_mic_start
     mb_host_mic_stop
     mb_host_mic_poll
+    mb_host_tilt_start
+    mb_host_tilt_stop
+    mb_host_tilt_poll
     mb_host_glass_light_angle
     mb_host_window_center
     mb_host_window_hide
