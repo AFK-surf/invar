@@ -250,16 +250,34 @@ test "rich_doc: multi-line paste, cross-block selection/format/delete, and move_
   rd_assert(doc.selection() == RichSelection::{ anchor: RichPoint::new(0, 0), focus: RichPoint::new(0, 4) }, "single-block selection followed Beta")
 
   // Cross-block deletion merges Alpha prefix with Gamma suffix keeping both sides' marks.
+  let _ = doc.set_selection(RichPoint::new(2, 2), RichPoint::new(2, 5))
+  doc.toggle_italic()
   let _ = doc.set_selection(RichPoint::new(0, 2), RichPoint::new(2, 2))
   rd_assert(doc.backspace(), "cross-block delete")
   rd_assert(doc.block_count() == 1 && doc.blocks()[0].text == "Bemma", "merged prefix+suffix")
+  rd_assert(doc.selection() == RichSelection::collapsed(0, 2), "cross-block delete caret at join")
   rd_assert_canonical_spans(doc)
+  let merged_runs = doc.block_runs(0)
+  rd_assert(merged_runs.length() >= 2 && merged_runs[merged_runs.length() - 1].italic, "cross-block delete kept right-half italic mark")
 
-  // Multi-line paste splits current block and preserves right-hand marks.
+  // Multi-line paste splits current block and preserves right-hand marks shifted by last inserted line.
   let _ = doc.set_caret(0, 2)
-  doc.insert_text("1\r\n2\n3")
+  doc.insert_text("1\r\n2\n33")
   rd_assert(doc.block_count() == 3, "multi-line paste created 3 blocks")
-  rd_assert(doc.blocks()[0].text == "Be1" && doc.blocks()[1].text == "2" && doc.blocks()[2].text == "3mma", "multi-line paste split cleanly")
+  rd_assert(doc.blocks()[0].text == "Be1" && doc.blocks()[1].text == "2" && doc.blocks()[2].text == "33mma", "multi-line paste split cleanly")
+  rd_assert(doc.selection() == RichSelection::collapsed(2, 2), "multi-line paste caret after last inserted line")
+  let tail_marks = doc.blocks()[2].marks
+  let mut found_m_bi = false
+  let mut found_ma_i = false
+  for sp in tail_marks {
+    if sp.marks.bold && sp.marks.italic && sp.start == 2 && sp.end == 3 {
+      found_m_bi = true
+    }
+    if !sp.marks.bold && sp.marks.italic && sp.start == 3 && sp.end == 5 {
+      found_ma_i = true
+    }
+  }
+  rd_assert(found_m_bi && found_ma_i, "multi-line paste shifted right-hand bold+italic [2,3) and italic [3,5)")
 }
 
 test "rich_doc: platform shortcuts, RTL navigation, bounded undo/redo, batch atomicity, and Markdown export" {
@@ -317,7 +335,7 @@ test "rich_doc: platform shortcuts, RTL navigation, bounded undo/redo, batch ato
   rd_assert(doc.to_plain_text() == "ac", "empty insert on range deletes selection")
   stop()
 
-  // Markdown export across all 8 block kinds & inline marks.
+  // Markdown export across all 8 block kinds & inline marks (valid GFM blank-line block separation).
   let md_doc = RichDocCore::new()
   md_doc.set_block_kind(RichBlockKind::Heading(2))
   md_doc.insert_text("Plan")
@@ -338,6 +356,347 @@ test "rich_doc: platform shortcuts, RTL navigation, bounded undo/redo, batch ato
   md_doc.insert_text("let n = 1")
   let _ = md_doc.insert_block_after(b6, RichBlockKind::Divider)
 
-  let expected_md = "## Plan\n- Buy **milk**\n1. First\n2. Second\n- [x] Ship\n> Quote\n```pion\nlet n = 1\n```\n---"
+  let expected_md = "## Plan\n\n- Buy **milk**\n\n1. First\n2. Second\n\n- [x] Ship\n\n> Quote\n\n```pion\nlet n = 1\n```\n\n---"
   rd_assert(md_doc.to_markdown() == expected_md, "to_markdown mismatch: got " + md_doc.to_markdown())
+}
+
+test "rich_doc: CommonMark/GFM export structure, escaping, fences, flanking spaces, and ordered counter reset" {
+  // Blank lines separate distinct blocks (no merged paragraphs, no setext H2, no lazy list continuation).
+  let p2 = RichDocCore::from_plain_text("alpha\nbeta")
+  rd_assert(p2.to_markdown() == "alpha\n\nbeta", "two paragraphs separated by blank line")
+
+  let pdiv = RichDocCore::from_plain_text("Title")
+  let _ = pdiv.insert_block_after(0, RichBlockKind::Divider)
+  rd_assert(pdiv.to_markdown() == "Title\n\n---", "paragraph + divider separated by blank line")
+
+  let list_p = RichDocCore::from_plain_text("item\nafter")
+  let _ = list_p.set_caret(0, 0)
+  list_p.set_block_kind(RichBlockKind::BulletItem)
+  rd_assert(list_p.to_markdown() == "- item\n\nafter", "list item + paragraph separated by blank line")
+
+  // Literal Markdown syntax, line-start markers, and thematic-break dashes are escaped.
+  let esc = RichDocCore::from_plain_text("1. not a list *not italic* # x")
+  rd_assert(esc.to_markdown() == "1\\. not a list \\*not italic\\* # x", "literal markdown escaped: " + esc.to_markdown())
+  let dash = RichDocCore::from_plain_text("---")
+  rd_assert(dash.to_markdown() == "\\---", "thematic break dashes escaped in paragraph")
+  // Color-only span at block start still escapes line-start markers!
+  let col_start = RichDocCore::from_plain_text("1. colored")
+  let _ = col_start.select_all()
+  col_start.set_color(0xFF0000FFL)
+  rd_assert(col_start.to_markdown() == "1\\. colored", "color-only span at block start escapes list marker")
+
+  // Dynamic code fence length + sanitized info string.
+  let cb = RichDocCore::new()
+  cb.set_block_kind(RichBlockKind::CodeBlock("md`evil\n"))
+  cb.insert_text("```\nx")
+  rd_assert(cb.to_markdown() == "````mdevil\n```\nx\n````", "dynamic backtick fence: " + cb.to_markdown())
+
+  // Outer spaces move outside bold/italic/strike delimiters; code spans & link URLs with parens stay valid.
+  let sp = RichDocCore::from_plain_text("foo bar")
+  let _ = sp.set_selection(RichPoint::new(0, 0), RichPoint::new(0, 4))
+  sp.toggle_bold()
+  rd_assert(sp.to_markdown() == "**foo** bar", "trailing space moved outside bold: " + sp.to_markdown())
+
+  let lnk = RichDocCore::from_plain_text("wiki")
+  let _ = lnk.select_all()
+  lnk.set_link("https://en.example.org/Foo_(bar) baz")
+  rd_assert(lnk.to_markdown() == "[wiki](https://en.example.org/Foo_\\(bar\\)%20baz)", "link parens/spaces escaped")
+
+  let cs = RichDocCore::from_plain_text(" a ")
+  let _ = cs.select_all()
+  cs.toggle_code()
+  rd_assert(cs.to_markdown() == "`  a  `", "code span with leading+trailing space padded per CommonMark")
+
+  // Ordered list counter resets after non-ordered block.
+  let ol = RichDocCore::from_plain_text("A\nMid\nB\nC")
+  let _ = ol.set_caret(0, 0)
+  ol.set_block_kind(RichBlockKind::OrderedItem)
+  let _ = ol.set_selection(RichPoint::new(2, 0), RichPoint::new(3, 1))
+  ol.set_block_kind(RichBlockKind::OrderedItem)
+  rd_assert(ol.to_markdown() == "1. A\n\nMid\n\n1. B\n2. C", "ordered list numbering resets after paragraph")
+}
+
+test "rich_doc: Enter at offset 0, CodeBlock newline invariant, and span splice exactness" {
+  // Enter at offset 0 of non-empty Heading / checked CheckItem keeps original block intact at index 1.
+  let hd = RichDocCore::from_plain_text("Title")
+  hd.set_block_kind(RichBlockKind::Heading(1))
+  let _ = hd.set_caret(0, 0)
+  hd.split_block()
+  rd_assert(hd.block_count() == 2 && hd.blocks()[0].kind == RichBlockKind::Paragraph && hd.blocks()[0].text == "", "empty Paragraph above Heading")
+  rd_assert(hd.blocks()[1].kind == RichBlockKind::Heading(1) && hd.blocks()[1].text == "Title", "Heading kept intact")
+  rd_assert(hd.selection() == RichSelection::collapsed(1, 0), "caret stayed on Heading")
+
+  let chk = RichDocCore::from_plain_text("Done task")
+  chk.set_block_kind(RichBlockKind::CheckItem(true))
+  let _ = chk.set_caret(0, 0)
+  chk.split_block()
+  rd_assert(chk.block_count() == 2 && chk.blocks()[0].kind == RichBlockKind::CheckItem(false), "unchecked item above")
+  rd_assert(chk.blocks()[1].kind == RichBlockKind::CheckItem(true) && chk.blocks()[1].text == "Done task", "checked state kept")
+
+  // Zero raw `\n` ever leaks into non-CodeBlock via backspace lift, set_block_kind, or delete_forward merge.
+  let cb1 = RichDocCore::new()
+  cb1.set_block_kind(RichBlockKind::CodeBlock(""))
+  cb1.insert_text("a\nb")
+  let _ = cb1.set_caret(0, 0)
+  rd_assert(cb1.backspace(), "backspace lifts multi-line CodeBlock")
+  rd_assert(cb1.block_count() == 2 && cb1.blocks()[0].text == "a" && cb1.blocks()[1].text == "b", "lifted CodeBlock split into 2 Paragraphs")
+
+  let cb2 = RichDocCore::new()
+  cb2.set_block_kind(RichBlockKind::CodeBlock(""))
+  cb2.insert_text("x\ny")
+  cb2.set_block_kind(RichBlockKind::Heading(1))
+  rd_assert(cb2.block_count() == 2 && cb2.blocks()[0].text == "x" && cb2.blocks()[1].text == "y", "set_block_kind split CodeBlock lines")
+  rd_assert(cb2.to_markdown() == "# x\n\n# y", "no raw newline inside heading")
+
+  let cb3 = RichDocCore::from_plain_text("Head")
+  let cbi = cb3.insert_block_after(0, RichBlockKind::CodeBlock(""))
+  cb3.insert_text("l1\nl2")
+  let _ = cb3.set_caret(0, 4)
+  rd_assert(cb3.delete_forward(), "delete_forward merges CodeBlock into Paragraph splitting lines")
+  rd_assert(cb3.block_count() == 2 && cb3.blocks()[0].text == "Headl1" && cb3.blocks()[1].text == "l2", "merged cleanly without raw newline")
+  let _ = cbi
+
+  // Insert strictly inside styled span with explicit DIFFERENT stored_marks splits the span cleanly.
+  let sp_doc = RichDocCore::from_plain_text("abcd")
+  let _ = sp_doc.select_all()
+  sp_doc.toggle_bold()
+  let _ = sp_doc.set_caret(0, 2)
+  sp_doc.toggle_bold() // stored_marks now bold=false
+  sp_doc.toggle_italic() // stored_marks now italic=true, bold=false
+  sp_doc.insert_text("XY")
+  rd_assert(sp_doc.to_plain_text() == "abXYcd", "inserted inside bold span")
+  let sp_runs = sp_doc.block_runs(0)
+  rd_assert(sp_runs.length() == 3, "3 distinct runs: bold + italic + bold")
+  rd_assert(sp_runs[0].text == "ab" && sp_runs[0].weight == 700 && !sp_runs[0].italic, "left bold")
+  rd_assert(sp_runs[1].text == "XY" && sp_runs[1].weight == 0 && sp_runs[1].italic, "middle italic (not bold!)")
+  rd_assert(sp_runs[2].text == "cd" && sp_runs[2].weight == 700 && !sp_runs[2].italic, "right bold")
+
+  // Delete before a styled span shifts start & end by EXACT deleted byte count.
+  let del_doc = RichDocCore::from_plain_text("123456")
+  let _ = del_doc.set_selection(RichPoint::new(0, 4), RichPoint::new(0, 6))
+  del_doc.toggle_bold()
+  let _ = del_doc.set_selection(RichPoint::new(0, 1), RichPoint::new(0, 3))
+  rd_assert(del_doc.backspace(), "delete [1,3)")
+  rd_assert(del_doc.to_plain_text() == "1456", "text after delete")
+  rd_assert(del_doc.blocks()[0].marks.length() == 1, "one bold span")
+  rd_assert(del_doc.blocks()[0].marks[0].start == 2 && del_doc.blocks()[0].marks[0].end == 4, "span shifted exactly by -2 to [2,4)")
+
+  // Backspace merge at offset 0 places caret at EXACT join offset.
+  let bm = RichDocCore::from_plain_text("Hello\nWorld")
+  let _ = bm.set_caret(1, 0)
+  rd_assert(bm.backspace(), "backspace merges World into Hello")
+  rd_assert(bm.selection() == RichSelection::collapsed(0, 5), "caret lands at exact join offset 5")
+}
+
+test "rich_doc: typing undo coalescing, from_blocks, RichFragment clipboard, and IME composition" {
+  // Blink-style typing burst coalescing: rapid chars coalesce; pause > 1000ms or word boundary splits.
+  let td = RichDocCore::new()
+  td.insert_text("h", now=100.0)
+  td.insert_text("e", now=200.0)
+  td.insert_text("l", now=300.0)
+  td.insert_text("l", now=400.0)
+  td.insert_text("o", now=500.0)
+  rd_assert(td.undo(), "undo coalesced burst")
+  rd_assert(td.to_plain_text() == "", "entire burst 'hello' undone in 1 step")
+  rd_assert(td.redo() && td.to_plain_text() == "hello", "redo restores 'hello'")
+
+  // Pause > 1000ms starts a new undo step.
+  td.insert_text("!", now=2000.0)
+  rd_assert(td.undo() && td.to_plain_text() == "hello", "pause > 1000ms separated undo step")
+  // Explicit break_undo_group splits even at same timestamp.
+  td.insert_text("A", now=2100.0)
+  td.break_undo_group()
+  td.insert_text("B", now=2100.0)
+  rd_assert(td.undo() && td.to_plain_text() == "helloA", "break_undo_group split step")
+
+  // Consecutive single-grapheme backspaces coalesce too.
+  let bd = RichDocCore::from_plain_text("abcdef")
+  let _ = bd.set_caret(0, 6)
+  rd_assert(bd.backspace(now=100.0), "del f")
+  rd_assert(bd.backspace(now=200.0), "del e")
+  rd_assert(bd.backspace(now=300.0), "del d")
+  rd_assert(bd.to_plain_text() == "abc", "deleted 3 chars")
+  rd_assert(bd.undo() && bd.to_plain_text() == "abcdef", "coalesced backspace undone in 1 step")
+
+  // from_blocks round-trip, deduplication, heading clamping, unsorted overlapping spans (later wins), and empty fallback.
+  let empty_fb = RichDocCore::from_blocks([])
+  rd_assert(empty_fb.block_count() == 1 && empty_fb.blocks()[0].kind == RichBlockKind::Paragraph, "empty from_blocks creates 1 Paragraph")
+  let bold_m = RichMarks::{ ..RichMarks::plain(), bold: true }
+  let ital_m = RichMarks::{ ..RichMarks::plain(), italic: true }
+  let fb = RichDocCore::from_blocks([
+    RichBlock::{ id: 10, kind: RichBlockKind::Heading(99), text: "Line1\nLine2", marks: [
+      RichSpan::{ start: 0, end: 5, marks: bold_m },
+      RichSpan::{ start: 2, end: 5, marks: ital_m },
+    ] },
+    RichBlock::{ id: 10, kind: RichBlockKind::Divider, text: "garbage", marks: [RichSpan::{ start: 0, end: 3, marks: bold_m }] },
+  ])
+  rd_assert(fb.block_count() == 3, "non-CodeBlock newline split into 2 + Divider")
+  rd_assert(fb.blocks()[0].kind == RichBlockKind::Heading(6), "Heading clamped to 6")
+  rd_assert(fb.blocks()[0].id != fb.blocks()[1].id && fb.blocks()[1].id != fb.blocks()[2].id, "unique IDs assigned")
+  rd_assert(fb.blocks()[2].text == "" && fb.blocks()[2].marks.length() == 0, "Divider sanitized")
+  rd_assert(fb.blocks()[0].marks.length() == 2 && fb.blocks()[0].marks[1].marks.italic, "later overlapping span won")
+  rd_assert_canonical_spans(fb)
+
+  // RichFragment copy / cut / paste (single-block, multi-block, and flattening into CodeBlock).
+  let cp = RichDocCore::from_plain_text("Hello world")
+  let _ = cp.set_selection(RichPoint::new(0, 6), RichPoint::new(0, 11))
+  cp.toggle_bold()
+  let _ = cp.set_caret(0, 0)
+  rd_assert(cp.copy_fragment() is None && cp.cut_fragment() is None, "collapsed copy/cut returns None")
+  let _ = cp.set_selection(RichPoint::new(0, 6), RichPoint::new(0, 11))
+  let frag = match cp.cut_fragment() {
+    Some(f) => f
+    None => { rd_assert(false, "expected fragment"); RichFragment::{ blocks: [] } }
+  }
+  rd_assert(cp.to_plain_text() == "Hello ", "cut deleted selection")
+  let _ = cp.set_caret(0, 0)
+  cp.paste_fragment(frag)
+  rd_assert(cp.to_plain_text() == "worldHello ", "pasted fragment at start")
+  rd_assert(cp.block_runs(0)[0].text == "world" && cp.block_runs(0)[0].weight == 700, "pasted fragment preserved bold")
+  // Multi-block fragment pasted into CodeBlock flattens with `\n`.
+  let mb_src = RichDocCore::from_plain_text("A\nB")
+  let _ = mb_src.select_all()
+  let mb_frag = match mb_src.copy_fragment() {
+    Some(f) => f
+    None => { rd_assert(false, "expected multi-block fragment"); RichFragment::{ blocks: [] } }
+  }
+  let cb_dst = RichDocCore::new()
+  cb_dst.set_block_kind(RichBlockKind::CodeBlock("txt"))
+  cb_dst.insert_text("[]")
+  let _ = cb_dst.set_caret(0, 1)
+  cb_dst.paste_fragment(mb_frag)
+  rd_assert(cb_dst.block_count() == 1 && cb_dst.blocks()[0].text == "[A\nB]", "multi-block paste into CodeBlock flattened")
+
+  // IME compose_update / compose_cancel / key_escape / compose_commit.
+  let ime = RichDocCore::from_plain_text("Hi !")
+  let _ = ime.set_caret(0, 3)
+  ime.compose_update("ni")
+  rd_assert(ime.is_composing() && ime.marked_text() == "ni" && ime.to_plain_text() == "Hi ni!", "IME pre-edit shown")
+  rd_assert(!ime.can_undo(), "IME pre-edit pushes no undo step")
+  ime.compose_update("nihao")
+  rd_assert(ime.to_plain_text() == "Hi nihao!", "IME pre-edit replaced cleanly")
+  rd_assert(ime.handle_key(key_escape, 0), "Escape cancels IME composition")
+  rd_assert(!ime.is_composing() && ime.to_plain_text() == "Hi !", "IME cancel restored exact pre-edit text")
+  ime.compose_update("zhong")
+  ime.compose_commit("中")
+  rd_assert(!ime.is_composing() && ime.to_plain_text() == "Hi 中!", "IME commit inserted final text")
+  rd_assert(ime.undo() && ime.to_plain_text() == "Hi !", "IME commit undone in 1 step")
+}
+
+test "rich_doc: modifier-aware keys, semantic edit keys, grapheme-snapped edits, sticky link, and untracked toggles" {
+  // macOS Option+Left/Right, Cmd+Left/Right, Option+Backspace, Cmd+Backspace, Cmd+C/X, Cmd+Enter unhandled, semantic keys.
+  let kd = RichDocCore::from_plain_text("hello world")
+  let _ = kd.set_caret(0, 11)
+  rd_assert(kd.handle_key(key_left, mod_alt, platform=platform_macos) && kd.selection().focus.offset == 6, "Option+Left word")
+  rd_assert(kd.handle_key(key_left, mod_cmd, platform=platform_macos) && kd.selection().focus.offset == 0, "Cmd+Left line start")
+  rd_assert(kd.handle_key(key_right, mod_cmd, platform=platform_macos) && kd.selection().focus.offset == 11, "Cmd+Right line end")
+  rd_assert(!kd.handle_key(key_enter, mod_cmd, platform=platform_macos), "Cmd+Enter left unhandled for submit")
+  rd_assert(kd.handle_key(key_word_back, 0, platform=platform_macos) && kd.selection().focus.offset == 6, "semantic key_word_back")
+  rd_assert(kd.handle_key(key_word_on, 0, platform=platform_macos) && kd.selection().focus.offset == 11, "semantic key_word_on")
+  rd_assert(kd.handle_key(key_backspace, mod_alt, platform=platform_macos) && kd.to_plain_text() == "hello ", "Option+Backspace deletes word")
+  rd_assert(kd.handle_key(key_backspace, mod_cmd, platform=platform_macos) && kd.to_plain_text() == "", "Cmd+Backspace deletes to line start")
+
+  // Windows Ctrl+Left/Right/Backspace/Delete & key_cut.
+  let wd = RichDocCore::from_plain_text("alpha beta")
+  let _ = wd.set_caret(0, 10)
+  rd_assert(wd.handle_key(key_left, mod_ctrl, platform=platform_windows) && wd.selection().focus.offset == 6, "Win Ctrl+Left")
+  rd_assert(wd.handle_key(key_delete, mod_ctrl, platform=platform_windows) && wd.to_plain_text() == "alpha ", "Win Ctrl+Delete")
+  let _ = wd.select_all()
+  rd_assert(wd.handle_key(key_cut, 0, platform=platform_macos) && wd.to_plain_text() == "", "key_cut handled")
+  rd_assert(wd.last_copied() is Some(_), "key_cut populated last_copied")
+
+  // Grapheme-snapped caret & spans when edits form combining clusters or merge regional indicators.
+  let comb = RichDocCore::from_plain_text("\u{0301}")
+  let _ = comb.set_caret(0, 0)
+  comb.insert_text("e")
+  let ct = comb.blocks()[0].text
+  rd_assert(snap_to_grapheme(ct, comb.selection().focus.offset) == comb.selection().focus.offset, "combining caret grapheme-aligned")
+
+  let flag = RichDocCore::from_plain_text("🇺X🇸")
+  let _ = flag.set_selection(RichPoint::new(0, 0), RichPoint::new(0, 4))
+  flag.toggle_bold()
+  let _ = flag.set_caret(0, 5)
+  rd_assert(flag.backspace(), "delete X between regional indicators")
+  let ft = flag.blocks()[0].text
+  rd_assert(snap_to_grapheme(ft, flag.selection().focus.offset) == flag.selection().focus.offset, "flag caret grapheme-aligned")
+  for sp in flag.blocks()[0].marks {
+    rd_assert(snap_to_grapheme(ft, sp.start) == sp.start && snap_to_grapheme(ft, sp.end) == sp.end, "flag spans grapheme-aligned")
+  }
+
+  // Sticky link persists across consecutive non-whitespace chars after collapsed set_link and releases on space.
+  let sl = RichDocCore::new()
+  sl.set_link("https://example.test")
+  sl.insert_text("a")
+  sl.insert_text("b")
+  sl.insert_text(" ")
+  sl.insert_text("c")
+  let mut linked_txt = ""
+  for r in sl.block_runs(0) {
+    if r.link == "https://example.test" {
+      linked_txt = linked_txt + r.text
+    }
+  }
+  rd_assert(linked_txt == "ab ", "sticky link kept across 'ab' and released after space before 'c': got '" + linked_txt + "'")
+
+  // toggle_* inside signals::effect does NOT create hidden subscription to blocks/selection.
+  let td2 = RichDocCore::from_plain_text("abc")
+  let _ = td2.select_all()
+  let eff_runs = signals::ref_new(0)
+  let stop2 = signals::effect(fn() {
+    eff_runs.v = eff_runs.v + 1
+    if eff_runs.v == 1 {
+      td2.toggle_bold()
+    }
+  })
+  let after_first = eff_runs.v
+  let _ = td2.set_caret(0, 1)
+  stop2()
+  rd_assert(eff_runs.v == after_first, "toggle_bold inside effect did not subscribe to selection/blocks")
+}
+
+test "rich_doc: O(N) span scaling (1500 spans) and structural undo sharing (1500 blocks)" {
+  // Build a block with 1,500 alternating bold spans and apply 10 edits (verifies O(N) coalesce_sorted_spans).
+  let sb = StringBuilder::new()
+  let spans : Array[RichSpan] = []
+  let bold_m = RichMarks::{ ..RichMarks::plain(), bold: true }
+  let mut i = 0
+  while i < 1500 {
+    let base = i * 2
+    sb.write_string("ab")
+    spans.push(RichSpan::{ start: base, end: base + 1, marks: bold_m })
+    i += 1
+  }
+  let big_span_doc = RichDocCore::from_blocks([
+    RichBlock::{ id: 1, kind: RichBlockKind::Paragraph, text: sb.to_string(), marks: spans },
+  ])
+  rd_assert(big_span_doc.blocks()[0].marks.length() == 1500, "1500 spans loaded")
+  let mut k = 0
+  while k < 10 {
+    let _ = big_span_doc.set_caret(0, k * 2)
+    big_span_doc.insert_text("x", now=k.to_double() * 2000.0)
+    k += 1
+  }
+  rd_assert_canonical_spans(big_span_doc)
+
+  // Build a 1,500-block document, edit 20 times, and verify exact undo/redo with structural sharing.
+  let many : Array[RichBlock] = []
+  let mut b = 0
+  while b < 1500 {
+    many.push(RichBlock::{ id: b + 1, kind: RichBlockKind::Paragraph, text: "line", marks: [] })
+    b += 1
+  }
+  let big_doc = RichDocCore::from_blocks(many)
+  let mut e = 0
+  while e < 20 {
+    let _ = big_doc.set_caret(e, 4)
+    big_doc.insert_text("!", now=e.to_double() * 2000.0)
+    e += 1
+  }
+  rd_assert(big_doc.blocks()[19].text == "line!", "20th block edited")
+  let mut u = 0
+  while u < 20 {
+    rd_assert(big_doc.undo(), "undo step")
+    u += 1
+  }
+  rd_assert(big_doc.blocks()[0].text == "line" && big_doc.blocks()[19].text == "line", "all 20 edits undone cleanly")
 }
