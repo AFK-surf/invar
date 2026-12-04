@@ -253,6 +253,7 @@ pub fn images_reset() -> Unit {
   image_by_id.clear()
   image_bytes.v = 0.0
   image_data.clear()
+  snapshot_clear_all()
 }
 
 pub fn glyph_atlas_epoch() -> Int {
@@ -2124,6 +2125,9 @@ pub fn Scene::pop_blur_layer(
   )
 }
 
+/// Sample a retained offscreen GPU layer (`hostapi::layer_render`) as a `kind == 4` image instance.
+/// Layer IDs in `[1_048_576, 4_000_000]` are reserved by `ui::capture_frame_snapshot`; manual callers
+/// should use IDs in `1..1_000_000`.
 pub fn Scene::emit_layer(
   self : Scene,
   layer_id : Int,

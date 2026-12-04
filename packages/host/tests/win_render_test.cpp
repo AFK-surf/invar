@@ -1335,6 +1335,68 @@ static int run_warp_smoke(void) {
     ok &= v16_ok;
   }
 
+  // V17-Frame-Snapshot: D3D11 WARP runtime pixel verification for mb_host_layer_render / MB_LAYER_TEX +
+  // circular clip_out (orc < 0) eclipse transition (ground + top-left white + bottom-right green + frosted glass).
+  {
+    const int W = 320, H = 240;
+    const int SNAP_ID = 1048576;
+    static uint8_t fbuf[320 * 240 * 4];
+    double snap_inst[4 * INST_SIZE];
+    int ns = 0;
+    // 0: opaque red ground rect
+    push_inst(snap_inst, &ns, -16.0, -16.0, 192.0, 152.0, 0.0, 0.0, 0.0, 0.0,
+              0.92, 0.14, 0.14, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+    // 1: top-left white marker [8..48, 8..48]
+    push_inst(snap_inst, &ns, 8.0, 8.0, 40.0, 40.0, 0.0, 0.0, 0.0, 0.0,
+              1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+    // 2: bottom-right green marker [112..152, 72..112]
+    push_inst(snap_inst, &ns, 112.0, 72.0, 40.0, 40.0, 0.0, 0.0, 0.0, 0.0,
+              0.12, 0.88, 0.24, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+    // 3: frosted glass card in top-right [100..150, 10..44] (tid = -1)
+    push_inst(snap_inst, &ns, 100.0, 10.0, 50.0, 34.0, 8.0, 5.0, 1.2, 6.0,
+              1.0, 1.0, 1.0, 0.35, 0.0, 0.0, 0.0, 1.0, -1.0, 0.0, 0.0, 0.0);
+
+    int rendered = mb_host_layer_render(SNAP_ID, W, H, 2.0, snap_inst, ns);
+
+    // Draw new blue page + snapshot kind==4 overlay with circular clip_out at center (80,60), r=30.
+    double comp[2 * INST_SIZE];
+    int nc = 0;
+    push_inst(comp, &nc, 0.0, 0.0, 160.0, 120.0, 0.0, 0.0, 0.0, 0.0,
+              0.08, 0.32, 0.94, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+    push_inst(comp, &nc, 0.0, 0.0, 160.0, 120.0, 0.0, 4.0, 0.0, 0.0,
+              1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 1.0, 1.0, (double)(MB_LAYER_TEX + SNAP_ID), 0.0, 0.0, 0.0);
+    double *ov = comp + INST_SIZE;
+    ov[40] = 50.0; ov[41] = 30.0; ov[42] = 110.0; ov[43] = 90.0;
+    ov[44] = -30.0; ov[45] = -30.0; ov[46] = -30.0; ov[47] = -30.0;
+
+    int drew = render_rgba(comp, nc, 0.0, 0.0, 0.0, 2.0, W, H, fbuf);
+    mb_host_layer_destroy(SNAP_ID);
+
+    auto at_f = [&](int px, int py) -> const uint8_t * {
+      return fbuf + ((size_t)py * (size_t)W + (size_t)px) * 4u;
+    };
+    const uint8_t *p_center = at_f(160, 120); // inside eclipse hole -> blue
+    const uint8_t *p_tl = at_f(56, 56);       // upright top-left -> white
+    const uint8_t *p_br = at_f(264, 184);     // upright bottom-right -> green
+    const uint8_t *p_bl = at_f(40, 184);      // outside hole -> frozen red
+    const uint8_t *p_gl = at_f(250, 54);      // frosted glass over red -> tinted brighter red/pink
+
+    int v17_ok = rendered && drew &&
+                 (p_center[2] > 210 && p_center[0] < 45) &&
+                 (p_tl[0] > 235 && p_tl[1] > 235 && p_tl[2] > 235) &&
+                 (p_br[1] > 200 && p_br[0] < 60 && p_br[2] < 90) &&
+                 (p_bl[0] > 200 && p_bl[2] < 60) &&
+                 (p_gl[0] > 210 && p_gl[1] > 80 && p_gl[2] > 80);
+    printf("  [%s] V17-Frame-Snapshot: rendered=%d center=(%d,%d,%d) tl=(%d,%d,%d) br=(%d,%d,%d) bl=(%d,%d,%d) glass=(%d,%d,%d)\n",
+           v17_ok ? "PASS" : "FAIL", rendered,
+           p_center[0], p_center[1], p_center[2],
+           p_tl[0], p_tl[1], p_tl[2],
+           p_br[0], p_br[1], p_br[2],
+           p_bl[0], p_bl[1], p_bl[2],
+           p_gl[0], p_gl[1], p_gl[2]);
+    ok &= v17_ok;
+  }
+
   // V14-Catmull-Rom-Picture: exercise kind == 4 mb_sample_pic on 1:1, upscale (9-tap), downscale 0.5x & 0.25x (25-tap + CR mips)
   {
     ID3D11Device *d = (ID3D11Device *)mb_render_device();

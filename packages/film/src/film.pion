@@ -121,6 +121,8 @@ fn patch_native_text_and_images(cur : hostapi::Host) -> Unit {
   ext.atlas_pages_most = native_ext.atlas_pages_most
   ext.atlas_pages_now = native_ext.atlas_pages_now
   ext.atlas_pages = native_ext.atlas_pages
+  ext.layer_render = native_ext.layer_render
+  ext.layer_destroy = native_ext.layer_destroy
   cur.face_add = native.face_add
   cur.face_add_bytes = native.face_add_bytes
   cur.face_clear = native.face_clear

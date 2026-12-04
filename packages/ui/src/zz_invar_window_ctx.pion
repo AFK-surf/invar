@@ -982,6 +982,7 @@ fn window_close_inner(wid : Int, notify_host : Bool, caller : String) -> Unit {
   if ui_ctx_epoch.v == close_epoch && window_live_gen.get(wid).is_none() {
     window_slots.remove(wid)
   }
+  snapshot_clear_window(wid)
   if notify_host {
     hostapi::window_close_id(wid)
   }

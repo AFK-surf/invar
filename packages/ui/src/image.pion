@@ -609,6 +609,9 @@ fn Ctx::image_prefetch(self : Ctx, src : String, px : Double) -> Unit {
 /// Read-only lookup for an already-ready decode of `src` in `image_cache`: never starts a host decode and never
 /// subscribes to `image_decodes_read`, touching `e.used` only when a ready stand-in entry is found.
 fn Ctx::image_for_cached(self : Ctx, src : String, px : Double) -> Option[ImageEntry] {
+  if is_snapshot_src(src) {
+    return snapshot_entry(src)
+  }
   match image_cache.get(src) {
     Some(list) => {
       let want = bucket(px)
@@ -661,6 +664,9 @@ fn image_entry_for_opts(src : String, px : Double, used : Int, at : Double, trac
   // (followed: which of its decodes is ready changes as the host says one is, or failed)
   if track {
     image_decodes_read(src)
+  }
+  if is_snapshot_src(src) {
+    return snapshot_entry(src)
   }
   // bytes still on their way: nothing to load yet
   if mbt_compat::str_has_prefix(src, "mem:") && !image_data.contains(src) {
@@ -775,6 +781,9 @@ fn image_entry_for_opts(src : String, px : Double, used : Int, at : Double, trac
 /// none: what waits for a picture a build asked for reads it so, between frames.
 pub fn image_any_ready(src : String) -> Bool {
   image_decodes_read(src)
+  if is_snapshot_src(src) {
+    return snapshot_entry(src) is Some(_)
+  }
   match image_cache.get(src) {
     Some(list) => mbt_compat::arr_iter(list).any(fn(e) { e.state == 1 })
     Option::None => false
@@ -786,6 +795,9 @@ pub fn image_any_ready(src : String) -> Bool {
 /// large not ready yet and not failed): a shot waits for it (shot.pion).
 fn image_awaited(src : String, px : Double) -> Bool {
   image_decodes_read(src)
+  if is_snapshot_src(src) {
+    return false
+  }
   if mbt_compat::str_has_prefix(src, "mem:") && !image_data.contains(src) {
     return true
   }
@@ -810,6 +822,13 @@ fn image_awaited(src : String, px : Double) -> Bool {
 ///|
 /// The original's size in pixels, once any decode of it is ready.
 fn image_size(src : String) -> Option[(Double, Double)] {
+  if is_snapshot_src(src) {
+    image_decodes_read(src)
+    return match snapshot_entry(src) {
+      Some(e) => Some((e.ow, e.oh))
+      Option::None => Option::None
+    }
+  }
   // (followed, by this picture alone: what reads its size worked out again as it is first known or changes, read
   // only: image_decoded)
   image_said(src).size.get()
@@ -1245,7 +1264,7 @@ fn Ctx::draw_image(self : Ctx, src : String, bx : Double, by : Double, bw : Doub
   if shooting.v && image_awaited(src, px) {
     shot_waits.v = true
   }
-  let fade = if fade && !shooting.v {
+  let fade = if fade && !shooting.v && !is_snapshot_src(src) {
     dclamp((self.now_before(e.ready_at + image_fade_ms, loc="image.pion:1192") - e.ready_at) / image_fade_ms, 0.0, 1.0)
   } else {
     1.0
@@ -1524,6 +1543,9 @@ fn image_decoded(id : Int, at : Double) -> Unit {
 /// as the host's word on its decodes comes (image_decoded). What a node of the window's tree reads (View::image_ready).
 fn image_ready_asking_none(src : String) -> Bool {
   image_decodes_read(src)
+  if is_snapshot_src(src) {
+    return snapshot_entry(src) is Some(_)
+  }
   if mbt_compat::str_has_prefix(src, "mem:") && !image_data.contains(src) {
     return false
   }

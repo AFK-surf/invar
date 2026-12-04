@@ -2135,3 +2135,14 @@ fn Damage::window_put(self : Damage, o : Damage) -> Unit {
   self.step_ink = o.step_ink
   self.step_known = o.step_known
 }
+
+/// Read-only view of the last presented frame (`prev` instances, count, logical width/height, pixel scale, clear RGB),
+/// or `None` before the first frame has been presented.
+pub fn Damage::last_frame(
+  self : Damage,
+) -> Option[(FixedArray[Double], Int, Double, Double, Double, Double, Double, Double)] {
+  if !self.has || self.w <= 0.0 || self.h <= 0.0 || self.scale <= 0.0 {
+    return None
+  }
+  Some((self.prev, self.n, self.w, self.h, self.scale, self.r, self.g, self.b))
+}

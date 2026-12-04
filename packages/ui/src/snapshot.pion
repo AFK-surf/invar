@@ -1,0 +1,297 @@
+// Zero-readback GPU previous-frame snapshot primitive (`ui::capture_frame_snapshot`, `ui::FrameSnapshot`)
+// backed by the 6-platform `hostapi::layer_render` / `hostapi::layer_destroy` (`MB_LAYER_TEX`) offscreen
+// texture layer API (zero `hostapi` ABI drift, zero `view` ABI drift, zero new GPU shaders).
+//
+// Callers capture the previously presented frame synchronously into a retained GPU texture and render it
+// through standard `View::image(view::Live::Is(Some((snap.src(), "", 0))))`, composing cleanly with any
+// `View` mask or transform (`View::clip_out` for circular iris/eclipse reveals, `View::clips` + `dx`/`dy`
+// for split/wipe transitions, `View::alpha` / `View::scale` for crossfades and zoom transitions).
+
+import "hostapi"
+import "mbt_compat"
+import "signals"
+import "view"
+
+let snapshot_src_prefix : String = "invar://frame-snapshot/"
+
+// Reserve `[1_048_576, 4_000_000]` for snapshot layer IDs so `layer_tex_base (12_582_912) + id`
+// stays strictly below `2^24 = 16_777_216` (exact in float32 GPU instance buffers) and never collides
+// with low manual `layer_id`s (`1..1_000_000`).
+let snapshot_id_min : Int = 1048576
+let snapshot_id_max : Int = 4000000
+
+// Kept across frames until released explicitly (`FrameSnapshot::release`), on owning-view unmount
+// (`FrameSnapshot::bind`), on owning-window close (`window_gone`), or on run reset (`reset_globals` /
+// `Tester::end_run` / `images_reset`).
+let snapshot_entries : mbt_compat::OrderedMap[String, ImageEntry] = mbt_compat::ordered_map_new()
+let snapshot_layer_ids : mbt_compat::OrderedMap[String, Int] = mbt_compat::ordered_map_new()
+let snapshot_window_ids : mbt_compat::OrderedMap[String, Int] = mbt_compat::ordered_map_new()
+let snapshot_next_id : mbt_compat::Ref[Int] = mbt_compat::ref_new(1048576)
+let snapshot_warn_threshold : Int = 8
+
+fn is_snapshot_src(src : String) -> Bool {
+  mbt_compat::str_has_prefix(src, snapshot_src_prefix)
+}
+
+fn snapshot_entry(src : String) -> Option[ImageEntry] {
+  if !is_snapshot_src(src) {
+    return Option::None
+  }
+  snapshot_entries.get(src)
+}
+
+fn alloc_snapshot_layer_id() -> Option[Int] {
+  let span = snapshot_id_max - snapshot_id_min + 1
+  let mut tries = 0
+  while tries < span {
+    let id = snapshot_next_id.v
+    snapshot_next_id.v = if id >= snapshot_id_max { snapshot_id_min } else { id + 1 }
+    let key = snapshot_src_prefix + id.to_string()
+    if !snapshot_entries.contains(key) {
+      return Some(id)
+    }
+    tries += 1
+  }
+  Option::None
+}
+
+fn snapshot_notify_gone(key : String) -> Unit {
+  match images_said.get(key) {
+    Some(said) => {
+      signals::start_batch()
+      said.size.set(Option::None)
+      said.decodes.set(said.decodes.untracked() + 1)
+      signals::end_batch()
+    }
+    Option::None => ()
+  }
+}
+
+/// Destroy all retained frame snapshot GPU layers (called on `reset_globals`, `Tester::end_run`, and `images_reset`).
+fn snapshot_clear_all() -> Unit {
+  if snapshot_entries.is_empty() {
+    return
+  }
+  let keys : Array[String] = []
+  let ids : Array[Int] = []
+  let it = mbt_compat::ordered_map_iter_lazy(snapshot_layer_ids)
+  while true {
+    match (it.next)() {
+      Some((k, id)) => {
+        keys.push(k)
+        ids.push(id)
+      }
+      None => break
+    }
+  }
+  snapshot_entries.clear()
+  snapshot_layer_ids.clear()
+  snapshot_window_ids.clear()
+  for id in ids {
+    hostapi::layer_destroy(id)
+  }
+  for k in keys {
+    snapshot_notify_gone(k)
+  }
+}
+
+/// Destroy only the retained frame snapshot GPU layers captured on window `wid` (called on `window_gone`).
+fn snapshot_clear_window(wid : Int) -> Unit {
+  if snapshot_entries.is_empty() {
+    return
+  }
+  let keys : Array[String] = []
+  let ids : Array[Int] = []
+  let it = mbt_compat::ordered_map_iter_lazy(snapshot_window_ids)
+  while true {
+    match (it.next)() {
+      Some((k, w)) =>
+      if w == wid {
+        keys.push(k)
+        match snapshot_layer_ids.get(k) {
+          Some(id) => ids.push(id)
+          Option::None => ()
+        }
+      }
+      None => break
+    }
+  }
+  if keys.is_empty() {
+    return
+  }
+  for k in keys {
+    snapshot_entries.remove(k)
+    snapshot_layer_ids.remove(k)
+    snapshot_window_ids.remove(k)
+  }
+  for id in ids {
+    hostapi::layer_destroy(id)
+  }
+  for k in keys {
+    snapshot_notify_gone(k)
+  }
+}
+
+/// Number of currently live retained frame snapshots (for leak tests and diagnostics).
+pub fn snapshot_live_count() -> Int {
+  snapshot_entries.length()
+}
+
+/// A retained GPU texture snapshot of the previously presented frame.
+///
+/// Display it with `View::image(view::Live::Is(Some((snap.src(), "", 0))))` (instant render, zero fade-in,
+/// zero CPU readback) and mask or animate it with `View::clip_out`, `View::clips`, `View::dx`/`dy`,
+/// `View::scale`, or `View::alpha`. Release with `snap.release()` or auto-release on unmount with `snap.bind(v)`.
+pub struct FrameSnapshot {
+  layer_id : Int
+  key : String
+  width : Double
+  height : Double
+  phys_w : Int
+  phys_h : Int
+  scale : Double
+  mut released : Bool
+}
+
+/// Capture the previously presented frame of the active window into a retained GPU texture synchronously
+/// (zero CPU readback).
+///
+/// Call between frames (e.g. inside click/key/event handlers before the next frame mutates retained
+/// `kind == 13` row groups). Instance 0 paints an opaque viewport background (`alpha = 1.0`) from the
+/// last presented clear color (`Ctx::clear`). Always release finished snapshots via `FrameSnapshot::release`
+/// or `FrameSnapshot::bind(v)` (logs a diagnostic warning once >= 8 snapshots stay live concurrently).
+///
+/// Returns `None` if no frame has been presented yet or if the active host does not support offscreen
+/// GPU layers (`hostapi::layer_render` returns `false`).
+pub fn capture_frame_snapshot() -> Option[FrameSnapshot] {
+  let (prev, n, w, h, scale, r, gg, b) = match presented.last_frame() {
+    Some(f) => f
+    Option::None => return Option::None
+  }
+  if n < 0 || n * inst_size > prev.length() {
+    return Option::None
+  }
+  let phys_w = dmax(1.0, (w * scale).round()).to_int()
+  let phys_h = dmax(1.0, (h * scale).round()).to_int()
+  let layer_id = match alloc_snapshot_layer_id() {
+    Some(id) => id
+    Option::None => return Option::None
+  }
+  // Build `(n + 1)` instances: instance 0 paints the opaque window clear background across the full
+  // viewport (matching `web/host.js` / native ground rect), followed by the exact `n` instances of the
+  // last presented frame. Shape segment indices (`kind == 11`) are relative to the trailing `kind == 12`
+  // block, so prepending instance 0 preserves every shape, clip, blur layer, and group header intact.
+  let total = n + 1
+  let buf = FixedArray::make(total * inst_size, 0.0)
+  buf[0] = -16.0
+  buf[1] = -16.0
+  buf[2] = w + 32.0
+  buf[3] = h + 32.0
+  buf[8] = r
+  buf[9] = gg
+  buf[10] = b
+  buf[11] = 1.0
+  buf[16] = -1.0e9
+  buf[17] = -1.0e9
+  buf[18] = 1.0e9
+  buf[19] = 1.0e9
+  let copy_len = n * inst_size
+  let mut i = 0
+  while i < copy_len {
+    buf[inst_size + i] = prev[i]
+    i += 1
+  }
+  if !hostapi::layer_render(layer_id, phys_w, phys_h, scale, buf, total) {
+    return Option::None
+  }
+  let key = snapshot_src_prefix + layer_id.to_string()
+  let entry = ImageEntry::{
+    id: hostapi::layer_tex_base + layer_id,
+    px: if phys_w > phys_h { phys_w } else { phys_h },
+    state: 1,
+    w: phys_w.to_double(),
+    h: phys_h.to_double(),
+    ow: phys_w.to_double(),
+    oh: phys_h.to_double(),
+    used: g().frame_no,
+    ready_at: -1.0e9,
+    follows: Option::None,
+    mover: Mover::new(),
+    fade_told: true,
+  }
+  snapshot_entries.set(key, entry)
+  snapshot_layer_ids.set(key, layer_id)
+  snapshot_window_ids.set(key, window_now.now)
+  if snapshot_entries.length() == snapshot_warn_threshold {
+    hostapi::log(
+      "[invar] frame snapshot leak warning: \{snapshot_entries.length()} live GPU snapshots; call release() or bind(view)",
+    )
+  }
+  Some(FrameSnapshot::{ layer_id, key, width: w, height: h, phys_w, phys_h, scale, released: false })
+}
+
+/// The image source string for `View::image`, or `""` after `release()`.
+pub fn FrameSnapshot::src(self : FrameSnapshot) -> String {
+  if self.is_live() { self.key } else { "" }
+}
+
+/// The underlying `hostapi::layer_render` ID (always in `[1_048_576, 4_000_000]`).
+pub fn FrameSnapshot::layer_id(self : FrameSnapshot) -> Int {
+  self.layer_id
+}
+
+/// Logical width in points of the captured frame.
+pub fn FrameSnapshot::width(self : FrameSnapshot) -> Double {
+  self.width
+}
+
+/// Logical height in points of the captured frame.
+pub fn FrameSnapshot::height(self : FrameSnapshot) -> Double {
+  self.height
+}
+
+/// Physical pixel dimensions `(phys_w, phys_h)` of the retained GPU texture.
+pub fn FrameSnapshot::phys_size(self : FrameSnapshot) -> (Int, Int) {
+  (self.phys_w, self.phys_h)
+}
+
+/// Pixel scale (`1.0`, `2.0`, `3.0`, ...) at which the frame was captured.
+pub fn FrameSnapshot::scale(self : FrameSnapshot) -> Double {
+  self.scale
+}
+
+/// Whether this snapshot's GPU texture is still live (not yet released or cleared on run reset).
+pub fn FrameSnapshot::is_live(self : FrameSnapshot) -> Bool {
+  !self.released && snapshot_entries.contains(self.key)
+}
+
+/// Bind this snapshot's lifetime to `v`: automatically calls `release()` when `v` unmounts (`View::owns`).
+/// If `v` is already unmounted (`!v.alive()`), releases the snapshot immediately to prevent GPU leaks.
+pub fn FrameSnapshot::bind(self : FrameSnapshot, v : view::View) -> FrameSnapshot {
+  if self.released {
+    return self
+  }
+  if !v.alive() {
+    self.release()
+    return self
+  }
+  let _ = v.owns(fn() { self.release() })
+  self
+}
+
+/// Release the underlying GPU texture immediately (idempotent).
+pub fn FrameSnapshot::release(self : FrameSnapshot) -> Unit {
+  if self.released {
+    return
+  }
+  self.released = true
+  let was_live = snapshot_entries.contains(self.key)
+  snapshot_entries.remove(self.key)
+  snapshot_layer_ids.remove(self.key)
+  snapshot_window_ids.remove(self.key)
+  if was_live {
+    hostapi::layer_destroy(self.layer_id)
+    snapshot_notify_gone(self.key)
+    h_frame_owed()
+  }
+}

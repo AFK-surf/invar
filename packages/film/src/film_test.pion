@@ -231,7 +231,8 @@ fn decode_png_rgba(path : String, w : Int, h : Int) -> FixedArray[Byte] {
   }
   debug_assert(st == 1, "decoded PNG must reach ready state for \{path}")
   let px = FixedArray::make(w * h * 4, 0 as Byte)
-  debug_assert(hostapi::image_pixels(img_id, px), "image_pixels must succeed for \{path}")
+  let got_px = hostapi::image_pixels(img_id, px)
+  debug_assert(got_px, "image_pixels must succeed for \{path}")
   hostapi::image_free(img_id)
   px
 }
@@ -1876,4 +1877,163 @@ test "film_picture_and_film_preserve_native_words_spaced_rows_on_pixels_and_inse
   )
   film_check(film_rows_px.v, "film::film must enable rows_on_pixels")
   film_check(film_inset.v, "film::film(inset=true) must set window_inset=true")
+}
+
+test "film_frame_snapshot_eclipse_and_split_real_gpu_pixels" {
+  // End-to-end GPU test (Apple Metal on macOS, Mesa GLES3 on Linux) verifying:
+  // 1. `ui::capture_frame_snapshot()` captures Frame 1 (red ground + top-left white card + bottom-right green card)
+  //    into a retained GPU texture with zero CPU readback and upright Y-orientation.
+  // 2. Circular `View::clip_out` (theme-switch-eclipse) reveals live Frame 2 (blue) inside the circle while
+  //    preserving Frame 1's frozen pixels outside (including exact top-left white & bottom-right green orientation).
+  // 3. Split two-half transition (theme-switch-split) slides left/right snapshot halves apart to reveal live blue center.
+  let mode = signals::signal(0) // 0=frame1(light-red), 1=eclipse, 2=split
+  let snap_key = signals::signal("")
+  let snap_hold : Array[ui::FrameSnapshot] = []
+  let w = 240.0
+  let h = 160.0
+  let scale = 2.0
+
+  let build = fn(root : view::View) -> Unit {
+    let _ = root.fill().ground(
+      view::Live::By(fn() {
+        if mode.get() == 0 { ui::rgba(229, 57, 53, 255) } else { ui::rgba(30, 136, 229, 255) }
+      }),
+    )
+    // Top-left white marker & bottom-right green marker (only in Frame 1, mode == 0) to catch any GL Y-flip bug!
+    let _ = root.show(
+      fn() { mode.get() == 0 },
+      fn(f1 : view::View) -> Unit {
+        let _ = f1.over(view::Live::Is(true)).fill()
+        let _ = f1.box(fn(tl : view::View) -> Unit {
+          let _ = tl.over_xy(8.0, 8.0)
+            .width(view::Live::Is(Some(48.0))).height(view::Live::Is(Some(32.0)))
+            .ground(view::Live::Is(ui::rgba(255, 255, 255, 255)))
+        })
+        let _ = f1.box(fn(br : view::View) -> Unit {
+          let _ = br.over_xy(184.0, 120.0)
+            .width(view::Live::Is(Some(48.0))).height(view::Live::Is(Some(32.0)))
+            .ground(view::Live::Is(ui::rgba(46, 204, 113, 255)))
+        })
+        // Bottom-left yellow vector shape (kind==11 + kind==12 segments) to prove prepending the
+        // opaque ground rect at instance 0 keeps relative shape segment indexing intact on GPU.
+        let _ = f1.box(fn(bl : view::View) -> Unit {
+          let sq = paint::shape_of(
+            [([0.0, 0.0, 40.0, 0.0, 40.0, 32.0, 0.0, 32.0], true)],
+            fill=ui::rgba(255, 224, 32, 255),
+          )
+          let _ = bl.over_xy(12.0, 120.0)
+            .width(view::Live::Is(Some(40.0))).height(view::Live::Is(Some(32.0)))
+            .shapes(view::Live::Is([sq]))
+        })
+      },
+    )
+    // Mode 1: Eclipse circular reveal (centered r=42pt circle cut out of Frame 1 snapshot)
+    let _ = root.show(
+      fn() { mode.get() == 1 },
+      fn(ov : view::View) -> Unit {
+        let _ = ov.over(view::Live::Is(true)).fill().clip_out(view::Live::Is(Some((120.0 - 42.0, 80.0 - 42.0, 84.0, 84.0, 42.0))))
+        let _ = ov.box(fn(img : view::View) -> Unit {
+          let _ = img.fill().image(view::Live::By(fn() {
+            let s = snap_key.get()
+            if s == "" { Option::None } else { Some((s, "", 0)) }
+          }))
+        })
+      },
+    )
+    // Mode 2: Split curtain (left half shifted -32pt, right half shifted +32pt revealing 64pt live blue strip)
+    let _ = root.show(
+      fn() { mode.get() == 2 },
+      fn(ov : view::View) -> Unit {
+        let _ = ov.over(view::Live::Is(true)).fill()
+        let _ = ov.box(fn(lh : view::View) -> Unit {
+          let _ = lh.over_xy(0.0, 0.0)
+            .width(view::Live::Is(Some(120.0))).height(view::Live::Is(Some(h)))
+            .clips(view::Live::Is(true)).offset(view::Live::Is((-32.0, 0.0)))
+          let _ = lh.box(fn(img : view::View) -> Unit {
+            let _ = img.over_xy(0.0, 0.0)
+              .width(view::Live::Is(Some(w))).height(view::Live::Is(Some(h)))
+              .image(view::Live::By(fn() {
+                let s = snap_key.get()
+                if s == "" { Option::None } else { Some((s, "", 0)) }
+              }))
+          })
+        })
+        let _ = ov.box(fn(rh : view::View) -> Unit {
+          let _ = rh.over_xy(120.0, 0.0)
+            .width(view::Live::Is(Some(120.0))).height(view::Live::Is(Some(h)))
+            .clips(view::Live::Is(true)).offset(view::Live::Is((32.0, 0.0)))
+          let _ = rh.box(fn(img : view::View) -> Unit {
+            let _ = img.over_xy(-120.0, 0.0)
+              .width(view::Live::Is(Some(w))).height(view::Live::Is(Some(h)))
+              .image(view::Live::By(fn() {
+                let s = snap_key.get()
+                if s == "" { Option::None } else { Some((s, "", 0)) }
+              }))
+          })
+        })
+      },
+    )
+  }
+
+  film_check(init_offscreen(w, h, scale), "init_offscreen snapshot test must succeed")
+  let t = native_tester(build, w, h, scale, Option::None, false, -1, false, false, 0.0)
+  // Frame 1: render Light-Red scene
+  t.frame(ms=16.0)
+  let snap = match ui::capture_frame_snapshot() {
+    Some(s) => s
+    Option::None => abort("real GPU capture_frame_snapshot must succeed")
+  }
+  snap_hold.push(snap)
+  snap_key.set(snap.src())
+
+  // Mode 1 (Eclipse): render to PNG
+  mode.set(1)
+  t.frame(ms=16.0)
+  let ecl_path = "/tmp/invar_film_snapshot_eclipse_\{process_id()}.png"
+  let ok1 = snapshot_tester(t, w, h, scale, false, ecl_path, false, false)
+  film_check(ok1, "eclipse snapshot PNG must render")
+
+  // Mode 2 (Split): render to PNG before decode_png_rgba touches host::install()
+  mode.set(2)
+  t.frame(ms=16.0)
+  let spl_path = "/tmp/invar_film_snapshot_split_\{process_id()}.png"
+  let ok2 = snapshot_tester(t, w, h, scale, false, spl_path, false, false)
+  film_check(ok2, "split snapshot PNG must render")
+
+  snap.release()
+  film_check(ui::snapshot_live_count() == 0, "snapshot must release cleanly after GPU render")
+  t.dispose()
+
+  let px1 = decode_png_rgba(ecl_path, 480, 320)
+  let _ = remove_file(ecl_path)
+  let px2 = decode_png_rgba(spl_path, 480, 320)
+  let _ = remove_file(spl_path)
+
+  let at = fn(px : FixedArray[Byte], xpt : Int, ypt : Int) -> (Int, Int, Int) {
+    let idx = (ypt * 2 * 480 + xpt * 2) * 4
+    (px[idx].to_int(), px[idx + 1].to_int(), px[idx + 2].to_int())
+  }
+  // Center (120, 80) inside circle -> live Frame 2 BLUE (30, 136, 229)
+  let (cr, cg, cb) = at(px1, 120, 80)
+  film_check(cb > 200 && cr < 60, "eclipse center must show live blue (got rgb=(\{cr},\{cg},\{cb}))")
+  // Top-left white marker (24, 20) -> Frame 1 WHITE (255, 255, 255) (proves upright Y-orientation!)
+  let (tlr, tlg, tlb) = at(px1, 24, 20)
+  film_check(tlr > 235 && tlg > 235 && tlb > 235, "eclipse top-left marker must remain upright white (got rgb=(\{tlr},\{tlg},\{tlb}))")
+  // Bottom-right green marker (208, 136) -> Frame 1 GREEN (46, 204, 113) (proves upright Y-orientation!)
+  let (brr, brg, brb) = at(px1, 208, 136)
+  film_check(brg > 180 && brr < 80, "eclipse bottom-right marker must remain upright green (got rgb=(\{brr},\{brg},\{brb}))")
+  // Top-right corner (220, 16) outside circle -> Frame 1 RED (229, 57, 53)
+  let (trr, trg, trb) = at(px1, 220, 16)
+  film_check(trr > 200 && trb < 80, "eclipse top-right outside circle must show frozen red (got rgb=(\{trr},\{trg},\{trb}))")
+  // Bottom-left yellow vector shape (32, 136) -> Frame 1 YELLOW (255, 224, 32) (proves kind==11/12 segments intact!)
+  let (blr, blg, blb) = at(px1, 32, 136)
+  film_check(blr > 220 && blg > 190 && blb < 70, "eclipse bottom-left vector shape must stay yellow (got rgb=(\{blr},\{blg},\{blb}))")
+
+  // Mode 2 (Split): live blue center gap + frozen red sides
+  let (sr, sg, sb) = at(px2, 120, 80)
+  film_check(sb > 200 && sr < 60, "split center gap must show live blue (got rgb=(\{sr},\{sg},\{sb}))")
+  let (lr, lg_, lb) = at(px2, 40, 80)
+  film_check(lr > 200 && lb < 80, "split left panel must show frozen red (got rgb=(\{lr},\{lg_},\{lb}))")
+  let (rr, rg, rb) = at(px2, 200, 80)
+  film_check(rr > 200 && rb < 80, "split right panel must show frozen red (got rgb=(\{rr},\{rg},\{rb}))")
 }
