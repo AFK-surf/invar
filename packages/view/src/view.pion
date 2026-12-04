@@ -657,6 +657,10 @@ pub struct Tree {
   said_helds : mbt_compat::OrderedMap[Int, Int]
   removed : Array[NodeId]
   pending : Array[NodeId]
+  // (whether something takes what it changed and let go of (take_changed, take_removed): only then are `pending` and
+  // `removed` kept, for nothing else empties them. A tree no host takes from (a picture's, a bench's, a headless
+  // one) kept a NodeId for each node made again and each let go, never let go of itself)
+  priv mut takes_changes : Bool
   mut drawn_due : Bool
   mut before_causes : Int
   mut moves_causes : Int
@@ -785,8 +789,11 @@ pub struct View {
 /// pieces set their own way: `measure_runs`; how narrow they may wrap: `measure_runs_least`; said a shorter way where too
 /// wide: `measure_shorter`), each told the size
 /// of words of the node whose words they are (View::words_scale's), keeping where in the source each node was made
-/// where `sources` (source.mbt).
-pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, Double) -> (Double, Double), measure_runs? : (Array[text::Run], WordsLook, RunsLook, Double, Double) -> (Double, Double), measure_shorter? : (String, Array[String], WordsLook, Double, Double) -> Double, measure_kept? : (String, WordsLook, Double, Double) -> (Double, Double), measure_runs_kept? : (Array[text::Run], WordsLook, RunsLook, Double, Double) -> (Double, Double), measure_runs_least? : (Array[text::Run], WordsLook, RunsLook, Double) -> Double, time? : () -> Double, sources? : Bool) -> Tree {
+/// where `sources` (source.mbt). Where `takes_changes`, what it changes and lets go of is kept for whoever takes it
+/// (Tree::take_changed, Tree::take_removed: a host drawing it), from its first node; else it is kept only from the
+/// first time it is taken.
+pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, Double) -> (Double, Double), measure_runs? : (Array[text::Run], WordsLook, RunsLook, Double, Double) -> (Double, Double), measure_shorter? : (String, Array[String], WordsLook, Double, Double) -> Double, measure_kept? : (String, WordsLook, Double, Double) -> (Double, Double), measure_runs_kept? : (Array[text::Run], WordsLook, RunsLook, Double, Double) -> (Double, Double), measure_runs_least? : (Array[text::Run], WordsLook, RunsLook, Double) -> Double, time? : () -> Double, sources? : Bool, takes_changes? : Bool) -> Tree {
+  let takes_changes = match takes_changes { Some(__mbt_v) => __mbt_v, None => false }
   let measure = match measure { Some(__mbt_v) => __mbt_v, None => words_measure }
   let measure_runs = match measure_runs { Some(__mbt_v) => __mbt_v, None => runs_measure }
   let measure_runs_least = match measure_runs_least { Some(__mbt_v) => __mbt_v, None => runs_least_measure }
@@ -1038,6 +1045,7 @@ pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, D
     said_helds: mbt_compat::ordered_map_new(),
     removed: [],
     pending: [],
+    takes_changes: takes_changes,
     drawn_due: false,
     before_causes: 0,
     moves_causes: 0,
@@ -10350,7 +10358,9 @@ fn Tree::let_go_at(self : Tree, at : Int, gen : Int) -> Unit {
     self.untracked_read_log_clear()
     self.hold_log_clear()
   }
-  self.removed.push(NodeId::{ at, gen })
+  if self.takes_changes {
+    self.removed.push(NodeId::{ at, gen })
+  }
   self.free.push(at)
   self.work.let_go = self.work.let_go + 1
 }
@@ -14014,7 +14024,9 @@ fn Tree::drain_parked_garbage(self : Tree) -> Unit {
     n.flex.holds_gone = false
     n.content = Option::None
     n.let_go_held()
-    self.removed.push(NodeId::{ at: at, gen: gen })
+    if self.takes_changes {
+      self.removed.push(NodeId::{ at: at, gen: gen })
+    }
     self.free.push(at)
     self.work.let_go = self.work.let_go + 1
   }
@@ -16044,7 +16056,9 @@ fn Tree::made_again_inner(self : Tree, at : Int, already_touched : Bool) -> Unit
     _ => self.draws_any_rev = self.draws_any_rev + 1
   }
   self.changed.push(id)
-  self.pending.push(id)
+  if self.takes_changes {
+    self.pending.push(id)
+  }
 }
 
 ///|
@@ -16275,8 +16289,10 @@ pub fn Tree::changes_waiting(self : Tree) -> Bool {
 
 ///|
 /// The nodes whose content was made again since this was last asked (by frames, by an event bringing the tree to its
-/// moment): what the host keeps of each made again. Taken: asked again, only those since.
+/// moment): what the host keeps of each made again. Taken: asked again, only those since. Taken once, kept from then on
+/// (a tree made without `takes_changes` keeps none before: nothing would take them).
 pub fn Tree::take_changed(self : Tree) -> Array[NodeId] {
+  self.takes_changes = true
   let out = self.pending.copy()
   self.pending.clear()
   out
@@ -16285,7 +16301,9 @@ pub fn Tree::take_changed(self : Tree) -> Array[NodeId] {
 ///|
 /// The nodes let go since this was last asked (by a frame's structure, a leaving ended, the tree disposed): what the
 /// host keeps for each (its drawing, a texture, a native view) is let go with it. Taken: asked again, only those since.
+/// Taken once, kept from then on (a tree made without `takes_changes` keeps none before: nothing would take them).
 pub fn Tree::take_removed(self : Tree) -> Array[NodeId] {
+  self.takes_changes = true
   let out = self.removed.copy()
   self.removed.clear()
   out
