@@ -6,6 +6,7 @@
 #import <CoreGraphics/CoreGraphics.h>
 #include <stdio.h>
 #import "ios_ime.h"
+#import "ios_theme_pref.h"
 
 @interface FakeImeDelegate : NSObject <MBImeDelegate>
 @property(nonatomic, strong) NSMutableArray<NSString *> *events;
@@ -229,6 +230,17 @@ int main(void) {
     CHECK(v.kbShown);
     mb_ime_set(v, NO, CGRectZero, @"", 0, 0);
     CHECK(!v.kbShown);
+
+    // 15. iOS cold-launch theme_pref selection mirrors Android ThemePrefs (invar.theme_pref -> legacy mbui.theme_pref).
+    CHECK([MB_THEME_PREF_KEY isEqualToString:@"invar.theme_pref"]);
+    CHECK([MB_THEME_PREF_LEGACY_KEY isEqualToString:@"mbui.theme_pref"]);
+    CHECK([mb_ios_theme_pref_pick(nil, nil) isEqualToString:@"system"]);
+    CHECK([mb_ios_theme_pref_pick(nil, @"dark") isEqualToString:@"dark"]);
+    CHECK([mb_ios_theme_pref_pick(nil, @"light") isEqualToString:@"light"]);
+    CHECK([mb_ios_theme_pref_pick(@"light", @"dark") isEqualToString:@"light"]);
+    CHECK([mb_ios_theme_pref_pick(@"system", @"dark") isEqualToString:@"system"]);
+    CHECK([mb_ios_theme_pref_pick(@"sepia", @"dark") isEqualToString:@"system"]);
+    CHECK([mb_ios_theme_pref_pick(nil, @"sepia") isEqualToString:@"system"]);
   }
   if (!failed) printf("ios_ime: ok\n");
   return failed;
