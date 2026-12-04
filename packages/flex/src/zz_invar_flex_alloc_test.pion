@@ -1,0 +1,319 @@
+// Shared empty sentinels (no_cache, no_fit_main, no_fit_keep), boxes filled in again in place (box_fill), and pool
+// room reserved up front (Pool::reserve): none of them shared between nodes, layouts or depths where it is written.
+
+fn al_near(a : Double, b : Double) -> Bool {
+  (a - b).abs() < 1.0e-6
+}
+
+fn al_leaf(w : Double, h : Double) -> Node {
+  let n = Node::new()
+  n.style.set_width(Dim::Pt(w))
+  n.style.set_height(Dim::Pt(h))
+  n
+}
+
+fn al_text(len : Int) -> Node {
+  let n = Node::new()
+  n.measure = Some(fn(w : Double, wm : MeasureMode, h : Double, hm : MeasureMode) -> (Double, Double) {
+    ignore(h)
+    ignore(hm)
+    let natural = len.to_double() * 8.0
+    if wm == MeasureMode::Undefined || natural <= w {
+      (natural, 16.0)
+    } else {
+      // wraps: as many lines as it takes
+      let lines = (natural / fmax(w, 1.0)).ceil()
+      (w, 16.0 * lines)
+    }
+  })
+  n
+}
+
+// Every node's rect, depth first, as one flat list.
+fn al_rects(n : Node, out : Array[Double]) -> Unit {
+  out.push(n.left)
+  out.push(n.top)
+  out.push(n.width)
+  out.push(n.height)
+  for c in n.children {
+    al_rects(c, out)
+  }
+}
+
+fn al_same_rects(a : Array[Double], b : Array[Double], msg : String) -> Unit {
+  debug_assert(a.length() == b.length(), msg + ": same node count")
+  for i in 0..<a.length() {
+    debug_assert(al_near(a[i], b[i]), msg + ": rect value " + i.to_string())
+  }
+}
+
+test "alloc: new nodes share the empty size cache until one keeps a size, then it has its own" {
+  let a = Node::new()
+  let b = Node::new()
+  debug_assert(a.cache.length() == 0 && b.cache.length() == 0, "new nodes keep no sizes")
+  debug_assert(physical_equal(a.cache, b.cache), "and share the one empty cache")
+  debug_assert(physical_equal(a.cache, no_cache), "which is no_cache")
+  // a measured inside a column it does not fill: its sizes kept (size_node writes a cache of its own)
+  let root = Node::new()
+  root.style.set_width(Dim::Pt(200.0))
+  let wrapper = Node::new()
+  wrapper.style.direction = FlexDirection::Row
+  wrapper.add(a)
+  a.measure = Some(fn(_w : Double, _wm : MeasureMode, _h : Double, _hm : MeasureMode) -> (Double, Double) { (30.0, 10.0) })
+  root.add(wrapper)
+  compute(root, reuse=true, round=false)
+  debug_assert(a.cache_n > 0, "a kept the sizes it was measured at")
+  debug_assert(a.cache.length() >= a.cache_n, "in a cache of its own")
+  debug_assert(!physical_equal(a.cache, no_cache), "not the shared one")
+  debug_assert(no_cache.length() == 0, "the shared one still empty")
+  debug_assert(physical_equal(b.cache, no_cache) && b.cache.length() == 0, "b untouched")
+  let c = Node::new()
+  debug_assert(physical_equal(c.cache, no_cache) && c.cache.length() == 0, "a node made after starts empty too")
+  // what a kept is a's alone: measured again it hits its own cache
+  let before = counters[1]
+  let h = measured_height(wrapper, 200.0)
+  debug_assert(al_near(h, 10.0), "measured as laid out")
+  debug_assert(counters[1] > before, "from the sizes kept")
+  debug_assert(no_cache.length() == 0, "and no_cache never written")
+}
+
+test "alloc: the size cache grows past its first 16 slots without touching the shared one" {
+  let root = Node::new()
+  let leaf = al_text(20)
+  root.add(leaf)
+  // many differing widths: more sizes than the first cache holds (it wraps at 8 * 16 slots)
+  for i in 0..<40 {
+    let w = 50.0 + i.to_double() * 3.0
+    let h = measured_height(root, w)
+    let want = 16.0 * (160.0 / w).ceil()
+    debug_assert(al_near(h, if 160.0 <= w { 16.0 } else { want }), "measured at width " + i.to_string())
+  }
+  debug_assert(leaf.cache.length() > 16, "its own cache grew")
+  debug_assert(no_cache.length() == 0, "the shared one never written")
+}
+
+test "alloc: a box filled in again in place after its style changes is the box a fresh one would be" {
+  let root = Node::new()
+  root.style.direction = FlexDirection::Row
+  root.style.set_width(Dim::Pt(400.0))
+  root.style.set_height(Dim::Pt(100.0))
+  let item = Node::new()
+  item.style.set_width(Dim::Pct(50.0))
+  item.style.set_padding(Dim::Pt(4.0))
+  item.style.set_margin_left(Dim::Pt(10.0))
+  root.add(item)
+  compute(root)
+  debug_assert(item.width == 200.0 && item.left == 10.0, "first layout")
+  let first_box = match item.box_memo {
+    Some(b) => b
+    None => {
+      debug_assert(false, "laid out, it has a box")
+      no_box
+    }
+  }
+  // its style changes: the box is filled in again, the same object, holding what a new one would
+  item.style.set_width(Dim::Pt(120.0))
+  item.style.set_padding_left(Dim::Pct(10.0))
+  item.style.set_margin_left(Dim::Auto)
+  compute(root)
+  match item.box_memo {
+    Some(b) => {
+      debug_assert(physical_equal(b, first_box), "the same box, filled in again")
+      let fresh = box_of(item.style, 400.0, 100.0)
+      debug_assert(al_near(b.pad_l, fresh.pad_l) && al_near(b.pad_l, 40.0), "padding as a percentage of the row")
+      debug_assert(al_near(b.w, fresh.w) && al_near(b.mar_l, fresh.mar_l), "width and margin as fresh")
+      debug_assert(b.of_cb_w == fresh.of_cb_w && b.of_cb_w, "now reading the containing block's width")
+    }
+    None => debug_assert(false, "still has its box")
+  }
+  // the auto margin pushes it to the end
+  debug_assert(item.width == 120.0 && item.left == 280.0, "relaid with the new style")
+  // its containing block changes: refilled again, as fresh
+  root.style.set_width(Dim::Pt(300.0))
+  compute(root)
+  debug_assert(item.width == 120.0 && item.left == 180.0, "relaid in the new room")
+  match item.box_memo {
+    Some(b) => debug_assert(al_near(b.pad_l, 30.0) && physical_equal(b, first_box), "padding of the new room, same box")
+    None => debug_assert(false, "still has its box")
+  }
+  // a sibling's box is its own
+  let sib = Node::new()
+  sib.style.set_width(Dim::Pt(20.0))
+  root.add(sib)
+  compute(root)
+  match (item.box_memo, sib.box_memo) {
+    (Some(a), Some(b)) => debug_assert(!physical_equal(a, b), "each node its own box")
+    _ => debug_assert(false, "both have boxes")
+  }
+}
+
+test "alloc: rows that leave out what has no room and plain rows at one depth share nothing they write" {
+  // a fits row, then a plain row, then a fits row again, all children of one column: one pool depth for all three
+  let root = Node::new()
+  root.style.set_width(Dim::Pt(100.0))
+  let make_fits = fn() -> Node {
+    let r = Node::new()
+    r.style.direction = FlexDirection::Row
+    r.style.fits = true
+    r.style.set_height(Dim::Pt(30.0))
+    let title = al_leaf(60.0, 20.0)
+    r.add(title)
+    let btn = al_leaf(50.0, 20.0)
+    btn.style.drop = 1
+    r.add(btn)
+    let more = al_leaf(20.0, 20.0)
+    more.style.drop = -1
+    r.add(more)
+    r
+  }
+  let f1 = make_fits()
+  let plain = Node::new()
+  plain.style.direction = FlexDirection::Row
+  for _ in 0..<5 {
+    plain.add(al_leaf(10.0, 10.0))
+  }
+  let f2 = make_fits()
+  root.add(f1)
+  root.add(plain)
+  root.add(f2)
+  compute(root)
+  for r in [f1, f2] {
+    debug_assert(!r.children[0].left_out(), "title kept")
+    debug_assert(r.children[1].left_out(), "button left out")
+    debug_assert(!r.children[2].left_out(), "ellipsis shown")
+  }
+  for i in 0..<5 {
+    debug_assert(plain.children[i].left == i.to_double() * 10.0, "plain row items side by side")
+    debug_assert(!plain.children[i].left_out(), "none left out")
+  }
+  debug_assert(no_fit_main.length() == 0 && no_fit_keep.length() == 0, "the shared empties never written")
+}
+
+test "alloc: gaps of items that come and go are the same after the pool grows at that depth" {
+  let col = fn(extra : Int) -> Node {
+    let c = Node::new()
+    c.style.set_width(Dim::Pt(100.0))
+    c.style.set_gap_row(Dim::Pt(10.0))
+    for i in 0..<(3 + extra) {
+      let it = al_leaf(100.0, 20.0)
+      if i == 1 {
+        // on its way in from nothing: half there (Style's come_*), its gap half too
+        it.style.come_now = 0.0
+        it.style.come_fill = true
+        it.style.come_k = 0.5
+      }
+      c.add(it)
+    }
+    c
+  }
+  let small = col(0)
+  compute(small, round=false)
+  let first = []
+  al_rects(small, first)
+  // a container with many more items at the same depth grows its pool (its gap_before with it)
+  let big = col(40)
+  compute(big, round=false)
+  let again = col(0)
+  compute(again, round=false)
+  let second = []
+  al_rects(again, second)
+  al_same_rects(first, second, "same column, same layout")
+  // (as the engine laid it out before the pool kept its gaps: coming in from nothing at its start, of no height and
+  // no gap before it; the one after it the whole gap)
+  debug_assert(again.children[1].top == 20.0 && again.children[1].height == 0.0, "comes in from nothing")
+  debug_assert(again.children[2].top == 30.0, "the next a whole gap after it")
+}
+
+test "alloc: pool room reserved for a long flow, then a short one, then long again: same layouts as fresh" {
+  let make = fn(n : Int) -> Node {
+    let root = Node::new()
+    root.style.direction = FlexDirection::Row
+    root.style.wrap = FlexWrap::Wrap
+    root.style.set_width(Dim::Pt(300.0))
+    for i in 0..<n {
+      let w = al_text(1 + i % 7)
+      w.style.set_margin_right(Dim::Pt(2.0))
+      root.add(w)
+    }
+    root
+  }
+  let long = make(300)
+  compute(long)
+  let short = make(3)
+  compute(short)
+  let long2 = make(300)
+  compute(long2)
+  let a = []
+  al_rects(long, a)
+  let b = []
+  al_rects(long2, b)
+  al_same_rects(a, b, "long flows alike")
+  // laid out again, reusing (the pre fast path takes its items from what it measured)
+  compute(long2, round=false, reuse=true)
+  compute(long2, round=false, reuse=true)
+  let c = []
+  al_rects(long2, c)
+  let d = []
+  let fresh = make(300)
+  compute(fresh, round=false)
+  al_rects(fresh, d)
+  al_same_rects(c, d, "reused layout as fresh")
+}
+
+test "alloc: a measure that lays out another tree in the middle of a layout leaves this one's items as they were" {
+  let other = Node::new()
+  other.style.direction = FlexDirection::Row
+  for _ in 0..<50 {
+    other.add(al_leaf(5.0, 5.0))
+  }
+  let build = fn(nested : Bool) -> Node {
+    let root = Node::new()
+    root.style.direction = FlexDirection::Row
+    root.style.set_width(Dim::Pt(500.0))
+    for i in 0..<6 {
+      let n = Node::new()
+      let len = 3 + i
+      n.measure = Some(fn(_w : Double, _wm : MeasureMode, _h : Double, _hm : MeasureMode) -> (Double, Double) {
+        if nested {
+          // re-entrant: a whole layout of another tree from inside this one's (one pool depth further down)
+          compute(other, width=400.0)
+        }
+        (len.to_double() * 10.0, 12.0)
+      })
+      root.add(n)
+    }
+    root
+  }
+  let plain = build(false)
+  compute(plain)
+  let a = []
+  al_rects(plain, a)
+  let re = build(true)
+  compute(re)
+  let b = []
+  al_rects(re, b)
+  al_same_rects(a, b, "re-entrant layout changes nothing")
+  debug_assert(other.children[49].left == 245.0, "the nested tree laid out too")
+}
+
+test "alloc: empty and deeply nested trees" {
+  let empty = Node::new()
+  compute(empty)
+  debug_assert(empty.width == 0.0 && empty.height == 0.0, "an empty root is of no size")
+  compute(empty, width=10.0, height=20.0)
+  debug_assert(empty.width == 10.0 && empty.height == 20.0, "or the room it is given")
+  let root = Node::new()
+  root.style.set_width(Dim::Pt(300.0))
+  let mut at = root
+  for i in 0..<200 {
+    let n = Node::new()
+    n.style.set_padding_left(Dim::Pt(1.0))
+    n.style.direction = if i % 2 == 0 { FlexDirection::Row } else { FlexDirection::Column }
+    at.add(n)
+    at = n
+  }
+  at.add(al_leaf(10.0, 10.0))
+  compute(root)
+  debug_assert(at.children[0].width == 10.0, "the deepest leaf laid out")
+  debug_assert(root.height == 10.0, "as tall as the leaf")
+}

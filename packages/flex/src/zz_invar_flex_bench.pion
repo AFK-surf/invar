@@ -1,0 +1,97 @@
+// INVAR-EXT: Tree-scale build and layout benchmarks: a 3,000-line document of ~42k nodes (a column scroller of rows, each row a
+// fixed gutter, a wrapping run of measured words and a padded badge), shaped like what a code or chat view builds.
+
+///|
+fn bench_word(len : Int) -> Node {
+  let n = Node::new()
+  n.measure = Some(fn(w : Double, wm : MeasureMode, h : Double, hm : MeasureMode) -> (Double, Double) {
+    ignore(h)
+    ignore(hm)
+    let natural = len.to_double() * 7.25
+    let width = if wm == MeasureMode::Undefined || natural <= w { natural } else { w }
+    (width, 17.0)
+  })
+  n
+}
+
+///|
+fn bench_line(i : Int) -> Node {
+  let line = Node::new()
+  line.style.direction = FlexDirection::Row
+  line.style.align_items = Align::Center
+  line.style.set_padding(Dim::Pt(2.0))
+  line.style.set_gap_col(Dim::Pt(4.0))
+  let gutter = bench_word(4)
+  gutter.style.set_width(Dim::Pt(40.0))
+  line.add(gutter)
+  let run = Node::new()
+  run.style.direction = FlexDirection::Row
+  run.style.wrap = FlexWrap::Wrap
+  run.style.grow = 1.0
+  run.style.shrink = 1.0
+  run.style.set_min_width(Dim::Pt(0.0))
+  run.style.set_gap_col(Dim::Pt(3.0))
+  for k in 0..<9 {
+    run.add(bench_word(2 + (i * 7 + k * 3) % 11))
+  }
+  line.add(run)
+  let badge = Node::new()
+  badge.style.set_padding_left(Dim::Pt(6.0))
+  badge.style.set_padding_right(Dim::Pt(6.0))
+  badge.style.set_padding_top(Dim::Pt(1.0))
+  badge.style.set_padding_bottom(Dim::Pt(1.0))
+  badge.add(bench_word(1 + i % 3))
+  line.add(badge)
+  line
+}
+
+///|
+fn bench_doc(lines : Int) -> Node {
+  let root = Node::new()
+  root.style.set_width(Dim::Pt(1280.0))
+  root.style.set_height(Dim::Pt(800.0))
+  let scroller = Node::new()
+  scroller.style.overflow = Overflow::Scroll
+  scroller.style.grow = 1.0
+  scroller.style.shrink = 1.0
+  scroller.style.set_basis(Dim::Pt(0.0))
+  scroller.style.set_min_height(Dim::Pt(0.0))
+  for i in 0..<lines {
+    scroller.add(bench_line(i))
+  }
+  root.add(scroller)
+  root
+}
+
+bench "flex build 42k nodes" {
+  bench_loop {
+    black_box(bench_doc(3000)) |> ignore
+  }
+}
+
+bench "flex layout 42k nodes cold" {
+  let root = bench_doc(3000)
+  bench_loop {
+    compute(black_box(root), width=1280.0, height=800.0)
+  }
+}
+
+bench "flex layout 42k nodes reuse one dirty word" {
+  let root = bench_doc(3000)
+  compute(root, width=1280.0, height=800.0, round=false, reuse=true)
+  let scroller = root.children[0]
+  let line = scroller.children[1500]
+  let run = line.children[1]
+  let word = run.children[4]
+  let mut flip = 0
+  bench_loop {
+    flip = 1 - flip
+    word.style.set_width(if flip == 0 { Dim::Auto } else { Dim::Pt(30.0) })
+    word.dirty = true
+    run.dirty = true
+    line.dirty = true
+    scroller.dirty = true
+    root.dirty = true
+    compute(black_box(root), width=1280.0, height=800.0, round=false, reuse=true)
+  }
+}

@@ -124,7 +124,9 @@ test "perf90: box_of bitwise edge/size fast paths match reference across all Dim
           s.set_border_right(dims[(di + 1) % dims.length()])
           s.set_border_bottom(Dim::Pt(2.0))
           s.set_margin_bottom(dims[(di + 2) % dims.length()])
-          let got_b = box_of(s, cb_w, cb_h, into=Some(got_a))
+          // (filled in again in place, as a node's own box is: box_fill)
+          box_fill(got_a, s, cb_w, cb_h)
+          let got_b = got_a
           let ref_b = perf90_ref_box_of(s, cb_w, cb_h)
           f90_check(got_b.of_cb_w == ref_b.of_cb_w, "b.of_cb_w")
           f90_check(got_b.of_cb_h == ref_b.of_cb_h, "b.of_cb_h")

@@ -6,7 +6,7 @@
 // source_commit: 9c9da56e29dbdff213c7a3c8f038c166f5ee7bee
 // api_map_sha256: none
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 98e14214eea8d4b6e992ceb42cbb735240435886510623df61f1cd7e2b743a46
+// abi-sha256: d875e8c3694a3cb39912f31378e64902d8fcffffff9a2ab0e884fffb632ef6bf
 
 import "mbt_compat"
 
@@ -1113,7 +1113,7 @@ pub fn Node::new() -> Node {
     width: 0.0,
     height: 0.0,
     line: 0,
-    cache: [],
+    cache: no_cache,
     cache_n: 0,
     cache_gen: -1,
     box_cbw: 0.0,
