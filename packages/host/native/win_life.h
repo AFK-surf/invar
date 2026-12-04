@@ -31,6 +31,7 @@
 #include <netioapi.h>
 #include "mini_json.h"  // the menu the app gives (menu_setup)
 #include "hotkey_parse.h"
+#include "single_instance_env.h"
 #include "win_stack.h"
 
 #pragma comment(lib, "dwmapi.lib")
@@ -131,6 +132,17 @@ const wchar_t *mb_win_env(const wchar_t *name) { return app_env(name); }
 static int window_run(void) {
   const WCHAR *w = _wgetenv(L"MBUI_WINDOW");
   return w && *w;
+}
+
+// opt out of single-instance handover (e.g. concurrent CLI/smoke-test runs that keep MBUI_APP_ID)
+static int single_instance_disabled(void) {
+  return mb_single_instance_disabled_w(app_env(L"MBUI_NO_SINGLE_INSTANCE"));
+}
+
+// defer single-instance, AppUserModelID, and log startup from .CRT$XCU to mb_host_run() so CLI
+// subcommands run cleanly without env overrides while GUI launches keep full desktop integration
+static int single_instance_deferred(void) {
+  return mb_single_instance_deferred_w(app_env(L"MBUI_SINGLE_INSTANCE"));
 }
 
 // the window's class, by which the app started again finds the one running (a window of its own's another)
@@ -461,12 +473,15 @@ static int put_away(void) {
 // ---- once for its person ----
 
 static HANDLE single, window_up;
+static int life_single_checked;
 
 // 1: this is the app's one run; else it handed what it was started with to the one that runs (which comes to the
 // front), and ends
 static int life_single(void) {
+  if (life_single_checked) return 1;
+  life_single_checked = 1;
   const WCHAR *id = app_id();
-  if (!*id || window_run()) return 1;
+  if (!*id || window_run() || single_instance_disabled()) return 1;
   WCHAR name[300], up[300];
   _snwprintf(name, 300, L"Local\\mbui %ls", id);
   name[299] = 0;
@@ -586,16 +601,24 @@ static void life_logs(void) {
   logs_begin(dir, life_logs_tick, life_perf_written);
 }
 
-// As the program starts, before main (the C runtime's initializers, .CRT$XCU): its console, whether it is the app's
-// one run (else it has handed over, and ends here), its identity, its log files.
-static void __cdecl life_begin(void) {
-  life_console();
+static int life_started;
+
+static void life_ensure_started(void) {
+  if (life_started) return;
+  life_started = 1;
   if (!life_single()) {
     fflush(stdout);
     ExitProcess(0);
   }
   life_identity();
   life_logs();
+}
+
+// As the program starts, before main (the C runtime's initializers, .CRT$XCU): its console, and unless
+// MBUI_SINGLE_INSTANCE=gui defers GUI lifecycle to mb_host_run(), its single-instance handover, identity, and logs.
+static void __cdecl life_begin(void) {
+  life_console();
+  if (!single_instance_deferred()) life_ensure_started();
 }
 // (named outside the file and asked for by the link: nothing refers to it, and an optimizer would drop it)
 #pragma section(".CRT$XCU", read)

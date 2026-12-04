@@ -1,6 +1,8 @@
 // Shared desktop global hotkey accelerator parser (macOS Carbon & Win32 RegisterHotKey).
-// Parses strings like "CmdOrCtrl+Shift+Space", "Alt+K", "Ctrl+Alt+1", "Super+P" into
+// Parses strings like "CmdOrCtrl+Shift+Space", "Alt+,", "Ctrl+Alt+1", "Super+P" into
 // canonical modifier bits and key ids, rejecting bare keys (no modifier) or unknown tokens.
+// Note: punctuation keys map to physical US ANSI keycodes (kVK_ANSI_*) on macOS Carbon and
+// layout-dependent virtual keys (VK_OEM_*) on Win32, matching standard accelerator conventions.
 #ifndef MB_HOTKEY_PARSE_H
 #define MB_HOTKEY_PARSE_H
 #include <ctype.h>
@@ -17,7 +19,8 @@ enum {
 
 enum {
   MB_HK_KEY_NONE = 0,
-  // '0'..'9' (48..57) and 'A'..'Z' (65..90) use their ASCII codes directly.
+  // '0'..'9' (48..57), 'A'..'Z' (65..90), and US ANSI punctuation (, . / ; ' [ ] \ ` - =)
+  // use their ASCII codes directly.
   MB_HK_KEY_F1 = 256,
   MB_HK_KEY_F2,
   MB_HK_KEY_F3,
@@ -38,6 +41,8 @@ enum {
   MB_HK_KEY_DOWN,
   MB_HK_KEY_LEFT,
   MB_HK_KEY_RIGHT,
+  MB_HK_KEY_BACKSPACE,
+  MB_HK_KEY_DELETE,
 };
 
 typedef struct mb_hotkey_spec {
@@ -72,7 +77,22 @@ static int mb_hk_parse_key(const char *tok, size_t n) {
     if (c >= 'a' && c <= 'z') return (int)(c - 'a' + 'A');
     if (c >= 'A' && c <= 'Z') return (int)c;
     if (c >= '0' && c <= '9') return (int)c;
-    return MB_HK_KEY_NONE;
+    switch (c) {
+      case ',':
+      case '.':
+      case '/':
+      case ';':
+      case '\'':
+      case '[':
+      case ']':
+      case '\\':
+      case '`':
+      case '-':
+      case '=':
+        return (int)c;
+      default:
+        return MB_HK_KEY_NONE;
+    }
   }
   if (n >= 2 && n <= 3 && (tok[0] == 'F' || tok[0] == 'f')) {
     int num = 0;
@@ -91,6 +111,19 @@ static int mb_hk_parse_key(const char *tok, size_t n) {
   if (mb_hk_ieq(tok, n, "Down")) return MB_HK_KEY_DOWN;
   if (mb_hk_ieq(tok, n, "Left")) return MB_HK_KEY_LEFT;
   if (mb_hk_ieq(tok, n, "Right")) return MB_HK_KEY_RIGHT;
+  if (mb_hk_ieq(tok, n, "Backspace")) return MB_HK_KEY_BACKSPACE;
+  if (mb_hk_ieq(tok, n, "Delete") || mb_hk_ieq(tok, n, "Del")) return MB_HK_KEY_DELETE;
+  if (mb_hk_ieq(tok, n, "Comma")) return ',';
+  if (mb_hk_ieq(tok, n, "Period")) return '.';
+  if (mb_hk_ieq(tok, n, "Slash")) return '/';
+  if (mb_hk_ieq(tok, n, "Semicolon")) return ';';
+  if (mb_hk_ieq(tok, n, "Quote")) return '\'';
+  if (mb_hk_ieq(tok, n, "LeftBracket") || mb_hk_ieq(tok, n, "BracketLeft")) return '[';
+  if (mb_hk_ieq(tok, n, "RightBracket") || mb_hk_ieq(tok, n, "BracketRight")) return ']';
+  if (mb_hk_ieq(tok, n, "Backslash")) return '\\';
+  if (mb_hk_ieq(tok, n, "Backquote") || mb_hk_ieq(tok, n, "Grave")) return '`';
+  if (mb_hk_ieq(tok, n, "Minus")) return '-';
+  if (mb_hk_ieq(tok, n, "Equal") || mb_hk_ieq(tok, n, "Equals")) return '=';
   return MB_HK_KEY_NONE;
 }
 
@@ -187,14 +220,27 @@ static inline int mb_hotkey_mac_keycode(int key) {
   if (key >= '0' && key <= '9') return digit_vk[key - '0'];
   if (key >= MB_HK_KEY_F1 && key <= MB_HK_KEY_F12) return fn_vk[key - MB_HK_KEY_F1];
   switch (key) {
-    case MB_HK_KEY_SPACE:  return 0x31;
-    case MB_HK_KEY_ENTER:  return 0x24;
-    case MB_HK_KEY_TAB:    return 0x30;
-    case MB_HK_KEY_ESCAPE: return 0x35;
-    case MB_HK_KEY_LEFT:   return 0x7B;
-    case MB_HK_KEY_RIGHT:  return 0x7C;
-    case MB_HK_KEY_DOWN:   return 0x7D;
-    case MB_HK_KEY_UP:     return 0x7E;
+    case MB_HK_KEY_SPACE:     return 0x31;
+    case MB_HK_KEY_ENTER:     return 0x24;
+    case MB_HK_KEY_TAB:       return 0x30;
+    case MB_HK_KEY_ESCAPE:    return 0x35;
+    case MB_HK_KEY_LEFT:      return 0x7B;
+    case MB_HK_KEY_RIGHT:     return 0x7C;
+    case MB_HK_KEY_DOWN:      return 0x7D;
+    case MB_HK_KEY_UP:        return 0x7E;
+    case MB_HK_KEY_BACKSPACE: return 0x33;
+    case MB_HK_KEY_DELETE:    return 0x75;
+    case ',':                 return 0x2B;
+    case '.':                 return 0x2F;
+    case '/':                 return 0x2C;
+    case ';':                 return 0x29;
+    case '\'':                return 0x27;
+    case '[':                 return 0x21;
+    case ']':                 return 0x1E;
+    case '\\':                return 0x2A;
+    case '`':                 return 0x32;
+    case '-':                 return 0x1B;
+    case '=':                 return 0x18;
     default: return -1;
   }
 }
@@ -215,14 +261,27 @@ static inline int mb_hotkey_win_vk(int key) {
   if (key >= '0' && key <= '9') return key;
   if (key >= MB_HK_KEY_F1 && key <= MB_HK_KEY_F12) return 0x70 + (key - MB_HK_KEY_F1);
   switch (key) {
-    case MB_HK_KEY_SPACE:  return 0x20;
-    case MB_HK_KEY_ENTER:  return 0x0D;
-    case MB_HK_KEY_TAB:    return 0x09;
-    case MB_HK_KEY_ESCAPE: return 0x1B;
-    case MB_HK_KEY_LEFT:   return 0x25;
-    case MB_HK_KEY_UP:     return 0x26;
-    case MB_HK_KEY_RIGHT:  return 0x27;
-    case MB_HK_KEY_DOWN:   return 0x28;
+    case MB_HK_KEY_SPACE:     return 0x20;
+    case MB_HK_KEY_ENTER:     return 0x0D;
+    case MB_HK_KEY_TAB:       return 0x09;
+    case MB_HK_KEY_ESCAPE:    return 0x1B;
+    case MB_HK_KEY_LEFT:      return 0x25;
+    case MB_HK_KEY_UP:        return 0x26;
+    case MB_HK_KEY_RIGHT:     return 0x27;
+    case MB_HK_KEY_DOWN:      return 0x28;
+    case MB_HK_KEY_BACKSPACE: return 0x08;
+    case MB_HK_KEY_DELETE:    return 0x2E;
+    case ',':                 return 0xBC;
+    case '.':                 return 0xBE;
+    case '/':                 return 0xBF;
+    case ';':                 return 0xBA;
+    case '\'':                return 0xDE;
+    case '[':                 return 0xDB;
+    case ']':                 return 0xDD;
+    case '\\':                return 0xDC;
+    case '`':                 return 0xC0;
+    case '-':                 return 0xBD;
+    case '=':                 return 0xBB;
     default: return -1;
   }
 }

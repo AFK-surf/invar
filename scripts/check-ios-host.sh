@@ -319,10 +319,13 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
         -lm -o "$OUT_DIR/raw_premul_test"
     fi
     "$OUT_DIR/raw_premul_test"
-    # (glass_damage.h: a header's worth, built each time, too small to cache)
+    # (glass_damage.h & hotkey_parse.h / single_instance_env.h: tiny headers, built each time)
     cc -Wall -Wextra -Werror -O2 -Ipackages/host/native packages/host/tests/glass_damage_test.c \
       -lm -o "$OUT_DIR/glass_damage_test"
     "$OUT_DIR/glass_damage_test"
+    cc -Wall -Wextra -Werror -O2 -Ipackages/host/native packages/host/tests/hotkey_and_single_instance_test.c \
+      -o "$OUT_DIR/hotkey_and_single_instance_test"
+    "$OUT_DIR/hotkey_and_single_instance_test"
   ) > "$TEST_LOG_DIR/raw-premul.log" 2>&1 &
   PID_PREMUL=$!
 

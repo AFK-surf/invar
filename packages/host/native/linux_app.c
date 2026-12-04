@@ -1354,7 +1354,8 @@ void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointe
   if (!getenv("MBUI_MACHINE")) setenv("MBUI_MACHINE", g_get_host_name(), 0);
   setlocale(LC_ALL, "");
   // its icon's name its id (MBUI_APP_ID, as its desktop entry runs it: the Linux install script), which the
-  // desktop knows its window by too (life_begin)
+  // desktop knows its window by too (life_begin); when MBUI_SINGLE_INSTANCE=gui deferred registration, run it now.
+  life_ensure_single();
   gtk_init();
   if (*app_id()) gtk_window_set_default_icon_name(app_id());
   GtkSettings *gs = gtk_settings_get_default();
