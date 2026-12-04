@@ -5795,32 +5795,52 @@ void main() {
     if (shaderF16Ok === null) {
       shaderF16Ok = !!gl.getExtension('EXT_color_buffer_float');
     }
-    const wantF16 = ((flags & 1) !== 0) && shaderF16Ok;
     let L = layers.get(targetLayerId);
-    if (!L || L.w !== physW || L.h !== physH || L.isF16 !== wantF16) {
+    const resized = !L || L.w !== physW || L.h !== physH;
+    const f16Oom = !resized && !!L.f16Oom;
+    const wantF16 = ((flags & 1) !== 0) && shaderF16Ok && !f16Oom;
+    if (resized || L.isF16 !== wantF16) {
       if (L) {
         if (L.fb) gl.deleteFramebuffer(L.fb);
         if (L.tex) gl.deleteTexture(L.tex);
       }
       let useF16 = wantF16;
+      let hitF16Oom = false;
       let tex = null, fb = null;
       if (useF16) {
+        while (gl.getError() !== gl.NO_ERROR) {}
         tex = gl.createTexture();
         gl.bindTexture(gl.TEXTURE_2D, tex);
         gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA16F, physW, physH);
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-        fb = gl.createFramebuffer();
-        gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
-        gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
-        if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) {
-          gl.deleteFramebuffer(fb);
-          gl.deleteTexture(tex);
+        let sawOom = false, sawErr = false, e;
+        while ((e = gl.getError()) !== gl.NO_ERROR) {
+          if (e === gl.OUT_OF_MEMORY) sawOom = true;
+          else sawErr = true;
+        }
+        let status = gl.FRAMEBUFFER_UNSUPPORTED;
+        if (!sawOom && !sawErr) {
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+          fb = gl.createFramebuffer();
+          gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
+          gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+          while ((e = gl.getError()) !== gl.NO_ERROR) {
+            if (e === gl.OUT_OF_MEMORY) sawOom = true;
+            else sawErr = true;
+          }
+          if (!sawOom && !sawErr) status = gl.checkFramebufferStatus(gl.FRAMEBUFFER);
+        }
+        if (sawOom || sawErr || status !== gl.FRAMEBUFFER_COMPLETE) {
+          if (fb) gl.deleteFramebuffer(fb);
+          if (tex) gl.deleteTexture(tex);
           tex = null; fb = null;
           useF16 = false;
-          shaderF16Ok = false;
+          // Transient OUT_OF_MEMORY sticks per-layer until resize without poisoning other layers.
+          if (sawOom && !sawErr) hitF16Oom = true;
+          else shaderF16Ok = false;
+          while (gl.getError() !== gl.NO_ERROR) {}
         }
       }
       if (!tex) {
@@ -5841,7 +5861,7 @@ void main() {
           return 0;
         }
       }
-      L = { tex, fb, w: physW, h: physH, isF16: useF16 };
+      L = { tex, fb, w: physW, h: physH, isF16: useF16, f16Oom: hitF16Oom };
       layers.set(targetLayerId, L);
     }
 

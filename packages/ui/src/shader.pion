@@ -120,12 +120,14 @@ pub fn shader_clear_all() -> Unit {
     shader_target_ids.clear()
     shader_target_windows.clear()
     for id in ids {
+      clear_layer_tex_rev(hostapi::layer_tex_base + id)
       hostapi::layer_destroy(id)
     }
     for k in keys {
       snapshot_notify_gone(k)
     }
   }
+  pending_window_dirty_tids.clear()
 }
 
 /// Destroy live shader targets bound to window `wid` (called on `window_gone`).
@@ -158,6 +160,7 @@ fn shader_clear_window(wid : Int) -> Unit {
     shader_target_windows.remove(k)
   }
   for id in ids {
+    clear_layer_tex_rev(hostapi::layer_tex_base + id)
     hostapi::layer_destroy(id)
   }
   for k in keys {
@@ -582,6 +585,7 @@ pub fn ShaderTarget::destroy(self : ShaderTarget) -> Unit {
     shader_target_entries.remove(key)
     shader_target_ids.remove(key)
     shader_target_windows.remove(key)
+    clear_layer_tex_rev(hostapi::layer_tex_base + id)
     hostapi::layer_destroy(id)
     snapshot_notify_gone(key)
   }
@@ -677,7 +681,13 @@ pub fn CustomShader::run(
     target.rev_sig.set(target.rev_n)
     let key = shader_target_src_prefix + target.lid.to_string()
     shader_target_notify_changed(key)
-    damage_known.push((0.0, 0.0, 1.0e9, 1.0e9))
+    let tid = hostapi::layer_tex_base + target.lid
+    bump_layer_tex_rev(tid)
+    let owner_wid = match shader_target_windows.get(key) {
+      Some(w) => w
+      Option::None => window_now.now
+    }
+    mark_window_tex_dirty(owner_wid, tid)
   }
   ok
 }

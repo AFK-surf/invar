@@ -271,3 +271,245 @@ test "shader_view_emits_kind4_layer_and_unmount_cleans_up" {
   sh_check(hostapi::shader_create(99, "m", "g", "h") && restored_calls[0] == 1, "Tester::dispose restores pre-existing shader hooks")
   hostapi::reset_shader_hooks()
 }
+
+test "shader_run_emits_scoped_partial_damage_instead_of_full_window" {
+  shader_clear_all()
+  let ready = signals::signal(false)
+  let sh_ref : Array[Option[CustomShader]] = [None]
+  let tgt_ref : Array[Option[ShaderTarget]] = [None]
+  let hidden_tgt_ref : Array[Option[ShaderTarget]] = [None]
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.width(view::Live::Is(Some(800.0))).height(view::Live::Is(Some(600.0))).show(
+        fn() { ready.get() },
+        fn(p : view::View) {
+          let _ = p.width(view::Live::Is(Some(800.0))).height(view::Live::Is(Some(600.0))).box(fn(card : view::View) {
+            let sh = match CustomShader::compile(ShaderSource::portable("vec4 invar_frag(vec2 uv) { return vec4(uv, 0.0, 1.0); }")) {
+              Some(s) => s
+              None => panic("compile failed")
+            }
+            let tgt = ShaderTarget::new(100, 80)
+            let hidden = ShaderTarget::new(100, 80)
+            sh.bind(card)
+            tgt.bind(card)
+            hidden.bind(card)
+            sh_ref[0] = Some(sh)
+            tgt_ref[0] = Some(tgt)
+            hidden_tgt_ref[0] = Some(hidden)
+            let _ = shader_view(card.width(view::Live::Is(Some(100.0))).height(view::Live::Is(Some(80.0))), tgt)
+          })
+        },
+      )
+    },
+    w=800.0,
+    h=600.0,
+  )
+  let ext = hostapi::HostExt::noop()
+  ext.layer_supported = fn() -> Bool { true }
+  hostapi::set_host_ext(ext)
+  hostapi::set_shader_hooks(
+    fn(_id : Int, _m : String, _g : String, _h : String) -> Bool { true },
+    fn(_id : Int) -> Unit { () },
+    fn(_sid : Int, _lid : Int, _pw : Int, _ph : Int, _u : FixedArray[Double], _nu : Int, _tids : FixedArray[Int], _nt : Int, _flags : Int) -> Bool { true },
+  )
+  // Frame 1: mount shader card.
+  ready.set(true)
+  t.frame()
+  // Frame 2: steady idle present -> 0% damage share.
+  t.frame()
+  sh_check(presented_share.v == 0.0, "steady idle frame must have 0 damage share")
+
+  let sh = match sh_ref[0] { Some(s) => s, None => panic("missing shader") }
+  let tgt = match tgt_ref[0] { Some(x) => x, None => panic("missing target") }
+  let hidden = match hidden_tgt_ref[0] { Some(x) => x, None => panic("missing hidden target") }
+
+  // Frame 3: run shader on visible 100x80 card inside 800x600 window (~1.7% area, well under 10%, NOT full 1.0).
+  sh_check(sh.run(tgt), "visible shader run succeeds")
+  t.frame()
+  sh_check(
+    presented_share.v > 0.0 && presented_share.v < 0.1,
+    "expected scoped partial damage (0 < share < 0.1) for 100x80 shader card on 800x600 window, got \{presented_share.v}",
+  )
+
+  // Frame 4: run shader on unmounted target -> 0% damage share (no repaint).
+  sh_check(sh.run(hidden), "unmounted shader run succeeds")
+  t.frame()
+  sh_check(
+    presented_share.v == 0.0,
+    "expected 0 damage share when unmounted shader target runs, got \{presented_share.v}",
+  )
+
+  // Constant parity guard between damage::layer_tex_base and hostapi::layer_tex_base.
+  sh_check(
+    damage::layer_tex_base == hostapi::layer_tex_base.to_double(),
+    "damage::layer_tex_base must match hostapi::layer_tex_base",
+  )
+
+  t.dispose()
+}
+
+test "shader_view_inside_perspective_3d_propagates_scoped_damage_and_skips_idle_renders" {
+  shader_clear_all()
+  let sh_ref : Array[Option[CustomShader]] = [None]
+  let tgt_ref : Array[Option[ShaderTarget]] = [None]
+  let renders : Array[Int] = []
+  let ready = signals::signal(false)
+  let ry = signals::signal(0.5)
+  let bf_vis = signals::signal(true)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.width(view::Live::Is(Some(800.0))).height(view::Live::Is(Some(600.0))).show(
+        fn() { ready.get() },
+        fn(outer : view::View) {
+          let _ = outer.over_xy(40.0, 30.0).width(view::Live::Is(Some(120.0))).height(view::Live::Is(Some(100.0)))
+          perspective_3d(outer, fn() { Perspective3D::of(rotate_y=ry.get(), perspective=500.0, backface_visible=bf_vis.get()) })
+          let _ = outer.box(fn(card : view::View) {
+            let _ = card.over_xy(10.0, 10.0).width(view::Live::Is(Some(100.0))).height(view::Live::Is(Some(80.0)))
+            perspective_3d(card, fn() { Perspective3D::of(rotate_x=0.3, perspective=500.0) })
+            let sh = match CustomShader::compile(ShaderSource::portable("vec4 invar_frag(vec2 uv) { return vec4(uv, 0.0, 1.0); }")) {
+              Some(s) => s
+              None => panic("compile failed")
+            }
+            let tgt = ShaderTarget::new(100, 80)
+            sh.bind(card)
+            tgt.bind(card)
+            sh_ref[0] = Some(sh)
+            tgt_ref[0] = Some(tgt)
+            let _ = card.box(fn(inner : view::View) {
+              let _ = shader_view(inner.width(view::Live::Is(Some(100.0))).height(view::Live::Is(Some(80.0))), tgt)
+            })
+          })
+        },
+      )
+    },
+    w=800.0,
+    h=600.0,
+  )
+  let ext = hostapi::host_ext()
+  ext.layer_supported = fn() -> Bool { true }
+  ext.layer_render = fn(id, _pw, _ph, _sc, _inst, _cnt) {
+    renders.push(id)
+    true
+  }
+  hostapi::set_shader_hooks(
+    fn(_id : Int, _m : String, _g : String, _h : String) -> Bool { true },
+    fn(_id : Int) -> Unit { () },
+    fn(_sid : Int, _lid : Int, _pw : Int, _ph : Int, _u : FixedArray[Double], _nu : Int, _tids : FixedArray[Int], _nt : Int, _flags : Int) -> Bool { true },
+  )
+  ready.set(true)
+  t.frame()
+  // Idle frames: neither inner nor outer perspective layer should re-render and damage share must be 0.
+  let r_idle0 = renders.length()
+  t.frame()
+  sh_check(renders.length() == r_idle0, "idle frame must not re-render nested perspective_3d layers with unchanged shader")
+  sh_check(presented_share.v == 0.0, "idle frame with perspective_3d + shader_view must emit 0 damage share")
+
+  let sh = match sh_ref[0] { Some(s) => s, None => panic("missing shader") }
+  let tgt = match tgt_ref[0] { Some(x) => x, None => panic("missing target") }
+
+  // Run shader -> must re-render both inner & outer perspective layers AND emit scoped partial damage (< 0.1).
+  sh_check(sh.run(tgt), "shader run inside nested perspective_3d succeeds")
+  let r_before_run = renders.length()
+  t.frame()
+  sh_check(renders.length() == r_before_run + 2, "shader run must re-render both inner and outer perspective layers")
+  sh_check(
+    presented_share.v > 0.0 && presented_share.v < 0.1,
+    "expected scoped partial damage (0 < share < 0.1) for perspective_3d shader card, got \{presented_share.v}",
+  )
+
+  // Next idle frame must return to 0 layer_renders and 0 damage share.
+  let r_post = renders.length()
+  t.frame()
+  sh_check(renders.length() == r_post && presented_share.v == 0.0, "post-run idle frame must settle back to 0 renders and 0 damage")
+
+  // Backface-culled card updated by shader while hidden, then flipped back -> must re-render fresh on reappear.
+  bf_vis.set(false)
+  ry.set(2.2)
+  t.frame()
+  sh_check(sh.run(tgt), "shader run while perspective_3d is backface-culled succeeds")
+  t.frame()
+  let r_reappear = renders.length()
+  ry.set(0.5)
+  t.frame()
+  sh_check(renders.length() > r_reappear, "returning from backface cull after shader run must re-render fresh layer")
+  sh_check(presented_share.v > 0.0, "returning from backface cull must repaint card region")
+
+  t.dispose()
+}
+
+test "shader_run_routes_dirty_tex_to_owning_window_without_leaking_to_other_windows" {
+  shader_clear_all()
+  let sh_ref : Array[Option[CustomShader]] = [None]
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.width(view::Live::Is(Some(800.0))).height(view::Live::Is(Some(600.0))).ground(view::Live::Is(rgba(16, 18, 24, 255)))
+    },
+    w=800.0,
+    h=600.0,
+  )
+  let ext = hostapi::host_ext()
+  ext.layer_supported = fn() -> Bool { true }
+  hostapi::set_shader_hooks(
+    fn(_id : Int, _m : String, _g : String, _h : String) -> Bool { true },
+    fn(_id : Int) -> Unit { () },
+    fn(_sid : Int, _lid : Int, _pw : Int, _ph : Int, _u : FixedArray[Double], _nu : Int, _tids : FixedArray[Int], _nt : Int, _flags : Int) -> Bool { true },
+  )
+  let sh = match CustomShader::compile(ShaderSource::portable("vec4 invar_frag(vec2 uv) { return vec4(uv, 0.0, 1.0); }")) {
+    Some(s) => s
+    None => panic("compile failed")
+  }
+  sh_ref[0] = Some(sh)
+  t.frame()
+  t.frame()
+  sh_check(presented_share.v == 0.0, "window 0 idle frame is 0")
+
+  // Create a ShaderTarget in secondary window 2 and present a frame referencing it there.
+  windows_beside.set(2, "aux")
+  window_use(2)
+  window_put_in(2) |> ignore
+  let tgt2 = ShaderTarget::new(100, 80)
+  let w2_frame = FixedArray::make(2 * inst_size, 0.0)
+  w2_frame[2] = 800.0; w2_frame[3] = 600.0; w2_frame[11] = 1.0; w2_frame[18] = 1.0e9; w2_frame[19] = 1.0e9
+  w2_frame[inst_size + 0] = 50.0; w2_frame[inst_size + 1] = 60.0
+  w2_frame[inst_size + 2] = 100.0; w2_frame[inst_size + 3] = 80.0
+  w2_frame[inst_size + 5] = 4.0; w2_frame[inst_size + 11] = 1.0
+  w2_frame[inst_size + 18] = 1.0e9; w2_frame[inst_size + 19] = 1.0e9
+  w2_frame[inst_size + 20] = tgt2.texture_id().to_double()
+  let _ = presented.next(w2_frame, 2, 800.0, 600.0, 1.0, 0.0, 0.0, 0.0)
+  let w2_idle = presented.next(w2_frame, 2, 800.0, 600.0, 1.0, 0.0, 0.0, 0.0)
+  sh_check(w2_idle.length() == 0, "window 2 steady frame must have 0 dirty rects")
+
+  // Switch back to window 0 and run shader into window 2's target.
+  window_put_in(0) |> ignore
+  // Capture window 0's steady baseline frame without ticking window 2.
+  let w0_frame = FixedArray::make(2 * inst_size, 0.0)
+  w0_frame[2] = 800.0; w0_frame[3] = 600.0; w0_frame[11] = 1.0; w0_frame[18] = 1.0e9; w0_frame[19] = 1.0e9
+  w0_frame[inst_size + 0] = 20.0; w0_frame[inst_size + 1] = 20.0
+  w0_frame[inst_size + 2] = 100.0; w0_frame[inst_size + 3] = 80.0
+  w0_frame[inst_size + 5] = 4.0; w0_frame[inst_size + 11] = 1.0
+  w0_frame[inst_size + 18] = 1.0e9; w0_frame[inst_size + 19] = 1.0e9
+  w0_frame[inst_size + 20] = tgt2.texture_id().to_double()
+  let _ = presented.next(w0_frame, 2, 800.0, 600.0, 1.0, 0.0, 0.0, 0.0)
+  sh_check(presented.next(w0_frame, 2, 800.0, 600.0, 1.0, 0.0, 0.0, 0.0).length() == 0, "window 0 steady frame must be 0")
+
+  sh_check(sh.run(tgt2), "cross-window shader run succeeds")
+  // Window 0 must NOT receive window 2's dirty tid even if it checks presented.next.
+  let w0_after = presented.next(w0_frame, 2, 800.0, 600.0, 1.0, 0.0, 0.0, 0.0)
+  sh_check(w0_after.length() == 0, "running window 2's shader target must not dirty window 0 (got \{w0_after.length()})")
+
+  // Switch back to window 2 -> queued dirty tid must drain and produce ONLY tgt2's scoped rect.
+  window_put_in(2) |> ignore
+  let w2_dirty = presented.next(w2_frame, 2, 800.0, 600.0, 1.0, 0.0, 0.0, 0.0)
+  sh_check(w2_dirty.length() == 1, "window 2 must drain queued dirty tid into 1 scoped rect (got len=\{w2_dirty.length()})")
+  sh_check(
+    w2_dirty[0].2 > 0.0 && w2_dirty[0].2 < 120.0 && w2_dirty[0].3 > 0.0 && w2_dirty[0].3 < 100.0,
+    "window 2 dirty rect must be scoped to tgt2 (got (\{w2_dirty[0].0}, \{w2_dirty[0].1}, \{w2_dirty[0].2}, \{w2_dirty[0].3}))",
+  )
+  sh_check(presented.next(w2_frame, 2, 800.0, 600.0, 1.0, 0.0, 0.0, 0.0).length() == 0, "window 2 settles to 0 dirty rects after draining")
+
+  window_put_in(0) |> ignore
+  window_gone(2)
+  tgt2.destroy()
+  sh.destroy()
+  t.dispose()
+}

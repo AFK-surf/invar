@@ -14,9 +14,10 @@ const source = readFileSync(new URL('../web/host.js', import.meta.url), 'utf8');
 const VERTEX_SHADER = 0x8b31;
 const FRAGMENT_SHADER = 0x8b30;
 
-function makeMockGl({ parallel, failLink = null }) {
+function makeMockGl({ parallel, failLink = null, f16 = null }) {
   let nextId = 1;
   let lost = false;
+  let queuedErr = 0;
   const ops = [];
   const shaderSrc = new Map();
   const progShaders = new Map();
@@ -32,8 +33,13 @@ function makeMockGl({ parallel, failLink = null }) {
       COMPILE_STATUS: 0x8b81,
       LINK_STATUS: 0x8b82,
       NO_ERROR: 0,
+      OUT_OF_MEMORY: 0x0505,
+      INVALID_ENUM: 0x0500,
+      RGBA8: 0x8058,
+      RGBA16F: 0x881a,
       MAX_TEXTURE_SIZE: 0x0d33,
       FRAMEBUFFER_COMPLETE: 0x8cd5,
+      FRAMEBUFFER_UNSUPPORTED: 0x8cdd,
       FRAMEBUFFER_BINDING: 0x8ca6,
     },
     {
@@ -43,11 +49,23 @@ function makeMockGl({ parallel, failLink = null }) {
           return (ext) => {
             if (ext === 'KHR_parallel_shader_compile') return parallel ? { COMPLETION_STATUS_KHR: 0x91b1 } : null;
             if (ext === 'WEBGL_lose_context') return { loseContext() {}, restoreContext() {} };
+            if (ext === 'EXT_color_buffer_float') return f16 ? {} : null;
             return null;
           };
         }
         if (name === 'isContextLost') return () => lost;
-        if (name === 'getError') return () => 0;
+        if (name === 'getError') return () => { const e = queuedErr; queuedErr = 0; return e; };
+        if (name === 'texStorage2D') {
+          return (_t, _l, fmt) => {
+            if (!f16) return;
+            if (fmt === target.RGBA16F) {
+              f16.f16Calls++;
+              if (f16.err) queuedErr = f16.err;
+            } else if (fmt === target.RGBA8) {
+              f16.rgba8Calls++;
+            }
+          };
+        }
         if (name === 'getParameter') return (p) => (p === 0x0d33 ? 4096 : null);
         if (name === 'checkFramebufferStatus') return () => 0x8cd5;
         if (name === 'createShader') {
@@ -107,7 +125,7 @@ function makeMockGl({ parallel, failLink = null }) {
   };
 }
 
-function makeBrowser({ parallel = true, webdriver = false, search = '', failLink = null, onFrame = null } = {}) {
+function makeBrowser({ parallel = true, webdriver = false, search = '', failLink = null, onFrame = null, f16 = null } = {}) {
   const element = () => ({
     style: {},
     attributes: [],
@@ -118,7 +136,7 @@ function makeBrowser({ parallel = true, webdriver = false, search = '', failLink
     addEventListener(name, f) { this.listeners.set(name, [...(this.listeners.get(name) || []), f]); },
     dispatch(name, e = {}) { for (const f of this.listeners.get(name) || []) f(e); },
   });
-  const main = makeMockGl({ parallel, failLink });
+  const main = makeMockGl({ parallel, failLink, f16 });
   const canvas = {
     ...element(),
     width: 0,
@@ -459,4 +477,48 @@ test('a failed link says its program\'s and shader\'s logs and lets go of both; 
   await flushMicrotasks();
   for (const id of brief.gl.createdProgs) assert.ok(brief.gl.deletedProgs.has(id), `program ${id} deleted on early close`);
   for (const id of brief.gl.createdShaders) assert.ok(brief.gl.deletedShaders.has(id), `shader ${id} deleted on early close`);
+});
+
+test('H.shaderRun transient OUT_OF_MEMORY sticks per-layer until resize without poisoning other layers', () => {
+  const f16 = { err: 0, f16Calls: 0, rgba8Calls: 0 };
+  const b = makeBrowser({ parallel: false, f16 });
+  assert.equal(b.H.shaderCreate(1, 'vec4 invar_frag(vec2 uv) { return vec4(uv, 0.0, 1.0); }'), 1);
+
+  // 1. Transient OUT_OF_MEMORY on layer 10 -> falls back to RGBA8 once.
+  f16.err = 0x0505;
+  f16.f16Calls = 0; f16.rgba8Calls = 0;
+  assert.equal(b.H.shaderRun(1, 10, 64, 64, new Float32Array(0), 0, new Int32Array(0), 0, 1), 1);
+  assert.equal(f16.f16Calls, 1);
+  assert.equal(f16.rgba8Calls, 1);
+
+  // 2. Repeated run at same size does NOT thrash / reallocate.
+  f16.err = 0;
+  f16.f16Calls = 0; f16.rgba8Calls = 0;
+  assert.equal(b.H.shaderRun(1, 10, 64, 64, new Float32Array(0), 0, new Int32Array(0), 0, 1), 1);
+  assert.equal(f16.f16Calls, 0);
+  assert.equal(f16.rgba8Calls, 0);
+
+  // 3. Another layer 11 still uses RGBA16F (global shaderF16Ok not poisoned).
+  f16.f16Calls = 0; f16.rgba8Calls = 0;
+  assert.equal(b.H.shaderRun(1, 11, 64, 64, new Float32Array(0), 0, new Int32Array(0), 0, 1), 1);
+  assert.equal(f16.f16Calls, 1);
+  assert.equal(f16.rgba8Calls, 0);
+
+  // 4. Resizing layer 10 retries RGBA16F and succeeds.
+  f16.f16Calls = 0; f16.rgba8Calls = 0;
+  assert.equal(b.H.shaderRun(1, 10, 128, 64, new Float32Array(0), 0, new Int32Array(0), 0, 1), 1);
+  assert.equal(f16.f16Calls, 1);
+  assert.equal(f16.rgba8Calls, 0);
+
+  // 5. Permanent INVALID_ENUM disables shaderF16Ok globally.
+  f16.err = 0x0500;
+  f16.f16Calls = 0; f16.rgba8Calls = 0;
+  assert.equal(b.H.shaderRun(1, 12, 64, 64, new Float32Array(0), 0, new Int32Array(0), 0, 1), 1);
+  assert.equal(f16.f16Calls, 1);
+  assert.equal(f16.rgba8Calls, 1);
+  f16.err = 0;
+  f16.f16Calls = 0; f16.rgba8Calls = 0;
+  assert.equal(b.H.shaderRun(1, 12, 96, 64, new Float32Array(0), 0, new Int32Array(0), 0, 1), 1);
+  assert.equal(f16.f16Calls, 0);
+  assert.equal(f16.rgba8Calls, 1);
 });

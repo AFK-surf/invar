@@ -13,6 +13,9 @@ pub let stream_tex_base : Double = 4194304.0
 /// From here on a native view's: a hole it shows through.
 pub let view_tex_base : Double = 8388608.0
 
+/// From here on an offscreen GPU layer / custom shader texture (`MB_LAYER_TEX`).
+pub let layer_tex_base : Double = 12582912.0
+
 /// How far past what an instance says it covers its pixels may reach.
 let reach_pad : Double = 2.0
 
@@ -235,6 +238,9 @@ pub struct Damage {
   mut step_far : Double
   mut step_ink : Double
   mut step_known : Bool
+  /// Offscreen layer / custom-shader texture IDs (`>= layer_tex_base`) whose GPU contents changed
+  /// since the previous presented frame (`Damage::mark_tex_dirty`). Consumed and cleared by `next`.
+  mut dirty_tids : Array[Double]
   scratch_ha : Array[Int64]
   scratch_hb : Array[Int64]
   scratch_sa : Array[Int64]
@@ -308,6 +314,7 @@ pub fn Damage::new() -> Damage {
     step_far: 0.0,
     step_ink: 0.0,
     step_known: false,
+    dirty_tids: [],
     scratch_ha: [],
     scratch_hb: [],
     scratch_sa: [],
@@ -325,6 +332,35 @@ pub fn Damage::new() -> Damage {
 /// The next frame drawn whole, whatever it is.
 pub fn Damage::forget(self : Damage) -> Unit {
   self.has = false
+  self.dirty_tids.clear()
+}
+
+/// Mark offscreen GPU layer / custom-shader texture `tid` (`>= layer_tex_base`) dirty for the next
+/// frame so only instances referencing `tid` (and any overlapping glass/blur layers) are repainted,
+/// instead of invalidating the entire window.
+pub fn Damage::mark_tex_dirty(self : Damage, tid : Int) -> Unit {
+  let td = tid.to_double()
+  if td < layer_tex_base {
+    return
+  }
+  for existing in self.dirty_tids {
+    if existing == td {
+      return
+    }
+  }
+  self.dirty_tids.push(td)
+}
+
+fn is_dirty_tex(dirty_tids : Array[Double], t : Double) -> Bool {
+  if dirty_tids.is_empty() || t < layer_tex_base {
+    return false
+  }
+  for d in dirty_tids {
+    if d == t {
+      return true
+    }
+  }
+  false
 }
 
 /// The parts of the frame `inst` (`count` instances, a window `w` x `h` points at `scale`,
@@ -371,7 +407,7 @@ pub fn Damage::next(
   self.seg_now = -1
   self.step_far = 0.0
   self.step_ink = 0.0
-  self.step_known = track_step && same_frame && known_arr.length() == 0 && !light_changed
+  self.step_known = track_step && same_frame && known_arr.length() == 0 && !light_changed && self.dirty_tids.is_empty()
   self.diff_whole = false
   let out = if same_frame {
     self.changed(inst, count, w, h, known_arr, light_changed)
@@ -380,6 +416,9 @@ pub fn Damage::next(
   }
   let had_stale = self.stale.length() > 0
   self.stale_clear()
+  if !self.dirty_tids.is_empty() {
+    self.dirty_tids.clear()
+  }
   if !(same_frame && !light_changed && out.length() == 0 && count == self.n && self.prev_grouped == groups && !had_stale) {
     self.keep(inst, count, w, h, scale, r, g, b, light_angle, grouped=groups)
   }
@@ -516,7 +555,7 @@ pub fn Damage::moved(
     self.kept_layers = blur_layers(prev, self.kept_seg)
     self.kept_read = true
   }
-  if self.kept_streams {
+  if self.kept_streams || !self.dirty_tids.is_empty() {
     return None
   }
   self.stamp += 1
@@ -1687,10 +1726,11 @@ fn Damage::changed(
   let diffs = self.scratch_diff
   diffs.clear()
   let tail_same = same_tail_into(prev, seg_old, n_old, inst, seg, count, diffs)
+  let dirty_tids = self.dirty_tids
   let same_diff = fn(k_old : Int, k : Int) -> Int {
     let o = k * inst_size
     let t = inst[o + 20]
-    if t >= stream_tex_base && t < view_tex_base {
+    if (t >= stream_tex_base && t < view_tex_base) || is_dirty_tex(dirty_tids, t) {
       return 0
     }
     let diff = pair_diff(prev, k_old, inst, k)
@@ -2166,6 +2206,7 @@ fn Damage::clone_state(self : Damage) -> Damage {
     step_far: self.step_far,
     step_ink: self.step_ink,
     step_known: self.step_known,
+    dirty_tids: self.dirty_tids,
     scratch_ha: [],
     scratch_hb: [],
     scratch_sa: [],
@@ -2245,6 +2286,7 @@ fn Damage::window_put(self : Damage, o : Damage) -> Unit {
   self.step_far = o.step_far
   self.step_ink = o.step_ink
   self.step_known = o.step_known
+  self.dirty_tids = o.dirty_tids
 }
 
 /// Read-only view of the last presented frame (uncompacted instances ready for `hostapi::present` /
