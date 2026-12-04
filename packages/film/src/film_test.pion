@@ -2252,3 +2252,109 @@ test "film_custom_shader_reads_every_input_texture" {
   // r from tex0 (64), g from tex1 (128), b from tex2 (191), all opaque (tex3's red at 1 makes alpha 1)
   film_check(r >= 54 && r <= 74 && g >= 118 && g <= 138 && b >= 181 && b <= 201, "each slot must read its own input: rgb=(\{r},\{g},\{b})")
 }
+
+test "film_frame_snapshot_preserves_ride_groups_and_trailing_content" {
+  // Regression test: when a presented frame contains `kind == 13` retained ride groups
+  // (e.g. a scrollable list / kept subtree on Frame 2+), `Damage::units_of` compacts each
+  // `kind == 13` span into 1 unit in `Damage::prev`. `Damage::last_frame()` must re-expand
+  // those placeholder slots so `ui::capture_frame_snapshot()` -> `hostapi::layer_render` ->
+  // `mb_groups_floats` renders every row inside the ride group AND all content painted after it.
+  host::install()
+  let w = 240.0
+  let h = 220.0
+  let scale = 2.0
+  let tick = signals::signal(0)
+  let show_snap = signals::signal(false)
+  let snap_key = signals::signal("")
+  let snap_hold : Array[ui::FrameSnapshot] = []
+  let build = fn(root : view::View) -> Unit {
+    let _ = root.fill().ground(view::Live::Is(ui::rgba(24, 24, 28, 255)))
+    let _ = root.box(fn(col : view::View) -> Unit {
+      let _ = col.fill().gap(view::Live::Is(6.0)).pad(view::Live::Is(8.0))
+      // 1. Small reactive top badge (causes partial damage on Frame 2 without rebuilding the list)
+      let _ = col.box(fn(b : view::View) -> Unit {
+        let _ = b.width(view::Live::Is(Some(40.0))).height(view::Live::Is(Some(16.0)))
+          .ground(view::Live::By(fn() {
+            if tick.get() == 0 { ui::rgba(220, 40, 40, 255) } else { ui::rgba(240, 180, 30, 255) }
+          }))
+      })
+      // 2. Scrollable `list_reused` of 5 rows (each emits 3 instances so host caches them via
+      //    `hostapi::group_set` and emits `kind == 13` ride-group headers with `span > 1`)
+      let _ = col.list_reused(
+        fn() -> Array[Int] { [0, 1, 2, 3, 4] },
+        fn(row : view::View, _k : () -> Int) -> Unit {
+          let _ = row.width(view::Live::Is(Some(220.0))).height(view::Live::Is(Some(24.0)))
+            .padding(view::Live::Is((2.0, 2.0, 2.0, 2.0)))
+          let _ = row.box(fn(card : view::View) -> Unit {
+            let _ = card.width(view::Live::Is(Some(210.0))).height(view::Live::Is(Some(20.0)))
+              .ground(view::Live::Is(ui::rgba(46, 204, 113, 255)))
+              .edge(view::Live::Is((1.0, ui::rgba(255, 255, 255, 255))))
+            let _ = card.box(fn(dot : view::View) -> Unit {
+              let _ = dot.over_xy(4.0, 4.0).width(view::Live::Is(Some(10.0))).height(view::Live::Is(Some(10.0)))
+                .ground(view::Live::Is(ui::rgba(255, 255, 255, 255)))
+            })
+          })
+        },
+        est=24.0,
+      ).width(view::Live::Is(Some(224.0))).height(view::Live::Is(Some(124.0)))
+      // 3. Trailing bright blue card painted AFTER the ride-group list
+      let _ = col.box(fn(tail : view::View) -> Unit {
+        let _ = tail.width(view::Live::Is(Some(224.0))).height(view::Live::Is(Some(48.0)))
+          .ground(view::Live::Is(ui::rgba(30, 136, 229, 255)))
+      })
+    })
+    // Full-screen overlay showing ONLY the captured snapshot
+    let _ = root.show(
+      fn() { show_snap.get() },
+      fn(ov : view::View) -> Unit {
+        let _ = ov.over(view::Live::Is(true)).fill()
+          .ground(view::Live::Is(ui::rgba(0, 0, 0, 255)))
+          .image(view::Live::By(fn() {
+            let s = snap_key.get()
+            if s == "" { Option::None } else { Some((s, "", 0)) }
+          }))
+      },
+    )
+  }
+
+  film_check(init_offscreen(w, h, scale), "init_offscreen ride-group snapshot test must succeed")
+  let t = native_tester(build, w, h, scale, Option::None, false, -1, true, false, 0.0)
+  // Frame 1: initial draw; Frame 2 & 3: steady-state partial update so ride groups are active (`kind == 13`)
+  t.frame(ms=16.0)
+  tick.set(1)
+  t.frame(ms=16.0)
+  t.frame(ms=16.0)
+
+  let snap = match ui::capture_frame_snapshot() {
+    Some(s) => s
+    Option::None => abort("capture_frame_snapshot must succeed after ride-group frame")
+  }
+  snap_hold.push(snap)
+  snap_key.set(snap.src())
+  show_snap.set(true)
+  t.frame(ms=16.0)
+
+  let out_path = "/tmp/invar_film_snapshot_ride_groups_\{process_id()}.png"
+  film_check(snapshot_tester(t, w, h, scale, true, out_path, false, false), "ride-group snapshot PNG must render")
+  snap.release()
+  t.dispose()
+
+  let px = decode_png_rgba(out_path, (w * scale).to_int(), (h * scale).to_int())
+  let _ = remove_file(out_path)
+  let pw = (w * scale).to_int()
+  let at = fn(xpt : Int, ypt : Int) -> (Int, Int, Int) {
+    let idx = ((ypt * 2) * pw + (xpt * 2)) * 4
+    (px[idx].to_int(), px[idx + 1].to_int(), px[idx + 2].to_int())
+  }
+  // Top badge (tick==1 -> amber ~(240, 180, 30)) at (24, 16)
+  let (br, bg, bb) = at(24, 16)
+  film_check(br >= 210 && bg >= 150 && bb <= 60, "top badge must be captured: rgb=(\{br},\{bg},\{bb})")
+  // Row inside ride-group list (green ~(46..52, 199..204, 89..113)) at (120, 40) and (120, 118)
+  let (r1r, r1g, r1b) = at(120, 40)
+  film_check(r1g >= 180 && r1r <= 80, "first ride-group row must be captured: rgb=(\{r1r},\{r1g},\{r1b})")
+  let (r4r, r4g, r4b) = at(120, 118)
+  film_check(r4g >= 180 && r4r <= 80, "lower ride-group row must be captured: rgb=(\{r4r},\{r4g},\{r4b})")
+  // Trailing blue card painted AFTER the ride-group list (~(30, 136, 229)) at (120, 180)
+  let (tr, tg, tb) = at(120, 180)
+  film_check(tb >= 200 && tg >= 110 && tr <= 60, "trailing blue card after ride-group must be captured: rgb=(\{tr},\{tg},\{tb})")
+}

@@ -211,6 +211,7 @@ pub struct Damage {
   mut stamp : Int
   mut prev_stamp : Int
   mut given_n : Int
+  mut prev_grouped : Bool
   mut heads_at : Array[(Int, Int)]
   mut kept_read : Bool
   mut kept_streams : Bool
@@ -276,6 +277,7 @@ pub fn Damage::new() -> Damage {
     stamp: 0,
     prev_stamp: -1,
     given_n: -1,
+    prev_grouped: false,
     heads_at: [],
     kept_read: false,
     kept_streams: false,
@@ -352,9 +354,10 @@ pub fn Damage::next(
   } else {
     [(0.0, 0.0, -1.0, -1.0)]
   }
+  let had_stale = self.stale.length() > 0
   self.stale_clear()
-  if !(same_frame && !light_changed && out.length() == 0 && count == self.n) {
-    self.keep(inst, count, w, h, scale, r, g, b, light_angle)
+  if !(same_frame && !light_changed && out.length() == 0 && count == self.n && self.prev_grouped == groups && !had_stale) {
+    self.keep(inst, count, w, h, scale, r, g, b, light_angle, grouped=groups)
   }
   out
 }
@@ -656,6 +659,7 @@ fn Damage::keep(
   g : Double,
   b : Double,
   light_angle : Double,
+  grouped~ : Bool = false,
 ) -> Unit {
   let len = count * inst_size
   if self.prev.length() < len {
@@ -672,6 +676,7 @@ fn Damage::keep(
   self.kept_read = false
   self.kept_seg = self.seg_now
   self.n = count
+  self.prev_grouped = grouped
   self.w = w
   self.h = h
   self.scale = scale
@@ -2059,6 +2064,7 @@ fn Damage::clone_state(self : Damage) -> Damage {
     stamp: self.stamp,
     prev_stamp: self.prev_stamp,
     given_n: self.given_n,
+    prev_grouped: self.prev_grouped,
     heads_at: self.heads_at,
     kept_read: self.kept_read,
     kept_streams: self.kept_streams,
@@ -2134,6 +2140,7 @@ fn Damage::window_put(self : Damage, o : Damage) -> Unit {
   self.stamp = o.stamp
   self.prev_stamp = o.prev_stamp
   self.given_n = o.given_n
+  self.prev_grouped = o.prev_grouped
   self.heads_at = o.heads_at
   self.kept_read = o.kept_read
   self.kept_streams = o.kept_streams
@@ -2146,13 +2153,48 @@ fn Damage::window_put(self : Damage, o : Damage) -> Unit {
   self.step_known = o.step_known
 }
 
-/// Read-only view of the last presented frame (`prev` instances, count, logical width/height, pixel scale, clear RGB),
-/// or `None` before the first frame has been presented.
+/// Read-only view of the last presented frame (uncompacted instances ready for `hostapi::present` /
+/// `hostapi::layer_render`, count, logical width/height, pixel scale, clear RGB), or `None` before the
+/// first frame has been presented.
 pub fn Damage::last_frame(
   self : Damage,
 ) -> Option[(FixedArray[Double], Int, Double, Double, Double, Double, Double, Double)] {
   if !self.has || self.w <= 0.0 || self.h <= 0.0 || self.scale <= 0.0 {
     return None
   }
-  Some((self.prev, self.n, self.w, self.h, self.scale, self.r, self.g, self.b))
+  if !self.prev_grouped || self.n <= 0 {
+    return Some((self.prev, self.n, self.w, self.h, self.scale, self.r, self.g, self.b))
+  }
+  // `Damage::units_of` compacts each `kind == 13` ride-group header's `span` slots into 1 unit in `self.prev`.
+  // Re-expand the `span - 1` zero placeholder slots so `mb_groups_floats` expands every group and trailing instance.
+  let mut expanded_n = 0
+  let mut u = 0
+  while u < self.n {
+    let base = u * inst_size
+    if self.prev[base + 5] == 13.0 {
+      let raw_span = self.prev[base + 14].to_int()
+      expanded_n += if raw_span < 1 { 1 } else { raw_span }
+    } else {
+      expanded_n += 1
+    }
+    u += 1
+  }
+  if expanded_n == self.n {
+    return Some((self.prev, self.n, self.w, self.h, self.scale, self.r, self.g, self.b))
+  }
+  let out = make_doubles(expanded_n * inst_size, 0.0)
+  let mut dst = 0
+  let mut u2 = 0
+  while u2 < self.n {
+    let src_base = u2 * inst_size
+    blit_doubles(self.prev, src_base, out, dst * inst_size, inst_size)
+    if self.prev[src_base + 5] == 13.0 {
+      let raw_span = self.prev[src_base + 14].to_int()
+      dst += if raw_span < 1 { 1 } else { raw_span }
+    } else {
+      dst += 1
+    }
+    u2 += 1
+  }
+  Some((out, expanded_n, self.w, self.h, self.scale, self.r, self.g, self.b))
 }

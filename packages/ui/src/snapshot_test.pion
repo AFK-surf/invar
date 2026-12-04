@@ -305,3 +305,60 @@ test "ui: capture_frame_snapshot isolates secondary window close, survives set_v
   snap_check(snapshot_live_count() == 0, "all snapshots released cleanly")
   t.dispose()
 }
+
+test "ui: capture_frame_snapshot forwards expanded kind==13 ride-group placeholder slots to layer_render" {
+  let rendered_counts : Array[Int] = []
+  let rendered_kinds : Array[Int] = []
+  let rendered_tail_y : Array[Double] = []
+  let t = Tester::tree(
+    fn(root : view::View) -> Unit {
+      let _ = root.fill().ground(view::Live::Is(rgba(16, 16, 20, 255)))
+    },
+    w=200.0,
+    h=160.0,
+  )
+  let ext = hostapi::host_ext()
+  ext.layer_render = fn(_id : Int, _pw : Int, _ph : Int, _sc : Double, inst : FixedArray[Double], count : Int) -> Bool {
+    rendered_counts.push(count)
+    rendered_kinds.clear()
+    for i in 0..<count {
+      rendered_kinds.push((inst[i * inst_size + 5] + 0.5).to_int())
+    }
+    if count >= 6 {
+      rendered_tail_y.push(inst[5 * inst_size + 1])
+    }
+    true
+  }
+  ext.layer_destroy = fn(_id : Int) -> Unit { () }
+  t.frame(ms=16.0)
+  // Present a grouped frame: [pre, kind==13 (span=3 -> slots 1..3), post] (given_n = 5, compacted = 3)
+  let g1 = FixedArray::make(3 * inst_size, 0.0)
+  g1[2] = 50.0
+  g1[3] = 20.0
+  g1[11] = 1.0
+  presented.group_set(42, g1, 3)
+  let f = FixedArray::make(5 * inst_size, 0.0)
+  f[2] = 40.0
+  f[3] = 16.0
+  f[11] = 1.0
+  f[1 * inst_size + 5] = 13.0
+  f[1 * inst_size + 12] = 42.0
+  f[1 * inst_size + 14] = 3.0
+  f[4 * inst_size + 1] = 123.0
+  f[4 * inst_size + 2] = 80.0
+  f[4 * inst_size + 3] = 24.0
+  f[4 * inst_size + 11] = 1.0
+  let _ = presented.next(f, 5, 200.0, 160.0, 2.0, 0.05, 0.06, 0.07, groups=true)
+
+  let snap = match capture_frame_snapshot() {
+    Some(s) => s
+    Option::None => abort("capture_frame_snapshot must succeed on grouped frame")
+  }
+  // Instance 0 is the prepended background rect; slots 1..5 are the expanded 5-slot frame
+  // (slot 2 = kind 13 header, slots 3..4 = zero placeholders, slot 5 = trailing rect at y=123).
+  snap_check(rendered_counts.length() == 1 && rendered_counts[0] == 6, "expected 1+5=6 instances handed to layer_render")
+  snap_check(rendered_kinds.length() == 6 && rendered_kinds[2] == 13 && rendered_kinds[3] == 0 && rendered_kinds[4] == 0, "kind==13 placeholder slots must be preserved")
+  snap_check(rendered_tail_y.length() == 1 && rendered_tail_y[0] == 123.0, "trailing rect must remain at slot 5 after kind==13 span")
+  snap.release()
+  t.dispose()
+}
