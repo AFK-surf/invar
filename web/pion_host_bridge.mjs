@@ -1158,19 +1158,11 @@ export function attachHostBridge(rt, perfHooks = {}) {
       const H = host();
       H.glyphPut(key | 0, x | 0, y | 0);
     },
-    mb_web_glyphs_ahead(keysPtr, n) {
-      const H = host();
-      const mem = rt.getMemory();
-      const p = Number(keysPtr);
-      const count = n | 0;
-      if (!H || !H.glyph || !mem || !p || count <= 0) return;
-      // `keysPtr` is a Pion `FixedArray[Int]`'s data: 4-byte compact i32 slots (`fixed_array_data_ptr`).
-      const dv = new DataView(mem.buffer);
-      const tmp = new Float64Array(8);
-      for (let i = 0; i < count; i++) {
-        const key = dv.getInt32(p + i * 4, true);
-        if (key >= 0) H.glyph(key, tmp);
-      }
+    mb_web_glyphs_ahead(_keysPtr, _n) {
+      // Web has no background glyph rasterizer thread (`glyphs_ahead_able() == false`), and
+      // `H.glyph` only keeps a single transient `held` bitmap for an immediately following
+      // `H.glyphPut` without caching across calls. Keep the Wasm import as a no-op (matching
+      // `linux_text.c`) so calling it never runs wasted synchronous main-thread Canvas2D work.
     },
     mb_web_atlas_size(colour) {
       const H = host();

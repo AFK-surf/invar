@@ -585,8 +585,14 @@ fn FakeHost::glyphs_ahead(self : FakeHost, keys : FixedArray[Int], n : Int) -> U
 }
 
 ///|
-fn FakeHost::glyphs_ahead_able(_ : FakeHost) -> Bool {
-  fake_ahead.v is Some(_)
+fn FakeHost::glyphs_ahead_able(self : FakeHost) -> Bool {
+  if fake_ahead.v is Some(_) {
+    return true
+  }
+  match self.live {
+    Some(l) => (l.host.glyphs_ahead_able)()
+    None => false
+  }
 }
 
 ///|

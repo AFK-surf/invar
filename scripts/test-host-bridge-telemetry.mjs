@@ -94,22 +94,18 @@ try {
   assert.deepEqual(allFrames, [6, 6, 6, 6, 6], "onFrame recorded all 5 frames");
   assert.deepEqual(frameTimes, [6, 6, 6, 6, 6], "frameTimes kept all 5 durations");
 
-  // Packed 4-byte FixedArray[Int] stride regression checks placed flush against mem.buffer.byteLength
-  // so any 8-byte stride over-read throws RangeError immediately.
+  // Web has no background glyph rasterizer thread and H.glyph overwrites its single transient `held`
+  // slot without caching, so `mb_web_glyphs_ahead` must be a strict no-op (never calling H.glyph
+  // synchronously on the main thread or reading memory).
   {
     const keys = [0, 17, 42, (1 << 30) | 99, -1, 777];
     const ptr = mem.buffer.byteLength - keys.length * 4;
     const dv = new DataView(mem.buffer);
     for (let i = 0; i < keys.length; i++) dv.setInt32(ptr + i * 4, keys[i], true);
     bridge.mb_web_glyphs_ahead(BigInt(ptr), keys.length);
-    assert.deepEqual(
-      glyphCalls,
-      [0, 17, 42, (1 << 30) | 99, 777],
-      "mb_web_glyphs_ahead must read 4-byte i32 slots including key 0 and odd indices without over-read",
-    );
     bridge.mb_web_glyphs_ahead(BigInt(ptr), 0);
     bridge.mb_web_glyphs_ahead(0n, 4);
-    assert.equal(glyphCalls.length, 5, "mb_web_glyphs_ahead ignores zero count / null ptr");
+    assert.equal(glyphCalls.length, 0, "mb_web_glyphs_ahead must be a no-op and never call H.glyph");
   }
   {
     const tids = [11, 22, 33, 44];

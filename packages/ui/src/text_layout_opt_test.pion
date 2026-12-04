@@ -326,3 +326,33 @@ test "text_runs_into uses pen_x for shifted leading bracket on wrapped line" {
   let second_first = tl.line_start[1]
   debug_assert((runs[1].x0 - (10.0 + tl.pen_x(second_first))).abs() < 1.0e-6, "second line TextRun x0 should use pen_x")
 }
+
+test "glyphs_ahead skips queuing and host dispatch when glyphs_ahead_able is false" {
+  let _t = Tester::new(fn(_) { () }, w=360.0, h=120.0, scale=2.0)
+  let h = hostapi::host()
+  let orig_able = h.glyphs_ahead_able
+  let orig_ahead = h.glyphs_ahead
+  let calls = mbt_compat::ref_new(0)
+  let keys_seen = mbt_compat::ref_new(0)
+  h.glyphs_ahead = fn(_keys : FixedArray[Int], n : Int) -> Unit {
+    calls.v = calls.v + 1
+    keys_seen.v = keys_seen.v + n
+  }
+  // 1. When host does not support background glyph prewarming (Web / Linux), neither shaping nor layout queues keys.
+  h.glyphs_ahead_able = fn() -> Bool { false }
+  text_cache.fresh.clear()
+  glyphs_laid.clear()
+  let _ = layout_text("WebColdGlyphs12345", 15.0, 400, 320.0, false)
+  debug_assert(text_cache.fresh.is_empty(), "shape must not queue fresh glyphs when glyphs_ahead_able is false")
+  debug_assert(glyphs_laid.is_empty(), "layout must not queue laid glyphs when glyphs_ahead_able is false")
+  glyphs_ahead()
+  debug_assert(calls.v == 0 && keys_seen.v == 0, "glyphs_ahead must not dispatch when glyphs_ahead_able is false")
+
+  // 2. Positive control: when glyphs_ahead_able is true, shaping + layout + glyphs_ahead dispatches keys normally.
+  h.glyphs_ahead_able = fn() -> Bool { true }
+  let _ = layout_text("NativeWarmGlyphs67890", 15.0, 400, 320.0, false)
+  glyphs_ahead()
+  h.glyphs_ahead_able = orig_able
+  h.glyphs_ahead = orig_ahead
+  debug_assert(calls.v > 0 && keys_seen.v >= 10, "expected glyphs_ahead dispatch when glyphs_ahead_able is true")
+}
