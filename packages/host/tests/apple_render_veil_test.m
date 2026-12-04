@@ -454,7 +454,7 @@ int main(void) {
       }
     }
 
-    // Wave 3c: kind == 17 hardware perspective-correct textured quad over MB_LAYER_TEX 2x2 checkerboard.
+    // kind == 17 hardware perspective-correct textured quad over MB_LAYER_TEX 2x2 checkerboard.
     // w=(0.75, 1.25, 0.75, 1.25) places true projective seam at x=90pt (vs affine x=80pt): x=82pt must stay RED/BLUE!
     {
       int f0 = failed;

@@ -2204,7 +2204,7 @@ int main(void) {
         }
       }
 
-      // Wave 3c: kind == 17 hardware perspective-correct textured quad over MB_LAYER_TEX 2x2 checkerboard
+      // kind == 17 hardware perspective-correct textured quad over MB_LAYER_TEX 2x2 checkerboard
       // (verifies flip_layer_uvs for kind==17, v_ramp reuse within 14 varyings, projective midpoint x=82pt, r=12 clip).
       {
         int f0 = failed;

@@ -1,9 +1,8 @@
-// Multi-Style Wave 3c: 4-backend GPU 3D perspective-correct textured quad primitive (`kind == 17`),
-// pure-Pion CSS-compatible 3D projection math (`PerspectiveQuad`, `Perspective3D`), automatic reactive
-// subtree-to-layer 3D capture (`ui::perspective_3d`), multi-strip mesh helper (`ui::perspective_strips`),
-// and low-level `Scene::emit_perspective_quad`.
+// 4-backend GPU 3D perspective-correct textured quad primitive (`kind == 17`), pure-Pion
+// CSS-compatible 3D projection math (`PerspectiveQuad`, `Perspective3D`), automatic reactive
+// subtree-to-layer 3D capture (`ui::perspective_3d`), multi-strip mesh helper
+// (`ui::perspective_strips`), and low-level `Scene::emit_perspective_quad`.
 //
-// Zero `packages/view` ABI drift, zero `packages/hostapi` ABI drift, zero new GPU pipeline slots.
 // Reuses the 6-platform `hostapi::layer_render` / `layer_destroy` (`MB_LAYER_TEX`) offscreen layer API.
 
 import "hostapi"
@@ -205,7 +204,13 @@ pub fn PerspectiveQuad::from_transform(
     return perspective_invalid()
   }
   let max_w = dmax(dmax(c0.2, c1.2), dmax(c2.2, c3.2))
-  let mut pad = if aa_pad > 0.0 { aa_pad * dmax(1.0, max_w) } else { 0.0 }
+  let min_sc = dmax(0.05, dmin(scale_x.abs(), scale_y.abs()))
+  let mut pad = if aa_pad > 0.0 {
+    let raw = aa_pad * dmax(1.0, max_w) / min_sc
+    if min_sc < 1.0 { dmin(raw, dmax(w, h) * 0.5) } else { raw }
+  } else {
+    0.0
+  }
   // Cap local AA apron if an extreme near-camera tilt would push an expanded corner behind the near plane.
   if pad > 0.0 {
     let mut e0 = project_pt(-pad, -pad)
@@ -483,10 +488,45 @@ struct PerspectiveAt {
   outer_clip_out : Option[FixedArray[Double]]
 }
 
-let perspective_nodes : mbt_compat::OrderedMap[view::NodeId, PerspectiveNodeState] = mbt_compat::ordered_map_new()
-let perspective_strip_nodes : mbt_compat::OrderedMap[view::NodeId, PerspectiveStripsState] = mbt_compat::ordered_map_new()
+let perspective_nodes : mbt_compat::OrderedMap[Int, mbt_compat::OrderedMap[view::NodeId, PerspectiveNodeState]] = mbt_compat::ordered_map_new()
+let perspective_strip_nodes : mbt_compat::OrderedMap[Int, mbt_compat::OrderedMap[view::NodeId, PerspectiveStripsState]] = mbt_compat::ordered_map_new()
 let perspective_live_layers : mbt_compat::OrderedMap[Int, Int] = mbt_compat::ordered_map_new()
 let perspective_next_id : mbt_compat::Ref[Int] = mbt_compat::ref_new(2097152)
+
+fn perspective_has_tree(tree_id : Int) -> Bool {
+  match perspective_nodes.get(tree_id) {
+    Some(m) => !m.is_empty()
+    Option::None => false
+  }
+}
+
+fn perspective_strips_has_tree(tree_id : Int) -> Bool {
+  match perspective_strip_nodes.get(tree_id) {
+    Some(m) => !m.is_empty()
+    Option::None => false
+  }
+}
+
+fn perspective_node_get(tree_id : Int, nid : view::NodeId) -> Option[PerspectiveNodeState] {
+  match perspective_nodes.get(tree_id) {
+    Some(m) => m.get(nid)
+    Option::None => Option::None
+  }
+}
+
+fn perspective_node_active(tree_id : Int, nid : view::NodeId) -> Bool {
+  match perspective_node_get(tree_id, nid) {
+    Some(st) => !st.current.is_identity()
+    Option::None => false
+  }
+}
+
+fn perspective_strip_has(tree_id : Int, nid : view::NodeId) -> Bool {
+  match perspective_strip_nodes.get(tree_id) {
+    Some(m) => m.contains(nid)
+    Option::None => false
+  }
+}
 
 fn alloc_perspective_layer_id(wid : Int) -> Option[Int] {
   let span = perspective_id_max - perspective_id_min + 1
@@ -541,36 +581,66 @@ fn perspective_clear_all() -> Unit {
 /// (called on `window_gone` / `window_close_inner`).
 fn perspective_clear_window(wid : Int) -> Unit {
   if !perspective_nodes.is_empty() {
-    let rm : Array[view::NodeId] = []
-    let it = mbt_compat::ordered_map_iter_lazy(perspective_nodes)
+    let empty_trees : Array[Int] = []
+    let it_t = mbt_compat::ordered_map_iter_lazy(perspective_nodes)
     while true {
-      match (it.next)() {
-        Some((nid, st)) => if st.wid == wid { rm.push(nid) }
+      match (it_t.next)() {
+        Some((tid, bucket)) => {
+          let rm : Array[view::NodeId] = []
+          let it_n = mbt_compat::ordered_map_iter_lazy(bucket)
+          while true {
+            match (it_n.next)() {
+              Some((nid, st)) => if st.wid == wid { rm.push(nid) }
+              None => break
+            }
+          }
+          for nid in rm {
+            match bucket.get(nid) {
+              Some(st) => {
+                free_perspective_layer_id(st.layer_id)
+                st.layer_id = 0
+              }
+              Option::None => ()
+            }
+            bucket.remove(nid)
+          }
+          if bucket.is_empty() {
+            empty_trees.push(tid)
+          }
+        }
         None => break
       }
     }
-    for nid in rm {
-      match perspective_nodes.get(nid) {
-        Some(st) => {
-          free_perspective_layer_id(st.layer_id)
-          st.layer_id = 0
-        }
-        Option::None => ()
-      }
-      perspective_nodes.remove(nid)
+    for tid in empty_trees {
+      perspective_nodes.remove(tid)
     }
   }
   if !perspective_strip_nodes.is_empty() {
-    let rm : Array[view::NodeId] = []
-    let it = mbt_compat::ordered_map_iter_lazy(perspective_strip_nodes)
+    let empty_trees : Array[Int] = []
+    let it_t = mbt_compat::ordered_map_iter_lazy(perspective_strip_nodes)
     while true {
-      match (it.next)() {
-        Some((nid, st)) => if st.wid == wid { rm.push(nid) }
+      match (it_t.next)() {
+        Some((tid, bucket)) => {
+          let rm : Array[view::NodeId] = []
+          let it_n = mbt_compat::ordered_map_iter_lazy(bucket)
+          while true {
+            match (it_n.next)() {
+              Some((nid, st)) => if st.wid == wid { rm.push(nid) }
+              None => break
+            }
+          }
+          for nid in rm {
+            bucket.remove(nid)
+          }
+          if bucket.is_empty() {
+            empty_trees.push(tid)
+          }
+        }
         None => break
       }
     }
-    for nid in rm {
-      perspective_strip_nodes.remove(nid)
+    for tid in empty_trees {
+      perspective_strip_nodes.remove(tid)
     }
   }
   if !perspective_live_layers.is_empty() {
@@ -592,17 +662,34 @@ fn perspective_clear_window(wid : Int) -> Unit {
 /// Attach a reactive 3D perspective subtree pass to `v`.
 ///
 /// Whenever `spec()` evaluates to a non-identity `Perspective3D`, `v` and its entire subtree are
-/// rendered into a retained GPU offscreen layer (`MB_LAYER_TEX`) and drawn as a single hardware
-/// perspective-correct `kind == 17` quad with L2-gradient SDF rounded-corner anti-aliasing.
-/// When `spec().is_identity()`, `v` paints directly in-place with zero offscreen overhead.
-/// The underlying GPU layer is destroyed automatically when `v` unmounts.
+/// rendered into a retained GPU offscreen layer (`MB_LAYER_TEX`) covering `v`'s own layout box and
+/// drawn as a single hardware perspective-correct `kind == 17` quad with L2-gradient SDF
+/// rounded-corner anti-aliasing. When `spec().is_identity()`, `v` paints directly in-place with
+/// zero offscreen overhead. The underlying GPU layer is destroyed automatically when `v` unmounts.
+///
+/// Limitations:
+/// - Hit-testing and visibility culling operate on `v`'s flat 2D layout bounds (consistent with
+///   `View::turn` / `View::stretch`); callers hiding backfaces (`backface_visible=false`) or
+///   moving a card behind the camera should gate pointer interaction if needed.
+/// - Offscreen capture covers `v`'s own `(w, h)` bounds (overflowing shadows/descendants are clipped
+///   to the layer, backdrop glass samples the layer's contents, and native view holes cannot be
+///   captured into an offscreen texture).
 pub fn perspective_3d(v : view::View, spec : () -> Perspective3D) -> Unit {
   if !v.alive() {
     return
   }
+  let tid = v.tree_id()
   let nid = v.id()
   let wid = window_now.now
-  match perspective_nodes.get(nid) {
+  let bucket = match perspective_nodes.get(tid) {
+    Some(m) => m
+    Option::None => {
+      let m : mbt_compat::OrderedMap[view::NodeId, PerspectiveNodeState] = mbt_compat::ordered_map_new()
+      perspective_nodes.set(tid, m)
+      m
+    }
+  }
+  match bucket.get(nid) {
     Some(old) => {
       free_perspective_layer_id(old.layer_id)
       old.layer_id = 0
@@ -619,23 +706,34 @@ pub fn perspective_3d(v : view::View, spec : () -> Perspective3D) -> Unit {
     last_total: -1,
     last_buf: FixedArray::make(0, 0.0),
   }
-  perspective_nodes.set(nid, st)
+  bucket.set(nid, st)
   v.reacts_by(spec, fn(_, _) { false }, fn(next) {
+    let was_id = st.current.is_identity()
     st.current = next
-    if next.is_identity() && st.layer_id > 0 {
+    let now_id = next.is_identity()
+    if now_id && st.layer_id > 0 {
       free_perspective_layer_id(st.layer_id)
       st.layer_id = 0
       st.last_total = -1
+    }
+    if was_id != now_id {
+      ride_let_go_all()
     }
     paint_watch_of().touch()
     h_frame_owed()
   })
   let _ = v.owns(fn() {
-    match perspective_nodes.get(nid) {
-      Some(cur) if physical_equal(cur, st) => {
-        perspective_nodes.remove(nid)
+    match perspective_nodes.get(tid) {
+      Some(b) => {
+        match b.get(nid) {
+          Some(cur) if physical_equal(cur, st) => b.remove(nid)
+          _ => ()
+        }
+        if b.is_empty() {
+          perspective_nodes.remove(tid)
+        }
       }
-      _ => ()
+      Option::None => ()
     }
     if st.layer_id > 0 {
       free_perspective_layer_id(st.layer_id)
@@ -647,7 +745,8 @@ pub fn perspective_3d(v : view::View, spec : () -> Perspective3D) -> Unit {
 
 /// Attach a custom multi-strip 3D perspective quad emitter to `v` (for `page-curl` cylindrical strip
 /// meshes, 3D snapshot cards, etc.). `draw(x, y, w, h)` returns the `PerspectiveStrip` instances to
-/// emit in screen coordinates; signals read inside `draw` wake frames reactively via `v.effect`.
+/// emit in screen coordinates; signals read inside `draw` are tracked by the paint watch and wake
+/// frames reactively.
 pub fn perspective_strips(
   v : view::View,
   draw : (Double, Double, Double, Double) -> Array[PerspectiveStrip],
@@ -655,14 +754,31 @@ pub fn perspective_strips(
   if !v.alive() {
     return
   }
+  let tid = v.tree_id()
   let nid = v.id()
   let wid = window_now.now
+  let bucket = match perspective_strip_nodes.get(tid) {
+    Some(m) => m
+    Option::None => {
+      let m : mbt_compat::OrderedMap[view::NodeId, PerspectiveStripsState] = mbt_compat::ordered_map_new()
+      perspective_strip_nodes.set(tid, m)
+      m
+    }
+  }
   let st = PerspectiveStripsState::{ wid, draw }
-  perspective_strip_nodes.set(nid, st)
+  bucket.set(nid, st)
   let _ = v.owns(fn() {
-    match perspective_strip_nodes.get(nid) {
-      Some(cur) if physical_equal(cur, st) => perspective_strip_nodes.remove(nid)
-      _ => ()
+    match perspective_strip_nodes.get(tid) {
+      Some(b) => {
+        match b.get(nid) {
+          Some(cur) if physical_equal(cur, st) => b.remove(nid)
+          _ => ()
+        }
+        if b.is_empty() {
+          perspective_strip_nodes.remove(tid)
+        }
+      }
+      Option::None => ()
     }
   })
 }
@@ -879,6 +995,86 @@ fn apply_saved_clips_to_inst(
   }
 }
 
+/// Restore saved ancestor clip and clip_out onto flat fallback instances `[k0 .. end)`
+/// that were painted under `push_unclipped()`.
+fn restore_outer_clips_range(
+  s : FixedArray[Double],
+  k0 : Int,
+  end : Int,
+  outer_clip : FixedArray[Double],
+  outer_clip_out : Option[FixedArray[Double]],
+) -> Unit {
+  let has_oc_rounded = outer_clip[4] > 0.0 || outer_clip[5] > 0.0 || outer_clip[6] > 0.0 || outer_clip[7] > 0.0
+  let has_oc_outer = outer_clip[16] > 0.0 || outer_clip[17] > 0.0 || outer_clip[18] > 0.0 || outer_clip[19] > 0.0
+  for i in k0..<end {
+    let b = i * inst_size
+    let k = (s[b + 5] + 0.5).to_int()
+    if k == 12 || k == 14 || k == 15 {
+      continue
+    }
+    if s[b + 16] <= -1.0e8 && s[b + 17] <= -1.0e8 && s[b + 18] >= 1.0e8 && s[b + 19] >= 1.0e8 {
+      apply_saved_clips_to_inst(s, b, outer_clip, outer_clip_out)
+      continue
+    }
+    if outer_clip[0] > s[b + 16] { s[b + 16] = outer_clip[0] }
+    if outer_clip[1] > s[b + 17] { s[b + 17] = outer_clip[1] }
+    if outer_clip[2] < s[b + 18] { s[b + 18] = outer_clip[2] }
+    if outer_clip[3] < s[b + 19] { s[b + 19] = outer_clip[3] }
+    let child_has_orc = s[b + 44] != 0.0 || s[b + 45] != 0.0 || s[b + 46] != 0.0 || s[b + 47] != 0.0
+    if !child_has_orc && has_oc_rounded {
+      for j in 0..<12 {
+        s[b + 40 + j] = outer_clip[j]
+      }
+    } else if !child_has_orc && has_oc_outer {
+      for j in 0..<12 {
+        s[b + 40 + j] = outer_clip[12 + j]
+      }
+    }
+    let now_has_orc = s[b + 44] != 0.0 || s[b + 45] != 0.0 || s[b + 46] != 0.0 || s[b + 47] != 0.0
+    if !now_has_orc {
+      match outer_clip_out {
+        Some(co) => {
+          for j in 0..<12 {
+            s[b + 40 + j] = co[j]
+          }
+        }
+        Option::None => ()
+      }
+    }
+  }
+}
+
+fn trim_inst_owners_to(k : Int) -> Unit {
+  if !inst_owners_kept() {
+    return
+  }
+  while inst_owners.owner.length() > k { inst_owners.owner.pop() |> ignore }
+  while inst_owners.cell.length() > k { inst_owners.cell.pop() |> ignore }
+  while inst_owners.tree.length() > k { inst_owners.tree.pop() |> ignore }
+  while inst_owners.mark.length() > k { inst_owners.mark.pop() |> ignore }
+}
+
+fn push_inst_owner_node(idx : Int, nid : view::NodeId) -> Unit {
+  if !inst_owners_kept() {
+    return
+  }
+  while inst_owners.owner.length() < idx { inst_owners.owner.push(-1) }
+  while inst_owners.cell.length() < idx { inst_owners.cell.push(default_inst_cell) }
+  while inst_owners.tree.length() < idx { inst_owners.tree.push(Option::None) }
+  while inst_owners.mark.length() < idx { inst_owners.mark.push(0) }
+  if inst_owners.owner.length() == idx {
+    inst_owners.owner.push(-1)
+    inst_owners.cell.push(default_inst_cell)
+    inst_owners.tree.push(Some(nid))
+    inst_owners.mark.push(0)
+  } else {
+    inst_owners.owner[idx] = -1
+    inst_owners.cell[idx] = default_inst_cell
+    inst_owners.tree[idx] = Some(nid)
+    inst_owners.mark[idx] = 0
+  }
+}
+
 /// Close a `perspectiving` subtree frame: render `[k0 .. end)` into a retained GPU layer (`MB_LAYER_TEX`),
 /// rewind the main scene buffer, and replace it with a single hardware perspective-correct `kind == 17` quad.
 fn Ctx::perspective_apply(self : Ctx, at : PerspectiveAt, end : Int) -> Unit {
@@ -891,6 +1087,7 @@ fn Ctx::perspective_apply(self : Ctx, at : PerspectiveAt, end : Int) -> Unit {
   let quad = spec.project(at.x, at.y, at.w, at.h)
   if !quad.valid || (!spec.backface_visible && !quad.front_facing) {
     self.ninst = at.k0
+    trim_inst_owners_to(at.k0)
     self.segs_cut(at.seg0_raw)
     return
   }
@@ -906,7 +1103,10 @@ fn Ctx::perspective_apply(self : Ctx, at : PerspectiveAt, end : Int) -> Unit {
         at.state.layer_id = id
         id
       }
-      Option::None => return
+      Option::None => {
+        restore_outer_clips_range(self.inst, at.k0, end, at.outer_clip, at.outer_clip_out)
+        return
+      }
     }
   }
   let seg_floats = if self.nsegs > at.seg0 * 4 { self.nsegs - at.seg0 * 4 } else { 0 }
@@ -917,11 +1117,17 @@ fn Ctx::perspective_apply(self : Ctx, at : PerspectiveAt, end : Int) -> Unit {
   let dx = -at.x
   let dy = -at.y
   let seg_delta = at.seg0.to_double()
+  let mut has_dynamic_tex = false
   for i in 0..<sub_n {
     let src_b = (at.k0 + i) * inst_size
     let dst_b = i * inst_size
     for j in 0..<inst_size {
       buf[dst_b + j] = self.inst[src_b + j]
+    }
+    let ik = (buf[dst_b + 5] + 0.5).to_int()
+    let tid = (buf[dst_b + 20] + 0.5).to_int()
+    if (ik == 4 || ik == 17 || ik == 9) && tid >= hostapi::stream_tex_base {
+      has_dynamic_tex = true
     }
     shift_layer_inst(buf, dst_b, dx, dy, seg_delta)
   }
@@ -936,8 +1142,11 @@ fn Ctx::perspective_apply(self : Ctx, at : PerspectiveAt, end : Int) -> Unit {
     }
   }
   // Exact-match subtree texture cache: when only the 3D angle/transform animates while the card's
-  // own local instances are byte-for-byte unchanged, reuse the retained GPU layer without re-rendering.
+  // own local instances are byte-for-byte unchanged (and contain no nested offscreen layers,
+  // video streams, or view holes whose contents can change without mutating instance floats),
+  // reuse the retained GPU layer without re-rendering.
   let mut same_layer = reused_layer &&
+  !has_dynamic_tex &&
   at.state.last_pw == phys_w &&
   at.state.last_ph == phys_h &&
   at.state.last_scale == sc &&
@@ -955,11 +1164,12 @@ fn Ctx::perspective_apply(self : Ctx, at : PerspectiveAt, end : Int) -> Unit {
   }
   if !same_layer {
     if !hostapi::layer_render(layer_id, phys_w, phys_h, sc, buf, total) {
-      // Graceful degradation when host lacks offscreen layer support: keep flat subtree as painted.
+      // Graceful degradation when host lacks offscreen layer support: restore ancestor clips on flat subtree.
       if !reused_layer {
         free_perspective_layer_id(layer_id)
         at.state.layer_id = 0
       }
+      restore_outer_clips_range(self.inst, at.k0, end, at.outer_clip, at.outer_clip_out)
       return
     }
     at.state.last_pw = phys_w
@@ -969,6 +1179,7 @@ fn Ctx::perspective_apply(self : Ctx, at : PerspectiveAt, end : Int) -> Unit {
     at.state.last_buf = buf
   }
   self.ninst = at.k0
+  trim_inst_owners_to(at.k0)
   self.segs_cut(at.seg0_raw)
   let rad = if spec.radius >= 0.0 { spec.radius } else { at.node_radius }
   let r4 = match spec.radii {
@@ -994,12 +1205,14 @@ fn Ctx::perspective_apply(self : Ctx, at : PerspectiveAt, end : Int) -> Unit {
     (at.outer_clip[0], at.outer_clip[1], at.outer_clip[2], at.outer_clip[3]),
   )
   apply_saved_clips_to_inst(self.inst, b, at.outer_clip, at.outer_clip_out)
+  push_inst_owner_node(idx, at.id)
   self.ninst = idx + 1
 }
 
-/// Emit custom `ui::perspective_strips` quads registered on `c.id`, honoring active clip & clip_out.
+/// Emit custom `ui::perspective_strips` quads registered on `(tree_id, nid)`, honoring active clip & clip_out.
 fn Ctx::emit_view_perspective_strips(
   self : Ctx,
+  tree_id : Int,
   nid : view::NodeId,
   x : Double,
   y : Double,
@@ -1010,49 +1223,53 @@ fn Ctx::emit_view_perspective_strips(
   if perspective_strip_nodes.is_empty() {
     return
   }
-  match perspective_strip_nodes.get(nid) {
+  match perspective_strip_nodes.get(tree_id) {
     Option::None => ()
-    Some(st) => {
-      let strips = (st.draw)(x, y, w, h)
-      if strips.is_empty() {
-        return
-      }
-      let ck = clip_top()
-      let outer_clip = mbt_compat::fixed_array_makei(24, fn(j) { clip_stack[ck + j] })
-      let co_top = clip_out_top()
-      let outer_clip_out = if co_top >= 0 {
-        Some(mbt_compat::fixed_array_makei(12, fn(j) { clip_out_stack[co_top + j] }))
-      } else {
-        Option::None
-      }
-      for sp in strips {
-        if !sp.quad.valid || sp.alpha <= 0.0 {
-          continue
+    Some(bucket) => match bucket.get(nid) {
+      Option::None => ()
+      Some(st) => {
+        let strips = (st.draw)(x, y, w, h)
+        if strips.is_empty() {
+          return
         }
-        let tid = resolve_perspective_tex_id(sp.source)
-        if tid <= 0 {
-          continue
+        let ck = clip_top()
+        let outer_clip = mbt_compat::fixed_array_makei(24, fn(j) { clip_stack[ck + j] })
+        let co_top = clip_out_top()
+        let outer_clip_out = if co_top >= 0 {
+          Some(mbt_compat::fixed_array_makei(12, fn(j) { clip_out_stack[co_top + j] }))
+        } else {
+          Option::None
         }
-        let idx = self.ninst
-        if (idx + 1) * inst_size > self.inst.length() {
-          self.grow()
+        for sp in strips {
+          if !sp.quad.valid || sp.alpha <= 0.0 {
+            continue
+          }
+          let tid = resolve_perspective_tex_id(sp.source)
+          if tid <= 0 {
+            continue
+          }
+          let idx = self.ninst
+          if (idx + 1) * inst_size > self.inst.length() {
+            self.grow()
+          }
+          let b = idx * inst_size
+          write_perspective_inst(
+            self.inst,
+            b,
+            sp.quad,
+            tid,
+            sp.uv,
+            sp.radius,
+            sp.radii,
+            sp.smooth,
+            sp.tint,
+            a * sp.alpha,
+            (outer_clip[0], outer_clip[1], outer_clip[2], outer_clip[3]),
+          )
+          apply_saved_clips_to_inst(self.inst, b, outer_clip, outer_clip_out)
+          push_inst_owner_node(idx, nid)
+          self.ninst = idx + 1
         }
-        let b = idx * inst_size
-        write_perspective_inst(
-          self.inst,
-          b,
-          sp.quad,
-          tid,
-          sp.uv,
-          sp.radius,
-          sp.radii,
-          sp.smooth,
-          sp.tint,
-          a * sp.alpha,
-          (outer_clip[0], outer_clip[1], outer_clip[2], outer_clip[3]),
-        )
-        apply_saved_clips_to_inst(self.inst, b, outer_clip, outer_clip_out)
-        self.ninst = idx + 1
       }
     }
   }

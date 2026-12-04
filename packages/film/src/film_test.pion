@@ -2038,7 +2038,7 @@ test "film_frame_snapshot_eclipse_and_split_real_gpu_pixels" {
   film_check(rr > 200 && rb < 80, "split right panel must show frozen red (got rgb=(\{rr},\{rg},\{rb}))")
 }
 
-// End-to-end real GPU pixel test for Multi-Style Wave 3c (`ui::perspective_3d` + `kind == 17`):
+// End-to-end real GPU pixel test for `ui::perspective_3d` + `kind == 17`:
 // Renders a 2x2 high-contrast checkerboard card with rounded corners (`r=16`) and a `kind==11/12`
 // white center vector diamond tilted by `rotate_y=+0.55 rad` (`perspective=420.0`), verifying real
 // perspective foreshortening, true projective midpoint seam (zero affine kink), upright Y orientation,
