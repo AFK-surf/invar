@@ -256,6 +256,7 @@ pub fn images_reset() -> Unit {
   snapshot_clear_all()
   perspective_clear_all()
   shader_clear_all()
+  mic_clear_all()
 }
 
 pub fn glyph_atlas_epoch() -> Int {
@@ -997,6 +998,7 @@ pub fn Tester::dispose(self : Tester, keep_glyph_atlas~ : Bool = false) -> Unit 
       host_ext_outside.v = Option::None
       hostapi::set_host_ext(ext)
       hostapi::restore_shader_hooks()
+      hostapi::restore_mic_hooks()
     }
     Option::None => ()
   }

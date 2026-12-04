@@ -72,6 +72,20 @@ struct ShaderHooks {
   mut run : (Int, Int, Int, Int, FixedArray[Double], Int, FixedArray[Int], Int, Int) -> Bool
 }
 
+struct MicHooks {
+  mut start : (Int) -> Bool
+  mut stop : () -> Unit
+  mut poll : (FixedArray[Double], Int) -> Int
+}
+
+fn mic_hooks_noop() -> MicHooks {
+  MicHooks::{
+    start: fn(_bands : Int) -> Bool { false },
+    stop: fn() -> Unit { () },
+    poll: fn(_out : FixedArray[Double], _max_len : Int) -> Int { 0 },
+  }
+}
+
 fn shader_hooks_noop() -> ShaderHooks {
   ShaderHooks::{
     create: fn(_id : Int, _msl : String, _glsl : String, _hlsl : String) -> Bool { false },
@@ -98,6 +112,7 @@ let wake_slot : WakeSlot = WakeSlot::{ f: fn() -> Unit { () } }
 let wake_seq : AtomicInt = AtomicInt::new(0)
 let wake_owner_tid : AtomicInt = AtomicInt::new(0)
 let shader_hooks : ShaderHooks = shader_hooks_noop()
+let mic_hooks : MicHooks = mic_hooks_noop()
 
 /// Base texture id for retained physical-pixel GPU offscreen layers (`layer_tex_base + id`).
 /// `3 << 22 = 12582912` stays strictly inside IEEE-754 f32 exact integer range (`<= 2^24`).
@@ -112,6 +127,60 @@ pub let shader_max_uniforms : Int = 64
 
 /// Maximum input texture bindings accepted by `shader_run` (`invar_tex0`..`invar_tex3`).
 pub let shader_max_textures : Int = 4
+
+/// Microphone stream state codes returned in `mic_poll` slot `0` and `outside_mic` (`20`) events.
+pub let mic_state_idle : Int = 0
+pub let mic_state_starting : Int = 1
+pub let mic_state_active : Int = 2
+pub let mic_state_denied : Int = 3
+pub let mic_state_unavailable : Int = 4
+pub let mic_state_error : Int = 5
+
+/// Maximum frequency bands supported by `mic_start` / `mic_poll`.
+pub let mic_max_bands : Int = 16
+
+/// Outside-event kind (`20`) posted by hosts when microphone state or amplitude levels update.
+pub let outside_mic : Int = 20
+
+/// Installs the active microphone amplitude & frequency-band hooks alongside `HostExt`.
+pub fn set_mic_hooks(
+  start : (Int) -> Bool,
+  stop : () -> Unit,
+  poll : (FixedArray[Double], Int) -> Int,
+) -> Unit {
+  mic_hooks.start = start
+  mic_hooks.stop = stop
+  mic_hooks.poll = poll
+}
+
+/// Resets microphone hooks to no-ops (also called automatically by `set_host_ext`).
+pub fn reset_mic_hooks() -> Unit {
+  let d = mic_hooks_noop()
+  mic_hooks.start = d.start
+  mic_hooks.stop = d.stop
+  mic_hooks.poll = d.poll
+}
+
+let saved_mic_hooks : MicHooks = mic_hooks_noop()
+let has_saved_mic_hooks : Array[Bool] = [false]
+
+/// Saves the currently installed microphone hooks so a test harness can restore them after `set_host_ext`.
+pub fn save_mic_hooks() -> Unit {
+  saved_mic_hooks.start = mic_hooks.start
+  saved_mic_hooks.stop = mic_hooks.stop
+  saved_mic_hooks.poll = mic_hooks.poll
+  has_saved_mic_hooks[0] = true
+}
+
+/// Restores microphone hooks previously captured by `save_mic_hooks` (if any).
+pub fn restore_mic_hooks() -> Unit {
+  if has_saved_mic_hooks[0] {
+    has_saved_mic_hooks[0] = false
+    mic_hooks.start = saved_mic_hooks.start
+    mic_hooks.stop = saved_mic_hooks.stop
+    mic_hooks.poll = saved_mic_hooks.poll
+  }
+}
 
 /// Installs the active custom fragment shader hooks alongside `HostExt`.
 pub fn set_shader_hooks(
@@ -171,6 +240,7 @@ pub fn host_ext() -> HostExt {
 pub fn set_host_ext(ext : HostExt) -> Unit {
   c_set_native_wake(ptr_null())
   reset_shader_hooks()
+  reset_mic_hooks()
   current_host_ext.ext = ext
   let wf = ext.wake_now
   wake_owner_tid.store(pion_cur_tid().to_int())
@@ -279,6 +349,29 @@ pub fn shader_run(
     }
   }
   (shader_hooks.run)(shader_id, target_layer_id, phys_w, phys_h, uniforms, n_uniforms, tex_ids, n_tex, flags)
+}
+
+/// Starts live microphone amplitude and frequency-band capture with `bands` log-spaced bands
+/// (clamped to `[1, mic_max_bands]`). Returns `false` if no host microphone backend is installed
+/// or if capture could not be initiated.
+pub fn mic_start(bands : Int) -> Bool {
+  let n = if bands < 1 { 1 } else if bands > mic_max_bands { mic_max_bands } else { bands }
+  (mic_hooks.start)(n)
+}
+
+/// Stops live microphone capture and releases the OS audio input session/stream.
+pub fn mic_stop() -> Unit {
+  (mic_hooks.stop)()
+}
+
+/// Polls the latest microphone snapshot into `out` (`[state, seq, rms, peak, band_0..band_{n-1}]`)
+/// without heap allocation. Returns the number of elements written (`4 + n_bands`), or `0` if
+/// `max_len < 4`, `max_len > out.length()`, or no host microphone backend is installed.
+pub fn mic_poll(out : FixedArray[Double], max_len : Int) -> Int {
+  if max_len < 4 || max_len > out.length() {
+    return 0
+  }
+  (mic_hooks.poll)(out, max_len)
 }
 
 pub fn set_window_close(f : () -> Bool) -> Unit {

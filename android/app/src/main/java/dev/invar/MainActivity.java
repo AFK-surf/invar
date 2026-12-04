@@ -520,6 +520,10 @@ public class MainActivity extends Activity {
             Notices.answered(results.length == 0, results.length > 0 && results[0] == android.content.pm.PackageManager.PERMISSION_GRANTED);
             return;
         }
+        if (request == Mic.ASK) {
+            Mic.answered(results.length > 0 && results[0] == android.content.pm.PackageManager.PERMISSION_GRANTED);
+            return;
+        }
         super.onRequestPermissionsResult(request, permissions, results);
     }
 

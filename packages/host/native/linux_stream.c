@@ -776,3 +776,5 @@ double mb_host_stream_audio_played(int32_t id) { (void)id; return 0; }
 double mb_host_stream_audio_queued(int32_t id) { (void)id; return 0; }
 double mb_host_stream_audio_wanted(int32_t id) { (void)id; return 0; }
 void mb_host_stream_audio_volume(int32_t id, double v) { (void)id; (void)v; }
+
+#include "linux_mic.h"

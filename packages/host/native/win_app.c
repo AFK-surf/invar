@@ -368,6 +368,7 @@ static void draw_frame(void) {
   mb_views_tell(outside_cb);
   device_tell(outside_cb);
   update_tell(outside_cb);
+  mb_mic_tell(outside_cb);
   int away = rc.right <= 0 || rc.bottom <= 0 || !IsWindowVisible(ws->h) || IsIconic(ws->h);
   if (away) {
     if (window_hidden) update_commit_health_once();

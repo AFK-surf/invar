@@ -374,6 +374,7 @@ fn window_gone(wid : Int) -> Unit {
   snapshot_clear_window(wid)
   perspective_clear_window(wid)
   shader_clear_window(wid)
+  mic_clear_window(wid)
   // (a scripted run acting in it acts in the first from now on)
   match driver.v {
     Some(d) if d.wid == wid => d.wid = 0

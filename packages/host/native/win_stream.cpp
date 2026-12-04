@@ -3011,3 +3011,5 @@ int32_t mb_host_h265_here(void) { return h265_decoder_here(); }
 int32_t mb_host_av1_here(void) { return av1_decoder_here(); }
 
 }  // extern "C"
+
+#include "win_mic.h"

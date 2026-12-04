@@ -431,6 +431,7 @@
   const OUTSIDE_IMAGE = 1, OUTSIDE_VIEW = 2, OUTSIDE_GRAB = 6, OUTSIDE_CLIP = 9, OUTSIDE_POSTED = 11, OUTSIDE_STOOD = 13;
   const OUTSIDE_SPACE = 18; // Hardware Space, state 1 down or 0 released.
   const OUTSIDE_KEY_UP = 19; // Hardware/logical key release, id = key code, state = modifiers.
+  const OUTSIDE_MIC = 20; // Live microphone state or amplitude update, id = state, state = seq.
   let outside = null, awaiting = 0, why = '';
   const told = new Set();
   H.setOutside = (f) => { outside = f; return true; };
@@ -5889,6 +5890,261 @@ void main() {
     slotsForget(LAYER_TEX + targetLayerId);
     cvOk = false;
     return 1;
+  };
+
+  // ---- Live microphone amplitude & multi-band capture (getUserMedia + Web Audio AnalyserNode + 512-pt FFT) ----
+  const MIC_WIN = 512;
+  const MIC_MAX_BANDS = 16;
+  const micHann = new Float64Array(MIC_WIN);
+  let micHannSumSq = 0;
+  for (let i = 0; i < MIC_WIN; i++) {
+    const w = 0.5 * (1 - Math.cos((2 * Math.PI * i) / (MIC_WIN - 1)));
+    micHann[i] = w;
+    micHannSumSq += w * w;
+  }
+  const micFftNorm = 0.5 * Math.sqrt(MIC_WIN * micHannSumSq);
+  const micRe = new Float64Array(MIC_WIN);
+  const micIm = new Float64Array(MIC_WIN);
+  const micTimeBuf = new Float32Array(MIC_WIN);
+  const micBands = new Float64Array(MIC_MAX_BANDS);
+  const micBandLo = new Int32Array(MIC_MAX_BANDS);
+  const micBandHi = new Int32Array(MIC_MAX_BANDS);
+  let micState = 0;
+  let micSeq = 0;
+  let micNumBands = 8;
+  let micRms = 0;
+  let micPeak = 0;
+  let micGen = 0;
+  let micStream = null;
+  let micCtx = null;
+  let micAnalyser = null;
+  let micRaf = 0;
+  let micDcX = 0;
+  let micDcY = 0;
+
+  function micRecomputeBands(sr, nb) {
+    const rate = sr >= 8000 && sr <= 192000 ? sr : 48000;
+    let fMin = 85;
+    let fMax = Math.min(6400, rate * 0.45);
+    if (fMin > fMax * 0.5) fMin = fMax * 0.5;
+    const maxBin = (MIC_WIN >> 1) - 1;
+    const ratio = fMax / fMin;
+    const binHz = rate / MIC_WIN;
+    for (let k = 0; k < nb; k++) {
+      const f0 = fMin * Math.pow(ratio, k / nb);
+      const f1 = fMin * Math.pow(ratio, (k + 1) / nb);
+      let b0 = Math.floor(f0 / binHz + 0.5);
+      let b1 = Math.floor(f1 / binHz + 0.5);
+      if (b0 < 1) b0 = 1;
+      if (b0 > maxBin) b0 = maxBin;
+      if (b1 < b0) b1 = b0;
+      if (b1 > maxBin) b1 = maxBin;
+      if (k > 0 && b0 > micBandHi[k - 1] + 1) b0 = micBandHi[k - 1] + 1;
+      if (b1 < b0) b1 = b0;
+      micBandLo[k] = b0;
+      micBandHi[k] = b1;
+    }
+  }
+
+  function micFft512(re, im) {
+    const n = MIC_WIN;
+    for (let i = 1, j = 0; i < n; i++) {
+      let bit = n >> 1;
+      for (; j & bit; bit >>= 1) j ^= bit;
+      j ^= bit;
+      if (i < j) {
+        const tr = re[i]; re[i] = re[j]; re[j] = tr;
+        const ti = im[i]; im[i] = im[j]; im[j] = ti;
+      }
+    }
+    for (let len = 2; len <= n; len <<= 1) {
+      const ang = (-2 * Math.PI) / len;
+      const wlenR = Math.cos(ang);
+      const wlenI = Math.sin(ang);
+      const half = len >> 1;
+      for (let i = 0; i < n; i += len) {
+        let wr = 1, wi = 0;
+        for (let j = 0; j < half; j++) {
+          const u = i + j;
+          const v = u + half;
+          const vr = re[v] * wr - im[v] * wi;
+          const vi = re[v] * wi + im[v] * wr;
+          re[v] = re[u] - vr;
+          im[v] = im[u] - vi;
+          re[u] += vr;
+          im[u] += vi;
+          const nwr = wr * wlenR - wi * wlenI;
+          wi = wr * wlenI + wi * wlenR;
+          wr = nwr;
+        }
+      }
+    }
+  }
+
+  function micZeroLevels() {
+    micRms = 0;
+    micPeak = 0;
+    micBands.fill(0);
+    micDcX = 0;
+    micDcY = 0;
+  }
+
+  function micTeardown() {
+    if (micRaf) {
+      cancelAnimationFrame(micRaf);
+      micRaf = 0;
+    }
+    if (micStream) {
+      for (const tr of micStream.getTracks()) {
+        try { tr.stop(); } catch (_) {}
+      }
+      micStream = null;
+    }
+    micAnalyser = null;
+    if (micCtx) {
+      const c = micCtx;
+      micCtx = null;
+      try { c.close().catch(() => {}); } catch (_) {}
+    }
+  }
+
+  function micNotify() {
+    if (outside) outside(OUTSIDE_MIC, micState, micSeq);
+    H.requestFrame();
+  }
+
+  function micSetState(st) {
+    micState = st;
+    if (st !== 2) micZeroLevels();
+    micSeq++;
+    micNotify();
+  }
+
+  function micPump(gen) {
+    if (gen !== micGen || micState !== 2 || !micAnalyser) return;
+    micAnalyser.getFloatTimeDomainData(micTimeBuf);
+    let sumSq = 0;
+    let peak = 0;
+    for (let i = 0; i < MIC_WIN; i++) {
+      let raw = micTimeBuf[i];
+      if (!Number.isFinite(raw)) raw = 0;
+      else if (raw > 4) raw = 4;
+      else if (raw < -4) raw = -4;
+      const y = raw - micDcX + 0.995 * micDcY;
+      micDcX = raw;
+      micDcY = y;
+      sumSq += y * y;
+      const a = Math.abs(y);
+      if (a > peak) peak = a;
+      micRe[i] = y * micHann[i];
+      micIm[i] = 0;
+    }
+    micRms = Math.min(1, Math.max(0, Math.sqrt(sumSq / MIC_WIN)));
+    micPeak = Math.min(1, Math.max(0, peak));
+    micFft512(micRe, micIm);
+    for (let k = 0; k < micNumBands; k++) {
+      const b0 = micBandLo[k];
+      const b1 = micBandHi[k];
+      let e = 0;
+      for (let b = b0; b <= b1; b++) e += micRe[b] * micRe[b] + micIm[b] * micIm[b];
+      micBands[k] = Math.min(1, Math.max(0, e > 0 ? Math.sqrt(e) / micFftNorm : 0));
+    }
+    micSeq++;
+    micNotify();
+    micRaf = requestAnimationFrame(() => micPump(gen));
+  }
+
+  H.micStart = (bands) => {
+    const nb = Math.max(1, Math.min(MIC_MAX_BANDS, bands | 0));
+    micGen++;
+    const gen = micGen;
+    micTeardown();
+    micNumBands = nb;
+    micZeroLevels();
+    micState = 1; // STARTING
+    micSeq++;
+    const md = typeof navigator !== 'undefined' ? navigator.mediaDevices : null;
+    if (!md || typeof md.getUserMedia !== 'function') {
+      queueMicrotask(() => {
+        if (gen === micGen) micSetState(4); // UNAVAILABLE
+      });
+      return 0;
+    }
+    const openStream = () => md.getUserMedia({
+      audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
+    }).catch((err) => {
+      if (err && err.name === 'OverconstrainedError') return md.getUserMedia({ audio: true });
+      throw err;
+    });
+    openStream().then((stream) => {
+      if (gen !== micGen) {
+        for (const tr of stream.getTracks()) {
+          try { tr.stop(); } catch (_) {}
+        }
+        return;
+      }
+      const AC = typeof AudioContext !== 'undefined' ? AudioContext : (typeof webkitAudioContext !== 'undefined' ? webkitAudioContext : null);
+      if (!AC) {
+        for (const tr of stream.getTracks()) {
+          try { tr.stop(); } catch (_) {}
+        }
+        micSetState(4);
+        return;
+      }
+      const ctx = new AC();
+      const src = ctx.createMediaStreamSource(stream);
+      const analyser = ctx.createAnalyser();
+      analyser.fftSize = MIC_WIN;
+      analyser.smoothingTimeConstant = 0;
+      src.connect(analyser);
+      micStream = stream;
+      micCtx = ctx;
+      micAnalyser = analyser;
+      micRecomputeBands(ctx.sampleRate || 48000, micNumBands);
+      for (const tr of stream.getAudioTracks()) {
+        tr.addEventListener('ended', () => {
+          if (gen === micGen && micState === 2) {
+            micTeardown();
+            micSetState(5);
+          }
+        }, { once: true });
+      }
+      if (ctx.state === 'suspended' && typeof ctx.resume === 'function') {
+        ctx.resume().catch(() => {});
+      }
+      micSetState(2); // ACTIVE
+      micRaf = requestAnimationFrame(() => micPump(gen));
+    }).catch((err) => {
+      if (gen !== micGen) return;
+      const name = err && err.name ? err.name : '';
+      if (name === 'NotAllowedError' || name === 'PermissionDeniedError' || name === 'SecurityError') {
+        micSetState(3); // DENIED
+      } else if (name === 'NotFoundError' || name === 'DevicesNotFoundError') {
+        micSetState(4); // UNAVAILABLE
+      } else {
+        micSetState(5); // ERROR
+      }
+    });
+    return 1;
+  };
+
+  H.micStop = () => {
+    micGen++;
+    micTeardown();
+    micState = 0;
+    micZeroLevels();
+    micSeq++;
+  };
+
+  H.micPoll = (out, maxLen) => {
+    if (!out || maxLen < 4) return 0;
+    const nb = Math.min(micNumBands, Math.max(0, (maxLen | 0) - 4));
+    out[0] = micState;
+    out[1] = micSeq;
+    out[2] = micRms;
+    out[3] = micPeak;
+    for (let k = 0; k < nb; k++) out[4 + k] = micBands[k];
+    return 4 + nb;
   };
 
   // The frame last presented (in f32) drawn: whole, or where it was told changed (H.renderDirty) into cv and that shown.

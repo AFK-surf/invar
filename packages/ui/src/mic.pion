@@ -1,0 +1,644 @@
+// Cross-platform live microphone amplitude & multi-band level stream primitive
+// (`MicState`, `MicLevel`, `MicStream`, `Tester::mic_enable`, `Tester::mic_push`, `Tester::mic_set_state`).
+//
+// Backed by the 6-platform `hostapi::mic_start` / `mic_stop` / `mic_poll` hooks and the unified
+// `outside_mic` (20) event channel (macOS/iOS AVAudioEngine, Windows WASAPI, Linux dlopen
+// libpulse-simple, Android AudioRecord, Web getUserMedia + Web Audio AnalyserNode).
+// Zero `view` ABI drift; multiple widgets safely share one hardware capture session via refcounting.
+
+import "hostapi"
+import "mbt_compat"
+import "signals"
+import "view"
+
+/// Lifecycle state of a `MicStream`.
+pub enum MicState {
+  Idle
+  Starting
+  Active
+  Denied
+  Unavailable
+  Error
+}
+
+/// Converts a raw `hostapi::mic_state_*` integer code into `MicState`.
+pub fn MicState::from_code(code : Int) -> MicState {
+  if code == hostapi::mic_state_idle {
+    MicState::Idle
+  } else if code == hostapi::mic_state_starting {
+    MicState::Starting
+  } else if code == hostapi::mic_state_active {
+    MicState::Active
+  } else if code == hostapi::mic_state_denied {
+    MicState::Denied
+  } else if code == hostapi::mic_state_unavailable {
+    MicState::Unavailable
+  } else {
+    MicState::Error
+  }
+}
+
+/// Converts a `MicState` to its raw `hostapi::mic_state_*` integer code.
+pub fn MicState::to_code(self : MicState) -> Int {
+  match self {
+    MicState::Idle => hostapi::mic_state_idle
+    MicState::Starting => hostapi::mic_state_starting
+    MicState::Active => hostapi::mic_state_active
+    MicState::Denied => hostapi::mic_state_denied
+    MicState::Unavailable => hostapi::mic_state_unavailable
+    MicState::Error => hostapi::mic_state_error
+  }
+}
+
+fn mic_is_terminal_error_code(code : Int) -> Bool {
+  code == hostapi::mic_state_denied ||
+  code == hostapi::mic_state_unavailable ||
+  code == hostapi::mic_state_error
+}
+
+/// Snapshot of smoothed microphone amplitude (`rms`, `peak`) and log-spaced frequency bands (`[0, 1]`).
+pub struct MicLevel {
+  pub rms : Double
+  pub peak : Double
+  pub bands : Array[Double]
+  pub seq : Int
+}
+
+/// Constructs a zeroed `MicLevel` with `bands` bins (clamped to `[1, hostapi::mic_max_bands]`).
+pub fn MicLevel::zero(bands : Int) -> MicLevel {
+  let nb = mic_clamp_bands(bands)
+  let arr : Array[Double] = []
+  for _i = 0; _i < nb; _i = _i + 1 {
+    arr.push(0.0)
+  }
+  MicLevel::{ rms: 0.0, peak: 0.0, bands: arr, seq: 0 }
+}
+
+fn mic_clamp_bands(bands : Int) -> Int {
+  if bands < 1 {
+    1
+  } else if bands > hostapi::mic_max_bands {
+    hostapi::mic_max_bands
+  } else {
+    bands
+  }
+}
+
+fn mic_clamp01(v : Double) -> Double {
+  if !(v > 0.0) {
+    0.0
+  } else if v > 1.0 {
+    1.0
+  } else {
+    v
+  }
+}
+
+fn mic_clamp_smoothing(s : Double) -> Double {
+  if !(s > 0.0) {
+    0.0
+  } else if s > 0.98 {
+    0.98
+  } else {
+    s
+  }
+}
+
+/// Reactive live microphone amplitude & multi-band stream handle.
+/// Multiple `MicStream` instances share one underlying OS audio input session via refcounting.
+/// Call `stream.bind(v)` on the owning `View` (or `stream.destroy()` manually) to guarantee cleanup.
+pub struct MicStream {
+  id : Int
+  wid : Int
+  req_bands : Int
+  smoothing : Double
+  mut running : Bool
+  mut destroyed : Bool
+  mut last_seq : Int
+  mut last_state_code : Int
+  smooth_rms : mbt_compat::Ref[Double]
+  smooth_peak : mbt_compat::Ref[Double]
+  smooth_bands : Array[Double]
+  state_sig : signals::Signal[MicState]
+  seq_sig : signals::Signal[Int]
+  rms_sig : signals::Signal[Double]
+  peak_sig : signals::Signal[Double]
+}
+
+let mic_next_id : mbt_compat::Ref[Int] = mbt_compat::ref_new(1)
+let mic_streams : mbt_compat::OrderedMap[Int, MicStream] = mbt_compat::ordered_map_new()
+let mic_hw_running : mbt_compat::Ref[Bool] = mbt_compat::ref_new(false)
+let mic_hw_bands : mbt_compat::Ref[Int] = mbt_compat::ref_new(0)
+let mic_poll_buf : FixedArray[Double] = FixedArray::make(4 + hostapi::mic_max_bands, 0.0)
+
+fn mic_resample_band(buf : FixedArray[Double], raw_n : Int, dst_n : Int, dst_i : Int) -> Double {
+  if raw_n <= 0 {
+    return 0.0
+  }
+  if raw_n == dst_n {
+    return mic_clamp01(buf[4 + dst_i])
+  }
+  let lo_f = (dst_i.to_double() * raw_n.to_double()) / dst_n.to_double()
+  let hi_f = ((dst_i + 1).to_double() * raw_n.to_double()) / dst_n.to_double()
+  let mut lo = lo_f.to_int()
+  let mut hi = hi_f.to_int()
+  if lo < 0 {
+    lo = 0
+  }
+  if lo >= raw_n {
+    lo = raw_n - 1
+  }
+  if hi <= lo {
+    hi = lo + 1
+  }
+  if hi > raw_n {
+    hi = raw_n
+  }
+  let mut sum = 0.0
+  let mut cnt = 0
+  for b = lo; b < hi; b = b + 1 {
+    sum = sum + mic_clamp01(buf[4 + b])
+    cnt = cnt + 1
+  }
+  if cnt > 0 { mic_clamp01(sum / cnt.to_double()) } else { 0.0 }
+}
+
+fn mic_recompute_hw_needed() -> Int {
+  let mut max_b = 0
+  let it = mbt_compat::ordered_map_iter_lazy(mic_streams)
+  while true {
+    match (it.next)() {
+      Some((_, s)) => {
+        if s.running && !s.destroyed && s.req_bands > max_b {
+          max_b = s.req_bands
+        }
+      }
+      None => break
+    }
+  }
+  max_b
+}
+
+fn mic_stream_apply_state_only(s : MicStream, state_code : Int, seq : Int) -> Unit {
+  if s.last_state_code == state_code && s.last_seq == seq && state_code != hostapi::mic_state_idle {
+    return
+  }
+  s.last_state_code = state_code
+  s.last_seq = seq
+  let st = MicState::from_code(state_code)
+  s.smooth_rms.v = 0.0
+  s.smooth_peak.v = 0.0
+  for i = 0; i < s.req_bands; i = i + 1 {
+    s.smooth_bands[i] = 0.0
+  }
+  signals::batch(fn() {
+    s.state_sig.set(st)
+    s.rms_sig.set(0.0)
+    s.peak_sig.set(0.0)
+    s.seq_sig.set(seq)
+  })
+}
+
+fn mic_stream_apply_poll(s : MicStream, n : Int) -> Unit {
+  if n < 4 {
+    return
+  }
+  let st_code = mic_poll_buf[0].to_int()
+  let seq = mic_poll_buf[1].to_int()
+  if st_code == s.last_state_code && seq == s.last_seq {
+    return
+  }
+  if st_code != hostapi::mic_state_active {
+    mic_stream_apply_state_only(s, st_code, seq)
+    return
+  }
+  s.last_state_code = st_code
+  s.last_seq = seq
+  let raw_rms = mic_clamp01(mic_poll_buf[2])
+  let raw_peak = mic_clamp01(mic_poll_buf[3])
+  let raw_nb = n - 4
+  let sm = s.smoothing
+  let alpha = 1.0 - sm
+  let next_rms = mic_clamp01(s.smooth_rms.v * sm + raw_rms * alpha)
+  let next_peak = mic_clamp01(s.smooth_peak.v * sm + raw_peak * alpha)
+  s.smooth_rms.v = next_rms
+  s.smooth_peak.v = next_peak
+  for i = 0; i < s.req_bands; i = i + 1 {
+    let raw_b = mic_resample_band(mic_poll_buf, raw_nb, s.req_bands, i)
+    let nb_val = mic_clamp01(s.smooth_bands[i] * sm + raw_b * alpha)
+    s.smooth_bands[i] = nb_val
+  }
+  signals::batch(fn() {
+    s.state_sig.set(MicState::Active)
+    s.rms_sig.set(next_rms)
+    s.peak_sig.set(next_peak)
+    s.seq_sig.set(seq)
+  })
+}
+
+/// Creates a new reactive `MicStream` requesting `bands` log-spaced frequency bands
+/// (default `8`, clamped `[1, 16]`) and exponential moving-average `smoothing`
+/// (default `0.65`, clamped `[0.0, 0.98]`; `0.0` disables smoothing).
+pub fn MicStream::new(bands? : Int, smoothing? : Double) -> MicStream {
+  let nb = mic_clamp_bands(match bands { Some(v) => v, None => 8 })
+  let sm = mic_clamp_smoothing(match smoothing { Some(v) => v, None => 0.65 })
+  let id = mic_next_id.v
+  mic_next_id.v = id + 1
+  let smooth_bands : Array[Double] = []
+  for _i = 0; _i < nb; _i = _i + 1 {
+    smooth_bands.push(0.0)
+  }
+  let s = MicStream::{
+    id: id,
+    wid: current_window_id(),
+    req_bands: nb,
+    smoothing: sm,
+    running: false,
+    destroyed: false,
+    last_seq: -1,
+    last_state_code: hostapi::mic_state_idle,
+    smooth_rms: mbt_compat::ref_new(0.0),
+    smooth_peak: mbt_compat::ref_new(0.0),
+    smooth_bands: smooth_bands,
+    state_sig: signals::signal(MicState::Idle),
+    seq_sig: signals::signal(0),
+    rms_sig: signals::signal(0.0),
+    peak_sig: signals::signal(0.0),
+  }
+  mic_streams.set(id, s)
+  s
+}
+
+/// Starts capturing audio into this stream (idempotent). Returns `true` if capture was initiated
+/// or is already running; returns `false` if destroyed or if no host microphone backend is available.
+pub fn MicStream::start(self : MicStream) -> Bool {
+  if self.destroyed {
+    return false
+  }
+  if self.running {
+    return true
+  }
+  self.running = true
+  self.last_seq = -1
+  let needed = mic_recompute_hw_needed()
+  if !mic_hw_running.v || needed > mic_hw_bands.v {
+    let ok = hostapi::mic_start(needed)
+    if ok {
+      mic_hw_running.v = true
+      mic_hw_bands.v = needed
+    } else {
+      let n = hostapi::mic_poll(mic_poll_buf, 4 + hostapi::mic_max_bands)
+      self.running = false
+      let err_code = if n >= 4 && mic_is_terminal_error_code(mic_poll_buf[0].to_int()) {
+        mic_poll_buf[0].to_int()
+      } else {
+        hostapi::mic_state_unavailable
+      }
+      let seq = if n >= 4 { mic_poll_buf[1].to_int() } else { self.last_seq + 1 }
+      mic_stream_apply_state_only(self, err_code, seq)
+      return false
+    }
+  }
+  let n = hostapi::mic_poll(mic_poll_buf, 4 + hostapi::mic_max_bands)
+  if n >= 4 {
+    mic_stream_apply_poll(self, n)
+    if mic_is_terminal_error_code(mic_poll_buf[0].to_int()) {
+      self.running = false
+      if mic_recompute_hw_needed() == 0 && mic_hw_running.v {
+        mic_hw_running.v = false
+        mic_hw_bands.v = 0
+        hostapi::mic_stop()
+      }
+      return false
+    }
+  } else {
+    mic_stream_apply_state_only(self, hostapi::mic_state_starting, 0)
+  }
+  true
+}
+
+/// Stops capturing audio for this stream (idempotent). When the last active stream stops,
+/// the underlying OS microphone hardware session is released immediately.
+pub fn MicStream::stop(self : MicStream) -> Unit {
+  if !self.running {
+    return
+  }
+  self.running = false
+  mic_stream_apply_state_only(self, hostapi::mic_state_idle, self.last_seq + 1)
+  if mic_recompute_hw_needed() == 0 && mic_hw_running.v {
+    mic_hw_running.v = false
+    mic_hw_bands.v = 0
+    hostapi::mic_stop()
+  }
+}
+
+/// Pulls the latest hardware snapshot into this stream if it is running.
+pub fn MicStream::poll(self : MicStream) -> Unit {
+  if self.destroyed || !self.running {
+    return
+  }
+  let n = hostapi::mic_poll(mic_poll_buf, 4 + hostapi::mic_max_bands)
+  if n >= 4 {
+    mic_stream_apply_poll(self, n)
+  }
+}
+
+/// Binds this stream's lifetime to `v`: when `v` unmounts, `self.destroy()` runs automatically.
+pub fn MicStream::bind(self : MicStream, v : view::View) -> Unit {
+  v.owns(fn() { self.destroy() })
+}
+
+/// Stops capture (if running) and unregisters this stream (idempotent).
+pub fn MicStream::destroy(self : MicStream) -> Unit {
+  if self.destroyed {
+    return
+  }
+  self.stop()
+  self.destroyed = true
+  mic_streams.remove(self.id)
+}
+
+/// Current reactive microphone lifecycle state.
+pub fn MicStream::state(self : MicStream) -> MicState {
+  self.state_sig.get()
+}
+
+/// Current reactive smoothed amplitude and frequency bands snapshot.
+pub fn MicStream::level(self : MicStream) -> MicLevel {
+  let seq = self.seq_sig.get()
+  MicLevel::{
+    rms: self.smooth_rms.v,
+    peak: self.smooth_peak.v,
+    bands: self.smooth_bands.copy(),
+    seq: seq,
+  }
+}
+
+/// Current reactive smoothed RMS amplitude in `[0.0, 1.0]`.
+pub fn MicStream::rms(self : MicStream) -> Double {
+  self.rms_sig.get()
+}
+
+/// Current reactive smoothed peak amplitude in `[0.0, 1.0]`.
+pub fn MicStream::peak(self : MicStream) -> Double {
+  self.peak_sig.get()
+}
+
+/// Current reactive smoothed log-spaced frequency bands (`length() == self.band_count()`).
+pub fn MicStream::bands(self : MicStream) -> Array[Double] {
+  let _ = self.seq_sig.get()
+  self.smooth_bands.copy()
+}
+
+/// Whether this stream is actively receiving live audio frames (`state() == MicState::Active`).
+pub fn MicStream::is_active(self : MicStream) -> Bool {
+  self.state_sig.get().to_code() == hostapi::mic_state_active
+}
+
+/// Number of frequency bands configured on this stream (`1..16`).
+pub fn MicStream::band_count(self : MicStream) -> Int {
+  self.req_bands
+}
+
+/// Dispatches a host `outside_mic` (20) notification to all running `MicStream` instances.
+pub fn mic_on_outside(state_code : Int, seq : Int) -> Unit {
+  let n = hostapi::mic_poll(mic_poll_buf, 4 + hostapi::mic_max_bands)
+  let running_list : Array[MicStream] = []
+  let it = mbt_compat::ordered_map_iter_lazy(mic_streams)
+  while true {
+    match (it.next)() {
+      Some((_, s)) => {
+        if s.running && !s.destroyed {
+          running_list.push(s)
+        }
+      }
+      None => break
+    }
+  }
+  let eff_code = if n >= 4 { mic_poll_buf[0].to_int() } else { state_code }
+  let terminal = mic_is_terminal_error_code(eff_code)
+  for s in running_list {
+    if n >= 4 {
+      mic_stream_apply_poll(s, n)
+    } else {
+      mic_stream_apply_state_only(s, state_code, seq)
+    }
+    if terminal {
+      s.running = false
+    }
+  }
+  if terminal && mic_hw_running.v {
+    mic_hw_running.v = false
+    mic_hw_bands.v = 0
+  }
+}
+
+/// Number of currently running `MicStream` instances.
+pub fn mic_active_count() -> Int {
+  let mut cnt = 0
+  let it = mbt_compat::ordered_map_iter_lazy(mic_streams)
+  while true {
+    match (it.next)() {
+      Some((_, s)) => {
+        if s.running && !s.destroyed {
+          cnt = cnt + 1
+        }
+      }
+      None => break
+    }
+  }
+  cnt
+}
+
+/// Total number of registered (non-destroyed) `MicStream` instances.
+pub fn mic_stream_live_count() -> Int {
+  mic_streams.length()
+}
+
+/// Destroys all `MicStream` instances owned by secondary window `wid`.
+fn mic_clear_window(wid : Int) -> Unit {
+  let to_drop : Array[MicStream] = []
+  let it = mbt_compat::ordered_map_iter_lazy(mic_streams)
+  while true {
+    match (it.next)() {
+      Some((_, s)) => {
+        if s.wid == wid {
+          to_drop.push(s)
+        }
+      }
+      None => break
+    }
+  }
+  for s in to_drop {
+    s.destroy()
+  }
+}
+
+/// Stops and destroys all live `MicStream` instances and resets fake test mic state.
+pub fn mic_clear_all() -> Unit {
+  let all : Array[MicStream] = []
+  let it = mbt_compat::ordered_map_iter_lazy(mic_streams)
+  while true {
+    match (it.next)() {
+      Some((_, s)) => all.push(s)
+      None => break
+    }
+  }
+  for s in all {
+    s.running = false
+    s.destroyed = true
+  }
+  mic_streams.clear()
+  if mic_hw_running.v {
+    mic_hw_running.v = false
+    mic_hw_bands.v = 0
+    hostapi::mic_stop()
+  }
+  fake_mic_reset()
+}
+
+// ---- Deterministic fake microphone backend for `ui::Tester` ----
+
+struct FakeMic {
+  mut installed : Bool
+  mut start_ok : Bool
+  mut state_code : Int
+  mut seq : Int
+  mut bands_n : Int
+  mut rms : Double
+  mut peak : Double
+  bands : FixedArray[Double]
+  mut start_calls : Int
+  mut stop_calls : Int
+  mut last_start_bands : Int
+}
+
+let fake_mic : FakeMic = FakeMic::{
+  installed: false,
+  start_ok: true,
+  state_code: hostapi::mic_state_idle,
+  seq: 0,
+  bands_n: 8,
+  rms: 0.0,
+  peak: 0.0,
+  bands: FixedArray::make(hostapi::mic_max_bands, 0.0),
+  start_calls: 0,
+  stop_calls: 0,
+  last_start_bands: 0,
+}
+
+fn fake_mic_reset() -> Unit {
+  fake_mic.installed = false
+  fake_mic.start_ok = true
+  fake_mic.state_code = hostapi::mic_state_idle
+  fake_mic.seq = 0
+  fake_mic.bands_n = 8
+  fake_mic.rms = 0.0
+  fake_mic.peak = 0.0
+  for i = 0; i < hostapi::mic_max_bands; i = i + 1 {
+    fake_mic.bands[i] = 0.0
+  }
+  fake_mic.start_calls = 0
+  fake_mic.stop_calls = 0
+  fake_mic.last_start_bands = 0
+}
+
+fn fake_mic_install_hooks() -> Unit {
+  if fake_mic.installed {
+    return
+  }
+  fake_mic.installed = true
+  hostapi::set_mic_hooks(
+    fn(bands : Int) -> Bool {
+      fake_mic.start_calls = fake_mic.start_calls + 1
+      fake_mic.last_start_bands = bands
+      fake_mic.bands_n = mic_clamp_bands(bands)
+      if !fake_mic.start_ok {
+        fake_mic.seq = fake_mic.seq + 1
+        return false
+      }
+      fake_mic.state_code = hostapi::mic_state_active
+      fake_mic.seq = fake_mic.seq + 1
+      true
+    },
+    fn() -> Unit {
+      fake_mic.stop_calls = fake_mic.stop_calls + 1
+      fake_mic.state_code = hostapi::mic_state_idle
+      fake_mic.rms = 0.0
+      fake_mic.peak = 0.0
+      for i = 0; i < hostapi::mic_max_bands; i = i + 1 {
+        fake_mic.bands[i] = 0.0
+      }
+      fake_mic.seq = fake_mic.seq + 1
+    },
+    fn(out : FixedArray[Double], max_len : Int) -> Int {
+      if max_len < 4 {
+        return 0
+      }
+      let nb = if max_len - 4 < fake_mic.bands_n { max_len - 4 } else { fake_mic.bands_n }
+      out[0] = fake_mic.state_code.to_double()
+      out[1] = fake_mic.seq.to_double()
+      out[2] = fake_mic.rms
+      out[3] = fake_mic.peak
+      for i = 0; i < nb; i = i + 1 {
+        out[4 + i] = fake_mic.bands[i]
+      }
+      4 + nb
+    },
+  )
+}
+
+/// Enables a deterministic fake microphone backend for this `Tester` run so `MicStream::start()`
+/// transitions cleanly into `MicState::Active` without touching hardware audio devices.
+pub fn Tester::mic_enable(self : Tester) -> Unit {
+  let _ = self
+  fake_mic.start_ok = true
+  fake_mic_install_hooks()
+}
+
+/// Pushes a synthetic microphone amplitude and band-energy sample through the real
+/// `outside_mic` (20) host callback path and draws a frame.
+pub fn Tester::mic_push(
+  self : Tester,
+  rms : Double,
+  peak : Double,
+  bands : Array[Double],
+  state? : MicState,
+) -> Unit {
+  fake_mic_install_hooks()
+  let st = match state { Some(v) => v, None => MicState::Active }
+  fake_mic.state_code = st.to_code()
+  fake_mic.rms = mic_clamp01(rms)
+  fake_mic.peak = mic_clamp01(peak)
+  if bands.length() > 0 {
+    let nb = mic_clamp_bands(bands.length())
+    fake_mic.bands_n = nb
+    for i = 0; i < nb; i = i + 1 {
+      fake_mic.bands[i] = mic_clamp01(bands[i])
+    }
+  }
+  fake_mic.seq = fake_mic.seq + 1
+  on_outside(hostapi::outside_mic, fake_mic.state_code, fake_mic.seq)
+  self.frame()
+}
+
+/// Simulates a microphone state transition (such as `MicState::Denied`, `MicState::Unavailable`,
+/// or `MicState::Error`) through the real `outside_mic` (20) host callback path and draws a frame.
+pub fn Tester::mic_set_state(self : Tester, state : MicState) -> Unit {
+  fake_mic_install_hooks()
+  let code = state.to_code()
+  fake_mic.state_code = code
+  if mic_is_terminal_error_code(code) {
+    fake_mic.start_ok = false
+    fake_mic.rms = 0.0
+    fake_mic.peak = 0.0
+    for i = 0; i < hostapi::mic_max_bands; i = i + 1 {
+      fake_mic.bands[i] = 0.0
+    }
+  } else {
+    fake_mic.start_ok = true
+  }
+  fake_mic.seq = fake_mic.seq + 1
+  on_outside(hostapi::outside_mic, code, fake_mic.seq)
+  self.frame()
+}

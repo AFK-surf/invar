@@ -430,6 +430,11 @@ extern int32_t mb_host_shader_run(int32_t shader_id, int32_t target_layer_id, in
                                   const double *uniforms, int32_t n_uniforms, const int32_t *tex_ids, int32_t n_tex,
                                   int32_t flags);
 
+// live microphone amplitude & multi-band capture (apple_mic.h, linux_mic.h, win_mic.h, android_host.c)
+extern int32_t mb_host_mic_start(int32_t bands);
+extern void mb_host_mic_stop(void);
+extern int32_t mb_host_mic_poll(double *out, int32_t max_len);
+
 static char *pion_dup_cstr(const char *s, int64_t len) {
   if (!s || len <= 0) {
     char *empty = (char *)malloc(1);

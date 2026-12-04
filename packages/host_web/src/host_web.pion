@@ -165,6 +165,9 @@ extern "C" fn web_shader_run(
   n_tex : Int,
   flags : Int,
 ) -> Int = "mb_web_shader_run"
+extern "C" fn web_mic_start(bands : Int) -> Int = "mb_web_mic_start"
+extern "C" fn web_mic_stop() -> Unit = "mb_web_mic_stop"
+extern "C" fn web_mic_poll(out : Ptr, max_len : Int) -> Int = "mb_web_mic_poll"
 
 // IME, text menu & clipboard
 extern "C" fn mb_web_set_ime(
@@ -985,6 +988,16 @@ pub fn install() -> Unit {
       let up = if n_uniforms == 0 { ptr_null() } else { array_data_ptr(uniforms) }
       let tp = if n_tex == 0 { ptr_null() } else { array_data_ptr(tex_ids) }
       web_shader_run(shader_id, target_layer_id, phys_w, phys_h, up, n_uniforms, tp, n_tex, flags) != 0
+    },
+  )
+  hostapi::set_mic_hooks(
+    fn(bands : Int) -> Bool { web_mic_start(bands) != 0 },
+    fn() -> Unit { web_mic_stop() },
+    fn(out : FixedArray[Double], max_len : Int) -> Int {
+      if max_len < 4 || max_len > out.length() {
+        return 0
+      }
+      web_mic_poll(array_data_ptr(out), max_len)
     },
   )
   hostapi::set_http_host(web_http_host())

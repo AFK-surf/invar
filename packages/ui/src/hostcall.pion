@@ -1113,6 +1113,10 @@ fn on_outside(kind : Int, id : Int, state : Int) -> Unit {
     in_host_window(fn() { on_key_up_host(id, state) })
     return
   }
+  if kind == hostapi::outside_mic {
+    mic_on_outside(id, state)
+    return
+  }
   // (a window beside the first closed: let go of between frames, the first window's state in place)
   if kind == outside_window {
     window_closed_heard(id)
