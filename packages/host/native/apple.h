@@ -53,6 +53,7 @@ void mb_render_trim(void);
 void mb_render_background(void);
 void mb_render_foreground(void);
 void mb_render_memory_warning(void);
+uint64_t mb_host_gpu_total_us(void);
 // Held picked files (Picked.held, > 16 MiB): chunked read, streaming SHA-256, and release/cleanup.
 int mb_host_picked_read(int32_t file, int64_t start, int64_t end, uint8_t **out, size_t *out_len);
 int mb_host_picked_hash(int32_t file, char out_hex[65]);

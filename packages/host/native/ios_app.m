@@ -1681,6 +1681,7 @@ typedef struct {
 #endif
 } heat_power_snap;
 static heat_power_snap heat_power_prev;
+static uint64_t heat_gpu_us_prev;
 
 static heat_power_snap heat_power_read(void) {
   heat_power_snap s = {0};
@@ -1729,6 +1730,9 @@ static void heat_tick(void) {
   heat_power_snap pprev = heat_power_prev;
   heat_power_snap pcur = heat_power_read();
   heat_power_prev = pcur;
+  uint64_t gprev = heat_gpu_us_prev;
+  uint64_t gcur = mb_host_gpu_total_us();
+  heat_gpu_us_prev = gcur;
   heat_cpu = cpu;
   heat_at = at;
   if (heat_probe) {
@@ -1761,6 +1765,9 @@ static void heat_tick(void) {
           pos += snprintf(line + pos, sizeof line - pos, " energy=%.1fmJ", energy_mj);
 #endif
       }
+      double mtl_gpu_ms = heat_u64_delta(gcur, gprev) / 1000.0;
+      if (mtl_gpu_ms >= 0.05 && pos > 0 && (size_t)pos < sizeof line)
+        pos += snprintf(line + pos, sizeof line - pos, " mtl_gpu=%.1fms", mtl_gpu_ms);
       mb_perf_note(line);
     }
     char core[900];
@@ -1783,6 +1790,7 @@ static void heat_timer_set(void) {
     heat_cpu = mb_host_cpu_ms();
     heat_at = mb_now_ms();
     heat_power_prev = heat_power_read();
+    heat_gpu_us_prev = mb_host_gpu_total_us();
     probe_threads(1);
     if (perf_on_now) {
       char core[900];
@@ -2520,6 +2528,8 @@ static void network_start(void) {
   static int was_cellular = -1;
   nw_path_monitor_set_update_handler(network_monitor, ^(nw_path_t path) {
     NSMutableString *now = [NSMutableString string];
+    NSMutableSet<NSString *> *seen = [NSMutableSet set];
+    __block BOOL first_iface = YES;
     __block BOOL has_cell = NO;
     __block BOOL has_non_cell = NO;
     BOOL satisfied = nw_path_get_status(path) == nw_path_status_satisfied;
@@ -2528,7 +2538,16 @@ static void network_start(void) {
         nw_interface_type_t kind = nw_interface_get_type(i);
         if (kind == nw_interface_type_cellular) has_cell = YES;
         else if (kind == nw_interface_type_wifi || kind == nw_interface_type_wired) has_non_cell = YES;
-        [now appendFormat:@"%s/%d,", nw_interface_get_name(i), (int)kind];
+        BOOL keep = first_iface || kind == nw_interface_type_wifi || kind == nw_interface_type_cellular ||
+                    kind == nw_interface_type_wired;
+        first_iface = NO;
+        if (keep) {
+          NSString *tok = [NSString stringWithFormat:@"%s/%d,", nw_interface_get_name(i), (int)kind];
+          if (![seen containsObject:tok]) {
+            [seen addObject:tok];
+            [now appendString:tok];
+          }
+        }
         return true;
       });
     }
