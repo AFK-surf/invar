@@ -47,7 +47,7 @@ pub fn source_place(loc : String) -> String {
 /// place its caller asked for it: its own `loc~`): what is found in it is traced to there (source.mbt).
 pub fn View::made_for(self : View, loc : String) -> View {
   guard self.live() is Some(n) else { return self }
-  match n.source {
+  match n.life.source {
     Some(s) => s.made_for = Some(loc)
     Option::None => ()
   }
@@ -79,7 +79,7 @@ pub fn Tree::sources_of(self : Tree, id : NodeId) -> Array[SourceStep] {
   let mut at = id.at
   while at >= 0 {
     let n = self.nodes[at]
-    match n.source {
+    match n.life.source {
       Some(s) if !n.slot => {
         // (in the order the properties are listed: Prop::ord)
         let ords = mbt_compat::ordered_map_keys_iter(s.said).collect()
@@ -128,7 +128,7 @@ pub fn Tree::looks_of(self : Tree, id : NodeId) -> Array[String] {
   guard self.drawn_of(id) is Some(d) else { return out }
   let n = self.nodes[id.at]
   let said = fn(props : Array[Prop]) -> String {
-    match n.source {
+    match n.life.source {
       Some(s) => {
         let at : Array[String] = []
         for p in props {
@@ -228,9 +228,9 @@ pub fn Tree::press_boxes(self : Tree) -> Array[(NodeId, (Double, Double, Double,
     let n = self.nodes[c.id.at]
     if alpha <= 0.01 ||
     n.hosted ||
-    (n.points && n.hold_only is Option::None) ||
-    (n.on_press is Option::None && n.on_drag is Option::None) ||
-    n.as_ground ||
+    (n.input.points && n.input.hold_only is Option::None) ||
+    (n.input.on_press is Option::None && n.input.on_drag is Option::None) ||
+    n.input.as_ground ||
     self.pressless_at(c.id.at) {
       return
     }
@@ -265,11 +265,11 @@ pub fn Tree::press_boxes(self : Tree) -> Array[(NodeId, (Double, Double, Double,
 /// source_place says them: what a line naming it says of it (Tree::sources_of's first and its first part's alone,
 /// nothing else worked out); ("", "") where it is let go or the tree keeps no sources.
 pub fn Tree::source_of(self : Tree, id : NodeId) -> (String, String) {
-  guard self.alive_id(id) && self.nodes[id.at].source is Some(s) else { return ("", "") }
+  guard self.alive_id(id) && self.nodes[id.at].life.source is Some(s) else { return ("", "") }
   let mut at = id.at
   while at >= 0 {
     let n = self.nodes[at]
-    match n.source {
+    match n.life.source {
       Option::Some(__mbt_sp_63) if (match __mbt_sp_63.made_for { Some(l) => true, _ => false }) => match __mbt_sp_63.made_for { Some(l) => return (source_place(s.made), source_place(l)), _ => panic("unreachable") }
       _ => ()
     }

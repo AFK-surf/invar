@@ -859,7 +859,7 @@ fn Tree::node_paint_flags_fast(
   if look.turn != 0.0 {
     flags = flags | PAINT_TURN
   }
-  let fi1 = n.flip_in.1
+  let fi1 = n.motion.flip_in.1
   if fi1 != 0.0 {
     flags = flags | PAINT_GROUND_DRAWN
     if fi1 > 0.0 {
@@ -871,13 +871,13 @@ fn Tree::node_paint_flags_fast(
     look.ground_drawn.dw != 0.0 ||
     look.ground_drawn.dh != 0.0 ||
     look.ground_drawn.corners is Some(_) ||
-    n.overlay_ground_drawn is Some(_) ||
-    n.overlay_ground_drawn_fn is Some(_) ||
-    n.flip_across.1 != 0.0 ||
-    n.flip_round is Some(_) {
+    n.motion.overlay_ground_drawn is Some(_) ||
+    n.motion.overlay_ground_drawn_fn is Some(_) ||
+    n.motion.flip_across.1 != 0.0 ||
+    n.motion.flip_round is Some(_) {
     flags = flags | PAINT_GROUND_DRAWN
   }
-  let has_lift = flying && n.lift is Some(_)
+  let has_lift = flying && n.motion.lift is Some(_)
   if has_lift {
     flags = flags | PAINT_LIFT
   }
@@ -894,7 +894,7 @@ fn Tree::node_paint_flags_fast(
   if look.stretch != 0.0 {
     flags = flags | PAINT_STRETCH
   }
-  if n.over_scrim {
+  if n.input.over_scrim {
     flags = flags | PAINT_OVER_SCRIM
   }
   let mut is_sec_slot = false
@@ -916,7 +916,7 @@ fn Tree::node_paint_flags_fast(
   // INVAR-EXT: Perf-88 reuse non-slot order_holder when neither lifted nor deferred section slot
   if holder_at >= 0 && !has_lift && !is_sec_slot {
     if holder_at == 0 {
-      if at > 0 && !n.slot && (n.over_all || n.stack >= 0) {
+      if at > 0 && !n.slot && (n.input.over_all || n.motion.stack >= 0) {
         flags = flags | PAINT_ROOT_STACK
       }
     } else if holder_at < paint_bits_len && (paint_bits[holder_at] & paint_map_scroll_held) != 0 {
@@ -930,7 +930,7 @@ fn Tree::node_paint_flags_fast(
   }
   let mut p = n.parent
   if p == 0 {
-    if at > 0 && !n.slot && (n.over_all || n.stack >= 0) {
+    if at > 0 && !n.slot && (n.input.over_all || n.motion.stack >= 0) {
       flags = flags | PAINT_ROOT_STACK
     }
   } else if p > 0 {
@@ -945,7 +945,7 @@ fn Tree::node_paint_flags_fast(
         pn = nodes[p]
       }
       if p == 0 {
-        if at > 0 && !n.slot && (n.over_all || n.stack >= 0) {
+        if at > 0 && !n.slot && (n.input.over_all || n.motion.stack >= 0) {
           flags = flags | PAINT_ROOT_STACK
         }
       } else if p > 0 && p < paint_bits_len && (paint_bits[p] & paint_map_scroll_held) != 0 {

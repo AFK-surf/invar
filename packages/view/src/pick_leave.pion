@@ -137,14 +137,14 @@ fn held_on_way(v : View, going : Bool) -> Unit {
   guard v.live() is Some(n) && n.coming else { return }
   let tree = v.tree
   let at = tree.cause_now()
-  n.come_uncut = true
-  n.look.clips = n.clips_said
+  n.motion_mut().come_uncut = true
+  n.set_look_clips(n.motion.clips_said)
   // (worked out again once the change's layout has measured where it goes)
   let told = signals::signal(0, same=fn(a, b) { a == b })
   let share = fn() {
     told.get() |> ignore
     // (told as its way is over, View::comes's come_done)
-    if v.live() is Some(m) && m.come_said is Some(s) {
+    if v.live() is Some(m) && m.motion.come_said is Some(s) {
       s.get() |> ignore
     }
     show_held_share(v, going, at)
@@ -232,7 +232,7 @@ fn View::pick_leaving(slot : View, which : () -> Picked, at_once : Bool, leave :
     fn(p : View) {
       way_told.get() |> ignore
       // (told as its place's way is over, View::comes's come_done)
-      if p.live() is Some(m) && m.come_said is Some(s) {
+      if p.live() is Some(m) && m.motion.come_said is Some(s) {
         s.get() |> ignore
       }
       leave_held_progress(p, way_at.v)
@@ -313,7 +313,7 @@ fn View::pick_leaving(slot : View, which : () -> Picked, at_once : Bool, leave :
           }
           leaving_faders.clear()
           if p.live() is Some(m) && m.coming {
-            (m.come_off)()
+            (m.motion.come_off)()
             // (its way over now, not at the end it had: come_done waits for that end otherwise)
             m.flex.style.come_ends = tree.cause_now()
             // INVAR-EXT: invalidate comes_end_flow cache on come_ends update
@@ -483,8 +483,8 @@ fn View::pick_leaving(slot : View, which : () -> Picked, at_once : Bool, leave :
               st.come_ends = st.come_ends + d
               // INVAR-EXT: invalidate comes_end_flow / come_set_out_in caches on shift
               tree.comes_invalidate()
-              (m.come_off)()
-              m.come_off = p.at_moment(st.come_ends, fn() { come_done(tree, p, m) })
+              (m.motion.come_off)()
+              m.motion_mut().come_off = p.at_moment(st.come_ends, fn() { come_done(tree, p, m) })
               tree.layout_marked_at(p.at)
               // (and said anew then, as a way said at that moment: in the one way of what still goes down its column
               // then, alone the same way as this)

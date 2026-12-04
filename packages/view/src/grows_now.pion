@@ -122,7 +122,7 @@ fn Tree::grows_read_in_binding(self : Tree) -> Unit {
   let at = self.binding_reading
   guard at >= 0 && at < self.nodes.length() else { return }
   let n = self.nodes[at]
-  guard n.source is Some(_) else { return }
+  guard n.life.source is Some(_) else { return }
   let made = match mbt_compat::arr_get(self.sources_of(NodeId::{ at: at, gen: n.gen }), 0) {
     Some(s) => s.made
     Option::None => "?"

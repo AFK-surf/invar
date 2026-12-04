@@ -159,13 +159,13 @@ test "View::memo forwards clock_read_now so View::alpha keeps alpha_animating" {
   })
   t.at(50.0)
   let _ = t.frame(200.0, 200.0, now=50.0)
-  debug_assert(t.nodes[a_view.v].alpha_animating, "first alpha reader must see alpha_animating=true")
-  debug_assert(t.nodes[b_view.v].alpha_animating, "second alpha reader hitting memo cache must also see alpha_animating=true")
+  debug_assert(t.nodes[a_view.v].motion.alpha_animating, "first alpha reader must see alpha_animating=true")
+  debug_assert(t.nodes[b_view.v].motion.alpha_animating, "second alpha reader hitting memo cache must also see alpha_animating=true")
   // Past end of drawn_while (200ms): at_moment fires, clock is no longer read, so alpha_animating must clear.
   let _ = t.frame(200.0, 200.0, now=250.0)
   t.at(250.0)
   let _ = t.frame(200.0, 200.0, now=250.0)
-  debug_assert(!t.nodes[a_view.v].alpha_animating, "first alpha reader clears alpha_animating at rest")
-  debug_assert(!t.nodes[b_view.v].alpha_animating, "second alpha reader clears alpha_animating at rest")
+  debug_assert(!t.nodes[a_view.v].motion.alpha_animating, "first alpha reader clears alpha_animating at rest")
+  debug_assert(!t.nodes[b_view.v].motion.alpha_animating, "second alpha reader clears alpha_animating at rest")
   t.dispose()
 }

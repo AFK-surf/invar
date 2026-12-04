@@ -186,7 +186,7 @@ fn View::make_with_read_diagnostics(self : View, make : (View) -> Unit) -> Unit 
   let making = making_box.v
   let making_v = making_view.v
   let tid = self.tree.phys_id
-  let box_entry = match self.tree.nodes[self.at].source {
+  let box_entry = match self.tree.nodes[self.at].life.source {
     Some(s) => (tid, self.at, self.gen, s.made, s.made_for.unwrap_or(""), true)
     Option::None => (tid, self.at, self.gen, "", "", false)
   }
@@ -231,12 +231,12 @@ fn count_scroll_each_in(tree : Tree, at : Int, scroll_at : Int, limit : Int, out
   if n.slot {
     let mut rows = 0
     for k in n.kids {
-      if k >= 0 && k < tree.nodes.length() && tree.nodes[k].live && tree.nodes[k].each_row {
+      if k >= 0 && k < tree.nodes.length() && tree.nodes[k].live && tree.nodes[k].input.each_row {
         rows += 1
       }
     }
     if rows > limit {
-      let place = match n.source {
+      let place = match n.life.source {
         Some(s) =>
         match s.made_for {
           Some(mf) => " at " + source_place(s.made) + " (for " + source_place(mf) + ")"

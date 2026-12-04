@@ -229,7 +229,7 @@ fn __mbt_local_View__shown_across_walk_5(__mbt_cap_5_but : Option[View], __mbt_c
   n.look.rects.length() > 0 ||
   n.look.shapes.length() > 0 ||
   n.look.lines.length() > 0 ||
-  n.look.image is Some(_) ||
+  n.look.image_part.image is Some(_) ||
   n.look.picture is Some(_)
   guard shows else { return }
   let (x, y, w, h) = v.rect()

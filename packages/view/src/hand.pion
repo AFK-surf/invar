@@ -20,15 +20,15 @@ pub fn Tree::lit_all(self : Tree, on : Bool) -> Unit {
       continue
     }
     let id = Some(NodeId::{ at: at, gen: n.gen })
-    match n.pointed_cell {
+    match n.input.pointed_cell {
       Some(s) => s.set(on || self.pointed == id)
       Option::None => ()
     }
-    match n.pressed_cell {
+    match n.input.pressed_cell {
       Some(s) => s.set(on || self.pressing == id)
       Option::None => ()
     }
-    match n.pointed_in_cell {
+    match n.input.pointed_in_cell {
       Some(s) => s.set(on || self.pointed_within_at(at))
       Option::None => ()
     }
@@ -105,10 +105,10 @@ fn __mbt_local_Tree__hand_nodes_walk_4(__mbt_cap_4_out : Array[HandNode], __mbt_
     key: key,
     holder: holder,
     said: n.look.words,
-    lights: n.pointed_cell is Some(_) ||
-    n.pressed_cell is Some(_) ||
+    lights: n.input.pointed_cell is Some(_) ||
+    n.input.pressed_cell is Some(_) ||
     __mbt_cap_4_self.press_shown_watched(NodeId::{ at: at, gen: n.gen }) ||
-    n.on_press is Some(_),
+    n.input.on_press is Some(_),
     y: n.ly,
     w: n.lw,
     h: n.lh,

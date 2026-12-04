@@ -167,13 +167,13 @@ pub fn View::runs_look(self : View, look : Live[RunsLook], loc~ : String = "") -
   }
   self.bind(loc=loc, .RunsSet, set, .Both, fn(s) {
     let l = tree.nodes[at].look.runs_look
-    tree.nodes[at].look.runs_look = RunsLook::{ ..l, code_scale: s.0, words: s.1, cjk: s.3, code_cjk: s.4 }
+    tree.nodes[at].set_look_runs_look(RunsLook::{ ..l, code_scale: s.0, words: s.1, cjk: s.3, code_cjk: s.4 })
     // (how its words are set said: what follows it told, once this is)
     self.words_told()
   })
   self.bind(loc=loc, .RunsInk, ink, .Paint, fn(k) {
     let l = tree.nodes[at].look.runs_look
-    tree.nodes[at].look.runs_look = RunsLook::{ ..l, link: k.0, pressed: k.1, code_ink: k.2, code_ground: k.3 }
+    tree.nodes[at].set_look_runs_look(RunsLook::{ ..l, link: k.0, pressed: k.1, code_ink: k.2, code_ground: k.3 })
     // (code's ground come or gone is its sizes' too (RunsSet's, told before this is written): told again once it is,
     // what follows it reading both as they are now; another colour alone, nothing of how they are laid out)
     if (l.code_ground != 0L) != (k.3 != 0L) {
@@ -190,7 +190,7 @@ pub fn View::runs_look(self : View, look : Live[RunsLook], loc~ : String = "") -
 pub fn View::runs_pressed(self : View, k : Live[Int], loc~ : String = "") -> View {
   let tree = self.tree
   let at = self.at
-  self.bind(loc=loc, .RunsPressed, k, .Paint, fn(k) { tree.nodes[at].look.runs_pressed = k })
+  self.bind(loc=loc, .RunsPressed, k, .Paint, fn(k) { tree.nodes[at].set_look_runs_pressed(k) })
   self
 }
 
@@ -201,7 +201,7 @@ pub fn View::runs_pressed(self : View, k : Live[Int], loc~ : String = "") -> Vie
 pub fn View::runs_picked(self : View, span : Live[(Int, Int)], loc~ : String = "") -> View {
   let tree = self.tree
   let at = self.at
-  self.bind(loc=loc, .RunsPicked, span, .Paint, fn(s) { tree.nodes[at].look.runs_picked = s })
+  self.bind(loc=loc, .RunsPicked, span, .Paint, fn(s) { tree.nodes[at].set_look_runs_picked(s) })
   self
 }
 
@@ -235,7 +235,7 @@ pub fn RunsMark::__mbt_debug_repr(self : RunsMark) -> mbt_compat::MbtDebugRepr {
 pub fn View::runs_marks(self : View, marks : Live[Array[RunsMark]], loc~ : String = "") -> View {
   let tree = self.tree
   let at = self.at
-  self.bind(loc=loc, .RunsMarks, marks, .Paint, fn(m) { tree.nodes[at].look.runs_marks = m })
+  self.bind(loc=loc, .RunsMarks, marks, .Paint, fn(m) { tree.nodes[at].set_look_runs_marks(m) })
   self
 }
 
@@ -317,7 +317,7 @@ pub fn Tree::row_order_of(self : Tree, list : NodeId, row_number : Int) -> Optio
 /// for any other node: the order its rows are in, whichever of them are made.
 pub fn View::row_order(self : View) -> Option[Int] {
   // (a row's node is marked so: no other node looked up)
-  guard self.live() is Some(n) && n.each_row else { return Option::None }
+  guard self.live() is Some(n) && n.input.each_row else { return Option::None }
   mbt_compat::opt_map(mbt_compat::ordered_map_get_mapkey(self.tree.rows_named, self.at), fn(r) { (r.2)() })
 }
 
@@ -357,12 +357,12 @@ fn Tree::pointer_in(self : Tree, at : Int) -> Option[(Double, Double)] {
 /// otherwise. `piece` the first one asked, for as long as it lives.
 pub fn View::pointer_piece(self : View, piece : (Double, Double) -> Int) -> Int {
   guard self.live() is Some(n) else { return -1 }
-  let cell = match n.piece_cell {
+  let cell = match n.input.piece_cell {
     Some((c, _)) => c
     Option::None => {
       let c = signals::signal(signals::untracked(fn() { self.tree.piece_in(self.at, piece) }), same=fn(a, b) { a == b })
-      n.piece_cell = Some((c, piece))
-      if n.within_cell is Option::None {
+      n.input_mut().piece_cell = Some((c, piece))
+      if n.input.within_cell is Option::None {
         self.tree.withins_at.push(self.at)
         self.tree.withins_at.push(n.gen)
       }
@@ -387,11 +387,11 @@ fn Tree::piece_in(self : Tree, at : Int, piece : (Double, Double) -> Int) -> Int
 /// they are laid out read again as that is said, at that moment, whether or not how big it is changes.
 pub fn View::words_said(self : View) -> Int {
   guard self.live() is Some(n) else { return 0 }
-  let cell = match n.said_cell {
+  let cell = match n.input.said_cell {
     Some(c) => c
     Option::None => {
       let c = signals::signal(0)
-      n.said_cell = Some(c)
+      n.input_mut().said_cell = Some(c)
       c
     }
   }
@@ -402,7 +402,7 @@ pub fn View::words_said(self : View) -> Int {
 /// How its words are set said again (words_said), told what follows it.
 fn View::words_told(self : View) -> Unit {
   match self.live() {
-    Option::Some(__mbt_sp_80) if (match __mbt_sp_80.said_cell { Some(c) => true, _ => false }) => match __mbt_sp_80.said_cell { Some(c) => c.set(c.untracked() + 1), _ => panic("unreachable") }
+    Option::Some(__mbt_sp_80) if (match __mbt_sp_80.input.said_cell { Some(c) => true, _ => false }) => match __mbt_sp_80.input.said_cell { Some(c) => c.set(c.untracked() + 1), _ => panic("unreachable") }
     _ => ()
   }
 }
@@ -488,7 +488,7 @@ pub fn Tree::words_ink_again(self : Tree) -> Unit {
 /// The ink its words are drawn in, as it changes (a theme's, a state's): paint's.
 
 pub fn View::ink(self : View, ink : Live[Int64], loc~ : String = "") -> View {
-  self.bind(loc=loc, .Ink, ink, .Paint, fn(k) { self.tree.nodes[self.at].look.ink = k })
+  self.bind(loc=loc, .Ink, ink, .Paint, fn(k) { self.tree.nodes[self.at].set_look_ink(k) })
   self
 }
 
@@ -497,7 +497,7 @@ pub fn View::ink(self : View, ink : Live[Int64], loc~ : String = "") -> View {
 /// blur: none), as it changes: paint's.
 
 pub fn View::shadow(self : View, cast : Live[(Double, Double, Int64)], loc~ : String = "") -> View {
-  self.bind(loc=loc, .Shadow, cast, .Paint, fn(c) { self.tree.nodes[self.at].look.shadow = c })
+  self.bind(loc=loc, .Shadow, cast, .Paint, fn(c) { self.tree.nodes[self.at].set_look_shadow(c) })
   self
 }
 
@@ -511,7 +511,7 @@ pub fn View::shadow(self : View, cast : Live[(Double, Double, Int64)], loc~ : St
 /// A property of its own, not WordsLook's, as View::words_breaks is.
 
 pub fn View::words_halo(self : View, halo : Live[(Double, Int64)], loc~ : String = "") -> View {
-  self.bind(loc=loc, .WordsHalo, halo, .Paint, fn(h) { self.tree.nodes[self.at].look.halo = h })
+  self.bind(loc=loc, .WordsHalo, halo, .Paint, fn(h) { self.tree.nodes[self.at].set_look_halo(h) })
   self
 }
 
@@ -573,11 +573,11 @@ pub fn View::max_width(self : View, w : Live[Option[Double]], within? : Bool, lo
   let within = match within { Some(__mbt_v) => __mbt_v, None => false }
 
   if self.live() is Some(n) {
-    n.max_w_within = within
+    n.set_max_w_within(within)
   }
   self.bind(loc=loc, .MaxWidth, w, .Layout, fn(w) {
     // (said: as said, or, one line of words in a column, within the column's width: Tree::capped_applied)
-    self.tree.nodes[self.at].max_w_said = Some(w)
+    self.tree.nodes[self.at].motion_mut().max_w_said = Some(w)
     self.tree.capped_applied(self.at)
   })
   self
@@ -619,13 +619,13 @@ pub fn View::max_height(self : View, h : Live[Option[Double]], loc~ : String = "
 pub fn View::words_look(self : View, look : Live[WordsLook], loc~ : String = "") -> View {
   self.bind(loc=loc, .WordsLook, look, .Both, fn(k) {
     let n = self.tree.nodes[self.at]
-    n.look.words_look = k
+    n.set_look_words_look(k)
     // (on one line or not: held to its column's width or not)
     self.tree.capped_applied(self.at)
     // (cut short: what of them is kept, as they look now)
     self.tree.cut_applied(self.at)
     // (saying shorter words: how narrow it may be as they look now, and whether they are on one line)
-    if n.shorter.length() > 0 {
+    if n.motion.shorter.length() > 0 {
       self.tree.give_way_applied(self.at)
     }
     self.tree.soft_min_applied(self.at)
@@ -647,7 +647,7 @@ pub fn View::words_look(self : View, look : Live[WordsLook], loc~ : String = "")
 
 pub fn View::words_breaks(self : View, on : Live[Bool], loc~ : String = "") -> View {
   self.bind(loc=loc, .WordsBreaks, on, .Both, fn(on) {
-    self.tree.nodes[self.at].look.words_breaks = on
+    self.tree.nodes[self.at].set_look_words_breaks(on)
     // (how its words are set said: what follows it told, once this is)
     self.words_told()
   })
@@ -666,7 +666,7 @@ pub fn View::words_breaks_now(self : View) -> Bool {
 /// onto the line box midpoint, while keeping CJK balanced), as it changes: paint only, no layout change.
 
 pub fn View::words_optical(self : View, on : Live[Bool], loc~ : String = "") -> View {
-  self.bind(loc=loc, .WordsOptical, on, .Paint, fn(on) { self.tree.nodes[self.at].look.words_optical = on })
+  self.bind(loc=loc, .WordsOptical, on, .Paint, fn(on) { self.tree.nodes[self.at].set_look_words_optical(on) })
   self
 }
 
@@ -676,7 +676,7 @@ pub fn View::words_optical(self : View, on : Live[Bool], loc~ : String = "") -> 
 
 pub fn View::words_tabular(self : View, on : Live[Option[Bool]], loc~ : String = "") -> View {
   self.bind(loc=loc, .WordsTabular, on, .Both, fn(on) {
-    self.tree.nodes[self.at].look.words_tabular = on
+    self.tree.nodes[self.at].set_look_words_tabular(on)
     self.words_told()
   })
   self
@@ -722,7 +722,7 @@ pub fn Tree::measuring_origin_known(self : Tree) -> Bool {
 /// A last-resort ellipsis is intended without changing the words' layout sizing (as Ctx::text's allow_ellipsis).
 
 pub fn View::allow_ellipsis(self : View, on : Live[Bool], loc~ : String = "") -> View {
-  self.bind(loc=loc, .AllowEllipsis, on, Phase::Said, fn(v) { self.tree.nodes[self.at].allow_ellipsis = v })
+  self.bind(loc=loc, .AllowEllipsis, on, Phase::Said, fn(v) { self.tree.nodes[self.at].input_mut().allow_ellipsis = v })
   self
 }
 
@@ -731,7 +731,7 @@ pub fn View::allow_ellipsis(self : View, on : Live[Bool], loc~ : String = "") ->
 /// clusters) instead of tail-ellipsizing at paint time.
 
 pub fn View::cut_middle(self : View, on : Live[Bool], loc~ : String = "") -> View {
-  self.bind(loc=loc, .CutMiddle, on, .Layout, fn(v) { self.tree.nodes[self.at].cut_middle = v })
+  self.bind(loc=loc, .CutMiddle, on, .Layout, fn(v) { self.tree.nodes[self.at].input_mut().cut_middle = v })
   self
 }
 
@@ -762,10 +762,10 @@ pub fn Tree::allows_ellipsis(self : Tree, id : NodeId) -> Bool {
       p = self.nodes[p].parent
     }
     let in_row = p >= 0 && (match self.nodes[p].flex.style.direction { flex::FlexDirection::Row | .RowReverse => true, _ => false })
-    let max_said = n.max_w_said is Some(Some(_)) || n.max_w_within
+    let max_said = n.motion.max_w_said is Some(Some(_)) || n.motion.max_w_within
     // (giving way or growing along its row: the words' own say alone)
-    let along = in_row && ((match n.shrink_said { Some(s) => s > 0.0; Option::None => false }) || style.grow > 0.0)
-    if (own && (n.allow_ellipsis || along || style.width_kind() == flex::LEN_PCT)) || n.cut || max_said {
+    let along = in_row && ((match n.motion.shrink_said { Some(s) => s > 0.0; Option::None => false }) || style.grow > 0.0)
+    if (own && (n.input.allow_ellipsis || along || style.width_kind() == flex::LEN_PCT)) || n.input.cut || max_said {
       return true
     }
     if style.width_kind() == flex::LEN_PT {
@@ -786,8 +786,8 @@ pub fn Tree::allows_ellipsis(self : Tree, id : NodeId) -> Bool {
 pub fn View::shrink(self : View, s : Live[Double], loc~ : String = "") -> View {
   // (said so, not cut short by what holds it: its one say of how it gives way, View::cuts let go of)
   self.bind(loc=loc, .Shrink, s, .Layout, fn(s) {
-    self.tree.nodes[self.at].cut = false
-    self.tree.nodes[self.at].shrink_said = Some(s)
+    if self.tree.nodes[self.at].input.owned { self.tree.nodes[self.at].input.cut = false }
+    self.tree.nodes[self.at].motion_mut().shrink_said = Some(s)
     self.tree.give_way_applied(self.at)
     // (no longer held to its column's width as cut short: Tree::capped_applied)
     self.tree.capped_applied(self.at)
@@ -809,14 +809,14 @@ pub fn View::cuts(self : View, on : Live[Bool], loc~ : String = "") -> View {
   // gives way nowhere, as a node says nothing of it)
   self.bind(loc=loc, .Shrink, on, .Layout, fn(c) {
     let n = self.tree.nodes[self.at]
-    n.cut = c
+    n.set_cut(c)
     if c {
       // (how it gives way its row's: Tree::cut_applied)
-      n.shrink_said = Option::None
+      if n.motion.owned { n.motion.shrink_said = Option::None }
       self.tree.cut_applied(self.at)
     } else {
       // (said not to give way: so, whatever else would have it give way, View::shorter's; nothing of it kept as cut)
-      n.shrink_said = Some(0.0)
+      n.motion_mut().shrink_said = Some(0.0)
       if n.flex.style.cut_least == n.flex.style.cut_least {
         n.flex.style.cut_least = 0.0 / 0.0
         self.tree.layout_marked_at(self.at)
@@ -838,7 +838,7 @@ pub fn View::cuts(self : View, on : Live[Bool], loc~ : String = "") -> View {
 /// measured anew (Tree::words_again) and as its words are said (View::words).
 fn Tree::cut_applied(self : Tree, at : Int) -> Unit {
   let n = self.nodes[at]
-  if !n.live || !n.cut {
+  if !n.live || !n.input.cut {
     return
   }
   // (what lays it out: what holds it, past any slot, which lays what it holds out in its own place)
@@ -876,10 +876,10 @@ fn Tree::cuts_under(self : Tree, at : Int) -> Unit {
     // (one line of words, in a column or not now)
     self.capped_applied(k)
     // (saying shorter words, giving way along a row alone)
-    if self.nodes[k].shorter.length() > 0 {
+    if self.nodes[k].motion.shorter.length() > 0 {
       self.give_way_applied(k)
     }
-    if self.nodes[k].structure_box {
+    if self.nodes[k].input.structure_box {
       self.cuts_under(k)
       self.structure_row_sync_one(k)
     }
@@ -909,7 +909,7 @@ pub fn View::gap(self : View, g : Live[Double], loc~ : String = "") -> View {
     let n = self.tree.nodes[self.at]
     let st = n.flex.style
     // (between the lines of a row that wraps, as View::wraps says where it says so)
-    st.set_gap_row(.Pt(n.line_gap.unwrap_or(g)))
+    st.set_gap_row(.Pt(n.motion.line_gap.unwrap_or(g)))
     st.set_gap_col(.Pt(g))
   })
   self
@@ -929,7 +929,7 @@ pub fn View::wraps(self : View, lines : Live[Option[Double]], reverse? : Bool, l
   self.bind(loc=loc, .Wraps, lines, .Layout, fn(lines) {
     let n = self.tree.nodes[self.at]
     let st = n.flex.style
-    n.line_gap = lines
+    n.set_line_gap(lines)
     match lines {
       Some(g) => {
         st.wrap = if reverse { .WrapReverse } else { .Wrap }
@@ -953,10 +953,10 @@ pub fn View::min_width(self : View, w : Live[Option[Double]], within? : Bool, lo
   let within = match within { Some(__mbt_v) => __mbt_v, None => false }
 
   if self.live() is Some(n) {
-    n.min_w_within = within
+    n.set_min_w_within(within)
   }
   self.bind(loc=loc, .MinWidth, w, .Layout, fn(w) {
-    self.tree.nodes[self.at].min_w_said = Some(w)
+    self.tree.nodes[self.at].motion_mut().min_w_said = Some(w)
     self.tree.give_way_applied(self.at)
   })
   self
@@ -1130,12 +1130,12 @@ pub fn View::points(self : View, on : Live[Bool]) -> View {
   n.prop_stop(Prop::Points.ord())
   let set = fn(on : Bool) {
     guard self.live() is Some(n) else { return }
-    if !n.points_said {
-      n.points_said = true
+    if !n.input.points_said {
+      n.input_mut().points_said = true
       self.tree.hits_bump()
     }
-    if n.points != on {
-      n.points = on
+    if n.input.points != on {
+      n.set_points(on)
       self.tree.inputs_own_said(self.at)
       self.tree.hits_bump()
       self.tree.marked()
@@ -1165,7 +1165,7 @@ pub fn Tree::takes_points(self : Tree, id : NodeId) -> Bool {
   let mut i = id.at
   while i >= 0 {
     let m = self.nodes[i]
-    if m.points_said && !m.points {
+    if m.input.points_said && !m.input.points {
       return false
     }
     i = m.parent
@@ -1230,9 +1230,9 @@ pub fn GlyphAt::__mbt_debug_repr(self : GlyphAt) -> mbt_compat::MbtDebugRepr {
 pub fn View::glyphs_by[T : Eq](self : View, state : Live[T], f : (T, GlyphAt) -> GlyphLook, loc~ : String = "") -> View {
   self.bind(loc=loc, .GlyphsBy, state, .Paint, fn(s) {
     let n = self.tree.nodes[self.at]
-    n.glyphs_fn = Some(fn(at) { f(s, at) })
+    n.motion_mut().glyphs_fn = Some(fn(at) { f(s, at) })
     // (what it draws is another as this is: its words made again, Content's `glyphs_said`)
-    n.look.glyphs_said = n.look.glyphs_said + 1
+    n.set_look_glyphs_said(n.look.glyphs_said + 1)
   })
   self
 }
@@ -1242,5 +1242,5 @@ pub fn View::glyphs_by[T : Eq](self : View, state : Live[T], f : (T, GlyphAt) ->
 /// as it paints them. None where nothing is said, or it is gone.
 pub fn Tree::glyphs_of(self : Tree, id : NodeId) -> Option[(GlyphAt) -> GlyphLook] {
   guard self.lives(id) else { return Option::None }
-  self.nodes[id.at].glyphs_fn
+  self.nodes[id.at].motion.glyphs_fn
 }

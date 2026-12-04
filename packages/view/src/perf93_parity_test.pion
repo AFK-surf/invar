@@ -222,8 +222,8 @@ fn v93_make_tree() -> (
   scroll.put(17.35)
   tree.at(50.0)
   // Exercise both `flip_in.2 != 1.0` and `flip_in.1 > 0.0` (grown_cut_at) paths
-  tree.nodes[flip_scale_id.v.at].flip_in = (0.0, 0.0, 0.5, 0.0)
-  tree.nodes[flip_cut_id.v.at].flip_in = (0.0, 6.0, 1.0, 0.0)
+  tree.nodes[flip_scale_id.v.at].set_flip_in((0.0, 0.0, 0.5, 0.0))
+  tree.nodes[flip_cut_id.v.at].set_flip_in((0.0, 6.0, 1.0, 0.0))
   (
     tree,
     scroll,
@@ -266,7 +266,7 @@ test "perf93: each_drawn_walk_fast matches each_drawn_walk_full bit-for-bit acro
   v93_check(fast_all.length() >= 16, "expected >=16 visited nodes")
 
   // Verify row 1 actually snapped off-grid (`grid_put != 0.0`) and both flip_in children undid `grid_put`
-  let row1_put = tree.nodes[row_ids[1].at].grid_put
+  let row1_put = tree.nodes[row_ids[1].at].life.grid_put
   v93_check(
     row1_put.abs() > 0.1,
     "row 1 must have non-zero grid_put from sub-grid snap, got " + row1_put.to_string(),

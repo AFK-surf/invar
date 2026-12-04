@@ -60,8 +60,10 @@ fn Tree::out_set(self : Tree, n : Node, v : Bool) -> Unit {
 ///|
 /// Node `n`'s `drawn_clear` (what it is drawn clear of, View::drawn_clear_of), counted.
 fn Tree::drawn_clear_set(self : Tree, n : Node, v : Option[NodeId]) -> Unit {
-  let old = n.drawn_clear
-  n.drawn_clear = v
+  let old = n.input.drawn_clear
+  if v is Some(_) || n.input.owned {
+    n.set_drawn_clear(v)
+  }
   if n.live && old != v {
     let aux = self.perf_aux()
     drawn_clear_count(aux, old, -1)
@@ -96,8 +98,8 @@ fn Tree::drawn_clear_none_of(self : Tree, by : NodeId) -> Bool {
 fn Tree::hot_marks_dead(self : Tree, n : Node) -> Unit {
   guard n.live else { return }
   self.pressless_marks_add(-n.pressless_marks())
-  if n.drawn_clear is Some(_) {
-    drawn_clear_count(self.perf_aux(), n.drawn_clear, -1)
+  if n.input.drawn_clear is Some(_) {
+    drawn_clear_count(self.perf_aux(), n.input.drawn_clear, -1)
   }
 }
 
@@ -108,7 +110,7 @@ fn Node::hot_marks_reborn(self : Node) -> Unit {
   self.left_at = -1.0
   self.inert = false
   self.out = false
-  self.drawn_clear = Option::None
+  if self.input.owned { self.input.drawn_clear = Option::None }
 }
 
 ///|
@@ -201,7 +203,7 @@ fn Tree::wheel_marks_now(self : Tree) -> (Array[Int], Int) {
   let mut w = 0
   for k in 0..<ws.length() {
     let id = ws[k]
-    guard self.alive_id(id) && self.nodes[id.at].on_wheel is Some(_) else { continue }
+    guard self.alive_id(id) && self.nodes[id.at].input.on_wheel is Some(_) else { continue }
     { ws[w] = id }
     w = w + 1
     let mut i = id.at

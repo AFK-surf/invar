@@ -422,7 +422,7 @@ pub fn Tree::rows_steady_seen(self : Tree, before : Double, now : Double, period
     // theirs)
     !(keys_now && !way_with_keys) &&
     !answered_here
-    let named = match self.nodes[at].source {
+    let named = match self.nodes[at].life.source {
       Some(src) => source_place(src.made_for.unwrap_or(src.made))
       Option::None => "tree/\{at}"
     }

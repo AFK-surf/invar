@@ -122,7 +122,7 @@ fn Tree::inputs_at_prune(self : Tree) -> Unit {
   let aux_opt = self.inputs_aux_opt()
   let live : Array[Int] = []
   for at in self.inputs_at {
-    if at >= 0 && at < self.nodes.length() && self.nodes[at].live && self.nodes[at].input_cell is Some(_) {
+    if at >= 0 && at < self.nodes.length() && self.nodes[at].live && self.nodes[at].input.input_cell is Some(_) {
       live.push(at)
     } else {
       match aux_opt {

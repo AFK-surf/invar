@@ -209,7 +209,7 @@ fn Scroll::zoom_hand(self : Scroll, d : Drag, tree : Tree, slop : Double) -> Boo
 /// that is a gesture still waiting on a tap, a hold or its slop (Tree::yields) over a page's list that zooms, the hold
 /// handed to that list with both, what had it called off (Off). Whether it was.
 fn Tree::zoom_hand(self : Tree, id : NodeId, finger : Int, x : Double, y : Double, t : Double) -> Bool {
-  guard !scroll_zooms.v.is_empty() && self.downs.length() == 1 && self.nodes[id.at].yields else { return false }
+  guard !scroll_zooms.v.is_empty() && self.downs.length() == 1 && self.nodes[id.at].input.yields else { return false }
   let mut at = self.nodes[id.at].parent
   let mut to : Option[NodeId] = Option::None
   while at >= 0 && at < self.nodes.length() {
@@ -251,7 +251,7 @@ fn Tree::zoom_hand(self : Tree, id : NodeId, finger : Int, x : Double, y : Doubl
 ///|
 /// Finger `finger` told down on node `id` at (x, y) in the window at `t`, as Tree::drag_at tells one.
 fn Tree::zoom_down(self : Tree, id : NodeId, finger : Int, x : Double, y : Double, t : Double) -> Unit {
-  guard self.alive_id(id) && self.nodes[id.at].on_drag is Some(f) else { return }
+  guard self.alive_id(id) && self.nodes[id.at].input.on_drag is Some(f) else { return }
   let n = self.nodes[id.at]
   let (nx, ny, ns) = self.placed(id.at)
   let s = if ns > 0.0 { ns } else { 1.0 }

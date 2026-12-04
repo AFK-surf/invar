@@ -699,7 +699,7 @@ pub fn Scroll::tucks(self : Scroll, v : View, cover : () -> Double, kept? : () -
 
   guard self.host is Some(host) && v.alive() else { return }
   // (what of it lies under what covers its top is out of sight: found by no finger nor pointer, Tree::tucked_bound)
-  v.tree.nodes[v.at].tucked_under = Some((host.at, cover))
+  v.tree.nodes[v.at].input_mut().tucked_under = Some((host.at, cover))
   v.tree.hits = v.tree.hits + 1
   self.tuck_kept = kept
   v.reacts(fn() { v.laid_size_told() is Some(_) }, fn(laid) {
@@ -1122,7 +1122,7 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
   // INVAR-EXT: record sibling count before View::scrolls for Tree::scroll_faults
   let prev_kids = self.tree.nodes[self.at].kids.length()
   if prev_kids > 0 {
-    self.tree.nodes[self.at].scroll_had_siblings = prev_kids
+    self.tree.nodes[self.at].set_scroll_had_siblings(prev_kids)
   }
   self.mark_structure_own()
   // (where it says when it has it: drawn, and its room kept, only then)
@@ -1448,7 +1448,7 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
     // INVAR-EXT: Perf-87 mark scroll-held container in paint_map_bits for O(1) PAINT_RIDES_SCROLL
     self.tree.paint_map_set(held.at, paint_map_scroll_held)
     self.tree.kids_seek_invalidate()
-    self.tree.nodes[self.at].scroll_across = across
+    self.tree.nodes[self.at].set_scroll_across(across)
     self.tree.soft_min_applied(self.at)
     self.tree.soft_min_applied(held.at)
     // (a page's list's rows set on its host's pixels as an old view's list's are: Tree::set_rows_grid)
@@ -1464,7 +1464,7 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
       lists.set(at, s)
       self.owns(fn() { lists.remove(at) }) |> ignore
       let hn = self.tree.nodes[held.at]
-      hn.scroll_by = self.at
+      hn.set_scroll_by(self.at)
       let tree = self.tree
       let at = held.at
       hn.scroll_off = Some(ScrollOff::{ by: fn(t) { s.held_dy(tree, at, if s.goes_on() { t } else { 0.0 }) }, across: false })
@@ -1943,7 +1943,7 @@ fn View::keyboard_cover(self : View) -> Double {
 /// Whether node `id` holds a page's list's rows (View::scrolls as a list, Scroll::list): each of what it holds is a row,
 /// whose place is the list's, moved as the list moves it (what grows above kept where it is drawn: Scroll::grew_above).
 pub fn Tree::holds_rows(self : Tree, id : NodeId) -> Bool {
-  self.alive_id(id) && self.nodes[id.at].list_rows
+  self.alive_id(id) && self.nodes[id.at].input.list_rows
 }
 
 ///|
@@ -2017,7 +2017,7 @@ pub fn Tree::scrolls_now(self : Tree, id : NodeId) -> Bool {
   n.scroll_held < self.nodes.length() &&
   self.nodes[n.scroll_held].live &&
   // (the way it scrolls alone: up and down, or across, Scroll::across)
-  (if n.scroll_across {
+  (if n.motion.scroll_across {
     self.nodes[n.scroll_held].flex.width - n.flex.width
   } else {
     self.nodes[n.scroll_held].flex.height - n.flex.height

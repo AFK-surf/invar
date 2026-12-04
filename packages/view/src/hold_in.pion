@@ -56,15 +56,15 @@ fn Tree::hold_found(self : Tree, x : Double, y : Double) -> Option[(NodeId, Doub
     order.v = o + 1
     let n = self.nodes[c.id.at]
     if self.finger_on(c, cx, cy, s, x, y, now, tracked=false) {
-      match n.hold_only {
+      match n.input.hold_only {
         Some((ms, slop)) => hold.v = Some((o, c.id, ms, slop))
         Option::None =>
-        if (!n.points && ((n.on_drag is Some(_) && n.claims is Option::None) || n.on_press is Some(_))) ||
+        if (!n.input.points && ((n.input.on_drag is Some(_) && n.input.claims is Option::None) || n.input.on_press is Some(_))) ||
         n.hosted ||
-        n.top_row {
+        n.input.top_row {
           taker.v = o
           taker_box.v = (cx, cy, cx + c.w * s, cy + c.h * s)
-        } else if !n.points && self.covers_at(c.id, a, x, y) {
+        } else if !n.input.points && self.covers_at(c.id, a, x, y) {
           match hold.v {
             Some((_, hid, _, _)) if self.covers_over(hid, c.id) => hold.v = Option::None
             _ => ()
@@ -72,7 +72,7 @@ fn Tree::hold_found(self : Tree, x : Double, y : Double) -> Option[(NodeId, Doub
           mbt_compat::arr_retain(near, fn(k) { !self.covers_over(k.1, c.id) })
         }
       }
-    } else if n.hold_only is Some((ms, slop)) {
+    } else if n.input.hold_only is Some((ms, slop)) {
       let (x0, y0, x1, y1) = (cx, cy, cx + c.w * s, cy + c.h * s)
       if x >= x0 - least &&
       x < x1 + least &&
@@ -154,7 +154,7 @@ fn Tree::hold_in_due(self : Tree) -> Unit {
   self.hold_in_off = fn() { }
   self.hold_in = Option::None
   self.laid_now(via=10) |> ignore
-  guard self.alive_id(h.node) && self.nodes[h.node.at].hold_only is Some(_) else { return }
+  guard self.alive_id(h.node) && self.nodes[h.node.at].input.hold_only is Some(_) else { return }
   // (what a finger held where it is holds as things are now: it, on it or in its room round it, Tree::hold_found; else
   // nothing of it its, what has the finger keeping it)
   guard self.hold_at(h.x, h.y) == Some(h.node) else { return }

@@ -1,0 +1,215 @@
+// Node's hot/cold layout (zz_invar_node_parts.pion): what few nodes have is made only as it is written, what every node
+// starts with is shared and never written, and a slot made again reads as a node made anew.
+
+import "signals"
+
+fn parts_tree(make : (View) -> Unit) -> Tree {
+  let t = Tree::new(fn(root : View) {
+    let _ = root.width(Is(Some(400.0))).height(Is(Some(300.0)))
+    make(root)
+  })
+  let _ = t.frame(400.0, 300.0, now=0.0)
+  t
+}
+
+test "node parts: a plain box makes no part, shares its look and kids, and reads the defaults" {
+  let held : Array[View] = []
+  let t = parts_tree(fn(root : View) {
+    let _ = root.box(fn(b : View) {
+      held.push(b)
+      let _ = b.width(Is(Some(40.0))).height(Is(Some(20.0)))
+    })
+  })
+  let n = t.nodes[held[0].at]
+  debug_assert(!n.input.owned && !n.motion.owned && !n.life.owned, "a plain box has no part of its own")
+  debug_assert(!n.look.owned && physical_equal(n.look, default_look), "a box that draws nothing shares default_look")
+  debug_assert(physical_equal(n.kids, no_kids), "a leaf shares no_kids")
+  debug_assert(n.input.on_press is Option::None && n.motion.moved == (0.0, 0.0) && n.life.fingers == 1, "defaults read through")
+  debug_assert(!t.nodes[0].kids.is_empty() && !physical_equal(t.nodes[0].kids, no_kids), "a holder has kids of its own")
+  debug_assert(shared_defaults_untouched(), "nothing shared written")
+  t.dispose()
+}
+
+test "node parts: saying the default makes nothing, saying otherwise makes only that part" {
+  let held : Array[View] = []
+  let t = parts_tree(fn(root : View) {
+    let _ = root.box(fn(b : View) {
+      held.push(b)
+      let _ = b.clips(Is(false))
+    })
+    let _ = root.box(fn(b : View) {
+      held.push(b)
+      let _ = b.ground(Is(0xff0000ffL)).on_press(fn() { () })
+    })
+  })
+  let a = t.nodes[held[0].at]
+  debug_assert(!a.input.owned, "nothing said of input makes no input part")
+  a.set_focusable(false)
+  a.set_bar_near(0.0)
+  a.set_beside_unplaced(false)
+  debug_assert(!a.input.owned && !a.motion.owned, "setting a default makes no part")
+  debug_assert(!a.look.owned, "clips(false) makes no look of its own")
+  let b = t.nodes[held[1].at]
+  debug_assert(b.look.owned && b.look.ground == 0xff0000ffL, "ground makes a look of its own")
+  debug_assert(b.input.owned && b.input.on_press is Some(_), "on_press makes an input part")
+  debug_assert(!b.motion.owned && !b.life.owned, "nothing else made")
+  debug_assert(!b.look.image_part.owned, "no picture part without a picture")
+  a.set_focusable(true)
+  debug_assert(a.input.owned && a.input.focusable, "setting otherwise makes it")
+  a.set_focusable(false)
+  debug_assert(a.input.owned && !a.input.focusable, "and back to the default in its own part")
+  debug_assert(default_look.ground == 0L && !no_node_input.focusable && no_node_input.on_press is Option::None, "shared untouched")
+  debug_assert(shared_defaults_untouched(), "nothing shared written")
+  t.dispose()
+}
+
+test "node parts: a slot made again reads as made anew, keeps its life part and shares again" {
+  let shown = signals::signal(true)
+  let first : Array[NodeId] = []
+  let again : Array[NodeId] = []
+  let t = parts_tree(fn(root : View) {
+    root.show(fn() { shown.get() }, fn(body : View) {
+      let _ = body.box(fn(b : View) {
+        if shown.untracked() && first.length() == 0 { first.push(b.id()) } else { again.push(b.id()) }
+        if first.length() == 1 && again.length() == 0 {
+          let _ = b.ground(Is(0x00ff00ffL)).on_press(fn() { () }).offset(Is((3.0, 4.0))).image(Is(Some(("a", "b", 1))))
+          b.reacts(fn() { b.pointer_within() }, fn(_on) { () })
+          let _ = b.box(fn(k : View) { let _ = k.words(Is("x")) })
+        }
+      })
+    }, at_once=true)
+  })
+  let at = first[0].at
+  let n = t.nodes[at]
+  debug_assert(n.look.owned && n.look.image_part.owned && n.input.owned && n.life.owned, "the first life has its parts")
+  let said = n.drag_said
+  shown.set(false)
+  let _ = t.frame(400.0, 300.0, now=16.0)
+  shown.set(true)
+  let _ = t.frame(400.0, 300.0, now=32.0)
+  debug_assert(again.length() == 1, "made again")
+  // (the slot let go first is made again first: whatever slot it took, each made again reads as new)
+  for id in again {
+    let m = t.nodes[id.at]
+    debug_assert(m.live && !m.look.owned && physical_equal(m.look, default_look), "its look shared again")
+    debug_assert(!m.input.owned, "input as new: owned \{m.input.on_press is Some(_)} \{m.input.within_cell is Some(_)} \{m.input.focusable} \{m.input.structure_box} \{m.input.structure_own} \{m.input.words_as_said} defaults=\{m.input.holds_defaults()} at=\{id.at} first=\{at}")
+    debug_assert(!m.motion.owned && m.look.dx == 0.0 && m.motion.drawn_off == (0.0, 0.0, 0.0, 0.0), "motion as new")
+    debug_assert(m.kids.is_empty(), "holds nothing yet")
+  }
+  if t.nodes[at].live {
+    debug_assert(t.nodes[at].drag_said > said, "drags said in the slot's last life counted on, not from 0")
+  }
+  debug_assert(shared_defaults_untouched(), "nothing shared written")
+  t.dispose()
+}
+
+test "node parts: kids are made a node's own only as one is put in it; no_kids never written" {
+  let items : signals::Signal[Array[Int]] = signals::signal([])
+  let t = parts_tree(fn(root : View) {
+    let _ = root.box(fn(b : View) {
+      b.each(fn() { items.get() }, fn(it) { it }, at_once=true, fn(row, _sig) { let _ = row.width(Is(Some(5.0))) })
+    })
+  })
+  for k in [3, 0, 2, 0] {
+    let xs : Array[Int] = []
+    for i in 0..<k { xs.push(i) }
+    items.set(xs)
+    let _ = t.frame(400.0, 300.0, now=16.0)
+    debug_assert(no_kids.length() == 0, "no_kids still empty with \{k}")
+  }
+  debug_assert(shared_defaults_untouched(), "nothing shared written")
+  t.dispose()
+}
+
+test "node parts: the shared defaults hold what a part made anew holds" {
+  debug_assert(no_node_input.holds_defaults() && NodeInput::new().holds_defaults(), "input defaults")
+  debug_assert(no_node_motion.holds_defaults() && NodeMotion::new().holds_defaults(), "motion defaults")
+  debug_assert(no_node_life.holds_defaults() && NodeLife::new().holds_defaults(), "life defaults")
+  debug_assert(default_look == Look::fresh() && !default_look.owned, "look defaults")
+  debug_assert(NodeInput::new().owned && !no_node_input.owned, "owned only made")
+}
+
+test "node parts: one node's own look, picture, input and motion never reach a sibling or the shared ones" {
+  let held : Array[View] = []
+  let t = parts_tree(fn(root : View) {
+    for i in 0..<4 {
+      let _ = root.box(fn(b : View) {
+        held.push(b)
+        let _ = b.width(Is(Some(10.0))).height(Is(Some(10.0)))
+        if i == 1 {
+          let _ = b.ground(Is(0x112233ffL)).image(Is(Some(("p", "q", 2)))).on_press(fn() { () }).offset(Is((5.0, 6.0)))
+        }
+        if i == 2 {
+          let _ = b.image(Is(Some(("r", "s", 3))))
+        }
+      })
+    }
+  })
+  let a = t.nodes[held[0].at]
+  let b = t.nodes[held[1].at]
+  let c = t.nodes[held[2].at]
+  let d = t.nodes[held[3].at]
+  debug_assert(physical_equal(a.look, default_look) && physical_equal(d.look, default_look), "plain siblings share default_look")
+  debug_assert(b.look.owned && c.look.owned && !physical_equal(b.look, c.look), "each that says its look has its own")
+  debug_assert(!physical_equal(b.look.image_part, c.look.image_part), "each picture its own")
+  debug_assert(b.look.image_part.image == Some(("p", "q", 2)) && c.look.image_part.image == Some(("r", "s", 3)), "pictures kept apart")
+  debug_assert(c.look.ground == 0L && !c.input.owned, "a sibling's ground and input not taken")
+  debug_assert(a.look.ground == 0L && a.look.dx == 0.0 && !a.input.owned && !a.motion.owned, "plain one reads defaults")
+  // (written straight into one's own: the other and the shared ones unchanged)
+  b.look_mut().ground = 0x445566ffL
+  b.input_mut().focusable = true
+  debug_assert(c.look.ground == 0L && default_look.ground == 0L && !no_node_input.focusable, "own writes stay own")
+  // (a plain one made its own from the shared: what it read before, now its own, the shared unchanged)
+  let la = a.look_mut()
+  debug_assert(la.owned && !physical_equal(la, default_look) && !la.image_part.owned, "made its own, picture still shared")
+  la.radius = 7.0
+  debug_assert(default_look.radius == 0.0 && d.look.radius == 0.0, "the shared and the others untouched")
+  debug_assert(shared_defaults_untouched(), "nothing shared written")
+  t.dispose()
+}
+
+test "node parts: many lives of a slot in any order read as made anew each time" {
+  let n_rows = signals::signal(6)
+  let flavor = signals::signal(0)
+  let t = parts_tree(fn(root : View) {
+    root.show(fn() { n_rows.get() > 0 }, fn(body : View) {
+      let k = n_rows.untracked()
+      let f = flavor.untracked()
+      for i in 0..<k {
+        let _ = body.box(fn(b : View) {
+          let _ = b.width(Is(Some(5.0))).height(Is(Some(5.0)))
+          match (i + f) % 3 {
+            0 => { let _ = b.ground(Is(0x010203ffL)).on_press(fn() { () }).box(fn(w : View) { let _ = w.words(Is("w")) }) }
+            1 => { let _ = b.offset(Is((1.0, 2.0))).image(Is(Some(("i", "j", 1)))) }
+            _ => ()
+          }
+        })
+      }
+    }, at_once=true)
+  })
+  let mut now = 16.0
+  for round in 0..<6 {
+    n_rows.set(0)
+    let _ = t.frame(400.0, 300.0, now=now)
+    flavor.set(round + 1)
+    n_rows.set(3 + round % 4)
+    let _ = t.frame(400.0, 300.0, now=now + 16.0)
+    now = now + 32.0
+    for at in 0..<t.nodes.length() {
+      let m = t.nodes[at]
+      if !m.live { continue }
+      // (a plain box made again into any slot: nothing of what the slot held before)
+      if !m.look.owned {
+        debug_assert(physical_equal(m.look, default_look), "a look not its own is the shared one")
+      }
+      if !m.input.owned {
+        debug_assert(m.input.on_press is Option::None, "no press left from a slot's last life")
+      }
+      if !m.motion.owned {
+        debug_assert(m.look.dx == 0.0 || m.look.owned, "no offset left from a slot's last life")
+      }
+    }
+    debug_assert(shared_defaults_untouched(), "nothing shared written in round \{round}")
+  }
+  t.dispose()
+}

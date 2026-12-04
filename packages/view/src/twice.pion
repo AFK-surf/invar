@@ -44,8 +44,8 @@ fn Tree::pressed_twice(self : Tree, id : NodeId, at : Double, wx : Double, wy : 
 pub fn View::on_double_press(self : View, f : () -> Unit) -> View {
   guard self.live() is Some(n) else { return self }
   self.mark_structure_own()
-  n.on_double_press = Some(f)
-  if n.on_press is Option::None {
+  n.input_mut().on_double_press = Some(f)
+  if n.input.on_press is Option::None {
     // (what a press of it does: nothing of its own, the first of two; its own said after this one replaces it)
     self.on_press(fn() { }) |> ignore
   } else {

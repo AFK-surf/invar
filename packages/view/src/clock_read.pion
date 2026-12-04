@@ -91,7 +91,7 @@ fn Tree::clock_read_in_binding(self : Tree, how : String) -> Unit {
     return
   }
   let n = self.nodes[self.binding_reading]
-  guard n.source is Some(_) else { return }
+  guard n.life.source is Some(_) else { return }
   let steps = self.sources_of(NodeId::{ at: self.binding_reading, gen: n.gen })
   guard mbt_compat::arr_get(steps, 0) is Some(first) else { return }
   let key = how + " " + first.made + " for " + first.made_for

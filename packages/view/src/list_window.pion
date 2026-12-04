@@ -2606,7 +2606,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     let x_then = signals::untracked(at)
     let foot_then = s.at_foot() && signals::untracked(follows)
     let opens_then = self.tree.opens_in_sight(v.at) &&
-    (match self.tree.nodes[v.at].said {
+    (match self.tree.nodes[v.at].input.said {
       Some(said) => said.expanded == Some(false)
       Option::None => false
     })
@@ -2915,7 +2915,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     blocks.push((v, key))
     // (known by its key as the row it is made for, read as its key is: taken for another key, that one's row from then;
     // where a word in it is placed, View::row_place stops at it)
-    self.tree.nodes[v.at].each_row = true
+    self.tree.nodes[v.at].input_mut().each_row = true
     let named = (
       self.id(),
       fn() { number_of(key()) },
@@ -4950,7 +4950,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
                   // (alone: its own way from there)
                   // (alone: its own way from there)
                   _ => {
-                    (m.come_off)()
+                    (m.motion.come_off)()
                     st.come_group = None
                     // (on a way its page said: that way's length still, from where it now sets out; else a Move's)
                     st.come_ends = match st.come_spec {
@@ -4962,7 +4962,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
                     if st.come_ends <= cause + 0.001 {
                       come_done(tree, row, m)
                     } else {
-                      m.come_off = row.at_moment(st.come_ends, fn() { come_done(tree, row, m) })
+                      m.motion_mut().come_off = row.at_moment(st.come_ends, fn() { come_done(tree, row, m) })
                       tree.hand_at_end(st.come_ends)
                     }
                   }
@@ -5019,11 +5019,11 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
                     }
                     let st = m.flex.style
                     if st.come_to >= 1.0 {
-                      (m.come_off)()
-                      m.come_off = w.at_moment(st.come_ends, fn() { come_done(tree, w, m) })
+                      (m.motion.come_off)()
+                      m.motion_mut().come_off = w.at_moment(st.come_ends, fn() { come_done(tree, w, m) })
                       tree.hand_at_end(st.come_ends)
                     } else if m.left_at >= 0.0 {
-                      m.span = dmax(st.come_ends - m.left_at, 0.0)
+                      m.set_span(dmax(st.come_ends - m.left_at, 0.0))
                     }
                     tree.layout_marked_at(w.at)
                   }
@@ -5471,8 +5471,8 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     match mbt_compat::ordered_map_get_mapkey(slot_views, k) {
       Some(sv) if sv.live() is Some(m) && m.left_at >= 0.0 => {
         m.flex.style.set_come_curtain(Some((run, idx)))
-        (m.come_off)()
-        m.come_off = fn() { }
+        (m.motion.come_off)()
+        if m.motion.owned { m.motion.come_off = come_off_none }
         if mbt_compat::arr_iter(ways).any(fn(w) { w.0.at == sv.at }) {
           let left = mbt_compat::arr_filter(ways, fn(w) { w.0.at != sv.at })
           ways.clear()
@@ -5565,7 +5565,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     let m : mbt_compat::OrderedMap[Int, FlipInWas] = mbt_compat::ordered_map_new()
     // (and across, where each stood and how wide its ground was drawn, and how round, as the change came)
     let round_of = fn(c : Int, n : Node, w : Double, h : Double) {
-      let r = match n.flip_round {
+      let r = match n.motion.flip_round {
         Some(r) => r
         Option::None => self.tree.handle(c).corners_drawn()
       }
@@ -5573,7 +5573,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     }
     let __mbt_cap_7_m = m; let __mbt_cap_7_round_of = round_of; let __mbt_cap_7_self = self; ()
     let root = self.tree.nodes[v.at]
-    let root_h = root.flex.height - root.flip_in.1
+    let root_h = root.flex.height - root.motion.flip_in.1
     m.set(v.at, FlipInWas::{
       gen: root.gen,
       x: 0.0,
@@ -5783,7 +5783,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       !signals::untracked(fn() { s.at_foot() }) &&
       jumped_at.v != at {
         let scroll_node = self.tree.nodes[held_node.v]
-        match scroll_node.scroll_shown {
+        match scroll_node.motion.scroll_shown {
           Some((_, sy_shown)) => {
             let (_, sy_now) = self.tree.scroll_off_now(scroll_node)
             sy_now - sy_shown
@@ -6758,7 +6758,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       whole_rows.clear()
       mbt_compat::arr_append(whole_rows, alive)
       whole_rows.push(row)
-      self.tree.nodes[row.at].come_uncut = true
+      self.tree.nodes[row.at].motion_mut().come_uncut = true
       self.tree.raise_in_list(self.at, mbt_compat::arr_map(whole_rows, fn(r) { r.id() }))
     }
     // (carried by a flight in from outside the tree, found as the change is committed (Tree::carried): drawn whole at
@@ -6771,7 +6771,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
           whole_rows.clear()
           mbt_compat::arr_append(whole_rows, alive)
           whole_rows.push(row)
-          self.tree.nodes[row.at].come_uncut = true
+          self.tree.nodes[row.at].motion_mut().come_uncut = true
           self.tree.raise_in_list(self.at, mbt_compat::arr_map(whole_rows, fn(r) { r.id() }))
         }
         self.tree.lead_way(row_at, way)
@@ -7084,7 +7084,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
               }
               _ => (0.0, 0.0)
             }
-            self.tree.nodes[slot.at].look.drawn_off = d
+            self.tree.nodes[slot.at].set_look_drawn_off(d)
           }
         })
         slot.owns(fn() { aux.flip_rows.remove(slot_at) }) |> ignore
@@ -7131,7 +7131,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
               let open = flip_open(k, slot) == 1.0
               let g = self.tree.rows_grid_now()
               let near = if open && g > 0.0 { 1.0 / g } else { 0.0 }
-              self.tree.nodes[slot.at].near_rest = if b.abs() < near { b } else { 0.0 }
+              self.tree.nodes[slot.at].set_near_rest(if b.abs() < near { b } else { 0.0 })
               (if a.abs() < near { 0.0 } else { a }, if b.abs() < near { 0.0 } else { b })
             }), exact=true)
             // (what it held before its way set out, fading out over its place (a pick's that leaves), cut to where it rests:
@@ -7180,7 +7180,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       |> ignore
       let slot_at = slot.at
       // (its key's row: where a word in it is placed, View::row_place stops at it)
-      self.tree.nodes[slot_at].each_row = true
+      self.tree.nodes[slot_at].input_mut().each_row = true
       // (its number as its slot is made: a key moved among them, its row split, numbered anew for the one opening where
       // it is now, this one closing keeping its own)
       let number = number_of(k)
@@ -8017,9 +8017,9 @@ fn __mbt_local_View__scrolls_window_ids_walk_7(__mbt_cap_7_m : mbt_compat::Order
     guard n.placed else { continue }
     let y = base + n.flex.top + off_y(n)
     let x = base_x + n.flex.left + off_x(n)
-    let (_, g, o, _) = n.flip_in
+    let (_, g, o, _) = n.motion.flip_in
     let h = if o != 1.0 { n.flex.height * o } else { n.flex.height - g }
-    let w = n.flex.width - n.flip_across.1
+    let w = n.flex.width - n.motion.flip_across.1
     __mbt_cap_7_m.set(c, FlipInWas::{ gen: n.gen, x: x, y: y, h: h, w: w, r: __mbt_cap_7_round_of(c, n, w, h) })
     if o == 1.0 {
       __mbt_local_View__scrolls_window_ids_walk_7(__mbt_cap_7_m, __mbt_cap_7_round_of, __mbt_cap_7_self, c, y, x)
@@ -8040,8 +8040,8 @@ fn __mbt_local_View__scrolls_window_ids_walk_8(__mbt_cap_8_laid_anew : Bool, __m
       __mbt_local_View__scrolls_window_ids_walk_8(__mbt_cap_8_laid_anew, __mbt_cap_8_m, __mbt_cap_8_put, __mbt_cap_8_self, c, base, held, base_x, held_x)
       continue
     }
-    let y = base + n.flex.top + off_y(n) - n.flip_in.0
-    let x = base_x + n.flex.left + off_x(n) - n.flip_across.0
+    let y = base + n.flex.top + off_y(n) - n.motion.flip_in.0
+    let x = base_x + n.flex.left + off_x(n) - n.motion.flip_across.0
     let h = n.flex.height
     // (what a pick leaving makes for what it shows now (pick_leave.mbt) is drawn coming by its place's way
     // itself, held_scaled: not grown and faded in again here, the two at once)

@@ -19,8 +19,8 @@ pub fn View::default_press(self : View, on : Live[Bool]) -> View {
   n.prop_stop(Prop::DefaultPress.ord())
   let set = fn(on : Bool) {
     guard self.live() is Some(n) else { return }
-    guard n.default_press != on else { return }
-    n.default_press = on
+    guard n.input.default_press != on else { return }
+    n.set_default_press(on)
     if on {
       self.tree.defaults_set += 1
     } else {
@@ -56,8 +56,8 @@ pub fn Tree::default_of(self : Tree, from : Option[NodeId]) -> Option[NodeId] {
     _ => ()
   }
   let found : Array[Int] = []
-  self.topmost_from(top, fn(n) { n.default_press }, found)
-  let taking = mbt_compat::arr_filter(found, fn(i) { self.nodes[i].on_press is Some(_) && !self.pressless_at(i) })
+  self.topmost_from(top, fn(n) { n.input.default_press }, found)
+  let taking = mbt_compat::arr_filter(found, fn(i) { self.nodes[i].input.on_press is Some(_) && !self.pressless_at(i) })
   match taking {
     __mbt_ap_2 if (__mbt_ap_2).length() == 1 && (match __mbt_ap_2[0] { one => true, _ => false }) => match __mbt_ap_2[0] { one => Some(NodeId::{ at: one, gen: self.nodes[one].gen }), _ => panic("unreachable") }
     _ => Option::None
@@ -74,7 +74,7 @@ pub fn Tree::press_default_at(self : Tree, at : Double, from~ : Option[NodeId]) 
     // (what it says as of then: its bindings marked worked out first, Tree::pull)
     self.pull()
     guard self.default_of(from) is Some(id) else { return }
-    match self.nodes[id.at].on_press {
+    match self.nodes[id.at].input.on_press {
       Some(f) => {
         pressed.v = true
         let held = self.press_stays(id)

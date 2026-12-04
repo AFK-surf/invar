@@ -46,7 +46,7 @@ pub fn Tree::drop_at(self : Tree, x : Double, y : Double) -> Option[DropOn] {
     let n = self.nodes[c.id.at]
     // (a gesture answering a hold alone, or what takes no press of itself (said to take none, a button's icon, a page
     // going back; leaving; not laid out; in its bones): as were it not there, as for a press, what is under it found)
-    if n.hold_only is Some(_) || self.pressless_own_at(c.id.at) {
+    if n.input.hold_only is Some(_) || self.pressless_own_at(c.id.at) {
       return
     }
     if n.hosted {
@@ -57,7 +57,7 @@ pub fn Tree::drop_at(self : Tree, x : Double, y : Double) -> Option[DropOn] {
       } else if signals::untracked(fn() { self.takes_here(n, lx, ly, c.w, c.h, at) }) {
         found.v = Some(DropOn::OnOld(c.id))
       }
-    } else if c.draws() || n.on_press is Some(_) || n.on_drag is Some(_) {
+    } else if c.draws() || n.input.on_press is Some(_) || n.input.on_drag is Some(_) {
       found.v = Some(if self.allows_at(c.id.at) { DropOn::OnNode(c.id) } else { DropOn::Shut(c.id) })
     }
   })

@@ -374,15 +374,15 @@ pub fn Tree::scroll_faults(self : Tree) -> Array[String] {
     guard at >= 0 && at < self.nodes.length() else { continue }
     let n = self.nodes[at]
     guard n.live else { continue }
-    if n.scroll_had_siblings > 0 {
+    if n.motion.scroll_had_siblings > 0 {
       out.push(
-        "View::scrolls called on container node \{at} that already had \{n.scroll_had_siblings} sibling children; wrap the scrollable area in a child box or use ui::scroll_box / View::scroll_box instead",
+        "View::scrolls called on container node \{at} that already had \{n.motion.scroll_had_siblings} sibling children; wrap the scrollable area in a child box or use ui::scroll_box / View::scroll_box instead",
       )
     }
     guard n.scroll_held >= 0 && n.scroll_held < self.nodes.length() else { continue }
     let held = self.nodes[n.scroll_held]
     guard held.live else { continue }
-    if n.scroll_across {
+    if n.motion.scroll_across {
       if self.last_w > 0.0 && n.flex.width > self.last_w + 1.0 && held.flex.width - n.flex.width <= 0.5 {
         out.push(
           "unbounded horizontal scroller at node \{at}: scroller width (\{n.flex.width}) exceeds window (\{self.last_w}) with reach<=0; add .fill() or .min_width(Is(Some(0.0))) on its flex ancestors",
@@ -402,7 +402,7 @@ pub fn Tree::scroll_faults(self : Tree) -> Array[String] {
 /// Gaussian blur standard deviation in points applied to this node and its subtree.
 pub fn View::blur(self : View, radius : Live[Double], loc~ : String = "") -> View {
   self.bind(loc=loc, .Blur, radius, .Paint, fn(r) {
-    self.tree.nodes[self.at].look.blur = if r > 0.0 { r } else { 0.0 }
+    self.tree.nodes[self.at].set_look_blur(if r > 0.0 { r } else { 0.0 })
   })
   self
 }
@@ -411,7 +411,7 @@ pub fn View::blur(self : View, radius : Live[Double], loc~ : String = "") -> Vie
 pub fn View::on_key_first(self : View, f : (Key) -> Bool) -> View {
   let _ = self.on_key(f)
   match self.live() {
-    Some(n) => n.key_first = true
+    Some(n) => n.input_mut().key_first = true
     _ => ()
   }
   self
@@ -423,17 +423,17 @@ pub fn View::on_leaving_while(self : View, f : () -> Unit) -> () -> Unit {
     Some(n) => n
     None => return fn() { () }
   }
-  let key = n.drop_next
-  n.drop_next = n.drop_next + 1
-  n.leavings.push((key, f))
+  let key = n.life.drop_next
+  n.set_drop_next(n.life.drop_next + 1)
+  n.life_mut().leavings.push((key, f))
   let tree = self.tree
   let at = self.at
   let gen = self.gen
   fn() {
     let m = tree.nodes[at]
     if m.gen == gen {
-      match array_search_by(m.leavings, fn(d) { d.0 == key }) {
-        Some(i) => { let _ = array_remove(m.leavings, i) }
+      match array_search_by(m.life.leavings, fn(d) { d.0 == key }) {
+        Some(i) => { let _ = array_remove(m.life_mut().leavings, i) }
         None => ()
       }
     }
@@ -446,17 +446,17 @@ pub fn View::on_back_while(self : View, f : () -> Unit) -> () -> Unit {
     Some(n) => n
     None => return fn() { () }
   }
-  let key = n.drop_next
-  n.drop_next = n.drop_next + 1
-  n.backs.push((key, f))
+  let key = n.life.drop_next
+  n.set_drop_next(n.life.drop_next + 1)
+  n.life_mut().backs.push((key, f))
   let tree = self.tree
   let at = self.at
   let gen = self.gen
   fn() {
     let m = tree.nodes[at]
     if m.gen == gen {
-      match array_search_by(m.backs, fn(d) { d.0 == key }) {
-        Some(i) => { let _ = array_remove(m.backs, i) }
+      match array_search_by(m.life.backs, fn(d) { d.0 == key }) {
+        Some(i) => { let _ = array_remove(m.life_mut().backs, i) }
         None => ()
       }
     }
@@ -615,29 +615,29 @@ pub fn Tree::bones_of(self : Tree, id : NodeId) -> Int64 {
 pub fn Tree::press_or_drag_of(self : Tree, id : NodeId) -> Bool {
   guard self.alive_id(id) else { return false }
   let n = self.nodes[id.at]
-  if n.hosted || (n.points && n.hold_only.is_none()) || n.as_ground || self.pressless_at(id.at) {
+  if n.hosted || (n.input.points && n.input.hold_only.is_none()) || n.input.as_ground || self.pressless_at(id.at) {
     return false
   }
-  n.on_press.is_some() || (n.on_drag.is_some() && n.claims.is_none()) || n.hold_only.is_some()
+  n.input.on_press.is_some() || (n.input.on_drag.is_some() && n.input.claims.is_none()) || n.input.hold_only.is_some()
 }
 
 /// Whether node `id` has a step handler (`View::on_step`).
 pub fn Tree::steps_do(self : Tree, id : NodeId) -> Bool {
-  self.alive_id(id) && self.nodes[id.at].on_step.is_some()
+  self.alive_id(id) && self.nodes[id.at].input.on_step.is_some()
 }
 
 fn Tree::first_focusable_walk(self : Tree, at : Int, takes : Option[(Said) -> Bool]) -> Option[NodeId] {
   let n = self.nodes[at]
-  if !n.live || n.left_at >= 0.0 || n.inert || n.out || n.behind || n.bones != 0L {
+  if !n.live || n.left_at >= 0.0 || n.inert || n.out || n.input.behind || n.input.bones != 0L {
     return None
   }
   for c in self.kids_in_order(at) {
     let cn = self.nodes[c]
-    if !cn.live || cn.left_at >= 0.0 || cn.inert || cn.out || cn.behind || cn.bones != 0L {
+    if !cn.live || cn.left_at >= 0.0 || cn.inert || cn.out || cn.input.behind || cn.input.bones != 0L {
       continue
     }
     let cid = NodeId::{ at: c, gen: cn.gen }
-    if cn.focusable && cn.focus_tab {
+    if cn.input.focusable && cn.input.focus_tab {
       let ok = match takes {
         Some(p) => match self.said_of(cid) {
           Some(s) => p(s)
@@ -744,8 +744,8 @@ fn Node::recompute_morph_overlays(self : Node) -> Unit {
   let mut gd : Option[GroundShape] = None
   let mut gdf : Option[(Double, Double, Double, Double) -> GroundShape] = None
   let mut i = 0
-  while i < self.overlay_slots.length() {
-    let sl = self.overlay_slots[i]
+  while i < self.motion.overlay_slots.length() {
+    let sl = self.motion.overlay_slots[i]
     a = a * sl.alpha
     dx = dx + sl.dx
     dy = dy + sl.dy
@@ -760,12 +760,12 @@ fn Node::recompute_morph_overlays(self : Node) -> Unit {
     }
     i += 1
   }
-  self.overlay_alpha = a
-  self.overlay_dx = dx
-  self.overlay_dy = dy
-  self.overlay_scale = s
-  self.overlay_ground_drawn = gd
-  self.overlay_ground_drawn_fn = gdf
+  self.set_overlay_alpha(a)
+  self.set_overlay_dx(dx)
+  self.set_overlay_dy(dy)
+  self.set_overlay_scale(s)
+  self.set_overlay_ground_drawn(gd)
+  self.set_overlay_ground_drawn_fn(gdf)
 }
 
 /// Attaches composable temporary animation overlay channels (`alpha`, `offset`, `scale`, `ground_drawn`)
@@ -785,8 +785,8 @@ pub fn View::morph_overlay(
   let tree = self.tree
   let at = self.at
   let gen = self.gen
-  let slot_id = node.overlay_next
-  node.overlay_next = slot_id + 1
+  let slot_id = node.motion.overlay_next
+  node.set_overlay_next(slot_id + 1)
   let slot = MorphOverlaySlot::{
     id: slot_id,
     alpha: 1.0,
@@ -796,7 +796,7 @@ pub fn View::morph_overlay(
     ground_drawn: None,
     ground_drawn_fn: None,
   }
-  node.overlay_slots.push(slot)
+  node.motion_mut().overlay_slots.push(slot)
   let stops : Array[() -> Unit] = []
   let prev_owner = signals::set_owner(None)
   match alpha {
@@ -897,11 +897,11 @@ pub fn View::morph_overlay(
     }
     let n = tree.nodes[at]
     if n.live && n.gen == gen {
-      let len = n.overlay_slots.length()
+      let len = n.motion.overlay_slots.length()
       let mut idx = -1
       let mut j = 0
       while j < len {
-        if n.overlay_slots[j].id == slot_id {
+        if n.motion.overlay_slots[j].id == slot_id {
           idx = j
           break
         }
@@ -910,10 +910,10 @@ pub fn View::morph_overlay(
       if idx >= 0 {
         let mut k = idx
         while k + 1 < len {
-          n.overlay_slots[k] = n.overlay_slots[k + 1]
+          n.motion_mut().overlay_slots[k] = n.motion.overlay_slots[k + 1]
           k += 1
         }
-        let _ = n.overlay_slots.pop()
+        let _ = n.motion_mut().overlay_slots.pop()
       }
       n.recompute_morph_overlays()
       tree.place_marked_at(at)
@@ -979,7 +979,7 @@ pub fn View::scroll_box(
 /// Total lifecycle callbacks currently registered on this node (`drops + leavings + backs`).
 pub fn View::lifecycle_callback_count(self : View) -> Int {
   match self.live() {
-    Some(n) => n.drops.length() + n.leavings.length() + n.backs.length()
+    Some(n) => n.life.drops.length() + n.life.leavings.length() + n.life.backs.length()
     None => 0
   }
 }
@@ -1232,7 +1232,7 @@ fn Tree::margins_placed(self : Tree) -> Unit {
       let delta = (y - cys[i]) / scales[i]
       if delta.abs() > 0.001 {
         let n = self.nodes[cell.at]
-        n.look.dy = n.look.dy + delta
+        n.set_look_dy(n.look.dy + delta)
         self.place(cell.at)
       }
       foot = y + hs[i]
@@ -1537,7 +1537,7 @@ pub fn Tree::points_cut_between(self : Tree, outer : NodeId, inner : NodeId) -> 
   let mut i = inner.at
   while i >= 0 && i != outer.at {
     let m = self.nodes[i]
-    if m.points_said && !m.points {
+    if m.input.points_said && !m.input.points {
       return true
     }
     i = m.parent

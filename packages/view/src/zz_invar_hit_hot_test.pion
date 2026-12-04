@@ -78,10 +78,10 @@ fn hot_recount(t : Tree) -> (Int, Int, Int) {
   for n in t.nodes {
     if n.live {
       marks = marks + n.pressless_marks()
-      if n.drawn_clear is Some(_) {
+      if n.input.drawn_clear is Some(_) {
         clears = clears + 1
       }
-      if n.bones != 0L {
+      if n.input.bones != 0L {
         bones = bones + 1
       }
     }
@@ -94,7 +94,7 @@ fn hot_pressless_ref(t : Tree, at : Int) -> Bool {
   let mut i = at
   while i >= 0 {
     let n = t.nodes[i]
-    if n.left_at >= 0.0 || n.inert || n.out || n.bones != 0L {
+    if n.left_at >= 0.0 || n.inert || n.out || n.input.bones != 0L {
       return true
     }
     i = n.parent
@@ -106,7 +106,7 @@ fn hot_drawn_clear_ref(t : Tree, id : NodeId, by : NodeId) -> Bool {
   guard t.alive_id(id) else { return false }
   let mut i = id.at
   while i >= 0 && i != by.at {
-    if t.nodes[i].drawn_clear == Some(by) {
+    if t.nodes[i].input.drawn_clear == Some(by) {
       return true
     }
     i = t.nodes[i].parent
@@ -124,7 +124,7 @@ fn hot_check_bys(t : Tree, label : String) -> Unit {
   for j in 0..<most {
     let mut live = 0
     for n in t.nodes {
-      if n.live && n.drawn_clear is Some(b) && b.at == j {
+      if n.live && n.input.drawn_clear is Some(b) && b.at == j {
         live = live + 1
       }
     }
@@ -434,7 +434,7 @@ test "a wheel over a node taking only a wheel, inside nothing taking input, stil
   let t = hit_escape_tree(outer, inner, anchor)
   let _ = t.frame(400.0, 400.0, now=0.0)
   let _ = t.wheel_at(40.0, 315.0, 0.0, 0.0, 0, 0.0)
-  debug_assert(wheel_last.found_at >= 0 && t.nodes[wheel_last.found_at].on_wheel is Some(_), "the wheel-only node was found")
+  debug_assert(wheel_last.found_at >= 0 && t.nodes[wheel_last.found_at].input.on_wheel is Some(_), "the wheel-only node was found")
   debug_assert(t.nodes[wheel_last.found_at].inputs_in == 0, "it takes no other input")
   t.dispose()
 }
