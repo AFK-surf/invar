@@ -2790,6 +2790,18 @@ static GLuint ahead_take(int slot) {
   return p;
 }
 
+// (GL thread) the program of `slot` made ahead if already linked (0: not ready yet, slot left unclaimed)
+static GLuint ahead_take_if_ready(int slot) {
+  pthread_mutex_lock(&ahead_mu);
+  GLuint p = ahead_progs[slot];
+  if (p) {
+    ahead_progs[slot] = 0;
+    ahead_claimed |= 1u << slot;
+  }
+  pthread_mutex_unlock(&ahead_mu);
+  return p;
+}
+
 static GLuint link_prog_impl(const char *tag, GLuint *vs_slot, const char *vs_head, const char *vs_body,
                              const char *fs_head, const char *fs_body, int cache_only) {
   char path[640], dir[512];
@@ -2819,12 +2831,23 @@ static GLuint link_prog_impl(const char *tag, GLuint *vs_slot, const char *vs_he
   return p;
 }
 
-// (GL thread) the program of `slot`: made ahead and handed over, else loaded from the binary cache, else (unless
-// `cache_only`: 0) compiled now; claimed (ahead_take) when not only looked for in the cache
-static GLuint slot_prog(int slot, int cache_only) {
+// (GL thread) the program of `slot`:
+// - mode 0: made ahead, else binary cache, else compiled now (claims slot)
+// - mode 1 (gl_setup preload): binary cache only, never compiled
+// - mode 2 (tiny-frame fast path): already-linked ahead program only (zero disk I/O, zero SHA-256)
+static GLuint slot_prog(int slot, int mode) {
+  if (mode == 2) {
+    GLuint p = ahead_take_if_ready(slot);
+    if (p) {
+      char fs_head[MB_FS_HEAD];
+      prog_src s = prog_src_of(slot, fs_head, sizeof fs_head);
+      LOG("program %s taken as made ahead", s.tag);
+    }
+    return p;
+  }
   char fs_head[MB_FS_HEAD];
   prog_src s = prog_src_of(slot, fs_head, sizeof fs_head);
-  if (!cache_only) {
+  if (mode == 0) {
     GLuint p = ahead_take(slot);
     if (p) {
       LOG("program %s taken as made ahead", s.tag);
@@ -2834,10 +2857,10 @@ static GLuint slot_prog(int slot, int cache_only) {
   GLuint *vs_slots[3] = {&vs_main, &vs_main_ad, &vs_post};
   struct timespec t0, t1;
   clock_gettime(CLOCK_MONOTONIC, &t0);
-  GLuint p = link_prog_impl(s.tag, vs_slots[s.vs], s.vs_head, s.vs_body, s.fs_head, s.fs_body, cache_only);
-  if (p && cache_only) ahead_take(slot);
+  GLuint p = link_prog_impl(s.tag, vs_slots[s.vs], s.vs_head, s.vs_body, s.fs_head, s.fs_body, mode != 0);
+  if (p && mode != 0) ahead_take(slot);
   // (what a frame waited for a program, in the host's log: a stall to be found there, not guessed at)
-  if (p && !cache_only) {
+  if (p && mode == 0) {
     clock_gettime(CLOCK_MONOTONIC, &t1);
     LOG("program %s made on the GL thread in %.1f ms", s.tag,
         (t1.tv_sec - t0.tv_sec) * 1e3 + (t1.tv_nsec - t0.tv_nsec) / 1e6);
@@ -2914,9 +2937,16 @@ static void ensure_prog_rect_impl(int cache_only) {
   ur_top = glGetUniformLocation(prog_rect, "u_top");
 }
 
-// (GL thread) whether plain rects are drawn by a program of their own: it made on first use
-static int prog_rect_ready(void) {
-  ensure_prog_rect_impl(0);
+// Cold-start Android splash frames emit 6 instances (1 ground + 5 mascot SDF rects; Starting->Stacked emits 8 before
+// Home arrives). Frames with at most 16 instances reuse MB_PROG_UI instead of synchronously compiling auxiliary
+// fast-path programs (prog_rect / prog_flat) on the GL thread; they still pick them up immediately if gl_setup()
+// preloaded them from disk or gl_progs_ahead() finished linking them (mode 2: zero disk I/O or SHA-256 per frame).
+#define MB_TINY_FRAME_PIECES 16
+
+// (GL thread) whether plain rects are drawn by a program of their own: taken from ahead if ready on tiny frames
+// (mode 2), and compiled synchronously only when `allow_compile` (larger frames).
+static int prog_rect_ready(int allow_compile) {
+  ensure_prog_rect_impl(allow_compile ? 0 : 2);
   return prog_rect != 0;
 }
 
@@ -2973,11 +3003,12 @@ static void ensure_veil_prog(void) { ensure_veil_prog_impl(0); }
 // cache for the next start and handed over (ahead_progs) once it is whole (glFinish: another context draws with it):
 // how many. Stops when the GL thread's context is no longer `gen`'s.
 static int gl_progs_ahead(unsigned gen) {
-  // (liquid glass first, as it is first dragged; then shapes' bands (the splash's mark as it goes), adaptive words and
-  // their ink, frosted glass, lenses, the glass's passes; what a first frame mostly draws with last: taken by then)
-  static const int order[MB_SLOTS] = {MB_PROG_LIQUID_MERGED, MB_PROG_LIQUID_SINGLE, MB_PROG_PATH, MB_PROG_UI_AD,
-                                      MB_SLOT_ADAPTIVE,      MB_SLOT_VEIL,          MB_PROG_FROSTED, MB_PROG_PATH_AD,
-                                      MB_PROG_LENS,          MB_SLOT_POST,          MB_SLOT_RECT,  MB_SLOT_FLAT,
+  // Prioritize first-screen exit & Home programs (path, single liquid glass, blur post, adaptive ink, fast rect/flat)
+  // before heavier/deferred panels (frosted, veil, lens, multi-pill merged liquid glass) so cold-start frames get
+  // pre-linked programs first without starving the main GL thread behind giant merged-glass compilation.
+  static const int order[MB_SLOTS] = {MB_PROG_PATH,          MB_PROG_LIQUID_SINGLE, MB_SLOT_POST,  MB_SLOT_ADAPTIVE,
+                                      MB_PROG_UI_AD,         MB_SLOT_RECT,          MB_SLOT_FLAT,  MB_PROG_PATH_AD,
+                                      MB_PROG_FROSTED,       MB_SLOT_VEIL,          MB_PROG_LENS,  MB_PROG_LIQUID_MERGED,
                                       MB_PROG_UI};
   GLint nfmt = 0;
   glGetIntegerv(GL_NUM_PROGRAM_BINARY_FORMATS, &nfmt);
@@ -3013,13 +3044,29 @@ static int gl_progs_ahead(unsigned gen) {
       prog_cache_path(path, sizeof path, dir, s.tag, s.vs_head, s.vs_body, s.fs_head, s.fs_body);
       prog_cache_save(dir, path, p);
     }
-    glFinish();
+    // Synchronize only this context's program-link commands via a fence (GLES 3.0 §5.3) instead of global glFinish(),
+    // falling back to glFinish() if the fence cannot be created or does not signal within 2 s.
+    GLsync sync = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+    if (sync) {
+      glFlush();
+      GLenum wait_rc = glClientWaitSync(sync, GL_SYNC_FLUSH_COMMANDS_BIT, 2000000000ull);
+      glDeleteSync(sync);
+      if (wait_rc != GL_ALREADY_SIGNALED && wait_rc != GL_CONDITION_SATISFIED) {
+        glFinish();
+      }
+    } else {
+      glFinish();
+    }
     pthread_mutex_lock(&ahead_mu);
     int keep = ahead_gen == gen && !((ahead_claimed >> slot) & 1);
     if (keep) ahead_progs[slot] = p;
     pthread_mutex_unlock(&ahead_mu);
     if (keep) made++;
     else glDeleteProgram(p);
+    if (gl_progs_ahead_live(gen)) {
+      struct timespec pause = {0, 4000000};
+      nanosleep(&pause, NULL);
+    }
   }
   for (int i = 0; i < 3; i++)
     if (vs[i]) glDeleteShader(vs[i]);
@@ -6444,7 +6491,7 @@ static void draw_run(int32_t first, int32_t n) {
 
 // Instances start to end drawn, each that pays for it in strips (bands.h), the
 // rest as they come.
-static void draw_banded(int32_t start, int32_t end, int32_t count) {
+static void draw_banded(int32_t start, int32_t end, int32_t count, int allow_flat_compile) {
   int top = vy0 + vhp;
   MBStrip to = cut_on ? mb_strip(cut[0], top - (cut[1] + cut[3]), cut[0] + cut[2], top - cut[1]) : mb_strip(0, 0, fb_w, vhp);
   MBStrip st[MB_STRIPS];
@@ -6453,11 +6500,20 @@ static void draw_banded(int32_t start, int32_t end, int32_t count) {
     if (!mb_band_kind(fbuf, i)) continue;
     int n = mb_bands(fbuf, i, count, (float)cur_scale, to, st);
     if (n < 0) continue;
+    int has_flat = 0;
+    for (int k = 0; k < n; k++)
+      if (st[k].flat) {
+        has_flat = 1;
+        break;
+      }
+    if (has_flat && !prog_flat) {
+      ensure_prog_flat_impl(allow_flat_compile ? 0 : 2);
+      if (!prog_flat) continue;
+    }
     if (i > s) draw_run(s, i - s);
     glEnable(GL_SCISSOR_TEST);
     for (int k = 0; k < n; k++) {
       if (k == 0 || st[k].flat != st[k - 1].flat) {
-        if (st[k].flat) ensure_prog_flat();
         glUseProgram(st[k].flat ? prog_flat : prog_now);
         if (st[k].flat) glUniform2f(uf_vp, (float)cur_w, (float)cur_h);
       }
@@ -7023,7 +7079,8 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
       }
       // (a run: the instances after it of the same picture (or capture) drawn by the same program, whatever their kind)
       int grp = prog_group_of(kind, fbuf[start * MB_INST + 23]);
-      int fast_rect = tid == 0 && kind == 0 && fast_rect_enabled() && is_simple_rect(fbuf, start) && prog_rect_ready();
+      int allow_fast_compile = pieces > MB_TINY_FRAME_PIECES;
+      int fast_rect = tid == 0 && kind == 0 && fast_rect_enabled() && is_simple_rect(fbuf, start) && prog_rect_ready(allow_fast_compile);
       // (bare adaptive words a donor serves (donor_of below 0) a run of their own, drawn over its capture)
       int run_donor = (donor_of && tid >= 0) ? donor_of[start] : 0;
       int32_t end = start + 1;
@@ -7181,7 +7238,7 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
           if (under) glBlendFunc(GL_ZERO, GL_ONE_MINUS_SRC_ALPHA);
 #endif
           if (!cut_on || is_view) {
-            if (tid == 0) draw_banded(start, end, count);
+            if (tid == 0) draw_banded(start, end, count, allow_fast_compile);
             else draw_run(start, end - start);
           } else {
             // (runs of the instances that can reach the part drawn, split where MB_CULL_SPLIT_GAP in a row cannot)
@@ -7200,7 +7257,7 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
                 }
                 j++;
               }
-              if (tid == 0) draw_banded(a0, hi, count);
+              if (tid == 0) draw_banded(a0, hi, count, allow_fast_compile);
               else draw_run(a0, hi - a0);
               cur = j + 1;
             }

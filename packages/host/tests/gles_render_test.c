@@ -1442,6 +1442,43 @@ int main(void) {
     free(without);
     printf("gles_render: lazy_first_frame_and_offclip_compaction ok (%d shaders)\n", shader_compiles);
 
+    // Cold tiny splash-like frame (plain ground + large rounded rect, <= MB_TINY_FRAME_PIECES): compiles only
+    // MB_PROG_UI (no synchronous prog_rect / prog_flat compile on frame 0), yet draws byte-identical to a frame
+    // where prog_rect and prog_flat are compiled and active.
+    {
+      gl_set_prog_cache_dir(NULL);
+      gl_setup();
+      double splash[2 * MB_INST];
+      rect_at(splash, 0, 0, 150, 300, 0, 0.96, 0.95, 0.94, 0, 150.0, 300.0);
+      rect_at(splash + MB_INST, 10, 20, 130, 180, 16, 0.14, 0.15, 0.17, 0, 150.0, 300.0);
+      shader_compiles = 0;
+      glass_forget();
+      reset_counters(test_fb);
+      gl_present(splash, 2, 0.96, 0.95, 0.94);
+      CHECK(prog_rect == 0 && prog_flat == 0 && progs[MB_PROG_UI].p != 0);
+      CHECK(shader_compiles == 2);
+      unsigned char *tiny_px = pixels_of_fb(test_fb);
+      epoxy_glBindFramebuffer(GL_FRAMEBUFFER, test_fb);
+      // Now compile prog_rect and prog_flat explicitly via a > MB_TINY_FRAME_PIECES frame and re-render the exact
+      // same splash scene; pixels must match to the byte.
+      double big[20 * MB_INST];
+      memcpy(big, splash, sizeof splash);
+      for (int k = 2; k < 20; k++) {
+        rect_at(big + k * MB_INST, 0, 0, 1, 1, 0, 0.96, 0.95, 0.94, 0, 150.0, 300.0);
+      }
+      glass_forget();
+      gl_present(big, 20, 0.96, 0.95, 0.94);
+      CHECK(prog_rect != 0 && prog_flat != 0);
+      glass_forget();
+      gl_present(splash, 2, 0.96, 0.95, 0.94);
+      unsigned char *fast_px = pixels_of_fb(test_fb);
+      epoxy_glBindFramebuffer(GL_FRAMEBUFFER, test_fb);
+      CHECK(memcmp(tiny_px, fast_px, nb) == 0);
+      free(tiny_px);
+      free(fast_px);
+      printf("gles_render: tiny_splash_frame_skips_aux_program_compiles ok\n");
+    }
+
     char dir[] = "/tmp/gles_render_test_progs.XXXXXX";
     if (mkdtemp(dir)) {
       gl_set_prog_cache_dir(dir);
