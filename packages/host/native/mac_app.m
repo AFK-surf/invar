@@ -262,6 +262,7 @@ static const char *shot_path;
 static void tell_state(void);
 static void tell_state_with_rebind(BOOL already_rebound);
 static void bring_back(void);  // the window out again (below: the app's life on the Mac)
+static BOOL window_is_full_screen(NSWindow *w);
 static void cancel_pending_hide(MBWinSlot *slot);
 static void hide_window_safely(NSWindow *w, MBWinSlot *slot, BOOL record_put_away);
 static void pause_all_links(void);
@@ -1901,15 +1902,14 @@ void mb_host_set_full_screen(int32_t on) {
   if (on != 0) {
     cancel_pending_hide(slot);
     if (slot.fullScreenEntering) return;
-    if (!slot.fullScreenOn) {
-      slot.fullScreenEntering = YES;
-      [w toggleFullScreen:nil];
-    }
+    if (!slot.fullScreenOn) [w toggleFullScreen:nil];
     return;
   }
-  if (slot.fullScreenExiting || slot.hideAfterFullScreenExit) return;
+  if (slot.fullScreenEntering || slot.fullScreenExiting || slot.hideAfterFullScreenExit) return;
   if (slot.fullScreenOn) {
-    slot.fullScreenExiting = YES;
+    // Only pre-mark exiting when AppKit already reports NSWindowStyleMaskFullScreen so a
+    // silently ignored toggleFullScreen: can never strand fullScreenExiting = YES.
+    if (window_is_full_screen(w)) slot.fullScreenExiting = YES;
     [w toggleFullScreen:nil];
   }
 }

@@ -648,7 +648,9 @@ int main(void) {
       CHECK(s0.hideAfterFullScreenExit == NO);
       CHECK(views_visible_last_wid == 0 && views_visible_last_on == 1);
 
-      // 6h. mb_host_set_full_screen(1) mid-exit cancels pending hide without ordering out on DidExit.
+      // 6h. mb_host_set_full_screen(1) mid-exit cancels pending hide; silently ignored toggleFullScreen:
+      // never strands fullScreenEntering=YES; repeated set_full_screen(0) before WillExit toggles only once;
+      // set_full_screen(0/1) mid-enter does not toggle.
       reset_mock(YES);
       CHECK([app_delegate windowShouldClose:fw] == NO);
       CHECK(s0.hideAfterFullScreenExit == YES);
@@ -658,6 +660,35 @@ int main(void) {
       [[NSNotificationCenter defaultCenter] postNotificationName:NSWindowDidExitFullScreenNotification object:fw];
       CHECK(fw.orderOutCalls == 0);
       CHECK(fw.mockVisible == YES);
+
+      // Silently ignored set_full_screen(1) (no WillEnter/DidEnter/DidFail) must not wedge subsequent hide/Cmd+W.
+      reset_mock(NO);
+      mb_host_set_full_screen(1);
+      CHECK(fw.toggleFullScreenCalls == 1);
+      CHECK(s0.fullScreenEntering == NO);
+      mb_host_window_hide();
+      CHECK(fw.orderOutCalls == 1);
+      CHECK(s0.hideAfterFullScreenExit == NO);
+      reset_mock(NO);
+      mb_host_set_full_screen(1);
+      CHECK([app_delegate windowShouldClose:fw] == NO);
+      CHECK(fw.orderOutCalls == 1);
+
+      // Repeated set_full_screen(0) before WillExit arrives toggles only once.
+      reset_mock(YES);
+      mb_host_set_full_screen(0);
+      CHECK(fw.toggleFullScreenCalls == 1);
+      CHECK(s0.fullScreenExiting == YES);
+      mb_host_set_full_screen(0);
+      CHECK(fw.toggleFullScreenCalls == 1);
+
+      // Mid-enter (WillEnter received): neither set_full_screen(1) nor set_full_screen(0) toggles.
+      reset_mock(NO);
+      [[NSNotificationCenter defaultCenter] postNotificationName:NSWindowWillEnterFullScreenNotification object:fw];
+      CHECK(s0.fullScreenEntering == YES);
+      mb_host_set_full_screen(1);
+      mb_host_set_full_screen(0);
+      CHECK(fw.toggleFullScreenCalls == 0);
 
       // 6i. Bare-run (not in_bundle) multi-window hides on DidExit when another window remains,
       // and degrades to [w close] if the other window closed before DidExit arrived.
