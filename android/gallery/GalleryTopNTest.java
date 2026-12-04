@@ -89,6 +89,13 @@ public final class GalleryTopNTest {
         check(GalleryTopN.believed(maxMs, now) == maxSec, "maxMs believed");
         check(GalleryTopN.believed(maxMs + 1L, now) == -1L, "maxMs + 1 rejected");
 
+        // 6. Explicit per-column DESC sort order (regression guard against AOSP createSqlSortClause
+        // appending DESC only to the last column of QUERY_ARG_SORT_COLUMNS).
+        check("date_added DESC, _id DESC".equals(GalleryTopN.descSortOrder("date_added", "_id")),
+                "multi-column descSortOrder must put DESC on every column");
+        check("_id DESC".equals(GalleryTopN.descSortOrder("_id")),
+                "single-column descSortOrder");
+
         System.out.println("GalleryTopNTest: all checks passed");
     }
 }
