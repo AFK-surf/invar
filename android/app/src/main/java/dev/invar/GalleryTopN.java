@@ -12,8 +12,17 @@ import java.util.Arrays;
  */
 final class GalleryTopN {
     static final int DEFAULT_LIMIT = 64;
-    private static final long MS_THRESHOLD = 100_000_000_000L;
-    private static final long FUTURE_SLACK_SEC = 60L;
+    static final long MS_THRESHOLD = 100_000_000_000L;
+    static final long FUTURE_SLACK_SEC = 60L;
+
+    static long maxBelievedSec(long nowSec) {
+        return nowSec > Long.MAX_VALUE - FUTURE_SLACK_SEC ? Long.MAX_VALUE : nowSec + FUTURE_SLACK_SEC;
+    }
+
+    static long maxBelievedMs(long nowSec) {
+        long maxSec = maxBelievedSec(nowSec);
+        return maxSec > (Long.MAX_VALUE - 999L) / 1000L ? Long.MAX_VALUE : maxSec * 1000L + 999L;
+    }
 
     final int limit;
     final long nowSec;
@@ -61,16 +70,18 @@ final class GalleryTopN {
 
     void offer(long id, long added, long modified, long taken, boolean video, int width, int height, int orientation) {
         long rank = rankOf(added, modified, taken, nowSec);
-        int slot;
+        if (size == limit && !better(rank, id, ranks[worstIdx], ids[worstIdx])) {
+            return;
+        }
+        for (int i = 0; i < size; i++) {
+            if (ids[i] == id) return;
+        }
         if (size < limit) {
-            slot = size++;
+            int slot = size++;
             put(slot, id, added, modified, taken, rank, video, width, height, orientation);
             if (size == limit) {
                 recomputeWorst();
             }
-            return;
-        }
-        if (!better(rank, id, ranks[worstIdx], ids[worstIdx])) {
             return;
         }
         put(worstIdx, id, added, modified, taken, rank, video, width, height, orientation);

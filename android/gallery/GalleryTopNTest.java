@@ -65,6 +65,30 @@ public final class GalleryTopNTest {
         check(dims.widths[dord[0]] == 0 && dims.heights[dord[0]] == 0, "zero width normalizes to 0x0");
         check(dims.widths[dord[1]] == 0 && dims.heights[dord[1]] == 0, "negative width normalizes to 0x0");
 
+        // 4. Duplicate IDs across multi-pass queries are deduplicated without evicting distinct items.
+        GalleryTopN dedupe = new GalleryTopN(4, now);
+        dedupe.offer(100L, now - 10L, -1L, -1L, false, 800, 600, 0);
+        dedupe.offer(100L, now - 10L, -1L, -1L, false, 800, 600, 0); // duplicate before full
+        dedupe.offer(101L, now - 20L, -1L, -1L, false, 800, 600, 0);
+        dedupe.offer(102L, now - 30L, -1L, -1L, false, 800, 600, 0);
+        dedupe.offer(103L, now - 40L, -1L, -1L, false, 800, 600, 0);
+        dedupe.offer(100L, now - 10L, -1L, -1L, false, 800, 600, 0); // duplicate after full (beats worst!)
+        dedupe.offer(101L, now - 20L, -1L, -1L, false, 800, 600, 0); // duplicate after full
+        check(dedupe.size == 4, "dedupe size stays 4");
+        int[] du = dedupe.sortedIndices();
+        check(dedupe.ids[du[0]] == 100L && dedupe.ids[du[1]] == 101L
+                && dedupe.ids[du[2]] == 102L && dedupe.ids[du[3]] == 103L,
+                "duplicate offers must not duplicate entries or evict 103");
+
+        // 5. maxBelievedSec / maxBelievedMs boundary checks match believed().
+        long maxSec = GalleryTopN.maxBelievedSec(now);
+        long maxMs = GalleryTopN.maxBelievedMs(now);
+        check(maxSec == now + 60L, "maxBelievedSec == now + 60");
+        check(GalleryTopN.believed(maxSec, now) == maxSec, "maxSec believed");
+        check(GalleryTopN.believed(maxSec + 1L, now) == -1L, "maxSec + 1 rejected");
+        check(GalleryTopN.believed(maxMs, now) == maxSec, "maxMs believed");
+        check(GalleryTopN.believed(maxMs + 1L, now) == -1L, "maxMs + 1 rejected");
+
         System.out.println("GalleryTopNTest: all checks passed");
     }
 }

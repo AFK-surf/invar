@@ -3439,6 +3439,21 @@ static level level_tex(GLenum format, int w, int h) {
   return l;
 }
 
+static void level_target_size(int w, int h, int *out_w, int *out_h) {
+  int nw = (w + 255) & ~255;
+  int nh = (h + 255) & ~255;
+  if (nw < 512) nw = 512;
+  if (nh < 512) nh = 512;
+  if (fb_w > 0 && nw > fb_w) nw = fb_w;
+  if (fb_h > 0 && nh > fb_h) nh = fb_h;
+  if (nw < w) nw = w;
+  if (nh < h) nh = h;
+  if (nw < 1) nw = 1;
+  if (nh < 1) nh = 1;
+  *out_w = nw;
+  *out_h = nh;
+}
+
 static void ensure_levels(int w, int h) {
   if (lv[0].t && lv_w >= w && lv_h >= h) return;
   for (int j = 0; j < 5; j++)
@@ -3446,12 +3461,8 @@ static void ensure_levels(int w, int h) {
       glDeleteTextures(1, &lv[j].t);
       glDeleteFramebuffers(1, &lv[j].fb);
     }
-  int nw = (w + 255) & ~255;
-  int nh = (h + 255) & ~255;
-  if (fb_w > 0 && nw > fb_w) nw = fb_w;
-  if (fb_h > 0 && nh > fb_h) nh = fb_h;
-  if (nw < w) nw = w;
-  if (nh < h) nh = h;
+  int nw = 0, nh = 0;
+  level_target_size(w, h, &nw, &nh);
   lv_w = nw > lv_w ? nw : lv_w;
   lv_h = nh > lv_h ? nh : lv_h;
   levels_rebuilt++;
@@ -4929,8 +4940,10 @@ static void glass_idle_tick(void) {
       if (lv_frame_max_w > lv_win_max_w) lv_win_max_w = lv_frame_max_w;
       if (lv_frame_max_h > lv_win_max_h) lv_win_max_h = lv_frame_max_h;
       if (++lv_shrink_frames >= MB_GLASS_IDLE) {
-        if ((size_t)lv_win_max_w * (size_t)lv_win_max_h * 2 < (size_t)lv_w * (size_t)lv_h) {
-          shrink_levels(lv_win_max_w, lv_win_max_h);
+        int tw = 0, th = 0;
+        level_target_size(lv_win_max_w, lv_win_max_h, &tw, &th);
+        if ((size_t)tw * (size_t)th * 2 < (size_t)lv_w * (size_t)lv_h) {
+          shrink_levels(tw, th);
         }
         lv_shrink_frames = 0;
         lv_win_max_w = lv_win_max_h = 0;
@@ -5593,7 +5606,7 @@ static void slots_evict_budget(int keep_idx, unsigned frame_clock, int allow_fra
   }
 }
 
-// Picks and prepares the cache slot least lately shown (reusing a compact 64-px-aligned texture when sized cleanly)
+// Picks and prepares the cache slot least lately shown (reusing a compact 128-px-aligned texture when sized cleanly)
 // and blurs `m` directly into that slot's framebuffer (zero extra post-blur blit or level swap churn).
 static glass_slot *slot_blur(const Grab *m, unsigned frame_clock, int *blur_ok) {
   ensure_levels(m->w, m->h);
@@ -5604,8 +5617,8 @@ static glass_slot *slot_blur(const Grab *m, unsigned frame_clock, int *blur_ok) 
   int gw = lw[sk] > 0 ? lw[sk] : 1;
   int gh = lh[sk] > 0 ? lh[sk] : 1;
   int max_w = lv[sk].w, max_h = lv[sk].h;
-  int bw = (gw + 63) & ~63;
-  int bh = (gh + 63) & ~63;
+  int bw = (gw + 127) & ~127;
+  int bh = (gh + 127) & ~127;
   if (bw > max_w) bw = max_w;
   if (bh > max_h) bh = max_h;
   if (bw < 1) bw = 1;

@@ -104,13 +104,13 @@ final class Images {
         for (Runnable r; (r = heldUploads.poll()) != null; ) r.run();
     }
 
-    /** {@code r} on the GL thread (MBView.toRender), or kept for mbui-render's pump. */
+    /** {@code r} on the GL thread (budgeted image upload queue), or kept for mbui-render's pump. */
     static void toRender(Runnable r) {
         if (held) {
             heldUploads.add(r);
             return;
         }
-        MBView.toRender(r);
+        MBView.enqueueImageUpload(r);
     }
 
     /**
@@ -162,6 +162,64 @@ final class Images {
         return maxPx > 0 ? Math.min(maxPx, most) : most;
     }
 
+    private static final int CONTENT_THUMB_CACHE_MAX_PX = 512;
+
+    private static boolean isVideoContent(android.content.ContentResolver cr, android.net.Uri uri) {
+        String path = uri.getPath();
+        if (path != null) {
+            if (path.contains("/video/")) return true;
+            if (path.contains("/images/")) return false;
+        }
+        String mime = cr.getType(uri);
+        return mime != null && mime.startsWith("video/");
+    }
+
+    private static Bitmap loadThumbnailSoftware(
+            android.content.ContentResolver cr, android.net.Uri uri, int maxPx, int[] orig) throws IOException {
+        if (android.os.Build.VERSION.SDK_INT >= 31) {
+            try {
+                android.os.Bundle opts = new android.os.Bundle();
+                opts.putParcelable(android.content.ContentResolver.EXTRA_SIZE, new android.graphics.Point(maxPx, maxPx));
+                ImageDecoder.Source src = ImageDecoder.createSource(() -> {
+                    android.content.res.AssetFileDescriptor afd = cr.openTypedAssetFile(uri, "image/*", opts, null);
+                    if (afd == null) throw new IOException("null thumbnail afd");
+                    return afd;
+                });
+                return decodeSource(src, maxPx, orig);
+            } catch (Exception ignored) {
+                // Fall through to ContentResolver.loadThumbnail below.
+            }
+        }
+        Bitmap t = cr.loadThumbnail(uri, new android.util.Size(maxPx, maxPx), null);
+        orig[0] = t.getWidth();
+        orig[1] = t.getHeight();
+        Bitmap b = t.getConfig() == Bitmap.Config.ARGB_8888 ? t : t.copy(Bitmap.Config.ARGB_8888, false);
+        if (b != t) t.recycle();
+        return b;
+    }
+
+    private static Bitmap decodeContent(
+            android.content.ContentResolver cr, android.net.Uri uri, int maxPx, int[] orig) throws IOException {
+        boolean video = isVideoContent(cr, uri);
+        // MediaProvider's thumbnail cache tops out at 512px and loadThumbnail returns a HARDWARE bitmap
+        // requiring a synchronous GPU->CPU copy before GLUtils.texImage2D. For non-video requests above
+        // 512px (e.g. tall screenshots or picked previews), decode directly via ImageDecoder with
+        // ALLOCATOR_SOFTWARE + setTargetSize.
+        if (!video && maxPx > CONTENT_THUMB_CACHE_MAX_PX) {
+            try {
+                return decodeSource(ImageDecoder.createSource(cr, uri), maxPx, orig);
+            } catch (Exception directErr) {
+                return loadThumbnailSoftware(cr, uri, maxPx, orig);
+            }
+        }
+        try {
+            return loadThumbnailSoftware(cr, uri, maxPx, orig);
+        } catch (Exception thumbErr) {
+            if (video) throw thumbErr;
+            return decodeSource(ImageDecoder.createSource(cr, uri), maxPx, orig);
+        }
+    }
+
     static void decode(int id, Req r) {
         if (live.get(id) != r) return;
         long t0 = System.nanoTime();
@@ -193,19 +251,11 @@ final class Images {
                 return;
             }
             if (data == null && r.src.startsWith("content://")) {
-                android.content.ContentResolver cr = Host.activity.getContentResolver();
+                android.app.Activity a = Host.activity;
+                if (a == null) throw new IOException("no activity");
+                android.content.ContentResolver cr = a.getContentResolver();
                 android.net.Uri uri = android.net.Uri.parse(r.src);
-                // a photo or video of the gallery (Gallery.java), or a file held by its address (Picks.java):
-                // its thumbnail first (a video's still, a photo's cached preview), else the image itself
-                try {
-                    Bitmap t = cr.loadThumbnail(uri, new android.util.Size(maxPx, maxPx), null);
-                    orig[0] = t.getWidth();
-                    orig[1] = t.getHeight();
-                    b = t.getConfig() == Bitmap.Config.ARGB_8888 ? t : t.copy(Bitmap.Config.ARGB_8888, false);
-                    if (b != t) t.recycle();
-                } catch (Exception thumbErr) {
-                    b = decodeSource(ImageDecoder.createSource(cr, uri), maxPx, orig);
-                }
+                b = decodeContent(cr, uri, maxPx, orig);
             } else {
                 if (data == null && (r.src.startsWith("http://") || r.src.startsWith("https://"))) {
                     data = fetch(r.src);
