@@ -523,3 +523,32 @@ test "release-enforced hash_string / String::key_hash 4-byte unroll parity & emp
   om_check(ordered_map_get_mapkey(sm, "abcd") == Some(77), "repopulated String get_mapkey")
   om_check(ordered_map_contains_mapkey(sm, "abcd"), "repopulated String contains_mapkey")
 }
+
+test "direct MapKey removal preserves map order and values through compaction" {
+  let m : OrderedMap[Int, Int] = OrderedMap::new()
+  ordered_map_remove_mapkey(m, 0)
+  m.set(1, 23)
+  m.set(2, 42)
+  ordered_map_remove_mapkey(m, 1)
+  assert_true(m.keys() == [2] && m.get(2) == Some(42), "remove from small map")
+  m.clear()
+  for k in 0..<128 {
+    m.set(k, -k)
+  }
+  for k in 0..<128 {
+    if k % 4 != 0 {
+      ordered_map_remove_mapkey(m, k)
+      ordered_map_remove_mapkey(m, k)
+    }
+  }
+  let expected : Array[Int] = []
+  for k in 0..<128 {
+    if k % 4 == 0 {
+      expected.push(k)
+      assert_true(m.get(k) == Some(-k), "survivor value")
+    }
+  }
+  assert_true(m.keys() == expected, "survivor order")
+  m.set(1, 23)
+  assert_true(m.keys()[m.size() - 1] == 1, "reinsertion is last")
+}
