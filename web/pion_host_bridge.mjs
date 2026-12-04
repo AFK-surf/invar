@@ -88,6 +88,10 @@ export function a11yRoleSpec(role) {
     case "Row": return { tag: "div", role: "row" };
     case "ColumnHeader": return { tag: "div", role: "columnheader" };
     case "Cell": return { tag: "div", role: "cell" };
+    case "List": return { tag: "div", role: "list" };
+    case "ListItem": return { tag: "div", role: "listitem" };
+    case "Alert": return { tag: "div", role: "alert" };
+    case "Timer": return { tag: "div", role: "timer" };
     default: return { tag: "span", role: null };
   }
 }

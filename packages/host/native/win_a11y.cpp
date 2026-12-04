@@ -187,6 +187,8 @@ long control_type(const std::wstring &r) {
       {L"Heading", UIA_TextControlTypeId},        {L"ScrollArea", UIA_PaneControlTypeId},
       {L"Table", UIA_TableControlTypeId},         {L"Row", UIA_DataItemControlTypeId},
       {L"ColumnHeader", UIA_HeaderItemControlTypeId}, {L"Cell", UIA_DataItemControlTypeId},
+      {L"List", UIA_ListControlTypeId},           {L"ListItem", UIA_ListItemControlTypeId},
+      {L"Alert", UIA_GroupControlTypeId},         {L"Timer", UIA_TextControlTypeId},
   };
   auto it = types.find(r);
   return it == types.end() ? UIA_GroupControlTypeId : it->second;
@@ -307,6 +309,7 @@ class Item : public IRawElementProviderSimple,
       case UIA_IsDialogPropertyId: put_bool(v, n->role == L"Dialog" || n->role == L"AlertDialog"); break;
       case UIA_LiveSettingPropertyId:
         if (n->role == L"Status") put_i4(v, Polite);
+        else if (n->role == L"Alert") put_i4(v, Assertive);
         break;
       case UIA_LandmarkTypePropertyId:
         if (n->role == L"Navigation") put_i4(v, UIA_NavigationLandmarkTypeId);

@@ -4179,6 +4179,7 @@ static void a11y_ask(MBA11yNode *n, NSString *action, NSString *text) {
   if (!roles)
     roles = @{
       @"Text" : NSAccessibilityStaticTextRole, @"Status" : NSAccessibilityStaticTextRole,
+      @"Timer" : NSAccessibilityStaticTextRole, @"Alert" : NSAccessibilityGroupRole,
       @"Option" : NSAccessibilityStaticTextRole, @"Heading" : @"AXHeading",
       @"Button" : NSAccessibilityButtonRole, @"Link" : NSAccessibilityLinkRole,
       @"Checkbox" : NSAccessibilityCheckBoxRole, @"Switch" : NSAccessibilityCheckBoxRole,
@@ -4193,6 +4194,7 @@ static void a11y_ask(MBA11yNode *n, NSString *action, NSString *text) {
       @"ScrollArea" : NSAccessibilityScrollAreaRole,
       @"Table" : NSAccessibilityTableRole, @"Row" : NSAccessibilityRowRole,
       @"ColumnHeader" : NSAccessibilityCellRole, @"Cell" : NSAccessibilityCellRole,
+      @"List" : NSAccessibilityListRole, @"ListItem" : NSAccessibilityGroupRole,
     };
   return roles[self.node.role] ?: NSAccessibilityGroupRole;
 }
@@ -4201,6 +4203,7 @@ static void a11y_ask(MBA11yNode *n, NSString *action, NSString *text) {
   if ([r isEqualToString:@"Switch"]) return NSAccessibilitySwitchSubrole;
   if ([r isEqualToString:@"Tab"]) return NSAccessibilityTabButtonSubrole;
   if ([r isEqualToString:@"Dialog"] || [r isEqualToString:@"AlertDialog"]) return NSAccessibilityDialogSubrole;
+  if ([r isEqualToString:@"Alert"]) return @"AXApplicationAlert";
   return nil;
 }
 - (NSString *)accessibilityLabel {

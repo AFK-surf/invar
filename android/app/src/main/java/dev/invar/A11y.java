@@ -326,10 +326,14 @@ final class A11y extends AccessibilityNodeProvider {
                 return "android.widget.TabWidget";
             case "Table":
                 return "android.widget.GridView";
+            case "List":
+                return "android.widget.ListView";
             case "Text":
             case "Heading":
             case "Link":
             case "Status":
+            case "Alert":
+            case "Timer":
                 return "android.widget.TextView";
             default:
                 return "android.view.View";
@@ -366,7 +370,8 @@ final class A11y extends AccessibilityNodeProvider {
         info.setBoundsInScreen(r);
         Rect shown = new Rect();
         info.setVisibleToUser(view.getGlobalVisibleRect(shown) && Rect.intersects(shown, r));
-        boolean words = n.role.equals("Text") || n.role.equals("Heading") || n.role.equals("Link") || n.role.equals("Status");
+        boolean words = n.role.equals("Text") || n.role.equals("Heading") || n.role.equals("Link")
+                || n.role.equals("Status") || n.role.equals("Alert") || n.role.equals("Timer");
         if (n.role.equals("TextField")) {
             info.setText(n.value);
             info.setHintText(n.label);
@@ -378,6 +383,8 @@ final class A11y extends AccessibilityNodeProvider {
             info.setContentDescription(n.label);
         }
         if ((n.role.equals("Heading") || n.role.equals("ColumnHeader")) && Build.VERSION.SDK_INT >= 28) info.setHeading(true);
+        if (n.role.equals("Alert")) info.setLiveRegion(View.ACCESSIBILITY_LIVE_REGION_ASSERTIVE);
+        else if (n.role.equals("Status")) info.setLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         if (!n.value.isEmpty() && !n.role.equals("TextField") && Build.VERSION.SDK_INT >= 30) info.setStateDescription(n.value);
         if (!n.description.isEmpty() && Build.VERSION.SDK_INT >= 30) info.setTooltipText(n.description);
         info.setCheckable(has(n.flags, 'c'));
