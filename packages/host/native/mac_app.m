@@ -123,6 +123,10 @@ static NSView *the_box;
 // full screen or on its way there (full_screen_going), its buttons' place in its top row (buttonsDown: their move,
 // mb_host_window_buttons_down) and the pointer's shape over it (@hostapi.set_cursor): each window's own
 @property(nonatomic) BOOL fullScreenOn;
+@property(nonatomic) BOOL fullScreenEntering;
+@property(nonatomic) BOOL fullScreenExiting;
+@property(nonatomic) BOOL hideAfterFullScreenExit;
+@property(nonatomic) BOOL putAwayAfterFullScreenExit;
 @property(nonatomic) double buttonsDown, buttonsFrom, buttonsTo, buttonsT0, buttonsMs;
 @property(nonatomic, strong) CADisplayLink *buttonsLink;
 @property(nonatomic) int cursorKind;
@@ -258,6 +262,8 @@ static const char *shot_path;
 static void tell_state(void);
 static void tell_state_with_rebind(BOOL already_rebound);
 static void bring_back(void);  // the window out again (below: the app's life on the Mac)
+static void cancel_pending_hide(MBWinSlot *slot);
+static void hide_window_safely(NSWindow *w, MBWinSlot *slot, BOOL record_put_away);
 static void pause_all_links(void);
 static void rebind_all_links(void);
 static void trim_all_renders(void);
@@ -1717,8 +1723,7 @@ void mb_host_window_hide(void) {
   // occlusion)
   mb_views_set_window_visible(0, 0);
   if (w) {
-    [w orderOut:nil];
-    tell_state();
+    hide_window_safely(w, win_slots[@0], NO);
   }
 }
 
@@ -1729,6 +1734,7 @@ void mb_host_window_show(void) {
   }
   int was_hidden = window_hidden;
   window_hidden = 0;
+  cancel_pending_hide(win_slots[@0]);
   NSWindow *w = win_slots[@0].win ?: the_view.window;
   if (w && (was_hidden || !w.isVisible)) {
     if (window_held && !window_shown) {
@@ -1762,11 +1768,11 @@ void mb_host_window_set_visible(int32_t wid, int32_t visible) {
   if (!visible) {
     slot.hiddenByApp = YES;
     mb_views_set_window_visible(wid, 0);
-    [slot.win orderOut:nil];
-    tell_state();
+    hide_window_safely(slot.win, slot, NO);
     return;
   }
   slot.hiddenByApp = NO;
+  cancel_pending_hide(slot);
   if (slot.view.held) {
     // Non-reentrant reveal: let the view's own frame pass run held_shown().
     [slot.win orderFront:nil];
@@ -1891,6 +1897,7 @@ void mb_host_window_buttons_down(double by, double ms) {
 void mb_host_set_full_screen(int32_t on) {
   MBWinSlot *slot = slot_now();
   NSWindow *w = slot.win;
+  if (on != 0) cancel_pending_hide(slot);
   if (w && (on != 0) != slot.fullScreenOn) [w toggleFullScreen:nil];
 }
 
@@ -1996,8 +2003,12 @@ static void say_system(NSDictionary *said) {
 }
 
 static BOOL in_bundle(void) {
+#ifdef MB_MAC_IN_BUNDLE
+  return MB_MAC_IN_BUNDLE();
+#else
   NSBundle *b = NSBundle.mainBundle;
   return b.bundleIdentifier && [b.bundlePath.pathExtension isEqualToString:@"app"];
+#endif
 }
 
 // a window of the app's own (@hostapi.window_open): MBUI_WINDOW said by whoever started it
@@ -2209,19 +2220,7 @@ static int win_open(NSString *what) {
   [slot.observers addObject:[[NSNotificationCenter defaultCenter] addObserverForName:NSWindowWillCloseNotification
                                                                               object:w queue:nil
                                                                           usingBlock:^(NSNotification *n) { win_closed(wid); }]];
-  // (full screen from as the system starts taking it there, a window from as it starts bringing it back: its own,
-  // full_screen_going)
-  __weak NSWindow *going = w;
-  [slot.observers addObject:[[NSNotificationCenter defaultCenter] addObserverForName:NSWindowWillEnterFullScreenNotification
-                                                                              object:w queue:nil
-                                                                          usingBlock:^(NSNotification *n) {
-                                                                            full_screen_going(going, true);
-                                                                          }]];
-  [slot.observers addObject:[[NSNotificationCenter defaultCenter] addObserverForName:NSWindowWillExitFullScreenNotification
-                                                                              object:w queue:nil
-                                                                          usingBlock:^(NSNotification *n) {
-                                                                            full_screen_going(going, false);
-                                                                          }]];
+  // (full screen lifecycle is observed via MBAppDelegate's NSWindowDelegate methods)
   // (seen again, uncovered or out of the Dock: drawn as it is now, the app told whether any window is seen; the view
   // not held by what is told)
   __weak MBView *seen = v;
@@ -2486,10 +2485,123 @@ static void screen_changed(NSWindow *w) {
   mb_host_request_frame();
 }
 
+static BOOL window_is_full_screen(NSWindow *w) {
+  return w && (w.styleMask & NSWindowStyleMaskFullScreen) != 0;
+}
+
+static void cancel_pending_hide(MBWinSlot *slot) {
+  if (!slot) return;
+  slot.hideAfterFullScreenExit = NO;
+  slot.putAwayAfterFullScreenExit = NO;
+}
+
+static void finish_window_hide(NSWindow *w, MBWinSlot *slot, BOOL record_put_away) {
+  if (!w) return;
+  int wid = slot ? slot.wid : win_of(w);
+  cancel_pending_hide(slot);
+  if (wid == 0 && !in_bundle() && !window_run() && win_slots.count <= 1 && !window_hidden) {
+    [w close];
+    return;
+  }
+  [w orderOut:nil];
+  if (wid >= 0) mb_views_set_window_visible(wid, 0);
+  if (wid == 0 && record_put_away && !put_away_at) put_away_at = MB_HOST_MONO_NS() ?: 1;
+  tell_state();
+}
+
+// Ordering out an NSWindow while macOS keeps it in a native full-screen Space leaves the user stranded on a black
+// Space that no longer receives Cmd+W. Exit full screen first and order out only once the exit transition completes.
+static void hide_window_safely(NSWindow *w, MBWinSlot *slot, BOOL record_put_away) {
+  if (!w) return;
+  BOOL entering = slot && slot.fullScreenEntering;
+  BOOL exiting = slot && slot.fullScreenExiting;
+  BOOL in_fs = window_is_full_screen(w);
+  if (!entering && !exiting && !in_fs) {
+    finish_window_hide(w, slot, record_put_away);
+    return;
+  }
+  if (!slot) {
+    if (in_fs) [w toggleFullScreen:nil];
+    return;
+  }
+  BOOL already_pending = slot.hideAfterFullScreenExit;
+  slot.hideAfterFullScreenExit = YES;
+  if (record_put_away) slot.putAwayAfterFullScreenExit = YES;
+  if (entering || exiting || already_pending) return;
+  slot.fullScreenExiting = YES;
+  [w toggleFullScreen:nil];
+}
+
+static void full_screen_will_enter(NSWindow *w) {
+  MBWinSlot *slot = slot_of_window(w);
+  slot.fullScreenEntering = YES;
+  slot.fullScreenExiting = NO;
+  full_screen_going(w, true);
+}
+
+static void full_screen_did_enter(NSWindow *w) {
+  MBWinSlot *slot = slot_of_window(w);
+  if (!slot) return;
+  slot.fullScreenEntering = NO;
+  slot.fullScreenExiting = NO;
+  if (slot.hideAfterFullScreenExit) {
+    __weak NSWindow *weak_w = w;
+    __weak MBWinSlot *weak_slot = slot;
+    dispatch_async(dispatch_get_main_queue(), ^{
+      NSWindow *ww = weak_w;
+      MBWinSlot *ss = weak_slot;
+      if (!ww || !ss || !ss.hideAfterFullScreenExit) return;
+      if (ss.fullScreenEntering || ss.fullScreenExiting) return;
+      if (window_is_full_screen(ww)) {
+        ss.fullScreenExiting = YES;
+        [ww toggleFullScreen:nil];
+      } else {
+        finish_window_hide(ww, ss, ss.putAwayAfterFullScreenExit);
+      }
+    });
+  }
+}
+
+static void full_screen_will_exit(NSWindow *w) {
+  MBWinSlot *slot = slot_of_window(w);
+  slot.fullScreenEntering = NO;
+  slot.fullScreenExiting = YES;
+  full_screen_going(w, false);
+}
+
+static void full_screen_did_exit(NSWindow *w) {
+  MBWinSlot *slot = slot_of_window(w);
+  if (!slot) return;
+  slot.fullScreenEntering = NO;
+  slot.fullScreenExiting = NO;
+  if (slot.hideAfterFullScreenExit) {
+    finish_window_hide(w, slot, slot.putAwayAfterFullScreenExit);
+  }
+}
+
+static void full_screen_did_fail_enter(NSWindow *w) {
+  MBWinSlot *slot = slot_of_window(w);
+  slot.fullScreenEntering = NO;
+  slot.fullScreenExiting = NO;
+  full_screen_going(w, false);
+  if (slot && slot.hideAfterFullScreenExit && !window_is_full_screen(w)) {
+    finish_window_hide(w, slot, slot.putAwayAfterFullScreenExit);
+  }
+}
+
+static void full_screen_did_fail_exit(NSWindow *w) {
+  MBWinSlot *slot = slot_of_window(w);
+  slot.fullScreenEntering = NO;
+  slot.fullScreenExiting = NO;
+  cancel_pending_hide(slot);
+  full_screen_going(w, true);
+}
+
 static void bring_back(void) {
   // (the first's, whichever window is in place: asked from one beside it, op 2 with wid 0)
   NSWindow *w = win_slots[@0].win ?: the_view.window;
   if (!w) return;
+  cancel_pending_hide(win_slots[@0]);
   if (w.isMiniaturized) [w deminiaturize:nil];
   [w makeKeyAndOrderFront:nil];
   mb_views_set_window_visible(0, 1);
@@ -2517,25 +2629,32 @@ static void bring_back(void) {
   // put away; a bare run's hidden while another is open, else it ends)
   if (window_run()) return YES;
   if (in_bundle()) {
-    [w orderOut:nil];
-    mb_views_set_window_visible(0, 0);
-    if (!put_away_at) put_away_at = MB_HOST_MONO_NS() ?: 1;
-    tell_state();
+    hide_window_safely(w, win_slots[@0], YES);
     return NO;
   }
   if (win_slots.count > 1) {
-    [w orderOut:nil];
-    mb_views_set_window_visible(0, 0);
-    tell_state();
+    hide_window_safely(w, win_slots[@0], NO);
     return NO;
   }
   return YES;
 }
+- (void)windowWillEnterFullScreen:(NSNotification *)n {
+  if ([n.object isKindOfClass:NSWindow.class]) full_screen_will_enter(n.object);
+}
+- (void)windowDidEnterFullScreen:(NSNotification *)n {
+  if ([n.object isKindOfClass:NSWindow.class]) full_screen_did_enter(n.object);
+}
+- (void)windowWillExitFullScreen:(NSNotification *)n {
+  if ([n.object isKindOfClass:NSWindow.class]) full_screen_will_exit(n.object);
+}
+- (void)windowDidExitFullScreen:(NSNotification *)n {
+  if ([n.object isKindOfClass:NSWindow.class]) full_screen_did_exit(n.object);
+}
 - (void)windowDidFailToEnterFullScreen:(NSWindow *)w {
-  full_screen_going(w, false);
+  full_screen_did_fail_enter(w);
 }
 - (void)windowDidFailToExitFullScreen:(NSWindow *)w {
-  full_screen_going(w, true);
+  full_screen_did_fail_exit(w);
 }
 - (BOOL)applicationShouldHandleReopen:(NSApplication *)app hasVisibleWindows:(BOOL)visible {
   (void)app;
@@ -3336,12 +3455,7 @@ void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointe
       [w makeFirstResponder:the_view];
     }
     mb_views_set_window_visible(0, !window_hidden);
-    // full screen from as the system starts taking the window there, a window from as it starts bringing it back
-    // (its slot's fullScreenOn)
-    [[NSNotificationCenter defaultCenter] addObserverForName:NSWindowWillEnterFullScreenNotification object:w queue:nil
-                                                  usingBlock:^(NSNotification *n) { full_screen_going(w, true); }];
-    [[NSNotificationCenter defaultCenter] addObserverForName:NSWindowWillExitFullScreenNotification object:w queue:nil
-                                                  usingBlock:^(NSNotification *n) { full_screen_going(w, false); }];
+    // full screen lifecycle is observed via MBAppDelegate's NSWindowDelegate methods
     if (!latency_run() && !window_hidden && !accessory) [NSApp activateIgnoringOtherApps:YES];
     // closed, the program ends (an app's bundle's window is put away instead: MBAppDelegate windowShouldClose)
     w.delegate = app_delegate;

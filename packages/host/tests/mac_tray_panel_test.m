@@ -77,8 +77,43 @@ static int render_clear_last_on = -1;
 static int views_visible_calls;
 static int views_visible_last_wid = -1;
 static int views_visible_last_on = -1;
+static BOOL fake_in_bundle = NO;
+#define MB_MAC_IN_BUNDLE() (fake_in_bundle)
 
 #import "../native/mac_app.m"
+
+@interface MockFullScreenWindow : NSWindow
+@property(nonatomic) BOOL mockFullScreen;
+@property(nonatomic) BOOL mockVisible;
+@property(nonatomic) int toggleFullScreenCalls;
+@property(nonatomic) int orderOutCalls;
+@property(nonatomic) int closeCalls;
+@end
+
+@implementation MockFullScreenWindow
+- (NSWindowStyleMask)styleMask {
+  NSWindowStyleMask base = [super styleMask];
+  return self.mockFullScreen ? (base | NSWindowStyleMaskFullScreen) : (base & ~NSWindowStyleMaskFullScreen);
+}
+- (BOOL)isVisible { return self.mockVisible; }
+- (void)toggleFullScreen:(id)sender {
+  (void)sender;
+  self.toggleFullScreenCalls++;
+}
+- (void)orderOut:(id)sender {
+  (void)sender;
+  self.orderOutCalls++;
+  self.mockVisible = NO;
+}
+- (void)makeKeyAndOrderFront:(id)sender {
+  (void)sender;
+  self.mockVisible = YES;
+}
+- (void)close {
+  self.closeCalls++;
+  self.mockVisible = NO;
+}
+@end
 
 // Minimal runtime and renderer/views stubs for linking mac_app.m without the Pion runtime or GPU swapchain.
 moonbit_string_t moonbit_make_string_raw(int32_t size) {
@@ -428,8 +463,162 @@ int main(void) {
     unsetenv("MBUI_WINDOW");
     CHECK(win_slots[@(wid)] == nil);
     CHECK(render_forget_calls == 1);
+
+    // 6. Fullscreen Cmd+W (windowShouldClose:) and window_hide(): never orderOut: while in a native full-screen Space.
+    crash_stage = 6;
+    {
+      NSRect rf = NSMakeRect(0, 0, 800, 600);
+      MockFullScreenWindow *fw = [[MockFullScreenWindow alloc]
+          initWithContentRect:rf
+                    styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskResizable
+                      backing:NSBackingStoreBuffered
+                        defer:YES];
+      fw.mockVisible = YES;
+      fw.delegate = app_delegate;
+      s0.win = fw;
+      fake_in_bundle = YES;
+      put_away_at = 0;
+
+      // 6a. Non-fullscreen Cmd+W orders out immediately and records put_away_at without toggling fullscreen.
+      fw.mockFullScreen = NO;
+      BOOL shouldClose = [app_delegate windowShouldClose:fw];
+      CHECK(shouldClose == NO);
+      CHECK(fw.toggleFullScreenCalls == 0);
+      CHECK(fw.orderOutCalls == 1);
+      CHECK(fw.mockVisible == NO);
+      CHECK(put_away_at != 0);
+      CHECK(views_visible_last_wid == 0 && views_visible_last_on == 0);
+
+      // 6b. Settled fullscreen Cmd+W exits fullscreen first, ignores repeated Cmd+W during exit, and orders out on DidExit.
+      bring_back();
+      CHECK(put_away_at == 0);
+      CHECK(fw.mockVisible == YES);
+      fw.mockFullScreen = YES;
+      s0.fullScreenOn = YES;
+      fw.orderOutCalls = 0;
+      fw.toggleFullScreenCalls = 0;
+
+      CHECK([app_delegate windowShouldClose:fw] == NO);
+      CHECK(fw.orderOutCalls == 0);
+      CHECK(fw.toggleFullScreenCalls == 1);
+      CHECK(s0.hideAfterFullScreenExit == YES);
+      CHECK(s0.putAwayAfterFullScreenExit == YES);
+      CHECK(s0.fullScreenExiting == YES);
+      CHECK(put_away_at == 0);
+
+      // Second Cmd+W during exit transition must not re-toggle fullscreen or orderOut early.
+      CHECK([app_delegate windowShouldClose:fw] == NO);
+      CHECK(fw.orderOutCalls == 0);
+      CHECK(fw.toggleFullScreenCalls == 1);
+
+      [[NSNotificationCenter defaultCenter] postNotificationName:NSWindowWillExitFullScreenNotification object:fw];
+      CHECK(s0.fullScreenOn == NO);
+      CHECK(fw.orderOutCalls == 0);
+
+      fw.mockFullScreen = NO;
+      [[NSNotificationCenter defaultCenter] postNotificationName:NSWindowDidExitFullScreenNotification object:fw];
+      CHECK(fw.orderOutCalls == 1);
+      CHECK(fw.mockVisible == NO);
+      CHECK(s0.hideAfterFullScreenExit == NO);
+      CHECK(s0.putAwayAfterFullScreenExit == NO);
+      CHECK(s0.fullScreenExiting == NO);
+      CHECK(put_away_at != 0);
+      CHECK(views_visible_last_wid == 0 && views_visible_last_on == 0);
+
+      // 6c. Cmd+W mid-enter waits for DidEnterFullScreen before dispatching toggleFullScreen:, then hides on DidExit.
+      bring_back();
+      fw.orderOutCalls = 0;
+      fw.toggleFullScreenCalls = 0;
+      [[NSNotificationCenter defaultCenter] postNotificationName:NSWindowWillEnterFullScreenNotification object:fw];
+      CHECK(s0.fullScreenEntering == YES);
+      CHECK(s0.fullScreenOn == YES);
+
+      CHECK([app_delegate windowShouldClose:fw] == NO);
+      CHECK(fw.orderOutCalls == 0);
+      CHECK(fw.toggleFullScreenCalls == 0);
+      CHECK(s0.hideAfterFullScreenExit == YES);
+
+      fw.mockFullScreen = YES;
+      [[NSNotificationCenter defaultCenter] postNotificationName:NSWindowDidEnterFullScreenNotification object:fw];
+      CHECK(s0.fullScreenEntering == NO);
+      [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.02]];
+      CHECK(fw.toggleFullScreenCalls == 1);
+      CHECK(fw.orderOutCalls == 0);
+      CHECK(s0.fullScreenExiting == YES);
+
+      fw.mockFullScreen = NO;
+      [[NSNotificationCenter defaultCenter] postNotificationName:NSWindowDidExitFullScreenNotification object:fw];
+      CHECK(fw.orderOutCalls == 1);
+      CHECK(s0.hideAfterFullScreenExit == NO);
+      CHECK(put_away_at != 0);
+
+      // 6d. Failed enter while hide is pending hides immediately (window never entered a fullscreen Space).
+      bring_back();
+      fw.orderOutCalls = 0;
+      fw.toggleFullScreenCalls = 0;
+      [[NSNotificationCenter defaultCenter] postNotificationName:NSWindowWillEnterFullScreenNotification object:fw];
+      CHECK([app_delegate windowShouldClose:fw] == NO);
+      fw.mockFullScreen = NO;
+      [app_delegate windowDidFailToEnterFullScreen:fw];
+      CHECK(fw.orderOutCalls == 1);
+      CHECK(s0.fullScreenEntering == NO);
+      CHECK(s0.hideAfterFullScreenExit == NO);
+      CHECK(put_away_at != 0);
+
+      // 6e. Failed exit clears pending hide and never calls orderOut: on a still-fullscreen window.
+      bring_back();
+      fw.orderOutCalls = 0;
+      fw.toggleFullScreenCalls = 0;
+      fw.mockFullScreen = YES;
+      s0.fullScreenOn = YES;
+      CHECK([app_delegate windowShouldClose:fw] == NO);
+      CHECK(fw.toggleFullScreenCalls == 1);
+      [app_delegate windowDidFailToExitFullScreen:fw];
+      CHECK(fw.orderOutCalls == 0);
+      CHECK(s0.fullScreenOn == YES);
+      CHECK(s0.fullScreenExiting == NO);
+      CHECK(s0.hideAfterFullScreenExit == NO);
+      CHECK(put_away_at == 0);
+
+      // 6f. bring_back() during fullscreen exit cancels pending hide so window stays visible on DidExit.
+      fw.orderOutCalls = 0;
+      fw.toggleFullScreenCalls = 0;
+      CHECK([app_delegate windowShouldClose:fw] == NO);
+      CHECK(s0.hideAfterFullScreenExit == YES);
+      bring_back();
+      CHECK(s0.hideAfterFullScreenExit == NO);
+      fw.mockFullScreen = NO;
+      [[NSNotificationCenter defaultCenter] postNotificationName:NSWindowDidExitFullScreenNotification object:fw];
+      CHECK(fw.orderOutCalls == 0);
+      CHECK(fw.mockVisible == YES);
+
+      // 6g. mb_host_window_hide() on a fullscreen window also exits fullscreen before ordering out, and
+      // mb_host_window_show() cancels it if called before exit finishes.
+      fw.mockFullScreen = YES;
+      s0.fullScreenOn = YES;
+      fw.orderOutCalls = 0;
+      fw.toggleFullScreenCalls = 0;
+      mb_host_window_hide();
+      CHECK(window_hidden == 1);
+      CHECK(fw.orderOutCalls == 0);
+      CHECK(fw.toggleFullScreenCalls == 1);
+      CHECK(s0.hideAfterFullScreenExit == YES);
+      CHECK(s0.putAwayAfterFullScreenExit == NO);
+      fw.mockFullScreen = NO;
+      [[NSNotificationCenter defaultCenter] postNotificationName:NSWindowDidExitFullScreenNotification object:fw];
+      CHECK(fw.orderOutCalls == 1);
+      CHECK(put_away_at == 0);
+
+      mb_host_window_show();
+      CHECK(window_hidden == 0);
+      CHECK(fw.mockVisible == YES);
+
+      fw.delegate = nil;
+      s0.win = w0;
+      fake_in_bundle = NO;
+    }
   }
-  crash_stage = 6;
+  crash_stage = 7;
   if (failed) return 1;
   printf("mac_tray_panel_test: ok\n");
   return 0;
