@@ -29,6 +29,25 @@ frameworks = [
   "Metal",
   "ImageIO",
 ]
+libs = ["z"]
+
+# iOS: the same bridge over the host's apple_film.m (or film_none.c when offscreen MP4 recording is omitted)
+# plus apple_render.m's PNG/zlib helpers.
+[link.ios]
+c_sources = [
+  "native/film_bridge.c",
+]
+cc_flags = ["-O2"]
+frameworks = [
+  "Foundation",
+  "AVFoundation",
+  "CoreMedia",
+  "CoreVideo",
+  "QuartzCore",
+  "Metal",
+  "ImageIO",
+]
+libs = ["z"]
 
 [link.linux]
 c_sources = [
@@ -43,3 +62,11 @@ c_sources = [
   "native/film_bridge.c",
 ]
 cc_flags = ["-O2"]
+
+# Android: the same bridge over the host's film_none.c (-fPIC for lib*.so), so a program that links
+# film links on Android; film::is_supported() answers false there.
+[link.android]
+c_sources = [
+  "native/film_bridge.c",
+]
+cc_flags = ["-O2", "-fPIC"]

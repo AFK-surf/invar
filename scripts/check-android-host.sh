@@ -233,6 +233,51 @@ if [ -n "$NDK_CC" ]; then
     echo "ERROR: Missing required Android host symbols in $LIB!" >&2
     exit 1
   fi
+
+  echo "  Verifying packages/film Android bridge (-fPIC compile + NDK link)"
+  "$NDK_CC" -O2 -fPIC -Wall -Wextra -Werror -Ipackages/film/native \
+    -c packages/film/native/film_bridge.c -o "$OBJ_DIR/film_bridge.o"
+  "$NDK_CC" -O2 -fPIC -Wall -Wextra -Werror -Ipackages/host/compat -Ipackages/film/native \
+    packages/film/tests/win_film_bridge_test.c "$OBJ_DIR/film_bridge.o" "$OBJ_DIR/film_none.o" \
+    -o "$OBJ_DIR/android_film_bridge_test"
+  NDK_NM="$NDK_NM" FILM_OBJ="$OBJ_DIR/film_bridge.o" HOST_LIB="$LIB" python3 - <<'PY'
+import os, re, subprocess, sys
+
+nm = os.environ["NDK_NM"]
+film_src = open("packages/film/src/film_native.pion", encoding="utf-8").read()
+want_film = sorted(set(re.findall(r'extern "C"\s+fn\b[^=]*=\s*"(pion_film_[^"]+)"', film_src)))
+if not want_film:
+    print("ERROR: no pion_film_* externs found in packages/film/src/film_native.pion", file=sys.stderr)
+    sys.exit(1)
+
+def defined_syms(path):
+    out = subprocess.check_output([nm, "-g", "--defined-only", path], text=True)
+    syms = set()
+    for line in out.splitlines():
+        parts = line.split()
+        if len(parts) >= 3 and parts[-2] == "T":
+            syms.add(parts[-1])
+    return syms
+
+def undef_syms(path):
+    out = subprocess.check_output([nm, "-u", path], text=True)
+    return {line.strip().split()[-1] for line in out.splitlines() if line.strip()}
+
+film_def = defined_syms(os.environ["FILM_OBJ"])
+missing_exports = [s for s in want_film if s not in film_def]
+if missing_exports:
+    print(f"ERROR: Android film_bridge.o missing pion_film_* exports: {missing_exports}", file=sys.stderr)
+    sys.exit(1)
+
+host_def = defined_syms(os.environ["HOST_LIB"])
+host_refs = sorted(s for s in undef_syms(os.environ["FILM_OBJ"]) if s.startswith(("mbf_", "mb_", "pion_mb_", "moonbit_")))
+missing_host = [s for s in host_refs if s not in host_def]
+if missing_host:
+    print(f"ERROR: Android film_bridge.o references symbols missing from libinvar_host_android.a: {missing_host}", file=sys.stderr)
+    sys.exit(1)
+
+print(f"  OK   Android film_bridge.o (-fPIC) exports all {len(want_film)} pion_film_* symbols, resolves {len(host_refs)} host/compat refs, and links android_film_bridge_test")
+PY
 else
   echo "  NDK not found; skipping NDK archive build"
 fi
@@ -363,6 +408,40 @@ if missing_syms:
     print(f"ERROR: Missing required mb_* symbols in Android host: {missing_syms}", file=sys.stderr)
     sys.exit(1)
 print(f"  OK   All {len(required)} required mb_* host symbols covered")
+
+# Verify packages/film/pion.toml [link.android] & film_none.c coverage even when NDK is absent.
+def read_toml_section(path, header):
+    lines = []
+    in_sec = False
+    for raw in open(path, encoding="utf-8"):
+        s = raw.split("#", 1)[0].strip()
+        if s.startswith("[") and s.endswith("]"):
+            in_sec = (s == f"[{header}]")
+            continue
+        if in_sec and s:
+            lines.append(s)
+    return "\n".join(lines)
+
+def toml_array_strings(section_text, key):
+    m = re.search(rf'\b{re.escape(key)}\s*=\s*\[(.*?)\]', section_text, re.S)
+    return re.findall(r'"([^"]+)"', m.group(1)) if m else []
+
+link_android = read_toml_section("packages/film/pion.toml", "link.android")
+if "native/film_bridge.c" not in toml_array_strings(link_android, "c_sources"):
+    print("ERROR: packages/film/pion.toml [link.android] must list native/film_bridge.c", file=sys.stderr)
+    sys.exit(1)
+if "-fPIC" not in toml_array_strings(link_android, "cc_flags"):
+    print("ERROR: packages/film/pion.toml [link.android] cc_flags must include -fPIC", file=sys.stderr)
+    sys.exit(1)
+bridge_src = open("packages/film/native/film_bridge.c", encoding="utf-8").read()
+film_none_src = open("packages/host/native/film_none.c", encoding="utf-8").read()
+want_mbf = sorted(set(re.findall(r"extern\s+[^;]*\b(mbf_[a-zA-Z0-9_]+)\s*\(", bridge_src)))
+have_mbf = set(m.group(1) for m in re.finditer(r"^(?!\s*(?:extern\b|//|\*))[A-Za-z_][A-Za-z0-9_\s\*]*?\b(mbf_[a-zA-Z0-9_]+)\s*\([^)]*\)\s*\{", film_none_src, re.M))
+missing_mbf = [s for s in want_mbf if s not in have_mbf]
+if missing_mbf:
+    print(f"ERROR: film_none.c missing mbf_* symbols required by film_bridge.c: {missing_mbf}", file=sys.stderr)
+    sys.exit(1)
+print(f"  OK   packages/film/pion.toml [link.android] + all {len(want_mbf)} mbf_* symbols covered by film_none.c")
 PY
 
 echo "==> [4/5] Verifying full dev/invar/*.java compilation against Android SDK android.jar"

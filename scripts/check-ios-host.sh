@@ -28,32 +28,32 @@ LIB="$OUT_DIR/libinvar_host_ios.a"
 
 mkdir -p "$OBJ_DIR"
 
+if [ "$SDK" = "iphoneos" ]; then
+  MIN_FLAG="-miphoneos-version-min=$MIN_VER"
+else
+  MIN_FLAG="-mios-simulator-version-min=$MIN_VER"
+fi
+
+IOS_SDK_PATH="$(xcrun --sdk "$SDK" --show-sdk-path)"
+IOS_SDK_VER="$(xcrun --sdk "$SDK" --show-sdk-version)"
+IOS_CLANG="$(xcrun --sdk "$SDK" -f clang)"
+IOS_AR="$(xcrun --sdk "$SDK" -f ar)"
+IOS_RANLIB="$(xcrun --sdk "$SDK" -f ranlib)"
+
+COMMON_FLAGS=(
+  -isysroot "$IOS_SDK_PATH"
+  -arch "$ARCH"
+  "$MIN_FLAG"
+  -O2
+  -Ipackages/host/compat
+  -Ipackages/host/native
+)
+
 if [ "$REUSE_ARCHIVE" = "1" ] && [ -s "$LIB" ]; then
   echo "==> Reusing cached iOS host archive $LIB (skipping C/ObjC compile)"
   OBJS_LABEL="cached archive"
 else
   rm -f "$OBJ_DIR"/*.o "$LIB"
-
-  if [ "$SDK" = "iphoneos" ]; then
-    MIN_FLAG="-miphoneos-version-min=$MIN_VER"
-  else
-    MIN_FLAG="-mios-simulator-version-min=$MIN_VER"
-  fi
-
-  IOS_SDK_PATH="$(xcrun --sdk "$SDK" --show-sdk-path)"
-  IOS_SDK_VER="$(xcrun --sdk "$SDK" --show-sdk-version)"
-  IOS_CLANG="$(xcrun --sdk "$SDK" -f clang)"
-  IOS_AR="$(xcrun --sdk "$SDK" -f ar)"
-  IOS_RANLIB="$(xcrun --sdk "$SDK" -f ranlib)"
-
-  COMMON_FLAGS=(
-    -isysroot "$IOS_SDK_PATH"
-    -arch "$ARCH"
-    "$MIN_FLAG"
-    -O2
-    -Ipackages/host/compat
-    -Ipackages/host/native
-  )
 
   C_SOURCES=(
     "packages/hostapi/native/wake_bridge.c"
@@ -188,6 +188,81 @@ fi
 echo "  OK   weak external _mb_core_pushed + MBAppDelegate didReceiveRemoteNotification"
 
 ls -lh "$LIB"
+echo "==> Verifying packages/film iOS bridge compile & symbol resolution against $LIB"
+FILM_OBJ="$OBJ_DIR/film_bridge.o"
+FILM_NONE_OBJ="$OBJ_DIR/film_none.o"
+"$IOS_CLANG" "${COMMON_FLAGS[@]}" -Wall -Wextra -Werror -Ipackages/film/native \
+  -c packages/film/native/film_bridge.c -o "$FILM_OBJ"
+"$IOS_CLANG" "${COMMON_FLAGS[@]}" -Wall -Wextra -Werror \
+  -c packages/host/native/film_none.c -o "$FILM_NONE_OBJ"
+FILM_OBJ="$FILM_OBJ" FILM_NONE_OBJ="$FILM_NONE_OBJ" HOST_LIB="$LIB" python3 - <<'PY'
+import os, re, subprocess, sys
+
+def read_toml_section(path, header):
+    lines = []
+    in_sec = False
+    for raw in open(path, encoding="utf-8"):
+        s = raw.split("#", 1)[0].strip()
+        if s.startswith("[") and s.endswith("]"):
+            in_sec = (s == f"[{header}]")
+            continue
+        if in_sec and s:
+            lines.append(s)
+    return "\n".join(lines)
+
+def toml_array_strings(section_text, key):
+    m = re.search(rf'\b{re.escape(key)}\s*=\s*\[(.*?)\]', section_text, re.S)
+    return re.findall(r'"([^"]+)"', m.group(1)) if m else []
+
+link_ios = read_toml_section("packages/film/pion.toml", "link.ios")
+if "native/film_bridge.c" not in toml_array_strings(link_ios, "c_sources"):
+    print("ERROR: packages/film/pion.toml [link.ios] must list native/film_bridge.c", file=sys.stderr)
+    sys.exit(1)
+if "z" not in toml_array_strings(link_ios, "libs"):
+    print('ERROR: packages/film/pion.toml [link.ios] must link zlib (libs = ["z"])', file=sys.stderr)
+    sys.exit(1)
+
+film_src = open("packages/film/src/film_native.pion", encoding="utf-8").read()
+want_film = sorted(set(re.findall(r'extern "C"\s+fn\b[^=]*=\s*"(pion_film_[^"]+)"', film_src)))
+if not want_film:
+    print("ERROR: no pion_film_* externs found in packages/film/src/film_native.pion", file=sys.stderr)
+    sys.exit(1)
+
+def defined_syms(path):
+    out = subprocess.check_output(["nm", "-gU", path], text=True)
+    syms = set()
+    for line in out.splitlines():
+        parts = line.split()
+        if len(parts) >= 3 and parts[-2] == "T":
+            syms.add(parts[-1])
+    return syms
+
+def undef_syms(path):
+    out = subprocess.check_output(["nm", "-u", path], text=True)
+    return {line.strip().split()[-1] for line in out.splitlines() if line.strip()}
+
+film_def = defined_syms(os.environ["FILM_OBJ"])
+missing_exports = [s for s in want_film if "_" + s not in film_def]
+if missing_exports:
+    print(f"ERROR: film_bridge.o missing pion_film_* exports: {missing_exports}", file=sys.stderr)
+    sys.exit(1)
+
+host_def = defined_syms(os.environ["HOST_LIB"])
+film_none_def = defined_syms(os.environ["FILM_NONE_OBJ"])
+film_undef = undef_syms(os.environ["FILM_OBJ"])
+host_refs = sorted(s for s in film_undef if s.startswith(("_mbf_", "_mb_", "_pion_mb_", "_moonbit_")))
+missing_host = [s for s in host_refs if s not in host_def]
+if missing_host:
+    print(f"ERROR: film_bridge.o references host symbols missing from libinvar_host_ios.a: {missing_host}", file=sys.stderr)
+    sys.exit(1)
+mbf_refs = [s for s in host_refs if s.startswith("_mbf_")]
+missing_none = [s for s in mbf_refs if s not in film_none_def]
+if missing_none:
+    print(f"ERROR: film_bridge.o references mbf_* symbols missing from film_none.c: {missing_none}", file=sys.stderr)
+    sys.exit(1)
+
+print(f"  OK   iOS film_bridge.o exports all {len(want_film)} pion_film_* symbols and resolves {len(host_refs)} host/compat refs ({len(mbf_refs)} mbf_* also covered by film_none.c)")
+PY
 echo "==> iOS Metal host check PASSED ($OBJS_LABEL)"
 
 if [ "$WITH_NATIVE_TESTS" = "1" ]; then
