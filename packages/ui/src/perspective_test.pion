@@ -524,3 +524,82 @@ test "ui: perspective_strips reacts to signals read inside draw callback" {
   p3d_check((x1_b - x1_a).abs() > 1.0, "perspective_strips must re-paint reactively when signal changes")
   t.dispose()
 }
+
+test "ui: perspective_strips on nested empty container (no ground/edge/children) still draws kind==17" {
+  let calls = [0]
+  let t = Tester::tree(
+    fn(root : view::View) -> Unit {
+      let _ = root.fill().ground(view::Live::Is(rgba(20, 30, 40, 255)))
+      let _ = root.box(fn(wrapper : view::View) -> Unit {
+        let _ = wrapper.over_xy(10.0, 10.0).width(view::Live::Is(Some(140.0))).height(view::Live::Is(Some(100.0)))
+        // Nested empty container: no ground, no edge, no text, no children, not a direct child of root.
+        let _ = wrapper.box(fn(mesh : view::View) -> Unit {
+          let _ = mesh.over_xy(0.0, 0.0).width(view::Live::Is(Some(120.0))).height(view::Live::Is(Some(80.0)))
+          perspective_strips(mesh, fn(x, y, w, h) {
+            calls[0] = calls[0] + 1
+            let q = PerspectiveQuad::from_transform(x, y, w, h, rotate_y=0.35, perspective=600.0, aa_pad=0.0)
+            [PerspectiveStrip::of(q, PerspectiveSource::Layer(501))]
+          })
+        })
+      })
+    },
+    w=200.0,
+    h=140.0,
+    scale=2.0,
+  )
+  t.frame(ms=16.0)
+  let sc = t.scene()
+  let mut k17 = 0
+  for i in 0..<sc.ninst {
+    if (sc.inst[i * inst_size + 5] - 17.0).abs() < 0.01 {
+      k17 += 1
+    }
+  }
+  p3d_check(calls[0] > 0, "draw callback on nested empty perspective_strips container must be invoked")
+  p3d_check(k17 == 1, "nested empty perspective_strips container must emit 1 kind==17 quad (got \{k17})")
+  t.dispose()
+
+  // Also verify late attachment after frame 1 invalidates Tree's cached draws_rev bitmap.
+  let late_view : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+  let late_calls = [0]
+  let t2 = Tester::tree(
+    fn(root : view::View) -> Unit {
+      let _ = root.fill().ground(view::Live::Is(rgba(20, 30, 40, 255)))
+      let _ = root.box(fn(wrapper : view::View) -> Unit {
+        let _ = wrapper.over_xy(10.0, 10.0).width(view::Live::Is(Some(140.0))).height(view::Live::Is(Some(100.0)))
+        let _ = wrapper.box(fn(mesh : view::View) -> Unit {
+          let _ = mesh.over_xy(0.0, 0.0).width(view::Live::Is(Some(120.0))).height(view::Live::Is(Some(80.0)))
+          late_view.v = Some(mesh)
+        })
+      })
+    },
+    w=200.0,
+    h=140.0,
+    scale=2.0,
+  )
+  // Frame 1 caches wrapper & mesh as empty / pruned.
+  t2.frame(ms=16.0)
+  match late_view.v {
+    Some(mesh) =>
+      perspective_strips(mesh, fn(x, y, w, h) {
+        late_calls[0] = late_calls[0] + 1
+        let q = PerspectiveQuad::from_transform(x, y, w, h, rotate_y=0.25, perspective=600.0, aa_pad=0.0)
+        [PerspectiveStrip::of(q, PerspectiveSource::Layer(502))]
+      })
+    Option::None => p3d_check(false, "late_view must be captured")
+  }
+  // Frame 2 must redraw under real host frame-demand semantics (frame_as_host),
+  // invalidate cached draws_rev & retained ride instances, and invoke the newly attached callback.
+  let drew = t2.frame_as_host()
+  let sc2 = t2.scene()
+  let mut k17_2 = 0
+  for i in 0..<sc2.ninst {
+    if (sc2.inst[i * inst_size + 5] - 17.0).abs() < 0.01 {
+      k17_2 += 1
+    }
+  }
+  p3d_check(drew, "late-attached perspective_strips must request a host frame (frame_as_host)")
+  p3d_check(late_calls[0] > 0, "late-attached perspective_strips must invalidate cached draws_rev")
+  p3d_check(k17_2 == 1, "late-attached perspective_strips must emit 1 kind==17 quad (got \{k17_2})")
+  t2.dispose()
+}

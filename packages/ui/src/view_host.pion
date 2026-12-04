@@ -3363,7 +3363,13 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
       }
     }
     false
-  }, draws=view_draws, offsets~, draws_rev=tree_fields_rev.v + tree_natives_rev.v + tree_streams_rev.v + tree_terminals_rev.v)
+  }, draws=if !perspective_strips_has_tree(tree_phys_id) {
+    view_draws
+  } else {
+    fn(c : view::Content) -> Bool {
+      view_draws(c) || perspective_strip_has(tree_phys_id, c.id)
+    }
+  }, offsets~, draws_rev=tree_fields_rev.v + tree_natives_rev.v + tree_streams_rev.v + tree_terminals_rev.v + perspective_strips_rev.v)
   // INVAR-EXT: what is still being measured kept (zz_invar_view_skip.pion)
   view_skip_end()
   while riding_now() is Some(r) {
