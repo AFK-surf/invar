@@ -64,13 +64,13 @@ test "perf86: View::bind same counter and place_marked_at zero_quad_d parity" {
   tree.laid_out(200.0)
   v86_check(tree.work.same > same0, "unchanged binding must increment tree.work.same")
   let n = tree.nodes[node_at.v]
-  n.look.dx = 5.0
+  n.set_look_dx(5.0)
   tree.place_marked_at(node_at.v)
   v86_check(n.motion.drawn_off == (5.0, 0.0, 0.0, 0.0), "drawn_off must reflect dx=5.0")
   let stale0 = tree.draws_rev
   tree.place_marked_at(node_at.v)
   v86_check(tree.draws_rev == stale0, "unchanged drawn_off must not mark drawn_stale_from")
-  n.look.dx = 0.0
+  n.set_look_dx(0.0)
   tree.place_marked_at(node_at.v)
   v86_check(n.motion.drawn_off == (0.0, 0.0, 0.0, 0.0), "drawn_off must reset to zero quad")
   tree.dispose()

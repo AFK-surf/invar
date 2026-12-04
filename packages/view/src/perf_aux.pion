@@ -216,6 +216,11 @@ fn PerfAux::reset(self : PerfAux) -> Unit {
   self.wheel_nodes.clear()
   self.wheel_marks.clear()
   self.wheel_epoch = 0
+  self.wheel_walking = 0
+  self.proj_memo_on = false
+  self.proj_memo_epoch = 1
+  self.proj_memo_seen.clear()
+  self.proj_memo_v.clear()
 }
 
 ///|

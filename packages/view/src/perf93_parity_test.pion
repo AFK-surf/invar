@@ -408,7 +408,7 @@ test "perf93: node_paint_flags_fast PAINT_GROUND_DRAWN field check matches paint
   tree.laid_out(200.0)
   // 0: default ground_as_laid -> no PAINT_GROUND_DRAWN
   // 1: freshly allocated all-zero GroundShape -> value-equal to ground_as_laid, no PAINT_GROUND_DRAWN
-  tree.nodes[ids[1].at].look.ground_drawn = GroundShape::{
+  tree.nodes[ids[1].at].look_mut().ground_drawn = GroundShape::{
     dx: 0.0,
     dy: 0.0,
     dw: 0.0,
@@ -416,23 +416,23 @@ test "perf93: node_paint_flags_fast PAINT_GROUND_DRAWN field check matches paint
     corners: Option::None,
   }
   // 2..6: each non-zero field sets PAINT_GROUND_DRAWN
-  tree.nodes[ids[2].at].look.ground_drawn = GroundShape::{
+  tree.nodes[ids[2].at].look_mut().ground_drawn = GroundShape::{
     ..ground_as_laid,
     dx: 2.0,
   }
-  tree.nodes[ids[3].at].look.ground_drawn = GroundShape::{
+  tree.nodes[ids[3].at].look_mut().ground_drawn = GroundShape::{
     ..ground_as_laid,
     dy: -1.5,
   }
-  tree.nodes[ids[4].at].look.ground_drawn = GroundShape::{
+  tree.nodes[ids[4].at].look_mut().ground_drawn = GroundShape::{
     ..ground_as_laid,
     dw: 4.0,
   }
-  tree.nodes[ids[5].at].look.ground_drawn = GroundShape::{
+  tree.nodes[ids[5].at].look_mut().ground_drawn = GroundShape::{
     ..ground_as_laid,
     dh: -3.0,
   }
-  tree.nodes[ids[6].at].look.ground_drawn = GroundShape::{
+  tree.nodes[ids[6].at].look_mut().ground_drawn = GroundShape::{
     ..ground_as_laid,
     corners: Some((4.0, 4.0, 4.0, 4.0)),
   }

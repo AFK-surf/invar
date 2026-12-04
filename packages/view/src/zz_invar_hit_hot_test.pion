@@ -476,3 +476,64 @@ test "Tree::projected nested inside a column's offset keeps the outer chain and 
   t.nodes[held].scroll_off = was
   t.dispose()
 }
+
+test "Tree::withins_told: a row told first that scrolls the column its group is in is seen moved by the rows told after it in the same pass" {
+  let scroll = Scroll::new()
+  let seen : Array[Bool] = []
+  let ids : Array[NodeId] = []
+  let moved = signals::signal(false)
+  let stale : Array[String] = []
+  let tree_ref : signals::Ref[Option[Tree]] = ref_new(None)
+  let rows = 20
+  for _ in 0..<rows { seen.push(false) }
+  let t = Tree::new(fn(root : View) {
+    let _ = root.width(Is(Some(200.0))).height(Is(Some(100.0)))
+    let _ = root.box(fn(col : View) {
+      let _ = col.fill().scrolls(scroll, bar=tree_bench_bar(), fn(held : View) {
+        // (the rows inside one group the column moves: where the group is placed is what a pass keeps for them all)
+        let _ = held.box(fn(group : View) {
+          for i in 0..<rows {
+            let _ = group.box(fn(r : View) {
+              ids.push(r.id())
+              let _ = r.height(Is(Some(20.0)))
+              r.reacts(fn() { r.pointer_within() }, fn(on) {
+                seen[i] = on
+                // (told as it is where it is now, read afresh as it is told)
+                match tree_ref.v {
+                  Some(tt) => if tt.within(ids[i].at) != on { stale.push("row \{i} told \{on}") }
+                  Option::None => ()
+                }
+                // (the first row the pointer comes into scrolls the column at once: the rows after it are under the
+                // pointer where the column now puts them, not where it put them before)
+                if on && i == 1 && !moved.untracked() {
+                  moved.set(true)
+                  scroll.put(100.0)
+                }
+              })
+            })
+          }
+        })
+      })
+    })
+  })
+  let _ = t.frame(200.0, 100.0, now=0.0)
+  tree_ref.v = Some(t)
+  // (one pass, nothing else run: the rows told after the one that scrolls are told where they are now)
+  t.pointer_xy = (50.0, 30.0)
+  let _ = t.withins_told()
+  debug_assert(moved.untracked(), "the row under the pointer scrolled its column")
+  debug_assert(stale.length() == 0, "told from where it was before the column moved: " + stale.join(", "))
+  // (every row told after the one that scrolled reads where it is now: the one the pointer is over after the scroll,
+  // and only that one; the one that scrolled was told before it moved, and is told again in the pass after)
+  for i in 2..<rows {
+    let fresh = t.within(ids[i].at)
+    debug_assert(seen[i] == fresh, "row \{i}: told \{seen[i]}, where it is now \{fresh}")
+  }
+  debug_assert(seen[6], "row 6 is under the pointer after the column moved by 100, told in the same pass")
+  let _ = t.withins_told()
+  debug_assert(!seen[1] && seen[6], "the pass after tells the one that scrolled it is no longer under the pointer")
+  // (what a pass kept of where holders are placed is let go with the tree)
+  t.dispose()
+  debug_assert(t.perf.proj_memo_seen.length() == 0 && t.perf.proj_memo_v.length() == 0 && !t.perf.proj_memo_on, "kept places let go")
+  debug_assert(t.perf.wheel_walking == 0, "no wheel walk left")
+}
