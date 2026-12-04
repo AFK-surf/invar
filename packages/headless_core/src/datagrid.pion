@@ -1,9 +1,9 @@
 // Pure Layer-0 virtualized DataGrid headless state machine:
 // - O(1) fixed-size & O(log N) variable-size viewport virtualization + minimal reveal-scroll math
-// - Active cell roving focus, rectangular cell-range & row selection (SingleCell/CellRange/SingleRow/MultiRow)
+// - Active cell roving focus, rectangular cell-range & O(1)/O(log N) row selection (Disabled/SingleCell/CellRange/SingleRow/MultiRow)
 // - Inline cell edit session (reusing `inline_edit_normalize`) with dirty tracking and editability guards
-// - WAI-ARIA APG DataGrid keyboard navigation (Arrows, Ctrl/Cmd+Arrows, Home/End, PageUp/PageDown, Tab, Enter/F2/Esc, Space)
-// - Multi-column sorting, column width clamping/resize, visibility, and Left/Unpinned/Right pinning
+// - WAI-ARIA APG DataGrid keyboard navigation (Arrows + RTL, Ctrl/Cmd+Arrows, Home/End, PageUp/PageDown, Tab, Enter/Esc, Space)
+// - Multi-column sorting, column width clamping/resize, visibility, and Left/Unpinned/Right pinning with col_id remapping
 // Zero view, layout, or renderer dependencies.
 
 import "dmath"
@@ -95,9 +95,9 @@ pub fn GridRange::col_count(self : GridRange) -> Int {
   if self.end_col < self.start_col { 0 } else { self.end_col - self.start_col + 1 }
 }
 
-/// Total number of cells covered by `self`.
-pub fn GridRange::cell_count(self : GridRange) -> Int {
-  self.row_count() * self.col_count()
+/// Total number of cells covered by `self` as `Int64` (overflow-safe for large grids).
+pub fn GridRange::cell_count(self : GridRange) -> Int64 {
+  self.row_count().to_int64() * self.col_count().to_int64()
 }
 
 /// Half-open virtualized viewport slice `[start, end)` along an axis.
@@ -107,6 +107,14 @@ pub struct GridWindow {
   pub end : Int
   pub offset : Double
   pub total_size : Double
+}
+
+fn dg_apply_overscan(first_vis : Int, last_vis_excl : Int, count : Int, overscan : Int) -> (Int, Int) {
+  let ov = if overscan < 0 { 0 } else { overscan }
+  let start = if ov >= first_vis { 0 } else { first_vis - ov }
+  let rem = count - last_vis_excl
+  let end = if ov >= rem { count } else { last_vis_excl + ov }
+  (start, if end < start { start } else { end })
 }
 
 /// O(1) virtualized window for uniform item size `item_size`.
@@ -132,15 +140,13 @@ pub fn grid_window_fixed(
   } else {
     0.0
   }
-  let ov = if overscan < 0 { 0 } else { overscan }
   let first_vis = dg_clamp_int(dmath::floor(scroll / item_size).to_int(), 0, count)
   let last_vis_excl = dg_clamp_int(
     dmath::ceil((scroll + viewport_size) / item_size).to_int(),
     first_vis,
     count,
   )
-  let start = dg_clamp_int(first_vis - ov, 0, count)
-  let end = dg_clamp_int(last_vis_excl + ov, start, count)
+  let (start, end) = dg_apply_overscan(first_vis, last_vis_excl, count, overscan)
   GridWindow::{
     start,
     end,
@@ -290,7 +296,6 @@ pub fn GridAxisSizes::visible_window(
     0.0
   }
   let view_end = scroll + viewport_size
-  let ov = if overscan < 0 { 0 } else { overscan }
 
   // Smallest i in [0, n] with offsets[i + 1] > scroll (or n if scroll >= total).
   let first_vis = if scroll >= total {
@@ -326,8 +331,7 @@ pub fn GridAxisSizes::visible_window(
     lo
   }
 
-  let start = dg_clamp_int(first_vis - ov, 0, n)
-  let end = dg_clamp_int(last_vis_excl + ov, start, n)
+  let (start, end) = dg_apply_overscan(first_vis, last_vis_excl, n, overscan)
   GridWindow::{
     start,
     end,
@@ -427,6 +431,19 @@ fn sanitize_column(col : GridColumnSpec) -> GridColumnSpec {
   }
 }
 
+/// Sanitize and deduplicate columns by `id` (preserving first occurrence).
+fn sanitize_unique_columns(cols : Array[GridColumnSpec]) -> Array[GridColumnSpec] {
+  let clean : Array[GridColumnSpec] = []
+  let seen : Array[String] = []
+  for c in cols {
+    if !str_array_contains(seen, c.id) {
+      seen.push(c.id)
+      clean.push(sanitize_column(c))
+    }
+  }
+  clean
+}
+
 /// Construct a `GridColumnSpec` with sensible defaults.
 pub fn GridColumnSpec::new(
   id : String,
@@ -519,6 +536,124 @@ fn dg_int_arr_eq(a : Array[Int], b : Array[Int]) -> Bool {
   true
 }
 
+fn dg_int_bsearch(sorted : Array[Int], target : Int) -> Bool {
+  let mut lo = 0
+  let mut hi = sorted.length()
+  while lo < hi {
+    let mid = lo + (hi - lo) / 2
+    let v = sorted[mid]
+    if v == target {
+      return true
+    } else if v < target {
+      lo = mid + 1
+    } else {
+      hi = mid
+    }
+  }
+  false
+}
+
+fn dg_sorted_insert_unique(sorted : Array[Int], value : Int) -> Array[Int] {
+  let out : Array[Int] = []
+  let mut inserted = false
+  for v in sorted {
+    if v == value {
+      return sorted
+    }
+    if !inserted && value < v {
+      out.push(value)
+      inserted = true
+    }
+    out.push(v)
+  }
+  if !inserted {
+    out.push(value)
+  }
+  out
+}
+
+fn dg_sorted_remove(sorted : Array[Int], value : Int) -> Array[Int] {
+  let out : Array[Int] = []
+  for v in sorted {
+    if v != value {
+      out.push(v)
+    }
+  }
+  out
+}
+
+/// Compact O(1)/O(log N) row selection representation:
+/// `Explicit(sorted_unique)` or `AllExcept(sorted_unique_excluded)` so `select_all()` on
+/// million-row virtual grids allocates 0 elements and `is_row_selected` stays O(log |diff|).
+enum RowSel {
+  Explicit(Array[Int])
+  AllExcept(Array[Int])
+}
+
+fn row_sel_eq(a : RowSel, b : RowSel) -> Bool {
+  match (a, b) {
+    (RowSel::Explicit(xs), RowSel::Explicit(ys)) => dg_int_arr_eq(xs, ys)
+    (RowSel::AllExcept(xs), RowSel::AllExcept(ys)) => dg_int_arr_eq(xs, ys)
+    _ => false
+  }
+}
+
+fn row_sel_contains(sel : RowSel, row : Int, row_count : Int) -> Bool {
+  if row < 0 || row >= row_count {
+    return false
+  }
+  match sel {
+    RowSel::Explicit(xs) => dg_int_bsearch(xs, row)
+    RowSel::AllExcept(ex) => !dg_int_bsearch(ex, row)
+  }
+}
+
+fn row_sel_count(sel : RowSel, row_count : Int) -> Int {
+  if row_count <= 0 {
+    return 0
+  }
+  match sel {
+    RowSel::Explicit(xs) => xs.length()
+    RowSel::AllExcept(ex) => {
+      let c = row_count - ex.length()
+      if c < 0 { 0 } else { c }
+    }
+  }
+}
+
+fn row_sel_materialize(sel : RowSel, row_count : Int) -> Array[Int] {
+  if row_count <= 0 {
+    return []
+  }
+  match sel {
+    RowSel::Explicit(xs) => {
+      let out : Array[Int] = []
+      for r in xs {
+        out.push(r)
+      }
+      out
+    }
+    RowSel::AllExcept(ex) => {
+      let out : Array[Int] = []
+      let mut ei = 0
+      let en = ex.length()
+      let mut r = 0
+      while r < row_count {
+        while ei < en && ex[ei] < r {
+          ei += 1
+        }
+        if ei < en && ex[ei] == r {
+          ei += 1
+        } else {
+          out.push(r)
+        }
+        r += 1
+      }
+      out
+    }
+  }
+}
+
 fn dg_sort_arr_eq(a : Array[GridSortEntry], b : Array[GridSortEntry]) -> Bool {
   if a.length() != b.length() {
     return false
@@ -567,6 +702,17 @@ fn compute_display_columns(cols : Array[GridColumnSpec]) -> Array[GridColumnSpec
   out
 }
 
+fn find_col_index(vis : Array[GridColumnSpec], col_id : String) -> Int {
+  let mut i = 0
+  while i < vis.length() {
+    if vis[i].id == col_id {
+      return i
+    }
+    i += 1
+  }
+  -1
+}
+
 fn sorted_unique_rows(rows : Array[Int], row_count : Int) -> Array[Int] {
   let filtered : Array[Int] = []
   for r in rows {
@@ -588,6 +734,7 @@ fn sorted_unique_rows(rows : Array[Int], row_count : Int) -> Array[Int] {
 pub struct DataGridCore {
   priv selection_mode : GridSelectionMode
   priv cell_editable_fn : Option[(Int, Int) -> Bool]
+  priv cell_editable_by_id_fn : Option[(Int, String) -> Bool]
   priv row_count_sig : signals::Signal[Int]
   priv col_count_sig : signals::Signal[Int]
   priv columns_sig : signals::Signal[Array[GridColumnSpec]]
@@ -595,13 +742,14 @@ pub struct DataGridCore {
   priv active_sig : signals::Signal[Option[GridCell]]
   priv anchor_sig : signals::Signal[Option[GridCell]]
   priv cell_range_sig : signals::Signal[Option[GridRange]]
-  priv selected_rows_sig : signals::Signal[Array[Int]]
+  priv row_sel_sig : signals::Signal[RowSel]
   priv row_anchor_sig : signals::Signal[Option[Int]]
   priv editing_sig : signals::Signal[Option[GridEditState]]
   priv sorts_sig : signals::Signal[Array[GridSortEntry]]
 }
 
 /// Create a `DataGridCore` addressed by `(row_count, col_count)`.
+/// `cell_editable` receives `(row, display_col)` (0-based visible column index).
 pub fn DataGridCore::new(
   row_count : Int,
   col_count : Int,
@@ -613,6 +761,7 @@ pub fn DataGridCore::new(
   DataGridCore::{
     selection_mode,
     cell_editable_fn: cell_editable,
+    cell_editable_by_id_fn: None,
     row_count_sig: signals::signal(rows),
     col_count_sig: signals::signal(cols),
     columns_sig: signals::signal_by([], same=dg_col_arr_eq),
@@ -620,29 +769,31 @@ pub fn DataGridCore::new(
     active_sig: signals::signal_by(None, same=opt_grid_cell_eq),
     anchor_sig: signals::signal_by(None, same=opt_grid_cell_eq),
     cell_range_sig: signals::signal_by(None, same=opt_grid_range_eq),
-    selected_rows_sig: signals::signal_by([], same=dg_int_arr_eq),
+    row_sel_sig: signals::signal_by(RowSel::Explicit([]), same=row_sel_eq),
     row_anchor_sig: signals::signal_by(None, same=opt_int_eq),
     editing_sig: signals::signal_by(None, same=opt_grid_edit_eq),
     sorts_sig: signals::signal_by([], same=dg_sort_arr_eq),
   }
 }
 
-/// Create a `DataGridCore` backed by explicit `GridColumnSpec` definitions (column count tracks visible columns).
+/// Create a `DataGridCore` backed by explicit `GridColumnSpec` definitions (column count tracks visible columns;
+/// duplicate `id`s are deduplicated preserving the first entry).
+/// Prefer `cell_editable_by_id` (`(row, col_id) -> Bool`) over `cell_editable` (`(row, display_col) -> Bool`)
+/// so per-cell editability stays stable across column pinning and visibility changes.
 pub fn DataGridCore::with_columns(
   row_count : Int,
   columns : Array[GridColumnSpec],
   selection_mode~ : GridSelectionMode = GridSelectionMode::CellRange,
   cell_editable? : (Int, Int) -> Bool,
+  cell_editable_by_id? : (Int, String) -> Bool,
 ) -> DataGridCore {
-  let clean : Array[GridColumnSpec] = []
-  for c in columns {
-    clean.push(sanitize_column(c))
-  }
+  let clean = sanitize_unique_columns(columns)
   let vis = compute_display_columns(clean)
   let rows = if row_count < 0 { 0 } else { row_count }
   DataGridCore::{
     selection_mode,
     cell_editable_fn: cell_editable,
+    cell_editable_by_id_fn: cell_editable_by_id,
     row_count_sig: signals::signal(rows),
     col_count_sig: signals::signal(vis.length()),
     columns_sig: signals::signal_by(clean, same=dg_col_arr_eq),
@@ -650,7 +801,7 @@ pub fn DataGridCore::with_columns(
     active_sig: signals::signal_by(None, same=opt_grid_cell_eq),
     anchor_sig: signals::signal_by(None, same=opt_grid_cell_eq),
     cell_range_sig: signals::signal_by(None, same=opt_grid_range_eq),
-    selected_rows_sig: signals::signal_by([], same=dg_int_arr_eq),
+    row_sel_sig: signals::signal_by(RowSel::Explicit([]), same=row_sel_eq),
     row_anchor_sig: signals::signal_by(None, same=opt_int_eq),
     editing_sig: signals::signal_by(None, same=opt_grid_edit_eq),
     sorts_sig: signals::signal_by([], same=dg_sort_arr_eq),
@@ -752,9 +903,16 @@ pub fn DataGridCore::cell_range(self : DataGridCore) -> Option[GridRange] {
   self.cell_range_sig.get()
 }
 
+/// Number of currently selected rows in O(1) (reactive).
+pub fn DataGridCore::selected_row_count(self : DataGridCore) -> Int {
+  row_sel_count(self.row_sel_sig.get(), self.row_count_sig.get())
+}
+
 /// Currently selected row indices in sorted unique ascending order (reactive).
+/// For large virtual grids where `select_all()` may be active, prefer `is_row_selected(row)` (O(log N)/O(1))
+/// and `selected_row_count()` (O(1)) on the render path.
 pub fn DataGridCore::selected_rows(self : DataGridCore) -> Array[Int] {
-  self.selected_rows_sig.get()
+  row_sel_materialize(self.row_sel_sig.get(), self.row_count_sig.get())
 }
 
 /// Current inline edit session, if any (reactive).
@@ -790,7 +948,7 @@ pub fn DataGridCore::sort_priority_for(self : DataGridCore, col_id : String) -> 
   None
 }
 
-/// Whether `(row, col)` is in bounds and currently selected under `selection_mode` (reactive).
+/// Whether `(row, col)` is in bounds and currently selected under `selection_mode` (reactive, O(1)/O(log N)).
 pub fn DataGridCore::is_cell_selected(self : DataGridCore, row : Int, col : Int) -> Bool {
   let rows = self.row_count_sig.get()
   let cols = self.col_count_sig.get()
@@ -805,13 +963,13 @@ pub fn DataGridCore::is_cell_selected(self : DataGridCore, row : Int, col : Int)
       None => false
     }
     GridSelectionMode::SingleRow | GridSelectionMode::MultiRow =>
-    int_array_contains(self.selected_rows_sig.get(), row)
+    row_sel_contains(self.row_sel_sig.get(), row, rows)
   }
 }
 
-/// Whether `row` is selected (reactive).
+/// Whether `row` is selected (reactive, O(log N) for explicit selection and O(1)/O(log |ex|) after `select_all`).
 pub fn DataGridCore::is_row_selected(self : DataGridCore, row : Int) -> Bool {
-  int_array_contains(self.selected_rows_sig.get(), row)
+  row_sel_contains(self.row_sel_sig.get(), row, self.row_count_sig.get())
 }
 
 /// Whether `(row, col)` is currently being inline-edited (reactive).
@@ -878,11 +1036,20 @@ fn DataGridCore::clamp_state_to_bounds(self : DataGridCore) -> Unit {
     }
   }
   if rows <= 0 {
-    self.selected_rows_sig.set([])
+    self.row_sel_sig.set(RowSel::Explicit([]))
     self.row_anchor_sig.set(None)
   } else {
-    let pruned = sorted_unique_rows(self.selected_rows_sig.untracked(), rows)
-    self.selected_rows_sig.set(pruned)
+    match self.row_sel_sig.untracked() {
+      RowSel::Explicit(xs) => self.row_sel_sig.set(RowSel::Explicit(sorted_unique_rows(xs, rows)))
+      RowSel::AllExcept(ex) => {
+        let pruned = sorted_unique_rows(ex, rows)
+        if pruned.length() >= rows {
+          self.row_sel_sig.set(RowSel::Explicit([]))
+        } else {
+          self.row_sel_sig.set(RowSel::AllExcept(pruned))
+        }
+      }
+    }
     match self.row_anchor_sig.untracked() {
       Some(a) => self.row_anchor_sig.set(Some(dg_clamp_int(a, 0, rows - 1)))
       None => ()
@@ -890,30 +1057,103 @@ fn DataGridCore::clamp_state_to_bounds(self : DataGridCore) -> Unit {
   }
 }
 
-/// Update row and column counts, clamping active cell, selection, and edit state into bounds.
-/// Note: when columns are managed via `with_columns`/`set_columns`, prefer `set_row_count` + `set_columns`;
-/// calling `set_dimensions` switches back to unmanaged column-count mode.
+/// Update row and column counts, switching to unmanaged column-count mode (clears any configured `columns()`)
+/// and clamping active cell, selection, and edit state into bounds.
 pub fn DataGridCore::set_dimensions(self : DataGridCore, row_count : Int, col_count : Int) -> Unit {
   let rows = if row_count < 0 { 0 } else { row_count }
   let cols = if col_count < 0 { 0 } else { col_count }
-  self.managed_columns_ref.v = false
-  self.row_count_sig.set(rows)
-  self.col_count_sig.set(cols)
-  self.clamp_state_to_bounds()
+  signals::batch(fn() {
+    self.managed_columns_ref.v = false
+    self.columns_sig.set([])
+    self.row_count_sig.set(rows)
+    self.col_count_sig.set(cols)
+    self.clamp_state_to_bounds()
+  })
 }
 
 /// Update only the row count while preserving column specifications, clamping active/selection/edit state.
 pub fn DataGridCore::set_row_count(self : DataGridCore, row_count : Int) -> Unit {
   let rows = if row_count < 0 { 0 } else { row_count }
-  self.row_count_sig.set(rows)
-  self.clamp_state_to_bounds()
+  signals::batch(fn() {
+    self.row_count_sig.set(rows)
+    self.clamp_state_to_bounds()
+  })
 }
 
-fn DataGridCore::remap_editing_for_columns(
+fn DataGridCore::remap_state_for_columns(
   self : DataGridCore,
   old_vis : Array[GridColumnSpec],
   new_vis : Array[GridColumnSpec],
 ) -> Unit {
+  let new_cols = new_vis.length()
+  if new_cols == 0 {
+    self.active_sig.set(None)
+    self.anchor_sig.set(None)
+    self.cell_range_sig.set(None)
+    self.editing_sig.set(None)
+    return
+  }
+
+  // 1. Remap active_cell by col_id (clamp if its column was hidden/removed).
+  match self.active_sig.untracked() {
+    None => ()
+    Some(act) =>
+    if act.col >= 0 && act.col < old_vis.length() {
+      let nc = find_col_index(new_vis, old_vis[act.col].id)
+      if nc >= 0 {
+        self.active_sig.set(Some(GridCell::new(act.row, nc)))
+      } else {
+        self.active_sig.set(Some(GridCell::new(act.row, dg_clamp_int(act.col, 0, new_cols - 1))))
+      }
+    }
+  }
+
+  // 2. Remap selection_anchor by col_id (clear if hidden/removed).
+  match self.anchor_sig.untracked() {
+    None => ()
+    Some(anc) =>
+    if anc.col >= 0 && anc.col < old_vis.length() {
+      let nc = find_col_index(new_vis, old_vis[anc.col].id)
+      if nc >= 0 {
+        self.anchor_sig.set(Some(GridCell::new(anc.row, nc)))
+      } else {
+        self.anchor_sig.set(None)
+      }
+    }
+  }
+
+  // 3. Remap cell_range across surviving column ids (clear if no selected column survives).
+  match self.cell_range_sig.untracked() {
+    None => ()
+    Some(r) => {
+      let mut min_nc = new_cols
+      let mut max_nc = -1
+      let mut c = r.start_col
+      while c <= r.end_col && c < old_vis.length() {
+        if c >= 0 {
+          let nc = find_col_index(new_vis, old_vis[c].id)
+          if nc >= 0 {
+            if nc < min_nc {
+              min_nc = nc
+            }
+            if nc > max_nc {
+              max_nc = nc
+            }
+          }
+        }
+        c += 1
+      }
+      if max_nc >= min_nc {
+        self.cell_range_sig.set(
+          Some(GridRange::{ start_row: r.start_row, start_col: min_nc, end_row: r.end_row, end_col: max_nc }),
+        )
+      } else {
+        self.cell_range_sig.set(None)
+      }
+    }
+  }
+
+  // 4. Remap active inline editing session by col_id (cancel if hidden or no longer editable).
   match self.editing_sig.untracked() {
     None => ()
     Some(ed) => {
@@ -922,24 +1162,20 @@ fn DataGridCore::remap_editing_for_columns(
         return
       }
       let col_id = old_vis[ed.cell.col].id
-      let mut new_col = -1
-      let mut i = 0
-      while i < new_vis.length() {
-        if new_vis[i].id == col_id {
-          new_col = i
-          break
-        }
-        i += 1
-      }
+      let new_col = find_col_index(new_vis, col_id)
       if new_col < 0 || !new_vis[new_col].editable {
         self.editing_sig.set(None)
         return
       }
-      let permitted = match self.cell_editable_fn {
+      let permitted_by_id = match self.cell_editable_by_id_fn {
+        Some(f) => f(ed.cell.row, col_id)
+        None => true
+      }
+      let permitted_by_idx = match self.cell_editable_fn {
         Some(f) => f(ed.cell.row, new_col)
         None => true
       }
-      if !permitted {
+      if !permitted_by_id || !permitted_by_idx {
         self.editing_sig.set(None)
       } else if new_col != ed.cell.col {
         let moved = GridCell::new(ed.cell.row, new_col)
@@ -950,39 +1186,37 @@ fn DataGridCore::remap_editing_for_columns(
   }
 }
 
-/// Replace all column specifications, updating visible column count, pruning invalid sorts,
-/// remapping any active inline edit to the column's new display index (or cancelling if hidden/read-only),
-/// and clamping state to bounds.
+/// Replace all column specifications (deduplicated by `id`), updating visible column count, pruning invalid sorts,
+/// remapping active cell, selection anchor/range, and inline edit by `col_id`, and clamping state to bounds.
 pub fn DataGridCore::set_columns(self : DataGridCore, columns : Array[GridColumnSpec]) -> Unit {
   let old_vis = compute_display_columns(self.columns_sig.untracked())
-  let clean : Array[GridColumnSpec] = []
-  for c in columns {
-    clean.push(sanitize_column(c))
-  }
+  let clean = sanitize_unique_columns(columns)
   let vis = compute_display_columns(clean)
-  self.managed_columns_ref.v = true
-  self.columns_sig.set(clean)
-  self.col_count_sig.set(vis.length())
-  // Prune sorts whose column was removed or became non-sortable.
-  let cur_sorts = self.sorts_sig.untracked()
-  if cur_sorts.length() > 0 {
-    let kept : Array[GridSortEntry] = []
-    for s in cur_sorts {
-      let mut ok = false
-      for c in clean {
-        if c.id == s.col_id && c.sortable {
-          ok = true
-          break
+  signals::batch(fn() {
+    self.managed_columns_ref.v = true
+    self.columns_sig.set(clean)
+    self.col_count_sig.set(vis.length())
+    // Prune sorts whose column was removed or became non-sortable.
+    let cur_sorts = self.sorts_sig.untracked()
+    if cur_sorts.length() > 0 {
+      let kept : Array[GridSortEntry] = []
+      for s in cur_sorts {
+        let mut ok = false
+        for c in clean {
+          if c.id == s.col_id && c.sortable {
+            ok = true
+            break
+          }
+        }
+        if ok {
+          kept.push(s)
         }
       }
-      if ok {
-        kept.push(s)
-      }
+      self.sorts_sig.set(kept)
     }
-    self.sorts_sig.set(kept)
-  }
-  self.remap_editing_for_columns(old_vis, vis)
-  self.clamp_state_to_bounds()
+    self.remap_state_for_columns(old_vis, vis)
+    self.clamp_state_to_bounds()
+  })
 }
 
 /// Resize column `col_id` clamped to `[min_width, max_width]`. Returns the resulting width (`0.0` if not found).
@@ -1016,7 +1250,7 @@ pub fn DataGridCore::resize_column(self : DataGridCore, col_id : String, width :
   applied
 }
 
-/// Show or hide column `col_id`, updating visible column count and clamping state.
+/// Show or hide column `col_id`, updating visible column count and remapping focus/selection/edit state by `col_id`.
 pub fn DataGridCore::set_column_visible(self : DataGridCore, col_id : String, visible : Bool) -> Bool {
   let cols = self.columns_sig.untracked()
   let mut found = false
@@ -1040,18 +1274,20 @@ pub fn DataGridCore::set_column_visible(self : DataGridCore, col_id : String, vi
   }
   if found {
     let old_vis = compute_display_columns(cols)
-    self.columns_sig.set(next)
-    if self.managed_columns_ref.v {
-      let vis = compute_display_columns(next)
-      self.col_count_sig.set(vis.length())
-      self.remap_editing_for_columns(old_vis, vis)
-      self.clamp_state_to_bounds()
-    }
+    signals::batch(fn() {
+      self.columns_sig.set(next)
+      if self.managed_columns_ref.v {
+        let vis = compute_display_columns(next)
+        self.col_count_sig.set(vis.length())
+        self.remap_state_for_columns(old_vis, vis)
+        self.clamp_state_to_bounds()
+      }
+    })
   }
   found
 }
 
-/// Pin or unpin column `col_id` (`Left`, `Unpinned`, `Right`).
+/// Pin or unpin column `col_id` (`Left`, `Unpinned`, `Right`), remapping focus/selection/edit state by `col_id`.
 pub fn DataGridCore::set_column_pin(self : DataGridCore, col_id : String, pin : GridPin) -> Bool {
   let cols = self.columns_sig.untracked()
   let mut found = false
@@ -1075,11 +1311,13 @@ pub fn DataGridCore::set_column_pin(self : DataGridCore, col_id : String, pin : 
   }
   if found {
     let old_vis = compute_display_columns(cols)
-    self.columns_sig.set(next)
-    if self.managed_columns_ref.v {
-      let vis = compute_display_columns(next)
-      self.remap_editing_for_columns(old_vis, vis)
-    }
+    signals::batch(fn() {
+      self.columns_sig.set(next)
+      if self.managed_columns_ref.v {
+        let vis = compute_display_columns(next)
+        self.remap_state_for_columns(old_vis, vis)
+      }
+    })
   }
   found
 }
@@ -1159,6 +1397,10 @@ pub fn DataGridCore::is_cell_editable(self : DataGridCore, row : Int, col : Int)
     if col < 0 || col >= vis.length() || !vis[col].editable {
       return false
     }
+    match self.cell_editable_by_id_fn {
+      Some(f) => if !f(row, vis[col].id) { return false }
+      None => ()
+    }
   }
   match self.cell_editable_fn {
     Some(f) => f(row, col)
@@ -1184,8 +1426,10 @@ pub fn DataGridCore::start_edit(
     Some(d) => d
     None => initial
   }
-  self.active_sig.set(Some(cell))
-  self.editing_sig.set(Some(GridEditState::{ cell, initial, draft }))
+  signals::batch(fn() {
+    self.active_sig.set(Some(cell))
+    self.editing_sig.set(Some(GridEditState::{ cell, initial, draft }))
+  })
   true
 }
 
@@ -1268,91 +1512,133 @@ pub fn DataGridCore::select_cell_range(
     GridSelectionMode::Disabled | GridSelectionMode::SingleRow | GridSelectionMode::MultiRow => None
     GridSelectionMode::SingleCell => {
       let r = GridRange::single(b)
-      self.active_sig.set(Some(b))
-      self.anchor_sig.set(Some(b))
-      self.cell_range_sig.set(Some(r))
+      signals::batch(fn() {
+        self.active_sig.set(Some(b))
+        self.anchor_sig.set(Some(b))
+        self.cell_range_sig.set(Some(r))
+      })
       Some(r)
     }
     GridSelectionMode::CellRange => {
       let r = GridRange::from_corners(a, b)
-      self.active_sig.set(Some(b))
-      self.anchor_sig.set(Some(a))
-      self.cell_range_sig.set(Some(r))
+      signals::batch(fn() {
+        self.active_sig.set(Some(b))
+        self.anchor_sig.set(Some(a))
+        self.cell_range_sig.set(Some(r))
+      })
       Some(r)
     }
   }
 }
 
-/// Select or toggle `row` in row-selection modes (`SingleRow` / `MultiRow`).
-pub fn DataGridCore::select_row(
+fn DataGridCore::apply_select_row_unbatched(
   self : DataGridCore,
   row : Int,
-  shift~ : Bool = false,
-  toggle~ : Bool = false,
-) -> Array[Int] {
+  shift : Bool,
+  toggle : Bool,
+) -> Unit {
   let rows = self.row_count_sig.untracked()
   if rows <= 0 || row < 0 || row >= rows {
-    return self.selected_rows_sig.untracked()
+    return
   }
   match self.selection_mode {
-    GridSelectionMode::Disabled | GridSelectionMode::SingleCell | GridSelectionMode::CellRange =>
-    self.selected_rows_sig.untracked()
+    GridSelectionMode::Disabled | GridSelectionMode::SingleCell | GridSelectionMode::CellRange => ()
     GridSelectionMode::SingleRow => {
-      let cur = self.selected_rows_sig.untracked()
-      let next = if toggle && int_array_contains(cur, row) {
-        []
+      let cur = self.row_sel_sig.untracked()
+      let next = if toggle && row_sel_contains(cur, row, rows) {
+        RowSel::Explicit([])
       } else {
-        [row]
+        RowSel::Explicit([row])
       }
       self.row_anchor_sig.set(Some(row))
-      self.selected_rows_sig.set(next)
-      next
+      self.row_sel_sig.set(next)
     }
-    GridSelectionMode::MultiRow => {
-      if shift {
-        let anchor = match self.row_anchor_sig.untracked() {
-          Some(a) => dg_clamp_int(a, 0, rows - 1)
-          None => {
-            self.row_anchor_sig.set(Some(row))
-            row
-          }
+    GridSelectionMode::MultiRow =>
+    if shift {
+      let anchor = match self.row_anchor_sig.untracked() {
+        Some(a) => dg_clamp_int(a, 0, rows - 1)
+        None => {
+          self.row_anchor_sig.set(Some(row))
+          row
         }
-        let lo = if anchor <= row { anchor } else { row }
-        let hi = if anchor >= row { anchor } else { row }
+      }
+      let lo = if anchor <= row { anchor } else { row }
+      let hi = if anchor >= row { anchor } else { row }
+      if lo == 0 && hi == rows - 1 {
+        self.row_sel_sig.set(RowSel::AllExcept([]))
+      } else {
         let next : Array[Int] = []
         let mut r = lo
         while r <= hi {
           next.push(r)
           r += 1
         }
-        self.selected_rows_sig.set(next)
-        next
-      } else if toggle {
-        let cur = self.selected_rows_sig.untracked()
-        let next : Array[Int] = []
-        let mut removed = false
-        for r in cur {
-          if r == row {
-            removed = true
+        self.row_sel_sig.set(RowSel::Explicit(next))
+      }
+    } else if toggle {
+      let next = match self.row_sel_sig.untracked() {
+        RowSel::Explicit(xs) =>
+        if dg_int_bsearch(xs, row) {
+          RowSel::Explicit(dg_sorted_remove(xs, row))
+        } else {
+          let inserted = dg_sorted_insert_unique(xs, row)
+          if inserted.length() == rows {
+            RowSel::AllExcept([])
           } else {
-            next.push(r)
+            RowSel::Explicit(inserted)
           }
         }
-        if !removed {
-          next.push(row)
+        RowSel::AllExcept(ex) =>
+        if dg_int_bsearch(ex, row) {
+          RowSel::AllExcept(dg_sorted_remove(ex, row))
+        } else {
+          let inserted = dg_sorted_insert_unique(ex, row)
+          if inserted.length() >= rows {
+            RowSel::Explicit([])
+          } else {
+            RowSel::AllExcept(inserted)
+          }
         }
-        let clean = sorted_unique_rows(next, rows)
-        self.row_anchor_sig.set(Some(row))
-        self.selected_rows_sig.set(clean)
-        clean
-      } else {
-        let next = [row]
-        self.row_anchor_sig.set(Some(row))
-        self.selected_rows_sig.set(next)
-        next
       }
+      self.row_anchor_sig.set(Some(row))
+      self.row_sel_sig.set(next)
+    } else {
+      self.row_anchor_sig.set(Some(row))
+      self.row_sel_sig.set(RowSel::Explicit([row]))
     }
   }
+}
+
+/// Select or toggle `row` in row-selection modes (`SingleRow` / `MultiRow`).
+/// Returns the updated `selected_rows()` array. For large virtual grids where `select_all()` may be active,
+/// prefer `toggle_row(row)` + `is_row_selected(row)` / `selected_row_count()` to avoid materializing all row indices.
+pub fn DataGridCore::select_row(
+  self : DataGridCore,
+  row : Int,
+  shift~ : Bool = false,
+  toggle~ : Bool = false,
+) -> Array[Int] {
+  signals::batch(fn() {
+    self.apply_select_row_unbatched(row, shift, toggle)
+  })
+  row_sel_materialize(self.row_sel_sig.untracked(), self.row_count_sig.untracked())
+}
+
+/// Select or toggle `row` in O(log |diff|) without materializing the full selected-rows array.
+pub fn DataGridCore::toggle_row(
+  self : DataGridCore,
+  row : Int,
+  shift~ : Bool = false,
+  toggle~ : Bool = true,
+) -> Bool {
+  let rows = self.row_count_sig.untracked()
+  if rows <= 0 || row < 0 || row >= rows {
+    return false
+  }
+  signals::batch(fn() {
+    self.apply_select_row_unbatched(row, shift, toggle)
+  })
+  row_sel_contains(self.row_sel_sig.untracked(), row, rows)
 }
 
 /// Handle a pointer click on cell `(row, col)`.
@@ -1370,14 +1656,15 @@ pub fn DataGridCore::click_cell(
     return false
   }
   let target = GridCell::new(row, col)
-  self.active_sig.set(Some(target))
-  match self.selection_mode {
-    GridSelectionMode::Disabled => ()
-    GridSelectionMode::SingleCell => {
-      self.anchor_sig.set(Some(target))
-      self.cell_range_sig.set(Some(GridRange::single(target)))
-    }
-    GridSelectionMode::CellRange => {
+  signals::batch(fn() {
+    self.active_sig.set(Some(target))
+    match self.selection_mode {
+      GridSelectionMode::Disabled => ()
+      GridSelectionMode::SingleCell => {
+        self.anchor_sig.set(Some(target))
+        self.cell_range_sig.set(Some(GridRange::single(target)))
+      }
+      GridSelectionMode::CellRange =>
       if shift {
         let anchor = match self.anchor_sig.untracked() {
           Some(a) => a
@@ -1391,11 +1678,10 @@ pub fn DataGridCore::click_cell(
         self.anchor_sig.set(Some(target))
         self.cell_range_sig.set(Some(GridRange::single(target)))
       }
+      GridSelectionMode::SingleRow | GridSelectionMode::MultiRow =>
+      self.apply_select_row_unbatched(row, shift, ctrl_or_meta)
     }
-    GridSelectionMode::SingleRow | GridSelectionMode::MultiRow => {
-      let _ = self.select_row(row, shift=shift, toggle=ctrl_or_meta)
-    }
-  }
+  })
   true
 }
 
@@ -1407,92 +1693,88 @@ pub fn DataGridCore::drag_select_to(self : DataGridCore, row : Int, col : Int) -
     return None
   }
   let target = GridCell::new(dg_clamp_int(row, 0, rows - 1), dg_clamp_int(col, 0, cols - 1))
-  self.active_sig.set(Some(target))
-  match self.selection_mode {
-    GridSelectionMode::CellRange => {
-      let anchor = match self.anchor_sig.untracked() {
-        Some(a) => a
-        None => {
-          self.anchor_sig.set(Some(target))
-          target
+  let out : signals::Ref[Option[GridRange]] = ref_new(None)
+  signals::batch(fn() {
+    self.active_sig.set(Some(target))
+    match self.selection_mode {
+      GridSelectionMode::CellRange => {
+        let anchor = match self.anchor_sig.untracked() {
+          Some(a) => a
+          None => {
+            self.anchor_sig.set(Some(target))
+            target
+          }
         }
+        let r = GridRange::from_corners(anchor, target)
+        self.cell_range_sig.set(Some(r))
+        out.v = Some(r)
       }
-      let r = GridRange::from_corners(anchor, target)
-      self.cell_range_sig.set(Some(r))
-      Some(r)
+      GridSelectionMode::SingleCell => {
+        let r = GridRange::single(target)
+        self.anchor_sig.set(Some(target))
+        self.cell_range_sig.set(Some(r))
+        out.v = Some(r)
+      }
+      GridSelectionMode::MultiRow => self.apply_select_row_unbatched(target.row, true, false)
+      GridSelectionMode::SingleRow => self.apply_select_row_unbatched(target.row, false, false)
+      GridSelectionMode::Disabled => ()
     }
-    GridSelectionMode::SingleCell => {
-      let r = GridRange::single(target)
-      self.anchor_sig.set(Some(target))
-      self.cell_range_sig.set(Some(r))
-      Some(r)
-    }
-    GridSelectionMode::MultiRow => {
-      let _ = self.select_row(target.row, shift=true)
-      None
-    }
-    GridSelectionMode::SingleRow => {
-      let _ = self.select_row(target.row)
-      None
-    }
-    GridSelectionMode::Disabled => None
-  }
+  })
+  out.v
 }
 
-/// Select all cells or all rows according to `selection_mode`.
+/// Select all cells or all rows according to `selection_mode` (O(1) memory even on million-row grids).
 pub fn DataGridCore::select_all(self : DataGridCore) -> Unit {
   let rows = self.row_count_sig.untracked()
   let cols = self.col_count_sig.untracked()
   if rows <= 0 || cols <= 0 {
     return
   }
-  match self.selection_mode {
-    GridSelectionMode::Disabled => ()
-    GridSelectionMode::SingleCell => {
-      let cell = match self.active_sig.untracked() {
-        Some(c) => c
-        None => GridCell::new(0, 0)
+  signals::batch(fn() {
+    match self.selection_mode {
+      GridSelectionMode::Disabled => ()
+      GridSelectionMode::SingleCell => {
+        let cell = match self.active_sig.untracked() {
+          Some(c) => c
+          None => GridCell::new(0, 0)
+        }
+        self.active_sig.set(Some(cell))
+        self.anchor_sig.set(Some(cell))
+        self.cell_range_sig.set(Some(GridRange::single(cell)))
       }
-      self.active_sig.set(Some(cell))
-      self.anchor_sig.set(Some(cell))
-      self.cell_range_sig.set(Some(GridRange::single(cell)))
-    }
-    GridSelectionMode::CellRange => {
-      let a = GridCell::new(0, 0)
-      let b = GridCell::new(rows - 1, cols - 1)
-      if self.active_sig.untracked() is None {
-        self.active_sig.set(Some(a))
+      GridSelectionMode::CellRange => {
+        let a = GridCell::new(0, 0)
+        let b = GridCell::new(rows - 1, cols - 1)
+        if self.active_sig.untracked() is None {
+          self.active_sig.set(Some(a))
+        }
+        self.anchor_sig.set(Some(a))
+        self.cell_range_sig.set(Some(GridRange::from_corners(a, b)))
       }
-      self.anchor_sig.set(Some(a))
-      self.cell_range_sig.set(Some(GridRange::from_corners(a, b)))
-    }
-    GridSelectionMode::SingleRow => {
-      let r = match self.active_sig.untracked() {
-        Some(c) => c.row
-        None => 0
+      GridSelectionMode::SingleRow => {
+        let r = match self.active_sig.untracked() {
+          Some(c) => c.row
+          None => 0
+        }
+        self.row_anchor_sig.set(Some(r))
+        self.row_sel_sig.set(RowSel::Explicit([r]))
       }
-      self.row_anchor_sig.set(Some(r))
-      self.selected_rows_sig.set([r])
-    }
-    GridSelectionMode::MultiRow => {
-      let all : Array[Int] = []
-      let mut r = 0
-      while r < rows {
-        all.push(r)
-        r += 1
+      GridSelectionMode::MultiRow => {
+        self.row_anchor_sig.set(Some(0))
+        self.row_sel_sig.set(RowSel::AllExcept([]))
       }
-      self.row_anchor_sig.set(Some(0))
-      self.selected_rows_sig.set(all)
     }
-  }
+  })
 }
 
 /// Clear all cell and row selections (preserves `active_cell()`).
 pub fn DataGridCore::clear_selection(self : DataGridCore) -> Unit {
-  self.anchor_sig.set(None)
-  self.cell_range_sig.set(None)
-  self.selected_rows_sig.set([])
-  self.row_anchor_sig.set(None)
+  signals::batch(fn() {
+    self.anchor_sig.set(None)
+    self.cell_range_sig.set(None)
+    self.row_sel_sig.set(RowSel::Explicit([]))
+    self.row_anchor_sig.set(None)
+  })
 }
 
 fn DataGridCore::move_to(
@@ -1500,14 +1782,15 @@ fn DataGridCore::move_to(
   target : GridCell,
   shift : Bool,
 ) -> GridKeyOutcome {
-  self.active_sig.set(Some(target))
-  match self.selection_mode {
-    GridSelectionMode::Disabled => ()
-    GridSelectionMode::SingleCell => {
-      self.anchor_sig.set(Some(target))
-      self.cell_range_sig.set(Some(GridRange::single(target)))
-    }
-    GridSelectionMode::CellRange => {
+  signals::batch(fn() {
+    self.active_sig.set(Some(target))
+    match self.selection_mode {
+      GridSelectionMode::Disabled => ()
+      GridSelectionMode::SingleCell => {
+        self.anchor_sig.set(Some(target))
+        self.cell_range_sig.set(Some(GridRange::single(target)))
+      }
+      GridSelectionMode::CellRange =>
       if shift {
         let anchor = match self.anchor_sig.untracked() {
           Some(a) => a
@@ -1521,18 +1804,15 @@ fn DataGridCore::move_to(
         self.anchor_sig.set(Some(target))
         self.cell_range_sig.set(Some(GridRange::single(target)))
       }
-    }
-    GridSelectionMode::SingleRow => {
-      let _ = self.select_row(target.row)
-    }
-    GridSelectionMode::MultiRow => {
+      GridSelectionMode::SingleRow => self.apply_select_row_unbatched(target.row, false, false)
+      GridSelectionMode::MultiRow =>
       if shift {
-        let _ = self.select_row(target.row, shift=true)
+        self.apply_select_row_unbatched(target.row, true, false)
       } else {
         self.row_anchor_sig.set(Some(target.row))
       }
     }
-  }
+  })
   GridKeyOutcome::Moved(target)
 }
 
@@ -1577,6 +1857,12 @@ pub fn DataGridCore::on_key(
   }
   let page = if page_size < 1 { 1 } else { page_size }
 
+  if code == key_left || code == key_right || code == key_up || code == key_down {
+    if !had_active && !ctrl_or_meta {
+      return self.move_to(GridCell::new(0, 0), false)
+    }
+  }
+
   if code == key_left {
     let next_col = if rtl {
       if ctrl_or_meta { cols - 1 } else { dg_clamp_int(cur.col + 1, 0, cols - 1) }
@@ -1612,10 +1898,11 @@ pub fn DataGridCore::on_key(
     }
     self.move_to(target, shift)
   } else if code == key_page_up {
-    let next_row = dg_clamp_int(cur.row - page, 0, rows - 1)
+    let next_row = if page >= cur.row { 0 } else { cur.row - page }
     self.move_to(GridCell::new(next_row, cur.col), shift)
   } else if code == key_page_down {
-    let next_row = dg_clamp_int(cur.row + page, 0, rows - 1)
+    let rem = rows - 1 - cur.row
+    let next_row = if page >= rem { rows - 1 } else { cur.row + page }
     self.move_to(GridCell::new(next_row, cur.col), shift)
   } else if code == key_tab {
     if !had_active {
@@ -1646,7 +1933,7 @@ pub fn DataGridCore::on_key(
   } else if code == key_escape {
     let had_sel = match self.cell_range_sig.untracked() {
       Some(_) => true
-      None => self.selected_rows_sig.untracked().length() > 0
+      None => row_sel_count(self.row_sel_sig.untracked(), rows) > 0
     }
     if had_sel {
       self.clear_selection()
@@ -1655,30 +1942,32 @@ pub fn DataGridCore::on_key(
       GridKeyOutcome::Ignored
     }
   } else if code == key_space {
-    self.active_sig.set(Some(cur))
-    match self.selection_mode {
-      GridSelectionMode::SingleRow | GridSelectionMode::MultiRow => {
-        let _ = self.select_row(cur.row, shift=shift, toggle=true)
-        GridKeyOutcome::SelectionChanged
+    let outcome : signals::Ref[GridKeyOutcome] = ref_new(GridKeyOutcome::Ignored)
+    signals::batch(fn() {
+      self.active_sig.set(Some(cur))
+      match self.selection_mode {
+        GridSelectionMode::SingleRow | GridSelectionMode::MultiRow => {
+          self.apply_select_row_unbatched(cur.row, shift, true)
+          outcome.v = GridKeyOutcome::SelectionChanged
+        }
+        GridSelectionMode::CellRange =>
+        if shift && !ctrl_or_meta {
+          let a = GridCell::new(cur.row, 0)
+          let b = GridCell::new(cur.row, cols - 1)
+          self.anchor_sig.set(Some(a))
+          self.cell_range_sig.set(Some(GridRange::from_corners(a, b)))
+          outcome.v = GridKeyOutcome::SelectionChanged
+        } else if ctrl_or_meta && !shift {
+          let a = GridCell::new(0, cur.col)
+          let b = GridCell::new(rows - 1, cur.col)
+          self.anchor_sig.set(Some(a))
+          self.cell_range_sig.set(Some(GridRange::from_corners(a, b)))
+          outcome.v = GridKeyOutcome::SelectionChanged
+        }
+        _ => ()
       }
-      GridSelectionMode::CellRange =>
-      if shift && !ctrl_or_meta {
-        let a = GridCell::new(cur.row, 0)
-        let b = GridCell::new(cur.row, cols - 1)
-        self.anchor_sig.set(Some(a))
-        self.cell_range_sig.set(Some(GridRange::from_corners(a, b)))
-        GridKeyOutcome::SelectionChanged
-      } else if ctrl_or_meta && !shift {
-        let a = GridCell::new(0, cur.col)
-        let b = GridCell::new(rows - 1, cur.col)
-        self.anchor_sig.set(Some(a))
-        self.cell_range_sig.set(Some(GridRange::from_corners(a, b)))
-        GridKeyOutcome::SelectionChanged
-      } else {
-        GridKeyOutcome::Ignored
-      }
-      _ => GridKeyOutcome::Ignored
-    }
+    })
+    outcome.v
   } else {
     GridKeyOutcome::Ignored
   }
