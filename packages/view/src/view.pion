@@ -373,6 +373,7 @@ pub struct Work {
 
 pub struct Node {
   priv mut gen : Int
+  priv mut drawn_id : NodeId
   priv mut live : Bool
   priv mut flex : flex::Node
   priv mut look : Look
@@ -1282,6 +1283,7 @@ fn Tree::made(self : Tree, parent : Int, words_as_said? : Bool, loc? : String) -
     Option::None => {
       self.nodes.push(Node::{
         gen: 0,
+        drawn_id: empty_node_id,
         live: true,
         flex: flex::Node::new(),
         look: default_look,
@@ -10052,6 +10054,7 @@ fn Node::let_go_held(self : Node) -> Unit {
     self.motion.in_flight = Option::None
   }
   self.content = Option::None
+  self.drawn_id = empty_node_id
   if self.motion.owned { self.motion.scroll_shown = Option::None }
   if self.input.owned {
     self.input.claims = Option::None
@@ -15960,10 +15963,7 @@ fn Tree::place(self : Tree, at : Int) -> Unit {
   }
   if went {
     self.work.composed = self.work.composed + 1
-    match n.content {
-      Some(content) => self.composed.push(content.id)
-      Option::None => self.composed.push(NodeId::{ at: at, gen: n.gen })
-    }
+    self.composed.push(n.drawn_id_at(at))
   }
   if sized || n.look_due {
     self.made_again_inner(at, (went || sized) && came)
@@ -15983,7 +15983,7 @@ fn Tree::made_again_inner(self : Tree, at : Int, already_touched : Bool) -> Unit
     self.touched(at)
   }
   n.look_due = false
-  let id = NodeId::{ at: at, gen: n.gen }
+  let id = n.drawn_id_at(at)
   self.work.instances = self.work.instances + 1
   self.draws_rev = self.draws_rev + 1
   let drew = match n.content {
@@ -19347,22 +19347,21 @@ fn Tree::withins_told(self : Tree) -> Bool {
       keep.push(gen)
       continue
     }
-    match n.input.within_cell {
-      Some(cell) => {
-        let now = self.within_in_pass(at, n, aux, simple)
-        if n.input.within_last != now {
-          n.input.within_last = now
-          changed = true
-          // (nothing kept while it is told: what it runs may move anything, and ask where)
-          aux.proj_memo_on = false
-          cell.set(now)
-          aux.proj_memo_on = true
-          proj_memo_forget(aux)
-          simple = self.within_simple()
-        }
+    if n.input.within_cell is Some(_) {
+      let now = self.within_in_pass(at, n, aux, simple)
+      if !n.live || n.gen != gen { continue }
+      if n.input.within_last != now && n.input.within_cell is Some(cell) {
+        n.input.within_last = now
+        changed = true
+        // (nothing kept while it is told: what it runs may move anything, and ask where)
+        aux.proj_memo_on = false
+        cell.set(now)
+        aux.proj_memo_on = true
+        proj_memo_forget(aux)
+        simple = self.within_simple()
       }
-      Option::None => ()
     }
+    if !n.live || n.gen != gen { continue }
     match n.input.piece_cell {
       Some((cell, piece)) => {
         let now = self.piece_in(at, piece)
@@ -19378,8 +19377,8 @@ fn Tree::withins_told(self : Tree) -> Bool {
       }
       Option::None => ()
     }
-    let n3 = self.nodes[at]
-    if n3.live && n3.gen == gen && (n3.input.within_cell is Some(_) || n3.input.piece_cell is Some(_)) {
+    // Slots reuse the same Node object with a new generation. Disposal marks it dead before shrinking the array.
+    if n.live && n.gen == gen && (n.input.within_cell is Some(_) || n.input.piece_cell is Some(_)) {
       keep.push(at)
       keep.push(gen)
     }

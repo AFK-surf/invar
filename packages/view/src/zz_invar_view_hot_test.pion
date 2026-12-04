@@ -174,3 +174,35 @@ test "within pass agrees with projected bounds during a shared flight" {
   hot_test_pointer(t, watched, 290.0, 230.0)
   t.dispose()
 }
+
+test "within notification can dispose the whole tree" {
+  let disposed = mbt_compat::ref_new(false)
+  let t = Tree::new(fn(root) {
+    let _ = root.box(fn(n) {
+      let _ = n.width(Is(Some(30.0))).height(Is(Some(20.0)))
+      let _ = n.reacts(fn() { n.pointer_within() }, fn(inside) {
+        if inside {
+          disposed.v = true
+          n.tree.dispose()
+        }
+      })
+    })
+  })
+  let _ = t.frame(120.0, 100.0, now=0.0)
+  t.pointer_is(5.0, 5.0)
+  debug_assert(disposed.v && t.withins_at.is_empty(), "disposal did not retire the active observer")
+}
+
+test "placed IDs track slot generations across reuse" {
+  let t = Tree::new(fn(_) { () })
+  let root = t.root()
+  let old = root.box(fn(n) { let _ = n.width(Is(Some(30.0))).height(Is(Some(20.0))) })
+  let _ = t.frame(120.0, 100.0, now=0.0)
+  debug_assert(t.composed().contains(old.id()), "initial placement must record its generation")
+  root.drop(old)
+  let fresh = root.box(fn(n) { let _ = n.width(Is(Some(30.0))).height(Is(Some(20.0))) })
+  let _ = t.frame(120.0, 100.0, now=16.0)
+  debug_assert(fresh.at == old.at && fresh.gen != old.gen, "expected to exercise slot reuse")
+  debug_assert(t.composed().contains(fresh.id()) && !t.composed().contains(old.id()), "placement reused an old generation")
+  t.dispose()
+}

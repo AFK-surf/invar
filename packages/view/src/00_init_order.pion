@@ -281,6 +281,7 @@ let transition_held : mbt_compat::Ref[Array[Int]] = mbt_compat::ref_new([])
 // INVAR-EXT: Perf-92 shared (at, gen) scratch stacks for handle-free Tree::let_go_at / Tree::retire_parked_at subtree
 // teardown (each frame pushes its kids above `base` and truncates back, so nested teardowns never allocate a View per
 // child)
+let empty_node_id : NodeId = NodeId::{ at: -1, gen: -1 }
 let life_notice_kids : Array[Int] = []
 let let_go_kids_at : Array[Int] = []
 

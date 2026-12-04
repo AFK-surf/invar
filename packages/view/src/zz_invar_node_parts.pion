@@ -23,6 +23,14 @@ let zero4 : (Double, Double, Double, Double) = (0.0, 0.0, 0.0, 0.0)
 let flip_none : (Double, Double, Double, Double) = (0.0, 0.0, 1.0, 1.0)
 let come_off_none : () -> Unit = fn() { }
 
+/// Composition and content share the immutable handle for this generation.
+fn Node::drawn_id_at(self : Node, at : Int) -> NodeId {
+  if self.drawn_id.gen != self.gen {
+    self.drawn_id = NodeId::{ at, gen: self.gen }
+  }
+  self.drawn_id
+}
+
 struct KidsRemoval {
   positions : mbt_compat::OrderedMap[Int, Int]
   removed : Array[Bool]
