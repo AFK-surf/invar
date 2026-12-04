@@ -1123,7 +1123,7 @@ fn SectionWindowHost::sync_chrome(self : SectionWindowHost, room_under : () -> D
         make_chrome(host, read_chrome)
       })
       self.chrome_v.v = Some(ch)
-      let kids = tree.nodes[self.list.at].kids
+      let kids = tree.nodes[self.list.at].kids()
       match (mbt_compat::arr_search(kids, ch.at), mbt_compat::arr_search(kids, self.held_node.v)) {
         (Some(ci), Some(hi)) if ci > hi + 1 => {
           mbt_compat::arr_remove(kids, ci) |> ignore

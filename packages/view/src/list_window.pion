@@ -2506,7 +2506,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       }
       let up = self.tree.nodes[i.v].parent
       if found is Option::None && up >= 0 && self.tree.nodes[up].flex.style.direction is .Column {
-        for c in self.tree.nodes[up].kids {
+        for c in self.tree.nodes[up].kids() {
           if c == i.v {
             break
           }
@@ -4981,7 +4981,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
                 let below : Array[Int] = [held_node.v]
                 while below.length() > 0 {
                   let at = mbt_compat::opt_unwrap(below.pop())
-                  for kid in tree.nodes[at].kids {
+                  for kid in tree.nodes[at].kids() {
                     let n = tree.nodes[kid]
                     if n.live && n.coming && n.flex.style.come_group is Some(o) {
                       let mut in_groups = false
@@ -8007,7 +8007,7 @@ fn __mbt_local_View__scrolls_window_ids_wait_old_move_6(__mbt_cap_6_laid_again :
 }
 
 fn __mbt_local_View__scrolls_window_ids_walk_7(__mbt_cap_7_m : mbt_compat::OrderedMap[Int, FlipInWas], __mbt_cap_7_round_of : (Int, Node, Double, Double) -> (Double, Double, Double, Double), __mbt_cap_7_self : View, i : Int, base : Double, base_x : Double) -> Unit {
-  for c in __mbt_cap_7_self.tree.nodes[i].kids {
+  for c in __mbt_cap_7_self.tree.nodes[i].kids() {
     let n = __mbt_cap_7_self.tree.nodes[c]
     guard n.live else { continue }
     if n.slot {
@@ -8033,7 +8033,7 @@ fn __mbt_local_View__scrolls_window_ids_walk_8(__mbt_cap_8_laid_anew : Bool, __m
   // to it (a notice's time under its pill as the pill opens))
   let down = __mbt_cap_8_self.tree.nodes[i].flex.style.direction is .Column
   let mut foot_off = 0.0
-  for c in __mbt_cap_8_self.tree.nodes[i].kids {
+  for c in __mbt_cap_8_self.tree.nodes[i].kids() {
     let n = __mbt_cap_8_self.tree.nodes[c]
     guard n.live else { continue }
     if n.slot {
@@ -8110,7 +8110,7 @@ fn __mbt_local_View__scrolls_window_ids_walk_8(__mbt_cap_8_laid_anew : Bool, __m
           if corners_near(to, b.r) { None } else { Some(b.r) }
         }
         let across = fn(amt : FlipInAmt) { { let __mbt_su_b_14 : FlipInAmt = amt; FlipInAmt::{ gen: __mbt_su_b_14.gen, dy: __mbt_su_b_14.dy, g: __mbt_su_b_14.g, sh: __mbt_su_b_14.sh, come: __mbt_su_b_14.come, dx: dxx - held_x, lw: lw, from_r: from_r } } }
-        let leaf = !mbt_compat::arr_iter(n.kids).any(fn(x) { __mbt_cap_8_self.tree.nodes[x].live })
+        let leaf = !mbt_compat::arr_iter(n.kids()).any(fn(x) { __mbt_cap_8_self.tree.nodes[x].live })
         foot_off = d - held - (if grown.abs() > 0.5 { grown } else { 0.0 })
         if leaf && grown > 0.5 {
           // (a leaf grown: drawn as tall as it was, growing to as it rests on the way, as a ground alone (a

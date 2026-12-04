@@ -585,7 +585,7 @@ fn Tree::hang_of(self : Tree, at : Int) -> (Double, Double, Double, Double) {
   let (x1, y1) = (x + n.lw * s, y + n.lh * s)
   let mut hang = (0.0, 0.0, 0.0, 0.0)
   // (what a box that cuts what it holds holds is drawn no further than it: none of it past)
-  let walk : Array[Int] = if n.look.clips { [] } else { n.kids.copy() }
+  let walk : Array[Int] = if n.look.clips { [] } else { n.kids().copy() }
   while walk.pop() is Some(k) {
     let m = self.nodes[k]
     guard m.live && !m.out else { continue }
@@ -594,7 +594,7 @@ fn Tree::hang_of(self : Tree, at : Int) -> (Double, Double, Double, Double) {
       hang = (dmax(hang.0, x - kx), dmax(hang.1, y - ky), dmax(hang.2, kx + m.lw * ks - x1), dmax(hang.3, ky + m.lh * ks - y1))
     }
     if !m.look.clips {
-      for c in m.kids {
+      for c in m.kids() {
         walk.push(c)
       }
     }
@@ -1186,10 +1186,10 @@ fn Tree::stays_scroll_slot(self : Tree, scroll_at : Int) -> (Int, Int) {
     let hides = signals::untracked(fn() { sc.foot_hides_now() })
     if hides > 0.5 {
       // (what the page builds in it is in its one fill, View::scrolls_window's `foot`)
-      let fill = match self.nodes[sc.foot_at].kids {
+      let fill = match self.nodes[sc.foot_at].kids() {
         __mbt_ap_41 => if __mbt_ap_41.length() == 1 { let __mbt_el_43 = __mbt_ap_41[0]; match (match __mbt_el_43 { k => if (self.nodes[k].live) { Option::Some(k) } else { Option::None }, _ => Option::None }) { Option::Some(__mbt_apr_42) => __mbt_apr_42, Option::None => match __mbt_ap_41 { _ => sc.foot_at } } } else { match __mbt_ap_41 { _ => sc.foot_at } }
       }
-      let kids = self.nodes[fill].kids
+      let kids = self.nodes[fill].kids()
       if kids.length() >= 2 {
         return (fill, kids[kids.length() - 2])
       }
@@ -1291,7 +1291,7 @@ fn Tree::shared_in(self : Tree, at : Int, out : Array[Int]) -> Unit {
     out.push(at)
     return
   }
-  for k in n.kids {
+  for k in n.kids() {
     self.shared_in(k, out)
   }
 }
@@ -2075,8 +2075,8 @@ fn Tree::paired(self : Tree, d : Departure, to : NodeId, leads : Array[(Flight, 
     let g = self.nodes[ghost]
     let p = g.parent
     if p >= 0 {
-      match mbt_compat::arr_search(self.nodes[p].kids, ghost) {
-        Option::Some(i) => mbt_compat::arr_remove(self.nodes[p].kids, i) |> ignore
+      match mbt_compat::arr_search(self.nodes[p].kids(), ghost) {
+        Option::Some(i) => mbt_compat::arr_remove(self.nodes[p].kids(), i) |> ignore
         Option::None => ()
       }
       if g.inputs_in != 0 {
@@ -2269,8 +2269,8 @@ fn Tree::to_stays(self : Tree, d : Departure, st : Int) -> Bool {
     let g = self.nodes[at]
     let p = g.parent
     if p >= 0 {
-      match mbt_compat::arr_search(self.nodes[p].kids, at) {
-        Option::Some(i) => mbt_compat::arr_remove(self.nodes[p].kids, i) |> ignore
+      match mbt_compat::arr_search(self.nodes[p].kids(), at) {
+        Option::Some(i) => mbt_compat::arr_remove(self.nodes[p].kids(), i) |> ignore
         Option::None => ()
       }
       if g.inputs_in != 0 {
@@ -2734,13 +2734,13 @@ fn Tree::flight_at(self : Tree, f : Flying, t : Double) -> Unit {
 ///|
 /// What a container's old copy at `at` holds composed again as it is drawn fainter on its way (Lift's `kids_a`).
 fn Tree::kids_marked(self : Tree, at : Int) -> Unit {
-  let walk : Array[Int] = self.nodes[at].kids.copy()
+  let walk : Array[Int] = self.nodes[at].kids().copy()
   while walk.pop() is Some(k) {
     let m = self.nodes[k]
     guard m.live else { continue }
     self.composed.push(NodeId::{ at: k, gen: m.gen })
     self.look_marked_at(k)
-    for c in m.kids {
+    for c in m.kids() {
       walk.push(c)
     }
   }
@@ -2846,7 +2846,7 @@ fn Tree::fillers_marked(self : Tree, at : Int) -> Unit {
 
 ///|
 fn Tree::fillers_marked_in(self : Tree, at : Int, lw : Double, lh : Double) -> Unit {
-  for k in self.nodes[at].kids {
+  for k in self.nodes[at].kids() {
     let c = self.nodes[k]
     if c.slot {
       self.fillers_marked_in(k, lw, lh)

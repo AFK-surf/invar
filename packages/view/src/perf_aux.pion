@@ -619,7 +619,7 @@ fn Tree::estimate_row_before_fast(self : Tree, kids : Array[Int], target : Int, 
       continue
     }
     if s.slot {
-      if self.estimate_row_before_fast(s.kids, target, gap_col) {
+      if self.estimate_row_before_fast(s.kids(), target, gap_col) {
         return true
       }
       continue
@@ -738,7 +738,7 @@ fn Tree::ox_eval(self : Tree, aux : PerfAux, epoch : Int, at : Int) -> Double {
     let gap_col = if st.gap_col_kind() == flex::LEN_PT { st.gap_col_value() } else { 0.0 }
     est_row_acc.v = 0.0
     est_row_count.v = 0
-    if self.estimate_row_before_fast(m.kids, at, gap_col) && est_row_count.v > 0 {
+    if self.estimate_row_before_fast(m.kids(), at, gap_col) && est_row_count.v > 0 {
       x = x + est_row_acc.v + gap_col
     }
   }

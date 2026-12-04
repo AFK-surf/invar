@@ -800,12 +800,12 @@ fn said_order_walk_fast(
     }
   } else {
     let mut ki = 0
-    let klen = n.kids.length()
+    let klen = n.kids().length()
     while ki < klen {
       said_order_walk_fast(
         out,
         self,
-        n.kids[ki],
+        n.kids()[ki],
         next_parent,
         next_depth,
         hid,

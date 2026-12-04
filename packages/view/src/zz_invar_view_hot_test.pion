@@ -1,0 +1,176 @@
+import "mbt_compat"
+import "signals"
+
+test "node id scalar hash matches the two-int compatibility hash" {
+  let values = [0, 1, -1, 42, -2147483647 - 1, 2147483647]
+  for at in values {
+    for gen in values {
+      let id = NodeId::{ at, gen }
+      debug_assert(id.hash() == mbt_compat::mbt_hash(id), "NodeId hash bits changed")
+    }
+  }
+}
+
+test "leaving snapshots survive removing and recycling a sibling during a reentrant walk" {
+  let calls : Array[Int] = []
+  let t = Tree::new(fn(_) { () })
+  let owner : View = t.root().box(fn(_) { () })
+  let branch : View = t.root().box(fn(_) { () })
+  let second = mbt_compat::ref_new(owner)
+  let recycled = mbt_compat::ref_new(owner)
+  for i in 0..<2 {
+    let _ = branch.box(fn(n) { let _ = n.on_leaving(fn() { calls.push(10 + i) }) })
+  }
+  let _ = owner.box(fn(n) {
+    let _ = n.on_leaving(fn() {
+      calls.push(0)
+      second.v.let_go()
+      recycled.v = owner.box(fn(replacement) { let _ = replacement.on_leaving(fn() { calls.push(2) }) })
+      let _ = owner.box(fn(added) { let _ = added.on_leaving(fn() { calls.push(3) }) })
+      t.tell_leaving(branch.at)
+    })
+  })
+  second.v = owner.box(fn(n) { let _ = n.on_leaving(fn() { calls.push(1) }) })
+  let _ = owner.box(fn(n) { let _ = n.on_leaving(fn() { calls.push(4) }) })
+
+  t.tell_leaving(owner.at)
+  debug_assert(calls == [0, 10, 11, 2, 4], "saved indices and callback order changed")
+  debug_assert(recycled.v.at == second.v.at && recycled.v.gen != second.v.gen, "sibling index was reused")
+  debug_assert(life_notice_kids.is_empty(), "nested notice did not release scratch")
+  t.dispose()
+}
+
+test "reused parent coming back skips independently leaving children" {
+  let calls : Array[Int] = []
+  let t = Tree::new(fn(_) { () })
+  let owner = t.root().box(fn(_) { () })
+  let a = owner.box(fn(n) { let _ = n.on_back(fn() { calls.push(1) }) })
+  let b = owner.box(fn(n) { let _ = n.on_back(fn() { calls.push(2) }) })
+  t.tell_leaving(owner.at)
+  t.left_at_set(t.nodes[b.at], 0.0)
+  t.tell_back_reused(owner.at)
+  debug_assert(calls == [1] && !t.nodes[a.at].leave_told && t.nodes[b.at].leave_told, "nested leaving state changed")
+  t.left_at_set(t.nodes[b.at], -1.0)
+  t.tell_back(owner.at)
+  debug_assert(calls == [1, 2], "independent child must still come back once")
+  t.dispose()
+}
+
+test "keyed bulk removal exposes the ordered surviving children to callbacks" {
+  let all : Array[Int] = []
+  for i in 0..<12 { all.push(i) }
+  let items = signals::signal(all)
+  let rows : Array[View] = []
+  let gone : Array[Int] = []
+  let seen : Array[Int] = []
+  let t = Tree::new(fn(root) {
+    root.each(fn() { items.get() }, fn(i) { i }, fn(row, item) {
+      let idx = item.untracked()
+      rows.push(row)
+      let parent = row.parent().unwrap_or(root)
+      let _ = row.height(Is(Some(10.0)))
+      let _ = row.owns(fn() {
+        gone.push(idx)
+        if idx == 0 {
+          for child in parent.kids() { seen.push(child.at) }
+          rows[2].let_go()
+        }
+      })
+    }, at_once=true)
+  })
+  let wanted : Array[Int] = []
+  for i in 1..<12 { wanted.push(rows[i].at) }
+  let _ = t.frame(200.0, 200.0, now=0.0)
+  items.set([10, 11])
+  let _ = t.frame(200.0, 200.0, now=16.0)
+  debug_assert(seen == wanted, "callback must see its own row gone and later rows still present in order")
+  debug_assert(gone == [0, 2, 1, 3, 4, 5, 6, 7, 8, 9], "reentrancy and callback order changed")
+  debug_assert(rows[10].alive() && rows[11].alive() && v92_no_dup_free(t), "survivors or free list changed")
+  t.dispose()
+}
+
+fn hot_test_piece(x : Double, y : Double) -> Int {
+  if x >= 0.0 && y >= 0.0 && x < 30.0 && y < 20.0 { 7 } else { -1 }
+}
+
+fn hot_test_pointer(t : Tree, watched : Array[View], x : Double, y : Double) -> Unit {
+  t.pointer_is(x, y)
+  let _ = t.withins_told()
+  for v in watched {
+    debug_assert(signals::untracked(fn() { v.pointer_within() }) == t.within(v.at), "cached within differs from projected bounds")
+    debug_assert(signals::untracked(fn() { v.pointer_piece(hot_test_piece) }) == t.piece_in(v.at, hot_test_piece), "piece differs from projected coordinates")
+  }
+}
+
+test "within pass agrees with projected bounds for clips overlays scale scroll and sticky" {
+  let scroll = Scroll::new()
+  let sticky = signals::signal(false)
+  let watched : Array[View] = []
+  let t = Tree::new(fn(root) {
+    let _ = root.box(fn(clipper) {
+      let _ = clipper.width(Is(Some(120.0))).height(Is(Some(100.0))).clips(Is(true)).scale(Is(0.75))
+      let _ = clipper.scrolls(scroll, fn(held) {
+        for i in 0..<12 {
+          let _ = held.box(fn(row) {
+            let _ = row.width(Is(Some(120.0))).height(Is(Some(20.0)))
+            if i == 0 {
+              let _ = row.sticky(By(fn() { if sticky.get() { Some(0.0) } else { Option::None } }))
+            }
+            let _ = row.box(fn(n) {
+              let _ = n.over(Is(true)).offset(Is((135.0, 0.0))).width(Is(Some(30.0))).height(Is(Some(20.0))).scale(Is(1.25))
+              watched.push(n)
+              let _ = n.reacts(fn() { n.pointer_within() }, fn(_) { () })
+              let _ = n.reacts(fn() { n.pointer_piece(hot_test_piece) }, fn(_) { () })
+            })
+          })
+        }
+      })
+    })
+  })
+  let _ = t.frame(300.0, 240.0, now=0.0)
+  let (x, y, _, _) = t.projected(watched[0].at)
+  hot_test_pointer(t, watched, x + 3.0, y + 3.0)
+  debug_assert(t.within(watched[0].at), "overlay remains within its own box past the clip")
+  hot_test_pointer(t, watched, x + 3.0, y + 19.0)
+  hot_test_pointer(t, watched, -1.0, -1.0)
+  scroll.put(45.0)
+  let _ = t.frame(300.0, 240.0, now=16.0)
+  hot_test_pointer(t, watched, x + 3.0, y + 3.0)
+  sticky.set(true)
+  let _ = t.frame(300.0, 240.0, now=32.0)
+  debug_assert(!t.stickies.is_empty(), "sticky fallback must run")
+  hot_test_pointer(t, watched, x + 3.0, y + 3.0)
+  hot_test_pointer(t, watched, x + 30.0, y + 32.0)
+  t.dispose()
+}
+
+test "within pass agrees with projected bounds during a shared flight" {
+  let open = signals::signal(false)
+  let watched : Array[View] = []
+  let flight = Flight::{ way: fn(_) { (200.0, fn(ms : Double) { dclamp(ms / 200.0, 0.0, 1.0) }) } }
+  let t = Tree::new(fn(root) {
+    let _ = root.box(fn(source) {
+      let _ = source.over(Is(true)).offset(Is((10.0, 10.0))).width(Is(Some(30.0))).height(Is(Some(20.0)))
+      let _ = source.shared(Is("preview"), flight, stays=true)
+    })
+    root.show(fn() { open.get() }, fn(target) {
+      let _ = target.over(Is(true)).offset(Is((90.0, 40.0))).width(Is(Some(100.0))).height(Is(Some(60.0)))
+      let _ = target.shared(Is("preview"), flight, with_stays=true)
+      let _ = target.box(fn(n) {
+        let _ = n.width_share(Is(1.0)).height_share(Is(1.0))
+        watched.push(n)
+        let _ = n.reacts(fn() { n.pointer_within() }, fn(_) { () })
+        let _ = n.reacts(fn() { n.pointer_piece(hot_test_piece) }, fn(_) { () })
+      })
+    })
+  })
+  let _ = t.frame(300.0, 240.0, now=0.0)
+  open.set(true)
+  let _ = t.frame(300.0, 240.0, now=0.0)
+  let _ = t.frame(300.0, 240.0, now=100.0)
+  debug_assert(!t.flights.is_empty() && watched.length() == 1, "flight fallback must run")
+  let (x, y, _, _) = t.projected(watched[0].at)
+  hot_test_pointer(t, watched, x + 3.0, y + 3.0)
+  hot_test_pointer(t, watched, 290.0, 230.0)
+  t.dispose()
+}

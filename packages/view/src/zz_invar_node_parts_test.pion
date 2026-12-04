@@ -23,9 +23,9 @@ test "node parts: a plain box makes no part, shares its look and kids, and reads
   let n = t.nodes[held[0].at]
   debug_assert(!n.input.owned && !n.motion.owned && !n.life.owned, "a plain box has no part of its own")
   debug_assert(!n.look.owned && physical_equal(n.look, default_look), "a box that draws nothing shares default_look")
-  debug_assert(physical_equal(n.kids, no_kids), "a leaf shares no_kids")
+  debug_assert(physical_equal(n.kids(), no_kids), "a leaf shares no_kids")
   debug_assert(n.input.on_press is Option::None && n.motion.moved == (0.0, 0.0) && n.life.fingers == 1, "defaults read through")
-  debug_assert(!t.nodes[0].kids.is_empty() && !physical_equal(t.nodes[0].kids, no_kids), "a holder has kids of its own")
+  debug_assert(!t.nodes[0].kids().is_empty() && !physical_equal(t.nodes[0].kids(), no_kids), "a holder has kids of its own")
   debug_assert(shared_defaults_untouched(), "nothing shared written")
   t.dispose()
 }
@@ -94,7 +94,7 @@ test "node parts: a slot made again reads as made anew, keeps its life part and 
     debug_assert(m.live && !m.look.owned && physical_equal(m.look, default_look), "its look shared again")
     debug_assert(!m.input.owned, "input as new: owned \{m.input.on_press is Some(_)} \{m.input.within_cell is Some(_)} \{m.input.focusable} \{m.input.structure_box} \{m.input.structure_own} \{m.input.words_as_said} defaults=\{m.input.holds_defaults()} at=\{id.at} first=\{at}")
     debug_assert(!m.motion.owned && m.look.dx == 0.0 && m.motion.drawn_off == (0.0, 0.0, 0.0, 0.0), "motion as new")
-    debug_assert(m.kids.is_empty(), "holds nothing yet")
+    debug_assert(m.kids().is_empty(), "holds nothing yet")
   }
   if t.nodes[at].live {
     debug_assert(t.nodes[at].drag_said > said, "drags said in the slot's last life counted on, not from 0")

@@ -62,12 +62,19 @@ impl mbt_compat::MbtHash for NodeId {
 }
 
 pub fn NodeId::hash(self : NodeId) -> Int {
-  mbt_compat::mbt_hash(self)
+  // MbtHasher with seed 0 and two combine_int calls, with the accumulator kept in a scalar.
+  let at = 0x165667B5U + self.at.reinterpret_as_uint() * 0xC2B2AE3DU
+  let acc = ((at << 17) | (at >> 15)) * 0x27D4EB2FU
+  let gen = acc + 4U + self.gen.reinterpret_as_uint() * 0xC2B2AE3DU
+  let mut hash = ((gen << 17) | (gen >> 15)) * 0x27D4EB2FU
+  hash = (hash ^ (hash >> 15)) * 0x85EBCA77U
+  hash = (hash ^ (hash >> 13)) * 0xC2B2AE3DU
+  (hash ^ (hash >> 16)).reinterpret_as_int()
 }
 
 impl mbt_compat::MapKey for NodeId {
   fn key_hash(self : NodeId) -> Int {
-    mbt_compat::mbt_hash(self)
+    self.hash()
   }
   fn key_eq(self : NodeId, other : NodeId) -> Bool {
     self == other
@@ -370,7 +377,8 @@ pub struct Node {
   priv mut flex : flex::Node
   priv mut look : Look
   priv mut parent : Int
-  priv mut kids : Array[Int]
+  priv mut kids_raw : Array[Int]
+  priv mut kids_removing : Option[KidsRemoval]
   priv mut owner : Option[signals::ReactiveNode]
   priv mut stop : Option[() -> Unit]
   priv mut leave_told : Bool
@@ -419,6 +427,7 @@ pub struct Node {
 pub struct Tree {
   // INVAR-EXT: physical tree identity & paired room signal for multi-window isolation
   phys_id : Int
+  mut has_life_callbacks : Bool
   // INVAR-EXT: the tree's own hot-path caches (perf_aux.pion), read with no lookup
   perf : PerfAux
   room : signals::Signal[(Double, Double)]
@@ -497,7 +506,7 @@ pub struct Tree {
   mut kept_waits : Int
   mut kept_inputs_waits : Int
   order_ins : Array[(Int, Int)]
-  order_outs : Array[(Int, Int, Int)]
+  order_outs : Array[Int] // at, generation, parent for each removal
   letting : Array[Int]
   mut order_whole : Bool
   mut due : Bool
@@ -730,7 +739,8 @@ pub struct Tree {
   priv images_wanted : Array[(NodeId, String, Double)]
   priv flights : Array[Flying]
   priv ways_set : Array[WaySet]
-  priv answer_marks : Array[(Int, Double)]
+  priv answer_marks_at : Array[Int]
+  priv answer_marks_time : Array[Double]
   priv mut binding_answered : Bool
   priv mut lifting : Bool
   priv mut laids : Int
@@ -808,6 +818,7 @@ pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, D
   }
   let t : Tree = Tree::{
     phys_id: next_phys_id(),
+    has_life_callbacks: false,
     perf: perf_aux_new(),
     room: signals::signal_by((0.0, 0.0), same=pair_dd_eq),
     clock: signals::signal(start, same=fn(a, b) { a == b }),
@@ -1106,7 +1117,8 @@ pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, D
     images_wanted: [],
     flights: [],
     ways_set: [],
-    answer_marks: [],
+    answer_marks_at: [],
+    answer_marks_time: [],
     binding_answered: false,
     lifting: false,
     laids: 0,
@@ -1274,7 +1286,8 @@ fn Tree::made(self : Tree, parent : Int, words_as_said? : Bool, loc? : String) -
         flex: flex::Node::new(),
         look: default_look,
         parent: parent,
-        kids: no_kids,
+        kids_raw: no_kids,
+        kids_removing: Option::None,
         boxes_due: false,
         inputs_in: 0,
         scroll_held: -1,
@@ -2208,8 +2221,8 @@ pub fn Tree::dispose(self : Tree) -> Unit {
     self.nodes = [self.nodes[0]]
   }
   if self.nodes.length() > 0 {
-    if !self.nodes[0].kids.is_empty() {
-      self.nodes[0].kids.clear()
+    if !self.nodes[0].kids().is_empty() {
+      self.nodes[0].kids().clear()
     }
   }
   self.free = []
@@ -2289,7 +2302,7 @@ pub fn View::parent(self : View) -> Option[View] {
 /// The nodes it holds, in order.
 pub fn View::kids(self : View) -> Array[View] {
   guard self.live() is Some(n) else { return [] }
-  mbt_compat::arr_map(n.kids, fn(k) { self.tree.handle(k) })
+  mbt_compat::arr_map(n.kids(), fn(k) { self.tree.handle(k) })
 }
 
 ///|
@@ -2634,7 +2647,9 @@ fn Tree::order_put_in(self : Tree, at : Int, h : Int) -> Unit {
 /// Node `at` (of making `gen`) let go, held by `parent`: its run taken out of the order, the rest as it was
 /// (Tree::order_spliced); else from what held it as any change there is.
 fn Tree::order_taken_out(self : Tree, at : Int, gen : Int, parent : Int) -> Unit {
-  self.order_outs.push((at, gen, parent))
+  self.order_outs.push(at)
+  self.order_outs.push(gen)
+  self.order_outs.push(parent)
   self.order_due = true
   self.hits = self.hits + 1
   self.marked()
@@ -2655,9 +2670,9 @@ fn Tree::order_run_end(self : Tree, at : Int) -> Option[Int] {
   if !n.slot {
     return if self.in_order(at) { Some(self.order_end[self.order_of[at]]) } else { Option::None }
   }
-  let mut i = n.kids.length() - 1
+  let mut i = n.kids().length() - 1
   while i >= 0 {
-    match self.order_run_end(n.kids[i]) {
+    match self.order_run_end(n.kids()[i]) {
       Some(e) => return Some(e)
       Option::None => ()
     }
@@ -2677,7 +2692,7 @@ fn Tree::order_place(self : Tree, at : Int) -> Option[(Int, Int)] {
   while true {
     let p = self.nodes[c].parent
     guard p >= 0 else { return Option::None }
-    let kids = self.nodes[p].kids
+    let kids = self.nodes[p].kids()
     let mut j = match mbt_compat::arr_search(kids, c) {
       Option::Some(i) => i - 1
       Option::None => return Option::None
@@ -2705,7 +2720,7 @@ fn Tree::order_place(self : Tree, at : Int) -> Option[(Int, Int)] {
 fn Tree::order_spliced(self : Tree) -> Bool {
   // (a few alone: many made or let go at once (a page opened), what holds them made again once instead of each
   // splice moving all after it)
-  guard self.order_ins.length() + self.order_outs.length() <= boxes_one_by_one_most else { return false }
+  guard self.order_ins.length() + self.order_outs.length() / 3 <= boxes_one_by_one_most else { return false }
   if !self.section_lists.is_empty() {
     for o in self.order_ins {
       let h = self.box_holder(o.0)
@@ -2713,8 +2728,8 @@ fn Tree::order_spliced(self : Tree) -> Bool {
         return false
       }
     }
-    for o in self.order_outs {
-      let mut h = o.2
+    for i = 2; i < self.order_outs.length(); i = i + 3 {
+      let mut h = self.order_outs[i]
       while h > 0 && self.nodes[h].slot {
         h = self.nodes[h].parent
       }
@@ -2732,13 +2747,14 @@ fn Tree::order_spliced(self : Tree) -> Bool {
     guard h > 0 && (self.in_order(h) || held_by_one_made) else { return false }
   }
   // (taken out first, each as it is in the order)
-  for o in self.order_outs {
-    let (at, gen, _) = o
+  for j = 0; j < self.order_outs.length(); j = j + 3 {
+    let at = self.order_outs[j]
+    let gen = self.order_outs[j + 1]
     let i = self.order_of[at]
     guard i >= 0 && i < self.order.length() && self.order[i] == at && self.order_gen[at] == gen else { return false }
   }
-  for o in self.order_outs {
-    let (at, _, _) = o
+  for j = 0; j < self.order_outs.length(); j = j + 3 {
+    let at = self.order_outs[j]
     let p = self.order_of[at]
     if p < 0 {
       // (already removed as part of an enclosing ancestor's run earlier in this loop, e.g. a sibling `lives_with` tip
@@ -2833,8 +2849,8 @@ fn Tree::order_again(self : Tree) -> Unit {
       self.order_outs.clear()
       return
     }
-    for o in self.order_outs {
-      self.order_in.push(o.2)
+    for j = 2; j < self.order_outs.length(); j = j + 3 {
+      self.order_in.push(self.order_outs[j])
     }
     for o in self.order_ins {
       self.order_in.push(o.1)
@@ -4456,7 +4472,7 @@ fn Tree::comes_end_in(self : Tree, at : Int) -> Double {
   let n = self.nodes[at]
   let e = n.flex.style.come_ends
   let mut end = if e == e { e } else { -1.0 }
-  for k in n.kids {
+  for k in n.kids() {
     let r = self.comes_end_in(k)
     if r > end {
       end = r
@@ -6509,7 +6525,7 @@ fn Tree::grown_cut_at(self : Tree, at : Int) -> Double {
     n.look.runs.length() > 0 ||
     n.look.image_part.image is Some(_) ||
     n.look.shapes.length() > 0) &&
-  !mbt_compat::arr_iter(n.kids).any(fn(k) { self.nodes[k].live }) {
+  !mbt_compat::arr_iter(n.kids()).any(fn(k) { self.nodes[k].live }) {
     less
   } else {
     0.0
@@ -6651,7 +6667,7 @@ fn Tree::rows_list_nested_said(self : Tree, at : Int) -> Option[String] {
 ///|
 /// The first row of the list node `at` holds: what it holds first, through any slot, not left out of its row (-1: none).
 fn Tree::first_row(self : Tree, at : Int) -> Int {
-  for k in self.nodes[at].kids {
+  for k in self.nodes[at].kids() {
     let m = self.nodes[k]
     if m.slot {
       let r = self.first_row(k)
@@ -8320,9 +8336,9 @@ pub fn Tree::has_on_key(self : Tree, id : NodeId) -> Bool {
 /// earlier): Tree::key_at's.
 fn Tree::topmost_from(self : Tree, at : Int, has : (Node) -> Bool, out : Array[Int]) -> Unit {
   let n = self.nodes[at]
-  let mut k = n.kids.length() - 1
+  let mut k = n.kids().length() - 1
   while k >= 0 {
-    self.topmost_from(n.kids[k], has, out)
+    self.topmost_from(n.kids()[k], has, out)
     k = k - 1
   }
   if has(n) {
@@ -9246,6 +9262,7 @@ pub fn View::on_leaving(self : View, f : () -> Unit) -> View {
   guard self.live() is Some(n) else { return self }
   let key = n.life.drop_next
   n.set_drop_next(n.life.drop_next + 1)
+  self.tree.has_life_callbacks = true
   n.life_mut().leavings.push((key, f))
   self
 }
@@ -9257,62 +9274,36 @@ fn View::on_back(self : View, f : () -> Unit) -> View {
   guard self.live() is Some(n) else { return self }
   let key = n.life.drop_next
   n.set_drop_next(n.life.drop_next + 1)
+  self.tree.has_life_callbacks = true
   n.life_mut().backs.push((key, f))
   self
 }
 
-///|
-/// Node `at` and all it holds told they start leaving (View::on_leaving), each not told since it last came back.
+enum LifeNotice { Leaving; Back; BackReused }
+
 fn Tree::tell_leaving(self : Tree, at : Int) -> Unit {
-  guard at >= 0 && at < self.nodes.length() && self.nodes[at].live else { return }
-  let n = self.nodes[at]
-  if !n.leave_told {
-    n.leave_told = true
-    if n.life.leavings.length() > 0 {
-      let fs = n.life.leavings.copy()
-      signals::untracked(fn() {
-        for f in fs {
-          (f.1)()
-        }
-      })
-    }
-  }
-  for k in n.kids.copy() {
-    self.tell_leaving(k)
-  }
+  self.tell_life(at, LifeNotice::Leaving)
 }
 
-///|
-/// Node `at` and all it holds told they are back from leaving (View::on_back), each told it started leaving.
 fn Tree::tell_back(self : Tree, at : Int) -> Unit {
-  guard at >= 0 && at < self.nodes.length() && self.nodes[at].live else { return }
-  let n = self.nodes[at]
-  if n.leave_told {
-    n.leave_told = false
-    if n.life.backs.length() > 0 {
-      let fs = n.life.backs.copy()
-      signals::untracked(fn() {
-        for f in fs {
-          (f.1)()
-        }
-      })
-    }
-  }
-  for k in n.kids.copy() {
-    self.tell_back(k)
-  }
+  self.tell_life(at, LifeNotice::Back)
 }
 
-///|
-/// Like `Tree::tell_back`, resets `leave_told` and calls `on_back` on `at` and descendants, stopping descent at any
-/// child that is itself independently leaving (`left_at >= 0.0`).
 fn Tree::tell_back_reused(self : Tree, at : Int) -> Unit {
+  self.tell_life(at, LifeNotice::BackReused)
+}
+
+/// Walk in callback order. A parent's callbacks can edit its children before the snapshot, and each child's
+/// callbacks can edit its siblings after it. The stack holds the original indices, as the old snapshot did.
+fn Tree::tell_life(self : Tree, at : Int, notice : LifeNotice) -> Unit {
   guard at >= 0 && at < self.nodes.length() && self.nodes[at].live else { return }
   let n = self.nodes[at]
-  if n.leave_told {
-    n.leave_told = false
-    if n.life.backs.length() > 0 {
-      let fs = n.life.backs.copy()
+  let leaving = notice is LifeNotice::Leaving
+  if n.leave_told != leaving {
+    n.leave_told = leaving
+    let callbacks = if leaving { n.life.leavings } else { n.life.backs }
+    if !callbacks.is_empty() {
+      let fs = callbacks.copy()
       signals::untracked(fn() {
         for f in fs {
           (f.1)()
@@ -9320,12 +9311,38 @@ fn Tree::tell_back_reused(self : Tree, at : Int) -> Unit {
       })
     }
   }
-  for k in n.kids.copy() {
-    if k >= 0 && k < self.nodes.length() && self.nodes[k].live && self.nodes[k].left_at >= 0.0 {
-      continue
-    }
-    self.tell_back_reused(k)
+  let kids = n.kids()
+  let len = kids.length()
+  if len == 0 { return }
+  if len == 1 {
+    self.tell_life_child(kids[0], notice)
+    return
   }
+  // No callback can interleave this walk on a tree that has never registered one.
+  if !self.has_life_callbacks {
+    for k in kids {
+      self.tell_life_child(k, notice)
+    }
+    return
+  }
+  let base = life_notice_kids.length()
+  for k in kids {
+    life_notice_kids.push(k)
+  }
+  let end = life_notice_kids.length()
+  for i in base..<end {
+    self.tell_life_child(life_notice_kids[i], notice)
+  }
+  life_notice_kids.truncate(base)
+}
+
+/// A reused ancestor coming back leaves independently leaving children alone.
+fn Tree::tell_life_child(self : Tree, at : Int, notice : LifeNotice) -> Unit {
+  if notice is LifeNotice::BackReused && at >= 0 && at < self.nodes.length() &&
+    self.nodes[at].live && self.nodes[at].left_at >= 0.0 {
+    return
+  }
+  self.tell_life(at, notice)
 }
 
 ///|
@@ -10071,7 +10088,9 @@ fn View::let_go(self : View) -> Unit {
 ///|
 /// Handle-free subtree teardown for `View::let_go`: avoids allocating a `View` wrapper for every child during teardown.
 fn Tree::let_go_at(self : Tree, at : Int, gen : Int) -> Unit {
-  guard self.live_node_at(at, gen) is Some(n) else { return }
+  guard at >= 0 && at < self.nodes.length() else { return }
+  let n = self.nodes[at]
+  guard n.live && n.gen == gen else { return }
   let letting_len = self.letting.length()
   let in_subtree = letting_len > 0 &&
   (self.letting[letting_len - 1] == n.parent || self.letting.contains(n.parent))
@@ -10083,22 +10102,22 @@ fn Tree::let_go_at(self : Tree, at : Int, gen : Int) -> Unit {
       Option::None => ()
     }
   }
-  guard self.live_node_at(at, gen) is Some(_) else { return }
+  guard n.live && n.gen == gen else { return }
   // (on a flight's way, or one of an id: that flight over, its id counted no more, shared.mbt)
   self.share_let_go(at)
-  guard self.live_node_at(at, gen) is Some(_) else { return }
+  guard n.live && n.gen == gen else { return }
   // (what the pointer is over let go of, it or one it holds: pointed at what holds it that takes the pointer there
   // instead, or no more where none does, View::pointed_in; what it is over then the host's to find again, as what takes
   // it changed)
   if !in_subtree && self.pointed_within_at(at) {
     self.pointed_to(self.pointed_fallback_above(at))
   }
-  guard self.live_node_at(at, gen) is Some(_) else { return }
+  guard n.live && n.gen == gen else { return }
   // (the focus on it or any descendant: let go of before kids clear n.parent, what has it told once)
   if !in_subtree {
     self.focus_lost_in(at)
   }
-  guard self.live_node_at(at, gen) is Some(n) else { return }
+  guard n.live && n.gen == gen else { return }
   // (mark dead and detach from its live parent before running any child/owner/drop callbacks: a callback such as a
   // closing menu's `gone` may synchronously tear down this node's parent and recycle that slot into an unrelated live
   // subtree, so `inputs_count`, `marked_up` and `order_taken_out` must run against the real parent first, and `n.live`
@@ -10117,10 +10136,7 @@ fn Tree::let_go_at(self : Tree, at : Int, gen : Int) -> Unit {
   self.inherit_ancestor_sleep(at, gen, parent)
   if !in_subtree {
     if parent >= 0 {
-      match mbt_compat::arr_search(self.nodes[parent].kids, at) {
-        Option::Some(i) => mbt_compat::arr_remove(self.nodes[parent].kids, i) |> ignore
-        Option::None => ()
-      }
+      self.nodes[parent].remove_kid(at)
       if n.inputs_in != 0 {
         self.inputs_count(parent, -n.inputs_in)
       }
@@ -10136,20 +10152,20 @@ fn Tree::let_go_at(self : Tree, at : Int, gen : Int) -> Unit {
   n.inputs_in = 0
   // (what it holds as this begins, each by its handle: one's going may take another out of it (View::lives_with, the
   // tip of a row held beside it in one layer), which is then let go already, its handle on nothing)
-  if n.kids.length() == 1 {
-    let kid_at = n.kids[0]
+  if n.kids().length() == 1 {
+    let kid_at = n.kids()[0]
     let kid_gen = self.nodes[kid_at].gen
-    n.kids.clear()
+    n.kids().clear()
     self.letting.push(at)
     self.let_go_at(kid_at, kid_gen)
     self.letting.pop() |> ignore
-  } else if !n.kids.is_empty() {
+  } else if !n.kids().is_empty() {
     let base = let_go_kids_at.length()
-    for k in n.kids {
+    for k in n.kids() {
       let_go_kids_at.push(k)
       let_go_kids_gen.push(self.nodes[k].gen)
     }
-    n.kids.clear()
+    n.kids().clear()
     let end = let_go_kids_at.length()
     // (what it holds goes out of the order with it, its run whole: none of theirs taken out by itself)
     self.letting.push(at)
@@ -10392,10 +10408,7 @@ fn Tree::retire_parked_at(self : Tree, at : Int, gen : Int) -> Unit {
   self.inherit_ancestor_sleep(at, gen, parent)
   if parent >= 0 && self.nodes[parent].live {
     let p = self.nodes[parent]
-    match mbt_compat::arr_search(p.kids, at) {
-      Option::Some(i) => mbt_compat::arr_remove(p.kids, i) |> ignore
-      Option::None => ()
-    }
+    p.remove_kid(at)
     if n.inputs_in != 0 {
       self.inputs_count(parent, -n.inputs_in)
     }
@@ -10405,18 +10418,18 @@ fn Tree::retire_parked_at(self : Tree, at : Int, gen : Int) -> Unit {
   self.reparent_invalidate()
   if n.input.owned { n.input.inputs_own = false }
   n.inputs_in = 0
-  if n.kids.length() == 1 {
-    let kid_at = n.kids[0]
+  if n.kids().length() == 1 {
+    let kid_at = n.kids()[0]
     let kid_gen = self.nodes[kid_at].gen
-    n.kids.clear()
+    n.kids().clear()
     self.retire_parked_at(kid_at, kid_gen)
-  } else if !n.kids.is_empty() {
+  } else if !n.kids().is_empty() {
     let base = let_go_kids_at.length()
-    for k in n.kids {
+    for k in n.kids() {
       let_go_kids_at.push(k)
       let_go_kids_gen.push(self.nodes[k].gen)
     }
-    n.kids.clear()
+    n.kids().clear()
     let end = let_go_kids_at.length()
     for i = base; i < end; i = i + 1 {
       self.retire_parked_at(let_go_kids_at[i], let_go_kids_gen[i])
@@ -10557,7 +10570,7 @@ fn Tree::boxes(self : Tree, at : Int, into : Array[flex::Node]) -> Unit {
   self.work.boxes_walked += 1
   let n = self.nodes[at]
   if n.slot {
-    for k in n.kids {
+    for k in n.kids() {
       self.boxes(k, into)
     }
   } else {
@@ -10578,7 +10591,7 @@ fn View::box_appended(self : View, child : Int) -> Unit {
   let mut at = self.at
   while self.tree.nodes[at].slot && self.tree.nodes[at].parent >= 0 {
     let parent = self.tree.nodes[at].parent
-    let siblings = self.tree.nodes[parent].kids
+    let siblings = self.tree.nodes[parent].kids()
     if parent == 0 || siblings.length() == 0 || siblings[siblings.length() - 1] != at {
       // (its box put in where it goes among its holder's, not all of them put again: Tree::box_put_in)
       if !self.tree.box_put_in(child) {
@@ -10632,7 +10645,7 @@ fn View::boxes_again(self : View) -> Unit {
 fn Tree::boxes_put(self : Tree, at : Int) -> Unit {
   let n = self.nodes[at]
   let all : Array[flex::Node] = []
-  for k in n.kids {
+  for k in n.kids() {
     self.boxes(k, all)
   }
   n.flex.children_cut(0)
@@ -10695,9 +10708,9 @@ fn Tree::last_box(self : Tree, at : Int) -> Option[flex::Node] {
   if !n.slot {
     return Some(n.flex)
   }
-  let mut i = n.kids.length() - 1
+  let mut i = n.kids().length() - 1
   while i >= 0 {
-    match self.last_box(n.kids[i]) {
+    match self.last_box(n.kids()[i]) {
       Some(b) => return Some(b)
       Option::None => ()
     }
@@ -10714,7 +10727,7 @@ fn Tree::box_before(self : Tree, at : Int) -> Option[flex::Node] {
   while true {
     let p = self.nodes[c].parent
     guard p >= 0 else { return Option::None }
-    let kids = self.nodes[p].kids
+    let kids = self.nodes[p].kids()
     let mut j = match mbt_compat::arr_search(kids, c) {
       Option::Some(i) => i - 1
       Option::None => return Option::None
@@ -10826,10 +10839,7 @@ fn View::drop(self : View, v : View) -> Unit {
   }
   v.let_go()
   guard self.live() is Some(n) else { return }
-  match mbt_compat::arr_search(n.kids, v.at) {
-    Option::Some(i) => mbt_compat::arr_remove(n.kids, i) |> ignore
-    Option::None => ()
-  }
+  n.remove_kid(v.at)
   let h = if n.slot { self.tree.box_holder(self.at) } else { self.at }
   match own {
     Some(b) if self.tree.box_taken_out(h, b) => ()
@@ -10867,10 +10877,7 @@ fn View::park(self : View, v : View, rest? : Bool) -> () -> Unit {
     answering(fn() { wake() })
     return fn() { }
   }
-  match mbt_compat::arr_search(n.kids, v.at) {
-    Option::Some(i) => mbt_compat::arr_remove(n.kids, i) |> ignore
-    Option::None => ()
-  }
+  n.remove_kid(v.at)
   // (what takes a point in it held by what held it no more)
   if m.inputs_in != 0 {
     self.tree.inputs_count(self.at, -m.inputs_in)
@@ -11071,8 +11078,8 @@ fn Tree::rest_subtree_dfs(self : Tree, book : RestBook, at : Int, is_root : Bool
   }
   // 3. Recurse into children (index loop, zero `kids.copy()`).
   let mut i = 0
-  while i < self.nodes[at].kids.length() {
-    let k = self.nodes[at].kids[i]
+  while i < self.nodes[at].kids().length() {
+    let k = self.nodes[at].kids()[i]
     if k >= 0 && k < self.nodes.length() && self.nodes[k].live && self.nodes[k].parent == at {
       self.rest_subtree_dfs(book, k, false, drop_holds, freeze_bindings, has_covered, has_deep, nested_releases, touched, has_inner_root)
       guard at < self.nodes.length() && self.nodes[at].live && self.nodes[at].gen == node_gen else { return }
@@ -11083,7 +11090,7 @@ fn Tree::rest_subtree_dfs(self : Tree, book : RestBook, at : Int, is_root : Bool
         epoch = book.epoch
       }
     }
-    if i < self.nodes[at].kids.length() && self.nodes[at].kids[i] == k {
+    if i < self.nodes[at].kids().length() && self.nodes[at].kids()[i] == k {
       i = i + 1
     }
   }
@@ -11343,8 +11350,8 @@ fn Tree::wake_subtree_preorder(self : Tree, book : RestBook, at : Int, parent_co
   }
   // 3. Recurse to children in pre-order (index loop, zero `kids.copy()`).
   let mut i = 0
-  while i < self.nodes[at].kids.length() {
-    let k = self.nodes[at].kids[i]
+  while i < self.nodes[at].kids().length() {
+    let k = self.nodes[at].kids()[i]
     if k >= 0 && k < self.nodes.length() && self.nodes[k].live && self.nodes[k].parent == at {
       if book.epoch != epoch {
         let (c, d) = self.effective_sleep(at)
@@ -11358,7 +11365,7 @@ fn Tree::wake_subtree_preorder(self : Tree, book : RestBook, at : Int, parent_co
       self.wake_subtree_preorder(book, k, has_covered, has_deep)
       guard at < self.nodes.length() && self.nodes[at].live && self.nodes[at].gen == node_gen else { return }
     }
-    if i < self.nodes[at].kids.length() && self.nodes[at].kids[i] == k {
+    if i < self.nodes[at].kids().length() && self.nodes[at].kids()[i] == k {
       i = i + 1
     }
   }
@@ -12061,6 +12068,9 @@ fn each_change_k[K : mbt_compat::MbtHash + Eq + mbt_compat::MapKey](slot : View,
   }
   signals::end_batch()
   if rows.size() > seen.size() {
+    if rows.size() - seen.size() > boxes_one_by_one_most && slot.alive() {
+      sn.begin_kids_removal()
+    }
     let no_kept = kept is Option::None
     let gone : Array[K] = []
     let ks = rows.keys()
@@ -12090,6 +12100,7 @@ fn each_change_k[K : mbt_compat::MbtHash + Eq + mbt_compat::MapKey](slot : View,
     for k in gone {
       rows.remove(k)
     }
+    if slot.alive() { sn.finish_kids_removal() }
   }
   // (those whose leaving ended, let go: forgotten)
   if !gone_rows.is_empty() {
@@ -12153,14 +12164,14 @@ fn each_place(slot : View, sn : Node, order : Array[Int], made? : Array[Int]) ->
 
   // (what is leaving kept where it was, after what was before it)
   let tree = slot.tree
-  for j, at in sn.kids {
+  for j, at in sn.kids() {
     let m = tree.nodes[at]
     if m.live && m.left_at >= 0.0 && m.parent == slot.at {
       // (the nearest before it that is in the order: one leaving next to others leaving, or to a row moved, where it was)
       let mut before = None
       let mut p = j - 1
       while p >= 0 && before is None {
-        before = mbt_compat::arr_search(order, sn.kids[p])
+        before = mbt_compat::arr_search(order, sn.kids()[p])
         p = p - 1
       }
       match before {
@@ -12169,8 +12180,11 @@ fn each_place(slot : View, sn : Node, order : Array[Int], made? : Array[Int]) ->
       }
     }
   }
-  let kids = sn.kids
-  let moved = order.length() != kids.length() || mbt_compat::arr_mapi(order, fn(i, v) { kids[i] != v }).contains(true)
+  let kids = sn.kids()
+  let mut moved = order.length() != kids.length()
+  for i = 0; !moved && i < order.length(); i = i + 1 {
+    moved = kids[i] != order[i]
+  }
   if moved {
     let kids = sn.kids_mut()
     // (the others keep their order among themselves: only the made ones come where they go. More made than are put in
@@ -12291,11 +12305,15 @@ fn each_of_change[T](slot : View, all : Array[T], rows : Array[(T, View)], gone_
   }
   signals::end_batch()
   // (what is left of the rows before: gone)
+  if rows.length() > boxes_one_by_one_most && slot.alive() {
+    sn.begin_kids_removal()
+  }
   for r in rows {
     if slot.goes(r.1, leave, !way) {
       gone_rows.push(r)
     }
   }
+  if slot.alive() { sn.finish_kids_removal() }
   rows.clear()
   for r in now {
     rows.push(r)
@@ -12798,7 +12816,7 @@ fn Tree::column_items(self : Tree, col : Int) -> Array[Int] {
 /// (Tree::column_items' walk, a function of its own: a closure in a cell calling itself is a ring native's counting
 /// never frees, kept with the tree on every call)
 fn Tree::column_items_into(self : Tree, at : Int, out : Array[Int]) -> Unit {
-  for k in self.nodes[at].kids {
+  for k in self.nodes[at].kids() {
     if self.nodes[k].slot {
       self.column_items_into(k, out)
     } else {
@@ -13163,8 +13181,8 @@ fn Tree::holds_shared(self : Tree, at : Int, stays_ok? : Bool) -> Bool {
   if n.motion.share is Some(_) && !(stays_ok && n.motion.share_stays) {
     return true
   }
-  for let mut ki = 0; ki < n.kids.length(); ki = ki + 1 {
-    if self.holds_shared(n.kids[ki], stays_ok=stays_ok) {
+  for let mut ki = 0; ki < n.kids().length(); ki = ki + 1 {
+    if self.holds_shared(n.kids()[ki], stays_ok=stays_ok) {
       return true
     }
   }
@@ -13230,7 +13248,7 @@ fn Tree::next_in_column(self : Tree, col : Int, a : Int, b : Int) -> Bool {
   }
   let (ia, ib) = (item(a), item(b))
   guard ia >= 0 && ib >= 0 else { return false }
-  let kids = self.nodes[col].kids
+  let kids = self.nodes[col].kids()
   match (mbt_compat::arr_search(kids, ia), mbt_compat::arr_search(kids, ib)) {
     (Some(i), Some(j)) => {
       let (lo, hi) = if i < j { (i, j) } else { (j, i) }
@@ -13253,8 +13271,8 @@ fn Tree::takes_room(self : Tree, at : Int) -> Bool {
   if !n.live {
     false
   } else if n.slot {
-    for let mut ki = 0; ki < n.kids.length(); ki = ki + 1 {
-      if self.takes_room(n.kids[ki]) {
+    for let mut ki = 0; ki < n.kids().length(); ki = ki + 1 {
+      if self.takes_room(n.kids()[ki]) {
         return true
       }
     }
@@ -15342,7 +15360,7 @@ fn Tree::walk(self : Tree, at : Int, gen : Int, holder_laid : Bool) -> Unit {
   self.work.visited = self.work.visited + 1
   if n.slot {
     if holder_laid {
-      for k in n.kids {
+      for k in n.kids() {
         self.walk(k, gen, holder_laid)
       }
     }
@@ -15363,7 +15381,7 @@ fn Tree::walk(self : Tree, at : Int, gen : Int, holder_laid : Bool) -> Unit {
   }
   self.place(at)
   if laid {
-    for k in n.kids {
+    for k in n.kids() {
       self.walk(k, gen, laid)
     }
   }
@@ -15541,7 +15559,7 @@ fn View::mark_structure_own(self : View) -> Unit {
 ///|
 /// Collect direct flex child node indices under `at`, skipping `slot` nodes.
 fn Tree::flex_kids(self : Tree, at : Int, out : Array[Int]) -> Unit {
-  for k in self.nodes[at].kids {
+  for k in self.nodes[at].kids() {
     let nk = self.nodes[k]
     if !nk.live {
       continue
@@ -15938,11 +15956,14 @@ fn Tree::place(self : Tree, at : Int) -> Unit {
   n.lpy = py
   if went || sized {
     self.places_rev = self.places_rev + 1
-    self.touched(at, words=came, state=came, kids=came)
+    self.marked_up(at, true, came, came, came, false)
   }
   if went {
     self.work.composed = self.work.composed + 1
-    self.composed.push(NodeId::{ at: at, gen: n.gen })
+    match n.content {
+      Some(content) => self.composed.push(content.id)
+      Option::None => self.composed.push(NodeId::{ at: at, gen: n.gen })
+    }
   }
   if sized || n.look_due {
     self.made_again_inner(at, (went || sized) && came)
@@ -16079,7 +16100,7 @@ fn Tree::ordered(self : Tree, at : Int, holder : Int, top : Int) -> Unit {
   self.lifting = false
   if n.slot {
     self.tops[at] = top
-    for k in n.kids {
+    for k in n.kids() {
       self.ordered(k, holder, top)
     }
     return
@@ -16112,7 +16133,13 @@ fn Tree::ordered(self : Tree, at : Int, holder : Int, top : Int) -> Unit {
   if is_sec_list {
     self.deferring_sections = at
   }
-  for k in self.kids_in_order(at) {
+  let kids = if at == 0 {
+    self.root_layers()
+  } else {
+    if n.kids_removing is Some(_) { n.finish_kids_removal() }
+    n.kids_raw
+  }
+  for k in kids {
     self.ordered(k, me, top)
     if flying {
       self.ordered_lifted(at, k, me, top)
@@ -16140,7 +16167,7 @@ fn Tree::ordered_keeping(self : Tree, at : Int, holder : Int, top : Int, p : Int
   let n = self.nodes[at]
   if n.slot {
     self.tops[at] = top
-    for k in n.kids {
+    for k in n.kids() {
       self.order_kept_or_made(k, holder, top, p, e)
     }
     return
@@ -16160,7 +16187,7 @@ fn Tree::ordered_keeping(self : Tree, at : Int, holder : Int, top : Int, p : Int
   if is_sec_list {
     self.deferring_sections = at
   }
-  for k in n.kids {
+  for k in n.kids() {
     self.order_kept_or_made(k, me, top, p, e)
   }
   if is_sec_list {
@@ -16219,7 +16246,7 @@ fn Tree::kids_in_order(self : Tree, at : Int) -> Array[Int] {
   if at == 0 {
     self.root_layers()
   } else {
-    self.nodes[at].kids
+    self.nodes[at].kids()
   }
 }
 
@@ -16230,7 +16257,7 @@ fn Tree::kids_in_order(self : Tree, at : Int) -> Array[Int] {
 fn Tree::root_layers(self : Tree) -> Array[Int] {
   let tops : Array[Int] = []
   let __mbt_cap_19_self = self; let __mbt_cap_19_tops = tops; ()
-  for k in self.nodes[0].kids {
+  for k in self.nodes[0].kids() {
     __mbt_local_Tree__root_layers_flat_19(__mbt_cap_19_self, __mbt_cap_19_tops, k)
   }
   let place = fn(k : Int) {
@@ -16264,7 +16291,7 @@ fn Tree::layer_path(self : Tree, at : Int) -> Option[Array[Int]] {
   let mut i = at
   while i != top {
     let p = self.nodes[i].parent
-    guard p >= 0 && mbt_compat::arr_search(self.nodes[p].kids, i) is Option::Some(k) else { return Option::None }
+    guard p >= 0 && mbt_compat::arr_search(self.nodes[p].kids(), i) is Option::Some(k) else { return Option::None }
     path.push(k)
     i = p
   }
@@ -17657,7 +17684,7 @@ pub fn Tree::held_walked(self : Tree) -> Int {
 pub fn Tree::holds_drawn(self : Tree, id : NodeId) -> Bool {
   guard self.alive_id(id) else { return false }
   // (by its index: no iterator made, asked of each node drawn with an edge)
-  let kids = self.nodes[id.at].kids
+  let kids = self.nodes[id.at].kids()
   for i in 0..<kids.length() {
     let k = self.nodes[kids[i]]
     if k.live && !k.out {
@@ -19217,8 +19244,11 @@ pub fn View::pointer_within(self : View) -> Bool {
   let s = match n.input.within_cell {
     Some(s) => s
     Option::None => {
-      let s = signals::signal(self.tree.within(self.at), same=fn(a, b) { a == b })
-      n.input_mut().within_cell = Some(s)
+      let within = self.tree.within(self.at)
+      let s = signals::signal(within, same=fn(a, b) { a == b })
+      let input = n.input_mut()
+      input.within_last = within
+      input.within_cell = Some(s)
       // (once for it and which piece of it the pointer is over: View::pointer_piece)
       if n.input.piece_cell is Option::None {
         self.tree.withins_at.push(self.at)
@@ -19242,6 +19272,33 @@ fn Tree::within(self : Tree, at : Int) -> Bool {
   px >= x && px < x + n.lw * s && py >= y && py < y + n.lh * s
 }
 
+/// Pointer geometry uses the node's own box, including portions outside a holder's clip. Use exactly the scale,
+/// pivot, and offset arithmetic of projected when the closest box holder's projection is already known.
+fn Tree::within_in_pass(self : Tree, at : Int, n : Node, aux : PerfAux, simple : Bool) -> Bool {
+  let (px, py) = self.pointer_xy
+  if px < 0.0 || py < 0.0 || self.last_w <= 0.0 { return false }
+  if simple && !n.slot && n.scroll_off is Option::None && n.motion.lift is Option::None {
+    let mut p = n.parent
+    while p >= 0 && self.nodes[p].slot {
+      p = self.nodes[p].parent
+    }
+    if p >= 0 && proj_memo_has(aux, p) {
+      let v = aux.proj_memo_v
+      let ps = v[p * 4 + 3]
+      let x = v[p * 4] + ps * (n.lx + 0.0 + 0.0 + (1.0 - n.ls) * n.lpx)
+      let y = v[p * 4 + 1] + ps * (n.ly + 0.0 + 0.0 + (1.0 - n.ls) * n.lpy)
+      let s = ps * n.ls
+      return px >= x && px < x + n.lw * s && py >= y && py < y + n.lh * s
+    }
+  }
+  let (x, y, _, s) = self.projected(at)
+  px >= x && px < x + n.lw * s && py >= y && py < y + n.lh * s
+}
+
+fn Tree::within_simple(self : Tree) -> Bool {
+  self.stickies.is_empty() && self.section_stickies.is_empty() && self.flights.is_empty()
+}
+
 ///|
 /// Each node whose being under the pointer is read told it again, as it is now (the pointer moved, or what is placed):
 /// those let go dropped. Whether any was told otherwise.
@@ -19260,7 +19317,8 @@ fn Tree::withins_told(self : Tree) -> Bool {
   // INVAR-EXT: first only looked at, nothing changed: those before the first that is let go or reads otherwise now
   // would each only be kept as it is (none told, none dropped), so the pass begins at that one; with none, the pass
   // leaves them all as they are
-  let first = self.withins_first_told()
+  let mut simple = self.within_simple()
+  let first = self.withins_first_told(aux, simple)
   if first < 0 {
     aux.proj_memo_on = memo_was
     proj_memo_forget(aux)
@@ -19291,14 +19349,16 @@ fn Tree::withins_told(self : Tree) -> Bool {
     }
     match n.input.within_cell {
       Some(cell) => {
-        let now = self.within(at)
-        if cell.untracked() != now {
+        let now = self.within_in_pass(at, n, aux, simple)
+        if n.input.within_last != now {
+          n.input.within_last = now
           changed = true
           // (nothing kept while it is told: what it runs may move anything, and ask where)
           aux.proj_memo_on = false
           cell.set(now)
           aux.proj_memo_on = true
           proj_memo_forget(aux)
+          simple = self.within_simple()
         }
       }
       Option::None => ()
@@ -19313,6 +19373,7 @@ fn Tree::withins_told(self : Tree) -> Bool {
           cell.set(now)
           aux.proj_memo_on = true
           proj_memo_forget(aux)
+          simple = self.within_simple()
         }
       }
       Option::None => ()
@@ -19348,7 +19409,7 @@ fn Tree::withins_told(self : Tree) -> Bool {
 /// Which of the nodes whose being under the pointer is read (Tree::withins_at, in pairs) is the first let go, read by
 /// nothing, or reading otherwise than it is now: Tree::withins_told begins there. -1 where none is: every one lives and
 /// reads as it is now. Nothing told nor changed in finding out.
-fn Tree::withins_first_told(self : Tree) -> Int {
+fn Tree::withins_first_told(self : Tree, aux : PerfAux, simple : Bool) -> Int {
   let ws = self.withins_at
   let len = ws.length() / 2
   for let mut w = 0; w < len; w = w + 1 {
@@ -19367,9 +19428,8 @@ fn Tree::withins_first_told(self : Tree) -> Int {
     if n.input.within_cell is Option::None && n.input.piece_cell is Option::None {
       return w
     }
-    match n.input.within_cell {
-      Some(cell) => if cell.untracked() != self.within(at) { return w }
-      Option::None => ()
+    if n.input.within_cell is Some(_) && n.input.within_last != self.within_in_pass(at, n, aux, simple) {
+      return w
     }
     match n.input.piece_cell {
       Some((cell, piece)) => if cell.untracked() != self.piece_in(at, piece) { return w }
@@ -19656,7 +19716,7 @@ fn Tree::made_none(self : Tree, at : Int, said : Int) -> Bool {
     return false
   }
   let into : Array[flex::Node] = []
-  for k in self.nodes[at].kids {
+  for k in self.nodes[at].kids() {
     self.boxes(k, into)
   }
   into.is_empty()
@@ -19898,8 +19958,8 @@ fn Tree::holds_hosted(self : Tree, at : Int) -> Bool {
   if n.hosted {
     return true
   }
-  for let mut ki = 0; ki < n.kids.length(); ki = ki + 1 {
-    if self.holds_hosted(n.kids[ki]) {
+  for let mut ki = 0; ki < n.kids().length(); ki = ki + 1 {
+    if self.holds_hosted(n.kids()[ki]) {
       return true
     }
   }
@@ -19917,8 +19977,8 @@ fn Tree::holds_unlaid_hosted(self : Tree, at : Int) -> Bool {
   if n.hosted && n.flex.style.height_kind() == flex::LEN_AUTO {
     return true
   }
-  for let mut ki = 0; ki < n.kids.length(); ki = ki + 1 {
-    if self.holds_unlaid_hosted(n.kids[ki]) {
+  for let mut ki = 0; ki < n.kids().length(); ki = ki + 1 {
+    if self.holds_unlaid_hosted(n.kids()[ki]) {
       return true
     }
   }
@@ -19951,7 +20011,7 @@ fn Tree::flip_in_by(self : Tree, at : Int, f : () -> ((Double, Double, Double, D
   })
 }
 fn __mbt_local_Tree__only_laid_see_16(__mbt_cap_16_many : mbt_compat::Ref[Bool], __mbt_cap_16_one : mbt_compat::Ref[Int], __mbt_cap_16_self : Tree, i : Int) -> Unit {
-  for k in __mbt_cap_16_self.nodes[i].kids {
+  for k in __mbt_cap_16_self.nodes[i].kids() {
     let c = __mbt_cap_16_self.nodes[k]
     if !c.live {
       continue
@@ -20011,7 +20071,7 @@ fn __mbt_local_Tree__drawn_box_of_take_17(__mbt_cap_17_box : Array[Double], __mb
     __mbt_cap_17_box[3] = if oy + m.flex.height > __mbt_cap_17_box[3] { oy + m.flex.height } else { __mbt_cap_17_box[3] }
   }
   let q = if m.slot { p } else { i }
-  for k in m.kids {
+  for k in m.kids() {
     let c = __mbt_cap_17_self.nodes[k]
     // (a slot lays out nothing of its own: what it holds is placed in this one, as Tree::place places it)
     if c.slot {
@@ -20023,7 +20083,7 @@ fn __mbt_local_Tree__drawn_box_of_take_17(__mbt_cap_17_box : Array[Double], __mb
 }
 
 fn __mbt_local_Tree__cut_soft_of_reach_18(__mbt_cap_18_foot : mbt_compat::Ref[Double], __mbt_cap_18_self : Tree, __mbt_cap_18_top : mbt_compat::Ref[Double], i : Int, oy : Double) -> Unit {
-  for k in __mbt_cap_18_self.nodes[i].kids {
+  for k in __mbt_cap_18_self.nodes[i].kids() {
     let c = __mbt_cap_18_self.nodes[k]
     if !c.live {
       continue
@@ -20045,7 +20105,7 @@ fn __mbt_local_Tree__cut_soft_of_reach_18(__mbt_cap_18_foot : mbt_compat::Ref[Do
 fn __mbt_local_Tree__root_layers_flat_19(__mbt_cap_19_self : Tree, __mbt_cap_19_tops : Array[Int], k : Int) -> Unit {
   let n = __mbt_cap_19_self.nodes[k]
   if n.slot {
-    for c in n.kids {
+    for c in n.kids() {
       __mbt_local_Tree__root_layers_flat_19(__mbt_cap_19_self, __mbt_cap_19_tops, c)
     }
   } else {

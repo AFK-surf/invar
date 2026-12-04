@@ -119,7 +119,7 @@ fn Tree::bones_marked_below(self : Tree, at : Int) -> Unit {
     return
   }
   self.look_marked_at(at)
-  for k in n.kids {
+  for k in n.kids() {
     self.bones_marked_below(k)
   }
 }

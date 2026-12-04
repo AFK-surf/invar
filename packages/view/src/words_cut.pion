@@ -49,7 +49,7 @@ fn Tree::words_shown_in(self : Tree, at : Int, said : String) -> Bool {
   if n.look.words == said {
     return true
   }
-  for k in n.kids {
+  for k in n.kids() {
     if self.words_shown_in(k, said) {
       return true
     }
@@ -68,7 +68,7 @@ fn Tree::words_cut_in(self : Tree, at : Int) -> Bool {
   if self.words_cut_at(at) {
     return true
   }
-  for k in n.kids {
+  for k in n.kids() {
     if self.words_cut_in(k) {
       return true
     }

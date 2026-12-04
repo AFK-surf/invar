@@ -871,7 +871,7 @@ fn Tree::cut_applied(self : Tree, at : Int) -> Unit {
 /// What node `at` lays out (what it holds, and what a slot of it holds in its place) cut short given way along it or not,
 /// as it is a row or not (View::row).
 fn Tree::cuts_under(self : Tree, at : Int) -> Unit {
-  for k in self.nodes[at].kids {
+  for k in self.nodes[at].kids() {
     self.cut_applied(k)
     // (one line of words, in a column or not now)
     self.capped_applied(k)

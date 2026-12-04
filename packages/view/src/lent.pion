@@ -142,7 +142,7 @@ pub fn View::shown_across(self : View, but? : View) -> Option[(Double, Double)] 
   if !self.tree.held_from_root(self.at) || self.tree.out_at(self.at) {
     return Option::None
   }
-  for k in self.tree.nodes[self.at].kids {
+  for k in self.tree.nodes[self.at].kids() {
     __mbt_local_View__shown_across_walk_5(__mbt_cap_5_but, __mbt_cap_5_foot, __mbt_cap_5_hi, __mbt_cap_5_left, __mbt_cap_5_lo, __mbt_cap_5_right, __mbt_cap_5_self, __mbt_cap_5_top, k)
   }
   if hi.v < lo.v {
@@ -221,7 +221,7 @@ fn __mbt_local_View__shown_across_walk_5(__mbt_cap_5_but : Option[View], __mbt_c
     Some(b) if b.same(v) => return
     _ => ()
   }
-  for k in n.kids {
+  for k in n.kids() {
     __mbt_local_View__shown_across_walk_5(__mbt_cap_5_but, __mbt_cap_5_foot, __mbt_cap_5_hi, __mbt_cap_5_left, __mbt_cap_5_lo, __mbt_cap_5_right, __mbt_cap_5_self, __mbt_cap_5_top, k)
   }
   let shows = n.look.words != "" ||

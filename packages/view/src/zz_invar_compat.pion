@@ -425,6 +425,7 @@ pub fn View::on_leaving_while(self : View, f : () -> Unit) -> () -> Unit {
   }
   let key = n.life.drop_next
   n.set_drop_next(n.life.drop_next + 1)
+  self.tree.has_life_callbacks = true
   n.life_mut().leavings.push((key, f))
   let tree = self.tree
   let at = self.at
@@ -448,6 +449,7 @@ pub fn View::on_back_while(self : View, f : () -> Unit) -> () -> Unit {
   }
   let key = n.life.drop_next
   n.set_drop_next(n.life.drop_next + 1)
+  self.tree.has_life_callbacks = true
   n.life_mut().backs.push((key, f))
   let tree = self.tree
   let at = self.at

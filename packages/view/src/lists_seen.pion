@@ -209,7 +209,7 @@ fn Tree::come_set_out_in_cached(self : Tree, aux : PerfAux, ep : Int, at : Int, 
       }
     }
   }
-  for k in n.kids {
+  for k in n.kids() {
     let (c, kl) = self.come_set_out_in_cached(aux, ep, k, now)
     if c > out {
       out = c
@@ -300,7 +300,7 @@ pub fn Tree::rows_steady_seen(self : Tree, before : Double, now : Double, period
     while q >= 0 && q < self.nodes.length() {
       let p = self.nodes[q].parent
       if p >= 0 && p < self.nodes.length() {
-        let pkids = self.nodes[p].kids
+        let pkids = self.nodes[p].kids()
         if pkids.length() > 1 {
           for kid in pkids {
             if kid != q {
