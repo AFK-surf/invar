@@ -695,14 +695,10 @@ int32_t pion_host_atlas_put(int32_t x, int32_t y, int32_t w, int32_t h, const ui
   return ok;
 }
 
-void pion_host_glyphs_ahead(const int64_t *keys_slots, int32_t n) {
-  if (!keys_slots || n <= 0) return;
-  int32_t stack_keys[256];
-  int32_t *keys = n <= 256 ? stack_keys : (int32_t *)malloc((size_t)n * sizeof(int32_t));
-  if (!keys) return;
-  for (int32_t i = 0; i < n; i++) keys[i] = (int32_t)keys_slots[i];
+// `keys` is a Pion `FixedArray[Int]`'s data: 4-byte compact slots (SPEC.md, `fixed_array_data_ptr`).
+void pion_host_glyphs_ahead(int32_t *keys, int32_t n) {
+  if (!keys || n <= 0) return;
   mb_host_glyphs_ahead(keys, n);
-  if (keys != stack_keys) free(keys);
 }
 
 int32_t pion_host_face_add(int32_t face, const char *path, int64_t path_len, int32_t weight) {

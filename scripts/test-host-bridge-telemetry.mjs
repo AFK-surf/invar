@@ -20,12 +20,21 @@ const put = (s) => {
 
 let onFrameCb = null;
 let gpuMsAnswer = null;
+const glyphCalls = [];
+const shaderRunCalls = [];
 globalThis.__mbhost = {
   run(_title, onFrame) {
     onFrameCb = onFrame;
   },
   requestFrame() {},
   gpuMs: () => (gpuMsAnswer === null ? -1 : gpuMsAnswer),
+  glyph(key, _out) {
+    glyphCalls.push(key);
+  },
+  shaderRun(shaderId, targetId, pw, ph, uniforms, nu, tids, nt, flags) {
+    shaderRunCalls.push({ shaderId, targetId, pw, ph, uniforms: Array.from(uniforms), nu, tids: Array.from(tids), nt, flags });
+    return true;
+  },
 };
 
 let fakeNow = 1000;
@@ -84,6 +93,35 @@ try {
   assert.deepEqual(firstFrames, [6], "onFirstFrame recorded 6ms");
   assert.deepEqual(allFrames, [6, 6, 6, 6, 6], "onFrame recorded all 5 frames");
   assert.deepEqual(frameTimes, [6, 6, 6, 6, 6], "frameTimes kept all 5 durations");
+
+  // Packed 4-byte FixedArray[Int] stride regression checks placed flush against mem.buffer.byteLength
+  // so any 8-byte stride over-read throws RangeError immediately.
+  {
+    const keys = [0, 17, 42, (1 << 30) | 99, -1, 777];
+    const ptr = mem.buffer.byteLength - keys.length * 4;
+    const dv = new DataView(mem.buffer);
+    for (let i = 0; i < keys.length; i++) dv.setInt32(ptr + i * 4, keys[i], true);
+    bridge.mb_web_glyphs_ahead(BigInt(ptr), keys.length);
+    assert.deepEqual(
+      glyphCalls,
+      [0, 17, 42, (1 << 30) | 99, 777],
+      "mb_web_glyphs_ahead must read 4-byte i32 slots including key 0 and odd indices without over-read",
+    );
+    bridge.mb_web_glyphs_ahead(BigInt(ptr), 0);
+    bridge.mb_web_glyphs_ahead(0n, 4);
+    assert.equal(glyphCalls.length, 5, "mb_web_glyphs_ahead ignores zero count / null ptr");
+  }
+  {
+    const tids = [11, 22, 33, 44];
+    const ptr = mem.buffer.byteLength - tids.length * 4;
+    const dv = new DataView(mem.buffer);
+    for (let i = 0; i < tids.length; i++) dv.setInt32(ptr + i * 4, tids[i], true);
+    assert.equal(bridge.mb_web_shader_run(7, 9, 32, 32, 0n, 0, BigInt(ptr), 4, 0), 1);
+    assert.equal(bridge.mb_web_shader_run(7, 9, 32, 32, 0n, 0, BigInt(ptr), 8, 0), 1);
+    assert.equal(shaderRunCalls.length, 2);
+    assert.deepEqual(shaderRunCalls[0].tids, [11, 22, 33, 44]);
+    assert.deepEqual(shaderRunCalls[1].tids, [11, 22, 33, 44], "n_tex > 4 must clamp without over-read");
+  }
 } finally {
   performance.now = origPerfNow;
 }

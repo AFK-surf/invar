@@ -1164,11 +1164,12 @@ export function attachHostBridge(rt, perfHooks = {}) {
       const p = Number(keysPtr);
       const count = n | 0;
       if (!H || !H.glyph || !mem || !p || count <= 0) return;
+      // `keysPtr` is a Pion `FixedArray[Int]`'s data: 4-byte compact i32 slots (`fixed_array_data_ptr`).
       const dv = new DataView(mem.buffer);
       const tmp = new Float64Array(8);
       for (let i = 0; i < count; i++) {
-        const key = dv.getInt32(p + i * 8, true);
-        if (key > 0) H.glyph(key, tmp);
+        const key = dv.getInt32(p + i * 4, true);
+        if (key >= 0) H.glyph(key, tmp);
       }
     },
     mb_web_atlas_size(colour) {

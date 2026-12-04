@@ -283,6 +283,13 @@ PID_GROUPS=$!
   $CC -O2 -Wall -Wextra -Werror \
     -Ipackages/host/native packages/host/tests/mic_dsp_test.c -o "$OUT_DIR/mic_dsp_test" -lm
   "$OUT_DIR/mic_dsp_test"
+  echo "==> compat 4-byte FixedArray[Int] FFI stride (pion_mb_compat.c) guard-page test"
+  $CC -O1 -ffunction-sections -fdata-sections -Ipackages/host/compat -Ipackages/host/native \
+    -c packages/host/compat/pion_mb_compat.c -o "$OUT_DIR/compat_int32_stride_compat.o"
+  $CC -O1 -Wall -Wextra -Werror -ffunction-sections -fdata-sections -Wl,--gc-sections \
+    packages/host/tests/compat_int32_stride_test.c "$OUT_DIR/compat_int32_stride_compat.o" \
+    -o "$OUT_DIR/compat_int32_stride_test"
+  "$OUT_DIR/compat_int32_stride_test"
 ) > "$TEST_LOG_DIR/raw_premul_test.log" 2>&1 &
 PID_PREMUL=$!
 

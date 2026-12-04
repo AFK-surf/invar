@@ -1754,9 +1754,15 @@ test "native_host shape, text_key, and glyphs_ahead handle stack and heap paths 
   let k_long2 = hostapi::text_key(long_sample, 14.0, 400, 0)
   host_utf8_check(k_long >= 0 && k_long == k_long2, "long text_key must be stable non-negative")
 
-  // glyphs_ahead stack (<= 256) and heap (> 256) paths
-  let small_keys = FixedArray::make(8, k_short)
+  // glyphs_ahead small and large FixedArray[Int] batches (distinct shaped glyph keys at slot +3)
+  let small_keys = FixedArray::make(8, 0)
+  for i in 0..<8 {
+    small_keys[i] = big_buf[i * 4 + 3].to_int()
+  }
   hostapi::glyphs_ahead(small_keys, 8)
-  let large_keys = FixedArray::make(300, k_short)
+  let large_keys = FixedArray::make(300, 0)
+  for i in 0..<300 {
+    large_keys[i] = big_buf[(i % n_long) * 4 + 3].to_int()
+  }
   hostapi::glyphs_ahead(large_keys, 300)
 }
