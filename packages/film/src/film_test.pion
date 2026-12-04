@@ -2202,3 +2202,53 @@ test "film_custom_shader_f16_ping_pong_real_gpu_pixels" {
   // Bottom-left (0.1, 0.9): G~230 (proves top-left->bottom-right uv.y orientation!)
   film_check(blr >= 118 && blr <= 138 && blg >= 215 && blb <= 42, "BL uv.y mismatch: (\{blr},\{blg},\{blb})")
 }
+
+test "film_custom_shader_reads_every_input_texture" {
+  // Each of `invar_tex0`..`invar_tex3` must sample the input given in its slot (a Pion `FixedArray[Int]` hands the
+  // host 4-byte texture ids): four solid sources, one shader adding a different channel of each.
+  host::install()
+  let w = 80.0
+  let h = 40.0
+  let scale = 2.0
+  film_check(init_offscreen(w, h, scale), "init_offscreen")
+  let build = fn(root : view::View) -> Unit {
+    let solid = fn(r : Double, g : Double, b : Double) -> ui::ShaderTarget {
+      let sh = match ui::CustomShader::compile(ui::ShaderSource::portable("vec4 invar_frag(vec2 uv) { return vec4(invar_u(0).xyz, 1.0); }\n")) {
+        Some(s) => s
+        None => panic("solid shader compile failed")
+      }
+      let t = ui::ShaderTarget::new(16, 16)
+      film_check(sh.run(t, uniforms=[r, g, b, 0.0]), "solid source must draw")
+      t
+    }
+    let a = solid(0.25, 0.0, 0.0)
+    let b = solid(0.0, 0.5, 0.0)
+    let c = solid(0.0, 0.0, 0.75)
+    let d = solid(1.0, 1.0, 1.0)
+    let mix_src = ui::ShaderSource::portable(
+      "vec4 invar_frag(vec2 uv) {\n" +
+      "  return vec4(invar_tex0(uv).r, invar_tex1(uv).g, invar_tex2(uv).b, invar_tex3(uv).r * 0.5 + 0.5);\n" +
+      "}\n",
+    )
+    let mixer = match ui::CustomShader::compile(mix_src) {
+      Some(s) => s
+      None => panic("mix shader compile failed")
+    }
+    let out = ui::ShaderTarget::new(160, 80)
+    film_check(mixer.run(out, inputs=[a.texture_id(), b.texture_id(), c.texture_id(), d.texture_id()]), "mix must draw")
+    let _ = root.box(fn(img : view::View) -> Unit {
+      let _ = ui::shader_view(img.fill(), out)
+    })
+  }
+  let t = native_tester(build, w, h, scale, Option::None, false, -1, true, false, 0.0)
+  t.frame(ms=16.0)
+  let out_path = "/tmp/invar_film_shader_inputs_\{process_id()}.png"
+  film_check(snapshot_tester(t, w, h, scale, true, out_path, false, false), "inputs PNG must render")
+  t.dispose()
+  let px = decode_png_rgba(out_path, 160, 80)
+  let _ = remove_file(out_path)
+  let idx = (40 * 160 + 80) * 4
+  let (r, g, b) = (px[idx].to_int(), px[idx + 1].to_int(), px[idx + 2].to_int())
+  // r from tex0 (64), g from tex1 (128), b from tex2 (191), all opaque (tex3's red at 1 makes alpha 1)
+  film_check(r >= 54 && r <= 74 && g >= 118 && g <= 138 && b >= 181 && b <= 201, "each slot must read its own input: rgb=(\{r},\{g},\{b})")
+}

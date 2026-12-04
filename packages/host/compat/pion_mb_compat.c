@@ -455,14 +455,15 @@ int32_t pion_host_shader_create(int32_t id, const char *msl, int64_t msl_len, co
   return ok;
 }
 
+// `tex_ids` is a Pion `FixedArray[Int]`'s data: 4-byte compact slots (SPEC.md, `fixed_array_data_ptr`).
 int32_t pion_host_shader_run(int32_t shader_id, int32_t target_layer_id, int32_t pw, int32_t ph,
-                             const double *uniforms, int32_t n_uniforms, const int64_t *tex_slots, int32_t n_tex,
+                             const double *uniforms, int32_t n_uniforms, const int32_t *tex_ids, int32_t n_tex,
                              int32_t flags) {
   int32_t nt = n_tex > 4 ? 4 : (n_tex < 0 ? 0 : n_tex);
   int32_t tids[4] = {0, 0, 0, 0};
   if (nt > 0) {
-    if (!tex_slots) return 0;
-    for (int32_t i = 0; i < nt; i++) tids[i] = (int32_t)tex_slots[i];
+    if (!tex_ids) return 0;
+    for (int32_t i = 0; i < nt; i++) tids[i] = tex_ids[i];
   }
   return mb_host_shader_run(shader_id, target_layer_id, pw, ph, uniforms, n_uniforms, tids, nt, flags);
 }
