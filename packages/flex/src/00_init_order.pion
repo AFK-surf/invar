@@ -6,7 +6,7 @@
 // source_commit: 9c9da56e29dbdff213c7a3c8f038c166f5ee7bee
 // api_map_sha256: none
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 98e14214eea8d4b6e992ceb42cbb735240435886510623df61f1cd7e2b743a46
+// abi-sha256: d875e8c3694a3cb39912f31378e64902d8fcffffff9a2ab0e884fffb632ef6bf
 
 import "dmath"
 import "mbt_compat"
@@ -231,6 +231,17 @@ pub let LEN_WITHIN : Int = 3
 
 // origin: style.mbt:1202:1:30:30
 let no_pre : Array[Double] = []
+
+// INVAR-EXT: What a node keeps of its sizes when it keeps none (Node's `cache`, never written: size_node gives one
+// that keeps a size its own before writing it, a FixedArray of no length having no slot to write).
+let no_cache : FixedArray[Double] = []
+
+// INVAR-EXT: What a container's items have of a row that leaves out what it has not the room for (fit_flow's widths
+// and its flags) where it is no such row (never written: read only below its length, which is 0).
+let no_fit_main : Array[Double] = []
+
+// INVAR-EXT: (as no_fit_main, for fit_flow's flags)
+let no_fit_keep : Array[Bool] = []
 
 // origin: style.mbt:1273:1:28:28
 let children_gone : Node = Node::new()

@@ -6,7 +6,7 @@
 // source_commit: 9c9da56e29dbdff213c7a3c8f038c166f5ee7bee
 // api_map_sha256: none
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 98e14214eea8d4b6e992ceb42cbb735240435886510623df61f1cd7e2b743a46
+// abi-sha256: d875e8c3694a3cb39912f31378e64902d8fcffffff9a2ab0e884fffb632ef6bf
 
 import "mbt_compat"
 
@@ -161,10 +161,38 @@ pub struct Box {
 }
 
 ///|
-/// With `into`, fills that box in instead of making one.
-fn box_of(s : Style, cb_w : Double, cb_h : Double, into? : Option[Box]) -> Box {
-  let into = match into { Some(__mbt_v) => __mbt_v, None => Option::None }
+/// INVAR-EXT: a box made and filled in (box_fill); a node's own box is filled in again in place (box_for, layout_flex).
+fn box_of(s : Style, cb_w : Double, cb_h : Double) -> Box {
+  let o = Box::{
+    pad_l: 0.0,
+    pad_t: 0.0,
+    pad_r: 0.0,
+    pad_b: 0.0,
+    bor_l: 0.0,
+    bor_t: 0.0,
+    bor_r: 0.0,
+    bor_b: 0.0,
+    mar_l: 0.0,
+    mar_t: 0.0,
+    mar_r: 0.0,
+    mar_b: 0.0,
+    w: undef,
+    h: undef,
+    min_w: 0.0,
+    min_h: 0.0,
+    max_w: undef,
+    max_h: undef,
+    of_cb_w: false,
+    of_cb_h: false,
+    laid_grid: undef,
+  }
+  box_fill(o, s, cb_w, cb_h)
+  o
+}
 
+///|
+/// INVAR-EXT: box_of written into `o` (its `laid_grid` left as it is).
+fn box_fill(o : Box, s : Style, cb_w : Double, cb_h : Double) -> Unit {
   let pad_k = s.padding_left_k | s.padding_right_k | s.padding_top_k | s.padding_bottom_k
   let (pad_l, pad_r, pad_t, pad_b) = if pad_k == 0 {
     (0.0, 0.0, 0.0, 0.0)
@@ -240,54 +268,26 @@ fn box_of(s : Style, cb_w : Double, cb_h : Double, into? : Option[Box]) -> Box {
       s.margin_top_k == LEN_PCT ||
       s.margin_bottom_k == LEN_PCT))
   let of_cb_h = ((s.height_k | s.min_height_k | s.max_height_k) & 2) != 0
-  match into {
-    Some(o) => {
-      o.pad_l = pad_l
-      o.pad_t = pad_t
-      o.pad_r = pad_r
-      o.pad_b = pad_b
-      o.bor_l = bor_l
-      o.bor_t = bor_t
-      o.bor_r = bor_r
-      o.bor_b = bor_b
-      o.mar_l = mar_l
-      o.mar_t = mar_t
-      o.mar_r = mar_r
-      o.mar_b = mar_b
-      o.w = w
-      o.h = h
-      o.min_w = min_w
-      o.min_h = min_h
-      o.max_w = max_w
-      o.max_h = max_h
-      o.of_cb_w = of_cb_w
-      o.of_cb_h = of_cb_h
-      o
-    }
-    Option::None => Box::{
-      pad_l: pad_l,
-      pad_t: pad_t,
-      pad_r: pad_r,
-      pad_b: pad_b,
-      bor_l: bor_l,
-      bor_t: bor_t,
-      bor_r: bor_r,
-      bor_b: bor_b,
-      mar_l: mar_l,
-      mar_t: mar_t,
-      mar_r: mar_r,
-      mar_b: mar_b,
-      w: w,
-      h: h,
-      min_w: min_w,
-      min_h: min_h,
-      max_w: max_w,
-      max_h: max_h,
-      of_cb_w: of_cb_w,
-      of_cb_h: of_cb_h,
-      laid_grid: undef,
-    }
-  }
+  o.pad_l = pad_l
+  o.pad_t = pad_t
+  o.pad_r = pad_r
+  o.pad_b = pad_b
+  o.bor_l = bor_l
+  o.bor_t = bor_t
+  o.bor_r = bor_r
+  o.bor_b = bor_b
+  o.mar_l = mar_l
+  o.mar_t = mar_t
+  o.mar_r = mar_r
+  o.mar_b = mar_b
+  o.w = w
+  o.h = h
+  o.min_w = min_w
+  o.min_h = min_h
+  o.max_w = max_w
+  o.max_h = max_h
+  o.of_cb_w = of_cb_w
+  o.of_cb_h = of_cb_h
 }
 
 ///|
@@ -303,15 +303,25 @@ fn box_of(s : Style, cb_w : Double, cb_h : Double, into? : Option[Box]) -> Box {
 /// parent's, so an item holding it sees no other.
 fn box_for(node : Node, cb_w : Double, cb_h : Double) -> Box {
   touch(node)
-  match node.box_memo {
-    Some(b) if node.box_ver == node.style.ver && (!b.of_cb_w || same(node.box_cbw, cb_w)) && (!b.of_cb_h || same(node.box_cbh, cb_h)) => return b
-    _ => ()
+  let s = node.style
+  // INVAR-EXT: a box it has filled in again in place, no Option made for it again (one made only for its first)
+  let b = match node.box_memo {
+    Some(b) => {
+      if node.box_ver == s.ver && (!b.of_cb_w || same(node.box_cbw, cb_w)) && (!b.of_cb_h || same(node.box_cbh, cb_h)) {
+        return b
+      }
+      box_fill(b, s, cb_w, cb_h)
+      b
+    }
+    Option::None => {
+      let b = box_of(s, cb_w, cb_h)
+      node.box_memo = Some(b)
+      b
+    }
   }
-  let b = box_of(node.style, cb_w, cb_h, into=node.box_memo)
   node.box_cbw = cb_w
   node.box_cbh = cb_h
-  node.box_memo = Some(b)
-  node.box_ver = node.style.ver
+  node.box_ver = s.ver
   b
 }
 
@@ -1195,7 +1205,25 @@ fn Pool::add(self : Pool, at : Int, al : Align) -> Int {
 /// below the count.
 fn Pool::grow(self : Pool) -> Unit {
   let k = self.count
-  let n = if k < 8 { 16 } else { k * 2 }
+  self.grow_to(if k < 8 { 16 } else { k * 2 })
+}
+
+///|
+/// INVAR-EXT: Room for `n` items at least, before any is added (layout_flex, as many as its container's flow holds):
+/// none of its arrays made again while they are added, so they are read once for all of them.
+fn Pool::reserve(self : Pool, n : Int) -> Unit {
+  let cur = self.flags.length()
+  if cur < n {
+    // (at least twice what it had, as Pool::grow: a flow one longer each layout is not made again each time)
+    let doubled = if cur < 8 { 16 } else { cur * 2 }
+    self.grow_to(if n > doubled { n } else { doubled })
+  }
+}
+
+///|
+/// INVAR-EXT: Room for `n` items (more than it has), those it has kept: Pool::grow's arrays at a size given.
+fn Pool::grow_to(self : Pool, n : Int) -> Unit {
+  let k = self.count
   let f = Array::make(n * ITEM, 0.0)
   for i in 0..<(k * ITEM) {
     f[i] = self.f[i]
@@ -1374,12 +1402,18 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
   let flow = flow_children(node)
   // a row that leaves out what it has not the room for (Style's `drop`), as it is in this room
   let all = flow
-  let (flow, fit_fixed, fit_no_shrink) = if s.one_of && row {
-    (first_fit(flow, if known(avail_main) { avail_main } else { 1.0e9 }, cb_w, cb_h), [], [])
+  // INVAR-EXT: (no row that leaves out what it has not the room for: nothing made for it, the shared empty arrays)
+  let mut fit_fixed = no_fit_main
+  let mut fit_no_shrink = no_fit_keep
+  let flow = if s.one_of && row {
+    first_fit(flow, if known(avail_main) { avail_main } else { 1.0e9 }, cb_w, cb_h)
   } else if s.fits && row && known(avail_main) {
-    fit_flow(flow, avail_main, gap_main, cb_w, cb_h)
+    let (kept, fixed, no_shrink) = fit_flow(flow, avail_main, gap_main, cb_w, cb_h)
+    fit_fixed = fixed
+    fit_no_shrink = no_shrink
+    kept
   } else {
-    (flow, [], [])
+    flow
   }
   let init_flow_len = flow.length()
   let init_spill_gen = spill_gen.v
@@ -1414,6 +1448,9 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
   // there, Style's gone_empty)
   let mut gone_cut = 0.0
   let fw = if fast {
+    // INVAR-EXT: (room for all of them first, as below: its arrays read once)
+    pool.reserve(flow.length())
+    let f = pool.f
     for j, c in flow {
       let cs = c.style
       if cs.position == PositionType::Absolute {
@@ -1423,17 +1460,13 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
       // (on a line: the measure that put it there writes none, and one left out as it was laid before is not now)
       c.line = 0
       // (pool.add written out: called from here too, it is not inlined
-      // where every container's items are set up)
+      // where every container's items are set up; its room reserved above)
       let k = pool.count
-      if k >= pool.flags.length() {
-        pool.grow()
-      }
       { pool.at[k] = j }
       { pool.aligns[k] = Align::Auto }
       pool.count = k + 1
       let i = k * ITEM
       let p = 6 + k * 4
-      let f = pool.f
       { f[i + MAIN] = pre[p] }
       { f[i + CROSS] = pre[p + 1] }
       { f[i + MAIN_POS] = pre[p + 2] }
@@ -1463,6 +1496,9 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
     let mut any_fits = false
     // (an item on its way along this row: Style's come_across, its gap below)
     let mut comes_across = false
+    // INVAR-EXT: (room for all of them first: the pool's numbers read once, not again for each item)
+    pool.reserve(flow.length())
+    let f = pool.f
     for j, c in flow {
       let cs = c.style
       if cs.position == PositionType::Absolute {
@@ -1480,11 +1516,20 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
           c.pre_gen = -1
         }
       }
+      // INVAR-EXT: (filled in again in place: no Option made for it but its first, as box_for)
       let cb = match c.box_memo {
-        Some(memo) if c.box_ver == cs.ver && (!memo.of_cb_w || same(c.box_cbw, cb_w)) && (!memo.of_cb_h || same(c.box_cbh, cb_h)) =>
-        memo
-        _ => {
-          let nb = box_of(cs, cb_w, cb_h, into=c.box_memo)
+        Some(memo) =>
+        if c.box_ver == cs.ver && (!memo.of_cb_w || same(c.box_cbw, cb_w)) && (!memo.of_cb_h || same(c.box_cbh, cb_h)) {
+          memo
+        } else {
+          box_fill(memo, cs, cb_w, cb_h)
+          c.box_cbw = cb_w
+          c.box_cbh = cb_h
+          c.box_ver = cs.ver
+          memo
+        }
+        Option::None => {
+          let nb = box_of(cs, cb_w, cb_h)
           c.box_cbw = cb_w
           c.box_cbh = cb_h
           c.box_memo = Some(nb)
@@ -1502,7 +1547,6 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
         cs.margin_left_k == LEN_AUTO || cs.margin_right_k == LEN_AUTO
       }
       let k = pool.add(j, al)
-      let f = pool.f
       let i = k * ITEM
       let stretch = al == Align::Stretch && !known(cross_style) && !auto_cross_margin
       let mut fl = 0
@@ -1697,7 +1741,6 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
       { f[i + DECLARED] = if known(declared) && !known(cs.come_now) { fmax(declared, pb_main) } else { undef } }
     }
     // (no more items: their numbers stay where they are)
-    let f = pool.f
     let flags = pool.flags
     let count = pool.count
     let at = pool.at
@@ -1728,14 +1771,12 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
         }
       }
     }
-    let gap_before : Array[Double] = if comes {
-      let gb = pool.gap_before
+    // INVAR-EXT: (the pool's own, as long as its items: read and written only where one comes or goes)
+    let gap_before = pool.gap_before
+    if comes {
       for k in 0..<count {
-        gb[k] = gap_main
+        gap_before[k] = gap_main
       }
-      gb
-    } else {
-      []
     }
     // lines
     let lines = pool.lines
