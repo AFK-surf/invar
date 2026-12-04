@@ -1,5 +1,6 @@
 // INVAR-EXT: Invar-specific headless extensions kept out of generated files.
 
+import "mbt_compat"
 import "signals"
 import "view"
 
@@ -40,5 +41,202 @@ pub fn window_tooltip_group(v : view::View) -> TooltipGroup[Int] {
       let _ = root.lends(window_tooltip_group_key, g)
       g
     }
+  }
+}
+
+// INVAR-EXT: visual tree order helpers for roving focus and composite entry lists.
+fn view_attached(v : view::View) -> Bool {
+  let root_id = v.tree.root().id()
+  v.id() != root_id && v.tree.holds(root_id, v.id())
+}
+
+fn view_drawn_after(a : view::View, b : view::View) -> Bool {
+  if !physical_equal(a.tree, b.tree) {
+    return false
+  }
+  let a_in = view_attached(a)
+  let b_in = view_attached(b)
+  if a_in && b_in {
+    a.tree.drawn_later(a.id(), b.id())
+  } else {
+    !a_in && b_in
+  }
+}
+
+fn insert_last_by_tree_order[T](arr : Array[T], node_of : (T) -> view::View) -> Unit {
+  let n = arr.length()
+  if n <= 1 {
+    return
+  }
+  if !view_drawn_after(node_of(arr[n - 2]), node_of(arr[n - 1])) {
+    return
+  }
+  sort_views_by_tree_order(arr, node_of)
+}
+
+fn sort_views_by_tree_order[T](arr : Array[T], node_of : (T) -> view::View) -> Unit {
+  let n = arr.length()
+  if n <= 1 {
+    return
+  }
+  let tree = node_of(arr[0]).tree
+  let mut same_tree = true
+  let ids : Array[view::NodeId] = Array::make(n, node_of(arr[0]).id())
+  for let mut i = 1; i < n; i = i + 1 {
+    let v = node_of(arr[i])
+    if !physical_equal(v.tree, tree) {
+      same_tree = false
+      break
+    }
+    ids[i] = v.id()
+  }
+  if !same_tree {
+    for let mut i = 1; i < n; i = i + 1 {
+      let cur = arr[i]
+      let cur_node = node_of(cur)
+      let mut j = i
+      while j > 0 && view_drawn_after(node_of(arr[j - 1]), cur_node) {
+        arr[j] = arr[j - 1]
+        j = j - 1
+      }
+      if j != i {
+        arr[j] = cur
+      }
+    }
+    return
+  }
+  let ranks = tree.visual_ranks(ids)
+  let mut sorted = true
+  let mut prev_r = if ranks[0] < 0 { 2147483647 } else { ranks[0] }
+  for let mut i = 1; i < n; i = i + 1 {
+    let r = if ranks[i] < 0 { 2147483647 } else { ranks[i] }
+    if r < prev_r {
+      sorted = false
+      break
+    }
+    prev_r = r
+  }
+  if sorted {
+    return
+  }
+  let order : Array[Int] = Array::make(n, 0)
+  for let mut i = 0; i < n; i = i + 1 {
+    order[i] = i
+  }
+  mbt_compat::arr_sort_by(order, fn(a, b) {
+    let ra = if ranks[a] < 0 { 2147483647 } else { ranks[a] }
+    let rb = if ranks[b] < 0 { 2147483647 } else { ranks[b] }
+    if ra != rb {
+      mbt_compat::int_compare(ra, rb)
+    } else {
+      mbt_compat::int_compare(a, b)
+    }
+  })
+  let snap = arr.copy()
+  for let mut i = 0; i < n; i = i + 1 {
+    arr[i] = snap[order[i]]
+  }
+}
+
+fn earliest_view_by_tree_order(nodes : Array[view::View]) -> Option[view::View] {
+  let n = nodes.length()
+  if n == 0 {
+    return Option::None
+  }
+  if n == 1 {
+    return Some(nodes[0])
+  }
+  let tree = nodes[0].tree
+  let mut same_tree = true
+  let ids : Array[view::NodeId] = Array::make(n, nodes[0].id())
+  for let mut i = 1; i < n; i = i + 1 {
+    if !physical_equal(nodes[i].tree, tree) {
+      same_tree = false
+      break
+    }
+    ids[i] = nodes[i].id()
+  }
+  if !same_tree {
+    let mut best = nodes[0]
+    for let mut i = 1; i < n; i = i + 1 {
+      if view_drawn_after(best, nodes[i]) {
+        best = nodes[i]
+      }
+    }
+    return Some(best)
+  }
+  let ranks = tree.visual_ranks(ids)
+  let mut best_idx = 0
+  let mut best_r = if ranks[0] < 0 { 2147483647 } else { ranks[0] }
+  for let mut i = 1; i < n; i = i + 1 {
+    let r = if ranks[i] < 0 { 2147483647 } else { ranks[i] }
+    if r < best_r {
+      best_r = r
+      best_idx = i
+    }
+  }
+  Some(nodes[best_idx])
+}
+
+// INVAR-EXT: subscribe to ancestor slot/root order/park revisions for items, deduplicating consecutive siblings.
+fn track_views_slot_order[T](arr : Array[T], node_of : (T) -> view::View) -> Unit {
+  let mut last_parent : Option[view::NodeId] = Option::None
+  for let mut i = 0; i < arr.length(); i = i + 1 {
+    let v = node_of(arr[i])
+    match v.parent() {
+      Some(p) => {
+        let pid = p.id()
+        if last_parent == Some(pid) {
+          continue
+        }
+        last_parent = Some(pid)
+        v.tree.track_order_of(v.id())
+      }
+      Option::None => v.tree.track_order_of(v.id())
+    }
+  }
+}
+
+// INVAR-EXT: shared per-group Computed[Option[NodeId]] for Tab-stop resolution (reused by both
+// RovingFocus and RadioGroup via its private `rove` handle); disposed when the last member unmounts.
+let rove_stop_cache : Array[(RovingFocus, signals::Computed[Option[view::NodeId]])] = []
+
+fn opt_node_id_eq(a : Option[view::NodeId], b : Option[view::NodeId]) -> Bool {
+  match (a, b) {
+    (Option::None, Option::None) => true
+    (Some(x), Some(y)) => x == y
+    _ => false
+  }
+}
+
+fn rove_stop_cached_with(rf : RovingFocus, compute : (Option[Option[view::NodeId]]) -> Option[view::NodeId]) -> Option[view::NodeId] {
+  for let mut i = 0; i < rove_stop_cache.length(); i = i + 1 {
+    if physical_equal(rove_stop_cache[i].0, rf) {
+      return rove_stop_cache[i].1.get()
+    }
+  }
+  let depth = signals::push_owner(Option::None)
+  let c = signals::computed_by(compute, same=opt_node_id_eq)
+  signals::pop_owner(depth)
+  rove_stop_cache.push((rf, c))
+  c.get()
+}
+
+fn rove_stop_cached(rf : RovingFocus) -> Option[view::NodeId] {
+  rove_stop_cached_with(rf, fn(_) { rf.stop_at() })
+}
+
+fn rove_stop_cache_drop(rf : RovingFocus) -> Unit {
+  let mut i = 0
+  while i < rove_stop_cache.length() {
+    if physical_equal(rove_stop_cache[i].0, rf) {
+      let (_, c) = mbt_compat::arr_remove(rove_stop_cache, i)
+      c.dispose()
+      if rove_stop_cache.is_empty() {
+        mbt_compat::arr_shrink_to_fit(rove_stop_cache)
+      }
+      return
+    }
+    i = i + 1
   }
 }
