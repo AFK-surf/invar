@@ -490,6 +490,7 @@ struct PerspectiveAt {
 
 let perspective_nodes : mbt_compat::OrderedMap[Int, mbt_compat::OrderedMap[view::NodeId, PerspectiveNodeState]] = mbt_compat::ordered_map_new()
 let perspective_strip_nodes : mbt_compat::OrderedMap[Int, mbt_compat::OrderedMap[view::NodeId, PerspectiveStripsState]] = mbt_compat::ordered_map_new()
+let perspective_strips_rev : mbt_compat::Ref[Int] = mbt_compat::ref_new(0)
 let perspective_live_layers : mbt_compat::OrderedMap[Int, Int] = mbt_compat::ordered_map_new()
 let perspective_next_id : mbt_compat::Ref[Int] = mbt_compat::ref_new(2097152)
 
@@ -559,7 +560,10 @@ pub fn perspective_live_count() -> Int {
 /// (called on `reset_globals`, `Tester::end_run`, and `images_reset`).
 fn perspective_clear_all() -> Unit {
   perspective_nodes.clear()
-  perspective_strip_nodes.clear()
+  if !perspective_strip_nodes.is_empty() {
+    perspective_strip_nodes.clear()
+    perspective_strips_rev.v = perspective_strips_rev.v + 1
+  }
   if perspective_live_layers.is_empty() {
     return
   }
@@ -631,6 +635,9 @@ fn perspective_clear_window(wid : Int) -> Unit {
           }
           for nid in rm {
             bucket.remove(nid)
+          }
+          if !rm.is_empty() {
+            perspective_strips_rev.v = perspective_strips_rev.v + 1
           }
           if bucket.is_empty() {
             empty_trees.push(tid)
@@ -767,11 +774,15 @@ pub fn perspective_strips(
   }
   let st = PerspectiveStripsState::{ wid, draw }
   bucket.set(nid, st)
+  perspective_strips_rev.v = perspective_strips_rev.v + 1
   let _ = v.owns(fn() {
     match perspective_strip_nodes.get(tid) {
       Some(b) => {
         match b.get(nid) {
-          Some(cur) if physical_equal(cur, st) => b.remove(nid)
+          Some(cur) if physical_equal(cur, st) => {
+            b.remove(nid)
+            perspective_strips_rev.v = perspective_strips_rev.v + 1
+          }
           _ => ()
         }
         if b.is_empty() {
