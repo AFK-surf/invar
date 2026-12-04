@@ -426,14 +426,17 @@ jobs:
             PID_AG_GEN=$!
             nice -n 10 bash scripts/test-ci-install-linux-deps.sh > "$AG_LOGS/ci-apt-test.log" 2>&1 &
             PID_AG_APT=$!
+            nice -n 10 bash scripts/check-android-host.sh --static-only > "$AG_LOGS/android-static.log" 2>&1 &
+            PID_AG_AND=$!
             nice -n 10 python3 scripts/invar audit --json --require-reactive > "$CI_JSON_DIR/audit.json" 2> "$AG_LOGS/audit.err" &
             PID_AG_AUD=$!
             AG_FAIL=0
             wait "$PID_AG_DOC" || AG_FAIL=1
             wait "$PID_AG_GEN" || AG_FAIL=1
             wait "$PID_AG_APT" || AG_FAIL=1
+            wait "$PID_AG_AND" || AG_FAIL=1
             wait "$PID_AG_AUD" || AG_FAIL=1
-            cat "$AG_LOGS/doctor.log" "$AG_LOGS/check-gen.log" "$AG_LOGS/ci-apt-test.log" "$AG_LOGS/audit.err"
+            cat "$AG_LOGS/doctor.log" "$AG_LOGS/check-gen.log" "$AG_LOGS/ci-apt-test.log" "$AG_LOGS/android-static.log" "$AG_LOGS/audit.err"
             exit "$AG_FAIL"
           ) > "${{ runner.temp }}/ci-logs/audit-gen.log" 2>&1 &
           PID_AUDIT=$!; track_pid "$PID_AUDIT"
@@ -1077,13 +1080,16 @@ jobs:
             PID_AG_GEN=$!
             nice -n 10 bash scripts/test-ci-install-linux-deps.sh > "$AG_LOGS/ci-apt-test.log" 2>&1 &
             PID_AG_APT=$!
+            nice -n 10 bash scripts/check-android-host.sh --static-only > "$AG_LOGS/android-static.log" 2>&1 &
+            PID_AG_AND=$!
             nice -n 10 python3 scripts/invar audit --json --require-reactive > "$CI_JSON_DIR/audit.json" 2> "$AG_LOGS/audit.err" &
             PID_AG_AUD=$!
             AG_FAIL=0
             wait "$PID_AG_GEN" || AG_FAIL=1
             wait "$PID_AG_APT" || AG_FAIL=1
+            wait "$PID_AG_AND" || AG_FAIL=1
             wait "$PID_AG_AUD" || AG_FAIL=1
-            cat "$AG_LOGS/check-gen.log" "$AG_LOGS/ci-apt-test.log" "$AG_LOGS/audit.err"
+            cat "$AG_LOGS/check-gen.log" "$AG_LOGS/ci-apt-test.log" "$AG_LOGS/android-static.log" "$AG_LOGS/audit.err"
             exit "$AG_FAIL"
           ) > "${{ runner.temp }}/ci-logs/audit-gen.log" 2>&1 &
           PID_AUDIT=$!; track_pid "$PID_AUDIT"

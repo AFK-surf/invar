@@ -271,6 +271,20 @@ PID_GROUPS=$!
   $CC -O2 -Wall -Wextra -Werror \
     -Ipackages/host/native packages/host/tests/hotkey_and_single_instance_test.c -o "$OUT_DIR/hotkey_and_single_instance_test"
   "$OUT_DIR/hotkey_and_single_instance_test"
+  echo "==> Linux single-instance D-Bus lifecycle (linux_life.h) E2E test"
+  $CC -O2 -Wall -Wextra -Werror -Wno-unused-function \
+    -Ipackages/host/compat -Ipackages/host/native $(pkg-config --cflags gtk4) \
+    packages/host/tests/linux_single_instance_test.c -o "$OUT_DIR/linux_single_instance_test" \
+    $(pkg-config --libs gtk4)
+  if command -v dbus-run-session >/dev/null 2>&1; then
+    env -u MBUI_APP_ID -u MBUI_NO_SINGLE_INSTANCE -u MBUI_SINGLE_INSTANCE -u MBUI_WINDOW \
+      dbus-run-session -- "$OUT_DIR/linux_single_instance_test"
+  elif [ "${CI:-}" = "true" ] || [ "${INVAR_REQUIRE_DBUS:-0}" = "1" ]; then
+    echo "ERROR: dbus-run-session not found in CI / INVAR_REQUIRE_DBUS=1" >&2
+    exit 1
+  else
+    echo "  SKIP: dbus-run-session not found on this machine"
+  fi
 ) > "$TEST_LOG_DIR/raw_premul_test.log" 2>&1 &
 PID_PREMUL=$!
 
