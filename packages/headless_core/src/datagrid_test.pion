@@ -280,7 +280,7 @@ test "datagrid: SingleRow, MultiRow, Escape clear, and 1M-row O(1) select_all sc
   g.set_row_count(0)
   dg_assert(dg_int_eq(g.selected_rows(), []) && g.active_cell() is None, "empty grid cleared")
 
-  // 1,000,000-row virtual MultiRow: O(1) select_all, O(log |ex|) toggle & viewport checks.
+  // 1,000,000-row virtual MultiRow: O(1) select_all & Shift-range, O(log |diff|) toggle, and lazy-load growth safety.
   let big = DataGridCore::new(1000000, 12, selection_mode=GridSelectionMode::MultiRow)
   big.select_all()
   dg_assert(big.selected_row_count() == 1000000, "1M rows selected in O(1)")
@@ -289,8 +289,37 @@ test "datagrid: SingleRow, MultiRow, Escape clear, and 1M-row O(1) select_all sc
   dg_assert(big.selected_row_count() == 999999 && !big.is_row_selected(500000) && big.is_row_selected(500001), "1M single exclusion")
   dg_assert(big.toggle_row(500000), "toggle 500000 back on")
   dg_assert(big.selected_row_count() == 1000000, "back to 1M")
+  // Growing row_count (lazy-load / infinite scroll) MUST NOT auto-select newly appended rows!
+  big.set_row_count(1000050)
+  dg_assert(big.selected_row_count() == 1000000 && !big.is_row_selected(1000000) && !big.is_row_selected(1000049), "select_all does not capture appended rows")
+  // Toggling an appended row outside the snapshotted range works in O(1)/O(log |inc|).
+  dg_assert(big.toggle_row(1000025) && big.selected_row_count() == 1000001 && big.is_row_selected(1000025), "toggle appended row on")
+  dg_assert(!big.toggle_row(1000025) && big.selected_row_count() == 1000000, "toggle appended row off")
   big.set_row_count(250000)
   dg_assert(big.selected_row_count() == 250000 && !big.is_row_selected(250000), "1M shrunk cleanly")
+
+  // Verify all three full-selection paths (select_all, Shift 0..2, Ctrl 0,1,2) never auto-select appended rows on growth.
+  let g_all = DataGridCore::new(3, 2, selection_mode=GridSelectionMode::MultiRow)
+  g_all.select_all()
+  g_all.set_row_count(6)
+  dg_assert(g_all.selected_row_count() == 3 && !g_all.is_row_selected(5) && dg_int_eq(g_all.selected_rows(), [0, 1, 2]), "select_all growth safe")
+
+  let g_shift = DataGridCore::new(3, 2, selection_mode=GridSelectionMode::MultiRow)
+  let _ = g_shift.select_row(0)
+  let _ = g_shift.select_row(2, shift=true)
+  g_shift.set_row_count(6)
+  dg_assert(g_shift.selected_row_count() == 3 && !g_shift.is_row_selected(5) && dg_int_eq(g_shift.selected_rows(), [0, 1, 2]), "Shift full-range growth safe")
+
+  let g_ctrl = DataGridCore::new(3, 2, selection_mode=GridSelectionMode::MultiRow)
+  let _ = g_ctrl.select_row(0, toggle=true)
+  let _ = g_ctrl.select_row(1, toggle=true)
+  let _ = g_ctrl.select_row(2, toggle=true)
+  g_ctrl.set_row_count(6)
+  dg_assert(g_ctrl.selected_row_count() == 3 && !g_ctrl.is_row_selected(5) && dg_int_eq(g_ctrl.selected_rows(), [0, 1, 2]), "Ctrl full-toggle growth safe")
+
+  // Shift-select with no prior anchor selects only the clicked row (does NOT fall back to anchor 0).
+  let g_no_anc = DataGridCore::new(6, 2, selection_mode=GridSelectionMode::MultiRow)
+  dg_assert(dg_int_eq(g_no_anc.select_row(3, shift=true), [3]), "Shift with no anchor selects only row 3")
 }
 
 test "datagrid: inline cell edit lifecycle, normalization, and key interception" {
@@ -350,6 +379,7 @@ test "datagrid: column pinning/visibility col_id remapping, dedup, sanitize, and
     cell_editable_by_id=fn(r : Int, cid : String) -> Bool { !(r == 0 && cid == "name") },
   )
   dg_assert(g.columns().length() == 5, "duplicate col_id deduplicated")
+  dg_assert(g.columns()[2].max_width == 120.0 && g.resize_column("score", 500.0) == 120.0, "max_width < min_width clamped to min_width")
   dg_assert(g.col_count() == 4, "4 visible cols")
   dg_assert(g.pinned_left_width() == 80.0, "pinned left width")
   dg_assert(g.pinned_right_width() == 90.0, "pinned_right_width excludes hidden right column")
@@ -388,7 +418,7 @@ test "datagrid: column pinning/visibility col_id remapping, dedup, sanitize, and
   dg_assert(g.col_count() == 1 && g.editing() is None && g.cell_range() is None, "hiding edited/selected col clears both")
   dg_assert(g.set_column_visible("id", true) && g.set_column_visible("name", true) && g.set_column_visible("score", true), "restore cols")
 
-  // Remap cancels edit when cell_editable index predicate becomes false at the new display index.
+  // Remap cancels edit when cell_editable index predicate OR cell_editable_by_id becomes false on remap.
   let idx_g = DataGridCore::with_columns(
     3,
     [GridColumnSpec::new("a"), GridColumnSpec::new("b")],
@@ -397,6 +427,30 @@ test "datagrid: column pinning/visibility col_id remapping, dedup, sanitize, and
   dg_assert(idx_g.start_edit(0, 1, "val"), "edit b@1")
   dg_assert(idx_g.set_column_pin("b", GridPin::Left), "pin b to col 0 where idx predicate forbids edit")
   dg_assert(idx_g.editing() is None, "remap re-checked cell_editable and cancelled edit")
+
+  let allow_b = ref_new(true)
+  let id_g = DataGridCore::with_columns(
+    3,
+    [GridColumnSpec::new("a"), GridColumnSpec::new("b")],
+    cell_editable_by_id=fn(_r : Int, cid : String) -> Bool { cid != "b" || allow_b.v },
+  )
+  dg_assert(id_g.start_edit(0, 1, "val"), "edit b@1 while allowed")
+  allow_b.v = false
+  dg_assert(id_g.set_column_pin("b", GridPin::Left), "pin b after by_id permission revoked")
+  dg_assert(id_g.editing() is None, "remap re-checked cell_editable_by_id and cancelled edit")
+
+  // Splitting a multi-column selection via pinning MUST NEVER expand selection over unselected columns!
+  let split_g = DataGridCore::with_columns(
+    3,
+    [GridColumnSpec::new("a"), GridColumnSpec::new("b"), GridColumnSpec::new("c"), GridColumnSpec::new("d")],
+  )
+  let _ = split_g.select_cell_range(GridCell::new(0, 0), GridCell::new(2, 1)) // a..b (6 cells), active=(2,1) (b)
+  dg_assert(split_g.set_column_pin("b", GridPin::Right), "pin b to right -> [a, c, d, b]")
+  // Unselected c (col 1) and d (col 2) MUST NOT become selected!
+  dg_assert(!split_g.is_cell_selected(0, 1) && !split_g.is_cell_selected(0, 2), "intervening c,d stay unselected")
+  dg_assert(split_g.active_cell() == Some(GridCell::new(2, 3)), "active follows b to col 3")
+  dg_assert(split_g.cell_range() == Some(GridRange::single(GridCell::new(2, 3))), "non-contiguous range collapses to active cell")
+  dg_assert(split_g.selection_anchor() == Some(GridCell::new(2, 3)), "anchor aligns to active cell")
 
   // Sorting: non-sortable column ignored; single-column replaces; multi-column stacks priorities.
   dg_assert(g.toggle_sort("actions").length() == 0, "non-sortable ignored")
