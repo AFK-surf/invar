@@ -2374,9 +2374,11 @@ fn shape(text : String, size : Double, weight : Int, style? : Int, spacing? : Do
       shapes.set(text, s)
       text_cache.shaped = text_cache.shaped + 1
       // its glyphs not drawn yet: drawn ahead unless this frame draws them (glyphs_ahead)
-      for k in keys {
-        if k >= 0 && text_cache.fresh.length() < glyphs_ahead_most && !glyph_drawn_any_sub(k) {
-          text_cache.fresh.push(k)
+      if hostapi::glyphs_ahead_able() {
+        for k in keys {
+          if k >= 0 && text_cache.fresh.length() < glyphs_ahead_most && !glyph_drawn_any_sub(k) {
+            text_cache.fresh.push(k)
+          }
         }
       }
       s
@@ -2581,7 +2583,7 @@ fn ahead_origin_same(a : Double, b : Double, sc : Double) -> Bool {
 /// does not (centred, or at a padding of no whole pixels) has its glyphs at another phase, drawn on the frame's thread
 /// as before. Returns `true` when every cluster was processed without hitting the `glyphs_ahead_most` truncation cap.
 fn laid_ahead(keys : Array[Int], x : (Int) -> Double) -> Bool {
-  if paint_phase.v == 1 && paint_ahead_able() {
+  if !hostapi::glyphs_ahead_able() || (paint_phase.v == 1 && paint_ahead_able()) {
     return false
   }
   let sc = g().scale
@@ -2716,6 +2718,21 @@ fn glyphs_laid_flush() -> Unit {
 fn glyphs_ahead() -> Unit {
   let fresh = text_cache.fresh
   let laid = glyphs_laid
+  if !hostapi::glyphs_ahead_able() {
+    if !fresh.is_empty() {
+      fresh.clear()
+    }
+    if !laid.is_empty() {
+      laid.clear()
+    }
+    if !glyphs_ahead_laid_keys.is_empty() {
+      glyphs_ahead_laid_keys.clear()
+    }
+    if !glyphs_ahead_laid_bases.is_empty() {
+      glyphs_ahead_laid_bases.clear()
+    }
+    return
+  }
   if fresh.is_empty() && laid.is_empty() {
     if !glyphs_ahead_laid_keys.is_empty() {
       glyphs_ahead_laid_keys.clear()

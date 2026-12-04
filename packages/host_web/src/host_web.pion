@@ -134,7 +134,6 @@ extern "C" fn mb_web_text_key(
 ) -> Int = "mb_web_text_key"
 extern "C" fn mb_web_glyph(key : Int, out : Ptr) -> Unit = "mb_web_glyph"
 extern "C" fn mb_web_glyph_put(key : Int, x : Int, y : Int) -> Unit = "mb_web_glyph_put"
-extern "C" fn mb_web_glyphs_ahead(keys : Ptr, n : Int) -> Unit = "mb_web_glyphs_ahead"
 extern "C" fn mb_web_atlas_size(colour : Int) -> Int = "mb_web_atlas_size"
 extern "C" fn mb_web_atlas_generation() -> Int = "mb_web_atlas_generation"
 extern "C" fn mb_web_atlas_pages_most(colour : Int) -> Int = "mb_web_atlas_pages_most"
@@ -528,12 +527,8 @@ pub fn web_host() -> hostapi::Host {
   h.glyph_put = fn(key : Int, x : Int, y : Int) -> Unit {
     mb_web_glyph_put(key, x, y)
   }
-  h.glyphs_ahead = fn(keys : FixedArray[Int], n : Int) -> Unit {
-    let count = if n < keys.length() { n } else { keys.length() }
-    if count > 0 {
-      mb_web_glyphs_ahead(array_data_ptr(keys), count)
-    }
-  }
+  // Web has no background glyph rasterizer thread (`glyphs_ahead_able` stays false); keep `h.glyphs_ahead`
+  // at hostapi's default no-op so direct callers do not cross the Wasm/JS boundary.
   h.atlas_size = fn(colour : Bool) -> Int {
     mb_web_atlas_size(if colour { 1 } else { 0 })
   }
