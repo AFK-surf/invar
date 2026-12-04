@@ -775,7 +775,13 @@ pub fn perspective_strips(
   let st = PerspectiveStripsState::{ wid, draw }
   bucket.set(nid, st)
   perspective_strips_rev.v = perspective_strips_rev.v + 1
-  ride_let_go_all()
+  // Invalidate only the retained rows holding this node rather than flushing the whole window.
+  ride_let_go(nid)
+  let mut up = v.parent()
+  while up is Some(p) {
+    ride_let_go(p.id())
+    up = p.parent()
+  }
   paint_watch_of().touch()
   h_frame_owed()
   let _ = v.owns(fn() {
@@ -785,7 +791,6 @@ pub fn perspective_strips(
           Some(cur) if physical_equal(cur, st) => {
             b.remove(nid)
             perspective_strips_rev.v = perspective_strips_rev.v + 1
-            ride_let_go_all()
             paint_watch_of().touch()
             h_frame_owed()
           }
