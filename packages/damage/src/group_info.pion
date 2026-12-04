@@ -406,14 +406,27 @@ fn Damage::bands_changed(
   any[0]
 }
 
-/// Whether the pieces of shapes after `seg_a` of `a` and after `seg_b` of `b` are all the same.
-fn same_tail(a : FixedArray[Double], seg_a : Int, count_a : Int, b : FixedArray[Double], seg_b : Int, count_b : Int) -> Bool {
+/// Whether the pieces after the shapes (from `seg_a` of `count_a` in `a`, `seg_b` of `count_b` in `b`) are all the same,
+/// those of `b` alike in number to those of `a` but not to the bit put in `moved` (pair_diff).
+fn same_tail_into(
+  a : FixedArray[Double],
+  seg_a : Int,
+  count_a : Int,
+  b : FixedArray[Double],
+  seg_b : Int,
+  count_b : Int,
+  moved : Array[Int],
+) -> Bool {
   if count_a - seg_a != count_b - seg_b {
     return false
   }
   for i in 0..<(count_a - seg_a) {
-    if !same_pair(a, seg_a + i, b, seg_b + i) {
+    let d = pair_diff(a, seg_a + i, b, seg_b + i)
+    if d >= 0 {
       return false
+    }
+    if d == -3 {
+      moved.push(seg_b + i)
     }
   }
   true

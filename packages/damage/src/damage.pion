@@ -132,14 +132,27 @@ fn copy_ints(a : Array[Int]) -> Array[Int] {
   a.copy()
 }
 
+/// Shell sort gaps, ascending: Ciura's, then each about 2.25 times the last.
+let ciura_gaps : FixedArray[Int] = [
+  1, 4, 10, 23, 57, 132, 301, 701, 1750, 3937, 8858, 19930, 44842, 100894, 227011, 510774, 1149241, 2585792, 5818032,
+  13090572, 29453787, 66271020, 149109795, 335497038, 754868335, 1698453753,
+]
+
+let ciura_most : Int = 26
+
+/// Sorts `a` ascending in place: Shell sort on Ciura's gaps (no recursion, no allocation; about n^1.3 compares where
+/// halving gaps go to n^2 on unlucky input). Any sort of Int64 keys gives the same array, so callers see no change.
 fn sort_i64s(a : Array[Int64]) -> Unit {
   let n = a.length()
   if n <= 1 {
     return
   }
-  // Shell sort: O(n log^2 n) worst case, zero recursion/alloc
-  let mut gap = n / 2
-  while gap > 0 {
+  let mut g = 0
+  while g + 1 < ciura_most && ciura_gaps[g + 1] < n {
+    g += 1
+  }
+  while g >= 0 {
+    let gap = ciura_gaps[g]
     for i in gap..<n {
       let key = a[i]
       let mut j = i
@@ -149,7 +162,7 @@ fn sort_i64s(a : Array[Int64]) -> Unit {
       }
       a[j] = key
     }
-    gap = gap / 2
+    g -= 1
   }
 }
 
@@ -230,6 +243,13 @@ pub struct Damage {
   scratch_in_b : Array[Int]
   scratch_ra : Array[Int64]
   scratch_rb : Array[Int64]
+  /// The units of the frame Damage::changed compared last (each with the kept frame's of its place, seg == seg_old)
+  /// whose numbers, or bits, differ from the kept frame's. Where `diff_whole` it holds every one of them and the rest
+  /// are the same to the bit: Damage::keep copies those alone.
+  scratch_diff : Array[Int]
+  mut diff_whole : Bool
+  /// Whether the pair Damage::changed compared last is alike in number but not to the bit (pair_diff's `-3`).
+  mut bits_moved : Bool
 }
 
 /// Nothing presented yet: the next frame is drawn whole.
@@ -296,6 +316,9 @@ pub fn Damage::new() -> Damage {
     scratch_in_b: [],
     scratch_ra: [],
     scratch_rb: [],
+    scratch_diff: [],
+    diff_whole: false,
+    bits_moved: false,
   }
 }
 
@@ -349,6 +372,7 @@ pub fn Damage::next(
   self.step_far = 0.0
   self.step_ink = 0.0
   self.step_known = track_step && same_frame && known_arr.length() == 0 && !light_changed
+  self.diff_whole = false
   let out = if same_frame {
     self.changed(inst, count, w, h, known_arr, light_changed)
   } else {
@@ -378,24 +402,38 @@ pub fn Damage::group_drop(self : Damage, id : Int) -> Unit {
 
 /// The frame `inst` (`count` instances, headers among them) as its units.
 fn Damage::units_of(self : Damage, inst : FixedArray[Double], count : Int) -> (FixedArray[Double], Int) {
+  let mut e = 0
+  let mut off = 5
+  while e < count && inst[off] != 13.0 {
+    e += 1
+    off += inst_size
+  }
+  // (no header in it: its units are its instances, read where they are, nothing copied; Damage::keep copies what it
+  // keeps of them, so nothing of the caller's is held past the frame)
+  if e >= count {
+    return (inst, count)
+  }
   if self.units.length() < count * inst_size {
     self.units = make_doubles(count * inst_size * 2, 0.0)
   }
   let u = self.units
+  let heads_at = self.heads_at
   let mut k = 0
   let mut n = 0
   while k < count {
-    let mut e = k
-    let mut off = k * inst_size + 5
-    while e < count && inst[off] != 13.0 {
-      e += 1
-      off += inst_size
+    if k > 0 {
+      e = k
+      off = k * inst_size + 5
+      while e < count && inst[off] != 13.0 {
+        e += 1
+        off += inst_size
+      }
     }
     let run = if e < count { e - k + 1 } else { e - k }
     blit_doubles(inst, k * inst_size, u, n * inst_size, run * inst_size)
     n += run
     if e < count {
-      self.heads_at.push((e, n - 1))
+      heads_at.push((e, n - 1))
       // (a header stands for itself at least, and no more than the frame has left, as the renderers draw it out)
       let raw_span = inst[off + 9].to_int()
       let span = if raw_span < 1 { 1 } else { raw_span }
@@ -662,10 +700,24 @@ fn Damage::keep(
   grouped~ : Bool = false,
 ) -> Unit {
   let len = count * inst_size
-  if self.prev.length() < len {
-    self.prev = make_doubles(len * 2, 0.0)
+  if self.diff_whole && count == self.n && self.prev.length() >= len {
+    // (every unit whose numbers differ from the kept frame's is known: those alone copied, the rest are the same)
+    let prev = self.prev
+    for k in self.scratch_diff {
+      blit_doubles(inst, k * inst_size, prev, k * inst_size, inst_size)
+    }
+  } else if physical_equal(inst, self.units) {
+    // (the frame's units, Damage::units_of's own: kept as they are, the kept frame's buffer theirs for the next)
+    let was = self.prev
+    self.prev = self.units
+    self.units = was
+  } else {
+    if self.prev.length() < len {
+      self.prev = make_doubles(len * 2, 0.0)
+    }
+    blit_doubles(inst, 0, self.prev, 0, len)
   }
-  blit_doubles(inst, 0, self.prev, 0, len)
+  self.diff_whole = false
   let was_hash = self.prev_hash
   let was_at = self.prev_at
   self.prev_hash = self.cur_hash
@@ -1080,10 +1132,18 @@ fn Damage::pair_step_from(
 
 /// Compare instance `ka` of `a` and `kb` of `b`, returning `-1` when all 60 numbers match or the 8-slot chunk offset
 /// (`0, 8, 16, ..., 56`) of the first differing chunk.
+fn same_pair_diff(a : FixedArray[Double], ka : Int, b : FixedArray[Double], kb : Int) -> Int {
+  let d = pair_diff(a, ka, b, kb)
+  if d == -3 { -1 } else { d }
+}
+
+/// As same_pair_diff, but `-3` where all 60 numbers match while some are not the same to the bit (`0.0` and `-0.0`):
+/// alike to every comparison, though a copy of one is not the other (Damage::keep).
 /// Kept as a compact 4-slot loop (`60 = 15 * 4`, zero tail branch): fully unrolling all 60 indexed checks emits >2 KB
 /// of bounds-checked Wasm bytecode that blows past V8's inlining/tiering threshold (3.2x–3.8x hover/idle regression on
-/// Wasm32) and also hurts native I-cache footprint.
-fn same_pair_diff(a : FixedArray[Double], ka : Int, b : FixedArray[Double], kb : Int) -> Int {
+/// Wasm32) and also hurts native I-cache footprint. Each 4 are compared by their bits first: the same bits and none of
+/// them NaN (their sum is not) is the same number; anything else is compared as numbers, as before.
+fn pair_diff(a : FixedArray[Double], ka : Int, b : FixedArray[Double], kb : Int) -> Int {
   let oa = ka * inst_size
   let ob = kb * inst_size
   guard oa >= 0 && ob >= 0 && oa + inst_size <= a.length() && ob + inst_size <= b.length() else {
@@ -1092,17 +1152,33 @@ fn same_pair_diff(a : FixedArray[Double], ka : Int, b : FixedArray[Double], kb :
   let end = oa + inst_size
   let mut ia = oa
   let mut ib = ob
+  let mut bits_differ = false
   while ia < end {
-    if a[ia] != b[ib] ||
-      a[ia + 1] != b[ib + 1] ||
-      a[ia + 2] != b[ib + 2] ||
-      a[ia + 3] != b[ib + 3] {
-      return (ia - oa) & -8
+    let a0 = a[ia]
+    let a1 = a[ia + 1]
+    let a2 = a[ia + 2]
+    let a3 = a[ia + 3]
+    let b0 = b[ib]
+    let b1 = b[ib + 1]
+    let b2 = b[ib + 2]
+    let b3 = b[ib + 3]
+    let x = (a0.to_bits() ^ b0.to_bits()) |
+      (a1.to_bits() ^ b1.to_bits()) |
+      (a2.to_bits() ^ b2.to_bits()) |
+      (a3.to_bits() ^ b3.to_bits())
+    let sum = a0 + a1 + (a2 + a3)
+    if x != 0L || sum != sum {
+      if a0 != b0 || a1 != b1 || a2 != b2 || a3 != b3 {
+        return (ia - oa) & -8
+      }
+      if x != 0L {
+        bits_differ = true
+      }
     }
     ia = ia + 4
     ib = ib + 4
   }
-  -1
+  if bits_differ { -3 } else { -1 }
 }
 
 fn same_pair(a : FixedArray[Double], ka : Int, b : FixedArray[Double], kb : Int) -> Bool {
@@ -1250,26 +1326,36 @@ fn inst_hash(a : FixedArray[Double], k : Int) -> Int64 {
   (h ^ h3) * prime
 }
 
-fn Damage::hash_at(self : Damage, prev : Bool, inst : FixedArray[Double], k : Int) -> Int64 {
-  let stamp = if prev { self.prev_stamp } else { self.stamp }
-  if prev {
-    if k >= self.prev_at.length() {
-      self.prev_at = grown_at(self.prev_at, k)
-      self.prev_hash = grown_hash(self.prev_hash, k)
-    }
-  } else if k >= self.cur_at.length() {
-    self.cur_at = grown_at(self.cur_at, k)
-    self.cur_hash = grown_hash(self.cur_hash, k)
+/// The hashes (inst_hash) of instances `from` to `from + n` of `inst`, the kept frame's where `prev`, into `out` (emptied
+/// first): each worked out once a frame and kept for the next (`prev_hash`/`cur_hash` by `prev_at`/`cur_at` stamps).
+fn Damage::hashes_into(self : Damage, prev : Bool, inst : FixedArray[Double], from : Int, n : Int, out : Array[Int64]) -> Unit {
+  out.clear()
+  if n <= 0 {
+    return
   }
+  let last = from + n - 1
+  if prev {
+    if last >= self.prev_at.length() {
+      self.prev_at = grown_at(self.prev_at, last)
+      self.prev_hash = grown_hash(self.prev_hash, last)
+    }
+  } else if last >= self.cur_at.length() {
+    self.cur_at = grown_at(self.cur_at, last)
+    self.cur_hash = grown_hash(self.cur_hash, last)
+  }
+  let stamp = if prev { self.prev_stamp } else { self.stamp }
   let at = if prev { self.prev_at } else { self.cur_at }
   let hs = if prev { self.prev_hash } else { self.cur_hash }
-  if at[k] == stamp {
-    return hs[k]
+  for k in from..=last {
+    if at[k] == stamp {
+      out.push(hs[k])
+    } else {
+      let h = inst_hash(inst, k)
+      hs[k] = h
+      at[k] = stamp
+      out.push(h)
+    }
   }
-  let h = inst_hash(inst, k)
-  hs[k] = h
-  at[k] = stamp
-  h
 }
 
 fn grown_at(a : Array[Int], k : Int) -> Array[Int] {
@@ -1596,18 +1682,22 @@ fn Damage::changed(
   self.seg_now = seg
   let seg_old = if self.kept_seg >= 0 { self.kept_seg } else { pieces_from(prev, n_old) }
   let whole : Array[Bool] = [false]
-  // (the pieces of shapes all the same: no header's bands asked)
-  let tail_same = same_tail(prev, seg_old, n_old, inst, seg, count)
+  // (the pieces of shapes all the same: no header's bands asked; those alike in number but not to the bit are noted
+  // for Damage::keep, which copies them)
+  let diffs = self.scratch_diff
+  diffs.clear()
+  let tail_same = same_tail_into(prev, seg_old, n_old, inst, seg, count, diffs)
   let same_diff = fn(k_old : Int, k : Int) -> Int {
     let o = k * inst_size
     let t = inst[o + 20]
     if t >= stream_tex_base && t < view_tex_base {
       return 0
     }
-    let diff = same_pair_diff(prev, k_old, inst, k)
+    let diff = pair_diff(prev, k_old, inst, k)
     if diff >= 0 {
       return diff
     }
+    self.bits_moved = diff == -3
     let kind = inst[o + 5]
     if kind == 13.0 {
       if self.group_same(prev, k_old) &&
@@ -1676,11 +1766,18 @@ fn Damage::changed(
       if whole[0] {
         break
       }
+      self.bits_moved = false
       let diff = same_diff(k, k)
+      // (alike in number but not to the bit: Damage::keep copies it too)
+      if diff >= 0 || self.bits_moved {
+        diffs.push(k)
+      }
       if diff != -2 {
         changed(k, k, diff)
       }
     }
+    // (all compared, and the pieces after them the same: Damage::keep need copy only those that differ)
+    self.diff_whole = !whole[0] && tail_same && count == n_old
   } else {
     let least = if seg < seg_old { seg } else { seg_old }
     let mut head = 0
@@ -1694,15 +1791,9 @@ fn Damage::changed(
     let n_a = seg_old - tail - head
     let n_b = seg - tail - head
     let ha = self.scratch_ha
-    ha.clear()
-    for i in 0..<n_a {
-      ha.push(self.hash_at(true, prev, head + i))
-    }
+    self.hashes_into(true, prev, head, n_a, ha)
     let hb = self.scratch_hb
-    hb.clear()
-    for i in 0..<n_b {
-      hb.push(self.hash_at(false, inst, head + i))
-    }
+    self.hashes_into(false, inst, head, n_b, hb)
     let sa = self.scratch_sa
     sa.clear()
     for i in 0..<n_a {
@@ -2083,6 +2174,9 @@ fn Damage::clone_state(self : Damage) -> Damage {
     scratch_in_b: [],
     scratch_ra: [],
     scratch_rb: [],
+    scratch_diff: [],
+    diff_whole: false,
+    bits_moved: false,
   }
 }
 

@@ -1,0 +1,363 @@
+// Perf-93 tests for `packages/damage`:
+// - `sort_i64s` (Shell sort on Ciura's gaps) sorts like a plain insertion sort for sizes 0..3000, duplicates and
+//   Int64 extremes.
+// - `pair_diff` compares by bits first yet answers as numbers: every single-slot change, `0.0` against `-0.0` (alike:
+//   `-3`, `same_pair_diff` `-1`), NaN of the same bits (a change), infinities.
+// - `Damage::keep` copying only the units that differ leaves the kept frame equal to the frame to the bit, `-0.0`
+//   included, frame after frame; a frame without headers compared where it is (`units_of`) is never kept by reference.
+// - `Damage::shown_put` copying runs of shown units gives what copying them one by one gives.
+// - `Damage::hashes_into` gives `inst_hash` of each.
+
+fn d93_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    halt::saying("perf93_damage_test: " + msg, loc="perf93_damage_test.pion")
+  }
+}
+
+struct D93Rng {
+  mut s : Int64
+}
+
+fn D93Rng::next(self : D93Rng) -> Int {
+  self.s = self.s * 6364136223846793005L + 1442695040888963407L
+  ((self.s >> 33) & 0x7FFFFFFFL).to_int()
+}
+
+fn D93Rng::below(self : D93Rng, n : Int) -> Int {
+  if n <= 0 { 0 } else { self.next() % n }
+}
+
+fn d93_bits_same(a : FixedArray[Double], oa : Int, b : FixedArray[Double], ob : Int, len : Int) -> Bool {
+  for i in 0..<len {
+    if a[oa + i].to_bits() != b[ob + i].to_bits() {
+      return false
+    }
+  }
+  true
+}
+
+fn d93_insertion_sorted(a : Array[Int64]) -> Array[Int64] {
+  let b : Array[Int64] = []
+  for x in a {
+    b.push(x)
+  }
+  for i in 1..<b.length() {
+    let key = b[i]
+    let mut j = i
+    while j > 0 && b[j - 1] > key {
+      b[j] = b[j - 1]
+      j -= 1
+    }
+    b[j] = key
+  }
+  b
+}
+
+test "perf93: sort_i64s sorts like insertion sort across sizes, duplicates and extremes" {
+  let r = D93Rng::{ s: 93L }
+  let sizes = [0, 1, 2, 3, 4, 5, 9, 10, 11, 23, 24, 57, 58, 131, 132, 133, 300, 301, 302, 701, 1000, 1750, 3000]
+  for n in sizes {
+    for shape in 0..<4 {
+      let a : Array[Int64] = []
+      for i in 0..<n {
+        let v = if shape == 0 {
+          (r.next().to_int64() << 33) ^ r.next().to_int64()
+        } else if shape == 1 {
+          r.below(7).to_int64() - 3L
+        } else if shape == 2 {
+          (n - i).to_int64()
+        } else if i % 3 == 0 {
+          0x7FFFFFFFFFFFFFFFL
+        } else if i % 3 == 1 {
+          -0x7FFFFFFFFFFFFFFFL - 1L
+        } else {
+          r.next().to_int64() - 0x40000000L
+        }
+        a.push(v)
+      }
+      let want = d93_insertion_sorted(a)
+      sort_i64s(a)
+      d93_check(a.length() == want.length(), "length kept at n=" + n.to_string())
+      for i in 0..<n {
+        d93_check(a[i] == want[i], "sorted at n=" + n.to_string() + " shape " + shape.to_string() + " i " + i.to_string())
+      }
+    }
+  }
+}
+
+test "perf93: pair_diff answers as numbers while comparing bits first" {
+  let a = make_doubles(2 * 60, 0.0)
+  for j in 0..<60 {
+    a[j] = (j * 7 % 13).to_double() - 4.0
+  }
+  let b = make_doubles(3 * 60, 0.0)
+  blit_doubles(a, 0, b, 120, 60)
+  d93_check(pair_diff(a, 0, b, 2) == -1, "same numbers, same bits: -1")
+  d93_check(same_pair_diff(a, 0, b, 2) == -1, "same: -1")
+  for j in 0..<60 {
+    let was = b[120 + j]
+    b[120 + j] = was + 0.5
+    d93_check(pair_diff(a, 0, b, 2) == (j & -8), "slot " + j.to_string() + " in its chunk")
+    d93_check(same_pair_diff(a, 0, b, 2) == (j & -8), "slot " + j.to_string() + " same_pair_diff")
+    b[120 + j] = was
+  }
+  // (0.0 and -0.0: alike in number, not in bits)
+  let z = make_doubles(60, 0.0)
+  let nz = make_doubles(60, 0.0)
+  for j in 0..<60 {
+    let s = j * 11 % 60
+    nz[s] = -0.0
+    d93_check(pair_diff(z, 0, nz, 0) == -3, "-0.0 at " + s.to_string() + " is -3")
+    d93_check(same_pair_diff(z, 0, nz, 0) == -1, "-0.0 at " + s.to_string() + " is the same")
+    d93_check(same_pair(z, 0, nz, 0), "-0.0 same_pair")
+    nz[s] = 0.0
+  }
+  // (NaN of the same bits: never the same, as numbers)
+  let nan = 0.0 / 0.0
+  for j in [0, 7, 8, 33, 59] {
+    let p = make_doubles(60, 1.0)
+    let q = make_doubles(60, 1.0)
+    p[j] = nan
+    q[j] = nan
+    d93_check(p[j].to_bits() == q[j].to_bits(), "NaN of the same bits")
+    d93_check(pair_diff(p, 0, q, 0) == (j & -8), "NaN at " + j.to_string() + " differs")
+    // (a NaN and -0.0 in one chunk: the NaN's chunk still answered)
+    q[j ^ 1] = -0.0
+    p[j ^ 1] = 0.0
+    d93_check(pair_diff(p, 0, q, 0) == (j & -8), "NaN beside -0.0 at " + j.to_string())
+  }
+  // (infinities: the same where they are; their sum NaN sends the chunk to numbers, still the same)
+  let inf = 1.0 / 0.0
+  let p = make_doubles(60, 2.0)
+  let q = make_doubles(60, 2.0)
+  p[12] = inf
+  q[12] = inf
+  p[13] = -inf
+  q[13] = -inf
+  d93_check(pair_diff(p, 0, q, 0) == -1, "inf and -inf the same")
+  q[14] = -0.0
+  p[14] = 0.0
+  d93_check(pair_diff(p, 0, q, 0) == -3, "inf, -inf and -0.0: alike in number")
+  q[15] = 3.0
+  d93_check(pair_diff(p, 0, q, 0) == 8, "a change beside them")
+}
+
+/// A page of `rows` rows (a card and a glyph run each) under a solid bar, and `heads` headers of group 7 (room 3).
+fn d93_page(rows : Int, heads : Int) -> FixedArray[Double] {
+  let n = 1 + rows * 2 + heads * 3 + 1
+  let a = make_doubles(n * 60, 0.0)
+  let mut k = 0
+  let put = fn(x : Double, y : Double, w : Double, h : Double, kind : Int, alpha : Double) {
+    let o = k * 60
+    a[o] = x
+    a[o + 1] = y
+    a[o + 2] = w
+    a[o + 3] = h
+    a[o + 5] = kind.to_double()
+    a[o + 8] = 0.5
+    a[o + 11] = alpha
+    a[o + 18] = 400.0
+    a[o + 19] = 800.0
+    k += 1
+  }
+  put(0.0, 0.0, 400.0, 800.0, 0, 1.0)
+  for i in 0..<rows {
+    put(10.0, 20.0 + (i * 13 % 700).to_double(), 380.0, 12.0, 0, 0.9)
+    put(14.0, 22.0 + (i * 13 % 700).to_double(), 90.0, 8.0, 1, 1.0)
+  }
+  for i in 0..<heads {
+    let o = k * 60
+    a[o + 1] = (i * 40).to_double()
+    a[o + 5] = 13.0
+    a[o + 12] = 7.0
+    a[o + 14] = 3.0
+    // (its room: junk the renderers draw over)
+    for j in 0..<120 {
+      a[o + 60 + j] = 5.0
+    }
+    k += 3
+  }
+  put(0.0, 0.0, 400.0, 150.0, 0, 1.0)
+  a
+}
+
+/// Where Damage::next kept the frame (it told of a change), the kept frame is the frame to the bit; where it told of none
+/// it keeps what it had, alike in number.
+fn d93_kept_is(d : Damage, frame : FixedArray[Double], count : Int, grouped : Bool, kept : Bool, msg : String) -> Unit {
+  // (the kept frame is the frame's units: the frame itself where no header is in it)
+  let (u, n) = if grouped {
+    let e = Damage::new()
+    e.units_of(frame, count)
+  } else {
+    (frame, count)
+  }
+  d93_check(d.n == n, msg + ": kept count")
+  if kept {
+    d93_check(d93_bits_same(d.prev, 0, u, 0, n * 60), msg + ": kept frame the same to the bit")
+  } else {
+    for k in 0..<n {
+      d93_check(same_pair(d.prev, k, u, k), msg + ": kept frame alike in number")
+    }
+  }
+}
+
+test "perf93: Damage::keep copying only what differs keeps the frame to the bit, -0.0 included" {
+  for grouped in [false, true] {
+    let heads = if grouped { 4 } else { 0 }
+    let a = d93_page(40, heads)
+    let count = a.length() / 60
+    let d = Damage::new()
+    let g = d93_page(3, 0)
+    d.group_set(7, g, 3)
+    let _ = d.next(a, count, 400.0, 800.0, 2.0, 1.0, 1.0, 1.0, groups=grouped)
+    d93_kept_is(d, a, count, grouped, true, "first")
+    let r = D93Rng::{ s: if grouped { 11L } else { 12L } }
+    let mut told = 0
+    for step in 0..<300 {
+      let c = r.below(5)
+      let k = 1 + r.below(count - 2)
+      let o = k * 60
+      if a[o + 5] == 13.0 && c != 4 {
+        // (a header moved)
+        a[o + 1] += 1.0
+      } else if c == 0 {
+        a[o + 8] = if a[o + 8] == 0.5 { 0.25 } else { 0.5 }
+      } else if c == 1 {
+        // (alike in number, another sign: the keep must still take it)
+        let j = 20 + r.below(40)
+        a[o + j] = if a[o + j].to_bits() == 0L { -0.0 } else { 0.0 }
+      } else if c == 2 {
+        a[o + 1] += 0.5
+      } else if c == 3 {
+        // (every zero of one instance turned)
+        for j in 24..<60 {
+          if a[o + j] == 0.0 {
+            a[o + j] = -a[o + j]
+          }
+        }
+      }
+      let parts = d.next(a, count, 400.0, 800.0, 2.0, 1.0, 1.0, 1.0, groups=grouped)
+      let kept = parts.length() > 0
+      if kept {
+        told += 1
+      }
+      d93_kept_is(d, a, count, grouped, kept, "step " + step.to_string() + " grouped " + grouped.to_string())
+      match d.last_frame() {
+        Some((lf, ln, _, _, _, _, _, _)) => {
+          d93_check(ln == count, "last_frame count")
+          if !grouped && kept {
+            d93_check(d93_bits_same(lf, 0, a, 0, count * 60), "last_frame to the bit")
+          }
+        }
+        None => d93_check(false, "a frame was kept")
+      }
+    }
+    d93_check(told > 100, "most steps told of a change: " + told.to_string())
+  }
+}
+
+test "perf93: a frame without headers compared where it is is copied, never held, across buffer reuse" {
+  let a = d93_page(30, 0)
+  let count = a.length() / 60
+  let d = Damage::new()
+  let (u, n) = d.units_of(a, count)
+  d93_check(physical_equal(u, a) && n == count, "no header: the frame itself, nothing copied")
+  d93_check(d.heads_at.length() == 0, "no headers noted")
+  let first = d.next(a, count, 400.0, 800.0, 2.0, 1.0, 1.0, 1.0, groups=true)
+  d93_check(first.length() == 1 && first[0].2 < 0.0, "first whole")
+  d93_check(!physical_equal(d.prev, a), "the kept frame is a copy")
+  // (the caller's buffer written over in place: what was kept stays as it was)
+  let row = 7 * 60
+  let was = a[row + 1]
+  a[row + 1] = was + 100.0
+  d93_check(d.prev[row + 1] == was, "the kept frame does not move with the caller's buffer")
+  let parts = d.next(a, count, 400.0, 800.0, 2.0, 1.0, 1.0, 1.0, groups=true)
+  d93_check(parts.length() > 0, "the change is seen")
+  d93_check(d.prev[row + 1] == was + 100.0, "and kept")
+  // (the same buffer again unchanged: nothing)
+  d93_check(d.next(a, count, 400.0, 800.0, 2.0, 1.0, 1.0, 1.0, groups=true).length() == 0, "unchanged: nothing")
+  // (a header in it now: its units copied out, the frame not held)
+  let b = d93_page(30, 2)
+  let bc = b.length() / 60
+  let (ub, nb) = d.units_of(b, bc)
+  d93_check(!physical_equal(ub, b) && nb == bc - 4, "headers: compacted into units")
+}
+
+fn d93_shown_ref(d : Damage, inst : FixedArray[Double]) -> (FixedArray[Double], Int) {
+  let out = make_doubles(d.occ_count * 60, 0.0)
+  let mut n = 0
+  for v in 0..<d.occ_units {
+    if d.hidden[v] {
+      continue
+    }
+    let at = d.unit_at[v]
+    let end = if v + 1 < d.occ_units { d.unit_at[v + 1] } else { d.occ_pieces }
+    blit_doubles(inst, at * 60, out, n * 60, (end - at) * 60)
+    n += end - at
+  }
+  blit_doubles(inst, d.occ_pieces * 60, out, n * 60, (d.occ_count - d.occ_pieces) * 60)
+  (out, n + d.occ_count - d.occ_pieces)
+}
+
+test "perf93: shown_put copying runs of shown units matches copying them one by one" {
+  for heads in [0, 3] {
+    for rows in [1, 2, 5, 40, 120] {
+      let a = d93_page(rows, heads)
+      let count = a.length() / 60
+      let d = Damage::new()
+      d.group_set(7, d93_page(2, 0), 3)
+      let (shown, n) = d.occlude(a, count, 400.0, 800.0)
+      let (want, wn) = d93_shown_ref(d, a)
+      d93_check(n == wn, "shown count rows " + rows.to_string() + " heads " + heads.to_string())
+      d93_check(d93_bits_same(shown, 0, want, 0, n * 60), "shown the same rows " + rows.to_string())
+      if d.occ_hid > 0 {
+        for v in 0..<d.occ_units {
+          if !d.hidden[v] {
+            let at = d.unit_at[v]
+            d93_check(d93_bits_same(shown, d.shown_at[v] * 60, a, at * 60, 60), "shown_at of unit " + v.to_string())
+          }
+        }
+      }
+    }
+  }
+}
+
+test "perf93: hashes_into gives inst_hash of each, cached across frames and grown on demand" {
+  let a = d93_page(50, 0)
+  let count = a.length() / 60
+  let d = Damage::new()
+  let out : Array[Int64] = []
+  for from in [0, 3, 50] {
+    d.hashes_into(false, a, from, count - from, out)
+    d93_check(out.length() == count - from, "length")
+    for i in 0..<out.length() {
+      d93_check(out[i] == inst_hash(a, from + i), "hash " + (from + i).to_string())
+    }
+  }
+  d.hashes_into(true, a, 0, 0, out)
+  d93_check(out.length() == 0, "none asked: none")
+}
+
+test "perf93: a grouped frame kept whole takes its units' buffer, and the next frame's units never write the kept one" {
+  let a = d93_page(60, 3)
+  let b = d93_page(60, 3)
+  // (b another page of the same count: every row elsewhere)
+  let count = a.length() / 60
+  for k in 1..<(count - 1) {
+    if b[k * 60 + 5] != 13.0 && b[k * 60 + 5] < 12.0 {
+      b[k * 60 + 1] += 37.0
+    }
+  }
+  let d = Damage::new()
+  d.group_set(7, d93_page(2, 0), 3)
+  for step in 0..<6 {
+    let f = if step % 2 == 0 { a } else { b }
+    let parts = d.next(f, count, 400.0, 800.0, 2.0, 1.0, 1.0, 1.0, groups=true)
+    d93_check(parts.length() > 0, "a page switched is told, step " + step.to_string())
+    d93_check(!physical_equal(d.prev, d.units), "the kept frame and the units are two buffers")
+    d93_kept_is(d, f, count, true, true, "switch step " + step.to_string())
+    // (the same page again: nothing, and what is kept is still that page)
+    d93_check(d.next(f, count, 400.0, 800.0, 2.0, 1.0, 1.0, 1.0, groups=true).length() == 0, "again: nothing")
+    d93_kept_is(d, f, count, true, false, "again step " + step.to_string())
+  }
+}

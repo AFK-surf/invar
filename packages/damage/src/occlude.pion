@@ -33,6 +33,11 @@ pub fn Damage::occlude(
     self.head_said = make_doubles(count * 6, 0.0)
     self.shown_at = make_ints(count * 2, -1)
   }
+  // (held in locals: a field read per instance is a count taken and given back on each)
+  let unit_at = self.unit_at
+  let hidden = self.hidden
+  let layered_at = self.layered
+  let head_said = self.head_said
   self.occ_ok = false
   self.occ_count = count
   self.occ_w = w
@@ -46,8 +51,8 @@ pub fn Damage::occlude(
   let walk = LayerWalk::{ depth: 0, lens_end: 0, floor: 0, crossed: false }
   let mut k = 0
   while k < count && kind_at(inst, k) != 12 {
-    self.unit_at[units] = k
-    self.hidden[units] = false
+    unit_at[units] = k
+    hidden[units] = false
     let o = k * inst_size
     let kind = kind_at(inst, k)
     let open = walk.depth > 0 || k < walk.lens_end
@@ -55,7 +60,7 @@ pub fn Damage::occlude(
     walk.floor = walk.depth
     if kind == 13 {
       for j in 0..<3 {
-        self.head_said[units * 3 + j] = inst[o + 12 + j]
+        head_said[units * 3 + j] = inst[o + 12 + j]
       }
       let _ = self.layers_walk(walk, group_at(inst, k), k, count - k, 0)
     } else if kind == 8 {
@@ -87,7 +92,7 @@ pub fn Damage::occlude(
       1
     }
     // (in a layer open over it, or with one it opens for what is after it or closes: drawn whatever covers it)
-    self.layered[at] = open || walk.crossed || walk.depth != walk.floor || walk.lens_end > k
+    layered_at[at] = open || walk.crossed || walk.depth != walk.floor || walk.lens_end > k
   }
   let pieces = if k < count { k } else { count }
   self.occ_units = units
@@ -105,14 +110,14 @@ pub fn Damage::occlude(
   r.clear()
   let mut u = last
   while u >= 0 {
-    let k = self.unit_at[u]
+    let k = unit_at[u]
     let o = k * inst_size
     let kind = kind_at(inst, k)
     if kind == 14 || kind == 15 {
       u -= 1
       continue
     }
-    let layered = self.layered[u]
+    let layered = layered_at[u]
     self.cover_unit = u
     // (one in a layer is blurred past its own reach: never left out of it)
     if covers > 0 &&
@@ -132,7 +137,7 @@ pub fn Damage::occlude(
       r.x1 = dmin(r.x1, w)
       r.y1 = dmin(r.y1, h)
       if !r.empty() && self.covered(covers, r) {
-        self.hidden[u] = true
+        hidden[u] = true
         hid += 1
         u -= 1
         continue
@@ -180,6 +185,8 @@ pub fn Damage::occlude_moved(
     return None
   }
   let mut flipped = false
+  let hidden = self.hidden
+  let head_said = self.head_said
   let r = occ_r
   r.clear()
   for k in moved {
@@ -190,7 +197,7 @@ pub fn Damage::occlude_moved(
     }
     // (another group, part of it or room than was asked: all of it asked again)
     for j in 0..<3 {
-      guard self.head_said[u * 3 + j] == inst[k * inst_size + 12 + j] else { return None }
+      guard head_said[u * 3 + j] == inst[k * inst_size + 12 + j] else { return None }
     }
     let mut hide = false
     if u <= self.occ_last && !self.layered[u] && self.hideable(inst, k, 13) {
@@ -207,11 +214,11 @@ pub fn Damage::occlude_moved(
         }
       }
     }
-    if hide != self.hidden[u] {
+    if hide != hidden[u] {
       if self.reads_under(inst[k * inst_size + 12].to_int(), 0) {
         return None
       }
-      self.hidden[u] = hide
+      hidden[u] = hide
       self.occ_hid += if hide { 1 } else { -1 }
       flipped = true
     }
@@ -225,7 +232,7 @@ pub fn Damage::occlude_moved(
   for k in moved {
     match self.unit_at_k(k) {
       Some(u) => {
-        if !self.hidden[u] {
+        if !hidden[u] {
           blit_doubles(inst, k * inst_size, self.shown, self.shown_at[u] * inst_size, inst_size)
         }
       }
@@ -236,11 +243,12 @@ pub fn Damage::occlude_moved(
 }
 
 fn Damage::unit_at_k(self : Damage, k : Int) -> Option[Int] {
+  let unit_at = self.unit_at
   let mut lo = 0
   let mut hi = self.occ_units
   while lo < hi {
     let mid = (lo + hi) / 2
-    let at = self.unit_at[mid]
+    let at = unit_at[mid]
     if at == k {
       return Some(mid)
     } else if at < k {
@@ -267,6 +275,7 @@ fn Damage::cover_logged_clear(self : Damage) -> Unit {
 
 fn Damage::covers_at(self : Damage, u : Int) -> Int {
   let log = self.cover_log
+  let replay = self.replay
   let mut n = 0
   let mut e = 0
   while e < log.length() && log[e].to_int() > u {
@@ -275,7 +284,7 @@ fn Damage::covers_at(self : Damage, u : Int) -> Int {
       n = 0
     } else {
       for q in 0..<4 {
-        self.replay[j * 4 + q] = log[e + 2 + q]
+        replay[j * 4 + q] = log[e + 2 + q]
       }
       if j + 1 > n {
         n = j + 1
@@ -303,20 +312,37 @@ fn Damage::shown_put(self : Damage, inst : FixedArray[Double]) -> (FixedArray[Do
   if self.shown.length() < count * inst_size {
     self.shown = make_doubles(count * inst_size * 2, 0.0)
   }
+  let shown = self.shown
+  let hidden = self.hidden
+  let unit_at = self.unit_at
+  let shown_at = self.shown_at
+  // (the units shown one after another are one run of `inst` from `run` and copied at once, as the hidden ones end it)
   let mut n = 0
+  let mut run = -1
+  let mut run_n = 0
   for v in 0..<units {
-    if self.hidden[v] {
+    let at = unit_at[v]
+    if hidden[v] {
+      if run >= 0 {
+        blit_doubles(inst, run * inst_size, shown, run_n * inst_size, (at - run) * inst_size)
+        run = -1
+      }
       continue
     }
-    let at = self.unit_at[v]
-    let end = if v + 1 < units { self.unit_at[v + 1] } else { pieces }
-    self.shown_at[v] = n
-    blit_doubles(inst, at * inst_size, self.shown, n * inst_size, (end - at) * inst_size)
+    if run < 0 {
+      run = at
+      run_n = n
+    }
+    let end = if v + 1 < units { unit_at[v + 1] } else { pieces }
+    shown_at[v] = n
     n += end - at
   }
-  blit_doubles(inst, pieces * inst_size, self.shown, n * inst_size, (count - pieces) * inst_size)
+  if run >= 0 {
+    blit_doubles(inst, run * inst_size, shown, run_n * inst_size, (pieces - run) * inst_size)
+  }
+  blit_doubles(inst, pieces * inst_size, shown, n * inst_size, (count - pieces) * inst_size)
   self.occ_shown = n + count - pieces
-  (self.shown, self.occ_shown)
+  (shown, self.occ_shown)
 }
 
 fn Damage::hideable(self : Damage, a : FixedArray[Double], k : Int, kind : Int) -> Bool {
