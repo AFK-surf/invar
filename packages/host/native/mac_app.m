@@ -1897,8 +1897,21 @@ void mb_host_window_buttons_down(double by, double ms) {
 void mb_host_set_full_screen(int32_t on) {
   MBWinSlot *slot = slot_now();
   NSWindow *w = slot.win;
-  if (on != 0) cancel_pending_hide(slot);
-  if (w && (on != 0) != slot.fullScreenOn) [w toggleFullScreen:nil];
+  if (!w || !slot) return;
+  if (on != 0) {
+    cancel_pending_hide(slot);
+    if (slot.fullScreenEntering) return;
+    if (!slot.fullScreenOn) {
+      slot.fullScreenEntering = YES;
+      [w toggleFullScreen:nil];
+    }
+    return;
+  }
+  if (slot.fullScreenExiting || slot.hideAfterFullScreenExit) return;
+  if (slot.fullScreenOn) {
+    slot.fullScreenExiting = YES;
+    [w toggleFullScreen:nil];
+  }
 }
 
 // How round the system draws the window's corners (@hostapi.window_corner), in points: what AppKit's own frame of it
@@ -2591,10 +2604,18 @@ static void full_screen_did_fail_enter(NSWindow *w) {
 
 static void full_screen_did_fail_exit(NSWindow *w) {
   MBWinSlot *slot = slot_of_window(w);
+  BOOL was_pending_hide = slot && slot.hideAfterFullScreenExit;
   slot.fullScreenEntering = NO;
   slot.fullScreenExiting = NO;
   cancel_pending_hide(slot);
   full_screen_going(w, true);
+  if (was_pending_hide) {
+    int wid = slot.wid;
+    if (wid == 0) window_hidden = 0;
+    else slot.hiddenByApp = NO;
+    if (wid >= 0) mb_views_set_window_visible(wid, 1);
+    tell_state();
+  }
 }
 
 static void bring_back(void) {
@@ -2624,6 +2645,7 @@ static void bring_back(void) {
 - (BOOL)windowShouldClose:(NSWindow *)w {
   // (a window of the run beside the first: closed, the run going on: win_closed)
   if (win_of(w) > 0) return YES;
+  if (win_slots[@0].hideAfterFullScreenExit) return NO;
   if (window_close_cb && !window_close_cb()) return NO;
   // (the first, the windows beside it left as they are: a window of the app's own ends with it; an app's bundle's is
   // put away; a bare run's hidden while another is open, else it ends)

@@ -227,6 +227,11 @@ void mb_views_snap_all(void) {}
 int mb_views_snapping(void) { return 0; }
 
 static int frame_calls;
+static int close_cb_calls;
+static int32_t dummy_window_close(void) {
+  close_cb_calls++;
+  return 1;
+}
 static void dummy_frame(double w, double h, double scale, double t) {
   (void)w, (void)h, (void)scale, (void)t;
   frame_calls++;
@@ -479,8 +484,24 @@ int main(void) {
       fake_in_bundle = YES;
       put_away_at = 0;
 
+      // Helper to reset mock window + slot state without calling WindowServer activateIgnoringOtherApps.
+      void (^reset_mock)(BOOL) = ^(BOOL fullScreen) {
+        fw.mockVisible = YES;
+        fw.mockFullScreen = fullScreen;
+        fw.orderOutCalls = 0;
+        fw.toggleFullScreenCalls = 0;
+        fw.closeCalls = 0;
+        s0.fullScreenOn = fullScreen;
+        s0.fullScreenEntering = NO;
+        s0.fullScreenExiting = NO;
+        cancel_pending_hide(s0);
+        window_hidden = 0;
+        put_away_at = 0;
+        close_cb_calls = 0;
+      };
+
       // 6a. Non-fullscreen Cmd+W orders out immediately and records put_away_at without toggling fullscreen.
-      fw.mockFullScreen = NO;
+      reset_mock(NO);
       BOOL shouldClose = [app_delegate windowShouldClose:fw];
       CHECK(shouldClose == NO);
       CHECK(fw.toggleFullScreenCalls == 0);
@@ -489,16 +510,12 @@ int main(void) {
       CHECK(put_away_at != 0);
       CHECK(views_visible_last_wid == 0 && views_visible_last_on == 0);
 
-      // 6b. Settled fullscreen Cmd+W exits fullscreen first, ignores repeated Cmd+W during exit, and orders out on DidExit.
-      bring_back();
-      CHECK(put_away_at == 0);
-      CHECK(fw.mockVisible == YES);
-      fw.mockFullScreen = YES;
-      s0.fullScreenOn = YES;
-      fw.orderOutCalls = 0;
-      fw.toggleFullScreenCalls = 0;
-
+      // 6b. Settled fullscreen Cmd+W exits fullscreen first, ignores repeated Cmd+W (including window_close_cb)
+      // and mb_host_set_full_screen(0) during exit, and orders out on DidExit.
+      reset_mock(YES);
+      mb_host_set_window_close(dummy_window_close);
       CHECK([app_delegate windowShouldClose:fw] == NO);
+      CHECK(close_cb_calls == 1);
       CHECK(fw.orderOutCalls == 0);
       CHECK(fw.toggleFullScreenCalls == 1);
       CHECK(s0.hideAfterFullScreenExit == YES);
@@ -506,10 +523,16 @@ int main(void) {
       CHECK(s0.fullScreenExiting == YES);
       CHECK(put_away_at == 0);
 
-      // Second Cmd+W during exit transition must not re-toggle fullscreen or orderOut early.
+      // Second Cmd+W during exit transition must not re-fire window_close_cb, re-toggle fullscreen, or orderOut early.
       CHECK([app_delegate windowShouldClose:fw] == NO);
+      CHECK(close_cb_calls == 1);
       CHECK(fw.orderOutCalls == 0);
       CHECK(fw.toggleFullScreenCalls == 1);
+
+      // mb_host_set_full_screen(0) while already exiting / pending hide must not double-toggle.
+      mb_host_set_full_screen(0);
+      CHECK(fw.toggleFullScreenCalls == 1);
+      mb_host_set_window_close(NULL);
 
       [[NSNotificationCenter defaultCenter] postNotificationName:NSWindowWillExitFullScreenNotification object:fw];
       CHECK(s0.fullScreenOn == NO);
@@ -526,9 +549,7 @@ int main(void) {
       CHECK(views_visible_last_wid == 0 && views_visible_last_on == 0);
 
       // 6c. Cmd+W mid-enter waits for DidEnterFullScreen before dispatching toggleFullScreen:, then hides on DidExit.
-      bring_back();
-      fw.orderOutCalls = 0;
-      fw.toggleFullScreenCalls = 0;
+      reset_mock(NO);
       [[NSNotificationCenter defaultCenter] postNotificationName:NSWindowWillEnterFullScreenNotification object:fw];
       CHECK(s0.fullScreenEntering == YES);
       CHECK(s0.fullScreenOn == YES);
@@ -541,7 +562,10 @@ int main(void) {
       fw.mockFullScreen = YES;
       [[NSNotificationCenter defaultCenter] postNotificationName:NSWindowDidEnterFullScreenNotification object:fw];
       CHECK(s0.fullScreenEntering == NO);
-      [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.02]];
+      // Bounded poll (up to 2s) so slow headless CI runners never flake on a fixed 20ms sleep.
+      for (int i = 0; i < 200 && fw.toggleFullScreenCalls == 0; i++) {
+        [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
+      }
       CHECK(fw.toggleFullScreenCalls == 1);
       CHECK(fw.orderOutCalls == 0);
       CHECK(s0.fullScreenExiting == YES);
@@ -553,9 +577,7 @@ int main(void) {
       CHECK(put_away_at != 0);
 
       // 6d. Failed enter while hide is pending hides immediately (window never entered a fullscreen Space).
-      bring_back();
-      fw.orderOutCalls = 0;
-      fw.toggleFullScreenCalls = 0;
+      reset_mock(NO);
       [[NSNotificationCenter defaultCenter] postNotificationName:NSWindowWillEnterFullScreenNotification object:fw];
       CHECK([app_delegate windowShouldClose:fw] == NO);
       fw.mockFullScreen = NO;
@@ -566,11 +588,7 @@ int main(void) {
       CHECK(put_away_at != 0);
 
       // 6e. Failed exit clears pending hide and never calls orderOut: on a still-fullscreen window.
-      bring_back();
-      fw.orderOutCalls = 0;
-      fw.toggleFullScreenCalls = 0;
-      fw.mockFullScreen = YES;
-      s0.fullScreenOn = YES;
+      reset_mock(YES);
       CHECK([app_delegate windowShouldClose:fw] == NO);
       CHECK(fw.toggleFullScreenCalls == 1);
       [app_delegate windowDidFailToExitFullScreen:fw];
@@ -581,8 +599,7 @@ int main(void) {
       CHECK(put_away_at == 0);
 
       // 6f. bring_back() during fullscreen exit cancels pending hide so window stays visible on DidExit.
-      fw.orderOutCalls = 0;
-      fw.toggleFullScreenCalls = 0;
+      reset_mock(YES);
       CHECK([app_delegate windowShouldClose:fw] == NO);
       CHECK(s0.hideAfterFullScreenExit == YES);
       bring_back();
@@ -592,12 +609,10 @@ int main(void) {
       CHECK(fw.orderOutCalls == 0);
       CHECK(fw.mockVisible == YES);
 
-      // 6g. mb_host_window_hide() on a fullscreen window also exits fullscreen before ordering out, and
-      // mb_host_window_show() cancels it if called before exit finishes.
-      fw.mockFullScreen = YES;
-      s0.fullScreenOn = YES;
-      fw.orderOutCalls = 0;
-      fw.toggleFullScreenCalls = 0;
+      // 6g. mb_host_window_hide() on a fullscreen window exits fullscreen before ordering out;
+      // mb_host_window_show() called before exit finishes cancels pending hide;
+      // DidFailToExit restores window_hidden=0 and view visibility.
+      reset_mock(YES);
       mb_host_window_hide();
       CHECK(window_hidden == 1);
       CHECK(fw.orderOutCalls == 0);
@@ -609,10 +624,129 @@ int main(void) {
       CHECK(fw.orderOutCalls == 1);
       CHECK(put_away_at == 0);
 
+      // Cancel pending mb_host_window_hide() BEFORE DidExit finishes via mb_host_window_show().
+      reset_mock(YES);
+      mb_host_window_hide();
+      CHECK(window_hidden == 1);
+      CHECK(s0.hideAfterFullScreenExit == YES);
       mb_host_window_show();
       CHECK(window_hidden == 0);
+      CHECK(s0.hideAfterFullScreenExit == NO);
+      fw.mockFullScreen = NO;
+      [[NSNotificationCenter defaultCenter] postNotificationName:NSWindowDidExitFullScreenNotification object:fw];
+      CHECK(fw.orderOutCalls == 0);
       CHECK(fw.mockVisible == YES);
 
+      // DidFailToExit after mb_host_window_hide() restores window_hidden=0 and views visible.
+      reset_mock(YES);
+      mb_host_window_hide();
+      CHECK(window_hidden == 1);
+      CHECK(views_visible_last_wid == 0 && views_visible_last_on == 0);
+      [app_delegate windowDidFailToExitFullScreen:fw];
+      CHECK(fw.orderOutCalls == 0);
+      CHECK(window_hidden == 0);
+      CHECK(s0.hideAfterFullScreenExit == NO);
+      CHECK(views_visible_last_wid == 0 && views_visible_last_on == 1);
+
+      // 6h. mb_host_set_full_screen(1) mid-exit cancels pending hide without ordering out on DidExit.
+      reset_mock(YES);
+      CHECK([app_delegate windowShouldClose:fw] == NO);
+      CHECK(s0.hideAfterFullScreenExit == YES);
+      mb_host_set_full_screen(1);
+      CHECK(s0.hideAfterFullScreenExit == NO);
+      fw.mockFullScreen = NO;
+      [[NSNotificationCenter defaultCenter] postNotificationName:NSWindowDidExitFullScreenNotification object:fw];
+      CHECK(fw.orderOutCalls == 0);
+      CHECK(fw.mockVisible == YES);
+
+      // 6i. Bare-run (not in_bundle) multi-window hides on DidExit when another window remains,
+      // and degrades to [w close] if the other window closed before DidExit arrived.
+      fake_in_bundle = NO;
+      MBWinSlot *s2 = [MBWinSlot new];
+      s2.wid = 2;
+      MockFullScreenWindow *fw2 = [[MockFullScreenWindow alloc]
+          initWithContentRect:rf
+                    styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskResizable
+                      backing:NSBackingStoreBuffered
+                        defer:YES];
+      fw2.mockVisible = YES;
+      fw2.delegate = app_delegate;
+      s2.win = fw2;
+      s2.view = v0;
+      win_slots[@2] = s2;
+
+      reset_mock(YES);
+      CHECK([app_delegate windowShouldClose:fw] == NO);
+      CHECK(fw.toggleFullScreenCalls == 1);
+      fw.mockFullScreen = NO;
+      [[NSNotificationCenter defaultCenter] postNotificationName:NSWindowDidExitFullScreenNotification object:fw];
+      CHECK(fw.orderOutCalls == 1);
+      CHECK(fw.closeCalls == 0);
+
+      // Now remove slot 2 before DidExit: bare-run main window degrades to [w close] instead of orderOut:.
+      reset_mock(YES);
+      CHECK([app_delegate windowShouldClose:fw] == NO);
+      CHECK(fw.toggleFullScreenCalls == 1);
+      [win_slots removeObjectForKey:@2];
+      fw.mockFullScreen = NO;
+      [[NSNotificationCenter defaultCenter] postNotificationName:NSWindowDidExitFullScreenNotification object:fw];
+      CHECK(fw.closeCalls == 1);
+      CHECK(fw.orderOutCalls == 0);
+
+      // 6j. Secondary window (wid > 0): window_set_visible(wid, 0) in fullscreen defers orderOut: until DidExit;
+      // window_set_visible(wid, 1) mid-exit cancels pending hide; DidFailToExit restores hiddenByApp=NO & view visibility.
+      win_slots[@2] = s2;
+      fw2.mockFullScreen = YES;
+      s2.fullScreenOn = YES;
+      s2.fullScreenEntering = NO;
+      s2.fullScreenExiting = NO;
+      s2.hiddenByApp = NO;
+      fw2.orderOutCalls = 0;
+      fw2.toggleFullScreenCalls = 0;
+
+      mb_host_window_set_visible(2, 0);
+      CHECK(s2.hiddenByApp == YES);
+      CHECK(fw2.orderOutCalls == 0);
+      CHECK(fw2.toggleFullScreenCalls == 1);
+      CHECK(s2.hideAfterFullScreenExit == YES);
+      fw2.mockFullScreen = NO;
+      [[NSNotificationCenter defaultCenter] postNotificationName:NSWindowDidExitFullScreenNotification object:fw2];
+      CHECK(fw2.orderOutCalls == 1);
+      CHECK(s2.hideAfterFullScreenExit == NO);
+
+      // Cancel mid-exit via window_set_visible(2, 1).
+      fw2.mockVisible = YES;
+      fw2.mockFullScreen = YES;
+      s2.fullScreenOn = YES;
+      s2.hiddenByApp = NO;
+      fw2.orderOutCalls = 0;
+      fw2.toggleFullScreenCalls = 0;
+      mb_host_window_set_visible(2, 0);
+      CHECK(s2.hideAfterFullScreenExit == YES);
+      mb_host_window_set_visible(2, 1);
+      CHECK(s2.hiddenByApp == NO);
+      CHECK(s2.hideAfterFullScreenExit == NO);
+      fw2.mockFullScreen = NO;
+      [[NSNotificationCenter defaultCenter] postNotificationName:NSWindowDidExitFullScreenNotification object:fw2];
+      CHECK(fw2.orderOutCalls == 0);
+      CHECK(fw2.mockVisible == YES);
+
+      // DidFailToExit on secondary window restores hiddenByApp=NO and views visible.
+      fw2.mockFullScreen = YES;
+      s2.fullScreenOn = YES;
+      fw2.orderOutCalls = 0;
+      fw2.toggleFullScreenCalls = 0;
+      mb_host_window_set_visible(2, 0);
+      CHECK(s2.hiddenByApp == YES);
+      CHECK(views_visible_last_wid == 2 && views_visible_last_on == 0);
+      [app_delegate windowDidFailToExitFullScreen:fw2];
+      CHECK(fw2.orderOutCalls == 0);
+      CHECK(s2.hiddenByApp == NO);
+      CHECK(s2.hideAfterFullScreenExit == NO);
+      CHECK(views_visible_last_wid == 2 && views_visible_last_on == 1);
+
+      fw2.delegate = nil;
+      [win_slots removeObjectForKey:@2];
       fw.delegate = nil;
       s0.win = w0;
       fake_in_bundle = NO;
