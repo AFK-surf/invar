@@ -10,6 +10,8 @@ static int key_catching;
 static HHOOK catch_hook;
 static int catch_win_held;
 static unsigned char catch_pressed[256];
+static int catch_pressed_code[256];
+static HWND catch_pressed_hwnd[256];
 
 static int mods_now(void) {
   return (GetKeyState(VK_SHIFT) < 0 ? 1 : 0) | (GetKeyState(VK_CONTROL) < 0 ? 2 : 0) |
@@ -85,7 +87,21 @@ static LRESULT CALLBACK catch_keyboard(int n, WPARAM kind, LPARAM data) {
     return 1;
   }
   if (vk < 256 && up && catch_pressed[vk]) {
+    int code = catch_pressed_code[vk];
+    HWND target = catch_pressed_hwnd[vk];
     catch_pressed[vk] = 0;
+    catch_pressed_code[vk] = 0;
+    catch_pressed_hwnd[vk] = NULL;
+#ifdef WM_MB_CAUGHT_KEY_UP
+    if (code && target) {
+      int mods = (catch_win_held ? 8 : 0) | (GetAsyncKeyState(VK_SHIFT) < 0 ? 1 : 0) |
+                 (GetAsyncKeyState(VK_CONTROL) < 0 ? 2 : 0) | (GetAsyncKeyState(VK_MENU) < 0 ? 4 : 0);
+      PostMessageW(target, WM_MB_CAUGHT_KEY_UP, (WPARAM)code, (LPARAM)mods);
+    }
+#else
+    (void)code;
+    (void)target;
+#endif
     return 1;
   }
   if (!catch_canvas()) return CallNextHookEx(catch_hook, n, kind, data);
@@ -99,8 +115,13 @@ static LRESULT CALLBACK catch_keyboard(int n, WPARAM kind, LPARAM data) {
     int mods = 8 | (GetAsyncKeyState(VK_SHIFT) < 0 ? 1 : 0) | (GetAsyncKeyState(VK_CONTROL) < 0 ? 2 : 0) |
                (GetAsyncKeyState(VK_MENU) < 0 ? 4 : 0);
     int code = catch_code(vk, mods, 0);
-    if (code && PostMessageW(catch_window(), WM_MB_CAUGHT_KEY, (WPARAM)code, (LPARAM)mods)) {
-      if (vk < 256) catch_pressed[vk] = 1;
+    HWND target = catch_window();
+    if (code && target && PostMessageW(target, WM_MB_CAUGHT_KEY, (WPARAM)code, (LPARAM)mods)) {
+      if (vk < 256) {
+        catch_pressed[vk] = 1;
+        catch_pressed_code[vk] = code;
+        catch_pressed_hwnd[vk] = target;
+      }
       return 1;
     }
   }
@@ -117,6 +138,8 @@ static void catch_keys_focus(int focused) {
     catch_hook = NULL;
     catch_win_held = 0;
     memset(catch_pressed, 0, sizeof catch_pressed);
+    memset(catch_pressed_code, 0, sizeof catch_pressed_code);
+    memset(catch_pressed_hwnd, 0, sizeof catch_pressed_hwnd);
   }
 }
 

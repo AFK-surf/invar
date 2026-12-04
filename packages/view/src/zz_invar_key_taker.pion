@@ -1,0 +1,16 @@
+// INVAR-EXT: exact node ID that consumed the most recent `Tree::key_at` call, enabling
+// exact down-to-up pairing in `ui::on_key_up` without heuristic guessing.
+
+import "mbt_compat"
+
+let last_key_taker_id : mbt_compat::Ref[Option[NodeId]] = mbt_compat::ref_new(None)
+
+///|
+/// The exact live `NodeId` whose `View::on_key` handler returned `true` in the most recent
+/// `Tree::key_at` call on this tree (`None` if no handler consumed it or the node is no longer live).
+pub fn Tree::last_key_taker(self : Tree) -> Option[NodeId] {
+  match last_key_taker_id.v {
+    Some(id) if self.lives(id) => Some(id)
+    _ => Option::None
+  }
+}

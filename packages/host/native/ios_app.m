@@ -1178,6 +1178,24 @@ static void say_activity(NSUserActivity *a) {
 
 static void tell_state(void);
 
+static BOOL ios_view_has_first_responder(UIView *v) {
+  if (!v || v == the_view) return NO;
+  if (v.isFirstResponder) return YES;
+  for (UIView *sub in v.subviews) {
+    if (ios_view_has_first_responder(sub)) return YES;
+  }
+  return NO;
+}
+
+static BOOL ios_other_subview_focused(void) {
+  UIView *root = the_view.superview;
+  if (!root) return NO;
+  for (UIView *sub in root.subviews) {
+    if (sub != the_view && ios_view_has_first_responder(sub)) return YES;
+  }
+  return NO;
+}
+
 // Observe hardware keys in the window even when the canvas has no text responder (e.g. iPad keyboard without IME).
 @interface MBInputWindow : UIWindow
 @end
@@ -1185,13 +1203,20 @@ static void tell_state(void);
 - (void)sendEvent:(UIEvent *)event {
   if (event.type == UIEventTypePresses) {
     NSSet<UIPress *> *presses = ((UIPressesEvent *)event).allPresses;
+    BOOL otherFocused = !the_view.imeActive && ios_other_subview_focused();
     for (UIPress *press in presses) {
-      if (!press.key || press.phase != UIPressPhaseBegan || the_view.imeActive) continue;
+      if (!press.key || press.phase != UIPressPhaseBegan || the_view.imeActive || otherFocused) continue;
       if (press.key.keyCode == UIKeyboardHIDUsageKeyboardSpacebar) {
         mb_host_outside(MB_OUTSIDE_SPACE, 0, 1);
       }
       int32_t code = ios_key_up_code(press.key);
-      if (code) ios_held_record(press.key.keyCode, code);
+      if (code) {
+        UIKeyModifierFlags m = press.key.modifierFlags;
+        int mods = ((m & UIKeyModifierShift) ? 1 : 0) | ((m & UIKeyModifierControl) ? 2 : 0) |
+                   ((m & UIKeyModifierAlternate) ? 4 : 0) | ((m & UIKeyModifierCommand) ? 8 : 0);
+        ios_held_record(press.key.keyCode, code);
+        mb_cb.key(code, mods);
+      }
     }
     [super sendEvent:event];
     for (UIPress *press in presses) {

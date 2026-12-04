@@ -365,3 +365,49 @@ test "key_up: HoldToConfirm paired down-to-up survives mid-hold focus shift" {
     "paired Space release returned to btn despite focus shift")
   t.dispose()
 }
+
+test "key_up: exact key-down taker pairing (Probe E) and stale pairing cleared on next press (Probe F)" {
+  // Probe E: X is drawn above Y; X.on_key returns false, Y.on_key returns true.
+  // Key-up must pair to Y (the actual key-down taker), NOT X.
+  let log : Array[String] = []
+  let y_takes_down = signals::ref_new(true)
+  let t = Tester::tree(fn(root : view::View) {
+    let _ = root.box(fn(y : view::View) {
+      let _ = y.on_key(fn(k : view::Key) -> Bool {
+        log.push("down-Y:\{k.code}")
+        y_takes_down.v
+      })
+      let _ = on_key_up(y, fn(k : view::Key) -> Bool {
+        log.push("up-Y:\{k.code}")
+        true
+      })
+    })
+    let _ = root.box(fn(x : view::View) {
+      let _ = x.on_key(fn(k : view::Key) -> Bool {
+        log.push("down-X:\{k.code}")
+        false
+      })
+      let _ = on_key_up(x, fn(k : view::Key) -> Bool {
+        log.push("up-X:\{k.code}")
+        true
+      })
+    })
+  })
+  t.draw()
+  let _ = view_key(key_escape, 0)
+  t.key_release(key_escape)
+  ku_assert(log.contains("up-Y:17") && !log.contains("up-X:17"),
+    "paired key_up must go to actual key_down taker Y, not topmost X")
+
+  // Probe F: press 1 taken by Y, its release is lost; press 2 is NOT taken by Y.
+  // Release after press 2 must NOT pair to stale Y — normal topmost order picks X.
+  log.clear()
+  let _ = view_key(key_escape, 0) // taken by Y; release intentionally lost
+  y_takes_down.v = false
+  log.clear()
+  let _ = view_key(key_escape, 0) // neither X nor Y takes it -> clears stale pairing for key_escape
+  t.key_release(key_escape)
+  ku_assert(log.contains("up-X:17") && !log.contains("up-Y:17"),
+    "subsequent unhandled press cleared stale pairing so normal topmost X handles release")
+  t.dispose()
+}

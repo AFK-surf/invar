@@ -979,6 +979,64 @@ int main(void) {
       (void)mb_window_send_event_pre(w0, e_ret_up);
       CHECK(keyup_events == 5);
 
+      // Real [NSApp sendEvent:] dispatch with local NSEventMaskKeyUp monitor:
+      // AppKit swallows Command+KeyUp before NSWindow sendEvent:, so only the local monitor catches it;
+      // plain Space key-up reaches both monitor and MBWindow and must deduplicate (no double emit).
+      mac_install_key_up_monitor();
+      [w0 makeKeyAndOrderFront:nil];
+      [w0 makeFirstResponder:v0];
+      [NSApp activateIgnoringOtherApps:YES];
+
+      NSEvent *e_app_cmd_k_dn = [NSEvent keyEventWithType:NSEventTypeKeyDown
+                                                 location:NSZeroPoint
+                                            modifierFlags:NSEventModifierFlagCommand
+                                                timestamp:1.70
+                                             windowNumber:w0.windowNumber
+                                                  context:nil
+                                               characters:@"k"
+                              charactersIgnoringModifiers:@"k"
+                                                isARepeat:NO
+                                                  keyCode:40];
+      NSEvent *e_app_cmd_k_up = [NSEvent keyEventWithType:NSEventTypeKeyUp
+                                                 location:NSZeroPoint
+                                            modifierFlags:NSEventModifierFlagCommand
+                                                timestamp:1.75
+                                             windowNumber:w0.windowNumber
+                                                  context:nil
+                                               characters:@"k"
+                              charactersIgnoringModifiers:@"k"
+                                                isARepeat:NO
+                                                  keyCode:40];
+      [NSApp sendEvent:e_app_cmd_k_dn];
+      [NSApp sendEvent:e_app_cmd_k_up];
+      CHECK(keyup_events == 6 && keyup_last_code == (1000 + 'k') && keyup_last_mods == 8);
+
+      int space_before = keyup_space_releases;
+      NSEvent *e_app_sp_dn = [NSEvent keyEventWithType:NSEventTypeKeyDown
+                                              location:NSZeroPoint
+                                         modifierFlags:0
+                                             timestamp:1.80
+                                          windowNumber:w0.windowNumber
+                                               context:nil
+                                            characters:@" "
+                           charactersIgnoringModifiers:@" "
+                                             isARepeat:NO
+                                               keyCode:49];
+      NSEvent *e_app_sp_up = [NSEvent keyEventWithType:NSEventTypeKeyUp
+                                              location:NSZeroPoint
+                                         modifierFlags:0
+                                             timestamp:1.85
+                                          windowNumber:w0.windowNumber
+                                               context:nil
+                                            characters:@" "
+                           charactersIgnoringModifiers:@" "
+                                             isARepeat:NO
+                                               keyCode:49];
+      [NSApp sendEvent:e_app_sp_dn];
+      [NSApp sendEvent:e_app_sp_up];
+      CHECK(keyup_space_releases == space_before + 1);
+      CHECK(keyup_events == 7 && keyup_last_code == 1032 && keyup_last_mods == 0);
+
       mb_host_set_outside(NULL);
     }
   }

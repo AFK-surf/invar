@@ -214,7 +214,9 @@ static int setup_inset;
 // a message posted from outside (mb_post_wake), a stream shown by its layer that said something (mb_app_streamed:
 // wParam its id), each told the app between frames, which asks for a frame only where something is left for one
 enum { WM_MB_DRAG = WM_APP + 6, WM_MB_POSTED = WM_APP + 7, WM_MB_STREAMED = WM_APP + 8, WM_MB_CALL = WM_APP + 9,
-       WM_MB_CAUGHT_KEY = WM_APP + 10, WM_MB_PICKED = WM_APP + 11, WM_MB_TOLD = WM_APP + 12 };  // (win_life.h has 1 to 5, win.h 4)
+       WM_MB_CAUGHT_KEY = WM_APP + 10, WM_MB_PICKED = WM_APP + 11, WM_MB_TOLD = WM_APP + 12,
+       WM_MB_CAUGHT_KEY_UP = WM_APP + 13 };  // (win_life.h has 1 to 5, win.h 4)
+#define WM_MB_CAUGHT_KEY_UP WM_MB_CAUGHT_KEY_UP
 static void mb_app_picked(void);  // a pick read on its thread: the app told between frames (WM_MB_PICKED)
 static int frames_drawn;
 static int sizing;  // inside the modal move/size loop, where our loop does not run
@@ -1441,6 +1443,9 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     }
     case WM_MB_CAUGHT_KEY:
       if (catch_canvas()) mb_cb.key((int32_t)wp, (int32_t)lp);
+      return 0;
+    case WM_MB_CAUGHT_KEY_UP:
+      if (outside_cb && wp) outside_cb(MB_OUTSIDE_KEY_UP, (int32_t)wp, (int32_t)lp);
       return 0;
     case WM_SYSKEYDOWN:
       if (wp == VK_SHIFT || wp == VK_CONTROL || wp == VK_MENU) mb_cb.key(0, mods_now());

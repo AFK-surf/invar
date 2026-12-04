@@ -7944,6 +7944,7 @@ fn view_key(code : Int, mods : Int) -> Bool {
     Some(t) => t
     Option::None => return false
   }
+  key_up_clear_down(tree, code)
   let c = g()
   // (Tab and Shift+Tab, at the key's moment, among what can take the focus as the tree is then (Ctx::tab_stops), the
   // old views' as their last build said: where a field with the focus does not leave them to the app, a key catcher
@@ -7979,7 +7980,7 @@ fn view_key(code : Int, mods : Int) -> Bool {
   let field_own = field && !field_leaves && (field_key(code) || (mods & (mod_cmd | mod_ctrl)) != 0)
   // (what takes keys first while shown over all else, before keymap and focused Field; not mid-IME-composition)
   if !field_composing && tree.key_at(code, mods, view_moment(), first_only=true) {
-    key_up_record_down(tree, code, None, -3, None)
+    key_up_record_down_exact(tree, code, tree.last_key_taker())
     return true
   }
   // (the old frame's layers take the keys; where the focus is on what of the tree is over all of them (View::over_all),
@@ -8034,7 +8035,7 @@ fn view_key(code : Int, mods : Int) -> Bool {
           return true
         }
         if held is Some(_) && tree.key_at(code, mods, view_moment(), above=old_keys, within=held) {
-          key_up_record_down(tree, code, None, old_keys, held)
+          key_up_record_down_exact(tree, code, tree.last_key_taker())
           return true
         }
       } else if field_own {
@@ -8061,7 +8062,7 @@ fn view_key(code : Int, mods : Int) -> Bool {
       if tree.press_focused_at(nid, view_moment()) {
         h_frame_owed()
       }
-      key_up_record_down(tree, code, Some(nid), old_keys, None)
+      key_up_record_down_exact(tree, code, Some(nid))
       return true
     }
     Option::None => ()
@@ -8070,7 +8071,7 @@ fn view_key(code : Int, mods : Int) -> Bool {
   // default of the layer the focus is in: View::default_press)
   let key_within = if field { held } else { None }
   if tree.key_at(code, mods, view_moment(), above=old_keys, within=key_within) {
-    key_up_record_down(tree, code, None, old_keys, key_within)
+    key_up_record_down_exact(tree, code, tree.last_key_taker())
     return true
   }
   actions() ||

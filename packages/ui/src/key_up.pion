@@ -34,7 +34,7 @@ struct WindowKeyUpSlot {
 struct KeyUpCand {
   nid : view::NodeId
   stack : Int
-  path : Array[view::View]
+  mut path : Array[view::View]
   slot : KeyUpNodeSlot
 }
 
@@ -196,6 +196,10 @@ fn key_up_cand_before(a : KeyUpCand, b : KeyUpCand) -> Bool {
 }
 
 fn sort_key_up_cands(items : Array[KeyUpCand]) -> Unit {
+  // Compute ancestor paths lazily only when >= 2 candidates actually need draw-order sorting.
+  for item in items {
+    item.path = ancestor_views(item.slot.node)
+  }
   let mut i = 1
   while i < items.length() {
     let cur = items[i]
@@ -221,11 +225,40 @@ fn record_down_slot(tid : Int, code : Int, nid : view::NodeId) -> Unit {
   map.set(code, nid)
 }
 
-/// Record the `on_key_up` target paired with a handled `view_key(code, mods)` press so release
-/// reaches the same node first even if focus changes while the key is held.
-fn key_up_record_down(tree : view::Tree, code : Int, preferred : Option[view::NodeId], above : Int, within : Option[view::NodeId]) -> Unit {
+/// Clear any stale down-target entry for `(tree, code)` at the start of each new `view_key` press
+/// so a lost release never pairs an unrelated future key-up to an old node.
+fn key_up_clear_down(tree : view::Tree, code : Int) -> Unit {
+  if code == 0 || key_down_target_by_tree.is_empty() {
+    return
+  }
+  let root = tree.root()
+  if !root.alive() {
+    return
+  }
+  let tid = root.tree_id()
+  match key_down_target_by_tree.get(tid) {
+    Some(map) => {
+      if map.contains(code) {
+        map.remove(code)
+        if map.is_empty() {
+          key_down_target_by_tree.remove(tid)
+        }
+      }
+    }
+    None => ()
+  }
+}
+
+/// Record the exact `NodeId` that consumed `view_key(code, mods)` (from `Tree::last_key_taker()` or
+/// `focus_press_node`) so key-up reaches that exact node (or its nearest `on_key_up` ancestor) first.
+/// O(1) when the tree has no `on_key_up` handlers; never guesses among unrelated handlers.
+fn key_up_record_down_exact(tree : view::Tree, code : Int, target : Option[view::NodeId]) -> Unit {
   if code == 0 {
     return
+  }
+  let taker = match target {
+    Some(nid) => nid
+    None => return
   }
   let root = tree.root()
   if !root.alive() {
@@ -236,54 +269,23 @@ fn key_up_record_down(tree : view::Tree, code : Int, preferred : Option[view::No
     Some(s) if !s.is_empty() => s
     _ => return
   }
-  match preferred {
-    Some(pref_id) => {
-      // Exact preferred node (e.g. focus_press_node) or its nearest ancestor with `on_key_up`.
-      let mut best : Option[(Int, view::NodeId)] = None
-      slots.each(fn(nid : view::NodeId, slot : KeyUpNodeSlot) {
-        if slot.node.alive() && tree.takes_presses(nid) && tree.holds(nid, pref_id) {
-          let depth = ancestor_views(slot.node).length()
-          match best {
-            Some((bd, _)) if bd >= depth => ()
-            _ => best = Some((depth, nid))
-          }
-        }
-      })
-      match best {
-        Some((_, nid)) => {
-          record_down_slot(tid, code, nid)
-          return
-        }
-        None => ()
-      }
-    }
-    None => ()
+  if slots.contains(taker) {
+    record_down_slot(tid, code, taker)
+    return
   }
-  // Pick the topmost `on_key_up` candidate that also carries `on_key` within the same scope.
-  let mut best_cand : Option[KeyUpCand] = None
+  // If the exact taker itself has no `on_key_up`, pair with its nearest ancestor that does.
+  let mut best : Option[(Int, view::NodeId)] = None
   slots.each(fn(nid : view::NodeId, slot : KeyUpNodeSlot) {
-    if slot.node.alive() && tree.takes_presses(nid) && tree.has_on_key(nid) {
-      let st = tree.stack_of(nid)
-      let ok_above = above <= -3 || st > above
-      let ok_within = match within {
-        Some(w) => tree.holds(nid, w)
-        None => true
-      }
-      if ok_above && ok_within {
-        let cand = KeyUpCand::{ nid, stack: st, path: ancestor_views(slot.node), slot }
-        match best_cand {
-          Some(prev) => {
-            if key_up_cand_before(cand, prev) {
-              best_cand = Some(cand)
-            }
-          }
-          None => best_cand = Some(cand)
-        }
+    if slot.node.alive() && tree.takes_presses(nid) && tree.holds(nid, taker) {
+      let depth = ancestor_views(slot.node).length()
+      match best {
+        Some((bd, _)) if bd >= depth => ()
+        _ => best = Some((depth, nid))
       }
     }
   })
-  match best_cand {
-    Some(c) => record_down_slot(tid, code, c.nid)
+  match best {
+    Some((_, nid)) => record_down_slot(tid, code, nid)
     None => ()
   }
 }
@@ -358,8 +360,9 @@ pub fn view_key_up(code : Int, mods : Int) -> Bool {
                 }
                 None => false
               }
-              // Match `view_key`: when a Field is focused (not covered by a modal), scope key-up to
-              // nodes holding the focused Field so typing never leaks to unrelated siblings.
+              // When a Field is focused, scope key-up to nodes holding the Field (matching `view_key`'s `within=held`);
+              // if a modal covers the focused Field, leave `within=None` so handlers inside the modal still receive
+              // key-up while `Tree::takes_presses` blocks the Field and everything outside the modal.
               let within : Option[view::NodeId] = if field && !modal_covers_focus { held } else { None }
               let ev = view::Key::{ code, mods, at: now }
               let mut skip_paired : Option[view::NodeId] = None
@@ -390,7 +393,7 @@ pub fn view_key_up(code : Int, mods : Int) -> Bool {
                     Some(fid) => tree.holds(nid, fid)
                     None => false
                   }
-                  let cand = KeyUpCand::{ nid, stack: st, path: ancestor_views(slot.node), slot }
+                  let cand = KeyUpCand::{ nid, stack: st, path: [], slot }
                   if in_focus {
                     focus_chain.push(cand)
                   } else {

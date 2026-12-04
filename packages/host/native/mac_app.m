@@ -1593,24 +1593,45 @@ static BOOL frame_buttons_centred(id self, SEL s) {
 
 @interface MBWindow : NSWindow
 @end
+static id mac_key_up_monitor;
+static __weak NSEvent *mac_last_handled_keyup;
+
+static void mac_handle_key_up_event(NSEvent *e, NSWindow *fallbackWin) {
+  if (!e || e.type != NSEventTypeKeyUp) return;
+  if (e == mac_last_handled_keyup) return;
+  mac_last_handled_keyup = e;
+  NSWindow *w = e.window ?: fallbackWin ?: NSApp.keyWindow;
+  MBWinSlot *slot = slot_of_window(w);
+  if (!slot) return;
+  int back = win_active;
+  win_use(slot.wid);
+  if (e.keyCode == 49) mb_host_outside(MB_OUTSIDE_SPACE, 0, 0);
+  int32_t code = mac_held_take(slot, e.keyCode);
+  if (code) {
+    NSEventModifierFlags m = e.modifierFlags;
+    int mods = ((m & NSEventModifierFlagShift) ? 1 : 0) | ((m & NSEventModifierFlagControl) ? 2 : 0) |
+               ((m & NSEventModifierFlagOption) ? 4 : 0) | ((m & NSEventModifierFlagCommand) ? 8 : 0);
+    mb_host_outside(MB_OUTSIDE_KEY_UP, code, mods);
+  }
+  win_use(back);
+}
+
+// AppKit's [NSApplication sendEvent:] swallows NSEventTypeKeyUp while Command is held before
+// forwarding to NSWindow. A local NSEventMaskKeyUp monitor observes all key-ups (including ⌘+key).
+static void mac_install_key_up_monitor(void) {
+  if (mac_key_up_monitor) return;
+  mac_key_up_monitor = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskKeyUp
+                                                             handler:^NSEvent *(NSEvent *e) {
+    mac_handle_key_up_event(e, nil);
+    return e;
+  }];
+}
+
 static BOOL mb_window_send_event_pre(NSWindow *self, NSEvent *e) {
-  // Release even if focus moved from the canvas to another responder while held; emit MB_OUTSIDE_KEY_UP
-  // only for physical keys whose press was dispatched to the canvas, with the exact same code.
+  // Release even if focus moved from the canvas to another responder while held; deduplicated against
+  // mac_key_up_monitor via mac_last_handled_keyup so neither Space nor MB_OUTSIDE_KEY_UP double-fires.
   if (e.type == NSEventTypeKeyUp) {
-    MBWinSlot *slot = slot_of_window(self);
-    if (slot) {
-      int back = win_active;
-      win_use(slot.wid);
-      if (e.keyCode == 49) mb_host_outside(MB_OUTSIDE_SPACE, 0, 0);
-      int32_t code = mac_held_take(slot, e.keyCode);
-      if (code) {
-        NSEventModifierFlags m = e.modifierFlags;
-        int mods = ((m & NSEventModifierFlagShift) ? 1 : 0) | ((m & NSEventModifierFlagControl) ? 2 : 0) |
-                   ((m & NSEventModifierFlagOption) ? 4 : 0) | ((m & NSEventModifierFlagCommand) ? 8 : 0);
-        mb_host_outside(MB_OUTSIDE_KEY_UP, code, mods);
-      }
-      win_use(back);
-    }
+    mac_handle_key_up_event(e, self);
   }
   NSEventType t = e.type;
   if (t == NSEventTypeMouseMoved || t == NSEventTypeMouseEntered || t == NSEventTypeMouseExited ||
@@ -3400,6 +3421,7 @@ void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointe
   if (!getenv("MBUI_MACHINE") && gethostname(machine, sizeof machine) == 0) setenv("MBUI_MACHINE", machine, 0);
   @autoreleasepool {
     [NSApplication sharedApplication];
+    mac_install_key_up_monitor();
     // (a run measuring input to the screen, mac_latency.h: out of the way of whoever works here, its window shown
     // without the app made active, and its wakes as the app in front's: App Nap would put them off by milliseconds)
     BOOL accessory = [[NSBundle.mainBundle objectForInfoDictionaryKey:@"LSUIElement"] boolValue];

@@ -9117,11 +9117,12 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     on(win, 'keydown', modifierKey, true);
     on(win, 'keyup', modifierKey, true);
     const tellSpace = (held) => outside?.(OUTSIDE_SPACE, 0, held ? 1 : 0);
-    // Physical key (e.code || e.key) -> exact framework key code dispatched to cb.key on keydown.
+    // Physical key (e.code || e.key) -> { code, meta } dispatched to cb.key on keydown.
     // Paired so keyup never leaks IME composition, DOM inputs, or browser shortcuts, and always matches keydown's code.
+    // On macOS browsers, holding Meta suppresses non-modifier keyup events; releasing Meta flushes those entries.
     const heldKeys = new Map();
     const emitKey = (e, code, mods) => {
-      if (code && e) heldKeys.set(e.code || e.key, code);
+      if (code && e) heldKeys.set(e.code || e.key, { code, meta: !!e.metaKey });
       cb.key(code, mods);
     };
     const resetKeys = () => {
@@ -9129,18 +9130,30 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       if (heldKeys.size) {
         const pending = [...heldKeys.values()];
         heldKeys.clear();
-        for (const code of pending) outside?.(OUTSIDE_KEY_UP, code, 0);
+        for (const entry of pending) outside?.(OUTSIDE_KEY_UP, entry.code, 0);
       }
       tellModifiers(0, true);
     };
     on(win, 'keyup', (e) => {
       if (e.code === 'Space') tellSpace(false);
       if (e.isComposing || e.keyCode === 229) return;
+      if (e.key === 'Meta' || e.key === 'OS') {
+        const mods = modsOf(e);
+        const flushed = [];
+        for (const [k, entry] of heldKeys) {
+          if (entry.meta) {
+            heldKeys.delete(k);
+            flushed.push(entry.code);
+          }
+        }
+        for (const code of flushed) outside?.(OUTSIDE_KEY_UP, code, mods);
+        return;
+      }
       const k = e.code || e.key;
-      const code = heldKeys.get(k);
-      if (code) {
+      const entry = heldKeys.get(k);
+      if (entry) {
         heldKeys.delete(k);
-        outside?.(OUTSIDE_KEY_UP, code, modsOf(e));
+        outside?.(OUTSIDE_KEY_UP, entry.code, modsOf(e));
       }
     }, true);
     on(win, 'blur', resetKeys);

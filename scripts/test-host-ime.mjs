@@ -431,6 +431,20 @@ assert.equal(ev.defaultPrevented, false, "window Cmd+Shift+R does not preventDef
   // Blur with no keys held emits no extra OUTSIDE_KEY_UP.
   win.dispatch("blur");
   assert.equal(keyUpEdges().length, keyUpBefore + 2, "blur with no keys held emits no extra key-up");
+
+  // macOS browsers suppress non-modifier keyup while Meta is held; releasing Meta flushes those keys.
+  const metaBefore = keyUpEdges().length;
+  win.dispatch("keydown", { key: "k", code: "KeyK", metaKey: true, ctrlKey: false, altKey: false, shiftKey: false });
+  win.dispatch("keyup", { key: "Meta", code: "MetaLeft", metaKey: false, ctrlKey: false, altKey: false, shiftKey: false });
+  assert.deepEqual(keyUpEdges().slice(metaBefore), [[19, 1000 + "k".charCodeAt(0), 0]],
+    "releasing Meta flushes Meta-held keys whose keyup was suppressed");
+  // If keyup arrived normally before Meta release, releasing Meta must NOT double-emit.
+  const metaBefore2 = keyUpEdges().length;
+  win.dispatch("keydown", { key: "j", code: "KeyJ", metaKey: true, ctrlKey: false, altKey: false, shiftKey: false });
+  win.dispatch("keyup", { key: "j", code: "KeyJ", metaKey: true, ctrlKey: false, altKey: false, shiftKey: false });
+  win.dispatch("keyup", { key: "Meta", code: "MetaLeft", metaKey: false, ctrlKey: false, altKey: false, shiftKey: false });
+  assert.deepEqual(keyUpEdges().slice(metaBefore2), [[19, 1000 + "j".charCodeAt(0), 8]],
+    "normal keyup before Meta release does not double-emit on Meta keyup");
 }
 
 // 7. iOS WebKit: touchend listener is non-passive and prevents default while an editor is active
