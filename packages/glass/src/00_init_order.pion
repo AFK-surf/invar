@@ -174,3 +174,6 @@ pub let tab_lens_dispersion : Double = 0.16
 
 // origin: tokens_overlays.mbt:266:1:35:35
 let ovl_popover_radius : Double = 22.0
+
+// INVAR-EXT: shared floor where segmented glass lens alpha and solid-pill lift both reach exact 0.
+let seg_lens_alpha_floor : Double = 0.05
