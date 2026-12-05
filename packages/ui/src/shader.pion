@@ -558,6 +558,8 @@ fn sh_cross_backend_reason(tok : String, followed_by_lparen : Bool) -> Option[St
       Some("MSL/C++ reserved keyword '\{tok}' fails on Apple Metal; rename identifier")
     "float2" | "float3" | "float4" =>
       Some("MSL/HLSL vector type '\{tok}' fails on GLSL ES 3.00; use 'vec2'/'vec3'/'vec4'")
+    "highp" | "mediump" | "lowp" =>
+      Some("GLSL precision qualifier '\{tok}' fails on MSL/HLSL; omit precision qualifiers in ShaderSource::portable (host preamble already sets highp)")
     "matrix" | "vector" | "point" | "line" | "triangle" | "lineadj" | "triangleadj" | "snorm" |
     "unorm" | "dword" | "string" | "cbuffer" | "tbuffer" | "Buffer" | "Texture2D" | "SamplerState" |
     "packoffset" | "groupshared" | "precise" | "linear" | "nointerpolation" | "row_major" | "column_major" =>
@@ -604,32 +606,21 @@ fn sh_strip_pp_expr(expr : String) -> String {
   expr.slice(lo, hi)
 }
 
-// 3-valued preprocessor condition evaluation: 0 = KnownFalse, 1 = KnownTrue, 2 = Unknown.
-fn sh_eval_pp_expr(expr : String, defines : mbt_compat::OrderedMap[String, String]) -> Int {
+// Evaluate only literal `#if 0`/`#if false` (0) and `#if 1`/`#if true` (1); all symbolic/macro
+// expressions return 2 (unknown) so no hand-written C preprocessor is simulated.
+fn sh_eval_pp_literal(expr : String) -> Int {
   let s = sh_strip_pp_expr(expr)
   if s == "0" || s == "false" {
-    return 0
-  }
-  if s == "1" || s == "true" {
-    return 1
-  }
-  match defines.get(s) {
-    Some(raw_val) => {
-      let v = sh_strip_pp_expr(raw_val)
-      if v == "0" || v == "false" {
-        0
-      } else if v == "1" || v == "true" {
-        1
-      } else {
-        2
-      }
-    }
-    Option::None => 2
+    0
+  } else if s == "1" || s == "true" {
+    1
+  } else {
+    2
   }
 }
 
-// Validate that `invar_frag(...)` takes a single `vec2` parameter (with optional `const` / GLSL precision
-// qualifier and optional parameter identifier), matching the host fragment wrapper's `invar_frag(uv)` call.
+// Validate that `invar_frag(...)` takes a single `vec2` parameter (with optional `const` and optional
+// parameter identifier), matching both `sh_translate` and the host fragment wrapper's `invar_frag(uv)` call.
 fn sh_is_valid_entry_params(body : String, bytes : Bytes, lparen : Int, rparen : Int) -> Bool {
   let toks : Array[String] = []
   let mut i = lparen + 1
@@ -654,9 +645,6 @@ fn sh_is_valid_entry_params(body : String, bytes : Bytes, lparen : Int, rparen :
   if idx < nt && toks[idx] == "const" {
     idx = idx + 1
   }
-  if idx < nt && (toks[idx] == "highp" || toks[idx] == "mediump" || toks[idx] == "lowp") {
-    idx = idx + 1
-  }
   if idx >= nt || toks[idx] != "vec2" {
     return false
   }
@@ -667,12 +655,16 @@ fn sh_is_valid_entry_params(body : String, bytes : Bytes, lparen : Int, rparen :
 
 /// Statically lint a portable GLSL ES 3.00 fragment body for cross-backend hazards across
 /// GLSL ES 3.00 (Linux/Android/WebGL2), MSL (macOS/iOS), and HLSL SM 4.0 (Windows D3D11):
-/// reserved keywords (e.g. `cast`, `double`, `half`, `sample`, `matrix`, `point`, `line`), HLSL/MSL-only
-/// builtin calls and vector types, unsupported qualifiers (`in`/`out`/`inout`), `mat2/3/4`, single-scalar
-/// integer/bool vector constructors, and missing top-level `vec4 invar_frag(vec2 uv) { ... }` definition.
-/// Skips comments, string literals, and statically false preprocessor branches (`#if 0`, `#define F 0` / `#if F`)
-/// while conservatively keeping unknown `#ifdef`/`#if` branches and their `#else` counterparts visible.
-/// Returns an empty array when the shader passes all portable checks.
+/// reserved keywords (e.g. `cast`, `double`, `half`, `sample`, `matrix`, `point`, `line`), GLSL precision
+/// qualifiers (`highp`/`mediump`/`lowp`), HLSL/MSL-only builtin calls and vector types, unsupported
+/// qualifiers (`in`/`out`/`inout`), `mat2/3/4`, single-scalar integer/bool vector constructors, and
+/// missing top-level `vec4 invar_frag(vec2 uv) { ... }` definition.
+///
+/// Scope: pure lexical check without C macro expansion. Comments, string literals, and literal `#if 0` /
+/// `#if false` dead blocks (and `#else` after `#if 1` / `#if true`) are skipped; symbolic `#ifdef` / `#ifndef` /
+/// `#if <expr>` branches and their `#else` counterparts are all conservatively scanned. Existing runtime
+/// entry points (`ShaderSource::portable`, `CustomShader::compile`, `GpuPass::portable`) do not reject
+/// shaders based on this linter; opt in via `lint_portable`, `try_portable`, or `compile_portable`.
 pub fn ShaderSource::lint_portable(body : String) -> Array[String] {
   let bytes = body.to_bytes()
   let n = bytes.length()
@@ -685,13 +677,12 @@ pub fn ShaderSource::lint_portable(body : String) -> Array[String] {
       out.push("line \{line}: \{msg}")
     }
   }
-  // 3-state preprocessor stack: (parent_state, branch_state, seen_known_true)
-  // state: 0 = Inactive (statically dead), 1 = Active (definitely live), 2 = MaybeActive (unknown condition)
-  let pp_stack : Array[(Int, Int, Bool)] = []
-  let defines : mbt_compat::OrderedMap[String, String] = mbt_compat::OrderedMap::new()
-  let pp_state = fn() -> Int {
+  // Literal-only preprocessor stack: (parent_live, branch_live, seen_known_true).
+  // Symbolic `#ifdef`/`#ifndef`/`#if <expr>` keep both branches live so no macro evaluation is guessed.
+  let pp_stack : Array[(Bool, Bool, Bool)] = []
+  let pp_live = fn() -> Bool {
     if pp_stack.is_empty() {
-      1
+      true
     } else {
       pp_stack[pp_stack.length() - 1].1
     }
@@ -736,7 +727,7 @@ pub fn ShaderSource::lint_portable(body : String) -> Array[String] {
         continue
       }
     }
-    // Preprocessor directive at start of line (`#define`, `#undef`, `#if`, `#ifdef`, `#ifndef`, `#elif`, `#else`, `#endif`)
+    // Preprocessor directive at start of line
     if at_line_start && c == 35 {
       at_line_start = false
       let mut j = i + 1
@@ -753,83 +744,40 @@ pub fn ShaderSource::lint_portable(body : String) -> Array[String] {
         j = j + 1
       }
       let rest = body.slice(rest_start, j)
-      let pstate = pp_state()
-      if kw == "define" {
-        if pstate == 1 {
-          let rbytes = rest.to_bytes()
-          let rn = rbytes.length()
-          let mut k = 0
-          while k < rn && (rbytes[k].to_int() == 32 || rbytes[k].to_int() == 9) {
-            k = k + 1
-          }
-          let name_start = k
-          while k < rn && sh_is_ident_cont(rbytes[k].to_int()) {
-            k = k + 1
-          }
-          if k > name_start && (k >= rn || rbytes[k].to_int() != 40) {
-            let name = rest.slice(name_start, k)
-            let raw_val = rest.slice(k, rn)
-            defines.set(name, raw_val)
-          }
-        }
-      } else if kw == "undef" {
-        if pstate == 1 {
-          let name = sh_strip_pp_expr(rest)
-          if name != "" {
-            defines.remove(name)
-          }
-        }
-      } else if kw == "if" {
-        if pstate == 0 {
-          pp_stack.push((0, 0, true))
+      let parent_ok = pp_live()
+      if kw == "if" {
+        let lit = sh_eval_pp_literal(rest)
+        if !parent_ok {
+          pp_stack.push((false, false, true))
+        } else if lit == 0 {
+          pp_stack.push((true, false, false))
+        } else if lit == 1 {
+          pp_stack.push((true, true, true))
         } else {
-          let cond = sh_eval_pp_expr(rest, defines)
-          if cond == 1 {
-            pp_stack.push((pstate, pstate, true))
-          } else if cond == 0 {
-            pp_stack.push((pstate, 0, false))
-          } else {
-            pp_stack.push((pstate, 2, false))
-          }
+          pp_stack.push((true, true, false))
         }
       } else if kw == "ifdef" || kw == "ifndef" {
-        if pstate == 0 {
-          pp_stack.push((0, 0, true))
-        } else {
-          let name = sh_strip_pp_expr(rest)
-          let is_def = defines.contains(name)
-          if is_def {
-            if kw == "ifdef" {
-              pp_stack.push((pstate, pstate, true))
-            } else {
-              pp_stack.push((pstate, 0, false))
-            }
-          } else {
-            // Unseen macros may be defined by the host preamble or left undefined: keep both branches visible.
-            pp_stack.push((pstate, 2, false))
-          }
-        }
+        pp_stack.push((parent_ok, parent_ok, false))
       } else if kw == "elif" {
         if !pp_stack.is_empty() {
           let top = pp_stack[pp_stack.length() - 1]
-          if top.0 == 0 || top.2 {
-            pp_stack[pp_stack.length() - 1] = (top.0, 0, true)
+          if !top.0 || top.2 {
+            pp_stack[pp_stack.length() - 1] = (top.0, false, true)
           } else {
-            let cond = sh_eval_pp_expr(rest, defines)
-            if cond == 1 {
-              pp_stack[pp_stack.length() - 1] = (top.0, top.0, true)
-            } else if cond == 0 {
-              pp_stack[pp_stack.length() - 1] = (top.0, 0, false)
+            let lit = sh_eval_pp_literal(rest)
+            if lit == 0 {
+              pp_stack[pp_stack.length() - 1] = (top.0, false, false)
+            } else if lit == 1 {
+              pp_stack[pp_stack.length() - 1] = (top.0, true, true)
             } else {
-              pp_stack[pp_stack.length() - 1] = (top.0, 2, false)
+              pp_stack[pp_stack.length() - 1] = (top.0, true, false)
             }
           }
         }
       } else if kw == "else" {
         if !pp_stack.is_empty() {
           let top = pp_stack[pp_stack.length() - 1]
-          let bstate = if top.0 == 0 || top.2 { 0 } else { top.0 }
-          pp_stack[pp_stack.length() - 1] = (top.0, bstate, true)
+          pp_stack[pp_stack.length() - 1] = (top.0, top.0 && !top.2, true)
         }
       } else if kw == "endif" {
         if !pp_stack.is_empty() {
@@ -864,7 +812,7 @@ pub fn ShaderSource::lint_portable(body : String) -> Array[String] {
       prev_tok = ""
       continue
     }
-    if pp_state() == 0 {
+    if !pp_live() {
       i = i + 1
       continue
     }
@@ -975,7 +923,7 @@ pub fn ShaderSource::per_backend(msl~ : String, glsl~ : String, hlsl~ : String) 
 /// (translating `vec2/3/4`, float scalar broadcast constructors, top-level `const` -> HLSL `static const`,
 /// `mix`, `fract`, `mod`, 2-arg `atan(y, x)`, `inversesqrt`, `dFdx`/`dFdy`).
 /// For static cross-backend validation before compiling, call `ShaderSource::lint_portable`,
-/// `ShaderSource::try_portable`, `CustomShader::compile_portable`, or `GpuPass::portable`.
+/// `ShaderSource::try_portable`, or `CustomShader::compile_portable`.
 /// Shaders using `mat2/3/4`, `in`/`out`/`inout`, or backend-specific intrinsics should use `ShaderSource::per_backend`.
 pub fn ShaderSource::portable(body : String) -> ShaderSource {
   ShaderSource::{
@@ -1413,42 +1361,22 @@ pub fn ping_pong_view(v : view::View, target : PingPongTarget, fit~ : Int = 2) -
 /// still uses this pass, and returns `None` gracefully when GPU shader hooks are unavailable or fail.
 pub struct GpuPass {
   priv src : ShaderSource
-  priv portable_body : Option[String]
   priv mut shader : Option[CustomShader]
   priv mut compile_failed : Bool
 }
 
 /// Create a lazy GPU pass from portable GLSL ES 3.00 fragment body (`vec4 invar_frag(vec2 uv)`).
-/// Enforces `ShaderSource::lint_portable` before compiling on the host GPU backend.
 pub fn GpuPass::portable(body : String) -> GpuPass {
-  GpuPass::{
-    src: ShaderSource::portable(body),
-    portable_body: Some(body),
-    shader: Option::None,
-    compile_failed: false,
-  }
+  GpuPass::{ src: ShaderSource::portable(body), shader: Option::None, compile_failed: false }
 }
 
-/// Create a lazy GPU pass from an explicit `ShaderSource` (sent straight to `CustomShader::compile`).
+/// Create a lazy GPU pass from a pre-built `ShaderSource` (portable or per-backend).
 pub fn GpuPass::from_source(src : ShaderSource) -> GpuPass {
-  GpuPass::{
-    src,
-    portable_body: Option::None,
-    shader: Option::None,
-    compile_failed: false,
-  }
-}
-
-/// Portable cross-backend lint diagnostics for a `GpuPass::portable` pass (empty for `GpuPass::from_source` or valid portable shaders).
-pub fn GpuPass::diagnostics(self : GpuPass) -> Array[String] {
-  match self.portable_body {
-    Some(body) => ShaderSource::lint_portable(body)
-    Option::None => []
-  }
+  GpuPass::{ src, shader: Option::None, compile_failed: false }
 }
 
 /// Return the compiled shader, compiling on first ask (or recompiling for `v` if a previous bound owner unmounted)
-/// and binding cleanup to `v`. Returns `None` if `v` is dead, portable lint failed, shaders are unsupported, or compilation failed.
+/// and binding cleanup to `v`. Returns `None` if `v` is dead, shaders are unsupported, or compilation failed.
 pub fn GpuPass::get(self : GpuPass, v : view::View) -> Option[CustomShader] {
   if !v.alive() {
     return Option::None
@@ -1458,10 +1386,6 @@ pub fn GpuPass::get(self : GpuPass, v : view::View) -> Option[CustomShader] {
     _ => ()
   }
   if self.compile_failed {
-    return Option::None
-  }
-  if !self.diagnostics().is_empty() {
-    self.compile_failed = true
     return Option::None
   }
   match CustomShader::compile(self.src) {

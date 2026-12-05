@@ -141,7 +141,7 @@ test "shader_portable_lint_catches_cross_backend_reserved_words_and_blocks_compi
   }
 
   // 5. Explicit per_backend (even with identical translated strings or backend-specific keywords)
-  //    always passes straight to CustomShader::compile without portable lint interference.
+  //    and existing GpuPass::portable always pass straight to CustomShader::compile without lint interference.
   let p_cast = ShaderSource::portable(cast_body)
   let manual_same = ShaderSource::per_backend(msl=p_cast.msl(), glsl=p_cast.glsl(), hlsl=p_cast.hlsl())
   match CustomShader::compile(manual_same) {
@@ -151,12 +151,9 @@ test "shader_portable_lint_catches_cross_backend_reserved_words_and_blocks_compi
     }
     Option::None => panic("explicit per_backend must not be blocked by portable lint")
   }
-  let pass_bad = GpuPass::portable(cast_body)
-  sh_check(!pass_bad.diagnostics().is_empty(), "GpuPass::portable reports lint diagnostics")
-  let pass_manual = GpuPass::from_source(manual_same)
-  sh_check(pass_manual.diagnostics().is_empty(), "GpuPass::from_source bypasses portable lint")
 
-  // 6. Comment between entry name and '(' AND preprocessor conditionals (#if 0, #ifdef/#else, #define FEATURE 0).
+  // 6. Comment between entry name and '(' AND preprocessor handling (#if 0 dead skip,
+  //    conservative symbolic #ifdef/#if scanning, GLSL precision qualifier rejection).
   let commented_entry = ShaderSource::lint_portable("vec4 invar_frag /* entry */ (vec2 uv) { return vec4(uv, 0.0, 1.0); }")
   sh_check(commented_entry.is_empty(), "commented entry signature must pass lint: " + commented_entry.join("; "))
   let if0_src = ShaderSource::lint_portable("#if 0 // disabled\nfloat cast = 1.0;\n#endif\nvec4 invar_frag(vec2 uv) { return vec4(uv, 0.0, 1.0); }")
@@ -164,9 +161,13 @@ test "shader_portable_lint_catches_cross_backend_reserved_words_and_blocks_compi
   let if0_else_src = ShaderSource::lint_portable("#if 0\nfloat cast = 1.0;\n#else\nfloat double = 1.0;\n#endif\nvec4 invar_frag(vec2 uv) { return vec4(uv, 0.0, 1.0); }")
   sh_check(!if0_else_src.is_empty() && if0_else_src.join("; ").contains("'double'"), "active #else branch with GLSL reserved 'double' must fail lint")
   let ifdef_else_entry = ShaderSource::lint_portable("#ifdef OPTIONAL_TINT\nconst float gain = 0.5;\n#else\nvec4 invar_frag(vec2 uv) { return vec4(uv, 0.0, 1.0); }\n#endif\n")
-  sh_check(ifdef_else_entry.is_empty(), "entry under #else of unknown #ifdef must pass lint: " + ifdef_else_entry.join("; "))
+  sh_check(ifdef_else_entry.is_empty(), "entry under #else of symbolic #ifdef must pass lint: " + ifdef_else_entry.join("; "))
   let macro_zero_else = ShaderSource::lint_portable("#define FEATURE 0\n#if FEATURE\nfloat harmless = 0.0;\n#else\nfloat cast = 1.0;\n#endif\nvec4 invar_frag(vec2 uv) { return vec4(uv, 0.0, 1.0); }\n")
-  sh_check(!macro_zero_else.is_empty() && macro_zero_else.join("; ").contains("'cast'"), "active #else after #define FEATURE 0 must catch 'cast'")
+  sh_check(!macro_zero_else.is_empty() && macro_zero_else.join("; ").contains("'cast'"), "symbolic #if/#else branch with 'cast' must be flagged")
+  let gles_branch = ShaderSource::lint_portable("#ifdef GL_ES\n#define DRAW_GL 1\n#else\n#define DRAW_GL 0\n#endif\nvec4 invar_frag(vec2 uv) {\n#if DRAW_GL\n  float cast = uv.x;\n#endif\n  return vec4(uv, 0.0, 1.0);\n}\n")
+  sh_check(!gles_branch.is_empty() && gles_branch.join("; ").contains("'cast'"), "symbolic #if DRAW_GL branch with 'cast' must be flagged")
+  let highp_entry = ShaderSource::lint_portable("vec4 invar_frag(highp vec2 uv) { return vec4(uv, 0.0, 1.0); }")
+  sh_check(!highp_entry.is_empty() && highp_entry.join("; ").contains("'highp'"), "GLSL precision qualifier highp must be flagged for MSL/HLSL")
 
   // 7. Phantom invar_frag call inside helper (not a top-level definition), forward declaration only, and empty portable body must fail lint.
   let phantom_call = ShaderSource::lint_portable("vec4 helper(vec2 uv) { return invar_frag(uv); }")
