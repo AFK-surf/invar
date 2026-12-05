@@ -978,3 +978,70 @@ test "fit_come_across: min_held fits pill preserves badge come_k gap scaling and
     fca_check(fca_near(actual_gap, expected_gap) && fca_near(badge_inner.width, 30.0), "at=" + now.to_string() + " expected_gap=" + expected_gap.to_string() + " actual_gap=" + actual_gap.to_string() + " inner=" + badge_inner.width.to_string())
   }
 }
+
+///|
+test "fit_come_across: shrinkable nested fits row adaptive measure with padding and nonzero undef keeps bounded width" {
+  // Case A: measure(Undefined) => 0 with padding=3 (outer width 6 > 0 during budget)
+  let root = fca_row(100.0, true)
+  let holder = fca_row(-1.0, true)
+  holder.style.set_basis(Dim::Pt(100.0))
+  holder.style.shrink = 1.0
+  root.add(holder)
+  let child = Node::new()
+  child.style.shrink = 0.0
+  child.style.set_padding(Dim::Pt(3.0))
+  child.measure = Some(fn(w, mode, _, _) {
+    (if mode == MeasureMode::Undefined { 0.0 } else { fmin(40.0, w) }, 12.0)
+  })
+  holder.add(child)
+  let _ = fca_kid(root, 35.0, 0)
+  let _ = fca_kid(root, 0.0, 1)
+  compute(root, round=false)
+  fca_check(
+    holder.width == 65.0 && child.width == 46.0 && !child.left_out(),
+    "padded adaptive: holder=" + holder.width.to_string() + " child=" + child.width.to_string() + " left_out=" + child.left_out().to_string(),
+  )
+
+  // Case B: measure(Undefined) => 8 without padding (nonzero undef return)
+  let root2 = fca_row(100.0, true)
+  let holder2 = fca_row(-1.0, true)
+  holder2.style.set_basis(Dim::Pt(100.0))
+  holder2.style.shrink = 1.0
+  root2.add(holder2)
+  let child2 = Node::new()
+  child2.style.shrink = 0.0
+  child2.measure = Some(fn(w, mode, _, _) {
+    (if mode == MeasureMode::Undefined { 8.0 } else { fmin(40.0, w) }, 12.0)
+  })
+  holder2.add(child2)
+  let _ = fca_kid(root2, 35.0, 0)
+  let _ = fca_kid(root2, 0.0, 1)
+  compute(root2, round=false)
+  fca_check(
+    holder2.width == 65.0 && child2.width == 40.0 && !child2.left_out(),
+    "nonzero undef adaptive: holder=" + holder2.width.to_string() + " child=" + child2.width.to_string() + " left_out=" + child2.left_out().to_string(),
+  )
+}
+
+///|
+test "fit_come_across: clearing finished entry keeps stretched aspect drop badge and tail identical" {
+  let root = fca_row(100.0, true)
+  let badge = Node::new()
+  badge.style.aspect = 2.0
+  badge.style.drop = 1
+  root.add(badge)
+  let tail = fca_kid(root, 50.0, 0)
+  fca_anim_across(badge, 0.0, 1.0, 200.0, true)
+  compute(root, round=false, reuse=true)
+  let was_out = badge.left_out()
+  let was_left = tail.left
+  fca_check(was_out && was_left == 0.0, "end frame: left_out=" + was_out.to_string() + " tail_x=" + was_left.to_string())
+  badge.style.come_mut().come_now = undef
+  root.dirty = true
+  badge.dirty = true
+  compute(root, round=false, reuse=true)
+  fca_check(
+    was_out == badge.left_out() && was_left == tail.left && tail.left + tail.width <= 100.0,
+    "rest jump: left_out=" + was_out.to_string() + "->" + badge.left_out().to_string() + " tail_x=" + was_left.to_string() + "->" + tail.left.to_string(),
+  )
+}
