@@ -259,13 +259,18 @@ fn RasterPipelineBlitter::mask_ctx(self : RasterPipelineBlitter) -> MaskCtx {
 
 ///|
 fn RasterPipelineBlitter::blit_mask(self : RasterPipelineBlitter, image : (Int, Int), bounds : ScreenIntRect, row_bytes : Int, clip : ScreenIntRect) -> Unit {
-  let aa : AAMaskCtx = AAMaskCtx::{ p0: image.0, p1: image.1, stride: row_bytes, shift: bounds.x + bounds.y * row_bytes }
-  self.get_mask_rp().run(clip, aa, self.mask_ctx(), self.pixmap_src, self.pixmap, self.get_scratch())
+  self.blit_mask_xywh(image.0, image.1, bounds.x, bounds.y, row_bytes, clip.x, clip.y, clip.width, clip.height)
+}
+
+///|
+fn RasterPipelineBlitter::blit_mask_xywh(self : RasterPipelineBlitter, p0 : Int, p1 : Int, bx : Int, by : Int, row_bytes : Int, cx : Int, cy : Int, cw : Int, ch : Int) -> Unit {
+  let aa : AAMaskCtx = AAMaskCtx::{ p0: p0, p1: p1, stride: row_bytes, shift: bx + by * row_bytes }
+  self.get_mask_rp().run_xywh(cx, cy, cw, ch, aa, self.mask_ctx(), self.pixmap_src, self.pixmap, self.get_scratch())
 }
 
 ///|
 fn RasterPipelineBlitter::blit_h(self : RasterPipelineBlitter, x : Int, y : Int, width : Int) -> Unit {
-  self.blit_rect(ScreenIntRect::{ x: x, y: y, width: width, height: 1 })
+  self.blit_rect_xywh(x, y, width, 1)
 }
 
 ///|
@@ -278,11 +283,11 @@ fn RasterPipelineBlitter::blit_anti_h(self : RasterPipelineBlitter, x : Int, y :
     let width = run
     match aa[offset] {
       0 => ()
-      255 => self.blit_h(x, y, width)
+      255 => self.blit_rect_xywh(x, y, width, 1)
       alpha => {
         let rp = self.get_anti_h_rp()
         rp.ctx.current_coverage = fi(alpha) * (1.0 / 255.0)
-        rp.run(ScreenIntRect::{ x: x, y: y, width: width, height: 1 }, aa_mask_none, mask_ctx, self.pixmap_src, self.pixmap, self.get_scratch())
+        rp.run_xywh(x, y, width, 1, aa_mask_none, mask_ctx, self.pixmap_src, self.pixmap, self.get_scratch())
       }
     }
     x += width
@@ -293,24 +298,26 @@ fn RasterPipelineBlitter::blit_anti_h(self : RasterPipelineBlitter, x : Int, y :
 
 ///|
 fn RasterPipelineBlitter::blit_v(self : RasterPipelineBlitter, x : Int, y : Int, height : Int, alpha : Int) -> Unit {
-  let bounds : ScreenIntRect = ScreenIntRect::{ x: x, y: y, width: 1, height: height }
-  self.blit_mask((alpha, alpha), bounds, 0, bounds)
+  self.blit_mask_xywh(alpha, alpha, x, y, 0, x, y, 1, height)
 }
 
 ///|
 fn RasterPipelineBlitter::blit_anti_h2(self : RasterPipelineBlitter, x : Int, y : Int, alpha0 : Int, alpha1 : Int) -> Unit {
-  let bounds : ScreenIntRect = ScreenIntRect::{ x: x, y: y, width: 2, height: 1 }
-  self.blit_mask((alpha0, alpha1), bounds, 2, bounds)
+  self.blit_mask_xywh(alpha0, alpha1, x, y, 2, x, y, 2, 1)
 }
 
 ///|
 fn RasterPipelineBlitter::blit_anti_v2(self : RasterPipelineBlitter, x : Int, y : Int, alpha0 : Int, alpha1 : Int) -> Unit {
-  let bounds : ScreenIntRect = ScreenIntRect::{ x: x, y: y, width: 1, height: 2 }
-  self.blit_mask((alpha0, alpha1), bounds, 1, bounds)
+  self.blit_mask_xywh(alpha0, alpha1, x, y, 1, x, y, 1, 2)
 }
 
 ///|
 fn RasterPipelineBlitter::blit_rect(self : RasterPipelineBlitter, rect : ScreenIntRect) -> Unit {
+  self.blit_rect_xywh(rect.x, rect.y, rect.width, rect.height)
+}
+
+///|
+fn RasterPipelineBlitter::blit_rect_xywh(self : RasterPipelineBlitter, rx : Int, ry : Int, rw : Int, rh : Int) -> Unit {
   match self.memset2d_color {
     Some(c) => {
       let d = self.pixmap.data
@@ -318,15 +325,15 @@ fn RasterPipelineBlitter::blit_rect(self : RasterPipelineBlitter, rect : ScreenI
       let gb = c.g.to_byte()
       let bb = c.b.to_byte()
       let ab = c.a.to_byte()
-      for y in 0..<rect.height {
-        let start = self.pixmap.offset_at(rect.x, rect.y + y)
+      for y in 0..<rh {
+        let start = self.pixmap.offset_at(rx, ry + y)
         if self.is_mask {
-          for i in start..<(start + rect.width) {
+          for i in start..<(start + rw) {
             d[i] = ab
           }
         } else {
           let mut o = start * 4
-          let end_o = o + rect.width * 4
+          let end_o = o + rw * 4
           while o < end_o {
             d[o] = rb
             d[o + 1] = gb
@@ -337,7 +344,7 @@ fn RasterPipelineBlitter::blit_rect(self : RasterPipelineBlitter, rect : ScreenI
         }
       }
     }
-    Option::None => self.get_rect_rp().run(rect, aa_mask_none, self.mask_ctx(), self.pixmap_src, self.pixmap, self.get_scratch())
+    Option::None => self.get_rect_rp().run_xywh(rx, ry, rw, rh, aa_mask_none, self.mask_ctx(), self.pixmap_src, self.pixmap, self.get_scratch())
   }
 }
 

@@ -24,6 +24,7 @@ struct HighPScratch {
   ys : FixedArray[Float]
   wx : FixedArray[Float]
   wy : FixedArray[Float]
+  mut cached : Option[HighP]
 }
 
 ///|
@@ -44,6 +45,7 @@ fn HighPScratch::new() -> HighPScratch {
     ys: FixedArray::make(8, 0.0),
     wx: FixedArray::make(32, 0.0),
     wy: FixedArray::make(32, 0.0),
+    cached: Option::None,
   }
 }
 
@@ -148,43 +150,66 @@ struct HighP {
   mut tail : Int
   mut dx : Int
   mut dy : Int
-  ctx : Context
-  mask_ctx : MaskCtx
-  aa_mask_ctx : AAMaskCtx
-  src : Pixmap
-  dst : SubPixmap
+  mut ctx : Context
+  mut mask_ctx : MaskCtx
+  mut aa_mask_ctx : AAMaskCtx
+  mut src : Pixmap
+  mut dst : SubPixmap
 }
 
 ///|
 fn highp_start_generic(stages : Array[Stage], rect : ScreenIntRect, aa_mask_ctx : AAMaskCtx, mask_ctx : MaskCtx, ctx : Context, src : Pixmap, dst : SubPixmap, scratch : HighPScratch) -> Unit {
-  let p : HighP = HighP::{
-    r: scratch.r,
-    g: scratch.g,
-    b: scratch.b,
-    a: scratch.a,
-    dr: scratch.dr,
-    dg: scratch.dg,
-    db: scratch.db,
-    da: scratch.da,
-    mask_c: scratch.mask_c,
-    cx: scratch.cx,
-    cy: scratch.cy,
-    xs: scratch.xs,
-    ys: scratch.ys,
-    wx: scratch.wx,
-    wy: scratch.wy,
-    tail: 0,
-    dx: 0,
-    dy: 0,
-    ctx: ctx,
-    mask_ctx: mask_ctx,
-    aa_mask_ctx: aa_mask_ctx,
-    src: src,
-    dst: dst,
+  highp_start_generic_xywh(stages, rect.x, rect.y, rect.width, rect.height, aa_mask_ctx, mask_ctx, ctx, src, dst, scratch)
+}
+
+///|
+fn highp_start_generic_xywh(stages : Array[Stage], rx : Int, ry : Int, rw : Int, rh : Int, aa_mask_ctx : AAMaskCtx, mask_ctx : MaskCtx, ctx : Context, src : Pixmap, dst : SubPixmap, scratch : HighPScratch) -> Unit {
+  let p : HighP = match scratch.cached {
+    Some(prev) => {
+      prev.tail = 0
+      prev.dx = 0
+      prev.dy = 0
+      prev.ctx = ctx
+      prev.mask_ctx = mask_ctx
+      prev.aa_mask_ctx = aa_mask_ctx
+      prev.src = src
+      prev.dst = dst
+      prev
+    }
+    Option::None => {
+      let fresh = HighP::{
+        r: scratch.r,
+        g: scratch.g,
+        b: scratch.b,
+        a: scratch.a,
+        dr: scratch.dr,
+        dg: scratch.dg,
+        db: scratch.db,
+        da: scratch.da,
+        mask_c: scratch.mask_c,
+        cx: scratch.cx,
+        cy: scratch.cy,
+        xs: scratch.xs,
+        ys: scratch.ys,
+        wx: scratch.wx,
+        wy: scratch.wy,
+        tail: 0,
+        dx: 0,
+        dy: 0,
+        ctx: ctx,
+        mask_ctx: mask_ctx,
+        aa_mask_ctx: aa_mask_ctx,
+        src: src,
+        dst: dst,
+      }
+      scratch.cached = Some(fresh)
+      fresh
+    }
   }
-  for y in rect.y..<rect.bottom() {
-    let mut x = rect.x
-    let end = rect.right()
+  let end = rx + rw
+  let rbot = ry + rh
+  for y in ry..<rbot {
+    let mut x = rx
     while x + 8 <= end {
       p.dx = x
       p.dy = y
@@ -268,19 +293,21 @@ fn highp_fill_const_run(sdata : FixedArray[Byte], so : Int, ddata : FixedArray[B
 }
 
 ///|
+fn highp_blit_gather_translate(src : Pixmap, dst : SubPixmap, rect : ScreenIntRect, itx : Int, ity : Int, has_scale : Bool, cov : Float, mode : Int) -> Unit {
+  highp_blit_gather_translate_xywh(src, dst, rect.x, rect.y, rect.width, rect.height, itx, ity, has_scale, cov, mode)
+}
+
+///|
 /// Direct scanline blit for `SeedShader -> [int-translate StTransform] -> Gather -> [Scale1Float] -> (Store | SourceOverRgba)`.
 /// `mode == 0` is `Store`; `mode == 1` is `SourceOverRgba`.
 /// Caller must ensure `!physical_equal(src.data, dst.data)` and `src.width/height > 0`.
-fn highp_blit_gather_translate(src : Pixmap, dst : SubPixmap, rect : ScreenIntRect, itx : Int, ity : Int, has_scale : Bool, cov : Float, mode : Int) -> Unit {
+fn highp_blit_gather_translate_xywh(src : Pixmap, dst : SubPixmap, rx : Int, ry : Int, rw : Int, rh : Int, itx : Int, ity : Int, has_scale : Bool, cov : Float, mode : Int) -> Unit {
   let sdata = src.data
   let ddata = dst.data
   let sw = src.width
   let sh = src.height
-  let rx = rect.x
-  let rw = rect.width
   let rend = rx + rw
-  let ry = rect.y
-  let rbot = rect.bottom()
+  let rbot = ry + rh
   let inv255 : Float = 1.0 / 255.0
   let cov_finite_unit = cov >= 0.0 && cov <= 1.0
   let x_in_lo = if rx > -itx { rx } else { -itx }
@@ -395,6 +422,11 @@ fn highp_blit_gather_translate(src : Pixmap, dst : SubPixmap, rect : ScreenIntRe
 
 ///|
 fn highp_try_gather_translate(stages : Array[Stage], rect : ScreenIntRect, ctx : Context, src : Pixmap, dst : SubPixmap) -> Bool {
+  highp_try_gather_translate_xywh(stages, rect.x, rect.y, rect.width, rect.height, ctx, src, dst)
+}
+
+///|
+fn highp_try_gather_translate_xywh(stages : Array[Stage], rx : Int, ry : Int, rw : Int, rh : Int, ctx : Context, src : Pixmap, dst : SubPixmap) -> Bool {
   let slen = stages.length()
   if slen < 3 || slen > 5 {
     return false
@@ -405,8 +437,8 @@ fn highp_try_gather_translate(stages : Array[Stage], rect : ScreenIntRect, ctx :
   src.height <= 0 ||
   src.width > 4194304 ||
   src.height > 4194304 ||
-  rect.right() >= 4194304 ||
-  rect.bottom() >= 4194304 {
+  rx + rw >= 4194304 ||
+  ry + rh >= 4194304 {
     return false
   }
   let mut idx = 1
@@ -442,16 +474,21 @@ fn highp_try_gather_translate(stages : Array[Stage], rect : ScreenIntRect, ctx :
     .SourceOverRgba => 1
     _ => return false
   }
-  highp_blit_gather_translate(src, dst, rect, itx, ity, has_scale, ctx.current_coverage, mode)
+  highp_blit_gather_translate_xywh(src, dst, rx, ry, rw, rh, itx, ity, has_scale, ctx.current_coverage, mode)
   true
 }
 
 ///|
 fn highp_start(stages : Array[Stage], rect : ScreenIntRect, aa_mask_ctx : AAMaskCtx, mask_ctx : MaskCtx, ctx : Context, src : Pixmap, dst : SubPixmap, scratch : PipelineScratch) -> Unit {
-  if highp_try_gather_translate(stages, rect, ctx, src, dst) {
+  highp_start_xywh(stages, rect.x, rect.y, rect.width, rect.height, aa_mask_ctx, mask_ctx, ctx, src, dst, scratch)
+}
+
+///|
+fn highp_start_xywh(stages : Array[Stage], rx : Int, ry : Int, rw : Int, rh : Int, aa_mask_ctx : AAMaskCtx, mask_ctx : MaskCtx, ctx : Context, src : Pixmap, dst : SubPixmap, scratch : PipelineScratch) -> Unit {
+  if highp_try_gather_translate_xywh(stages, rx, ry, rw, rh, ctx, src, dst) {
     return
   }
-  highp_start_generic(stages, rect, aa_mask_ctx, mask_ctx, ctx, src, dst, scratch.highp())
+  highp_start_generic_xywh(stages, rx, ry, rw, rh, aa_mask_ctx, mask_ctx, ctx, src, dst, scratch.highp())
 }
 
 ///|

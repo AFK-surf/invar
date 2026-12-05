@@ -311,12 +311,17 @@ fn RasterPipelineBuilder::compile(self : RasterPipelineBuilder) -> RasterPipelin
 
 ///|
 fn RasterPipeline::run(self : RasterPipeline, rect : ScreenIntRect, aa_mask_ctx : AAMaskCtx, mask_ctx : MaskCtx, pixmap_src : Pixmap, pixmap_dst : SubPixmap, scratch : PipelineScratch) -> Unit {
+  self.run_xywh(rect.x, rect.y, rect.width, rect.height, aa_mask_ctx, mask_ctx, pixmap_src, pixmap_dst, scratch)
+}
+
+///|
+fn RasterPipeline::run_xywh(self : RasterPipeline, rx : Int, ry : Int, rw : Int, rh : Int, aa_mask_ctx : AAMaskCtx, mask_ctx : MaskCtx, pixmap_src : Pixmap, pixmap_dst : SubPixmap, scratch : PipelineScratch) -> Unit {
   if self.stages.is_empty() {
     return
   }
   if self.low {
-    lowp_start(self.stages, rect, aa_mask_ctx, mask_ctx, self.ctx, pixmap_dst, scratch)
+    lowp_start_xywh(self.stages, rx, ry, rw, rh, aa_mask_ctx, mask_ctx, self.ctx, pixmap_dst, scratch)
   } else {
-    highp_start(self.stages, rect, aa_mask_ctx, mask_ctx, self.ctx, pixmap_src, pixmap_dst, scratch)
+    highp_start_xywh(self.stages, rx, ry, rw, rh, aa_mask_ctx, mask_ctx, self.ctx, pixmap_src, pixmap_dst, scratch)
   }
 }

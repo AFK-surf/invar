@@ -19,7 +19,7 @@ import "signals"
 /// A key as a binding says it: its code and exactly the modifiers held (ui's key codes and mods).
 
 #derive(Eq)
-pub struct Stroke {
+pub val struct Stroke {
   pub code : Int
   pub mods : Int
 }

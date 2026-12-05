@@ -21,6 +21,7 @@ struct LowPScratch {
   fx : FixedArray[Float]
   fy : FixedArray[Float]
   mask_c : FixedArray[Int]
+  mut cached : Option[LowP]
 }
 
 ///|
@@ -37,6 +38,7 @@ fn LowPScratch::new() -> LowPScratch {
     fx: FixedArray::make(16, 0.0),
     fy: FixedArray::make(16, 0.0),
     mask_c: FixedArray::make(16, 0),
+    cached: Option::None,
   }
 }
 
@@ -56,37 +58,59 @@ struct LowP {
   mut tail : Int
   mut dx : Int
   mut dy : Int
-  ctx : Context
-  mask_ctx : MaskCtx
-  aa_mask_ctx : AAMaskCtx
-  dst : SubPixmap
+  mut ctx : Context
+  mut mask_ctx : MaskCtx
+  mut aa_mask_ctx : AAMaskCtx
+  mut dst : SubPixmap
 }
 
 ///|
 fn lowp_start_generic(stages : Array[Stage], rect : ScreenIntRect, aa_mask_ctx : AAMaskCtx, mask_ctx : MaskCtx, ctx : Context, dst : SubPixmap, scratch : LowPScratch) -> Unit {
-  let p : LowP = LowP::{
-    r: scratch.r,
-    g: scratch.g,
-    b: scratch.b,
-    a: scratch.a,
-    dr: scratch.dr,
-    dg: scratch.dg,
-    db: scratch.db,
-    da: scratch.da,
-    fx: scratch.fx,
-    fy: scratch.fy,
-    mask_c: scratch.mask_c,
-    tail: 0,
-    dx: 0,
-    dy: 0,
-    ctx: ctx,
-    mask_ctx: mask_ctx,
-    aa_mask_ctx: aa_mask_ctx,
-    dst: dst,
+  lowp_start_generic_xywh(stages, rect.x, rect.y, rect.width, rect.height, aa_mask_ctx, mask_ctx, ctx, dst, scratch)
+}
+
+///|
+fn lowp_start_generic_xywh(stages : Array[Stage], rx : Int, ry : Int, rw : Int, rh : Int, aa_mask_ctx : AAMaskCtx, mask_ctx : MaskCtx, ctx : Context, dst : SubPixmap, scratch : LowPScratch) -> Unit {
+  let p : LowP = match scratch.cached {
+    Some(prev) => {
+      prev.tail = 0
+      prev.dx = 0
+      prev.dy = 0
+      prev.ctx = ctx
+      prev.mask_ctx = mask_ctx
+      prev.aa_mask_ctx = aa_mask_ctx
+      prev.dst = dst
+      prev
+    }
+    Option::None => {
+      let fresh = LowP::{
+        r: scratch.r,
+        g: scratch.g,
+        b: scratch.b,
+        a: scratch.a,
+        dr: scratch.dr,
+        dg: scratch.dg,
+        db: scratch.db,
+        da: scratch.da,
+        fx: scratch.fx,
+        fy: scratch.fy,
+        mask_c: scratch.mask_c,
+        tail: 0,
+        dx: 0,
+        dy: 0,
+        ctx: ctx,
+        mask_ctx: mask_ctx,
+        aa_mask_ctx: aa_mask_ctx,
+        dst: dst,
+      }
+      scratch.cached = Some(fresh)
+      fresh
+    }
   }
-  for y in rect.y..<rect.bottom() {
-    let mut x = rect.x
-    let end = rect.right()
+  let end = rx + rw
+  let rbot = ry + rh
+  for y in ry..<rbot {
+    let mut x = rx
     while x + 16 <= end {
       p.dx = x
       p.dy = y
@@ -105,8 +129,14 @@ fn lowp_start_generic(stages : Array[Stage], rect : ScreenIntRect, aa_mask_ctx :
 
 ///|
 fn lowp_try_gradient(stages : Array[Stage], rect : ScreenIntRect, ctx : Context, dst : SubPixmap) -> Bool {
+  lowp_try_gradient_xywh(stages, rect.x, rect.y, rect.width, rect.height, ctx, dst)
+}
+
+///|
+fn lowp_try_gradient_xywh(stages : Array[Stage], rx : Int, ry : Int, rw : Int, rh : Int, ctx : Context, dst : SubPixmap) -> Bool {
   let slen = stages.length()
-  if slen < 3 || rect.right() >= 8388608 {
+  let rend = rx + rw
+  if slen < 3 || rend >= 8388608 {
     return false
   }
   guard stages[0] is .SeedShader else { return false }
@@ -184,11 +214,7 @@ fn lowp_try_gradient(stages : Array[Stage], rect : ScreenIntRect, ctx : Context,
   let cov = if tail_mode == 2 || tail_mode == 3 { f2u16(ctx.current_coverage * 255.0 + 0.5) } else { 0 }
   let icov = if tail_mode == 2 { inv255(cov) } else { 0 }
   let data = dst.data
-  let rx = rect.x
-  let rw = rect.width
-  let rend = rx + rw
-  let ry = rect.y
-  let rbot = rect.bottom()
+  let rbot = ry + rh
   // Vertical linear gradient fast path: t is constant across each scanline.
   if !has_radius && has_transform && ts.sx == 0.0 {
     let px0 = fi(rx) + 0.5
@@ -400,16 +426,19 @@ fn lowp_try_gradient(stages : Array[Stage], rect : ScreenIntRect, ctx : Context,
 
 ///|
 fn lowp_start(stages : Array[Stage], rect : ScreenIntRect, aa_mask_ctx : AAMaskCtx, mask_ctx : MaskCtx, ctx : Context, dst : SubPixmap, scratch : PipelineScratch) -> Unit {
+  lowp_start_xywh(stages, rect.x, rect.y, rect.width, rect.height, aa_mask_ctx, mask_ctx, ctx, dst, scratch)
+}
+
+///|
+fn lowp_start_xywh(stages : Array[Stage], rx : Int, ry : Int, rw : Int, rh : Int, aa_mask_ctx : AAMaskCtx, mask_ctx : MaskCtx, ctx : Context, dst : SubPixmap, scratch : PipelineScratch) -> Unit {
   let slen = stages.length()
   if slen >= 3 && stages[0] is .SeedShader {
-    if lowp_try_gradient(stages, rect, ctx, dst) {
+    if lowp_try_gradient_xywh(stages, rx, ry, rw, rh, ctx, dst) {
       return
     }
   }
-  let rx = rect.x
-  let rw = rect.width
-  let ry = rect.y
-  let rbot = rect.bottom()
+  let rbot = ry + rh
+  let rend = rx + rw
   let data = dst.data
 
   if slen == 2 {
@@ -537,7 +566,7 @@ fn lowp_start(stages : Array[Stage], rect : ScreenIntRect, aa_mask_ctx : AAMaskC
       }
       (UniformColor, LoadDestination, LerpU8, Store) => {
         let (r, g, b, a) = ctx.uniform_rgba
-        let end = rect.right()
+        let end = rend
         let mut y = ry
         while y < rbot {
           let mut x = rx
@@ -566,7 +595,7 @@ fn lowp_start(stages : Array[Stage], rect : ScreenIntRect, aa_mask_ctx : AAMaskC
       }
       (UniformColor, LoadDestinationU8, LerpU8, StoreU8) => {
         let a = ctx.uniform_rgba.3
-        let end = rect.right()
+        let end = rend
         let mut y = ry
         while y < rbot {
           let mut x = rx
@@ -670,7 +699,7 @@ fn lowp_start(stages : Array[Stage], rect : ScreenIntRect, aa_mask_ctx : AAMaskC
       }
       (UniformColor, ScaleU8, LoadDestination, StSourceOver, Store) => {
         let (r, g, b, a) = ctx.uniform_rgba
-        let end = rect.right()
+        let end = rend
         let mut y = ry
         while y < rbot {
           let mut x = rx
@@ -704,7 +733,7 @@ fn lowp_start(stages : Array[Stage], rect : ScreenIntRect, aa_mask_ctx : AAMaskC
       _ => ()
     }
   }
-  lowp_start_generic(stages, rect, aa_mask_ctx, mask_ctx, ctx, dst, scratch.lowp())
+  lowp_start_generic_xywh(stages, rx, ry, rw, rh, aa_mask_ctx, mask_ctx, ctx, dst, scratch.lowp())
 }
 
 ///|

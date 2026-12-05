@@ -300,7 +300,7 @@ pub fn RichBlock::to_runs(self : RichBlock) -> Array[text::Run] {
 
 /// Document position addressed by 0-based `block` index and UTF-8 grapheme-aligned byte `offset`.
 #derive(Eq)
-pub struct RichPoint {
+pub val struct RichPoint {
   pub block : Int
   pub offset : Int
 }

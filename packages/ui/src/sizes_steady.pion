@@ -580,8 +580,10 @@ fn Ctx::sizes_faults(self : Ctx, now : Double, period : Double) -> Array[(Bool, 
         }
         Option::None => (1.0, 0.0, 1.0, 0.0, 1.0)
       }
-      let fid = tree_frame_ids.get(i)
-      if fid.is_some() {
+      let no_fid = view::NodeId::{ at: -1, gen: 0 }
+      let fid = tree_frame_ids.get_or_default(i, no_fid)
+      let has_fid = fid.at >= 0
+      if has_fid {
         let ts = corner_scale_at.get(i).unwrap_or(1.0)
         sx_at[i] = ts
         sy_at[i] = ts
@@ -590,60 +592,78 @@ fn Ctx::sizes_faults(self : Ctx, now : Double, period : Double) -> Array[(Bool, 
         sy_at[i] = (if p >= 0 && p < k { sy_at[p] } else { 1.0 }) * la
       }
       xb[i] = (if p >= 0 && p < k { xb[p] } else { 0.0 }) + ldx
-      reused_ep[i] = match (tree, fid) {
-        (Some(tr), Some(id)) =>
-        match tr.reused_epoch_of(id.at) {
-          Some(ep) => ep + 1
-          Option::None => 0
+      reused_ep[i] = if has_fid {
+        match tree {
+          Some(tr) =>
+          match tr.reused_epoch_of(fid.at) {
+            Some(ep) => ep + 1
+            Option::None => 0
+          }
+          Option::None => if p >= 0 && p < k { reused_ep[p] } else { 0 }
         }
-        _ => if p >= 0 && p < k { reused_ep[p] } else { 0 }
+      } else if p >= 0 && p < k {
+        reused_ep[p]
+      } else {
+        0
       }
       ya[i] = pa * la
       yb[i] = pa * lb + pb
       al[i] = palpha * n.opacity * lalpha
       by_scroll[i] = (p >= 0 && p < k && by_scroll[p]) ||
-      (match (tree, fid) {
-        (Some(tr), Some(id)) => {
-          let by = tr.scroll_off_by(id)
-          // (not the one node the column holds, laid out in it: what is in that is measured with the scroll taken out)
-          let moved = by >= 0 && !(tree_frame_ids.get(p) is Some(pid) && pid.at == by)
-          if moved {
-            let at = (tr.scroll_put_at(by), tr.scroll_keys_at(by))
-            puts_now.set(by, at)
-            if sizes_steady.puts.get(by) is Some(was) && was != at {
-              put_now[i] = true
+      (if has_fid {
+        match tree {
+          Some(tr) => {
+            let by = tr.scroll_off_by(fid)
+            // (not the one node the column holds, laid out in it: what is in that is measured with the scroll taken out)
+            let moved = by >= 0 && tree_frame_ids.get_or_default(p, no_fid).at != by
+            if moved {
+              let at = (tr.scroll_put_at(by), tr.scroll_keys_at(by))
+              puts_now.set(by, at)
+              if sizes_steady.puts.get(by) is Some(was) && was != at {
+                put_now[i] = true
+              }
             }
+            moved
           }
-          moved
+          Option::None => false
         }
-        _ => false
+      } else {
+        false
       })
       // (a node that lays what it holds out at another width than when the last frame was judged (View::lays_anew):
       // what it holds laid out anew at once, its step in this frame its own, as the window made another size is)
-      match (tree, fid) {
-        (Some(tr), Some(id)) =>
-        match tr.laid_said_of(id.at) {
-          Some(w) => {
-            laids_now.set(id.at, w)
-            if sizes_steady.laids.get(id.at) is Some(was) && was != w {
-              put_now[i] = true
+      if has_fid {
+        match tree {
+          Some(tr) =>
+          match tr.laid_said_of(fid.at) {
+            Some(w) => {
+              laids_now.set(fid.at, w)
+              if sizes_steady.laids.get(fid.at) is Some(was) && was != w {
+                put_now[i] = true
+              }
             }
+            Option::None => ()
           }
           Option::None => ()
         }
-        _ => ()
       }
       if p >= 0 && p < k && put_now[p] {
         put_now[i] = true
       }
-      match (tree, fid) {
-        (Some(tr), Some(id)) if tr.sticks_any() && tr.is_sticky(id) => stuck[i] = true
-        _ => ()
+      if has_fid {
+        match tree {
+          Some(tr) if tr.sticks_any() && tr.is_sticky(fid) => stuck[i] = true
+          _ => ()
+        }
       }
       shaken[i] = (p >= 0 && p < k && shaken[p]) ||
-      (match (tree, fid) {
-        (Some(tr), Some(id)) => tr.shakes_at(id.at, now)
-        _ => false
+      (if has_fid {
+        match tree {
+          Some(tr) => tr.shakes_at(fid.at, now)
+          Option::None => false
+        }
+      } else {
+        false
       })
       if p >= 0 && p < k {
         let pn = self.nodes[p]
@@ -695,14 +715,16 @@ fn Ctx::sizes_faults(self : Ctx, now : Double, period : Double) -> Array[(Bool, 
         }
         // (on a flight's way: drawn in the window's terms, in no row of what it is drawn among (shared.pion), what it
         // holds measured from it as ever)
-        match (tree, fid) {
-          (Some(tr), Some(id)) if tr.lifted_at(id.at) => {
-            row_at[i] = 0.0
-            col_at[i] = 0.0
-            in_row[i] = false
-            set_out[i] = -1.0
+        if has_fid {
+          match tree {
+            Some(tr) if tr.lifted_at(fid.at) => {
+              row_at[i] = 0.0
+              col_at[i] = 0.0
+              in_row[i] = false
+              set_out[i] = -1.0
+            }
+            _ => ()
           }
-          _ => ()
         }
       }
     }
@@ -717,11 +739,12 @@ fn Ctx::sizes_faults(self : Ctx, now : Double, period : Double) -> Array[(Bool, 
       Some(tr) => {
         let marked = tr.answered_between(sizes_steady.judged, now)
         if marked.length() > 0 {
+          let no_fid = view::NodeId::{ at: -1, gen: 0 }
           let of : collections::OrderedMap[Int, Int] = collections::ordered_map_new()
           for i in 0..<k {
-            match tree_frame_ids.get(i) {
-              Some(id) => if !of.contains(id.at) { of.set(id.at, i) }
-              Option::None => ()
+            let id = tree_frame_ids.get_or_default(i, no_fid)
+            if id.at >= 0 && !of.contains(id.at) {
+              of.set(id.at, i)
             }
           }
           let roots : collections::OrderedSet[Int] = collections::ordered_set_from_array([])
@@ -765,10 +788,8 @@ fn Ctx::sizes_faults(self : Ctx, now : Double, period : Double) -> Array[(Bool, 
           let tid = Array::make(k, -1)
           for i in order {
             let p = self.nodes[i].parent
-            tid[i] = match tree_frame_ids.get(i) {
-              Some(id) => id.at
-              Option::None => if p >= 0 && p < k { tid[p] } else { -1 }
-            }
+            let id = tree_frame_ids.get_or_default(i, no_fid)
+            tid[i] = if id.at >= 0 { id.at } else if p >= 0 && p < k { tid[p] } else { -1 }
           }
           for i in 0..<k {
             // (judged within the column the answer changed: what moves that column whole, a page sliding in, is no step
@@ -884,7 +905,9 @@ fn Ctx::sizes_faults(self : Ctx, now : Double, period : Double) -> Array[(Bool, 
       if count.get(ident).unwrap_or(0) != 1 || !n.draws_own() {
         continue
       }
-      let fid = tree_frame_ids.get(i)
+      let no_fid = view::NodeId::{ at: -1, gen: 0 }
+      let fid = tree_frame_ids.get_or_default(i, no_fid)
+      let has_fid = fid.at >= 0
       let gy = ya[i] * ny + yb[i]
       let gh = ya[i] * nh
       // (and across: where its ground starts and how wide it is drawn, the same way)
@@ -893,12 +916,16 @@ fn Ctx::sizes_faults(self : Ctx, now : Double, period : Double) -> Array[(Bool, 
         // (a node of the window's tree: its ground as drawn, off where it is laid out (Tree::ground_drawn_of: a
         // ground grown on a list's one way, Node's flip_in, down and across))
         _ =>
-        match (tree, fid) {
-          (Some(tr), Some(id)) => {
-            let gd = tr.ground_drawn_of(id)
-            (gy + ya[i] * gd.dy, gy + gh + ya[i] * (gd.dy + gd.dh), nx + xb[i] + gd.dx, nw + gd.dw)
+        if has_fid {
+          match tree {
+            Some(tr) => {
+              let gd = tr.ground_drawn_of(fid)
+              (gy + ya[i] * gd.dy, gy + gh + ya[i] * (gd.dy + gd.dh), nx + xb[i] + gd.dx, nw + gd.dw)
+            }
+            Option::None => (gy, gy + gh, nx + xb[i], nw)
           }
-          _ => (gy, gy + gh, nx + xb[i], nw)
+        } else {
+          (gy, gy + gh, nx + xb[i], nw)
         }
       }
       // (words are measured where they stand, their box's; a ground where it is drawn)
@@ -909,10 +936,10 @@ fn Ctx::sizes_faults(self : Ctx, now : Double, period : Double) -> Array[(Bool, 
         Some(id) => arr_any(old_placed, fn(p) { p.0 == id })
         Option::None => true
       }
-      let in_particle = has_particles &&
-      (match (tree, fid) {
-        (Some(tr), Some(id)) => tr.in_particle_flight(id)
-        _ => false
+      let in_particle = has_particles && has_fid &&
+      (match tree {
+        Some(tr) => tr.in_particle_flight(fid)
+        Option::None => false
       })
       let shows = placed &&
       !in_particle &&
@@ -924,10 +951,13 @@ fn Ctx::sizes_faults(self : Ctx, now : Double, period : Double) -> Array[(Bool, 
       left0 + nw > 0.0 &&
       left0 < self.width
       // A list band draws its ground across the rows it follows. The list's scroll correction keeps those rows in place.
-      let row_top = if !words && p >= 0 && p < k && self.nodes[p].tree_rows &&
-      (tree, fid, tree_frame_ids.get(p)) is (Some(tr), Some(id), Some(holder)) &&
-      tr.ground_follows_placed(id, holder) {
-        row_at[p]
+      let row_top = if !words && has_fid && p >= 0 && p < k && self.nodes[p].tree_rows {
+        let holder = tree_frame_ids.get_or_default(p, no_fid)
+        if holder.at >= 0 && (match tree { Some(tr) => tr.ground_follows_placed(fid, holder), Option::None => false }) {
+          row_at[p]
+        } else {
+          row_at[i]
+        }
       } else {
         row_at[i]
       }

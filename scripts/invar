@@ -5572,7 +5572,7 @@ DOCS_EXAMPLES = [
     "invar docs search liquid bottom tabs",
     "invar docs cli shot --json",
 ]
-_DOCS_TOP_DECL_RE = re.compile(r"^pub (fn|struct|enum|let|trait|type) ", re.M)
+_DOCS_TOP_DECL_RE = re.compile(r"^pub (?:val )?(fn|struct|enum|let|trait|type) ", re.M)
 _DOCS_NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:::[A-Za-z_][A-Za-z0-9_]*)?")
 
 
