@@ -15,6 +15,7 @@ members = [
   "packages/redacted",
   "packages/causal",
   "packages/dmath",
+  "packages/color",
   "packages/codec",
   "packages/zip",
   "packages/pdftext",
@@ -83,6 +84,7 @@ members = [
 mbt_compat = { path = "packages/mbt_compat" }
 halt = { path = "packages/halt" }
 dmath = { path = "packages/dmath" }
+color = { path = "packages/color" }
 codec = { path = "packages/codec" }
 zip = { path = "packages/zip" }
 pdftext = { path = "packages/pdftext" }

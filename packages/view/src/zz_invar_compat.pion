@@ -572,8 +572,326 @@ pub fn View::reacts_by[T](
   })
 }
 
-/// Like `View::show`, returning a binder that ties the shown slot's lifecycle and leaving
-/// visibility to an owner `View` once that owner is known.
+fn opt_node_id_same(a : Option[NodeId], b : Option[NodeId]) -> Bool {
+  match (a, b) {
+    (Option::None, Option::None) => true
+    (Some(x), Some(y)) => x == y
+    _ => false
+  }
+}
+
+fn Tree::drop_context_origin_at(self : Tree, at : Int) -> Unit {
+  if self.context_origins.is_empty() {
+    return
+  }
+  match self.context_origins.get(at) {
+    Some((_, _, disarm)) => {
+      (disarm.v)()
+      disarm.v = fn() { () }
+      self.context_origins.remove(at)
+    }
+    Option::None => ()
+  }
+}
+
+/// Reachability in the union graph `(physical parent) U (active logical context origin)`.
+/// Maintaining acyclicity of this union graph guarantees that clearing any subset of logical
+/// links (explicitly or on anchor unmount) can never expose a cycle.
+fn Tree::context_graph_reaches(self : Tree, start_at : Int, target_at : Int) -> Bool {
+  if start_at < 0 || start_at >= self.nodes.length() || !self.nodes[start_at].live {
+    return false
+  }
+  let visited : mbt_compat::OrderedMap[Int, Bool] = mbt_compat::ordered_map_new()
+  let stack : Array[Int] = [start_at]
+  while !stack.is_empty() {
+    let u = match stack.pop() {
+      Some(x) => x
+      Option::None => break
+    }
+    if u == target_at {
+      return true
+    }
+    if visited.get(u) is Some(_) {
+      continue
+    }
+    visited.set(u, true)
+    if u < 0 || u >= self.nodes.length() {
+      continue
+    }
+    let un = self.nodes[u]
+    if !un.live {
+      continue
+    }
+    let phys = un.parent
+    if phys >= 0 && phys < self.nodes.length() && self.nodes[phys].live && visited.get(phys) is Option::None {
+      stack.push(phys)
+    }
+    if !self.context_origins.is_empty() {
+      match self.context_origins.get(u) {
+        Some((entry_gen, sig, _)) if entry_gen == un.gen =>
+        match sig.untracked() {
+          Some(anchor_id) if self.alive_id(anchor_id) && visited.get(anchor_id.at) is Option::None =>
+          stack.push(anchor_id.at)
+          _ => ()
+        }
+        _ => ()
+      }
+    }
+  }
+  false
+}
+
+fn Tree::in_physical_subtree(self : Tree, node_at : Int, root_at : Int) -> Bool {
+  let mut cur = node_at
+  while cur >= 0 && cur < self.nodes.length() && self.nodes[cur].live {
+    if cur == root_at {
+      return true
+    }
+    cur = self.nodes[cur].parent
+  }
+  false
+}
+
+/// Before `View::take_in(self, v)` attaches parked subtree `v` under `self`, collect every active
+/// logical context-origin source reachable upward from `self` whose target lies inside `v`'s parked
+/// physical subtree.
+///
+/// Fast path: walks `self`'s physical ancestor chain with zero allocations and returns immediately
+/// when no ancestor carries a `context_origins` entry (O(depth(self)), completely independent of
+/// portals mounted in other subtrees).
+fn Tree::collect_cyclic_context_origins(self : Tree, host_at : Int, parked_at : Int) -> Array[Int] {
+  if self.context_origins.is_empty() {
+    return []
+  }
+  let mut fast = host_at
+  let mut hit_link = false
+  while fast >= 0 && fast < self.nodes.length() && self.nodes[fast].live {
+    if self.context_origins.get(fast) is Some(_) {
+      hit_link = true
+      break
+    }
+    fast = self.nodes[fast].parent
+  }
+  if !hit_link {
+    return []
+  }
+  let broken : Array[Int] = []
+  let visited : mbt_compat::OrderedMap[Int, Bool] = mbt_compat::ordered_map_new()
+  let stack : Array[Int] = [host_at]
+  while !stack.is_empty() {
+    let u = match stack.pop() {
+      Some(x) => x
+      Option::None => break
+    }
+    if visited.get(u) is Some(_) {
+      continue
+    }
+    visited.set(u, true)
+    if u < 0 || u >= self.nodes.length() {
+      continue
+    }
+    let un = self.nodes[u]
+    if !un.live {
+      continue
+    }
+    let phys = un.parent
+    if phys >= 0 && phys < self.nodes.length() && self.nodes[phys].live && visited.get(phys) is Option::None {
+      stack.push(phys)
+    }
+    match self.context_origins.get(u) {
+      Some((entry_gen, sig, _)) if entry_gen == un.gen =>
+      match sig.untracked() {
+        Some(target_id) if self.alive_id(target_id) =>
+        if self.in_physical_subtree(target_id.at, parked_at) {
+          broken.push(u)
+        } else if visited.get(target_id.at) is Option::None {
+          stack.push(target_id.at)
+        }
+        _ => ()
+      }
+      _ => ()
+    }
+  }
+  broken
+}
+
+fn Tree::track_parent_of(self : Tree, at : Int, gen : Int) -> Unit {
+  if at <= 0 || signals::active_sub() is Option::None {
+    return
+  }
+  let sig = match self.parent_revs.get(at) {
+    Some((entry_gen, s)) if entry_gen == gen => s
+    _ => {
+      let s = signals::signal(0)
+      self.parent_revs.set(at, (gen, s))
+      s
+    }
+  }
+  let _ = sig.get()
+}
+
+fn Tree::bump_parent_rev(self : Tree, at : Int, gen : Int) -> Unit {
+  if self.parent_revs.is_empty() {
+    return
+  }
+  match self.parent_revs.get(at) {
+    Some((entry_gen, s)) if entry_gen == gen => s.set(s.untracked() + 1)
+    Some(_) => self.parent_revs.remove(at)
+    Option::None => ()
+  }
+}
+
+fn Tree::reset_context_origin_at(self : Tree, at : Int) -> Unit {
+  guard at >= 0 && at < self.nodes.length() && self.nodes[at].live else {
+    self.drop_context_origin_at(at)
+    return
+  }
+  let gen = self.nodes[at].gen
+  match self.context_origins.get(at) {
+    Some((entry_gen, sig, disarm)) if entry_gen == gen => {
+      (disarm.v)()
+      disarm.v = fn() { () }
+      sig.set(Option::None)
+    }
+    Some(_) => self.drop_context_origin_at(at)
+    Option::None => ()
+  }
+}
+
+/// Apply collected cyclic-origin resets and physical-parent notification AFTER `View::take_in`
+/// has made `m.parent` and `n.kids` mutually coherent.
+fn Tree::finish_take_in_context_origins(self : Tree, broken : Array[Int], v_at : Int, v_gen : Int) -> Unit {
+  let has_rev = !self.parent_revs.is_empty() && self.parent_revs.get(v_at) is Some(_)
+  if broken.is_empty() && !has_rev {
+    return
+  }
+  signals::batch(fn() {
+    for src_at in broken {
+      self.reset_context_origin_at(src_at)
+    }
+    if has_rev {
+      self.bump_parent_rev(v_at, v_gen)
+    }
+  })
+}
+
+fn View::prepare_context_origin(self : View) -> Unit {
+  guard self.alive() else { return }
+  match self.tree.context_origins.get(self.at) {
+    Some((entry_gen, _, _)) if entry_gen == self.gen => return
+    Some(_) => self.tree.drop_context_origin_at(self.at)
+    Option::None => ()
+  }
+  self.tree.context_origins.set(
+    self.at,
+    (self.gen, signals::signal_by(Option::None, same=opt_node_id_same), mbt_compat::ref_new(fn() { () })),
+  )
+}
+
+/// Whether this node's tree currently has any registered portal context origins.
+pub fn View::has_context_origins(self : View) -> Bool {
+  self.alive() && !self.tree.context_origins.is_empty()
+}
+
+/// Link this portal / overlay container so `ui::Context[T]` lookups walk into `anchor`'s logical ancestor chain
+/// instead of stopping at the physical host (e.g. `tree.root()`).
+///
+/// Container-first contract (matching `ui::Context::provide`): call on the portal container before mounting its
+/// children or reading context on it (`View::show_scoped` pre-arms its slot automatically so late `bind(owner)`
+/// is also reactive). Once armed, subsequent re-targets (`inherit_context_from(other)`), `clear_context_origin()`,
+/// and `anchor` unmount reactively update readers without waking unrelated subtrees.
+/// Ignores dead nodes, cross-tree links, self-links, and any link that would introduce a cycle in the union of
+/// physical-parent and logical-origin edges (so clearing inner overrides or unmounting anchors stays acyclic).
+pub fn View::inherit_context_from(self : View, anchor : View) -> View {
+  guard self.alive() && anchor.alive() else { return self }
+  if self.tree_id() != anchor.tree_id() || self.id() == anchor.id() {
+    return self
+  }
+  // Union-graph DAG guard: reject if `anchor` can reach `self` via any mix of physical or logical edges.
+  if self.tree.context_graph_reaches(anchor.at, self.at) {
+    return self
+  }
+  let target_id = anchor.id()
+  let target : Option[NodeId] = Some(target_id)
+  let (sig, disarm_ref) = match self.tree.context_origins.get(self.at) {
+    Some((entry_gen, s, d)) if entry_gen == self.gen => {
+      (d.v)()
+      d.v = fn() { () }
+      (s, d)
+    }
+    Some(_) => {
+      self.tree.drop_context_origin_at(self.at)
+      let s = signals::signal_by(Option::None, same=opt_node_id_same)
+      let d = mbt_compat::ref_new(fn() { () })
+      self.tree.context_origins.set(self.at, (self.gen, s, d))
+      (s, d)
+    }
+    Option::None => {
+      let s = signals::signal_by(Option::None, same=opt_node_id_same)
+      let d = mbt_compat::ref_new(fn() { () })
+      self.tree.context_origins.set(self.at, (self.gen, s, d))
+      (s, d)
+    }
+  }
+  let self_at = self.at
+  let self_gen = self.gen
+  let tree = self.tree
+  disarm_ref.v = anchor.owns_while(fn() {
+    if !tree.gone && self_at >= 0 && self_at < tree.nodes.length() && tree.nodes[self_at].live && tree.nodes[self_at].gen == self_gen {
+      if sig.untracked() == Some(target_id) {
+        sig.set(Option::None)
+      }
+    }
+  })
+  sig.set(target)
+  self
+}
+
+/// Clear any logical context origin linked on this node via `View::inherit_context_from`.
+pub fn View::clear_context_origin(self : View) -> Unit {
+  guard self.alive() else { return }
+  match self.tree.context_origins.get(self.at) {
+    Some((entry_gen, sig, disarm_ref)) if entry_gen == self.gen => {
+      (disarm_ref.v)()
+      disarm_ref.v = fn() { () }
+      sig.set(Option::None)
+    }
+    Some(_) => self.tree.drop_context_origin_at(self.at)
+    Option::None => ()
+  }
+}
+
+/// Single context-walk step: returns `(parent_view, crossed_portal_origin)`.
+/// Only subscribes to physical-parent revisions (`View::park`/`View::take_in`) when `track_physical` is true,
+/// keeping normal non-portal subtrees strictly zero-allocation.
+pub fn View::context_parent_step(self : View, track_physical~ : Bool = true) -> (Option[View], Bool) {
+  guard self.alive() else { return (Option::None, false) }
+  if !self.tree.context_origins.is_empty() {
+    match self.tree.context_origins.get(self.at) {
+      Some((entry_gen, sig, _)) if entry_gen == self.gen =>
+      match sig.get() {
+        Some(anchor_id) if self.tree.alive_id(anchor_id) =>
+        return (Some(View::{ tree: self.tree, at: anchor_id.at, gen: anchor_id.gen }), true)
+        _ => ()
+      }
+      _ => ()
+    }
+  }
+  if track_physical {
+    self.tree.track_parent_of(self.at, self.gen)
+  }
+  (self.parent(), false)
+}
+
+/// Logical parent for `ui::Context[T]` resolution: follows `View::inherit_context_from` (reactive when linked)
+/// when the linked anchor is still alive, otherwise tracks physical parent changes (`View::park`/`View::take_in`)
+/// for active reactive observers and returns `View::parent()`.
+pub fn View::context_parent(self : View) -> Option[View] {
+  self.context_parent_step(track_physical=true).0
+}
+
+/// Like `View::show`, returning a binder that ties the shown slot's lifecycle, leaving
+/// visibility, and logical `ui::Context[T]` inheritance to an owner `View` once that owner is known.
 pub fn View::show_scoped(
   self : View,
   when : () -> Bool,
@@ -587,6 +905,7 @@ pub fn View::show_scoped(
   guard self.alive() else { return fn(_owner) { () } }
   let away = signals::signal_by(false, same=fn(a, b) { a == b })
   let slot = self.slot(loc)
+  slot.prepare_context_origin()
   slot.show(
     fn() { !away.get() && when() },
     then,
@@ -608,6 +927,7 @@ pub fn View::show_scoped(
     if owner.id() == host.id() {
       return
     }
+    let _ = slot.inherit_context_from(owner)
     if owner.leaving_now() {
       away.set(true)
     }

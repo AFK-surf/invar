@@ -1,0 +1,137 @@
+// Regression tests for portal context-origin lifecycle, slot recycling, union-graph acyclicity,
+// and physical reparenting (`View::take_in`).
+
+import "signals"
+
+test "context_origin: retire_parked cleans origin and anchor hook before slot reuse" {
+  let t = Tree::new(fn(_) { () }, time=fn() { 0.0 })
+  let root = t.root()
+  let anchor = root.box(fn(_) { () })
+  let portal = root.box(fn(_) { () })
+  let _ = portal.inherit_context_from(anchor)
+  let _ = root.park(portal)
+  portal.retire_parked()
+  t.drain_parked_garbage()
+  let fresh = root.box(fn(_) { () })
+  let actual = fresh.context_parent().unwrap_or(root).id()
+  let hooks = anchor.owned_count()
+  if actual != root.id() {
+    panic("recycled node inherited stale context origin: got \{actual.at}, want root \{root.id().at}")
+  }
+  if hooks != 0 {
+    panic("retired parked portal leaked anchor hook: owned_count=\{hooks}")
+  }
+  t.dispose()
+}
+
+test "context_origin: rejects delayed cycle across physical parent-child on clear and anchor unmount" {
+  let show_anchor = signals::signal(true)
+  let t = Tree::new(fn(_) { () }, time=fn() { 0.0 })
+  let root = t.root()
+  let mut anchor_opt : Option[View] = Option::None
+  root.show(fn() { show_anchor.get() }, fn(a : View) {
+    anchor_opt = Some(a)
+  })
+  let anchor = match anchor_opt {
+    Some(v) => v
+    Option::None => panic("anchor missing")
+  }
+  let parent = root.box(fn(_) { () })
+  let child = parent.box(fn(_) { () })
+  let _ = child.inherit_context_from(anchor)
+  // Must reject parent -> child because child's physical parent is parent (union-graph DAG).
+  let _ = parent.inherit_context_from(child)
+  // Clearing child's origin must leave parent -> root and child -> parent (strictly acyclic).
+  child.clear_context_origin()
+  let p_par = parent.context_parent().unwrap_or(root)
+  if p_par.id() != root.id() {
+    panic("parent should stay anchored at root after rejected cycle, got \{p_par.id().at}")
+  }
+  let c_par = child.context_parent().unwrap_or(root)
+  if c_par.id() != parent.id() {
+    panic("child should fall back to physical parent, got \{c_par.id().at}")
+  }
+
+  // Same check when anchor unmounts instead of explicit clear.
+  let _ = child.inherit_context_from(anchor)
+  let _ = parent.inherit_context_from(child)
+  show_anchor.set(false)
+  t.frame(100.0, 100.0) |> ignore
+  let step1 = parent.context_parent().unwrap_or(root)
+  if step1.id() != root.id() {
+    panic("parent context_parent cycled after anchor unmount: got \{step1.id().at}")
+  }
+  let c_after = child.context_parent().unwrap_or(root)
+  if c_after.id() != parent.id() {
+    panic("child context_parent should return to parent after anchor unmount, got \{c_after.id().at}")
+  }
+  t.dispose()
+}
+
+test "context_origin: physical reparenting via take_in breaks cyclic origin links" {
+  let t = Tree::new(fn(_) { () }, time=fn() { 0.0 })
+  let root = t.root()
+  let host_a = root.box(fn(_) { () })
+  let parked_sub = root.box(fn(_) { () })
+  let leaf = parked_sub.box(fn(_) { () })
+  let _ = root.park(parked_sub)
+  // While parked, host_a -> leaf is acyclic.
+  let _ = host_a.inherit_context_from(leaf)
+  if host_a.context_parent().unwrap_or(root).id() != leaf.id() {
+    panic("expected host_a to inherit from parked leaf")
+  }
+  // Reparenting parked_sub under host_a makes host_a -> leaf -> parked_sub -> host_a cyclic;
+  // take_in must break host_a's link and disarm leaf's hook.
+  host_a.take_in(parked_sub)
+  let after = host_a.context_parent().unwrap_or(root)
+  if after.id() != root.id() {
+    panic("take_in failed to break cyclic context origin: host_a parent is \{after.id().at}")
+  }
+  if leaf.owned_count() != 0 {
+    panic("take_in failed to disarm leaf hook: owned_count=\{leaf.owned_count()}")
+  }
+  t.dispose()
+}
+
+test "context_origin: observers on cyclic reset during pick_kept restore see coherent children" {
+  let which = signals::signal(0)
+  let tree = Tree::new(fn(_) { () }, time=fn() { 0.0 })
+  let root = tree.root()
+  let branches : Array[View] = []
+  root.pick_kept(
+    fn() { which.get() },
+    fn(branch, _key) {
+      branches.push(branch)
+      let _ = branch.box(fn(_) { () })
+    },
+    keeps=true,
+    at_once=true,
+  )
+  let branch = branches[0]
+  let slot = branch.parent().unwrap_or(root)
+  which.set(1)
+  let _ = slot.inherit_context_from(branch)
+  let mut fired = false
+  let mut coherent = false
+  let detector = signals::watch(fn() {
+    let par = slot.context_parent()
+    if par is Some(v) && v.id() == root.id() {
+      fired = true
+      for kid in slot.kids() {
+        if kid.id() == branch.id() {
+          coherent = true
+        }
+      }
+    }
+  })
+  let _ = detector.read(fn() { slot.context_parent() })
+  which.set(0)
+  detector.stop()
+  if !fired {
+    panic("observer did not run on cyclic origin reset during take_in")
+  }
+  if !coherent {
+    panic("observer saw reset context_parent before branch was pushed to slot.kids()")
+  }
+  tree.dispose()
+}

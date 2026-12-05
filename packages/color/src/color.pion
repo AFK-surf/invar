@@ -1,0 +1,662 @@
+// Layer-0 pure-Pion color engine: sRGB, OKLab, OKLCH, HSV, HSL, CSS Color 5 color-mix,
+// gamut/clip sRGB conversion, RGBA8 packing, hex parsing/formatting, Porter-Duff source-over,
+// and WCAG 2.1 luminance / contrast helpers. Zero UI/GPU dependencies; portable across native and wasm32.
+
+import "dmath"
+import "halt"
+
+let pi : Double = 3.14159265358979323846
+let chroma_eps : Double = 0.000001
+
+/// Floating-point sRGB color with straight alpha in `[0.0, 1.0]`.
+#derive(Eq)
+pub struct Srgba {
+  pub r : Double
+  pub g : Double
+  pub b : Double
+  pub alpha : Double
+}
+
+/// Construct an `Srgba` color.
+pub fn Srgba::new(r : Double, g : Double, b : Double, alpha~ : Double = 1.0) -> Srgba {
+  Srgba::{ r, g, b, alpha }
+}
+
+/// Fully transparent sRGB color `(0, 0, 0, 0)`.
+pub fn Srgba::transparent() -> Srgba {
+  Srgba::{ r: 0.0, g: 0.0, b: 0.0, alpha: 0.0 }
+}
+
+/// Floating-point OKLab color with straight alpha in `[0.0, 1.0]`.
+#derive(Eq)
+pub struct Oklab {
+  pub l : Double
+  pub a : Double
+  pub b : Double
+  pub alpha : Double
+}
+
+/// Construct an `Oklab` color.
+pub fn Oklab::new(l : Double, a : Double, b : Double, alpha~ : Double = 1.0) -> Oklab {
+  Oklab::{ l, a, b, alpha }
+}
+
+/// Fully transparent OKLab color `(0, 0, 0, 0)`.
+pub fn Oklab::transparent() -> Oklab {
+  Oklab::{ l: 0.0, a: 0.0, b: 0.0, alpha: 0.0 }
+}
+
+/// Floating-point OKLCH color with straight alpha in `[0.0, 1.0]` and explicit powerless-hue flag.
+#derive(Eq)
+pub struct Oklch {
+  pub l : Double
+  pub c : Double
+  pub h : Double
+  pub alpha : Double
+  pub hue_powerless : Bool
+}
+
+/// Construct an `Oklch` color.
+/// Per CSS Color 4, literal `oklch(L 0 H)` keeps its specified hue during `color-mix(in oklch, ...)`;
+/// only converted achromatic colors (such as `oklab_to_oklch` output) or explicit `hue_powerless=true` carry a missing hue.
+pub fn Oklch::new(
+  l : Double,
+  c : Double,
+  h : Double,
+  alpha~ : Double = 1.0,
+  hue_powerless~ : Bool = false,
+) -> Oklch {
+  Oklch::{ l, c, h, alpha, hue_powerless }
+}
+
+/// Fully transparent OKLCH color `(0, 0, 0, 0)` with powerless hue.
+pub fn Oklch::transparent() -> Oklch {
+  Oklch::{ l: 0.0, c: 0.0, h: 0.0, alpha: 0.0, hue_powerless: true }
+}
+
+/// Floating-point HSV color (`h` in `[0, 360)`, `s`/`v`/`alpha` in `[0, 1]`).
+#derive(Eq)
+pub struct Hsva {
+  pub h : Double
+  pub s : Double
+  pub v : Double
+  pub alpha : Double
+}
+
+/// Construct an `Hsva` color.
+pub fn Hsva::new(h : Double, s : Double, v : Double, alpha~ : Double = 1.0) -> Hsva {
+  Hsva::{ h: norm_hue(h), s: clamp01(s), v: clamp01(v), alpha: clamp01(alpha) }
+}
+
+/// Floating-point HSL color (`h` in `[0, 360)`, `s`/`l`/`alpha` in `[0, 1]`).
+#derive(Eq)
+pub struct Hsla {
+  pub h : Double
+  pub s : Double
+  pub l : Double
+  pub alpha : Double
+}
+
+/// Construct an `Hsla` color.
+pub fn Hsla::new(h : Double, s : Double, l : Double, alpha~ : Double = 1.0) -> Hsla {
+  Hsla::{ h: norm_hue(h), s: clamp01(s), l: clamp01(l), alpha: clamp01(alpha) }
+}
+
+fn clamp01(v : Double) -> Double {
+  if dmath::is_nan(v) || v <= 0.0 {
+    0.0
+  } else if v >= 1.0 {
+    1.0
+  } else {
+    v
+  }
+}
+
+fn cbrt(x : Double) -> Double {
+  if x == 0.0 {
+    0.0
+  } else if x < 0.0 {
+    -dmath::pow(-x, 1.0 / 3.0)
+  } else {
+    dmath::pow(x, 1.0 / 3.0)
+  }
+}
+
+fn norm_hue(h : Double) -> Double {
+  if dmath::is_nan(h) || (h - h) != 0.0 {
+    return 0.0
+  }
+  let m = h - (h / 360.0).floor() * 360.0
+  if m < 0.0 {
+    m + 360.0
+  } else if m >= 360.0 {
+    m - 360.0
+  } else {
+    m
+  }
+}
+
+fn srgb_to_linear(c : Double) -> Double {
+  let sign = if c < 0.0 { -1.0 } else { 1.0 }
+  let a = c.abs()
+  if a <= 0.04045 {
+    c / 12.92
+  } else {
+    sign * dmath::pow((a + 0.055) / 1.055, 2.4)
+  }
+}
+
+fn linear_to_srgb_clip(v : Double) -> Double {
+  let c = clamp01(v)
+  if c <= 0.0031308 {
+    12.92 * c
+  } else {
+    1.055 * dmath::pow(c, 1.0 / 2.4) - 0.055
+  }
+}
+
+fn oklab_to_linear_srgb(l : Double, a : Double, b : Double) -> (Double, Double, Double) {
+  let l_ = l + 0.3963377774 * a + 0.2158037573 * b
+  let m_ = l - 0.1055613458 * a - 0.0638541728 * b
+  let s_ = l - 0.0894841775 * a - 1.2914855480 * b
+  let l3 = l_ * l_ * l_
+  let m3 = m_ * m_ * m_
+  let s3 = s_ * s_ * s_
+  (
+    4.0767416621 * l3 - 3.3077115913 * m3 + 0.2309699292 * s3,
+    -1.2684380046 * l3 + 2.6097574011 * m3 - 0.3413193965 * s3,
+    -0.0041960863 * l3 - 0.7034186147 * m3 + 1.7076147010 * s3,
+  )
+}
+
+/// Convert sRGB to OKLab (Bjorn Ottosson / CSS Color 4 exact matrices).
+pub fn srgb_to_oklab(c : Srgba) -> Oklab {
+  let lr = srgb_to_linear(c.r)
+  let lg = srgb_to_linear(c.g)
+  let lb = srgb_to_linear(c.b)
+  let l = 0.4122214708 * lr + 0.5363325363 * lg + 0.0514459929 * lb
+  let m = 0.2119034982 * lr + 0.6806995451 * lg + 0.1073969566 * lb
+  let s = 0.0883024619 * lr + 0.2817188376 * lg + 0.6299787005 * lb
+  let l_ = cbrt(l)
+  let m_ = cbrt(m)
+  let s_ = cbrt(s)
+  Oklab::{
+    l: 0.2104542553 * l_ + 0.7936177850 * m_ - 0.0040720468 * s_,
+    a: 1.9779984951 * l_ - 2.4285922050 * m_ + 0.4505937099 * s_,
+    b: 0.0259040371 * l_ + 0.7827717662 * m_ - 0.8086757660 * s_,
+    alpha: clamp01(c.alpha),
+  }
+}
+
+/// Convert OKLab to sRGB with per-channel `[0.0, 1.0]` clipping.
+pub fn oklab_to_srgb_clip(c : Oklab) -> Srgba {
+  let (r, g, b) = oklab_to_linear_srgb(c.l, c.a, c.b)
+  Srgba::{
+    r: linear_to_srgb_clip(r),
+    g: linear_to_srgb_clip(g),
+    b: linear_to_srgb_clip(b),
+    alpha: clamp01(c.alpha),
+  }
+}
+
+/// Convert OKLab to sRGB using chroma-stepping gamut reduction.
+pub fn oklab_to_srgb_gamut(c : Oklab) -> Srgba {
+  let chroma = dmath::sqrt(c.a * c.a + c.b * c.b)
+  if dmath::is_nan(chroma) || (chroma - chroma) != 0.0 || dmath::is_nan(c.l) || (c.l - c.l) != 0.0 || chroma <= 0.0 {
+    return oklab_to_srgb_clip(Oklab::{ l: clamp01(c.l), a: 0.0, b: 0.0, alpha: c.alpha })
+  }
+  let ux = c.a / chroma
+  let uy = c.b / chroma
+  // Max in-gamut sRGB OKLab chroma is ~0.314 (pure blue); capping search start at 0.5 guarantees <= 100 steps.
+  let mut ch = if chroma > 0.5 { 0.5 } else { chroma }
+  while ch > 0.0 {
+    let (r, g, b) = oklab_to_linear_srgb(c.l, ch * ux, ch * uy)
+    if r >= -0.0001 && r <= 1.0001 && g >= -0.0001 && g <= 1.0001 && b >= -0.0001 && b <= 1.0001 {
+      break
+    }
+    ch = ch - 0.005
+  }
+  let ch2 = if ch < 0.0 { 0.0 } else { ch }
+  let (r, g, b) = oklab_to_linear_srgb(c.l, ch2 * ux, ch2 * uy)
+  Srgba::{
+    r: linear_to_srgb_clip(r),
+    g: linear_to_srgb_clip(g),
+    b: linear_to_srgb_clip(b),
+    alpha: clamp01(c.alpha),
+  }
+}
+
+/// Convert OKLCH to OKLab.
+pub fn oklch_to_oklab(c : Oklch) -> Oklab {
+  if c.hue_powerless || c.c <= 0.0 {
+    return Oklab::{ l: c.l, a: 0.0, b: 0.0, alpha: clamp01(c.alpha) }
+  }
+  let rad = c.h * pi / 180.0
+  Oklab::{
+    l: c.l,
+    a: c.c * dmath::cos(rad),
+    b: c.c * dmath::sin(rad),
+    alpha: clamp01(c.alpha),
+  }
+}
+
+/// Convert OKLab to OKLCH, marking hue powerless when chroma is NaN or `< 1e-6`.
+pub fn oklab_to_oklch(c : Oklab) -> Oklch {
+  let chroma = dmath::sqrt(c.a * c.a + c.b * c.b)
+  let a = clamp01(c.alpha)
+  if dmath::is_nan(chroma) || chroma < chroma_eps {
+    Oklch::{ l: c.l, c: 0.0, h: 0.0, alpha: a, hue_powerless: true }
+  } else {
+    let h = norm_hue(dmath::atan2(c.b, c.a) * 180.0 / pi)
+    Oklch::{ l: c.l, c: chroma, h, alpha: a, hue_powerless: false }
+  }
+}
+
+/// Convert `Srgba` to `Hsva`.
+pub fn srgba_to_hsva(c : Srgba) -> Hsva {
+  let r = clamp01(c.r)
+  let g = clamp01(c.g)
+  let b = clamp01(c.b)
+  let hi = if r >= g && r >= b { r } else if g >= b { g } else { b }
+  let lo = if r <= g && r <= b { r } else if g <= b { g } else { b }
+  let d = hi - lo
+  let h = if d < 1.0e-9 {
+    0.0
+  } else if hi == r {
+    norm_hue(60.0 * ((g - b) / d))
+  } else if hi == g {
+    norm_hue(60.0 * ((b - r) / d + 2.0))
+  } else {
+    norm_hue(60.0 * ((r - g) / d + 4.0))
+  }
+  let s = if hi <= 1.0e-9 { 0.0 } else { d / hi }
+  Hsva::{ h, s: clamp01(s), v: hi, alpha: clamp01(c.alpha) }
+}
+
+/// Convert `Hsva` to `Srgba`.
+pub fn hsva_to_srgba(c : Hsva) -> Srgba {
+  let h = norm_hue(c.h)
+  let s = clamp01(c.s)
+  let v = clamp01(c.v)
+  let a = clamp01(c.alpha)
+  if s <= 0.0 {
+    return Srgba::{ r: v, g: v, b: v, alpha: a }
+  }
+  let sector = h / 60.0
+  let i = sector.floor().to_int()
+  let f = sector - i.to_double()
+  let p = v * (1.0 - s)
+  let q = v * (1.0 - s * f)
+  let t = v * (1.0 - s * (1.0 - f))
+  let (r, g, b) = match i % 6 {
+    0 => (v, t, p)
+    1 => (q, v, p)
+    2 => (p, v, t)
+    3 => (p, q, v)
+    4 => (t, p, v)
+    _ => (v, p, q)
+  }
+  Srgba::{ r, g, b, alpha: a }
+}
+
+/// Convert `Srgba` to `Hsla`.
+pub fn srgba_to_hsla(c : Srgba) -> Hsla {
+  let r = clamp01(c.r)
+  let g = clamp01(c.g)
+  let b = clamp01(c.b)
+  let hi = if r >= g && r >= b { r } else if g >= b { g } else { b }
+  let lo = if r <= g && r <= b { r } else if g <= b { g } else { b }
+  let d = hi - lo
+  let l = (hi + lo) * 0.5
+  let h = if d < 1.0e-9 {
+    0.0
+  } else if hi == r {
+    norm_hue(60.0 * ((g - b) / d))
+  } else if hi == g {
+    norm_hue(60.0 * ((b - r) / d + 2.0))
+  } else {
+    norm_hue(60.0 * ((r - g) / d + 4.0))
+  }
+  let denom = 1.0 - (2.0 * l - 1.0).abs()
+  let s = if d < 1.0e-9 || denom <= 1.0e-9 { 0.0 } else { d / denom }
+  Hsla::{ h, s: clamp01(s), l, alpha: clamp01(c.alpha) }
+}
+
+/// Convert `Hsla` to `Srgba`.
+pub fn hsla_to_srgba(c : Hsla) -> Srgba {
+  let h = norm_hue(c.h)
+  let s = clamp01(c.s)
+  let l = clamp01(c.l)
+  let a = clamp01(c.alpha)
+  if s <= 0.0 {
+    return Srgba::{ r: l, g: l, b: l, alpha: a }
+  }
+  let chroma = (1.0 - (2.0 * l - 1.0).abs()) * s
+  let hp = h / 60.0
+  let rem = hp - (hp / 2.0).floor() * 2.0
+  let x = chroma * (1.0 - (rem - 1.0).abs())
+  let m = l - chroma * 0.5
+  let (r1, g1, b1) = if hp < 1.0 {
+    (chroma, x, 0.0)
+  } else if hp < 2.0 {
+    (x, chroma, 0.0)
+  } else if hp < 3.0 {
+    (0.0, chroma, x)
+  } else if hp < 4.0 {
+    (0.0, x, chroma)
+  } else if hp < 5.0 {
+    (x, 0.0, chroma)
+  } else {
+    (chroma, 0.0, x)
+  }
+  Srgba::{ r: clamp01(r1 + m), g: clamp01(g1 + m), b: clamp01(b1 + m), alpha: a }
+}
+
+/// Pack `Srgba` channels in `[0.0, 1.0]` into `0xRRGGBBAA`.
+pub fn pack_rgba8(c : Srgba) -> Int64 {
+  let byte = fn(v : Double) -> Int64 {
+    (clamp01(v) * 255.0).round().to_int64() & 0xFFL
+  }
+  (byte(c.r) << 24) | (byte(c.g) << 16) | (byte(c.b) << 8) | byte(c.alpha)
+}
+
+/// Unpack `0xRRGGBBAA` into floating-point `Srgba`.
+pub fn unpack_rgba8(rgba : Int64) -> Srgba {
+  Srgba::{
+    r: ((rgba >> 24) & 0xFFL).to_double() / 255.0,
+    g: ((rgba >> 16) & 0xFFL).to_double() / 255.0,
+    b: ((rgba >> 8) & 0xFFL).to_double() / 255.0,
+    alpha: (rgba & 0xFFL).to_double() / 255.0,
+  }
+}
+
+/// Porter-Duff Source-Over compositing of `over` on top of `under` in sRGB space.
+pub fn over_srgb(under : Srgba, over : Srgba) -> Srgba {
+  let ao = clamp01(over.alpha)
+  let au = clamp01(under.alpha)
+  let out_a = ao + au * (1.0 - ao)
+  if out_a <= 0.0 {
+    return Srgba::transparent()
+  }
+  let inv = 1.0 / out_a
+  Srgba::{
+    r: clamp01((over.r * ao + under.r * au * (1.0 - ao)) * inv),
+    g: clamp01((over.g * ao + under.g * au * (1.0 - ao)) * inv),
+    b: clamp01((over.b * ao + under.b * au * (1.0 - ao)) * inv),
+    alpha: clamp01(out_a),
+  }
+}
+
+fn normalize_mix_weights(pct1 : Option[Double], pct2 : Option[Double]) -> Option[(Double, Double, Double)] {
+  match pct1 {
+    Some(p) => if dmath::is_nan(p) || p < 0.0 || p > 100.0 { return None }
+    None => ()
+  }
+  match pct2 {
+    Some(p) => if dmath::is_nan(p) || p < 0.0 || p > 100.0 { return None }
+    None => ()
+  }
+  let (p1, p2) = match pct1 {
+    None =>
+    match pct2 {
+      None => (50.0, 50.0)
+      Some(b) => (100.0 - b, b)
+    }
+    Some(a) =>
+    match pct2 {
+      None => (a, 100.0 - a)
+      Some(b) => (a, b)
+    }
+  }
+  let sum = p1 + p2
+  if sum == 0.0 {
+    return Some((0.5, 0.5, 0.0))
+  }
+  let w1 = p1 / sum
+  let w2 = p2 / sum
+  let alpha_mult = if sum < 100.0 { sum / 100.0 } else { 1.0 }
+  Some((w1, w2, alpha_mult))
+}
+
+/// CSS Color 5 §3.2–3.3 two-color `color-mix(in oklab, ...)` with strict percentage validation.
+/// Returns `None` if any explicit percentage is NaN or outside `[0.0, 100.0]`.
+pub fn try_mix_oklab(
+  c1 : Oklab,
+  pct1 : Option[Double],
+  c2 : Oklab,
+  pct2 : Option[Double],
+) -> Option[Oklab] {
+  let (w1, w2, alpha_mult) = match normalize_mix_weights(pct1, pct2) {
+    Some(w) => w
+    None => return None
+  }
+  let a1 = clamp01(c1.alpha)
+  let a2 = clamp01(c2.alpha)
+  let interp_a = a1 * w1 + a2 * w2
+  if interp_a <= 0.0 {
+    return Some(Oklab::transparent())
+  }
+  let inv = 1.0 / interp_a
+  let l = (c1.l * a1 * w1 + c2.l * a2 * w2) * inv
+  let a = (c1.a * a1 * w1 + c2.a * a2 * w2) * inv
+  let b = (c1.b * a1 * w1 + c2.b * a2 * w2) * inv
+  Some(Oklab::{ l, a, b, alpha: clamp01(interp_a * alpha_mult) })
+}
+
+/// CSS Color 5 §3.2–3.3 two-color `color-mix(in oklch, ...)` (shorter hue arc, powerless-hue aware)
+/// with strict percentage validation. Returns `None` if any explicit percentage is NaN or outside `[0.0, 100.0]`.
+pub fn try_mix_oklch(
+  c1 : Oklch,
+  pct1 : Option[Double],
+  c2 : Oklch,
+  pct2 : Option[Double],
+) -> Option[Oklch] {
+  let (w1, w2, alpha_mult) = match normalize_mix_weights(pct1, pct2) {
+    Some(w) => w
+    None => return None
+  }
+  let a1 = clamp01(c1.alpha)
+  let a2 = clamp01(c2.alpha)
+  let interp_a = a1 * w1 + a2 * w2
+  if interp_a <= 0.0 {
+    return Some(Oklch::transparent())
+  }
+  let inv = 1.0 / interp_a
+  let l = (c1.l * a1 * w1 + c2.l * a2 * w2) * inv
+  let c = (c1.c * a1 * w1 + c2.c * a2 * w2) * inv
+  let p1_powerless = c1.hue_powerless
+  let p2_powerless = c2.hue_powerless
+  let (h, hue_powerless) = if p1_powerless && p2_powerless {
+    (0.0, true)
+  } else if p1_powerless {
+    (norm_hue(c2.h), false)
+  } else if p2_powerless {
+    (norm_hue(c1.h), false)
+  } else {
+    let h1 = norm_hue(c1.h)
+    let h2 = norm_hue(c2.h)
+    let mut diff = h2 - h1
+    if diff > 180.0 {
+      diff = diff - 360.0
+    } else if diff < -180.0 {
+      diff = diff + 360.0
+    }
+    (norm_hue(h1 + diff * w2), false)
+  }
+  Some(Oklch::{ l, c, h, alpha: clamp01(interp_a * alpha_mult), hue_powerless })
+}
+
+/// Validated static-constant convenience wrapper for `try_mix_oklab`. Halts on invalid percentage.
+pub fn mix_oklab(
+  c1 : Oklab,
+  pct1 : Option[Double],
+  c2 : Oklab,
+  pct2 : Option[Double],
+) -> Oklab {
+  match try_mix_oklab(c1, pct1, c2, pct2) {
+    Some(v) => v
+    None => halt::saying("color::mix_oklab: percentage must be in [0.0, 100.0]", loc="color/color.pion")
+  }
+}
+
+/// Validated static-constant convenience wrapper for `try_mix_oklch`. Halts on invalid percentage.
+pub fn mix_oklch(
+  c1 : Oklch,
+  pct1 : Option[Double],
+  c2 : Oklch,
+  pct2 : Option[Double],
+) -> Oklch {
+  match try_mix_oklch(c1, pct1, c2, pct2) {
+    Some(v) => v
+    None => halt::saying("color::mix_oklch: percentage must be in [0.0, 100.0]", loc="color/color.pion")
+  }
+}
+
+/// Convenience `0xRRGGBBAA` OKLab mix: `t` share (`0..1`) of `a` and `1 - t` of `b` (CSS `color-mix(in oklab, a t, b)`).
+pub fn mix_rgba_oklab(a : Int64, t : Double, b : Int64) -> Int64 {
+  let k = clamp01(t)
+  let la = srgb_to_oklab(unpack_rgba8(a))
+  let lb = srgb_to_oklab(unpack_rgba8(b))
+  match try_mix_oklab(la, Some(k * 100.0), lb, Some((1.0 - k) * 100.0)) {
+    Some(mixed) => pack_rgba8(oklab_to_srgb_clip(mixed))
+    None => a
+  }
+}
+
+/// Replace the alpha channel of `0xRRGGBBAA` with `clamp(alpha01, 0, 1) * 255`.
+pub fn with_alpha(rgba : Int64, alpha01 : Double) -> Int64 {
+  let a = (clamp01(alpha01) * 255.0).round().to_int64() & 0xFFL
+  (rgba & 0xFFFFFF00L) | a
+}
+
+/// Scale the existing alpha channel of `0xRRGGBBAA` by `clamp(factor, 0, 1)`.
+pub fn fade_alpha(rgba : Int64, factor : Double) -> Int64 {
+  let cur = (rgba & 0xFFL).to_double()
+  let next = (cur * clamp01(factor)).round().to_int64() & 0xFFL
+  (rgba & 0xFFFFFF00L) | next
+}
+
+/// Porter-Duff Source-Over compositing of `top` over `under` for packed `0xRRGGBBAA`.
+pub fn over_rgba(under : Int64, top : Int64) -> Int64 {
+  pack_rgba8(over_srgb(unpack_rgba8(under), unpack_rgba8(top)))
+}
+
+/// WCAG 2.1 relative luminance in `[0.0, 1.0]` for `0xRRGGBBAA` (alpha ignored).
+pub fn relative_luminance(rgba : Int64) -> Double {
+  let c = unpack_rgba8(rgba)
+  0.2126 * srgb_to_linear(c.r) + 0.7152 * srgb_to_linear(c.g) + 0.0722 * srgb_to_linear(c.b)
+}
+
+/// WCAG 2.1 contrast ratio in `[1.0, 21.0]` between two `0xRRGGBBAA` colors.
+pub fn contrast_ratio(a : Int64, b : Int64) -> Double {
+  let la = relative_luminance(a)
+  let lb = relative_luminance(b)
+  let (hi, lo) = if la >= lb { (la, lb) } else { (lb, la) }
+  (hi + 0.05) / (lo + 0.05)
+}
+
+/// Pick the candidate from `inks` with the highest WCAG contrast ratio against `ground`.
+/// Returns `0xFFFFFFFFL` if `inks` is empty.
+pub fn ink_on(ground : Int64, inks : Array[Int64]) -> Int64 {
+  if inks.length() == 0 {
+    return 0xFFFFFFFFL
+  }
+  let mut best = inks[0]
+  let mut best_r = contrast_ratio(ground, best)
+  let mut i = 1
+  while i < inks.length() {
+    let r = contrast_ratio(ground, inks[i])
+    if r > best_r {
+      best_r = r
+      best = inks[i]
+    }
+    i = i + 1
+  }
+  best
+}
+
+fn hex_val(code : Int) -> Int {
+  if code >= 48 && code <= 57 {
+    code - 48
+  } else if code >= 65 && code <= 70 {
+    code - 55
+  } else if code >= 97 && code <= 102 {
+    code - 87
+  } else {
+    -1
+  }
+}
+
+fn hex_digit(n : Int) -> Byte {
+  let d = n & 0xF
+  (if d < 10 { 48 + d } else { 55 + d }) as Byte
+}
+
+/// Parse `#RGB`, `#RGBA`, `#RRGGBB`, or `#RRGGBBAA` (leading `#` and surrounding ASCII whitespace optional)
+/// into packed `0xRRGGBBAA`. Returns `None` on invalid length or non-hex characters.
+pub fn parse_hex(s : String) -> Option[Int64] {
+  let mut lo = 0
+  let mut hi = s.length()
+  while lo < hi {
+    let c = s.code_unit_at(lo)
+    if c == 32 || c == 9 || c == 10 || c == 13 {
+      lo = lo + 1
+    } else {
+      break
+    }
+  }
+  while hi > lo {
+    let c = s.code_unit_at(hi - 1)
+    if c == 32 || c == 9 || c == 10 || c == 13 {
+      hi = hi - 1
+    } else {
+      break
+    }
+  }
+  if lo < hi && s.code_unit_at(lo) == 35 {
+    lo = lo + 1
+  }
+  let len = hi - lo
+  if len == 3 || len == 4 {
+    let r = hex_val(s.code_unit_at(lo))
+    let g = hex_val(s.code_unit_at(lo + 1))
+    let b = hex_val(s.code_unit_at(lo + 2))
+    let a = if len == 4 { hex_val(s.code_unit_at(lo + 3)) } else { 15 }
+    if r < 0 || g < 0 || b < 0 || a < 0 {
+      return None
+    }
+    let rr = (r * 17).to_int64()
+    let gg = (g * 17).to_int64()
+    let bb = (b * 17).to_int64()
+    let aa = (a * 17).to_int64()
+    return Some((rr << 24) | (gg << 16) | (bb << 8) | aa)
+  }
+  if len == 6 || len == 8 {
+    let mut acc = 0L
+    let mut i = 0
+    while i < len {
+      let d = hex_val(s.code_unit_at(lo + i))
+      if d < 0 {
+        return None
+      }
+      acc = (acc << 4) | d.to_int64()
+      i = i + 1
+    }
+    if len == 6 {
+      acc = (acc << 8) | 0xFFL
+    }
+    return Some(acc)
+  }
+  None
+}
+
+/// Format packed `0xRRGGBBAA` as uppercase `#RRGGBB` (or `#RRGGBBAA` when `include_alpha=true`).
+pub fn to_hex(rgba : Int64, include_alpha~ : Bool = false) -> String {
+  let sb = StringBuilder::new()
+  sb.write_byte(35 as Byte) // '#'
+  let shifts = if include_alpha { [28, 24, 20, 16, 12, 8, 4, 0] } else { [28, 24, 20, 16, 12, 8] }
+  for sh in shifts {
+    sb.write_byte(hex_digit(((rgba >> sh) & 0xFL).to_int()))
+  }
+  sb.to_string()
+}

@@ -1,0 +1,134 @@
+// Unit tests for Layer-0 packages/color: sRGB, OKLab, OKLCH, HSV, HSL, CSS Color 5 mixing,
+// hex parsing/formatting, Porter-Duff compositing, WCAG contrast, and non-finite input safety.
+
+import "dmath"
+
+fn c_assert(ok : Bool, msg : String) -> Unit {
+  if !ok {
+    panic("color_test: " + msg)
+  }
+}
+
+fn near(a : Double, b : Double, eps~ : Double = 1.0e-3) -> Bool {
+  (a - b).abs() <= eps
+}
+
+test "color: sRGB <-> OKLab <-> OKLCH roundtrip and gamut clamp" {
+  let samples : Array[Int64] = [
+    0x000000FFL,
+    0xFFFFFFFFL,
+    0xFF0000FFL,
+    0x00FF00FFL,
+    0x0000FFFFL,
+    0x6D28D9FFL,
+    0x3B82F680L,
+    0xF59E0BCCL,
+  ]
+  for rgba in samples {
+    let s = unpack_rgba8(rgba)
+    let lab = srgb_to_oklab(s)
+    let lch = oklab_to_oklch(lab)
+    let lab2 = oklch_to_oklab(lch)
+    let s2 = oklab_to_srgb_clip(lab2)
+    let out = pack_rgba8(s2)
+    let dr = (((out >> 24) & 0xFFL) - ((rgba >> 24) & 0xFFL)).abs()
+    let dg = (((out >> 16) & 0xFFL) - ((rgba >> 16) & 0xFFL)).abs()
+    let db = (((out >> 8) & 0xFFL) - ((rgba >> 8) & 0xFFL)).abs()
+    let da = ((out & 0xFFL) - (rgba & 0xFFL)).abs()
+    c_assert(dr <= 1L && dg <= 1L && db <= 1L && da <= 1L, "roundtrip drifted for \{to_hex(rgba, include_alpha=true)} -> \{to_hex(out, include_alpha=true)}")
+  }
+  // Out-of-gamut OKLab chroma and non-finite inputs must terminate cleanly inside [0, 1].
+  let huge = oklab_to_srgb_gamut(Oklab::new(0.6, 1.0e100, -1.0e100))
+  c_assert(huge.r >= 0.0 && huge.r <= 1.0 && huge.g >= 0.0 && huge.g <= 1.0 && huge.b >= 0.0 && huge.b <= 1.0, "huge chroma must clamp into sRGB gamut")
+  let inf_c = oklab_to_srgb_gamut(Oklab::new(0.5, 1.0 / 0.0, 0.0))
+  c_assert(near(inf_c.r, inf_c.g) && near(inf_c.g, inf_c.b), "Inf chroma must degrade safely to neutral gray")
+  let nan_c = oklab_to_srgb_gamut(Oklab::new(0.0 / 0.0, 0.1, 0.1))
+  c_assert(nan_c.r == 0.0 && nan_c.g == 0.0 && nan_c.b == 0.0, "NaN lightness must degrade safely to black")
+}
+
+test "color: CSS Color 5 try_mix_oklab and try_mix_oklch shorter-arc, powerless hue, and bounds" {
+  let red = srgb_to_oklab(unpack_rgba8(0xFF0000FFL))
+  let blue = srgb_to_oklab(unpack_rgba8(0x0000FFFFL))
+  c_assert(try_mix_oklab(red, Some(-1.0), blue, None) is Option::None, "negative percentage must fail")
+  c_assert(try_mix_oklab(red, Some(101.0), blue, None) is Option::None, ">100 percentage must fail")
+  c_assert(try_mix_oklab(red, Some(0.0 / 0.0), blue, None) is Option::None, "NaN percentage must fail")
+  // CSS Color 5 0% + 0%: preserves equal-weighted color coordinates while setting final alpha to 0.
+  let teal_lch = Oklch::new(0.5431, 0.0927, 194.8)
+  let olive_lch = Oklch::new(0.5807, 0.1266, 109.8)
+  let z_lch = mix_oklch(teal_lch, Some(0.0), olive_lch, Some(0.0))
+  c_assert(
+    near(z_lch.l, 0.5619, eps=1.0e-5) &&
+    near(z_lch.c, 0.10965, eps=1.0e-5) &&
+    near(z_lch.h, 152.3, eps=1.0e-5) &&
+    z_lch.alpha == 0.0,
+    "0% + 0% OKLCH mix must match W3C teal/olive (0.5619, 0.10965, 152.3, 0), got (\{z_lch.l}, \{z_lch.c}, \{z_lch.h}, \{z_lch.alpha})",
+  )
+  let z_lab = mix_oklab(red, Some(0.0), blue, Some(0.0))
+  let eq_lab = mix_oklab(red, Some(50.0), blue, Some(50.0))
+  c_assert(
+    near(z_lab.l, eq_lab.l, eps=1.0e-9) &&
+    near(z_lab.a, eq_lab.a, eps=1.0e-9) &&
+    near(z_lab.b, eq_lab.b, eps=1.0e-9) &&
+    z_lab.alpha == 0.0,
+    "0% + 0% OKLab mix must preserve equal-weighted coordinates with alpha=0",
+  )
+  // OKLCH shorter-arc interpolation across 350° -> 10° should pass through 0°, not 180°.
+  let c1 = Oklch::new(0.6, 0.15, 350.0)
+  let c2 = Oklch::new(0.6, 0.15, 10.0)
+  let mid = mix_oklch(c1, Some(50.0), c2, Some(50.0))
+  c_assert(near(mid.h, 0.0, eps=1.0e-6) || near(mid.h, 360.0, eps=1.0e-6), "shorter arc 350..10 must hit 0 deg, got \{mid.h}")
+  // Powerless hue yields to the other color's hue.
+  let gray = oklab_to_oklch(srgb_to_oklab(unpack_rgba8(0x808080FFL)))
+  c_assert(gray.hue_powerless, "gray must have powerless hue")
+  let tinted = mix_oklch(gray, Some(50.0), Oklch::new(0.6, 0.2, 240.0), Some(50.0))
+  c_assert(!tinted.hue_powerless && near(tinted.h, 240.0, eps=1.0e-6), "powerless hue must adopt chromatic partner hue 240, got \{tinted.h}")
+}
+
+test "color: HSV and HSL roundtrips including boundaries and achromatic" {
+  let samples : Array[Int64] = [
+    0x000000FFL,
+    0xFFFFFFFFL,
+    0x808080FFL,
+    0xFF0000FFL,
+    0xFFFF00FFL,
+    0x00FF00FFL,
+    0x00FFFFFFL,
+    0x0000FFFFL,
+    0xFF00FFFFL,
+    0x3B82F6CCL,
+    0xEC489980L,
+  ]
+  for rgba in samples {
+    let s = unpack_rgba8(rgba)
+    let from_hsv = pack_rgba8(hsva_to_srgba(srgba_to_hsva(s)))
+    let from_hsl = pack_rgba8(hsla_to_srgba(srgba_to_hsla(s)))
+    c_assert(from_hsv == rgba, "HSV roundtrip mismatch: \{to_hex(rgba, include_alpha=true)} vs \{to_hex(from_hsv, include_alpha=true)}")
+    c_assert(from_hsl == rgba, "HSL roundtrip mismatch: \{to_hex(rgba, include_alpha=true)} vs \{to_hex(from_hsl, include_alpha=true)}")
+  }
+  // Negative and >= 360 hues wrap cleanly.
+  let h_neg = hsva_to_srgba(Hsva::new(-60.0, 1.0, 1.0))
+  let h_pos = hsva_to_srgba(Hsva::new(300.0, 1.0, 1.0))
+  c_assert(pack_rgba8(h_neg) == pack_rgba8(h_pos) && pack_rgba8(h_neg) == 0xFF00FFFFL, "-60 deg must match 300 deg magenta")
+}
+
+test "color: parse_hex, to_hex, Int64 mix/alpha/over, and WCAG contrast" {
+  c_assert(parse_hex("#f0a") == Some(0xFF00AAFFL), "#RGB expand")
+  c_assert(parse_hex(" 0f8c ") == Some(0x00FF88CCL), "trimmed RGBA without #")
+  c_assert(parse_hex("#3b82f6") == Some(0x3B82F6FFL), "#RRGGBB")
+  c_assert(parse_hex("#3B82F680") == Some(0x3B82F680L), "#RRGGBBAA")
+  c_assert(parse_hex("") is Option::None && parse_hex("#12345") is Option::None && parse_hex("#GGGGGG") is Option::None, "invalid hex rejected")
+  c_assert(to_hex(0x3B82F680L) == "#3B82F6", "to_hex RGB")
+  c_assert(to_hex(0x3B82F680L, include_alpha=true) == "#3B82F680", "to_hex RGBA")
+
+  c_assert(with_alpha(0x112233FFL, 0.5) == 0x11223380L, "with_alpha 0.5")
+  c_assert(fade_alpha(0x11223380L, 0.5) == 0x11223340L, "fade_alpha scales existing alpha")
+  c_assert(over_rgba(0x000000FFL, 0xFFFFFF80L) == 0x808080FFL, "50% white over black")
+  let m0 = mix_rgba_oklab(0xFF0000FFL, 1.0, 0x0000FFFFL)
+  let m1 = mix_rgba_oklab(0xFF0000FFL, 0.0, 0x0000FFFFL)
+  c_assert(m0 == 0xFF0000FFL && m1 == 0x0000FFFFL, "mix_rgba_oklab endpoints")
+
+  let bw = contrast_ratio(0xFFFFFFFFL, 0x000000FFL)
+  c_assert(near(bw, 21.0, eps=1.0e-3), "black/white contrast must be 21.0, got \{bw}")
+  c_assert(ink_on(0x141414FFL, [0x141414FFL, 0xFFFFFFFFL]) == 0xFFFFFFFFL, "dark ground picks white ink")
+  c_assert(ink_on(0xFAFAFAFFL, [0x141414FFL, 0xFFFFFFFFL]) == 0x141414FFL, "light ground picks dark ink")
+}
