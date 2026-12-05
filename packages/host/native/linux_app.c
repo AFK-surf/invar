@@ -565,7 +565,12 @@ static void on_realize(GtkWidget *w, gpointer data) {
     exit(1);
   }
   // (the first's canvas realized again on the context the windows beside it kept: what was made in it stands)
-  if (!context_kept) mb_render_setup();
+  if (!context_kept) {
+    static int gl_ever_setup = 0;
+    mb_render_setup();
+    if (gl_ever_setup && outside_cb) outside_cb(MB_OUTSIDE_GPU_RESET, 0, 0);
+    gl_ever_setup = 1;
+  }
   context_kept = 0;
   if (context_asked) context_asked = 0, context_new = 1;
   schedule();

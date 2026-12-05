@@ -2904,6 +2904,90 @@ int main(void) {
           free(warm); free(cold);
         }
 
+        // Safety G: forward-order 6-hop glass chain converges (0 re-blurs on static redraw) and propagates far-end edits
+        {
+          cur_scale = 2.0; cur_w = (double)fb_w / 2.0; cur_h = (double)fb_h / 2.0;
+          double a[8 * MB_INST];
+          double *c = a;
+          rect_at(c, 106, 0, 1, 100, 0, 1, 0, 0, 0, cur_w, cur_h);
+          c[16] = 106.0; c[18] = 107.0;
+          for (int j = 0; j < 6; j++) {
+            double *g = a + (j + 1) * MB_INST;
+            double x = 100.0 + (double)j;
+            rect_at(g, x, 0, 2, 90, 5, 1, 1, 1, -1.0 - (double)j, cur_w, cur_h);
+            g[6] = 1.0; g[7] = 3.0; g[11] = 0.0; g[15] = 1.0;
+            g[16] = x; g[18] = x + 2.0; g[22] = -1.0; g[54] = 90.0; g[55] = 45.0;
+          }
+          double *g7 = a + 7 * MB_INST;
+          rect_at(g7, 100.0, 0, 2, 90, 5, 1, 1, 1, -7.0, cur_w, cur_h);
+          g7[6] = 1.0; g7[7] = 3.0; g7[11] = 0.0; g7[15] = 1.0;
+          g7[16] = 100.0; g7[18] = 102.0; g7[22] = -1.0; g7[54] = 90.0; g7[55] = 45.0;
+          glass_forget(); canvas_lost();
+          gl_present(a, 8, 1.0, 1.0, 1.0);
+          int bc0 = blurs_made;
+          gl_present(a, 8, 1.0, 1.0, 1.0);
+          CHECK(blurs_made - bc0 == 0);
+          c[8] = 0.0; c[10] = 1.0;
+          int bc1 = blurs_made;
+          gl_present(a, 8, 1.0, 1.0, 1.0);
+          CHECK(blurs_made - bc1 >= 2);
+          unsigned char *warm = pixels_of_fb(test_fb);
+          glass_forget(); canvas_lost();
+          gl_present(a, 8, 1.0, 1.0, 1.0);
+          unsigned char *cold = pixels_of_fb(test_fb);
+          CHECK(memcmp(warm, cold, (size_t)fb_w * (size_t)fb_h * 4u) == 0);
+          free(warm); free(cold);
+        }
+
+        // Safety H: offscreen MB_LAYER_TEX under glass caches on static frames, ignores unrelated layers,
+        // and selectively invalidates only glass referencing the updated layer (both glasses inside 150pt viewport,
+        // separated by 76pt > blur capture margin)
+        {
+          cur_scale = 2.0; cur_w = (double)fb_w / 2.0; cur_h = (double)fb_h / 2.0;
+          double l0[MB_INST];
+          rect_at(l0, 0, 0, 30, 40, 0, 1, 0, 0, 0, 30.0, 40.0);
+          CHECK(gl_layer_render(99, 60, 80, 2.0, l0, 1) == 1);
+          double l_unrel[MB_INST];
+          rect_at(l_unrel, 0, 0, 4, 4, 0, 0, 1, 0, 0, 4.0, 4.0);
+          CHECK(gl_layer_render(100, 8, 8, 2.0, l_unrel, 1) == 1);
+          double a[3 * MB_INST];
+          rect_at(a, 4, 10, 30, 40, 4, 1, 1, 1, (double)(MB_LAYER_TEX + 99), cur_w, cur_h);
+          a[12] = 0.0; a[13] = 0.0; a[14] = 1.0; a[15] = 1.0;
+          double *g1 = a + MB_INST;
+          rect_at(g1, 8, 14, 22, 32, 5, 1, 1, 1, -1.0, cur_w, cur_h);
+          g1[6] = 1.0; g1[7] = 1.0; g1[11] = 0.2; g1[15] = 1.0;
+          g1[16] = 0.0; g1[18] = 44.0;
+          double *g2 = a + 2 * MB_INST;
+          rect_at(g2, 110, 14, 30, 32, 5, 1, 1, 1, -2.0, cur_w, cur_h);
+          g2[6] = 1.0; g2[7] = 1.0; g2[11] = 0.2; g2[15] = 1.0;
+          g2[16] = 100.0; g2[18] = cur_w;
+          glass_forget(); canvas_ok = 0;
+          int bc_cold = blurs_made;
+          gl_present(a, 3, 1.0, 1.0, 1.0);
+          CHECK(blurs_made - bc_cold == 2);
+          int bc0 = blurs_made;
+          gl_present(a, 3, 1.0, 1.0, 1.0);
+          CHECK(blurs_made - bc0 == 0);
+          // Unrelated layer update must not invalidate either glass slot (0 re-blurs)
+          l_unrel[8] = 1.0;
+          CHECK(gl_layer_render(100, 8, 8, 2.0, l_unrel, 1) == 1);
+          int bc_unrel = blurs_made;
+          gl_present(a, 3, 1.0, 1.0, 1.0);
+          CHECK(blurs_made - bc_unrel == 0);
+          // Relevant layer update invalidates only g1 (1 re-blur, visible g2 remains cached)
+          l0[8] = 0.0; l0[10] = 1.0;
+          CHECK(gl_layer_render(99, 60, 80, 2.0, l0, 1) == 1);
+          int bc1 = blurs_made;
+          gl_present(a, 3, 1.0, 1.0, 1.0);
+          CHECK(blurs_made - bc1 == 1);
+          // Unrelated layer destroy must not invalidate either glass slot (0 re-blurs)
+          gl_layer_destroy(100);
+          int bc_unrel2 = blurs_made;
+          gl_present(a, 3, 1.0, 1.0, 1.0);
+          CHECK(blurs_made - bc_unrel2 == 0);
+          gl_layer_destroy(99);
+        }
+
         cur_w = saved_w; cur_h = saved_h; cur_scale = saved_sc;
         CHECK(feedback_loops == 0 && glGetError() == GL_NO_ERROR);
         if (failed == f0) {

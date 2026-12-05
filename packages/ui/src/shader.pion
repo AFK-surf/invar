@@ -1414,8 +1414,19 @@ pub fn GpuPass::source(self : GpuPass) -> ShaderSource {
   self.src
 }
 
+/// Monotonic GPU offscreen surface epoch (reactive signal incremented when the host resets GPU resources,
+/// e.g. after WebGL `contextRestored` or native graphics context recreation).
+pub fn gpu_surface_epoch() -> Int {
+  gpu_surface_epoch_sig.get()
+}
+
+fn gpu_surface_reset() -> Unit {
+  gpu_surface_epoch_sig.set(gpu_surface_epoch_sig.untracked() + 1)
+}
+
 /// DPI-capped, auto-resizing offscreen `ShaderTarget` owned by a `view::View` lifecycle.
 /// Allocates lazily on first `fit()` / `draw()`, resizes in place when logical size or scale changes,
+/// automatically re-renders pure single-pass draws after GPU context recovery or pure DPR changes,
 /// binds reactive display via `show_in()`, and destroys its GPU target automatically when `owner` unmounts.
 pub struct GpuCanvas {
   priv owner : view::View
@@ -1424,6 +1435,9 @@ pub struct GpuCanvas {
   priv mut target_ref : Option[ShaderTarget]
   priv mut shown_t : Option[ShaderTarget]
   priv shown : signals::Signal[Int]
+  priv mut last_draw : Option[(GpuPass, Double, Double, Array[Double])]
+  priv mut last_epoch : Int
+  priv mut last_scale : Double
 }
 
 /// Create a `GpuCanvas` owned by `owner` (automatically destroyed on `owner` unmount).
@@ -1437,7 +1451,25 @@ pub fn GpuCanvas::new(owner : view::View, cap~ : Double = 2.0, float16~ : Bool =
     target_ref: Option::None,
     shown_t: Option::None,
     shown: signals::signal(0),
+    last_draw: Option::None,
+    last_epoch: gpu_surface_epoch_sig.untracked(),
+    last_scale: 0.0,
   }
+  let _ = owner.reacts(
+    fn() { (gpu_surface_epoch(), owner.pixel_scale()) },
+    fn(st) {
+      let (ep, sc) = st
+      if c.drawn() && (ep != c.last_epoch || sc != c.last_scale) {
+        match c.last_draw {
+          Some((pass, w, h, uniforms)) => {
+            let _ = c.draw(pass, w, h, uniforms=uniforms)
+          }
+          Option::None => ()
+        }
+      }
+    },
+    at_start=false,
+  )
   let _ = owner.owns(fn() -> Unit { c.drop() })
   c
 }
@@ -1458,7 +1490,7 @@ pub fn GpuCanvas::fit(self : GpuCanvas, w : Double, h : Double) -> Option[Shader
   if !self.owner.alive() || !hostapi::layer_supported() || w < 1.0 || h < 1.0 {
     return Option::None
   }
-  let (pw, ph) = self.pixels(w, h)
+  let (pw, ph) = signals::untracked(fn() { self.pixels(w, h) })
   match self.target_ref {
     Some(t) if t.is_alive() => {
       t.resize(pw, ph)
@@ -1495,6 +1527,13 @@ pub fn GpuCanvas::draw(
   }
   if !shader.run(target, uniforms=uniforms, inputs=inputs) {
     return false
+  }
+  self.last_epoch = gpu_surface_epoch_sig.untracked()
+  self.last_scale = signals::untracked(fn() { self.owner.pixel_scale() })
+  if inputs.is_empty() {
+    self.last_draw = Some((pass, w, h, uniforms.copy()))
+  } else {
+    self.last_draw = Option::None
   }
   let changed = match self.shown_t {
     Some(prev) => prev.layer_id() != target.layer_id()
@@ -1541,6 +1580,7 @@ pub fn GpuCanvas::target(self : GpuCanvas) -> Option[ShaderTarget] {
 
 /// Destroy the backing GPU target (safe to call multiple times; called automatically on `owner` unmount).
 pub fn GpuCanvas::drop(self : GpuCanvas) -> Unit {
+  self.last_draw = Option::None
   match self.target_ref {
     Some(t) => t.destroy()
     Option::None => ()

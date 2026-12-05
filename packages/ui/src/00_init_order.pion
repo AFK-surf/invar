@@ -3979,3 +3979,9 @@ let words_over_bars : mbt_compat::OrderedMap[String, Int] = mbt_compat::ordered_
 
 // origin: words_over.pion:62:1:66:66
 let words_over_closing_pairs : Array[(String, String, String)] = []
+
+// origin: shader.pion: monotonic GPU offscreen surface epoch (bumped on context reset)
+let gpu_surface_epoch_sig : signals::Signal[Int] = signals::signal(0, same=fn(a, b) { a == b })
+
+// origin: hostcall.pion: outside-event kind (22) posted on GPU context/surface reset (e.g. WebGL contextRestored)
+let outside_gpu_reset : Int = 22

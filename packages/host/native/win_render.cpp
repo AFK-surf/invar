@@ -5043,9 +5043,10 @@ static level *blur_grab(ID3D11RenderTargetView *target, const Grab *m, int pw, i
 // through earlier glass and adaptive ink, the pieces of the frame's shapes, the ground, the atlas and images as they
 // were, at the same target size and scale) is drawn with that slot's blur: no copy, no passes. A frame where something
 // moved under one group of glass makes that group's blur again, the others' kept (a caret blinking in a composer over
-// a chat at rest blurs nothing). Never kept: a capture with a stream, a native view's hole or an offscreen layer under
+// a chat at rest blurs nothing). Never kept: a capture with a stream or a native view's hole under
 // it (its pictures change under the same instances), one inside a blur layer (its own target), one an image under it
-// had no texture for yet (encode_missing). As apple_render.m and gles_render.h keep theirs.
+// had no texture for yet (encode_missing). Offscreen layers (MB_LAYER_TEX + id) are kept and selectively invalidated
+// per layer on write/destroy. As apple_render.m and gles_render.h keep theirs.
 #define MB_GLASS_SLOTS 32
 // The slots' textures together kept under this many bytes (slots_evict_budget): past it the least lately shown are let
 // go of, those of the frame being drawn kept until it is done; a blur much smaller than the level it was made in is
@@ -5099,6 +5100,22 @@ static void slots_free(void) {
   free(under_now);
   under_now = NULL;
   under_now_cap = under_now_n = 0;
+}
+
+static int slot_uses_tid(const GlassSlot *s, int32_t target_tid) {
+  if (!s->valid || !s->under || s->picked <= 0) return 0;
+  float target = (float)target_tid;
+  for (int32_t p = 0; p < s->picked; p++) {
+    if (s->under[(size_t)p * MB_INST + 20] == target) return 1;
+  }
+  return 0;
+}
+
+static void slots_invalidate_layer(int32_t layer_id) {
+  int32_t target_tid = MB_LAYER_TEX + layer_id;
+  for (int i = 0; i < MB_GLASS_SLOTS; i++) {
+    if (slot_uses_tid(&gslots[i], target_tid)) gslots[i].valid = 0;
+  }
 }
 
 extern "C" void invar_win_glass_forget(void) {
@@ -5172,9 +5189,10 @@ static int under_take(const float *f, int32_t start, int32_t count, int32_t piec
   float seen_tids[32];
   int seen_n = 0;
   int converged = 0;
-  for (int pass = 0; pass < 4; pass++) {
+  for (int pass = 0; pass < 32; pass++) {
     int grew = 0;
-    for (int32_t i = start - 1; i >= 0; i--) {
+    int fwd = (pass & 1) != 0;
+    for (int32_t i = fwd ? 0 : start - 1; fwd ? (i < start) : (i >= 0); i += fwd ? 1 : -1) {
       const float *bi = f + (size_t)i * MB_INST;
       float tid = bi[20];
       int k = (int)(bi[5] + 0.5f);
@@ -5287,7 +5305,10 @@ static int under_take(const float *f, int32_t start, int32_t count, int32_t piec
       if (hit) {
         for (int32_t j = i; j <= i + cn; j++) {
           const float *bj = f + (size_t)j * MB_INST;
-          if (bj[20] > (float)MB_STREAM_TEX) return 0;
+          int32_t jtid = (int32_t)bj[20];
+          if (jtid > MB_LAYER_TEX) {
+            if (!mb_layer_srv(jtid - MB_LAYER_TEX)) return 0;
+          } else if (jtid > MB_STREAM_TEX) return 0;
           if (bj[20] > 0.0f) has_img = 1;
           if ((int)(bj[5] + 0.5f) == 11) has_shape = 1;
           memcpy(o, bj, MB_INST * sizeof(float));
@@ -5308,7 +5329,10 @@ static int under_take(const float *f, int32_t start, int32_t count, int32_t piec
       if (--in_blur == 0) blur_hit = 0;
     }
     if (!hit) continue;
-    if (tid > (float)MB_STREAM_TEX) return 0;
+    int32_t itid = (int32_t)tid;
+    if (itid > MB_LAYER_TEX) {
+      if (!mb_layer_srv(itid - MB_LAYER_TEX)) return 0;
+    } else if (itid > MB_STREAM_TEX) return 0;
     if (tid > 0.0f) has_img = 1;
     if (k == 11) has_shape = 1;
     memcpy(o, bi, MB_INST * sizeof(float));
@@ -7736,6 +7760,7 @@ extern "C" void mb_host_layer_destroy(int32_t id) {
     if (win_layers[i].rt) win_layers[i].rt->Release();
     if (win_layers[i].t) win_layers[i].t->Release();
     win_layers[i] = win_layers[--win_layers_n];
+    slots_invalidate_layer(id);
     for (int k = 0; k < MB_WINS; k++) render_win_invalidate_layer(&render_wins[k]);
     off_ok = 0;
     return;
@@ -7891,6 +7916,7 @@ extern "C" int32_t mb_host_layer_render(int32_t id, int32_t pw, int32_t ph, doub
   if (rtv) ctx->OMSetRenderTargets(1, &rtv, NULL);
   else ctx->OMSetRenderTargets(0, NULL, NULL);
   if (ok) {
+    slots_invalidate_layer(id);
     for (int k = 0; k < MB_WINS; k++) render_win_invalidate_layer(&render_wins[k]);
     off_ok = 0;
   }
@@ -8158,6 +8184,7 @@ extern "C" int32_t mb_host_shader_run(int32_t shader_id, int32_t target_layer_id
   ctx->PSSetShaderResources(0, 4, nulls);
   if (rtv) ctx->OMSetRenderTargets(1, &rtv, NULL);
   else ctx->OMSetRenderTargets(0, NULL, NULL);
+  slots_invalidate_layer(target_layer_id);
   for (int k = 0; k < MB_WINS; k++) render_win_invalidate_layer(&render_wins[k]);
   off_ok = 0;
   return 1;

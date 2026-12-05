@@ -897,6 +897,99 @@ int main(void) {
         free(warm); free(cold);
       }
 
+      // Safety F: forward-order 6-hop glass chain converges (0 re-blurs on static redraw) and still propagates far-end edits
+      {
+        mb_render_set_size(400, 200, 2);
+        double a[8 * MB_INST];
+        double *c = a;
+        rect_at(c, 106, 0, 1, 100, 0, 1, 0, 0, 0);
+        c[16] = 106.0; c[18] = 107.0;
+        for (int j = 0; j < 6; j++) {
+          double *g = a + (j + 1) * MB_INST;
+          double x = 100.0 + (double)j;
+          rect_at(g, x, 0, 2, 90, 5, 1, 1, 1, -1.0 - (double)j);
+          g[6] = 1.0; g[7] = 3.0; g[11] = 0.0; g[15] = 1.0;
+          g[16] = x; g[18] = x + 2.0; g[22] = -1.0; g[54] = 90.0; g[55] = 45.0;
+        }
+        double *g7 = a + 7 * MB_INST;
+        rect_at(g7, 100.0, 0, 2, 90, 5, 1, 1, 1, -7.0);
+        g7[6] = 1.0; g7[7] = 3.0; g7[11] = 0.0; g7[15] = 1.0;
+        g7[16] = 100.0; g7[18] = 102.0; g7[22] = -1.0; g7[54] = 90.0; g7[55] = 45.0;
+        glass_forget(); shown_ok = 0; canvas_ok = 0;
+        mb_host_render_dirty(0, 0, 400, 200);
+        mb_render_present(a, 8, 1, 1, 1); present_drain();
+        int bc0 = blurs_made;
+        mb_host_render_dirty(0, 0, 400, 200);
+        mb_render_present(a, 8, 1, 1, 1); present_drain();
+        CHECK(blurs_made - bc0 == 0);
+        c[8] = 0.0; c[10] = 1.0;
+        int bc1 = blurs_made;
+        mb_host_render_dirty(0, 0, 400, 200);
+        mb_render_present(a, 8, 1, 1, 1); present_drain();
+        CHECK(blurs_made - bc1 >= 2);
+        int pw1 = 0, ph1 = 0;
+        uint8_t *warm = read_texture(canvas, &pw1, &ph1);
+        glass_forget(); shown_ok = 0; canvas_ok = 0;
+        mb_host_render_dirty(0, 0, 400, 200);
+        mb_render_present(a, 8, 1, 1, 1); present_drain();
+        int pw2 = 0, ph2 = 0;
+        uint8_t *cold = read_texture(canvas, &pw2, &ph2);
+        CHECK(warm && cold && pw1 == pw2 && ph1 == ph2 &&
+              memcmp(warm, cold, (size_t)pw1 * (size_t)ph1 * 4u) == 0);
+        free(warm); free(cold);
+      }
+
+      // Safety G: offscreen MB_LAYER_TEX under glass caches on static frames, ignores unrelated layers,
+      // and selectively invalidates only glass referencing the updated layer
+      {
+        mb_render_set_size(400, 200, 2);
+        double l0[MB_INST];
+        rect_at(l0, 0, 0, 120, 120, 0, 1, 0, 0, 0);
+        CHECK(mb_host_layer_render(99, 240, 240, 2.0, l0, 1) == 1);
+        double l_unrel[MB_INST];
+        rect_at(l_unrel, 0, 0, 4, 4, 0, 0, 1, 0, 0);
+        CHECK(mb_host_layer_render(100, 8, 8, 2.0, l_unrel, 1) == 1);
+        double a[3 * MB_INST];
+        rect_at(a, 10, 10, 100, 100, 4, 1, 1, 1, (double)(MB_LAYER_TEX + 99));
+        a[12] = 0.0; a[13] = 0.0; a[14] = 1.0; a[15] = 1.0;
+        double *g1 = a + MB_INST;
+        rect_at(g1, 20, 20, 80, 80, 5, 1, 1, 1, -1.0);
+        g1[6] = 1.0; g1[7] = 4.0; g1[11] = 0.2; g1[15] = 1.0;
+        double *g2 = a + 2 * MB_INST;
+        rect_at(g2, 220, 20, 80, 80, 5, 1, 1, 1, -2.0);
+        g2[6] = 1.0; g2[7] = 4.0; g2[11] = 0.2; g2[15] = 1.0;
+        glass_forget(); shown_ok = 0; canvas_ok = 0;
+        int bc_cold = blurs_made;
+        mb_host_render_dirty(0, 0, 400, 200);
+        mb_render_present(a, 3, 1, 1, 1); present_drain();
+        CHECK(blurs_made - bc_cold == 2);
+        int bc0 = blurs_made;
+        mb_host_render_dirty(0, 0, 400, 200);
+        mb_render_present(a, 3, 1, 1, 1); present_drain();
+        CHECK(blurs_made - bc0 == 0);
+        // Unrelated layer update must not invalidate either glass slot
+        l_unrel[8] = 1.0;
+        CHECK(mb_host_layer_render(100, 8, 8, 2.0, l_unrel, 1) == 1);
+        int bc_unrel = blurs_made;
+        mb_host_render_dirty(0, 0, 400, 200);
+        mb_render_present(a, 3, 1, 1, 1); present_drain();
+        CHECK(blurs_made - bc_unrel == 0);
+        // Relevant layer update invalidates only g1 (1 re-blur, g2 remains cached)
+        l0[8] = 0.0; l0[10] = 1.0;
+        CHECK(mb_host_layer_render(99, 240, 240, 2.0, l0, 1) == 1);
+        int bc1 = blurs_made;
+        mb_host_render_dirty(0, 0, 400, 200);
+        mb_render_present(a, 3, 1, 1, 1); present_drain();
+        CHECK(blurs_made - bc1 == 1);
+        // Unrelated layer destroy must not invalidate either glass slot
+        mb_host_layer_destroy(100);
+        int bc_unrel2 = blurs_made;
+        mb_host_render_dirty(0, 0, 400, 200);
+        mb_render_present(a, 3, 1, 1, 1); present_drain();
+        CHECK(blurs_made - bc_unrel2 == 0);
+        mb_host_layer_destroy(99);
+      }
+
       mb_render_set_size(400, 300, 2);
       if (failed == f0) {
         printf("apple_render_veil_test: cross_pane_glass_isolation ok (1x/2x + unclipped/rounded/lens/bare-text/chain safety)\n");

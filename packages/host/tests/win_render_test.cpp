@@ -1888,10 +1888,93 @@ static int run_warp_smoke(void) {
     if (!render_rgba(chain_a, 7, 1.0, 1.0, 1.0, sc, W, H, rgba_cold)) v15_ok = 0;
     int px_chain = (memcmp(rgba_cached, rgba_cold, sizeof rgba_cached) == 0);
 
+    // Safety: forward-order 6-hop glass chain converges (0 re-blurs on static redraw) and propagates far-end edits
+    double fwd_a[8 * INST_SIZE];
+    memset(fwd_a, 0, sizeof fwd_a);
+    double *fc = fwd_a;
+    fc[0] = 106.0; fc[1] = 0.0; fc[2] = 1.0; fc[3] = 80.0; fc[5] = 0.0;
+    fc[8] = 1.0; fc[11] = 1.0; fc[16] = 106.0; fc[18] = 107.0; fc[19] = Hp;
+    for (int j = 0; j < 6; j++) {
+      double *g = fwd_a + (j + 1) * INST_SIZE;
+      double x = 100.0 + (double)j;
+      g[0] = x; g[1] = 0.0; g[2] = 2.0; g[3] = 60.0; g[5] = 5.0;
+      g[6] = 1.0; g[7] = 3.0; g[8] = g[9] = g[10] = 1.0; g[11] = 0.0; g[15] = 1.0;
+      g[16] = x; g[18] = x + 2.0; g[19] = Hp; g[20] = -1.0 - (double)j;
+      g[22] = -1.0; g[54] = 60.0; g[55] = 30.0;
+    }
+    double *fg7 = fwd_a + 7 * INST_SIZE;
+    fg7[0] = 100.0; fg7[1] = 0.0; fg7[2] = 2.0; fg7[3] = 60.0; fg7[5] = 5.0;
+    fg7[6] = 1.0; fg7[7] = 3.0; fg7[8] = fg7[9] = fg7[10] = 1.0; fg7[11] = 0.0; fg7[15] = 1.0;
+    fg7[16] = 100.0; fg7[18] = 102.0; fg7[19] = Hp; fg7[20] = -7.0;
+    fg7[22] = -1.0; fg7[54] = 60.0; fg7[55] = 30.0;
+    invar_win_glass_forget();
+    if (!render_rgba(fwd_a, 8, 1.0, 1.0, 1.0, sc, W, H, rgba_cold)) v15_ok = 0;
+    int bf0 = invar_win_glass_blurs();
+    if (!render_rgba(fwd_a, 8, 1.0, 1.0, 1.0, sc, W, H, rgba_cached)) v15_ok = 0;
+    int d_fwd_static = invar_win_glass_blurs() - bf0;
+    fc[8] = 0.0; fc[10] = 1.0;
+    int bf1 = invar_win_glass_blurs();
+    if (!render_rgba(fwd_a, 8, 1.0, 1.0, 1.0, sc, W, H, rgba_cached)) v15_ok = 0;
+    int d_fwd_edit = invar_win_glass_blurs() - bf1;
+    invar_win_glass_forget();
+    if (!render_rgba(fwd_a, 8, 1.0, 1.0, 1.0, sc, W, H, rgba_cold)) v15_ok = 0;
+    int px_fwd = (memcmp(rgba_cached, rgba_cold, sizeof rgba_cached) == 0);
+
+    // Safety: offscreen MB_LAYER_TEX under glass caches on static frames and invalidates on mb_host_layer_render
+    double lay0[INST_SIZE];
+    memset(lay0, 0, sizeof lay0);
+    lay0[2] = 120.0; lay0[3] = 120.0; lay0[8] = 1.0; lay0[11] = 1.0; lay0[18] = 120.0; lay0[19] = 120.0;
+    int lay_ok = (mb_host_layer_render(99, 240, 240, 2.0, lay0, 1) == 1);
+    double lay_unrel[INST_SIZE];
+    memset(lay_unrel, 0, sizeof lay_unrel);
+    lay_unrel[2] = 4.0; lay_unrel[3] = 4.0; lay_unrel[9] = 1.0; lay_unrel[11] = 1.0; lay_unrel[18] = 4.0; lay_unrel[19] = 4.0;
+    lay_ok = lay_ok && (mb_host_layer_render(100, 8, 8, 2.0, lay_unrel, 1) == 1);
+    // Both lay_g (8..30) and lay_g2 (110..140) lie inside the 160pt viewport, separated by 76pt (> blur reach)
+    double lay_a[3 * INST_SIZE];
+    memset(lay_a, 0, sizeof lay_a);
+    lay_a[0] = 4.0; lay_a[1] = 10.0; lay_a[2] = 30.0; lay_a[3] = 40.0; lay_a[5] = 4.0;
+    lay_a[8] = lay_a[9] = lay_a[10] = lay_a[11] = 1.0; lay_a[14] = 1.0; lay_a[15] = 1.0;
+    lay_a[18] = Wp; lay_a[19] = Hp; lay_a[20] = (double)(MB_LAYER_TEX + 99);
+    double *lay_g = lay_a + INST_SIZE;
+    lay_g[0] = 8.0; lay_g[1] = 14.0; lay_g[2] = 22.0; lay_g[3] = 32.0; lay_g[5] = 5.0;
+    lay_g[6] = 1.0; lay_g[7] = 1.0; lay_g[8] = lay_g[9] = lay_g[10] = 1.0; lay_g[11] = 0.2; lay_g[15] = 1.0;
+    lay_g[16] = 0.0; lay_g[18] = 44.0; lay_g[19] = Hp; lay_g[20] = -1.0;
+    double *lay_g2 = lay_a + 2 * INST_SIZE;
+    lay_g2[0] = 110.0; lay_g2[1] = 14.0; lay_g2[2] = 30.0; lay_g2[3] = 32.0; lay_g2[5] = 5.0;
+    lay_g2[6] = 1.0; lay_g2[7] = 1.0; lay_g2[8] = lay_g2[9] = lay_g2[10] = 1.0; lay_g2[11] = 0.2; lay_g2[15] = 1.0;
+    lay_g2[16] = 100.0; lay_g2[18] = Wp; lay_g2[19] = Hp; lay_g2[20] = -2.0;
+    invar_win_glass_forget();
+    int blay_cold = invar_win_glass_blurs();
+    if (!render_rgba(lay_a, 3, 1.0, 1.0, 1.0, sc, W, H, rgba_cold)) v15_ok = 0;
+    int d_lay_cold = invar_win_glass_blurs() - blay_cold;
+    int blay0 = invar_win_glass_blurs();
+    if (!render_rgba(lay_a, 3, 1.0, 1.0, 1.0, sc, W, H, rgba_cached)) v15_ok = 0;
+    int d_lay_static = invar_win_glass_blurs() - blay0;
+    // Unrelated layer update must not invalidate either glass slot
+    lay_unrel[8] = 1.0;
+    lay_ok = lay_ok && (mb_host_layer_render(100, 8, 8, 2.0, lay_unrel, 1) == 1);
+    int blay_unrel = invar_win_glass_blurs();
+    if (!render_rgba(lay_a, 3, 1.0, 1.0, 1.0, sc, W, H, rgba_cached)) v15_ok = 0;
+    int d_lay_unrel = invar_win_glass_blurs() - blay_unrel;
+    // Relevant layer update invalidates only lay_g (1 re-blur, visible lay_g2 stays cached)
+    lay0[8] = 0.0; lay0[10] = 1.0;
+    lay_ok = lay_ok && (mb_host_layer_render(99, 240, 240, 2.0, lay0, 1) == 1);
+    int blay1 = invar_win_glass_blurs();
+    if (!render_rgba(lay_a, 3, 1.0, 1.0, 1.0, sc, W, H, rgba_cached)) v15_ok = 0;
+    int d_lay_edit = invar_win_glass_blurs() - blay1;
+    // Unrelated layer destroy must not invalidate either glass slot
+    mb_host_layer_destroy(100);
+    int blay_unrel2 = invar_win_glass_blurs();
+    if (!render_rgba(lay_a, 3, 1.0, 1.0, 1.0, sc, W, H, rgba_cached)) v15_ok = 0;
+    int d_lay_unrel2 = invar_win_glass_blurs() - blay_unrel2;
+    mb_host_layer_destroy(99);
+
     v15_ok = v15_ok && (d_cold == 2) && (d_scroll == 1) && (d_cold2 == 2) && px_same && (d_unc == 2) && (d_rnd == 2) &&
-             (d_lens == 1) && px_lens && (d_bare == 2) && px_bare && (d_chain == 6) && px_chain;
-    printf("  [%s] V15-CrossPane-Glass-Isolation: cold=%d(==2) scroll=%d(==1) cold2=%d(==2) pxSame=%d unc=%d(==2) rnd=%d(==2) lens=%d/%d bare=%d/%d chain=%d/%d\n",
-           v15_ok ? "PASS" : "FAIL", d_cold, d_scroll, d_cold2, px_same, d_unc, d_rnd, d_lens, px_lens, d_bare, px_bare, d_chain, px_chain);
+             (d_lens == 1) && px_lens && (d_bare == 2) && px_bare && (d_chain == 6) && px_chain &&
+             (d_fwd_static == 0) && (d_fwd_edit >= 2) && px_fwd && lay_ok &&
+             (d_lay_cold == 2) && (d_lay_static == 0) && (d_lay_unrel == 0) && (d_lay_edit == 1) && (d_lay_unrel2 == 0);
+    printf("  [%s] V15-CrossPane-Glass-Isolation: cold=%d(==2) scroll=%d(==1) cold2=%d(==2) pxSame=%d unc=%d(==2) rnd=%d(==2) lens=%d/%d bare=%d/%d chain=%d/%d fwd=%d/%d/%d lay=%d/%d/%d/%d/%d/%d\n",
+           v15_ok ? "PASS" : "FAIL", d_cold, d_scroll, d_cold2, px_same, d_unc, d_rnd, d_lens, px_lens, d_bare, px_bare, d_chain, px_chain, d_fwd_static, d_fwd_edit, px_fwd, lay_ok, d_lay_cold, d_lay_static, d_lay_unrel, d_lay_edit, d_lay_unrel2);
     ok &= v15_ok;
   }
   return ok;

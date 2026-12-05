@@ -3815,6 +3815,27 @@ static void slots_invalidate(void) {
   kept_ok = 0;
 }
 
+static int slot_uses_tid(const GlassSlot *s, int32_t target_tid) {
+  if (!s->valid || !s->under || s->picked <= 0) return 0;
+  float target = (float)target_tid;
+  for (int32_t p = 0; p < s->picked; p++) {
+    if (s->under[(size_t)p * MB_INST + 20] == target) return 1;
+  }
+  return 0;
+}
+
+static void slots_invalidate_layer(int32_t layer_id) {
+  int32_t target_tid = MB_LAYER_TEX + layer_id;
+  int any = 0;
+  for (int i = 0; i < MB_GLASS_SLOTS; i++) {
+    if (slot_uses_tid(&slots[i], target_tid)) {
+      slots[i].valid = 0;
+      any = 1;
+    }
+  }
+  if (any) kept_ok = 0;
+}
+
 static void slots_drop_textures(void) {
   for (int i = 0; i < MB_GLASS_SLOTS; i++) slot_bt[i] = nil;
 }
@@ -3916,6 +3937,7 @@ static int reaches(const float *f, int32_t i, int32_t run, const float g[4]) {
 // the capture's rectangle, plus the frame's referenced shapes' pieces (from `pieces` on). 0 when a stream or a native
 // view's hole is among them.
 static const int *active_donor_of(void);
+static id<MTLTexture> layer_tex_of(int lid);
 static int under_take(const float *f, int32_t start, int32_t count, int32_t pieces, const Grab *m, int tw, int th) {
   float sc = (float)at_scale;
   float dep[4] = {(float)m->px0 / sc, (float)m->py0 / sc, (float)(m->px0 + m->w) / sc,
@@ -3924,9 +3946,10 @@ static int under_take(const float *f, int32_t start, int32_t count, int32_t piec
   float seen_tids[32];
   int seen_n = 0;
   int converged = 0;
-  for (int pass = 0; pass < 4; pass++) {
+  for (int pass = 0; pass < 32; pass++) {
     int grew = 0;
-    for (int32_t i = start - 1; i >= 0; i--) {
+    int fwd = (pass & 1) != 0;
+    for (int32_t i = fwd ? 0 : start - 1; fwd ? (i < start) : (i >= 0); i += fwd ? 1 : -1) {
       const float *bi = f + (size_t)i * MB_INST;
       float tid = bi[20];
       int k = (int)(bi[5] + 0.5f);
@@ -4033,7 +4056,10 @@ static int under_take(const float *f, int32_t start, int32_t count, int32_t piec
       if (blur_hit || reaches(f, i, run, dep)) {
         for (int32_t j = i; j <= i + cn; j++) {
           const float *bj = f + (size_t)j * MB_INST;
-          if (bj[20] > (float)MB_STREAM_TEX) return 0;
+          int32_t jtid = (int32_t)bj[20];
+          if (jtid > MB_LAYER_TEX) {
+            if (!layer_tex_of(jtid - MB_LAYER_TEX)) return 0;
+          } else if (jtid > MB_STREAM_TEX) return 0;
           int kj = (int)(bj[5] + 0.5f);
           if (kj == 11) {
             int32_t f0 = (int32_t)lroundf(bj[12]);
@@ -4062,7 +4088,10 @@ static int under_take(const float *f, int32_t start, int32_t count, int32_t piec
       if (--in_blur == 0) blur_hit = 0;
     }
     if (!hit) continue;
-    if (tid > (float)MB_STREAM_TEX) return 0;
+    int32_t itid = (int32_t)tid;
+    if (itid > MB_LAYER_TEX) {
+      if (!layer_tex_of(itid - MB_LAYER_TEX)) return 0;
+    } else if (itid > MB_STREAM_TEX) return 0;
     if (k == 11) {
       int32_t f0 = (int32_t)lroundf(f[(size_t)i * MB_INST + 12]);
       int32_t fn = (int32_t)lroundf(f[(size_t)i * MB_INST + 13]);
@@ -6528,6 +6557,7 @@ int32_t mb_host_layer_render(int32_t layer_id, int32_t phys_w, int32_t phys_h, d
     at_texs = saved_texs;
     at_through_n = saved_through_n;
     at_win = saved_win;
+    slots_invalidate_layer(layer_id);
     if (rw) shown_ok = 0;
   }
   return 1;
@@ -6549,6 +6579,7 @@ void mb_host_layer_destroy(int32_t layer_id) {
   if (layer_id <= 0 || !layer_texs) return;
   present_drain();
   [layer_texs removeObjectForKey:@(layer_id)];
+  slots_invalidate_layer(layer_id);
   if (rw) shown_ok = 0;
 }
 
@@ -6799,6 +6830,7 @@ int32_t mb_host_shader_run(int32_t shader_id, int32_t target_layer_id, int32_t p
     [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
     [enc endEncoding];
     [cb commit];
+    slots_invalidate_layer(target_layer_id);
     if (rw) shown_ok = 0;
   }
   return 1;

@@ -225,54 +225,65 @@ fn held_now() -> Held {
   }
 }
 
+/// Cached portable shader for the studio ambient wallpaper (renders the exact three 18-layer colour fields once into an
+/// offscreen `GpuCanvas` texture whenever viewport size, scale, dark mode, or boost changes, replacing 54 stacked
+/// full-screen translucent circles / 19x–37x overdraw with a single 1x 1-tap textured quad).
+let wallpaper_shader_src : String = "vec3 blot_layers(vec3 col, vec2 p, vec2 c, float d, vec3 bc, float gain) {\n" +
+  "  float dist = length(p - c);\n" +
+  "  for (int k = 0; k < 18; k++) {\n" +
+  "    float t = float(k) / 17.0;\n" +
+  "    float r = d * (1.76 - 1.60 * t) * 0.5;\n" +
+  "    float cov = clamp(0.5 - (dist - r), 0.0, 1.0);\n" +
+  "    float a = clamp((0.018 + 0.018 * t) * gain, 0.0, 0.12) * cov;\n" +
+  "    col = mix(col, bc, a);\n" +
+  "  }\n" +
+  "  return col;\n" +
+  "}\n" +
+  "vec4 invar_frag(vec2 uv) {\n" +
+  "  vec4 u0 = invar_u(0);\n" +
+  "  vec2 p = uv * u0.xy;\n" +
+  "  float dark = u0.z;\n" +
+  "  float gain = u0.w;\n" +
+  "  vec3 col = mix(vec3(0.95686275, 0.94509804, 0.91764706), vec3(0.03529412, 0.03921569, 0.05490196), dark);\n" +
+  "  vec3 c0 = mix(vec3(1.00000000, 0.61960784, 0.47058824), vec3(0.72156863, 0.24313725, 0.09411765), dark);\n" +
+  "  vec3 c1 = mix(vec3(0.48627451, 0.76862745, 0.98039216), vec3(0.11372549, 0.30588235, 0.84705882), dark);\n" +
+  "  vec3 c2 = mix(vec3(0.49411765, 0.84705882, 0.69803922), vec3(0.06666667, 0.36862745, 0.34901961), dark);\n" +
+  "  col = blot_layers(col, p, vec2(100.0, 120.0), 520.0, c0, gain);\n" +
+  "  col = blot_layers(col, p, vec2(920.0, 100.0), 560.0, c1, gain);\n" +
+  "  col = blot_layers(col, p, vec2(110.0, 650.0), 540.0, c2, gain);\n" +
+  "  return vec4(col, 1.0);\n" +
+  "}\n"
+
 /// High-contrast Invar architectural studio wallpaper: Obsidian `#090A0E` / warm stone `#F4F1EA` base, three
-/// restrained 18-layer colour fields (vermilion, cobalt, teal) with subtle `boost` gain, and a toggleable precision
-/// calibration layer (80pt hairlines, two crisp diagonal refraction ribbons, and two concentric target reticles).
-/// Zero fullscreen `Glass::frosted` keeps WebGL 2 at 60 fps local-damage speed.
+/// restrained 18-layer colour fields (vermilion, cobalt, teal) with subtle `boost` gain cached on a single `GpuCanvas`
+/// surface (1x overdraw), and a toggleable precision calibration layer (80pt hairlines, two crisp diagonal refraction
+/// ribbons, and two concentric target reticles).
 fn wallpaper(w : view::View, grid_on : () -> Bool, boost : () -> Bool) -> Unit {
   let _ = w.box(fn(paper) {
     let _ = paper
     .over(view::Live::Is(true))
     .clips(view::Live::Is(true))
     .ground(view::Live::By(fn() { if lg::is_dark() { 0x090A0EFFL } else { 0xF4F1EAFFL } }))
-    // Three restrained soft colour fields: (x, y, diameter, light_color, dark_color)
-    let blots : Array[(Double, Double, Double, Int64, Int64)] = [
-      // Top-left: Studio Vermilion
-      (-160.0, -140.0, 520.0, 0xFF9E78FFL, 0xB83E18FFL),
-      // Top-right: Deep Cobalt
-      (640.0, -180.0, 560.0, 0x7CC4FAFFL, 0x1D4ED8FFL),
-      // Bottom-left: Slate Teal
-      (-160.0, 380.0, 540.0, 0x7ED8B2FFL, 0x115E59FFL),
-    ]
-    for bi = 0; bi < blots.length(); bi = bi + 1 {
-      let b = blots[bi]
-      let x = b.0
-      let y = b.1
-      let d = b.2
-      let light = b.3
-      let dark = b.4
-      let cx = x + d / 2.0
-      let cy = y + d / 2.0
-      let layers = 18
-      for k = 0; k < layers; k = k + 1 {
-        let t = k.to_double() / (layers - 1).to_double()
-        let ld = d * (1.76 - 1.60 * t)
-        let base_a = 0.018 + 0.018 * t
-        let _ = paper.box(fn(c) {
-          let _ = c
-          .over(view::Live::Is(true))
-          .width(view::Live::Is(Some(ld)))
-          .height(view::Live::Is(Some(ld)))
-          .radius(view::Live::Is(ld / 2.0))
-          .offset(view::Live::Is((cx - ld / 2.0, cy - ld / 2.0)))
-          .ground(view::Live::By(fn() {
-            let gain = if boost() { 1.32 } else { 1.0 }
-            let a = lg::clamp(base_a * gain, 0.0, 0.12)
-            lg::alpha(if lg::is_dark() { dark } else { light }, a)
-          }))
-        })
-      }
-    }
+    let pass = ui::GpuPass::portable(wallpaper_shader_src)
+    let canvas = ui::GpuCanvas::new(paper, cap=3.0)
+    let _ = paper.box(fn(bg_img) {
+      let _ = canvas.show_in(bg_img.over(view::Live::Is(true)).points(view::Live::Is(false)))
+    })
+    let _ = paper.reacts(
+      fn() {
+        let (pw, ph) = paper.laid_size_told().unwrap_or((0.0, 0.0))
+        let dk = if lg::is_dark() { 1 } else { 0 }
+        let bs = if boost() { 1 } else { 0 }
+        (pw, ph, dk, bs)
+      },
+      fn(st) {
+        let (pw, ph, dk, bs) = st
+        if pw >= 1.0 && ph >= 1.0 {
+          let gain = if bs == 1 { 1.32 } else { 1.0 }
+          let _ = canvas.draw(pass, pw, ph, uniforms=[pw, ph, dk.to_double(), gain])
+        }
+      },
+    )
     // Precision optical calibration layer (toggled live via alpha without rebuilding nodes)
     let _ = paper.box(fn(cal) {
       let _ = cal

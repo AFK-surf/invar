@@ -404,9 +404,14 @@ static int images_lost(JNIEnv *env) {
   return 1;
 }
 
-// (the app's thread) every image's decode to be told again as it is uploaded into the new context
+static void (*outside_cb)(int32_t, int32_t, int32_t);
+enum { MB_OUTSIDE_IMAGE = 1, MB_OUTSIDE_VIEW = 2, MB_OUTSIDE_POSTED = 11, MB_OUTSIDE_STREAMED = 12, MB_OUTSIDE_MIC = 20, MB_OUTSIDE_TILT = 21, MB_OUTSIDE_GPU_RESET = 22 };
+
+// (the app's thread) every image's decode to be told again as it is uploaded into the new context,
+// and offscreen GPU surfaces (e.g. GpuCanvas) notified to re-render after EGL context loss.
 JNIEXPORT void JNICALL Java_dev_invar_Native_imagesUntold(JNIEnv *env, jclass c) {
   for (int i = 0; i < nimgs; i++) imgs[i].told = 0;
+  if (outside_cb) outside_cb(MB_OUTSIDE_GPU_RESET, 0, 0);
 }
 
 static int image_new(void) {
@@ -1474,8 +1479,6 @@ int32_t mb_host_reduce_motion(void) {
 // onDrawFrame); ready or failed once per item, a ready one told again as a new context has it uploaded anew. Also
 // (Native.tell) what the pickers gave, the gallery read, marks drawn, a video's frame grabbed, an update's progress: the
 // kinds named as src/ui/hostcall.mbt's outside_* and Native.java's OUTSIDE_*.
-enum { MB_OUTSIDE_IMAGE = 1, MB_OUTSIDE_VIEW = 2, MB_OUTSIDE_POSTED = 11, MB_OUTSIDE_STREAMED = 12, MB_OUTSIDE_MIC = 20, MB_OUTSIDE_TILT = 21 };
-static void (*outside_cb)(int32_t, int32_t, int32_t);
 int32_t mb_host_set_outside(void (*f)(int32_t, int32_t, int32_t)) {
   outside_cb = f;
   return 1;
