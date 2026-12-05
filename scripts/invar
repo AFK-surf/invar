@@ -4451,35 +4451,40 @@ def _shot_all(args, env, bin_path, out_dir, build_ms):
     reports = []
     all_pngs = []
     all_mp4s = []
-    owner = {}
     total_run_ms = list_ms
     for preset in presets:
-        run_env["MBUI_LG_ONLY"] = preset
-        before_snap = _snapshot_media_dir(out_dir)
-        t_run_ns = time.time_ns()
-        rc, out, err, run_ms = run_cmd([bin_path], cwd=INVAR_ROOT, env=run_env)
-        total_run_ms += run_ms
-        combined = (out + "\n" + err).strip()
-        pngs, mp4s = _collect_fresh_media(out_dir, before_snap, t_run_ns)
+        # Each preset renders into its own <out>/<preset>/ so presets that write the same file name
+        # (e.g. lg_shots' segmented-flat also renders segmented-glass-in-sheet-*.png) never clobber
+        # each other's evidence, and fresh-file attribution never crosses presets.
         errors = []
-        if rc != 0:
-            errors.append(combined or f"exit code {rc}")
-        elif not pngs and not mp4s:
-            errors.append(combined or "no PNG or MP4 outputs produced")
-        # Presets share one flat out_dir: a file rewritten by a later preset would silently
-        # replace an earlier preset's evidence, so report the clash instead of hiding it.
-        clashes = []
-        for item in pngs + mp4s:
-            prev = owner.get(item["file"])
-            if prev is not None and prev != preset:
-                clashes.append(f"{os.path.basename(item['file'])} (also written by preset '{prev}')")
-            owner[item["file"]] = preset
-        if clashes:
-            errors.append("output file name collision: " + ", ".join(clashes) + "; render these presets separately with --only and distinct --out")
+        pngs, mp4s, run_ms = [], [], 0
+        if preset in (".", "..") or not re.fullmatch(r"[A-Za-z0-9._-]+", preset):
+            errors.append(f"preset name {preset!r} is not a safe directory name")
+            preset_dir = ""
+        else:
+            preset_dir = os.path.join(out_dir, preset)
+            try:
+                os.makedirs(preset_dir, exist_ok=True)
+            except OSError as e:
+                errors.append(f"cannot create {preset_dir}: {e}")
+        if not errors:
+            run_env["MBUI_LG_ONLY"] = preset
+            run_env["MBUI_LG_OUT"] = preset_dir
+            before_snap = _snapshot_media_dir(preset_dir)
+            t_run_ns = time.time_ns()
+            rc, out, err, run_ms = run_cmd([bin_path], cwd=INVAR_ROOT, env=run_env)
+            total_run_ms += run_ms
+            combined = (out + "\n" + err).strip()
+            pngs, mp4s = _collect_fresh_media(preset_dir, before_snap, t_run_ns)
+            if rc != 0:
+                errors.append(combined or f"exit code {rc}")
+            elif not pngs and not mp4s:
+                errors.append(combined or "no PNG or MP4 outputs produced")
         ok = not errors
         reports.append({
             "preset": preset,
             "ok": ok,
+            "out_dir": preset_dir,
             "run_ms": run_ms,
             "pngs": pngs,
             "mp4s": mp4s,
@@ -5696,14 +5701,57 @@ def _docs_topic_sections(entry):
 
 
 def _docs_symbol_pkgs(pkg_filter):
+    """Validated, de-duplicated package names for symbol lookup; None when any entry is invalid."""
     if not pkg_filter:
         return list(DOCS_SYMBOL_PKGS)
     out = []
     for p in pkg_filter:
-        name = os.path.basename(os.path.normpath(p))
-        if os.path.isdir(os.path.join(INVAR_ROOT, "packages", name, "src")):
+        raw = (p or "").strip().replace("\\", "/").rstrip("/")
+        name = raw[len("packages/"):] if raw.startswith("packages/") else raw
+        if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_-]*", name or ""):
+            return None
+        if not os.path.isdir(os.path.join(INVAR_ROOT, "packages", name, "src")):
+            return None
+        if name not in out:
             out.append(name)
     return out
+
+
+def _docs_signature(lines, ln, kind):
+    """Declaration text starting at line `ln`, without the body.
+
+    fn: through the balanced parameter list and return type, cut before the body `{` even when the
+    body (or a comment) shares the line. struct/enum/trait: the whole `{ ... }` block when the first
+    line opens one, otherwise just that line. let/type: the first line.
+    """
+    if kind not in ("fn", "struct", "enum", "trait"):
+        return lines[ln].rstrip()
+    out = []
+    depth = 0
+    seen_paren = False
+    for k in range(ln, min(len(lines), ln + 40)):
+        line = lines[k]
+        if kind == "fn":
+            for i, ch in enumerate(line):
+                if ch == "(":
+                    depth += 1
+                    seen_paren = True
+                elif ch == ")":
+                    depth -= 1
+                elif ch == "{" and depth <= 0 and seen_paren:
+                    out.append(line[:i].rstrip())
+                    return "\n".join(out).rstrip()
+            out.append(line.rstrip())
+            if seen_paren and depth <= 0 and line.rstrip().endswith("="):
+                break
+        else:
+            out.append(line.rstrip())
+            if k == ln and "{" not in line:
+                break  # unit / tuple / alias declarations fit on one line
+            depth += line.count("{") - line.count("}")
+            if depth <= 0:
+                break
+    return "\n".join(out).rstrip()
 
 
 def _docs_scan_symbols(pkgs):
@@ -5734,32 +5782,15 @@ def _docs_scan_symbols(pkgs):
                 if not nm:
                     continue
                 name = nm.group(0)
-                # Signature: up to the body `{` (fn) or the full declaration block (struct/enum), capped.
-                sig_lines = []
-                depth = 0
-                for k in range(ln, min(len(lines), ln + 40)):
-                    l = lines[k]
-                    sig_lines.append(l)
-                    if kind == "fn":
-                        depth += l.count("(") - l.count(")")
-                        if depth <= 0 and (l.rstrip().endswith("{") or l.rstrip().endswith("=")):
-                            break
-                    elif kind in ("struct", "enum", "trait"):
-                        depth += l.count("{") - l.count("}")
-                        if depth <= 0 and ("{" in l or k > ln):
-                            break
-                    else:
-                        if depth <= 0:
-                            break
-                signature = "\n".join(sig_lines).rstrip()
-                if kind == "fn" and signature.endswith("{"):
-                    signature = signature[:-1].rstrip()
+                signature = _docs_signature(lines, ln, kind)
                 doc = []
                 k = ln - 1
                 while k >= 0:
                     l = lines[k].strip()
                     if l.startswith("///"):
-                        doc.append(l[3:].strip() if l[3:4] == " " else l[3:])
+                        body = l[3:].strip() if l[3:4] == " " else l[3:]
+                        if body.strip() != "|":  # bare `///|` block separators are not documentation
+                            doc.append(body)
                     elif l.startswith("#") and not doc:
                         pass  # attributes such as #render_thread between doc and decl
                     else:
@@ -5852,7 +5883,7 @@ def cmd_docs(args):
     words = [w for w in (args.query or []) if w.strip()]
     topic_flag = (args.topic or "").strip()
     search_q = (args.search or "").strip()
-    limit = args.limit if args.limit and args.limit > 0 else DOCS_SEARCH_LIMIT
+    limit = args.limit
     pkgs = _docs_symbol_pkgs(args.pkg)
 
     def fail(mode, query, error, suggestions=None, hint="did you mean"):
@@ -5867,9 +5898,11 @@ def cmd_docs(args):
                 print(f"  {hint}: " + "; ".join(suggestions), file=sys.stderr)
         return 1
 
-    if args.pkg and len(pkgs) != len(args.pkg):
+    if limit is None or limit <= 0:
+        return fail("docs", " ".join(words), f"--limit must be a positive integer (got {limit})")
+    if pkgs is None:
         known = sorted(os.path.basename(os.path.dirname(p)) for p in glob.glob(os.path.join(INVAR_ROOT, "packages", "*", "src")))
-        return fail("symbol", " ".join(words), f"unknown --pkg {args.pkg} (packages: {', '.join(known)})")
+        return fail("symbol", " ".join(words), f"invalid --pkg {args.pkg}: give a package name or packages/<name> (packages: {', '.join(known)})")
 
     # Resolve mode.
     if search_q or (words and words[0] == "search"):
@@ -5972,8 +6005,20 @@ def cmd_docs(args):
     query = " ".join(terms)
     if not terms:
         return fail("search", "", "search needs at least one word, e.g. `invar docs search liquid bottom tabs`")
+    # Scope: --topic searches only that topic's sections; --pkg (without --topic) only those packages'
+    # symbols; neither searches every topic and the default symbol packages.
+    if topic_flag:
+        scope_entry = _docs_topic_entry(topic_flag)
+        if scope_entry is None:
+            return fail("search", query, f"unknown topic '{topic_flag}'", _docs_suggest(topic_flag, []))
+        search_topics = [scope_entry]
+        symbols = []
+    elif args.pkg:
+        search_topics = []
+    else:
+        search_topics = list(DOCS_TOPICS)
     found = []
-    for entry in DOCS_TOPICS:
+    for entry in search_topics:
         try:
             secs = _docs_topic_sections(entry)
         except OSError:
@@ -6126,7 +6171,7 @@ def build_parser():
     sp.add_argument(
         "--all",
         action="store_true",
-        help="Build once, then render every preset from MBUI_LG_LIST into --out (default --scale 3); exclusive with --only/--list",
+        help="Build once, then render every preset from MBUI_LG_LIST into --out/<preset>/ (default --scale 3); exclusive with --only/--list",
     )
     sp.add_argument("--json", action="store_true", help="Output structured JSON")
     sp.set_defaults(func=cmd_shot)

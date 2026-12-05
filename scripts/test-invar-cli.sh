@@ -1183,7 +1183,30 @@ rc, d2 = docs("--search", "liquid bottom tabs", "--limit", "2")
 assert rc == 0 and len(d2["matches"]) == 2 and d2["truncated"] is True and d2["total"] == d["total"], d2
 print("OK: invar docs search liquid bottom tabs (%d of %d results, AND-matched)" % (len(d["matches"]), d["total"]))
 
-for argv in (("NoSuchSymbolXyz",), ("--topic", "nosuchtopic"), ("catalog", "zzzz-no-heading"), ("search", "zzqqxx-none"), ("Keyed", "--pkg", "nosuchpkg"), ("search",)):
+# One-line bodies / trailing comments never pull the next declaration into a signature.
+d = sym("set_stream_audio", "--pkg", "ui")
+sig = d["symbols"][0]["signature"]
+assert d["symbols"][0]["name"] == "Tester::set_stream_audio" and "\n" not in sig and sig.endswith("-> Unit"), sig
+assert "set_stream_audio_clock" not in sig and "///" not in sig and "{" not in sig, sig
+# Bare `///|` block separators are not documentation.
+rc, d = docs("search", "tester", "--pkg", "ui", "--limit", "200")
+assert rc == 0 and d["matches"] and not any(m["doc"].strip() == "|" for m in d["matches"]), d
+rc, d = docs("Tester::set_stream_audio_clock", "--pkg", "ui")
+assert rc == 0 and d["symbols"][0]["doc"] and not any(l.strip() == "|" for l in d["symbols"][0]["doc"].splitlines()), d
+# --pkg: de-duplicated, accepts packages/<name>, rejects traversal.
+rc, d1 = docs("Keyed", "--pkg", "signals")
+rc2, d2 = docs("Keyed", "--pkg", "signals", "--pkg", "packages/signals", "--pkg", "signals")
+assert rc == rc2 == 0 and [s["loc"] for s in d1["symbols"]] == [s["loc"] for s in d2["symbols"]], (d1, d2)
+# --topic scopes search to that topic only; --pkg alone scopes it to those packages' symbols.
+rc, d = docs("--topic", "rules", "--search", "scrolling")
+assert rc == 0 and d["matches"] and all(m["type"] == "section" and m["topic"] == "rules" for m in d["matches"]), d
+rc, d = docs("search", "keyed", "--pkg", "signals")
+assert rc == 0 and d["matches"] and all(m["type"] == "symbol" and m["pkg"] == "signals" for m in d["matches"]), d
+print("OK: invar docs one-line signatures, ///| separators, --pkg dedup, --topic/--pkg search scope")
+
+for argv in (("NoSuchSymbolXyz",), ("--topic", "nosuchtopic"), ("catalog", "zzzz-no-heading"), ("search", "zzqqxx-none"), ("Keyed", "--pkg", "nosuchpkg"), ("search",),
+             ("Keyed", "--pkg", "../signals"), ("Keyed", "--pkg", "packages/../signals"), ("Keyed", "--limit", "0"),
+             ("search", "keyed", "--limit", "-1"), ("--topic", "nosuchtopic", "--search", "scrolling")):
     rc, d = docs(*argv)
     assert rc == 1 and d["ok"] is False and d["error"], (argv, rc, d)
 rc, d = docs("keyd")
@@ -1191,7 +1214,7 @@ assert rc == 1 and "keyed" in d["suggestions"], d
 print("OK: invar docs misses exit 1 with ok=false and suggestions (%s)" % d["suggestions"][:3])
 PY
 
-echo "=== 13b. invar shot --all (mock shot binary: one list, 3x default, per-preset report, failure, exclusivity) ==="
+echo "=== 13b. invar shot --all (mock shot binary: one list, 3x default, per-preset dirs, failure, exclusivity) ==="
 python3 -B - "$INVAR" "$TMP/shot_all" <<'PY'
 import json, os, stat, subprocess, sys
 
@@ -1225,8 +1248,8 @@ for mode in ("light", "dark"):
 if only == "beta-film":
     with open(os.path.join(out, "beta-film.mp4"), "wb") as f:
         f.write(b"\x00\x00\x00\x18ftypmp42")
-if only == "gamma" and os.environ.get("MOCK_SHOT_CLASH"):
-    png(os.path.join(out, "alpha-light.png"), 1, 1)
+if only in ("alpha", "gamma"):
+    png(os.path.join(out, "shared.png"), 1, 1)  # same file name from two presets
 print("shots: done")
 ''')
 os.chmod(mock, os.stat(mock).st_mode | stat.S_IXUSR)
@@ -1245,16 +1268,26 @@ d = json.loads(so)
 assert rc == 0 and d["ok"] is True and d["build_ms"] == 0 and d["out_dir"] == out, d
 assert log == ["list||3", "run|alpha|3", "run|beta-film|3", "run|gamma|3"], log
 assert [p["preset"] for p in d["presets"]] == ["alpha", "beta-film", "gamma"] and all(p["ok"] for p in d["presets"]), d
-assert all(len(p["pngs"]) == 2 for p in d["presets"]) and len(d["pngs"]) == 6 and len(d["mp4s"]) == 1, d
-assert all((p["width"], p["height"]) == (12, 9) for p in d["pngs"]), d["pngs"]
-assert d["presets"][1]["mp4s"][0]["file"] == os.path.join(out, "beta-film.mp4"), d["presets"][1]
+by = {p["preset"]: p for p in d["presets"]}
+assert [len(by[k]["pngs"]) for k in ("alpha", "beta-film", "gamma")] == [3, 2, 3] and len(d["pngs"]) == 8 and len(d["mp4s"]) == 1, d
+for name, p in by.items():
+    assert p["out_dir"] == os.path.join(out, name), p
+    assert all(os.path.dirname(f["file"]) == p["out_dir"] and os.path.isfile(f["file"]) for f in p["pngs"] + p["mp4s"]), p
+assert all((p["width"], p["height"]) == (12, 9) for p in d["pngs"] if not p["file"].endswith("shared.png")), d["pngs"]
+assert by["beta-film"]["mp4s"][0]["file"] == os.path.join(out, "beta-film", "beta-film.mp4"), by["beta-film"]
+# Two presets writing the same file name stay isolated and both succeed.
+assert os.path.isfile(os.path.join(out, "alpha", "shared.png")) and os.path.isfile(os.path.join(out, "gamma", "shared.png"))
+assert not [f for f in os.listdir(out) if f.endswith((".png", ".mp4"))], os.listdir(out)
 assert all(set(p) >= {"preset", "ok", "run_ms", "pngs", "mp4s", "error"} for p in d["presets"]), d
 assert set(d) >= {"ok", "out_dir", "build_ms", "total_run_ms", "presets", "pngs", "mp4s"}, d
-print("OK: invar shot --all renders 3 presets at default scale 3 with 1 list call and 0 builds (%d PNGs, %d MP4)" % (len(d["pngs"]), len(d["mp4s"])))
+print("OK: invar shot --all renders 3 presets into <out>/<preset>/ at default scale 3 with 1 list call and 0 builds (%d PNGs, %d MP4; shared.png isolated)" % (len(d["pngs"]), len(d["mp4s"])))
 
 rc, so, log = run("--all", "--scale", "1", "--prebuilt-bin", mock, "--out", out, "--json")
 d = json.loads(so)
-assert rc == 0 and all(l.endswith("|1") for l in log) and all((p["width"], p["height"]) == (4, 3) for p in d["pngs"]), (log, d)
+assert rc == 0 and all(l.endswith("|1") for l in log), log
+assert all((p["width"], p["height"]) == (4, 3) for p in d["pngs"] if not p["file"].endswith("shared.png")), d
+# Re-rendering into the same --out still reports every preset's files (rewritten this run), none stale.
+assert len(d["pngs"]) == 8 and all(p["ok"] for p in d["presets"]), d
 rc, so, log = run("--only", "alpha", "--prebuilt-bin", mock, "--out", out, "--json")
 assert rc == 0 and log == ["run|alpha|"], log  # single-preset default stays untouched (no forced scale)
 print("OK: invar shot --all honours --scale 1; plain --only keeps the preset's own default scale")
@@ -1263,16 +1296,10 @@ rc, so, log = run("--all", "--prebuilt-bin", mock, "--out", os.path.join(work, "
 d = json.loads(so)
 by = {p["preset"]: p for p in d["presets"]}
 assert rc != 0 and d["ok"] is False and d["failed"] == ["beta-film"], d
-assert by["alpha"]["ok"] and by["gamma"]["ok"] and len(d["pngs"]) == 4, d
+assert by["alpha"]["ok"] and by["gamma"]["ok"] and len(d["pngs"]) == 6 and by["beta-film"]["pngs"] == [], d
 assert by["beta-film"]["ok"] is False and "beta-film.png failed" in by["beta-film"]["error"], by["beta-film"]
 assert len(log) == 4, log  # a failed preset does not stop the remaining presets
 print("OK: invar shot --all keeps going past a failed preset and reports it (exit %d)" % rc)
-
-rc, so, log = run("--all", "--prebuilt-bin", mock, "--out", os.path.join(work, "out_clash"), "--json", MOCK_SHOT_CLASH="1")
-d = json.loads(so)
-by = {p["preset"]: p for p in d["presets"]}
-assert rc != 0 and d["failed"] == ["gamma"] and "alpha-light.png (also written by preset 'alpha')" in by["gamma"]["error"], d
-print("OK: invar shot --all reports output file name collisions between presets")
 
 for extra in (("--only", "alpha"), ("--list",)):
     rc, so, log = run("--all", *extra, "--prebuilt-bin", mock, "--out", out, "--json")

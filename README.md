@@ -81,7 +81,7 @@ invar web check --json          # 编译 lg_web.wasm + node --check + 导入表�
 invar web dev                   # 启动本地 Web 预览
 
 # 3. 离屏出图/像素对比（packages/film 支持 macOS Metal 与 Linux EGL/GLES3 llvmpipe）与原生宿主门禁
-invar shot                      # --all：一次编译、逐 preset 出图（默认 3x），逐项汇总
+invar shot                      # --all：一次编译、逐 preset 出图到 <out>/<preset>/（默认 3x），逐项汇总
 invar diff
 invar host-check
 ```
