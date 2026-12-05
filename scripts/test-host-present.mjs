@@ -323,4 +323,55 @@ test('cross-pane clipped progressive glass does not re-blur when adjacent pane s
   gl.recording(true);
   presentDamaged(H, makeSplit(8, { rounded: true, tint: 0.9 }));
   assert.equal(captureBlits(gl, W * 2, Hh * 2), 2, 'rounded-clipped neighbor at seam invalidates left pane');
+
+  // Cross-pane kind-8 content lens: right-clipped child color change must invalidate left glass
+  {
+    function makeLens(red) {
+      const lens = inst(0, 0, 320, 180, 8);
+      lens[7] = 6; lens[12] = 1; lens[16] = 0; lens[17] = 0; lens[18] = W; lens[19] = Hh;
+      const child = inst(157, 0, 42, 100, 0);
+      child[8] = red ? 1 : 0; child[9] = 0; child[10] = red ? 0 : 1;
+      child[16] = seam; child[17] = 0; child[18] = W; child[19] = Hh;
+      const lg = inst(0, 0, seam, 90, 5, -1);
+      lg[6] = 1.08; lg[7] = 8; lg[8] = lg[9] = lg[10] = 1; lg[11] = 0.2;
+      lg[15] = 1; lg[16] = 0; lg[17] = 0; lg[18] = seam; lg[19] = Hh;
+      lg[22] = -1; lg[54] = 90; lg[55] = 45;
+      const f = { buf: new Float64Array(3 * INST), n: 3 };
+      f.buf.set(lens, 0); f.buf.set(child, INST); f.buf.set(lg, 2 * INST);
+      return f;
+    }
+    const h2 = makeHost({ w: W, h: Hh });
+    presentDamaged(h2.H, makeLens(true));
+    h2.gl.reset();
+    h2.gl.recording(true);
+    presentDamaged(h2.H, makeLens(false));
+    assert.equal(captureBlits(h2.gl, W * 2, Hh * 2), 1, 'cross-pane lens child change invalidates left glass');
+  }
+
+  // Upstream progressive glass widened by bare adaptive text must propagate to downstream glass
+  {
+    function makeBare(red) {
+      const c = inst(seam, 0, 120, 100, 0);
+      c[8] = red ? 1 : 0; c[9] = 0; c[10] = red ? 0 : 1;
+      c[16] = seam; c[17] = 0; c[18] = W; c[19] = Hh;
+      const g = inst(0, 0, seam, 90, 5, -1);
+      g[6] = 1.08; g[7] = 8; g[8] = g[9] = g[10] = 1; g[11] = 0.2;
+      g[15] = 1; g[16] = 0; g[17] = 0; g[18] = seam; g[19] = Hh;
+      g[22] = -1; g[54] = 90; g[55] = 45;
+      const t = inst(210, 30, 16, 16, 7);
+      t[6] = 17; t[14] = 16; t[15] = 16; t[16] = 0; t[17] = 0; t[18] = W; t[19] = Hh;
+      t[21] = 218; t[22] = 38; t[23] = -(8 * 4096 + 8);
+      const gg = Float64Array.from(g);
+      gg[20] = -2;
+      const f = { buf: new Float64Array(4 * INST), n: 4 };
+      f.buf.set(c, 0); f.buf.set(g, INST); f.buf.set(t, 2 * INST); f.buf.set(gg, 3 * INST);
+      return f;
+    }
+    const h3 = makeHost({ w: W, h: Hh });
+    presentDamaged(h3.H, makeBare(true));
+    h3.gl.reset();
+    h3.gl.recording(true);
+    presentDamaged(h3.H, makeBare(false));
+    assert.equal(captureBlits(h3.gl, W * 2, Hh * 2), 2, 'bare-text-widened upstream glass propagates to downstream glass');
+  }
 });

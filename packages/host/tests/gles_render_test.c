@@ -2816,10 +2816,68 @@ int main(void) {
             free(pf_cold);
           }
         }
+        // Safety D: cross-pane kind-8 content lens blurring right-clipped child into left glass
+        {
+          cur_scale = 2.0; cur_w = (double)fb_w / 2.0; cur_h = (double)fb_h / 2.0;
+          double a[3 * MB_INST];
+          rect_at(a, 0, 0, cur_w, cur_h, 8, 1, 1, 1, 0, cur_w, cur_h); a[7] = 6.0; a[12] = 1.0;
+          double *c = a + MB_INST;
+          rect_at(c, 77, 0, 42, 100, 0, 1, 0, 0, 0, cur_w, cur_h); c[16] = 80.0;
+          double *g = c + MB_INST;
+          rect_at(g, 0, 0, 80, 90, 5, 1, 1, 1, -1, cur_w, cur_h);
+          g[6] = 1.08; g[7] = 8.0; g[11] = 0.2; g[15] = 1.0; g[18] = 80.0;
+          g[22] = -1.0; g[54] = 90.0; g[55] = 45.0;
+          glass_forget(); canvas_lost();
+          gl_present(a, 3, 1.0, 1.0, 1.0);
+          c[8] = 0.0; c[10] = 1.0;
+          int bl0 = blurs_made;
+          gl_present(a, 3, 1.0, 1.0, 1.0);
+          CHECK(blurs_made - bl0 == 1);
+          unsigned char *warm = pixels_of_fb(test_fb);
+          glass_forget(); canvas_lost();
+          int bl1 = blurs_made;
+          gl_present(a, 3, 1.0, 1.0, 1.0);
+          CHECK(blurs_made - bl1 == 1);
+          unsigned char *cold = pixels_of_fb(test_fb);
+          CHECK(memcmp(warm, cold, (size_t)fb_w * (size_t)fb_h * 4u) == 0);
+          free(warm); free(cold);
+        }
+
+        // Safety E: upstream progressive glass widened by bare adaptive text propagates to downstream glass
+        {
+          cur_scale = 2.0; cur_w = (double)fb_w / 2.0; cur_h = (double)fb_h / 2.0;
+          double a[4 * MB_INST];
+          double *c = a;
+          rect_at(c, 80, 0, 60, 100, 0, 1, 0, 0, 0, cur_w, cur_h); c[16] = 80.0;
+          double *g = c + MB_INST;
+          rect_at(g, 0, 0, 80, 90, 5, 1, 1, 1, -1, cur_w, cur_h);
+          g[6] = 1.08; g[7] = 8.0; g[11] = 0.2; g[15] = 1.0; g[18] = 80.0;
+          g[22] = -1.0; g[54] = 90.0; g[55] = 45.0;
+          double *t = g + MB_INST;
+          rect_at(t, 105, 30, 16, 16, 7, 1, 1, 1, 0, cur_w, cur_h);
+          t[6] = 17.0; t[14] = 16.0; t[15] = 16.0; t[21] = 113.0; t[22] = 38.0; t[23] = -(8.0 * 4096.0 + 8.0);
+          double *gg = t + MB_INST;
+          memcpy(gg, g, MB_INST * sizeof(double)); gg[20] = -2.0;
+          glass_forget(); canvas_lost();
+          gl_present(a, 4, 1.0, 1.0, 1.0);
+          c[8] = 0.0; c[10] = 1.0;
+          int bb0 = blurs_made;
+          gl_present(a, 4, 1.0, 1.0, 1.0);
+          CHECK(blurs_made - bb0 == 2);
+          unsigned char *warm = pixels_of_fb(test_fb);
+          glass_forget(); canvas_lost();
+          int bb1 = blurs_made;
+          gl_present(a, 4, 1.0, 1.0, 1.0);
+          CHECK(blurs_made - bb1 == 2);
+          unsigned char *cold = pixels_of_fb(test_fb);
+          CHECK(memcmp(warm, cold, (size_t)fb_w * (size_t)fb_h * 4u) == 0);
+          free(warm); free(cold);
+        }
+
         cur_w = saved_w; cur_h = saved_h; cur_scale = saved_sc;
         CHECK(feedback_loops == 0 && glGetError() == GL_NO_ERROR);
         if (failed == f0) {
-          printf("gles_render: cross_pane_glass_isolation ok (scales=1x/2x/2.75x + unclipped/rounded/subpixel safety)\n");
+          printf("gles_render: cross_pane_glass_isolation ok (scales=1x/2x/2.75x + unclipped/rounded/subpixel/lens/bare-text safety)\n");
         }
       }
     }

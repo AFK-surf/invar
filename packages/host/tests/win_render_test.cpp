@@ -1815,9 +1815,59 @@ static int run_warp_smoke(void) {
     if (!render_rgba(sc_rnd1, n, 1.0, 1.0, 1.0, sc, W, H, rgba_cold)) v15_ok = 0;
     int d_rnd = invar_win_glass_blurs() - br;
 
-    v15_ok = v15_ok && (d_cold == 2) && (d_scroll == 1) && (d_cold2 == 2) && px_same && (d_unc == 2) && (d_rnd == 2);
-    printf("  [%s] V15-CrossPane-Glass-Isolation: cold=%d(==2) scroll=%d(==1) cold2=%d(==2) pxSame=%d unc=%d(==2) rnd=%d(==2)\n",
-           v15_ok ? "PASS" : "FAIL", d_cold, d_scroll, d_cold2, px_same, d_unc, d_rnd);
+    // Safety: cross-pane kind-8 content lens blurring right-clipped child into left glass
+    double lens_a[3 * INST_SIZE];
+    memset(lens_a, 0, sizeof lens_a);
+    lens_a[0] = 0.0; lens_a[1] = 0.0; lens_a[2] = Wp; lens_a[3] = Hp; lens_a[5] = 8.0;
+    lens_a[7] = 6.0; lens_a[8] = lens_a[9] = lens_a[10] = lens_a[11] = 1.0; lens_a[12] = 1.0;
+    lens_a[18] = Wp; lens_a[19] = Hp;
+    double *lc = lens_a + INST_SIZE;
+    lc[0] = 77.0; lc[1] = 0.0; lc[2] = 42.0; lc[3] = 80.0; lc[5] = 0.0;
+    lc[8] = 1.0; lc[11] = 1.0; lc[16] = seam; lc[18] = Wp; lc[19] = Hp;
+    double *lg2 = lc + INST_SIZE;
+    lg2[0] = 0.0; lg2[1] = 0.0; lg2[2] = seam; lg2[3] = 60.0; lg2[5] = 5.0;
+    lg2[6] = 1.08; lg2[7] = 8.0; lg2[8] = lg2[9] = lg2[10] = 1.0; lg2[11] = 0.2;
+    lg2[15] = 1.0; lg2[18] = seam; lg2[19] = Hp; lg2[20] = -1.0; lg2[22] = -1.0; lg2[54] = 60.0; lg2[55] = 30.0;
+    invar_win_glass_forget();
+    if (!render_rgba(lens_a, 3, 1.0, 1.0, 1.0, sc, W, H, rgba_cold)) v15_ok = 0;
+    lc[8] = 0.0; lc[10] = 1.0;
+    int bl0 = invar_win_glass_blurs();
+    if (!render_rgba(lens_a, 3, 1.0, 1.0, 1.0, sc, W, H, rgba_cached)) v15_ok = 0;
+    int d_lens = invar_win_glass_blurs() - bl0;
+    invar_win_glass_forget();
+    if (!render_rgba(lens_a, 3, 1.0, 1.0, 1.0, sc, W, H, rgba_cold)) v15_ok = 0;
+    int px_lens = (memcmp(rgba_cached, rgba_cold, sizeof rgba_cached) == 0);
+
+    // Safety: upstream progressive glass widened by bare adaptive text propagates to downstream glass
+    double bare_a[4 * INST_SIZE];
+    memset(bare_a, 0, sizeof bare_a);
+    double *bc = bare_a;
+    bc[0] = seam; bc[1] = 0.0; bc[2] = 60.0; bc[3] = 80.0; bc[5] = 0.0;
+    bc[8] = 1.0; bc[11] = 1.0; bc[16] = seam; bc[18] = Wp; bc[19] = Hp;
+    double *bg1 = bc + INST_SIZE;
+    bg1[0] = 0.0; bg1[1] = 0.0; bg1[2] = seam; bg1[3] = 60.0; bg1[5] = 5.0;
+    bg1[6] = 1.08; bg1[7] = 8.0; bg1[8] = bg1[9] = bg1[10] = 1.0; bg1[11] = 0.2;
+    bg1[15] = 1.0; bg1[18] = seam; bg1[19] = Hp; bg1[20] = -1.0; bg1[22] = -1.0; bg1[54] = 60.0; bg1[55] = 30.0;
+    double *bt = bg1 + INST_SIZE;
+    bt[0] = 105.0; bt[1] = 20.0; bt[2] = 16.0; bt[3] = 16.0; bt[5] = 7.0;
+    bt[6] = 17.0; bt[8] = bt[9] = bt[10] = bt[11] = 1.0; bt[14] = 16.0; bt[15] = 16.0;
+    bt[18] = Wp; bt[19] = Hp; bt[21] = 113.0; bt[22] = 28.0; bt[23] = -(8.0 * 4096.0 + 8.0);
+    double *bg2 = bt + INST_SIZE;
+    memcpy(bg2, bg1, INST_SIZE * sizeof(double)); bg2[20] = -2.0;
+    invar_win_glass_forget();
+    if (!render_rgba(bare_a, 4, 1.0, 1.0, 1.0, sc, W, H, rgba_cold)) v15_ok = 0;
+    bc[8] = 0.0; bc[10] = 1.0;
+    int bb0 = invar_win_glass_blurs();
+    if (!render_rgba(bare_a, 4, 1.0, 1.0, 1.0, sc, W, H, rgba_cached)) v15_ok = 0;
+    int d_bare = invar_win_glass_blurs() - bb0;
+    invar_win_glass_forget();
+    if (!render_rgba(bare_a, 4, 1.0, 1.0, 1.0, sc, W, H, rgba_cold)) v15_ok = 0;
+    int px_bare = (memcmp(rgba_cached, rgba_cold, sizeof rgba_cached) == 0);
+
+    v15_ok = v15_ok && (d_cold == 2) && (d_scroll == 1) && (d_cold2 == 2) && px_same && (d_unc == 2) && (d_rnd == 2) &&
+             (d_lens == 1) && px_lens && (d_bare == 2) && px_bare;
+    printf("  [%s] V15-CrossPane-Glass-Isolation: cold=%d(==2) scroll=%d(==1) cold2=%d(==2) pxSame=%d unc=%d(==2) rnd=%d(==2) lens=%d/%d bare=%d/%d\n",
+           v15_ok ? "PASS" : "FAIL", d_cold, d_scroll, d_cold2, px_same, d_unc, d_rnd, d_lens, px_lens, d_bare, px_bare);
     ok &= v15_ok;
   }
   return ok;

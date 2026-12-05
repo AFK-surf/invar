@@ -744,9 +744,13 @@ int main(void) {
         uint8_t *px_cached = read_texture(canvas, &pw1, &ph1);
 
         glass_forget();
+        shown_ok = 0;
+        canvas_ok = 0;
         mb_host_render_dirty(0, 0, W, H);
+        int b_cold = blurs_made;
         mb_render_present(sc1, n, 1.0, 1.0, 1.0);
         present_drain();
+        CHECK(blurs_made - b_cold == 2);
         int pw2 = 0, ph2 = 0;
         uint8_t *px_cold = read_texture(canvas, &pw2, &ph2);
         CHECK(px_cached && px_cold && pw1 == pw2 && ph1 == ph2 &&
@@ -760,7 +764,7 @@ int main(void) {
         sc_unc0[1 * MB_INST + 16] = 0.0;
         memcpy(sc_unc1, sc_unc0, (size_t)n * MB_INST * sizeof(double));
         sc_unc1[1 * MB_INST + 8] = 0.90;
-        glass_forget();
+        glass_forget(); shown_ok = 0; canvas_ok = 0;
         mb_host_render_dirty(0, 0, W, H);
         mb_render_present(sc_unc0, n, 1.0, 1.0, 1.0);
         present_drain();
@@ -776,7 +780,7 @@ int main(void) {
         sc_rnd0[1 * MB_INST + 24] = sc_rnd0[1 * MB_INST + 25] = sc_rnd0[1 * MB_INST + 26] = sc_rnd0[1 * MB_INST + 27] = 6.0;
         memcpy(sc_rnd1, sc_rnd0, (size_t)n * MB_INST * sizeof(double));
         sc_rnd1[1 * MB_INST + 8] = 0.90;
-        glass_forget();
+        glass_forget(); shown_ok = 0; canvas_ok = 0;
         mb_host_render_dirty(0, 0, W, H);
         mb_render_present(sc_rnd0, n, 1.0, 1.0, 1.0);
         present_drain();
@@ -786,9 +790,80 @@ int main(void) {
         present_drain();
         CHECK(blurs_made - br == 2);
       }
+
+      // Safety C: cross-pane kind-8 content lens blurring a right-clipped child into the left glass
+      {
+        mb_render_set_size(400, 200, 2);
+        double a[3 * MB_INST];
+        rect_at(a, 0, 0, 320, 180, 8, 1, 1, 1, 0); a[7] = 6.0; a[12] = 1.0;
+        double *c = a + MB_INST;
+        rect_at(c, 157, 0, 42, 100, 0, 1, 0, 0, 0); c[16] = 160.0;
+        double *g = c + MB_INST;
+        rect_at(g, 0, 0, 160, 90, 5, 1, 1, 1, -1);
+        g[6] = 1.08; g[7] = 8.0; g[11] = 0.2; g[15] = 1.0; g[18] = 160.0;
+        g[22] = -1.0; g[54] = 90.0; g[55] = 45.0;
+        glass_forget(); shown_ok = 0; canvas_ok = 0;
+        mb_host_render_dirty(0, 0, 400, 200);
+        mb_render_present(a, 3, 1, 1, 1); present_drain();
+        c[8] = 0.0; c[10] = 1.0;
+        int bl0 = blurs_made;
+        mb_host_render_dirty(0, 0, 400, 200);
+        mb_render_present(a, 3, 1, 1, 1); present_drain();
+        CHECK(blurs_made - bl0 == 1);
+        int pw1 = 0, ph1 = 0;
+        uint8_t *warm = read_texture(canvas, &pw1, &ph1);
+        glass_forget(); shown_ok = 0; canvas_ok = 0;
+        int bl1 = blurs_made;
+        mb_host_render_dirty(0, 0, 400, 200);
+        mb_render_present(a, 3, 1, 1, 1); present_drain();
+        CHECK(blurs_made - bl1 == 1);
+        int pw2 = 0, ph2 = 0;
+        uint8_t *cold = read_texture(canvas, &pw2, &ph2);
+        CHECK(warm && cold && pw1 == pw2 && ph1 == ph2 &&
+              memcmp(warm, cold, (size_t)pw1 * (size_t)ph1 * 4u) == 0);
+        free(warm); free(cold);
+      }
+
+      // Safety D: upstream progressive glass widened by bare adaptive text must propagate dependency to downstream glass
+      {
+        mb_render_set_size(400, 200, 2);
+        double a[4 * MB_INST];
+        double *c = a;
+        rect_at(c, 160, 0, 120, 100, 0, 1, 0, 0, 0); c[16] = 160.0;
+        double *g = c + MB_INST;
+        rect_at(g, 0, 0, 160, 90, 5, 1, 1, 1, -1);
+        g[6] = 1.08; g[7] = 8.0; g[11] = 0.2; g[15] = 1.0; g[18] = 160.0;
+        g[22] = -1.0; g[54] = 90.0; g[55] = 45.0;
+        double *t = g + MB_INST;
+        rect_at(t, 210, 30, 16, 16, 7, 1, 1, 1, 0);
+        t[6] = 17.0; t[14] = 16.0; t[15] = 16.0; t[21] = 218.0; t[22] = 38.0; t[23] = -(8.0 * 4096.0 + 8.0);
+        double *gg = t + MB_INST;
+        memcpy(gg, g, MB_INST * sizeof(double)); gg[20] = -2.0;
+        glass_forget(); shown_ok = 0; canvas_ok = 0;
+        mb_host_render_dirty(0, 0, 400, 200);
+        mb_render_present(a, 4, 1, 1, 1); present_drain();
+        c[8] = 0.0; c[10] = 1.0;
+        int bb0 = blurs_made;
+        mb_host_render_dirty(0, 0, 400, 200);
+        mb_render_present(a, 4, 1, 1, 1); present_drain();
+        CHECK(blurs_made - bb0 == 2);
+        int pw1 = 0, ph1 = 0;
+        uint8_t *warm = read_texture(canvas, &pw1, &ph1);
+        glass_forget(); shown_ok = 0; canvas_ok = 0;
+        int bb1 = blurs_made;
+        mb_host_render_dirty(0, 0, 400, 200);
+        mb_render_present(a, 4, 1, 1, 1); present_drain();
+        CHECK(blurs_made - bb1 == 2);
+        int pw2 = 0, ph2 = 0;
+        uint8_t *cold = read_texture(canvas, &pw2, &ph2);
+        CHECK(warm && cold && pw1 == pw2 && ph1 == ph2 &&
+              memcmp(warm, cold, (size_t)pw1 * (size_t)ph1 * 4u) == 0);
+        free(warm); free(cold);
+      }
+
       mb_render_set_size(400, 300, 2);
       if (failed == f0) {
-        printf("apple_render_veil_test: cross_pane_glass_isolation ok (1x/2x + unclipped/rounded safety)\n");
+        printf("apple_render_veil_test: cross_pane_glass_isolation ok (1x/2x + unclipped/rounded/lens/bare-text safety)\n");
       }
     }
   }
