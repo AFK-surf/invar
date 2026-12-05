@@ -2036,7 +2036,6 @@ static int run_warp_smoke(void) {
   {
     const int W = 320, H = 240;
     const double sc = 2.0;
-    mb_render_set_size(160.0, 120.0, sc);
     double ga[10 * INST_SIZE];
     int n = 0;
     push_inst(ga, &n, 10.0, 10.0, 80.0, 40.0, 0.0, 14.0, 1.0, 0.0, 1.0, 1.0, 1.0, 1.0, 0, 0, 0, 0, 0, 0, 0, 0);
@@ -2048,17 +2047,13 @@ static int run_warp_smoke(void) {
     push_inst(ga, &n, 105.0, 10.0, 40.0, 40.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 1.0, 0, 0, 0, 0, 0, 0, 0, 0);
     push_inst(ga, &n, 105.0, 10.0, 40.0, 40.0, 0.0, 15.0, 1.0, 0.0, 1.0, 1.0, 1.0, 0.5, 0, 0, 0, 0, 0, 0, 0, 0);
     push_inst(ga, &n, 105.0, 10.0, 40.0, 40.0, 0.0, 15.0, 1.0, 0.0, 1.0, 1.0, 1.0, 0.5, 0, 0, 0, 0, 0, 0, 0, 0);
-    unsigned char px[W * H * 4];
-    mb_host_render_dirty(0.0, 0.0, 160.0, 120.0);
-    mb_render_present(ga, n, 1.0, 1.0, 1.0);
-    memset(px, 0, sizeof px);
-    g_test_buf_len = sizeof px;
-    int got = mb_render_drawn_pixels(0, 0, W, H, px);
-    unsigned char *p_red = px + (60 * W + 40) * 4;
-    unsigned char *p_ovl = px + (60 * W + 100) * 4;
-    unsigned char *p_blu = px + (60 * W + 160) * 4;
-    unsigned char *p_out = px + (60 * W + 10) * 4;
-    unsigned char *p_nst = px + (60 * W + 250) * 4;
+    static uint8_t px[W * H * 4];
+    int got = render_rgba(ga, n, 1.0, 1.0, 1.0, sc, W, H, px);
+    uint8_t *p_red = px + (60 * W + 40) * 4;
+    uint8_t *p_ovl = px + (60 * W + 100) * 4;
+    uint8_t *p_blu = px + (60 * W + 160) * 4;
+    uint8_t *p_out = px + (60 * W + 10) * 4;
+    uint8_t *p_nst = px + (60 * W + 250) * 4;
     int v16_ok = got &&
                  abs((int)p_red[0] - 255) <= 2 && abs((int)p_red[1] - 128) <= 2 && abs((int)p_red[2] - 128) <= 2 &&
                  abs((int)p_ovl[0] - 128) <= 2 && abs((int)p_ovl[1] - 128) <= 2 && abs((int)p_ovl[2] - 255) <= 2 &&
