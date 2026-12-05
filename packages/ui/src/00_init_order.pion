@@ -1006,7 +1006,9 @@ let fake_ahead : mbt_compat::Ref[Option[Array[Int]]] = mbt_compat::ref_new(None)
 let fake_atlas_size : Int = 2048
 
 // origin: fake_host.pion:1135:1:35:35
-let host_image_bytes_free : Int = 4096
+// Default FakeHost live decode-bytes ceiling (4 MiB): fits ~200 simultaneous 24pt@3x MBRAWPRE vector icons
+// with zero test boilerplate while staying 64x under a 256 MB Android heap and still halting GIF frame floods.
+let host_image_bytes_free : Int = 4 * 1024 * 1024
 
 // origin: fake_host.pion:1140:1:48:67
 let host_image_bytes_bars : mbt_compat::OrderedMap[String, Int] = mbt_compat::ordered_map_new()

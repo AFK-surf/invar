@@ -21,7 +21,6 @@ test "ui_svg: content_key is deterministic, collision-free on distinct SVGs, and
 }
 
 test "ui_svg: SvgIcon deduplicates identical SVG across nodes and switches tint with zero re-load" {
-  ui::host_image_bytes_known([("ui_svg_test", 2 * 1024 * 1024)])
   let dark = signals::signal(false)
   let t = ui::Tester::tree(
     fn(root : view::View) -> Unit {
@@ -57,7 +56,6 @@ test "ui_svg: SvgIcon deduplicates identical SVG across nodes and switches tint 
 }
 
 test "ui_svg: Svg reactive xml_by switches between outline and filled SVG cleanly" {
-  ui::host_image_bytes_known([("ui_svg_test", 2 * 1024 * 1024)])
   let selected = signals::signal(false)
   let t = ui::Tester::tree(
     fn(root : view::View) -> Unit {
@@ -100,7 +98,6 @@ test "ui_svg: Svg reactive xml_by switches between outline and filled SVG cleanl
 }
 
 test "ui_svg: reactive xml_by clearing to empty and back hits warm cache" {
-  ui::host_image_bytes_known([("ui_svg_test", 2 * 1024 * 1024)])
   let src = signals::signal(inbox_outline_svg)
   let t = ui::Tester::tree(
     fn(root : view::View) -> Unit {
@@ -131,7 +128,6 @@ test "ui_svg: reactive xml_by clearing to empty and back hits warm cache" {
 }
 
 test "ui_svg: preserves custom ui::set_vector_pictures_parsed and re-enables after clear_vector_pictures" {
-  ui::host_image_bytes_known([("ui_svg_test", 2 * 1024 * 1024)])
   // 1. Custom renderer installed BEFORE first <Svg>: lazy ensure_enabled must NOT clobber it.
   ui::set_vector_pictures_parsed(fn(_data : Bytes) {
     Some(fn(_px : Int) {
@@ -183,7 +179,6 @@ test "ui_svg: preserves custom ui::set_vector_pictures_parsed and re-enables aft
 }
 
 test "ui_svg: dynamic xml_by evicts old unreferenced keys via bounded warm LRU while keeping pinned keys" {
-  ui::host_image_bytes_known([("ui_svg_test", 8 * 1024 * 1024)])
   let make_unique = fn(i : Int) -> String {
     "<svg width=\"24\" height=\"24\" viewBox=\"0 0 24 24\" xmlns=\"http://www.w3.org/2000/svg\"><!-- \{i} --><rect width=\"24\" height=\"24\" fill=\"#000\"/></svg>"
   }
@@ -226,7 +221,6 @@ test "ui_svg: dynamic xml_by evicts old unreferenced keys via bounded warm LRU w
 }
 
 test "ui_svg: empty xml mounts cleanly without loading" {
-  ui::host_image_bytes_known([("ui_svg_test", 2 * 1024 * 1024)])
   let t = ui::Tester::tree(
     fn(root : view::View) -> Unit {
       let _ = <SvgIcon in={root} xml={""} size={24.0} color={ui::rgba(255, 255, 255, 255)} />
@@ -244,7 +238,6 @@ test "ui_svg: empty xml mounts cleanly without loading" {
 }
 
 test "ui_svg: multicolor SVG without tint preserves original artwork" {
-  ui::host_image_bytes_known([("ui_svg_test", 2 * 1024 * 1024)])
   let multi = "<svg width=\"24\" height=\"24\" viewBox=\"0 0 24 24\" xmlns=\"http://www.w3.org/2000/svg\"><rect x=\"0\" y=\"0\" width=\"12\" height=\"24\" fill=\"#ff0000\"/><rect x=\"12\" y=\"0\" width=\"12\" height=\"24\" fill=\"#0000ff\"/></svg>"
   let t = ui::Tester::tree(
     fn(root : view::View) -> Unit {
@@ -259,5 +252,35 @@ test "ui_svg: multicolor SVG without tint preserves original artwork" {
   t.finish_all()
   t.frame(ms=16.0)
   debug_assert(t.image_loads().length() == 1 && t.image_loads()[0].1 == 48, "24pt@2x multicolor SVG loads at exact 48px")
+  t.dispose()
+}
+
+test "ui_svg: 24 distinct 24pt@3x SvgIcons render out of the box in ui::Tester with zero host_image_bytes_known config" {
+  let t = ui::Tester::tree(
+    fn(root : view::View) -> Unit {
+      for r in 0..<4 {
+        let _ = root.box(fn(row : view::View) -> Unit {
+          let _ = row.row(.Is(true))
+          for c in 0..<6 {
+            let i = r * 6 + c
+            let xml = "<svg width=\"24\" height=\"24\" viewBox=\"0 0 24 24\" xmlns=\"http://www.w3.org/2000/svg\"><!-- \{i} --><rect x=\"2\" y=\"2\" width=\"20\" height=\"20\" fill=\"currentColor\"/></svg>"
+            let _ = <SvgIcon in={row} xml={xml} size={24.0} color={ui::rgba(255, 255, 255, 255)} />
+          }
+        })
+      }
+    },
+    w=320.0,
+    h=200.0,
+    scale=3.0,
+  )
+  t.frame(ms=16.0)
+  t.finish_all()
+  t.frame(ms=16.0)
+  debug_assert(t.image_loads().length() == 24, "24 distinct 24pt@3x icons must load once each, got \{t.image_loads().length()}")
+  // Verify FakeHost still faithfully accounts for every MBRAWPRE byte (24 * (16 + 72*72*4) = 498048 B).
+  debug_assert(
+    t.host_image_bytes_most() == 24 * 20752,
+    "FakeHost must still account accurately for all 24 MBRAWPRE icons (498048 B), got \{t.host_image_bytes_most()}",
+  )
   t.dispose()
 }
