@@ -9997,15 +9997,17 @@ void main() {
       if (e.code === 'Space') tellSpace(false);
       if (e.isComposing || e.keyCode === 229) return;
       if (e.key === 'Meta' || e.key === 'OS') {
-        const mods = modsOf(e);
-        const flushed = [];
-        for (const [k, entry] of heldKeys) {
-          if (entry.meta) {
-            heldKeys.delete(k);
-            flushed.push(entry.code);
+        if (keysCmd() === 8) {
+          const mods = modsOf(e);
+          const flushed = [];
+          for (const [k, entry] of heldKeys) {
+            if (entry.meta) {
+              heldKeys.delete(k);
+              flushed.push(entry.code);
+            }
           }
+          for (const code of flushed) outside?.(OUTSIDE_KEY_UP, code, mods);
         }
-        for (const code of flushed) outside?.(OUTSIDE_KEY_UP, code, mods);
         return;
       }
       const k = e.code || e.key;

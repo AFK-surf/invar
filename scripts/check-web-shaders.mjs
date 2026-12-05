@@ -162,11 +162,14 @@ function buildHtmlPage(programs) {
 <html>
 <head><meta charset="utf-8"><title>WebGL2 Shader Check</title></head>
 <body>
-<canvas id="c" width="16" height="16"></canvas>
+<canvas id="shader_c" width="16" height="16"></canvas>
+<canvas id="c" style="position:fixed;left:0;top:0;width:64px;height:64px"></canvas>
+<textarea id="ime"></textarea>
+<script src="/host.js"></script>
 <script>
 (async () => {
   const programs = ${payload};
-  const canvas = document.getElementById('c');
+  const canvas = document.getElementById('shader_c');
   const gl = canvas.getContext('webgl2', { premultipliedAlpha: true, antialias: false, alpha: true });
   let report;
   if (!gl) {
@@ -2304,20 +2307,214 @@ function buildHtmlPage(programs) {
       gl.deleteShader(fs);
     }
 
+    // Real production web/host.js WebGL2 E2E pixel tests (H.layerRender, flipLayerUVs, MB_LAYER_TEX glass donor,
+    // H.shaderCreate/Run/Destroy, H.present main-canvas readback, and H.layerDestroy).
+    const hostChecks = [];
+    let hostPassed = 0;
+    try {
+      const H = globalThis.__mbhost;
+      if (!H || typeof H.run !== 'function' || typeof H.layerRender !== 'function') {
+        hostChecks.push({ name: 'host:boot', ok: false, error: '__mbhost unavailable' });
+      } else {
+        H.run('host-e2e', () => {}, () => {}, () => {}, () => {}, () => {});
+        const hostCanvas = document.getElementById('c');
+        const hgl = hostCanvas.getContext('webgl2');
+        const INST = 60;
+        const LAYER_TEX = 12582912;
+        const nearRgba = (a, b, tol = 3) =>
+          Math.abs(a[0] - b[0]) <= tol &&
+          Math.abs(a[1] - b[1]) <= tol &&
+          Math.abs(a[2] - b[2]) <= tol &&
+          Math.abs(a[3] - b[3]) <= tol;
+        const pxAt = (buf, w, x, y) => {
+          const i = (y * w + x) * 4;
+          return [buf[i], buf[i + 1], buf[i + 2], buf[i + 3]];
+        };
+        const drainHostErr = () => {
+          const errs = [];
+          if (!hgl) return errs;
+          let e;
+          while ((e = hgl.getError()) !== hgl.NO_ERROR) errs.push(e);
+          return errs;
+        };
+        const setRect = (arr, idx, x, y, w, h, r, g, b, a) => {
+          const o = idx * INST;
+          arr[o] = x; arr[o + 1] = y; arr[o + 2] = w; arr[o + 3] = h;
+          arr[o + 4] = 0; arr[o + 5] = 0; arr[o + 6] = 0; arr[o + 7] = 0;
+          arr[o + 8] = r; arr[o + 9] = g; arr[o + 10] = b; arr[o + 11] = a;
+          arr[o + 12] = 0; arr[o + 13] = 0; arr[o + 14] = 0; arr[o + 15] = 1;
+          arr[o + 16] = 0; arr[o + 17] = 0; arr[o + 18] = 1e9; arr[o + 19] = 1e9;
+          arr[o + 40] = 0; arr[o + 41] = 0; arr[o + 42] = 1e9; arr[o + 43] = 1e9;
+        };
+        const setLayerImage = (arr, idx, x, y, w, h, layerId, u0, v0, uw, vh) => {
+          const o = idx * INST;
+          arr[o] = x; arr[o + 1] = y; arr[o + 2] = w; arr[o + 3] = h;
+          arr[o + 4] = 0; arr[o + 5] = 4; arr[o + 6] = 0; arr[o + 7] = 0;
+          arr[o + 8] = 1; arr[o + 9] = 1; arr[o + 10] = 1; arr[o + 11] = 1;
+          arr[o + 12] = u0; arr[o + 13] = v0; arr[o + 14] = uw; arr[o + 15] = vh;
+          arr[o + 16] = 0; arr[o + 17] = 0; arr[o + 18] = 1e9; arr[o + 19] = 1e9;
+          arr[o + 20] = LAYER_TEX + layerId; arr[o + 21] = 0; arr[o + 22] = 0; arr[o + 23] = 0;
+          arr[o + 40] = 0; arr[o + 41] = 0; arr[o + 42] = 1e9; arr[o + 43] = 1e9;
+        };
+        const setLiquidGlass = (arr, idx, x, y, w, h, rad) => {
+          const o = idx * INST;
+          arr[o] = x; arr[o + 1] = y; arr[o + 2] = w; arr[o + 3] = h;
+          arr[o + 4] = rad; arr[o + 5] = 6; arr[o + 6] = 1.0; arr[o + 7] = 2.0;
+          arr[o + 8] = 1.0; arr[o + 9] = 1.0; arr[o + 10] = 1.0; arr[o + 11] = 0.12;
+          arr[o + 12] = 0.6; arr[o + 13] = 8.0; arr[o + 14] = 0.0; arr[o + 15] = 1.0;
+          arr[o + 16] = 0; arr[o + 17] = 0; arr[o + 18] = 1e9; arr[o + 19] = 1e9;
+          arr[o + 20] = -1.0; arr[o + 21] = 10.0; arr[o + 22] = 0.04; arr[o + 23] = 0.0;
+          arr[o + 36] = rad; arr[o + 37] = rad; arr[o + 38] = rad; arr[o + 39] = rad;
+          arr[o + 40] = 0; arr[o + 41] = 0; arr[o + 42] = 1e9; arr[o + 43] = 1e9;
+        };
+
+        drainHostErr();
+
+        // H1: H.layerRender two-tone top-red / bottom-blue + H.layerReadRgba top-down parity
+        {
+          const buf = new Float64Array(2 * INST);
+          setRect(buf, 0, 0, 0, 64, 32, 1, 0, 0, 1);
+          setRect(buf, 1, 0, 32, 64, 32, 0, 0, 1, 1);
+          const rc = H.layerRender(1, 64, 64, 1.0, buf, 2);
+          const rgba = new Uint8Array(64 * 64 * 4);
+          const nRead = H.layerReadRgba(1, rgba);
+          const top = pxAt(rgba, 64, 32, 8);
+          const bot = pxAt(rgba, 64, 32, 56);
+          const errs = drainHostErr();
+          const ok = rc === 1 && nRead === rgba.byteLength && errs.length === 0 &&
+            nearRgba(top, [255, 0, 0, 255]) && nearRgba(bot, [0, 0, 255, 255]);
+          if (ok) hostPassed++;
+          hostChecks.push({ name: 'host:layerRender_and_readRgba', ok, top, bot, rc, nRead, glErrors: errs });
+        }
+
+        // H2: H.layerRender sampling Layer 1 (full UV) verifies flipLayerUVs keeps top-down orientation
+        {
+          const buf = new Float64Array(INST);
+          setLayerImage(buf, 0, 0, 0, 64, 64, 1, 0, 0, 1, 1);
+          const rc = H.layerRender(2, 64, 64, 1.0, buf, 1);
+          const rgba = new Uint8Array(64 * 64 * 4);
+          const nRead = H.layerReadRgba(2, rgba);
+          const top = pxAt(rgba, 64, 32, 8);
+          const bot = pxAt(rgba, 64, 32, 56);
+          const errs = drainHostErr();
+          const ok = rc === 1 && nRead === rgba.byteLength && errs.length === 0 &&
+            nearRgba(top, [255, 0, 0, 255]) && nearRgba(bot, [0, 0, 255, 255]);
+          if (ok) hostPassed++;
+          hostChecks.push({ name: 'host:layerRender_flipLayerUVs_full', ok, top, bot, glErrors: errs });
+        }
+
+        // H3: H.layerRender sampling Layer 1 top half only (v0=0, vh=0.5) verifies partial UV flip
+        {
+          const buf = new Float64Array(INST);
+          setLayerImage(buf, 0, 0, 0, 64, 64, 1, 0, 0, 1, 0.5);
+          const rc = H.layerRender(3, 64, 64, 1.0, buf, 1);
+          const rgba = new Uint8Array(64 * 64 * 4);
+          const nRead = H.layerReadRgba(3, rgba);
+          const top = pxAt(rgba, 64, 32, 8);
+          const bot = pxAt(rgba, 64, 32, 56);
+          const errs = drainHostErr();
+          const ok = rc === 1 && nRead === rgba.byteLength && errs.length === 0 &&
+            nearRgba(top, [255, 0, 0, 255]) && nearRgba(bot, [255, 0, 0, 255]);
+          if (ok) hostPassed++;
+          hostChecks.push({ name: 'host:layerRender_flipLayerUVs_subrect', ok, top, bot, glErrors: errs });
+        }
+
+        // H4: H.layerRender with Liquid Glass (kind=6) over MB_LAYER_TEX backdrop exercises donor plan + glass refraction
+        {
+          const buf = new Float64Array(2 * INST);
+          setLayerImage(buf, 0, 0, 0, 64, 64, 1, 0, 0, 1, 1);
+          setLiquidGlass(buf, 1, 8, 8, 48, 48, 12);
+          const rc = H.layerRender(4, 64, 64, 1.0, buf, 2);
+          const rgba = new Uint8Array(64 * 64 * 4);
+          const nRead = H.layerReadRgba(4, rgba);
+          const corner = pxAt(rgba, 64, 9, 9);
+          const top = pxAt(rgba, 64, 32, 18);
+          const bot = pxAt(rgba, 64, 32, 46);
+          const errs = drainHostErr();
+          const ok = rc === 1 && nRead === rgba.byteLength && errs.length === 0 &&
+            nearRgba(corner, [255, 0, 0, 255]) &&
+            top[3] >= 250 && top[0] > top[2] + 40 && top[1] > 10 &&
+            bot[3] >= 250 && bot[2] > bot[0] + 40 && bot[1] > 10;
+          if (ok) hostPassed++;
+          hostChecks.push({ name: 'host:layerRender_liquid_glass_donor', ok, corner, top, bot, glErrors: errs });
+        }
+
+        // H5: H.shaderCreate + H.shaderRun sampling Layer 1 via invar_tex0/invar_u + main-canvas H.present + destroy cleanup
+        {
+          const shOk = H.shaderCreate(
+            101,
+            'vec4 invar_frag(vec2 uv) {\\n  vec4 c = invar_tex0(uv);\\n  return vec4(c.b, invar_u(0).g, c.r, 1.0);\\n}\\n'
+          );
+          const runOk = H.shaderRun(
+            101,
+            5,
+            64,
+            64,
+            new Float64Array([0, 0.5, 0, 1]),
+            4,
+            new Int32Array([LAYER_TEX + 1]),
+            1,
+            0
+          );
+          const rgba = new Uint8Array(64 * 64 * 4);
+          const nRead = H.layerReadRgba(5, rgba);
+          const top = pxAt(rgba, 64, 32, 8);
+          const bot = pxAt(rgba, 64, 32, 56);
+
+          // Exercise main-canvas H.present sampling Layer 1 and read back main canvas synchronously.
+          const presentBuf = new Float64Array(INST);
+          const cw = Math.max(1, hostCanvas.width);
+          const ch = Math.max(1, hostCanvas.height);
+          const sc = (typeof H.scale === 'function' && H.scale() > 0) ? H.scale() : (window.devicePixelRatio || 1);
+          setLayerImage(presentBuf, 0, 0, 0, cw / sc, ch / sc, 1, 0, 0, 1, 1);
+          H.present(presentBuf, 1, 0, 0, 0);
+          const mainTop = new Uint8Array(4);
+          const mainBot = new Uint8Array(4);
+          hgl.bindFramebuffer(hgl.FRAMEBUFFER, null);
+          hgl.readPixels(Math.floor(cw / 2), ch - 1 - Math.floor(ch * 0.15), 1, 1, hgl.RGBA, hgl.UNSIGNED_BYTE, mainTop);
+          hgl.readPixels(Math.floor(cw / 2), ch - 1 - Math.floor(ch * 0.85), 1, 1, hgl.RGBA, hgl.UNSIGNED_BYTE, mainBot);
+
+          for (const lid of [1, 2, 3, 4, 5]) H.layerDestroy(lid);
+          H.shaderDestroy(101);
+          const afterDestroy = H.layerReadRgba(1, rgba);
+          const errs = drainHostErr();
+          const ok = shOk === 1 && runOk === 1 && nRead === rgba.byteLength && afterDestroy === 0 && errs.length === 0 &&
+            nearRgba(top, [0, 128, 255, 255]) && nearRgba(bot, [255, 128, 0, 255]) &&
+            nearRgba(mainTop, [255, 0, 0, 255]) && nearRgba(mainBot, [0, 0, 255, 255]);
+          if (ok) hostPassed++;
+          hostChecks.push({
+            name: 'host:shader_run_present_and_destroy',
+            ok,
+            top,
+            bot,
+            mainTop: [...mainTop],
+            mainBot: [...mainBot],
+            afterDestroy,
+            glErrors: errs,
+          });
+        }
+      }
+    } catch (err) {
+      hostChecks.push({ name: 'host:exception', ok: false, error: String(err && err.stack || err) });
+    }
+
     report = {
-      ok: passed === programs.length && drawPassed === drawChecks.length && drawChecks.length > 0 && vectorsPassed === vectorResults.length && vectorResults.length === 24,
+      ok: passed === programs.length && drawPassed === drawChecks.length && drawChecks.length > 0 && vectorsPassed === vectorResults.length && vectorResults.length === 24 && hostPassed === hostChecks.length && hostChecks.length === 5,
       passed,
       total: programs.length,
       drawPassed,
       drawTotal: drawChecks.length,
       vectorsPassed,
       vectorsTotal: vectorResults.length,
+      hostPassed,
+      hostTotal: hostChecks.length,
       version: gl.getParameter(gl.VERSION),
       shadingLanguageVersion: gl.getParameter(gl.SHADING_LANGUAGE_VERSION),
       renderer: gl.getParameter(gl.RENDERER),
       results,
       drawChecks,
       vectors: vectorResults,
+      hostChecks,
     };
   }
   await fetch('/result', {
@@ -2351,10 +2548,16 @@ async function runCheck() {
     rejectResult = rej;
   });
 
+  const hostJsSrc = fs.readFileSync(HOST_JS_PATH, 'utf8');
   const server = http.createServer((req, res) => {
     if (req.method === 'GET' && (req.url === '/' || req.url === '/index.html')) {
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
       res.end(html);
+      return;
+    }
+    if (req.method === 'GET' && req.url === '/host.js') {
+      res.writeHead(200, { 'content-type': 'application/javascript; charset=utf-8' });
+      res.end(hostJsSrc);
       return;
     }
     if (req.method === 'POST' && req.url === '/result') {
@@ -2427,7 +2630,7 @@ runCheck()
     if (JSON_MODE) {
       process.stdout.write(JSON.stringify(report, null, 2) + '\n');
     } else {
-      console.log(`WebGL2 Shader Gate (${report.passed}/${report.total} compile/link, ${report.drawPassed || 0}/${report.drawTotal || 0} draw/readPixels, ${report.vectorsPassed || 0}/${report.vectorsTotal || 0} V1..V22) — ${report.ok ? 'PASS' : 'FAIL'}`);
+      console.log(`WebGL2 Shader Gate (${report.passed}/${report.total} compile/link, ${report.drawPassed || 0}/${report.drawTotal || 0} draw/readPixels, ${report.vectorsPassed || 0}/${report.vectorsTotal || 0} V1..V22, ${report.hostPassed || 0}/${report.hostTotal || 0} host E2E) — ${report.ok ? 'PASS' : 'FAIL'}`);
       if (report.renderer) console.log(`  renderer: ${report.renderer}`);
       if (report.version) console.log(`  version : ${report.version}`);
       for (const r of report.results || []) {
@@ -2450,6 +2653,13 @@ runCheck()
       for (const v of report.vectors || []) {
         const tag = v.ok ? 'PASS' : 'FAIL';
         console.log(`  [${tag}] ${v.name}: got=(${v.got.join(',')}) expected=${v.expected}`);
+      }
+      for (const hc of report.hostChecks || []) {
+        const tag = hc.ok ? 'PASS' : 'FAIL';
+        const detail = hc.error
+          ? ` error=${hc.error}`
+          : ` top=${JSON.stringify(hc.top)} bot=${JSON.stringify(hc.bot)}${hc.mainTop ? ` mainTop=${JSON.stringify(hc.mainTop)} mainBot=${JSON.stringify(hc.mainBot)}` : ''}${hc.glErrors && hc.glErrors.length ? ` glErrors=${JSON.stringify(hc.glErrors)}` : ''}`;
+        console.log(`  [${tag}] ${hc.name}${detail}`);
       }
       if (report.error) console.error(`  ERROR: ${report.error}`);
     }
