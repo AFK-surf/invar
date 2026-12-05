@@ -203,11 +203,11 @@ fn box_fill(o : Box, s : Style, cb_w : Double, cb_h : Double) -> Unit {
     // Adjacent siblings often have identical box geometry even when
     // their styles and subtrees are distinct.
     if o.point_padding_only &&
-      o.pad_l.to_bits() == pad_l.to_bits() &&
-      o.pad_t.to_bits() == pad_t.to_bits() &&
-      o.pad_r.to_bits() == pad_r.to_bits() &&
-      o.pad_b.to_bits() == pad_b.to_bits() &&
-      o.min_h.to_bits() == min_h.to_bits() {
+    o.pad_l.to_bits() == pad_l.to_bits() &&
+    o.pad_t.to_bits() == pad_t.to_bits() &&
+    o.pad_r.to_bits() == pad_r.to_bits() &&
+    o.pad_b.to_bits() == pad_b.to_bits() &&
+    o.min_h.to_bits() == min_h.to_bits() {
       return
     }
     o.pad_l = pad_l
@@ -528,10 +528,12 @@ struct LayoutFrame {
   first_out : Double
   told_base : Double
   told_mid : Double
+  in_fit_budget : Bool
+  fit_peeked_come : Bool
 }
 
 fn start_layout() -> Option[LayoutFrame] {
-  let outer = if box_depth.v == 0 {
+  let outer = if box_depth.v == 0 && !in_fit_budget.v {
     None
   } else {
     let frame = LayoutFrame::{
@@ -543,10 +545,14 @@ fn start_layout() -> Option[LayoutFrame] {
       first_out: first_out.v,
       told_base: first_told_base.v,
       told_mid: first_told_mid.v,
+      in_fit_budget: in_fit_budget.v,
+      fit_peeked_come: fit_peeked_come.v,
     }
     first_asked.v = 0
     first_told_base.v = undef
     first_told_mid.v = undef
+    in_fit_budget.v = false
+    fit_peeked_come.v = false
     Some(frame)
   }
   layout_ticket.v = layout_ticket.v + 1
@@ -564,6 +570,8 @@ fn finish_layout(outer : Option[LayoutFrame]) -> Unit {
     first_out.v = frame.first_out
     first_told_base.v = frame.told_base
     first_told_mid.v = frame.told_mid
+    in_fit_budget.v = frame.in_fit_budget
+    fit_peeked_come.v = frame.fit_peeked_come
   }
 }
 
@@ -746,7 +754,18 @@ fn same(a : Double, b : Double) -> Bool {
 /// canUseCachedMeasurement decides: a box asked for exactly the size it
 /// came out at before, or offered at least the room its content took
 /// when it was offered unlimited or more room.
+///|
+/// Sentinel stored in `cache[k + 2]` / `cache[k + 3]` for static unbounded (`!known(k) && !known(a)`)
+/// measurements taken during `in_fit_budget`. Such entries remain reusable by subsequent unbounded
+/// budget probes (keeping unchanged static items at zero re-measures) while never matching a bounded
+/// or fixed-size layout query (`known(k)` or `known(a)`).
+let fit_undef_a : Double = -1.0 / 0.0
+
+///|
 fn reusable(k : Double, a : Double, old_k : Double, old_a : Double, result : Double) -> Bool {
+  if old_a == fit_undef_a {
+    return !known(k) && !known(a)
+  }
   if known(k) {
     return (known(old_k) && (old_k == k || (old_k - k).abs() < 1.0e-9)) || (result - k).abs() < 0.0001
   }
@@ -760,6 +779,47 @@ fn reusable(k : Double, a : Double, old_k : Double, old_a : Double, result : Dou
     return old_a == a || (old_a - a).abs() < 1.0e-9 || (old_a > a && result <= a + 0.0001)
   }
   !known(old_a)
+}
+
+///|
+/// Active only while `fit_flow` (or `fit_size_come`) computes a read-only fits budget.
+/// While true:
+/// - `size_uncached` evaluates `come_across` / vertical `come` via pure read-only `come_peek`
+///   so speculative budget measurements with unresolved `cb_w` or `avail_m` never commit
+///   `come_ends` / `come_plan` / `come_whole` / `come_k` / `come_turn` on `Style`.
+/// - `size_node` still caches normally inside the budget pass (keeping deep chains O(d)):
+///   entries that depended on `come_peek` (`subtree_peeked`) are recorded in `fit_clear_nodes`
+///   and rolled back when the outermost `fit_flow` exits, while static unbounded axes are tagged
+///   with `fit_undef_a` so subsequent unbounded budget probes reuse them without matching bounded
+///   or fixed-size layout queries (and neither wraps a full 16-entry cache).
+let in_fit_budget : mbt_compat::Ref[Bool] = mbt_compat::ref_new(false)
+let fit_peeked_come : mbt_compat::Ref[Bool] = mbt_compat::ref_new(false)
+let fit_clear_nodes : Array[(Node, Int)] = []
+let fit_saved_k : Array[(Style, Double)] = []
+
+///|
+fn fit_set_temp_k(s : Style, k : Double) -> Unit {
+  let prev = s.come_style.come_k
+  if prev != k {
+    fit_saved_k.push((s, prev))
+    s.come_mut().come_k = k
+  }
+}
+
+///|
+fn fit_budget_cleanup(clear_from : Int, k_from : Int) -> Unit {
+  while fit_clear_nodes.length() > clear_from {
+    match fit_clear_nodes.pop() {
+      Some((n, prev_used)) => n.cache_used = prev_used
+      Option::None => break
+    }
+  }
+  while fit_saved_k.length() > k_from {
+    match fit_saved_k.pop() {
+      Some((s, prev)) => s.come_mut().come_k = prev
+      Option::None => break
+    }
+  }
 }
 
 ///|
@@ -830,7 +890,17 @@ fn size_node(node : Node, kw : Double, kh : Double, aw : Double, ah : Double, cb
     }
   }
   counters[0] = counters[0] + 1
-  let w = size_uncached(node, kw, kh, aw, ah, cb_w, cb_h, perform)
+  let mut subtree_peeked = false
+  let w = if in_fit_budget.v {
+    let prev_peeked = fit_peeked_come.v
+    fit_peeked_come.v = false
+    let w0 = size_uncached(node, kw, kh, aw, ah, cb_w, cb_h, perform)
+    subtree_peeked = fit_peeked_come.v
+    fit_peeked_come.v = prev_peeked || subtree_peeked
+    w0
+  } else {
+    size_uncached(node, kw, kh, aw, ah, cb_w, cb_h, perform)
+  }
   let h = out_h.v
   if perform {
     node.p_ok = true
@@ -849,8 +919,15 @@ fn size_node(node : Node, kw : Double, kh : Double, aw : Double, ah : Double, cb
       return w
     }
   }
+  let speculative = in_fit_budget.v && subtree_peeked
+  let undef_aw = in_fit_budget.v && !known(kw) && !known(aw)
+  let undef_ah = in_fit_budget.v && !known(kh) && !known(ah)
   let mut n = node.cache_used
   if n >= 8 * 16 {
+    if speculative || undef_aw || undef_ah {
+      out_h.v = h
+      return w
+    }
     n = 0
   }
   let mut c = node.cache
@@ -867,13 +944,17 @@ fn size_node(node : Node, kw : Double, kh : Double, aw : Double, ah : Double, cb
   }
   c[n] = kw
   c[n + 1] = kh
-  c[n + 2] = aw
-  c[n + 3] = ah
+  c[n + 2] = if undef_aw { fit_undef_a } else { aw }
+  c[n + 3] = if undef_ah { fit_undef_a } else { ah }
   c[n + 4] = cb_w
   c[n + 5] = cb_h
   c[n + 6] = w
   c[n + 7] = h
+  let prev_used = node.cache_used
   node.cache_used = n + 8
+  if speculative {
+    fit_clear_nodes.push((node, prev_used))
+  }
   out_h.v = h
   w
 }
@@ -926,10 +1007,22 @@ fn size_uncached(node : Node, kw : Double, kh : Double, aw : Double, ah : Double
       s.come_mut().come_now = undef
       let natural = size_uncached(node, kw, kh, aw, ah, cb_w, cb_h, false)
       s.come_mut().come_now = now
-      let wide = come_height(s, natural)
-      if known(wide) {
-        size_uncached(node, natural, kh, aw, ah, cb_w, cb_h, perform) |> ignore
-        return wide
+      if in_fit_budget.v {
+        fit_peeked_come.v = true
+        let (wide, k) = come_peek(s, natural)
+        fit_set_temp_k(s, k)
+        if known(wide) {
+          if !known(kh) {
+            size_uncached(node, natural, kh, aw, ah, cb_w, cb_h, false) |> ignore
+          }
+          return wide
+        }
+      } else {
+        let wide = come_height(s, natural)
+        if known(wide) {
+          size_uncached(node, natural, kh, aw, ah, cb_w, cb_h, perform) |> ignore
+          return wide
+        }
       }
     } else if perform && s.come_style.come_k < 1.0 && s.come_style.come_whole > kw {
       size_uncached(node, s.come_style.come_whole, kh, aw, ah, cb_w, cb_h, perform) |> ignore
@@ -941,23 +1034,34 @@ fn size_uncached(node : Node, kw : Double, kh : Double, aw : Double, ah : Double
     // height
     let now = s.come_style.come_now
     s.come_mut().come_now = undef
-    size_uncached(node, kw, kh, aw, ah, cb_w, cb_h, false) |> ignore
+    let w0 = size_uncached(node, kw, kh, aw, ah, cb_w, cb_h, false)
     s.come_mut().come_now = now
     let natural = out_h.v
-    let tall = come_height(s, natural)
-    if known(tall) {
-      // (what it holds laid out whole, in as much room as it comes to, not in the part of it its way has got: what
-      // is measured in it by the room it is given comes out the same all the way; it, as tall as its way has got.
-      // Across, given what it was given (`kw`, else the room `aw` offers), never the width it came to measured so: a
-      // node told its room (View::by_room) measured in a room offered comes to what it holds there, and laid out again
-      // at that width it is told another room and lays it out otherwise, a table's rows beside each other at 760 and
-      // 586 wide stacked, frame after frame: tiled process rows and switch sweeps)
-      let w = size_uncached(node, kw, natural, aw, ah, cb_w, cb_h, perform)
-      if perform {
-        come_keep_foot(node, tall - natural)
+    if in_fit_budget.v {
+      fit_peeked_come.v = true
+      let (tall, k) = come_peek(s, natural)
+      fit_set_temp_k(s, k)
+      if known(tall) {
+        let w = if known(kw) { w0 } else { size_uncached(node, kw, natural, aw, ah, cb_w, cb_h, false) }
+        out_h.v = tall
+        return w
       }
-      out_h.v = tall
-      return w
+    } else {
+      let tall = come_height(s, natural)
+      if known(tall) {
+        // (what it holds laid out whole, in as much room as it comes to, not in the part of it its way has got: what
+        // is measured in it by the room it is given comes out the same all the way; it, as tall as its way has got.
+        // Across, given what it was given (`kw`, else the room `aw` offers), never the width it came to measured so: a
+        // node told its room (View::by_room) measured in a room offered comes to what it holds there, and laid out again
+        // at that width it is told another room and lays it out otherwise, a table's rows beside each other at 760 and
+        // 586 wide stacked, frame after frame: tiled process rows and switch sweeps)
+        let w = size_uncached(node, kw, natural, aw, ah, cb_w, cb_h, perform)
+        if perform {
+          come_keep_foot(node, tall - natural)
+        }
+        out_h.v = tall
+        return w
+      }
     }
   } else if known(s.come_style.come_now) && perform && s.come_style.come_k < 1.0 {
     // (given the height its way has got by what lays it out (a column's item at its basis): what it holds laid out
@@ -981,7 +1085,7 @@ fn size_uncached(node : Node, kw : Double, kh : Double, aw : Double, ah : Double
       out_h.v = kh
       return w
     }
-  } else if !known(s.come_style.come_now) && s.come_style.come_k != 1.0 {
+  } else if !in_fit_budget.v && !known(s.come_style.come_now) && s.come_style.come_k != 1.0 {
     // (one taking no room holding nothing (Style's gone_empty) as much as what it holds is there: its layout says so
     // again below, layout_flex)
     s.come_mut().come_k = 1.0
@@ -1514,7 +1618,7 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
   let flow = if s.one_of && row {
     first_fit(flow, if known(avail_main) { avail_main } else { 1.0e9 }, cb_w, cb_h)
   } else if s.fits && row && known(avail_main) {
-    let (kept, fixed, no_shrink) = fit_flow(flow, avail_main, gap_main, cb_w, cb_h)
+    let (kept, fixed, no_shrink) = fit_flow(flow, avail_main, gap_main, cb_w, cb_h, s, inner_cross, avail_cross, held_main)
     fit_fixed = fixed
     fit_no_shrink = no_shrink
     kept
@@ -1811,9 +1915,18 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
           { f[i + SOFT_MIN] = undef }
         }
         if said_main {
-          let tall = come_height(cs, basis)
-          if known(tall) {
-            basis = tall
+          if in_fit_budget.v {
+            fit_peeked_come.v = true
+            let (tall, k) = come_peek(cs, basis)
+            fit_set_temp_k(cs, k)
+            if known(tall) {
+              basis = tall
+            }
+          } else {
+            let tall = come_height(cs, basis)
+            if known(tall) {
+              basis = tall
+            }
           }
         }
         if cs.come_style.come_k < 1.0 {
@@ -1990,7 +2103,7 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
       // keep what that frees empty, what is beside it squeezed for nothing)
       if any_fits && !wrap && known(space) && sum_hyp > space + 0.01 {
         let was = items_hyp
-        items_hyp = fit_line(pool, flow, ln.start, ln.end, space - gaps, cb_w, cb_h)
+        items_hyp = fit_line(pool, flow, ln.start, ln.end, space - gaps, cb_w, cb_h, s, inner_cross, avail_cross, held_main)
         sum_hyp = sum_hyp + items_hyp - was
       }
       if known(space) {
@@ -2468,14 +2581,99 @@ fn one_of_has_drop(node : Node) -> Bool {
 }
 
 ///|
+/// Pure read-only measurement of a `come_across` node `c` during fits budgeting:
+/// measures `c`'s natural un-animated width via `touch(c)` + `size_uncached` (never calling
+/// `come_height`, touching `c.cache`, or committing `come_ends`/`come_plan`/`come_whole`/`come_k`
+/// on `c` or any descendant) and applies pure `come_peek`. Returns `(animated_w, come_k)`.
+fn fit_size_come(c : Node, kc : Double, avail_m : Double, avail_c : Double, cb_w : Double, cb_h : Double) -> (Double, Double) {
+  let cs = c.style
+  let prev_budget = in_fit_budget.v
+  let clear_from = fit_clear_nodes.length()
+  let k_from = fit_saved_k.length()
+  in_fit_budget.v = true
+  fit_peeked_come.v = true
+  touch(c)
+  let now = cs.come_style.come_now
+  let prev_k = cs.come_style.come_k
+  cs.come_mut().come_now = undef
+  let natural = size_uncached(c, undef, kc, avail_m, avail_c, cb_w, cb_h, false)
+  cs.come_mut().come_now = now
+  if cs.come_style.come_k != prev_k {
+    cs.come_mut().come_k = prev_k
+  }
+  if !prev_budget {
+    in_fit_budget.v = false
+    fit_budget_cleanup(clear_from, k_from)
+  }
+  let (wide, k) = come_peek(cs, natural)
+  (if known(wide) { wide } else { natural }, k)
+}
+
+///|
+/// Exact cross-axis known size (`kc`) a row parent `parent_s` with `inner_cross` gives child `cs` (`cb`),
+/// matching `layout_flex`'s basis-measurement pass so `fit_flow` shares the same cross constraint and `node.cache`.
+fn fit_item_cross(parent_s : Style, cs : Style, cb : Box, inner_cross : Double) -> Double {
+  let kc = cb.h
+  if known(kc) {
+    return kc
+  }
+  let al = item_align(parent_s, cs)
+  let auto_cross_margin = kind_at(cs.dim_kinds, DIM_MARGIN_TOP) == LEN_AUTO || kind_at(cs.dim_kinds, DIM_MARGIN_BOTTOM) == LEN_AUTO
+  if al == Align::Stretch && !auto_cross_margin && known(inner_cross) && parent_s.wrap == FlexWrap::NoWrap {
+    fmax(inner_cross - (cb.mar_t + cb.mar_b), 0.0)
+  } else {
+    undef
+  }
+}
+
+///|
+/// Pure read-only `come_across` scaling for a `FitComeOneOf` or `FitComeRow` container `c` given its
+/// un-animated candidate/content inner width `inner_w`. Returns `(layout_inner_w, gap_k)`.
+fn fit_container_come(c : Node, inner_w : Double, min_w : Double, max_w : Double) -> (Double, Double) {
+  let cs = c.style
+  if !known(cs.come_style.come_now) || !cs.come_style.come_across {
+    return (clamp_size(inner_w, min_w, max_w), 1.0)
+  }
+  let (tall, k) = come_peek(cs, inner_w)
+  let narrowed = k < 1.0
+  let gap_k = if cs.come_style.come_fill && narrowed { k } else { 1.0 }
+  if known(tall) {
+    let lo = if narrowed { undef } else { min_w }
+    (clamp_size(tall, lo, max_w), gap_k)
+  } else {
+    (clamp_size(inner_w, min_w, max_w), gap_k)
+  }
+}
+
+///|
+/// Pure read-only width and `gap_k` for a `FitComeRow` container `c`, preserving its drop tree
+/// even when an explicit `basis` is set: once any descendant drops (`changed`), `fit_fixed` overrides
+/// `bs` with `nat_row` in `layout_flex`, so the animated budget tracks `nat_row`; otherwise `shrink == 0.0`
+/// uses the animated explicit basis and `shrink > 0.0` yields down to kept content `nat_row`.
+fn fit_come_row_eval(c : Node, pb : Double, min_w : Double, max_w : Double, hyp_cap : Double, bs : Double, changed : Bool, nat_row : Double) -> (Double, Double) {
+  let (w, k) = if known(bs) && !changed {
+    let (anim_w, gap_k) = fit_container_come(c, fmax(bs, pb), min_w, max_w)
+    let eff = if c.style.shrink == 0.0 || c.style.drop != 0 || c.style.fit_whole() { anim_w } else { fmin(nat_row, anim_w) }
+    (eff, gap_k)
+  } else {
+    fit_container_come(c, nat_row, min_w, max_w)
+  }
+  (if known(hyp_cap) { fmin(w, hyp_cap) } else { w }, k)
+}
+
+///|
 /// A node in a `fits` degradation tree (shared by `fit_flow` and `fit_line`):
-/// - `FitLeaf`: ordinary flow child (`drop > 0` drops to 0; `drop == -1` is the ⋯ slot)
-/// - `FitOneOf`: `one_of` row with droppable candidates stepping `idx = 0 -> 1 -> ... -> m` (`m` = left out)
-/// - `FitRow`: nested `fits && !one_of && is_row` container whose width recomputes bottom-up as descendants step/drop
+/// - `FitLeaf`: ordinary flow child (`drop > 0` drops to 0; `drop == -1` is the ⋯ slot; `gap_k == 1.0`)
+/// - `FitComeLeaf`: leaf animating along the row with scaled gap (`gap_k < 1.0`)
+/// - `FitOneOf` / `FitComeOneOf`: `one_of` row with droppable candidates stepping `idx = 0 -> 1 -> ... -> m` (`m` = left out)
+/// - `FitRow` / `FitComeRow`: nested `fits && !one_of && is_row` container whose width recomputes bottom-up as descendants step/drop
 enum FitItem {
   FitLeaf(Double, Int, mbt_compat::Ref[Bool])
-  FitOneOf(Double, Double, Double, Double, Array[Node], Array[Double], Array[Int], mbt_compat::Ref[Int])
-  FitRow(Double, Double, Double, Double, Double, Double, Int, Array[FitItem], Int, mbt_compat::Ref[Bool])
+  FitComeLeaf(Double, Double, Int, mbt_compat::Ref[Bool])
+  FitOneOf(Double, Double, Double, Double, Double, Bool, Array[Node], Array[Double], Array[Int], mbt_compat::Ref[Int])
+  FitComeOneOf(Node, Double, Double, Double, Double, Double, Double, Array[Node], Array[Double], Array[Int], mbt_compat::Ref[Int])
+  FitRow(Double, Double, Double, Double, Double, Double, Double, Bool, Int, Array[FitItem], Int, mbt_compat::Ref[Bool])
+  FitComeRow(Node, Double, Double, Double, Double, Double, Double, Double, Int, Array[FitItem], Int, mbt_compat::Ref[Bool])
 }
 
 ///|
@@ -2492,10 +2690,72 @@ fn fit_one_of_cand_w(cands_node : Array[Node], cands_w : Array[Double], k : Int)
 }
 
 ///|
-fn fit_item_build(c : Node, cb_w : Double, cb_h : Double, hyp_cap : Double) -> FitItem {
+/// `FitComeOneOf` candidate-0 budget cap mode:
+/// - `bs_cap` is NaN (`undef`): candidate 0 cannot shrink (`no_shrink_0`), budget full animated `anim_w`.
+/// - `bs_cap < 0.0`: shrinkable without explicit `width`/`min_held`, cap by candidate 0's animated width.
+/// - `bs_cap >= 0.0`: shrinkable with `min_held` or explicit `width`, cap animated `anim_w` by `bs_cap`
+///   (matching the leaf `fit_item_build` branch so unused alternative `drop` ranks never alter the budget).
+fn fit_come_one_of_eval(c : Node, pb : Double, min_w : Double, max_w : Double, bs : Double, bs_cap : Double, cands_node : Array[Node], cands_w : Array[Double], idx : Int) -> (Double, Double) {
+  if idx >= cands_w.length() {
+    return (0.0, 1.0)
+  }
+  if idx == 0 && known(bs) {
+    let (anim_w, gap_k) = fit_container_come(c, fmax(bs, pb), min_w, max_w)
+    if !known(bs_cap) {
+      return (anim_w, gap_k)
+    }
+    if bs_cap >= 0.0 {
+      return (fmin(anim_w, bs_cap), gap_k)
+    }
+    let inner = clamp_size(pb + fit_one_of_cand_w(cands_node, cands_w, 0), min_w, max_w)
+    let (cand_w, _) = fit_container_come(c, inner, min_w, max_w)
+    return (fmin(cand_w, anim_w), gap_k)
+  }
+  let inner = clamp_size(pb + fit_one_of_cand_w(cands_node, cands_w, idx), min_w, max_w)
+  fit_container_come(c, inner, min_w, max_w)
+}
+
+///|
+/// Effective rest main-axis size for an item with explicit `bs = basis_said(...)`,
+/// matching `layout_flex`'s hypothetical main size `clamp_size(max(bs, pbw), min_w, max_w)`.
+fn fit_declared_main(bs : Double, pbw : Double, min_w : Double, max_w : Double) -> Double {
+  clamp_size(fmax(bs, pbw), min_w, max_w)
+}
+
+///|
+/// Effective animated main-axis size and `come_k` for an item with explicit `bs = basis_said(...)`,
+/// matching `layout_flex`'s `come_across` hypothetical main size (pure read-only `come_peek`).
+fn fit_come_declared_main(cs : Style, bs : Double, pbw : Double, min_w : Double, max_w : Double) -> (Double, Double) {
+  let base = fmax(bs, pbw)
+  let (tall, k) = come_peek(cs, base)
+  let narrowed = k < 1.0
+  let w = if known(tall) {
+    clamp_size(tall, if narrowed { undef } else { min_w }, max_w)
+  } else {
+    clamp_size(base, min_w, max_w)
+  }
+  (w, k)
+}
+
+///|
+/// Effective rest budget for a shrinkable row item (`shrink > 0`, `!min_held`) that has an explicit
+/// `width` (`bw`) and possibly an explicit `flex-basis` (`bs = basis_said(...)`):
+/// capped by both its clamped `width` (so a larger shrinkable `basis` never inflates the reserved
+/// floor) and its actual hypothetical main size `fit_declared_main` (so a smaller `basis` or `max_w`
+/// never reserves phantom width).
+fn fit_shrink_declared_main(bs : Double, bw : Double, pbw : Double, min_w : Double, max_w : Double) -> Double {
+  let hyp = fit_declared_main(bs, pbw, min_w, max_w)
+  let width_cap = clamp_size(fmax(bw, pbw), min_w, max_w)
+  fmin(width_cap, hyp)
+}
+
+///|
+fn fit_item_build(c : Node, cb_w : Double, cb_h : Double, parent_s : Style, inner_cross : Double, avail_cross : Double, held_main : Double, parent_gap : Double, hyp_cap : Double) -> FitItem {
   let cs = c.style
   let b = box_for(c, cb_w, cb_h)
   let mar = b.mar_l + b.mar_r
+  let self_come = known(cs.come_style.come_now) && cs.come_style.come_across
+  let bs = basis_said(cs, b, true, cb_w)
   if one_of_has_drop(c) {
     let cands_node = []
     let cands_w = []
@@ -2509,11 +2769,64 @@ fn fit_item_build(c : Node, cb_w : Double, cb_h : Double, hyp_cap : Double) -> F
       cands_drop.push(k.style.drop)
     }
     let min_w = row_item_min(c, b, cb_w, cb_h)
-    return .FitOneOf(b.pbw(), mar, min_w, b.max_w, cands_node, cands_w, cands_drop, mbt_compat::ref_new(0))
+    let no_shrink_0 = cs.shrink == 0.0 || cs.drop != 0 || cs.fit_whole() || (cands_drop.length() > 0 && cands_drop[0] > 0)
+    return if self_come {
+      let bs_cap = if no_shrink_0 {
+        undef
+      } else if cs.min_held() {
+        min_w
+      } else if known(b.w) {
+        fit_shrink_declared_main(bs, b.w, b.pbw(), min_w, b.max_w)
+      } else {
+        -1.0
+      }
+      .FitComeOneOf(c, b.pbw(), mar, min_w, b.max_w, bs, bs_cap, cands_node, cands_w, cands_drop, mbt_compat::ref_new(0))
+    } else {
+      let bs_clamped = if !known(bs) {
+        undef
+      } else if no_shrink_0 {
+        fit_declared_main(bs, b.pbw(), min_w, b.max_w)
+      } else if cs.min_held() {
+        min_w
+      } else if known(b.w) {
+        fit_shrink_declared_main(bs, b.w, b.pbw(), min_w, b.max_w)
+      } else {
+        fit_declared_main(bs, b.pbw(), min_w, b.max_w)
+      }
+      let keep_bs_0 = no_shrink_0 || cs.min_held() || known(b.w)
+      .FitOneOf(b.pbw(), mar, min_w, b.max_w, bs_clamped, keep_bs_0, cands_node, cands_w, cands_drop, mbt_compat::ref_new(0))
+    }
   }
   if cs.fits && !cs.one_of && is_row(cs.direction) && !known(b.w) {
     let parts = flow_children(c)
-    let gap = edge_of(kind_at(cs.dim_kinds, DIM_GAP_COL), cs.gap_col_v, undef)
+    let c_kc = fit_item_cross(parent_s, cs, b, inner_cross)
+    let c_h = if known(c_kc) {
+      clamp_size(c_kc, b.min_h, if cs.stretch_past_max { undef } else { b.max_h })
+    } else if known(b.min_h) && b.min_h == b.max_h {
+      b.min_h
+    } else {
+      undef
+    }
+    let c_inner_cross = if known(c_h) { fmax(c_h - b.pbh(), 0.0) } else { undef }
+    let c_avail_cross = if known(c_inner_cross) {
+      c_inner_cross
+    } else if known(avail_cross) {
+      fmax(clamp_size(avail_cross - (b.mar_t + b.mar_b), b.min_h, b.max_h) - b.pbh(), 0.0)
+    } else {
+      undef
+    }
+    let c_fixed_main = cs.shrink == 0.0 || cs.drop != 0 || cs.fit_whole()
+    let c_bs_clamped = if c_fixed_main && known(bs) { clamp_size(fmax(bs, b.pbw()), b.min_w, b.max_w) } else { undef }
+    let c_cb_w = if known(c_bs_clamped) { fmax(c_bs_clamped - b.pbw(), 0.0) } else { undef }
+    let c_avail_main = if known(c_cb_w) {
+      c_cb_w
+    } else if c_fixed_main && known(held_main) {
+      fmax(clamp_size(fmax(held_main - mar, 0.0), b.min_w, b.max_w) - b.pbw(), 0.0)
+    } else {
+      undef
+    }
+    let c_held_main = if cs.overflow == Overflow::Scroll { undef } else { c_avail_main }
+    let gap = edge_of(kind_at(cs.dim_kinds, DIM_GAP_COL), cs.gap_col_v, c_cb_w)
     let kids = []
     let mut more_idx = -1
     for k in parts {
@@ -2523,24 +2836,106 @@ fn fit_item_build(c : Node, cb_w : Double, cb_h : Double, hyp_cap : Double) -> F
       if k.style.drop == -1 {
         more_idx = kids.length()
       }
-      kids.push(fit_item_build(k, undef, undef, undef))
+      kids.push(fit_item_build(k, c_cb_w, c_inner_cross, cs, c_inner_cross, c_avail_cross, c_held_main, gap, undef))
     }
     let min_w = row_item_min(c, b, cb_w, cb_h)
-    return .FitRow(b.pbw(), mar, gap, min_w, b.max_w, hyp_cap, more_idx, kids, cs.drop, mbt_compat::ref_new(true))
+    return if self_come {
+      .FitComeRow(c, b.pbw(), mar, gap, min_w, b.max_w, hyp_cap, bs, more_idx, kids, cs.drop, mbt_compat::ref_new(true))
+    } else {
+      let bs_clamped = if known(bs) {
+        clamp_size(fmax(bs, b.pbw()), min_w, b.max_w)
+      } else {
+        undef
+      }
+      .FitRow(b.pbw(), mar, gap, min_w, b.max_w, hyp_cap, bs_clamped, c_fixed_main, more_idx, kids, cs.drop, mbt_compat::ref_new(true))
+    }
   }
   let least = if known(b.min_w) { b.min_w } else { 0.0 }
-  let w = if cs.drop != 0 || cs.fit_whole() || (cs.shrink == 0.0 && !known(b.w)) {
-    size_node(c, undef, undef, undef, undef, cb_w, cb_h, false)
+  let rest_min = if cs.min_held() { row_item_min(c, b, cb_w, cb_h) } else { b.min_w }
+  if self_come {
+    if known(bs) {
+      // Explicit width/basis: pure read-only `fit_come_declared_main` (never mutates `Style`).
+      let (come_w, k) = fit_come_declared_main(cs, bs, b.pbw(), rest_min, b.max_w)
+      let narrowed = k < 1.0
+      let gap_k = if cs.come_style.come_fill && narrowed { k } else { 1.0 }
+      let w = if cs.drop != 0 || cs.fit_whole() || cs.shrink == 0.0 {
+        come_w
+      } else if cs.min_held() {
+        if narrowed {
+          fmin(come_w, rest_min)
+        } else {
+          rest_min
+        }
+      } else if known(b.w) {
+        fmin(come_w, fit_shrink_declared_main(bs, b.w, b.pbw(), rest_min, b.max_w))
+      } else {
+        let eff_least = if narrowed { 0.0 } else { least }
+        let kept = kept_of(c, cb_w, cb_h)
+        let raw = if known(kept) { fmax(eff_least, kept) } else { eff_least }
+        fmin(come_w, raw)
+      }
+      return if gap_k < 1.0 {
+        .FitComeLeaf(w + mar, gap_k, cs.drop, mbt_compat::ref_new(cs.drop != -1))
+      } else {
+        .FitLeaf(w + mar, cs.drop, mbt_compat::ref_new(cs.drop != -1))
+      }
+    }
+    // Auto-width `come_across` item: pure read-only `fit_size_come` with exact `kc`/`avail_m`/`avail_c`
+    // matching `layout_flex`, without committing `come_ends` or polluting real layout caches.
+    let needs_whole = cs.drop != 0 || cs.fit_whole() || cs.shrink == 0.0
+    let kept = if needs_whole { undef } else { kept_of(c, cb_w, cb_h) }
+    let raw = if needs_whole { 0.0 } else if known(kept) { fmax(least, kept) } else { least }
+    if !needs_whole && !cs.min_held() && raw <= 0.0 && (!cs.come_style.come_fill || parent_gap <= 0.0) {
+      return .FitLeaf(mar, cs.drop, mbt_compat::ref_new(cs.drop != -1))
+    }
+    let kc = fit_item_cross(parent_s, cs, b, inner_cross)
+    let avail_m = if cs.drop != 0 || cs.fit_whole() { undef } else if known(held_main) { held_main - mar } else { undef }
+    let avail_c = if known(avail_cross) { avail_cross - (b.mar_t + b.mar_b) } else { undef }
+    let (come_w, ck) = fit_size_come(c, kc, avail_m, avail_c, cb_w, cb_h)
+    let narrowed = ck < 1.0
+    let gap_k = if cs.come_style.come_fill && narrowed { ck } else { 1.0 }
+    let clamped_w = clamp_size(come_w, if narrowed { undef } else { rest_min }, b.max_w)
+    let w = if needs_whole {
+      clamped_w
+    } else if cs.min_held() {
+      if narrowed {
+        fmin(clamped_w, rest_min)
+      } else {
+        rest_min
+      }
+    } else {
+      let eff_least = if narrowed { 0.0 } else { least }
+      let eff_raw = if known(kept) { fmax(eff_least, kept) } else { eff_least }
+      if narrowed {
+        fmin(clamped_w, eff_raw)
+      } else {
+        eff_raw
+      }
+    }
+    return if gap_k < 1.0 {
+      .FitComeLeaf(w + mar, gap_k, cs.drop, mbt_compat::ref_new(cs.drop != -1))
+    } else {
+      .FitLeaf(w + mar, cs.drop, mbt_compat::ref_new(cs.drop != -1))
+    }
+  }
+  let w = if cs.drop != 0 || cs.fit_whole() || cs.shrink == 0.0 {
+    if known(bs) {
+      fit_declared_main(bs, b.pbw(), rest_min, b.max_w)
+    } else {
+      let kc = fit_item_cross(parent_s, cs, b, inner_cross)
+      let avail_m = if cs.drop != 0 || cs.fit_whole() { undef } else if known(held_main) { held_main - mar } else { undef }
+      let avail_c = if known(avail_cross) { avail_cross - (b.mar_t + b.mar_b) } else { undef }
+      clamp_size(size_node(c, undef, kc, avail_m, avail_c, cb_w, cb_h, false), rest_min, b.max_w)
+    }
   } else if cs.min_held() {
-    row_item_min(c, b, cb_w, cb_h)
+    rest_min
   } else if known(b.w) {
-    b.w
+    fit_shrink_declared_main(bs, b.w, b.pbw(), rest_min, b.max_w)
   } else {
     let kept = kept_of(c, cb_w, cb_h)
     let raw = if known(kept) { fmax(least, kept) } else { least }
-    let bs = basis_said(cs, b, true, cb_w)
     if known(bs) {
-      let hyp = clamp_size(fmax(bs, b.pbw()), least, b.max_w)
+      let hyp = fit_declared_main(bs, b.pbw(), least, b.max_w)
       fmin(hyp, raw)
     } else {
       raw
@@ -2553,8 +2948,11 @@ fn fit_item_build(c : Node, cb_w : Double, cb_h : Double, hyp_cap : Double) -> F
 fn fit_item_active(item : FitItem) -> Bool {
   match item {
     .FitLeaf(_, _, active) => active.v
-    .FitOneOf(_, _, _, _, _, cands_w, _, idx) => idx.v < cands_w.length()
-    .FitRow(_, _, _, _, _, _, _, _, _, active) => active.v
+    .FitComeLeaf(_, _, _, active) => active.v
+    .FitOneOf(_, _, _, _, _, _, _, cands_w, _, idx) => idx.v < cands_w.length()
+    .FitComeOneOf(_, _, _, _, _, _, _, _, cands_w, _, idx) => idx.v < cands_w.length()
+    .FitRow(_, _, _, _, _, _, _, _, _, _, _, active) => active.v
+    .FitComeRow(_, _, _, _, _, _, _, _, _, _, _, active) => active.v
   }
 }
 
@@ -2562,8 +2960,9 @@ fn fit_item_active(item : FitItem) -> Bool {
 fn fit_item_changed(item : FitItem) -> Bool {
   match item {
     .FitLeaf(_, drop, active) => drop != -1 && !active.v
-    .FitOneOf(_, _, _, _, _, _, _, idx) => idx.v > 0
-    .FitRow(_, _, _, _, _, _, more_idx, kids, _, active) => {
+    .FitComeLeaf(_, _, drop, active) => drop != -1 && !active.v
+    .FitOneOf(_, _, _, _, _, _, _, _, _, idx) | .FitComeOneOf(_, _, _, _, _, _, _, _, _, _, idx) => idx.v > 0
+    .FitRow(_, _, _, _, _, _, _, _, more_idx, kids, _, active) | .FitComeRow(_, _, _, _, _, _, _, _, more_idx, kids, _, active) => {
       if !active.v {
         return true
       }
@@ -2578,68 +2977,196 @@ fn fit_item_changed(item : FitItem) -> Bool {
 }
 
 ///|
+fn fit_row_kids_width(pb : Double, gap : Double, min_w : Double, max_w : Double, more_idx : Int, kids : Array[FitItem]) -> Double {
+  let mut w = 0.0
+  let mut gaps = 0.0
+  let mut seen = 0.0
+  let mut scaled = false
+  let mut n = 0
+  let mut left = false
+  for j, k in kids {
+    if j == more_idx {
+      continue
+    }
+    match k {
+      .FitLeaf(need, _, active) =>
+      if active.v {
+        w = w + need
+        if scaled {
+          if n > 0 {
+            gaps = gaps + gap * fmin(1.0, seen)
+          }
+          seen = 1.0
+        } else {
+          seen = 1.0
+        }
+        n = n + 1
+      } else {
+        left = true
+      }
+      _ =>
+      if fit_item_active(k) {
+        let (kw, here) = fit_item_outer_and_gap(k)
+        w = w + kw
+        if here < 1.0 {
+          if !scaled {
+            scaled = true
+            if n > 1 {
+              gaps = gap * (n - 1).to_double()
+            }
+          }
+          if n > 0 {
+            gaps = gaps + gap * fmin(here, seen)
+          }
+          seen = fmax(seen, here)
+        } else if scaled {
+          if n > 0 {
+            gaps = gaps + gap * fmin(1.0, seen)
+          }
+          seen = 1.0
+        } else {
+          seen = 1.0
+        }
+        n = n + 1
+      } else {
+        left = true
+      }
+    }
+  }
+  if left && more_idx >= 0 {
+    match kids[more_idx] {
+      .FitLeaf(need, _, _) => {
+        w = w + need
+        if scaled && n > 0 {
+          gaps = gaps + gap * fmin(1.0, seen)
+        }
+        n = n + 1
+      }
+      .FitComeLeaf(need, here, _, _) => {
+        w = w + need
+        if !scaled {
+          scaled = true
+          if n > 1 {
+            gaps = gap * (n - 1).to_double()
+          }
+        }
+        if n > 0 {
+          gaps = gaps + gap * fmin(here, seen)
+        }
+        n = n + 1
+      }
+      _ => ()
+    }
+  }
+  let at = pb + w + (if scaled { gaps } else if n > 1 { gap * (n - 1).to_double() } else { 0.0 })
+  clamp_size(at, min_w, max_w)
+}
+
+///|
+/// Un-animated inner width of a `FitItem` (used for `fit_fixed` before `layout_flex` applies `come_height`).
 fn fit_item_inner_width(item : FitItem) -> Double {
   match item {
     .FitLeaf(need, _, active) => if active.v { need } else { 0.0 }
-    .FitOneOf(pb, _, min_w, max_w, cands_node, cands_w, _, idx) =>
+    .FitComeLeaf(need, _, _, active) => if active.v { need } else { 0.0 }
+    .FitOneOf(pb, _, min_w, max_w, bs_clamped, no_shrink_0, cands_node, cands_w, _, idx) =>
+    if idx.v >= cands_w.length() {
+      0.0
+    } else if idx.v == 0 && known(bs_clamped) {
+      if no_shrink_0 {
+        bs_clamped
+      } else {
+        let cand_w = clamp_size(pb + fit_one_of_cand_w(cands_node, cands_w, 0), min_w, max_w)
+        fmin(cand_w, bs_clamped)
+      }
+    } else {
+      clamp_size(pb + fit_one_of_cand_w(cands_node, cands_w, idx.v), min_w, max_w)
+    }
+    .FitComeOneOf(_, pb, _, min_w, max_w, _, _, cands_node, cands_w, _, idx) =>
     if idx.v >= cands_w.length() {
       0.0
     } else {
       clamp_size(pb + fit_one_of_cand_w(cands_node, cands_w, idx.v), min_w, max_w)
     }
-    .FitRow(pb, _, gap, min_w, max_w, hyp_cap, more_idx, kids, _, active) => {
+    .FitRow(pb, _, gap, min_w, max_w, hyp_cap, bs_clamped, fixed_main, more_idx, kids, _, active) => {
       if !active.v {
         return 0.0
       }
-      let mut w = 0.0
-      let mut n = 0
-      let mut left = false
-      for j, k in kids {
-        if j == more_idx {
-          continue
-        }
-        if fit_item_active(k) {
-          w = w + fit_item_width(k)
-          n = n + 1
+      let clamped = if known(bs_clamped) && !fit_item_changed(item) {
+        if fixed_main {
+          bs_clamped
         } else {
-          left = true
+          fmin(fit_row_kids_width(pb, gap, min_w, max_w, more_idx, kids), bs_clamped)
         }
+      } else {
+        fit_row_kids_width(pb, gap, min_w, max_w, more_idx, kids)
       }
-      if left && more_idx >= 0 {
-        match kids[more_idx] {
-          .FitLeaf(need, _, _) => {
-            w = w + need
-            n = n + 1
-          }
-          _ => ()
-        }
-      }
-      let at = pb + w + (if n > 1 { gap * (n - 1).to_double() } else { 0.0 })
-      let clamped = clamp_size(at, min_w, max_w)
       if known(hyp_cap) {
         fmin(clamped, hyp_cap)
       } else {
         clamped
       }
     }
+    .FitComeRow(_, pb, _, gap, min_w, max_w, _, _, more_idx, kids, _, active) =>
+    if active.v {
+      fit_row_kids_width(pb, gap, min_w, max_w, more_idx, kids)
+    } else {
+      0.0
+    }
   }
 }
 
 ///|
-fn fit_item_width(item : FitItem) -> Double {
+/// Layout-time inner width (applying pure `come_peek` and `hyp_cap` for `FitComeOneOf`/`FitComeRow`). Used by `fit_line`.
+fn fit_item_layout_inner_width(item : FitItem) -> Double {
   match item {
-    .FitLeaf(need, _, active) => if active.v { need } else { 0.0 }
-    .FitOneOf(_, mar, _, _, _, cands_w, _, idx) =>
-    if idx.v < cands_w.length() {
-      fit_item_inner_width(item) + mar
+    .FitComeOneOf(c, pb, _, min_w, max_w, bs, bs_cap, cands_node, cands_w, _, idx) => {
+      let (w, _) = fit_come_one_of_eval(c, pb, min_w, max_w, bs, bs_cap, cands_node, cands_w, idx.v)
+      w
+    }
+    .FitComeRow(c, pb, _, gap, min_w, max_w, hyp_cap, bs, more_idx, kids, _, active) =>
+    if active.v {
+      let inner = fit_row_kids_width(pb, gap, min_w, max_w, more_idx, kids)
+      let (w, _) = fit_come_row_eval(c, pb, min_w, max_w, hyp_cap, bs, fit_item_changed(item), inner)
+      w
     } else {
       0.0
     }
-    .FitRow(_, mar, _, _, _, _, _, _, _, active) =>
-    if active.v {
-      fit_item_inner_width(item) + mar
+    _ => fit_item_inner_width(item)
+  }
+}
+
+///|
+/// Outer width (including horizontal margins) and `gap_k` contributed by an active `FitItem` in its parent row.
+fn fit_item_outer_and_gap(item : FitItem) -> (Double, Double) {
+  match item {
+    .FitLeaf(need, _, active) => if active.v { (need, 1.0) } else { (0.0, 1.0) }
+    .FitComeLeaf(need, gap_k, _, active) => if active.v { (need, gap_k) } else { (0.0, 1.0) }
+    .FitOneOf(_, mar, _, _, _, _, _, cands_w, _, idx) =>
+    if idx.v < cands_w.length() {
+      (fit_item_inner_width(item) + mar, 1.0)
     } else {
-      0.0
+      (0.0, 1.0)
+    }
+    .FitComeOneOf(c, pb, mar, min_w, max_w, bs, bs_cap, cands_node, cands_w, _, idx) =>
+    if idx.v < cands_w.length() {
+      let (w, k) = fit_come_one_of_eval(c, pb, min_w, max_w, bs, bs_cap, cands_node, cands_w, idx.v)
+      (w + mar, k)
+    } else {
+      (0.0, 1.0)
+    }
+    .FitRow(_, mar, _, _, _, _, _, _, _, _, _, active) =>
+    if active.v {
+      (fit_item_inner_width(item) + mar, 1.0)
+    } else {
+      (0.0, 1.0)
+    }
+    .FitComeRow(c, pb, mar, gap, min_w, max_w, hyp_cap, bs, more_idx, kids, _, active) =>
+    if active.v {
+      let inner = fit_row_kids_width(pb, gap, min_w, max_w, more_idx, kids)
+      let (w, k) = fit_come_row_eval(c, pb, min_w, max_w, hyp_cap, bs, fit_item_changed(item), inner)
+      (w + mar, k)
+    } else {
+      (0.0, 1.0)
     }
   }
 }
@@ -2651,12 +3178,12 @@ fn fit_find_best(items : Array[FitItem], skip : Int, best_drop : mbt_compat::Ref
       continue
     }
     match item {
-      .FitLeaf(_, drop, active) =>
+      .FitLeaf(_, drop, active) | .FitComeLeaf(_, _, drop, active) =>
       if active.v && drop > 0 && (best_act.v is Option::None || drop <= best_drop.v) {
         best_drop.v = drop
         best_act.v = Some(fn() { active.v = false })
       }
-      .FitOneOf(_, _, _, _, _, cands_w, cands_drop, idx) =>
+      .FitOneOf(_, _, _, _, _, _, _, cands_w, cands_drop, idx) | .FitComeOneOf(_, _, _, _, _, _, _, _, cands_w, cands_drop, idx) =>
       if idx.v < cands_w.length() {
         let drop = cands_drop[idx.v]
         if drop > 0 && (best_act.v is Option::None || drop <= best_drop.v) {
@@ -2664,7 +3191,7 @@ fn fit_find_best(items : Array[FitItem], skip : Int, best_drop : mbt_compat::Ref
           best_act.v = Some(fn() { idx.v = idx.v + 1 })
         }
       }
-      .FitRow(_, _, _, _, _, _, more_idx, kids, drop, active) =>
+      .FitRow(_, _, _, _, _, _, _, _, more_idx, kids, drop, active) | .FitComeRow(_, _, _, _, _, _, _, _, more_idx, kids, drop, active) =>
       if active.v {
         fit_find_best(kids, more_idx, best_drop, best_act)
         if drop > 0 && (best_act.v is Option::None || drop <= best_drop.v) {
@@ -2684,7 +3211,7 @@ fn fit_find_best(items : Array[FitItem], skip : Int, best_drop : mbt_compat::Ref
 /// in order of lowest k first (of the same k the last first), until the rest takes no more. What is put where it is
 /// said is kept, taking no room. Also returns per-kept-item exact width overrides (`fit_fixed`) and `no_shrink` flags
 /// so stepped `one_of` and nested `fits` children receive exact shrunk widths with zero dead space.
-fn fit_flow(flow : Array[Node], room : Double, gap : Double, cb_w : Double, cb_h : Double) -> (Array[Node], Array[Double], Array[Bool]) {
+fn fit_flow(flow : Array[Node], room : Double, gap : Double, cb_w : Double, cb_h : Double, parent_s : Style, inner_cross : Double, avail_cross : Double, held_main : Double) -> (Array[Node], Array[Double], Array[Bool]) {
   let mut any_work = false
   for c in flow {
     if c.style.position != PositionType::Absolute &&
@@ -2696,6 +3223,20 @@ fn fit_flow(flow : Array[Node], room : Double, gap : Double, cb_w : Double, cb_h
   if !any_work {
     return (flow, [], [])
   }
+  let prev_budget = in_fit_budget.v
+  let clear_from = fit_clear_nodes.length()
+  let k_from = fit_saved_k.length()
+  in_fit_budget.v = true
+  let res = fit_flow_inner(flow, room, gap, cb_w, cb_h, parent_s, inner_cross, avail_cross, held_main)
+  in_fit_budget.v = prev_budget
+  if !prev_budget {
+    fit_budget_cleanup(clear_from, k_from)
+  }
+  res
+}
+
+///|
+fn fit_flow_inner(flow : Array[Node], room : Double, gap : Double, cb_w : Double, cb_h : Double, parent_s : Style, inner_cross : Double, avail_cross : Double, held_main : Double) -> (Array[Node], Array[Double], Array[Bool]) {
   let items : Array[FitItem] = []
   let flow_to_item = Array::make(flow.length(), -1)
   let mut more_idx = -1
@@ -2708,24 +3249,63 @@ fn fit_flow(flow : Array[Node], room : Double, gap : Double, cb_w : Double, cb_h
     if c.style.drop == -1 {
       more_idx = idx
     }
-    items.push(fit_item_build(c, cb_w, cb_h, undef))
+    items.push(fit_item_build(c, cb_w, cb_h, parent_s, inner_cross, avail_cross, held_main, gap, undef))
   }
   let row_total = fn() -> Double {
     let mut sum = 0.0
+    let mut gaps = 0.0
+    let mut seen = 0.0
+    let mut scaled = false
     let mut n = 0
     for item in items {
-      if fit_item_active(item) {
-        sum = sum + fit_item_width(item)
-        n = n + 1
+      match item {
+        .FitLeaf(need, _, active) =>
+        if active.v {
+          sum = sum + need
+          if scaled {
+            if n > 0 {
+              gaps = gaps + gap * fmin(1.0, seen)
+            }
+            seen = 1.0
+          } else {
+            seen = 1.0
+          }
+          n = n + 1
+        }
+        _ =>
+        if fit_item_active(item) {
+          let (w, here) = fit_item_outer_and_gap(item)
+          sum = sum + w
+          if here < 1.0 {
+            if !scaled {
+              scaled = true
+              if n > 1 {
+                gaps = gap * (n - 1).to_double()
+              }
+            }
+            if n > 0 {
+              gaps = gaps + gap * fmin(here, seen)
+            }
+            seen = fmax(seen, here)
+          } else if scaled {
+            if n > 0 {
+              gaps = gaps + gap * fmin(1.0, seen)
+            }
+            seen = 1.0
+          } else {
+            seen = 1.0
+          }
+          n = n + 1
+        }
       }
     }
-    sum + (if n > 1 { gap * (n - 1).to_double() } else { 0.0 })
+    sum + (if scaled { gaps } else if n > 1 { gap * (n - 1).to_double() } else { 0.0 })
   }
   let mut total = row_total()
   if total > room + 0.01 {
     if more_idx >= 0 {
       match items[more_idx] {
-        .FitLeaf(_, _, active) => active.v = true
+        .FitLeaf(_, _, active) | .FitComeLeaf(_, _, _, active) => active.v = true
         _ => ()
       }
       total = row_total()
@@ -2746,7 +3326,7 @@ fn fit_flow(flow : Array[Node], room : Double, gap : Double, cb_w : Double, cb_h
     }
     if more_idx >= 0 && left == 0 {
       match items[more_idx] {
-        .FitLeaf(_, _, active) => active.v = false
+        .FitLeaf(_, _, active) | .FitComeLeaf(_, _, _, active) => active.v = false
         _ => ()
       }
       total = row_total()
@@ -2769,7 +3349,7 @@ fn fit_flow(flow : Array[Node], room : Double, gap : Double, cb_w : Double, cb_h
     }
     kept.push(c)
     match item {
-      .FitOneOf(_, _, _, _, _, _, cands_drop, idx) =>
+      .FitOneOf(_, _, _, _, _, _, _, _, cands_drop, idx) | .FitComeOneOf(_, _, _, _, _, _, _, _, _, cands_drop, idx) =>
       if idx.v > 0 {
         fit_fixed.push(fit_item_inner_width(item))
         fit_no_shrink.push(cands_drop[idx.v] > 0)
@@ -2777,7 +3357,7 @@ fn fit_flow(flow : Array[Node], room : Double, gap : Double, cb_w : Double, cb_h
         fit_fixed.push(undef)
         fit_no_shrink.push(cands_drop[0] > 0)
       }
-      .FitRow(_, _, _, _, _, _, _, _, _, _) =>
+      .FitRow(_, _, _, _, _, _, _, _, _, _, _, _) | .FitComeRow(_, _, _, _, _, _, _, _, _, _, _, _) =>
       if fit_item_changed(item) {
         fit_fixed.push(fit_item_inner_width(item))
         fit_no_shrink.push(fits)
@@ -2785,7 +3365,7 @@ fn fit_flow(flow : Array[Node], room : Double, gap : Double, cb_w : Double, cb_h
         fit_fixed.push(undef)
         fit_no_shrink.push(false)
       }
-      .FitLeaf(_, _, _) => {
+      .FitLeaf(_, _, _) | .FitComeLeaf(_, _, _, _) => {
         fit_fixed.push(undef)
         fit_no_shrink.push(false)
       }
@@ -2871,7 +3451,8 @@ fn fit_least_held(c : Node, cb : Box, cut_kept : Bool) -> Double {
     }
     let k = parts[last]
     let kb = box_for(k, undef, undef)
-    return cb.pbw() + part_least(k, kb, if cut_kept { kept_of(k, undef, undef) } else { undef }) + kb.mar_l + kb.mar_r
+    let (lw, _) = part_least_and_gap(k, kb, if cut_kept { kept_of(k, undef, undef) } else { undef })
+    return cb.pbw() + lw + kb.mar_l + kb.mar_r
   }
   let mut may_leave = false
   for k in parts {
@@ -2880,7 +3461,11 @@ fn fit_least_held(c : Node, cb : Box, cut_kept : Bool) -> Double {
       break
     }
   }
+  let gap = edge_of(kind_at(c.style.dim_kinds, DIM_GAP_COL), c.style.gap_col_v, undef)
   let mut w = cb.pbw()
+  let mut gaps = 0.0
+  let mut seen = 0.0
+  let mut scaled = false
   let mut n = 0
   for k in parts {
     let s = k.style
@@ -2888,18 +3473,39 @@ fn fit_least_held(c : Node, cb : Box, cut_kept : Bool) -> Double {
       continue
     }
     let kb = box_for(k, undef, undef)
-    let least = if s.drop == -1 {
-      size_node(k, undef, undef, undef, undef, undef, undef, false)
+    let (least, here) = if s.drop == -1 {
+      if known(s.come_style.come_now) && s.come_style.come_across {
+        let (lw, ck) = fit_size_come(k, undef, undef, undef, undef, undef)
+        (lw, if s.come_style.come_fill && ck < 1.0 { ck } else { 1.0 })
+      } else {
+        (size_node(k, undef, undef, undef, undef, undef, undef, false), 1.0)
+      }
     } else {
-      part_least(k, kb, if cut_kept { kept_of(k, undef, undef) } else { undef })
+      part_least_and_gap(k, kb, if cut_kept { kept_of(k, undef, undef) } else { undef })
     }
     w = w + least + kb.mar_l + kb.mar_r
+    if here < 1.0 {
+      if !scaled {
+        scaled = true
+        if n > 1 {
+          gaps = gap * (n - 1).to_double()
+        }
+      }
+      if n > 0 {
+        gaps = gaps + gap * fmin(here, seen)
+      }
+      seen = fmax(seen, here)
+    } else if scaled {
+      if n > 0 {
+        gaps = gaps + gap * fmin(1.0, seen)
+      }
+      seen = 1.0
+    } else {
+      seen = 1.0
+    }
     n = n + 1
   }
-  if n > 1 {
-    w = w + edge_of(kind_at(c.style.dim_kinds, DIM_GAP_COL), c.style.gap_col_v, undef) * (n - 1).to_double()
-  }
-  w
+  w + (if scaled { gaps } else if n > 1 { gap * (n - 1).to_double() } else { 0.0 })
 }
 
 ///|
@@ -2983,19 +3589,86 @@ fn soft_min_of(c : Node, cb : Box) -> Double {
 }
 
 ///|
+/// Pure read-only animated width and `come_k` for a `come_across` item `k` (explicit `basis_said` via
+/// `fit_come_declared_main`, else `fit_size_come` clamped by `[min_w, max_w]`), matching `layout_flex`.
+fn part_come_extent(k : Node, kb : Box) -> (Double, Double) {
+  let ks = k.style
+  let bs = basis_said(ks, kb, true, undef)
+  if known(bs) {
+    fit_come_declared_main(ks, bs, kb.pbw(), kb.min_w, kb.max_w)
+  } else {
+    let (raw_w, ck) = fit_size_come(k, undef, undef, undef, undef, undef)
+    let narrowed = ck < 1.0
+    (clamp_size(raw_w, if narrowed { undef } else { kb.min_w }, kb.max_w), ck)
+  }
+}
+
+///|
 /// The least item `k` (its box `kb`, `kept` what a row that leaves out what has not the room keeps of it: kept_of) comes
 /// to in such a row once all of it that may leave has (fit_least_held), as an old view's fit_least has it: never
-/// narrower than what it holds (min_held), as row_item_min has it; a width of its own, that; what never gives way
-/// (shrink 0), as wide as what it holds; the rest at their min-width, padding and border, or what is kept of them.
-fn part_least(k : Node, kb : Box, kept : Double) -> Double {
-  if k.style.min_held() {
+/// narrower than what it holds (min_held), as row_item_min has it; a width of its own, that (clamped to its effective
+/// basis/min/max); what never gives way (shrink 0), as wide as what it holds; the rest at their min-width, padding and
+/// border, or what is kept of them.
+fn part_least_and_gap(k : Node, kb : Box, kept : Double) -> (Double, Double) {
+  let ks = k.style
+  if known(ks.come_style.come_now) && ks.come_style.come_across {
+    let (come_w, ck) = part_come_extent(k, kb)
+    let narrowed = ck < 1.0
+    let gap_k = if ks.come_style.come_fill && narrowed { ck } else { 1.0 }
+    if ks.min_held() {
+      let m = row_item_min(k, kb, undef, undef)
+      return (if narrowed { fmin(come_w, m) } else { m }, gap_k)
+    }
+    if ks.shrink == 0.0 {
+      return (come_w, gap_k)
+    }
+    if known(kb.w) {
+      let rest_w = fit_shrink_declared_main(basis_said(ks, kb, true, undef), kb.w, kb.pbw(), kb.min_w, kb.max_w)
+      return (fmin(come_w, rest_w), gap_k)
+    }
+    if narrowed {
+      return (fmin(come_w, or_else(kept, 0.0)), gap_k)
+    }
+    let raw = fmax(fmax(or_else(kb.min_w, 0.0), kb.pbw()), or_else(kept, 0.0))
+    let bs = basis_said(ks, kb, true, undef)
+    return (if known(bs) { fmin(come_w, raw) } else { raw }, gap_k)
+  }
+  (part_least(k, kb, kept, true), 1.0)
+}
+
+///|
+/// Horizontal lower bound of child `k` inside a container (`in_row`: true when the parent's main axis
+/// is horizontal, so `flex-basis` applies horizontally; false in a column where `flex-basis` is
+/// vertical and only horizontal `width`/`min_w`/`max_w` apply).
+fn part_least(k : Node, kb : Box, kept : Double, in_row : Bool) -> Double {
+  let ks = k.style
+  if ks.min_held() {
     row_item_min(k, kb, undef, undef)
+  } else if !in_row {
+    if known(kb.w) {
+      clamp_size(fmax(kb.w, kb.pbw()), kb.min_w, kb.max_w)
+    } else if ks.shrink == 0.0 {
+      size_node(k, undef, undef, undef, undef, undef, undef, false)
+    } else {
+      fmax(fmax(or_else(kb.min_w, 0.0), kb.pbw()), or_else(kept, 0.0))
+    }
+  } else if ks.shrink == 0.0 {
+    let bs = basis_said(ks, kb, true, undef)
+    if known(bs) {
+      fit_declared_main(bs, kb.pbw(), kb.min_w, kb.max_w)
+    } else {
+      size_node(k, undef, undef, undef, undef, undef, undef, false)
+    }
   } else if known(kb.w) {
-    kb.w
-  } else if k.style.shrink == 0.0 {
-    size_node(k, undef, undef, undef, undef, undef, undef, false)
+    fit_shrink_declared_main(basis_said(ks, kb, true, undef), kb.w, kb.pbw(), kb.min_w, kb.max_w)
   } else {
-    fmax(fmax(or_else(kb.min_w, 0.0), kb.pbw()), or_else(kept, 0.0))
+    let raw = fmax(fmax(or_else(kb.min_w, 0.0), kb.pbw()), or_else(kept, 0.0))
+    let bs = basis_said(ks, kb, true, undef)
+    if known(bs) {
+      fmin(fit_declared_main(bs, kb.pbw(), kb.min_w, kb.max_w), raw)
+    } else {
+      raw
+    }
   }
 }
 
@@ -3032,8 +3705,12 @@ fn kept_of(c : Node, cb_w : Double, cb_h : Double) -> Double {
       }
     }
   }
+  let gap = edge_of(kind_at(s.dim_kinds, DIM_GAP_COL), s.gap_col_v, undef)
   let mut any = false
   let mut sum = 0.0
+  let mut gaps = 0.0
+  let mut seen = 0.0
+  let mut scaled = false
   let mut n = 0
   let mut widest = 0.0
   for k in parts {
@@ -3047,21 +3724,47 @@ fn kept_of(c : Node, cb_w : Double, cb_h : Double) -> Double {
     if known(kept) && !known(ks.fit_need) {
       any = true
     }
-    let least = (if along && ks.drop == -1 {
-      size_node(k, undef, undef, undef, undef, undef, undef, false)
+    let (lw, here) = if along && ks.drop == -1 {
+      if known(ks.come_style.come_now) && ks.come_style.come_across {
+        let (cw, ck) = fit_size_come(k, undef, undef, undef, undef, undef)
+        (cw, if ks.come_style.come_fill && ck < 1.0 { ck } else { 1.0 })
+      } else {
+        (size_node(k, undef, undef, undef, undef, undef, undef, false), 1.0)
+      }
+    } else if along {
+      part_least_and_gap(k, kb, kept)
     } else {
-      part_least(k, kb, kept)
-    }) +
-    kb.mar_l +
-    kb.mar_r
+      (part_least(k, kb, kept, is_row(s.direction)), 1.0)
+    }
+    let least = lw + kb.mar_l + kb.mar_r
     sum = sum + least
+    if along {
+      if here < 1.0 {
+        if !scaled {
+          scaled = true
+          if n > 1 {
+            gaps = gap * (n - 1).to_double()
+          }
+        }
+        if n > 0 {
+          gaps = gaps + gap * fmin(here, seen)
+        }
+        seen = fmax(seen, here)
+      } else if scaled {
+        if n > 0 {
+          gaps = gaps + gap * fmin(1.0, seen)
+        }
+        seen = 1.0
+      } else {
+        seen = 1.0
+      }
+    }
     n = n + 1
     widest = fmax(widest, least)
   }
   guard any else { return undef }
   let b = box_for(c, cb_w, cb_h)
-  let gap = edge_of(kind_at(s.dim_kinds, DIM_GAP_COL), s.gap_col_v, undef)
-  b.pbw() + (if along { sum + (if n > 1 { gap * (n - 1).to_double() } else { 0.0 }) } else { widest })
+  b.pbw() + (if along { sum + (if scaled { gaps } else if n > 1 { gap * (n - 1).to_double() } else { 0.0 }) } else { widest })
 }
 
 ///|
@@ -3143,7 +3846,7 @@ fn least_hyp(k : Node, kb : Box) -> Double {
 /// fit_needs). Each of those rows then as wide as what it keeps (its flex basis), and where all of the line is in the
 /// room so, not squeezed further: what is beside it gives way, by no more than said. What the line's items' bases come
 /// to (with their margins).
-fn fit_line(pool : Pool, flow : Array[Node], start : Int, end : Int, room : Double, cb_w : Double, cb_h : Double) -> Double {
+fn fit_line(pool : Pool, flow : Array[Node], start : Int, end : Int, room : Double, cb_w : Double, cb_h : Double, parent_s : Style, inner_cross : Double, avail_cross : Double, held_main : Double) -> Double {
   let f = pool.f
   // the rest of the line as far as it gives way, and each FITS item's recursive FitItem tree
   let mut base_total = 0.0
@@ -3165,13 +3868,13 @@ fn fit_line(pool : Pool, flow : Array[Node], start : Int, end : Int, room : Doub
     } else {
       let c = flow[pool.at[k]]
       row_ks.push(k)
-      row_items.push(fit_item_build(c, cb_w, cb_h, f[i + HYP]))
+      row_items.push(fit_item_build(c, cb_w, cb_h, parent_s, inner_cross, avail_cross, held_main, 0.0, f[i + HYP]))
     }
   }
   let line_total = fn() -> Double {
     let mut sum = base_total
     for item in row_items {
-      sum = sum + fit_item_inner_width(item)
+      sum = sum + fit_item_layout_inner_width(item)
     }
     sum
   }
@@ -3195,7 +3898,7 @@ fn fit_line(pool : Pool, flow : Array[Node], start : Int, end : Int, room : Doub
   }
   for ri, k in row_ks {
     let i = k * ITEM
-    let now = fit_item_inner_width(row_items[ri])
+    let now = fit_item_layout_inner_width(row_items[ri])
     sum = sum + now - f[i + HYP]
     { f[i + BASIS] = now }
     { f[i + HYP] = now }

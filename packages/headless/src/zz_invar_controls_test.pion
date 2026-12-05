@@ -488,3 +488,102 @@ test "headless cross-tree TagGroup remove_tag and InputOtp root unmount respect 
   tc.dispose()
   hc_assert(hits.v == 1, "restored breadcrumb press handler must invoke on_press")
 }
+
+test "headless RadioGroup and RovingFocus release upstream subscriptions when parked and resync on wake" {
+  // 1) RadioGroup inside a parked `each(..., keeps=...)` page must release upstream Signal::on_unwatched
+  //    immediately (zero subscription leak while parked), then resync Tab stop on wake.
+  let pages = signals::signal([0])
+  let chosen = signals::signal(0)
+  let unwatched = signals::ref_new(0)
+  chosen.on_unwatched(fn() { unwatched.v = unwatched.v + 1 })
+  let item0_ref : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let item1_ref : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let t = view::Tree::new(fn(root : view::View) {
+    root.each(fn() { pages.get() }, fn(k : Int) { k }, fn(page : view::View, _ : signals::Signal[Int]) {
+      let _ = radio_group(
+        page,
+        fn() { "Tabs" },
+        fn() { chosen.get() },
+        fn(k : Int) { chosen.set(k) },
+        fn(g : view::View, rg : RadioGroup[Int]) {
+          item0_ref.v = Some(rg.item(g, fn() { 0 }, fn() { "A" }, fn(v, _) {
+            let _ = v.width(.Is(Some(60.0))).height(.Is(Some(32.0)))
+          }))
+          item1_ref.v = Some(rg.item(g, fn() { 1 }, fn() { "B" }, fn(v, _) {
+            let _ = v.width(.Is(Some(60.0))).height(.Is(Some(32.0)))
+          }))
+        },
+        kind=GroupKind::Tab,
+      )
+    }, at_once=true, keeps=fn() { [0] })
+  })
+  let _ = t.frame(300.0, 120.0, now=0.0)
+  let i0 = match item0_ref.v { Some(v) => v, Option::None => panic("missing item0") }
+  let i1 = match item1_ref.v { Some(v) => v, Option::None => panic("missing item1") }
+  hc_assert(t.focus_order().length() == 1 && t.focus_order()[0].id == i0.id(), "initial Tab stop on chosen item 0")
+  hc_assert(unwatched.v == 0, "upstream signal stays watched while RadioGroup is active")
+  hc_assert(t.effect_in_view_faults().is_empty(), "rest-aware rove stop must not trigger EFFECT_IN_VIEW")
+  hc_assert(t.untracked_read_faults().is_empty(), "rest-aware rove stop must not trigger untracked_read_faults")
+
+  // Park the whole page via `keeps`: every member rests -> rove stop watcher stops -> chosen becomes unwatched.
+  pages.set([])
+  let _ = t.frame(300.0, 120.0, now=16.0)
+  hc_assert(unwatched.v == 1, "parking all RadioGroup members must release upstream on_unwatched immediately")
+
+  // Change selection while parked, then wake: Tab stop must resync cleanly to item 1.
+  chosen.set(1)
+  pages.set([0])
+  let _ = t.frame(300.0, 120.0, now=32.0)
+  hc_assert(t.focus_order().length() == 1 && t.focus_order()[0].id == i1.id(), "waking RadioGroup must resync Tab stop to item 1")
+
+  // Park again: must release upstream a second time without leaking.
+  pages.set([])
+  let _ = t.frame(300.0, 120.0, now=48.0)
+  hc_assert(unwatched.v == 2, "second park must release upstream on_unwatched again")
+  t.dispose()
+
+  // 2) RovingFocus with 80 items preserves O(1) fanout (<64) and releases upstream `off` signal when parked.
+  let rf_pages = signals::signal([0])
+  let disabled0 = signals::signal(false)
+  let rf_unwatched = signals::ref_new(0)
+  disabled0.on_unwatched(fn() { rf_unwatched.v = rf_unwatched.v + 1 })
+  let rf = RovingFocus::new()
+  let rf_items : Array[view::View] = []
+  let t2 = view::Tree::new(fn(root : view::View) {
+    root.each(fn() { rf_pages.get() }, fn(k : Int) { k }, fn(page : view::View, _ : signals::Signal[Int]) {
+      for let mut k = 0; k < 80; k = k + 1 {
+        let idx = k
+        let item = page.box(fn(b : view::View) {
+          let _ = b.width(.Is(Some(20.0))).height(.Is(Some(20.0))).presses(.Is(true)).focusable(.Is(true), keys=view::focus_enter)
+        })
+        if idx == 0 {
+          rf.add(item, disabled=fn() { disabled0.get() })
+        } else {
+          rf.add(item)
+        }
+        rf_items.push(item)
+      }
+    }, at_once=true, keeps=fn() { [0] })
+  })
+  let _ = t2.frame(800.0, 200.0, now=0.0)
+  hc_assert(t2.focus_order().length() == 1 && t2.focus_order()[0].id == rf_items[0].id(), "initial RovingFocus stop on item 0")
+  let max_n = signals::ref_new(0)
+  signals::set_fanout_limit(64)
+  signals::set_on_fanout(Some(fn(_l, n) { if n > max_n.v { max_n.v = n } }))
+  disabled0.set(true)
+  let _ = t2.frame(800.0, 200.0, now=16.0)
+  signals::set_on_fanout(Option::None)
+  signals::set_fanout_limit(0)
+  hc_assert(max_n.v < 64, "80-item RovingFocus Tab-stop flip fanout must stay <64, got \{max_n.v}")
+  hc_assert(t2.focus_order().length() == 1 && t2.focus_order()[0].id == rf_items[1].id(), "disabling item 0 moves Tab stop to item 1")
+  hc_assert(rf_unwatched.v == 0, "disabled signal stays watched while RovingFocus is active")
+
+  rf_pages.set([])
+  let _ = t2.frame(800.0, 200.0, now=32.0)
+  hc_assert(rf_unwatched.v == 1, "parking all RovingFocus members must release upstream disabled signal")
+  disabled0.set(false)
+  rf_pages.set([0])
+  let _ = t2.frame(800.0, 200.0, now=48.0)
+  hc_assert(t2.focus_order().length() == 1 && t2.focus_order()[0].id == rf_items[0].id(), "waking RovingFocus resyncs Tab stop to re-enabled item 0")
+  t2.dispose()
+}
