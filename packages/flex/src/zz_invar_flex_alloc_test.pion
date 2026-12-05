@@ -174,9 +174,9 @@ test "alloc: gaps of items that come and go are the same after the pool grows at
       let it = al_leaf(100.0, 20.0)
       if i == 1 {
         // on its way in from nothing: half there (Style's come_*), its gap half too
-        it.style.come_now = 0.0
-        it.style.come_fill = true
-        it.style.come_k = 0.5
+        it.style.come_mut().come_now = 0.0
+        it.style.come_mut().come_fill = true
+        it.style.come_mut().come_k = 0.5
       }
       c.add(it)
     }

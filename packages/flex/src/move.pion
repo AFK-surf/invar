@@ -197,9 +197,9 @@ fn come_turned(v : Double, far : Double, along : Option[ComeWith]) -> ComeTurn {
 }
 
 ///|
-/// Unified curtain run and member index bound to `self` (stored via `come_turn` to preserve `Style` ABI).
+/// Unified curtain run and member index bound to `self` (stored via `come_turn`).
 pub fn Style::come_curtain(self : Style) -> Option[(CurtainRun, Int)] {
-  match self.come_turn {
+  match self.come_style.come_turn {
     Some(tr) => tr.curtain
     Option::None => Option::None
   }
@@ -210,7 +210,7 @@ pub fn Style::come_curtain(self : Style) -> Option[(CurtainRun, Int)] {
 pub fn Style::set_come_curtain(self : Style, c : Option[(CurtainRun, Int)]) -> Unit {
   match c {
     Some(_) =>
-    self.come_turn = Some(ComeTurn::{
+    self.come_mut().come_turn = Some(ComeTurn::{
       v: 0.0,
       far: 0.0,
       ends: 0.0 / 0.0,
@@ -222,8 +222,8 @@ pub fn Style::set_come_curtain(self : Style, c : Option[(CurtainRun, Int)]) -> U
       curtain: c,
     })
     Option::None =>
-    match self.come_turn {
-      Some(tr) if tr.curtain is Some(_) => self.come_turn = Option::None
+    match self.come_style.come_turn {
+      Some(tr) if tr.curtain is Some(_) => self.come_mut().come_turn = Option::None
       _ => ()
     }
   }
@@ -386,16 +386,16 @@ fn come_turn_along(tr : ComeTurn, along : Option[ComeWith]) -> Bool {
 /// The turn of an item's way (Style's come_*) toward `plan`, kept on it (Style's come_turn) the first time it is asked
 /// for its speed and length and read again after; None where its way is not turned back.
 fn come_style_turn(s : Style, plan : Double, along? : ComeWith) -> Option[ComeTurn] {
-  let v = s.come_v
-  if v == 0.0 || come_toward(s.come_from, v, plan) {
+  let v = s.come_style.come_v
+  if v == 0.0 || come_toward(s.come_style.come_from, v, plan) {
     return Option::None
   }
-  let far = plan - s.come_from
-  match s.come_turn {
+  let far = plan - s.come_style.come_from
+  match s.come_style.come_turn {
     Some(tr) if tr.curtain is Option::None && tr.v == v && tr.far == far && come_turn_along(tr, along) => Some(tr)
     _ => {
       let tr = come_turned(v, far, along)
-      s.come_turn = Some(tr)
+      s.come_mut().come_turn = Some(tr)
       Some(tr)
     }
   }
@@ -703,14 +703,16 @@ pub fn come_group_set(g : ComeGroup) -> Unit {
   }
   if plain.length() + curtains.length() < 2 {
     for m in g.members {
-      m.come_group = Option::None
+      if m.come_style.come_group is Some(_) {
+        m.come_mut().come_group = Option::None
+      }
     }
     for run in curtains {
       run.group = Option::None
       run.ends = run.at + come_way_ms(run.from_total, run.v_total, run.goal_total)
       for m in g.members {
         if m.come_curtain() is Some((r, _)) && physical_equal(r, run) {
-          m.come_ends = run.ends
+          m.come_mut().come_ends = run.ends
         }
       }
     }
@@ -718,8 +720,8 @@ pub fn come_group_set(g : ComeGroup) -> Unit {
   }
   let mut v = 0.0
   for m in plain {
-    let d = m.come_goal - m.come_from
-    v = v + (if d >= 0.0 { m.come_v } else { -m.come_v })
+    let d = m.come_style.come_goal - m.come_style.come_from
+    v = v + (if d >= 0.0 { m.come_style.come_v } else { -m.come_style.come_v })
   }
   for run in curtains {
     let d = run.goal_total - run.from_total
@@ -733,7 +735,7 @@ pub fn come_group_set(g : ComeGroup) -> Unit {
       g.dur = ms
       g.d = 0.0
       for m in plain {
-        g.d = g.d + (m.come_goal - m.come_from).abs()
+        g.d = g.d + (m.come_style.come_goal - m.come_style.come_from).abs()
       }
       for run in curtains {
         g.d = g.d + (run.goal_total - run.from_total).abs()
@@ -743,9 +745,10 @@ pub fn come_group_set(g : ComeGroup) -> Unit {
         run.ends = g.at + ms
       }
       for m in g.members {
-        m.come_group = Some(g)
-        m.come_ends = g.at + ms
-        m.come_plan = m.come_goal
+        let come = m.come_mut()
+        come.come_group = Some(g)
+        come.come_ends = g.at + ms
+        come.come_plan = come.come_goal
       }
       g.set = true
       return
@@ -769,8 +772,8 @@ pub fn come_group_set(g : ComeGroup) -> Unit {
     let mut far = 0.0
     let mut dd = 0.0
     for m in plain {
-      let start = if v < 0.0 { m.come_from + m.come_v * s / v } else { m.come_from }
-      let d = (m.come_goal - start).abs()
+      let start = if v < 0.0 { m.come_style.come_from + m.come_style.come_v * s / v } else { m.come_style.come_from }
+      let d = (m.come_style.come_goal - start).abs()
       far = fmax(far, d)
       dd = dd + d
     }
@@ -817,9 +820,10 @@ pub fn come_group_set(g : ComeGroup) -> Unit {
     run.ends = ends
   }
   for m in g.members {
-    m.come_group = Some(g)
-    m.come_ends = ends
-    m.come_plan = m.come_goal
+    let come = m.come_mut()
+    come.come_group = Some(g)
+    come.come_ends = ends
+    come.come_plan = come.come_goal
   }
   g.set = true
 }
@@ -865,14 +869,14 @@ fn come_group_way_scalar(g : ComeGroup, from : Double, v : Double, goal : Double
 /// Where item `s` of group `g` is `t` ms on from the group's moment, going to `goal` now, and how fast (points a ms):
 /// its share of the group's way.
 fn come_group_way(g : ComeGroup, s : Style, goal : Double, t : Double) -> (Double, Double) {
-  come_group_way_scalar(g, s.come_from, s.come_v, goal, t)
+  come_group_way_scalar(g, s.come_style.come_from, s.come_style.come_v, goal, t)
 }
 
 ///|
 /// What its way's length and turn were said by (Style's come_plan): as tall as it went to then; `goal` where none was.
 fn plan_of(s : Style, goal : Double) -> Double {
-  if known(s.come_plan) {
-    s.come_plan
+  if known(s.come_style.come_plan) {
+    s.come_style.come_plan
   } else {
     goal
   }
@@ -884,62 +888,63 @@ fn plan_of(s : Style, goal : Double) -> Double {
 /// that way the first time it is laid out so, kept from then; NaN once it is there. `come_k` its share of `natural`
 /// (0 … 1), for the gap before it.
 fn come_height(s : Style, natural : Double) -> Double {
+  let come = s.come_mut()
   match s.come_curtain() {
     Some((run, idx)) => {
-      if s.come_now == run.at && run.from_total == 0.0 && run.goal_total > 0.0 && natural > 0.0 {
+      if come.come_now == run.at && run.from_total == 0.0 && run.goal_total > 0.0 && natural > 0.0 {
         run.set_whole(idx, natural)
       }
       let h_nat = if idx >= 0 && idx < run.wholes.length() { run.wholes[idx] } else { natural }
-      let goal = s.come_to * h_nat
-      s.come_goal = goal
-      s.come_whole = natural
-      s.come_ends = run.ends
-      s.come_plan = goal
+      let goal = come.come_to * h_nat
+      come.come_goal = goal
+      come.come_whole = natural
+      come.come_ends = run.ends
+      come.come_plan = goal
       let dur = run.ends - run.at
-      let t = time_gone(s.come_now, run.at)
+      let t = time_gone(come.come_now, run.at)
       if dur <= 0.0 || t >= time_gone(dur, 0.0) {
-        s.come_k = fmax(fmin(s.come_to, 1.0), 0.0)
-        return if s.come_to >= 1.0 { 0.0 / 0.0 } else { 0.0 }
+        come.come_k = fmax(fmin(come.come_to, 1.0), 0.0)
+        return if come.come_to >= 1.0 { 0.0 / 0.0 } else { 0.0 }
       }
       let tall = run.slot_height_on(idx, t)
-      s.come_k = if h_nat > 0.0 { fmax(fmin(tall / h_nat, 1.0), 0.0) } else { s.come_to }
+      come.come_k = if h_nat > 0.0 { fmax(fmin(tall / h_nat, 1.0), 0.0) } else { come.come_to }
       return tall
     }
     Option::None => ()
   }
-  let goal = s.come_to * natural
-  s.come_goal = goal
-  s.come_whole = natural
-  if !known(s.come_ends) {
-    if s.come_v == 0.0 && (goal - s.come_from).abs() < 1.0e-9 {
-      s.come_ends = s.come_at
+  let goal = come.come_to * natural
+  come.come_goal = goal
+  come.come_whole = natural
+  if !known(come.come_ends) {
+    if come.come_v == 0.0 && (goal - come.come_from).abs() < 1.0e-9 {
+      come.come_ends = come.come_at
     } else {
-      s.come_ends = s.come_at + (match (s.come_spec, s.come_group) {
+      come.come_ends = come.come_at + (match (come.come_spec, come.come_group) {
         (Some((ms, _)), g) if !(g is Some(g) && g.set) => ms
         _ =>
         match come_style_turn(s, goal) {
           Some(tr) => tr.t1 + tr.dur
-          Option::None => come_way_ms(s.come_from, s.come_v, goal)
+          Option::None => come_way_ms(come.come_from, come.come_v, goal)
         }
       })
     }
-    s.come_plan = goal
+    come.come_plan = goal
   }
-  let dur = s.come_ends - s.come_at
-  let t = time_gone(s.come_now, s.come_at)
+  let dur = come.come_ends - come.come_at
+  let t = time_gone(come.come_now, come.come_at)
   if dur <= 0.0 || t >= time_gone(dur, 0.0) {
-    s.come_k = fmax(fmin(s.come_to, 1.0), 0.0)
-    return if s.come_to >= 1.0 { 0.0 / 0.0 } else { goal }
+    come.come_k = fmax(fmin(come.come_to, 1.0), 0.0)
+    return if come.come_to >= 1.0 { 0.0 / 0.0 } else { goal }
   }
   let tall = come_tall_on(s, goal, t)
   // (holding nothing it is laid out by, closing to nothing from as tall as one before it was (a pick's case that made
   // nothing): its share of that)
-  s.come_k = if natural > 0.0 {
+  come.come_k = if natural > 0.0 {
     fmax(fmin(tall / natural, 1.0), 0.0)
-  } else if s.come_to <= 0.0 && s.come_from > 0.0 {
-    fmax(fmin(tall / s.come_from, 1.0), 0.0)
+  } else if come.come_to <= 0.0 && come.come_from > 0.0 {
+    fmax(fmin(tall / come.come_from, 1.0), 0.0)
   } else {
-    s.come_to
+    come.come_to
   }
   tall
 }
@@ -954,21 +959,21 @@ fn come_tall_on(s : Style, goal : Double, t : Double) -> Double {
     Some((run, idx)) => return run.slot_height_on(idx, t)
     Option::None => ()
   }
-  let said = match (s.come_group, s.come_spec) {
+  let said = match (s.come_style.come_group, s.come_style.come_spec) {
     (Some(g), _) if g.set => g.spec is Some(_)
     (_, Some(_)) => true
     _ => false
   }
-  let (tall, _) = match (s.come_group, s.come_spec) {
+  let (tall, _) = match (s.come_style.come_group, s.come_style.come_spec) {
     (Some(g), _) if g.set => come_group_way(g, s, goal, t)
     (_, Some(spec)) => come_spec_way(s, spec, goal, t)
-    _ => come_way_by(s.come_from, s.come_v, goal, plan_of(s, goal), t, turn?=come_style_turn(s, plan_of(s, goal)))
+    _ => come_way_by(s.come_style.come_from, s.come_style.come_v, goal, plan_of(s, goal), t, turn?=come_style_turn(s, plan_of(s, goal)))
   }
   let tall = fmax(tall, 0.0)
-  let g = s.come_grid
+  let g = s.come_style.come_grid
   if g <= 0.0 || !known(goal) {
     tall
-  } else if goal < s.come_from {
+  } else if goal < s.come_style.come_from {
     fmax((tall * g + 0.000001).floor() / g, goal)
   } else if said {
     // (on a way said (a length and a curve, which comes to its end exactly): toward its rest as the grid puts it up, so
@@ -991,7 +996,7 @@ fn come_spec_way(s : Style, spec : (Double, (Double) -> Double), goal : Double, 
   let dx = 1.0e-4
   let p = curve(x)
   let slope = (curve(fmin(x + dx, 1.0)) - p) / (fmin(x + dx, 1.0) - x) / ms
-  (s.come_from + (goal - s.come_from) * p, (goal - s.come_from) * slope)
+  (s.come_style.come_from + (goal - s.come_style.come_from) * p, (goal - s.come_style.come_from) * slope)
 }
 
 ///|
@@ -1006,33 +1011,33 @@ pub fn come_tall_at(s : Style, natural : Double, at : Double) -> Double {
       let dur = run.ends - run.at
       let t = time_gone(at, run.at)
       if dur <= 0.0 || t >= time_gone(dur, 0.0) {
-        return if s.come_to >= 1.0 { natural } else { 0.0 }
+        return if s.come_style.come_to >= 1.0 { natural } else { 0.0 }
       }
       return run.slot_height_on(idx, t)
     }
     Option::None => ()
   }
-  if !known(s.come_at) || !known(s.come_to) {
+  if !known(s.come_style.come_at) || !known(s.come_style.come_to) {
     return natural
   }
-  let goal = s.come_to * natural
-  let ends = if known(s.come_ends) {
-    s.come_ends
+  let goal = s.come_style.come_to * natural
+  let ends = if known(s.come_style.come_ends) {
+    s.come_style.come_ends
   } else {
-    s.come_at +
-    (match (s.come_spec, s.come_group) {
+    s.come_style.come_at +
+    (match (s.come_style.come_spec, s.come_style.come_group) {
       (Some((ms, _)), g) if !(g is Some(g) && g.set) => ms
       _ =>
       match come_style_turn(s, goal) {
         Some(tr) => tr.t1 + tr.dur
-        Option::None => come_way_ms(s.come_from, s.come_v, goal)
+        Option::None => come_way_ms(s.come_style.come_from, s.come_style.come_v, goal)
       }
     })
   }
-  let dur = ends - s.come_at
-  let t = time_gone(at, s.come_at)
+  let dur = ends - s.come_style.come_at
+  let t = time_gone(at, s.come_style.come_at)
   if dur <= 0.0 || t >= time_gone(dur, 0.0) {
-    return if s.come_to >= 1.0 { natural } else { goal }
+    return if s.come_style.come_to >= 1.0 { natural } else { goal }
   }
   come_tall_on(s, goal, t)
 }
@@ -1044,7 +1049,7 @@ pub fn come_tall_at(s : Style, natural : Double, at : Double) -> Double {
 pub fn come_state(s : Style, at : Double) -> Option[(Double, Double)] {
   match s.come_curtain() {
     Some((run, idx)) => {
-      if !known(s.come_now) || !known(s.come_at) {
+      if !known(s.come_style.come_now) || !known(s.come_style.come_at) {
         return Option::None
       }
       let t = time_gone(at, run.at)
@@ -1057,20 +1062,20 @@ pub fn come_state(s : Style, at : Double) -> Option[(Double, Double)] {
     }
     Option::None => ()
   }
-  if !known(s.come_now) || !known(s.come_at) || !known(s.come_ends) || !known(s.come_goal) {
+  if !known(s.come_style.come_now) || !known(s.come_style.come_at) || !known(s.come_style.come_ends) || !known(s.come_style.come_goal) {
     return Option::None
   }
-  let dur = s.come_ends - s.come_at
-  let t = time_gone(at, s.come_at)
+  let dur = s.come_style.come_ends - s.come_style.come_at
+  let t = time_gone(at, s.come_style.come_at)
   if dur <= 0.0 || t >= time_gone(dur, 0.0) {
-    return Some((s.come_goal, 0.0))
+    return Some((s.come_style.come_goal, 0.0))
   }
-  let (tall, v) = match (s.come_group, s.come_spec) {
-    (Some(g), _) if g.set => come_group_way(g, s, s.come_goal, t)
-    (_, Some(spec)) => come_spec_way(s, spec, s.come_goal, t)
+  let (tall, v) = match (s.come_style.come_group, s.come_style.come_spec) {
+    (Some(g), _) if g.set => come_group_way(g, s, s.come_style.come_goal, t)
+    (_, Some(spec)) => come_spec_way(s, spec, s.come_style.come_goal, t)
     _ => {
-      let plan = plan_of(s, s.come_goal)
-      come_way_by(s.come_from, s.come_v, s.come_goal, plan, t, turn?=come_style_turn(s, plan))
+      let plan = plan_of(s, s.come_style.come_goal)
+      come_way_by(s.come_style.come_from, s.come_style.come_v, s.come_style.come_goal, plan, t, turn?=come_style_turn(s, plan))
     }
   }
   Some((fmax(tall, 0.0), v))

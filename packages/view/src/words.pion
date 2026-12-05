@@ -817,8 +817,8 @@ pub fn View::cuts(self : View, on : Live[Bool], loc~ : String = "") -> View {
     } else {
       // (said not to give way: so, whatever else would have it give way, View::shorter's; nothing of it kept as cut)
       n.motion_mut().shrink_said = Some(0.0)
-      if n.flex.style.cut_least == n.flex.style.cut_least {
-        n.flex.style.cut_least = 0.0 / 0.0
+      if n.flex.style.cut_least() == n.flex.style.cut_least() {
+        n.flex.style.set_cut_least(0.0 / 0.0)
         self.tree.layout_marked_at(self.at)
       }
       self.tree.give_way_applied(self.at)
@@ -859,9 +859,9 @@ fn Tree::cut_applied(self : Tree, at : Int) -> Unit {
   } else {
     0.0 / 0.0
   }
-  let was = n.flex.style.cut_least
+  let was = n.flex.style.cut_least()
   if !(was == least || (was != was && least != least)) {
-    n.flex.style.cut_least = least
+    n.flex.style.set_cut_least(least)
     self.layout_marked_at(at)
   }
   self.structure_row_sync(at)
@@ -897,7 +897,7 @@ fn Tree::cuts_under(self : Tree, at : Int) -> Unit {
 /// would without it. Layout's.
 
 pub fn View::wraps_at_least(self : View, on : Live[Bool], loc~ : String = "") -> View {
-  self.bind(loc=loc, .WrapsLeast, on, .Layout, fn(on) { self.tree.nodes[self.at].flex.style.wrap_least = on })
+  self.bind(loc=loc, .WrapsLeast, on, .Layout, fn(on) { self.tree.nodes[self.at].flex.style.set_wrap_least(on) })
   self
 }
 

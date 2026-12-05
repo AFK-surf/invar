@@ -75,7 +75,7 @@ pub fn Tree::laid_facts(self : Tree, id : NodeId) -> Option[LaidFacts] {
     height_points: st.height_kind() == flex::LEN_PT,
     grow: st.grow,
     shrink: st.shrink,
-    keeps: st.min_held,
+    keeps: st.min_held(),
     min_w: match n.motion.min_w_said {
       Some(Some(w)) => w
       _ => mbt_compat::double_nan()

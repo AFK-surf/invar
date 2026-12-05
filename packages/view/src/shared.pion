@@ -608,7 +608,7 @@ fn Tree::rides_said_way(self : Tree, at : Int) -> Bool {
   let mut p = at
   while p >= 0 {
     let n = self.nodes[p]
-    if n.live && n.coming && (mbt_compat::ordered_map_contains_mapkey(self.come_ways_lead, p) || (n.input.list_key_way && n.flex.style.come_spec is Some(_))) {
+    if n.live && n.coming && (mbt_compat::ordered_map_contains_mapkey(self.come_ways_lead, p) || (n.input.list_key_way && n.flex.style.come_spec() is Some(_))) {
       return true
     }
     // (or a page's list's block on its one way (`flips`, Tree's flip_rows): drawn off where it is laid out as that way
@@ -1516,7 +1516,7 @@ fn Tree::resting_in_clip(self : Tree, at : Int) -> ((Double, Double, Double), (D
           0
         }
       // INVAR-EXT: clip horizontally (way=2) for any active come_across resize as well as along_row slots
-      } else if (m.coming && m.flex.style.come_across) || self.along_row_at(idx) {
+      } else if (m.coming && m.flex.style.come_across()) || self.along_row_at(idx) {
         2
       } else if m.motion.come_open_top {
         3
@@ -3270,7 +3270,7 @@ fn Tree::carried(self : Tree, at : Int, from : (Double, Double, Double, Double),
 ///|
 /// Whether row `p`'s key comes by data in the change committed now (Tree's carried_rows: one carried by a flight).
 fn Tree::carried_row_now(self : Tree, p : Int) -> Bool {
-  mbt_compat::ordered_map_contains_mapkey(self.carried_rows, p) && self.nodes[p].live && self.nodes[p].flex.style.come_at == self.cause_now()
+  mbt_compat::ordered_map_contains_mapkey(self.carried_rows, p) && self.nodes[p].live && self.nodes[p].flex.style.come_at() == self.cause_now()
 }
 
 ///|
@@ -3316,7 +3316,7 @@ fn Tree::feet_carried(self : Tree, slot : Int, cause : Double, way : (Double, (D
   { let __mbt_mit_3290 = mbt_compat::ordered_map_iter_lazy(resized.copy()); while true { match (__mbt_mit_3290.next)() { Some((at, t)) => {
     guard t == cause && self.nodes[at].live && self.nodes[at].coming else { continue }
     let st = self.nodes[at].flex.style
-    guard st.come_at == t else { continue }
+    guard st.come_at() == t else { continue }
     let mut p = at
     while p >= 0 && !feet.contains(p) {
       p = self.nodes[p].parent
@@ -3331,26 +3331,26 @@ fn Tree::feet_carried(self : Tree, slot : Int, cause : Double, way : (Double, (D
     }
     aux.feet_lead.set(at, (cause, lead))
     let m = self.nodes[at]
-    st.come_spec = Some(way)
+    st.come_mut().come_spec = Some(way)
     // (its group's way as well when the group is settled after this (Tree::come_group_settle), as a row's: lead_way)
     self.come_ways_lead.set(at, way)
-    match st.come_group {
+    match st.come_group() {
       Some(g) => {
         g.spec = Some(way)
         if g.set {
           flex::come_group_set(g)
         }
       }
-      Option::None => st.come_ends = st.come_at + way.0
+      Option::None => st.come_mut().come_ends = st.come_at() + way.0
     }
     // INVAR-EXT: invalidate comes_end_flow cache on come_ends update
     self.comes_invalidate()
     // (done at its end as it is now, sooner or later than the Move it was said on)
-    if st.come_ends == st.come_ends {
+    if st.come_ends() == st.come_ends() {
       let v = self.handle(at)
       (m.motion.come_off)()
-      m.motion_mut().come_off = v.at_moment(st.come_ends, fn() { come_done(self, v, m) })
-      self.hand_at_end(st.come_ends)
+      m.motion_mut().come_off = v.at_moment(st.come_ends(), fn() { come_done(self, v, m) })
+      self.hand_at_end(st.come_ends())
     }
     self.marked()
   }, None => break } } }
@@ -3364,17 +3364,17 @@ fn Tree::lead_way(self : Tree, at : Int, way : (Double, (Double) -> Double)) -> 
   let n = self.nodes[at]
   let st = n.flex.style
   n.input_mut().list_key_way = true
-  st.come_spec = Some(way)
+  st.come_mut().come_spec = Some(way)
   self.come_ways_lead.set(at, way)
-  match st.come_group {
+  match st.come_group() {
     Some(g) => {
       g.spec = Some(way)
       if g.set {
         flex::come_group_set(g)
       }
     }
-    Option::None => if st.come_at == st.come_at {
-      st.come_ends = st.come_at + way.0
+    Option::None => if st.come_at() == st.come_at() {
+      st.come_mut().come_ends = st.come_at() + way.0
     }
   }
   // INVAR-EXT: invalidate comes_end_flow cache on lead_way come_ends update

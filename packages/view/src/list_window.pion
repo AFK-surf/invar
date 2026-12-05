@@ -2060,13 +2060,13 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     for w in ways {
       guard w.0.live() is Some(m) else { continue }
       let st = m.flex.style
-      let at = if laying && st.come_now == st.come_now { st.come_now } else { t }
-      if st.come_to >= 1.0 {
+      let at = if laying && st.come_now() == st.come_now() { st.come_now() } else { t }
+      if st.come_to() >= 1.0 {
         // (coming: as tall as its way has it, those under it as much higher than counted as it has still to open)
         match mbt_compat::ordered_map_get_mapkey(laid_at, w.1) {
           Some(i) if i < n => {
             let h = all.h(i)
-            let now = rows_way_on(st, flex::come_tall_at(st, h, at), st.come_to * h, at, g)
+            let now = rows_way_on(st, flex::come_tall_at(st, h, at), st.come_to() * h, at, g)
             froms.push(i + 1)
             lefts.push(h - now)
             own_at.push(i)
@@ -2436,7 +2436,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       let items = if tree.nodes[o.at].slot { tree.column_items(o.at) } else { [o.at] }
       let on_way = mbt_compat::arr_iter(items).any(fn(k) {
         let st = tree.nodes[k].flex.style
-        tree.nodes[k].live && st.come_at == st.come_at && st.come_to == st.come_to
+        tree.nodes[k].live && st.come_at() == st.come_at() && st.come_to() == st.come_to()
       })
       if !on_way {
         h.v = h.v + tree.measured_height_of(tree.nodes[o.at].flex, tree.nodes[o.at].flex.width)
@@ -2454,12 +2454,12 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
         let st = m.flex.style
         // (how tall it comes to whole: what its way went to as it was last laid out, coming; measured, it is as tall as
         // its way had it then, never laid out yet as tall as it comes to)
-        let whole = if st.come_goal == st.come_goal && st.come_to > 0.0 {
-          st.come_goal / st.come_to
+        let whole = if st.come_goal() == st.come_goal() && st.come_to() > 0.0 {
+          st.come_goal() / st.come_to()
         } else {
           tree.measured_height_of(m.flex, if m.flex.width > 0.0 { m.flex.width } else { wide })
         }
-        let at = if laying && st.come_now == st.come_now { st.come_now } else { t }
+        let at = if laying && st.come_now() == st.come_now() { st.come_now() } else { t }
         h.v = h.v + flex::come_tall_at(st, whole, at)
       }
     }
@@ -2475,12 +2475,12 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     mbt_compat::arr_append(set_off, self.tree.list_inner_at(held_node.v, cause))
     for w in set_off {
       match w.live() {
-        Some(n) if (n.coming || !coming) && n.flex.style.come_at == cause && n.flex.style.come_ends == n.flex.style.come_ends => end = dmax(end, n.flex.style.come_ends)
+        Some(n) if (n.coming || !coming) && n.flex.style.come_at() == cause && n.flex.style.come_ends() == n.flex.style.come_ends() => end = dmax(end, n.flex.style.come_ends())
         // (on a way its page said, its end not laid out yet: that way's length from the cause, scrolls_window's
         // `comes_way`, longer than a Move may be)
         // (on a way its page said, its end not laid out yet: that way's length from the cause, scrolls_window's
         // `comes_way`, longer than a Move may be)
-        Some(n) if n.coming && n.flex.style.come_at == cause && n.flex.style.come_spec is Some((ms, _)) =>
+        Some(n) if n.coming && n.flex.style.come_at() == cause && n.flex.style.come_spec() is Some((ms, _)) =>
         end = dmax(end, cause + ms)
         _ => ()
       }
@@ -3028,11 +3028,11 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
           let t = self.tree.logic_said()
           // (the keys on their way in, not at its end then: not drawn whole till it, list_sight.mbt)
           let coming = mbt_compat::arr_filter_map(ways, fn(w) {
-            guard w.0.live() is Some(m) && m.coming && m.flex.style.come_to >= 1.0 && mbt_compat::ordered_map_get_mapkey(laid_at, w.1) is Some(q) else {
+            guard w.0.live() is Some(m) && m.coming && m.flex.style.come_to() >= 1.0 && mbt_compat::ordered_map_get_mapkey(laid_at, w.1) is Some(q) else {
               return None
             }
             let st = m.flex.style
-            let ends = if st.come_ends == st.come_ends { st.come_ends } else { st.come_at + flex::move_most_ms }
+            let ends = if st.come_ends() == st.come_ends() { st.come_ends() } else { st.come_at() + flex::move_most_ms }
             if ends > t { Some(q) } else { None }
           })
           // (`flips`: those come by its way, till it ends, and those come by a change not set out yet)
@@ -4918,18 +4918,19 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
                 guard r is (Some(row), Some(h)) &&
                 row.live() is Some(m) &&
                 m.coming &&
-                m.flex.style.come_at == cause else {
+                m.flex.style.come_at() == cause else {
                   continue
                 }
                 let st = m.flex.style
                 let from = dmax(dmin(h, given), 0.0)
                 given = given - from
-                guard from > st.come_from + 0.001 else { continue }
-                st.come_from = from
-                st.come_v = 0.0
-                st.come_goal = h * st.come_to
-                st.come_plan = st.come_goal
-                match st.come_group {
+                guard from > st.come_from() + 0.001 else { continue }
+                let come = st.come_mut()
+                come.come_from = from
+                come.come_v = 0.0
+                come.come_goal = h * come.come_to
+                come.come_plan = come.come_goal
+                match st.come_group() {
                   // (in the one way it was said in, set already: that way's plan made again from there, below)
                   // (in the one way it was said in, set already: that way's plan made again from there, below)
                   Some(g) if g.set && g.members.length() > 1 => {
@@ -4951,19 +4952,19 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
                   // (alone: its own way from there)
                   _ => {
                     (m.motion.come_off)()
-                    st.come_group = None
+                    st.come_mut().come_group = None
                     // (on a way its page said: that way's length still, from where it now sets out; else a Move's)
-                    st.come_ends = match st.come_spec {
-                      Some((ms, _)) if ms > 0.0 => st.come_at + ms
+                    st.come_mut().come_ends = match st.come_spec() {
+                      Some((ms, _)) if ms > 0.0 => st.come_at() + ms
                       _ => cause + flex::come_way_ms(from, 0.0, h)
                     }
                     // INVAR-EXT: invalidate comes_end_flow cache on come_ends update
                     tree.comes_invalidate()
-                    if st.come_ends <= cause + 0.001 {
+                    if st.come_ends() <= cause + 0.001 {
                       come_done(tree, row, m)
                     } else {
-                      m.motion_mut().come_off = row.at_moment(st.come_ends, fn() { come_done(tree, row, m) })
-                      tree.hand_at_end(st.come_ends)
+                      m.motion_mut().come_off = row.at_moment(st.come_ends(), fn() { come_done(tree, row, m) })
+                      tree.hand_at_end(st.come_ends())
                     }
                   }
                 }
@@ -4983,7 +4984,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
                   let at = mbt_compat::opt_unwrap(below.pop())
                   for kid in tree.nodes[at].kids() {
                     let n = tree.nodes[kid]
-                    if n.live && n.coming && n.flex.style.come_group is Some(o) {
+                    if n.live && n.coming && n.flex.style.come_group() is Some(o) {
                       let mut in_groups = false
                       for let mut gi = 0; gi < groups.length(); gi = gi + 1 {
                         if physical_equal(groups[gi], o) {
@@ -5013,17 +5014,17 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
                   tree.comes_invalidate()
                   for w in ways {
                     guard w.live() is Some(m) &&
-                    m.flex.style.come_group is Some(o) &&
+                    m.flex.style.come_group() is Some(o) &&
                     physical_equal(o, g) else {
                       continue
                     }
                     let st = m.flex.style
-                    if st.come_to >= 1.0 {
+                    if st.come_to() >= 1.0 {
                       (m.motion.come_off)()
-                      m.motion_mut().come_off = w.at_moment(st.come_ends, fn() { come_done(tree, w, m) })
-                      tree.hand_at_end(st.come_ends)
+                      m.motion_mut().come_off = w.at_moment(st.come_ends(), fn() { come_done(tree, w, m) })
+                      tree.hand_at_end(st.come_ends())
                     } else if m.left_at >= 0.0 {
-                      m.set_span(dmax(st.come_ends - m.left_at, 0.0))
+                      m.set_span(dmax(st.come_ends() - m.left_at, 0.0))
                     }
                     tree.layout_marked_at(w.at)
                   }
@@ -5045,8 +5046,8 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
           (Some(m), Some(h)) => {
             took_room.remove(k)
             let st = m.flex.style
-            if m.coming && h < r - 0.001 && st.come_from > h {
-              st.come_from = h
+            if m.coming && h < r - 0.001 && st.come_from() > h {
+              st.come_mut().come_from = h
               self.tree.layout_marked_at(row.at)
             }
           }
@@ -5277,10 +5278,10 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
   // View::comes waits for it; one never set off (its column's motion reduced, the tree not drawn yet) has no moment)
   let way_ends = fn(n : Node) {
     let st = n.flex.style
-    if st.come_ends == st.come_ends {
-      st.come_ends
+    if st.come_ends() == st.come_ends() {
+      st.come_ends()
     } else {
-      st.come_at + flex::move_most_ms
+      st.come_at() + flex::move_most_ms
     }
   }
   // (a key coming or going by data on its way drawn by how much of its block shows, as an old list's row coming or
@@ -5304,17 +5305,17 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     laid.get() |> ignore
     guard v.live() is Some(m) && m.coming else { return 1.0 }
     let st = m.flex.style
-    let ends = st.come_ends
+    let ends = st.come_ends()
     let g = self.tree.rows_grid_now()
-    let whole = rows_slot_on(dmax(st.come_from, if st.come_goal == st.come_goal { st.come_goal } else { 0.0 }), g)
-    guard ends == ends && whole > 0.0 else { return if st.come_from > 0.0 { 1.0 } else { 0.0 } }
+    let whole = rows_slot_on(dmax(st.come_from(), if st.come_goal() == st.come_goal() { st.come_goal() } else { 0.0 }), g)
+    guard ends == ends && whole > 0.0 else { return if st.come_from() > 0.0 { 1.0 } else { 0.0 } }
     let t = v.drawn_while(fn(now) { now < ends })
     let at = if t == mbt_compat::double_inf() { ends } else { t }
     let shown = match flex::come_state(st, at) {
       Some((h, _)) => h
       Option::None => whole
     }
-    dmin(rows_way_on(st, shown, st.come_goal, at, g) / whole, 1.0)
+    dmin(rows_way_on(st, shown, st.come_goal(), at, g) / whole, 1.0)
   }
   let curtain_slot_h_and_whole = fn(v : View) -> (Double, Double) {
     laid.get() |> ignore
@@ -5325,7 +5326,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
         let ends = run.ends
         let whole = if idx >= 0 && idx < run.wholes.length() { run.wholes[idx] } else { 0.0 }
         guard ends == ends && whole > 0.0 else {
-          return (if st.come_to >= 1.0 { whole } else { 0.0 }, whole)
+          return (if st.come_to() >= 1.0 { whole } else { 0.0 }, whole)
         }
         let t = v.drawn_while(fn(now) { now < ends })
         let at = if t == mbt_compat::double_inf() { ends } else { t }
@@ -5613,9 +5614,9 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       for w in ways {
         if w.0.live() is Some(m) && m.coming {
           let st = m.flex.style
-          let ends = if st.come_ends == st.come_ends { st.come_ends } else { st.come_at + flex::move_most_ms }
-          if ends > t - 1.0 && st.come_at > latest {
-            latest = st.come_at
+          let ends = if st.come_ends() == st.come_ends() { st.come_ends() } else { st.come_at() + flex::move_most_ms }
+          if ends > t - 1.0 && st.come_at() > latest {
+            latest = st.come_at()
           }
         }
       }
@@ -5628,7 +5629,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       let mut any_come = false
       for w in ways {
         if w.0.live() is Some(m) && m.coming {
-          if m.flex.style.come_to <= 0.0 {
+          if m.flex.style.come_to() <= 0.0 {
             any_gone = true
           } else {
             any_come = true
@@ -5662,7 +5663,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
         match sv.live() {
           Some(m) if m.coming => {
             let st = m.flex.style
-            let is_new = st.come_from == 0.0 && st.come_to >= 1.0
+            let is_new = st.come_from() == 0.0 && st.come_to() >= 1.0
             let h = m.flex.height
             let shown_h = self.tree.along_now(sv.at, t)
             (is_new, h > 0.0 && shown_h < 0.5 * h)
@@ -6637,7 +6638,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     let mut end = fade_end_with_flip(went, flips, flip_way.untracked())
     for w in ways {
       if w.1 == k && w.0.live() is Some(m) && m.coming {
-        let e = m.flex.style.come_ends
+        let e = m.flex.style.come_ends()
         if e == e && e > end {
           end = e
         }

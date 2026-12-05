@@ -54,7 +54,7 @@ pub fn View::resizes(self : View, spec? : (Double, (Double) -> Double), foot? : 
   // (its way and its foot said with it: told outside a change, what comes is measured and its end fixed in
   // View::comes itself)
   guard self.comes(self, from, 1.0, spec?=spec, foot=foot, uncut=uncut, open_top=open_top, across=across) else { return self }
-  let at = st.come_at
+  let at = st.come_at()
   // (in a page's list's foot on no way said: what a flight that carries a key in at this moment rises by, if one does
   // (Tree::feet_carried); those of another moment forgotten as one is said)
   if !across && foot && spec is Option::None && tree.list_of(self.at) != self.at {
@@ -69,8 +69,8 @@ pub fn View::resizes(self : View, spec? : (Double, (Double) -> Double), foot? : 
   // come out as tall as it was, from rest, nothing of it goes)
   signals::after_flush(fn() {
     signals::after_flush(fn() {
-      guard self.live() is Some(m) && m.coming && st.come_at == at else { return }
-      if st.come_v == 0.0 && st.come_goal == st.come_goal && (st.come_goal - st.come_from).abs() < 1.0e-9 {
+      guard self.live() is Some(m) && m.coming && st.come_at() == at else { return }
+      if st.come_v() == 0.0 && st.come_goal() == st.come_goal() && (st.come_goal() - st.come_from()).abs() < 1.0e-9 {
         (m.motion.come_off)()
         come_done(tree, self, m)
       }
@@ -198,7 +198,7 @@ fn Tree::placed_told(self : Tree, at : Int) -> Unit {
 pub fn Tree::holds_to_foot(self : Tree, id : NodeId) -> Bool {
   guard self.alive_id(id) else { return false }
   let n = self.nodes[id.at]
-  n.coming && n.flex.style.come_foot
+  n.coming && n.flex.style.come_foot()
 }
 
 ///|
@@ -283,8 +283,8 @@ pub fn View::come_share_of(self : View, item : View) -> Double {
     return 1.0
   }
   let st = m.flex.style
-  let whole = st.come_whole
-  let ends = st.come_ends
+  let whole = st.come_whole()
+  let ends = st.come_ends()
   if whole != whole || ends != ends {
     return 0.0
   }
@@ -308,8 +308,8 @@ pub fn View::come_share_of(self : View, item : View) -> Double {
   if !found || it.flex.height <= 0.5 {
     return 1.0
   }
-  let hi = dmax(whole, st.come_from)
-  let lo = dmin(whole, st.come_from)
+  let hi = dmax(whole, st.come_from())
+  let lo = dmin(whole, st.come_from())
   if rel_y + it.flex.height <= lo + 0.5 {
     return 1.0
   }

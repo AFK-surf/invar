@@ -1,5 +1,15 @@
 // The benchmark document of zz_invar_flex_bench.pion is the size and shape its benches say.
 
+fn dashboard_defaults(n : Node) -> Bool {
+  if !physical_equal(n.style.come_style, no_come_style) || !physical_equal(n.style.extra_dims, no_extra_dims) {
+    return false
+  }
+  for c in n.children {
+    if !dashboard_defaults(c) { return false }
+  }
+  true
+}
+
 test "bench document is ~42k nodes and lays out" {
   let root = bench_doc(3000)
   let mut count = 0
@@ -16,7 +26,9 @@ test "bench document is ~42k nodes and lays out" {
     }
   }
   debug_assert(count == 42002, "node count")
+  debug_assert(dashboard_defaults(root), "all styles share their defaults after build")
   compute(root, width=1280.0, height=800.0)
+  debug_assert(dashboard_defaults(root), "all styles share their defaults after layout")
   let line = root.children[0].children[10]
   debug_assert(line.width == 1280.0, "line spans the scroller")
   debug_assert(line.height > 17.0, "line holds its words")

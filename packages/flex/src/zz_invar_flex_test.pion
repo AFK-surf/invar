@@ -412,7 +412,7 @@ test "flex 28: NoWrap column with rows_grid=1.0 skips pre-pass reuse and matches
     col.style.direction = FlexDirection::Column
     col.style.wrap = FlexWrap::NoWrap
     col.style.set_width(pt(100.0))
-    col.style.rows_grid = 1.0
+    col.style.set_rows_grid(1.0)
 
     let c1 = Node::new()
     c1.style.set_height(pt(20.0))

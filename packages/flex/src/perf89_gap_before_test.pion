@@ -23,7 +23,7 @@ test "perf89: Pool.gap_before reuse matches exact gaps across growing, shrinking
     let k = Node::new()
     k.style.set_height(Dim::Pt(10.0))
     if i == 2 {
-      k.style.come_k = 0.5
+      k.style.come_mut().come_k = 0.5
     }
     root1.add(k)
     kids1.push(k)
@@ -49,7 +49,7 @@ test "perf89: Pool.gap_before reuse matches exact gaps across growing, shrinking
     let k = Node::new()
     k.style.set_height(Dim::Pt(12.0))
     if i == 1 {
-      k.style.come_k = 0.75
+      k.style.come_mut().come_k = 0.75
     }
     root2.add(k)
     kids2.push(k)
@@ -72,7 +72,7 @@ test "perf89: Pool.gap_before reuse matches exact gaps across growing, shrinking
     let k = Node::new()
     k.style.set_height(Dim::Pt(10.0))
     if i == 7 {
-      k.style.come_k = 0.25
+      k.style.come_mut().come_k = 0.25
     }
     root3.add(k)
     kids3.push(k)
