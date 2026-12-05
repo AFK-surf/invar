@@ -1,0 +1,59 @@
+import "signals"
+
+test "view fits row keeps droppable sibling across along_row show entry and exit" {
+  let show_badge = signals::signal(false)
+  let mut drop_v : Option[View] = Option::None
+  let mut pill_v : Option[View] = Option::None
+  let t = Tree::new(fn(root : View) {
+    root.width(.Is(Some(390.0))).height(.Is(Some(44.0))).row(.Is(true)).fits(.Is(true)).gap(.Is(8.0)) |> ignore
+    let pill = root.box(fn(p) {
+      p.row(.Is(true)).fits(.Is(true)).padding(.Is((4.0, 4.0, 4.0, 4.0))).gap(.Is(4.0)) |> ignore
+      p.box(fn(b) { b.width(.Is(Some(56.0))).height(.Is(Some(34.0))).shrink(.Is(0.0)) |> ignore }) |> ignore
+      let d = p.box(fn(b) { b.width(.Is(Some(56.0))).height(.Is(Some(34.0))).shrink(.Is(0.0)).drops(.Is(2)) |> ignore })
+      drop_v = Some(d)
+      p.show(along_row=true, fn() { show_badge.get() }, fn(k) {
+        k.width(.Is(Some(34.0))).height(.Is(Some(34.0))).shrink(.Is(0.0)) |> ignore
+      })
+    })
+    pill_v = Some(pill)
+    root.box(fn(sp) { sp.grow(.Is(1.0)) |> ignore }) |> ignore
+    root.box(fn(end) { end.width(.Is(Some(100.0))).height(.Is(Some(34.0))).shrink(.Is(0.0)) |> ignore }) |> ignore
+  })
+  let _ = t.frame(390.0, 44.0, now=0.0)
+  let pv = match pill_v { Some(v) => v, Option::None => panic("missing pill") }
+  let dv = match drop_v { Some(v) => v, Option::None => panic("missing drop") }
+  let w_rest = pv.placed_window_now().2
+  if (w_rest - 124.0).abs() > 0.5 {
+    panic("rest pill width expected 124, got " + w_rest.to_string())
+  }
+  t.event(10.0, fn() { show_badge.set(true) })
+  let mut max_w = w_rest
+  for step in 0..<35 {
+    let at = 10.0 + step.to_double() * 16.0
+    let _ = t.frame(390.0, 44.0, now=at)
+    let dw = dv.placed_window_now().2
+    if dw < 55.0 {
+      panic("droppable sibling flickered out during along_row entry at t=" + at.to_string() + " w=" + dw.to_string())
+    }
+    let pw = pv.placed_window_now().2
+    if pw > max_w {
+      max_w = pw
+    }
+  }
+  if (max_w - 162.0).abs() > 0.5 {
+    panic("expanded pill width expected 162, got " + max_w.to_string())
+  }
+  t.event(600.0, fn() { show_badge.set(false) })
+  for step in 0..<35 {
+    let at = 600.0 + step.to_double() * 16.0
+    let _ = t.frame(390.0, 44.0, now=at)
+    let dw = dv.placed_window_now().2
+    if dw < 55.0 {
+      panic("droppable sibling flickered out during along_row exit at t=" + at.to_string() + " w=" + dw.to_string())
+    }
+  }
+  let w_after = pv.placed_window_now().2
+  if (w_after - 124.0).abs() > 0.5 {
+    panic("collapsed pill width expected 124, got " + w_after.to_string())
+  }
+}

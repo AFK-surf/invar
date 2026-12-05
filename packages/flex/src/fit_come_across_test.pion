@@ -1,0 +1,421 @@
+// Regression tests for `fits` (`fit_flow`, `fit_line`, `fit_least_held`, `kept_of`) with `come_across` children:
+// - Fixed-width, explicit-basis, auto-width, `one_of`, and nested `fits` rows animating along a row.
+// - Horizontal gap scaling (`come_k` when `come_fill == true`, full gap when `come_fill == false`).
+// - Single-engine cache reuse (leaf measured once even under 7-level nested animations) and read-only
+//   `come_peek` isolation (never mutating `come_turn` or `CurtainRun::turn` while ordinary layout keeps sharing).
+
+fn fca_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("fit_come_across_test: " + msg)
+  }
+}
+
+fn fca_near(a : Double, b : Double) -> Bool {
+  (a - b).abs() < 0.05
+}
+
+fn fca_row(width : Double, fits : Bool) -> Node {
+  let n = Node::new()
+  n.style.direction = FlexDirection::Row
+  n.style.fits = fits
+  if width >= 0.0 {
+    n.style.set_width(Dim::Pt(width))
+  }
+  n.style.set_height(Dim::Pt(32.0))
+  n
+}
+
+fn fca_kid(n : Node, w : Double, drop : Int) -> Node {
+  let k = Node::new()
+  k.style.shrink = 0.0
+  k.style.drop = drop
+  k.style.set_width(Dim::Pt(w))
+  k.style.set_height(Dim::Pt(32.0))
+  n.add(k)
+  k
+}
+
+fn fca_anim_across(n : Node, from : Double, to : Double, now : Double, fill : Bool) -> Unit {
+  let c = n.style.come_mut()
+  c.come_from = from
+  c.come_to = to
+  c.come_v = 0.0
+  c.come_at = 0.0
+  c.come_now = now
+  c.come_ends = 0.0 / 0.0
+  c.come_plan = 0.0 / 0.0
+  c.come_goal = 0.0 / 0.0
+  c.come_whole = 0.0 / 0.0
+  c.come_k = 1.0
+  c.come_spec = Some((200.0, fn(u) { u }))
+  c.come_across = true
+  c.come_fill = fill
+}
+
+test "fit_come_across: nested fits pill keeps droppable sibling across fixed-width entry and exit" {
+  // Entry: badge animates 0 -> 34pt (come_fill = true) inside a fits pill inside a 390pt fits bar.
+  for now in [0.0, 20.0, 50.0, 100.0, 150.0, 190.0, 200.0] {
+    let bar = Node::new()
+    bar.style.direction = FlexDirection::Row
+    bar.style.fits = true
+    bar.style.set_width(Dim::Pt(390.0))
+    bar.style.set_height(Dim::Pt(44.0))
+    bar.style.set_gap_col(Dim::Pt(8.0))
+
+    let pill = Node::new()
+    pill.style.direction = FlexDirection::Row
+    pill.style.fits = true
+    pill.style.set_padding(Dim::Pt(4.0))
+    pill.style.set_gap_col(Dim::Pt(4.0))
+
+    let primary = fca_kid(pill, 56.0, 0)
+    let secondary = fca_kid(pill, 56.0, 2)
+    let badge = fca_kid(pill, 34.0, 0)
+    fca_anim_across(badge, 0.0, 1.0, now, true)
+
+    let spacer = Node::new()
+    spacer.style.grow = 1.0
+    let end_pill = Node::new()
+    end_pill.style.set_width(Dim::Pt(100.0))
+    end_pill.style.set_height(Dim::Pt(34.0))
+    end_pill.style.shrink = 0.0
+
+    bar.add(pill)
+    bar.add(spacer)
+    bar.add(end_pill)
+    compute(bar, round=false)
+
+    fca_check(!primary.left_out() && !secondary.left_out() && !badge.left_out(), "entry kept at now=" + now.to_string())
+    let expected_pill_w = 8.0 + 56.0 + 4.0 + 56.0 + 4.0 * badge.style.come_style.come_k + badge.width
+    fca_check(fca_near(pill.width, expected_pill_w), "entry pill w=" + pill.width.to_string() + " exp=" + expected_pill_w.to_string())
+  }
+
+  // Exit: badge animates 34pt -> 0pt (come_fill = true) inside a tight 184pt bar (secondary stays once badge shrinks).
+  for now in [0.0, 100.0, 150.0, 200.0] {
+    let bar = fca_row(140.0, true)
+    bar.style.set_gap_col(Dim::Pt(4.0))
+    let _ = fca_kid(bar, 50.0, 0)
+    let badge = fca_kid(bar, 40.0, 0)
+    fca_anim_across(badge, 40.0, 0.0, now, true)
+    let tail = fca_kid(bar, 60.0, 1)
+    compute(bar, round=false)
+    let want_kept = now >= 100.0
+    fca_check(!tail.left_out() == want_kept, "exit now=" + now.to_string() + " tail_out=" + tail.left_out().to_string())
+  }
+}
+
+test "fit_come_across: tight bar keeps droppable sibling during early entry and drops only once animated width+gap exceeds room" {
+  // Room 100pt, gap 10pt: primary(40) + badge(0->40, fill=true) + sibling(40, drop=1).
+  // Total = 40 + 10*k + 40*k + 10 + 40 = 90 + 50*k; overflows 100pt only when k > 0.2 (now > 40ms).
+  for now in [0.0, 20.0, 40.0, 60.0, 100.0, 200.0] {
+    let bar = fca_row(100.0, true)
+    bar.style.set_gap_col(Dim::Pt(10.0))
+    let _ = fca_kid(bar, 40.0, 0)
+    let badge = fca_kid(bar, 40.0, 0)
+    fca_anim_across(badge, 0.0, 1.0, now, true)
+    let sib = fca_kid(bar, 40.0, 1)
+    compute(bar, round=false)
+    let should_keep = now <= 40.0
+    fca_check(!sib.left_out() == should_keep, "tight entry now=" + now.to_string() + " sib_out=" + sib.left_out().to_string())
+  }
+}
+
+test "fit_come_across: come_fill=false keeps full gap in fits budget" {
+  // Room 105pt, gap 10pt: primary(40) + badge(0->40, fill=false @ 50ms -> 10pt) + sib(40, drop=1).
+  // Full gaps = 20pt -> 40 + 10 + 40 + 20 = 110 > 105 -> must drop sib!
+  let bar = fca_row(105.0, true)
+  bar.style.set_gap_col(Dim::Pt(10.0))
+  let _ = fca_kid(bar, 40.0, 0)
+  let badge = fca_kid(bar, 40.0, 0)
+  fca_anim_across(badge, 0.0, 1.0, 50.0, false)
+  let sib = fca_kid(bar, 40.0, 1)
+  compute(bar, round=false)
+  fca_check(sib.left_out(), "come_fill=false must keep full gap and drop sib")
+}
+
+test "fit_come_across: animated fit row in fit_line keeps allocated width" {
+  let bar = fca_row(80.0, false)
+  let pill = fca_row(-1.0, true)
+  let _ = fca_kid(pill, 100.0, 0)
+  fca_anim_across(pill, 0.0, 1.0, 100.0, true)
+  bar.add(pill)
+  let tail = fca_kid(bar, 50.0, 0)
+  tail.style.shrink = 1.0
+  compute(bar, round=false)
+  fca_check(fca_near(pill.width, 50.0) && fca_near(tail.width, 30.0), "pill=" + pill.width.to_string() + " tail=" + tail.width.to_string())
+}
+
+test "fit_come_across: nested aspect ratio inside auto come_across container resolves with real cross height" {
+  let bar = fca_row(200.0, true)
+  let slot = Node::new()
+  slot.style.direction = FlexDirection::Row
+  slot.style.shrink = 1.0
+  let badge = Node::new()
+  badge.style.aspect = 2.0
+  badge.style.shrink = 1.0
+  fca_anim_across(slot, 0.0, 1.0, 0.0, true)
+  fca_anim_across(badge, 0.0, 1.0, 0.0, true)
+  slot.add(badge)
+  bar.add(slot)
+  let _ = fca_kid(bar, 20.0, 1)
+  let mut path = ""
+  for now in [0.0, 100.0, 200.0] {
+    bar.dirty = true
+    slot.dirty = true
+    badge.dirty = true
+    slot.style.come_mut().come_now = now
+    badge.style.come_mut().come_now = now
+    compute(bar, round=false, reuse=true)
+    path = path + "/" + badge.width.to_string()
+  }
+  fca_check(path == "/0/32/64", "aspect path=" + path + " ends=" + badge.style.come_style.come_ends.to_string())
+
+  // Same with non-zero parent gap (forces fit_flow to measure slot directly via real size_node with kc=32).
+  let bar2 = fca_row(200.0, true)
+  bar2.style.set_gap_col(Dim::Pt(12.0))
+  let slot2 = Node::new()
+  slot2.style.direction = FlexDirection::Row
+  slot2.style.shrink = 1.0
+  let badge2 = Node::new()
+  badge2.style.aspect = 2.0
+  badge2.style.shrink = 1.0
+  fca_anim_across(slot2, 0.0, 1.0, 0.0, true)
+  fca_anim_across(badge2, 0.0, 1.0, 0.0, true)
+  slot2.add(badge2)
+  bar2.add(slot2)
+  let _ = fca_kid(bar2, 20.0, 1)
+  let mut path2 = ""
+  for now in [0.0, 100.0, 200.0] {
+    bar2.dirty = true
+    slot2.dirty = true
+    badge2.dirty = true
+    slot2.style.come_mut().come_now = now
+    badge2.style.come_mut().come_now = now
+    compute(bar2, round=false, reuse=true)
+    path2 = path2 + "/" + badge2.width.to_string()
+  }
+  fca_check(path2 == "/0/32/64", "aspect(gap=12) path=" + path2)
+}
+
+test "fit_come_across: fits row explicit animated basis (shrink=0) drops sibling when animated basis overflows and matches rest frame" {
+  let bar = fca_row(60.0, true)
+  let pill = fca_row(-1.0, true)
+  pill.style.set_basis(Dim::Pt(100.0))
+  let _ = fca_kid(pill, 20.0, 0)
+  fca_anim_across(pill, 0.0, 1.0, 100.0, true)
+  bar.add(pill)
+  let tail = fca_kid(bar, 20.0, 1)
+  compute(bar, round=false)
+  fca_check(tail.left_out(), "midflight pill=" + pill.width.to_string() + " tail_out=" + tail.left_out().to_string())
+
+  // Final frame (now=200ms) and resting frame (come_now=undef) must agree identically.
+  pill.style.come_mut().come_now = 200.0
+  bar.dirty = true
+  pill.dirty = true
+  compute(bar, round=false, reuse=true)
+  let final_out = tail.left_out()
+  pill.style.come_mut().come_now = undef
+  bar.dirty = true
+  pill.dirty = true
+  compute(bar, round=false, reuse=true)
+  fca_check(final_out && tail.left_out(), "final_out=" + final_out.to_string() + " rest_out=" + tail.left_out().to_string())
+}
+
+test "fit_come_across: cold fit and reused boundary frames use nested child current gap" {
+  let root = fca_row(135.0, true)
+  let holder = fca_row(-1.0, false)
+  holder.style.set_gap_col(Dim::Pt(20.0))
+  let _ = fca_kid(holder, 40.0, 0)
+  let badge = fca_kid(holder, 40.0, 0)
+  fca_anim_across(badge, 0.0, 1.0, 100.0, true)
+  fca_anim_across(holder, 0.0, 1.0, 100.0, true)
+  root.add(holder)
+  let sibling = fca_kid(root, 100.0, 1)
+  compute(root, round=false)
+  fca_check(!sibling.left_out() && fca_near(holder.width, 35.0), "cold holder=" + holder.width.to_string() + " out=" + sibling.left_out().to_string())
+
+  let root2 = fca_row(134.0, true)
+  let holder2 = fca_row(-1.0, false)
+  holder2.style.set_gap_col(Dim::Pt(20.0))
+  let _ = fca_kid(holder2, 40.0, 0)
+  let badge2 = fca_kid(holder2, 40.0, 0)
+  fca_anim_across(badge2, 0.0, 1.0, 0.0, true)
+  fca_anim_across(holder2, 0.0, 1.0, 0.0, true)
+  root2.add(holder2)
+  let sibling2 = fca_kid(root2, 100.0, 1)
+  let mut path = ""
+  let mut geometry = true
+  for now in [0.0, 50.0, 100.0, 110.0, 200.0] {
+    root2.dirty = true
+    holder2.dirty = true
+    badge2.dirty = true
+    holder2.style.come_mut().come_now = now
+    badge2.style.come_mut().come_now = now
+    compute(root2, round=false, reuse=true)
+    let want = (now / 200.0) * (40.0 + 60.0 * (now / 200.0))
+    geometry = geometry && fca_near(want, holder2.width)
+    path = path + "/" + sibling2.left_out().to_string()
+  }
+  fca_check(geometry && path == "/false/false/true/true/true", "boundary path=" + path)
+}
+
+test "fit_come_across: static and animated basis sub-rows retain global drop priority" {
+  // Static basis with shrink=1
+  let root0 = fca_row(85.0, true)
+  let holder0 = fca_row(-1.0, true)
+  holder0.style.set_basis(Dim::Pt(80.0))
+  holder0.style.shrink = 1.0
+  let _ = fca_kid(holder0, 20.0, 0)
+  let high0 = fca_kid(holder0, 60.0, 2)
+  root0.add(holder0)
+  let low0 = fca_kid(root0, 40.0, 1)
+  compute(root0, round=false)
+  fca_check(!high0.left_out() && low0.left_out(), "static basis priority")
+
+  // Animated 0->80pt final frame matches resting frame
+  let root = fca_row(85.0, true)
+  let holder = fca_row(-1.0, true)
+  holder.style.set_basis(Dim::Pt(80.0))
+  holder.style.shrink = 1.0
+  let _ = fca_kid(holder, 20.0, 0)
+  let high = fca_kid(holder, 60.0, 2)
+  root.add(holder)
+  let low = fca_kid(root, 40.0, 1)
+  fca_anim_across(holder, 0.0, 1.0, 200.0, true)
+  compute(root, round=false, reuse=true)
+  let before = holder.width.to_string() + "/" + high.left_out().to_string() + "/" + low.left_out().to_string()
+  holder.style.come_mut().come_now = undef
+  root.dirty = true
+  holder.dirty = true
+  compute(root, round=false, reuse=true)
+  let after = holder.width.to_string() + "/" + high.left_out().to_string() + "/" + low.left_out().to_string()
+  fca_check(before == "80/false/true" && before == after, "final=" + before + " rest=" + after)
+
+  // Midflight replacement 120->80pt retains global priority
+  let root2 = fca_row(85.0, true)
+  let holder2 = fca_row(-1.0, true)
+  holder2.style.set_basis(Dim::Pt(80.0))
+  holder2.style.shrink = 1.0
+  let _ = fca_kid(holder2, 20.0, 0)
+  let high2 = fca_kid(holder2, 60.0, 2)
+  root2.add(holder2)
+  let low2 = fca_kid(root2, 40.0, 1)
+  fca_anim_across(holder2, 120.0, 1.0, 100.0, false)
+  compute(root2, round=false)
+  fca_check(!high2.left_out() && low2.left_out(), "midflight holder=" + holder2.width.to_string())
+
+  // Post-drop retained content sets animated basis (R5 P1 #1)
+  let root3 = fca_row(75.0, true)
+  let holder3 = fca_row(-1.0, true)
+  holder3.style.set_basis(Dim::Pt(100.0))
+  holder3.style.shrink = 0.0
+  let _ = fca_kid(holder3, 20.0, 0)
+  let inner3 = fca_kid(holder3, 80.0, 1)
+  root3.add(holder3)
+  let outer3 = fca_kid(root3, 40.0, 2)
+  fca_anim_across(holder3, 0.0, 1.0, 100.0, true)
+  compute(root3, round=false)
+  fca_check(
+    inner3.left_out() && !outer3.left_out() && fca_near(holder3.width, 10.0) && fca_near(outer3.left, 10.0),
+    "post-drop width=" + holder3.width.to_string() + " outer_out=" + outer3.left_out().to_string() + " outer_x=" + outer3.left.to_string(),
+  )
+}
+
+test "fit_come_across: cross axis of vertical animated aspect child inside horizontal animated container" {
+  // R5 P1 #2
+  let root = fca_row(85.0, true)
+  root.style.align_items = Align::FlexStart
+  let holder = Node::new()
+  holder.style.direction = FlexDirection::Row
+  holder.style.align_items = Align::FlexStart
+  holder.style.shrink = 0.0
+  root.add(holder)
+  let child = Node::new()
+  child.style.aspect = 2.0
+  child.measure = Some(fn(_, _, _, _) { (20.0, 32.0) })
+  holder.add(child)
+  fca_anim_across(child, 0.0, 1.0, 100.0, true)
+  child.style.come_mut().come_across = false
+  fca_anim_across(holder, 0.0, 1.0, 100.0, true)
+  let sibling = fca_kid(root, 60.0, 1)
+  compute(root, round=false)
+  fca_check(
+    sibling.left_out() && fca_near(holder.width, 32.0),
+    "holder=" + holder.width.to_string() + " child=" + child.width.to_string() + " sibling_out=" + sibling.left_out().to_string(),
+  )
+}
+
+test "fit_come_across: independent compute from measure commits own frame" {
+  let other = fca_row(100.0, false)
+  other.style.set_gap_col(Dim::Pt(12.0))
+  let badge = fca_kid(other, 40.0, 0)
+  fca_anim_across(badge, 0.0, 1.0, 100.0, true)
+  let tail = fca_kid(other, 20.0, 0)
+  let root = fca_row(150.0, true)
+  let holder = Node::new()
+  let mut ran = false
+  holder.measure = Some(fn(_, _, _, _) {
+    if !ran {
+      ran = true
+      compute(other, round=false, reuse=true)
+    }
+    (40.0, 32.0)
+  })
+  fca_anim_across(holder, 0.0, 1.0, 100.0, true)
+  root.add(holder)
+  let _ = fca_kid(root, 20.0, 1)
+  compute(root, round=false)
+  fca_check(
+    ran && fca_near(tail.left, 26.0) && fca_near(badge.style.come_style.come_ends, 200.0),
+    "other tail x=" + tail.left.to_string() + " ends=" + badge.style.come_style.come_ends.to_string(),
+  )
+}
+
+test "fit_come_across: read-only come_peek preserves reversal caches while ordinary layout shares CurtainRun turn" {
+  let n = Node::new()
+  fca_anim_across(n, 10.0, 1.0, 20.0, true)
+  n.style.come_mut().come_spec = Option::None
+  n.style.come_mut().come_v = -0.5
+  let _ = come_peek(n.style, 50.0)
+  fca_check(n.style.come_style.come_turn is Option::None, "come_peek must not seed come_turn")
+
+  let run_peek = CurtainRun::new([50.0], 10.0, -0.5, 50.0, 0.0)
+  let nc = Node::new()
+  fca_anim_across(nc, 10.0, 1.0, 20.0, true)
+  nc.style.set_come_curtain(Some((run_peek, 0)))
+  let _ = come_peek(nc.style, 50.0)
+  fca_check(run_peek.turn is Option::None, "come_peek must not seed CurtainRun::turn")
+
+  let root = fca_row(250.0, false)
+  let badge = fca_kid(root, 50.0, 0)
+  let run_live = CurtainRun::new([50.0], 10.0, -0.5, 50.0, 0.0)
+  fca_anim_across(badge, 10.0, 1.0, 20.0, true)
+  badge.style.set_come_curtain(Some((run_live, 0)))
+  compute(root, round=false)
+  fca_check(run_live.turn is Some(_), "ordinary layout must populate shared CurtainRun::turn")
+}
+
+test "fit_come_across: deeply nested auto come_across animations measure leaf once per compute" {
+  let mut observations = ""
+  for depth in [1, 2, 3, 4, 5, 6, 7] {
+    let root = fca_row(500.0, true)
+    let mut holder = root
+    for _ in 0..<depth {
+      let p = fca_row(-1.0, false)
+      fca_anim_across(p, 0.0, 1.0, 100.0, true)
+      holder.add(p)
+      holder = p
+    }
+    let mut calls = 0
+    let leaf = Node::new()
+    leaf.measure = Some(fn(_, _, _, _) {
+      calls = calls + 1
+      (40.0, 32.0)
+    })
+    holder.add(leaf)
+    let _ = fca_kid(root, 25.0, 1)
+    compute(root, round=false)
+    observations = observations + "/" + calls.to_string()
+  }
+  fca_check(observations == "/1/1/1/1/1/1/1", "leaf measure counts: " + observations)
+}
