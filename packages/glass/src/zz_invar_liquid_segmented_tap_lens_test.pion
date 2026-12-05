@@ -368,6 +368,73 @@ test "liquid_segmented_node: 4 rapid reversed taps 16ms apart settle idle within
   set_dark(None)
 }
 
+///|
+test "liquid_segmented_node: solid pill geometry has zero sub-pixel jump across press_cutoff" {
+  let sel = signals::signal(0)
+  let dd = DampedDrag::new(0.0, lo=0.0, hi=2.0, held_scale=ctrl_seg_held_scale)
+  let mut host_opt : Option[view::View] = Option::None
+  let t = glass_test_case(false, false, fn(page : view::View) {
+    host_opt = Some(page)
+    let _ = liquid_segmented_node(
+      page,
+      fn() { ["Today", "7d", "30d"] },
+      fn() { sel.get() },
+      fn(i) { sel.set(i) },
+      width=300.0,
+      height=34.0,
+      pad=2.0,
+      gap=0.0,
+      drag=dd,
+      glass_track=false,
+      said="Range",
+    )
+  })
+  let host = match host_opt {
+    Some(h) => h
+    Option::None => panic("missing host")
+  }
+  let lifted = ui::tree_theme().lifted
+  let pill_wh = fn() -> Option[(Double, Double)] {
+    let mut found : Option[(Double, Double)] = Option::None
+    for r in t.drawn_rects() {
+      if r.4 == lifted && r.2 > 40.0 && r.2 < 160.0 && r.3 >= 24.0 && r.3 <= 40.0 {
+        found = Some((r.2, r.3))
+      }
+    }
+    found
+  }
+  let (rest_w, rest_h) = match pill_wh() {
+    Some(wh) => wh
+    Option::None => panic("missing resting solid pill rect")
+  }
+  // Hold lens, release WITHOUT cutoff (press_cutoff=0.0) so press glides naturally through (0.001, seg_lens_alpha_floor],
+  // proving both glass lens (0 drawn) and solid pill (exact rest_w/rest_h) are already at rest before the cutoff snap.
+  t.by_hand(fn() {
+    dd.claim_gesture(host)
+    dd.press()
+  })
+  t.run_for(250.0)
+  t.by_hand(fn() { dd.release(press_cutoff=0.0) })
+  let mut checked_in_floor_band = false
+  let mut elapsed = 0.0
+  while elapsed < 320.0 {
+    t.run_for(16.0)
+    elapsed += 16.0
+    let p = dd.pressed(host)
+    if p > 0.001 && p <= seg_lens_alpha_floor {
+      checked_in_floor_band = true
+      seg_must(t.drawn_glass().length() == 0, "glass lens must already be 0 when press <= seg_lens_alpha_floor")
+      let (bw, bh) = match pill_wh() {
+        Some(wh) => wh
+        Option::None => panic("missing solid pill rect inside floor band")
+      }
+      seg_must((bw - rest_w).abs() < 1.0e-6 && (bh - rest_h).abs() < 1.0e-6, "solid pill geometry must already equal rest for press <= seg_lens_alpha_floor: got (\{bw},\{bh}) vs rest (\{rest_w},\{rest_h}) at p=\{p}")
+    }
+  }
+  seg_must(checked_in_floor_band, "must sample at least one frame with 0.001 < press <= seg_lens_alpha_floor")
+  t.assert_idle()
+  set_dark(None)
+}
 
 ///|
 test "damped_drag: tap_switch applies launch jelly impulse and idles within move_most_ms" {
@@ -377,7 +444,10 @@ test "damped_drag: tap_switch applies launch jelly impulse and idles within move
     dd.attach(page)
     host_opt = Some(page)
   })
-  let host = match host_opt { Some(h) => h, Option::None => panic("missing host") }
+  let host = match host_opt {
+    Some(h) => h
+    Option::None => panic("missing host")
+  }
   t.by_hand(fn() { dd.tap_switch(host, 2.0, 2.0) })
   t.run_for(32.0)
   let (sx, sy) = dd.jelly(host, 10.0)

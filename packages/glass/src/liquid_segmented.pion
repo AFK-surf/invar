@@ -94,8 +94,8 @@ pub fn liquid_segmented_thumb_look(parent : view::View, rect : (view::View) -> O
       match rect(pill) {
         Some((rx, ry, rw, rh)) if rw > 0.0 && rh > 0.0 => {
           let p = lens_of(pill)
-          let (pw, ph) = if p > 0.001 {
-            let k = p * 0.25
+          let (pw, ph) = if p > seg_lens_alpha_floor {
+            let k = 0.25 * (p - seg_lens_alpha_floor) / (1.0 - seg_lens_alpha_floor)
             match look.track_h {
               Some(th_fn) => (rw + look.overhang_x * k, lerp(rh, th_fn() + 13.0, k))
               Option::None => (rw + look.overhang_x * k, rh + look.overhang_y * k)
@@ -166,7 +166,7 @@ pub fn liquid_segmented_thumb_look(parent : view::View, rect : (view::View) -> O
           Option::None
         }
       }), loc="ui/src/glass/liquid_segmented.mbt:129:7-160:10")
-      .alpha(.By(fn() { lm_smoothstep(0.05, 0.65, full()) }), loc="ui/src/glass/liquid_segmented.mbt:129:7-161:61")
+      .alpha(.By(fn() { lm_smoothstep(seg_lens_alpha_floor, 0.65, full()) }), loc="ui/src/glass/liquid_segmented.mbt:129:7-161:61")
       .ground_drawn(.By(fn() {
         // avoid subscribing hidden glass overlay to rect/jelly once fully landed.
         let p = full()

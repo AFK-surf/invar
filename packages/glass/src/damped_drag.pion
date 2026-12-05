@@ -531,7 +531,7 @@ pub fn DampedDrag::settle_to(self : DampedDrag, v : Double, spec? : motion::Spec
 pub fn DampedDrag::tap_switch(self : DampedDrag, owner : view::View, v : Double, hops : Double, spec? : motion::Spec, within_frac? : Double, press_cutoff? : Double) -> Unit {
   let sp = spec.unwrap_or(motion::snappy_damped)
   let within_frac = within_frac.unwrap_or(0.08)
-  let press_cutoff = press_cutoff.unwrap_or(0.05)
+  let press_cutoff = press_cutoff.unwrap_or(seg_lens_alpha_floor)
 
   self.claim_gesture(owner)
   self.press()
