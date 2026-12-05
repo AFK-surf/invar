@@ -1358,6 +1358,9 @@ pub fn FakeHost::new(width~ : Double = 800.0, height~ : Double = 600.0, scale~ :
     window_acts_by: collections::ordered_map_new(),
     window_ids_fronted: [],
     window_ids_closed: [],
+    window_states: collections::ordered_map_new(),
+    window_close_hook: Option::None,
+    window_state_owed: false,
     opened: [],
     dark: false,
     inset: false,
@@ -1427,6 +1430,7 @@ pub fn FakeHost::new(width~ : Double = 800.0, height~ : Double = 600.0, scale~ :
     view_kinds: collections::ordered_map_new(),
     browsers: collections::ordered_map_new(),
     view_at: collections::ordered_map_new(),
+    view_wids: collections::ordered_map_new(),
     view_touch: collections::ordered_map_new(),
     view_covers: collections::ordered_map_new(),
     touch_view: 0,
@@ -1484,6 +1488,7 @@ pub fn FakeHost::install(self : FakeHost) -> hostapi::Host {
   ext.wake_now = fn() { self.wants = true }
   self.atlas_pages_ext(ext)
   self.ime_ext(ext)
+  self.window_ext(ext)
   hostapi::set_host_ext(ext)
   prev
 }

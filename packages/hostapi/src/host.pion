@@ -38,6 +38,7 @@ pub struct Host {
   pub mut window_front_id : (Int) -> Bool
   pub mut window_close_id : (Int) -> Unit
   pub mut window_current : () -> Int
+  pub mut window_state_id : Option[(Int) -> Int]
   pub mut set_cursor : (Int) -> Unit
   pub mut set_badge : (Int) -> Unit
   pub mut menu_setup : (String) -> Unit
@@ -348,6 +349,7 @@ pub fn Host::noop() -> Host {
     set_full_screen: fn(_) { () },
     window_corner: fn() { 0.0 },
     window_corner_at: Option::None,
+    window_state_id: Option::None,
     window_drag: fn() { () },
     window_act: fn(_) { () },
     window_zoomed: fn() { false },
@@ -639,6 +641,14 @@ pub fn Host::window_corner_at(self : Host, k : Int) -> Double {
   match self.window_corner_at {
     Some(f) => f(k)
     Option::None => (self.window_corner)()
+  }
+}
+
+///|
+pub fn Host::window_state_id(self : Host, wid : Int) -> Int {
+  match self.window_state_id {
+    Some(f) => f(wid)
+    Option::None => 0
   }
 }
 
@@ -941,6 +951,16 @@ pub fn window_current() -> Int {
 }
 
 ///|
+/// What the host says of window `wid` of this run (0 the first, or one open beside it) now: 8 | (1 while it is shown:
+/// not hidden, minimized or covered) | (2 while it is the key window of the app in front: the one the keys go to);
+/// 0 where the host says nothing of the window (a host that does not tell its windows apart, a window not open). The
+/// host tells the app as any window's of these changes (set_app_state's callback, even where the app's as a whole is
+/// the same), so what reads it reads it again then (@ui's window_visible_of, window_focused_of, window_focused_id).
+pub fn window_state_id(wid : Int) -> Int {
+  current.v.window_state_id(wid)
+}
+
+///|
 /// The title the system shows for window `wid` of this run (0 the first; its title bar, the Dock's and the switcher's
 /// list), from now on. Nothing where the host has no title of a window.
 pub fn window_set_title(wid : Int, title : String) -> Unit {
@@ -969,7 +989,8 @@ pub fn set_badge(n : Int) -> Unit {
 /// `cut`, `copy`, `paste`, `selectAll`, `services`, `close`, `minimize`, `zoom`, `fullScreen`, `front`: their keys
 /// the system's),
 /// `{"title": …, "action": …, "keys"?: "Mod+Shift+H", "enabled"?: false}` the app's (chosen, said on `system_channel` as
-/// `{"menu": action}`; its keys shown, the app's to take), or `{"separator": true}`; a menu `"role": "window"` is the
+/// `{"menu": action, "wid": wid}`, `wid` the window of the run that was the key window as it was chosen, -1 none:
+/// @hostapi.system_menu_window; its keys shown, the app's to take), or `{"separator": true}`; a menu `"role": "window"` is the
 /// system's list of windows too, `"role": "actions"` one of the app's actions only (their keys never taken by the
 /// menu), `"role": "tray"` the menu of the app's icon in Windows' notification area and among a Linux desktop's apps'
 /// icons (no menu bar's: its items' roles `show`, the window brought back, and `quit`; the Mac leaves it out). Given
@@ -1610,8 +1631,9 @@ pub fn env(name : String) -> String {
 /// also in front (the key window of the active app; Android: the activity resumed with the window's focus), | 4 where
 /// the app goes on with its window not shown (a desktop's app put away to the notification area or minimized: what
 /// comes from outside, the core's words, still runs its frames, though nothing of them is shown: Windows'). Told on
-/// each change, on the app's thread (Android: before the GL thread pauses). Hosts that never tell leave the app as
-/// shown and in front.
+/// each change, on the app's thread (Android: before the GL thread pauses); a desktop's host tells it too as only
+/// which of its windows is shown or in front changes (window_state_id), the same said again. Hosts that never tell
+/// leave the app as shown and in front.
 pub fn set_app_state(f : (Int) -> Unit) -> Unit {
   (current.v.set_app_state)(f)
 }

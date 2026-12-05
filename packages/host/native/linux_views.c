@@ -834,7 +834,7 @@ static gboolean on_policy(GtkWidget *web, void *decision, int type, gpointer dat
         // (a form sent to a new window, or one whose method this WebKitGTK does not say: its data not handed over
         // here, so not sent again as a GET; said)
         set_error(v, "a form sent to a new window was not followed (its data would have been lost)");
-        vlog("view %d: browser new window %s not followed", v->vid, method);
+        vlog("view %d: browser new window %s not followed", v->vid, method ? method : "unknown");
       } else if (rule == 'g' && g_ascii_strncasecmp(u, "about:", 6)) {
         set_error(v, NULL);
         wk.webkit_web_view_load_uri(v->web, u);

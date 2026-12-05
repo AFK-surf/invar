@@ -1,0 +1,153 @@
+import "collections"
+import "hostapi"
+import "signals"
+
+// Each window's own state on the screen (window_slots.pion's windows of one run): whether it is shown and whether it
+// is the one in front, the key window the keys go to, as the host says it of each (@hostapi.window_state_id), apart
+// from the app's as a whole (app_visible, app_focused: any of its windows). What reads one is told as the host says
+// it changed (app_state_taken: the host tells the app's state again as only which window is shown or in front
+// changes), and only by the window it reads.
+
+///|
+/// What the host last said of each window read so far (8 | 1 shown | 2 in front; 0: nothing said), a signal each, by
+/// the window's id: made as it is first read, said again as the host tells the app's state (window_states_refresh).
+// kept across runs: emptied by each Tester (reset_globals: window_states_reset)
+let window_state_sigs : collections::OrderedMap[Int, signals::Signal[Int]] = collections::ordered_map_new()
+
+///|
+/// How many times the windows of the run changed (one opened beside the first, one closed): read by what goes through
+/// them (window_focused_id, a window's fallback to the app's), so a window opened or closed is met as it is.
+// kept across runs: only counts
+let windows_set_rev : signals::Signal[Int] = signals::signal(0, same=fn(a, b) { a == b })
+
+///|
+/// A window of the run opened or closed (window_slots.pion): what goes through the windows told.
+fn windows_set_changed() -> Unit {
+  windows_set_rev.set(signals::untracked(fn() { windows_set_rev.get() }) + 1)
+}
+
+///|
+/// Window `wid` opened in this run (window_open_register): what was read of a window of that id before (one closed
+/// whose id a host gives again) said anew, as the host has the new one now, with the windows' change.
+fn window_state_opened(wid : Int) -> Unit {
+  signals::start_batch()
+  match window_state_sigs.get(wid) {
+    Some(s) => s.set(hostapi::window_state_id(wid))
+    Option::None => ()
+  }
+  windows_set_changed()
+  signals::end_batch()
+}
+
+///|
+/// Window `wid` closed (the app's close, the person's, a failed open): neither shown nor in front from now on, at once,
+/// whatever the host still says of it till its close is done (a Mac's closes it after the frame), with the windows'
+/// change.
+fn window_state_closed(wid : Int) -> Unit {
+  signals::start_batch()
+  match window_state_sigs.get(wid) {
+    Some(s) => s.set(0)
+    Option::None => ()
+  }
+  windows_set_changed()
+  signals::end_batch()
+}
+
+///|
+fn window_state_sig(wid : Int) -> signals::Signal[Int] {
+  match window_state_sigs.get(wid) {
+    Some(s) => s
+    Option::None => {
+      let s = signals::signal(hostapi::window_state_id(wid), same=fn(a, b) { a == b })
+      window_state_sigs.set(wid, s)
+      s
+    }
+  }
+}
+
+///|
+/// Whether `wid` is a window of the run now: the first, or one open beside it.
+fn window_of_run(wid : Int) -> Bool {
+  wid == 0 || (windows_set_rev.get() >= 0 && windows_beside.contains(wid))
+}
+
+///|
+/// The host told the app's state (app_state_taken): what each window read so far is now, said again (each signal told
+/// only where it changed, all of them as one change).
+fn window_states_refresh() -> Unit {
+  if window_state_sigs.is_empty() {
+    return
+  }
+  let ids = collections::arr_map(collections::ordered_map_iter_lazy(window_state_sigs).collect(), fn(e) { e.0 })
+  signals::start_batch()
+  for wid in ids {
+    match window_state_sigs.get(wid) {
+      Some(s) => s.set(hostapi::window_state_id(wid))
+      Option::None => ()
+    }
+  }
+  signals::end_batch()
+}
+
+///|
+/// A run let go of (a Tester's reset_globals): nothing read of any window kept for the next.
+fn window_states_reset() -> Unit {
+  window_state_sigs.clear()
+}
+
+///|
+/// Whether window `wid` of the run (0 the first, or one open beside it) is shown now: not hidden, minimized or covered.
+/// Read in a binding, its `reacts` or a node's `Live::By`, it is read again as that changes. Where the host does not
+/// tell its windows apart (a phone's, a tablet's), the app's (app_visible) for any window of the run; false for one
+/// that is none.
+pub fn window_visible_of(wid : Int) -> Bool {
+  // (none that is not a window of the run now: one closed, whatever its host says of it till its close is done)
+  guard wid >= 0 && window_of_run(wid) else { return false }
+  let s = window_state_sig(wid).get()
+  if (s & 8) != 0 {
+    return (s & 1) != 0
+  }
+  app_visible()
+}
+
+///|
+/// Whether window `wid` of the run is the one in front: the key window of the app in front, the one the keys go to
+/// (at most one window at a time). Read again as that changes, as window_visible_of. Where the host does not tell its
+/// windows apart, the app's (app_focused) for the first; false for any other.
+pub fn window_focused_of(wid : Int) -> Bool {
+  guard wid >= 0 && window_of_run(wid) else { return false }
+  let s = window_state_sig(wid).get()
+  if (s & 8) != 0 {
+    return (s & 2) != 0
+  }
+  wid == 0 && app_focused()
+}
+
+///|
+/// The window of the run in front now (window_focused_of), by its id: -1 where none is (the app behind another, every
+/// window of it minimized or hidden). Read again as focus moves from one window to another.
+pub fn window_focused_id() -> Int {
+  let _ = windows_set_rev.get()
+  if window_focused_of(0) {
+    return 0
+  }
+  for w in windows_open_here() {
+    if window_focused_of(w.0) {
+      return w.0
+    }
+  }
+  -1
+}
+
+///|
+/// Whether the window whose tree reads it (current_window_id: the first, or one beside it as its own frame or input is
+/// dealt with) is shown now (window_visible_of).
+pub fn this_window_visible() -> Bool {
+  window_visible_of(current_window_id())
+}
+
+///|
+/// Whether the window whose tree reads it is the one in front now (window_focused_of).
+pub fn this_window_focused() -> Bool {
+  window_focused_of(current_window_id())
+}

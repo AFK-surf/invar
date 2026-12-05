@@ -20,6 +20,40 @@ fn FakeHost::install_package(self : FakeHost, name : String, _ : Bytes) -> Unit 
 ///|
 fn FakeHost::window_show(self : FakeHost) -> Unit {
   self.window_shows = self.window_shows + 1
+  // (the first hidden by the app before, window_hide: shown again, and in front)
+  if self.window_states.get(0) is Some(b) && (b & 1) == 0 {
+    self.window_shown_by_app(0, true)
+  }
+}
+
+///|
+/// The app hid window `wid` of the run or showed it again (@hostapi.window_hide, window_set_visible, window_show): what
+/// the window is said to be from now on (shown again: in front, the key window, as a desktop's host brings it), told
+/// the app as the host tells it, before the next frame (Tester::window_states_tell); kept (lifecycle_log).
+fn FakeHost::window_shown_by_app(self : FakeHost, wid : Int, visible : Bool) -> Unit {
+  guard wid >= 0 else { return }
+  self.lifecycle_log.push((if visible { "window_show:" } else { "window_hide:" }) + wid.to_string())
+  if visible {
+    let ids = collections::arr_map(collections::ordered_map_iter_lazy(self.window_states).collect(), fn(e) { e.0 })
+    for k in ids {
+      match self.window_states.get(k) {
+        Some(b) if k != wid => self.window_states.set(k, b & 1)
+        _ => ()
+      }
+    }
+  }
+  self.window_states.set(wid, if visible { 3 } else { 0 })
+  self.window_state_owed = true
+  self.wants = true
+}
+
+///|
+/// The desktop window calls of HostExt as a desktop's host answers them: the app's hook on the first window's close
+/// kept (Tester::close_first_window asks it), a window hidden or shown by the app said so (window_shown_by_app).
+fn FakeHost::window_ext(self : FakeHost, ext : hostapi::HostExt) -> Unit {
+  ext.set_window_close = fn(f : () -> Bool) -> Unit { self.window_close_hook = Some(f) }
+  ext.window_hide = fn() -> Unit { self.window_shown_by_app(0, false) }
+  ext.window_set_visible = fn(wid : Int, visible : Bool) -> Unit { self.window_shown_by_app(wid, visible) }
 }
 
 ///|
@@ -1574,6 +1608,9 @@ fn FakeHost::view_place(self : FakeHost, id : Int, px : Double, py : Double, pw 
   let (x, y, w, h) = (px / z, py / z, pw / z, ph / z)
   let (cx0, cy0, cx1, cy1) = (pcx0 / z, pcy0 / z, pcx1 / z, pcy1 / z)
   self.view_at.set(id, (dmax(x, cx0), dmax(y, cy0), dmin(x + w, cx1), dmin(y + h, cy1), shown))
+  // (the window it is placed in: a finger in another window at the same point is never its, as each window's own
+  // views are a host's)
+  self.view_wids.set(id, self.window_at)
 }
 
 ///|
@@ -1581,6 +1618,7 @@ fn FakeHost::view_close(self : FakeHost, id : Int) -> Unit {
   self.views.push("close \{id}")
   self.browsers.remove(id)
   self.view_at.remove(id)
+  self.view_wids.remove(id)
   self.scripts_waiting.remove(id)
   if self.touch_view == id {
     self.touch_view = 0
@@ -2184,6 +2222,13 @@ fn FakeHost::window_set_title(self : FakeHost, wid : Int, title : String) -> Uni
 ///|
 /// A window of the run to the front, while it is open (Tester::close_window_beside), kept.
 fn FakeHost::window_front_id(self : FakeHost, wid : Int) -> Bool {
+  // (the first brought back where the app hid it, as a desktop's host does: bring_back)
+  if wid == 0 {
+    if self.window_states.get(0) is Some(b) && (b & 1) == 0 {
+      self.window_shown_by_app(0, true)
+    }
+    return true
+  }
   let open = wid > 0 && wid <= self.window_ids && !self.window_ids_closed.contains(wid)
   if open {
     self.window_ids_fronted.push(wid)
@@ -2198,12 +2243,31 @@ fn FakeHost::window_close_id(self : FakeHost, wid : Int) -> Unit {
   if !self.window_ids_closed.contains(wid) {
     self.window_ids_closed.push(wid)
   }
+  // (what was said of it gone with it, the app's state told again as a desktop's host tells it as a window closes)
+  if self.window_states.contains(wid) {
+    self.window_states.remove(wid)
+    self.window_state_owed = true
+  }
 }
 
 ///|
 /// The window of the run drawn or handed input now (Tester::in_window).
 fn FakeHost::window_current(self : FakeHost) -> Int {
   self.window_at
+}
+
+///|
+/// What window `wid` of the run is, as a test said it (Tester::set_window_state: 8 | 1 shown | 2 in front); 0, nothing
+/// said, where it said none (the app's own state stands for the window's, as a host that does not tell them apart) or
+/// the window has closed.
+fn FakeHost::window_state_id(self : FakeHost, wid : Int) -> Int {
+  if wid < 0 || (wid > 0 && self.window_ids_closed.contains(wid)) {
+    return 0
+  }
+  match self.window_states.get(wid) {
+    Some(bits) => 8 | bits
+    Option::None => 0
+  }
 }
 
 ///|
@@ -3680,6 +3744,7 @@ fn FakeHost::as_host(self : FakeHost) -> hostapi::Host {
   h.window_front_id = fn(a0) { self.window_front_id(a0) }
   h.window_close_id = fn(a0) { self.window_close_id(a0) }
   h.window_current = fn() { self.window_current() }
+  h.window_state_id = Some(fn(a0) { self.window_state_id(a0) })
   h.shared_in = fn() { self.shared_in() }
   h.shared_in_file = fn(a0) { self.shared_in_file(a0) }
   h.share = fn(a0, a1, a2, a3) { self.share(a0, a1, a2, a3) }

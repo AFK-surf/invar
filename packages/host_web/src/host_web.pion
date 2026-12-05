@@ -438,6 +438,7 @@ pub fn web_host() -> hostapi::Host {
   h.window_front_id = fn(wid : Int) -> Bool { mb_web_windows(2, wid, str_data_ptr(""), 0L) != 0 }
   h.window_close_id = fn(wid : Int) -> Unit { let _ = mb_web_windows(3, wid, str_data_ptr(""), 0L) }
   h.window_current = fn() -> Int { mb_web_windows(4, 0, str_data_ptr(""), 0L) }
+  h.window_state_id = Some(fn(wid : Int) -> Int { mb_web_windows(8, wid, str_data_ptr(""), 0L) })
   h.window_set_title = fn(wid : Int, title : String) -> Unit {
     mb_web_window_set_title(wid, str_data_ptr(title), title.length().to_int64())
   }

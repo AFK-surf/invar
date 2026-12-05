@@ -635,6 +635,26 @@ pub fn system_window_blur(json : String) -> Option[Int] {
   }
 }
 
+/// Parses a `"menu"` event's window (`{"menu": action, "wid": wid}`) from a `system_channel` JSON payload: the window
+/// of the run that was in front (the key window) as the item was chosen, so what it does is done in that window
+/// (@ui's as_window); None where it says none (`wid` -1 or left out: an older host's, a tray's menu, the app behind)
+/// or the message is no menu's.
+pub fn system_menu_window(json : String) -> Option[Int] {
+  let v = match codec::parse_json(json) {
+    Ok(parsed) => parsed
+    Err(_) => return None
+  }
+  guard v is .Object(m) else { return None }
+  guard m.get("menu") is Some(codec::Json::String(_)) else { return None }
+  match m.get("wid") {
+    Some(codec::Json::Number(n, _)) => {
+      let wid = n.to_int()
+      if wid >= 0 { Some(wid) } else { None }
+    }
+    _ => None
+  }
+}
+
 ///|
 /// The most pages the host's atlas of words (or, `colour`, of colour glyphs) may have, each `atlas_size(colour)` a
 /// side: 1 where it has one page alone (PagedAtlas: zz_invar_atlas_pages.pion).

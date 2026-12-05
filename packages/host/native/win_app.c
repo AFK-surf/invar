@@ -2117,6 +2117,11 @@ int32_t mb_host_windows(int32_t op, int32_t wid, moonbit_string_t what) {
       return 1;
     case 7:
       return !presenting;
+    // (what window `wid` is now: 8 | win_state_bits, 0 none such)
+    case 8: {
+      HWND t = wid >= 0 && wid < MB_WINS ? win_slots[wid].h : NULL;
+      return t ? 8 | win_state_bits(t) : 0;
+    }
     default: return 0;
   }
 }

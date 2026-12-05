@@ -1090,22 +1090,38 @@ static void on_focus_out(GtkEventControllerFocus *f, gpointer data) {
   win_put_back(back);
 }
 
+// What the app is told of window `w` of the run (mb_host_windows' 8, app_state): 1 while it is shown (mapped, not
+// minimized), | 2 while it is also the active window (the one the keys go to).
+static int win_state_bits(GtkWidget *w) {
+  if (!w || !gtk_widget_get_mapped(w)) return 0;
+  GdkSurface *surf = gtk_native_get_surface(GTK_NATIVE(w));
+  if (surf && GDK_IS_TOPLEVEL(surf) && (gdk_toplevel_get_state(GDK_TOPLEVEL(surf)) & GDK_TOPLEVEL_STATE_MINIMIZED))
+    return 0;
+  return 1 | (gtk_window_is_active(GTK_WINDOW(w)) ? 2 : 0);
+}
+
 // the window shown and in front (is-active) or not: 1 while shown, | 2 while in front
 static void app_state(void) {
   GtkWidget *first = win_slots[0].win;
   if (!state_cb || !first) return;
   // (shown: any window of the run's, the first put away and another open among them)
-  int shown = 0;
-  for (int k = 0; k < MB_WINS && !shown; k++)
-    if (win_slots[k].win && gtk_widget_get_mapped(win_slots[k].win)) shown = 1;
-  // (in front: any window of the run's, a window beside the first among them)
-  int front = 0;
-  for (int k = 0; k < MB_WINS && shown; k++)
-    if (win_slots[k].win && gtk_window_is_active(GTK_WINDOW(win_slots[k].win))) front = 1;
+  // (each as win_state_bits has it: mapped and not minimized, as the Mac's and Windows' say a window is shown)
+  int shown = 0, front = 0;
+  for (int k = 0; k < MB_WINS; k++) {
+    int b = win_slots[k].win ? win_state_bits(win_slots[k].win) : 0;
+    if (b & 1) shown = 1;
+    if (b & 2) front = 1;
+  }
   // (told only as it changes: the same said again tells the app nothing, and draws nothing)
   static int told = -1;
+  static unsigned long long told_each = ~0ull;
   int s = (shown ? 1 : 0) | (front ? 2 : 0);
-  if (s == told) return;
+  // (and as which of its windows is shown or in front changes, the app's the same: each window's own, op 8)
+  unsigned long long each = 0;
+  for (int k = 0; k < MB_WINS; k++)
+    if (win_slots[k].win) each |= (unsigned long long)win_state_bits(win_slots[k].win) << (2 * k);
+  if (s == told && each == told_each) return;
+  told_each = each;
   // (no window of the run's on the screen any more: what drawing holds beyond its frames given back, in the run's
   // context, made again as a frame is drawn: mb_render_trim)
   if (!shown && told > 0 && (told & 1)) {
@@ -1689,6 +1705,11 @@ int32_t mb_host_windows(int32_t op, int32_t wid, moonbit_string_t what) {
     case 6:
       schedule();
       return 1;
+    // (what window `wid` is now: 8 | win_state_bits, 0 none such)
+    case 8: {
+      GtkWidget *t = wid >= 0 && wid < MB_WINS ? win_slots[wid].win : NULL;
+      return t ? 8 | win_state_bits(t) : 0;
+    }
     default: return 0;
   }
 }

@@ -1636,6 +1636,10 @@ test "native_host wires all 8 synced hooks cleanly" {
     Some(_) => ()
     None => assert(false, "frame_hidden must be wired")
   }
+  match h.window_state_id {
+    Some(_) => ()
+    None => assert(false, "window_state_id must be wired")
+  }
   match h.clipboard_set_html {
     Some(_) => ()
     None => assert(false, "clipboard_set_html must be wired")

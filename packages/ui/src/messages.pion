@@ -161,6 +161,7 @@ fn messages_reset() -> Unit {
   system_size_class_now.set(None)
   system_fold_now.set(SystemFold::{ hinge: .NoHinge, divisions: [] })
   system_nav_action_now.set(None)
+  menu_window_said.v = -1
 }
 
 ///|

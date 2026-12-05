@@ -76,6 +76,9 @@ static int go_back(void);
 @property(nonatomic) CFTimeInterval drawnWithWindowAt;  // drawWithWindow's last frame (CACurrentMediaTime)
 @property(nonatomic) double lastTick;  // when this view's previous continuous frame began (-1: none)
 @property(nonatomic) int wid;  // its window of the run's (0 the first: win_open)
+// the wake its window's frame last asked for (mb_host_wake_after, mb_now_ms's clock; -1 none): the run's (wake_for)
+// the earliest of its windows'
+@property(nonatomic) double wakeFor;
 // a window of the run beside the first, out of sight till its first frame is drawn (win_open: held_shown)
 @property(nonatomic) BOOL held;
 @end
@@ -226,6 +229,14 @@ void mb_app_set_reopen(void (*fn)(void)) { app_reopen_cb = fn; }
 static int win_of(NSWindow *w) {
   for (NSNumber *k in win_slots)
     if (win_slots[k].win == w) return k.intValue;
+  return -1;
+}
+// The window of the run that is the key window now (the one a menu's item chosen is for), -1 where none is.
+static int key_wid(void) {
+  int k = win_of(NSApp.keyWindow);
+  if (k >= 0) return k;
+  for (NSNumber *n in win_slots)
+    if (win_slots[n].win.isKeyWindow) return n.intValue;
   return -1;
 }
 static MBWinSlot *slot_of_window(NSWindow *w) {
@@ -615,6 +626,10 @@ static double frame_late;
 // The frame the app waits for (@hostapi.wake_after: a resident cycle's next step), by its time (ms, mb_now_ms's
 // clock), or -1; the time of the frame being built (what wake_after counts from); the display's frame (ms).
 static double wake_for = -1, building_for = -1, link_period = 1000.0 / 60.0;
+// (the run's wake as each window asks it, and met: below, with mb_host_wake_after)
+static void wake_recount(void);
+static void wake_met(void);
+static void wake_arm(double at);
 // How many frames a second what moves on by the clock needs, as the last frame said it (mb_host_frames_paced; 0: the
 // display's every frame, as anything that asks for a frame has), and what the display link was last told of it.
 static double paced_hz, link_hz = -1;
@@ -625,6 +640,7 @@ static double paced_hz, link_hz = -1;
   self = [super initWithFrame:f];
   self.wid = win_making;
   self.lastTick = -1.0;
+  self.wakeFor = -1;
   self.wantsLayer = YES;
   self.mirror = @"";
   [self registerForDraggedTypes:@[ NSPasteboardTypeFileURL, NSPasteboardTypeString ]];
@@ -852,11 +868,15 @@ static double record_t0 = -1;
   // one Core Animation transaction: the native views' moves (apple_views.m) and the drawable that shows their holes,
   // presented in it where a view moved (apple_render.m), committed together as the frame ends
   [CATransaction begin];
-  // (what it waits for said again by the frame, if it still does)
-  wake_for = -1;
+  // (what it waits for said again by the frame, if it still does: this window's own wake, the others' kept, so a
+  // window beside the first drawing never takes back a wake the first asked for, an at_moment of its tree's)
+  self.wakeFor = -1;
+  wake_recount();
   building_for = settle ? -1 : mb_now_ms();
   mb_cb.frame(s.width, s.height, scale, settle ? settle_clock : building_for);
   building_for = -1;
+  // (a wake of another window's now the run's, this one's let go of by its frame: armed, it was not yet)
+  if (!settle && wake_for >= 0) wake_arm(wake_for);
   [CATransaction commit];
   in_app_frame = NO;
   window_shown_now();
@@ -988,9 +1008,9 @@ static void pump(void) {
       self.lastTick = -1.0;
       return;
     }
-    wake_for = -1;
+    wake_met();
     self.wantFrame = YES;
-    // (a wake is the run's, not one window's: each window draws its frame for it)
+    // (a wake is the run's, not one window's: each window draws its frame for it, and says its own again)
     for (NSNumber *k in win_slots) {
       MBView *o = win_slots[k].view;
       if (o != self) [o requestFrame];
@@ -2346,6 +2366,9 @@ static void win_closed(int wid) {
   }
   mb_render_set_clear(wid, 0);
   [win_slots removeObjectForKey:@(wid)];
+  // (its wake gone with it: the run's the earliest of those left, armed where it is not yet)
+  wake_recount();
+  if (wake_for >= 0) wake_arm(wake_for);
   mb_views_forget(wid);
   mb_render_forget(wid);
   if (!in_bundle() && !window_run() && win_slots.count == 1 && !win_slots[@0].win.visible) exit(0);
@@ -2576,10 +2599,19 @@ static int active_window_hidden(void) {
   return (!w.isVisible || w.isMiniaturized || (w.occlusionState & NSWindowOcclusionStateVisible) == 0) ? 1 : 0;
 }
 
+// What the app is told of window `w` (op 8, tell_state): 1 while it is shown (not hidden, minimized or covered, the
+// displays awake), | 2 while it is also the key window of the app in front.
+static int window_state_bits(NSWindow *w) {
+  if (!w || displays_off()) return 0;
+  if (!w.isVisible || w.isMiniaturized || (w.occlusionState & NSWindowOcclusionStateVisible) == 0) return 0;
+  return 1 | (MB_APP_IS_ACTIVE() && w.isKeyWindow ? 2 : 0);
+}
+
 // The windows of this run (host_native.mbt's `windows`): 0 whether they open in it (yes, but in a window that is a
 // run of its own, MBUI_WINDOW, a run that measures input to the screen or one recorded frame by frame), 1 one opened, 2 one to the front, 3 one
 // closed by the app, 4 the window in place now, 5 a window's title set to `what` (`wid` -1: the window in place's).
-// 2 with `wid` 0 brings the first back (put away or hidden: bring_back).
+// 2 with `wid` 0 brings the first back (put away or hidden: bring_back). 6 a frame of the window in place, 7 whether
+// its frame is hidden, 8 what window `wid` is now (8 | window_state_bits; 0: none such).
 int32_t mb_host_windows(int32_t op, int32_t wid, moonbit_string_t what) {
   switch (op) {
     case 0: return !window_run() && !latency_run() && !record_dir;
@@ -2619,6 +2651,11 @@ int32_t mb_host_windows(int32_t op, int32_t wid, moonbit_string_t what) {
     }
     case 7:
       return active_window_hidden();
+    case 8: {
+      MBWinSlot *slot = wid >= 0 ? win_slots[@(wid)] : nil;
+      NSWindow *w = slot ? slot.win : (wid == 0 ? the_view.window : nil);
+      return w ? 8 | window_state_bits(w) : 0;
+    }
     default: return 0;
   }
 }
@@ -2885,6 +2922,8 @@ static void bring_back(void) {
   NSWindow *w = win_slots[@0].win ?: the_view.window;
   if (!w) return;
   cancel_pending_hide(win_slots[@0]);
+  // (hidden by the app before, mb_host_window_hide: shown again now, as mb_host_window_show has it)
+  window_hidden = 0;
   if (w.isMiniaturized) [w deminiaturize:nil];
   [w makeKeyAndOrderFront:nil];
   mb_views_set_window_visible(0, 1);
@@ -2960,7 +2999,10 @@ static void bring_back(void) {
 }
 // one of the app's items in the menu bar (mb_host_menu_setup)
 - (void)menuChosen:(NSMenuItem *)item {
-  if ([item.representedObject isKindOfClass:NSString.class]) say_system(@{@"menu" : item.representedObject});
+  // (with the window of the run that was the key window as it was chosen, -1 none: what it does is that window's,
+  // @hostapi.system_menu_window)
+  if ([item.representedObject isKindOfClass:NSString.class])
+    say_system(@{@"menu" : item.representedObject, @"wid" : @(key_wid())});
 }
 static NSStatusItem *tray_item;
 static NSMenu *made_tray_menu;
@@ -3881,19 +3923,49 @@ static void wake_view_link(MBView *v) {
   CFTimeInterval now = MB_HOST_MEDIA_TIME();
   if (v.linkAskedAt > 0 && now - v.linkAskedAt > 0.25 && !in_app_frame && v.window.isVisible &&
       (v.wid > 0 || window_seen || looked_at_run())) {
-    wake_for = -1;
-    [v requestFrame];
+    // (every window's wake let go of with it: each window draws its frame for it, and says its own again)
+    wake_met();
+    if (win_slots.count < 2) [v requestFrame];
+    else
+      for (NSNumber *k in win_slots) [win_slots[k].view requestFrame];
     return;
   }
   if (v.linkAskedAt <= 0) v.linkAskedAt = now;
   v.link.paused = NO;
 }
 
+// The run's wake (wake_for): the earliest its windows' frames asked for, each window's own kept apart (MBView's
+// wakeFor). It was one for the run, set back to none as each window's frame began, so that a window beside the first
+// drawing after it took back the wake the first's frame had just asked for: a timer of the first's tree (at_moment)
+// never came while a window beside it was open, the first drawing no frame for it.
+static void wake_recount(void) {
+  double at = -1;
+  if (win_slots.count == 0) at = the_view ? the_view.wakeFor : -1;
+  for (NSNumber *k in win_slots) {
+    double w = win_slots[k].view.wakeFor;
+    if (w >= 0 && (at < 0 || w < at)) at = w;
+  }
+  wake_for = at;
+}
+
+// The time a dispatch is armed for (wake_arm: the latest armed; -1 none): what the run's wake is armed at already.
+static double wake_armed_for = -1;
+
+// The run's wake met (or let go of, the display asleep): every window's let go of with it, each window's frame, which
+// it asks for, saying its own again.
+static void wake_met(void) {
+  wake_for = -1;
+  wake_armed_for = -1;
+  if (the_view) the_view.wakeFor = -1;
+  for (NSNumber *k in win_slots) win_slots[k].view.wakeFor = -1;
+}
+
 static void wake_after_due(double at) {
+  if (wake_armed_for == at) wake_armed_for = -1;
   // (a wake asked later since, or met already: not this one's)
   if (wake_for != at) return;
   if (sleep_holds_links()) {
-    wake_for = -1;
+    wake_met();
     if (win_slots.count < 2) {
       the_view.wantFrame = YES;
       the_view.link.paused = YES;
@@ -3923,8 +3995,20 @@ void mb_host_wake_after(double ms) {
   // `ms` after the frame being built's time, else after now: the frame for that time drawn (tick), the link woken a
   // little before it (two display frames) and drawing nothing until then
   double at = (building_for >= 0 ? building_for : mb_now_ms()) + ms;
+  // (the window in place's own: its frame says it again, the others' kept as it does)
+  MBView *v = the_view;
+  if (v && (v.wakeFor < 0 || at < v.wakeFor)) v.wakeFor = at;
   if (wake_for >= 0 && wake_for <= at) return;
   wake_for = at;
+  wake_arm(at);
+}
+
+// The run's wake at `at` armed: the link woken a little before it (two display frames), unless a dispatch is armed
+// for that time already. A wake of one window's that was not the earliest is armed as it becomes the run's
+// (wake_recount, as the window whose wake was earlier draws without it: drawFrameHere), never lost for want of one.
+static void wake_arm(double at) {
+  if (at < 0 || at == wake_armed_for) return;
+  wake_armed_for = at;
   double lead = at - mb_now_ms() - 2.0 * link_period;
   dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(MAX(lead, 0) * 1e6)), dispatch_get_main_queue(), ^{
     wake_after_due(at);
@@ -4176,6 +4260,7 @@ moonbit_string_t mb_host_env(moonbit_string_t name) {
 static void (*state_cb)(int32_t);
 void mb_host_set_app_state(void (*f)(int32_t)) { state_cb = f; }
 static int told_state = -1;
+static uint64_t told_windows = UINT64_MAX;
 static void tell_state_with_rebind(BOOL already_rebound) {
   // (the pointer held by a window out of focus, or the app gone behind: let go of at once, the pointer seen again)
   if (lock_on && !(MB_APP_IS_ACTIVE() && NSApp.keyWindow)) lock_set(0);
@@ -4198,10 +4283,16 @@ static void tell_state_with_rebind(BOOL already_rebound) {
     if (shown && !was_shown) mb_host_request_frame();
     return;
   }
-  // (told only as it changes: the same said again tells the app nothing, and draws nothing)
+  // (told only as it changes: the same said again tells the app nothing, and draws nothing; but for which of its
+  // windows is shown or in front, each window's own (op 8): focus gone from the first to a window beside it, the app
+  // as a whole still in front, is told too, the same said again)
   int s = (shown ? 1 : 0) | (front ? 2 : 0);
-  if (s == told_state) return;
+  uint64_t each = 0;
+  for (NSNumber *k in win_slots)
+    if (k.intValue >= 0 && k.intValue < MB_WINS) each |= (uint64_t)window_state_bits(win_slots[k].win) << (2 * k.intValue);
+  if (s == told_state && each == told_windows) return;
   told_state = s;
+  told_windows = each;
   state_cb(s);
   if (shown) mb_host_request_frame();
 }

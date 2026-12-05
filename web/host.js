@@ -327,15 +327,22 @@
   H.keepEnd = (id) => { keeps.delete(id); };
 
   // ---- the page shown and in front (host_native.mbt set_app_state): 1 its tab shown, | 2 it has the focus ----
+  // Any window of the run's (the page, or a popup beside it: H.windowsNow); told too as only which of them is shown or
+  // has the focus changes (H.windows' 8, each window's own; H.windowsSaid), the app's the same said again.
   H.setAppState = (f) => {
-    let was = -1;
+    let was = -1, wasEach = '';
     const tellState = () => {
-      const now = (document.visibilityState === 'visible' ? 1 : 0) | (document.hasFocus() ? 2 : 0);
-      if (now === was) return;
+      // (the app's: any window of the run's, the page or a popup beside it, as the desktops' hosts have it)
+      const now = H.windowsNow ? H.windowsNow()
+        : (document.visibilityState === 'visible' ? 1 : 0) | (document.hasFocus() ? 2 : 0);
+      const each = H.windowsSaid ? H.windowsSaid() : '';
+      if (now === was && each === wasEach) return;
       was = now;
+      wasEach = each;
       f(now);
       H.requestFrame();
     };
+    H.tellState = tellState;
     document.addEventListener('visibilitychange', tellState);
     window.addEventListener('focus', tellState);
     window.addEventListener('blur', tellState);
@@ -11146,7 +11153,8 @@ void main() {
   // (H.windows(3)) is not told again. Its id is not given to another till that is told.
   // Ops: 0 whether windows open here (1, or 0: a run to a declared moment, one rendering, a page that cannot open one),
   // 1 open one (`what`: JSON {role, title, w, h, minW, minH}, each optional; its id, 0 if none opened), 2 bring `wid` to
-  // the front (1, 0 gone), 3 close `wid`, 4 the window handled now, 5 set `wid`'s title (-1: the window handled now).
+  // the front (1, 0 gone), 3 close `wid`, 4 the window handled now, 5 set `wid`'s title (-1: the window handled now),
+  // 8 what window `wid` is now (8 | 1 shown | 2 with the focus; 0 none such).
   const OUTSIDE_WINDOW = 17;
   // (where a window of a role was as it last closed, in this run: the next of that role opens there)
   const rolesKept = new Map();
@@ -11430,13 +11438,16 @@ void main() {
       v.seen = null;
       if (v.kind === 3 && v.port) { v.port.close(); v.port = null; }
     }
+    // (the app's state told again, without it: what is shown or in front may have gone with it)
     if (!tellApp) {
       if (wins[s.wid] === s) wins[s.wid] = null;
+      if (H.tellState) H.tellState();
       return;
     }
     queueMicrotask(() => {
       if (wins[s.wid] === s) wins[s.wid] = null;
       if (outside) outside(OUTSIDE_WINDOW, s.wid, -1);
+      if (H.tellState) H.tellState();
       H.requestFrame();
     });
   }
@@ -11566,6 +11577,8 @@ void main() {
       try { child.close(); } catch (e) { /* gone already */ }
       return 0;
     }
+    // (the app's state told again, with it: H.windows' 8 of it read as it opens)
+    if (H.tellState) H.tellState();
     H.requestFrame();
     return wid;
   }
@@ -11578,6 +11591,11 @@ void main() {
       win.addEventListener(name, held, { capture: true, passive: true });
     }
     win.addEventListener('blur', () => { modsNow = 0; });
+    // (its focus and its being seen: each window's own told the app, H.windows' 8)
+    const told = () => { if (H.tellState) H.tellState(); };
+    win.addEventListener('focus', told);
+    win.addEventListener('blur', told);
+    try { s.doc.addEventListener('visibilitychange', told); } catch (e) { /* gone already */ }
     win.addEventListener('keydown', (e) => {
       if (e.key === 'Escape' && !e.isComposing && e.keyCode !== 229 && !e.defaultPrevented) {
         escKept = e;
@@ -11609,6 +11627,29 @@ void main() {
     win.addEventListener('unload', gone);
   }
 
+  // What a window's document says of it (H.windows' 8): 1 shown (its tab or popup not hidden), | 2 it has the focus.
+  const docBits = (d) => {
+    // (in front only where shown, as the desktops' hosts have it)
+    try { return d.visibilityState === 'visible' ? 1 | (d.hasFocus() ? 2 : 0) : 0; } catch (e) { return 0; }
+  };
+  // The app's as a whole (H.setAppState's tellState): 1 any window of the run shown, | 2 any with the focus.
+  H.windowsNow = () => {
+    let bits = docBits(document);
+    for (let k = 1; k < MB_WINS; k++) {
+      const s = liveSlot(k);
+      if (s) bits |= docBits(s.doc);
+    }
+    return bits;
+  };
+  // Each window's of the run, as one string (H.setAppState's tellState: told as it changes).
+  H.windowsSaid = () => {
+    let out = String(docBits(document));
+    for (let k = 1; k < MB_WINS; k++) {
+      const s = liveSlot(k);
+      if (s) out += ',' + k + ':' + docBits(s.doc);
+    }
+    return out;
+  };
   H.windows = (op, wid, what) => {
     if (op === 0) return windowsHere() ? 1 : 0;
     if (op === 1) return windowOpen(String(what || ''));
@@ -11640,6 +11681,12 @@ void main() {
       if (!s) return 0;
       try { s.doc.title = title; } catch (e) { return 0; }
       return 1;
+    }
+    // (what window `wid` is now: 8 | docBits, 0 none such)
+    if (op === 8) {
+      if (wid === 0) return 8 | docBits(document);
+      const s = liveSlot(wid);
+      return s ? 8 | docBits(s.doc) : 0;
     }
     return 0;
   };

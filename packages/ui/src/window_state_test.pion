@@ -1,0 +1,274 @@
+import "collections"
+import "hostapi"
+import "signals"
+import "view"
+
+// Multi-window: each window's own shown / in-front state (window_state.pion), the menu's key window
+// (menu_window_id), the first window hidden and brought back with the windows beside it going on (Tester's
+// close_first_window, reopen_app), and timers (at_moment) of every window of the run coming while the others draw.
+
+///|
+fn ws_state_words(wid : Int) -> String {
+  "w\{wid} " + (if this_window_focused() { "front" } else { "back" }) + (if this_window_visible() { " shown" } else { " hidden" })
+}
+
+///|
+fn ws_sees(t : Tester, wid : Int, s : String) -> Bool {
+  let mut seen = false
+  t.in_window(wid, fn() { seen = t.find(s) is Some(_) })
+  seen
+}
+
+///|
+fn ws_two_windows() -> (Tester, Int) {
+  let t = Tester::tree(fn(root : view::View) {
+    let _ = root.words(view::Live::By(fn() { ws_state_words(0) }))
+  }, windows_beside=true)
+  set_window_tree(fn(wid : Int, _what : String) {
+    fn(root : view::View) {
+      let _ = root.words(view::Live::By(fn() { ws_state_words(wid) }))
+    }
+  })
+  let w1 = window_open_here("beside")
+  t.draw()
+  (t, w1)
+}
+
+test "window state: each window's shown and in front told apart, read again as the host says it" {
+  let (t, w1) = ws_two_windows()
+  debug_assert(w1 > 0, "a window beside the first opened")
+  // (nothing said of either yet: the app's, the first standing for it)
+  debug_assert(ws_sees(t, 0, "w0 front shown"), "first: as the app")
+  debug_assert(ws_sees(t, w1, "w\{w1} back shown"), "beside: shown as the app, not in front")
+  debug_assert(window_focused_id() == 0, "the first stands for the app")
+
+  t.set_window_state(0, true, true)
+  debug_assert(ws_sees(t, 0, "w0 front shown"), "first in front, its own words read again")
+  debug_assert(ws_sees(t, w1, "w\{w1} back shown"), "beside not in front")
+  debug_assert(window_focused_id() == 0, "the first in front")
+  debug_assert(app_focused() && app_visible(), "the app in front")
+
+  // (focus moves to the window beside: the app's as a whole the same, each window's told)
+  t.set_window_state(w1, true, true)
+  debug_assert(ws_sees(t, 0, "w0 back shown"), "first no longer in front")
+  debug_assert(ws_sees(t, w1, "w\{w1} front shown"), "beside in front")
+  debug_assert(window_focused_id() == w1, "focused id is the window beside")
+  debug_assert(window_focused_of(w1) && !window_focused_of(0), "one in front at a time")
+  debug_assert(app_focused(), "the app still in front")
+
+  // (the one beside minimized: hidden, nothing in front; the first shown still)
+  t.set_window_state(w1, false, false)
+  debug_assert(ws_sees(t, w1, "w\{w1} back hidden"), "beside hidden")
+  debug_assert(ws_sees(t, 0, "w0 back shown"), "first shown")
+  debug_assert(window_focused_id() == -1, "nothing in front")
+  debug_assert(app_visible() && !app_focused(), "the app shown, not in front")
+  debug_assert(!window_visible_of(w1) && window_visible_of(0), "visible told apart")
+
+  // (a window that is none of the run's: neither)
+  debug_assert(!window_visible_of(99) && !window_focused_of(99) && !window_visible_of(-1), "no such window")
+  window_close_here(w1)
+  t.dispose()
+}
+
+test "window state: a host that does not tell its windows apart stands for its one window by the app's" {
+  let t = Tester::tree(fn(root : view::View) {
+    let _ = root.words(view::Live::By(fn() { ws_state_words(0) }))
+  })
+  debug_assert(t.find("w0 front shown") is Some(_), "one window: the app's (shown, in front)")
+  debug_assert(window_focused_id() == 0 && this_window_focused() && this_window_visible(), "the first in front")
+  t.app_state(true, false)
+  debug_assert(t.find("w0 back shown") is Some(_), "the app behind: its window too")
+  debug_assert(window_focused_id() == -1, "none in front")
+  t.app_state(false, false)
+  debug_assert(t.find("w0 back hidden") is Some(_), "the app hidden: its window too")
+  t.app_state(true, true)
+  debug_assert(t.find("w0 front shown") is Some(_), "back in front")
+  t.dispose()
+}
+
+test "menu window: the key window a menu item was chosen in routes what it does to that window" {
+  let (t, w1) = ws_two_windows()
+  let done_in : Array[Int] = []
+  on_message(hostapi::system_channel, fn(json : String, _ : Option[Bytes]) {
+    if hostapi::system_said(json).contains(hostapi::SystemSaid::Menu("close")) {
+      let wid = menu_window_id()
+      done_in.push(wid)
+      as_window(wid, fn() {
+        // (the window ⌘W was for closed, and that one alone)
+        if current_window_id() > 0 {
+          window_close_here(current_window_id())
+        }
+      })
+    }
+  })
+  debug_assert(menu_window_id() == -1, "no menu chosen yet")
+  // (an older host's word, no window said: none, the app's to place)
+  t.post(hostapi::system_channel, "{\"menu\":\"other\"}")
+  t.draw()
+  debug_assert(menu_window_id() == -1, "none said")
+  t.post(hostapi::system_channel, "{\"menu\":\"close\",\"wid\":\{w1}}")
+  t.draw()
+  debug_assert(done_in == [w1], "the handler saw the window beside as the menu's, got \{done_in.length()}")
+  debug_assert(windows_open_here().is_empty(), "the window beside closed by ⌘W in it")
+  debug_assert(t.find("w0") is Some(_), "the first stays")
+  t.post(hostapi::system_channel, "{\"menu\":\"close\",\"wid\":0}")
+  t.draw()
+  debug_assert(done_in == [w1, 0] && menu_window_id() == 0, "then the first's, got \{done_in.length()}")
+  t.dispose()
+}
+
+test "first window hidden on close while one beside is open: the run goes on, brought back by reopen" {
+  let presses = signals::signal(0)
+  let t = Tester::tree(fn(root : view::View) {
+    let _ = root.words(view::Live::By(fn() { ws_state_words(0) + " p\{presses.get()}" }))
+  }, windows_beside=true)
+  set_window_tree(fn(wid : Int, _what : String) {
+    fn(root : view::View) {
+      let _ = root.box(fn(b : view::View) {
+        let _ = b.width(view::Live::Is(Some(200.0))).height(view::Live::Is(Some(60.0)))
+        let _ = b.words(view::Live::By(fn() { "tap \{wid} " + presses.get().to_string() }))
+      }).on_press(fn() { presses.set(presses.get() + 1) })
+    }
+  })
+  // (the app's hook: the first hidden, not closed, while a window beside it is open)
+  hostapi::set_window_close(fn() -> Bool {
+    if windows_open_here().is_empty() {
+      true
+    } else {
+      hostapi::window_hide()
+      false
+    }
+  })
+  let w1 = window_open_here("beside")
+  t.draw()
+  t.set_window_state(0, true, true)
+  debug_assert(ws_sees(t, 0, "w0 front shown p0"), "first in front")
+
+  debug_assert(!t.close_first_window(), "the hook kept the first")
+  debug_assert(t.window_lifecycle().contains("window_hide:0"), "the app hid it, got \{t.window_lifecycle().join(",")}")
+  debug_assert(!window_visible_of(0) && !window_focused_of(0), "the first hidden")
+  debug_assert(ws_sees(t, 0, "w0 back hidden p0"), "the first's tree kept, told it is hidden")
+  debug_assert(windows_open_here().length() == 1, "the window beside still open")
+
+  // (the window beside answers as before: a press in it, drawn in it and in the first's kept tree)
+  t.set_window_state(w1, true, true)
+  t.in_window(w1, fn() {
+    match t.find("tap \{w1}") {
+      Some((x, y)) => t.tap(x, y)
+      None => debug_assert(false, "the window beside's button drawn")
+    }
+  })
+  t.draw()
+  debug_assert(ws_sees(t, w1, "tap \{w1} 1"), "the window beside took the press")
+  debug_assert(window_focused_id() == w1, "the window beside in front")
+
+  // (the Dock's icon clicked: the first back, in front, what it showed kept)
+  t.reopen_app()
+  debug_assert(window_visible_of(0) && window_focused_of(0) && !window_focused_of(w1), "the first back in front")
+  debug_assert(ws_sees(t, 0, "w0 front shown p1"), "its tree as it was, read again")
+
+  // (the last window beside closed, the first then closed: its hook lets it, the run ends)
+  window_close_here(w1)
+  t.draw()
+  debug_assert(t.close_first_window(), "alone: closes")
+  debug_assert(t.window_lifecycle().contains("run_end"), "the run ends")
+  t.dispose()
+}
+
+test "at_moment of every window comes while the others draw: the first's timer with a window beside open" {
+  let fired : Array[String] = []
+  let t = Tester::tree(fn(root : view::View) {
+    let _ = root.words(view::Live::Is("first"))
+    let _ = root.at_moment(root.cause_at() + 500.0, fn() { fired.push("first") })
+  }, windows_beside=true)
+  set_window_tree(fn(_wid : Int, _what : String) {
+    fn(root : view::View) {
+      let _ = root.words(view::Live::Is("beside"))
+      let _ = root.at_moment(root.cause_at() + 300.0, fn() { fired.push("beside") })
+    }
+  })
+  let w1 = window_open_here("beside")
+  t.draw()
+  // (a window's tree made as its first frame is drawn starts at the host's moment then, not at 0: a timer it sets from
+  // its cause_at is that far on, not one long past met at once)
+  debug_assert(w1 > 0 && fired.is_empty(), "none yet, got \{fired.join(",")}")
+  // (only the frames the app asked for, as an idle host draws them: a timer the host was not told is never met)
+  t.run_as_host(1000.0, skip_unasked=true)
+  debug_assert(fired.contains("beside"), "the window beside's timer came, got \{fired.join(",")}")
+  debug_assert(fired.contains("first"), "the first's timer came with a window beside open, got \{fired.join(",")}")
+  window_close_here(w1)
+  t.dispose()
+}
+
+test "window state: the window in front read again as a window opens and takes the front" {
+  let t = Tester::tree(fn(root : view::View) {
+    let _ = root.words(view::Live::By(fn() { "focused \{window_focused_id()}" }))
+  }, windows_beside=true)
+  set_window_tree(fn(_wid : Int, _what : String) { fn(root : view::View) { let _ = root.words(view::Live::Is("beside")) } })
+  t.set_window_state(0, true, false)
+  debug_assert(t.find("focused -1") is Some(_), "the app behind: none in front")
+  let w2 = window_open_here("beside")
+  t.set_window_state(w2, true, true)
+  debug_assert(t.find("focused \{w2}") is Some(_), "the new window in front, read again")
+  window_close_here(w2)
+  t.run_for(100.0)
+  debug_assert(t.find("focused -1") is Some(_), "closed: none in front, id=\{window_focused_id()} beside=\{windows_open_here().length()} words=\{collections::arr_map(t.words(), fn(w) { w.0 }).join("|")}")
+  t.dispose()
+}
+
+test "native views: a page's view in a window beside the first never takes a press in the first at the same point" {
+  let presses = signals::signal(0)
+  let t = Tester::tree(fn(root : view::View) {
+    let _ = root.box(fn(b : view::View) {
+      let _ = b.width(view::Live::Is(Some(200.0))).height(view::Live::Is(Some(60.0)))
+      let _ = b.words(view::Live::By(fn() { "first \{presses.get()}" }))
+    }).on_press(fn() { presses.set(presses.get() + 1) })
+  }, windows_beside=true)
+  set_window_tree(fn(_wid : Int, _what : String) {
+    fn(root : view::View) {
+      let _ = native(root, NativeView::page("<html>beside</html>")).width(view::Live::Is(Some(200.0))).height(view::Live::Is(Some(60.0)))
+    }
+  })
+  let w1 = window_open_here("beside")
+  t.run_for(50.0)
+  let fingers = fn() { collections::arr_iter(t.views()).filter(fn(l) { l.contains("finger") }).count() }
+  // (a tap in the first, where the window beside has its page's view: the first's button takes it)
+  t.tap(50.0, 30.0)
+  t.draw()
+  debug_assert(presses.get() == 1, "the first's button pressed, got \{presses.get()}")
+  debug_assert(fingers() == 0, "no finger handed to the other window's view")
+  // (the same point in the window beside: its page's view takes it)
+  t.in_window(w1, fn() { t.tap(50.0, 30.0) })
+  debug_assert(fingers() > 0, "the page's view in its own window takes the finger")
+  debug_assert(presses.get() == 1, "the first's button not pressed by the other window's tap")
+  window_close_here(w1)
+  t.dispose()
+}
+
+test "window state: a window closed in front is neither shown nor in front, and an id given again reads its new window" {
+  let t = Tester::tree(fn(root : view::View) {
+    let _ = root.words(view::Live::By(fn() { "focused \{window_focused_id()}" }))
+  }, windows_beside=true)
+  set_window_tree(fn(_wid : Int, _what : String) { fn(root : view::View) { let _ = root.words(view::Live::Is("beside")) } })
+  let w2 = window_open_here("beside")
+  t.set_window_state(0, true, false)
+  t.set_window_state(w2, true, true)
+  debug_assert(window_focused_of(w2) && app_focused(), "the window beside in front")
+  // (closed by the app while in front: at once neither, the app's told again as its host tells it)
+  window_close_here(w2)
+  debug_assert(!window_visible_of(w2) && !window_focused_of(w2), "closed: neither shown nor in front")
+  t.run_for(50.0)
+  debug_assert(!window_visible_of(w2) && !window_focused_of(w2), "still neither after its frames")
+  debug_assert(!window_focused_of(0) && !app_focused(), "nothing in front: the first was not, the app not, got \{app_focused()}")
+  debug_assert(app_visible() && window_visible_of(0), "the first shown")
+  debug_assert(t.find("focused -1") is Some(_), "none in front, read again")
+  // (the id a host gives next read before it opened: what the host says of the new window read as it opens)
+  let next = t.fake.window_ids + 1
+  debug_assert(!window_focused_of(next) && !window_visible_of(next), "not open yet: neither")
+  t.fake.window_states.set(next, 3)
+  let w3 = window_open_here("again")
+  debug_assert(w3 == next, "the id the host gave")
+  debug_assert(window_focused_of(w3) && window_visible_of(w3), "read anew as it opened, not what was read of it before")
+  window_close_here(w3)
+  t.dispose()
+}
