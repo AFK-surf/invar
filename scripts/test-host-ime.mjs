@@ -445,6 +445,25 @@ assert.equal(ev.defaultPrevented, false, "window Cmd+Shift+R does not preventDef
   win.dispatch("keyup", { key: "Meta", code: "MetaLeft", metaKey: false, ctrlKey: false, altKey: false, shiftKey: false });
   assert.deepEqual(keyUpEdges().slice(metaBefore2), [[19, 1000 + "j".charCodeAt(0), 8]],
     "normal keyup before Meta release does not double-emit on Meta keyup");
+
+  // Non-macOS browsers (Win32 / Linux, keysCmd() !== 8) deliver keyup normally under Meta/OS,
+  // so releasing Meta/OS must NOT prematurely flush held keys before their actual keyup arrives.
+  const prevPlatform = win.navigator.platform;
+  try {
+    for (const plat of ["Win32", "Linux x86_64"]) {
+      win.navigator.platform = plat;
+      const nonMacBefore = keyUpEdges().length;
+      win.dispatch("keydown", { key: "k", code: "KeyK", metaKey: true, ctrlKey: false, altKey: false, shiftKey: false });
+      win.dispatch("keyup", { key: "Meta", code: "MetaLeft", metaKey: false, ctrlKey: false, altKey: false, shiftKey: false });
+      assert.deepEqual(keyUpEdges().slice(nonMacBefore), [],
+        `${plat}: releasing Meta must not prematurely flush Meta-held keys`);
+      win.dispatch("keyup", { key: "k", code: "KeyK", metaKey: false, ctrlKey: false, altKey: false, shiftKey: false });
+      assert.deepEqual(keyUpEdges().slice(nonMacBefore), [[19, 1000 + "k".charCodeAt(0), 0]],
+        `${plat}: actual keyup releases the held key once`);
+    }
+  } finally {
+    win.navigator.platform = prevPlatform;
+  }
 }
 
 // 7. iOS WebKit: touchend listener is non-passive and prevents default while an editor is active
