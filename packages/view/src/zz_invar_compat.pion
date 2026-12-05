@@ -2012,5 +2012,8 @@ pub fn View::clear_on_press(self : View) -> View {
   n.input_mut().on_press = Option::None
   self.tree.soft_min_applied(self.at)
   self.tree.soft_min_applied_kids(self.at)
+  self.tree.inputs_own_said(self.at)
+  self.tree.said_marked(self.at, words=false, state=true)
+  self.tree.hits_bump()
   self
 }

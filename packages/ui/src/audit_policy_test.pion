@@ -92,4 +92,32 @@ test "AuditPolicy composes default, strict, custom shadow_clip, and library-leve
   let no_unseen = t2.audit_with(AuditPolicy::{ ..AuditPolicy::default(), unseen_press: false })
   ap_assert(no_unseen.length() < craft.length(), "disabling individual built-in gate suppresses its faults")
   t2.dispose()
+
+  // Standalone View::clear_on_press updates a11y mirror cleanly with zero a11y_faults
+  let target_ref : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let t3 = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.width(.Is(Some(120.0))).height(.Is(Some(40.0))).box(fn(g : view::View) {
+        let _ = g
+          .width(.Is(Some(100.0)))
+          .height(.Is(Some(32.0)))
+          .ground(.Is(rgba(40, 40, 40, 255)))
+          .says(.Is(Some(view::said(.Group, label="Card"))))
+          .on_press(fn() { () })
+        target_ref.v = Some(g)
+      })
+    },
+    w=120.0,
+    h=40.0,
+  )
+  t3.set_a11y(true)
+  t3.frame()
+  ap_assert(t3.a11y_faults().is_empty(), "initial a11y mirror clean before clear_on_press")
+  match target_ref.v {
+    Some(g) => { let _ = g.clear_on_press() }
+    Option::None => panic("missing target node")
+  }
+  t3.frame()
+  ap_assert(t3.a11y_faults().is_empty(), "clear_on_press must sync a11y mirror with zero faults")
+  t3.dispose()
 }

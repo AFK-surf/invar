@@ -816,7 +816,11 @@ pub fn InputOtp::root(
         })
       v.reacts(
         fn() -> Bool { v.focused() },
-        fn(now : Bool) { self.set_focused(now) },
+        fn(now : Bool) {
+          if same_view_opt(self.node_.untracked(), Some(v)) {
+            self.set_focused(now)
+          }
+        },
       )
     }
   }

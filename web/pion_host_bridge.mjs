@@ -300,9 +300,9 @@ export function attachHostBridge(rt, perfHooks = {}) {
           e.preventDefault();
           e.stopPropagation();
           activateA11yNode(nid);
-        } else if (activatesOnKey && e.target === el) {
-          // A control that does not activate (a Slider inside a pressable Row)
-          // keeps its own Enter and Space from the ancestor that would.
+        } else if ((e.key === "Enter" || e.key === " ") && e.target === el) {
+          // A control that does not activate on this key (e.g. Slider, or Space on a Link)
+          // keeps it from bubbling to a pressable ancestor while leaving default behavior intact.
           e.stopPropagation();
         }
       });

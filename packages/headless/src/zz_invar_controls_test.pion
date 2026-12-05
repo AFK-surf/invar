@@ -439,12 +439,13 @@ test "headless cross-tree TagGroup remove_tag and InputOtp root unmount respect 
   tb.dispose()
   hc_assert(!ok_cross && removed_a.v == 0, "cross-tree remove_tag must return false and not invoke A callback")
 
-  // 2) Mounting same InputOtp on tree B then disposing tree A must not clear tree B's focus host
+  // 2) Mounting same InputOtp on tree B then blurring/disposing tree A must not clear tree B's focus host
   let otp = InputOtp::new(4)
+  let old_host : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
   let t_old = view::Tree::new(fn(root : view::View) {
-    let _ = otp.root(root, fn(v, _) {
+    old_host.v = Some(otp.root(root, fn(v, _) {
       let _ = v.width(.Is(Some(100.0))).height(.Is(Some(32.0)))
-    })
+    }))
   })
   let t_new = view::Tree::new(fn(root : view::View) {
     let _ = otp.root(root, fn(v, _) {
@@ -453,6 +454,14 @@ test "headless cross-tree TagGroup remove_tag and InputOtp root unmount respect 
   })
   let _ = t_old.frame(200.0, 100.0, now=0.0)
   let _ = t_new.frame(200.0, 100.0, now=0.0)
+  let old_v = match old_host.v { Some(v) => v, Option::None => panic("missing old host") }
+  let _ = t_old.focus_to(Some(old_v.id()))
+  let _ = t_old.frame(200.0, 100.0, now=16.0)
+  let focused_new_before_blur = otp.focus()
+  let _ = t_new.frame(200.0, 100.0, now=32.0)
+  let _ = t_old.focus_to(Option::None)
+  let _ = t_old.frame(200.0, 100.0, now=48.0)
+  hc_assert(focused_new_before_blur && otp.focused(), "blurring stale old host must not clear new host focused state")
   t_old.dispose()
   let focused_new = otp.focus()
   t_new.dispose()

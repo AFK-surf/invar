@@ -326,6 +326,23 @@ check("Link activates on Enter only (not Space), and non-empty labels expose ari
   assert.equal(lbEl.getAttribute("role"), "listbox");
   assert.equal(lbEl.getAttribute("aria-label"), "Audiences");
   assert.equal(lbEl.getAttribute("aria-description"), "multi-select");
+
+  // Link nested inside a pressable Card: Space does not activate Card or preventDefault; Enter activates Link
+  send(tree(true, [
+    node(0, "Region", { kids: [10] }),
+    node(10, "Group", { label: "Card", actions: "af", kids: [11] }),
+    node(11, "Link", { label: "Nested", actions: "af" }),
+  ]));
+  const nestedLink = elOf(11);
+  posted.length = 0;
+  const nsp = nestedLink.dispatch("keydown", { key: " " });
+  assert.equal(nsp.defaultPrevented, false, "Space on nested Link must keep default behavior");
+  assert.equal(nsp.stopped, true, "Space on nested Link must stop propagation to pressable ancestor");
+  assert.deepEqual(posted, [], "Space on nested Link must not activate ancestor Card");
+  posted.length = 0;
+  const nent = nestedLink.dispatch("keydown", { key: "Enter" });
+  assert.equal(nent.defaultPrevented, true, "Enter on nested Link activates Link");
+  assert.deepEqual(posted.map(([, p]) => [p.action, p.id]), [["activate", 11]]);
 });
 
 if (failures) {
