@@ -1,0 +1,142 @@
+// A full struct literal gives the compiler a 29-field size guard: adding a
+// field without updating the size budget fails to type-check this test.
+test "compact style stays within the 29-field native slab budget" {
+  let s = Style::{
+    display: Display::Flex,
+    position: PositionType::Relative,
+    direction: FlexDirection::Column,
+    wrap: FlexWrap::NoWrap,
+    justify: Align::FlexStart,
+    align_items: Align::Stretch,
+    align_self: Align::Auto,
+    align_content: Align::FlexStart,
+    grow: 0.0,
+    shrink: 0.0,
+    aspect: 0.0,
+    overflow: Overflow::Visible,
+    drop: 0,
+    fits: false,
+    one_of: false,
+    fit_need: undef,
+    soft_min: undef,
+    stretch_past_max: false,
+    dim_kinds: DIM_KINDS_DEFAULT,
+    extra_dims: no_extra_dims,
+    come_style: no_come_style,
+    width_v: 0.0,
+    height_v: 0.0,
+    padding_left_v: 0.0,
+    padding_top_v: 0.0,
+    padding_right_v: 0.0,
+    padding_bottom_v: 0.0,
+    gap_row_v: 0.0,
+    gap_col_v: 0.0,
+  }
+  debug_assert(physical_equal(s.come_style, no_come_style), "256 bytes: 29 eight-byte slots plus a 24-byte header")
+}
+
+fn shared_defaults_untouched(s : Style) -> Unit {
+  let come = s.come_style
+  for v in [come.come_from, come.come_to, come.come_at, come.come_now, come.come_ends, come.come_goal, come.come_whole, come.come_plan] {
+    debug_assert(v.is_nan(), "unspecified motion values are NaN")
+  }
+  for v in [come.come_v, come.come_grid, s.rows_grid()] {
+    debug_assert(v.to_bits() == 0L, "positive zero")
+  }
+  debug_assert(come.come_k == 1.0, "whole gap")
+  debug_assert(come.come_turn is None && come.come_group is None && come.come_spec is None, "no motion objects")
+  debug_assert(!come.come_fill && !come.come_across && !come.come_foot, "motion flags clear")
+  debug_assert(s.cut_least().is_nan(), "no width cut")
+  debug_assert(s.content_share().is_nan(), "no content fraction")
+  debug_assert(!s.fit_whole() && !s.min_held() && !s.wrap_least() && !s.gone_empty() && !s.structural(), "layout flags clear")
+  debug_assert(s.get_box_sizing() == BoxSizing::BorderBox, "border box")
+}
+
+test "compact style defaults are isolated and reset clears every migrated field" {
+  let a = Style::new()
+  let b = Style::new()
+  shared_defaults_untouched(a)
+  debug_assert(physical_equal(a.come_style, b.come_style), "styles start with shared animation state")
+  a.set_cut_least(undef)
+  a.set_content_share(undef)
+  a.set_rows_grid(0.0)
+  debug_assert(physical_equal(a.extra_dims, no_extra_dims), "default writes allocate no storage")
+  a.set_fit_whole(true)
+  a.set_min_held(true)
+  a.set_wrap_least(true)
+  a.set_gone_empty(true)
+  a.set_structural(true)
+  a.set_box_sizing(BoxSizing::ContentBox)
+  debug_assert(physical_equal(a.extra_dims, no_extra_dims), "flags allocate no storage")
+  a.set_gap_col(Dim::Within(9.0))
+  debug_assert(a.fit_whole() && a.min_held() && a.wrap_least() && a.gone_empty() && a.structural(), "dimension leaves flags intact")
+  debug_assert(a.get_box_sizing() == BoxSizing::ContentBox && a.gap_col_kind() == LEN_WITHIN, "flags coexist with dimension kinds")
+  a.set_min_held(false)
+  debug_assert(!a.min_held() && a.fit_whole() && a.wrap_least() && a.gone_empty() && a.structural(), "clearing one flag leaves the others set")
+  a.set_min_held(true)
+  a.set_cut_least(12.0)
+  a.set_content_share(0.25)
+  a.set_rows_grid(2.0)
+  debug_assert(a.cut_least() == 12.0 && a.content_share() == 0.25 && a.rows_grid() == 2.0, "rare sizing writes read back")
+  debug_assert(physical_equal(a.come_style, no_come_style), "layout options do not allocate animation state")
+
+  let come = a.come_mut()
+  come.come_from = 1.0
+  come.come_to = 2.0
+  come.come_at = 3.0
+  come.come_now = 4.0
+  come.come_ends = 5.0
+  come.come_k = 0.5
+  come.come_v = 6.0
+  come.come_goal = 7.0
+  come.come_whole = 8.0
+  come.come_plan = 9.0
+  come.come_turn = Some(come_turned(-0.25, 10.0, None))
+  come.come_group = Some(ComeGroup::new(3.0))
+  come.come_fill = true
+  come.come_across = true
+  come.come_spec = Some((50.0, fn(x : Double) -> Double { x }))
+  come.come_foot = true
+  come.come_grid = 3.0
+  debug_assert(physical_equal(a.come_mut(), come), "subsequent writes reuse the same state")
+  debug_assert(!physical_equal(come, b.come_style), "a only made its own state")
+  shared_defaults_untouched(b)
+  a.reset()
+  debug_assert(physical_equal(a.come_style, no_come_style), "reset releases private motion state")
+  debug_assert(a.dim_kinds == DIM_KINDS_DEFAULT, "reset restores all dimension kinds and flags")
+  shared_defaults_untouched(a)
+  // An old reference to a's private state must still be unable to update the defaults.
+  come.come_k = 0.25
+  a.come_mut().come_k = 0.75
+  debug_assert(come.come_k == 0.25, "animation state after reset is independent")
+  shared_defaults_untouched(b)
+}
+
+test "compact style uses the same animation sample for layout and motion queries" {
+  let root = Node::new()
+  root.style.set_width(Dim::Pt(100.0))
+  root.style.set_gap_row(Dim::Pt(12.0))
+  let lead = Node::new()
+  lead.style.set_height(Dim::Pt(30.0))
+  root.add(lead)
+  let item = Node::new()
+  item.style.set_height(Dim::Pt(40.0))
+  root.add(item)
+  let come = item.style.come_mut()
+  come.come_from = 0.0
+  come.come_to = 1.0
+  come.come_at = 100.0
+  come.come_now = 125.0
+  come.come_fill = true
+  come.come_spec = Some((100.0, fn(x : Double) -> Double { x }))
+  compute(root, round=false)
+  debug_assert(item.height == 10.0 && item.top == 33.0, "25% height and 25% leading gap")
+  debug_assert(come_tall_at(item.style, 40.0, 125.0) == item.height, "motion query matches layout")
+  guard come_state(item.style, 125.0) is Some((height, speed)) else { debug_assert(false, "no motion sample"); return }
+  debug_assert(height == 10.0 && (speed - 0.4).abs() < 1.0e-9, "linear motion height and speed")
+  item.style.reset()
+  item.style.set_height(Dim::Pt(40.0))
+  compute(root, round=false)
+  debug_assert(item.height == 40.0 && item.top == 42.0, "recycled item lays out at its full size")
+  shared_defaults_untouched(item.style)
+}

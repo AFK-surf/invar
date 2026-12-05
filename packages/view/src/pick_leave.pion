@@ -55,24 +55,24 @@ fn leave_held_progress(p : View, at : Double) -> Double {
     }
   }
   let st = m.flex.style
-  let ends = st.come_ends
+  let ends = st.come_ends()
   guard ends == ends else { return 0.0 }
   let t = p.drawn_while(fn(now) { now < ends })
   let at = if t == mbt_compat::double_inf() { ends } else { t }
-  let from = st.come_from
-  let goal = st.come_goal
+  let from = st.come_from()
+  let goal = st.come_goal()
   guard goal == goal else { return 0.0 }
   let x = if (goal - from).abs() < 0.5 {
     // (as big at both ends: by its time)
-    if ends > st.come_at {
-      (at - st.come_at) / (ends - st.come_at)
+    if ends > st.come_at() {
+      (at - st.come_at()) / (ends - st.come_at())
     } else {
       1.0
     }
   } else {
     // (as tall as it is laid out then, on the host's grid where it is put on it (flex's come_grid): what is drawn by it
     // as big as its room, never past it)
-    let whole = st.come_whole
+    let whole = st.come_whole()
     if whole == whole {
       (flex::come_tall_at(st, whole, at) - from) / (goal - from)
     } else {
@@ -99,8 +99,8 @@ fn leave_held_progress(p : View, at : Double) -> Double {
 fn show_held_share(v : View, going : Bool, at : Double) -> Double {
   if v.live() is Some(m) && m.coming {
     let st = m.flex.style
-    let whole = st.come_whole
-    let ends = st.come_ends
+    let whole = st.come_whole()
+    let ends = st.come_ends()
     if whole == whole && whole >= 0.5 && ends == ends {
       let t = v.drawn_while(fn(now) { now < ends })
       let at = if t == mbt_compat::double_inf() { ends } else { t }
@@ -315,7 +315,7 @@ fn View::pick_leaving(slot : View, which : () -> Picked, at_once : Bool, leave :
           if p.live() is Some(m) && m.coming {
             (m.motion.come_off)()
             // (its way over now, not at the end it had: come_done waits for that end otherwise)
-            m.flex.style.come_ends = tree.cause_now()
+            m.flex.style.come_mut().come_ends = tree.cause_now()
             // INVAR-EXT: invalidate comes_end_flow cache on come_ends update
             tree.comes_invalidate()
             come_done(tree, p, m)
@@ -468,39 +468,39 @@ fn View::pick_leaving(slot : View, which : () -> Picked, at_once : Bool, leave :
             tree.pick_waits.remove(p.at)
             guard p.live() is Some(m) && m.coming && now.fader.alive() else { return }
             let st = m.flex.style
-            guard st.come_at == at else { return }
+            guard st.come_at() == at else { return }
             tree.measured_now()
             if in_list {
               way_told.set(way_told.untracked() + 1)
             }
-            let goal = st.come_goal
-            guard goal == goal && st.come_ends == st.come_ends else { return }
-            if goal < from && st.come_v == 0.0 && waits > at && st.come_group is Option::None {
+            let goal = st.come_goal()
+            guard goal == goal && st.come_ends() == st.come_ends() else { return }
+            if goal < from && st.come_v() == 0.0 && waits > at && st.come_group() is Option::None {
               // (to a smaller place: set out once what fades out over it is gone, cutting nothing seen, as big as it was
               // till then)
               let d = waits - at
-              st.come_at = st.come_at + d
-              st.come_ends = st.come_ends + d
+              st.come_mut().come_at = st.come_at() + d
+              st.come_mut().come_ends = st.come_ends() + d
               // INVAR-EXT: invalidate comes_end_flow / come_set_out_in caches on shift
               tree.comes_invalidate()
               (m.motion.come_off)()
-              m.motion_mut().come_off = p.at_moment(st.come_ends, fn() { come_done(tree, p, m) })
+              m.motion_mut().come_off = p.at_moment(st.come_ends(), fn() { come_done(tree, p, m) })
               tree.layout_marked_at(p.at)
               // (and said anew then, as a way said at that moment: in the one way of what still goes down its column
               // then, alone the same way as this)
-              let held_at = st.come_at
+              let held_at = st.come_at()
               p.at_moment(waits, fn() {
                 guard changes.v == change &&
                 p.live() is Some(n) &&
                 n.coming &&
-                n.flex.style.come_at == held_at else {
+                n.flex.style.come_at() == held_at else {
                   return
                 }
                 slot.comes(p, tree.along_now(p.at, waits), to, stays=now.none) |> ignore
                 // (its end, its group's where it is in one: known once the change is made)
                 signals::after_flush(fn() {
                   if p.live() is Some(n) && n.coming {
-                    rests_nowhere(dmax(n.flex.style.come_ends, waits))
+                    rests_nowhere(dmax(n.flex.style.come_ends(), waits))
                   }
                 })
               })
@@ -508,7 +508,7 @@ fn View::pick_leaving(slot : View, which : () -> Picked, at_once : Bool, leave :
             }
             // (to a bigger: what comes is seen from the moment what faded out is gone (waits, said as it was made), its
             // place, cut to itself, still opening round it: no time between with neither seen)
-            rests_nowhere(dmax(st.come_ends, waits))
+            rests_nowhere(dmax(st.come_ends(), waits))
           })
         }
       }

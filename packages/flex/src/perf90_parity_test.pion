@@ -27,14 +27,14 @@ fn perf90_ref_box_of(s : Style, cb_w : Double, cb_h : Double) -> Box {
   let bor_b = edge_of(s.border_bottom_kind(), s.border_bottom_value(), cb_w)
   let pbw = pad_l + pad_r + bor_l + bor_r
   let pbh = pad_t + pad_b + bor_t + bor_b
-  let content_box = s.box_sizing == BoxSizing::ContentBox
+  let content_box = s.get_box_sizing() == BoxSizing::ContentBox
   let adj_w = if content_box { pbw } else { 0.0 }
   let adj_h = if content_box { pbh } else { 0.0 }
   let mut min_w = resolve_of(s.min_width_kind(), s.min_width_value(), cb_w) + adj_w
   let mut min_h = resolve_of(s.min_height_kind(), s.min_height_value(), cb_h) + adj_h
   min_w = if known(min_w) { fmax(min_w, pbw) } else { pbw }
   min_h = if known(min_h) { fmax(min_h, pbh) } else { pbh }
-  if s.gone_empty {
+  if s.gone_empty() {
     min_h = fmax(resolve_of(s.min_height_kind(), s.min_height_value(), cb_h) + adj_h, bor_t + bor_b)
     min_h = if known(min_h) { min_h } else { bor_t + bor_b }
   }
@@ -97,7 +97,7 @@ test "perf90: box_of bitwise edge/size fast paths match reference across all Dim
       for gone in [false, true] {
         for content in [false, true] {
           let s = Style::new()
-          s.gone_empty = gone
+          s.set_gone_empty(gone)
           if content {
             s.set_box_sizing(BoxSizing::ContentBox)
           }

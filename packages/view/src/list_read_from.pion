@@ -32,13 +32,13 @@ fn Tree::start_in(self : Tree, mark : Int, block : Int, w : Double, laying : Boo
   let pt = fn(k : Int, x : Double) { if k == flex::LEN_PT { x } else { 0.0 } }
   let tall = fn(k : Int) {
     let st = self.nodes[k].flex.style
-    if st.come_at == st.come_at && st.come_to == st.come_to {
-      let whole = if st.come_goal == st.come_goal && st.come_to > 0.0 {
-        st.come_goal / st.come_to
+    if st.come_at() == st.come_at() && st.come_to() == st.come_to() {
+      let whole = if st.come_goal() == st.come_goal() && st.come_to() > 0.0 {
+        st.come_goal() / st.come_to()
       } else {
         self.height_in(k, block, w)
       }
-      let at = if laying && st.come_now == st.come_now { st.come_now } else { t }
+      let at = if laying && st.come_now() == st.come_now() { st.come_now() } else { t }
       flex::come_tall_at(st, whole, at)
     } else {
       self.height_in(k, block, w)

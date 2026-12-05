@@ -260,12 +260,23 @@ let DIM_GAP_COL : Int = 24
 // The kinds of a new Style's lengths: LEN_PT for the margin, padding, border and gaps, LEN_AUTO for the rest.
 let DIM_KINDS_DEFAULT : Int64 = 0x1401555554000L
 
+// The dimension kinds use bits 0–49. Store layout flags above them.
+let STYLE_FIT_WHOLE : Int64 = 1L << 50
+let STYLE_MIN_HELD : Int64 = 1L << 51
+let STYLE_WRAP_LEAST : Int64 = 1L << 52
+let STYLE_GONE_EMPTY : Int64 = 1L << 53
+let STYLE_STRUCTURAL : Int64 = 1L << 54
+let STYLE_BOX_SIZING : Int64 = 1L << 55
+
 // Two-bit dimensions from width through border-bottom.
 let BOX_DIM_MASK : Int64 = (1L << (2 * (DIM_BORDER_BOTTOM + 1))) - (1L << (2 * DIM_WIDTH))
 let BOX_DIM_DEFAULT : Int64 = DIM_KINDS_DEFAULT & BOX_DIM_MASK
 
-// What a Style's `extra_dims` is till it sets a seldom-set length to other than +0.0: all +0.0, never written.
+// Shared defaults for rarely set dimensions and sizing options. Never written.
 let no_extra_dims : ExtraDims = ExtraDims::new()
+
+// Shared by styles that have not needed writable animation state. Never written.
+let no_come_style : ComeStyle = ComeStyle::new()
 
 // The low 32 bits of an Int64, and its high (Node's `gens` and `marks`: two Ints each).
 let LO32 : Int64 = 0xFFFFFFFFL

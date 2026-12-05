@@ -4388,7 +4388,7 @@ pub fn View::grow(self : View, g : Live[Double], loc~ : String = "") -> View {
 
 pub fn View::keeps_held(self : View, on : Live[Bool], loc~ : String = "") -> View {
   self.bind(loc=loc, .KeepsHeld, on, .Layout, fn(on) {
-    self.tree.nodes[self.at].flex.style.min_held = on
+    self.tree.nodes[self.at].flex.style.set_min_held(on)
     self.tree.soft_min_applied(self.at)
   })
   self
@@ -4459,7 +4459,7 @@ pub fn View::comes_end(self : View, laid? : Bool) -> Double {
 ///|
 fn Tree::comes_end_in(self : Tree, at : Int) -> Double {
   let n = self.nodes[at]
-  let e = n.flex.style.come_ends
+  let e = n.flex.style.come_ends()
   let mut end = if e == e { e } else { -1.0 }
   for k in n.kids() {
     let r = self.comes_end_in(k)
@@ -6337,11 +6337,11 @@ pub fn View::opens(self : View, share : Live[Option[Double]], from_foot? : Bool,
     let st = self.tree.nodes[self.at].flex.style
     match k {
       Some(k) => {
-        st.content_share = k
+        st.set_content_share(k)
         st.justify = if from_foot { .FlexEnd } else { .Center }
       }
       Option::None => {
-        st.content_share = 0.0 / 0.0
+        st.set_content_share(0.0 / 0.0)
         st.justify = .FlexStart
       }
     }
@@ -6556,7 +6556,7 @@ pub fn Tree::set_rows_grid(self : Tree, g : Double) -> Unit {
   self.rows_grid = g
   for at in self.rows_lists {
     if self.nodes[at].live && self.nodes[at].input.list_rows {
-      self.nodes[at].flex.style.rows_grid = g
+      self.nodes[at].flex.style.set_rows_grid(g)
       self.layout_marked_at(at)
       self.place_marked_at(at)
     }
@@ -6598,8 +6598,8 @@ fn rows_way_on(st : flex::Style, h : Double, goal : Double, at : Double, g : Dou
     } else {
       h
     }
-  } else if !(st.come_ends == st.come_ends && at >= st.come_ends) {
-    flex::rows_on_way(h, st.come_from, goal, g)
+  } else if !(st.come_ends() == st.come_ends() && at >= st.come_ends()) {
+    flex::rows_on_way(h, st.come_from(), goal, g)
   } else {
     rows_slot_on(h, g)
   }
@@ -6614,7 +6614,7 @@ fn Tree::rows_list(self : Tree, at : Int) -> Unit {
   mbt_compat::arr_append(self.rows_lists, keep)
   self.rows_lists.push(at)
   self.nodes[at].input_mut().list_rows = true
-  self.nodes[at].flex.style.rows_grid = self.rows_grid
+  self.nodes[at].flex.style.set_rows_grid(self.rows_grid)
   self.layout_marked_at(at)
   match self.rows_list_nested_said(at) {
     Some(said) => self.fault(NodeId::{ at: at, gen: self.nodes[at].gen }, said)
@@ -7883,7 +7883,7 @@ pub fn View::one_of(self : View, on : Live[Bool], loc~ : String = "") -> View {
 /// never: View::keeps_held is never narrower than what it holds, whatever the room, so its words are never cut. Layout's.
 
 pub fn View::fit_whole(self : View, on : Live[Bool], loc~ : String = "") -> View {
-  self.bind(loc=loc, .FitWhole, on, .Layout, fn(on) { self.tree.nodes[self.at].flex.style.fit_whole = on })
+  self.bind(loc=loc, .FitWhole, on, .Layout, fn(on) { self.tree.nodes[self.at].flex.style.set_fit_whole(on) })
   self
 }
 
@@ -10784,7 +10784,7 @@ fn Tree::box_put_in(self : Tree, at : Int) -> Bool {
   }
   guard self.box_one_more() else { return false }
   mbt_compat::arr_insert(children, pos, n.flex)
-  if n.flex.style.gone_empty {
+  if n.flex.style.gone_empty() {
     self.nodes[h].flex.holds_gone = true
   }
   self.layout_marked_at(h, within=true)
@@ -11700,7 +11700,7 @@ fn View::pick_by(self : View, which : () -> Picked, at_once : Bool, along_row : 
           Some((was, v)) => {
             // (one over what holds it, or along a row it makes no way along, took none of the column's room)
             let (tall, fill) = if v.live() is Some(n) && slot.tree.makes_way(v.at) {
-              (slot.tree.along_now(v.at, slot.tree.cause_now()), n.coming && n.flex.style.come_fill)
+              (slot.tree.along_now(v.at, slot.tree.cause_now()), n.coming && n.flex.style.come_fill())
             } else {
               (0.0, false)
             }
@@ -12515,7 +12515,7 @@ fn View::comes(self : View, v : View, from : Double, to : Double, stays? : Bool,
   // way a cause set it on, turned back by an answer (a show's shown again as it closes), turns back on that way as
   // it would for a cause: that way is the cause's still, and stopped dead or done at once it jumps)
   // (and where only a transition moves it, told outside one: at once, transition.mbt)
-  ((n.coming && n.flex.style.come_to <= 0.0 && to > 0.0) ||
+  ((n.coming && n.flex.style.come_to() <= 0.0 && to > 0.0) ||
     (!answered.v && !tree.answer_holds(v.at) && tree.transition_gate(v.at))) else {
     // (made or let go at once as an answer told it, or outside a transition: marked so, for what judges how what moves
     // goes)
@@ -12528,7 +12528,8 @@ fn View::comes(self : View, v : View, from : Double, to : Double, stays? : Bool,
   let at = tree.cause_now()
   tree.way_set(v.at, if to <= 0.0 { "closes" } else { "comes" }, at)
   // (along a row its structure or resizes(across=true) said so: its width's way, Style's come_across)
-  st.come_across = across || !tree.in_column(v.at)
+  let come = st.come_mut()
+  come.come_across = across || !tree.in_column(v.at)
   // (set off again on its way: from where that way had it at this moment and as fast, not from rest, stopped dead as
   // it turned. Its end and how tall it goes to are known by then whether a frame was drawn since or not: going, it goes
   // to nothing, said with it (below); coming, it is measured as the change that said it is over (after_flush, below).
@@ -12537,34 +12538,34 @@ fn View::comes(self : View, v : View, from : Double, to : Double, stays? : Bool,
   // half-run bindings)
   match st.come_curtain() {
     Some((run, idx)) if run.at == at => {
-      st.come_fill = true
-      st.come_spec = Option::None
-      st.come_foot = foot
-      st.come_from = run.slot_height_on(idx, 0.0)
-      st.come_v = 0.0
-      st.come_to = to
-      st.come_goal = if to <= 0.0 {
+      come.come_fill = true
+      come.come_spec = Option::None
+      come.come_foot = foot
+      come.come_from = run.slot_height_on(idx, 0.0)
+      come.come_v = 0.0
+      come.come_to = to
+      come.come_goal = if to <= 0.0 {
         0.0
       } else if idx >= 0 && idx < run.wholes.length() {
         run.wholes[idx]
       } else {
         0.0 / 0.0
       }
-      st.come_at = at
-      st.come_now = at
-      st.come_ends = run.ends
-      st.come_plan = st.come_goal
+      come.come_at = at
+      come.come_now = at
+      come.come_ends = run.ends
+      come.come_plan = come.come_goal
     }
     _ => {
       st.set_come_curtain(Option::None)
-      let anew = anew && n.coming && st.come_at == at
+      let anew = anew && n.coming && come.come_at == at
       let (from, speed) = match (n.coming, flex::come_state(st, at)) {
         (true, Some((tall, speed))) if !anew => (tall, speed)
         _ => (from, 0.0)
       }
       // (from nothing or to nothing, or turned back on such a way: what a box taking no room holding nothing opens or
       // closes its padding by (flex's come_fill, Style's gone_empty); not one in another's place, from as tall as that was)
-      st.come_fill = to <= 0.0 || from <= 0.0 || (n.coming && st.come_fill && !anew) || fill
+      come.come_fill = to <= 0.0 || from <= 0.0 || (n.coming && come.come_fill && !anew) || fill
       // (a structure's way a Move, whatever a height change declared said before; a height change declared its own; a list
       // key's its page said, which leads its group's: View::scrolls_window `comes_way`)
       let spec = match (spec, mbt_compat::ordered_map_get_mapkey(tree.come_ways_said, v.at)) {
@@ -12576,28 +12577,28 @@ fn View::comes(self : View, v : View, from : Double, to : Double, stays? : Bool,
         }
         // (said again in the same change, from elsewhere (as a send sets it out from what is given back): still its page's)
         // (said again in the same change, from elsewhere (as a send sets it out from what is given back): still its page's)
-        (None, None) if to > 0.0 && n.coming && st.come_at == at =>
+        (None, None) if to > 0.0 && n.coming && come.come_at == at =>
         match mbt_compat::ordered_map_get_mapkey(tree.come_ways_lead, v.at) {
           Some(w) => Some(w)
-          Option::None => if n.input.list_key_way { st.come_spec } else { spec }
+          Option::None => if n.input.list_key_way { come.come_spec } else { spec }
         }
         _ => {
           if n.input.owned { n.input.list_key_way = false }
           spec
         }
       }
-      st.come_spec = spec
-      st.come_foot = foot
-      st.come_from = from
-      st.come_v = speed
-      st.come_to = to
+      come.come_spec = spec
+      come.come_foot = foot
+      come.come_from = from
+      come.come_v = speed
+      come.come_to = to
       // (how tall it goes to: nothing, or what it comes to, its layout's)
-      st.come_goal = if to <= 0.0 { 0.0 } else { 0.0 / 0.0 }
-      st.come_at = at
-      st.come_now = at
+      come.come_goal = if to <= 0.0 { 0.0 } else { 0.0 / 0.0 }
+      come.come_at = at
+      come.come_now = at
       // (going: as long as its way to nothing; coming, as far as what it comes to, the first time it is laid out)
-      st.come_ends = if to <= 0.0 { at + flex::come_way_ms(from, speed, 0.0) } else { 0.0 / 0.0 }
-      st.come_plan = st.come_goal
+      come.come_ends = if to <= 0.0 { at + flex::come_way_ms(from, speed, 0.0) } else { 0.0 / 0.0 }
+      come.come_plan = come.come_goal
     }
   }
   // INVAR-EXT: invalidate comes_end_flow / come_set_out_in caches on come_at / come_ends update
@@ -12608,8 +12609,8 @@ fn View::comes(self : View, v : View, from : Double, to : Double, stays? : Bool,
   // rows_on_way. An at_once list's insides as they were, till it is switched on)
   let own = tree.column_of(v.at)
   let list = if own >= 0 { tree.list_of(own) } else { own }
-  st.come_grid = match mbt_compat::ordered_map_get_mapkey(tree.list_inner, list) {
-    Some((true, _)) if !st.come_across && list != own => tree.rows_grid
+  come.come_grid = match mbt_compat::ordered_map_get_mapkey(tree.list_inner, list) {
+    Some((true, _)) if !come.come_across && list != own => tree.rows_grid
     _ => 0.0
   }
   n.coming = true
@@ -12654,10 +12655,10 @@ fn View::comes(self : View, v : View, from : Double, to : Double, stays? : Bool,
       // (Tree::measured_now) moves no way: laid out where the frame has it, not again at that moment's and again
       // at the frame's, each laying out what reads it anew)
       match t {
-        Some(t) if t != tree.frame_ms && m.flex.style.come_now == m.flex.style.come_now => return
+        Some(t) if t != tree.frame_ms && m.flex.style.come_now() == m.flex.style.come_now() => return
         _ => ()
       }
-      let was = m.flex.style.come_now
+      let was = m.flex.style.come_now()
       let now = match t {
         Some(t) => t
         None => 0.0 / 0.0
@@ -12665,7 +12666,7 @@ fn View::comes(self : View, v : View, from : Double, to : Double, stays? : Bool,
       if now == was || (now != now && was != was) {
         return
       }
-      m.flex.style.come_now = now
+      m.flex.style.come_mut().come_now = now
       tree.layout_marked_at(vat)
       // (how it is cut told again only as that changes: as tall as it is laid out at each step of its way, it is made
       // again where it is placed, Tree::place)
@@ -12692,7 +12693,7 @@ fn View::comes(self : View, v : View, from : Double, to : Double, stays? : Bool,
   if to >= 1.0 {
     // (there as its way, as long as a Move as far as it is laid out first, ends: Style's come_ends)
     signals::after_flush(fn() {
-      guard v.live() is Some(m) && m.coming && st.come_at == at && st.come_to >= 1.0 else { return }
+      guard v.live() is Some(m) && m.coming && st.come_at() == at && st.come_to() >= 1.0 else { return }
       tree.measured_now()
       if m.motion.come_uncut || m.motion.come_open_top {
         match m.motion.come_said {
@@ -12700,7 +12701,7 @@ fn View::comes(self : View, v : View, from : Double, to : Double, stays? : Bool,
           Option::None => ()
         }
       }
-      let ends = if st.come_ends == st.come_ends { st.come_ends } else { at + flex::move_most_ms }
+      let ends = if st.come_ends() == st.come_ends() { st.come_ends() } else { at + flex::move_most_ms }
       // (one asked before, by this way said twice in its change or its group: let go, so no end of before is waited for)
       (m.motion.come_off)()
       m.motion_mut().come_off = v.at_moment(ends, fn() { come_done(tree, v, m) })
@@ -12708,8 +12709,8 @@ fn View::comes(self : View, v : View, from : Double, to : Double, stays? : Bool,
     })
   } else if stays {
     // (closing to nothing and staying, a pick's case that made nothing: at rest there as its way ends)
-    n.motion_mut().come_off = v.at_moment(st.come_ends, fn() { come_done(tree, v, n) })
-    tree.hand_at_end(st.come_ends)
+    n.motion_mut().come_off = v.at_moment(st.come_ends(), fn() { come_done(tree, v, n) })
+    tree.hand_at_end(st.come_ends())
   }
   true
 }
@@ -12721,12 +12722,12 @@ fn View::comes(self : View, v : View, from : Double, to : Double, stays? : Bool,
 /// made (Tree::come_group_settle) the group is said, or none is where it would hold one alone.
 fn Tree::come_group_join(self : Tree, v : View, st : flex::Style, at : Double) -> Unit {
   // (its own way from here, whatever group it went in before: a way said once is that way's alone)
-  st.come_group = Option::None
+  st.come_mut().come_group = Option::None
   let own = self.column_of(v.at)
   guard own >= 0 else { return }
   // (down a column inside a block of a page's list whose insides join it: the list's group, and kept among what is on
   // its way in its blocks till it is let go or its way ends; along a row, its row's own)
-  let col = if st.come_across || self.list_inner.is_empty() {
+  let col = if st.come_across() || self.list_inner.is_empty() {
     own
   } else {
     let list = self.list_of(own)
@@ -12809,7 +12810,7 @@ fn View::list_keeps_inner(self : View, at : Int, joins : Bool) -> Unit {
 /// on its way: none where it keeps none (Tree's list_inner).
 fn Tree::list_inner_at(self : Tree, at : Int, at_ms : Double) -> Array[View] {
   match mbt_compat::ordered_map_get_mapkey(self.list_inner, at) {
-    Some((_, inner)) => mbt_compat::arr_filter(inner, fn(w) { w.live() is Some(m) && m.coming && m.flex.style.come_at == at_ms })
+    Some((_, inner)) => mbt_compat::arr_filter(inner, fn(w) { w.live() is Some(m) && m.coming && m.flex.style.come_at() == at_ms })
     Option::None => []
   }
 }
@@ -12850,7 +12851,7 @@ fn Tree::come_group_settle(self : Tree, col : Int, g : flex::ComeGroup, views : 
   let at = g.at
   // (set off at its moment and not let go or set off again since: still of it)
   let live = mbt_compat::arr_filter(views, fn(w) {
-    w.live() is Some(m) && m.coming && m.flex.style.come_at == at
+    w.live() is Some(m) && m.coming && m.flex.style.come_at() == at
   })
   // (what comes measured at the group's moment, how tall it goes to known: come_height's; in the middle of a layout,
   // none is, and the group waits for it)
@@ -12858,7 +12859,7 @@ fn Tree::come_group_settle(self : Tree, col : Int, g : flex::ComeGroup, views : 
   let mut any_nan_goal = false
   if !waited {
     for let mut li = 0; li < live.length(); li = li + 1 {
-      if live[li].live() is Some(m) && m.flex.style.come_to > 0.0 && m.flex.style.come_goal != m.flex.style.come_goal {
+      if live[li].live() is Some(m) && m.flex.style.come_to() > 0.0 && m.flex.style.come_goal() != m.flex.style.come_goal() {
         any_nan_goal = true
         break
       }
@@ -12871,7 +12872,7 @@ fn Tree::come_group_settle(self : Tree, col : Int, g : flex::ComeGroup, views : 
   // (one coming still not measured once that layout is done (laid out nowhere: its room shut) left out of it, its own
   // way, its end worked out as it is first laid out: no group is said of a height that is no number)
   let live = mbt_compat::arr_filter(live, fn(w) {
-    w.live() is Some(m) && !(m.flex.style.come_to > 0.0 && m.flex.style.come_goal != m.flex.style.come_goal)
+    w.live() is Some(m) && !(m.flex.style.come_to() > 0.0 && m.flex.style.come_goal() != m.flex.style.come_goal())
   })
   // (a pick's place said to leave whose way goes to a smaller place from rest while what it showed fades over it: not
   // of this way; it holds as big as it was till that is gone, setting out then in the way of what goes then
@@ -12882,8 +12883,8 @@ fn Tree::come_group_settle(self : Tree, col : Int, g : flex::ComeGroup, views : 
     mbt_compat::arr_filter(live, fn(w) {
       !(mbt_compat::ordered_map_contains_mapkey(self.pick_waits, w.at) &&
         w.live() is Some(m) &&
-        m.flex.style.come_v == 0.0 &&
-        m.flex.style.come_goal < m.flex.style.come_from)
+        m.flex.style.come_v() == 0.0 &&
+        m.flex.style.come_goal() < m.flex.style.come_from())
     })
   }
   match mbt_compat::ordered_map_get_mapkey(self.come_groups, col) {
@@ -12907,7 +12908,7 @@ fn Tree::come_group_settle(self : Tree, col : Int, g : flex::ComeGroup, views : 
     let m = self.nodes[k]
     guard m.live && m.coming else { return }
     let ms = m.flex.style
-    if ms.come_at < at && at < ms.come_ends {
+    if ms.come_at() < at && at < ms.come_ends() {
       under_way.push(k)
     }
   }
@@ -12919,7 +12920,7 @@ fn Tree::come_group_settle(self : Tree, col : Int, g : flex::ComeGroup, views : 
       let kept = mbt_compat::arr_filter(inner, fn(w) {
         w.live() is Some(m) &&
         m.coming &&
-        !(m.flex.style.come_ends == m.flex.style.come_ends && m.flex.style.come_ends <= at)
+        !(m.flex.style.come_ends() == m.flex.style.come_ends() && m.flex.style.come_ends() <= at)
       })
       inner.clear()
       mbt_compat::arr_append(inner, kept)
@@ -12935,7 +12936,7 @@ fn Tree::come_group_settle(self : Tree, col : Int, g : flex::ComeGroup, views : 
     match mbt_compat::ordered_map_get_mapkey(self.come_ways_lead, w.at) {
       Some(said) => {
         self.come_ways_lead.remove(w.at)
-        if w.live() is Some(m) && m.flex.style.come_spec is Some(_) {
+        if w.live() is Some(m) && m.flex.style.come_spec() is Some(_) {
           g.spec = Some(said)
         }
       }
@@ -12952,12 +12953,12 @@ fn Tree::come_group_settle(self : Tree, col : Int, g : flex::ComeGroup, views : 
   if g.spec is Option::None {
     for k in under_way {
       let n = self.nodes[k]
-      match n.flex.style.come_spec {
-        Some((ms, curve)) if n.input.list_key_way && ms > 0.0 && at < n.flex.style.come_at + ms => {
-          let u0 = dmax((at - n.flex.style.come_at) / ms, 0.0)
+      match n.flex.style.come_spec() {
+        Some((ms, curve)) if n.input.list_key_way && ms > 0.0 && at < n.flex.style.come_at() + ms => {
+          let u0 = dmax((at - n.flex.style.come_at()) / ms, 0.0)
           let c0 = curve(u0)
           if c0 < 0.999999 {
-            said_left.v = Some((n.flex.style.come_at + ms - at, fn(x) { (curve(u0 + x * (1.0 - u0)) - c0) / (1.0 - c0) }))
+            said_left.v = Some((n.flex.style.come_at() + ms - at, fn(x) { (curve(u0 + x * (1.0 - u0)) - c0) / (1.0 - c0) }))
           }
           break
         }
@@ -12967,6 +12968,7 @@ fn Tree::come_group_settle(self : Tree, col : Int, g : flex::ComeGroup, views : 
   }
   for k in under_way {
     let ms = self.nodes[k].flex.style
+    let come = ms.come_mut()
     match ms.come_curtain() {
       Some((run, idx)) => {
         if run.at < at {
@@ -12978,23 +12980,23 @@ fn Tree::come_group_settle(self : Tree, col : Int, g : flex::ComeGroup, views : 
           run.group = None
           run.ends = at + flex::come_way_ms(r_now, v_now, run.goal_total)
         }
-        ms.come_from = run.slot_height_on(idx, 0.0)
-        ms.come_v = 0.0
-        ms.come_at = at
-        ms.come_now = at
-        ms.come_ends = run.ends
-        ms.come_group = Option::None
+        come.come_from = run.slot_height_on(idx, 0.0)
+        come.come_v = 0.0
+        come.come_at = at
+        come.come_now = at
+        come.come_ends = run.ends
+        come.come_group = Option::None
         live.push(self.handle(k))
       }
       Option::None => {
         guard flex::come_state(ms, at) is Some((h, sp)) else { continue }
-        ms.come_from = h
-        ms.come_v = sp
-        ms.come_at = at
-        ms.come_now = at
-        ms.come_plan = ms.come_goal
-        ms.come_ends = at + flex::come_way_ms(h, sp, ms.come_goal)
-        ms.come_group = Option::None
+        come.come_from = h
+        come.come_v = sp
+        come.come_at = at
+        come.come_now = at
+        come.come_plan = come.come_goal
+        come.come_ends = at + flex::come_way_ms(h, sp, come.come_goal)
+        come.come_group = Option::None
         live.push(self.handle(k))
       }
     }
@@ -13008,8 +13010,8 @@ fn Tree::come_group_settle(self : Tree, col : Int, g : flex::ComeGroup, views : 
       for w in live {
         if w.live() is Some(m) {
           let st = m.flex.style
-          if st.come_goal == st.come_goal {
-            far = dmax(far, (st.come_goal - st.come_from).abs())
+          if st.come_goal() == st.come_goal() {
+            far = dmax(far, (st.come_goal() - st.come_from()).abs())
           }
         }
       }
@@ -13017,7 +13019,7 @@ fn Tree::come_group_settle(self : Tree, col : Int, g : flex::ComeGroup, views : 
       // (and what rode it rides this from here: a later group reads what is left of this one)
       for w in live {
         if w.live() is Some(m) && m.input.list_key_way {
-          m.flex.style.come_spec = g.spec
+          m.flex.style.come_mut().come_spec = g.spec
         }
       }
     }
@@ -13038,13 +13040,13 @@ fn Tree::come_group_settle(self : Tree, col : Int, g : flex::ComeGroup, views : 
   for w in live {
     guard w.live() is Some(m) else { continue }
     let st = m.flex.style
-    if st.come_to >= 1.0 {
+    if st.come_to() >= 1.0 {
       (m.motion.come_off)()
-      m.motion_mut().come_off = w.at_moment(st.come_ends, fn() { come_done(self, w, m) })
-      self.hand_at_end(st.come_ends)
+      m.motion_mut().come_off = w.at_moment(st.come_ends(), fn() { come_done(self, w, m) })
+      self.hand_at_end(st.come_ends())
     } else if m.left_at >= 0.0 {
       // (leaving as long as the group's way: let go as it ends)
-      m.set_span(dmax(st.come_ends - m.left_at, 0.0))
+      m.set_span(dmax(st.come_ends() - m.left_at, 0.0))
     }
     if m.motion.come_uncut || m.motion.come_open_top {
       match m.motion.come_said {
@@ -13062,10 +13064,10 @@ fn come_done(tree : Tree, v : View, m : Node) -> Unit {
   let st = m.flex.style
   // (its way made longer since this moment was asked for (a group it went on in set out later, on a way said: Tree's
   // come_group_settle, a list's send set-out): at rest at the end it has now, not before)
-  if m.coming && st.come_ends == st.come_ends && st.come_ends > tree.cause_now() + 0.001 {
+  if m.coming && st.come_ends() == st.come_ends() && st.come_ends() > tree.cause_now() + 0.001 {
     (m.motion.come_off)()
-    m.motion_mut().come_off = v.at_moment(st.come_ends, fn() { come_done(tree, v, m) })
-    tree.hand_at_end(st.come_ends)
+    m.motion_mut().come_off = v.at_moment(st.come_ends(), fn() { come_done(tree, v, m) })
+    tree.hand_at_end(st.come_ends())
     return
   }
   m.coming = false
@@ -13078,14 +13080,15 @@ fn come_done(tree : Tree, v : View, m : Node) -> Unit {
     m.motion.come_open_top = false
   }
   if m.input.owned { m.input.list_key_way = false }
-  st.come_grid = 0.0
-  st.come_foot = false
+  let come = st.come_mut()
+  come.come_grid = 0.0
+  come.come_foot = false
   st.set_come_curtain(Option::None)
   if m.motion.owned { m.motion.come_off = come_off_none }
-  st.come_now = 0.0 / 0.0
+  come.come_now = 0.0 / 0.0
   // (all of what it comes to, the gap before it whole: as its column lays it out from here, whether it is measured
   // again or laid out as it said it is)
-  st.come_k = 1.0
+  come.come_k = 1.0
   m.set_look_clips(m.motion.clips_said)
   // (what is drawn by the way (held_on_way, a pick's place held by it) told it is over: worked out again, whole, even
   // where it never read the clock, its end unmeasured as it was laid out nowhere)
@@ -13163,7 +13166,7 @@ fn View::goes(self : View, v : View, ms : Double, at_once : Bool, swaps? : Bool)
     }
     if self.comes(v, tall, 0.0) {
       // (as long as its way closing: on from as fast as it opened, where it was opening)
-      let way = n.flex.style.come_ends - self.tree.cause_now()
+      let way = n.flex.style.come_ends() - self.tree.cause_now()
       if ms <= 0.0 && n.motion.come_wake is Option::None {
         n.motion_mut().come_wake = Some(v.rests())
       }
@@ -15506,7 +15509,7 @@ fn Tree::soft_min_applied(self : Tree, at : Int) -> Unit {
   n.scroll_held >= 0 ||
   st.overflow != flex::Overflow::Visible ||
   (p >= 0 && self.nodes[p].motion.scroll_across) ||
-  !(st.width_kind() == flex::LEN_AUTO || (st.grow > 0.0 && st.min_held))
+  !(st.width_kind() == flex::LEN_AUTO || (st.grow > 0.0 && st.min_held()))
   let soft = if ineligible {
     mbt_compat::double_nan()
   } else if (n.look.words != "" || !n.look.extra_part.runs.is_empty()) &&
@@ -15650,7 +15653,7 @@ fn Tree::structure_row_sync_one(self : Tree, x : Int) -> Unit {
         }
       }
       let cut_least = if c.input.structure_synced {
-        cs.cut_least
+        cs.cut_least()
       } else if c.input.cut && !c.look.words_look.wrap && (c.look.words != "" || !c.look.extra_part.runs.is_empty()) {
         flex::cut_kept_ems * c.look.words_look.size * signals::untracked(fn() { self.words_scale_at(ci) })
       } else {
@@ -15669,9 +15672,9 @@ fn Tree::structure_row_sync_one(self : Tree, x : Int) -> Unit {
         xs.set_max_width(max_w)
         changed = true
       }
-      let was_cl = xs.cut_least
+      let was_cl = xs.cut_least()
       if !(was_cl == cut_least || (was_cl != was_cl && cut_least != cut_least)) {
-        xs.cut_least = cut_least
+        xs.set_cut_least(cut_least)
         changed = true
       }
       let was_synced = nx.input.structure_synced
@@ -15687,7 +15690,7 @@ fn Tree::structure_row_sync_one(self : Tree, x : Int) -> Unit {
     xs.shrink = 0.0
     xs.set_min_width(.Auto)
     xs.set_max_width(.Auto)
-    xs.cut_least = 0.0 / 0.0
+    xs.set_cut_least(0.0 / 0.0)
     self.layout_marked_at(x)
     self.soft_min_applied(x)
   }
@@ -16002,7 +16005,7 @@ fn Tree::made_again_inner(self : Tree, at : Int, already_touched : Bool) -> Unit
   let clips_way = if n.motion.clips_said {
     if n.motion.clips_down { 1 } else { 0 }
     // INVAR-EXT: clip horizontally (way=2) for any active come_across resize as well as along_row slots
-  } else if (n.coming && n.flex.style.come_across) || self.along_row_at(at) {
+  } else if (n.coming && n.flex.style.come_across()) || self.along_row_at(at) {
     2
   } else if n.motion.come_open_top {
     3
@@ -19841,7 +19844,7 @@ fn Tree::alive_id(self : Tree, id : NodeId) -> Bool {
 /// while it holds no box). Whether it made nothing.
 fn Tree::structural(self : Tree, v : View, said : Int) -> Bool {
   guard v.live() is Some(n) && self.made_none(v.at, said) else { return false }
-  n.flex.style.structural = true
+  n.flex.style.set_structural(true)
   true
 }
 

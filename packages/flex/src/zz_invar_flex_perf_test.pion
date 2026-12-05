@@ -94,15 +94,15 @@ test "come_back_path sets out at d and rests at 0" {
 test "come_height: nothing to go ends at once" {
   let n = Node::new()
   let s = n.style
-  s.come_at = 100.0
-  s.come_now = 150.0
-  s.come_from = 40.0
-  s.come_v = 0.0
-  s.come_to = 1.0
-  s.come_spec = Some((300.0, fn(x : Double) -> Double { x }))
+  s.come_mut().come_at = 100.0
+  s.come_mut().come_now = 150.0
+  s.come_mut().come_from = 40.0
+  s.come_mut().come_v = 0.0
+  s.come_mut().come_to = 1.0
+  s.come_mut().come_spec = Some((300.0, fn(x : Double) -> Double { x }))
   let _ = come_height(s, 40.0)
-  debug_assert(s.come_ends == s.come_at, "a come with nowhere to go has no length")
-  debug_assert(s.come_k == 1.0, "and is there")
+  debug_assert(s.come_style.come_ends == s.come_style.come_at, "a come with nowhere to go has no length")
+  debug_assert(s.come_style.come_k == 1.0, "and is there")
 }
 
 test "reused: fixed-width subtree hits cache despite 1-ULP subtraction noise from width minus padding_right" {
