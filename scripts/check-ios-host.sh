@@ -435,10 +435,25 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
   (
     set -euo pipefail
     if [ "$TESTS_REUSE" -ne 1 ]; then
-      cc -Wall -Werror -Wno-deprecated-declarations -fobjc-arc -Ipackages/host/compat -Ipackages/host/native \
+      cc -Wall -Werror -Wno-deprecated-declarations -mmacosx-version-min=13.0 -fobjc-arc -Ipackages/host/compat -Ipackages/host/native \
         packages/host/tests/mac_tray_panel_test.m \
         -framework Cocoa -framework QuartzCore -framework Metal -framework UserNotifications -framework Security \
         -o "$OUT_DIR/mac_tray_panel_test"
+      # Verify every macOS Objective-C host source compiles cleanly against a macOS 13.0 deployment target.
+      for mac_m in \
+        packages/host/native/apple_render.m \
+        packages/host/native/apple_text.m \
+        packages/host/native/apple_image.m \
+        packages/host/native/apple_listen.m \
+        packages/host/native/apple_browser_login.m \
+        packages/host/native/apple_passwords.m \
+        packages/host/native/apple_views.m \
+        packages/host/native/apple_stream.m \
+        packages/host/native/apple_film.m \
+        packages/host/native/mac_app.m; do
+        cc -fsyntax-only -mmacosx-version-min=13.0 -Wunguarded-availability-new -Werror=unguarded-availability-new \
+          -fobjc-arc -Ipackages/host/compat -Ipackages/host/native "$mac_m"
+      done
     fi
     "$OUT_DIR/mac_tray_panel_test"
   ) > "$TEST_LOG_DIR/mac-tray-panel.log" 2>&1 &

@@ -273,6 +273,118 @@ static int failed;
     }                                                                 \
   } while (0)
 
+@interface MBFallbackLinkProbe : NSObject
+@property(nonatomic) int ticks;
+@property(nonatomic) CFTimeInterval lastTs;
+@property(nonatomic) CFTimeInterval lastTargetTs;
+@property(nonatomic) BOOL invalidateOnTick;
+@end
+@implementation MBFallbackLinkProbe
+- (void)onTick:(id<MBDisplayLink>)l {
+  self.ticks++;
+  self.lastTs = l.timestamp;
+  self.lastTargetTs = l.targetTimestamp;
+  if (self.invalidateOnTick) [l invalidate];
+}
+@end
+
+static void pump_until(BOOL (^cond)(void), double timeoutSec) {
+  CFTimeInterval deadline = CACurrentMediaTime() + timeoutSec;
+  while (!cond() && CACurrentMediaTime() < deadline) {
+    [[NSRunLoop mainRunLoop] runMode:NSDefaultRunLoopMode beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
+  }
+}
+
+static void test_fallback_display_link(MBView *v0) {
+  __weak MBFallbackLinkProbe *weakProbe = nil;
+  @autoreleasepool {
+    MBFallbackLinkProbe *probe = [MBFallbackLinkProbe new];
+    weakProbe = probe;
+    MBFallbackDisplayLink *dl = [[MBFallbackDisplayLink alloc] initWithView:v0 target:probe selector:@selector(onTick:)];
+    [dl addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
+    dl.paused = YES;
+    CHECK(dl.isPaused == YES);
+    [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.03]];
+    CHECK(probe.ticks == 0);
+
+    // Unpause at 120Hz preferred -> ticks fire with positive timestamp & targetTimestamp > timestamp
+    dl.preferredFrameRateRange = CAFrameRateRangeMake(120, 120, 120);
+    dl.paused = NO;
+    CHECK(dl.isPaused == NO);
+    pump_until(^BOOL { return probe.ticks >= 2; }, 0.5);
+    CHECK(probe.ticks >= 2);
+    CHECK(probe.lastTs > 0.0);
+    CHECK(probe.lastTargetTs > probe.lastTs);
+    double dt120 = probe.lastTargetTs - probe.lastTs;
+    CHECK(dt120 > 0.004 && dt120 < 0.015);
+
+    // Switching to 20Hz paced updates timer period to ~50ms
+    dl.preferredFrameRateRange = CAFrameRateRangeMake(20, 20, 20);
+    int before20 = probe.ticks;
+    pump_until(^BOOL { return probe.ticks > before20; }, 0.5);
+    CHECK(probe.ticks > before20);
+    double dt20 = probe.lastTargetTs - probe.lastTs;
+    CHECK(dt20 > 0.04 && dt20 < 0.06);
+
+    // Reverting to CAFrameRateRangeDefault restores screen refresh cadence
+    dl.preferredFrameRateRange = CAFrameRateRangeDefault;
+    int beforeDef = probe.ticks;
+    pump_until(^BOOL { return probe.ticks > beforeDef; }, 0.5);
+    CHECK(probe.ticks > beforeDef);
+    double dtDef = probe.lastTargetTs - probe.lastTs;
+    CHECK(dtDef > 0.003 && dtDef <= 1.0 / 24.0);
+
+    // Re-pausing stops all wakeups immediately
+    dl.paused = YES;
+    int pausedCount = probe.ticks;
+    [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.04]];
+    CHECK(probe.ticks == pausedCount);
+
+    // Pausing BEFORE addToRunLoop: also produces zero wakeups
+    MBFallbackLinkProbe *prePaused = [MBFallbackLinkProbe new];
+    MBFallbackDisplayLink *dl2 =
+        [[MBFallbackDisplayLink alloc] initWithView:v0 target:prePaused selector:@selector(onTick:)];
+    dl2.paused = YES;
+    [dl2 addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
+    [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.03]];
+    CHECK(prePaused.ticks == 0);
+    [dl2 invalidate];
+
+    // Self-invalidation inside tick: completes safely and drops strong target reference
+    probe.invalidateOnTick = YES;
+    dl.preferredFrameRateRange = CAFrameRateRangeMake(120, 120, 120);
+    dl.paused = NO;
+    pump_until(^BOOL { return probe.ticks >= pausedCount + 1; }, 0.5);
+    CHECK(probe.ticks == pausedCount + 1);
+    // Once invalidated, unpausing is a no-op
+    dl.paused = NO;
+    [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.03]];
+    CHECK(probe.ticks == pausedCount + 1);
+    probe = nil;
+    dl = nil;
+
+    // Live MBView integration: attaching MBFallbackDisplayLink to v0 drives tick: -> drawFrame and auto-pauses.
+    id<MBDisplayLink> savedLink = v0.link;
+    int framesBefore = frames_drawn;
+    MBFallbackDisplayLink *viewDl =
+        [[MBFallbackDisplayLink alloc] initWithView:v0 target:v0 selector:@selector(tick:)];
+    viewDl.preferredFrameRateRange = CAFrameRateRangeMake(120, 120, 120);
+    v0.link = viewDl;
+    [viewDl addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
+    viewDl.paused = YES;
+    v0.drawnWithWindowAt = 0;
+    v0.linkAskedAt = 0;
+    [v0 requestFrame];
+    CHECK(viewDl.isPaused == NO);
+    pump_until(^BOOL { return frames_drawn > framesBefore; }, 0.5);
+    CHECK(frames_drawn > framesBefore);
+    CHECK(viewDl.isPaused == YES);
+    [viewDl invalidate];
+    v0.link = savedLink;
+  }
+  CHECK(weakProbe == nil);
+}
+
 int main(void) {
   setvbuf(stdout, NULL, _IONBF, 0);
   install_crash_handlers();
@@ -1038,6 +1150,7 @@ int main(void) {
       CHECK(keyup_events == 7 && keyup_last_code == 1032 && keyup_last_mods == 0);
 
       mb_host_set_outside(NULL);
+      test_fallback_display_link(v0);
     }
   }
   crash_stage = 7;
