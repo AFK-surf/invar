@@ -965,7 +965,8 @@ fn come_height(s : Style, natural : Double) -> Double {
 
 ///|
 /// Pure read-only counterpart of `come_height(s, natural)` at `s.come_style.come_now`:
-/// returns `(tall, come_k)` with the exact same math without mutating `s` or `CurtainRun::turn`.
+/// returns `(tall, come_k)` with the exact same math without mutating `s` (shared `CurtainRun::turn`
+/// is deterministic memoization of `run`'s fixed endpoints and is reused via `slot_height_on`).
 fn come_peek(s : Style, natural : Double) -> (Double, Double) {
   let come = s.come_style
   match s.come_curtain() {

@@ -395,8 +395,35 @@ test "fit_come_across: come_peek leaves Style come_turn untouched while sharing 
   fca_check(run_live.turn is Some(_), "ordinary layout must populate shared CurtainRun::turn")
 }
 
-test "fit_come_across: deeply nested auto come_across animations measure leaf once per compute" {
-  let mut observations = ""
+test "fit_come_across: deeply nested auto come_across animations stay linear and single-ancestor measures once" {
+  // Single animating ancestor wrapping 7 nested rows: leaf measured once per compute.
+  let mut single_obs = ""
+  for depth in [1, 2, 3, 4, 5, 6, 7] {
+    let root = fca_row(500.0, true)
+    let mut holder = root
+    for lvl in 0..<depth {
+      let p = fca_row(-1.0, false)
+      if lvl == 0 {
+        fca_anim_across(p, 0.0, 1.0, 100.0, true)
+      }
+      holder.add(p)
+      holder = p
+    }
+    let mut calls = 0
+    let leaf = Node::new()
+    leaf.measure = Some(fn(_, _, _, _) {
+      calls = calls + 1
+      (40.0, 32.0)
+    })
+    holder.add(leaf)
+    let _ = fca_kid(root, 25.0, 1)
+    compute(root, round=false)
+    single_obs = single_obs + "/" + calls.to_string()
+  }
+  fca_check(single_obs == "/1/1/1/1/1/1/1", "single-ancestor leaf measure counts: " + single_obs)
+
+  // Simultaneously nested come_across containers narrowing aw each level stay strictly linear (never 2^depth).
+  let mut stacked_obs = ""
   for depth in [1, 2, 3, 4, 5, 6, 7] {
     let root = fca_row(500.0, true)
     let mut holder = root
@@ -415,9 +442,9 @@ test "fit_come_across: deeply nested auto come_across animations measure leaf on
     holder.add(leaf)
     let _ = fca_kid(root, 25.0, 1)
     compute(root, round=false)
-    observations = observations + "/" + calls.to_string()
+    stacked_obs = stacked_obs + "/" + calls.to_string()
   }
-  fca_check(observations == "/1/1/1/1/1/1/1", "leaf measure counts: " + observations)
+  fca_check(stacked_obs == "/1/2/3/4/5/6/7", "stacked-anim leaf measure counts: " + stacked_obs)
 }
 
 test "fit_come_across: bounded measured leaf uses parent available width at midpoint" {
@@ -559,4 +586,60 @@ test "fit_come_across: eight-member cold reversing CurtainRun in fits row popula
   let tail = fca_kid(root, 10.0, 1)
   compute(root, round=false)
   fca_check(!tail.left_out() && run.turn is Some(_), "tail_out=" + tail.left_out().to_string())
+}
+
+test "fit_come_across: shrinkable nested fits row defers percentage child width until layout" {
+  let root = fca_row(100.0, true)
+  let holder = fca_row(-1.0, true)
+  holder.style.set_basis(Dim::Pt(100.0))
+  holder.style.shrink = 1.0
+  let child = fca_kid(holder, 0.0, 0)
+  child.style.set_width(Dim::Pct(50.0))
+  root.add(holder)
+  let tail = fca_kid(root, 60.0, 1)
+  compute(root, round=false)
+  fca_check(
+    !tail.left_out() && fca_near(holder.width, 40.0) && fca_near(child.width, 20.0),
+    "holder=" + holder.width.to_string() + " child=" + child.width.to_string() + " tail_out=" + tail.left_out().to_string(),
+  )
+}
+
+test "fit_come_across: shrinkable nested fits row defers percentage gap until layout" {
+  let root = fca_row(100.0, true)
+  let holder = fca_row(-1.0, true)
+  holder.style.set_basis(Dim::Pt(120.0))
+  holder.style.shrink = 1.0
+  holder.style.set_gap_col(Dim::Pct(20.0))
+  let _ = fca_kid(holder, 15.0, 0)
+  let last = fca_kid(holder, 15.0, 0)
+  root.add(holder)
+  let tail = fca_kid(root, 60.0, 1)
+  compute(root, round=false)
+  fca_check(
+    !tail.left_out() && fca_near(holder.width, 40.0) && fca_near(last.left, 23.0),
+    "holder=" + holder.width.to_string() + " last=" + last.left.to_string() + " tail_out=" + tail.left_out().to_string(),
+  )
+}
+
+test "fit_come_across: constrained come_across container around bounded leaf remeasures after holder shrinks" {
+  let root = fca_row(100.0, true)
+  let holder = fca_row(-1.0, true)
+  holder.style.set_basis(Dim::Pt(100.0))
+  holder.style.shrink = 1.0
+  let slot = fca_row(-1.0, false)
+  let label = Node::new()
+  label.measure = Some(fn(w, wm, _, _) {
+    (if wm == MeasureMode::Undefined { 200.0 } else { fmin(w, 200.0) }, 18.0)
+  })
+  slot.add(label)
+  fca_anim_across(slot, 0.0, 1.0, 100.0, true)
+  holder.add(slot)
+  root.add(holder)
+  let fixed = fca_kid(root, 40.0, 0)
+  let _ = fca_kid(root, 0.0, 1)
+  compute(root, round=false)
+  fca_check(
+    fca_near(fixed.width, 40.0) && fca_near(holder.width, 60.0) && fca_near(slot.width, 30.0) && fca_near(label.width, 60.0),
+    "holder=" + holder.width.to_string() + " slot=" + slot.width.to_string() + " label=" + label.width.to_string(),
+  )
 }

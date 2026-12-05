@@ -801,19 +801,20 @@ fn size_node(node : Node, kw : Double, kh : Double, aw : Double, ah : Double, cb
     // which its content (percentages of it) may not have had then
     let mut any_w = false
     let mut any_h = false
+    let mut come_across_now = false
     if n > 0 {
       let kinds = node.style.dim_kinds
       any_w = !box_uses_cb_width(kinds)
       any_h = !box_uses_cb_height(kinds)
+      come_across_now = known(node.style.come_style.come_now) && node.style.come_style.come_across
     }
     let leaf = node.children.length() == 0 && !node.room
-    let come_across_leaf = leaf && node.measure is Some(_) && known(node.style.come_style.come_now) && node.style.come_style.come_across
     let mut k = 0
     while k < n {
       let c4 = c[k + 4]
       let c5 = c[k + 5]
       let same_cb = same(c4, cb_w) && same(c5, cb_h)
-      let w_ok = if come_across_leaf && !known(kw) && known(aw) && !same(c[k + 2], aw) {
+      let w_ok = if come_across_now && !known(kw) && known(aw) && !same(c[k + 2], aw) {
         n == 8 &&
         known(node.style.come_style.come_whole) &&
         reusable(kw, aw, c[k], c[k + 2], fmax(c[k + 6], node.style.come_style.come_whole))
@@ -2630,7 +2631,8 @@ fn fit_item_build(c : Node, cb_w : Double, cb_h : Double, parent_s : Style, inne
     } else {
       undef
     }
-    let c_bs_clamped = if known(bs) { clamp_size(fmax(bs, b.pbw()), b.min_w, b.max_w) } else { undef }
+    let c_fixed_main = cs.shrink == 0.0 || cs.drop != 0 || cs.fit_whole()
+    let c_bs_clamped = if c_fixed_main && known(bs) { clamp_size(fmax(bs, b.pbw()), b.min_w, b.max_w) } else { undef }
     let c_cb_w = if known(c_bs_clamped) { fmax(c_bs_clamped - b.pbw(), 0.0) } else { undef }
     let c_avail_main = if known(c_cb_w) {
       c_cb_w
@@ -2656,7 +2658,7 @@ fn fit_item_build(c : Node, cb_w : Double, cb_h : Double, parent_s : Style, inne
     return if self_come {
       .FitComeRow(c, b.pbw(), mar, gap, min_w, b.max_w, hyp_cap, bs, more_idx, kids, cs.drop, mbt_compat::ref_new(true))
     } else {
-      let fixed_bs = if known(bs) && (cs.shrink == 0.0 || cs.drop != 0 || cs.fit_whole()) {
+      let fixed_bs = if c_fixed_main && known(bs) {
         clamp_size(fmax(bs, b.pbw()), min_w, b.max_w)
       } else {
         undef
@@ -2665,9 +2667,6 @@ fn fit_item_build(c : Node, cb_w : Double, cb_h : Double, parent_s : Style, inne
     }
   }
   let least = if known(b.min_w) { b.min_w } else { 0.0 }
-  let kc = fit_item_cross(parent_s, cs, b, inner_cross)
-  let avail_m = if known(held_main) { held_main - mar } else { undef }
-  let avail_c = if known(avail_cross) { avail_cross - (b.mar_t + b.mar_b) } else { undef }
   if self_come {
     if known(bs) {
       // Explicit width/basis: pure read-only `come_peek` (never mutates `Style`).
@@ -2718,6 +2717,9 @@ fn fit_item_build(c : Node, cb_w : Double, cb_h : Double, parent_s : Style, inne
     if !needs_whole && !cs.min_held() && raw <= 0.0 && (!cs.come_style.come_fill || parent_gap <= 0.0) {
       return .FitLeaf(mar, cs.drop, mbt_compat::ref_new(cs.drop != -1))
     }
+    let kc = fit_item_cross(parent_s, cs, b, inner_cross)
+    let avail_m = if known(held_main) { held_main - mar } else { undef }
+    let avail_c = if known(avail_cross) { avail_cross - (b.mar_t + b.mar_b) } else { undef }
     let come_w = size_node(c, undef, kc, avail_m, avail_c, cb_w, cb_h, false)
     let narrowed = cs.come_style.come_k < 1.0
     let gap_k = row_come_gap_k(cs)
@@ -2742,7 +2744,10 @@ fn fit_item_build(c : Node, cb_w : Double, cb_h : Double, parent_s : Style, inne
     }
   }
   let w = if cs.drop != 0 || cs.fit_whole() || (cs.shrink == 0.0 && !known(bs)) {
-    size_node(c, undef, kc, if cs.drop != 0 || cs.fit_whole() { undef } else { avail_m }, avail_c, cb_w, cb_h, false)
+    let kc = fit_item_cross(parent_s, cs, b, inner_cross)
+    let avail_m = if cs.drop != 0 || cs.fit_whole() { undef } else if known(held_main) { held_main - mar } else { undef }
+    let avail_c = if known(avail_cross) { avail_cross - (b.mar_t + b.mar_b) } else { undef }
+    size_node(c, undef, kc, avail_m, avail_c, cb_w, cb_h, false)
   } else if cs.min_held() {
     row_item_min(c, b, cb_w, cb_h)
   } else if known(b.w) {
