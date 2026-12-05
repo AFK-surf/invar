@@ -520,7 +520,9 @@ pub fn liquid_segmented_node(parent : view::View, labels : () -> Array[String], 
           dd.claim_gesture(g)
           dd.press()
           dd.settle_to(settled.to_double(), spec=motion::snappy_damped, within_frac=0.08, relative_trip=true)
-          dd.speed.go(g, 0.0, speed_spring(dd.threshold), velocity=dir * (38.0 + 18.0 * (mag - 1.0)), loc="ui/src/glass/damped_drag.mbt:486:3-486:54")
+          if dd.pressing() {
+            dd.speed.go(g, 0.0, speed_spring(dd.threshold), velocity=dir * (38.0 + 18.0 * (mag - 1.0)), loc="ui/src/glass/damped_drag.mbt:486:3-486:54")
+          }
         } else {
           dd.end_gesture(g)
           dd.slide_to(settled.to_double(), spec=motion::snappy_damped)

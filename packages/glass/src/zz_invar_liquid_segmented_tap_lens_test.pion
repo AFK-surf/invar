@@ -305,3 +305,34 @@ test "liquid_segmented_node: wide 3-segment 2-hop tap uses C1 soft ceiling with 
   t.assert_idle()
   set_dark(None)
 }
+
+///|
+test "liquid_segmented_node: 0ms A -> B -> A rapid double tap leaves zero orphan speed wake" {
+  let sel = signals::signal(0)
+  let t = glass_test_case(false, false, fn(page : view::View) {
+    let _ = liquid_segmented_node(
+      page,
+      fn() { ["Responses", "Chat"] },
+      fn() { sel.get() },
+      fn(i) { sel.set(i) },
+      width=220.0,
+      height=34.0,
+      pad=2.0,
+      gap=0.0,
+      glass_track=false,
+      said="Protocol",
+    )
+  })
+  let r0 = t.get(.Tab, label="Responses").rect
+  let r1 = t.get(.Tab, label="Chat").rect
+  // Rapid A -> B -> A at 0ms elapsed: second tap settles synchronously with dist <= threshold.
+  t.tap(r1.0 + r1.2 / 2.0, r1.1 + r1.3 / 2.0)
+  t.draw()
+  t.tap(r0.0 + r0.2 / 2.0, r0.1 + r0.3 / 2.0)
+  t.draw()
+  seg_must(sel.get() == 0, "rapid A -> B -> A must end on index 0")
+  t.run_for(ui::move_most_ms)
+  seg_must(t.drawn_glass().length() == 0, "settled rapid double tap must have 0 glass")
+  t.assert_idle()
+  set_dark(None)
+}
