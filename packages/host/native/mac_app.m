@@ -49,6 +49,17 @@ static int win_active;
 static void window_modifiers(int wid, BOOL active);
 static int go_back(void);
 
+// Display-link interface matching macOS 14+ CADisplayLink so macOS 13 deployment targets
+// compile without -Wunguarded-availability-new and run cleanly via MBFallbackDisplayLink.
+@protocol MBDisplayLink <NSObject>
+@property(getter=isPaused) BOOL paused;
+@property(readonly) CFTimeInterval timestamp;
+@property(readonly) CFTimeInterval targetTimestamp;
+@property CAFrameRateRange preferredFrameRateRange;
+- (void)addToRunLoop:(NSRunLoop *)runloop forMode:(NSRunLoopMode)mode;
+- (void)invalidate;
+@end
+
 @interface MBView : NSView <NSTextInputClient>
 @property(nonatomic) BOOL imeActive;
 @property(nonatomic) int keyCatching;
@@ -59,7 +70,7 @@ static int go_back(void);
 @property(nonatomic, copy) NSString *markedText;
 @property(nonatomic) NSRange markedSel;  // selection relative to markedText
 @property(nonatomic) BOOL imeHandled;
-@property(nonatomic, strong) CADisplayLink *link;
+@property(nonatomic, strong) id<MBDisplayLink> link;
 @property(nonatomic) CFTimeInterval linkAskedAt;  // when the link was asked for a frame and has not ticked since
 @property(nonatomic) BOOL wantFrame;
 @property(nonatomic) CFTimeInterval drawnWithWindowAt;  // drawWithWindow's last frame (CACurrentMediaTime)
@@ -128,7 +139,7 @@ static NSView *the_box;
 @property(nonatomic) BOOL hideAfterFullScreenExit;
 @property(nonatomic) BOOL putAwayAfterFullScreenExit;
 @property(nonatomic) double buttonsDown, buttonsFrom, buttonsTo, buttonsT0, buttonsMs;
-@property(nonatomic, strong) CADisplayLink *buttonsLink;
+@property(nonatomic, strong) id<MBDisplayLink> buttonsLink;
 @property(nonatomic) int cursorKind;
 @property(nonatomic) int backOn;
 @property(nonatomic) BOOL panel;
@@ -330,8 +341,167 @@ static const char *script;
 #ifndef MB_HOST_MONO_NS
 #define MB_HOST_MONO_NS() clock_gettime_nsec_np(CLOCK_MONOTONIC)
 #endif
+
+// macOS 13 fallback display link backed by a strict main-queue dispatch timer: zero wakeups while paused,
+// avoids NSTimer coalescing in background/headless runs, matches screen maximumFramesPerSecond or
+// preferredFrameRateRange, and mirrors CADisplayLink target ownership (strong until invalidate).
+@interface MBFallbackDisplayLink : NSObject <MBDisplayLink>
+- (instancetype)initWithView:(NSView *)view target:(id)target selector:(SEL)sel;
+@end
+
+@implementation MBFallbackDisplayLink {
+  __weak NSView *_view;
+  id _target;
+  SEL _selector;
+  BOOL _added;
+  dispatch_source_t _timer;
+  uint64_t _timerGen;
+  double _timerPeriod;
+  BOOL _paused;
+  BOOL _invalidated;
+  CFTimeInterval _timestamp;
+  CFTimeInterval _targetTimestamp;
+  CAFrameRateRange _preferredFrameRateRange;
+}
+
+- (instancetype)initWithView:(NSView *)view target:(id)target selector:(SEL)sel {
+  self = [super init];
+  if (self) {
+    _view = view;
+    _target = target;
+    _selector = sel;
+    _preferredFrameRateRange = CAFrameRateRangeDefault;
+  }
+  return self;
+}
+
+- (void)cancelTimer {
+  _timerGen++;
+  if (_timer) {
+    dispatch_source_cancel(_timer);
+    _timer = nil;
+  }
+}
+
+- (void)dealloc {
+  [self cancelTimer];
+  _target = nil;
+}
+
+- (double)currentPeriod {
+  double hz = 0.0;
+  if (_preferredFrameRateRange.preferred > 0.0f) {
+    hz = (double)_preferredFrameRateRange.preferred;
+  } else {
+    NSScreen *s = _view.window.screen ?: NSScreen.mainScreen;
+    NSInteger maxHz = s ? s.maximumFramesPerSecond : 60;
+    hz = (double)(maxHz > 0 ? maxHz : 60);
+    if (_preferredFrameRateRange.maximum > 0.0f && hz > (double)_preferredFrameRateRange.maximum) {
+      hz = (double)_preferredFrameRateRange.maximum;
+    }
+    if (_preferredFrameRateRange.minimum > 0.0f && hz < (double)_preferredFrameRateRange.minimum) {
+      hz = (double)_preferredFrameRateRange.minimum;
+    }
+  }
+  if (hz < 1.0) hz = 60.0;
+  if (hz > 240.0) hz = 240.0;
+  return 1.0 / hz;
+}
+
+- (void)rescheduleTimer {
+  [self cancelTimer];
+  if (_invalidated || _paused || !_added) return;
+  double period = [self currentPeriod];
+  _timerPeriod = period;
+  uint64_t gen = _timerGen;
+  uint64_t ns = (uint64_t)llround(period * 1e9);
+  if (ns < 1000000ULL) ns = 1000000ULL;
+  dispatch_source_t src =
+      dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, DISPATCH_TIMER_STRICT, dispatch_get_main_queue());
+  if (!src) return;
+  _timer = src;
+  dispatch_source_set_timer(src, dispatch_time(DISPATCH_TIME_NOW, (int64_t)ns), ns, 0);
+  __weak MBFallbackDisplayLink *weakSelf = self;
+  dispatch_source_set_event_handler(src, ^{
+    MBFallbackDisplayLink *strongSelf = weakSelf;
+    if (!strongSelf) return;
+    [strongSelf fireForGen:gen];
+  });
+  dispatch_resume(src);
+}
+
+- (void)fireForGen:(uint64_t)gen {
+  if (_invalidated || _paused || gen != _timerGen) return;
+  id target = _target;
+  SEL sel = _selector;
+  if (!target || !sel) {
+    [self invalidate];
+    return;
+  }
+  CFTimeInterval now = MB_HOST_MEDIA_TIME();
+  _timestamp = now;
+  _targetTimestamp = now + _timerPeriod;
+  ((void (*)(id, SEL, id))objc_msgSend)(target, sel, self);
+}
+
+- (void)addToRunLoop:(NSRunLoop *)runloop forMode:(NSRunLoopMode)mode {
+  if (_invalidated || !runloop || !mode) return;
+  _added = YES;
+  [self rescheduleTimer];
+}
+
+- (BOOL)isPaused {
+  return _paused;
+}
+
+- (void)setPaused:(BOOL)paused {
+  if (_paused == paused) return;
+  _paused = paused;
+  if (_paused) {
+    [self cancelTimer];
+  } else {
+    [self rescheduleTimer];
+  }
+}
+
+- (CFTimeInterval)timestamp {
+  return _timestamp;
+}
+
+- (CFTimeInterval)targetTimestamp {
+  return _targetTimestamp;
+}
+
+- (CAFrameRateRange)preferredFrameRateRange {
+  return _preferredFrameRateRange;
+}
+
+- (void)setPreferredFrameRateRange:(CAFrameRateRange)range {
+  _preferredFrameRateRange = range;
+  if (_timer) {
+    double next = [self currentPeriod];
+    if (fabs(next - _timerPeriod) > 1e-4) [self rescheduleTimer];
+  }
+}
+
+- (void)invalidate {
+  if (_invalidated) return;
+  _invalidated = YES;
+  _added = NO;
+  [self cancelTimer];
+  _target = nil;
+  _view = nil;
+}
+@end
+
 #ifndef MB_MAKE_DISPLAY_LINK
-#define MB_MAKE_DISPLAY_LINK(view, target, sel) [(view) displayLinkWithTarget:(target) selector:(sel)]
+static id<MBDisplayLink> mb_make_display_link(NSView *view, id target, SEL sel) {
+  if (@available(macOS 14.0, *)) {
+    return (id<MBDisplayLink>)[view displayLinkWithTarget:target selector:sel];
+  }
+  return [[MBFallbackDisplayLink alloc] initWithView:view target:target selector:sel];
+}
+#define MB_MAKE_DISPLAY_LINK(view, target, sel) mb_make_display_link((view), (target), (sel))
 #endif
 #ifndef MB_APP_IS_ACTIVE
 #define MB_APP_IS_ACTIVE() (NSApp.isActive)
@@ -788,7 +958,7 @@ static void pump(void) {
 // (drawWithWindow); the frame asked for is drawn at the next. Drawn beside the change's, in a resize's run of changes
 // each one's frame waited for a drawable the two held till the screen's next refresh (CAMetalLayer nextDrawable), and
 // the resize with it.
-- (void)tick:(CADisplayLink *)l {
+- (void)tick:(id<MBDisplayLink>)l {
   if (l != self.link) {
     [l invalidate];
     return;
@@ -1927,7 +2097,7 @@ static double buttons_way(double t) {
 @property(nonatomic, weak) MBWinSlot *slot;
 @end
 @implementation MBButtonsMove
-- (void)tick:(CADisplayLink *)link {
+- (void)tick:(id<MBDisplayLink>)link {
   MBWinSlot *slot = self.slot;
   if (!slot) {
     [link invalidate];

@@ -374,19 +374,21 @@ moonbit_string_t mb_host_passkeys_out(int32_t id) {
 }
 
 void mb_host_passkeys_end(int32_t id) {
-  MBPasskeyAsk *who = nil;
-  @synchronized(asks) {
-    who = asks[@(id)][@"who"];
-    [asks removeObjectForKey:@(id)];
-  }
-  if (who) {
-    dispatch_async(dispatch_get_main_queue(), ^{
-      ASAuthorizationController *c = who.controller;
-      who.controller = nil;
-      if (c && [c respondsToSelector:@selector(cancel)]) {
-        [c cancel];
-      }
-    });
+  if (@available(macOS 14.0, iOS 17.4, *)) {
+    MBPasskeyAsk *who = nil;
+    @synchronized(asks) {
+      who = asks[@(id)][@"who"];
+      [asks removeObjectForKey:@(id)];
+    }
+    if (who) {
+      dispatch_async(dispatch_get_main_queue(), ^{
+        ASAuthorizationController *c = who.controller;
+        who.controller = nil;
+        if (c && [c respondsToSelector:@selector(cancel)]) {
+          [c cancel];
+        }
+      });
+    }
   }
 }
 
