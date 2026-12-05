@@ -29,7 +29,6 @@ fn it_find_kind4(t : Tester) -> Array[Int] {
 }
 
 test "image_tint: View::tint emits kind 4 template alpha-mask (pad.z == -1) and updates color with zero re-decode" {
-  host_image_bytes_known([("image_tint_test", 2 * 1024 * 1024)])
   let tint_sig = signals::signal(rgba(255, 64, 32, 255))
   let t = Tester::tree(
     fn(root : view::View) -> Unit {
@@ -100,13 +99,11 @@ test "image_tint: View::tint emits kind 4 template alpha-mask (pad.z == -1) and 
     "untinted image must emit white col and pad.z == 0.0",
   )
 
-  set_vector_pictures(fn(_, _) { Option::None })
-  host_image_bytes_bars.remove("image_tint_test")
+  clear_vector_pictures()
   t.dispose()
 }
 
 test "image_tint: View::image_in matte + View::tint emits matte rect plus template-tinted image" {
-  host_image_bytes_known([("image_tint_test", 2 * 1024 * 1024)])
   let t = Tester::tree(
     fn(root : view::View) -> Unit {
       let _ = root.box(fn(b : view::View) -> Unit {
@@ -157,13 +154,11 @@ test "image_tint: View::image_in matte + View::tint emits matte rect plus templa
   }
   debug_assert(saw_matte_rect, "matte+tint must emit matte background rect before tinted image")
 
-  set_vector_pictures(fn(_, _) { Option::None })
-  host_image_bytes_bars.remove("image_tint_test")
+  clear_vector_pictures()
   t.dispose()
 }
 
 test "image_vector_px: small SVGs cache distinct exact physical pixels, snap 1:1 grid, and large SVGs keep power-of-two buckets" {
-  host_image_bytes_known([("image_tint_test", 4 * 1024 * 1024)])
   let t = Tester::tree(
     fn(root : view::View) -> Unit {
       let _ = root.box(fn(r : view::View) -> Unit {
@@ -234,13 +229,11 @@ test "image_vector_px: small SVGs cache distinct exact physical pixels, snap 1:1
   forget_image("mem:shared-svg")
   debug_assert(!image_svg_keys.contains("mem:shared-svg"), "forget_image must clear image_svg_keys entry")
 
-  set_vector_pictures(fn(_, _) { Option::None })
-  host_image_bytes_bars.remove("image_tint_test")
+  clear_vector_pictures()
   t.dispose()
 }
 
 test "image_vector_px: View::scale animation (1.0 -> 0.8 -> 1.0 over 40 frames) reuses resting SVG rasterization without re-rasterizing" {
-  host_image_bytes_known([("image_tint_test", 2 * 1024 * 1024)])
   let sc = signals::signal(1.0)
   let t = Tester::tree(
     fn(root : view::View) -> Unit {
@@ -283,7 +276,6 @@ test "image_vector_px: View::scale animation (1.0 -> 0.8 -> 1.0 over 40 frames) 
     "40-frame press-scale animation must rasterize SVG once at resting 72px, got count=\{raster_pxs.length()}",
   )
 
-  set_vector_pictures(fn(_, _) { Option::None })
-  host_image_bytes_bars.remove("image_tint_test")
+  clear_vector_pictures()
   t.dispose()
 }

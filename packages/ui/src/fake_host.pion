@@ -1340,7 +1340,8 @@ fn FakeHost::image_load_bytes(self : FakeHost, data : Bytes, max_px : Int) -> In
 // handed over is written down in the same change.
 
 ///|
-/// What a Tester made in a file with no bar may have its host hold at once: an icon's, a few small pictures'.
+/// What a Tester made in a file with no bar may have its host hold at once (4 MiB): covers full screens of
+/// `MBRAWPRE` vector icons (`packages/ui_svg`) out of the box while still halting GIF frame floods or large leaks.
 // moved to 00_init_order.pion: host_image_bytes_free
 
 ///|
@@ -1377,7 +1378,7 @@ fn host_image_bytes_held(f : FakeHost) -> Unit {
     host_image_bytes_most.set(file, f.image_bytes_now)
     mbt_compat::mbt_println(("MOTION held host_image_bytes \{file} \{f.image_bytes_now}").to_string())
   }
-  if f.image_bytes_now * 10 > bar * 11 {
+  if f.image_bytes_now.to_int64() * 10L > bar.to_int64() * 11L {
     halt::saying("the host holds \{f.image_bytes_now} bytes handed over for decodes at once (fake_host.pion: host_image_bytes_known), " +
       "the Tester made at \{f.made_at}; \{file}'s bar is \{bar}" +
       (if host_image_bytes_bars.contains(file) { "" } else { " (none said: host_image_bytes_free)" }), loc="fake_host.pion:1172:5")
