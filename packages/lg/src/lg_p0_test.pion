@@ -1077,3 +1077,282 @@ test "lg_trigger_face_preserves_caller_live_alpha_and_morph_overlay_slots_compos
   t2.dispose()
   debug_assert((a_restored - 1.0).abs() < 0.001, "cleaning up B must restore base alpha 1.0, got \{a_restored}")
 }
+
+test "lg_popover_live_anchor_tracks_trigger_rename_and_reflow_on_close" {
+  ui::set_glass_solid(None)
+  ui::set_reduced_motion(None)
+  set_dark(Some(false))
+
+  let check = fn(cond : Bool, msg : String) -> Unit {
+    if !cond {
+      panic("lg_popover_live_anchor: " + msg)
+    }
+  }
+
+  // Case A: Long -> short rename inside a right-aligned header shifts BOTH trigger width and X center.
+  // Closing morph must target the NEW trigger geometry (no stale center bounce, no negative ground_drawn width).
+  let open_a = signals::signal(false)
+  let title_a = signals::signal("Very Long Workspace Title")
+  let pill_ref_a : signals::Ref[Option[view::View]] = ui::ref_new(None)
+  let ta = lg_case(fn(host : view::View) -> Unit {
+    let _ = host.box(fn(hdr : view::View) -> Unit {
+      let _ = hdr.row(view::Live::Is(true)).width(view::Live::Is(Some(420.0))).lies_along(view::Live::Is(view::Lies::End)).padding(view::Live::Is((16.0, 16.0, 16.0, 0.0)))
+      let tr = liquid_popover_button_node(
+        hdr,
+        host,
+        fn() { open_a.get() },
+        fn(v : Bool) -> Unit { open_a.set(v) },
+        fn() { title_a.get() },
+        fn(c : view::View) -> Unit {
+          let _ = c.box(fn(w : view::View) -> Unit {
+            let _ = w.height(view::Live::Is(Some(120.0))).words(view::Live::Is("Workspace options"))
+          })
+        },
+        content_label=fn() { "WsMenuA" },
+        placement=headless::Placement::BelowEnd,
+        width=200.0,
+      )
+      pill_ref_a.v = Some(tr)
+    })
+  })
+  ta.run_for(300.0)
+  let tr_a = match pill_ref_a.v { Some(v) => v; None => { check(false, "tr_a missing"); ta.dispose(); return } }
+  let (old_ax, _, old_aw, _) = tr_a.placed_window_now()
+  let old_cx = old_ax + old_aw * 0.5
+  open_a.set(true)
+  ta.run_for(450.0)
+  // Simulate picking a menu item that renames the trigger button to a much shorter label AND closes the menu
+  title_a.set("HQ")
+  open_a.set(false)
+  ta.frame(ms=16.0)
+  let (new_ax, new_ay, new_aw, _) = tr_a.placed_window_now()
+  let new_cx = new_ax + new_aw * 0.5
+  check(old_aw - new_aw > 80.0, "rename must substantially shrink trigger width (\{old_aw} -> \{new_aw})")
+  check((new_cx - old_cx).abs() > 35.0, "right-aligned shrink must shift trigger center (\{old_cx} -> \{new_cx})")
+
+  // Sample across close morph: trigger drawn width must NEVER go negative or exceed reasonable bounds,
+  // and near end of close the closing glass shell center must converge toward new_cx, NOT old_cx.
+  let tree_a = match ui::view_tree() { Some(vt) => vt; None => { check(false, "tree_a"); ta.dispose(); return } }
+  let mut min_trig_drawn_w = 1.0e9
+  let mut close_shell_cx = -1.0
+  let mut step = 0
+  while step < 18 {
+    ta.frame(ms=16.0)
+    let sh_t = tree_a.ground_drawn_of(tr_a.id())
+    let (_, _, cur_tw, _) = tr_a.placed_window_now()
+    let drawn_tw = cur_tw + sh_t.dw
+    if drawn_tw < min_trig_drawn_w {
+      min_trig_drawn_w = drawn_tw
+    }
+    if step == 10 {
+      // Find the closing popover glass shell (distinct from the trigger pill itself)
+      for g in ta.drawn_glass() {
+        if (g.1 - new_ay).abs() > 2.0 || (g.2 - new_aw).abs() > 2.0 {
+          close_shell_cx = g.0 + g.2 * 0.5
+        }
+      }
+    }
+    step += 1
+  }
+  check(min_trig_drawn_w > 12.0, "trigger pill drawn width must stay strictly positive during shrink-close (min=\{min_trig_drawn_w})")
+  check(close_shell_cx > 0.0, "closing shell glass must still be measurable mid-close")
+  let dist_new = (close_shell_cx - new_cx).abs()
+  let dist_old = (close_shell_cx - old_cx).abs()
+  check(dist_new < dist_old && dist_new < 25.0, "closing morph center \{close_shell_cx} must converge to NEW center \{new_cx} (dist=\{dist_new}), not OLD \{old_cx} (dist=\{dist_old})")
+  ta.run_for(900.0)
+  let (_, _, rest_w, _) = tr_a.placed_window_now()
+  let rest_sh = tree_a.ground_drawn_of(tr_a.id())
+  check((rest_w - new_aw).abs() < 0.5 && rest_sh.dw.abs() < 0.5 && rest_sh.dx.abs() < 0.5, "settled trigger pill must match new width with zero residual morph offset (w=\{rest_w}, dw=\{rest_sh.dw}, dx=\{rest_sh.dx})")
+  ta.dispose()
+
+  // Case A2: Pill-group shrink (long -> short) exercises popover_attach_pill_trigger_morph live shrink path.
+  let open_a2 = signals::signal(false)
+  let title_a2 = signals::signal("Very Long Organization Workspace")
+  let pill_ref_a2 : signals::Ref[Option[view::View]] = ui::ref_new(None)
+  let ta2 = lg_case(fn(host : view::View) -> Unit {
+    let _ = host.box(fn(hdr : view::View) -> Unit {
+      let _ = hdr.row(view::Live::Is(true)).width(view::Live::Is(Some(420.0))).lies_along(view::Live::Is(view::Lies::End)).padding(view::Live::Is((16.0, 16.0, 16.0, 0.0)))
+      let grp = liquid_pill_group_node(hdr, fn(pg : view::View) -> Unit {
+        let _ = liquid_popover_node(
+          pg,
+          host,
+          fn() { open_a2.get() },
+          fn(v : Bool) -> Unit { open_a2.set(v) },
+          fn() { title_a2.get() },
+          fn(btn : view::View, _d : headless::Disclosure) -> Unit {
+            let _ = btn.height(view::Live::Is(Some(32.0))).padding(view::Live::Is((10.0, 0.0, 10.0, 0.0)))
+            let _ = btn.words(view::Live::By(fn() { title_a2.get() }), look=words_at(14.0))
+            bind_pill_press(btn)
+          },
+          fn() { "WsMenuA2" },
+          fn(c : view::View) -> Unit {
+            let _ = c.box(fn(w : view::View) -> Unit {
+              let _ = w.height(view::Live::Is(Some(120.0))).words(view::Live::Is("Pill group shrink menu"))
+            })
+          },
+          placement=headless::Placement::BelowEnd,
+          width=200.0,
+        )
+      })
+      pill_ref_a2.v = Some(grp)
+    })
+  })
+  ta2.run_for(300.0)
+  let grp_a2 = match pill_ref_a2.v { Some(v) => v; None => { check(false, "grp_a2"); ta2.dispose(); return } }
+  let (old_g2x, _, old_g2w, _) = grp_a2.placed_window_now()
+  let old_g2cx = old_g2x + old_g2w * 0.5
+  open_a2.set(true)
+  ta2.run_for(450.0)
+  title_a2.set("HQ")
+  open_a2.set(false)
+  ta2.frame(ms=16.0)
+  let (new_g2x, _, new_g2w, _) = grp_a2.placed_window_now()
+  let new_g2cx = new_g2x + new_g2w * 0.5
+  check(old_g2w - new_g2w > 80.0, "pill group shrink must substantially narrow pill (\{old_g2w} -> \{new_g2w})")
+  let tree_a2 = match ui::view_tree() { Some(vt) => vt; None => { check(false, "tree_a2"); ta2.dispose(); return } }
+  let mut min_g2_drawn_w = 1.0e9
+  let mut close_a2_cx = -1.0
+  let mut step_a2 = 0
+  while step_a2 < 18 {
+    ta2.frame(ms=16.0)
+    let sh_g = tree_a2.ground_drawn_of(grp_a2.id())
+    let (_, _, cur_gw, _) = grp_a2.placed_window_now()
+    let drawn_gw = cur_gw + sh_g.dw
+    if drawn_gw < min_g2_drawn_w {
+      min_g2_drawn_w = drawn_gw
+    }
+    if step_a2 == 13 {
+      match ta2.drawn_by_name("WsMenuA2", role=view::Role::Dialog) {
+        Some(dlg) => {
+          let sh_d = tree_a2.ground_drawn_of(dlg.id)
+          close_a2_cx = dlg.x + sh_d.dx + (dlg.w + sh_d.dw) * 0.5
+        }
+        None => ()
+      }
+    }
+    step_a2 += 1
+  }
+  check(min_g2_drawn_w > 12.0, "pill group drawn width must stay strictly positive during shrink-close (min=\{min_g2_drawn_w})")
+  check(close_a2_cx > 0.0, "pill group closing dialog must be measurable mid-close")
+  let d2_new = (close_a2_cx - new_g2cx).abs()
+  let d2_old = (close_a2_cx - old_g2cx).abs()
+  check(d2_new < d2_old && d2_new < 20.0, "pill group shrink-close center \{close_a2_cx} must converge to NEW \{new_g2cx} (dist=\{d2_new}), not OLD \{old_g2cx} (dist=\{d2_old})")
+  ta2.run_for(900.0)
+  let end_sh_a2 = tree_a2.ground_drawn_of(grp_a2.id())
+  check(end_sh_a2.dw.abs() < 0.5 && end_sh_a2.dx.abs() < 0.5, "settled pill group must have zero residual morph offset")
+  ta2.dispose()
+
+  // Case B: Short -> long rename inside a multi-button BarPillGroup (trig.pill != op, sibling bound_children).
+  let open_b = signals::signal(false)
+  let title_b = signals::signal("Go")
+  let pill_ref_b : signals::Ref[Option[view::View]] = ui::ref_new(None)
+  let sib_ref_b : signals::Ref[Option[view::View]] = ui::ref_new(None)
+  let tb = lg_case(fn(host : view::View) -> Unit {
+    let _ = host.box(fn(hdr : view::View) -> Unit {
+      let _ = hdr.row(view::Live::Is(true)).width(view::Live::Is(Some(420.0))).lies_along(view::Live::Is(view::Lies::End)).padding(view::Live::Is((16.0, 16.0, 16.0, 0.0)))
+      let grp = liquid_pill_group_node(hdr, fn(pg : view::View) -> Unit {
+        let sib = pg.box(fn(sb : view::View) -> Unit {
+          let _ = sb.width(view::Live::Is(Some(32.0))).height(view::Live::Is(Some(32.0))).words(view::Live::Is("S"))
+          bind_pill_press(sb)
+        })
+        sib_ref_b.v = Some(sib)
+        let _ = liquid_popover_node(
+          pg,
+          host,
+          fn() { open_b.get() },
+          fn(v : Bool) -> Unit { open_b.set(v) },
+          fn() { title_b.get() },
+          fn(btn : view::View, _d : headless::Disclosure) -> Unit {
+            let _ = btn.height(view::Live::Is(Some(32.0))).padding(view::Live::Is((10.0, 0.0, 10.0, 0.0)))
+            let _ = btn.words(view::Live::By(fn() { title_b.get() }), look=words_at(14.0))
+            bind_pill_press(btn)
+          },
+          fn() { "WsMenuB" },
+          fn(c : view::View) -> Unit {
+            let _ = c.box(fn(w : view::View) -> Unit {
+              let _ = w.height(view::Live::Is(Some(120.0))).words(view::Live::Is("Group menu"))
+            })
+          },
+          placement=headless::Placement::BelowEnd,
+          width=200.0,
+        )
+      })
+      pill_ref_b.v = Some(grp)
+    })
+  })
+  tb.run_for(300.0)
+  let grp_b = match pill_ref_b.v { Some(v) => v; None => { check(false, "grp_b"); tb.dispose(); return } }
+  let sib_b = match sib_ref_b.v { Some(v) => v; None => { check(false, "sib_b"); tb.dispose(); return } }
+  let (old_gx, _, old_gw, _) = grp_b.placed_window_now()
+  let old_gcx = old_gx + old_gw * 0.5
+  open_b.set(true)
+  tb.run_for(450.0)
+  title_b.set("Extended Organization Workspace")
+  open_b.set(false)
+  tb.frame(ms=16.0)
+  let (new_gx, _, new_gw, _) = grp_b.placed_window_now()
+  let new_gcx = new_gx + new_gw * 0.5
+  check(new_gw - old_gw > 80.0, "group trigger rename must expand group pill width (\{old_gw} -> \{new_gw})")
+  let tree_b = match ui::view_tree() { Some(vt) => vt; None => { check(false, "tree_b"); tb.dispose(); return } }
+  let mut close_b_cx = -1.0
+  let mut step_b = 0
+  while step_b < 18 {
+    tb.frame(ms=16.0)
+    if step_b == 13 {
+      match tb.drawn_by_name("WsMenuB", role=view::Role::Dialog) {
+        Some(dlg) => {
+          let sh_d = tree_b.ground_drawn_of(dlg.id)
+          close_b_cx = dlg.x + sh_d.dx + (dlg.w + sh_d.dw) * 0.5
+        }
+        None => ()
+      }
+    }
+    step_b += 1
+  }
+  check(close_b_cx > 0.0, "group closing dialog must be measurable mid-close")
+  let dist_b_new = (close_b_cx - new_gcx).abs()
+  let dist_b_old = (close_b_cx - old_gcx).abs()
+  check(dist_b_new < dist_b_old && dist_b_new < 20.0, "group closing morph center \{close_b_cx} must converge to NEW group center \{new_gcx} (dist=\{dist_b_new}), not OLD \{old_gcx} (dist=\{dist_b_old})")
+  tb.run_for(900.0)
+  let (_, _, end_gw, _) = grp_b.placed_window_now()
+  let end_sh = tree_b.ground_drawn_of(grp_b.id())
+  let (sib_wx, sib_wy, _, _) = sib_b.placed_window_now()
+  let mut sib_drawn_ok = false
+  for d in tb.drawn() {
+    if d.id == sib_b.id() {
+      sib_drawn_ok = (d.x - sib_wx).abs() < 0.5 && (d.y - sib_wy).abs() < 0.5
+    }
+  }
+  check((end_gw - new_gw).abs() < 0.5 && end_sh.dw.abs() < 0.5 && sib_drawn_ok, "settled group & sibling must have exact new width and zero residual offset")
+  tb.dispose()
+
+  // Case C: Trigger unmounted mid-close falls back safely to last valid geometry without panic or NaN.
+  let open_c = signals::signal(false)
+  let show_trig_c = signals::signal(true)
+  let tc = lg_case(fn(host : view::View) -> Unit {
+    host.show(fn() { show_trig_c.get() }, fn(slot : view::View) -> Unit {
+      let _ = liquid_popover_button_node(
+        slot,
+        host,
+        fn() { open_c.get() },
+        fn(v : Bool) -> Unit { open_c.set(v) },
+        fn() { "Transient" },
+        fn(c : view::View) -> Unit {
+          let _ = c.box(fn(w : view::View) -> Unit {
+            let _ = w.height(view::Live::Is(Some(90.0))).words(view::Live::Is("Body"))
+          })
+        },
+        content_label=fn() { "WsMenuC" },
+        width=180.0,
+      )
+    })
+  })
+  tc.run_for(250.0)
+  open_c.set(true)
+  tc.run_for(400.0)
+  open_c.set(false)
+  tc.frame(ms=16.0)
+  show_trig_c.set(false)
+  tc.run_for(900.0)
+  tc.dispose()
+}

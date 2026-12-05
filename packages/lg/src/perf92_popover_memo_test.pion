@@ -100,4 +100,26 @@ test "perf92: PillMorphMemo serves repeated keys from the slot and recomputes on
   let _ = p92_eval(m, 184.0, 35.0, 190.0, 265.0, false, nan)
   m.frame = Some(marker)
   p92_check(p92_eval(m, 184.0, 35.0, 190.0, 265.0, false, nan).mx != -12345.0, "NaN t must never hit the slot")
+
+  // Anchor/pill geometry changes (e.g. trigger button rename/reflow while open) must also miss and recompute.
+  let anchor_changes : Array[(Double, Double, Double, Double, Double, Double, Double)] = [
+    (312.0, 35.0, 74.0, 36.0, 337.0, 20.0, 1.0),
+    (300.0, 42.0, 74.0, 36.0, 337.0, 20.0, 1.0),
+    (300.0, 35.0, 128.0, 36.0, 337.0, 20.0, 1.0),
+    (300.0, 35.0, 74.0, 44.0, 337.0, 20.0, 1.0),
+    (300.0, 35.0, 74.0, 36.0, 355.0, 20.0, 1.0),
+    (300.0, 35.0, 74.0, 36.0, 337.0, 24.0, 1.0),
+    (300.0, 35.0, 74.0, 36.0, 337.0, 20.0, -1.0),
+  ]
+  let mut ai = 0
+  for ac in anchor_changes {
+    let (apx, apy, apw, aph, atx, atr, aax) = ac
+    let _ = m.eval(300.0, 35.0, 74.0, 36.0, 337.0, 184.0, 35.0, 190.0, 265.0, 20.0, 1.0, true, 0.2)
+    m.frame = Some(marker)
+    let got = m.eval(apx, apy, apw, aph, atx, 184.0, 35.0, 190.0, 265.0, atr, aax, true, 0.2)
+    let fresh = lm_eval_pill_morph(apx, apy, apw, aph, atx, 184.0, 35.0, 190.0, 265.0, atr, aax, true, 0.2)
+    p92_check(got.mx != -12345.0, "anchor key change " + ai.to_string() + " must miss the slot")
+    p92_check(p92_same_frame(got, fresh), "anchor key change " + ai.to_string() + " differs from fresh")
+    ai = ai + 1
+  }
 }
