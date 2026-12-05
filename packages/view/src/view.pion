@@ -16832,7 +16832,10 @@ fn Tree::each_drawn_walk_fast(
     { ux[i] = lx }
     { uy[i] = ly }
     if n.content_ready() {
-      let c = n.read_content(admit=!inputs_only)
+      let c = match n.content {
+        Some(c) => c
+        None => n.uncached_draw_content(!inputs_only)
+      }
       let pflags = if want_flags {
         let holder_at = if h >= 0 { order[h] } else { -1 }
         self.node_paint_flags_fast(node_at, holder_at, n, n.look, map_bits, paint_bits, paint_bits_len, false)
@@ -17070,7 +17073,10 @@ fn Tree::each_drawn_walk_full(
     { ux[i] = lx }
     { uy[i] = ly }
     if n.content_ready() {
-      let c = n.read_content(admit=!inputs_only)
+      let c = match n.content {
+        Some(c) => c
+        None => n.uncached_draw_content(!inputs_only)
+      }
       let pflags = if want_flags {
         let holder_at = if h >= 0 { order[h] } else { -1 }
         self.node_paint_flags_fast(node_at, holder_at, n, n.look, map_bits, paint_bits, paint_bits_len, flying)

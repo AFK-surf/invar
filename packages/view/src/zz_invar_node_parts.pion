@@ -111,10 +111,16 @@ fn Node::materialize_content(n : Node, bones : Int64, bone_as : Int) -> Content 
   }
 }
 
+fn Node::read_content(self : Node) -> Content {
+  match self.content {
+    Some(c) => c
+    None => self.materialize_content(0L, 0)
+  }
+}
+
 // Only a delivered draw counts toward admission. A predicate prepass, hit test, or isolated query
 // can inspect every node before a culled paint has a chance to skip them.
-fn Node::read_content(self : Node, admit~ : Bool = false) -> Content {
-  if self.content is Some(c) { return c }
+fn Node::uncached_draw_content(self : Node, admit : Bool) -> Content {
   let c = self.materialize_content(0L, 0)
   if admit {
     if self.draw_flag(content_seen) {
