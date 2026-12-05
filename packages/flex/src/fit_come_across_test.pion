@@ -1511,4 +1511,92 @@ test "fits row declared width respects max_width and explicit basis across entry
     compute(root3, round=false, reuse=true)
     fca_check(button3.width == 38.0 && !button3.left_out(), "nested shrink=0 basis<content at=" + at.to_string() + " bw=" + button3.width.to_string())
   }
+  // Shrinkable item with basis > width (both static and animated, direct and nested min_held)
+  for fits in [false, true] {
+    let root4 = fca_row(90.0, fits)
+    let item4 = fca_kid(root4, 20.0, 0)
+    item4.style.shrink = 1.0
+    item4.style.set_basis(Dim::Pt(80.0))
+    let btn4 = fca_kid(root4, 38.0, 1)
+    let tail4 = fca_kid(root4, 8.0, 0)
+    compute(root4, round=false)
+    fca_check(
+      item4.width == 44.0 && btn4.width == 38.0 && tail4.left == 82.0,
+      "shrinkable basis>width fits=" + fits.to_string() + " item=" + item4.width.to_string() + " btn=" + btn4.width.to_string() + " tail=" + tail4.left.to_string(),
+    )
+  }
+  for nested in [false, true] {
+    let root5 = fca_row(90.0, true)
+    let parent5 = if nested {
+      let holder5 = fca_row(-1.0, true)
+      holder5.style.shrink = 1.0
+      holder5.style.set_basis(Dim::Pt(100.0))
+      holder5.style.set_min_held(true)
+      root5.add(holder5)
+      holder5
+    } else {
+      root5
+    }
+    let item5 = fca_kid(parent5, 20.0, 0)
+    item5.style.shrink = 1.0
+    item5.style.set_basis(Dim::Pt(80.0))
+    let btn5 = fca_kid(root5, 38.0, 1)
+    let tail5 = fca_kid(root5, 8.0, 0)
+    fca_anim_across(item5, 0.0, 1.0, 0.0, true)
+    for at in [0.0, 50.0, 100.0, 150.0, 200.0, 201.0] {
+      item5.style.come_mut().come_now = if at >= 201.0 { undef } else { at }
+      item5.dirty = true
+      parent5.dirty = true
+      root5.dirty = true
+      compute(root5, round=false, reuse=true)
+      fca_check(
+        btn5.width == 38.0 && !btn5.left_out() && tail5.left + tail5.width <= 90.001,
+        "animated basis>width nested=" + nested.to_string() + " at=" + at.to_string() + " btn=" + btn5.width.to_string() + " tail=" + tail5.left.to_string(),
+      )
+    }
+  }
+  // Column child's vertical flex-basis must never leak into horizontal soft_min_of or kept_of
+  for vertical in [20.0, 80.0] {
+    let root6 = fca_row(68.0, false)
+    root6.style.set_height(Dim::Pt(160.0))
+    let col6 = fca_kid(root6, 100.0, 0)
+    col6.style.direction = FlexDirection::Column
+    col6.style.set_height(Dim::Pt(160.0))
+    col6.style.soft_min = -1.0
+    let child6 = fca_kid(col6, 20.0, 0)
+    child6.style.set_height(Dim::Pt(20.0))
+    child6.style.set_basis(Dim::Pt(vertical))
+    let other6 = fca_kid(col6, 12.0, 0)
+    other6.style.set_height(Dim::Pt(12.0))
+    other6.style.soft_min = 12.0
+    let tail6 = fca_kid(root6, 8.0, 0)
+    compute(root6, round=false)
+    fca_check(
+      col6.width == 60.0 && tail6.left == 60.0 && child6.width == 20.0,
+      "column vertical basis soft_min vertical=" + vertical.to_string() + " col=" + col6.width.to_string() + " tail=" + tail6.left.to_string(),
+    )
+
+    let root7 = fca_row(90.0, true)
+    root7.style.set_height(Dim::Pt(160.0))
+    let col7 = Node::new()
+    col7.style.direction = FlexDirection::Column
+    col7.style.set_height(Dim::Pt(160.0))
+    col7.style.shrink = 1.0
+    col7.style.set_basis(Dim::Pt(80.0))
+    root7.add(col7)
+    let child7 = fca_kid(col7, 20.0, 0)
+    child7.style.set_height(Dim::Pt(20.0))
+    child7.style.set_basis(Dim::Pt(vertical))
+    let text7 = Node::new()
+    text7.measure = Some(fn(_, _, _, _) { (12.0, 12.0) })
+    text7.style.set_cut_least(12.0)
+    col7.add(text7)
+    let btn7 = fca_kid(root7, 38.0, 1)
+    let tail7 = fca_kid(root7, 8.0, 0)
+    compute(root7, round=false)
+    fca_check(
+      btn7.width == 38.0 && tail7.left == 82.0,
+      "column vertical basis kept_of vertical=" + vertical.to_string() + " btn=" + btn7.width.to_string() + " tail=" + tail7.left.to_string(),
+    )
+  }
 }

@@ -245,4 +245,63 @@ test "fits row View::show(along_row=true) capped width and explicit basis keep f
   if r_basis != "steady" {
     panic("basis<width:" + r_basis)
   }
+  let r_basis_gt = fit_along_shown_declared_constraints(20.0, Option::None, Some(80.0))
+  if r_basis_gt != "steady" {
+    panic("basis>width:" + r_basis_gt)
+  }
+}
+
+///|
+test "fits row static basis>width and column vertical basis preserve row geometry" {
+  for fits in [false, true] {
+    let mut button : Option[View] = Option::None
+    let mut badge : Option[View] = Option::None
+    let tree = Tree::new(fn(root) {
+      root.row(.Is(true)).fits(.Is(fits)).width(.Is(Some(90.0))).height(.Is(Some(32.0))) |> ignore
+      badge = Some(root.box(fn(item) {
+        item.width(.Is(Some(20.0))).basis(.Is(Some(80.0))).height(.Is(Some(32.0))).shrink(.Is(1.0)) |> ignore
+      }))
+      button = Some(root.box(fn(c) {
+        c.width(.Is(Some(38.0))).height(.Is(Some(32.0))).drops(.Is(1)).shrink(.Is(0.0)) |> ignore
+      }))
+      root.box(fn(c) { c.width(.Is(Some(8.0))).height(.Is(Some(32.0))).shrink(.Is(0.0)) |> ignore }) |> ignore
+    })
+    let _ = tree.frame(90.0, 32.0, now=0.0)
+    let b = match button {
+      Some(v) => v.placed_window_now().2
+      Option::None => -1.0
+    }
+    let w = match badge {
+      Some(v) => v.placed_window_now().2
+      Option::None => -1.0
+    }
+    if b != 38.0 || w != 44.0 {
+      panic("static basis>width fits=" + fits.to_string() + " badge=" + w.to_string() + " button=" + b.to_string())
+    }
+  }
+  for vertical in [20.0, 80.0] {
+    let mut tail : Option[View] = Option::None
+    let tree = Tree::new(fn(root) {
+      root.row(.Is(true)).width(.Is(Some(68.0))).height(.Is(Some(160.0))) |> ignore
+      root.box(fn(col) {
+        col.row(.Is(false)).basis(.Is(Some(100.0))).height(.Is(Some(160.0))).shrink(.Is(0.0)) |> ignore
+        col.box(fn(block) {
+          block.width(.Is(Some(20.0))).height(.Is(Some(20.0))).basis(.Is(Some(vertical))).shrink(.Is(0.0)) |> ignore
+        }) |> ignore
+        col.box(fn(label) { label.words(.Is("x"), look=WordsLook::of(12.0, wrap=false)) |> ignore }) |> ignore
+      }) |> ignore
+      tail = Some(root.box(fn(c) { c.width(.Is(Some(8.0))).height(.Is(Some(32.0))).shrink(.Is(0.0)) |> ignore }))
+    })
+    let _ = tree.frame(68.0, 160.0, now=0.0)
+    let right = match tail {
+      Some(v) => {
+        let bx = v.placed_window_now()
+        bx.0 + bx.2
+      }
+      Option::None => -1.0
+    }
+    if right != 68.0 {
+      panic("column vertical basis=" + vertical.to_string() + " right=" + right.to_string())
+    }
+  }
 }
