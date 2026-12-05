@@ -62,12 +62,12 @@ pub fn liquid_collapsible_tabs_node(
   let compact_press = motion::NodeWay::new(0.0)
 
   // Unified tab bar gesture & spring state (matching liquid_bottom_tabs_node)
-  let (lens_shown, pill_alpha_shown, lens_ctrl) = tab_lens_new()
+  let (lens_shown, pill_alpha_shown, flex_shown, lens_ctrl) = tab_lens_new()
   let ball_x = motion::NodeWay::new(tab_bar_centre(bar_w, n, signals::untracked(chosen)))
-  let last_tension = fref(300.0)
   let current = ui::ref_new(signals::untracked(chosen))
   let held_flag = ui::ref_new(false)
   let drag_x = fref(-1.0)
+  let drag_last_vx = fref(0.0)
   let felt_idx = ui::ref_new(signals::untracked(chosen))
   let active_under = signals::signal(-1)
 
@@ -87,26 +87,18 @@ pub fn liquid_collapsible_tabs_node(
         ball_x.put(goal_x)
         return
       }
-      let now = wrap.cause_at()
-      let cur_x = ball_x.value_at(now)
-      let mut trip = dmax(8.0, (goal_x - cur_x).abs())
-      if ball_x.goes_at(now) && last_tension.v > 0.0 {
-        trip = dmax(trip, 300.0 * tab_bar_slot_px / last_tension.v)
-      }
-      let tension = clamp(300.0 * tab_bar_slot_px / trip, 210.0, 620.0)
-      last_tension.v = tension
-      ball_x.go(wrap, goal_x, motion::spring(ratio=tab_bar_ball_ratio, stiffness=tension, threshold=tab_bar_ball_rest))
+      ball_x.go(wrap, goal_x, motion::spring(ratio=tab_bar_ball_zeta, stiffness=tab_bar_ball_tap_k, threshold=tab_bar_ball_rest))
     }
-    let sync_drag = fn(px : Double) -> Unit {
+    let sync_drag = fn(px : Double, vx : Double) -> Unit {
       let j = tab_bar_nearest(bar_w, n, px)
       let target_x = tab_bar_centre(bar_w, n, j)
       let goal_x = target_x + (px - target_x) * tab_bar_lean
-      last_tension.v = 300.0
+      drag_last_vx.v = vx
       if ui::reduced_motion() {
         ball_x.put(goal_x)
         lens_ctrl.start_hold(wrap)
       } else {
-        ball_x.go(wrap, goal_x, motion::spring(ratio=tab_bar_ball_ratio, stiffness=300.0, threshold=tab_bar_ball_rest))
+        ball_x.go(wrap, goal_x, motion::spring(ratio=1.0, stiffness=tab_bar_ball_drag_k, threshold=tab_bar_ball_rest))
         lens_ctrl.start_hold(wrap)
       }
     }
@@ -116,7 +108,10 @@ pub fn liquid_collapsible_tabs_node(
       drag_x.v = -1.0
       active_under.set(-1)
       let target_i = if commit { clamped_i } else { signals::untracked(chosen) }
-      lens_ctrl.end_hold(wrap)
+      let dist = (tab_bar_centre(bar_w, n, target_i) - ball_x.value_at(wrap.cause_at())).abs()
+      let lvx = drag_last_vx.v
+      drag_last_vx.v = 0.0
+      lens_ctrl.end_hold(wrap, dist, lvx)
       current.v = target_i
       slide_ball_to(target_i)
       if commit {
@@ -139,27 +134,30 @@ pub fn liquid_collapsible_tabs_node(
     let _ = wrap.width(view::Live::Is(Some(total_w))).height(view::Live::Is(Some(ctab_h))).shrink(view::Live::Is(0.0))
     let capsule_shape = fn(node : view::View) -> view::GroundShape {
       let t = clamp(min_way.shown(node), 0.0, 1.0)
-      let vw = lerp(bar_w, ctab_h, t)
+      let lift = if node.glass_solid() || ui::reduced_motion() { 0.0 } else { clamp(lens_shown(node), 0.0, 1.0) * (1.0 - t) }
+      let gr = 1.0 + tab_bar_press_growth * lift
+      let vw = lerp(bar_w, ctab_h, t) * gr
+      let vh = ctab_h * gr
       let dw = vw - bar_w
-      if dw.abs() < 0.01 {
+      let dh = vh - ctab_h
+      if dw.abs() < 0.01 && dh.abs() < 0.01 {
         view::ground_as_laid
       } else {
-        view::GroundShape::{ dx: 0.0, dy: 0.0, dw, dh: 0.0, corners: Some((ctab_r, ctab_r, ctab_r, ctab_r)) }
+        let dx = if t < 0.001 { (bar_w - vw) / 2.0 } else { 0.0 }
+        let dy = (ctab_h - vh) / 2.0
+        let r = vh / 2.0
+        view::GroundShape::{ dx, dy, dw, dh, corners: Some((r, r, r, r)) }
       }
     }
     let action_x = fn(node : view::View) -> Double {
       let t = clamp(min_way.shown(node), 0.0, 1.0)
       lerp(bar_w + ctab_gap, ctab_h + ctab_gap, t)
     }
-    let ball_shape = fn(node : view::View, lens : Bool) -> view::GroundShape {
-      let (x, xv) = ball_x.motion(node)
-      let v = xv / 60.0
-      let (raw_stretch, lower) = motion::speed_stretch(v)
-      let iw = tab_bar_item_w(bar_w, n)
-      let stretch = dmin(raw_stretch, iw * 0.45)
-      let cx = x + (if v < 0.0 { -stretch } else { stretch }) / 2.0
-      let h_val = lens_shown(node)
-      let (sw, sh) = tab_bar_ball_size(bar_w, n, h_val, stretch, lower, lens, bar_h=ctab_h)
+    let ball_shape = fn(node : view::View, _lens : Bool) -> view::GroundShape {
+      let ax = ball_x.shown(node)
+      let h_val = if node.glass_solid() { 0.0 } else { clamp(lens_shown(node), 0.0, 1.0) }
+      let flex = if ui::reduced_motion() { 0.0 } else { flex_shown(node) }
+      let (cx, sw, sh) = tab_bar_ball_frame(bar_w, n, ax, h_val, flex, ctab_h, !node.glass_solid() && !ui::reduced_motion())
       let r = dmin(sw, sh) / 2.0
       view::GroundShape::{
         dx: cx - sw / 2.0,
@@ -295,7 +293,20 @@ pub fn liquid_collapsible_tabs_node(
                     let lit_now = if under >= 0 { under == idx } else { chosen() == idx }
                     if lit_now { 1.0 } else { 0.0 }
                   },
-                  fn(_n : view::View) -> Double { 1.0 },
+                  fn(nd : view::View) -> Double {
+                    if nd.glass_solid() || ui::reduced_motion() {
+                      return 1.0
+                    }
+                    let lift = clamp(lens_shown(nd), 0.0, 1.0)
+                    if lift <= 0.001 {
+                      return 1.0
+                    }
+                    let ax = ball_x.shown(nd)
+                    let flex = flex_shown(nd)
+                    let (cx, sw, _) = tab_bar_ball_frame(bar_w, n, ax, lift, flex, ctab_h, false)
+                    let gr = 1.0 + tab_bar_press_growth * lift
+                    gr * tab_bar_lens_glyph_zoom(tab_bar_centre(bar_w, n, idx) - cx, sw, lift)
+                  },
                   height=ctab_h,
                   hit_margin=(hit_left, 0.0, hit_right, 0.0),
                   press=fn(_d : view::Drag) -> Unit {
@@ -312,7 +323,7 @@ pub fn liquid_collapsible_tabs_node(
                       felt_idx.v = j
                       active_under.set(j)
                       ui::haptic(ui::Haptic::LongPress)
-                      sync_drag(px)
+                      sync_drag(px, 0.0)
                     },
                   ),
                   tap=fn(d : view::Drag) -> Unit {
@@ -348,7 +359,7 @@ pub fn liquid_collapsible_tabs_node(
                           felt_idx.v = j
                         }
                         active_under.set(j)
-                        sync_drag(px)
+                        sync_drag(px, d.vx())
                       }
                       Up => {
                         let target_px = if held_flag.v {
@@ -391,19 +402,19 @@ pub fn liquid_collapsible_tabs_node(
               if lens.glass_solid() {
                 None
               } else {
-                let h = lens_shown(lens)
-                if h > 0.01 {
-                  Some(liquid_tab_lens_glass(h))
+                let h = clamp(lens_shown(lens), 0.0, 1.0)
+                if h > 0.001 {
+                  Some(liquid_tab_lens_still_glass(h))
                 } else {
                   None
                 }
               }
             }))
             .shadow(view::Live::By(fn() {
-              let h = lens_shown(lens)
-              if h > 0.01 && !lens.glass_solid() {
+              let h = clamp(lens_shown(lens), 0.0, 1.0)
+              if h > 0.001 && !lens.glass_solid() {
                 let (s, dy, ink) = tab_bar_lens_shadow()
-                (s, dy, alpha(ink, dmin(1.0, h)))
+                (s * h, dy * h, alpha(ink, dmin(1.0, h / 0.5)))
               } else {
                 (0.0, 0.0, clear)
               }
@@ -413,8 +424,8 @@ pub fn liquid_collapsible_tabs_node(
               if lens.glass_solid() {
                 0.0
               } else {
-                let h = lens_shown(lens)
-                if h > 0.01 { dmin(1.0, h) } else { 0.0 }
+                let h = clamp(lens_shown(lens), 0.0, 1.0)
+                if h > 0.001 { 1.0 } else { 0.0 }
               }
             }))
             .ground_drawn(view::Live::By(fn() { ball_shape(lens, true) }))

@@ -582,13 +582,13 @@ pub fn liquid_tab_bar_glass(
   }
   maybe_sharing(
     paint::Glass::liquid(
-      blur=1.2,
+      blur=0.60,
       tint=tint,
       solid=sol,
       saturation=1.0,
-      rim=0.6,
+      rim=0.65,
       bezel=20.0,
-      refraction=28.0,
+      refraction=32.0,
       chroma=0.06,
       merge=merge,
       adaptive=adaptive,
@@ -651,6 +651,46 @@ pub fn liquid_viewer_dark_glass(
       merge=0.0,
       adaptive=false,
       spot=spot,
+    ),
+    sharing,
+  )
+}
+
+pub let tab_lens_dispersion : Double = 0.16
+
+/// Clear lifted Liquid Glass loupe for bottom tab bar selection (`droplet_role = 4`, `zoom = 1.0`).
+/// Keeps `chroma = tab_lens_dispersion` whenever lifted (`p > 0.001`) so the droplet shader stays on
+/// the continuous lifted-lens branch (`rimS = 1`) across the entire `0 -> 1` transition while scaling
+/// refraction, rim lighting, bezel, and glass `strength` smoothly with `press`.
+pub fn liquid_tab_lens_still_glass(
+  press : Double,
+  solid~ : Int64 = clear,
+  sharing~ : Bool = false,
+) -> paint::Glass {
+  let p = clamp(press, 0.0, 1.0)
+  let d = is_dark()
+  let sol = if solid != clear {
+    solid
+  } else if d {
+    0x242428FFL
+  } else {
+    0xFFFFFFFFL
+  }
+  maybe_sharing(
+    paint::Glass::liquid(
+      blur=0.0,
+      tint=0xFFFFFF00L,
+      solid=sol,
+      saturation=1.0,
+      rim=1.0 * p,
+      bezel=14.0 * p,
+      refraction=13.5 * p,
+      chroma=if p > 0.001 { tab_lens_dispersion } else { 0.0 },
+      merge=0.0,
+      adaptive=false,
+      zoom=1.0,
+      strength=p,
+      droplet_role=4,
     ),
     sharing,
   )

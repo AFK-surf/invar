@@ -95,7 +95,7 @@ test "lg_calibrated_optical_recipes_spot_sharing_zoom_press_ink" {
       "floating glass recipe",
     )
     debug_assert(
-      kit_spot_matches(tab.spot, 18.0, 20.0) && !tab.adaptive && near(tab.blur, 1.2) && near(tab.merge, 12.0) && near(tab.refraction, 28.0) && near(tab.chroma, 0.06),
+      kit_spot_matches(tab.spot, 18.0, 20.0) && !tab.adaptive && near(tab.blur, 0.60) && near(tab.rim, 0.65) && near(tab.merge, 12.0) && near(tab.refraction, 32.0) && near(tab.chroma, 0.06),
       "tab bar glass recipe",
     )
     debug_assert(
@@ -1019,7 +1019,7 @@ test "lg_droplet_role_unscaled_at_strength_and_accessibility_priority" {
   })
   tab_dd.press()
   t_tab.run_shown(springs_out)
-  assert_droplet_slot(t_tab.scene(), -64.0, 9.0, "BottomTabs")
+  assert_droplet_slot(t_tab.scene(), -64.0, 13.5, "BottomTabs")
   t_tab.dispose()
 }
 
@@ -1027,7 +1027,7 @@ test "lg_held_droplets_shadow_free_and_regular_bar_keeps_shadow" {
   ui::set_glass_solid(None)
   ui::set_glass_frost(0.0)
   for dark in [false, true] {
-    // 1. Real bottom-bar pressed Tab: pressed lens (slot 7 == -64.0) has zero outer shadow,
+    // 1. Real bottom-bar pressed Tab: pressed lens (slot 7 == -64.0) emits calibrated iOS 27 grounding shadow,
     //    while the Regular bottom bar body keeps its original outer shadow.
     let tab_i = signals::signal(0)
     let tab_dd = DampedDrag::new(0.0, lo=0.0, hi=2.0, held_scale=1.16)
@@ -1056,9 +1056,10 @@ test "lg_held_droplets_shadow_free_and_regular_bar_keeps_shadow" {
         Some(g) => {
           if g.droplet_role == 4 {
             lens_droplet_seen += 1
+            let exp_sh = if dark { (16.0, 7.0, 0x00000038L) } else { (14.0, 6.0, 0x00000012L) }
             debug_assert(
-              d.shadow.0 == 0.0 && d.shadow.1 == 0.0 && d.shadow.2 == 0L,
-              "pressed Tab lens must emit shadow_none (dark=\{dark}), got (\{d.shadow.0}, \{d.shadow.1}, \{d.shadow.2})",
+              (d.shadow.0 - exp_sh.0).abs() < 0.05 && (d.shadow.1 - exp_sh.1).abs() < 0.05 && d.shadow.2 == exp_sh.2,
+              "pressed Tab lens must emit calibrated grounding shadow (dark=\{dark}), got (\{d.shadow.0}, \{d.shadow.1}, \{d.shadow.2})",
             )
           } else {
             debug_assert(
@@ -1073,7 +1074,7 @@ test "lg_held_droplets_shadow_free_and_regular_bar_keeps_shadow" {
     }
     debug_assert(lens_droplet_seen == 1, "expected 1 pressed Tab droplet lens (dark=\{dark})")
     debug_assert(bar_regular_shadows == 1, "expected 1 Regular bottom bar with outer shadow (dark=\{dark})")
-    // Verify drawlist directly: slot 7 == -64.0 lens present, and total kind==2 shadow instances == 1 (bar only).
+    // Verify drawlist directly: slot 7 == -64.0 lens present, and total kind==2 shadow instances == 2 (bar + lifted lens).
     let sc = t_tab.scene()
     let mut shadow_insts = 0
     let mut lens_insts = 0
@@ -1089,7 +1090,7 @@ test "lg_held_droplets_shadow_free_and_regular_bar_keeps_shadow" {
       k += 1
     }
     debug_assert(lens_insts == 1, "drawlist must contain pressed Tab lens slot 7 == -64.0 (dark=\{dark})")
-    debug_assert(shadow_insts == 1, "drawlist must contain only Regular bar shadow, 0 lens shadow (dark=\{dark}, got \{shadow_insts})")
+    debug_assert(shadow_insts == 2, "drawlist must contain Regular bar shadow + lifted Tab lens grounding shadow (dark=\{dark}, got \{shadow_insts})")
     t_tab.dispose()
 
     // 2. Pressed Toggle, Slider, Segmented, and liquid_lens_overlay_node emit 0 outer shadows.
@@ -1198,9 +1199,10 @@ test "lg_held_droplets_shadow_free_and_regular_bar_keeps_shadow" {
         Some(g) => {
           if g.droplet_role == 4 {
             ctab_lens_seen += 1
+            let exp_sh = if dark { (16.0, 7.0, 0x00000038L) } else { (14.0, 6.0, 0x00000012L) }
             debug_assert(
-              d.shadow.0 == 0.0 && d.shadow.1 == 0.0 && d.shadow.2 == 0L,
-              "collapsible tabs pressed lens must emit shadow_none (dark=\{dark})",
+              (d.shadow.0 - exp_sh.0).abs() < 0.05 && (d.shadow.1 - exp_sh.1).abs() < 0.05 && d.shadow.2 == exp_sh.2,
+              "collapsible tabs pressed lens must emit calibrated grounding shadow (dark=\{dark}), got (\{d.shadow.0}, \{d.shadow.1}, \{d.shadow.2})",
             )
           }
         }
@@ -1223,7 +1225,7 @@ test "lg_held_droplets_shadow_free_and_regular_bar_keeps_shadow" {
       kct += 1
     }
     debug_assert(ctab_lens_inst == 1, "collapsible tabs drawlist must contain pressed lens slot 7 == -64.0 (dark=\{dark})")
-    debug_assert(ctab_shadows == 2, "collapsible tabs drawlist must keep only bar + action orb shadows (2), 0 lens shadow (dark=\{dark}, got \{ctab_shadows})")
+    debug_assert(ctab_shadows == 3, "collapsible tabs drawlist must contain bar + action orb + lifted lens shadows (3) (dark=\{dark}, got \{ctab_shadows})")
     t_ctab.dispose()
   }
 }

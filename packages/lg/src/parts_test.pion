@@ -315,13 +315,16 @@ test "lg_liquid_bottom_tabs_tap_no_press_and_drag_capped_lens" {
   let pw = iw + 2.0 * (tab_bar_edge - tabs_pad)
   let lh = tabs_h * tab_bar_lens_lift_h
   let rest_h = tabs_h - 2.0 * tabs_pad
-  let expected_lw = dmin(dmax(lh * tab_bar_lens_aspect, pw + (lh - rest_h)), iw * tab_bar_lens_aspect)
+  let expected_lw = dmax(lh * tab_bar_lens_aspect, pw + (lh - rest_h)) * (1.0 + tab_bar_press_growth)
   let mut lens_w = 0.0
+  let mut bar_w_grown = 0.0
   let glasses = t.drawn_glass()
   let mut i = 0
   while i < glasses.length() {
     let g = glasses[i]
-    if g.2 < 300.0 && g.2 > lens_w {
+    if g.2 > 300.0 && g.2 > bar_w_grown {
+      bar_w_grown = g.2
+    } else if g.2 < 300.0 && g.2 > lens_w {
       lens_w = g.2
     }
     i += 1
@@ -329,35 +332,50 @@ test "lg_liquid_bottom_tabs_tap_no_press_and_drag_capped_lens" {
   t.release(start_x - 100.0, mid_y)
   t.run_shown(springs_out)
   debug_assert(drag_p > 0.5, "horizontal drag on bottom tabs must raise refraction lens (pressed > 0.5)")
-  debug_assert(lens_w > 40.0 && lens_w <= expected_lw + 20.0, "bottom tab lifted lens width must follow lifted aspect formula")
+  debug_assert(bar_w_grown > 408.0 * 1.02, "bar capsule must grow by press_growth under lifted lens (got \{bar_w_grown})")
+  debug_assert(lens_w > 40.0 && lens_w <= expected_lw + 24.0, "bottom tab lifted lens width must follow lifted aspect formula (got \{lens_w} vs \{expected_lw})")
   debug_assert(drag.pressed(node) < 0.001, "bottom tab lens must settle after drag release")
   t.dispose()
 }
 
 test "lg_liquid_bottom_tabs_cross_tab_tap_lifts_clear_lens_and_dark_pill_is_recessed_well" {
-  // 1) Dark-mode resting selection fill is a recessed dark well (black 48%), never a lighter grey
+  // 1) Dark-mode resting selection fill is a recessed dark well (black 30%), never a lighter grey,
+  //    and lifted lens optics match calibrated iOS 27 dispersion (`chroma = 0.16`, `refraction = 13.5`, `zoom = 1.0`).
   set_dark(Some(true))
   let dark_fill = tab_bar_selection_fill()
-  debug_assert(dark_fill == 0x0000007AL, "dark tab_bar_selection_fill must be recessed black well 0x0000007AL")
+  debug_assert(dark_fill == 0x0000004DL, "dark tab_bar_selection_fill must be recessed black well 0x0000004DL")
+  let dark_sh = tab_bar_lens_shadow()
+  debug_assert((dark_sh.0 - 16.0).abs() < 1.0e-6 && (dark_sh.1 - 7.0).abs() < 1.0e-6 && dark_sh.2 == 0x00000038L, "dark lens shadow must be (16, 7, 0x00000038L)")
+  let still_lens = liquid_tab_lens_still_glass(1.0)
+  debug_assert(
+    (still_lens.chroma - tab_lens_dispersion).abs() < 1.0e-6 && (still_lens.refraction - 13.5).abs() < 1.0e-6 && (still_lens.zoom - 1.0).abs() < 1.0e-6 && (still_lens.strength - 1.0).abs() < 1.0e-6,
+    "liquid_tab_lens_still_glass(1.0) must keep lifted dispersion=0.16, refraction=13.5, zoom=1.0, strength=1.0",
+  )
+  debug_assert((tab_bar_lens_glyph_zoom(0.0, 92.0, 1.0) - tab_bar_lens_zoom).abs() < 1.0e-6, "glyph zoom at lens center must equal tab_bar_lens_zoom (1.16)")
+  debug_assert((tab_bar_lens_glyph_zoom(120.0, 92.0, 1.0) - 1.0).abs() < 1.0e-6, "glyph zoom far outside lens must equal 1.0")
   set_dark(Some(false))
   let light_fill = tab_bar_selection_fill()
   debug_assert(light_fill == 0x00000014L, "light tab_bar_selection_fill must be 0x00000014L")
+  let light_sh = tab_bar_lens_shadow()
+  debug_assert((light_sh.0 - 14.0).abs() < 1.0e-6 && (light_sh.1 - 6.0).abs() < 1.0e-6 && light_sh.2 == 0x00000012L, "light lens shadow must be (14, 6, 0x00000012L)")
 
   // 2) Cross-tab tap raises clear refractive glass lens mid-flight and returns to 0 hidden glass at rest
-  set_dark(Some(true))
   let chosen = signals::signal(0)
-  let t = lg_case(fn(p) {
-    let _ = p.box(fn(b) {
-      let _ = b.width(view::Live::Is(Some(358.0)))
-      let _ = liquid_bottom_tabs_node(
-        b,
-        ["Home", "Search", "Controls", "Settings"],
-        fn() { chosen.get() },
-        fn(i) { chosen.set(i) },
-        label="Tabs",
-      )
-    })
-  })
+  let t = lg_case(
+    fn(p) {
+      let _ = p.box(fn(b) {
+        let _ = b.width(view::Live::Is(Some(358.0)))
+        let _ = liquid_bottom_tabs_node(
+          b,
+          ["Home", "Search", "Controls", "Settings"],
+          fn() { chosen.get() },
+          fn(i) { chosen.set(i) },
+          label="Tabs",
+        )
+      })
+    },
+    dark=true,
+  )
   debug_assert(t.drawn_glass().length() == 1, "at rest only bar glass is drawn (0 hidden lens glass)")
   let ctrl = require_drawn(t, "Controls", view::Role::Tab)
   t.press_at(ctrl.x + ctrl.w / 2.0, ctrl.y + ctrl.h / 2.0)
@@ -411,67 +429,82 @@ test "lg_liquid_bottom_tabs_cross_tab_tap_lifts_clear_lens_and_dark_pill_is_rece
   t2.dispose()
 
   // 5) Interrupting mid-landing via re-tap or drag takeover must keep resting-pill alpha C0-continuous (no jump up)
-  let pill_alpha_of = fn(tt : ui::Tester) -> Double {
+  let pill_alpha_of = fn(tt : ui::Tester) -> (Bool, Double) {
+    let want_fill = tab_bar_selection_fill()
     for d in tt.drawn() {
-      if d.ground == 0x0000007AL && d.w > 40.0 {
-        return d.alpha
+      if d.ground == want_fill && d.w > 40.0 {
+        return (true, d.alpha)
       }
     }
-    0.0
+    (false, 0.0)
   }
-  // 5a) Re-tap mid-landing (A -> C, wait 270ms, press A 30ms, release A)
+  // 5a) Re-tap mid-landing (A -> C, wait 340ms into pill fade-in, press A 30ms, release A)
   let chosen3 = signals::signal(0)
-  let t3 = lg_case(fn(p) {
-    let _ = p.box(fn(b) {
-      let _ = b.width(view::Live::Is(Some(358.0)))
-      let _ = liquid_bottom_tabs_node(b, ["A", "B", "C"], fn() { chosen3.get() }, fn(i) { chosen3.set(i) }, label="Tabs")
-    })
-  })
+  let t3 = lg_case(
+    fn(p) {
+      let _ = p.box(fn(b) {
+        let _ = b.width(view::Live::Is(Some(358.0)))
+        let _ = liquid_bottom_tabs_node(b, ["A", "B", "C"], fn() { chosen3.get() }, fn(i) { chosen3.set(i) }, label="Tabs")
+      })
+    },
+    dark=true,
+  )
   let ta = require_drawn(t3, "A", view::Role::Tab)
   let tc = require_drawn(t3, "C", view::Role::Tab)
   t3.press_at(tc.x + tc.w / 2.0, tc.y + tc.h / 2.0)
   t3.run_for(30.0)
   t3.release(tc.x + tc.w / 2.0, tc.y + tc.h / 2.0)
-  t3.run_for(270.0)
+  t3.run_for(340.0)
   t3.press_at(ta.x + ta.w / 2.0, ta.y + ta.h / 2.0)
   t3.run_for(30.0)
-  let alpha_before_retap = pill_alpha_of(t3)
+  let (found_b_retap, alpha_before_retap) = pill_alpha_of(t3)
   t3.release(ta.x + ta.w / 2.0, ta.y + ta.h / 2.0)
   t3.frame()
-  let alpha_after_retap = pill_alpha_of(t3)
+  let (found_a_retap, alpha_after_retap) = pill_alpha_of(t3)
   debug_assert(
-    alpha_after_retap <= alpha_before_retap + 0.02,
-    "mid-landing re-tap must not jump pill alpha up (\{alpha_before_retap} -> \{alpha_after_retap})",
+    found_b_retap && alpha_before_retap > 0.1 && alpha_before_retap < 0.9,
+    "re-tap probe must sample real mid-landing pill alpha in (0.1, 0.9), got found=\{found_b_retap} alpha=\{alpha_before_retap}",
+  )
+  debug_assert(
+    found_a_retap && alpha_after_retap <= alpha_before_retap + 0.02 && (alpha_after_retap - alpha_before_retap).abs() < 0.05,
+    "mid-landing re-tap must keep pill alpha C0-continuous without jumping up (\{alpha_before_retap} -> \{alpha_after_retap})",
   )
   t3.run_shown(springs_out)
   debug_assert(t3.drawn_glass().length() == 1, "re-tap settles cleanly to 1 bar glass")
   t3.dispose()
 
-  // 5b) Drag takeover mid-landing (A -> C, wait 270ms, press A 30ms, drag 30pt)
+  // 5b) Drag takeover mid-landing (A -> C, wait 340ms into pill fade-in, press A 30ms, drag 30pt)
   let chosen4 = signals::signal(0)
-  let t4 = lg_case(fn(p) {
-    let _ = p.box(fn(b) {
-      let _ = b.width(view::Live::Is(Some(358.0)))
-      let _ = liquid_bottom_tabs_node(b, ["A", "B", "C"], fn() { chosen4.get() }, fn(i) { chosen4.set(i) }, label="Tabs")
-    })
-  })
+  let t4 = lg_case(
+    fn(p) {
+      let _ = p.box(fn(b) {
+        let _ = b.width(view::Live::Is(Some(358.0)))
+        let _ = liquid_bottom_tabs_node(b, ["A", "B", "C"], fn() { chosen4.get() }, fn(i) { chosen4.set(i) }, label="Tabs")
+      })
+    },
+    dark=true,
+  )
   let ta4 = require_drawn(t4, "A", view::Role::Tab)
   let tc4 = require_drawn(t4, "C", view::Role::Tab)
   t4.press_at(tc4.x + tc4.w / 2.0, tc4.y + tc4.h / 2.0)
   t4.run_for(30.0)
   t4.release(tc4.x + tc4.w / 2.0, tc4.y + tc4.h / 2.0)
-  t4.run_for(270.0)
+  t4.run_for(340.0)
   let ax4 = ta4.x + ta4.w / 2.0
   let ay4 = ta4.y + ta4.h / 2.0
   t4.press_at(ax4, ay4)
   t4.run_for(30.0)
-  let alpha_before_drag = pill_alpha_of(t4)
+  let (found_b_drag, alpha_before_drag) = pill_alpha_of(t4)
   t4.move_to(ax4 + 30.0, ay4)
   t4.frame()
-  let alpha_after_drag = pill_alpha_of(t4)
+  let (found_a_drag, alpha_after_drag) = pill_alpha_of(t4)
   debug_assert(
-    alpha_after_drag <= alpha_before_drag + 0.02,
-    "mid-landing drag takeover must not jump pill alpha up (\{alpha_before_drag} -> \{alpha_after_drag})",
+    found_b_drag && alpha_before_drag > 0.1 && alpha_before_drag < 0.9,
+    "drag takeover probe must sample real mid-landing pill alpha in (0.1, 0.9), got found=\{found_b_drag} alpha=\{alpha_before_drag}",
+  )
+  debug_assert(
+    found_a_drag && alpha_after_drag <= alpha_before_drag + 0.02 && (alpha_after_drag - alpha_before_drag).abs() < 0.05,
+    "mid-landing drag takeover must keep pill alpha C0-continuous without jumping up (\{alpha_before_drag} -> \{alpha_after_drag})",
   )
   t4.release(ax4 + 30.0, ay4)
   t4.run_shown(springs_out)
