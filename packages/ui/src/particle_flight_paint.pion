@@ -136,8 +136,18 @@ fn Ctx::particle_emit_copy(self : Ctx, src : FixedArray[Double], src_off : Int, 
   }
   if keep_owner {
     inst_owners.owner.push(ow)
-    inst_owners.cell.push(cel)
-    inst_owners.tree.push(tre)
+    inst_owners.cell_x.push(cel.0)
+    inst_owners.cell_y.push(cel.1)
+    match tre {
+      Some(nid) => {
+        inst_owners.tree_at.push(nid.at)
+        inst_owners.tree_gen.push(nid.gen)
+      }
+      Option::None => {
+        inst_owners.tree_at.push(-1)
+        inst_owners.tree_gen.push(0)
+      }
+    }
     inst_owners.mark.push(mar)
   }
   b
@@ -165,18 +175,24 @@ fn Ctx::particle_apply(self : Ctx, at : ParticleAt, from_k : Int, till_k : Int) 
     for i in 0..<count {
       let idx = from_k + i
       ow_snap.push(if idx < inst_owners.owner.length() { inst_owners.owner[idx] } else { -1 })
-      cel_snap.push(if idx < inst_owners.cell.length() { inst_owners.cell[idx] } else { (0.0, 1.0) })
-      tre_snap.push(if idx < inst_owners.tree.length() { inst_owners.tree[idx] } else { Option::None })
+      cel_snap.push(inst_cell_of(idx))
+      tre_snap.push(inst_tree_owner(idx))
       mar_snap.push(if idx < inst_owners.mark.length() { inst_owners.mark[idx] } else { 0 })
     }
     while inst_owners.owner.length() > from_k {
       inst_owners.owner.pop() |> ignore
     }
-    while inst_owners.cell.length() > from_k {
-      inst_owners.cell.pop() |> ignore
+    while inst_owners.cell_x.length() > from_k {
+      inst_owners.cell_x.pop() |> ignore
     }
-    while inst_owners.tree.length() > from_k {
-      inst_owners.tree.pop() |> ignore
+    while inst_owners.cell_y.length() > from_k {
+      inst_owners.cell_y.pop() |> ignore
+    }
+    while inst_owners.tree_at.length() > from_k {
+      inst_owners.tree_at.pop() |> ignore
+    }
+    while inst_owners.tree_gen.length() > from_k {
+      inst_owners.tree_gen.pop() |> ignore
     }
     while inst_owners.mark.length() > from_k {
       inst_owners.mark.pop() |> ignore

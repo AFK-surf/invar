@@ -270,7 +270,8 @@ struct UnplacedGlyph {
 /// composed, the node theirs (contrast.pion, words_over.pion).
 struct ViewBlock {
   inst : FixedArray[Double]
-  cells : Array[(Double, Double)]
+  cell_x : Array[Double]
+  cell_y : Array[Double]
   marks : Array[Int]
   split_strokes : Bool
   segs : Array[Double]
@@ -4143,13 +4144,15 @@ fn Ctx::view_ring_take(self : Ctx, k : Int) -> (FixedArray[Double], (Int, (Doubl
   let held = FixedArray::make(inst_size, 0.0)
   self.inst.blit_to(held, len=inst_size, src_offset=k * inst_size)
   let o = inst_owners.owner
-  let cl = inst_owners.cell
-  let tr = inst_owners.tree
+  let cx = inst_owners.cell_x
+  let cy = inst_owners.cell_y
+  let tat = inst_owners.tree_at
+  let tgen = inst_owners.tree_gen
   let mk = inst_owners.mark
   let by = (
     if k < o.length() { o[k] } else { -1 },
-    if k < cl.length() { cl[k] } else { (0.0, 1.0) },
-    if k < tr.length() { tr[k] } else { None },
+    if k < cx.length() && k < cy.length() { (cx[k], cy[k]) } else { (0.0, 1.0) },
+    if k < tat.length() && tat[k] >= 0 { Some(view::NodeId::{ at: tat[k], gen: tgen[k] }) } else { None },
     if k < mk.length() { mk[k] } else { 0 },
   )
   let n = self.ninst
@@ -4179,11 +4182,17 @@ fn Ctx::view_ring_take(self : Ctx, k : Int) -> (FixedArray[Double], (Int, (Doubl
   if k < o.length() {
     collections::arr_remove(o, k) |> ignore
   }
-  if k < cl.length() {
-    collections::arr_remove(cl, k) |> ignore
+  if k < cx.length() {
+    collections::arr_remove(cx, k) |> ignore
   }
-  if k < tr.length() {
-    collections::arr_remove(tr, k) |> ignore
+  if k < cy.length() {
+    collections::arr_remove(cy, k) |> ignore
+  }
+  if k < tat.length() {
+    collections::arr_remove(tat, k) |> ignore
+  }
+  if k < tgen.length() {
+    collections::arr_remove(tgen, k) |> ignore
   }
   if k < mk.length() {
     collections::arr_remove(mk, k) |> ignore
@@ -4204,21 +4213,38 @@ fn Ctx::view_ring_put(self : Ctx, held : FixedArray[Double], by : (Int, (Double,
   // (who drew it, where who drew what is kept as far as this: inst_owned's)
   if inst_owners_kept() || inst_owners.owner.length() >= k {
     let (ow, cel, tre, mar) = by
+    let mut tat_v = -1
+    let mut tgen_v = 0
+    match tre {
+      Some(id) => {
+        tat_v = id.at
+        tgen_v = id.gen
+      }
+      Option::None => ()
+    }
     while inst_owners.owner.length() <= k {
       inst_owners.owner.push(-1)
     }
-    while inst_owners.cell.length() <= k {
-      inst_owners.cell.push((0.0, 1.0))
+    while inst_owners.cell_x.length() <= k {
+      inst_owners.cell_x.push(0.0)
     }
-    while inst_owners.tree.length() <= k {
-      inst_owners.tree.push(None)
+    while inst_owners.cell_y.length() <= k {
+      inst_owners.cell_y.push(1.0)
+    }
+    while inst_owners.tree_at.length() <= k {
+      inst_owners.tree_at.push(-1)
+    }
+    while inst_owners.tree_gen.length() <= k {
+      inst_owners.tree_gen.push(0)
     }
     while inst_owners.mark.length() <= k {
       inst_owners.mark.push(0)
     }
     inst_owners.owner[k] = ow
-    inst_owners.cell[k] = cel
-    inst_owners.tree[k] = tre
+    inst_owners.cell_x[k] = cel.0
+    inst_owners.cell_y[k] = cel.1
+    inst_owners.tree_at[k] = tat_v
+    inst_owners.tree_gen[k] = tgen_v
     inst_owners.mark[k] = mar
   }
 }
@@ -4938,10 +4964,16 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, c : view::Content, edge_after? 
   inst_owners.tree_painting = was_tree
   let len = (self.ninst - start) * inst_size
   let inst = inst_copy(self.inst, start * inst_size, len)
-  let cells : Array[(Double, Double)] = []
+  let cell_x : Array[Double] = []
+  let cell_y : Array[Double] = []
   if inst_owners_kept() {
+    let icx = inst_owners.cell_x
+    let icy = inst_owners.cell_y
+    let ncx = icx.length()
+    let ncy = icy.length()
     for k in start..<self.ninst {
-      cells.push(inst_cell_of(k))
+      cell_x.push(if k < ncx { icx[k] } else { 0.0 })
+      cell_y.push(if k < ncy { icy[k] } else { 1.0 })
     }
   }
   // (made whatever is kept now: the block is composed again in frames that keep who drew what)
@@ -4966,7 +4998,8 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, c : view::Content, edge_after? 
   ViewBlock::{
     split_strokes: split_strokes,
     inst: inst,
-    cells: cells,
+    cell_x: cell_x,
+    cell_y: cell_y,
     marks: marks,
     segs: segs,
     pack: pack,
@@ -5788,14 +5821,18 @@ fn Ctx::view_blit(self : Ctx, id : view::NodeId, made : ViewBlock, x : Double, y
     // (who drew them, the node, each glyph's cell as made: kept with them wherever they are composed)
     if n > 0 && inst_owners_kept() {
       let o = inst_owners.owner
-      let cl = inst_owners.cell
-      let tr = inst_owners.tree
+      let cx = inst_owners.cell_x
+      let cy = inst_owners.cell_y
+      let tat = inst_owners.tree_at
+      let tgen = inst_owners.tree_gen
       let mk = inst_owners.mark
       let base_k = self.ninst
-      let tree_id = Some(id)
-      let cells = made.cells
+      let id_at = id.at
+      let id_gen = id.gen
+      let mcx = made.cell_x
+      let mcy = made.cell_y
       let marks = made.marks
-      let ncells = cells.length()
+      let ncells = mcx.length()
       let nmarks = marks.length()
       while o.length() < base_k {
         o.push(-1)
@@ -5803,18 +5840,26 @@ fn Ctx::view_blit(self : Ctx, id : view::NodeId, made : ViewBlock, x : Double, y
       while mk.length() < base_k {
         mk.push(0)
       }
-      while cl.length() < base_k {
-        cl.push(default_inst_cell)
+      while cx.length() < base_k {
+        cx.push(0.0)
       }
-      while tr.length() < base_k {
-        tr.push(Option::None)
+      while cy.length() < base_k {
+        cy.push(1.0)
       }
-      if o.length() == base_k && mk.length() == base_k && cl.length() == base_k && tr.length() == base_k {
+      while tat.length() < base_k {
+        tat.push(-1)
+      }
+      while tgen.length() < base_k {
+        tgen.push(0)
+      }
+      if o.length() == base_k && mk.length() == base_k && cx.length() == base_k && cy.length() == base_k && tat.length() == base_k && tgen.length() == base_k {
         for i in 0..<n {
           let mar = if i < nmarks { marks[i] } else { 0 }
           o.push(-1)
-          cl.push(if i < ncells { cells[i] } else { default_inst_cell })
-          tr.push(tree_id)
+          cx.push(if i < ncells { mcx[i] } else { 0.0 })
+          cy.push(if i < ncells { mcy[i] } else { 1.0 })
+          tat.push(id_at)
+          tgen.push(id_gen)
           mk.push(mar)
           if mar == 3 {
             bone_insts.insert(base_k + i)
@@ -5828,18 +5873,26 @@ fn Ctx::view_blit(self : Ctx, id : view::NodeId, made : ViewBlock, x : Double, y
         while mk.length() < end_k {
           mk.push(0)
         }
-        while cl.length() < end_k {
-          cl.push(default_inst_cell)
+        while cx.length() < end_k {
+          cx.push(0.0)
         }
-        while tr.length() < end_k {
-          tr.push(Option::None)
+        while cy.length() < end_k {
+          cy.push(1.0)
+        }
+        while tat.length() < end_k {
+          tat.push(-1)
+        }
+        while tgen.length() < end_k {
+          tgen.push(0)
         }
         for i in 0..<n {
           let k = base_k + i
           let mar = if i < nmarks { marks[i] } else { 0 }
           o[k] = -1
-          cl[k] = if i < ncells { cells[i] } else { default_inst_cell }
-          tr[k] = tree_id
+          cx[k] = if i < ncells { mcx[i] } else { 0.0 }
+          cy[k] = if i < ncells { mcy[i] } else { 1.0 }
+          tat[k] = id_at
+          tgen[k] = id_gen
           mk[k] = mar
           if mar == 3 {
             bone_insts.insert(k)

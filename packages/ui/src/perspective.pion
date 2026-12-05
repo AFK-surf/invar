@@ -1134,8 +1134,10 @@ fn trim_inst_owners_to(k : Int) -> Unit {
     return
   }
   while inst_owners.owner.length() > k { inst_owners.owner.pop() |> ignore }
-  while inst_owners.cell.length() > k { inst_owners.cell.pop() |> ignore }
-  while inst_owners.tree.length() > k { inst_owners.tree.pop() |> ignore }
+  while inst_owners.cell_x.length() > k { inst_owners.cell_x.pop() |> ignore }
+  while inst_owners.cell_y.length() > k { inst_owners.cell_y.pop() |> ignore }
+  while inst_owners.tree_at.length() > k { inst_owners.tree_at.pop() |> ignore }
+  while inst_owners.tree_gen.length() > k { inst_owners.tree_gen.pop() |> ignore }
   while inst_owners.mark.length() > k { inst_owners.mark.pop() |> ignore }
 }
 
@@ -1144,18 +1146,24 @@ fn push_inst_owner_node(idx : Int, nid : view::NodeId) -> Unit {
     return
   }
   while inst_owners.owner.length() < idx { inst_owners.owner.push(-1) }
-  while inst_owners.cell.length() < idx { inst_owners.cell.push(default_inst_cell) }
-  while inst_owners.tree.length() < idx { inst_owners.tree.push(Option::None) }
+  while inst_owners.cell_x.length() < idx { inst_owners.cell_x.push(0.0) }
+  while inst_owners.cell_y.length() < idx { inst_owners.cell_y.push(1.0) }
+  while inst_owners.tree_at.length() < idx { inst_owners.tree_at.push(-1) }
+  while inst_owners.tree_gen.length() < idx { inst_owners.tree_gen.push(0) }
   while inst_owners.mark.length() < idx { inst_owners.mark.push(0) }
   if inst_owners.owner.length() == idx {
     inst_owners.owner.push(-1)
-    inst_owners.cell.push(default_inst_cell)
-    inst_owners.tree.push(Some(nid))
+    inst_owners.cell_x.push(0.0)
+    inst_owners.cell_y.push(1.0)
+    inst_owners.tree_at.push(nid.at)
+    inst_owners.tree_gen.push(nid.gen)
     inst_owners.mark.push(0)
   } else {
     inst_owners.owner[idx] = -1
-    inst_owners.cell[idx] = default_inst_cell
-    inst_owners.tree[idx] = Some(nid)
+    inst_owners.cell_x[idx] = 0.0
+    inst_owners.cell_y[idx] = 1.0
+    inst_owners.tree_at[idx] = nid.at
+    inst_owners.tree_gen[idx] = nid.gen
     inst_owners.mark[idx] = 0
   }
 }

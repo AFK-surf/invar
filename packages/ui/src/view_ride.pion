@@ -51,7 +51,12 @@ struct RideKept {
   seg0 : Int
   pack : SegPack
   spots : Array[RideSpot]
-  owners : Array[(Int, (Double, Double), Option[view::NodeId], Int)]
+  owners_o : Array[Int]
+  owners_cx : Array[Double]
+  owners_cy : Array[Double]
+  owners_tat : Array[Int]
+  owners_tgen : Array[Int]
+  owners_mk : Array[Int]
   reach : (Double, Double, Double, Double)
   inside_x : Bool
   inside_y : Bool
@@ -74,7 +79,7 @@ struct RideKept {
 ///|
 // kept across runs: empty immutable sentinels reused by `RideKept` to avoid empty-array allocations
 let empty_ride_ints : Array[Int] = []
-let empty_ride_owners : Array[(Int, (Double, Double), Option[view::NodeId], Int)] = []
+let empty_ride_doubles : Array[Double] = []
 let empty_ride_spots : Array[RideSpot] = []
 let empty_ride_kept : Array[Array[(Int, Double, Double)]] = []
 
@@ -908,18 +913,33 @@ fn Ctx::ride_end(self : Ctx) -> Unit {
     true,
   )
   let owned = inst_owners_kept()
-  let owners : Array[(Int, (Double, Double), Option[view::NodeId], Int)] = if owned {
-    let out : Array[(Int, (Double, Double), Option[view::NodeId], Int)] = Array::with_capacity(n)
+  let owners_o : Array[Int] = if owned { Array::with_capacity(n) } else { empty_ride_ints }
+  let owners_cx : Array[Double] = if owned { Array::with_capacity(n) } else { empty_ride_doubles }
+  let owners_cy : Array[Double] = if owned { Array::with_capacity(n) } else { empty_ride_doubles }
+  let owners_tat : Array[Int] = if owned { Array::with_capacity(n) } else { empty_ride_ints }
+  let owners_tgen : Array[Int] = if owned { Array::with_capacity(n) } else { empty_ride_ints }
+  let owners_mk : Array[Int] = if owned { Array::with_capacity(n) } else { empty_ride_ints }
+  if owned {
     let o = inst_owners.owner
-    let cl = inst_owners.cell
-    let tr = inst_owners.tree
+    let cx = inst_owners.cell_x
+    let cy = inst_owners.cell_y
+    let tat = inst_owners.tree_at
+    let tgen = inst_owners.tree_gen
     let mk = inst_owners.mark
+    let no = o.length()
+    let ncx = cx.length()
+    let ncy = cy.length()
+    let ntat = tat.length()
+    let ntgen = tgen.length()
+    let nmk = mk.length()
     for k in r.k0..<self.ninst {
-      out.push((if k < o.length() { o[k] } else { -1 }, if k < cl.length() { cl[k] } else { (0.0, 1.0) }, if k < tr.length() { tr[k] } else { Option::None }, if k < mk.length() { mk[k] } else { 0 }),)
+      owners_o.push(if k < no { o[k] } else { -1 })
+      owners_cx.push(if k < ncx { cx[k] } else { 0.0 })
+      owners_cy.push(if k < ncy { cy[k] } else { 1.0 })
+      owners_tat.push(if k < ntat { tat[k] } else { -1 })
+      owners_tgen.push(if k < ntgen { tgen[k] } else { 0 })
+      owners_mk.push(if k < nmk { mk[k] } else { 0 })
     }
-    out
-  } else {
-    empty_ride_owners
   }
   let segs = self.segs_from(r.seg0)
   // (kept by the host where it keeps groups and nothing of them is worked on as the frame ends; in a list drawn whole
@@ -953,7 +973,12 @@ fn Ctx::ride_end(self : Ctx) -> Unit {
     seg0: r.seg0,
     pack: SegPack::new(),
     spots: spots,
-    owners: owners,
+    owners_o: owners_o,
+    owners_cx: owners_cx,
+    owners_cy: owners_cy,
+    owners_tat: owners_tat,
+    owners_tgen: owners_tgen,
+    owners_mk: owners_mk,
     reach: (r.x0, r.y0, r.x1, r.y1),
     inside_x: square && side_x == 0,
     inside_y: square && side_y == 0,
@@ -1203,8 +1228,10 @@ fn Ctx::ride_copy(self : Ctx, k : RideKept, i0 : Int, i1 : Int, dx : Double, dy 
   }
   if k.owned {
     let o = inst_owners.owner
-    let cl = inst_owners.cell
-    let tr = inst_owners.tree
+    let cx = inst_owners.cell_x
+    let cy = inst_owners.cell_y
+    let tat = inst_owners.tree_at
+    let tgen = inst_owners.tree_gen
     let mk = inst_owners.mark
     while o.length() < at {
       o.push(-1)
@@ -1212,20 +1239,33 @@ fn Ctx::ride_copy(self : Ctx, k : RideKept, i0 : Int, i1 : Int, dx : Double, dy 
     while mk.length() < at {
       mk.push(0)
     }
-    while cl.length() < at {
-      cl.push(default_inst_cell)
+    while cx.length() < at {
+      cx.push(0.0)
     }
-    while tr.length() < at {
-      tr.push(Option::None)
+    while cy.length() < at {
+      cy.push(1.0)
     }
-    let owners = k.owners
-    if o.length() == at && mk.length() == at && cl.length() == at && tr.length() == at {
+    while tat.length() < at {
+      tat.push(-1)
+    }
+    while tgen.length() < at {
+      tgen.push(0)
+    }
+    let ko = k.owners_o
+    let kcx = k.owners_cx
+    let kcy = k.owners_cy
+    let ktat = k.owners_tat
+    let ktgen = k.owners_tgen
+    let kmk = k.owners_mk
+    if o.length() == at && mk.length() == at && cx.length() == at && cy.length() == at && tat.length() == at && tgen.length() == at {
       for i in 0..<n {
-        let (ow, cel, tre, mar) = owners[i0 + i]
-        o.push(ow)
-        cl.push(cel)
-        tr.push(tre)
-        mk.push(mar)
+        let s = i0 + i
+        o.push(ko[s])
+        cx.push(kcx[s])
+        cy.push(kcy[s])
+        tat.push(ktat[s])
+        tgen.push(ktgen[s])
+        mk.push(kmk[s])
       }
     } else {
       let end = at + n
@@ -1235,19 +1275,27 @@ fn Ctx::ride_copy(self : Ctx, k : RideKept, i0 : Int, i1 : Int, dx : Double, dy 
       while mk.length() < end {
         mk.push(0)
       }
-      while cl.length() < end {
-        cl.push(default_inst_cell)
+      while cx.length() < end {
+        cx.push(0.0)
       }
-      while tr.length() < end {
-        tr.push(Option::None)
+      while cy.length() < end {
+        cy.push(1.0)
+      }
+      while tat.length() < end {
+        tat.push(-1)
+      }
+      while tgen.length() < end {
+        tgen.push(0)
       }
       for i in 0..<n {
         let q = at + i
-        let (ow, cel, tre, mar) = owners[i0 + i]
-        o[q] = ow
-        cl[q] = cel
-        tr[q] = tre
-        mk[q] = mar
+        let s = i0 + i
+        o[q] = ko[s]
+        cx[q] = kcx[s]
+        cy[q] = kcy[s]
+        tat[q] = ktat[s]
+        tgen[q] = ktgen[s]
+        mk[q] = kmk[s]
       }
     }
   }
@@ -2383,18 +2431,33 @@ fn Ctx::list_ride_end(self : Ctx) -> Unit {
     }
   }
   let owned = inst_owners_kept()
-  let owners : Array[(Int, (Double, Double), Option[view::NodeId], Int)] = if owned {
-    let out : Array[(Int, (Double, Double), Option[view::NodeId], Int)] = Array::with_capacity(n)
+  let owners_o : Array[Int] = if owned { Array::with_capacity(n) } else { empty_ride_ints }
+  let owners_cx : Array[Double] = if owned { Array::with_capacity(n) } else { empty_ride_doubles }
+  let owners_cy : Array[Double] = if owned { Array::with_capacity(n) } else { empty_ride_doubles }
+  let owners_tat : Array[Int] = if owned { Array::with_capacity(n) } else { empty_ride_ints }
+  let owners_tgen : Array[Int] = if owned { Array::with_capacity(n) } else { empty_ride_ints }
+  let owners_mk : Array[Int] = if owned { Array::with_capacity(n) } else { empty_ride_ints }
+  if owned {
     let o = inst_owners.owner
-    let cl = inst_owners.cell
-    let tr = inst_owners.tree
+    let cx = inst_owners.cell_x
+    let cy = inst_owners.cell_y
+    let tat = inst_owners.tree_at
+    let tgen = inst_owners.tree_gen
     let mk = inst_owners.mark
+    let no = o.length()
+    let ncx = cx.length()
+    let ncy = cy.length()
+    let ntat = tat.length()
+    let ntgen = tgen.length()
+    let nmk = mk.length()
     for k in l.k0..<self.ninst {
-      out.push((if k < o.length() { o[k] } else { -1 }, if k < cl.length() { cl[k] } else { (0.0, 1.0) }, if k < tr.length() { tr[k] } else { Option::None }, if k < mk.length() { mk[k] } else { 0 }),)
+      owners_o.push(if k < no { o[k] } else { -1 })
+      owners_cx.push(if k < ncx { cx[k] } else { 0.0 })
+      owners_cy.push(if k < ncy { cy[k] } else { 1.0 })
+      owners_tat.push(if k < ntat { tat[k] } else { -1 })
+      owners_tgen.push(if k < ntgen { tgen[k] } else { 0 })
+      owners_mk.push(if k < nmk { mk[k] } else { 0 })
     }
-    out
-  } else {
-    empty_ride_owners
   }
   let segs = self.segs_from(l.seg0)
   // (its pictures where their instances are among its own, as gathered: where one is not found so, drawn again only by
@@ -2427,7 +2490,12 @@ fn Ctx::list_ride_end(self : Ctx) -> Unit {
     seg0: l.seg0,
     pack: SegPack::new(),
     spots: empty_ride_spots,
-    owners: owners,
+    owners_o: owners_o,
+    owners_cx: owners_cx,
+    owners_cy: owners_cy,
+    owners_tat: owners_tat,
+    owners_tgen: owners_tgen,
+    owners_mk: owners_mk,
     reach: (0.0, 0.0, 0.0, 0.0),
     inside_x: true,
     inside_y: true,
