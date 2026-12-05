@@ -1599,4 +1599,105 @@ test "fits row declared width respects max_width and explicit basis across entry
       "column vertical basis kept_of vertical=" + vertical.to_string() + " btn=" + btn7.width.to_string() + " tail=" + tail7.left.to_string(),
     )
   }
+  // Shrinkable one_of with unused alternative drop rank matches leaf declared-width budget (both basis>width and width-only, static and animated)
+  let root8 = fca_row(90.0, true)
+  let group8 = fca_row(20.0, true)
+  group8.style.one_of = true
+  group8.style.shrink = 1.0
+  group8.style.set_basis(Dim::Pt(80.0))
+  root8.add(group8)
+  let primary8 = fca_kid(group8, 20.0, 0)
+  let alt8 = fca_kid(group8, 8.0, 0)
+  let btn8 = fca_kid(root8, 38.0, 1)
+  let tail8 = fca_kid(root8, 8.0, 0)
+  for rank in [0, 2, 0] {
+    alt8.style.drop = rank
+    alt8.dirty = true
+    group8.dirty = true
+    root8.dirty = true
+    compute(root8, round=false, reuse=true)
+    fca_check(
+      primary8.width == 20.0 && alt8.left_out() && btn8.width == 38.0 && tail8.left == 82.0,
+      "one_of unused rank=" + rank.to_string() + " g=" + group8.width.to_string() + " btn=" + btn8.width.to_string() + " tail=" + tail8.left.to_string(),
+    )
+  }
+  // Reverse symmetry: width=80, basis=auto, shrink=1 must stay identical across unused alt rank=0,2,0
+  let root9 = fca_row(90.0, true)
+  let group9 = fca_row(80.0, true)
+  group9.style.one_of = true
+  group9.style.shrink = 1.0
+  root9.add(group9)
+  let _ = fca_kid(group9, 20.0, 0)
+  let alt9 = fca_kid(group9, 8.0, 0)
+  let btn9 = fca_kid(root9, 38.0, 1)
+  let _ = fca_kid(root9, 8.0, 0)
+  let mut w_rank0 = -1.0
+  for rank in [0, 2, 0] {
+    alt9.style.drop = rank
+    alt9.dirty = true
+    group9.dirty = true
+    root9.dirty = true
+    compute(root9, round=false, reuse=true)
+    if w_rank0 < 0.0 {
+      w_rank0 = btn9.width
+    }
+    fca_check(btn9.width == w_rank0, "one_of width-only symmetry rank=" + rank.to_string() + " bw=" + btn9.width.to_string() + " expected=" + w_rank0.to_string())
+  }
+  // Animated shrinkable one_of with unused droppable alternative keeps fitting button throughout entry and rest
+  let root10 = fca_row(90.0, true)
+  let group10 = fca_row(20.0, true)
+  group10.style.one_of = true
+  group10.style.shrink = 1.0
+  group10.style.set_basis(Dim::Pt(80.0))
+  root10.add(group10)
+  let _ = fca_kid(group10, 20.0, 0)
+  let _ = fca_kid(group10, 8.0, 2)
+  let btn10 = fca_kid(root10, 38.0, 1)
+  let _ = fca_kid(root10, 8.0, 0)
+  fca_anim_across(group10, 0.0, 1.0, 0.0, true)
+  for at in [0.0, 50.0, 100.0, 150.0, 200.0, 201.0] {
+    group10.style.come_mut().come_now = if at > 200.0 { undef } else { at }
+    group10.dirty = true
+    root10.dirty = true
+    compute(root10, round=false, reuse=true)
+    fca_check(btn10.width == 38.0, "animated one_of basis>width at=" + at.to_string() + " bw=" + btn10.width.to_string())
+  }
+  // 48-case static matrix: changing unused candidate rank (0 vs 2) preserves exact expected visibility and geometry
+  for room in [90.0, 108.0] {
+    for width in [20.0, 44.0, 60.0, 80.0] {
+      for basis in [20.0, 60.0, 80.0] {
+        for shrink in [0.0, 1.0] {
+          let eff = if shrink == 0.0 { basis } else { fmin(width, basis) }
+          let expect_btn = if eff + 38.0 + 8.0 <= room + 0.01 { 38.0 } else { 0.0 }
+          let mut res0 = ""
+          for rank in [0, 2] {
+            let rootm = fca_row(room, true)
+            let grpm = fca_row(width, true)
+            grpm.style.one_of = true
+            grpm.style.set_basis(Dim::Pt(basis))
+            grpm.style.shrink = shrink
+            rootm.add(grpm)
+            let prim = fca_kid(grpm, 20.0, 0)
+            let altm = fca_kid(grpm, 8.0, rank)
+            let btnm = fca_kid(rootm, 38.0, 1)
+            let tailm = fca_kid(rootm, 8.0, 0)
+            compute(rootm, round=false)
+            let s = prim.width.to_string() + "/" + altm.width.to_string() + "/" + btnm.width.to_string() + "/" + tailm.left.to_string()
+            fca_check(
+              btnm.width == expect_btn,
+              "one_of 48-matrix expected room=" + room.to_string() + " w=" + width.to_string() + " b=" + basis.to_string() + " sh=" + shrink.to_string() + " rank=" + rank.to_string() + " got=" + s + " expect_btn=" + expect_btn.to_string(),
+            )
+            if rank == 0 {
+              res0 = s
+            } else {
+              fca_check(
+                s == res0,
+                "one_of 48-matrix drift room=" + room.to_string() + " w=" + width.to_string() + " b=" + basis.to_string() + " sh=" + shrink.to_string() + " r0=" + res0 + " r2=" + s,
+              )
+            }
+          }
+        }
+      }
+    }
+  }
 }

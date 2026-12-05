@@ -304,4 +304,38 @@ test "fits row static basis>width and column vertical basis preserve row geometr
       panic("column vertical basis=" + vertical.to_string() + " right=" + right.to_string())
     }
   }
+  // Public View::one_of: changing an unused alternative's drops rank must not hide a fitting sibling button
+  let rank = signals::signal(0)
+  let mut first : Option[View] = Option::None
+  let mut second : Option[View] = Option::None
+  let mut button3 : Option[View] = Option::None
+  let tree3 = Tree::new(fn(root) {
+    root.row(.Is(true)).fits(.Is(true)).width(.Is(Some(90.0))).height(.Is(Some(32.0))) |> ignore
+    root.box(fn(group) {
+      group.row(.Is(true)).one_of(.Is(true)).width(.Is(Some(20.0))).basis(.Is(Some(80.0))).shrink(.Is(1.0)) |> ignore
+      first = Some(group.box(fn(c) { c.width(.Is(Some(20.0))).height(.Is(Some(32.0))).shrink(.Is(0.0)) |> ignore }))
+      second = Some(group.box(fn(c) {
+        c.width(.Is(Some(8.0))).height(.Is(Some(32.0))).shrink(.Is(0.0)).drops(.By(fn() { rank.get() })) |> ignore
+      }))
+    }) |> ignore
+    button3 = Some(root.box(fn(c) {
+      c.width(.Is(Some(38.0))).height(.Is(Some(32.0))).drops(.Is(1)).shrink(.Is(0.0)) |> ignore
+    }))
+    root.box(fn(c) { c.width(.Is(Some(8.0))).height(.Is(Some(32.0))).shrink(.Is(0.0)) |> ignore }) |> ignore
+  })
+  let w_of = fn(v : Option[View]) -> Double {
+    match v {
+      Some(node) => node.placed_window_now().2
+      Option::None => -1.0
+    }
+  }
+  for i in 0..<3 {
+    let r = if i == 1 { 2 } else { 0 }
+    let at = i.to_double() * 10.0
+    tree3.event(at, fn() { rank.set(r) })
+    let _ = tree3.frame(90.0, 32.0, now=at)
+    if w_of(first) != 20.0 || w_of(second) != 0.0 || w_of(button3) != 38.0 {
+      panic("one_of rank=" + r.to_string() + " first=" + w_of(first).to_string() + " second=" + w_of(second).to_string() + " button=" + w_of(button3).to_string())
+    }
+  }
 }

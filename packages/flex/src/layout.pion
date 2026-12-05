@@ -2671,7 +2671,7 @@ enum FitItem {
   FitLeaf(Double, Int, mbt_compat::Ref[Bool])
   FitComeLeaf(Double, Double, Int, mbt_compat::Ref[Bool])
   FitOneOf(Double, Double, Double, Double, Double, Bool, Array[Node], Array[Double], Array[Int], mbt_compat::Ref[Int])
-  FitComeOneOf(Node, Double, Double, Double, Double, Double, Bool, Array[Node], Array[Double], Array[Int], mbt_compat::Ref[Int])
+  FitComeOneOf(Node, Double, Double, Double, Double, Double, Double, Array[Node], Array[Double], Array[Int], mbt_compat::Ref[Int])
   FitRow(Double, Double, Double, Double, Double, Double, Double, Bool, Int, Array[FitItem], Int, mbt_compat::Ref[Bool])
   FitComeRow(Node, Double, Double, Double, Double, Double, Double, Double, Int, Array[FitItem], Int, mbt_compat::Ref[Bool])
 }
@@ -2690,14 +2690,22 @@ fn fit_one_of_cand_w(cands_node : Array[Node], cands_w : Array[Double], k : Int)
 }
 
 ///|
-fn fit_come_one_of_eval(c : Node, pb : Double, min_w : Double, max_w : Double, bs : Double, no_shrink_0 : Bool, cands_node : Array[Node], cands_w : Array[Double], idx : Int) -> (Double, Double) {
+/// `FitComeOneOf` candidate-0 budget cap mode:
+/// - `bs_cap` is NaN (`undef`): candidate 0 cannot shrink (`no_shrink_0`), budget full animated `anim_w`.
+/// - `bs_cap < 0.0`: shrinkable without explicit `width`/`min_held`, cap by candidate 0's animated width.
+/// - `bs_cap >= 0.0`: shrinkable with `min_held` or explicit `width`, cap animated `anim_w` by `bs_cap`
+///   (matching the leaf `fit_item_build` branch so unused alternative `drop` ranks never alter the budget).
+fn fit_come_one_of_eval(c : Node, pb : Double, min_w : Double, max_w : Double, bs : Double, bs_cap : Double, cands_node : Array[Node], cands_w : Array[Double], idx : Int) -> (Double, Double) {
   if idx >= cands_w.length() {
     return (0.0, 1.0)
   }
   if idx == 0 && known(bs) {
     let (anim_w, gap_k) = fit_container_come(c, fmax(bs, pb), min_w, max_w)
-    if no_shrink_0 {
+    if !known(bs_cap) {
       return (anim_w, gap_k)
+    }
+    if bs_cap >= 0.0 {
+      return (fmin(anim_w, bs_cap), gap_k)
     }
     let inner = clamp_size(pb + fit_one_of_cand_w(cands_node, cands_w, 0), min_w, max_w)
     let (cand_w, _) = fit_container_come(c, inner, min_w, max_w)
@@ -2761,12 +2769,32 @@ fn fit_item_build(c : Node, cb_w : Double, cb_h : Double, parent_s : Style, inne
       cands_drop.push(k.style.drop)
     }
     let min_w = row_item_min(c, b, cb_w, cb_h)
-    let no_shrink_0 = cs.shrink == 0.0 || cs.drop != 0 || cs.fit_whole() || known(b.w) || (cands_drop.length() > 0 && cands_drop[0] > 0)
+    let no_shrink_0 = cs.shrink == 0.0 || cs.drop != 0 || cs.fit_whole() || (cands_drop.length() > 0 && cands_drop[0] > 0)
     return if self_come {
-      .FitComeOneOf(c, b.pbw(), mar, min_w, b.max_w, bs, no_shrink_0, cands_node, cands_w, cands_drop, mbt_compat::ref_new(0))
+      let bs_cap = if no_shrink_0 {
+        undef
+      } else if cs.min_held() {
+        min_w
+      } else if known(b.w) {
+        fit_shrink_declared_main(bs, b.w, b.pbw(), min_w, b.max_w)
+      } else {
+        -1.0
+      }
+      .FitComeOneOf(c, b.pbw(), mar, min_w, b.max_w, bs, bs_cap, cands_node, cands_w, cands_drop, mbt_compat::ref_new(0))
     } else {
-      let bs_clamped = if known(bs) { clamp_size(fmax(bs, b.pbw()), min_w, b.max_w) } else { undef }
-      .FitOneOf(b.pbw(), mar, min_w, b.max_w, bs_clamped, no_shrink_0, cands_node, cands_w, cands_drop, mbt_compat::ref_new(0))
+      let bs_clamped = if !known(bs) {
+        undef
+      } else if no_shrink_0 {
+        fit_declared_main(bs, b.pbw(), min_w, b.max_w)
+      } else if cs.min_held() {
+        min_w
+      } else if known(b.w) {
+        fit_shrink_declared_main(bs, b.w, b.pbw(), min_w, b.max_w)
+      } else {
+        fit_declared_main(bs, b.pbw(), min_w, b.max_w)
+      }
+      let keep_bs_0 = no_shrink_0 || cs.min_held() || known(b.w)
+      .FitOneOf(b.pbw(), mar, min_w, b.max_w, bs_clamped, keep_bs_0, cands_node, cands_w, cands_drop, mbt_compat::ref_new(0))
     }
   }
   if cs.fits && !cs.one_of && is_row(cs.direction) && !known(b.w) {
@@ -3091,8 +3119,8 @@ fn fit_item_inner_width(item : FitItem) -> Double {
 /// Layout-time inner width (applying pure `come_peek` and `hyp_cap` for `FitComeOneOf`/`FitComeRow`). Used by `fit_line`.
 fn fit_item_layout_inner_width(item : FitItem) -> Double {
   match item {
-    .FitComeOneOf(c, pb, _, min_w, max_w, bs, no_shrink_0, cands_node, cands_w, _, idx) => {
-      let (w, _) = fit_come_one_of_eval(c, pb, min_w, max_w, bs, no_shrink_0, cands_node, cands_w, idx.v)
+    .FitComeOneOf(c, pb, _, min_w, max_w, bs, bs_cap, cands_node, cands_w, _, idx) => {
+      let (w, _) = fit_come_one_of_eval(c, pb, min_w, max_w, bs, bs_cap, cands_node, cands_w, idx.v)
       w
     }
     .FitComeRow(c, pb, _, gap, min_w, max_w, hyp_cap, bs, more_idx, kids, _, active) =>
@@ -3119,9 +3147,9 @@ fn fit_item_outer_and_gap(item : FitItem) -> (Double, Double) {
     } else {
       (0.0, 1.0)
     }
-    .FitComeOneOf(c, pb, mar, min_w, max_w, bs, no_shrink_0, cands_node, cands_w, _, idx) =>
+    .FitComeOneOf(c, pb, mar, min_w, max_w, bs, bs_cap, cands_node, cands_w, _, idx) =>
     if idx.v < cands_w.length() {
-      let (w, k) = fit_come_one_of_eval(c, pb, min_w, max_w, bs, no_shrink_0, cands_node, cands_w, idx.v)
+      let (w, k) = fit_come_one_of_eval(c, pb, min_w, max_w, bs, bs_cap, cands_node, cands_w, idx.v)
       (w + mar, k)
     } else {
       (0.0, 1.0)
