@@ -222,3 +222,83 @@ test "damped_drag: release preserves original backdrop_scale_x/y_spring curve wh
   t.assert_idle()
   set_dark(None)
 }
+
+///|
+fn seg_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic(msg)
+  }
+}
+
+///|
+test "liquid_segmented_node: wide 3-segment 2-hop tap uses C1 soft ceiling with zero hard-clamp stall" {
+  // Reproduces a 390pt mobile 3-segment control (rw ~= 120.67pt) tapping 0 -> 2:
+  // previously dmin(base_grow_x + rw * (vel_sx - 1.0), ctrl_seg_max_grow_x) hit a C0 hard wall
+  // (+4.90pt/frame -> +0.12pt/frame) caught by sizes_across.
+  let sel = signals::signal(0)
+  let t = glass_test_case(false, false, fn(page : view::View) {
+    let _ = liquid_segmented_node(
+      page,
+      fn() { ["跟随系统", "浅色", "深色"] },
+      fn() { sel.get() },
+      fn(i) { sel.set(i) },
+      width=366.0,
+      height=34.0,
+      pad=2.0,
+      gap=0.0,
+      glass_track=false,
+      said="主题",
+    )
+  })
+  let r0 = t.get(.Tab, label="跟随系统").rect
+  let r2 = t.get(.Tab, label="深色").rect
+  let rw = r0.2
+  seg_must(rw > 115.0, "wide segment width should exceed 115pt")
+
+  // Verify C1 soft cap helper exact steady hold identity and strict asymptotic bound.
+  seg_must((seg_soft_cap_grow_x(20.0, 0.0, ctrl_seg_max_grow_x) - 20.0).abs() < 1.0e-12, "steady hold vel_extra=0 must preserve exact base_grow_x")
+  seg_must(seg_soft_cap_grow_x(20.0, 100.0, ctrl_seg_max_grow_x) < ctrl_seg_max_grow_x, "soft cap must stay strictly below ceiling")
+
+  // Tap segment 2 (2-hop launch) and sample every 60fps frame for 300ms.
+  t.tap(r2.0 + r2.2 / 2.0, r2.1 + r2.3 / 2.0)
+  let widths : Array[Double] = []
+  let mut max_w = 0.0
+  let mut hard_stall = false
+  let mut prev_delta = 0.0
+  let mut has_prev_delta = false
+  for _ in 0..<18 {
+    t.run_for(16.666666666666668)
+    let mut lens_count = 0
+    let mut lw = 0.0
+    for inst in t.drawn_instances() {
+      if inst[5] == 6.0 && inst[14] == 0.0 && (inst[7] - -48.0).abs() < 0.01 {
+        lens_count = lens_count + 1
+        lw = inst[2]
+      }
+    }
+    if lens_count == 1 {
+      if lw > max_w {
+        max_w = lw
+      }
+      if widths.length() > 0 {
+        let delta = lw - widths[widths.length() - 1]
+        if has_prev_delta && prev_delta > 3.5 && delta >= 0.0 && delta < 0.25 {
+          hard_stall = true
+        }
+        prev_delta = delta
+        has_prev_delta = true
+      }
+      widths.push(lw)
+    }
+  }
+  seg_must(widths.length() >= 4, "must observe lifted lens across multiple 60fps frames")
+  seg_must(max_w > rw + 18.0, "lens must stretch into the soft-cap headroom above base overhang")
+  seg_must(max_w < rw + ctrl_seg_max_grow_x - 0.05, "C1 soft ceiling must stay strictly below hard cap")
+  seg_must(!hard_stall, "lens width must never slam into a C0 hard-clamp cliff (+>3.5 -> <0.25)")
+
+  // Settle cleanly to rest with zero glass and zero pending timers.
+  t.run_for(ui::move_most_ms)
+  seg_must(t.drawn_glass().length() == 0, "settled after 2-hop tap must have 0 glass")
+  t.assert_idle()
+  set_dark(None)
+}
