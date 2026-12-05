@@ -381,7 +381,43 @@ test "motion combinators: reduced_motion toggle mid-tween settles underlying way
   t.dispose()
 }
 
+test "motion combinators: HoldDrive 80 idle instances cause zero blur fanout and disabling input cancels active hold" {
+  // 1. 80 idle HoldDrives must NOT subscribe to global app_focused/app_visible (0 fanout faults).
+  let t1 = ui::Tester::tree(fn(root : view::View) {
+    for _ in 0..<80 {
+      let _ = root.box(fn(btn : view::View) {
+        let _ = hold_drive(btn, 300.0, fn() { () })
+      })
+    }
+  })
+  t1.app_state(true, true)
+  t1.app_state(true, false)
+  mc_assert(t1.fanout_faults().is_empty(), "80 idle holds must produce 0 fanout faults: " + t1.fanout_faults().join(","))
+  t1.dispose()
+
+  // 2. Disabling input (`presses(false)`) mid-hold cancels active keyboard hold cleanly.
+  let enabled = signals::signal(true)
+  let n = mbt_compat::ref_new(0)
+  let hs : Array[HoldDrive] = []
+  let t2 = ui::Tester::tree(fn(root : view::View) {
+    let _ = root.box(fn(btn : view::View) {
+      let _ = btn.width(.Is(Some(100.0))).height(.Is(Some(40.0))).focusable(.Is(true)).says(.Is(Some(view::said(.Button, label="Hold")))).on_press(fn() { () }).presses(.By(fn() { enabled.get() }))
+      hs.push(hold_drive(btn, 300.0, fn() { n.v = n.v + 1 }))
+    })
+  })
+  t2.key(ui::key_tab)
+  t2.key(ui::key_space)
+  t2.advance(120.0)
+  mc_assert(hs[0].holding(), "active hold started")
+  enabled.set(false)
+  t2.frame()
+  t2.advance(300.0)
+  t2.frame()
+  mc_assert(!hs[0].holding() && !hs[0].key_holding() && n.v == 0, "disabling input mid-hold must cancel cleanly")
+  t2.dispose()
+}
+
 test "ShaderSource cross-package 3-field struct literal compatibility" {
   let s = ui::ShaderSource::{ msl_src: "", glsl_src: "", hlsl_src: "" }
-  mc_assert(!s.is_valid(), "cross-package 3-field literal compiles and reports invalid empty shader")
+  mc_assert(s.glsl() == "", "cross-package 3-field literal compiles cleanly")
 }

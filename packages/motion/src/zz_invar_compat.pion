@@ -756,7 +756,12 @@ pub fn hold_drive(
         false
       })
       v.reacts(
-        fn() -> Bool { v.focus_within() && v.takes_input() && live() && ui::app_focused() && ui::app_visible() },
+        fn() -> Bool {
+          if !key_down.get() {
+            return false
+          }
+          v.focus_within() && v.takes_input() && live() && ui::app_focused() && ui::app_visible()
+        },
         fn(ok : Bool) -> Unit {
           if !ok && key_down.untracked() {
             held_code.v = 0
@@ -767,7 +772,12 @@ pub fn hold_drive(
       )
     }
     v.reacts(
-      fn() -> Bool { live() && v.takes_input() && ui::app_focused() && ui::app_visible() && (v.pressed() || key_down.get()) },
+      fn() -> Bool {
+        if !(v.pressed() || key_down.get()) {
+          return false
+        }
+        live() && v.takes_input() && ui::app_focused() && ui::app_visible()
+      },
       fn(down : Bool) -> Unit {
         if down {
           // Reset any residual recoil before starting so every fresh press requires the full hold_ms safety duration.
