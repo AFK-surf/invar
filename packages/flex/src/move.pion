@@ -979,7 +979,7 @@ fn come_height(s : Style, natural : Double) -> Double {
         come.come_k = fmax(fmin(come.come_to, 1.0), 0.0)
         return if come.come_to >= 1.0 { 0.0 / 0.0 } else { 0.0 }
       }
-      let tall = run.slot_height_on_peek(idx, t)
+      let tall = run.slot_height_on(idx, t)
       come.come_k = if h_nat > 0.0 { fmax(fmin(tall / h_nat, 1.0), 0.0) } else { come.come_to }
       return tall
     }
@@ -1118,7 +1118,7 @@ fn come_tall_on_peek(s : Style, goal : Double, t : Double) -> Double {
 /// back sets out from (come_state) is as it is.
 fn come_tall_on(s : Style, goal : Double, t : Double) -> Double {
   match s.come_curtain() {
-    Some((run, idx)) => return run.slot_height_on_peek(idx, t)
+    Some((run, idx)) => return run.slot_height_on(idx, t)
     Option::None => ()
   }
   let said = match (s.come_style.come_group, s.come_style.come_spec) {

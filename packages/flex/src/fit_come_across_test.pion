@@ -718,3 +718,72 @@ test "fit_come_across: isolated peek preserves live pre_gen and reversing Curtai
   let _ = come_peek(n.style, 50.0)
   fca_check(run.turn is Option::None, "curtain turn cache must stay None during come_peek")
 }
+
+test "fit_come_across: animated basis fits sub-row preserves global drop priority on final frame and midflight replacement" {
+  // Final frame (0 -> 80pt @ 200ms) must match resting frame when come_now is cleared.
+  let root = fca_row(85.0, true)
+  let holder = fca_row(-1.0, true)
+  holder.style.set_basis(Dim::Pt(80.0))
+  holder.style.shrink = 1.0
+  let _ = fca_kid(holder, 20.0, 0)
+  let high = fca_kid(holder, 60.0, 2)
+  root.add(holder)
+  let low = fca_kid(root, 40.0, 1)
+  fca_anim_across(holder, 0.0, 1.0, 200.0, true)
+  compute(root, round=false, reuse=true)
+  let before = holder.width.to_string() + "/" + high.left_out().to_string() + "/" + low.left_out().to_string()
+  holder.style.come_mut().come_now = undef
+  root.dirty = true
+  holder.dirty = true
+  compute(root, round=false, reuse=true)
+  let after = holder.width.to_string() + "/" + high.left_out().to_string() + "/" + low.left_out().to_string()
+  fca_check(before == "80/false/true" && before == after, "final=" + before + " rest=" + after)
+
+  // Midflight replacement (120 -> 80pt @ 100ms) must also drop outer drop=1 before inner drop=2.
+  let root2 = fca_row(85.0, true)
+  let holder2 = fca_row(-1.0, true)
+  holder2.style.set_basis(Dim::Pt(80.0))
+  holder2.style.shrink = 1.0
+  let _ = fca_kid(holder2, 20.0, 0)
+  let high2 = fca_kid(holder2, 60.0, 2)
+  root2.add(holder2)
+  let low2 = fca_kid(root2, 40.0, 1)
+  fca_anim_across(holder2, 120.0, 1.0, 100.0, false)
+  compute(root2, round=false)
+  fca_check(!high2.left_out() && low2.left_out(), "midflight holder=" + holder2.width.to_string() + " high_out=" + high2.left_out().to_string() + " low_out=" + low2.left_out().to_string())
+}
+
+test "fit_come_across: ordinary layout keeps shared CurtainRun reversal turn cache" {
+  let root = fca_row(250.0, false)
+  let badge = fca_kid(root, 50.0, 0)
+  let run = CurtainRun::new([50.0], 10.0, -0.5, 50.0, 0.0)
+  fca_anim_across(badge, 10.0, 1.0, 20.0, true)
+  badge.style.set_come_curtain(Some((run, 0)))
+  compute(root, round=false)
+  fca_check(run.turn is Some(_), "ordinary layout must populate shared CurtainRun turn cache")
+}
+
+test "fit_come_across: deeply nested auto come_across animations measure leaf once per compute" {
+  let mut observations = ""
+  for depth in [1, 2, 3, 4, 5, 6, 7] {
+    let root = fca_row(500.0, true)
+    let mut holder = root
+    for _ in 0..<depth {
+      let p = fca_row(-1.0, false)
+      fca_anim_across(p, 0.0, 1.0, 100.0, true)
+      holder.add(p)
+      holder = p
+    }
+    let mut calls = 0
+    let leaf = Node::new()
+    leaf.measure = Some(fn(_, _, _, _) {
+      calls = calls + 1
+      (40.0, 32.0)
+    })
+    holder.add(leaf)
+    let _ = fca_kid(root, 25.0, 1)
+    compute(root, round=false)
+    observations = observations + "/" + calls.to_string()
+  }
+  fca_check(observations == "/1/1/1/1/1/1/1", "leaf measure counts: " + observations)
+}
