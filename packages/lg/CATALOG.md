@@ -82,12 +82,13 @@ let inner_r = lg::concentric(lg::r_card, 8.0) // 12.0
 | 搜索栏 / 球形展开搜索框 | `lg::liquid_search_bar_node` / `lg::liquid_search_morph_node` | 严禁手写搜索变形动效 |
 | 触发式下拉菜单 / 图标菜单按钮 / 独立命令面板 | `lg::liquid_menu_node` / `lg::liquid_menu_button_node` / `lg::liquid_menu_panel_node` | 严禁手写浮层菜单与键盘导航 |
 | 下拉选择器（Select） | `lg::liquid_select_node` + `lg::LiquidSelectOption` | 严禁手写按钮 + 弹出列表 |
-| 气泡弹层 / 悬浮提示 | `lg::liquid_popover_node` / `lg::liquid_tooltip_node` | 严禁绝对定位手绘气泡 |
+| 气泡弹层 / 悬浮提示 | `lg::liquid_popover_node` / `lg::liquid_tooltip_node`（同组相邻提示暖开时一个气泡滑到新按钮旁 `lg_tip_glide_ms=180`，文字先出后入 `lg_tip_crossfade_ms=120`；冷开淡入） | 严禁绝对定位手绘气泡 |
 | 弹窗 / 底部 Sheet / 操作表 / 侧边浮岛抽屉 | `lg::liquid_dialog_node` / `lg::liquid_sheet_node` / `lg::liquid_action_sheet_node` / `lg::liquid_drawer_node` + `lg::DrawerSide` | 严禁手写模态遮罩、拖拽关闭与 Escape 关闭 |
 | 开关 / 滑块 / 分段控制 / 步进器 / 标签 | `lg::liquid_toggle_node` / `lg::liquid_slider_node` / `lg::liquid_segmented_node` / `lg::liquid_stepper_node` / `lg::liquid_chip_node`（放在内容层容器 `SurfaceCard`/`PageShell` body/`List` 或玻璃浮层 `Sheet`/`Drawer`/`Dialog`/`Popover` 内时，通过 `SurfaceContext::Content` 自动切统一苹果实色控件体系，零玻璃叠玻璃，无需到处手写 `flat=true`；浮在画布/顶底栏上的自动保持液态玻璃，也可显式传 `flat=false/true` 覆写） | 严禁手写按压折射透镜；严禁内容层里的控件用玻璃 |
 | 文本输入 / 选择器 / 复选框 / 单选组 | `lg::liquid_text_field_node` / `lg::liquid_select_node` / `lg::liquid_checkbox_node` / `lg::liquid_radio_group_node`（内容层与浮层内自动切统一凹槽/实色底，零玻璃叠玻璃） | 严禁在玻璃内再嵌玻璃输入项 |
 | 轻提示 / 徽标 / 进度条 / 进度环 | `lg::liquid_toast_node` / `lg::liquid_badge_node` / `lg::liquid_count_badge_node` / `lg::liquid_progress_bar_node` / `lg::liquid_progress_ring_node` | 严禁手写状态色与进度动画 |
 | 连续平面→玻璃浮升容器 | `lg::lg_glass_lift_surface`（静止 `strength <= 0.001` 零玻璃，浮起渐现） | 严禁手动插值 `Glass::liquid` 或静止留 `alpha=0` 玻璃 |
+| 调参实验台（对照参考逐项调玻璃光学参数） | `lg::liquid_tuned_glass`（默认值即 `liquid_floating_glass` 配方；调定后沉淀为 `lg` 里的正式配方） | 严禁业务代码为调参直接调 `Glass::liquid` |
 | 毛细融合 / 放大镜 / 自适应亮度 / 渐进模糊 | `lg::liquid_merge_node` / `lg::liquid_magnifier_node` / `lg::liquid_adaptive_surface_node` / `lg::liquid_progressive_blur_node` | 严禁手调 shader 参数 |
 | 单测苹果双层 UI 门禁 | `lg::assert_apple_ui` / `lg::audit_glass` / `lg::assert_no_nested_glass` / `lg::count_liquid_glass` | 严禁肉眼检查代替自动门禁 |
 | 纵向/横向可滚动区域 | `ui::scroll_box` / `ui::scroll_row` / `kit::scroll_area` | 严禁在已有兄弟节点的容器上直接 `.scrolls(...)` 或遗漏 Flex 祖先 `.fill()` / `min_height(0)` |

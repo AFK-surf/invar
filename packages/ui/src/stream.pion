@@ -365,6 +365,21 @@ pub fn Stream::jpeg(self : Stream, data : Bytes, ts : Double) -> Unit {
 }
 
 ///|
+/// Its frames made by the app's own native code, not decoded here (a capture or a compositor's output already on the
+/// GPU, as Windows' mb_stream_external_bgra / mb_stream_external_frame take them): its host's stream opened, nothing
+/// handed over; each frame that code puts there is said by the host as a decoded one is ("f TS W H"), so it shows,
+/// takes its size and is said `shown` as any. Its host's number, for that code (0 once closed, or where the host has
+/// none).
+pub fn Stream::external(self : Stream) -> Int {
+  if self.closed {
+    return 0
+  }
+  self.open()
+  self.h264 = false
+  self.id
+}
+
+///|
 /// The picture's size in pixels, once a frame of it shows (H.264's: its config's; JPEG's: the frame's).
 pub fn Stream::size(self : Stream) -> Option[(Int, Int)] {
   self.size

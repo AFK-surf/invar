@@ -1487,6 +1487,20 @@ pub fn liquid_popover_button_node(
   }
 }
 
+/// How opaque a tip's words are `p` (0 → 1) of the way through a crossfade from another tip's (`1 - p` for those):
+/// the old words gone out in the first half, the new come in over the second, so no frame shows both lines of words
+/// in one place (ui's words_over rule: a word crossfaded into another in its place reads as neither).
+pub fn lg_tip_words_in(p : Double) -> Double {
+  let a = p * 2.0 - 1.0
+  if a <= 0.0 {
+    0.0
+  } else if a >= 1.0 {
+    1.0
+  } else {
+    a
+  }
+}
+
 /// Reusable single-layer Liquid Glass tooltip capsule (`r=12pt`, `points(Is(false))`, `glass_overlay_shadow`,
 /// `shadow_outside(Is(true))`, solid-mode 1pt edge fallback, optional concentric shortcut keycap badge)
 /// shared by `liquid_tooltip_node` and external global tooltip layers.
@@ -1495,6 +1509,7 @@ pub fn liquid_tooltip_bubble_node(
   text : () -> String,
   shortcut~ : () -> String = fn() { "" },
   solid? : () -> Int64,
+  crossfade? : (() -> String, () -> Double),
   loc~ : String = "",
 ) -> view::View {
   parent.box(loc=loc, fn(b : view::View) -> Unit {
@@ -1520,7 +1535,31 @@ pub fn liquid_tooltip_bubble_node(
     .edge(view::Live::By(fn() { if b.glass_solid() { liquid_overlay_solid_edge() } else { (0.0, clear) } }))
     let _ = b.box(fn(w : view::View) -> Unit {
       let _ = w.shrink(view::Live::Is(1.0)).words(view::Live::By(text), look=words_at(ovl_type_sub, wrap=true)).ink(view::Live::By(fn() { colors().content }))
+      match crossfade {
+        Some((_, share)) => {
+          let _ = w.alpha(view::Live::By(fn() { lg_tip_words_in(share()) }))
+        }
+        None => ()
+      }
     })
+    // (the words of the tip it glided from, over these and centred on them, gone out before these come in)
+    match crossfade {
+      Some((prev, share)) =>
+        b.show(fn() { prev() != "" }, fn(o : view::View) -> Unit {
+          let _ = o
+          .over(view::Live::Is(true), edges=(Some(-40.0), Some(0.0), Some(-40.0), Some(0.0)))
+          .lines_up(view::Live::Is(Some(view::Along::Middle)))
+          .lies_along(view::Live::Is(view::Lies::Middle))
+          .points(view::Live::Is(false))
+          let _ = o.box(fn(ow : view::View) -> Unit {
+            let _ = ow
+            .words(view::Live::By(prev), look=words_at(ovl_type_sub))
+            .ink(view::Live::By(fn() { colors().content }))
+            .alpha(view::Live::By(fn() { lg_tip_words_in(1.0 - share()) }))
+          })
+        })
+      None => ()
+    }
     b.show(fn() { shortcut() != "" }, fn(kbd : view::View) -> Unit {
       let _ = kbd
       .shrink(view::Live::Is(0.0))
@@ -1534,6 +1573,93 @@ pub fn liquid_tooltip_bubble_node(
   })
 }
 
+/// How long a warm tip's bubble glides from beside the trigger whose tip showed before to beside its own (ms), and how
+/// long its words crossfade from that tip's (macOS ScreenCamTooltipOverlay: 0.18 s and 0.12 s).
+pub let lg_tip_glide_ms : Double = 180.0
+
+///|
+pub let lg_tip_crossfade_ms : Double = 120.0
+
+/// A trigger of `liquid_tooltip_node` as a tip gliding from it reads it: its node and placement, what its tip says, how
+/// opaque its bubble is drawn now by its entrance or exit and how far it is still drawn off its place, and whether a
+/// tip glided from it took its bubble's place (that bubble then hidden at once, leaving none behind).
+struct LgTipTrigger {
+  trigger : view::View
+  tip : () -> String
+  side : view::Side
+  along : view::Along
+  shown_alpha : signals::Ref[() -> Double]
+  drawn_off : signals::Ref[() -> (Double, Double)]
+  bubble : signals::Ref[Option[view::View]]
+  bubble_gen : signals::Ref[Int]
+  handed_off : signals::Signal[Bool]
+}
+
+let lg_tip_triggers : signals::Ref[Array[LgTipTrigger]] = ui::ref_new([])
+
+/// Only the triggers `keep` says kept (one let go, or all let go with their nodes).
+fn lg_tip_triggers_keep(keep : (LgTipTrigger) -> Bool) -> Unit {
+  let kept : Array[LgTipTrigger] = []
+  for e in lg_tip_triggers.v {
+    if keep(e) {
+      kept.push(e)
+    }
+  }
+  lg_tip_triggers.v = kept
+}
+
+/// The point of a bubble placed on `side` of its trigger, `along` it, that faces the trigger, where the bubble is drawn
+/// at `r` (`facing`), or where a trigger drawn at `r` meets such a bubble, `gap` off it (`facing=false`): two bubbles'
+/// places differ by how far apart these are, whatever their sizes and however the window's edge pushed one in.
+fn lg_tip_meets(r : (Double, Double, Double, Double), side : view::Side, along : view::Along, facing~ : Bool, gap~ : Double = 0.0) -> (Double, Double) {
+  let (x, y, w, h) = r
+  let a = match along {
+    view::Along::Start => 0.0
+    view::Along::Middle => 0.5
+    view::Along::End => 1.0
+  }
+  match (side, facing) {
+    (view::Side::Top, true) => (x + w * a, y + h)
+    (view::Side::Top, false) => (x + w * a, y - gap)
+    (view::Side::Bottom, true) => (x + w * a, y)
+    (view::Side::Bottom, false) => (x + w * a, y + h + gap)
+    (view::Side::Left, true) => (x + w, y + h * a)
+    (view::Side::Left, false) => (x - gap, y + h * a)
+    (view::Side::Right, true) => (x, y + h * a)
+    (view::Side::Right, false) => (x + w + gap, y + h * a)
+  }
+}
+
+/// Where the tip of `me` opening now glides from: the trigger the group says it came from (`glided_from`) where that
+/// one's bubble is still drawn (showing or on its way out), as how far off its own place the bubble starts, how opaque
+/// that one was, and that trigger; none where it opened cold or that bubble is gone (it then only shows).
+fn lg_tip_glide_of(grp : headless::TooltipGroup[Int], me : LgTipTrigger) -> Option[(Double, Double, Double, LgTipTrigger)] {
+  guard grp.glided_from() is Some((from, _)) else { return None }
+  let mut found : Option[LgTipTrigger] = None
+  for e in lg_tip_triggers.v {
+    if e.trigger.alive() && e.trigger.id() == from && !physical_equal(e, me) {
+      found = Some(e)
+    }
+  }
+  guard found is Some(e) else { return None }
+  let a = (e.shown_alpha.v)()
+  if a <= 0.01 {
+    return None
+  }
+  let (ox, oy) = (e.drawn_off.v)()
+  let (fx, fy) = match e.bubble.v {
+    Some(bv) if bv.alive() => lg_tip_meets(bv.rect(), e.side, e.along, facing=true)
+    _ => lg_tip_meets(e.trigger.rect(), e.side, e.along, facing=false, gap=ovl_float_gap)
+  }
+  let (tx, ty) = lg_tip_meets(me.trigger.rect(), me.side, me.along, facing=false, gap=ovl_float_gap)
+  Some((fx + ox - tx, fy + oy - ty, a, e))
+}
+
+/// A trigger (`trigger_look` draws it) with a Liquid Glass tip saying `tip`, of `group` (the window's by default), its
+/// bubble in `host` beside it. Opened cold, the bubble fades in where it is (`motion::tip_in`). Opened warm from another
+/// trigger whose bubble still shows (`headless::TooltipGroup::glided_from`: the pointer gone along a toolbar), it takes
+/// that bubble's place: it glides from beside that trigger to beside this one over `lg_tip_glide_ms` while its words
+/// crossfade from that tip's over `lg_tip_crossfade_ms`, and that bubble is gone at once, so one bubble goes along.
 pub fn liquid_tooltip_node(
   parent : view::View,
   host : view::View,
@@ -1558,12 +1684,29 @@ pub fn liquid_tooltip_node(
     trigger_look(t)
     grp.trigger(t, key, within=true)
   })
+  let me = LgTipTrigger::{
+    trigger,
+    tip,
+    side,
+    along,
+    shown_alpha: ui::ref_new(fn() { 0.0 }),
+    drawn_off: ui::ref_new(fn() { (0.0, 0.0) }),
+    bubble: ui::ref_new(None),
+    bubble_gen: ui::ref_new(0),
+    handed_off: signals::signal(false),
+  }
+  lg_tip_triggers_keep(fn(e) { e.trigger.alive() })
+  lg_tip_triggers.v.push(me)
+  let _ = trigger.owns(fn() { lg_tip_triggers_keep(fn(e) { !physical_equal(e, me) }) })
+  // (opened again: its bubble its own again, not handed off to a tip that glided from it)
+  trigger.reacts(fn() { grp.is_open(key) }, fn(on : Bool) -> Unit { if on { me.handed_off.set(false) } }, at_start=false)
   let tip_open = ovl_transitioned_bool(trigger, fn() { grp.is_open(key) && tip() != "" }, within=host)
   host.show(
     tip_open,
     leave=motion::tip_out_ms,
     lives_with=trigger,
     fn(s : view::View) -> Unit {
+      let glide = signals::untracked(fn() { lg_tip_glide_of(grp, me) })
       let _ = headless::tooltip_bubble(s, tip, loc=loc, fn(b : view::View) -> Unit {
         let (look, _) = motion::overlay_presence(b, enter=motion::tip_in, exit=motion::tip_out)
         match anchor_ref.v {
@@ -1572,11 +1715,58 @@ pub fn liquid_tooltip_node(
           }
           None => ()
         }
+        let dx = motion::NodeWay::new(0.0)
+        let dy = motion::NodeWay::new(0.0)
+        let enter = motion::NodeWay::new(1.0)
+        let share = motion::NodeWay::new(1.0)
+        let prev = signals::signal("")
+        let glided = glide is Some(_)
+        match glide {
+          Some((ox, oy, a0, from)) => {
+            let way = motion::tween(lg_tip_glide_ms, ease=ui::Ease::Out)
+            dx.go_from(b, ox, 0.0, way)
+            dy.go_from(b, oy, 0.0, way)
+            enter.go_from(b, a0, 1.0, way)
+            let was = signals::untracked(from.tip)
+            if was != signals::untracked(tip) {
+              prev.set(was)
+              share.go_from(b, 0.0, 1.0, motion::tween(lg_tip_crossfade_ms, ease=ui::Ease::Linear))
+              let _ = b.at_moment(b.cause_at() + lg_tip_crossfade_ms, fn() { prev.set("") })
+            }
+            from.handed_off.set(true)
+          }
+          None => ()
+        }
+        me.bubble_gen.v = me.bubble_gen.v + 1
+        let gen = me.bubble_gen.v
+        me.shown_alpha.v = fn() { look().alpha }
+        me.drawn_off.v = fn() { (dx.shown(b), dy.shown(b)) }
+        me.bubble.v = Some(b)
+        let _ = b.owns(fn() {
+          if me.bubble_gen.v == gen {
+            me.shown_alpha.v = fn() { 0.0 }
+            me.drawn_off.v = fn() { (0.0, 0.0) }
+            me.bubble.v = None
+          }
+        })
+        let handed_off = me.handed_off
         let _ = b
         .points(view::Live::Is(false))
-        .alpha(view::Live::By(fn() { look().alpha }))
-        .scale(view::Live::By(fn() { look().sx }), about=view::Pivot::FromBeside)
-        let _ = liquid_tooltip_bubble_node(b, tip, shortcut=shortcut, loc=loc)
+        .drawn_off(view::Live::By(fn() { (dx.shown(b), dy.shown(b)) }))
+        .alpha(
+          view::Live::By(fn() {
+            let open = tip_open()
+            if !open && handed_off.get() {
+              0.0
+            } else if open && glided {
+              enter.shown(b)
+            } else {
+              look().alpha
+            }
+          }),
+        )
+        .scale(view::Live::By(fn() { if glided && tip_open() { 1.0 } else { look().sx } }), about=view::Pivot::FromBeside)
+        let _ = liquid_tooltip_bubble_node(b, tip, shortcut=shortcut, crossfade=(fn() { prev.get() }, fn() { share.shown(b) }), loc=loc)
       })
     },
   )

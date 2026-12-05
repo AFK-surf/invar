@@ -227,6 +227,10 @@ struct Stream {
   int bgra_w, bgra_h;
   double drawn_ts;
   int drawn;
+  // the UI thread's: the BGRA texture an app's own native code puts its frames in (mb_stream_external_bgra), and its view
+  ID3D11Texture2D *ext;
+  ID3D11ShaderResourceView *ext_srv;
+  int ext_w, ext_h;
   // its layer (the UI thread's): the view's content visual it is in, its picture's visual and swap chain (the frame's
   // size), the processor's view of its buffer; the view's rect (device pixels) and the window's scale
   IDCompositionVisual *content, *pic, *ptr;
@@ -2661,6 +2665,11 @@ void mb_host_stream_close(int32_t id) {
   s->bgra = NULL;
   s->vp = NULL;
   s->vpe = NULL;
+  if (s->ext_srv) s->ext_srv->Release();
+  if (s->ext) s->ext->Release();
+  s->ext_srv = NULL;
+  s->ext = NULL;
+  s->ext_w = s->ext_h = 0;
   mb_render_commit_soon();
   // (the stream itself kept: a decode under way still holds it; it does nothing more)
 }
@@ -2708,6 +2717,55 @@ void *mb_stream_srv(int id) {
   s->drawn = 1;
   s->drawn_ts = s->cur.ts;
   return s->bgra_srv;
+}
+
+// ---- frames an app's own native code makes on the GPU (a capture, a compositor's output) ----
+
+// The texture stream `id`'s next frame is put in by the app's own native code: BGRA, `w` × `h`, on the renderer's
+// device (mb_render_device; copied into on its immediate context, mb_render_context), the stream's own (not to be
+// released; made anew as the size changes, the old one kept by the frames that still show it). On the UI thread, as
+// the app's frames are; NULL for a stream closed or no device. Then mb_stream_external_frame says it holds frame `ts`.
+// One texture, not a frame's own: what is put in it shows wherever the stream is next drawn, said or not.
+void *mb_stream_external_bgra(int32_t id, int32_t w, int32_t h) {
+  Stream *s = stream_of(id);
+  if (!s || s->closed || w <= 0 || h <= 0) return NULL;
+  if (s->ext && s->ext_w == w && s->ext_h == h) return s->ext;
+  ID3D11Device *dev = (ID3D11Device *)mb_render_device();
+  if (!dev) return NULL;
+  // (the frames said with the old one hold it through their views till they are let go: frame_free)
+  if (s->ext_srv) s->ext_srv->Release();
+  if (s->ext) s->ext->Release();
+  s->ext_srv = NULL;
+  s->ext = NULL;
+  s->ext_w = s->ext_h = 0;
+  D3D11_TEXTURE2D_DESC td = {};
+  td.Width = (UINT)w;
+  td.Height = (UINT)h;
+  td.MipLevels = td.ArraySize = 1;
+  td.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+  td.SampleDesc.Count = 1;
+  td.Usage = D3D11_USAGE_DEFAULT;
+  td.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+  if (FAILED(dev->CreateTexture2D(&td, NULL, &s->ext)) || FAILED(dev->CreateShaderResourceView(s->ext, NULL, &s->ext_srv))) {
+    if (s->ext) s->ext->Release();
+    s->ext = NULL;
+    s->ext_srv = NULL;
+    return NULL;
+  }
+  s->ext_w = w;
+  s->ext_h = h;
+  return s->ext;
+}
+
+// Stream `id`'s texture (mb_stream_external_bgra) holds frame `ts` now, `w` × `h` of it: said as a decoded frame is
+// ("f TS W H", the app asked for a frame), so the stream takes its size and shows it from the frame that takes it, as
+// any (ui's Stream::external). Times increasing, as a decoder's frames'. On the UI thread.
+void mb_stream_external_frame(int32_t id, double ts, int32_t w, int32_t h) {
+  Stream *s = stream_of(id);
+  if (!s || s->closed || !s->ext_srv || w <= 0 || h <= 0) return;
+  // (the frame's own reference to the view: let go as it is passed over or another shows)
+  s->ext_srv->AddRef();
+  say_decoded(s, ts, w, h, s->ext_srv, NULL);
 }
 
 uint64_t mb_stream_frame_seq(int id) {

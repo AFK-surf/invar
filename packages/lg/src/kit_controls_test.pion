@@ -119,6 +119,41 @@ test "lg_calibrated_optical_recipes_spot_sharing_zoom_press_ink" {
   set_dark(Some(false))
 }
 
+test "lg_tuned_glass_defaults_to_floating_recipe_and_takes_each_parameter" {
+  let near = fn(a : Double, b : Double) -> Bool { (a - b).abs() < 1.0e-9 }
+  for dark in [false, true] {
+    set_dark(Some(dark))
+    let sp = (18.0, 20.0)
+    let flt = liquid_floating_glass(spot=sp, sharing=true)
+    let dft = liquid_tuned_glass(spot=sp, sharing=true)
+    debug_assert(
+      near(dft.blur, flt.blur) && dft.tint == flt.tint && dft.solid == flt.solid && near(dft.saturation, flt.saturation) &&
+      near(dft.rim, flt.rim) && near(dft.bezel, flt.bezel) && near(dft.refraction, flt.refraction) &&
+      near(dft.chroma, flt.chroma) && near(dft.merge, flt.merge) && dft.adaptive == flt.adaptive &&
+      dft.shares_capture == flt.shares_capture && kit_spot_matches(dft.spot, 18.0, 20.0),
+      "tuned glass with no parameters given is the floating recipe",
+    )
+    let t = liquid_tuned_glass(
+      blur=3.5,
+      tint=0x11223344L,
+      saturation=1.4,
+      rim=0.9,
+      bezel=12.0,
+      refraction=40.0,
+      chroma=0.12,
+      solid=0x101010FFL,
+      adaptive=false,
+    )
+    debug_assert(
+      near(t.blur, 3.5) && t.tint == 0x11223344L && near(t.saturation, 1.4) && near(t.rim, 0.9) && near(t.bezel, 12.0) &&
+      near(t.refraction, 40.0) && near(t.chroma, 0.12) && t.solid == 0x101010FFL && !t.adaptive && !t.shares_capture &&
+      t.spot is None,
+      "tuned glass takes each parameter given",
+    )
+  }
+  set_dark(Some(false))
+}
+
 test "lg_adaptive_tab_bar_glass_recipe" {
   let near = fn(a : Double, b : Double) -> Bool { (a - b).abs() < 1.0e-9 }
   let modes = [false, true]

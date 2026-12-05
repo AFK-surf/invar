@@ -1,0 +1,175 @@
+// `liquid_tooltip_node` over `headless::TooltipGroup::glided_from`: a tip opened warm from another trigger whose
+// bubble still shows takes that bubble's place and glides to its own trigger (`lg_tip_glide_ms`), its words
+// crossfading from that tip's (`lg_tip_crossfade_ms`); a tip opened cold fades in where it is.
+
+import "headless"
+import "ui"
+import "view"
+
+fn glide_case() -> ui::Tester {
+  ovl_host_case(
+    fn(page : view::View, host : view::View) -> Unit {
+      let _ = page.box(fn(row : view::View) -> Unit {
+        let _ = row.row(view::Live::Is(true)).gap(view::Live::Is(140.0))
+        let _ = liquid_tooltip_node(
+          row,
+          host,
+          fn() { "First Tip" },
+          fn(wrap : view::View) -> Unit {
+            let _ = liquid_button_node(wrap, fn() { "One" }, fn() -> Unit { () })
+          },
+        )
+        let _ = liquid_tooltip_node(
+          row,
+          host,
+          fn() { "Second Tip" },
+          fn(wrap : view::View) -> Unit {
+            let _ = liquid_button_node(wrap, fn() { "Two" }, fn() -> Unit { () })
+          },
+        )
+      })
+    },
+    w=600.0,
+    h=320.0,
+  )
+}
+
+fn glide_mid_x(d : view::Drawn) -> Double {
+  d.x + d.w * 0.5
+}
+
+fn glide_tip_alpha(t : ui::Tester, words : String) -> Double {
+  match t.drawn_by_name(words, role=view::Role::Tooltip) {
+    Some(d) => d.alpha
+    None => 0.0
+  }
+}
+
+test "lg_tooltip_warm_tip_glides_from_previous_trigger_and_crossfades_words" {
+  ui::set_glass_solid(None)
+  let t = glide_case()
+  t.set_a11y(true)
+  t.run_shown(springs_out)
+  let b1 = require_drawn(t, "One", view::Role::Button)
+  let b2 = require_drawn(t, "Two", view::Role::Button)
+
+  t.move_to(b1.x + b1.w * 0.5, b1.y + b1.h * 0.5)
+  t.run_shown(headless::tooltip_delay_ms + springs_out)
+  let first = require_drawn(t, "First Tip", view::Role::Tooltip)
+  let from_x = glide_mid_x(first)
+  debug_assert((from_x - glide_mid_x(b1)).abs() < 1.0, "a settled tip is centred over its trigger: \{from_x} vs \{glide_mid_x(b1)}")
+
+  // Gone along to the next trigger: the new tip opens at once, from where the first one was.
+  t.move_to(b2.x + b2.w * 0.5, b2.y + b2.h * 0.5)
+  t.run_shown(1.0)
+  let start = require_drawn(t, "Second Tip", view::Role::Tooltip)
+  // (a millisecond on its way: a few points along at most)
+  debug_assert((glide_mid_x(start) - from_x).abs() < 8.0, "a glided tip starts beside the trigger it came from: \{glide_mid_x(start)} vs \{from_x}")
+  debug_assert(start.alpha > 0.9, "a glided tip does not fade in again: alpha \{start.alpha}")
+  debug_assert(glide_tip_alpha(t, "First Tip") == 0.0, "the bubble it glided from is gone at once, not a second bubble fading out")
+
+  // Halfway: between the two triggers, the words still crossfading.
+  t.run_shown(lg_tip_glide_ms * 0.25)
+  let mid = require_drawn(t, "Second Tip", view::Role::Tooltip)
+  let to_x = glide_mid_x(b2)
+  let mx = glide_mid_x(mid)
+  debug_assert(mx > from_x + 5.0 && mx < to_x - 5.0, "a glided tip is on its way between the triggers: \{from_x} < \{mx} < \{to_x}")
+  let mut old_words = false
+  for d in t.drawn() {
+    if d.words == "First Tip" && d.alpha > 0.0 && d.alpha < 1.0 {
+      old_words = true
+    }
+  }
+  debug_assert(old_words, "the words of the tip it glided from fade out inside the gliding bubble")
+
+  // Arrived: beside its own trigger, its words alone.
+  t.run_shown(lg_tip_glide_ms + springs_out)
+  let end = require_drawn(t, "Second Tip", view::Role::Tooltip)
+  debug_assert((glide_mid_x(end) - to_x).abs() < 1.0, "a glided tip ends centred over its own trigger: \{glide_mid_x(end)} vs \{to_x}")
+  debug_assert(end.alpha == 1.0, "a glided tip is opaque once there")
+  for d in t.drawn() {
+    debug_assert(d.words != "First Tip", "the words it glided from are let go once the crossfade is over")
+  }
+  assert_no_nested_glass(t, label="lg_tooltip_glide")
+  assert_clean_tester(t, "lg_tooltip_glide")
+  t.dispose()
+}
+
+test "lg_tooltip_cold_tip_fades_in_beside_its_trigger_without_gliding" {
+  ui::set_glass_solid(None)
+  let t = glide_case()
+  t.set_a11y(true)
+  t.run_shown(springs_out)
+  let b1 = require_drawn(t, "One", view::Role::Button)
+  let b2 = require_drawn(t, "Two", view::Role::Button)
+
+  t.move_to(b1.x + b1.w * 0.5, b1.y + b1.h * 0.5)
+  t.run_shown(headless::tooltip_delay_ms + springs_out)
+  let _ = require_drawn(t, "First Tip", view::Role::Tooltip)
+
+  // Away from both, long past warm and past the first bubble's way out: the next tip opens cold.
+  t.move_to(300.0, 300.0)
+  t.run_shown(headless::tooltip_skip_ms + springs_out)
+  debug_assert(glide_tip_alpha(t, "First Tip") == 0.0, "a closed tip is gone")
+  t.move_to(b2.x + b2.w * 0.5, b2.y + b2.h * 0.5)
+  // (the first frame it is drawn on, a frame at a time)
+  let mut waited = 0.0
+  while t.drawn_by_name("Second Tip", role=view::Role::Tooltip) is None && waited < headless::tooltip_delay_ms * 2.0 {
+    t.run_shown(a_frame)
+    waited = waited + a_frame
+  }
+  let start = require_drawn(t, "Second Tip", view::Role::Tooltip)
+  debug_assert((glide_mid_x(start) - glide_mid_x(b2)).abs() < 1.0, "a cold tip opens beside its own trigger: \{glide_mid_x(start)} vs \{glide_mid_x(b2)}")
+  debug_assert(start.alpha < 0.5, "a cold tip fades in: alpha \{start.alpha}")
+  t.run_shown(springs_out)
+  let end = require_drawn(t, "Second Tip", view::Role::Tooltip)
+  debug_assert(end.alpha == 1.0, "a cold tip is opaque once in")
+  for d in t.drawn() {
+    debug_assert(d.words != "First Tip", "a cold tip shows no words of another")
+  }
+  assert_clean_tester(t, "lg_tooltip_cold")
+  t.dispose()
+}
+
+test "lg_tooltip_glide_back_before_the_first_bubble_left_ends_with_one_bubble_at_the_first_trigger" {
+  ui::set_glass_solid(None)
+  let t = glide_case()
+  t.set_a11y(true)
+  t.run_shown(springs_out)
+  let b1 = require_drawn(t, "One", view::Role::Button)
+  let b2 = require_drawn(t, "Two", view::Role::Button)
+  t.move_to(b1.x + b1.w * 0.5, b1.y + b1.h * 0.5)
+  t.run_shown(headless::tooltip_delay_ms + springs_out)
+  t.move_to(b2.x + b2.w * 0.5, b2.y + b2.h * 0.5)
+  t.run_shown(a_frame * 2.0)
+  // Back again while the second glides and the first bubble is still on its way out.
+  t.move_to(b1.x + b1.w * 0.5, b1.y + b1.h * 0.5)
+  t.run_shown(a_frame * 2.0)
+  let mut seen = 0
+  for d in t.drawn() {
+    match t.drawn_by_name(d.words, role=view::Role::Tooltip) {
+      Some(tip) if tip.id == d.id && d.alpha > 0.12 => seen = seen + 1
+      _ => ()
+    }
+  }
+  debug_assert(seen <= 1, "one tip bubble seen at a time while going back and forth: \{seen}")
+  t.run_shown(lg_tip_glide_ms + springs_out)
+  let back = require_drawn(t, "First Tip", view::Role::Tooltip)
+  debug_assert(back.alpha == 1.0, "the tip gone back to is opaque: alpha \{back.alpha}")
+  debug_assert(glide_tip_alpha(t, "Second Tip") == 0.0, "the tip left is gone")
+  debug_assert((glide_mid_x(back) - glide_mid_x(b1)).abs() < 1.0, "the tip gone back to is beside its trigger")
+  assert_clean_tester(t, "lg_tooltip_glide_back")
+  t.dispose()
+}
+
+test "lg_tip_words_in_never_shows_both_tips_words_at_once" {
+  let mut p = 0.0
+  while p <= 1.0 {
+    let now = lg_tip_words_in(p)
+    let was = lg_tip_words_in(1.0 - p)
+    debug_assert(!(now >= 0.12 && was >= 0.12), "both words seen at \{p}: \{was} and \{now}")
+    debug_assert(now >= 0.0 && now <= 1.0 && was >= 0.0 && was <= 1.0, "opacity within 0..1 at \{p}")
+    p = p + 0.01
+  }
+  debug_assert(lg_tip_words_in(0.0) == 0.0 && lg_tip_words_in(1.0) == 1.0, "the new words start unseen and end whole")
+}
