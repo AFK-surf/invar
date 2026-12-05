@@ -1,3 +1,7 @@
 [package]
 name = "mbt_compat"
 version = "0.1.0"
+
+[targets]
+"src/runtime_trim_native.pion" = ["native"]
+"src/runtime_trim_wasm.pion" = ["wasm"]

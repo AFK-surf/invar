@@ -582,10 +582,10 @@ fn Ctx::tree_shot_paint(self : Ctx, tree : view::Tree, only_under~ : Option[view
   let natives = tree_natives.copy()
   tree_natives.clear()
   // INVAR-EXT: shots see a temporary registry. Keep the window's index for restoration.
-  let draw_slots = tree_draw_slots.v
+  let draw_fallback = tree_draw_fallback.v
   let stream_rev = tree_streams_rev.v
   let terminal_rev = tree_terminals_rev.v
-  tree_draw_slots.v = None
+  tree_draw_fallback.v = true
   let words = inst_owners.tree_words.copy()
   let work = ViewPaintWork::{ ..view_paint_work }
   if only_under is Option::None {
@@ -710,8 +710,8 @@ fn Ctx::tree_shot_paint(self : Ctx, tree : view::Tree, only_under~ : Option[view
   { let __mbt_mit_653 = mbt_compat::ordered_map_iter_lazy(natives); while true { match (__mbt_mit_653.next)() { Some((id, n)) => {
     tree_natives.set(id, n)
   }, None => break } } }
-  tree_draw_slots.v = draw_slots
-  if draw_slots is Some(_) && (stream_rev != tree_streams_rev.v || terminal_rev != tree_terminals_rev.v) {
+  tree_draw_fallback.v = draw_fallback
+  if !draw_fallback && (stream_rev != tree_streams_rev.v || terminal_rev != tree_terminals_rev.v) {
     tree_draw_rebuild()
   }
   inst_owners.tree_words.clear()

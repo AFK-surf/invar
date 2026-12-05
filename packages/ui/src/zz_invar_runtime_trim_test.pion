@@ -1,0 +1,76 @@
+import "signals"
+import "view"
+
+fn tester_with_pending_trim() -> Tester {
+  let shown = signals::signal(true)
+  let t = Tester::tree(fn(root : view::View) {
+    root.show(fn() { shown.get() }, fn(group : view::View) {
+      for _ in 0..<tree_trim_threshold {
+        group.box(fn(_) { () }) |> ignore
+      }
+    }, at_once=true)
+  })
+  debug_assert(tree_trim_due.v < 0.0, "building the tree does not queue a trim")
+  shown.set(false)
+  t.frame(ms=16.0)
+  let first_due = tree_trim_due.v
+  debug_assert(first_due > g().clock, "the removal queues a later trim")
+  debug_assert(t.fake.wake > g().clock, "an idle host wakes for allocator maintenance")
+  t
+}
+
+test "runtime trim: a large removal waits until a quiet frame" {
+  let t = tester_with_pending_trim()
+  t.run_for(300.0)
+  debug_assert(tree_trim_due.v < 0.0, "the host wake consumes the pending trim")
+  t.dispose()
+}
+
+test "runtime trim: active frames and subsequent removals defer maintenance" {
+  tree_trim_removed.v = tree_trim_threshold - 1
+  debug_assert(tree_trim_after_frame(10.0, quiet=true) < 0.0, "small changes need no trim")
+  tree_trim_removed.v = tree_trim_threshold
+  debug_assert(tree_trim_after_frame(20.0, quiet=true) == 170.0, "opening a maintenance window")
+  debug_assert(tree_trim_after_frame(170.0, quiet=false) == 320.0, "active input keeps the trim pending")
+  tree_trim_removed.v = 1
+  debug_assert(tree_trim_after_frame(320.0, quiet=true) == 470.0, "another removal extends quiet time")
+  debug_assert(tree_trim_after_frame(469.0, quiet=true) == 470.0, "the timer is still pending")
+  debug_assert(tree_trim_after_frame(470.0, quiet=true) < 0.0, "quiet time consumes the request once")
+  debug_assert(tree_trim_after_frame(700.0, quiet=true) < 0.0, "idle frames do not trim again")
+}
+
+test "runtime trim: disposing a tester clears pending maintenance before the next run" {
+  let t = tester_with_pending_trim()
+  t.dispose()
+  debug_assert(tree_trim_due.v < 0.0 && tree_trim_removed.v == 0, "disposing clears pending maintenance")
+  let next = Tester::tree(fn(_) { () })
+  debug_assert(tree_trim_due.v < 0.0 && tree_trim_removed.v == 0, "the new tree has no pending maintenance")
+  debug_assert(prev_frame_wake.v != "runtime trim", "the new tree does not schedule maintenance")
+  next.dispose()
+}
+
+test "runtime trim: replacing the primary tree between frames clears pending maintenance" {
+  let t = tester_with_pending_trim()
+  debug_assert(!frame_running.v, "replace the primary tree at a cold boundary")
+  set_view_app(fn(_) { () })
+  debug_assert(tree_trim_due.v < 0.0 && tree_trim_removed.v == 0, "the replacement starts with no pending maintenance")
+  t.frame(ms=16.0)
+  debug_assert(prev_frame_wake.v != "runtime trim", "the replacement frame does not schedule the old timer")
+  t.dispose()
+}
+
+test "runtime trim: replacing the primary tree during a frame starts a new quiet interval" {
+  let t = tester_with_pending_trim()
+  let previous_due = tree_trim_due.v
+  on_before_frame(fn() {
+    debug_assert(frame_running.v, "the replacement runs inside a frame")
+    set_view_app(fn(_) { () })
+    debug_assert(tree_trim_due.v < 0.0, "the old maintenance timer is cleared")
+    debug_assert(tree_trim_removed.v >= tree_trim_threshold, "the in-frame teardown queues maintenance")
+  }) |> ignore
+  t.frame(ms=16.0)
+  debug_assert(tree_trim_due.v > previous_due, "the replacement starts a fresh quiet interval")
+  t.run_for(300.0)
+  debug_assert(tree_trim_due.v < 0.0, "the new maintenance timer is consumed")
+  t.dispose()
+}

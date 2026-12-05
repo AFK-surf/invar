@@ -1,0 +1,38 @@
+import "mbt_compat"
+
+let tree_trim_removed : mbt_compat::Ref[Int] = mbt_compat::ref_new(0)
+let tree_trim_due : mbt_compat::Ref[Double] = mbt_compat::ref_new(-1.0)
+let tree_trim_threshold : Int = 2000
+let tree_trim_quiet_ms : Double = 150.0
+
+/// Return unused allocator memory on the calling thread, for example when
+/// entering the background or responding to memory pressure.
+pub fn runtime_trim() -> Unit {
+  mbt_compat::runtime_trim()
+}
+
+fn tree_trim_reset() -> Unit {
+  tree_trim_removed.v = 0
+  tree_trim_due.v = -1.0
+}
+
+fn tree_trim_after_dispose(during_frame : Bool) -> Unit {
+  // A window teardown can restore another window's frame state.
+  if during_frame || frame_running.v {
+    tree_trim_removed.v += tree_trim_threshold
+  } else {
+    runtime_trim()
+  }
+}
+
+fn tree_trim_after_frame(now : Double, quiet~ : Bool) -> Double {
+  let removed = tree_trim_removed.v
+  tree_trim_removed.v = 0
+  if removed >= tree_trim_threshold || (tree_trim_due.v >= 0.0 && (!quiet || removed > 0)) {
+    tree_trim_due.v = now + tree_trim_quiet_ms
+  } else if tree_trim_due.v >= 0.0 && now >= tree_trim_due.v {
+    tree_trim_due.v = -1.0
+    runtime_trim()
+  }
+  tree_trim_due.v
+}

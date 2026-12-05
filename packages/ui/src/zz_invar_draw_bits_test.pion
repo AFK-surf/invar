@@ -18,13 +18,20 @@ fn draw_hotpath_scenes(indexed : Bool) -> Array[Scene] {
           }
           let _ = card.ring(view::Live::By(fn() { if active.get() && n == 4 { (2.0, 1.0, 0x2255AAFFL) } else { (0.0, 0.0, 0L) } }))
           let _ = card.box(fn(label : view::View) { label.words(view::Live::Is("Card \{n}")) |> ignore })
+          if n == 0 {
+            let _ = card.box(fn(mark : view::View) {
+              mark.height(view::Live::Is(Some(6.0))).ground(view::Live::By(fn() {
+                if active.get() { 0x346699FFL } else { 0L }
+              })) |> ignore
+            })
+          }
         })
       }
     }, scroll=scroll_pos)
     let _ = field(root, Field::new(text="Search"))
   }, w=390.0, h=220.0, scale=2.0, platform=0, theme=fn() { Theme::light() })
   if !indexed {
-    tree_draw_slots.v = None
+    tree_draw_fallback.v = true
   }
   let scenes : Array[Scene] = []
   for step in 0..<4 {

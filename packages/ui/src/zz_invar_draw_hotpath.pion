@@ -10,31 +10,46 @@ struct TreeDrawSlot {
   mut next : Option[TreeDrawSlot]
 }
 
-let tree_draw_slots : mbt_compat::Ref[Option[Array[Option[TreeDrawSlot]]]] = mbt_compat::ref_new(Some([]))
+// The scalar index is authoritative for empty and single-generation slots.
+let tree_draw_empty : Int = -1
+let tree_draw_collision : Int = -2
+let tree_draw_active : mbt_compat::Ref[Int] = mbt_compat::ref_new(0)
+let tree_draw_fallback : mbt_compat::Ref[Bool] = mbt_compat::ref_new(false)
+// The arrays are swapped by reference when changing windows. The scalar read borrows its array.
+let tree_draw_gens : mbt_compat::Ref[Array[Int]] = mbt_compat::ref_new([])
+let tree_draw_slots : mbt_compat::Ref[Array[Option[TreeDrawSlot]]] = mbt_compat::ref_new([])
 
 fn tree_draws_overlay_at(at : Int, gen : Int) -> Bool {
-  match tree_draw_slots.v {
-    Some(slots) => {
-      if at < 0 || at >= slots.length() { return false }
-      let mut entry = slots[at]
-      while entry is Some(slot) {
-        if slot.gen == gen { return true }
-        entry = slot.next
-      }
-      false
-    }
-    // The offscreen shot temporarily hides two of the window's registries.
-    None => tree_fields.contains_at(at, gen) ||
+  if tree_draw_fallback.v {
+    // A shot temporarily hides the window's fields and native views.
+    return tree_fields.contains_at(at, gen) ||
       tree_streams.contains_at(at, gen) ||
       tree_terminals.contains_at(at, gen) ||
       (!tree_natives.is_empty() && tree_natives.contains(view::NodeId::{ at, gen }))
   }
+  if tree_draw_active.v == 0 || at < 0 || at >= tree_draw_gens.v.length() {
+    return false
+  }
+  let indexed_gen = tree_draw_gens.v[at]
+  if indexed_gen != tree_draw_collision {
+    return indexed_gen >= 0 && indexed_gen == gen
+  }
+  let mut entry = tree_draw_slots.v[at]
+  while entry is Some(slot) {
+    if slot.gen == gen { return true }
+    entry = slot.next
+  }
+  false
 }
 
 fn tree_draw_attach(id : view::NodeId) -> Unit {
-  guard tree_draw_slots.v is Some(slots) && id.at >= 0 else { return }
-  while slots.length() <= id.at { slots.push(None) }
-  let head = slots[id.at]
+  if tree_draw_fallback.v || id.at < 0 { return }
+  while tree_draw_slots.v.length() <= id.at {
+    tree_draw_slots.v.push(None)
+    tree_draw_gens.v.push(tree_draw_empty)
+  }
+  tree_draw_active.v += 1
+  let head = tree_draw_slots.v[id.at]
   let mut entry = head
   while entry is Some(slot) {
     if slot.gen == id.gen {
@@ -43,20 +58,26 @@ fn tree_draw_attach(id : view::NodeId) -> Unit {
     }
     entry = slot.next
   }
-  slots[id.at] = Some(TreeDrawSlot::{ gen: id.gen, count: 1, next: head })
+  tree_draw_slots.v[id.at] = Some(TreeDrawSlot::{ gen: id.gen, count: 1, next: head })
+  tree_draw_gens.v[id.at] = if head is Some(_) { tree_draw_collision } else { id.gen }
 }
 
 fn tree_draw_detach_gen(at : Int, gen : Int) -> Unit {
-  guard tree_draw_slots.v is Some(slots) && at >= 0 && at < slots.length() else { return }
-  let mut entry = slots[at]
+  if tree_draw_fallback.v || at < 0 || at >= tree_draw_slots.v.length() { return }
+  let mut entry = tree_draw_slots.v[at]
   let mut previous : Option[TreeDrawSlot] = None
   while entry is Some(slot) {
     if slot.gen == gen {
+      tree_draw_active.v -= 1
       slot.count -= 1
       if slot.count == 0 {
         match previous {
           Some(prev) => prev.next = slot.next
-          None => slots[at] = slot.next
+          None => tree_draw_slots.v[at] = slot.next
+        }
+        tree_draw_gens.v[at] = match tree_draw_slots.v[at] {
+          Some(head) => if head.next is Some(_) { tree_draw_collision } else { head.gen }
+          None => tree_draw_empty
         }
       }
       return
@@ -81,8 +102,14 @@ fn tree_draw_put[V](registry : ByNode[V], id : view::NodeId, value : V) -> Unit 
   registry.put(id, value)
 }
 
+fn tree_draw_clear() -> Unit {
+  tree_draw_active.v = 0
+  tree_draw_gens.v = []
+  tree_draw_slots.v = []
+}
+
 fn tree_draw_rebuild() -> Unit {
-  tree_draw_slots.v = Some([])
+  tree_draw_clear()
   tree_fields.each(fn(id, _) { tree_draw_attach(id) })
   tree_streams.each(fn(id, _) { tree_draw_attach(id) })
   tree_terminals.each(fn(id, _) { tree_draw_attach(id) })

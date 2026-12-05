@@ -402,7 +402,10 @@ fn on_frame(w : Double, h : Double, scale : Double, t : Double) -> Unit {
   let held = bench.held
   bench.held = false
   looks_left(c, held)
-  if c.wants_frame || c.took_input || bench.mode > 0 || held || paint_left() || layout_left() || glyphs_short_owed() {
+  let needs_frame = c.wants_frame || c.took_input || bench.mode > 0 || held || paint_left() || layout_left() || glyphs_short_owed()
+  let clock_running = c.motion_left || c.cycling || c.fiber_frame
+  let trim_due = tree_trim_after_frame(t, quiet=frame_quiet.v && !needs_frame && !clock_running && !c.down && !c.page_in_hand)
+  if needs_frame {
     { let __mbt_r = prev_frame_wake; __mbt_r.v = (if c.took_input {
       "took_input"
     } else if paint_left() {
@@ -425,7 +428,7 @@ fn on_frame(w : Double, h : Double, scale : Double, t : Double) -> Unit {
     } else {
       h_request_frame_here()
     }
-  } else if c.motion_left || c.cycling || c.fiber_frame {
+  } else if clock_running {
     // what moves on (a motion, a fiber stepping a frame at a time) is drawn as the clock goes, on the host's next
     // frame: no frame is owed at this moment (a Tester's draw draws none for it; its run_for does, as its time goes);
     // finite motions (`c.motion_left`) and fibers draw at the display's full refresh rate so eased starts, turnarounds
@@ -455,7 +458,13 @@ fn on_frame(w : Double, h : Double, scale : Double, t : Double) -> Unit {
     // (and the atlases' pages looked at again when one may be given back, though nothing else asks: a wake of the
     // host's own, not the frame's, so what waits for the frame to rest does not wait for it)
     let atlas_due = text_atlas_due()
-    if c.wake_at > 0.0 {
+    // Like the atlas timer, allocator maintenance is a host wake and leaves frame-rest state alone.
+    if !c.down && !c.page_in_hand && trim_due >= 0.0 &&
+      (c.wake_at <= 0.0 || trim_due < c.wake_at) &&
+      (atlas_due < 0.0 || trim_due < atlas_due) {
+      prev_frame_wake.v = "runtime trim"
+      h_wake_after(dmax(trim_due - t, 1.0))
+    } else if c.wake_at > 0.0 {
       { let __mbt_r = prev_frame_wake; __mbt_r.v = (if wake_at_loc.v != "" {
         "wake at " + wake_at_loc.v
       } else {

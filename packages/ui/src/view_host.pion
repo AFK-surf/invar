@@ -332,9 +332,13 @@ pub fn set_view_app(make : (view::View) -> Unit, around? : (Ctx) -> Unit, theme?
   view_captures_off(view_moment(), fn(_) { true })
   let holding = view_held.v is Some(_)
   let back_off = g().back_off
-  let had_app = window_zero_tree.v is Some(_) || replacing_app.v
-  if !view_forget_inner(had_app) {
+  let had_tree = window_zero_tree.v is Some(_)
+  let during_frame = frame_running.v
+  if !view_forget_inner(had_tree || replacing_app.v) {
     return
+  }
+  if had_tree {
+    tree_trim_after_dispose(during_frame)
   }
   let my_epoch = ui_ctx_epoch.v
   if holding {
@@ -709,7 +713,9 @@ fn view_forget_inner(clear_hooks : Bool, preserve_primary_build~ : Bool = false)
   tree_natives.clear()
   tree_streams.clear()
   tree_terminals.clear()
-  tree_draw_slots.v = Some([])
+  tree_draw_fallback.v = false
+  tree_draw_clear()
+  tree_trim_reset()
   term_glyph_cache.clear()
   term_glyph_cache_gen.v = -1
   term_metrics_cache.clear()
@@ -832,7 +838,11 @@ fn view_forget() -> Unit {
     }
     None => ()
   }
-  let _ = view_forget_inner(true)
+  let had_tree = window_zero_tree.v is Some(_)
+  let during_frame = frame_running.v
+  if view_forget_inner(true) && had_tree {
+    tree_trim_after_dispose(during_frame)
+  }
 }
 
 ///|
@@ -1295,6 +1305,7 @@ fn view_changes_taken(tree : view::Tree) -> Bool {
   }
   // (what was let go lets go of what it drew)
   let removed = tree.take_removed()
+  tree_trim_removed.v += removed.length()
   for id in removed {
     let at = id.at
     let gen = id.gen
@@ -1902,7 +1913,8 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
   let rare_open : mbt_compat::Ref[Int] = mbt_compat::ref_new(0)
   let tree_phys_id = tree.phys_id()
   let has_perspectives = dr.mode != mode_hits && perspective_has_tree(tree_phys_id)
-  let has_perspective_strips = dr.mode != mode_hits && perspective_strips_has_tree(tree_phys_id)
+  let tree_has_perspective_strips = perspective_strips_has_tree(tree_phys_id)
+  let has_perspective_strips = dr.mode != mode_hits && tree_has_perspective_strips
   let perspectiving : Array[PerspectiveAt] = []
   // (the nodes what they hold fades out towards the edges of now, where each is drawn and how far before each edge it
   // fades, the innermost last: View::fades)
@@ -2899,7 +2911,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
       if c.image is Some(_) && c.bones == 0L && view_near_clip(x, y, c.w * s, c.h * s, k, s) {
         self.ride_spot(c, x, y, s, a, false)
       }
-    } else if !view_draws_at(c, cat, cgen) {
+    } else if !view_draws_at(c.draws_any, cat, cgen) {
       if view_blocks.count != 0 {
         view_blocks.remove_at(cat, cgen)
       }
@@ -3375,12 +3387,9 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
       }
     }
     false
-  }, draws=if !perspective_strips_has_tree(tree_phys_id) {
-    view_draws
-  } else {
-    fn(c : view::Content) -> Bool {
-      view_draws(c) || perspective_strip_has(tree_phys_id, c.id)
-    }
+  }, draws_at=fn(at, gen, draws_any) {
+    view_draws_at(draws_any, at, gen) ||
+      (tree_has_perspective_strips && perspective_strip_has(tree_phys_id, view::NodeId::{ at, gen }))
   }, offsets~, draws_rev=tree_fields_rev.v + tree_natives_rev.v + tree_streams_rev.v + tree_terminals_rev.v + perspective_strips_rev.v)
   // INVAR-EXT: what is still being measured kept (zz_invar_view_skip.pion)
   view_skip_end()
@@ -3476,10 +3485,10 @@ fn Ctx::view_drawn(self : Ctx, tree : view::Tree, c : view::Content, x : Double,
   let cid = c.id
   let cat = cid.at
   let cgen = cid.gen
-  // (nothing of its own drawn (view_draws: no ground, edge, words, picture, field...): no block made or composed, what
+  // (nothing of its own drawn (view_draws_at: no ground, edge, words, picture, field...): no block made or composed, what
   // was kept of what it drew before let go (its block, its picture's shapes, their bands, as view_made lets them go),
   // what it holds drawn as ever)
-  if !view_draws_at(c, cat, cgen) {
+  if !view_draws_at(c.draws_any, cat, cgen) {
     view_blocks.remove_at(cat, cgen)
     view_pictures.remove_at(cat, cgen)
     view_shape_bands.remove_at(cat, cgen)
@@ -10815,16 +10824,11 @@ fn Ctx::view_unseen(self : Ctx, c : view::Content, s : Double) -> Unit {
 }
 
 ///|
-/// Whether the window's paint draws anything for content `c` of its own (Tree::each_drawn_laid_or_past: what holds
+/// Whether the window's paint draws anything for the node itself (Tree::each_drawn_laid_or_past: what holds
 /// nothing that does passed over): what the tree says it draws, its words set in runs or as drawn, a field of its own.
-fn view_draws_at(c : view::Content, at : Int, gen : Int) -> Bool {
+fn view_draws_at(draws_any : Bool, at : Int, gen : Int) -> Bool {
   // INVAR-EXT: the four registries already store generation markers indexed by slot.
-  c.draws_any || tree_draws_overlay_at(at, gen)
-}
-
-///|
-fn view_draws(c : view::Content) -> Bool {
-  view_draws_at(c, c.id.at, c.id.gen)
+  draws_any || tree_draws_overlay_at(at, gen)
 }
 
 ///|
