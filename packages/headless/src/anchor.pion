@@ -131,9 +131,9 @@ fn clamp_in(v : Double, lo : Double, hi : Double) -> Double {
 /// asked and there is more room on the other (flipped); then it is moved along both axes into the safe area, so no part
 /// of it is outside where it fits there at all (bigger than the safe area: at its start).
 pub fn anchor_place(anchor : (Double, Double, Double, Double), size : (Double, Double), view : (Double, Double), placement? : Placement, gap? : Double, insets? : (Double, Double, Double, Double)) -> AnchorPlaced {
-  let placement = match placement { Some(__mbt_v) => __mbt_v, None => Placement::BelowStart }
-  let gap = match gap { Some(__mbt_v) => __mbt_v, None => 0.0 }
-  let insets = match insets { Some(__mbt_v) => __mbt_v, None => (0.0, 0.0, 0.0, 0.0) }
+  let placement = match placement { Some(v) => v, None => Placement::BelowStart }
+  let gap = gap.unwrap_or(0.0)
+  let insets = match insets { Some(v) => v, None => (0.0, 0.0, 0.0, 0.0) }
 
   let (ax, ay, aw, ah) = anchor
   let (pw, ph) = size

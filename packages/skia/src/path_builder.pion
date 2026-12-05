@@ -231,8 +231,8 @@ pub fn PathBuilder::push_circle(self : PathBuilder, x : Float, y : Float, r : Fl
 ///|
 pub fn PathBuilder::push_path(self : PathBuilder, other : Path) -> Unit {
   self.last_move_to_index = self.points.length()
-  mbt_compat::arr_append(self.verbs, other.verbs)
-  mbt_compat::arr_append(self.points, other.points)
+  self.verbs.extend(other.verbs)
+  self.points.extend(other.points)
 }
 
 ///|
@@ -243,8 +243,8 @@ fn PathBuilder::push_path_builder(self : PathBuilder, other : PathBuilder) -> Un
   if self.last_move_to_index != 0 {
     self.last_move_to_index = self.points.length() + other.last_move_to_index
   }
-  mbt_compat::arr_append(self.verbs, other.verbs)
-  mbt_compat::arr_append(self.points, other.points)
+  self.verbs.extend(other.verbs)
+  self.points.extend(other.points)
 }
 
 ///|

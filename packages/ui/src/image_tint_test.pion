@@ -3,7 +3,6 @@
 // & 1:1 device-pixel grid snapping for small SVGs (`px <= 256`).
 
 import "hostapi"
-import "mbt_compat"
 import "signals"
 import "view"
 

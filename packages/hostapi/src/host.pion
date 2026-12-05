@@ -759,7 +759,7 @@ pub fn host() -> Host {
 /// top row is it (macOS: the window's buttons in it, 16 in and centred on its first 44; the app drags the window by
 /// it, Ctx::window_drag). Nothing where there is no window to size (iOS, Android, a browser's page).
 pub fn window_setup(min_w : Double, min_h : Double, w : Double, h : Double, inset? : Bool) -> Unit {
-  let inset = match inset { Some(__mbt_v) => __mbt_v, None => false }
+  let inset = inset.unwrap_or(false)
 
   (current.v.window_setup)(min_w, min_h, w, h, inset)
 }

@@ -86,7 +86,7 @@ pub fn Tree::answered_seen(self : Tree, from : Double, to : Double) -> Array[Int
 /// answer's change is judged in (what scrolls round it, the page it is on): looked at up to it and no further, its own
 /// way the last that counts; what holds that column moving it whole (a stack's page sliding in) moves no step inside it.
 pub fn Tree::on_way_at(self : Tree, at : Int, t : Double, within? : Int) -> Bool {
-  let within = match within { Some(__mbt_v) => __mbt_v, None => -1 }
+  let within = within.unwrap_or(-1)
 
   let going = fn(q : Int) {
     let n = self.nodes[q]

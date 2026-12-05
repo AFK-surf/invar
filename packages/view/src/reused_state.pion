@@ -378,7 +378,7 @@ fn Tree::reused_scroll(self : Tree, v : View, s : Scroll) -> Unit {
 /// leaves it, at what was kept of the key it is taken for (none: `default`) as it is, at once. Elsewhere simply a
 /// signal. Said as the node is made, each in the same order.
 pub fn View::reused_bool(self : View, default? : Bool) -> signals::Signal[Bool] {
-  let default = match default { Some(__mbt_v) => __mbt_v, None => false }
+  let default = default.unwrap_or(false)
 
   let tree = self.tree
   guard self.alive() && tree.reused_root(self.at) is Some((root, rs)) else {

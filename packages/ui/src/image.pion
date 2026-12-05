@@ -93,7 +93,7 @@ fn named_image_state(name : String) -> (Int, Array[String]) {
     named.push(name)
   } else {
     { let __mbt_mit_91 = mbt_compat::ordered_map_iter_lazy(image_cache); while true { match (__mbt_mit_91.next)() { Some((src, _)) => {
-      if mbt_compat::str_has_prefix(src, name) || mbt_compat::str_has_suffix(src, name) {
+      if src.starts_with(name) || src.ends_with(name) {
         named.push(src)
       }
     }, None => break } } }
@@ -193,7 +193,7 @@ fn image_bytes_changed(key : String, data : Bytes) -> Bool {
     Option::None => image_data.get(key)
   }
   match prev {
-    Some(old) => !(physical_equal(old, data) || mbt_compat::bytes_eq(old, data))
+    Some(old) => !(physical_equal(old, data) || (old == data))
     Option::None => image_cache.contains(key)
   }
 }
@@ -365,7 +365,7 @@ fn vector_parsed_lookup(src : String, data : Bytes) -> Option[(Int) -> Option[(I
   let mut hit : Option[(Int) -> Option[(Int, Int, FixedArray[Byte])]] = Option::None
   { let __mbt_mit_vpl = mbt_compat::ordered_map_iter_lazy(vector_parsed_cache); while true { match (__mbt_mit_vpl.next)() { Some((k, v)) => {
     let (cached_bytes, draw) = v
-    if physical_equal(cached_bytes, data) || (cached_bytes.length() == data.length() && mbt_compat::bytes_eq(cached_bytes, data)) {
+    if physical_equal(cached_bytes, data) || (cached_bytes.length() == data.length() && (cached_bytes == data)) {
       vector_parsed_touch(k)
       hit = Some(draw)
       break
@@ -734,7 +734,7 @@ fn image_entry_for_opts(src : String, px : Double, used : Int, at : Double, trac
     return snapshot_entry(src)
   }
   // bytes still on their way: nothing to load yet
-  if mbt_compat::str_has_prefix(src, "mem:") && !image_data.contains(src) {
+  if src.starts_with("mem:") && !image_data.contains(src) {
     return Option::None
   }
   let want = image_want_px(src, px)
@@ -788,7 +788,7 @@ fn image_entry_for_opts(src : String, px : Double, used : Int, at : Double, trac
     let id = match image_data.get(src) {
       Some(d) => h_image_load_bytes(host_bytes(src, d, draw_px), want, src)
       Option::None =>
-      if mbt_compat::str_has_prefix(src, "pdf:") {
+      if src.starts_with("pdf:") {
         pdf_page_load(src, want)
       } else {
         h_image_load(src, want)
@@ -818,7 +818,7 @@ fn image_entry_for_opts(src : String, px : Double, used : Int, at : Double, trac
     // (done at once, as the host decoded it, or failed, while asked: so at the moment it was asked, this build's, said
     // as a word of the host's that it is done is, image_decoded)
     image_done(src, e, at)
-    if !image_data.contains(src) && !mbt_compat::str_has_prefix(src, "pdf:") {
+    if !image_data.contains(src) && !src.starts_with("pdf:") {
       if e.state == 0 {
         outside_start(outside_image, e.id, "image \{e.id} \{src}")
       } else if e.state == 1 {
@@ -864,7 +864,7 @@ fn image_awaited(src : String, px : Double) -> Bool {
   if is_snapshot_src(src) {
     return false
   }
-  if mbt_compat::str_has_prefix(src, "mem:") && !image_data.contains(src) {
+  if src.starts_with("mem:") && !image_data.contains(src) {
     return true
   }
   let want = image_want_px(src, px)
@@ -978,14 +978,14 @@ fn Ctx::trim_images_pressure(self : Ctx) -> Unit {
 /// loaded, and it fades in. With `matte`, the image is composited over `bg` before either is cut to its rounded edge;
 /// the background remains in any part the image does not fill (as around a letterboxed video).
 pub fn Ctx::image(self : Ctx, src : String, w? : Size, h? : Size, fit? : Fit, radius? : Double, bg? : Int64, fade? : Bool, still? : Bool, matte? : Bool) -> Int {
-  let w = match w { Some(__mbt_v) => __mbt_v, None => Size::Auto }
-  let h = match h { Some(__mbt_v) => __mbt_v, None => Size::Auto }
-  let fit = match fit { Some(__mbt_v) => __mbt_v, None => Fit::FitCover }
-  let radius = match radius { Some(__mbt_v) => __mbt_v, None => 0.0 }
-  let bg = match bg { Some(__mbt_v) => __mbt_v, None => 0xE5E5EAFFL }
-  let fade = match fade { Some(__mbt_v) => __mbt_v, None => true }
-  let still = match still { Some(__mbt_v) => __mbt_v, None => false }
-  let matte = match matte { Some(__mbt_v) => __mbt_v, None => false }
+  let w = match w { Some(v) => v, None => Size::Auto }
+  let h = match h { Some(v) => v, None => Size::Auto }
+  let fit = match fit { Some(v) => v, None => Fit::FitCover }
+  let radius = radius.unwrap_or(0.0)
+  let bg = match bg { Some(v) => v, None => 0xE5E5EAFFL }
+  let fade = fade.unwrap_or(true)
+  let still = still.unwrap_or(false)
+  let matte = matte.unwrap_or(false)
 
   let i = self.alloc_part(kind_image, true, false)
   let n = self.nodes[i]
@@ -1109,7 +1109,7 @@ fn Ctx::moving_key(self : Ctx, src : String, bw : Double, bh : Double, fit : Fit
 /// Picks `(key, is_fallback)` for `src`: returns `(m.keys[best], true)` when falling back to an earlier cached stand-in
 /// frame so `draw_image(..., cached_only=true)` draws it read-only without issuing an extra host decode for the old frame.
 fn Ctx::moving_key_pick(self : Ctx, src : String, bw : Double, bh : Double, fit : Fit, max_px? : Int) -> (String, Bool) {
-  let max_px = match max_px { Some(__mbt_v) => __mbt_v, None => 8192 }
+  let max_px = max_px.unwrap_or(8192)
   match moving_images.get(src) {
     Some(m) => {
       // A live animated GIF inside a `ListRiding` list keeps each row's own host group header instead of collapsing
@@ -1276,14 +1276,14 @@ fn moving_fades(src : String) -> Bool {
 /// pixels, partly covered by it, would show that through as a rim round it. A `matte` is instead composited into the
 /// same image before its edge is cut. `frame`, when given, is the box in which a picture and matte are drawn.
 fn Ctx::draw_image(self : Ctx, src : String, bx : Double, by : Double, bw : Double, bh : Double, fit : Fit, radius : Double, alpha : Double, fade? : Bool, max_px? : Int, ground? : Int64, matte? : Bool, frame? : Option[(Double, Double, Double, Double)], decode_size? : Option[(Double, Double)], cached_only? : Bool, tint? : Int64) -> Unit {
-  let fade = match fade { Some(__mbt_v) => __mbt_v, None => true }
-  let max_px = match max_px { Some(__mbt_v) => __mbt_v, None => 8192 }
-  let ground = match ground { Some(__mbt_v) => __mbt_v, None => 0L }
-  let matte = match matte { Some(__mbt_v) => __mbt_v, None => false }
-  let frame = match frame { Some(__mbt_v) => __mbt_v, None => Option::None }
-  let decode_size = match decode_size { Some(__mbt_v) => __mbt_v, None => Option::None }
-  let cached_only = match cached_only { Some(__mbt_v) => __mbt_v, None => false }
-  let tint = match tint { Some(__mbt_v) => __mbt_v, None => 0L }
+  let fade = fade.unwrap_or(true)
+  let max_px = max_px.unwrap_or(8192)
+  let ground = ground.unwrap_or(0L)
+  let matte = matte.unwrap_or(false)
+  let frame = match frame { Some(v) => v, None => Option::None }
+  let decode_size = match decode_size { Some(v) => v, None => Option::None }
+  let cached_only = cached_only.unwrap_or(false)
+  let tint = tint.unwrap_or(0L)
 
   let (gx, gy, gw, gh) = frame.unwrap_or((bx, by, bw, bh))
   let grounded = (ground & 0xFFL) != 0L && gw > 0.0 && gh > 0.0
@@ -1430,7 +1430,7 @@ fn image_said(src : String) -> ImageSaid {
       let s = ImageSaid::{
         size: signals::signal(init_size, same=fn(a, b) { a == b }),
         decodes: signals::signal(0),
-        bytes: signals::signal(!mbt_compat::str_has_prefix(src, "mem:") || image_data.contains(src), same=fn(a, b) { a == b }),
+        bytes: signals::signal(!src.starts_with("mem:") || image_data.contains(src), same=fn(a, b) { a == b }),
         sizes: mbt_compat::ordered_map_new(),
       }
       images_said.set(src, s)
@@ -1629,7 +1629,7 @@ fn image_ready_asking_none(src : String) -> Bool {
   if is_snapshot_src(src) {
     return snapshot_entry(src) is Some(_)
   }
-  if mbt_compat::str_has_prefix(src, "mem:") && !image_data.contains(src) {
+  if src.starts_with("mem:") && !image_data.contains(src) {
     return false
   }
   match image_cache.get(src) {
@@ -1683,7 +1683,7 @@ pub fn image_decode_ahead(src : String, px : Double) -> Unit {
   if image_cache.get(src) is Some(list) && !list.is_empty() {
     return
   }
-  if mbt_compat::str_has_prefix(src, "mem:") && !image_data.contains(src) {
+  if src.starts_with("mem:") && !image_data.contains(src) {
     return
   }
   guard !images_ahead.contains(src) else { return }

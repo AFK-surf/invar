@@ -56,17 +56,17 @@ pub fn Look::to_string(self : Look) -> String {
 ///|
 /// A look.
 pub fn look(alpha? : Double, dx? : Double, dy? : Double, scale? : Double, sx? : Double, sy? : Double, ox? : Double, oy? : Double, rot? : Double, circle? : Double, words? : Double) -> Look {
-  let alpha = match alpha { Some(__mbt_v) => __mbt_v, None => 1.0 }
-  let dx = match dx { Some(__mbt_v) => __mbt_v, None => 0.0 }
-  let dy = match dy { Some(__mbt_v) => __mbt_v, None => 0.0 }
-  let scale = match scale { Some(__mbt_v) => __mbt_v, None => 1.0 }
-  let sx = match sx { Some(__mbt_v) => __mbt_v, None => scale }
-  let sy = match sy { Some(__mbt_v) => __mbt_v, None => scale }
-  let ox = match ox { Some(__mbt_v) => __mbt_v, None => 0.5 }
-  let oy = match oy { Some(__mbt_v) => __mbt_v, None => 0.5 }
-  let rot = match rot { Some(__mbt_v) => __mbt_v, None => 0.0 }
-  let circle = match circle { Some(__mbt_v) => __mbt_v, None => 0.0 }
-  let words = match words { Some(__mbt_v) => __mbt_v, None => 1.0 }
+  let alpha = alpha.unwrap_or(1.0)
+  let dx = dx.unwrap_or(0.0)
+  let dy = dy.unwrap_or(0.0)
+  let scale = scale.unwrap_or(1.0)
+  let sx = match sx { Some(v) => v, None => scale }
+  let sy = match sy { Some(v) => v, None => scale }
+  let ox = ox.unwrap_or(0.5)
+  let oy = oy.unwrap_or(0.5)
+  let rot = rot.unwrap_or(0.0)
+  let circle = circle.unwrap_or(0.0)
+  let words = words.unwrap_or(1.0)
 
   Look::{ alpha: alpha, dx: dx, dy: dy, sx: sx, sy: sy, ox: ox, oy: oy, rot: rot, circle: circle, words: words }
 }
@@ -677,7 +677,7 @@ pub fn cut_soft(out : Double, left : Double) -> Double {
 /// tapped whole, where it is laid out. `soft`: what it draws fades out over this much before the cut, each thing by
 /// where its middle is (a line of words fading as a line), not cut off at a hard edge.
 pub fn Ctx::cut_to_bottom(self : Ctx, i : Int, h : Double, soft? : Double) -> Unit {
-  let soft = match soft { Some(__mbt_v) => __mbt_v, None => 0.0 }
+  let soft = soft.unwrap_or(0.0)
 
   let e = self.drawn_of(i)
   e.bottom = dmax(h, 0.0)
@@ -689,7 +689,7 @@ pub fn Ctx::cut_to_bottom(self : Ctx, i : Int, h : Double, soft? : Double) -> Un
 /// whole, where it is laid out. `soft`: as cut_to_bottom's. One laid out as nothing (a room shut, what it holds drawn
 /// past it as it goes) has what it holds drawn only as far as `h` below its top.
 pub fn Ctx::cut_to_top(self : Ctx, i : Int, h : Double, soft? : Double) -> Unit {
-  let soft = match soft { Some(__mbt_v) => __mbt_v, None => 0.0 }
+  let soft = soft.unwrap_or(0.0)
 
   let e = self.drawn_of(i)
   e.top = dmax(h, 0.0)
@@ -709,10 +709,10 @@ fn cuts_foot(top : Double, fh : Double) -> Bool {
 /// Not its own ground, which `of`'s is: what it holds, where it goes on past what shows of it (the user, 2026-10-30:
 /// ).
 pub fn Ctx::fade_to(self : Ctx, i : Int, of : Int, start? : Double, top? : Double, end? : Double, foot? : Double) -> Unit {
-  let start = match start { Some(__mbt_v) => __mbt_v, None => 0.0 }
-  let top = match top { Some(__mbt_v) => __mbt_v, None => 0.0 }
-  let end = match end { Some(__mbt_v) => __mbt_v, None => 0.0 }
-  let foot = match foot { Some(__mbt_v) => __mbt_v, None => 0.0 }
+  let start = start.unwrap_or(0.0)
+  let top = top.unwrap_or(0.0)
+  let end = end.unwrap_or(0.0)
+  let foot = foot.unwrap_or(0.0)
 
   let e = self.drawn_of(i)
   if start > 0.0 || top > 0.0 || end > 0.0 || foot > 0.0 {
@@ -738,7 +738,7 @@ fn Ctx::fade_to_by(self : Ctx, i : Int, of : Int, f : () -> (Double, Double, Dou
 /// Node `i` drawn only as its left `w` (what is past it cut off, as words in a window opening to their end show), and
 /// tapped whole, where it is laid out. `soft`: as cut_to_bottom's, across.
 pub fn Ctx::cut_to_left(self : Ctx, i : Int, w : Double, soft? : Double) -> Unit {
-  let soft = match soft { Some(__mbt_v) => __mbt_v, None => 0.0 }
+  let soft = soft.unwrap_or(0.0)
 
   let e = self.drawn_of(i)
   e.left = dmax(w, 0.0)
@@ -749,7 +749,7 @@ pub fn Ctx::cut_to_left(self : Ctx, i : Int, w : Double, soft? : Double) -> Unit
 /// Node `i` drawn only as its right `w` (what is before it cut off), and tapped whole, where it is laid out. `soft`: as
 /// cut_to_bottom's, across.
 pub fn Ctx::cut_to_right(self : Ctx, i : Int, w : Double, soft? : Double) -> Unit {
-  let soft = match soft { Some(__mbt_v) => __mbt_v, None => 0.0 }
+  let soft = soft.unwrap_or(0.0)
 
   let e = self.drawn_of(i)
   e.right = dmax(w, 0.0)
@@ -1730,7 +1730,7 @@ pub fn Ctx::paint_rect(self : Ctx, x : Double, y : Double, w : Double, h : Doubl
 /// `apart`: bands down the window (top, bottom) it is not drawn in, cut back from each (what has taken that place since
 /// it was drawn: a list's rows in their places over a row gone, motion's makes_room).
 pub fn Ctx::draw_drawing(self : Ctx, d : Drawing, rel : Int, look : Look, apart? : Array[(Double, Double)]) -> Unit {
-  let apart = match apart { Some(__mbt_v) => __mbt_v, None => [] }
+  let apart = match apart { Some(v) => v, None => [] }
 
   let n = self.nodes[rel]
   let ck = clip_top()
@@ -1994,7 +1994,7 @@ pub fn reduced_motion() -> Bool {
 /// Whether motion is reduced, asked of the host and the app's choice as they are now (reduced_motion's).
 fn motion_reduced_asked() -> Bool {
   if reduce_env.v < 0 {
-    { let __mbt_r = reduce_env; __mbt_r.v = (if hostapi::env("MBUI_REDUCE_MOTION") == "1" { 1 } else { 0 }) }
+    reduce_env.v = (if hostapi::env("MBUI_REDUCE_MOTION") == "1" { 1 } else { 0 })
   }
   reduce_env.v == 1 || mbt_compat::opt_unwrap_or_else(motion_chosen.v, fn() { hostapi::reduce_motion() })
 }

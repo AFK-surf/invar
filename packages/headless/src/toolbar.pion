@@ -29,7 +29,7 @@ pub fn Toolbar::disabled(self : Toolbar) -> Bool {
 /// Ask keyboard focus onto the toolbar's current Tab stop (last focused live item, else preferred, else first enabled),
 /// shown where `visible`. Returns whether an item took focus.
 pub fn Toolbar::focus_stop(self : Toolbar, visible? : Bool) -> Bool {
-  let visible = match visible { Some(__mbt_v) => __mbt_v, None => true }
+  let visible = visible.unwrap_or(true)
 
   self.items.focus_stop(visible=visible)
 }
@@ -40,11 +40,11 @@ pub fn Toolbar::focus_stop(self : Toolbar, visible? : Bool) -> Bool {
 /// enabled items (wrapping around the ends when `wraps=true`). Its node.
 
 pub fn toolbar(parent : view::View, label : () -> String, look : (view::View, Toolbar) -> Unit, axis? : GroupAxis, wraps? : Bool, rtl? : Bool, disabled? : () -> Bool, in_node? : Bool, made_for? : String, loc~ : String = "") -> view::View {
-  let axis = match axis { Some(__mbt_v) => __mbt_v, None => GroupAxis::Horizontal }
-  let wraps = match wraps { Some(__mbt_v) => __mbt_v, None => true }
-  let rtl = match rtl { Some(__mbt_v) => __mbt_v, None => false }
-  let disabled = match disabled { Some(__mbt_v) => __mbt_v, None => fn() { false } }
-  let in_node = match in_node { Some(__mbt_v) => __mbt_v, None => false }
+  let axis = match axis { Some(v) => v, None => GroupAxis::Horizontal }
+  let wraps = wraps.unwrap_or(true)
+  let rtl = rtl.unwrap_or(false)
+  let disabled = match disabled { Some(v) => v, None => fn() { false } }
+  let in_node = in_node.unwrap_or(false)
 
   let items = RovingFocus::new(axis=axis, roving=true, wraps=wraps, rtl=rtl)
   let setup = fn(v : view::View) {
@@ -75,9 +75,9 @@ pub fn toolbar(parent : view::View, label : () -> String, look : (view::View, To
 /// toolbar. Its node.
 
 pub fn Toolbar::item(self : Toolbar, parent : view::View, look : (view::View) -> Unit, disabled? : () -> Bool, preferred? : () -> Bool, in_node? : Bool, made_for? : String, loc~ : String = "") -> view::View {
-  let disabled = match disabled { Some(__mbt_v) => __mbt_v, None => fn() { false } }
-  let preferred = match preferred { Some(__mbt_v) => __mbt_v, None => fn() { false } }
-  let in_node = match in_node { Some(__mbt_v) => __mbt_v, None => false }
+  let disabled = match disabled { Some(v) => v, None => fn() { false } }
+  let preferred = match preferred { Some(v) => v, None => fn() { false } }
+  let in_node = in_node.unwrap_or(false)
 
   let off = fn() { (self.off)() || disabled() }
   let setup = fn(v : view::View) {

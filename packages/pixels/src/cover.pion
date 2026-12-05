@@ -8,7 +8,7 @@ import "mbt_compat"
 /// pixels, closed) cover filled, by the nonzero rule or the even-odd one, added to what it holds: 4 rows of samples a
 /// pixel, the spans between the edges' crossings counted across exactly.
 pub fn fill_cover(cover : FixedArray[Double], pw : Int, ph : Int, subs : Array[Array[Double]], even_odd? : Bool) -> Unit {
-  let even_odd = match even_odd { Some(__mbt_v) => __mbt_v, None => false }
+  let even_odd = even_odd.unwrap_or(false)
 
   let mut y0 = 1.0e9
   let mut y1 = -1.0e9

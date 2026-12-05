@@ -227,7 +227,7 @@ fn ListState::fling_rest(self : ListState) -> Double {
     return -1.0
   }
   if self.fling_t0 < 0.0 {
-    return mbt_compat::double_inf()
+    return Double::from_bits(0x7ff0000000000000L)
   }
   self.fling_t0 + self.fling_length()
 }
@@ -249,7 +249,7 @@ fn ListState::back_rest(self : ListState) -> Double {
   if self.over_state != 2 {
     -1.0
   } else if self.back.t0 < 0.0 {
-    mbt_compat::double_inf()
+    Double::from_bits(0x7ff0000000000000L)
   } else {
     self.back.rest
   }
@@ -491,7 +491,7 @@ fn ListState::offset(self : ListState) -> Double {
 ///|
 fn scroll_logging() -> Bool {
   if scroll_log.v < 0 {
-    { let __mbt_r = scroll_log; __mbt_r.v = (if hostapi::env("MBUI_SCROLL_LOG") == "1" { 1 } else { 0 }) }
+    scroll_log.v = (if hostapi::env("MBUI_SCROLL_LOG") == "1" { 1 } else { 0 })
   }
   scroll_log.v == 1
 }

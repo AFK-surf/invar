@@ -1,4 +1,3 @@
-import "mbt_compat"
 import "signals"
 import "view"
 
@@ -15,10 +14,10 @@ test "nav_view s.each carries source loc so drawn_at matches clock_read bar" {
   let mut saw_nav_view = false
   let mut saw_empty = false
   for r in reads {
-    if mbt_compat::str_has_prefix(r, "drawn_at ui/src/ui/nav_view.mbt:253 ") {
+    if r.starts_with("drawn_at ui/src/ui/nav_view.mbt:253 ") {
       saw_nav_view = true
     }
-    if mbt_compat::str_has_prefix(r, "drawn_at  for ") {
+    if r.starts_with("drawn_at  for ") {
       saw_empty = true
     }
   }
@@ -46,10 +45,10 @@ test "nav_flat_view s.each carries source loc so drawn_at matches clock_read bar
   let mut saw_nav_flat = false
   let mut saw_empty = false
   for r in reads {
-    if mbt_compat::str_has_prefix(r, "drawn_at ui/src/ui/nav_flat_view.mbt:311 ") {
+    if r.starts_with("drawn_at ui/src/ui/nav_flat_view.mbt:311 ") {
       saw_nav_flat = true
     }
-    if mbt_compat::str_has_prefix(r, "drawn_at  for ") {
+    if r.starts_with("drawn_at  for ") {
       saw_empty = true
     }
   }

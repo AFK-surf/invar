@@ -71,7 +71,7 @@ fn step_of(code : Int, mods : Int, platform : Int) -> Option[Step] {
 /// let go of. Typing from where the last run left the field goes on in that step if it is still the same word, kind
 /// and burst. Nothing when its words are as they were.
 fn EditorState::edited(self : EditorState, text : String, anchor : Int, caret : Int, typing : Bool, now : Double, composing? : Bool) -> Unit {
-  let composing = match composing { Some(__mbt_v) => __mbt_v, None => false }
+  let composing = composing.unwrap_or(false)
 
   if self.text == text {
     return

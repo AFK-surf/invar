@@ -145,7 +145,7 @@ fn Tree::kids_path(self : Tree, at : Int) -> Option[Array[Int]] {
     path.push(k)
     i = p
   }
-  mbt_compat::arr_rev_in_place(path)
+  path.reverse()
   Some(path)
 }
 

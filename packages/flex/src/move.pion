@@ -550,7 +550,7 @@ fn curtain_snap_whole(h : Double, g : Double) -> Double {
 /// Create a `CurtainRun` for a segment of members with natural heights `wholes` (snapped to `grid` if `grid > 0`),
 /// moving the scalar total height from `from_total` with initial velocity `v_total` to `goal_total` starting at `at`.
 pub fn CurtainRun::new(wholes : Array[Double], from_total : Double, v_total : Double, goal_total : Double, at : Double, grid? : Double) -> CurtainRun {
-  let grid = match grid { Some(__mbt_v) => __mbt_v, None => 0.0 }
+  let grid = grid.unwrap_or(0.0)
 
   let snapped : Array[Double] = []
   let offs : Array[Double] = []

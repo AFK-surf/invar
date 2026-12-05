@@ -133,7 +133,7 @@ pub fn Tree::list_in_front(self : Tree) -> Option[ListSeen] {
 /// the list is next laid out, or gliding there from the cause's moment where `glide` and it is near (a place's tab
 /// pressed again where it shows: back to its top). Nothing where it is no page's list or has no such row.
 pub fn Tree::list_bring(self : Tree, list : NodeId, order : Int, glide? : Bool) -> Unit {
-  let glide = match glide { Some(__mbt_v) => __mbt_v, None => false }
+  let glide = glide.unwrap_or(false)
 
   match mbt_compat::ordered_map_get_mapkey(self.lists_asked, list.at) {
     Some(a) if self.alive_id(list) => (a.bring)(order, glide)
@@ -453,7 +453,7 @@ pub fn Tree::rows_steady_seen(self : Tree, before : Double, now : Double, period
       // (by where it is and how far it can go, plain values of its layout, judged each frame: never Scroll::at_foot_now,
       // whose scoped computed reads its keys, a judge's read of it holding their topic on past the list's own (what the
       // client tells the core changed by a Tester's look))
-      at_foot: signals::untracked(fn() { s.x.get() == mbt_compat::double_inf() || s.at(self) >= s.most_now() - 0.5 }),
+      at_foot: signals::untracked(fn() { s.x.get() == Double::from_bits(0x7ff0000000000000L) || s.at(self) >= s.most_now() - 0.5 }),
       scrolled: s.at(self),
     })
   }

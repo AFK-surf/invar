@@ -217,16 +217,16 @@ fn a11y_update_text(full : Bool, focus : Int, told : Array[A11yNode]) -> String 
 /// An update read as a host reads it (see the file's head): whether it is whole, the focus, the nodes told; None where
 /// it is not one.
 fn a11y_update_read(text : String) -> Option[(Bool, Int, Array[A11yNode])] {
-  let lines = mbt_compat::arr_to_array(text.split("\n"))
+  let lines = text.split("\n")
   guard lines.length() > 0 else { return Option::None }
-  let head = mbt_compat::arr_to_array(mbt_compat::arr_map(lines[0].split(a11y_sep), fn(v) { mbt_compat::str_to_owned(v) }))
+  let head = mbt_compat::arr_map(lines[0].split(a11y_sep), fn(v) { v })
   guard head.length() >= 3 && head[0] == "T" else { return Option::None }
   let num = a11y_int
   let real = a11y_real
   let told : Array[A11yNode] = []
   for i = 1; i < lines.length(); i = i + 1 {
     let l = lines[i]
-    let f = mbt_compat::arr_to_array(mbt_compat::arr_map(l.split(a11y_sep), fn(v) { mbt_compat::str_to_owned(v) }))
+    let f = mbt_compat::arr_map(l.split(a11y_sep), fn(v) { v })
     if f.length() < 17 || f[0] != "N" {
       continue
     }
@@ -244,7 +244,7 @@ fn a11y_update_read(text : String) -> Option[(Bool, Int, Array[A11yNode])] {
       range: if f[12] == "" { Option::None } else { Some((real(f[11]), real(f[12]), real(f[13]))) },
       actions: f[14],
       widget: num(f[15]),
-      kids: if f[16] == "" { [] } else { mbt_compat::arr_to_array(mbt_compat::arr_map(f[16].split(","), fn(k) { num(mbt_compat::str_to_owned(k)) })) },
+      kids: if f[16] == "" { [] } else { mbt_compat::arr_map(f[16].split(","), fn(k) { num(k) }) },
       controls: if f.length() > 17 && f[17] != "" { num(f[17]) } else { 0 },
       active_descendant: if f.length() > 18 && f[18] != "" { num(f[18]) } else { 0 },
     })
@@ -519,7 +519,7 @@ fn a11y_clean(s : String) -> String {
     return s
   }
   let sb = StringBuilder()
-  { let __mbt_s_476 = s; let __mbt_sn_476 = mbt_compat::str_byte_len(__mbt_s_476); let mut __mbt_sp_476 = 0; while __mbt_sp_476 < __mbt_sn_476 { let (__mbt_ch_476, __mbt_spn_476) = mbt_compat::str_cursor_step(__mbt_s_476, __mbt_sp_476); __mbt_sp_476 = __mbt_spn_476; let ch = __mbt_ch_476;
+  { let __mbt_s_476 = s; let __mbt_sn_476 = __mbt_s_476.length(); let mut __mbt_sp_476 = 0; while __mbt_sp_476 < __mbt_sn_476 { let (__mbt_ch_476, __mbt_spn_476) = mbt_compat::str_cursor_step(__mbt_s_476, __mbt_sp_476); __mbt_sp_476 = __mbt_spn_476; let ch = __mbt_ch_476;
     sb.write_char(if ch == '\n' || ch == '\u{1F}' { ' ' } else { ch })
   } }
   sb.to_string()
@@ -535,7 +535,7 @@ fn a11y_length(v : Double) -> String {
 /// FNV-1a over the words' code units (a number of their own from frame to frame, not the runtime's hash).
 fn a11y_hash(s : String) -> Int {
   let mut h = 0x811C9DC5U
-  { let __mbt_s_492 = s; let __mbt_sn_492 = mbt_compat::str_byte_len(__mbt_s_492); let mut __mbt_sp_492 = 0; while __mbt_sp_492 < __mbt_sn_492 { let (__mbt_ch_492, __mbt_spn_492) = mbt_compat::str_cursor_step(__mbt_s_492, __mbt_sp_492); __mbt_sp_492 = __mbt_spn_492; let ch = __mbt_ch_492;
+  { let __mbt_s_492 = s; let __mbt_sn_492 = __mbt_s_492.length(); let mut __mbt_sp_492 = 0; while __mbt_sp_492 < __mbt_sn_492 { let (__mbt_ch_492, __mbt_spn_492) = mbt_compat::str_cursor_step(__mbt_s_492, __mbt_sp_492); __mbt_sp_492 = __mbt_spn_492; let ch = __mbt_ch_492;
     h = (h ^ ch.to_int().reinterpret_as_uint()) * 0x01000193U
   } }
   h.reinterpret_as_int()
@@ -932,7 +932,7 @@ fn Ctx::a11y_tree_pass(self : Ctx, tree : view::Tree, full : Bool, out : Array[A
 /// name}`), asked of it now; `{"action": "resend"}`: all of it told again with the next frame (a host that made its
 /// view again).
 fn a11y_took(json : String) -> Unit {
-  let v = match mbt_compat::mbt_json_parse(json) { Ok(__mbt_ok_0) => __mbt_ok_0, Err(_) => return }
+  let v = match mbt_compat::mbt_json_parse(json) { Ok(v) => v, Err(_) => return }
   guard v is .Object(m) else { return }
   let act_val = match m.get("action") {
     Option::Some(v) => Some(v)

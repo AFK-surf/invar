@@ -11,12 +11,12 @@ pub fn packed_int64s(s : String) -> FixedArray[Int64] {
   let out : Array[Int64] = []
   let mut acc = 0UL
   let mut shift = 0
-  { let __mbt_s_11 = s; let __mbt_sn_11 = mbt_compat::str_byte_len(__mbt_s_11); let mut __mbt_sp_11 = 0; while __mbt_sp_11 < __mbt_sn_11 { let (__mbt_ch_11, __mbt_spn_11) = mbt_compat::str_cursor_step(__mbt_s_11, __mbt_sp_11); __mbt_sp_11 = __mbt_spn_11; let c = __mbt_ch_11;
+  { let __mbt_s_11 = s; let __mbt_sn_11 = __mbt_s_11.length(); let mut __mbt_sp_11 = 0; while __mbt_sp_11 < __mbt_sn_11 { let (__mbt_ch_11, __mbt_spn_11) = mbt_compat::str_cursor_step(__mbt_s_11, __mbt_sp_11); __mbt_sp_11 = __mbt_spn_11; let c = __mbt_ch_11;
     let d = c.to_int() - 48
     if d < 0 || d > 63 {
       continue
     }
-    acc = acc | (mbt_compat::int_to_uint64((d & 31)) << shift)
+    acc = acc | ((d & 31).to_int64().reinterpret_as_uint64() << shift)
     shift += 5
     if d < 32 {
       out.push(((acc >> 1) ^ (0UL - (acc & 1UL))).reinterpret_as_int64())

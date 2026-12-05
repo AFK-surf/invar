@@ -210,7 +210,7 @@ fn score_inner(s : Array[Int], a : Array[Int], ls : Array[Int], la : Array[Int],
 /// `aliases` written after the words with a space between, as cmdk scores its keywords. A palette scores by
 /// `cmdk_score`.
 pub fn command_score(words : String, query : String, aliases? : Array[String]) -> Double {
-  let aliases = match aliases { Some(__mbt_v) => __mbt_v, None => [] }
+  let aliases = match aliases { Some(v) => v, None => [] }
 
   let whole = StringBuilder()
   whole.write_string(words)
@@ -229,7 +229,7 @@ pub fn command_score(words : String, query : String, aliases? : Array[String]) -
 /// alone (cmdk scores the keywords written after the words: this file's head says why not). A choice of no words
 /// scores 0, as in cmdk.
 pub fn cmdk_score(words : String, query : String, keywords? : Array[String]) -> Double {
-  let keywords = match keywords { Some(__mbt_v) => __mbt_v, None => [] }
+  let keywords = match keywords { Some(v) => v, None => [] }
 
   if words == "" {
     return 0.0
@@ -261,9 +261,9 @@ pub struct CmdkItem[K] {
 ///|
 /// A choice keyed `key`, called `label`.
 pub fn cmdk_item[K](key : K, label : String, keywords? : Array[String], group? : String, disabled? : Bool) -> CmdkItem[K] {
-  let keywords = match keywords { Some(__mbt_v) => __mbt_v, None => [] }
-  let group = match group { Some(__mbt_v) => __mbt_v, None => "" }
-  let disabled = match disabled { Some(__mbt_v) => __mbt_v, None => false }
+  let keywords = match keywords { Some(v) => v, None => [] }
+  let group = match group { Some(v) => v, None => "" }
+  let disabled = disabled.unwrap_or(false)
 
   CmdkItem::{ key: key, label: label, keywords: keywords, group: group, disabled: disabled }
 }
@@ -287,9 +287,9 @@ pub enum CmdkEntry[K] {
 /// given. Else those that score above 0 (by `score`, cmdk_score's unless said): the choices of no group first, then each
 /// group that has one shown, the group with the best score first, each group's best first; ties in the order given.
 pub fn cmdk_filter[K](items : Array[CmdkItem[K]], query : String, score? : (String, String, Array[String]) -> Double) -> Array[CmdkEntry[K]] {
-  let score = match score { Some(__mbt_v) => __mbt_v, None => fn(w, q, k) { cmdk_score(w, q, keywords=k) } }
+  let score = match score { Some(v) => v, None => fn(w, q, k) { cmdk_score(w, q, keywords=k) } }
 
-  let searching = mbt_compat::str_to_owned(query.trim()) != ""
+  let searching = query.trim() != ""
   let scores = mbt_compat::arr_map(items, fn(it) { if searching { score(it.label, query, it.keywords) } else { 0.0 } })
   let shown = fn(i : Int) { !searching || scores[i] > 0.0 }
   // (best first, ties in the order given: a sort that keeps them; nothing written, the order given)
@@ -344,7 +344,7 @@ pub fn cmdk_filter[K](items : Array[CmdkItem[K]], query : String, score? : (Stri
   }
   for g in lit {
     let name = names[g.0]
-    mbt_compat::arr_append(order, by_score(mbt_compat::arr_filter(all, fn(i) { items[i].group == name && shown(i) })))
+    order.extend(by_score(mbt_compat::arr_filter(all, fn(i) { items[i].group == name && shown(i) })))
   }
   let rows : Array[CmdkEntry[K]] = []
   let mut before : Option[String] = Option::None
@@ -452,7 +452,7 @@ pub fn CmdkMove::__mbt_debug_repr(self : CmdkMove) -> mbt_compat::MbtDebugRepr {
 /// past the last to the first and before the first to the last. By group: the first that can be chosen of the next
 /// group shown (or the one before) that has one; from a choice of no group, or with no group further, as by one.
 pub fn cmdk_move[K : Eq](rows : Array[CmdkEntry[K]], selected : Option[K], by : CmdkMove, wraps? : Bool) -> Option[K] {
-  let wraps = match wraps { Some(__mbt_v) => __mbt_v, None => false }
+  let wraps = wraps.unwrap_or(false)
 
   let valid = cmdk_valid(rows)
   let n = valid.length()

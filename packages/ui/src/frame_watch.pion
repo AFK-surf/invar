@@ -157,11 +157,11 @@ fn layout_watch_of() -> signals::Watch {
             Some(w) => w.set_as_read()
             Option::None => []
           }
-          { let __mbt_r = layout_said; __mbt_r.v = (if by.is_empty() {
+          layout_said.v = (if by.is_empty() {
             "a value its layout read changed as it was laid out, set at \{signals::last_set_at()}"
           } else {
             "a value its layout read set again as it was laid out, at " + by.join(", ")
-          }) }
+          })
         } else {
           h_frame_owed()
         }
@@ -897,7 +897,7 @@ fn looks_frame(c : Ctx, t : Double) -> Double {
   c.wants_frame = false
   c.cycling = false
   c.wake_at = looks_base.wake
-  { let __mbt_r = wake_at_loc; __mbt_r.v = (if looks_base.wake >= 0.0 { looks_base.wake_by } else { "" }) }
+  wake_at_loc.v = (if looks_base.wake >= 0.0 { looks_base.wake_by } else { "" })
   if paint_base.wake >= 0.0 && (c.wake_at < 0.0 || paint_base.wake < c.wake_at) {
     c.wake_at = paint_base.wake
     wake_at_loc.v = "paint_base"
@@ -908,7 +908,7 @@ fn looks_frame(c : Ctx, t : Double) -> Double {
     looks_base.inst.blit_to(c.inst, len=looks_base.n * inst_size)
     c.ninst = looks_base.n
     ride_spans.clear()
-    mbt_compat::arr_append(ride_spans, looks_base.spans)
+    ride_spans.extend(looks_base.spans)
     looks_apply(c)
   } else if !list_heads.is_empty() {
     // (what columns scroll by their offsets alone moved by their headers, the rest as it was painted: list_looks; what
@@ -947,7 +947,7 @@ fn paint_frame(c : Ctx, t : Double) -> Double {
   c.frame_by = Option::None
   c.wake_by = Option::None
   c.wake_at = looks_base.wake
-  { let __mbt_r = wake_at_loc; __mbt_r.v = (if looks_base.wake >= 0.0 { looks_base.wake_by } else { "" }) }
+  wake_at_loc.v = (if looks_base.wake >= 0.0 { looks_base.wake_by } else { "" })
   dues_wake(c)
   text_frame()
   paint_watch_of().read(fn() { frame_paint(c, paint_base.root, alone=true) })
@@ -1101,7 +1101,7 @@ fn frame_drawn(c : Ctx, w : Double, h : Double, scale : Double, t : Double) -> D
       laid_why = "a list moved (" + stopped + ")"
     }
   }
-  { let __mbt_r = built_why; __mbt_r.v = (if why != "" { why } else { laid_why }) }
+  built_why.v = (if why != "" { why } else { laid_why })
   frame_told_at.v = ""
   build_causes.clear()
   for m in frame_told_moments {
@@ -1129,7 +1129,7 @@ fn frame_drawn(c : Ctx, w : Double, h : Double, scale : Double, t : Double) -> D
     if typed_on && !outside {
       nodes_run.evented_only = typed_frame_last.v
     }
-    { let __mbt_r = typed_frame_last; __mbt_r.v = (if nodes_run.typed_alone && !typed_on { nodes_run.evented_only } else { -1 }) }
+    typed_frame_last.v = (if nodes_run.typed_alone && !typed_on { nodes_run.evented_only } else { -1 })
     nodes_run.whole = bench_whole.v && bench_measuring.v
     let t0 = watch.read(fn() { frame_body_drawn(c, t) })
     frame_looked(c, w, h, scale, t, 0, false)
@@ -1239,11 +1239,11 @@ fn frame_read_told(set_as_read : () -> Array[String]) -> Unit {
     g().wants_frame = true
     watch_told_moment()
     let by = set_as_read()
-    { let __mbt_r = watch_said; __mbt_r.v = (if by.is_empty() {
+    watch_said.v = (if by.is_empty() {
       "a value it read changed as the frame ended, set at \{signals::last_set_at()}"
     } else {
       "a value it read set again as it was built, at " + by.join(", ")
-    }) }
+    })
   } else {
     watch_told_at()
     h_frame_owed()

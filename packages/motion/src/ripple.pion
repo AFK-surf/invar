@@ -141,9 +141,9 @@ fn sub_progress(a : Double, b : Double, p : Double) -> Double {
 /// row clipped LIST_PAD in); `out_top`, `out_bottom` in place of `out_y` at that side. A press however short is shown
 /// whole, a tap ended before the press shows in what scrolls too.
 pub fn ripple(c : ui::Ctx, id : Int, corner : Double, ink? : Int64, out_x? : Double, out_y? : Double, out_top? : Double, out_bottom? : Double) -> Unit {
-  let ink = match ink { Some(__mbt_v) => __mbt_v, None => ripple_ink }
-  let out_x = match out_x { Some(__mbt_v) => __mbt_v, None => 0.0 }
-  let out_y = match out_y { Some(__mbt_v) => __mbt_v, None => 0.0 }
+  let ink = match ink { Some(v) => v, None => ripple_ink }
+  let out_x = out_x.unwrap_or(0.0)
+  let out_y = out_y.unwrap_or(0.0)
 
   let top = out_top.unwrap_or(out_y)
   let bottom = out_bottom.unwrap_or(out_y)

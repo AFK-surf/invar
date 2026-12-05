@@ -125,12 +125,12 @@ fn ZPath::at(self : ZPath, t : Double) -> Double {
 /// `max_scale` (each of the fitted scale) say so. `free`: moved anywhere on the stage (a page on a canvas); `fit_step`:
 /// the fitted scale a whole number of these, rounded down.
 pub fn Zoom::new(margin? : (Double) -> Double, enlarge? : Bool, min_scale? : (Double) -> Double, max_scale? : (Double) -> Double, free? : Bool, fit_step? : Double) -> Zoom {
-  let margin = match margin { Some(__mbt_v) => __mbt_v, None => fn(bw) { if bw < 640.0 { 12.0 } else { 32.0 } } }
-  let enlarge = match enlarge { Some(__mbt_v) => __mbt_v, None => false }
-  let min_scale = match min_scale { Some(__mbt_v) => __mbt_v, None => fn(fit) { zmin(fit, 1.0) / 2.0 } }
-  let max_scale = match max_scale { Some(__mbt_v) => __mbt_v, None => fn(_) { 16.0 } }
-  let free = match free { Some(__mbt_v) => __mbt_v, None => false }
-  let fit_step = match fit_step { Some(__mbt_v) => __mbt_v, None => 0.0 }
+  let margin = match margin { Some(v) => v, None => fn(bw) { if bw < 640.0 { 12.0 } else { 32.0 } } }
+  let enlarge = enlarge.unwrap_or(false)
+  let min_scale = match min_scale { Some(v) => v, None => fn(fit) { zmin(fit, 1.0) / 2.0 } }
+  let max_scale = match max_scale { Some(v) => v, None => fn(_) { 16.0 } }
+  let free = free.unwrap_or(false)
+  let fit_step = fit_step.unwrap_or(0.0)
 
   Zoom::{
     nw: 0.0,

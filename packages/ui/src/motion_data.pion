@@ -27,8 +27,8 @@ pub struct Moving {
 /// frame's time it is handed (Moving::sample, by default nothing), `keeps_time` whether it keeps it
 /// (Moving::keeps_time, by default not).
 pub fn Moving::new(rest_at : (Double, Int) -> Double, sample? : (Double) -> Unit, keeps_time? : () -> Bool) -> Moving {
-  let sample = match sample { Some(__mbt_v) => __mbt_v, None => samples_nothing }
-  let keeps_time = match keeps_time { Some(__mbt_v) => __mbt_v, None => keeps_no_time }
+  let sample = match sample { Some(v) => v, None => samples_nothing }
+  let keeps_time = match keeps_time { Some(v) => v, None => keeps_no_time }
 
   Moving::{ rest_at_fn: rest_at, sample_fn: sample, keeps_time_fn: keeps_time }
 }
@@ -128,7 +128,7 @@ pub struct MoverEntry {
 /// test is told of it while it moves (Tester::moving).
 
 pub fn Ctx::moving(self : Ctx, who : Mover, m : Moving, what? : String, loc~ : String = "") -> Unit {
-  let what = match what { Some(__mbt_v) => __mbt_v, None => "" }
+  let what = match what { Some(v) => v, None => "" }
 
   who.told_as(what, loc)
   self.moving_as(who, m, (if what == "" { "" } else { what + ", " }) + "told at \{loc}")
@@ -141,7 +141,7 @@ pub fn Ctx::moving(self : Ctx, who : Mover, m : Moving, what? : String, loc~ : S
 /// the clock. Not for a fiber: its clock is the runtime's (whole ms), not the frames'.
 
 pub fn Ctx::set_out(self : Ctx, who : Mover, m : Moving, what? : String, loc~ : String = "") -> Double {
-  let what = match what { Some(__mbt_v) => __mbt_v, None => "" }
+  let what = match what { Some(v) => v, None => "" }
 
   who.told_as(what, loc)
   self.moving_as(who, m, (if what == "" { "" } else { what + ", " }) + "told at \{loc}")
@@ -180,7 +180,7 @@ fn Ctx::movers_sample(self : Ctx) -> Unit {
 /// `tell`: what was built from where it was built again (Mover::changed); not where the caller tells it once its way
 /// is known whole (a layout's motions: the motion package's after_layout).
 pub fn Ctx::moving_as(self : Ctx, who : Mover, m : Moving, what : String, tell? : Bool) -> Unit {
-  let tell = match tell { Some(__mbt_v) => __mbt_v, None => true }
+  let tell = tell.unwrap_or(true)
 
   if tell {
     who.changed()
@@ -213,7 +213,7 @@ fn Ctx::moving_now(self : Ctx) -> Array[String] {
   for e in self.movers {
     let r = e.m.rest_at(self.clock, self.frame_no)
     if r > self.clock {
-      let at = if r == mbt_compat::double_inf() { "not started" } else { "at rest at \{mbt_compat::double_to_string(r)} ms" }
+      let at = if r == Double::from_bits(0x7ff0000000000000L) { "not started" } else { "at rest at \{mbt_compat::double_to_string(r)} ms" }
       out.push(e.what + " (" + at + ")")
     }
   }
@@ -230,7 +230,7 @@ fn Ctx::moving_now(self : Ctx) -> Array[String] {
 /// broken by it: it is said (Tester::periodic), as what comes again for as long as it is shown.
 
 pub fn Ctx::every(self : Ctx, period : Double, from? : Double, elapsed? : Double, loc~ : String = "") -> Int {
-  let from = match from { Some(__mbt_v) => __mbt_v, None => 0.0 }
+  let from = from.unwrap_or(0.0)
 
   if period <= 0.0 {
     return 0
@@ -333,7 +333,7 @@ pub fn Tester::clock_came(self : Tester, to : Double) -> Bool {
 /// (Tester::cycles), as what never ends.
 
 pub fn Ctx::cycle(self : Ctx, period : Double, resident? : Bool, loc~ : String = "") -> Double {
-  let resident = match resident { Some(__mbt_v) => __mbt_v, None => false }
+  let resident = resident.unwrap_or(false)
 
   self.tick_said(true, period, loc)
   if period <= 0.0 {
@@ -394,7 +394,7 @@ fn Ctx::motion_owed(self : Ctx) -> Bool {
     let r = e.m.rest_at(self.clock, self.frame_no)
     if r > self.clock {
       owed = true
-      if r == mbt_compat::double_inf() {
+      if r == Double::from_bits(0x7ff0000000000000L) {
         self.motion_unstarted = true
       }
       true
@@ -429,7 +429,7 @@ pub struct SpringPath {
 ///|
 /// A spring at rest at `x`.
 pub fn SpringPath::new(x : Double, k~ : Double, c~ : Double, rest? : Double) -> SpringPath {
-  let rest = match rest { Some(__mbt_v) => __mbt_v, None => 0.001 }
+  let rest = rest.unwrap_or(0.001)
 
   SpringPath::{ x0: x, v0: 0.0, to: x, t0: 0.0, end: -1.0, k: k, c: c, rest: rest, id: Mover::new(), dur: 0.0, moves: false }
 }
@@ -499,7 +499,7 @@ pub fn SpringPath::end(self : SpringPath) -> Double {
 /// test told what moves (Tester::moving).
 
 pub fn SpringPath::go(self : SpringPath, now : Double, to : Double, v? : Double, what? : String, loc~ : String = "") -> Unit {
-  let what = match what { Some(__mbt_v) => __mbt_v, None => "a spring" }
+  let what = match what { Some(v) => v, None => "a spring" }
 
   let (x, v1) = self.at(now)
   self.x0 = x
@@ -632,7 +632,7 @@ fn spring_end(x0 : Double, v0 : Double, k : Double, c : Double, eps : Double) ->
 /// Ctx::every): the frame's (Tester::cycles, periodic), and held by the node it is built in (`node`, else what is being
 /// built), said again of it where it is kept as its nodes (ticks_said_again).
 fn Ctx::tick_said(self : Ctx, cycle : Bool, period : Double, loc : String, node? : Int) -> Unit {
-  let node = match node { Some(__mbt_v) => __mbt_v, None => -1 }
+  let node = node.unwrap_or(-1)
 
   self.tick_add(cycle, period, loc)
   let i = if node >= 0 { node } else { self.cur }

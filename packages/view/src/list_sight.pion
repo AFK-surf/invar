@@ -109,9 +109,9 @@ pub fn ListPlace::sight_live[K](self : ListPlace[K]) -> Option[Sight[K]] {
 /// known, only guessed). `from_slice`, `to_slice`: which slice of each key (View::scrolls_window's `slices`), its first
 /// where it says none.
 pub fn ListPlace::span_between[K : mbt_compat::MbtHash + Eq + mbt_compat::MapKey](self : ListPlace[K], from : K, to : K, from_slice? : Int, to_slice? : Int, measured? : Bool) -> Option[Double] {
-  let from_slice = match from_slice { Some(__mbt_v) => __mbt_v, None => 0 }
-  let to_slice = match to_slice { Some(__mbt_v) => __mbt_v, None => 0 }
-  let measured = match measured { Some(__mbt_v) => __mbt_v, None => false }
+  let from_slice = from_slice.unwrap_or(0)
+  let to_slice = to_slice.unwrap_or(0)
+  let measured = measured.unwrap_or(false)
 
   // (looked up, not numbered: a key never among them gets no number for it)
   match (self.ids.ids.get(from), self.ids.ids.get(to)) {
@@ -164,7 +164,7 @@ fn sight_counted[K](all : Places[K], s : Scroll, t : Double, foot : Double, room
   guard n > 0 && s.seen.get() is Some((_, vh)) && vh > 0.0 else { return Option::None }
   let most = dmax(0.0, all.foot() + room + foot + s.tuck_room.get() - vh)
   // (where it rests: at its foot where it follows it; where a notch eases to; else where it is now)
-  let x = if s.x.get() == mbt_compat::double_inf() {
+  let x = if s.x.get() == Double::from_bits(0x7ff0000000000000L) {
     most
   } else {
     match s.notch.get() {

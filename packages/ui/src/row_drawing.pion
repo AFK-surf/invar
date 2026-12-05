@@ -175,7 +175,7 @@ fn Ctx::row_drawing_safe(self : Ctx, rn : RowNodes, i : Int) -> String {
 /// of the row's own wholly inside it, moved with the row), false where one is cut otherwise (a clip of its own that the
 /// list's cuts, glass, a native view's hole, the frame's shape pieces): those are drawn as they are painted.
 fn Ctx::row_drawing_cuts(self : Ctx, from : Int, clip : Array[Double], klass : Array[Int], whole? : Bool) -> Bool {
-  let whole = match whole { Some(__mbt_v) => __mbt_v, None => false }
+  let whole = whole.unwrap_or(false)
 
   klass.clear()
   self.flat_from(from)
@@ -580,7 +580,7 @@ fn Ctx::paint_list_row(self : Ctx, i : Int, alpha : Double) -> Unit {
     }
   }
   if plain {
-    mbt_compat::arr_append(d.band, row_whole_rect(k))
+    d.band.extend(row_whole_rect(k))
     rec_real.v = (d.clip[0], d.clip[1], d.clip[2], d.clip[3])
     rec_reach.v = (d.band[1], d.band[3])
     for q in 0..<4 {
@@ -597,7 +597,7 @@ fn Ctx::paint_list_row(self : Ctx, i : Int, alpha : Double) -> Unit {
   let was_band = row_band.v
   // (what is left out where it is painted past the list's clip; painted whole, what is past how far it is painted is
   // not counted: it is drawn again only while the list's clip is inside that, row_reach)
-  { let __mbt_r = row_band; __mbt_r.v = (if plain { None } else { Some(d.clip) }) }
+  row_band.v = (if plain { None } else { Some(d.clip) })
   d.watch.read(fn() { self.paint(i, alpha) })
   row_band.v = was_band
   rec_whole.v = false
@@ -606,7 +606,7 @@ fn Ctx::paint_list_row(self : Ctx, i : Int, alpha : Double) -> Unit {
   }
   glyphs_kept.v = was_glyphs
   match was_glyphs {
-    Some(glyphs) => mbt_compat::arr_append(glyphs, d.glyphs)
+    Some(glyphs) => glyphs.extend(d.glyphs)
     Option::None => ()
   }
   self.paint_take(marks, d.said)
@@ -628,7 +628,7 @@ fn Ctx::paint_list_row(self : Ctx, i : Int, alpha : Double) -> Unit {
   (n.x >= d.clip[0] && n.y >= d.clip[1] && n.x + n.fw <= d.clip[2] && n.y + n.fh <= d.clip[3])
   let band = d.band
   d.reach.clear()
-  mbt_compat::arr_append(d.reach, band)
+  d.reach.extend(band)
   if plain {
     d.reach[1] = rec_reach.v.0
     d.reach[3] = rec_reach.v.1
@@ -752,7 +752,7 @@ fn Ctx::row_targets(self : Ctx, i : Int, alpha : Double) -> Unit {
   let across = self.across_seen.length()
   let real = (clip_stack[k], clip_stack[k + 1], clip_stack[k + 2], clip_stack[k + 3])
   d.hits_band.clear()
-  mbt_compat::arr_append(d.hits_band, row_whole_rect(k))
+  d.hits_band.extend(row_whole_rect(k))
   for q in 0..<4 {
     clip_stack[k + q] = d.hits_band[q]
   }

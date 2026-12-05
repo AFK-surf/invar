@@ -30,7 +30,7 @@ pub struct Handoff {
 /// A group, the next taking over from the one before while that shows, or within `within` ms of its going (and only
 /// while some of it is seen then: HandPart's `seen`).
 pub fn Handoff::new(within? : Double) -> Handoff {
-  let within = match within { Some(__mbt_v) => __mbt_v, None => mbt_compat::double_inf() }
+  let within = match within { Some(v) => v, None => Double::from_bits(0x7ff0000000000000L) }
 
   Handoff::{ within: within, last: Option::None, ids: 0 }
 }
@@ -69,8 +69,8 @@ struct HandFrom {
 /// of it is seen at a moment (`seen`: 0 none, so none to take over from), what puts it out at once as another takes it
 /// over (`gave`). Drawn by a node once it is said (HandPart::draws).
 pub fn Handoff::part(self : Handoff, seen : (Double) -> Double, tag? : Int, gave? : () -> Unit) -> HandPart {
-  let tag = match tag { Some(__mbt_v) => __mbt_v, None => 0 }
-  let gave = match gave { Some(__mbt_v) => __mbt_v, None => fn() { } }
+  let tag = tag.unwrap_or(0)
+  let gave = match gave { Some(v) => v, None => fn() { } }
 
   self.ids = self.ids + 1
   HandPart::{
@@ -83,7 +83,7 @@ pub fn Handoff::part(self : Handoff, seen : (Double) -> Double, tag? : Int, gave
     node: Option::None,
     due: fn() { },
     pending: Option::None,
-    went: mbt_compat::double_neg_inf(),
+    went: Double::from_bits(0xfff0000000000000UL.reinterpret_as_int64()),
   }
 }
 
@@ -151,7 +151,7 @@ fn HandPart::drawn_at(self : HandPart, at : Double) -> Option[((Double, Double, 
 /// any): what comes now comes at once.
 pub fn HandPart::other_near(self : HandPart, at : Double) -> Bool {
   match self.group.last {
-    Some(l) => l.id != self.id && (l.went == mbt_compat::double_inf() || at < l.went + self.group.within)
+    Some(l) => l.id != self.id && (l.went == Double::from_bits(0x7ff0000000000000L) || at < l.went + self.group.within)
     Option::None => false
   }
 }
@@ -163,15 +163,15 @@ pub fn HandPart::other_near(self : HandPart, at : Double) -> Bool {
 /// last of its group already (shown again before another came), its ways going on, None said; else (`takes` false
 /// too: a finger's, there at once) it is where it is laid out at once, None said.
 pub fn HandPart::came(self : HandPart, at : Double, spec : Spec, takes? : Bool) -> Option[Double] {
-  let takes = match takes { Some(__mbt_v) => __mbt_v, None => true }
+  let takes = takes.unwrap_or(true)
 
   // (the last of its group still, back before another came: its ways going on as they go)
   if takes && self.is_last() {
-    self.went = mbt_compat::double_inf()
+    self.went = Double::from_bits(0x7ff0000000000000L)
     return Option::None
   }
   let from = match self.group.last {
-    Some(l) if takes && l.id != self.id && l.tag == self.tag && (l.went == mbt_compat::double_inf() || at < l.went + self.group.within) =>
+    Some(l) if takes && l.id != self.id && l.tag == self.tag && (l.went == Double::from_bits(0x7ff0000000000000L) || at < l.went + self.group.within) =>
     match l.drawn_at(at) {
       Some(d) => Some((l, d))
       Option::None => None
@@ -179,7 +179,7 @@ pub fn HandPart::came(self : HandPart, at : Double, spec : Spec, takes? : Bool) 
     _ => None
   }
   self.group.last = Some(self)
-  self.went = mbt_compat::double_inf()
+  self.went = Double::from_bits(0x7ff0000000000000L)
   match from {
     Some((l, (rect, speed, seen))) => {
       (l.gave)()

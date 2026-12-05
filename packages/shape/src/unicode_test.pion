@@ -1,11 +1,11 @@
 ///|
 test "canonical decompositions, as harfrust's tables give them" {
   // singletons: ANGSTROM SIGN to Å, EN QUAD to EN SPACE, a CJK compatibility ideograph to one of plane 2
-  { let __mbt_aa_1 = decompose(0x212B); let __mbt_aa_2 = Some((0xC5, 0)); if !(__mbt_aa_1 == __mbt_aa_2) { panic("assert_eq failed at unicode_test.mbt:4") } }
-  { let __mbt_aa_3 = decompose(0x2000); let __mbt_aa_4 = Some((0x2002, 0)); if !(__mbt_aa_3 == __mbt_aa_4) { panic("assert_eq failed at unicode_test.mbt:5") } }
-  { let __mbt_aa_5 = decompose(0x2F803); let __mbt_aa_6 = Some((0x20122, 0)); if !(__mbt_aa_5 == __mbt_aa_6) { panic("assert_eq failed at unicode_test.mbt:6") } }
+  if !(decompose(0x212B) == Some((0xC5, 0))) { panic("assert_eq failed at unicode_test.mbt:4") }
+  if !(decompose(0x2000) == Some((0x2002, 0))) { panic("assert_eq failed at unicode_test.mbt:5") }
+  if !(decompose(0x2F803) == Some((0x20122, 0))) { panic("assert_eq failed at unicode_test.mbt:6") }
   // pairs
-  { let __mbt_aa_7 = decompose(0xC5); let __mbt_aa_8 = Some((0x41, 0x30A)); if !(__mbt_aa_7 == __mbt_aa_8) { panic("assert_eq failed at unicode_test.mbt:8") } }
-  { let __mbt_aa_9 = decompose(0x1E0A); let __mbt_aa_10 = Some((0x44, 0x307)); if !(__mbt_aa_9 == __mbt_aa_10) { panic("assert_eq failed at unicode_test.mbt:9") } }
+  if !(decompose(0xC5) == Some((0x41, 0x30A))) { panic("assert_eq failed at unicode_test.mbt:8") }
+  if !(decompose(0x1E0A) == Some((0x44, 0x307))) { panic("assert_eq failed at unicode_test.mbt:9") }
   { let __mbt_aa_11 = decompose(0x41); if !(__mbt_aa_11 == None) { panic("assert_eq failed at unicode_test.mbt:10") } }
 }

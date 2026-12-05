@@ -274,10 +274,10 @@ fn apply_ground_drawn_to_nodes(
 
 ///|
 fn Ctx::with_tree_nodes[T](self : Ctx, f : () -> T, laid? : Bool, fresh? : Bool, facts? : Bool, ground_drawn? : Bool) -> T {
-  let laid = match laid { Some(__mbt_v) => __mbt_v, None => false }
-  let fresh = match fresh { Some(__mbt_v) => __mbt_v, None => false }
-  let facts = match facts { Some(__mbt_v) => __mbt_v, None => false }
-  let ground_drawn = match ground_drawn { Some(__mbt_v) => __mbt_v, None => true }
+  let laid = laid.unwrap_or(false)
+  let fresh = fresh.unwrap_or(false)
+  let facts = facts.unwrap_or(false)
+  let ground_drawn = ground_drawn.unwrap_or(true)
   self.with_tree_nodes_core(laid, fresh, facts, ground_drawn, fn(_) { f() })
 }
 
@@ -655,7 +655,7 @@ fn Ctx::with_tree_nodes_core[T](self : Ctx, laid : Bool, fresh : Bool, facts : B
 /// came to have them: said each (`Corners`), linked each (`LinkedEach`), or worked out once laid out (`Inner`,
 /// `InnerOr`, one in a container's corner).
 pub fn Tester::mixed_corners(self : Tester, lit? : Bool) -> Array[String] {
-  let lit = match lit { Some(__mbt_v) => __mbt_v, None => false }
+  let lit = lit.unwrap_or(false)
 
   self.reads_own()
   let c = g()
@@ -1110,7 +1110,7 @@ fn Ctx::holds_unfollowing(self : Ctx, holds : mbt_compat::OrderedMap[Int, Array[
 /// (at most `room`, the container's shorter half) less `rb` in, if that is a place it may stand; a smooth box as round as concentric asks where it stands, if some place it may stand makes that
 /// a corner it may have. Always, where the theme says no ranges.
 fn Ctx::fit_there(self : Ctx, ra : Double, rb : Double, round : Bool, room? : Double) -> Bool {
-  let room = match room { Some(__mbt_v) => __mbt_v, None => 1.0e30 }
+  let room = room.unwrap_or(1.0e30)
 
   match self.corner_fit {
     Option::None => true
@@ -1413,7 +1413,7 @@ fn Ctx::words_cut(self : Ctx, i : Int) -> Option[String] {
   }
   let sb = StringBuilder()
   let mut count = 0
-  { let __mbt_s_1285 = w; let __mbt_sn_1285 = mbt_compat::str_byte_len(__mbt_s_1285); let mut __mbt_sp_1285 = 0; while __mbt_sp_1285 < __mbt_sn_1285 { let (__mbt_ch_1285, __mbt_spn_1285) = mbt_compat::str_cursor_step(__mbt_s_1285, __mbt_sp_1285); __mbt_sp_1285 = __mbt_spn_1285; let ch = __mbt_ch_1285;
+  { let __mbt_s_1285 = w; let __mbt_sn_1285 = __mbt_s_1285.length(); let mut __mbt_sp_1285 = 0; while __mbt_sp_1285 < __mbt_sn_1285 { let (__mbt_ch_1285, __mbt_spn_1285) = mbt_compat::str_cursor_step(__mbt_s_1285, __mbt_sp_1285); __mbt_sp_1285 = __mbt_spn_1285; let ch = __mbt_ch_1285;
     if count == 24 {
       sb.write_string("…")
       break
@@ -2361,8 +2361,8 @@ fn Ctx::with_old_laid[T](self : Ctx, count : Int, f : () -> T) -> T {
     __mbt_local_Ctx__with_old_laid_go_4(__mbt_cap_4_dx, __mbt_cap_4_dy, __mbt_cap_4_self, i)
   }
 
-  let carried = mbt_compat::arr_to_array(mbt_compat::arr_map(mbt_compat::arr_filter(old_boxes
-    .values(), fn(b) { b < count && self.nodes[b].moved_carries }), fn(b) { (b, self.nodes[b].moved_x, self.nodes[b].moved_y) }))
+  let carried = mbt_compat::arr_map(mbt_compat::arr_filter(old_boxes
+    .values(), fn(b) { b < count && self.nodes[b].moved_carries }), fn(b) { (b, self.nodes[b].moved_x, self.nodes[b].moved_y) })
 
   for c in carried {
     shift(c.0, -c.1, -c.2)

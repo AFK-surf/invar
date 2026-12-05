@@ -771,11 +771,11 @@ pub struct View {
 /// (Tree::take_changed, Tree::take_removed: a host drawing it), from its first node; else it is kept only from the
 /// first time it is taken.
 pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, Double) -> (Double, Double), measure_runs? : (Array[text::Run], WordsLook, RunsLook, Double, Double) -> (Double, Double), measure_shorter? : (String, Array[String], WordsLook, Double, Double) -> Double, measure_kept? : (String, WordsLook, Double, Double) -> (Double, Double), measure_runs_kept? : (Array[text::Run], WordsLook, RunsLook, Double, Double) -> (Double, Double), measure_runs_least? : (Array[text::Run], WordsLook, RunsLook, Double) -> Double, time? : () -> Double, sources? : Bool, takes_changes? : Bool) -> Tree {
-  let takes_changes = match takes_changes { Some(__mbt_v) => __mbt_v, None => false }
-  let measure = match measure { Some(__mbt_v) => __mbt_v, None => words_measure }
-  let measure_runs = match measure_runs { Some(__mbt_v) => __mbt_v, None => runs_measure }
-  let measure_runs_least = match measure_runs_least { Some(__mbt_v) => __mbt_v, None => runs_least_measure }
-  let sources = match sources { Some(__mbt_v) => __mbt_v, None => false }
+  let takes_changes = takes_changes.unwrap_or(false)
+  let measure = match measure { Some(v) => v, None => words_measure }
+  let measure_runs = match measure_runs { Some(v) => v, None => runs_measure }
+  let measure_runs_least = match measure_runs_least { Some(v) => v, None => runs_least_measure }
+  let sources = sources.unwrap_or(false)
 
   // (nothing a tree made before left waiting for its moment's last change: Tree::moment_waits_run)
   tree_moment_waits.v.clear()
@@ -1174,7 +1174,7 @@ pub fn words_measure(words : String, _look : WordsLook, width : Double, _scale :
 /// made at `loc` in the source (kept where the tree keeps that: source.mbt), its words at the size they are said where
 /// `words_as_said` (what it is made in's, or its own: View::box).
 fn Tree::made(self : Tree, parent : Int, words_as_said? : Bool, loc? : String) -> View {
-  let words_as_said = match words_as_said { Some(__mbt_v) => __mbt_v, None => false }
+  let words_as_said = words_as_said.unwrap_or(false)
 
   self.work.made = self.work.made + 1
   self.hits_bump()
@@ -1422,7 +1422,7 @@ pub fn View::drawn_while(self : View, goes : (Double) -> Bool) -> Double {
     self.tree.clock_read_now = true
     self.tree.clock.get()
   } else {
-    mbt_compat::double_inf()
+    Double::from_bits(0x7ff0000000000000L)
   }
 }
 
@@ -1550,7 +1550,7 @@ fn Tree::beat_set(self : Tree, ms : Double) -> Unit {
 /// `[0, wake_from)` so `Tree::resident_next` sleeps until the first resident step at or after `wake_from`.
 // quiet_cycles + wake_from sleep window support on View::cycle_resident
 pub fn View::cycle_resident(self : View, period : Double, wake_from? : Double) -> Double {
-  let wake_from = match wake_from { Some(__mbt_v) => __mbt_v, None => 0.0 }
+  let wake_from = wake_from.unwrap_or(0.0)
   if self.tree.quiet_cycles_at(self.at) {
     return 0.0
   }
@@ -1980,7 +1980,7 @@ pub fn Tree::at(self : Tree, ms : Double) -> Unit {
 /// by what reads it and its node living, the rest let go; told of what was followed as this began, what is followed
 /// anew meanwhile kept for the next.
 fn Tree::clock_to(self : Tree, ms : Double, beat? : Bool) -> Unit {
-  let beat = match beat { Some(__mbt_v) => __mbt_v, None => false }
+  let beat = beat.unwrap_or(false)
 
   // (the moment and whether it is past each followed, told as one: no reader sees the one without the other)
   signals::start_batch()
@@ -2204,7 +2204,7 @@ pub fn Tree::dispose(self : Tree) -> Unit {
 /// (what is made in it takes it from what it is made in); never said of a node made already.
 
 pub fn View::box(self : View, make : (View) -> Unit, made_for? : String, words_as_said? : Bool, loc~ : String = "") -> View {
-  let words_as_said = match words_as_said { Some(__mbt_v) => __mbt_v, None => false }
+  let words_as_said = words_as_said.unwrap_or(false)
 
   guard self.live() is Some(n) else { return self.tree.none() }
   let v = self.tree.made(self.at, words_as_said=words_as_said || n.input.words_as_said, loc=loc)
@@ -2324,7 +2324,7 @@ pub fn View::rect(self : View) -> (Double, Double, Double, Double) {
 /// Where node `at` is drawn in the window and how big (its scale and its holders'), from the root down (Tree::projected):
 /// a point of the window in its own terms is (x - its x) / its scale.
 fn Tree::placed(self : Tree, at : Int, drawn? : Bool) -> (Double, Double, Double) {
-  let drawn = match drawn { Some(__mbt_v) => __mbt_v, None => false }
+  let drawn = drawn.unwrap_or(false)
 
   let (x, y, _, s) = self.projected(at, drawn=drawn)
   (x, y, s)
@@ -2358,7 +2358,7 @@ fn Tree::marked(self : Tree) -> Unit {
 /// holder's layout reused, is no sign the rest are). `within`: what it holds changed, not itself (its boxes put again),
 /// so where it lays out alone it is laid out again from itself.
 fn Tree::layout_marked_at(self : Tree, at : Int, within? : Bool) -> Unit {
-  let within = match within { Some(__mbt_v) => __mbt_v, None => false }
+  let within = within.unwrap_or(false)
 
   // (as a room is told, in its layout: in it alone, laid out there)
   if self.rooming >= 0 {
@@ -2556,7 +2556,7 @@ let zero_quad_d : (Double, Double, Double, Double) = (0.0, 0.0, 0.0, 0.0)
 ///|
 /// Its place (how far it is drawn off, how opaque) to be worked out again, what it holds with it.
 fn Tree::place_marked_at(self : Tree, at : Int, hits? : Bool) -> Unit {
-  let hits = match hits { Some(__mbt_v) => __mbt_v, None => true }
+  let hits = hits.unwrap_or(true)
 
   if !self.standing && !self.laying {
     self.unsettled_clean = false
@@ -3145,9 +3145,9 @@ fn bound_pop_scopes(scopes : Array[Int]) -> Unit {
 /// next frame (Tree::frame runs the queue first), however often it changed meanwhile; there it is read anew and its
 /// value handed to `then`. What stops it (it follows nothing, runs no more, and lets go of what it holds).
 fn Tree::queued[T](self : Tree, read : () -> T, then : (T) -> Unit, at? : Int, moves_hits? : Bool, may_draw? : Bool) -> () -> Unit {
-  let at = match at { Some(__mbt_v) => __mbt_v, None => -1 }
-  let moves_hits = match moves_hits { Some(__mbt_v) => __mbt_v, None => true }
-  let may_draw = match may_draw { Some(__mbt_v) => __mbt_v, None => false }
+  let at = at.unwrap_or(-1)
+  let moves_hits = moves_hits.unwrap_or(true)
+  let may_draw = may_draw.unwrap_or(false)
 
   // (its one state, every way it is run read from it: queued for a frame (told as a change ended), marked as what it
   // read changed (in a change's batch too: what asks at once pulls it), live; run once it is due, by any of them, and
@@ -3227,7 +3227,7 @@ fn Tree::pull(self : Tree) -> Unit {
   while self.pulls_marked.length() > 0 {
     let marked = self.pulls_marked.copy()
     self.pulls_marked.clear()
-    mbt_compat::arr_release_unused_with(self.pulls_marked, bound_gone)
+    ()
     for b in marked {
       match b.watch {
         Some(w) if b.live && b.marked => {
@@ -3275,8 +3275,8 @@ struct StructuredState {
 /// it starts at, unless not `at_start` (as of its changes alone). What stops it.
 /// A frame asked for each change, unless not `draws` (what it sets draws nothing: a pointer's shape, View::cursor).
 fn Tree::structured[T : Eq](self : Tree, read : () -> T, then : (T) -> Unit, at_start? : Bool, draws? : Bool) -> () -> Unit {
-  let at_start = match at_start { Some(__mbt_v) => __mbt_v, None => true }
-  let draws = match draws { Some(__mbt_v) => __mbt_v, None => true }
+  let at_start = at_start.unwrap_or(true)
+  let draws = draws.unwrap_or(true)
 
   // (its work done once for every type it reads, by the count of the times what it read came out otherwise: each read
   // compared with the one before here alone, `then` given what was read last, the read that told it, as it is done at
@@ -4207,7 +4207,7 @@ fn View::bind[T : Eq](self : View, prop : Prop, live : Live[T], phase : Phase, a
 ///|
 /// What a property of node `at` set again marks, by its phase (View::bind).
 fn Tree::bound_marked(self : Tree, at : Int, phase : Phase, moves_hits? : Bool) -> Unit {
-  let moves_hits = match moves_hits { Some(__mbt_v) => __mbt_v, None => true }
+  let moves_hits = moves_hits.unwrap_or(true)
 
   match phase {
     .Layout => self.layout_marked_at(at)
@@ -4424,7 +4424,7 @@ pub fn View::laid_size(self : View) -> (Double, Double) {
 /// tree out as of that moment first, so it is asked between frames and handlers, never as the tree lets go of what it
 /// made (an `owns`' undoing, a layer let go): there `laid=false` reads it as it was last laid out, nothing laid out anew.
 pub fn View::moved_end(self : View, laid? : Bool) -> Double {
-  let laid = match laid { Some(__mbt_v) => __mbt_v, None => true }
+  let laid = laid.unwrap_or(true)
 
   guard self.live() is Some(n) else { return -1.0 }
   guard n.motion.moved_ends is Some(ends) else { return -1.0 }
@@ -4442,7 +4442,7 @@ pub fn View::moved_end(self : View, laid? : Bool) -> Double {
 /// tree out as of that moment first, so it is asked between frames and handlers, never as the tree lets go of what it
 /// made (an `owns`' undoing, a layer let go): there `laid=false` reads the ways as they were last laid out.
 pub fn View::comes_end(self : View, laid? : Bool) -> Double {
-  let laid = match laid { Some(__mbt_v) => __mbt_v, None => true }
+  let laid = laid.unwrap_or(true)
 
   guard self.live() is Some(_) else { return -1.0 }
   if laid {
@@ -4519,7 +4519,7 @@ pub fn Tree::clear_of(self : Tree, top : Double, right : Double, foot : Double, 
 /// round the window's edges, never under it. `owner`: the overlay capsule node owning this region (excluded from
 /// window-controls audits); `band`: true when the region occupies a dedicated top band across the whole window.
 pub fn Tree::keeps_away(self : Tree, box : Option[(Double, Double, Double, Double)], owner? : NodeId, band? : Bool) -> Unit {
-  let band = match band { Some(__mbt_v) => __mbt_v, None => false }
+  let band = band.unwrap_or(false)
 
   let next_owner = match box {
     Some(_) => owner
@@ -4578,7 +4578,7 @@ pub fn Tree::kept_away_band(self : Tree) -> Bool {
 /// of filling all of it.
 
 pub fn View::over(self : View, on : Live[Bool], from_top? : Bool, edges? : (Option[Double], Option[Double], Option[Double], Option[Double]), loc~ : String = "") -> View {
-  let from_top = match from_top { Some(__mbt_v) => __mbt_v, None => false }
+  let from_top = from_top.unwrap_or(false)
 
   self.bind(loc=loc, .Over, on, .Layout, fn(on) {
     let s = self.tree.nodes[self.at].flex.style
@@ -4647,7 +4647,7 @@ pub fn View::over_at(self : View, edges : Live[(Option[Double], Option[Double], 
 /// what stands at its right with the edge drawn) drawn there.
 
 pub fn View::clips(self : View, on : Live[Bool], down? : Bool, loc~ : String = "") -> View {
-  let down = match down { Some(__mbt_v) => __mbt_v, None => false }
+  let down = down.unwrap_or(false)
 
   self.bind(loc=loc, .Clips, on, .Paint, fn(on) {
     let n = self.tree.nodes[self.at]
@@ -4677,7 +4677,7 @@ pub fn View::clips_past(self : View, past : Live[Double], loc~ : String = "") ->
 /// they are. So a box that scrolls at a panel's end goes on softly into the room under it to the panel's buttons, not
 /// faded out a fade's height short of them over a band of nothing (keeping the fade band anchored close to the edge).
 pub fn View::fades_past(self : View, within : View, beyond? : Double) -> View {
-  let beyond = match beyond { Some(__mbt_v) => __mbt_v, None => 0.0 }
+  let beyond = beyond.unwrap_or(0.0)
 
   guard self.live() is Some(n) else { return self }
   n.set_look_fades_past_in(Some(within.id()))
@@ -4805,7 +4805,7 @@ pub fn Tree::scrims_up(self : Tree) -> Bool {
 /// whether it may take over a hold that went down there (in its own terms, as it was drawn then): one that went down
 /// elsewhere it is not asked of (a stack's page taking a swipe back from its edge alone); none, from anywhere.
 pub fn View::claims(self : View, f : (Double, Double) -> Bool, scrolls? : Bool, for_in? : NodeId, from? : (Double, Double) -> Bool) -> View {
-  let scrolls = match scrolls { Some(__mbt_v) => __mbt_v, None => false }
+  let scrolls = scrolls.unwrap_or(false)
 
   guard self.live() is Some(n) else { return self }
   n.input_mut().claims = Some(f)
@@ -4834,7 +4834,7 @@ pub fn Tree::yields(self : Tree, id : NodeId) -> Bool {
 
 ///|
 pub fn Tree::claimers_at(self : Tree, x : Double, y : Double, from? : NodeId, there? : (NodeId) -> Bool) -> Array[(NodeId, Int)] {
-  let there = match there { Some(__mbt_v) => __mbt_v, None => fn(_) { true } }
+  let there = match there { Some(v) => v, None => fn(_) { true } }
 
   let out = []
   let start = match from {
@@ -5816,7 +5816,7 @@ pub fn View::offset_snapped(self : View, d : Live[(Double, Double)], loc~ : Stri
 /// that becomes once old views go.
 
 pub fn View::moved_by(self : View, f : (Double, Double, Double) -> (Double, Double), ends : (Double, Double) -> Double, holds_leaving? : Bool, loc~ : String = "") -> View {
-  let holds_leaving = match holds_leaving { Some(__mbt_v) => __mbt_v, None => false }
+  let holds_leaving = holds_leaving.unwrap_or(false)
 
   guard self.live() is Some(n) else { return self }
   n.motion_mut().moved_by = Some(f)
@@ -5930,7 +5930,7 @@ pub fn View::lines(self : View, lines : Live[Array[paint::Line]], loc~ : String 
 /// Place's.
 
 pub fn View::turn(self : View, r : Live[Double], drawn? : Bool, loc~ : String = "") -> View {
-  let drawn = match drawn { Some(__mbt_v) => __mbt_v, None => false }
+  let drawn = drawn.unwrap_or(false)
 
   self.bind(loc=loc, .Turn, r, .Place, fn(r) {
     let n = self.tree.nodes[self.at]
@@ -6274,8 +6274,8 @@ fn words_alone(n : Node) -> Bool {
 /// laid in less than its holder's room, or along a row, down from `at`, what it holds laid as it is. Each thing drawn
 /// kept across as it is walked (`lines` only), looked over once at the end.
 fn Tree::drawn_box_of(self : Tree, at : Int, lines? : Bool, words? : mbt_compat::Ref[Int]) -> (Double, Double, Double, Double) {
-  let lines = match lines { Some(__mbt_v) => __mbt_v, None => false }
-  let words = match words { Some(__mbt_v) => __mbt_v, None => mbt_compat::ref_new(0) }
+  let lines = lines.unwrap_or(false)
+  let words = match words { Some(v) => v, None => mbt_compat::ref_new(0) }
 
   self.work.drawn_boxes = self.work.drawn_boxes + 1
   let box = [1.0e30, 1.0e30, -1.0e30, -1.0e30]
@@ -6343,7 +6343,7 @@ fn Tree::drawn_box_of(self : Tree, at : Int, lines? : Bool, words? : mbt_compat:
 /// past its top (what stands on its foot stays as it opens and closes). Layout's.
 
 pub fn View::opens(self : View, share : Live[Option[Double]], from_foot? : Bool, loc~ : String = "") -> View {
-  let from_foot = match from_foot { Some(__mbt_v) => __mbt_v, None => false }
+  let from_foot = from_foot.unwrap_or(false)
 
   self.bind(loc=loc, .Opens, share, .Layout, fn(k) {
     let st = self.tree.nodes[self.at].flex.style
@@ -6394,7 +6394,7 @@ pub fn Tree::cut_soft_of(self : Tree, id : NodeId) -> Option[(Double, Double, Do
 /// on them.
 
 pub fn View::drawn_off(self : View, d : Live[(Double, Double)], exact? : Bool, loc~ : String = "") -> View {
-  let exact = match exact { Some(__mbt_v) => __mbt_v, None => false }
+  let exact = exact.unwrap_or(false)
 
   let look = self.tree.nodes[self.at].look
   if look.extra_part.drawn_exact != exact {
@@ -6493,7 +6493,7 @@ pub fn Tree::ground_drawn_of(self : Tree, id : NodeId) -> GroundShape {
     }
     let less = n.motion.flip_in.1
     let less_w = n.motion.flip_across.1
-    let g = if less != 0.0 || less_w != 0.0 { { let __mbt_su_b_72 = g; let __mbt_su_f_73 : Double = g.dh - less; let __mbt_su_f_74 : Double = g.dw - less_w; GroundShape::{ ..__mbt_su_b_72, dh: __mbt_su_f_73, dw: __mbt_su_f_74 } } } else { g }
+    let g = if less != 0.0 || less_w != 0.0 { GroundShape::{ ..g, dh: g.dh - less, dw: g.dw - less_w } } else { g }
     match n.motion.flip_round {
       Some(r) => GroundShape::{ ..g, corners: Some(r) }
       Option::None => g
@@ -6623,7 +6623,7 @@ fn rows_way_on(st : flex::Style, h : Double, goal : Double, at : Double, g : Dou
 fn Tree::rows_list(self : Tree, at : Int) -> Unit {
   let keep = mbt_compat::arr_filter(self.rows_lists, fn(i) { i != at && self.nodes[i].live && self.nodes[i].input.list_rows })
   self.rows_lists.clear()
-  mbt_compat::arr_append(self.rows_lists, keep)
+  self.rows_lists.extend(keep)
   self.rows_lists.push(at)
   self.nodes[at].input_mut().list_rows = true
   self.nodes[at].flex.style.set_rows_grid(self.rows_grid)
@@ -6715,7 +6715,7 @@ pub fn row_on_grid(y : Double, g : Double) -> Double {
 /// lowest top, as drawn in the walk whose tops are `wy`, of what cuts it on the way up to that row (the row's own
 /// among them, where it cuts): what it is in a row of, -1 where it is in none.
 fn Tree::grid_row_of(self : Tree, at : Int, rows_at : Int, wy : FixedArray[Double]) -> (Int, Double) {
-  let mut top = mbt_compat::double_neg_inf()
+  let mut top = Double::from_bits(0xfff0000000000000UL.reinterpret_as_int64())
   let mut i = self.nodes[at].parent
   while i >= 0 {
     let o = self.order_of[i]
@@ -6835,7 +6835,7 @@ fn Tree::bound_at(self : Tree, ms : Double) -> Unit {
   }
   self.draining -= 1
   self.bindings_due.clear()
-  mbt_compat::arr_release_unused_with(self.bindings_due, bound_gone)
+  ()
   self.after_bindings_run()
 }
 
@@ -6844,7 +6844,7 @@ fn Tree::after_bindings_run(self : Tree) -> Unit {
   while !self.after_bindings.is_empty() {
     let batch = self.after_bindings.copy()
     self.after_bindings.clear()
-    mbt_compat::arr_release_unused_with(self.after_bindings, run_gone)
+    ()
     for f in batch {
       f()
     }
@@ -6993,9 +6993,9 @@ pub fn Tree::turns_about_drawn(self : Tree, id : NodeId) -> Bool {
 /// way in held at the cap once past it.
 
 pub fn View::scale(self : View, s : Live[Double], about? : Pivot, max_shift? : Double, moves_besides? : Bool, loc~ : String = "") -> View {
-  let about = match about { Some(__mbt_v) => __mbt_v, None => Pivot::At(0.5, 0.5) }
-  let max_shift = match max_shift { Some(__mbt_v) => __mbt_v, None => 0.0 }
-  let moves_besides = match moves_besides { Some(__mbt_v) => __mbt_v, None => true }
+  let about = match about { Some(v) => v, None => Pivot::At(0.5, 0.5) }
+  let max_shift = max_shift.unwrap_or(0.0)
+  let moves_besides = moves_besides.unwrap_or(true)
 
   if self.live() is Some(n) {
     n.set_look_scale_peak(0.0)
@@ -7346,7 +7346,7 @@ pub fn View::modal(self : View, on : Live[Bool]) -> View {
 /// from leaving): a finger held on what the topmost no longer lets take input called off, and what hosts the tree told
 /// (Tree::on_modals), once the change doing it is committed whole, at that change's moment (Tree::modals_settled).
 fn Tree::modals_told(self : Tree, within? : Int) -> Unit {
-  let within = match within { Some(__mbt_v) => __mbt_v, None => -1 }
+  let within = within.unwrap_or(-1)
 
   self.inputs_marked(within)
   self.modals_marked()
@@ -7385,7 +7385,7 @@ fn Tree::modals_marked(self : Tree) -> Unit {
 /// layer said in it told now; and where things are under the pointer, unless another change of the same moment comes
 /// next (`withins` false: Tree::advance_loop), settled once that one is.
 fn Tree::modals_settled(self : Tree, withins? : Bool) -> Unit {
-  let withins = match withins { Some(__mbt_v) => __mbt_v, None => true }
+  let withins = withins.unwrap_or(true)
 
   if self.committing == 0 && self.modals_due {
     self.modals_due = false
@@ -7657,7 +7657,7 @@ fn Tree::held_under_now(self : Tree) -> Int {
 
 ///|
 fn Tree::allows_at(self : Tree, at : Int, held? : Bool) -> Bool {
-  let held = match held { Some(__mbt_v) => __mbt_v, None => true }
+  let held = held.unwrap_or(true)
 
   // (an old frame's modal layer over it in the window's stack of layers: Tree::held_under)
   let under = if !held { -2 } else { self.held_under_now() }
@@ -7735,10 +7735,10 @@ pub fn Tree::takes_presses(self : Tree, id : NodeId) -> Bool {
 /// (`View::words_optical`).
 
 pub fn View::words(self : View, words : Live[String], ink? : Int64, look? : WordsLook, one_line? : Bool, optical? : Bool, loc~ : String = "") -> View {
-  let ink = match ink { Some(__mbt_v) => __mbt_v, None => ink_theme }
-  let look = match look { Some(__mbt_v) => __mbt_v, None => words_plain }
-  let one_line = match one_line { Some(__mbt_v) => __mbt_v, None => false }
-  let optical = match optical { Some(__mbt_v) => __mbt_v, None => false }
+  let ink = match ink { Some(v) => v, None => ink_theme }
+  let look = match look { Some(v) => v, None => words_plain }
+  let one_line = one_line.unwrap_or(false)
+  let optical = optical.unwrap_or(false)
 
   guard self.live() is Some(n) else { return self }
   n.set_look_ink(ink)
@@ -7973,8 +7973,8 @@ pub fn View::measured[K : Eq](self : View, content : Live[K], size : (K, Option[
 /// (View::words otherwise: read out, found and measured as the pieces' words one after another), as they change.
 
 pub fn View::words_runs(self : View, runs : Live[Array[text::Run]], ink? : Int64, look? : WordsLook, loc~ : String = "") -> View {
-  let ink = match ink { Some(__mbt_v) => __mbt_v, None => ink_theme }
-  let look = match look { Some(__mbt_v) => __mbt_v, None => words_plain }
+  let ink = match ink { Some(v) => v, None => ink_theme }
+  let look = match look { Some(v) => v, None => words_plain }
 
   let tree = self.tree
   let at = self.at
@@ -8208,8 +8208,8 @@ pub struct WheelLast {
 
 ///|
 pub fn Tree::wheel_at(self : Tree, x : Double, y : Double, dx : Double, dy : Double, mods : Int, at : Double, old? : (NodeId) -> Bool, there? : (NodeId) -> Bool) -> Bool {
-  let old = match old { Some(__mbt_v) => __mbt_v, None => fn(_) { false } }
-  let there = match there { Some(__mbt_v) => __mbt_v, None => fn(_) { true } }
+  let old = match old { Some(v) => v, None => fn(_) { false } }
+  let there = match there { Some(v) => v, None => fn(_) { true } }
 
   let t = if self.cause_at >= 0.0 { self.cause_at } else { at }
   if self.cause_at < 0.0 {
@@ -8410,8 +8410,8 @@ pub fn View::on_key_removable(self : View, f : (Key) -> Bool) -> () -> Unit {
 /// holds that node (itself too). True where one took it.
 // optional first_only for View::on_key_first
 pub fn Tree::key_at(self : Tree, code : Int, mods : Int, at : Double, above? : Int, within? : Option[NodeId], first_only~ : Bool = false) -> Bool {
-  let above = match above { Some(__mbt_v) => __mbt_v, None => -3 }
-  let within = match within { Some(__mbt_v) => __mbt_v, None => Option::None }
+  let above = above.unwrap_or(-3)
+  let within = match within { Some(v) => v, None => Option::None }
 
   if self.nodes.length() == 0 || !self.nodes[0].live {
     last_key_taker_id.v = Option::None // clear before early return
@@ -8488,8 +8488,8 @@ fn Tree::topmost_from(self : Tree, at : Int, has : (Node) -> Bool, out : Array[I
 /// and when, as one event of that moment (the moment of the event it is in, the tree brought there first where it is in
 /// none; where things are as of then, as a drag's: Tree::drag_at); true then.
 fn Tree::asked_at(self : Tree, x : Double, y : Double, at : Double, takes : (Node) -> Bool, then : (Node, Double, Double, Double) -> Unit, took? : mbt_compat::Ref[Int], takes_at? : Option[(Int) -> Bool]) -> Bool {
-  let took = match took { Some(__mbt_v) => __mbt_v, None => mbt_compat::ref_new(-1) }
-  let takes_at = match takes_at { Some(__mbt_v) => __mbt_v, None => Option::None }
+  let took = match took { Some(v) => v, None => mbt_compat::ref_new(-1) }
+  let takes_at = match takes_at { Some(v) => v, None => Option::None }
 
   let takes = fn(i : Int) {
     match takes_at {
@@ -8681,9 +8681,9 @@ pub struct Drag {
 /// pointer passes over meanwhile take no hover, show no tip), as the web's setPointerCapture; not for what is dragged
 /// onto something that should answer it being over it (a file onto a folder).
 pub fn View::on_drag(self : View, f : (Drag) -> Unit, fingers? : Int, whole? : Bool, captures? : Bool) -> View {
-  let fingers = match fingers { Some(__mbt_v) => __mbt_v, None => 1 }
-  let whole = match whole { Some(__mbt_v) => __mbt_v, None => false }
-  let captures = match captures { Some(__mbt_v) => __mbt_v, None => false }
+  let fingers = fingers.unwrap_or(1)
+  let whole = whole.unwrap_or(false)
+  let captures = captures.unwrap_or(false)
 
   guard self.live() is Some(n) else { return self }
   self.mark_structure_own()
@@ -8935,7 +8935,7 @@ pub fn Tree::moves_unlaid(self : Tree, f : () -> Unit) -> Unit {
 /// computed read in a batch is: nothing told, no structure or effect run before the change ends), the clock put back
 /// where it was drawn at: for where things are as an event finds them (View::laid_size, Tree::drag_at).
 fn Tree::laid_now(self : Tree, via? : Int) -> Bool {
-  let via = match via { Some(__mbt_v) => __mbt_v, None => 2 }
+  let via = via.unwrap_or(2)
 
   if self.last_w <= 0.0 {
     return false
@@ -8968,8 +8968,8 @@ fn Tree::laid_now(self : Tree, via? : Int) -> Bool {
 /// one takes no press by then (leaving, or what holds it said to take none) the hold is called off, told so once (Off),
 /// and nothing more goes to it; let go (View::let_go), it is told nothing. Whether it took the event.
 pub fn Tree::drag_at(self : Tree, id : NodeId, kind : DragIs, x : Double, y : Double, at : Double, finger? : Int, track? : Array[(Double, Double, Double)]) -> Bool {
-  let finger = match finger { Some(__mbt_v) => __mbt_v, None => 0 }
-  let track = match track { Some(__mbt_v) => __mbt_v, None => [] }
+  let finger = finger.unwrap_or(0)
+  let track = match track { Some(v) => v, None => [] }
 
   // (one moment for all of it: an event's own, or the one it is told in)
   let t = if self.cause_at >= 0.0 { self.cause_at } else { at }
@@ -9101,7 +9101,7 @@ pub fn Tree::drag_at(self : Tree, id : NodeId, kind : DragIs, x : Double, y : Do
 /// from here): how fast it goes as of it (across, down, points a ms; Tracker::velocity_at), kept to be worked out as it
 /// is asked. `up`: it goes up there, no sample where it says the last place again (Tracker::up).
 fn Tree::tracked(self : Tree, finger : Int, down : Bool, track : Array[(Double, Double, Double)], t : Double, x : Double, y : Double, up? : Bool) -> DragSpeed {
-  let up = match up { Some(__mbt_v) => __mbt_v, None => false }
+  let up = up.unwrap_or(false)
 
   let (tx, ty) = match mbt_compat::ordered_map_get_mapkey(self.held_tracks, finger) {
     Some(p) if !down => p
@@ -9172,7 +9172,7 @@ fn Tree::fingers_off(self : Tree) -> Array[Int] {
 /// the window (the window's drag begins as the press goes down) nor over an old view: a finger held on it there is
 /// theirs. With `hold_yields`, an ancestor can still take the drag after the hold callback runs.
 pub fn View::gesture(self : View, slop : Double, press? : (Drag) -> Unit, tap? : (Drag) -> Unit, hold? : (Double, (Drag) -> Unit), drag? : (Drag) -> Unit, through? : Double, held_first? : (Drag) -> Bool, hold_yields? : Bool) -> View {
-  let hold_yields = match hold_yields { Some(__mbt_v) => __mbt_v, None => false }
+  let hold_yields = hold_yields.unwrap_or(false)
 
   // (a hold told, or handed through: one way of a hold, its moment the one recognizer's)
   let hold_ms = match (hold, through) {
@@ -9979,8 +9979,8 @@ fn View::register_nested_pool(self : View, on_outer_deep : () -> () -> Unit) -> 
 /// For strict 1:1 paired acquire/release resources (never double-leaving on disposal of an already-resting node), use `View::when_active`.
 /// `while_covered` defaults to `false`: only deep sleep rests the hook; pass `true` to also rest while covered in a stack.
 pub fn View::on_rest(self : View, f : () -> Unit, wake? : () -> Unit, while_covered? : Bool) -> View {
-  let wake = match wake { Some(__mbt_v) => __mbt_v, None => fn() { } }
-  let while_covered = match while_covered { Some(__mbt_v) => __mbt_v, None => false }
+  let wake = match wake { Some(v) => v, None => fn() { } }
+  let while_covered = while_covered.unwrap_or(false)
 
   let _ = self.on_rest_hook(f, wake, while_covered)
   self
@@ -10055,7 +10055,7 @@ pub fn View::cover_child_while(self : View, target : View, covered : () -> Bool)
 /// `while_covered` defaults to `false`: data/resource subscriptions stay warm while briefly covered in a stack and
 /// release only on deep park; pass `while_covered=true` for visibility-sensitive resources (screens, media, timers).
 pub fn View::when_active(self : View, enter : () -> () -> Unit, while_covered? : Bool) -> View {
-  let while_covered = match while_covered { Some(__mbt_v) => __mbt_v, None => false }
+  let while_covered = while_covered.unwrap_or(false)
 
   guard self.alive() else { return self }
   let leave_ref : mbt_compat::Ref[Option[() -> Unit]] = mbt_compat::ref_new(Option::None)
@@ -10833,7 +10833,7 @@ fn View::drop(self : View, v : View) -> Unit {
 /// them, and nothing of it worked out again meanwhile; what this gives wakes it as it is held again, each binding that
 /// let go of what it read, or whose reads changed meanwhile, worked out anew.
 fn View::park(self : View, v : View, rest? : Bool) -> () -> Unit {
-  let rest = match rest { Some(__mbt_v) => __mbt_v, None => true }
+  let rest = rest.unwrap_or(true)
 
   guard self.live() is Some(_) && v.live() is Some(m) && m.parent == self.at else { return fn() { } }
   let wake = if rest { self.tree.rest_begin(v.at, drop_holds=true) } else { fn() { } }
@@ -10934,8 +10934,8 @@ fn View::rests(self : View) -> () -> Unit {
 /// Returns a one-shot release closure that reverses this sleep reason and wakes the subtree in pre-order (ancestors
 /// before descendants, FIFO on the same node) once the last blocking reason clears.
 fn Tree::rest_begin(self : Tree, at : Int, drop_holds? : Bool, freeze_bindings? : Bool) -> () -> Unit {
-  let drop_holds = match drop_holds { Some(__mbt_v) => __mbt_v, None => true }
-  let freeze_bindings = match freeze_bindings { Some(__mbt_v) => __mbt_v, None => true }
+  let drop_holds = drop_holds.unwrap_or(true)
+  let freeze_bindings = freeze_bindings.unwrap_or(true)
 
   guard at >= 0 && at < self.nodes.length() && self.nodes[at].live else { return fn() { } }
   let book = self.rest_book()
@@ -11408,10 +11408,10 @@ fn View::take_in(self : View, v : View) -> Unit {
 
 // optional lives_with? forwarding to show_scoped
 pub fn View::show(self : View, when : () -> Bool, then : (View) -> Unit, leave? : Double, at_once? : Bool, along_row? : Bool, pop_leave? : Bool, lives_with? : View, loc~ : String = "") -> Unit {
-  let leave = match leave { Some(__mbt_v) => __mbt_v, None => 0.0 }
-  let at_once = match at_once { Some(__mbt_v) => __mbt_v, None => false }
-  let along_row = match along_row { Some(__mbt_v) => __mbt_v, None => false }
-  let pop_leave = match pop_leave { Some(__mbt_v) => __mbt_v, None => false }
+  let leave = leave.unwrap_or(0.0)
+  let at_once = at_once.unwrap_or(false)
+  let along_row = along_row.unwrap_or(false)
+  let pop_leave = pop_leave.unwrap_or(false)
 
   match lives_with {
     Some(owner) => {
@@ -11504,11 +11504,11 @@ pub fn View::show(self : View, when : () -> Bool, then : (View) -> Unit, leave? 
 /// shows alone, as without it: no place nor fader of its own, nothing more bound.
 
 pub fn View::pick[K : Eq](self : View, which : () -> K, make : (View, K) -> Unit, at_once? : Bool, along_row? : Bool, leave? : Double, leave_of? : (K, K) -> Double, keeps? : Bool, keeps_max? : Int, loc~ : String = "") -> Unit {
-  let at_once = match at_once { Some(__mbt_v) => __mbt_v, None => false }
-  let along_row = match along_row { Some(__mbt_v) => __mbt_v, None => false }
-  let leave = match leave { Some(__mbt_v) => __mbt_v, None => 0.0 }
-  let keeps = match keeps { Some(__mbt_v) => __mbt_v, None => false }
-  let keeps_max = match keeps_max { Some(__mbt_v) => __mbt_v, None => 0 }
+  let at_once = at_once.unwrap_or(false)
+  let along_row = along_row.unwrap_or(false)
+  let leave = leave.unwrap_or(0.0)
+  let keeps = keeps.unwrap_or(false)
+  let keeps_max = keeps_max.unwrap_or(0)
 
   guard self.alive() else { return }
   let (which, leave_of, keep_if, pin, on_take) = Picked::of(which, make, leave_of, None, None, None)
@@ -11520,11 +11520,11 @@ pub fn View::pick[K : Eq](self : View, which : () -> K, make : (View, K) -> Unit
 /// kept branches including the incoming active one, and deferred `retire_parked` eviction during events/ways).
 
 pub fn View::pick_kept[K : Eq](self : View, which : () -> K, make : (View, K) -> Unit, at_once? : Bool, along_row? : Bool, leave? : Double, leave_of? : (K, K) -> Double, keeps? : Bool, keeps_max? : Int, keep_if? : (K) -> Bool, pin? : (K) -> Bool, on_take? : (View, K) -> Unit, loc~ : String = "") -> Unit {
-  let at_once = match at_once { Some(__mbt_v) => __mbt_v, None => false }
-  let along_row = match along_row { Some(__mbt_v) => __mbt_v, None => false }
-  let leave = match leave { Some(__mbt_v) => __mbt_v, None => 0.0 }
-  let keeps = match keeps { Some(__mbt_v) => __mbt_v, None => true }
-  let keeps_max = match keeps_max { Some(__mbt_v) => __mbt_v, None => 0 }
+  let at_once = at_once.unwrap_or(false)
+  let along_row = along_row.unwrap_or(false)
+  let leave = leave.unwrap_or(0.0)
+  let keeps = keeps.unwrap_or(true)
+  let keeps_max = keeps_max.unwrap_or(0)
 
   guard self.alive() else { return }
   let (which, leave_of, keep_if, pin, on_take) = Picked::of(which, make, leave_of, keep_if, pin, on_take)
@@ -11781,7 +11781,7 @@ fn View::pick_by(self : View, which : () -> Picked, at_once : Bool, along_row : 
     stop()
     let all = parked.copy()
     parked.clear()
-    mbt_compat::arr_shrink_to_fit(parked)
+    let _ = parked
     for entry in all {
       entry.1.let_go()
     }
@@ -11797,9 +11797,9 @@ fn View::pick_by(self : View, which : () -> Picked, at_once : Bool, along_row : 
 /// `leave_of`: `pick` at once takes none).
 
 pub fn View::switch_by[K : Eq](self : View, which : () -> K, make : (View, K) -> Unit, leave? : Double, keeps? : Bool, keeps_max? : Int, loc~ : String = "") -> Unit {
-  let leave = match leave { Some(__mbt_v) => __mbt_v, None => 0.0 }
-  let keeps = match keeps { Some(__mbt_v) => __mbt_v, None => false }
-  let keeps_max = match keeps_max { Some(__mbt_v) => __mbt_v, None => 0 }
+  let leave = leave.unwrap_or(0.0)
+  let keeps = keeps.unwrap_or(false)
+  let keeps_max = keeps_max.unwrap_or(0)
 
   self.pick(which, make, at_once=true, leave=leave, keeps=keeps, keeps_max=keeps_max, loc=loc)
 }
@@ -11808,9 +11808,9 @@ pub fn View::switch_by[K : Eq](self : View, which : () -> K, make : (View, K) ->
 /// Extended `View::switch_by` with parking policies (`keep_if`, `pin`, `on_take`, `keeps_max`).
 
 pub fn View::switch_kept[K : Eq](self : View, which : () -> K, make : (View, K) -> Unit, leave? : Double, keeps? : Bool, keeps_max? : Int, keep_if? : (K) -> Bool, pin? : (K) -> Bool, on_take? : (View, K) -> Unit, loc~ : String = "") -> Unit {
-  let leave = match leave { Some(__mbt_v) => __mbt_v, None => 0.0 }
-  let keeps = match keeps { Some(__mbt_v) => __mbt_v, None => true }
-  let keeps_max = match keeps_max { Some(__mbt_v) => __mbt_v, None => 0 }
+  let leave = leave.unwrap_or(0.0)
+  let keeps = keeps.unwrap_or(true)
+  let keeps_max = keeps_max.unwrap_or(0)
 
   self.pick_kept(which, make, at_once=true, leave=leave, keeps=keeps, keeps_max=keeps_max, keep_if?=keep_if, pin?=pin, on_take?=on_take, loc=loc)
 }
@@ -11825,11 +11825,11 @@ pub fn View::switch_kept[K : Eq](self : View, which : () -> K, make : (View, K) 
 /// leave, put by at rest and taken in again as their keys come back, read with the items (each_kept.mbt).
 
 pub fn View::each[T : Eq, K : mbt_compat::MbtHash + Eq + mbt_compat::MapKey](self : View, items : () -> Array[T], key : (T) -> K, row : (View, signals::Signal[T]) -> Unit, leave? : Double, at_once? : Bool, along_row? : Bool, keeps? : () -> Array[K], keeps_holds? : (K) -> Bool, pop_leave? : Bool, loc~ : String = "") -> Unit {
-  let leave = match leave { Some(__mbt_v) => __mbt_v, None => 0.0 }
-  let at_once = match at_once { Some(__mbt_v) => __mbt_v, None => false }
-  let along_row = match along_row { Some(__mbt_v) => __mbt_v, None => false }
-  let keeps_holds = match keeps_holds { Some(__mbt_v) => __mbt_v, None => fn(_) { false } }
-  let pop_leave = match pop_leave { Some(__mbt_v) => __mbt_v, None => false }
+  let leave = leave.unwrap_or(0.0)
+  let at_once = at_once.unwrap_or(false)
+  let along_row = along_row.unwrap_or(false)
+  let keeps_holds = match keeps_holds { Some(v) => v, None => fn(_) { false } }
+  let pop_leave = pop_leave.unwrap_or(false)
 
   self.each_by(items, key, row, leave=leave, at_once=at_once, along_row=along_row, keeps?=keeps, keeps_holds=keeps_holds, pop_leave=pop_leave, loc=loc)
 }
@@ -11881,12 +11881,12 @@ fn each_by_setup[K : mbt_compat::MbtHash + Eq + mbt_compat::MapKey](
   pop_leave? : Bool,
   loc~ : String = "",
 ) -> (View, Option[(() -> Array[K], (Array[K]) -> Unit)], (Int) -> Unit, (() -> Unit) -> Unit) {
-  let leave = match leave { Some(__mbt_v) => __mbt_v, None => 0.0 }
-  let at_once = match at_once { Some(__mbt_v) => __mbt_v, None => false }
-  let along_row = match along_row { Some(__mbt_v) => __mbt_v, None => false }
-  let keeps_holds = match keeps_holds { Some(__mbt_v) => __mbt_v, None => fn(_) { false } }
-  let splits = match splits { Some(__mbt_v) => __mbt_v, None => fn(_) { false } }
-  let pop_leave = match pop_leave { Some(__mbt_v) => __mbt_v, None => false }
+  let leave = leave.unwrap_or(0.0)
+  let at_once = at_once.unwrap_or(false)
+  let along_row = along_row.unwrap_or(false)
+  let keeps_holds = match keeps_holds { Some(v) => v, None => fn(_) { false } }
+  let splits = match splits { Some(v) => v, None => fn(_) { false } }
+  let pop_leave = pop_leave.unwrap_or(false)
 
   let slot = self.slot(loc)
   let from = match from_of {
@@ -12163,7 +12163,7 @@ fn made_alone_moved(kids : Array[Int], order : Array[Int], made : Array[Int]) ->
 /// made by this change (`made`) are out of their place, the others in theirs, each made one's box is taken out and put
 /// in again where it goes (Tree::box_taken_out, box_put_in), not all of the holder's put again.
 fn each_place(slot : View, sn : Node, order : Array[Int], made? : Array[Int]) -> Unit {
-  let made = match made { Some(__mbt_v) => __mbt_v, None => [] }
+  let made = match made { Some(v) => v, None => [] }
 
   // (what is leaving kept where it was, after what was before it)
   let tree = slot.tree
@@ -12229,8 +12229,8 @@ fn each_place(slot : View, sn : Node, order : Array[Int], made? : Array[Int]) ->
 /// column its rows make and close their way as each's do, but `at_once`.
 
 pub fn View::each_of[T](self : View, items : () -> Array[T], row : (View, T) -> Unit, leave? : Double, at_once? : Bool, loc~ : String = "") -> Unit {
-  let leave = match leave { Some(__mbt_v) => __mbt_v, None => 0.0 }
-  let at_once = match at_once { Some(__mbt_v) => __mbt_v, None => false }
+  let leave = leave.unwrap_or(0.0)
+  let at_once = at_once.unwrap_or(false)
 
   guard self.alive() else { return }
   let slot = self.slot(loc)
@@ -12465,13 +12465,13 @@ fn View::come_back(self : View, v : View) -> Unit {
 /// it: View::goes), which has had it nowhere yet.
 // support across? : Bool on View::comes for View::resizes(across=true)
 fn View::comes(self : View, v : View, from : Double, to : Double, stays? : Bool, fill? : Bool, spec? : (Double, (Double) -> Double), foot? : Bool, anew? : Bool, uncut? : Bool, open_top? : Bool, across? : Bool) -> Bool {
-  let stays = match stays { Some(__mbt_v) => __mbt_v, None => false }
-  let fill = match fill { Some(__mbt_v) => __mbt_v, None => false }
-  let foot = match foot { Some(__mbt_v) => __mbt_v, None => false }
-  let anew = match anew { Some(__mbt_v) => __mbt_v, None => false }
-  let uncut = match uncut { Some(__mbt_v) => __mbt_v, None => false }
-  let open_top = match open_top { Some(__mbt_v) => __mbt_v, None => false }
-  let across = match across { Some(__mbt_v) => __mbt_v, None => false }
+  let stays = stays.unwrap_or(false)
+  let fill = fill.unwrap_or(false)
+  let foot = foot.unwrap_or(false)
+  let anew = anew.unwrap_or(false)
+  let uncut = uncut.unwrap_or(false)
+  let open_top = open_top.unwrap_or(false)
+  let across = across.unwrap_or(false)
 
   let tree = self.tree
   // (in a block of a page's list said `flips`: there at once, the list setting it out with the rest of its column)
@@ -12731,7 +12731,7 @@ fn Tree::come_group_join(self : Tree, v : View, st : flex::Style, at : Double) -
         // (those let go or come to their way's end forgotten as one more is kept)
         let kept = mbt_compat::arr_filter(inner, fn(w) { w.live() is Some(m) && m.coming && w.at != v.at })
         inner.clear()
-        mbt_compat::arr_append(inner, kept)
+        inner.extend(kept)
         inner.push(v)
         if joins {
           list
@@ -12840,7 +12840,7 @@ fn Tree::column_items_into(self : Tree, at : Int, out : Array[Int]) -> Unit {
 /// in the same pass (`waited`), never of heights not known yet (each in it laid out none all the way, then all of it
 /// at its end: a chat's rows' gaps picked by its list's width).
 fn Tree::come_group_settle(self : Tree, col : Int, g : flex::ComeGroup, views : Array[View], waited? : Bool) -> Unit {
-  let waited = match waited { Some(__mbt_v) => __mbt_v, None => false }
+  let waited = waited.unwrap_or(false)
 
   guard !g.set else { return }
   let at = g.at
@@ -12918,7 +12918,7 @@ fn Tree::come_group_settle(self : Tree, col : Int, g : flex::ComeGroup, views : 
         !(m.flex.style.come_ends() == m.flex.style.come_ends() && m.flex.style.come_ends() <= at)
       })
       inner.clear()
-      mbt_compat::arr_append(inner, kept)
+      inner.extend(kept)
       for w in inner {
         on_way(w.at)
       }
@@ -13123,7 +13123,7 @@ fn Tree::nowhere_at(self : Tree, at : Int) -> Bool {
 /// nothing of it was said to go over a time (`ms` 0: drawn as it was, nothing of it worked out again); else, or
 /// `at_once`, leaving over `ms`. Whether it is still there, leaving.
 fn View::goes(self : View, v : View, ms : Double, at_once : Bool, swaps? : Bool) -> Bool {
-  let swaps = match swaps { Some(__mbt_v) => __mbt_v, None => false }
+  let swaps = swaps.unwrap_or(false)
 
   // (it and what it holds told it starts leaving before any of it is put to rest (View::rests, below))
   self.tree.tell_leaving(v.at)
@@ -13179,7 +13179,7 @@ fn View::goes(self : View, v : View, ms : Double, at_once : Bool, swaps? : Bool)
 ///|
 /// Whether node `at` or what it holds is shared by an id (View::shared).
 fn Tree::holds_shared(self : Tree, at : Int, stays_ok? : Bool) -> Bool {
-  let stays_ok = match stays_ok { Some(__mbt_v) => __mbt_v, None => false }
+  let stays_ok = stays_ok.unwrap_or(false)
 
   // (none shared at all: nothing walked)
   if self.shared_live.is_empty() {
@@ -13784,8 +13784,8 @@ pub fn Tree::input(self : Tree, at : Double, f : () -> Unit) -> Unit {
 /// `hand_now`, `sights_now`, and trailing `withins_owed_now` until the final sample (`more=false`), a mid-batch
 /// `@view.transition`, or the next frame.
 pub fn Tree::event_said(self : Tree, at : Double, said : () -> Unit, f : () -> Unit, brings? : Bool, more? : Bool) -> Unit {
-  let brings = match brings { Some(__mbt_v) => __mbt_v, None => false }
-  let more = match more { Some(__mbt_v) => __mbt_v, None => false }
+  let brings = brings.unwrap_or(false)
+  let more = more.unwrap_or(false)
 
   // (in an event already: its moment, settled as it began)
   if self.cause_at >= 0.0 {
@@ -13836,7 +13836,7 @@ pub fn Tree::event_said(self : Tree, at : Double, said : () -> Unit, f : () -> U
     self.committing -= 1
     self.modals_settled(withins=!more)
   }
-  mbt_compat::arr_release_unused_with(self.afters, run_gone)
+  ()
   // (what was let go of and made in it with one id paired, as it is committed whole: shared.mbt)
   if was < 0.0 {
     self.pairs_now()
@@ -13929,9 +13929,9 @@ fn Tree::settle_unsettled_layout_now(self : Tree) -> Unit {
   self.cause_at = at
   self.settle_layout_at(at)
   self.cause_at = cause_was
-  mbt_compat::arr_append(self.bindings_due, saved_bindings)
-  mbt_compat::arr_append(self.pulls_marked, saved_pulls)
-  mbt_compat::arr_append(self.after_bindings, saved_after)
+  self.bindings_due.extend(saved_bindings)
+  self.pulls_marked.extend(saved_pulls)
+  self.after_bindings.extend(saved_after)
   if !self.bindings_due.is_empty() || !self.pulls_marked.is_empty() {
     self.due = true
   }
@@ -14326,7 +14326,7 @@ fn Tree::advance_loop(self : Tree, upto : Double) -> Unit {
     }
     if next < 0 {
       // (what came due taken out of it: let go of, not kept in its slots past its end)
-      mbt_compat::arr_release_unused_with(self.timeline, due_gone)
+      ()
       if owed >= 0.0 {
         self.withins_settled()
         self.settle_now(owed)
@@ -14633,7 +14633,7 @@ pub fn Tree::bring_to(self : Tree, at : Double) -> Unit {
 ///|
 /// What was marked done, at the clock's now (Tree::frame, Tree::bring_to).
 fn Tree::brought(self : Tree, upto : Double, via? : Int) -> Unit {
-  let via = match via { Some(__mbt_v) => __mbt_v, None => 0 }
+  let via = via.unwrap_or(0)
 
   let had_unsettled = self.unsettled_at >= 0.0
   // what is due by now done (and the logic at `upto`, nothing due or not: what is said next is of then)
@@ -14896,7 +14896,7 @@ fn Tree::laid_out_inner(self : Tree, upto : Double) -> Unit {
   if self.laid_passes < laid_passes_most && self.laid_waits.length() > 0 {
     let waits = self.laid_waits.copy()
     self.laid_waits.clear()
-    mbt_compat::arr_release_unused_with(self.laid_waits, run_gone)
+    ()
     for f in waits {
       signals::untracked(f)
     }
@@ -15070,8 +15070,8 @@ fn Tree::sizes_told(self : Tree) -> Bool {
   signals::end_batch()
   let asked = ({ let __mbt_sl_75 = self.sized; mbt_compat::array_slice_clamp(__mbt_sl_75, n, __mbt_sl_75.length()) })
   self.sized.clear()
-  mbt_compat::arr_append(self.sized, keep)
-  mbt_compat::arr_append(self.sized, asked)
+  self.sized.extend(keep)
+  self.sized.extend(asked)
   told.v
 }
 
@@ -15426,7 +15426,7 @@ fn Tree::soft_min_applied(self : Tree, at : Int) -> Unit {
   (p >= 0 && self.nodes[p].motion.scroll_across) ||
   !(st.width_kind() == flex::LEN_AUTO || (st.grow > 0.0 && st.min_held()))
   let soft = if ineligible {
-    mbt_compat::double_nan()
+    Double::from_bits(0x7ff8000000000000L)
   } else if (n.look.words != "" || !n.look.extra_part.runs.is_empty()) &&
   !n.look.words_look.wrap &&
   n.flex.children.length() == 0 {
@@ -15456,7 +15456,7 @@ fn Tree::soft_min_applied(self : Tree, at : Int) -> Unit {
       -1.0
     }
   } else {
-    mbt_compat::double_nan()
+    Double::from_bits(0x7ff8000000000000L)
   }
   let was = st.soft_min
   if !(was == soft || (was != was && soft != soft)) {
@@ -16173,7 +16173,7 @@ fn Tree::layer_path(self : Tree, at : Int) -> Option[Array[Int]] {
     i = p
   }
   path.push(rank)
-  mbt_compat::arr_rev_in_place(path)
+  path.reverse()
   Some(path)
 }
 
@@ -16244,9 +16244,9 @@ pub fn Tree::take_scrolled_nodes(self : Tree) -> Array[NodeId] {
 /// is drawn of each no longer what it was (Tree::drawn_rev). And what is read out of it marked so (Tree::said_marked):
 /// where it is alone (`words` false: moved or faded), else its words or what it holds too.
 fn Tree::touched(self : Tree, at : Int, words? : Bool, state? : Bool, kids? : Bool) -> Unit {
-  let words = match words { Some(__mbt_v) => __mbt_v, None => true }
-  let state = match state { Some(__mbt_v) => __mbt_v, None => false }
-  let kids = match kids { Some(__mbt_v) => __mbt_v, None => false }
+  let words = words.unwrap_or(true)
+  let state = state.unwrap_or(false)
+  let kids = kids.unwrap_or(false)
 
   self.marked_up(at, true, words, state, kids, false)
 }
@@ -16258,10 +16258,10 @@ fn Tree::touched(self : Tree, at : Int, words? : Bool, state? : Bool, kids? : Bo
 /// out in the nearest of those that is read out (or the root): it come, gone, hidden or shown; `holds` the same of what
 /// `at` holds (one let go of, moved among them), from `at` itself.
 fn Tree::said_marked(self : Tree, at : Int, words? : Bool, state? : Bool, kids? : Bool, holds? : Bool) -> Unit {
-  let words = match words { Some(__mbt_v) => __mbt_v, None => true }
-  let state = match state { Some(__mbt_v) => __mbt_v, None => false }
-  let kids = match kids { Some(__mbt_v) => __mbt_v, None => false }
-  let holds = match holds { Some(__mbt_v) => __mbt_v, None => false }
+  let words = words.unwrap_or(true)
+  let state = state.unwrap_or(false)
+  let kids = kids.unwrap_or(false)
+  let holds = holds.unwrap_or(false)
 
   self.marked_up(at, false, words, state, kids, holds)
 }
@@ -16427,7 +16427,7 @@ pub fn Tree::each_drawn(self : Tree, f : (Content, Double, Double, Double) -> Un
 /// `inputs_only`: what holds nothing that takes a finger or the pointer some way passed over whole (Node's `inputs_in`),
 /// for what finds what takes a point.
 pub fn Tree::each_drawn_scaled(self : Tree, f : (Content, Double, Double, Double, Double) -> Unit, inputs_only? : Bool) -> Unit {
-  let inputs_only = match inputs_only { Some(__mbt_v) => __mbt_v, None => false }
+  let inputs_only = inputs_only.unwrap_or(false)
 
   self.each_drawn_in_order(fn(_, _, c, x, y, a, s, _, _) {
     f(c, x, y, a, s)
@@ -16455,7 +16455,7 @@ pub fn Tree::each_drawn_laid(self : Tree, f : (Content, Double, Double, Double, 
 /// neither that nor the order nor whether any node draws anything of its own (its content's `draws_any`, all `draws`
 /// reads of a content where it says one) changed, not asked again each walk.
 pub fn Tree::each_drawn_laid_or_past(self : Tree, f : (Content, Double, Double, Double, Double, Double, Double) -> Bool, draws? : (Content) -> Bool, offsets? : (Content) -> Bool, draws_rev? : Int) -> Unit {
-  let draws_rev = match draws_rev { Some(__mbt_v) => __mbt_v, None => -1 }
+  let draws_rev = draws_rev.unwrap_or(-1)
 
   self.each_drawn_in_order(fn(_, _, c, x, y, a, s, ux, uy) { f(c, x, y, a, s, ux, uy) }, drawing?=draws, offsets?=offsets, drawing_rev=draws_rev)
 }
@@ -16468,9 +16468,9 @@ pub fn Tree::each_drawn_laid_or_past(self : Tree, f : (Content, Double, Double, 
 // `point`: what a node bounding input (View::bounds_input) holds passed over where the point is outside it, none of it
 // found there (Tree::input_bounds), on the walk without flights
 fn Tree::each_drawn_in_order(self : Tree, f : (Int, Int, Content, Double, Double, Double, Double, Double, Double) -> Bool, drawing? : (Content) -> Bool, offsets? : (Content) -> Bool, drawing_rev? : Int, inputs_only? : Bool, want_flags? : Bool, wheels? : Bool, point? : (Double, Double), draws_at? : (Int, Int, Bool) -> Bool, offsets_at? : (Int, Int) -> Bool, skip_at? : (Int, Int, Int, Int, Double, Double, Double, Double, Double, Double) -> Bool, admit~ : Bool = false) -> Unit {
-  let drawing_rev = match drawing_rev { Some(__mbt_v) => __mbt_v, None => -1 }
-  let inputs_only = match inputs_only { Some(__mbt_v) => __mbt_v, None => false }
-  let want_flags = match want_flags { Some(__mbt_v) => __mbt_v, None => false }
+  let drawing_rev = drawing_rev.unwrap_or(-1)
+  let inputs_only = inputs_only.unwrap_or(false)
+  let want_flags = want_flags.unwrap_or(false)
   let (wmarks, wepoch) = match wheels {
     Some(true) if inputs_only => self.wheel_marks_now()
     _ => (empty_paint_bits, -1)
@@ -17072,7 +17072,7 @@ pub fn Tree::drawn_one(self : Tree, id : NodeId) -> Option[(Content, Double, Dou
   let g = self.pixel_grid
   let mut rows_kids = false
   let mut row_put = 0.0
-  let mut cut_y = mbt_compat::double_neg_inf()
+  let mut cut_y = Double::from_bits(0xfff0000000000000UL.reinterpret_as_int64())
   let mut x = 0.0
   let mut y = 0.0
   let mut a = 1.0
@@ -17131,10 +17131,10 @@ pub fn Tree::drawn_one(self : Tree, id : NodeId) -> Option[(Content, Double, Dou
         ny = row_on_grid(ny, self.rows_grid)
         ly = row_on_grid(ly, self.rows_grid)
         row_put = ny - was - n.life.near_rest
-        cut_y = mbt_compat::double_neg_inf()
+        cut_y = Double::from_bits(0xfff0000000000000UL.reinterpret_as_int64())
       } else if rows_kids {
         row_put = 0.0
-        cut_y = mbt_compat::double_neg_inf()
+        cut_y = Double::from_bits(0xfff0000000000000UL.reinterpret_as_int64())
       } else {
         let fi = n.motion.flip_in
         if fi.2 != 1.0 || (fi.1 > 0.0 && self.grown_cut_at(self.order[path[k]]) > 0.0) {
@@ -17655,7 +17655,7 @@ pub fn Tree::holds_in_order(self : Tree, outer : NodeId, inner : NodeId) -> Bool
 ///|
 /// Node `id` unfolded where the window draws it, where it lives and has been placed.
 pub fn Tree::drawn_of(self : Tree, id : NodeId, drawn? : Bool) -> Option[Drawn] {
-  let drawn = match drawn { Some(__mbt_v) => __mbt_v, None => false }
+  let drawn = drawn.unwrap_or(false)
 
   if id.at < 0 || id.at >= self.nodes.length() {
     return Option::None
@@ -17684,8 +17684,8 @@ pub fn Tree::drawn_place(self : Tree, id : NodeId) -> Option[(Double, Double, Do
 /// composed from the window down as each_drawn_scaled composes it (a slot adds nothing of its own). The one way the
 /// window's terms and a node's are told apart: where it is drawn, where it takes a finger, where it is read out.
 fn Tree::projected(self : Tree, at : Int, drawn? : Bool, for_beside? : Bool) -> (Double, Double, Double, Double) {
-  let drawn = match drawn { Some(__mbt_v) => __mbt_v, None => false }
-  let for_beside = match for_beside { Some(__mbt_v) => __mbt_v, None => false }
+  let drawn = drawn.unwrap_or(false)
+  let for_beside = for_beside.unwrap_or(false)
 
   // the chain kept on the tree's stack (PerfAux's `projected_buf`) from `base` to `top`, nothing made: a call
   // made inside this one (what a column's offset or a flight reads) pushes above `top` and cuts back to it, as this one
@@ -17871,7 +17871,7 @@ pub fn Tree::on_modals(self : Tree, f : () -> Unit) -> Unit {
 /// off and drawn in order), made by `make` as any node is (its size, its place; by default
 /// the room its holder leaves it).
 pub fn View::hosted(self : View, make? : (View) -> Unit) -> View {
-  let make = match make { Some(__mbt_v) => __mbt_v, None => fn(v) { v.grow(Live::Is(1.0)) |> ignore } }
+  let make = match make { Some(v) => v, None => fn(v) { v.grow(Live::Is(1.0)) |> ignore } }
 
   let tree = self.tree
   // supply upstream #callsite(autofill(loc)) value (mbt2pion dot_needs_loc omits
@@ -18022,7 +18022,7 @@ pub fn Tree::taken_over(self : Tree, id : NodeId) -> Array[(Double, Double, Doub
       return
     }
     match self.areas_of(n, cx, cy, c.w, c.h, s) {
-      FingerAreas::InWindow(rs) => mbt_compat::arr_append(out, rs)
+      FingerAreas::InWindow(rs) => out.extend(rs)
       FingerAreas::AsItHosts => ()
     }
   })
@@ -18100,7 +18100,7 @@ pub fn Tree::target_at(self : Tree, x : Double, y : Double) -> Target {
 /// is, nor said to take none), and takes it where it is in its own terms (View::takes, read `tracked` or not, as of
 /// `at`).
 fn Tree::finger_on(self : Tree, c : Content, cx : Double, cy : Double, s : Double, x : Double, y : Double, at : Double, tracked~ : Bool, wheel? : Bool) -> Bool {
-  let wheel = match wheel { Some(__mbt_v) => __mbt_v, None => false }
+  let wheel = wheel.unwrap_or(false)
 
   // where it is drawn asked first, in a few comparisons: whether it takes the point at all is asked only of
   // what is under it (that walks up what holds it; what it reads makes no answer of the walk's, it being false here)
@@ -18665,7 +18665,7 @@ pub fn Tree::run_press_at(self : Tree, id : NodeId, at : Double, place? : (Doubl
 /// by watching it frame by frame. Not `at_start`: as of its changes alone, not as it is when said (a state's turning,
 /// not its holding). The node's: done no more once it is let go.
 pub fn View::reacts[T : Eq](self : View, read : () -> T, f : (T) -> Unit, at_start? : Bool) -> Unit {
-  let at_start = match at_start { Some(__mbt_v) => __mbt_v, None => true }
+  let at_start = at_start.unwrap_or(true)
 
   // (made, and done each time, owned by the node's scope: what it makes let go with the node, its watch none of what
   // was running as it was said, whose running again would let it go)
@@ -18689,7 +18689,7 @@ pub fn View::reacts[T : Eq](self : View, read : () -> T, f : (T) -> Unit, at_sta
 /// host while a page is covered in a navigation stack, whereas data subscriptions stay warm while covered.
 
 pub fn View::at_moment(self : View, when : Double, f : () -> Unit, later? : Bool, loc~ : String = "") -> () -> Unit {
-  let later = match later { Some(__mbt_v) => __mbt_v, None => false }
+  let later = later.unwrap_or(false)
 
   guard self.live() is Some(_) else { return fn() { } }
   let live = mbt_compat::ref_new(true)
@@ -18727,8 +18727,8 @@ pub fn View::at_moment(self : View, when : Double, f : () -> Unit, later? : Bool
 /// while a page is covered in a navigation stack, whereas data subscriptions stay warm while covered.
 
 pub fn View::at_moment_active(self : View, when : Double, f : () -> Unit, later? : Bool, while_covered? : Bool, loc~ : String = "") -> () -> Unit {
-  let later = match later { Some(__mbt_v) => __mbt_v, None => false }
-  let while_covered = match while_covered { Some(__mbt_v) => __mbt_v, None => true }
+  let later = later.unwrap_or(false)
+  let while_covered = while_covered.unwrap_or(true)
 
   guard self.live() is Some(_) else { return fn() { } }
   let tree = self.tree
@@ -18812,8 +18812,8 @@ pub fn View::at_moment_active(self : View, when : Double, f : () -> Unit, later?
 /// while asleep (`run_on_wake=true`), and never reschedules if `f` parks or disposes `self`.
 
 pub fn View::while_active_every(self : View, ms : Double, f : () -> Unit, later? : Bool, run_on_wake? : Bool, loc~ : String = "") -> View {
-  let later = match later { Some(__mbt_v) => __mbt_v, None => true }
-  let run_on_wake = match run_on_wake { Some(__mbt_v) => __mbt_v, None => true }
+  let later = later.unwrap_or(true)
+  let run_on_wake = run_on_wake.unwrap_or(true)
 
   guard self.alive() && ms > 0.0 else { return self }
   let first_enter = mbt_compat::ref_new(true)
@@ -18851,7 +18851,7 @@ pub fn View::while_active_every(self : View, ms : Double, f : () -> Unit, later?
 /// time what is shown does not wait for, as View::at_moment's). Let go with the node: its end taken off the timeline,
 /// told no more.
 pub fn View::holds_for(self : View, ms : Double, later? : Bool) -> (() -> Unit, () -> Bool) {
-  let later = match later { Some(__mbt_v) => __mbt_v, None => false }
+  let later = later.unwrap_or(false)
 
   let h : Hold = Hold::{ ms: ms, on: signals::signal(false, same=fn(a, b) { a == b }), until: -1.0, live: mbt_compat::ref_new(true), later: later }
   let tree = self.tree
@@ -18883,7 +18883,7 @@ pub fn View::holds_for(self : View, ms : Double, later? : Bool) -> (() -> Unit, 
 /// `View::press_shown()` for visual press feedback (delayed in scrollers unless `immediate=true`, e.g. handed-off
 /// holds from `Tree::hand_on`).
 fn Tree::held_to(self : Tree, h : Option[NodeId], immediate? : Bool) -> Unit {
-  let immediate = match immediate { Some(__mbt_v) => __mbt_v, None => false }
+  let immediate = immediate.unwrap_or(false)
 
   let was = self.held
   self.held = h
@@ -19313,7 +19313,7 @@ fn Tree::withins_told(self : Tree) -> Bool {
     }
     self.withins_at.clear()
   }
-  mbt_compat::arr_append(self.withins_at, keep)
+  self.withins_at.extend(keep)
   changed
 }
 
@@ -19371,7 +19371,7 @@ fn has_at_gen(xs : Array[Int], at : Int, gen : Int) -> Bool {
 /// shadow that ancestor's right edge while the pointer is off the horizontal scroller's foot. Told as the pointer
 /// moves, as the frame places what changed, and as what is drawn or found there changes otherwise.
 pub fn View::bar_near(self : View, near : Double, across? : Bool) -> Bool {
-  let across = match across { Some(__mbt_v) => __mbt_v, None => false }
+  let across = across.unwrap_or(false)
 
   guard self.live() is Some(n) else { return false }
   // (said anew, none where it has no bar now (nothing to scroll: 0): which one the pointer is along told anew too)
@@ -19520,7 +19520,7 @@ fn Tree::bars_near_told(self : Tree) -> Bool {
     }
     self.bar_cols.clear()
   }
-  mbt_compat::arr_append(self.bar_cols, keep)
+  self.bar_cols.extend(keep)
   changed
 }
 
@@ -19732,7 +19732,7 @@ pub fn Tree::visual_ranks(self : Tree, ids : Array[NodeId]) -> Array[Int] {
         }
         if ok {
           path.push(rr)
-          mbt_compat::arr_rev_in_place(path)
+          path.reverse()
           paths[i] = Some(path)
           attached.push(i)
         }
@@ -19823,7 +19823,7 @@ fn Tree::hits_bump(self : Tree) -> Unit {
 /// out, a glide, a Way read as it goes): what is under it worked out again then, a moment of the timeline, once for each
 /// moment, whatever frames are drawn; where another said ends later, at that one instead (once all of it is at rest).
 pub fn Tree::hand_at_end(self : Tree, at : Double) -> Unit {
-  if !(at > self.logic) || !(at > self.hand_ends_done) || at == mbt_compat::double_inf() || mbt_compat::ordered_set_contains_mapkey(self.hand_ends, at) {
+  if !(at > self.logic) || !(at > self.hand_ends_done) || at == Double::from_bits(0x7ff0000000000000L) || mbt_compat::ordered_set_contains_mapkey(self.hand_ends, at) {
     return
   }
   self.hand_ends.insert(at)
@@ -20017,7 +20017,7 @@ fn Tree::old_waits_run(self : Tree, settled : Bool) -> Unit {
   }
   let waits = self.old_built_waits.copy()
   self.old_built_waits.clear()
-  mbt_compat::arr_release_unused_with(self.old_built_waits, waits_gone)
+  ()
   for w in waits {
     w(settled)
   }

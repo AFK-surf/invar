@@ -31,14 +31,14 @@ let snapshot_next_id : mbt_compat::Ref[Int] = mbt_compat::ref_new(1048576)
 let snapshot_warn_threshold : Int = 8
 
 fn is_snapshot_src(src : String) -> Bool {
-  mbt_compat::str_has_prefix(src, snapshot_src_prefix) || is_shader_target_src(src)
+  src.starts_with(snapshot_src_prefix) || is_shader_target_src(src)
 }
 
 fn snapshot_entry(src : String) -> Option[ImageEntry] {
   if is_shader_target_src(src) {
     return shader_target_entry(src)
   }
-  if !mbt_compat::str_has_prefix(src, snapshot_src_prefix) {
+  if !src.starts_with(snapshot_src_prefix) {
     return Option::None
   }
   snapshot_entries.get(src)
@@ -339,12 +339,12 @@ fn snapshot_paint_tree_to_layer(
   c.inst = saved_inst
   c.ninst = saved_ninst
   ride_spans.clear()
-  mbt_compat::arr_append(ride_spans, saved_spans)
+  ride_spans.extend(saved_spans)
   c.segs_cut(0)
   c.segs_append_fixed(saved_segs, saved_segs_n)
-  mbt_compat::arr_append(seg_runs, saved_runs)
+  seg_runs.extend(saved_runs)
   dr.tops.clear()
-  mbt_compat::arr_append(dr.tops, saved_tops)
+  dr.tops.extend(saved_tops)
   c.scale = saved_scale
   words_zoom.v = saved_words_zoom
   shooting.v = saved_shooting

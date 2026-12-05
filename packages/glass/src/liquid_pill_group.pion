@@ -68,7 +68,7 @@ pub fn in_liquid_pill(child : view::View) -> Bool {
 ///|
 /// Theme-adaptive press overlay ink for controls inside a liquid glass pill group.
 pub fn liquid_pill_press_ink(solid? : Bool) -> Int64 {
-  let solid = match solid { Some(__mbt_v) => __mbt_v, None => false }
+  let solid = solid.unwrap_or(false)
 
   liquid_press_ink(solid=solid)
 }
@@ -155,14 +155,14 @@ pub fn bind_pill_press_by(child : view::View, down : () -> Bool) -> Unit {
 /// private SDF layer fusion and in-place popover morphing.
 
 pub fn liquid_pill_group_node(parent : view::View, body : (view::View) -> Unit, height? : Double, pad? : Double, pad_y? : Double, gap? : Double, direction? : PillDirection, sharing? : Bool, solid? : () -> Int64, tint? : () -> Int64, shadow? : () -> (Double, Double, Int64), solid_edge? : () -> (Double, Int64), floating? : Bool, popover? : Bool, adaptive? : Bool, loc~ : String = "") -> view::View {
-  let height = match height { Some(__mbt_v) => __mbt_v, None => 40.0 }
-  let pad = match pad { Some(__mbt_v) => __mbt_v, None => 3.0 }
-  let gap = match gap { Some(__mbt_v) => __mbt_v, None => 2.0 }
-  let direction = match direction { Some(__mbt_v) => __mbt_v, None => PillDirection::Horizontal }
-  let sharing = match sharing { Some(__mbt_v) => __mbt_v, None => true }
-  let floating = match floating { Some(__mbt_v) => __mbt_v, None => false }
-  let popover = match popover { Some(__mbt_v) => __mbt_v, None => false }
-  let adaptive = match adaptive { Some(__mbt_v) => __mbt_v, None => false }
+  let height = height.unwrap_or(40.0)
+  let pad = pad.unwrap_or(3.0)
+  let gap = gap.unwrap_or(2.0)
+  let direction = match direction { Some(v) => v, None => PillDirection::Horizontal }
+  let sharing = sharing.unwrap_or(true)
+  let floating = floating.unwrap_or(false)
+  let popover = popover.unwrap_or(false)
+  let adaptive = adaptive.unwrap_or(false)
 
   parent.box(made_for=loc, fn(g) {
     let r = height / 2.0

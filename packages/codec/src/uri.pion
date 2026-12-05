@@ -11,7 +11,7 @@ pub fn encode_uri_component(s : String) -> String {
   let bytes = mbt_compat::utf8_encode(s)
   { let __mbt_b_9 = bytes; let mut __mbt_bi_9 = 0; while __mbt_bi_9 < __mbt_b_9.length() { let __mbt_bk_9 = __mbt_bi_9; __mbt_bi_9 = __mbt_bi_9 + 1; let b = __mbt_b_9[__mbt_bk_9];
     let x = b.to_int()
-    let ch = mbt_compat::int_unsafe_to_char(x)
+    let ch = x.unsafe_to_char()
     if (x >= 0x30 && x <= 0x39) ||
     (x >= 0x41 && x <= 0x5A) ||
     (x >= 0x61 && x <= 0x7A) ||

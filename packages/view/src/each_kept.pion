@@ -42,7 +42,7 @@ fn NestedPool::new(slot : View) -> NestedPool {
         r()
       }
       bucket.clear()
-      mbt_compat::arr_shrink_to_fit(bucket)
+      let _ = bucket
     }
   })
   pool
@@ -158,7 +158,7 @@ fn each_kept_flush_wakes(wakes_ref : Array[() -> Unit]) -> Unit {
   if !wakes_ref.is_empty() {
     let wakes = wakes_ref.copy()
     wakes_ref.clear()
-    mbt_compat::arr_release_unused_with(wakes_ref, run_gone)
+    ()
     for w in wakes {
       w()
     }

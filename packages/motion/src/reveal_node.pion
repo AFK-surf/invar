@@ -17,7 +17,7 @@ import "view"
 /// room's node. `deferred`: what `make` makes is made only as it first opens (what it holds asks for what it shows as it
 /// is made: none of it asked while it is shut), kept from then.
 pub fn reveal_node(parent : view::View, open : () -> Bool, make : (view::View) -> Unit, deferred? : Bool) -> view::View {
-  let deferred = match deferred { Some(__mbt_v) => __mbt_v, None => false }
+  let deferred = deferred.unwrap_or(false)
 
   let way = NodeWay::new(if signals::untracked(open) { 1.0 } else { 0.0 })
   let made = signals::signal(!deferred || signals::untracked(open), same=fn(a, b) { a == b })
@@ -96,10 +96,10 @@ pub fn reveal_node(parent : view::View, open : () -> Bool, make : (view::View) -
 /// `View::moved_by` (zero Flex relayout), fading out after `wait_after_ms` (default 800 ms) over `wait_out_ms`
 /// (default 300 ms). Unmounts its strips automatically once complete so zero animation overhead remains at rest.
 pub fn curtain_reveal(parent : view::View, active : () -> Bool, color : () -> Int64, duration_ms? : Double, wait_after_ms? : Double, wait_out_ms? : Double, steps? : Int) -> Unit {
-  let duration_ms = match duration_ms { Some(__mbt_v) => __mbt_v, None => 1100.0 }
-  let wait_after_ms = match wait_after_ms { Some(__mbt_v) => __mbt_v, None => 800.0 }
-  let wait_out_ms = match wait_out_ms { Some(__mbt_v) => __mbt_v, None => 300.0 }
-  let steps = match steps { Some(__mbt_v) => __mbt_v, None => 16 }
+  let duration_ms = duration_ms.unwrap_or(1100.0)
+  let wait_after_ms = wait_after_ms.unwrap_or(800.0)
+  let wait_out_ms = wait_out_ms.unwrap_or(300.0)
+  let steps = steps.unwrap_or(16)
 
   let n_steps = if steps > 0 { steps } else { 1 }
   let steps_d = n_steps.to_double()

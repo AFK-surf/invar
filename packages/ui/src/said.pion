@@ -352,7 +352,7 @@ fn mouse_drags_cut(c : Ctx, len : Int) -> Unit {
 ///|
 fn BoolsTaken::said_again(self : BoolsTaken, c : Ctx, _m : Moved) -> Unit {
   ignore(c)
-  mbt_compat::arr_append(desk.next_mouse_drags, self.all)
+  desk.next_mouse_drags.extend(self.all)
 }
 
 ///|
@@ -387,7 +387,7 @@ fn tells_cut(c : Ctx, len : Int) -> Unit {
 
 ///|
 fn TellsTaken::said_again(self : TellsTaken, c : Ctx, _m : Moved) -> Unit {
-  mbt_compat::arr_append(c.tells, self.all)
+  c.tells.extend(self.all)
 }
 
 ///|

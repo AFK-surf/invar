@@ -130,9 +130,9 @@ fn OverlayStack::bring_to_top(self : OverlayStack, id : view::NodeId) -> Unit {
 ///|
 /// Register `v` on its tree's `OverlayStack` (above all currently mounted layers) and unregister it on `View::owns`.
 fn overlay_join(v : view::View, on_dismiss : (OverlayDismiss) -> Unit, inert : () -> Bool, escape : Bool, outside : Bool, anchor : Option[view::View], modal? : Bool, before_dismiss? : (OverlayDismiss) -> Bool, keeps? : () -> Array[view::View]) -> (OverlayStack, OverlayEntry) {
-  let modal = match modal { Some(__mbt_v) => __mbt_v, None => false }
-  let before_dismiss = match before_dismiss { Some(__mbt_v) => __mbt_v, None => fn(_) { false } }
-  let keeps = match keeps { Some(__mbt_v) => __mbt_v, None => fn() { [] } }
+  let modal = modal.unwrap_or(false)
+  let before_dismiss = match before_dismiss { Some(v) => v, None => fn(_) { false } }
+  let keeps = match keeps { Some(v) => v, None => fn() { [] } }
 
   let stack = overlay_stack(v.tree)
   let off = fn() { inert() || v.leaving() }
@@ -333,15 +333,15 @@ pub fn overlays_open(tree : view::Tree) -> Int {
 /// Its caller makes it while it shows (View::show). The node.
 
 pub fn overlay(parent : view::View, on_dismiss : (OverlayDismiss) -> Unit, look : (view::View, Overlay) -> Unit, modal? : Bool, dismiss_on_escape? : Bool, dismiss_on_outside? : Bool, inert? : () -> Bool, anchor? : view::View, auto_focus? : Bool, return_focus? : Bool, label? : () -> String, before_dismiss? : (OverlayDismiss) -> Bool, keeps? : () -> Array[view::View], leaves_typing? : Bool, held_back_goes_on? : Bool, first_takes? : (view::Said) -> Bool, initial_focus? : view::View, in_node? : Bool, made_for? : String, loc~ : String = "") -> view::View {
-  let modal = match modal { Some(__mbt_v) => __mbt_v, None => false }
-  let dismiss_on_escape = match dismiss_on_escape { Some(__mbt_v) => __mbt_v, None => true }
-  let dismiss_on_outside = match dismiss_on_outside { Some(__mbt_v) => __mbt_v, None => true }
-  let inert = match inert { Some(__mbt_v) => __mbt_v, None => fn() { false } }
-  let auto_focus = match auto_focus { Some(__mbt_v) => __mbt_v, None => modal }
-  let return_focus = match return_focus { Some(__mbt_v) => __mbt_v, None => true }
-  let leaves_typing = match leaves_typing { Some(__mbt_v) => __mbt_v, None => false }
-  let held_back_goes_on = match held_back_goes_on { Some(__mbt_v) => __mbt_v, None => false }
-  let in_node = match in_node { Some(__mbt_v) => __mbt_v, None => false }
+  let modal = modal.unwrap_or(false)
+  let dismiss_on_escape = dismiss_on_escape.unwrap_or(true)
+  let dismiss_on_outside = dismiss_on_outside.unwrap_or(true)
+  let inert = match inert { Some(v) => v, None => fn() { false } }
+  let auto_focus = match auto_focus { Some(v) => v, None => modal }
+  let return_focus = return_focus.unwrap_or(true)
+  let leaves_typing = leaves_typing.unwrap_or(false)
+  let held_back_goes_on = held_back_goes_on.unwrap_or(false)
+  let in_node = in_node.unwrap_or(false)
 
   let setup = fn(v : view::View) {
     let (stack, entry) = overlay_join(v, on_dismiss, inert, dismiss_on_escape, dismiss_on_outside, anchor, modal=modal, before_dismiss?=before_dismiss, keeps?=keeps)

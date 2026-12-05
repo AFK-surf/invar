@@ -171,14 +171,14 @@ pub fn RadioItem::press(self : RadioItem) -> Unit {
 /// or inside `View::each`). The group's node.
 
 pub fn radio_group[K : Eq](parent : view::View, label : () -> String, chosen : () -> K, choose : (K) -> Unit, look : (view::View, RadioGroup[K]) -> Unit, kind? : GroupKind, axis? : GroupAxis, rtl? : Bool, shown? : () -> Bool, selected? : Bool, in_node? : Bool, disabled? : () -> Bool, manual? : Bool, made_for? : String, loc~ : String = "") -> view::View {
-  let kind = match kind { Some(__mbt_v) => __mbt_v, None => GroupKind::Radio }
-  let axis = match axis { Some(__mbt_v) => __mbt_v, None => GroupAxis::Horizontal }
-  let rtl = match rtl { Some(__mbt_v) => __mbt_v, None => false }
-  let shown = match shown { Some(__mbt_v) => __mbt_v, None => fn() { true } }
-  let selected = match selected { Some(__mbt_v) => __mbt_v, None => false }
-  let in_node = match in_node { Some(__mbt_v) => __mbt_v, None => false }
-  let disabled = match disabled { Some(__mbt_v) => __mbt_v, None => fn() { false } }
-  let manual = match manual { Some(__mbt_v) => __mbt_v, None => false }
+  let kind = match kind { Some(v) => v, None => GroupKind::Radio }
+  let axis = match axis { Some(v) => v, None => GroupAxis::Horizontal }
+  let rtl = rtl.unwrap_or(false)
+  let shown = match shown { Some(v) => v, None => fn() { true } }
+  let selected = selected.unwrap_or(false)
+  let in_node = in_node.unwrap_or(false)
+  let disabled = match disabled { Some(v) => v, None => fn() { false } }
+  let manual = manual.unwrap_or(false)
 
   let setup = fn(v : view::View) {
     let items : Array[GroupEntry[K]] = []
@@ -335,10 +335,10 @@ fn RadioGroup::hand_on[K : Eq](self : RadioGroup[K]) -> Unit {
 /// is and no node more, as `radio_group`'s and a menu's items are. Its node.
 
 pub fn RadioGroup::item[K : Eq](self : RadioGroup[K], parent : view::View, key : () -> K, label : () -> String, look : (view::View, RadioItem) -> Unit, disabled? : () -> Bool, space_only? : Bool, slop? : Double, slide? : (Double, (Option[view::Drag]) -> Option[K]), on_close? : () -> Unit, closes? : () -> Bool, in_node? : Bool, made_for? : String, loc~ : String = "") -> view::View {
-  let disabled = match disabled { Some(__mbt_v) => __mbt_v, None => fn() { false } }
-  let space_only = match space_only { Some(__mbt_v) => __mbt_v, None => false }
-  let closes = match closes { Some(__mbt_v) => __mbt_v, None => fn() { true } }
-  let in_node = match in_node { Some(__mbt_v) => __mbt_v, None => false }
+  let disabled = match disabled { Some(v) => v, None => fn() { false } }
+  let space_only = space_only.unwrap_or(false)
+  let closes = match closes { Some(v) => v, None => fn() { true } }
+  let in_node = in_node.unwrap_or(false)
 
   let setup = fn(v : view::View) {
     let off = fn() { (self.off)() || disabled() }

@@ -13,7 +13,7 @@ import "view"
 ///|
 /// The finger's spring: `ratio=0.5` for position bounce, `ratio=1.0` for critically damped press glow.
 fn highlight_spring(threshold : Double, ratio? : Double) -> motion::Spec {
-  let ratio = match ratio { Some(__mbt_v) => __mbt_v, None => 0.5 }
+  let ratio = ratio.unwrap_or(0.5)
 
   motion::spring(ratio=ratio, stiffness=300.0, threshold=threshold) // det-ok(motion-spring): InteractiveHighlight.kt (0.5 pos, 1.0 critically damped press)
 }

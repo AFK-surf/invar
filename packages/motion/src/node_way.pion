@@ -92,7 +92,7 @@ pub fn NodeWay::go(self : NodeWay, n : view::View, to : Double, spec : Spec, vel
 /// moment of `n`'s.
 
 pub fn NodeWay::go_ms(self : NodeWay, n : view::View, to : Double, ms : Double, ease? : ui::Ease, loc~ : String = "") -> Unit {
-  let ease = match ease { Some(__mbt_v) => __mbt_v, None => .Out }
+  let ease = match ease { Some(v) => v, None => .Out }
 
   self.go(n, to, tween(ms, ease=ease), loc=loc)
 }

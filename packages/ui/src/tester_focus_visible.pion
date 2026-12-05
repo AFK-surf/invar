@@ -1,5 +1,3 @@
-import "mbt_compat"
-
 // Every live Tab stop of the window's tree (Tree::focus_order) shows where the keyboard's focus has come: by a
 // concentric outer ring (View::focus_ring, View::focus_ring_theme) or a look reading View::focus_shown (a roving
 // picker's bar, a switch's track, an edge's handle). A button or row that lights only under the pointer leaves a

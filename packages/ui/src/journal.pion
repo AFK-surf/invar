@@ -257,7 +257,7 @@ fn journal_is_away() -> Bool {
 
 ///|
 fn journal_maybe_roll_summary(seal : Seal, at : Double, away? : Bool) -> Unit {
-  let away = match away { Some(__mbt_v) => __mbt_v, None => false }
+  let away = away.unwrap_or(false)
 
   if !away &&
   !journal_away.v &&
@@ -587,11 +587,11 @@ fn journal_take_notes() -> Array[(String, Double)] {
 /// event, what follows a frame). When `wall >= 4.0ms` and `cpu_ms >= 0.0`, attaches `("cpu", round_tenth(cpu_ms))`
 /// to `Worked.notes` (bypassing `journal_floor_ms` so OS preemption like wall=53.7ms, cpu=0.3ms is preserved).
 fn journal_work(what : Done, start : Double, end : Double, cpu_ms? : Double, late_ms? : Double, gpu_ms? : Double, gpu_dropped? : Int, taken_notes? : Option[Array[(String, Double)]]) -> Unit {
-  let cpu_ms = match cpu_ms { Some(__mbt_v) => __mbt_v, None => -1.0 }
-  let late_ms = match late_ms { Some(__mbt_v) => __mbt_v, None => -1.0 }
-  let gpu_ms = match gpu_ms { Some(__mbt_v) => __mbt_v, None => -1.0 }
-  let gpu_dropped = match gpu_dropped { Some(__mbt_v) => __mbt_v, None => 0 }
-  let taken_notes = match taken_notes { Some(__mbt_v) => __mbt_v, None => Option::None }
+  let cpu_ms = cpu_ms.unwrap_or(-1.0)
+  let late_ms = late_ms.unwrap_or(-1.0)
+  let gpu_ms = gpu_ms.unwrap_or(-1.0)
+  let gpu_dropped = gpu_dropped.unwrap_or(0)
+  let taken_notes = match taken_notes { Some(v) => v, None => Option::None }
 
   let wall_ms = end - start
   if !journal_is_away() {
@@ -661,10 +661,10 @@ fn journal_cpu_delta(c0 : Double, c1 : Double) -> Double {
 /// Reports a single slow piece from an off-screen/hidden window frame while another window of the process is visible,
 /// without mutating the shared foreground open interval (`journal_at[1]`, `journal_dirty_at`, `journal_counts`, `shown_counts`).
 fn journal_report_offscreen_piece(what : Done, start : Double, end : Double, cpu_ms? : Double, gpu_ms? : Double, gpu_dropped? : Int, taken_notes? : Option[Array[(String, Double)]]) -> Unit {
-  let cpu_ms = match cpu_ms { Some(__mbt_v) => __mbt_v, None => -1.0 }
-  let gpu_ms = match gpu_ms { Some(__mbt_v) => __mbt_v, None => -1.0 }
-  let gpu_dropped = match gpu_dropped { Some(__mbt_v) => __mbt_v, None => 0 }
-  let taken_notes = match taken_notes { Some(__mbt_v) => __mbt_v, None => Option::None }
+  let cpu_ms = cpu_ms.unwrap_or(-1.0)
+  let gpu_ms = gpu_ms.unwrap_or(-1.0)
+  let gpu_dropped = gpu_dropped.unwrap_or(0)
+  let taken_notes = match taken_notes { Some(v) => v, None => Option::None }
 
   let wall_ms = end - start
   let notes : Array[(String, Double)] = match taken_notes {
@@ -722,7 +722,7 @@ fn journal_report_offscreen_piece(what : Done, start : Double, end : Double, cpu
 /// An event from outside, the outermost, handled from `start` to now: kept, and where it left no frame asked for, the
 /// interval closed (idle; hidden where it hid the app).
 fn journal_event(what : String, start : Double, c0? : Double) -> Unit {
-  let c0 = match c0 { Some(__mbt_v) => __mbt_v, None => -1.0 }
+  let c0 = c0.unwrap_or(-1.0)
 
   let end = work_now()
   let c1 = work_thread_cpu()
@@ -753,10 +753,10 @@ fn journal_event(what : String, start : Double, c0? : Double) -> Unit {
 /// A frame's work from `tw` (its tree brought) and its own from `t0`, presented from `t3` to `t4`: kept, and the
 /// interval closed by it.
 fn journal_frame(c : Ctx, tw : Double, t0 : Double, t3 : Double, t4 : Double, cw? : Double, c3? : Double, c4? : Double, frame_notes? : Option[Array[(String, Double)]]) -> Unit {
-  let cw = match cw { Some(__mbt_v) => __mbt_v, None => -1.0 }
-  let c3 = match c3 { Some(__mbt_v) => __mbt_v, None => -1.0 }
-  let c4 = match c4 { Some(__mbt_v) => __mbt_v, None => -1.0 }
-  let frame_notes = match frame_notes { Some(__mbt_v) => __mbt_v, None => Option::None }
+  let cw = cw.unwrap_or(-1.0)
+  let c3 = c3.unwrap_or(-1.0)
+  let c4 = c4.unwrap_or(-1.0)
+  let frame_notes = match frame_notes { Some(v) => v, None => Option::None }
 
   let why = if t3 - tw < probe_slow_ms {
     ""
@@ -870,7 +870,7 @@ fn journal_since(now : Int, was : Int) -> Int {
 /// The frame presented at `t4` ended now: what it did after kept; a frame asked for as it ran waited on from its
 /// presenting, else the thread idle.
 fn journal_frame_ended(t4 : Double, c4? : Double) -> Unit {
-  let c4 = match c4 { Some(__mbt_v) => __mbt_v, None => -1.0 }
+  let c4 = c4.unwrap_or(-1.0)
 
   let end = work_now()
   let cend = work_thread_cpu()
@@ -902,8 +902,8 @@ fn journal_frame_ended(t4 : Double, c4? : Double) -> Unit {
 ///|
 /// The open interval closed by `seal` at `at`, looked over for a hang.
 fn journal_seal(seal : Seal, at : Double, gpu_slow? : Bool, away? : Bool) -> Unit {
-  let gpu_slow = match gpu_slow { Some(__mbt_v) => __mbt_v, None => false }
-  let away = match away { Some(__mbt_v) => __mbt_v, None => journal_away.v }
+  let gpu_slow = gpu_slow.unwrap_or(false)
+  let away = match away { Some(v) => v, None => journal_away.v }
 
   journal_flush_small()
   let from = journal_at[1]
@@ -1100,7 +1100,7 @@ fn journal_places(why : String) -> String {
       out.push(w)
     }
   }
-  { let __mbt_s_1136 = why; let __mbt_sn_1136 = mbt_compat::str_byte_len(__mbt_s_1136); let mut __mbt_sp_1136 = 0; while __mbt_sp_1136 < __mbt_sn_1136 { let (__mbt_ch_1136, __mbt_spn_1136) = mbt_compat::str_cursor_step(__mbt_s_1136, __mbt_sp_1136); __mbt_sp_1136 = __mbt_spn_1136; let ch = __mbt_ch_1136;
+  { let __mbt_s_1136 = why; let __mbt_sn_1136 = __mbt_s_1136.length(); let mut __mbt_sp_1136 = 0; while __mbt_sp_1136 < __mbt_sn_1136 { let (__mbt_ch_1136, __mbt_spn_1136) = mbt_compat::str_cursor_step(__mbt_s_1136, __mbt_sp_1136); __mbt_sp_1136 = __mbt_spn_1136; let ch = __mbt_ch_1136;
     if mbt_compat::char_is_ascii_alphabetic(ch) || mbt_compat::char_is_ascii_digit(ch) || ch == '_' || ch == '.' || ch == '/' || ch == ':' || ch == '-' || ch == '@' {
       word.write_char(ch)
     } else {

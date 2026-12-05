@@ -378,7 +378,7 @@ fn Tree::reached_past(self : Tree, id : NodeId, x : Double, y : Double, dx : Dou
 /// view there hides it (`covered`, its place in the walk: a bar's ground or glass over a chat's messages, Node::covers),
 /// what the old view has there is out of sight and none of it: a key on the bar has its room over it as anywhere.
 fn Tree::reached(self : Tree, top : Target, top_order : Int, top_box : (Double, Double, Double, Double), near : Array[Near], x : Double, y : Double, least : Double, covered? : Int) -> Target {
-  let covered = match covered { Some(__mbt_v) => __mbt_v, None => -1 }
+  let covered = covered.unwrap_or(-1)
 
   if near.is_empty() {
     return top

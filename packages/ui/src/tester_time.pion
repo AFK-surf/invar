@@ -176,7 +176,7 @@ fn tester_rests_seen() -> Unit {
   for e in c.movers {
     let r = e.m.rest_at(c.clock, c.frame_no)
     now.set(e.what, true)
-    if r >= 0.0 && r < mbt_compat::double_inf() {
+    if r >= 0.0 && r < Double::from_bits(0x7ff0000000000000L) {
       tester_rested.set(e.what, r)
     }
   }
@@ -195,7 +195,7 @@ fn tester_rests_seen() -> Unit {
   match view_tree() {
     Some(t) => {
       let w = t.ways_end()
-      if w >= 0.0 && w < mbt_compat::double_inf() {
+      if w >= 0.0 && w < Double::from_bits(0x7ff0000000000000L) {
         tester_ways_rested.v = w
       } else if tester_ways_rested.v > c.clock {
         tester_ways_rested.v = c.clock
@@ -445,7 +445,7 @@ pub fn Tester::come_to(self : Tester, t : Double) -> Unit {
     let next = self.tick_after(self.fake.time)
     let said = match outside_due.v {
       Some(f) => f()
-      Option::None => mbt_compat::double_inf()
+      Option::None => Double::from_bits(0x7ff0000000000000L)
     }
     if said > self.fake.time && said <= t + due_hair && said < next - due_hair {
       // (said, not left: one that keeps saying a next moment between the same two frames is a fault of what says it)
@@ -492,7 +492,7 @@ pub fn Tester::run_for_exact(self : Tester, ms : Double) -> Unit {
 /// `t`, or the display's frame a hair after it (within a millionth of a ms): a moment summed one way or another, the
 /// same.
 fn Tester::on_grid(self : Tester, t : Double) -> Double {
-  if t == mbt_compat::double_inf() {
+  if t == Double::from_bits(0x7ff0000000000000L) {
     return t
   }
   // (never before it: a moment a hair past the display's frame, a motion's end summed as t0 + dur, is its own; drawn
@@ -512,7 +512,7 @@ fn Tester::on_grid(self : Tester, t : Double) -> Double {
 fn Tester::next_due(self : Tester) -> Double {
   let c = g()
   let now = self.fake.time
-  let mut due = if c.wake_at > now { c.wake_at } else { mbt_compat::double_inf() }
+  let mut due = if c.wake_at > now { c.wake_at } else { Double::from_bits(0x7ff0000000000000L) }
   for e in c.movers {
     let r = e.m.rest_at(c.clock, c.frame_no)
     if r > now && r < due {

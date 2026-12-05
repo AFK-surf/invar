@@ -265,7 +265,7 @@ fn is_condition_passed(doc : SDoc, node : Int, opt : Options) -> Bool {
   match doc.attr(node, "requiredFeatures") {
     Some(features) =>
     { for f in features.split(" ") {
-      if !svg_features.contains(mbt_compat::str_to_owned(f)) {
+      if !svg_features.contains(f) {
         return false
       }
     } }
@@ -274,13 +274,13 @@ fn is_condition_passed(doc : SDoc, node : Int, opt : Options) -> Bool {
   match doc.attr(node, "systemLanguage") {
     Some(langs) => {
       for lang in langs.split(",") {
-        let lang = mbt_compat::str_to_owned(mbt_compat::str_trim(lang, chars=" \t\n\r"))
+        let lang = mbt_compat::str_trim(lang, chars=" \t\n\r")
         if opt.languages.contains(lang) {
           return true
         }
         match mbt_compat::str_find(lang, "-") {
           Some(idx) => {
-            let prefix = mbt_compat::str_to_owned(mbt_compat::str_exact_view(lang, end=idx))
+            let prefix = mbt_compat::str_exact_view(lang, end=idx)
             if opt.languages.contains(prefix) {
               return true
             }

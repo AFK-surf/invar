@@ -311,7 +311,7 @@ fn ascii(b : Bytes, from : Int, to : Int) -> String {
 ///|
 /// The next object or keyword; None at the end.
 fn Lex::next(self : Lex, depth? : Int) -> Option[Obj] {
-  let depth = match depth { Some(__mbt_v) => __mbt_v, None => 0 }
+  let depth = depth.unwrap_or(0)
 
   self.skip()
   let c = self.peek()

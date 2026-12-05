@@ -39,14 +39,14 @@ pub struct InlineEdit {
 /// Create an inline-edit controller over controlled `value`, calling `on_commit` with the draft on commit and
 /// `on_cancel` on cancel.
 pub fn InlineEdit::new(value : () -> String, on_commit : (String) -> Unit, on_cancel? : () -> Unit, disabled? : () -> Bool, submit_on_blur? : Bool, trim? : Bool, cancel_if_empty? : Bool, cancel_if_unchanged? : Bool, start_editing? : Bool, commit_on_outside_press? : Bool) -> InlineEdit {
-  let on_cancel = match on_cancel { Some(__mbt_v) => __mbt_v, None => fn() { } }
-  let disabled = match disabled { Some(__mbt_v) => __mbt_v, None => fn() { false } }
-  let submit_on_blur = match submit_on_blur { Some(__mbt_v) => __mbt_v, None => true }
-  let trim = match trim { Some(__mbt_v) => __mbt_v, None => false }
-  let cancel_if_empty = match cancel_if_empty { Some(__mbt_v) => __mbt_v, None => false }
-  let cancel_if_unchanged = match cancel_if_unchanged { Some(__mbt_v) => __mbt_v, None => false }
-  let start_editing = match start_editing { Some(__mbt_v) => __mbt_v, None => false }
-  let commit_on_outside_press = match commit_on_outside_press { Some(__mbt_v) => __mbt_v, None => false }
+  let on_cancel = match on_cancel { Some(v) => v, None => fn() { } }
+  let disabled = match disabled { Some(v) => v, None => fn() { false } }
+  let submit_on_blur = submit_on_blur.unwrap_or(true)
+  let trim = trim.unwrap_or(false)
+  let cancel_if_empty = cancel_if_empty.unwrap_or(false)
+  let cancel_if_unchanged = cancel_if_unchanged.unwrap_or(false)
+  let start_editing = start_editing.unwrap_or(false)
+  let commit_on_outside_press = commit_on_outside_press.unwrap_or(false)
 
   InlineEdit::{
     value_: value,
@@ -105,7 +105,7 @@ fn InlineEdit::finish_commit(self : InlineEdit, refocus : Bool) -> Unit {
     return
   }
   let raw = self.draft_.untracked()
-  let text = if self.trim_ { mbt_compat::str_to_owned(mbt_compat::str_trim(raw, chars=" \t\n\r")) } else { raw }
+  let text = if self.trim_ { mbt_compat::str_trim(raw, chars=" \t\n\r") } else { raw }
   if (self.cancel_if_empty_ && text == "") ||
   (self.cancel_if_unchanged_ && text == signals::untracked(self.value_)) {
     self.finish_cancel(refocus)
@@ -148,7 +148,7 @@ pub fn InlineEdit::cancel(self : InlineEdit) -> Unit {
 /// Bind preview behavior to `v`: records `v` for focus return when editing ends, makes it focusable while enabled,
 /// activates editing on Enter or F2, and activates on click (or double-click when `on_activate_double_click` is true).
 pub fn InlineEdit::preview(self : InlineEdit, v : view::View, on_activate_double_click? : Bool) -> Unit {
-  let on_activate_double_click = match on_activate_double_click { Some(__mbt_v) => __mbt_v, None => false }
+  let on_activate_double_click = on_activate_double_click.unwrap_or(false)
 
   self.trigger_.v = Some(v)
   v.owns(fn() {

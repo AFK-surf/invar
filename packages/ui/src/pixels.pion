@@ -228,7 +228,7 @@ pub fn tree_image_pixels(v : view::View, src : String, px : Int) -> () -> Option
 /// frame back. Each read draws the frame again: asked once, as a press is told (Ctx::tell), not in every build. `inset`:
 /// that much less of it on every side (what is round at its corners left out).
 pub fn Ctx::drawn_pixels(self : Ctx, id : Int, inset? : Double) -> ImagePixels {
-  let inset = match inset { Some(__mbt_v) => __mbt_v, None => 0.0 }
+  let inset = inset.unwrap_or(0.0)
 
   match self.rect_of(id) {
     Some((x0, y0, w0, h0)) => {

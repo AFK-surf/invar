@@ -9,7 +9,7 @@ import "view"
 /// it flies from where that one was drawn, as `spec` says (a Move as far as it goes). It.
 
 pub fn shared(v : view::View, id : String, spec? : Spec, loc~ : String = "") -> view::View {
-  let spec = match spec { Some(__mbt_v) => __mbt_v, None => moved() }
+  let spec = match spec { Some(v) => v, None => moved() }
 
   v.shared(.Is(id), flight_by(spec), loc=loc)
 }
@@ -35,7 +35,7 @@ pub fn flight_by(spec : Spec) -> view::Flight {
 /// reduced (Way::go). What goes with what flies reads how far along it is where it is drawn (@view's
 /// View::flight_across_now), never a way and a length of its own.
 pub fn flight_scaled(ms_of : (Double) -> Double, ease~ : ui::Ease, delay? : Double) -> view::Flight {
-  let delay = match delay { Some(__mbt_v) => __mbt_v, None => 0.0 }
+  let delay = delay.unwrap_or(0.0)
 
   view::Flight::{
     way: fn(far) {

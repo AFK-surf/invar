@@ -1,5 +1,3 @@
-import "mbt_compat"
-
 // A linked corner worked out from the roots given alone: the window's corner and the ranges as said, nothing read of
 // where it is asked.
 
@@ -11,27 +9,27 @@ test "a linked corner from the roots given: the window's corner changing, it fol
   let edge : CornerOf = CornerOf::Follow(CornerOf::Window, 6.0, 34.0)
   let mac : CornerRoots = CornerRoots::{ window: 16.0, fit: Some(ranges), zoom: 1.0 }
   let full : CornerRoots = CornerRoots::{ window: 0.0, fit: Some(ranges), zoom: 1.0 }
-  { let __mbt_aa_1 = edge.radius(mac); let __mbt_aa_2 = concentric(16.0, 6.0); if !(__mbt_aa_1 == __mbt_aa_2) { panic("assert_eq failed at corner_test.mbt:12") } }
-  { let __mbt_aa_3 = (edge.follows(mac), edge.inset(mac), edge.source(mac)); let __mbt_aa_4 = (true, Some(6.0), Some(16.0)); if !(__mbt_aa_3 == __mbt_aa_4) { panic("assert_eq failed at corner_test.mbt:13") } }
-  { let __mbt_aa_5 = edge.radius(full); let __mbt_aa_6 = 34.0; if !(__mbt_aa_5 == __mbt_aa_6) { panic("assert_eq failed at corner_test.mbt:14") } }
-  { let __mbt_aa_7 = (edge.follows(full), edge.inset(full), edge.source(full)); let __mbt_aa_8 = (false, None, Some(0.0)); if !(__mbt_aa_7 == __mbt_aa_8) { panic("assert_eq failed at corner_test.mbt:15") } }
+  if !(edge.radius(mac) == concentric(16.0, 6.0)) { panic("assert_eq failed at corner_test.mbt:12") }
+  if !((edge.follows(mac), edge.inset(mac), edge.source(mac)) == (true, Some(6.0), Some(16.0))) { panic("assert_eq failed at corner_test.mbt:13") }
+  if !(edge.radius(full) == 34.0) { panic("assert_eq failed at corner_test.mbt:14") }
+  if !((edge.follows(full), edge.inset(full), edge.source(full)) == (false, None, Some(0.0))) { panic("assert_eq failed at corner_test.mbt:15") }
   // (one following that, 6 in again: as the chain has it under each)
   let inner : CornerOf = CornerOf::Follow(edge, 6.0, 10.0)
-  { let __mbt_aa_9 = inner.radius(full); let __mbt_aa_10 = concentric(34.0, 6.0); if !(__mbt_aa_9 == __mbt_aa_10) { panic("assert_eq failed at corner_test.mbt:18") } }
+  if !(inner.radius(full) == concentric(34.0, 6.0)) { panic("assert_eq failed at corner_test.mbt:18") }
   // (under a Mac's 16 the edge's is 10: 6 in that, 4, squarer than the ranges let: alone)
-  { let __mbt_aa_11 = inner.radius(mac); let __mbt_aa_12 = 10.0; if !(__mbt_aa_11 == __mbt_aa_12) { panic("assert_eq failed at corner_test.mbt:20") } }
+  if !(inner.radius(mac) == 10.0) { panic("assert_eq failed at corner_test.mbt:20") }
   // (no ranges: any corner, any place)
   let deep : CornerOf = CornerOf::Follow(CornerOf::Window, 14.0, 34.0)
   let none : CornerRoots = CornerRoots::{ window: 16.0, fit: Option::None, zoom: 1.0 }
-  { let __mbt_aa_13 = deep.radius(none); let __mbt_aa_14 = concentric(16.0, 14.0); if !(__mbt_aa_13 == __mbt_aa_14) { panic("assert_eq failed at corner_test.mbt:24") } }
+  if !(deep.radius(none) == concentric(16.0, 14.0)) { panic("assert_eq failed at corner_test.mbt:24") }
 }
 
 ///|
 test "a linked window corner is judged by its visible size after content zoom" {
   let edge : CornerOf = CornerOf::Follow(CornerOf::Window, 6.0, 28.0)
   let enlarged : CornerRoots = CornerRoots::{ window: 10.0, fit: Some(ranges), zoom: 2.0 }
-  { let __mbt_aa_15 = edge.follows(enlarged); mbt_compat::assert_true(__mbt_aa_15, "corner_test.mbt:31") }
-  { let __mbt_aa_16 = edge.radius(enlarged); let __mbt_aa_17 = concentric(10.0, 6.0); if !(__mbt_aa_16 == __mbt_aa_17) { panic("assert_eq failed at corner_test.mbt:32") } }
+  if !(edge.follows(enlarged)) { panic("assertion failed at corner_test.mbt:31: expected true") }
+  if !(edge.radius(enlarged) == concentric(10.0, 6.0)) { panic("assert_eq failed at corner_test.mbt:32") }
   // The same small logical corner without magnification remains below the theme's minimum.
-  { let __mbt_aa_18 = edge.follows(CornerRoots::{ ..enlarged, zoom: 1.0 }); mbt_compat::assert_false(__mbt_aa_18, "corner_test.mbt:34") }
+  if edge.follows(CornerRoots::{ ..enlarged, zoom: 1.0 }) { panic("assertion failed at corner_test.mbt:34: expected false") }
 }

@@ -384,7 +384,7 @@ fn Node::squeeze_kept(self : Node) -> Option[(Int, Double)] {
   match (self.tl, self.full, self.rcut, self.rl) {
     (Some(shown), Some(whole), _, _) if self.kind == kind_text => {
       let need = self.one_line_least_w()
-      if shown.text != whole.text && mbt_compat::str_has_suffix(shown.text, "…") && !self.shorter.contains(shown.text) {
+      if shown.text != whole.text && shown.text.ends_with("…") && !self.shorter.contains(shown.text) {
         Some((shown.shaped.starts.length() - 1, need))
       } else {
         Option::None
@@ -430,7 +430,7 @@ fn Node::squeeze_wrap_w(self : Node) -> Double {
   let mut word = StringBuilder()
   let mut in_word = false
   // (a word ends where a line may: a space, a zero-width space, a CJK character)
-  { let __mbt_s_434 = self.text + " "; let __mbt_sn_434 = mbt_compat::str_byte_len(__mbt_s_434); let mut __mbt_sp_434 = 0; while __mbt_sp_434 < __mbt_sn_434 { let (__mbt_ch_434, __mbt_spn_434) = mbt_compat::str_cursor_step(__mbt_s_434, __mbt_sp_434); __mbt_sp_434 = __mbt_spn_434; let ch = __mbt_ch_434;
+  { let __mbt_s_434 = self.text + " "; let __mbt_sn_434 = __mbt_s_434.length(); let mut __mbt_sp_434 = 0; while __mbt_sp_434 < __mbt_sn_434 { let (__mbt_ch_434, __mbt_spn_434) = mbt_compat::str_cursor_step(__mbt_s_434, __mbt_sp_434); __mbt_sp_434 = __mbt_spn_434; let ch = __mbt_ch_434;
     if ch == ' ' || ch == '\n' || ch == '\t' || ch == '\u{200B}' || ch.to_int() >= 0x2E80 {
       if in_word {
         widest = dmax(widest, text_advance(word.to_string(), size=self.font_size, weight=self.weight))

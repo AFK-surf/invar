@@ -1,5 +1,4 @@
 import "dmath"
-import "mbt_compat"
 
 // svgtypes' path data (SimplifyingPathParser) and kurbo's SVG arcs as cubics (kurbo svg.rs
 // Arc::from_svg_arc, arc.rs append_iter): a `d` as absolute moves, lines, cubics, quads and closes.
@@ -31,7 +30,7 @@ pub enum SimpleSeg {
 
 ///|
 fn is_cmd(c : Int) -> Bool {
-  match mbt_compat::int_unsafe_to_char(c) {
+  match c.unsafe_to_char() {
     'M' | 'm' | 'Z' | 'z' | 'L' | 'l' | 'H' | 'h' | 'V' | 'v' | 'C' | 'c' | 'S' | 's' | 'Q' | 'q' | 'T' | 't' | 'A' | 'a' => true
     _ => false
   }
@@ -103,7 +102,7 @@ fn parse_path_segments(text : String) -> Array[PSeg] {
     let abs = is_abs_cmd(cmd)
     let lower = if abs { cmd + 0x20 } else { cmd }
     let n = fn() { s.parse_list_number() }
-    let seg : Option[PSeg] = match mbt_compat::int_unsafe_to_char(lower) {
+    let seg : Option[PSeg] = match lower.unsafe_to_char() {
       'm' =>
       match (n(), n()) {
         (Some(x), Some(y)) => Some(.PMove(abs, x, y))
@@ -293,7 +292,7 @@ fn parse_path_simple(text : String) -> Array[SimpleSeg] {
         }
       }
     }
-    mbt_compat::arr_append(out, buffer)
+    out.extend(buffer)
   }
   out
 }

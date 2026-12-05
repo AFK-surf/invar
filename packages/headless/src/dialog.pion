@@ -104,13 +104,13 @@ fn window_downs_while(v : view::View, on : () -> Bool, f : (Double, Double) -> U
 
 // `held_back_goes_on?` lets in-flight back gestures continue under this modal dialog.
 pub fn dialog(parent : view::View, label : () -> String, open : () -> Bool, on_close : () -> Unit, look : (view::View, Dialog) -> Unit, kind? : DialogKind, description? : () -> String, modal? : Bool, close_on_escape? : Bool, close_on_outside? : Bool, first_takes? : (view::Said) -> Bool, return_focus? : view::View, before_dismiss? : (OverlayDismiss) -> Bool, leaves_typing? : Bool, held_back_goes_on? : Bool, made_for? : String, loc~ : String = "") -> view::View {
-  let kind = match kind { Some(__mbt_v) => __mbt_v, None => DialogKind::Dialog }
-  let description = match description { Some(__mbt_v) => __mbt_v, None => fn() { "" } }
-  let modal = match modal { Some(__mbt_v) => __mbt_v, None => true }
-  let close_on_escape = match close_on_escape { Some(__mbt_v) => __mbt_v, None => true }
-  let close_on_outside = match close_on_outside { Some(__mbt_v) => __mbt_v, None => true }
-  let leaves_typing = match leaves_typing { Some(__mbt_v) => __mbt_v, None => false }
-  let held_back_goes_on = match held_back_goes_on { Some(__mbt_v) => __mbt_v, None => false }
+  let kind = match kind { Some(v) => v, None => DialogKind::Dialog }
+  let description = match description { Some(v) => v, None => fn() { "" } }
+  let modal = modal.unwrap_or(true)
+  let close_on_escape = close_on_escape.unwrap_or(true)
+  let close_on_outside = close_on_outside.unwrap_or(true)
+  let leaves_typing = leaves_typing.unwrap_or(false)
+  let held_back_goes_on = held_back_goes_on.unwrap_or(false)
 
   parent.box(loc=loc, made_for=made_for.unwrap_or(loc), fn(v) {
     let close = fn() {

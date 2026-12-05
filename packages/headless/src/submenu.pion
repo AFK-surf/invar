@@ -72,10 +72,10 @@ pub struct Submenu {
 /// inside the aiming triangle toward the submenu panel). When `rtl` is true, default open/close arrow keys flip (`←`
 /// opens, `→` closes).
 pub fn Submenu::new(open : () -> Bool, set_open : (Bool) -> Unit, open_delay_ms? : Double, close_delay_ms? : Double, corridor_ms? : Double, rtl? : Bool) -> Submenu {
-  let open_delay_ms = match open_delay_ms { Some(__mbt_v) => __mbt_v, None => 180.0 }
-  let close_delay_ms = match close_delay_ms { Some(__mbt_v) => __mbt_v, None => 150.0 }
-  let corridor_ms = match corridor_ms { Some(__mbt_v) => __mbt_v, None => 300.0 }
-  let rtl = match rtl { Some(__mbt_v) => __mbt_v, None => false }
+  let open_delay_ms = open_delay_ms.unwrap_or(180.0)
+  let close_delay_ms = close_delay_ms.unwrap_or(150.0)
+  let corridor_ms = corridor_ms.unwrap_or(300.0)
+  let rtl = rtl.unwrap_or(false)
 
   Submenu::{
     now: open,
@@ -213,8 +213,8 @@ fn Submenu::focus_inside(self : Submenu) -> Bool {
 /// `open` the submenu's) once as it is made. Its node.
 
 pub fn Menu::sub_trigger(self : Menu, parent : view::View, sub : Submenu, label : () -> String, look : (view::View, MenuItem) -> Unit, disabled? : () -> Bool, open_key? : Int, rtl? : Bool, in_node? : Bool, made_for? : String, loc~ : String = "") -> view::View {
-  let disabled = match disabled { Some(__mbt_v) => __mbt_v, None => fn() { false } }
-  let in_node = match in_node { Some(__mbt_v) => __mbt_v, None => false }
+  let disabled = match disabled { Some(v) => v, None => fn() { false } }
+  let in_node = in_node.unwrap_or(false)
 
   let key_open = match open_key {
     Some(k) => k
@@ -286,8 +286,8 @@ pub fn Menu::sub_trigger(self : Menu, parent : view::View, sub : Submenu, label 
 /// item as it is made. The node.
 
 pub fn Submenu::menu(self : Submenu, parent : view::View, look : (view::View, Menu) -> Unit, label? : () -> String, close_key? : Int, rtl? : Bool, wraps? : Bool, typeahead? : Bool, made_for? : String, loc~ : String = "") -> view::View {
-  let wraps = match wraps { Some(__mbt_v) => __mbt_v, None => true }
-  let typeahead = match typeahead { Some(__mbt_v) => __mbt_v, None => true }
+  let wraps = wraps.unwrap_or(true)
+  let typeahead = typeahead.unwrap_or(true)
 
   let key_close = match close_key {
     Some(k) => k

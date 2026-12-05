@@ -121,7 +121,7 @@ pub fn Nav::takes[P](self : Nav[P], serial : Int) -> Bool {
 /// stays): read as it is drawn (told as the stack changes; with the clock while it slides, the finger while it is held
 /// by one), in its own widths and heights: as big as the frame drawing it lays it out (View::shift).
 fn Nav::shift_of[P](self : Nav[P], serial : Int, now : () -> Double, under_parallax? : Double) -> (Double, Double) {
-  let under_parallax = match under_parallax { Some(__mbt_v) => __mbt_v, None => 1.0 }
+  let under_parallax = under_parallax.unwrap_or(1.0)
 
   self.said.get() |> ignore
   self.shown.get() |> ignore
@@ -196,14 +196,14 @@ fn nav_views_framed(c : Ctx) -> Unit {
 /// ever), its nodes put by at rest, and taken in again as a page of that key and kind is put on (Nav::take_kept_left),
 /// nav_kept_left_most at most; each let go for good as this node is.
 pub fn nav_view[P](v : view::View, nav : Nav[P], page : (Ctx, P) -> Unit, bg? : () -> Int64, edge? : Double, ready? : (P) -> Bool, most? : Double, page_key? : (P) -> String, page_for? : (view::View, Int) -> (view::View) -> (Ctx, P) -> Unit, made? : (P) -> Option[(String, (view::View, () -> P, Option[P], () -> Int, Int) -> Unit)], keeps_made? : Bool, keeps_left? : (P) -> Option[(String, String)], transition? : NavTransition, tab_moves_slot? : Bool) -> view::View {
-  let bg = match bg { Some(__mbt_v) => __mbt_v, None => fn() { 0L } }
-  let edge = match edge { Some(__mbt_v) => __mbt_v, None => 20.0 }
-  let most = match most { Some(__mbt_v) => __mbt_v, None => 0.0 }
-  let page_key = match page_key { Some(__mbt_v) => __mbt_v, None => fn(_) { "" } }
-  let made = match made { Some(__mbt_v) => __mbt_v, None => fn(_) { Option::None } }
-  let keeps_made = match keeps_made { Some(__mbt_v) => __mbt_v, None => false }
-  let transition = match transition { Some(__mbt_v) => __mbt_v, None => NavTransition::flat() }
-  let tab_moves_slot = match tab_moves_slot { Some(__mbt_v) => __mbt_v, None => true }
+  let bg = match bg { Some(v) => v, None => fn() { 0L } }
+  let edge = edge.unwrap_or(20.0)
+  let most = most.unwrap_or(0.0)
+  let page_key = match page_key { Some(v) => v, None => fn(_) { "" } }
+  let made = match made { Some(v) => v, None => fn(_) { Option::None } }
+  let keeps_made = keeps_made.unwrap_or(false)
+  let transition = match transition { Some(v) => v, None => NavTransition::flat() }
+  let tab_moves_slot = tab_moves_slot.unwrap_or(true)
 
   v.box(fn(s) {
     s.grow(view::Live::Is(1.0)) |> ignore
@@ -567,7 +567,7 @@ pub fn Nav::held_over[P](self : Nav[P], s : view::View, ready : (P) -> Bool, mos
 /// where an input finds what: old_hits_place). Not `stack`: the stack's back none of the old view's (a node of the
 /// tree's over the whole page has it: Nav::backs_over), the page's own as above.
 fn Nav::page_built[P](self : Nav[P], c : Ctx, serial : Int, page : (Ctx, P) -> Unit, bg : Int64, edge : Double, stack? : Bool) -> Unit {
-  let stack = match stack { Some(__mbt_v) => __mbt_v, None => true }
+  let stack = stack.unwrap_or(true)
 
   self.said.get() |> ignore
   self.shown.get() |> ignore
@@ -626,10 +626,10 @@ fn Nav::page_built[P](self : Nav[P], c : Ctx, serial : Int, page : (Ctx, P) -> U
 /// as before. `natural`, `gives`, `over`, `reshaped`: as tall as what it holds, giving way where it is short of room,
 /// drawing past it, told as what it holds comes to another height (old's: the rest of the page under it nodes).
 pub fn Nav::page_island[P](self : Nav[P], v : view::View, serial : Int, build : (Ctx, P) -> Unit, key? : () -> String, natural? : Bool, gives? : Bool, over? : Bool, reshaped? : (Double, Double) -> Unit) -> view::View {
-  let key = match key { Some(__mbt_v) => __mbt_v, None => fn() { "" } }
-  let natural = match natural { Some(__mbt_v) => __mbt_v, None => false }
-  let gives = match gives { Some(__mbt_v) => __mbt_v, None => false }
-  let over = match over { Some(__mbt_v) => __mbt_v, None => false }
+  let key = match key { Some(v) => v, None => fn() { "" } }
+  let natural = natural.unwrap_or(false)
+  let gives = gives.unwrap_or(false)
+  let over = over.unwrap_or(false)
 
   let nav = self
   old(v, natural=natural, gives=gives, over=over, reshaped?=reshaped, fn(c) {
@@ -671,7 +671,7 @@ pub fn Nav::page_island[P](self : Nav[P], v : view::View, serial : Int, build : 
 /// page is as that changes; back the stack's as Nav::backs_over has it (from `floor`, where `when` says), the whole of
 /// `m`. With `head`: what the frame puts over it made first in its flow, the page in the room left under it, cut to it.
 fn Nav::made[P](self : Nav[P], m : view::View, serial : Int, e : NavPage[P], f : (view::View, () -> P, Option[P], () -> Int, Int) -> Unit, bg : () -> Int64, edge : Double, floor? : () -> Int, when? : () -> Bool, head? : (view::View) -> Unit) -> Unit {
-  let when = match when { Some(__mbt_v) => __mbt_v, None => fn() { true } }
+  let when = match when { Some(v) => v, None => fn() { true } }
 
   let nav = self
   m
@@ -725,7 +725,7 @@ fn Nav::made[P](self : Nav[P], m : view::View, serial : Int, e : NavPage[P], f :
 /// edge (within `edge`, a finger's on a platform with none of the system's, a mouse's where it drags) taken over from
 /// whatever of `m` it went down on once it goes across more than up or down, past the old view's slop, as wide as `m`.
 fn Nav::backs_over[P](self : Nav[P], m : view::View, serial : Int, edge : Double, build : () -> Unit, floor? : () -> Int, when? : () -> Bool) -> Unit {
-  let when = match when { Some(__mbt_v) => __mbt_v, None => fn() { true } }
+  let when = match when { Some(v) => v, None => fn() { true } }
 
   let nav = self
   let floor = match floor {

@@ -89,7 +89,7 @@ fn Column::length[K](self : Column[K]) -> Int {
 /// before the first, all of it. Whether the heights of those kept changed is told by Column::set, as ever. What it keeps
 /// is written where it is, grown or cut to as many: nothing made again for each key.
 fn Column::refill[K : Eq](self : Column[K], keys : Array[K], g : Double, whole? : Bool) -> Int {
-  let whole = match whole { Some(__mbt_v) => __mbt_v, None => false }
+  let whole = whole.unwrap_or(false)
 
   let n = keys.length()
   let was = self.keys.length()
@@ -630,22 +630,22 @@ pub struct ListBand[K] {
 /// whose first slice is kept while any of its later ones has a slot, laid where it rests taking no room, what it holds
 /// held at a top (View::sticky) pushed up by the foot of the key's last slice, not its own.
 pub fn View::scrolls_window[K : mbt_compat::MbtHash + Eq + mbt_compat::MapKey](self : View, s : Scroll, keys : () -> Array[K], make : (View, K) -> Unit, est? : Double, est_by? : () -> Double, heights_version? : () -> Int, slop? : Double, bar? : ScrollBar, top_covered? : () -> Double, bar_clear? : () -> (Double, Double), holds? : (K) -> Bool, follows? : () -> Bool, from_end? : Bool, comes? : (K) -> Bool, goes? : (K) -> Bool, leaves_room? : (K) -> Bool, comes_whole? : (K) -> Bool, comes_way? : (K) -> Option[(Double, (Double) -> Double)], reorders? : (K) -> Bool, at_once? : Bool, flips? : Bool, place? : ListPlace[K], near_foot? : (Double, () -> Bool, () -> Unit), near_top? : (Double, () -> Bool, () -> Unit), reused? : (K) -> Option[Int], make_reused? : (View, () -> K) -> Unit, head? : (View) -> Unit, foot? : (View) -> Unit, foot_clear? : () -> Double, end_room? : () -> Double, bands? : (() -> Array[ListBand[K]], (View, () -> ListBand[K]) -> Unit), slices? : (K) -> Int, make_slice? : (View, K, Int) -> Unit, reused_slice? : (K, Int) -> Option[Int], make_reused_slice? : (View, () -> K, () -> Int) -> Unit, keep_first_slice? : (K) -> Bool) -> View {
-  let est = match est { Some(__mbt_v) => __mbt_v, None => 80.0 }
-  let heights_version = match heights_version { Some(__mbt_v) => __mbt_v, None => fn() { 0 } }
-  let top_covered = match top_covered { Some(__mbt_v) => __mbt_v, None => fn() { 0.0 } }
-  let holds = match holds { Some(__mbt_v) => __mbt_v, None => fn(_) { true } }
-  let follows = match follows { Some(__mbt_v) => __mbt_v, None => fn() { false } }
-  let from_end = match from_end { Some(__mbt_v) => __mbt_v, None => false }
-  let comes = match comes { Some(__mbt_v) => __mbt_v, None => fn(_) { true } }
-  let goes = match goes { Some(__mbt_v) => __mbt_v, None => fn(_) { true } }
-  let leaves_room = match leaves_room { Some(__mbt_v) => __mbt_v, None => fn(_) { false } }
-  let comes_whole = match comes_whole { Some(__mbt_v) => __mbt_v, None => fn(_) { false } }
-  let comes_way = match comes_way { Some(__mbt_v) => __mbt_v, None => fn(_) { Option::None } }
-  let reorders = match reorders { Some(__mbt_v) => __mbt_v, None => fn(_) { false } }
-  let at_once = match at_once { Some(__mbt_v) => __mbt_v, None => false }
-  let flips = match flips { Some(__mbt_v) => __mbt_v, None => false }
-  let foot_clear = match foot_clear { Some(__mbt_v) => __mbt_v, None => fn() { 0.0 } }
-  let end_room = match end_room { Some(__mbt_v) => __mbt_v, None => fn() { 0.0 } }
+  let est = est.unwrap_or(80.0)
+  let heights_version = match heights_version { Some(v) => v, None => fn() { 0 } }
+  let top_covered = match top_covered { Some(v) => v, None => fn() { 0.0 } }
+  let holds = match holds { Some(v) => v, None => fn(_) { true } }
+  let follows = match follows { Some(v) => v, None => fn() { false } }
+  let from_end = from_end.unwrap_or(false)
+  let comes = match comes { Some(v) => v, None => fn(_) { true } }
+  let goes = match goes { Some(v) => v, None => fn(_) { true } }
+  let leaves_room = match leaves_room { Some(v) => v, None => fn(_) { false } }
+  let comes_whole = match comes_whole { Some(v) => v, None => fn(_) { false } }
+  let comes_way = match comes_way { Some(v) => v, None => fn(_) { Option::None } }
+  let reorders = match reorders { Some(v) => v, None => fn(_) { false } }
+  let at_once = at_once.unwrap_or(false)
+  let flips = flips.unwrap_or(false)
+  let foot_clear = match foot_clear { Some(v) => v, None => fn() { 0.0 } }
+  let end_room = match end_room { Some(v) => v, None => fn() { 0.0 } }
 
   guard self.live() is Some(_) else { return self }
   // (what asks it to show a block or its foot: the page's, else its own, which End asks its foot of at once,
@@ -716,24 +716,24 @@ pub fn View::reused_kind(self : View) -> Option[Int] {
 /// a page writes no second make for it. The rest is View::scrolls_window's. Over View::scrolls_window_ids as that is,
 /// so compiled once whatever its keys.
 pub fn View::scrolls_reused[K : mbt_compat::MbtHash + Eq + mbt_compat::MapKey](self : View, s : Scroll, keys : () -> Array[K], make : (View, () -> K) -> Unit, shape? : (K) -> Int, reuses? : (K) -> Bool, est? : Double, est_by? : () -> Double, heights_version? : () -> Int, slop? : Double, bar? : ScrollBar, top_covered? : () -> Double, bar_clear? : () -> (Double, Double), holds? : (K) -> Bool, follows? : () -> Bool, from_end? : Bool, comes? : (K) -> Bool, goes? : (K) -> Bool, leaves_room? : (K) -> Bool, comes_whole? : (K) -> Bool, comes_way? : (K) -> Option[(Double, (Double) -> Double)], reorders? : (K) -> Bool, at_once? : Bool, flips? : Bool, place? : ListPlace[K], near_foot? : (Double, () -> Bool, () -> Unit), near_top? : (Double, () -> Bool, () -> Unit), head? : (View) -> Unit, foot? : (View) -> Unit, foot_clear? : () -> Double, end_room? : () -> Double, bands? : (() -> Array[ListBand[K]], (View, () -> ListBand[K]) -> Unit)) -> View {
-  let shape = match shape { Some(__mbt_v) => __mbt_v, None => fn(_) { 0 } }
-  let reuses = match reuses { Some(__mbt_v) => __mbt_v, None => fn(_) { true } }
-  let est = match est { Some(__mbt_v) => __mbt_v, None => 80.0 }
-  let heights_version = match heights_version { Some(__mbt_v) => __mbt_v, None => fn() { 0 } }
-  let top_covered = match top_covered { Some(__mbt_v) => __mbt_v, None => fn() { 0.0 } }
-  let holds = match holds { Some(__mbt_v) => __mbt_v, None => fn(_) { true } }
-  let follows = match follows { Some(__mbt_v) => __mbt_v, None => fn() { false } }
-  let from_end = match from_end { Some(__mbt_v) => __mbt_v, None => false }
-  let comes = match comes { Some(__mbt_v) => __mbt_v, None => fn(_) { true } }
-  let goes = match goes { Some(__mbt_v) => __mbt_v, None => fn(_) { true } }
-  let leaves_room = match leaves_room { Some(__mbt_v) => __mbt_v, None => fn(_) { false } }
-  let comes_whole = match comes_whole { Some(__mbt_v) => __mbt_v, None => fn(_) { false } }
-  let comes_way = match comes_way { Some(__mbt_v) => __mbt_v, None => fn(_) { Option::None } }
-  let reorders = match reorders { Some(__mbt_v) => __mbt_v, None => fn(_) { false } }
-  let at_once = match at_once { Some(__mbt_v) => __mbt_v, None => false }
-  let flips = match flips { Some(__mbt_v) => __mbt_v, None => false }
-  let foot_clear = match foot_clear { Some(__mbt_v) => __mbt_v, None => fn() { 0.0 } }
-  let end_room = match end_room { Some(__mbt_v) => __mbt_v, None => fn() { 0.0 } }
+  let shape = match shape { Some(v) => v, None => fn(_) { 0 } }
+  let reuses = match reuses { Some(v) => v, None => fn(_) { true } }
+  let est = est.unwrap_or(80.0)
+  let heights_version = match heights_version { Some(v) => v, None => fn() { 0 } }
+  let top_covered = match top_covered { Some(v) => v, None => fn() { 0.0 } }
+  let holds = match holds { Some(v) => v, None => fn(_) { true } }
+  let follows = match follows { Some(v) => v, None => fn() { false } }
+  let from_end = from_end.unwrap_or(false)
+  let comes = match comes { Some(v) => v, None => fn(_) { true } }
+  let goes = match goes { Some(v) => v, None => fn(_) { true } }
+  let leaves_room = match leaves_room { Some(v) => v, None => fn(_) { false } }
+  let comes_whole = match comes_whole { Some(v) => v, None => fn(_) { false } }
+  let comes_way = match comes_way { Some(v) => v, None => fn(_) { Option::None } }
+  let reorders = match reorders { Some(v) => v, None => fn(_) { false } }
+  let at_once = at_once.unwrap_or(false)
+  let flips = flips.unwrap_or(false)
+  let foot_clear = match foot_clear { Some(v) => v, None => fn() { 0.0 } }
+  let end_room = match end_room { Some(v) => v, None => fn() { 0.0 } }
 
   guard self.live() is Some(_) else { return self }
   let place = place.unwrap_or(ListPlace::new())
@@ -768,10 +768,10 @@ pub fn View::scrolls_reused[K : mbt_compat::MbtHash + Eq + mbt_compat::MapKey](s
 /// remaining flex room without overflowing its parent.
 
 pub fn View::list_reused[K : mbt_compat::MbtHash + Eq + mbt_compat::MapKey](self : View, keys : () -> Array[K], make : (View, () -> K) -> Unit, scroll? : Scroll, est? : Double, shape? : (K) -> Int, bar? : ScrollBar, at_once? : Bool, fill? : Bool, head? : (View) -> Unit, foot? : (View) -> Unit, place? : ListPlace[K], loc~ : String = "") -> View {
-  let est = match est { Some(__mbt_v) => __mbt_v, None => 44.0 }
-  let shape = match shape { Some(__mbt_v) => __mbt_v, None => fn(_) { 0 } }
-  let at_once = match at_once { Some(__mbt_v) => __mbt_v, None => false }
-  let fill = match fill { Some(__mbt_v) => __mbt_v, None => true }
+  let est = est.unwrap_or(44.0)
+  let shape = match shape { Some(v) => v, None => fn(_) { 0 } }
+  let at_once = at_once.unwrap_or(false)
+  let fill = fill.unwrap_or(true)
 
   guard self.live() is Some(_) else { return self }
   if fill {
@@ -788,7 +788,7 @@ pub fn View::list_reused[K : mbt_compat::MbtHash + Eq + mbt_compat::MapKey](self
 /// View::scrolls_window's work, of its keys by their numbers (ListKeys): compiled once, not once for every type of key
 /// a page's list holds (11 of it were 26 MB of a program's C).
 fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], make : (View, Int) -> Unit, est~ : Double, est_by? : () -> Double, heights_version? : () -> Int, slop? : Double, bar? : ScrollBar, top_covered~ : () -> Double, bar_clear? : () -> (Double, Double), holds~ : (Int) -> Bool, follows~ : () -> Bool, from_end~ : Bool, comes~ : (Int) -> Bool, goes~ : (Int) -> Bool, leaves_room~ : (Int) -> Bool, comes_whole~ : (Int) -> Bool, comes_way~ : (Int) -> Option[(Double, (Double) -> Double)], reorders~ : (Int) -> Bool, at_once~ : Bool, flips~ : Bool, place~ : PlaceAt, near_foot? : (Double, () -> Bool, () -> Unit), near_top? : (Double, () -> Bool, () -> Unit), reused? : (Int) -> Option[Int], make_reused? : (View, () -> Int) -> Unit, head? : (View) -> Unit, foot? : (View) -> Unit, foot_clear~ : () -> Double, end_room~ : () -> Double, bands? : (() -> Array[ListBand[Int]], (View, () -> ListBand[Int]) -> Unit), keep_first? : (Int) -> Bool, slice_ends? : (Int) -> (Int, Int)) -> View {
-  let heights_version = match heights_version { Some(__mbt_v) => __mbt_v, None => fn() { 0 } }
+  let heights_version = match heights_version { Some(v) => v, None => fn() { 0 } }
 
   guard self.live() is Some(_) else { return self }
   // (its head and its foot, once made, and how tall the foot is as its fill last measured it: the room kept under its
@@ -1136,7 +1136,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
         b.0.let_go()
       }
       all.clear()
-      mbt_compat::arr_release_unused_with(all, spare_gone)
+      ()
     }, None => break } } }
   }
   // (how wide what it holds is given to be, as it is laid out: View::scrolls' fill)
@@ -1540,7 +1540,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
           }
         }
         curtain_tail_spans.clear()
-        mbt_compat::arr_append(curtain_tail_spans, remapped)
+        curtain_tail_spans.extend(remapped)
       }
       // (those that stay and moved among them, the fewest (the rest kept in their order), its page saying they reorder:
       // come by this change where they are, gone where they were, each its row split, as it is seen)
@@ -1677,7 +1677,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
           let kept_spans = mbt_compat::arr_filter(curtain_tail_spans, fn(sp) { sp.2.ends > now })
           if kept_spans.length() != curtain_tail_spans.length() {
             curtain_tail_spans.clear()
-            mbt_compat::arr_append(curtain_tail_spans, kept_spans)
+            curtain_tail_spans.extend(kept_spans)
           }
         }
         let vis_top = signals::untracked(fn() { s.drawn(self.tree) })
@@ -1796,7 +1796,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
                   let kept = mbt_compat::arr_filter(curtain_tail_spans, fn(sp) { !physical_equal(sp.2, old_r) })
                   if kept.length() != curtain_tail_spans.length() {
                     curtain_tail_spans.clear()
-                    mbt_compat::arr_append(curtain_tail_spans, kept)
+                    curtain_tail_spans.extend(kept)
                   }
                 }
                 active_curtains.set(seg_key(seg_id), (run, vis_seg))
@@ -1866,7 +1866,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
                   let kept = mbt_compat::arr_filter(curtain_tail_spans, fn(sp) { !physical_equal(sp.2, old_r) })
                   if kept.length() != curtain_tail_spans.length() {
                     curtain_tail_spans.clear()
-                    mbt_compat::arr_append(curtain_tail_spans, kept)
+                    curtain_tail_spans.extend(kept)
                   }
                 }
                 active_curtains.set(seg_key(seg_id), (run, vis_seg))
@@ -2026,7 +2026,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
   let whole_raised = fn() {
     let alive = mbt_compat::arr_filter(whole_rows, fn(r) { r.alive() && mbt_compat::arr_iter(ways).any(fn(w) { w.0.at == r.at && w.0.id() == r.id() }) })
     whole_rows.clear()
-    mbt_compat::arr_append(whole_rows, alive)
+    whole_rows.extend(alive)
     self.tree.raise_in_list(self.at, mbt_compat::arr_map(whole_rows, fn(r) { r.id() }))
   }
   // Where its blocks are now (Places): as they are counted, less what the ways over each have still to open, at the
@@ -2043,7 +2043,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     let live = mbt_compat::arr_filter(ways, fn(w) { w.0.live() is Some(_) })
     if live.length() != ways.length() {
       ways.clear()
-      mbt_compat::arr_append(ways, live)
+      ways.extend(live)
       if ways.is_empty() && curtain_tail_spans.is_empty() {
         return counted(all)
       }
@@ -2234,7 +2234,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
   }
   // (what is made, as its fill left it: the top of the first, where it ends, the top of the last and where it ends; the
   // first's top none (-∞) where none is over it, the last's end none (∞) where none is under it)
-  let made : signals::Signal[(Double, Double, Double, Double)] = signals::signal((mbt_compat::double_neg_inf(), mbt_compat::double_inf(), mbt_compat::double_neg_inf(), mbt_compat::double_inf()), same=fn(a, b) { a == b })
+  let made : signals::Signal[(Double, Double, Double, Double)] = signals::signal((Double::from_bits(0xfff0000000000000UL.reinterpret_as_int64()), Double::from_bits(0x7ff0000000000000L), Double::from_bits(0xfff0000000000000UL.reinterpret_as_int64()), Double::from_bits(0x7ff0000000000000L)), same=fn(a, b) { a == b })
   let made_rev = mbt_compat::ref_new(0)
   // (the anchor among the blocks as they are counted now, or the first of its stand-ins that is: where it is among them
   // and how far down its top the top of what shows was; none put yet, or none of them left, none)
@@ -2470,9 +2470,9 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
   // too), said once the change is told whole and its column's group with it; where none declares one, as long as a
   // Move takes at most)
   let set_off_end = fn(cause : Double, coming : Bool) -> Double {
-    let mut end = mbt_compat::double_neg_inf()
+    let mut end = Double::from_bits(0xfff0000000000000UL.reinterpret_as_int64())
     let set_off = mbt_compat::arr_map(ways, fn(w) { w.0 })
-    mbt_compat::arr_append(set_off, self.tree.list_inner_at(held_node.v, cause))
+    set_off.extend(self.tree.list_inner_at(held_node.v, cause))
     for w in set_off {
       match w.live() {
         Some(n) if (n.coming || !coming) && n.flex.style.come_at() == cause && n.flex.style.come_ends() == n.flex.style.come_ends() => end = dmax(end, n.flex.style.come_ends())
@@ -2707,7 +2707,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     if capped_now() {
       return false
     }
-    if s.x.get() == mbt_compat::double_inf() {
+    if s.x.get() == Double::from_bits(0x7ff0000000000000L) {
       return true
     }
     guard s.seen.get() is Some((_, vh)) else { return false }
@@ -3301,7 +3301,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       }
     }
     shown_now.clear()
-    mbt_compat::arr_append(shown_now, now)
+    shown_now.extend(now)
   }
   // (those that show as they were measured, or as they were counted and came out so: what was seen as it is, which
   // holds where the column is as it is moved, before one come in over it measured otherwise)
@@ -3780,9 +3780,9 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     made_rev.v = laid_rev.v
     guard mbt_compat::arr_get(visible, 0) is Some(k) && mbt_compat::ordered_map_get_mapkey(laid_at, k) is Some(i) else {
       if all.length() == 0 {
-        made.set((mbt_compat::double_neg_inf(), mbt_compat::double_inf(), mbt_compat::double_neg_inf(), mbt_compat::double_inf()), loc="ui/src/view/list_window.mbt:3973:9")
+        made.set((Double::from_bits(0xfff0000000000000UL.reinterpret_as_int64()), Double::from_bits(0x7ff0000000000000L), Double::from_bits(0xfff0000000000000UL.reinterpret_as_int64()), Double::from_bits(0x7ff0000000000000L)), loc="ui/src/view/list_window.mbt:3973:9")
       } else {
-        made.set((mbt_compat::double_inf(), mbt_compat::double_neg_inf(), mbt_compat::double_inf(), mbt_compat::double_neg_inf()), loc="ui/src/view/list_window.mbt:3975:9")
+        made.set((Double::from_bits(0x7ff0000000000000L), Double::from_bits(0xfff0000000000000UL.reinterpret_as_int64()), Double::from_bits(0x7ff0000000000000L), Double::from_bits(0xfff0000000000000UL.reinterpret_as_int64())), loc="ui/src/view/list_window.mbt:3975:9")
       }
       return
     }
@@ -3796,7 +3796,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       }
       j = next_j
     }
-    made.set((if i == 0 { mbt_compat::double_neg_inf() } else { all.top(i) }, all.top(i) + all.h(i), all.top(j), if j == all.length() - 1 { mbt_compat::double_inf() } else { all.top(j) + all.h(j) }), loc="ui/src/view/list_window.mbt:3989:5")
+    made.set((if i == 0 { Double::from_bits(0xfff0000000000000UL.reinterpret_as_int64()) } else { all.top(i) }, all.top(i) + all.h(i), all.top(j), if j == all.length() - 1 { Double::from_bits(0x7ff0000000000000L) } else { all.top(j) + all.h(j) }), loc="ui/src/view/list_window.mbt:3989:5")
   }
   // (which show where the column shows from `top`, `vh` tall, by where they are counted: going out from those whose
   // place is sure, `lo` to `hi` (what was seen and still shows, or the one the column is held by), up and down
@@ -5078,7 +5078,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     }
     let live = mbt_compat::arr_filter(blocks, fn(b) { b.0.alive() })
     blocks.clear()
-    mbt_compat::arr_append(blocks, live)
+    blocks.extend(live)
     let all = places(laid.untracked())
     // (keys come in or gone since its last pass: where it shows worked out again by the key it is held by, never the
     // anchor put by a place that now holds another)
@@ -5310,7 +5310,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     let whole = rows_slot_on(dmax(st.come_from(), if st.come_goal() == st.come_goal() { st.come_goal() } else { 0.0 }), g)
     guard ends == ends && whole > 0.0 else { return if st.come_from() > 0.0 { 1.0 } else { 0.0 } }
     let t = v.drawn_while(fn(now) { now < ends })
-    let at = if t == mbt_compat::double_inf() { ends } else { t }
+    let at = if t == Double::from_bits(0x7ff0000000000000L) { ends } else { t }
     let shown = match flex::come_state(st, at) {
       Some((h, _)) => h
       Option::None => whole
@@ -5329,7 +5329,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
           return (if st.come_to() >= 1.0 { whole } else { 0.0 }, whole)
         }
         let t = v.drawn_while(fn(now) { now < ends })
-        let at = if t == mbt_compat::double_inf() { ends } else { t }
+        let at = if t == Double::from_bits(0x7ff0000000000000L) { ends } else { t }
         (run.slot_height_at(idx, at), whole)
       }
       Option::None => (1.0, 1.0)
@@ -5425,14 +5425,14 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     let mut need_relayout = false
     if left.length() != ways.length() {
       ways.clear()
-      mbt_compat::arr_append(ways, left)
+      ways.extend(left)
       need_relayout = true
     }
     if !curtain_tail_spans.is_empty() {
       let kept_spans = mbt_compat::arr_filter(curtain_tail_spans, fn(sp) { sp.2.ends > t })
       if kept_spans.length() != curtain_tail_spans.length() {
         curtain_tail_spans.clear()
-        mbt_compat::arr_append(curtain_tail_spans, kept_spans)
+        curtain_tail_spans.extend(kept_spans)
         need_relayout = true
       }
     }
@@ -5444,7 +5444,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     }
     (ways_off.v)()
     ways_off.v = fn() { }
-    let mut end = mbt_compat::double_neg_inf()
+    let mut end = Double::from_bits(0xfff0000000000000UL.reinterpret_as_int64())
     for w in ways {
       if w.0.live() is Some(n) {
         end = dmax(end, way_ends(n))
@@ -5477,7 +5477,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
         if mbt_compat::arr_iter(ways).any(fn(w) { w.0.at == sv.at }) {
           let left = mbt_compat::arr_filter(ways, fn(w) { w.0.at != sv.at })
           ways.clear()
-          mbt_compat::arr_append(ways, left)
+          ways.extend(left)
         }
         ways.push((sv, k, Option::None))
         signals::after_flush(fn() { signals::after_flush(fn() { (ways_due.v)() }) })
@@ -6757,7 +6757,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     !signals::untracked(self.tree.motion_reduced) {
       let alive = mbt_compat::arr_filter(whole_rows, fn(r) { r.alive() && r.at != row.at })
       whole_rows.clear()
-      mbt_compat::arr_append(whole_rows, alive)
+      whole_rows.extend(alive)
       whole_rows.push(row)
       self.tree.nodes[row.at].motion_mut().come_uncut = true
       self.tree.raise_in_list(self.at, mbt_compat::arr_map(whole_rows, fn(r) { r.id() }))
@@ -6770,7 +6770,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
         if signals::untracked(fn() { s.at_foot() && follows() }) && !signals::untracked(self.tree.motion_reduced) {
           let alive = mbt_compat::arr_filter(whole_rows, fn(r) { r.alive() && r.at != row.at })
           whole_rows.clear()
-          mbt_compat::arr_append(whole_rows, alive)
+          whole_rows.extend(alive)
           whole_rows.push(row)
           self.tree.nodes[row.at].motion_mut().come_uncut = true
           self.tree.raise_in_list(self.at, mbt_compat::arr_map(whole_rows, fn(r) { r.id() }))
@@ -6798,7 +6798,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       }
       let left = mbt_compat::arr_filter(ways, fn(w) { w.0.at != row.at })
       ways.clear()
-      mbt_compat::arr_append(ways, left)
+      ways.extend(left)
       ways.push((row, k, if coming { Option::None } else { mbt_compat::opt_bind(mbt_compat::ordered_map_get_mapkey(gone_from.v, k), fn(g) { g.1 }) }))
       // (waited for once its end is said: this is asked before the each sets the row off (View::comes), which queues
       // its own wait for the change told whole, the change's layout that measures it and its column's group then; this
@@ -7252,7 +7252,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
                       }
                     }
                     let t = if found_i >= 0 { Some(mbt_compat::arr_remove(all, found_i)) } else { all.pop() }
-                    mbt_compat::arr_release_unused_with(all, spare_gone)
+                    ()
                     t
                   }
                   _ => Option::None
@@ -7488,7 +7488,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
                   let b = mbt_compat::arr_remove(all, i)
                   parked_blocks.remove(b.0.at)
                   superseded.remove(b.0.at)
-                  mbt_compat::arr_release_unused_with(all, spare_gone)
+                  ()
                 }
                 None => ()
               }
@@ -7794,10 +7794,10 @@ pub fn ListPlace::set_curtain[K](self : ListPlace[K], pred : (K) -> Bool) -> Uni
 ///
 /// `slice`: which of the key's slices (View::scrolls_window's `slices`), its first where it says none.
 pub fn ListPlace::bring[K : mbt_compat::MbtHash + Eq + mbt_compat::MapKey](self : ListPlace[K], key : K, slice? : Int, offset? : Double, glide? : Bool, sought? : Bool) -> Unit {
-  let slice = match slice { Some(__mbt_v) => __mbt_v, None => 0 }
-  let offset = match offset { Some(__mbt_v) => __mbt_v, None => 0.0 }
-  let glide = match glide { Some(__mbt_v) => __mbt_v, None => false }
-  let sought = match sought { Some(__mbt_v) => __mbt_v, None => false }
+  let slice = slice.unwrap_or(0)
+  let offset = offset.unwrap_or(0.0)
+  let glide = glide.unwrap_or(false)
+  let sought = sought.unwrap_or(false)
 
   self.at.bring(self.slices.sid(self.ids.id(key), slice), offset=offset, glide=glide, sought=sought)
 }
@@ -7805,9 +7805,9 @@ pub fn ListPlace::bring[K : mbt_compat::MbtHash + Eq + mbt_compat::MapKey](self 
 ///|
 /// ListPlace::bring, of a key by its number.
 fn PlaceAt::bring(self : PlaceAt, key : Int, offset? : Double, glide? : Bool, sought? : Bool) -> Unit {
-  let offset = match offset { Some(__mbt_v) => __mbt_v, None => 0.0 }
-  let glide = match glide { Some(__mbt_v) => __mbt_v, None => false }
-  let sought = match sought { Some(__mbt_v) => __mbt_v, None => false }
+  let offset = offset.unwrap_or(0.0)
+  let glide = glide.unwrap_or(false)
+  let sought = sought.unwrap_or(false)
 
   self.from = Option::None
   self.jumped_to_end = false
@@ -7826,8 +7826,8 @@ fn PlaceAt::bring(self : PlaceAt, key : Int, offset? : Double, glide? : Bool, so
 /// block measured as it is laid out (a reader's column opened where it was left: an old view's list scrolled there a
 /// frame after its height was laid out). Not gliding. `slice`: which of the key's slices, as ListPlace::bring's.
 pub fn ListPlace::bring_sought[K : mbt_compat::MbtHash + Eq + mbt_compat::MapKey](self : ListPlace[K], key : K, slice? : Int, under? : Double) -> Unit {
-  let slice = match slice { Some(__mbt_v) => __mbt_v, None => 0 }
-  let under = match under { Some(__mbt_v) => __mbt_v, None => 0.0 }
+  let slice = slice.unwrap_or(0)
+  let under = under.unwrap_or(0.0)
 
   self.at.from = Option::None
   self.at.asked = Some(.BringSought(self.slices.sid(self.ids.id(key), slice), under))
@@ -7855,7 +7855,7 @@ pub fn ListPlace::centre[K : mbt_compat::MbtHash + Eq + mbt_compat::MapKey](self
 /// Back to the list's foot (Ctx::list_to_end's): gliding there where `glide` and it is near (else at once), followed
 /// there from then where its list follows its foot.
 pub fn ListPlace::to_end[K](self : ListPlace[K], glide? : Bool) -> Unit {
-  let glide = match glide { Some(__mbt_v) => __mbt_v, None => true }
+  let glide = glide.unwrap_or(true)
 
   self.at.to_end(glide=glide)
 }
@@ -7863,7 +7863,7 @@ pub fn ListPlace::to_end[K](self : ListPlace[K], glide? : Bool) -> Unit {
 ///|
 /// ListPlace::to_end.
 fn PlaceAt::to_end(self : PlaceAt, glide? : Bool) -> Unit {
-  let glide = match glide { Some(__mbt_v) => __mbt_v, None => true }
+  let glide = glide.unwrap_or(true)
 
   self.from = Option::None
   self.jumped_to_end = false
@@ -7893,7 +7893,7 @@ fn PlaceAt::to_end(self : PlaceAt, glide? : Bool) -> Unit {
 /// it. None: followed all the way again. (Previously counted from the list's own top when only its own test said
 /// it, under no cover.)
 pub fn ListPlace::follow_from[K : mbt_compat::MbtHash + Eq + mbt_compat::MapKey](self : ListPlace[K], key : Option[K], margin? : Double) -> Unit {
-  let margin = match margin { Some(__mbt_v) => __mbt_v, None => 0.0 }
+  let margin = margin.unwrap_or(0.0)
 
   self.at.from = mbt_compat::opt_map(key, fn(k) { (self.slices.sid(self.ids.id(k), 0), margin) })
   self.at.from_met = false

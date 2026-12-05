@@ -30,8 +30,8 @@ pub struct FilmRun {
 /// returns false when its drawing or writing failed; no further frame is drawn or written, and the failure is returned
 /// with the Tester's log. A completed drive still has to be checked for DRIVE PASS.
 pub fn Tester::film(self : Tester, script : String, fps? : Double, max? : Int, draw~ : (Tester) -> Bool, put~ : (Int) -> Bool) -> FilmRun {
-  let fps = match fps { Some(__mbt_v) => __mbt_v, None => 60.0 }
-  let max = match max { Some(__mbt_v) => __mbt_v, None => 3000 }
+  let fps = fps.unwrap_or(60.0)
+  let max = max.unwrap_or(3000)
 
   let t0 = self.fake.time
   let first = self.fake.logs.copy()
@@ -67,7 +67,7 @@ pub fn Tester::film(self : Tester, script : String, fps? : Double, max? : Int, d
 /// only if the run has not failed or ended before it. The tester's display period must be set to the film's rate.
 /// The returned log explains a failed step; stopping at a requested frame is not a failed drive.
 pub fn Tester::film_frame(self : Tester, script : String, frame : Int, max? : Int) -> (Bool, Array[String]) {
-  let max = match max { Some(__mbt_v) => __mbt_v, None => 3000 }
+  let max = max.unwrap_or(3000)
 
   self.fake.logs.clear()
   if frame < 0 || frame > max {
@@ -80,7 +80,7 @@ pub fn Tester::film_frame(self : Tester, script : String, frame : Int, max? : In
     n = n + 1
   }
   let logs = self.fake.logs.copy()
-  let failed = mbt_compat::arr_iter(logs).any(fn(line) { mbt_compat::str_has_prefix(line, "DRIVE FAIL") || line == "DRIVE END 1" })
+  let failed = mbt_compat::arr_iter(logs).any(fn(line) { line.starts_with("DRIVE FAIL") || line == "DRIVE END 1" })
   // This is a requested prefix, not a failure of the script and not an instruction to quit the app.
   driver.v = None
   (n == frame && !failed, logs)

@@ -1173,7 +1173,7 @@ fn TreeBuilder::resolve_tref_text(self : TreeBuilder, href : String) -> Option[S
 fn trim_text(text : String, preserve : Bool) -> String {
   let sb = StringBuilder()
   let mut prev = 0x30
-  { let __mbt_s_1180 = text; let __mbt_sn_1180 = mbt_compat::str_byte_len(__mbt_s_1180); let mut __mbt_sp_1180 = 0; while __mbt_sp_1180 < __mbt_sn_1180 { let (__mbt_ch_1180, __mbt_spn_1180) = mbt_compat::str_cursor_step(__mbt_s_1180, __mbt_sp_1180); __mbt_sp_1180 = __mbt_spn_1180; let ch = __mbt_ch_1180;
+  { let __mbt_s_1180 = text; let __mbt_sn_1180 = __mbt_s_1180.length(); let mut __mbt_sp_1180 = 0; while __mbt_sp_1180 < __mbt_sn_1180 { let (__mbt_ch_1180, __mbt_spn_1180) = mbt_compat::str_cursor_step(__mbt_s_1180, __mbt_sp_1180); __mbt_sp_1180 = __mbt_spn_1180; let ch = __mbt_ch_1180;
     let mut c = ch.to_int()
     if c == 0x0D || c == 0x0A || c == 0x09 {
       c = 0x20
@@ -1182,7 +1182,7 @@ fn trim_text(text : String, preserve : Bool) -> String {
       continue
     }
     prev = c
-    sb.write_char(mbt_compat::int_unsafe_to_char(c))
+    sb.write_char(c.unsafe_to_char())
   } }
   sb.to_string()
 }
@@ -1219,13 +1219,13 @@ fn last_cu(s : String) -> Int {
 ///|
 fn SDoc::remove_first_space(self : SDoc, id : Int) -> Unit {
   let t = self.nodes[id].text
-  self.nodes[id].text = mbt_compat::str_to_owned(mbt_compat::str_exact_view(t, start=1))
+  self.nodes[id].text = mbt_compat::str_exact_view(t, start=1)
 }
 
 ///|
 fn SDoc::remove_last_space(self : SDoc, id : Int) -> Unit {
   let t = self.nodes[id].text
-  self.nodes[id].text = mbt_compat::str_to_owned(mbt_compat::str_exact_view(t, end=mbt_compat::utf16_len(t) - 1))
+  self.nodes[id].text = mbt_compat::str_exact_view(t, end=mbt_compat::utf16_len(t) - 1)
 }
 
 ///|
@@ -1289,10 +1289,10 @@ fn trim_text_nodes(text_elem : Int, preserve : Bool, doc : SDoc) -> Unit {
         doc.remove_last_space(node2)
       }
       if is_last && c2 == 0x20 && doc.nodes[node1].text != "" && doc.nodes[node2].text == "" &&
-      mbt_compat::str_has_suffix(doc.nodes[node1].text, " ") {
+      doc.nodes[node1].text.ends_with(" ") {
         doc.remove_last_space(node1)
       }
-      if mbt_compat::str_to_owned(mbt_compat::str_trim(doc.nodes[node1].text, chars=" \t\n\r")) != "" {
+      if mbt_compat::str_trim(doc.nodes[node1].text, chars=" \t\n\r") != "" {
         last_non_empty = node1
       }
     }

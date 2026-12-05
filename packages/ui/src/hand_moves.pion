@@ -217,7 +217,7 @@ pub fn Tester::hand_moves(self : Tester) -> Array[String] {
   let faults = c.hand_faults(rest)
   match view_app.v {
     Some(tree) => {
-      mbt_compat::arr_append(faults, tree_hand_faults(tree_rest, tree.hand_nodes()))
+      faults.extend(tree_hand_faults(tree_rest, tree.hand_nodes()))
       tree.lit_all(false)
     }
     Option::None => ()

@@ -835,8 +835,8 @@ pub fn Ctx::own_ground(self : Ctx, i : Int) -> Bool {
 /// Whether a box on ground `ground` (with glass, with an edge `edge` wide) stands on a ground of its own (Ctx::own_ground:
 /// a colour more solid than not, glass, an edge): for a node of the window's tree as for an old view's box.
 pub fn stands_alone(ground : Int64, glass? : Bool, edge? : Double) -> Bool {
-  let glass = match glass { Some(__mbt_v) => __mbt_v, None => false }
-  let edge = match edge { Some(__mbt_v) => __mbt_v, None => 0.0 }
+  let glass = glass.unwrap_or(false)
+  let edge = edge.unwrap_or(0.0)
 
   (ground & 0xFFL) >= 0x80L || glass || edge > 0.0
 }
@@ -906,7 +906,7 @@ fn Ctx::alloc(self : Ctx, kind : Int) -> Int {
 /// and only texts, rich text and editors read words (an image only its
 /// source, which it sets).
 fn Ctx::alloc_part(self : Ctx, kind : Int, look : Bool, words : Bool, key? : Int) -> Int {
-  let key = match key { Some(__mbt_v) => __mbt_v, None => 0 }
+  let key = key.unwrap_or(0)
 
   let i = self.count
   if i < self.nodes.length() {
@@ -1127,31 +1127,31 @@ fn Ctx::with_parent(self : Ctx, i : Int, body : () -> Unit) -> Unit {
 /// both of a pair said and no size across, it reaches from one to the other. `moves`: the name Ctx::move_state moves
 /// it by.
 pub fn Ctx::box(self : Ctx, style? : Style, selected? : Bool, disabled? : Bool, dir? : Dir, w? : Size, h? : Size, pad? : Double, padx? : Double, pady? : Double, pl? : Double, pr? : Double, pt? : Double, pb? : Double, m? : Double, mx? : Double, my? : Double, ml? : Double, mr? : Double, mt? : Double, mb? : Double, left? : Double, top? : Double, right? : Double, bottom? : Double, moves? : String, gap? : Double, align? : Align, justify? : Justify, bg? : Int64, radius? : Double, border? : Double, border_color? : Int64, shadow? : Double, shadow_color? : Int64, shadow_y? : Double, min_w? : Double, max_w? : Double, min_h? : Double, max_h? : Double, clip? : Bool, tx? : Double, ty? : Double, opacity? : Double, glass? : paint::Glass, glass_group? : Bool, notch_y? : Double, notch_r? : Double, notch_fillet? : Double, aspect? : Double, keep? : Bool, drop? : Int, more? : Bool, one_of? : Bool, tallest? : Bool, shadow_out? : Bool, flow? : Bool, flow_reverse? : Bool, line_gap? : Double, gone_empty? : Bool, label? : String, name? : String, id? : Int, taps? : Bool, points? : Bool, body : () -> Unit) -> Int {
-  let selected = match selected { Some(__mbt_v) => __mbt_v, None => false }
-  let disabled = match disabled { Some(__mbt_v) => __mbt_v, None => false }
-  let moves = match moves { Some(__mbt_v) => __mbt_v, None => "" }
-  let tx = match tx { Some(__mbt_v) => __mbt_v, None => 0.0 }
-  let ty = match ty { Some(__mbt_v) => __mbt_v, None => 0.0 }
-  let glass_group = match glass_group { Some(__mbt_v) => __mbt_v, None => false }
-  let notch_y = match notch_y { Some(__mbt_v) => __mbt_v, None => 0.0 }
-  let notch_r = match notch_r { Some(__mbt_v) => __mbt_v, None => 0.0 }
-  let notch_fillet = match notch_fillet { Some(__mbt_v) => __mbt_v, None => 0.0 }
-  let aspect = match aspect { Some(__mbt_v) => __mbt_v, None => 0.0 }
-  let keep = match keep { Some(__mbt_v) => __mbt_v, None => false }
-  let drop = match drop { Some(__mbt_v) => __mbt_v, None => 0 }
-  let more = match more { Some(__mbt_v) => __mbt_v, None => false }
-  let one_of = match one_of { Some(__mbt_v) => __mbt_v, None => false }
-  let tallest = match tallest { Some(__mbt_v) => __mbt_v, None => false }
-  let shadow_out = match shadow_out { Some(__mbt_v) => __mbt_v, None => false }
-  let flow = match flow { Some(__mbt_v) => __mbt_v, None => false }
-  let flow_reverse = match flow_reverse { Some(__mbt_v) => __mbt_v, None => false }
-  let line_gap = match line_gap { Some(__mbt_v) => __mbt_v, None => -1.0 }
-  let gone_empty = match gone_empty { Some(__mbt_v) => __mbt_v, None => false }
-  let label = match label { Some(__mbt_v) => __mbt_v, None => "" }
-  let name = match name { Some(__mbt_v) => __mbt_v, None => "" }
-  let id = match id { Some(__mbt_v) => __mbt_v, None => 0 }
-  let taps = match taps { Some(__mbt_v) => __mbt_v, None => true }
-  let points = match points { Some(__mbt_v) => __mbt_v, None => false }
+  let selected = selected.unwrap_or(false)
+  let disabled = disabled.unwrap_or(false)
+  let moves = match moves { Some(v) => v, None => "" }
+  let tx = tx.unwrap_or(0.0)
+  let ty = ty.unwrap_or(0.0)
+  let glass_group = glass_group.unwrap_or(false)
+  let notch_y = notch_y.unwrap_or(0.0)
+  let notch_r = notch_r.unwrap_or(0.0)
+  let notch_fillet = notch_fillet.unwrap_or(0.0)
+  let aspect = aspect.unwrap_or(0.0)
+  let keep = keep.unwrap_or(false)
+  let drop = drop.unwrap_or(0)
+  let more = more.unwrap_or(false)
+  let one_of = one_of.unwrap_or(false)
+  let tallest = tallest.unwrap_or(false)
+  let shadow_out = shadow_out.unwrap_or(false)
+  let flow = flow.unwrap_or(false)
+  let flow_reverse = flow_reverse.unwrap_or(false)
+  let line_gap = line_gap.unwrap_or(-1.0)
+  let gone_empty = gone_empty.unwrap_or(false)
+  let label = match label { Some(v) => v, None => "" }
+  let name = match name { Some(v) => v, None => "" }
+  let id = id.unwrap_or(0)
+  let taps = taps.unwrap_or(true)
+  let points = points.unwrap_or(false)
 
   let i = self.alloc_part(kind_box, false, false, key=id)
   let n = self.nodes[i]
@@ -1475,32 +1475,32 @@ fn opt_color(th : Theme, v : Option[Color]) -> Option[Int64] {
 
 ///|
 pub fn Ctx::row(self : Ctx, w? : Size, h? : Size, pad? : Double, padx? : Double, pady? : Double, gap? : Double, align? : Align, justify? : Justify, bg? : Int64, radius? : Double, body : () -> Unit) -> Int {
-  let w = match w { Some(__mbt_v) => __mbt_v, None => Size::Auto }
-  let h = match h { Some(__mbt_v) => __mbt_v, None => Size::Auto }
-  let pad = match pad { Some(__mbt_v) => __mbt_v, None => 0.0 }
-  let padx = match padx { Some(__mbt_v) => __mbt_v, None => -1.0 }
-  let pady = match pady { Some(__mbt_v) => __mbt_v, None => -1.0 }
-  let gap = match gap { Some(__mbt_v) => __mbt_v, None => 0.0 }
-  let align = match align { Some(__mbt_v) => __mbt_v, None => Align::ACenter }
-  let justify = match justify { Some(__mbt_v) => __mbt_v, None => Justify::JStart }
-  let bg = match bg { Some(__mbt_v) => __mbt_v, None => 0L }
-  let radius = match radius { Some(__mbt_v) => __mbt_v, None => 0.0 }
+  let w = match w { Some(v) => v, None => Size::Auto }
+  let h = match h { Some(v) => v, None => Size::Auto }
+  let pad = pad.unwrap_or(0.0)
+  let padx = padx.unwrap_or(-1.0)
+  let pady = pady.unwrap_or(-1.0)
+  let gap = gap.unwrap_or(0.0)
+  let align = match align { Some(v) => v, None => Align::ACenter }
+  let justify = match justify { Some(v) => v, None => Justify::JStart }
+  let bg = bg.unwrap_or(0L)
+  let radius = radius.unwrap_or(0.0)
 
   self.box(dir=Dir::Row, w=w, h=h, pad=pad, padx=padx, pady=pady, gap=gap, align=align, justify=justify, bg=bg, radius=radius, body)
 }
 
 ///|
 pub fn Ctx::column(self : Ctx, w? : Size, h? : Size, pad? : Double, padx? : Double, pady? : Double, gap? : Double, align? : Align, justify? : Justify, bg? : Int64, radius? : Double, body : () -> Unit) -> Int {
-  let w = match w { Some(__mbt_v) => __mbt_v, None => Size::Auto }
-  let h = match h { Some(__mbt_v) => __mbt_v, None => Size::Auto }
-  let pad = match pad { Some(__mbt_v) => __mbt_v, None => 0.0 }
-  let padx = match padx { Some(__mbt_v) => __mbt_v, None => -1.0 }
-  let pady = match pady { Some(__mbt_v) => __mbt_v, None => -1.0 }
-  let gap = match gap { Some(__mbt_v) => __mbt_v, None => 0.0 }
-  let align = match align { Some(__mbt_v) => __mbt_v, None => Align::AStretch }
-  let justify = match justify { Some(__mbt_v) => __mbt_v, None => Justify::JStart }
-  let bg = match bg { Some(__mbt_v) => __mbt_v, None => 0L }
-  let radius = match radius { Some(__mbt_v) => __mbt_v, None => 0.0 }
+  let w = match w { Some(v) => v, None => Size::Auto }
+  let h = match h { Some(v) => v, None => Size::Auto }
+  let pad = pad.unwrap_or(0.0)
+  let padx = padx.unwrap_or(-1.0)
+  let pady = pady.unwrap_or(-1.0)
+  let gap = gap.unwrap_or(0.0)
+  let align = match align { Some(v) => v, None => Align::AStretch }
+  let justify = match justify { Some(v) => v, None => Justify::JStart }
+  let bg = bg.unwrap_or(0L)
+  let radius = radius.unwrap_or(0.0)
 
   self.box(dir=Column, w=w, h=h, pad=pad, padx=padx, pady=pady, gap=gap, align=align, justify=justify, bg=bg, radius=radius, body)
 }
@@ -1510,8 +1510,8 @@ pub fn Ctx::column(self : Ctx, w? : Size, h? : Size, pad? : Double, padx? : Doub
 /// parent holds before it: for bars and menus over a page. Taps go through
 /// to what is under it except on what it holds that takes them.
 pub fn Ctx::layer(self : Ctx, pad? : Double, align? : Align, body : () -> Unit) -> Int {
-  let pad = match pad { Some(__mbt_v) => __mbt_v, None => 0.0 }
-  let align = match align { Some(__mbt_v) => __mbt_v, None => Align::AStretch }
+  let pad = pad.unwrap_or(0.0)
+  let align = match align { Some(v) => v, None => Align::AStretch }
 
   let i = self.box(pad=pad, align=align, body)
   self.nodes[i].layer = true
@@ -1544,11 +1544,11 @@ pub fn Ctx::spacer(self : Ctx) -> Unit {
 /// where none does; in a row they need no more than the shortest at least (SwiftUI's ViewThatFits).
 /// `allow_ellipsis`: a last-resort ellipsis is intended even though these words do not say `w=Cut` or `Fill`.
 pub fn Ctx::text(self : Ctx, s : String, style? : TextStyle, size? : Double, weight? : Int, color? : Int64, wrap? : Bool, w? : Size, line? : Double, line_em? : Double, trim? : Bool, center? : Bool, tracking? : Double, max_lines? : Int, tabular? : Bool, balance? : Bool, keep? : Bool, breaks? : Bool, shorter? : Array[String], allow_ellipsis? : Bool) -> Int {
-  let trim = match trim { Some(__mbt_v) => __mbt_v, None => false }
-  let keep = match keep { Some(__mbt_v) => __mbt_v, None => false }
-  let breaks = match breaks { Some(__mbt_v) => __mbt_v, None => false }
-  let shorter = match shorter { Some(__mbt_v) => __mbt_v, None => no_words }
-  let allow_ellipsis = match allow_ellipsis { Some(__mbt_v) => __mbt_v, None => false }
+  let trim = trim.unwrap_or(false)
+  let keep = keep.unwrap_or(false)
+  let breaks = breaks.unwrap_or(false)
+  let shorter = match shorter { Some(v) => v, None => no_words }
+  let allow_ellipsis = allow_ellipsis.unwrap_or(false)
 
   let st = self.text_patch(style)
   let (s_size, s_line) = self.text_sizes(st)
@@ -1633,7 +1633,7 @@ pub fn Ctx::text(self : Ctx, s : String, style? : TextStyle, size? : Double, wei
 /// tracking and digits): a column of words of a length known made as wide as the widest of them (a table's labels),
 /// never cut. `mono`: in the code face, as a rich span said mono is.
 pub fn Ctx::words_across(self : Ctx, s : String, style : TextStyle, mono? : Bool) -> Double {
-  let mono = match mono { Some(__mbt_v) => __mbt_v, None => false }
+  let mono = mono.unwrap_or(false)
 
   self.words_line(s, style, mono).w
 }
@@ -1642,7 +1642,7 @@ pub fn Ctx::words_across(self : Ctx, s : String, style : TextStyle, mono? : Bool
 /// The centre and width of a line's shaped glyph advances, in the order Ctx::glyphs_by numbers them. A glyph changing
 /// into another can follow its actual place even when the two lines have different fonts or character widths.
 pub fn Ctx::words_glyph_cells(self : Ctx, s : String, style : TextStyle, mono? : Bool) -> Array[(Double, Double)] {
-  let mono = match mono { Some(__mbt_v) => __mbt_v, None => false }
+  let mono = mono.unwrap_or(false)
 
   let line = self.words_line(s, style, mono)
   let cells : Array[(Double, Double)] = []
@@ -2183,11 +2183,11 @@ pub fn Ctx::pointer_velocity(self : Ctx) -> (Double, Double) {
 /// and the bars, as `points`, `passes`, `marks` and `bars` say (the targets given out last, by default: those `ids`
 /// are, where they are the frame's).
 fn hit_at(ids : Array[Int], rects : Array[Double], clips : Array[Double], x : Double, y : Double, pressed? : Bool, from? : Int, points? : mbt_compat::OrderedMap[Int, Bool], passes? : mbt_compat::OrderedMap[Int, Bool], marks? : Array[Int], bars? : Array[BarAt]) -> Int {
-  let pressed = match pressed { Some(__mbt_v) => __mbt_v, None => false }
-  let from = match from { Some(__mbt_v) => __mbt_v, None => 0 }
-  let points = match points { Some(__mbt_v) => __mbt_v, None => g().points }
-  let passes = match passes { Some(__mbt_v) => __mbt_v, None => g().passes }
-  let bars = match bars { Some(__mbt_v) => __mbt_v, None => g().bars }
+  let pressed = pressed.unwrap_or(false)
+  let from = from.unwrap_or(0)
+  let points = match points { Some(v) => v, None => g().points }
+  let passes = match passes { Some(v) => v, None => g().passes }
+  let bars = match bars { Some(v) => v, None => g().bars }
 
   // (the frame's targets: an old view's only where the window's tree lets it take input now, view_host.pion)
   let hits = physical_equal(ids, g().hit_ids)
@@ -2289,7 +2289,7 @@ pub fn finger_target() -> Double {
 /// user, 2026-10-26: drawn small with a keyboard and mouse, a press's room is not), so what lights under the pointer is
 /// what a click there presses. What is only pointed at is never reached for.
 fn press_reach(ids : Array[Int], rects : Array[Double], clips : Array[Double], top : Int, x : Double, y : Double, passes? : mbt_compat::OrderedMap[Int, Bool]) -> Int {
-  let passes = match passes { Some(__mbt_v) => __mbt_v, None => g().passes }
+  let passes = match passes { Some(v) => v, None => g().passes }
 
   if top >= 0 && captures.contains(ids[top]) {
     return top
@@ -2366,7 +2366,7 @@ fn in_round_rect(clips : Array[Double], b : Int, x : Double, y : Double) -> Bool
 /// where nothing of it shows (cut to nothing: a link's line outside its words' clip), as what is drawn outside what
 /// cuts it is not painted. Whether it was said.
 fn Ctx::push_hit(self : Ctx, id : Int, x0 : Double, y0 : Double, x1 : Double, y1 : Double, marks? : Int) -> Bool {
-  let marks = match marks { Some(__mbt_v) => __mbt_v, None => 0 }
+  let marks = marks.unwrap_or(0)
 
   if x0 > x1 || y0 > y1 {
     return false
@@ -2397,8 +2397,8 @@ fn Ctx::push_hit(self : Ctx, id : Int, x0 : Double, y0 : Double, x1 : Double, y1
 /// A value that follows `target` with a spring.
 
 pub fn Ctx::spring(self : Ctx, key : String, target : Double, from? : Double, stiffness? : Double, damping? : Double, loc~ : String = "") -> Double {
-  let stiffness = match stiffness { Some(__mbt_v) => __mbt_v, None => 420.0 }
-  let damping = match damping { Some(__mbt_v) => __mbt_v, None => 32.0 }
+  let stiffness = stiffness.unwrap_or(420.0)
+  let damping = damping.unwrap_or(32.0)
 
   let id = self.id(key)
   let s = match self.springs.get(id) {
@@ -2431,7 +2431,7 @@ pub fn Ctx::spring_rest(self : Ctx, key : String) -> Double {
 ///|
 
 fn Ctx::wake_at_time(self : Ctx, t : Double, later? : Bool, loc~ : String = "") -> Unit {
-  let later = match later { Some(__mbt_v) => __mbt_v, None => false }
+  let later = later.unwrap_or(false)
   let loc = if loc == "" { "<wake>" } else { loc }
 
   part_wake(self.clock, t, later)
@@ -2616,7 +2616,7 @@ fn secret_put(s : String, clear_ms : Double) -> Unit {
 /// enough, a menu opening once the pointer rests).
 
 pub fn Ctx::wake_in(self : Ctx, ms : Double, later? : Bool, loc~ : String = "") -> Unit {
-  let later = match later { Some(__mbt_v) => __mbt_v, None => false }
+  let later = later.unwrap_or(false)
 
   if !later && self.wake_by is Option::None {
     self.wake_by = Some(loc)

@@ -14,7 +14,7 @@ fn spaced_check(cond : Bool, msg : String) -> Unit {
 fn spaced_env_lines(tape : String) -> Array[String] {
   let out : Array[String] = []
   for l in tape.split("\n") {
-    if mbt_compat::str_has_prefix(l, "ENV ") {
+    if l.starts_with("ENV ") {
       out.push(l)
     }
   }

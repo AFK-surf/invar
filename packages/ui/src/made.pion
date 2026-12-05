@@ -66,7 +66,7 @@ fn made_watch(held : mbt_compat::Ref[Option[RowNodes]]) -> signals::Watch {
 /// A node made by `fill` (a call of Ctx::box with a body that makes nothing, or of Ctx::text: what it reads followed,
 /// filled anew in its place as any of it changes), holding `kids`.
 pub fn made_box(fill : (Ctx) -> Unit, kids? : Array[Made]) -> Made {
-  let kids = match kids { Some(__mbt_v) => __mbt_v, None => [] }
+  let kids = match kids { Some(v) => v, None => [] }
 
   let held = mbt_compat::ref_new(None)
   Made::{ fill: fill, kids: .Kept(kids), node: Option::None, watch: made_watch(held), on_press: Option::None, held: held, island: Option::None, old: false }
@@ -80,8 +80,8 @@ pub fn made_box(fill : (Ctx) -> Unit, kids? : Array[Made]) -> Made {
 /// handed it as it was made (the way there's 3: the old view as an island). `read_out`: what reads
 /// the widgets reads it.
 pub fn made_island(name : String, key : () -> String, body : (Ctx) -> Unit, read_out? : Bool, flows? : Bool) -> Made {
-  let read_out = match read_out { Some(__mbt_v) => __mbt_v, None => true }
-  let flows = match flows { Some(__mbt_v) => __mbt_v, None => false }
+  let read_out = read_out.unwrap_or(true)
+  let flows = flows.unwrap_or(false)
 
   let held = mbt_compat::ref_new(None)
   Made::{

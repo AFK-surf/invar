@@ -60,7 +60,7 @@ pub fn Disclosure::press(self : Disclosure) -> Unit {
 /// the button's is. The node.
 
 pub fn disclosure(parent : view::View, label : () -> String, open : () -> Bool, press : (view::View) -> Unit, look : (view::View, Disclosure) -> Unit, disabled? : () -> Bool, made_for? : String, loc~ : String = "") -> view::View {
-  let disabled = match disabled { Some(__mbt_v) => __mbt_v, None => fn() { false } }
+  let disabled = match disabled { Some(v) => v, None => fn() { false } }
 
   parent.box(loc=loc, made_for=made_for.unwrap_or(loc), fn(v) {
     let able = fn() { !disabled() }

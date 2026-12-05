@@ -285,7 +285,7 @@ fn ride_walked_by(id : view::NodeId, rev : Int, now : Int, x : Double, y : Doubl
 ///|
 fn groups_on() -> Bool {
   if groups_host.v < 0 {
-    { let __mbt_r = groups_host; __mbt_r.v = (if hostapi::groups_here() { 1 } else { 0 }) }
+    groups_host.v = (if hostapi::groups_here() { 1 } else { 0 })
   }
   groups_host.v == 1
 }
@@ -639,7 +639,7 @@ fn ride_append_spots(r : Riding, more : Array[RideSpot]) -> Unit {
   if physical_equal(r.spots, empty_ride_spots) {
     r.spots = more.copy()
   } else {
-    mbt_compat::arr_append(r.spots, more)
+    r.spots.extend(more)
   }
 }
 
@@ -663,7 +663,7 @@ fn ride_append_kept(r : Riding, more : Array[Array[(Int, Double, Double)]]) -> U
   if physical_equal(r.kept, empty_ride_kept) {
     r.kept = more.copy()
   } else {
-    mbt_compat::arr_append(r.kept, more)
+    r.kept.extend(more)
   }
 }
 
@@ -800,8 +800,8 @@ fn ride_scan_range(
 ///|
 /// A row being drawn begun (`c` at (x, y), as opaque as `a`, laid out at (ux, uy)), its instances from here on its.
 fn Ctx::ride_begin(self : Ctx, c : view::Content, rev : Int, x : Double, y : Double, a : Double, ux : Double, uy : Double, clips : Int, rings : Int, island? : Bool, holder? : Bool) -> Unit {
-  let island = match island { Some(__mbt_v) => __mbt_v, None => false }
-  let holder = match holder { Some(__mbt_v) => __mbt_v, None => false }
+  let island = island.unwrap_or(false)
+  let holder = holder.unwrap_or(false)
 
   if !holder {
     ridings_rows.v = ridings_rows.v + 1
@@ -2142,7 +2142,7 @@ fn Ctx::list_ride_begin(self : Ctx, c : view::Content, by : Int, rev : Int, x : 
   let hc = mbt_compat::fixed_array_makei(4, fn(j) { clip_stack[k + j] })
   push_unclipped()
   list_riding_moving_gif.v = false
-  { let __mbt_r = list_riding; __mbt_r.v = (Some(ListRiding::{
+  list_riding.v = (Some(ListRiding::{
     id: c.id,
     by: by,
     rev: rev,
@@ -2165,7 +2165,7 @@ fn Ctx::list_ride_begin(self : Ctx, c : view::Content, by : Int, rev : Int, x : 
     nodes: 0,
     kept: empty_ride_kept,
     pictures: empty_ride_spots,
-  })) }
+  }))
 }
 
 ///|

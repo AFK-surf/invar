@@ -77,8 +77,8 @@ pub fn Choice::press(self : Choice) -> Unit {
 /// node is made at `loc` (`made_for` where a library's part over it was asked for), as the button's is. The node.
 
 pub fn choice(parent : view::View, kind : ChoiceKind, label : () -> String, chosen : () -> Bool, choose : (view::View) -> Unit, look : (view::View, Choice) -> Unit, disabled? : () -> Bool, focusable? : Bool, made_for? : String, loc~ : String = "") -> view::View {
-  let disabled = match disabled { Some(__mbt_v) => __mbt_v, None => fn() { false } }
-  let focusable = match focusable { Some(__mbt_v) => __mbt_v, None => true }
+  let disabled = match disabled { Some(v) => v, None => fn() { false } }
+  let focusable = focusable.unwrap_or(true)
 
   parent.box(loc=loc, made_for=made_for.unwrap_or(loc), fn(v) {
     let able = fn() { !disabled() }

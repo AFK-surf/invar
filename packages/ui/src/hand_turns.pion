@@ -41,7 +41,7 @@ fn turns_reset(at : Double) -> Unit {
 /// fact that is other than it was said to be so since then. `frame`: the frame's, what it drew published: the layers it
 /// no longer draws let go, what the pointer left that is no longer drawn forgotten.
 fn turns_said(c : Ctx, at : Double, frame? : Bool) -> Unit {
-  let frame = match frame { Some(__mbt_v) => __mbt_v, None => false }
+  let frame = frame.unwrap_or(false)
 
   // what the pointer is over
   let now = c.hover_in.copy()

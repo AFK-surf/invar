@@ -443,7 +443,7 @@ fn convert_group(doc : SDoc, node : Int, state : State, force : Bool, cache : Ca
   is_g_or_use ||
   force
   if !required {
-    mbt_compat::arr_append(parent.children, g.children)
+    parent.children.extend(g.children)
     return Option::None
   }
   g.clip_path = clip_path
@@ -791,7 +791,7 @@ fn conv_dasharray(doc : SDoc, node : Int, state : State) -> Option[Array[Float]]
   }
   if list.length() % 2 != 0 {
     let t = list.copy()
-    mbt_compat::arr_append(t, list)
+    t.extend(list)
     return Some(t)
   }
   Some(list)

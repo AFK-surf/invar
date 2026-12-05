@@ -1,5 +1,3 @@
-import "mbt_compat"
-
 // Copyright 2025 International Digital Economy Academy
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
@@ -16,8 +14,8 @@ import "mbt_compat"
 
 ///|
 pub fn sin(x : Double) -> Double {
-  if mbt_compat::double_is_inf(x) || x.is_nan() {
-    return mbt_compat::double_nan()
+  if x.is_inf() || x.is_nan() {
+    return Double::from_bits(0x7ff8000000000000L)
   }
   let y = [0.0, 0.0]
   let z = 0.0
@@ -36,8 +34,8 @@ pub fn sin(x : Double) -> Double {
 
 ///|
 pub fn cos(x : Double) -> Double {
-  if mbt_compat::double_is_inf(x) || x.is_nan() {
-    return mbt_compat::double_nan()
+  if x.is_inf() || x.is_nan() {
+    return Double::from_bits(0x7ff8000000000000L)
   }
   let y = [0.0, 0.0]
   let z = 0.0

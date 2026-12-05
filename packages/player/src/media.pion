@@ -181,14 +181,14 @@ pub struct Media {
 /// how long a note is said, how long its controls take to come and to go, how long it waits before it says it is
 /// waiting.
 pub fn Media::new(key? : String, speeds? : Array[Double], nudge_ms? : Double, double_tap_ms? : Double, note_ms? : Double, wake_ms? : Double, sleep_ms? : Double, wait_ms? : Double) -> Media {
-  let key = match key { Some(__mbt_v) => __mbt_v, None => "media" }
-  let speeds = match speeds { Some(__mbt_v) => __mbt_v, None => [1.0, 1.25, 1.5, 2.0, 0.5, 0.75] }
-  let nudge_ms = match nudge_ms { Some(__mbt_v) => __mbt_v, None => 15000.0 }
-  let double_tap_ms = match double_tap_ms { Some(__mbt_v) => __mbt_v, None => ui::double_tap_ms }
-  let note_ms = match note_ms { Some(__mbt_v) => __mbt_v, None => media_note_ms }
-  let wake_ms = match wake_ms { Some(__mbt_v) => __mbt_v, None => media_wake_ms }
-  let sleep_ms = match sleep_ms { Some(__mbt_v) => __mbt_v, None => media_sleep_ms }
-  let wait_ms = match wait_ms { Some(__mbt_v) => __mbt_v, None => 400.0 }
+  let key = match key { Some(v) => v, None => "media" }
+  let speeds = match speeds { Some(v) => v, None => [1.0, 1.25, 1.5, 2.0, 0.5, 0.75] }
+  let nudge_ms = nudge_ms.unwrap_or(15000.0)
+  let double_tap_ms = match double_tap_ms { Some(v) => v, None => ui::double_tap_ms }
+  let note_ms = match note_ms { Some(v) => v, None => media_note_ms }
+  let wake_ms = match wake_ms { Some(v) => v, None => media_wake_ms }
+  let sleep_ms = match sleep_ms { Some(v) => v, None => media_sleep_ms }
+  let wait_ms = wait_ms.unwrap_or(400.0)
 
   Media::{
     key: key,
@@ -225,8 +225,8 @@ pub fn Media::new(key? : String, speeds? : Array[Double], nudge_ms? : Double, do
 /// `track` played from `start` ms in (0: its start), at the speed chosen; what played before stops. `play` false: opened
 /// paused there, showing that frame, until it is played.
 pub fn Media::open(self : Media, track : MediaTrack, start? : Double, play? : Bool) -> Unit {
-  let start = match start { Some(__mbt_v) => __mbt_v, None => 0.0 }
-  let play = match play { Some(__mbt_v) => __mbt_v, None => true }
+  let start = start.unwrap_or(0.0)
+  let play = play.unwrap_or(true)
 
   self.close_view()
   self.decode_failed = false

@@ -162,7 +162,7 @@ pub fn SiteReply::chunk(self : SiteReply, data : Bytes) -> Unit {
 ///|
 /// Its end: whole (`error` ""), or broken off with why.
 pub fn SiteReply::end(self : SiteReply, error? : String) -> Unit {
-  let error = match error { Some(__mbt_v) => __mbt_v, None => "" }
+  let error = match error { Some(v) => v, None => "" }
 
   if self.ended || self.gone {
     return
@@ -200,11 +200,11 @@ pub fn SiteReply::when_gone(self : SiteReply, f : () -> Unit) -> Unit {
 
 ///|
 fn NativeView::make(kind : Int, arg : String, read : Option[(Double, Int, (Bytes, Double, Bool) -> Unit) -> () -> Unit], serve? : Option[(SiteRequest, SiteReply) -> Unit], leave? : (String) -> Unit, said? : Option[(String) -> Unit], no_answer? : String, too_slow? : String) -> NativeView {
-  let serve = match serve { Some(__mbt_v) => __mbt_v, None => Option::None }
-  let leave = match leave { Some(__mbt_v) => __mbt_v, None => fn(_) { } }
-  let said = match said { Some(__mbt_v) => __mbt_v, None => Option::None }
-  let no_answer = match no_answer { Some(__mbt_v) => __mbt_v, None => "" }
-  let too_slow = match too_slow { Some(__mbt_v) => __mbt_v, None => "" }
+  let serve = match serve { Some(v) => v, None => Option::None }
+  let leave = match leave { Some(v) => v, None => fn(_) { } }
+  let said = match said { Some(v) => v, None => Option::None }
+  let no_answer = match no_answer { Some(v) => v, None => "" }
+  let too_slow = match too_slow { Some(v) => v, None => "" }
 
   let v = NativeView::{
     id: h_view_open(kind, arg),
@@ -271,7 +271,7 @@ fn NativeView::make(kind : Int, arg : String, read : Option[(Double, Int, (Bytes
 /// its reads then never wait on the app's frames; one asked before it is told, or of a host with no such reader,
 /// goes through `read`.
 pub fn NativeView::video(type_ : String, read : (Double, Int, (Bytes, Double, Bool) -> Unit) -> () -> Unit, direct? : String) -> NativeView {
-  let direct = match direct { Some(__mbt_v) => __mbt_v, None => "" }
+  let direct = match direct { Some(v) => v, None => "" }
 
   let v = NativeView::make(1, type_, Some(read))
   if v.id != 0 && direct != "" {
@@ -301,9 +301,9 @@ pub fn NativeView::page(html : String, said? : (String) -> Unit) -> NativeView {
 /// app's words for each: a person may read them on the page), and let go of (its `when_gone`); in the browser's frame
 /// it waits as a browser's request does.
 pub fn NativeView::site(start : String, serve : (SiteRequest, SiteReply) -> Unit, leave? : (String) -> Unit, said? : (String) -> Unit, no_answer? : String, too_slow? : String) -> NativeView {
-  let leave = match leave { Some(__mbt_v) => __mbt_v, None => fn(_) { } }
-  let no_answer = match no_answer { Some(__mbt_v) => __mbt_v, None => "no answer in 60 s" }
-  let too_slow = match too_slow { Some(__mbt_v) => __mbt_v, None => "read too slowly: stopped" }
+  let leave = match leave { Some(v) => v, None => fn(_) { } }
+  let no_answer = match no_answer { Some(v) => v, None => "no answer in 60 s" }
+  let too_slow = match too_slow { Some(v) => v, None => "read too slowly: stopped" }
 
   NativeView::make(3, start, Option::None, serve=Some(serve), leave=leave, said=said, no_answer=no_answer, too_slow=too_slow)
 }
@@ -435,7 +435,7 @@ pub fn NativeView::close(self : NativeView) -> Unit {
   }
   self.closed = true
   // its reads under way stopped: nothing more of them is wanted
-  let reading = mbt_compat::arr_to_array(self.reading.values())
+  let reading = self.reading.values()
   self.reading.clear()
   for stop in reading {
     stop()
@@ -477,14 +477,14 @@ pub fn NativeView::frames(self : NativeView) -> Option[Array[Double]] {
   self.frame_times = match h_view_text(self.id, 1) {
     Some(t) =>
 
-    Some(mbt_compat::arr_to_array(mbt_compat::arr_filter_map(t
+    Some(mbt_compat::arr_filter_map(t
       .split(","), fn(x) {
-        let v : Option[mbt_compat::MbtJson] = match mbt_compat::mbt_json_parse(mbt_compat::str_to_owned(x)) { Ok(__mbt_ok_23) => Some(__mbt_ok_23), Err(_) => Option::None }
+        let v : Option[mbt_compat::MbtJson] = match mbt_compat::mbt_json_parse(x) { Ok(v) => Some(v), Err(_) => Option::None }
         match v {
           Some(mbt_compat::MbtJson::Number(n, _)) => Some(n)
           _ => None
         }
-    })),)
+    }),)
 
     Option::None => Option::None
   }
@@ -732,10 +732,10 @@ pub fn NativeView::ended(self : NativeView) -> Bool {
 /// by `corners` (top left, then round it: a page alone in a panel, each corner concentric with the panel's there).
 /// What is painted after it draws over it.
 pub fn Ctx::native(self : Ctx, v : NativeView, w? : Size, h? : Size, content? : Option[(Double, Double, Double, Double)], radius? : Double, corners? : (Double, Double, Double, Double)) -> Int {
-  let w = match w { Some(__mbt_v) => __mbt_v, None => Size::Fill(1.0) }
-  let h = match h { Some(__mbt_v) => __mbt_v, None => Size::Fill(1.0) }
-  let content = match content { Some(__mbt_v) => __mbt_v, None => Option::None }
-  let radius = match radius { Some(__mbt_v) => __mbt_v, None => 0.0 }
+  let w = match w { Some(v) => v, None => Size::Fill(1.0) }
+  let h = match h { Some(v) => v, None => Size::Fill(1.0) }
+  let content = match content { Some(v) => v, None => Option::None }
+  let radius = radius.unwrap_or(0.0)
 
   let i = self.box(w=w, h=h, fn() { })
   let n = self.nodes[i]
@@ -1179,7 +1179,7 @@ fn NativeView::tell_covers(self : NativeView, c : Ctx) -> Unit {
   match (tree, v.island) {
     (Some(t), Some(h)) =>
     match t.finger_areas(h) {
-      .InWindow(rs) => mbt_compat::arr_append(over, rects_less(seen, rs))
+      .InWindow(rs) => over.extend(rects_less(seen, rs))
       .AsItHosts => ()
     }
     _ => ()
@@ -1212,7 +1212,7 @@ fn NativeView::tell_covers(self : NativeView, c : Ctx) -> Unit {
   }
   // (what of the tree's own takes a finger drawn over the node hosting it: Tree::taken_over)
   match (tree, v.island) {
-    (Some(t), Some(h)) => mbt_compat::arr_append(over, t.taken_over(h))
+    (Some(t), Some(h)) => over.extend(t.taken_over(h))
     _ => ()
   }
   let out = StringBuilder()
@@ -1282,7 +1282,7 @@ fn NativeView::take_site(self : NativeView) -> Unit {
     if said == "" {
       break
     }
-    let e = match mbt_compat::mbt_json_parse(said) { Ok(__mbt_ok_24) => __mbt_ok_24, Err(_) => continue }
+    let e = match mbt_compat::mbt_json_parse(said) { Ok(v) => v, Err(_) => continue }
     let num = fn(k : String) -> Int {
       match e {
         .Object(m) =>
@@ -1409,7 +1409,7 @@ fn NativeView::take_site(self : NativeView) -> Unit {
   }
   let st = h_view_site_state(v.id)
   if st != "" {
-    match (match mbt_compat::mbt_json_parse(st) { Ok(__mbt_ok_25) => Some(__mbt_ok_25), Err(_) => None }) {
+    match (match mbt_compat::mbt_json_parse(st) { Ok(v) => Some(v), Err(_) => None }) {
       Some(.Object(m)) => {
         let flag = fn(k : String) { m.get(k) is Option::Some(.True) }
         let was = (v.path, v.can_back, v.can_forward, v.loading, v.title, v.framed)
@@ -1479,7 +1479,7 @@ pub fn Pdf::close(self : Pdf) -> Unit {
   let prefix = "pdf:\{self.doc}/"
   let gone = []
   { let __mbt_mit_1485 = mbt_compat::ordered_map_iter_lazy(image_cache); while true { match (__mbt_mit_1485.next)() { Some((src, list)) => {
-    if mbt_compat::str_has_prefix(src, prefix) {
+    if src.starts_with(prefix) {
       for e in list {
         h_image_free(e.id)
         image_dropped(e)
@@ -1498,7 +1498,7 @@ pub fn Pdf::close(self : Pdf) -> Unit {
 /// A page's image, `src` being "pdf:<doc>/<page>": its id, as an image's load gives.
 fn pdf_page_load(src : String, max_px : Int) -> Int {
   let rest = mbt_compat::str_unsafe_substring(src, start=4, end=mbt_compat::utf16_len(src))
-  let parts = mbt_compat::arr_to_array(mbt_compat::arr_map(rest.split("/"), fn(s) { mbt_compat::str_to_owned(s) }))
+  let parts = mbt_compat::arr_map(rest.split("/"), fn(s) { s })
   if parts.length() != 2 {
     return 0
   }
@@ -1515,7 +1515,7 @@ fn digits(s : String) -> Option[Int] {
     return Option::None
   }
   let mut n = 0
-  { let __mbt_s_1522 = s; let __mbt_sn_1522 = mbt_compat::str_byte_len(__mbt_s_1522); let mut __mbt_sp_1522 = 0; while __mbt_sp_1522 < __mbt_sn_1522 { let (__mbt_ch_1522, __mbt_spn_1522) = mbt_compat::str_cursor_step(__mbt_s_1522, __mbt_sp_1522); __mbt_sp_1522 = __mbt_spn_1522; let ch = __mbt_ch_1522;
+  { let __mbt_s_1522 = s; let __mbt_sn_1522 = __mbt_s_1522.length(); let mut __mbt_sp_1522 = 0; while __mbt_sp_1522 < __mbt_sn_1522 { let (__mbt_ch_1522, __mbt_spn_1522) = mbt_compat::str_cursor_step(__mbt_s_1522, __mbt_sp_1522); __mbt_sp_1522 = __mbt_spn_1522; let ch = __mbt_ch_1522;
     let d = ch.to_int() - '0'.to_int()
     if d < 0 || d > 9 {
       return Option::None
@@ -1537,11 +1537,11 @@ fn digits(s : String) -> Option[Int] {
 /// the size it is drawn, at most `max_px` on its longer side. `bg` stands in until decoded; with `matte` it is also
 /// composited under the picture, within the node, before its edge is cut, as for image.
 pub fn Ctx::picture(self : Ctx, src : String, x~ : Double, y~ : Double, w~ : Double, h~ : Double, w_? : Size, h_? : Size, max_px? : Int, bg? : Int64, matte? : Bool) -> Int {
-  let w_ = match w_ { Some(__mbt_v) => __mbt_v, None => Size::Fill(1.0) }
-  let h_ = match h_ { Some(__mbt_v) => __mbt_v, None => Size::Fill(1.0) }
-  let max_px = match max_px { Some(__mbt_v) => __mbt_v, None => 4096 }
-  let bg = match bg { Some(__mbt_v) => __mbt_v, None => 0L }
-  let matte = match matte { Some(__mbt_v) => __mbt_v, None => false }
+  let w_ = match w_ { Some(v) => v, None => Size::Fill(1.0) }
+  let h_ = match h_ { Some(v) => v, None => Size::Fill(1.0) }
+  let max_px = max_px.unwrap_or(4096)
+  let bg = bg.unwrap_or(0L)
+  let matte = matte.unwrap_or(false)
 
   let i = self.image(src, w=w_, h=h_, fit=Fit::FitFill, bg=bg, fade=false, matte=matte)
   let at = (x, y, w, h, max_px)
@@ -1591,7 +1591,7 @@ pub fn Ctx::picture(self : Ctx, src : String, x~ : Double, y~ : Double, w~ : Dou
 /// `pointer`: a pan), nothing under it scrolls, and the wheel over it is kept for `wheel`. `zooms`: it zooms by a pinch
 /// (or a wheel with ⌃ held), which a browser's page then leaves to it (keep_zoom_wheel); else the page zooms by one.
 pub fn capture(c : Ctx, id : Int, zooms? : Bool) -> Unit {
-  let zooms = match zooms { Some(__mbt_v) => __mbt_v, None => false }
+  let zooms = zooms.unwrap_or(false)
 
   ignore(c)
   captures.set(id, zooms || captures.get(id).unwrap_or(false))

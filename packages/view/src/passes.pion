@@ -90,7 +90,7 @@ pub fn Tree::passes_run(self : Tree) -> Int {
 /// were made; only those of moment `at` outside events where it is said, of the events where `events`. Taken: the next
 /// asking says those after.
 pub fn Tree::passes_said(self : Tree, at? : Double, events? : Bool) -> Array[String] {
-  let events = match events { Some(__mbt_v) => __mbt_v, None => false }
+  let events = events.unwrap_or(false)
 
   let said : Array[String] = []
   for p in self.pass_log {

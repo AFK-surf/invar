@@ -95,7 +95,7 @@ fn has_cjk(s : Shaped, a : Int, b : Int) -> Bool {
 /// across pages; a picture that doesn't fit what is left of a page starts
 /// the next one, shrunk to fit a page if it must.
 pub fn paginate(blocks : Array[Block], width : Double, height : Double, style? : PageStyle) -> Pages {
-  let style = match style { Some(__mbt_v) => __mbt_v, None => PageStyle::default() }
+  let style = match style { Some(v) => v, None => PageStyle::default() }
 
   let st = style
   let inner_w = dmax(width - 2.0 * st.margin_x, 1.0)
@@ -228,7 +228,7 @@ pub fn Pages::text_of(self : Pages, i : Int) -> String {
             if mbt_compat::utf16_len(sb.to_string()) > 0 {
               sb.write_char('\n')
             }
-            sb.write_string(mbt_compat::str_to_owned(mbt_compat::str_exact_view(s, start=a, end=b)))
+            sb.write_string(mbt_compat::str_exact_view(s, start=a, end=b))
           }
           _ => ()
         }

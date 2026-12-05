@@ -1364,7 +1364,7 @@ pub fn Node::children_cut(self : Node, len : Int) -> Unit {
   if len < kids.length() {
     kids.truncate(len)
   }
-  mbt_compat::arr_release_unused_with(kids, children_gone)
+  ()
 }
 
 ///|
@@ -1373,7 +1373,7 @@ pub fn Node::child_taken_out(self : Node, i : Int) -> Unit {
   let kids = self.children
   guard i >= 0 && i < kids.length() else { return }
   mbt_compat::arr_remove(kids, i) |> ignore
-  mbt_compat::arr_release_unused_with(kids, children_gone)
+  ()
 }
 
 ///|

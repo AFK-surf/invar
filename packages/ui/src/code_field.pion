@@ -39,25 +39,25 @@ struct CodeState {
 /// for each group. It takes the keys as it first shows unless not `autofocus`. Some(code) on the frame a code is complete (once
 /// a code: see the file's head); its editor is `key`'s (Ctx::editor_focused, Ctx::focus_editor).
 pub fn Ctx::code_field(self : Ctx, key : String, length? : Int, groups? : Array[Int], wrong? : Bool, enabled? : Bool, autofocus? : Bool, box_w? : Double, box_h? : Double, min_scale? : Double, radius? : Double, gap? : Double, group_gap? : Double, font_size? : Double, weight? : Int, mono? : Bool, color? : Int64, disabled_color? : Int64, edge? : Int64, next_edge? : Int64, wrong_edge? : Int64) -> Option[String] {
-  let length = match length { Some(__mbt_v) => __mbt_v, None => 6 }
-  let groups = match groups { Some(__mbt_v) => __mbt_v, None => [3, 3] }
-  let wrong = match wrong { Some(__mbt_v) => __mbt_v, None => false }
-  let enabled = match enabled { Some(__mbt_v) => __mbt_v, None => true }
-  let autofocus = match autofocus { Some(__mbt_v) => __mbt_v, None => true }
-  let box_w = match box_w { Some(__mbt_v) => __mbt_v, None => 42.0 }
-  let box_h = match box_h { Some(__mbt_v) => __mbt_v, None => 52.0 }
-  let min_scale = match min_scale { Some(__mbt_v) => __mbt_v, None => 0.8 }
-  let radius = match radius { Some(__mbt_v) => __mbt_v, None => 12.0 }
-  let gap = match gap { Some(__mbt_v) => __mbt_v, None => 8.0 }
-  let group_gap = match group_gap { Some(__mbt_v) => __mbt_v, None => 8.0 }
-  let font_size = match font_size { Some(__mbt_v) => __mbt_v, None => 24.0 }
-  let weight = match weight { Some(__mbt_v) => __mbt_v, None => 600 }
-  let mono = match mono { Some(__mbt_v) => __mbt_v, None => true }
-  let color = match color { Some(__mbt_v) => __mbt_v, None => 0x1D1D1FFFL }
-  let disabled_color = match disabled_color { Some(__mbt_v) => __mbt_v, None => 0x8E8E93FFL }
-  let edge = match edge { Some(__mbt_v) => __mbt_v, None => 0x1D1D1F2EL }
-  let next_edge = match next_edge { Some(__mbt_v) => __mbt_v, None => 0x1D1D1FFFL }
-  let wrong_edge = match wrong_edge { Some(__mbt_v) => __mbt_v, None => 0xFF3B30FFL }
+  let length = length.unwrap_or(6)
+  let groups = match groups { Some(v) => v, None => [3, 3] }
+  let wrong = wrong.unwrap_or(false)
+  let enabled = enabled.unwrap_or(true)
+  let autofocus = autofocus.unwrap_or(true)
+  let box_w = box_w.unwrap_or(42.0)
+  let box_h = box_h.unwrap_or(52.0)
+  let min_scale = min_scale.unwrap_or(0.8)
+  let radius = radius.unwrap_or(12.0)
+  let gap = gap.unwrap_or(8.0)
+  let group_gap = group_gap.unwrap_or(8.0)
+  let font_size = font_size.unwrap_or(24.0)
+  let weight = weight.unwrap_or(600)
+  let mono = mono.unwrap_or(true)
+  let color = match color { Some(v) => v, None => 0x1D1D1FFFL }
+  let disabled_color = match disabled_color { Some(v) => v, None => 0x8E8E93FFL }
+  let edge = match edge { Some(v) => v, None => 0x1D1D1F2EL }
+  let next_edge = match next_edge { Some(v) => v, None => 0x1D1D1FFFL }
+  let wrong_edge = match wrong_edge { Some(v) => v, None => 0xFF3B30FFL }
 
   let id = self.id(key)
   let st = match code_fields.get(id) {
@@ -100,7 +100,7 @@ pub fn Ctx::code_field(self : Ctx, key : String, length? : Int, groups? : Array[
   } else {
     let b = StringBuilder()
     let mut n = 0
-    { let __mbt_s_101 = typed; let __mbt_sn_101 = mbt_compat::str_byte_len(__mbt_s_101); let mut __mbt_sp_101 = 0; while __mbt_sp_101 < __mbt_sn_101 { let (__mbt_ch_101, __mbt_spn_101) = mbt_compat::str_cursor_step(__mbt_s_101, __mbt_sp_101); __mbt_sp_101 = __mbt_spn_101; let ch = __mbt_ch_101;
+    { let __mbt_s_101 = typed; let __mbt_sn_101 = __mbt_s_101.length(); let mut __mbt_sp_101 = 0; while __mbt_sp_101 < __mbt_sn_101 { let (__mbt_ch_101, __mbt_spn_101) = mbt_compat::str_cursor_step(__mbt_s_101, __mbt_sp_101); __mbt_sp_101 = __mbt_spn_101; let ch = __mbt_ch_101;
       if code_digit(ch) is Some(d) && n < length {
         b.write_char(d)
         n = n + 1

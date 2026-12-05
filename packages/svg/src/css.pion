@@ -26,17 +26,17 @@ fn AttrOp::matches(self : AttrOp, value : String) -> Bool {
   match self {
     .Exists => true
     .Matches(v) => value == v
-    .Contains(v) => mbt_compat::arr_any(value.split(" "), fn(s) { mbt_compat::str_to_owned(s) == v })
+    .Contains(v) => mbt_compat::arr_any(value.split(" "), fn(s) { s == v })
     .StartsWith(v) =>
     if value == v {
       true
-    } else if mbt_compat::str_has_prefix(value, v) {
+    } else if value.starts_with(v) {
       mbt_compat::utf16_len(value) > mbt_compat::utf16_len(v) && mbt_compat::utf16_code_unit_at(value, mbt_compat::utf16_len(v)).to_int() == 0x2D
     } else {
       false
     }
-    .Begins(v) => v != "" && mbt_compat::str_has_prefix(value, v)
-    .Ends(v) => v != "" && mbt_compat::str_has_suffix(value, v)
+    .Begins(v) => v != "" && value.starts_with(v)
+    .Ends(v) => v != "" && value.ends_with(v)
     .Has(v) => v != "" && value.contains(v)
   }
 }
@@ -167,7 +167,7 @@ fn CStream::skip_bytes(self : CStream, f : (Int) -> Bool) -> Unit {
 
 ///|
 fn CStream::slice(self : CStream, a : Int, b : Int) -> String {
-  mbt_compat::str_to_owned(mbt_compat::str_exact_view(self.text, start=a, end=b))
+  mbt_compat::str_exact_view(self.text, start=a, end=b)
 }
 
 ///|
@@ -334,7 +334,7 @@ fn consume_rule_set(s : CStream, rules : Array[CssRule]) -> Bool {
     if s.cur() == 0x2C {
       s.pos += 1
     }
-    let (selector, offset) = parse_selector(mbt_compat::str_to_owned(mbt_compat::str_exact_view(s.text, start=s.pos)))
+    let (selector, offset) = parse_selector(mbt_compat::str_exact_view(s.text, start=s.pos))
     s.pos += offset
     s.skip_spaces()
     match selector {
@@ -437,7 +437,7 @@ fn consume_declaration(s : CStream) -> Option[Declaration] {
       return Option::None
     }
   }
-  let value = mbt_compat::str_to_owned(mbt_compat::str_trim(s.slice(start, end), chars=" \t\n\r\u{0C}"))
+  let value = mbt_compat::str_trim(s.slice(start, end), chars=" \t\n\r\u{0C}")
   if !s.skip_spaces_and_comments() {
     return Option::None
   }
@@ -447,7 +447,7 @@ fn consume_declaration(s : CStream) -> Option[Declaration] {
     if !s.skip_spaces_and_comments() {
       return Option::None
     }
-    if mbt_compat::str_has_prefix(mbt_compat::str_exact_view(s.text, start=s.pos), "important") {
+    if mbt_compat::str_exact_view(s.text, start=s.pos).starts_with("important") {
       s.pos += 9
       important = true
     }
@@ -647,7 +647,7 @@ fn parse_selector(text : String) -> (Option[Selector], Int) {
           }
           let start = s.pos
           s.skip_bytes(fn(c) { c != 0x29 })
-          let lang = mbt_compat::str_to_owned(mbt_compat::str_trim(s.slice(start, s.pos), chars=" \t\n\r"))
+          let lang = mbt_compat::str_trim(s.slice(start, s.pos), chars=" \t\n\r")
           if !s.consume_byte(0x29) || lang == "" {
             finished = true
             return Some((Option::None, false))

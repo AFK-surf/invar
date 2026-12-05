@@ -67,7 +67,7 @@ fn picking_frame_end() -> Unit {
 /// A passage an old view picks itself in its own words (kit's Pick), `text`, its ends where a finger takes them
 /// (`start`, `end`: the middle of each end's line), painted in this frame: for a Tester to read (Tester::picking).
 pub fn picking_painted(text : String, start : (Double, Double), end : (Double, Double)) -> Unit {
-  { let __mbt_r = picking_painting; __mbt_r.v = (Some(Picking::{ text: text, finger: true, ends: [Some(start), Some(end)] })) }
+  picking_painting.v = (Some(Picking::{ text: text, finger: true, ends: [Some(start), Some(end)] }))
 }
 
 ///|

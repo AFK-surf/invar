@@ -36,7 +36,7 @@ pub fn concentric_out(inner : Double, inset : Double) -> Double {
 /// How far in from a corner of `corner` a capsule or a circle `height` high stands, concentric with it: the corner less
 /// its half (at most `room`, the corner's box's shorter half: a capsule's end as round as it is), by the radius as given.
 pub fn capsule_in(corner : Double, height : Double, room? : Double) -> Double {
-  let room = match room { Some(__mbt_v) => __mbt_v, None => 1.0e30 }
+  let room = room.unwrap_or(1.0e30)
 
   dmin(corner, room) - height / 2.0
 }
@@ -76,7 +76,7 @@ pub fn corner_middle(radius : Double, room : Double) -> Double {
 /// their cover, edge or blur reaches; by default everywhere). A corner with no room across its box (a capsule's end)
 /// but room along it eases into its long edges (capsule_ease). The renderers' `mb_sd_corner` (src/host/corner.sl).
 pub fn sd_corner(px : Double, py : Double, hx : Double, hy : Double, r : Double, s : Double, band? : Double) -> Double {
-  let band = match band { Some(__mbt_v) => __mbt_v, None => 1.0e30 }
+  let band = band.unwrap_or(1.0e30)
 
   let d = corner_shape(px, py, hx, hy, r, s, band)
   let rr = dmin(r * (1.0 + (smooth_scale - 1.0) * s), dmin(hx, hy))
@@ -231,7 +231,7 @@ fn sd_clip_corner(px : Double, py : Double, hx : Double, hy : Double, kx : Doubl
 }
 
 pub fn sd_clip(px : Double, py : Double, x0 : Double, y0 : Double, x1 : Double, y1 : Double, r : (Double, Double, Double, Double), s : (Double, Double, Double, Double), band? : Double) -> Double {
-  let band = match band { Some(__mbt_v) => __mbt_v, None => 1.0e30 }
+  let band = band.unwrap_or(1.0e30)
 
   let hx = dmax((x1 - x0) / 2.0, 0.0)
   let hy = dmax((y1 - y0) / 2.0, 0.0)

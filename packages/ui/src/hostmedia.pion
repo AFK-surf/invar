@@ -155,7 +155,7 @@ pub fn Tester::set_player(self : Tester, view : Int, duration? : Double, positio
 /// A file's kind by its name, as a system says what is shared (its type).
 fn mime_of(name : String) -> String {
   let lower = mbt_compat::str_to_lower(name)
-  let ends = fn(s : String) { mbt_compat::str_has_suffix(lower, s) }
+  let ends = fn(s : String) { lower.ends_with(s) }
   if ends(".png") {
     "image/png"
   } else if ends(".jpg") || ends(".jpeg") {
@@ -193,8 +193,8 @@ fn mime_of(name : String) -> String {
 /// Another app shares `text` (titled `title`) and `files` (their names and bytes) into this one, as Android's
 /// ACTION_SEND does: shared_in says it from the next frame, once.
 pub fn Tester::share_in(self : Tester, text : String, title? : String, files? : Array[(String, Bytes)]) -> Unit {
-  let title = match title { Some(__mbt_v) => __mbt_v, None => "" }
-  let files = match files { Some(__mbt_v) => __mbt_v, None => [] }
+  let title = match title { Some(v) => v, None => "" }
+  let files = match files { Some(v) => v, None => [] }
 
   let m : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("text", mbt_compat::MbtJson::string(text)), ("title", mbt_compat::MbtJson::string(title))])
   if files.length() > 0 {
@@ -327,7 +327,7 @@ pub fn Tester::view_said(self : Tester, line : String) -> Bool {
 
 ///|
 fn fake_view_said(f : FakeHost, line : String) -> Bool {
-  let j : mbt_compat::MbtJson = match mbt_compat::mbt_json_parse(line) { Ok(__mbt_ok_19) => __mbt_ok_19, Err(_) => return false }
+  let j : mbt_compat::MbtJson = match mbt_compat::mbt_json_parse(line) { Ok(v) => v, Err(_) => return false }
   let num = fn(o : mbt_compat::OrderedMap[String, mbt_compat::MbtJson], k : String) -> Option[Int] {
     match o.get(k) {
       Some(mbt_compat::MbtJson::Number(n, _)) => Some(n.to_int())

@@ -591,11 +591,11 @@ fn finish_layout(outer : Option[LayoutFrame]) -> Unit {
 /// lengths are whole pixels comes out on them however far its root is moved
 /// by whole pixels. What was kept from a compute on another grid is not.
 pub fn compute(root : Node, width? : Double, height? : Double, round? : Bool, reuse? : Bool, grid? : Double) -> Unit {
-  let width = match width { Some(__mbt_v) => __mbt_v, None => undef }
-  let height = match height { Some(__mbt_v) => __mbt_v, None => undef }
-  let round = match round { Some(__mbt_v) => __mbt_v, None => true }
-  let reuse = match reuse { Some(__mbt_v) => __mbt_v, None => false }
-  let grid = match grid { Some(__mbt_v) => __mbt_v, None => 0.0 }
+  let width = match width { Some(v) => v, None => undef }
+  let height = match height { Some(v) => v, None => undef }
+  let round = round.unwrap_or(true)
+  let reuse = reuse.unwrap_or(false)
+  let grid = grid.unwrap_or(0.0)
 
   let outer = start_layout()
   // The old views and the window tree alternate on Android, each on its own grid.
@@ -1088,11 +1088,11 @@ fn size_with_box(node : Node, s : Style, b : Box, kw : Double, kh : Double, aw :
     // (its padding and border, its own size where it has one), without
     // setting up a line for nothing
     if node.children.length() == 0 {
-      { let __mbt_r = out_h; __mbt_r.v = (if known(h) {
+      out_h.v = (if known(h) {
         fmax(h - pbh, 0.0) + pbh
       } else {
         clamp_size(pbh, b.min_h, b.max_h) - pbh + pbh
-      }) }
+      })
       return if known(w) {
         fmax(w - pbw, 0.0) + pbw
       } else {
@@ -3872,7 +3872,7 @@ fn first_line_at(n : Node, kw : Double, kh : Double, cb_w : Double, cb_h : Doubl
       }
     }
   }
-  { let __mbt_r = first_asked; __mbt_r.v = (if mid { 2 } else { 1 }) }
+  first_asked.v = (if mid { 2 } else { 1 })
   first_out.v = undef
   touch(n)
   let fw = size_uncached(n, kw, kh, kw, kh, cb_w, cb_h, false)

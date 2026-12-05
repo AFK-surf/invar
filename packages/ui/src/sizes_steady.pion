@@ -277,7 +277,7 @@ fn Ctx::sizes_steady_made(self : Ctx, i : Int) -> String {
     match tree_frame_ids.get(b) {
       // (not the framework's own boxes (an old view's host, a scroller's): the app's that holds them)
       // (not the framework's own boxes (an old view's host, a scroller's): the app's that holds them)
-      Some(id) if !mbt_compat::str_has_prefix(source_said(id), "made at ui/src/view/") => {
+      Some(id) if !source_said(id).starts_with("made at ui/src/view/") => {
         let s = source_said(id)
         return if s == "" {
           if old { " (old view)" } else { "" }
@@ -327,9 +327,9 @@ fn Ctx::sizes_steady_made(self : Ctx, i : Int) -> String {
 /// drawn box round its cause steps. A round that only prints comes before the chat's page is switched.
 ///|
 fn sizes_steady_fault(all : Array[(Double, Double, Double)], period : Double, turned~ : Double, set_out? : Double, unasked? : Bool, px? : Double) -> (Option[String], Double) {
-  let set_out = match set_out { Some(__mbt_v) => __mbt_v, None => -1.0 }
-  let unasked = match unasked { Some(__mbt_v) => __mbt_v, None => true }
-  let px = match px { Some(__mbt_v) => __mbt_v, None => 0.0 }
+  let set_out = set_out.unwrap_or(-1.0)
+  let unasked = unasked.unwrap_or(true)
+  let px = px.unwrap_or(0.0)
 
   // (the last four; the one before them, where there is one, for whether they set out from rest)
   let all_len = all.length()

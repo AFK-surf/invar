@@ -37,10 +37,10 @@ pub struct Hold {
 /// A `Hold` of `slop`, `ms` and `finger`, with what runs on the finger's hold, lift and cancel, what a press's look
 /// hears of the pointer (`down`, `tapped`) and whether a press going down now counts as one let go (`taps`).
 pub fn Hold::new(slop : Double, ms : Double, finger : () -> Bool, on_hold? : () -> Unit, on_lift? : () -> Unit, on_cancel? : () -> Unit, down? : (view::Drag) -> Unit, tapped? : (view::Drag) -> Unit, taps? : () -> Bool) -> Hold {
-  let on_hold = match on_hold { Some(__mbt_v) => __mbt_v, None => fn() { } }
-  let on_lift = match on_lift { Some(__mbt_v) => __mbt_v, None => fn() { } }
-  let on_cancel = match on_cancel { Some(__mbt_v) => __mbt_v, None => fn() { } }
-  let taps = match taps { Some(__mbt_v) => __mbt_v, None => fn() { true } }
+  let on_hold = match on_hold { Some(v) => v, None => fn() { } }
+  let on_lift = match on_lift { Some(v) => v, None => fn() { } }
+  let on_cancel = match on_cancel { Some(v) => v, None => fn() { } }
+  let taps = match taps { Some(v) => v, None => fn() { true } }
 
   Hold::{ slop: slop, ms: ms, finger: finger, on_hold: on_hold, on_lift: on_lift, on_cancel: on_cancel, down: down, tapped: tapped, taps: taps }
 }
@@ -150,8 +150,8 @@ pub fn Button::press(self : Button) -> Unit {
 /// is `parent` itself, no box of its own (a row a structure made: a list's, a pick's). The node.
 
 pub fn button(parent : view::View, label : () -> String, press : (view::View) -> Unit, look : (view::View, Button) -> Unit, disabled? : () -> Bool, default_on? : () -> Bool, hold? : Hold, focusable? : Bool, value? : () -> String, range? : () -> Option[(Double, Double, Double)], label_is? : String, in_node? : Bool, made_for? : String, loc~ : String = "") -> view::View {
-  let focusable = match focusable { Some(__mbt_v) => __mbt_v, None => true }
-  let in_node = match in_node { Some(__mbt_v) => __mbt_v, None => false }
+  let focusable = focusable.unwrap_or(true)
+  let in_node = in_node.unwrap_or(false)
 
   let off = disabled.unwrap_or(fn() { false })
   let made = fn(v : view::View) {

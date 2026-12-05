@@ -31,7 +31,7 @@ fn convert_paint_server(doc : SDoc, node : Int, state : State, cache : Cache) ->
 
 ///|
 fn non_empty_id(s : String) -> Option[String] {
-  if mbt_compat::str_to_owned(mbt_compat::str_trim(s, chars=" \t\n\r")) == "" {
+  if mbt_compat::str_trim(s, chars=" \t\n\r") == "" {
     Option::None
   } else {
     Some(s)

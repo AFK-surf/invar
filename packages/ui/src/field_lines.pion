@@ -190,8 +190,8 @@ pub fn Field::kept(self : Field) -> FieldKept {
     anchor: st.anchor,
     caret: st.caret,
     upstream: st.upstream,
-    undos: mbt_compat::arr_copy(st.undos),
-    redos: mbt_compat::arr_copy(st.redos),
+    undos: st.undos.copy(),
+    redos: st.redos.copy(),
   }
 }
 
@@ -244,9 +244,9 @@ pub fn Field::put(
   }
   st.upstream = if upstream { at } else { -1 }
   st.undos.clear()
-  mbt_compat::arr_append(st.undos, undos)
+  st.undos.extend(undos)
   st.redos.clear()
-  mbt_compat::arr_append(st.redos, redos)
+  st.redos.extend(redos)
   st.typed = Option::None
   st.pref_x = -1.0
   st.blink_again = true

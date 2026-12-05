@@ -189,7 +189,7 @@ pub fn Choreography::ends_at(self : Choreography) -> Double {
 /// Total span (ms) from earliest track start to latest track end when running, or the nominal forward span from
 /// declared TrackSpecs when at rest (useful for aligning `View::show(leave=...)`).
 pub fn Choreography::duration(self : Choreography) -> Double {
-  let mut min_start = mbt_compat::double_inf()
+  let mut min_start = Double::from_bits(0x7ff0000000000000L)
   let mut max_end = -1.0
   for w in self.ways {
     let s = w.starts_at()
@@ -203,7 +203,7 @@ pub fn Choreography::duration(self : Choreography) -> Double {
       }
     }
   }
-  if max_end >= 0.0 && min_start < mbt_compat::double_inf() {
+  if max_end >= 0.0 && min_start < Double::from_bits(0x7ff0000000000000L) {
     max_end - min_start
   } else {
     let mut nominal = 0.0
@@ -259,7 +259,7 @@ pub fn SerialQueue::new() -> SerialQueue {
 /// Compute the start moment for an item from `source` arriving at `now`, overlapping the previous tail by `lead` ms
 /// when switching sources. Same-source arrivals always start immediately at `now`.
 pub fn SerialQueue::next_at(self : SerialQueue, source : String, now : Double, lead? : Double) -> Double {
-  let lead = match lead { Some(__mbt_v) => __mbt_v, None => 0.0 }
+  let lead = lead.unwrap_or(0.0)
 
   if self.last_source != "" && source != self.last_source && self.tail_end - lead > now {
     self.tail_end - lead

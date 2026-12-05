@@ -43,7 +43,7 @@ pub fn Canvas::fill(self : Canvas, color : Int64) -> Unit {
 /// The part `from` (x0, y0, x1, y1, in its pixels) of the picture `src` (`sw` × `sh`, RGBA, rows from the top;
 /// premultiplied unless said) drawn over what is here into the rect `to` (x0, y0, x1, y1, in this one's pixels).
 pub fn Canvas::draw(self : Canvas, sw : Int, _sh : Int, src : FixedArray[Byte], from : (Int, Int, Int, Int), to : (Double, Double, Double, Double), premultiplied? : Bool) -> Unit {
-  let premultiplied = match premultiplied { Some(__mbt_v) => __mbt_v, None => true }
+  let premultiplied = premultiplied.unwrap_or(true)
 
   let (fx0, fy0, fx1, fy1) = from
   let (tx0, ty0, tx1, ty1) = to

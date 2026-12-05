@@ -248,12 +248,12 @@ struct Flying {
 /// go on its length and curve, and the key of a page's list it comes in is carried by its way (Tree::carried).
 
 pub fn View::shared(self : View, id : Live[String], flight : Flight, stays? : Bool, with_stays? : Bool, told? : (Double, Double, (Double) -> Double) -> Unit, route? : FlightRoute, container? : Bool, up_late? : Double, far_of? : ((Double, Double, Double, Double), (Double, Double, Double, Double)) -> Double, lead? : Bool, particle? : Bool, loc~ : String = "") -> View {
-  let stays = match stays { Some(__mbt_v) => __mbt_v, None => false }
-  let with_stays = match with_stays { Some(__mbt_v) => __mbt_v, None => false }
-  let container = match container { Some(__mbt_v) => __mbt_v, None => false }
-  let up_late = match up_late { Some(__mbt_v) => __mbt_v, None => 0.0 }
-  let lead = match lead { Some(__mbt_v) => __mbt_v, None => false }
-  let particle = match particle { Some(__mbt_v) => __mbt_v, None => false }
+  let stays = stays.unwrap_or(false)
+  let with_stays = with_stays.unwrap_or(false)
+  let container = container.unwrap_or(false)
+  let up_late = up_late.unwrap_or(0.0)
+  let lead = lead.unwrap_or(false)
+  let particle = particle.unwrap_or(false)
 
   guard self.live() is Some(n) else { return self }
   ignore(loc)
@@ -390,13 +390,13 @@ fn Tree::flight_far_for(self : Tree, at : Int, from : (Double, Double, Double, D
 /// Made outside a change it is there at once.
 
 pub fn View::flies_in(self : View, flight : Flight, from : ((Double, Double, Double, Double)) -> Option[(Double, Double, Double, Double)], up_late? : Double, bare_from? : Bool, look_late? : Double, far_of? : (((Double, Double, Double, Double), (Double, Double, Double, Double)) -> Double), lead? : Bool, in_list? : Bool, cut_from? : ((Double, Double, Double, Double)) -> Option[(Double, Double, Double, Double)], container? : Bool, particle? : Bool, loc~ : String = "") -> View {
-  let up_late = match up_late { Some(__mbt_v) => __mbt_v, None => 0.0 }
-  let bare_from = match bare_from { Some(__mbt_v) => __mbt_v, None => false }
-  let look_late = match look_late { Some(__mbt_v) => __mbt_v, None => 0.0 }
-  let lead = match lead { Some(__mbt_v) => __mbt_v, None => false }
-  let in_list = match in_list { Some(__mbt_v) => __mbt_v, None => false }
-  let container = match container { Some(__mbt_v) => __mbt_v, None => false }
-  let particle = match particle { Some(__mbt_v) => __mbt_v, None => false }
+  let up_late = up_late.unwrap_or(0.0)
+  let bare_from = bare_from.unwrap_or(false)
+  let look_late = look_late.unwrap_or(0.0)
+  let lead = lead.unwrap_or(false)
+  let in_list = in_list.unwrap_or(false)
+  let container = container.unwrap_or(false)
+  let particle = particle.unwrap_or(false)
 
   ignore(loc)
   guard self.live() is Some(n) && (self.tree.in_change() || (container && self.tree.laying)) else { return self }
@@ -422,7 +422,7 @@ pub fn View::flies_in(self : View, flight : Flight, from : ((Double, Double, Dou
 /// Those made in the change committed now that fly in from outside the tree (View::flies_in), each set flying from
 /// where it says, given where it is laid out now; one let go of meanwhile, or no longer in the window's tree, none.
 fn Tree::incoming_now(self : Tree, all : Array[Incoming], ends : Array[Option[((Double, Double, Double, Double), (Double, Double, Double, Double))]], leads : Array[(Flight, NodeId, (Double, (Double) -> Double))], carry? : Bool) -> Unit {
-  let carry = match carry { Some(__mbt_v) => __mbt_v, None => true }
+  let carry = carry.unwrap_or(true)
 
   let led_of = fn(_j : Int, i : Incoming) {
     let led = match self.nodes[i.node.at].motion.in_flight {
@@ -503,7 +503,7 @@ fn Tree::incoming_leads(self : Tree, all : Array[Incoming], ends : Array[Option[
 /// and what flies from that foot: the nearest such list it is in, wherever it sets out now (a row a moment off its
 /// edge).
 fn Tree::incoming_host(self : Tree, at : Int, from : (Double, Double, Double, Double), in_list? : Bool) -> (Int, Int) {
-  let in_list = match in_list { Some(__mbt_v) => __mbt_v, None => false }
+  let in_list = in_list.unwrap_or(false)
 
   let (cx, cy) = (from.0 + from.2 / 2.0, from.1 + from.3 / 2.0)
   let mut i = self.nodes[at].parent
@@ -1558,7 +1558,7 @@ fn Tree::resting_in_clip(self : Tree, at : Int) -> ((Double, Double, Double), (D
 /// Node `at`'s four corners in the window where it rests: its own (corners_of), or the rounder corner of the clip of what
 /// holds it where that corner is both's (as push_box_clip rounds it at rest).
 fn Tree::seen_corners(self : Tree, at : Int, scale? : Double) -> (Double, Double, Double, Double) {
-  let scale = match scale { Some(__mbt_v) => __mbt_v, None => -1.0 }
+  let scale = scale.unwrap_or(-1.0)
 
   let (__mbt_tup_45, b, br) = self.resting_in_clip(at); let (x, y, rs) = __mbt_tup_45
   let n = self.nodes[at]
@@ -2325,19 +2325,19 @@ fn Tree::fly_stays(self : Tree, to : NodeId, from : (Double, Double, Double, Dou
 /// way across by `late` of its length (View::flies_in's `up_late`). Whether it
 /// flies (not, at once: as with motion reduced, or as far as nothing).
 fn Tree::fly_from(self : Tree, to : NodeId, from : (Double, Double, Double, Double), look : FromLook, stays : Option[StaysEnd], late : Double, from_fn? : Option[((Double, Double, Double, Double)) -> Option[(Double, Double, Double, Double)]], within? : Option[NodeId], far_of? : Option[((Double, Double, Double, Double), (Double, Double, Double, Double)) -> Double], lead? : Bool, way? : Option[(Double, (Double) -> Double)], host? : Int, after? : Int, cut_fn? : Option[((Double, Double, Double, Double)) -> Option[(Double, Double, Double, Double)]], from_cut? : Option[(Double, Double, Double, Double)], container? : Bool, in_list? : Bool, particle? : Bool, bare_ground? : Bool) -> Bool {
-  let from_fn = match from_fn { Some(__mbt_v) => __mbt_v, None => Option::None }
-  let within = match within { Some(__mbt_v) => __mbt_v, None => Option::None }
-  let far_of = match far_of { Some(__mbt_v) => __mbt_v, None => Option::None }
-  let lead = match lead { Some(__mbt_v) => __mbt_v, None => false }
-  let way = match way { Some(__mbt_v) => __mbt_v, None => Option::None }
-  let host = match host { Some(__mbt_v) => __mbt_v, None => -1 }
-  let after = match after { Some(__mbt_v) => __mbt_v, None => -1 }
-  let cut_fn = match cut_fn { Some(__mbt_v) => __mbt_v, None => Option::None }
-  let from_cut = match from_cut { Some(__mbt_v) => __mbt_v, None => Option::None }
-  let container = match container { Some(__mbt_v) => __mbt_v, None => false }
-  let in_list = match in_list { Some(__mbt_v) => __mbt_v, None => false }
-  let particle = match particle { Some(__mbt_v) => __mbt_v, None => false }
-  let bare_ground = match bare_ground { Some(__mbt_v) => __mbt_v, None => false }
+  let from_fn = match from_fn { Some(v) => v, None => Option::None }
+  let within = match within { Some(v) => v, None => Option::None }
+  let far_of = match far_of { Some(v) => v, None => Option::None }
+  let lead = lead.unwrap_or(false)
+  let way = match way { Some(v) => v, None => Option::None }
+  let host = host.unwrap_or(-1)
+  let after = after.unwrap_or(-1)
+  let cut_fn = match cut_fn { Some(v) => v, None => Option::None }
+  let from_cut = match from_cut { Some(v) => v, None => Option::None }
+  let container = container.unwrap_or(false)
+  let in_list = in_list.unwrap_or(false)
+  let particle = particle.unwrap_or(false)
+  let bare_ground = bare_ground.unwrap_or(false)
 
   // (one flying in from what is none of the tree's on that way of its own, View::flies_in; else as it flies with
   // another of its id, View::shared)
@@ -3233,9 +3233,9 @@ fn Tree::change_ended(self : Tree) -> Unit {
 /// (View::flies_in's); `anew`: said again for where it goes now (Tree::flights_refresh_now), taken shorter or not;
 /// `lead`: by the lead of its Flight, whose way no other of that moment takes the place of.
 fn Tree::carried(self : Tree, at : Int, from : (Double, Double, Double, Double), to : (Double, Double, Double, Double), late : Double, cause : Double, far_of? : Option[((Double, Double, Double, Double), (Double, Double, Double, Double)) -> Double], anew? : Bool, lead? : Bool) -> Unit {
-  let far_of = match far_of { Some(__mbt_v) => __mbt_v, None => Option::None }
-  let anew = match anew { Some(__mbt_v) => __mbt_v, None => false }
-  let lead = match lead { Some(__mbt_v) => __mbt_v, None => false }
+  let far_of = match far_of { Some(v) => v, None => Option::None }
+  let anew = anew.unwrap_or(false)
+  let lead = lead.unwrap_or(false)
 
   guard self.flight_of_node(at) is Some(flight) else { return }
   let p = self.carried_row(at)
@@ -3297,8 +3297,8 @@ fn Tree::carried_row(self : Tree, at : Int) -> Int {
 /// as long, rising with the rows over it as one (send retraction on the rows' own curve, never one of its
 /// own beside theirs).
 fn Tree::feet_carried(self : Tree, slot : Int, cause : Double, way : (Double, (Double) -> Double), anew? : Bool, lead? : Bool) -> Unit {
-  let anew = match anew { Some(__mbt_v) => __mbt_v, None => false }
-  let lead = match lead { Some(__mbt_v) => __mbt_v, None => false }
+  let anew = anew.unwrap_or(false)
+  let lead = lead.unwrap_or(false)
 
   let aux = self.motion_aux()
   let resized = aux.feet_resized

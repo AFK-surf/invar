@@ -125,7 +125,7 @@ pub fn Anim::new(v : Double) -> Anim {
     start: -1.0,
     dur: 0.0,
     running: false,
-    stepped_at: mbt_compat::double_neg_inf(),
+    stepped_at: Double::from_bits(0xfff0000000000000UL.reinterpret_as_int64()),
     cut_at: -1.0,
     built: false,
     id: ui::Mover::new(),
@@ -213,7 +213,7 @@ pub fn Anim::ends_at(self : Anim) -> Double {
   } else if self.start >= 0.0 {
     self.start + self.dur.ceil()
   } else {
-    mbt_compat::double_inf()
+    Double::from_bits(0x7ff0000000000000L)
   }
 }
 
@@ -246,7 +246,7 @@ pub fn Anim::ends(self : Anim) -> Double {
   if self.start >= 0.0 {
     self.start + self.dur
   } else {
-    mbt_compat::double_inf()
+    Double::from_bits(0x7ff0000000000000L)
   }
 }
 
@@ -258,8 +258,8 @@ pub fn Anim::ends(self : Anim) -> Double {
 pub fn Anim::over(self : Anim, c : ui::Ctx) -> Bool {
   let over = self.start < 0.0 || c.moment() >= self.ends()
   // (what is built from it changes as it is told, and at its end, or the next frame where it starts then)
-  c.shows_motion(self.id, !over && self.ends() == mbt_compat::double_inf())
-  if !over && self.ends() < mbt_compat::double_inf() {
+  c.shows_motion(self.id, !over && self.ends() == Double::from_bits(0x7ff0000000000000L))
+  if !over && self.ends() < Double::from_bits(0x7ff0000000000000L) {
     c.shows_until(self.ends())
   }
   over
@@ -330,7 +330,7 @@ pub fn Anim::animate(self : Anim, c : ui::Ctx, target : Double, spec : Spec, vel
     Option::None => c.moment()
   }
   // (started earlier: stepped to where it is by now as get() asks; else at its start now, where it is)
-  self.stepped_at = if start_at is Some(_) { mbt_compat::double_neg_inf() } else { c.moment() }
+  self.stepped_at = if start_at is Some(_) { Double::from_bits(0xfff0000000000000UL.reinterpret_as_int64()) } else { c.moment() }
   self.cut_at = -1.0
   // motion reduced: its length none, there at once, its end the moment it was told, so a chain goes on
   // from it in the same build, all of it there at once
@@ -529,14 +529,14 @@ fn anims_let_go(c : ui::Ctx) -> Unit {
     }
   }
   anims_moving.clear()
-  mbt_compat::arr_append(anims_moving, keep)
+  anims_moving.extend(keep)
 }
 
 ///|
 /// A number kept from frame to frame by `key`, starting at `init`; it goes as it is told (Anim::animate, follow,
 /// snap). `global`: the same wherever it is asked (a list's row, at any index), else by the scope it is asked in.
 pub fn anim(c : ui::Ctx, key : String, init : Double, global? : Bool) -> Anim {
-  let global = match global { Some(__mbt_v) => __mbt_v, None => false }
+  let global = global.unwrap_or(false)
 
   install()
   let id = if global { motion_key(key) } else { c.id(key) }
@@ -561,7 +561,7 @@ pub fn anim(c : ui::Ctx, key : String, init : Double, global? : Bool) -> Anim {
 /// time, then on to each new target from where it is, as fast as it goes. Its value this frame.
 
 pub fn animate(c : ui::Ctx, key : String, target : Double, spec? : Spec, from? : Double, loc~ : String = "") -> Double {
-  let spec = match spec { Some(__mbt_v) => __mbt_v, None => animate_spring }
+  let spec = match spec { Some(v) => v, None => animate_spring }
 
   let first = !mbt_compat::ordered_map_contains_mapkey(anims, c.id(key))
   let a = anim(c, key, match from {
@@ -587,7 +587,7 @@ pub fn animate(c : ui::Ctx, key : String, target : Double, spec? : Spec, from? :
 /// (motion in what is made once). Telling it reads no clock.
 
 pub fn told(c : ui::Ctx, key : String, target : Double, spec? : Spec, loc~ : String = "") -> Anim {
-  let spec = match spec { Some(__mbt_v) => __mbt_v, None => spring() }
+  let spec = match spec { Some(v) => v, None => spring() }
 
   signals::untracked(fn() {
     let first = !mbt_compat::ordered_map_contains_mapkey(anims, c.id(key))

@@ -179,7 +179,7 @@ pub fn Tree::sticks_drawn(self : Tree) -> Bool {
 /// Resolve the enclosing section slot `(slot_at, held_at, key)` for node `at` (walking up parents until a registered
 /// `section_slots` entry is found), or None if `at` is not inside an active section heading slot.
 fn Tree::section_slot_of(self : Tree, at : Int, stop_at_scroll? : Bool) -> Option[(Int, Int, Int)] {
-  let stop_at_scroll = match stop_at_scroll { Some(__mbt_v) => __mbt_v, None => true }
+  let stop_at_scroll = stop_at_scroll.unwrap_or(true)
 
   guard !self.section_slots.is_empty() else { return Option::None }
   let mut i = at
@@ -242,7 +242,7 @@ pub fn Tree::is_section_slot_id(self : Tree, id : NodeId) -> Bool {
 /// Unified sticky vertical offset resolver shared by all draw, hit, projection, clip, and incremental a11y walks
 /// (`each_drawn_in_order`, `drawn_one`, `projected`, `visible_in`, `shared.mbt`, and `said_pass`).
 fn Tree::sticky_offset_for(self : Tree, at : Int, n : Node, y : Double, s : Double, room_y : Double, room_s : Double, held_y : Double, held_s : Double, held_lh : Double, extra : Double, with_drawn_off? : Bool) -> Double {
-  let with_drawn_off = match with_drawn_off { Some(__mbt_v) => __mbt_v, None => false }
+  let with_drawn_off = with_drawn_off.unwrap_or(false)
 
   if !self.stickies.is_empty() {
     match mbt_compat::ordered_map_get_mapkey(self.stickies, at) {

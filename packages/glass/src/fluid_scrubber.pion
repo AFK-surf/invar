@@ -25,14 +25,14 @@ pub struct ScrubberLook {
 ///|
 /// Construct a `ScrubberLook` with Apple AVPlayer-style fluid scrubber defaults (5pt rest, 7.5pt hover, 10pt active).
 pub fn ScrubberLook::new(heights? : (Double, Double, Double), track_color? : () -> Int64, fill_color? : () -> Int64, buffered? : Option[() -> Double], buffered_color? : Option[() -> Int64], focus_shown? : Option[() -> Bool], focus_color? : Option[() -> Int64], disabled? : () -> Bool) -> ScrubberLook {
-  let heights = match heights { Some(__mbt_v) => __mbt_v, None => (5.0, 7.5, 10.0) }
-  let track_color = match track_color { Some(__mbt_v) => __mbt_v, None => fn() { colors().track } }
-  let fill_color = match fill_color { Some(__mbt_v) => __mbt_v, None => fn() { colors().accent } }
-  let buffered = match buffered { Some(__mbt_v) => __mbt_v, None => Option::None }
-  let buffered_color = match buffered_color { Some(__mbt_v) => __mbt_v, None => Option::None }
-  let focus_shown = match focus_shown { Some(__mbt_v) => __mbt_v, None => Option::None }
-  let focus_color = match focus_color { Some(__mbt_v) => __mbt_v, None => Option::None }
-  let disabled = match disabled { Some(__mbt_v) => __mbt_v, None => fn() { false } }
+  let heights = match heights { Some(v) => v, None => (5.0, 7.5, 10.0) }
+  let track_color = match track_color { Some(v) => v, None => fn() { colors().track } }
+  let fill_color = match fill_color { Some(v) => v, None => fn() { colors().accent } }
+  let buffered = match buffered { Some(v) => v, None => Option::None }
+  let buffered_color = match buffered_color { Some(v) => v, None => Option::None }
+  let focus_shown = match focus_shown { Some(v) => v, None => Option::None }
+  let focus_color = match focus_color { Some(v) => v, None => Option::None }
+  let disabled = match disabled { Some(v) => v, None => fn() { false } }
 
   let (rest_h, hover_h, active_h) = heights
   ScrubberLook::{

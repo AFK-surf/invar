@@ -1482,7 +1482,7 @@ pub fn View::drawn_until(self : View, until : Double) -> Double {
     self.tree.clock_read_now = true
     self.tree.clock.get()
   } else {
-    mbt_compat::double_inf()
+    Double::from_bits(0x7ff0000000000000L)
   }
 }
 
@@ -1636,7 +1636,7 @@ fn Tree::margins_placed(self : Tree) -> Unit {
     let hs : Array[Double] = []
     let scales : Array[Double] = []
     let cys : Array[Double] = []
-    let mut foot = -mbt_compat::double_inf()
+    let mut foot = -Double::from_bits(0x7ff0000000000000L)
     for entry in group {
       let (top, _, cell, item) = entry
       guard self.window_place(cell.at) is Some((_, cy, scale)) && scale > 0.0 else {
@@ -1658,7 +1658,7 @@ fn Tree::margins_placed(self : Tree) -> Unit {
         // (from the last up: an item's bottom keeps over the next one's top less the gap, and over the foot, unless
         // its anchor is past the foot, its bottom then kept at its anchor; never pushed over the top's clearance
         // unless its anchor is over it already)
-        let mut ceil = mbt_compat::double_inf()
+        let mut ceil = Double::from_bits(0x7ff0000000000000L)
         let mut i = group.length() - 1
         while i >= 0 {
           if scales[i] > 0.0 {
@@ -1672,7 +1672,7 @@ fn Tree::margins_placed(self : Tree) -> Unit {
       }
       Option::None => ()
     }
-    let mut foot = -mbt_compat::double_inf()
+    let mut foot = -Double::from_bits(0x7ff0000000000000L)
     for i in 0..<group.length() {
       if scales[i] <= 0.0 {
         continue
@@ -1793,7 +1793,7 @@ pub fn Tree::each_drawn_laid_or_past_ord(
   draws_rev? : Int,
   draws_at? : (Int, Int, Bool) -> Bool,
 ) -> Unit {
-  let draws_rev = match draws_rev { Some(__mbt_v) => __mbt_v, None => -1 }
+  let draws_rev = draws_rev.unwrap_or(-1)
   self.each_drawn_in_order(
     fn(ord, _, c, x, y, a, s, ux, uy) { f(ord, c, x, y, a, s, ux, uy) },
     drawing?=draws,
@@ -1820,7 +1820,7 @@ pub fn Tree::each_drawn_paint_ord(
   offsets_at? : (Int, Int) -> Bool,
   skip_at? : (Int, Int, Int, Int, Double, Double, Double, Double, Double, Double) -> Bool,
 ) -> Unit {
-  let draws_rev = match draws_rev { Some(__mbt_v) => __mbt_v, None => -1 }
+  let draws_rev = draws_rev.unwrap_or(-1)
   self.each_drawn_in_order(
     f,
     drawing?=draws,

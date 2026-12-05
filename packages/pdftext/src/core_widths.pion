@@ -26,17 +26,17 @@ import "mbt_compat"
 /// twins too): a table, or Courier's one width; None where it is no standard font.
 fn core_widths(name : String) -> Option[(Option[FixedArray[Int]], Int)] {
   let plain = match mbt_compat::str_find(name, "+") {
-    Some(6) => mbt_compat::str_to_owned(mbt_compat::str_exact_view(name, start=7))
+    Some(6) => mbt_compat::str_exact_view(name, start=7)
     _ => name
   }
   let low = mbt_compat::str_to_lower(plain)
   let bold = low.contains("bold")
   let italic = low.contains("italic") || low.contains("oblique")
-  if mbt_compat::str_has_prefix(low, "courier") {
+  if low.starts_with("courier") {
     Some((Option::None, 600))
-  } else if mbt_compat::str_has_prefix(low, "helvetica") || mbt_compat::str_has_prefix(low, "arial") {
+  } else if low.starts_with("helvetica") || low.starts_with("arial") {
     Some((Some(if bold { helvetica_bold_widths } else { helvetica_widths }), if bold { 611 } else { 556 }))
-  } else if mbt_compat::str_has_prefix(low, "times") {
+  } else if low.starts_with("times") {
     let t = match (bold, italic) {
       (true, true) => times_bold_italic_widths
       (true, false) => times_bold_widths

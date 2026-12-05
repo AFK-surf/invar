@@ -853,7 +853,7 @@ fn moving_forget(key : String) -> Unit {
 /// gif_frames_budget, of those not drawn in `frame_no`, the one drawn longest ago first, all of its frames past its
 /// first let go of and its decoder with them (made again from its bytes as one is wanted again: GifCycle::make).
 fn trim_gif_frames(frame_no : Int, budget? : Int) -> Unit {
-  let budget = match budget { Some(__mbt_v) => __mbt_v, None => gif_frames_budget.v }
+  let budget = match budget { Some(v) => v, None => gif_frames_budget.v }
   { let __mbt_mit_584 = mbt_compat::ordered_map_iter_lazy(moving_images); while true { match (__mbt_mit_584.next)() { Some((_, m)) => {
     if m.streaming {
       for k in 1..<m.keys.length() {

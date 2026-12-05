@@ -11,7 +11,7 @@ import "view"
 /// Split `words` into its Unicode scalar values, one per rolling slot.
 pub fn rolling_chars(words : String) -> Array[Char] {
   let out = []
-  { let __mbt_s_8 = words; let __mbt_sn_8 = mbt_compat::str_byte_len(__mbt_s_8); let mut __mbt_sp_8 = 0; while __mbt_sp_8 < __mbt_sn_8 { let (__mbt_ch_8, __mbt_spn_8) = mbt_compat::str_cursor_step(__mbt_s_8, __mbt_sp_8); __mbt_sp_8 = __mbt_spn_8; let c = __mbt_ch_8;
+  { let __mbt_s_8 = words; let __mbt_sn_8 = __mbt_s_8.length(); let mut __mbt_sp_8 = 0; while __mbt_sp_8 < __mbt_sn_8 { let (__mbt_ch_8, __mbt_spn_8) = mbt_compat::str_cursor_step(__mbt_s_8, __mbt_sp_8); __mbt_sp_8 = __mbt_spn_8; let c = __mbt_ch_8;
     out.push(c)
   } }
   out
@@ -25,9 +25,9 @@ pub fn rolling_chars(words : String) -> Array[Char] {
 /// immediately with no outgoing ghost.
 
 pub fn rolling_slots_node(parent : view::View, words : () -> String, dir : () -> Double, style : () -> ui::TextStyle, ink : () -> Int64, rolls? : () -> Bool, spec? : Spec, fade_px? : Double, loc~ : String = "") -> view::View {
-  let rolls = match rolls { Some(__mbt_v) => __mbt_v, None => fn() { true } }
-  let spec = match spec { Some(__mbt_v) => __mbt_v, None => digit_spring }
-  let fade_px = match fade_px { Some(__mbt_v) => __mbt_v, None => 3.0 }
+  let rolls = match rolls { Some(v) => v, None => fn() { true } }
+  let spec = match spec { Some(v) => v, None => digit_spring }
+  let fade_px = fade_px.unwrap_or(3.0)
 
   parent.box(made_for=loc, fn(v) {
     v.row(.Is(true)).lines_up(.Is(Some(.Middle))) |> ignore

@@ -140,13 +140,13 @@ pub fn SemNode::__mbt_debug_repr(self : SemNode) -> mbt_compat::MbtDebugRepr {
 /// is named by them), what describes it more, its value as words, its state, what can be done to it. `id` is the
 /// widget's (what its actions are asked of; 0 none).
 pub fn Ctx::semantics(self : Ctx, node : Int, role : view::Role, id? : Int, label? : String, description? : String, value? : String, check? : view::Check, expanded? : Bool, selected? : Bool, pressed? : Bool, disabled? : Bool, modal? : Bool, range? : (Double, Double, Double), actions? : Array[view::Action]) -> Unit {
-  let id = match id { Some(__mbt_v) => __mbt_v, None => 0 }
-  let label = match label { Some(__mbt_v) => __mbt_v, None => "" }
-  let description = match description { Some(__mbt_v) => __mbt_v, None => "" }
-  let value = match value { Some(__mbt_v) => __mbt_v, None => "" }
-  let disabled = match disabled { Some(__mbt_v) => __mbt_v, None => false }
-  let modal = match modal { Some(__mbt_v) => __mbt_v, None => false }
-  let actions = match actions { Some(__mbt_v) => __mbt_v, None => [] }
+  let id = id.unwrap_or(0)
+  let label = match label { Some(v) => v, None => "" }
+  let description = match description { Some(v) => v, None => "" }
+  let value = match value { Some(v) => v, None => "" }
+  let disabled = disabled.unwrap_or(false)
+  let modal = modal.unwrap_or(false)
+  let actions = match actions { Some(v) => v, None => [] }
 
   if node < 0 || node >= self.count {
     return
@@ -197,7 +197,7 @@ fn Ctx::sems_found(self : Ctx) -> Unit {
 /// Words read out and found by tests but not seen (Radix's VisuallyHidden): a node of no size, and `role` (Text) with
 /// `label` in the tree.
 pub fn Ctx::visually_hidden(self : Ctx, label : String, role? : view::Role) -> Unit {
-  let role = match role { Some(__mbt_v) => __mbt_v, None => .Text }
+  let role = match role { Some(v) => v, None => .Text }
 
   let i = self.box(w=Px(0.0), h=Px(0.0), fn() { })
   self.semantics(i, role, label=label)

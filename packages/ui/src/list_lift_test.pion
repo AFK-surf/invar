@@ -3,7 +3,6 @@
 // (View::drawn_over_in) drawn after the rest where it is, in the tree's order again once not said so or gone, as the
 // upstream ui package's own tests check them.
 
-import "mbt_compat"
 import "signals"
 import "view"
 

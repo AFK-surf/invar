@@ -88,7 +88,7 @@ pub fn generator_duration(g : Generator) -> Double {
 /// Motion's `{ type: "spring", … }`: by `stiffness`, `damping`, `mass`, or by `duration` (ms) or `visual_duration` (s)
 /// and `bounce`; at rest within `rest_speed` and `rest_delta`. One by physics carries on as fast as the value moves.
 pub fn spring_to(stiffness? : Double, damping? : Double, mass? : Double, duration? : Double, bounce? : Double, visual_duration? : Double, rest_speed? : Double, rest_delta? : Double, delay? : Double) -> Spec {
-  let delay = match delay { Some(__mbt_v) => __mbt_v, None => 0.0 }
+  let delay = delay.unwrap_or(0.0)
 
   let nums = []
   for v in [stiffness, damping, mass, duration, bounce, visual_duration, rest_speed, rest_delta] {
@@ -108,9 +108,9 @@ pub fn spring_to(stiffness? : Double, damping? : Double, mass? : Double, duratio
 /// Motion's `{ type: "tween", duration, ease }`: from where it is to its target over `duration` ms, eased (by default
 /// easeInOut, as Motion's keyframes).
 pub fn tween_to(duration? : Double, ease? : (Double) -> Double, delay? : Double) -> Spec {
-  let duration = match duration { Some(__mbt_v) => __mbt_v, None => 300.0 }
-  let ease = match ease { Some(__mbt_v) => __mbt_v, None => ease_in_out }
-  let delay = match delay { Some(__mbt_v) => __mbt_v, None => 0.0 }
+  let duration = duration.unwrap_or(300.0)
+  let ease = match ease { Some(v) => v, None => ease_in_out }
+  let delay = delay.unwrap_or(0.0)
 
   Spec::Motion(Transition::{
     kind: "tween",
@@ -124,20 +124,20 @@ pub fn tween_to(duration? : Double, ease? : (Double) -> Double, delay? : Double)
 /// Motion's keyframes: from where it is through `values` (the last where it ends: the target asked is not used) over
 /// `duration` ms, at `times` (offsets 0 … 1 of the start and each value), eased by `ease` or each piece by its own.
 pub fn keyframes_to(values : Array[Double], duration? : Double, times? : Array[Double], ease? : (Double) -> Double, eases? : Array[(Double) -> Double], delay? : Double) -> Spec {
-  let duration = match duration { Some(__mbt_v) => __mbt_v, None => 300.0 }
-  let delay = match delay { Some(__mbt_v) => __mbt_v, None => 0.0 }
+  let duration = duration.unwrap_or(300.0)
+  let delay = delay.unwrap_or(0.0)
 
   // (its own copies, what it goes through and what it is said by the same: the caller's arrays changed after are not it)
   let values = values.copy()
   let times = mbt_compat::opt_map(times, fn(ts) { ts.copy() })
   let eases = mbt_compat::opt_map(eases, fn(es) { es.copy() })
   let nums = [values.length().to_double()]
-  mbt_compat::arr_append(nums, values)
+  nums.extend(values)
   nums.push(duration)
   match times {
     Some(ts) => {
       nums.push(ts.length().to_double())
-      mbt_compat::arr_append(nums, ts)
+      nums.extend(ts)
     }
     None => nums.push(-1.0)
   }
@@ -152,7 +152,7 @@ pub fn keyframes_to(values : Array[Double], duration? : Double, times? : Array[D
   match eases {
     Some(es) => {
       nums.push(es.length().to_double())
-      mbt_compat::arr_append(fns, es)
+      fns.extend(es)
     }
     None => nums.push(-1.0)
   }
@@ -175,12 +175,12 @@ pub fn keyframes_to(values : Array[Double], duration? : Double, times? : Array[D
 /// by `time_constant` (the target asked is not used; `modify_target` changes where it ends: a snap point), sprung back
 /// at `min` or `max`.
 pub fn inertia_to(power? : Double, time_constant? : Double, bounce_damping? : Double, bounce_stiffness? : Double, modify_target? : (Double) -> Double, min? : Double, max? : Double, rest_delta? : Double, rest_speed? : Double, delay? : Double) -> Spec {
-  let power = match power { Some(__mbt_v) => __mbt_v, None => 0.8 }
-  let time_constant = match time_constant { Some(__mbt_v) => __mbt_v, None => 325.0 }
-  let bounce_damping = match bounce_damping { Some(__mbt_v) => __mbt_v, None => 10.0 }
-  let bounce_stiffness = match bounce_stiffness { Some(__mbt_v) => __mbt_v, None => 500.0 }
-  let rest_delta = match rest_delta { Some(__mbt_v) => __mbt_v, None => 0.5 }
-  let delay = match delay { Some(__mbt_v) => __mbt_v, None => 0.0 }
+  let power = power.unwrap_or(0.8)
+  let time_constant = time_constant.unwrap_or(325.0)
+  let bounce_damping = bounce_damping.unwrap_or(10.0)
+  let bounce_stiffness = bounce_stiffness.unwrap_or(500.0)
+  let rest_delta = rest_delta.unwrap_or(0.5)
+  let delay = delay.unwrap_or(0.0)
 
   let nums = [power, time_constant, bounce_damping, bounce_stiffness, rest_delta]
   said_num(nums, min)

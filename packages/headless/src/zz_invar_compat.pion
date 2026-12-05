@@ -326,7 +326,7 @@ fn rove_stop_cache_drop(rf : RovingFocus) -> Unit {
       rove_stop_stop_watch(entry)
       entry.computed.dispose()
       if rove_stop_cache.is_empty() {
-        mbt_compat::arr_shrink_to_fit(rove_stop_cache)
+        let _ = rove_stop_cache
       }
       return
     }

@@ -111,16 +111,16 @@ pub struct Overlay {
 /// hidden from the semantics tree, and the focus goes back as though it had gone; its scrim is still drawn (as it
 /// fades), taking nothing.
 pub fn Ctx::overlay(self : Ctx, key : String, modal? : Bool, trap? : Bool, escape? : Bool, back? : Bool, on_escape? : () -> Bool, stays? : () -> Bool, outside? : Bool, scrim? : Int64, anchor? : Int, anchor_node? : view::View, initial_focus? : Int, return_focus? : Int, inert? : Bool, body : () -> Unit) -> Overlay {
-  let modal = match modal { Some(__mbt_v) => __mbt_v, None => false }
-  let trap = match trap { Some(__mbt_v) => __mbt_v, None => modal }
-  let escape = match escape { Some(__mbt_v) => __mbt_v, None => true }
-  let back = match back { Some(__mbt_v) => __mbt_v, None => escape }
-  let outside = match outside { Some(__mbt_v) => __mbt_v, None => true }
-  let scrim = match scrim { Some(__mbt_v) => __mbt_v, None => 0L }
-  let anchor = match anchor { Some(__mbt_v) => __mbt_v, None => 0 }
-  let initial_focus = match initial_focus { Some(__mbt_v) => __mbt_v, None => -2 }
-  let return_focus = match return_focus { Some(__mbt_v) => __mbt_v, None => 0 }
-  let inert = match inert { Some(__mbt_v) => __mbt_v, None => false }
+  let modal = modal.unwrap_or(false)
+  let trap = match trap { Some(v) => v, None => modal }
+  let escape = escape.unwrap_or(true)
+  let back = match back { Some(v) => v, None => escape }
+  let outside = outside.unwrap_or(true)
+  let scrim = scrim.unwrap_or(0L)
+  let anchor = anchor.unwrap_or(0)
+  let initial_focus = initial_focus.unwrap_or(-2)
+  let return_focus = return_focus.unwrap_or(0)
+  let inert = inert.unwrap_or(false)
 
   let id = self.id(key)
   let dismissed = self.dismissals.get(id)
@@ -292,7 +292,7 @@ pub fn Ctx::passes(self : Ctx, i : Int) -> Unit {
 /// The layer `id` dismissed (as though by `why`): a view's own close button for a layer it closes the same way. Told
 /// as the frame is built, it is built again with it.
 pub fn Ctx::dismiss(self : Ctx, id : Int, why? : Dismiss) -> Unit {
-  let why = match why { Some(__mbt_v) => __mbt_v, None => Dismiss::Escape }
+  let why = match why { Some(v) => v, None => Dismiss::Escape }
 
   self.dismissals.set(id, why)
   self.read_changed("a layer dismissed")
@@ -621,7 +621,7 @@ fn Ctx::raise_layers(self : Ctx) -> Unit {
     if r >= 0 && r < self.count { key.get(r).unwrap_or(-1) } else { -1 }
   })
   self.layers.clear()
-  mbt_compat::arr_append(self.layers, ordered)
+  self.layers.extend(ordered)
   // (what takes back, each layer's opening at its place as the layers are put (one said at none where the one built
   // before it is, kept or built anew) and where it is among them; the rest at the place said, under the layers there,
   // in the order said; what takes it now the topmost)
@@ -875,7 +875,7 @@ pub fn Ctx::laid_out(self : Ctx, id : Int) -> Option[(Double, Double, Double, Do
 /// moved to stay in the window, over its anchor; only what is taller than this is to be made shorter, what it holds
 /// scrolling (Radix's Popper: flip, then shift, then size). Never under 0.
 pub fn Ctx::place_most(self : Ctx, padding? : Double) -> Double {
-  let padding = match padding { Some(__mbt_v) => __mbt_v, None => 8.0 }
+  let padding = padding.unwrap_or(8.0)
 
   dmax(self.height - 2.0 * padding, 0.0)
 }
@@ -886,12 +886,12 @@ pub fn Ctx::place_most(self : Ctx, padding? : Double) -> Double {
 /// it does not fit on its own and fits better there; moved along the side to stay in, and over the anchor where it
 /// fits on neither: Radix's shift on both axes). Its top left, and the side it went on.
 pub fn Ctx::place(self : Ctx, anchor : (Double, Double, Double, Double), w : Double, h : Double, side? : view::Side, along? : view::Along, offset? : Double, along_offset? : Double, padding? : Double, flip? : Bool) -> (Double, Double, view::Side) {
-  let side = match side { Some(__mbt_v) => __mbt_v, None => .Bottom }
-  let along = match along { Some(__mbt_v) => __mbt_v, None => .Middle }
-  let offset = match offset { Some(__mbt_v) => __mbt_v, None => 4.0 }
-  let along_offset = match along_offset { Some(__mbt_v) => __mbt_v, None => 0.0 }
-  let padding = match padding { Some(__mbt_v) => __mbt_v, None => 8.0 }
-  let flip = match flip { Some(__mbt_v) => __mbt_v, None => true }
+  let side = match side { Some(v) => v, None => .Bottom }
+  let along = match along { Some(v) => v, None => .Middle }
+  let offset = offset.unwrap_or(4.0)
+  let along_offset = along_offset.unwrap_or(0.0)
+  let padding = padding.unwrap_or(8.0)
+  let flip = flip.unwrap_or(true)
 
   // (one way of working it out: the window's tree's nodes said to go beside another go by it too, View::beside)
   view::place_beside(anchor, w, h, self.width, self.height, side=side, along=along, offset=offset, along_offset=along_offset, padding=padding, flip=flip, rtl=self.direction == Direction::Rtl, clear={
@@ -1029,7 +1029,7 @@ fn Ctx::layer_dismissed(self : Ctx, id : Int, why : Dismiss) -> Unit {
 /// once (not `tell`: none, an opening ended by what it is for, Ctx::layer_ended), and the host told what takes back.
 /// Their views read the dismissals as they are built next (Overlay's `dismissed`), as before.
 fn Ctx::layers_dismissed(self : Ctx, gone : Array[(Int, Dismiss)], tell? : Bool) -> Unit {
-  let tell = match tell { Some(__mbt_v) => __mbt_v, None => true }
+  let tell = tell.unwrap_or(true)
 
   let told : Array[((Dismiss) -> Unit, Dismiss)] = []
   for d in gone {
@@ -1116,7 +1116,7 @@ fn Ctx::layer_retired_now(self : Ctx, id : Int) -> Bool {
 /// the focus in it; 0 none (the window's, under every layer). `from`: of those at that place in the window's stack of
 /// layers or over it alone (Ctx::keys_reach).
 fn Ctx::keys_layer(self : Ctx, from? : Int) -> Int {
-  let from = match from { Some(__mbt_v) => __mbt_v, None => -3 }
+  let from = from.unwrap_or(-3)
 
   let open = mbt_compat::arr_rev(mbt_compat::arr_filter(self.last_layers, fn(l) { self.layer_takes(l) && self.layer_stack(l) >= from }))
   match arr_find_first(open, fn(l) { l.modal || self.focus_in_layer(l.id) }) {

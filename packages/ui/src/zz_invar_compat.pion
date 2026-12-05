@@ -46,7 +46,7 @@ pub fn str_contains(s : String, pat : String) -> Bool {
 }
 
 pub fn str_has_prefix(s : String, pre : String) -> Bool {
-  mbt_compat::str_has_prefix(s, pre)
+  s.starts_with(pre)
 }
 
 pub fn array_remove_at[T](arr : Array[T], idx : Int) -> Unit {

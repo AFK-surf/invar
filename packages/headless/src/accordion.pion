@@ -55,7 +55,7 @@ pub fn Accordion::is_open[K](self : Accordion[K], key : K) -> Bool {
 ///|
 /// The focus asked onto the first enabled header, shown where `visible`. Whether one took it.
 pub fn Accordion::focus_first[K](self : Accordion[K], visible? : Bool) -> Bool {
-  let visible = match visible { Some(__mbt_v) => __mbt_v, None => true }
+  let visible = visible.unwrap_or(true)
 
   self.heads.focus_first(visible=visible)
 }
@@ -68,11 +68,11 @@ pub fn Accordion::focus_first[K](self : Accordion[K], visible? : Bool) -> Bool {
 /// once as it is made: all that is drawn of it and how it is laid out. Its node.
 
 pub fn accordion[K](parent : view::View, is_open : (K) -> Bool, on_toggle : (K) -> Unit, look : (view::View, Accordion[K]) -> Unit, kind? : AccordionKind, vertical? : Bool, wraps? : Bool, disabled? : () -> Bool, in_node? : Bool, made_for? : String, loc~ : String = "") -> view::View {
-  let kind = match kind { Some(__mbt_v) => __mbt_v, None => AccordionKind::Single(true) }
-  let vertical = match vertical { Some(__mbt_v) => __mbt_v, None => true }
-  let wraps = match wraps { Some(__mbt_v) => __mbt_v, None => true }
-  let disabled = match disabled { Some(__mbt_v) => __mbt_v, None => fn() { false } }
-  let in_node = match in_node { Some(__mbt_v) => __mbt_v, None => false }
+  let kind = match kind { Some(v) => v, None => AccordionKind::Single(true) }
+  let vertical = vertical.unwrap_or(true)
+  let wraps = wraps.unwrap_or(true)
+  let disabled = match disabled { Some(v) => v, None => fn() { false } }
+  let in_node = in_node.unwrap_or(false)
 
   let heads = RovingFocus::new(axis=if vertical { GroupAxis::Vertical } else { GroupAxis::Horizontal }, roving=false, wraps=wraps)
   let a : Accordion[K] = Accordion::{ kind: kind, is_open: is_open, on_toggle: on_toggle, off: disabled, heads: heads }
@@ -99,7 +99,7 @@ pub fn accordion[K](parent : view::View, is_open : (K) -> Bool, on_toggle : (K) 
 /// section is open; `disabled` while this header alone takes no press and no focus. `look` as the disclosure's. Its node.
 
 pub fn Accordion::trigger[K](self : Accordion[K], parent : view::View, key : K, label : () -> String, look : (view::View, Disclosure) -> Unit, disabled? : () -> Bool, made_for? : String, loc~ : String = "") -> view::View {
-  let disabled = match disabled { Some(__mbt_v) => __mbt_v, None => fn() { false } }
+  let disabled = match disabled { Some(v) => v, None => fn() { false } }
 
   let off = fn() { (self.off)() || disabled() }
   let press = fn(_ : view::View) {

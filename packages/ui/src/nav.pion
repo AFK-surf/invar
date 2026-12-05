@@ -258,12 +258,12 @@ fn nav_limits_set(said : signals::Signal[Int], most_of : Option[(String) -> Int]
 /// the page under it as it was pushed. `went_back` is told of each page its own back takes off (the edge's
 /// swipe, the system's back, Ctx::back), as it goes: what a forward puts back.
 pub fn Nav::new[P](root : P, on_leave? : (P) -> Unit, on_entry_leave? : (Int, P) -> Unit, went_back? : (P, Bool, Bool, Array[P]) -> Unit, from_left? : (P, Option[P]) -> Bool, on_entry_park? : (Int, P) -> Unit, on_entry_gone? : (Int, P) -> Unit) -> Nav[P] {
-  let on_leave = match on_leave { Some(__mbt_v) => __mbt_v, None => fn(_) { } }
-  let on_entry_leave = match on_entry_leave { Some(__mbt_v) => __mbt_v, None => fn(_, _) { } }
-  let went_back = match went_back { Some(__mbt_v) => __mbt_v, None => fn(_, _, _, _) { } }
-  let from_left = match from_left { Some(__mbt_v) => __mbt_v, None => fn(_, _) { false } }
-  let on_entry_park = match on_entry_park { Some(__mbt_v) => __mbt_v, None => fn(_, _) { } }
-  let on_entry_gone = match on_entry_gone { Some(__mbt_v) => __mbt_v, None => fn(_, _) { } }
+  let on_leave = match on_leave { Some(v) => v, None => fn(_) { } }
+  let on_entry_leave = match on_entry_leave { Some(v) => v, None => fn(_, _) { } }
+  let went_back = match went_back { Some(v) => v, None => fn(_, _, _, _) { } }
+  let from_left = match from_left { Some(v) => v, None => fn(_, _) { false } }
+  let on_entry_park = match on_entry_park { Some(v) => v, None => fn(_, _) { } }
+  let on_entry_gone = match on_entry_gone { Some(v) => v, None => fn(_, _) { } }
 
   Nav::{
     pages: [nav_page(root, None)],
@@ -351,7 +351,7 @@ fn Nav::entry_left[P](self : Nav[P], entry : NavPage[P]) -> Unit {
 /// When `most_of` is `Some(f)`, each `kind` may keep at most `f(kind)` entries (`<= 0` refuses parking that kind);
 /// `total` caps total entries across all kinds (defaults to `nav_kept_left_most`).
 pub fn Nav::set_kept_left_limits[P](self : Nav[P], most_of? : (String) -> Int, total? : Int) -> Unit {
-  let total = match total { Some(__mbt_v) => __mbt_v, None => nav_kept_left_most }
+  let total = match total { Some(v) => v, None => nav_kept_left_most }
 
   nav_limits_set(self.said, most_of, total)
 }
@@ -748,8 +748,8 @@ pub fn Nav::offset[P](self : Nav[P]) -> Double {
 /// per ms: the finger's as it let go), on a Move as long as its way is far (move_ms of it, in points: across its room,
 /// or up it for a page that rose).
 fn Nav::go[P](self : Nav[P], mode : Int, p1 : Double, brings? : Bool, v? : Double) -> Unit {
-  let brings = match brings { Some(__mbt_v) => __mbt_v, None => false }
-  let v = match v { Some(__mbt_v) => __mbt_v, None => 0.0 }
+  let brings = brings.unwrap_or(false)
+  let v = v.unwrap_or(0.0)
 
   wake()
   // (held by the window's tree: from where it is at its cause's moment, not where a frame last drew it)
@@ -1464,9 +1464,9 @@ pub fn Nav::shelved[P : Eq](self : Nav[P], page : P) -> Option[Int] {
 /// Interruptible on rapid switches; falls back to `replace_kept`/`replace` when `depth != 1`, reduced motion is on,
 /// or `dur <= 0.0`.
 pub fn Nav::replace_tab[P : Eq](self : Nav[P], page : P, way? : Int, dur? : Double, kept? : Bool) -> Unit {
-  let way = match way { Some(__mbt_v) => __mbt_v, None => 0 }
-  let dur = match dur { Some(__mbt_v) => __mbt_v, None => 260.0 }
-  let kept = match kept { Some(__mbt_v) => __mbt_v, None => true }
+  let way = way.unwrap_or(0)
+  let dur = dur.unwrap_or(260.0)
+  let kept = kept.unwrap_or(true)
 
   self.told_focus(fn() { self.replace_tab_now(page, way, dur, kept) })
 }
@@ -1628,7 +1628,7 @@ fn wake() -> Unit {
 /// edge). Never past its floor (Ctx::nav's `floor`; `floor`, where what tells it the steps says where that is now: the
 /// one it asked whether back is the stack's by, Nav::backs_over's).
 fn Nav::gesture[P](self : Nav[P], kind : Int, x : Double, w : Double, t : Double, progress? : Double, floor? : Int) -> Unit {
-  let progress = match progress { Some(__mbt_v) => __mbt_v, None => -1.0 }
+  let progress = progress.unwrap_or(-1.0)
 
   let w = dmax(w, 1.0)
   let floor = floor.unwrap_or(self.floor)
@@ -1757,10 +1757,10 @@ fn Nav::let_go_now[P](self : Nav[P], v : Double) -> Unit {
 /// back comes here while it has a page over the floor. `takes_back`: false,
 /// back is not its now (the pane it is drawn in not the one in use).
 pub fn Ctx::nav[P](self : Ctx, nav : Nav[P], page : (P) -> Unit, bg? : Int64, edge? : Double, floor? : Int, takes_back? : Bool) -> Int {
-  let bg = match bg { Some(__mbt_v) => __mbt_v, None => 0L }
-  let edge = match edge { Some(__mbt_v) => __mbt_v, None => 20.0 }
-  let floor = match floor { Some(__mbt_v) => __mbt_v, None => 0 }
-  let takes_back = match takes_back { Some(__mbt_v) => __mbt_v, None => true }
+  let bg = bg.unwrap_or(0L)
+  let edge = edge.unwrap_or(20.0)
+  let floor = floor.unwrap_or(0)
+  let takes_back = takes_back.unwrap_or(true)
 
   // (its pages read: built again as they change)
   nav.said.get() |> ignore
@@ -1936,7 +1936,7 @@ pub fn Ctx::took_back(self : Ctx, body : () -> Unit) -> Bool {
 /// and down over the one under it, which stays): laid out there, and placed there again as each frame is painted,
 /// nothing built (Ctx::moved_by).
 fn Ctx::nav_layer[P](self : Ctx, nav : Nav[P], e : NavPage[P], under : Bool, rising : Bool, way : Double, bg : Int64, page : (P) -> Unit, inert? : Bool) -> Unit {
-  let inert = match inert { Some(__mbt_v) => __mbt_v, None => false }
+  let inert = inert.unwrap_or(false)
 
   let i = self.box(w=Fill(1.0), h=Fill(1.0), bg=bg, fn() {
     let saved = self.owner
@@ -2222,9 +2222,9 @@ pub fn Ctx::follow_back(self : Ctx, f : (view::BackStep) -> Unit) -> Unit {
 /// gesture) as Ctx::nav has them, down to the page put there in place (its `floor`), which is shown in place as ever;
 /// `takes_back` false, back not its now (Ctx::nav's: the pane not the one in use).
 pub fn Ctx::nav_flat[P](self : Ctx, nav : Nav[P], page : (P) -> Unit, bg? : Int64, stacks? : Bool, takes_back? : Bool) -> Int {
-  let bg = match bg { Some(__mbt_v) => __mbt_v, None => 0L }
-  let stacks = match stacks { Some(__mbt_v) => __mbt_v, None => false }
-  let takes_back = match takes_back { Some(__mbt_v) => __mbt_v, None => true }
+  let bg = bg.unwrap_or(0L)
+  let stacks = stacks.unwrap_or(false)
+  let takes_back = takes_back.unwrap_or(true)
 
   // (its pages read: built again as they change)
   nav.said.get() |> ignore
@@ -2260,7 +2260,7 @@ pub fn Ctx::nav_flat[P](self : Ctx, nav : Nav[P], page : (P) -> Unit, bg? : Int6
     }
   }
   nav.gone.clear()
-  mbt_compat::arr_append(nav.gone, kept)
+  nav.gone.extend(kept)
   let drawn = held.unwrap_or(top)
   nav.flat_frame = self.frame_no
   if held is Option::None {

@@ -61,9 +61,9 @@ fn place_file(place : String) -> String {
 ///|
 /// Whether a file is a test's.
 fn test_file(file : String) -> Bool {
-  mbt_compat::str_has_suffix(file, "_test.mbt") ||
-  mbt_compat::str_has_suffix(file, "_wbtest.mbt") ||
-  mbt_compat::str_has_suffix(file, "_test.pion")
+  file.ends_with("_test.mbt") ||
+  file.ends_with("_wbtest.mbt") ||
+  file.ends_with("_test.pion")
 }
 
 ///|

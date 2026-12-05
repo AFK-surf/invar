@@ -62,15 +62,15 @@ struct Sideways {
 /// where what it holds scrolls out past that view (a table out across a chat's margins: under the message's words, not
 /// to the screen's edges). Its id, for what is drawn in it.
 pub fn Ctx::sideways(self : Ctx, key : String, w? : Size, pad? : Double, padx? : Double, pady? : Double, across? : Bool, to_end? : String, fill? : Bool, show? : Int, bar_in? : Double, body : () -> Unit) -> Int {
-  let w = match w { Some(__mbt_v) => __mbt_v, None => Size::Fill(1.0) }
-  let pad = match pad { Some(__mbt_v) => __mbt_v, None => 0.0 }
-  let padx = match padx { Some(__mbt_v) => __mbt_v, None => -1.0 }
-  let pady = match pady { Some(__mbt_v) => __mbt_v, None => -1.0 }
-  let across = match across { Some(__mbt_v) => __mbt_v, None => false }
-  let to_end = match to_end { Some(__mbt_v) => __mbt_v, None => "" }
-  let fill = match fill { Some(__mbt_v) => __mbt_v, None => false }
-  let show = match show { Some(__mbt_v) => __mbt_v, None => 0 }
-  let bar_in = match bar_in { Some(__mbt_v) => __mbt_v, None => 0.0 }
+  let w = match w { Some(v) => v, None => Size::Fill(1.0) }
+  let pad = pad.unwrap_or(0.0)
+  let padx = padx.unwrap_or(-1.0)
+  let pady = pady.unwrap_or(-1.0)
+  let across = across.unwrap_or(false)
+  let to_end = match to_end { Some(v) => v, None => "" }
+  let fill = fill.unwrap_or(false)
+  let show = show.unwrap_or(0)
+  let bar_in = bar_in.unwrap_or(0.0)
 
   let id = if across { self.root_id("\u{1}sideways\u{1}" + key) } else { self.id("\u{1}sideways\u{1}" + key) }
   let st = self.scroll_state(id, false)
@@ -215,7 +215,7 @@ fn Ctx::scroll_state(self : Ctx, id : Int, vertical : Bool) -> Sideways {
 /// slowing until it stops or reaches an end, set out at its first step; no further than it can go.
 fn Sideways::step(self : Sideways, clock : Double, now : Double) -> Unit {
   if !self.held && self.rest >= 0.0 {
-    if self.t0 == mbt_compat::double_inf() {
+    if self.t0 == Double::from_bits(0x7ff0000000000000L) {
       // its first step: it sets out now, its way solved once (where it stops, when)
       self.fling_from(clock)
     }
@@ -288,7 +288,7 @@ fn Sideways::fling_from(self : Sideways, now : Double) -> Unit {
   // the end it goes to, if it gets there first: f^t = 1 + d ln f / v0
   let bound = if self.v0 > 0.0 { dmax(self.max, 0.0) } else { 0.0 }
   let arg = 1.0 + (bound - self.x0) * lf / self.v0
-  let t_hit = if arg > 0.0 { dmath::ln(arg) / lf } else { mbt_compat::double_inf() }
+  let t_hit = if arg > 0.0 { dmath::ln(arg) / lf } else { Double::from_bits(0x7ff0000000000000L) }
   let t_end = if t_hit < t_stop { t_hit } else { t_stop }
   self.rest = now + t_end.ceil()
   self.x_end = if t_hit < t_stop { bound } else { dclamp(fling_at(self.x0, self.v0, t_stop), 0.0, dmax(self.max, 0.0)) }
@@ -299,8 +299,8 @@ fn Sideways::fling_from(self : Sideways, now : Double) -> Unit {
 fn Sideways::fling_rest(self : Sideways) -> Double {
   if self.held {
     -1.0
-  } else if self.rest >= 0.0 && self.t0 == mbt_compat::double_inf() {
-    mbt_compat::double_inf()
+  } else if self.rest >= 0.0 && self.t0 == Double::from_bits(0x7ff0000000000000L) {
+    Double::from_bits(0x7ff0000000000000L)
   } else {
     self.rest
   }
@@ -374,15 +374,15 @@ pub fn Ctx::capped_id(self : Ctx, key : String) -> Int {
 /// sides, `padx` in from them). `for_field`: the focused field this box offers choices for; scrolling its choices
 /// keeps that field's keyboard. Its id.
 pub fn Ctx::capped(self : Ctx, key : String, max_h : Double, w? : Size, bg? : Int64, radius? : Double, padx? : Double, pady? : Double, shrinks? : Bool, past_most? : Bool, mx? : Double, for_field? : Int, body : () -> Unit) -> Int {
-  let w = match w { Some(__mbt_v) => __mbt_v, None => Size::Fill(1.0) }
-  let bg = match bg { Some(__mbt_v) => __mbt_v, None => 0L }
-  let radius = match radius { Some(__mbt_v) => __mbt_v, None => 0.0 }
-  let padx = match padx { Some(__mbt_v) => __mbt_v, None => 0.0 }
-  let pady = match pady { Some(__mbt_v) => __mbt_v, None => 0.0 }
-  let shrinks = match shrinks { Some(__mbt_v) => __mbt_v, None => false }
-  let past_most = match past_most { Some(__mbt_v) => __mbt_v, None => false }
-  let mx = match mx { Some(__mbt_v) => __mbt_v, None => 0.0 }
-  let for_field = match for_field { Some(__mbt_v) => __mbt_v, None => 0 }
+  let w = match w { Some(v) => v, None => Size::Fill(1.0) }
+  let bg = bg.unwrap_or(0L)
+  let radius = radius.unwrap_or(0.0)
+  let padx = padx.unwrap_or(0.0)
+  let pady = pady.unwrap_or(0.0)
+  let shrinks = shrinks.unwrap_or(false)
+  let past_most = past_most.unwrap_or(false)
+  let mx = mx.unwrap_or(0.0)
+  let for_field = for_field.unwrap_or(0)
 
   let id = self.capped_id(key)
   let st = self.scroll_state(id, true)
@@ -407,7 +407,7 @@ pub fn Ctx::capped(self : Ctx, key : String, max_h : Double, w? : Size, bg? : In
 ///|
 /// How far what the box `key` holds is scrolled sideways (0 at its start); `across` as Ctx::sideways's.
 pub fn Ctx::sideways_at(self : Ctx, key : String, across? : Bool) -> Double {
-  let across = match across { Some(__mbt_v) => __mbt_v, None => false }
+  let across = across.unwrap_or(false)
 
   match sideways.get(if across { self.root_id("\u{1}sideways\u{1}" + key) } else { self.id("\u{1}sideways\u{1}" + key) }) {
     Some(s) => s.x
@@ -419,7 +419,7 @@ pub fn Ctx::sideways_at(self : Ctx, key : String, across? : Bool) -> Double {
 /// When the box `key` (Ctx::sideways, or Ctx::capped: `capped`), flung, stops (the frames' clock): -1 when it is not
 /// flung, +inf when let go and not set out yet (the next frame). What a test runs to after a swipe on it.
 pub fn Ctx::sideways_rest(self : Ctx, key : String, capped? : Bool) -> Double {
-  let capped = match capped { Some(__mbt_v) => __mbt_v, None => false }
+  let capped = capped.unwrap_or(false)
 
   let k = if capped { "\u{1}capped\u{1}" } else { "\u{1}sideways\u{1}" }
   match sideways.get(self.id(k + key)) {
@@ -714,7 +714,7 @@ fn sideways_up(c : Ctx, id : Int, vx : Double, vy : Double) -> Unit {
       // said once, as it is let go: it sets out at the next frame, its way solved there (fling_from)
       if st.vel.abs() > sideways_stop_v {
         st.rest = 0.0
-        st.t0 = mbt_compat::double_inf()
+        st.t0 = Double::from_bits(0x7ff0000000000000L)
         st.told()
         c.moving(st.mover, st.as_moving(), what="a fling of a box scrolled inside a list")
       }
@@ -767,7 +767,7 @@ fn sideways_wheel_moves(id : Int, dx : Double, dy : Double) -> Bool {
 ///|
 fn sideways_logging() -> Bool {
   if sideways_log.v < 0 {
-    { let __mbt_r = sideways_log; __mbt_r.v = (if hostapi::env("MBUI_MOTION_LOG") == "1" { 1 } else { 0 }) }
+    sideways_log.v = (if hostapi::env("MBUI_MOTION_LOG") == "1" { 1 } else { 0 })
   }
   sideways_log.v == 1
 }

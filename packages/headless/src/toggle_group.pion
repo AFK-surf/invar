@@ -60,11 +60,11 @@ pub fn ToggleGroup::single[K](self : ToggleGroup[K]) -> Bool {
 /// it is made: all that is drawn of it and how it is laid out. Its node.
 
 pub fn toggle_group[K](parent : view::View, label : () -> String, is_on : (K) -> Bool, turn : (K, Bool) -> Unit, look : (view::View, ToggleGroup[K]) -> Unit, kind? : ToggleGroupKind, axis? : GroupAxis, wraps? : Bool, rtl? : Bool, disabled? : () -> Bool, made_for? : String, loc~ : String = "") -> view::View {
-  let kind = match kind { Some(__mbt_v) => __mbt_v, None => ToggleGroupKind::Multiple }
-  let axis = match axis { Some(__mbt_v) => __mbt_v, None => GroupAxis::Horizontal }
-  let wraps = match wraps { Some(__mbt_v) => __mbt_v, None => true }
-  let rtl = match rtl { Some(__mbt_v) => __mbt_v, None => false }
-  let disabled = match disabled { Some(__mbt_v) => __mbt_v, None => fn() { false } }
+  let kind = match kind { Some(v) => v, None => ToggleGroupKind::Multiple }
+  let axis = match axis { Some(v) => v, None => GroupAxis::Horizontal }
+  let wraps = wraps.unwrap_or(true)
+  let rtl = rtl.unwrap_or(false)
+  let disabled = match disabled { Some(v) => v, None => fn() { false } }
 
   let items = RovingFocus::new(axis=axis, roving=true, wraps=wraps, rtl=rtl)
   let g : ToggleGroup[K] = ToggleGroup::{ kind: kind, is_on: is_on, turn: turn, off: disabled, items: items }
@@ -88,7 +88,7 @@ pub fn toggle_group[K](parent : view::View, label : () -> String, is_on : (K) ->
 /// focus. `look` as the toggle's. Its node.
 
 pub fn ToggleGroup::item[K](self : ToggleGroup[K], parent : view::View, key : K, label : () -> String, look : (view::View, Toggle) -> Unit, disabled? : () -> Bool, made_for? : String, loc~ : String = "") -> view::View {
-  let disabled = match disabled { Some(__mbt_v) => __mbt_v, None => fn() { false } }
+  let disabled = match disabled { Some(v) => v, None => fn() { false } }
 
   let off = fn() { (self.off)() || disabled() }
   let on = fn() { (self.is_on)(key) }

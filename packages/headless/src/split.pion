@@ -124,9 +124,9 @@ fn split_snap(x : Double, lo : Double, hi : Double, step : Double) -> Double {
 /// state. The handle's node.
 
 pub fn split(parent : view::View, label : () -> String, value : () -> Double, min~ : Double, max~ : Double, step~ : Double, change : (Double) -> Unit, look : (view::View, Split) -> Unit, axis? : SplitAxis, span? : () -> Double, reset? : () -> Unit, said_value? : (Double) -> String, disabled? : () -> Bool, made_for? : String, loc~ : String = "") -> view::View {
-  let axis = match axis { Some(__mbt_v) => __mbt_v, None => SplitAxis::Horizontal }
-  let said_value = match said_value { Some(__mbt_v) => __mbt_v, None => fn(x) { mbt_compat::double_to_string(x) } }
-  let disabled = match disabled { Some(__mbt_v) => __mbt_v, None => fn() { false } }
+  let axis = match axis { Some(v) => v, None => SplitAxis::Horizontal }
+  let said_value = match said_value { Some(v) => v, None => fn(x) { mbt_compat::double_to_string(x) } }
+  let disabled = match disabled { Some(v) => v, None => fn() { false } }
 
   let lo = if min <= max { min } else { max }
   let hi = if min <= max { max } else { min }

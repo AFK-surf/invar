@@ -500,7 +500,7 @@ fn rows_steady_return(key : String, now : Double, d : Double, period : Double, l
 /// frame many times as far as both of those round it is a step all the same (rows_step_least, rows_step_times), unless
 /// `faint`: a row not half open, what it holds not seen.
 fn rows_steady_fault_from(seen : Array[(Double, Double, Double)], off : Int, period : Double, set_out~ : Double, turned~ : Double, faint? : Bool) -> (Option[String], Double) {
-  let faint = match faint { Some(__mbt_v) => __mbt_v, None => false }
+  let faint = faint.unwrap_or(false)
 
   let n = seen.length() - off
   // its speed off the way the frames round it go: a step (a spike), a stop on its way (a dip), a start at full speed

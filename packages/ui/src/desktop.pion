@@ -548,7 +548,7 @@ fn Ctx::show_cursor(self : Ctx) -> Unit {
 /// list's row or a part kept as its nodes says again each frame it is kept (built_used), its build not run. The shape
 /// said last is the one.
 fn Ctx::mark_id(self : Ctx, id : Int, m : Int, cursor? : Int) -> Unit {
-  let cursor = match cursor { Some(__mbt_v) => __mbt_v, None => -1 }
+  let cursor = cursor.unwrap_or(-1)
 
   if id == 0 {
     return
@@ -737,8 +737,8 @@ pub fn Ctx::mouse_drags_lists(self : Ctx, on : Bool) -> Unit {
 /// Whether key `code` came since the last frame with exactly `mods` held (with `in_field`, also one a focused field
 /// took: an Enter it sent, an arrow it moved by).
 fn Ctx::key_pressed(self : Ctx, code : Int, mods? : Int, in_field? : Bool) -> Bool {
-  let mods = match mods { Some(__mbt_v) => __mbt_v, None => 0 }
-  let in_field = match in_field { Some(__mbt_v) => __mbt_v, None => false }
+  let mods = mods.unwrap_or(0)
+  let in_field = in_field.unwrap_or(false)
 
   hand_keys_read()
   // (under an open menu or dialog, none: they are its)
@@ -766,7 +766,7 @@ pub fn Ctx::keys_came(self : Ctx) -> Bool {
 /// Key `code` with exactly `mods` held, if it came since the last frame and nothing took it yet: taken now (what reads
 /// keys after this does not see it). For a widget's own keys while it has the focus (a slider's arrows).
 pub fn Ctx::take_key(self : Ctx, code : Int, mods? : Int) -> Bool {
-  let mods = match mods { Some(__mbt_v) => __mbt_v, None => 0 }
+  let mods = mods.unwrap_or(0)
 
   hand_keys_read()
   if !self.keys_here() {
@@ -786,7 +786,7 @@ pub fn Ctx::take_key(self : Ctx, code : Int, mods? : Int) -> Bool {
 /// Whether `ch` came with the platform's command key held (⌘ on macOS, Ctrl elsewhere), and Shift if `shift`:
 /// a shortcut (⌘K).
 pub fn Ctx::shortcut(self : Ctx, ch : Char, shift? : Bool) -> Bool {
-  let shift = match shift { Some(__mbt_v) => __mbt_v, None => false }
+  let shift = shift.unwrap_or(false)
 
   let cmd = if h_keys() == 0 { mod_cmd } else { mod_ctrl }
   self.key_pressed(key_of_char(ch), mods=cmd | (if shift { mod_shift_key } else { 0 }))
@@ -848,7 +848,7 @@ fn Ctx::secondary_press(self : Ctx, x : Double, y : Double) -> Unit {
   if k >= 0 {
     self.holders(k, under)
     under.push(self.hit_ids[k])
-    mbt_compat::arr_rev_in_place(under)
+    under.reverse()
   }
   desk.mutable_menus.push((under, x, y))
   // a press all the same for what lies over the page (overlay.pion)
@@ -911,7 +911,7 @@ pub fn Ctx::sized(self : Ctx, w : Double, h : Double, body : () -> Unit) -> Unit
 /// word there, then its handles and the system's text menu: finger_select.pion), its words are selected (in `color`),
 /// ⌘C (Ctrl+C) or the menu copies them; a press elsewhere (a finger's tap) lets them go.
 pub fn Ctx::selectable(self : Ctx, body : () -> Unit, color? : Int64) -> Unit {
-  let color = match color { Some(__mbt_v) => __mbt_v, None => 0x3B82F64DL }
+  let color = match color { Some(v) => v, None => 0x3B82F64DL }
 
   ignore(self)
   let saved = desk.selecting
@@ -968,7 +968,7 @@ fn tsv_cell_escape(s : String) -> String {
   }
   let sb = StringBuilder()
   sb.write_char('"')
-  { let __mbt_s_1018 = s; let __mbt_sn_1018 = mbt_compat::str_byte_len(__mbt_s_1018); let mut __mbt_sp_1018 = 0; while __mbt_sp_1018 < __mbt_sn_1018 { let (__mbt_ch_1018, __mbt_spn_1018) = mbt_compat::str_cursor_step(__mbt_s_1018, __mbt_sp_1018); __mbt_sp_1018 = __mbt_spn_1018; let c = __mbt_ch_1018;
+  { let __mbt_s_1018 = s; let __mbt_sn_1018 = __mbt_s_1018.length(); let mut __mbt_sp_1018 = 0; while __mbt_sp_1018 < __mbt_sn_1018 { let (__mbt_ch_1018, __mbt_spn_1018) = mbt_compat::str_cursor_step(__mbt_s_1018, __mbt_sp_1018); __mbt_sp_1018 = __mbt_spn_1018; let c = __mbt_ch_1018;
     if c == '"' {
       sb.write_string("\"\"")
     } else {
@@ -998,7 +998,7 @@ fn selected_words() -> String {
     return ""
   }
   mbt_compat::arr_sort_by(spans, fn(p, q) { order_cmp(p.at, q.at) })
-  copied_words(mbt_compat::arr_map(spans, fn(s) { (s.shape, mbt_compat::str_to_owned(mbt_compat::str_clamped_view(s.text, start=s.a, end=s.b))) }))
+  copied_words(mbt_compat::arr_map(spans, fn(s) { (s.shape, mbt_compat::str_clamped_view(s.text, start=s.a, end=s.b)) }))
 }
 
 ///|
@@ -1752,7 +1752,7 @@ fn Ctx::can_shift_extend(self : Ctx, x : Double, y : Double, mods : Int) -> Bool
 /// do); with Shift held in the same scope, extends from the existing anchor (`picked.from`); elsewhere what was picked
 /// is let go.
 fn Ctx::select_press(self : Ctx, x : Double, y : Double, clicks : Int, mods? : Int) -> Unit {
-  let mods = match mods { Some(__mbt_v) => __mbt_v, None => 0 }
+  let mods = mods.unwrap_or(0)
 
   // (a finger's press picks nothing as it goes down: a hold does, finger_select.pion; what a finger picked stays through
   // it, let go by a tap elsewhere as it lifts)

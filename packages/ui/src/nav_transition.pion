@@ -267,7 +267,7 @@ pub fn Nav::tab_ends_at[P](self : Nav[P]) -> Double {
 /// - outgoing page exits over `0..27%` (`~70ms` at `260ms`): slides `0 -> -way * (slide * 0.5)` and fades `1 -> 0` (`Ease::Move`);
 /// - incoming page enters over `12.5%..100%` (`~32.5..260ms`): slides `way * slide -> 0` and fades `0 -> 1` (`Ease::Move`).
 pub fn Nav::tab_body_motion[P](self : Nav[P], serial : Int, now : () -> Double, slide? : Double) -> (Double, Double) {
-  let slide = match slide { Some(__mbt_v) => __mbt_v, None => 22.0 }
+  let slide = slide.unwrap_or(22.0)
 
   self.swap_said.get() |> ignore
   if self.swap_t0 < 0.0 || self.swap_dur <= 0.0 {
@@ -302,7 +302,7 @@ pub fn Nav::tab_body_motion[P](self : Nav[P], serial : Int, now : () -> Double, 
 /// Closed-form opacity for a decoupled root top bar's title and page-specific actions during `Nav::replace_tab`
 /// (soft cross-fade in over `ms`, default `180ms Ease::Move`, matching the body spring cadence with zero drift).
 pub fn Nav::tab_title_alpha[P](self : Nav[P], serial : Int, now : () -> Double, ms? : Double) -> Double {
-  let ms = match ms { Some(__mbt_v) => __mbt_v, None => 180.0 }
+  let ms = ms.unwrap_or(180.0)
 
   self.swap_said.get() |> ignore
   if self.swap_out is Some(e) && e.serial == serial {

@@ -226,7 +226,7 @@ pub fn Keymap::__mbt_debug_repr(self : Keymap) -> mbt_compat::MbtDebugRepr {
 
 ///|
 pub fn Keymap::new(bindings : Array[Binding], pending_ms? : Option[Double]) -> Keymap {
-  let pending_ms = match pending_ms { Some(__mbt_v) => __mbt_v, None => Option::None }
+  let pending_ms = match pending_ms { Some(v) => v, None => Option::None }
 
   Keymap::{ bindings: bindings, pending_ms: pending_ms }
 }
@@ -359,7 +359,7 @@ pub fn View::key_context(self : View, name : String) -> View {
 /// moment, as one change outside any tracking; true where it took it, which nothing else is told of then, false passing
 /// it on outwards. `can`: whether it can now (read as it is asked; where not, passed by as if it said nothing).
 pub fn View::on_action(self : View, action : String, f : (ActionAt) -> Bool, can? : () -> Bool) -> View {
-  let can = match can { Some(__mbt_v) => __mbt_v, None => fn() { true } }
+  let can = match can { Some(v) => v, None => fn() { true } }
 
   match self.key_node() {
     Some(k) => k.actions.push((action, f, can))
@@ -478,7 +478,7 @@ fn Tree::action_at(self : Tree, at : Int, action : String) -> Array[(ActionAt) -
   match mbt_compat::ordered_map_get_mapkey(self.keyed.nodes, at) {
     Some(k) => {
       let all = k.actions.copy()
-      mbt_compat::arr_append(all, k.said_actions)
+      all.extend(k.said_actions)
       mbt_compat::arr_filter_map(all, fn(a) {
         if a.0 == action && signals::untracked(a.2) {
           Some(a.1)
@@ -523,8 +523,8 @@ pub fn Tree::stroke(
   focus_only~ : Bool = false,
   pending_only~ : Bool = false,
 ) -> Bool {
-  let from = match from { Some(__mbt_v) => __mbt_v, None => Option::None }
-  let facts = match facts { Some(__mbt_v) => __mbt_v, None => [] }
+  let from = match from { Some(v) => v, None => Option::None }
+  let facts = match facts { Some(v) => v, None => [] }
 
   if self.nodes.length() == 0 || !self.nodes[0].live {
     return false
@@ -641,7 +641,7 @@ fn Tree::stroke_now(
 /// Action `action` asked by name (a menu's item, a command's list) at `at`, from `from` as a key is: done by the first
 /// node that does it and takes it, as one event of that moment. True where one took it.
 pub fn Tree::ask_action(self : Tree, action : String, at : Double, from? : Option[NodeId]) -> Bool {
-  let from = match from { Some(__mbt_v) => __mbt_v, None => Option::None }
+  let from = match from { Some(v) => v, None => Option::None }
 
   if self.nodes.length() == 0 || !self.nodes[0].live {
     return false
@@ -672,8 +672,8 @@ pub fn Tree::ask_action(self : Tree, action : String, at : Double, from? : Optio
 /// key matches first first: of the bindings that hold where the first node that does it is (none does: where `from`
 /// is), with `facts`.
 pub fn Tree::keys_for(self : Tree, action : String, from? : Option[NodeId], facts? : Array[String]) -> Array[Array[Stroke]] {
-  let from = match from { Some(__mbt_v) => __mbt_v, None => Option::None }
-  let facts = match facts { Some(__mbt_v) => __mbt_v, None => [] }
+  let from = match from { Some(v) => v, None => Option::None }
+  let facts = match facts { Some(v) => v, None => [] }
 
   if self.nodes.length() == 0 || !self.nodes[0].live {
     return []
@@ -712,7 +712,7 @@ pub fn Tree::keys_for(self : Tree, action : String, from? : Option[NodeId], fact
 /// The actions some node does now from `from` (a command's list, whether a menu's item can be chosen), each once, in
 /// the order they are asked.
 pub fn Tree::actions_here(self : Tree, from? : Option[NodeId]) -> Array[String] {
-  let from = match from { Some(__mbt_v) => __mbt_v, None => Option::None }
+  let from = match from { Some(v) => v, None => Option::None }
 
   let out : Array[String] = []
   if self.nodes.length() == 0 || !self.nodes[0].live {
@@ -722,7 +722,7 @@ pub fn Tree::actions_here(self : Tree, from? : Option[NodeId]) -> Array[String] 
     match mbt_compat::ordered_map_get_mapkey(self.keyed.nodes, i) {
       Some(k) => {
         let all = k.actions.copy()
-        mbt_compat::arr_append(all, k.said_actions)
+        all.extend(k.said_actions)
         for a in all {
           if !out.contains(a.0) && signals::untracked(a.2) {
             out.push(a.0)
@@ -740,7 +740,7 @@ pub fn Tree::actions_here(self : Tree, from? : Option[NodeId]) -> Array[String] 
 /// an action, as a node says them (ui's Ctx::key_context, Ctx::on_action): `anew` as it is built again from its start,
 /// all it said before let go; then each said added. Nothing where the node is gone.
 pub fn Tree::keys_said(self : Tree, id : NodeId, anew? : Bool, context? : String, action? : (String, (ActionAt) -> Bool)) -> Unit {
-  let anew = match anew { Some(__mbt_v) => __mbt_v, None => false }
+  let anew = anew.unwrap_or(false)
 
   guard self.alive_id(id) else { return }
   // (nothing said of it yet and nothing said now: nothing made for it)

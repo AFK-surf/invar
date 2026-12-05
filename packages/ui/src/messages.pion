@@ -383,7 +383,7 @@ fn is_message_line(line : String) -> Bool {
 /// One MSG line posted again (Tester::replay_frames): the frame the tape has after it takes it, as the run's did.
 fn replay_message(f : FakeHost, line : String) -> Unit {
   guard mbt_compat::str_find(line, "MSG {") is Some(i) else { return }
-  let j = match mbt_compat::mbt_json_parse(mbt_compat::str_to_owned(mbt_compat::str_exact_view(line, start=i + 4))) { Ok(__mbt_ok_22) => __mbt_ok_22, Err(_) => return }
+  let j = match mbt_compat::mbt_json_parse(mbt_compat::str_exact_view(line, start=i + 4)) { Ok(v) => v, Err(_) => return }
   guard j is .Object(m) else { return }
   guard (m.get("c"), m.get("j")) is (Some(String(channel)), Some(String(json))) else { return }
   let bytes = match m.get("b") {

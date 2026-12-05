@@ -263,7 +263,7 @@ test "headless/select: single/multi select, filter-safe selection, O(1) fanout, 
     if q == "" {
       all_opts.copy()
     } else {
-      view::array_filter(all_opts, fn(k) { mbt_compat::str_has_prefix(k, q) })
+      view::array_filter(all_opts, fn(k) { k.starts_with(q) })
     }
   }
   let composing = signals::signal(false)

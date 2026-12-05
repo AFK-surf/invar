@@ -197,7 +197,7 @@ fn count_chars(doc : SDoc, node : Int) -> Int {
 ///|
 fn char_count(s : String) -> Int {
   let mut n = 0
-  { let __mbt_s_195 = s; let __mbt_sn_195 = mbt_compat::str_byte_len(__mbt_s_195); let mut __mbt_sp_195 = 0; while __mbt_sp_195 < __mbt_sn_195 { let (__mbt_ch_195, __mbt_spn_195) = mbt_compat::str_cursor_step(__mbt_s_195, __mbt_sp_195); __mbt_sp_195 = __mbt_spn_195; let _ = __mbt_ch_195;
+  { let __mbt_s_195 = s; let __mbt_sn_195 = __mbt_s_195.length(); let mut __mbt_sp_195 = 0; while __mbt_sp_195 < __mbt_sn_195 { let (__mbt_ch_195, __mbt_spn_195) = mbt_compat::str_cursor_step(__mbt_s_195, __mbt_sp_195); __mbt_sp_195 = __mbt_spn_195; let _ = __mbt_ch_195;
     n += 1
   } }
   n
@@ -292,7 +292,7 @@ fn collect_chunks_impl(doc : SDoc, parent : Int, pos : Array[CharPos], state : S
       length_adjust_glyphs: doc.find_attr(parent, "lengthAdjust") == Some("spacingAndGlyphs"),
     }
     let mut is_new_span = true
-    { let __mbt_s_290 = text; let __mbt_sn_290 = mbt_compat::str_byte_len(__mbt_s_290); let mut __mbt_sp_290 = 0; while __mbt_sp_290 < __mbt_sn_290 { let (__mbt_ch_290, __mbt_spn_290) = mbt_compat::str_cursor_step(__mbt_s_290, __mbt_sp_290); __mbt_sp_290 = __mbt_spn_290; let c = __mbt_ch_290;
+    { let __mbt_s_290 = text; let __mbt_sn_290 = __mbt_s_290.length(); let mut __mbt_sp_290 = 0; while __mbt_sp_290 < __mbt_sn_290 { let (__mbt_ch_290, __mbt_spn_290) = mbt_compat::str_cursor_step(__mbt_s_290, __mbt_sp_290); __mbt_sp_290 = __mbt_spn_290; let c = __mbt_ch_290;
       let p = pos[st.chars_count]
       let is_new_chunk = p.x is Some(_) || p.y is Some(_) || st.split_chunk || st.chunks.is_empty()
       st.split_chunk = false
@@ -449,7 +449,7 @@ fn parse_font_variation_settings(doc : SDoc, node : Int) -> Array[(String, Float
     return out
   }
   for part in value.split(",") {
-    let part = mbt_compat::str_to_owned(mbt_compat::str_trim(part, chars=" \t\n\r"))
+    let part = mbt_compat::str_trim(part, chars=" \t\n\r")
     if part == "" {
       continue
     }
@@ -457,17 +457,17 @@ fn parse_font_variation_settings(doc : SDoc, node : Int) -> Array[(String, Float
     if q != 0x22 && q != 0x27 {
       continue
     }
-    let rest = mbt_compat::str_to_owned(mbt_compat::str_exact_view(part, start=1))
-    let close = match mbt_compat::str_find(rest, mbt_compat::int_unsafe_to_char(q).to_string()) {
+    let rest = mbt_compat::str_exact_view(part, start=1)
+    let close = match mbt_compat::str_find(rest, q.unsafe_to_char().to_string()) {
       Some(i) => i
       None => mbt_compat::utf16_len(rest)
     }
-    let tag = mbt_compat::str_to_owned(mbt_compat::str_exact_view(rest, end=close))
+    let tag = mbt_compat::str_exact_view(rest, end=close)
     if mbt_compat::utf16_len(tag) != 4 {
       continue
     }
     let num = if close + 1 <= mbt_compat::utf16_len(rest) {
-      mbt_compat::str_to_owned(mbt_compat::str_trim(mbt_compat::str_to_owned(mbt_compat::str_exact_view(rest, start=if close < mbt_compat::utf16_len(rest) { close + 1 } else { close })), chars=" \t\n\r"))
+      mbt_compat::str_trim(mbt_compat::str_exact_view(rest, start=if close < mbt_compat::utf16_len(rest) { close + 1 } else { close }), chars=" \t\n\r")
     } else {
       ""
     }
@@ -582,7 +582,7 @@ fn resolve_rotate_list(doc : SDoc, text_node : Int) -> Array[Float] {
 fn resolve_decoration(doc : SDoc, tspan : Int, state : State, cache : Cache) -> (Option[TDeco], Option[TDeco], Option[TDeco]) {
   let find = fn(n : Int, value : String) {
     match doc.attr(n, "text-decoration") {
-      Some(s) => mbt_compat::arr_any(s.split(" "), fn(v) { mbt_compat::str_to_owned(v) == value })
+      Some(s) => mbt_compat::arr_any(s.split(" "), fn(v) { v == value })
       Option::None => false
     }
   }

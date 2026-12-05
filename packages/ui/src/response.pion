@@ -76,12 +76,12 @@ pub fn Changed::changed[T](self : Changed[T]) -> Bool {
 /// `holds`: held however long, it is still pressed and let go a tap (a control that answers being held, its knob a
 /// lens while a finger is on it), never long pressed.
 pub fn Ctx::interact(self : Ctx, id : Int, node? : Int, focusable? : Bool, disabled? : Bool, keys? : Int, focus_on_press? : Bool, holds? : Bool) -> Response {
-  let node = match node { Some(__mbt_v) => __mbt_v, None => -1 }
-  let focusable = match focusable { Some(__mbt_v) => __mbt_v, None => true }
-  let disabled = match disabled { Some(__mbt_v) => __mbt_v, None => false }
-  let keys = match keys { Some(__mbt_v) => __mbt_v, None => 3 }
-  let focus_on_press = match focus_on_press { Some(__mbt_v) => __mbt_v, None => false }
-  let holds = match holds { Some(__mbt_v) => __mbt_v, None => false }
+  let node = node.unwrap_or(-1)
+  let focusable = focusable.unwrap_or(true)
+  let disabled = disabled.unwrap_or(false)
+  let keys = keys.unwrap_or(3)
+  let focus_on_press = focus_on_press.unwrap_or(false)
+  let holds = holds.unwrap_or(false)
 
   if id == 0 {
     return Response::none()

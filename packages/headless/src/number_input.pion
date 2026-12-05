@@ -42,13 +42,13 @@ pub struct NumberInput {
 /// Create a `NumberInput` controller with bounds `[min, max]`, step sizes, decimal `precision`, and `disabled` /
 /// `read_only` guards.
 pub fn NumberInput::new(value : () -> Double, on_change : (Double) -> Unit, min? : Double, max? : Double, step? : Double, large_step? : Double, precision? : Int, disabled? : () -> Bool, read_only? : () -> Bool) -> NumberInput {
-  let min = match min { Some(__mbt_v) => __mbt_v, None => -1.0e15 }
-  let max = match max { Some(__mbt_v) => __mbt_v, None => 1.0e15 }
-  let step = match step { Some(__mbt_v) => __mbt_v, None => 1.0 }
-  let large_step = match large_step { Some(__mbt_v) => __mbt_v, None => 10.0 }
-  let precision = match precision { Some(__mbt_v) => __mbt_v, None => 0 }
-  let disabled = match disabled { Some(__mbt_v) => __mbt_v, None => fn() { false } }
-  let read_only = match read_only { Some(__mbt_v) => __mbt_v, None => fn() { false } }
+  let min = min.unwrap_or(-1.0e15)
+  let max = max.unwrap_or(1.0e15)
+  let step = step.unwrap_or(1.0)
+  let large_step = large_step.unwrap_or(10.0)
+  let precision = precision.unwrap_or(0)
+  let disabled = match disabled { Some(v) => v, None => fn() { false } }
+  let read_only = match read_only { Some(v) => v, None => fn() { false } }
 
   let lo = if min <= max { min } else { max }
   let hi = if min <= max { max } else { min }
@@ -169,7 +169,7 @@ fn NumberInput::set_to(self : NumberInput, target : Double) -> Unit {
 ///|
 /// Step the value up by `step` (or `large_step` when `large` is true).
 pub fn NumberInput::step_up(self : NumberInput, large? : Bool) -> Unit {
-  let large = match large { Some(__mbt_v) => __mbt_v, None => false }
+  let large = large.unwrap_or(false)
 
   let delta = if large { self.large_step_ } else { self.step_ }
   self.set_to(signals::untracked(self.value_) + delta)
@@ -178,7 +178,7 @@ pub fn NumberInput::step_up(self : NumberInput, large? : Bool) -> Unit {
 ///|
 /// Step the value down by `step` (or `large_step` when `large` is true).
 pub fn NumberInput::step_down(self : NumberInput, large? : Bool) -> Unit {
-  let large = match large { Some(__mbt_v) => __mbt_v, None => false }
+  let large = large.unwrap_or(false)
 
   let delta = if large { self.large_step_ } else { self.step_ }
   self.set_to(signals::untracked(self.value_) - delta)
@@ -419,8 +419,8 @@ fn NumberInput::stepper_button(self : NumberInput, parent : view::View, label : 
 /// An increment stepper button in `parent`, stepping up on press and auto-repeating while held via `repeat_hold`.
 
 pub fn NumberInput::increment_button(self : NumberInput, parent : view::View, label : () -> String, look : (view::View, Button) -> Unit, delay_ms? : Double, interval_ms? : Double, made_for? : String, loc~ : String = "") -> view::View {
-  let delay_ms = match delay_ms { Some(__mbt_v) => __mbt_v, None => 400.0 }
-  let interval_ms = match interval_ms { Some(__mbt_v) => __mbt_v, None => 70.0 }
+  let delay_ms = delay_ms.unwrap_or(400.0)
+  let interval_ms = interval_ms.unwrap_or(70.0)
 
   self.stepper_button(parent, label, look, fn() { self.can_increment() }, fn() { self.step_up() }, delay_ms, interval_ms, made_for, loc)
 }
@@ -429,8 +429,8 @@ pub fn NumberInput::increment_button(self : NumberInput, parent : view::View, la
 /// A decrement stepper button in `parent`, stepping down on press and auto-repeating while held via `repeat_hold`.
 
 pub fn NumberInput::decrement_button(self : NumberInput, parent : view::View, label : () -> String, look : (view::View, Button) -> Unit, delay_ms? : Double, interval_ms? : Double, made_for? : String, loc~ : String = "") -> view::View {
-  let delay_ms = match delay_ms { Some(__mbt_v) => __mbt_v, None => 400.0 }
-  let interval_ms = match interval_ms { Some(__mbt_v) => __mbt_v, None => 70.0 }
+  let delay_ms = delay_ms.unwrap_or(400.0)
+  let interval_ms = interval_ms.unwrap_or(70.0)
 
   self.stepper_button(parent, label, look, fn() { self.can_decrement() }, fn() { self.step_down() }, delay_ms, interval_ms, made_for, loc)
 }

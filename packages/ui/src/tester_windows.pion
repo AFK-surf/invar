@@ -76,7 +76,7 @@ fn Tester::frames_beside(self : Tester, now : Double, shown : Double) -> Unit {
 /// The title window `wid` of the run has as the host was last told it (as it was opened, @ui.set_window_title; "":
 /// none).
 pub fn Tester::window_title(self : Tester, wid? : Int) -> String {
-  let wid = match wid { Some(__mbt_v) => __mbt_v, None => 0 }
+  let wid = wid.unwrap_or(0)
 
   ignore(self)
   fake_window_titles.get(wid).unwrap_or("")
@@ -93,7 +93,7 @@ pub fn Tester::window_role(self : Tester, wid : Int) -> String {
 /// What the app asked of window `wid`'s own buttons, oldest first (@hostapi.window_act: 1 minimize, 2 maximize or back,
 /// 3 close; 0 the first window's, Tester::window_acts).
 pub fn Tester::window_acts_of(self : Tester, wid? : Int) -> Array[Int] {
-  let wid = match wid { Some(__mbt_v) => __mbt_v, None => 0 }
+  let wid = wid.unwrap_or(0)
 
   mbt_compat::opt_map(self.fake.window_acts_by.get(wid), fn(a) { a.copy() }).unwrap_or([])
 }

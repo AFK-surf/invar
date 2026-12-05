@@ -1,6 +1,5 @@
 // Perf-85 parity tests for ByNode, ride_put square-clip fast path, and SpringPath::pos_at.
 
-import "mbt_compat"
 import "view"
 
 fn u85_check(cond : Bool, msg : String) -> Unit {
@@ -50,7 +49,7 @@ test "perf85: ride_put fast square-clip path and shift bits match inst_cut_to in
     // Instance 0: unclipped (-1e9..1e9), moved on clip + pivot + fades.
     inst[0] = 10.0
     inst[1] = 20.0
-    inst[16] = if with_nan { mbt_compat::double_nan() } else { -1.0e9 }
+    inst[16] = if with_nan { Double::from_bits(0x7ff8000000000000L) } else { -1.0e9 }
     inst[17] = -1.0e9
     inst[18] = 1.0e9
     inst[19] = 1.0e9

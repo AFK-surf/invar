@@ -263,7 +263,7 @@ fn count_scroll_each_in(tree : Tree, at : Int, scroll_at : Int, limit : Int, out
 /// Non-virtualized `View::scrolls` containers whose descendant `View::each` renders more than `limit` live items.
 /// Virtualized lists (`View::scrolls_window`, `View::scrolls_reused`, `View::list_reused`) are excluded.
 pub fn Tree::scroll_each_faults(self : Tree, limit? : Int) -> Array[String] {
-  let limit = match limit { Some(__mbt_v) => __mbt_v, None => 50 }
+  let limit = limit.unwrap_or(50)
 
   if limit <= 0 {
     return []

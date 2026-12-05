@@ -86,7 +86,7 @@ pub fn Menu::reset_typeahead(self : Menu) -> Unit {
 /// The focus asked onto its first enabled item, shown where `visible` (it came by the keys). Whether one took it.
 /// Called from a handler (what opens it, a key, a moment), never as something is drawn.
 pub fn Menu::focus_first(self : Menu, visible? : Bool) -> Bool {
-  let visible = match visible { Some(__mbt_v) => __mbt_v, None => true }
+  let visible = visible.unwrap_or(true)
 
   if (self.off)() {
     return false
@@ -97,7 +97,7 @@ pub fn Menu::focus_first(self : Menu, visible? : Bool) -> Bool {
 ///|
 /// The focus asked onto its last enabled item (Menu::focus_first's).
 pub fn Menu::focus_last(self : Menu, visible? : Bool) -> Bool {
-  let visible = match visible { Some(__mbt_v) => __mbt_v, None => true }
+  let visible = visible.unwrap_or(true)
 
   if (self.off)() {
     return false
@@ -288,15 +288,15 @@ fn focus_in(v : view::View, or_none : Bool) -> Bool {
 /// label begins with them, `typeahead_ms` how long after a letter the next is typed with it. Its node.
 
 pub fn menu(parent : view::View, look : (view::View, Menu) -> Unit, label? : () -> String, on_close? : () -> Unit, close_key? : Int, wraps? : Bool, disabled? : () -> Bool, takes_focus? : Bool, roving? : Bool, typeahead? : Bool, typeahead_ms? : Double, keep_field? : Bool, captures_unfocused? : Bool, in_node? : Bool, made_for? : String, loc~ : String = "") -> view::View {
-  let wraps = match wraps { Some(__mbt_v) => __mbt_v, None => true }
-  let disabled = match disabled { Some(__mbt_v) => __mbt_v, None => fn() { false } }
-  let takes_focus = match takes_focus { Some(__mbt_v) => __mbt_v, None => false }
-  let roving = match roving { Some(__mbt_v) => __mbt_v, None => false }
-  let typeahead = match typeahead { Some(__mbt_v) => __mbt_v, None => true }
-  let typeahead_ms = match typeahead_ms { Some(__mbt_v) => __mbt_v, None => 500.0 }
-  let keep_field = match keep_field { Some(__mbt_v) => __mbt_v, None => false }
-  let captures_unfocused = match captures_unfocused { Some(__mbt_v) => __mbt_v, None => false }
-  let in_node = match in_node { Some(__mbt_v) => __mbt_v, None => false }
+  let wraps = wraps.unwrap_or(true)
+  let disabled = match disabled { Some(v) => v, None => fn() { false } }
+  let takes_focus = takes_focus.unwrap_or(false)
+  let roving = roving.unwrap_or(false)
+  let typeahead = typeahead.unwrap_or(true)
+  let typeahead_ms = typeahead_ms.unwrap_or(500.0)
+  let keep_field = keep_field.unwrap_or(false)
+  let captures_unfocused = captures_unfocused.unwrap_or(false)
+  let in_node = in_node.unwrap_or(false)
 
   let setup = fn(v : view::View) {
     let m : Menu = Menu::{
@@ -385,8 +385,8 @@ fn Menu::part(self : Menu, parent : view::View, role : view::Role, label : () ->
 /// takes no press and no focus. `look` is given its node and its `MenuItem` once as it is made. Its node.
 
 pub fn Menu::item(self : Menu, parent : view::View, label : () -> String, act : (view::View) -> Unit, look : (view::View, MenuItem) -> Unit, disabled? : () -> Bool, in_node? : Bool, made_for? : String, loc~ : String = "") -> view::View {
-  let disabled = match disabled { Some(__mbt_v) => __mbt_v, None => fn() { false } }
-  let in_node = match in_node { Some(__mbt_v) => __mbt_v, None => false }
+  let disabled = match disabled { Some(v) => v, None => fn() { false } }
+  let in_node = in_node.unwrap_or(false)
 
   self.part(parent, .MenuItem, label, Option::None, Option::None, act, look, disabled, in_node, made_for, loc)
 }
@@ -396,8 +396,8 @@ pub fn Menu::item(self : Menu, parent : view::View, label : () -> String, act : 
 /// it). Its node.
 
 pub fn Menu::check_item(self : Menu, parent : view::View, label : () -> String, checked : () -> Bool, act : (view::View) -> Unit, look : (view::View, MenuItem) -> Unit, disabled? : () -> Bool, in_node? : Bool, made_for? : String, loc~ : String = "") -> view::View {
-  let disabled = match disabled { Some(__mbt_v) => __mbt_v, None => fn() { false } }
-  let in_node = match in_node { Some(__mbt_v) => __mbt_v, None => false }
+  let disabled = match disabled { Some(v) => v, None => fn() { false } }
+  let in_node = in_node.unwrap_or(false)
 
   self.part(parent, .MenuItemCheckbox, label, Some(checked), Option::None, act, look, disabled, in_node, made_for, loc)
 }
@@ -407,8 +407,8 @@ pub fn Menu::check_item(self : Menu, parent : view::View, label : () -> String, 
 /// pressed (the caller chooses it). Its node.
 
 pub fn Menu::radio_item(self : Menu, parent : view::View, label : () -> String, checked : () -> Bool, act : (view::View) -> Unit, look : (view::View, MenuItem) -> Unit, disabled? : () -> Bool, in_node? : Bool, made_for? : String, loc~ : String = "") -> view::View {
-  let disabled = match disabled { Some(__mbt_v) => __mbt_v, None => fn() { false } }
-  let in_node = match in_node { Some(__mbt_v) => __mbt_v, None => false }
+  let disabled = match disabled { Some(v) => v, None => fn() { false } }
+  let in_node = in_node.unwrap_or(false)
 
   self.part(parent, .MenuItemRadio, label, Some(checked), Option::None, act, look, disabled, in_node, made_for, loc)
 }

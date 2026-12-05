@@ -74,7 +74,7 @@ fn NativeCall::take(self : NativeCall, on_got : Option[(Result[mbt_compat::MbtJs
   let r = match h.got() {
     Some((true, said)) =>
     Ok(
-      match mbt_compat::mbt_json_parse(said) { Ok(__mbt_ok_26) => __mbt_ok_26, Err(_) => mbt_compat::MbtJson::string(said) },
+      match mbt_compat::mbt_json_parse(said) { Ok(v) => v, Err(_) => mbt_compat::MbtJson::string(said) },
     )
     Some((false, why)) => Err(why)
     Option::None => return false
@@ -121,7 +121,7 @@ fn native_said(name : String, r : Result[mbt_compat::MbtJson, String]) -> Unit {
 /// A NATIVESAID line's call and answer (None: not one).
 fn native_of_line(line : String) -> Option[(String, Result[mbt_compat::MbtJson, String])] {
   guard mbt_compat::str_find(line, "NATIVESAID ") is Some(i) else { return Option::None }
-  let j = match mbt_compat::mbt_json_parse(mbt_compat::str_to_owned(mbt_compat::str_exact_view(line, start=i + 11))) { Ok(__mbt_ok_27) => __mbt_ok_27, Err(_) => return Option::None }
+  let j = match mbt_compat::mbt_json_parse(mbt_compat::str_exact_view(line, start=i + 11)) { Ok(v) => v, Err(_) => return Option::None }
   guard j is .Object(m) else { return Option::None }
   guard m.get("name") is Option::Some(String(name)) else { return Option::None }
   match (m.get("ok"), m.get("error")) {

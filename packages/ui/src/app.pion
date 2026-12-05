@@ -94,7 +94,7 @@ pub fn run_legacy_ctx(title : String, view : (Ctx) -> Unit, tree? : (view::View)
 /// as it changes). No old frame is built around it. `transitions_only` defaults to true so changes settle at once
 /// unless wrapped in `@view.transition`.
 pub fn run(title : String, tree : (view::View) -> Unit, theme? : () -> Theme, transitions_only? : Bool) -> Unit {
-  let transitions_only = match transitions_only { Some(__mbt_v) => __mbt_v, None => true }
+  let transitions_only = transitions_only.unwrap_or(true)
 
   view::faults_stop.v = false
   let made = if transitions_only {
@@ -112,7 +112,7 @@ pub fn run(title : String, tree : (view::View) -> Unit, theme? : () -> Theme, tr
 ///|
 /// Compatibility alias for `run`.
 pub fn run_tree(title : String, tree : (view::View) -> Unit, theme? : () -> Theme, transitions_only? : Bool) -> Unit {
-  let transitions_only = match transitions_only { Some(__mbt_v) => __mbt_v, None => true }
+  let transitions_only = transitions_only.unwrap_or(true)
 
   run(title, tree, theme?=theme, transitions_only=transitions_only)
 }
@@ -409,7 +409,7 @@ fn on_frame(w : Double, h : Double, scale : Double, t : Double) -> Unit {
   let clock_running = c.motion_left || c.cycling || c.fiber_frame
   let trim_due = tree_trim_after_frame(t, quiet=frame_quiet.v && !needs_frame && !clock_running && !c.down && !c.page_in_hand)
   if needs_frame {
-    { let __mbt_r = prev_frame_wake; __mbt_r.v = (if c.took_input {
+    prev_frame_wake.v = (if c.took_input {
       "took_input"
     } else if paint_left() {
       "paint_left"
@@ -424,7 +424,7 @@ fn on_frame(w : Double, h : Double, scale : Double, t : Double) -> Unit {
       }
     } else {
       "held"
-    }) }
+    })
     pace_none()
     if c.took_input || c.wants_frame || glyphs_short_owed() {
       h_request_frame()
@@ -437,13 +437,13 @@ fn on_frame(w : Double, h : Double, scale : Double, t : Double) -> Unit {
     // finite motions (`c.motion_left`) and fibers draw at the display's full refresh rate so eased starts, turnarounds
     // and settle tails never drop to 15-40 Hz or trigger LTPO rate switches; pure ambient cycles (`c.cycling` alone)
     // are paced to what their speed needs (frame_pace.pion).
-    { let __mbt_r = prev_frame_wake; __mbt_r.v = (if c.fiber_frame {
+    prev_frame_wake.v = (if c.fiber_frame {
       "fiber"
     } else if c.motion_left {
       "motion"
     } else {
       "cycling"
-    }) }
+    })
     c.wants_frame = true
     let pace = if c.fiber_frame || c.motion_left {
       pace_none()
@@ -468,11 +468,11 @@ fn on_frame(w : Double, h : Double, scale : Double, t : Double) -> Unit {
       prev_frame_wake.v = "runtime trim"
       h_wake_after(dmax(trim_due - t, 1.0))
     } else if c.wake_at > 0.0 {
-      { let __mbt_r = prev_frame_wake; __mbt_r.v = (if wake_at_loc.v != "" {
+      prev_frame_wake.v = (if wake_at_loc.v != "" {
         "wake at " + wake_at_loc.v
       } else {
         "wake"
-      }) }
+      })
       let at = if atlas_due >= 0.0 && atlas_due < c.wake_at { atlas_due } else { c.wake_at }
       h_wake_after(dmax(at - t, 1.0))
     } else if atlas_due >= 0.0 {
@@ -577,7 +577,7 @@ fn frame_hook_told(c : Ctx) -> Unit {
 /// Builds, lays out and paints a frame; returns when it started. `tell` false: what its builds say to tell outside is
 /// not told (a frame built again only to be looked at: tester_looks.pion).
 fn frame_body(c : Ctx, w : Double, h : Double, scale : Double, t : Double, tell? : Bool) -> Double {
-  let tell = match tell { Some(__mbt_v) => __mbt_v, None => true }
+  let tell = tell.unwrap_or(true)
 
   c.width = w
   c.height = h
@@ -781,18 +781,18 @@ fn frame_body(c : Ctx, w : Double, h : Double, scale : Double, t : Double, tell?
   // (Ctx::after_build)
   // (those that follow where lists stand, kept: told again as a list moves with nothing built, list_scroll_fast.pion)
   list_fast_tells.clear()
-  mbt_compat::arr_append(list_fast_tells, tells_once(mbt_compat::arr_filter(c.tells, fn(t) { tells_follow_lists.contains(t.0) })))
-  mbt_compat::arr_release_unused_with(list_fast_tells, tell_run_gone)
+  list_fast_tells.extend(tells_once(mbt_compat::arr_filter(c.tells, fn(t) { tells_follow_lists.contains(t.0) })))
+  ()
   let tell_ids = mbt_compat::arr_map(c.tells, fn(t) { t.0 })
   let tells = tells_once(c.tells)
   c.tells.clear()
-  mbt_compat::arr_release_unused_with(c.tells, tell_gone)
+  ()
   // (what is told changes what the next frame builds, though nothing came from outside: built again, frame_watch.pion)
   looks_told(tell_ids, mbt_compat::arr_map(c.told, fn(t) { t.0 }))
   // what any of its builds said to tell, once each (Ctx::tell)
   let told = c.told.copy()
   c.told.clear()
-  mbt_compat::arr_release_unused_with(c.told, tell_gone)
+  ()
   if tell {
     // (each one change, as a press's handler is: what it writes told once all of it is written, never what reads it
     // run between two of its writes and seeing half of it; an after_build's (a host's notice tapped, opening its page)
@@ -843,7 +843,7 @@ fn frame_body(c : Ctx, w : Double, h : Double, scale : Double, t : Double, tell?
 /// build the last one's (frame_watch.pion): what that build made for the frames after it (its layers, what takes the
 /// focus) is as it left it.
 fn frame_paint(c : Ctx, root : Int, alone? : Bool) -> Unit {
-  let alone = match alone { Some(__mbt_v) => __mbt_v, None => false }
+  let alone = alone.unwrap_or(false)
 
   paint_phase.v = 1
   tree_theme_paint_cache.v = None
@@ -1062,7 +1062,7 @@ fn frame_paint(c : Ctx, root : Int, alone? : Bool) -> Unit {
 fn after_build_part_name(key : String) -> String {
   let out = StringBuilder()
   let mut len = 0
-  { let __mbt_s_903 = key; let __mbt_sn_903 = mbt_compat::str_byte_len(__mbt_s_903); let mut __mbt_sp_903 = 0; while __mbt_sp_903 < __mbt_sn_903 { let (__mbt_ch_903, __mbt_spn_903) = mbt_compat::str_cursor_step(__mbt_s_903, __mbt_sp_903); __mbt_sp_903 = __mbt_spn_903; let ch = __mbt_ch_903;
+  { let __mbt_s_903 = key; let __mbt_sn_903 = __mbt_s_903.length(); let mut __mbt_sp_903 = 0; while __mbt_sp_903 < __mbt_sn_903 { let (__mbt_ch_903, __mbt_spn_903) = mbt_compat::str_cursor_step(__mbt_s_903, __mbt_sp_903); __mbt_sp_903 = __mbt_spn_903; let ch = __mbt_ch_903;
     if ch == '/' || len >= 32 {
       break
     }
@@ -1154,7 +1154,7 @@ fn frame_build(c : Ctx, w : Double, h : Double) -> Int {
   }
   // (what an earlier build of this frame said to tell outside is let go: this one says it again, or not)
   c.tells.clear()
-  mbt_compat::arr_release_unused_with(c.tells, tell_gone)
+  ()
   drawing_begin()
   desk_build_start()
   c.built_ids.clear()
@@ -1341,8 +1341,8 @@ fn frame_at_press() -> Unit {
 /// where the host says (`by`: 1 a finger, 0 a mouse or a pen; the hand of the moment from it on: pointing). `more`: a
 /// move (1, 5) with more samples of the same batch after it (touches.pion), taken at its moment but not laid out.
 fn pointer_in(kind : Int, x : Double, y : Double, button : Int, mods : Int, by? : Int, more? : Bool) -> Unit {
-  let by = match by { Some(__mbt_v) => __mbt_v, None => -1 }
-  let more = match more { Some(__mbt_v) => __mbt_v, None => false }
+  let by = by.unwrap_or(-1)
+  let more = more.unwrap_or(false)
 
   // (one event, at its own moment, the hand it came by so as of then: what was due before it sees the one before, what
   // takes it (the tree's nodes, what they take presses by bound to it, or the old view) this one: view_host.pion)
@@ -1365,9 +1365,9 @@ fn pointer_in(kind : Int, x : Double, y : Double, button : Int, mods : Int, by? 
 
 ///|
 fn pointer_in_now(kind : Int, x : Double, y : Double, button : Int, mods : Int, by? : Int, more? : Bool, batched? : Bool) -> Unit {
-  let by = match by { Some(__mbt_v) => __mbt_v, None => -1 }
-  let more = match more { Some(__mbt_v) => __mbt_v, None => false }
-  let batched = match batched { Some(__mbt_v) => __mbt_v, None => false }
+  let by = by.unwrap_or(-1)
+  let more = more.unwrap_or(false)
+  let batched = batched.unwrap_or(false)
 
   // (where the pointer, a mouse's or a finger's, last was: where a column's keys go, as an old view's list's did by
   // Ctx's px and py, @view's scroll_keys.pion)
@@ -1407,9 +1407,9 @@ fn pointed_edits(f : () -> Unit) -> Unit {
 
 ///|
 fn pointer_event_now(kind : Int, x : Double, y : Double, button : Int, mods : Int, by? : Int, more? : Bool, batched? : Bool) -> Unit {
-  let by = match by { Some(__mbt_v) => __mbt_v, None => -1 }
-  let more = match more { Some(__mbt_v) => __mbt_v, None => false }
-  let batched = match batched { Some(__mbt_v) => __mbt_v, None => false }
+  let by = by.unwrap_or(-1)
+  let more = more.unwrap_or(false)
+  let batched = batched.unwrap_or(false)
 
   let args = [kind.to_double(), x, y, button.to_double(), mods.to_double()]
   if by >= 0 || more {
@@ -2115,8 +2115,8 @@ fn Ctx::on_edge(self : Ctx, x : Double, y : Double) -> Bool {
 let back_gesture_gen : mbt_compat::Ref[Int] = mbt_compat::ref_new(0)
 
 fn Ctx::back_gesture(self : Ctx, kind : Int, x : Double, t : Double, progress? : Double, edge? : Int) -> Bool {
-  let progress = match progress { Some(__mbt_v) => __mbt_v, None => -1.0 }
-  let edge = match edge { Some(__mbt_v) => __mbt_v, None => 0 }
+  let progress = progress.unwrap_or(-1.0)
+  let edge = edge.unwrap_or(0)
   let rel = fn(h : BackHeld) -> Double {
     if edge == 1 { (h.left + h.w) - x } else { x - h.left }
   }
@@ -2377,7 +2377,7 @@ fn on_wheel_now(x : Double, y : Double, dx : Double, dy : Double, phase : Int) -
 /// A wheel turned at (x, y) as the window takes it (on_wheel_now's): the window's tree's, or an old view's in it, else
 /// the old frame's. Whether something took it (moved by it, or takes the pointer and so the wheel).
 fn wheel_routed(x : Double, y : Double, dx : Double, dy : Double, phase : Int, for_back? : Bool) -> Bool {
-  let for_back = match for_back { Some(__mbt_v) => __mbt_v, None => false }
+  let for_back = for_back.unwrap_or(false)
 
   // what was held with it, above its phase (wheel_mod_*: ⇧ ⌃ ⌥ ⌘, and a trackpad's pinch as a wheel with ⌃ held)
   let mods = phase / 16
@@ -2460,7 +2460,7 @@ fn wheel_target(ids : Array[Int], rects : Array[Double], x : Double, y : Double)
 /// keeps from input (taken, nothing scrolling); none where nothing there moves by it. `island`: of what the old view
 /// built in that node of the window's tree's has there alone (wheel_scrolls).
 fn old_wheel_takes(x : Double, y : Double, dx : Double, dy : Double, phase : Int, for_back~ : Bool, island? : Option[view::NodeId]) -> Bool {
-  let island = match island { Some(__mbt_v) => __mbt_v, None => Option::None }
+  let island = match island { Some(v) => v, None => Option::None }
 
   let c = g()
   let (ids, rects) = wheel_scrolls(c, island)
@@ -2496,7 +2496,7 @@ fn old_wheel_takes(x : Double, y : Double, dx : Double, dy : Double, phase : Int
 /// A wheel turned at (x, y) as the old frame takes it: its input, what scrolls there scrolled (`island`: of what the old
 /// view built in that node of the window's tree's has there alone, wheel_scrolls).
 fn old_wheel(x : Double, y : Double, dx : Double, dy : Double, phase : Int, for_back~ : Bool, island? : Option[view::NodeId]) -> Unit {
-  let island = match island { Some(__mbt_v) => __mbt_v, None => Option::None }
+  let island = match island { Some(v) => v, None => Option::None }
 
   let mods = phase / 16
   took_input("wheel", h_event_time(), [x, y, dx, dy, phase.to_double()])
@@ -3341,7 +3341,7 @@ fn probe_message(channel : String, json : String, bytes : Option[Bytes]) -> Unit
 /// The `n` heaviest of `m` (by its second number, then its first), as ` <second><unit>/<first> <key>` each, `sep`
 /// between.
 fn probe_top[N : mbt_compat::MbtCompare + mbt_compat::MbtShow](m : mbt_compat::OrderedMap[String, (Int, N)], n : Int, unit : String, sep? : String) -> String {
-  let sep = match sep { Some(__mbt_v) => __mbt_v, None => " " }
+  let sep = match sep { Some(v) => v, None => " " }
 
   let all = m.to_array()
   mbt_compat::arr_sort_by(all, fn(a, b) {
@@ -3373,10 +3373,10 @@ fn probe_top[N : mbt_compat::MbtCompare + mbt_compat::MbtShow](m : mbt_compat::O
 /// performance record every 5 s while it is kept, its slow frames counted
 /// only. Neither: nothing summed.
 fn slow_probe(c : Ctx, t : Double, work : Double, present : Double, tree? : Double) -> Unit {
-  let tree = match tree { Some(__mbt_v) => __mbt_v, None => 0.0 }
+  let tree = tree.unwrap_or(0.0)
 
   if probe_on.v < 0 {
-    { let __mbt_r = probe_on; __mbt_r.v = (if hostapi::env("MBUI_PROBE") == "1" { 1 } else { 0 }) }
+    probe_on.v = (if hostapi::env("MBUI_PROBE") == "1" { 1 } else { 0 })
     presented.tell(hostapi::env("MBUI_PROBE_DAMAGE") == "1")
   }
   let recording = hostapi::perf_recording()

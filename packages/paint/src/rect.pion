@@ -23,7 +23,7 @@ pub fn Rect::__mbt_debug_repr(self : Rect) -> mbt_compat::MbtDebugRepr {
 ///|
 /// A rounded rectangle (see `Rect`), square corners by default.
 pub fn rect(x : Double, y : Double, w : Double, h : Double, color~ : Int64, corners? : (Double, Double, Double, Double)) -> Rect {
-  let corners = match corners { Some(__mbt_v) => __mbt_v, None => (0.0, 0.0, 0.0, 0.0) }
+  let corners = match corners { Some(v) => v, None => (0.0, 0.0, 0.0, 0.0) }
 
   Rect::{ x: x, y: y, w: w, h: h, color: color, corners: corners }
 }
@@ -31,7 +31,7 @@ pub fn rect(x : Double, y : Double, w : Double, h : Double, color~ : Int64, corn
 ///|
 /// Alias for `rect`, matching `shape_of`.
 pub fn rect_of(x : Double, y : Double, w : Double, h : Double, color~ : Int64, corners? : (Double, Double, Double, Double)) -> Rect {
-  let corners = match corners { Some(__mbt_v) => __mbt_v, None => (0.0, 0.0, 0.0, 0.0) }
+  let corners = match corners { Some(v) => v, None => (0.0, 0.0, 0.0, 0.0) }
 
   Rect::{ x: x, y: y, w: w, h: h, color: color, corners: corners }
 }

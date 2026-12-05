@@ -26,10 +26,10 @@ import "signals"
 
 // add across? : Bool for horizontal row-sibling resize in layout
 pub fn View::resizes(self : View, spec? : (Double, (Double) -> Double), foot? : Bool, uncut? : Bool, open_top? : Bool, across? : Bool, loc~ : String = "") -> View {
-  let foot = match foot { Some(__mbt_v) => __mbt_v, None => false }
-  let uncut = match uncut { Some(__mbt_v) => __mbt_v, None => false }
-  let open_top = match open_top { Some(__mbt_v) => __mbt_v, None => false }
-  let across = match across { Some(__mbt_v) => __mbt_v, None => false }
+  let foot = foot.unwrap_or(false)
+  let uncut = uncut.unwrap_or(false)
+  let open_top = open_top.unwrap_or(false)
+  let across = across.unwrap_or(false)
 
   guard self.live() is Some(n) else { return self }
   let tree = self.tree
@@ -119,7 +119,7 @@ pub fn View::shown_by(self : View, of : View, f : (Double) -> GroundShape) -> Vi
           tree.shown_followers.remove(them)
         } else {
           fs.clear()
-          mbt_compat::arr_append(fs, left)
+          fs.extend(left)
         }
       }
       Option::None => ()
@@ -157,7 +157,7 @@ pub fn View::ground_by_placed(self : View, of : View) -> View {
           tree.placed_followers.remove(them)
         } else {
           fs.clear()
-          mbt_compat::arr_append(fs, left)
+          fs.extend(left)
         }
       }
       Option::None => ()
@@ -208,7 +208,7 @@ pub fn Tree::holds_to_foot(self : Tree, id : NodeId) -> Bool {
 /// as asked), being grown, over what holds it, or laid out by a row it makes no way along is.
 // width-specific diagnostics for View::resizes(across=true)
 fn Tree::resizes_never_said(self : Tree, at : Int, loc : String, across? : Bool) -> Option[String] {
-  let across = match across { Some(__mbt_v) => __mbt_v, None => false }
+  let across = across.unwrap_or(false)
   if self.last_w < 0.0 || (if across { self.in_row_with_siblings(at) } else { self.makes_way(at) }) {
     return Option::None
   }
@@ -289,7 +289,7 @@ pub fn View::come_share_of(self : View, item : View) -> Double {
     return 0.0
   }
   let t = item.drawn_until(ends)
-  let at = if t == mbt_compat::double_inf() { ends } else { t }
+  let at = if t == Double::from_bits(0x7ff0000000000000L) { ends } else { t }
   let shown_h = flex::come_tall_at(st, whole, at)
   let mut rel_y = 0.0
   let mut cur = item.at

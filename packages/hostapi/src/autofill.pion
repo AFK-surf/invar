@@ -43,7 +43,7 @@ fn autofill_took() -> Bool {
     return false
   }
   // (from the host: the host asked for, the account and the password, each ended by a unit separator)
-  let parts = mbt_compat::arr_to_array(mbt_compat::arr_map(s.split("\u{1f}"), fn(p) { mbt_compat::str_to_owned(p) }))
+  let parts = mbt_compat::arr_map(s.split("\u{1f}"), fn(p) { p })
   autofill_said.set(Some((mbt_compat::arr_get(parts, 0).unwrap_or(""), mbt_compat::arr_get(parts, 1).unwrap_or(""), mbt_compat::arr_get(parts, 2).unwrap_or(""))))
   false
 }

@@ -5,62 +5,62 @@ import "mbt_compat"
 
 ///|
 test "base64 written and read back, both alphabets" {
-  { let __mbt_aa_1 = base64("".to_bytes()); let __mbt_aa_2 = ""; if !(__mbt_aa_1 == __mbt_aa_2) { panic("assert_eq failed at codec_test.mbt:6") } }
-  { let __mbt_aa_3 = base64("f".to_bytes()); let __mbt_aa_4 = "Zg=="; if !(__mbt_aa_3 == __mbt_aa_4) { panic("assert_eq failed at codec_test.mbt:7") } }
-  { let __mbt_aa_5 = base64("fo".to_bytes()); let __mbt_aa_6 = "Zm8="; if !(__mbt_aa_5 == __mbt_aa_6) { panic("assert_eq failed at codec_test.mbt:8") } }
-  { let __mbt_aa_7 = base64("foo".to_bytes()); let __mbt_aa_8 = "Zm9v"; if !(__mbt_aa_7 == __mbt_aa_8) { panic("assert_eq failed at codec_test.mbt:9") } }
-  { let __mbt_aa_9 = base64("foobar".to_bytes()); let __mbt_aa_10 = "Zm9vYmFy"; if !(__mbt_aa_9 == __mbt_aa_10) { panic("assert_eq failed at codec_test.mbt:10") } }
-  { let __mbt_aa_11 = from_base64("Zm9vYmFy"); let __mbt_aa_12 = "foobar".to_bytes(); if !(mbt_compat::bytes_eq(__mbt_aa_11, __mbt_aa_12)) { panic("assert_eq failed at codec_test.mbt:11") } }
-  { let __mbt_aa_13 = from_base64("Zm9v\nYmFy=="); let __mbt_aa_14 = "foobar".to_bytes(); if !(mbt_compat::bytes_eq(__mbt_aa_13, __mbt_aa_14)) { panic("assert_eq failed at codec_test.mbt:12") } }
+  if !(base64("".to_bytes()) == "") { panic("assert_eq failed at codec_test.mbt:6") }
+  if !(base64("f".to_bytes()) == "Zg==") { panic("assert_eq failed at codec_test.mbt:7") }
+  if !(base64("fo".to_bytes()) == "Zm8=") { panic("assert_eq failed at codec_test.mbt:8") }
+  if !(base64("foo".to_bytes()) == "Zm9v") { panic("assert_eq failed at codec_test.mbt:9") }
+  if !(base64("foobar".to_bytes()) == "Zm9vYmFy") { panic("assert_eq failed at codec_test.mbt:10") }
+  { let __mbt_aa_11 = from_base64("Zm9vYmFy"); let __mbt_aa_12 = "foobar".to_bytes(); if !((__mbt_aa_11 == __mbt_aa_12)) { panic("assert_eq failed at codec_test.mbt:11") } }
+  { let __mbt_aa_13 = from_base64("Zm9v\nYmFy=="); let __mbt_aa_14 = "foobar".to_bytes(); if !((__mbt_aa_13 == __mbt_aa_14)) { panic("assert_eq failed at codec_test.mbt:12") } }
   // URL-safe: - and _ for + and /
-  { let __mbt_aa_15 = base64("\xfb\xff".to_bytes()); let __mbt_aa_16 = "+/8="; if !(__mbt_aa_15 == __mbt_aa_16) { panic("assert_eq failed at codec_test.mbt:14") } }
-  { let __mbt_aa_17 = from_base64("-_8"); let __mbt_aa_18 = "\xfb\xff".to_bytes(); if !(mbt_compat::bytes_eq(__mbt_aa_17, __mbt_aa_18)) { panic("assert_eq failed at codec_test.mbt:15") } }
-  { let __mbt_aa_19 = from_base64("+/8="); let __mbt_aa_20 = "\xfb\xff".to_bytes(); if !(mbt_compat::bytes_eq(__mbt_aa_19, __mbt_aa_20)) { panic("assert_eq failed at codec_test.mbt:16") } }
+  if !(base64("\xfb\xff".to_bytes()) == "+/8=") { panic("assert_eq failed at codec_test.mbt:14") }
+  { let __mbt_aa_17 = from_base64("-_8"); let __mbt_aa_18 = "\xfb\xff".to_bytes(); if !((__mbt_aa_17 == __mbt_aa_18)) { panic("assert_eq failed at codec_test.mbt:15") } }
+  { let __mbt_aa_19 = from_base64("+/8="); let __mbt_aa_20 = "\xfb\xff".to_bytes(); if !((__mbt_aa_19 == __mbt_aa_20)) { panic("assert_eq failed at codec_test.mbt:16") } }
 }
 
 ///|
 test "base64 read exactly: padding and white space passed over, anything else refused" {
-  { let __mbt_aa_21 = from_base64_exact("Zm9v\r\nYmFy"); let __mbt_aa_22 = Some("foobar".to_bytes()); if !({ let __eq_l_20 : Option[Bytes] = __mbt_aa_21; let __eq_r_20 : Option[Bytes] = __mbt_aa_22; match (__eq_l_20, __eq_r_20) { (Some(__oa), Some(__ob)) => mbt_compat::bytes_eq(__oa, __ob), (None, None) => true, _ => false } }) { panic("assert_eq failed at codec_test.mbt:21") } }
-  { let __mbt_aa_23 = from_base64_exact("Zm8="); let __mbt_aa_24 = Some("fo".to_bytes()); if !({ let __eq_l_21 : Option[Bytes] = __mbt_aa_23; let __eq_r_21 : Option[Bytes] = __mbt_aa_24; match (__eq_l_21, __eq_r_21) { (Some(__oa_1), Some(__ob_1)) => mbt_compat::bytes_eq(__oa_1, __ob_1), (None, None) => true, _ => false } }) { panic("assert_eq failed at codec_test.mbt:22") } }
-  { let __mbt_aa_25 = from_base64_exact("-_8"); if !({ let __eq_l_22 : Option[Bytes] = __mbt_aa_25; let __eq_r_22 : Option[Bytes] = None; match (__eq_l_22, __eq_r_22) { (Some(__oa_2), Some(__ob_2)) => mbt_compat::bytes_eq(__oa_2, __ob_2), (None, None) => true, _ => false } }) { panic("assert_eq failed at codec_test.mbt:23") } }
-  { let __mbt_aa_26 = from_base64_exact("Zm9v!"); if !({ let __eq_l_23 : Option[Bytes] = __mbt_aa_26; let __eq_r_23 : Option[Bytes] = None; match (__eq_l_23, __eq_r_23) { (Some(__oa_3), Some(__ob_3)) => mbt_compat::bytes_eq(__oa_3, __ob_3), (None, None) => true, _ => false } }) { panic("assert_eq failed at codec_test.mbt:24") } }
+  { let __mbt_aa_21 = from_base64_exact("Zm9v\r\nYmFy"); let __mbt_aa_22 = Some("foobar".to_bytes()); if !({ let __eq_l_20 : Option[Bytes] = __mbt_aa_21; let __eq_r_20 : Option[Bytes] = __mbt_aa_22; match (__eq_l_20, __eq_r_20) { (Some(__oa), Some(__ob)) => (__oa == __ob), (None, None) => true, _ => false } }) { panic("assert_eq failed at codec_test.mbt:21") } }
+  { let __mbt_aa_23 = from_base64_exact("Zm8="); let __mbt_aa_24 = Some("fo".to_bytes()); if !({ let __eq_l_21 : Option[Bytes] = __mbt_aa_23; let __eq_r_21 : Option[Bytes] = __mbt_aa_24; match (__eq_l_21, __eq_r_21) { (Some(__oa_1), Some(__ob_1)) => (__oa_1 == __ob_1), (None, None) => true, _ => false } }) { panic("assert_eq failed at codec_test.mbt:22") } }
+  { let __mbt_aa_25 = from_base64_exact("-_8"); if !({ let __eq_l_22 : Option[Bytes] = __mbt_aa_25; let __eq_r_22 : Option[Bytes] = None; match (__eq_l_22, __eq_r_22) { (Some(__oa_2), Some(__ob_2)) => (__oa_2 == __ob_2), (None, None) => true, _ => false } }) { panic("assert_eq failed at codec_test.mbt:23") } }
+  { let __mbt_aa_26 = from_base64_exact("Zm9v!"); if !({ let __eq_l_23 : Option[Bytes] = __mbt_aa_26; let __eq_r_23 : Option[Bytes] = None; match (__eq_l_23, __eq_r_23) { (Some(__oa_3), Some(__ob_3)) => (__oa_3 == __ob_3), (None, None) => true, _ => false } }) { panic("assert_eq failed at codec_test.mbt:24") } }
 }
 
 ///|
 test "hex" {
-  { let __mbt_aa_27 = hex("\x00\x9f\xff".to_bytes()); let __mbt_aa_28 = "009fff"; if !(__mbt_aa_27 == __mbt_aa_28) { panic("assert_eq failed at codec_test.mbt:29") } }
-  { let __mbt_aa_29 = from_hex("009fFF"); let __mbt_aa_30 = "\x00\x9f\xff".to_bytes(); if !(mbt_compat::bytes_eq(__mbt_aa_29, __mbt_aa_30)) { panic("assert_eq failed at codec_test.mbt:30") } }
-  { let __mbt_aa_31 = from_hex("abc"); let __mbt_aa_32 = "\xab".to_bytes(); if !(mbt_compat::bytes_eq(__mbt_aa_31, __mbt_aa_32)) { panic("assert_eq failed at codec_test.mbt:31") } }
+  if !(hex("\x00\x9f\xff".to_bytes()) == "009fff") { panic("assert_eq failed at codec_test.mbt:29") }
+  { let __mbt_aa_29 = from_hex("009fFF"); let __mbt_aa_30 = "\x00\x9f\xff".to_bytes(); if !((__mbt_aa_29 == __mbt_aa_30)) { panic("assert_eq failed at codec_test.mbt:30") } }
+  { let __mbt_aa_31 = from_hex("abc"); let __mbt_aa_32 = "\xab".to_bytes(); if !((__mbt_aa_31 == __mbt_aa_32)) { panic("assert_eq failed at codec_test.mbt:31") } }
 }
 
 ///|
 test "a link's part as encodeURIComponent and decodeURIComponent have it" {
-  { let __mbt_aa_33 = encode_uri_component("a b/会?x=1&y=(2)"); let __mbt_aa_34 = "a%20b%2F%E4%BC%9A%3Fx%3D1%26y%3D(2)"; if !(__mbt_aa_33 == __mbt_aa_34) { panic("assert_eq failed at codec_test.mbt:36") } }
+  if !(encode_uri_component("a b/会?x=1&y=(2)") == "a%20b%2F%E4%BC%9A%3Fx%3D1%26y%3D(2)") { panic("assert_eq failed at codec_test.mbt:36") }
   { let __mbt_aa_35 = decode_uri_component("a%20b%2F%E4%BC%9A"); let __mbt_aa_36 = Some("a b/会"); if !({ let __eq_l_36 : Option[String] = __mbt_aa_35; let __eq_r_36 : Option[String] = __mbt_aa_36; match (__eq_l_36, __eq_r_36) { (Some(__oa_4), Some(__ob_4)) => __oa_4 == __ob_4, (None, None) => true, _ => false } }) { panic("assert_eq failed at codec_test.mbt:37") } }
   { let __mbt_aa_37 = decode_uri_component("100%"); if !({ let __eq_l_37 : Option[String] = __mbt_aa_37; let __eq_r_37 : Option[String] = None; match (__eq_l_37, __eq_r_37) { (Some(__oa_5), Some(__ob_5)) => __oa_5 == __ob_5, (None, None) => true, _ => false } }) { panic("assert_eq failed at codec_test.mbt:38") } }
   { let __mbt_aa_38 = decode_uri_component("%zz"); if !({ let __eq_l_38 : Option[String] = __mbt_aa_38; let __eq_r_38 : Option[String] = None; match (__eq_l_38, __eq_r_38) { (Some(__oa_6), Some(__ob_6)) => __oa_6 == __ob_6, (None, None) => true, _ => false } }) { panic("assert_eq failed at codec_test.mbt:39") } }
   { let __mbt_aa_39 = decode_uri_component("%E4%BC"); if !({ let __eq_l_39 : Option[String] = __mbt_aa_39; let __eq_r_39 : Option[String] = None; match (__eq_l_39, __eq_r_39) { (Some(__oa_7), Some(__ob_7)) => __oa_7 == __ob_7, (None, None) => true, _ => false } }) { panic("assert_eq failed at codec_test.mbt:40") } }
   // leniently: what makes no character kept as written
-  { let __mbt_aa_40 = percent_decoded("50%25 off %zz"); let __mbt_aa_41 = "50% off %zz"; if !(__mbt_aa_40 == __mbt_aa_41) { panic("assert_eq failed at codec_test.mbt:42") } }
-  { let __mbt_aa_42 = percent_decoded("%E4%BC"); let __mbt_aa_43 = "%E4%BC"; if !(__mbt_aa_42 == __mbt_aa_43) { panic("assert_eq failed at codec_test.mbt:43") } }
-  { let __mbt_aa_44 = percent_decoded("plain"); let __mbt_aa_45 = "plain"; if !(__mbt_aa_44 == __mbt_aa_45) { panic("assert_eq failed at codec_test.mbt:44") } }
+  if !(percent_decoded("50%25 off %zz") == "50% off %zz") { panic("assert_eq failed at codec_test.mbt:42") }
+  if !(percent_decoded("%E4%BC") == "%E4%BC") { panic("assert_eq failed at codec_test.mbt:43") }
+  if !(percent_decoded("plain") == "plain") { panic("assert_eq failed at codec_test.mbt:44") }
 }
 
 ///|
 test "text's bytes" {
-  { let __mbt_aa_46 = looks_like_text(mbt_compat::utf8_encode("纯文本 plain")); mbt_compat::assert_true(__mbt_aa_46, "codec_test.mbt:49") }
-  { let __mbt_aa_47 = !looks_like_text("\x00\x01\x02".to_bytes()); mbt_compat::assert_true(__mbt_aa_47, "codec_test.mbt:50") }
-  { let __mbt_aa_48 = !looks_like_text("\xff\xfe".to_bytes()); mbt_compat::assert_true(__mbt_aa_48, "codec_test.mbt:51") }
-  { let __mbt_aa_49 = utf8_text(mbt_compat::utf8_encode("会议"), 100); let __mbt_aa_50 = "会议"; if !(__mbt_aa_49 == __mbt_aa_50) { panic("assert_eq failed at codec_test.mbt:52") } }
+  if !(looks_like_text(mbt_compat::utf8_encode("纯文本 plain"))) { panic("assertion failed at codec_test.mbt:49: expected true") }
+  if !(!looks_like_text("\x00\x01\x02".to_bytes())) { panic("assertion failed at codec_test.mbt:50: expected true") }
+  if !(!looks_like_text("\xff\xfe".to_bytes())) { panic("assertion failed at codec_test.mbt:51: expected true") }
+  if !(utf8_text(mbt_compat::utf8_encode("会议"), 100) == "会议") { panic("assert_eq failed at codec_test.mbt:52") }
   // a character the cut splits, and a byte of none
-  { let __mbt_aa_51 = utf8_text(mbt_compat::utf8_encode("会议"), 4); let __mbt_aa_52 = "会\u{FFFD}"; if !(__mbt_aa_51 == __mbt_aa_52) { panic("assert_eq failed at codec_test.mbt:54") } }
-  { let __mbt_aa_53 = utf8_text("a\xffb".to_bytes(), 100); let __mbt_aa_54 = "a\u{FFFD}b"; if !(__mbt_aa_53 == __mbt_aa_54) { panic("assert_eq failed at codec_test.mbt:55") } }
+  if !(utf8_text(mbt_compat::utf8_encode("会议"), 4) == "会\u{FFFD}") { panic("assert_eq failed at codec_test.mbt:54") }
+  if !(utf8_text("a\xffb".to_bytes(), 100) == "a\u{FFFD}b") { panic("assert_eq failed at codec_test.mbt:55") }
   let half = mbt_compat::utf8_encode("ab会")
-  { let __mbt_aa_55 = utf8_end(half, 0, 4, true); let __mbt_aa_56 = 2; if !(__mbt_aa_55 == __mbt_aa_56) { panic("assert_eq failed at codec_test.mbt:57") } }
-  { let __mbt_aa_57 = utf8_end(half, 0, 4, false); let __mbt_aa_58 = 4; if !(__mbt_aa_57 == __mbt_aa_58) { panic("assert_eq failed at codec_test.mbt:58") } }
-  { let __mbt_aa_59 = utf8_end(half, 0, 5, true); let __mbt_aa_60 = 5; if !(__mbt_aa_59 == __mbt_aa_60) { panic("assert_eq failed at codec_test.mbt:59") } }
-  { let __mbt_aa_61 = utf16_text("\xff\xfea\x00\x1aO".to_bytes(), 2, true); let __mbt_aa_62 = "a会"; if !(__mbt_aa_61 == __mbt_aa_62) { panic("assert_eq failed at codec_test.mbt:60") } }
-  { let __mbt_aa_63 = utf16_text("\x00a\x4f\x1a\xd8\x00".to_bytes(), 0, false); let __mbt_aa_64 = "a会\u{FFFD}"; if !(__mbt_aa_63 == __mbt_aa_64) { panic("assert_eq failed at codec_test.mbt:61") } }
+  if !(utf8_end(half, 0, 4, true) == 2) { panic("assert_eq failed at codec_test.mbt:57") }
+  if !(utf8_end(half, 0, 4, false) == 4) { panic("assert_eq failed at codec_test.mbt:58") }
+  if !(utf8_end(half, 0, 5, true) == 5) { panic("assert_eq failed at codec_test.mbt:59") }
+  if !(utf16_text("\xff\xfea\x00\x1aO".to_bytes(), 2, true) == "a会") { panic("assert_eq failed at codec_test.mbt:60") }
+  if !(utf16_text("\x00a\x4f\x1a\xd8\x00".to_bytes(), 0, false) == "a会\u{FFFD}") { panic("assert_eq failed at codec_test.mbt:61") }
 }
 
 ///|
@@ -73,5 +73,5 @@ test "CSV and TSV" {
 ///|
 test "JSON written out" {
   let v : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("a", mbt_compat::MbtJson::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("b", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::True, mbt_compat::MbtJson::Null])), ("c", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_new())), ("d", mbt_compat::MbtJson::Array([]))]))
-  { let __mbt_aa_69 = pretty_json(v); let __mbt_aa_70 = "{\n  \"a\": 1,\n  \"b\": [\n    true,\n    null\n  ],\n  \"c\": {},\n  \"d\": []\n}"; if !(__mbt_aa_69 == __mbt_aa_70) { panic("assert_eq failed at codec_test.mbt:74") } }
+  if !(pretty_json(v) == "{\n  \"a\": 1,\n  \"b\": [\n    true,\n    null\n  ],\n  \"c\": {},\n  \"d\": []\n}") { panic("assert_eq failed at codec_test.mbt:74") }
 }

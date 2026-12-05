@@ -56,7 +56,7 @@ pub enum CjkSlotState {
 /// name it: Ctx::rich's `face`), for `weight` (0: a variable file, every weight from it). False when the host could not
 /// take it (the face as it was). Every word shaped before is shaped again.
 pub fn face_add(face : Int, path : String, weight? : Int) -> Bool {
-  let weight = match weight { Some(__mbt_v) => __mbt_v, None => 0 }
+  let weight = weight.unwrap_or(0)
 
   if face <= 0 || face >= hostapi::faces_most {
     return false
@@ -76,7 +76,7 @@ pub fn face_add(face : Int, path : String, weight? : Int) -> Bool {
 ///|
 /// As face_add, the font's file being `data`: one the app carries in itself, or fetched and kept.
 pub fn face_add_bytes(face : Int, data : Bytes, weight? : Int) -> Bool {
-  let weight = match weight { Some(__mbt_v) => __mbt_v, None => 0 }
+  let weight = weight.unwrap_or(0)
 
   if face <= 0 || face >= hostapi::faces_most {
     return false
@@ -174,8 +174,8 @@ fn local_font_info_arrive() -> Unit {
 /// Assign a CJK companion face slot (`cjk_face`) with optical `scale` (default 1.0) and `weight_off` (default 0)
 /// to primary slot `slot`.
 pub fn face_set_cjk(slot : Int, cjk_face : Int, scale? : Double, weight_off? : Int) -> Unit {
-  let scale = match scale { Some(__mbt_v) => __mbt_v, None => 1.0 }
-  let weight_off = match weight_off { Some(__mbt_v) => __mbt_v, None => 0 }
+  let scale = scale.unwrap_or(1.0)
+  let weight_off = weight_off.unwrap_or(0)
 
   if slot <= 0 || slot >= hostapi::faces_most || cjk_face <= 0 || cjk_face >= hostapi::face_try {
     return
@@ -432,7 +432,7 @@ fn faces_from_env() -> Unit {
   }
   faces_env_read.v = true
   for item in h_env("MBUI_FACES").split(";") {
-    let parts = mbt_compat::arr_to_array(mbt_compat::arr_map(item.split(":"), fn(p) { mbt_compat::str_to_owned(p) }))
+    let parts = mbt_compat::arr_map(item.split(":"), fn(p) { p })
     if parts.length() < 2 {
       continue
     }

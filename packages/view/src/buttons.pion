@@ -55,7 +55,7 @@ pub fn button_bit(button : Int) -> Int {
 /// secondary `2` and middle `4`). Each runs as one change at its event's moment, outside any tracking; the primary
 /// button and a finger are its on_press's and on_drag's, as ever, held beside these.
 pub fn View::on_buttons(self : View, f : (Buttons) -> Unit, mask? : Int) -> View {
-  let mask = match mask { Some(__mbt_v) => __mbt_v, None => 6 }
+  let mask = mask.unwrap_or(6)
 
   guard self.live() is Some(n) else { return self }
   self.tree.buttons_aux().on_buttons.set(self.at, (n.gen, mask, f))
@@ -144,7 +144,7 @@ fn Tree::buttons_aux_clear(self : Tree) -> Unit {
 ///|
 /// What the node at `at` does with the buttons matching `bit` (View::on_buttons), where it is the one that asked.
 fn Tree::buttons_of(self : Tree, at : Int, bit? : Int) -> Option[(Buttons) -> Unit] {
-  let bit = match bit { Some(__mbt_v) => __mbt_v, None => 6 }
+  let bit = bit.unwrap_or(6)
 
   guard self.buttons_aux_opt() is Some(aux) else { return Option::None }
   match mbt_compat::ordered_map_get_mapkey(aux.on_buttons, at) {

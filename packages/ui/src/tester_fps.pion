@@ -5,7 +5,7 @@ import "mbt_compat"
 fn parse_fps_between(fps : String) -> Double {
   match mbt_compat::mbt_json_parse(fps) {
     Ok(mbt_compat::MbtJson::Number(n, _)) => {
-      if n > 0.0 && n < mbt_compat::double_inf() {
+      if n > 0.0 && n < Double::from_bits(0x7ff0000000000000L) {
         1000.0 / n
       } else {
         0.0

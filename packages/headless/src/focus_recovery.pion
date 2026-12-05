@@ -23,7 +23,7 @@ pub fn FocusRecovery::new() -> FocusRecovery {
 /// (`View::owns`).
 // track optional `off?` predicate so RovingFocus disabled-only transitions recover focus.
 fn FocusRecovery::track_with(self : FocusRecovery, v : view::View, fallback : () -> Option[view::View], on_disable : Bool, off? : () -> Bool) -> Unit {
-  let off = match off { Some(__mbt_v) => __mbt_v, None => fn() { false } }
+  let off = match off { Some(v) => v, None => fn() { false } }
   self.tracked.v = self.tracked.v + 1
   let had_focus = mbt_compat::ref_new(false)
   let recover = fn() {

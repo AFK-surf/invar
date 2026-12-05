@@ -79,7 +79,7 @@ fn Bar::new() -> Bar {
 /// When it starts to fade out, what it is for scrolled until `scrolled`: never while the pointer is at it or holds it.
 fn Bar::hides_at(self : Bar, scrolled : Double) -> Double {
   if self.near || self.held {
-    mbt_compat::double_inf()
+    Double::from_bits(0x7ff0000000000000L)
   } else {
     dmax(scrolled, dmax(self.near_left, self.let_go)) + scrollbar_hold_ms
   }
@@ -555,8 +555,8 @@ fn Ctx::across_targets(self : Ctx, n : Node, from : Int, alpha : Double) -> Unit
 ///|
 /// Bar `b` drawn as it shows now (none while hidden), its thumb a target for a mouse.
 fn Ctx::paint_bar(self : Ctx, b : BarAt, alpha : Double, target? : Bool, pointed? : Bool) -> Unit {
-  let target = match target { Some(__mbt_v) => __mbt_v, None => true }
-  let pointed = match pointed { Some(__mbt_v) => __mbt_v, None => false }
+  let target = target.unwrap_or(true)
+  let pointed = pointed.unwrap_or(false)
 
   guard self.bar_owner(b.id) is Some((bar, until, theme)) else { return }
   // (the clock followed only while it fades in or out: shown or hidden, it is the same each frame, woken as it begins
@@ -564,7 +564,7 @@ fn Ctx::paint_bar(self : Ctx, b : BarAt, alpha : Double, target? : Bool, pointed
   let hide = bar.hides_at(until)
   let t = self.clock
   let fading = t < bar.in_at + scrollbar_fade_ms || (t >= hide && t < hide + scrollbar_fade_ms)
-  if !fading && t < hide && hide < mbt_compat::double_inf() {
+  if !fading && t < hide && hide < Double::from_bits(0x7ff0000000000000L) {
     self.wake_at_time(hide, later=true)
   }
   let shown = bar.shown(if fading { self.now() } else { t }, until) * alpha

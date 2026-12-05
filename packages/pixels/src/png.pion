@@ -29,7 +29,7 @@ fn PngOut::u32(self : PngOut, v : UInt) -> Unit {
 fn PngOut::chunk(self : PngOut, kind : String, data : Array[Byte]) -> Unit {
   self.u32(data.length().reinterpret_as_uint())
   let start = self.buf.length()
-  { let __mbt_s_30 = kind; let __mbt_sn_30 = mbt_compat::str_byte_len(__mbt_s_30); let mut __mbt_sp_30 = 0; while __mbt_sp_30 < __mbt_sn_30 { let (__mbt_ch_30, __mbt_spn_30) = mbt_compat::str_cursor_step(__mbt_s_30, __mbt_sp_30); __mbt_sp_30 = __mbt_spn_30; let ch = __mbt_ch_30;
+  { let __mbt_s_30 = kind; let __mbt_sn_30 = __mbt_s_30.length(); let mut __mbt_sp_30 = 0; while __mbt_sp_30 < __mbt_sn_30 { let (__mbt_ch_30, __mbt_spn_30) = mbt_compat::str_cursor_step(__mbt_s_30, __mbt_sp_30); __mbt_sp_30 = __mbt_spn_30; let ch = __mbt_ch_30;
     self.byte(ch.to_int())
   } }
   for b in data {
@@ -37,7 +37,7 @@ fn PngOut::chunk(self : PngOut, kind : String, data : Array[Byte]) -> Unit {
   }
   let mut c = 0xFFFFFFFFU
   for i in start..<self.buf.length() {
-    c = png_crc_table[((c ^ mbt_compat::byte_to_uint(self.buf[i])) & 0xFFU).reinterpret_as_int()] ^
+    c = png_crc_table[((c ^ self.buf[i].to_int().reinterpret_as_uint()) & 0xFFU).reinterpret_as_int()] ^
     (c >> 8)
   }
   self.u32(c ^ 0xFFFFFFFFU)
@@ -67,7 +67,7 @@ fn png_stored_idat(raw : Array[Byte]) -> Array[Byte] {
   let mut a = 1U
   let mut b = 0U
   for v in raw {
-    a = (a + mbt_compat::byte_to_uint(v)) % 65521U
+    a = (a + v.to_int().reinterpret_as_uint()) % 65521U
     b = (b + a) % 65521U
   }
   z.u32((b << 16) | a)
@@ -97,7 +97,7 @@ fn png_u32(out : FixedArray[Byte], at : Int, v : Int) -> Unit {
 fn png_crc(out : FixedArray[Byte], from : Int, until : Int) -> Unit {
   let mut c = 0xFFFFFFFFU
   for i in from..<until {
-    c = png_crc_table[((c ^ mbt_compat::byte_to_uint(out[i])) & 0xFFU).reinterpret_as_int()] ^ (c >> 8)
+    c = png_crc_table[((c ^ out[i].to_int().reinterpret_as_uint()) & 0xFFU).reinterpret_as_int()] ^ (c >> 8)
   }
   png_u32(out, until, (c ^ 0xFFFFFFFFU).reinterpret_as_int())
 }
@@ -184,7 +184,7 @@ pub fn png(w : Int, h : Int, rgba : FixedArray[Byte]) -> Bytes {
       while i < s + c {
         let run = png_imin(s + c - i, 5552 - summed)
         for j in i..<(i + run) {
-          a = a + mbt_compat::byte_to_uint(rgba[j])
+          a = a + rgba[j].to_int().reinterpret_as_uint()
           b = b + a
         }
         i = i + run

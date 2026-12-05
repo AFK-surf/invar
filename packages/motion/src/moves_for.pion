@@ -80,7 +80,7 @@ pub struct Moves {
 /// `carry_of`: whether a shape that may go from where it was with what it holds (Moves::reshapes' `carry`) does, by the
 /// same (every change, where none is said). What moves for it.
 pub fn moves_for[T : Eq](owner : view::View, by : () -> T, spec? : Spec, spec_of? : (T, T) -> Spec, carry_of? : (T, T) -> Bool) -> Moves {
-  let spec = match spec { Some(__mbt_v) => __mbt_v, None => moved() }
+  let spec = match spec { Some(v) => v, None => moved() }
 
   let m = Moves::{ owner: owner, shapes: [], parts: [] }
   // (where each stands as a change comes laid out and placed then, whatever changed it before, frame or none; under
@@ -121,8 +121,8 @@ pub fn moves_for[T : Eq](owner : view::View, by : () -> T, spec? : Spec, spec_of
 /// changed for nothing it changes for (a keyboard coming as it opens) taken at once, by its ground and by the parts
 /// that move for the cause, only their growing up from the foot on its way.
 pub fn Moves::reshapes(self : Moves, v : view::View, carry? : () -> Bool, foot? : Bool) -> Unit {
-  let carry = match carry { Some(__mbt_v) => __mbt_v, None => fn() { false } }
-  let foot = match foot { Some(__mbt_v) => __mbt_v, None => false }
+  let carry = match carry { Some(v) => v, None => fn() { false } }
+  let foot = foot.unwrap_or(false)
 
   let s : Shape = Shape::{
     v: v,

@@ -218,7 +218,7 @@ fn get_href_data(href : String, state : State) -> Option[ImageData] {
         None => return Option::None
       }
       let lower = mbt_compat::str_to_lower(href)
-      if mbt_compat::str_has_suffix(lower, ".svg") || mbt_compat::str_has_suffix(lower, ".svgz") {
+      if lower.ends_with(".svg") || lower.ends_with(".svgz") {
         load_sub_svg(data, state.opt)
       } else {
         match image_format(data) {
@@ -252,7 +252,7 @@ fn load_sub_svg(data : Bytes, opt : Options) -> Option[ImageData] {
   } else {
     data
   }
-  let text = match mbt_compat::utf8_decode_strict(data) { Ok(__mbt_ok_0) => __mbt_ok_0, Err(_) => return Option::None }
+  let text = match mbt_compat::utf8_decode_strict(data) { Ok(v) => v, Err(_) => return Option::None }
   match tree_from_str(text, nested) {
     Some(t) => Some(.Nested(t))
     Option::None => Option::None
@@ -263,36 +263,36 @@ fn load_sub_svg(data : Bytes, opt : Options) -> Option[ImageData] {
 /// A `data:` URL's MIME type (type/subtype, lower case; text/plain where it has none or a broken one) and its
 /// bytes (the data_url crate's process + decode_to_vec); None where it is not one.
 fn parse_data_url(href : String) -> Option[(String, Bytes)] {
-  let s = mbt_compat::str_to_owned(mbt_compat::str_trim(href, chars=" \t\n\r\u{0C}"))
-  if mbt_compat::utf16_len(s) < 5 || mbt_compat::str_to_lower(mbt_compat::str_to_owned(mbt_compat::str_clamped_view(s, end=5))) != "data:" {
+  let s = mbt_compat::str_trim(href, chars=" \t\n\r\u{0C}")
+  if mbt_compat::utf16_len(s) < 5 || mbt_compat::str_to_lower(mbt_compat::str_clamped_view(s, end=5)) != "data:" {
     return Option::None
   }
-  let rest = mbt_compat::str_to_owned(mbt_compat::str_exact_view(s, start=5))
+  let rest = mbt_compat::str_exact_view(s, start=5)
   let comma = match mbt_compat::str_find(rest, ",") {
     Some(c) => c
     None => return Option::None
   }
-  let meta = mbt_compat::str_to_owned(mbt_compat::str_exact_view(rest, end=comma))
-  let body = mbt_compat::str_to_owned(mbt_compat::str_exact_view(rest, start=comma + 1))
-  let mut meta_t = mbt_compat::str_to_owned(mbt_compat::str_trim(meta, chars=" \t\n\r"))
+  let meta = mbt_compat::str_exact_view(rest, end=comma)
+  let body = mbt_compat::str_exact_view(rest, start=comma + 1)
+  let mut meta_t = mbt_compat::str_trim(meta, chars=" \t\n\r")
   let mut base64 = false
   let lower = mbt_compat::str_to_lower(meta_t)
   match mbt_compat::str_rev_find(lower, ";") {
     Option::Some(i) => {
-      let tail = mbt_compat::str_to_owned(mbt_compat::str_trim(mbt_compat::str_to_owned(mbt_compat::str_exact_view(lower, start=i + 1)), chars=" "))
+      let tail = mbt_compat::str_trim(mbt_compat::str_exact_view(lower, start=i + 1), chars=" ")
       if tail == "base64" {
         base64 = true
-        meta_t = mbt_compat::str_to_owned(mbt_compat::str_clamped_view(meta_t, end=i))
+        meta_t = mbt_compat::str_clamped_view(meta_t, end=i)
       }
     }
     Option::None => ()
   }
   let mime = {
     let essence = match mbt_compat::str_find(meta_t, ";") {
-      Some(i) => mbt_compat::str_to_owned(mbt_compat::str_exact_view(meta_t, end=i))
+      Some(i) => mbt_compat::str_exact_view(meta_t, end=i)
       None => meta_t
     }
-    let essence = mbt_compat::str_to_lower(mbt_compat::str_to_owned(mbt_compat::str_trim(essence, chars=" \t\n\r")))
+    let essence = mbt_compat::str_to_lower(mbt_compat::str_trim(essence, chars=" \t\n\r"))
     match mbt_compat::str_find(essence, "/") {
       Some(i) =>
       if i > 0 && i < mbt_compat::utf16_len(essence) - 1 {

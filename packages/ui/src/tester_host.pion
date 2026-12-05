@@ -135,7 +135,7 @@ fn host_frame_drawn(at : Double) -> Unit {
 /// `skip_unasked`: a frame not asked for is not drawn at all, the clock moved past it, as an idle host does: what
 /// shows then is only what the app asked the host for.
 pub fn Tester::run_as_host(self : Tester, ms : Double, skip_unasked? : Bool) -> Unit {
-  let skip_unasked = match skip_unasked { Some(__mbt_v) => __mbt_v, None => false }
+  let skip_unasked = skip_unasked.unwrap_or(false)
 
   let end = self.on_grid(self.fake.time + ms)
   let mut on = self.fake.frames_on

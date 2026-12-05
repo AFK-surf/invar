@@ -135,7 +135,7 @@ pub fn StepsAt::__mbt_debug_repr(self : StepsAt) -> mbt_compat::MbtDebugRepr {
 ///|
 /// So many equal steps (Motion's steps, CSS's steps()).
 pub fn steps(n : Int, direction? : StepsAt) -> (Double) -> Double {
-  let direction = match direction { Some(__mbt_v) => __mbt_v, None => StepsAt::End }
+  let direction = match direction { Some(v) => v, None => StepsAt::End }
 
   let k = n.to_double()
   fn(p) {
@@ -145,8 +145,8 @@ pub fn steps(n : Int, direction? : StepsAt) -> (Double) -> Double {
     }
     let expanded = p * k
     let rounded = match direction {
-      StepsAt::End => mbt_compat::math_floor(expanded)
-      StepsAt::Start => mbt_compat::math_ceil(expanded)
+      StepsAt::End => expanded.floor()
+      StepsAt::Start => expanded.ceil()
     }
     clamp(0.0, 1.0, rounded / k)
   }

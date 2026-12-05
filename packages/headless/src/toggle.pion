@@ -95,9 +95,9 @@ pub fn Toggle::press(self : Toggle) -> Unit {
 /// node.
 
 pub fn toggle(parent : view::View, kind : ToggleKind, label : () -> String, on : () -> Bool, turn : (Bool) -> Unit, look : (view::View, Toggle) -> Unit, disabled? : () -> Bool, mixed? : () -> Bool, hold? : Hold, hold_press? : (Double, Double), focusable? : Bool, made_for? : String, loc~ : String = "") -> view::View {
-  let disabled = match disabled { Some(__mbt_v) => __mbt_v, None => fn() { false } }
-  let mixed = match mixed { Some(__mbt_v) => __mbt_v, None => fn() { false } }
-  let focusable = match focusable { Some(__mbt_v) => __mbt_v, None => true }
+  let disabled = match disabled { Some(v) => v, None => fn() { false } }
+  let mixed = match mixed { Some(v) => v, None => fn() { false } }
+  let focusable = focusable.unwrap_or(true)
 
   parent.box(loc=loc, made_for=made_for.unwrap_or(loc), fn(v) {
     let able = fn() { !disabled() }

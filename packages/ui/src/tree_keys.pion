@@ -13,8 +13,8 @@ import "view"
 /// it takes the focus at all (not on, the focus on it let go of). What it shows is made in it by `make`.
 
 pub fn key_catcher_node(parent : view::View, label : String, keys : (KeyIn) -> Unit, make : (view::View) -> Unit, on? : view::Live[Bool], paste? : (String) -> Unit, catch_close? : Bool, loc~ : String = "") -> view::View {
-  let on = match on { Some(__mbt_v) => __mbt_v, None => .Is(true) }
-  let catch_close = match catch_close { Some(__mbt_v) => __mbt_v, None => false }
+  let on = match on { Some(v) => v, None => .Is(true) }
+  let catch_close = catch_close.unwrap_or(false)
 
   parent.box(made_for=loc, fn(k) {
     let id = k.id()

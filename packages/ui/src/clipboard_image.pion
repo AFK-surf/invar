@@ -19,7 +19,7 @@ fn vector_parsed_find(data : Bytes) -> Option[(Int) -> Option[(Int, Int, FixedAr
     match (it.next)() {
       Some((_, v)) => {
         let (cached_bytes, draw) = v
-        if physical_equal(cached_bytes, data) || (cached_bytes.length() == data.length() && mbt_compat::bytes_eq(cached_bytes, data)) {
+        if physical_equal(cached_bytes, data) || (cached_bytes.length() == data.length() && (cached_bytes == data)) {
           return Some(draw)
         }
       }

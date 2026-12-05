@@ -32,10 +32,10 @@ pub struct RovingFocus {
 /// Create a new `RovingFocus` along `axis`. When `roving` is true, Tab stops on a single member (last focused live
 /// member, else first preferred, else first enabled). When `rtl` is true, horizontal arrow keys (`←`/`→`) are flipped.
 pub fn RovingFocus::new(axis? : GroupAxis, roving? : Bool, wraps? : Bool, rtl? : Bool) -> RovingFocus {
-  let axis = match axis { Some(__mbt_v) => __mbt_v, None => GroupAxis::Vertical }
-  let roving = match roving { Some(__mbt_v) => __mbt_v, None => true }
-  let wraps = match wraps { Some(__mbt_v) => __mbt_v, None => false }
-  let rtl = match rtl { Some(__mbt_v) => __mbt_v, None => false }
+  let axis = match axis { Some(v) => v, None => GroupAxis::Vertical }
+  let roving = roving.unwrap_or(true)
+  let wraps = wraps.unwrap_or(false)
+  let rtl = rtl.unwrap_or(false)
 
   RovingFocus::{
     items: [],
@@ -54,8 +54,8 @@ pub fn RovingFocus::new(axis? : GroupAxis, roving? : Bool, wraps? : Bool, rtl? :
 /// true. Automatically removed when `v` unmounts (`View::owns`), with `FocusRecovery` handing focus to the next live
 /// enabled member (or previous if at the end) if `v` held focus when removed or disabled.
 pub fn RovingFocus::add(self : RovingFocus, v : view::View, disabled? : () -> Bool, preferred? : () -> Bool) -> Unit {
-  let disabled = match disabled { Some(__mbt_v) => __mbt_v, None => fn() { false } }
-  let preferred = match preferred { Some(__mbt_v) => __mbt_v, None => fn() { false } }
+  let disabled = match disabled { Some(v) => v, None => fn() { false } }
+  let preferred = match preferred { Some(v) => v, None => fn() { false } }
 
   let removed_pos : mbt_compat::Ref[Option[Int]] = mbt_compat::ref_new(Option::None)
   self.items.push(RoveEntry::{ node: v, off: disabled, first: preferred })
@@ -195,7 +195,7 @@ pub fn RovingFocus::stop_at(self : RovingFocus) -> Option[view::NodeId] {
 ///|
 /// Ask focus onto the current Tab stop (`stop_at`), shown where `visible`. Returns whether a member took focus.
 pub fn RovingFocus::focus_stop(self : RovingFocus, visible? : Bool) -> Bool {
-  let visible = match visible { Some(__mbt_v) => __mbt_v, None => true }
+  let visible = visible.unwrap_or(true)
 
   match signals::untracked(fn() { self.stop_at() }) {
     Some(id) => {
@@ -214,7 +214,7 @@ pub fn RovingFocus::focus_stop(self : RovingFocus, visible? : Bool) -> Bool {
 ///|
 /// Ask focus onto the first live enabled member, shown where `visible`. Returns whether one took focus.
 pub fn RovingFocus::focus_first(self : RovingFocus, visible? : Bool) -> Bool {
-  let visible = match visible { Some(__mbt_v) => __mbt_v, None => true }
+  let visible = visible.unwrap_or(true)
 
   match self.live() {
     __mbt_ap_5 if __mbt_ap_5.length() >= 1 && (match __mbt_ap_5[0] { first => true, _ => false }) => match __mbt_ap_5[0] { first => first.ask_focus(visible=visible), _ => panic("unreachable") }
@@ -226,7 +226,7 @@ pub fn RovingFocus::focus_first(self : RovingFocus, visible? : Bool) -> Bool {
 ///|
 /// Ask focus onto the last live enabled member, shown where `visible`. Returns whether one took focus.
 pub fn RovingFocus::focus_last(self : RovingFocus, visible? : Bool) -> Bool {
-  let visible = match visible { Some(__mbt_v) => __mbt_v, None => true }
+  let visible = visible.unwrap_or(true)
 
   match self.live() {
     __mbt_ap_7 => if __mbt_ap_7.length() >= 1 { let __mbt_ln_9 = __mbt_ap_7.length(); let __mbt_el_10 = __mbt_ap_7[__mbt_ln_9 - 1]; match (match __mbt_el_10 { last => Option::Some(last.ask_focus(visible=visible)), _ => Option::None }) { Option::Some(__mbt_apr_8) => __mbt_apr_8, Option::None => match __mbt_ap_7 { __mbt_ap_11 if __mbt_ap_11.length() == 0 => false

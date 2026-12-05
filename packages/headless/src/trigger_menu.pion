@@ -161,7 +161,7 @@ pub fn detect_trigger(text : String, cursor : Int, rules : Array[TriggerRule]) -
 /// `trailing_space` is true). Returns `(new_text, new_cursor)` where `new_cursor` is the UTF-16 offset right after the
 /// inserted text.
 pub fn apply_trigger(text : String, m : TriggerMatch, replacement : String, trailing_space? : Bool) -> (String, Int) {
-  let trailing_space = match trailing_space { Some(__mbt_v) => __mbt_v, None => true }
+  let trailing_space = trailing_space.unwrap_or(true)
 
   let len = mbt_compat::utf16_len(text)
   let start = if m.start < 0 { 0 } else if m.start > len { len } else { m.start }

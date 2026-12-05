@@ -8,7 +8,7 @@
 /// How many columns of at least `min_col_w`, `gap` apart (`max_cols` at most where > 0; at least 1), fit in `room_w`,
 /// and how wide each column is at `room_w`.
 pub fn grid_columns(room_w : Double, min_col_w : Double, gap : Double, max_cols? : Int) -> (Int, Double) {
-  let max_cols = match max_cols { Some(__mbt_v) => __mbt_v, None => 0 }
+  let max_cols = max_cols.unwrap_or(0)
 
   let step = min_col_w + gap
   let raw = if step > 0.0 && room_w > min_col_w {
@@ -33,8 +33,8 @@ pub fn grid_columns(room_w : Double, min_col_w : Double, gap : Double, max_cols?
 /// fit `room_w()`. Like `View::grid`, but reuses an enclosing room width instead of adding a nested `View::by_room`.
 
 pub fn View::grid_in(self : View, room_w : () -> Double, count : () -> Int, min_col_w~ : Double, gap? : Double, row_gap? : Double, max_cols? : Int, cell : (View, Int) -> Unit, loc~ : String = "") -> View {
-  let gap = match gap { Some(__mbt_v) => __mbt_v, None => 0.0 }
-  let max_cols = match max_cols { Some(__mbt_v) => __mbt_v, None => 0 }
+  let gap = gap.unwrap_or(0.0)
+  let max_cols = max_cols.unwrap_or(0)
 
   let vgap = row_gap.unwrap_or(gap)
   self.gap(Live::Is(vgap)) |> ignore
@@ -74,8 +74,8 @@ pub fn View::grid_in(self : View, room_w : () -> Double, count : () -> Int, min_
 /// row, trailing empty column slots in the last row keeping partial rows aligned with the columns above.
 
 pub fn View::grid(self : View, count : () -> Int, min_col_w~ : Double, gap? : Double, row_gap? : Double, max_cols? : Int, cell : (View, Int) -> Unit, loc~ : String = "") -> View {
-  let gap = match gap { Some(__mbt_v) => __mbt_v, None => 0.0 }
-  let max_cols = match max_cols { Some(__mbt_v) => __mbt_v, None => 0 }
+  let gap = gap.unwrap_or(0.0)
+  let max_cols = max_cols.unwrap_or(0)
 
   self.by_room(loc=loc, fn(held, room) {
     held.grid_in(loc=loc, fn() { room.width() }, count, min_col_w=min_col_w, gap=gap, row_gap?=row_gap, max_cols=max_cols, cell) |> ignore

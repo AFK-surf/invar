@@ -669,7 +669,7 @@ pub fn RunClock::progress(self : RunClock) -> Double {
   }
   let end = self.end_at
   let t = self.owner.drawn_while(fn(at) { at < end })
-  if t == mbt_compat::double_inf() || t >= end {
+  if t == Double::from_bits(0x7ff0000000000000L) || t >= end {
     1.0
   } else {
     motion_clamp01((t - self.start_at) / self.duration_ms)

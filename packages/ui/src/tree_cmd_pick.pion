@@ -103,7 +103,7 @@ fn cmd_sel_underline_set(next : Option[(view::NodeId, Int64)]) -> Unit {
 ///|
 /// Recompute whether the active manual tree selection should display the ⌘/Ctrl underline.
 fn cmd_sel_underline_update(mods? : Option[Int]) -> Unit {
-  let mods = match mods { Some(__mbt_v) => __mbt_v, None => Option::None }
+  let mods = match mods { Some(v) => v, None => Option::None }
 
   let next : Option[(view::NodeId, Int64)] = if cmd_pick_held(mods=mods) && !picked.spans.is_empty() {
     match picked.layer {
@@ -159,7 +159,7 @@ fn cmd_pick_mod() -> Int {
 /// Whether the command modifier is currently held according to the live modifier bits (`mods` from a key event when
 /// available, else the host's live `mods_held()`, never stale across Cmd+Tab / focus changes).
 fn cmd_pick_held(mods? : Option[Int]) -> Bool {
-  let mods = match mods { Some(__mbt_v) => __mbt_v, None => Option::None }
+  let mods = match mods { Some(v) => v, None => Option::None }
 
   let m = match mods {
     Some(v) => v
@@ -404,13 +404,13 @@ fn tree_cmd_hover_at(tree : view::Tree, x : Double, y : Double) -> Option[CmdHov
     Some(sp) if sp.a < sp.b && off >= sp.a && off <= sp.b => {
       let full = match signals::untracked(picked_now) {
         Some(p) if p.of.length() == 1 && p.strays == 0 && p.of[0] == of => p.text
-        _ => mbt_compat::str_to_owned(mbt_compat::str_exact_view(lay.text, start=sp.a, end=sp.b))
+        _ => mbt_compat::str_exact_view(lay.text, start=sp.a, end=sp.b)
       }
       (sp.a, sp.b, full)
     }
     _ => {
       let (sa, sb) = cmd_pick_sentence(lay.text, off)
-      let slice = if sa < sb { mbt_compat::str_to_owned(mbt_compat::str_exact_view(lay.text, start=sa, end=sb)) } else { "" }
+      let slice = if sa < sb { mbt_compat::str_exact_view(lay.text, start=sa, end=sb) } else { "" }
       (sa, sb, slice)
     }
   }
@@ -431,9 +431,9 @@ fn tree_cmd_hover_at(tree : view::Tree, x : Double, y : Double) -> Option[CmdHov
 /// Recompute the Cmd-hover highlight target at the current mouse pointer (`view_point`).
 /// Fast-paths immediately when no scope is enabled or the command modifier is not held.
 fn cmd_hover_update(laid? : Bool, over? : Bool, mods? : Option[Int]) -> Unit {
-  let laid = match laid { Some(__mbt_v) => __mbt_v, None => true }
-  let over = match over { Some(__mbt_v) => __mbt_v, None => false }
-  let mods = match mods { Some(__mbt_v) => __mbt_v, None => Option::None }
+  let laid = laid.unwrap_or(true)
+  let over = over.unwrap_or(false)
+  let mods = match mods { Some(v) => v, None => Option::None }
 
   cmd_sel_underline_update(mods=mods)
   // (keep the highlight visible while a Cmd-click press is held down)

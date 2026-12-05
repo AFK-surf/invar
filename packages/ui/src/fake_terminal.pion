@@ -146,7 +146,7 @@ fn fake_mark_row_dirty(t : FakeTerminal, abs_y : Int) -> Unit {
 ///|
 fn fake_parse_int(s : String) -> Int {
   let mut v = 0
-  { let __mbt_s_148 = s; let __mbt_sn_148 = mbt_compat::str_byte_len(__mbt_s_148); let mut __mbt_sp_148 = 0; while __mbt_sp_148 < __mbt_sn_148 { let (__mbt_ch_148, __mbt_spn_148) = mbt_compat::str_cursor_step(__mbt_s_148, __mbt_sp_148); __mbt_sp_148 = __mbt_spn_148; let c = __mbt_ch_148;
+  { let __mbt_s_148 = s; let __mbt_sn_148 = __mbt_s_148.length(); let mut __mbt_sp_148 = 0; while __mbt_sp_148 < __mbt_sn_148 { let (__mbt_ch_148, __mbt_spn_148) = mbt_compat::str_cursor_step(__mbt_s_148, __mbt_sp_148); __mbt_sp_148 = __mbt_spn_148; let c = __mbt_ch_148;
     if c >= '0' && c <= '9' {
       v = v * 10 + (c.to_int() - '0'.to_int())
     }
@@ -157,7 +157,7 @@ fn fake_parse_int(s : String) -> Int {
 ///|
 fn fake_parse_int_str(s : String) -> Int {
   let mut v = 0
-  { let __mbt_s_159 = s; let __mbt_sn_159 = mbt_compat::str_byte_len(__mbt_s_159); let mut __mbt_sp_159 = 0; while __mbt_sp_159 < __mbt_sn_159 { let (__mbt_ch_159, __mbt_spn_159) = mbt_compat::str_cursor_step(__mbt_s_159, __mbt_sp_159); __mbt_sp_159 = __mbt_spn_159; let c = __mbt_ch_159;
+  { let __mbt_s_159 = s; let __mbt_sn_159 = __mbt_s_159.length(); let mut __mbt_sp_159 = 0; while __mbt_sp_159 < __mbt_sn_159 { let (__mbt_ch_159, __mbt_spn_159) = mbt_compat::str_cursor_step(__mbt_s_159, __mbt_sp_159); __mbt_sp_159 = __mbt_spn_159; let c = __mbt_ch_159;
     if c >= '0' && c <= '9' {
       v = v * 10 + (c.to_int() - '0'.to_int())
     }
@@ -180,7 +180,7 @@ fn fake_hex_val(c : Char) -> Int {
 
 ///|
 fn fake_parse_osc_rgb(spec : String) -> Option[(Int, Int, Int)] {
-  let cs = mbt_compat::str_scalars(mbt_compat::str_to_owned(spec))
+  let cs = mbt_compat::str_scalars(spec)
   if cs.length() == 7 && cs[0] == '#' {
     let r = (fake_hex_val(cs[1]) << 4) | fake_hex_val(cs[2])
     let g = (fake_hex_val(cs[3]) << 4) | fake_hex_val(cs[4])
@@ -188,13 +188,13 @@ fn fake_parse_osc_rgb(spec : String) -> Option[(Int, Int, Int)] {
     if r >= 0 && g >= 0 && b >= 0 {
       return Some((r, g, b))
     }
-  } else if mbt_compat::str_has_prefix(spec, "rgb:") {
-    let parts = mbt_compat::arr_to_array(mbt_compat::str_unsafe_substring(mbt_compat::str_to_owned(spec), start=4, end=mbt_compat::utf16_len(spec)).split("/"))
+  } else if spec.starts_with("rgb:") {
+    let parts = mbt_compat::str_unsafe_substring(spec, start=4, end=mbt_compat::utf16_len(spec)).split("/")
     if parts.length() == 3 {
       let mut ok = true
       let rgb = [0, 0, 0]
       for k in 0..<3 {
-        let pcs = mbt_compat::str_scalars(mbt_compat::str_to_owned(parts[k]))
+        let pcs = mbt_compat::str_scalars(parts[k])
         if pcs.length() >= 2 {
           let hi = fake_hex_val(pcs[0])
           let lo = fake_hex_val(pcs[1])
@@ -217,7 +217,7 @@ fn fake_parse_osc_rgb(spec : String) -> Option[(Int, Int, Int)] {
 
 ///|
 fn fake_apply_osc(t : FakeTerminal, osc : String) -> Unit {
-  let parts = mbt_compat::arr_to_array(osc.split(";"))
+  let parts = osc.split(";")
   if parts.length() == 0 {
     return
   }
@@ -263,12 +263,12 @@ fn fake_apply_sgr(t : FakeTerminal, params : String) -> Unit {
     t.ul = (0, 0, 0)
     return
   }
-  let parts = mbt_compat::arr_to_array(params.split(";"))
+  let parts = params.split(";")
   let mut i = 0
   while i < parts.length() {
     let raw = parts[i]
     if raw.contains(":") {
-      let subs = mbt_compat::arr_map(mbt_compat::arr_to_array(raw.split(":")), fake_parse_int)
+      let subs = mbt_compat::arr_map(raw.split(":"), fake_parse_int)
       if subs.length() >= 2 && subs[0] == 4 {
         let style = mbt_compat::int_clamp(subs[1], min=0, max=5)
         t.sflags = (t.sflags & (0x0700).lnot()) | (style << 8)
@@ -580,7 +580,7 @@ fn FakeHost::tm_write(_ : FakeHost, id : Int, data : Bytes) -> Unit {
               'm' => fake_apply_sgr(t, raw)
               'h' | 'l' => {
                 let on = final_ch == 'h'
-                if mbt_compat::str_has_prefix(raw, "?") {
+                if raw.starts_with("?") {
                   for p in mbt_compat::str_unsafe_substring(raw, start=1, end=mbt_compat::utf16_len(raw)).split(";") {
                     match fake_parse_int(p) {
                       1 => t.decckm = on
@@ -614,7 +614,7 @@ fn FakeHost::tm_write(_ : FakeHost, id : Int, data : Bytes) -> Unit {
                 }
               }
               'H' | 'f' => {
-                let ps = mbt_compat::arr_to_array(raw.split(";"))
+                let ps = raw.split(";")
                 let r = if ps.length() >= 1 && mbt_compat::utf16_len(ps[0]) > 0 { fake_parse_int(ps[0]) - 1 } else { 0 }
                 let col = if ps.length() >= 2 && mbt_compat::utf16_len(ps[1]) > 0 { fake_parse_int(ps[1]) - 1 } else { 0 }
                 t.cy = mbt_compat::int_clamp(r, min=0, max=t.rows - 1)
@@ -683,7 +683,7 @@ fn FakeHost::tm_write(_ : FakeHost, id : Int, data : Bytes) -> Unit {
                   fake_mark_row_dirty(t, abs_y)
                 }
               }
-              'q' if mbt_compat::str_has_suffix(raw, " ") => {
+              'q' if raw.ends_with(" ") => {
                 let n = fake_parse_int_str(mbt_compat::str_unsafe_substring(raw, start=0, end=mbt_compat::utf16_len(raw) - 1))
                 match n {
                   0 | 1 => {
@@ -724,7 +724,7 @@ fn FakeHost::tm_write(_ : FakeHost, id : Int, data : Bytes) -> Unit {
             i += 1
           }
           let mut osc = osc_buf.to_string()
-          if mbt_compat::str_has_suffix(osc, "\u{1b}") {
+          if osc.ends_with("\u{1b}") {
             osc = mbt_compat::str_unsafe_substring(osc, start=0, end=mbt_compat::utf16_len(osc) - 1)
           }
           fake_apply_osc(t, osc)

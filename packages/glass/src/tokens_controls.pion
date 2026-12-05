@@ -80,7 +80,7 @@ pub fn liquid_solid_edge() -> (Double, Int64) {
 /// Light mode uses a soft dark wash (~11%) that the GPU automatically flips to luminous white (~16%)
 /// when an adaptive glass capsule sits over dark or saturated backdrops.
 pub fn liquid_pill_hover_ink(solid? : Bool) -> Int64 {
-  let solid = match solid { Some(__mbt_v) => __mbt_v, None => false }
+  let solid = solid.unwrap_or(false)
 
   ignore(solid)
   if is_dark() {
@@ -95,7 +95,7 @@ pub fn liquid_pill_hover_ink(solid? : Bool) -> Int64 {
 /// in both Light and Dark modes (matching Apple `.glassEffect(.interactive())` with zero grey veil), falling back
 /// to subtle dark contrast ink in Light mode when `MBUI_GLASS=solid` disables the GPU spot highlight.
 pub fn liquid_press_ink(solid? : Bool) -> Int64 {
-  let solid = match solid { Some(__mbt_v) => __mbt_v, None => false }
+  let solid = solid.unwrap_or(false)
 
   if !solid {
     if is_dark() {
@@ -122,10 +122,10 @@ fn maybe_sharing(g : paint::Glass, sharing : Bool) -> paint::Glass {
 ///|
 /// Translucent iOS 27 Liquid Glass for floating top-bar action pills (36–40pt tall), sharing capture by default.
 pub fn liquid_bar_pill_glass(spot? : Option[(Double, Double)], solid? : Int64, sharing? : Bool, adaptive? : Bool) -> paint::Glass {
-  let spot = match spot { Some(__mbt_v) => __mbt_v, None => Option::None }
-  let solid = match solid { Some(__mbt_v) => __mbt_v, None => clear }
-  let sharing = match sharing { Some(__mbt_v) => __mbt_v, None => true }
-  let adaptive = match adaptive { Some(__mbt_v) => __mbt_v, None => false }
+  let spot = match spot { Some(v) => v, None => Option::None }
+  let solid = match solid { Some(v) => v, None => clear }
+  let sharing = sharing.unwrap_or(true)
+  let adaptive = adaptive.unwrap_or(false)
 
   let d = is_dark()
   let tint = if d { 0x20202067L } else { 0xFDFCFD67L }
@@ -142,10 +142,10 @@ pub fn liquid_bar_pill_glass(spot? : Option[(Double, Double)], solid? : Int64, s
 ///|
 /// Floating adaptive iOS 27 Liquid Glass capsule (e.g. composer / floating island over scrolling content).
 pub fn liquid_floating_glass(tint? : Option[Int64], solid? : Int64, spot? : Option[(Double, Double)], sharing? : Bool) -> paint::Glass {
-  let tint = match tint { Some(__mbt_v) => __mbt_v, None => Option::None }
-  let solid = match solid { Some(__mbt_v) => __mbt_v, None => clear }
-  let spot = match spot { Some(__mbt_v) => __mbt_v, None => Option::None }
-  let sharing = match sharing { Some(__mbt_v) => __mbt_v, None => false }
+  let tint = match tint { Some(v) => v, None => Option::None }
+  let solid = match solid { Some(v) => v, None => clear }
+  let spot = match spot { Some(v) => v, None => Option::None }
+  let sharing = sharing.unwrap_or(false)
 
   let d = is_dark()
   let glass_tint = match tint {
@@ -167,11 +167,11 @@ pub fn liquid_floating_glass(tint? : Option[Int64], solid? : Int64, spot? : Opti
 /// `blur=0.60` yields the real iOS 27 ~52%/48% wide-ambient/sharp-refracted split (`sp=0`) so fine page detail
 /// and quarter-circle end-bevel refraction stay razor-sharp without milky fogging.
 pub fn liquid_tab_bar_glass(spot? : Option[(Double, Double)], merge? : Double, solid? : Int64, sharing? : Bool, adaptive? : Bool) -> paint::Glass {
-  let spot = match spot { Some(__mbt_v) => __mbt_v, None => Option::None }
-  let merge = match merge { Some(__mbt_v) => __mbt_v, None => 0.0 }
-  let solid = match solid { Some(__mbt_v) => __mbt_v, None => clear }
-  let sharing = match sharing { Some(__mbt_v) => __mbt_v, None => false }
-  let adaptive = match adaptive { Some(__mbt_v) => __mbt_v, None => false }
+  let spot = match spot { Some(v) => v, None => Option::None }
+  let merge = merge.unwrap_or(0.0)
+  let solid = match solid { Some(v) => v, None => clear }
+  let sharing = sharing.unwrap_or(false)
+  let adaptive = adaptive.unwrap_or(false)
 
   let d = is_dark()
   let tint = if d { 0x20202067L } else { 0xFDFCFD67L }
@@ -189,9 +189,9 @@ pub fn liquid_tab_bar_glass(spot? : Option[(Double, Double)], merge? : Double, s
 /// Prominent accented iOS 26/27 Liquid Glass recipe (`.glassProminent`) with vivid 85% accent tint,
 /// crisp bevel refraction, specular rim, micro chromatic dispersion, and touch-tracked GPU `spot`.
 pub fn liquid_prominent_glass(accent~ : Int64, spot? : Option[(Double, Double)], solid? : Int64, sharing? : Bool) -> paint::Glass {
-  let spot = match spot { Some(__mbt_v) => __mbt_v, None => Option::None }
-  let solid = match solid { Some(__mbt_v) => __mbt_v, None => clear }
-  let sharing = match sharing { Some(__mbt_v) => __mbt_v, None => false }
+  let spot = match spot { Some(v) => v, None => Option::None }
+  let solid = match solid { Some(v) => v, None => clear }
+  let sharing = sharing.unwrap_or(false)
 
   let sol = if solid != clear { solid } else { accent }
   maybe_sharing(paint::Glass::liquid(blur=2.0, tint=alpha(accent, 0.85), solid=sol, saturation=1.15, rim=0.72, bezel=16.0, refraction=22.0, chroma=0.06, merge=0.0, adaptive=false, spot=spot), sharing)
@@ -200,9 +200,9 @@ pub fn liquid_prominent_glass(accent~ : Int64, spot? : Option[(Double, Double)],
 ///|
 /// High-translucency desaturated Liquid Glass for floating controls over vivid media / photography.
 pub fn liquid_viewer_clear_glass(spot? : Option[(Double, Double)], solid? : Int64, sharing? : Bool) -> paint::Glass {
-  let spot = match spot { Some(__mbt_v) => __mbt_v, None => Option::None }
-  let solid = match solid { Some(__mbt_v) => __mbt_v, None => clear }
-  let sharing = match sharing { Some(__mbt_v) => __mbt_v, None => false }
+  let spot = match spot { Some(v) => v, None => Option::None }
+  let solid = match solid { Some(v) => v, None => clear }
+  let sharing = sharing.unwrap_or(false)
 
   let d = is_dark()
   let tint = if d { 0x20202067L } else { 0xFDFCFD67L }
@@ -219,9 +219,9 @@ pub fn liquid_viewer_clear_glass(spot? : Option[(Double, Double)], solid? : Int6
 ///|
 /// Dark translucent Liquid Glass for white-ink media viewer capsules with controlled saturation.
 pub fn liquid_viewer_dark_glass(spot? : Option[(Double, Double)], solid? : Int64, sharing? : Bool) -> paint::Glass {
-  let spot = match spot { Some(__mbt_v) => __mbt_v, None => Option::None }
-  let solid = match solid { Some(__mbt_v) => __mbt_v, None => clear }
-  let sharing = match sharing { Some(__mbt_v) => __mbt_v, None => false }
+  let spot = match spot { Some(v) => v, None => Option::None }
+  let solid = match solid { Some(v) => v, None => clear }
+  let sharing = sharing.unwrap_or(false)
 
   let sol = if solid != clear { solid } else { 0x161618FFL }
   maybe_sharing(paint::Glass::liquid(blur=4.0, tint=0x20202067L, solid=sol, saturation=0.65, rim=0.65, bezel=9.0, refraction=12.0, chroma=0.06, merge=0.0, adaptive=false, spot=spot), sharing)
@@ -231,7 +231,7 @@ pub fn liquid_viewer_dark_glass(spot? : Option[(Double, Double)], solid? : Int64
 /// Clear refractive liquid glass lens recipe for knobs and text loupes (`blur=0`, `tint=clear`,
 /// `bezel=7`, `refraction=3.5`, `chroma=0.0` — strictly below Switch `pinchWeight` 4.5 threshold).
 pub fn liquid_knob_glass(solid? : Int64) -> paint::Glass {
-  let solid = match solid { Some(__mbt_v) => __mbt_v, None => clear }
+  let solid = match solid { Some(v) => v, None => clear }
 
   let sol = if solid != clear { solid } else { colors().paper }
   paint::Glass::liquid(blur=0.0, tint=0xFFFFFF00L, solid=sol, saturation=1.0, rim=0.6, bezel=7.0, refraction=3.5, chroma=0.0, merge=0.0, adaptive=false)
@@ -240,9 +240,9 @@ pub fn liquid_knob_glass(solid? : Int64) -> paint::Glass {
 ///|
 /// Clear lifted Liquid Glass loupe for bottom tab bar / segmented control thumbs while held.
 pub fn liquid_tab_lens_glass(press : Double, solid? : Int64, sharing? : Bool, droplet_role? : Int) -> paint::Glass {
-  let solid = match solid { Some(__mbt_v) => __mbt_v, None => clear }
-  let sharing = match sharing { Some(__mbt_v) => __mbt_v, None => false }
-  let droplet_role = match droplet_role { Some(__mbt_v) => __mbt_v, None => 4 }
+  let solid = match solid { Some(v) => v, None => clear }
+  let sharing = sharing.unwrap_or(false)
+  let droplet_role = droplet_role.unwrap_or(4)
 
   let p = clamp(press, 0.0, 1.0)
   let d = is_dark()
@@ -290,9 +290,9 @@ fn ctrl_segmented_compact_lens_glass(p : Double) -> paint::Glass {
 /// (1.2 to 14, `liquid_panel_glass`'s) and the tint's weight (40 % to 50 %); the bezel, its refraction, the rim light
 /// and the dispersion stay the bar's all the way, so the edge never goes flat as it grows.
 pub fn liquid_tab_bar_menu_glass(share : Double, spot? : Option[(Double, Double)], merge? : Double, solid? : Int64) -> paint::Glass {
-  let spot = match spot { Some(__mbt_v) => __mbt_v, None => Option::None }
-  let merge = match merge { Some(__mbt_v) => __mbt_v, None => 0.0 }
-  let solid = match solid { Some(__mbt_v) => __mbt_v, None => clear }
+  let spot = match spot { Some(v) => v, None => Option::None }
+  let merge = merge.unwrap_or(0.0)
+  let solid = match solid { Some(v) => v, None => clear }
 
   let g = liquid_tab_bar_glass(spot=spot, merge=merge, solid=solid, adaptive=false)
   let s = clamp(share, 0.0, 1.0)
@@ -317,14 +317,14 @@ pub fn liquid_tab_bar_menu_glass(share : Double, spot? : Option[(Double, Double)
 /// in with it); it is glass by half its lift (`strength`), and at none it draws nothing: flat, it is the selection
 /// under it.
 pub fn liquid_tab_lens_still_glass(press : Double, solid? : Int64) -> paint::Glass {
-  let solid = match solid { Some(__mbt_v) => __mbt_v, None => clear }
+  let solid = match solid { Some(v) => v, None => clear }
 
   let p = clamp(press, 0.0, 1.0)
   let g = liquid_tab_lens_glass(p, solid=solid)
   // Keep chroma at `tab_lens_dispersion` whenever lifted (`p > 0.001`) so the shader stays strictly on the continuous
   // lifted-lens branch (`rimS = 1`) across the entire `0 -> 1` transition with zero optical snap at `p = 0.25`;
   // refraction, dispersion, 3D rim shading, and glass alpha (`strength`) all scale smoothly by `p`.
-  { let __mbt_su_b_7 = g; let __mbt_su_f_8 : Double = 1.0; let __mbt_su_f_9 : Double = p; let __mbt_su_f_10 : Double = if p > 0.001 { tab_lens_dispersion } else { 0.0 }; paint::Glass::{ ..__mbt_su_b_7, zoom: __mbt_su_f_8, strength: __mbt_su_f_9, chroma: __mbt_su_f_10 } }
+  paint::Glass::{ ..g, zoom: 1.0, strength: p, chroma: if p > 0.001 { tab_lens_dispersion } else { 0.0 } }
 }
 
 ///|
@@ -333,7 +333,7 @@ pub fn liquid_tab_lens_still_glass(press : Double, solid? : Int64) -> paint::Gla
 /// rim refraction (`d = 0..14 pt`) with high-Abbe RGB chromatic dispersion (`ior = 1.38 / 1.52 / 1.70`) and zero dark
 /// upper dome band.
 fn liquid_loupe_glass(press : Double, solid? : Int64) -> paint::Glass {
-  let solid = match solid { Some(__mbt_v) => __mbt_v, None => clear }
+  let solid = match solid { Some(v) => v, None => clear }
 
   let p = clamp(press, 0.0, 1.0)
   let d = is_dark()

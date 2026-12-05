@@ -68,7 +68,7 @@ fn Tree::inputs_aux_clear(self : Tree) -> Unit {
     let (_, aux) = mbt_compat::arr_remove(arr, found)
     aux.in_bits.clear()
     aux.at_bits.clear()
-    { let __mbt_r = tree_inputs_auxs; __mbt_r.v = (if arr.is_empty() { [] } else { arr.copy() }) }
+    tree_inputs_auxs.v = (if arr.is_empty() { [] } else { arr.copy() })
   }
 }
 
@@ -132,7 +132,7 @@ fn Tree::inputs_at_prune(self : Tree) -> Unit {
     }
   }
   self.inputs_at.clear()
-  mbt_compat::arr_append(self.inputs_at, live)
+  self.inputs_at.extend(live)
 }
 
 ///|

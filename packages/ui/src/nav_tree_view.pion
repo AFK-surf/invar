@@ -15,12 +15,12 @@ import "view"
 /// nodes as a page of that key and kind is put on (nav_kept_left_most at most). `transition`: layered (parallax, veil,
 /// leading edge, both ends of a tab's swap moving).
 pub fn nav_tree_view[P](v : view::View, nav : Nav[P], kind : (P) -> String, make : (view::View, () -> P, Option[P], () -> Int, Int) -> Unit, bg? : () -> Int64, edge? : Double, ready? : (P) -> Bool, most? : Double, keeps_made? : Bool, keeps_left? : (P) -> Option[String], transition? : NavTransition, tab_moves_slot? : Bool) -> view::View {
-  let bg = match bg { Some(__mbt_v) => __mbt_v, None => fn() { tree_theme().bg } }
-  let edge = match edge { Some(__mbt_v) => __mbt_v, None => 20.0 }
-  let most = match most { Some(__mbt_v) => __mbt_v, None => 0.0 }
-  let keeps_made = match keeps_made { Some(__mbt_v) => __mbt_v, None => true }
-  let transition = match transition { Some(__mbt_v) => __mbt_v, None => NavTransition::layered() }
-  let tab_moves_slot = match tab_moves_slot { Some(__mbt_v) => __mbt_v, None => true }
+  let bg = match bg { Some(v) => v, None => fn() { tree_theme().bg } }
+  let edge = edge.unwrap_or(20.0)
+  let most = most.unwrap_or(0.0)
+  let keeps_made = keeps_made.unwrap_or(true)
+  let transition = match transition { Some(v) => v, None => NavTransition::layered() }
+  let tab_moves_slot = tab_moves_slot.unwrap_or(true)
 
   nav_view(v, nav, fn(_, _) { }, bg=bg, edge=edge, ready?=ready, most=most, made=fn(p) { Some((kind(p), make)) }, keeps_made=keeps_made, keeps_left?=mbt_compat::opt_map(keeps_left, fn(key) { fn(p) { mbt_compat::opt_map(key(p), fn(id) { (id, kind(p)) }) } }), transition=transition, tab_moves_slot=tab_moves_slot)
 }

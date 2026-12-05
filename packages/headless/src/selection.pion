@@ -13,7 +13,7 @@ pub struct SelectionModel[K] {
 ///|
 /// A new selection model (`multiple=false` for single-select, `multiple=true` for multi-select with range/select-all).
 pub fn SelectionModel::new[K](multiple? : Bool) -> SelectionModel[K] {
-  let multiple = match multiple { Some(__mbt_v) => __mbt_v, None => false }
+  let multiple = multiple.unwrap_or(false)
 
   SelectionModel::{ multiple: multiple, anchor_ref: mbt_compat::ref_new(Option::None) }
 }
@@ -50,7 +50,7 @@ pub fn SelectionModel::toggle[K : Eq](self : SelectionModel[K], current : Array[
 /// false or no anchor is present in `keys`, sets the anchor to `to` and selects `[to]` (unless disabled). Preserves
 /// the existing anchor when extending or shrinking a multi-select range.
 pub fn SelectionModel::select_range[K : Eq](self : SelectionModel[K], keys : Array[K], current : Array[K], to : K, disabled? : (K) -> Bool) -> Array[K] {
-  let disabled = match disabled { Some(__mbt_v) => __mbt_v, None => fn(_) { false } }
+  let disabled = match disabled { Some(v) => v, None => fn(_) { false } }
 
   if !self.multiple {
     self.anchor_ref.v = Some(to)
@@ -87,7 +87,7 @@ pub fn SelectionModel::select_range[K : Eq](self : SelectionModel[K], keys : Arr
 ///|
 /// Select all non-disabled keys in `keys` (returns empty in single-select mode).
 pub fn SelectionModel::select_all[K](self : SelectionModel[K], keys : Array[K], disabled? : (K) -> Bool) -> Array[K] {
-  let disabled = match disabled { Some(__mbt_v) => __mbt_v, None => fn(_) { false } }
+  let disabled = match disabled { Some(v) => v, None => fn(_) { false } }
 
   if !self.multiple {
     return []

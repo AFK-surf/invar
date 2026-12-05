@@ -252,10 +252,10 @@ pub fn Said::__mbt_debug_repr(self : Said) -> mbt_compat::MbtDebugRepr {
 ///|
 /// A node of `role`, what else it says as given.
 pub fn said(role : Role, label? : String, description? : String, value? : String, range? : (Double, Double, Double), check? : Check, expanded? : Bool, selected? : Bool, pressed? : Bool, actions? : Array[Action], controls? : NodeId, active_descendant? : NodeId) -> Said {
-  let label = match label { Some(__mbt_v) => __mbt_v, None => "" }
-  let description = match description { Some(__mbt_v) => __mbt_v, None => "" }
-  let value = match value { Some(__mbt_v) => __mbt_v, None => "" }
-  let actions = match actions { Some(__mbt_v) => __mbt_v, None => [] }
+  let label = match label { Some(v) => v, None => "" }
+  let description = match description { Some(v) => v, None => "" }
+  let value = match value { Some(v) => v, None => "" }
+  let actions = match actions { Some(v) => v, None => [] }
 
   Said::{ role: role, label: label, description: description, value: value, range: range, check: check, expanded: expanded, selected: selected, pressed: pressed, actions: actions, controls: controls, active_descendant: active_descendant }
 }
@@ -516,7 +516,7 @@ pub fn View::hides(self : View, hidden : Live[Bool], loc~ : String = "") -> View
 /// as they are drawn and an old view's are).
 // track non-empty StringBuilder with Bool flag and pass can_draw to avoid drawn_of/unfolded_with per node
 pub fn Tree::words_within(self : Tree, id : NodeId, hosted : (NodeId) -> String, set? : (String, WordsLook) -> String) -> String {
-  let set = match set { Some(__mbt_v) => __mbt_v, None => fn(w, _) { w } }
+  let set = match set { Some(v) => v, None => fn(w, _) { w } }
 
   guard self.alive_id(id) else { return "" }
   let sb = StringBuilder()
@@ -600,9 +600,9 @@ fn Tree::said_entry_at(self : Tree, at : Int) -> Bool {
 /// the old frame's own modal one, at `under` in the window's stack of layers: -2 none), not read out, what it holds in
 /// what holds it. Everything again where `whole`, or the modal layers are otherwise than the last pass found them.
 pub fn Tree::said_pass(self : Tree, known : (NodeId) -> Bool, hosted : (NodeId) -> String, set? : (String, WordsLook) -> String, under? : Int, whole? : Bool) -> SaidPass {
-  let set = match set { Some(__mbt_v) => __mbt_v, None => fn(w, _) { w } }
-  let under = match under { Some(__mbt_v) => __mbt_v, None => -2 }
-  let whole = match whole { Some(__mbt_v) => __mbt_v, None => false }
+  let set = match set { Some(v) => v, None => fn(w, _) { w } }
+  let under = under.unwrap_or(-2)
+  let whole = whole.unwrap_or(false)
 
   // (what each says as of now: as Tree::said_order)
   signals::untracked(fn() { self.pull() })

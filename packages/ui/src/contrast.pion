@@ -478,7 +478,7 @@ fn ground_kind_own(a : FixedArray[Double], j : Int, px : Double, py : Double, ow
 /// -1.0 not, >= 0.0 a colour (its fill, glass's tint, a shape's filled band: a badge's disc under its glyph, not `own`'s
 /// own) at that opacity, -2.0 a picture, a video or another app's view, its colours not known here.
 fn ground_kind(a : FixedArray[Double], j : Int, px : Double, py : Double, own? : Int) -> Double {
-  let own = match own { Some(__mbt_v) => __mbt_v, None => -1 }
+  let own = own.unwrap_or(-1)
   ground_kind_own(a, j, px, py, own)
 }
 
@@ -1323,7 +1323,7 @@ fn Ctx::contrast_faults_drawn(self : Ctx, marks : Double) -> Array[String] {
 /// the one that draws the screen back after it are both at the last frame's moment (Tester::frame_again): what is
 /// read after it, and the clock, are as before.
 pub fn Tester::contrast_faults(self : Tester, marks? : Double) -> Array[String] {
-  let marks = match marks { Some(__mbt_v) => __mbt_v, None => contrast_mark_least }
+  let marks = match marks { Some(v) => v, None => contrast_mark_least }
 
   self.reads_own()
   let c = g()

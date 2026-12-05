@@ -1,4 +1,3 @@
-import "mbt_compat"
 import "signals"
 import "ui"
 import "view"
@@ -190,7 +189,7 @@ pub fn Way::shown_on(self : Way, n : view::View) -> Double {
 pub fn Way::motion_on(self : Way, n : view::View) -> (Double, Double) {
   self.said()
   let t = n.drawn_while(fn(at) { self.goes_at(at) })
-  if t == mbt_compat::double_inf() {
+  if t == Double::from_bits(0x7ff0000000000000L) {
     (self.target(), 0.0)
   } else {
     // (what it moves, if under a still pointer, worked out again as it ends, not as it goes)
