@@ -641,37 +641,138 @@ fn Tree::context_graph_reaches(self : Tree, start_at : Int, target_at : Int) -> 
   false
 }
 
-/// After physical reparenting (`View::take_in`), clear any active logical context-origin link
-/// whose target can now reach its source in `(physical parent) U (logical origin)`.
-fn Tree::prune_cyclic_context_origins(self : Tree) -> Unit {
-  if self.context_origins.is_empty() {
-    return
+fn Tree::in_physical_subtree(self : Tree, node_at : Int, root_at : Int) -> Bool {
+  let mut cur = node_at
+  while cur >= 0 && cur < self.nodes.length() && self.nodes[cur].live {
+    if cur == root_at {
+      return true
+    }
+    cur = self.nodes[cur].parent
   }
-  let keys = self.context_origins.keys()
-  for src_at in keys {
-    if src_at < 0 || src_at >= self.nodes.length() || !self.nodes[src_at].live {
-      self.drop_context_origin_at(src_at)
+  false
+}
+
+/// Before `View::take_in(self, v)` attaches parked subtree `v` under `self`, collect every active
+/// logical context-origin source reachable upward from `self` whose target lies inside `v`'s parked
+/// physical subtree.
+///
+/// Fast path: walks `self`'s physical ancestor chain with zero allocations and returns immediately
+/// when no ancestor carries a `context_origins` entry (O(depth(self)), completely independent of
+/// portals mounted in other subtrees).
+fn Tree::collect_cyclic_context_origins(self : Tree, host_at : Int, parked_at : Int) -> Array[Int] {
+  if self.context_origins.is_empty() {
+    return []
+  }
+  let mut fast = host_at
+  let mut hit_link = false
+  while fast >= 0 && fast < self.nodes.length() && self.nodes[fast].live {
+    if self.context_origins.get(fast) is Some(_) {
+      hit_link = true
+      break
+    }
+    fast = self.nodes[fast].parent
+  }
+  if !hit_link {
+    return []
+  }
+  let broken : Array[Int] = []
+  let visited : mbt_compat::OrderedMap[Int, Bool] = mbt_compat::ordered_map_new()
+  let stack : Array[Int] = [host_at]
+  while !stack.is_empty() {
+    let u = match stack.pop() {
+      Some(x) => x
+      Option::None => break
+    }
+    if visited.get(u) is Some(_) {
       continue
     }
-    let src_gen = self.nodes[src_at].gen
-    match self.context_origins.get(src_at) {
-      Some((entry_gen, sig, disarm)) =>
-      if entry_gen != src_gen {
-        self.drop_context_origin_at(src_at)
-      } else {
-        match sig.untracked() {
-          Some(target_id) if self.alive_id(target_id) =>
-          if self.context_graph_reaches(target_id.at, src_at) {
-            (disarm.v)()
-            disarm.v = fn() { () }
-            sig.set(Option::None)
-          }
-          _ => ()
+    visited.set(u, true)
+    if u < 0 || u >= self.nodes.length() {
+      continue
+    }
+    let un = self.nodes[u]
+    if !un.live {
+      continue
+    }
+    let phys = un.parent
+    if phys >= 0 && phys < self.nodes.length() && self.nodes[phys].live && visited.get(phys) is Option::None {
+      stack.push(phys)
+    }
+    match self.context_origins.get(u) {
+      Some((entry_gen, sig, _)) if entry_gen == un.gen =>
+      match sig.untracked() {
+        Some(target_id) if self.alive_id(target_id) =>
+        if self.in_physical_subtree(target_id.at, parked_at) {
+          broken.push(u)
+        } else if visited.get(target_id.at) is Option::None {
+          stack.push(target_id.at)
         }
+        _ => ()
       }
-      Option::None => ()
+      _ => ()
     }
   }
+  broken
+}
+
+fn Tree::track_parent_of(self : Tree, at : Int, gen : Int) -> Unit {
+  if at <= 0 || signals::active_sub() is Option::None {
+    return
+  }
+  let sig = match self.parent_revs.get(at) {
+    Some((entry_gen, s)) if entry_gen == gen => s
+    _ => {
+      let s = signals::signal(0)
+      self.parent_revs.set(at, (gen, s))
+      s
+    }
+  }
+  let _ = sig.get()
+}
+
+fn Tree::bump_parent_rev(self : Tree, at : Int, gen : Int) -> Unit {
+  if self.parent_revs.is_empty() {
+    return
+  }
+  match self.parent_revs.get(at) {
+    Some((entry_gen, s)) if entry_gen == gen => s.set(s.untracked() + 1)
+    Some(_) => self.parent_revs.remove(at)
+    Option::None => ()
+  }
+}
+
+fn Tree::reset_context_origin_at(self : Tree, at : Int) -> Unit {
+  guard at >= 0 && at < self.nodes.length() && self.nodes[at].live else {
+    self.drop_context_origin_at(at)
+    return
+  }
+  let gen = self.nodes[at].gen
+  match self.context_origins.get(at) {
+    Some((entry_gen, sig, disarm)) if entry_gen == gen => {
+      (disarm.v)()
+      disarm.v = fn() { () }
+      sig.set(Option::None)
+    }
+    Some(_) => self.drop_context_origin_at(at)
+    Option::None => ()
+  }
+}
+
+/// Apply collected cyclic-origin resets and physical-parent notification AFTER `View::take_in`
+/// has made `m.parent` and `n.kids` mutually coherent.
+fn Tree::finish_take_in_context_origins(self : Tree, broken : Array[Int], v_at : Int, v_gen : Int) -> Unit {
+  let has_rev = !self.parent_revs.is_empty() && self.parent_revs.get(v_at) is Some(_)
+  if broken.is_empty() && !has_rev {
+    return
+  }
+  signals::batch(fn() {
+    for src_at in broken {
+      self.reset_context_origin_at(src_at)
+    }
+    if has_rev {
+      self.bump_parent_rev(v_at, v_gen)
+    }
+  })
 }
 
 fn View::prepare_context_origin(self : View) -> Unit {
@@ -761,7 +862,8 @@ pub fn View::clear_context_origin(self : View) -> Unit {
 }
 
 /// Logical parent for `ui::Context[T]` resolution: follows `View::inherit_context_from` (reactive when linked)
-/// when the linked anchor is still alive, otherwise falls back to the physical `View::parent()`.
+/// when the linked anchor is still alive, otherwise tracks physical parent changes (`View::park`/`View::take_in`)
+/// for active reactive observers and returns `View::parent()`.
 pub fn View::context_parent(self : View) -> Option[View] {
   guard self.alive() else { return Option::None }
   if !self.tree.context_origins.is_empty() {
@@ -775,6 +877,7 @@ pub fn View::context_parent(self : View) -> Option[View] {
       _ => ()
     }
   }
+  self.tree.track_parent_of(self.at, self.gen)
   self.parent()
 }
 

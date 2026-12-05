@@ -565,3 +565,74 @@ test "context: deep physical trees (>4096 levels) retain root provider" {
   t.dispose()
   ctx_assert_counts(ctx.debug_counts(), 0, 0, "deep tree cleanup")
 }
+
+test "context: portal tracks kept branch across pick_kept park/restore (both orders) with 0 unrelated portal wakeups" {
+  let ctx : Context[String] = Context::new(fn() { "default" }, same=fn(a, b) { a == b })
+  let which = signals::signal(0)
+  let anchors : Array[view::View] = []
+  let seen_a : mbt_compat::Ref[String] = mbt_compat::ref_new("")
+  let seen_b : mbt_compat::Ref[String] = mbt_compat::ref_new("")
+  let unrelated_evals : mbt_compat::Ref[Int] = mbt_compat::ref_new(0)
+
+  let t = view::Tree::new(fn(_) { () }, time=fn() { 0.0 })
+  let root = t.root()
+  ctx.provide_is(root, "root")
+  root.pick_kept(
+    fn() { which.get() },
+    fn(branch, _key) { anchors.push(branch) },
+    keeps=true,
+    at_once=true,
+  )
+  let unrelated_anchor = root.box(fn(u) { ctx.provide_is(u, "other") })
+  let _ = root.box(fn(up) {
+    let _ = up.inherit_context_from(unrelated_anchor)
+    let _ = up.ground(view::Live::By(fn() {
+      unrelated_evals.v = unrelated_evals.v + 1
+      let _ = ctx.get(up)
+      rgba(0, 0, 0, 255)
+    }))
+  })
+
+  // Portal A bound while anchors[0] is live -> parks -> restores.
+  let portal_a = root.box(fn(p) {
+    let _ = p.inherit_context_from(anchors[0])
+    let _ = p.ground(view::Live::By(fn() {
+      seen_a.v = ctx.get(p)
+      rgba(0, 0, 0, 255)
+    }))
+  })
+  let _ = t.frame(200.0, 100.0)
+  ctx_assert_str(seen_a.v, "root", "portal A before park")
+  let unrelated_before = unrelated_evals.v
+
+  // Park anchors[0] by switching to branch 1.
+  which.set(1)
+  let _ = t.frame(200.0, 100.0)
+  ctx_assert_str(seen_a.v, ctx.untracked(portal_a), "portal A tracked vs snapshot after park")
+  ctx_assert_str(seen_a.v, "default", "portal A falls back to default while anchor is parked")
+  ctx_assert_int(unrelated_evals.v, unrelated_before, "parking anchors[0] must wake 0 unrelated portals")
+
+  // Portal B bound while anchors[0] is ALREADY parked -> restores.
+  let portal_b = root.box(fn(p) {
+    let _ = p.inherit_context_from(anchors[0])
+    let _ = p.ground(view::Live::By(fn() {
+      seen_b.v = ctx.get(p)
+      rgba(0, 0, 0, 255)
+    }))
+  })
+  let _ = t.frame(200.0, 100.0)
+  ctx_assert_str(seen_b.v, ctx.untracked(portal_b), "portal B initial parked snapshot")
+  ctx_assert_str(seen_b.v, "default", "portal B starts at default while anchor is parked")
+
+  // Restore anchors[0] by switching back to branch 0.
+  which.set(0)
+  let _ = t.frame(200.0, 100.0)
+  ctx_assert_str(seen_a.v, ctx.untracked(portal_a), "portal A tracked vs snapshot after restore")
+  ctx_assert_str(seen_a.v, "root", "portal A restores root after take_in")
+  ctx_assert_str(seen_b.v, ctx.untracked(portal_b), "portal B tracked vs snapshot after restore")
+  ctx_assert_str(seen_b.v, "root", "portal B restores root after take_in")
+  ctx_assert_int(unrelated_evals.v, unrelated_before, "restoring anchors[0] must wake 0 unrelated portals")
+
+  t.dispose()
+  ctx_assert_counts(ctx.debug_counts(), 0, 0, "pick_kept portal cleanup")
+}

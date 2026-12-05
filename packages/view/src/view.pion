@@ -653,10 +653,11 @@ pub struct Tree {
   scrolled_ats : Array[NodeId]
   mut drawn_revs : Int
   priv mut places_rev : Int
-  // INVAR-EXT: per-slot reactive order/park revisions, parked child -> source slot map, & portal context origins.
+  // INVAR-EXT: per-slot reactive order/park revisions, parked child -> source slot map, portal context origins, & per-node physical-parent revisions.
   priv slot_order_revs : mbt_compat::OrderedMap[Int, signals::Signal[Int]]
   priv parked_slots : mbt_compat::OrderedMap[Int, Int]
   priv context_origins : mbt_compat::OrderedMap[Int, (Int, signals::Signal[Option[NodeId]], mbt_compat::Ref[() -> Unit])]
+  priv parent_revs : mbt_compat::OrderedMap[Int, (Int, signals::Signal[Int])]
   mut said_revs : Int
   mut said_seen : Int
   mut said_modal : (Int, Int, Int, Int)
@@ -1052,6 +1053,7 @@ pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, D
     slot_order_revs: mbt_compat::ordered_map_new(),
     parked_slots: mbt_compat::ordered_map_new(),
     context_origins: mbt_compat::ordered_map_new(),
+    parent_revs: mbt_compat::ordered_map_new(),
     said_revs: 1,
     said_seen: 0,
     said_modal: (-3, -3, -3, -3),
@@ -2187,10 +2189,11 @@ pub fn Tree::dispose(self : Tree) -> Unit {
   self.untracked_read_log_clear()
   self.hold_log_clear()
   self.drawn_marks.clear()
-  // INVAR-EXT: clear per-slot order revision, parked-slot, portal context-origin, and focus-within chain tables on dispose.
+  // INVAR-EXT: clear per-slot order revision, parked-slot, portal context-origin, parent-rev, and focus-within chain tables on dispose.
   self.slot_order_revs.clear()
   self.parked_slots.clear()
   self.context_origins.clear()
+  self.parent_revs.clear()
   self.focus_within_chain.clear()
   self.has_focus_within_readers = false
   self.looks_due.clear()
@@ -10173,9 +10176,10 @@ fn Tree::let_go_at(self : Tree, at : Int, gen : Int) -> Unit {
     self.hits_bump()
   }
   n.parent = -1
-  // INVAR-EXT: drop per-slot order revision / parked-slot / portal context-origin entries for disposed nodes.
+  // INVAR-EXT: drop per-slot order revision / parked-slot / portal context-origin / parent-rev entries for disposed nodes.
   self.parked_slots.remove(at)
   self.drop_context_origin_at(at)
+  self.parent_revs.remove(at)
   if n.slot {
     self.slot_order_revs.remove(at)
   }
@@ -10546,9 +10550,10 @@ fn Tree::retire_parked_at(self : Tree, at : Int, gen : Int) -> Unit {
     n.input.transitions_only = false
     n.input.behind = false
   }
-  // INVAR-EXT: clear quiet_cycles & portal context-origin side-table entries on retire_parked_at
+  // INVAR-EXT: clear quiet_cycles, portal context-origin, & parent-rev side-table entries on retire_parked_at
   self.quiet_cycles_clear_node(at)
   self.drop_context_origin_at(at)
+  self.parent_revs.remove(at)
   if n.input.default_press {
     self.defaults_set -= 1
   }
@@ -10953,9 +10958,10 @@ fn View::park(self : View, v : View, rest? : Bool) -> () -> Unit {
   }
   m.parent = -1
   self.tree.reparent_invalidate()
-  // INVAR-EXT: record parking source slot and notify scoped slot-order readers.
+  // INVAR-EXT: record parking source slot and notify scoped slot-order & physical-parent readers.
   self.tree.parked_slots.set(v.at, self.at)
   self.tree.bump_slot_order_rev(self.at)
+  self.tree.bump_parent_rev(v.at, v.gen)
   self.tree.marked_up(self.at, true, true, false, false, true)
   self.tree.order_marked_in(self.at)
   self.tree.said_marked(self.at, holds=true)
@@ -11422,12 +11428,12 @@ fn Tree::wake_subtree_preorder(self : Tree, book : RestBook, at : Int, parent_co
 /// in its place there.
 fn View::take_in(self : View, v : View) -> Unit {
   guard self.live() is Some(n) && v.live() is Some(m) && m.parent < 0 else { return }
+  // INVAR-EXT: find any portal context-origin links reachable from `self` into `v`'s parked subtree before mutating `parent` (O(depth) fast path).
+  let cyclic_origins = self.tree.collect_cyclic_context_origins(self.at, v.at)
   m.parent = self.at
   self.tree.reparent_invalidate()
-  // INVAR-EXT: break any portal context-origin link made cyclic by physical reparenting.
-  self.tree.prune_cyclic_context_origins()
   n.kids_mut().push(v.at)
-  // INVAR-EXT: clear parked source slot and notify both source (on cross-slot transfer) and destination slots.
+  // INVAR-EXT: clear parked source slot and notify both source (on cross-slot transfer) and destination slots, plus coherent context-parent/origin updates.
   let old_slot = self.tree.parked_slots.get(v.at)
   self.tree.parked_slots.remove(v.at)
   match old_slot {
@@ -11435,6 +11441,7 @@ fn View::take_in(self : View, v : View) -> Unit {
     _ => ()
   }
   self.tree.bump_slot_order_rev(self.at)
+  self.tree.finish_take_in_context_origins(cyclic_origins, v.at, v.gen)
   if m.inputs_in != 0 {
     self.tree.inputs_count(self.at, m.inputs_in)
   }
