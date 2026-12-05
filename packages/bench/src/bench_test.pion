@@ -88,3 +88,85 @@ test "bench: large single-line CJK O(1) grapheme stepping" {
   let elapsed_ms = now_ms() - t0
   debug_assert(elapsed_ms >= 0.0 && elapsed_ms < 50.0, "expected O(1) grapheme stepping < 50.0 ms, got " + elapsed_ms.to_string() + " ms")
 }
+
+test "bench: hardware counters are -1 when unavailable, monotonic and positive when available" {
+  let ok = hw_counters_ok()
+  let i0 = hw_instructions()
+  let c0 = hw_cycles()
+  let (ri0, rc0) = hw_read()
+  let mut spin : Int64 = 0L
+  for k in 0..<20000 {
+    spin = mix_hash(spin, k.to_int64())
+  }
+  let i1 = hw_instructions()
+  let c1 = hw_cycles()
+  let (ri1, rc1) = hw_read()
+  debug_assert(spin != 1L, "keep spin alive")
+  debug_assert(hw_counters_ok() == ok, "availability is probed once per process")
+  if ok {
+    debug_assert(i0 > 0L && c0 > 0L && ri0 > 0L && rc0 > 0L, "available counters must be positive")
+    debug_assert(i1 > i0 && c1 > c0, "instructions/cycles must advance across work")
+    debug_assert(ri1 > ri0 && rc1 > rc0, "paired hw_read must advance across work")
+  } else {
+    debug_assert(i0 == -1L && c0 == -1L && i1 == -1L && c1 == -1L, "unavailable counters must read -1L, never 0")
+    debug_assert(ri0 == -1L && rc0 == -1L && ri1 == -1L && rc1 == -1L, "unavailable hw_read must be (-1L, -1L)")
+  }
+  let hw = hw_sampler()
+  hw.begin()
+  let mut spin2 : Int64 = 1L
+  for k in 0..<5000 {
+    spin2 = mix_hash(spin2, k.to_int64())
+  }
+  hw.end()
+  debug_assert(spin2 != 0L, "keep spin2 alive")
+  let cs = hw.with_counters([counter_int("rows", 1)])
+  if ok {
+    debug_assert(cs.length() == 3, "sampler must add p50_hw_instructions/p50_hw_cycles")
+    debug_assert(cs[1].key == "p50_hw_instructions" && cs[2].key == "p50_hw_cycles", "counter keys")
+    debug_assert(cs[1].val_json != "0" && cs[2].val_json != "0", "measured deltas are positive")
+  } else {
+    debug_assert(cs.length() == 1, "unavailable sampler must add no counters, got " + cs.length().to_string())
+  }
+}
+
+test "bench: hw_counters never fakes 0 and p50 picks the median" {
+  debug_assert(hw_counters([], []).length() == 0, "no samples -> no counters")
+  debug_assert(hw_counters([0L, 0L], [0L, 0L]).length() == 0, "zero deltas -> no counters")
+  debug_assert(hw_counters([-1L], [5L]).length() == 0, "missing instructions -> no counters")
+  debug_assert(p50_positive_i64([30L, 10L, 20L]) == 20L, "p50 of 10/20/30 is 20")
+  debug_assert(p50_positive_i64([0L, -1L]) == -1L, "no positive samples -> -1L")
+  let cs = hw_counters([300L, 100L, 200L], [900L, 300L, 600L])
+  debug_assert(cs.length() == 2, "two counters")
+  debug_assert(cs[0].key == "p50_hw_instructions" && cs[0].val_json == "200", "inst p50 = 200, got " + cs[0].val_json)
+  debug_assert(cs[1].key == "p50_hw_cycles" && cs[1].val_json == "600", "cyc p50 = 600, got " + cs[1].val_json)
+}
+
+test "bench: format_cpu_json/table with and without hardware counters" {
+  let plain = summarize_samples("plain_bench", [1.0, 2.0, 3.0], 7L, [counter_int("rows", 3)])
+  let with_hw = summarize_samples(
+    "hw_bench",
+    [1.0, 2.0, 3.0],
+    9L,
+    [counter_int("rows", 3)].copy(),
+  )
+  for c in hw_counters([1200L, 1000L, 1100L], [2400L, 2000L, 2200L]) {
+    with_hw.counters.push(c)
+  }
+
+  let j0 = format_cpu_json([plain], 1024L)
+  debug_assert(!ui::str_contains(j0, "hw_"), "no hw keys without counters: " + j0)
+  debug_assert(ui::str_contains(j0, "\"counters\": {\"rows\": 3}"), "plain counters object: " + j0)
+  let t0 = format_cpu_table([plain], 1024L)
+  debug_assert(!ui::str_contains(t0, "P50(inst)"), "no inst column without counters")
+
+  let j1 = format_cpu_json([plain, with_hw], 1024L)
+  debug_assert(
+    ui::str_contains(j1, "\"counters\": {\"rows\": 3, \"p50_hw_instructions\": 1100, \"p50_hw_cycles\": 2200}"),
+    "hw counters serialized: " + j1,
+  )
+  debug_assert(!ui::str_contains(j1, "\"p50_hw_instructions\": 0"), "never a fake 0")
+  let t1 = format_cpu_table([plain, with_hw], 1024L)
+  debug_assert(ui::str_contains(t1, "P50(inst)"), "inst column when available")
+  debug_assert(ui::str_contains(t1, "           1100  9"), "inst value right-aligned before checksum: " + t1)
+  debug_assert(ui::str_contains(t1, "              -  7"), "missing inst shown as '-': " + t1)
+}

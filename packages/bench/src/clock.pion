@@ -10,3 +10,37 @@ pub fn now_ms() -> Double {
 pub fn rss_peak_kb() -> Int64 {
   c_bench_rss_kb()
 }
+
+// Zero-privilege hardware instruction / cycle counters (macOS proc_pid_rusage,
+// Linux perf_event_open). Unavailable counters (no PMU, VM, perf_event_paranoid,
+// Windows, ...) read as -1L; they are never reported as 0.
+extern "C" fn c_bench_hw_ok() -> Int = "invar_bench_hw_ok"
+extern "C" fn c_bench_hw_sample() -> Int = "invar_bench_hw_sample"
+extern "C" fn c_bench_hw_last_instructions() -> Int64 = "invar_bench_hw_last_instructions"
+extern "C" fn c_bench_hw_last_cycles() -> Int64 = "invar_bench_hw_last_cycles"
+extern "C" fn c_bench_hw_instructions() -> Int64 = "invar_bench_hw_instructions"
+extern "C" fn c_bench_hw_cycles() -> Int64 = "invar_bench_hw_cycles"
+
+/// True when user-space retired-instruction and cycle counters are readable in this process.
+pub fn hw_counters_ok() -> Bool {
+  c_bench_hw_ok() != 0
+}
+
+/// Retired user-space instructions of this process so far, or -1L when unavailable.
+pub fn hw_instructions() -> Int64 {
+  c_bench_hw_instructions()
+}
+
+/// User-space CPU cycles of this process so far, or -1L when unavailable.
+pub fn hw_cycles() -> Int64 {
+  c_bench_hw_cycles()
+}
+
+/// Reads instructions and cycles together (one read); `(-1L, -1L)` when unavailable.
+pub fn hw_read() -> (Int64, Int64) {
+  if c_bench_hw_sample() != 0 {
+    (c_bench_hw_last_instructions(), c_bench_hw_last_cycles())
+  } else {
+    (-1L, -1L)
+  }
+}

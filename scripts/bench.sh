@@ -203,17 +203,39 @@ if out_file:
         json.dump(report, f, indent=2)
         f.write("\n")
 
+def hw_counter(r, key):
+    # Hardware counters are present only when really measured (never a fake 0);
+    # older reports have no such keys.
+    v = (r.get("counters") or {}).get(key)
+    return v if isinstance(v, int) and v > 0 else None
+
+def hw_inst(r):
+    return hw_counter(r, "p50_hw_instructions")
+
+def hw_cyc(r):
+    return hw_counter(r, "p50_hw_cycles")
+
 print(f"\n### Invar Benchmark Summary (`{git_sha}` · {os_name}/{arch_name} · {cpu_model})\n")
 
 cpu = report.get("cpu")
 if cpu and cpu.get("results"):
     print(f"#### Layer-1 CPU Suite (Peak RSS: `{cpu.get('rss_peak_kb', 0):,} KB`)\n")
-    print("| Benchmark | Iters | P50 (ms) | P95 (ms) | P99 (ms) | Mean (ms) | Ops/s | Checksum |")
-    print("|---|---:|---:|---:|---:|---:|---:|---:|")
+    show_inst = any(hw_inst(r) is not None for r in cpu["results"])
+    if show_inst:
+        print("| Benchmark | Iters | P50 (ms) | P95 (ms) | P99 (ms) | Mean (ms) | Ops/s | P50 inst | P50 cycles | Checksum |")
+        print("|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|")
+    else:
+        print("| Benchmark | Iters | P50 (ms) | P95 (ms) | P99 (ms) | Mean (ms) | Ops/s | Checksum |")
+        print("|---|---:|---:|---:|---:|---:|---:|---:|")
     for r in cpu["results"]:
+        hw_cols = ""
+        if show_inst:
+            hi, hc = hw_inst(r), hw_cyc(r)
+            hw_cols = f" {hi:,} |" if hi is not None else " n/a |"
+            hw_cols += f" {hc:,} |" if hc is not None else " n/a |"
         print(
             f"| `{r['name']}` | {r['iters']} | {r['p50_ms']:.3f} | {r['p95_ms']:.3f} | "
-            f"{r['p99_ms']:.3f} | {r['mean_ms']:.3f} | {r['ops_per_sec']:.1f} | `{r['checksum']}` |"
+            f"{r['p99_ms']:.3f} | {r['mean_ms']:.3f} | {r['ops_per_sec']:.1f} |{hw_cols} `{r['checksum']}` |"
         )
     print()
 
@@ -272,6 +294,23 @@ if cmp_file and os.path.isfile(cmp_file):
         n_gpu = {r["name"]: r["frame_ms"]["p50"] for r in gpu.get("results", [])}
         emit_cmp("gpu", b_gpu, n_gpu)
     print()
+
+    # Retired instructions are far less noisy than wall-clock: compare them whenever
+    # both reports measured them for the same benchmark.
+    if cpu and base.get("cpu"):
+        b_inst = {r["name"]: hw_inst(r) for r in base["cpu"].get("results", [])}
+        rows = []
+        for r in cpu.get("results", []):
+            bi, ni = b_inst.get(r["name"]), hw_inst(r)
+            if bi is not None and ni is not None:
+                rows.append((r["name"], bi, ni, (ni - bi) * 100.0 / bi))
+        if rows:
+            print("| Suite | Benchmark | Base P50 inst | Now P50 inst | Delta (%) | Status |")
+            print("|---|---|---:|---:|---:|---|")
+            for name, bi, ni, delta in rows:
+                status = "MORE" if delta > 2.0 else ("FEWER" if delta < -2.0 else "OK")
+                print(f"| cpu | `{name}` | {bi:,} | {ni:,} | {delta:+.2f}% | **{status}** |")
+            print()
 
 if out_file:
     print(f"Saved JSON report to `{out_file}`")
