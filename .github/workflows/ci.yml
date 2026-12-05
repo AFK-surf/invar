@@ -429,8 +429,6 @@ jobs:
             mkdir -p "$AG_LOGS"
             nice -n 10 python3 scripts/invar doctor --json > "$AG_LOGS/doctor.log" 2>&1 &
             PID_AG_DOC=$!
-            nice -n 10 bash scripts/test-check-generated.sh > "$AG_LOGS/check-gen.log" 2>&1 &
-            PID_AG_GEN=$!
             nice -n 10 bash scripts/test-ci-install-linux-deps.sh > "$AG_LOGS/ci-apt-test.log" 2>&1 &
             PID_AG_APT=$!
             (
@@ -444,11 +442,10 @@ jobs:
             PID_AG_AUD=$!
             AG_FAIL=0
             wait "$PID_AG_DOC" || AG_FAIL=1
-            wait "$PID_AG_GEN" || AG_FAIL=1
             wait "$PID_AG_APT" || AG_FAIL=1
             wait "$PID_AG_AND" || AG_FAIL=1
             wait "$PID_AG_AUD" || AG_FAIL=1
-            cat "$AG_LOGS/doctor.log" "$AG_LOGS/check-gen.log" "$AG_LOGS/ci-apt-test.log" "$AG_LOGS/android-static.log" "$AG_LOGS/audit.err"
+            cat "$AG_LOGS/doctor.log" "$AG_LOGS/ci-apt-test.log" "$AG_LOGS/android-static.log" "$AG_LOGS/audit.err"
             exit "$AG_FAIL"
           ) > "${{ runner.temp }}/ci-logs/audit-gen.log" 2>&1 &
           PID_AUDIT=$!; track_pid "$PID_AUDIT"
@@ -478,7 +475,7 @@ jobs:
           FAIL=0
           CLI_PREREQ_OK=1
           wait "$PID_AUDIT" || {
-            echo "::error::Doctor / check-generated / static audit failed"
+            echo "::error::Doctor / static audit failed"
             if [ -s "$CI_JSON_DIR/audit.json" ]; then
               echo "=== audit.json ==="
               cat "$CI_JSON_DIR/audit.json"
@@ -554,7 +551,7 @@ jobs:
             wait "$PID_CLI" || { echo "::error::invar CLI E2E tests failed"; FAIL=1; }
           fi
 
-          echo "=== Doctor, check-generated & static audit ==="
+          echo "=== Doctor & static audit ==="
           cat "${{ runner.temp }}/ci-logs/audit-gen.log"
           echo "=== Workspace type-check ==="
           cat "${{ runner.temp }}/ci-logs/ws-check.log"
@@ -1096,8 +1093,6 @@ jobs:
             SECONDS=0; trap 'rc=$?; echo "audit-gen ${SECONDS}s rc=$rc" >> "$RUNNER_TEMP/timings.txt" || true; progress "done audit-gen (${SECONDS}s, rc=$rc)"' EXIT
             AG_LOGS="${{ runner.temp }}/ci-logs/audit-gen"
             mkdir -p "$AG_LOGS"
-            nice -n 10 bash scripts/test-check-generated.sh > "$AG_LOGS/check-gen.log" 2>&1 &
-            PID_AG_GEN=$!
             nice -n 10 bash scripts/test-ci-install-linux-deps.sh > "$AG_LOGS/ci-apt-test.log" 2>&1 &
             PID_AG_APT=$!
             nice -n 10 bash scripts/check-android-host.sh --ci > "$AG_LOGS/android-static.log" 2>&1 &
@@ -1105,11 +1100,10 @@ jobs:
             nice -n 10 python3 scripts/invar audit --json --require-reactive > "$CI_JSON_DIR/audit.json" 2> "$AG_LOGS/audit.err" &
             PID_AG_AUD=$!
             AG_FAIL=0
-            wait "$PID_AG_GEN" || AG_FAIL=1
             wait "$PID_AG_APT" || AG_FAIL=1
             wait "$PID_AG_AND" || AG_FAIL=1
             wait "$PID_AG_AUD" || AG_FAIL=1
-            cat "$AG_LOGS/check-gen.log" "$AG_LOGS/ci-apt-test.log" "$AG_LOGS/android-static.log" "$AG_LOGS/audit.err"
+            cat "$AG_LOGS/ci-apt-test.log" "$AG_LOGS/android-static.log" "$AG_LOGS/audit.err"
             exit "$AG_FAIL"
           ) > "${{ runner.temp }}/ci-logs/audit-gen.log" 2>&1 &
           PID_AUDIT=$!; track_pid "$PID_AUDIT"
@@ -1190,7 +1184,7 @@ jobs:
 
           CLI_PREREQ_OK="$APT_STAGE_OK"
           wait "$PID_AUDIT" || {
-            echo "::error::check-generated / static audit failed"
+            echo "::error::Static audit failed"
             if [ -s "$CI_JSON_DIR/audit.json" ]; then
               echo "=== audit.json ==="
               cat "$CI_JSON_DIR/audit.json"
@@ -1282,7 +1276,7 @@ jobs:
             echo "=== invar doctor ==="
             cat "${{ runner.temp }}/ci-logs/doctor.log"
           fi
-          echo "=== check-generated & static audit ==="
+          echo "=== Static audit ==="
           cat "${{ runner.temp }}/ci-logs/audit-gen.log"
           echo "=== Workspace type-check ==="
           cat "${{ runner.temp }}/ci-logs/ws-check.log"

@@ -1,4 +1,4 @@
-// INVAR-EXT: What a mouse moving over a 3,000-row dashboard (~39k nodes) costs to find whether it is over words picked
+// What a mouse moving over a 3,000-row dashboard (~39k nodes) costs to find whether it is over words picked
 // with the pointer (tree_words_under, zz_invar_words_scopes.pion), against the walk of every node it replaced: with no
 // row picked, a few, and every one.
 

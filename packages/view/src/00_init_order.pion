@@ -9,14 +9,14 @@ import "signals"
 let answering_depth : mbt_compat::Ref[Int] = mbt_compat::ref_new(0)
 
 // origin: answering.mbt:18:1:49:49
-// INVAR-EXT: wrap in Ref so inner Array stays thread-local and push never freezes Tree
+// wrap in Ref so inner Array stays thread-local and push never freezes Tree
 let answer_marked : mbt_compat::Ref[Array[(Tree, () -> Unit)]] = mbt_compat::ref_new([])
 
 // origin: answering.mbt:24:1:29:41
 let cause_open : mbt_compat::Ref[Int] = mbt_compat::ref_new(0)
 
 // origin: answering.mbt:28:1:45:57
-// INVAR-EXT: key by Tree.phys_id instead of Tree reference so module global never freezes Tree
+// key by Tree.phys_id instead of Tree reference so module global never freezes Tree
 let answer_held : mbt_compat::Ref[Array[(Int, Int)]] = mbt_compat::ref_new([])
 
 // origin: answering.mbt:63:1:28:40
@@ -43,18 +43,18 @@ pub let silent_hold_ms : Double = 150.0
 pub let long_hold_ms : Double = 500.0
 
 // origin: bounded_hold.mbt:59:1:42:42
-// INVAR-EXT: wrap in Ref so inner Array stays thread-local and push never freezes View/Tree
+// wrap in Ref so inner Array stays thread-local and push never freezes View/Tree
 let hold_gates : mbt_compat::Ref[Array[HoldCollection]] = mbt_compat::ref_new([])
 
 // origin: bounded_hold.mbt:448:1:26:26
 let hold_log_max : Int = 256
 
 // origin: bounded_hold.mbt:461:1:34:34
-// INVAR-EXT: wrap in Ref so inner Array stays thread-local and push never freezes entries
+// wrap in Ref so inner Array stays thread-local and push never freezes entries
 let hold_logs : mbt_compat::Ref[Array[HoldLog]] = mbt_compat::ref_new([])
 
 // origin: buttons.mbt:74:1:49:49
-// INVAR-EXT: wrap in Ref so inner Array and TreeButtonsAux.on_buttons stay thread-local (callbacks capturing View/Tree never freeze Tree)
+// wrap in Ref so inner Array and TreeButtonsAux.on_buttons stay thread-local (callbacks capturing View/Tree never freeze Tree)
 let tree_buttons_auxs : mbt_compat::Ref[Array[TreeButtonsAux]] = mbt_compat::ref_new([])
 
 // origin: buttons.mbt:78:1:48:67
@@ -83,7 +83,7 @@ pub let focus_space : Int = 2
 let grows_step : Double = 0.01
 
 // origin: inputs_aux.mbt:13:1:56:68
-// INVAR-EXT: key by Tree.phys_id instead of Tree reference so module global never freezes Tree
+// key by Tree.phys_id instead of Tree reference so module global never freezes Tree
 let tree_inputs_auxs : mbt_compat::Ref[Array[(Int, InputsAux)]] = mbt_compat::ref_new([])
 
 // origin: inputs_aux.mbt:17:1:49:68
@@ -175,7 +175,7 @@ let est_row_acc : mbt_compat::Ref[Double] = mbt_compat::ref_new(0.0)
 let est_row_count : mbt_compat::Ref[Int] = mbt_compat::ref_new(0)
 
 // origin: press_delay.mbt:22:1:63:75
-// INVAR-EXT: key by Tree.phys_id instead of Tree reference so module global never freezes Tree
+// key by Tree.phys_id instead of Tree reference so module global never freezes Tree
 let tree_press_delays : mbt_compat::Ref[Array[(Int, PressDelayState)]] = mbt_compat::ref_new([])
 
 // origin: press_delay.mbt:26:1:56:75
@@ -254,7 +254,7 @@ let scroll_bindings : Array[Binding] = {
 }
 
 // origin: shared.mbt:3146:1:47:47
-// INVAR-EXT: wrap in Ref so inner Array and TreeMotionAux.flip_rows stay thread-local (callbacks capturing View/Tree never freeze Tree)
+// wrap in Ref so inner Array and TreeMotionAux.flip_rows stay thread-local (callbacks capturing View/Tree never freeze Tree)
 let tree_motion_auxs : mbt_compat::Ref[Array[TreeMotionAux]] = mbt_compat::ref_new([])
 
 // origin: shared.mbt:3150:1:46:65
@@ -278,7 +278,7 @@ let transition_scopes : Array[Int] = []
 // origin: transition.mbt:25:1:41:53
 let transition_held : mbt_compat::Ref[Array[Int]] = mbt_compat::ref_new([])
 
-// INVAR-EXT: Perf-92 shared (at, gen) scratch stacks for handle-free Tree::let_go_at / Tree::retire_parked_at subtree
+// Perf-92 shared (at, gen) scratch stacks for handle-free Tree::let_go_at / Tree::retire_parked_at subtree
 // teardown (each frame pushes its kids above `base` and truncates back, so nested teardowns never allocate a View per
 // child)
 let life_notice_kids : Array[Int] = []
@@ -293,18 +293,18 @@ pub let double_press_ms : Double = 500.0
 pub let double_press_slop : Double = 4.0
 
 // origin: untracked_read.mbt:6:1:43:62
-// INVAR-EXT: store (tree_id, at, gen, made, made_for, has_source) instead of Tree reference to avoid freezing Tree on box construction
+// store (tree_id, at, gen, made, made_for, has_source) instead of Tree reference to avoid freezing Tree on box construction
 let making_box : mbt_compat::Ref[Option[(Int, Int, Int, String, String, Bool)]] = mbt_compat::ref_new(Option::None)
 
 // origin: untracked_read.mbt:10:1:44:63
-// INVAR-EXT: store (tree_id, at, gen) instead of Tree reference to avoid freezing Tree on view construction
+// store (tree_id, at, gen) instead of Tree reference to avoid freezing Tree on view construction
 let making_view : mbt_compat::Ref[Option[(Int, Int, Int)]] = mbt_compat::ref_new(Option::None)
 
 // origin: untracked_read.mbt:25:1:53:53
-// INVAR-EXT: wrap in Ref so inner Array stays thread-local
+// wrap in Ref so inner Array stays thread-local
 let untracked_read_logs : mbt_compat::Ref[Array[UntrackedReadLog]] = mbt_compat::ref_new([])
 
-// INVAR-EXT: pending boundary faults queued by untracked_box_read and flushed on make_with_read_diagnostics exit (Ref-wrapped)
+// pending boundary faults queued by untracked_box_read and flushed on make_with_read_diagnostics exit (Ref-wrapped)
 let making_box_boundary_faults : mbt_compat::Ref[Array[(Int, NodeId, String)]] = mbt_compat::ref_new([])
 
 // origin: untracked_read.mbt:29:1:46:65
@@ -340,7 +340,7 @@ let waits_gone : (Bool) -> Unit = fn(_) { }
 let due_gone : Due = .Leaves(NodeId::{ at: -1, gen: -1 }, -1)
 
 // origin: view.mbt:2668:1:72:103
-// INVAR-EXT: key by Tree.phys_id instead of Tree reference so module global never freezes Tree
+// key by Tree.phys_id instead of Tree reference so module global never freezes Tree
 let tree_cycle_readers : mbt_compat::Ref[Array[(Int, mbt_compat::OrderedMap[Int, (Int, Double)])]] = mbt_compat::ref_new([])
 
 // origin: view.mbt:2672:1:66:104
@@ -376,7 +376,7 @@ let shadows_out : mbt_compat::OrderedMap[NodeId, Bool] = mbt_compat::ordered_map
 // origin: view.mbt:6326:1:51:70
 let cuts_across : mbt_compat::OrderedMap[NodeId, (Double, Double)] = mbt_compat::ordered_map_new()
 
-// INVAR-EXT: rounded-rect exclusion clipping side table (View::clip_out)
+// rounded-rect exclusion clipping side table (View::clip_out)
 let clip_outs : mbt_compat::OrderedMap[NodeId, (Double, Double, Double, Double, Double)] = mbt_compat::ordered_map_new()
 
 // origin: view.mbt:6329:1:58:77
@@ -395,7 +395,7 @@ pub let wheel_last : WheelLast = WheelLast::{ found_at: -1, found_gen: 0, took_a
 let drag_still : DragSpeed = DragSpeed::{ across: Option::None, down: Option::None }
 
 // origin: view.mbt:10315:1:54:66
-// INVAR-EXT: key by Tree.phys_id instead of Tree reference so module global never freezes Tree
+// key by Tree.phys_id instead of Tree reference so module global never freezes Tree
 let tree_rest_books : mbt_compat::Ref[Array[(Int, RestBook)]] = mbt_compat::ref_new([])
 
 // origin: view.mbt:10319:1:47:66
@@ -411,7 +411,7 @@ let active_event_tree : mbt_compat::Ref[Option[Tree]] = mbt_compat::ref_new(Opti
 let advance_same_moment_most : Int = 256
 
 // origin: view.mbt:15230:1:45:45
-// INVAR-EXT: wrap in Ref so inner Array stays thread-local and push never freezes closures capturing Tree
+// wrap in Ref so inner Array stays thread-local and push never freezes closures capturing Tree
 let tree_moment_waits : mbt_compat::Ref[Array[() -> Unit]] = mbt_compat::ref_new([])
 
 // origin: view.mbt:15475:1:30:30

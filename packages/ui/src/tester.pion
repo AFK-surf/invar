@@ -225,7 +225,7 @@ fn reset_globals(keep_glyph_atlas? : Bool) -> Unit {
   outside_takers.clear()
   hostapi::autofill_forget()
   hostapi::op_list_cache_reset()
-  // INVAR-EXT: clear cached host gallery dimensions between test runs.
+  // clear cached host gallery dimensions between test runs.
   hostapi::gallery_dims_clear()
   views_told.clear()
   views_told_changed()

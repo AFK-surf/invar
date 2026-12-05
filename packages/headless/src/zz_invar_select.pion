@@ -1,4 +1,4 @@
-// INVAR-EXT: Unified headless Select / ComboBox / Autocomplete selector:
+// Unified headless Select / ComboBox / Autocomplete selector:
 // Strictly separates `query`, `active_key`, `selected_keys` (single + multi), and `open`;
 // supports closed-state trigger typeahead (with repeated-letter cycling), clear action (never opens popup),
 // virtual focus (`controls` + `active_descendant`), Esc/Tab/IME guard, filter-safe multi-select,

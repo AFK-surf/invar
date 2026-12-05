@@ -1,4 +1,4 @@
-// INVAR-EXT: Secondary-window reactive context isolation (`signals::register_reactive_context`),
+// Secondary-window reactive context isolation (`signals::register_reactive_context`),
 // per-window lifecycle guards, lazy secondary-window tree build/cancellation, and narrow/size helpers.
 
 import "halt"

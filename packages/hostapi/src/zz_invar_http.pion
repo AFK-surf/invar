@@ -1,4 +1,4 @@
-// INVAR-EXT: streaming HTTP requests answered by the host (plain responses and long-lived streams such as
+// streaming HTTP requests answered by the host (plain responses and long-lived streams such as
 // Server-Sent Events), one request per app-chosen id.
 //
 // The app opens a request (`http_open`) and is told what came of it as messages on `http_channel`, posted by the

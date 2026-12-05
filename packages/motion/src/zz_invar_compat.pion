@@ -1,4 +1,4 @@
-// INVAR-EXT: Invar-specific motion overlays and controllers (`Handoff::reset`, `HeroFlight`, `Snap`, `Spec::pos_at`).
+// Invar-specific motion overlays and controllers (`Handoff::reset`, `HeroFlight`, `Snap`, `Spec::pos_at`).
 
 import "dmath"
 import "flex"

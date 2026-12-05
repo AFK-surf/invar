@@ -1058,7 +1058,7 @@ fn SectionWindowHost::sync_chrome(self : SectionWindowHost, room_under : () -> D
       let ch = self.list.box(fn(host) {
         let hs = tree.nodes[host.at].flex.style
         hs.position = flex::PositionType::Absolute
-        // INVAR-EXT: invalidate comes_end_flow cache on position change
+        // invalidate comes_end_flow cache on position change
         tree.comes_invalidate()
         hs.set_inset_left(.Pt(0.0))
         hs.set_inset_right(.Pt(0.0))

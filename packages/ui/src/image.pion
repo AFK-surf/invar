@@ -626,7 +626,7 @@ fn image_want_px(src : String, px : Double) -> Int {
 
 ///|
 fn ImageEntry::poll(self : ImageEntry, now : Double) -> Unit {
-  // INVAR-EXT: do not re-poll pending async images during Tester reference looks rebuild
+  // do not re-poll pending async images during Tester reference looks rebuild
   if looks_ref_pass.v {
     return
   }
@@ -1421,7 +1421,7 @@ fn image_said(src : String) -> ImageSaid {
   match images_said.get(src) {
     Some(s) => s
     Option::None => {
-      // INVAR-EXT: initialize natural size from host gallery metadata when available so the
+      // initialize natural size from host gallery metadata when available so the
       // first thumbnail decode already picks the final FitCover resolution bucket.
       let init_size = match hostapi::gallery_photo_dims(src) {
         Some((w, h)) if w > 0 && h > 0 => Some((w.to_double(), h.to_double()))

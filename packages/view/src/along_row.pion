@@ -62,7 +62,7 @@ fn Tree::along_row_at(self : Tree, at : Int) -> Bool {
 /// Whether node `at` is laid out in its turn along a non-wrapping row with at least one other room-taking sibling
 /// (not absolute, not grown, auto width), walking up through slots and transparent single-child auto-width wrappers:
 /// what can resize horizontally along its row (`View::resizes(across=true)`).
-// INVAR-EXT: horizontal layout resize eligibility along a non-wrapping row with siblings
+// horizontal layout resize eligibility along a non-wrapping row with siblings
 fn Tree::in_row_with_siblings(self : Tree, at : Int) -> Bool {
   let n = self.nodes[at]
   if n.flex.style.position == flex::PositionType::Absolute ||

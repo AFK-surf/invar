@@ -354,7 +354,7 @@ pub fn set_view_app(make : (view::View) -> Unit, around? : (Ctx) -> Unit, theme?
     Option::None =>
     if around is Option::None {
       signals::untracked(fn() {
-        // INVAR-EXT: the host's default refreshes host settings on each read,
+        // the host's default refreshes host settings on each read,
         // while reusing each of this tree's two default themes.
         let light = Theme::light()
         let dark = Theme::dark()
@@ -655,7 +655,7 @@ fn view_forget_inner(clear_hooks : Bool, preserve_primary_build~ : Bool = false)
   let prev_replacing = replacing_app.v
   replacing_app.v = prev_replacing || clear_hooks
   let start_epoch = ui_ctx_epoch.v
-  // INVAR-EXT: the viewport skip's measures let go with the trees they are of (zz_invar_view_skip.pion)
+  // the viewport skip's measures let go with the trees they are of (zz_invar_view_skip.pion)
   view_skip_forget()
   let old_tree = window_zero_tree.v
   window_zero_tree.v = None
@@ -665,7 +665,7 @@ fn view_forget_inner(clear_hooks : Bool, preserve_primary_build~ : Bool = false)
   match old_tree {
     Some(t) => {
       dispose_primary_tree(t)
-      // INVAR-EXT: the nodes lending a scope of picked words let go with their tree, all at once (each let go as its
+      // the nodes lending a scope of picked words let go with their tree, all at once (each let go as its
       // node is, View::owns: this whatever of them were not), and what was counted of walks (zz_invar_words_scopes.pion)
       words_scope_forget_tree(t.phys_id())
     }
@@ -1342,7 +1342,7 @@ fn old_place(tree : view::Tree) -> Unit {
   // and none is drawn off by a column at a moment: placed where they were, nothing told; one the whole window placed
   // again each time, what else the tree draws deciding it)
   let seen = (tree.places_rev(), old_islands.length(), w, h)
-  // INVAR-EXT: key old_place_seen by tree.phys_id instead of Tree reference
+  // key old_place_seen by tree.phys_id instead of Tree reference
   match old_place_seen.v {
     Some((tid, was)) if tid == tree.phys_id && was == seen && !old_whole.v => return
     _ => ()
@@ -1929,7 +1929,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
   let rm_nav_scope = 256
   let rm_blurring = 512
   let rm_perspectiving = 1024
-  // INVAR-EXT: block ride caching while a blur or 3D perspective scope is open so cached rows never capture unbalanced markers/layers.
+  // block ride caching while a blur or 3D perspective scope is open so cached rows never capture unbalanced markers/layers.
   let rm_ride_block = rm_fading | rm_stretching | rm_unveiling | rm_particling | rm_blurring | rm_perspectiving
   let rm_cull_block = rm_stretching | rm_particling | rm_perspectiving
   let rare_open : mbt_compat::Ref[Int] = mbt_compat::ref_new(0)
@@ -2167,7 +2167,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
   }
   let grouping : mbt_compat::Ref[Option[view::NodeId]] = mbt_compat::ref_new(None)
   let offsets = fn(c : view::Content) -> Bool {
-    // INVAR-EXT: what holds a column scrolled by its offset alone moves with the clock: never passed over whole
+    // what holds a column scrolled by its offset alone moves with the clock: never passed over whole
     // (zz_invar_view_skip.pion)
     if view_skip_active.v {
       view_skip_close_to_at(tree, c.id.at, c.id.gen)
@@ -2294,7 +2294,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
     close_down(l.clips0, l.rings0)
     self.list_ride_end()
   }
-  // INVAR-EXT: viewport subtree skip (zz_invar_view_skip.pion): what lies far past its clip, measured and unchanged,
+  // viewport subtree skip (zz_invar_view_skip.pion): what lies far past its clip, measured and unchanged,
   // passed over whole; never while anything flies or is raised out of a list (neither counts a change of what holds
   // it), nor on a frame drawing the rarer scopes whose instances move after they are drawn.
   view_skip_begin(
@@ -2316,7 +2316,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
   // (as the cull: none under what moves instances after they are drawn (stretched, scattered, in perspective), nor
   // under a reveal on its way; a fade, blur or scrim over what emits nothing changes nothing)
   let skip_block = rm_cull_block | rm_unveiling
-  // INVAR-EXT: a measured skip can bypass Content only when the visitor has no draw scopes to close.
+  // a measured skip can bypass Content only when the visitor has no draw scopes to close.
   // Measurements themselves close in paint order before the skipped extent is added to its ancestor.
   let skip_at : Option[(Int, Int, Int, Int, Double, Double, Double, Double, Double, Double) -> Bool] =
     if view_skip_active.v {
@@ -2482,7 +2482,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
     if cat == 0 && !c.clips && c.ground == 0L && c.words == "" && c.runs.is_empty() && c.picture is Option::None && c.glass is Option::None {
       return false
     }
-    // INVAR-EXT: viewport subtree skip (zz_invar_view_skip.pion): passed over whole where all it holds would be
+    // viewport subtree skip (zz_invar_view_skip.pion): passed over whole where all it holds would be
     // culled, as measured the last time it was gone through and unchanged since; else measured as it is gone through.
     if view_skip_active.v {
       view_skip_close_to_at(tree, cat, cid.gen)
@@ -2513,7 +2513,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
           let hc = mbt_compat::fixed_array_makei(4, fn(j) { clip_stack[at + j] })
           self.list_again(k, c.id, x - k.x, y - k.y, s, s * ox, s * oy, hc)
           view_paint_work.copied = view_paint_work.copied + k.nodes
-          // INVAR-EXT: what it holds drawn as kept, its extent not measured (zz_invar_view_skip.pion)
+          // what it holds drawn as kept, its extent not measured (zz_invar_view_skip.pion)
           view_skip_spoil()
           return true
         }
@@ -2583,7 +2583,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
           Some(k) => {
             self.ride_again(k, x - k.x, y - k.y)
             view_paint_work.copied = view_paint_work.copied + k.nodes
-            // INVAR-EXT: what it holds drawn as kept, its extent not measured (zz_invar_view_skip.pion)
+            // what it holds drawn as kept, its extent not measured (zz_invar_view_skip.pion)
             view_skip_spoil()
             return true
           }
@@ -2608,7 +2608,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
     }
     if a <= 0.002 {
       ride_note_cycling(tree, cid)
-      // INVAR-EXT: bound offscreen prefetch to near-clip margin against the active clip,
+      // bound offscreen prefetch to near-clip margin against the active clip,
       // then push clipping containers' clips (respecting `clips_way`) for their children so
       // off-screen strip tiles stay bounded even while faded out or scaled down.
       if c.image is Some(_) && c.bones == 0L && view_near_clip(x, y, c.w * s, c.h * s, clip_top(), s) {
@@ -2681,7 +2681,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
       match list_riding.v {
         Some(l) => {
           l.spoiled = true
-          // INVAR-EXT: `list_ride_end` translates instances in `l` by `(l.dx, l.dy)` and clamps clips to `l.hc`
+          // `list_ride_end` translates instances in `l` by `(l.dx, l.dy)` and clamps clips to `l.hc`
           // before the scrim runs `tree_over_scrim_clear`; store `box_y` and `cut` in that post-`list_put` screen space.
           box_y0 = box_y0 + l.dy
           box_y1 = box_y1 + l.dy
@@ -2719,7 +2719,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
           self.inst.blit_to(snap, len=inst_size, src_offset=hidx * inst_size, dst_offset=0)
           match list_riding.v {
             Some(l) if hidx >= l.k0 =>
-              // INVAR-EXT: translate lens header to post-list_put screen space without inst_cut_to(l.hc)
+              // translate lens header to post-list_put screen space without inst_cut_to(l.hc)
               // so the lifted replay is not clipped back to the scroll viewport.
               list_move(snap, 0, ride_moves(snap, 0, l.clip), l.dx, l.dy)
             _ => ()
@@ -2941,7 +2941,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
         }
       }
     }
-    // INVAR-EXT: two locals, not a pair made for every node gone through (each culled node's `(-1, 0)` was one)
+    // two locals, not a pair made for every node gone through (each culled node's `(-1, 0)` was one)
     let mut ring_at = -1
     let mut ring_count = 0
     if c.hosted && c.bones != 0L {
@@ -2983,8 +2983,8 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
         }
       }
     } else if view_cull_enabled.v &&
-    // INVAR-EXT: when adding effects before this cull, keep skip_at eligibility in sync.
-    // INVAR-EXT: cull shadowed nodes too once their full shadow halo (`3 * |blur| * s + 2`) lies outside clip.
+    // when adding effects before this cull, keep skip_at eligibility in sync.
+    // cull shadowed nodes too once their full shadow halo (`3 * |blur| * s + 2`) lies outside clip.
     view_box_outside_clip(c, x, y, s, k) &&
     (rare_open.v & rm_cull_block) == 0 &&
     lens_open.is_empty() &&
@@ -3008,7 +3008,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
           }
         }
       }
-      // INVAR-EXT: only prefetch culled images within adaptive near-clip margin of the active clip.
+      // only prefetch culled images within adaptive near-clip margin of the active clip.
       if c.image is Some(_) && c.bones == 0L && view_near_clip(x, y, c.w * s, c.h * s, k, s) {
         self.ride_spot(c, x, y, s, a, false)
       }
@@ -3217,7 +3217,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
     }
     // (what it draws, and an old view it hosts, faded out towards the edges of each that holds it so, each pixel by
     // where it is; then what it holds towards its own, not its own drawing: View::fades)
-    // INVAR-EXT: nothing drawn (a culled node): nothing to fade, no ancestor walk (drawn_clear_of) asked per scope
+    // nothing drawn (a culled node): nothing to fade, no ancestor walk (drawn_clear_of) asked per scope
     if (rare_open.v & rm_fading) != 0 && self.ninst > k0 {
       for f in fading {
         let (by, __mbt_tup_171, __mbt_tup_172) = f; let (x0, y0, x1, y1) = __mbt_tup_171; let (start, top, end, foot) = __mbt_tup_172
@@ -3271,7 +3271,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
     }
     // (what it draws, and an old view it hosts, as each that holds it stretched shows it, the innermost first: as an
     // old view's list's rows, Ctx::stretch_rows; then what it holds in its own, not its own drawing)
-    // INVAR-EXT: nothing drawn: nothing to stretch, as above
+    // nothing drawn: nothing to stretch, as above
     if (rare_open.v & rm_stretching) != 0 && self.ninst > k0 {
       for i = stretching.length() - 1; i >= 0; i = i - 1 {
         let (by, ov, top, h, c0, c1) = stretching[i]
@@ -3539,7 +3539,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
     view_draws_at(draws_any, at, gen) ||
       (tree_has_perspective_strips && perspective_strip_has(tree_phys_id, view::NodeId::{ at, gen }))
   }, offsets~, skip_at?=skip_at, draws_rev=tree_fields_rev.v + tree_natives_rev.v + tree_streams_rev.v + tree_terminals_rev.v + perspective_strips_rev.v)
-  // INVAR-EXT: what is still being measured kept (zz_invar_view_skip.pion)
+  // what is still being measured kept (zz_invar_view_skip.pion)
   view_skip_end()
   while riding_now() is Some(r) {
     while clipping_out.length() > 0 && tree.holds_in_order(r.id, clipping_out[clipping_out.length() - 1]) {
@@ -4025,7 +4025,7 @@ fn Ctx::tree_over_scrim_clear(self : Ctx, leaving : Bool, box_ys~ : Array[(Doubl
     let (x0, y0, x1, y1) = mbt_compat::arr_get(tree_over_scrim_cut, i).unwrap_or((1.0e300, 1.0e300, -1.0e300, -1.0e300))
     for k in r.0..<r.1 {
       let b = k * inst_size
-      // INVAR-EXT: release each square edge matching `tree_over_scrim_cut` independently while preserving edges
+      // release each square edge matching `tree_over_scrim_cut` independently while preserving edges
       // bounded by internal rounded clip corners (adjacent corner radius > 0), on both primary (16..19) and outer (40..43) clips.
       if a[b + 16] == x0 && a[b + 24] <= 0.0 && a[b + 27] <= 0.0 {
         a[b + 16] = dmin(x0, 0.0)
@@ -4546,7 +4546,7 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, c : view::Content, edge_after? 
     notched()
     each()
   }
-  // INVAR-EXT: its surface layers (View::gradient, View::inset_shadows) over its ground, inside its edge (CSS's padding
+  // its surface layers (View::gradient, View::inset_shadows) over its ground, inside its edge (CSS's padding
   // box: its corners' radii less the edge's width), under what it holds: none in bones or on glass
   if bones == 0L && c.glass is Option::None {
     let grad = tree.gradient_of(c.id)
@@ -11076,7 +11076,7 @@ fn Ctx::view_unseen(self : Ctx, c : view::Content, s : Double) -> Unit {
 /// Whether the window's paint draws anything for the node itself (Tree::each_drawn_laid_or_past: what holds
 /// nothing that does passed over): what the tree says it draws, its words set in runs or as drawn, a field of its own.
 fn view_draws_at(draws_any : Bool, at : Int, gen : Int) -> Bool {
-  // INVAR-EXT: the four registries already store generation markers indexed by slot.
+  // the four registries already store generation markers indexed by slot.
   draws_any || tree_draws_overlay_at(at, gen)
 }
 

@@ -13,7 +13,7 @@ import "signals"
 // moved to 00_init_order.pion: making_view
 
 ///|
-// INVAR-EXT: key by Tree.phys_id instead of Tree reference/unown closure so module global never freezes Tree
+// key by Tree.phys_id instead of Tree reference/unown closure so module global never freezes Tree
 struct UntrackedReadLog {
   tree_id : Int
   faults : Array[String]
@@ -53,7 +53,7 @@ pub fn untracked_read_fault(place : String, found : Array[String], detail : Stri
 }
 
 ///|
-// INVAR-EXT: key untracked_read_logs, making_box, and making_view by Tree.phys_id to avoid freezing Tree
+// key untracked_read_logs, making_box, and making_view by Tree.phys_id to avoid freezing Tree
 fn find_untracked_read_log_by_id(tid : Int) -> Option[UntrackedReadLog] {
   mbt_compat::arr_iter(untracked_read_logs.v).find_first(fn(log) { log.tree_id == tid })
 }

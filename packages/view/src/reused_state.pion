@@ -121,7 +121,7 @@ fn Tree::reused_made(self : Tree, v : View, x : (String) -> Option[Double], b : 
   }
   let at = v.at
   self.reused_slots.set(at, rs)
-  // INVAR-EXT: track reused_slots membership and invalidate cached reused_root ancestors
+  // track reused_slots membership and invalidate cached reused_root ancestors
   self.reused_slot_mark(at, true)
   v.owns(fn() {
     if mbt_compat::ordered_map_get_mapkey(self.reused_slots, at) is Some(r) && physical_equal(r, rs) {
@@ -135,7 +135,7 @@ fn Tree::reused_made(self : Tree, v : View, x : (String) -> Option[Double], b : 
 ///|
 /// The block of a page's list taken for other keys that node `at` is in, nearest it (itself, or what holds it), and what
 /// it holds of what its parts keep: none where it is in none.
-// INVAR-EXT: O(1) amortized reused_root lookup via PerfAux epoch-stamped cache and is_reused_slot bitmap
+// O(1) amortized reused_root lookup via PerfAux epoch-stamped cache and is_reused_slot bitmap
 fn Tree::reused_root(self : Tree, at : Int) -> Option[(Int, ReusedSlot)] {
   guard self.reused_slots.length() > 0 && at >= 0 && at < self.nodes.length() else { return Option::None }
   let aux = self.perf_aux()
@@ -235,7 +235,7 @@ fn Tree::reused_root(self : Tree, at : Int) -> Option[(Int, ReusedSlot)] {
 /// holds it), was taken for another key (View::scrolls_window's `reused`): none where it is in none, or is let go of.
 /// What is drawn of it with another count shows another key: judged anew, never as one thing stepping (ui's
 /// sizes_steady.mbt).
-// INVAR-EXT: zero-map-lookup O(1) hit path reading cached epoch directly from PerfAux
+// zero-map-lookup O(1) hit path reading cached epoch directly from PerfAux
 pub fn Tree::reused_epoch_of(self : Tree, at : Int) -> Option[Int] {
   guard self.reused_slots.length() > 0 && at >= 0 && at < self.nodes.length() && self.nodes[at].live else { return Option::None }
   let aux = self.perf_aux()
@@ -313,7 +313,7 @@ fn ReusedSlot::stop_scrolls(self : ReusedSlot) -> Unit {
 
 ///|
 /// Taken for another key: what is done so (View::on_reused), each of what lives of it.
-// INVAR-EXT: invalidate cached reused_epoch_val whenever a slot's epoch increments
+// invalidate cached reused_epoch_val whenever a slot's epoch increments
 fn ReusedSlot::told_reused(self : ReusedSlot, tree : Tree) -> Unit {
   self.epoch = self.epoch + 1
   tree.reused_root_invalidate()

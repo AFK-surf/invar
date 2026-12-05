@@ -259,7 +259,7 @@ fn FakeHost::gallery_read(self : FakeHost) -> Int {
   match self.gallery {
     Some(photos) => {
       // (rows as a host writes them: id, src, added, modified, taken, video[, w, h], a tab between)
-      // INVAR-EXT: include registered image dimensions (columns 6 & 7) to match Android/iOS hosts.
+      // include registered image dimensions (columns 6 & 7) to match Android/iOS hosts.
       let rows = StringBuilder()
       for p in photos {
         match self.image_sizes.get(p.src) {
@@ -314,7 +314,7 @@ pub fn GalleryRead::photos(self : GalleryRead) -> Option[Array[hostapi::GalleryP
   }
   let got = self.host.photos()
   if got is Some(photos) {
-    // INVAR-EXT: seed any existing `images_said` entries with host-reported gallery dimensions
+    // seed any existing `images_said` entries with host-reported gallery dimensions
     // so `image_natural` / `image_px` know aspect ratio before the first thumbnail decode.
     for p in photos {
       match (images_said.get(p.src), hostapi::gallery_photo_dims(p.src)) {

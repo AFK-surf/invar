@@ -283,7 +283,7 @@ pub fn Scroll::goes_on(self : Scroll) -> Bool {
 ///|
 /// What shows past an end at `t`, followed: its edge, how far (Android: its heights; iOS: the points shown) and on
 /// which platform's way; none, nothing.
-// INVAR-EXT: matched in place, nothing made but the answer (no closure, no tuple to match on): read of each column that
+// matched in place, nothing made but the answer (no closure, no tuple to match on): read of each column that
 // scrolls at each walk of the scene (Tree::scroll_off_now)
 fn Scroll::past_at(self : Scroll, t : Double) -> Option[(Int, Double, ListFeel)] {
   match self.fling.get() {

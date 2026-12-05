@@ -1,4 +1,4 @@
-// INVAR-EXT: Headless Meter (`Role::Meter`): finite/clamped range normalization `[0.0, 1.0]`
+// Headless Meter (`Role::Meter`): finite/clamped range normalization `[0.0, 1.0]`
 // and semantic value text with zero `ui` or `dmath` dependency.
 
 import "view"

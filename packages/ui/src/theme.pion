@@ -102,7 +102,7 @@ pub struct TextScale {
 ///|
 /// Tailwind's (v3.4).
 pub fn TextScale::tailwind() -> TextScale {
-  // INVAR-EXT: immutable, made once and shared
+  // immutable, made once and shared
   text_scale_tailwind_kept
 }
 
@@ -155,7 +155,7 @@ pub struct LeadingScale {
 ///|
 /// Tailwind's (v3.4: leading-3 … leading-10, 0.75rem … 2.5rem; leading-4.75, 19).
 pub fn LeadingScale::tailwind() -> LeadingScale {
-  // INVAR-EXT: immutable, made once and shared
+  // immutable, made once and shared
   leading_scale_tailwind_kept
 }
 
@@ -186,7 +186,7 @@ pub struct RadiusScale {
 ///|
 /// Tailwind's (v3.4).
 pub fn RadiusScale::tailwind() -> RadiusScale {
-  // INVAR-EXT: immutable, made once and shared
+  // immutable, made once and shared
   radius_scale_tailwind_kept
 }
 
@@ -201,7 +201,7 @@ fn radius_scale_tailwind_made() -> RadiusScale {
 ///|
 /// the app's light theme, the wide screen's (web/ui styles/tokens.css.ts): the white canvas, ink, the app orange.
 pub fn Theme::light() -> Theme {
-  // INVAR-EXT: made once (theme_light_kept, all of it immutable but its corner ladder): each caller its own ladder
+  // made once (theme_light_kept, all of it immutable but its corner ladder): each caller its own ladder
   Theme::{ ..theme_light_kept, corner_ladder: [] }
 }
 
@@ -275,7 +275,7 @@ fn theme_light_made() -> Theme {
 ///|
 /// the app's dark theme, the wide screen's.
 pub fn Theme::dark() -> Theme {
-  // INVAR-EXT: made once (theme_dark_kept, all of it immutable but its corner ladder): each caller its own ladder
+  // made once (theme_dark_kept, all of it immutable but its corner ladder): each caller its own ladder
   Theme::{ ..theme_dark_kept, corner_ladder: [] }
 }
 
@@ -330,7 +330,7 @@ fn theme_dark_made() -> Theme {
 /// the app's light theme on a phone (the narrow screen's, its Android app's): warm paper, its own greys, words a
 /// size up, controls 38 high.
 pub fn Theme::narrow_light() -> Theme {
-  // INVAR-EXT: made once (theme_narrow_light_kept, all of it immutable but its corner ladder): each caller its own ladder
+  // made once (theme_narrow_light_kept, all of it immutable but its corner ladder): each caller its own ladder
   Theme::{ ..theme_narrow_light_kept, corner_ladder: [] }
 }
 
@@ -365,7 +365,7 @@ fn theme_narrow_light_made() -> Theme {
 ///|
 /// the app's dark theme on a phone.
 pub fn Theme::narrow_dark() -> Theme {
-  // INVAR-EXT: made once (theme_narrow_dark_kept, all of it immutable but its corner ladder): each caller its own ladder
+  // made once (theme_narrow_dark_kept, all of it immutable but its corner ladder): each caller its own ladder
   Theme::{ ..theme_narrow_dark_kept, corner_ladder: [] }
 }
 
@@ -403,7 +403,7 @@ fn theme_narrow_dark_made() -> Theme {
 ///|
 /// iOS's light colours, what ui's widgets had before the theme was the app's (the demo's).
 pub fn Theme::ios_light() -> Theme {
-  // INVAR-EXT: made once (theme_ios_light_kept, all of it immutable but its corner ladder): each caller its own ladder
+  // made once (theme_ios_light_kept, all of it immutable but its corner ladder): each caller its own ladder
   Theme::{ ..theme_ios_light_kept, corner_ladder: [] }
 }
 
@@ -476,7 +476,7 @@ fn theme_ios_light_made() -> Theme {
 ///|
 /// iOS's dark colours.
 pub fn Theme::ios_dark() -> Theme {
-  // INVAR-EXT: made once (theme_ios_dark_kept, all of it immutable but its corner ladder): each caller its own ladder
+  // made once (theme_ios_dark_kept, all of it immutable but its corner ladder): each caller its own ladder
   Theme::{ ..theme_ios_dark_kept, corner_ladder: [] }
 }
 

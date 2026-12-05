@@ -1,4 +1,4 @@
-// INVAR-EXT: Invar-specific headless extensions kept out of generated files.
+// Invar-specific headless extensions kept out of generated files.
 
 import "mbt_compat"
 import "signals"
@@ -44,7 +44,7 @@ pub fn window_tooltip_group(v : view::View) -> TooltipGroup[Int] {
   }
 }
 
-// INVAR-EXT: visual tree order helpers for roving focus and composite entry lists.
+// visual tree order helpers for roving focus and composite entry lists.
 fn view_attached(v : view::View) -> Bool {
   let root_id = v.tree.root().id()
   v.id() != root_id && v.tree.holds(root_id, v.id())
@@ -178,7 +178,7 @@ fn earliest_view_by_tree_order(nodes : Array[view::View]) -> Option[view::View] 
   Some(nodes[best_idx])
 }
 
-// INVAR-EXT: subscribe to ancestor slot/root order/park revisions for items, deduplicating consecutive siblings.
+// subscribe to ancestor slot/root order/park revisions for items, deduplicating consecutive siblings.
 fn track_views_slot_order[T](arr : Array[T], node_of : (T) -> view::View) -> Unit {
   let mut last_parent : Option[view::NodeId] = Option::None
   for let mut i = 0; i < arr.length(); i = i + 1 {
@@ -197,7 +197,7 @@ fn track_views_slot_order[T](arr : Array[T], node_of : (T) -> view::View) -> Uni
   }
 }
 
-// INVAR-EXT: shared per-group Computed[Option[NodeId]] + Keyed[NodeId] selector driven by a single
+// shared per-group Computed[Option[NodeId]] + Keyed[NodeId] selector driven by a single
 // rest-aware `signals::Watch` bound to member `View::when_active` refcount:
 // - while >= 1 member is active (non-parked), the watcher stays awake even if other `keeps` rows park,
 //   keeping per-item fanout strictly O(1) (<=2 notifications on selection change) without triggering

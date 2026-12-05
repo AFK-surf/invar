@@ -1,4 +1,4 @@
-// INVAR-EXT: Style-agnostic headless primitives (`ScrollShadow`, `Breadcrumbs`, `Pagination`,
+// Style-agnostic headless primitives (`ScrollShadow`, `Breadcrumbs`, `Pagination`,
 // `Link`, `InputOtp`, `TagGroup`) kept out of generated files with zero `ui` dependency.
 
 import "halt"

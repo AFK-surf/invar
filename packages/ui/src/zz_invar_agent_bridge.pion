@@ -1,4 +1,4 @@
-// INVAR-EXT: Render-thread causal ring and Redacted[T] extensions for AgentBridge and Worker.
+// Render-thread causal ring and Redacted[T] extensions for AgentBridge and Worker.
 
 import "causal"
 import "redacted"

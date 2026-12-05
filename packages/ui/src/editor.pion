@@ -632,7 +632,7 @@ fn EditorState::key_edit(self : EditorState, code : Int, mods : Int, now : Doubl
   self.upstream = -1
   let t = self.text
   let (anchor, caret) = (self.anchor, self.caret)
-  // INVAR-EXT: normalize raw platform copy/cut/select-all chords for headless Tester key input
+  // normalize raw platform copy/cut/select-all chords for headless Tester key input
   let is_apple_keys = h_keys() == 0 || h_keys() == 1
   let primary_mod = if is_apple_keys { mod_cmd } else { mod_ctrl }
   let forbid_mod = if is_apple_keys { mod_ctrl | mod_alt } else { mod_cmd | mod_alt }

@@ -289,7 +289,7 @@ pub fn View::beside(self : View, anchor : NodeId, side? : Side, along? : Along, 
   // (out of its holder's flow, as big as what it holds: where it is, its anchor's say)
   let st = n.flex.style
   st.position = .Absolute
-  // INVAR-EXT: invalidate comes_end_flow cache on position change
+  // invalidate comes_end_flow cache on position change
   self.tree.comes_invalidate()
   st.set_inset_left(.Pt(0.0))
   st.set_inset_top(.Pt(0.0))
@@ -530,7 +530,7 @@ fn Tree::besides_placed(self : Tree) -> Unit {
     n.set_beside_unplaced(unplaced)
     let out = n.flex.left_out() || unplaced
     if out != n.out {
-      // INVAR-EXT: counted (zz_invar_hit_hot.pion)
+      // counted (zz_invar_hit_hot.pion)
       self.out_set(n, out)
       self.outs_changed = true
       self.sizes_due = true
@@ -715,7 +715,7 @@ fn Pivot::drawn(self : Pivot) -> Bool {
 /// its widest grow as it goes, held at the cap from `most / far` on. Grown inside a list's block (`flip_in`): as it says.
 fn Node::scaled_at(self : Node, w : Double, h : Double, px : Double, py : Double) -> Double {
   let (_, _, fo, _) = self.motion.flip_in
-  // INVAR-EXT: compose morph_overlay scale
+  // compose morph_overlay scale
   let s = self.look.scale * self.motion.overlay_scale * fo
   let most = self.look.extra_part.scale_shift
   if most > 0.0 && fo == 1.0 && s != 1.0 {
@@ -796,7 +796,7 @@ pub fn Tree::went_down(self : Tree, at : Double, x? : Double, y? : Double) -> Un
 /// what follows it (View::window_held).
 /// `called_off`: the host called it off (the system took the touch, the pointer left the window, another finger came
 /// down while it was down), not one finger let go alone.
-// INVAR-EXT: called_off said to View::window_called_off (zz_invar_list_lift.pion)
+// called_off said to View::window_called_off (zz_invar_list_lift.pion)
 pub fn Tree::went_up(self : Tree, at : Double, called_off? : Bool) -> Unit {
   let called_off = match called_off { Some(__mbt_v) => __mbt_v, None => false }
   self.event(at, fn() {
@@ -1183,7 +1183,7 @@ fn __mbt_local_Tree__besides_placed_place_one_1(__mbt_cap_1_refused : (Int) -> U
   // (holding the side it is on: kept there while it has the room there, or unconditionally while locked)
   let on = if b.holds_side || b.lock_side { n.motion.went } else { None }
   let (ct, cr, cb, cl) = __mbt_cap_1_self.clear.untracked()
-  // INVAR-EXT: merge scroll-column stays_clear (top nav cover / bottom pinned foot) when while_seen=true
+  // merge scroll-column stays_clear (top nav cover / bottom pinned foot) when while_seen=true
   let beside_clear = if b.while_seen {
     match __mbt_cap_1_self.stays_clear(b.anchor.at) {
       Some((top_clear, foot_clear)) =>

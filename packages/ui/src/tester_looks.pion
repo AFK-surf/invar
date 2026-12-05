@@ -414,7 +414,7 @@ fn looks_looked(c : Ctx, _w : Double, _h : Double, _scale : Double, t : Double, 
   tree_theme_paint_cache.v = None
   nodes_run.fresh = true
   nodes_run.whole = true
-  // INVAR-EXT: mark Tester-only reference rebuild pass without mutating production looks_drawn
+  // mark Tester-only reference rebuild pass without mutating production looks_drawn
   let saved_text_short = text_cache.short
   looks_ref_pass.v = true
   frame_watch_of().read(fn() { frame_body_drawn(c, t, tell=!scrolled) }) |> ignore

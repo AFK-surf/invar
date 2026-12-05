@@ -1118,7 +1118,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     rs.kept_x = fn(path) { kept.x_of(k, path) }
     rs.kept_bool = fn(path) { kept.bool_of(k, path) }
     answering(within=v, fn() {
-      // INVAR-EXT: pass tree so told_reused invalidates cached reused_epoch_val
+      // pass tree so told_reused invalidates cached reused_epoch_val
       rs.told_reused(self.tree)
       wake()
       key.set(k, loc="ui/src/view/list_window.mbt:1295:7")
@@ -4958,7 +4958,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
                       Some((ms, _)) if ms > 0.0 => st.come_at() + ms
                       _ => cause + flex::come_way_ms(from, 0.0, h)
                     }
-                    // INVAR-EXT: invalidate comes_end_flow cache on come_ends update
+                    // invalidate comes_end_flow cache on come_ends update
                     tree.comes_invalidate()
                     if st.come_ends() <= cause + 0.001 {
                       come_done(tree, row, m)
@@ -5010,7 +5010,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
                 }
                 for g in groups {
                   flex::come_group_set(g)
-                  // INVAR-EXT: invalidate comes_end_flow cache after come_group_set
+                  // invalidate comes_end_flow cache after come_group_set
                   tree.comes_invalidate()
                   for w in ways {
                     guard w.live() is Some(m) &&
@@ -7530,7 +7530,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     self.box(fn(f) {
       let fs = self.tree.nodes[f.at].flex.style
       fs.position = flex::PositionType::Absolute
-      // INVAR-EXT: invalidate comes_end_flow cache on position change
+      // invalidate comes_end_flow cache on position change
       self.tree.comes_invalidate()
       fs.set_inset_left(.Pt(0.0))
       fs.set_inset_right(.Pt(0.0))

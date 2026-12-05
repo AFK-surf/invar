@@ -74,7 +74,7 @@ pub fn View::on_middle(self : View, f : (Buttons) -> Unit) -> View {
 /// stays as it was: a field put among others moves the places of those after it in the C of every program reading
 /// them, all of it compiled again): made by the first node that takes them (View::on_buttons) or the first pointer
 /// held (Tree::set_moves_held), a tree that has neither none.
-// INVAR-EXT: key by Tree.phys_id instead of Tree reference so module global never freezes Tree
+// key by Tree.phys_id instead of Tree reference so module global never freezes Tree
 struct TreeButtonsAux {
   tree_id : Int
   on_buttons : mbt_compat::OrderedMap[Int, (Int, Int, (Buttons) -> Unit)]
@@ -129,7 +129,7 @@ fn Tree::buttons_aux(self : Tree) -> TreeButtonsAux {
   aux
 }
 
-// INVAR-EXT: deterministic clear on Tree::dispose
+// deterministic clear on Tree::dispose
 fn Tree::buttons_aux_clear(self : Tree) -> Unit {
   let tid = self.phys_id
   if tree_buttons_last.v is Some(last) && last.tree_id == tid {

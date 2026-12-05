@@ -186,7 +186,7 @@ fn Tree::holds_node_at(self : Tree, root : Int, k : Int) -> Bool {
 }
 
 ///|
-// INVAR-EXT: memoized come_set_out_in (with subtree `left` flag) backed by PerfAux epoch cache
+// memoized come_set_out_in (with subtree `left` flag) backed by PerfAux epoch cache
 fn Tree::come_set_out_in_cached(self : Tree, aux : PerfAux, ep : Int, at : Int, now : Double) -> (Double, Bool) {
   guard at >= 0 && at < self.nodes.length() && self.nodes[at].live else { return (-1.0e9, false) }
   if at < aux.come_set_out_seen.length() && aux.come_set_out_seen[at] == ep {
@@ -227,7 +227,7 @@ fn Tree::come_set_out_in_cached(self : Tree, aux : PerfAux, ep : Int, at : Int, 
 
 ///|
 /// The latest moment a way in or out set out at by `now` in node `at` or anything it holds (-1e9 none).
-// INVAR-EXT: delegate to PerfAux-cached come_set_out_in_cached
+// delegate to PerfAux-cached come_set_out_in_cached
 fn Tree::come_set_out_in(self : Tree, at : Int, now : Double) -> Double {
   let (aux, ep) = self.come_set_out_prepare(now)
   self.come_set_out_in_cached(aux, ep, at, now).0
@@ -245,7 +245,7 @@ pub fn Tree::rows_steady_seen(self : Tree, before : Double, now : Double, period
   let row_ks = mbt_compat::ordered_map_keys_iter(self.rows_named).to_array()
   row_ks.sort()
   let out : Array[TreeListSteady] = []
-  // INVAR-EXT: prepare PerfAux come_set_out cache once across all lists in rows_steady_seen
+  // prepare PerfAux come_set_out cache once across all lists in rows_steady_seen
   let mut cso_aux : Option[(PerfAux, Int)] = Option::None
   for let mut ai = 0; ai < ats.length(); ai = ai + 1 {
     let at = ats[ai]
@@ -281,7 +281,7 @@ pub fn Tree::rows_steady_seen(self : Tree, before : Double, now : Double, period
         break
       }
     }
-    // INVAR-EXT: reuse PerfAux come_set_out_in cache for both the list's own subtree and ancestor siblings
+    // reuse PerfAux come_set_out_in cache for both the list's own subtree and ancestor siblings
     let (aux, ep) = match cso_aux {
       Some(pair) => pair
       Option::None => {

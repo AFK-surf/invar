@@ -33,7 +33,7 @@ import "signals"
 ///|
 /// Whether node `at` of `tree` is within one an answer told in the change being committed was told within
 /// (answer_held): what comes or goes in it then is at once, what is outside it as ever.
-// INVAR-EXT: key answer_held by Tree.phys_id instead of Tree reference so module global never freezes Tree
+// key answer_held by Tree.phys_id instead of Tree reference so module global never freezes Tree
 fn Tree::answer_holds(self : Tree, at : Int) -> Bool {
   guard answer_held.v.length() > 0 else { return false }
   let tid = self.phys_id

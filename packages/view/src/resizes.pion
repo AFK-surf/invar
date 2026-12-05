@@ -24,7 +24,7 @@ import "signals"
 /// holds it, or not laid out in its turn down a column nor along a row its structure said so: Tree::makes_way), it is
 /// a fault (resizes_never_said), said with `loc`, the line that said it: it would only ever change at once.
 
-// INVAR-EXT: add across? : Bool for horizontal row-sibling resize in layout
+// add across? : Bool for horizontal row-sibling resize in layout
 pub fn View::resizes(self : View, spec? : (Double, (Double) -> Double), foot? : Bool, uncut? : Bool, open_top? : Bool, across? : Bool, loc~ : String = "") -> View {
   let foot = match foot { Some(__mbt_v) => __mbt_v, None => false }
   let uncut = match uncut { Some(__mbt_v) => __mbt_v, None => false }
@@ -82,7 +82,7 @@ pub fn View::resizes(self : View, spec? : (Double, (Double) -> Double), foot? : 
 ///|
 /// Whether `self` can resize horizontally along its row (`View::resizes(across=true)`): laid out in its turn in a
 /// non-wrapping row with at least one other room-taking sibling (not absolute, not grown, auto width).
-// INVAR-EXT: expose View::can_resize_across for horizontal row-sibling resize checks
+// expose View::can_resize_across for horizontal row-sibling resize checks
 pub fn View::can_resize_across(self : View) -> Bool {
   guard self.live() is Some(_) else { return false }
   self.tree.in_row_with_siblings(self.at)
@@ -206,7 +206,7 @@ pub fn Tree::holds_to_foot(self : Tree, id : NodeId) -> Bool {
 /// or where it is not known yet (the tree never laid out). Only what its place in the tree decides, whatever the moment:
 /// reduced motion, an answer's change or a height that comes out the same are no fault (they do it at once, or nothing,
 /// as asked), being grown, over what holds it, or laid out by a row it makes no way along is.
-// INVAR-EXT: width-specific diagnostics for View::resizes(across=true)
+// width-specific diagnostics for View::resizes(across=true)
 fn Tree::resizes_never_said(self : Tree, at : Int, loc : String, across? : Bool) -> Option[String] {
   let across = match across { Some(__mbt_v) => __mbt_v, None => false }
   if self.last_w < 0.0 || (if across { self.in_row_with_siblings(at) } else { self.makes_way(at) }) {

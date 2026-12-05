@@ -518,7 +518,7 @@ fn reachable(c : Ctx, what : String) -> Array[(Double, Double)] {
           }
         } else if tree.press_or_drag_of(h.2) &&
                   !arr_any(hits, fn(w) { w.4 && w.2 != h.2 && tree.holds(h.2, w.2) && !tree.points_cut_between(h.2, w.2) }) {
-          // INVAR-EXT: a label-matched interactive ancestor whose matching word descendants are all behind points(false)
+          // a label-matched interactive ancestor whose matching word descendants are all behind points(false)
           // remains tappable only where the press resolves directly to that ancestor itself (never an enclosing container
           // or unrelated child control), while non-interactive containers short-circuit before grid scanning and
           // visibility queries (tree_on_screen_nodes) keep exact 1-hit deduplication.
@@ -579,7 +579,7 @@ fn tree_reach_own_point(c : Ctx, tree : view::Tree, id : view::NodeId, x : Doubl
 /// drawn before them, there in its own box (not a small button's finger room grown past its box), and what is drawn
 /// first there them; never a press of something they hold (a card's own ✕) nor of what lies over them.
 fn tree_reaches_at(c : Ctx, tree : view::Tree, target : view::NodeId, x : Double, y : Double) -> Bool {
-  // INVAR-EXT: allow reaching interactive targets inside a `points(false)` pass-through overlay while blocking
+  // allow reaching interactive targets inside a `points(false)` pass-through overlay while blocking
   // decorative descendants separated from their press ancestor by a `points(false)` boundary.
   let takes = tree.takes_points(target)
   match view_presses_at(x, y) {

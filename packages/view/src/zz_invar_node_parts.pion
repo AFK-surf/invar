@@ -1,7 +1,7 @@
 import "flex"
 import "mbt_compat"
 
-// INVAR-EXT: what a node holds past what every node reads, shared until it is its own.
+// what a node holds past what every node reads, shared until it is its own.
 //
 // A node (Tree::made) is one slab object of what every node reads as it is laid out, placed and drawn (Node). How it
 // looks (Look), and what few nodes have (its input, motion and life parts: NodeInput, NodeMotion, NodeLife), each start
@@ -152,7 +152,7 @@ fn Node::preserve_content(self : Node) -> Unit {
   }
 }
 
-// INVAR-EXT: read the scalar offset policy before considering a Content snapshot.
+// read the scalar offset policy before considering a Content snapshot.
 fn Node::walk_scroll_offsets(
   self : Node,
   at : Int,
@@ -309,13 +309,13 @@ struct LookExtra {
   mut lines : Array[paint::Line]
   mut ring : (Double, Double, Int64)
   mut focus_ring : Option[(Double, Double, Int64)]
-  // INVAR-EXT: ring gap fill colour (0L = transparent gap), inset ring mode, and offscreen group opacity.
+  // ring gap fill colour (0L = transparent gap), inset ring mode, and offscreen group opacity.
   mut ring_gap_color : Int64
   mut ring_inset : Bool
   mut group_alpha : Double
   mut corners : Option[(Double, Double, Double, Double)]
   mut glass : Option[paint::Glass]
-  // INVAR-EXT: Gaussian blur radius for offscreen blur layer
+  // Gaussian blur radius for offscreen blur layer
   mut blur : Double
   mut adaptive_ink : Bool
   mut content_lens : paint::ContentLens
@@ -465,7 +465,7 @@ struct NodeInput {
   mut wheel_said : Int
   mut wheel_passes : Bool
   mut on_key : Option[(Key) -> Bool]
-  // INVAR-EXT: priority key handler flag (View::on_key_first)
+  // priority key handler flag (View::on_key_first)
   mut key_first : Bool
   mut key_said : Int
   mut on_back : Option[() -> Unit]
@@ -691,7 +691,7 @@ struct NodeMotion {
   mut min_w_within : Bool
   mut max_w_within : Bool
   mut scroll_across : Bool
-  // INVAR-EXT: track pre-existing siblings when View::scrolls is called for Tree::scroll_faults
+  // track pre-existing siblings when View::scrolls is called for Tree::scroll_faults
   mut scroll_had_siblings : Int
   mut scroll_shown : Option[(Double, Double)]
   mut scroll_by : Int
@@ -726,7 +726,7 @@ struct NodeMotion {
   mut flight_mark : Bool
   mut flights_within : Bool
   mut lift : Option[Lift]
-  // INVAR-EXT: composable morph_overlay channels
+  // composable morph_overlay channels
   mut overlay_alpha : Double
   mut overlay_dx : Double
   mut overlay_dy : Double
@@ -820,11 +820,11 @@ struct NodeLife {
   owned : Bool
   mut drops : Array[(Int, () -> Unit)]
   mut drop_next : Int
-  // INVAR-EXT: keyed leavings/backs so on_leaving_while/on_back_while remove entries cleanly
+  // keyed leavings/backs so on_leaving_while/on_back_while remove entries cleanly
   mut leavings : Array[(Int, () -> Unit)]
   mut backs : Array[(Int, () -> Unit)]
   mut props : Array[(Int, () -> Unit)]
-  // INVAR-EXT: O(1) bitmask mirror of `props` ordinals (0..127) for Node::prop_has
+  // O(1) bitmask mirror of `props` ordinals (0..127) for Node::prop_has
   mut prop_mask_lo : Int64
   mut prop_mask_hi : Int64
   mut back_said : Int

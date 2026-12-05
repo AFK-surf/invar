@@ -1,4 +1,4 @@
-// INVAR-EXT: regression tests for tap-flight clear liquid glass lens on `liquid_segmented_node`.
+// regression tests for tap-flight clear liquid glass lens on `liquid_segmented_node`.
 
 import "signals"
 import "ui"

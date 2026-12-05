@@ -335,7 +335,7 @@ fn Tree::sticky_dy_at(self : Tree, i : Int, at : Int, n : Node, y : Double, s : 
 }
 
 ///|
-// INVAR-EXT: zero-closure array-indexed sticky helpers for Tree::each_drawn_in_order (Perf-88)
+// zero-closure array-indexed sticky helpers for Tree::each_drawn_in_order (Perf-88)
 fn Tree::sticky_dy_plain_arrays(self : Tree, i : Int, at : Int, n : Node, y : Double, s : Double, wy : FixedArray[Double], ws : FixedArray[Double]) -> Double {
   let h = self.order_holder[i]
   guard h >= 0 else { return 0.0 }

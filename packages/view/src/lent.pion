@@ -22,7 +22,7 @@ pub fn Lent::new[T]() -> Lent[T] {
 /// given as it is made, followed by nothing: what changes in it is a signal's to say (a reading of one lent), a lender
 /// whose value is another made again (View::pick); lent again, those made before read the new one only as they read
 /// it again.
-// INVAR-EXT: zero-alloc integer parent loop + O(1) swap-remove teardown on Lent (preserves Lent struct ABI)
+// zero-alloc integer parent loop + O(1) swap-remove teardown on Lent (preserves Lent struct ABI)
 pub fn View::lends[T](self : View, key : Lent[T], value : T) -> View {
   guard self.alive() else { return self }
   let lenders = key.lenders

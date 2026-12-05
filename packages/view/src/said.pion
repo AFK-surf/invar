@@ -264,7 +264,7 @@ pub fn said(role : Role, label? : String, description? : String, value? : String
 /// Virtual-focus combobox semantics lent down to an enclosed editable `TextField` (e.g. `ui::field` inside a
 /// `headless::Selector` scope) so the actual focused input carries `Role::Combobox`, `expanded`, `controls`,
 /// and `active_descendant`.
-// INVAR-EXT: editable combobox virtual-focus context channel between headless and ui::field
+// editable combobox virtual-focus context channel between headless and ui::field
 pub struct ComboboxScope {
   pub active : () -> Bool
   pub expanded : () -> Bool
@@ -457,7 +457,7 @@ pub fn Tree::says_picture(self : Tree, id : NodeId) -> Bool {
 /// The nodes that say what they are, and those hosting an old view, in the tree's order (each before what it holds, what
 /// it holds in its order): what is read out of the window's tree (ui's semantics_tree splices each old
 /// view's in at its node), as it is now (what was told since the last frame said, no frame waited for).
-// INVAR-EXT: hoist modal state & top-down projection/pressless/allowed in Tree::said_order (zero Drawn alloc)
+// hoist modal state & top-down projection/pressless/allowed in Tree::said_order (zero Drawn alloc)
 pub fn Tree::said_order(self : Tree) -> Array[SaidNode] {
   // (what each says as of now: what the change under way set so far pulled into it, as where things are is for an
   // event, Tree::laid_now; no frame drawn for it)
@@ -514,7 +514,7 @@ pub fn View::hides(self : View, hidden : Live[Bool], loc~ : String = "") -> View
 /// called the same way, the rest by the same, all one line; as ui's old frame calls a box with no label of its own
 /// (Ctx::words_in). Each node's words as `set` sets them for its look (the host's: on one line where they do not wrap,
 /// as they are drawn and an old view's are).
-// INVAR-EXT: track non-empty StringBuilder with Bool flag and pass can_draw to avoid drawn_of/unfolded_with per node
+// track non-empty StringBuilder with Bool flag and pass can_draw to avoid drawn_of/unfolded_with per node
 pub fn Tree::words_within(self : Tree, id : NodeId, hosted : (NodeId) -> String, set? : (String, WordsLook) -> String) -> String {
   let set = match set { Some(__mbt_v) => __mbt_v, None => fn(w, _) { w } }
 
@@ -813,7 +813,7 @@ pub fn Tree::said_pass(self : Tree, known : (NodeId) -> Bool, hosted : (NodeId) 
 pub fn Tree::node_pressless_own(self : Tree, id : NodeId) -> Bool {
   self.alive_id(id) && self.pressless_own_at(id.at)
 }
-// INVAR-EXT: top-down said_order traversal avoiding per-node Drawn allocation, projected() parent chains, and repeated allows/pressless walks
+// top-down said_order traversal avoiding per-node Drawn allocation, projected() parent chains, and repeated allows/pressless walks
 fn said_order_walk_fast(
   out : Array[SaidNode],
   self : Tree,
@@ -970,7 +970,7 @@ fn said_order_walk_fast(
   }
 }
 
-// INVAR-EXT: read n.content directly in words_within_walk_fast (avoids drawn_of -> projected -> unfolded_with per node)
+// read n.content directly in words_within_walk_fast (avoids drawn_of -> projected -> unfolded_with per node)
 fn words_within_walk_fast(
   hosted : (NodeId) -> String,
   put : (String) -> Unit,

@@ -1,4 +1,4 @@
-// INVAR-EXT: where the window's tree has words picked with the pointer (words_picked), known without walking it.
+// where the window's tree has words picked with the pointer (words_picked), known without walking it.
 //
 // What a mouse is over is asked as often as it moves (tree_words_under: the pointer's I-beam), and where a press or a
 // drag goes, what can be picked (tree_sels). Each went through every node the tree draws to find the few whose words

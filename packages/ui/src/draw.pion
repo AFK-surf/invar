@@ -1305,7 +1305,7 @@ fn Ctx::transform_insts_raw(self : Ctx, i0 : Int, i1 : Int, ox : Double, oy : Do
       a[b + 2] = a[b + 2] * sx
       a[b + 3] = a[b + 3] * sy
       let kind = a[b + 5]
-      // INVAR-EXT: preserve >= 1pt screen-space AA margin on shrunk kind=10 line segments without moving endpoints
+      // preserve >= 1pt screen-space AA margin on shrunk kind=10 line segments without moving endpoints
       if a[b + 5] == 10.0 && a[b + 6] < 0.5 && (sx < 1.0 || sy < 1.0) {
         let old_x = a[b]
         let old_y = a[b + 1]

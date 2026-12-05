@@ -316,7 +316,7 @@ fn View::pick_leaving(slot : View, which : () -> Picked, at_once : Bool, leave :
             (m.motion.come_off)()
             // (its way over now, not at the end it had: come_done waits for that end otherwise)
             m.flex.style.come_mut().come_ends = tree.cause_now()
-            // INVAR-EXT: invalidate comes_end_flow cache on come_ends update
+            // invalidate comes_end_flow cache on come_ends update
             tree.comes_invalidate()
             come_done(tree, p, m)
           }
@@ -372,7 +372,7 @@ fn View::pick_leaving(slot : View, which : () -> Picked, at_once : Bool, leave :
             st.set_height(.Pt(laid.height))
           }
           st.position = flex::PositionType::Absolute
-          // INVAR-EXT: invalidate comes_end_flow cache on position change
+          // invalidate comes_end_flow cache on position change
           tree.comes_invalidate()
           st.set_inset_left(.Pt(0.0))
           st.set_inset_top(.Pt(0.0))
@@ -481,7 +481,7 @@ fn View::pick_leaving(slot : View, which : () -> Picked, at_once : Bool, leave :
               let d = waits - at
               st.come_mut().come_at = st.come_at() + d
               st.come_mut().come_ends = st.come_ends() + d
-              // INVAR-EXT: invalidate comes_end_flow / come_set_out_in caches on shift
+              // invalidate comes_end_flow / come_set_out_in caches on shift
               tree.comes_invalidate()
               (m.motion.come_off)()
               m.motion_mut().come_off = p.at_moment(st.come_ends(), fn() { come_done(tree, p, m) })

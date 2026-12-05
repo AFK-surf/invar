@@ -27,7 +27,7 @@ struct PerfAux {
   ox_unplaced_val : Array[Double]
   ox_placed_epoch : Array[Int]
   ox_placed_val : Array[Double]
-  // INVAR-EXT: O(1) amortized caches for reused_root, comes_end_flow, and come_set_out_in
+  // O(1) amortized caches for reused_root, comes_end_flow, and come_set_out_in
   is_reused_slot : Array[Bool]
   mut reused_root_epoch : Int
   reused_root_seen : Array[Int]
@@ -52,40 +52,40 @@ struct PerfAux {
   come_set_out_seen : Array[Int]
   come_set_out_val : Array[Double]
   come_set_out_left : Array[Bool]
-  // INVAR-EXT: per-node bitmask gating shown_bys / section_slots / words_edges lookups (Perf-85)
+  // per-node bitmask gating shown_bys / section_slots / words_edges lookups (Perf-85)
   paint_map_bits : Array[Int]
-  // INVAR-EXT: O(1) hand_ends max tracking for Tree::hand_at_end / Tree::ways_end (Perf-86)
+  // O(1) hand_ends max tracking for Tree::hand_at_end / Tree::ways_end (Perf-86)
   hand_ends_arr : Array[Double]
   mut hand_ends_max : Double
-  // INVAR-EXT: drag handoff destination across modal layer opening (View::continue_drag_from)
+  // drag handoff destination across modal layer opening (View::continue_drag_from)
   mut drag_destination : Option[NodeId]
-  // INVAR-EXT: floating margin items grouped by column owner (View::in_margin)
+  // floating margin items grouped by column owner (View::in_margin)
   margin_items : mbt_compat::OrderedMap[NodeId, MarginItem]
-  // INVAR-EXT: live nodes leaving / said to take no press / left out (one each), and live nodes drawn clear of a
+  // live nodes leaving / said to take no press / left out (one each), and live nodes drawn clear of a
   // holder: Tree::pressless_own_at and Tree::drawn_clear_of answer at once where none is (zz_invar_hit_hot.pion)
   mut pressless_marks : Int
   mut drawn_clears : Int
-  // INVAR-EXT: of those, how many are drawn clear of each node (by its index: View::drawn_clear_of's `by`), so that
+  // of those, how many are drawn clear of each node (by its index: View::drawn_clear_of's `by`), so that
   // Tree::drawn_clear_of answers at once for a `by` none is drawn clear of (a column's bar drawn clear of its column
   // leaves every other asked of none)
   drawn_clear_bys : Array[Int]
-  // INVAR-EXT: Tree::projected's chain, a stack each call pushes onto and cuts back to where it found it (nested calls
+  // Tree::projected's chain, a stack each call pushes onto and cuts back to where it found it (nested calls
   // from what a column's offset or a flight reads keep theirs above it)
   projected_buf : Array[Int]
-  // INVAR-EXT: nodes said to take a wheel (View::on_wheel), checked as a wheel's walk begins, and the walk's marks on them
+  // nodes said to take a wheel (View::on_wheel), checked as a wheel's walk begins, and the walk's marks on them
   // and what holds them, so the walk passes over what holds none of them nor anything else a wheel can land on
   // (Tree::wheel_marks_now, zz_invar_hit_hot.pion)
   wheel_nodes : Array[NodeId]
   wheel_marks : Array[Int]
   mut wheel_epoch : Int
   mut wheel_walking : Int
-  // INVAR-EXT: where each holder is placed (x, y, alpha, scale: 4 a node), kept through a pass that asks it of many it
+  // where each holder is placed (x, y, alpha, scale: 4 a node), kept through a pass that asks it of many it
   // holds (Tree::withins_told: Tree::projected, nothing sticking or flying), stamped by the pass's epoch; on only for it
   mut proj_memo_on : Bool
   mut proj_memo_epoch : Int
   proj_memo_seen : Array[Int]
   proj_memo_v : Array[Double]
-  // INVAR-EXT: cleared as its tree is disposed (Tree::perf_aux_clear): none to Tree::perf_aux_opt till it is used again
+  // cleared as its tree is disposed (Tree::perf_aux_clear): none to Tree::perf_aux_opt till it is used again
   mut cleared : Bool
 }
 
@@ -224,7 +224,7 @@ fn PerfAux::reset(self : PerfAux) -> Unit {
 }
 
 ///|
-// INVAR-EXT: the tree's own (Tree's `perf`), none once the tree is disposed till it is used again
+// the tree's own (Tree's `perf`), none once the tree is disposed till it is used again
 fn Tree::perf_aux_opt(self : Tree) -> Option[PerfAux] {
   let aux = self.perf
   if aux.cleared {
@@ -296,7 +296,7 @@ fn ensure_ox_slot(epochs : Array[Int], vals : Array[Double], idx : Int) -> Unit 
 }
 
 ///|
-// INVAR-EXT: slot helpers and invalidation/prepare hooks for reused_root, comes_end_flow, and come_set_out_in
+// slot helpers and invalidation/prepare hooks for reused_root, comes_end_flow, and come_set_out_in
 fn ensure_bool_slot(arr : Array[Bool], idx : Int) -> Unit {
   while arr.length() <= idx {
     arr.push(false)
@@ -557,7 +557,7 @@ fn Tree::alone_due_popped(self : Tree, at : Int) -> Unit {
 }
 
 ///|
-// INVAR-EXT: paint_map_bits helpers (bit 1 = shown_bys, bit 2 = section_slots, bit 4 = words_edges, bit 8 = scroll_held, bit 16 = sticky, bit 32 = section_sticky, bit 64 = reveal, bit 128 = magnifies, bit 256 = cut_across, bit 512 = notch, bit 1024 = shadow_outside, bit 2048 = edge_dashed, bit 4096 = clip_out, bit 8192 = gradient, bit 16384 = inset_shadows)
+// paint_map_bits helpers (bit 1 = shown_bys, bit 2 = section_slots, bit 4 = words_edges, bit 8 = scroll_held, bit 16 = sticky, bit 32 = section_sticky, bit 64 = reveal, bit 128 = magnifies, bit 256 = cut_across, bit 512 = notch, bit 1024 = shadow_outside, bit 2048 = edge_dashed, bit 4096 = clip_out, bit 8192 = gradient, bit 16384 = inset_shadows)
 let paint_map_shown_by : Int = 1
 let paint_map_section_slot : Int = 2
 let paint_map_words_edge : Int = 4
@@ -772,7 +772,7 @@ fn Tree::estimate_origin_x_with_aux(self : Tree, aux : PerfAux, at : Int) -> Dou
 }
 
 ///|
-// INVAR-EXT: Perf-86 O(1) hand_ends max tracking
+// Perf-86 O(1) hand_ends max tracking
 fn Tree::hand_ends_add(self : Tree, at : Double) -> Unit {
   let aux = self.perf_aux()
   aux.hand_ends_arr.push(at)
@@ -840,7 +840,7 @@ fn Tree::hand_ends_max(self : Tree) -> Double {
 }
 
 ///|
-// INVAR-EXT: Perf-87 fused paint_map_bits fetch and per-node PAINT_* bitmask computation
+// Perf-87 fused paint_map_bits fetch and per-node PAINT_* bitmask computation
 fn Tree::paint_map_bits_arr(self : Tree) -> Array[Int] {
   match self.perf_aux_opt() {
     Some(aux) => aux.paint_map_bits
@@ -921,7 +921,7 @@ fn Tree::node_paint_flags_fast(
       }
     }
   }
-  // INVAR-EXT: Perf-88 reuse non-slot order_holder when neither lifted nor deferred section slot
+  // Perf-88 reuse non-slot order_holder when neither lifted nor deferred section slot
   if holder_at >= 0 && !has_lift && !is_sec_slot {
     if holder_at == 0 {
       if at > 0 && !n.slot && (n.input.over_all || n.motion.stack >= 0) {
