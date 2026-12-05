@@ -28,13 +28,14 @@
 
 ## Content Surfaces (Non-Glass — Use for Page Content)
 
-所有页面正文、卡片、分组设置、代码块与背景底面均从这里选用（自动跟随 `lg::is_dark()` 切换浅/深苹果色板，**零 `Glass::liquid`**）：
+所有页面正文、卡片、分组设置、代码块与背景底面均从这里选用（自动跟随所在子树 `<lg::Theme>` / `lg::provide_dark` 或全局 `lg::is_dark()` 切换浅/深苹果色板，**零 `Glass::liquid`**）：
 
-### 0a. `lg::surface()` & `lg::SurfacePalette` & 同心圆角阶梯
+### 0a. `lg::surface_in(v)` / `lg::surface()` & `lg::SurfacePalette` & 同心圆角阶梯
 - **适用场景**：页面底色与内容层语义配色唯一权威来源（`canvas` / `grouped_bg` / `sidebar` / `card` / `card_secondary` / `ink` / `ink_secondary` / `ink_tertiary` / `separator` / `separator_strong` / `row_hover` / `row_selected` / `accent` / `accent_tint` / `positive` / `warning` / `danger` / `code_bg` / `code_header`）。
+- **子树主题优先**：自定义业务节点优先调用 `lg::surface_in(v)` / `lg::colors_in(v)` / `lg::is_dark_in(v)`，使节点自动跟随最近的 `<lg::Theme>` / `provide_dark(_by)`（且跨 `View::show_scoped` Portal 继承）；仅在无 `View` 上下文时使用全局 `lg::surface()` / `lg::colors()` / `lg::is_dark()` 或显式 `lg::surface_for(dark)` / `lg::colors_for(dark)`。
 - **圆角与分割线常量**：`r_sheet = 34.0`、`r_panel = 26.0`、`r_card = 20.0`、`r_row = 12.0`、`r_chip = 8.0`、`hairline_w = 0.5`、`lg::concentric(outer, inset)`。
 ```pion
-let _ = root.ground(view::Live::By(fn() { lg::surface().canvas }))
+let _ = root.ground(view::Live::By(fn() { lg::surface_in(root).canvas }))
 let inner_r = lg::concentric(lg::r_card, 8.0) // 12.0
 ```
 
@@ -87,6 +88,7 @@ let inner_r = lg::concentric(lg::r_card, 8.0) // 12.0
 | 开关 / 滑块 / 分段控制 / 步进器 / 标签 | `lg::liquid_toggle_node` / `lg::liquid_slider_node` / `lg::liquid_segmented_node` / `lg::liquid_stepper_node` / `lg::liquid_chip_node`（放在内容层容器 `SurfaceCard`/`PageShell` body/`List` 或玻璃浮层 `Sheet`/`Drawer`/`Dialog`/`Popover` 内时，通过 `SurfaceContext::Content` 自动切统一苹果实色控件体系，零玻璃叠玻璃，无需到处手写 `flat=true`；浮在画布/顶底栏上的自动保持液态玻璃，也可显式传 `flat=false/true` 覆写） | 严禁手写按压折射透镜；严禁内容层里的控件用玻璃 |
 | 文本输入 / 选择器 / 复选框 / 单选组 | `lg::liquid_text_field_node` / `lg::liquid_select_node` / `lg::liquid_checkbox_node` / `lg::liquid_radio_group_node`（内容层与浮层内自动切统一凹槽/实色底，零玻璃叠玻璃） | 严禁在玻璃内再嵌玻璃输入项 |
 | 轻提示 / 徽标 / 进度条 / 进度环 | `lg::liquid_toast_node` / `lg::liquid_badge_node` / `lg::liquid_count_badge_node` / `lg::liquid_progress_bar_node` / `lg::liquid_progress_ring_node` | 严禁手写状态色与进度动画 |
+| 局部浅/深色子树（同窗并排深浅色 + Portal 自动继承） | `lg::theme_node` / `<lg::Theme dark={...} dark_by={...}>` + `lg::provide_dark` / `lg::provide_dark_by` / `lg::is_dark_in(v)` / `lg::colors_in(v)` / `lg::surface_in(v)` | 严禁在多主题子树里硬读全局 `lg::is_dark()` / `lg::colors()` / `lg::surface()` |
 | 连续平面→玻璃浮升容器 | `lg::lg_glass_lift_surface`（静止 `strength <= 0.001` 零玻璃，浮起渐现） | 严禁手动插值 `Glass::liquid` 或静止留 `alpha=0` 玻璃 |
 | 毛细融合 / 放大镜 / 自适应亮度 / 渐进模糊 | `lg::liquid_merge_node` / `lg::liquid_magnifier_node` / `lg::liquid_adaptive_surface_node` / `lg::liquid_progressive_blur_node` | 严禁手调 shader 参数 |
 | 单测苹果双层 UI 门禁 | `lg::assert_apple_ui` / `lg::audit_glass` / `lg::assert_no_nested_glass` / `lg::count_liquid_glass` | 严禁肉眼检查代替自动门禁 |
@@ -164,7 +166,7 @@ let inner_r = lg::concentric(lg::r_card, 8.0) // 12.0
 
 ## 五、光学物理原语与动效控制器（Optical Physics & Motion）
 
-- `liquid_merge_node` / `LiquidMerge`、`liquid_adaptive_surface_node` / `adaptive_glass`、`liquid_magnifier_node`、`liquid_progressive_blur_node`、`lg_glass_lift_surface`（静止 `strength <= 0.001` 零玻璃，浮升渐现单层玻璃）、`DampedDrag`、`InteractiveHighlight`、`set_dark` / `is_dark` / `colors()` / `ui_theme()` / `words_at()` / `alpha()` / `over()`。
+- `liquid_merge_node` / `LiquidMerge`、`liquid_adaptive_surface_node` / `adaptive_glass`、`liquid_magnifier_node`、`liquid_progressive_blur_node`、`lg_glass_lift_surface`（静止 `strength <= 0.001` 零玻璃，浮升渐现单层玻璃）、`DampedDrag`、`InteractiveHighlight`、`dark_ctx` / `provide_dark` / `provide_dark_by` / `theme_node` / `<lg::Theme>`（同时传 `dark` 与 `dark_by` 时 `dark_by` 优先；都省略则重置回全局 `set_dark`）/ `is_dark_in` / `colors_in` / `colors_for` / `surface_in` / `surface_for` / `set_dark` / `is_dark` / `colors()` / `ui_theme()` / `words_at()` / `alpha()` / `over()`。
 
 ---
 

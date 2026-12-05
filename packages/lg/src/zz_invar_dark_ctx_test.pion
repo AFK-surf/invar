@@ -372,7 +372,7 @@ test "lg_dark_ctx_reactive_switch_and_fallback_to_global" {
   set_dark(None)
 }
 
-test "lg_dark_ctx_nested_override_and_jsx_theme_wrapper" {
+test "lg_dark_ctx_nested_override_and_theme_wrapper" {
   ui::set_glass_solid(None)
   set_dark(Some(true))
   let outer_ref : signals::Ref[Option[view::View]] = ui::ref_new(None)
@@ -528,4 +528,97 @@ test "lg_dark_ctx_backward_compat_zero_providers_fast_path" {
   debug_assert(!is_dark_in(cv), "set_dark(None) falls back to window light theme")
 
   t.dispose()
+}
+
+test "lg_dark_ctx_large_page_dark_by_toggle_no_fanout_halt" {
+  ui::set_glass_solid(None)
+  set_dark(Some(false))
+  let mode : signals::Signal[Option[Bool]] = signals::signal(Some(true))
+  let card_refs : Array[view::View] = []
+
+  // Default Tester::tree enforces fanout_limit=64.
+  // 40 surface_card_nodes × (card ground + edge + title ink) = 120+ subscribers behind `dark_by`.
+  let t = lg_case(
+    fn(page : view::View) -> Unit {
+      let _ = theme_node(page, dark_by=fn() { mode.get() }, fn(pane : view::View) -> Unit {
+        let mut i = 0
+        while i < 40 {
+          let label = "Card-\{i}"
+          let card = surface_card_node(pane, pad=4.0, fn(c : view::View) -> Unit {
+            let _ = c.box(fn(w : view::View) -> Unit {
+              let _ = w.words(view::Live::Is(label), look=words_at(12.0)).ink(view::Live::By(fn() { colors_in(w).content }))
+            })
+          })
+          card_refs.push(card)
+          i += 1
+        }
+      })
+    },
+    dark=false,
+    w=400.0,
+    h=1400.0,
+  )
+  t.frame()
+  debug_assert(dark_ctx_require_drawn(t, card_refs[0].id(), "card0").ground == surface_dark.card, "init card0 dark")
+  debug_assert(dark_ctx_require_drawn(t, card_refs[39].id(), "card39").ground == surface_dark.card, "init card39 dark")
+
+  // Switching reactive `mode` across 120+ theme subscribers must NOT trip `[FAN_OUT]`
+  mode.set(Some(false))
+  t.frame()
+  debug_assert(dark_ctx_require_drawn(t, card_refs[0].id(), "card0").ground == surface_light.card, "flipped card0 light")
+  debug_assert(dark_ctx_require_drawn(t, card_refs[39].id(), "card39").ground == surface_light.card, "flipped card39 light")
+  debug_assert(dark_ctx_find_text_ink(t, "Card-39") == Some(light.content), "flipped card39 text light")
+
+  // Switch back to Dark, then None (inheriting global)
+  mode.set(Some(true))
+  t.frame()
+  debug_assert(dark_ctx_require_drawn(t, card_refs[39].id(), "card39").ground == surface_dark.card, "flipped back dark")
+  mode.set(None)
+  t.frame()
+  debug_assert(dark_ctx_require_drawn(t, card_refs[0].id(), "card0").ground == surface_light.card, "None falls back to global light")
+  set_dark(Some(true))
+  t.frame()
+  debug_assert(dark_ctx_require_drawn(t, card_refs[0].id(), "card0").ground == surface_dark.card, "global dark flows through None")
+
+  t.dispose()
+  set_dark(None)
+}
+
+test "lg_dark_ctx_real_jsx_theme_syntax" {
+  ui::set_glass_solid(None)
+  set_dark(Some(false))
+  let dyn_mode : signals::Signal[Option[Bool]] = signals::signal(Some(true))
+
+  let t = lg_case(
+    fn(page : view::View) -> Unit {
+      <Theme in={page} dark>
+        <SurfaceCard pad={8.0} label="JsxStaticCard">
+          <Button label="JsxStaticDark" />
+        </SurfaceCard>
+      </Theme>
+      <Theme in={page} dark_by={fn() { dyn_mode.get() }}>
+        <SurfaceCard pad={8.0} label="JsxDynCard">
+          <Button label="JsxDynMode" />
+        </SurfaceCard>
+      </Theme>
+    },
+    dark=false,
+    w=400.0,
+    h=260.0,
+  )
+  t.frame()
+  let sc = require_drawn(t, "JsxStaticCard", view::Role::Group)
+  let dc = require_drawn(t, "JsxDynCard", view::Role::Group)
+  debug_assert(sc.ground == surface_dark.card, "JSX <Theme dark> must render dark card")
+  debug_assert(dark_ctx_find_text_ink(t, "JsxStaticDark") == Some(dark.content), "JSX <Theme dark> text ink dark")
+  debug_assert(dc.ground == surface_dark.card, "JSX <Theme dark_by> starts dark")
+
+  dyn_mode.set(Some(false))
+  t.frame()
+  let dc2 = require_drawn(t, "JsxDynCard", view::Role::Group)
+  debug_assert(dc2.ground == surface_light.card, "JSX <Theme dark_by> switches to light")
+  debug_assert(dark_ctx_find_text_ink(t, "JsxDynMode") == Some(light.content), "JSX <Theme dark_by> text ink light")
+
+  t.dispose()
+  set_dark(None)
 }

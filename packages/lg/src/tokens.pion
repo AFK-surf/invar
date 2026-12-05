@@ -29,7 +29,9 @@ fn opt_bool_eq(a : Option[Bool], b : Option[Bool]) -> Bool {
 let dark_said : signals::Signal[Option[Bool]] = signals::signal_by(None, same=opt_bool_eq)
 
 /// Tree-scoped dark-mode context (`Some(true)` = dark, `Some(false)` = light, `None` = inherit global `set_dark` / window theme).
-let dark_ctx_ref : ui::Context[Option[Bool]] = ui::Context::new(fn() { None }, same=opt_bool_eq)
+/// Marked `broadcast=true` so switching an entire subtree's theme via `provide_dark_by` or `<lg::Theme dark_by={...}>`
+/// never triggers false `[FAN_OUT]` halts in `Tester` while keeping non-theme fan-out checks intact.
+let dark_ctx_ref : ui::Context[Option[Bool]] = ui::Context::new(fn() { None }, same=opt_bool_eq, broadcast=true)
 
 /// Return the tree-scoped dark-mode `ui::Context` used by `packages/lg` components (crossing Portals via `View::show_scoped` / `inherit_context_from`).
 pub fn dark_ctx() -> ui::Context[Option[Bool]] {
@@ -38,10 +40,7 @@ pub fn dark_ctx() -> ui::Context[Option[Bool]] {
 
 /// Scope a fixed light or dark appearance (`Some(true)` / `Some(false)`, or `None` to reset a subtree back to global `set_dark` / window theme) to `parent` and its descendants (including anchored Portals).
 pub fn provide_dark(parent : view::View, dark : Option[Bool]) -> Unit {
-  let prev = signals::fanout_limit.v
-  signals::fanout_limit.v = 0
   dark_ctx_ref.provide_is(parent, dark)
-  signals::fanout_limit.v = prev
 }
 
 /// Scope a reactive light or dark appearance to `parent` and its descendants (including anchored Portals).
@@ -50,6 +49,7 @@ pub fn provide_dark_by(parent : view::View, dark : () -> Option[Bool]) -> Unit {
 }
 
 /// Mount a container box that scopes a light/dark appearance override (`dark=true`/`false`, reactive `dark_by`, or omitted to reset a nested subtree back to global `set_dark` / window theme) to `body` and any Portals anchored inside it.
+/// When both `dark` and `dark_by` are provided, `dark_by` takes precedence (matching `*_by` across `packages/lg`).
 pub fn theme_node(
   parent : view::View,
   body : (view::View) -> Unit,
