@@ -9,7 +9,7 @@ permissions:
   contents: read
 
 env:
-  PION_SHA: ce7ca6a281496de4a387dc39b1b4ea13775f957c
+  PION_SHA: 0f842dc133e703c36c304be1c7ae3040d6da5204
 
 jobs:
   macos-arm64:
@@ -153,14 +153,14 @@ jobs:
           PION_RT_LIB="$PION_RT_CLI_LIB" PION_CACHE_DIR="$TMP_DIR/cas_s1" "$OUT_DIR/pionc0" build \
             -o "$OUT_DIR/pionc1" \
             "$COMPILER_DIR/src/core" \
-            "$COMPILER_DIR/src/cli/main.pion"
+            "$COMPILER_DIR/src/cli"
 
           echo "=== [3/3] Stage 2: pionc1 -> pionc2 ==="
           mkdir -p "$TMP_DIR/cas_s2"
           PION_RT_LIB="$PION_RT_CLI_LIB" PION_CACHE_DIR="$TMP_DIR/cas_s2" "$OUT_DIR/pionc1" build \
             -o "$OUT_DIR/pionc2" \
             "$COMPILER_DIR/src/core" \
-            "$COMPILER_DIR/src/cli/main.pion"
+            "$COMPILER_DIR/src/cli"
           "$OUT_DIR/pionc2" --version
 
       - name: Save QBE & runtime cache
@@ -820,14 +820,14 @@ jobs:
             PION_RT_LIB="$PION_RT_CLI_LIB" PION_CACHE_DIR="$TMP_DIR/cas_s1" "$OUT_DIR/pionc0" build \
               -o "$OUT_DIR/pionc1" \
               "$COMPILER_DIR/src/core" \
-              "$COMPILER_DIR/src/cli/main.pion"
+              "$COMPILER_DIR/src/cli"
 
             echo "=== [3/3] Stage 2: pionc1 -> pionc2 ==="
             mkdir -p "$TMP_DIR/cas_s2"
             PION_RT_LIB="$PION_RT_CLI_LIB" PION_CACHE_DIR="$TMP_DIR/cas_s2" "$OUT_DIR/pionc1" build \
               -o "$OUT_DIR/pionc2" \
               "$COMPILER_DIR/src/core" \
-              "$COMPILER_DIR/src/cli/main.pion"
+              "$COMPILER_DIR/src/cli"
             "$OUT_DIR/pionc2" --version
           ) > "${{ runner.temp }}/ci-logs/bootstrap.log" 2>&1 &
           PID_BOOT=$!
