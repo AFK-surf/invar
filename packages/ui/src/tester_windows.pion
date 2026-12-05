@@ -43,6 +43,10 @@ pub fn Tester::close_window_beside(self : Tester, wid : Int) -> Unit {
   if !self.fake.window_ids_closed.contains(wid) {
     self.fake.window_ids_closed.push(wid)
   }
+  if self.fake.window_states.contains(wid) {
+    self.fake.window_states.remove(wid)
+    self.fake.window_state_owed = true
+  }
   on_outside(outside_window, wid, -1)
   self.fake.wants = true
 }

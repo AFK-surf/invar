@@ -319,18 +319,20 @@ static void tell_state(void) {
   for (int k = 0; k < MB_WINS; k++)
     if (win_slots[k].h) mb_views_window_visible(k, IsWindowVisible(win_slots[k].h) && !IsIconic(win_slots[k].h));
   if (!state_cb || !hwnd) return;
-  // (shown: any window of the run's, the first put away and another open among them)
-  int shown = 0;
-  for (int k = 0; k < MB_WINS && !shown; k++)
-    if (win_slots[k].h && IsWindowVisible(win_slots[k].h) && !IsIconic(win_slots[k].h)) shown = 1;
-  // (in front: any window of the run's, a window beside the first among them)
-  int front = shown && win_of(GetForegroundWindow()) >= 0;
+  // (shown: any window of the run's, the first put away and another open among them; in front: any of them, a window
+  // beside the first among them; each as win_state_bits has it, as op 8 tells it, and which of them is shown or in
+  // front kept to tell its change)
+  int shown = 0, front = 0;
+  unsigned long long each = 0;
+  for (int k = 0; k < MB_WINS; k++) {
+    if (!win_slots[k].h) continue;
+    int b = win_state_bits(win_slots[k].h);
+    if (b & 1) shown = 1;
+    if (b & 2) front = 1;
+    each |= (unsigned long long)b << (2 * k);
+  }
   // (| 4: the app goes on with its window not shown, as what comes from outside asks: win_app.c draw_frame)
   int s = (shown ? 1 : 0) | (front ? 2 : 0) | 4;
-  // (and as which of its windows is shown or in front changes, the app's the same: each window's own, op 8)
-  unsigned long long each = 0;
-  for (int k = 0; k < MB_WINS; k++)
-    if (win_slots[k].h) each |= (unsigned long long)win_state_bits(win_slots[k].h) << (2 * k);
   if (s == state_told && each == windows_told) return;
   windows_told = each;
   int prev = state_told;

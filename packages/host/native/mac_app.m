@@ -2366,6 +2366,9 @@ static void win_closed(int wid) {
   }
   mb_render_set_clear(wid, 0);
   [win_slots removeObjectForKey:@(wid)];
+  // (its wake gone with it: the run's the earliest of those left, armed where it is not yet)
+  wake_recount();
+  if (wake_for >= 0) wake_arm(wake_for);
   mb_views_forget(wid);
   mb_render_forget(wid);
   if (!in_bundle() && !window_run() && win_slots.count == 1 && !win_slots[@0].win.visible) exit(0);

@@ -11438,13 +11438,16 @@ void main() {
       v.seen = null;
       if (v.kind === 3 && v.port) { v.port.close(); v.port = null; }
     }
+    // (the app's state told again, without it: what is shown or in front may have gone with it)
     if (!tellApp) {
       if (wins[s.wid] === s) wins[s.wid] = null;
+      if (H.tellState) H.tellState();
       return;
     }
     queueMicrotask(() => {
       if (wins[s.wid] === s) wins[s.wid] = null;
       if (outside) outside(OUTSIDE_WINDOW, s.wid, -1);
+      if (H.tellState) H.tellState();
       H.requestFrame();
     });
   }
@@ -11574,6 +11577,8 @@ void main() {
       try { child.close(); } catch (e) { /* gone already */ }
       return 0;
     }
+    // (the app's state told again, with it: H.windows' 8 of it read as it opens)
+    if (H.tellState) H.tellState();
     H.requestFrame();
     return wid;
   }
@@ -11624,7 +11629,8 @@ void main() {
 
   // What a window's document says of it (H.windows' 8): 1 shown (its tab or popup not hidden), | 2 it has the focus.
   const docBits = (d) => {
-    try { return (d.visibilityState === 'visible' ? 1 : 0) | (d.hasFocus() ? 2 : 0); } catch (e) { return 0; }
+    // (in front only where shown, as the desktops' hosts have it)
+    try { return d.visibilityState === 'visible' ? 1 | (d.hasFocus() ? 2 : 0) : 0; } catch (e) { return 0; }
   };
   // The app's as a whole (H.setAppState's tellState): 1 any window of the run shown, | 2 any with the focus.
   H.windowsNow = () => {

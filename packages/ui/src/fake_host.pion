@@ -2243,6 +2243,11 @@ fn FakeHost::window_close_id(self : FakeHost, wid : Int) -> Unit {
   if !self.window_ids_closed.contains(wid) {
     self.window_ids_closed.push(wid)
   }
+  // (what was said of it gone with it, the app's state told again as a desktop's host tells it as a window closes)
+  if self.window_states.contains(wid) {
+    self.window_states.remove(wid)
+    self.window_state_owed = true
+  }
 }
 
 ///|

@@ -244,3 +244,31 @@ test "native views: a page's view in a window beside the first never takes a pre
   window_close_here(w1)
   t.dispose()
 }
+
+test "window state: a window closed in front is neither shown nor in front, and an id given again reads its new window" {
+  let t = Tester::tree(fn(root : view::View) {
+    let _ = root.words(view::Live::By(fn() { "focused \{window_focused_id()}" }))
+  }, windows_beside=true)
+  set_window_tree(fn(_wid : Int, _what : String) { fn(root : view::View) { let _ = root.words(view::Live::Is("beside")) } })
+  let w2 = window_open_here("beside")
+  t.set_window_state(0, true, false)
+  t.set_window_state(w2, true, true)
+  debug_assert(window_focused_of(w2) && app_focused(), "the window beside in front")
+  // (closed by the app while in front: at once neither, the app's told again as its host tells it)
+  window_close_here(w2)
+  debug_assert(!window_visible_of(w2) && !window_focused_of(w2), "closed: neither shown nor in front")
+  t.run_for(50.0)
+  debug_assert(!window_visible_of(w2) && !window_focused_of(w2), "still neither after its frames")
+  debug_assert(!window_focused_of(0) && !app_focused(), "nothing in front: the first was not, the app not, got \{app_focused()}")
+  debug_assert(app_visible() && window_visible_of(0), "the first shown")
+  debug_assert(t.find("focused -1") is Some(_), "none in front, read again")
+  // (the id a host gives next read before it opened: what the host says of the new window read as it opens)
+  let next = t.fake.window_ids + 1
+  debug_assert(!window_focused_of(next) && !window_visible_of(next), "not open yet: neither")
+  t.fake.window_states.set(next, 3)
+  let w3 = window_open_here("again")
+  debug_assert(w3 == next, "the id the host gave")
+  debug_assert(window_focused_of(w3) && window_visible_of(w3), "read anew as it opened, not what was read of it before")
+  window_close_here(w3)
+  t.dispose()
+}
