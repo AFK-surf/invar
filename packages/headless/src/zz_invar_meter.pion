@@ -1,0 +1,113 @@
+// INVAR-EXT: Headless Meter (`Role::Meter`): finite/clamped range normalization `[0.0, 1.0]`
+// and semantic value text with zero `ui` or `dmath` dependency.
+
+import "view"
+
+fn meter_is_finite(x : Double) -> Bool {
+  !x.is_nan() && !x.is_inf()
+}
+
+fn meter_clamp(x : Double, lo : Double, hi : Double) -> Double {
+  if x.is_nan() {
+    lo
+  } else if x < lo {
+    lo
+  } else if x > hi {
+    hi
+  } else {
+    x
+  }
+}
+
+/// Headless meter handle passed to its look.
+pub struct Meter {
+  priv node : view::View
+  priv min_ : Double
+  priv max_ : Double
+  priv val_ : () -> Double
+  priv text_ : Option[(Double, Double) -> String]
+}
+
+pub fn Meter::node(self : Meter) -> view::View {
+  self.node
+}
+
+/// Normalized lower bound of this meter.
+pub fn Meter::min(self : Meter) -> Double {
+  self.min_
+}
+
+/// Normalized upper bound of this meter.
+pub fn Meter::max(self : Meter) -> Double {
+  self.max_
+}
+
+/// Clamped finite numeric value within `[min, max]` (`NaN` maps to `min`).
+pub fn Meter::value(self : Meter) -> Double {
+  meter_clamp((self.val_)(), self.min_, self.max_)
+}
+
+/// Normalized fraction in `[0.0, 1.0]` (overflow-safe for large finite spans).
+pub fn Meter::ratio(self : Meter) -> Double {
+  let v = self.value()
+  let span = self.max_ - self.min_
+  if span <= 0.0 || span.is_nan() {
+    0.0
+  } else if span.is_inf() {
+    let half_span = self.max_ * 0.5 - self.min_ * 0.5
+    if half_span <= 0.0 || !meter_is_finite(half_span) {
+      0.0
+    } else {
+      meter_clamp((v * 0.5 - self.min_ * 0.5) / half_span, 0.0, 1.0)
+    }
+  } else {
+    meter_clamp((v - self.min_) / span, 0.0, 1.0)
+  }
+}
+
+/// Semantic value text (defaults to rounded integer percent like `"75%"`).
+pub fn Meter::value_text(self : Meter) -> String {
+  let v = self.value()
+  let r = self.ratio()
+  match self.text_ {
+    Some(f) => f(v, r)
+    Option::None => "\{(r * 100.0).round().to_int()}%"
+  }
+}
+
+/// Mount a headless `Meter` (`Role::Meter`) in `parent`.
+pub fn meter(
+  parent : view::View,
+  label : () -> String,
+  value : () -> Double,
+  look : (view::View, Meter) -> Unit,
+  min~ : Double = 0.0,
+  max~ : Double = 100.0,
+  value_text? : (Double, Double) -> String,
+  in_node~ : Bool = false,
+  made_for? : String,
+  loc~ : String = "",
+) -> view::View {
+  let safe_min = if meter_is_finite(min) { min } else { 0.0 }
+  let safe_max = if meter_is_finite(max) { max } else { 100.0 }
+  let lo = if safe_min <= safe_max { safe_min } else { safe_max }
+  let hi = if safe_min <= safe_max { safe_max } else { safe_min }
+  let setup = fn(v : view::View) {
+    let m = Meter::{ node: v, min_: lo, max_: hi, val_: value, text_: value_text }
+    look(v, m)
+    let _ = v.says(view::Live::By(fn() -> Option[view::Said] {
+      Some(view::said(
+        view::Role::Meter,
+        label=label(),
+        value=m.value_text(),
+        range=(lo, m.value(), hi),
+      ))
+    }))
+  }
+  if in_node {
+    setup(parent)
+    parent
+  } else {
+    parent.box(setup, made_for?=made_for, loc=loc)
+  }
+}

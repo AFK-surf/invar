@@ -173,6 +173,7 @@ long control_type(const std::wstring &r) {
       {L"Checkbox", UIA_CheckBoxControlTypeId},   {L"Switch", UIA_ButtonControlTypeId},
       {L"Radio", UIA_RadioButtonControlTypeId},   {L"RadioGroup", UIA_GroupControlTypeId},
       {L"Slider", UIA_SliderControlTypeId},       {L"ProgressBar", UIA_ProgressBarControlTypeId},
+      {L"Meter", UIA_ProgressBarControlTypeId},
       {L"Tab", UIA_TabItemControlTypeId},         {L"TabList", UIA_TabControlTypeId},
       {L"TabPanel", UIA_PaneControlTypeId},       {L"Dialog", UIA_WindowControlTypeId},
       {L"AlertDialog", UIA_WindowControlTypeId},  {L"Tooltip", UIA_ToolTipControlTypeId},

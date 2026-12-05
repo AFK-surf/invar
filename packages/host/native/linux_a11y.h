@@ -88,6 +88,7 @@ static GtkAccessibleRole a11y_role(const char *r) {
       {"RadioGroup", GTK_ACCESSIBLE_ROLE_RADIO_GROUP},
       {"Slider", GTK_ACCESSIBLE_ROLE_SLIDER},
       {"ProgressBar", GTK_ACCESSIBLE_ROLE_PROGRESS_BAR},
+      {"Meter", GTK_ACCESSIBLE_ROLE_METER},
       {"Tab", GTK_ACCESSIBLE_ROLE_TAB},
       {"TabList", GTK_ACCESSIBLE_ROLE_TAB_LIST},
       {"TabPanel", GTK_ACCESSIBLE_ROLE_TAB_PANEL},

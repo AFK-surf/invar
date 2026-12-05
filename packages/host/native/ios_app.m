@@ -2793,7 +2793,7 @@ static void a11y_ask(MBA11yNode *n, NSString *action) {
   if ([r isEqualToString:@"Heading"] || [r isEqualToString:@"ColumnHeader"]) t |= UIAccessibilityTraitHeader;
   if ([r isEqualToString:@"Image"]) t |= UIAccessibilityTraitImage;
   if ([r isEqualToString:@"Text"] || [r isEqualToString:@"Status"] || [r isEqualToString:@"Alert"] || [r isEqualToString:@"Timer"]) t |= UIAccessibilityTraitStaticText;
-  if ([r isEqualToString:@"ProgressBar"] || [r isEqualToString:@"Timer"]) t |= UIAccessibilityTraitUpdatesFrequently;
+  if ([r isEqualToString:@"ProgressBar"] || [r isEqualToString:@"Meter"] || [r isEqualToString:@"Timer"]) t |= UIAccessibilityTraitUpdatesFrequently;
   if ([r isEqualToString:@"TabList"]) t |= UIAccessibilityTraitTabBar;
   if ([r isEqualToString:@"Slider"] || a11y_has(n.actions, 'i') || a11y_has(n.actions, 'd')) t |= UIAccessibilityTraitAdjustable;
   // (one checked or not: a toggle, on as it is checked)

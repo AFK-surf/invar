@@ -52,6 +52,7 @@ pub enum Role {
   ListItem
   Alert
   Timer
+  Meter
 }
 pub fn Role::__mbt_debug_repr(self : Role) -> mbt_compat::MbtDebugRepr {
   match self {
@@ -97,6 +98,7 @@ pub fn Role::__mbt_debug_repr(self : Role) -> mbt_compat::MbtDebugRepr {
     Role::ListItem => mbt_compat::mbt_debug_enum("ListItem", [])
     Role::Alert => mbt_compat::mbt_debug_enum("Alert", [])
     Role::Timer => mbt_compat::mbt_debug_enum("Timer", [])
+    Role::Meter => mbt_compat::mbt_debug_enum("Meter", [])
   }
 }
 
@@ -148,6 +150,7 @@ pub fn Role::to_string(self : Role) -> String {
       Role::ListItem => "ListItem"
       Role::Alert => "Alert"
       Role::Timer => "Timer"
+      Role::Meter => "Meter"
     })
   }
   __mbt_show_run()

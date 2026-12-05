@@ -313,6 +313,7 @@ final class A11y extends AccessibilityNodeProvider {
             case "Slider":
                 return "android.widget.SeekBar";
             case "ProgressBar":
+            case "Meter":
                 return "android.widget.ProgressBar";
             case "Image":
                 return "android.widget.ImageView";

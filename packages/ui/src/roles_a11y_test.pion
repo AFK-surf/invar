@@ -22,6 +22,9 @@ test "ui: Role::{List, ListItem, Alert, Timer} expose roles cleanly and respect 
       let _ = root.box(fn(tm : view::View) -> Unit {
         let _ = tm.says(view::Live::Is(Some(view::said(view::Role::Timer, label="00:42"))))
       })
+      let _ = root.box(fn(mt : view::View) -> Unit {
+        let _ = mt.says(view::Live::Is(Some(view::said(view::Role::Meter, label="Storage", value="70%", range=(0.0, 70.0, 100.0)))))
+      })
     },
     w=320.0,
     h=200.0,
@@ -32,6 +35,7 @@ test "ui: Role::{List, ListItem, Alert, Timer} expose roles cleanly and respect 
   let mut saw_item = false
   let mut saw_alert = false
   let mut saw_timer = false
+  let mut saw_meter = false
   for s in sems {
     if s.role == view::Role::List {
       if s.label != "" {
@@ -44,10 +48,12 @@ test "ui: Role::{List, ListItem, Alert, Timer} expose roles cleanly and respect 
       saw_alert = true
     } else if s.role == view::Role::Timer && s.label == "00:42" {
       saw_timer = true
+    } else if s.role == view::Role::Meter && s.label == "Storage" && s.value == "70%" {
+      saw_meter = true
     }
   }
-  if !saw_list || !saw_item || !saw_alert || !saw_timer {
-    panic("expected List, ListItem('Entry 1'), Alert('Connection lost'), and Timer('00:42') in semantics")
+  if !saw_list || !saw_item || !saw_alert || !saw_timer || !saw_meter {
+    panic("expected List, ListItem('Entry 1'), Alert('Connection lost'), Timer('00:42'), and Meter('Storage', '70%') in semantics")
   }
   t.dispose()
 }

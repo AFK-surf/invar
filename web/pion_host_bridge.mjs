@@ -59,6 +59,7 @@ export function a11yRoleSpec(role) {
     case "RadioGroup": return { tag: "div", role: "radiogroup" };
     case "Slider": return { tag: "div", role: "slider" };
     case "ProgressBar": return { tag: "div", role: "progressbar" };
+    case "Meter": return { tag: "div", role: "meter" };
     case "Tab": return { tag: "div", role: "tab" };
     case "TabList": return { tag: "div", role: "tablist" };
     case "TabPanel": return { tag: "div", role: "tabpanel" };
