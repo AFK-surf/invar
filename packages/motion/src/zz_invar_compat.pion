@@ -273,3 +273,452 @@ pub fn Spec::pos_at(self : Spec, ms : Double, dur : Double, from : Double, to : 
     Spec::Motion(_) => from
   }
 }
+
+// ── Shared component-library motion combinators, RunClock, and HoldDrive ─────
+
+fn motion_clamp01(x : Double) -> Double {
+  if x < 0.0 {
+    0.0
+  } else if x > 1.0 {
+    1.0
+  } else {
+    x
+  }
+}
+
+/// Tactile press scale bound to `v` (`v.pressed() && live()`): scales smoothly down to `scale`
+/// using `spec` without triggering layout (`moves_besides=false`), or stays at `1.0` when `reduced()` holds.
+pub fn press_scale(
+  v : view::View,
+  live~ : () -> Bool = fn() { true },
+  scale~ : Double = 0.97,
+  spec~ : Spec = snappy_damped,
+  reduced~ : () -> Bool = ui::reduced_motion,
+  loc~ : String = "",
+) -> Unit {
+  guard v.alive() else { return }
+  let way = NodeWay::new(0.0)
+  v.reacts(
+    fn() -> Bool { v.pressed() && live() },
+    fn(down : Bool) -> Unit {
+      if signals::untracked(reduced) {
+        way.put(0.0, loc=loc)
+      } else {
+        way.go(v, if down { 1.0 } else { 0.0 }, spec, loc=loc)
+      }
+    },
+    at_start=false,
+  )
+  let depth = 1.0 - scale
+  let _ = v.scale(
+    view::Live::By(fn() -> Double {
+      if reduced() {
+        1.0
+      } else {
+        1.0 - depth * motion_clamp01(way.shown(v))
+      }
+    }),
+    moves_besides=false,
+    loc=loc,
+  )
+}
+
+/// Progress getter going `0.0 -> 1.0` over `ms` from mount (or `1.0` immediately when `reduced()` holds).
+pub fn fades_in(
+  v : view::View,
+  ms~ : Double = 160.0,
+  ease~ : ui::Ease = ui::Ease::Out,
+  reduced~ : () -> Bool = ui::reduced_motion,
+  loc~ : String = "",
+) -> () -> Double {
+  let red0 = signals::untracked(reduced)
+  let way = NodeWay::new(if red0 || ms <= 0.0 { 1.0 } else { 0.0 })
+  if !red0 && ms > 0.0 && v.alive() {
+    way.go(v, 1.0, tween(ms, ease=ease), loc=loc)
+  }
+  fn() -> Double {
+    if reduced() { 1.0 } else { motion_clamp01(way.shown(v)) }
+  }
+}
+
+/// Progress getter starting at `1.0` and replaying `0.0 -> 1.0` over `ms` each time `key()` changes
+/// (stays `1.0` when `reduced()` holds).
+pub fn arrives[K : Eq](
+  v : view::View,
+  key : () -> K,
+  ms~ : Double = 160.0,
+  ease~ : ui::Ease = ui::Ease::Out,
+  reduced~ : () -> Bool = ui::reduced_motion,
+  loc~ : String = "",
+) -> () -> Double {
+  let way = NodeWay::new(1.0)
+  if v.alive() {
+    v.reacts(
+      key,
+      fn(_k : K) -> Unit {
+        if signals::untracked(reduced) || ms <= 0.0 {
+          way.put(1.0, loc=loc)
+        } else {
+          way.go_from(v, 0.0, 1.0, tween(ms, ease=ease), loc=loc)
+        }
+      },
+      at_start=false,
+    )
+  }
+  fn() -> Double {
+    if reduced() { 1.0 } else { motion_clamp01(way.shown(v)) }
+  }
+}
+
+/// Progress getter smoothly following boolean `on()` between `0.0` and `1.0` over `ms`
+/// (snaps immediately when `reduced()` holds).
+pub fn eases_to(
+  v : view::View,
+  on : () -> Bool,
+  ms~ : Double = 150.0,
+  ease~ : ui::Ease = ui::Ease::Out,
+  reduced~ : () -> Bool = ui::reduced_motion,
+  loc~ : String = "",
+) -> () -> Double {
+  let init = if signals::untracked(on) { 1.0 } else { 0.0 }
+  let way = NodeWay::new(init)
+  if v.alive() {
+    v.reacts(
+      on,
+      fn(now : Bool) -> Unit {
+        let dst = if now { 1.0 } else { 0.0 }
+        if signals::untracked(reduced) || ms <= 0.0 {
+          way.put(dst, loc=loc)
+        } else {
+          way.go(v, dst, tween(ms, ease=ease), loc=loc)
+        }
+      },
+      at_start=false,
+    )
+  }
+  fn() -> Double {
+    if reduced() {
+      if on() { 1.0 } else { 0.0 }
+    } else {
+      motion_clamp01(way.shown(v))
+    }
+  }
+}
+
+/// Value getter springing toward `target()` using `grow` when increasing and `shrink` when decreasing
+/// (snaps immediately when `reduced()` holds).
+pub fn springs_to(
+  v : view::View,
+  target : () -> Double,
+  grow~ : Spec = moved(),
+  shrink~ : Spec = moved(),
+  reduced~ : () -> Bool = ui::reduced_motion,
+  loc~ : String = "",
+) -> () -> Double {
+  let way = NodeWay::new(signals::untracked(target))
+  if v.alive() {
+    v.reacts(
+      target,
+      fn(dst : Double) -> Unit {
+        if signals::untracked(reduced) {
+          way.put(dst, loc=loc)
+        } else {
+          let spec = if dst > way.target() { grow } else { shrink }
+          way.go(v, dst, spec, loc=loc)
+        }
+      },
+      at_start=false,
+    )
+  }
+  fn() -> Double {
+    if reduced() { target() } else { way.shown(v) }
+  }
+}
+
+/// Progress getter replaying `0.0 -> 1.0` over `ms` each time `on()` turns true (`1.0` at once when `reduced()` holds),
+/// and resetting immediately to `0.0` while `on()` is false.
+pub fn draws_in(
+  v : view::View,
+  on : () -> Bool,
+  ms~ : Double = 260.0,
+  ease~ : ui::Ease = ui::Ease::Out,
+  reduced~ : () -> Bool = ui::reduced_motion,
+  loc~ : String = "",
+) -> () -> Double {
+  let way = NodeWay::new(if signals::untracked(on) { 1.0 } else { 0.0 })
+  if v.alive() {
+    v.reacts(
+      on,
+      fn(now : Bool) -> Unit {
+        if now {
+          if signals::untracked(reduced) || ms <= 0.0 {
+            way.put(1.0, loc=loc)
+          } else {
+            way.go_from(v, 0.0, 1.0, tween(ms, ease=ease), loc=loc)
+          }
+        } else {
+          way.put(0.0, loc=loc)
+        }
+      },
+      at_start=false,
+    )
+  }
+  fn() -> Double {
+    if reduced() {
+      if on() { 1.0 } else { 0.0 }
+    } else {
+      motion_clamp01(way.shown(v))
+    }
+  }
+}
+
+/// Timeline-backed finite-duration clock owned by a `view::View`.
+/// Schedules completion via `View::at_moment`, samples progress via `View::drawn_while`
+/// (zero idle wakeups once complete or cancelled), and cleans up automatically when `owner` unmounts.
+pub struct RunClock {
+  priv owner : view::View
+  priv duration_ms : Double
+  priv on_done : Option[() -> Unit]
+  priv state : signals::Signal[Int] // 0 = idle, 1 = running, 2 = completed
+  priv rev : signals::Signal[Int]
+  priv mut start_at : Double
+  priv mut end_at : Double
+  priv mut cancel_due : () -> Unit
+}
+
+/// Create an idle `RunClock` bound to `owner` that runs for `duration_ms` milliseconds.
+pub fn RunClock::new(
+  owner : view::View,
+  duration_ms : Double,
+  on_done? : () -> Unit,
+) -> RunClock {
+  let c = RunClock::{
+    owner,
+    duration_ms: if duration_ms > 0.0 { duration_ms } else { 0.0 },
+    on_done,
+    state: signals::signal(0),
+    rev: signals::signal(0),
+    start_at: 0.0,
+    end_at: 0.0,
+    cancel_due: fn() { () },
+  }
+  if owner.alive() {
+    let _ = owner.owns(fn() {
+      (c.cancel_due)()
+      c.cancel_due = fn() { () }
+    })
+  }
+  c
+}
+
+/// Cancel any active run and reset the clock to idle (`progress() == 0.0`).
+pub fn RunClock::cancel(self : RunClock) -> Unit {
+  (self.cancel_due)()
+  self.cancel_due = fn() { () }
+  self.start_at = 0.0
+  self.end_at = 0.0
+  self.state.set(0)
+  self.rev.set(self.rev.untracked() + 1)
+}
+
+/// Cancel any active run and start a fresh run from `owner.cause_at()`.
+pub fn RunClock::restart(self : RunClock) -> Unit {
+  guard self.owner.alive() else { return }
+  (self.cancel_due)()
+  self.cancel_due = fn() { () }
+  if self.duration_ms <= 0.0 {
+    self.start_at = self.owner.cause_at()
+    self.end_at = self.start_at
+    self.state.set(2)
+    self.rev.set(self.rev.untracked() + 1)
+    match self.on_done {
+      Some(f) => f()
+      Option::None => ()
+    }
+    return
+  }
+  let s = self.owner.cause_at()
+  let e = s + self.duration_ms
+  self.start_at = s
+  self.end_at = e
+  self.state.set(1)
+  self.rev.set(self.rev.untracked() + 1)
+  let my_rev = self.rev.untracked()
+  self.cancel_due = self.owner.at_moment(e, fn() {
+    if self.rev.untracked() != my_rev {
+      return
+    }
+    self.cancel_due = fn() { () }
+    self.state.set(2)
+    match self.on_done {
+      Some(f) => f()
+      Option::None => ()
+    }
+  })
+}
+
+/// Start the clock if it is not currently running (idempotent while running).
+pub fn RunClock::start(self : RunClock) -> Unit {
+  if self.state.untracked() == 1 {
+    return
+  }
+  self.restart()
+}
+
+/// Whether the clock is currently running (reactive).
+pub fn RunClock::running(self : RunClock) -> Bool {
+  self.state.get() == 1
+}
+
+/// Whether the clock reached completion (reactive).
+pub fn RunClock::completed(self : RunClock) -> Bool {
+  self.state.get() == 2
+}
+
+/// Reactive progress in `[0.0, 1.0]`: `0.0` when idle, continuous over `[start_at, end_at)` while running
+/// (via `View::drawn_while`, waking frames only while active), and `1.0` once completed.
+pub fn RunClock::progress(self : RunClock) -> Double {
+  let _ = self.rev.get()
+  let st = self.state.get()
+  if st == 0 {
+    return 0.0
+  }
+  if st == 2 || self.duration_ms <= 0.0 {
+    return 1.0
+  }
+  let end = self.end_at
+  let t = self.owner.drawn_while(fn(at) { at < end })
+  if t == mbt_compat::double_inf() || t >= end {
+    1.0
+  } else {
+    motion_clamp01((t - self.start_at) / self.duration_ms)
+  }
+}
+
+/// Reactive elapsed milliseconds in `[0.0, duration_ms]`.
+pub fn RunClock::elapsed_ms(self : RunClock) -> Double {
+  self.progress() * self.duration_ms
+}
+
+/// Unified pointer + keyboard (`ui::on_key_up` + focus-loss aware) hold-to-confirm driver.
+/// Preserves `HoldWay`'s safety timing invariant (always requires the full `hold_ms` even under
+/// `reduced_motion`) while supporting both pointer press and focused keyboard holds (Space/Enter by default).
+pub struct HoldDrive {
+  priv way : HoldWay
+  priv key_down : signals::Signal[Bool]
+}
+
+fn hold_key_matches(codes : Array[Int], code : Int) -> Bool {
+  for c in codes {
+    if c == code {
+      return true
+    }
+  }
+  false
+}
+
+/// Attach a unified pointer + keyboard hold-to-confirm controller to `v`.
+///
+/// - Pointer/touch press holds while `v.pressed() && live()`.
+/// - When `key_codes` is non-empty (default `[ui::key_space, ui::key_enter]`), attaches
+///   `v.on_focused_key` and `ui::on_key_up` on `v` so holding a matching key while focused drives the
+///   same progress timeline and cancels cleanly on key release, focus loss, `!live()`, or unmount.
+pub fn hold_drive(
+  v : view::View,
+  hold_ms : Double,
+  on_complete : () -> Unit,
+  live~ : () -> Bool = fn() { true },
+  recoil_ms~ : Double = 160.0,
+  key_codes~ : Array[Int] = [ui::key_space, ui::key_enter],
+  loc~ : String = "",
+) -> HoldDrive {
+  let hw : HoldWay = HoldWay::{
+    said: signals::signal(0),
+    on: false,
+    from: 0.0,
+    start: 0.0,
+    full_at: 0.0,
+    hold_ms: dmax(hold_ms, 1.0),
+    back: Eased::new(0.0),
+    due: fn() { () },
+    done: false,
+  }
+  let key_down = signals::signal(false)
+  let held_code : mbt_compat::Ref[Int] = mbt_compat::ref_new(0)
+  if v.alive() {
+    if !key_codes.is_empty() {
+      // Use on_focused_key_first so Space/Enter drives hold-to-confirm instead of triggering focusable's instant on_press.
+      let _ = v.on_focused_key_first(fn(k : view::Key) -> Bool {
+        if k.mods != 0 || !signals::untracked(live) || !hold_key_matches(key_codes, k.code) {
+          return false
+        }
+        held_code.v = k.code
+        if !key_down.untracked() {
+          key_down.set(true)
+        }
+        true
+      })
+      let _ = ui::on_key_up(v, fn(k : view::Key) -> Bool {
+        if key_down.untracked() && (k.code == held_code.v || hold_key_matches(key_codes, k.code)) {
+          held_code.v = 0
+          key_down.set(false)
+          return true
+        }
+        false
+      })
+      v.reacts(
+        fn() -> Bool { v.focus_within() && live() },
+        fn(ok : Bool) -> Unit {
+          if !ok && key_down.untracked() {
+            held_code.v = 0
+            key_down.set(false)
+          }
+        },
+        at_start=false,
+      )
+    }
+    v.reacts(
+      fn() -> Bool { live() && (v.pressed() || key_down.get()) },
+      fn(down : Bool) -> Unit {
+        if down {
+          hw.press_at(v, v.cause_at(), on_complete)
+        } else {
+          hw.release_at(v, v.cause_at(), recoil_ms)
+        }
+      },
+      at_start=false,
+    )
+    let _ = v.owns(fn() {
+      held_code.v = 0
+      (hw.due)()
+      (hw.back.due)()
+    })
+  }
+  ignore(loc)
+  HoldDrive::{ way: hw, key_down }
+}
+
+/// Reactive hold progress in `[0.0, 1.0]` as `n` is drawn.
+pub fn HoldDrive::progress_on(self : HoldDrive, n : view::View) -> Double {
+  self.way.progress_on(n)
+}
+
+/// Hold progress at timestamp `t`.
+pub fn HoldDrive::at(self : HoldDrive, t : Double) -> Double {
+  self.way.at(t)
+}
+
+/// Timestamp when the current hold or recoil reaches rest.
+pub fn HoldDrive::end(self : HoldDrive) -> Double {
+  self.way.end()
+}
+
+/// Whether the control is currently held (by pointer or keyboard).
+pub fn HoldDrive::holding(self : HoldDrive) -> Bool {
+  self.way.holding()
+}
+
+/// Whether the control is currently held by keyboard.
+pub fn HoldDrive::key_holding(self : HoldDrive) -> Bool {
+  self.key_down.get()
+}

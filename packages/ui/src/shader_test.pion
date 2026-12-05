@@ -57,6 +57,99 @@ test "shader_portable_translator_rewrites_glsl_to_msl_and_hlsl_safely" {
   sh_check(hlsl.contains("float4 invar_frag(float2 uv)"), "HLSL rewrites invar_frag signature")
 }
 
+test "shader_portable_lint_catches_cross_backend_reserved_words_and_blocks_compile" {
+  shader_clear_all()
+  let mut hook_called = 0
+  let ext = hostapi::HostExt::noop()
+  ext.layer_supported = fn() -> Bool { true }
+  hostapi::set_host_ext(ext)
+  hostapi::set_shader_hooks(
+    fn(_id : Int, _m : String, _g : String, _h : String) -> Bool {
+      hook_called = hook_called + 1
+      true
+    },
+    fn(_id : Int) -> Unit { () },
+    fn(_sid : Int, _lid : Int, _pw : Int, _ph : Int, _u : FixedArray[Double], _nu : Int, _tids : FixedArray[Int], _nt : Int, _flags : Int) -> Bool { true },
+  )
+
+  // 1. GLSL ES 3.00 reserved keyword `cast` (legal in Metal, fails on Linux/Android/WebGL2) must fail fast!
+  let cast_src = ShaderSource::portable(
+    "vec4 invar_frag(vec2 uv) {\n  float cast = uv.x;\n  return vec4(cast, 0.0, 0.0, 1.0);\n}\n",
+  )
+  sh_check(!cast_src.is_valid(), "GLSL ES 3.00 reserved keyword 'cast' must fail lint")
+  let cast_diags = cast_src.diagnostics()
+  let cast_joined = cast_diags.join("; ")
+  sh_check(
+    cast_diags.length() == 2 &&
+    cast_diags[0].contains("line 2:") &&
+    cast_diags[0].contains("'cast'") &&
+    cast_diags[1].contains("line 3:"),
+    "cast diagnostic must cite lines 2 and 3, got: \{cast_joined}",
+  )
+  sh_check(CustomShader::compile(cast_src).is_none(), "CustomShader::compile must reject lint-failing portable shader before calling host hook")
+  sh_check(hook_called == 0, "host shader_create must not be called for lint-failing portable shader")
+
+  // 2. MSL/HLSL/qualifier/matrix/single-scalar ivec hazards are all caught with line numbers.
+  let multi_bad = ShaderSource::portable(
+    "// cast half matrix in comment must be ignored\n" +
+    "/* sample lerp in block comment\n" +
+    "   must be ignored too */\n" +
+    "vec2 helper(out vec2 p) {\n" +
+    "  mat2 m = mat2(1.0, 0.0, 0.0, 1.0);\n" +
+    "  ivec2 iv = ivec2(0);\n" +
+    "  float a = lerp(0.0, 1.0, p.x);\n" +
+    "  float device = a;\n" +
+    "  float point = device;\n" +
+    "  return p;\n" +
+    "}\n" +
+    "vec4 invar_frag(vec2 uv) { return vec4(uv, 0.0, 1.0); }\n",
+  )
+  let diags = multi_bad.diagnostics()
+  let joined = diags.join("\n")
+  sh_check(joined.contains("line 4:") && joined.contains("'out'"), "must catch 'out' qualifier on line 4: \{joined}")
+  sh_check(joined.contains("line 5:") && joined.contains("'mat2'"), "must catch 'mat2' on line 5: \{joined}")
+  sh_check(joined.contains("line 6:") && joined.contains("ivec2"), "must catch single-scalar ivec2(0) on line 6: \{joined}")
+  sh_check(joined.contains("line 7:") && joined.contains("'lerp'"), "must catch HLSL builtin 'lerp' on line 7: \{joined}")
+  sh_check(joined.contains("line 8:") && joined.contains("'device'"), "must catch MSL keyword 'device' on line 8: \{joined}")
+  sh_check(joined.contains("line 9:") && joined.contains("'point'"), "must catch HLSL keyword 'point' on line 9: \{joined}")
+
+  // 3. Missing invar_frag entry point is caught.
+  let no_entry = ShaderSource::portable("float helper(float x) { return x * 2.0; }\n")
+  sh_check(!no_entry.is_valid() && no_entry.diagnostics().join("\n").contains("invar_frag"), "missing invar_frag must be flagged")
+
+  // 4. Clean portable shader (including comments mentioning reserved words and explicit 2-arg ivec2) passes lint and compiles.
+  let clean = ShaderSource::portable(
+    "// cast half sample in comment\n" +
+    "const float PI = 3.14159;\n" +
+    "vec4 invar_frag(vec2 uv) {\n" +
+    "  ivec2 ij = ivec2(1, 2);\n" +
+    "  float shadow_val = mix(uv.x, uv.y, 0.5) + float(ij.x) * 0.0;\n" +
+    "  return vec4(shadow_val, fract(uv.y), PI * 0.1, 1.0);\n" +
+    "}\n",
+  )
+  let clean_diags = clean.diagnostics().join("; ")
+  sh_check(clean.is_valid() && clean.diagnostics().is_empty(), "clean portable shader must pass lint, got: \{clean_diags}")
+  match CustomShader::compile(clean) {
+    Some(sh) => {
+      sh_check(hook_called == 1, "clean portable shader must invoke host shader_create")
+      sh.destroy()
+    }
+    Option::None => panic("clean portable shader compile should succeed")
+  }
+
+  // 5. per_backend bypasses portable lint cleanly.
+  let per_b = ShaderSource::per_backend(
+    msl="float4 invar_frag(float2 uv) { float cast = uv.x; return float4(cast, 0.0, 0.0, 1.0); }",
+    glsl="vec4 invar_frag(vec2 uv) { return vec4(uv.x, 0.0, 0.0, 1.0); }",
+    hlsl="float4 invar_frag(float2 uv) { return float4(uv.x, 0.0, 0.0, 1.0); }",
+  )
+  sh_check(per_b.is_valid() && per_b.diagnostics().is_empty(), "per_backend must not trigger portable lint")
+
+  shader_clear_all()
+  hostapi::reset_shader_hooks()
+  hostapi::set_host_ext(hostapi::HostExt::noop())
+}
+
 test "shader_compile_run_ping_pong_and_lifecycle" {
   shader_clear_all()
   let created_ids : Array[Int] = []

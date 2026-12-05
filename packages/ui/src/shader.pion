@@ -405,6 +405,199 @@ fn sh_translate(body : String, target_hlsl : Bool) -> String {
   sb.to_string()
 }
 
+fn sh_is_single_scalar_literal_arg(bytes : Bytes, lparen : Int) -> Bool {
+  let n = bytes.length()
+  if lparen >= n || bytes[lparen].to_int() != 40 {
+    return false
+  }
+  let s = sh_next_non_space(bytes, lparen + 1)
+  if s >= n {
+    return false
+  }
+  let c = bytes[s].to_int()
+  // Leading digit or unary +/- followed by digit: e.g. ivec2(0), uvec3(1u), ivec4(-1)
+  if (c >= 48 && c <= 57) || ((c == 43 || c == 45) && s + 1 < n && bytes[s + 1].to_int() >= 48 && bytes[s + 1].to_int() <= 57) {
+    return true
+  }
+  // Boolean literals true / false for bvec2(false)
+  if s + 4 <= n &&
+    bytes[s].to_int() == 116 &&
+    bytes[s + 1].to_int() == 114 &&
+    bytes[s + 2].to_int() == 117 &&
+    bytes[s + 3].to_int() == 101 &&
+    (s + 4 == n || !sh_is_ident_cont(bytes[s + 4].to_int())) {
+    return true
+  }
+  if s + 5 <= n &&
+    bytes[s].to_int() == 102 &&
+    bytes[s + 1].to_int() == 97 &&
+    bytes[s + 2].to_int() == 108 &&
+    bytes[s + 3].to_int() == 115 &&
+    bytes[s + 4].to_int() == 101 &&
+    (s + 5 == n || !sh_is_ident_cont(bytes[s + 5].to_int())) {
+    return true
+  }
+  false
+}
+
+fn sh_glsl_reserved_reason(tok : String) -> Option[String] {
+  match tok {
+    "cast" | "common" | "partition" | "active" | "asm" | "class" | "union" | "enum" | "typedef" |
+    "template" | "this" | "resource" | "goto" | "inline" | "noinline" | "public" | "static" |
+    "extern" | "external" | "interface" | "long" | "short" | "half" | "fixed" | "unsigned" |
+    "superp" | "input" | "output" | "hvec2" | "hvec3" | "hvec4" | "fvec2" | "fvec3" | "fvec4" |
+    "sampler3DRect" | "filter" | "sizeof" | "namespace" | "using" | "noperspective" | "patch" |
+    "sample" | "subroutine" | "flat" | "smooth" | "centroid" | "invariant" | "varying" | "attribute" =>
+      Some("GLSL ES 3.00 reserved keyword '\{tok}' fails on Linux/Android GLES3 & WebGL2; rename identifier")
+    _ => Option::None
+  }
+}
+
+fn sh_cross_backend_reason(tok : String) -> Option[String] {
+  match tok {
+    "in" | "out" | "inout" =>
+      Some("parameter/storage qualifier '\{tok}' is unsupported by ShaderSource::portable; return a value/struct or use ShaderSource::per_backend")
+    "mat2" | "mat3" | "mat4" =>
+      Some("matrix type '\{tok}' has incompatible '*' semantics across GLSL/MSL and HLSL; use explicit dot products or ShaderSource::per_backend")
+    "device" | "constant" | "thread" | "threadgroup" | "kernel" | "vertex" | "fragment" | "metal" |
+    "constexpr" | "nullptr" | "auto" | "friend" | "mutable" | "operator" | "private" | "protected" |
+    "virtual" | "wchar_t" | "char" | "typename" | "decltype" | "noexcept" | "alignas" | "alignof" |
+    "static_cast" | "reinterpret_cast" | "const_cast" | "dynamic_cast" | "throw" | "try" | "catch" |
+    "new" | "delete" | "explicit" | "volatile" | "register" |
+    "packed_float2" | "packed_float3" | "packed_float4" | "half2" | "half3" | "half4" =>
+      Some("MSL/C++ reserved keyword '\{tok}' fails on Apple Metal; rename identifier")
+    "float2" | "float3" | "float4" =>
+      Some("MSL/HLSL vector type '\{tok}' fails on GLSL ES 3.00; use 'vec2'/'vec3'/'vec4'")
+    "matrix" | "vector" | "point" | "line" | "triangle" | "lineadj" | "triangleadj" | "snorm" |
+    "unorm" | "dword" | "string" | "cbuffer" | "tbuffer" | "Buffer" | "Texture2D" | "SamplerState" |
+    "packoffset" | "groupshared" | "precise" | "linear" | "nointerpolation" | "row_major" | "column_major" =>
+      Some("HLSL reserved keyword '\{tok}' fails on Windows D3D11; rename identifier")
+    "lerp" => Some("HLSL builtin 'lerp' fails on GLSL ES 3.00; use portable 'mix'")
+    "frac" => Some("HLSL builtin 'frac' fails on GLSL ES 3.00; use portable 'fract'")
+    "rsqrt" => Some("MSL/HLSL builtin 'rsqrt' fails on GLSL ES 3.00; use portable 'inversesqrt'")
+    "ddx" => Some("HLSL builtin 'ddx' fails on GLSL ES 3.00; use portable 'dFdx'")
+    "ddy" => Some("HLSL builtin 'ddy' fails on GLSL ES 3.00; use portable 'dFdy'")
+    "saturate" => Some("HLSL builtin 'saturate' fails on GLSL ES 3.00; use portable 'clamp(x, 0.0, 1.0)'")
+    _ => Option::None
+  }
+}
+
+/// Statically lint a `ShaderSource::portable` body for cross-backend hazards across
+/// GLSL ES 3.00 (Linux/Android/WebGL2), MSL (macOS/iOS), and HLSL SM 4.0 (Windows D3D11):
+/// reserved keywords (e.g. `cast`, `half`, `sample`, `matrix`, `point`, `line`), HLSL/MSL-only
+/// builtins/types, unsupported qualifiers (`in`/`out`/`inout`), `mat2/3/4`, single-scalar integer/bool
+/// vector constructors, and missing `invar_frag(...)` entry point.
+/// Returns an empty array when the shader passes all portable checks.
+pub fn ShaderSource::lint_portable(body : String) -> Array[String] {
+  let bytes = body.to_bytes()
+  let n = bytes.length()
+  let out : Array[String] = []
+  let seen : mbt_compat::OrderedMap[String, Bool] = mbt_compat::OrderedMap::new()
+  let push_diag = fn(line : Int, key : String, msg : String) -> Unit {
+    let k = line.to_string() + ":" + key
+    if seen.get(k) is Option::None {
+      seen.set(k, true)
+      out.push("line \{line}: \{msg}")
+    }
+  }
+  let mut i = 0
+  let mut line = 1
+  let mut has_entry = false
+  while i < n {
+    let c = bytes[i].to_int()
+    if c == 10 {
+      line = line + 1
+      i = i + 1
+      continue
+    }
+    // Skip // and /* */ comments while keeping line count accurate
+    if c == 47 && i + 1 < n {
+      let c2 = bytes[i + 1].to_int()
+      if c2 == 47 {
+        i = i + 2
+        while i < n && bytes[i].to_int() != 10 {
+          i = i + 1
+        }
+        continue
+      } else if c2 == 42 {
+        i = i + 2
+        while i + 1 < n && !(bytes[i].to_int() == 42 && bytes[i + 1].to_int() == 47) {
+          if bytes[i].to_int() == 10 {
+            line = line + 1
+          }
+          i = i + 1
+        }
+        i = if i + 1 < n { i + 2 } else { n }
+        continue
+      }
+    }
+    // Skip string literals verbatim while counting newlines
+    if c == 34 {
+      i = i + 1
+      while i < n {
+        let ch = bytes[i].to_int()
+        if ch == 10 {
+          line = line + 1
+        }
+        if ch == 92 && i + 1 < n {
+          if bytes[i + 1].to_int() == 10 {
+            line = line + 1
+          }
+          i = i + 2
+          continue
+        }
+        i = i + 1
+        if ch == 34 {
+          break
+        }
+      }
+      continue
+    }
+    if sh_is_ident_start(c) {
+      let tok_start = i
+      i = i + 1
+      while i < n && sh_is_ident_cont(bytes[i].to_int()) {
+        i = i + 1
+      }
+      let prev_dot = tok_start > 0 && bytes[tok_start - 1].to_int() == 46
+      let tok = body.slice(tok_start, i)
+      let next_ns = sh_next_non_space(bytes, i)
+      let followed_by_lparen = next_ns < n && bytes[next_ns].to_int() == 40
+      if !prev_dot && tok == "invar_frag" && followed_by_lparen {
+        has_entry = true
+      }
+      // GLSL ES 3.00 reserved keywords are lexer errors even after '.'
+      match sh_glsl_reserved_reason(tok) {
+        Some(reason) => push_diag(line, tok, reason)
+        Option::None => ()
+      }
+      if !prev_dot {
+        match sh_cross_backend_reason(tok) {
+          Some(reason) => push_diag(line, tok, reason)
+          Option::None => ()
+        }
+        match tok {
+          "ivec2" | "ivec3" | "ivec4" | "uvec2" | "uvec3" | "uvec4" | "bvec2" | "bvec3" | "bvec4" =>
+            if followed_by_lparen && !sh_call_has_top_comma(bytes, next_ns) && sh_is_single_scalar_literal_arg(bytes, next_ns) {
+              push_diag(
+                line,
+                tok + "_scalar",
+                "single-scalar '\{tok}(...)' constructor fails on HLSL; pass explicit components or use ShaderSource::per_backend",
+              )
+            }
+          _ => ()
+        }
+      }
+      continue
+    }
+    i = i + 1
+  }
+  if !has_entry {
+    out.push("missing required entry point 'vec4 invar_frag(vec2 uv)'")
+  }
+  out
+}
+
 /// Source bundle for a custom GPU fragment shader (`msl`, `glsl`, `hlsl`).
 ///
 /// Every shader defines `vec4 invar_frag(vec2 uv)` (GLSL) / `float4 invar_frag(float2 uv)` (MSL/HLSL)
@@ -414,25 +607,38 @@ pub struct ShaderSource {
   msl_src : String
   glsl_src : String
   hlsl_src : String
+  priv portable_errors : Array[String]
 }
 
 /// Build a `ShaderSource` from explicit per-backend fragment bodies.
 pub fn ShaderSource::per_backend(msl~ : String, glsl~ : String, hlsl~ : String) -> ShaderSource {
-  ShaderSource::{ msl_src: msl, glsl_src: glsl, hlsl_src: hlsl }
+  ShaderSource::{ msl_src: msl, glsl_src: glsl, hlsl_src: hlsl, portable_errors: [] }
 }
 
 /// Build a portable `ShaderSource` from a single GLSL ES 3.00-style fragment body defining
 /// `vec4 invar_frag(vec2 uv) { ... }`. Automatically emits valid MSL, GLSL ES 3.00, and HLSL SM 4.0
 /// (translating `vec2/3/4`, float scalar broadcast constructors, top-level `const` -> HLSL `static const`,
-/// `mix`, `fract`, `mod`, 2-arg `atan(y, x)`, `inversesqrt`, `dFdx`/`dFdy`).
-/// Shaders using `mat2/3/4` multiplication, `in`/`out`/`inout` parameter qualifiers, or single-scalar
-/// integer vector constructors should use `ShaderSource::per_backend`.
+/// `mix`, `fract`, `mod`, 2-arg `atan(y, x)`, `inversesqrt`, `dFdx`/`dFdy`), and records static cross-backend
+/// lint diagnostics (see `ShaderSource::lint_portable` / `diagnostics()` / `is_valid()`).
+/// Shaders with diagnostics are rejected early by `CustomShader::compile` before reaching backend drivers;
+/// shaders using `mat2/3/4`, `in`/`out`/`inout`, or backend-specific intrinsics should use `ShaderSource::per_backend`.
 pub fn ShaderSource::portable(body : String) -> ShaderSource {
   ShaderSource::{
     msl_src: sh_translate(body, false),
     glsl_src: body,
     hlsl_src: sh_translate(body, true),
+    portable_errors: ShaderSource::lint_portable(body),
   }
+}
+
+/// Static cross-backend lint diagnostics for a `ShaderSource::portable` bundle (empty for `per_backend` or valid portable shaders).
+pub fn ShaderSource::diagnostics(self : ShaderSource) -> Array[String] {
+  self.portable_errors.copy()
+}
+
+/// Whether this `ShaderSource` passed portable cross-backend static validation (`diagnostics().is_empty()`).
+pub fn ShaderSource::is_valid(self : ShaderSource) -> Bool {
+  self.portable_errors.is_empty()
 }
 
 pub fn ShaderSource::msl(self : ShaderSource) -> String {
@@ -632,8 +838,12 @@ pub struct CustomShader {
 }
 
 /// Compile and cache a custom fragment shader across the active GPU backend.
-/// Returns `None` if shader hooks are unavailable or the shader fails to compile.
+/// Returns `None` if portable lint diagnostics are present, shader hooks are unavailable,
+/// or the backend compiler fails.
 pub fn CustomShader::compile(src : ShaderSource) -> Option[CustomShader] {
+  if !src.portable_errors.is_empty() {
+    return Option::None
+  }
   let id = alloc_shader_prog_id()
   if id <= 0 {
     return Option::None
