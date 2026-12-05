@@ -1,0 +1,317 @@
+// First-class declarative SVG rendering for Invar (`packages/ui_svg`).
+//
+// Bridges `packages/svg` (pure-Pion resvg + skia analytic area-coverage rasterizer) with `packages/ui`'s
+// DPR-aware exact physical-pixel texture cache and 4-backend GPU template alpha-mask tinting (`View::tint`).
+// Kept as a thin standalone package so minimal wasm32 apps that do not render SVGs pay zero bundle overhead.
+
+import "signals"
+import "svg"
+import "ui"
+import "view"
+
+///|
+#derive(Eq)
+pub enum SvgFit {
+  Contain
+  Cover
+  Fill
+}
+
+///|
+struct EnableCell {
+  mut enabled : Bool
+}
+
+///|
+let svg_state : EnableCell = EnableCell::{ enabled: false }
+
+///|
+/// Installs `packages/svg`'s parsed premultiplied rasterizer (`svg::SvgDoc::parse` + `rasterize_premul`) as
+/// `packages/ui`'s global vector picture renderer (`MBRAWPRE` zero-PNG fast path).
+/// Calling `enable` again replaces `opt` (for example after loading fonts into `opt.fonts`) and refreshes
+/// any already-registered SVGs via `ui::redraw_vector_pictures()`.
+pub fn enable(opt? : svg::Options) -> Unit {
+  let was_enabled = svg_state.enabled
+  let opts = match opt {
+    Some(o) => o
+    Option::None => svg::Options::default()
+  }
+  ui::set_vector_pictures_parsed(fn(data : Bytes) {
+    match svg::SvgDoc::parse(data, opt=opts) {
+      Some(doc) => Some(fn(px : Int) { doc.rasterize_premul(px) })
+      Option::None => Option::None
+    }
+  })
+  svg_state.enabled = true
+  if was_enabled {
+    ui::redraw_vector_pictures()
+  }
+}
+
+///|
+/// Marks the vector renderer as already configured by the application so `ui_svg`'s automatic lazy registration
+/// does not overwrite a custom `ui::set_vector_pictures_parsed(...)` hook.
+pub fn mark_enabled() -> Unit {
+  svg_state.enabled = true
+}
+
+///|
+/// Whether `ui_svg` has installed `packages/svg` (or been marked enabled via `mark_enabled`).
+pub fn is_enabled() -> Bool {
+  svg_state.enabled
+}
+
+///|
+fn ensure_enabled() -> Unit {
+  if !svg_state.enabled {
+    enable()
+  }
+}
+
+///|
+fn mix64(x0 : Int64) -> Int64 {
+  let x1 = (x0 ^ ((x0 >> 30) & 0x3FFFFFFFFL)) * (-4658895280553007687L)
+  let x2 = (x1 ^ ((x1 >> 27) & 0x1FFFFFFFFFL)) * (-7723592293110705685L)
+  x2 ^ ((x2 >> 31) & 0x1FFFFFFFFL)
+}
+
+///|
+fn hex_nibble(v : Int) -> Char {
+  match v & 0xF {
+    0 => '0'
+    1 => '1'
+    2 => '2'
+    3 => '3'
+    4 => '4'
+    5 => '5'
+    6 => '6'
+    7 => '7'
+    8 => '8'
+    9 => '9'
+    10 => 'a'
+    11 => 'b'
+    12 => 'c'
+    13 => 'd'
+    14 => 'e'
+    _ => 'f'
+  }
+}
+
+///|
+fn append_hex64(sb : StringBuilder, v : Int64) -> Unit {
+  let mut shift = 60
+  while shift >= 0 {
+    sb.write_char(hex_nibble(((v >> shift) & 0xFL).to_int()))
+    shift = shift - 4
+  }
+}
+
+///|
+/// Deterministic content-addressed `mem:svg:...` key for raw SVG/SVGZ bytes (128-bit hash + byte length).
+/// Returns `""` for empty input.
+pub fn content_key(data : Bytes) -> String {
+  let n = data.length()
+  if n == 0 {
+    return ""
+  }
+  // Two independent 64-bit FNV-1a lanes with distinct seeds/primes, splitmix64-finalized.
+  let mut h1 : Int64 = -3750763034362895579L // 0xcbf29ce484222325
+  let mut h2 : Int64 = 0x517cc1b727220a95L
+  let p1 : Int64 = 1099511628211L // 0x100000001b3
+  let p2 : Int64 = -7046029254386353131L // 0x9e3779b97f4a7c15
+  for i in 0..<n {
+    let b = data[i].to_int().to_int64()
+    h1 = (h1 ^ b) * p1
+    h2 = (h2 ^ (b + i.to_int64() * 31L)) * p2
+  }
+  let f1 = mix64(h1 ^ n.to_int64())
+  let f2 = mix64(h2 ^ (n.to_int64() * p1))
+  let sb = StringBuilder::new()
+  sb.write_string("mem:svg:")
+  append_hex64(sb, f1)
+  append_hex64(sb, f2)
+  sb.write_char('-')
+  sb.write_string(n.to_string())
+  sb.to_string()
+}
+
+///|
+/// Ensures `packages/svg` is wired into `packages/ui`, registers `data` under its stable content-addressed key
+/// if not already registered, and returns that key (`""` for empty bytes).
+pub fn register_bytes(data : Bytes) -> String {
+  if data.length() == 0 {
+    return ""
+  }
+  ensure_enabled()
+  let key = content_key(data)
+  if !ui::has_image(key) {
+    ui::add_image(key, data)
+  }
+  key
+}
+
+///|
+/// Registers raw SVG XML text under its content-addressed `mem:svg:...` key (auto-enabling `packages/svg` on
+/// first use) so identical SVGs across screens share one GPU texture per `(px, dpr)`.
+pub fn register(xml : String) -> String {
+  if xml == "" {
+    return ""
+  }
+  register_bytes(xml.to_bytes())
+}
+
+///|
+/// Mounts a first-class declarative SVG node directly from raw SVG XML text.
+///
+/// - When `tint` is provided (and evaluates to `!= 0L`), renders in GPU alpha-mask template mode
+///   (`View::tint` / SwiftUI `.renderingMode(.template)`): works for both `currentColor` and `#000`/`#fff`
+///   monochrome assets, and switching light/dark theme or hover color performs **0 re-parse, 0 re-rasterize,
+///   and 0 GPU texture upload**.
+/// - When `tint` is omitted (or `0L`), preserves full multicolor SVG artwork.
+/// - Small icons (`<= 256px` physical) rasterize at exact rounded physical pixels (e.g. `24pt @ 3x -> 72x72px`)
+///   and lock to resting layout size during `View::scale` press/hover animations.
+pub fn svg_node(
+  parent : view::View,
+  xml : view::Live[String],
+  size~ : Double = 0.0,
+  width? : Double,
+  height? : Double,
+  tint? : view::Live[Int64],
+  fit~ : SvgFit = .Contain,
+  fade~ : Bool = false,
+  max_px~ : Int = 1024,
+  radius~ : Double = 0.0,
+  loc~ : String = "",
+) -> view::View {
+  ensure_enabled()
+  let w = match width {
+    Some(v) => v
+    Option::None => size
+  }
+  let h = match height {
+    Some(v) => v
+    Option::None => size
+  }
+  parent.box(loc=loc, fn(v : view::View) -> Unit {
+    if w > 0.0 {
+      let _ = v.width(view::Live::Is(Some(w)), loc=loc)
+    }
+    if h > 0.0 {
+      let _ = v.height(view::Live::Is(Some(h)), loc=loc)
+    }
+    if radius > 0.0 {
+      let _ = v.radius(view::Live::Is(radius), loc=loc)
+    }
+    match fit {
+      .Contain => {
+        let _ = v.image_contains(view::Live::Is(true), loc=loc)
+      }
+      .Cover => {
+        let _ = v.image_covers(view::Live::Is(true), loc=loc)
+      }
+      .Fill => ()
+    }
+    let _ = v.image_fades(view::Live::Is(fade), loc=loc)
+    match xml {
+      view::Live::Is(src) => {
+        let key = register(src)
+        let _ = v.image(
+          view::Live::Is(if key == "" { Option::None } else { Some((key, "", max_px)) }),
+          loc=loc,
+        )
+      }
+      view::Live::By(f) => {
+        let key_sig : signals::Signal[Option[(String, String, Int)]] = signals::signal(
+          Option::None,
+          same=fn(a, b) { a == b },
+        )
+        v.reacts(f, fn(src : String) -> Unit {
+          let key = register(src)
+          key_sig.set(if key == "" { Option::None } else { Some((key, "", max_px)) })
+        })
+        let _ = v.image(view::Live::By(fn() { key_sig.get() }), loc=loc)
+      }
+    }
+    match tint {
+      Some(t) => {
+        let _ = v.tint(t, loc=loc)
+      }
+      Option::None => ()
+    }
+  })
+}
+
+///|
+/// Pion-JSX first-class SVG component:
+/// `<ui_svg::Svg in={parent} xml={svg_xml} size={24.0} tint={color} />`
+/// Supports static `xml`/`tint` with zero reactive closures, or reactive `xml_by`/`tint_by` getters.
+pub fn Svg(
+  parent : view::View,
+  into xml~ : view::Live[String] = view::Live::Is(""),
+  xml_by? : () -> String,
+  size~ : Double = 0.0,
+  width? : Double,
+  height? : Double,
+  into tint? : view::Live[Int64],
+  tint_by? : () -> Int64,
+  fit~ : SvgFit = .Contain,
+  fade~ : Bool = false,
+  max_px~ : Int = 1024,
+  radius~ : Double = 0.0,
+  loc~ : String = "",
+) -> view::View {
+  let eff_xml = match xml_by {
+    Some(f) => view::Live::By(f)
+    Option::None => xml
+  }
+  let eff_tint : Option[view::Live[Int64]] = match tint_by {
+    Some(f) => Some(view::Live::By(f))
+    Option::None => tint
+  }
+  svg_node(
+    parent,
+    eff_xml,
+    size=size,
+    width?=width,
+    height?=height,
+    tint?=eff_tint,
+    fit=fit,
+    fade=fade,
+    max_px=max_px,
+    radius=radius,
+    loc=loc,
+  )
+}
+
+///|
+/// Pion-JSX monochrome template icon convenience component (drop-in ergonomics matching `<lg::Icon>`):
+/// `<ui_svg::SvgIcon in={parent} xml={icon_svg} size={24.0} color={ink} />`
+pub fn SvgIcon(
+  parent : view::View,
+  into xml~ : view::Live[String] = view::Live::Is(""),
+  xml_by? : () -> String,
+  size~ : Double = 24.0,
+  into color? : view::Live[Int64],
+  color_by? : () -> Int64,
+  max_px~ : Int = 1024,
+  loc~ : String = "",
+) -> view::View {
+  let eff_xml = match xml_by {
+    Some(f) => view::Live::By(f)
+    Option::None => xml
+  }
+  let eff_tint : Option[view::Live[Int64]] = match color_by {
+    Some(f) => Some(view::Live::By(f))
+    Option::None => color
+  }
+  svg_node(
+    parent,
+    eff_xml,
+    size=size,
+    tint?=eff_tint,
+    fit=.Contain,
+    fade=false,
+    max_px=max_px,
+    loc=loc,
+  )
+}

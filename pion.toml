@@ -40,6 +40,7 @@ members = [
   "packages/view",
   "packages/headless",
   "packages/ui",
+  "packages/ui_svg",
   "packages/motion",
   "packages/kit",
   "packages/icons",
@@ -106,6 +107,7 @@ film = { path = "packages/film" }
 view = { path = "packages/view" }
 headless = { path = "packages/headless" }
 ui = { path = "packages/ui" }
+ui_svg = { path = "packages/ui_svg" }
 motion = { path = "packages/motion" }
 kit = { path = "packages/kit" }
 icons = { path = "packages/icons" }

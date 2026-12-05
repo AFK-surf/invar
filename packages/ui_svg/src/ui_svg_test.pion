@@ -1,0 +1,168 @@
+// Unit tests for `packages/ui_svg`: content-addressed keys, deduplication, lazy auto-enable,
+// reactive XML switching, reactive template tint with zero re-rasterization, and JSX components.
+
+import "signals"
+import "svg"
+import "ui"
+import "view"
+
+let inbox_outline_svg : String = "<svg width=\"24\" height=\"24\" viewBox=\"0 0 24 24\" fill=\"none\" xmlns=\"http://www.w3.org/2000/svg\"><path d=\"M4.00002 13L4 18C4 19.1046 4.89543 20 6 20H18C19.1046 20 20 19.1046 20 18V13M4.00002 13L4.00004 6C4.00004 4.89543 4.89547 4.00001 6.00004 4.00001L18 4C19.1046 4 20 4.89543 20 6V13M4.00002 13H8.12601C8.57006 14.7252 10.1362 16 12 16C13.8638 16 15.4299 14.7252 15.874 13H20\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"square\" stroke-linejoin=\"round\"/></svg>"
+
+let inbox_fill_svg : String = "<svg width=\"24\" height=\"24\" viewBox=\"0 0 24 24\" fill=\"none\" xmlns=\"http://www.w3.org/2000/svg\"><path d=\"M6.00004 3.00001L18 3C19.6569 3 21 4.34315 21 6V12H15.874C15.4177 12 15.0193 12.3089 14.9056 12.7507C14.5725 14.0449 13.3965 15 12 15C10.6035 15 9.42755 14.0449 9.09446 12.7507C8.98073 12.3089 8.58231 12 8.12603 12H3.00003L3.00004 6C3.00004 4.34315 4.34319 3.00001 6.00004 3.00001Z\" fill=\"currentColor\"/><path d=\"M21 14V18C21 19.6569 19.6569 21 18 21H6C4.34314 21 2.99999 19.6569 3 18L3.00003 12V14H7.41638C8.18784 15.7655 9.94878 17 12 17C14.0512 17 15.8122 15.7655 16.5836 14H21Z\" fill=\"currentColor\"/></svg>"
+
+test "ui_svg: content_key is deterministic, collision-free on distinct SVGs, and empty on empty input" {
+  debug_assert(content_key("".to_bytes()) == "", "empty bytes must map to empty key")
+  let k1a = content_key(inbox_outline_svg.to_bytes())
+  let k1b = content_key(inbox_outline_svg.to_bytes())
+  let k2 = content_key(inbox_fill_svg.to_bytes())
+  debug_assert(k1a.starts_with("mem:svg:"), "key must use mem:svg: prefix, got \{k1a}")
+  debug_assert(k1a == k1b, "identical SVG must yield identical content key")
+  debug_assert(k1a != k2, "distinct SVGs must yield distinct content keys")
+}
+
+test "ui_svg: SvgIcon deduplicates identical SVG across nodes and switches tint with zero re-load" {
+  ui::host_image_bytes_known([("ui_svg_test", 2 * 1024 * 1024)])
+  let dark = signals::signal(false)
+  let t = ui::Tester::tree(
+    fn(root : view::View) -> Unit {
+      let _ = root.box(fn(row : view::View) -> Unit {
+        let _ = row.row(.Is(true))
+        let _ = <SvgIcon in={row} xml={inbox_outline_svg} size={24.0} color_by={fn() {
+          if dark.get() { ui::rgba(255, 255, 255, 255) } else { ui::rgba(17, 17, 17, 255) }
+        }} />
+        let _ = <SvgIcon in={row} xml={inbox_outline_svg} size={24.0} color={ui::rgba(10, 132, 255, 255)} />
+      })
+    },
+    w=200.0,
+    h=100.0,
+    scale=3.0,
+    loc="ui_svg_test:1",
+  )
+  debug_assert(is_enabled(), "SvgIcon must lazily enable packages/svg")
+  t.frame(ms=16.0)
+  t.finish_all()
+  t.frame(ms=16.0)
+
+  // Both 24pt@3x icons share ONE content key and ONE 72x72 host texture load.
+  let loads_after_mount = t.image_loads().length()
+  debug_assert(loads_after_mount == 1, "two identical 24pt@3x icons must share 1 GPU load, got \{loads_after_mount}")
+  debug_assert(t.image_loads()[0].1 == 72, "24pt@3x SVG icon must load at exact 72px, got \{t.image_loads()[0].1}")
+
+  // Toggle dark mode: changes tint color with ZERO new host loads / re-rasterizations.
+  dark.set(true)
+  t.frame(ms=16.0)
+  debug_assert(t.image_loads().length() == loads_after_mount, "theme tint toggle must trigger 0 re-loads")
+
+  t.dispose()
+}
+
+test "ui_svg: Svg reactive xml_by switches between outline and filled SVG cleanly" {
+  ui::host_image_bytes_known([("ui_svg_test", 2 * 1024 * 1024)])
+  let selected = signals::signal(false)
+  let t = ui::Tester::tree(
+    fn(root : view::View) -> Unit {
+      let _ = <Svg
+        in={root}
+        xml_by={fn() { if selected.get() { inbox_fill_svg } else { inbox_outline_svg } }}
+        size={24.0}
+        tint={ui::rgba(10, 132, 255, 255)}
+      />
+    },
+    w=120.0,
+    h=120.0,
+    scale=3.0,
+    loc="ui_svg_test:2",
+  )
+  t.frame(ms=16.0)
+  t.finish_all()
+  t.frame(ms=16.0)
+  debug_assert(t.image_loads().length() == 1, "initial outline icon loads once")
+  let key_outline = content_key(inbox_outline_svg.to_bytes())
+  debug_assert(ui::has_image(key_outline), "outline SVG must be registered under its content key")
+  // FakeHost records `"bytes:<len>"` for MBRAWPRE buffers (16-byte header + 72*72*4 RGBA = 20752 bytes).
+  debug_assert(t.image_loads()[0].0 == "bytes:20752" && t.image_loads()[0].1 == 72, "initial outline SVG must rasterize via MBRAWPRE at exact 72x72, got \{t.image_loads()[0].0}@\{t.image_loads()[0].1}")
+
+  selected.set(true)
+  t.frame(ms=16.0)
+  t.finish_all()
+  t.frame(ms=16.0)
+  debug_assert(t.image_loads().length() == 2, "switching to filled SVG loads second texture once")
+  let key_fill = content_key(inbox_fill_svg.to_bytes())
+  debug_assert(ui::has_image(key_fill), "filled SVG must be registered under its content key")
+  debug_assert(t.image_loads()[1].0 == "bytes:20752" && t.image_loads()[1].1 == 72, "filled SVG must rasterize via MBRAWPRE at exact 72x72")
+
+  // Switching back hits the warm cached outline texture (0 new loads).
+  selected.set(false)
+  t.frame(ms=16.0)
+  debug_assert(t.image_loads().length() == 2, "switching back to outline SVG must hit warm cache with 0 new loads")
+
+  t.dispose()
+}
+
+test "ui_svg: reactive xml_by clearing to empty and back hits warm cache" {
+  ui::host_image_bytes_known([("ui_svg_test", 2 * 1024 * 1024)])
+  let src = signals::signal(inbox_outline_svg)
+  let t = ui::Tester::tree(
+    fn(root : view::View) -> Unit {
+      let _ = <SvgIcon in={root} xml_by={fn() { src.get() }} size={24.0} color={ui::rgba(255, 255, 255, 255)} />
+    },
+    w=80.0,
+    h=80.0,
+    scale=3.0,
+    loc="ui_svg_test:5",
+  )
+  t.frame(ms=16.0)
+  t.finish_all()
+  t.frame(ms=16.0)
+  debug_assert(t.image_loads().length() == 1, "initial outline SVG loads once")
+
+  src.set("")
+  t.frame(ms=16.0)
+  debug_assert(t.image_loads().length() == 1, "clearing xml_by to empty triggers 0 loads")
+
+  src.set(inbox_outline_svg)
+  t.frame(ms=16.0)
+  debug_assert(t.image_loads().length() == 1, "restoring outline SVG hits warm cache with 0 extra loads")
+
+  // Re-calling enable(opt=...) stays enabled and cleanly refreshes vector pictures.
+  enable(opt=svg::Options::default())
+  debug_assert(is_enabled(), "enable(opt=...) must keep ui_svg enabled")
+  t.dispose()
+}
+
+test "ui_svg: empty xml mounts cleanly without loading" {
+  ui::host_image_bytes_known([("ui_svg_test", 2 * 1024 * 1024)])
+  let t = ui::Tester::tree(
+    fn(root : view::View) -> Unit {
+      let _ = <SvgIcon in={root} xml={""} size={24.0} color={ui::rgba(255, 255, 255, 255)} />
+    },
+    w=80.0,
+    h=80.0,
+    scale=3.0,
+    loc="ui_svg_test:4",
+  )
+  t.frame(ms=16.0)
+  t.finish_all()
+  t.frame(ms=16.0)
+  debug_assert(t.image_loads().length() == 0, "empty xml must trigger 0 image loads")
+  t.dispose()
+}
+
+test "ui_svg: multicolor SVG without tint preserves original artwork" {
+  ui::host_image_bytes_known([("ui_svg_test", 2 * 1024 * 1024)])
+  let multi = "<svg width=\"24\" height=\"24\" viewBox=\"0 0 24 24\" xmlns=\"http://www.w3.org/2000/svg\"><rect x=\"0\" y=\"0\" width=\"12\" height=\"24\" fill=\"#ff0000\"/><rect x=\"12\" y=\"0\" width=\"12\" height=\"24\" fill=\"#0000ff\"/></svg>"
+  let t = ui::Tester::tree(
+    fn(root : view::View) -> Unit {
+      let _ = <Svg in={root} xml={multi} width={24.0} height={24.0} fit={.Fill} />
+    },
+    w=100.0,
+    h=100.0,
+    scale=2.0,
+    loc="ui_svg_test:3",
+  )
+  t.frame(ms=16.0)
+  t.finish_all()
+  t.frame(ms=16.0)
+  debug_assert(t.image_loads().length() == 1 && t.image_loads()[0].1 == 48, "24pt@2x multicolor SVG loads at exact 48px")
+  t.dispose()
+}

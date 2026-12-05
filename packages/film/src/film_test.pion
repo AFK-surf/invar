@@ -8,6 +8,7 @@ import "paint"
 import "pixels"
 import "signals"
 import "ui"
+import "ui_svg"
 import "view"
 
 fn is_png_header(b : Bytes) -> Bool {
@@ -2858,5 +2859,130 @@ test "gpu: View::image + View::tint template alpha-mask renders exact colors on 
   )
 
   ui::set_vector_pictures(fn(_, _) { Option::None })
+  t.dispose()
+}
+
+test "gpu: ui_svg::SvgIcon and ui_svg::Svg render 3x currentColor and multicolor SVGs on Metal/GLES3" {
+  host::install()
+  ui_svg::enable()
+  film_check(init_offscreen(120.0, 48.0, 3.0), "init_offscreen failed for ui_svg 3x")
+  let outline_svg = "<svg width=\"24\" height=\"24\" viewBox=\"0 0 24 24\" fill=\"none\" xmlns=\"http://www.w3.org/2000/svg\"><path d=\"M4.00002 13L4 18C4 19.1046 4.89543 20 6 20H18C19.1046 20 20 19.1046 20 18V13M4.00002 13L4.00004 6C4.00004 4.89543 4.89547 4.00001 6.00004 4.00001L18 4C19.1046 4 20 4.89543 20 6V13M4.00002 13H8.12601C8.57006 14.7252 10.1362 16 12 16C13.8638 16 15.4299 14.7252 15.874 13H20\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"square\" stroke-linejoin=\"round\"/></svg>"
+  let fill_svg = "<svg width=\"24\" height=\"24\" viewBox=\"0 0 24 24\" fill=\"none\" xmlns=\"http://www.w3.org/2000/svg\"><path d=\"M6.00004 3.00001L18 3C19.6569 3 21 4.34315 21 6V12H15.874C15.4177 12 15.0193 12.3089 14.9056 12.7507C14.5725 14.0449 13.3965 15 12 15C10.6035 15 9.42755 14.0449 9.09446 12.7507C8.98073 12.3089 8.58231 12 8.12603 12H3.00003L3.00004 6C3.00004 4.34315 4.34319 3.00001 6.00004 3.00001Z\" fill=\"currentColor\"/><path d=\"M21 14V18C21 19.6569 19.6569 21 18 21H6C4.34314 21 2.99999 19.6569 3 18L3.00003 12V14H7.41638C8.18784 15.7655 9.94878 17 12 17C14.0512 17 15.8122 15.7655 16.5836 14H21Z\" fill=\"currentColor\"/></svg>"
+  let multi_svg = "<svg width=\"24\" height=\"24\" viewBox=\"0 0 24 24\" xmlns=\"http://www.w3.org/2000/svg\"><rect x=\"0\" y=\"0\" width=\"12\" height=\"24\" fill=\"#e83020\"/><rect x=\"12\" y=\"0\" width=\"12\" height=\"24\" fill=\"#1064e8\"/></svg>"
+
+  let dark = signals::signal(true)
+  let t = native_tester(
+    fn(root : view::View) -> Unit {
+      let _ = root.ground(view::Live::By(fn() {
+        if dark.get() { ui::rgba(46, 46, 48, 255) } else { ui::rgba(247, 247, 247, 255) }
+      }))
+      // Left slot (x=8, y=12): 24x24 outline currentColor SVG tinted white (dark) / near-black (light)
+      let _ = root.box(fn(slot : view::View) -> Unit {
+        let _ = slot.over_xy(8.0, 12.0)
+        let _ = <ui_svg::SvgIcon
+          in={slot}
+          xml={outline_svg}
+          size={24.0}
+          color_by={fn() { if dark.get() { ui::rgba(255, 255, 255, 255) } else { ui::rgba(17, 17, 17, 255) } }}
+        />
+      })
+      // Middle slot (x=48, y=12): 24x24 filled currentColor SVG tinted white (dark) / near-black (light)
+      let _ = root.box(fn(slot : view::View) -> Unit {
+        let _ = slot.over_xy(48.0, 12.0)
+        let _ = <ui_svg::SvgIcon
+          in={slot}
+          xml={fill_svg}
+          size={24.0}
+          color_by={fn() { if dark.get() { ui::rgba(255, 255, 255, 255) } else { ui::rgba(17, 17, 17, 255) } }}
+        />
+      })
+      // Right slot (x=88, y=12): 24x24 multicolor SVG without tint
+      let _ = root.box(fn(slot : view::View) -> Unit {
+        let _ = slot.over_xy(88.0, 12.0)
+        let _ = <ui_svg::Svg in={slot} xml={multi_svg} size={24.0} fit={.Fill} />
+      })
+    },
+    120.0,
+    48.0,
+    3.0,
+    Option::None,
+    false,
+    -1,
+    true,
+    false,
+    0.0,
+  )
+  let _ = settle_images(t, 120.0, 48.0, 3.0)
+  t.frame(ms=16.0)
+
+  let snap_dark = match ui::capture_frame_snapshot() {
+    Some(s) => s
+    Option::None => abort("capture_frame_snapshot failed for dark ui_svg")
+  }
+  let (wd, hd, pd) = match snap_dark.read_rgba() {
+    Some(v) => v
+    Option::None => abort("snap_dark.read_rgba failed")
+  }
+  snap_dark.release()
+  film_check(wd == 360 && hd == 144, "expected 360x144 3x readback, got \{wd}x\{hd}")
+
+  // Outline stroke top horizontal bar at (x=8+12=20pt -> 60px, y=12+4=16pt -> 48px) must be bright white (>240).
+  let out_top = (48 * wd + 60) * 4
+  film_check(
+    pd[out_top].to_int() > 240 && pd[out_top + 1].to_int() > 240 && pd[out_top + 2].to_int() > 240,
+    "dark outline top stroke must be crisp white, got (\{pd[out_top].to_int()},\{pd[out_top + 1].to_int()},\{pd[out_top + 2].to_int()})",
+  )
+  // Outline interior center (x=8+12=20pt -> 60px, y=12+9=21pt -> 63px) must remain dark background (~46).
+  let out_mid = (63 * wd + 60) * 4
+  film_check(
+    (pd[out_mid].to_int() - 46).abs() <= 4 && (pd[out_mid + 1].to_int() - 46).abs() <= 4,
+    "dark outline interior must stay background #2E2E30, got (\{pd[out_mid].to_int()},\{pd[out_mid + 1].to_int()},\{pd[out_mid + 2].to_int()})",
+  )
+  // Filled icon upper solid body (x=48+12=60pt -> 180px, y=12+8=20pt -> 60px) must be crisp white (>240).
+  let fill_body = (60 * wd + 180) * 4
+  film_check(
+    pd[fill_body].to_int() > 240 && pd[fill_body + 1].to_int() > 240 && pd[fill_body + 2].to_int() > 240,
+    "dark filled body must be crisp white, got (\{pd[fill_body].to_int()},\{pd[fill_body + 1].to_int()},\{pd[fill_body + 2].to_int()})",
+  )
+  // Multicolor SVG without tint: left half (x=88+6=94pt -> 282px, y=24pt -> 72px) red, right half (x=88+18=106pt -> 318px) blue.
+  let ml = (72 * wd + 282) * 4
+  let mr = (72 * wd + 318) * 4
+  film_check(
+    (pd[ml].to_int() - 232).abs() <= 6 && (pd[ml + 1].to_int() - 48).abs() <= 6 && (pd[ml + 2].to_int() - 32).abs() <= 6,
+    "multicolor SVG left half must preserve red, got (\{pd[ml].to_int()},\{pd[ml + 1].to_int()},\{pd[ml + 2].to_int()})",
+  )
+  film_check(
+    (pd[mr].to_int() - 16).abs() <= 6 && (pd[mr + 1].to_int() - 100).abs() <= 6 && (pd[mr + 2].to_int() - 232).abs() <= 6,
+    "multicolor SVG right half must preserve blue, got (\{pd[mr].to_int()},\{pd[mr + 1].to_int()},\{pd[mr + 2].to_int()})",
+  )
+
+  // Flip to light mode: same cached 72x72 textures switch instantaneously to near-black (#111111) on #F7F7F7!
+  dark.set(false)
+  t.frame(ms=16.0)
+  let snap_light = match ui::capture_frame_snapshot() {
+    Some(s) => s
+    Option::None => abort("capture_frame_snapshot failed for light ui_svg")
+  }
+  let (wl, _, pl) = match snap_light.read_rgba() {
+    Some(v) => v
+    Option::None => abort("snap_light.read_rgba failed")
+  }
+  snap_light.release()
+  let out_top_l = (48 * wl + 60) * 4
+  let out_mid_l = (63 * wl + 60) * 4
+  let fill_body_l = (60 * wl + 180) * 4
+  film_check(
+    pl[out_top_l].to_int() <= 24 && pl[out_top_l + 1].to_int() <= 24 && pl[out_top_l + 2].to_int() <= 24,
+    "light outline top stroke must flip to near-black, got (\{pl[out_top_l].to_int()},\{pl[out_top_l + 1].to_int()},\{pl[out_top_l + 2].to_int()})",
+  )
+  film_check(
+    pl[out_mid_l].to_int() >= 242 && pl[out_mid_l + 1].to_int() >= 242,
+    "light outline interior must be #F7F7F7, got (\{pl[out_mid_l].to_int()},\{pl[out_mid_l + 1].to_int()},\{pl[out_mid_l + 2].to_int()})",
+  )
+  film_check(
+    pl[fill_body_l].to_int() <= 24 && pl[fill_body_l + 1].to_int() <= 24 && pl[fill_body_l + 2].to_int() <= 24,
+    "light filled body must flip to near-black, got (\{pl[fill_body_l].to_int()},\{pl[fill_body_l + 1].to_int()},\{pl[fill_body_l + 2].to_int()})",
+  )
+
   t.dispose()
 }
