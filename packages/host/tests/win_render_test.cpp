@@ -1929,20 +1929,20 @@ static int run_warp_smoke(void) {
     memset(lay_unrel, 0, sizeof lay_unrel);
     lay_unrel[2] = 4.0; lay_unrel[3] = 4.0; lay_unrel[9] = 1.0; lay_unrel[11] = 1.0; lay_unrel[18] = 4.0; lay_unrel[19] = 4.0;
     lay_ok = lay_ok && (mb_host_layer_render(100, 8, 8, 2.0, lay_unrel, 1) == 1);
-    // Both lay_g (10..60) and lay_g2 (80..130) lie inside the 160pt viewport
+    // Both lay_g (8..30) and lay_g2 (110..140) lie inside the 160pt viewport, separated by 76pt (> blur reach)
     double lay_a[3 * INST_SIZE];
     memset(lay_a, 0, sizeof lay_a);
-    lay_a[0] = 5.0; lay_a[1] = 10.0; lay_a[2] = 60.0; lay_a[3] = 70.0; lay_a[5] = 4.0;
+    lay_a[0] = 4.0; lay_a[1] = 10.0; lay_a[2] = 30.0; lay_a[3] = 40.0; lay_a[5] = 4.0;
     lay_a[8] = lay_a[9] = lay_a[10] = lay_a[11] = 1.0; lay_a[14] = 1.0; lay_a[15] = 1.0;
     lay_a[18] = Wp; lay_a[19] = Hp; lay_a[20] = (double)(MB_LAYER_TEX + 99);
     double *lay_g = lay_a + INST_SIZE;
-    lay_g[0] = 10.0; lay_g[1] = 20.0; lay_g[2] = 50.0; lay_g[3] = 50.0; lay_g[5] = 5.0;
-    lay_g[6] = 1.0; lay_g[7] = 4.0; lay_g[8] = lay_g[9] = lay_g[10] = 1.0; lay_g[11] = 0.2; lay_g[15] = 1.0;
-    lay_g[18] = Wp; lay_g[19] = Hp; lay_g[20] = -1.0;
+    lay_g[0] = 8.0; lay_g[1] = 14.0; lay_g[2] = 22.0; lay_g[3] = 32.0; lay_g[5] = 5.0;
+    lay_g[6] = 1.0; lay_g[7] = 1.0; lay_g[8] = lay_g[9] = lay_g[10] = 1.0; lay_g[11] = 0.2; lay_g[15] = 1.0;
+    lay_g[16] = 0.0; lay_g[18] = 44.0; lay_g[19] = Hp; lay_g[20] = -1.0;
     double *lay_g2 = lay_a + 2 * INST_SIZE;
-    lay_g2[0] = 80.0; lay_g2[1] = 20.0; lay_g2[2] = 50.0; lay_g2[3] = 50.0; lay_g2[5] = 5.0;
-    lay_g2[6] = 1.0; lay_g2[7] = 4.0; lay_g2[8] = lay_g2[9] = lay_g2[10] = 1.0; lay_g2[11] = 0.2; lay_g2[15] = 1.0;
-    lay_g2[18] = Wp; lay_g2[19] = Hp; lay_g2[20] = -2.0;
+    lay_g2[0] = 110.0; lay_g2[1] = 14.0; lay_g2[2] = 30.0; lay_g2[3] = 32.0; lay_g2[5] = 5.0;
+    lay_g2[6] = 1.0; lay_g2[7] = 1.0; lay_g2[8] = lay_g2[9] = lay_g2[10] = 1.0; lay_g2[11] = 0.2; lay_g2[15] = 1.0;
+    lay_g2[16] = 100.0; lay_g2[18] = Wp; lay_g2[19] = Hp; lay_g2[20] = -2.0;
     invar_win_glass_forget();
     int blay_cold = invar_win_glass_blurs();
     if (!render_rgba(lay_a, 3, 1.0, 1.0, 1.0, sc, W, H, rgba_cold)) v15_ok = 0;

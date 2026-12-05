@@ -2940,24 +2940,27 @@ int main(void) {
         }
 
         // Safety H: offscreen MB_LAYER_TEX under glass caches on static frames, ignores unrelated layers,
-        // and selectively invalidates only glass referencing the updated layer (both glasses inside 150pt viewport)
+        // and selectively invalidates only glass referencing the updated layer (both glasses inside 150pt viewport,
+        // separated by 76pt > blur capture margin)
         {
           cur_scale = 2.0; cur_w = (double)fb_w / 2.0; cur_h = (double)fb_h / 2.0;
           double l0[MB_INST];
-          rect_at(l0, 0, 0, 60, 70, 0, 1, 0, 0, 0, 60.0, 70.0);
-          CHECK(gl_layer_render(99, 120, 140, 2.0, l0, 1) == 1);
+          rect_at(l0, 0, 0, 30, 40, 0, 1, 0, 0, 0, 30.0, 40.0);
+          CHECK(gl_layer_render(99, 60, 80, 2.0, l0, 1) == 1);
           double l_unrel[MB_INST];
           rect_at(l_unrel, 0, 0, 4, 4, 0, 0, 1, 0, 0, 4.0, 4.0);
           CHECK(gl_layer_render(100, 8, 8, 2.0, l_unrel, 1) == 1);
           double a[3 * MB_INST];
-          rect_at(a, 5, 10, 60, 70, 4, 1, 1, 1, (double)(MB_LAYER_TEX + 99), cur_w, cur_h);
+          rect_at(a, 4, 10, 30, 40, 4, 1, 1, 1, (double)(MB_LAYER_TEX + 99), cur_w, cur_h);
           a[12] = 0.0; a[13] = 0.0; a[14] = 1.0; a[15] = 1.0;
           double *g1 = a + MB_INST;
-          rect_at(g1, 10, 20, 50, 50, 5, 1, 1, 1, -1.0, cur_w, cur_h);
-          g1[6] = 1.0; g1[7] = 4.0; g1[11] = 0.2; g1[15] = 1.0;
+          rect_at(g1, 8, 14, 22, 32, 5, 1, 1, 1, -1.0, cur_w, cur_h);
+          g1[6] = 1.0; g1[7] = 1.0; g1[11] = 0.2; g1[15] = 1.0;
+          g1[16] = 0.0; g1[18] = 44.0;
           double *g2 = a + 2 * MB_INST;
-          rect_at(g2, 80, 20, 50, 50, 5, 1, 1, 1, -2.0, cur_w, cur_h);
-          g2[6] = 1.0; g2[7] = 4.0; g2[11] = 0.2; g2[15] = 1.0;
+          rect_at(g2, 110, 14, 30, 32, 5, 1, 1, 1, -2.0, cur_w, cur_h);
+          g2[6] = 1.0; g2[7] = 1.0; g2[11] = 0.2; g2[15] = 1.0;
+          g2[16] = 100.0; g2[18] = cur_w;
           glass_forget(); canvas_ok = 0;
           int bc_cold = blurs_made;
           gl_present(a, 3, 1.0, 1.0, 1.0);
@@ -2973,7 +2976,7 @@ int main(void) {
           CHECK(blurs_made - bc_unrel == 0);
           // Relevant layer update invalidates only g1 (1 re-blur, visible g2 remains cached)
           l0[8] = 0.0; l0[10] = 1.0;
-          CHECK(gl_layer_render(99, 120, 140, 2.0, l0, 1) == 1);
+          CHECK(gl_layer_render(99, 60, 80, 2.0, l0, 1) == 1);
           int bc1 = blurs_made;
           gl_present(a, 3, 1.0, 1.0, 1.0);
           CHECK(blurs_made - bc1 == 1);
