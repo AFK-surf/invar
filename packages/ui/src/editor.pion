@@ -1217,7 +1217,7 @@ pub fn FieldLaid::size(self : FieldLaid, w : Option[Double]) -> (Double, Double)
 /// shows them now).
 fn FieldLaid::size_set(self : FieldLaid, w : Option[Double], set : Array[WordsSet]) -> (Double, Double) {
   let z = g().editor_sizing(self.font_size, self.line, self.max_lines, true, self.text_line)
-  let (tw, th) = editor_words_laid(self.words, z.font_size, Node::new().weight, match w {
+  let (tw, th) = editor_words_laid(self.words, z.font_size, 400, match w {
     Some(w) => w
     Option::None => 1.0e9
   }, z.wrap, z.line, self.trim, set=set)

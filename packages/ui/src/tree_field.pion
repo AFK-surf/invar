@@ -1532,7 +1532,7 @@ fn Ctx::tree_field_box(self : Ctx, id : view::NodeId, tf : TreeField, x : Double
     pad_r: z.pad_x,
     pad_b: z.pad_y,
     font_size: z.font_size,
-    weight: Node::new().weight,
+    weight: 400,
     line_h: z.line,
     wrap: z.wrap,
     trim: tf.trim,

@@ -317,52 +317,53 @@ fn Tester::gaps_words(self : Tester) -> Array[(String, Double, Double, Double, D
   match view_tree() {
     Some(tree) => {
       let has_particles = tree.has_particle_flights()
-      tree.each_drawn_scaled(fn(c, x, y, a, s) {
-        if c.bones != 0L {
-          return
-        }
-        // (a field's placeholder too, its hint: same precedence as view_words_found)
-        let field_entry = tree_fields.get(c.id)
-        let words = match field_entry {
-          Some(tf) => (tf.hint)()
-          Option::None =>
-          match tree_terminals.get(c.id) {
-            Some(tt) => tt.visible_text()
-            Option::None => if c.words == "" { "" } else { view_words_set(c.words, c.words_look, c.words_breaks) }
-          }
-        }
-        if words == "" {
-          return
-        }
-        if has_particles && tree.in_particle_flight(c.id) {
-          return
-        }
-        let alpha = match field_entry {
-          Some(tf) =>
-          if tf.st.text != "" || tf.st.marked != "" {
-            0.0
-          } else {
-            let ph = match tf.view.lent(tree_field_colors_lent) {
-              Some(f) => {
-                let (_, hint, _) = signals::untracked(f)
-                if hint == tf.st.ph_color {
-                  tf.st.ph_shown()
-                } else {
-                  hint
-                }
-              }
-              Option::None => tf.st.ph_shown()
+      let has_extras = !tree_fields.is_empty() || !tree_terminals.is_empty()
+      tree.each_drawn_words_scaled(
+        fn(id) { has_extras && (tree_fields.contains(id) || tree_terminals.contains(id)) },
+        fn(id, x, y, cw, ch, a, s, words_raw, words_look, words_breaks) {
+          // (a field's placeholder too, its hint: same precedence as view_words_found)
+          let field_entry = if has_extras { tree_fields.get(id) } else { Option::None }
+          let words = match field_entry {
+            Some(tf) => (tf.hint)()
+            Option::None =>
+            match (if has_extras { tree_terminals.get(id) } else { Option::None }) {
+              Some(tt) => tt.visible_text()
+              Option::None => if words_raw == "" { "" } else { view_words_set(words_raw, words_look, words_breaks) }
             }
-            a * (ph & 0xFFL).to_double() / 255.0
           }
-          Option::None => a
-        }
-        if tree.reads_out(c.id) {
-          let cut = tree.grown_cut_of(c.id)
-          let dh = if cut > 0.0 { dmax(0.0, c.h - cut) * s } else { c.h * s }
-          out.push((words, x, y, c.w * s, dh, alpha, Some(c.id)))
-        }
-      })
+          if words == "" {
+            return
+          }
+          if has_particles && tree.in_particle_flight(id) {
+            return
+          }
+          let alpha = match field_entry {
+            Some(tf) =>
+            if tf.st.text != "" || tf.st.marked != "" {
+              0.0
+            } else {
+              let ph = match tf.view.lent(tree_field_colors_lent) {
+                Some(f) => {
+                  let (_, hint, _) = signals::untracked(f)
+                  if hint == tf.st.ph_color {
+                    tf.st.ph_shown()
+                  } else {
+                    hint
+                  }
+                }
+                Option::None => tf.st.ph_shown()
+              }
+              a * (ph & 0xFFL).to_double() / 255.0
+            }
+            Option::None => a
+          }
+          if tree.reads_out(id) {
+            let cut = tree.grown_cut_of(id)
+            let dh = if cut > 0.0 { dmax(0.0, ch - cut) * s } else { ch * s }
+            out.push((words, x, y, cw * s, dh, alpha, Some(id)))
+          }
+        },
+      )
     }
     Option::None => ()
   }

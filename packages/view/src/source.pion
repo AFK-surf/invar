@@ -222,18 +222,23 @@ pub fn Tree::looks_of(self : Tree, id : NodeId) -> Array[String] {
 pub fn Tree::press_boxes(self : Tree) -> Array[(NodeId, (Double, Double, Double, Double), Int, Int)] {
   let found : Array[(NodeId, (Double, Double, Double, Double))] = []
   let (ww, wh) = self.room_untracked()
-  self.each_drawn_scaled(fn(c, cx, cy, alpha, s) {
-    let n = self.nodes[c.id.at]
+  let nodes = self.nodes
+  self.each_drawn_nodes_in_order(fn(_, _, node_at, cx, cy, alpha, s, _, _) {
+    let n = nodes[node_at]
     if alpha <= 0.01 ||
     n.hosted ||
     (n.input.points && n.input.hold_only is Option::None) ||
     (n.input.on_press is Option::None && n.input.on_drag is Option::None) ||
     n.input.as_ground ||
-    self.pressless_at(c.id.at) {
-      return
+    self.pressless_at(node_at) {
+      return false
     }
-    let b = (cx, cy, cx + c.w * s, cy + c.h * s)
-    let (bx0, by0, bx1, by1) = self.input_bounds(c.id)
+    let (id, cw, ch) = match n.content {
+      Some(c) => (c.id, c.w, c.h)
+      None => (n.draw_id, n.lw, n.lh)
+    }
+    let b = (cx, cy, cx + cw * s, cy + ch * s)
+    let (bx0, by0, bx1, by1) = self.input_bounds(id)
     let slack = 1.0
     if b.2 - b.0 <= 0.0 ||
     b.3 - b.1 <= 0.0 ||
@@ -241,10 +246,11 @@ pub fn Tree::press_boxes(self : Tree) -> Array[(NodeId, (Double, Double, Double,
     b.1 < dmax(0.0, by0) - slack ||
     b.2 > dmin(ww, bx1) + slack ||
     b.3 > dmin(wh, by1) + slack {
-      return
+      return false
     }
-    found.push((c.id, b))
-  })
+    found.push((id, b))
+    false
+  }, inputs_only=true)
   let index : collections::OrderedMap[Int, Int] = collections::ordered_map_new()
   for k, f in found {
     index.set(f.0.at, k)

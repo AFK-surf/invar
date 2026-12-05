@@ -16515,17 +16515,21 @@ pub fn Tree::each_drawn_laid_or_past(self : Tree, f : (Content, Double, Double, 
 // `wheels` (with `inputs_only`): what holds a node taking a wheel walked too (Tree::wheel_marks_now);
 // `point`: what a node bounding input (View::bounds_input) holds passed over where the point is outside it, none of it
 // found there (Tree::input_bounds), on the walk without flights
+fn noop_drawn_node(_i : Int, _pf : Int, _at : Int, _x : Double, _y : Double, _a : Double, _s : Double, _lx : Double, _ly : Double) -> Bool {
+  false
+}
+
+fn noop_drawn_content(_i : Int, _pf : Int, _c : Content, _x : Double, _y : Double, _a : Double, _s : Double, _lx : Double, _ly : Double) -> Bool {
+  false
+}
+
+///|
 fn Tree::each_drawn_in_order(self : Tree, f : (Int, Int, Content, Double, Double, Double, Double, Double, Double) -> Bool, drawing? : (Content) -> Bool, offsets? : (Content) -> Bool, drawing_rev? : Int, inputs_only? : Bool, want_flags? : Bool, wheels? : Bool, point? : (Double, Double), draws_at? : (Int, Int, Bool) -> Bool, offsets_at? : (Int, Int) -> Bool, skip_at? : (Int, Int, Int, Int, Double, Double, Double, Double, Double, Double) -> Bool, admit~ : Bool = false) -> Unit {
-  let nodes = self.nodes
-  self.each_drawn_nodes_in_order(
-    fn(i, pflags, node_at, x, y, a, s, lx, ly) {
-      let n = nodes[node_at]
-      let c = match n.content {
-        Some(c) => c
-        None => n.uncached_draw_content(admit)
-      }
-      f(i, pflags, c, x, y, a, s, lx, ly)
-    },
+  self.each_drawn_walk_dispatch(
+    false,
+    noop_drawn_node,
+    f,
+    admit,
     drawing?=drawing,
     offsets?=offsets,
     drawing_rev?=drawing_rev,
@@ -16542,6 +16546,42 @@ fn Tree::each_drawn_in_order(self : Tree, f : (Int, Int, Content, Double, Double
 ///|
 /// Node-index twin of `Tree::each_drawn_in_order` that delivers `node_at : Int` directly without materializing `Content`.
 fn Tree::each_drawn_nodes_in_order(self : Tree, f : (Int, Int, Int, Double, Double, Double, Double, Double, Double) -> Bool, drawing? : (Content) -> Bool, offsets? : (Content) -> Bool, drawing_rev? : Int, inputs_only? : Bool, want_flags? : Bool, wheels? : Bool, point? : (Double, Double), draws_at? : (Int, Int, Bool) -> Bool, offsets_at? : (Int, Int) -> Bool, skip_at? : (Int, Int, Int, Int, Double, Double, Double, Double, Double, Double) -> Bool) -> Unit {
+  self.each_drawn_walk_dispatch(
+    true,
+    f,
+    noop_drawn_content,
+    false,
+    drawing?=drawing,
+    offsets?=offsets,
+    drawing_rev?=drawing_rev,
+    inputs_only?=inputs_only,
+    want_flags?=want_flags,
+    wheels?=wheels,
+    point?=point,
+    draws_at?=draws_at,
+    offsets_at?=offsets_at,
+    skip_at?=skip_at,
+  )
+}
+
+///|
+fn Tree::each_drawn_walk_dispatch(
+  self : Tree,
+  use_node : Bool,
+  f_node : (Int, Int, Int, Double, Double, Double, Double, Double, Double) -> Bool,
+  f_content : (Int, Int, Content, Double, Double, Double, Double, Double, Double) -> Bool,
+  admit : Bool,
+  drawing? : (Content) -> Bool,
+  offsets? : (Content) -> Bool,
+  drawing_rev? : Int,
+  inputs_only? : Bool,
+  want_flags? : Bool,
+  wheels? : Bool,
+  point? : (Double, Double),
+  draws_at? : (Int, Int, Bool) -> Bool,
+  offsets_at? : (Int, Int) -> Bool,
+  skip_at? : (Int, Int, Int, Int, Double, Double, Double, Double, Double, Double) -> Bool,
+) -> Unit {
   let drawing_rev = drawing_rev.unwrap_or(-1)
   let inputs_only = inputs_only.unwrap_or(false)
   let want_flags = want_flags.unwrap_or(false)
@@ -16630,13 +16670,13 @@ fn Tree::each_drawn_nodes_in_order(self : Tree, f : (Int, Int, Int, Double, Doub
   let paint_bits_len = paint_bits.length()
   if !flying && !has_shared_moving {
     self.each_drawn_walk_fast(
-      f, offsets, offsets_at, skip_at, wx, wy, wa, ws, ux, uy, nd, passing, inputs_only, want_flags,
+      use_node, f_node, f_content, admit, offsets, offsets_at, skip_at, wx, wy, wa, ws, ux, uy, nd, passing, inputs_only, want_flags,
       has_stickies, has_sec_stickies, has_reveals, has_map_checks,
       paint_bits, paint_bits_len, g, rg, len, wmarks, wepoch, has_point, px, py,
     )
   } else {
     self.each_drawn_walk_full(
-      f, offsets, offsets_at, skip_at, wx, wy, wa, ws, ux, uy, nd, passing, inputs_only, want_flags,
+      use_node, f_node, f_content, admit, offsets, offsets_at, skip_at, wx, wy, wa, ws, ux, uy, nd, passing, inputs_only, want_flags,
       flying, has_shared_moving, has_stickies, has_sec_stickies, has_reveals, has_map_checks,
       paint_bits, paint_bits_len, g, rg, len, wmarks, wepoch,
     )
@@ -16713,7 +16753,10 @@ fn Tree::each_drawn_apply_map_checks(
 // steps: any upstream sync or behavior change MUST update both `each_drawn_walk_full` and `each_drawn_walk_fast`.
 fn Tree::each_drawn_walk_fast(
   self : Tree,
-  f : (Int, Int, Int, Double, Double, Double, Double, Double, Double) -> Bool,
+  use_node : Bool,
+  f_node : (Int, Int, Int, Double, Double, Double, Double, Double, Double) -> Bool,
+  f_content : (Int, Int, Content, Double, Double, Double, Double, Double, Double) -> Bool,
+  admit : Bool,
   offsets : Option[(Content) -> Bool],
   offsets_at : Option[(Int, Int) -> Bool],
   skip_at : Option[(Int, Int, Int, Int, Double, Double, Double, Double, Double, Double) -> Bool],
@@ -16868,7 +16911,15 @@ fn Tree::each_drawn_walk_fast(
         i = order_end[i]
         continue
       }
-      let skip = f(i, pflags, node_at, x, y, a, s, lx, ly)
+      let skip = if use_node {
+        f_node(i, pflags, node_at, x, y, a, s, lx, ly)
+      } else {
+        let c = match n.content {
+          Some(c) => c
+          None => n.uncached_draw_content(admit)
+        }
+        f_content(i, pflags, c, x, y, a, s, lx, ly)
+      }
       let o_len = self.order.length()
       if o_len < cur_len {
         cur_len = o_len
@@ -16893,7 +16944,10 @@ fn Tree::each_drawn_walk_fast(
 // preserves upstream comments verbatim for 1:1 sync traceability (keep `each_drawn_walk_fast` in sync).
 fn Tree::each_drawn_walk_full(
   self : Tree,
-  f : (Int, Int, Int, Double, Double, Double, Double, Double, Double) -> Bool,
+  use_node : Bool,
+  f_node : (Int, Int, Int, Double, Double, Double, Double, Double, Double) -> Bool,
+  f_content : (Int, Int, Content, Double, Double, Double, Double, Double, Double) -> Bool,
+  admit : Bool,
   offsets : Option[(Content) -> Bool],
   offsets_at : Option[(Int, Int) -> Bool],
   skip_at : Option[(Int, Int, Int, Int, Double, Double, Double, Double, Double, Double) -> Bool],
@@ -17105,7 +17159,15 @@ fn Tree::each_drawn_walk_full(
         i = order_end[i]
         continue
       }
-      let skip = f(i, pflags, node_at, x, y, a, s, lx, ly)
+      let skip = if use_node {
+        f_node(i, pflags, node_at, x, y, a, s, lx, ly)
+      } else {
+        let c = match n.content {
+          Some(c) => c
+          None => n.uncached_draw_content(admit)
+        }
+        f_content(i, pflags, c, x, y, a, s, lx, ly)
+      }
       // (the visitor can dispose or shrink `order` (the tree let go of from inside `f`: nothing more of it walked, as it
       // went before); sync `cur_len` here instead of calling `order.length()` on every node)
       let o_len = self.order.length()
@@ -17539,55 +17601,97 @@ pub fn Tree::drawn_held(self : Tree, scales? : Array[Double], cull? : (Double, D
       h = order_holder[h]
     }
     let n = nodes[node_at]
-    let id = match n.content { Some(c) => c.id, None => n.draw_id }
-    let cw = match n.content { Some(c) => c.w, None => n.lw }
-    let ch = match n.content { Some(c) => c.h, None => n.lh }
-    let alive = n.live && n.gen == id.gen
-    let cut = if alive && n.motion.flip_in.1 > 0.0 { self.grown_cut_at(id.at) } else { 0.0 }
-    let dh = if cut > 0.0 { dmax(0.0, ch - cut) * s } else { ch * s }
-    let turn = if alive { n.look.extra_part.turn } else { match n.content { Some(c) => c.turn, None => n.look.extra_part.turn } }
-    let turn_drawn = if alive { n.look.extra_part.turn_drawn } else { match n.content { Some(c) => c.turn_drawn, None => n.look.extra_part.turn_drawn } }
-    let dw = cw * s
-    if culling {
-      let mut ch_i = order_holder[i]
-      while ch_i >= 0 && !clip_set[ch_i] {
-        ch_i = order_holder[ch_i]
+    match n.content {
+      Some(c) => {
+        let id = c.id
+        let alive = n.live && n.gen == id.gen
+        let cut = if alive && n.motion.flip_in.1 > 0.0 { self.grown_cut_at(id.at) } else { 0.0 }
+        let dh = if cut > 0.0 { dmax(0.0, c.h - cut) * s } else { c.h * s }
+        let turn = if alive { n.look.extra_part.turn } else { c.turn }
+        let turn_drawn = if alive { n.look.extra_part.turn_drawn } else { c.turn_drawn }
+        let dw = c.w * s
+        if culling {
+          let mut ch_i = order_holder[i]
+          while ch_i >= 0 && !clip_set[ch_i] {
+            ch_i = order_holder[ch_i]
+          }
+          let cx0 = if ch_i >= 0 { clip_at[ch_i * 4] } else { vx0 }
+          let cy0 = if ch_i >= 0 { clip_at[ch_i * 4 + 1] } else { vy0 }
+          let cx1 = if ch_i >= 0 { clip_at[ch_i * 4 + 2] } else { vx1 }
+          let cy1 = if ch_i >= 0 { clip_at[ch_i * 4 + 3] } else { vy1 }
+          let (mx0, my0, mx1, my1) = content_reach(c, x, y, dw, dh, turn)
+          let seen = mx1 > cx0 && mx0 < cx1 && my1 > cy0 && my0 < cy1
+          let nx0 = if c.clips && turn == 0.0 { dmax(cx0, x) } else { cx0 }
+          let ny0 = if c.clips && turn == 0.0 { dmax(cy0, y) } else { cy0 }
+          let nx1 = if c.clips && turn == 0.0 { dmin(cx1, x + dw) } else { cx1 }
+          let ny1 = if c.clips && turn == 0.0 { dmin(cy1, y + dh) } else { cy1 }
+          clip_at[i * 4] = nx0
+          clip_at[i * 4 + 1] = ny0
+          clip_at[i * 4 + 2] = nx1
+          clip_at[i * 4 + 3] = ny1
+          clip_set[i] = true
+          if !seen {
+            return nx1 <= nx0 || ny1 <= ny0
+          }
+        }
+        let corners = match c.corners {
+          Some(k) => if s == 1.0 { c.corners } else { Some((k.0 * s, k.1 * s, k.2 * s, k.3 * s)) }
+          Option::None => Option::None
+        }
+        let d = unfolded_with_turn(c, x, y, a, s, dh, c.radius * s, corners, turn, turn_drawn)
+        at_out[i] = out.length()
+        out.push((d, if h >= 0 { at_out[h] } else { -1 }, self.presses_said(id.at)))
+        match scales {
+          Some(sc) => sc.push(s)
+          Option::None => ()
+        }
       }
-      let cx0 = if ch_i >= 0 { clip_at[ch_i * 4] } else { vx0 }
-      let cy0 = if ch_i >= 0 { clip_at[ch_i * 4 + 1] } else { vy0 }
-      let cx1 = if ch_i >= 0 { clip_at[ch_i * 4 + 2] } else { vx1 }
-      let cy1 = if ch_i >= 0 { clip_at[ch_i * 4 + 3] } else { vy1 }
-      let (mx0, my0, mx1, my1) = match n.content {
-        Some(c) => content_reach(c, x, y, dw, dh, turn)
-        None => node_reach(n, x, y, dw, dh, turn)
+      None => {
+        let id = n.draw_id
+        let look = n.look
+        let ext = look.extra_part
+        let alive = n.live && n.gen == id.gen
+        let cut = if alive && n.motion.flip_in.1 > 0.0 { self.grown_cut_at(id.at) } else { 0.0 }
+        let dh = if cut > 0.0 { dmax(0.0, n.lh - cut) * s } else { n.lh * s }
+        let turn = ext.turn
+        let turn_drawn = ext.turn_drawn
+        let dw = n.lw * s
+        if culling {
+          let mut ch_i = order_holder[i]
+          while ch_i >= 0 && !clip_set[ch_i] {
+            ch_i = order_holder[ch_i]
+          }
+          let cx0 = if ch_i >= 0 { clip_at[ch_i * 4] } else { vx0 }
+          let cy0 = if ch_i >= 0 { clip_at[ch_i * 4 + 1] } else { vy0 }
+          let cx1 = if ch_i >= 0 { clip_at[ch_i * 4 + 2] } else { vx1 }
+          let cy1 = if ch_i >= 0 { clip_at[ch_i * 4 + 3] } else { vy1 }
+          let (mx0, my0, mx1, my1) = node_reach(n, x, y, dw, dh, turn)
+          let seen = mx1 > cx0 && mx0 < cx1 && my1 > cy0 && my0 < cy1
+          let nx0 = if look.clips && turn == 0.0 { dmax(cx0, x) } else { cx0 }
+          let ny0 = if look.clips && turn == 0.0 { dmax(cy0, y) } else { cy0 }
+          let nx1 = if look.clips && turn == 0.0 { dmin(cx1, x + dw) } else { cx1 }
+          let ny1 = if look.clips && turn == 0.0 { dmin(cy1, y + dh) } else { cy1 }
+          clip_at[i * 4] = nx0
+          clip_at[i * 4 + 1] = ny0
+          clip_at[i * 4 + 2] = nx1
+          clip_at[i * 4 + 3] = ny1
+          clip_set[i] = true
+          if !seen {
+            return nx1 <= nx0 || ny1 <= ny0
+          }
+        }
+        let corners = match ext.corners {
+          Some(k) => if s == 1.0 { ext.corners } else { Some((k.0 * s, k.1 * s, k.2 * s, k.3 * s)) }
+          Option::None => Option::None
+        }
+        let d = node_unfolded_with_turn(n, x, y, a, s, dh, look.radius * s, corners, turn, turn_drawn)
+        at_out[i] = out.length()
+        out.push((d, if h >= 0 { at_out[h] } else { -1 }, self.presses_said(id.at)))
+        match scales {
+          Some(sc) => sc.push(s)
+          Option::None => ()
+        }
       }
-      let seen = mx1 > cx0 && mx0 < cx1 && my1 > cy0 && my0 < cy1
-      let clips = match n.content { Some(c) => c.clips, None => n.look.clips }
-      let nx0 = if clips && turn == 0.0 { dmax(cx0, x) } else { cx0 }
-      let ny0 = if clips && turn == 0.0 { dmax(cy0, y) } else { cy0 }
-      let nx1 = if clips && turn == 0.0 { dmin(cx1, x + dw) } else { cx1 }
-      let ny1 = if clips && turn == 0.0 { dmin(cy1, y + dh) } else { cy1 }
-      clip_at[i * 4] = nx0
-      clip_at[i * 4 + 1] = ny0
-      clip_at[i * 4 + 2] = nx1
-      clip_at[i * 4 + 3] = ny1
-      clip_set[i] = true
-      if !seen {
-        return nx1 <= nx0 || ny1 <= ny0
-      }
-    }
-    let base_radius = match n.content { Some(c) => c.radius, None => n.look.radius }
-    let base_corners = match n.content { Some(c) => c.corners, None => n.look.extra_part.corners }
-    let corners = match base_corners {
-      Some(k) => if s == 1.0 { base_corners } else { Some((k.0 * s, k.1 * s, k.2 * s, k.3 * s)) }
-      Option::None => Option::None
-    }
-    let d = node_unfolded_with_turn(n, x, y, a, s, dh, base_radius * s, corners, turn, turn_drawn)
-    at_out[i] = out.length()
-    out.push((d, if h >= 0 { at_out[h] } else { -1 }, self.presses_said(id.at)))
-    match scales {
-      Some(sc) => sc.push(s)
-      Option::None => ()
     }
     false
   })
@@ -17597,6 +17701,8 @@ pub fn Tree::drawn_held(self : Tree, scales? : Array[Double], cull? : (Double, D
 ///|
 /// Streaming zero-allocation twin of `Tree::drawn_held` for audit/layout passes that need only box geometry, paint
 /// metadata, and words without materializing `Content` or `Drawn` structs.
+/// Callback argument order:
+/// `(id, holder, presses, x, y, w, h, alpha, scale, ground, edge_w, edge_color, radius, corners, glass, clips, hosted, words, words_look, words_breaks, ink)`.
 pub fn Tree::each_drawn_held_box(
   self : Tree,
   f : (NodeId, Int, Bool, Double, Double, Double, Double, Double, Double, Int64, Double, Int64, Double, Option[(Double, Double, Double, Double)], Option[paint::Glass], Bool, Bool, String, WordsLook, Bool, Int64) -> Unit,
@@ -17657,20 +17763,125 @@ pub fn Tree::each_drawn_held_box(
 }
 
 ///|
+/// Zero-`Content` walk delivering drawn geometry and `hosted` flag directly from each node.
+/// Callback argument order: `(id, x, y, w, h, alpha, scale, hosted)`.
+pub fn Tree::each_drawn_scaled_box(
+  self : Tree,
+  f : (NodeId, Double, Double, Double, Double, Double, Double, Bool) -> Unit,
+  inputs_only? : Bool,
+) -> Unit {
+  let inputs_only = inputs_only.unwrap_or(false)
+  let nodes = self.nodes
+  self.each_drawn_nodes_in_order(
+    fn(_, _, node_at, x, y, a, s, _, _) {
+      let n = nodes[node_at]
+      match n.content {
+        Some(c) => f(c.id, x, y, c.w, c.h, a, s, c.hosted)
+        None => f(n.draw_id, x, y, n.lw, n.lh, a, s, n.hosted)
+      }
+      false
+    },
+    inputs_only=inputs_only,
+  )
+}
+
+///|
+/// Zero-`Content` audit walk delivering geometry, `hosted`, and whether the node has non-bone text or rich runs.
+/// Callback argument order: `(id, x, y, w, h, alpha, scale, hosted, has_text_data)`.
+pub fn Tree::each_drawn_audit_box(
+  self : Tree,
+  f : (NodeId, Double, Double, Double, Double, Double, Double, Bool, Bool) -> Unit,
+) -> Unit {
+  let nodes = self.nodes
+  self.each_drawn_nodes_in_order(fn(_, _, node_at, x, y, a, s, _, _) {
+    let n = nodes[node_at]
+    match n.content {
+      Some(c) => {
+        let has_text = c.bones == 0L && (c.words != "" || !c.runs.is_empty())
+        f(c.id, x, y, c.w, c.h, a, s, c.hosted, has_text)
+      }
+      None => {
+        let look = n.look
+        let has_text = look.words != "" || !look.extra_part.runs.is_empty()
+        f(n.draw_id, x, y, n.lw, n.lh, a, s, n.hosted, has_text)
+      }
+    }
+    false
+  })
+}
+
+///|
+/// Zero-`Content` walk over drawn non-bone nodes that either carry non-empty `words` or satisfy `extra_id`.
+/// Callback argument order: `(id, x, y, w, h, alpha, scale, words, words_look, words_breaks)`.
+pub fn Tree::each_drawn_words_scaled(
+  self : Tree,
+  extra_id : (NodeId) -> Bool,
+  f : (NodeId, Double, Double, Double, Double, Double, Double, String, WordsLook, Bool) -> Unit,
+) -> Unit {
+  let nodes = self.nodes
+  self.each_drawn_nodes_in_order(fn(_, _, node_at, x, y, a, s, _, _) {
+    let n = nodes[node_at]
+    match n.content {
+      Some(c) => {
+        if c.bones == 0L && (c.words != "" || extra_id(c.id)) {
+          f(c.id, x, y, c.w, c.h, a, s, c.words, c.words_look, c.words_breaks)
+        }
+      }
+      None => {
+        let look = n.look
+        let id = n.draw_id
+        if look.words != "" || extra_id(id) {
+          f(id, x, y, n.lw, n.lh, a, s, look.words, look.words_look, look.words_breaks)
+        }
+      }
+    }
+    false
+  })
+}
+
+///|
+/// Zero-`Content` walk delivering `(id, alpha, hosted)` in drawn order with optional `draws_at` subtree pruning.
+/// Returning `true` from `f` skips the node's subtree.
+pub fn Tree::each_drawn_id_hosted(
+  self : Tree,
+  f : (NodeId, Double, Bool) -> Bool,
+  draws_at? : (Int, Int, Bool) -> Bool,
+) -> Unit {
+  let nodes = self.nodes
+  self.each_drawn_nodes_in_order(
+    fn(_, _, node_at, _, _, a, _, _, _) {
+      let n = nodes[node_at]
+      match n.content {
+        Some(c) => f(c.id, a, c.hosted)
+        None => f(n.draw_id, a, n.hosted)
+      }
+    },
+    draws_at?=draws_at,
+  )
+}
+
+///|
 fn node_reach(n : Node, x : Double, y : Double, w : Double, h : Double, turn : Double) -> (Double, Double, Double, Double) {
   let ext = n.look.extra_part
   let (sb, sy, sc) = ext.shadow
   let shadow = if sc != 0L && sb > 0.0 { sb * 3.0 + sy.abs() } else { 0.0 }
-  let ring_t = n.content_ring()
+  let ring_t = if n.draw_flag(content_focused) {
+    match ext.focus_ring {
+      Some(r) => r
+      None => ext.ring
+    }
+  } else {
+    ext.ring
+  }
   let ring = if ring_t.0 != 0.0 { ring_t.0.abs() + ring_t.1.abs() + 4.0 } else { 0.0 }
   let glass = if ext.glass.is_some() { 96.0 } else { 0.0 }
   let blur = ext.blur * 3.0
   let m = drawn_reach_least + dmax(dmax(shadow, ring), dmax(glass, blur))
   if turn != 0.0 {
+    let r = (w * w + h * h).sqrt() * 0.5
     let cx = x + w * 0.5
     let cy = y + h * 0.5
-    let r = (w * w + h * h).sqrt() * 0.5 + m
-    (cx - r, cy - r, cx + r, cy + r)
+    (cx - r - m, cy - r - m, cx + r + m, cy + r + m)
   } else {
     (x - m, y - m, x + w + m, y + h + m)
   }

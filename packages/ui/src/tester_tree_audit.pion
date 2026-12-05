@@ -114,25 +114,30 @@ pub fn Tester::unnamed_press_faults(self : Tester) -> Array[String] {
     }
   }
   let text_nodes : Array[view::NodeId] = []
-  tree.each_drawn_scaled(fn(c, x, y, a, s) {
-    if content_has_visible_text(c, a) {
-      text_nodes.push(c.id)
+  let has_fields_or_terms = !tree_fields.is_empty() || !tree_terminals.is_empty()
+  tree.each_drawn_audit_box(fn(id, x, y, cw, ch, a, s, hosted, has_text_data) {
+    if a > unseen_alpha && (has_text_data || (has_fields_or_terms && (tree_fields.contains(id) || tree_terminals.contains(id)))) {
+      match tree.drawn_of(id) {
+        Some(d) if drawn_has_visible_text(d) => text_nodes.push(id)
+        _ => ()
+      }
     }
     // Visible nodes declaring an interactive role that take presses (even without on_press).
-    if seen.contains(c.id.at) || a <= unseen_alpha || c.w * s <= 0.0 || c.h * s <= 0.0 || c.hosted {
+    if seen.contains(id.at) || a <= unseen_alpha || cw * s <= 0.0 || ch * s <= 0.0 || hosted {
       return
     }
-    if !tree.takes_presses(c.id) {
+    if !tree.takes_presses(id) {
       return
     }
-    let dh = view_content_dh(tree, c, s)
+    let cut = tree.grown_cut_of(id)
+    let dh = if cut > 0.0 { dmax(0.0, ch - cut) * s } else { ch * s }
     if dh <= 0.0 {
       return
     }
-    match tree.said_of(c.id) {
+    match tree.said_of(id) {
       Some(sd) if role_interactive(sd.role) => {
-        seen.set(c.id.at, true)
-        candidates.push((c.id, x, y, c.w * s, dh))
+        seen.set(id.at, true)
+        candidates.push((id, x, y, cw * s, dh))
       }
       _ => ()
     }

@@ -1,0 +1,399 @@
+import "paint"
+
+fn dp_assert(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic(msg)
+  }
+}
+
+fn dp_opt_eq[T : Eq](a : Option[T], b : Option[T]) -> Bool {
+  match (a, b) {
+    (None, None) => true
+    (Some(x), Some(y)) => x == y
+    _ => false
+  }
+}
+
+fn dp_drawn_eq(a : Drawn, b : Drawn) -> Bool {
+  a.id == b.id &&
+  a.x == b.x &&
+  a.y == b.y &&
+  a.w == b.w &&
+  a.h == b.h &&
+  a.alpha == b.alpha &&
+  a.ground == b.ground &&
+  a.ink == b.ink &&
+  a.words == b.words &&
+  physical_equal(a.rects, b.rects) &&
+  physical_equal(a.shapes, b.shapes) &&
+  physical_equal(a.lines, b.lines) &&
+  a.tint == b.tint &&
+  a.radius == b.radius &&
+  dp_opt_eq(a.corners, b.corners) &&
+  a.edge == b.edge &&
+  a.ring == b.ring &&
+  dp_opt_eq(a.image, b.image) &&
+  a.image_for == b.image_for &&
+  a.image_cover == b.image_cover &&
+  a.image_contain == b.image_contain &&
+  a.image_cover_at == b.image_cover_at &&
+  a.image_fade == b.image_fade &&
+  a.image_in == b.image_in &&
+  dp_opt_eq(a.glass, b.glass) &&
+  a.blur == b.blur &&
+  a.turn == b.turn &&
+  a.turn_drawn == b.turn_drawn &&
+  a.adaptive_ink == b.adaptive_ink &&
+  a.words_look == b.words_look &&
+  physical_equal(a.runs, b.runs) &&
+  physical_equal(a.runs_look, b.runs_look) &&
+  a.runs_pressed == b.runs_pressed &&
+  a.runs_picked == b.runs_picked &&
+  physical_equal(a.runs_marks, b.runs_marks) &&
+  a.shadow == b.shadow &&
+  a.halo == b.halo &&
+  a.hosted == b.hosted &&
+  a.clips == b.clips &&
+  a.clips_self == b.clips_self &&
+  a.clips_way == b.clips_way &&
+  a.words_center == b.words_center &&
+  a.words_breaks == b.words_breaks &&
+  a.words_optical == b.words_optical &&
+  dp_opt_eq(a.words_tabular, b.words_tabular) &&
+  a.glyphs_said == b.glyphs_said &&
+  a.ellipsis_past == b.ellipsis_past &&
+  dp_opt_eq(a.picture, b.picture) &&
+  a.bones == b.bones &&
+  a.bone_as == b.bone_as
+}
+
+fn dp_ref_drawn(tree : Tree) -> Array[Drawn] {
+  let out : Array[Drawn] = []
+  tree.each_drawn_in_order(fn(_, _, c, x, y, a, s, _, _) {
+    let alive = tree.alive_id(c.id)
+    let cut = if alive && tree.nodes[c.id.at].motion.flip_in.1 > 0.0 { tree.grown_cut_at(c.id.at) } else { 0.0 }
+    let dh = if cut > 0.0 { dmax(0.0, c.h - cut) * s } else { c.h * s }
+    let turn = if alive { tree.nodes[c.id.at].look.extra_part.turn } else { c.turn }
+    let turn_drawn = if alive { tree.nodes[c.id.at].look.extra_part.turn_drawn } else { c.turn_drawn }
+    out.push(unfolded_with_turn(c, x, y, a, s, dh, c.radius, c.corners, turn, turn_drawn))
+    false
+  })
+  out
+}
+
+fn dp_ref_drawn_held(
+  tree : Tree,
+  scales : Array[Double],
+  cull : Option[(Double, Double, Double, Double)],
+) -> Array[(Drawn, Int, Bool)] {
+  let out : Array[(Drawn, Int, Bool)] = []
+  let len = tree.order.length()
+  let at_out : Array[Int] = Array::make(len, -1)
+  let culling = cull.is_some()
+  let clip_at : Array[Double] = if culling { Array::make(len * 4, 0.0) } else { [] }
+  let clip_set : Array[Bool] = if culling { Array::make(len, false) } else { [] }
+  let (vx0, vy0, vx1, vy1) = match cull {
+    Some(r) => r
+    None => (0.0, 0.0, 0.0, 0.0)
+  }
+  tree.each_drawn_in_order(fn(i, _, c, x, y, a, s, _, _) {
+    let mut h = tree.order_holder[i]
+    while h >= 0 && at_out[h] < 0 {
+      h = tree.order_holder[h]
+    }
+    let alive = tree.alive_id(c.id)
+    let cut = if alive && tree.nodes[c.id.at].motion.flip_in.1 > 0.0 { tree.grown_cut_at(c.id.at) } else { 0.0 }
+    let dh = if cut > 0.0 { dmax(0.0, c.h - cut) * s } else { c.h * s }
+    let turn = if alive { tree.nodes[c.id.at].look.extra_part.turn } else { c.turn }
+    let turn_drawn = if alive { tree.nodes[c.id.at].look.extra_part.turn_drawn } else { c.turn_drawn }
+    let dw = c.w * s
+    if culling {
+      let mut ch_i = tree.order_holder[i]
+      while ch_i >= 0 && !clip_set[ch_i] {
+        ch_i = tree.order_holder[ch_i]
+      }
+      let cx0 = if ch_i >= 0 { clip_at[ch_i * 4] } else { vx0 }
+      let cy0 = if ch_i >= 0 { clip_at[ch_i * 4 + 1] } else { vy0 }
+      let cx1 = if ch_i >= 0 { clip_at[ch_i * 4 + 2] } else { vx1 }
+      let cy1 = if ch_i >= 0 { clip_at[ch_i * 4 + 3] } else { vy1 }
+      let (mx0, my0, mx1, my1) = content_reach(c, x, y, dw, dh, turn)
+      let seen = mx1 > cx0 && mx0 < cx1 && my1 > cy0 && my0 < cy1
+      let nx0 = if c.clips && turn == 0.0 { dmax(cx0, x) } else { cx0 }
+      let ny0 = if c.clips && turn == 0.0 { dmax(cy0, y) } else { cy0 }
+      let nx1 = if c.clips && turn == 0.0 { dmin(cx1, x + dw) } else { cx1 }
+      let ny1 = if c.clips && turn == 0.0 { dmin(cy1, y + dh) } else { cy1 }
+      clip_at[i * 4] = nx0
+      clip_at[i * 4 + 1] = ny0
+      clip_at[i * 4 + 2] = nx1
+      clip_at[i * 4 + 3] = ny1
+      clip_set[i] = true
+      if !seen {
+        return nx1 <= nx0 || ny1 <= ny0
+      }
+    }
+    let corners = match c.corners {
+      Some(k) => if s == 1.0 { c.corners } else { Some((k.0 * s, k.1 * s, k.2 * s, k.3 * s)) }
+      None => None
+    }
+    let d = unfolded_with_turn(c, x, y, a, s, dh, c.radius * s, corners, turn, turn_drawn)
+    at_out[i] = out.length()
+    out.push((d, if h >= 0 { at_out[h] } else { -1 }, tree.presses_said(c.id.at)))
+    scales.push(s)
+    false
+  })
+  out
+}
+
+fn dp_verify_tree(t : Tree, label : String) -> Unit {
+  // 1. Tree::drawn() vs reference (all 50 fields)
+  let got_d = t.drawn()
+  let ref_d = dp_ref_drawn(t)
+  dp_assert(got_d.length() == ref_d.length(), label + ": drawn length mismatch")
+  for i in 0..<got_d.length() {
+    dp_assert(dp_drawn_eq(got_d[i], ref_d[i]), label + ": drawn field mismatch at " + i.to_string())
+  }
+
+  // 2. Tree::drawn_held(scales~) unculled vs reference
+  let got_scales : Array[Double] = []
+  let ref_scales : Array[Double] = []
+  let got_h = t.drawn_held(scales=got_scales)
+  let ref_h = dp_ref_drawn_held(t, ref_scales, None)
+  dp_assert(got_h.length() == ref_h.length(), label + ": drawn_held length mismatch")
+  dp_assert(got_scales.length() == ref_scales.length(), label + ": scales length mismatch")
+  for i in 0..<got_h.length() {
+    dp_assert(dp_drawn_eq(got_h[i].0, ref_h[i].0), label + ": drawn_held Drawn mismatch at " + i.to_string())
+    dp_assert(got_h[i].1 == ref_h[i].1, label + ": drawn_held holder mismatch at " + i.to_string())
+    dp_assert(got_h[i].2 == ref_h[i].2, label + ": drawn_held presses mismatch at " + i.to_string())
+    dp_assert(got_scales[i] == ref_scales[i], label + ": drawn_held scale mismatch at " + i.to_string())
+  }
+
+  // 3. Tree::drawn_held(scales~, cull~) across several viewport cull boxes (including turned & clipped subtrees)
+  let cull_boxes = [
+    (0.0, 0.0, 120.0, 90.0),
+    (80.0, 40.0, 260.0, 180.0),
+    (500.0, 500.0, 520.0, 520.0),
+    (-20.0, -20.0, 420.0, 320.0),
+  ]
+  for ci, box in cull_boxes {
+    let gs : Array[Double] = []
+    let rs : Array[Double] = []
+    let gh = t.drawn_held(scales=gs, cull=box)
+    let rh = dp_ref_drawn_held(t, rs, Some(box))
+    dp_assert(gh.length() == rh.length(), label + ": culled[" + ci.to_string() + "] length mismatch")
+    dp_assert(gs.length() == rs.length(), label + ": culled[" + ci.to_string() + "] scales mismatch")
+    for i in 0..<gh.length() {
+      dp_assert(dp_drawn_eq(gh[i].0, rh[i].0), label + ": culled[" + ci.to_string() + "] Drawn mismatch at " + i.to_string())
+      dp_assert(gh[i].1 == rh[i].1, label + ": culled[" + ci.to_string() + "] holder mismatch at " + i.to_string())
+      dp_assert(gh[i].2 == rh[i].2, label + ": culled[" + ci.to_string() + "] presses mismatch at " + i.to_string())
+      dp_assert(gs[i] == rs[i], label + ": culled[" + ci.to_string() + "] scale mismatch at " + i.to_string())
+    }
+  }
+
+  // 4. Tree::each_drawn_held_box vs Tree::drawn_held(scales~) across all 21 delivered fields
+  let mut k = 0
+  t.each_drawn_held_box(fn(
+    id, holder, presses, x, y, w, h, alpha, s,
+    ground, edge_w, edge_c, radius, corners,
+    glass, clips, hosted, words, words_look, words_breaks, ink,
+  ) {
+    dp_assert(k < got_h.length(), label + ": each_drawn_held_box overflow")
+    let (d, eh, ep) = got_h[k]
+    let es = got_scales[k]
+    dp_assert(id == d.id, label + ": box id mismatch")
+    dp_assert(holder == eh, label + ": box holder mismatch")
+    dp_assert(presses == ep, label + ": box presses mismatch")
+    dp_assert(x == d.x && y == d.y && w == d.w && h == d.h, label + ": box rect mismatch")
+    dp_assert(alpha == d.alpha && s == es, label + ": box alpha/scale mismatch")
+    dp_assert(ground == d.ground, label + ": box ground mismatch")
+    dp_assert(edge_w == d.edge.0 && edge_c == d.edge.1, label + ": box edge mismatch")
+    dp_assert(radius == d.radius && dp_opt_eq(corners, d.corners), label + ": box corners mismatch")
+    dp_assert(dp_opt_eq(glass, d.glass), label + ": box glass mismatch")
+    dp_assert(clips == d.clips && hosted == d.hosted, label + ": box clips/hosted mismatch")
+    dp_assert(words == d.words && words_look == d.words_look && words_breaks == d.words_breaks && ink == d.ink, label + ": box words/ink mismatch")
+    k = k + 1
+  })
+  dp_assert(k == got_h.length(), label + ": each_drawn_held_box count mismatch")
+
+  // 5. Tree::each_drawn_words_scaled vs Tree::each_drawn_scaled
+  let ref_words : Array[(NodeId, Double, Double, Double, Double, Double, Double, String, WordsLook, Bool)] = []
+  t.each_drawn_scaled(fn(c, x, y, a, s) {
+    if c.bones == 0L && (c.words != "" || c.hosted) {
+      ref_words.push((c.id, x, y, c.w, c.h, a, s, c.words, c.words_look, c.words_breaks))
+    }
+  })
+  let mut wi = 0
+  t.each_drawn_words_scaled(
+    fn(id) { t.nodes[id.at].hosted },
+    fn(id, x, y, w, h, a, s, words, words_look, words_breaks) {
+      dp_assert(wi < ref_words.length(), label + ": each_drawn_words_scaled overflow")
+      let r = ref_words[wi]
+      dp_assert(
+        id == r.0 && x == r.1 && y == r.2 && w == r.3 && h == r.4 && a == r.5 && s == r.6 && words == r.7 && words_look == r.8 && words_breaks == r.9,
+        label + ": each_drawn_words_scaled mismatch at " + wi.to_string(),
+      )
+      wi = wi + 1
+    },
+  )
+  dp_assert(wi == ref_words.length(), label + ": each_drawn_words_scaled count mismatch")
+
+  // 6. Tree::each_drawn_id_hosted vs Tree::each_drawn_laid_or_past
+  let ref_ih : Array[(NodeId, Double, Bool)] = []
+  t.each_drawn_laid_or_past(
+    fn(c, _, _, a, _, _, _) {
+      ref_ih.push((c.id, a, c.hosted))
+      c.hosted
+    },
+    draws=fn(c) { c.words != "" || c.hosted },
+  )
+  let mut ihi = 0
+  t.each_drawn_id_hosted(
+    fn(id, a, hosted) {
+      dp_assert(ihi < ref_ih.length(), label + ": each_drawn_id_hosted overflow")
+      let r = ref_ih[ihi]
+      dp_assert(id == r.0 && a == r.1 && hosted == r.2, label + ": each_drawn_id_hosted mismatch at " + ihi.to_string())
+      ihi = ihi + 1
+      hosted
+    },
+    draws_at=fn(at, _, _) {
+      let n = t.nodes[at]
+      n.look.words != "" || n.hosted
+    },
+  )
+  dp_assert(ihi == ref_ih.length(), label + ": each_drawn_id_hosted count mismatch")
+
+  // 7. Tree::each_drawn_scaled_box & Tree::each_drawn_audit_box vs Tree::each_drawn_scaled
+  let ref_boxes : Array[(NodeId, Double, Double, Double, Double, Double, Double, Bool, Bool)] = []
+  t.each_drawn_scaled(fn(c, x, y, a, s) {
+    let has_text = c.bones == 0L && (c.words != "" || !c.runs.is_empty())
+    ref_boxes.push((c.id, x, y, c.w, c.h, a, s, c.hosted, has_text))
+  })
+  let mut bi = 0
+  t.each_drawn_scaled_box(fn(id, x, y, w, h, a, s, hosted) {
+    dp_assert(bi < ref_boxes.length(), label + ": each_drawn_scaled_box overflow")
+    let r = ref_boxes[bi]
+    dp_assert(id == r.0 && x == r.1 && y == r.2 && w == r.3 && h == r.4 && a == r.5 && s == r.6 && hosted == r.7, label + ": each_drawn_scaled_box mismatch")
+    bi = bi + 1
+  })
+  dp_assert(bi == ref_boxes.length(), label + ": each_drawn_scaled_box count mismatch")
+  let mut ai = 0
+  t.each_drawn_audit_box(fn(id, x, y, w, h, a, s, hosted, has_text) {
+    dp_assert(ai < ref_boxes.length(), label + ": each_drawn_audit_box overflow")
+    let r = ref_boxes[ai]
+    dp_assert(id == r.0 && x == r.1 && y == r.2 && w == r.3 && h == r.4 && a == r.5 && s == r.6 && hosted == r.7 && has_text == r.8, label + ": each_drawn_audit_box mismatch")
+    ai = ai + 1
+  })
+  dp_assert(ai == ref_boxes.length(), label + ": each_drawn_audit_box count mismatch")
+}
+
+test "drawn parity: direct Node->Drawn & each_drawn_held_box match materialize_content across uncached, cached, focused, turn, cull, scale, grown_cut" {
+  let ids : Array[NodeId] = []
+  let t = parts_tree(fn(root : View) {
+    // 1. Clipped & scaled container with rounded corners, glass, and blended ground_over
+    let _ = root.box(fn(c : View) {
+      ids.push(c.id())
+      let _ = c
+        .width(Is(Some(180.0)))
+        .height(Is(Some(120.0)))
+        .ground(Is(0xff112233L))
+        .ground_over(Is(0x80445566L))
+        .edge(Is((1.5, 0xffaabbccL)))
+        .radius(Is(10.0))
+        .corners(Is(Some((4.0, 8.0, 12.0, 16.0))))
+        .clips(Is(true))
+        .scale(Is(1.25))
+        .glass(Is(Some(paint::Glass::liquid())))
+        .on_press(fn() { () })
+      // 2. Focused child with distinct ring vs focus_ring + words + ink
+      let _ = c.box(fn(f : View) {
+        ids.push(f.id())
+        let _ = f
+          .width(Is(Some(100.0)))
+          .height(Is(Some(40.0)))
+          .ring(Is((1.0, 2.0, 0xff111111L)))
+          .focus_ring(Is(Some((2.5, 3.0, 0xff00ff00L))))
+          .words(Is("focused label"))
+          .ink(Is(0xffeeeeddL))
+          .words_breaks(Is(true))
+          .focusable(Is(true))
+          .on_press(fn() { () })
+          .presses(Is(false))
+      })
+      // 3. Turned child with shadow + blur (exercises node_reach / content_reach turn != 0 formula)
+      let _ = c.box(fn(r : View) {
+        ids.push(r.id())
+        let _ = r
+          .width(Is(Some(60.0)))
+          .height(Is(Some(30.0)))
+          .ground(Is(0xff224466L))
+          .turn(Is(0.37))
+          .shadow(Is((8.0, 4.0, 0x66000000L)))
+          .blur(Is(3.0))
+          .hosted()
+      })
+    })
+    // 4. Offscreen clipped sibling + grown_cut leaf
+    let _ = root.box(fn(far : View) {
+      ids.push(far.id())
+      let _ = far
+        .width(Is(Some(120.0)))
+        .height(Is(Some(80.0)))
+        .ground(Is(0xff334455L))
+        .clips(Is(true))
+      let _ = far.box(fn(leaf : View) {
+        ids.push(leaf.id())
+        let _ = leaf
+          .width(Is(Some(80.0)))
+          .height(Is(Some(60.0)))
+          .ground(Is(0xff778899L))
+          .words(Is("cut leaf"))
+      })
+    })
+  })
+
+  // Focus node[1] so focus_ring overrides ring on both uncached & cached paths
+  let _ = t.focus_to(Some(ids[1]), visible=true)
+  let _ = t.frame(400.0, 300.0, now=16.0)
+
+  // Inject flip_in on leaf so grown_cut path is exercised when flip_in.1 > 0
+  let leaf_at = ids[4].at
+  let leaf_n = t.nodes[leaf_at]
+  let _ = leaf_n.motion_mut()
+  leaf_n.motion.flip_in = (0.0, 12.0, 0.0, 0.0)
+  dp_assert(t.grown_cut_at(leaf_at) == 12.0, "expected active grown_cut on leaf")
+
+  // Phase A: all nodes uncached (n.content is None)
+  for id in ids {
+    dp_assert(t.nodes[id.at].content is None, "Phase A expects uncached nodes")
+  }
+  dp_verify_tree(t, "uncached")
+
+  // Phase B: admit content cache on all nodes via two paint walks (n.content is Some)
+  t.each_drawn_paint_ord(fn(_, _, _, _, _, _, _, _, _) { false })
+  t.each_drawn_paint_ord(fn(_, _, _, _, _, _, _, _, _) { false })
+  for id in ids {
+    dp_assert(t.nodes[id.at].content is Some(_), "Phase B expects cached nodes")
+  }
+  dp_verify_tree(t, "cached")
+
+  // Phase C: mixed (invalidate half the nodes back to None, keep half Some, mutate live turn on cached node)
+  t.nodes[ids[0].at].content = None
+  t.nodes[ids[2].at].content = None
+  t.nodes[ids[1].at].look_mut().extra_mut().turn = 0.25
+  dp_verify_tree(t, "mixed")
+
+  // Phase D: node_reach vs content_reach bit-exact parity on every node with turn != 0 and turn == 0
+  for id in ids {
+    let n = t.nodes[id.at]
+    let c = n.materialize_content(0L, 0)
+    dp_assert(
+      node_reach(n, 13.3, 27.7, 61.1, 31.9, 0.0) == content_reach(c, 13.3, 27.7, 61.1, 31.9, 0.0),
+      "node_reach == content_reach (turn=0)",
+    )
+    dp_assert(
+      node_reach(n, 13.3, 27.7, 61.1, 31.9, 0.37) == content_reach(c, 13.3, 27.7, 61.1, 31.9, 0.37),
+      "node_reach == content_reach (turn=0.37)",
+    )
+  }
+
+  t.dispose()
+}
