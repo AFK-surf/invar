@@ -225,12 +225,12 @@ fn __mbt_local_View__shown_across_walk_5(__mbt_cap_5_but : Option[View], __mbt_c
     __mbt_local_View__shown_across_walk_5(__mbt_cap_5_but, __mbt_cap_5_foot, __mbt_cap_5_hi, __mbt_cap_5_left, __mbt_cap_5_lo, __mbt_cap_5_right, __mbt_cap_5_self, __mbt_cap_5_top, k)
   }
   let shows = n.look.words != "" ||
-  n.look.runs.length() > 0 ||
-  n.look.rects.length() > 0 ||
-  n.look.shapes.length() > 0 ||
-  n.look.lines.length() > 0 ||
+  n.look.extra_part.runs.length() > 0 ||
+  n.look.extra_part.rects.length() > 0 ||
+  n.look.extra_part.shapes.length() > 0 ||
+  n.look.extra_part.lines.length() > 0 ||
   n.look.image_part.image is Some(_) ||
-  n.look.picture is Some(_)
+  n.look.extra_part.picture is Some(_)
   guard shows else { return }
   let (x, y, w, h) = v.rect()
   if w <= 0.0 || h <= 0.0 || y + h <= __mbt_cap_5_top || y >= __mbt_cap_5_foot || x + w <= __mbt_cap_5_left || x >= __mbt_cap_5_right {

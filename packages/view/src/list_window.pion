@@ -6862,8 +6862,8 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
               while up >= 0 {
                 let m = nodes[up]
                 if !m.slot {
-                  let oy = m.look.drawn_off.1
-                  let oy = if g > 0.0 && !m.look.drawn_exact { (oy * g).round() / g } else { oy }
+                  let oy = m.look.extra_part.drawn_off.1
+                  let oy = if g > 0.0 && !m.look.extra_part.drawn_exact { (oy * g).round() / g } else { oy }
                   base.v = m.ls * base.v + m.ly + oy + self.tree.scroll_off_y_now(m)
                   scale = scale * m.ls
                 }
@@ -6887,8 +6887,8 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
                 match mbt_compat::ordered_map_get_mapkey(slot_views, all.key(at)) {
                   Some(sv) if sv.alive() => {
                     let m = nodes[sv.at]
-                    let oy = m.look.drawn_off.1
-                    let oy = if g > 0.0 && !m.look.drawn_exact { (oy * g).round() / g } else { oy }
+                    let oy = m.look.extra_part.drawn_off.1
+                    let oy = if g > 0.0 && !m.look.extra_part.drawn_exact { (oy * g).round() / g } else { oy }
                     m.ly + oy
                   }
                   _ => all.top(at) + off

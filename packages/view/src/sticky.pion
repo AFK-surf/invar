@@ -267,9 +267,9 @@ fn Tree::sticky_offset_for(self : Tree, at : Int, n : Node, y : Double, s : Doub
           Some(hooks) => {
             let oy = if with_drawn_off {
               let sn = self.nodes[slot_at]
-              let raw_oy = sn.look.drawn_off.1
+              let raw_oy = sn.look.extra_part.drawn_off.1
               let grid = self.pixel_grid
-              if grid > 0.0 && !sn.look.drawn_exact && raw_oy != 0.0 {
+              if grid > 0.0 && !sn.look.extra_part.drawn_exact && raw_oy != 0.0 {
                 (raw_oy * grid).round() / grid
               } else {
                 raw_oy

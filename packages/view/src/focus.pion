@@ -375,11 +375,11 @@ fn Tree::focus_set(self : Tree, id : Option[NodeId], visible : Bool) -> Unit {
     self.hand_told(was, fn(n) { n.input.focus_shown_cell }, false)
     self.hand_told(id, fn(n) { n.input.focus_shown_cell }, visible)
     match was {
-      Some(w) if self.alive_id(w) && self.nodes[w.at].look.focus_ring is Some(_) => self.look_marked_at(w.at)
+      Some(w) if self.alive_id(w) && self.nodes[w.at].look.extra_part.focus_ring is Some(_) => self.look_marked_at(w.at)
       _ => ()
     }
     match id {
-      Some(to) if visible && self.alive_id(to) && self.nodes[to.at].look.focus_ring is Some(_) =>
+      Some(to) if visible && self.alive_id(to) && self.nodes[to.at].look.extra_part.focus_ring is Some(_) =>
       self.look_marked_at(to.at)
       _ => ()
     }
@@ -837,7 +837,7 @@ pub fn Tree::focus_blind(self : Tree) -> Array[NodeId] {
       Some(d) if d.w > 0.0 && d.h > 0.0 && d.alpha > 0.01 => ()
       _ => continue
     }
-    let shows = n.look.focus_ring is Some(_) ||
+    let shows = n.look.extra_part.focus_ring is Some(_) ||
     n.input.focus_shown_cell is Some(_) ||
     (n.input.ground_read & ground_read_focus) != 0 ||
     (n.input.ground_over_read & ground_read_focus) != 0

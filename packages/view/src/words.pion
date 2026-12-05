@@ -166,13 +166,13 @@ pub fn View::runs_look(self : View, look : Live[RunsLook], loc~ : String = "") -
     }))
   }
   self.bind(loc=loc, .RunsSet, set, .Both, fn(s) {
-    let l = tree.nodes[at].look.runs_look
+    let l = tree.nodes[at].look.extra_part.runs_look
     tree.nodes[at].set_look_runs_look(RunsLook::{ ..l, code_scale: s.0, words: s.1, cjk: s.3, code_cjk: s.4 })
     // (how its words are set said: what follows it told, once this is)
     self.words_told()
   })
   self.bind(loc=loc, .RunsInk, ink, .Paint, fn(k) {
-    let l = tree.nodes[at].look.runs_look
+    let l = tree.nodes[at].look.extra_part.runs_look
     tree.nodes[at].set_look_runs_look(RunsLook::{ ..l, link: k.0, pressed: k.1, code_ink: k.2, code_ground: k.3 })
     // (code's ground come or gone is its sizes' too (RunsSet's, told before this is written): told again once it is,
     // what follows it reading both as they are now; another colour alone, nothing of how they are laid out)
@@ -325,7 +325,7 @@ pub fn View::row_order(self : View) -> Option[Int] {
 /// What of its words in pieces is picked with the pointer as it is said now (View::runs_picked).
 pub fn View::runs_picked_now(self : View) -> (Int, Int) {
   guard self.live() is Some(n) else { return (0, 0) }
-  n.look.runs_picked
+  n.look.extra_part.runs_picked
 }
 
 ///|
@@ -412,7 +412,7 @@ fn View::words_told(self : View) -> Unit {
 /// from as it is laid out next), not as the frame before drew them.
 pub fn View::runs_set_now(self : View) -> (Array[text::Run], WordsLook, RunsLook) {
   guard self.live() is Some(n) else { return ([], words_plain, runs_plain) }
-  (n.look.runs, n.look.words_look, n.look.runs_look)
+  (n.look.extra_part.runs, n.look.words_look, n.look.extra_part.runs_look)
 }
 
 ///|
@@ -478,7 +478,7 @@ pub fn Tree::words_ink_again(self : Tree) -> Unit {
     return
   }
   for at, n in self.nodes {
-    if n.live && n.look.ink < 0L && (n.look.words != "" || !n.look.runs.is_empty() || n.look.words_drawn is Some(_)) {
+    if n.live && n.look.ink < 0L && (n.look.words != "" || !n.look.extra_part.runs.is_empty() || n.look.words_drawn is Some(_)) {
       self.look_marked_at(at)
     }
   }
@@ -1232,7 +1232,7 @@ pub fn View::glyphs_by[T : Eq](self : View, state : Live[T], f : (T, GlyphAt) ->
     let n = self.tree.nodes[self.at]
     n.motion_mut().glyphs_fn = Some(fn(at) { f(s, at) })
     // (what it draws is another as this is: its words made again, Content's `glyphs_said`)
-    n.set_look_glyphs_said(n.look.glyphs_said + 1)
+    n.set_look_glyphs_said(n.look.extra_part.glyphs_said + 1)
   })
   self
 }

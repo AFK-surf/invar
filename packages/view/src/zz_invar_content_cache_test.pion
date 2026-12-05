@@ -1,0 +1,390 @@
+import "mbt_compat"
+import "paint"
+import "pixels"
+import "signals"
+
+fn checked_content[T](v : Option[T]) -> T {
+  match v {
+    Some(x) => x
+    None => panic("expected an existing draw snapshot")
+  }
+}
+
+fn test_drawn_content(t : Tree, id : NodeId) -> Content {
+  match t.drawn_one(id) {
+    Some((c, _, _, _, _, _, _, _)) => c
+    None => panic("expected drawn content")
+  }
+}
+
+test "content cache: first walk is transient, second admits, and a new commit invalidates" {
+  let children : Array[View] = []
+  let t = parts_tree(fn(root : View) {
+    let _ = root.box(fn(b : View) {
+      children.push(b)
+      let _ = b.words(Is("first")).radius(Is(4.0))
+    })
+  })
+  let v = children[0]
+  let id = v.id()
+  let n = t.nodes[id.at]
+  debug_assert(n.content_ready() && n.content is None, "placement commits without materializing")
+  debug_assert(t.drawn_place(id) is Some(_), "committed placement is visible")
+  debug_assert(checked_content(t.drawn_of(id)).words == "first", "drawn_of sees committed words")
+  debug_assert(test_drawn_content(t, id).words == "first", "drawn_one sees committed words")
+  debug_assert(t.words_within(id, fn(_) { "" }) == "first", "text reads committed words")
+  debug_assert(n.content is None && !n.draw_flag(content_seen), "isolated queries do not admit the node")
+
+  let first : Array[Content] = []
+  t.each_drawn_paint_ord(fn(_, _, c, _, _, _, _, _, _) {
+    if c.id == id { first.push(c) }
+    false
+  })
+  debug_assert(first.length() == 1 && first[0].words == "first", "first walk delivers the snapshot")
+  debug_assert(n.content is None && n.draw_flag(content_seen), "first walk does not retain it")
+
+  t.each_drawn_paint_ord(fn(_, _, c, _, _, _, _, _, _) {
+    if c.id == id { debug_assert(c == first[0], "next walk sees equal content") }
+    false
+  })
+  debug_assert(checked_content(n.content) == first[0], "second walk retains the snapshot")
+  t.each_drawn_paint_ord(fn(_, _, c, _, _, _, _, _, _) {
+    if c.id == id { debug_assert(physical_equal(c, checked_content(n.content)), "third walk reuses the same object") }
+    false
+  })
+
+  let _ = v.words(Is("second")).radius(Is(8.0))
+  debug_assert(checked_content(t.drawn_of(id)).words == "first", "a write still exposes old words")
+  debug_assert(v.corners_drawn() == (4.0, 4.0, 4.0, 4.0), "corners remain drawn at the old radius")
+  let _ = t.frame(400.0, 300.0, now=16.0)
+  debug_assert(n.content is None && !n.draw_flag(content_seen), "the new commit resets admission")
+  debug_assert(checked_content(t.drawn_of(id)).words == "second", "new words become drawable")
+  debug_assert(v.corners_drawn() == (8.0, 8.0, 8.0, 8.0), "the new radius becomes drawable")
+  debug_assert(first[0].words == "first" && first[0].radius == 4.0, "the old callback still owns an independent snapshot")
+  t.dispose()
+}
+
+test "content cache: a write before admission preserves the committed look for all readers" {
+  let children : Array[View] = []
+  let t = parts_tree(fn(root : View) {
+    let _ = root.box(fn(b : View) {
+      children.push(b)
+      let _ = b.words(Is("old")).radius(Is(3.0)).image(Is(Some(("old.png", "", 0))))
+    })
+  })
+  let v = children[0]
+  let id = v.id()
+  let n = t.nodes[id.at]
+  debug_assert(n.content is None, "no cache before the first write")
+  let _ = v.words(Is("new")).radius(Is(6.0)).image(Is(Some(("new.png", "", 0))))
+  debug_assert(checked_content(t.drawn_of(id)).words == "old", "drawn_of retains old words until frame")
+  debug_assert(t.words_within(id, fn(_) { "" }) == "old", "word query retains old words until frame")
+  debug_assert(test_drawn_content(t, id).image == Some(("old.png", "", 0)), "image remains from the previous snapshot")
+  debug_assert(v.corners_drawn() == (3.0, 3.0, 3.0, 3.0), "radius remains from the previous snapshot")
+  let _ = t.frame(400.0, 300.0, now=16.0)
+  debug_assert(n.content is None, "the new frame invalidates the preserved object")
+  debug_assert(checked_content(t.drawn_of(id)).words == "new", "drawn_of exposes the next version")
+  debug_assert(test_drawn_content(t, id).image == Some(("new.png", "", 0)), "image exposes the next version")
+  t.dispose()
+}
+
+test "content cache: predicate and offset passes never admit skipped descendants" {
+  let children : Array[View] = []
+  let t = parts_tree(fn(root : View) {
+    let _ = root.box(fn(b : View) {
+      children.push(b)
+      let _ = b.box(fn(label : View) {
+        children.push(label)
+        let _ = label.words(Is("skipped"))
+      })
+    })
+  })
+  let holder = children[0].id()
+  let leaf = children[1].id()
+  let n = t.nodes[leaf.at]
+  for _ in 0..<3 {
+    t.each_drawn_paint_ord(
+      fn(_, _, c, _, _, _, _, _, _) {
+        debug_assert(c.id != leaf, "the culled leaf must not reach the visitor")
+        c.id == holder
+      },
+      draws=fn(c) { c.draws_any },
+      offsets=fn(_) { true },
+    )
+  }
+  debug_assert(n.content is None && !n.draw_flag(content_seen), "predicate probes do not admit a culled descendant")
+  debug_assert(t.nodes[holder.at].content is Some(_), "the visited row root is admitted")
+  t.dispose()
+}
+
+test "content cache: prepaint, inspection, and wheel walks never admit content" {
+  let children : Array[View] = []
+  let t = parts_tree(fn(root : View) {
+    children.push(root.box(fn(b : View) { let _ = b.words(Is("row")).on_press(fn() { () }) }))
+  })
+  let id = children[0].id()
+  let n = t.nodes[id.at]
+  let hit_was = hit_walk_whole.v
+  hit_walk_whole.v = true
+  for _ in 0..<2 {
+    t.drawn() |> ignore
+    t.drawn_held() |> ignore
+    t.each_drawn_laid(fn(_, _, _, _, _, _, _) { () })
+    t.each_drawn_laid_or_past(fn(_, _, _, _, _, _, _) { false })
+    t.each_drawn_scaled(fn(_, _, _, _, _) { () })
+    t.each_drawn_laid_or_past_ord(fn(_, _, _, _, _, _, _, _) { false })
+    let mut visited = false
+    t.each_drawn_found(fn(c, _, _, _, _) { if c.id == id { visited = true } }, 10.0, 10.0, wheels=true)
+    debug_assert(visited, "the full wheel walk reached the row")
+    debug_assert(n.content is None && !n.draw_flag(content_seen), "inspection must not contribute to admission")
+  }
+  hit_walk_whole.v = hit_was
+  t.each_drawn_paint_ord(fn(_, _, _, _, _, _, _, _, _) { false })
+  debug_assert(n.content is None && n.draw_flag(content_seen), "the first actual paint is still transient")
+  t.dispose()
+}
+
+test "content cache: scalar prepass matches committed metadata across predicate and drawing revisions" {
+  let children : Array[View] = []
+  let t = parts_tree(fn(root : View) {
+    let _ = root.box(fn(outer : View) {
+      let _ = outer.box(fn(inner : View) {
+        children.push(inner.box(fn(label : View) { let _ = label.words(Is("visible")) }))
+        children.push(inner.box(fn(blank : View) { let _ = blank.width(Is(Some(20.0))).height(Is(Some(20.0))) }))
+      })
+    })
+  })
+  let label = children[0].id()
+  let blank = children[1]
+  let committed : Array[(Int, Int, Bool)] = []
+  let legacy : Array[NodeId] = []
+  t.each_drawn_laid_or_past_ord(
+    fn(_, c, _, _, _, _, _, _) { legacy.push(c.id); false },
+    draws=fn(c) { committed.push((c.id.at, c.id.gen, c.draws_any)); c.draws_any },
+    draws_rev=7,
+  )
+  let keys : Array[(Int, Int, Bool)] = []
+  let scalar : Array[NodeId] = []
+  t.each_drawn_laid_or_past_ord(
+    fn(_, c, _, _, _, _, _, _) { scalar.push(c.id); false },
+    draws=fn(_) { panic("legacy predicate must not run alongside draws_at") },
+    draws_at=fn(at, gen, draws_any) { keys.push((at, gen, draws_any)); draws_any },
+    draws_rev=7,
+    offsets=fn(_) { true },
+  )
+  debug_assert(committed.length() > 0 && keys == committed && scalar == legacy, "scalar prepass has the same order and metadata as the legacy path")
+  debug_assert(scalar.contains(label) && !scalar.contains(blank.id()), "the blank child is initially filtered")
+  debug_assert(t.nodes[label.at].content is None && !t.nodes[label.at].draw_flag(content_seen), "a scalar inspection does not admit")
+  let _ = blank.ground(Is(0xFFFFFFffL))
+  let _ = t.frame(400.0, 300.0, now=16.0)
+  let mut found = false
+  t.each_drawn_paint_ord(
+    fn(_, _, c, _, _, _, _, _, _) { if c.id == blank.id() { found = true }; false },
+    draws_at=fn(_, _, draws_any) { draws_any },
+    draws_rev=7,
+  )
+  debug_assert(found && t.nodes[blank.at].content is None, "a draws_any flip rescans with the same external revision and a first paint stays transient")
+  t.dispose()
+}
+
+test "content cache: focus, clipping, and bones keep their committed values" {
+  let children : Array[View] = []
+  let t = parts_tree(fn(root : View) {
+    let _ = root.box(fn(b : View) {
+      children.push(b)
+      let _ = b.focusable(Is(true)).focus_ring(Is(Some((2.0, 1.0, 0xFFFFFFffL))))
+        .clips(Is(true), down=false)
+      let _ = b.box(fn(label : View) {
+        children.push(label)
+        let _ = label.words(Is("text"))
+      })
+    })
+  })
+  let parent = children[0]
+  let id = parent.id()
+  let leaf = children[1].id()
+  let n = t.nodes[id.at]
+  let rev = t.draws_any_rev
+  let before = test_drawn_content(t, id)
+  debug_assert(n.content is None && !before.draws_any && before.ring.0 == 0.0, "unfocused node draws no ring")
+  debug_assert(before.clips && !before.clips_self && before.clips_way == 0, "clips down=false keeps the committed direction")
+  let focused_now = t.focus_to(Some(id), visible=true)
+  debug_assert(focused_now, "focus can be acquired")
+  debug_assert(test_drawn_content(t, id).ring == before.ring, "focus change waits for a new commit")
+  let _ = t.frame(400.0, 300.0, now=16.0)
+  let focused = test_drawn_content(t, id)
+  debug_assert(focused.draws_any && focused.ring == (2.0, 1.0, 0xFFFFFFffL), "visible focus commits its ring")
+  debug_assert(t.draws_any_rev == rev + 1, "draws_any changed exactly once")
+  t.made_again(id.at)
+  debug_assert(t.draws_any_rev == rev + 1, "committing again with the same visibility leaves the revision")
+  let _ = parent.bones(Is(0xAABBCCffL)).bone_whole(Is(true))
+  debug_assert(test_drawn_content(t, leaf).bones == 0L, "a child still draws its prior bones until the frame")
+  let _ = t.frame(400.0, 300.0, now=32.0)
+  debug_assert(test_drawn_content(t, id).bone_as == 1, "whole parent has bone_as=1")
+  let child = test_drawn_content(t, leaf)
+  debug_assert(child.bones == 0xAABBCCffL && child.bone_as == 2, "child in a whole parent has bone_as=2")
+  let _ = parent.bones(Is(0L))
+  let _ = t.frame(400.0, 300.0, now=48.0)
+  debug_assert(t.nodes[leaf.at].content is None, "leaving bones restores lazy content")
+  debug_assert(test_drawn_content(t, leaf).bones == 0L, "new snapshot has no inherited bones")
+  t.dispose()
+}
+
+test "content cache: hiding clears readiness and recycling cannot revive an old id" {
+  let visible = signals::signal(true)
+  let ids : Array[NodeId] = []
+  let t = parts_tree(fn(root : View) {
+    root.show(fn() { visible.get() }, fn(b : View) {
+      ids.push(b.id())
+      let _ = b.words(Is("row"))
+    }, at_once=true)
+  })
+  let old = ids[0]
+  t.each_drawn_paint_ord(fn(_, _, _, _, _, _, _, _, _) { false })
+  t.each_drawn_paint_ord(fn(_, _, _, _, _, _, _, _, _) { false })
+  debug_assert(t.nodes[old.at].content is Some(_), "original lifetime is admitted")
+  visible.set(false)
+  let _ = t.frame(400.0, 300.0, now=16.0)
+  debug_assert(t.drawn_place(old) is None && t.drawn_of(old) is None, "removed id cannot be drawn or placed")
+  debug_assert(!t.nodes[old.at].content_ready() && t.nodes[old.at].content is None, "removal clears readiness and the cache")
+  visible.set(true)
+  let _ = t.frame(400.0, 300.0, now=32.0)
+  debug_assert(ids.length() == 2 && ids[0] != ids[1], "recreated node has a different handle")
+  debug_assert(t.drawn_place(ids[1]) is Some(_) && t.drawn_of(old) is None, "new handle draws and old handle stays invalid")
+  debug_assert(t.nodes[ids[1].at].content is None, "new generation starts cold")
+  t.dispose()
+}
+
+test "look extra: ordinary text shares defaults and reverting cold fields preserves Eq and debug output" {
+  let children : Array[View] = []
+  let t = parts_tree(fn(root : View) {
+    for _ in 0..<2 {
+      children.push(root.box(fn(b : View) {
+        let _ = b.words(Is("plain")).radius(Is(3.0))
+      }))
+    }
+  })
+  let a = t.nodes[children[0].at]
+  let b = t.nodes[children[1].at]
+  debug_assert(a.look == b.look, "identical common looks are equal")
+  debug_assert(physical_equal(a.look.extra_part, default_look_extra), "first common text look shares cold defaults")
+  debug_assert(physical_equal(b.look.extra_part, default_look_extra), "second common text look shares cold defaults")
+  let before = mbt_compat::mbt_debug_render(b.look.__mbt_debug_repr())
+  a.set_look_shadow((3.0, 2.0, 0xAABBCCffL))
+  a.set_look_blur(6.0)
+  debug_assert(a.look != b.look && !physical_equal(a.look.extra_part, default_look_extra), "cold writes make only the first look own its extra")
+  debug_assert(mbt_compat::mbt_debug_render(a.look.__mbt_debug_repr()) != before, "debug output includes the changed shadow")
+  debug_assert(mbt_compat::mbt_debug_render(b.look.__mbt_debug_repr()) == before, "sibling representation keeps the defaults")
+  a.set_look_shadow((0.0, 0.0, 0L))
+  debug_assert(a.look != b.look, "blur still affects Eq after reverting shadow")
+  // Blur was always part of structural Eq but omitted by the legacy debug representation.
+  debug_assert(mbt_compat::mbt_debug_render(a.look.__mbt_debug_repr()) == before, "legacy debug representation still omits blur")
+  a.set_look_blur(0.0)
+  debug_assert(a.look == b.look, "allocation identity does not affect Eq when values match")
+  debug_assert(shared_defaults_untouched(), "shared defaults stay unchanged")
+  t.dispose()
+}
+
+test "look extra: every original field still participates in Eq and legacy debug output" {
+  let original = Look::fresh()
+  let compare = fn(field : String, altered : Look, debug_changes : Bool) {
+    debug_assert(original != altered, field + " must participate in Eq")
+    let a = mbt_compat::mbt_debug_render(original.__mbt_debug_repr())
+    let b = mbt_compat::mbt_debug_render(altered.__mbt_debug_repr())
+    debug_assert((a != b) == debug_changes, field + " must preserve legacy debug behavior")
+  }
+  let mark = RunsMark::{ from: 1, to: 2, ground: 1L, line: 0L, line_w: 0.0, round: 0.0, starts: true, ends: true }
+  let glass = paint::Glass::frosted(blur=8.0, tint=0xFFFFFF80L, solid=0xFFFFFFFFL, progressive=true)
+  let picture = pixels::Vector::{ w: 2.0, h: 3.0, layers: [] }
+  compare("ground", Look::{ ..original, ground: 1L }, true)
+  compare("ground_over", Look::{ ..original, ground_over: 1L }, true)
+  compare("ink", Look::{ ..original, ink: 1L }, true)
+  compare("words", Look::{ ..original, words: "text" }, true)
+  compare("words_drawn", Look::{ ..original, words_drawn: Some("elided") }, true)
+  compare("words_look", Look::{ ..original, words_look: words_plain.with_size(20.0) }, true)
+  compare("edge", Look::{ ..original, edge: (1.0, 1L) }, true)
+  compare("radius", Look::{ ..original, radius: 1.0 }, true)
+  compare("alpha", Look::{ ..original, alpha: 0.5 }, true)
+  compare("dx", Look::{ ..original, dx: 1.0 }, true)
+  compare("dy", Look::{ ..original, dy: 1.0 }, true)
+  compare("scale", Look::{ ..original, scale: 2.0 }, true)
+  compare("pivot", Look::{ ..original, pivot: Pivot::Drawn }, true)
+  compare("clips", Look::{ ..original, clips: true }, true)
+  compare("words_center", Look::{ ..original, words_center: true }, true)
+  compare("words_breaks", Look::{ ..original, words_breaks: true }, true)
+  compare("words_optical", Look::{ ..original, words_optical: true }, true)
+  compare("words_tabular", Look::{ ..original, words_tabular: Some(true) }, true)
+  compare("owned", Look::{ ..original, owned: true }, false)
+  compare("runs", Look::{ ..original, extra_part: LookExtra::{ ..default_look_extra, runs: [words_run("run")] } }, true)
+  compare("runs_look", Look::{ ..original, extra_part: LookExtra::{ ..default_look_extra, runs_look: RunsLook::{ ..runs_plain, link: 1L } } }, true)
+  compare("runs_pressed", Look::{ ..original, extra_part: LookExtra::{ ..default_look_extra, runs_pressed: 3 } }, true)
+  compare("runs_picked", Look::{ ..original, extra_part: LookExtra::{ ..default_look_extra, runs_picked: (1, 2) } }, true)
+  compare("runs_marks", Look::{ ..original, extra_part: LookExtra::{ ..default_look_extra, runs_marks: [mark] } }, true)
+  compare("shadow", Look::{ ..original, extra_part: LookExtra::{ ..default_look_extra, shadow: (2.0, 1.0, 1L) } }, true)
+  compare("halo", Look::{ ..original, extra_part: LookExtra::{ ..default_look_extra, halo: (1.0, 1L) } }, true)
+  compare("rects", Look::{ ..original, extra_part: LookExtra::{ ..default_look_extra, rects: [paint::rect(0.0, 0.0, 2.0, 2.0, color=1L)] } }, true)
+  compare("shapes", Look::{ ..original, extra_part: LookExtra::{ ..default_look_extra, shapes: [paint::shape_of([], fill=1L)] } }, true)
+  compare("tint", Look::{ ..original, extra_part: LookExtra::{ ..default_look_extra, tint: 1L } }, true)
+  compare("lines", Look::{ ..original, extra_part: LookExtra::{ ..default_look_extra, lines: [paint::line([(0.0, 0.0), (1.0, 2.0)], width=1.0, color=1L)] } }, true)
+  compare("ring", Look::{ ..original, extra_part: LookExtra::{ ..default_look_extra, ring: (1.0, 2.0, 1L) } }, true)
+  compare("focus_ring", Look::{ ..original, extra_part: LookExtra::{ ..default_look_extra, focus_ring: Some((1.0, 2.0, 1L)) } }, true)
+  compare("corners", Look::{ ..original, extra_part: LookExtra::{ ..default_look_extra, corners: Some((1.0, 2.0, 3.0, 4.0)) } }, true)
+  compare("glass", Look::{ ..original, extra_part: LookExtra::{ ..default_look_extra, glass: Some(glass) } }, true)
+  compare("blur", Look::{ ..original, extra_part: LookExtra::{ ..default_look_extra, blur: 1.0 } }, false)
+  compare("adaptive_ink", Look::{ ..original, extra_part: LookExtra::{ ..default_look_extra, adaptive_ink: true } }, true)
+  compare("content_lens", Look::{ ..original, extra_part: LookExtra::{ ..default_look_extra, content_lens: paint::ContentLens::{ blur: 1.0, refraction: 2.0, bezel: 3.0, alpha: 0.5 } } }, true)
+  compare("sx", Look::{ ..original, extra_part: LookExtra::{ ..default_look_extra, sx: 1.0 } }, true)
+  compare("sy", Look::{ ..original, extra_part: LookExtra::{ ..default_look_extra, sy: 1.0 } }, true)
+  compare("scale_shift", Look::{ ..original, extra_part: LookExtra::{ ..default_look_extra, scale_shift: 1.0 } }, true)
+  compare("scale_peak", Look::{ ..original, extra_part: LookExtra::{ ..default_look_extra, scale_peak: 1.0 } }, true)
+  compare("scale_for_beside", Look::{ ..original, extra_part: LookExtra::{ ..default_look_extra, scale_for_beside: false } }, true)
+  compare("turn", Look::{ ..original, extra_part: LookExtra::{ ..default_look_extra, turn: 1.0 } }, true)
+  compare("turn_drawn", Look::{ ..original, extra_part: LookExtra::{ ..default_look_extra, turn_drawn: true } }, true)
+  compare("fades", Look::{ ..original, extra_part: LookExtra::{ ..default_look_extra, fades: (1.0, 2.0, 3.0, 4.0) } }, true)
+  compare("stretch", Look::{ ..original, extra_part: LookExtra::{ ..default_look_extra, stretch: 1.0 } }, true)
+  compare("drawn_off", Look::{ ..original, extra_part: LookExtra::{ ..default_look_extra, drawn_off: (1.0, 2.0) } }, true)
+  compare("drawn_exact", Look::{ ..original, extra_part: LookExtra::{ ..default_look_extra, drawn_exact: true } }, true)
+  compare("ground_drawn", Look::{ ..original, extra_part: LookExtra::{ ..default_look_extra, ground_drawn: GroundShape::{ ..ground_as_laid, dx: 1.0 } } }, true)
+  compare("cut_soft", Look::{ ..original, extra_part: LookExtra::{ ..default_look_extra, cut_soft: true } }, true)
+  compare("drawn_as", Look::{ ..original, extra_part: LookExtra::{ ..default_look_extra, drawn_as: "alias" } }, true)
+  compare("clips_past", Look::{ ..original, extra_part: LookExtra::{ ..default_look_extra, clips_past: 1.0 } }, true)
+  compare("fades_past_in", Look::{ ..original, extra_part: LookExtra::{ ..default_look_extra, fades_past_in: Some(NodeId::{ at: 0, gen: 1 }) } }, true)
+  compare("fades_past", Look::{ ..original, extra_part: LookExtra::{ ..default_look_extra, fades_past: 1.0 } }, true)
+  compare("glyphs_said", Look::{ ..original, extra_part: LookExtra::{ ..default_look_extra, glyphs_said: 1 } }, true)
+  compare("ellipsis_past", Look::{ ..original, extra_part: LookExtra::{ ..default_look_extra, ellipsis_past: true } }, true)
+  compare("picture", Look::{ ..original, extra_part: LookExtra::{ ..default_look_extra, picture: Some(picture) } }, true)
+  compare("image_part.image", Look::{ ..original, image_part: LookImage::{ ..no_look_image, image: Some(("test.png", "", 1)) } }, true)
+  compare("image_part.image_for", Look::{ ..original, image_part: LookImage::{ ..no_look_image, image_for: (1.0, 2.0) } }, true)
+  compare("image_part.image_cover", Look::{ ..original, image_part: LookImage::{ ..no_look_image, image_cover: true } }, true)
+  compare("image_part.image_contain", Look::{ ..original, image_part: LookImage::{ ..no_look_image, image_contain: true } }, true)
+  compare("image_part.image_cover_at", Look::{ ..original, image_part: LookImage::{ ..no_look_image, image_cover_at: Some((0.5, 0.5)) } }, true)
+  compare("image_part.image_fade", Look::{ ..original, image_part: LookImage::{ ..no_look_image, image_fade: true } }, true)
+  compare("image_part.image_in", Look::{ ..original, image_part: LookImage::{ ..no_look_image, image_in: Some(((1.0, 2.0, 3.0, 4.0), 1L)) } }, true)
+  compare("image_part.owned", Look::{ ..original, image_part: LookImage::{ ..no_look_image, owned: true } }, false)
+}
+
+test "content cache: drawn_of keeps its snapshot when a projection callback commits a new one" {
+  let children : Array[View] = []
+  let t = parts_tree(fn(root : View) {
+    children.push(root.box(fn(b : View) { let _ = b.words(Is("before")) }))
+  })
+  let id = children[0].id()
+  let n = t.nodes[id.at]
+  let mut once = true
+  n.scroll_off = Some(ScrollOff::{
+    across: false,
+    by: fn(_) {
+      if once {
+        once = false
+        n.set_look_words("after")
+        t.made_again(id.at)
+      }
+      0.0
+    },
+  })
+  let first = checked_content(t.drawn_of(id))
+  let second = checked_content(t.drawn_of(id))
+  debug_assert(first.words == "before" && second.words == "after", "query captures content before invoking projection callbacks")
+  n.scroll_off = Option::None
+  t.dispose()
+}
