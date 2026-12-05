@@ -89,17 +89,15 @@ pub fn liquid_collapsible_tabs_node(
       }
       ball_x.go(wrap, goal_x, motion::spring(ratio=tab_bar_ball_zeta, stiffness=tab_bar_ball_tap_k, threshold=tab_bar_ball_rest))
     }
-    let sync_drag = fn(px : Double, vx : Double) -> Unit {
-      let j = tab_bar_nearest(bar_w, n, px)
-      let target_x = tab_bar_centre(bar_w, n, j)
-      let goal_x = target_x + (px - target_x) * tab_bar_lean
+    let sync_drag = fn(px : Double, vx : Double, is_hold : Bool) -> Unit {
+      let goal_x = tab_bar_drag_target(bar_w, n, px)
       drag_last_vx.v = vx
       if ui::reduced_motion() {
         ball_x.put(goal_x)
-        lens_ctrl.start_hold(wrap)
+        lens_ctrl.track_drag(wrap, bar_w, n, px, is_hold)
       } else {
         ball_x.go(wrap, goal_x, motion::spring(ratio=1.0, stiffness=tab_bar_ball_drag_k, threshold=tab_bar_ball_rest))
-        lens_ctrl.start_hold(wrap)
+        lens_ctrl.track_drag(wrap, bar_w, n, px, is_hold)
       }
     }
     let finish_drag = fn(idx : Int, commit : Bool) -> Unit {
@@ -309,9 +307,11 @@ pub fn liquid_collapsible_tabs_node(
                   },
                   height=ctab_h,
                   hit_margin=(hit_left, 0.0, hit_right, 0.0),
-                  press=fn(_d : view::Drag) -> Unit {
+                  press=fn(d : view::Drag) -> Unit {
+                    let px = tab_px(d.x)
                     held_flag.v = false
                     felt_idx.v = signals::untracked(chosen)
+                    lens_ctrl.note_press(wrap, px)
                   },
                   hold=(
                     tab_bar_hold_ms,
@@ -323,7 +323,7 @@ pub fn liquid_collapsible_tabs_node(
                       felt_idx.v = j
                       active_under.set(j)
                       ui::haptic(ui::Haptic::LongPress)
-                      sync_drag(px, 0.0)
+                      sync_drag(px, 0.0, true)
                     },
                   ),
                   tap=fn(d : view::Drag) -> Unit {
@@ -359,7 +359,7 @@ pub fn liquid_collapsible_tabs_node(
                           felt_idx.v = j
                         }
                         active_under.set(j)
-                        sync_drag(px, d.vx())
+                        sync_drag(px, d.vx(), false)
                       }
                       Up => {
                         let target_px = if held_flag.v {

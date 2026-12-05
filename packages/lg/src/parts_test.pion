@@ -893,3 +893,129 @@ test "lg_liquid_bottom_tabs_reselect_tap_hold_drag_and_keys" {
   require_true(c_reselects.length() == 1 && c_reselects[0] == 1, "collapsible tabs reselect(1) must fire on active tab tap")
   tc.dispose()
 }
+
+test "lg_liquid_bottom_tabs_linear_drag_target_rubber_band_and_continuous_flex_wall" {
+  // 1) Unit check on shared drag target: continuous 1:1 pointer tracking across slot boundary (no 85pt snap)
+  //    and hyperbolic 12pt rubber-band outside [lo, hi].
+  let lo = tab_bar_centre(358.0, 3, 0)
+  let hi = tab_bar_centre(358.0, 3, 2)
+  let t122 = tab_bar_drag_target(358.0, 3, 122.0)
+  let t123 = tab_bar_drag_target(358.0, 3, 123.0)
+  require_true((t122 - 122.0).abs() < 1.0e-6 && (t123 - 123.0).abs() < 1.0e-6, "drag target between first/last centers must follow pointer 1:1")
+  let over_hi = tab_bar_drag_target(358.0, 3, hi + 45.0) - hi
+  let over_lo = lo - tab_bar_drag_target(358.0, 3, lo - 45.0)
+  let exp_rub = 12.0 * 45.0 / (45.0 + 12.0 / 0.35)
+  require_true((over_hi - exp_rub).abs() < 1.0e-6 && (over_lo - exp_rub).abs() < 1.0e-6, "over-edge drag target must match 12pt hyperbolic rubber-band")
+
+  // Helper to locate lifted droplet lens drawn geometry (ground_drawn-adjusted) in Tester::drawn_glass()
+  let find_lens = fn(tt : ui::Tester) -> (Bool, Double, Double, Double, Double) {
+    let mut best = (false, 0.0, 0.0, 0.0, 0.0)
+    for g in tt.drawn_glass() {
+      if g.2 > 48.0 && g.2 < 300.0 && g.2 > best.3 {
+        best = (true, g.0, g.1, g.2, g.3)
+      }
+    }
+    best
+  }
+
+  // 2) Bottom tabs: slow drag across 122 -> 123pt midpoint holds lens at midpoint (no cross-slot snap),
+  //    accelerating drag stretches horizontally (flex_drag), and holding 45pt past last slot center sustains
+  //    wall squash (bulging height > neutral lifted height) until returning inside the bar.
+  let chosen = signals::signal(0)
+  let t = lg_case(
+    fn(p) {
+      let _ = p.box(fn(b) {
+        let _ = b.width(view::Live::Is(Some(358.0)))
+        let _ = liquid_bottom_tabs_node(b, ["A", "B", "C"], fn() { chosen.get() }, fn(i) { chosen.set(i) }, label="Tabs")
+      })
+    },
+    dark=true,
+  )
+  let ta = require_drawn(t, "A", view::Role::Tab)
+  let bar_x0 = ta.x - tab_bar_edge
+  let mid_y = ta.y + ta.h / 2.0
+  let p0 = bar_x0 + lo
+  t.press_at(p0, mid_y)
+  t.run_for(260.0)
+  t.run_shown(springs_out)
+  let (f_neut, _, _, neut_w, neut_h) = find_lens(t)
+  require_true(f_neut, "held bottom tab must lift droplet lens")
+  // Slow drag to midpoint 122pt then 123pt and hold still
+  t.move_to(bar_x0 + 122.0, mid_y)
+  t.run_for(300.0)
+  let (f122, x122, _, w122, _) = find_lens(t)
+  let cx122 = x122 + w122 / 2.0 - bar_x0
+  t.move_to(bar_x0 + 123.0, mid_y)
+  t.run_for(300.0)
+  let (f123, x123, _, w123, _) = find_lens(t)
+  let cx123 = x123 + w123 / 2.0 - bar_x0
+  require_true(f122 && f123, "lens must remain lifted across slot midpoint")
+  require_true((cx122 - 122.0).abs() < 4.0 && (cx123 - 123.0).abs() < 4.0, "slow drag across 122->123pt must stay near pointer without snapping (got \{cx122} -> \{cx123})")
+  // Rapid acceleration across bar drives continuous flex_drag stretch (w > neutral lifted width)
+  let mut max_accel_w = 0.0
+  let mut step = 1
+  while step <= 6 {
+    t.move_to(bar_x0 + 123.0 + step.to_double() * 24.0, mid_y)
+    t.run_for(16.0)
+    let (fa, _, _, wa, _) = find_lens(t)
+    if fa && wa > max_accel_w {
+      max_accel_w = wa
+    }
+    step += 1
+  }
+  require_true(max_accel_w > neut_w + 1.5, "accelerating drag must trigger continuous flex_drag horizontal stretch (\{max_accel_w} vs neutral \{neut_w})")
+  // Push 45pt past last slot center and hold still: sustained flex_wall (~ -0.09) bulges height above neutral
+  t.move_to(bar_x0 + hi + 45.0, mid_y)
+  t.run_for(450.0)
+  let (fw, _, _, wall_w, wall_h) = find_lens(t)
+  require_true(fw && wall_h > neut_h + 2.5 && wall_w < neut_w - 2.0, "holding 45pt past edge must sustain wall squash (w=\{wall_w} < \{neut_w}, h=\{wall_h} > \{neut_h})")
+  // Return inside bar and hold still: flex_wall releases cleanly back to neutral lifted size
+  t.move_to(bar_x0 + hi - 20.0, mid_y)
+  t.run_shown(springs_out)
+  let (fb, _, _, back_w, back_h) = find_lens(t)
+  require_true(fb && (back_h - neut_h).abs() < 1.5 && (back_w - neut_w).abs() < 2.0, "returning inside bar must release wall squash (h=\{back_h} vs \{neut_h})")
+  t.release(bar_x0 + hi - 20.0, mid_y)
+  t.run_shown(springs_out)
+  t.dispose()
+
+  // 3) Collapsible tabs parity: midpoint slow drag stays near pointer & over-edge sustains wall squash
+  let c_chosen = signals::signal(0)
+  let c_min = signals::signal(false)
+  let tc2 = lg_case(
+    fn(p) {
+      let _ = liquid_collapsible_tabs_node(
+        p,
+        ["A", "B", "C"],
+        fn() { c_chosen.get() },
+        fn(i) { c_chosen.set(i) },
+        fn() { c_min.get() },
+        fn() { c_min.set(false) },
+        fn() { () },
+        expanded_width=358.0,
+        label="Collapsible",
+      )
+    },
+    dark=true,
+  )
+  let ca = require_drawn(tc2, "A", view::Role::Tab)
+  let cbar_x0 = ca.x - tab_bar_edge
+  let cmid_y = ca.y + ca.h / 2.0
+  tc2.press_at(cbar_x0 + lo, cmid_y)
+  tc2.run_for(260.0)
+  tc2.run_shown(springs_out)
+  let (cf0, _, _, _, cneut_h) = find_lens(tc2)
+  require_true(cf0, "collapsible hold must lift lens")
+  tc2.move_to(cbar_x0 + 123.0, cmid_y)
+  tc2.run_for(300.0)
+  let (cf1, cx1, _, cw1, _) = find_lens(tc2)
+  let ccx = cx1 + cw1 / 2.0 - cbar_x0
+  require_true(cf1 && (ccx - 123.0).abs() < 4.0, "collapsible slow drag to 123pt must stay near pointer (got \{ccx})")
+  tc2.move_to(cbar_x0 + hi + 45.0, cmid_y)
+  tc2.run_for(450.0)
+  let (cfw, _, _, _, cwall_h) = find_lens(tc2)
+  require_true(cfw && cwall_h > cneut_h + 2.0, "collapsible over-edge hold must sustain wall squash (\{cwall_h} vs \{cneut_h})")
+  tc2.release(cbar_x0 + hi + 45.0, cmid_y)
+  tc2.run_shown(springs_out)
+  tc2.dispose()
+  set_dark(None)
+}
