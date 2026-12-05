@@ -1,3 +1,4 @@
+import "flex"
 import "mbt_compat"
 
 // INVAR-EXT: what a node holds past what every node reads, shared until it is its own.
@@ -11,9 +12,9 @@ import "mbt_compat"
 // arrays, tuples and closures a node starts with are shared the same way (`no_kids`, `zero4`, ...): a tuple or a
 // closure is never written in place, and kids only through Node::kids_mut.
 //
-// A node let go keeps its parts (as its fields were kept) until its slot is made again: its input and motion parts and
-// its look are then shared again; its life part (what it owns, and what is counted across its lives: drags said,
-// backs said) is kept, as it was.
+// A dead slot releases its own parts before entering the free list. Its generation still guards callbacks and handles.
+// The flex tombstone is never put in a layout. Tree::made installs a fresh flex box before making the slot live.
+let dead_flex_node : flex::Node = flex::Node::new()
 
 // kept across runs, never changed (a tuple is never written in place, an array only through Node::kids_mut, a
 // closure only called): what every node starts with, shared by all, nothing made for it
@@ -32,8 +33,9 @@ let content_seen : Int = 16
 let content_focused : Int = 32
 let content_clips_self : Int = 64
 let content_clips_way_shift : Int = 7
+let content_cached : Int = 1 << 9
 let content_flags : Int = content_ready | content_draws_any | content_seen |
-  content_focused | content_clips_self | (3 << content_clips_way_shift)
+  content_focused | content_clips_self | (3 << content_clips_way_shift) | content_cached
 
 fn Node::draw_flag(self : Node, flag : Int) -> Bool {
   (self.draw_flags & flag) != 0
@@ -48,8 +50,14 @@ fn Node::content_ready(self : Node) -> Bool {
 }
 
 fn Node::clear_content(self : Node) -> Unit {
-  self.content = Option::None
-  self.draw_flags = self.draw_flags & content_flags.lnot()
+  let flags = self.draw_flags
+  if (flags & content_cached) != 0 { self.content = Option::None }
+  if (flags & content_flags) != 0 { self.draw_flags = flags & content_flags.lnot() }
+}
+
+fn Node::cache_content(self : Node, content : Content) -> Unit {
+  self.content = Some(content)
+  self.draw_flags = self.draw_flags | content_cached
 }
 
 fn Node::content_ring(self : Node) -> (Double, Double, Int64) {
@@ -124,7 +132,7 @@ fn Node::uncached_draw_content(self : Node, admit : Bool) -> Content {
   let c = self.materialize_content(0L, 0)
   if admit {
     if self.draw_flag(content_seen) {
-      self.content = Some(c)
+      self.cache_content(c)
     } else {
       self.set_draw_flag(content_seen, true)
     }
@@ -140,8 +148,31 @@ fn Node::peek_content(self : Node) -> Option[Content] {
 // such write so that a synchronous drawn_of or corners_drawn still sees what was last committed.
 fn Node::preserve_content(self : Node) -> Unit {
   if self.content_ready() && self.content is Option::None {
-    self.content = Some(self.materialize_content(0L, 0))
+    self.cache_content(self.materialize_content(0L, 0))
   }
+}
+
+// INVAR-EXT: read the scalar offset policy before considering a Content snapshot.
+fn Node::walk_scroll_offsets(
+  self : Node,
+  at : Int,
+  offsets : Option[(Content) -> Bool],
+  offsets_at : Option[(Int, Int) -> Bool],
+) -> Bool {
+  if offsets_at is Some(check) { return check(at, self.gen) }
+  if offsets is Some(check) && self.content_ready() { return check(self.read_content()) }
+  true
+}
+
+fn Node::skip_draw(
+  self : Node,
+  skip : (Int, Int, Int, Int, Double, Double, Double, Double, Double, Double) -> Bool,
+  ord : Int, flags : Int, at : Int, x : Double, y : Double, a : Double, s : Double,
+) -> Bool {
+  if self.draw_flag(content_cached) && self.content is Some(c) {
+    return skip(ord, flags, at, self.gen, x, y, c.w, c.h, a, s)
+  }
+  skip(ord, flags, at, self.gen, x, y, self.lw, self.lh, a, s)
 }
 
 fn Node::content_size(self : Node) -> (Double, Double) {

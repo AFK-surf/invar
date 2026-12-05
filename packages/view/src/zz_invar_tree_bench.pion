@@ -2,6 +2,7 @@
 // document of ~42k nodes in one column that scrolls with its bar, each row read as the pointer comes into it
 // (View::pointer_within), built, made again into the slots it let go, and scrolled under a still pointer.
 
+import "mbt_compat"
 import "signals"
 
 ///|
@@ -288,6 +289,91 @@ bench "view content filter 3000 rows 42k nodes" {
     let _ = tree.frame(1280.0, 800.0, now=now + 16.0)
     now += 32.0
     black_box(tree.nodes.length()) |> ignore
+  }
+  tree.dispose()
+}
+// INVAR-EXT: Shared fixture for the two-frame paint admission regression and its benchmark.
+fn prune_fixture() -> Tree {
+  let tree = Tree::new(fn(root : View) {
+    let _ = root.box(fn(panel : View) {
+      let _ = panel.fill()
+      for _ in 0..<3000 {
+        let _ = panel.box(fn(row : View) {
+          let _ = row.height(Is(Some(1.0))).shrink(Is(0.0)).row(Is(true)).on_press(fn() { () })
+          for _ in 0..<13 {
+            let _ = row.box(fn(leaf : View) {
+              let _ = leaf.width(Is(Some(1.0))).height(Is(Some(1.0))).ground(Is(0x112233ffL))
+            })
+          }
+        })
+      }
+    })
+  })
+  let _ = tree.frame(400.0, 250.0, now=0.0)
+  tree
+}
+
+fn prune_row(tree : Tree, at : Int, y : Double) -> Bool {
+  y >= 250.0 && tree.nodes[at].input.on_press is Some(_)
+}
+
+bench "view 42k hosted selection empty" {
+  let tree = tree_bench_doc(3000, signals::signal(true), Scroll::new(), signals::signal(-1))
+  bench_loop {
+    // Force a cold selection without timing a layout.
+    tree.held_kept_for = (-1, -1, -1, -1)
+    black_box(tree.laid_held_hosted().length()) |> ignore
+  }
+  tree.dispose()
+}
+
+bench "view 42k hosted selection sparse" {
+  let tree = tree_bench_doc(3000, signals::signal(true), Scroll::new(), signals::signal(-1))
+  let _ = tree.root().hosted(make=fn(host : View) { let _ = host.height(Is(Some(20.0))) })
+  let _ = tree.frame(1280.0, 800.0, now=16.0)
+  bench_loop {
+    tree.held_kept_for = (-1, -1, -1, -1)
+    black_box(tree.laid_held_hosted().length()) |> ignore
+  }
+  tree.dispose()
+}
+
+// Run these cold-window benchmarks with --iters 1 and --warmup-ms 0.
+bench "view 42k two viewport paints" {
+  let tree = prune_fixture()
+  let mut visited = 0
+  bench_loop {
+    for _ in 0..<2 {
+      tree.each_drawn_paint_ord(
+        fn(_, _, _, _, _, _, _, _, _) { visited += 1; false },
+        offsets=fn(_) { true },
+        skip_at=fn(_, _, at, _, _, y, _, _, _, _) { prune_row(tree, at, y) },
+      )
+    }
+    black_box(visited) |> ignore
+  }
+  tree.dispose()
+}
+
+bench "view 42k drop subtree" {
+  let tree = tree_bench_doc(3000, signals::signal(true), Scroll::new(), signals::signal(-1))
+  let at = tree.nodes[0].kids()[0]
+  let old = tree.handle(at)
+  bench_loop {
+    tree.root().drop(old)
+    black_box(tree.nodes.length() - tree.free.length()) |> ignore
+  }
+  tree.dispose()
+}
+
+bench "view 42k drop and trim" {
+  let tree = tree_bench_doc(3000, signals::signal(true), Scroll::new(), signals::signal(-1))
+  let at = tree.nodes[0].kids()[0]
+  let old = tree.handle(at)
+  bench_loop {
+    tree.root().drop(old)
+    mbt_compat::runtime_trim()
+    black_box(tree.nodes.length() - tree.free.length()) |> ignore
   }
   tree.dispose()
 }

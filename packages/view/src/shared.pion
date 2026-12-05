@@ -2785,13 +2785,15 @@ fn Tree::adapt_lifted_filler(self : Tree, at : Int, filler : Node) -> Unit {
     match h.motion.lift {
       Some(l) => {
         if l.box || (l.particle && l.t_lin > 0.001 && l.t_lin < 0.999) { return }
+        let gen = filler.gen
         let base = filler.read_content()
         // Keep the base version visible to callbacks until the flight's size is known.
-        filler.content = Some(base)
+        filler.cache_content(base)
         let (_, _, w, hh) = self.lift_rect(l)
+        guard filler.live && filler.gen == gen else { return }
         let s = lift_scale(h, l, w)
         if s > 0.0 {
-          filler.content = Some(lifted_filler_content(filler, base, w / s, hh / s))
+          filler.cache_content(lifted_filler_content(filler, base, w / s, hh / s))
         }
         return
       }

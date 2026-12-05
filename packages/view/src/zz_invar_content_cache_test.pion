@@ -388,3 +388,140 @@ test "content cache: drawn_of keeps its snapshot when a projection callback comm
   n.scroll_off = Option::None
   t.dispose()
 }
+
+test "content cache: hosted selection skips the draw walk when empty and emits the same held scene when present" {
+  let plain = parts_tree(fn(root : View) {
+    for _ in 0..<20 {
+      let _ = root.box(fn(b : View) { let _ = b.words(Is("plain")) })
+    }
+  })
+  let scratch = plain.walks.length()
+  let none = plain.laid_held_hosted()
+  debug_assert(none.is_empty() && plain.walks.length() == scratch, "empty selection never enters the draw walk")
+  debug_assert(physical_equal(none, plain.laid_held_hosted()), "empty hosted scene is cached")
+  plain.dispose()
+
+  let held : Array[View] = []
+  let mixed = parts_tree(fn(root : View) {
+    let _ = root.box(fn(panel : View) {
+      let _ = panel.height(Is(Some(80.0))).on_press(fn() { () })
+      held.push(panel.hosted(make=fn(host : View) { let _ = host.height(Is(Some(25.0))) }))
+      held.push(panel.box(fn(sibling : View) { let _ = sibling.height(Is(Some(15.0))).ground(Is(0x112233ffL)) }))
+    })
+  })
+  let hosted = mixed.laid_held_hosted()
+  debug_assert(hosted == mixed.laid_held_toward(fn(c) { c.hosted }), "hosted selection agrees with the Content predicate")
+  debug_assert(mbt_compat::arr_iter(hosted).any(fn(entry) { entry.0.id == held[0].id() }), "the hosted node is emitted")
+  debug_assert(!mbt_compat::arr_iter(hosted).any(fn(entry) { entry.0.id == held[1].id() }), "different-sized sibling is culled")
+  debug_assert(physical_equal(hosted, mixed.laid_held_hosted()), "held scene is reused")
+  debug_assert(hosted == mixed.laid_held_hosted_fresh(), "an uncached walk gives the same scene")
+  for at in mixed.order {
+    let n = mixed.nodes[at]
+    debug_assert(n.content is None && !n.draw_flag(content_seen), "selection and projection never admit content")
+  }
+  mixed.dispose()
+}
+
+test "content cache: scalar paint geometry and scroll opt-out match the full walker" {
+  let listed : Array[View] = []
+  let tree = parts_tree(fn(root : View) {
+    let _ = root.box(fn(parent : View) {
+      listed.push(parent)
+      let _ = parent.fill()
+      listed.push(parent.box(fn(child : View) {
+        let _ = child.height(Is(Some(40.0))).words(Is("child")).offset(Is((3.0, 5.0)))
+      }))
+    })
+  })
+  let scroll = listed[0].id()
+  let child = listed[1].id()
+  tree.nodes[scroll.at].scroll_off = Some(ScrollOff::{ across: false, by: fn(_) { 57.0 } })
+  let n = tree.nodes[child.at]
+  n.cache_content(Content::{ ..n.read_content(), w: 73.0, h: 41.0 })
+  let visit = fn(mode : Int, allow : Bool) {
+    let scene : Array[(Int, Int, NodeId, Double, Double, Double, Double, Double, Double, Double, Double)] = []
+    let take = fn(i : Int, flags : Int, c : Content, x : Double, y : Double, a : Double, s : Double, lx : Double, ly : Double) {
+      scene.push((i, flags, c.id, x, y, c.w, c.h, a, s, lx, ly))
+      false
+    }
+    if mode == 0 {
+      // An unrelated shared-motion entry selects the full walker without changing this scene.
+      tree.shared_moving.set("unrelated", 0)
+      tree.each_drawn_paint_ord(take, offsets=fn(c) {
+        debug_assert(c.id == scroll, "offset predicate only receives the scroller")
+        allow
+      })
+      tree.shared_moving.clear()
+    } else if mode == 1 {
+      tree.each_drawn_paint_ord(take, offsets=fn(c) {
+        debug_assert(c.id == scroll, "fast offset predicate only receives the scroller")
+        allow
+      })
+    } else {
+      let mut calls = 0
+      tree.each_drawn_paint_ord(
+        take,
+        offsets=fn(_) { panic("scalar offsets take precedence") },
+        offsets_at=fn(at, gen) {
+          debug_assert(at == scroll.at && gen == scroll.gen, "offset hook sees the scroller's identity")
+          calls += 1
+          allow
+        },
+        skip_at=fn(_, _, at, gen, _, _, w, h, _, _) {
+          if at == child.at {
+            debug_assert(gen == child.gen && w == 73.0 && h == 41.0, "pruning sees committed snapshot overrides")
+          }
+          false
+        },
+      )
+      debug_assert(calls == 1, "scalar offsets are called once")
+    }
+    scene
+  }
+  let displaced = visit(0, true)
+  let still = visit(0, false)
+  debug_assert(displaced != still, "the offset choice changes the scene")
+  debug_assert(displaced == visit(1, true) && displaced == visit(2, true), "both fast offsets reproduce full geometry")
+  debug_assert(still == visit(1, false) && still == visit(2, false), "both fast opt-outs reproduce full geometry")
+  tree.dispose()
+}
+
+test "content cache: 42k viewport paint admits only the visible rows over two frames" {
+  let tree = prune_fixture()
+  let expected : Array[(Int, Int, Content, Double, Double, Double, Double, Double, Double)] = []
+  tree.each_drawn_laid_or_past_ord(fn(i, c, x, y, a, s, lx, ly) {
+    if prune_row(tree, c.id.at, y) { return true }
+    expected.push((i, tree.paint_flags_of(c.id), c, x, y, a, s, lx, ly))
+    false
+  })
+  debug_assert(expected.length() >= 3500 && expected.length() <= 3502, "250 visible rows and their ancestors")
+  let visible = Array::make(tree.nodes.length(), false)
+  for entry in expected { visible[entry.2.id.at] = true }
+
+  for frame in 0..<2 {
+    let mut visited = 0
+    tree.each_drawn_paint_ord(
+      fn(i, flags, c, x, y, a, s, lx, ly) {
+        debug_assert((i, flags, c, x, y, a, s, lx, ly) == expected[visited], "viewport delivers the same paint records")
+        visited += 1
+        false
+      },
+      skip_at=fn(_, _, at, _, _, y, _, _, _, _) { prune_row(tree, at, y) },
+    )
+    debug_assert(visited == expected.length(), "every visible node is delivered")
+    let mut rejected = 0
+    for at in tree.order {
+      let n = tree.nodes[at]
+      if n.content_ready() {
+        if visible[at] {
+          debug_assert(n.draw_flag(content_seen) && (n.content is Some(_)) == (frame == 1), "visible nodes admit on their second visit")
+        } else {
+          debug_assert(n.content is None && !n.draw_flag(content_seen), "skipped row roots and leaves never enter admission")
+          rejected += 1
+        }
+      }
+    }
+    debug_assert(rejected == 38500, "38,500 offscreen nodes skipped")
+  }
+  tree.dispose()
+}
