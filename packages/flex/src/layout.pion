@@ -2805,13 +2805,16 @@ fn fit_item_build(c : Node, cb_w : Double, cb_h : Double, parent_s : Style, inne
         come_w
       } else if cs.min_held() {
         if narrowed {
-          let kept = kept_of(c, cb_w, cb_h)
-          fmin(come_w, or_else(kept, 0.0))
+          fmin(come_w, rest_min)
         } else {
           rest_min
         }
       } else if known(b.w) {
-        come_w
+        if narrowed && known(tall) {
+          fmin(tall, b.w)
+        } else {
+          b.w
+        }
       } else {
         let eff_least = if narrowed { 0.0 } else { least }
         let kept = kept_of(c, cb_w, cb_h)
@@ -2843,14 +2846,18 @@ fn fit_item_build(c : Node, cb_w : Double, cb_h : Double, parent_s : Style, inne
       clamped_w
     } else if cs.min_held() {
       if narrowed {
-        fmin(clamped_w, or_else(kept, 0.0))
+        fmin(clamped_w, rest_min)
       } else {
         rest_min
       }
     } else {
       let eff_least = if narrowed { 0.0 } else { least }
       let eff_raw = if known(kept) { fmax(eff_least, kept) } else { eff_least }
-      fmin(clamped_w, eff_raw)
+      if narrowed {
+        fmin(clamped_w, eff_raw)
+      } else {
+        eff_raw
+      }
     }
     return if gap_k < 1.0 {
       .FitComeLeaf(w + mar, gap_k, cs.drop, mbt_compat::ref_new(cs.drop != -1))
@@ -3391,7 +3398,8 @@ fn fit_least_held(c : Node, cb : Box, cut_kept : Bool) -> Double {
     }
     let k = parts[last]
     let kb = box_for(k, undef, undef)
-    return cb.pbw() + part_least(k, kb, if cut_kept { kept_of(k, undef, undef) } else { undef }) + kb.mar_l + kb.mar_r
+    let (lw, _) = part_least_and_gap(k, kb, if cut_kept { kept_of(k, undef, undef) } else { undef })
+    return cb.pbw() + lw + kb.mar_l + kb.mar_r
   }
   let mut may_leave = false
   for k in parts {
@@ -3528,6 +3536,21 @@ fn soft_min_of(c : Node, cb : Box) -> Double {
 }
 
 ///|
+/// Pure read-only animated width and `come_k` for a `come_across` item `k` (explicit `basis_said` via
+/// `come_peek`, else `fit_size_come`), matching `layout_flex`'s basis-animation path.
+fn part_come_extent(k : Node, kb : Box) -> (Double, Double) {
+  let ks = k.style
+  let bs = basis_said(ks, kb, true, undef)
+  if known(bs) {
+    let base = fmax(bs, kb.pbw())
+    let (tall, ck) = come_peek(ks, base)
+    (if known(tall) { tall } else { base }, ck)
+  } else {
+    fit_size_come(k, undef, undef, undef, undef, undef)
+  }
+}
+
+///|
 /// The least item `k` (its box `kb`, `kept` what a row that leaves out what has not the room keeps of it: kept_of) comes
 /// to in such a row once all of it that may leave has (fit_least_held), as an old view's fit_least has it: never
 /// narrower than what it holds (min_held), as row_item_min has it; a width of its own, that; what never gives way
@@ -3535,30 +3558,34 @@ fn soft_min_of(c : Node, cb : Box) -> Double {
 fn part_least_and_gap(k : Node, kb : Box, kept : Double) -> (Double, Double) {
   let ks = k.style
   if known(ks.come_style.come_now) && ks.come_style.come_across {
-    if known(kb.w) {
-      let (tall, ck) = come_peek(ks, kb.w)
+    if ks.min_held() {
+      let (come_w, ck) = part_come_extent(k, kb)
       let narrowed = ck < 1.0
       let gap_k = if ks.come_style.come_fill && narrowed { ck } else { 1.0 }
-      let w = if known(tall) { clamp_size(tall, if narrowed { undef } else { kb.min_w }, kb.max_w) } else { kb.w }
+      let m = row_item_min(k, kb, undef, undef)
+      let w = if narrowed { fmin(clamp_size(come_w, undef, kb.max_w), m) } else { m }
       return (w, gap_k)
     }
-    if ks.min_held() || ks.shrink == 0.0 {
+    if known(kb.w) {
+      let (come_w, ck) = part_come_extent(k, kb)
+      let narrowed = ck < 1.0
+      let gap_k = if ks.come_style.come_fill && narrowed { ck } else { 1.0 }
+      let w = if narrowed { fmin(come_w, kb.w) } else { kb.w }
+      return (w, gap_k)
+    }
+    if ks.shrink == 0.0 {
       let (come_w, ck) = fit_size_come(k, undef, undef, undef, undef, undef)
       let narrowed = ck < 1.0
       let gap_k = if ks.come_style.come_fill && narrowed { ck } else { 1.0 }
-      let w = if ks.min_held() {
-        let m = row_item_min(k, kb, undef, undef)
-        if narrowed { fmin(come_w, m) } else { m }
-      } else {
-        come_w
-      }
-      return (w, gap_k)
+      return (come_w, gap_k)
     }
-    let (_, ck) = fit_size_come(k, undef, undef, undef, undef, undef)
+    let (come_w, ck) = part_come_extent(k, kb)
     let narrowed = ck < 1.0
     let gap_k = if ks.come_style.come_fill && narrowed { ck } else { 1.0 }
-    let base = if narrowed { 0.0 } else { fmax(or_else(kb.min_w, 0.0), kb.pbw()) }
-    return (fmax(base, or_else(kept, 0.0)), gap_k)
+    if narrowed {
+      return (fmin(clamp_size(come_w, undef, kb.max_w), or_else(kept, 0.0)), gap_k)
+    }
+    return (fmax(fmax(or_else(kb.min_w, 0.0), kb.pbw()), or_else(kept, 0.0)), gap_k)
   }
   (part_least(k, kb, kept), 1.0)
 }

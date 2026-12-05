@@ -1275,3 +1275,134 @@ test "fit_come_across: bounded and shrinking nested fits/one_of rows match rest 
   }
   fca_check(diff == 0, "nested fits matrix mismatches=" + diff.to_string() + obs)
 }
+
+///|
+fn fca_r10_badge_trace() -> (String, String, Bool, String) {
+  let root = fca_row(90.0, true)
+  let holder = fca_row(-1.0, true)
+  holder.style.set_min_held(true)
+  holder.style.set_basis(Dim::Pt(100.0))
+  holder.style.shrink = 1.0
+  root.add(holder)
+  let inner = fca_row(80.0, true)
+  inner.style.set_min_held(true)
+  inner.style.shrink = 1.0
+  holder.add(inner)
+  let label = fca_kid(inner, 12.0, 0)
+  let outer = fca_kid(root, 38.0, 1)
+  let tail = fca_kid(root, 8.0, 0)
+  let mut end = ""
+  let mut rest = ""
+  let mut visible = true
+  let mut trace = ""
+  fca_anim_across(inner, 0.0, 1.0, 0.0, true)
+  for at in [0.0, 100.0, 195.0, 200.0, 201.0, 205.0] {
+    inner.style.come_mut().come_now = if at >= 201.0 { undef } else { at }
+    inner.dirty = true
+    holder.dirty = true
+    root.dirty = true
+    compute(root, round=false, reuse=true)
+    if outer.left_out() || outer.width != 38.0 {
+      visible = false
+    }
+    let s = holder.width.to_string() + "/" + inner.width.to_string() + "/" + label.width.to_string() + "/" + outer.width.to_string() + "/" + tail.left.to_string()
+    trace = trace + " @" + at.to_string() + "=" + s
+    if at == 200.0 {
+      end = s
+    }
+    if at == 201.0 {
+      rest = s
+    }
+  }
+  (end, rest, visible, trace)
+}
+
+///|
+test "fit_come_across: nested min_held explicit width keeps fitting sibling visible across entry and rest" {
+  let (end, rest, visible, trace) = fca_r10_badge_trace()
+  fca_check(end == rest, "end!=rest:" + trace)
+  fca_check(visible, "sibling dropped during entry:" + trace)
+  fca_check(end == "44/44/12/38/82", "unexpected end geometry:" + trace)
+
+  // Exhaustive 144-combination nested min_held matrix covering both width > content and width < content,
+  // fits/non-fits inner rows, shrink=0/1, and min_w/max_w bounds
+  let mut bad = 0
+  let mut obs = ""
+  for inner_fits in [false, true] {
+    for inner_min_held in [false, true] {
+      for inner_w in [-1.0, 12.0, 80.0] {
+        for label_w in [12.0, 72.0] {
+          for inner_shrink in [0.0, 1.0] {
+            for bound in [0, 1, 2] {
+              let root = fca_row(90.0, true)
+              let holder = fca_row(-1.0, true)
+              holder.style.set_min_held(true)
+              holder.style.set_basis(Dim::Pt(100.0))
+              holder.style.shrink = 1.0
+              root.add(holder)
+              let inner = fca_row(inner_w, inner_fits)
+              inner.style.set_min_held(inner_min_held)
+              inner.style.shrink = inner_shrink
+              if bound == 1 {
+                inner.style.set_max_width(Dim::Pt(30.0))
+              } else if bound == 2 {
+                inner.style.set_min_width(Dim::Pt(50.0))
+              }
+              holder.add(inner)
+              let label = fca_kid(inner, label_w, 0)
+              let outer = fca_kid(root, 38.0, 1)
+              let tail = fca_kid(root, 8.0, 0)
+              fca_anim_across(inner, 0.0, 1.0, 200.0, true)
+              compute(root, round=false, reuse=true)
+              let end_s = holder.width.to_string() + "/" + inner.width.to_string() + "/" + label.width.to_string() + "/" + outer.left_out().to_string() + "/" + outer.width.to_string() + "/" + tail.left.to_string()
+              inner.style.come_mut().come_now = undef
+              inner.dirty = true
+              holder.dirty = true
+              root.dirty = true
+              compute(root, round=false, reuse=true)
+              let rest_s = holder.width.to_string() + "/" + inner.width.to_string() + "/" + label.width.to_string() + "/" + outer.left_out().to_string() + "/" + outer.width.to_string() + "/" + tail.left.to_string()
+              if end_s != rest_s {
+                if bad < 10 {
+                  obs = obs + "\nfits=" + inner_fits.to_string() + " mh=" + inner_min_held.to_string() + " w=" + inner_w.to_string() + " lw=" + label_w.to_string() + " sh=" + inner_shrink.to_string() + " b=" + bound.to_string() + ": " + end_s + " vs " + rest_s
+                }
+                bad = bad + 1
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  fca_check(bad == 0, "nested min_held matrix mismatches=" + bad.to_string() + obs)
+
+  // Direct-child min_held explicit width: sibling that cannot fit drops smoothly mid-entry rather than at 200ms
+  let root2 = fca_row(90.0, true)
+  let direct = fca_row(80.0, true)
+  direct.style.set_min_held(true)
+  direct.style.shrink = 1.0
+  root2.add(direct)
+  let _ = fca_kid(direct, 50.0, 0)
+  let opt2 = fca_kid(root2, 45.0, 1)
+  let tail2 = fca_kid(root2, 8.0, 0)
+  fca_anim_across(direct, 0.0, 1.0, 0.0, true)
+  let mut drop_at_195 = false
+  let mut drop_at_200 = false
+  let mut drop_at_201 = false
+  for at in [0.0, 100.0, 195.0, 200.0, 201.0] {
+    direct.style.come_mut().come_now = if at >= 201.0 { undef } else { at }
+    direct.dirty = true
+    root2.dirty = true
+    compute(root2, round=false, reuse=true)
+    if at == 195.0 {
+      drop_at_195 = opt2.left_out()
+    } else if at == 200.0 {
+      drop_at_200 = opt2.left_out()
+    } else if at == 201.0 {
+      drop_at_201 = opt2.left_out()
+    }
+  }
+  fca_check(
+    drop_at_195 && drop_at_200 && drop_at_201 && tail2.left == 80.0,
+    "direct min_held entry continuity: 195=" + drop_at_195.to_string() + " 200=" + drop_at_200.to_string() + " 201=" + drop_at_201.to_string() + " tail=" + tail2.left.to_string(),
+  )
+}
