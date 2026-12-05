@@ -21,10 +21,17 @@ test "draw hotpath: four attachment kinds disappear on unmount and can be mounte
     debug_assert(!tree_draws_overlay_at(id.at, id.gen + 1), "another generation is absent")
   }
   let native_id = ids[1]
+  let secondary = view::NodeId::{ at: native_id.at, gen: native_id.gen + 1 }
   in_window(202, fn() {
     debug_assert(!tree_draws_overlay_at(native_id.at, native_id.gen), "a secondary window starts without the primary's attachments")
+    tree_draw_attach(secondary)
   })
   debug_assert(tree_draws_overlay_at(native_id.at, native_id.gen), "restoring the primary restores its attachments")
+  debug_assert(!tree_draws_overlay_at(secondary.at, secondary.gen), "the secondary uses a separate scalar index")
+  in_window(202, fn() {
+    debug_assert(tree_draws_overlay_at(secondary.at, secondary.gen), "the secondary retains its attachment")
+    tree_draw_detach(secondary)
+  })
   shown.set(false)
   t.frame(ms=16.0)
   for id in ids {
@@ -44,30 +51,50 @@ test "draw hotpath: four attachment kinds disappear on unmount and can be mounte
 }
 
 test "draw hotpath: replacing a registry's slot keeps attachments of other kinds and generations" {
-  let original = tree_draw_slots.v
-  tree_draw_slots.v = Some([])
-  let fields : ByNode[Int] = ByNode::new()
-  let streams : ByNode[Int] = ByNode::new()
-  let old = view::NodeId::{ at: 63, gen: 4 }
-  let newer = view::NodeId::{ at: 63, gen: 5 }
-  tree_draw_put(fields, old, 1)
-  tree_draw_put(fields, old, 2)
-  tree_draw_put(streams, old, 1)
-  tree_draw_put(fields, newer, 3)
-  debug_assert(tree_draws_overlay_at(old.at, old.gen), "the stream still belongs to the previous generation")
-  debug_assert(tree_draws_overlay_at(newer.at, newer.gen), "the replacement field belongs to the new generation")
-  streams.remove(old)
-  tree_draw_detach(old)
-  debug_assert(!tree_draws_overlay_at(old.at, old.gen), "replacement and removal consumed both old registrations")
-  debug_assert(tree_draws_overlay_at(newer.at, newer.gen), "removing an old generation leaves the new one")
-  fields.remove(newer)
-  tree_draw_detach(newer)
-  debug_assert(!tree_draws_overlay_at(newer.at, newer.gen), "the now-empty slot has no attachment")
-  tree_draw_slots.v = original
+  in_window(203, fn() {
+    let fields : ByNode[Int] = ByNode::new()
+    let streams : ByNode[Int] = ByNode::new()
+    debug_assert(!tree_draws_overlay_at(-1, 0) && !tree_draws_overlay_at(63, 4), "an empty index rejects lookups")
+    let old = view::NodeId::{ at: 63, gen: 4 }
+    let newer = view::NodeId::{ at: 63, gen: 5 }
+    tree_draw_put(fields, old, 1)
+    tree_draw_put(fields, old, 2)
+    tree_draw_put(streams, old, 1)
+    tree_draw_put(fields, newer, 3)
+    debug_assert(tree_draws_overlay_at(old.at, old.gen), "the stream still belongs to the previous generation")
+    debug_assert(tree_draws_overlay_at(newer.at, newer.gen), "the replacement field belongs to the new generation")
+    streams.remove(old)
+    tree_draw_detach(old)
+    debug_assert(!tree_draws_overlay_at(old.at, old.gen), "replacement and removal consumed both old registrations")
+    debug_assert(tree_draws_overlay_at(newer.at, newer.gen), "removing an old generation leaves the new one")
+    fields.remove(newer)
+    tree_draw_detach(newer)
+    debug_assert(!tree_draws_overlay_at(newer.at, newer.gen), "the now-empty slot has no attachment")
+  })
+}
+
+test "draw hotpath: offscreen painting restores the window attachment index" {
+  let ids : Array[view::NodeId] = []
+  let t = Tester::tree(fn(root : view::View) {
+    ids.push(field(root, Field::new(text="Window only")).id())
+    ids.push(native(root, NativeView::page("<html>Window only</html>")).id())
+    ids.push(stream(root, Stream::new(shown=fn(_) { () }, broken=fn() { () })).id())
+  })
+  let completed = mbt_compat::ref_new(false)
+  take_picture("draw-index-restore", 40.0, fn(v) {
+    v.height(view::Live::Is(Some(20.0))).bg(0x446688FFL) |> ignore
+  }, fn(_) { completed.v = true })
+  t.frame(ms=16.0)
+  debug_assert(completed.v && !tree_draw_fallback.v, "shot completes and exits fallback")
+  for id in ids {
+    debug_assert(tree_draws_overlay_at(id.at, id.gen), "window overlays are restored after the shot")
+  }
+  t.dispose()
 }
 
 test "draw hotpath: theme reads reuse providers and follow both updated and switched dependencies" {
   let t = Tester::tree(fn(_root : view::View) { () })
+  let window_theme = tree_theme()
   let choose = signals::signal(false)
   let left = signals::signal(false)
   let right = signals::signal(true)
@@ -91,7 +118,7 @@ test "draw hotpath: theme reads reuse providers and follow both updated and swit
   right.set(false)
   debug_assert(!tree_theme().dark && calls.v == 4, "the new branch updates the theme")
   clear_tree_theme()
-  debug_assert(physical_equal(tree_theme(), g().theme_for(t.w)), "clearing the provider restores the window theme")
+  debug_assert(physical_equal(tree_theme(), window_theme), "clearing the provider restores the window theme")
   let owned = Theme::light()
   owned.corner_ladder.push(9.0)
   debug_assert(Theme::light().corner_ladder.is_empty(), "public theme constructors each own their ladder")

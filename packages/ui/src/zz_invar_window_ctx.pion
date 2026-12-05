@@ -181,7 +181,7 @@ fn snapshot_all_window_slots_detached() -> Array[() -> Unit] {
     tree_theme_of.v = saved_theme_of
     // The detached slot restores registry contents captured during the interrupted build.
     // Derive the index from those registries if the live slot was edited in the meantime.
-    if tree_draw_slots.v is Some(_) {
+    if !tree_draw_fallback.v {
       tree_draw_rebuild()
     }
     tree_inset_said.v = saved_inset_said
@@ -993,6 +993,9 @@ fn window_close_inner(wid : Int, notify_host : Bool, caller : String) -> Unit {
   shader_clear_window(wid)
   mic_clear_window(wid)
   tilt_clear_window(wid)
+  if tree_opt is Some(_) && !frame_running.v {
+    runtime_trim()
+  }
   if notify_host {
     hostapi::window_close_id(wid)
   }

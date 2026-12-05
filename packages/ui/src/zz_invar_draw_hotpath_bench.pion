@@ -1,29 +1,76 @@
+import "signals"
 import "view"
 
-bench "draw hotpath: 42000 overlay lookups with one field and one native view" {
-  let t = Tester::tree(fn(root : view::View) {
-    root.box(fn(v) { v.height(view::Live::Is(Some(1.0))) |> ignore }) |> ignore
-    field(root, Field::new(), label="Search") |> ignore
-    native(root, NativeView::page("<html>one</html>")) |> ignore
-  }, w=400.0, h=300.0)
-  let drawn : Array[view::Content] = []
-  guard view_app.v is Some(tree) else { panic("benchmark tree is missing") }
-  tree.each_drawn_scaled(fn(c, _, _, _, _) {
-    if !c.draws_any { drawn.push(c) }
-  })
-  if drawn.is_empty() { panic("lookup starts with a container that draws nothing") }
-  let nodes : Array[view::Content] = []
+fn draw_overlay_scan() -> Int {
+  let mut hits = 0
   for at in 0..<42000 {
-    nodes.push(view::Content::{ ..drawn[0], id: view::NodeId::{ at, gen: 0 } })
+    if tree_draws_overlay_at(at, 1) { hits += 1 }
   }
+  hits
+}
+
+bench "draw hotpath: 42000 overlay lookups with no attachments" {
+  let t = Tester::tree(fn(_) { () })
   bench_loop {
-    let mut hits = 0
-    for c in nodes {
-      if view_draws_at(c, c.id.at, c.id.gen) { hits += 1 }
-    }
-    black_box(hits) |> ignore
+    black_box(draw_overlay_scan()) |> ignore
   }
   t.dispose()
+}
+
+bench "draw hotpath: 42000 overlay lookups with active attachments" {
+  let t = Tester::tree(fn(_) { () })
+  // Keep all the scanned slots in range and include hits, misses and a stale generation.
+  let first = view::NodeId::{ at: 7000, gen: 1 }
+  let last = view::NodeId::{ at: 41999, gen: 1 }
+  let stale = view::NodeId::{ at: 12000, gen: 2 }
+  tree_draw_attach(first)
+  tree_draw_attach(last)
+  tree_draw_attach(stale)
+  if draw_overlay_scan() != 2 { panic("expected two overlays") }
+  bench_loop {
+    black_box(draw_overlay_scan()) |> ignore
+  }
+  tree_draw_detach(first)
+  tree_draw_detach(last)
+  tree_draw_detach(stale)
+  t.dispose()
+}
+
+// Run the first-frame case with --iters 1. This leaves construction outside the
+// measurement and includes layout, traversal and instance emission in the first frame.
+bench "draw hotpath: first frame of a 42000-node tree" {
+  let t = Tester::tree(fn(_) { () }, w=400.0, h=600.0)
+  let ink = signals::signal(false)
+  set_view_app(fn(root) { draw_hotpath_large_tree(root, ink) })
+  bench_loop {
+    t.frame(ms=16.0)
+  }
+  t.dispose()
+}
+
+bench "draw hotpath: 42000-node tree with a single draws_any flip" {
+  let ink = signals::signal(false)
+  let t = Tester::tree(fn(root) { draw_hotpath_large_tree(root, ink) }, w=400.0, h=600.0)
+  bench_loop {
+    ink.set(!ink.untracked())
+    t.frame(ms=16.0)
+  }
+  t.dispose()
+}
+
+fn draw_hotpath_large_tree(root : view::View, ink : signals::Signal[Bool]) -> Unit {
+  root.box(fn(node) {
+    node.height(view::Live::Is(Some(1.0))).ground(view::Live::By(fn() {
+      if ink.get() { 0x446688FFL } else { 0L }
+    })) |> ignore
+  }) |> ignore
+  for _ in 0..<200 {
+    root.box(fn(group) {
+      for _ in 0..<209 {
+        group.box(fn(node) { node.height(view::Live::Is(Some(1.0))) |> ignore }) |> ignore
+      }
+    }) |> ignore
+  }
 }
 
 bench "draw hotpath: 36140 reads of a reactive light theme" {
