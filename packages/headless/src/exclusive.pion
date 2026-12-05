@@ -52,15 +52,20 @@ pub fn ExclusiveAction::generation(self : ExclusiveAction) -> Int {
 /// Run `body` if no run is in flight: busy from then, `body` called at once with this run's handle, and `true`. While
 /// a run is in flight, `body` is not called and `false` is returned (nothing queued). A `body` that calls its handle's
 /// `finish` before it returns leaves the action free as `run` returns; one that keeps the handle (an answer to wait
-/// for) keeps it busy until then. Read untracked: a binding that calls it follows nothing of it.
+/// for) keeps it busy until then. Setting busy and calling `body` are one batch (`signals::batch`): what follows
+/// `busy` is told only after `body` returns. Read untracked: a binding that calls it follows nothing of it.
 pub fn ExclusiveAction::run(self : ExclusiveAction, body : (ExclusiveHandle) -> Unit) -> Bool {
   if self.running.untracked() {
     return false
   }
   self.rev.v = self.rev.v + 1
   let handle = ExclusiveHandle::{ owner: self, at: self.rev.v, done: signals::ref_new(false) }
-  self.running.set(true)
-  body(handle)
+  // (busy and the body as one change: what follows `busy` is told once the body has returned, so nothing it sets off
+  // (a reset, an unmount) runs before the body has its handle, and a body that finishes at once is never seen busy)
+  signals::batch(fn() {
+    self.running.set(true)
+    body(handle)
+  })
   true
 }
 
@@ -103,8 +108,10 @@ pub fn ExclusiveHandle::finished(self : ExclusiveHandle) -> Bool {
 /// the run's handle, called only while no run of `action` is in flight, the action busy until that handle's `finish`.
 /// While busy the button is disabled (`disabled() || action.busy()`: headless.pion, State), so a tap, a click, Enter,
 /// Space and a screen reader's Activate are all refused by the tree, read out disabled, its look reading
-/// `action.busy()` (`Button::state(busy=...)`) for what it draws. `action` is bound to the button's node: as it is let
-/// go, a run in flight is reset (`ExclusiveAction::bind`). The rest as `button`'s.
+/// `action.busy()` (`Button::state(busy=...)`) for what it draws: `StateStyle::resolve` puts `disabled` before `busy`,
+/// so where a look gives a `disabled` style, what shows a run in flight (a spinner, its words) reads `action.busy()`
+/// itself. `action` is bound to the button's node: as it is let go, a run in flight is reset (`ExclusiveAction::bind`).
+/// The rest as `button`'s.
 pub fn exclusive_button(parent : view::View, label : () -> String, action : ExclusiveAction, press : (view::View, ExclusiveHandle) -> Unit, look : (view::View, Button) -> Unit, disabled? : () -> Bool, default_on? : () -> Bool, hold? : Hold, focusable? : Bool, value? : () -> String, range? : () -> Option[(Double, Double, Double)], label_is? : String, in_node? : Bool, made_for? : String, loc~ : String = "") -> view::View {
   let off = disabled.unwrap_or(fn() { false })
   let v = button(

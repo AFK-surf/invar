@@ -18,13 +18,22 @@ fn ex_tree(make : (view::View) -> Unit) -> view::Tree {
   )
 }
 
-fn ex_said(tree : view::Tree, id : view::NodeId) -> Option[view::Said] {
+fn ex_said(tree : view::Tree, id : view::NodeId) -> view::SaidNode {
   for sn in tree.said_order() {
     if sn.id == id {
-      return sn.said
+      return sn
     }
   }
-  None
+  panic("node not read out")
+}
+
+fn ex_said_button(tree : view::Tree, id : view::NodeId, disabled : Bool, msg : String) -> Unit {
+  let sn = ex_said(tree, id)
+  ex_assert(sn.disabled == disabled, msg + ": disabled is " + disabled.to_string())
+  match sn.said {
+    Some(s) => ex_assert(s.role == view::Role::Button && s.label == "Send", msg + ": a button called Send")
+    None => panic(msg + ": nothing said")
+  }
 }
 
 test "exclusive 01 five rapid runs call body once; finish frees the next" {
@@ -168,6 +177,7 @@ test "exclusive 05 exclusive_button: taps, Enter, Space and Activate run once wh
   let btn = match btn_ref.v { Some(v) => v; None => panic("missing button") }
   let looks0 = looks.v
   ex_assert(!busy_drawn.v, "look draws idle")
+  ex_said_button(tree, btn.id(), false, "idle")
   ex_assert(tree.focus_keys_of(btn.id()) == view::focus_enter + view::focus_space, "Enter and Space press it")
 
   // 1. five rapid taps
@@ -182,10 +192,7 @@ test "exclusive 05 exclusive_button: taps, Enter, Space and Activate run once wh
   let lb = match look_btn.v { Some(b) => b; None => panic("missing look button") }
   ex_assert(lb.disabled(), "disabled while in flight")
   ex_assert(lb.state(busy=ex.busy()).busy && lb.state(busy=ex.busy()).disabled, "ControlState busy and disabled")
-  match ex_said(tree, btn.id()) {
-    Some(s) => ex_assert(s.label == "Send", "label said while busy")
-    None => ()
-  }
+  ex_said_button(tree, btn.id(), true, "in flight")
   // keyboard and screen reader while in flight
   let _ = tree.focus_to(Some(btn.id()), visible=true)
   ex_assert(!tree.press_focused_at(btn.id(), 32.0), "Enter while in flight refused")
@@ -200,6 +207,7 @@ test "exclusive 05 exclusive_button: taps, Enter, Space and Activate run once wh
   let _ = tree.frame(200.0, 100.0, now=64.0)
   ex_assert(!ex.busy() && !busy_drawn.v, "look draws idle after finish")
   ex_assert(looks.v == looks0 + 2, "busy binding worked out once more")
+  ex_said_button(tree, btn.id(), false, "after finish")
   ex_assert(tree.focus_to(Some(btn.id()), visible=true), "focus back on the button")
   ex_assert(tree.press_focused_at(btn.id(), 80.0), "Enter (or Space) taken once free")
   ex_assert(calls.v == 2, "keyboard press ran")
@@ -257,4 +265,40 @@ test "exclusive 06 plain button with run: the press is taken, the body is not" {
   ex_assert(tree.press_focused_at(btn.id(), 200.0), "Enter after reset")
   ex_assert(calls.v == 2, "ran after reset")
   tree.dispose()
+}
+
+test "exclusive 07 direct run: busy and body are one batch for what follows busy" {
+  // (a body that finishes at once: what follows busy never sees it true)
+  let ex = ExclusiveAction::new()
+  let seen : signals::Ref[Array[Bool]] = signals::ref_new([])
+  let stop = signals::effect(fn() { seen.v.push(ex.busy()) })
+  ex_assert(seen.v.length() == 1 && !seen.v[0], "effect ran once at start, idle")
+  ex_assert(ex.run(fn(h) { h.finish() }), "sync run taken")
+  for b in seen.v {
+    ex_assert(!b, "no transient busy flushed for a sync finish")
+  }
+  ex_assert(!ex.busy(), "free after the sync run")
+  stop()
+
+  // (what follows busy and resets it as it turns true: runs after the body, never before it)
+  let ex2 = ExclusiveAction::new()
+  let resets = signals::ref_new(0)
+  let in_body_live = signals::ref_new(false)
+  let stop2 = signals::effect(fn() {
+    if ex2.busy() {
+      resets.v = resets.v + 1
+      ex2.reset()
+    }
+  })
+  let held : signals::Ref[Option[ExclusiveHandle]] = signals::ref_new(None)
+  ex_assert(ex2.run(fn(h) {
+    in_body_live.v = !h.finished() && ex2.busy() && resets.v == 0
+    held.v = Some(h)
+  }), "run taken")
+  ex_assert(in_body_live.v, "body started with a live handle, busy, before any reset")
+  ex_assert(resets.v == 1, "the effect reset once, after the body")
+  ex_assert(!ex2.busy(), "reset by the effect after the body")
+  let h = match held.v { Some(h) => h; None => panic("missing handle") }
+  ex_assert(h.finished(), "handle stale after the effect's reset")
+  stop2()
 }
