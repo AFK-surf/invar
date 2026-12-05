@@ -339,3 +339,189 @@ test "fits row static basis>width and column vertical basis preserve row geometr
     }
   }
 }
+
+
+///|
+test "fit_along_row: View::measured non-monotonic droppable item lays out at bounded width" {
+  for fits in [false, true] {
+    let mut next : Option[View] = Option::None
+    let mut item : Option[View] = Option::None
+    let t = Tree::new(fn(root) {
+      root.row(.Is(true)).fits(.Is(fits)).width(.Is(Some(100.0))).height(.Is(Some(32.0))) |> ignore
+      item = Some(root.box(fn(k) {
+        k.measured(.Is(1), fn(_, room) {
+          match room {
+            Some(w) => (if w < 60.0 { w } else { 60.0 }, 16.0)
+            Option::None => (8.0, 16.0)
+          }
+        }).drops(.Is(1)).shrink(.Is(1.0)) |> ignore
+      }))
+      next = Some(root.box(fn(n) { n.width(.Is(Some(10.0))) |> ignore }))
+    })
+    let _ = t.frame(100.0, 32.0, now=0.0)
+    if item is Some(k) && next is Some(n) {
+      let measured = k.placed_window_now().2
+      let left = n.placed_window_now().0
+      if measured != 60.0 || left != 60.0 {
+        panic("fits=" + fits.to_string() + " item=" + measured.to_string() + " next=" + left.to_string())
+      }
+    } else {
+      panic("missing views")
+    }
+  }
+}
+
+///|
+test "fit_along_row: wrapped static View::by_room droppable item lays out at bounded width" {
+  let mut wrap_node : Option[View] = Option::None
+  let mut next : Option[View] = Option::None
+  let t = Tree::new(fn(root) {
+    root.width(.Is(Some(100.0))).height(.Is(Some(32.0))).row(.Is(true)).fits(.Is(true)) |> ignore
+    let w = root.box(fn(box) {
+      box.row(.Is(true)).drops(.Is(1)).shrink(.Is(1.0)) |> ignore
+      box.by_room(fn(held, _) {
+        held.box(fn(n) { n.width(.Is(Some(60.0))).height(.Is(Some(16.0))) |> ignore }) |> ignore
+      }) |> ignore
+    })
+    wrap_node = Some(w)
+    next = Some(root.box(fn(n) { n.width(.Is(Some(10.0))).shrink(.Is(0.0)) |> ignore }))
+  })
+  let _ = t.frame(100.0, 32.0, now=0.0)
+  let w = match wrap_node {
+    Some(v) => v
+    Option::None => panic("missing wrapped room item")
+  }
+  let k = match next {
+    Some(v) => v
+    Option::None => panic("missing next item")
+  }
+  let got = w.placed_window_now().2.to_string() + "/" + k.placed_window_now().0.to_string()
+  if got != "60/60" {
+    panic("wrapped by_room=" + got)
+  }
+}
+
+///|
+test "fit_along_row: View::words inside flat and nested fits rows measures once on cold open" {
+  for nested in [false, true] {
+    for drop_val in [0, 1] {
+      let t = Tree::new(fn(root) {
+        root.row(.Is(true)).fits(.Is(true)).width(.Is(Some(300.0))).height(.Is(Some(40.0))) |> ignore
+        let add_words = fn(host : View) {
+          host.box(fn(lbl) {
+            lbl.words(.Is("Status")).drops(.Is(drop_val)).shrink(.Is(0.0)) |> ignore
+          }) |> ignore
+          host.box(fn(pad) {
+            pad.width(.Is(Some(40.0))).drops(.Is(2)).shrink(.Is(0.0)) |> ignore
+          }) |> ignore
+        }
+        if nested {
+          root.box(fn(inner) {
+            inner.row(.Is(true)).fits(.Is(true)).shrink(.Is(1.0)) |> ignore
+            add_words(inner)
+          }) |> ignore
+        } else {
+          add_words(root)
+        }
+      })
+      let _ = t.frame(300.0, 40.0, now=0.0)
+      let got = t.work.measured
+      if got != 1 {
+        panic("nested=" + nested.to_string() + " drop=" + drop_val.to_string() + " measured=" + got.to_string())
+      }
+    }
+  }
+}
+
+///|
+test "fit_along_row: wrapping View::words clamped by max_width re-measures for wrapped height" {
+  for fits in [false, true] {
+    let mut item : Option[View] = Option::None
+    let t = Tree::new(fn(root) {
+      root.as_row().w(200.0).h(100.0).fits(.Is(fits)).align_items(.Start) |> ignore
+      item = Some(root.box(fn(k) {
+        k.words(.Is("long line of text here"), look=WordsLook::{..words_plain, wrap: true}).max_w(60.0).drops(.Is(1)).shrink(.Is(0.0)) |> ignore
+      }))
+    })
+    let _ = t.frame(200.0, 100.0, now=0.0)
+    if item is Some(k) {
+      let b = k.placed_window_now()
+      if b.2 != 60.0 || b.3 != 54.0 {
+        panic("fits=" + fits.to_string() + " size=" + b.2.to_string() + "x" + b.3.to_string())
+      }
+    } else {
+      panic("missing item")
+    }
+  }
+}
+
+///|
+test "fit_along_row: ordinary row with wrapping text and negative margin preserves bounded width" {
+  for fits in [false, true] {
+    let mut tail : Option[View] = Option::None
+    let t = Tree::new(fn(root) {
+      root.as_row().w(100.0).h(32.0).fits(.Is(fits)) |> ignore
+      root.box(fn(box) {
+        box.as_row().h(32.0).drops(.Is(1)) |> ignore
+        box.box(fn(k) { k.words(.Is("abcdefghijklmnopqrstu"), look=WordsLook::{..words_plain, wrap: true}).shrink(.Is(0.0)) |> ignore }) |> ignore
+        box.box(fn(k) { k.w(0.0).h(32.0).margin(.Is((-80.0, 0.0, 0.0, 0.0))) |> ignore }) |> ignore
+      }) |> ignore
+      tail = Some(root.box(fn(k) { k.w(10.0).h(32.0) |> ignore }))
+    })
+    let _ = t.frame(100.0, 32.0, now=0.0)
+    if tail is Some(k) {
+      if k.placed_window_now().0 != 20.0 {
+        panic("fits=" + fits.to_string() + " x=" + k.placed_window_now().0.to_string())
+      }
+    } else {
+      panic("missing tail")
+    }
+  }
+}
+
+///|
+test "fit_along_row: custom Tree::new measure callback defaults to non-monotonic isolation" {
+  for fits in [false, true] {
+    let mut item : Option[View] = Option::None
+    let mut tail : Option[View] = Option::None
+    let t = Tree::new(fn(root) {
+      root.row(.Is(true)).fits(.Is(fits)).width(.Is(Some(100.0))).height(.Is(Some(32.0))) |> ignore
+      item = Some(root.box(fn(k) { k.words(.Is("title")).drops(.Is(1)).shrink(.Is(1.0)) |> ignore }))
+      tail = Some(root.box(fn(k) { k.width(.Is(Some(10.0))) |> ignore }))
+    }, measure=fn(_, _, w, _) { (if w < 0.0 { 8.0 } else if w < 60.0 { w } else { 60.0 }, 16.0) })
+    let _ = t.frame(100.0, 32.0, now=0.0)
+    if item is Some(k) && tail is Some(b) {
+      let msg = k.placed_window_now().2.to_string() + "/" + b.placed_window_now().0.to_string()
+      if msg != "60/60" {
+        panic("fits=" + fits.to_string() + " " + msg)
+      }
+    } else {
+      panic("missing view")
+    }
+  }
+}
+
+
+///|
+test "fit_along_row: wrapping View::words at sub-1e-4 wrap boundary below natural width wraps to two lines" {
+  for w in [70.0, 69.99999, 69.999, 69.99] {
+    for fits in [false, true] {
+      let mut item : Option[View] = Option::None
+      let t = Tree::new(fn(root) {
+        root.as_row().w(w).h(100.0).fits(.Is(fits)).align_items(.Start) |> ignore
+        item = Some(root.box(fn(k) {
+          k.words(.Is("1234567890"), look=WordsLook::{..words_plain, wrap: true}).drops(.Is(1)).shrink(.Is(0.0)) |> ignore
+        }))
+      })
+      let _ = t.frame(w, 100.0, now=0.0)
+      if item is Some(k) {
+        let b = k.placed_window_now()
+        if !k.left_out() && b.3 != (if w < 70.0 { 36.0 } else { 18.0 }) {
+          panic("width=" + w.to_string() + " fits=" + fits.to_string() + " got=" + b.2.to_string() + "x" + b.3.to_string())
+        }
+      } else {
+        panic("missing item")
+      }
+    }
+  }
+}

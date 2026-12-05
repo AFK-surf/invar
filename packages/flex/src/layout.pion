@@ -529,7 +529,9 @@ struct LayoutFrame {
   told_base : Double
   told_mid : Double
   in_fit_budget : Bool
+  in_fit_come_undef : Bool
   fit_peeked_come : Bool
+  fit_leaf_reusable : Bool
 }
 
 fn start_layout() -> Option[LayoutFrame] {
@@ -546,13 +548,17 @@ fn start_layout() -> Option[LayoutFrame] {
       told_base: first_told_base.v,
       told_mid: first_told_mid.v,
       in_fit_budget: in_fit_budget.v,
+      in_fit_come_undef: in_fit_come_undef.v,
       fit_peeked_come: fit_peeked_come.v,
+      fit_leaf_reusable: fit_leaf_reusable.v,
     }
     first_asked.v = 0
     first_told_base.v = undef
     first_told_mid.v = undef
     in_fit_budget.v = false
+    in_fit_come_undef.v = false
     fit_peeked_come.v = false
+    fit_leaf_reusable.v = false
     Some(frame)
   }
   layout_ticket.v = layout_ticket.v + 1
@@ -571,7 +577,9 @@ fn finish_layout(outer : Option[LayoutFrame]) -> Unit {
     first_told_base.v = frame.told_base
     first_told_mid.v = frame.told_mid
     in_fit_budget.v = frame.in_fit_budget
+    in_fit_come_undef.v = frame.in_fit_come_undef
     fit_peeked_come.v = frame.fit_peeked_come
+    fit_leaf_reusable.v = frame.fit_leaf_reusable
   }
 }
 
@@ -764,6 +772,15 @@ let fit_undef_a : Double = -1.0 / 0.0
 ///|
 fn reusable(k : Double, a : Double, old_k : Double, old_a : Double, result : Double) -> Bool {
   if old_a == fit_undef_a {
+    if old_k == fit_undef_a {
+      if known(k) {
+        return result == k
+      }
+      if known(a) {
+        return result <= a
+      }
+      return true
+    }
     return !known(k) && !known(a)
   }
   if known(k) {
@@ -789,11 +806,15 @@ fn reusable(k : Double, a : Double, old_k : Double, old_a : Double, result : Dou
 ///   `come_ends` / `come_plan` / `come_whole` / `come_k` / `come_turn` on `Style`.
 /// - `size_node` still caches normally inside the budget pass (keeping deep chains O(d)):
 ///   entries that depended on `come_peek` (`subtree_peeked`) are recorded in `fit_clear_nodes`
-///   and rolled back when the outermost `fit_flow` exits, while static unbounded axes are tagged
-///   with `fit_undef_a` so subsequent unbounded budget probes reuse them without matching bounded
-///   or fixed-size layout queries (and neither wraps a full 16-entry cache).
+///   and rolled back when the outermost `fit_flow` exits, while unbounded axes are tagged with
+///   `fit_undef_a` on every container and non-monotonic/clamped leaf so speculative probes never
+///   match bounded layout queries. Only known-monotonic leaves (`node.monotonic_measure`, outside
+///   `fit_size_come`, without aspect ratio or min/max clamping on auto axes) keep normal unbounded
+///   caching so `fit_flow -> layout_flex` stays single-pass for shaped text.
 let in_fit_budget : mbt_compat::Ref[Bool] = mbt_compat::ref_new(false)
+let in_fit_come_undef : mbt_compat::Ref[Bool] = mbt_compat::ref_new(false)
 let fit_peeked_come : mbt_compat::Ref[Bool] = mbt_compat::ref_new(false)
+let fit_leaf_reusable : mbt_compat::Ref[Bool] = mbt_compat::ref_new(false)
 let fit_clear_nodes : Array[(Node, Int)] = []
 let fit_saved_k : Array[(Style, Double)] = []
 
@@ -891,11 +912,15 @@ fn size_node(node : Node, kw : Double, kh : Double, aw : Double, ah : Double, cb
   }
   counters[0] = counters[0] + 1
   let mut subtree_peeked = false
+  let mut leaf_reusable = false
   let w = if in_fit_budget.v {
     let prev_peeked = fit_peeked_come.v
     fit_peeked_come.v = false
+    fit_leaf_reusable.v = false
     let w0 = size_uncached(node, kw, kh, aw, ah, cb_w, cb_h, perform)
     subtree_peeked = fit_peeked_come.v
+    leaf_reusable = fit_leaf_reusable.v
+    fit_leaf_reusable.v = false
     fit_peeked_come.v = prev_peeked || subtree_peeked
     w0
   } else {
@@ -920,6 +945,7 @@ fn size_node(node : Node, kw : Double, kh : Double, aw : Double, ah : Double, cb
     }
   }
   let speculative = in_fit_budget.v && subtree_peeked
+  let is_reusable_leaf = leaf_reusable && node.children.length() == 0 && !node.room
   let undef_aw = in_fit_budget.v && !known(kw) && !known(aw)
   let undef_ah = in_fit_budget.v && !known(kh) && !known(ah)
   let mut n = node.cache_used
@@ -942,8 +968,8 @@ fn size_node(node : Node, kw : Double, kh : Double, aw : Double, ah : Double, cb
     node.cache = more
     c = more
   }
-  c[n] = kw
-  c[n + 1] = kh
+  c[n] = if undef_aw && is_reusable_leaf { fit_undef_a } else { kw }
+  c[n + 1] = if undef_ah && is_reusable_leaf { fit_undef_a } else { kh }
   c[n + 2] = if undef_aw { fit_undef_a } else { aw }
   c[n + 3] = if undef_ah { fit_undef_a } else { ah }
   c[n + 4] = cb_w
@@ -1184,6 +1210,14 @@ fn size_with_box(node : Node, s : Style, b : Box, kw : Double, kh : Double, aw :
       first_kept(node, b)
       let fw = if known(w) { w } else { clamp_size(mw + pbw, b.min_w, b.max_w) }
       let fh = if known(h) { h } else { clamp_size(mh + pbh, b.min_h, b.max_h) }
+      if in_fit_budget.v &&
+      !in_fit_come_undef.v &&
+      node.monotonic_measure &&
+      s.aspect <= 0.0 &&
+      (known(w) || fw == mw + pbw) &&
+      (known(h) || fh == mh + pbh) {
+        fit_leaf_reusable.v = true
+      }
       out_h.v = fh
       return fw
     }
@@ -2588,9 +2622,11 @@ fn one_of_has_drop(node : Node) -> Bool {
 fn fit_size_come(c : Node, kc : Double, avail_m : Double, avail_c : Double, cb_w : Double, cb_h : Double) -> (Double, Double) {
   let cs = c.style
   let prev_budget = in_fit_budget.v
+  let prev_come_undef = in_fit_come_undef.v
   let clear_from = fit_clear_nodes.length()
   let k_from = fit_saved_k.length()
   in_fit_budget.v = true
+  in_fit_come_undef.v = true
   fit_peeked_come.v = true
   touch(c)
   let now = cs.come_style.come_now
@@ -2601,6 +2637,7 @@ fn fit_size_come(c : Node, kc : Double, avail_m : Double, avail_c : Double, cb_w
   if cs.come_style.come_k != prev_k {
     cs.come_mut().come_k = prev_k
   }
+  in_fit_come_undef.v = prev_come_undef
   if !prev_budget {
     in_fit_budget.v = false
     fit_budget_cleanup(clear_from, k_from)
