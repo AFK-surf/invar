@@ -88,7 +88,6 @@ int mb_render_present_opts(const double *inst, int32_t count, double r, double g
 void mb_render_adaptive_reset(void);
 int mb_render_adaptive_settling(int wid);
 int mb_render_adaptive_step(int wid);
-void mb_render_mark_gap(int wid);
 int mb_render_last_presented(int wid);
 int mb_frame_beats(void);
 // renders the last presented frame again into a texture and writes a PNG

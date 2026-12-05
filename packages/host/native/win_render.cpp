@@ -162,25 +162,6 @@ static ID3D11ShaderResourceView *gsrv;
 // snapshots (its own vertex buffer still holds it) and to find the runs of each image; the canvas its frames are drawn
 // into and what of it is said to differ (partial redraw, below). Put in place for a window by mb_render_use.
 #define MB_PARTS 8
-#define MB_WIN_GAP_MAX 4
-struct WinDropStats {
-  UINT last_present_count;
-  UINT last_present_refresh;
-  int64_t last_present_qpc;
-  int has_frame_stats;
-  int gap_owed;
-  int gap_unknown_open;   // unsealed unknown gap (GetLastPresentCount failed / OCCLUDED / DISJOINT / init)
-  int has_unknown_until;  // suppress transitions with prev < unknown_until until fs_present >= unknown_until
-  UINT unknown_until;
-  UINT gap_starts[MB_WIN_GAP_MAX];
-  int gap_count;
-};
-
-static void win_drop_stats_reset(WinDropStats *st) {
-  memset(st, 0, sizeof *st);
-  st->gap_owed = 1;
-  st->gap_unknown_open = 1;
-}
 
 #define MB_STREAM_GLASS_MAX 16
 struct RenderWin {
@@ -217,7 +198,6 @@ struct RenderWin {
   double ad_last_time;
   uint64_t ad_frame_serial;
   int ad_settling;
-  WinDropStats drop_stats;
   int last_presented;
   int shown_ok;
   int shown_streams;
@@ -248,7 +228,6 @@ static RenderWin *rw = &render_wins[0];
 static void render_win_fresh(RenderWin *w) {
   memset(w, 0, sizeof *w);
   w->vw = 800, w->vh = 600, w->vscale = 1;
-  win_drop_stats_reset(&w->drop_stats);
 }
 static struct RenderWinsMade {
   RenderWinsMade() {
@@ -2845,7 +2824,6 @@ static int make_composed(IDXGIDevice1 *xdev, HWND hwnd) {
   if (SUCCEEDED(hr)) {
     fb_w = (int)sd.Width;
     fb_h = (int)sd.Height;
-    win_drop_stats_reset(&rw->drop_stats);
     return 1;
   }
   fprintf(stderr, "no DirectComposition (0x%08lx): the window's own swap chain, no native views\n", (unsigned long)hr);
@@ -2872,7 +2850,6 @@ static int make_own_chain(HWND hwnd) {
   sd.Scaling = DXGI_SCALING_NONE;
   sd.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
   if (flip_chain && SUCCEEDED(dxgi_factory->CreateSwapChainForHwnd(dev, hwnd, &sd, NULL, NULL, &chain))) {
-    win_drop_stats_reset(&rw->drop_stats);
     return 1;
   }
   // before Windows 10
@@ -2881,7 +2858,6 @@ static int make_own_chain(HWND hwnd) {
   sd.BufferCount = 1;
   flip_chain = 0;
   if (SUCCEEDED(dxgi_factory->CreateSwapChainForHwnd(dev, hwnd, &sd, NULL, NULL, &chain))) {
-    win_drop_stats_reset(&rw->drop_stats);
     return 1;
   }
   return 0;
@@ -4477,7 +4453,6 @@ void mb_render_trim(void) {
         float clear[4] = {0, 0, 0, 0};
         ctx->ClearRenderTargetView(rtv, clear);
         chain->Present(0, 0);
-        win_drop_stats_reset(&rw->drop_stats);
       }
     }
     if (dcomp) dcomp->Commit();
@@ -6582,126 +6557,6 @@ static void gpu_q_end(int idx) {
   gpu_q_tail = (idx + 1) % MB_GPU_Q_SLOTS;
 }
 
-// Process-wide monotonic dropped-frame total across all windows (swapchain sampling state stays per RenderWin).
-static int32_t present_dropped_total = 0;
-
-#define MB_WIN_DROPPED_CLAMP 10
-// Updates gap boundary tracking after a Present call (visible_ok: SUCCEEDED(hr) && hr != DXGI_STATUS_OCCLUDED).
-static void win_stats_on_present(WinDropStats *st, int visible_ok, int pc_ok, UINT pc) {
-  if (!visible_ok) {
-    st->has_frame_stats = 0;
-    st->gap_owed = 1;
-    st->gap_unknown_open = 1;
-    st->has_unknown_until = 0;
-    st->gap_count = 0;
-    return;
-  }
-  if (!st->gap_owed) return;
-  if (!pc_ok) {
-    st->gap_unknown_open = 1;
-    return;
-  }
-  st->gap_owed = 0;
-  if (st->gap_unknown_open) {
-    st->gap_unknown_open = 0;
-    if (!st->has_unknown_until || (int32_t)(pc - st->unknown_until) > 0) {
-      st->has_unknown_until = 1;
-      st->unknown_until = pc;
-    }
-    int keep = 0;
-    for (int i = 0; i < st->gap_count; i++) {
-      if ((int32_t)(st->gap_starts[i] - st->unknown_until) > 0) st->gap_starts[keep++] = st->gap_starts[i];
-    }
-    st->gap_count = keep;
-    return;
-  }
-  if (st->has_unknown_until && (int32_t)(pc - st->unknown_until) <= 0) return;
-  for (int i = 0; i < st->gap_count; i++) {
-    if (st->gap_starts[i] == pc) return;
-  }
-  if (st->gap_count < MB_WIN_GAP_MAX) {
-    st->gap_starts[st->gap_count++] = pc;
-  } else {
-    if (!st->has_unknown_until || (int32_t)(pc - st->unknown_until) > 0) {
-      st->has_unknown_until = 1;
-      st->unknown_until = pc;
-    }
-    st->gap_count = 0;
-  }
-}
-
-// Pure state-machine step for counting dropped frames from DXGI_FRAME_STATISTICS samples.
-// Uses PresentRefreshCount (actual display refresh, immune to SyncRefreshCount drift) with 32-bit wrap-safe
-// deltas, a short-interval guard (dt_ms < 2.5 * period_ms) to ignore pauses, and exact gap_starts / unknown_until
-// boundary checks so lagging samples from the previous continuous run still count while cross-gap transitions are
-// suppressed and never permanently lock out subsequent drops.
-static int32_t win_stats_step(WinDropStats *st, int fs_ok, int fs_disjoint,
-                              UINT fs_present, UINT fs_refresh, int64_t fs_qpc,
-                              int64_t qpc_freq, double period_ms, int beats) {
-  if (fs_disjoint) {
-    st->has_frame_stats = 0;
-    st->gap_owed = 1;
-    st->gap_unknown_open = 1;
-    st->has_unknown_until = 0;
-    st->gap_count = 0;
-    return 0;
-  }
-  // Allow 0 on 32-bit wrap-around once history exists (or when DISJOINT/unknown gap sealed right at pc == 0).
-  int cold_zero_ok = st->has_unknown_until && st->unknown_until == 0 && fs_present == 0 && fs_refresh > 0;
-  if (!fs_ok || fs_qpc <= 0 || (!st->has_frame_stats && !cold_zero_ok && (fs_present == 0 || fs_refresh == 0))) {
-    st->has_frame_stats = 0;
-    return 0;
-  }
-  if (st->has_frame_stats && fs_present == st->last_present_count) return 0;
-  int32_t dropped = 0;
-  if (st->has_frame_stats) {
-    int crossed_gap = st->gap_unknown_open ||
-                      (st->has_unknown_until && (int32_t)(st->last_present_count - st->unknown_until) < 0);
-    for (int i = 0; !crossed_gap && i < st->gap_count; i++) {
-      UINT g = st->gap_starts[i];
-      if ((int32_t)(st->last_present_count - g) < 0 && (int32_t)(fs_present - g) >= 0) {
-        crossed_gap = 1;
-      }
-    }
-    if (!crossed_gap && qpc_freq > 0 && period_ms > 0.0 && beats > 0 &&
-        st->last_present_qpc > 0 && fs_qpc > st->last_present_qpc) {
-      double dt_ms = (double)(fs_qpc - st->last_present_qpc) * 1000.0 / (double)qpc_freq;
-      if (dt_ms < 2.5 * period_ms) {
-        int32_t d_present = (int32_t)(fs_present - st->last_present_count);
-        int32_t d_refresh = (int32_t)(fs_refresh - st->last_present_refresh);
-        if (d_present > 0 && d_refresh > 0) {
-          uint64_t expected_refresh = (uint64_t)(uint32_t)d_present * (uint64_t)beats;
-          if ((uint64_t)(uint32_t)d_refresh > expected_refresh) {
-            uint64_t d = ((uint64_t)(uint32_t)d_refresh - expected_refresh) / (uint64_t)beats;
-            if (d > MB_WIN_DROPPED_CLAMP) d = MB_WIN_DROPPED_CLAMP;
-            dropped = (int32_t)d;
-          }
-        }
-      }
-    }
-  }
-  int keep = 0;
-  for (int i = 0; i < st->gap_count; i++) {
-    if ((int32_t)(fs_present - st->gap_starts[i]) < 0) st->gap_starts[keep++] = st->gap_starts[i];
-  }
-  st->gap_count = keep;
-  if (st->has_unknown_until && (int32_t)(fs_present - st->unknown_until) >= 0) st->has_unknown_until = 0;
-  st->last_present_count = fs_present;
-  st->last_present_refresh = fs_refresh;
-  st->last_present_qpc = fs_qpc;
-  st->has_frame_stats = 1;
-  return dropped;
-}
-
-static double win_display_period_ms(int64_t qpc_freq) {
-  DWM_TIMING_INFO ti = {};
-  ti.cbSize = sizeof ti;
-  if (qpc_freq > 0 && SUCCEEDED(DwmGetCompositionTimingInfo(NULL, &ti)) && ti.qpcRefreshPeriod) {
-    return (double)ti.qpcRefreshPeriod * 1000.0 / (double)qpc_freq * (double)mb_frame_beats();
-  }
-  return 1000.0 / 60.0;
-}
-
 #ifndef MB_WIN_CREATE_BUFFER
 #define MB_WIN_CREATE_BUFFER(d, desc, init, out) ((d)->CreateBuffer((desc), (init), (out)))
 #endif
@@ -6885,39 +6740,11 @@ int mb_frame_beats(void) {
 // occluded (a hidden or minimized window does not wait for vsync: paced as if it did)
 static int pace_owed;
 
-// Records DXGI present statistics for the active RenderWin; returns 1 iff visibly presented (not occluded/failed).
+// Records whether the active RenderWin visibly presented (not occluded/failed).
 static int win_record_present_stats(HRESULT hr) {
   int visible_ok = SUCCEEDED(hr) && hr != DXGI_STATUS_OCCLUDED;
   rw->last_presented = visible_ok;
-  UINT pc = 0;
-  int pc_ok = visible_ok && rw->drop_stats.gap_owed ? SUCCEEDED(chain->GetLastPresentCount(&pc)) : 0;
-  win_stats_on_present(&rw->drop_stats, visible_ok, pc_ok, pc);
-  if (!visible_ok) return 0;
-  DXGI_FRAME_STATISTICS fs = {};
-  HRESULT fs_hr = chain->GetFrameStatistics(&fs);
-  int64_t qpc_freq = 0;
-  double period_ms = 0.0;
-  int beats = 0;
-  if (SUCCEEDED(fs_hr) && rw->drop_stats.has_frame_stats && fs.PresentCount != rw->drop_stats.last_present_count) {
-    LARGE_INTEGER freq_qpc;
-    QueryPerformanceFrequency(&freq_qpc);
-    qpc_freq = freq_qpc.QuadPart;
-    beats = mb_frame_beats();
-    period_ms = win_display_period_ms(qpc_freq);
-  }
-  present_dropped_total += win_stats_step(&rw->drop_stats, SUCCEEDED(fs_hr),
-                                          fs_hr == DXGI_ERROR_FRAME_STATISTICS_DISJOINT,
-                                          fs.PresentCount, fs.PresentRefreshCount,
-                                          fs.SyncQPCTime.QuadPart, qpc_freq, period_ms, beats);
-  return 1;
-}
-
-extern "C" void mb_render_mark_gap(int wid) {
-  if (wid < 0) {
-    for (int k = 0; k < MB_WINS; k++) render_wins[k].drop_stats.gap_owed = 1;
-    return;
-  }
-  if (wid < MB_WINS) render_wins[wid].drop_stats.gap_owed = 1;
+  return visible_ok;
 }
 
 extern "C" int mb_render_last_presented(int wid) {
@@ -7840,8 +7667,10 @@ extern "C" double mb_host_gpu_ms(void) {
   gpu_q_poll();
   return last_gpu_ms;
 }
-// Frames dropped during continuous presentation (DXGI_FRAME_STATISTICS sync-refresh vs present-count delta).
-extern "C" int32_t mb_host_frames_dropped(void) { return present_dropped_total; }
+// Direct-draw host: every frame submitted to mb_render_present_opts() executes synchronously on the main thread
+// (no async present queue or mailbox overwriting undrawn frames, matching Linux gles_render.h). GPU work duration
+// is measured by D3D11 timestamp queries (mb_host_gpu_ms) and missed paced frames by frame_late.h (mb_host_frame_late).
+extern "C" int32_t mb_host_frames_dropped(void) { return 0; }
 
 extern "C" int32_t mb_host_layer_supported(void) { return dev != NULL ? 1 : 0; }
 

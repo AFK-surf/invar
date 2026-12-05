@@ -7,8 +7,8 @@
 // Verifies that D3D11 dynamic vertex buffer growth handles UINT_MAX overflow and CreateBuffer failures without
 // leaving a dangling/NULL `vbuf` dereferenced by `ctx->Map` (0xC0000005), recovers cleanly on the next frame,
 // isolates per-window vertex buffers across partial redraws (such as `mb_render_adaptive_step`) and
-// `mb_render_pixels_of`, keeps shared glass caches alive while another open window still renders glass, and that
-// win_stats_step() / win_stats_on_present() count drops from PresentRefreshCount in frames of `beats` refreshes,
+// `mb_render_pixels_of`, keeps shared glass caches alive while another open window still renders glass, that
+// direct-draw Windows reports `mb_host_frames_dropped() == 0` while tracking per-window `last_presented`,
 // that frame_late.h breaks a window's chain of frames as soon as it asks for no next one, and that a partial redraw
 // leaves out on the CPU what cannot reach its parts yet draws exactly the pixels of a whole-frame redraw.
 #define MB_NO_MOONBIT_H 1
@@ -152,111 +152,26 @@ static void fill_rect_instances(double *inst, int count) {
   }
 }
 
-// WinDropStats: drops during continuous presentation only (PresentRefreshCount deltas within 2.5 * period), counted in
-// frames of `beats` refreshes, 32-bit wrap safe, none across a gap in a window's frames, monotonic across its windows.
-static void test_dropped_step_logic(void) {
-  const int64_t freq = 10000000;  // 10 MHz QPC (10000 ticks = 1 ms)
-  const double p60 = 1000.0 / 60.0;
-  const double p120 = 1000.0 / 120.0;
-
-  // 1. Continuous 60Hz, drops, idle >= 2.5*period, clamp, non-monotonic QPC, missing time.
-  WinDropStats st = {};
-  CHECK(win_stats_step(&st, 1, 0, 10, 100, 100000, freq, p60, 1) == 0);  // first sample
-  CHECK(win_stats_step(&st, 1, 0, 11, 101, 266700, freq, p60, 1) == 0);  // normal 60Hz
-  CHECK(win_stats_step(&st, 1, 0, 12, 104, 599700, freq, p60, 1) == 2);  // 2 refreshes missed
-  CHECK(win_stats_step(&st, 1, 0, 13, 108, 1099700, freq, p60, 1) == 0); // idle 50ms >= 2.5*16.67ms
-  CHECK(win_stats_step(&st, 1, 0, 14, 158, 1299700, freq, p60, 1) == MB_WIN_DROPPED_CLAMP);
-  CHECK(win_stats_step(&st, 1, 0, 15, 162, 1200000, freq, p60, 1) == 0); // non-monotonic QPC
-  CHECK(win_stats_step(&st, 1, 0, 15, 165, 1400000, freq, p60, 1) == 0); // duplicate PresentCount
-
-  // 2. 120Hz / 240Hz (beats=2) / 360Hz (beats=3).
-  memset(&st, 0, sizeof st);
-  CHECK(win_stats_step(&st, 1, 0, 1, 10, 100000, freq, p120, 2) == 0);
-  CHECK(win_stats_step(&st, 1, 0, 2, 12, 183300, freq, p120, 2) == 0);   // normal 240Hz->120fps
-  CHECK(win_stats_step(&st, 1, 0, 3, 15, 225000, freq, p120, 2) == 0);   // 1-beat phase jitter
-  CHECK(win_stats_step(&st, 1, 0, 4, 19, 391700, freq, p120, 2) == 1);   // 1 frame dropped
-  CHECK(win_stats_step(&st, 1, 0, 5, 25, 558400, freq, p120, 2) == 2);   // 2 frames dropped
-  memset(&st, 0, sizeof st);
-  CHECK(win_stats_step(&st, 1, 0, 1, 10, 100000, freq, p120, 3) == 0);
-  CHECK(win_stats_step(&st, 1, 0, 2, 13, 183300, freq, p120, 3) == 0);
-  CHECK(win_stats_step(&st, 1, 0, 3, 19, 350000, freq, p120, 3) == 1);
-
-  // 3. Old-segment lagging sample preserved (101->102 counts!), cross-gap (102->103) suppressed, new-segment (103->104) counts.
-  memset(&st, 0, sizeof st);
-  CHECK(win_stats_step(&st, 1, 0, 101, 500, 100000, freq, p60, 1) == 0);
-  st.gap_owed = 1;  // idle gap after submitting 102
-  win_stats_on_present(&st, 1, 1, 103);  // new segment starts at 103
-  CHECK(win_stats_step(&st, 1, 0, 102, 503, 433000, freq, p60, 1) == 2);  // lagging 101->102 real drop NOT lost!
-  CHECK(win_stats_step(&st, 1, 0, 103, 508, 633000, freq, p60, 1) == 0);  // cross-gap 102->103 suppressed!
-  CHECK(win_stats_step(&st, 1, 0, 104, 510, 966000, freq, p60, 1) == 1);  // new segment 103->104 real drop counts!
-
-  // 4. Lagging jump sequence 97 -> 97 -> 99 -> 101 -> 102 with gap boundary 100.
-  memset(&st, 0, sizeof st);
-  st.gap_owed = 1;
-  win_stats_on_present(&st, 1, 1, 100);
-  CHECK(win_stats_step(&st, 1, 0, 97, 500, 100000, freq, p60, 1) == 0);
-  CHECK(win_stats_step(&st, 1, 0, 97, 500, 100000, freq, p60, 1) == 0);
-  CHECK(win_stats_step(&st, 1, 0, 99, 502, 300000, freq, p60, 1) == 0);
-  CHECK(win_stats_step(&st, 1, 0, 101, 508, 500000, freq, p60, 1) == 0);  // crosses 100 -> suppressed
-  CHECK(win_stats_step(&st, 1, 0, 102, 511, 833000, freq, p60, 1) == 2);  // post-gap 101->102 counts 2
-
-  // 5. 32-bit wrap-around through production win_stats_step: 0xFFFFFFFF -> 0 must NOT be dropped as invalid.
-  memset(&st, 0, sizeof st);
-  CHECK(win_stats_step(&st, 1, 0, 0xFFFFFFFFu, 0xFFFFFFFEu, 100000, freq, p60, 1) == 0);
-  CHECK(win_stats_step(&st, 1, 0, 0x00000000u, 0x00000001u, 300000, freq, p60, 1) == 2);
-
-  // 6. DISJOINT, OCCLUDED, GetLastPresentCount failure -> unknown_until sealing, and gap_starts overflow recovery.
-  memset(&st, 0, sizeof st);
-  CHECK(win_stats_step(&st, 1, 0, 50, 100, 100000, freq, p60, 1) == 0);
-  st.gap_owed = 1;
-  win_stats_on_present(&st, 1, 0, 0);  // GetLastPresentCount failed -> gap_unknown_open=1
-  // Next present seals unknown gap at pc=52: lagging 50->51 and 51->52 must be suppressed, then 52->53 counts!
-  win_stats_on_present(&st, 1, 1, 52);
-  CHECK(win_stats_step(&st, 1, 0, 51, 104, 300000, freq, p60, 1) == 0);
-  CHECK(win_stats_step(&st, 1, 0, 52, 108, 500000, freq, p60, 1) == 0);
-  CHECK(win_stats_step(&st, 1, 0, 53, 111, 800000, freq, p60, 1) == 2);
-  // OCCLUDED & DISJOINT reset history and open unknown gap.
-  win_stats_on_present(&st, 0, 0, 0);
-  CHECK(st.has_frame_stats == 0 && st.gap_unknown_open == 1);
-  win_stats_on_present(&st, 1, 1, 54);
-  CHECK(win_stats_step(&st, 1, 0, 54, 112, 900000, freq, p60, 1) == 0);
-  CHECK(win_stats_step(&st, 1, 1, 55, 116, 1100000, freq, p60, 1) == 0);  // DISJOINT
-  CHECK(st.has_frame_stats == 0 && st.gap_unknown_open == 1);
-
-  // 6b. 5 consecutive gap_owed calls overflow gap_starts (last pc=120): suppressed up to 120, then 120->121 recovers!
-  memset(&st, 0, sizeof st);
-  CHECK(win_stats_step(&st, 1, 0, 100, 200, 100000, freq, p60, 1) == 0);
-  UINT gap_pcs[5] = {104, 108, 112, 116, 120};
-  for (int i = 0; i < 5; i++) {
-    st.gap_owed = 1;
-    win_stats_on_present(&st, 1, 1, gap_pcs[i]);
-  }
-  CHECK(win_stats_step(&st, 1, 0, 120, 230, 300000, freq, p60, 1) == 0);  // crosses unknown_until=120 -> 0
-  CHECK(win_stats_step(&st, 1, 0, 121, 233, 600000, freq, p60, 1) == 2);  // post-overflow 120->121 recovers!
-
-  // 6c. DISJOINT recovery landing right on 32-bit wrap pc == 0: cold sample 0 is accepted and 0->1 counts drops!
-  memset(&st, 0, sizeof st);
-  CHECK(win_stats_step(&st, 1, 1, 0xFFFFFFFFu, 100, 100000, freq, p60, 1) == 0);  // DISJOINT
-  win_stats_on_present(&st, 1, 1, 0u);  // seals unknown_until == 0
-  CHECK(win_stats_step(&st, 1, 0, 0u, 105, 200000, freq, p60, 1) == 0);
-  CHECK(st.has_frame_stats == 1 && st.has_unknown_until == 0);
-  CHECK(win_stats_step(&st, 1, 0, 1u, 108, 500000, freq, p60, 1) == 2);
-
-  // 7. Dual-window interleaved reporting + secondary window close/reopen: mb_host_frames_dropped() stays monotonic.
-  present_dropped_total = 0;
+// Direct-draw Windows reports mb_host_frames_dropped() == 0 (matching Linux gles_render.h; real GPU duration is
+// tracked by D3D11 timestamp queries and missed paced frames by frame_late.h), while win_record_present_stats()
+// tracks per-window visible presentation status (S_OK vs DXGI_STATUS_OCCLUDED / failure).
+static void test_present_stats_logic(void) {
   render_win_fresh(&render_wins[0]);
   render_win_fresh(&render_wins[1]);
-  win_stats_on_present(&render_wins[0].drop_stats, 1, 1, 1);
-  win_stats_on_present(&render_wins[1].drop_stats, 1, 1, 1);
-  present_dropped_total += win_stats_step(&render_wins[0].drop_stats, 1, 0, 1, 10, 100000, freq, p60, 1);
-  present_dropped_total += win_stats_step(&render_wins[1].drop_stats, 1, 0, 1, 20, 100000, freq, p60, 1);
-  present_dropped_total += win_stats_step(&render_wins[0].drop_stats, 1, 0, 2, 12, 300000, freq, p60, 1);  // +1
-  present_dropped_total += win_stats_step(&render_wins[1].drop_stats, 1, 0, 2, 23, 300000, freq, p60, 1);  // +2
-  CHECK(mb_host_frames_dropped() == 3);
-  // Close & reopen window 1: total must NOT regress
-  render_win_fresh(&render_wins[1]);
-  CHECK(mb_host_frames_dropped() == 3);
-  present_dropped_total = 0;
+  RenderWin *saved = rw;
+  rw = &render_wins[0];
+  CHECK(win_record_present_stats(S_OK) == 1);
+  CHECK(mb_render_last_presented(0) == 1);
+  CHECK(win_record_present_stats(DXGI_STATUS_OCCLUDED) == 0);
+  CHECK(mb_render_last_presented(0) == 0);
+  CHECK(win_record_present_stats(E_FAIL) == 0);
+  CHECK(mb_render_last_presented(0) == 0);
+  rw = &render_wins[1];
+  CHECK(win_record_present_stats(S_OK) == 1);
+  CHECK(mb_render_last_presented(1) == 1);
+  CHECK(mb_render_last_presented(0) == 0);
+  CHECK(mb_host_frames_dropped() == 0);
+  rw = saved;
   render_win_fresh(&render_wins[0]);
   render_win_fresh(&render_wins[1]);
 }
@@ -1479,7 +1394,7 @@ static void test_atlas_flush_and_gpu_time(void) {
 
 int main(void) {
   CHECK(mb_host_frames_dropped() == 0);
-  test_dropped_step_logic();
+  test_present_stats_logic();
   test_frame_late_logic();
   mb_render_init_offscreen(128.0, 128.0, 1.0);
   CHECK(dev != NULL && ctx != NULL && rtv != NULL);
