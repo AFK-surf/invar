@@ -763,6 +763,13 @@ fn reusable(k : Double, a : Double, old_k : Double, old_a : Double, result : Dou
 }
 
 ///|
+/// Set during a `size_node` / `size_uncached` call whenever `node` or any descendant was
+/// narrowed by `come_across` (`come_k < 1.0`). Used so speculative unbounded (`!known(aw)`)
+/// measurements from `fit_flow` are never cached under `old_a = undef` where Yoga's
+/// `result <= a` check would falsely reuse the animated width under a tighter `aw`.
+let across_narrowed : mbt_compat::Ref[Bool] = mbt_compat::ref_new(false)
+
+///|
 /// The border-box width of `node` (its height in out_h). `kw`/`kh`: sizes already decided by the
 /// parent (NaN if not). `aw`/`ah`: the space available (NaN: unbounded).
 /// `cb_w`/`cb_h`: the containing block, for percentages. With `perform`,
@@ -801,12 +808,10 @@ fn size_node(node : Node, kw : Double, kh : Double, aw : Double, ah : Double, cb
     // which its content (percentages of it) may not have had then
     let mut any_w = false
     let mut any_h = false
-    let mut come_across_now = false
     if n > 0 {
       let kinds = node.style.dim_kinds
       any_w = !box_uses_cb_width(kinds)
       any_h = !box_uses_cb_height(kinds)
-      come_across_now = known(node.style.come_style.come_now) && node.style.come_style.come_across
     }
     let leaf = node.children.length() == 0 && !node.room
     let mut k = 0
@@ -814,13 +819,6 @@ fn size_node(node : Node, kw : Double, kh : Double, aw : Double, ah : Double, cb
       let c4 = c[k + 4]
       let c5 = c[k + 5]
       let same_cb = same(c4, cb_w) && same(c5, cb_h)
-      let w_ok = if come_across_now && !known(kw) && known(aw) && !same(c[k + 2], aw) {
-        n == 8 &&
-        known(node.style.come_style.come_whole) &&
-        reusable(kw, aw, c[k], c[k + 2], fmax(c[k + 6], node.style.come_style.come_whole))
-      } else {
-        reusable(kw, aw, c[k], c[k + 2], c[k + 6])
-      }
       if (
         same_cb ||
         (
@@ -829,7 +827,7 @@ fn size_node(node : Node, kw : Double, kh : Double, aw : Double, ah : Double, cb
           (leaf || (same(c[k], kw) && same(c[k + 1], kh)))
         )
       ) &&
-      w_ok &&
+      reusable(kw, aw, c[k], c[k + 2], c[k + 6]) &&
       reusable(kh, ah, c[k + 1], c[k + 3], c[k + 7]) {
         counters[1] = counters[1] + 1
         out_h.v = c[k + 7]
@@ -839,7 +837,11 @@ fn size_node(node : Node, kw : Double, kh : Double, aw : Double, ah : Double, cb
     }
   }
   counters[0] = counters[0] + 1
+  let prev_narrowed = across_narrowed.v
+  across_narrowed.v = false
   let w = size_uncached(node, kw, kh, aw, ah, cb_w, cb_h, perform)
+  let subtree_narrowed = across_narrowed.v
+  across_narrowed.v = if perform { prev_narrowed } else { prev_narrowed || subtree_narrowed }
   let h = out_h.v
   if perform {
     node.p_ok = true
@@ -857,6 +859,9 @@ fn size_node(node : Node, kw : Double, kh : Double, aw : Double, ah : Double, cb
       out_h.v = h
       return w
     }
+  } else if !known(aw) && subtree_narrowed {
+    out_h.v = h
+    return w
   }
   let mut n = node.cache_used
   if n >= 8 * 16 {
@@ -937,6 +942,9 @@ fn size_uncached(node : Node, kw : Double, kh : Double, aw : Double, ah : Double
       s.come_mut().come_now = now
       let wide = come_height(s, natural)
       if known(wide) {
+        if s.come_style.come_k < 1.0 {
+          across_narrowed.v = true
+        }
         size_uncached(node, natural, kh, aw, ah, cb_w, cb_h, perform) |> ignore
         return wide
       }
@@ -1826,6 +1834,9 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
           }
         }
         if cs.come_style.come_k < 1.0 {
+          if row {
+            across_narrowed.v = true
+          }
           { f[i + MIN_MAIN] = undef }
           { f[i + PB_MAIN] = 0.0 }
         }
@@ -2636,7 +2647,7 @@ fn fit_item_build(c : Node, cb_w : Double, cb_h : Double, parent_s : Style, inne
     let c_cb_w = if known(c_bs_clamped) { fmax(c_bs_clamped - b.pbw(), 0.0) } else { undef }
     let c_avail_main = if known(c_cb_w) {
       c_cb_w
-    } else if known(held_main) {
+    } else if c_fixed_main && known(held_main) {
       fmax(clamp_size(fmax(held_main - mar, 0.0), b.min_w, b.max_w) - b.pbw(), 0.0)
     } else {
       undef

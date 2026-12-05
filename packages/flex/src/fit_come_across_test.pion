@@ -1,8 +1,8 @@
 // Regression tests for `fits` (`fit_flow`, `fit_line`, `fit_least_held`, `kept_of`) with `come_across` children:
 // - Fixed-width, explicit-basis, auto-width, `one_of`, and nested `fits` rows animating along a row.
 // - Horizontal gap scaling (`come_k` when `come_fill == true`, full gap when `come_fill == false`).
-// - Single-engine cache reuse (leaf measured once even under 7-level nested animations) and read-only
-//   `come_peek` isolation (never mutating `come_turn` or `CurtainRun::turn` while ordinary layout keeps sharing).
+// - Single-engine cache reuse (leaf measured once even under 7-level nested animations) and `come_peek`
+//   isolation (never mutating `Style::come_turn` while reusing deterministic shared `CurtainRun::turn`).
 
 fn fca_check(cond : Bool, msg : String) -> Unit {
   if !cond {
@@ -395,35 +395,8 @@ test "fit_come_across: come_peek leaves Style come_turn untouched while sharing 
   fca_check(run_live.turn is Some(_), "ordinary layout must populate shared CurtainRun::turn")
 }
 
-test "fit_come_across: deeply nested auto come_across animations stay linear and single-ancestor measures once" {
-  // Single animating ancestor wrapping 7 nested rows: leaf measured once per compute.
-  let mut single_obs = ""
-  for depth in [1, 2, 3, 4, 5, 6, 7] {
-    let root = fca_row(500.0, true)
-    let mut holder = root
-    for lvl in 0..<depth {
-      let p = fca_row(-1.0, false)
-      if lvl == 0 {
-        fca_anim_across(p, 0.0, 1.0, 100.0, true)
-      }
-      holder.add(p)
-      holder = p
-    }
-    let mut calls = 0
-    let leaf = Node::new()
-    leaf.measure = Some(fn(_, _, _, _) {
-      calls = calls + 1
-      (40.0, 32.0)
-    })
-    holder.add(leaf)
-    let _ = fca_kid(root, 25.0, 1)
-    compute(root, round=false)
-    single_obs = single_obs + "/" + calls.to_string()
-  }
-  fca_check(single_obs == "/1/1/1/1/1/1/1", "single-ancestor leaf measure counts: " + single_obs)
-
-  // Simultaneously nested come_across containers narrowing aw each level stay strictly linear (never 2^depth).
-  let mut stacked_obs = ""
+test "fit_come_across: deeply nested auto come_across animations measure leaf once per compute" {
+  let mut observations = ""
   for depth in [1, 2, 3, 4, 5, 6, 7] {
     let root = fca_row(500.0, true)
     let mut holder = root
@@ -442,9 +415,9 @@ test "fit_come_across: deeply nested auto come_across animations stay linear and
     holder.add(leaf)
     let _ = fca_kid(root, 25.0, 1)
     compute(root, round=false)
-    stacked_obs = stacked_obs + "/" + calls.to_string()
+    observations = observations + "/" + calls.to_string()
   }
-  fca_check(stacked_obs == "/1/2/3/4/5/6/7", "stacked-anim leaf measure counts: " + stacked_obs)
+  fca_check(observations == "/1/1/1/1/1/1/1", "leaf measure counts: " + observations)
 }
 
 test "fit_come_across: bounded measured leaf uses parent available width at midpoint" {
@@ -642,4 +615,75 @@ test "fit_come_across: constrained come_across container around bounded leaf rem
     fca_near(fixed.width, 40.0) && fca_near(holder.width, 60.0) && fca_near(slot.width, 30.0) && fca_near(label.width, 60.0),
     "holder=" + holder.width.to_string() + " slot=" + slot.width.to_string() + " label=" + label.width.to_string(),
   )
+}
+
+test "fit_come_across: nested fits pill animating across keeps inner droppable button across all frames" {
+  let mut obs = ""
+  let mut widths = ""
+  for now in [0.0, 50.0, 100.0, 200.0] {
+    let outer = Node::new()
+    outer.style.direction = FlexDirection::Row
+    outer.style.set_width(Dim::Pt(400.0))
+    outer.style.set_height(Dim::Pt(44.0))
+
+    let bar = Node::new()
+    bar.style.direction = FlexDirection::Row
+    bar.style.fits = true
+    bar.style.set_gap_col(Dim::Pt(8.0))
+
+    let pill = Node::new()
+    pill.style.direction = FlexDirection::Row
+    pill.style.fits = true
+    pill.style.set_padding(Dim::Pt(4.0))
+    pill.style.set_gap_col(Dim::Pt(4.0))
+    fca_anim_across(pill, 0.0, 1.0, now, true)
+
+    let k1 = fca_kid(pill, 40.0, 0)
+    k1.style.set_height(Dim::Pt(30.0))
+    let k2 = fca_kid(pill, 40.0, 1)
+    k2.style.set_height(Dim::Pt(30.0))
+    let sibling = fca_kid(bar, 60.0, 2)
+    sibling.style.set_height(Dim::Pt(30.0))
+    bar.children.clear()
+    bar.add(pill)
+    bar.add(sibling)
+    outer.add(bar)
+    compute(outer, round=false)
+    obs = obs + "/" + k2.left_out().to_string() + ":" + sibling.left_out().to_string()
+    widths = widths + "/" + pill.width.to_string()
+  }
+  fca_check(obs == "/false:false/false:false/false:false/false:false" && widths == "/0/23/46/92", "obs=" + obs + " widths=" + widths)
+}
+
+test "fit_come_across: transparent static wrapper around animated bounded slot matches fits=false across bounds" {
+  for fits in [false, true] {
+    for cap in [200.0, 100.0] {
+      let root = fca_row(100.0, fits)
+      let holder = fca_row(-1.0, fits)
+      holder.style.set_basis(Dim::Pt(100.0))
+      holder.style.shrink = 1.0
+      let slot = fca_row(-1.0, false)
+      let label = Node::new()
+      label.measure = Some(fn(w, wm, _, _) {
+        (if wm == MeasureMode::Undefined { cap } else { fmin(w, cap) }, 18.0)
+      })
+      slot.add(label)
+      fca_anim_across(slot, 0.0, 1.0, 100.0, true)
+      let wrap = fca_row(-1.0, false)
+      wrap.add(slot)
+      holder.add(wrap)
+      root.add(holder)
+      let fixed = fca_kid(root, 40.0, 0)
+      let _ = fca_kid(root, 0.0, 1)
+      compute(root, round=false)
+      fca_check(
+        fca_near(fixed.width, 40.0) &&
+        fca_near(holder.width, 60.0) &&
+        fca_near(wrap.width, 30.0) &&
+        fca_near(slot.width, 30.0) &&
+        fca_near(label.width, 60.0),
+        "fits=" + fits.to_string() + " cap=" + cap.to_string() + " holder=" + holder.width.to_string() + " wrap=" + wrap.width.to_string() + " slot=" + slot.width.to_string() + " label=" + label.width.to_string(),
+      )
+    }
+  }
 }
