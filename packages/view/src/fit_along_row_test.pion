@@ -123,3 +123,68 @@ test "fits row View::show(along_row=true) with explicit basis and aspect stays a
     panic("maximum tail x=" + max_x.to_string() + " settled x=" + x.to_string())
   }
 }
+
+///|
+fn fit_along_shown_nested(shrinks : Bool) -> String {
+  let on = signals::signal(false)
+  let mut optional : Option[View] = Option::None
+  let mut nested_child : Option[View] = Option::None
+  let tree = Tree::new(fn(root) {
+    root.width(.Is(Some(100.0))).height(.Is(Some(32.0))).row(.Is(true)).fits(.Is(true)) |> ignore
+    root.show(along_row=true, fn() { on.get() }, fn(item) {
+      item.row(.Is(true)).fits(.Is(true)).basis(.Is(Some(if shrinks { 20.0 } else { 80.0 }))).shrink(.Is(if shrinks { 1.0 } else { 0.0 })) |> ignore
+      if !shrinks {
+        item.max_width(.Is(Some(30.0))) |> ignore
+      }
+      nested_child = Some(item.box(fn(c) {
+        c.width(.Is(Some(if shrinks { 72.0 } else { 12.0 }))).height(.Is(Some(24.0))).shrink(.Is(if shrinks { 1.0 } else { 0.0 })) |> ignore
+      }))
+    })
+    optional = Some(root.box(fn(c) {
+      c.width(.Is(Some(48.0))).height(.Is(Some(32.0))).shrink(.Is(0.0)).drops(.Is(1)) |> ignore
+    }))
+    root.box(fn(c) { c.width(.Is(Some(8.0))).height(.Is(Some(32.0))).shrink(.Is(0.0)) |> ignore }) |> ignore
+  })
+  let _ = tree.frame(100.0, 32.0, now=0.0)
+  let c = match optional {
+    Some(v) => v
+    Option::None => panic("missing optional")
+  }
+  tree.event(10.0, fn() { on.set(true) })
+  let mut smallest = 48.0
+  let mut prev = -1.0
+  let mut changes = ""
+  for step in 0..<81 {
+    let at = 10.0 + step.to_double() * 10.0
+    let _ = tree.frame(100.0, 32.0, now=at)
+    let w = c.placed_window_now().2
+    if w < smallest {
+      smallest = w
+    }
+    if w != prev {
+      changes = changes + " @" + at.to_string() + "=" + w.to_string()
+      prev = w
+    }
+  }
+  let inside = match nested_child {
+    Some(v) => v.placed_window_now().2
+    Option::None => -1.0
+  }
+  if smallest == 48.0 {
+    "steady"
+  } else {
+    changes + " child=" + inside.to_string()
+  }
+}
+
+///|
+test "fits row View::show(along_row=true) bounded and shrinkable nested rows keep optional sibling visible" {
+  let r1 = fit_along_shown_nested(false)
+  if r1 != "steady" {
+    panic("bounded nested: " + r1)
+  }
+  let r2 = fit_along_shown_nested(true)
+  if r2 != "steady" {
+    panic("shrinkable nested: " + r2)
+  }
+}

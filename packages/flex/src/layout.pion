@@ -2632,7 +2632,7 @@ fn fit_item_cross(parent_s : Style, cs : Style, cb : Box, inner_cross : Double) 
 fn fit_container_come(c : Node, inner_w : Double, min_w : Double, max_w : Double) -> (Double, Double) {
   let cs = c.style
   if !known(cs.come_style.come_now) || !cs.come_style.come_across {
-    return (inner_w, 1.0)
+    return (clamp_size(inner_w, min_w, max_w), 1.0)
   }
   let (tall, k) = come_peek(cs, inner_w)
   let narrowed = k < 1.0
@@ -2641,7 +2641,7 @@ fn fit_container_come(c : Node, inner_w : Double, min_w : Double, max_w : Double
     let lo = if narrowed { undef } else { min_w }
     (clamp_size(tall, lo, max_w), gap_k)
   } else {
-    (inner_w, gap_k)
+    (clamp_size(inner_w, min_w, max_w), gap_k)
   }
 }
 
@@ -2670,9 +2670,9 @@ fn fit_come_row_eval(c : Node, pb : Double, min_w : Double, max_w : Double, hyp_
 enum FitItem {
   FitLeaf(Double, Int, mbt_compat::Ref[Bool])
   FitComeLeaf(Double, Double, Int, mbt_compat::Ref[Bool])
-  FitOneOf(Double, Double, Double, Double, Double, Array[Node], Array[Double], Array[Int], mbt_compat::Ref[Int])
+  FitOneOf(Double, Double, Double, Double, Double, Bool, Array[Node], Array[Double], Array[Int], mbt_compat::Ref[Int])
   FitComeOneOf(Node, Double, Double, Double, Double, Double, Bool, Array[Node], Array[Double], Array[Int], mbt_compat::Ref[Int])
-  FitRow(Double, Double, Double, Double, Double, Double, Double, Int, Array[FitItem], Int, mbt_compat::Ref[Bool])
+  FitRow(Double, Double, Double, Double, Double, Double, Double, Bool, Int, Array[FitItem], Int, mbt_compat::Ref[Bool])
   FitComeRow(Node, Double, Double, Double, Double, Double, Double, Double, Int, Array[FitItem], Int, mbt_compat::Ref[Bool])
 }
 
@@ -2731,8 +2731,8 @@ fn fit_item_build(c : Node, cb_w : Double, cb_h : Double, parent_s : Style, inne
     return if self_come {
       .FitComeOneOf(c, b.pbw(), mar, min_w, b.max_w, bs, no_shrink_0, cands_node, cands_w, cands_drop, mbt_compat::ref_new(0))
     } else {
-      let fixed_bs = if known(bs) && no_shrink_0 { clamp_size(fmax(bs, b.pbw()), min_w, b.max_w) } else { undef }
-      .FitOneOf(b.pbw(), mar, min_w, b.max_w, fixed_bs, cands_node, cands_w, cands_drop, mbt_compat::ref_new(0))
+      let bs_clamped = if known(bs) { clamp_size(fmax(bs, b.pbw()), min_w, b.max_w) } else { undef }
+      .FitOneOf(b.pbw(), mar, min_w, b.max_w, bs_clamped, no_shrink_0, cands_node, cands_w, cands_drop, mbt_compat::ref_new(0))
     }
   }
   if cs.fits && !cs.one_of && is_row(cs.direction) && !known(b.w) {
@@ -2780,12 +2780,12 @@ fn fit_item_build(c : Node, cb_w : Double, cb_h : Double, parent_s : Style, inne
     return if self_come {
       .FitComeRow(c, b.pbw(), mar, gap, min_w, b.max_w, hyp_cap, bs, more_idx, kids, cs.drop, mbt_compat::ref_new(true))
     } else {
-      let fixed_bs = if c_fixed_main && known(bs) {
+      let bs_clamped = if known(bs) {
         clamp_size(fmax(bs, b.pbw()), min_w, b.max_w)
       } else {
         undef
       }
-      .FitRow(b.pbw(), mar, gap, min_w, b.max_w, hyp_cap, fixed_bs, more_idx, kids, cs.drop, mbt_compat::ref_new(true))
+      .FitRow(b.pbw(), mar, gap, min_w, b.max_w, hyp_cap, bs_clamped, c_fixed_main, more_idx, kids, cs.drop, mbt_compat::ref_new(true))
     }
   }
   let least = if known(b.min_w) { b.min_w } else { 0.0 }
@@ -2889,9 +2889,9 @@ fn fit_item_active(item : FitItem) -> Bool {
   match item {
     .FitLeaf(_, _, active) => active.v
     .FitComeLeaf(_, _, _, active) => active.v
-    .FitOneOf(_, _, _, _, _, _, cands_w, _, idx) => idx.v < cands_w.length()
+    .FitOneOf(_, _, _, _, _, _, _, cands_w, _, idx) => idx.v < cands_w.length()
     .FitComeOneOf(_, _, _, _, _, _, _, _, cands_w, _, idx) => idx.v < cands_w.length()
-    .FitRow(_, _, _, _, _, _, _, _, _, _, active) => active.v
+    .FitRow(_, _, _, _, _, _, _, _, _, _, _, active) => active.v
     .FitComeRow(_, _, _, _, _, _, _, _, _, _, _, active) => active.v
   }
 }
@@ -2901,8 +2901,8 @@ fn fit_item_changed(item : FitItem) -> Bool {
   match item {
     .FitLeaf(_, drop, active) => drop != -1 && !active.v
     .FitComeLeaf(_, _, drop, active) => drop != -1 && !active.v
-    .FitOneOf(_, _, _, _, _, _, _, _, idx) | .FitComeOneOf(_, _, _, _, _, _, _, _, _, _, idx) => idx.v > 0
-    .FitRow(_, _, _, _, _, _, _, more_idx, kids, _, active) | .FitComeRow(_, _, _, _, _, _, _, _, more_idx, kids, _, active) => {
+    .FitOneOf(_, _, _, _, _, _, _, _, _, idx) | .FitComeOneOf(_, _, _, _, _, _, _, _, _, _, idx) => idx.v > 0
+    .FitRow(_, _, _, _, _, _, _, _, more_idx, kids, _, active) | .FitComeRow(_, _, _, _, _, _, _, _, more_idx, kids, _, active) => {
       if !active.v {
         return true
       }
@@ -3008,11 +3008,16 @@ fn fit_item_inner_width(item : FitItem) -> Double {
   match item {
     .FitLeaf(need, _, active) => if active.v { need } else { 0.0 }
     .FitComeLeaf(need, _, _, active) => if active.v { need } else { 0.0 }
-    .FitOneOf(pb, _, min_w, max_w, fixed_bs, cands_node, cands_w, _, idx) =>
+    .FitOneOf(pb, _, min_w, max_w, bs_clamped, no_shrink_0, cands_node, cands_w, _, idx) =>
     if idx.v >= cands_w.length() {
       0.0
-    } else if idx.v == 0 && known(fixed_bs) {
-      fixed_bs
+    } else if idx.v == 0 && known(bs_clamped) {
+      if no_shrink_0 {
+        bs_clamped
+      } else {
+        let cand_w = clamp_size(pb + fit_one_of_cand_w(cands_node, cands_w, 0), min_w, max_w)
+        fmin(cand_w, bs_clamped)
+      }
     } else {
       clamp_size(pb + fit_one_of_cand_w(cands_node, cands_w, idx.v), min_w, max_w)
     }
@@ -3022,12 +3027,16 @@ fn fit_item_inner_width(item : FitItem) -> Double {
     } else {
       clamp_size(pb + fit_one_of_cand_w(cands_node, cands_w, idx.v), min_w, max_w)
     }
-    .FitRow(pb, _, gap, min_w, max_w, hyp_cap, fixed_bs, more_idx, kids, _, active) => {
+    .FitRow(pb, _, gap, min_w, max_w, hyp_cap, bs_clamped, fixed_main, more_idx, kids, _, active) => {
       if !active.v {
         return 0.0
       }
-      let clamped = if known(fixed_bs) && !fit_item_changed(item) {
-        fixed_bs
+      let clamped = if known(bs_clamped) && !fit_item_changed(item) {
+        if fixed_main {
+          bs_clamped
+        } else {
+          fmin(fit_row_kids_width(pb, gap, min_w, max_w, more_idx, kids), bs_clamped)
+        }
       } else {
         fit_row_kids_width(pb, gap, min_w, max_w, more_idx, kids)
       }
@@ -3072,7 +3081,7 @@ fn fit_item_outer_and_gap(item : FitItem) -> (Double, Double) {
   match item {
     .FitLeaf(need, _, active) => if active.v { (need, 1.0) } else { (0.0, 1.0) }
     .FitComeLeaf(need, gap_k, _, active) => if active.v { (need, gap_k) } else { (0.0, 1.0) }
-    .FitOneOf(_, mar, _, _, _, _, cands_w, _, idx) =>
+    .FitOneOf(_, mar, _, _, _, _, _, cands_w, _, idx) =>
     if idx.v < cands_w.length() {
       (fit_item_inner_width(item) + mar, 1.0)
     } else {
@@ -3085,7 +3094,7 @@ fn fit_item_outer_and_gap(item : FitItem) -> (Double, Double) {
     } else {
       (0.0, 1.0)
     }
-    .FitRow(_, mar, _, _, _, _, _, _, _, _, active) =>
+    .FitRow(_, mar, _, _, _, _, _, _, _, _, _, active) =>
     if active.v {
       (fit_item_inner_width(item) + mar, 1.0)
     } else {
@@ -3114,7 +3123,7 @@ fn fit_find_best(items : Array[FitItem], skip : Int, best_drop : mbt_compat::Ref
         best_drop.v = drop
         best_act.v = Some(fn() { active.v = false })
       }
-      .FitOneOf(_, _, _, _, _, _, cands_w, cands_drop, idx) | .FitComeOneOf(_, _, _, _, _, _, _, _, cands_w, cands_drop, idx) =>
+      .FitOneOf(_, _, _, _, _, _, _, cands_w, cands_drop, idx) | .FitComeOneOf(_, _, _, _, _, _, _, _, cands_w, cands_drop, idx) =>
       if idx.v < cands_w.length() {
         let drop = cands_drop[idx.v]
         if drop > 0 && (best_act.v is Option::None || drop <= best_drop.v) {
@@ -3122,7 +3131,7 @@ fn fit_find_best(items : Array[FitItem], skip : Int, best_drop : mbt_compat::Ref
           best_act.v = Some(fn() { idx.v = idx.v + 1 })
         }
       }
-      .FitRow(_, _, _, _, _, _, _, more_idx, kids, drop, active) | .FitComeRow(_, _, _, _, _, _, _, _, more_idx, kids, drop, active) =>
+      .FitRow(_, _, _, _, _, _, _, _, more_idx, kids, drop, active) | .FitComeRow(_, _, _, _, _, _, _, _, more_idx, kids, drop, active) =>
       if active.v {
         fit_find_best(kids, more_idx, best_drop, best_act)
         if drop > 0 && (best_act.v is Option::None || drop <= best_drop.v) {
@@ -3280,7 +3289,7 @@ fn fit_flow_inner(flow : Array[Node], room : Double, gap : Double, cb_w : Double
     }
     kept.push(c)
     match item {
-      .FitOneOf(_, _, _, _, _, _, _, cands_drop, idx) | .FitComeOneOf(_, _, _, _, _, _, _, _, _, cands_drop, idx) =>
+      .FitOneOf(_, _, _, _, _, _, _, _, cands_drop, idx) | .FitComeOneOf(_, _, _, _, _, _, _, _, _, cands_drop, idx) =>
       if idx.v > 0 {
         fit_fixed.push(fit_item_inner_width(item))
         fit_no_shrink.push(cands_drop[idx.v] > 0)
@@ -3288,7 +3297,7 @@ fn fit_flow_inner(flow : Array[Node], room : Double, gap : Double, cb_w : Double
         fit_fixed.push(undef)
         fit_no_shrink.push(cands_drop[0] > 0)
       }
-      .FitRow(_, _, _, _, _, _, _, _, _, _, _) | .FitComeRow(_, _, _, _, _, _, _, _, _, _, _, _) =>
+      .FitRow(_, _, _, _, _, _, _, _, _, _, _, _) | .FitComeRow(_, _, _, _, _, _, _, _, _, _, _, _) =>
       if fit_item_changed(item) {
         fit_fixed.push(fit_item_inner_width(item))
         fit_no_shrink.push(fits)

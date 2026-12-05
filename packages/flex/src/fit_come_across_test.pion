@@ -1174,3 +1174,104 @@ test "fit_come_across: explicit basis and min_held keep finished entry identical
   }
   fca_check(bad == 0, "matrix mismatches=" + bad.to_string() + obs)
 }
+
+///|
+fn fca_r9_end_states(mode : Int, one_of : Bool) -> (String, String) {
+  let root = fca_row(100.0, true)
+  let item = fca_row(-1.0, true)
+  item.style.one_of = one_of
+  item.style.shrink = if mode == 2 { 1.0 } else { 0.0 }
+  item.style.set_basis(Dim::Pt(if mode == 0 { 80.0 } else { 20.0 }))
+  if mode == 0 {
+    item.style.set_max_width(Dim::Pt(30.0))
+  }
+  if mode == 1 {
+    item.style.set_min_width(Dim::Pt(70.0))
+  }
+  let child = fca_kid(item, if mode == 2 { 72.0 } else { 12.0 }, if one_of { 2 } else { 0 })
+  if mode == 2 {
+    child.style.shrink = 1.0
+  }
+  if one_of {
+    let _ = fca_kid(item, 8.0, 0)
+  }
+  root.add(item)
+  let optional = fca_kid(root, 48.0, 1)
+  let tail = fca_kid(root, 8.0, 0)
+  let snapshot = fn() -> String {
+    item.width.to_string() + "/" + child.width.to_string() + "/" + optional.width.to_string() + "/" + tail.left.to_string()
+  }
+  fca_anim_across(item, 0.0, 1.0, 200.0, true)
+  compute(root, round=false, reuse=true)
+  let before = snapshot()
+  item.style.come_mut().come_now = undef
+  item.dirty = true
+  root.dirty = true
+  compute(root, round=false, reuse=true)
+  (before, snapshot())
+}
+
+///|
+fn fca_r9_nested_sample(kind : Int, bound : Int, basis : Double, shrink : Double, rank : Int, phase : Double) -> String {
+  let root = fca_row(100.0, true)
+  let item = fca_row(-1.0, true)
+  item.style.shrink = shrink
+  item.style.one_of = kind == 1
+  item.style.drop = rank
+  if basis >= 0.0 {
+    item.style.set_basis(Dim::Pt(basis))
+  }
+  if bound == 1 {
+    item.style.set_max_width(Dim::Pt(30.0))
+  }
+  if bound == 2 {
+    item.style.set_min_width(Dim::Pt(70.0))
+  }
+  if bound == 3 {
+    item.style.set_min_held(true)
+  }
+  let inner = fca_kid(item, if kind == 2 { 72.0 } else { 12.0 }, if kind == 1 { 2 } else { 0 })
+  if kind == 1 {
+    let _ = fca_kid(item, 8.0, 0)
+  }
+  root.add(item)
+  let optional = fca_kid(root, 48.0, 1)
+  let tail = fca_kid(root, 8.0, 0)
+  if known(phase) {
+    fca_anim_across(item, 0.0, 1.0, phase, true)
+  }
+  compute(root, round=false, reuse=true)
+  item.left_out().to_string() + "/" + item.width.to_string() + "/" + inner.width.to_string() + "/" + optional.left_out().to_string() + "/" + tail.left.to_string()
+}
+
+///|
+test "fit_come_across: bounded and shrinking nested fits/one_of rows match rest across 144 combinations" {
+  for one_of in [false, true] {
+    for mode in [0, 1] {
+      let (end, rest) = fca_r9_end_states(mode, one_of)
+      fca_check(end == rest, "one_of=" + one_of.to_string() + " mode=" + mode.to_string() + " end=" + end + " rest=" + rest)
+    }
+  }
+  let (end2, rest2) = fca_r9_end_states(2, false)
+  fca_check(end2 == rest2 && end2 == "20/20/48/68", "shrinking nested: end=" + end2 + " rest=" + rest2)
+
+  let mut diff = 0
+  let mut obs = ""
+  for kind in [0, 1, 2] {
+    for bound in [0, 1, 2, 3] {
+      for bs in [-1.0, 20.0, 80.0] {
+        for shrink in [0.0, 1.0] {
+          for rank in [0, 2] {
+            let a = fca_r9_nested_sample(kind, bound, bs, shrink, rank, 200.0)
+            let b = fca_r9_nested_sample(kind, bound, bs, shrink, rank, undef)
+            if a != b {
+              diff = diff + 1
+              obs = obs + "\n" + kind.to_string() + "/" + bound.to_string() + "/" + bs.to_string() + "/" + shrink.to_string() + "/" + rank.to_string() + ": " + a + " -> " + b
+            }
+          }
+        }
+      }
+    }
+  }
+  fca_check(diff == 0, "nested fits matrix mismatches=" + diff.to_string() + obs)
+}
