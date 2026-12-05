@@ -9,7 +9,7 @@ permissions:
   contents: read
 
 env:
-  PION_SHA: 9c462fc7b4923317873b1057c3ccc003c6fc78a5
+  PION_SHA: 7b820308589b810d848eb57456d70fc6458b5e9e
 
 jobs:
   macos-arm64:
@@ -235,6 +235,7 @@ jobs:
           echo "PION_RT_LIB=$RT_LIB" >> "$GITHUB_ENV"
           echo "PION_CACHE_DIR=${{ runner.temp }}/pion-cas" >> "$GITHUB_ENV"
           echo "PION_CACHE_MAX_MB=1024" >> "$GITHUB_ENV"
+          echo "PION_STRICT_STUB=1" >> "$GITHUB_ENV"
           echo "CI_JSON_DIR=${{ runner.temp }}/ci-json" >> "$GITHUB_ENV"
           if [ -n "$WASM_RT" ]; then
             echo "PION_WASM_RT=$WASM_RT" >> "$GITHUB_ENV"
@@ -934,6 +935,7 @@ jobs:
           echo "PION_RT_LIB=$RT_LIB" >> "$GITHUB_ENV"
           echo "PION_CACHE_DIR=${{ runner.temp }}/pion-cas" >> "$GITHUB_ENV"
           echo "PION_CACHE_MAX_MB=1024" >> "$GITHUB_ENV"
+          echo "PION_STRICT_STUB=1" >> "$GITHUB_ENV"
           echo "CI_JSON_DIR=${{ runner.temp }}/ci-json" >> "$GITHUB_ENV"
           if [ -n "$WASM_RT" ]; then
             echo "PION_WASM_RT=$WASM_RT" >> "$GITHUB_ENV"
