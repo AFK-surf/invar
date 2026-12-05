@@ -37,8 +37,52 @@ final class A11y extends AccessibilityNodeProvider {
         String role = "", flags = "", label = "", value = "", description = "", actions = "";
         float x, y, w, h;
         boolean range;
-        float low, at, high;
+        double low, at, high;
+        int controls, activeDescendant;
         final List<Integer> kids = new ArrayList<>();
+    }
+
+    /**
+     * Converts a 64-bit double accessibility range into a finite, distinguishable float triple `{min, current, max}`
+     * for Android `AccessibilityNodeInfo.RangeInfo`. Chooses raw vs normalized `[0f, 1f]` representation purely from
+     * the `[lo, hi]` interval (never flipping units as `at` moves across the range).
+     */
+    static float[] normalizedRange(double lo, double at, double hi) {
+        if (!Double.isFinite(lo) || !Double.isFinite(hi)) {
+            return new float[] { 0.0f, 0.0f, 1.0f };
+        }
+        double clampedLo = Math.min(lo, hi);
+        double clampedHi = Math.max(lo, hi);
+        double clampedAt = Double.isNaN(at) ? clampedLo : Math.max(clampedLo, Math.min(clampedHi, at));
+        float fLo = (float) clampedLo;
+        float fHi = (float) clampedHi;
+        double span = clampedHi - clampedLo;
+        boolean rawOk = Float.isFinite(fLo) && Float.isFinite(fHi);
+        if (rawOk && clampedHi > clampedLo) {
+            float maxAbs = Math.max(Math.abs(fLo), Math.abs(fHi));
+            if (fHi <= fLo || !Double.isFinite(span) || span <= 0.0 || Math.ulp(maxAbs) >= span / 1000.0) {
+                rawOk = false;
+            }
+        }
+        if (rawOk) {
+            float fAt = (float) clampedAt;
+            if (fAt < fLo) fAt = fLo;
+            if (fAt > fHi) fAt = fHi;
+            return new float[] { fLo, fAt, fHi };
+        }
+        double ratio;
+        if (clampedHi <= clampedLo) {
+            ratio = 0.0;
+        } else if (Double.isInfinite(span)) {
+            double halfSpan = clampedHi * 0.5 - clampedLo * 0.5;
+            ratio = halfSpan > 0.0 && Double.isFinite(halfSpan)
+                    ? (clampedAt * 0.5 - clampedLo * 0.5) / halfSpan
+                    : 0.0;
+        } else {
+            ratio = (clampedAt - clampedLo) / span;
+        }
+        double r = Double.isNaN(ratio) ? 0.0 : Math.max(0.0, Math.min(1.0, ratio));
+        return new float[] { 0.0f, (float) r, 1.0f };
     }
 
     private final MBView view;
@@ -182,13 +226,15 @@ final class A11y extends AccessibilityNodeProvider {
                 n.description = unescape(f[10]);
                 if (!f[12].isEmpty()) {
                     n.range = true;
-                    n.low = Float.parseFloat(f[11]);
-                    n.at = Float.parseFloat(f[12]);
-                    n.high = Float.parseFloat(f[13]);
+                    n.low = Double.parseDouble(f[11]);
+                    n.at = Double.parseDouble(f[12]);
+                    n.high = Double.parseDouble(f[13]);
                 }
                 n.actions = f[14];
                 n.widget = Integer.parseInt(f[15]);
                 if (!f[16].isEmpty()) for (String k : f[16].split(",")) n.kids.add(Integer.parseInt(k));
+                if (f.length > 17 && !f[17].isEmpty()) n.controls = Integer.parseInt(f[17]);
+                if (f.length > 18 && !f[18].isEmpty()) n.activeDescendant = Integer.parseInt(f[18]);
                 Node was = nodes.get(n.id);
                 if (was != null) {
                     n.parent = was.parent;
@@ -295,7 +341,7 @@ final class A11y extends AccessibilityNodeProvider {
     }
 
     /** Android's widget class for a role, what TalkBack names it by ("button", "checkbox", …). */
-    private static String classOf(String role) {
+    private static String classOf(String role, String actions) {
         switch (role) {
             case "Button":
             case "Tab":
@@ -313,13 +359,14 @@ final class A11y extends AccessibilityNodeProvider {
             case "Slider":
                 return "android.widget.SeekBar";
             case "ProgressBar":
+            case "Meter":
                 return "android.widget.ProgressBar";
             case "Image":
                 return "android.widget.ImageView";
             case "TextField":
                 return "android.widget.EditText";
             case "Combobox":
-                return "android.widget.Spinner";
+                return has(actions, 't') ? "android.widget.EditText" : "android.widget.Spinner";
             case "ScrollArea":
                 return "android.widget.ScrollView";
             case "TabList":
@@ -349,6 +396,15 @@ final class A11y extends AccessibilityNodeProvider {
                 at[0] + Math.round((p[0] + n.w) * d), at[1] + Math.round((p[1] + n.h) * d));
     }
 
+    private int effectiveFocusId() {
+        if (inputFocus == 0) return 0;
+        Node foc = nodes.get(inputFocus);
+        if (foc != null && foc.activeDescendant > 0 && nodes.containsKey(foc.activeDescendant)) {
+            return foc.activeDescendant;
+        }
+        return inputFocus;
+    }
+
     @Override
     public AccessibilityNodeInfo createAccessibilityNodeInfo(int id) {
         if (id == HOST_VIEW_ID) {
@@ -361,7 +417,7 @@ final class A11y extends AccessibilityNodeProvider {
         if (n == null) return null;
         AccessibilityNodeInfo info = AccessibilityNodeInfo.obtain(view, id);
         info.setPackageName(view.getContext().getPackageName());
-        info.setClassName(classOf(n.role));
+        info.setClassName(classOf(n.role, n.actions));
         int holder = shownHolder(n);
         if (holder != 0) info.setParent(view, holder);
         else info.setParent(view);
@@ -372,7 +428,8 @@ final class A11y extends AccessibilityNodeProvider {
         info.setVisibleToUser(view.getGlobalVisibleRect(shown) && Rect.intersects(shown, r));
         boolean words = n.role.equals("Text") || n.role.equals("Heading") || n.role.equals("Link")
                 || n.role.equals("Status") || n.role.equals("Alert") || n.role.equals("Timer");
-        if (n.role.equals("TextField")) {
+        boolean editable = n.role.equals("TextField") || has(n.actions, 't');
+        if (editable) {
             info.setText(n.value);
             info.setHintText(n.label);
             info.setEditable(true);
@@ -385,17 +442,32 @@ final class A11y extends AccessibilityNodeProvider {
         if ((n.role.equals("Heading") || n.role.equals("ColumnHeader")) && Build.VERSION.SDK_INT >= 28) info.setHeading(true);
         if (n.role.equals("Alert")) info.setLiveRegion(View.ACCESSIBILITY_LIVE_REGION_ASSERTIVE);
         else if (n.role.equals("Status")) info.setLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
-        if (!n.value.isEmpty() && !n.role.equals("TextField") && Build.VERSION.SDK_INT >= 30) info.setStateDescription(n.value);
+        if (Build.VERSION.SDK_INT >= 30) {
+            String stateDesc = (!editable && !n.value.isEmpty()) ? n.value : "";
+            if (n.activeDescendant > 0) {
+                Node ad = nodes.get(n.activeDescendant);
+                if (ad != null && !ad.label.isEmpty()) {
+                    stateDesc = stateDesc.isEmpty() ? ad.label
+                            : (stateDesc.equals(ad.label) ? stateDesc : stateDesc + ", " + ad.label);
+                }
+            }
+            if (!stateDesc.isEmpty()) info.setStateDescription(stateDesc);
+        }
         if (!n.description.isEmpty() && Build.VERSION.SDK_INT >= 30) info.setTooltipText(n.description);
         info.setCheckable(has(n.flags, 'c'));
         info.setChecked(has(n.flags, 'C'));
         info.setSelected(has(n.flags, 's'));
         info.setEnabled(!has(n.flags, 'd'));
-        info.setFocused(inputFocus == id);
-        if (n.range) info.setRangeInfo(AccessibilityNodeInfo.RangeInfo.obtain(AccessibilityNodeInfo.RangeInfo.RANGE_TYPE_FLOAT, n.low, n.high, n.at));
+        int effFocus = effectiveFocusId();
+        info.setFocused(effFocus != 0 && effFocus == id);
+        if (n.range) {
+            float[] rangeVals = normalizedRange(n.low, n.at, n.high);
+            info.setRangeInfo(AccessibilityNodeInfo.RangeInfo.obtain(
+                    AccessibilityNodeInfo.RangeInfo.RANGE_TYPE_FLOAT, rangeVals[0], rangeVals[2], rangeVals[1]));
+        }
         boolean click = has(n.actions, 'a');
         info.setClickable(click);
-        if (click || has(n.actions, 'f') || n.role.equals("TextField")) info.setFocusable(true);
+        if (click || has(n.actions, 'f') || editable) info.setFocusable(true);
         if (click) info.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_CLICK);
         if (has(n.actions, 'i')) info.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_FORWARD);
         if (has(n.actions, 'd')) info.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_BACKWARD);
@@ -416,6 +488,10 @@ final class A11y extends AccessibilityNodeProvider {
     @Override
     public AccessibilityNodeInfo findFocus(int focus) {
         if (focus == AccessibilityNodeInfo.FOCUS_ACCESSIBILITY && focused != HOST_VIEW_ID) return createAccessibilityNodeInfo(focused);
+        if (focus == AccessibilityNodeInfo.FOCUS_INPUT) {
+            int effFocus = effectiveFocusId();
+            if (effFocus != 0) return createAccessibilityNodeInfo(effFocus);
+        }
         return null;
     }
 
@@ -480,7 +556,7 @@ final class A11y extends AccessibilityNodeProvider {
         e.setPackageName(view.getContext().getPackageName());
         e.setSource(view, id);
         if (n != null) {
-            e.setClassName(classOf(n.role));
+            e.setClassName(classOf(n.role, n.actions));
             if (!n.label.isEmpty()) e.getText().add(n.label);
         }
         ViewParent parent = view.getParent();

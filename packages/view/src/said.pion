@@ -52,6 +52,7 @@ pub enum Role {
   ListItem
   Alert
   Timer
+  Meter
 }
 pub fn Role::__mbt_debug_repr(self : Role) -> mbt_compat::MbtDebugRepr {
   match self {
@@ -97,6 +98,7 @@ pub fn Role::__mbt_debug_repr(self : Role) -> mbt_compat::MbtDebugRepr {
     Role::ListItem => mbt_compat::mbt_debug_enum("ListItem", [])
     Role::Alert => mbt_compat::mbt_debug_enum("Alert", [])
     Role::Timer => mbt_compat::mbt_debug_enum("Timer", [])
+    Role::Meter => mbt_compat::mbt_debug_enum("Meter", [])
   }
 }
 
@@ -148,6 +150,7 @@ pub fn Role::to_string(self : Role) -> String {
       Role::ListItem => "ListItem"
       Role::Alert => "Alert"
       Role::Timer => "Timer"
+      Role::Meter => "Meter"
     })
   }
   __mbt_show_run()
@@ -156,9 +159,9 @@ pub fn Role::to_string(self : Role) -> String {
 
 ///|
 /// Whether one of this role that says no label of its own is called by what it holds (Tree::words_within): all but
-/// structural containers (`Table`, `List`), which are named by their author alone (ARIA name-from-author).
+/// author-named roles (`Table`, `List`, `Meter`), which are named by their author alone (ARIA name-from-author).
 pub fn Role::named_by_held(self : Role) -> Bool {
-  self != Role::Table && self != Role::List
+  self != Role::Table && self != Role::List && self != Role::Meter
 }
 
 ///|
@@ -239,20 +242,121 @@ pub struct Said {
   pub selected : Option[Bool]
   pub pressed : Option[Bool]
   pub actions : Array[Action]
+  pub controls : Option[NodeId]
+  pub active_descendant : Option[NodeId]
 }
 pub fn Said::__mbt_debug_repr(self : Said) -> mbt_compat::MbtDebugRepr {
-  mbt_compat::mbt_debug_struct("Said", [("role", ((self.role).__mbt_debug_repr())), ("label", mbt_compat::mbt_debug_string(self.label)), ("description", mbt_compat::mbt_debug_string(self.description)), ("value", mbt_compat::mbt_debug_string(self.value)), ("range", match (self.range) { Some(__mbt_dr_o_0) => mbt_compat::mbt_debug_some({ let __mbt_dr_t_1 = __mbt_dr_o_0; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_double(__mbt_dr_t_1.0), mbt_compat::mbt_debug_double(__mbt_dr_t_1.1), mbt_compat::mbt_debug_double(__mbt_dr_t_1.2)]) }), None => mbt_compat::mbt_debug_none() }), ("check", match (self.check) { Some(__mbt_dr_o_0) => mbt_compat::mbt_debug_some(((__mbt_dr_o_0).__mbt_debug_repr())), None => mbt_compat::mbt_debug_none() }), ("expanded", match (self.expanded) { Some(__mbt_dr_o_0) => mbt_compat::mbt_debug_some(mbt_compat::mbt_debug_bool(__mbt_dr_o_0)), None => mbt_compat::mbt_debug_none() }), ("selected", match (self.selected) { Some(__mbt_dr_o_0) => mbt_compat::mbt_debug_some(mbt_compat::mbt_debug_bool(__mbt_dr_o_0)), None => mbt_compat::mbt_debug_none() }), ("pressed", match (self.pressed) { Some(__mbt_dr_o_0) => mbt_compat::mbt_debug_some(mbt_compat::mbt_debug_bool(__mbt_dr_o_0)), None => mbt_compat::mbt_debug_none() }), ("actions", { let __mbt_dr_a_0 = self.actions; let __mbt_dr_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dr_i_0 = 0; while __mbt_dr_i_0 < __mbt_dr_a_0.length() { __mbt_dr_r_0.push(((__mbt_dr_a_0[__mbt_dr_i_0]).__mbt_debug_repr())); __mbt_dr_i_0 = __mbt_dr_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dr_r_0) })])
+  mbt_compat::mbt_debug_struct("Said", [("role", ((self.role).__mbt_debug_repr())), ("label", mbt_compat::mbt_debug_string(self.label)), ("description", mbt_compat::mbt_debug_string(self.description)), ("value", mbt_compat::mbt_debug_string(self.value)), ("range", match (self.range) { Some(__mbt_dr_o_0) => mbt_compat::mbt_debug_some({ let __mbt_dr_t_1 = __mbt_dr_o_0; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_double(__mbt_dr_t_1.0), mbt_compat::mbt_debug_double(__mbt_dr_t_1.1), mbt_compat::mbt_debug_double(__mbt_dr_t_1.2)]) }), None => mbt_compat::mbt_debug_none() }), ("check", match (self.check) { Some(__mbt_dr_o_0) => mbt_compat::mbt_debug_some(((__mbt_dr_o_0).__mbt_debug_repr())), None => mbt_compat::mbt_debug_none() }), ("expanded", match (self.expanded) { Some(__mbt_dr_o_0) => mbt_compat::mbt_debug_some(mbt_compat::mbt_debug_bool(__mbt_dr_o_0)), None => mbt_compat::mbt_debug_none() }), ("selected", match (self.selected) { Some(__mbt_dr_o_0) => mbt_compat::mbt_debug_some(mbt_compat::mbt_debug_bool(__mbt_dr_o_0)), None => mbt_compat::mbt_debug_none() }), ("pressed", match (self.pressed) { Some(__mbt_dr_o_0) => mbt_compat::mbt_debug_some(mbt_compat::mbt_debug_bool(__mbt_dr_o_0)), None => mbt_compat::mbt_debug_none() }), ("actions", { let __mbt_dr_a_0 = self.actions; let __mbt_dr_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dr_i_0 = 0; while __mbt_dr_i_0 < __mbt_dr_a_0.length() { __mbt_dr_r_0.push(((__mbt_dr_a_0[__mbt_dr_i_0]).__mbt_debug_repr())); __mbt_dr_i_0 = __mbt_dr_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dr_r_0) }), ("controls", match (self.controls) { Some(__mbt_dr_o_0) => mbt_compat::mbt_debug_some(((__mbt_dr_o_0).__mbt_debug_repr())), None => mbt_compat::mbt_debug_none() }), ("active_descendant", match (self.active_descendant) { Some(__mbt_dr_o_0) => mbt_compat::mbt_debug_some(((__mbt_dr_o_0).__mbt_debug_repr())), None => mbt_compat::mbt_debug_none() })])
 }
 
 ///|
 /// A node of `role`, what else it says as given.
-pub fn said(role : Role, label? : String, description? : String, value? : String, range? : (Double, Double, Double), check? : Check, expanded? : Bool, selected? : Bool, pressed? : Bool, actions? : Array[Action]) -> Said {
+pub fn said(role : Role, label? : String, description? : String, value? : String, range? : (Double, Double, Double), check? : Check, expanded? : Bool, selected? : Bool, pressed? : Bool, actions? : Array[Action], controls? : NodeId, active_descendant? : NodeId) -> Said {
   let label = match label { Some(__mbt_v) => __mbt_v, None => "" }
   let description = match description { Some(__mbt_v) => __mbt_v, None => "" }
   let value = match value { Some(__mbt_v) => __mbt_v, None => "" }
   let actions = match actions { Some(__mbt_v) => __mbt_v, None => [] }
 
-  Said::{ role: role, label: label, description: description, value: value, range: range, check: check, expanded: expanded, selected: selected, pressed: pressed, actions: actions }
+  Said::{ role: role, label: label, description: description, value: value, range: range, check: check, expanded: expanded, selected: selected, pressed: pressed, actions: actions, controls: controls, active_descendant: active_descendant }
+}
+
+///|
+/// Virtual-focus combobox semantics lent down to an enclosed editable `TextField` (e.g. `ui::field` inside a
+/// `headless::Selector` scope) so the actual focused input carries `Role::Combobox`, `expanded`, `controls`,
+/// and `active_descendant`.
+// INVAR-EXT: editable combobox virtual-focus context channel between headless and ui::field
+pub struct ComboboxScope {
+  pub active : () -> Bool
+  pub expanded : () -> Bool
+  pub controls : () -> Option[NodeId]
+  pub active_descendant : () -> Option[NodeId]
+}
+
+let combobox_scope_key : Lent[ComboboxScope] = Lent::new()
+
+fn Tree::combobox_scope_watch(self : Tree, at : Int) -> Unit {
+  let sig = match self.combobox_scope_revs.get(at) {
+    Some(s) => s
+    Option::None => {
+      let s = signals::signal(0)
+      self.combobox_scope_revs.set(at, s)
+      s
+    }
+  }
+  let _ = sig.get()
+}
+
+fn Tree::combobox_scope_bump(self : Tree, at : Int) -> Unit {
+  match self.combobox_scope_revs.get(at) {
+    Some(s) => s.set(s.untracked() + 1)
+    Option::None => ()
+  }
+}
+
+/// Lend `cb` to descendants of `self` so enclosed editable `TextField`s reactively adopt combobox virtual focus
+/// (including fields mounted and focused before `lends_combobox_scope` is called) without waking unrelated subtrees.
+/// Returns a disposer that removes `cb` and cancels `self`'s teardown hook (zero leaked `owns` entries).
+pub fn View::lends_combobox_scope(self : View, cb : ComboboxScope) -> () -> Unit {
+  guard self.alive() else { return fn() { () } }
+  let lenders = combobox_scope_key.lenders
+  let n = lenders.length()
+  let mut found = -1
+  for i in 0..<n {
+    if lenders[i].0.same(self) {
+      found = i
+      break
+    }
+  }
+  if found >= 0 {
+    lenders[found] = (self, cb)
+  } else {
+    lenders.push((self, cb))
+  }
+  self.tree.combobox_scope_bump(self.at)
+  let removed = mbt_compat::ref_new(false)
+  let cancel_own : mbt_compat::Ref[() -> Unit] = mbt_compat::ref_new(fn() { () })
+  let remove = fn() -> Unit {
+    if removed.v {
+      return
+    }
+    removed.v = true
+    (cancel_own.v)()
+    let ls = combobox_scope_key.lenders
+    let len = ls.length()
+    for i in 0..<len {
+      if ls[i].0.same(self) && physical_equal(ls[i].1, cb) {
+        let last = len - 1
+        if i != last {
+          ls[i] = ls[last]
+        }
+        ls.pop() |> ignore
+        self.tree.combobox_scope_bump(self.at)
+        break
+      }
+    }
+  }
+  cancel_own.v = self.owns_while(remove)
+  remove
+}
+
+/// Read the nearest enclosing `ComboboxScope`, if any (reactive strictly to `self`'s ancestor chain).
+pub fn View::combobox_scope(self : View) -> Option[ComboboxScope] {
+  let tree = self.tree
+  let nodes = tree.nodes
+  let nlen = nodes.length()
+  if self.live() is Some(first_n) {
+    tree.combobox_scope_watch(self.at)
+    let mut cur = first_n.parent
+    while cur >= 0 && cur < nlen {
+      let n = nodes[cur]
+      if !n.live {
+        break
+      }
+      tree.combobox_scope_watch(cur)
+      cur = n.parent
+    }
+  }
+  self.lent(combobox_scope_key)
 }
 
 ///|

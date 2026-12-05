@@ -335,10 +335,31 @@ pub fn field(parent : view::View, field : Field, placeholder? : String, font_siz
     }))
     // (the pointer an I-beam over it, as over an old view's editor: Ctx's pointer shape, desktop.pion)
     .cursor(view::Live::Is(Some(view::Cursor::IBeam)))
-    // (its words read out, a secret's none: as an old view's editor says them)
+    // (its words read out, a secret's none: as an old view's editor says them; inside an active
+    // ComboboxScope, exposes Role::Combobox + expanded/controls/active_descendant on the focused input)
     .says(view::Live::By(fn() {
       let value = field.composed_said()
-      Some(view::said(.TextField, label=if label != "" { label } else { hint() }, value=if secret { "" } else { value }, actions=[.SetText("")]))
+      let lbl = if label != "" { label } else { hint() }
+      let said_val = if secret { "" } else { value }
+      match f.combobox_scope() {
+        Some(cb) => {
+          if (cb.active)() {
+            Some(view::said(
+              .Combobox,
+              label=lbl,
+              value=said_val,
+              expanded=(cb.expanded)(),
+              actions=[.SetText("")],
+              controls?=(cb.controls)(),
+              active_descendant?=(cb.active_descendant)(),
+            ))
+          } else {
+            Some(view::said(.TextField, label=lbl, value=said_val, actions=[.SetText("")]))
+          }
+        }
+        Option::None =>
+          Some(view::said(.TextField, label=lbl, value=said_val, actions=[.SetText("")]))
+      }
     }))
     // (a press on it: taken as it goes down where the field takes it so, else a tap's as it is let go: tree_field_down)
     .on_press(fn() { tree_field_tapped(id) })

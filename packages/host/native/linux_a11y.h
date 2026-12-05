@@ -13,7 +13,7 @@
 // Included by linux_app.c (area, schedule).
 
 typedef struct {
-  int nid, parent, widget;
+  int nid, parent, widget, controls, active_descendant;
   char *role, *flags, *label, *value, *help, *actions;
   double x, y, w, h;
   int range;
@@ -88,6 +88,7 @@ static GtkAccessibleRole a11y_role(const char *r) {
       {"RadioGroup", GTK_ACCESSIBLE_ROLE_RADIO_GROUP},
       {"Slider", GTK_ACCESSIBLE_ROLE_SLIDER},
       {"ProgressBar", GTK_ACCESSIBLE_ROLE_PROGRESS_BAR},
+      {"Meter", GTK_ACCESSIBLE_ROLE_METER},
       {"Tab", GTK_ACCESSIBLE_ROLE_TAB},
       {"TabList", GTK_ACCESSIBLE_ROLE_TAB_LIST},
       {"TabPanel", GTK_ACCESSIBLE_ROLE_TAB_PANEL},
@@ -155,12 +156,24 @@ static GtkATContext *a11y_obj_context(GtkAccessible *self) {
   return o->ctx ? g_object_ref(o->ctx) : NULL;
 }
 
+static int a11y_effective_focus(void) {
+  if (!a11y_focus) return 0;
+  A11yNode *foc = a11y_node(a11y_focus);
+  if (foc && foc->active_descendant > 0 && a11y_node(foc->active_descendant)) {
+    return foc->active_descendant;
+  }
+  return a11y_focus;
+}
+
 static gboolean a11y_obj_state(GtkAccessible *self, GtkAccessiblePlatformState state) {
   A11yNode *n = a11y_node(((MBA11yObj *)self)->nid);
   if (!n) return FALSE;
   switch (state) {
     case GTK_ACCESSIBLE_PLATFORM_STATE_FOCUSABLE: return a11y_has(n->actions, 'a') || a11y_has(n->actions, 'f');
-    case GTK_ACCESSIBLE_PLATFORM_STATE_FOCUSED: return n->nid == a11y_focus;
+    case GTK_ACCESSIBLE_PLATFORM_STATE_FOCUSED: {
+      int ef = a11y_effective_focus();
+      return ef != 0 && n->nid == ef;
+    }
     default: return FALSE;
   }
 }
@@ -228,6 +241,8 @@ static void mb_a11y_obj_class_init(MBA11yObjClass *k) {
 
 static void mb_a11y_obj_init(MBA11yObj *o) { (void)o; }
 
+static GObject *a11y_obj(int nid);
+
 // what node `n` is, set on its accessible: its name, description, value and range, its state (a
 // value or state it no longer has is reset, as the same accessible is told again)
 static void a11y_obj_said(A11yNode *n) {
@@ -261,6 +276,24 @@ static void a11y_obj_said(A11yNode *n) {
   else gtk_accessible_reset_state(a, GTK_ACCESSIBLE_STATE_EXPANDED);
   if (a11y_has(n->flags, 's')) gtk_accessible_update_state(a, GTK_ACCESSIBLE_STATE_SELECTED, TRUE, -1);
   else gtk_accessible_reset_state(a, GTK_ACCESSIBLE_STATE_SELECTED);
+  if (n->controls > 0 && n->controls != n->nid && a11y_node(n->controls)) {
+    GObject *target = a11y_obj(n->controls);
+    if (target)
+      gtk_accessible_update_relation(a, GTK_ACCESSIBLE_RELATION_CONTROLS, GTK_ACCESSIBLE(target), NULL, -1);
+    else
+      gtk_accessible_reset_relation(a, GTK_ACCESSIBLE_RELATION_CONTROLS);
+  } else {
+    gtk_accessible_reset_relation(a, GTK_ACCESSIBLE_RELATION_CONTROLS);
+  }
+  if (n->active_descendant > 0 && n->active_descendant != n->nid && a11y_node(n->active_descendant)) {
+    GObject *target = a11y_obj(n->active_descendant);
+    if (target)
+      gtk_accessible_update_relation(a, GTK_ACCESSIBLE_RELATION_ACTIVE_DESCENDANT, GTK_ACCESSIBLE(target), -1);
+    else
+      gtk_accessible_reset_relation(a, GTK_ACCESSIBLE_RELATION_ACTIVE_DESCENDANT);
+  } else {
+    gtk_accessible_reset_relation(a, GTK_ACCESSIBLE_RELATION_ACTIVE_DESCENDANT);
+  }
 }
 
 static GObject *a11y_obj(int nid) {
@@ -405,7 +438,8 @@ void mb_host_a11y_tree(moonbit_string_t s) {
   GPtrArray *told = g_ptr_array_new();
   for (int i = 1; lines[i]; i++) {
     gchar **f = g_strsplit(lines[i], "\x1f", -1);
-    if (g_strv_length(f) < 17 || strcmp(f[0], "N") != 0) {
+    guint flen = g_strv_length(f);
+    if (flen < 17 || strcmp(f[0], "N") != 0) {
       g_strfreev(f);
       continue;
     }
@@ -427,6 +461,8 @@ void mb_host_a11y_tree(moonbit_string_t s) {
       }
       g_strfreev(ks);
     }
+    n->controls = flen > 17 && f[17][0] ? atoi(f[17]) : 0;
+    n->active_descendant = flen > 18 && f[18][0] ? atoi(f[18]) : 0;
     g_strfreev(f);
     A11yNode *o = a11y_node(n->nid);
     if (o) {

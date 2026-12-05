@@ -2647,7 +2647,7 @@ int32_t mb_host_keyboard(void) {
 // though one read them, walked and pressed through as VoiceOver would (a11y_selfcheck).
 
 @interface MBA11yNode : NSObject
-@property(nonatomic) int nid, parent, widget;
+@property(nonatomic) int nid, parent, widget, controls, activeDescendant;
 @property(nonatomic, copy) NSString *role, *flags, *label, *value, *help, *actions;
 @property(nonatomic) CGRect rel;
 @property(nonatomic) BOOL range;
@@ -2663,6 +2663,8 @@ int32_t mb_host_keyboard(void) {
 
 static NSMutableDictionary<NSNumber *, MBA11yNode *> *a11y_nodes;
 static NSMutableDictionary<NSNumber *, MBA11yElement *> *a11y_elements;
+static int a11y_focus;
+static int a11y_active_announced;
 static BOOL a11y_watched;
 
 static BOOL a11y_has(NSString *letters, unichar c) {
@@ -2769,7 +2771,16 @@ static void a11y_ask(MBA11yNode *n, NSString *action) {
 - (NSString *)accessibilityValue {
   MBA11yNode *n = self.node;
   if (!n) return nil;
+  NSString *adLabel = nil;
+  if (n.activeDescendant > 0) {
+    MBA11yNode *ad = a11y_nodes[@(n.activeDescendant)];
+    if (ad && ad.label.length) adLabel = ad.label;
+  }
+  if (n.value.length && adLabel.length && ![n.value isEqualToString:adLabel]) {
+    return [NSString stringWithFormat:@"%@, %@", n.value, adLabel];
+  }
   if (n.value.length) return n.value;
+  if (adLabel.length) return adLabel;
   if (n.range && n.high > n.low) return [NSString stringWithFormat:@"%.0f%%", (n.at - n.low) / (n.high - n.low) * 100.0];
   return nil;
 }
@@ -2784,16 +2795,17 @@ static void a11y_ask(MBA11yNode *n, NSString *action) {
   if (!buttons)
     buttons = [NSSet setWithArray:@[
       @"Button", @"Checkbox", @"Switch", @"Radio", @"Tab", @"MenuItem", @"MenuItemCheckbox", @"MenuItemRadio",
-      @"Option", @"Combobox"
+      @"Option"
     ]];
   NSString *r = n.role;
   UIAccessibilityTraits t = UIAccessibilityTraitNone;
-  if ([buttons containsObject:r]) t |= UIAccessibilityTraitButton;
+  if ([buttons containsObject:r] || ([r isEqualToString:@"Combobox"] && !a11y_has(n.actions, 't')))
+    t |= UIAccessibilityTraitButton;
   if ([r isEqualToString:@"Link"]) t |= UIAccessibilityTraitLink;
   if ([r isEqualToString:@"Heading"] || [r isEqualToString:@"ColumnHeader"]) t |= UIAccessibilityTraitHeader;
   if ([r isEqualToString:@"Image"]) t |= UIAccessibilityTraitImage;
   if ([r isEqualToString:@"Text"] || [r isEqualToString:@"Status"] || [r isEqualToString:@"Alert"] || [r isEqualToString:@"Timer"]) t |= UIAccessibilityTraitStaticText;
-  if ([r isEqualToString:@"ProgressBar"] || [r isEqualToString:@"Timer"]) t |= UIAccessibilityTraitUpdatesFrequently;
+  if ([r isEqualToString:@"ProgressBar"] || [r isEqualToString:@"Meter"] || [r isEqualToString:@"Timer"]) t |= UIAccessibilityTraitUpdatesFrequently;
   if ([r isEqualToString:@"TabList"]) t |= UIAccessibilityTraitTabBar;
   if ([r isEqualToString:@"Slider"] || a11y_has(n.actions, 'i') || a11y_has(n.actions, 'd')) t |= UIAccessibilityTraitAdjustable;
   // (one checked or not: a toggle, on as it is checked)
@@ -2958,6 +2970,7 @@ void mb_host_a11y_tree(moonbit_string_t s) {
   NSArray<NSString *> *head = [lines.firstObject componentsSeparatedByString:@"\x1f"];
   if (head.count < 3 || ![head[0] isEqualToString:@"T"]) return;
   BOOL full = [head[1] isEqualToString:@"1"];
+  int next_focus = head[2].intValue;
   if (!a11y_nodes) a11y_nodes = [NSMutableDictionary dictionary];
   // (a part told to a host that has none: all of it asked for again)
   if (!full && !a11y_nodes.count) {
@@ -2965,6 +2978,8 @@ void mb_host_a11y_tree(moonbit_string_t s) {
     mb_post("a11y", resend, sizeof resend - 1, NULL, 0);
     return;
   }
+  int prev_focus = a11y_focus;
+  int prev_active = a11y_active_announced;
   if (full) {
     [a11y_nodes removeAllObjects];
     [a11y_elements removeAllObjects];
@@ -2986,6 +3001,8 @@ void mb_host_a11y_tree(moonbit_string_t s) {
     n.kids = [NSMutableArray array];
     if (f[16].length)
       for (NSString *k in [f[16] componentsSeparatedByString:@","]) [n.kids addObject:@(k.intValue)];
+    n.controls = f.count > 17 ? f[17].intValue : 0;
+    n.activeDescendant = f.count > 18 ? f[18].intValue : 0;
     MBA11yNode *o = a11y_nodes[@(n.nid)];
     if (o) {
       n.parent = o.parent;
@@ -2993,7 +3010,7 @@ void mb_host_a11y_tree(moonbit_string_t s) {
         if (![n.kids containsObject:k]) [let_go addObject:k];
       if (![o.kids isEqualToArray:n.kids]) shape = YES;
       if (![o.label isEqualToString:n.label] || ![o.value isEqualToString:n.value] || ![o.flags isEqualToString:n.flags] ||
-          o.at != n.at)
+          o.at != n.at || o.controls != n.controls || o.activeDescendant != n.activeDescendant)
         changed = YES;
     } else {
       shape = YES;
@@ -3017,12 +3034,27 @@ void mb_host_a11y_tree(moonbit_string_t s) {
     [a11y_nodes removeObjectForKey:k];
     [a11y_elements removeObjectForKey:k];
   }
+  a11y_focus = next_focus;
+  int cur_active = 0;
+  if (a11y_focus > 0) {
+    MBA11yNode *foc = a11y_nodes[@(a11y_focus)];
+    if (foc && foc.activeDescendant > 0 && a11y_nodes[@(foc.activeDescendant)]) {
+      cur_active = foc.activeDescendant;
+    }
+  }
+  a11y_active_announced = cur_active;
+  BOOL active_changed = cur_active > 0 && (cur_active != prev_active || a11y_focus != prev_focus);
   if (getenv("MBUI_A11Y_SELFCHECK") && !a11y_selfcheck_done) dispatch_async(dispatch_get_main_queue(), ^{
       a11y_selfcheck();
     });
   if (!UIAccessibilityIsVoiceOverRunning() && !UIAccessibilityIsSwitchControlRunning()) return;
   if (modal) UIAccessibilityPostNotification(UIAccessibilityScreenChangedNotification, nil);
-  else if (shape || changed) UIAccessibilityPostNotification(UIAccessibilityLayoutChangedNotification, nil);
+  else if (active_changed) {
+    MBA11yElement *target_el = a11y_element(cur_active);
+    UIAccessibilityPostNotification(UIAccessibilityLayoutChangedNotification, target_el);
+    NSString *ad_label = a11y_nodes[@(cur_active)].label;
+    if (ad_label.length) UIAccessibilityPostNotification(UIAccessibilityAnnouncementNotification, ad_label);
+  } else if (shape || changed) UIAccessibilityPostNotification(UIAccessibilityLayoutChangedNotification, nil);
 }
 
 int32_t mb_host_system_dark(void) {

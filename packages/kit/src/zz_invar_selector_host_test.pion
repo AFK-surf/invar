@@ -1,0 +1,548 @@
+// Host-integrated regression tests for `headless::Selector` + `ui::Field` + `ui::Tester` a11y wire:
+// verifies sibling `ui::Field` in `add_scope` (both inside and outside `Selector::node`) opens/navigates/commits
+// via real host key dispatch, and that `Combobox` emits live `controls` & `active_descendant` wire ids.
+
+import "headless"
+import "mbt_compat"
+import "signals"
+import "ui"
+import "view"
+
+fn find_wire_line_for_focus(wire : String) -> String {
+  let mut focus_id = ""
+  for raw in wire.split("\n") {
+    let line = raw.to_string()
+    if mbt_compat::str_has_prefix(line, "T\u{1F}") {
+      let mut idx = 0
+      for part in line.split("\u{1F}") {
+        if idx == 2 {
+          focus_id = part.to_string()
+          break
+        }
+        idx = idx + 1
+      }
+    } else if focus_id != "" && mbt_compat::str_has_prefix(line, "N\u{1F}\{focus_id}\u{1F}") {
+      return line
+    }
+  }
+  ""
+}
+
+test "kit: Selector sibling ui::Field in add_scope opens, puts virtual focus on the focused input, and commits" {
+  let field_in = ui::Field::new(text="al")
+  let empty : Option[headless::Selector[Int]] = None
+  let ref_s = ui::ref_new(empty)
+  let t = ui::Tester::tree(fn(root : view::View) {
+    let _ = headless::selector(
+      root,
+      fn() { "Items" },
+      fn() { [1, 2] },
+      fn() { [1, 2] },
+      fn(k) { "Item \{k}" },
+      fn(sv, s) {
+        ref_s.v = Some(s)
+        let _ = s.trigger(sv, fn(v, _) {
+          let _ = v.width(view::Live::Is(Some(100.0))).height(view::Live::Is(Some(30.0)))
+        })
+        let _ = sv.box(fn(group) {
+          s.add_scope(group)
+          let _ = ui::field(
+            group,
+            field_in,
+            label="Query",
+            max_lines=1,
+            leaves=[ui::key_code_down, ui::key_code_up, ui::key_enter],
+          )
+        })
+        sv.show(fn() { s.is_open() }, fn(p) {
+          let _ = s.listbox(p, fn(l) {
+            for k in [1, 2] {
+              let _ = s.option(l, k, fn() { "Item \{k}" }, fn(v, _, _) {
+                let _ = v.width(view::Live::Is(Some(100.0))).height(view::Live::Is(Some(28.0)))
+              })
+            }
+          })
+        })
+      },
+      filterable=true,
+    )
+  })
+  let s = match ref_s.v { Some(x) => x; None => panic("missing selector") }
+  field_in.focus()
+  t.frame()
+  if !s.owns_focus() {
+    panic("field_in must be in selector focus scope")
+  }
+  t.key(ui::key_code_down)
+  t.frame()
+  if !s.is_open() || s.active_key() != Some(1) {
+    panic("ArrowDown on scoped sibling ui::Field must open selector and land on 1")
+  }
+  t.key(ui::key_code_down)
+  t.frame()
+  if s.active_key() != Some(2) {
+    panic("second ArrowDown must advance active_key to 2")
+  }
+  // Enable a11y after opening so full tree captures the focused input with controls & active_descendant
+  t.set_a11y(true)
+  t.frame()
+  let wire = t.a11y_update()
+  let foc_line = find_wire_line_for_focus(wire)
+  if !foc_line.contains("\u{1F}Combobox\u{1F}") || !foc_line.contains("\u{1F}Query\u{1F}") {
+    panic("focused editable Field must expose Role::Combobox directly on the focused node, got:\n" + foc_line + "\nfull:\n" + wire)
+  }
+  let mut parts_n = 0
+  let mut ctrl_s = ""
+  let mut act_s = ""
+  for p in foc_line.split("\u{1F}") {
+    if parts_n == 17 { ctrl_s = p.to_string() }
+    if parts_n == 18 { act_s = p.to_string() }
+    parts_n = parts_n + 1
+  }
+  if ctrl_s == "" || act_s == "" || !wire.contains("N\u{1F}\{ctrl_s}\u{1F}Listbox\u{1F}") || !wire.contains("N\u{1F}\{act_s}\u{1F}Option\u{1F}") {
+    panic("focused editable input must carry live controls & active_descendant wire ids, got ctrl=\{ctrl_s} act=\{act_s}\n" + wire)
+  }
+  t.key(ui::key_enter)
+  t.frame()
+  if s.is_open() || s.selected_keys() != [2] {
+    panic("Enter on scoped sibling ui::Field must commit option 2 and close")
+  }
+  t.dispose()
+}
+
+test "kit: external add_scope chains pre-existing on_key and stops delegating after Selector unmounts" {
+  let show_sel = signals::signal(true)
+  let field_ext = ui::Field::new(text="b")
+  let pre_calls = ui::ref_new(0)
+  let open_events = ui::ref_new(0)
+  let empty : Option[headless::Selector[Int]] = None
+  let ref_s = ui::ref_new(empty)
+  let t = ui::Tester::tree(fn(root : view::View) {
+    root.show(fn() { show_sel.get() }, fn(slot : view::View) {
+      let _ = headless::selector(
+        slot,
+        fn() { "External" },
+        fn() { [1, 2] },
+        fn() { [1, 2] },
+        fn(k) { "Item \{k}" },
+        fn(sv, s) {
+          ref_s.v = Some(s)
+          let _ = s.trigger(sv, fn(v, _) {
+            let _ = v.width(view::Live::Is(Some(100.0))).height(view::Live::Is(Some(30.0)))
+          })
+        },
+        filterable=true,
+        on_open_change=fn(o) { if o { open_events.v = open_events.v + 1 } },
+      )
+    })
+    let s = match ref_s.v { Some(x) => x; None => panic("missing selector") }
+    let _ = root.box(fn(ext_group) {
+      // Pre-installed on_key that consumes Escape (returns true) and ignores ArrowDown (returns false)
+      let _ = ext_group.on_key(fn(k : view::Key) -> Bool {
+        pre_calls.v = pre_calls.v + 1
+        k.code == ui::key_escape
+      })
+      s.add_scope(ext_group)
+      let _ = ui::field(
+        ext_group,
+        field_ext,
+        label="External Query",
+        max_lines=1,
+        leaves=[ui::key_code_down, ui::key_enter],
+      )
+    })
+  })
+  let s = match ref_s.v { Some(x) => x; None => panic("missing selector") }
+  field_ext.focus()
+  t.frame()
+  if !s.owns_focus() {
+    panic("external field must be in selector focus scope")
+  }
+  // ArrowDown: pre-installed on_key returns false -> falls through to Selector and opens
+  t.key(ui::key_code_down)
+  t.frame()
+  if pre_calls.v == 0 || !s.is_open() || open_events.v != 1 {
+    panic("pre-installed on_key must run first and fall through to Selector ArrowDown")
+  }
+  // Escape: pre-installed on_key returns true -> keeps priority (does not close Selector)
+  t.key(ui::key_escape)
+  t.frame()
+  if !s.is_open() {
+    panic("pre-installed on_key returning true must retain priority over Selector")
+  }
+  // Close via Enter, then unmount Selector while keeping ext_group mounted
+  t.key(ui::key_enter)
+  t.frame()
+  if s.is_open() || s.selected_keys() != [1] {
+    panic("Enter must commit option 1 and close")
+  }
+  show_sel.set(false)
+  t.frame()
+  let before_dead = open_events.v
+  t.key(ui::key_code_down)
+  t.frame()
+  if open_events.v != before_dead {
+    panic("unmounted Selector must not receive ArrowDown from surviving external add_scope")
+  }
+  t.dispose()
+}
+
+test "kit: late-bound add_scope on already-mounted focused ui::Field upgrades to Combobox and reverts on unmount" {
+  let show_sel = signals::signal(false)
+  let field_ext = ui::Field::new(text="al")
+  let empty_ext : Option[view::View] = None
+  let ref_ext = ui::ref_new(empty_ext)
+  let empty_s : Option[headless::Selector[Int]] = None
+  let ref_s = ui::ref_new(empty_s)
+  let t = ui::Tester::tree(fn(root : view::View) {
+    let _ = root.box(fn(ext_group) {
+      ref_ext.v = Some(ext_group)
+      let _ = ui::field(
+        ext_group,
+        field_ext,
+        label="Late Query",
+        max_lines=1,
+        leaves=[ui::key_code_down, ui::key_code_up, ui::key_enter],
+      )
+    })
+    root.show(fn() { show_sel.get() }, fn(slot : view::View) {
+      let _ = headless::selector(
+        slot,
+        fn() { "Late" },
+        fn() { [1, 2] },
+        fn() { [1, 2] },
+        fn(k) { "Item \{k}" },
+        fn(sv, s) {
+          ref_s.v = Some(s)
+          match ref_ext.v {
+            Some(ext) => s.add_scope(ext)
+            None => ()
+          }
+          sv.show(fn() { s.is_open() }, fn(p) {
+            let _ = s.listbox(p, fn(l) {
+              for k in [1, 2] {
+                let _ = s.option(l, k, fn() { "Item \{k}" }, fn(v, _, _) {
+                  let _ = v.width(view::Live::Is(Some(100.0))).height(view::Live::Is(Some(28.0)))
+                })
+              }
+            })
+          })
+        },
+        filterable=true,
+      )
+    })
+  })
+  // Focus field BEFORE Selector mounts
+  field_ext.focus()
+  t.set_a11y(true)
+  t.frame()
+  let wire_before = t.a11y_update()
+  let foc_before = find_wire_line_for_focus(wire_before)
+  if !foc_before.contains("\u{1F}TextField\u{1F}") || !foc_before.contains("\u{1F}Late Query\u{1F}") {
+    panic("persistent field before Selector mount must be TextField, got:\n" + foc_before)
+  }
+  // Now mount Selector which calls late add_scope(ext_group), then open via ArrowDown
+  show_sel.set(true)
+  t.frame()
+  let s = match ref_s.v { Some(x) => x; None => panic("missing late selector") }
+  t.key(ui::key_code_down)
+  t.frame()
+  if !s.is_open() || s.active_key() != Some(1) {
+    panic("ArrowDown after late add_scope must open selector and highlight 1")
+  }
+  let wire_open = t.a11y_update()
+  let foc_open = find_wire_line_for_focus(wire_open)
+  if !foc_open.contains("\u{1F}Combobox\u{1F}") || !foc_open.contains("\u{1F}Late Query\u{1F}") {
+    panic("late-bound add_scope must reactively upgrade already-mounted field to Combobox, got:\n" + foc_open + "\nfull:\n" + wire_open)
+  }
+  let mut parts_n = 0
+  let mut ctrl_s = ""
+  let mut act_s = ""
+  for p in foc_open.split("\u{1F}") {
+    if parts_n == 17 { ctrl_s = p.to_string() }
+    if parts_n == 18 { act_s = p.to_string() }
+    parts_n = parts_n + 1
+  }
+  if ctrl_s == "" || act_s == "" || !wire_open.contains("N\u{1F}\{ctrl_s}\u{1F}Listbox\u{1F}") || !wire_open.contains("N\u{1F}\{act_s}\u{1F}Option\u{1F}") {
+    panic("late-bound Combobox must emit live controls & active_descendant, got ctrl=\{ctrl_s} act=\{act_s}\n" + wire_open)
+  }
+  // Unmount Selector while keeping persistent field mounted and focused -> must revert to TextField
+  show_sel.set(false)
+  t.frame()
+  t.set_a11y(false)
+  t.set_a11y(true)
+  t.frame()
+  let wire_after = t.a11y_update()
+  let foc_after = find_wire_line_for_focus(wire_after)
+  if !foc_after.contains("\u{1F}TextField\u{1F}") {
+    panic("unmounting late-bound Selector must revert persistent field back to TextField, got:\n" + foc_after)
+  }
+  t.dispose()
+}
+
+test "kit: repeated Selector mount/unmount cycles on persistent external add_scope leave zero retained delegates" {
+  let show_sel = signals::signal(false)
+  let field_ext = ui::Field::new(text="")
+  let base_calls = ui::ref_new(0)
+  let dead_calls = ui::ref_new(0)
+  let empty_ext : Option[view::View] = None
+  let ref_ext = ui::ref_new(empty_ext)
+  let t = ui::Tester::tree(fn(root : view::View) {
+    let _ = root.box(fn(ext_group) {
+      ref_ext.v = Some(ext_group)
+      let _ = ext_group.on_key(fn(_k : view::Key) -> Bool {
+        base_calls.v = base_calls.v + 1
+        false
+      })
+      let _ = ui::field(
+        ext_group,
+        field_ext,
+        label="Persistent",
+        max_lines=1,
+        leaves=[ui::key_code_down],
+      )
+    })
+    root.show(fn() { show_sel.get() }, fn(slot : view::View) {
+      let _ = headless::selector(
+        slot,
+        fn() { "Transient" },
+        fn() { [1, 2] },
+        fn() { [1, 2] },
+        fn(k) { "Item \{k}" },
+        fn(_sv, s) {
+          match ref_ext.v {
+            Some(ext) => s.add_scope(ext)
+            None => ()
+          }
+        },
+        filterable=true,
+        on_open_change=fn(_) { dead_calls.v = dead_calls.v + 1 },
+      )
+    })
+  })
+  field_ext.focus()
+  t.frame()
+  let ext = match ref_ext.v { Some(v) => v; None => panic("missing ext") }
+  let owned_before = ext.owned_count()
+  // Verify view::Tree.nodes remains publicly readable for downstream packages
+  if ext.tree.nodes.length() == 0 {
+    panic("Tree.nodes must remain publicly readable")
+  }
+  // Measure baseline base_calls before any Selector mounts
+  base_calls.v = 0
+  t.key(ui::key_code_down)
+  t.frame()
+  let baseline = base_calls.v
+  if baseline == 0 {
+    panic("expected baseline base_calls > 0")
+  }
+  let mut cycle = 0
+  while cycle < 100 {
+    show_sel.set(true)
+    t.frame()
+    show_sel.set(false)
+    t.frame()
+    cycle = cycle + 1
+  }
+  let owned_after = ext.owned_count()
+  if owned_after != owned_before {
+    panic("persistent external add_scope leaked owns cleanups: before=\{owned_before} after=\{owned_after}")
+  }
+  // Also verify direct removable delegates on the persistent container clean up completely
+  let extra_calls = ui::ref_new(0)
+  let mut d_i = 0
+  while d_i < 100 {
+    let dispose = ext.on_key_removable(fn(_k : view::Key) -> Bool {
+      extra_calls.v = extra_calls.v + 1
+      false
+    })
+    dispose()
+    d_i = d_i + 1
+  }
+  base_calls.v = 0
+  dead_calls.v = 0
+  extra_calls.v = 0
+  t.key(ui::key_code_down)
+  t.frame()
+  if base_calls.v != baseline || dead_calls.v != 0 || extra_calls.v != 0 {
+    panic("after 100 mount/unmount cycles, expected base=\{baseline} dead=0 extra=0, got base=\{base_calls.v} dead=\{dead_calls.v} extra=\{extra_calls.v}")
+  }
+  t.dispose()
+}
+
+test "kit: mounting/unmounting scoped Selector wakes 0 of 400 unrelated ui::Fields outside scope" {
+  let show_sel = signals::signal(false)
+  let unrelated_runs = ui::ref_new(0)
+  let scoped_runs = ui::ref_new(0)
+  let empty_scope : Option[view::View] = None
+  let ref_scope = ui::ref_new(empty_scope)
+  let t = ui::Tester::tree(fn(root : view::View) {
+    let _ = root.box(fn(other_box) {
+      let mut i = 0
+      while i < 400 {
+        let f = ui::Field::new(text="")
+        let fv = ui::field(other_box, f, label="Other \{i}", max_lines=1)
+        fv.reacts(
+          fn() {
+            unrelated_runs.v = unrelated_runs.v + 1
+            fv.combobox_scope() is Some(_)
+          },
+          fn(_) { () },
+        )
+        i = i + 1
+      }
+    })
+    let _ = root.box(fn(scope_box) {
+      ref_scope.v = Some(scope_box)
+      let f = ui::Field::new(text="al")
+      let fv = ui::field(scope_box, f, label="Scoped", max_lines=1)
+      fv.reacts(
+        fn() {
+          scoped_runs.v = scoped_runs.v + 1
+          fv.combobox_scope() is Some(_)
+        },
+        fn(_) { () },
+      )
+    })
+    root.show(fn() { show_sel.get() }, fn(slot : view::View) {
+      let _ = headless::selector(
+        slot,
+        fn() { "Local" },
+        fn() { [1, 2] },
+        fn() { [1, 2] },
+        fn(k) { "Item \{k}" },
+        fn(_sv, s) {
+          match ref_scope.v {
+            Some(sb) => s.add_scope(sb)
+            None => ()
+          }
+        },
+        filterable=true,
+      )
+    })
+  }, fanout_limit=0)
+  // Initial 400-field build establishes a11y subscriptions once; enforce fanout limit 64 for scope mount/unmount.
+  t.set_a11y(true)
+  t.frame()
+  t.set_fanout_limit(64)
+  unrelated_runs.v = 0
+  scoped_runs.v = 0
+  show_sel.set(true)
+  t.frame()
+  if unrelated_runs.v != 0 || scoped_runs.v == 0 {
+    panic("mount local scope must wake only scoped fields: unrelated=\{unrelated_runs.v} scoped=\{scoped_runs.v}")
+  }
+  unrelated_runs.v = 0
+  scoped_runs.v = 0
+  show_sel.set(false)
+  t.frame()
+  if unrelated_runs.v != 0 || scoped_runs.v == 0 {
+    panic("unmount local scope must wake only scoped fields: unrelated=\{unrelated_runs.v} scoped=\{scoped_runs.v}")
+  }
+  if t.fanout_faults().length() != 0 {
+    panic("expected zero fanout faults during local scope mount/unmount, got \{t.fanout_faults().length()}")
+  }
+  t.dispose()
+}
+
+test "kit: scrolls_reused reparented row re-subscribes combobox_scope to new parent slot" {
+  let keys_arr : Array[Int] = []
+  let mut ki = 0
+  while ki < 200 {
+    keys_arr.push(ki)
+    ki = ki + 1
+  }
+  let sc = view::Scroll::new()
+  let show_sel = signals::signal(false)
+  let empty_f : Option[ui::Field] = None
+  let row_field = ui::ref_new(empty_f)
+  let empty_v : Option[view::View] = None
+  let row_view = ui::ref_new(empty_v)
+  let empty_s : Option[headless::Selector[Int]] = None
+  let ref_s = ui::ref_new(empty_s)
+  let t = ui::Tester::tree(fn(root : view::View) {
+    let _ = root.width(view::Live::Is(Some(320.0))).height(view::Live::Is(Some(200.0)))
+    let _ = root.scrolls_reused(
+      sc,
+      fn() { keys_arr },
+      fn(row : view::View, key : () -> Int) {
+        let _ = row.width(view::Live::Is(Some(300.0))).height(view::Live::Is(Some(40.0)))
+        let f = ui::Field::new(text="al")
+        if row_field.v is None {
+          row_field.v = Some(f)
+          row_view.v = Some(row)
+        }
+        let _ = ui::field(
+          row,
+          f,
+          label="Probe",
+          max_lines=1,
+          leaves=[ui::key_code_down, ui::key_code_up, ui::key_enter],
+        )
+        let _ = key
+      },
+      est=40.0,
+    )
+    root.show(fn() { show_sel.get() }, fn(slot : view::View) {
+      let _ = headless::selector(
+        slot,
+        fn() { "Reused" },
+        fn() { [1, 2] },
+        fn() { [1, 2] },
+        fn(k) { "Item \{k}" },
+        fn(sv, s) {
+          ref_s.v = Some(s)
+          match row_view.v {
+            Some(rv) => {
+              match rv.parent() {
+                Some(p_view) => s.add_scope(p_view)
+                None => ()
+              }
+            }
+            None => ()
+          }
+          sv.show(fn() { s.is_open() }, fn(p) {
+            let _ = s.listbox(p, fn(l) {
+              for k in [1, 2] {
+                let _ = s.option(l, k, fn() { "Item \{k}" }, fn(v, _, _) {
+                  let _ = v.width(view::Live::Is(Some(100.0))).height(view::Live::Is(Some(28.0)))
+                })
+              }
+            })
+          })
+        },
+        filterable=true,
+      )
+    })
+  })
+  t.set_a11y(true)
+  t.frame()
+  // Scroll down so recycled row 0 moves into a new parent slot via scrolls_reused
+  let rv = match row_view.v { Some(v) => v; None => panic("missing row_view") }
+  let old_parent = match rv.parent() { Some(p) => p.id(); None => panic("missing initial parent") }
+  sc.put(2000.0)
+  t.frame()
+  sc.put(2400.0)
+  t.frame()
+  let new_parent = match rv.parent() { Some(p) => p.id(); None => panic("missing reparented parent") }
+  if new_parent == old_parent {
+    panic("expected scrolls_reused row to move to a new parent slot")
+  }
+  let rf = match row_field.v { Some(f) => f; None => panic("missing row_field") }
+  rf.focus()
+  t.frame()
+  show_sel.set(true)
+  t.frame()
+  t.key(ui::key_code_down)
+  t.frame()
+  let s = match ref_s.v { Some(x) => x; None => panic("missing selector") }
+  if !s.is_open() || s.active_key() != Some(1) {
+    panic("ArrowDown on reparented scrolls_reused field must open selector")
+  }
+  let wire = t.a11y_update()
+  let foc_line = find_wire_line_for_focus(wire)
+  if !foc_line.contains("\u{1F}Combobox\u{1F}") || !foc_line.contains("\u{1F}Probe\u{1F}") {
+    panic("reparented scrolls_reused field must upgrade to Combobox after add_scope(new_parent), got:\n" + foc_line + "\nfull:\n" + wire)
+  }
+  t.dispose()
+}

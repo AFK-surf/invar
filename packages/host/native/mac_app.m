@@ -4050,7 +4050,7 @@ int32_t mb_host_keyboard(void) { return 1; }
 // "A11YCHECK press" pressed through them.
 
 @interface MBA11yNode : NSObject
-@property(nonatomic) int nid, parent, widget;
+@property(nonatomic) int nid, parent, widget, controls, activeDescendant;
 @property(nonatomic, copy) NSString *role, *flags, *label, *value, *help, *actions;
 @property(nonatomic) NSRect rel;
 @property(nonatomic) BOOL range;
@@ -4156,7 +4156,19 @@ static id a11y_hit(NSPoint screen) {
   return best ? a11y_element(best) : nil;
 }
 
-static id a11y_focused_element(void) { return a11y_focus ? a11y_element(a11y_focus) : nil; }
+static int a11y_effective_focus(void) {
+  if (!a11y_focus) return 0;
+  MBA11yNode *foc = a11y_nodes[@(a11y_focus)];
+  if (foc && foc.activeDescendant > 0 && a11y_nodes[@(foc.activeDescendant)]) {
+    return foc.activeDescendant;
+  }
+  return a11y_focus;
+}
+
+static id a11y_focused_element(void) {
+  int ef = a11y_effective_focus();
+  return ef ? a11y_element(ef) : nil;
+}
 
 // what is asked of the node's widget, posted to the app (`text`: the words a set_text puts in it)
 static void a11y_ask(MBA11yNode *n, NSString *action, NSString *text) {
@@ -4185,6 +4197,7 @@ static void a11y_ask(MBA11yNode *n, NSString *action, NSString *text) {
       @"Checkbox" : NSAccessibilityCheckBoxRole, @"Switch" : NSAccessibilityCheckBoxRole,
       @"Radio" : NSAccessibilityRadioButtonRole, @"Tab" : NSAccessibilityRadioButtonRole,
       @"Slider" : NSAccessibilitySliderRole, @"ProgressBar" : NSAccessibilityProgressIndicatorRole,
+      @"Meter" : NSAccessibilityLevelIndicatorRole,
       @"TabList" : NSAccessibilityTabGroupRole, @"Tooltip" : NSAccessibilityHelpTagRole,
       @"Menu" : NSAccessibilityMenuRole, @"MenuBar" : NSAccessibilityMenuBarRole,
       @"MenuItem" : NSAccessibilityMenuItemRole, @"MenuItemCheckbox" : NSAccessibilityMenuItemRole,
@@ -4227,6 +4240,17 @@ static void a11y_ask(MBA11yNode *n, NSString *action, NSString *text) {
 - (id)accessibilityMaxValue {
   return self.node.range ? @(self.node.high) : nil;
 }
+- (NSString *)accessibilityValueDescription {
+  MBA11yNode *n = self.node;
+  if (!n || !n.range || !n.value.length) return nil;
+  return n.value;
+}
+- (NSArray *)accessibilityLinkedUIElements {
+  MBA11yNode *n = self.node;
+  if (!n || !n.controls) return nil;
+  id target = a11y_element(n.controls);
+  return target ? @[target] : nil;
+}
 - (NSString *)accessibilityHelp {
   NSString *h = self.node.help;
   return h.length ? h : nil;
@@ -4235,7 +4259,8 @@ static void a11y_ask(MBA11yNode *n, NSString *action, NSString *text) {
   return !a11y_has(self.node.flags, 'd');
 }
 - (BOOL)isAccessibilityFocused {
-  return self.node && self.nid == a11y_focus;
+  int ef = a11y_effective_focus();
+  return self.node != nil && ef != 0 && self.nid == ef;
 }
 - (BOOL)isAccessibilitySelected {
   return a11y_has(self.node.flags, 's');
@@ -4424,6 +4449,11 @@ void mb_host_a11y_tree(moonbit_string_t s) {
   NSMutableSet<NSNumber *> *held = [NSMutableSet set];
   NSMutableArray<NSNumber *> *let_go = [NSMutableArray array];
   NSMutableArray<MBA11yNode *> *titled = [NSMutableArray array], *valued = [NSMutableArray array];
+  int prev_eff_focus = a11y_focus;
+  if (a11y_focus) {
+    MBA11yNode *pf = a11y_nodes[@(a11y_focus)];
+    if (pf && pf.activeDescendant > 0 && a11y_nodes[@(pf.activeDescendant)]) prev_eff_focus = pf.activeDescendant;
+  }
   BOOL shape = full;
   for (NSUInteger i = 1; i < lines.count; i++) {
     NSArray<NSString *> *f = [lines[i] componentsSeparatedByString:@"\x1f"];
@@ -4438,6 +4468,8 @@ void mb_host_a11y_tree(moonbit_string_t s) {
     n.kids = [NSMutableArray array];
     if (f[16].length)
       for (NSString *k in [f[16] componentsSeparatedByString:@","]) [n.kids addObject:@(k.intValue)];
+    n.controls = f.count > 17 ? f[17].intValue : 0;
+    n.activeDescendant = f.count > 18 ? f[18].intValue : 0;
     MBA11yNode *o = a11y_nodes[@(n.nid)];
     if (o) {
       n.parent = o.parent;
@@ -4445,7 +4477,9 @@ void mb_host_a11y_tree(moonbit_string_t s) {
         if (![n.kids containsObject:k]) [let_go addObject:k];
       if (![o.kids isEqualToArray:n.kids]) shape = YES;
       if (![o.label isEqualToString:n.label]) [titled addObject:n];
-      if (![o.value isEqualToString:n.value] || ![o.flags isEqualToString:n.flags] || o.at != n.at) [valued addObject:n];
+      if (![o.value isEqualToString:n.value] || ![o.flags isEqualToString:n.flags] || o.at != n.at ||
+          o.controls != n.controls || o.activeDescendant != n.activeDescendant)
+        [valued addObject:n];
     } else {
       shape = YES;
     }
@@ -4473,9 +4507,14 @@ void mb_host_a11y_tree(moonbit_string_t s) {
       if (a11y_elements[@(n.nid)]) NSAccessibilityPostNotification(a11y_elements[@(n.nid)], NSAccessibilityValueChangedNotification);
   }
   if (a11y_asked && shape) NSAccessibilityPostNotification(the_view, NSAccessibilityLayoutChangedNotification);
-  if (a11y_asked && focus != a11y_focus && focus && a11y_element(focus))
-    NSAccessibilityPostNotification(a11y_element(focus), NSAccessibilityFocusedUIElementChangedNotification);
   a11y_focus = focus;
+  int next_eff_focus = focus;
+  if (focus) {
+    MBA11yNode *nf = a11y_nodes[@(focus)];
+    if (nf && nf.activeDescendant > 0 && a11y_nodes[@(nf.activeDescendant)]) next_eff_focus = nf.activeDescendant;
+  }
+  if (a11y_asked && next_eff_focus != prev_eff_focus && next_eff_focus && a11y_element(next_eff_focus))
+    NSAccessibilityPostNotification(a11y_element(next_eff_focus), NSAccessibilityFocusedUIElementChangedNotification);
   if (getenv("MBUI_A11Y_SELFCHECK") && !a11y_selfcheck_done) dispatch_async(dispatch_get_main_queue(), ^{
       a11y_selfcheck();
     });

@@ -14,11 +14,17 @@ test "view: Role::{List, ListItem, Alert, Timer} to_string, equality, and named_
   if Role::Timer.to_string() != "Timer" {
     panic("Role::Timer.to_string mismatch")
   }
-  if Role::List == Role::ListItem || Role::Alert == Role::Timer || Role::List == Role::Listbox {
+  if Role::Meter.to_string() != "Meter" {
+    panic("Role::Meter.to_string mismatch")
+  }
+  if Role::List == Role::ListItem || Role::Alert == Role::Timer || Role::List == Role::Listbox || Role::Meter == Role::ProgressBar {
     panic("distinct roles must not compare equal")
   }
   if Role::List.named_by_held() {
     panic("Role::List must be named by author alone (named_by_held == false)")
+  }
+  if Role::Meter.named_by_held() {
+    panic("Role::Meter must be named by author alone (named_by_held == false)")
   }
   if !Role::ListItem.named_by_held() || !Role::Alert.named_by_held() || !Role::Timer.named_by_held() {
     panic("Role::ListItem, Alert, and Timer must allow naming from held text")

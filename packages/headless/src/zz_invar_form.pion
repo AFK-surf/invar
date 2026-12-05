@@ -1,0 +1,511 @@
+// INVAR-EXT: Headless Form & Fieldset: field registration/unregistration, name->value collection,
+// sync/submit validation, cross-field error routing to nested FieldError, and group disabled inheritance.
+
+import "mbt_compat"
+import "signals"
+import "view"
+
+struct FormFieldEntry {
+  reg_id : Int
+  name : String
+  get_value : () -> String
+  validate : (String) -> Option[String]
+}
+
+let form_disabled_key : view::Lent[() -> Bool] = view::Lent::new()
+
+/// Read whether an enclosing `Form` or `Fieldset` disables `v`.
+pub fn form_disabled_inherited(v : view::View) -> Bool {
+  match v.lent(form_disabled_key) {
+    Some(f) => f()
+    Option::None => false
+  }
+}
+
+fn form_map_copy(m : Map[String, String]) -> Map[String, String] {
+  let out : Map[String, String] = Map::new()
+  for k in m.keys() {
+    match m.get(k) {
+      Some(v) => out[k] = v
+      Option::None => ()
+    }
+  }
+  out
+}
+
+/// Headless form controller.
+pub struct Form {
+  priv node : view::View
+  priv off : () -> Bool
+  priv fields : Array[FormFieldEntry]
+  priv error_msgs : Map[String, String]
+  priv errors : Map[String, signals::Signal[String]]
+  priv errors_rev : signals::Signal[Int]
+  priv validate_form : Option[(Map[String, String]) -> Map[String, String]]
+  priv on_submit : (Map[String, String]) -> Unit
+  priv submitting_ : signals::Signal[Bool]
+  priv next_reg : mbt_compat::Ref[Int]
+  priv in_submit : mbt_compat::Ref[Bool]
+}
+
+fn Form::prune_unused_error_signals(self : Form) -> Unit {
+  let ks = self.errors.keys()
+  for k in ks {
+    match self.errors.get(k) {
+      Some(sig) if !sig.watched() && !self.error_msgs.contains(k) => self.errors.remove(k)
+      _ => ()
+    }
+  }
+}
+
+fn Form::error_signal(self : Form, name : String) -> signals::Signal[String] {
+  match self.errors.get(name) {
+    Some(sig) => sig
+    Option::None => {
+      if self.errors.length() >= 64 {
+        self.prune_unused_error_signals()
+      }
+      let cur = match self.error_msgs.get(name) {
+        Some(m) => m
+        Option::None => ""
+      }
+      let sig = signals::signal(cur)
+      self.errors[name] = sig
+      sig
+    }
+  }
+}
+
+fn Form::is_active_registration(self : Form, reg_id : Int) -> Bool {
+  reg_id > 0 && view::array_any(self.fields, fn(e : FormFieldEntry) -> Bool { e.reg_id == reg_id })
+}
+
+fn Form::write_error_msg(self : Form, name : String, msg : String) -> Bool {
+  let prev = match self.error_msgs.get(name) {
+    Some(m) => m
+    Option::None => ""
+  }
+  if prev == msg {
+    if msg == "" {
+      match self.errors.get(name) {
+        Some(sig) if !sig.watched() => self.errors.remove(name)
+        _ => ()
+      }
+    }
+    return false
+  }
+  if msg == "" {
+    self.error_msgs.remove(name)
+  } else {
+    self.error_msgs[name] = msg
+  }
+  match self.errors.get(name) {
+    Some(sig) =>
+      if msg == "" && !sig.watched() {
+        self.errors.remove(name)
+      } else {
+        sig.set(msg)
+      }
+    Option::None => ()
+  }
+  true
+}
+
+pub fn Form::node(self : Form) -> view::View {
+  self.node
+}
+
+pub fn Form::disabled(self : Form) -> Bool {
+  (self.off)()
+}
+
+pub fn Form::submitting(self : Form) -> Bool {
+  self.submitting_.get()
+}
+
+pub fn Form::set_submitting(self : Form, v : Bool) -> Unit {
+  self.submitting_.set(v)
+}
+
+/// Register a field by `name`, automatically unregistering when `owner` unmounts (if provided).
+/// A later registration of the same name replaces the earlier one; each registration has its own id,
+/// so an earlier owner unmounting after a newer one mounted never removes the newer one.
+/// Returns `0` without registering if `owner` is already dead or belongs to another tree.
+pub fn Form::register_field(
+  self : Form,
+  name : String,
+  get_value : () -> String,
+  validate~ : (String) -> Option[String] = fn(_v : String) -> Option[String] { Option::None },
+  owner? : view::View,
+) -> Int {
+  match owner {
+    Some(v) =>
+      if !v.alive() || !physical_equal(v.tree, self.node.tree) {
+        return 0
+      }
+    Option::None => ()
+  }
+  let reg_id = self.next_reg.v + 1
+  self.next_reg.v = reg_id
+  view::array_retain(self.fields, fn(e : FormFieldEntry) -> Bool { e.name != name })
+  self.fields.push(FormFieldEntry::{ reg_id, name, get_value, validate })
+  match owner {
+    Some(v) => {
+      let _ = v.owns(fn() {
+        let _ = self.unregister_registration(reg_id)
+      })
+    }
+    Option::None => ()
+  }
+  reg_id
+}
+
+/// Unregister the field of registration `reg_id` alone, if it is still the active registration for its name.
+pub fn Form::unregister_registration(self : Form, reg_id : Int) -> Bool {
+  if reg_id <= 0 {
+    return false
+  }
+  match view::array_find_first(self.fields, fn(e : FormFieldEntry) -> Bool { e.reg_id == reg_id }) {
+    Some(e) => {
+      self.unregister_field(e.name)
+      true
+    }
+    Option::None => false
+  }
+}
+
+/// Whether a field is currently registered under `name`.
+pub fn Form::has_field(self : Form, name : String) -> Bool {
+  view::array_any(self.fields, fn(e : FormFieldEntry) -> Bool { e.name == name })
+}
+
+/// Unregister field `name` and clear its stored error.
+pub fn Form::unregister_field(self : Form, name : String) -> Unit {
+  view::array_retain(self.fields, fn(e : FormFieldEntry) -> Bool { e.name != name })
+  let mut changed = false
+  signals::batch(fn() {
+    changed = self.write_error_msg(name, "")
+    if changed {
+      self.errors_rev.set(self.errors_rev.untracked() + 1)
+    }
+  })
+}
+
+/// Collect a current `name -> value` snapshot across all registered fields (safe against re-entrant mutation).
+pub fn Form::values(self : Form) -> Map[String, String] {
+  let out : Map[String, String] = Map::new()
+  let snap = self.fields.copy()
+  for f in snap {
+    out[f.name] = (f.get_value)()
+  }
+  out
+}
+
+/// Reactive error string for `name` (`""` when valid; subscribes only to `name`'s error signal).
+pub fn Form::error_of(self : Form, name : String) -> String {
+  self.error_signal(name).get()
+}
+
+/// Whether `name` currently has a non-empty error (reactive to `name` alone).
+pub fn Form::is_invalid(self : Form, name : String) -> Bool {
+  self.error_of(name) != ""
+}
+
+/// Reactive boolean indicating whether any field currently has a non-empty error.
+pub fn Form::has_errors(self : Form) -> Bool {
+  let _ = self.errors_rev.get()
+  self.error_msgs.length() > 0
+}
+
+/// Reactive snapshot map of all currently non-empty field errors.
+pub fn Form::errors_map(self : Form) -> Map[String, String] {
+  let _ = self.errors_rev.get()
+  form_map_copy(self.error_msgs)
+}
+
+/// Explicitly set an error for `name`.
+pub fn Form::set_error(self : Form, name : String, msg : String) -> Unit {
+  signals::batch(fn() {
+    if self.write_error_msg(name, msg) {
+      self.errors_rev.set(self.errors_rev.untracked() + 1)
+    }
+  })
+}
+
+/// Replace all errors from a `name -> message` map in a single reactive batch (routing cross-field or server errors).
+pub fn Form::set_errors(self : Form, errs : Map[String, String]) -> Unit {
+  let mut changed = false
+  signals::batch(fn() {
+    let cur_keys = self.error_msgs.keys()
+    for k in cur_keys {
+      let next = match errs.get(k) {
+        Some(msg) => msg
+        Option::None => ""
+      }
+      if self.write_error_msg(k, next) {
+        changed = true
+      }
+    }
+    let next_keys = errs.keys()
+    for k in next_keys {
+      match errs.get(k) {
+        Some(msg) if msg != "" =>
+          if self.write_error_msg(k, msg) {
+            changed = true
+          }
+        _ => ()
+      }
+    }
+    if changed {
+      self.errors_rev.set(self.errors_rev.untracked() + 1)
+    }
+  })
+}
+
+/// Clear all field errors in a single reactive batch.
+pub fn Form::clear_errors(self : Form) -> Unit {
+  let mut changed = false
+  signals::batch(fn() {
+    let cur_keys = self.error_msgs.keys()
+    for k in cur_keys {
+      if self.write_error_msg(k, "") {
+        changed = true
+      }
+    }
+    if changed {
+      self.errors_rev.set(self.errors_rev.untracked() + 1)
+    }
+  })
+  self.prune_unused_error_signals()
+}
+
+/// Validate a single registered field synchronously, updating its error signal only if that registration is still active.
+pub fn Form::validate_field(self : Form, name : String) -> Bool {
+  let snap = self.fields.copy()
+  for f in snap {
+    if f.name == name {
+      let cur_v = signals::untracked(f.get_value)
+      match (f.validate)(cur_v) {
+        Some(msg) if msg != "" => {
+          if self.is_active_registration(f.reg_id) {
+            self.set_error(name, msg)
+          }
+          return false
+        }
+        _ => {
+          if self.is_active_registration(f.reg_id) {
+            self.set_error(name, "")
+          }
+          return true
+        }
+      }
+    }
+  }
+  true
+}
+
+/// Sample registered fields once and validate every sampled value against its paired validator + optional form-level validator.
+/// Final error publication checks each sampled field's `reg_id` after ALL validators finish so a later validator
+/// unregistering or replacing an earlier field never leaves an orphan or stale error on the wrong registration.
+fn Form::validate_snapshot(self : Form) -> (Bool, Map[String, String]) {
+  let snap = self.fields.copy()
+  let sampled : Array[(FormFieldEntry, String)] = []
+  let sampled_regs : Map[String, Int] = Map::new()
+  let vals : Map[String, String] = Map::new()
+  for f in snap {
+    let cur_v = signals::untracked(f.get_value)
+    sampled.push((f, cur_v))
+    sampled_regs[f.name] = f.reg_id
+    vals[f.name] = cur_v
+  }
+  let raw_errs : Map[String, String] = Map::new()
+  let mut ok = true
+  for pair in sampled {
+    let (f, cur_v) = pair
+    match (f.validate)(cur_v) {
+      Some(msg) if msg != "" => {
+        ok = false
+        raw_errs[f.name] = msg
+      }
+      _ => ()
+    }
+  }
+  match self.validate_form {
+    Some(vf) => {
+      let cross = vf(form_map_copy(vals))
+      for k in cross.keys() {
+        match cross.get(k) {
+          Some(msg) if msg != "" => {
+            ok = false
+            raw_errs[k] = msg
+          }
+          _ => ()
+        }
+      }
+    }
+    Option::None => ()
+  }
+  let final_errs : Map[String, String] = Map::new()
+  for k in raw_errs.keys() {
+    match raw_errs.get(k) {
+      Some(msg) if msg != "" =>
+        match sampled_regs.get(k) {
+          Some(orig_reg_id) =>
+            if self.is_active_registration(orig_reg_id) {
+              final_errs[k] = msg
+            }
+          Option::None => final_errs[k] = msg
+        }
+      _ => ()
+    }
+  }
+  self.set_errors(final_errs)
+  (ok, vals)
+}
+
+/// Validate all fields + optional form-level cross-field validator. Returns `true` iff valid.
+pub fn Form::validate(self : Form) -> Bool {
+  self.validate_snapshot().0
+}
+
+/// Validate and invoke `on_submit(values)` if valid and not disabled. Returns `true` if submitted.
+/// Field values and their paired validators are sampled once from the same registration snapshot.
+/// Re-entrant submits from validators or `on_submit` are ignored and return `false`.
+pub fn Form::submit(self : Form) -> Bool {
+  if self.in_submit.v || signals::untracked(self.off) {
+    return false
+  }
+  self.in_submit.v = true
+  let (ok, vals) = self.validate_snapshot()
+  if ok {
+    (self.on_submit)(form_map_copy(vals))
+  }
+  self.in_submit.v = false
+  ok
+}
+
+/// Mount a nested `FieldError` (`Role::Status`) automatically subscribed to `Form::error_of(name)`.
+pub fn Form::field_error(
+  self : Form,
+  parent : view::View,
+  name : String,
+  look : (view::View, () -> String) -> Unit,
+  in_node~ : Bool = false,
+  made_for? : String,
+  loc~ : String = "",
+) -> view::View {
+  let get_err = fn() -> String { self.error_of(name) }
+  let setup = fn(v : view::View) {
+    look(v, get_err)
+    let _ = v
+      .says(view::Live::By(fn() -> Option[view::Said] {
+        Some(view::said(view::Role::Status, label=get_err()))
+      }))
+      .hides(view::Live::By(fn() -> Bool { get_err() == "" }))
+  }
+  if in_node {
+    setup(parent)
+    parent
+  } else {
+    parent.box(setup, made_for?=made_for, loc=loc)
+  }
+}
+
+/// A `Fieldset` group inside (or outside) a `Form`, propagating group-level `disabled`.
+pub struct Fieldset {
+  priv node : view::View
+  priv off : () -> Bool
+}
+
+pub fn Fieldset::node(self : Fieldset) -> view::View {
+  self.node
+}
+
+pub fn Fieldset::disabled(self : Fieldset) -> Bool {
+  (self.off)()
+}
+
+/// Mount a headless `Fieldset` (`Role::Group`) inheriting any enclosing `Form`/`Fieldset` disabled state.
+pub fn fieldset(
+  parent : view::View,
+  label : () -> String,
+  look : (view::View, Fieldset) -> Unit,
+  disabled~ : () -> Bool = fn() { false },
+  in_node~ : Bool = false,
+  made_for? : String,
+  loc~ : String = "",
+) -> view::View {
+  let setup = fn(v : view::View) {
+    let parent_off : Option[() -> Bool] = parent.lent(form_disabled_key)
+    let eff_off = fn() -> Bool {
+      let inherited = match parent_off {
+        Some(pf) => pf()
+        Option::None => false
+      }
+      inherited || disabled()
+    }
+    let _ = v.lends(form_disabled_key, eff_off)
+    look(v, Fieldset::{ node: v, off: eff_off })
+    let _ = v
+      .presses(view::Live::By(fn() -> Bool { !eff_off() }))
+      .says(view::Live::By(fn() -> Option[view::Said] {
+        Some(view::said(view::Role::Group, label=label()))
+      }))
+  }
+  if in_node {
+    setup(parent)
+    parent
+  } else {
+    parent.box(setup, made_for?=made_for, loc=loc)
+  }
+}
+
+/// Mount a headless `Form` (`Role::Form`), inheriting any enclosing `Form`/`Fieldset` disabled state.
+pub fn form(
+  parent : view::View,
+  label : () -> String,
+  on_submit : (Map[String, String]) -> Unit,
+  look : (view::View, Form) -> Unit,
+  validate_form? : (Map[String, String]) -> Map[String, String],
+  disabled~ : () -> Bool = fn() { false },
+  in_node~ : Bool = false,
+  made_for? : String,
+  loc~ : String = "",
+) -> view::View {
+  let setup = fn(v : view::View) {
+    let parent_off : Option[() -> Bool] = parent.lent(form_disabled_key)
+    let eff_off = fn() -> Bool {
+      let inherited = match parent_off {
+        Some(pf) => pf()
+        Option::None => false
+      }
+      inherited || disabled()
+    }
+    let _ = v.lends(form_disabled_key, eff_off)
+    let f = Form::{
+      node: v,
+      off: eff_off,
+      fields: [],
+      error_msgs: Map::new(),
+      errors: Map::new(),
+      errors_rev: signals::signal(0),
+      validate_form,
+      on_submit,
+      submitting_: signals::signal(false),
+      next_reg: mbt_compat::ref_new(0),
+      in_submit: mbt_compat::ref_new(false),
+    }
+    look(v, f)
+    let _ = v
+      .presses(view::Live::By(fn() -> Bool { !eff_off() }))
+      .says(view::Live::By(fn() -> Option[view::Said] {
+        Some(view::said(view::Role::Form, label=label()))
+      }))
+  }
+  if in_node {
+    setup(parent)
+    parent
+  } else {
+    parent.box(setup, made_for?=made_for, loc=loc)
+  }
+}

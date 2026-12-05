@@ -100,9 +100,14 @@ const { bridge } = attachHostBridge(rt);
 const send = (wire) => bridge.mb_web_a11y_tree(wire, wire.length);
 
 const US = "\x1f";
-// N id role flags x y w h label value desc low at high actions widget kids
-const node = (id, role, { flags = "", x = 0, y = 0, w = 10, h = 10, label = "", value = "", description = "", actions = "", kids = [] } = {}) =>
-  ["N", id, role, flags, x, y, w, h, label, value, description, "", "", "", actions, id, kids.join(",")].join(US);
+// N id role flags x y w h label value desc low at high actions widget kids [controls activeDescendant]
+const node = (id, role, { flags = "", x = 0, y = 0, w = 10, h = 10, label = "", value = "", description = "", actions = "", kids = [], controls = "", activeDescendant = "" } = {}) => {
+  const parts = ["N", id, role, flags, x, y, w, h, label, value, description, "", "", "", actions, id, kids.join(",")];
+  if (controls || activeDescendant) {
+    parts.push(String(controls || ""), String(activeDescendant || ""));
+  }
+  return parts.join(US);
+};
 const tree = (full, nodes) => [`T${US}${full ? 1 : 0}${US}0`, ...nodes].join("\n") + "\n";
 
 const root = () => doc.getElementById("a11y");
@@ -343,6 +348,155 @@ check("Link activates on Enter only (not Space), and non-empty labels expose ari
   const nent = nestedLink.dispatch("keydown", { key: "Enter" });
   assert.equal(nent.defaultPrevented, true, "Enter on nested Link activates Link");
   assert.deepEqual(posted.map(([, p]) => [p.action, p.id]), [["activate", 11]]);
+});
+
+check("Combobox virtual focus exposes aria-controls and aria-activedescendant resolving to real element ids", () => {
+  send(tree(true, [
+    node(0, "Region", { kids: [20, 21] }),
+    node(20, "Combobox", { label: "Item", flags: "eE", actions: "af", controls: 21, activeDescendant: 22 }),
+    node(21, "Listbox", { label: "Item", kids: [22, 23] }),
+    node(22, "Option", { label: "Item 1", actions: "a" }),
+    node(23, "Option", { label: "Item 2", actions: "a" }),
+  ]));
+  const cb = elOf(20);
+  const lb = elOf(21);
+  const o1 = elOf(22);
+  const o2 = elOf(23);
+  assert.equal(lb.id, "invar-a11y-21");
+  assert.equal(o1.id, "invar-a11y-22");
+  assert.equal(o2.id, "invar-a11y-23");
+  assert.equal(cb.getAttribute("aria-controls"), "invar-a11y-21");
+  assert.equal(cb.getAttribute("aria-activedescendant"), "invar-a11y-22");
+  assert.equal(doc.getElementById(cb.getAttribute("aria-controls")), lb);
+  assert.equal(doc.getElementById(cb.getAttribute("aria-activedescendant")), o1);
+
+  // Move active descendant to Option 2
+  send(tree(false, [
+    node(20, "Combobox", { label: "Item", flags: "eE", actions: "af", controls: 21, activeDescendant: 23 }),
+  ]));
+  assert.equal(cb.getAttribute("aria-controls"), "invar-a11y-21");
+  assert.equal(cb.getAttribute("aria-activedescendant"), "invar-a11y-23");
+  assert.equal(doc.getElementById(cb.getAttribute("aria-activedescendant")), o2);
+
+  // Collapse and remove listbox: both attributes clear cleanly
+  send(tree(false, [
+    node(0, "Region", { kids: [20] }),
+    node(20, "Combobox", { label: "Item", flags: "e", actions: "af" }),
+  ]));
+  assert.equal(cb.getAttribute("aria-controls"), null);
+  assert.equal(cb.getAttribute("aria-activedescendant"), null);
+});
+
+check("editable Combobox preserves query textContent=value and lets Enter/Space bubble without activating ancestors", () => {
+  send(tree(true, [
+    node(0, "Region", { kids: [30, 32] }),
+    node(30, "Group", { label: "Form Card", actions: "a", kids: [31] }),
+    node(31, "Combobox", {
+      label: "Query",
+      value: "al",
+      flags: "eE",
+      actions: "taf",
+      controls: 32,
+      activeDescendant: 34,
+    }),
+    node(32, "Listbox", { label: "Items", kids: [33, 34] }),
+    node(33, "Option", { label: "Item 1", actions: "a" }),
+    node(34, "Option", { label: "Item 2", actions: "a" }),
+  ]));
+  const cb = elOf(31);
+  assert.equal(cb.getAttribute("role"), "combobox");
+  assert.equal(cb.getAttribute("aria-label"), "Query");
+  assert.equal(cb.textContent, "al", "Combobox textContent must reflect value, not label");
+  assert.equal(cb.getAttribute("aria-valuetext"), null, "Combobox should not emit range-only aria-valuetext");
+  assert.equal(cb.getAttribute("aria-controls"), "invar-a11y-32");
+  assert.equal(cb.getAttribute("aria-activedescendant"), "invar-a11y-34");
+
+  for (const key of ["Enter", " "]) {
+    posted.length = 0;
+    const ev = cb.dispatch("keydown", { key });
+    assert.equal(ev.defaultPrevented, false, `editable Combobox ${JSON.stringify(key)} must not preventDefault`);
+    assert.equal(ev.stopped, false, `editable Combobox ${JSON.stringify(key)} must bubble to window host`);
+    assert.deepEqual(posted, [], `editable Combobox ${JSON.stringify(key)} must not synthesize activate on self or Group`);
+  }
+
+  // Updating query value updates textContent cleanly while keeping aria-label
+  send(tree(false, [
+    node(31, "Combobox", {
+      label: "Query",
+      value: "alpha",
+      flags: "eE",
+      actions: "taf",
+      controls: 32,
+      activeDescendant: 34,
+    }),
+  ]));
+  assert.equal(cb.getAttribute("aria-label"), "Query");
+  assert.equal(cb.textContent, "alpha");
+});
+
+check("focused host #ime and #ime-pw receive Combobox ARIA, hide duplicate mirror, and restore on blur", () => {
+  const ime = new FakeElement("textarea");
+  ime.id = "ime";
+  const imePw = new FakeElement("input");
+  imePw.id = "ime-pw";
+  doc.body.appendChild(ime);
+  doc.body.appendChild(imePw);
+  ime.focus();
+  const wireFocused = (focusId, nodes) => [`T${US}1${US}${focusId}`, ...nodes].join("\n") + "\n";
+  send(wireFocused(41, [
+    node(0, "Region", { kids: [41, 42] }),
+    node(41, "Combobox", {
+      label: "Query",
+      value: "al",
+      flags: "eE",
+      actions: "taf",
+      controls: 42,
+      activeDescendant: 44,
+    }),
+    node(42, "Listbox", { label: "Items", kids: [43, 44] }),
+    node(43, "Option", { label: "Item 1", actions: "a" }),
+    node(44, "Option", { label: "Item 2", actions: "a" }),
+  ]));
+  assert.equal(doc.activeElement, ime, "#ime stays focused when editing");
+  assert.equal(ime.getAttribute("role"), "combobox");
+  assert.equal(ime.getAttribute("aria-label"), "Query");
+  assert.equal(ime.getAttribute("aria-expanded"), "true");
+  assert.equal(ime.getAttribute("aria-controls"), "invar-a11y-42");
+  assert.equal(ime.getAttribute("aria-activedescendant"), "invar-a11y-44");
+  assert.equal(imePw.getAttribute("role"), null, "inactive #ime-pw stays clean");
+  assert.equal(elOf(41).getAttribute("aria-hidden"), "true", "duplicate mirror hidden while #ime is focused");
+  assert.equal(elOf(41).tabIndex, -1, "hidden duplicate mirror removed from Tab order");
+
+  // Secret field switches active host element to #ime-pw: ARIA transfers cleanly and #ime clears
+  imePw.focus();
+  imePw.dispatch("focus");
+  assert.equal(imePw.getAttribute("role"), "combobox");
+  assert.equal(imePw.getAttribute("aria-label"), "Query");
+  assert.equal(imePw.getAttribute("aria-controls"), "invar-a11y-42");
+  assert.equal(imePw.getAttribute("aria-activedescendant"), "invar-a11y-44");
+  assert.equal(ime.getAttribute("role"), null, "inactive #ime clears when #ime-pw takes focus");
+  assert.equal(ime.getAttribute("aria-label"), null);
+  assert.equal(elOf(41).getAttribute("aria-hidden"), "true");
+
+  // Blur #ime-pw: mirror element is restored and both IME elements clear
+  doc.activeElement = doc.body;
+  imePw.dispatch("blur");
+  assert.equal(imePw.getAttribute("role"), null);
+  assert.equal(imePw.getAttribute("aria-label"), null);
+  assert.equal(elOf(41).getAttribute("aria-hidden"), null, "mirror restored after IME blur");
+  assert.equal(elOf(41).tabIndex, 0, "mirror tabIndex restored after IME blur");
+
+  // Focus moves to a Button: #ime stays clean
+  send(wireFocused(45, [
+    node(0, "Region", { kids: [41, 45] }),
+    node(41, "Combobox", { label: "Query", value: "al", flags: "e", actions: "taf" }),
+    node(45, "Button", { label: "Submit", actions: "af" }),
+  ]));
+  assert.equal(ime.getAttribute("role"), null);
+  assert.equal(ime.getAttribute("aria-label"), null);
+  assert.equal(imePw.getAttribute("role"), null);
+  doc.body.removeChild(ime);
+  doc.body.removeChild(imePw);
 });
 
 if (failures) {

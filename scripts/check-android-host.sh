@@ -15,9 +15,11 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
 STATIC_ONLY=0
+CI_FAST=0
 for arg in "$@"; do
   case "$arg" in
     --static-only) STATIC_ONLY=1 ;;
+    --ci) CI_FAST=1 ;;
     *)
       echo "Unknown argument: $arg" >&2
       exit 2
@@ -38,8 +40,6 @@ trap cleanup EXIT
 JAVAC_BIN=""
 JAVA_BIN=""
 NDK_CC=""
-if [ "$STATIC_ONLY" -eq 0 ]; then
-echo "==> [1/5] Checking JDK & running pure-JDK Android host unit tests"
 if command -v javac >/dev/null 2>&1 && command -v java >/dev/null 2>&1; then
   JAVAC_BIN="$(command -v javac)"
   JAVA_BIN="$(command -v java)"
@@ -53,6 +53,8 @@ elif [ -x /usr/libexec/java_home ]; then
     JAVA_BIN="$JH/bin/java"
   fi
 fi
+if [ "$STATIC_ONLY" -eq 0 ] && [ "$CI_FAST" -eq 0 ]; then
+echo "==> [1/5] Checking JDK & running pure-JDK Android host unit tests"
 
 if [ -n "$JAVAC_BIN" ]; then
   TEST_OUT="$(mktemp -d /tmp/invar-android-tests.XXXXXX)"

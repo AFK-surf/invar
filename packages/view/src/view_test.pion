@@ -305,6 +305,8 @@ test "said accessibility tree and words_within" {
         selected: None,
         pressed: None,
         actions: [],
+        controls: None,
+        active_descendant: None,
       })))
     })
   })

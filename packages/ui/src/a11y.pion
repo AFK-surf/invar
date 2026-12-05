@@ -61,6 +61,8 @@ pub struct A11yNode {
   priv actions : String
   priv widget : Int
   priv kids : Array[Int]
+  priv controls : Int
+  priv active_descendant : Int
 }
 
 ///|
@@ -170,7 +172,7 @@ fn a11y_range(range : Option[(Double, Double, Double)]) -> (String, String, Stri
 /// A node's line of an update (see the file's head).
 fn A11yNode::line(self : A11yNode) -> String {
   let (lo, at, hi) = a11y_range(self.range)
-  [
+  let base = [
     "N",
     self.id.to_string(),
     self.role,
@@ -189,6 +191,13 @@ fn A11yNode::line(self : A11yNode) -> String {
     self.widget.to_string(),
     mbt_compat::arr_map(self.kids, fn(k) { k.to_string() }).join(","),
   ].join(a11y_sep)
+  if self.controls > 0 || self.active_descendant > 0 {
+    let ctrl_s = if self.controls > 0 { self.controls.to_string() } else { "" }
+    let act_s = if self.active_descendant > 0 { self.active_descendant.to_string() } else { "" }
+    "\{base}\{a11y_sep}\{ctrl_s}\{a11y_sep}\{act_s}"
+  } else {
+    base
+  }
 }
 
 ///|
@@ -236,6 +245,8 @@ fn a11y_update_read(text : String) -> Option[(Bool, Int, Array[A11yNode])] {
       actions: f[14],
       widget: num(f[15]),
       kids: if f[16] == "" { [] } else { mbt_compat::arr_to_array(mbt_compat::arr_map(f[16].split(","), fn(k) { num(mbt_compat::str_to_owned(k)) })) },
+      controls: if f.length() > 17 && f[17] != "" { num(f[17]) } else { 0 },
+      active_descendant: if f.length() > 18 && f[18] != "" { num(f[18]) } else { 0 },
     })
   }
   Some((head[1] == "1", num(head[2]), told))
@@ -252,12 +263,26 @@ pub struct A11yTold {
   priv mut again : Bool
   priv mut root : Array[(Int, Array[view::SaidKid])]
   priv named : mbt_compat::OrderedMap[Int, Int]
+  priv refs : mbt_compat::OrderedMap[Int, Bool]
   priv mut passes : Int
 }
 
 ///|
 fn A11yTold::new() -> A11yTold {
-  A11yTold::{ mirror: A11yMirror::new(), zoom: 1.0, again: false, root: [], named: mbt_compat::ordered_map_new(), passes: 0 }
+  A11yTold::{ mirror: A11yMirror::new(), zoom: 1.0, again: false, root: [], named: mbt_compat::ordered_map_new(), refs: mbt_compat::ordered_map_new(), passes: 0 }
+}
+
+/// Resolve an optional target `view::NodeId` (e.g., `controls` or `active_descendant`) to its live a11y wire id (`0` if unmounted, hidden, or modal-occluded).
+fn a11y_resolve_tree_ref(tree : view::Tree, target : Option[view::NodeId], old_modal : Int) -> Int {
+  match target {
+    Some(tid) =>
+      if tree.lives(tid) && tree.reads_out(tid) && tree.said_of(tid) is Some(_) && tree.stack_of(tid) > old_modal {
+        a11y_tree_num(tid)
+      } else {
+        0
+      }
+    Option::None => 0
+  }
 }
 
 ///|
@@ -350,6 +375,8 @@ fn a11y_olds(old : Array[SemNode], ks : Array[Int], top : Int, named : Int, top_
       actions: if disabled { "" } else { a11y_actions(s.actions) },
       widget: s.id,
       kids: [],
+      controls: 0,
+      active_descendant: 0,
     }
     num.set(k, n)
     place.set(k, (ax, ay))
@@ -395,6 +422,17 @@ pub fn Ctx::a11y_lines(self : Ctx) -> String {
     let (x, y, w, h) = s.rect
     let (lo, at, hi) = a11y_range(s.range)
     let flags = a11y_flags(s.check, s.expanded, s.selected, s.pressed, s.disabled, s.modal)
+    let (ctrl_id, act_id) = match (view_app.v, tree_said_ids.get(s.id)) {
+      (Some(vtree), Some(nid)) =>
+        match vtree.said_of(nid) {
+          Some(sd) => {
+            let om = self.old_modal_stack()
+            (a11y_resolve_tree_ref(vtree, sd.controls, om), a11y_resolve_tree_ref(vtree, sd.active_descendant, om))
+          }
+          Option::None => (0, 0)
+        }
+      _ => (0, 0)
+    }
     let fields = [
       n.to_string(),
       parent.to_string(),
@@ -413,6 +451,10 @@ pub fn Ctx::a11y_lines(self : Ctx) -> String {
       hi,
       a11y_actions(s.actions),
     ]
+    if ctrl_id > 0 || act_id > 0 {
+      fields.push(if ctrl_id > 0 { ctrl_id.to_string() } else { "" })
+      fields.push(if act_id > 0 { act_id.to_string() } else { "" })
+    }
     sb.write_string(fields.join(a11y_sep))
     sb.write_char('\n')
   }
@@ -510,10 +552,14 @@ fn Ctx::a11y_after_paint(self : Ctx) -> Unit {
       told.mirror.nodes.clear()
       told.mirror.holder.clear()
       told.named.clear()
+      told.refs.clear()
     }
     return
   }
   let full = told.mirror.nodes.is_empty() || told.again || told.zoom != window_zoom_drawn.v
+  if full {
+    told.refs.clear()
+  }
   told.again = false
   told.zoom = window_zoom_drawn.v
   let nodes : Array[A11yNode] = []
@@ -532,6 +578,7 @@ fn Ctx::a11y_after_paint(self : Ctx) -> Unit {
   let gone = told.mirror.apply(full, focus, changed)
   for k in gone {
     told.named.remove(k)
+    told.refs.remove(k)
   }
   // (the ids of the tree's nodes gone and let go: nobody's, tree_said_id)
   match view_app.v {
@@ -575,6 +622,8 @@ fn Ctx::a11y_old_pass(self : Ctx, out : Array[A11yNode]) -> Int {
     actions: "",
     widget: 0,
     kids: [],
+    controls: 0,
+    active_descendant: 0,
   }
   out.push(root)
   let ks = mbt_compat::arr_makei(old.length(), fn(k) { k })
@@ -697,6 +746,8 @@ fn Ctx::a11y_tree_pass(self : Ctx, tree : view::Tree, full : Bool, out : Array[A
     actions: "",
     widget: 0,
     kids: [],
+    controls: 0,
+    active_descendant: 0,
   }
   out.push(root)
   let put = Array::make(old.length(), false)
@@ -769,6 +820,11 @@ fn Ctx::a11y_tree_pass(self : Ctx, tree : view::Tree, full : Bool, out : Array[A
         if e.focus && !mbt_compat::arr_iter(actions).any(fn(a) { a is view::Action::Focus }) {
           actions.push(view::Action::Focus)
         }
+        if s.controls is Some(_) || s.active_descendant is Some(_) {
+          told.refs.set(n, true)
+        } else {
+          told.refs.remove(n)
+        }
         A11yNode::{
           id: n,
           role: (s.role).to_string(),
@@ -784,9 +840,12 @@ fn Ctx::a11y_tree_pass(self : Ctx, tree : view::Tree, full : Bool, out : Array[A
           actions: a11y_actions(actions),
           widget: tree_said_id(e.id),
           kids: kids,
+          controls: a11y_resolve_tree_ref(tree, s.controls, old_modal),
+          active_descendant: a11y_resolve_tree_ref(tree, s.active_descendant, old_modal),
         }
       }
-      None =>
+      None => {
+      told.refs.remove(n)
       A11yNode::{
         id: n,
         role: "ScrollArea",
@@ -802,9 +861,51 @@ fn Ctx::a11y_tree_pass(self : Ctx, tree : view::Tree, full : Bool, out : Array[A
         actions: "",
         widget: 0,
         kids: kids,
+        controls: 0,
+        active_descendant: 0,
+      }
       }
     }
     out.push(node)
+  }
+  // Keep virtual-focus references (`controls` / `active_descendant`) synchronized in O(R) across incremental passes
+  // for BOTH target disappearance (live -> 0) and late target appearance/readability (0 -> live), scanning zero nodes
+  // on UIs with no relation-declaring controllers.
+  if !full && !told.refs.is_empty() {
+    let emitted : mbt_compat::OrderedMap[Int, Bool] = mbt_compat::ordered_map_new()
+    for o in out {
+      emitted.set(o.id, true)
+    }
+    let stale_refs : Array[Int] = []
+    { let __mbt_mit_ref = mbt_compat::ordered_map_iter_lazy(told.refs); while true { match (__mbt_mit_ref.next)() { Some((k, _)) => {
+      if emitted.contains(k) {
+        continue
+      }
+      match told.mirror.nodes.get(k) {
+        Some(prev) =>
+          match tree_said_ids.get(prev.widget) {
+            Some(nid) if tree.lives(nid) && tree.reads_out(nid) && tree.stack_of(nid) > old_modal =>
+              match tree.said_of(nid) {
+                Some(sd) => {
+                  if sd.controls is Option::None && sd.active_descendant is Option::None {
+                    stale_refs.push(k)
+                  }
+                  let next_ctrl = a11y_resolve_tree_ref(tree, sd.controls, old_modal)
+                  let next_act = a11y_resolve_tree_ref(tree, sd.active_descendant, old_modal)
+                  if next_ctrl != prev.controls || next_act != prev.active_descendant {
+                    out.push(A11yNode::{ ..prev, controls: next_ctrl, active_descendant: next_act })
+                  }
+                }
+                Option::None => stale_refs.push(k)
+              }
+            _ => ()
+          }
+        Option::None => stale_refs.push(k)
+      }
+    }, None => break } } }
+    for k in stale_refs {
+      told.refs.remove(k)
+    }
   }
   // (the focus: a node of the tree's by the id it is read out by, else an old view's widget)
   if self.focus == 0 {
@@ -1089,6 +1190,10 @@ fn __mbt_local_A11yMirror__lines_put_2(__mbt_cap_2_sb : StringBuilder, __mbt_cap
       hi,
       n.actions,
     ]
+    if n.controls > 0 || n.active_descendant > 0 {
+      fields.push(if n.controls > 0 { n.controls.to_string() } else { "" })
+      fields.push(if n.active_descendant > 0 { n.active_descendant.to_string() } else { "" })
+    }
     __mbt_cap_2_sb.write_string(fields.join(a11y_sep))
     __mbt_cap_2_sb.write_char('\n')
   }

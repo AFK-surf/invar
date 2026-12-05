@@ -59,7 +59,7 @@ namespace {
 
 // A node as the app told it (a11y.mbt's line: where it is from where its holder is), what holds it
 struct Node {
-  int id = 0, parent = 0, widget = 0;
+  int id = 0, parent = 0, widget = 0, controls = 0, active_descendant = 0;
   std::wstring role, flags, label, value, description, actions;
   double x = 0, y = 0, w = 0, h = 0;
   bool range = false;
@@ -82,6 +82,13 @@ std::unordered_map<int, Item *> items;  // this side's providers, by node (one h
 const Node *node_of(int id) {
   auto it = nodes.find(id);
   return it == nodes.end() ? nullptr : &it->second;
+}
+
+int effective_focus_id() {
+  if (!focused) return 0;
+  const Node *f = node_of(focused);
+  if (f && f->active_descendant > 0 && node_of(f->active_descendant)) return f->active_descendant;
+  return focused;
 }
 
 // what node `id` holds as providers: those of no use of their own (flags v: what a column scrolls is held in) left out,
@@ -173,6 +180,7 @@ long control_type(const std::wstring &r) {
       {L"Checkbox", UIA_CheckBoxControlTypeId},   {L"Switch", UIA_ButtonControlTypeId},
       {L"Radio", UIA_RadioButtonControlTypeId},   {L"RadioGroup", UIA_GroupControlTypeId},
       {L"Slider", UIA_SliderControlTypeId},       {L"ProgressBar", UIA_ProgressBarControlTypeId},
+      {L"Meter", UIA_ProgressBarControlTypeId},
       {L"Tab", UIA_TabItemControlTypeId},         {L"TabList", UIA_TabControlTypeId},
       {L"TabPanel", UIA_PaneControlTypeId},       {L"Dialog", UIA_WindowControlTypeId},
       {L"AlertDialog", UIA_WindowControlTypeId},  {L"Tooltip", UIA_ToolTipControlTypeId},
@@ -263,7 +271,8 @@ class Item : public IRawElementProviderSimple,
       case UIA_ExpandCollapsePatternId: return n->has(L'e');
       case UIA_SelectionItemPatternId:
         return n->role == L"Tab" || n->role == L"Option" || n->role == L"Radio" || n->role == L"MenuItemRadio";
-      case UIA_ValuePatternId: return n->role == L"TextField" || n->role == L"Combobox";
+      case UIA_ValuePatternId:
+        return n->role == L"TextField" || n->role == L"Combobox" || (n->role == L"Meter" && !n->value.empty());
       case UIA_RangeValuePatternId: return n->range;
       default: return false;
     }
@@ -301,12 +310,31 @@ class Item : public IRawElementProviderSimple,
         break;
       case UIA_FrameworkIdPropertyId: put_bstr(v, L"mbui"); break;
       case UIA_IsEnabledPropertyId: put_bool(v, !n->has(L'd')); break;
-      case UIA_HasKeyboardFocusPropertyId: put_bool(v, n->id == focused); break;
+      case UIA_HasKeyboardFocusPropertyId: put_bool(v, n->id == effective_focus_id()); break;
       case UIA_IsKeyboardFocusablePropertyId: put_bool(v, n->can(L'f') || n->id == focused); break;
       case UIA_IsControlElementPropertyId:
       case UIA_IsContentElementPropertyId: put_bool(v, true); break;
       case UIA_IsOffscreenPropertyId: put_bool(v, n->w <= 0 || n->h <= 0); break;
       case UIA_IsDialogPropertyId: put_bool(v, n->role == L"Dialog" || n->role == L"AlertDialog"); break;
+      case UIA_ControllerForPropertyId:
+        if (n->controls > 0 && node_of(n->controls)) {
+          IRawElementProviderFragment *frag = fragment_of(n->controls);
+          if (frag) {
+            IRawElementProviderSimple *simple = NULL;
+            if (SUCCEEDED(frag->QueryInterface(IID_PPV_ARGS(&simple))) && simple) {
+              SAFEARRAY *arr = SafeArrayCreateVector(VT_UNKNOWN, 0, 1);
+              if (arr) {
+                LONG idx = 0;
+                SafeArrayPutElement(arr, &idx, static_cast<IUnknown *>(simple));
+                v->vt = VT_UNKNOWN | VT_ARRAY;
+                v->parray = arr;
+              }
+              simple->Release();
+            }
+            frag->Release();
+          }
+        }
+        break;
       case UIA_LiveSettingPropertyId:
         if (n->role == L"Status") put_i4(v, Polite);
         else if (n->role == L"Alert") put_i4(v, Assertive);
@@ -444,8 +472,16 @@ class Item : public IRawElementProviderSimple,
   HRESULT STDMETHODCALLTYPE SetValue(double v) override {
     const Node *n = node();
     if (!n) return UIA_E_ELEMENTNOTAVAILABLE;
-    if (v > n->at && n->can(L'i')) ask(n, "increment");
-    else if (v < n->at && n->can(L'd')) ask(n, "decrement");
+    if (n->has(L'd')) return UIA_E_ELEMENTNOTENABLED;
+    if (!(n->can(L'i') || n->can(L'd'))) return UIA_E_INVALIDOPERATION;
+    if (v < n->low || v > n->high) return E_INVALIDARG;
+    if (v > n->at) {
+      if (!n->can(L'i')) return UIA_E_INVALIDOPERATION;
+      ask(n, "increment");
+    } else if (v < n->at) {
+      if (!n->can(L'd')) return UIA_E_INVALIDOPERATION;
+      ask(n, "decrement");
+    }
     return S_OK;
   }
   HRESULT STDMETHODCALLTYPE get_Value(double *v) override {
@@ -567,7 +603,8 @@ class Root : public IRawElementProviderSimple, public IRawElementProviderFragmen
     return S_OK;
   }
   HRESULT STDMETHODCALLTYPE GetFocus(IRawElementProviderFragment **out) override {
-    *out = focused ? fragment_of(focused) : NULL;
+    int ef = effective_focus_id();
+    *out = ef ? fragment_of(ef) : NULL;
     return S_OK;
   }
 };
@@ -715,7 +752,7 @@ void a11y_flush(void *unused) {
     r->Release();
   }
   if (do_focus) {
-    int f_id = focused;
+    int f_id = effective_focus_id();
     IRawElementProviderFragment *f = f_id ? fragment_of(f_id) : NULL;
     if (f) {
       IRawElementProviderSimple *simple = NULL;
@@ -732,15 +769,6 @@ void a11y_flush(void *unused) {
     mb_app_call(a11y_flush, NULL);
   }
 }
-
-}  // namespace
-
-extern "C" {
-
-// Whether something reads the widgets out through UI Automation (@hostapi.a11y_on): a reader that asked for this
-// window, while one listens (not merely one listening somewhere: the app makes its tree each frame only then)
-// (the run's first window's: a window beside it makes no tree for them, its widgets not read out yet, as on the Mac)
-int32_t mb_host_a11y_on(void) { return asked && mb_app_wid() == 0 && MB_A11Y_CLIENTS_LISTENING() ? 1 : 0; }
 
 static std::wstring a11y_unescape(const std::wstring &s) {
   if (s.find(L'\\') == std::wstring::npos) return s;
@@ -764,6 +792,15 @@ static std::wstring a11y_unescape(const std::wstring &s) {
   }
   return out;
 }
+
+}  // namespace
+
+extern "C" {
+
+// Whether something reads the widgets out through UI Automation (@hostapi.a11y_on): a reader that asked for this
+// window, while one listens (not merely one listening somewhere: the app makes its tree each frame only then)
+// (the run's first window's: a window beside it makes no tree for them, its widgets not read out yet, as on the Mac)
+int32_t mb_host_a11y_on(void) { return asked && mb_app_wid() == 0 && MB_A11Y_CLIENTS_LISTENING() ? 1 : 0; }
 
 // What the widgets are now (@hostapi.a11y_tree: an update of them, a11y.mbt's head: the nodes that changed, each whole,
 // and the focus): kept, one in nothing that holds it gone with what it holds, the readers told what changed
@@ -799,8 +836,11 @@ void mb_host_a11y_tree(moonbit_string_t s) {
       d.kids.push_back((int)number(f[16].substr(k, c - k)));
       k = c + 1;
     }
+    if (f.size() > 17 && !f[17].empty()) d.controls = (int)number(f[17]);
+    if (f.size() > 18 && !f[18].empty()) d.active_descendant = (int)number(f[18]);
     told.push_back(d);
   }
+  int prev_eff_focus = effective_focus_id();
   if (!head) return;
   if (full) nodes.clear();
   // what changed, as the readers are to hear it: each node told as it was, what holds anything otherwise
@@ -904,8 +944,8 @@ void mb_host_a11y_tree(moonbit_string_t s) {
     }
   }
   if (shape) pending_shape = true;
-  if (focus != focused) {
-    focused = focus;
+  focused = focus;
+  if (effective_focus_id() != prev_eff_focus) {
     pending_focus = true;
   }
   if ((!pending_props.empty() || pending_shape || pending_focus) && !flush_posted && !flushing) {

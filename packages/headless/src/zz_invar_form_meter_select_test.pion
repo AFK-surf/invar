@@ -1,0 +1,753 @@
+// Comprehensive unit & adversarial tests for headless primitives:
+// `Meter`, `Form` / `Fieldset` / `form_disabled_inherited`, and `Selector[K]`.
+
+import "headless_core"
+import "mbt_compat"
+import "signals"
+import "view"
+
+fn fms_assert(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("fms_test: " + msg)
+  }
+}
+
+fn fms_tree(build : (view::View) -> Unit) -> view::Tree {
+  let tree = view::Tree::new(build)
+  let _ = tree.frame(400.0, 300.0, now=0.0)
+  tree
+}
+
+fn fms_step(tree : view::Tree, now~ : Double = 16.0) -> Unit {
+  let _ = tree.frame(400.0, 300.0, now=now)
+}
+
+fn fms_key(code : Int, mods~ : Int = 0, at~ : Double = 0.0) -> view::Key {
+  view::Key::{ code, mods, at }
+}
+
+// ---- Meter tests ----
+
+test "headless/meter: clamping, NaN/Inf/inverted/huge-span bounds, custom text, and Role::Meter ARIA" {
+  let v_sig = signals::signal(75.0)
+  let m_ref : mbt_compat::Ref[Option[Meter]] = mbt_compat::ref_new(Option::None)
+  let m_inv_ref : mbt_compat::Ref[Option[Meter]] = mbt_compat::ref_new(Option::None)
+  let m_huge_ref : mbt_compat::Ref[Option[Meter]] = mbt_compat::ref_new(Option::None)
+  let m_custom_ref : mbt_compat::Ref[Option[Meter]] = mbt_compat::ref_new(Option::None)
+
+  let tree = fms_tree(fn(root : view::View) {
+    let _ = meter(
+      root,
+      fn() { "Battery" },
+      fn() { v_sig.get() },
+      fn(_v, m) { m_ref.v = Some(m) },
+      min=0.0,
+      max=100.0,
+    )
+    // Inverted bounds (50, 10) must normalize to [10, 50]
+    let _ = meter(
+      root,
+      fn() { "Inverted" },
+      fn() { 30.0 },
+      fn(_v, m) { m_inv_ref.v = Some(m) },
+      min=50.0,
+      max=10.0,
+    )
+    // Huge finite span where max - min overflows to +Inf must still compute ratio cleanly
+    let _ = meter(
+      root,
+      fn() { "Huge" },
+      fn() { 0.0 },
+      fn(_v, m) { m_huge_ref.v = Some(m) },
+      min=-1.0e308,
+      max=1.0e308,
+    )
+    // Custom value_text formatter + non-finite min/max fallback
+    let _ = meter(
+      root,
+      fn() { "Disk" },
+      fn() { 3.5 },
+      fn(_v, m) { m_custom_ref.v = Some(m) },
+      min=0.0,
+      max=10.0,
+      value_text=fn(v, _r) { "\{v} GB / 10 GB" },
+    )
+  })
+
+  let m = match m_ref.v { Some(x) => x; Option::None => panic("missing meter") }
+  fms_assert(m.min() == 0.0 && m.max() == 100.0, "bounds")
+  fms_assert(m.value() == 75.0 && (m.ratio() - 0.75).abs() < 1.0e-9, "75% value/ratio")
+  fms_assert(m.value_text() == "75%", "default value_text")
+
+  // Clamp high, low, NaN, -Inf, +Inf
+  v_sig.set(150.0)
+  fms_assert(m.value() == 100.0 && m.ratio() == 1.0 && m.value_text() == "100%", "clamp high")
+  v_sig.set(-20.0)
+  fms_assert(m.value() == 0.0 && m.ratio() == 0.0 && m.value_text() == "0%", "clamp low")
+  v_sig.set(0.0 / 0.0)
+  fms_assert(m.value() == 0.0 && m.ratio() == 0.0 && m.value_text() == "0%", "NaN falls back to min")
+  v_sig.set(1.0 / 0.0)
+  fms_assert(m.value() == 100.0 && m.ratio() == 1.0, "+Inf clamps to max")
+  v_sig.set(-1.0 / 0.0)
+  fms_assert(m.value() == 0.0 && m.ratio() == 0.0, "-Inf clamps to min")
+  v_sig.set(42.0)
+  fms_step(tree)
+
+  let m_inv = match m_inv_ref.v { Some(x) => x; Option::None => panic("missing inv meter") }
+  fms_assert(m_inv.min() == 10.0 && m_inv.max() == 50.0 && (m_inv.ratio() - 0.5).abs() < 1.0e-9, "inverted bounds")
+
+  let m_huge = match m_huge_ref.v { Some(x) => x; Option::None => panic("missing huge meter") }
+  fms_assert((m_huge.ratio() - 0.5).abs() < 1.0e-6, "huge span ratio should be ~0.5, got \{m_huge.ratio()}")
+
+  let m_custom = match m_custom_ref.v { Some(x) => x; Option::None => panic("missing custom meter") }
+  fms_assert(m_custom.value_text() == "3.5 GB / 10 GB", "custom value_text")
+
+  // Verify Role::Meter semantics on the node
+  let s = match tree.said_of(m.node().id()) { Some(x) => x; Option::None => panic("missing said") }
+  fms_assert(s.role == view::Role::Meter && s.label == "Battery" && s.value == "42%", "meter ARIA role/label/value")
+  let (rlo, rcur, rhi) = match s.range { Some(r) => r; Option::None => panic("missing range") }
+  fms_assert(rlo == 0.0 && rcur == 42.0 && rhi == 100.0, "meter ARIA range")
+}
+
+// ---- Form & Fieldset tests ----
+
+test "headless/form: registration, remount reg_id safety, cross-field validation, single-snapshot & re-entrancy guard" {
+  let email = signals::signal("")
+  let pw = signals::signal("secret")
+  let confirm = signals::signal("other")
+  let show_first = signals::signal(true)
+  let show_second = signals::signal(false)
+  let form_off = signals::signal(false)
+  let fs_off = signals::signal(false)
+  let submitted_count = mbt_compat::ref_new(0)
+  let submitted_email = mbt_compat::ref_new("")
+  let form_ref : mbt_compat::Ref[Option[Form]] = mbt_compat::ref_new(Option::None)
+  let inner_fs_ref : mbt_compat::Ref[Option[Fieldset]] = mbt_compat::ref_new(Option::None)
+  let inherited_node : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+  let email_err_reads = mbt_compat::ref_new(0)
+  let pw_err_reads = mbt_compat::ref_new(0)
+
+  let tree = fms_tree(fn(root : view::View) {
+    let _ = form(
+      root,
+      fn() { "Sign Up" },
+      fn(vals : Map[String, String]) {
+        submitted_count.v = submitted_count.v + 1
+        submitted_email.v = match vals.get("email") { Some(v) => v; Option::None => "" }
+        // Mutating live signal + re-entrant submit inside on_submit must be ignored!
+        email.set("mutated-during-submit")
+        match form_ref.v {
+          Some(f) => {
+            let re_ok = f.submit()
+            fms_assert(!re_ok, "re-entrant Form::submit must return false")
+          }
+          Option::None => ()
+        }
+      },
+      fn(fv, f) {
+        form_ref.v = Some(f)
+        // Same-name remount race test: mount owner 1, mount owner 2 under same name, unmount owner 1
+        fv.show(fn() { show_first.get() }, fn(v1) {
+          let _ = f.register_field("remounted", fn() { "v1" }, owner=v1)
+        })
+        fv.show(fn() { show_second.get() }, fn(v2) {
+          let _ = f.register_field("remounted", fn() { "v2" }, owner=v2)
+        })
+        let _ = f.register_field(
+          "email",
+          fn() { email.get() },
+          validate=fn(v) { if v == "" { Some("Email required") } else { Option::None } },
+        )
+        let _ = f.register_field("pw", fn() { pw.get() })
+        let _ = f.register_field("confirm", fn() { confirm.get() })
+
+        // Per-field FieldError must only subscribe to its own field error signal
+        let _ = f.field_error(fv, "email", fn(ev, get_err) {
+          let _ = ev.words(view::Live::By(fn() {
+            email_err_reads.v = email_err_reads.v + 1
+            get_err()
+          }), look=view::words_plain)
+        })
+        let _ = f.field_error(fv, "pw", fn(ev, get_err) {
+          let _ = ev.words(view::Live::By(fn() {
+            pw_err_reads.v = pw_err_reads.v + 1
+            get_err()
+          }), look=view::words_plain)
+        })
+
+        // Nested Fieldset inherits Form disabled AND combines with own disabled
+        let _ = fieldset(
+          fv,
+          fn() { "Credentials" },
+          fn(fsv, fs) {
+            inner_fs_ref.v = Some(fs)
+            let _ = fsv.box(fn(child) { inherited_node.v = Some(child) })
+          },
+          disabled=fn() { fs_off.get() },
+        )
+      },
+      validate_form=fn(vals) {
+        let errs : Map[String, String] = Map::new()
+        let a = match vals.get("pw") { Some(x) => x; Option::None => "" }
+        let b = match vals.get("confirm") { Some(x) => x; Option::None => "" }
+        if a != b {
+          errs["confirm"] = "Passwords must match"
+        }
+        errs
+      },
+      disabled=fn() { form_off.get() },
+    )
+  })
+
+  let f = match form_ref.v { Some(x) => x; Option::None => panic("missing form") }
+  let fs = match inner_fs_ref.v { Some(x) => x; Option::None => panic("missing fieldset") }
+  let child = match inherited_node.v { Some(x) => x; Option::None => panic("missing child") }
+
+  // 1. Same-name remount: mounting v2 replaces v1; unmounting v1 must NOT unregister v2!
+  show_second.set(true)
+  fms_step(tree)
+  show_first.set(false)
+  fms_step(tree)
+  fms_assert(f.has_field("remounted"), "unmounting older owner must not remove newer registration")
+  let vals0 = f.values()
+  fms_assert(vals0.get("remounted") == Some("v2"), "newer registration value preserved")
+  show_second.set(false)
+  fms_step(tree)
+  fms_assert(!f.has_field("remounted"), "unmounting active owner must unregister field")
+
+  // 2. Cross-tree owner registration rejected cleanly
+  let other_root : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+  let _other_tree = view::Tree::new(fn(r) { other_root.v = Some(r) })
+  let foreign_v = match other_root.v { Some(v) => v; Option::None => panic("missing foreign") }
+  let bad_reg = f.register_field("foreign", fn() { "x" }, owner=foreign_v)
+  fms_assert(bad_reg == 0 && !f.has_field("foreign"), "cross-tree owner must be rejected")
+
+  // 3. Submit fails with per-field + cross-field errors routed accurately
+  fms_assert(!f.submit(), "invalid form must not submit")
+  fms_assert(submitted_count.v == 0, "on_submit not called when invalid")
+  fms_assert(f.error_of("email") == "Email required", "per-field error")
+  fms_assert(f.error_of("confirm") == "Passwords must match", "cross-field error")
+  fms_assert(f.has_errors() && f.is_invalid("email") && !f.is_invalid("pw"), "has_errors & is_invalid")
+
+  // 4. Per-field error isolation: updating email error must not wake pw FieldError
+  fms_step(tree)
+  let pw_before = pw_err_reads.v
+  f.set_error("email", "Bad format")
+  fms_step(tree)
+  fms_assert(pw_err_reads.v == pw_before, "updating email error must not wake unrelated pw FieldError")
+
+  // 5. Fix values -> disabled form refuses submit; re-enabled submits exact snapshot
+  email.set("lin@example.com")
+  confirm.set("secret")
+  form_off.set(true)
+  fms_assert(f.disabled() && fs.disabled() && form_disabled_inherited(child), "form disabled propagates to fieldset & child")
+  fms_assert(!f.submit(), "disabled form must not submit")
+  form_off.set(false)
+  fs_off.set(true)
+  fms_assert(!f.disabled() && fs.disabled() && form_disabled_inherited(child), "fieldset disabled propagates to child only")
+  fs_off.set(false)
+  fms_assert(!form_disabled_inherited(child), "re-enabled")
+
+  fms_assert(f.submit(), "valid enabled form submits")
+  fms_assert(submitted_count.v == 1 && submitted_email.v == "lin@example.com", "exact validated snapshot delivered")
+  fms_assert(!f.has_errors(), "errors cleared on valid submit")
+}
+
+// ---- Selector tests ----
+
+test "headless/select: single/multi select, filter-safe selection, O(1) fanout, keyboard/typeahead/IME, controlled mode" {
+  let all_opts = ["apple", "apricot", "banana", "cherry"]
+  let q_filter = signals::signal("")
+  let visible = fn() -> Array[String] {
+    let q = q_filter.get()
+    if q == "" {
+      all_opts.copy()
+    } else {
+      view::array_filter(all_opts, fn(k) { mbt_compat::str_has_prefix(k, q) })
+    }
+  }
+  let composing = signals::signal(false)
+  let sel_ref : mbt_compat::Ref[Option[Selector[String]]] = mbt_compat::ref_new(Option::None)
+  let trig_ref : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+  let open_events : Array[Bool] = []
+
+  let tree = fms_tree(fn(root : view::View) {
+    let _ = selector(
+      root,
+      fn() { "Fruit" },
+      fn() { all_opts.copy() },
+      visible,
+      fn(k) { k },
+      fn(sv, sel) {
+        sel_ref.v = Some(sel)
+        let trig = sel.trigger(sv, fn(_v, _s) { () })
+        trig_ref.v = Some(trig)
+        let _ = sel.clear_button(sv, fn(_v, _b) { () })
+        sv.show(fn() { sel.is_open() }, fn(pop) {
+          let _ = sel.listbox(pop, fn(lb) {
+            for k in all_opts {
+              let key = k
+              let _ = sel.option(lb, key, fn() { key }, fn(_ov, _act, _chosen) { () })
+            }
+          })
+        })
+      },
+      key_disabled=fn(k) { k == "banana" },
+      composing=fn() { composing.get() },
+      on_open_change=fn(o) { open_events.push(o) },
+    )
+  })
+
+  let sel = match sel_ref.v { Some(x) => x; Option::None => panic("missing selector") }
+  let trig = match trig_ref.v { Some(x) => x; Option::None => panic("missing trigger") }
+
+  // 1. Focus trigger -> closed typeahead with repeated-letter cycling (skips disabled "banana")
+  let _ = trig.ask_focus()
+  fms_step(tree)
+  fms_assert(sel.owns_focus(), "trigger focus inside scope")
+  fms_assert(sel.handle_key(fms_key(headless_core::key_char_base + 97), 100.0), "typeahead 'a' selects apple")
+  fms_assert(sel.selected_keys() == ["apple"] && !sel.is_open(), "selected apple without opening")
+  fms_assert(sel.handle_key(fms_key(headless_core::key_char_base + 97), 200.0), "repeated 'a' cycles to apricot")
+  fms_assert(sel.selected_keys() == ["apricot"], "cycled to apricot")
+  fms_assert(!sel.handle_key(fms_key(headless_core::key_char_base + 98), 800.0), "disabled 'banana' skipped")
+
+  // 2. Delete on closed select clears without opening
+  fms_assert(sel.handle_key(fms_key(headless_core::key_backspace), 900.0), "backspace clears closed select")
+  fms_assert(sel.selected_keys().is_empty() && !sel.is_open(), "clear never opens popup")
+
+  // 3. IME composing suppresses handle_key
+  composing.set(true)
+  fms_assert(!sel.handle_key(fms_key(headless_core::key_down), 950.0) && !sel.is_open(), "IME composing blocks keys")
+  composing.set(false)
+
+  // 4. Open via ArrowDown, skip disabled "banana", verify controls + active_descendant + Escape
+  fms_assert(sel.handle_key(fms_key(headless_core::key_down), 1000.0), "ArrowDown opens")
+  fms_step(tree)
+  fms_assert(sel.is_open() && sel.active_key() == Some("apple"), "lands on first enabled option")
+  fms_assert(sel.controls_id().is_some() && sel.active_descendant_id().is_some(), "ARIA controls & active_descendant live")
+  let _ = sel.handle_key(fms_key(headless_core::key_down), 1020.0)
+  fms_assert(sel.active_key() == Some("apricot"), "step to apricot")
+  let _ = sel.handle_key(fms_key(headless_core::key_down), 1040.0)
+  fms_assert(sel.active_key() == Some("cherry"), "step skips disabled banana -> cherry")
+  let _ = sel.handle_key(fms_key(headless_core::key_enter), 1060.0)
+  fms_step(tree)
+  fms_assert(sel.selected_keys() == ["cherry"] && !sel.is_open(), "Enter chooses cherry and closes")
+
+  // 5. Returned selected_keys is a defensive copy
+  let copy_sel = sel.selected_keys()
+  copy_sel.push("mutated")
+  fms_assert(sel.selected_keys() == ["cherry"], "external mutation must not affect internal selected_keys")
+
+  // 6. Filter-safe multi-select + O(1) fanout across 100 mounted options!
+  let keys100 : Array[Int] = []
+  for i = 0; i < 100; i = i + 1 {
+    keys100.push(i)
+  }
+  let filter_even = signals::signal(false)
+  let multi_ref : mbt_compat::Ref[Option[Selector[Int]]] = mbt_compat::ref_new(Option::None)
+  let sel_wakes = mbt_compat::ref_new(0)
+  let act_wakes = mbt_compat::ref_new(0)
+  let t2 = fms_tree(fn(root : view::View) {
+    let _ = selector(
+      root,
+      fn() { "Many" },
+      fn() { keys100 },
+      fn() {
+        if filter_even.get() {
+          view::array_filter(keys100, fn(x) { x % 2 == 0 })
+        } else {
+          keys100
+        }
+      },
+      fn(k) { "Item \{k}" },
+      fn(sv, ms) {
+        multi_ref.v = Some(ms)
+        let _ = ms.listbox(sv, fn(lb) {
+          for k in keys100 {
+            let key = k
+            let _ = ms.option(lb, key, fn() { "Item \{key}" }, fn(ov, is_act, is_sel) {
+              ov.reacts(is_act, fn(_) { act_wakes.v = act_wakes.v + 1 }, at_start=false)
+              ov.reacts(is_sel, fn(_) { sel_wakes.v = sel_wakes.v + 1 }, at_start=false)
+            })
+          }
+        })
+      },
+      multiple=true,
+      initial_selected=[1, 3],
+    )
+  })
+  let ms = match multi_ref.v { Some(x) => x; Option::None => panic("missing multi selector") }
+  ms.set_open(true)
+  fms_step(t2)
+  act_wakes.v = 0
+  sel_wakes.v = 0
+  // Filter to even only (hiding selected 1 and 3!), then toggle 2 -> 1 and 3 MUST stay selected, and fanout must be O(1)!
+  filter_even.set(true)
+  fms_step(t2)
+  ms.choose(2)
+  fms_step(t2)
+  fms_assert(ms.selected_keys() == [1, 3, 2], "filter-safe multi-select must preserve filtered-out selections")
+  fms_assert(sel_wakes.v <= 2, "O(1) selected_cell fanout expected <= 2 wakes across 100 options, got \{sel_wakes.v}")
+  fms_assert(act_wakes.v <= 4, "O(1) active_cell fanout expected <= 4 wakes across 100 options, got \{act_wakes.v}")
+}
+
+test "headless/select: controlled open_by/selected_by O(1) sync, Tab non-trapping, and blur-close" {
+  let opts = ["a", "b", "c"]
+  let open_sig = signals::signal(false)
+  let sel_sig = signals::signal(["b"])
+  let sel_ref : mbt_compat::Ref[Option[Selector[String]]] = mbt_compat::ref_new(Option::None)
+  let trig_ref : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+  let other_ref : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+  let opt_b_sel = mbt_compat::ref_new(false)
+  let opt_c_sel = mbt_compat::ref_new(false)
+  let open_asked : Array[Bool] = []
+
+  let tree = fms_tree(fn(root : view::View) {
+    let _ = selector(
+      root,
+      fn() { "Controlled" },
+      fn() { opts },
+      fn() { opts },
+      fn(k) { k },
+      fn(sv, s) {
+        sel_ref.v = Some(s)
+        trig_ref.v = Some(s.trigger(sv, fn(_v, _h) { () }))
+        let _ = s.listbox(sv, fn(lb) {
+          for k in opts {
+            let key = k
+            let _ = s.option(lb, key, fn() { key }, fn(ov, _act, chosen) {
+              if key == "b" {
+                ov.reacts(chosen, fn(v) { opt_b_sel.v = v })
+              } else if key == "c" {
+                ov.reacts(chosen, fn(v) { opt_c_sel.v = v })
+              }
+            })
+          }
+        })
+      },
+      open_by=fn() { open_sig.get() },
+      selected_by=fn() { sel_sig.get() },
+      on_open_change=fn(next) {
+        open_asked.push(next)
+        open_sig.set(next)
+      },
+      on_selection_change=fn(next) { sel_sig.set(next) },
+    )
+    let _ = root.box(fn(ob) {
+      let _ = ob.focusable(view::Live::Is(true), keys=0)
+      other_ref.v = Some(ob)
+    })
+  })
+  let s = match sel_ref.v { Some(x) => x; Option::None => panic("missing selector") }
+  let trig = match trig_ref.v { Some(x) => x; Option::None => panic("missing trigger") }
+  let other = match other_ref.v { Some(x) => x; Option::None => panic("missing other") }
+
+  fms_assert(opt_b_sel.v && !opt_c_sel.v, "initial controlled selected_cell")
+  let _ = trig.ask_focus()
+  fms_step(tree)
+  // Controlled open_by transition false->true lands active on selected "b"
+  open_sig.set(true)
+  fms_step(tree)
+  fms_assert(s.active_key() == Some("b"), "controlled open lands on selected key 'b'")
+  // External controlled selected_by update syncs option selected_cell reactively
+  sel_sig.set(["c"])
+  fms_step(tree)
+  fms_assert(!opt_b_sel.v && opt_c_sel.v, "controlled selected_by syncs option selected_cell")
+  // Tab closes popup and returns false (never traps focus)
+  fms_assert(!s.handle_key(fms_key(headless_core::key_tab), 100.0), "Tab must return false")
+  fms_step(tree)
+  fms_assert(!s.is_open(), "Tab closes open selector")
+  // Reopen, move focus outside scope -> blur-close closes popup
+  open_sig.set(true)
+  fms_step(tree)
+  fms_assert(s.is_open(), "reopened")
+  let _ = other.ask_focus()
+  fms_step(tree)
+  fms_assert(!s.is_open(), "blur outside scope closes popup")
+}
+
+// ── R2 regression tests: Form single-snapshot / disabled press / error pruning, Meter single-sample, Selector cross-tree & linear multi-select ──
+
+test "Form: re-entrant unregister during get_value or validate_field cannot submit invalid value or leave orphan error" {
+  let form_ref : mbt_compat::Ref[Option[Form]] = mbt_compat::ref_new(Option::None)
+  let submitted = mbt_compat::ref_new(0)
+  let _tree = fms_tree(fn(root : view::View) {
+    let _ = form(root, fn() { "Order" }, fn(_vals) { submitted.v = submitted.v + 1 }, fn(_v, f) {
+      form_ref.v = Some(f)
+      let _ = f.register_field(
+        "age",
+        fn() {
+          f.unregister_field("age")
+          "invalid"
+        },
+        validate=fn(_v) { Some("rejected") },
+      )
+    })
+  })
+  let f = match form_ref.v { Some(x) => x; Option::None => panic("missing form") }
+  fms_assert(!f.submit(), "submit must reject invalid value even if get_value unregisters the field")
+  fms_assert(submitted.v == 0, "on_submit must not be invoked with rejected value")
+  fms_assert(!f.has_field("age") && !f.has_errors(), "unregistered field must not retain orphan error")
+
+  let _ = f.register_field(
+    "name",
+    fn() { "old" },
+    validate=fn(_v) {
+      f.unregister_field("name")
+      Some("stale error")
+    },
+  )
+  fms_assert(!f.validate_field("name"), "validate_field returns false when validator rejects")
+  fms_assert(!f.has_field("name") && !f.has_errors(), "validate_field must not install orphan error after unregister")
+}
+
+test "Form: disabled form blocks child button a11y activation and restores on re-enable" {
+  let off_sig = signals::signal(true)
+  let clicks = mbt_compat::ref_new(0)
+  let btn_ref : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+  let tree = fms_tree(fn(root : view::View) {
+    let _ = form(
+      root,
+      fn() { "Profile" },
+      fn(_vals) { () },
+      fn(fv, _f) {
+        btn_ref.v = Some(button(fv, fn() { "Save" }, fn(_v) { clicks.v = clicks.v + 1 }, fn(_v, _b) { () }))
+      },
+      disabled=fn() { off_sig.get() },
+    )
+  })
+  let btn = match btn_ref.v { Some(x) => x; Option::None => panic("missing button") }
+  let _ = tree.activate_at(btn.id(), 42.0)
+  fms_assert(clicks.v == 0, "disabled form must block child button activation")
+
+  off_sig.set(false)
+  fms_step(tree)
+  let _ = tree.activate_at(btn.id(), 60.0)
+  fms_assert(clicks.v == 1, "re-enabled form restores child button activation")
+}
+
+test "Form: dynamic field registration and unregistration retain zero error signals" {
+  let form_ref : mbt_compat::Ref[Option[Form]] = mbt_compat::ref_new(Option::None)
+  let _tree = fms_tree(fn(root : view::View) {
+    let _ = form(root, fn() { "Dynamic" }, fn(_vals) { () }, fn(_fv, f) {
+      form_ref.v = Some(f)
+    })
+  })
+  let f = match form_ref.v { Some(x) => x; Option::None => panic("missing form") }
+  for i = 0; i < 1000; i = i + 1 {
+    let reg = f.register_field("item-\{i}", fn() { "0" })
+    let _ = f.unregister_registration(reg)
+  }
+  fms_assert(f.fields.length() == 0, "all fields unregistered")
+  fms_assert(f.errors.length() == 0 && f.error_msgs.length() == 0, "no retained error signals or messages after unregister")
+}
+
+test "Meter: samples value getter exactly once per semantic update" {
+  let samples = mbt_compat::ref_new(0)
+  let tree = fms_tree(fn(root : view::View) {
+    let _ = meter(
+      root,
+      fn() { "Load" },
+      fn() {
+        samples.v = samples.v + 1
+        samples.v.to_double()
+      },
+      fn(_v, _m) { () },
+    )
+  })
+  let mut checked = false
+  for n in tree.said_order() {
+    match n.said {
+      Some(s) if s.role == view::Role::Meter =>
+        match s.range {
+          Some((_lo, v, _hi)) => {
+            fms_assert(s.value == "\{v.to_int()}%", "meter value_text and range.now must come from one sample")
+            fms_assert(samples.v == 1, "meter semantic update must sample getter exactly once")
+            checked = true
+          }
+          Option::None => panic("missing meter range")
+        }
+      _ => ()
+    }
+  }
+  fms_assert(checked, "meter said node checked")
+}
+
+test "Selector: cross-tree option, trigger, and clear_button cannot mutate original selector" {
+  let sel_ref : mbt_compat::Ref[Option[Selector[Int]]] = mbt_compat::ref_new(Option::None)
+  let _t1 = fms_tree(fn(root : view::View) {
+    let _ = selector(
+      root,
+      fn() { "Items" },
+      fn() { [1, 2] },
+      fn() { [1, 2] },
+      fn(k) { "Item \{k}" },
+      fn(_v, s) { sel_ref.v = Some(s) },
+      initial_selected=[2],
+    )
+  })
+  let s = match sel_ref.v { Some(x) => x; Option::None => panic("missing selector") }
+  let opt_ref : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+  let trig_ref : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+  let clr_ref : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+  let _t2 = fms_tree(fn(root : view::View) {
+    opt_ref.v = Some(s.option(root, 1, fn() { "Item 1" }, fn(_v, _a, _sel) { () }))
+    trig_ref.v = Some(s.trigger(root, fn(_v, _sel) { () }))
+    clr_ref.v = Some(s.clear_button(root, fn(_v, _b) { () }))
+  })
+  let opt = match opt_ref.v { Some(x) => x; Option::None => panic("missing foreign option") }
+  let trig = match trig_ref.v { Some(x) => x; Option::None => panic("missing foreign trigger") }
+  let clr = match clr_ref.v { Some(x) => x; Option::None => panic("missing foreign clear") }
+  let _ = opt.press()
+  let _ = trig.press()
+  let _ = clr.press()
+  fms_assert(s.selected_keys() == [2], "foreign option/clear must not alter original selection")
+  fms_assert(!s.is_open(), "foreign trigger must not open original selector")
+}
+
+struct FmsCountKey {
+  id : Int
+}
+
+let fms_key_cmp_count : mbt_compat::Ref[Int] = mbt_compat::ref_new(0)
+
+impl Eq for FmsCountKey {
+  fn equal(a : FmsCountKey, b : FmsCountKey) -> Bool {
+    fms_key_cmp_count.v = fms_key_cmp_count.v + 1
+    a.id == b.id
+  }
+}
+
+fn fms_multi_choose_cost(n : Int) -> Int {
+  let all : Array[FmsCountKey] = []
+  let chosen : Array[FmsCountKey] = []
+  for i = 0; i < n; i = i + 1 {
+    let k = FmsCountKey::{ id: i }
+    all.push(k)
+    if i < n / 2 {
+      chosen.push(k)
+    }
+  }
+  let sel_ref : mbt_compat::Ref[Option[Selector[FmsCountKey]]] = mbt_compat::ref_new(Option::None)
+  let _tree = fms_tree(fn(root : view::View) {
+    let _ = selector(
+      root,
+      fn() { "Many" },
+      fn() { all },
+      fn() { all },
+      fn(k) { "\{k.id}" },
+      fn(sv, s) {
+        sel_ref.v = Some(s)
+        for k in all {
+          let _ = s.option(sv, k, fn() { "x" }, fn(_v, _a, _sel) { () })
+        }
+      },
+      multiple=true,
+      initial_selected=chosen,
+    )
+  })
+  let s = match sel_ref.v { Some(x) => x; Option::None => panic("missing selector") }
+  fms_key_cmp_count.v = 0
+  s.choose(all[n - 1])
+  fms_key_cmp_count.v
+}
+
+test "Selector: multi-select single toggle scales linearly rather than quadratically" {
+  let c100 = fms_multi_choose_cost(100)
+  let c200 = fms_multi_choose_cost(200)
+  let c400 = fms_multi_choose_cost(400)
+  fms_assert(c400 < 2000, "400-option toggle must stay linear (got \{c400})")
+  fms_assert(c400 <= c200 * 2 + 32, "400-option toggle must scale <= 2x of 200 (200=\{c200}, 400=\{c400}, 100=\{c100})")
+}
+
+// ── R3 regression tests: cross-validator unregister/remount reg_id checks + controlled multi-select O(N) scaling ──
+
+test "Form: later validator unregistering or replacing earlier field never leaves orphan or stale error" {
+  let form_ref : mbt_compat::Ref[Option[Form]] = mbt_compat::ref_new(Option::None)
+  let _tree = fms_tree(fn(root : view::View) {
+    let _ = form(root, fn() { "Cascade" }, fn(_vals) { () }, fn(_fv, f) {
+      form_ref.v = Some(f)
+      let _ = f.register_field("a", fn() { "bad" }, validate=fn(_v) { Some("err-a") })
+      let _ = f.register_field("b", fn() { "ok" }, validate=fn(_v) {
+        f.unregister_field("a")
+        Option::None
+      })
+    })
+  })
+  let f = match form_ref.v { Some(x) => x; Option::None => panic("missing form") }
+  fms_assert(!f.validate(), "validation fails because a was invalid")
+  fms_assert(!f.has_field("a") && !f.has_errors(), "a unregistered by later validator must not retain error")
+
+  // Form-level validator replacing field c with a fresh registration must not leak old snapshot error onto new reg
+  let form_ref2 : mbt_compat::Ref[Option[Form]] = mbt_compat::ref_new(Option::None)
+  let _tree2 = fms_tree(fn(root : view::View) {
+    let _ = form(
+      root,
+      fn() { "Replace" },
+      fn(_vals) { () },
+      fn(_fv, f2) {
+        form_ref2.v = Some(f2)
+        let _ = f2.register_field("c", fn() { "old" }, validate=fn(_v) { Some("old-err") })
+      },
+      validate_form=fn(_vals) {
+        match form_ref2.v {
+          Some(f2) => {
+            let _ = f2.register_field("c", fn() { "fresh" })
+          }
+          Option::None => ()
+        }
+        let m : Map[String, String] = Map::new()
+        m["c"] = "stale-cross-err"
+        m
+      },
+    )
+  })
+  let f2 = match form_ref2.v { Some(x) => x; Option::None => panic("missing form2") }
+  fms_assert(!f2.validate(), "validation returns false for stale snapshot")
+  fms_assert(f2.has_field("c") && f2.error_of("c") == "", "re-registered field c must not receive stale snapshot error")
+}
+
+fn fms_controlled_multi_choose_cost(n : Int) -> Int {
+  let all : Array[FmsCountKey] = []
+  let chosen : Array[FmsCountKey] = []
+  for i = 0; i < n; i = i + 1 {
+    let k = FmsCountKey::{ id: i }
+    all.push(k)
+    if i < n / 2 {
+      chosen.push(k)
+    }
+  }
+  let sel_sig = signals::signal(chosen)
+  let sel_ref : mbt_compat::Ref[Option[Selector[FmsCountKey]]] = mbt_compat::ref_new(Option::None)
+  let tree = fms_tree(fn(root : view::View) {
+    let _ = selector(
+      root,
+      fn() { "ControlledMany" },
+      fn() { all },
+      fn() { all },
+      fn(k) { "\{k.id}" },
+      fn(sv, s) {
+        sel_ref.v = Some(s)
+        for k in all {
+          let _ = s.option(sv, k, fn() { "x" }, fn(_v, _a, _sel) { () })
+        }
+      },
+      multiple=true,
+      selected_by=fn() { sel_sig.get() },
+      on_selection_change=fn(next) { sel_sig.set(next) },
+    )
+  })
+  let s = match sel_ref.v { Some(x) => x; Option::None => panic("missing selector") }
+  fms_key_cmp_count.v = 0
+  s.choose(all[n - 1])
+  fms_step(tree)
+  fms_key_cmp_count.v
+}
+
+test "Selector: controlled multi-select single toggle scales linearly rather than quadratically" {
+  let c100 = fms_controlled_multi_choose_cost(100)
+  let c200 = fms_controlled_multi_choose_cost(200)
+  let c400 = fms_controlled_multi_choose_cost(400)
+  fms_assert(c400 < 2500, "400-option controlled toggle must stay linear (got \{c400})")
+  fms_assert(c400 <= c200 * 2 + 64, "400-option controlled toggle must scale <= 2x of 200 (100=\{c100}, 200=\{c200}, 400=\{c400})")
+}

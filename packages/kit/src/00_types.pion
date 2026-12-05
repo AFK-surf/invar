@@ -285,5 +285,7 @@ fn make_said(
     selected,
     pressed: None,
     actions: [],
+    controls: None,
+    active_descendant: None,
   })
 }
