@@ -4377,9 +4377,163 @@ def _snapshot_media_dir(out_dir):
     return snap
 
 
+def _collect_fresh_media(out_dir, before_snap, t_run_ns):
+    """PNG/MP4 files in out_dir created or updated since before_snap (never stale leftovers)."""
+    pngs = []
+    mp4s = []
+    if not os.path.isdir(out_dir):
+        return pngs, mp4s
+    for fn in sorted(os.listdir(out_dir)):
+        if not (fn.endswith(".png") or fn.endswith(".mp4")):
+            continue
+        fp = os.path.join(out_dir, fn)
+        try:
+            st = os.stat(fp)
+        except OSError:
+            continue
+        sig = (st.st_mtime_ns, st.st_size, st.st_ino)
+        prev_sig = before_snap.get(fn)
+        if prev_sig is not None and sig == prev_sig and st.st_mtime_ns < t_run_ns:
+            continue
+        if fn.endswith(".png"):
+            dims = read_png_ihdr(fp)
+            pngs.append({
+                "file": fp,
+                "width": dims[0] if dims else 0,
+                "height": dims[1] if dims else 0,
+                "bytes": st.st_size,
+            })
+        else:
+            mp4s.append({
+                "file": fp,
+                "bytes": st.st_size,
+            })
+    return pngs, mp4s
+
+
+def _parse_shot_presets(text):
+    """Parse the last `shots presets: a, b, c` line printed under MBUI_LG_LIST=1."""
+    presets = None
+    for line in text.splitlines():
+        idx = line.find("shots presets:")
+        if idx < 0:
+            continue
+        items = [x.strip() for x in line[idx + len("shots presets:"):].split(",")]
+        presets = [x for x in items if x]
+    return presets
+
+
+def _shot_all(args, env, bin_path, out_dir, build_ms):
+    """Render every preset of one already-built shot binary (`invar shot --all`)."""
+    list_env = dict(env)
+    list_env["MBUI_LG_LIST"] = "1"
+    list_env.pop("MBUI_LG_ONLY", None)
+    rc_l, out_l, err_l, list_ms = run_cmd([bin_path], cwd=INVAR_ROOT, env=list_env)
+    list_out = (out_l + "\n" + err_l).strip()
+    presets = _parse_shot_presets(list_out) if rc_l == 0 else None
+    if not presets:
+        res = {
+            "ok": False,
+            "out_dir": out_dir,
+            "build_ms": build_ms,
+            "total_run_ms": list_ms,
+            "presets": [],
+            "pngs": [],
+            "mp4s": [],
+            "error": "cannot list shot presets (MBUI_LG_LIST=1 printed no `shots presets:` line): "
+            + (list_out or f"exit code {rc_l}"),
+        }
+        emit_json(res) if args.json else print(res["error"], file=sys.stderr)
+        return 1
+
+    run_env = dict(env)
+    run_env.pop("MBUI_LG_LIST", None)
+    reports = []
+    all_pngs = []
+    all_mp4s = []
+    total_run_ms = list_ms
+    for preset in presets:
+        # Each preset renders into its own <out>/<preset>/ so presets that write the same file name
+        # (e.g. lg_shots' segmented-flat also renders segmented-glass-in-sheet-*.png) never clobber
+        # each other's evidence, and fresh-file attribution never crosses presets.
+        errors = []
+        pngs, mp4s, run_ms = [], [], 0
+        if preset in (".", "..") or not re.fullmatch(r"[A-Za-z0-9._-]+", preset):
+            errors.append(f"preset name {preset!r} is not a safe directory name")
+            preset_dir = ""
+        else:
+            preset_dir = os.path.join(out_dir, preset)
+            try:
+                os.makedirs(preset_dir, exist_ok=True)
+            except OSError as e:
+                errors.append(f"cannot create {preset_dir}: {e}")
+        if not errors:
+            run_env["MBUI_LG_ONLY"] = preset
+            run_env["MBUI_LG_OUT"] = preset_dir
+            before_snap = _snapshot_media_dir(preset_dir)
+            t_run_ns = time.time_ns()
+            rc, out, err, run_ms = run_cmd([bin_path], cwd=INVAR_ROOT, env=run_env)
+            total_run_ms += run_ms
+            combined = (out + "\n" + err).strip()
+            pngs, mp4s = _collect_fresh_media(preset_dir, before_snap, t_run_ns)
+            if rc != 0:
+                errors.append(combined or f"exit code {rc}")
+            elif not pngs and not mp4s:
+                errors.append(combined or "no PNG or MP4 outputs produced")
+        ok = not errors
+        reports.append({
+            "preset": preset,
+            "ok": ok,
+            "out_dir": preset_dir,
+            "run_ms": run_ms,
+            "pngs": pngs,
+            "mp4s": mp4s,
+            "error": "" if ok else "\n".join(errors),
+        })
+        all_pngs.extend(pngs)
+        all_mp4s.extend(mp4s)
+        if not args.json:
+            st = "OK" if ok else "FAILED"
+            print(f"  [{st}] {preset}: {len(pngs)} PNGs, {len(mp4s)} MP4s, {run_ms} ms")
+            if not ok:
+                for line in reports[-1]["error"].splitlines()[-5:]:
+                    print(f"      {line}", file=sys.stderr)
+
+    failed = [r["preset"] for r in reports if not r["ok"]]
+    ok = not failed
+    res = {
+        "ok": ok,
+        "out_dir": out_dir,
+        "scale": run_env.get("MBUI_LG_SCALE", ""),
+        "build_ms": build_ms,
+        "total_run_ms": total_run_ms,
+        "presets": reports,
+        "failed": failed,
+        "pngs": all_pngs,
+        "mp4s": all_mp4s,
+        "error": "" if ok else f"{len(failed)} of {len(reports)} presets failed: {', '.join(failed)}",
+    }
+    if args.json:
+        emit_json(res)
+    else:
+        print(
+            f"invar shot --all: {'OK' if ok else 'FAILED'} ({len(reports) - len(failed)}/{len(reports)} presets, "
+            f"{len(all_pngs)} PNGs, {len(all_mp4s)} MP4s, build {build_ms} ms, run {total_run_ms} ms) -> {out_dir}"
+        )
+        if not ok:
+            print(res["error"], file=sys.stderr)
+    return 0 if ok else 1
+
+
 def cmd_shot(args):
     prebuilt_bin = getattr(args, "prebuilt_bin", "") or ""
     out_bin = getattr(args, "out_bin", "") or ""
+    shot_all = bool(getattr(args, "all", False))
+    if shot_all and (args.only or getattr(args, "list", False)):
+        flag = "--only" if args.only else "--list"
+        err = {"ok": False, "error": f"--all cannot be combined with {flag} (--all renders every listed preset)", "build_ms": 0}
+        emit_json(err) if args.json else print(err["error"], file=sys.stderr)
+        return 1
     if prebuilt_bin and out_bin:
         err = {"ok": False, "error": "--prebuilt-bin and --out-bin cannot be used together", "build_ms": 0}
         emit_json(err) if args.json else print(err["error"], file=sys.stderr)
@@ -4431,6 +4585,9 @@ def cmd_shot(args):
         env["MBUI_LG_H"] = str(args.h)
     if args.scale:
         env["MBUI_LG_SCALE"] = str(args.scale)
+    elif shot_all:
+        # Batch evidence defaults to 3x native pixels; single-preset runs keep each preset's own default.
+        env["MBUI_LG_SCALE"] = "3"
     if platform.system().lower() == "linux" and not env.get("DISPLAY") and not env.get("WAYLAND_DISPLAY"):
         env.setdefault("LIBGL_ALWAYS_SOFTWARE", "1")
         env.setdefault("GALLIUM_DRIVER", "llvmpipe")
@@ -4456,6 +4613,8 @@ def cmd_shot(args):
                     res = {"ok": False, "error": exp_err, "build_ms": build_ms}
                     emit_json(res) if args.json else print(res["error"], file=sys.stderr)
                     return 1
+        if shot_all:
+            return _shot_all(args, env, bin_path, out_dir, build_ms)
         before_snap = _snapshot_media_dir(out_dir)
         t_run_ns = time.time_ns()
         rc2, out2, err2, run_ms = run_cmd([bin_path], cwd=INVAR_ROOT, env=env)
@@ -4476,34 +4635,7 @@ def cmd_shot(args):
                     print(combined)
             return 0 if ok else 1
 
-        pngs = []
-        mp4s = []
-        for fn in sorted(os.listdir(out_dir)):
-            if not (fn.endswith(".png") or fn.endswith(".mp4")):
-                continue
-            fp = os.path.join(out_dir, fn)
-            try:
-                st = os.stat(fp)
-            except OSError:
-                continue
-            sig = (st.st_mtime_ns, st.st_size, st.st_ino)
-            prev_sig = before_snap.get(fn)
-            # Only report files created or updated during this run (never stale leftovers).
-            if prev_sig is not None and sig == prev_sig and st.st_mtime_ns < t_run_ns:
-                continue
-            if fn.endswith(".png"):
-                dims = read_png_ihdr(fp)
-                pngs.append({
-                    "file": fp,
-                    "width": dims[0] if dims else 0,
-                    "height": dims[1] if dims else 0,
-                    "bytes": st.st_size,
-                })
-            else:
-                mp4s.append({
-                    "file": fp,
-                    "bytes": st.st_size,
-                })
+        pngs, mp4s = _collect_fresh_media(out_dir, before_snap, t_run_ns)
         ok = (rc2 == 0) and (len(pngs) + len(mp4s) > 0)
         res = {
             "ok": ok,
@@ -5385,6 +5517,564 @@ def cmd_bench(args):
 
 
 # ---------------------------------------------------------------------------
+# Subcommand 10: docs (static index over the repo's own docs, CLI parser & pub symbols)
+# ---------------------------------------------------------------------------
+
+DOCS_SYMBOL_PKGS = ["ui", "lg", "kit", "view", "signals", "headless", "film"]
+DOCS_SEARCH_LIMIT = 30
+# name -> (aliases, kind, source, summary); markdown sources are relative to INVAR_ROOT.
+DOCS_TOPICS = [
+    ("rules", ["agents"], "markdown", "AGENTS.md", "Non-negotiable repo rules, quick checks and CLI cheatsheet"),
+    ("design", [], "markdown", "packages/lg/DESIGN.md", "Liquid Glass five laws & two-layer architecture"),
+    ("catalog", ["lg"], "markdown", "packages/lg/CATALOG.md", "Ready-made lg::* components (never hand-roll Glass::liquid)"),
+    ("cli", [], "cli", "scripts/invar", "invar subcommands and flags (generated from build_parser)"),
+    ("packages", [], "packages", "packages/*/pion.toml", "Workspace packages with their layer and role"),
+]
+DOCS_EXAMPLES = [
+    "invar docs catalog",
+    "invar docs rules scrolling",
+    "invar docs PageShell",
+    "invar docs Keyed --pkg signals",
+    "invar docs search liquid bottom tabs",
+    "invar docs cli shot --json",
+]
+_DOCS_TOP_DECL_RE = re.compile(r"^pub (fn|struct|enum|let|trait|type) ", re.M)
+_DOCS_NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:::[A-Za-z_][A-Za-z0-9_]*)?")
+
+
+def _docs_rel(path):
+    try:
+        rel = os.path.relpath(path, INVAR_ROOT)
+    except ValueError:
+        return path
+    return path if rel.startswith("..") else rel
+
+
+def _docs_topic_entry(name):
+    for t in DOCS_TOPICS:
+        if name == t[0] or name in t[1]:
+            return t
+    return None
+
+
+def _docs_markdown_sections(rel_path, topic):
+    """Split a Markdown file into heading sections, ignoring `#` lines inside fenced code."""
+    path = os.path.join(INVAR_ROOT, rel_path)
+    with open(path, encoding="utf-8") as f:
+        lines = f.read().splitlines()
+    heads = []
+    fence = None
+    for i, line in enumerate(lines):
+        st = line.lstrip()
+        if st.startswith("```") or st.startswith("~~~"):
+            mark = st[:3]
+            if fence is None:
+                fence = mark
+            elif fence == mark:
+                fence = None
+            continue
+        if fence is not None:
+            continue
+        m = re.match(r"^(#{1,6})\s+(.*?)\s*#*\s*$", line)
+        if m:
+            heads.append((i, len(m.group(1)), m.group(2)))
+    sections = []
+    for k, (i, level, title) in enumerate(heads):
+        leaf_end = heads[k + 1][0] if k + 1 < len(heads) else len(lines)
+        span_end = len(lines)
+        for j in range(k + 1, len(heads)):
+            if heads[j][1] <= level:
+                span_end = heads[j][0]
+                break
+        sections.append({
+            "topic": topic,
+            "file": rel_path,
+            "line": i + 1,
+            "loc": f"{rel_path}:{i + 1}",
+            "level": level,
+            "heading": title,
+            "_leaf": "\n".join(lines[i + 1:leaf_end]).strip("\n"),
+            "_span": "\n".join(lines[i + 1:span_end]).strip("\n"),
+        })
+    if heads and heads[0][0] > 0:
+        pre = "\n".join(lines[:heads[0][0]]).strip("\n")
+        if pre.strip():
+            sections.insert(0, {"topic": topic, "file": rel_path, "line": 1, "loc": f"{rel_path}:1", "level": 0,
+                                "heading": "(preamble)", "_leaf": pre, "_span": pre})
+    return sections
+
+
+def _docs_cli_sections():
+    rel = _docs_rel(os.path.realpath(__file__))
+    try:
+        with open(os.path.realpath(__file__), encoding="utf-8") as f:
+            src_lines = f.read().splitlines()
+    except OSError:
+        src_lines = []
+    where = {}
+    for i, line in enumerate(src_lines):
+        m = re.search(r'sub\.add_parser\(\s*"([A-Za-z0-9_-]+)"', line)
+        if m and m.group(1) not in where:
+            where[m.group(1)] = i + 1
+    parser = build_parser()
+    sections = []
+    for action in parser._actions:
+        if not isinstance(action, argparse._SubParsersAction):
+            continue
+        helps = {ca.dest: (ca.help or "") for ca in action._choices_actions}
+        for name, sp in action.choices.items():
+            body = [helps.get(name, ""), "", sp.format_usage().strip(), ""]
+            for a in sp._actions:
+                if isinstance(a, argparse._HelpAction):
+                    continue
+                flags = ", ".join(a.option_strings) if a.option_strings else a.dest
+                extra = ""
+                if a.choices and not isinstance(a, argparse._SubParsersAction):
+                    extra = " {" + ",".join(str(c) for c in a.choices) + "}"
+                body.append(f"  {flags}{extra}  {a.help or ''}".rstrip())
+            text = "\n".join(body).strip("\n")
+            line = where.get(name, 1)
+            sections.append({"topic": "cli", "file": rel, "line": line, "loc": f"{rel}:{line}", "level": 2,
+                             "heading": f"invar {name}", "_leaf": text, "_span": text})
+    return sections
+
+
+def _docs_readme_roles():
+    """Map package name -> (layer, role, README line) from README's package layout table."""
+    roles = {}
+    path = os.path.join(INVAR_ROOT, "README.md")
+    try:
+        with open(path, encoding="utf-8") as f:
+            lines = f.read().splitlines()
+    except OSError:
+        return roles
+    for i, line in enumerate(lines):
+        if not line.startswith("|"):
+            continue
+        cells = [c.strip() for c in line.strip().strip("|").split("|")]
+        if len(cells) < 4:
+            continue
+        layer = cells[0].replace("*", "").strip()
+        for name in re.findall(r"`([a-z0-9_]+)`", cells[1]):
+            roles.setdefault(name, (layer, cells[3], i + 1))
+    return roles
+
+
+def _docs_package_sections():
+    roles = _docs_readme_roles()
+    sections = []
+    for toml in sorted(glob.glob(os.path.join(INVAR_ROOT, "packages", "*", "pion.toml"))):
+        pkg = os.path.basename(os.path.dirname(toml))
+        rel = _docs_rel(toml)
+        desc = ""
+        desc_line = 1
+        try:
+            with open(toml, encoding="utf-8") as f:
+                for i, line in enumerate(f.read().splitlines()):
+                    m = re.match(r'^\s*description\s*=\s*"(.*)"\s*$', line)
+                    if m:
+                        desc, desc_line = m.group(1), i + 1
+                        break
+        except OSError:
+            pass
+        layer, role, readme_line = roles.get(pkg, ("", "", 0))
+        lines = []
+        if desc:
+            lines.append(desc)
+        if layer:
+            lines.append(f"{layer}: {role} (README.md:{readme_line})")
+        if not lines:
+            lines.append("(no description)")
+        text = "\n".join(lines)
+        sections.append({"topic": "packages", "file": rel, "line": desc_line, "loc": f"{rel}:{desc_line}", "level": 2,
+                         "heading": pkg, "_leaf": text, "_span": text})
+    return sections
+
+
+def _docs_topic_sections(entry):
+    name, _aliases, kind, source, _summary = entry
+    if kind == "markdown":
+        return _docs_markdown_sections(source, name)
+    if kind == "cli":
+        return _docs_cli_sections()
+    return _docs_package_sections()
+
+
+def _docs_symbol_pkgs(pkg_filter):
+    """Validated, de-duplicated package names for symbol lookup; None when any entry is invalid."""
+    if not pkg_filter:
+        return list(DOCS_SYMBOL_PKGS)
+    out = []
+    for p in pkg_filter:
+        raw = (p or "").strip().replace("\\", "/").rstrip("/")
+        name = raw[len("packages/"):] if raw.startswith("packages/") else raw
+        if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_-]*", name or ""):
+            return None
+        if not os.path.isdir(os.path.join(INVAR_ROOT, "packages", name, "src")):
+            return None
+        if name not in out:
+            out.append(name)
+    return out
+
+
+def _docs_signature(lines, ln, kind):
+    """Declaration text starting at line `ln`, without the body.
+
+    fn: through the balanced parameter list and return type, cut before the body `{` even when the
+    body (or a comment) shares the line. struct/enum/trait: the whole `{ ... }` block when the first
+    line opens one, otherwise just that line. let/type: the first line.
+    """
+    if kind not in ("fn", "struct", "enum", "trait"):
+        return lines[ln].rstrip()
+    out = []
+    depth = 0
+    seen_paren = False
+    for k in range(ln, min(len(lines), ln + 40)):
+        line = lines[k]
+        if kind == "fn":
+            for i, ch in enumerate(line):
+                if ch == "(":
+                    depth += 1
+                    seen_paren = True
+                elif ch == ")":
+                    depth -= 1
+                elif ch == "{" and depth <= 0 and seen_paren:
+                    out.append(line[:i].rstrip())
+                    return "\n".join(out).rstrip()
+            out.append(line.rstrip())
+            if seen_paren and depth <= 0 and line.rstrip().endswith("="):
+                break
+        else:
+            out.append(line.rstrip())
+            if k == ln and "{" not in line:
+                break  # unit / tuple / alias declarations fit on one line
+            depth += line.count("{") - line.count("}")
+            if depth <= 0:
+                break
+    return "\n".join(out).rstrip()
+
+
+def _docs_scan_symbols(pkgs):
+    """Top-level `pub fn/struct/enum/let/trait/type` declarations with their `///` doc comments."""
+    symbols = []
+    for pkg in pkgs:
+        src = os.path.join(INVAR_ROOT, "packages", pkg, "src")
+        for fp in sorted(glob.glob(os.path.join(src, "*.pion"))):
+            if fp.endswith("_test.pion"):
+                continue
+            try:
+                with open(fp, encoding="utf-8") as f:
+                    text = f.read()
+            except (OSError, UnicodeDecodeError):
+                continue
+            if "\npub " not in text and not text.startswith("pub "):
+                continue
+            lines = text.split("\n")
+            rel = _docs_rel(fp)
+            last_off = 0
+            ln = 0
+            for m in _DOCS_TOP_DECL_RE.finditer(text):
+                # finditer yields in order, so line numbers accumulate in one pass.
+                ln += text.count("\n", last_off, m.start())
+                last_off = m.start()
+                kind = m.group(1)
+                nm = _DOCS_NAME_RE.match(text, m.end())
+                if not nm:
+                    continue
+                name = nm.group(0)
+                signature = _docs_signature(lines, ln, kind)
+                doc = []
+                k = ln - 1
+                while k >= 0:
+                    l = lines[k].strip()
+                    if l.startswith("///"):
+                        body = l[3:].strip() if l[3:4] == " " else l[3:]
+                        if body.strip() != "|":  # bare `///|` block separators are not documentation
+                            doc.append(body)
+                    elif l.startswith("#") and not doc:
+                        pass  # attributes such as #render_thread between doc and decl
+                    else:
+                        break
+                    k -= 1
+                doc.reverse()
+                symbols.append({
+                    "name": name,
+                    "kind": kind,
+                    "pkg": pkg,
+                    "qualified": f"{pkg}::{name}",
+                    "file": rel,
+                    "line": ln + 1,
+                    "loc": f"{rel}:{ln + 1}",
+                    "signature": signature,
+                    "doc": "\n".join(doc),
+                })
+    return symbols
+
+
+def _docs_public_section(sec, body_key="_leaf", with_body=True):
+    out = {k: v for k, v in sec.items() if not k.startswith("_")}
+    if with_body:
+        out["body"] = sec[body_key]
+    return out
+
+
+def _docs_ident_prefix(hay, needle):
+    """True when `needle` starts an identifier inside `hay` (left word boundary)."""
+    for m in re.finditer(re.escape(needle), hay):
+        i = m.start()
+        if i == 0 or not (hay[i - 1].isalnum() or hay[i - 1] == "_"):
+            return True
+    return False
+
+
+def _docs_symbol_lookup(query, symbols):
+    tiers = ([], [], [])
+    q_low = query.lower()
+    for s in symbols:
+        name = s["name"]
+        typ, _, member = name.partition("::")
+        if name == query or s["qualified"] == query:
+            tiers[0].append(s)
+        elif member and (typ == query or member == query):
+            tiers[1].append(s)
+        elif name.lower() == q_low or (member and (typ.lower() == q_low or member.lower() == q_low)):
+            tiers[2].append(s)
+    hits = tiers[0] + tiers[1]
+    if not hits:
+        hits = tiers[2]
+    if not hits:
+        hits = [s for s in symbols if s["name"].startswith(query) or s["name"].lower().startswith(q_low)]
+    kind_rank = {"struct": 0, "enum": 0, "trait": 0, "type": 0, "fn": 1, "let": 2}
+    hits.sort(key=lambda s: (0 if s["name"] == query else 1, "::" in s["name"], kind_rank.get(s["kind"], 3), s["file"], s["line"]))
+    return hits
+
+
+def _docs_suggest(query, symbols):
+    import difflib
+    pool = sorted({t[0] for t in DOCS_TOPICS} | {a for t in DOCS_TOPICS for a in t[1]} | {s["name"] for s in symbols})
+    out = difflib.get_close_matches(query, pool, n=8, cutoff=0.6)
+    q_low = query.lower()
+    for name in pool:
+        if len(out) >= 8:
+            break
+        if q_low and q_low in name.lower() and name not in out:
+            out.append(name)
+    return out
+
+
+def _docs_print_section(sec, body):
+    print(f"## {sec['heading']}  ({sec['loc']})")
+    if body:
+        print(body)
+    print()
+
+
+def _docs_print_symbol(s, with_doc=True):
+    print(f"{s['qualified']}  [{s['kind']}]  {s['loc']}")
+    if with_doc and s["doc"]:
+        for line in s["doc"].splitlines():
+            print(f"  /// {line}")
+    for line in s["signature"].splitlines():
+        print(f"  {line}")
+    print()
+
+
+def cmd_docs(args):
+    words = [w for w in (args.query or []) if w.strip()]
+    topic_flag = (args.topic or "").strip()
+    search_q = (args.search or "").strip()
+    limit = args.limit
+    pkgs = _docs_symbol_pkgs(args.pkg)
+
+    def fail(mode, query, error, suggestions=None, hint="did you mean"):
+        res = {"ok": False, "mode": mode, "query": query, "error": error}
+        if suggestions is not None:
+            res["suggestions"] = suggestions
+        if args.json:
+            emit_json(res)
+        else:
+            print(f"invar docs: {error}", file=sys.stderr)
+            if suggestions:
+                print(f"  {hint}: " + "; ".join(suggestions), file=sys.stderr)
+        return 1
+
+    if limit is None or limit <= 0:
+        return fail("docs", " ".join(words), f"--limit must be a positive integer (got {limit})")
+    if pkgs is None:
+        known = sorted(os.path.basename(os.path.dirname(p)) for p in glob.glob(os.path.join(INVAR_ROOT, "packages", "*", "src")))
+        return fail("symbol", " ".join(words), f"invalid --pkg {args.pkg}: give a package name or packages/<name> (packages: {', '.join(known)})")
+
+    # Resolve mode.
+    if search_q or (words and words[0] == "search"):
+        mode = "search"
+        terms = (search_q.split() if search_q else []) + (words[1:] if words and words[0] == "search" else words)
+    elif topic_flag or (words and _docs_topic_entry(words[0])):
+        mode = "topic"
+        tname = topic_flag or words[0]
+        heading_q = " ".join(words if topic_flag else words[1:]).strip()
+    elif words and len(words) == 1:
+        mode = "symbol"
+    elif words:
+        mode = "search"
+        terms = words
+    else:
+        mode = "topics"
+
+    if mode == "topics":
+        topics = []
+        for name, aliases, kind, source, summary in DOCS_TOPICS:
+            topics.append({"name": name, "aliases": aliases, "source": source, "summary": summary})
+        res = {"ok": True, "mode": mode, "query": "", "topics": topics, "examples": DOCS_EXAMPLES,
+               "symbol_packages": list(DOCS_SYMBOL_PKGS)}
+        if args.json:
+            emit_json(res)
+        else:
+            print("invar docs topics:")
+            for t in topics:
+                alias = f" (alias: {', '.join(t['aliases'])})" if t["aliases"] else ""
+                print(f"  {t['name']:<9}{alias:<17} {t['source']:<24} {t['summary']}")
+            print("\nAny other word is looked up as a pub symbol in packages/{" + ",".join(DOCS_SYMBOL_PKGS) + "} and CATALOG.md.")
+            print("Examples:")
+            for e in DOCS_EXAMPLES:
+                print(f"  {e}")
+        return 0
+
+    if mode == "topic":
+        entry = _docs_topic_entry(tname)
+        if entry is None:
+            return fail("topic", tname, f"unknown topic '{tname}'", _docs_suggest(tname, []))
+        try:
+            sections = _docs_topic_sections(entry)
+        except OSError as e:
+            return fail("topic", tname, f"cannot read {entry[3]}: {e}")
+        topic_info = {"name": entry[0], "aliases": entry[1], "source": entry[3], "summary": entry[4]}
+        if heading_q:
+            ql = heading_q.lower()
+            picked = [s for s in sections if ql in s["heading"].lower()]
+            if not picked:
+                heads = [s["heading"] for s in sections if s["level"] > 0]
+                return fail("topic", f"{entry[0]} {heading_q}", f"no section of '{entry[0]}' has a heading containing '{heading_q}'",
+                            heads[:20], hint="headings")
+            out = [_docs_public_section(s, "_span") for s in picked]
+        else:
+            out = [_docs_public_section(s, "_leaf", with_body=not args.toc) for s in sections]
+        res = {"ok": True, "mode": "topic", "query": f"{entry[0]} {heading_q}".strip(), "topics": [topic_info], "sections": out}
+        if args.json:
+            emit_json(res)
+        else:
+            if args.toc and not heading_q:
+                for s in out:
+                    print(f"{'  ' * max(0, s['level'] - 1)}{s['heading']}  ({s['loc']})")
+            else:
+                for s in out:
+                    _docs_print_section(s, s.get("body", ""))
+        return 0
+
+    symbols = _docs_scan_symbols(pkgs)
+
+    if mode == "symbol":
+        query = words[0]
+        matches = []
+        if not args.pkg or "lg" in pkgs:
+            try:
+                cat = _docs_markdown_sections("packages/lg/CATALOG.md", "catalog")
+            except OSError:
+                cat = []
+            for s in cat:
+                if s["level"] >= 2 and _docs_ident_prefix(s["heading"], query):
+                    matches.append(_docs_public_section(s, "_span"))
+        hits = _docs_symbol_lookup(query, symbols)
+        truncated = len(hits) > limit
+        hits = hits[:limit]
+        if not matches and not hits:
+            return fail("symbol", query, f"no CATALOG entry or pub symbol named '{query}' in packages {pkgs}", _docs_suggest(query, symbols))
+        res = {"ok": True, "mode": "symbol", "query": query, "matches": matches, "symbols": hits, "truncated": truncated}
+        if args.json:
+            emit_json(res)
+        else:
+            for s in matches:
+                _docs_print_section(s, s["body"])
+            for s in hits:
+                _docs_print_symbol(s)
+            if truncated:
+                print(f"(showing first {limit}; pass --limit N or --pkg to narrow)")
+        return 0
+
+    # search
+    terms = [t.lower() for t in terms if t.strip()]
+    query = " ".join(terms)
+    if not terms:
+        return fail("search", "", "search needs at least one word, e.g. `invar docs search liquid bottom tabs`")
+    # Scope: --topic searches only that topic's sections; --pkg (without --topic) only those packages'
+    # symbols; neither searches every topic and the default symbol packages.
+    if topic_flag:
+        scope_entry = _docs_topic_entry(topic_flag)
+        if scope_entry is None:
+            return fail("search", query, f"unknown topic '{topic_flag}'", _docs_suggest(topic_flag, []))
+        search_topics = [scope_entry]
+        symbols = []
+    elif args.pkg:
+        search_topics = []
+    else:
+        search_topics = list(DOCS_TOPICS)
+    found = []
+    for entry in search_topics:
+        try:
+            secs = _docs_topic_sections(entry)
+        except OSError:
+            continue
+        for s in secs:
+            hay = (s["heading"] + "\n" + s["_leaf"]).lower()
+            if all(t in hay for t in terms):
+                head_low = s["heading"].lower()
+                score = sum(1 for t in terms if t in head_low)
+                snippet = ""
+                for line in s["_leaf"].splitlines():
+                    if any(t in line.lower() for t in terms):
+                        snippet = line.strip()[:200]
+                        break
+                found.append((-score * 2, 1, s["loc"], {
+                    "type": "section", "topic": s["topic"], "heading": s["heading"], "file": s["file"],
+                    "line": s["line"], "loc": s["loc"], "snippet": snippet,
+                }))
+    for s in symbols:
+        hay = (s["qualified"] + "\n" + s["signature"] + "\n" + s["doc"]).lower()
+        if all(t in hay for t in terms):
+            name_low = s["name"].lower()
+            score = sum(1 for t in terms if t in name_low)
+            first = re.sub(r"\(\s+", "(", re.sub(r",?\s*\)", ")", " ".join(s["signature"].split()))) if s["signature"] else s["name"]
+            if len(first) > 200:
+                first = first[:197] + "..."
+            found.append((-score * 2, 0 if s["kind"] != "let" else 2, s["loc"], {
+                "type": "symbol", "name": s["name"], "qualified": s["qualified"], "kind": s["kind"], "pkg": s["pkg"],
+                "file": s["file"], "line": s["line"], "loc": s["loc"], "signature": first,
+                "doc": next((l for l in s["doc"].splitlines() if any(t in l.lower() for t in terms)),
+                            s["doc"].splitlines()[0] if s["doc"] else "")[:200],
+            }))
+    found.sort(key=lambda x: (x[0], x[1], x[2]))
+    total = len(found)
+    matches = [f[3] for f in found[:limit]]
+    if not matches:
+        return fail("search", query, f"no doc section or symbol matches all of: {', '.join(terms)}", _docs_suggest(terms[0], symbols))
+    res = {"ok": True, "mode": "search", "query": query, "total": total, "truncated": total > limit, "matches": matches}
+    if args.json:
+        emit_json(res)
+    else:
+        for m in matches:
+            if m["type"] == "section":
+                print(f"[{m['topic']}] {m['heading']}  {m['loc']}")
+                if m["snippet"]:
+                    print(f"    {m['snippet']}")
+            else:
+                print(f"[{m['pkg']}] {m['signature']}  {m['loc']}")
+                if m["doc"]:
+                    print(f"    /// {m['doc']}")
+        if total > limit:
+            print(f"({total} matches, showing {limit}; pass --limit N or more words to narrow)")
+    return 0
+
+
+# ---------------------------------------------------------------------------
 # Argument Parser
 # ---------------------------------------------------------------------------
 
@@ -5478,6 +6168,11 @@ def build_parser():
     sp.add_argument("--out-bin", default="", help="Copy the compiled shot binary to this path for reuse")
     sp.add_argument("--prebuilt-bin", default="", help="Reuse a prebuilt shot binary (skip pionc build)")
     sp.add_argument("--list", action="store_true", help="List available shot presets and exit")
+    sp.add_argument(
+        "--all",
+        action="store_true",
+        help="Build once, then render every preset from MBUI_LG_LIST into --out/<preset>/ (default --scale 3); exclusive with --only/--list",
+    )
     sp.add_argument("--json", action="store_true", help="Output structured JSON")
     sp.set_defaults(func=cmd_shot)
 
@@ -5512,6 +6207,17 @@ def build_parser():
     sp.add_argument("--platform", choices=["auto", "macos", "ios", "linux", "windows", "all"], default="auto")
     sp.add_argument("--json", action="store_true", help="Output structured JSON")
     sp.set_defaults(func=cmd_host_check)
+
+    # docs
+    sp = sub.add_parser("docs", help="Search repo rules, lg catalog/design, CLI reference, packages and pub symbols")
+    sp.add_argument("query", nargs="*", help="Topic [heading words], a symbol (PageShell, Keyed), or `search <words...>`")
+    sp.add_argument("--topic", default="", help="Show this topic (rules/agents, design, catalog/lg, cli, packages)")
+    sp.add_argument("--search", default="", help="AND-match all words across doc sections and symbols")
+    sp.add_argument("--pkg", action="append", default=[], help="Restrict symbol lookup to this package (repeatable)")
+    sp.add_argument("--limit", type=int, default=DOCS_SEARCH_LIMIT, help=f"Max symbols/search results (default {DOCS_SEARCH_LIMIT})")
+    sp.add_argument("--toc", action="store_true", help="With a topic and no heading words: list headings only")
+    sp.add_argument("--json", action="store_true", help="Output structured JSON")
+    sp.set_defaults(func=cmd_docs)
 
     # bench
     sp = sub.add_parser("bench", help="Forward to scripts/bench.sh")

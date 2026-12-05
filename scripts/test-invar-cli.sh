@@ -96,6 +96,7 @@ trap 'rm -rf "$TMP"' EXIT
 #   7-8b: web-app build + lg_web check + stale-file reconciliation
 #   9,10,12: diff + install.sh + compare
 #   11:   invar shot (--list, unknown preset, ios27-parity-light, prebuilt-bin)
+#   13:   invar docs (topics/symbols/search) + invar shot --all against a mock shot binary (no GPU, no pionc)
 (
 set -euo pipefail
 SECONDS=0; trap 'rc=$?; [ -z "${RUNNER_TEMP:-}" ] || echo "cli-step1-5b ${SECONDS}s rc=$rc" >> "$RUNNER_TEMP/timings.txt"' EXIT
@@ -1098,6 +1099,219 @@ PID_STEP11=$!
 
 (
 set -euo pipefail
+SECONDS=0; trap 'rc=$?; [ -z "${RUNNER_TEMP:-}" ] || echo "cli-step13 ${SECONDS}s rc=$rc" >> "$RUNNER_TEMP/timings.txt"' EXIT
+echo "=== 13. invar docs (topics/catalog/design/symbols/search/misses) ==="
+python3 -B - "$INVAR" <<'PY'
+import json, re, subprocess, sys
+
+invar_cli = sys.argv[1]
+LOC = re.compile(r"^[^:\s]+:\d+$")
+
+def docs(*argv):
+    r = subprocess.run([sys.executable, invar_cli, "docs", *argv, "--json"], capture_output=True, text=True)
+    return r.returncode, json.loads(r.stdout)
+
+rc, d = docs()
+names = {t["name"] for t in d["topics"]}
+aliases = {a for t in d["topics"] for a in t["aliases"]}
+assert rc == 0 and d["ok"] is True and d["mode"] == "topics", d
+assert names == {"rules", "design", "catalog", "cli", "packages"} and {"agents", "lg"} <= aliases, d["topics"]
+print("OK: invar docs lists built-in topics %s" % sorted(names))
+
+rc, d = docs("catalog")
+heads = [s["heading"] for s in d["sections"]]
+assert rc == 0 and d["ok"] and all(LOC.match(s["loc"]) for s in d["sections"]), d
+assert any("<lg::PageShell>" in h for h in heads) and any("liquid_bottom_tabs_node" in h for h in heads), heads
+assert all(s["file"] == "packages/lg/CATALOG.md" for s in d["sections"])
+rc, d2 = docs("lg", "--toc")
+assert rc == 0 and [s["heading"] for s in d2["sections"]] == heads and "body" not in d2["sections"][0], d2
+print("OK: invar docs catalog (%d sections, alias lg + --toc)" % len(heads))
+
+rc, d = docs("design")
+assert rc == 0 and d["ok"] and sum(1 for s in d["sections"] if s["heading"].startswith("Law ")) == 5, d
+rc, d = docs("design", "law 2")
+assert rc == 0 and len(d["sections"]) == 1 and d["sections"][0]["loc"].startswith("packages/lg/DESIGN.md:"), d
+assert "Glass-on-Glass" in d["sections"][0]["heading"] and d["sections"][0]["body"], d
+print("OK: invar docs design (5 laws, heading filter -> %s)" % d["sections"][0]["loc"])
+
+rc, d = docs("rules", "scrolling")
+assert rc == 0 and d["sections"][0]["file"] == "AGENTS.md" and "<lg::PageShell" in d["sections"][0]["body"], d
+# Headings inside fenced code (e.g. `# Unified invar CLI`) are not sections.
+rc, d = docs("agents")
+assert rc == 0 and not any(s["heading"].startswith("Unified invar CLI") for s in d["sections"]), d
+rc, d = docs("cli", "shot")
+assert rc == 0 and d["sections"][0]["heading"] == "invar shot" and "--all" in d["sections"][0]["body"], d
+assert d["sections"][0]["loc"].startswith("scripts/invar:"), d
+rc, d = docs("packages")
+pk = {s["heading"]: s for s in d["sections"]}
+assert rc == 0 and {"ui", "lg", "signals", "film"} <= set(pk) and "README.md:" in pk["signals"]["body"], d
+print("OK: invar docs rules/cli/packages (%d packages)" % len(pk))
+
+def sym(name, *extra):
+    rc, d = docs(name, *extra)
+    assert rc == 0 and d["ok"] and d["mode"] == "symbol", (name, d)
+    for s in d["symbols"]:
+        assert LOC.match(s["loc"]) and s["loc"] == "%s:%d" % (s["file"], s["line"]) and s["signature"], s
+    return d
+
+d = sym("PageShell")
+assert d["matches"] and d["matches"][0]["loc"].startswith("packages/lg/CATALOG.md:"), d
+top = d["symbols"][0]
+assert top["qualified"] == "lg::PageShell" and top["file"].startswith("packages/lg/src/") and top["doc"], top
+assert "pub fn PageShell(" in top["signature"] and "bottom_edge_blur" in top["signature"], top
+print("OK: invar docs PageShell -> CATALOG %s + %s" % (d["matches"][0]["loc"], top["loc"]))
+
+d = sym("Keyed")
+top = d["symbols"][0]
+assert top["qualified"] == "signals::Keyed" and top["kind"] == "struct" and top["signature"].startswith("pub struct Keyed"), top
+assert any(s["name"] == "Keyed::set" for s in d["symbols"]), d["symbols"]
+d = sym("TaskEpoch", "--pkg", "ui")
+assert d["symbols"][0]["kind"] == "struct" and "PendingTask" in d["symbols"][0]["doc"], d
+d = sym("liquid_bottom_tabs")
+assert d["matches"] and any(s["name"] == "liquid_bottom_tabs_node" for s in d["symbols"]), d
+d = sym("assert_apple_ui")
+assert d["symbols"][0]["loc"].startswith("packages/lg/src/") and "assert_ui_craft" in d["symbols"][0]["doc"], d
+print("OK: invar docs Keyed/TaskEpoch/liquid_bottom_tabs/assert_apple_ui (%s)" % d["symbols"][0]["loc"])
+
+rc, d = docs("search", "liquid", "bottom", "tabs")
+assert rc == 0 and d["ok"] and d["mode"] == "search" and 0 < len(d["matches"]) <= 30, d
+for m in d["matches"]:
+    assert LOC.match(m["loc"]), m
+assert any(m["type"] == "symbol" and m["name"] == "liquid_bottom_tabs_node" for m in d["matches"]), d
+assert any(m["type"] == "section" and m["topic"] == "catalog" for m in d["matches"]), d
+rc, d2 = docs("--search", "liquid bottom tabs", "--limit", "2")
+assert rc == 0 and len(d2["matches"]) == 2 and d2["truncated"] is True and d2["total"] == d["total"], d2
+print("OK: invar docs search liquid bottom tabs (%d of %d results, AND-matched)" % (len(d["matches"]), d["total"]))
+
+# One-line bodies / trailing comments never pull the next declaration into a signature.
+d = sym("set_stream_audio", "--pkg", "ui")
+sig = d["symbols"][0]["signature"]
+assert d["symbols"][0]["name"] == "Tester::set_stream_audio" and "\n" not in sig and sig.endswith("-> Unit"), sig
+assert "set_stream_audio_clock" not in sig and "///" not in sig and "{" not in sig, sig
+# Bare `///|` block separators are not documentation.
+rc, d = docs("search", "tester", "--pkg", "ui", "--limit", "200")
+assert rc == 0 and d["matches"] and not any(m["doc"].strip() == "|" for m in d["matches"]), d
+rc, d = docs("Tester::set_stream_audio_clock", "--pkg", "ui")
+assert rc == 0 and d["symbols"][0]["doc"] and not any(l.strip() == "|" for l in d["symbols"][0]["doc"].splitlines()), d
+# --pkg: de-duplicated, accepts packages/<name>, rejects traversal.
+rc, d1 = docs("Keyed", "--pkg", "signals")
+rc2, d2 = docs("Keyed", "--pkg", "signals", "--pkg", "packages/signals", "--pkg", "signals")
+assert rc == rc2 == 0 and [s["loc"] for s in d1["symbols"]] == [s["loc"] for s in d2["symbols"]], (d1, d2)
+# --topic scopes search to that topic only; --pkg alone scopes it to those packages' symbols.
+rc, d = docs("--topic", "rules", "--search", "scrolling")
+assert rc == 0 and d["matches"] and all(m["type"] == "section" and m["topic"] == "rules" for m in d["matches"]), d
+rc, d = docs("search", "keyed", "--pkg", "signals")
+assert rc == 0 and d["matches"] and all(m["type"] == "symbol" and m["pkg"] == "signals" for m in d["matches"]), d
+print("OK: invar docs one-line signatures, ///| separators, --pkg dedup, --topic/--pkg search scope")
+
+for argv in (("NoSuchSymbolXyz",), ("--topic", "nosuchtopic"), ("catalog", "zzzz-no-heading"), ("search", "zzqqxx-none"), ("Keyed", "--pkg", "nosuchpkg"), ("search",),
+             ("Keyed", "--pkg", "../signals"), ("Keyed", "--pkg", "packages/../signals"), ("Keyed", "--limit", "0"),
+             ("search", "keyed", "--limit", "-1"), ("--topic", "nosuchtopic", "--search", "scrolling")):
+    rc, d = docs(*argv)
+    assert rc == 1 and d["ok"] is False and d["error"], (argv, rc, d)
+rc, d = docs("keyd")
+assert rc == 1 and "keyed" in d["suggestions"], d
+print("OK: invar docs misses exit 1 with ok=false and suggestions (%s)" % d["suggestions"][:3])
+PY
+
+echo "=== 13b. invar shot --all (mock shot binary: one list, 3x default, per-preset dirs, failure, exclusivity) ==="
+python3 -B - "$INVAR" "$TMP/shot_all" <<'PY'
+import json, os, stat, subprocess, sys
+
+invar_cli, work = sys.argv[1], sys.argv[2]
+os.makedirs(work, exist_ok=True)
+mock = os.path.join(work, "mock_shots")
+calls = os.path.join(work, "calls.log")
+with open(mock, "w") as f:
+    f.write(r'''#!/usr/bin/env python3
+import os, struct, sys, zlib
+log = os.environ["MOCK_SHOT_LOG"]
+only = os.environ.get("MBUI_LG_ONLY", "")
+with open(log, "a") as f:
+    f.write("%s|%s|%s\n" % ("list" if os.environ.get("MBUI_LG_LIST") else "run", only, os.environ.get("MBUI_LG_SCALE", "")))
+if os.environ.get("MBUI_LG_LIST"):
+    print("shots presets: alpha, beta-film, gamma")
+    sys.exit(0)
+if only == os.environ.get("MOCK_SHOT_FAIL"):
+    print("shots: %s/%s.png failed" % (os.environ["MBUI_LG_OUT"], only))
+    sys.exit(1)
+scale = int(float(os.environ.get("MBUI_LG_SCALE") or "2"))
+def png(path, w, h):
+    raw = b"".join(b"\x00" + b"\x00\x00\x00\xff" * w for _ in range(h))
+    def chunk(t, d):
+        return struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d) & 0xffffffff)
+    with open(path, "wb") as f:
+        f.write(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 6, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
+out = os.environ["MBUI_LG_OUT"]
+for mode in ("light", "dark"):
+    png(os.path.join(out, "%s-%s.png" % (only, mode)), 4 * scale, 3 * scale)
+if only == "beta-film":
+    with open(os.path.join(out, "beta-film.mp4"), "wb") as f:
+        f.write(b"\x00\x00\x00\x18ftypmp42")
+if only in ("alpha", "gamma"):
+    png(os.path.join(out, "shared.png"), 1, 1)  # same file name from two presets
+print("shots: done")
+''')
+os.chmod(mock, os.stat(mock).st_mode | stat.S_IXUSR)
+
+def run(*argv, **extra_env):
+    env = dict(os.environ, MOCK_SHOT_LOG=calls, PIONC="/nonexistent/pionc", **extra_env)
+    if os.path.exists(calls):
+        os.unlink(calls)
+    r = subprocess.run([sys.executable, invar_cli, "shot", *argv], capture_output=True, text=True, env=env)
+    log = open(calls).read().splitlines() if os.path.exists(calls) else []
+    return r.returncode, r.stdout, log
+
+out = os.path.join(work, "out")
+rc, so, log = run("--all", "--prebuilt-bin", mock, "--out", out, "--json")
+d = json.loads(so)
+assert rc == 0 and d["ok"] is True and d["build_ms"] == 0 and d["out_dir"] == out, d
+assert log == ["list||3", "run|alpha|3", "run|beta-film|3", "run|gamma|3"], log
+assert [p["preset"] for p in d["presets"]] == ["alpha", "beta-film", "gamma"] and all(p["ok"] for p in d["presets"]), d
+by = {p["preset"]: p for p in d["presets"]}
+assert [len(by[k]["pngs"]) for k in ("alpha", "beta-film", "gamma")] == [3, 2, 3] and len(d["pngs"]) == 8 and len(d["mp4s"]) == 1, d
+for name, p in by.items():
+    assert p["out_dir"] == os.path.join(out, name), p
+    assert all(os.path.dirname(f["file"]) == p["out_dir"] and os.path.isfile(f["file"]) for f in p["pngs"] + p["mp4s"]), p
+assert all((p["width"], p["height"]) == (12, 9) for p in d["pngs"] if not p["file"].endswith("shared.png")), d["pngs"]
+assert by["beta-film"]["mp4s"][0]["file"] == os.path.join(out, "beta-film", "beta-film.mp4"), by["beta-film"]
+# Two presets writing the same file name stay isolated and both succeed.
+assert os.path.isfile(os.path.join(out, "alpha", "shared.png")) and os.path.isfile(os.path.join(out, "gamma", "shared.png"))
+assert not [f for f in os.listdir(out) if f.endswith((".png", ".mp4"))], os.listdir(out)
+assert all(set(p) >= {"preset", "ok", "run_ms", "pngs", "mp4s", "error"} for p in d["presets"]), d
+assert set(d) >= {"ok", "out_dir", "build_ms", "total_run_ms", "presets", "pngs", "mp4s"}, d
+print("OK: invar shot --all renders 3 presets into <out>/<preset>/ at default scale 3 with 1 list call and 0 builds (%d PNGs, %d MP4; shared.png isolated)" % (len(d["pngs"]), len(d["mp4s"])))
+
+rc, so, log = run("--all", "--scale", "1", "--prebuilt-bin", mock, "--out", out, "--json")
+d = json.loads(so)
+assert rc == 0 and all(l.endswith("|1") for l in log), log
+assert all((p["width"], p["height"]) == (4, 3) for p in d["pngs"] if not p["file"].endswith("shared.png")), d
+# Re-rendering into the same --out still reports every preset's files (rewritten this run), none stale.
+assert len(d["pngs"]) == 8 and all(p["ok"] for p in d["presets"]), d
+rc, so, log = run("--only", "alpha", "--prebuilt-bin", mock, "--out", out, "--json")
+assert rc == 0 and log == ["run|alpha|"], log  # single-preset default stays untouched (no forced scale)
+print("OK: invar shot --all honours --scale 1; plain --only keeps the preset's own default scale")
+
+rc, so, log = run("--all", "--prebuilt-bin", mock, "--out", os.path.join(work, "out_fail"), "--json", MOCK_SHOT_FAIL="beta-film")
+d = json.loads(so)
+by = {p["preset"]: p for p in d["presets"]}
+assert rc != 0 and d["ok"] is False and d["failed"] == ["beta-film"], d
+assert by["alpha"]["ok"] and by["gamma"]["ok"] and len(d["pngs"]) == 6 and by["beta-film"]["pngs"] == [], d
+assert by["beta-film"]["ok"] is False and "beta-film.png failed" in by["beta-film"]["error"], by["beta-film"]
+assert len(log) == 4, log  # a failed preset does not stop the remaining presets
+print("OK: invar shot --all keeps going past a failed preset and reports it (exit %d)" % rc)
+
+for extra in (("--only", "alpha"), ("--list",)):
+    rc, so, log = run("--all", *extra, "--prebuilt-bin", mock, "--out", out, "--json")
+    d = json.loads(so)
+    assert rc != 0 and d["ok"] is False and "--all cannot be combined" in d["error"] and log == [], (extra, d, log)
+print("OK: invar shot --all rejects --only/--list before running anything")
+PY
+) > "$TMP/log_step13.txt" 2>&1 &
+PID_STEP13=$!
+
+(
+set -euo pipefail
 SECONDS=0; trap 'rc=$?; [ -z "${RUNNER_TEMP:-}" ] || echo "cli-step9-10-12 ${SECONDS}s rc=$rc" >> "$RUNNER_TEMP/timings.txt"' EXIT
 echo "=== 9. invar diff --json --out --sbs (synthetic PNGs) ==="
 python3 - "$TMP" << 'PYEOF'
@@ -1411,11 +1625,12 @@ wait "$PID_STEP6" || CLI_PAR_FAIL=1
 wait "$PID_STEP7_8B" || CLI_PAR_FAIL=1
 wait "$PID_STEP9_10_12" || CLI_PAR_FAIL=1
 wait "$PID_STEP11" || CLI_PAR_FAIL=1
+wait "$PID_STEP13" || CLI_PAR_FAIL=1
 
-cat "$TMP/log_step1_5b.txt" "$TMP/log_step6.txt" "$TMP/log_step7_8b.txt" "$TMP/log_step9_10_12.txt" "$TMP/log_step11.txt"
+cat "$TMP/log_step1_5b.txt" "$TMP/log_step6.txt" "$TMP/log_step7_8b.txt" "$TMP/log_step9_10_12.txt" "$TMP/log_step11.txt" "$TMP/log_step13.txt"
 if [ "$CLI_PAR_FAIL" -ne 0 ]; then
   echo "FAIL: one or more invar CLI E2E test groups failed" >&2
   exit 1
 fi
 
-echo "=== ALL 12 INVAR CLI E2E TESTS PASSED! ==="
+echo "=== ALL 13 INVAR CLI E2E TESTS PASSED! ==="
