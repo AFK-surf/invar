@@ -3175,8 +3175,13 @@ public final class NativeViews {
             if (auth == null || auth.isEmpty() || auth.indexOf('@') >= 0) return false;
             String host = p.getHost();
             if (host == null || host.isEmpty() || host.equals("[]")) return false;
-            int close = auth.lastIndexOf(']'), colon = auth.lastIndexOf(':');
-            if (colon > close) {
+            // (its port after its host's first colon, a bracketed IPv6 host's after its bracket: a name or an IPv4
+            // address has no colon in it)
+            int close = auth.startsWith("[") ? auth.indexOf(']') : -1;
+            if (auth.startsWith("[") && close < 2) return false;
+            int colon = auth.indexOf(':', close + 1);
+            if (close >= 0 && close + 1 < auth.length() && colon != close + 1) return false;
+            if (colon >= 0) {
                 for (int i = colon + 1; i < auth.length(); i++) if (!Character.isDigit(auth.charAt(i))) return false;
             }
             return "go".equals(rule(p));

@@ -396,8 +396,9 @@ fn browser_authority_ok(url : String, from : Int, to : Int) -> Bool {
       return false
     }
   } else {
+    // (its port after its host's first colon: a host of a name or an IPv4 address has none in it)
     for i in from..<to {
-      if at(i) == 0x3A {
+      if at(i) == 0x3A && host_end == to {
         host_end = i
       }
     }

@@ -408,7 +408,8 @@ static char browser_rule(const std::wstring &u) {
       host_end = close + 1;
       if (host_end < a.size() && a[host_end] != L':') return 's';
     } else {
-      size_t c = a.rfind(L':');
+      // (its port after its host's first colon: a name or an IPv4 address has none in it)
+      size_t c = a.find(L':');
       if (c != std::wstring::npos) host_end = c;
       if (host_end == 0 || a.find_first_of(L"[]") < host_end) return 's';
     }
@@ -432,11 +433,21 @@ static bool browser_addr_ok(const std::wstring &u) {
 
 // A tag of this program's own (FNV-1a of its path, hex): its WebView2 data folder and its browsers' profile kept apart
 // from another app's of the same user.
+// Empty where the program's path cannot be had: a browser then opens none (make_web), never one in a profile shared
+// with another app's.
 static std::wstring app_tag(void) {
   static std::wstring tag;
   if (!tag.empty()) return tag;
-  wchar_t path[MAX_PATH * 2];
-  DWORD n = GetModuleFileNameW(NULL, path, MAX_PATH * 2);
+  // (its whole path, however long: the buffer doubled while the path fills it)
+  std::wstring path(MAX_PATH, L'\0');
+  DWORD n = 0;
+  for (;;) {
+    n = GetModuleFileNameW(NULL, &path[0], (DWORD)path.size());
+    if (n == 0) return std::wstring();
+    if (n < path.size()) break;
+    if (path.size() >= 32768) return std::wstring();
+    path.resize(path.size() * 2);
+  }
   uint32_t h = 2166136261u;
   for (DWORD i = 0; i < n; i++) {
     h ^= (uint32_t)towlower(path[i]);
@@ -1124,7 +1135,12 @@ static void made(View *v, ICoreWebView2CompositionController *cc) {
           }).Get(),
       &tok);
   // a new window asked for (target=_blank, window.open): none opens; a site's is said as a link left by; a browser's
-  // goes there in this view, as a link followed (its address through the same rule: on_nav_start)
+  // goes there in this view, as a link followed (its address through the same rule: on_nav_start). WebView2 (SDK
+  // 1.0.4258.31, WebView2.h) says nothing of such a request but its address: ICoreWebView2NewWindowRequestedEventArgs
+  // has get_Uri, put_/get_NewWindow, put_/get_Handled, get_IsUserInitiated, GetDeferral and get_WindowFeatures, its
+  // ...Args2 get_Name, its ...Args3 get_OriginalSourceFrameInfo: no method, no body. A form sent to a new window is
+  // therefore loaded here by its address (a GET); refusing every new window instead would break each plain
+  // target=_blank link.
   v->web->add_NewWindowRequested(
       Callback<ICoreWebView2NewWindowRequestedEventHandler>(
           [vid](ICoreWebView2 *, ICoreWebView2NewWindowRequestedEventArgs *a) -> HRESULT {
@@ -1257,6 +1273,10 @@ static void make_web(View *v) {
     // a browser's: InPrivate, in a profile of its own (this app's, none of the sites'), or none at all: never the
     // environment's own persistent profile
     std::wstring profile = L"invar-browser-" + app_tag();
+    if (app_tag().empty()) {
+      fail(v, "this program's path could not be had: no browser profile of its own, no browser", E_FAIL);
+      return;
+    }
     if (FAILED(hr = env.As(&e10)) || FAILED(hr = e10->CreateCoreWebView2ControllerOptions(&opts)) ||
         FAILED(hr = opts->put_IsInPrivateModeEnabled(TRUE)) || FAILED(hr = opts->put_ProfileName(profile.c_str()))) {
       fail(v, "this WebView2 runtime cannot keep a browser's data apart: no browser", hr);
@@ -1286,7 +1306,7 @@ static void make_env(void) {
   wchar_t dir[MAX_PATH + 32];
   DWORD n = GetTempPathW(MAX_PATH, dir);
   // (this app's own: another app's run by the same user keeps its WebView2 data apart)
-  std::wstring folder = L"mbui-webview2-" + app_tag();
+  std::wstring folder = app_tag().empty() ? std::wstring(L"mbui-webview2") : L"mbui-webview2-" + app_tag();
   wcscpy_s(dir + n, 32, folder.c_str());
   HRESULT hr = CreateCoreWebView2EnvironmentWithOptions(
       runtime_dir(), dir, NULL,
@@ -1748,6 +1768,9 @@ extern "C" moonbit_string_t mb_host_view_site_state(int32_t vid) {
 extern "C" void mb_host_view_site_load(int32_t vid, moonbit_string_t path) {
   View *v = find(vid);
   if (v && v->kind == 5) {
+    // (a browser that failed (no web view made, its browser's process gone) stays so, its error kept, till it is
+    // closed: nothing would load in it)
+    if (v->failed) return;
     // (an http(s) address only, as the app checked: refused here too)
     std::wstring u = wstr(path);
     if (!browser_addr_ok(u)) {

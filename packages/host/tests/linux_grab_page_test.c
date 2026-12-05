@@ -254,6 +254,8 @@ static void test_browser(void) {
   assert(browser_rule("https://:443/") == 's' && browser_rule("https://:443") == 's' && browser_rule("https://[]/") == 's');
   assert(browser_rule("https://[::1/") == 's' && browser_rule("https://a]b/") == 's' && browser_rule("https://a.com:8x/") == 's');
   assert(browser_rule("https://[::1]:8080/") == 'g' && browser_rule("https://example.com:/") == 'g');
+  assert(browser_rule("https://::443/") == 's' && browser_rule("https://a:b:443/") == 's');
+  assert(!browser_addr_ok("https://::443/") && browser_addr_ok("https://example.com:/"));
   assert(browser_rule("about:srcdoc") == 'g');
   assert(browser_rule("https://u:p@example.com/") == 'g' && !browser_addr_ok("https://u:p@example.com/"));
   assert(!browser_addr_ok("https://@example.com/") && !browser_addr_ok("https://:443/"));

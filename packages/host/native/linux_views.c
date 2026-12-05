@@ -751,7 +751,8 @@ static int authority_ok(const char *a, size_t n, int user_ok) {
     host_end = (size_t)(close + 1 - a);
     if (host_end < n && a[host_end] != ':') return 0;
   } else {
-    for (size_t i = 0; i < n; i++)
+    // (its port after its host's first colon: a name or an IPv4 address has none in it)
+    for (size_t i = 0; i < n && host_end == n; i++)
       if (a[i] == ':') host_end = i;
     if (host_end == 0) return 0;
     for (size_t i = 0; i < host_end; i++)
@@ -829,8 +830,9 @@ static gboolean on_policy(GtkWidget *web, void *decision, int type, gpointer dat
     if (type == WK_POLICY_NEW_WINDOW) {
       const char *method =
           wk_request_method ? wk_request_method(wk.webkit_navigation_action_get_request(action)) : NULL;
-      if (rule == 'g' && method && g_ascii_strcasecmp(method, "GET")) {
-        // (a form sent to a new window: its data not handed over here, so not sent again as a GET; said)
+      if (rule == 'g' && (!method || g_ascii_strcasecmp(method, "GET"))) {
+        // (a form sent to a new window, or one whose method this WebKitGTK does not say: its data not handed over
+        // here, so not sent again as a GET; said)
         set_error(v, "a form sent to a new window was not followed (its data would have been lost)");
         vlog("view %d: browser new window %s not followed", v->vid, method);
       } else if (rule == 'g' && g_ascii_strncasecmp(u, "about:", 6)) {

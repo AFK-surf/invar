@@ -46,7 +46,7 @@ test "browser: only http(s) addresses with a host are allowed (fail-closed)" {
     "https://example.com\\@evil.com", "http:example.com", "https:/example.com", "https://:443/", "https://:443",
     "https://user:pass@example.com/", "https://@example.com/", "https://example.com@evil.com/", "https://[]/",
     "https://[::1/", "https://a]b/", "https://ex[ample.com/", "https://example.com:80x/", "https://example.com:-1/",
-    "https://[::1]x/",
+    "https://[::1]x/", "https://::443/", "https://a:b:443/", "https://example.com:443:1/",
   ] {
     debug_assert(!browser_url_allowed(bad), "refused: \{bad}")
   }
@@ -312,19 +312,26 @@ test "browser: a tape and the views' tracer keep no credentials, query, fragment
   t.browser_page(id, title="Alice's private inbox")
   t.frame()
   t.browser_follows(id, "mailto:alice@example.com?subject=token-in-mail")
+  t.browser_follows(id, "demo://return/private-path-marker?code=fake-oauth-code")
   t.frame()
   // the app is told as it was
   debug_assert(v.page_at().0 == "https://alice:hunter2@example.com/cb?token=fake-secret-token#frag-secret", "the app's own state as it is: \{at_str(v)}")
   debug_assert(v.page_at().4 == "Alice's private inbox", "title as it is")
-  debug_assert(left == ["mailto:alice@example.com?subject=token-in-mail"], "leave as it is")
+  debug_assert(left == ["mailto:alice@example.com?subject=token-in-mail", "demo://return/private-path-marker?code=fake-oauth-code"], "leave as it is")
+  t.browser_follows(id, "https://example.com/share/private-share-marker")
+  t.frame()
+  debug_assert(v.page_at().0 == "https://example.com/share/private-share-marker", "the app's own address as it is")
   let taped = t.tape()
   let all = taped + "\n" + traced.join("\n")
   debug_assert(traced.length() > 0 && utf16::find(taped, "VIEWSAID") is Some(_), "something was recorded: \{all}")
-  for secret in ["hunter2", "alice:", "fake-secret-token", "token=", "frag-secret", "#", "private inbox", "token-in-mail", "alice@example.com"] {
+  for secret in [
+    "hunter2", "alice:", "fake-secret-token", "token=", "frag-secret", "#", "private inbox", "token-in-mail", "alice@example.com",
+    "/cb", "private-share-marker", "/share", "private-path-marker", "fake-oauth-code", "demo://",
+  ] {
     debug_assert(utf16::find(all, secret) is None, "recorded no \{secret}: \{all}")
   }
-  debug_assert(utf16::find(all, "https://example.com/cb") is Some(_), "its host and path kept: \{all}")
-  debug_assert(utf16::find(all, "mailto:-") is Some(_), "a link left by kept as its scheme: \{all}")
+  debug_assert(utf16::find(all, "\"https://example.com\"") is Some(_), "its origin kept: \{all}")
+  debug_assert(utf16::find(all, "mailto:-") is Some(_) && utf16::find(all, "demo:-") is Some(_), "a link left by kept as its scheme: \{all}")
   views_tracer.v = None
   tape.v = None
   t.dispose()

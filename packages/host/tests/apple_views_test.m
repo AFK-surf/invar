@@ -625,11 +625,14 @@ static void run_browser(void) {
   CHECK([mb_browser_rule([NSURL URLWithString:@"tel:+15550100"]) isEqualToString:@"leave"]);
   // a first address not http(s): none opened
   for (NSString *bad in @[ @"file:///etc/passwd", @"javascript:alert(1)", @"data:text/html,x", @"about:blank", @"mailto:a@b.c",
-                           @"https://:443/", @"https://user:pass@example.com/", @"https:///x" ])
+                           @"https://:443/", @"https://user:pass@example.com/", @"https:///x", @"https://::443/",
+                           @"https://a:b:443/", @"https://example.com:80x/" ])
     CHECK(mb_host_view_open(5, u16(bad)) == 0);
-  int32_t v6 = mb_host_view_open(5, u16(@"https://[::1]:8080/"));
-  CHECK(v6 > 0);
-  mb_host_view_close(v6);
+  for (NSString *good in @[ @"https://[::1]:8080/", @"https://example.com:/", @"http://127.0.0.1:8443/x?y#z" ]) {
+    int32_t g = mb_host_view_open(5, u16(good));
+    CHECK(g > 0);
+    mb_host_view_close(g);
+  }
   int32_t b = mb_host_view_open(5, u16(@"https://example.invalid/"));
   CHECK(b > 0);
   MBNative *v = views[@(b)];

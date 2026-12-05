@@ -1886,11 +1886,39 @@ static NSString *mb_browser_rule(NSURL *u) {
 
 // The browsers' data (cookies, storage, cache): one store for them all in a run, kept nowhere (non-persistent), none of
 // a page's (page_store) nor a site's (each its own), nor the system browser's.
-// Whether the app may send a browser to `u` (view_open, view_site_load): an http(s) address with a host, no user or
+// Whether the authority of the address `s` (between its // and its path, query or fragment) is a host and maybe a
+// port, as the app's own check has it (ui's browser_url_allowed): no @ in it, a host not empty (an IPv6 one in
+// brackets; a name or an IPv4 address with no colon in it), a port all digits.
+static BOOL browser_authority_ok(NSString *s) {
+  NSRange sep = [s rangeOfString:@"://"];
+  if (sep.location == NSNotFound) return NO;
+  NSString *rest = [s substringFromIndex:NSMaxRange(sep)];
+  NSRange end = [rest rangeOfCharacterFromSet:[NSCharacterSet characterSetWithCharactersInString:@"/?#"]];
+  NSString *a = end.location == NSNotFound ? rest : [rest substringToIndex:end.location];
+  if (!a.length || [a containsString:@"@"]) return NO;
+  NSUInteger hostEnd = a.length;
+  if ([a hasPrefix:@"["]) {
+    NSRange close = [a rangeOfString:@"]"];
+    if (close.location == NSNotFound || close.location < 2) return NO;
+    hostEnd = close.location + 1;
+    if (hostEnd < a.length && [a characterAtIndex:hostEnd] != ':') return NO;
+  } else {
+    NSRange colon = [a rangeOfString:@":"];
+    if (colon.location != NSNotFound) hostEnd = colon.location;
+    if (hostEnd == 0 || [[a substringToIndex:hostEnd] rangeOfCharacterFromSet:[NSCharacterSet characterSetWithCharactersInString:@"[]"]].location != NSNotFound)
+      return NO;
+  }
+  for (NSUInteger i = hostEnd + 1; i < a.length; i++)
+    if ([a characterAtIndex:i] < '0' || [a characterAtIndex:i] > '9') return NO;
+  return YES;
+}
+
+// Whether the app may send a browser to `s` (view_open, view_site_load): an http(s) address with a host, no user or
 // password in it.
-static BOOL browser_addr_ok(NSURL *u) {
+static BOOL browser_addr_ok(NSString *s) {
+  NSURL *u = s ? [NSURL URLWithString:s] : nil;
   return u && [mb_browser_rule(u) isEqualToString:@"go"] && ![u.scheme.lowercaseString isEqualToString:@"about"] &&
-         !u.user && !u.password && u.host.length > 0;
+         !u.user && !u.password && u.host.length > 0 && browser_authority_ok(s);
 }
 
 static WKWebsiteDataStore *browser_store(void) {
@@ -1903,7 +1931,7 @@ static NSArray<NSString *> *browser_watched(void) { return @[ @"title", @"URL", 
 
 static MBNative *open_browser(int32_t vid, NSString *url) {
   NSURL *u = [NSURL URLWithString:url];
-  if (!browser_addr_ok(u)) {
+  if (!browser_addr_ok(url)) {
     vlog(@"view %d: browser refused its first address (%@)", vid, u.scheme ?: @"none");
     return nil;
   }
@@ -2741,8 +2769,9 @@ void mb_host_view_site_load(int32_t vid, moonbit_string_t path) {
   MBNative *v = views[@(vid)];
   if (v && v.kind == 5) {
     // (an http(s) address only, as the app checked: refused here too)
-    NSURL *u = [NSURL URLWithString:mb_ns_from_string(path)];
-    if (browser_addr_ok(u)) {
+    NSString *s = mb_ns_from_string(path);
+    NSURL *u = [NSURL URLWithString:s];
+    if (browser_addr_ok(s)) {
       v.pageError = @"";
       [v.web loadRequest:[NSURLRequest requestWithURL:u]];
     } else {

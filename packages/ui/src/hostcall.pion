@@ -1424,9 +1424,9 @@ fn view_is_browser(id : Int) -> Bool {
 
 ///|
 /// What a record (a run's tape, the app's tracer) keeps of an address of the open web a browser's page was at or left
-/// by: its scheme, its host and port and its path, none of its user, password, query or fragment (what may carry who it
-/// is, a token, a code); an address of another kind (`mailto:`, `tel:`) its scheme alone. What the app is told is as it
-/// was.
+/// by: an http(s) address's origin alone (its scheme, host and port: none of its user, password, path, query or
+/// fragment, any of which may carry who it is, a share link's token, a code); an address of any other kind (`mailto:`,
+/// `tel:`, an app's own scheme) its scheme alone (`scheme:-`). What the app is told is as it was.
 fn browser_url_kept(u : String) -> String {
   let n = utf16::len(u)
   let at = fn(i : Int) { utf16::code_unit_at(u, i).to_int() }
@@ -1439,8 +1439,8 @@ fn browser_url_kept(u : String) -> String {
   if colon <= 0 {
     return "-"
   }
-  let scheme = utf16::substr(u, start=0, end=colon)
-  if colon + 2 >= n || at(colon + 1) != 0x2F || at(colon + 2) != 0x2F {
+  let scheme = utf16::to_lower(utf16::substr(u, start=0, end=colon))
+  if (scheme != "http" && scheme != "https") || colon + 2 >= n || at(colon + 1) != 0x2F || at(colon + 2) != 0x2F {
     return scheme + ":-"
   }
   let from = colon + 3
@@ -1458,14 +1458,7 @@ fn browser_url_kept(u : String) -> String {
       host_from = i + 1
     }
   }
-  let mut path_end = n
-  for i in auth_end..<n {
-    let c = at(i)
-    if path_end == n && (c == 0x3F || c == 0x23) {
-      path_end = i
-    }
-  }
-  scheme + "://" + utf16::substr(u, start=host_from, end=auth_end) + utf16::substr(u, start=auth_end, end=path_end)
+  scheme + "://" + utf16::substr(u, start=host_from, end=auth_end)
 }
 
 ///|
