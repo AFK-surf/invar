@@ -371,20 +371,20 @@ test "fit_come_across: independent compute from measure commits own frame" {
   )
 }
 
-test "fit_come_across: read-only come_peek preserves reversal caches while ordinary layout shares CurtainRun turn" {
+test "fit_come_across: come_peek leaves Style come_turn untouched while sharing CurtainRun turn" {
   let n = Node::new()
   fca_anim_across(n, 10.0, 1.0, 20.0, true)
   n.style.come_mut().come_spec = Option::None
   n.style.come_mut().come_v = -0.5
   let _ = come_peek(n.style, 50.0)
-  fca_check(n.style.come_style.come_turn is Option::None, "come_peek must not seed come_turn")
+  fca_check(n.style.come_style.come_turn is Option::None, "come_peek must not seed Style come_turn")
 
   let run_peek = CurtainRun::new([50.0], 10.0, -0.5, 50.0, 0.0)
   let nc = Node::new()
   fca_anim_across(nc, 10.0, 1.0, 20.0, true)
   nc.style.set_come_curtain(Some((run_peek, 0)))
   let _ = come_peek(nc.style, 50.0)
-  fca_check(run_peek.turn is Option::None, "come_peek must not seed CurtainRun::turn")
+  fca_check(run_peek.turn is Some(_), "come_peek should memoize shared CurtainRun::turn once")
 
   let root = fca_row(250.0, false)
   let badge = fca_kid(root, 50.0, 0)
@@ -418,4 +418,145 @@ test "fit_come_across: deeply nested auto come_across animations measure leaf on
     observations = observations + "/" + calls.to_string()
   }
   fca_check(observations == "/1/1/1/1/1/1/1", "leaf measure counts: " + observations)
+}
+
+test "fit_come_across: bounded measured leaf uses parent available width at midpoint" {
+  let root = fca_row(100.0, true)
+  let leaf = Node::new()
+  leaf.style.shrink = 0.0
+  leaf.measure = Some(fn(w, wm, _, _) {
+    (if wm == MeasureMode::Undefined { 200.0 } else { fmin(w, 200.0) }, 18.0)
+  })
+  root.add(leaf)
+  fca_anim_across(leaf, 0.0, 1.0, 100.0, true)
+  let tail = fca_kid(root, 40.0, 1)
+  compute(root, round=false)
+  fca_check(
+    !tail.left_out() && fca_near(leaf.width, 50.0) && fca_near(leaf.style.come_style.come_plan, 100.0),
+    "out=" + tail.left_out().to_string() + " width=" + leaf.width.to_string() + " plan=" + leaf.style.come_style.come_plan.to_string(),
+  )
+}
+
+test "fit_come_across: nested percentage basis child with gap animates smoothly without latching ends=0" {
+  let root = fca_row(200.0, true)
+  let holder = fca_row(-1.0, true)
+  holder.style.set_basis(Dim::Pt(100.0))
+  holder.style.set_gap_col(Dim::Pt(4.0))
+  root.add(holder)
+  let child = Node::new()
+  child.style.set_basis(Dim::Pct(50.0))
+  child.style.shrink = 1.0
+  holder.add(child)
+  let _ = fca_kid(root, 20.0, 1)
+  fca_anim_across(child, 0.0, 1.0, 0.0, true)
+  let mut path = ""
+  for now in [0.0, 100.0, 200.0] {
+    root.dirty = true
+    holder.dirty = true
+    child.dirty = true
+    child.style.come_mut().come_now = now
+    compute(root, round=false, reuse=true)
+    path = path + "/" + child.width.to_string()
+  }
+  fca_check(path == "/0/25/50" && fca_near(child.style.come_style.come_ends, 200.0), "width path=" + path + " ends=" + child.style.come_style.come_ends.to_string())
+}
+
+test "fit_come_across: stretched nested fits row clamps max_height for inner aspect child" {
+  let root = fca_row(45.0, true)
+  let holder = Node::new()
+  holder.style.direction = FlexDirection::Row
+  holder.style.fits = true
+  holder.style.set_max_height(Dim::Pt(16.0))
+  let child = Node::new()
+  child.style.aspect = 2.0
+  child.style.shrink = 0.0
+  holder.add(child)
+  root.add(holder)
+  fca_anim_across(child, 0.0, 1.0, 100.0, true)
+  let tail = fca_kid(root, 20.0, 1)
+  compute(root, round=false)
+  fca_check(
+    !tail.left_out() && fca_near(holder.width, 16.0) && fca_near(holder.height, 16.0),
+    "out=" + tail.left_out().to_string() + " holder=" + holder.width.to_string() + "x" + holder.height.to_string(),
+  )
+}
+
+test "fit_come_across: one_of with explicit basis budgets animated basis before stepping" {
+  let root = fca_row(60.0, true)
+  let holder = fca_row(-1.0, true)
+  holder.style.one_of = true
+  holder.style.set_basis(Dim::Pt(100.0))
+  holder.style.shrink = 0.0
+  let _ = fca_kid(holder, 20.0, 2)
+  let _ = fca_kid(holder, 10.0, 0)
+  root.add(holder)
+  fca_anim_across(holder, 0.0, 1.0, 100.0, true)
+  let tail = fca_kid(root, 20.0, 1)
+  compute(root, round=false)
+  fca_check(
+    tail.left_out() && fca_near(holder.width, 50.0),
+    "out=" + tail.left_out().to_string() + " holder=" + holder.width.to_string() + " right=" + (tail.left + tail.width).to_string(),
+  )
+}
+
+test "fit_come_across: shrinkable basis min_held leaf keeps sibling across midpoint, endpoint, and rest" {
+  let root = fca_row(75.0, true)
+  let leaf = Node::new()
+  leaf.style.set_basis(Dim::Pt(100.0))
+  leaf.style.set_min_held(true)
+  leaf.style.shrink = 1.0
+  let _ = fca_kid(leaf, 10.0, 0)
+  root.add(leaf)
+  fca_anim_across(leaf, 0.0, 1.0, 100.0, true)
+  let tail = fca_kid(root, 40.0, 1)
+  for now in [100.0, 200.0, 0.0 / 0.0] {
+    root.dirty = true
+    leaf.dirty = true
+    tail.dirty = true
+    leaf.style.come_mut().come_now = now
+    compute(root, round=false, reuse=true)
+    fca_check(
+      !tail.left_out() && fca_near(leaf.width, 35.0) && fca_near(tail.width, 40.0),
+      "now=" + now.to_string() + " out=" + tail.left_out().to_string() + " leaf=" + leaf.width.to_string() + " tail=" + tail.width.to_string(),
+    )
+  }
+}
+
+test "fit_come_across: shrinking nested fits row remeasures bounded leaf instead of stale cache reuse" {
+  let root = fca_row(100.0, true)
+  let holder = fca_row(-1.0, true)
+  holder.style.set_basis(Dim::Pt(100.0))
+  holder.style.shrink = 1.0
+  let leaf = Node::new()
+  leaf.style.shrink = 0.0
+  leaf.measure = Some(fn(w, wm, _, _) {
+    (if wm == MeasureMode::Undefined { 200.0 } else { fmin(w, 200.0) }, 18.0)
+  })
+  fca_anim_across(leaf, 0.0, 1.0, 100.0, true)
+  holder.add(leaf)
+  root.add(holder)
+  let fixed = fca_kid(root, 40.0, 0)
+  let _ = fca_kid(root, 0.0, 1)
+  compute(root, round=false)
+  fca_check(
+    fca_near(fixed.width, 40.0) && fca_near(holder.width, 60.0) && fca_near(leaf.width, 30.0),
+    "holder=" + holder.width.to_string() + " leaf=" + leaf.width.to_string(),
+  )
+}
+
+test "fit_come_across: eight-member cold reversing CurtainRun in fits row populates shared turn once" {
+  let root = fca_row(500.0, true)
+  let run = CurtainRun::new([50.0, 50.0, 50.0, 50.0, 50.0, 50.0, 50.0, 50.0], 200.0, -0.5, 400.0, 0.0)
+  for i in 0..<8 {
+    let k = fca_kid(root, 50.0, 0)
+    k.style.set_come_curtain(Some((run, i)))
+    let c = k.style.come_mut()
+    c.come_now = 20.0
+    c.come_to = 1.0
+    c.come_across = true
+    c.come_fill = true
+  }
+  let tail = fca_kid(root, 10.0, 1)
+  compute(root, round=false)
+  fca_check(!tail.left_out() && run.turn is Some(_), "tail_out=" + tail.left_out().to_string())
 }
