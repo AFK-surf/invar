@@ -1,11 +1,12 @@
-import "mbt_compat"
+import "collections"
+
 
 // Context and chained context subtables, for both GSUB and GPOS: by glyphs,
 // by classes and by coverages. The rules of a set are tried in order; the first that matches applies its lookups.
 
 ///|
 fn read_records(d : Bytes, at : Int, count : Int) -> Array[(Int, Int)] {
-  mbt_compat::arr_makei(count, fn(i) { (rd16(d, at + i * 4), rd16(d, at + i * 4 + 2)) })
+  collections::arr_makei(count, fn(i) { (rd16(d, at + i * 4), rd16(d, at + i * 4 + 2)) })
 }
 
 ///|
@@ -25,7 +26,7 @@ fn read_rule(d : Bytes, r : Int, chained : Bool) -> ContextRule {
     let n = if glyph_count > 0 { glyph_count - 1 } else { 0 }
     ContextRule::{
       backtrack: [],
-      input: mbt_compat::arr_makei(n, fn(i) { rd16(d, r + 4 + i * 2) }),
+      input: collections::arr_makei(n, fn(i) { rd16(d, r + 4 + i * 2) }),
       lookahead: [],
       records: read_records(d, r + 4 + n * 2, record_count),
       chained: chained,
@@ -40,9 +41,9 @@ fn read_rule(d : Bytes, r : Int, chained : Bool) -> ContextRule {
     let ahead_end = input_end + 2 + ahead * 2
     let record_count = rd16(d, ahead_end)
     ContextRule::{
-      backtrack: mbt_compat::arr_makei(back, fn(i) { rd16(d, r + 2 + i * 2) }),
-      input: mbt_compat::arr_makei(n, fn(i) { rd16(d, back_end + 2 + i * 2) }),
-      lookahead: mbt_compat::arr_makei(ahead, fn(i) { rd16(d, input_end + 2 + i * 2) }),
+      backtrack: collections::arr_makei(back, fn(i) { rd16(d, r + 2 + i * 2) }),
+      input: collections::arr_makei(n, fn(i) { rd16(d, back_end + 2 + i * 2) }),
+      lookahead: collections::arr_makei(ahead, fn(i) { rd16(d, input_end + 2 + i * 2) }),
       records: read_records(d, ahead_end + 2, record_count),
       chained: chained,
     }
@@ -129,7 +130,7 @@ fn apply_context(ctx : ApplyContext, s : Int, chained : Bool) -> Bool {
         let n = if glyph_count > 0 { glyph_count - 1 } else { 0 }
         let rule = ContextRule::{
           backtrack: [],
-          input: mbt_compat::arr_makei(n, fn(i) { i }),
+          input: collections::arr_makei(n, fn(i) { i }),
           lookahead: [],
           records: read_records(d, s + 6 + glyph_count * 2, record_count),
           chained: chained,
@@ -146,9 +147,9 @@ fn apply_context(ctx : ApplyContext, s : Int, chained : Bool) -> Bool {
         let record_count = rd16(d, ahead_at + ahead * 2)
         let n = if input_count > 0 { input_count - 1 } else { 0 }
         let rule = ContextRule::{
-          backtrack: mbt_compat::arr_makei(back, fn(i) { i }),
-          input: mbt_compat::arr_makei(n, fn(i) { i }),
-          lookahead: mbt_compat::arr_makei(ahead, fn(i) { i }),
+          backtrack: collections::arr_makei(back, fn(i) { i }),
+          input: collections::arr_makei(n, fn(i) { i }),
+          lookahead: collections::arr_makei(ahead, fn(i) { i }),
           records: read_records(d, ahead_at + ahead * 2 + 2, record_count),
           chained: chained,
         }

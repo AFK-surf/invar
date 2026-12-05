@@ -1,4 +1,5 @@
-import "mbt_compat"
+import "collections"
+
 
 // tiny-skia's colours, screen rects and blend modes.
 
@@ -332,17 +333,17 @@ pub fn ScreenIntRect::contains(self : ScreenIntRect, other : ScreenIntRect) -> B
 
 ///|
 pub fn ScreenIntRect::to_int_rect(self : ScreenIntRect) -> IntRect {
-  mbt_compat::opt_unwrap(IntRect::from_xywh(self.x, self.y, self.width, self.height))
+  collections::opt_unwrap(IntRect::from_xywh(self.x, self.y, self.width, self.height))
 }
 
 ///|
 pub fn ScreenIntRect::to_rect(self : ScreenIntRect) -> Rect {
-  mbt_compat::opt_unwrap(Rect::from_ltrb(fi(self.x), fi(self.y), fi(self.x) + fi(self.width), fi(self.y) + fi(self.height)))
+  collections::opt_unwrap(Rect::from_ltrb(fi(self.x), fi(self.y), fi(self.x) + fi(self.width), fi(self.y) + fi(self.height)))
 }
 
 ///|
 fn IntSize::to_screen_int_rect(self : IntSize, x : Int, y : Int) -> ScreenIntRect {
-  mbt_compat::opt_unwrap(ScreenIntRect::from_xywh(x, y, self.width, self.height))
+  collections::opt_unwrap(ScreenIntRect::from_xywh(x, y, self.width, self.height))
 }
 
 ///|

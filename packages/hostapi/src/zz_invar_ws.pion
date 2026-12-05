@@ -1,6 +1,7 @@
+import "utf16"
+
 // WebSocket connections, using the outside-message queue like streaming HTTP.
 
-import "mbt_compat"
 
 ///|
 /// The channel the host posts WebSocket messages on (`ui::on_message(hostapi::ws_channel, ...)`).
@@ -87,7 +88,7 @@ fn ws_wire_of(m : Map[Int, (Int, Bool)], id : Int) -> Int {
 /// string in preference order. Returns 1 if started, 0 if unsupported, or -1 if the id is in use or the open was
 /// refused. Events arrive on `ws_channel`.
 pub fn ws_open(id : Int, url : String, protocols? : String) -> Int {
-  let lower_url = mbt_compat::str_to_lower(url)
+  let lower_url = utf16::to_lower(url)
   if id <= 0 || !(lower_url.starts_with("ws://") || lower_url.starts_with("wss://")) {
     return -1
   }

@@ -1,5 +1,5 @@
+import "collections"
 import "dmath"
-import "mbt_compat"
 import "skia"
 
 // resvg's filters (filter/mod.rs and its primitives): each primitive over premultiplied RGBA bytes, in sRGB or linear
@@ -14,7 +14,7 @@ struct FImage {
 
 ///|
 fn FImage::from_pixmap(p : skia::Pixmap, cs : ColorInterp) -> FImage {
-  FImage::{ pixmap: p, region: mbt_compat::opt_unwrap(skia::IntRect::from_xywh(0, 0, p.width, p.height)), cs: cs }
+  FImage::{ pixmap: p, region: collections::opt_unwrap(skia::IntRect::from_xywh(0, 0, p.width, p.height)), cs: cs }
 }
 
 ///|
@@ -209,7 +209,7 @@ fn apply_filter_inner(filter : Filter, ts : skia::Transform, source : skia::Pixm
         guard skia::Pixmap::new(region.width, region.height) is Some(p) else { return Option::None }
         let (sx, sy) = ts.get_scale()
         let t = skia::Transform::from_row(sx, 0.0, 0.0, sy, fi(subregion.x), fi(subregion.y))
-        let ctx : RContext = RContext::{ max_bbox: mbt_compat::opt_unwrap(skia::IntRect::from_xywh(0, 0, region.width, region.height)) }
+        let ctx : RContext = RContext::{ max_bbox: collections::opt_unwrap(skia::IntRect::from_xywh(0, 0, region.width, region.height)) }
         render_nodes(root, ctx, t, p)
         Some(FImage::from_pixmap(p, .SRGB))
       }
@@ -284,8 +284,8 @@ fn apply_filter_inner(filter : Filter, ts : skia::Transform, source : skia::Pixm
     let mut result = result
     if region != subregion {
       let sub2 = match primitive.kind {
-        .FeOffset(_, _, _) => mbt_compat::opt_unwrap(region.translate_to(0, 0))
-        _ => mbt_compat::opt_unwrap(subregion.translate(-region.x, -region.y))
+        .FeOffset(_, _, _) => collections::opt_unwrap(region.translate_to(0, 0))
+        _ => collections::opt_unwrap(subregion.translate(-region.x, -region.y))
       }
       let p = result.pixmap.copy()
       let paint = skia::Paint::default()
@@ -436,7 +436,7 @@ fn apply_fe_offset(dx : Float, dy : Float, ts : skia::Transform, input : FImage)
 fn apply_fe_blend(mode : skia::BlendMode, cs : ColorInterp, region : skia::IntRect, i1 : FImage, i2 : FImage) -> FImage {
   let i1 = i1.into_cs(cs)
   let i2 = i2.into_cs(cs)
-  let p = mbt_compat::opt_unwrap(skia::Pixmap::new(region.width, region.height))
+  let p = collections::opt_unwrap(skia::Pixmap::new(region.width, region.height))
   p.draw_pixmap(0, 0, i2.pixmap, skia::PixmapPaint::default(), skia::Transform::identity(), None)
   let paint = skia::PixmapPaint::default()
   paint.blend_mode = mode
@@ -473,13 +473,13 @@ fn apply_fe_composite(op : CompositeOp, cs : ColorInterp, region : skia::IntRect
 
 ///|
 fn apply_fe_tile(input : FImage, region : skia::IntRect) -> Option[FImage] {
-  let sub = mbt_compat::opt_unwrap(input.region.translate(-region.x, -region.y))
+  let sub = collections::opt_unwrap(input.region.translate(-region.x, -region.y))
   guard skia::IntRect::from_xywh(sub.x, sub.y, sub.width, sub.height) is Some(rect) else { return Option::None }
   guard input.pixmap.clone_rect(rect) is Some(tile) else { return Option::None }
   let paint = skia::Paint::default()
   paint.shader = skia::Pattern::new(tile, .Repeat, .Bicubic, 1.0, skia::Transform::from_translate(fi(sub.x), fi(sub.y)))
   guard skia::Pixmap::new(region.width, region.height) is Some(p) else { return Option::None }
-  let r = mbt_compat::opt_unwrap(skia::Rect::from_xywh(0.0, 0.0, fi(region.width), fi(region.height)))
+  let r = collections::opt_unwrap(skia::Rect::from_xywh(0.0, 0.0, fi(region.width), fi(region.height)))
   p.fill_rect(r, paint, skia::Transform::identity(), Option::None)
   Some(FImage::from_pixmap(p, .SRGB))
 }

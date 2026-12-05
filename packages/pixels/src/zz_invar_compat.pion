@@ -1,3 +1,5 @@
+import "collections"
+
 // Thin Invar Layer-2 compatibility helpers (do NOT edit m2p-generated files).
 
 pub fn bytes_to_fixed(b : Bytes) -> FixedArray[Byte] {
@@ -85,7 +87,7 @@ pub fn png_with_phys(png : Bytes, ppm_x : Int, ppm_y : Int) -> Bytes {
   if at != n {
     return png
   }
-  mbt_compat::bytes_from_array(out)
+  collections::bytes_from_array(out)
 }
 
 /// Insert or replace the PNG `pHYs` chunk from a dots-per-inch value (e.g. 144.0 for macOS 2x Retina).

@@ -1,5 +1,6 @@
 // Invar-specific motion overlays and controllers (`Handoff::reset`, `HeroFlight`, `Snap`, `Spec::pos_at`).
 
+import "signals"
 import "dmath"
 import "flex"
 import "ui"
@@ -726,7 +727,7 @@ pub fn hold_drive(
     done: false,
   }
   let key_down = signals::signal(false)
-  let held_code : mbt_compat::Ref[Int] = mbt_compat::ref_new(0)
+  let held_code : signals::Ref[Int] = signals::ref_new(0)
   if v.alive() {
     if !key_codes.is_empty() {
       // Use on_focused_key_first so Space/Enter drives hold-to-confirm instead of triggering focusable's instant on_press.

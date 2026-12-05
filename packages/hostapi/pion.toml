@@ -4,10 +4,11 @@ version = "0.1.0"
 
 license = "MIT"
 [dependencies]
+collections = { path = "../collections" }
+utf16 = { path = "../utf16" }
 halt = { path = "../halt" }
 codec = { path = "../codec" }
 signals = { path = "../signals" }
-mbt_compat = { path = "../mbt_compat" }
 
 [link.macos]
 c_sources = ["native/wake_bridge.c"]

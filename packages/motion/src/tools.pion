@@ -1,4 +1,3 @@
-import "mbt_compat"
 import "signals"
 import "ui"
 import "view"
@@ -46,8 +45,8 @@ pub fn flash_way(v : view::View, trigger : () -> Int, in_ms? : Double, hold_ms? 
 
   let started_at : signals::Signal[Option[Double]] = signals::signal(Option::None)
   let ended : signals::Signal[Int] = signals::signal(0)
-  let last = mbt_compat::ref_new(signals::untracked(trigger))
-  let due : mbt_compat::Ref[Option[() -> Unit]] = mbt_compat::ref_new(Option::None)
+  let last = signals::ref_new(signals::untracked(trigger))
+  let due : signals::Ref[Option[() -> Unit]] = signals::ref_new(Option::None)
   let total = dmax(0.0, in_ms) + dmax(0.0, hold_ms) + dmax(0.0, out_ms)
   let stop_due = fn() {
     match due.v {
@@ -66,7 +65,7 @@ pub fn flash_way(v : view::View, trigger : () -> Int, in_ms? : Double, hold_ms? 
       let start = v.cause_at()
       started_at.set(Some(start), loc=loc)
       if total > 0.0 && v.alive() {
-        let unkeep : mbt_compat::Ref[Option[() -> Unit]] = mbt_compat::ref_new(Option::None)
+        let unkeep : signals::Ref[Option[() -> Unit]] = signals::ref_new(Option::None)
         let drop_unkeep = fn() {
           match unkeep.v {
             Some(f) => {
@@ -188,7 +187,7 @@ pub fn indicator_rect(v : view::View, target : () -> Option[(Double, Double, Dou
   let wy = NodeWay::new(0.0)
   let ww = NodeWay::new(0.0)
   let wh = NodeWay::new(0.0)
-  let placed = mbt_compat::ref_new(false)
+  let placed = signals::ref_new(false)
   let visible = signals::signal(false)
   match signals::untracked(target) {
     Some((x, y, w, h)) => {
@@ -254,7 +253,7 @@ pub fn hover_fade_keyed(v : view::View, key : () -> String, active : () -> Bool,
 
   let init = if signals::untracked(active) { 1.0 } else { 0.0 }
   let way = NodeWay::new(init)
-  let key_was = mbt_compat::ref_new(signals::untracked(key))
+  let key_was = signals::ref_new(signals::untracked(key))
   v.reacts(fn() { (key(), active()) }, at_start=false, fn(now) {
     let (k, on) = now
     if k != key_was.v || view::answering_now() {
@@ -311,8 +310,8 @@ pub fn flash_way_keyed(v : view::View, key : () -> String, target : () -> (Strin
   let hold = match hold { Some(v) => v, None => fn() { false } }
 
   let way = Way::new(0.0)
-  let due : mbt_compat::Ref[() -> Unit] = mbt_compat::ref_new(fn() { })
-  let key_was = mbt_compat::ref_new(signals::untracked(key))
+  let due : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
+  let key_was = signals::ref_new(signals::untracked(key))
   v.reacts(fn() { (target(), key()) }, fn(g) {
     let (__mbt_tup_7, now) = g; let (k, at) = __mbt_tup_7
     if now != key_was.v {

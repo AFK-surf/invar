@@ -363,11 +363,11 @@ struct ShapeBandsKey {
 }
 impl mbt_compat::MbtHash for ShapeBandsKey {
   fn hash_combine(self : ShapeBandsKey, hasher : mbt_compat::MbtHasher) -> Unit {
-    for __he0 in self.outlines { { let __ht1 = __he0; for __he2 in __ht1.0 { __he2.hash_combine(hasher) }; __ht1.1.hash_combine(hasher); } }
-    self.fill.hash_combine(hasher)
-    self.hw.hash_combine(hasher)
-    self.even_odd.hash_combine(hasher)
-    self.split.hash_combine(hasher)
+    for __he0 in self.outlines { { let __ht1 = __he0; for __he2 in __ht1.0 { hasher.combine_double(__he2) }; hasher.combine_bool(__ht1.1); } }
+    hasher.combine_bool(self.fill)
+    hasher.combine_double(self.hw)
+    hasher.combine_bool(self.even_odd)
+    hasher.combine_bool(self.split)
   }
 }
 

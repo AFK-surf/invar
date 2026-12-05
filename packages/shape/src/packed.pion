@@ -1,4 +1,6 @@
-import "mbt_compat"
+import "collections"
+import "utf16"
+
 
 // Tables written as text rather than array literals: a literal is set element by element in the program's start-up
 // code (moonbit_init, one function compiled whole on every build), text is data read once. Each number zigzagged
@@ -11,7 +13,7 @@ pub fn packed_int64s(s : String) -> FixedArray[Int64] {
   let out : Array[Int64] = []
   let mut acc = 0UL
   let mut shift = 0
-  { let __mbt_s_11 = s; let __mbt_sn_11 = __mbt_s_11.length(); let mut __mbt_sp_11 = 0; while __mbt_sp_11 < __mbt_sn_11 { let (__mbt_ch_11, __mbt_spn_11) = mbt_compat::str_cursor_step(__mbt_s_11, __mbt_sp_11); __mbt_sp_11 = __mbt_spn_11; let c = __mbt_ch_11;
+  { let __mbt_s_11 = s; let __mbt_sn_11 = __mbt_s_11.length(); let mut __mbt_sp_11 = 0; while __mbt_sp_11 < __mbt_sn_11 { let (__mbt_ch_11, __mbt_spn_11) = utf16::cursor_step(__mbt_s_11, __mbt_sp_11); __mbt_sp_11 = __mbt_spn_11; let c = __mbt_ch_11;
     let d = c.to_int() - 48
     if d < 0 || d > 63 {
       continue
@@ -31,5 +33,5 @@ pub fn packed_int64s(s : String) -> FixedArray[Int64] {
 /// The numbers of a table written as text.
 pub fn packed_ints(s : String) -> FixedArray[Int] {
   let wide = packed_int64s(s)
-  mbt_compat::fixed_array_makei(wide.length(), fn(i) { wide[i].to_int() })
+  collections::fixed_array_makei(wide.length(), fn(i) { wide[i].to_int() })
 }

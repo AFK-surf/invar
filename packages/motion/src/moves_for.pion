@@ -1,4 +1,4 @@
-import "mbt_compat"
+import "collections"
 import "signals"
 import "ui"
 import "view"
@@ -88,7 +88,7 @@ pub fn moves_for[T : Eq](owner : view::View, by : () -> T, spec? : Spec, spec_of
   owner.laid_before_moves()
   // (done first with what `by` is as it is made, none of it said yet, nothing drawn: nothing goes; each change after it
   // with what it changed from, its own)
-  let from : mbt_compat::Ref[Option[T]] = mbt_compat::ref_new(Option::None)
+  let from : signals::Ref[Option[T]] = signals::ref_new(Option::None)
   owner.reacts(by, fn(now) {
     let (way, carries) = match from.v {
       Some(was) =>
@@ -128,7 +128,7 @@ pub fn Moves::reshapes(self : Moves, v : view::View, carry? : () -> Bool, foot? 
     v: v,
     carry: carry,
     foot: foot,
-    ways: mbt_compat::arr_makei(4, fn(_) { NodeWay::new(0.0) }),
+    ways: collections::arr_makei(4, fn(_) { NodeWay::new(0.0) }),
     to: (0.0, 0.0, 0.0, 0.0),
     round: NodeWay::new(1.0),
     from_r: (0.0, 0.0, 0.0, 0.0),
@@ -142,8 +142,8 @@ pub fn Moves::reshapes(self : Moves, v : view::View, carry? : () -> Bool, foot? 
       w.stop()
     }
     s.round.stop()
-    match mbt_compat::arr_search_by(self.shapes, fn(o) { physical_equal(o, s) }) {
-      Some(i) => mbt_compat::arr_remove(self.shapes, i) |> ignore
+    match collections::arr_search_by(self.shapes, fn(o) { physical_equal(o, s) }) {
+      Some(i) => collections::arr_remove(self.shapes, i) |> ignore
       None => ()
     }
   })
@@ -151,7 +151,7 @@ pub fn Moves::reshapes(self : Moves, v : view::View, carry? : () -> Bool, foot? 
   v.ground_drawn(.By(fn() { s.drawn() })) |> ignore
   // (what it holds carried with its shape while that goes: said for what judges a step inside it, Tree::on_way_at)
   v.carries_until(fn() {
-    mbt_compat::arr_fold(s.ways, s.round.ends_at(), fn(m, w) { if w.ends_at() > m { w.ends_at() } else { m } })
+    collections::arr_fold(s.ways, s.round.ends_at(), fn(m, w) { if w.ends_at() > m { w.ends_at() } else { m } })
   })
   |> ignore
 }
@@ -192,8 +192,8 @@ pub fn Moves::moves_with(self : Moves, v : view::View, centered? : Bool) -> Unit
   v.owns(fn() {
     p.x.stop()
     p.y.stop()
-    match mbt_compat::arr_search_by(self.parts, fn(o) { physical_equal(o, p) }) {
-      Some(i) => mbt_compat::arr_remove(self.parts, i) |> ignore
+    match collections::arr_search_by(self.parts, fn(o) { physical_equal(o, p) }) {
+      Some(i) => collections::arr_remove(self.parts, i) |> ignore
       None => ()
     }
   })
@@ -218,7 +218,7 @@ pub fn Moves::moves_with(self : Moves, v : view::View, centered? : Bool) -> Unit
 /// the same frame (an old view's reshaped_over). 0 at rest, and while it goes from where it was with what it holds
 /// (`carry`: to another place, not another shape there).
 pub fn Moves::ground_over(self : Moves) -> Double {
-  guard mbt_compat::arr_get(self.shapes, 0) is Some(s) else { return 0.0 }
+  guard collections::arr_get(self.shapes, 0) is Some(s) else { return 0.0 }
   if s.carrying || !s.goes() {
     0.0
   } else {
@@ -262,8 +262,8 @@ fn Shape::drawn(self : Shape) -> view::GroundShape {
 /// Whether its ground is on its way (its edges or its corners), followed: told as it sets off and at each way's end.
 fn Shape::goes(self : Shape) -> Bool {
   // (each read: what reads it told at whichever ends last)
-  let edges = mbt_compat::arr_map(self.ways, fn(w) { w.goes(self.v) })
-  self.round.goes(self.v) || mbt_compat::arr_iter(edges).any(fn(g) { g })
+  let edges = collections::arr_map(self.ways, fn(w) { w.goes(self.v) })
+  self.round.goes(self.v) || collections::arr_iter(edges).any(fn(g) { g })
 }
 
 ///|
@@ -367,14 +367,14 @@ fn Moves::set_off(self : Moves, spec : Spec, carries : Bool) -> Unit {
     }
     _ => ()
   }
-  let shapes = mbt_compat::arr_filter(self.shapes, fn(s) {
+  let shapes = collections::arr_filter(self.shapes, fn(s) {
     s.v.alive() && !s.v.leaving_now() && s.v.was_placed()
   })
-  let parts = mbt_compat::arr_filter(self.parts, fn(p) { p.v.alive() && !p.v.leaving_now() })
+  let parts = collections::arr_filter(self.parts, fn(p) { p.v.alive() && !p.v.leaving_now() })
   // (where each stood in the window as the change came, and where the change lays it out, as of this moment: laid out
   // once for all of them)
-  let shapes_at = mbt_compat::arr_map(shapes, fn(s) { (s.v.placed_window_now(), s.v.laid_window_now()) })
-  let parts_at = mbt_compat::arr_map(parts, fn(p) {
+  let shapes_at = collections::arr_map(shapes, fn(s) { (s.v.placed_window_now(), s.v.laid_window_now()) })
+  let parts_at = collections::arr_map(parts, fn(p) {
     if p.v.was_placed() {
       Some((p.v.placed_window_now(), p.v.laid_window_now()))
     } else {
@@ -384,7 +384,7 @@ fn Moves::set_off(self : Moves, spec : Spec, carries : Bool) -> Unit {
   let mut most = 0.0
   // shapes first: what moved a foot for nothing it changes for, which the parts take at once (reshape's `foot`)
   let mut foot = 0.0
-  let was_carrying = mbt_compat::arr_map(self.shapes, fn(s) { (s, s.carrying) })
+  let was_carrying = collections::arr_map(self.shapes, fn(s) { (s, s.carrying) })
   let set : Array[(Shape, (Double, Double, Double, Double), (Double, Double, Double, Double))] = []
   for i, s in shapes {
     let (placed, laid) = shapes_at[i]

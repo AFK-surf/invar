@@ -1,4 +1,4 @@
-import "mbt_compat"
+import "utf16"
 import "signals"
 import "view"
 
@@ -32,7 +32,7 @@ pub struct InlineEdit {
   priv commit_on_outside_press_ : Bool
   priv editing_ : signals::Signal[Bool]
   priv draft_ : signals::Signal[String]
-  priv trigger_ : mbt_compat::Ref[Option[view::View]]
+  priv trigger_ : signals::Ref[Option[view::View]]
 }
 
 ///|
@@ -60,7 +60,7 @@ pub fn InlineEdit::new(value : () -> String, on_commit : (String) -> Unit, on_ca
     commit_on_outside_press_: commit_on_outside_press,
     editing_: signals::signal(start_editing),
     draft_: signals::signal(if start_editing { signals::untracked(value) } else { "" }),
-    trigger_: mbt_compat::ref_new(Option::None),
+    trigger_: signals::ref_new(Option::None),
   }
 }
 
@@ -105,7 +105,7 @@ fn InlineEdit::finish_commit(self : InlineEdit, refocus : Bool) -> Unit {
     return
   }
   let raw = self.draft_.untracked()
-  let text = if self.trim_ { mbt_compat::str_trim(raw, chars=" \t\n\r") } else { raw }
+  let text = if self.trim_ { utf16::trim(raw, chars=" \t\n\r") } else { raw }
   if (self.cancel_if_empty_ && text == "") ||
   (self.cancel_if_unchanged_ && text == signals::untracked(self.value_)) {
     self.finish_cancel(refocus)
@@ -216,8 +216,8 @@ pub fn InlineEdit::editor(self : InlineEdit, v : view::View) -> Unit {
     }
   })
   |> ignore
-  let seen_focus = mbt_compat::ref_new(false)
-  let waiting_input = mbt_compat::ref_new(false)
+  let seen_focus = signals::ref_new(false)
+  let waiting_input = signals::ref_new(false)
   v.reacts(fn() { self.editing_.get() }, fn(ed) {
     if ed {
       seen_focus.v = false
@@ -262,7 +262,7 @@ pub fn InlineEdit::editor(self : InlineEdit, v : view::View) -> Unit {
       }
     })
   }
-  let was_focused = mbt_compat::ref_new(false)
+  let was_focused = signals::ref_new(false)
   v.reacts(fn() { v.focused() }, fn(now) {
     let prev = was_focused.v
     was_focused.v = now

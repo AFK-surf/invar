@@ -1,0 +1,47 @@
+fn assert_pd_ok(s : String, want_bits : Int64, label : String) -> Unit {
+  match parse_double_result(s) {
+    Ok(v) => {
+      if v.to_bits() != want_bits {
+        panic("parse_double_test: " + label + " bits mismatch")
+      }
+    }
+    Err(e) => panic("parse_double_test: " + label + " unexpected err: " + e)
+  }
+}
+
+fn assert_pd_err(s : String, label : String) -> Unit {
+  if !(parse_double_result(s) is Err(_)) {
+    panic("parse_double_test: " + label + " expected Err")
+  }
+}
+
+test "parse_double_result: 0-ULP IEEE-754 exact boundaries, specials, underscores, errors" {
+  assert_pd_ok("-3.25e2", (-325.0).to_bits(), "-3.25e2")
+  assert_pd_ok("-0.0", 0x8000000000000000UL.reinterpret_as_int64(), "-0.0")
+  assert_pd_ok("1.7976931348623157e308", 0x7fefffffffffffffL, "max_value")
+  assert_pd_ok("2.2250738585072014e-308", 0x0010000000000000L, "min_normal")
+  assert_pd_ok("2.4703282292062328e-324", 1L, "above subnormal midpoint")
+  assert_pd_ok("2.4703282292062327e-324", 0L, "below subnormal midpoint")
+  assert_pd_ok("1_000.5", (1000.5).to_bits(), "underscore separator")
+  assert_pd_ok("1e-400", 0L, "underflow +0.0")
+  assert_pd_ok("-1e-400", 0x8000000000000000UL.reinterpret_as_int64(), "underflow -0.0")
+  assert_pd_ok("Inf", 0x7ff0000000000000L, "Inf")
+  assert_pd_ok("-Infinity", 0xfff0000000000000UL.reinterpret_as_int64(), "-Infinity")
+  match parse_double_result("NaN") {
+    Ok(v) => {
+      if v == v {
+        panic("parse_double_test: NaN should not equal itself")
+      }
+    }
+    Err(e) => panic("parse_double_test: NaN err: " + e)
+  }
+  assert_pd_err("", "empty")
+  assert_pd_err(" 1.5 ", "whitespace")
+  assert_pd_err("1e309", "overflow 1e309")
+  assert_pd_err("1.7976931348623159e308", "just above max_value")
+  assert_pd_err("_1.0", "leading underscore")
+  assert_pd_err("1_.0", "underscore before dot")
+  assert_pd_err("1._0", "underscore after dot")
+  assert_pd_err("1__0.0", "double underscore")
+  assert_pd_err("nope", "invalid")
+}

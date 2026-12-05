@@ -1,4 +1,5 @@
-import "mbt_compat"
+import "collections"
+import "utf16"
 
 // Which of a line's words take the narrow forms of what a Chinese, Japanese or Korean face draws a whole em wide by
 // default: the characters of East Asian Ambiguous width (UAX #11: ‘ ’ “ ” … · — × ° § and the like), full width
@@ -20,7 +21,7 @@ enum WidthClass {
 
 ///|
 fn width_class_of(s : String, i : Int) -> WidthClass {
-  let c = mbt_compat::utf16_code_unit_at(s, i).to_int()
+  let c = utf16::code_unit_at(s, i).to_int()
   if is_hard_break(c) {
     return .Hard
   }
@@ -69,7 +70,7 @@ fn is_hard_break(c : Int) -> Bool {
 /// middle dots, the ellipsis) and a CJK face a whole em. Not every mark of ambiguous width: a star, an arrow, a dash
 /// may be a whole em in the system's faces too (a Mac's ★).
 pub fn width_mark(s : String, i : Int) -> Bool {
-  match mbt_compat::utf16_code_unit_at(s, i).to_int() {
+  match utf16::code_unit_at(s, i).to_int() {
     0x2018 | 0x2019 | 0x201C | 0x201D | 0xB7 | 0x2027 | 0x2022 | 0x2026 => true
     _ => false
   }
@@ -78,7 +79,7 @@ pub fn width_mark(s : String, i : Int) -> Bool {
 ///|
 /// Whether the code unit before `k` is an ASCII digit.
 fn after_digit(s : String, k : Int) -> Bool {
-  k > 0 && mbt_compat::utf16_code_unit_at(s, k - 1).to_int() >= 0x30 && mbt_compat::utf16_code_unit_at(s, k - 1).to_int() <= 0x39
+  k > 0 && utf16::code_unit_at(s, k - 1).to_int() >= 0x30 && utf16::code_unit_at(s, k - 1).to_int() <= 0x39
 }
 
 ///|
@@ -90,10 +91,10 @@ fn after_digit(s : String, k : Int) -> Bool {
 /// "他说‘I don’t know’。") closes no quote, a prime or double prime after a digit where no quote is open ("身高5’10”左右") is
 /// narrow, and a hard line break bounds both: no mark takes its width from the line before or after it.
 pub fn width_runs(s : String) -> Array[(Int, Int, Bool)] {
-  let n = mbt_compat::utf16_len(s)
+  let n = utf16::len(s)
   let mut ascii = true
   for i in 0..<n {
-    if mbt_compat::utf16_code_unit_at(s, i).to_int() >= 0x80 {
+    if utf16::code_unit_at(s, i).to_int() >= 0x80 {
       ascii = false
       break
     }
@@ -101,7 +102,7 @@ pub fn width_runs(s : String) -> Array[(Int, Int, Bool)] {
   if ascii {
     return [(0, n, false)]
   }
-  let cls = mbt_compat::fixed_array_makei(n, fn(i) { width_class_of(s, i) })
+  let cls = collections::fixed_array_makei(n, fn(i) { width_class_of(s, i) })
   let narrow = FixedArray::make(n, false)
   let mut any_cjk = false
   let mut i = 0
@@ -141,7 +142,7 @@ pub fn width_runs(s : String) -> Array[(Int, Int, Bool)] {
   let open_double : Array[Bool] = []
   let open_single : Array[Bool] = []
   for k in 0..<n {
-    let c = mbt_compat::utf16_code_unit_at(s, k).to_int()
+    let c = utf16::code_unit_at(s, k).to_int()
     match c {
       0x201C => open_double.push(narrow[k])
       0x2018 => open_single.push(narrow[k])
@@ -174,7 +175,7 @@ pub fn width_runs(s : String) -> Array[(Int, Int, Bool)] {
   // whether a mark not ASCII (one a face may draw a whole em wide) is narrow
   let mut needs = false
   for k in 0..<n {
-    if narrow[k] && cls[k] == Neutral && mbt_compat::utf16_code_unit_at(s, k).to_int() >= 0x80 {
+    if narrow[k] && cls[k] == Neutral && utf16::code_unit_at(s, k).to_int() >= 0x80 {
       needs = true
       break
     }

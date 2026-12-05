@@ -1,4 +1,3 @@
-import "mbt_compat"
 import "signals"
 import "view"
 
@@ -30,9 +29,9 @@ pub struct Popover {
   priv set : (Bool) -> Unit
   priv esc : Bool
   priv outside : Bool
-  priv opener : mbt_compat::Ref[Option[view::View]]
+  priv opener : signals::Ref[Option[view::View]]
   // pending layer scope binders registered before trigger mounts
-  priv layers : mbt_compat::Ref[Array[(view::View) -> Unit]]
+  priv layers : signals::Ref[Array[(view::View) -> Unit]]
 }
 
 ///|
@@ -42,7 +41,7 @@ pub fn Popover::new(open : () -> Bool, set_open : (Bool) -> Unit, close_on_escap
   let close_on_escape = close_on_escape.unwrap_or(true)
   let close_on_outside = close_on_outside.unwrap_or(true)
 
-  Popover::{ now: open, set: set_open, esc: close_on_escape, outside: close_on_outside, opener: mbt_compat::ref_new(Option::None), layers: mbt_compat::ref_new([]) }
+  Popover::{ now: open, set: set_open, esc: close_on_escape, outside: close_on_outside, opener: signals::ref_new(Option::None), layers: signals::ref_new([]) }
 }
 
 ///|
@@ -151,11 +150,11 @@ pub struct HoverCard {
   priv held_ : () -> Bool
   priv close_on_outside : Bool
   priv keeps_ : () -> Array[view::View]
-  priv waiting : mbt_compat::Ref[() -> Unit]
+  priv waiting : signals::Ref[() -> Unit]
   priv opener : signals::Signal[Option[view::View]]
   priv shown : signals::Signal[Option[view::View]]
-  priv by_hand : mbt_compat::Ref[Bool]
-  priv yields_to : mbt_compat::Ref[Option[view::View]]
+  priv by_hand : signals::Ref[Bool]
+  priv yields_to : signals::Ref[Option[view::View]]
 }
 
 ///|
@@ -188,12 +187,12 @@ pub fn HoverCard::new(open : () -> Bool, set_open : (Bool) -> Unit, open_delay_m
     held_: held,
     close_on_outside: close_on_outside,
     keeps_: keeps,
-    waiting: mbt_compat::ref_new(fn() { }),
+    waiting: signals::ref_new(fn() { }),
     // (nodes, kept by their ids: a node is no value to compare)
     opener: signals::signal_by(Option::None, same=same_node),
     shown: signals::signal_by(Option::None, same=same_node),
-    by_hand: mbt_compat::ref_new(false),
-    yields_to: mbt_compat::ref_new(Option::None),
+    by_hand: signals::ref_new(false),
+    yields_to: signals::ref_new(Option::None),
   }
 }
 

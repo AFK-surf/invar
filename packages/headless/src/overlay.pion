@@ -1,4 +1,4 @@
-import "mbt_compat"
+import "collections"
 import "signals"
 import "view"
 
@@ -84,7 +84,7 @@ fn overlay_stack(tree : view::Tree) -> OverlayStack {
 fn OverlayStack::drop(self : OverlayStack, id : view::NodeId) -> Unit {
   for i, e in self.entries {
     if e.id == id {
-      mbt_compat::arr_remove(self.entries, i) |> ignore
+      collections::arr_remove(self.entries, i) |> ignore
       break
     }
   }
@@ -93,7 +93,7 @@ fn OverlayStack::drop(self : OverlayStack, id : view::NodeId) -> Unit {
     self.entries = []
     for i, s in overlay_stacks.v {
       if physical_equal(s, self) {
-        mbt_compat::arr_remove(overlay_stacks.v, i) |> ignore
+        collections::arr_remove(overlay_stacks.v, i) |> ignore
         break
       }
     }
@@ -110,7 +110,7 @@ fn OverlayStack::bring_to_top(self : OverlayStack, id : view::NodeId) -> Unit {
   for i, e in self.entries {
     if e.id == id {
       if i < last {
-        let moved = mbt_compat::arr_remove(self.entries, i)
+        let moved = collections::arr_remove(self.entries, i)
         self.entries.push(moved)
         self.changed.set(self.changed.untracked() + 1)
       }

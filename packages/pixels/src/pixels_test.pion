@@ -1,24 +1,26 @@
-import "mbt_compat"
+import "collections"
+import "utf16"
+
 
 // pixels: a JPEG's bytes as T.81 has them, a picture drawn into a rect, what of it is drawn, its edge's colour.
 
 ///|
 /// The JPEG's entropy-coded data: what is between its scan's header and its end.
 fn scan_data(j : Bytes) -> Array[Byte] {
-  let a = mbt_compat::bytes_to_array(j)
+  let a = collections::bytes_to_array(j)
   let mut at = 0
   while at + 1 < a.length() && !(a[at] == 255.to_byte() && a[at + 1] == 218.to_byte()) {
     at = at + 1
   }
   let len = (a[at + 2].to_int() << 8) | a[at + 3].to_int()
-  mbt_compat::array_slice_clamp(a, at + 2 + len, a.length() - 2)
+  collections::array_slice_clamp(a, at + 2 + len, a.length() - 2)
 }
 
 ///|
 test "a JPEG of an 8 by 8 grey: no change from 0 in any component, its blocks ended at once" {
   let px = FixedArray::make(8 * 8 * 4, 128.to_byte())
   let j = jpeg(8, 8, px)
-  let a = mbt_compat::bytes_to_array(j)
+  let a = collections::bytes_to_array(j)
   // SOI ... EOI
   if !((a[0], a[1]) == (255.to_byte(), 216.to_byte())) { panic("assert_eq failed at pixels_test.mbt:21") }
   if !((a[a.length() - 2], a[a.length() - 1]) == (255.to_byte(), 217.to_byte())) { panic("assert_eq failed at pixels_test.mbt:22") }
@@ -29,7 +31,7 @@ test "a JPEG of an 8 by 8 grey: no change from 0 in any component, its blocks en
 ///|
 test "a JPEG's frame: its size, three components each whole" {
   let px = FixedArray::make(20 * 9 * 4, 255.to_byte())
-  let a = mbt_compat::bytes_to_array(jpeg(20, 9, px, quality=90))
+  let a = collections::bytes_to_array(jpeg(20, 9, px, quality=90))
   let mut at = 0
   while !(a[at] == 255.to_byte() && a[at + 1] == 192.to_byte()) {
     at = at + 1
@@ -42,7 +44,7 @@ test "a JPEG's frame: its size, three components each whole" {
 
 ///|
 test "a JPEG at quality 90: its tables libjpeg's (Annex K's scaled by 20%)" {
-  let a = mbt_compat::bytes_to_array(jpeg(8, 8, FixedArray::make(256, 0.to_byte()), quality=90))
+  let a = collections::bytes_to_array(jpeg(8, 8, FixedArray::make(256, 0.to_byte()), quality=90))
   let mut at = 0
   while !(a[at] == 255.to_byte() && a[at + 1] == 219.to_byte()) {
     at = at + 1
@@ -129,7 +131,7 @@ test "a ThumbHash drawn back as the reference does, and its proportions" {
         mid.push(rgba[(w * 16 + 11) * 4 + i].to_int())
       }
       debug_assert(
-        "\{w}x\{h} [\{mbt_compat::arr_map(first, fn(x) { x.to_string() }).join(", ")}] [\{mbt_compat::arr_map(mid, fn(x) { x.to_string() }).join(", ")}]" == "23x32 [64, 77, 113, 255, 66, 79, 114, 255] [140, 109, 88, 255]",
+        "\{w}x\{h} [\{collections::arr_map(first, fn(x) { x.to_string() }).join(", ")}] [\{collections::arr_map(mid, fn(x) { x.to_string() }).join(", ")}]" == "23x32 [64, 77, 113, 255, 66, 79, 114, 255] [140, 109, 88, 255]",
         "pixels_test decoded pixels mismatch",
       )
       // thumbHashToApproximateAspectRatio: 5 / 7
@@ -152,25 +154,25 @@ fn exif_note(orientation : Int, le : Bool) -> Array[Byte] {
   }
   let u32 = fn(n : Int) -> Array[Byte] {
     if le {
-      mbt_compat::arr_concat(u16(n & 0xFFFF), u16(n >> 16))
+      collections::arr_concat(u16(n & 0xFFFF), u16(n >> 16))
     } else {
-      mbt_compat::arr_concat(u16(n >> 16), u16(n & 0xFFFF))
+      collections::arr_concat(u16(n >> 16), u16(n & 0xFFFF))
     }
   }
   let order : Array[Byte] = if le { [73.to_byte(), 73.to_byte()] } else { [77.to_byte(), 77.to_byte()] }
   // its first directory: an image width, then the orientation (SHORT, one), no next
-  let tiff = mbt_compat::arr_concat(mbt_compat::arr_concat(mbt_compat::arr_concat(mbt_compat::arr_concat(mbt_compat::arr_concat(mbt_compat::arr_concat(mbt_compat::arr_concat(mbt_compat::arr_concat(mbt_compat::arr_concat(mbt_compat::arr_concat(mbt_compat::arr_concat(mbt_compat::arr_concat(mbt_compat::arr_concat(mbt_compat::arr_concat(order, u16(42)), u32(8)), u16(2)), u16(0x0100)), u16(3)), u32(1)), u16(20)), u16(0)), u16(0x0112)), u16(3)), u32(1)), u16(orientation)), u16(0)), u32(0))
+  let tiff = collections::arr_concat(collections::arr_concat(collections::arr_concat(collections::arr_concat(collections::arr_concat(collections::arr_concat(collections::arr_concat(collections::arr_concat(collections::arr_concat(collections::arr_concat(collections::arr_concat(collections::arr_concat(collections::arr_concat(collections::arr_concat(order, u16(42)), u32(8)), u16(2)), u16(0x0100)), u16(3)), u32(1)), u16(20)), u16(0)), u16(0x0112)), u16(3)), u32(1)), u16(orientation)), u16(0)), u32(0))
 
-  let body : Array[Byte] = mbt_compat::arr_concat([69.to_byte(), 120.to_byte(), 105.to_byte(), 102.to_byte(), 0.to_byte(), 0.to_byte()], tiff)
+  let body : Array[Byte] = collections::arr_concat([69.to_byte(), 120.to_byte(), 105.to_byte(), 102.to_byte(), 0.to_byte(), 0.to_byte()], tiff)
   let len = body.length() + 2
-  mbt_compat::arr_concat([255.to_byte(), 225.to_byte(), (len >> 8).to_byte(), (len & 255).to_byte()], body)
+  collections::arr_concat([255.to_byte(), 225.to_byte(), (len >> 8).to_byte(), (len & 255).to_byte()], body)
 }
 
 ///|
 test "a JPEG's size as it is shown: its frame's, turned a quarter where its EXIF says" {
-  let a = mbt_compat::bytes_to_array(jpeg(20, 9, FixedArray::make(20 * 9 * 4, 255.to_byte())))
-  let noted = fn(note : Array[Byte]) { mbt_compat::bytes_from_array(mbt_compat::arr_concat(mbt_compat::arr_concat(mbt_compat::array_slice_clamp(a, 0, 2), note), mbt_compat::array_slice_clamp(a, 2, a.length()))) }
-  if !(image_size(mbt_compat::bytes_from_array(a)) == Some((20, 9))) { panic("assert_eq failed at pixels_test.mbt:166") }
+  let a = collections::bytes_to_array(jpeg(20, 9, FixedArray::make(20 * 9 * 4, 255.to_byte())))
+  let noted = fn(note : Array[Byte]) { collections::bytes_from_array(collections::arr_concat(collections::arr_concat(collections::array_slice_clamp(a, 0, 2), note), collections::array_slice_clamp(a, 2, a.length()))) }
+  if !(image_size(collections::bytes_from_array(a)) == Some((20, 9))) { panic("assert_eq failed at pixels_test.mbt:166") }
   if !(image_size(noted(exif_note(6, true))) == Some((9, 20))) { panic("assert_eq failed at pixels_test.mbt:167") }
   if !(image_size(noted(exif_note(8, false))) == Some((9, 20))) { panic("assert_eq failed at pixels_test.mbt:168") }
   if !(image_size(noted(exif_note(3, true))) == Some((20, 9))) { panic("assert_eq failed at pixels_test.mbt:169") }
@@ -190,8 +192,8 @@ fn isobmff_box(tag : String, body : Array[Byte], full? : Int) -> Array[Byte] {
   let b32 = fn(v : Int) -> Array[Byte] {
     [(v >> 24).to_byte(), ((v >> 16) & 255).to_byte(), ((v >> 8) & 255).to_byte(), (v & 255).to_byte()]
   }
-  let t = mbt_compat::arr_map(mbt_compat::str_scalars(tag), fn(c) { c.to_int().to_byte() })
-  mbt_compat::arr_concat(mbt_compat::arr_concat(mbt_compat::arr_concat(b32(n), t), head), body)
+  let t = collections::arr_map(utf16::scalars(tag), fn(c) { c.to_int().to_byte() })
+  collections::arr_concat(collections::arr_concat(collections::arr_concat(b32(n), t), head), body)
 }
 
 ///|
@@ -202,32 +204,32 @@ fn heic_sample(brand : String, w : Int, h : Int, rot? : Int, thumb? : (Int, Int)
     [(v >> 24).to_byte(), ((v >> 16) & 255).to_byte(), ((v >> 8) & 255).to_byte(), (v & 255).to_byte()]
   }
   let b16 = fn(v : Int) -> Array[Byte] { [((v >> 8) & 255).to_byte(), (v & 255).to_byte()] }
-  let tag = fn(s : String) -> Array[Byte] { mbt_compat::arr_map(mbt_compat::str_scalars(s), fn(c) { c.to_int().to_byte() }) }
-  let ftyp = isobmff_box("ftyp", mbt_compat::arr_concat(mbt_compat::arr_concat(mbt_compat::arr_concat(tag(brand), b32(0)), tag("mif1")), tag(brand)))
+  let tag = fn(s : String) -> Array[Byte] { collections::arr_map(utf16::scalars(s), fn(c) { c.to_int().to_byte() }) }
+  let ftyp = isobmff_box("ftyp", collections::arr_concat(collections::arr_concat(collections::arr_concat(tag(brand), b32(0)), tag("mif1")), tag(brand)))
   let mut props : Array[Byte] = []
   let mut main_idx = 1
   match thumb {
     Some((tw, th)) => {
       // thumbnail property #1 comes before primary image property #2
-      props = mbt_compat::arr_concat(props, isobmff_box("ispe", mbt_compat::arr_concat(b32(tw), b32(th)), full=0))
+      props = collections::arr_concat(props, isobmff_box("ispe", collections::arr_concat(b32(tw), b32(th)), full=0))
       main_idx = 2
     }
     Option::None => ()
   }
-  props = mbt_compat::arr_concat(props, isobmff_box("ispe", mbt_compat::arr_concat(b32(w), b32(h)), full=0))
+  props = collections::arr_concat(props, isobmff_box("ispe", collections::arr_concat(b32(w), b32(h)), full=0))
   let assoc = if rot >= 0 {
-    props = mbt_compat::arr_concat(props, isobmff_box("irot", [(rot & 3).to_byte()]))
+    props = collections::arr_concat(props, isobmff_box("irot", [(rot & 3).to_byte()]))
     [main_idx.to_byte(), (0x80 | (main_idx + 1)).to_byte()]
   } else {
     [main_idx.to_byte()]
   }
   let ipco = isobmff_box("ipco", props)
   // primary item id = 2 (after thumbnail item 1), ipma v0 flags 0: entry_count=1, item_id=2, assoc_count, indices
-  let ipma = isobmff_box("ipma", mbt_compat::arr_concat(mbt_compat::arr_concat(mbt_compat::arr_concat(b32(1), b16(2)), [assoc.length().to_byte()]), assoc), full=0)
+  let ipma = isobmff_box("ipma", collections::arr_concat(collections::arr_concat(collections::arr_concat(b32(1), b16(2)), [assoc.length().to_byte()]), assoc), full=0)
   let pitm = isobmff_box("pitm", b16(2), full=0)
-  let iprp = isobmff_box("iprp", mbt_compat::arr_concat(ipco, ipma))
-  let meta = isobmff_box("meta", mbt_compat::arr_concat(pitm, iprp), full=0)
-  mbt_compat::bytes_from_array(mbt_compat::arr_concat(ftyp, meta))
+  let iprp = isobmff_box("iprp", collections::arr_concat(ipco, ipma))
+  let meta = isobmff_box("meta", collections::arr_concat(pitm, iprp), full=0)
+  collections::bytes_from_array(collections::arr_concat(ftyp, meta))
 }
 
 ///|
@@ -289,7 +291,7 @@ fn png_ref_before(w : Int, h : Int, rgba : FixedArray[Byte]) -> Bytes {
   let chunk = fn(kind : String, body : Array[Byte]) {
     u32(out, body.length())
     let start = out.length()
-    { let __mbt_s_286 = kind; let __mbt_sn_286 = __mbt_s_286.length(); let mut __mbt_sp_286 = 0; while __mbt_sp_286 < __mbt_sn_286 { let (__mbt_ch_286, __mbt_spn_286) = mbt_compat::str_cursor_step(__mbt_s_286, __mbt_sp_286); __mbt_sp_286 = __mbt_spn_286; let ch = __mbt_ch_286;
+    { let __mbt_s_286 = kind; let __mbt_sn_286 = __mbt_s_286.length(); let mut __mbt_sp_286 = 0; while __mbt_sp_286 < __mbt_sn_286 { let (__mbt_ch_286, __mbt_spn_286) = utf16::cursor_step(__mbt_s_286, __mbt_sp_286); __mbt_sp_286 = __mbt_spn_286; let ch = __mbt_ch_286;
       out.push(ch.to_int().to_byte())
     } }
     out.extend(body)
@@ -345,7 +347,7 @@ fn png_ref_before(w : Int, h : Int, rgba : FixedArray[Byte]) -> Bytes {
   u32(z, ((b << 16) | a).reinterpret_as_int())
   chunk("IDAT", z)
   chunk("IEND", [])
-  mbt_compat::bytes_from_array(out)
+  collections::bytes_from_array(out)
 }
 
 ///|

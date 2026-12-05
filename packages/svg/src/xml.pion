@@ -1,4 +1,6 @@
-import "mbt_compat"
+import "collections"
+import "utf16"
+
 
 // An XML document as roxmltree reads one (roxmltree 0.21: what usvg reads SVG with): elements with their namespaces
 // resolved, attributes normalized, text with its references and the DTD's internal entities expanded (an entity's
@@ -67,7 +69,7 @@ struct XParser {
   s : String
   mut pos : Int
   doc : XDoc
-  entities : mbt_compat::OrderedMap[String, String]
+  entities : collections::OrderedMap[String, String]
   mut parent : Int
   mut after_text : Array[String]
   mut depth : Int
@@ -91,7 +93,7 @@ fn parse_xml(text : String) -> Option[XDoc] {
     s: text,
     pos: 0,
     doc: XDoc::{ nodes: [root] },
-    entities: mbt_compat::ordered_map_new(),
+    entities: collections::ordered_map_new(),
     parent: 0,
     after_text: [],
     depth: 0,
@@ -99,7 +101,7 @@ fn parse_xml(text : String) -> Option[XDoc] {
     ok: true,
   }
   // a BOM
-  if mbt_compat::utf16_len(text) > 0 && mbt_compat::utf16_code_unit_at(text, 0).to_int() == 0xFEFF {
+  if utf16::len(text) > 0 && utf16::code_unit_at(text, 0).to_int() == 0xFEFF {
     p.pos = 1
   }
   p.content(true)
@@ -107,7 +109,7 @@ fn parse_xml(text : String) -> Option[XDoc] {
   if !p.ok || p.parent != 0 {
     return Option::None
   }
-  if !mbt_compat::arr_iter(p.doc.nodes[0].children).any(fn(c) { p.doc.nodes[c].kind == .XElement }) {
+  if !collections::arr_iter(p.doc.nodes[0].children).any(fn(c) { p.doc.nodes[c].kind == .XElement }) {
     return Option::None
   }
   Some(p.doc)
@@ -120,13 +122,13 @@ fn XParser::fail(self : XParser) -> Unit {
 
 ///|
 fn XParser::at_end(self : XParser) -> Bool {
-  self.pos >= mbt_compat::utf16_len(self.s)
+  self.pos >= utf16::len(self.s)
 }
 
 ///|
 fn XParser::cur(self : XParser) -> Int {
-  if self.pos < mbt_compat::utf16_len(self.s) {
-    mbt_compat::utf16_code_unit_at(self.s, self.pos).to_int()
+  if self.pos < utf16::len(self.s) {
+    utf16::code_unit_at(self.s, self.pos).to_int()
   } else {
     -1
   }
@@ -134,11 +136,11 @@ fn XParser::cur(self : XParser) -> Int {
 
 ///|
 fn XParser::starts(self : XParser, t : String) -> Bool {
-  if self.pos + mbt_compat::utf16_len(t) > mbt_compat::utf16_len(self.s) {
+  if self.pos + utf16::len(t) > utf16::len(self.s) {
     return false
   }
-  for i in 0..<mbt_compat::utf16_len(t) {
-    if mbt_compat::utf16_code_unit_at(self.s, self.pos + i).to_int() != mbt_compat::utf16_code_unit_at(t, i).to_int() {
+  for i in 0..<utf16::len(t) {
+    if utf16::code_unit_at(self.s, self.pos + i).to_int() != utf16::code_unit_at(t, i).to_int() {
       return false
     }
   }
@@ -175,7 +177,7 @@ fn XParser::name(self : XParser) -> String {
   while !self.at_end() && is_name_char(self.cur()) {
     self.pos += 1
   }
-  mbt_compat::str_exact_view(self.s, start=start, end=self.pos)
+  utf16::exact_view(self.s, start=start, end=self.pos)
 }
 
 ///|
@@ -183,8 +185,8 @@ fn XParser::until(self : XParser, t : String) -> Option[String] {
   let start = self.pos
   while !self.at_end() {
     if self.starts(t) {
-      let r = mbt_compat::str_exact_view(self.s, start=start, end=self.pos)
-      self.pos += mbt_compat::utf16_len(t)
+      let r = utf16::exact_view(self.s, start=start, end=self.pos)
+      self.pos += utf16::len(t)
       return Some(r)
     }
     self.pos += 1
@@ -273,7 +275,7 @@ fn XParser::content(self : XParser, top : Bool) -> Unit {
             ns: "",
             name: target,
             attrs: [],
-            text: mbt_compat::str_trim(v, chars=" \t\r\n"),
+            text: utf16::trim(v, chars=" \t\r\n"),
             parent: self.parent,
             children: [],
             scope_: [],
@@ -347,12 +349,12 @@ fn XParser::element(self : XParser) -> Unit {
     if self.at_end() {
       return self.fail()
     }
-    let value = self.normalize_attribute(mbt_compat::str_exact_view(self.s, start=start, end=self.pos))
+    let value = self.normalize_attribute(utf16::exact_view(self.s, start=start, end=self.pos))
     self.pos += 1
     if an == "xmlns" {
       scope_.push(("", value))
     } else if an.starts_with("xmlns:") {
-      scope_.push((mbt_compat::str_exact_view(an, start=6), value))
+      scope_.push((utf16::exact_view(an, start=6), value))
     } else {
       raw.push((an, value))
     }
@@ -369,7 +371,7 @@ fn XParser::element(self : XParser) -> Unit {
   let parent_scope = self.doc.nodes[self.parent].scope_
   let full : Array[(String, String)] = scope_.copy()
   for p in parent_scope {
-    if !mbt_compat::arr_iter(full).any(fn(d) { d.0 == p.0 }) {
+    if !collections::arr_iter(full).any(fn(d) { d.0 == p.0 }) {
       full.push(p)
     }
   }
@@ -397,7 +399,7 @@ fn XParser::element(self : XParser) -> Unit {
         Option::None => return self.fail()
       }
     }
-    if mbt_compat::arr_iter(attrs).any(fn(a) { a.ns == ans && a.name == al }) {
+    if collections::arr_iter(attrs).any(fn(a) { a.ns == ans && a.name == al }) {
       return self.fail()
     }
     attrs.push(XAttr::{ ns: ans, name: al, value: r.1 })
@@ -419,8 +421,8 @@ fn XParser::element(self : XParser) -> Unit {
 
 ///|
 fn split_qname(q : String) -> (String, String) {
-  match mbt_compat::str_find(q, ":") {
-    Some(i) => (mbt_compat::str_exact_view(q, end=i), mbt_compat::str_exact_view(q, start=i + 1))
+  match utf16::find(q, ":") {
+    Some(i) => (utf16::exact_view(q, end=i), utf16::exact_view(q, start=i + 1))
     None => ("", q)
   }
 }
@@ -457,13 +459,13 @@ fn XParser::reference(self : XParser) -> Option[XRef] {
       }
       self.pos += 1
     }
-    let digits = mbt_compat::str_exact_view(self.s, start=start, end=self.pos)
+    let digits = utf16::exact_view(self.s, start=start, end=self.pos)
     if digits == "" || self.cur() != ';'.to_int() {
       return Option::None
     }
     self.pos += 1
     let mut n = 0
-    { let __mbt_s_464 = digits; let __mbt_sn_464 = __mbt_s_464.length(); let mut __mbt_sp_464 = 0; while __mbt_sp_464 < __mbt_sn_464 { let (__mbt_ch_464, __mbt_spn_464) = mbt_compat::str_cursor_step(__mbt_s_464, __mbt_sp_464); __mbt_sp_464 = __mbt_spn_464; let c = __mbt_ch_464;
+    { let __mbt_s_464 = digits; let __mbt_sn_464 = __mbt_s_464.length(); let mut __mbt_sp_464 = 0; while __mbt_sp_464 < __mbt_sn_464 { let (__mbt_ch_464, __mbt_spn_464) = utf16::cursor_step(__mbt_s_464, __mbt_sp_464); __mbt_sp_464 = __mbt_spn_464; let c = __mbt_ch_464;
       let v = c.to_int()
       let d = if v <= '9'.to_int() {
         v - '0'.to_int()
@@ -519,7 +521,7 @@ fn XParser::text(self : XParser) -> Unit {
       match self.reference() {
         Some(.RChar(c)) => buf.write_string(char_string(c))
         Some(.REntity(name)) =>
-        match mbt_compat::ordered_map_get_mapkey(self.entities, name) {
+        match collections::ordered_map_get_mapkey(self.entities, name) {
           Some(value) => {
             flush()
             self.references += 1
@@ -547,7 +549,7 @@ fn XParser::text(self : XParser) -> Unit {
       while !self.at_end() && self.cur() != '<'.to_int() && self.cur() != '&'.to_int() {
         self.pos += 1
       }
-      buf.write_string(mbt_compat::str_exact_view(self.s, start=start, end=self.pos))
+      buf.write_string(utf16::exact_view(self.s, start=start, end=self.pos))
     }
   }
   flush()
@@ -582,7 +584,7 @@ fn XParser::normalize_attr_into(self : XParser, raw : String, out : StringBuilde
       match sub.reference() {
         Some(.RChar(ch)) => out.write_string(char_string(ch))
         Some(.REntity(name)) =>
-        match mbt_compat::ordered_map_get_mapkey(self.entities, name) {
+        match collections::ordered_map_get_mapkey(self.entities, name) {
           Some(v) => {
             self.references += 1
             if self.references > 255 {
@@ -661,9 +663,9 @@ fn XParser::internal_subset(self : XParser) -> Unit {
         while !self.at_end() && self.cur() != q {
           self.pos += 1
         }
-        let value = mbt_compat::str_exact_view(self.s, start=start, end=self.pos)
+        let value = utf16::exact_view(self.s, start=start, end=self.pos)
         self.pos += 1
-        if !parameter && !mbt_compat::ordered_map_contains_mapkey(self.entities, name) {
+        if !parameter && !collections::ordered_map_contains_mapkey(self.entities, name) {
           self.entities.set(name, value)
         }
       }

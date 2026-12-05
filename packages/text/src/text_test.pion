@@ -1,4 +1,4 @@
-import "mbt_compat"
+import "utf16"
 
 fn ints_eq(a : Array[Int], b : Array[Int]) -> Bool {
   if a.length() != b.length() {
@@ -91,7 +91,7 @@ test "bidi_mixed, Bidi levels, mirror, visual_order" {
   }
   debug_assert(mirror(40) == 41 && mirror(41) == 40, "mirror parentheses")
   debug_assert(mirror(65) == 65, "non-mirrored A")
-  let vo = visual_order(mbt_compat::ArrayBuf::from_array([0, 1, 1, 2, 0]).as_view())
+  let vo = visual_order([0, 1, 1, 2, 0])
   debug_assert(ints_eq(vo, [0, 3, 2, 1, 4]), "L2 visual order")
 }
 
@@ -122,7 +122,7 @@ test "malformed UTF-8 parity between UTF-16 and UTF-8 helpers" {
     let g16 = graphemes(s)
     let mapped_g : Array[Int] = []
     for u in g16 {
-      mapped_g.push(mbt_compat::utf16_to_utf8_off(s, u))
+      mapped_g.push(utf16::to_utf8_off(s, u))
     }
     let g8 = graphemes_utf8(s)
     debug_assert(ints_eq(g8, mapped_g), "graphemes_utf8 parity on malformed UTF-8")
@@ -133,7 +133,7 @@ test "malformed UTF-8 parity between UTF-16 and UTF-8 helpers" {
     for idx in 0..<b16.length() {
       let (u, mand) = b16[idx]
       let (off, mand8) = b8[idx]
-      debug_assert(off == mbt_compat::utf16_to_utf8_off(s, u) && mand8 == mand, "break_opportunities_utf8 entry parity")
+      debug_assert(off == utf16::to_utf8_off(s, u) && mand8 == mand, "break_opportunities_utf8 entry parity")
     }
   }
   debug_assert(ints_eq(graphemes_utf8("\xE4ab"), [0, 1, 2, 3]), "truncated lead byte splits 1-byte U+FFFD")

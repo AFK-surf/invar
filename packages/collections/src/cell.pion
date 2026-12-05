@@ -1,0 +1,9 @@
+/// Lightweight shared mutable cell for closures and helper state (zero atomic overhead).
+pub struct Cell[T] {
+  pub mut v : T
+}
+
+/// Construct a new `Cell[T]`.
+pub fn cell[T](v : T) -> Cell[T] {
+  Cell::{ v: v }
+}

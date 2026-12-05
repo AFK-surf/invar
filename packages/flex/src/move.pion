@@ -1,5 +1,5 @@
+import "collections"
 import "dmath"
-import "mbt_compat"
 
 // A Move's way (ui's Ease::Move, motion.mbt: what is seen where it was and where it goes, going there) and how long it
 // takes, said once here, under what lays things out: an item coming or going takes its way in its column at the height
@@ -691,7 +691,7 @@ pub fn come_group_set(g : ComeGroup) -> Unit {
   for m in g.members {
     match m.come_curtain() {
       Some((run, _)) =>
-      if !mbt_compat::arr_iter(curtains).any(fn(o) { physical_equal(o, run) }) {
+      if !collections::arr_iter(curtains).any(fn(o) { physical_equal(o, run) }) {
         curtains.push(run)
       }
       Option::None => plain.push(m)

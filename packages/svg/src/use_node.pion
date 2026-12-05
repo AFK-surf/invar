@@ -1,4 +1,4 @@
-import "mbt_compat"
+import "collections"
 import "skia"
 
 // usvg's `use` and nested `svg`, clip paths and masks.
@@ -12,8 +12,8 @@ fn convert_use(doc : SDoc, node : Int, state : State, cache : Cache, parent : Gr
   if state.parent_clip_path >= 0 && doc.tag(child) == "symbol" {
     return
   }
-  let ufill = mbt_compat::opt_map(resolve_fill(doc, node, true, state, cache), fn(f) { Fill::{ ..f, context: Some(.UseNode) } })
-  let ustroke = mbt_compat::opt_map(resolve_stroke(doc, node, true, state, cache), fn(s) { SStroke::{ ..s, context: Some(.UseNode) } })
+  let ufill = collections::opt_map(resolve_fill(doc, node, true, state, cache), fn(f) { Fill::{ ..f, context: Some(.UseNode) } })
+  let ustroke = collections::opt_map(resolve_stroke(doc, node, true, state, cache), fn(s) { SStroke::{ ..s, context: Some(.UseNode) } })
   let mut use_state = State::{ ..state, context_element: Some((ufill, ustroke)) }
   let mut orig_ts = doc.resolve_transform(node, "transform", state)
   let mut new_ts = skia::Transform::default()
@@ -239,7 +239,7 @@ fn convert_clip_path(doc : SDoc, node : Int, state : State, object_bbox : () -> 
   let units = doc.attr_units(node, "clipPathUnits").unwrap_or(.UserSpaceOnUse)
   let cacheable = units == .UserSpaceOnUse
   if cacheable {
-    match mbt_compat::ordered_map_get_mapkey(cache.clip_paths, doc.element_id(node)) {
+    match collections::ordered_map_get_mapkey(cache.clip_paths, doc.element_id(node)) {
       Some(c) => return Some(c)
       Option::None => ()
     }
@@ -262,7 +262,7 @@ fn convert_clip_path(doc : SDoc, node : Int, state : State, object_bbox : () -> 
     Some(i) => i
     Option::None => return Option::None
   }
-  if !cacheable && mbt_compat::ordered_map_contains_mapkey(cache.clip_paths, id) {
+  if !cacheable && collections::ordered_map_contains_mapkey(cache.clip_paths, id) {
     id = cache.gen_clip_path_id()
   }
   let root = Group::empty()
@@ -304,7 +304,7 @@ fn convert_mask(doc : SDoc, node : Int, state : State, object_bbox : () -> Optio
   let content_units = doc.attr_units(node, "maskContentUnits").unwrap_or(.UserSpaceOnUse)
   let cacheable = units == .UserSpaceOnUse && content_units == .UserSpaceOnUse
   if cacheable {
-    match mbt_compat::ordered_map_get_mapkey(cache.masks, doc.element_id(node)) {
+    match collections::ordered_map_get_mapkey(cache.masks, doc.element_id(node)) {
       Some(m) => return Some(m)
       Option::None => ()
     }
@@ -325,7 +325,7 @@ fn convert_mask(doc : SDoc, node : Int, state : State, object_bbox : () -> Optio
     Some(i) => i
     Option::None => return Option::None
   }
-  if !cacheable && mbt_compat::ordered_map_contains_mapkey(cache.masks, id) {
+  if !cacheable && collections::ordered_map_contains_mapkey(cache.masks, id) {
     id = cache.gen_mask_id()
   }
   if mask_all {

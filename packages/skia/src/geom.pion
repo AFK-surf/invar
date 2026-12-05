@@ -1,4 +1,5 @@
-import "mbt_compat"
+import "collections"
+
 
 // tiny-skia's geometry (path/src/lib.rs Point): points, integer and float rects, sizes.
 
@@ -260,7 +261,7 @@ pub fn IntRect::translate_to(self : IntRect, x : Int, y : Int) -> Option[IntRect
 
 ///|
 pub fn IntRect::to_rect(self : IntRect) -> Rect {
-  mbt_compat::opt_unwrap(Rect::from_ltrb(fi(self.x), fi(self.y), fi(self.x) + fi(self.width), fi(self.y) + fi(self.height)))
+  collections::opt_unwrap(Rect::from_ltrb(fi(self.x), fi(self.y), fi(self.x) + fi(self.width), fi(self.y) + fi(self.height)))
 }
 
 // ── Rect ──────────────────────────────────────────────────────────────
@@ -463,7 +464,7 @@ pub fn Rect::bbox_transform(self : Rect, bbox : NonZeroRect) -> Rect {
   let y = self.y() * bbox.height() + bbox.y()
   let w = self.width() * bbox.width()
   let h = self.height() * bbox.height()
-  mbt_compat::opt_unwrap(Rect::from_xywh(x, y, w, h))
+  collections::opt_unwrap(Rect::from_xywh(x, y, w, h))
 }
 
 ///|
@@ -526,7 +527,7 @@ pub fn NonZeroRect::height(self : NonZeroRect) -> Float {
 
 ///|
 pub fn NonZeroRect::size(self : NonZeroRect) -> Size {
-  mbt_compat::opt_unwrap(Size::from_wh(self.width(), self.height()))
+  collections::opt_unwrap(Size::from_wh(self.width(), self.height()))
 }
 
 ///|
@@ -552,19 +553,19 @@ pub fn NonZeroRect::bbox_transform(self : NonZeroRect, bbox : NonZeroRect) -> No
   let y = self.y() * bbox.height() + bbox.y()
   let w = self.width() * bbox.width()
   let h = self.height() * bbox.height()
-  mbt_compat::opt_unwrap(NonZeroRect::from_xywh(x, y, w, h))
+  collections::opt_unwrap(NonZeroRect::from_xywh(x, y, w, h))
 }
 
 ///|
 pub fn NonZeroRect::to_rect(self : NonZeroRect) -> Rect {
-  mbt_compat::opt_unwrap(Rect::from_xywh(self.x(), self.y(), self.width(), self.height()))
+  collections::opt_unwrap(Rect::from_xywh(self.x(), self.y(), self.width(), self.height()))
 }
 
 ///|
 pub fn NonZeroRect::to_int_rect(self : NonZeroRect) -> IntRect {
   let w = f2u(self.width().ceil())
   let h = f2u(self.height().ceil())
-  mbt_compat::opt_unwrap(IntRect::from_xywh(f2i(self.x().floor()), f2i(self.y().floor()), if w < 1 { 1 } else { w }, if h < 1 {
+  collections::opt_unwrap(IntRect::from_xywh(f2i(self.x().floor()), f2i(self.y().floor()), if w < 1 { 1 } else { w }, if h < 1 {
     1
   } else {
     h
@@ -615,12 +616,12 @@ pub fn IntSize::scale_to_height(self : IntSize, new_height : Int) -> Option[IntS
 
 ///|
 pub fn IntSize::to_size(self : IntSize) -> Size {
-  mbt_compat::opt_unwrap(Size::from_wh(fi(self.width), fi(self.height)))
+  collections::opt_unwrap(Size::from_wh(fi(self.width), fi(self.height)))
 }
 
 ///|
 pub fn IntSize::to_int_rect(self : IntSize, x : Int, y : Int) -> IntRect {
-  mbt_compat::opt_unwrap(IntRect::from_xywh(x, y, self.width, self.height))
+  collections::opt_unwrap(IntRect::from_xywh(x, y, self.width, self.height))
 }
 
 ///|
@@ -628,10 +629,10 @@ fn size_scale(s1 : IntSize, s2 : IntSize, expand : Bool) -> IntSize {
   let rw = f2u((fi(s2.height) * fi(s1.width) / fi(s1.height)).ceil())
   let with_h = if expand { rw <= s2.width } else { rw >= s2.width }
   if !with_h {
-    mbt_compat::opt_unwrap(IntSize::from_wh(rw, s2.height))
+    collections::opt_unwrap(IntSize::from_wh(rw, s2.height))
   } else {
     let h = f2u((fi(s2.width) * fi(s1.height) / fi(s1.width)).ceil())
-    mbt_compat::opt_unwrap(IntSize::from_wh(s2.width, h))
+    collections::opt_unwrap(IntSize::from_wh(s2.width, h))
   }
 }
 

@@ -1,4 +1,6 @@
-import "mbt_compat"
+import "collections"
+import "signals"
+
 
 // Selection model: pure headless state transitions for single and multiple selection with anchor memory (toggle,
 // contiguous range selection skipping disabled items, select all, clear). Nothing here is drawn, laid out or read out.
@@ -7,7 +9,7 @@ import "mbt_compat"
 /// Headless selection state calculator with anchor tracking for range selection.
 pub struct SelectionModel[K] {
   priv multiple : Bool
-  priv anchor_ref : mbt_compat::Ref[Option[K]]
+  priv anchor_ref : signals::Ref[Option[K]]
 }
 
 ///|
@@ -15,7 +17,7 @@ pub struct SelectionModel[K] {
 pub fn SelectionModel::new[K](multiple? : Bool) -> SelectionModel[K] {
   let multiple = multiple.unwrap_or(false)
 
-  SelectionModel::{ multiple: multiple, anchor_ref: mbt_compat::ref_new(Option::None) }
+  SelectionModel::{ multiple: multiple, anchor_ref: signals::ref_new(Option::None) }
 }
 
 ///|
@@ -39,9 +41,9 @@ pub fn SelectionModel::toggle[K : Eq](self : SelectionModel[K], current : Array[
     return [key]
   }
   if current.contains(key) {
-    mbt_compat::arr_filter(current, fn(x) { x != key })
+    collections::arr_filter(current, fn(x) { x != key })
   } else {
-    mbt_compat::arr_concat(current, [key])
+    collections::arr_concat(current, [key])
   }
 }
 
@@ -56,9 +58,9 @@ pub fn SelectionModel::select_range[K : Eq](self : SelectionModel[K], keys : Arr
     self.anchor_ref.v = Some(to)
     return if disabled(to) { current } else { [to] }
   }
-  guard mbt_compat::arr_search(keys, to) is Option::Some(to_idx) else { return current }
+  guard collections::arr_search(keys, to) is Option::Some(to_idx) else { return current }
   let anchor_idx = match self.anchor_ref.v {
-    Some(a) => mbt_compat::arr_search(keys, a)
+    Some(a) => collections::arr_search(keys, a)
     Option::None => Option::None
   }
   match anchor_idx {
@@ -92,7 +94,7 @@ pub fn SelectionModel::select_all[K](self : SelectionModel[K], keys : Array[K], 
   if !self.multiple {
     return []
   }
-  mbt_compat::arr_filter(keys, fn(k) { !disabled(k) })
+  collections::arr_filter(keys, fn(k) { !disabled(k) })
 }
 
 ///|

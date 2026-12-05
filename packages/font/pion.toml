@@ -4,5 +4,5 @@ version = "0.1.0"
 
 license = "MIT"
 [dependencies]
+collections = { path = "../collections" }
 dmath = { path = "../dmath" }
-mbt_compat = { path = "../mbt_compat" }

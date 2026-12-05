@@ -1,15 +1,14 @@
 // Index-based alien-signals 3.2.1 reactive graph (zero RC cycles!).
 
 import "halt"
-import "mbt_compat"
 
-pub let on_untracked_read : mbt_compat::Ref[Option[(ReactiveNode) -> Unit]] = mbt_compat::ref_new(None)
+pub let on_untracked_read : Ref[Option[(ReactiveNode) -> Unit]] = ref_new(None)
 /// Optional diagnostic hook invoked with `loc` whenever `effect` or `effect_cleanup` is created.
-pub let on_effect_in_view : mbt_compat::Ref[Option[(String) -> Unit]] = mbt_compat::ref_new(None)
-pub let effect_in_watch : mbt_compat::Ref[Option[(String) -> Unit]] = mbt_compat::ref_new(None)
-pub let effect_in_computed : mbt_compat::Ref[Option[(String) -> Unit]] = mbt_compat::ref_new(None)
-pub let fanout_limit : mbt_compat::Ref[Int] = mbt_compat::ref_new(0)
-pub let on_fanout : mbt_compat::Ref[Option[(Option[String], Int) -> Unit]] = mbt_compat::ref_new(None)
+pub let on_effect_in_view : Ref[Option[(String) -> Unit]] = ref_new(None)
+pub let effect_in_watch : Ref[Option[(String) -> Unit]] = ref_new(None)
+pub let effect_in_computed : Ref[Option[(String) -> Unit]] = ref_new(None)
+pub let fanout_limit : Ref[Int] = ref_new(0)
+pub let on_fanout : Ref[Option[(Option[String], Int) -> Unit]] = ref_new(None)
 
 pub let flag_none : Int = 0
 pub let flag_mutable : Int = 1

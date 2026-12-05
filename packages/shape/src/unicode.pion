@@ -1,4 +1,5 @@
-import "mbt_compat"
+import "utf16"
+
 
 // harfrust's Unicode properties (unicode/mod.rs, the builtin tables): general category, combining class and
 // HarfBuzz's modified one, mirroring, script, canonical composition and decomposition, emoji, default ignorables.
@@ -405,7 +406,7 @@ pub fn decompose(ab : Int) -> Option[(Int, Int)] {
 pub fn tag(s : String) -> Int {
   let mut v = 0
   for i in 0..<4 {
-    let c = if i < mbt_compat::utf16_len(s) { s.code_unit_at(i).to_int() } else { 0x20 }
+    let c = if i < utf16::len(s) { s.code_unit_at(i).to_int() } else { 0x20 }
     v = (v << 8) | (c & 0xFF)
   }
   v

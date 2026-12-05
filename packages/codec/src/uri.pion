@@ -1,4 +1,4 @@
-import "mbt_compat"
+import "utf16"
 
 // A link's parts escaped and read back as JavaScript's encodeURIComponent and decodeURIComponent have them: each byte
 // of a character's UTF-8 as %XX but for the letters, the digits and -_.!~*'(); and back, exactly (None where
@@ -8,14 +8,14 @@ import "mbt_compat"
 /// As JavaScript's encodeURIComponent.
 pub fn encode_uri_component(s : String) -> String {
   let sb = StringBuilder()
-  let bytes = mbt_compat::utf8_encode(s)
+  let bytes = utf16::encode_utf8(s)
   { let __mbt_b_9 = bytes; let mut __mbt_bi_9 = 0; while __mbt_bi_9 < __mbt_b_9.length() { let __mbt_bk_9 = __mbt_bi_9; __mbt_bi_9 = __mbt_bi_9 + 1; let b = __mbt_b_9[__mbt_bk_9];
     let x = b.to_int()
     let ch = x.unsafe_to_char()
     if (x >= 0x30 && x <= 0x39) ||
     (x >= 0x41 && x <= 0x5A) ||
     (x >= 0x61 && x <= 0x7A) ||
-    mbt_compat::str_contains_char("-_.!~*'()", ch) {
+    utf16::contains_char("-_.!~*'()", ch) {
       sb.write_char(ch)
     } else {
       sb.write_char('%')
@@ -49,11 +49,11 @@ fn hex_value(c : Int) -> Int {
 /// digits, bytes of no UTF-8).
 pub fn decode_uri_component(s : String) -> Option[String] {
   let mut i = 0
-  while i < mbt_compat::utf16_len(s) {
-    if mbt_compat::utf16_code_unit_at(s, i).to_int() == 37 {
-      if i + 2 >= mbt_compat::utf16_len(s) ||
-      hex_value(mbt_compat::utf16_code_unit_at(s, i + 1).to_int()) < 0 ||
-      hex_value(mbt_compat::utf16_code_unit_at(s, i + 2).to_int()) < 0 {
+  while i < utf16::len(s) {
+    if utf16::code_unit_at(s, i).to_int() == 37 {
+      if i + 2 >= utf16::len(s) ||
+      hex_value(utf16::code_unit_at(s, i + 1).to_int()) < 0 ||
+      hex_value(utf16::code_unit_at(s, i + 2).to_int()) < 0 {
         return Option::None
       }
       i = i + 3
@@ -78,7 +78,7 @@ fn unescaped(s : String) -> Option[String] {
     return Option::Some(s)
   }
   // the bytes, the text's own characters as UTF-8
-  let bytes = mbt_compat::utf8_encode(s)
+  let bytes = utf16::encode_utf8(s)
   let raw : Array[Int] = []
   let mut i = 0
   while i < bytes.length() {

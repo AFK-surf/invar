@@ -4,8 +4,8 @@ version = "0.1.0"
 
 license = "MIT"
 [dependencies]
+collections = { path = "../collections" }
 signals = { path = "../signals" }
 codec = { path = "../codec" }
 hostapi = { path = "../hostapi" }
 ui = { path = "../ui" }
-mbt_compat = { path = "../mbt_compat" }

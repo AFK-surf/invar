@@ -1,4 +1,4 @@
-import "mbt_compat"
+import "collections"
 import "ui"
 
 // A press's ripple, as every Compose `clickable` on Android 12 and later draws it: Material 3's ripple() is Android's
@@ -149,18 +149,18 @@ pub fn ripple(c : ui::Ctx, id : Int, corner : Double, ink? : Int64, out_x? : Dou
   let bottom = out_bottom.unwrap_or(out_y)
   // (the box it is called in: what sinks)
   let holder = c.building()
-  if ui::pointing() is .Mouse && mbt_compat::ordered_map_get_mapkey(ripples, id) is Option::None {
+  if ui::pointing() is .Mouse && collections::ordered_map_get_mapkey(ripples, id) is Option::None {
     pointer_press(c, id, holder, corner, ink, out_x, top, bottom)
     return
   }
-  let list = match mbt_compat::ordered_map_get_mapkey(ripples, id) {
+  let list = match collections::ordered_map_get_mapkey(ripples, id) {
     Some(l) => l
     Option::None => []
   }
   let down = c.pressed(id)
   // a finger down on it, or a tap let go before the press showed: a ripple from where it went down (watched: what
   // takes the press is what `id` is drawn for)
-  if c.watch_press(id) && !mbt_compat::arr_iter(list).any(fn(r) { !r.lifted }) {
+  if c.watch_press(id) && !collections::arr_iter(list).any(fn(r) { !r.lifted }) {
     let (px, py, _) = c.pointer()
     // (where it is laid this frame; a list's row, laid as the list is, after its build: where it was laid last)
     let (bx, by) = match c.laid_rect(id) {
@@ -195,16 +195,16 @@ pub fn ripple(c : ui::Ctx, id : Int, corner : Double, ink? : Int64, out_x? : Dou
   }
   // those faded away let go, by their way out's declared end, before what is drawn of the rest (built again at that
   // end: Anim::over)
-  mbt_compat::arr_retain(list, fn(r) { !r.leaving || !r.progress.over(c) })
+  collections::arr_retain(list, fn(r) { !r.leaving || !r.progress.over(c) })
   if list.length() == 0 {
     ripples.remove(id)
   }
   // a finger on it (its ripple not let go): sunk a little, back as it lifts
-  let on = mbt_compat::arr_iter(list).any(fn(r) { !r.lifted })
+  let on = collections::arr_iter(list).any(fn(r) { !r.lifted })
   // (none asked of what no finger has been on: nothing to keep for every box that ripples)
   let sink_key = "\u{2}sink/\{id}"
   // (how far it is sunk read as it is drawn: told as it is built, @motion.told)
-  if c.own_ground(holder) && (on || mbt_compat::ordered_map_contains_mapkey(anims, c.id(sink_key))) {
+  if c.own_ground(holder) && (on || collections::ordered_map_contains_mapkey(anims, c.id(sink_key))) {
     let sunk = told(c, sink_key, if on { 1.0 } else { 0.0 }, spec=sink_spring, loc="ripple.mbt:212:16")
     match c.laid_size(id) {
       Some((bw, bh)) if bw > 0.0 && bh > 0.0 => {
@@ -236,7 +236,7 @@ pub fn ripple(c : ui::Ctx, id : Int, corner : Double, ink? : Int64, out_x? : Dou
         let progress = r.progress
         c.look_by(disc, fn() {
           let p = progress.get(c)
-          let fade = mbt_compat::double_min(sub_progress(0.0, 0.13, p), 1.0 - sub_progress(0.4, 1.0, p))
+          let fade = collections::min_double(sub_progress(0.0, 0.13, p), 1.0 - sub_progress(0.4, 1.0, p))
           let ink_alpha = (ink & 0xFFL).to_double()
           if fade <= 0.0 || p <= 0.0 || ink_alpha <= 0.0 {
             return ui::look(alpha=0.0)
@@ -270,8 +270,8 @@ fn pointer_press(c : ui::Ctx, id : Int, holder : Int, corner : Double, ink : Int
   let down = c.pressed(id)
   // the button down on it, or a click let go before its frame (watched: what takes the press is what `id` is drawn
   // for): its way in from where the one before had got to
-  let now = mbt_compat::ordered_map_get_mapkey(pointer_presses, id)
-  if c.watch_press(id) && (now is Option::None || mbt_compat::opt_map(now, fn(p) { p.lifted }).unwrap_or(true)) {
+  let now = collections::ordered_map_get_mapkey(pointer_presses, id)
+  if c.watch_press(id) && (now is Option::None || collections::opt_map(now, fn(p) { p.lifted }).unwrap_or(true)) {
     // (pressed again on its way out: in again from where that way has it, the same value going on)
     let k = match now {
       Some(p) => p.k
@@ -284,7 +284,7 @@ fn pointer_press(c : ui::Ctx, id : Int, holder : Int, corner : Double, ink : Int
     k.animate(c, 1.0, tween(pointer_enter_ms, ease=.Out))
     pointer_presses.set(id, PointerPress::{ k: k, at: c.moment(), lifted: false, lifted_at: 0.0, leaving: false })
   }
-  guard mbt_compat::ordered_map_get_mapkey(pointer_presses, id) is Some(p) else { return }
+  guard collections::ordered_map_get_mapkey(pointer_presses, id) is Some(p) else { return }
   // let go: out from then, or from its way in's end where that is later (the way in's own end brings the frame that
   // sees it)
   if !down && !p.lifted {

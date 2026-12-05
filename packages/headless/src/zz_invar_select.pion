@@ -5,7 +5,6 @@
 // cross-tree scope guards, and O(1) per-option reactive cells for both active and selected state.
 
 import "headless_core"
-import "mbt_compat"
 import "signals"
 import "view"
 
@@ -78,8 +77,8 @@ pub struct Selector[K] {
   priv scope_rev : signals::Signal[Int]
   priv press_count : signals::Signal[Int]
   priv alive_sig : signals::Signal[Bool]
-  priv ta_buf : mbt_compat::Ref[String]
-  priv ta_at : mbt_compat::Ref[Double]
+  priv ta_buf : signals::Ref[String]
+  priv ta_at : signals::Ref[Double]
   priv ta_window_ms : Double
 }
 
@@ -347,9 +346,9 @@ fn Selector::add_scope_inner[K : Eq](self : Selector[K], v : view::View, lend_co
   } else {
     fn() { () }
   }
-  let cleaned = mbt_compat::ref_new(false)
-  let cancel_self : mbt_compat::Ref[() -> Unit] = mbt_compat::ref_new(fn() { () })
-  let cancel_v : mbt_compat::Ref[() -> Unit] = mbt_compat::ref_new(fn() { () })
+  let cleaned = signals::ref_new(false)
+  let cancel_self : signals::Ref[() -> Unit] = signals::ref_new(fn() { () })
+  let cancel_v : signals::Ref[() -> Unit] = signals::ref_new(fn() { () })
   let cleanup = fn() -> Unit {
     if cleaned.v {
       return
@@ -386,7 +385,7 @@ pub fn Selector::guard_press[K](self : Selector[K], v : view::View) -> Unit {
   if !v.alive() || !physical_equal(v.tree, self.node.tree) {
     return
   }
-  let held = mbt_compat::ref_new(false)
+  let held = signals::ref_new(false)
   v.reacts(
     fn() -> Bool { v.pressed() },
     fn(p : Bool) -> Unit {
@@ -895,8 +894,8 @@ pub fn selector[K : Eq](
       scope_rev: signals::signal(0),
       press_count: signals::signal(0),
       alive_sig: signals::signal(true),
-      ta_buf: mbt_compat::ref_new(""),
-      ta_at: mbt_compat::ref_new(-10000.0),
+      ta_buf: signals::ref_new(""),
+      ta_at: signals::ref_new(-10000.0),
       ta_window_ms: 500.0,
     }
     let _ = v.owns(fn() {
@@ -930,7 +929,7 @@ pub fn selector[K : Eq](
     // Controlled selected_by: keep per-option selected_cell signals synced in O(N) on single-item toggles.
     match selected_by {
       Some(sg) => {
-        let prev_sel : mbt_compat::Ref[Array[K]] = mbt_compat::ref_new(signals::untracked(sg).copy())
+        let prev_sel : signals::Ref[Array[K]] = signals::ref_new(signals::untracked(sg).copy())
         v.reacts_by(
           fn() -> Array[K] { sg().copy() },
           fn(a : Array[K], b : Array[K]) -> Bool { select_key_array_eq(a, b) },
@@ -956,8 +955,8 @@ pub fn selector[K : Eq](
     )
     // Unified blur-close watcher: closes popup when focus leaves selector scope,
     // keeping it alive across pointer-down -> pointer-up on guarded nodes inside scope.
-    let had_focus = mbt_compat::ref_new(false)
-    let was_pressing = mbt_compat::ref_new(false)
+    let had_focus = signals::ref_new(false)
+    let was_pressing = signals::ref_new(false)
     v.reacts(
       fn() -> Int {
         (if sel.focus_in_scope() { 2 } else { 0 }) + (if sel.press_in_scope() { 1 } else { 0 })

@@ -1,5 +1,5 @@
+import "collections"
 import "dmath"
-import "mbt_compat"
 
 // Color glyphs (read-fonts' colr and cpal tables, skrifa's color module): a COLRv1 glyph's paint graph or a COLRv0
 // glyph's layers walked in skrifa's order, each step given to the caller as a ColorOp (what skrifa's ColorPainter is
@@ -206,7 +206,7 @@ fn Face::color_line(self : Face, at : Int, varied : Bool) -> (Array[ColorStop], 
   let ext = u8(b, at)
   let n = u16(b, at + 1)
   let size = if varied { 10 } else { 6 }
-  let stops = mbt_compat::arr_makei(n, fn(i) {
+  let stops = collections::arr_makei(n, fn(i) {
     let s = at + 3 + i * size
     ColorStop::{ offset: f2dot14(b, s), palette_index: u16(b, s + 2), alpha: f2dot14(b, s + 4) }
   })
@@ -338,7 +338,7 @@ fn Face::paint_brush(self : Face, p : Int) -> Option[Option[Brush]] {
         x0 = x0 + dx * first.offset
         y0 = y0 + dy * first.offset
         let scale : Float = 1.0 / range
-        mbt_compat::arr_map(stops, fn(s) { ColorStop::{ ..s, offset: (s.offset - first.offset) * scale } })
+        collections::arr_map(stops, fn(s) { ColorStop::{ ..s, offset: (s.offset - first.offset) * scale } })
       } else {
         stops
       }
@@ -376,7 +376,7 @@ fn Face::paint_brush(self : Face, p : Int) -> Option[Option[Brush]] {
         y0 = y0 + dy * first.offset
         r1 = r0 + dr * last.offset
         r0 = r0 + dr * first.offset
-        mbt_compat::arr_map(stops, fn(s) { ColorStop::{ ..s, offset: (s.offset - first.offset) * scale } })
+        collections::arr_map(stops, fn(s) { ColorStop::{ ..s, offset: (s.offset - first.offset) * scale } })
       } else {
         stops
       }
@@ -405,7 +405,7 @@ fn Face::paint_brush(self : Face, p : Int) -> Option[Option[Brush]] {
         range = 1.0
       }
       let scale : Float = 1.0 / range
-      let mut stops = mbt_compat::arr_map(stops, fn(st) { ColorStop::{ ..st, offset: (st.offset - first.offset) * scale } })
+      let mut stops = collections::arr_map(stops, fn(st) { ColorStop::{ ..st, offset: (st.offset - first.offset) * scale } })
       s = 360.0 - s
       e = 360.0 - e
       if s >= e {
@@ -413,7 +413,7 @@ fn Face::paint_brush(self : Face, p : Int) -> Option[Option[Brush]] {
         s = e
         e = t
         stops.reverse()
-        stops = mbt_compat::arr_map(stops, fn(st) { ColorStop::{ ..st, offset: 1.0 - st.offset } })
+        stops = collections::arr_map(stops, fn(st) { ColorStop::{ ..st, offset: 1.0 - st.offset } })
       }
       if s == e && ext != 0 {
         return Some(Option::None)

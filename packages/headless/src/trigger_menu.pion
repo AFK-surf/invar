@@ -1,4 +1,4 @@
-import "mbt_compat"
+import "utf16"
 import "signals"
 
 // Trigger menu (@, /, # mention and slash-command triggers): pure UTF-16-safe trigger detection, replacement, and a
@@ -38,21 +38,21 @@ fn tm_is_space(cu : Int) -> Bool {
 
 ///|
 fn tm_slice(text : String, start : Int, end : Int) -> String {
-  if start >= end || start < 0 || end > mbt_compat::utf16_len(text) {
+  if start >= end || start < 0 || end > utf16::len(text) {
     ""
   } else {
-    mbt_compat::utf16_slice(text, start, end)
+    utf16::slice(text, start, end)
   }
 }
 
 ///|
 fn tm_matches_at(text : String, pos : Int, trigger : String) -> Bool {
-  let tlen = mbt_compat::utf16_len(trigger)
-  if tlen == 0 || pos < 0 || pos + tlen > mbt_compat::utf16_len(text) {
+  let tlen = utf16::len(trigger)
+  if tlen == 0 || pos < 0 || pos + tlen > utf16::len(text) {
     return false
   }
   for i in 0..<tlen {
-    if mbt_compat::utf16_code_unit_at(text, pos + i) != mbt_compat::utf16_code_unit_at(trigger, i) {
+    if utf16::code_unit_at(text, pos + i) != utf16::code_unit_at(trigger, i) {
       return false
     }
   }
@@ -64,7 +64,7 @@ fn tm_valid_boundary(text : String, pos : Int, start_only : Bool) -> Bool {
   if pos == 0 {
     return true
   }
-  let prev = mbt_compat::utf16_code_unit_at(text, pos - 1).to_int()
+  let prev = utf16::code_unit_at(text, pos - 1).to_int()
   if tm_is_newline(prev) {
     true
   } else if start_only {
@@ -79,7 +79,7 @@ fn tm_valid_boundary(text : String, pos : Int, start_only : Bool) -> Bool {
 /// A trigger must appear at the start of `text`, immediately after a newline, or (when `start_only` is false) after
 /// whitespace. Scanning stops at a newline; spaces in the query are only accepted for rules with `allow_spaces = true`.
 pub fn detect_trigger(text : String, cursor : Int, rules : Array[TriggerRule]) -> Option[TriggerMatch] {
-  let len = mbt_compat::utf16_len(text)
+  let len = utf16::len(text)
   if rules.is_empty() || len == 0 {
     return Option::None
   }
@@ -97,13 +97,13 @@ pub fn detect_trigger(text : String, cursor : Int, rules : Array[TriggerRule]) -
   let mut saw_space = false
   let mut pos = end - 1
   while pos >= 0 {
-    let cu = mbt_compat::utf16_code_unit_at(text, pos).to_int()
+    let cu = utf16::code_unit_at(text, pos).to_int()
     if tm_is_newline(cu) {
       break
     }
     // Check whether any rule starts at `pos` and fits before `end`.
     for rule in rules {
-      let tlen = mbt_compat::utf16_len(rule.trigger)
+      let tlen = utf16::len(rule.trigger)
       if tlen == 0 || pos + tlen > end {
         continue
       }
@@ -118,7 +118,7 @@ pub fn detect_trigger(text : String, cursor : Int, rules : Array[TriggerRule]) -
       let mut ok = true
       if !rule.allow_spaces {
         for j in q_start..<end {
-          let qcu = mbt_compat::utf16_code_unit_at(text, j).to_int()
+          let qcu = utf16::code_unit_at(text, j).to_int()
           if tm_is_space(qcu) || tm_is_newline(qcu) {
             ok = false
             break
@@ -126,7 +126,7 @@ pub fn detect_trigger(text : String, cursor : Int, rules : Array[TriggerRule]) -
         }
       } else {
         for j in q_start..<end {
-          if tm_is_newline(mbt_compat::utf16_code_unit_at(text, j).to_int()) {
+          if tm_is_newline(utf16::code_unit_at(text, j).to_int()) {
             ok = false
             break
           }
@@ -155,13 +155,13 @@ pub fn detect_trigger(text : String, cursor : Int, rules : Array[TriggerRule]) -
 pub fn apply_trigger(text : String, m : TriggerMatch, replacement : String, trailing_space? : Bool) -> (String, Int) {
   let trailing_space = trailing_space.unwrap_or(true)
 
-  let len = mbt_compat::utf16_len(text)
+  let len = utf16::len(text)
   let start = if m.start < 0 { 0 } else if m.start > len { len } else { m.start }
   let end = if m.end < start { start } else if m.end > len { len } else { m.end }
   let before = tm_slice(text, 0, start)
   let after = tm_slice(text, end, len)
   let inserted = if trailing_space { replacement + " " } else { replacement }
-  (before + inserted + after, start + mbt_compat::utf16_len(inserted))
+  (before + inserted + after, start + utf16::len(inserted))
 }
 
 ///|
@@ -171,10 +171,10 @@ pub fn apply_trigger(text : String, m : TriggerMatch, replacement : String, trai
 pub struct TriggerMenu[K] {
   priv rules : Array[TriggerRule]
   priv mut items : Array[K]
-  priv current : mbt_compat::Ref[Option[TriggerMatch]]
+  priv current : signals::Ref[Option[TriggerMatch]]
   priv active_idx : signals::Signal[Int]
-  priv dismissed : mbt_compat::Ref[Option[(Int, String)]]
-  priv last_text : mbt_compat::Ref[String]
+  priv dismissed : signals::Ref[Option[(Int, String)]]
+  priv last_text : signals::Ref[String]
 }
 
 ///|
@@ -183,10 +183,10 @@ pub fn TriggerMenu::new[K](rules : Array[TriggerRule]) -> TriggerMenu[K] {
   TriggerMenu::{
     rules: rules.copy(),
     items: [],
-    current: mbt_compat::ref_new(Option::None),
+    current: signals::ref_new(Option::None),
     active_idx: signals::signal(-1),
-    dismissed: mbt_compat::ref_new(Option::None),
-    last_text: mbt_compat::ref_new(""),
+    dismissed: signals::ref_new(Option::None),
+    last_text: signals::ref_new(""),
   }
 }
 

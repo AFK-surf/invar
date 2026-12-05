@@ -1,4 +1,4 @@
-import "mbt_compat"
+import "collections"
 import "skia"
 
 // usvg's render tree (tree/mod.rs): groups, paths, images and text as resvg draws them, with paint
@@ -218,7 +218,7 @@ fn Group::empty() -> Group {
 ///|
 /// A copy whose children are copies (Group::clone).
 fn Group::deep_copy(self : Group) -> Group {
-  { let __mbt_su_b_21 : Group = self; Group::{ id: __mbt_su_b_21.id, transform: __mbt_su_b_21.transform, abs_transform: __mbt_su_b_21.abs_transform, opacity: __mbt_su_b_21.opacity, blend_mode: __mbt_su_b_21.blend_mode, isolate: __mbt_su_b_21.isolate, clip_path: __mbt_su_b_21.clip_path, is_context_element: __mbt_su_b_21.is_context_element, mask: __mbt_su_b_21.mask, filters: __mbt_su_b_21.filters, children: mbt_compat::arr_map(self.children, fn(n) { n.deep_copy() }), fixed_bbox: __mbt_su_b_21.fixed_bbox, fixed_abs_bbox: __mbt_su_b_21.fixed_abs_bbox } }
+  { let __mbt_su_b_21 : Group = self; Group::{ id: __mbt_su_b_21.id, transform: __mbt_su_b_21.transform, abs_transform: __mbt_su_b_21.abs_transform, opacity: __mbt_su_b_21.opacity, blend_mode: __mbt_su_b_21.blend_mode, isolate: __mbt_su_b_21.isolate, clip_path: __mbt_su_b_21.clip_path, is_context_element: __mbt_su_b_21.is_context_element, mask: __mbt_su_b_21.mask, filters: __mbt_su_b_21.filters, children: collections::arr_map(self.children, fn(n) { n.deep_copy() }), fixed_bbox: __mbt_su_b_21.fixed_bbox, fixed_abs_bbox: __mbt_su_b_21.fixed_abs_bbox } }
 }
 
 ///|
@@ -364,7 +364,7 @@ fn Node::abs_stroke_bounding_box(self : Node) -> Option[skia::Rect] {
 
 ///|
 fn SImage::bounding_box(self : SImage) -> skia::Rect {
-  mbt_compat::opt_unwrap(skia::Rect::from_xywh(0.0, 0.0, self.size.width, self.size.height))
+  collections::opt_unwrap(skia::Rect::from_xywh(0.0, 0.0, self.size.width, self.size.height))
 }
 
 ///|
@@ -600,12 +600,12 @@ fn aligned_pos(align : Align, x : Float, y : Float, w : Float, h : Float) -> (Fl
 
 ///|
 fn size_to_non_zero_rect(s : skia::Size, x : Float, y : Float) -> skia::NonZeroRect {
-  mbt_compat::opt_unwrap(skia::NonZeroRect::from_xywh(x, y, s.width, s.height))
+  collections::opt_unwrap(skia::NonZeroRect::from_xywh(x, y, s.width, s.height))
 }
 
 ///|
 fn size_to_int_size(s : skia::Size) -> skia::IntSize {
   let w = f2u(fround(s.width))
   let h = f2u(fround(s.height))
-  mbt_compat::opt_unwrap(skia::IntSize::from_wh(if w < 1 { 1 } else { w }, if h < 1 { 1 } else { h }))
+  collections::opt_unwrap(skia::IntSize::from_wh(if w < 1 { 1 } else { w }, if h < 1 { 1 } else { h }))
 }

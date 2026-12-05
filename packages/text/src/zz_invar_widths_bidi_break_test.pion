@@ -1,7 +1,7 @@
+import "utf16"
+
 // Regression tests for width_runs (apostrophes, numeric primes, line-break bounds),
 // visual_selection_spans (LTR/RTL/mixed/line-terminators), and emergency_break_at.
-
-import "mbt_compat"
 
 fn runs_eq(a : Array[(Int, Int, Bool)], b : Array[(Int, Int, Bool)]) -> Bool {
   if a.length() != b.length() {
@@ -28,7 +28,7 @@ fn spans_eq(a : Array[(Double, Double)], b : Array[(Double, Double)]) -> Bool {
 }
 
 fn unit_starts_u16(s : String) -> Array[Int] {
-  let n = mbt_compat::utf16_len(s)
+  let n = utf16::len(s)
   let out : Array[Int] = []
   for i in 0..<n {
     out.push(i)

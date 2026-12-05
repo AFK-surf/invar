@@ -1,4 +1,4 @@
-import "mbt_compat"
+import "collections"
 
 // Glyphs that are pictures (read-fonts' svg, sbix, cblc and cbdt tables, skrifa's bitmap strikes): a glyph's SVG
 // document, and its embedded image from the largest strike that has it.
@@ -27,7 +27,7 @@ pub fn Face::svg_document(self : Face, glyph : Int) -> Option[(Bytes, Int, Int)]
       if off + len > b.length() {
         return Option::None
       }
-      return Some((mbt_compat::bytes_slice(b, off, off + len), start, end))
+      return Some((collections::bytes_slice(b, off, off + len), start, end))
     }
   }
   Option::None
@@ -115,7 +115,7 @@ fn Face::sbix_glyph(self : Face, strike : Int, glyph : Int) -> Option[BitmapGlyp
   if strike + end > b.length() {
     return Option::None
   }
-  let png = mbt_compat::bytes_slice(b, d + 8, strike + end)
+  let png = collections::bytes_slice(b, d + 8, strike + end)
   let (lsb, y_min) = match self.glyph_range(glyph) {
     Some((at, len)) if len > 0 && i16(b, at) != 0 => (fi(self.lsb(glyph)), fi(i16(b, at + 4)))
     _ => (0.0, 0.0)
@@ -253,7 +253,7 @@ fn Face::cbdt_glyph(self : Face, cblc : Int, cbdt : Int, size : Int, glyph : Int
     if png_at + 4 + len > b.length() {
       return Option::None
     }
-    let png = mbt_compat::bytes_slice(b, png_at + 4, png_at + 4 + len)
+    let png = collections::bytes_slice(b, png_at + 4, png_at + 4 + len)
     return Some(BitmapGlyph::{
       png: png,
       width: m.1,

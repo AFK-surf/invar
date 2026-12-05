@@ -1,4 +1,5 @@
-import "mbt_compat"
+import "utf16"
+
 
 // A picture made from others, pixel by pixel (an app's icon: a colour, a picture drawn over it as large as fits),
 // worked out here in the same numbers on every host: RGBA, premultiplied, rows from the top. A picture is drawn into
@@ -190,8 +191,8 @@ pub fn edge_colour(w : Int, h : Int, px : FixedArray[Byte]) -> String {
   sb.write_char('#')
   for c in 0..<3 {
     let v = (sum[c] / n)
-    sb.write_char(mbt_compat::utf16_code_unit_at(hex, v >> 4).unsafe_to_char())
-    sb.write_char(mbt_compat::utf16_code_unit_at(hex, v & 15).unsafe_to_char())
+    sb.write_char(utf16::code_unit_at(hex, v >> 4).unsafe_to_char())
+    sb.write_char(utf16::code_unit_at(hex, v & 15).unsafe_to_char())
   }
   sb.to_string()
 }

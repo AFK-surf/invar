@@ -1,5 +1,6 @@
+import "collections"
+import "utf16"
 import "codec"
-import "mbt_compat"
 
 // Text in a legacy encoding decoded by the system's own tables (a reader's novel in GB18030, as a mobile app
 // app reads one: TextModel.kt decodeText, Charset.forName): Android's java.nio Charset, Apple's CFString encodings,
@@ -32,8 +33,8 @@ pub fn decode_text(b : Bytes, truncated? : Bool) -> (String, String) {
   }
   let at = fn(i : Int) -> Int { b[i].to_int() }
   if n >= 3 && at(0) == 0xEF && at(1) == 0xBB && at(2) == 0xBF {
-    let v = mbt_compat::bytes_clamped_view(b, start=3, end=codec::utf8_end(b, 3, n, truncated))
-    return (match mbt_compat::utf8_decode_strict(v) { Ok(v) => v, Err(_) => mbt_compat::utf8_decode_lossy(v) }, "UTF-8 BOM")
+    let v = collections::bytes_clamped_view(b, start=3, end=codec::utf8_end(b, 3, n, truncated))
+    return (match utf16::decode_utf8_strict(v) { Ok(v) => v, Err(_) => utf16::decode_utf8_lossy(v) }, "UTF-8 BOM")
   }
   if n >= 2 && at(0) == 0xFF && at(1) == 0xFE {
     return (codec::utf16_text(b, 2, true), "UTF-16LE")
@@ -41,14 +42,14 @@ pub fn decode_text(b : Bytes, truncated? : Bool) -> (String, String) {
   if n >= 2 && at(0) == 0xFE && at(1) == 0xFF {
     return (codec::utf16_text(b, 2, false), "UTF-16BE")
   }
-  let whole = mbt_compat::bytes_clamped_view(b, start=0, end=codec::utf8_end(b, 0, n, truncated))
-  let strict : Option[String] = match mbt_compat::utf8_decode_strict(whole) { Ok(v) => Some(v), Err(_) => Option::None }
+  let whole = collections::bytes_clamped_view(b, start=0, end=codec::utf8_end(b, 0, n, truncated))
+  let strict : Option[String] = match utf16::decode_utf8_strict(whole) { Ok(v) => Some(v), Err(_) => Option::None }
   if strict is Some(s) {
     return (s, "UTF-8")
   }
   if !truncated {
-    let cut = mbt_compat::bytes_clamped_view(b, start=0, end=codec::utf8_end(b, 0, n, true))
-    let cut_strict : Option[String] = match mbt_compat::utf8_decode_strict(cut) { Ok(v) => Some(v), Err(_) => Option::None }
+    let cut = collections::bytes_clamped_view(b, start=0, end=codec::utf8_end(b, 0, n, true))
+    let cut_strict : Option[String] = match utf16::decode_utf8_strict(cut) { Ok(v) => Some(v), Err(_) => Option::None }
     if cut_strict is Some(s) {
       return (s, "UTF-8")
     }
@@ -60,11 +61,11 @@ pub fn decode_text(b : Bytes, truncated? : Bool) -> (String, String) {
       let mut text = s
       if truncated {
         while text.ends_with("\u{FFFD}") {
-          text = mbt_compat::str_exact_view(text, end=mbt_compat::utf16_len(text) - 1)
+          text = utf16::exact_view(text, end=utf16::len(text) - 1)
         }
       }
       (text, "GB18030")
     }
-    Option::None => (mbt_compat::utf8_decode_lossy(whole), "UTF-8 (lossy)")
+    Option::None => (utf16::decode_utf8_lossy(whole), "UTF-8 (lossy)")
   }
 }

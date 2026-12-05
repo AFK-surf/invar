@@ -1,4 +1,5 @@
-import "mbt_compat"
+import "collections"
+
 
 // Pixels written as a PNG a few rows at a time, compressed: a long picture made here (a shot, Ctx::take_shot) whose
 // pixels are never all held at once, only what is written of them so far. Each row filtered as PNG's encoders choose
@@ -148,7 +149,7 @@ fn huff_lengths(freq : FixedArray[Int], most : Int) -> FixedArray[Int] {
       lens[syms[0]] = 1
       return lens
     }
-    mbt_compat::arr_sort_by(syms, fn(a, b) { if f[a] != f[b] { f[a] - f[b] } else { a - b } })
+    collections::arr_sort_by(syms, fn(a, b) { if f[a] != f[b] { f[a] - f[b] } else { a - b } })
     let weight = FixedArray::make(2 * m - 1, 0)
     let parent = FixedArray::make(2 * m - 1, 0)
     for k in 0..<m {
@@ -731,5 +732,5 @@ pub fn PngRows::end(self : PngRows) -> Bytes {
   idat.push((check & 0xFF).to_byte())
   o.chunk("IDAT", idat)
   o.chunk("IEND", [])
-  mbt_compat::bytes_from_array(o.buf)
+  collections::bytes_from_array(o.buf)
 }

@@ -1,4 +1,4 @@
-import "mbt_compat"
+import "collections"
 import "shape"
 
 // Shaping a run of text into positioned glyphs, with mbui/shape (HarfBuzz's shaping as harfrust does it), as
@@ -31,7 +31,7 @@ fn shape_run(font : shape::ShapeFont, chunk : TextChunk, a : Int, b : Int, rtl :
   shape::shape(font, buffer, features)
   let infos = buffer.glyph_infos()
   let positions = buffer.glyph_positions()
-  mbt_compat::arr_makei(infos.length(), fn(i) {
+  collections::arr_makei(infos.length(), fn(i) {
     Shaped::{
       glyph: infos[i].glyph_id,
       cluster: infos[i].cluster,

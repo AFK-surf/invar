@@ -1,4 +1,6 @@
-import "mbt_compat"
+import "dmath"
+import "utf16"
+
 
 // svgtypes 0.16 (what usvg parses attribute values with): a stream over a value's text and its numbers, lengths,
 // angles, view boxes, aspect ratios, IRIs and points. Rust's errors are None here.
@@ -16,13 +18,13 @@ fn Stream::new(text : String) -> Stream {
 
 ///|
 fn Stream::at_end(self : Stream) -> Bool {
-  self.pos >= mbt_compat::utf16_len(self.text)
+  self.pos >= utf16::len(self.text)
 }
 
 ///|
 fn Stream::cur(self : Stream) -> Int {
-  if self.pos < mbt_compat::utf16_len(self.text) {
-    mbt_compat::utf16_code_unit_at(self.text, self.pos).to_int()
+  if self.pos < utf16::len(self.text) {
+    utf16::code_unit_at(self.text, self.pos).to_int()
   } else {
     -1
   }
@@ -30,8 +32,8 @@ fn Stream::cur(self : Stream) -> Int {
 
 ///|
 fn Stream::next_byte(self : Stream) -> Int {
-  if self.pos + 1 < mbt_compat::utf16_len(self.text) {
-    mbt_compat::utf16_code_unit_at(self.text, self.pos + 1).to_int()
+  if self.pos + 1 < utf16::len(self.text) {
+    utf16::code_unit_at(self.text, self.pos + 1).to_int()
   } else {
     -1
   }
@@ -66,11 +68,11 @@ fn Stream::skip_spaces(self : Stream) -> Unit {
 
 ///|
 fn Stream::starts_with(self : Stream, t : String) -> Bool {
-  if self.pos + mbt_compat::utf16_len(t) > mbt_compat::utf16_len(self.text) {
+  if self.pos + utf16::len(t) > utf16::len(self.text) {
     return false
   }
-  for i in 0..<mbt_compat::utf16_len(t) {
-    if mbt_compat::utf16_code_unit_at(self.text, self.pos + i).to_int() != mbt_compat::utf16_code_unit_at(t, i).to_int() {
+  for i in 0..<utf16::len(t) {
+    if utf16::code_unit_at(self.text, self.pos + i).to_int() != utf16::code_unit_at(t, i).to_int() {
       return false
     }
   }
@@ -96,18 +98,18 @@ fn Stream::consume_string(self : Stream, t : String) -> Bool {
   if self.at_end() || !self.starts_with(t) {
     return false
   }
-  self.pos += mbt_compat::utf16_len(t)
+  self.pos += utf16::len(t)
   true
 }
 
 ///|
 fn Stream::slice_back(self : Stream, start : Int) -> String {
-  mbt_compat::str_exact_view(self.text, start=start, end=self.pos)
+  utf16::exact_view(self.text, start=start, end=self.pos)
 }
 
 ///|
 fn Stream::slice_tail(self : Stream) -> String {
-  mbt_compat::str_exact_view(self.text, start=self.pos)
+  utf16::exact_view(self.text, start=self.pos)
 }
 
 ///|
@@ -267,7 +269,7 @@ fn parse_f64(s : String) -> Option[Double] {
   if s == "" || s == "+" || s == "-" || s == "." || s == "+." || s == "-." {
     return Option::None
   }
-  match mbt_compat::str_try_parse_double(s) { Ok(v) => Some(v), Err(_) => Option::None }
+  match dmath::parse_double_result(s) { Ok(v) => Some(v), Err(_) => Option::None }
 }
 
 ///|
@@ -334,7 +336,7 @@ fn parse_number_list(text : String) -> Array[Option[Double]] {
     let v = s.parse_list_number()
     out.push(v)
     if v is Option::None {
-      s.pos = mbt_compat::utf16_len(s.text)
+      s.pos = utf16::len(s.text)
     }
   }
   out
@@ -442,7 +444,7 @@ fn parse_length_list(text : String) -> Array[Option[Length]] {
     let v = s.parse_list_length()
     out.push(v)
     if v is Option::None {
-      s.pos = mbt_compat::utf16_len(s.text)
+      s.pos = utf16::len(s.text)
     }
   }
   out
@@ -621,7 +623,7 @@ fn Stream::parse_func_iri(self : Stream) -> Option[String] {
     return Option::None
   }
   let link = match quote {
-    Some(q) => mbt_compat::str_trim_end(self.consume_bytes(fn(c) { c != q }), chars=" \t\n\r")
+    Some(q) => utf16::trim_end(self.consume_bytes(fn(c) { c != q }), chars=" \t\n\r")
     Option::None => self.consume_bytes(fn(c) { c != 0x20 && c != 0x29 })
   }
   if link == "" || link.contains("'") || link.contains("\"") {

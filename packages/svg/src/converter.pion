@@ -1,4 +1,4 @@
-import "mbt_compat"
+import "collections"
 import "shape"
 import "skia"
 
@@ -18,12 +18,12 @@ struct State {
 ///|
 struct Cache {
   doc : SDoc
-  clip_paths : mbt_compat::OrderedMap[String, ClipPath]
-  masks : mbt_compat::OrderedMap[String, Mask]
-  filters : mbt_compat::OrderedMap[String, Filter]
-  paint : mbt_compat::OrderedMap[String, Paint]
-  resolved_fonts : mbt_compat::OrderedMap[String, ResolvedFont]
-  varied_shapers : mbt_compat::OrderedMap[String, shape::ShapeFont]
+  clip_paths : collections::OrderedMap[String, ClipPath]
+  masks : collections::OrderedMap[String, Mask]
+  filters : collections::OrderedMap[String, Filter]
+  paint : collections::OrderedMap[String, Paint]
+  resolved_fonts : collections::OrderedMap[String, ResolvedFont]
+  varied_shapers : collections::OrderedMap[String, shape::ShapeFont]
   mut linear_gradient_index : Int
   mut radial_gradient_index : Int
   mut pattern_index : Int
@@ -37,12 +37,12 @@ struct Cache {
 fn Cache::new(doc : SDoc) -> Cache {
   Cache::{
     doc: doc,
-    clip_paths: mbt_compat::ordered_map_new(),
-    masks: mbt_compat::ordered_map_new(),
-    filters: mbt_compat::ordered_map_new(),
-    paint: mbt_compat::ordered_map_new(),
-    resolved_fonts: mbt_compat::ordered_map_new(),
-    varied_shapers: mbt_compat::ordered_map_new(),
+    clip_paths: collections::ordered_map_new(),
+    masks: collections::ordered_map_new(),
+    filters: collections::ordered_map_new(),
+    paint: collections::ordered_map_new(),
+    resolved_fonts: collections::ordered_map_new(),
+    varied_shapers: collections::ordered_map_new(),
     linear_gradient_index: 0,
     radial_gradient_index: 0,
     pattern_index: 0,
@@ -238,7 +238,7 @@ fn resolve_svg_size(doc : SDoc, svg : Int, opt : Options) -> (Option[skia::Size]
     parent_markers: [],
     context_element: Option::None,
     context_path: Option::None,
-    view_box: mbt_compat::opt_unwrap(skia::NonZeroRect::from_xywh(0.0, 0.0, 100.0, 100.0)),
+    view_box: collections::opt_unwrap(skia::NonZeroRect::from_xywh(0.0, 0.0, 100.0, 100.0)),
     use_size: (Option::None, Option::None),
     opt: opt,
   }
@@ -483,7 +483,7 @@ fn convert_path(doc : SDoc, node : Int, path : skia::Path, state : State, cache 
     (Some(f), Some((cts, cbbox))) =>
     if f.context == Some(.PathNode) {
       match
-      process_paint(f.paint, true, cts, mbt_compat::opt_map(cbbox, fn(r) { r.to_rect() }), path_transform, Some(path.bounds()), cache) {
+      process_paint(f.paint, true, cts, collections::opt_map(cbbox, fn(r) { r.to_rect() }), path_transform, Some(path.bounds()), cache) {
         Some(p) => fill = Some(Fill::{ ..f, paint: p, context: Option::None })
         Option::None => fill = Some(Fill::{ ..f, context: Option::None })
       }
@@ -494,7 +494,7 @@ fn convert_path(doc : SDoc, node : Int, path : skia::Path, state : State, cache 
     (Some(s), Some((cts, cbbox))) =>
     if s.context == Some(.PathNode) {
       match
-      process_paint(s.paint, true, cts, mbt_compat::opt_map(cbbox, fn(r) { r.to_rect() }), path_transform, Some(path.bounds()), cache) {
+      process_paint(s.paint, true, cts, collections::opt_map(cbbox, fn(r) { r.to_rect() }), path_transform, Some(path.bounds()), cache) {
         Some(p) => stroke = Some(SStroke::{ ..s, paint: p, context: Option::None })
         Option::None => stroke = Some(SStroke::{ ..s, context: Option::None })
       }
@@ -508,8 +508,8 @@ fn convert_path(doc : SDoc, node : Int, path : skia::Path, state : State, cache 
       Some(r) => r.to_non_zero_rect()
       Option::None => None
     }
-    let mfill = mbt_compat::opt_map(fill, fn(f) { Fill::{ ..f, context: Some(.PathNode) } })
-    let mstroke = mbt_compat::opt_map(stroke, fn(s) { SStroke::{ ..s, context: Some(.PathNode) } })
+    let mfill = collections::opt_map(fill, fn(f) { Fill::{ ..f, context: Some(.PathNode) } })
+    let mstroke = collections::opt_map(stroke, fn(s) { SStroke::{ ..s, context: Some(.PathNode) } })
     let mstate = State::{ ..state, context_element: Some((mfill, mstroke)), context_path: Some((path_transform, bbox)) }
     convert_markers(doc, node, path, mstate, cache, mg)
     marker = Some(mg)
@@ -779,7 +779,7 @@ fn conv_dasharray(doc : SDoc, node : Int, state : State) -> Option[Array[Float]]
     Some(l) => l
     Option::None => return Option::None
   }
-  if mbt_compat::arr_iter(list).any(fn(x) { sign_negative(x) }) {
+  if collections::arr_iter(list).any(fn(x) { sign_negative(x) }) {
     return Option::None
   }
   let mut sum : Float = 0.0

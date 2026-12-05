@@ -1,5 +1,4 @@
 import "dmath"
-import "mbt_compat"
 import "signals"
 import "ui"
 import "view"
@@ -76,7 +75,7 @@ pub fn ShakeWay::shakes(self : ShakeWay, v : view::View, reduced_motion? : Bool,
       Option::None => self.active_at(t)
     }
   }
-  let due : mbt_compat::Ref[Option[() -> Unit]] = mbt_compat::ref_new(Option::None)
+  let due : signals::Ref[Option[() -> Unit]] = signals::ref_new(Option::None)
   let stop_due = fn() {
     match due.v {
       Some(f) => {
@@ -93,7 +92,7 @@ pub fn ShakeWay::shakes(self : ShakeWay, v : view::View, reduced_motion? : Bool,
       Option::None => ui::reduced_motion()
     }
     guard !reduced && st is Some(start) && self.duration_ms > 0.0 && v.alive() else { return }
-    let unkeep : mbt_compat::Ref[Option[() -> Unit]] = mbt_compat::ref_new(Option::None)
+    let unkeep : signals::Ref[Option[() -> Unit]] = signals::ref_new(Option::None)
     let drop_unkeep = fn() {
       match unkeep.v {
         Some(f) => {

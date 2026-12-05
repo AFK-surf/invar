@@ -1,4 +1,4 @@
-import "mbt_compat"
+import "signals"
 import "view"
 
 // The split handle: a movable separator between two panes. Read out a separator (`Separator`) called by its label, with
@@ -136,9 +136,9 @@ pub fn split(parent : view::View, label : () -> String, value : () -> Double, mi
         }
       }
     }
-    let start_pos = mbt_compat::ref_new(0.0)
-    let start_val = mbt_compat::ref_new(0.0)
-    let moved = mbt_compat::ref_new(false)
+    let start_pos = signals::ref_new(0.0)
+    let start_val = signals::ref_new(0.0)
+    let moved = signals::ref_new(false)
     let pos_of = fn(d : view::Drag) {
       match axis {
         SplitAxis::Horizontal => d.wx

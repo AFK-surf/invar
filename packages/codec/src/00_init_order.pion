@@ -1,13 +1,13 @@
-import "mbt_compat"
+import "utf16"
 
 ///| Topologically ordered top-level initializers (`let` and `fn init`).
 ///| Emitted in deterministic dependency order to guarantee initialization safety.
 
 // origin: base64.mbt:8:1:32:32
-let b64_digits : Array[Char] = mbt_compat::str_scalars("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/")
+let b64_digits : Array[Char] = utf16::scalars("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/")
 
 // origin: base64.mbt:103:1:32:32
-let hex_digits : Array[Char] = mbt_compat::str_scalars("0123456789abcdef")
+let hex_digits : Array[Char] = utf16::scalars("0123456789abcdef")
 
 // origin: uri.mbt:29:1:31:31
-let upper_hex : Array[Char] = mbt_compat::str_scalars("0123456789ABCDEF")
+let upper_hex : Array[Char] = utf16::scalars("0123456789ABCDEF")

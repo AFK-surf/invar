@@ -1,4 +1,5 @@
-import "mbt_compat"
+import "collections"
+import "utf16"
 
 // Data written as text: the rows of a CSV (or a TSV), and JSON written out to be read.
 
@@ -12,7 +13,7 @@ pub fn parse_csv(s : String, sep : Char, limit : Int) -> Array[Array[String]] {
   let mut empty = true
   let mut quoted = false
   let chars : Array[Char] = []
-  { let __mbt_s_12 = s; let __mbt_sn_12 = __mbt_s_12.length(); let mut __mbt_sp_12 = 0; while __mbt_sp_12 < __mbt_sn_12 { let (__mbt_ch_12, __mbt_spn_12) = mbt_compat::str_cursor_step(__mbt_s_12, __mbt_sp_12); __mbt_sp_12 = __mbt_spn_12; let ch = __mbt_ch_12;
+  { let __mbt_s_12 = s; let __mbt_sn_12 = __mbt_s_12.length(); let mut __mbt_sp_12 = 0; while __mbt_sp_12 < __mbt_sn_12 { let (__mbt_ch_12, __mbt_spn_12) = utf16::cursor_step(__mbt_s_12, __mbt_sp_12); __mbt_sp_12 = __mbt_spn_12; let ch = __mbt_ch_12;
     chars.push(ch)
   } }
   let mut i = 0
@@ -59,12 +60,12 @@ pub fn parse_csv(s : String, sep : Char, limit : Int) -> Array[Array[String]] {
 ///|
 /// JSON written out to be read: an object's members and an array's items a line each, two spaces in a level, `": "`
 /// after a key; an empty one as `{}` or `[]`.
-pub fn pretty_json(v : mbt_compat::MbtJson) -> String {
+pub fn pretty_json(v : Json) -> String {
   pretty_at(v, 0)
 }
 
 ///|
-fn pretty_at(v : mbt_compat::MbtJson, depth : Int) -> String {
+fn pretty_at(v : Json, depth : Int) -> String {
   let pad = fn(d : Int) -> String {
     let sb = StringBuilder()
     for _ in 0..<d {
@@ -74,12 +75,12 @@ fn pretty_at(v : mbt_compat::MbtJson, depth : Int) -> String {
   }
   match v {
     .Object(m) => {
-      if mbt_compat::ordered_map_size(m) == 0 {
+      if collections::ordered_map_size(m) == 0 {
         return "{}"
       }
       let parts = []
       { let __mbt_m_78 = m; let mut __mbt_i_78 = 0; while __mbt_i_78 < __mbt_m_78.slot_len() { let __mbt_slot_78 = __mbt_i_78; __mbt_i_78 = __mbt_i_78 + 1; if __mbt_m_78.slot_live(__mbt_slot_78) { let k = __mbt_m_78.slot_key(__mbt_slot_78); let x = __mbt_m_78.slot_val(__mbt_slot_78);
-        parts.push(pad(depth + 1) + mbt_compat::MbtJson::string(k).stringify() + ": " + pretty_at(x, depth + 1))
+        parts.push(pad(depth + 1) + Json::string(k).stringify() + ": " + pretty_at(x, depth + 1))
       } } }
       "{\n" + parts.join(",\n") + "\n" + pad(depth) + "}"
     }
@@ -88,7 +89,7 @@ fn pretty_at(v : mbt_compat::MbtJson, depth : Int) -> String {
         return "[]"
       }
       "[\n" +
-      mbt_compat::arr_map(a, fn(x) { pad(depth + 1) + pretty_at(x, depth + 1) }).join(",\n") +
+      collections::arr_map(a, fn(x) { pad(depth + 1) + pretty_at(x, depth + 1) }).join(",\n") +
       "\n" +
       pad(depth) +
       "]"

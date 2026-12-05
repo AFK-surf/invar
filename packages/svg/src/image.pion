@@ -1,4 +1,5 @@
-import "mbt_compat"
+import "collections"
+import "utf16"
 import "pixels"
 import "skia"
 import "zip"
@@ -217,7 +218,7 @@ fn get_href_data(href : String, state : State) -> Option[ImageData] {
         Some(d) => d
         None => return Option::None
       }
-      let lower = mbt_compat::str_to_lower(href)
+      let lower = utf16::to_lower(href)
       if lower.ends_with(".svg") || lower.ends_with(".svgz") {
         load_sub_svg(data, state.opt)
       } else {
@@ -252,7 +253,7 @@ fn load_sub_svg(data : Bytes, opt : Options) -> Option[ImageData] {
   } else {
     data
   }
-  let text = match mbt_compat::utf8_decode_strict(data) { Ok(v) => v, Err(_) => return Option::None }
+  let text = match utf16::decode_utf8_strict(data) { Ok(v) => v, Err(_) => return Option::None }
   match tree_from_str(text, nested) {
     Some(t) => Some(.Nested(t))
     Option::None => Option::None
@@ -263,39 +264,39 @@ fn load_sub_svg(data : Bytes, opt : Options) -> Option[ImageData] {
 /// A `data:` URL's MIME type (type/subtype, lower case; text/plain where it has none or a broken one) and its
 /// bytes (the data_url crate's process + decode_to_vec); None where it is not one.
 fn parse_data_url(href : String) -> Option[(String, Bytes)] {
-  let s = mbt_compat::str_trim(href, chars=" \t\n\r\u{0C}")
-  if mbt_compat::utf16_len(s) < 5 || mbt_compat::str_to_lower(mbt_compat::str_clamped_view(s, end=5)) != "data:" {
+  let s = utf16::trim(href, chars=" \t\n\r\u{0C}")
+  if utf16::len(s) < 5 || utf16::to_lower(utf16::clamped_view(s, end=5)) != "data:" {
     return Option::None
   }
-  let rest = mbt_compat::str_exact_view(s, start=5)
-  let comma = match mbt_compat::str_find(rest, ",") {
+  let rest = utf16::exact_view(s, start=5)
+  let comma = match utf16::find(rest, ",") {
     Some(c) => c
     None => return Option::None
   }
-  let meta = mbt_compat::str_exact_view(rest, end=comma)
-  let body = mbt_compat::str_exact_view(rest, start=comma + 1)
-  let mut meta_t = mbt_compat::str_trim(meta, chars=" \t\n\r")
+  let meta = utf16::exact_view(rest, end=comma)
+  let body = utf16::exact_view(rest, start=comma + 1)
+  let mut meta_t = utf16::trim(meta, chars=" \t\n\r")
   let mut base64 = false
-  let lower = mbt_compat::str_to_lower(meta_t)
-  match mbt_compat::str_rev_find(lower, ";") {
+  let lower = utf16::to_lower(meta_t)
+  match utf16::rev_find(lower, ";") {
     Option::Some(i) => {
-      let tail = mbt_compat::str_trim(mbt_compat::str_exact_view(lower, start=i + 1), chars=" ")
+      let tail = utf16::trim(utf16::exact_view(lower, start=i + 1), chars=" ")
       if tail == "base64" {
         base64 = true
-        meta_t = mbt_compat::str_clamped_view(meta_t, end=i)
+        meta_t = utf16::clamped_view(meta_t, end=i)
       }
     }
     Option::None => ()
   }
   let mime = {
-    let essence = match mbt_compat::str_find(meta_t, ";") {
-      Some(i) => mbt_compat::str_exact_view(meta_t, end=i)
+    let essence = match utf16::find(meta_t, ";") {
+      Some(i) => utf16::exact_view(meta_t, end=i)
       None => meta_t
     }
-    let essence = mbt_compat::str_to_lower(mbt_compat::str_trim(essence, chars=" \t\n\r"))
-    match mbt_compat::str_find(essence, "/") {
+    let essence = utf16::to_lower(utf16::trim(essence, chars=" \t\n\r"))
+    match utf16::find(essence, "/") {
       Some(i) =>
-      if i > 0 && i < mbt_compat::utf16_len(essence) - 1 {
+      if i > 0 && i < utf16::len(essence) - 1 {
         essence
       } else {
         "text/plain"
@@ -329,7 +330,7 @@ fn hex_val(c : Int) -> Int {
 
 ///|
 fn percent_decode(s : String) -> Bytes {
-  let utf8 = mbt_compat::utf8_encode(s)
+  let utf8 = utf16::encode_utf8(s)
   let out : Array[Byte] = []
   let n = utf8.length()
   let mut i = 0
@@ -343,7 +344,7 @@ fn percent_decode(s : String) -> Bytes {
       i += 1
     }
   }
-  mbt_compat::bytes_from_array(out)
+  collections::bytes_from_array(out)
 }
 
 ///|
@@ -393,7 +394,7 @@ fn forgiving_base64(b : Bytes) -> Option[Bytes] {
       out.push(((acc >> bits) & 0xFF).to_byte())
     }
   }
-  Some(mbt_compat::bytes_from_array(out))
+  Some(collections::bytes_from_array(out))
 }
 
 // ── drawing (resvg image.rs) ──────────────────────────────────────────
@@ -410,7 +411,7 @@ fn render_image(image : SImage, ts : skia::Transform, pixmap : skia::Pixmap) -> 
 fn render_image_kind(kind : ImageData, ts : skia::Transform, rendering : ImageRendering, pixmap : skia::Pixmap) -> Unit {
   match kind {
     .Nested(tree) => {
-      let sub = mbt_compat::opt_unwrap(skia::Pixmap::new(pixmap.width, pixmap.height))
+      let sub = collections::opt_unwrap(skia::Pixmap::new(pixmap.width, pixmap.height))
       render_tree(tree, ts, sub)
       pixmap.draw_pixmap(0, 0, sub, skia::PixmapPaint::default(), skia::Transform::default(), Option::None)
     }
@@ -504,7 +505,7 @@ fn decode_gif(b : Bytes) -> Option[(Int, Int, FixedArray[Byte])] {
   let mut global : Array[Int] = []
   if (flags & 0x80) != 0 {
     let size = 3 * (1 << ((flags & 7) + 1))
-    global = mbt_compat::arr_makei(size, fn(k) { u8(13 + k) })
+    global = collections::arr_makei(size, fn(k) { u8(13 + k) })
     i += size
   }
   let mut transparent = -1
@@ -531,7 +532,7 @@ fn decode_gif(b : Bytes) -> Option[(Int, Int, FixedArray[Byte])] {
       if (f & 0x80) != 0 {
         let size = 3 * (1 << ((f & 7) + 1))
         let start = i
-        table = mbt_compat::arr_makei(size, fn(k) { u8(start + k) })
+        table = collections::arr_makei(size, fn(k) { u8(start + k) })
         i += size
       }
       let interlaced = (f & 0x40) != 0
@@ -561,7 +562,7 @@ fn decode_gif(b : Bytes) -> Option[(Int, Int, FixedArray[Byte])] {
         }
         r
       } else {
-        mbt_compat::arr_makei(h, fn(y) { y })
+        collections::arr_makei(h, fn(y) { y })
       }
       for row in 0..<h {
         let y = rows[row]

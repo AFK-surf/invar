@@ -1,5 +1,5 @@
+import "collections"
 import "dmath"
-import "mbt_compat"
 
 // tiny-skia's Path: verbs and points, never empty, with its bounds.
 
@@ -51,7 +51,7 @@ pub fn Path::bounds(self : Path) -> Rect {
 ///|
 /// The bounds of the curves themselves, not of their control points.
 pub fn Path::compute_tight_bounds(self : Path) -> Option[Rect] {
-  let extremas = mbt_compat::arr_makei(5, fn(_) { Point::zero() })
+  let extremas = collections::arr_makei(5, fn(_) { Point::zero() })
   let mut min = self.points[0]
   let mut max = self.points[0]
   let iter = self.segments()
@@ -251,7 +251,7 @@ pub fn PathSegmentsIter::curr_verb(self : PathSegmentsIter) -> PathVerb {
 
 ///|
 pub fn PathSegmentsIter::next_verb(self : PathSegmentsIter) -> Option[PathVerb] {
-  mbt_compat::arr_get(self.path.verbs, self.verb_index)
+  collections::arr_get(self.path.verbs, self.verb_index)
 }
 
 ///|

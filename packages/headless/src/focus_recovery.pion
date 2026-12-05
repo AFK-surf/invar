@@ -1,4 +1,3 @@
-import "mbt_compat"
 import "signals"
 import "view"
 
@@ -8,13 +7,13 @@ import "view"
 ///|
 /// Tracks nodes and hands focus to a caller-supplied fallback when a focused node is removed or stops taking input.
 pub struct FocusRecovery {
-  priv tracked : mbt_compat::Ref[Int]
+  priv tracked : signals::Ref[Int]
 }
 
 ///|
 /// A new focus recovery tracker.
 pub fn FocusRecovery::new() -> FocusRecovery {
-  FocusRecovery::{ tracked: mbt_compat::ref_new(0) }
+  FocusRecovery::{ tracked: signals::ref_new(0) }
 }
 
 ///|
@@ -25,7 +24,7 @@ pub fn FocusRecovery::new() -> FocusRecovery {
 fn FocusRecovery::track_with(self : FocusRecovery, v : view::View, fallback : () -> Option[view::View], on_disable : Bool, off? : () -> Bool) -> Unit {
   let off = match off { Some(v) => v, None => fn() { false } }
   self.tracked.v = self.tracked.v + 1
-  let had_focus = mbt_compat::ref_new(false)
+  let had_focus = signals::ref_new(false)
   let recover = fn() {
     if !had_focus.v {
       return

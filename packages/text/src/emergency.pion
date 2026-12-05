@@ -1,4 +1,4 @@
-import "mbt_compat"
+import "utf16"
 
 // Where a line of words with no break opportunity in it (UAX #14: a long name, a path, a hash) is cut when it overflows:
 // after a delimiter, else between a word's parts (camelCase, an acronym and the word after it), else between letters and
@@ -13,7 +13,7 @@ import "mbt_compat"
 /// `v2|beta`); else `over`.
 pub fn emergency_break_at(text : String, starts : Array[Int], ls : Int, over : Int) -> Int {
   let n = starts.length()
-  let len = mbt_compat::utf16_len(text)
+  let len = utf16::len(text)
   let hi = if over < n { over } else { n - 1 }
   let mut case_at = -1
   let mut digit_at = -1
@@ -22,8 +22,8 @@ pub fn emergency_break_at(text : String, starts : Array[Int], ls : Int, over : I
     if at <= 0 || at >= len {
       continue
     }
-    let prev = mbt_compat::utf16_code_unit_at(text, at - 1).to_int()
-    let cur = mbt_compat::utf16_code_unit_at(text, at).to_int()
+    let prev = utf16::code_unit_at(text, at - 1).to_int()
+    let cur = utf16::code_unit_at(text, at).to_int()
     if delimiter(prev) && cur != prev {
       return k
     }
@@ -34,7 +34,7 @@ pub fn emergency_break_at(text : String, starts : Array[Int], ls : Int, over : I
       is_upper(cur) &&
       k + 1 < n &&
       starts[k + 1] < len &&
-      is_lower(mbt_compat::utf16_code_unit_at(text, starts[k + 1]).to_int()) {
+      is_lower(utf16::code_unit_at(text, starts[k + 1]).to_int()) {
         case_at = k
       }
     }

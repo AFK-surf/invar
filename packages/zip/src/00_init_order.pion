@@ -1,4 +1,5 @@
-import "mbt_compat"
+import "collections"
+
 
 ///| Topologically ordered top-level initializers (`let` and `fn init`).
 ///| Emitted in deterministic dependency order to guarantee initialization safety.
@@ -19,10 +20,10 @@ let dist_extra : FixedArray[Int] = [0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6,
 let clen_order : FixedArray[Int] = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15]
 
 // origin: inflate.mbt:154:1:40:59
-let fixed_codes : mbt_compat::Ref[Option[(Huff, Huff)]] = mbt_compat::ref_new(None)
+let fixed_codes : collections::Cell[Option[(Huff, Huff)]] = collections::cell(None)
 
 // origin: inflate.mbt:421:1:36:36
-let crc_table : FixedArray[UInt] = mbt_compat::fixed_array_makei(256, fn(i) {
+let crc_table : FixedArray[UInt] = collections::fixed_array_makei(256, fn(i) {
   let mut c = i.reinterpret_as_uint()
   for _ in 0..<8 {
     c = if (c & 1U) != 0U { 0xEDB88320U ^ (c >> 1) } else { c >> 1 }

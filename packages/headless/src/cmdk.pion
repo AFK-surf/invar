@@ -1,4 +1,6 @@
-import "mbt_compat"
+import "collections"
+import "utf16"
+
 
 // A command palette's list as Paco Coursey's cmdk has it (github.com/pacocoursey/cmdk, v1.1.1, fb4ea04, MIT): how
 // well what was written matches each choice (its own copy of command-score, superhuman's, MIT: `command_score`), which
@@ -101,7 +103,7 @@ fn score_space(c : Int) -> Bool {
 /// `s` as it is compared: its letters small (ASCII's alone), each space and `-` a space (cmdk's `formatInput`), one
 /// character for one, so each keeps its place.
 fn score_folded(s : Array[Int]) -> Array[Int] {
-  mbt_compat::arr_map(s, fn(c) {
+  collections::arr_map(s, fn(c) {
     if c >= 'A'.to_int() && c <= 'Z'.to_int() {
       c + 32
     } else if score_space(c) {
@@ -218,8 +220,8 @@ pub fn command_score(words : String, query : String, aliases? : Array[String]) -
     whole.write_char(' ')
     whole.write_string(one)
   }
-  let s = mbt_compat::arr_map(mbt_compat::str_scalars(whole.to_string()), fn(c) { c.to_int() })
-  let a = mbt_compat::arr_map(mbt_compat::str_scalars(query), fn(c) { c.to_int() })
+  let s = collections::arr_map(utf16::scalars(whole.to_string()), fn(c) { c.to_int() })
+  let a = collections::arr_map(utf16::scalars(query), fn(c) { c.to_int() })
   let memo = FixedArray::make((s.length() + 1) * (a.length() + 1), -1.0)
   score_inner(s, a, score_folded(s), score_folded(a), 0, 0, memo)
 }
@@ -290,13 +292,13 @@ pub fn cmdk_filter[K](items : Array[CmdkItem[K]], query : String, score? : (Stri
   let score = match score { Some(v) => v, None => fn(w, q, k) { cmdk_score(w, q, keywords=k) } }
 
   let searching = query.trim() != ""
-  let scores = mbt_compat::arr_map(items, fn(it) { if searching { score(it.label, query, it.keywords) } else { 0.0 } })
+  let scores = collections::arr_map(items, fn(it) { if searching { score(it.label, query, it.keywords) } else { 0.0 } })
   let shown = fn(i : Int) { !searching || scores[i] > 0.0 }
   // (best first, ties in the order given: a sort that keeps them; nothing written, the order given)
   let by_score = fn(xs : Array[Int]) -> Array[Int] {
     let out = xs.copy()
     if searching {
-      mbt_compat::arr_sort_by(out, fn(x, y) {
+      collections::arr_sort_by(out, fn(x, y) {
         let c = scores[y].compare(scores[x])
         if c != 0 {
           c
@@ -307,8 +309,8 @@ pub fn cmdk_filter[K](items : Array[CmdkItem[K]], query : String, score? : (Stri
     }
     out
   }
-  let all = mbt_compat::arr_makei(items.length(), fn(i) { i })
-  let order : Array[Int] = by_score(mbt_compat::arr_filter(all, fn(i) { items[i].group == "" && shown(i) }))
+  let all = collections::arr_makei(items.length(), fn(i) { i })
+  let order : Array[Int] = by_score(collections::arr_filter(all, fn(i) { items[i].group == "" && shown(i) }))
   // (the groups in the order their first was given, each with its best score; those with none shown left out)
   let names : Array[String] = []
   for it in items {
@@ -333,7 +335,7 @@ pub fn cmdk_filter[K](items : Array[CmdkItem[K]], query : String, score? : (Stri
     }
   }
   if searching {
-    mbt_compat::arr_sort_by(lit, fn(x, y) {
+    collections::arr_sort_by(lit, fn(x, y) {
       let c = y.1.compare(x.1)
       if c != 0 {
         c
@@ -344,7 +346,7 @@ pub fn cmdk_filter[K](items : Array[CmdkItem[K]], query : String, score? : (Stri
   }
   for g in lit {
     let name = names[g.0]
-    order.extend(by_score(mbt_compat::arr_filter(all, fn(i) { items[i].group == name && shown(i) })))
+    order.extend(by_score(collections::arr_filter(all, fn(i) { items[i].group == name && shown(i) })))
   }
   let rows : Array[CmdkEntry[K]] = []
   let mut before : Option[String] = Option::None
@@ -371,7 +373,7 @@ pub fn cmdk_filter[K](items : Array[CmdkItem[K]], query : String, score? : (Stri
 ///|
 /// The choices of `rows`, in order (what a combobox's `keys` are).
 pub fn cmdk_keys[K](rows : Array[CmdkEntry[K]]) -> Array[K] {
-  mbt_compat::arr_filter_map(rows, fn(r) {
+  collections::arr_filter_map(rows, fn(r) {
     match r {
       CmdkEntry::Item(it, _) => Some(it.key)
       _ => Option::None
@@ -382,7 +384,7 @@ pub fn cmdk_keys[K](rows : Array[CmdkEntry[K]]) -> Array[K] {
 ///|
 /// The choices of `rows` that can be chosen, in order.
 fn cmdk_valid[K](rows : Array[CmdkEntry[K]]) -> Array[CmdkItem[K]] {
-  mbt_compat::arr_filter_map(rows, fn(r) {
+  collections::arr_filter_map(rows, fn(r) {
     match r {
       CmdkEntry::Item(it, _) if !it.disabled => Some(it)
       _ => Option::None
@@ -394,7 +396,7 @@ fn cmdk_valid[K](rows : Array[CmdkEntry[K]]) -> Array[CmdkItem[K]] {
 /// The first choice of `rows` that can be chosen (none: none can): where the keys go as a palette opens and as what is
 /// written changes (cmdk's `selectFirstItem`).
 pub fn cmdk_first[K](rows : Array[CmdkEntry[K]]) -> Option[K] {
-  mbt_compat::opt_map(mbt_compat::arr_get(cmdk_valid(rows), 0), fn(it) { it.key })
+  collections::opt_map(collections::arr_get(cmdk_valid(rows), 0), fn(it) { it.key })
 }
 
 ///|
@@ -494,7 +496,7 @@ pub fn cmdk_move[K : Eq](rows : Array[CmdkEntry[K]], selected : Option[K], by : 
       let runs : Array[(String, Array[CmdkItem[K]])] = []
       for r in rows {
         if r is CmdkEntry::Item(it, _) {
-          match mbt_compat::arr_last(runs) {
+          match collections::arr_last(runs) {
             Some((g, xs)) if g == it.group => xs.push(it)
             _ => runs.push((it.group, [it]))
           }
@@ -529,7 +531,7 @@ pub fn cmdk_move[K : Eq](rows : Array[CmdkEntry[K]], selected : Option[K], by : 
       while r >= 0 && r < runs.length() {
         let (g, xs) = runs[r]
         if g != "" {
-          match mbt_compat::arr_iter(xs).find_first(fn(it) { !it.disabled }) {
+          match collections::arr_iter(xs).find_first(fn(it) { !it.disabled }) {
             Some(it) => return Some(it.key)
             None => ()
           }

@@ -1,3 +1,5 @@
+import "collections"
+
 // a host's glyph atlas in pages (a texture array), placed into by the shelves of atlas.pion's Atlas.
 //
 // A page is a square `side` pixels a side, the host's atlas_size; a glyph on page `p` is said `p * side` down past its
@@ -162,7 +164,7 @@ fn PagedAtlas::add_page(self : PagedAtlas, p : Int) -> Unit {
 fn PagedAtlas::drop_page(self : PagedAtlas, gone : (Int) -> Unit) -> Unit {
   let a = self.atlas
   let base = (self.pages - 1) * self.per_page
-  mbt_compat::arr_retain(a.opens, fn(i) { a.shelves[i].plot < base })
+  collections::arr_retain(a.opens, fn(i) { a.shelves[i].plot < base })
   for pi in base..<a.plots.length() {
     let p = a.plots[pi]
     for i in p.shelves {
@@ -277,7 +279,7 @@ pub fn PagedAtlas::place(self : PagedAtlas, key : Int, w : Int, h : Int, gone : 
     guard self.room(h, gone) is Some(s) else { return Option::None }
     a.opens.push(s)
     if a.opens.length() > atlas_open_most {
-      mbt_compat::arr_remove(a.opens, 0) |> ignore
+      collections::arr_remove(a.opens, 0) |> ignore
     }
     at = s
   }
@@ -301,7 +303,7 @@ pub fn PagedAtlas::place(self : PagedAtlas, key : Int, w : Int, h : Int, gone : 
 /// lowest pages and those above it are left to be given back (trim).
 fn PagedAtlas::room(self : PagedAtlas, h : Int, gone : (Int) -> Unit) -> Option[Int] {
   let a = self.atlas
-  let last_plot = match mbt_compat::arr_last(a.opens) {
+  let last_plot = match collections::arr_last(a.opens) {
     Some(i) => a.shelves[i].plot
     Option::None => 0
   }
@@ -375,7 +377,7 @@ fn PagedAtlas::room_shelf(self : PagedAtlas, pg : Int, h : Int, gone : (Int) -> 
     }
   }
   guard best >= 0 else { return Option::None }
-  mbt_compat::arr_retain(a.opens, fn(i) { i != best })
+  collections::arr_retain(a.opens, fn(i) { i != best })
   let s = a.shelves[best]
   for k in s.keys {
     gone(k)
@@ -418,7 +420,7 @@ fn PagedAtlas::room_plot(self : PagedAtlas, pg : Int, h : Int, gone : (Int) -> U
   }
   guard at >= 0 else { return Option::None }
   let p = a.plots[at]
-  mbt_compat::arr_retain(a.opens, fn(i) { a.shelves[i].plot != at })
+  collections::arr_retain(a.opens, fn(i) { a.shelves[i].plot != at })
   for i in p.shelves {
     let s = a.shelves[i]
     for k in s.keys {

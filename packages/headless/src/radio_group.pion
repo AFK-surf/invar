@@ -1,4 +1,4 @@
-import "mbt_compat"
+import "collections"
 import "signals"
 import "view"
 
@@ -56,9 +56,9 @@ pub struct RadioGroup[K] {
   priv off : () -> Bool
   priv items : Array[GroupEntry[K]]
   priv rove : RovingFocus
-  priv building : mbt_compat::Ref[Bool]
+  priv building : signals::Ref[Bool]
   priv stops : Array[(view::View, () -> Unit)]
-  priv refocus : mbt_compat::Ref[Option[(view::View, K)]]
+  priv refocus : signals::Ref[Option[(view::View, K)]]
 }
 
 ///|
@@ -168,9 +168,9 @@ pub fn radio_group[K : Eq](parent : view::View, label : () -> String, chosen : (
   let setup = fn(v : view::View) {
     let items : Array[GroupEntry[K]] = []
     let rove = RovingFocus::new(axis=axis, roving=false, wraps=true, rtl=rtl)
-    let building = mbt_compat::ref_new(true)
+    let building = signals::ref_new(true)
     let stops : Array[(view::View, () -> Unit)] = []
-    let refocus : mbt_compat::Ref[Option[(view::View, K)]] = mbt_compat::ref_new(Option::None)
+    let refocus : signals::Ref[Option[(view::View, K)]] = signals::ref_new(Option::None)
     let rg : RadioGroup[K] = RadioGroup::{ kind: kind, selected: selected, now: chosen, choose: choose, off: disabled, items: items, rove: rove, building: building, stops: stops, refocus: refocus }
     look(v, rg)
     // (the keyboard handed on as the tab chosen after a close comes: its node made by then)
@@ -287,7 +287,7 @@ fn RadioGroup::hand_on[K : Eq](self : RadioGroup[K]) -> Unit {
   let cur = signals::untracked(self.now)
   // sort radio/tab entries in visual tree order and exclude parked/leaving items on close fallback.
   sort_views_by_tree_order(self.items, fn(e) { e.node })
-  let live = mbt_compat::arr_filter(self.items, fn(e) { view_attached(e.node) && signals::untracked(fn() { e.node.takes_input() }) && e.node.id() != gone.id() && !signals::untracked(e.off) })
+  let live = collections::arr_filter(self.items, fn(e) { view_attached(e.node) && signals::untracked(fn() { e.node.takes_input() }) && e.node.id() != gone.id() && !signals::untracked(e.off) })
   let mut matched : Option[GroupEntry[K]] = Option::None
   for let mut i = 0; i < live.length(); i = i + 1 {
     let e = live[i]
@@ -298,7 +298,7 @@ fn RadioGroup::hand_on[K : Eq](self : RadioGroup[K]) -> Unit {
   }
   let to = match matched {
     Some(e) => Option::Some(e)
-    Option::None => if cur != gone_key { mbt_compat::arr_get(live, 0) } else { Option::None }
+    Option::None => if cur != gone_key { collections::arr_get(live, 0) } else { Option::None }
   }
   if to is Some(e) {
     self.refocus.v = Option::None
@@ -334,8 +334,8 @@ pub fn RadioGroup::item[K : Eq](self : RadioGroup[K], parent : view::View, key :
     insert_last_by_tree_order(self.items, fn(e) { e.node })
     self.rove.add(v, disabled=off)
     v.owns(fn() {
-      mbt_compat::arr_retain(self.items, fn(e) { e.node.id() != v.id() })
-      mbt_compat::arr_retain(self.stops, fn(s) { s.0.id() != v.id() })
+      collections::arr_retain(self.items, fn(e) { e.node.id() != v.id() })
+      collections::arr_retain(self.stops, fn(s) { s.0.id() != v.id() })
     })
     |> ignore
     let close = match on_close {
@@ -371,7 +371,7 @@ pub fn RadioGroup::item[K : Eq](self : RadioGroup[K], parent : view::View, key :
         v.gesture(s, tap=fn(d) { if on_it(d) { v.press() |> ignore } }, drag=fn(d) { if d.kind == view::DragIs::Up && on_it(d) { v.press() |> ignore } })
         |> ignore
         Some((hold_ms, preview)) => {
-          let horizontal : mbt_compat::Ref[Option[Bool]] = mbt_compat::ref_new(Option::None)
+          let horizontal : signals::Ref[Option[Bool]] = signals::ref_new(Option::None)
           let across = fn(d : view::Drag) { (d.x - d.ox).abs() > (d.y - d.oy).abs() }
           let tap = fn(d : view::Drag) {
             if on_it(d) {

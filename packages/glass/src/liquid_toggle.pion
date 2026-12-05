@@ -1,5 +1,4 @@
 import "headless"
-import "mbt_compat"
 import "paint"
 import "signals"
 import "ui"
@@ -45,12 +44,12 @@ pub fn liquid_toggle_node(parent : view::View, on : () -> Bool, turn : (Bool) ->
     DampedDrag::new(if was_on { 1.0 } else { 0.0 }, lo=0.0, hi=1.0, held_scale=thumb_held_scale)
   }
   // (fraction: where the hand has put it, 0 off to 1 on; did_drag: whether this hold moved it)
-  let fraction = mbt_compat::ref_new(if was_on { 1.0 } else { 0.0 })
-  let did_drag = mbt_compat::ref_new(false)
+  let fraction = signals::ref_new(if was_on { 1.0 } else { 0.0 })
+  let did_drag = signals::ref_new(false)
   // (where the hand went down across the window, and where it had it then: each move puts it where that point has
   // gone, so held past an end and brought back it leaves the end only as the hand reaches where it stopped)
-  let from_x = mbt_compat::ref_new(0.0)
-  let from_fraction = mbt_compat::ref_new(0.0)
+  let from_x = signals::ref_new(0.0)
+  let from_fraction = signals::ref_new(0.0)
   headless::toggle(made_for=loc, parent, .Switch, label, on, turn, disabled=disabled, fn(v, sw) {
     dd.attach(v)
     let no_lens = fn() {
@@ -67,7 +66,7 @@ pub fn liquid_toggle_node(parent : view::View, on : () -> Bool, turn : (Bool) ->
       }
     })
     // (the hand on it: a press, a finger's or a mouse's, lifts the lens when !no_lens(), as the slider's does)
-    let pressing_here = mbt_compat::ref_new(false)
+    let pressing_here = signals::ref_new(false)
     let cancel_to_authority = fn() {
       pressing_here.v = false
       did_drag.v = false

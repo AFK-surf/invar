@@ -1,8 +1,11 @@
+import "codec"
+import "collections"
+import "halt"
+
 // Invar-specific host extensions kept cleanly outside mbt2pion-generated `host.pion`.
 // Covers cross-thread native wake-up, per-window back-gesture enablement, retained GPU
 // offscreen layers, and desktop window close/center/hide hooks.
 
-import "mbt_compat"
 
 /// Extension callbacks installed alongside `hostapi::Host` by Invar host backends
 /// (`host`, `host_web`) and test harnesses (`ui::FakeHost`).
@@ -563,23 +566,23 @@ pub struct TrayActivate {
   pub scale : Double
 }
 
-fn ext_json_num(o : mbt_compat::OrderedMap[String, mbt_compat::MbtJson], k : String) -> Double {
+fn ext_json_num(o : collections::OrderedMap[String, codec::Json], k : String) -> Double {
   match o.get(k) {
-    Some(mbt_compat::MbtJson::Number(n, _)) => n
+    Some(codec::Json::Number(n, _)) => n
     _ => 0.0
   }
 }
 
-fn ext_json_str(o : mbt_compat::OrderedMap[String, mbt_compat::MbtJson], k : String) -> String {
+fn ext_json_str(o : collections::OrderedMap[String, codec::Json], k : String) -> String {
   match o.get(k) {
-    Some(mbt_compat::MbtJson::String(s)) => s
+    Some(codec::Json::String(s)) => s
     _ => ""
   }
 }
 
 /// Parses a `"tray_activate"` event from a `system_channel` JSON payload, if present.
 pub fn system_tray_activate(json : String) -> Option[TrayActivate] {
-  let v = match mbt_compat::mbt_json_parse(json) {
+  let v = match codec::parse_json(json) {
     Ok(parsed) => parsed
     Err(_) => return None
   }
@@ -610,19 +613,19 @@ pub fn system_tray_activate(json : String) -> Option[TrayActivate] {
 /// Parses a `"window_blur"` event (`{"window_blur": wid}` or `{"window_blur": {"wid": wid}}`)
 /// from a `system_channel` JSON payload, returning the blurred window id if present and non-negative.
 pub fn system_window_blur(json : String) -> Option[Int] {
-  let v = match mbt_compat::mbt_json_parse(json) {
+  let v = match codec::parse_json(json) {
     Ok(parsed) => parsed
     Err(_) => return None
   }
   guard v is .Object(m) else { return None }
   match m.get("window_blur") {
-    Some(mbt_compat::MbtJson::Number(n, _)) => {
+    Some(codec::Json::Number(n, _)) => {
       let wid = n.to_int()
       if wid >= 0 { Some(wid) } else { None }
     }
     Some(.Object(o)) =>
       match o.get("wid") {
-        Some(mbt_compat::MbtJson::Number(n, _)) => {
+        Some(codec::Json::Number(n, _)) => {
           let wid = n.to_int()
           if wid >= 0 { Some(wid) } else { None }
         }
@@ -675,7 +678,7 @@ pub let style_diagonal_fractions : Int = 128
 // `init_consts` runs, prior to `host::install()`).
 //
 // Platform scope before `host::install()`:
-// - Reads process environment variables via `mbt_compat::mbt_get_env` (`getenv` on native;
+// - Reads process environment variables via `halt::get_env` (`getenv` on native;
 //   returns `""` on browser `wasm32`).
 // - Host-specific fallback sources — Windows RCDATA `MBUI_ENV` resources / UTF-16 `_wgetenv`
 //   and Android `debug.mbui.*` system properties — are ONLY consulted after `host::install()`.
@@ -685,7 +688,7 @@ pub let style_diagonal_fractions : Int = 128
 fn startup_default_host() -> Host {
   let h = Host::noop()
   h.env = fn(name : String) -> String {
-    match mbt_compat::mbt_get_env(name) {
+    match halt::get_env(name) {
       Some(v) => v
       None => ""
     }
@@ -693,7 +696,7 @@ fn startup_default_host() -> Host {
   h
 }
 
-let gallery_dims : mbt_compat::OrderedMap[String, (Int, Int)] = mbt_compat::ordered_map_new()
+let gallery_dims : collections::OrderedMap[String, (Int, Int)] = collections::ordered_map_new()
 
 /// Records the oriented natural pixel dimensions `(w, h)` reported by the host gallery for `src`.
 fn gallery_dims_put(src : String, w : Int, h : Int) -> Unit {

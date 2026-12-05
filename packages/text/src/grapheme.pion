@@ -1,4 +1,4 @@
-import "mbt_compat"
+import "utf16"
 
 // Extended grapheme clusters (UAX #29, section 3), rules GB1-GB999
 // including GB9c (Indic conjuncts) and GB11 (emoji zwj sequences).
@@ -96,7 +96,7 @@ fn pair_breaks(a : Int, b : Int) -> Bool {
 /// The grapheme cluster boundary after offset `i`, which must be a boundary
 /// itself (0 or a value returned by this function or `prev_grapheme`).
 pub fn next_grapheme(s : String, i : Int) -> Int {
-  let n = mbt_compat::utf16_len(s)
+  let n = utf16::len(s)
   if i >= n {
     return n
   }
@@ -166,7 +166,7 @@ fn certain_boundary(s : String, i : Int) -> Bool {
 ///|
 /// The last grapheme cluster boundary before offset `i`.
 pub fn prev_grapheme(s : String, i : Int) -> Int {
-  let n = mbt_compat::utf16_len(s)
+  let n = utf16::len(s)
   let i = if i > n { n } else { i }
   if i <= 0 {
     return 0
@@ -190,7 +190,7 @@ pub fn prev_grapheme(s : String, i : Int) -> Int {
 /// All grapheme cluster boundaries of `s`, from 0 to its length (none for
 /// an empty string).
 pub fn graphemes(s : String) -> Array[Int] {
-  let n = mbt_compat::utf16_len(s)
+  let n = utf16::len(s)
   let out = []
   if n == 0 {
     return out

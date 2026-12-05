@@ -4,6 +4,8 @@ version = "0.1.0"
 
 license = "MIT AND Unicode-3.0"
 [dependencies]
+collections = { path = "../collections" }
+utf16 = { path = "../utf16" }
 dmath = { path = "../dmath" }
 skia = { path = "../skia" }
 font = { path = "../font" }
@@ -11,7 +13,6 @@ shape = { path = "../shape" }
 text = { path = "../text" }
 pixels = { path = "../pixels" }
 zip = { path = "../zip" }
-mbt_compat = { path = "../mbt_compat" }
 
 [dev-dependencies]
 halt = { path = "../halt" }

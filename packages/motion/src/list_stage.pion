@@ -1,4 +1,5 @@
-import "mbt_compat"
+import "collections"
+
 
 // Generic, pure-data list presentation scheduler: coordinates barrier holding, co-moving activity items,
 // deferred trailer items, lingering anchor placeholders, predecessor-change rekeying, and bridged pair detection
@@ -89,13 +90,13 @@ pub struct ListStage {
   priv mut raw_was : Array[String]
   priv mut visible_cache : Array[String]
   priv mut barrier_until : Double
-  priv held : mbt_compat::OrderedMap[String, StageHoldPlan]
-  priv lingering : mbt_compat::OrderedMap[String, Option[String]]
-  priv flushed : mbt_compat::OrderedMap[String, Bool]
-  priv shows_at : mbt_compat::OrderedMap[String, Double]
-  priv rekey_tracked : mbt_compat::OrderedMap[String, (Int, Option[String])]
-  priv alias_to_raw : mbt_compat::OrderedMap[String, String]
-  priv bridged : mbt_compat::OrderedMap[String, Bool]
+  priv held : collections::OrderedMap[String, StageHoldPlan]
+  priv lingering : collections::OrderedMap[String, Option[String]]
+  priv flushed : collections::OrderedMap[String, Bool]
+  priv shows_at : collections::OrderedMap[String, Double]
+  priv rekey_tracked : collections::OrderedMap[String, (Int, Option[String])]
+  priv alias_to_raw : collections::OrderedMap[String, String]
+  priv bridged : collections::OrderedMap[String, Bool]
 }
 
 ///|
@@ -112,13 +113,13 @@ pub fn ListStage::new(tail_window? : Int, is_rekey? : (String) -> Bool) -> ListS
     raw_was: [],
     visible_cache: [],
     barrier_until: -1.0,
-    held: mbt_compat::ordered_map_new(),
-    lingering: mbt_compat::ordered_map_new(),
-    flushed: mbt_compat::ordered_map_new(),
-    shows_at: mbt_compat::ordered_map_new(),
-    rekey_tracked: mbt_compat::ordered_map_new(),
-    alias_to_raw: mbt_compat::ordered_map_new(),
-    bridged: mbt_compat::ordered_map_new(),
+    held: collections::ordered_map_new(),
+    lingering: collections::ordered_map_new(),
+    flushed: collections::ordered_map_new(),
+    shows_at: collections::ordered_map_new(),
+    rekey_tracked: collections::ordered_map_new(),
+    alias_to_raw: collections::ordered_map_new(),
+    bridged: collections::ordered_map_new(),
   }
 }
 
@@ -146,14 +147,14 @@ fn stage_max_int(a : Int, b : Int) -> Int {
 }
 
 ///|
-fn stage_prev_non_held(ks : Array[String], k : String, held : mbt_compat::OrderedMap[String, StageHoldPlan]) -> Option[String] {
+fn stage_prev_non_held(ks : Array[String], k : String, held : collections::OrderedMap[String, StageHoldPlan]) -> Option[String] {
   let mut i = ks.length() - 1
   while i >= 0 && ks[i] != k {
     i = i - 1
   }
   i = i - 1
   while i >= 0 {
-    if !mbt_compat::ordered_map_contains_mapkey(held, ks[i]) {
+    if !collections::ordered_map_contains_mapkey(held, ks[i]) {
       return Some(ks[i])
     }
     i = i - 1
@@ -162,8 +163,8 @@ fn stage_prev_non_held(ks : Array[String], k : String, held : mbt_compat::Ordere
 }
 
 ///|
-fn stage_has_linger_owner(held : mbt_compat::OrderedMap[String, StageHoldPlan], lk : String) -> Bool {
-  { let __mbt_mit_182 = mbt_compat::ordered_map_iter_lazy(held); while true { match (__mbt_mit_182.next)() { Some((_, p)) => {
+fn stage_has_linger_owner(held : collections::OrderedMap[String, StageHoldPlan], lk : String) -> Bool {
+  { let __mbt_mit_182 = collections::ordered_map_iter_lazy(held); while true { match (__mbt_mit_182.next)() { Some((_, p)) => {
     if p.linger_key == Some(lk) {
       return true
     }
@@ -178,23 +179,23 @@ fn ListStage::project_visible(self : ListStage, raw_keys : Array[String]) -> Arr
   } else {
     let out : Array[String] = []
     for k in raw_keys {
-      if !mbt_compat::ordered_map_contains_mapkey(self.held, k) {
+      if !collections::ordered_map_contains_mapkey(self.held, k) {
         out.push(k)
       }
     }
-    { let __mbt_mit_201 = mbt_compat::ordered_map_iter_lazy(self.lingering); while true { match (__mbt_mit_201.next)() { Some((lk, prev_opt)) => {
+    { let __mbt_mit_201 = collections::ordered_map_iter_lazy(self.lingering); while true { match (__mbt_mit_201.next)() { Some((lk, prev_opt)) => {
       if out.contains(lk) {
         continue
       }
       let at = match prev_opt {
         Some(b) =>
-        match mbt_compat::arr_search(out, b) {
+        match collections::arr_search(out, b) {
           Option::Some(i) => i + 1
           Option::None => out.length()
         }
         Option::None => out.length()
       }
-      mbt_compat::arr_insert(out, at, lk)
+      collections::arr_insert(out, at, lk)
     }, None => break } } }
     out
   }
@@ -203,7 +204,7 @@ fn ListStage::project_visible(self : ListStage, raw_keys : Array[String]) -> Arr
     return base
   }
   let hits : Array[(Int, String)] = []
-  let tracked_keys = mbt_compat::ordered_map_keys_iter(self.rekey_tracked).collect()
+  let tracked_keys = collections::ordered_map_keys_iter(self.rekey_tracked).collect()
   for rk in tracked_keys {
     let mut found = -1
     let mut i = base.length() - 1
@@ -217,7 +218,7 @@ fn ListStage::project_visible(self : ListStage, raw_keys : Array[String]) -> Arr
     if found >= 0 {
       hits.push((found, rk))
     } else {
-      let (gen, _) = mbt_compat::opt_unwrap(self.rekey_tracked.get(rk))
+      let (gen, _) = collections::opt_unwrap(self.rekey_tracked.get(rk))
       self.rekey_tracked.set(rk, (gen, Option::None))
     }
   }
@@ -225,12 +226,12 @@ fn ListStage::project_visible(self : ListStage, raw_keys : Array[String]) -> Arr
     self.visible_cache = base
     return base
   }
-  mbt_compat::arr_sort_by(hits, fn(a, b) { (if a.0 < b.0 { -1 } else if a.0 > b.0 { 1 } else { 0 }) })
+  collections::arr_sort_by(hits, fn(a, b) { (if a.0 < b.0 { -1 } else if a.0 > b.0 { 1 } else { 0 }) })
   let mut projected = base
   let mut copied = !physical_equal(base, raw_keys)
   for hit in hits {
     let (idx, rk) = hit
-    let (gen0, last_prev) = mbt_compat::opt_unwrap(self.rekey_tracked.get(rk))
+    let (gen0, last_prev) = collections::opt_unwrap(self.rekey_tracked.get(rk))
     let prev_k = if idx > 0 { Some(projected[idx - 1]) } else { None }
     let gen = match last_prev {
       Some(was_prev) if prev_k != Some(was_prev) => gen0 + 1
@@ -262,7 +263,7 @@ pub fn ListStage::ingest(self : ListStage, raw_keys : Array[String], now : Doubl
     let start = stage_max_int(raw_keys.length() - self.tail_window, 0)
     for j in start..<raw_keys.length() {
       let k = raw_keys[j]
-      if (self.is_rekey)(k) && !mbt_compat::ordered_map_contains_mapkey(self.rekey_tracked, k) {
+      if (self.is_rekey)(k) && !collections::ordered_map_contains_mapkey(self.rekey_tracked, k) {
         self.rekey_tracked.set(k, (0, Option::None))
       }
     }
@@ -272,17 +273,17 @@ pub fn ListStage::ingest(self : ListStage, raw_keys : Array[String], now : Doubl
   }
   let was = self.raw_was
   if !self.held.is_empty() {
-    let present : mbt_compat::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
+    let present : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
     for k in raw_keys {
       present.set(k, true)
     }
-    let gone = mbt_compat::ordered_map_keys_iter(self.held).filter(fn(k) { !mbt_compat::ordered_map_contains_mapkey(present, k) }).collect()
+    let gone = collections::ordered_map_keys_iter(self.held).filter(fn(k) { !collections::ordered_map_contains_mapkey(present, k) }).collect()
     for k in gone {
-      let plan_opt = mbt_compat::ordered_map_get_mapkey(self.held, k)
+      let plan_opt = collections::ordered_map_get_mapkey(self.held, k)
       self.held.remove(k)
       dropped_held.push(k)
       match plan_opt {
-        Option::Some(__mbt_sp_6) if (match __mbt_sp_6.linger_key { Some(lk) => true, _ => false }) => match __mbt_sp_6.linger_key { Some(lk) => if !stage_has_linger_owner(self.held, lk) && mbt_compat::ordered_map_contains_mapkey(self.lingering, lk) {
+        Option::Some(__mbt_sp_6) if (match __mbt_sp_6.linger_key { Some(lk) => true, _ => false }) => match __mbt_sp_6.linger_key { Some(lk) => if !stage_has_linger_owner(self.held, lk) && collections::ordered_map_contains_mapkey(self.lingering, lk) {
           self.lingering.remove(lk)
           dropped_lingers.push(lk)
         }, _ => panic("unreachable") }
@@ -290,7 +291,7 @@ pub fn ListStage::ingest(self : ListStage, raw_keys : Array[String], now : Doubl
       }
     }
   }
-  let seen : mbt_compat::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
+  let seen : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
   let seen_start = stage_max_int(was.length() - 2 * self.tail_window, 0)
   for i in seen_start..<was.length() {
     seen.set(was[i], true)
@@ -299,9 +300,9 @@ pub fn ListStage::ingest(self : ListStage, raw_keys : Array[String], now : Doubl
   let tail_start = stage_max_int(raw_keys.length() - self.tail_window, 0)
   for j in tail_start..<raw_keys.length() {
     let k = raw_keys[j]
-    guard !mbt_compat::ordered_map_contains_mapkey(seen, k) && !mbt_compat::ordered_map_contains_mapkey(self.held, k) else { continue }
+    guard !collections::ordered_map_contains_mapkey(seen, k) && !collections::ordered_map_contains_mapkey(self.held, k) else { continue }
     let item = inspect(k)
-    if item.policy.rekey_on_prev_change && !mbt_compat::ordered_map_contains_mapkey(self.rekey_tracked, k) {
+    if item.policy.rekey_on_prev_change && !collections::ordered_map_contains_mapkey(self.rekey_tracked, k) {
       self.rekey_tracked.set(k, (0, Option::None))
     }
     match item.starts_barrier_until {
@@ -337,7 +338,7 @@ pub fn ListStage::ingest(self : ListStage, raw_keys : Array[String], now : Doubl
         }
         .DeferUntilBarriers => {
           let mut until = self.barrier_until
-          { let __mbt_mit_356 = mbt_compat::ordered_map_iter_lazy(self.held); while true { match (__mbt_mit_356.next)() { Some((_, p)) => {
+          { let __mbt_mit_356 = collections::ordered_map_iter_lazy(self.held); while true { match (__mbt_mit_356.next)() { Some((_, p)) => {
             if p.release_at > until {
               until = p.release_at
             }
@@ -362,7 +363,7 @@ pub fn ListStage::ingest(self : ListStage, raw_keys : Array[String], now : Doubl
 /// extends past `now`.
 pub fn ListStage::tick(self : ListStage, now : Double) -> StageReleaseResult {
   let due : Array[String] = []
-  { let __mbt_mit_381 = mbt_compat::ordered_map_iter_lazy(self.held); while true { match (__mbt_mit_381.next)() { Some((k, p)) => {
+  { let __mbt_mit_381 = collections::ordered_map_iter_lazy(self.held); while true { match (__mbt_mit_381.next)() { Some((k, p)) => {
     if p.release_at <= now {
       due.push(k)
     }
@@ -379,7 +380,7 @@ pub fn ListStage::tick(self : ListStage, now : Double) -> StageReleaseResult {
   if self.barrier_until > now {
     let rescheduled : Array[(String, Double)] = []
     for k in due {
-      let p = mbt_compat::opt_unwrap(self.held.get(k))
+      let p = collections::opt_unwrap(self.held.get(k))
       self.held.set(k, StageHoldPlan::{ ..p, release_at: self.barrier_until })
       rescheduled.push((k, self.barrier_until))
     }
@@ -394,7 +395,7 @@ pub fn ListStage::tick(self : ListStage, now : Double) -> StageReleaseResult {
   let released : Array[String] = []
   let cand_lingers : Array[String] = []
   for k in due {
-    let p = mbt_compat::opt_unwrap(self.held.get(k))
+    let p = collections::opt_unwrap(self.held.get(k))
     self.held.remove(k)
     released.push(k)
     match p.linger_key {
@@ -416,8 +417,8 @@ pub fn ListStage::tick(self : ListStage, now : Double) -> StageReleaseResult {
 ///|
 /// Immediately release all held items and lingering anchors, marking flushed keys.
 pub fn ListStage::flush(self : ListStage) -> StageFlushResult {
-  let flushed = mbt_compat::ordered_map_keys_iter(self.held).collect()
-  let flushed_lingers = mbt_compat::ordered_map_keys_iter(self.lingering).collect()
+  let flushed = collections::ordered_map_keys_iter(self.held).collect()
+  let flushed_lingers = collections::ordered_map_keys_iter(self.lingering).collect()
   for k in flushed {
     self.flushed.set(k, true)
   }
@@ -433,7 +434,7 @@ pub fn ListStage::flush(self : ListStage) -> StageFlushResult {
 pub fn ListStage::recompute_bridged(self : ListStage, is_pair : (String, String) -> Bool) -> Unit {
   self.bridged.clear()
   guard !self.held.is_empty() && self.visible_cache.length() >= 2 else { return }
-  let pos : mbt_compat::OrderedMap[String, Int] = mbt_compat::ordered_map_new()
+  let pos : collections::OrderedMap[String, Int] = collections::ordered_map_new()
   for i, k in self.raw_was {
     pos.set(k, i)
   }
@@ -442,10 +443,10 @@ pub fn ListStage::recompute_bridged(self : ListStage, is_pair : (String, String)
     let b = self.visible_cache[i + 1]
     let ra = self.unalias(a)
     let rb = self.unalias(b)
-    guard mbt_compat::ordered_map_get_mapkey(pos, ra) is Some(ia) && mbt_compat::ordered_map_get_mapkey(pos, rb) is Some(ib) && ib > ia + 1 else { continue }
+    guard collections::ordered_map_get_mapkey(pos, ra) is Some(ia) && collections::ordered_map_get_mapkey(pos, rb) is Some(ib) && ib > ia + 1 else { continue }
     let mut all_held = true
     for j in (ia + 1)..<ib {
-      if !mbt_compat::ordered_map_contains_mapkey(self.held, self.raw_was[j]) {
+      if !collections::ordered_map_contains_mapkey(self.held, self.raw_was[j]) {
         all_held = false
         break
       }
@@ -459,14 +460,14 @@ pub fn ListStage::recompute_bridged(self : ListStage, is_pair : (String, String)
 ///|
 /// Whether visible key `k` is currently bridged across held items to its predecessor.
 pub fn ListStage::is_bridged(self : ListStage, k : String) -> Bool {
-  mbt_compat::ordered_map_contains_mapkey(self.bridged, k)
+  collections::ordered_map_contains_mapkey(self.bridged, k)
 }
 
 ///|
 /// Earliest `release_at` among currently held items, or `None` when none are held.
 pub fn ListStage::next_due_at(self : ListStage) -> Option[Double] {
   let mut best : Option[Double] = Option::None
-  { let __mbt_mit_485 = mbt_compat::ordered_map_iter_lazy(self.held); while true { match (__mbt_mit_485.next)() { Some((_, p)) => {
+  { let __mbt_mit_485 = collections::ordered_map_iter_lazy(self.held); while true { match (__mbt_mit_485.next)() { Some((_, p)) => {
     match best {
       Some(b) => if p.release_at < b { best = Some(p.release_at) }
       Option::None => best = Some(p.release_at)
@@ -478,31 +479,31 @@ pub fn ListStage::next_due_at(self : ListStage) -> Option[Double] {
 ///|
 /// Resolve a possibly rekeyed alias back to its underlying raw key.
 pub fn ListStage::unalias(self : ListStage, k : String) -> String {
-  mbt_compat::ordered_map_get_mapkey(self.alias_to_raw, k).unwrap_or(k)
+  collections::ordered_map_get_mapkey(self.alias_to_raw, k).unwrap_or(k)
 }
 
 ///|
 /// Whether raw key `k` is currently held.
 pub fn ListStage::is_held(self : ListStage, k : String) -> Bool {
-  mbt_compat::ordered_map_contains_mapkey(self.held, k)
+  collections::ordered_map_contains_mapkey(self.held, k)
 }
 
 ///|
 /// Whether key `k` is currently kept as a lingering placeholder.
 pub fn ListStage::is_lingering(self : ListStage, k : String) -> Bool {
-  mbt_compat::ordered_map_contains_mapkey(self.lingering, k)
+  collections::ordered_map_contains_mapkey(self.lingering, k)
 }
 
 ///|
 /// Whether raw key `k` was flushed by `flush`.
 pub fn ListStage::is_flushed(self : ListStage, k : String) -> Bool {
-  mbt_compat::ordered_map_contains_mapkey(self.flushed, k)
+  collections::ordered_map_contains_mapkey(self.flushed, k)
 }
 
 ///|
 /// Reveal timestamp recorded for a `CoMoveWithBarrier` item (-1.0 when none).
 pub fn ListStage::shows_at(self : ListStage, k : String) -> Double {
-  mbt_compat::ordered_map_get_mapkey(self.shows_at, k).unwrap_or(-1.0)
+  collections::ordered_map_get_mapkey(self.shows_at, k).unwrap_or(-1.0)
 }
 
 ///|
@@ -526,7 +527,7 @@ pub fn ListStage::has_held(self : ListStage) -> Bool {
 ///|
 /// Active hold plan for raw key `k`, if held.
 pub fn ListStage::held_plan(self : ListStage, k : String) -> Option[StageHoldPlan] {
-  mbt_compat::ordered_map_get_mapkey(self.held, k)
+  collections::ordered_map_get_mapkey(self.held, k)
 }
 
 ///|
@@ -594,22 +595,22 @@ pub fn StageOriginTracker::classify(self : StageOriginTracker, keys : Array[Stri
   let was_settled = self.settled
   self.settled = settled
   let now : Array[String] = []
-  let seen : mbt_compat::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
+  let seen : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
   for k in keys {
-    if !mbt_compat::ordered_map_contains_mapkey(seen, k) {
+    if !collections::ordered_map_contains_mapkey(seen, k) {
       seen.set(k, true)
       now.push(k)
     }
   }
   let was = self.had
   self.had = now
-  let in_was : mbt_compat::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
+  let in_was : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
   for k in was {
     in_was.set(k, true)
   }
   let mut first_kept = -1
   for i, k in was {
-    if mbt_compat::ordered_map_contains_mapkey(seen, k) && (self.is_anchor)(k) {
+    if collections::ordered_map_contains_mapkey(seen, k) && (self.is_anchor)(k) {
       first_kept = i
       break
     }
@@ -617,16 +618,16 @@ pub fn StageOriginTracker::classify(self : StageOriginTracker, keys : Array[Stri
   let came : Array[String] = []
   let mut prepended = false
   if first_kept >= 0 {
-    match mbt_compat::arr_search(now, was[first_kept]) {
+    match collections::arr_search(now, was[first_kept]) {
       Option::Some(from) => {
         for i in 0..<from {
-          if !mbt_compat::ordered_map_contains_mapkey(in_was, now[i]) {
+          if !collections::ordered_map_contains_mapkey(in_was, now[i]) {
             prepended = true
             break
           }
         }
         for i in (from + 1)..<now.length() {
-          if !mbt_compat::ordered_map_contains_mapkey(in_was, now[i]) {
+          if !collections::ordered_map_contains_mapkey(in_was, now[i]) {
             came.push(now[i])
           }
         }
@@ -667,7 +668,7 @@ pub fn StageOriginTracker::classify(self : StageOriginTracker, keys : Array[Stri
       let mut has_live_removed = false
       for i in (first_kept + 1)..<was.length() {
         let k = was[i]
-        if !mbt_compat::ordered_map_contains_mapkey(seen, k) && is_live_removable(k) {
+        if !collections::ordered_map_contains_mapkey(seen, k) && is_live_removable(k) {
           has_live_removed = true
           break
         }

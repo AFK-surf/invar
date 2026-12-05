@@ -1,6 +1,6 @@
 // Invar-specific headless extensions kept out of generated files.
 
-import "mbt_compat"
+import "collections"
 import "signals"
 import "view"
 
@@ -123,7 +123,7 @@ fn sort_views_by_tree_order[T](arr : Array[T], node_of : (T) -> view::View) -> U
   for let mut i = 0; i < n; i = i + 1 {
     order[i] = i
   }
-  mbt_compat::arr_sort_by(order, fn(a, b) {
+  collections::arr_sort_by(order, fn(a, b) {
     let ra = if ranks[a] < 0 { 2147483647 } else { ranks[a] }
     let rb = if ranks[b] < 0 { 2147483647 } else { ranks[b] }
     if ra != rb {
@@ -320,7 +320,7 @@ fn rove_stop_cache_drop(rf : RovingFocus) -> Unit {
   let mut i = 0
   while i < rove_stop_cache.length() {
     if physical_equal(rove_stop_cache[i].rf, rf) {
-      let entry = mbt_compat::arr_remove(rove_stop_cache, i)
+      let entry = collections::arr_remove(rove_stop_cache, i)
       entry.disposed = true
       entry.active_members = 0
       rove_stop_stop_watch(entry)

@@ -1,5 +1,5 @@
+import "collections"
 import "dmath"
-import "mbt_compat"
 
 // Pixels as a JPEG (baseline, as ITU T.81 has it, with its Annex K tables): YCbCr, every component whole (4:4:4), its
 // quantization the Annex's tables scaled by a quality from 1 to 100 as libjpeg scales them (so a 90 here is a 90
@@ -72,7 +72,7 @@ fn huff_codes(bits : Array[Int], vals : Array[Int]) -> Array[(Int, Int)] {
 fn quant(base : Array[Int], quality : Int) -> Array[Int] {
   let q = if quality < 1 { 1 } else if quality > 100 { 100 } else { quality }
   let scale = if q < 50 { (5000 / q) } else { 200 - q * 2 }
-  mbt_compat::arr_map(base, fn(b) {
+  collections::arr_map(base, fn(b) {
     let v = (b * scale + 50) / 100
     if v < 1 {
       1
@@ -300,7 +300,7 @@ pub fn jpeg(w : Int, h : Int, rgba : FixedArray[Byte], quality? : Int) -> Bytes 
   }
   bits.flush()
   u16(0xFFD9)
-  mbt_compat::bytes_from_array(o)
+  collections::bytes_from_array(o)
 }
 
 ///|

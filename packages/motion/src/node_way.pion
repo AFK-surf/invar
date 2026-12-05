@@ -1,4 +1,3 @@
-import "mbt_compat"
 import "signals"
 import "ui"
 import "view"
@@ -26,7 +25,7 @@ pub fn NodeWay::new(v : Double) -> NodeWay {
 /// drops both the timeline moment and `self.due`.
 fn NodeWay::arm(self : NodeWay, n : view::View) -> Unit {
   if self.way.ends_at() >= 0.0 && n.alive() {
-    let unkeep : mbt_compat::Ref[Option[() -> Unit]] = mbt_compat::ref_new(Option::None)
+    let unkeep : signals::Ref[Option[() -> Unit]] = signals::ref_new(Option::None)
     let drop_unkeep = fn() {
       match unkeep.v {
         Some(f) => {

@@ -1,4 +1,5 @@
-import "mbt_compat"
+import "collections"
+
 
 // The Arabic shaper: each letter's joining form found by the joining state
 // machine and given its feature's mask (isol, fina, medi, init and Syriac's), the features in their stages, and
@@ -49,7 +50,7 @@ fn categorize(script : Int, direction : Direction, gsub_script : Int) -> Int {
     } else {
       SHAPER_DEFAULT
     }
-  } else if mbt_compat::arr_iter(["Beng", "Deva", "Gujr", "Guru", "Knda", "Mlym", "Orya", "Taml", "Telu"]).any(fn(t) { tag(t) == script }) {
+  } else if collections::arr_iter(["Beng", "Deva", "Gujr", "Guru", "Knda", "Mlym", "Orya", "Taml", "Telu"]).any(fn(t) { tag(t) == script }) {
     // the Universal Shaping Engine's (for a font with the '3' tags) is not ported: these get the Indic shaper
     if gsub_script == tag("DFLT") || gsub_script == tag("latn") {
       SHAPER_DEFAULT
@@ -129,7 +130,7 @@ fn arabic_reorder_marks(buffer : Buffer, start : Int, end : Int) -> Unit {
     }
     buffer.merge_clusters(start, j)
     // rotate [start, j) left by i - start
-    let moved = mbt_compat::array_slice_clamp(buffer.info, start, j)
+    let moved = collections::array_slice_clamp(buffer.info, start, j)
     let k = i - start
     for n in 0..<moved.length() {
       buffer.info[start + n] = moved[((n + k) % moved.length())]

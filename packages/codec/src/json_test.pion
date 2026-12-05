@@ -1,0 +1,23 @@
+test "codec::parse_json and Json::stringify round-trip (native & wasm)" {
+  let src = "{\"name\":\"Invar\",\"count\":42,\"ratio\":0.1,\"ok\":true,\"none\":null,\"items\":[1,-2.5,\"hi\\n😀\"]}"
+  match parse_json(src) {
+    Ok(v) => {
+      let out = v.stringify()
+      match parse_json(out) {
+        Ok(v2) => {
+          if !nativejson_eq(v, v2) {
+            panic("json_test: roundtrip mismatch: " + out)
+          }
+        }
+        Err(e) => panic("json_test: re-parse failed: " + e)
+      }
+    }
+    Err(e) => panic("json_test: parse failed: " + e)
+  }
+  if !(parse_json("{\"bad\":}") is Err(_)) {
+    panic("json_test: expected error on malformed object")
+  }
+  if !(parse_json("01") is Err(_)) {
+    panic("json_test: expected error on leading zero")
+  }
+}

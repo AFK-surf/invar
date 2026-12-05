@@ -1,4 +1,5 @@
-import "mbt_compat"
+import "collections"
+
 
 // tiny-skia's raster pipeline (src/pipeline/mod.rs, after Skia's SkRasterPipeline): a list of stages run over a
 // rect 8 pixels at a time in floats (highp) or 16 at a time in 0..=255 integers (lowp, where every stage has one).
@@ -304,7 +305,7 @@ fn RasterPipelineBuilder::compile(self : RasterPipelineBuilder) -> RasterPipelin
   if self.stages.is_empty() {
     return RasterPipeline::{ stages: [], low: false, ctx: Context::new() }
   }
-  let lowp_ok = mbt_compat::arr_iter(self.stages).all(fn(s) { s.lowp() })
+  let lowp_ok = collections::arr_iter(self.stages).all(fn(s) { s.lowp() })
   RasterPipeline::{ stages: self.stages, low: !self.force_hq_pipeline && lowp_ok, ctx: self.ctx }
 }
 

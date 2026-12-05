@@ -1,4 +1,4 @@
-import "mbt_compat"
+import "collections"
 
 // OpenType and TrueType fonts (as read-fonts and skrifa read them): a face of a font file or collection, its tables,
 // its character map, its metrics and names, and its glyphs' outlines in font units (skrifa's unhinted, unscaled
@@ -19,7 +19,7 @@ pub enum PathCmd {
 ///|
 pub struct Face {
   data : Bytes
-  tables : mbt_compat::OrderedMap[String, (Int, Int)]
+  tables : collections::OrderedMap[String, (Int, Int)]
   units_per_em : Int
   num_glyphs : Int
   loca_long : Bool
@@ -91,7 +91,7 @@ pub fn Face::parse(data : Bytes, index : Int) -> Option[Face] {
   }
   let offset = if tag_at(data, 0) == "ttcf" { u32(data, 12 + index * 4) } else { 0 }
   let num_tables = u16(data, offset + 4)
-  let tables : mbt_compat::OrderedMap[String, (Int, Int)] = mbt_compat::ordered_map_new()
+  let tables : collections::OrderedMap[String, (Int, Int)] = collections::ordered_map_new()
   for k in 0..<num_tables {
     let r = offset + 12 + k * 16
     let t = tag_at(data, r)
@@ -458,10 +458,10 @@ pub fn Face::metrics(self : Face, coords? : Array[Int]) -> Metrics {
     ascent = ascent + d("hasc")
     descent = descent + d("hdsc")
     leading = leading + d("hlgp")
-    cap_height = mbt_compat::opt_map(cap_height, fn(v) { v + d("cpht") })
-    x_height = mbt_compat::opt_map(x_height, fn(v) { v + d("xhgt") })
-    underline = mbt_compat::opt_map(underline, fn(u) { (u.0 + d("undo"), u.1 + d("unds")) })
-    strikeout = mbt_compat::opt_map(strikeout, fn(u) { (u.0 + d("stro"), u.1 + d("strs")) })
+    cap_height = collections::opt_map(cap_height, fn(v) { v + d("cpht") })
+    x_height = collections::opt_map(x_height, fn(v) { v + d("xhgt") })
+    underline = collections::opt_map(underline, fn(u) { (u.0 + d("undo"), u.1 + d("unds")) })
+    strikeout = collections::opt_map(strikeout, fn(u) { (u.0 + d("stro"), u.1 + d("strs")) })
   }
   Metrics::{
     units_per_em: self.units_per_em,
@@ -663,8 +663,8 @@ pub fn Face::glyph_bbox(self : Face, glyph : Int) -> Option[(Int, Int, Int, Int)
     if xs.length() == 0 {
       return Option::None
     }
-    let mn = fn(a : Array[Float]) { mbt_compat::arr_fold(a, a[0], fn(m, v) { if v < m { v } else { m } }).to_int() }
-    let mx = fn(a : Array[Float]) { mbt_compat::arr_fold(a, a[0], fn(m, v) { if v > m { v } else { m } }).to_int() }
+    let mn = fn(a : Array[Float]) { collections::arr_fold(a, a[0], fn(m, v) { if v < m { v } else { m } }).to_int() }
+    let mx = fn(a : Array[Float]) { collections::arr_fold(a, a[0], fn(m, v) { if v > m { v } else { m } }).to_int() }
     return Some((mn(xs), mn(ys), mx(xs), mx(ys)))
   }
   match self.glyph_range(glyph) {
@@ -792,9 +792,9 @@ fn Face::load_glyf(self : Face, glyph : Int, pts : GlyfPoints, depth : Int, coor
     }
     if coords.length() > 0 {
       // gvar's deltas, with four phantom points after the outline's
-      let vx = mbt_compat::arr_concat(xs, [0, 0, 0, 0])
-      let vy = mbt_compat::arr_concat(ys, [0, 0, 0, 0])
-      let contour_ends = mbt_compat::arr_makei(n_contours, fn(k) { u16(b, ends + k * 2) })
+      let vx = collections::arr_concat(xs, [0, 0, 0, 0])
+      let vy = collections::arr_concat(ys, [0, 0, 0, 0])
+      let contour_ends = collections::arr_makei(n_contours, fn(k) { u16(b, ends + k * 2) })
       match self.simple_deltas(glyph, vx, vy, contour_ends, coords) {
         Some((dx, dy)) =>
         { for k in 0..<n_points {

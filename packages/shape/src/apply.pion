@@ -1,4 +1,5 @@
-import "mbt_compat"
+import "collections"
+
 
 // Applying lookups (ot/lookup/mod.rs): which glyphs a lookup skips, matching
 // input, backtrack and lookahead sequences, recursing into nested lookups, ligating, and walking the buffer.
@@ -450,7 +451,7 @@ fn apply_lookup(ctx : ApplyContext, input_len : Int, match_end : Int, records : 
       next = next - delta
     }
     // copy_within(next..count, next + delta)
-    let moved = mbt_compat::array_slice_clamp(ctx.match_positions, next, count)
+    let moved = collections::array_slice_clamp(ctx.match_positions, next, count)
     for k in 0..<moved.length() {
       ctx.set_match_position(next + delta + k, moved[k])
     }

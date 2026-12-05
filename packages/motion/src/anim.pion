@@ -1,5 +1,5 @@
+import "collections"
 import "halt"
-import "mbt_compat"
 import "signals"
 import "ui"
 
@@ -101,7 +101,7 @@ fn laid_once(c : ui::Ctx, f : () -> Unit) -> Unit {
 fn Anim::tells_now(self : Anim, c : ui::Ctx) -> Bool {
   match laid_ways.v {
     Some(ways) => {
-      if !mbt_compat::arr_iter(ways).any(fn(w) { physical_equal(w.0, self) }) {
+      if !collections::arr_iter(ways).any(fn(w) { physical_equal(w.0, self) }) {
         ways.push((self, self.way(c)))
       }
       false
@@ -501,7 +501,7 @@ fn anim_built(c : ui::Ctx, id : Int, a : Anim) -> Unit {
 /// What asked the Anim kept by `id` is no longer built (a page gone, a row scrolled away: made anew at rest when it comes
 /// back): forgotten, or once it has got where it went (anims_let_go).
 fn anim_unbuilt(id : Int) -> Unit {
-  match mbt_compat::ordered_map_get_mapkey(anims, id) {
+  match collections::ordered_map_get_mapkey(anims, id) {
     Some(a) => {
       a.built = false
       if a.running {
@@ -523,7 +523,7 @@ fn anims_let_go(c : ui::Ctx) -> Unit {
   }
   let keep : Array[Int] = []
   for id in anims_moving {
-    match mbt_compat::ordered_map_get_mapkey(anims, id) {
+    match collections::ordered_map_get_mapkey(anims, id) {
       Some(a) if !a.built => if a.running && now < a.ends() { keep.push(id) } else { anims.remove(id) }
       _ => ()
     }
@@ -540,7 +540,7 @@ pub fn anim(c : ui::Ctx, key : String, init : Double, global? : Bool) -> Anim {
 
   install()
   let id = if global { motion_key(key) } else { c.id(key) }
-  let a = match mbt_compat::ordered_map_get_mapkey(anims, id) {
+  let a = match collections::ordered_map_get_mapkey(anims, id) {
     Some(a) => a
     Option::None => {
       let a = Anim::new(init)
@@ -563,7 +563,7 @@ pub fn anim(c : ui::Ctx, key : String, init : Double, global? : Bool) -> Anim {
 pub fn animate(c : ui::Ctx, key : String, target : Double, spec? : Spec, from? : Double, loc~ : String = "") -> Double {
   let spec = match spec { Some(v) => v, None => animate_spring }
 
-  let first = !mbt_compat::ordered_map_contains_mapkey(anims, c.id(key))
+  let first = !collections::ordered_map_contains_mapkey(anims, c.id(key))
   let a = anim(c, key, match from {
     Some(f) => f
     Option::None => target
@@ -590,7 +590,7 @@ pub fn told(c : ui::Ctx, key : String, target : Double, spec? : Spec, loc~ : Str
   let spec = match spec { Some(v) => v, None => spring() }
 
   signals::untracked(fn() {
-    let first = !mbt_compat::ordered_map_contains_mapkey(anims, c.id(key))
+    let first = !collections::ordered_map_contains_mapkey(anims, c.id(key))
     let a = anim(c, key, target)
     if !first {
       a.follow(c, target, spec, loc=loc)
@@ -606,7 +606,7 @@ pub fn told(c : ui::Ctx, key : String, target : Double, spec? : Spec, loc~ : Str
 pub fn pressing(c : ui::Ctx, id : Int) -> Double {
   let down = c.pressed(id)
   let key = "\u{1}press/\{id}"
-  let a = match mbt_compat::ordered_map_get_mapkey(anims, motion_key(key)) {
+  let a = match collections::ordered_map_get_mapkey(anims, motion_key(key)) {
     Some(a) => a
     Option::None => {
       if !down {

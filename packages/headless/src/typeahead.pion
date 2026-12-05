@@ -1,4 +1,6 @@
-import "mbt_compat"
+import "collections"
+import "signals"
+import "utf16"
 import "view"
 
 // Typeahead: incremental prefix search across live focusable items (used by menu, listbox, and custom controls).
@@ -17,7 +19,7 @@ import "view"
 /// ASCII A..Z folded to a..z for case-insensitive typeahead matching.
 fn typeahead_small(s : String) -> String {
   let b = StringBuilder()
-  { let __mbt_s_18 = s; let __mbt_sn_18 = __mbt_s_18.length(); let mut __mbt_sp_18 = 0; while __mbt_sp_18 < __mbt_sn_18 { let (__mbt_ch_18, __mbt_spn_18) = mbt_compat::str_cursor_step(__mbt_s_18, __mbt_sp_18); __mbt_sp_18 = __mbt_spn_18; let c = __mbt_ch_18;
+  { let __mbt_s_18 = s; let __mbt_sn_18 = __mbt_s_18.length(); let mut __mbt_sp_18 = 0; while __mbt_sp_18 < __mbt_sn_18 { let (__mbt_ch_18, __mbt_spn_18) = utf16::cursor_step(__mbt_s_18, __mbt_sp_18); __mbt_sp_18 = __mbt_spn_18; let c = __mbt_ch_18;
     if c >= 'A' && c <= 'Z' {
       b.write_char((c.to_int() + 32).unsafe_to_char())
     } else {
@@ -30,14 +32,14 @@ fn typeahead_small(s : String) -> String {
 ///|
 /// Whether every character of `s` is `c`.
 fn typeahead_all(s : String, c : Char) -> Bool {
-  mbt_compat::str_iter(s).all(fn(x) { x == c })
+  collections::str_iter(s).all(fn(x) { x == c })
 }
 
 ///|
 /// Incremental prefix matcher over a list of live focusable nodes.
 pub struct Typeahead {
   priv window_ms : Double
-  priv typed : mbt_compat::Ref[(String, Double)]
+  priv typed : signals::Ref[(String, Double)]
 }
 
 ///|
@@ -45,7 +47,7 @@ pub struct Typeahead {
 pub fn Typeahead::new(window_ms? : Double) -> Typeahead {
   let window_ms = window_ms.unwrap_or(500.0)
 
-  Typeahead::{ window_ms: window_ms, typed: mbt_compat::ref_new(("", 0.0)) }
+  Typeahead::{ window_ms: window_ms, typed: signals::ref_new(("", 0.0)) }
 }
 
 ///|
@@ -66,7 +68,7 @@ pub fn Typeahead::match_next(self : Typeahead, c : Char, at : Double, live : Arr
   if n == 0 {
     return false
   }
-  let first = mbt_compat::str_get_char(small, 0).unwrap_or(' ')
+  let first = utf16::char_at(small, 0).unwrap_or(' ')
   let (find, from_next) = if typeahead_all(now, first) { (small, true) } else { (now, false) }
   let mut focused_idx : Option[Int] = Option::None
   for let mut idx = 0; idx < n; idx = idx + 1 {

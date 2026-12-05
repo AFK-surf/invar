@@ -4,11 +4,12 @@ version = "0.1.0"
 
 license = "MIT"
 [dependencies]
+collections = { path = "../collections" }
+utf16 = { path = "../utf16" }
 halt = { path = "../halt" }
 headless_core = { path = "../headless_core" }
 signals = { path = "../signals" }
 view = { path = "../view" }
-mbt_compat = { path = "../mbt_compat" }
 
 [dev-dependencies]
 dmath = { path = "../dmath" }

@@ -1,4 +1,5 @@
-import "mbt_compat"
+import "collections"
+import "utf16"
 import "signals"
 import "ui"
 
@@ -292,11 +293,11 @@ struct ListMo {
   mut names : Array[String]
   mut changed_frame : Int
   mut close_until : Double
-  arrived : mbt_compat::OrderedMap[Int, Double]
-  lifted : mbt_compat::OrderedMap[Int, Double]
-  reborn : mbt_compat::OrderedMap[Int, Int]
+  arrived : collections::OrderedMap[Int, Double]
+  lifted : collections::OrderedMap[Int, Double]
+  reborn : collections::OrderedMap[Int, Int]
   lift_mover : ui::Mover
-  unghost : mbt_compat::OrderedMap[Int, Bool]
+  unghost : collections::OrderedMap[Int, Bool]
 }
 
 ///|
@@ -316,9 +317,9 @@ struct MotionState {
   entries : Array[Moving]
   mut laid : Bool
   at : Array[Int]
-  recs : mbt_compat::OrderedMap[Int, Rec]
+  recs : collections::OrderedMap[Int, Rec]
   dead : Array[Int]
-  lists : mbt_compat::OrderedMap[Int, ListMo]
+  lists : collections::OrderedMap[Int, ListMo]
   ghosts : Array[Ghost]
 }
 
@@ -684,7 +685,7 @@ pub fn measure_drawn(c : ui::Ctx, i : Int, key : String) -> Unit {
 pub fn measured(c : ui::Ctx, key : String) -> Option[Double] {
   let k = motion_key("measure\u{1}" + key)
   measure_read(measure_tall, k, name=key)
-  match mbt_compat::ordered_map_get_mapkey(mo.recs, k) {
+  match collections::ordered_map_get_mapkey(mo.recs, k) {
     Some(r) => {
       // (kept while what reads it is built, laid out or not: let go with it, rec_unread)
       if c.on_unbuilt(hash_mix(0x72656164, k), fn() { rec_unread(k) }) {
@@ -700,7 +701,7 @@ pub fn measured(c : ui::Ctx, key : String) -> Option[Double] {
 /// What read how tall keyed node `k` was (measured) is no longer built: kept only while what lays it out is, or while
 /// it moves (dead_let_go).
 fn rec_unread(k : Int) -> Unit {
-  match mbt_compat::ordered_map_get_mapkey(mo.recs, k) {
+  match collections::ordered_map_get_mapkey(mo.recs, k) {
     Some(r) => {
       r.read = false
       if !r.alive {
@@ -740,7 +741,7 @@ pub fn stop_for(c : ui::Ctx, by : String, at : Double) -> Unit {
 /// shape there).
 pub fn reshaped_over(c : ui::Ctx, key : String) -> Double {
   ignore(c)
-  match mbt_compat::ordered_map_get_mapkey(mo.recs, motion_key(key)) {
+  match collections::ordered_map_get_mapkey(mo.recs, motion_key(key)) {
     Some(r) if r.alive && !r.g_carry => {
       let p = r.gp.get(c)
       if p < 1.0 {
@@ -759,7 +760,7 @@ pub fn reshaped_over(c : ui::Ctx, key : String) -> Double {
 /// has not ended (built again at its end). None before it ever set out, or carried to another place.
 pub fn reshape_way(c : ui::Ctx, key : String) -> Option[(Double, Double)] {
   ignore(c)
-  match mbt_compat::ordered_map_get_mapkey(mo.recs, motion_key(key)) {
+  match collections::ordered_map_get_mapkey(mo.recs, motion_key(key)) {
     Some(r) if r.alive && !r.g_carry && r.gp.start >= 0.0 => {
       // (what reads it built again at its declared end: Anim::over)
       ignore(r.gp.over(c))
@@ -776,7 +777,7 @@ pub fn reshape_way(c : ui::Ctx, key : String) -> Option[(Double, Double)] {
 /// it in each frame, one way, never a way of its own declared alike. None as reshape_way.
 pub fn reshape_share(c : ui::Ctx, key : String) -> Option[(Double) -> Double] {
   ignore(c)
-  match mbt_compat::ordered_map_get_mapkey(mo.recs, motion_key(key)) {
+  match collections::ordered_map_get_mapkey(mo.recs, motion_key(key)) {
     Some(r) if r.alive && !r.g_carry && r.gp.start >= 0.0 => {
       let way = r.gp
       Some(fn(at) { way.value_at(at) })
@@ -800,7 +801,7 @@ pub fn reshape_share(c : ui::Ctx, key : String) -> Option[(Double) -> Double] {
 pub fn measured_rect(c : ui::Ctx, key : String) -> Option[(Double, Double, Double, Double)] {
   measure_read(measure_at, motion_key("measure\u{1}" + key), name=key)
   measure_read(measure_size, motion_key("measure\u{1}" + key), name=key)
-  match mbt_compat::ordered_map_get_mapkey(mo.recs, motion_key("measure\u{1}" + key)) {
+  match collections::ordered_map_get_mapkey(mo.recs, motion_key("measure\u{1}" + key)) {
     // (its node the frame's: laid out in the layout the frame is painted from)
     // (its node the frame's: laid out in the layout the frame is painted from)
     Some(r) if r.alive && r.node >= 0 && r.seen == measures_laid_in.v && c.painting() => {
@@ -817,7 +818,7 @@ pub fn measured_rect(c : ui::Ctx, key : String) -> Option[(Double, Double, Doubl
 /// and its ancestors' offsets; its size is as laid out (scales and clipping are not included). Unlike measured_rect,
 /// this is a snapshot for an action, not a place for something to follow while the node moves.
 pub fn measured_drawn_rect(c : ui::Ctx, key : String) -> Option[(Double, Double, Double, Double)] {
-  mbt_compat::opt_map(measured_drawn_state(c, key), fn(s) { s.rect })
+  collections::opt_map(measured_drawn_state(c, key), fn(s) { s.rect })
 }
 
 ///|
@@ -827,7 +828,7 @@ pub fn measured_drawn_rect(c : ui::Ctx, key : String) -> Option[(Double, Double,
 /// island moved with its node, a list's foot as the side panel slides), as far as that carried its node: what takes it
 /// from there takes it from where it shows now, not from where it was built (words sent, their cards flying from them).
 pub fn measured_drawn_state(c : ui::Ctx, key : String) -> Option[ui::DrawnState] {
-  match mbt_compat::ordered_map_get_mapkey(mo.recs, motion_key("measure\u{1}" + key)) {
+  match collections::ordered_map_get_mapkey(mo.recs, motion_key("measure\u{1}" + key)) {
     Some(r) if r.alive =>
     match (r.drawn, r.drawn_of) {
       (Some(d), (id, x0, y0)) if id != 0 =>
@@ -885,7 +886,7 @@ pub fn measured_radii(c : ui::Ctx, key : String) -> Option[MeasuredCorners] {
   let k = motion_key("measure\u{1}" + key)
   measure_read(measure_size, k, name=key)
   measure_read(measure_radii, k, name=key)
-  match mbt_compat::ordered_map_get_mapkey(mo.recs, k) {
+  match collections::ordered_map_get_mapkey(mo.recs, k) {
     Some(r) if r.alive => Some(MeasuredCorners::{ values: r.rad })
     _ => Option::None
   }
@@ -897,7 +898,7 @@ pub fn measured_radii(c : ui::Ctx, key : String) -> Option[MeasuredCorners] {
 pub fn measured_size(c : ui::Ctx, key : String) -> Option[(Double, Double)] {
   ignore(c)
   measure_read(measure_size, motion_key("measure\u{1}" + key), name=key)
-  match mbt_compat::ordered_map_get_mapkey(mo.recs, motion_key("measure\u{1}" + key)) {
+  match collections::ordered_map_get_mapkey(mo.recs, motion_key("measure\u{1}" + key)) {
     Some(r) if r.alive => Some((r.w, r.h))
     _ => Option::None
   }
@@ -931,7 +932,7 @@ fn carrier(c : ui::Ctx, i : Int) -> Option[(Moving, Rec)] {
     }
     match entry_of(c, p) {
       Some(e) if e.reshape =>
-      return match mbt_compat::ordered_map_get_mapkey(mo.recs, e.key) {
+      return match collections::ordered_map_get_mapkey(mo.recs, e.key) {
         Some(r) => Some((e, r))
         Option::None => Option::None
       }
@@ -957,11 +958,11 @@ pub fn layout_rest(key : String) -> Double {
       e = x
     }
   }
-  match mbt_compat::ordered_map_get_mapkey(mo.recs, k) {
+  match collections::ordered_map_get_mapkey(mo.recs, k) {
     Some(r) => {
-      mbt_compat::arr_each([r.ox, r.oy, r.ef, r.em, r.gp, r.hp], at)
+      collections::arr_each([r.ox, r.oy, r.ef, r.em, r.gp, r.hp], at)
       // (carried on a shape's ground: until that is there)
-      match mbt_compat::ordered_map_get_mapkey(mo.recs, r.on) {
+      match collections::ordered_map_get_mapkey(mo.recs, r.on) {
         Some(ar) if r.on != 0 => at(ar.gp)
         _ => ()
       }
@@ -1008,26 +1009,26 @@ pub fn list_keys(c : ui::Ctx, list : String, keys : Array[String], liftable? : (
   let frame = c.frame_number()
   // the very names of the frame before (a list that keeps them while it is the same): nothing to work out again, as
   // many as it has rows
-  match mbt_compat::ordered_map_get_mapkey(mo.lists, id) {
+  match collections::ordered_map_get_mapkey(mo.lists, id) {
     Some(l) if physical_equal(l.names, keys) => {
       list_seen(c, id)
       return id
     }
     _ => ()
   }
-  let lm = match mbt_compat::ordered_map_get_mapkey(mo.lists, id) {
+  let lm = match collections::ordered_map_get_mapkey(mo.lists, id) {
     Some(l) => l
     Option::None => {
       let l = ListMo::{
-        keys: mbt_compat::arr_map(keys, motion_key),
+        keys: collections::arr_map(keys, motion_key),
         names: keys,
         changed_frame: -1,
         close_until: -1.0e9,
-        arrived: mbt_compat::ordered_map_new(),
-        lifted: mbt_compat::ordered_map_new(),
-        reborn: mbt_compat::ordered_map_new(),
+        arrived: collections::ordered_map_new(),
+        lifted: collections::ordered_map_new(),
+        reborn: collections::ordered_map_new(),
         lift_mover: ui::Mover::new(),
-        unghost: mbt_compat::ordered_map_new(),
+        unghost: collections::ordered_map_new(),
       }
       mo.lists.set(id, l)
       list_seen(c, id)
@@ -1073,39 +1074,39 @@ pub fn list_keys(c : ui::Ctx, list : String, keys : Array[String], liftable? : (
   }
   lm.changed_frame = frame
   // (the rows between, before and now)
-  let old : mbt_compat::OrderedMap[Int, Int] = mbt_compat::ordered_map_new()
+  let old : collections::OrderedMap[Int, Int] = collections::ordered_map_new()
   for i in lead..<(nb - tail) {
     old.set(before[i], i)
   }
-  let fresh : mbt_compat::OrderedMap[Int, Int] = mbt_compat::ordered_map_new()
+  let fresh : collections::OrderedMap[Int, Int] = collections::ordered_map_new()
   for i in lead..<(nk - tail) {
     fresh.set(ks[i], i)
   }
   for i in lead..<(nk - tail) {
-    if !mbt_compat::ordered_map_contains_mapkey(old, ks[i]) {
+    if !collections::ordered_map_contains_mapkey(old, ks[i]) {
       lm.arrived.set(ks[i], now)
     }
   }
   // which of the rows there before and now went ahead of others (those alike at the start and the end went ahead of
   // none)
   let mut kept_i = 0
-  let kept_before : mbt_compat::OrderedMap[Int, Int] = mbt_compat::ordered_map_new()
+  let kept_before : collections::OrderedMap[Int, Int] = collections::ordered_map_new()
   let mut j = 0
   for i in lead..<(nb - tail) {
-    if mbt_compat::ordered_map_contains_mapkey(fresh, before[i]) {
+    if collections::ordered_map_contains_mapkey(fresh, before[i]) {
       kept_before.set(before[i], j)
       j = j + 1
     }
   }
   for i in lead..<(nk - tail) {
     let k = ks[i]
-    if mbt_compat::ordered_map_contains_mapkey(old, k) {
-      match mbt_compat::ordered_map_get_mapkey(kept_before, k) {
+    if collections::ordered_map_contains_mapkey(old, k) {
+      match collections::ordered_map_get_mapkey(kept_before, k) {
         Some(r) if r > kept_i && liftable(keys[i]) =>
         // gone from where it was, by a copy as a row gone goes, and come in where it is as a row new comes
-        match mbt_compat::ordered_map_get_mapkey(mo.recs, k) {
+        match collections::ordered_map_get_mapkey(mo.recs, k) {
           Some(rec) if rec.alive && rec.list == id && !rec.drawing.is_empty() && rec.exit is Some(_) => {
-            let t = mbt_compat::opt_unwrap(rec.exit)
+            let t = collections::opt_unwrap(rec.exit)
             let pf = Anim::new(0.0)
             let pm = Anim::new(0.0)
             pf.name = keys[i] + " leaving"
@@ -1134,14 +1135,14 @@ pub fn list_keys(c : ui::Ctx, list : String, keys : Array[String], liftable? : (
   let mut gone = false
   for i in lead..<(nb - tail) {
     let k = before[i]
-    if mbt_compat::ordered_map_contains_mapkey(fresh, k) {
+    if collections::ordered_map_contains_mapkey(fresh, k) {
       continue
     }
     gone = true
-    if mbt_compat::ordered_map_contains_mapkey(lm.unghost, k) {
+    if collections::ordered_map_contains_mapkey(lm.unghost, k) {
       continue
     }
-    match mbt_compat::ordered_map_get_mapkey(mo.recs, k) {
+    match collections::ordered_map_get_mapkey(mo.recs, k) {
       Some(r) if r.alive && r.list == id && !r.drawing.is_empty() =>
       match r.exit {
         Some(t) => {
@@ -1163,7 +1164,7 @@ pub fn list_keys(c : ui::Ctx, list : String, keys : Array[String], liftable? : (
   }
   //
   let left : Array[Int] = []
-  lm.unghost.each(fn(k, _) { if !mbt_compat::ordered_map_contains_mapkey(fresh, k) && !ks.contains(k) { left.push(k) } })
+  lm.unghost.each(fn(k, _) { if !collections::ordered_map_contains_mapkey(fresh, k) && !ks.contains(k) { left.push(k) } })
   for k in left {
     lm.unghost.remove(k)
   }
@@ -1187,7 +1188,7 @@ pub fn list_unghost(c : ui::Ctx, list : Int, key : String, off? : Bool) -> Unit 
   let off = off.unwrap_or(true)
 
   ignore(c)
-  match mbt_compat::ordered_map_get_mapkey(mo.lists, list) {
+  match collections::ordered_map_get_mapkey(mo.lists, list) {
     Some(lm) =>
     if off {
       lm.unghost.set(motion_key(key), true)
@@ -1225,9 +1226,9 @@ fn Lift::as_moving(self : Lift) -> ui::Moving {
 /// How long ago row `key` of list `list` (its id, as list_keys answers) went ahead of others (ms), while it passes
 /// over them; -1 otherwise.
 pub fn lifted(c : ui::Ctx, list : Int, key : String) -> Double {
-  match mbt_compat::ordered_map_get_mapkey(mo.lists, list) {
+  match collections::ordered_map_get_mapkey(mo.lists, list) {
     Some(lm) =>
-    match mbt_compat::ordered_map_get_mapkey(lm.lifted, motion_key(key)) {
+    match collections::ordered_map_get_mapkey(lm.lifted, motion_key(key)) {
       Some(at) if c.moment() < at + lift_ms => {
         // (read by what is built: built again each frame while it passes over the others, Ctx::shows_motion)
         c.shows_motion(lm.lift_mover, true)
@@ -1367,7 +1368,7 @@ pub fn leaving(c : ui::Ctx, i : Int, shown : Bool) -> Unit {
 /// (from its top); None where it shows whole. Read as it is drawn (a look_by): what is new in a room that does not cut
 /// it (layout's `cut`) grows with it by this, as the old view `c` draws it.
 pub fn grown_shown(c : ui::Ctx, key : String) -> Option[Double] {
-  match mbt_compat::ordered_map_get_mapkey(mo.recs, motion_key(key)) {
+  match collections::ordered_map_get_mapkey(mo.recs, motion_key(key)) {
     Some(r) => {
       let p = r.hp.get(c)
       if p < 1.0 {
@@ -1385,7 +1386,7 @@ pub fn grown_shown(c : ui::Ctx, key : String) -> Option[Double] {
 pub fn reveal_height(c : ui::Ctx, key : String) -> Double {
   let k = motion_key("reveal\u{1}" + key)
   reveal_kept(c, k)
-  mbt_compat::ordered_map_get_mapkey(reveal_heights, k).unwrap_or(0.0)
+  collections::ordered_map_get_mapkey(reveal_heights, k).unwrap_or(0.0)
 }
 
 ///|
@@ -1398,7 +1399,7 @@ pub fn reveal_height(c : ui::Ctx, key : String) -> Double {
 ///|
 /// Room `k` asked by what is built now: its height kept while that is built, let go once it is not.
 fn reveal_kept(c : ui::Ctx, k : Int) -> Unit {
-  if c.on_unbuilt(hash_mix(0x72657665, k), fn() { reveal_heights.remove(k) |> ignore }) && !mbt_compat::ordered_map_contains_mapkey(reveal_heights, k) {
+  if c.on_unbuilt(hash_mix(0x72657665, k), fn() { reveal_heights.remove(k) |> ignore }) && !collections::ordered_map_contains_mapkey(reveal_heights, k) {
     reveal_heights.set(k, 0.0)
   }
 }
@@ -1418,7 +1419,7 @@ pub fn reveal(c : ui::Ctx, key : String, share : Double, from_top? : Bool, clip?
 
   let k = motion_key("reveal\u{1}" + key)
   reveal_kept(c, k)
-  let natural = mbt_compat::ordered_map_get_mapkey(reveal_heights, k).unwrap_or(0.0)
+  let natural = collections::ordered_map_get_mapkey(reveal_heights, k).unwrap_or(0.0)
   let whole = share >= 1.0
   let shown = natural * dmax(share, 0.0)
   let mut inner = -1
@@ -1465,9 +1466,9 @@ fn after_layout(c : ui::Ctx) -> Unit {
   let frame = c.frame_number()
   measures_laid_in.v = frame
   let still = c.still()
-  let scrolled : mbt_compat::OrderedMap[Int, Double] = mbt_compat::ordered_map_new()
+  let scrolled : collections::OrderedMap[Int, Double] = collections::ordered_map_new()
   // (shapes first: what is carried on one's ground is placed by where that is this frame)
-  let order = mbt_compat::arr_filter(mo.entries, fn(e) { e.reshape })
+  let order = collections::arr_filter(mo.entries, fn(e) { e.reshape })
   if !order.is_empty() {
     for e in mo.entries {
       if !e.reshape {
@@ -1500,7 +1501,7 @@ fn after_layout(c : ui::Ctx) -> Unit {
   // Take the drawn state after every node's look has been set: a measured node can be carried or cut by an ancestor.
   for e in mo.entries {
     if e.kept != 0 && e.kept_drawn {
-      match mbt_compat::ordered_map_get_mapkey(mo.recs, e.kept) {
+      match collections::ordered_map_get_mapkey(mo.recs, e.kept) {
         Some(r) if r.seen == frame => {
           r.drawn = Some(c.drawn_state(e.node))
           let (nx, ny, _, _) = c.node_rect(e.node)
@@ -1538,7 +1539,7 @@ fn after_layout(c : ui::Ctx) -> Unit {
 /// How far the foot of the shape set off for cause `by` from its foot in frame `frame` moved for nothing it changes for
 /// (0: none).
 fn foot_moved_in(by : String, frame : Int) -> Double {
-  match mbt_compat::ordered_map_get_mapkey(foot_moved, by) {
+  match collections::ordered_map_get_mapkey(foot_moved, by) {
     Some((f, d)) if by != "" && f == frame => d
     _ => 0.0
   }
@@ -1550,11 +1551,11 @@ fn moves_with(c : ui::Ctx, by : String, far : Double, a : Anim, to : Double, spe
   // (from the moment its cause came, where one was said: cause_at)
   let start_at = match start_at {
     Some(t) => Some(t)
-    Option::None => if by != "" { mbt_compat::ordered_map_get_mapkey(cause_at, by) } else { Option::None }
+    Option::None => if by != "" { collections::ordered_map_get_mapkey(cause_at, by) } else { Option::None }
   }
   a.animate(c, to, spec, start_at?=start_at, velocity?=velocity)
   guard by != "" && spec is Spec::Moved(_, _, _) else { return }
-  match mbt_compat::ordered_map_get_mapkey(together, by) {
+  match collections::ordered_map_get_mapkey(together, by) {
     Some((most, all)) => {
       all.push((a, to, spec, start_at))
       if far > most {
@@ -1660,7 +1661,7 @@ fn rows_drawn(c : ui::Ctx, list : Int) -> Array[(Double, Double)] {
     if e.key == 0 || e.reshape {
       continue
     }
-    guard mbt_compat::ordered_map_get_mapkey(mo.recs, e.key) is Some(r) && r.list == list else { continue }
+    guard collections::ordered_map_get_mapkey(mo.recs, e.key) is Some(r) && r.list == list else { continue }
     let (_, y, _, h) = c.node_rect(e.node)
     let dy = c.look_of(e.node).dy
     out.push((y + dy, y + dy + h))
@@ -1687,7 +1688,7 @@ fn makes_room(c : ui::Ctx) -> Unit {
     if e.key == 0 || e.reshape {
       continue
     }
-    match mbt_compat::ordered_map_get_mapkey(mo.recs, e.key) {
+    match collections::ordered_map_get_mapkey(mo.recs, e.key) {
       Some(r) if r.list != 0 && r.moving_dy.abs() > 0.5 => moving.push((e, r))
       _ => ()
     }
@@ -1710,7 +1711,7 @@ fn makes_room(c : ui::Ctx) -> Unit {
     if e.key == 0 || e.reshape || e.whole {
       continue
     }
-    guard mbt_compat::ordered_map_get_mapkey(mo.recs, e.key) is Some(r) && r.list != 0 else { continue }
+    guard collections::ordered_map_get_mapkey(mo.recs, e.key) is Some(r) && r.list != 0 else { continue }
     // (read for what draws it: the moves it is cut by, as they go)
     c.reads_for(e.node, fn() {
       let (_, ny, _, nh) = c.node_rect(e.node)
@@ -1782,15 +1783,15 @@ fn makes_room(c : ui::Ctx) -> Unit {
 ///|
 /// Entry `e` laid out this frame (after_layout): where it is kept, how it moves from where it showed, the look it is
 /// drawn by.
-fn layout_entry(c : ui::Ctx, e : Moving, still : Bool, frame : Int, scrolled : mbt_compat::OrderedMap[Int, Double]) -> Unit {
+fn layout_entry(c : ui::Ctx, e : Moving, still : Bool, frame : Int, scrolled : collections::OrderedMap[Int, Double]) -> Unit {
   let (nx, ny, nw, nh) = c.node_rect(e.node)
   let app_look = c.look_of(e.node)
   let mut look = app_look
   // its own move (for the log: what it is drawn from beside its scope's)
   let mut flip_dy = 0.0
   if e.kept != 0 {
-    let made = !mbt_compat::ordered_map_contains_mapkey(mo.recs, e.kept)
-    let r = match mbt_compat::ordered_map_get_mapkey(mo.recs, e.kept) {
+    let made = !collections::ordered_map_contains_mapkey(mo.recs, e.kept)
+    let r = match collections::ordered_map_get_mapkey(mo.recs, e.kept) {
       Some(r) => r
       Option::None => {
         let r = Rec::new()
@@ -1827,7 +1828,7 @@ fn layout_entry(c : ui::Ctx, e : Moving, still : Bool, frame : Int, scrolled : m
     r.seen = frame
     rec_built(c, e.kept, r)
     // (what a room shows laid out: its height the room's, reveal)
-    if mbt_compat::ordered_map_contains_mapkey(reveal_heights, e.kept) {
+    if collections::ordered_map_contains_mapkey(reveal_heights, e.kept) {
       reveal_heights.set(e.kept, nh)
     }
     match resized {
@@ -1851,7 +1852,7 @@ fn layout_entry(c : ui::Ctx, e : Moving, still : Bool, frame : Int, scrolled : m
     let (anchor, scope_node, rx, ry) = if li >= 0 {
       let (lx, ly, _, _) = c.node_rect(li)
       let (pl, pt, _, _) = c.node_pad(li)
-      let s = match mbt_compat::ordered_map_get_mapkey(scrolled, li) {
+      let s = match collections::ordered_map_get_mapkey(scrolled, li) {
         Some(s) => s
         Option::None => {
           let s = c.list_scrolled(li)
@@ -1870,7 +1871,7 @@ fn layout_entry(c : ui::Ctx, e : Moving, still : Bool, frame : Int, scrolled : m
         Option::None => (0, -1, nx, ny)
       }
     }
-    let r = match mbt_compat::ordered_map_get_mapkey(mo.recs, e.key) {
+    let r = match collections::ordered_map_get_mapkey(mo.recs, e.key) {
       Some(r) => r
       Option::None => {
         let r = Rec::new()
@@ -1920,7 +1921,7 @@ fn layout_entry(c : ui::Ctx, e : Moving, still : Bool, frame : Int, scrolled : m
       r.was_hh = r.hh
       r.g_now = false
     }
-    let lm = if li >= 0 { mbt_compat::ordered_map_get_mapkey(mo.lists, anchor) } else { None }
+    let lm = if li >= 0 { collections::ordered_map_get_mapkey(mo.lists, anchor) } else { None }
     let was_seen = r.was_alive && r.was_ref == anchor
     // its list held at its foot as its rows changed (one gone, at its end): all it showed put down as far as they
     // lost, its place in it the same, moved so for that change all the same (the rows over a row gone come down
@@ -1961,7 +1962,7 @@ fn layout_entry(c : ui::Ctx, e : Moving, still : Bool, frame : Int, scrolled : m
     // gone ahead of others (list_keys' reborn): where it is now at once, come in there as a row new to it
     // (every build of the frame its list changed in: the frame's first lays it out where it was)
     let reborn = match lm {
-      Some(l) => mbt_compat::ordered_map_get_mapkey(l.reborn, e.key) == Some(frame)
+      Some(l) => collections::ordered_map_get_mapkey(l.reborn, e.key) == Some(frame)
       Option::None => false
     }
     if reborn {
@@ -2050,7 +2051,7 @@ fn layout_entry(c : ui::Ctx, e : Moving, still : Bool, frame : Int, scrolled : m
         } else {
           // closing over a row gone: a little late, unless it went ahead
           let delay = match lm {
-            Some(l) if c.moment() <= l.close_until && !mbt_compat::ordered_map_contains_mapkey(l.lifted, e.key) => 100.0
+            Some(l) if c.moment() <= l.close_until && !collections::ordered_map_contains_mapkey(l.lifted, e.key) => 100.0
             _ => 0.0
           }
           // (how fast it went as it was set off: as it was set off before in this moment where it was built again
@@ -2133,7 +2134,7 @@ fn layout_entry(c : ui::Ctx, e : Moving, still : Bool, frame : Int, scrolled : m
         } else {
           match lm {
             Some(l) =>
-            match mbt_compat::ordered_map_get_mapkey(l.arrived, e.key) {
+            match collections::ordered_map_get_mapkey(l.arrived, e.key) {
               Some(at) => {
                 l.arrived.remove(e.key)
                 c.moment() < at + 400.0
@@ -2270,7 +2271,7 @@ fn layout_entry(c : ui::Ctx, e : Moving, still : Bool, frame : Int, scrolled : m
         _ => ()
       }
     }
-    let (cx, cy) = match mbt_compat::ordered_map_get_mapkey(mo.recs, r.on) {
+    let (cx, cy) = match collections::ordered_map_get_mapkey(mo.recs, r.on) {
       Some(ar) if r.on != 0 && ar.seen == frame && ar.gp.get(c) < 1.0 => {
         let p = ar.gp.get(c)
         // (its own moves none meanwhile: where it is drawn is the ground's)
@@ -2349,7 +2350,7 @@ fn rec_built(c : ui::Ctx, key : Int, r : Rec) -> Unit {
 /// (measured_rect, measured_size: what reads them told), what was drawn of it let go; what is kept of it let go once it
 /// is still and nothing reads how tall it was (dead_let_go).
 fn rec_unbuilt(key : Int) -> Unit {
-  match mbt_compat::ordered_map_get_mapkey(mo.recs, key) {
+  match collections::ordered_map_get_mapkey(mo.recs, key) {
     Some(r) => {
       r.alive = false
       r.drawn = Option::None
@@ -2369,7 +2370,7 @@ fn dead_let_go() -> Unit {
   }
   let keep : Array[Int] = []
   for k in mo.dead {
-    match mbt_compat::ordered_map_get_mapkey(mo.recs, k) {
+    match collections::ordered_map_get_mapkey(mo.recs, k) {
       Some(r) if !r.alive => {
         if r.ox.running || r.oy.running || r.gp.running || r.read {
           keep.push(k)
@@ -2409,7 +2410,7 @@ fn draw_ghosts(c : ui::Ctx, li : Int) -> Unit {
   }
   let mut j = done.length() - 1
   while j >= 0 {
-    mbt_compat::arr_remove(mo.ghosts, done[j]) |> ignore
+    collections::arr_remove(mo.ghosts, done[j]) |> ignore
     j = j - 1
   }
 }
@@ -2441,11 +2442,11 @@ fn draw_ghosts(c : ui::Ctx, li : Int) -> Unit {
 
 ///|
 /// Measure `key` read of `said` as what is built is built: built again as what it reads of it changes.
-fn measure_read(said : mbt_compat::OrderedMap[Int, signals::Signal[Int]], key : Int, name~ : String) -> Unit {
-  if ui::perf_counting() && !mbt_compat::ordered_map_contains_mapkey(measure_names, key) {
+fn measure_read(said : collections::OrderedMap[Int, signals::Signal[Int]], key : Int, name~ : String) -> Unit {
+  if ui::perf_counting() && !collections::ordered_map_contains_mapkey(measure_names, key) {
     measure_names.set(key, name)
   }
-  let s = match mbt_compat::ordered_map_get_mapkey(said, key) {
+  let s = match collections::ordered_map_get_mapkey(said, key) {
     Some(s) => s
     Option::None => {
       let s = signals::signal(0)
@@ -2458,18 +2459,18 @@ fn measure_read(said : mbt_compat::OrderedMap[Int, signals::Signal[Int]], key : 
 
 ///|
 /// Measure `key` laid out other than `said`'s readers read it (or for the first time, or no longer): they are told.
-fn measure_changed(said : mbt_compat::OrderedMap[Int, signals::Signal[Int]], key : Int, why : String) -> Unit {
+fn measure_changed(said : collections::OrderedMap[Int, signals::Signal[Int]], key : Int, why : String) -> Unit {
   // (as a layout's motions are worked out: told once it is done, if it came out otherwise: measures_told_once)
   match measures_held.v {
     Some(held) => {
-      if !mbt_compat::arr_iter(held).any(fn(h) { physical_equal(h.0, said) && h.1 == key }) {
+      if !collections::arr_iter(held).any(fn(h) { physical_equal(h.0, said) && h.1 == key }) {
         held.push((said, key, why))
       }
       return
     }
     Option::None => ()
   }
-  match mbt_compat::ordered_map_get_mapkey(said, key) {
+  match collections::ordered_map_get_mapkey(said, key) {
     Some(s) => {
       if ui::perf_counting() && s.watched() {
         measure_count(key, why)
@@ -2488,8 +2489,8 @@ fn measure_changed(said : mbt_compat::OrderedMap[Int, signals::Signal[Int]], key
 ///|
 /// What of kept `r` the readers of measure `said` read (measured_size: its size and whether what lays it out is built;
 /// measured_rect's place: where it lies; measured_radii: its corners), as measure_changed tells them.
-fn measured_as(said : mbt_compat::OrderedMap[Int, signals::Signal[Int]], r : Option[(Double, Double, Double, Double, (Double, Double, Double, Double), Bool)]) -> Option[(Double, Double, (Double, Double, Double, Double), Bool)] {
-  mbt_compat::opt_map(r, fn(r) {
+fn measured_as(said : collections::OrderedMap[Int, signals::Signal[Int]], r : Option[(Double, Double, Double, Double, (Double, Double, Double, Double), Bool)]) -> Option[(Double, Double, (Double, Double, Double, Double), Bool)] {
+  collections::opt_map(r, fn(r) {
     let (x, y, w, h, rad, seen) = r
     if physical_equal(said, measure_at) {
       (x, y, (0.0, 0.0, 0.0, 0.0), true)
@@ -2504,15 +2505,15 @@ fn measured_as(said : mbt_compat::OrderedMap[Int, signals::Signal[Int]], r : Opt
 ///|
 /// Kept `r`'s place, size, corners and whether what lays it out is built.
 fn measured_now(r : Option[Rec]) -> Option[(Double, Double, Double, Double, (Double, Double, Double, Double), Bool)] {
-  mbt_compat::opt_map(r, fn(r) { (r.x, r.y, r.w, r.h, r.rad, r.alive) })
+  collections::opt_map(r, fn(r) { (r.x, r.y, r.w, r.h, r.rad, r.alive) })
 }
 
 ///|
 /// `f`, the measures it tells told only once it is done, each whose kept came out otherwise than before it: a build of
 /// the frame again lays it out as the first did, and two nodes measured by one key (two pages' alike) each told in it.
 fn measures_told_once(c : ui::Ctx, f : () -> Unit) -> Unit {
-  let was : mbt_compat::OrderedMap[Int, (Double, Double, Double, Double, (Double, Double, Double, Double), Bool)] = mbt_compat::ordered_map_new()
-  mo.recs.each(fn(k, r) { was.set(k, mbt_compat::opt_unwrap(measured_now(Some(r)))) })
+  let was : collections::OrderedMap[Int, (Double, Double, Double, Double, (Double, Double, Double, Double), Bool)] = collections::ordered_map_new()
+  mo.recs.each(fn(k, r) { was.set(k, collections::opt_unwrap(measured_now(Some(r)))) })
   let held = []
   let outer = measures_held.v
   measures_held.v = Some(held)
@@ -2520,11 +2521,11 @@ fn measures_told_once(c : ui::Ctx, f : () -> Unit) -> Unit {
   measures_held.v = outer
   for h in held {
     let (said, key, why) = h
-    if measured_as(said, measured_now(mbt_compat::ordered_map_get_mapkey(mo.recs, key))) != measured_as(said, mbt_compat::ordered_map_get_mapkey(was, key)) {
+    if measured_as(said, measured_now(collections::ordered_map_get_mapkey(mo.recs, key))) != measured_as(said, collections::ordered_map_get_mapkey(was, key)) {
       measure_changed(said, key, why)
       // A height read during this build must be reflected in the same frame that lays out its new height.
       if physical_equal(said, measure_tall) {
-        match mbt_compat::ordered_map_get_mapkey(said, key) {
+        match collections::ordered_map_get_mapkey(said, key) {
           Option::Some(signal) if signal.watched() => c.built_from_changed("measured height changed")
           _ => ()
         }
@@ -2550,12 +2551,12 @@ fn measure_count(key : Int, why : String) -> Unit {
   if measure_told.is_empty() {
     ui::perf_also("measures", measures_said)
   }
-  let name = match mbt_compat::ordered_map_get_mapkey(measure_names, key) {
+  let name = match collections::ordered_map_get_mapkey(measure_names, key) {
     Some(n) => n
     Option::None => "#\{key}"
   }
   let k = name + " " + why
-  measure_told.set(k, mbt_compat::ordered_map_get_mapkey(measure_told, k).unwrap_or(0) + 1)
+  measure_told.set(k, collections::ordered_map_get_mapkey(measure_told, k).unwrap_or(0) + 1)
 }
 
 ///|
@@ -2564,9 +2565,9 @@ fn measures_said(span : Double) -> String {
   ignore(span)
   let all = measure_told.to_array()
   measure_told.clear()
-  mbt_compat::arr_sort_by(all, fn(a, b) {
+  collections::arr_sort_by(all, fn(a, b) {
     let c = (if b.1 < a.1 { -1 } else if b.1 > a.1 { 1 } else { 0 })
-    if c != 0 { c } else { mbt_compat::str_compare(a.0, b.0) }
+    if c != 0 { c } else { utf16::compare_utf16(a.0, b.0) }
   })
   let out = StringBuilder()
   for i, e in all {

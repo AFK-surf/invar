@@ -295,3 +295,36 @@ pub fn format_float_shortest(x : Float) -> String {
   let (ds, k) = shortest_digits(f, e, symmetric)
   layout(neg, ds, k - 1)
 }
+
+/// Format `d : Double` as the shortest round-tripping decimal string (ECMAScript layout),
+/// identical across Native and Wasm32 targets.
+pub fn format_double_shortest(d : Double) -> String {
+  if d != d {
+    return "NaN"
+  }
+  if d == 0.0 {
+    return "0"
+  }
+  let bits = d.reinterpret_as_uint64()
+  let neg = (bits >> 63UL) != 0UL
+  let be = ((bits >> 52UL) & 0x7FFUL).to_int()
+  let fm = (bits & 0xFFFFFFFFFFFFFUL).reinterpret_as_int64()
+  if be == 0x7FF {
+    return if neg { "-Infinity" } else { "Infinity" }
+  }
+  let a = d.abs()
+  if a <= 9007199254740992.0 {
+    let i = d.to_int64()
+    if i.to_double() == d {
+      return i.to_string()
+    }
+  }
+  let (f, e) = if be == 0 {
+    (fm, -1074)
+  } else {
+    (fm + 4503599627370496L, be - 1075)
+  }
+  let symmetric = fm != 0L || be <= 1
+  let (ds, k) = shortest_digits(f, e, symmetric)
+  layout(neg, ds, k - 1)
+}

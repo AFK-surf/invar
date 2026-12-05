@@ -1,5 +1,5 @@
+import "collections"
 import "dmath"
-import "mbt_compat"
 
 // tiny-skia's double precision cubic intercepts (src/path64/, after Skia's pathops SkDCubic, SkDQuad and
 // SkDCubicLineIntersection): where a monotonic cubic crosses a vertical or horizontal line.
@@ -267,7 +267,7 @@ fn Cubic64::search_roots(self : Cubic64, extrema : Int, axis_intercept : Double,
   extrema += 1
   extreme_ts[extrema] = 1.0
   // (sort_by cmp_f64: a stable sort, NaNs equal to all)
-  let sorted = mbt_compat::array_slice_clamp(extreme_ts, 0, extrema)
+  let sorted = collections::array_slice_clamp(extreme_ts, 0, extrema)
   insertion_sort(sorted)
   for i in 0..<extrema {
     extreme_ts[i] = sorted[i]
@@ -373,7 +373,7 @@ fn Cubic64::chop_at(self : Cubic64, t : Double) -> Array[(Double, Double)] {
   } else {
     let cx = interp_cubic_coords(xs, t)
     let cy = interp_cubic_coords(ys, t)
-    mbt_compat::arr_makei(7, fn(i) { (cx[i], cy[i]) })
+    collections::arr_makei(7, fn(i) { (cx[i], cy[i]) })
   }
 }
 

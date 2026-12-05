@@ -1,4 +1,5 @@
-import "mbt_compat"
+import "collections"
+
 
 // tiny-skia's curve chopping at extrema, line and edge clipping (src/line_clipper.rs,
 // src/edge_clipper.rs) and edge building, after Skia's SkGeometry, SkLineClipper,
@@ -847,7 +848,7 @@ fn ShiftedIntRect::new(rect : ScreenIntRect, shift : Int) -> Option[ShiftedIntRe
 
 ///|
 fn ShiftedIntRect::recover(self : ShiftedIntRect) -> ScreenIntRect {
-  mbt_compat::opt_unwrap(ScreenIntRect::from_xywh(self.shifted.x >> self.shift, self.shifted.y >> self.shift, self.shifted.width >> self.shift, self.shifted.height >> self.shift))
+  collections::opt_unwrap(ScreenIntRect::from_xywh(self.shifted.x >> self.shift, self.shifted.y >> self.shift, self.shifted.width >> self.shift, self.shifted.height >> self.shift))
 }
 
 ///|

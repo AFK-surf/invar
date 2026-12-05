@@ -1,4 +1,5 @@
-import "mbt_compat"
+import "collections"
+
 
 // JPEG decoding as zune-jpeg 0.5 gives an image (what resvg reads JPEGs with), so a picture comes out the same bytes:
 // baseline and progressive Huffman JPEGs, restart intervals, any sampling; its integer IDCT (stb_image's) and the
@@ -158,7 +159,7 @@ pub fn decode_jpeg(b : Bytes) -> Option[(Int, Int, FixedArray[Byte])] {
   }
   let u8 = fn(i : Int) -> Int { if i < n { b[i].to_int() } else { 0 } }
   let be16 = fn(i : Int) -> Int { (u8(i) << 8) | u8(i + 1) }
-  let qt : Array[FixedArray[Int]] = mbt_compat::arr_makei(4, fn(_) { FixedArray::make(64, 1) })
+  let qt : Array[FixedArray[Int]] = collections::arr_makei(4, fn(_) { FixedArray::make(64, 1) })
   let dc_tables : Array[Option[JHuff]] = [Option::None, Option::None, Option::None, Option::None]
   let ac_tables : Array[Option[JHuff]] = [Option::None, Option::None, Option::None, Option::None]
   let comps : Array[JComp] = []
@@ -256,13 +257,13 @@ pub fn decode_jpeg(b : Bytes) -> Option[(Int, Int, FixedArray[Byte])] {
       while p < seg_end {
         let tc = u8(p) >> 4
         let th = u8(p) & 3
-        let counts = mbt_compat::fixed_array_makei(16, fn(k) { u8(p + 1 + k) })
+        let counts = collections::fixed_array_makei(16, fn(k) { u8(p + 1 + k) })
         let mut total = 0
         for k in 0..<16 {
           total += counts[k]
         }
         let start = p + 17
-        let values = mbt_compat::fixed_array_makei(total, fn(k) { u8(start + k) })
+        let values = collections::fixed_array_makei(total, fn(k) { u8(start + k) })
         let t = JHuff::new(counts, values)
         if tc == 0 {
           dc_tables[th] = Some(t)
@@ -346,7 +347,7 @@ pub fn decode_jpeg(b : Bytes) -> Option[(Int, Int, FixedArray[Byte])] {
     }
   }
   // each component at the image's sampling, as wide as the widest plane
-  let full : Array[FixedArray[Int]] = mbt_compat::arr_map(comps, fn(c) { jpeg_upsample(c, hmax, vmax, comps.length() == 1) })
+  let full : Array[FixedArray[Int]] = collections::arr_map(comps, fn(c) { jpeg_upsample(c, hmax, vmax, comps.length() == 1) })
   let out = FixedArray::make(width * height * 4, 255.to_byte())
   let at = fn(k : Int, x : Int, y : Int) -> Int {
     let c = comps[k]
@@ -576,8 +577,8 @@ fn jpeg_scan(r : JReader, comps : Array[JComp], scomps : Array[JComp], dc_tables
   if single {
     let c = scomps[0]
     // a non-interleaved scan covers the blocks of the component inside the image
-    let hmax = mbt_compat::arr_fold(comps, 1, fn(a, x) { if x.h > a { x.h } else { a } })
-    let vmax = mbt_compat::arr_fold(comps, 1, fn(a, x) { if x.v > a { x.v } else { a } })
+    let hmax = collections::arr_fold(comps, 1, fn(a, x) { if x.h > a { x.h } else { a } })
+    let vmax = collections::arr_fold(comps, 1, fn(a, x) { if x.v > a { x.v } else { a } })
     let width_blocks = if comps.length() == 1 { c.bw } else { (((width * c.h + hmax - 1) / hmax) + 7) / 8 }
     let height_blocks = if comps.length() == 1 { c.bh } else { (((height * c.v + vmax - 1) / vmax) + 7) / 8 }
     for by in 0..<height_blocks {

@@ -1,4 +1,3 @@
-import "mbt_compat"
 import "motion"
 import "paint"
 import "signals"
@@ -79,16 +78,16 @@ pub struct LiquidMerge {
   priv recoil_y : motion::Way
   priv separated_sig : signals::Signal[Bool]
   priv dragging_sig : signals::Signal[Bool]
-  priv dragging : mbt_compat::Ref[Bool]
-  priv drag_start_wx : mbt_compat::Ref[Double]
-  priv drag_start_wy : mbt_compat::Ref[Double]
-  priv drag_start_x : mbt_compat::Ref[Double]
-  priv drag_start_y : mbt_compat::Ref[Double]
-  priv split_this_drag : mbt_compat::Ref[Bool]
-  priv geom : mbt_compat::Ref[(Double, Double, Double, Double, Double)]
-  priv bounds : mbt_compat::Ref[(Double, Double, Double, Double)]
-  priv scheduled : mbt_compat::Ref[Option[() -> Unit]]
-  priv node : mbt_compat::Ref[Option[view::View]]
+  priv dragging : signals::Ref[Bool]
+  priv drag_start_wx : signals::Ref[Double]
+  priv drag_start_wy : signals::Ref[Double]
+  priv drag_start_x : signals::Ref[Double]
+  priv drag_start_y : signals::Ref[Double]
+  priv split_this_drag : signals::Ref[Bool]
+  priv geom : signals::Ref[(Double, Double, Double, Double, Double)]
+  priv bounds : signals::Ref[(Double, Double, Double, Double)]
+  priv scheduled : signals::Ref[Option[() -> Unit]]
+  priv node : signals::Ref[Option[view::View]]
 }
 
 ///|
@@ -115,16 +114,16 @@ pub fn LiquidMerge::new(separated? : Bool, merge_max? : Double, break_gap? : Dou
     recoil_y: motion::Way::new(0.0),
     separated_sig: signals::signal(separated, same=fn(a, b) { a == b }),
     dragging_sig: signals::signal(false, same=fn(a, b) { a == b }),
-    dragging: mbt_compat::ref_new(false),
-    drag_start_wx: mbt_compat::ref_new(0.0),
-    drag_start_wy: mbt_compat::ref_new(0.0),
-    drag_start_x: mbt_compat::ref_new(start_x),
-    drag_start_y: mbt_compat::ref_new(0.0),
-    split_this_drag: mbt_compat::ref_new(false),
-    geom: mbt_compat::ref_new((0.0, 12.0, merge_main_w, merge_main_h, merge_sat_size)),
-    bounds: mbt_compat::ref_new((merged_gap - 6.0, max_gap, 0.0, 0.0)),
-    scheduled: mbt_compat::ref_new(Option::None),
-    node: mbt_compat::ref_new(Option::None),
+    dragging: signals::ref_new(false),
+    drag_start_wx: signals::ref_new(0.0),
+    drag_start_wy: signals::ref_new(0.0),
+    drag_start_x: signals::ref_new(start_x),
+    drag_start_y: signals::ref_new(0.0),
+    split_this_drag: signals::ref_new(false),
+    geom: signals::ref_new((0.0, 12.0, merge_main_w, merge_main_h, merge_sat_size)),
+    bounds: signals::ref_new((merged_gap - 6.0, max_gap, 0.0, 0.0)),
+    scheduled: signals::ref_new(Option::None),
+    node: signals::ref_new(Option::None),
   }
 }
 

@@ -1,4 +1,5 @@
-import "mbt_compat"
+import "collections"
+import "utf16"
 
 // A PDF font as far as words need it: how a shown string splits into codes, how far each code moves the pen, and what
 // character it is (its ToUnicode map, else its encoding). A code no map names has no text: it still takes its place.
@@ -6,12 +7,12 @@ import "mbt_compat"
 ///|
 struct Font {
   spaces : Array[(Int, Int, Int)]
-  widths : mbt_compat::OrderedMap[Int, Double]
+  widths : collections::OrderedMap[Int, Double]
   default_width : Double
   scale : Double
-  cids : mbt_compat::OrderedMap[Int, Int]
-  unicode : mbt_compat::OrderedMap[Int, String]
-  encoded : mbt_compat::OrderedMap[Int, String]
+  cids : collections::OrderedMap[Int, Int]
+  unicode : collections::OrderedMap[Int, String]
+  encoded : collections::OrderedMap[Int, String]
   code_is_utf16 : Bool
   base : Int
   ascent : Double
@@ -56,7 +57,7 @@ fn utf16be(b : Bytes) -> String {
 ///|
 /// `s` with its last character moved on by `by`.
 fn moved_on(s : String, by : Int) -> String {
-  let chars = mbt_compat::str_iter(s).collect()
+  let chars = collections::str_iter(s).collect()
   if chars.is_empty() {
     return s
   }
@@ -65,12 +66,12 @@ fn moved_on(s : String, by : Int) -> String {
     return s
   }
   chars[chars.length() - 1] = last.unsafe_to_char()
-  mbt_compat::str_from_char_array(chars)
+  utf16::from_chars(chars)
 }
 
 ///|
 /// A CMap's bf and cid sections read into `unicode`, `cids` and `spaces`.
-fn read_cmap(data : Bytes, unicode : mbt_compat::OrderedMap[Int, String], cids : mbt_compat::OrderedMap[Int, Int], spaces : Array[(Int, Int, Int)]) -> Unit {
+fn read_cmap(data : Bytes, unicode : collections::OrderedMap[Int, String], cids : collections::OrderedMap[Int, Int], spaces : Array[(Int, Int, Int)]) -> Unit {
   let lex = Lex::new(data, 0, data.length(), links=false)
   let mut mapped = 0
   while true {
@@ -223,11 +224,11 @@ fn base_char(base : Int, c : Int) -> Int {
 /// A glyph's name as a character (`A`, `uni4E2D`, `u1F600`, `space`), "" if unknown.
 fn glyph_text(name : String) -> String {
   // (`a.alt`: its base's)
-  let base = match mbt_compat::str_find(name, ".") {
-    Some(i) if i > 0 => mbt_compat::str_exact_view(name, end=i)
+  let base = match utf16::find(name, ".") {
+    Some(i) if i > 0 => utf16::exact_view(name, end=i)
     _ => name
   }
-  if mbt_compat::utf16_len(base) == 1 {
+  if utf16::len(base) == 1 {
     return base
   }
   for g in glyph_names {
@@ -235,18 +236,18 @@ fn glyph_text(name : String) -> String {
       return g.1.unsafe_to_char().to_string()
     }
   }
-  let hex_from = if base.starts_with("uni") && mbt_compat::utf16_len(base) >= 7 {
+  let hex_from = if base.starts_with("uni") && utf16::len(base) >= 7 {
     3
-  } else if base.starts_with("u") && mbt_compat::utf16_len(base) >= 5 && mbt_compat::utf16_len(base) <= 7 {
+  } else if base.starts_with("u") && utf16::len(base) >= 5 && utf16::len(base) <= 7 {
     1
   } else {
     -1
   }
   if hex_from > 0 {
-    let end = if hex_from == 3 { 7 } else { mbt_compat::utf16_len(base) }
+    let end = if hex_from == 3 { 7 } else { utf16::len(base) }
     let mut v = 0
     for k in hex_from..<end {
-      let h = hex_value(mbt_compat::utf16_code_unit_at(base, k).to_int())
+      let h = hex_value(utf16::code_unit_at(base, k).to_int())
       if h < 0 {
         return ""
       }
@@ -261,16 +262,16 @@ fn glyph_text(name : String) -> String {
 
 ///|
 /// Font dictionary `d` read.
-fn Objects::font(self : Objects, d : mbt_compat::OrderedMap[String, Obj]) -> Font {
+fn Objects::font(self : Objects, d : collections::OrderedMap[String, Obj]) -> Font {
   let subtype = self.name_of(d.get("Subtype"))
-  let unicode : mbt_compat::OrderedMap[Int, String] = mbt_compat::ordered_map_new()
-  let cids : mbt_compat::OrderedMap[Int, Int] = mbt_compat::ordered_map_new()
+  let unicode : collections::OrderedMap[Int, String] = collections::ordered_map_new()
+  let cids : collections::OrderedMap[Int, Int] = collections::ordered_map_new()
   let spaces : Array[(Int, Int, Int)] = []
-  let widths : mbt_compat::OrderedMap[Int, Double] = mbt_compat::ordered_map_new()
-  let encoded : mbt_compat::OrderedMap[Int, String] = mbt_compat::ordered_map_new()
+  let widths : collections::OrderedMap[Int, Double] = collections::ordered_map_new()
+  let encoded : collections::OrderedMap[Int, String] = collections::ordered_map_new()
   match self.of(d.get("ToUnicode")) {
     s if (match s { .Stream(_, _, _) => true, _ => false }) => match self.stream_bytes(s) {
-      Some(data) => read_cmap(data, unicode, mbt_compat::ordered_map_new(), [])
+      Some(data) => read_cmap(data, unicode, collections::ordered_map_new(), [])
       Option::None => ()
     }
     _ => ()
@@ -279,7 +280,7 @@ fn Objects::font(self : Objects, d : mbt_compat::OrderedMap[String, Obj]) -> Fon
   let mut scale = 0.001
   let mut code_is_utf16 = false
   let mut base = 0
-  let mut descriptor : Option[mbt_compat::OrderedMap[String, Obj]] = Option::None
+  let mut descriptor : Option[collections::OrderedMap[String, Obj]] = Option::None
   if subtype == "Type0" {
     default_width = 1000.0
     match self.of(d.get("Encoding")) {
@@ -293,7 +294,7 @@ fn Objects::font(self : Objects, d : mbt_compat::OrderedMap[String, Obj]) -> Fon
       }
       s if (match s { .Stream(_, _, _) => true, _ => false }) => {
         match self.stream_bytes(s) {
-          Some(data) => read_cmap(data, mbt_compat::ordered_map_new(), cids, spaces)
+          Some(data) => read_cmap(data, collections::ordered_map_new(), cids, spaces)
           Option::None => ()
         }
         if spaces.is_empty() {
@@ -417,7 +418,7 @@ fn Objects::font(self : Objects, d : mbt_compat::OrderedMap[String, Obj]) -> Fon
 
 ///|
 /// A CID font's `W` array read into `out`.
-fn Objects::cid_widths(self : Objects, w : Option[Obj], out : mbt_compat::OrderedMap[Int, Double]) -> Unit {
+fn Objects::cid_widths(self : Objects, w : Option[Obj], out : collections::OrderedMap[Int, Double]) -> Unit {
   guard self.of(w) is .List(a) else { return }
   let mut i = 0
   let mut total = 0
@@ -529,7 +530,7 @@ fn Font::text_of(self : Font, code : Int) -> String {
 /// What a glyph says as it is copied: radicals as their ideographs, a ligature as its letters.
 fn plain_text(s : String) -> String {
   let mut plain = true
-  { let __mbt_s_538 = s; let __mbt_sn_538 = __mbt_s_538.length(); let mut __mbt_sp_538 = 0; while __mbt_sp_538 < __mbt_sn_538 { let (__mbt_ch_538, __mbt_spn_538) = mbt_compat::str_cursor_step(__mbt_s_538, __mbt_sp_538); __mbt_sp_538 = __mbt_spn_538; let c = __mbt_ch_538;
+  { let __mbt_s_538 = s; let __mbt_sn_538 = __mbt_s_538.length(); let mut __mbt_sp_538 = 0; while __mbt_sp_538 < __mbt_sn_538 { let (__mbt_ch_538, __mbt_spn_538) = utf16::cursor_step(__mbt_s_538, __mbt_sp_538); __mbt_sp_538 = __mbt_spn_538; let c = __mbt_ch_538;
     let v = c.to_int()
     if (v >= 0x2E80 && v <= 0x2FD5) || (v >= 0xFB00 && v <= 0xFB06) {
       plain = false
@@ -540,12 +541,12 @@ fn plain_text(s : String) -> String {
     return s
   }
   let out = StringBuilder()
-  { let __mbt_s_549 = s; let __mbt_sn_549 = __mbt_s_549.length(); let mut __mbt_sp_549 = 0; while __mbt_sp_549 < __mbt_sn_549 { let (__mbt_ch_549, __mbt_spn_549) = mbt_compat::str_cursor_step(__mbt_s_549, __mbt_sp_549); __mbt_sp_549 = __mbt_spn_549; let c = __mbt_ch_549;
+  { let __mbt_s_549 = s; let __mbt_sn_549 = __mbt_s_549.length(); let mut __mbt_sp_549 = 0; while __mbt_sp_549 < __mbt_sn_549 { let (__mbt_ch_549, __mbt_spn_549) = utf16::cursor_step(__mbt_s_549, __mbt_sp_549); __mbt_sp_549 = __mbt_spn_549; let c = __mbt_ch_549;
     let v = c.to_int()
     if v >= 0x2F00 && v <= 0x2FD5 {
-      out.write_char(mbt_compat::utf16_code_unit_at(kangxi, v - 0x2F00).to_int().unsafe_to_char())
+      out.write_char(utf16::code_unit_at(kangxi, v - 0x2F00).to_int().unsafe_to_char())
     } else if v >= 0x2E80 && v <= 0x2EF3 {
-      let r = mbt_compat::utf16_code_unit_at(radicals, v - 0x2E80).to_int()
+      let r = utf16::code_unit_at(radicals, v - 0x2E80).to_int()
       out.write_char((if r == 0x3000 { v } else { r }).unsafe_to_char())
     } else {
       match v {

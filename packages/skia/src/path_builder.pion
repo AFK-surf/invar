@@ -1,4 +1,5 @@
-import "mbt_compat"
+import "collections"
+
 
 // tiny-skia's PathBuilder.
 
@@ -63,7 +64,7 @@ pub fn PathBuilder::is_empty(self : PathBuilder) -> Bool {
 
 ///|
 pub fn PathBuilder::move_to(self : PathBuilder, x : Float, y : Float) -> Unit {
-  if mbt_compat::arr_last(self.verbs) is Some(PathVerb::Move) {
+  if collections::arr_last(self.verbs) is Some(PathVerb::Move) {
     self.points[self.points.length() - 1] = Point::from_xy(x, y)
   } else {
     self.last_move_to_index = self.points.length()
@@ -76,7 +77,7 @@ pub fn PathBuilder::move_to(self : PathBuilder, x : Float, y : Float) -> Unit {
 ///|
 fn PathBuilder::inject_move_to_if_needed(self : PathBuilder) -> Unit {
   if self.move_to_required {
-    match mbt_compat::arr_get(self.points, self.last_move_to_index) {
+    match collections::arr_get(self.points, self.last_move_to_index) {
       Some(p) => self.move_to(p.x, p.y)
       Option::None => self.move_to(0.0, 0.0)
     }
@@ -114,7 +115,7 @@ fn PathBuilder::conic_to(self : PathBuilder, x1 : Float, y1 : Float, x : Float, 
     self.quad_to(x1, y1, x, y)
   } else {
     self.inject_move_to_if_needed()
-    let last = mbt_compat::opt_unwrap(self.last_point())
+    let last = collections::opt_unwrap(self.last_point())
     match AutoConicToQuads::compute(last, Point::from_xy(x1, y1), Point::from_xy(x, y), weight) {
       Some(quadder) => {
         let mut offset = 1
@@ -152,7 +153,7 @@ fn PathBuilder::cubic_to_pt(self : PathBuilder, p1 : Point, p2 : Point, p : Poin
 ///|
 pub fn PathBuilder::close(self : PathBuilder) -> Unit {
   if !self.verbs.is_empty() {
-    if !(mbt_compat::arr_last(self.verbs) is Some(PathVerb::Close)) {
+    if !(collections::arr_last(self.verbs) is Some(PathVerb::Close)) {
       self.verbs.push(PathVerb::Close)
     }
   }
@@ -161,7 +162,7 @@ pub fn PathBuilder::close(self : PathBuilder) -> Unit {
 
 ///|
 pub fn PathBuilder::last_point(self : PathBuilder) -> Option[Point] {
-  mbt_compat::arr_last(self.points)
+  collections::arr_last(self.points)
 }
 
 ///|

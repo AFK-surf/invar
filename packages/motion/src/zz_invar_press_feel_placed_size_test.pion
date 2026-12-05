@@ -2,18 +2,18 @@
 // when neither PressFeel::down nor size= was given, so sink_px applies proportionally
 // to wide controls instead of falling back to sink_most * 0.6 (~2%).
 
-import "mbt_compat"
+import "signals"
 import "ui"
 import "view"
 
-fn unwrap_pf(r : mbt_compat::Ref[Option[PressFeel]]) -> PressFeel {
+fn unwrap_pf(r : signals::Ref[Option[PressFeel]]) -> PressFeel {
   match r.v {
     Some(p) => p
     None => panic("missing PressFeel")
   }
 }
 
-fn unwrap_v(r : mbt_compat::Ref[Option[view::View]]) -> view::View {
+fn unwrap_v(r : signals::Ref[Option[view::View]]) -> view::View {
   match r.v {
     Some(v) => v
     None => panic("missing View")
@@ -22,8 +22,8 @@ fn unwrap_v(r : mbt_compat::Ref[Option[view::View]]) -> view::View {
 
 test "press_feel: wide control without size uses placed_now so sink_px applies" {
   ui::set_reduced_motion(Some(false))
-  let pf_ref : mbt_compat::Ref[Option[PressFeel]] = mbt_compat::ref_new(Option::None)
-  let node_ref : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+  let pf_ref : signals::Ref[Option[PressFeel]] = signals::ref_new(Option::None)
+  let node_ref : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
   let t = ui::Tester::tree(fn(root : view::View) -> Unit {
     let _ = root.box(fn(b : view::View) -> Unit {
       node_ref.v = Some(b)
@@ -62,10 +62,10 @@ test "press_feel: wide control without size uses placed_now so sink_px applies" 
 
 test "press_feel: small control clamps to sink_most and explicit size still overrides" {
   ui::set_reduced_motion(Some(false))
-  let small_pf : mbt_compat::Ref[Option[PressFeel]] = mbt_compat::ref_new(Option::None)
-  let small_v : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
-  let explicit_pf : mbt_compat::Ref[Option[PressFeel]] = mbt_compat::ref_new(Option::None)
-  let explicit_v : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+  let small_pf : signals::Ref[Option[PressFeel]] = signals::ref_new(Option::None)
+  let small_v : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let explicit_pf : signals::Ref[Option[PressFeel]] = signals::ref_new(Option::None)
+  let explicit_v : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
   let t = ui::Tester::tree(fn(root : view::View) -> Unit {
     let _ = root.box(fn(col : view::View) -> Unit {
       let _ = col.gap(view::Live::Is(8.0))

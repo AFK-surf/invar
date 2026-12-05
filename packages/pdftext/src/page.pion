@@ -1,4 +1,5 @@
-import "mbt_compat"
+import "collections"
+import "utf16"
 
 // The words on a PDF's pages and where each glyph lies, as fractions of the page as it is shown (its crop box, turned as
 // it says), so they lie over the picture the host draws of it at any size. Text drawn invisible counts: it is what a
@@ -27,13 +28,13 @@ pub struct PageText {
 pub struct Doc {
   objects : Objects
   page_dicts : Array[PageDict]
-  fonts : mbt_compat::OrderedMap[Int, Font]
-  texts : mbt_compat::OrderedMap[Int, PageText]
+  fonts : collections::OrderedMap[Int, Font]
+  texts : collections::OrderedMap[Int, PageText]
 }
 
 ///|
 struct PageDict {
-  dict : mbt_compat::OrderedMap[String, Obj]
+  dict : collections::OrderedMap[String, Obj]
   resources : Obj
   box_ : (Double, Double, Double, Double)
   rotate : Int
@@ -61,11 +62,11 @@ pub fn Doc::open(data : Bytes) -> Option[Doc] {
   guard Objects::scan(data) is Some(o) else { return Option::None }
   let pages : Array[PageDict] = []
   guard o.dict(Some(o.root)) is Some(root) else { return Option::None }
-  o.walk_pages(root.get("Pages"), Obj::Null, Option::None, Option::None, 0, pages, mbt_compat::ordered_set_from_array([]))
+  o.walk_pages(root.get("Pages"), Obj::Null, Option::None, Option::None, 0, pages, collections::ordered_set_from_array([]))
   if pages.is_empty() {
     return Option::None
   }
-  Some(Doc::{ objects: o, page_dicts: pages, fonts: mbt_compat::ordered_map_new(), texts: mbt_compat::ordered_map_new() })
+  Some(Doc::{ objects: o, page_dicts: pages, fonts: collections::ordered_map_new(), texts: collections::ordered_map_new() })
 }
 
 ///|
@@ -75,7 +76,7 @@ pub fn Doc::pages(self : Doc) -> Int {
 }
 
 ///|
-fn Objects::walk_pages(self : Objects, node : Option[Obj], resources : Obj, media : Option[Array[Double]], crop : Option[Array[Double]], rotate : Int, out : Array[PageDict], seen : mbt_compat::OrderedSet[Int]) -> Unit {
+fn Objects::walk_pages(self : Objects, node : Option[Obj], resources : Obj, media : Option[Array[Double]], crop : Option[Array[Double]], rotate : Int, out : Array[PageDict], seen : collections::OrderedSet[Int]) -> Unit {
   guard node is Some(n) else { return }
   match n {
     .Link(id) => {
@@ -268,7 +269,7 @@ fn Doc::read_page(self : Doc, i : Int) -> PageText {
     _ => ()
   }
   // (a page's content streams are one: an operator may end in the next)
-  let whole = mbt_compat::bytes_buf_new_with_capacity(mbt_compat::arr_fold(parts, 0, fn(n, x) { n + x.length() + 1 }))
+  let whole = collections::bytes_buf_new_with_capacity(collections::arr_fold(parts, 0, fn(n, x) { n + x.length() + 1 }))
   for x in parts {
     whole.write_bytesview(x)
     whole.write_byte(10.to_byte())
@@ -412,11 +413,11 @@ fn read_order(runs : Array[Run], out : Array[Run], depth : Int) -> Unit {
 /// Top to bottom, what shares a line left to right. By each run's line first (its middle, to a quarter of a line), so
 /// the order is a total one whatever the runs are.
 fn top_down(runs : Array[Run], out : Array[Run]) -> Unit {
-  let talls = mbt_compat::arr_map(runs, fn(r) { r.y1 - r.y0 })
-  mbt_compat::arr_sort_double(talls)
+  let talls = collections::arr_map(runs, fn(r) { r.y1 - r.y0 })
+  collections::arr_sort_double(talls)
   let unit = if talls.is_empty() { 0.01 } else { dmax(talls[talls.length() / 2] * 0.5, 0.0005) }
   let sorted = runs.copy()
-  mbt_compat::arr_sort_by(sorted, fn(a, b) {
+  collections::arr_sort_by(sorted, fn(a, b) {
     let la = ((a.y0 + a.y1) / 2.0 / unit).floor()
     let lb = ((b.y0 + b.y1) / 2.0 / unit).floor()
     if la != lb {
@@ -432,7 +433,7 @@ fn top_down(runs : Array[Run], out : Array[Run]) -> Unit {
 /// The widest gap running down all of `runs`, parting two columns of real lines.
 fn column_cut(runs : Array[Run]) -> Option[(Array[Run], Array[Run])] {
   let by_x = runs.copy()
-  mbt_compat::arr_sort_by(by_x, fn(a, b) { a.x0.compare(b.x0) })
+  collections::arr_sort_by(by_x, fn(a, b) { a.x0.compare(b.x0) })
   let mut reach = by_x[0].x1
   let mut best = -1.0
   let mut at = -1.0
@@ -447,8 +448,8 @@ fn column_cut(runs : Array[Run]) -> Option[(Array[Run], Array[Run])] {
   if best < column_gap {
     return Option::None
   }
-  let left = mbt_compat::arr_filter(runs, fn(r) { r.x1 <= at })
-  let right = mbt_compat::arr_filter(runs, fn(r) { r.x0 >= at })
+  let left = collections::arr_filter(runs, fn(r) { r.x1 <= at })
+  let right = collections::arr_filter(runs, fn(r) { r.x0 >= at })
   if left.length() < 3 || right.length() < 3 || wide_part(left) < column_line || wide_part(right) < column_line {
     return Option::None
   }
@@ -469,9 +470,9 @@ fn wide_part(runs : Array[Run]) -> Double {
 /// `runs` parted where a gap across them is wider than their lines are tall.
 fn block_cut(runs : Array[Run]) -> Array[Array[Run]] {
   let by_y = runs.copy()
-  mbt_compat::arr_sort_by(by_y, fn(a, b) { a.y0.compare(b.y0) })
-  let talls = mbt_compat::arr_map(runs, fn(r) { r.y1 - r.y0 })
-  mbt_compat::arr_sort_double(talls)
+  collections::arr_sort_by(by_y, fn(a, b) { a.y0.compare(b.y0) })
+  let talls = collections::arr_map(runs, fn(r) { r.y1 - r.y0 })
+  collections::arr_sort_double(talls)
   let tall = talls[talls.length() / 2]
   let out : Array[Array[Run]] = []
   let mut now = [by_y[0]]
@@ -760,7 +761,7 @@ pub fn PageText::nearest(self : PageText, u : Double, v : Double) -> Option[Int]
 ///|
 /// Whether (`u`, `v`) is within `reach` of a glyph.
 pub fn PageText::near(self : PageText, u : Double, v : Double, reach : Double) -> Bool {
-  mbt_compat::arr_iter(self.glyphs).any(fn(g) { u >= g.x0 - reach && u <= g.x1 + reach && v >= g.y0 && v <= g.y1 })
+  collections::arr_iter(self.glyphs).any(fn(g) { u >= g.x0 - reach && u <= g.x1 + reach && v >= g.y0 && v <= g.y1 })
 }
 
 ///|
@@ -772,7 +773,7 @@ fn is_wide(c : Char) -> Bool {
 
 ///|
 fn is_word_char(s : String) -> Bool {
-  match mbt_compat::str_iter(s).head() {
+  match collections::str_iter(s).head() {
     Some(c) => {
       let v = c.to_int()
       (v >= 48 && v <= 57) || (v >= 65 && v <= 90) || (v >= 97 && v <= 122) || v == 95 || (v >= 0xC0 && v < 0x2000)
@@ -783,7 +784,7 @@ fn is_word_char(s : String) -> Bool {
 
 ///|
 fn is_blank(s : String) -> Bool {
-  s == "" || mbt_compat::str_iter(s).all(fn(c) { c == ' ' || c == '\t' || c == '\n' || c == '\r' || c.to_int() == 0xA0 })
+  s == "" || collections::str_iter(s).all(fn(c) { c == ' ' || c == '\t' || c == '\n' || c == '\r' || c.to_int() == 0xA0 })
 }
 
 ///|
@@ -822,7 +823,7 @@ pub fn PageText::words(self : PageText, a : Int, b : Int) -> String {
   let mut last : Option[Char] = Option::None
   let say = fn(s : String) {
     out.write_string(s)
-    { let __mbt_s_831 = s; let __mbt_sn_831 = __mbt_s_831.length(); let mut __mbt_sp_831 = 0; while __mbt_sp_831 < __mbt_sn_831 { let (__mbt_ch_831, __mbt_spn_831) = mbt_compat::str_cursor_step(__mbt_s_831, __mbt_sp_831); __mbt_sp_831 = __mbt_spn_831; let c = __mbt_ch_831;
+    { let __mbt_s_831 = s; let __mbt_sn_831 = __mbt_s_831.length(); let mut __mbt_sp_831 = 0; while __mbt_sp_831 < __mbt_sn_831 { let (__mbt_ch_831, __mbt_spn_831) = utf16::cursor_step(__mbt_s_831, __mbt_sp_831); __mbt_sp_831 = __mbt_spn_831; let c = __mbt_ch_831;
       last = Some(c)
     } }
   }
@@ -830,7 +831,7 @@ pub fn PageText::words(self : PageText, a : Int, b : Int) -> String {
     let c = g[k]
     if k > from {
       let p = g[k - 1]
-      let wide_join = match (last, mbt_compat::str_iter(c.text).head()) {
+      let wide_join = match (last, collections::str_iter(c.text).head()) {
         (Some(x), Some(y)) => is_wide(x) || is_wide(y)
         _ => false
       }

@@ -1,4 +1,4 @@
-import "mbt_compat"
+import "collections"
 import "shape"
 
 ///| Topologically ordered top-level initializers (`let` and `fn init`).
@@ -38,7 +38,7 @@ let svg_ns : String = "http://www.w3.org/2000/svg"
 let xlink_ns : String = "http://www.w3.org/1999/xlink"
 
 // origin: svgtree.mbt:12:1:36:55
-let known_elements : mbt_compat::OrderedSet[String] = mbt_compat::ordered_set_from_array([
+let known_elements : collections::OrderedSet[String] = collections::ordered_set_from_array([
   "a", "circle", "clipPath", "defs", "ellipse", "feBlend", "feColorMatrix", "feComponentTransfer", "feComposite",
   "feConvolveMatrix", "feDiffuseLighting", "feDisplacementMap", "feDistantLight", "feDropShadow", "feFlood", "feFuncA",
   "feFuncB", "feFuncG", "feFuncR", "feGaussianBlur", "feImage", "feMerge", "feMergeNode", "feMorphology", "feOffset",
@@ -48,7 +48,7 @@ let known_elements : mbt_compat::OrderedSet[String] = mbt_compat::ordered_set_fr
 ])
 
 // origin: svgtree.mbt:22:1:38:57
-let known_attributes : mbt_compat::OrderedSet[String] = mbt_compat::ordered_set_from_array([
+let known_attributes : collections::OrderedSet[String] = collections::ordered_set_from_array([
   "alignment-baseline", "amplitude", "azimuth", "background-color", "baseFrequency", "baseline-shift", "bias", "class",
   "clip", "clip-path", "clip-rule", "clipPathUnits", "color", "color-interpolation", "color-interpolation-filters",
   "color-profile", "color-rendering", "cx", "cy", "d", "diffuseConstant", "direction", "display", "divisor",
@@ -81,7 +81,7 @@ let known_attributes : mbt_compat::OrderedSet[String] = mbt_compat::ordered_set_
 ])
 
 // origin: svgtree.mbt:55:1:45:64
-let presentation_attributes : mbt_compat::OrderedSet[String] = mbt_compat::ordered_set_from_array([
+let presentation_attributes : collections::OrderedSet[String] = collections::ordered_set_from_array([
   "alignment-baseline", "baseline-shift", "background-color", "clip-path", "clip-rule", "color", "color-interpolation",
   "color-interpolation-filters", "color-rendering", "direction", "display", "dominant-baseline", "fill",
   "fill-opacity", "fill-rule", "filter", "flood-color", "flood-opacity", "font-family", "font-kerning",
@@ -95,14 +95,14 @@ let presentation_attributes : mbt_compat::OrderedSet[String] = mbt_compat::order
 ])
 
 // origin: svgtree.mbt:69:1:48:67
-let non_inheritable_attributes : mbt_compat::OrderedSet[String] = mbt_compat::ordered_set_from_array([
+let non_inheritable_attributes : collections::OrderedSet[String] = collections::ordered_set_from_array([
   "alignment-baseline", "baseline-shift", "clip-path", "display", "filter", "flood-color", "flood-opacity", "mask",
   "opacity", "overflow", "lighting-color", "stop-color", "stop-opacity", "text-decoration", "transform",
   "transform-origin",
 ])
 
 // origin: svgtree.mbt:76:1:46:65
-let inherit_value_attributes : mbt_compat::OrderedSet[String] = mbt_compat::ordered_set_from_array([
+let inherit_value_attributes : collections::OrderedSet[String] = collections::ordered_set_from_array([
   "alignment-baseline", "baseline-shift", "clip-path", "clip-rule", "color", "color-interpolation-filters",
   "direction", "display", "dominant-baseline", "fill", "fill-opacity", "fill-rule", "filter", "flood-color",
   "flood-opacity", "font-family", "font-kerning", "font-optical-sizing", "font-size", "font-stretch", "font-style",
@@ -113,7 +113,7 @@ let inherit_value_attributes : mbt_compat::OrderedSet[String] = mbt_compat::orde
 ])
 
 // origin: svgtree.mbt:87:1:46:65
-let possibly_none_attributes : mbt_compat::OrderedSet[String] = mbt_compat::ordered_set_from_array([
+let possibly_none_attributes : collections::OrderedSet[String] = collections::ordered_set_from_array([
   "mask", "marker-start", "marker-mid", "marker-end", "clip-path", "filter", "font-size-adjust", "text-decoration",
   "stroke", "stroke-dasharray",
 ])

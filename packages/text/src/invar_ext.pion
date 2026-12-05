@@ -1,16 +1,16 @@
+import "utf16"
+
 // Invar-specific UTF-8 offset compatibility helpers kept cleanly outside mbt2pion-generated files.
 // Upstream `packages/text` functions (`graphemes`, `prev_grapheme`, `next_grapheme`,
 // `break_opportunities`, `Bidi`, `width_runs`) operate on UTF-16 code-unit offsets;
 // these helpers provide UTF-8 byte-offset wrappers for UTF-8 consumers (e.g. `editor`),
-// sharing `mbt_compat`'s UTF-8 decoding rules and O(cluster) amortized grapheme stepping.
-
-import "mbt_compat"
+// sharing `utf16`'s UTF-8 decoding rules and O(cluster) amortized grapheme stepping.
 
 /// Converts a UTF-8 byte offset in `s` to its UTF-16 code-unit offset.
 pub fn utf8_to_utf16_offset(s : String, byte_off : Int) -> Int {
   let n = s.length()
   let target = if byte_off <= 0 { 0 } else if byte_off >= n { n } else { byte_off }
-  mbt_compat::utf8_to_utf16_off(s, target)
+  utf16::from_utf8_off(s, target)
 }
 
 /// Converts a UTF-16 code-unit offset in `s` to its UTF-8 byte offset.
@@ -18,11 +18,11 @@ pub fn utf16_to_utf8_offset(s : String, u16_off : Int) -> Int {
   if u16_off <= 0 {
     return 0
   }
-  let n16 = mbt_compat::utf16_len(s)
+  let n16 = utf16::len(s)
   if u16_off >= n16 {
     return s.length()
   }
-  mbt_compat::utf16_to_utf8_off(s, u16_off)
+  utf16::to_utf8_off(s, u16_off)
 }
 
 fn utf8_seq_len(s : String, i : Int) -> Int {

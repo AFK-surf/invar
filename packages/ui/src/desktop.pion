@@ -237,8 +237,8 @@ impl mbt_compat::MbtHash for SelKey {
   fn hash_combine(self : SelKey, hasher : mbt_compat::MbtHasher) -> Unit {
     match self {
       .NoSel => hasher.combine_int(0)
-      .Para(__v0) => { hasher.combine_int(1); __v0.hash_combine(hasher); }
-      .Words(__v0, __v1, __v2, __v3, __v4) => { hasher.combine_int(2); __v0.hash_combine(hasher); __v1.hash_combine(hasher); __v2.hash_combine(hasher); match __v3 { Option::None => hasher.combine_int(0), Option::Some(__hv3) => { hasher.combine_int(1); __hv3.hash_combine(hasher) } }; __v4.hash_combine(hasher); }
+      .Para(__v0) => { hasher.combine_int(1); hasher.combine_int(__v0); }
+      .Words(__v0, __v1, __v2, __v3, __v4) => { hasher.combine_int(2); hasher.combine_int(__v0); hasher.combine_int(__v1); hasher.combine_int(__v2); match __v3 { Option::None => hasher.combine_int(0), Option::Some(__hv3) => { hasher.combine_int(1); hasher.combine_int(__hv3) } }; hasher.combine_string(__v4); }
     }
   }
 }

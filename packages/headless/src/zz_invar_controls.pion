@@ -1,9 +1,9 @@
 // Style-agnostic headless primitives (`ScrollShadow`, `Breadcrumbs`, `Pagination`,
 // `Link`, `InputOtp`, `TagGroup`) kept out of generated files with zero `ui` dependency.
 
+import "collections"
 import "halt"
 import "headless_core"
-import "mbt_compat"
 import "signals"
 import "view"
 
@@ -1053,7 +1053,7 @@ pub fn TagGroup::tag[K](
     let sel = fn() -> Bool { (self.is_selected)(key) }
     self.entries.push(TagEntry::{ key, node: v, off })
     let _ = v.owns(fn() {
-      mbt_compat::arr_retain(self.entries, fn(e : TagEntry[K]) -> Bool { e.node.id() != v.id() })
+      collections::arr_retain(self.entries, fn(e : TagEntry[K]) -> Bool { e.node.id() != v.id() })
     })
     look(v, sel, off)
     let _ = v

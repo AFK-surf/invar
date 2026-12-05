@@ -2480,7 +2480,7 @@ fn bidi_line(b : text::Bidi, starts : Array[Int], lens : Array[Int], adv : Array
   for k, l in levels {
     lv[a + k] = l
   }
-  let order = text::visual_order(mbt_compat::arr_view(levels))
+  let order = text::visual_order(levels)
   let mut x = x0
   for k in order {
     xs[a + k] = x

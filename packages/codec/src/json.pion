@@ -1,0 +1,757 @@
+import "collections"
+import "dmath"
+
+pub enum Json {
+  Null
+  True
+  False
+  Number(Double, Option[String])
+  String(String)
+  Array(Array[Json])
+  Object(collections::OrderedMap[String, Json])
+}
+
+pub fn Json::null() -> Json {
+  Json::Null
+}
+
+pub fn Json::boolean(b : Bool) -> Json {
+  if b {
+    Json::True
+  } else {
+    Json::False
+  }
+}
+
+pub fn Json::number(d : Double, repr~ : Option[String] = None) -> Json {
+  Json::Number(d, repr)
+}
+
+pub fn Json::string(s : String) -> Json {
+  Json::String(s)
+}
+
+pub fn Json::array(xs : Array[Json]) -> Json {
+  Json::Array(xs)
+}
+
+pub fn Json::object(m : collections::OrderedMap[String, Json]) -> Json {
+  Json::Object(m)
+}
+
+fn json_hex_lower(n : Int) -> Char {
+  if n < 10 {
+    (48 + n).unsafe_to_char()
+  } else {
+    (87 + n).unsafe_to_char()
+  }
+}
+
+fn write_json_string(sb : StringBuilder, s : String) -> Unit {
+  sb.write_char('"')
+  let n = s.length()
+  let mut run_start = 0
+  let mut i = 0
+  while i < n {
+    let c = s.code_unit_at(i)
+    if c == 34 || c == 92 || c < 32 {
+      if i > run_start {
+        sb.write_substring(s, run_start, i)
+      }
+      if c == 34 {
+        sb.write_string("\\\"")
+      } else if c == 92 {
+        sb.write_string("\\\\")
+      } else if c == 10 {
+        sb.write_string("\\n")
+      } else if c == 13 {
+        sb.write_string("\\r")
+      } else if c == 9 {
+        sb.write_string("\\t")
+      } else if c == 8 {
+        sb.write_string("\\b")
+      } else if c == 12 {
+        sb.write_string("\\f")
+      } else {
+        sb.write_string("\\u00")
+        sb.write_char(json_hex_lower(c / 16))
+        sb.write_char(json_hex_lower(c % 16))
+      }
+      run_start = i + 1
+    }
+    i = i + 1
+  }
+  if run_start == 0 {
+    sb.write_string(s)
+  } else if run_start < n {
+    sb.write_substring(s, run_start, n)
+  }
+  sb.write_char('"')
+}
+
+fn write_json(sb : StringBuilder, v : Json) -> Unit {
+  match v {
+    Json::Null => sb.write_string("null")
+    Json::True => sb.write_string("true")
+    Json::False => sb.write_string("false")
+    Json::Number(d, repr) =>
+    match repr {
+      Some(r) => sb.write_string(r)
+      None =>
+      if d != d {
+        sb.write_string("\"NaN\"")
+      } else if d - d != 0.0 {
+        if d > 0.0 {
+          sb.write_string("\"Infinity\"")
+        } else {
+          sb.write_string("\"-Infinity\"")
+        }
+      } else {
+        sb.write_string(dmath::format_double_shortest(d))
+      }
+    }
+    Json::String(s) => write_json_string(sb, s)
+    Json::Array(xs) => {
+      sb.write_char('[')
+      let mut i = 0
+      while i < xs.length() {
+        if i > 0 {
+          sb.write_char(',')
+        }
+        write_json(sb, xs[i])
+        i = i + 1
+      }
+      sb.write_char(']')
+    }
+    Json::Object(m) => {
+      sb.write_char('{')
+      let mut first = true
+      let mut i = 0
+      let n = m.slot_len()
+      while i < n {
+        if m.slot_live(i) {
+          if !first {
+            sb.write_char(',')
+          }
+          first = false
+          write_json_string(sb, m.slot_key(i))
+          sb.write_char(':')
+          write_json(sb, m.slot_val(i))
+        }
+        i = i + 1
+      }
+      sb.write_char('}')
+    }
+  }
+}
+
+pub fn Json::stringify(self : Json) -> String {
+  let sb = StringBuilder()
+  write_json(sb, self)
+  sb.to_string()
+}
+
+struct JsonParser {
+  s : String
+  n : Int
+  mut pos : Int
+  mut err : String
+}
+
+fn jp_skip_ws(p : JsonParser) -> Unit {
+  let s = p.s
+  let n = p.n
+  let mut pos = p.pos
+  while pos < n {
+    let c = s.code_unit_at(pos)
+    if c == 32 || c == 9 || c == 10 || c == 13 {
+      pos = pos + 1
+    } else {
+      break
+    }
+  }
+  p.pos = pos
+}
+
+fn jp_hex_digit(c : Int) -> Int {
+  if c >= 48 && c <= 57 {
+    c - 48
+  } else if c >= 97 && c <= 102 {
+    c - 87
+  } else if c >= 65 && c <= 70 {
+    c - 55
+  } else {
+    -1
+  }
+}
+
+fn jp_parse_hex4_raw(p : JsonParser) -> Int {
+  if p.pos + 4 > p.n {
+    p.err = "json: incomplete unicode escape"
+    return -1
+  }
+  let mut v = 0
+  let mut k = 0
+  while k < 4 {
+    let d = jp_hex_digit(p.s.code_unit_at(p.pos + k))
+    if d < 0 {
+      p.err = "json: invalid hex digit in unicode escape"
+      return -1
+    }
+    v = (v << 4) | d
+    k = k + 1
+  }
+  p.pos = p.pos + 4
+  v
+}
+
+fn jp_parse_string_raw(p : JsonParser) -> String {
+  let s = p.s
+  let n = p.n
+  let mut pos = p.pos
+  if pos >= n || s.code_unit_at(pos) != 34 {
+    p.err = "json: expected string"
+    return ""
+  }
+  pos = pos + 1
+  let start = pos
+  // Fast path: unescaped strings (nearly all JSON keys and values) slice directly with zero StringBuilder overhead.
+  while pos < n {
+    let c = s.code_unit_at(pos)
+    if c == 34 {
+      let out = if pos == start { "" } else { s.slice(start, pos) }
+      p.pos = pos + 1
+      return out
+    }
+    if c < 32 {
+      p.pos = pos
+      p.err = "json: unescaped control character"
+      return ""
+    }
+    if c == 92 {
+      break
+    }
+    pos = pos + 1
+  }
+  p.pos = pos
+  if pos >= n {
+    p.err = "json: unterminated string"
+    return ""
+  }
+  let sb = StringBuilder()
+  if pos > start {
+    sb.write_substring(s, start, pos)
+  }
+  let mut run_start = pos
+  while p.pos < n {
+    let c = s.code_unit_at(p.pos)
+    if c == 34 {
+      if p.pos > run_start {
+        sb.write_substring(s, run_start, p.pos)
+      }
+      p.pos = p.pos + 1
+      return sb.to_string()
+    }
+    if c < 32 {
+      p.err = "json: unescaped control character"
+      return ""
+    }
+    if c == 92 {
+      if p.pos > run_start {
+        sb.write_substring(s, run_start, p.pos)
+      }
+      p.pos = p.pos + 1
+      if p.pos >= n {
+        p.err = "json: unterminated escape"
+        return ""
+      }
+      let esc = s.code_unit_at(p.pos)
+      p.pos = p.pos + 1
+      if esc == 34 {
+        sb.write_char('"')
+      } else if esc == 92 {
+        sb.write_char('\\')
+      } else if esc == 47 {
+        sb.write_char('/')
+      } else if esc == 98 {
+        sb.write_byte(8.to_byte())
+      } else if esc == 102 {
+        sb.write_byte(12.to_byte())
+      } else if esc == 110 {
+        sb.write_char('\n')
+      } else if esc == 114 {
+        sb.write_char('\r')
+      } else if esc == 116 {
+        sb.write_char('\t')
+      } else if esc == 117 {
+        let u = jp_parse_hex4_raw(p)
+        if u < 0 {
+          return ""
+        }
+        if u >= 0xD800 && u <= 0xDBFF {
+          if p.pos + 2 > n || s.code_unit_at(p.pos) != 92 || s.code_unit_at(p.pos + 1) != 117 {
+            p.err = "json: lone high surrogate"
+            return ""
+          }
+          p.pos = p.pos + 2
+          let lo = jp_parse_hex4_raw(p)
+          if lo < 0 {
+            return ""
+          }
+          if lo < 0xDC00 || lo > 0xDFFF {
+            p.err = "json: invalid low surrogate"
+            return ""
+          }
+          let cp = 0x10000 + ((u - 0xD800) << 10) + (lo - 0xDC00)
+          sb.write_char(cp.unsafe_to_char())
+        } else if u >= 0xDC00 && u <= 0xDFFF {
+          p.err = "json: lone low surrogate"
+          return ""
+        } else {
+          sb.write_char(u.unsafe_to_char())
+        }
+      } else {
+        p.err = "json: invalid escape character"
+        return ""
+      }
+      run_start = p.pos
+    } else {
+      p.pos = p.pos + 1
+    }
+  }
+  p.err = "json: unterminated string"
+  ""
+}
+
+fn jp_parse_number_raw(p : JsonParser) -> Json {
+  let s = p.s
+  let n = p.n
+  let num_start = p.pos
+  let mut neg = false
+  if p.pos < n && s.code_unit_at(p.pos) == 45 {
+    neg = true
+    p.pos = p.pos + 1
+  }
+  if p.pos >= n {
+    p.err = "json: invalid number"
+    return Json::Null
+  }
+  let first = s.code_unit_at(p.pos)
+  if first == 48 {
+    p.pos = p.pos + 1
+    if p.pos < n {
+      let nxt = s.code_unit_at(p.pos)
+      if nxt >= 48 && nxt <= 57 {
+        p.err = "json: leading zero in number"
+        return Json::Null
+      }
+    }
+  } else if first >= 49 && first <= 57 {
+    p.pos = p.pos + 1
+    while p.pos < n {
+      let c = s.code_unit_at(p.pos)
+      if c >= 48 && c <= 57 {
+        p.pos = p.pos + 1
+      } else {
+        break
+      }
+    }
+  } else {
+    p.err = "json: invalid number"
+    return Json::Null
+  }
+  let mut has_frac_or_exp = false
+  if p.pos < n && s.code_unit_at(p.pos) == 46 {
+    has_frac_or_exp = true
+    p.pos = p.pos + 1
+    let frac_start = p.pos
+    while p.pos < n {
+      let c = s.code_unit_at(p.pos)
+      if c >= 48 && c <= 57 {
+        p.pos = p.pos + 1
+      } else {
+        break
+      }
+    }
+    if p.pos == frac_start {
+      p.err = "json: missing fractional digits"
+      return Json::Null
+    }
+  }
+  if p.pos < n && (s.code_unit_at(p.pos) == 101 || s.code_unit_at(p.pos) == 69) {
+    has_frac_or_exp = true
+    p.pos = p.pos + 1
+    if p.pos < n && (s.code_unit_at(p.pos) == 43 || s.code_unit_at(p.pos) == 45) {
+      p.pos = p.pos + 1
+    }
+    let exp_start = p.pos
+    while p.pos < n {
+      let c = s.code_unit_at(p.pos)
+      if c >= 48 && c <= 57 {
+        p.pos = p.pos + 1
+      } else {
+        break
+      }
+    }
+    if p.pos == exp_start {
+      p.err = "json: missing exponent digits"
+      return Json::Null
+    }
+  }
+  if !has_frac_or_exp {
+    let mut acc : Int64 = 0L
+    let mut exceeded = false
+    let mut k = if neg { num_start + 1 } else { num_start }
+    while k < p.pos {
+      let d = (s.code_unit_at(k) - 48).to_int64()
+      if acc > 900719925474099L || (acc == 900719925474099L && d > 1L) {
+        exceeded = true
+        break
+      }
+      acc = acc * 10L + d
+      k = k + 1
+    }
+    if !exceeded {
+      let v = if neg {
+        if acc == 0L {
+          Double::from_bits(0x8000000000000000UL.reinterpret_as_int64())
+        } else {
+          -(acc.to_double())
+        }
+      } else {
+        acc.to_double()
+      }
+      return Json::Number(v, None)
+    }
+    let raw = s.slice(num_start, p.pos)
+    match dmath::parse_double_result(raw) {
+      Ok(d) => return Json::Number(d, Some(raw))
+      Err(_) => return Json::Number(
+        if neg {
+          Double::from_bits(0xfff0000000000000UL.reinterpret_as_int64())
+        } else {
+          Double::from_bits(0x7ff0000000000000L)
+        },
+        Some(raw),
+      )
+    }
+  }
+  let raw = s.slice(num_start, p.pos)
+  match dmath::parse_double_result(raw) {
+    Ok(d) => Json::Number(d, None)
+    Err(_) => Json::Number(
+      if neg {
+        Double::from_bits(0xfff0000000000000UL.reinterpret_as_int64())
+      } else {
+        Double::from_bits(0x7ff0000000000000L)
+      },
+      Some(raw),
+    )
+  }
+}
+
+fn jp_parse_value_raw(p : JsonParser, remaining : Int) -> Json {
+  jp_skip_ws(p)
+  let s = p.s
+  let n = p.n
+  if p.pos >= n {
+    p.err = "json: unexpected end of input"
+    return Json::Null
+  }
+  let c = s.code_unit_at(p.pos)
+  if c == 34 {
+    let str_v = jp_parse_string_raw(p)
+    return Json::String(str_v)
+  }
+  if c == 123 {
+    if remaining <= 0 {
+      p.err = "json: max depth exceeded"
+      return Json::Null
+    }
+    p.pos = p.pos + 1
+    jp_skip_ws(p)
+    let m : collections::OrderedMap[String, Json] = collections::ordered_map_new_str()
+    if p.pos < n && s.code_unit_at(p.pos) == 125 {
+      p.pos = p.pos + 1
+      return Json::Object(m)
+    }
+    while true {
+      jp_skip_ws(p)
+      let k = jp_parse_string_raw(p)
+      if p.err != "" {
+        return Json::Null
+      }
+      jp_skip_ws(p)
+      if p.pos >= n || s.code_unit_at(p.pos) != 58 {
+        p.err = "json: expected ':' after object key"
+        return Json::Null
+      }
+      p.pos = p.pos + 1
+      let jv = jp_parse_value_raw(p, remaining - 1)
+      if p.err != "" {
+        return Json::Null
+      }
+      collections::ordered_map_set_mapkey(m, k, jv)
+      jp_skip_ws(p)
+      if p.pos >= n {
+        p.err = "json: unterminated object"
+        return Json::Null
+      }
+      let sep = s.code_unit_at(p.pos)
+      if sep == 125 {
+        p.pos = p.pos + 1
+        return Json::Object(m)
+      }
+      if sep != 44 {
+        p.err = "json: expected ',' or '}' in object"
+        return Json::Null
+      }
+      p.pos = p.pos + 1
+    }
+    p.err = "json: unreachable"
+    return Json::Null
+  }
+  if c == 91 {
+    if remaining <= 0 {
+      p.err = "json: max depth exceeded"
+      return Json::Null
+    }
+    p.pos = p.pos + 1
+    jp_skip_ws(p)
+    let out : Array[Json] = []
+    if p.pos < n && s.code_unit_at(p.pos) == 93 {
+      p.pos = p.pos + 1
+      return Json::Array(out)
+    }
+    while true {
+      let el = jp_parse_value_raw(p, remaining - 1)
+      if p.err != "" {
+        return Json::Null
+      }
+      out.push(el)
+      jp_skip_ws(p)
+      if p.pos >= n {
+        p.err = "json: unterminated array"
+        return Json::Null
+      }
+      let sep = s.code_unit_at(p.pos)
+      if sep == 93 {
+        p.pos = p.pos + 1
+        return Json::Array(out)
+      }
+      if sep != 44 {
+        p.err = "json: expected ',' or ']' in array"
+        return Json::Null
+      }
+      p.pos = p.pos + 1
+    }
+    p.err = "json: unreachable"
+    return Json::Null
+  }
+  if c == 45 || (c >= 48 && c <= 57) {
+    return jp_parse_number_raw(p)
+  }
+  if c == 116 {
+    if p.pos + 4 <= n &&
+    s.code_unit_at(p.pos + 1) == 114 &&
+    s.code_unit_at(p.pos + 2) == 117 &&
+    s.code_unit_at(p.pos + 3) == 101 {
+      p.pos = p.pos + 4
+      return Json::True
+    }
+    p.err = "json: invalid token"
+    return Json::Null
+  }
+  if c == 102 {
+    if p.pos + 5 <= n &&
+    s.code_unit_at(p.pos + 1) == 97 &&
+    s.code_unit_at(p.pos + 2) == 108 &&
+    s.code_unit_at(p.pos + 3) == 115 &&
+    s.code_unit_at(p.pos + 4) == 101 {
+      p.pos = p.pos + 5
+      return Json::False
+    }
+    p.err = "json: invalid token"
+    return Json::Null
+  }
+  if c == 110 {
+    if p.pos + 4 <= n &&
+    s.code_unit_at(p.pos + 1) == 117 &&
+    s.code_unit_at(p.pos + 2) == 108 &&
+    s.code_unit_at(p.pos + 3) == 108 {
+      p.pos = p.pos + 4
+      return Json::Null
+    }
+    p.err = "json: invalid token"
+    return Json::Null
+  }
+  p.err = "json: unexpected character"
+  Json::Null
+}
+
+pub fn parse_json(s : String) -> Result[Json, String] {
+  let p = JsonParser::{ s: s, n: s.length(), pos: 0, err: "" }
+  let v = jp_parse_value_raw(p, 1024)
+  if p.err != "" {
+    return Err(p.err)
+  }
+  jp_skip_ws(p)
+  if p.pos != p.n {
+    Err("json: trailing characters")
+  } else {
+    Ok(v)
+  }
+}
+
+pub fn nativejson_eq(a : Json, b : Json) -> Bool {
+  match (a, b) {
+    (Json::Null, Json::Null) => true
+    (Json::True, Json::True) => true
+    (Json::False, Json::False) => true
+    (Json::Number(x, _), Json::Number(y, _)) => x == y
+    (Json::String(x), Json::String(y)) => x == y
+    (Json::Array(xs), Json::Array(ys)) => {
+      if xs.length() != ys.length() {
+        return false
+      }
+      let mut i = 0
+      while i < xs.length() {
+        if !nativejson_eq(xs[i], ys[i]) {
+          return false
+        }
+        i = i + 1
+      }
+      true
+    }
+    (Json::Object(xm), Json::Object(ym)) => {
+      if collections::ordered_map_size(xm) != collections::ordered_map_size(ym) {
+        return false
+      }
+      let ym_custom = collections::ordered_map_is_custom_by(ym)
+      let mut i = 0
+      let n = xm.slot_len()
+      let yn = ym.slot_len()
+      while i < n {
+        if xm.slot_live(i) {
+          let k = xm.slot_key(i)
+          if !ym_custom && i < yn && ym.slot_live(i) && ym.slot_key(i) == k {
+            if !nativejson_eq(xm.slot_val(i), ym.slot_val(i)) {
+              return false
+            }
+          } else {
+            let found = if ym_custom { ym.get(k) } else { collections::ordered_map_get_mapkey(ym, k) }
+            match found {
+              Some(yv) => if !nativejson_eq(xm.slot_val(i), yv) { return false }
+              None => return false
+            }
+          }
+        }
+        i = i + 1
+      }
+      true
+    }
+    _ => false
+  }
+}
+
+pub impl Eq for Json {
+  fn equal(self : Json, other : Json) -> Bool {
+    nativejson_eq(self, other)
+  }
+}
+
+pub trait ToJson {
+  to_json(self : Self) -> Json
+}
+
+pub fn to_json[T : ToJson](v : T) -> Json {
+  v.to_json()
+}
+
+pub impl ToJson for Int {
+  fn to_json(self : Int) -> Json {
+    Json::Number(self.to_double(), None)
+  }
+}
+
+pub impl ToJson for Int64 {
+  fn to_json(self : Int64) -> Json {
+    Json::String(self.to_string())
+  }
+}
+
+pub impl ToJson for UInt {
+  fn to_json(self : UInt) -> Json {
+    Json::Number(self.to_double(), None)
+  }
+}
+
+pub impl ToJson for UInt64 {
+  fn to_json(self : UInt64) -> Json {
+    Json::String(self.to_string())
+  }
+}
+
+pub impl ToJson for Double {
+  fn to_json(self : Double) -> Json {
+    if self != self {
+      Json::String("NaN")
+    } else if self > 1.7976931348623157e308 {
+      Json::String("Infinity")
+    } else if self < -1.7976931348623157e308 {
+      Json::String("-Infinity")
+    } else {
+      Json::Number(self, None)
+    }
+  }
+}
+
+pub impl ToJson for Float {
+  fn to_json(self : Float) -> Json {
+    self.to_double().to_json()
+  }
+}
+
+pub impl ToJson for Bool {
+  fn to_json(self : Bool) -> Json {
+    Json::boolean(self)
+  }
+}
+
+pub impl ToJson for String {
+  fn to_json(self : String) -> Json {
+    Json::String(self)
+  }
+}
+
+pub impl ToJson for Char {
+  fn to_json(self : Char) -> Json {
+    Json::String(self.to_string())
+  }
+}
+
+pub impl ToJson for Unit {
+  fn to_json(self : Unit) -> Json {
+    let _ = self
+    Json::Null
+  }
+}
+
+pub impl ToJson for Json {
+  fn to_json(self : Json) -> Json {
+    self
+  }
+}
+
+pub fn ordered_map_to_json[V : ToJson](m : collections::OrderedMap[String, V]) -> Json {
+  let out : collections::OrderedMap[String, Json] = collections::ordered_map_new()
+  let mut i = 0
+  let n = m.slot_len()
+  while i < n {
+    if m.slot_live(i) {
+      out.set(m.slot_key(i), m.slot_val(i).to_json())
+    }
+    i = i + 1
+  }
+  Json::Object(out)
+}

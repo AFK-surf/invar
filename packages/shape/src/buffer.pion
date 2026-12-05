@@ -1,4 +1,5 @@
-import "mbt_compat"
+import "collections"
+
 
 // harfrust's buffer: glyph infos and positions, the output side substitutions write into, cluster
 // merging. Glyph flags (unsafe-to-break and the like) are not kept: they only mark the result for line breaking,
@@ -363,12 +364,12 @@ pub fn Buffer::guess_script(self : Buffer) -> Unit {
 
 ///|
 pub fn Buffer::glyph_infos(self : Buffer) -> Array[GlyphInfo] {
-  mbt_compat::array_slice_clamp(self.info, 0, self.len)
+  collections::array_slice_clamp(self.info, 0, self.len)
 }
 
 ///|
 pub fn Buffer::glyph_positions(self : Buffer) -> Array[GlyphPosition] {
-  mbt_compat::array_slice_clamp(self.pos, 0, self.len)
+  collections::array_slice_clamp(self.pos, 0, self.len)
 }
 
 ///|

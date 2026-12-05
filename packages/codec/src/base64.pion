@@ -1,4 +1,5 @@
-import "mbt_compat"
+import "collections"
+import "utf16"
 
 // Base64 (RFC 4648): bytes written as text, standard and padded, and text read back as bytes, either leniently (the
 // standard alphabet or the URL-safe one, padding, line breaks and anything else passed over: a data URL, a file kept as
@@ -50,12 +51,12 @@ fn b64_value(c : Int) -> Int {
 /// Bytes from base64, standard or URL-safe, padded or not: what is of neither alphabet (padding, line breaks) passed
 /// over.
 pub fn from_base64(s : String) -> Bytes {
-  let out = FixedArray::make(mbt_compat::utf16_len(s) / 4 * 3 + 3, 0.to_byte())
+  let out = FixedArray::make(utf16::len(s) / 4 * 3 + 3, 0.to_byte())
   let mut n = 0
   let mut acc = 0
   let mut bits = 0
-  for i in 0..<mbt_compat::utf16_len(s) {
-    let v = b64_value(mbt_compat::utf16_code_unit_at(s, i).to_int())
+  for i in 0..<utf16::len(s) {
+    let v = b64_value(utf16::code_unit_at(s, i).to_int())
     if v < 0 {
       continue
     }
@@ -67,18 +68,18 @@ pub fn from_base64(s : String) -> Bytes {
       n += 1
     }
   }
-  mbt_compat::bytes_makei(n, fn(i) { out[i] })
+  collections::bytes_makei(n, fn(i) { out[i] })
 }
 
 ///|
 /// Bytes from standard base64, its padding and white space passed over; None for anything else in it.
 pub fn from_base64_exact(s : String) -> Option[Bytes] {
-  let out = FixedArray::make(mbt_compat::utf16_len(s) / 4 * 3 + 3, 0.to_byte())
+  let out = FixedArray::make(utf16::len(s) / 4 * 3 + 3, 0.to_byte())
   let mut n = 0
   let mut acc = 0
   let mut bits = 0
-  for i in 0..<mbt_compat::utf16_len(s) {
-    let c = mbt_compat::utf16_code_unit_at(s, i).to_int()
+  for i in 0..<utf16::len(s) {
+    let c = utf16::code_unit_at(s, i).to_int()
     if c == 61 || c == 32 || c == 10 || c == 13 || c == 9 {
       continue
     }
@@ -97,7 +98,7 @@ pub fn from_base64_exact(s : String) -> Option[Bytes] {
       n += 1
     }
   }
-  Option::Some(mbt_compat::bytes_makei(n, fn(i) { out[i] }))
+  Option::Some(collections::bytes_makei(n, fn(i) { out[i] }))
 }
 
 ///|
@@ -130,7 +131,7 @@ pub fn from_hex(s : String) -> Bytes {
       0
     }
   }
-  mbt_compat::bytes_makei(mbt_compat::utf16_len(s) / 2, fn(i) {
-    (digit(mbt_compat::utf16_code_unit_at(s, 2 * i).to_int()) * 16 + digit(mbt_compat::utf16_code_unit_at(s, 2 * i + 1).to_int())).to_byte()
+  collections::bytes_makei(utf16::len(s) / 2, fn(i) {
+    (digit(utf16::code_unit_at(s, 2 * i).to_int()) * 16 + digit(utf16::code_unit_at(s, 2 * i + 1).to_int())).to_byte()
   })
 }

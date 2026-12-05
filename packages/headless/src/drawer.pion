@@ -1,4 +1,3 @@
-import "mbt_compat"
 import "signals"
 import "view"
 
@@ -44,7 +43,7 @@ pub struct Drawer {
   priv can_drag_ : () -> Bool
   priv drag_offset_ : signals::Signal[Double]
   priv dragging_ : signals::Signal[Bool]
-  priv last_velocity_ : mbt_compat::Ref[Double]
+  priv last_velocity_ : signals::Ref[Double]
 }
 
 ///|
@@ -185,9 +184,9 @@ fn drawer_step_higher(snaps : Array[Double], cur_val : Double) -> Option[Int] {
 pub fn Drawer::handle(self : Drawer, v : view::View, extent? : Double, extent_by? : () -> Double, slop? : Double) -> Unit {
   let slop = slop.unwrap_or(0.0)
 
-  let start_wx = mbt_compat::ref_new(0.0)
-  let start_wy = mbt_compat::ref_new(0.0)
-  let active = mbt_compat::ref_new(false)
+  let start_wx = signals::ref_new(0.0)
+  let start_wy = signals::ref_new(0.0)
+  let active = signals::ref_new(false)
   let dismiss_delta = fn(d : view::Drag) -> Double {
     match self.edge_ {
       DrawerEdge::Bottom => d.wy - start_wy.v
@@ -386,7 +385,7 @@ pub fn drawer(parent : view::View, label : () -> String, open : () -> Bool, on_c
       can_drag_: can_drag,
       drag_offset_: signals::signal(0.0),
       dragging_: signals::signal(false),
-      last_velocity_: mbt_compat::ref_new(0.0),
+      last_velocity_: signals::ref_new(0.0),
     }
     // Default ground drag absorber before `look` runs, so `look` may attach `Drawer::handle` directly to `v` if desired.
     v.on_drag(fn(_) { }) |> ignore

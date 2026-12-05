@@ -1,4 +1,4 @@
-import "mbt_compat"
+import "collections"
 
 // CFF and CFF2 outlines (read-fonts' ps module: INDEXes, DICTs, FDSelect, the Type 2 charstring evaluator; skrifa's
 // unhinted, unscaled drawing through its TransformSink and NopFilterSink). Values are 16.16 fixed bits; the points
@@ -28,7 +28,7 @@ fn cff_index(b : Bytes, at : Int, cff2 : Bool) -> CffIndex {
     }
     v
   }
-  let starts = mbt_compat::arr_makei(count + 1, fn(i) { data + read(i) })
+  let starts = collections::arr_makei(count + 1, fn(i) { data + read(i) })
   CffIndex::{ count: count, starts: starts, end: starts[count] }
 }
 
@@ -55,8 +55,8 @@ fn CffIndex::bias(self : CffIndex) -> Int {
 ///|
 /// A DICT's operators with their integer operands (reals are read as their integer part: none the outlines use
 /// are real); escaped operators are 1200 + the second byte.
-fn cff_dict(b : Bytes, start : Int, end : Int) -> mbt_compat::OrderedMap[Int, Array[Int]] {
-  let out : mbt_compat::OrderedMap[Int, Array[Int]] = mbt_compat::ordered_map_new()
+fn cff_dict(b : Bytes, start : Int, end : Int) -> collections::OrderedMap[Int, Array[Int]] {
+  let out : collections::OrderedMap[Int, Array[Int]] = collections::ordered_map_new()
   let operands = []
   let mut p = start
   while p < end {
@@ -717,7 +717,7 @@ fn CffEval::operator(self : CffEval, op : Int, p : Int, depth : Int) -> Option[(
         let offset = self.top - count
         let s = if shift < 0 { -(((-shift) % count)) } else { (shift % count) }
         if s != 0 {
-          let vs = mbt_compat::arr_makei(count, fn(i) { (self.values[offset + i], self.is_fixed[offset + i]) })
+          let vs = collections::arr_makei(count, fn(i) { (self.values[offset + i], self.is_fixed[offset + i]) })
           for i in 0..<count {
             let j = ((((i + s) % count) + count) % count)
             self.values[offset + j] = vs[i].0
@@ -776,7 +776,7 @@ fn CffEval::set_vsindex(self : CffEval, index : Int) -> Unit {
   let axis_count = u16(b, regions)
   let data = store + u32(b, store + 8 + index * 4)
   let n = u16(b, data + 4)
-  self.scalars = mbt_compat::arr_makei(n, fn(k) {
+  self.scalars = collections::arr_makei(n, fn(k) {
     let ri = u16(b, data + 6 + k * 2)
     if self.coords.length() == 0 {
       0
@@ -891,7 +891,7 @@ fn Face::cff_glyph_outline(self : Face, glyph : Int, coords : Array[Int]) -> Opt
   }
   for cmd in ev.out {
     let (kind, pts) = cmd
-    let pts = mbt_compat::arr_map(pts, unit)
+    let pts = collections::arr_map(pts, unit)
     match kind {
       0 => pending = Some((0, pts))
       1 => {

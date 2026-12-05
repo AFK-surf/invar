@@ -1,3 +1,5 @@
+import "collections"
+
 ///|
 fn assert_ok(cond : Bool, msg : String) -> Unit {
   if !cond {
@@ -37,7 +39,7 @@ test "moves_for: moves_with(centered=true) tracks horizontal center across fixed
   t1.run_for(ui::move_most_ms)
   view::transition(fn() -> Unit { wide.set(true) })
   t1.frame()
-  let r1 = mbt_compat::arr_filter(t1.drawn_rects(), fn(r) { (r.3 - 20.0).abs() < 0.5 })[0]
+  let r1 = collections::arr_filter(t1.drawn_rects(), fn(r) { (r.3 - 20.0).abs() < 0.5 })[0]
   let cx1 = r1.0 + r1.2 / 2.0
   assert_ok((cx1 - 150.0).abs() < 0.5, "fixed-center frame 0 jumped")
   t1.dispose()
@@ -81,20 +83,20 @@ test "moves_for: moves_with(centered=true) tracks horizontal center across fixed
   t2.run_for(ui::move_most_ms)
   view::transition(fn() -> Unit { step.set(1) })
   t2.frame()
-  let r_f0 = mbt_compat::arr_filter(t2.drawn_rects(), fn(r) { (r.3 - 20.0).abs() < 0.5 })[0]
+  let r_f0 = collections::arr_filter(t2.drawn_rects(), fn(r) { (r.3 - 20.0).abs() < 0.5 })[0]
   let cx_f0 = r_f0.0 + r_f0.2 / 2.0
   assert_ok((cx_f0 - 250.0).abs() < 4.0, "step 1 snapped instead of animating from 250")
   t2.run_for(ui::move_most_ms * 0.25)
-  let before_rev = mbt_compat::arr_filter(t2.drawn_rects(), fn(r) { (r.3 - 20.0).abs() < 0.5 })[0]
+  let before_rev = collections::arr_filter(t2.drawn_rects(), fn(r) { (r.3 - 20.0).abs() < 0.5 })[0]
   let cx_before = before_rev.0 + before_rev.2 / 2.0
   assert_ok(cx_before > 251.0 && cx_before < 279.0, "step 1 was not mid-flight before reversal")
   view::transition(fn() -> Unit { step.set(2) })
   t2.frame()
-  let after_rev = mbt_compat::arr_filter(t2.drawn_rects(), fn(r) { (r.3 - 20.0).abs() < 0.5 })[0]
+  let after_rev = collections::arr_filter(t2.drawn_rects(), fn(r) { (r.3 - 20.0).abs() < 0.5 })[0]
   let cx_after = after_rev.0 + after_rev.2 / 2.0
   assert_ok((cx_after - cx_before).abs() < 4.0, "shape-less reversal jumped")
   t2.run_for(ui::move_most_ms)
-  let settled = mbt_compat::arr_filter(t2.drawn_rects(), fn(r) { (r.3 - 20.0).abs() < 0.5 })[0]
+  let settled = collections::arr_filter(t2.drawn_rects(), fn(r) { (r.3 - 20.0).abs() < 0.5 })[0]
   let cx_end = settled.0 + settled.2 / 2.0
   assert_ok((cx_end - 256.0).abs() < 0.5, "shape-less reversal settled at 256")
   t2.dispose()
@@ -160,8 +162,8 @@ test "moves_for: centered part inside reshaping shape stays locked through mid-f
   while i < 8 {
     t.frame()
     let rects = t.drawn_rects()
-    let pill_r = mbt_compat::arr_filter(rects, fn(r) { (r.3 - 32.0).abs() < 0.5 })[0]
-    let dot_r = mbt_compat::arr_filter(rects, fn(r) { (r.3 - 14.0).abs() < 0.5 })[0]
+    let pill_r = collections::arr_filter(rects, fn(r) { (r.3 - 32.0).abs() < 0.5 })[0]
+    let dot_r = collections::arr_filter(rects, fn(r) { (r.3 - 14.0).abs() < 0.5 })[0]
     let pill_cx = pill_r.0 + pill_r.2 / 2.0
     let content_cx = dot_r.0 + dot_r.2 / 2.0
     if pill_r.2 > 68.0 && pill_r.2 < 200.0 {
@@ -179,8 +181,8 @@ test "moves_for: centered part inside reshaping shape stays locked through mid-f
   while j < 4 {
     t.frame()
     let rects = t.drawn_rects()
-    let pill_r = mbt_compat::arr_filter(rects, fn(r) { (r.3 - 32.0).abs() < 0.5 })[0]
-    let dot_r = mbt_compat::arr_filter(rects, fn(r) { (r.3 - 14.0).abs() < 0.5 })[0]
+    let pill_r = collections::arr_filter(rects, fn(r) { (r.3 - 32.0).abs() < 0.5 })[0]
+    let dot_r = collections::arr_filter(rects, fn(r) { (r.3 - 14.0).abs() < 0.5 })[0]
     let pill_cx = pill_r.0 + pill_r.2 / 2.0
     let content_cx = dot_r.0 + dot_r.2 / 2.0
     if (pill_r.2 - 114.0).abs() > 2.0 {
@@ -193,19 +195,19 @@ test "moves_for: centered part inside reshaping shape stays locked through mid-f
 
   // Snap(0.0) while in-flight with UNCHANGED layout (only snap_tick changes, stage stays 2 -> target pill width 114.0):
   // exercises the new Snap(0.0) early-settle branch even when placed == laid.
-  let pre_snap = mbt_compat::arr_filter(t.drawn_rects(), fn(r) { (r.3 - 32.0).abs() < 0.5 })[0]
+  let pre_snap = collections::arr_filter(t.drawn_rects(), fn(r) { (r.3 - 32.0).abs() < 0.5 })[0]
   assert_ok((pre_snap.2 - 114.0).abs() > 2.0, "pill already settled before unchanged-layout Snap(0.0)")
   view::transition(fn() -> Unit { snap_tick.set(1) })
   t.frame()
   let rects_same = t.drawn_rects()
-  let pill_same = mbt_compat::arr_filter(rects_same, fn(r) { (r.3 - 32.0).abs() < 0.5 })[0]
-  let dot_same = mbt_compat::arr_filter(rects_same, fn(r) { (r.3 - 14.0).abs() < 0.5 })[0]
+  let pill_same = collections::arr_filter(rects_same, fn(r) { (r.3 - 32.0).abs() < 0.5 })[0]
+  let dot_same = collections::arr_filter(rects_same, fn(r) { (r.3 - 14.0).abs() < 0.5 })[0]
   assert_ok((pill_same.2 - 114.0).abs() < 0.5, "unchanged-layout Snap(0.0) did not settle in-flight pill immediately")
   assert_ok(((dot_same.0 + dot_same.2 / 2.0) - (pill_same.0 + pill_same.2 / 2.0)).abs() < 0.5, "unchanged-layout Snap(0.0) content not centered")
 
   t.run_for(ui::move_most_ms)
   let rects_settled = t.drawn_rects()
-  let pill_settled = mbt_compat::arr_filter(rects_settled, fn(r) { (r.3 - 32.0).abs() < 0.5 })[0]
+  let pill_settled = collections::arr_filter(rects_settled, fn(r) { (r.3 - 32.0).abs() < 0.5 })[0]
   assert_ok((pill_settled.2 - 114.0).abs() < 0.5, "unchanged-layout Snap(0.0) drifted after settling")
 
   // Snap(0.0) with simultaneous layout change settles immediately on frame 0 without animating
@@ -215,8 +217,8 @@ test "moves_for: centered part inside reshaping shape stays locked through mid-f
   })
   t.frame()
   let rects_snap = t.drawn_rects()
-  let pill_snap = mbt_compat::arr_filter(rects_snap, fn(r) { (r.3 - 32.0).abs() < 0.5 })[0]
-  let dot_snap = mbt_compat::arr_filter(rects_snap, fn(r) { (r.3 - 14.0).abs() < 0.5 })[0]
+  let pill_snap = collections::arr_filter(rects_snap, fn(r) { (r.3 - 32.0).abs() < 0.5 })[0]
+  let dot_snap = collections::arr_filter(rects_snap, fn(r) { (r.3 - 14.0).abs() < 0.5 })[0]
   assert_ok((pill_snap.2 - 64.0).abs() < 0.5, "Snap(0.0) did not immediately settle pill width")
   assert_ok(((dot_snap.0 + dot_snap.2 / 2.0) - (pill_snap.0 + pill_snap.2 / 2.0)).abs() < 0.5, "Snap(0.0) content not centered")
   t.dispose()

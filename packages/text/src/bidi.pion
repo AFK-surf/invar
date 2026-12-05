@@ -1,4 +1,5 @@
-import "mbt_compat"
+import "collections"
+import "utf16"
 
 // Bidirectional text, UAX #9: each character's embedding level (P2–P3, X1–X10, W1–W7, N0–N2, I1–I2), a line's
 // levels with L1, the visual order of a line's pieces (L2) and the mirrored characters (L4). Explicit embeddings,
@@ -140,7 +141,7 @@ fn complex_class(t : Int) -> Bool {
 pub fn Bidi::new(s : String, dir? : Int) -> Bidi {
   let dir = dir.unwrap_or(-1)
 
-  let n = mbt_compat::utf16_len(s)
+  let n = utf16::len(s)
   let cps = []
   let at = []
   let mut i = 0
@@ -216,7 +217,7 @@ fn resolve_paragraph(cps : Array[Int], cls : FixedArray[Int], a : Int, b : Int, 
     if is_isolate_initiator(t) {
       open.push(k)
     } else if t == B_PDI && open.length() > 0 {
-      let o = mbt_compat::opt_unwrap(open.pop())
+      let o = collections::opt_unwrap(open.pop())
       match_pdi[o - a] = k
       pdi_of[k - a] = o
     }
@@ -544,7 +545,7 @@ fn resolve_sequence(cps : Array[Int], cls : FixedArray[Int], types : FixedArray[
       }
     }
   }
-  mbt_compat::arr_sort_by(pairs, fn(x, y) { x.0 - y.0 })
+  collections::arr_sort_by(pairs, fn(x, y) { x.0 - y.0 })
   for pr in pairs {
     let (o, c) = pr
     let mut found_e = false
@@ -717,10 +718,10 @@ fn may_be_bidi(u : Int) -> Bool {
 /// it may make them so (may_be_bidi), so that words of none (English, Chinese, what is said in most chats) are looked
 /// at a code unit at a time and nothing made.
 pub fn bidi_mixed(s : String) -> Option[Bidi] {
-  let n = mbt_compat::utf16_len(s)
+  let n = utf16::len(s)
   let mut i = 0
   while i < n {
-    if may_be_bidi(mbt_compat::utf16_code_unit_at(s, i).to_int()) {
+    if may_be_bidi(utf16::code_unit_at(s, i).to_int()) {
       let bd = Bidi::new(s)
       return if bd.mixed { Some(bd) } else { Option::None }
     }
@@ -741,29 +742,29 @@ pub fn Bidi::paragraph_level(self : Bidi, i : Int) -> Int {
 
 ///|
 /// L2: the visual order, left to right, of a line's pieces at these levels (indices into `levels`).
-pub fn visual_order(levels : mbt_compat::ArrayView[Int]) -> Array[Int] {
+pub fn visual_order(levels : Array[Int]) -> Array[Int] {
   let n = levels.length()
-  let order = mbt_compat::arr_makei(n, fn(i) { i })
+  let order = collections::arr_makei(n, fn(i) { i })
   let mut hi = 0
   let mut lo_odd = 1000
-  { let __mbt_av_747 = levels; let mut __mbt_ai_747 = 0; while __mbt_ai_747 < __mbt_av_747.length() { let l = __mbt_av_747.get(__mbt_ai_747); __mbt_ai_747 = __mbt_ai_747 + 1;
+  for l in levels {
     if l > hi {
       hi = l
     }
     if l % 2 == 1 && l < lo_odd {
       lo_odd = l
     }
-  } }
+  }
   let mut l = hi
   while l >= lo_odd && l > 0 {
     let mut i = 0
     while i < n {
-      if levels.get(order[i]) < l {
+      if levels[order[i]] < l {
         i = i + 1
         continue
       }
       let s = i
-      while i < n && levels.get(order[i]) >= l {
+      while i < n && levels[order[i]] >= l {
         i = i + 1
       }
       // reverse order[s..i)

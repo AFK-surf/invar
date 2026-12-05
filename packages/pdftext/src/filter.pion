@@ -1,4 +1,4 @@
-import "mbt_compat"
+import "collections"
 import "zip"
 
 // What a PDF's streams are packed with, undone: each bounded, what is damaged read as nothing.
@@ -49,7 +49,7 @@ fn ascii85(data : Bytes) -> Bytes {
     }
     push85(out, group, n - 1)
   }
-  mbt_compat::bytes_from_array(out)
+  collections::bytes_from_array(out)
 }
 
 ///|
@@ -86,7 +86,7 @@ fn ascii_hex(data : Bytes) -> Bytes {
   if high >= 0 {
     out.push((high * 16).to_byte())
   }
-  mbt_compat::bytes_from_array(out)
+  collections::bytes_from_array(out)
 }
 
 ///|
@@ -133,7 +133,7 @@ fn lzw(data : Bytes, most : Int) -> Option[Bytes] {
         continue
       }
       if code == 257 {
-        return Some(mbt_compat::bytes_from_array(out))
+        return Some(collections::bytes_from_array(out))
       }
       let next = 258 + prev.length()
       if was < 0 {
@@ -171,7 +171,7 @@ fn lzw(data : Bytes, most : Int) -> Option[Bytes] {
       }
     }
   }
-  Some(mbt_compat::bytes_from_array(out))
+  Some(collections::bytes_from_array(out))
 }
 
 ///|
@@ -192,7 +192,7 @@ fn Objects::predictor(self : Objects, data : Bytes, parms : Obj) -> Option[Bytes
     if bpc != 8 {
       return Some(data)
     }
-    let out = mbt_compat::bytes_to_array(data)
+    let out = collections::bytes_to_array(data)
     let rows = (out.length() / row)
     for r in 0..<rows {
       for x in bpp..<row {
@@ -200,7 +200,7 @@ fn Objects::predictor(self : Objects, data : Bytes, parms : Obj) -> Option[Bytes
         out[at] = ((out[at].to_int() + out[at - bpp].to_int()) & 255).to_byte()
       }
     }
-    return Some(mbt_compat::bytes_from_array(out))
+    return Some(collections::bytes_from_array(out))
   }
   let rows = ((data.length() + row) / (row + 1))
   let out : FixedArray[Byte] = FixedArray::make(rows * row, 0.to_byte())
@@ -223,7 +223,7 @@ fn Objects::predictor(self : Objects, data : Bytes, parms : Obj) -> Option[Bytes
       out[at] = ((data[from + 1 + x].to_int() + add) & 255).to_byte()
     }
   }
-  Some(mbt_compat::bytes_makei(out.length(), fn(i) { out[i] }))
+  Some(collections::bytes_makei(out.length(), fn(i) { out[i] }))
 }
 
 ///|

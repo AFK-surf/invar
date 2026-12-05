@@ -1,4 +1,4 @@
-import "mbt_compat"
+import "utf16"
 import "signals"
 import "view"
 
@@ -139,7 +139,7 @@ pub fn NumberInput::formatted(self : NumberInput) -> String {
     let whole = (scaled / scale_i)
     let frac = (scaled % scale_i)
     let frac_raw = frac.to_string()
-    let pad = self.precision_ - mbt_compat::utf16_len(frac_raw)
+    let pad = self.precision_ - utf16::len(frac_raw)
     let b = StringBuilder()
     if scaled != 0L {
       b.write_string(prefix)
@@ -199,10 +199,10 @@ pub fn NumberInput::to_max(self : NumberInput) -> Unit {
 ///|
 /// Parse a decimal/scientific number string without external package dependencies.
 fn ni_parse_double(raw : String) -> Option[Double] {
-  let len = mbt_compat::utf16_len(raw)
+  let len = utf16::len(raw)
   let mut i = 0
   while i < len {
-    let cu = mbt_compat::utf16_code_unit_at(raw, i).to_int()
+    let cu = utf16::code_unit_at(raw, i).to_int()
     if cu == 0x20 || cu == 0x09 || cu == 0x0A || cu == 0x0D {
       i = i + 1
     } else {
@@ -211,7 +211,7 @@ fn ni_parse_double(raw : String) -> Option[Double] {
   }
   let mut end = len
   while end > i {
-    let cu = mbt_compat::utf16_code_unit_at(raw, end - 1).to_int()
+    let cu = utf16::code_unit_at(raw, end - 1).to_int()
     if cu == 0x20 || cu == 0x09 || cu == 0x0A || cu == 0x0D {
       end = end - 1
     } else {
@@ -222,7 +222,7 @@ fn ni_parse_double(raw : String) -> Option[Double] {
     return Option::None
   }
   let mut neg = false
-  let first = mbt_compat::utf16_code_unit_at(raw, i).to_int()
+  let first = utf16::code_unit_at(raw, i).to_int()
   if first == 0x2D {
     neg = true
     i = i + 1
@@ -234,7 +234,7 @@ fn ni_parse_double(raw : String) -> Option[Double] {
   let mut frac_scale = 1.0
   let mut digits = 0
   while i < end {
-    let cu = mbt_compat::utf16_code_unit_at(raw, i).to_int()
+    let cu = utf16::code_unit_at(raw, i).to_int()
     if cu >= 0x30 && cu <= 0x39 {
       int_part = int_part * 10.0 + (cu - 0x30).to_double()
       digits = digits + 1
@@ -243,10 +243,10 @@ fn ni_parse_double(raw : String) -> Option[Double] {
       break
     }
   }
-  if i < end && mbt_compat::utf16_code_unit_at(raw, i).to_int() == 0x2E {
+  if i < end && utf16::code_unit_at(raw, i).to_int() == 0x2E {
     i = i + 1
     while i < end {
-      let cu = mbt_compat::utf16_code_unit_at(raw, i).to_int()
+      let cu = utf16::code_unit_at(raw, i).to_int()
       if cu >= 0x30 && cu <= 0x39 {
         frac_scale = frac_scale * 10.0
         frac_part = frac_part + (cu - 0x30).to_double() / frac_scale
@@ -262,12 +262,12 @@ fn ni_parse_double(raw : String) -> Option[Double] {
   }
   let mut exp_val = 0
   if i < end {
-    let cu = mbt_compat::utf16_code_unit_at(raw, i).to_int()
+    let cu = utf16::code_unit_at(raw, i).to_int()
     if cu == 0x65 || cu == 0x45 {
       i = i + 1
       let mut exp_neg = false
       if i < end {
-        let sc = mbt_compat::utf16_code_unit_at(raw, i).to_int()
+        let sc = utf16::code_unit_at(raw, i).to_int()
         if sc == 0x2D {
           exp_neg = true
           i = i + 1
@@ -277,7 +277,7 @@ fn ni_parse_double(raw : String) -> Option[Double] {
       }
       let mut exp_digits = 0
       while i < end {
-        let dc = mbt_compat::utf16_code_unit_at(raw, i).to_int()
+        let dc = utf16::code_unit_at(raw, i).to_int()
         if dc >= 0x30 && dc <= 0x39 {
           if exp_val < 1000 {
             exp_val = exp_val * 10 + (dc - 0x30)
@@ -392,7 +392,7 @@ pub fn NumberInput::field(self : NumberInput, v : view::View, label : () -> Stri
 ///|
 fn NumberInput::stepper_button(self : NumberInput, parent : view::View, label : () -> String, look : (view::View, Button) -> Unit, can_step : () -> Bool, do_step : () -> Unit, delay_ms : Double, interval_ms : Double, made_for : Option[String], loc : String) -> view::View {
   let _ = self
-  let repeated = mbt_compat::ref_new(false)
+  let repeated = signals::ref_new(false)
   let off = fn() { !can_step() }
   button(parent, label, fn(_) {
     if repeated.v {

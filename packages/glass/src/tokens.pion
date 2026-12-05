@@ -1,5 +1,5 @@
+import "collections"
 import "dmath"
-import "mbt_compat"
 import "ui"
 import "view"
 
@@ -196,7 +196,7 @@ pub fn over(base : Int64, top : Int64) -> Int64 {
   let ch = fn(shift : Int) -> Int64 {
     let t = ((top >> shift) & 0xFFL).to_double()
     let b = ((base >> shift) & 0xFFL).to_double()
-    mbt_compat::int64_min(mbt_compat::int64_max(dmath::round_half_up(((t * ta + b * ba * (1.0 - ta)) / oa)).to_int64(), 0L), 255L)
+    collections::int64_min(collections::int64_max(dmath::round_half_up(((t * ta + b * ba * (1.0 - ta)) / oa)).to_int64(), 0L), 255L)
   }
   (ch(24) << 24) | (ch(16) << 16) | (ch(8) << 8) | dmath::round_half_up((oa * 255.0)).to_int64()
 }

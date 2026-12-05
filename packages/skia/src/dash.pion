@@ -1,4 +1,5 @@
-import "mbt_compat"
+import "collections"
+
 
 // tiny-skia's path dashing (after Skia's SkDashPath.cpp and SkContourMeasure.cpp).
 
@@ -20,7 +21,7 @@ pub fn StrokeDash::new(dash_array : Array[Float], dash_offset : Float) -> Option
   if dash_array.length() < 2 || dash_array.length() % 2 != 0 {
     return Option::None
   }
-  if mbt_compat::arr_iter(dash_array).any(fn(n) { n < 0.0 }) {
+  if collections::arr_iter(dash_array).any(fn(n) { n < 0.0 }) {
     return Option::None
   }
   let mut interval_len : Float = 0.0

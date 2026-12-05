@@ -1,4 +1,4 @@
-import "mbt_compat"
+import "collections"
 import "view"
 
 // One thing seen in turn on each of several nodes, handed from one to the next (a row's tips, a bar's hover ground):
@@ -79,7 +79,7 @@ pub fn Handoff::part(self : Handoff, seen : (Double) -> Double, tag? : Int, gave
     tag: tag,
     seen: seen,
     gave: gave,
-    ways: mbt_compat::arr_makei(6, fn(_) { Way::new(0.0) }),
+    ways: collections::arr_makei(6, fn(_) { Way::new(0.0) }),
     node: Option::None,
     due: fn() { },
     pending: Option::None,
