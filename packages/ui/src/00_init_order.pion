@@ -3840,7 +3840,7 @@ let list_riding_moving_gif : mbt_compat::Ref[Bool] = mbt_compat::ref_new(false)
 let ride_kept : ByNode[RideKept] = ByNode::new()
 
 // origin: view_ride.pion:218:1:37:37
-let ride_walked : Array[RideWalk] = []
+let ride_walked : mbt_compat::Ref[RideWalks] = mbt_compat::ref_new(RideWalks::new())
 
 // origin: view_ride.pion:255:1:34:34
 let ride_unkept : ByNode[Bool] = ByNode::new()

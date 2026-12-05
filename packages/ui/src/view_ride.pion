@@ -197,20 +197,30 @@ struct Riding {
 
 ///|
 /// Each node as it was last gone through to paint it, by its index (ride_holder).
-// kept across runs: emptied as a run begins (view_forget); one let go is another's at its index made again (RideWalk's
+// kept across runs: emptied as a run begins (view_forget); one let go is another's at its index made again (RideWalks'
 // `gen`)
 // moved to 00_init_order.pion: ride_walked
 
 ///|
-/// A node as it was last gone through to paint it (ride_walked): which made at its index, the count of changes then,
-/// where it was drawn and how opaque, and how many times running it was gone through so with nothing of it changed.
-struct RideWalk {
-  mut gen : Int
-  mut rev : Int
-  mut x : Double
-  mut y : Double
-  mut a : Double
-  mut same : Int
+/// The last paint visit at each node slot. One table is kept per window.
+struct RideWalks {
+  gen : Array[Int]
+  rev : Array[Int]
+  same : Array[Int]
+  x : Array[Double]
+  y : Array[Double]
+  a : Array[Double]
+}
+
+fn RideWalks::new() -> RideWalks {
+  RideWalks::{ gen: [], rev: [], same: [], x: [], y: [], a: [] }
+}
+
+// Whether another visit at this position would reach the holder recording threshold.
+fn ride_walk_can_record(at : Int, gen : Int, now : Int, x : Double, y : Double, a : Double) -> Bool {
+  let w = ride_walked.v
+  at < w.gen.length() && w.same[at] >= ride_holder_after - 1 &&
+  w.gen[at] == gen && now <= w.rev[at] && x == w.x[at] && y == w.y[at] && a == w.a[at]
 }
 
 ///|
@@ -219,17 +229,27 @@ struct RideWalk {
 /// drawn otherwise than it was).
 fn ride_walked_by(id : view::NodeId, rev : Int, now : Int, x : Double, y : Double, a : Double) -> Int {
   let at = id.at
-  while ride_walked.length() <= at {
-    ride_walked.push(RideWalk::{ gen: -1, rev: -1, x: 0.0, y: 0.0, a: 0.0, same: 0 })
+  let w = ride_walked.v
+  while w.gen.length() <= at {
+    w.gen.push(-1)
+    w.rev.push(-1)
+    w.same.push(0)
+    w.x.push(0.0)
+    w.y.push(0.0)
+    w.a.push(0.0)
   }
-  let w = ride_walked[at]
-  w.same = if w.gen == id.gen && now <= w.rev && x == w.x && y == w.y && a == w.a { w.same + 1 } else { 0 }
-  w.gen = id.gen
-  w.rev = rev
-  w.x = x
-  w.y = y
-  w.a = a
-  w.same
+  let same = if w.gen[at] == id.gen && now <= w.rev[at] && x == w.x[at] && y == w.y[at] && a == w.a[at] {
+    w.same[at] + 1
+  } else {
+    0
+  }
+  w.gen[at] = id.gen
+  w.rev[at] = rev
+  w.same[at] = same
+  w.x[at] = x
+  w.y[at] = y
+  w.a[at] = a
+  same
 }
 
 ///|
@@ -305,7 +325,7 @@ fn ride_let_go(id : view::NodeId) -> Unit {
 ///|
 /// All the rows kept let go (view_forget).
 fn ride_let_go_all() -> Unit {
-  ride_walked.clear()
+  ride_walked.v = RideWalks::new()
   ride_unkept.clear()
   { let __mbt_mit_299 = mbt_compat::ordered_map_iter_lazy(ride_groups); while true { match (__mbt_mit_299.next)() { Some((g, _)) => {
     ride_groups_gone.push(g)
@@ -1887,7 +1907,7 @@ fn ride_holder(tree : view::Tree, c : view::Content, rev : Int, x : Double, y : 
 /// go, begun again only once it is gone through so ride_holder_after times running again.
 fn ride_holder_moved(id : view::NodeId) -> Unit {
   ride_let_go(id)
-  ride_walked[id.at].same = 0
+  ride_walked.v.same[id.at] = 0
 }
 
 ///|

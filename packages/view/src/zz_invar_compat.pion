@@ -1626,6 +1626,36 @@ pub fn Tree::paint_flags_of(self : Tree, id : NodeId) -> Int {
 }
 
 ///|
+// INVAR-EXT: inspect an unmaterialized leaf before the host considers a rectangular cull.
+/// Whether this committed leaf has no special content needing an offscreen paint visit.
+/// Callers still check paint-order flags, host overlays and paint scopes.
+pub fn Tree::plain_paint_leaf_at(self : Tree, at : Int, gen : Int) -> Bool {
+  if at < 0 || at >= self.nodes.length() || at >= self.order_of.length() {
+    return false
+  }
+  let n = self.nodes[at]
+  if !n.live || n.gen != gen || !n.content_ready() || n.draw_flag(content_cached | content_focused | content_clips_self) ||
+  !n.kids().is_empty() || n.hosted || n.look.clips {
+    return false
+  }
+  // Cached content includes bone and flight overrides. The paint order may also
+  // hold children the logical node does not (for example, a flying node).
+  let i = self.order_of[at]
+  if i < 0 || i >= self.order_end.length() || self.order_end[i] != i + 1 {
+    return false
+  }
+  let look = n.look
+  if !physical_equal(look.image_part, no_look_image) && look.image_part.image is Some(_) {
+    return false
+  }
+  let extra = look.extra_part
+  physical_equal(extra, default_look_extra) ||
+    (extra.shadow.0 == 0.0 && extra.ring.0 == 0.0 && extra.focus_ring is None &&
+    extra.halo.0 == 0.0 && extra.glass is None && !extra.adaptive_ink &&
+    extra.blur == 0.0 && extra.picture is None && extra.runs.is_empty())
+}
+
+///|
 /// Like `Tree::each_drawn_laid_or_past`, also passing each visited node's index in `order` directly.
 /// `draws_at` supplies the node's slot, generation, and committed `draws_any` without constructing `Content`.
 /// When both predicates are supplied, `draws_at` takes precedence. Bump `draws_rev` when the selected predicate's external inputs change.

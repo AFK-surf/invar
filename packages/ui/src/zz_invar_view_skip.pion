@@ -257,19 +257,17 @@ fn view_skip_spoil() -> Unit {
 }
 
 ///|
-/// Called by the walk at node `c` (what no longer holds it closed by now): whether all it holds, it with it, may be
+/// Called by the walk at a slot and generation (what no longer holds it closed by now): whether all it holds, it with it, may be
 /// passed over (drawn at (x, y) as big as `s`, its measure kept and standing, wholly past the clip `k` and its prefetch
 /// margin). Passed over, its extent is taken into what holds it being measured.
-fn view_skip_try(tree : view::Tree, c : view::Content, x : Double, y : Double, s : Double, k : Int) -> Bool {
-  let id = c.id
-  let at = id.at
+fn view_skip_try_at(tree : view::Tree, at : Int, gen : Int, x : Double, y : Double, s : Double, k : Int) -> Bool {
   let kept = view_skip_now.v
-  if k < 0 || at < 0 || at >= kept.gen.length() || kept.gen[at] != id.gen {
+  if k < 0 || at < 0 || at >= kept.gen.length() || kept.gen[at] != gen {
     return false
   }
   let kb = at * 5
   let box = kept.box
-  if box[kb + 4] != s || tree.drawn_rev(id) > kept.rev[at] {
+  if box[kb + 4] != s || tree.drawn_rev(view::NodeId::{ at, gen }) > kept.rev[at] {
     return false
   }
   let x0 = x + box[kb]
@@ -285,6 +283,15 @@ fn view_skip_try(tree : view::Tree, c : view::Content, x : Double, y : Double, s
   view_skip_union(x0, y0, x1, y1, sp)
   view_skip_passed.v = view_skip_passed.v + 1
   true
+}
+
+// The same extent view_skip_enter would contribute for a plain leaf without a shadow.
+fn view_skip_plain_leaf(x : Double, y : Double, w : Double, h : Double, s : Double) -> Unit {
+  let open = view_skip_ids.length()
+  if open > 0 {
+    let sp = if view_skip_meas[(open - 1) * 8 + 2] != s { 1.0 } else { 0.0 }
+    view_skip_union(dmin(x, x + w), dmin(y, y + h), dmax(x, x + w), dmax(y, y + h), sp)
+  }
 }
 
 ///|
