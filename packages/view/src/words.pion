@@ -529,10 +529,11 @@ pub fn View::words_edge(self : View, edge : Live[(Double, Int64)], loc~ : String
 }
 
 ///|
-/// The edge round node `id`'s words (View::words_edge: how far out, its colour), as this making of it said; (0, 0)
-/// none.
 let no_words_edge : (Double, Int64) = (0.0, 0L)
 
+///|
+/// The edge round node `id`'s words (View::words_edge: how far out, its colour), as this making of it said; (0, 0)
+/// none.
 pub fn Tree::words_edge_of(self : Tree, id : NodeId) -> (Double, Int64) {
   if !self.paint_map_has(id.at, paint_map_words_edge) {
     return no_words_edge

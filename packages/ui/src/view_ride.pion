@@ -975,7 +975,7 @@ fn Ctx::ride_end(self : Ctx) -> Unit {
     moves: moves,
     segs: segs,
     seg0: r.seg0,
-    pack: SegPack::new(),
+    pack: if segs.is_empty() { empty_seg_pack } else { SegPack::new() },
     spots: spots,
     owners_o: owners_o,
     owners_x0: owners_x0,

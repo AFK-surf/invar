@@ -372,7 +372,7 @@ fn Ctx::with_tree_nodes_core[T](self : Ctx, laid : Bool, fresh : Bool, facts : B
   let held_ws : Array[Double] = Array::with_capacity(held.length())
   let last_child : Array[Int] = Array::make(count + held.length() * 2 + 4, -1)
   let grounds_read = hostapi::keeps_sources()
-  let corner_buf : FixedArray[Double] = FixedArray::make(7, 0.0)
+  let corner_buf : FixedArray[Double] = FixedArray::make(view::corner_fact_len, 0.0)
   for k in 0..<held.length() {
     let (d, holder, presses) = held[k]
     held_ids.push(d.id)
@@ -479,17 +479,17 @@ fn Ctx::with_tree_nodes_core[T](self : Ctx, laid : Bool, fresh : Bool, facts : B
       // (a mark hung on something small or on a corner, Ctx::corner_exempt, Ctx::hung_marks: moved off its place by an
       // offset, or placed out of the flow in what holds it, View::over / View::beside / insets)
       if tree.corner_facts_into(d.id, corner_buf) {
-        if corner_buf[0] != 0.0 {
+        if corner_buf[view::corner_fact_apart] != 0.0 {
           n.at_l = 0.0
         }
-        n.tx = corner_buf[1]
-        n.ty = corner_buf[2]
+        n.tx = corner_buf[view::corner_fact_off_x]
+        n.ty = corner_buf[view::corner_fact_off_y]
         // (its margins: one below 0 lays it over the one before on purpose, a stack of faces, which the spacing
         // rules leave as it is, gaps.pion)
-        n.mar_l = corner_buf[3]
-        n.mar_t = corner_buf[4]
-        n.mar_r = corner_buf[5]
-        n.mar_b = corner_buf[6]
+        n.mar_l = corner_buf[view::corner_fact_mar_l]
+        n.mar_t = corner_buf[view::corner_fact_mar_t]
+        n.mar_r = corner_buf[view::corner_fact_mar_r]
+        n.mar_b = corner_buf[view::corner_fact_mar_b]
       }
     }
     if !laid {

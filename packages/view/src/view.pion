@@ -5586,10 +5586,11 @@ pub fn magnifiers_kept() -> collections::OrderedMap[NodeId, (Double, Double, Dou
 }
 
 ///|
-/// Node `id`'s notch (View::notch): where its circle's middle is below its top, its radius, its fillets' (a radius of
-/// 0: none).
 let no_notch : (Double, Double, Double) = (0.0, 0.0, 0.0)
 
+///|
+/// Node `id`'s notch (View::notch): where its circle's middle is below its top, its radius, its fillets' (a radius of
+/// 0: none).
 pub fn Tree::notch_of(self : Tree, id : NodeId) -> (Double, Double, Double) {
   if notches.is_empty() || !self.paint_map_has(id.at, paint_map_notch) || !self.alive_id(id) {
     return no_notch

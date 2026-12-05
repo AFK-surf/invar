@@ -4393,9 +4393,7 @@ fn optical_shift_y(text : String, size : Double, ascent : Double, line_h : Doubl
 }
 
 ///|
-/// Content `c`'s instances made (its ground, its words) where it is its own (its top left at 0, 0, wholly opaque), out
-/// of the frame's: what is kept for it, composed wherever it is drawn (Ctx::view_blit). Its words at the size of words
-/// `tree` says its node's are at (Tree::words_scale_of), as they were measured.
+/// Apply per-corner radii to the last emitted instance when `corners` is `Some`.
 fn Ctx::apply_corners_last(self : Ctx, corners : Option[(Double, Double, Double, Double)]) -> Unit {
   match corners {
     Some((tl, tr, br, bl)) => self.corners_last_each(tl, tr, br, bl)
@@ -4403,6 +4401,10 @@ fn Ctx::apply_corners_last(self : Ctx, corners : Option[(Double, Double, Double,
   }
 }
 
+///|
+/// Content `c`'s instances made (its ground, its words) where it is its own (its top left at 0, 0, wholly opaque), out
+/// of the frame's: what is kept for it, composed wherever it is drawn (Ctx::view_blit). Its words at the size of words
+/// `tree` says its node's are at (Tree::words_scale_of), as they were measured.
 fn Ctx::view_made(self : Ctx, tree : view::Tree, c : view::Content, edge_after? : Bool, edge_dashed? : Bool, split_strokes~ : Bool, glyph_raster~ : (Double, Double)) -> ViewBlock {
   let edge_after = edge_after.unwrap_or(false)
   let edge_dashed = edge_dashed.unwrap_or(false)
@@ -9000,28 +9002,6 @@ fn Ctx::back_told_host(self : Ctx) -> Unit {
 /// the same; let go with the node.
 // kept across runs: let go as the nodes are, and with the tree (view_forget)
 // moved to 00_init_order.pion: view_shape_bands
-
-///|
-/// The middle of the box round the instances `inst` (their rects; none: the origin), as an old view's cycle look finds
-/// the point it turns about (Ctx::cycle_looks).
-fn inst_middle(inst : FixedArray[Double]) -> (Double, Double) {
-  let n = (inst.length() / inst_size)
-  if n == 0 {
-    return (0.0, 0.0)
-  }
-  let mut x0 = 1.0e30
-  let mut y0 = 1.0e30
-  let mut x1 = -1.0e30
-  let mut y1 = -1.0e30
-  for k in 0..<n {
-    let b = k * inst_size
-    x0 = dmin(x0, inst[b])
-    y0 = dmin(y0, inst[b + 1])
-    x1 = dmax(x1, inst[b] + inst[b + 2])
-    y1 = dmax(y1, inst[b + 1] + inst[b + 3])
-  }
-  ((x0 + x1) / 2.0, (y0 + y1) / 2.0)
-}
 
 ///|
 /// The middle of the box round the instances `from` up to `upto` in `inst` (where they are drawn; none: the origin).
