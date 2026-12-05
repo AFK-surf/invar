@@ -202,6 +202,94 @@ fn sh_next_non_space(bytes : Bytes, start : Int) -> Int {
   i
 }
 
+// Skip whitespace AND // / /* */ comments to locate the next meaningful code byte.
+fn sh_next_code_byte(bytes : Bytes, start : Int) -> Int {
+  let n = bytes.length()
+  let mut i = start
+  while i < n {
+    let c = bytes[i].to_int()
+    if sh_is_space(c) {
+      i = i + 1
+      continue
+    }
+    if c == 47 && i + 1 < n {
+      let c2 = bytes[i + 1].to_int()
+      if c2 == 47 {
+        i = i + 2
+        while i < n && bytes[i].to_int() != 10 {
+          i = i + 1
+        }
+        continue
+      } else if c2 == 42 {
+        i = i + 2
+        while i + 1 < n && !(bytes[i].to_int() == 42 && bytes[i + 1].to_int() == 47) {
+          i = i + 1
+        }
+        i = if i + 1 < n { i + 2 } else { n }
+        continue
+      }
+    }
+    break
+  }
+  i
+}
+
+// Given `lparen` pointing at `'('`, return the byte index of its matching `')'` (or -1 if unmatched),
+// skipping comments and string literals.
+fn sh_match_rparen(bytes : Bytes, lparen : Int) -> Int {
+  let n = bytes.length()
+  if lparen >= n || bytes[lparen].to_int() != 40 {
+    return -1
+  }
+  let mut i = lparen + 1
+  let mut depth = 1
+  while i < n && depth > 0 {
+    let c = bytes[i].to_int()
+    if c == 47 && i + 1 < n {
+      let c2 = bytes[i + 1].to_int()
+      if c2 == 47 {
+        i = i + 2
+        while i < n && bytes[i].to_int() != 10 {
+          i = i + 1
+        }
+        continue
+      } else if c2 == 42 {
+        i = i + 2
+        while i + 1 < n && !(bytes[i].to_int() == 42 && bytes[i + 1].to_int() == 47) {
+          i = i + 1
+        }
+        i = if i + 1 < n { i + 2 } else { n }
+        continue
+      }
+    }
+    if c == 34 {
+      i = i + 1
+      while i < n {
+        let ch = bytes[i].to_int()
+        if ch == 92 && i + 1 < n {
+          i = i + 2
+          continue
+        }
+        i = i + 1
+        if ch == 34 {
+          break
+        }
+      }
+      continue
+    }
+    if c == 40 {
+      depth = depth + 1
+    } else if c == 41 {
+      depth = depth - 1
+      if depth == 0 {
+        return i
+      }
+    }
+    i = i + 1
+  }
+  -1
+}
+
 // Returns true if the parenthesized argument list starting at `lparen` (`'('`) has a top-level comma
 // (used to translate 2-argument GLSL `atan(y, x)` to `atan2(y, x)` while keeping 1-arg `atan(x)`).
 fn sh_call_has_top_comma(bytes : Bytes, lparen : Int) -> Bool {
@@ -341,7 +429,7 @@ fn sh_translate(body : String, target_hlsl : Bool) -> String {
       let prev_dot = tok_start > 0 && bytes[tok_start - 1].to_int() == 46
       let tok = body.slice(tok_start, i)
       if !prev_dot {
-        let next_ns = sh_next_non_space(bytes, i)
+        let next_ns = sh_next_code_byte(bytes, i)
         let followed_by_lparen = next_ns < n && bytes[next_ns].to_int() == 40
         let repl = if target_hlsl {
           match tok {
@@ -410,7 +498,7 @@ fn sh_is_single_scalar_literal_arg(bytes : Bytes, lparen : Int) -> Bool {
   if lparen >= n || bytes[lparen].to_int() != 40 {
     return false
   }
-  let s = sh_next_non_space(bytes, lparen + 1)
+  let s = sh_next_code_byte(bytes, lparen + 1)
   if s >= n {
     return false
   }
@@ -444,10 +532,12 @@ fn sh_glsl_reserved_reason(tok : String) -> Option[String] {
   match tok {
     "cast" | "common" | "partition" | "active" | "asm" | "class" | "union" | "enum" | "typedef" |
     "template" | "this" | "resource" | "goto" | "inline" | "noinline" | "public" | "static" |
-    "extern" | "external" | "interface" | "long" | "short" | "half" | "fixed" | "unsigned" |
+    "extern" | "external" | "interface" | "long" | "short" | "double" | "half" | "fixed" | "unsigned" |
     "superp" | "input" | "output" | "hvec2" | "hvec3" | "hvec4" | "fvec2" | "fvec3" | "fvec4" |
+    "dvec2" | "dvec3" | "dvec4" | "dmat2" | "dmat3" | "dmat4" |
     "sampler3DRect" | "filter" | "sizeof" | "namespace" | "using" | "noperspective" | "patch" |
-    "sample" | "subroutine" | "flat" | "smooth" | "centroid" | "invariant" | "varying" | "attribute" =>
+    "sample" | "subroutine" | "flat" | "smooth" | "centroid" | "invariant" | "varying" | "attribute" |
+    "coherent" | "restrict" | "readonly" | "writeonly" | "shared" | "atomic_uint" | "buffer" =>
       Some("GLSL ES 3.00 reserved keyword '\{tok}' fails on Linux/Android GLES3 & WebGL2; rename identifier")
     _ => Option::None
   }
@@ -457,7 +547,7 @@ fn sh_cross_backend_reason(tok : String) -> Option[String] {
   match tok {
     "in" | "out" | "inout" =>
       Some("parameter/storage qualifier '\{tok}' is unsupported by ShaderSource::portable; return a value/struct or use ShaderSource::per_backend")
-    "mat2" | "mat3" | "mat4" =>
+    "mat2" | "mat3" | "mat4" | "mat2x2" | "mat2x3" | "mat2x4" | "mat3x2" | "mat3x3" | "mat3x4" | "mat4x2" | "mat4x3" | "mat4x4" =>
       Some("matrix type '\{tok}' has incompatible '*' semantics across GLSL/MSL and HLSL; use explicit dot products or ShaderSource::per_backend")
     "device" | "constant" | "thread" | "threadgroup" | "kernel" | "vertex" | "fragment" | "metal" |
     "constexpr" | "nullptr" | "auto" | "friend" | "mutable" | "operator" | "private" | "protected" |
@@ -482,11 +572,45 @@ fn sh_cross_backend_reason(tok : String) -> Option[String] {
   }
 }
 
+fn sh_is_pp_false_expr(expr : String) -> Bool {
+  let bytes = expr.to_bytes()
+  let n = bytes.length()
+  let mut lo = sh_next_code_byte(bytes, 0)
+  while lo < n && (bytes[lo].to_int() == 40) {
+    lo = sh_next_code_byte(bytes, lo + 1)
+  }
+  let mut hi = lo
+  let mut i = lo
+  while i < n {
+    let c = bytes[i].to_int()
+    if c == 47 && i + 1 < n {
+      let c2 = bytes[i + 1].to_int()
+      if c2 == 47 {
+        break
+      } else if c2 == 42 {
+        i = i + 2
+        while i + 1 < n && !(bytes[i].to_int() == 42 && bytes[i + 1].to_int() == 47) {
+          i = i + 1
+        }
+        i = if i + 1 < n { i + 2 } else { n }
+        continue
+      }
+    }
+    if c != 32 && c != 9 && c != 13 && c != 41 {
+      hi = i + 1
+    }
+    i = i + 1
+  }
+  let trimmed = expr.slice(lo, hi)
+  trimmed == "0" || trimmed == "false"
+}
+
 /// Statically lint a `ShaderSource::portable` body for cross-backend hazards across
 /// GLSL ES 3.00 (Linux/Android/WebGL2), MSL (macOS/iOS), and HLSL SM 4.0 (Windows D3D11):
-/// reserved keywords (e.g. `cast`, `half`, `sample`, `matrix`, `point`, `line`), HLSL/MSL-only
+/// reserved keywords (e.g. `cast`, `double`, `half`, `sample`, `matrix`, `point`, `line`), HLSL/MSL-only
 /// builtins/types, unsupported qualifiers (`in`/`out`/`inout`), `mat2/3/4`, single-scalar integer/bool
-/// vector constructors, and missing `invar_frag(...)` entry point.
+/// vector constructors, and missing top-level `vec4 invar_frag(...) { ... }` definition.
+/// Skips comments, string literals, and inactive `#if 0` preprocessor branches.
 /// Returns an empty array when the shader passes all portable checks.
 pub fn ShaderSource::lint_portable(body : String) -> Array[String] {
   let bytes = body.to_bytes()
@@ -500,13 +624,31 @@ pub fn ShaderSource::lint_portable(body : String) -> Array[String] {
       out.push("line \{line}: \{msg}")
     }
   }
+  // Preprocessor stack: each entry is (parent_active, branch_active, any_branch_taken)
+  let pp_stack : Array[(Bool, Bool, Bool)] = []
+  let pp_active = fn() -> Bool {
+    if pp_stack.is_empty() {
+      true
+    } else {
+      pp_stack[pp_stack.length() - 1].1
+    }
+  }
   let mut i = 0
   let mut line = 1
+  let mut at_line_start = true
+  let mut brace_depth = 0
+  let mut paren_depth = 0
+  let mut prev_tok = ""
   let mut has_entry = false
   while i < n {
     let c = bytes[i].to_int()
     if c == 10 {
       line = line + 1
+      at_line_start = true
+      i = i + 1
+      continue
+    }
+    if c == 32 || c == 9 || c == 13 {
       i = i + 1
       continue
     }
@@ -531,6 +673,53 @@ pub fn ShaderSource::lint_portable(body : String) -> Array[String] {
         continue
       }
     }
+    // Preprocessor directive at start of line (`#if 0`, `#elif`, `#else`, `#endif`, `#ifdef`, `#ifndef`)
+    if at_line_start && c == 35 {
+      at_line_start = false
+      let mut j = i + 1
+      while j < n && (bytes[j].to_int() == 32 || bytes[j].to_int() == 9) {
+        j = j + 1
+      }
+      let kw_start = j
+      while j < n && sh_is_ident_cont(bytes[j].to_int()) {
+        j = j + 1
+      }
+      let kw = body.slice(kw_start, j)
+      let rest_start = j
+      while j < n && bytes[j].to_int() != 10 {
+        j = j + 1
+      }
+      let rest = body.slice(rest_start, j)
+      let parent_ok = pp_active()
+      if kw == "if" {
+        let cond = !sh_is_pp_false_expr(rest)
+        let active = parent_ok && cond
+        pp_stack.push((parent_ok, active, cond))
+      } else if kw == "ifdef" || kw == "ifndef" {
+        pp_stack.push((parent_ok, parent_ok, true))
+      } else if kw == "elif" {
+        if !pp_stack.is_empty() {
+          let top = pp_stack[pp_stack.length() - 1]
+          let cond = !top.2 && !sh_is_pp_false_expr(rest)
+          let active = top.0 && cond
+          pp_stack[pp_stack.length() - 1] = (top.0, active, top.2 || cond)
+        }
+      } else if kw == "else" {
+        if !pp_stack.is_empty() {
+          let top = pp_stack[pp_stack.length() - 1]
+          let active = top.0 && !top.2
+          pp_stack[pp_stack.length() - 1] = (top.0, active, true)
+        }
+      } else if kw == "endif" {
+        if !pp_stack.is_empty() {
+          let _ = pp_stack.pop()
+        }
+      }
+      i = j
+      prev_tok = ""
+      continue
+    }
+    at_line_start = false
     // Skip string literals verbatim while counting newlines
     if c == 34 {
       i = i + 1
@@ -551,6 +740,44 @@ pub fn ShaderSource::lint_portable(body : String) -> Array[String] {
           break
         }
       }
+      prev_tok = ""
+      continue
+    }
+    if !pp_active() {
+      i = i + 1
+      continue
+    }
+    if c == 123 {
+      brace_depth = brace_depth + 1
+      prev_tok = ""
+      i = i + 1
+      continue
+    }
+    if c == 125 {
+      if brace_depth > 0 {
+        brace_depth = brace_depth - 1
+      }
+      prev_tok = ""
+      i = i + 1
+      continue
+    }
+    if c == 40 {
+      paren_depth = paren_depth + 1
+      prev_tok = ""
+      i = i + 1
+      continue
+    }
+    if c == 41 {
+      if paren_depth > 0 {
+        paren_depth = paren_depth - 1
+      }
+      prev_tok = ""
+      i = i + 1
+      continue
+    }
+    if c == 59 || c == 44 {
+      prev_tok = ""
+      i = i + 1
       continue
     }
     if sh_is_ident_start(c) {
@@ -561,10 +788,16 @@ pub fn ShaderSource::lint_portable(body : String) -> Array[String] {
       }
       let prev_dot = tok_start > 0 && bytes[tok_start - 1].to_int() == 46
       let tok = body.slice(tok_start, i)
-      let next_ns = sh_next_non_space(bytes, i)
+      let next_ns = sh_next_code_byte(bytes, i)
       let followed_by_lparen = next_ns < n && bytes[next_ns].to_int() == 40
-      if !prev_dot && tok == "invar_frag" && followed_by_lparen {
-        has_entry = true
+      if !prev_dot && brace_depth == 0 && paren_depth == 0 && prev_tok == "vec4" && tok == "invar_frag" && followed_by_lparen {
+        let rp = sh_match_rparen(bytes, next_ns)
+        if rp >= 0 {
+          let after_rp = sh_next_code_byte(bytes, rp + 1)
+          if after_rp < n && bytes[after_rp].to_int() == 123 {
+            has_entry = true
+          }
+        }
       }
       // GLSL ES 3.00 reserved keywords are lexer errors even after '.'
       match sh_glsl_reserved_reason(tok) {
@@ -588,12 +821,14 @@ pub fn ShaderSource::lint_portable(body : String) -> Array[String] {
           _ => ()
         }
       }
+      prev_tok = if prev_dot { "" } else { tok }
       continue
     }
+    prev_tok = ""
     i = i + 1
   }
   if !has_entry {
-    out.push("missing required entry point 'vec4 invar_frag(vec2 uv)'")
+    out.push("missing required entry point 'vec4 invar_frag(vec2 uv) { ... }'")
   }
   out
 }
@@ -607,38 +842,44 @@ pub struct ShaderSource {
   msl_src : String
   glsl_src : String
   hlsl_src : String
-  priv portable_errors : Array[String]
 }
 
 /// Build a `ShaderSource` from explicit per-backend fragment bodies.
 pub fn ShaderSource::per_backend(msl~ : String, glsl~ : String, hlsl~ : String) -> ShaderSource {
-  ShaderSource::{ msl_src: msl, glsl_src: glsl, hlsl_src: hlsl, portable_errors: [] }
+  ShaderSource::{ msl_src: msl, glsl_src: glsl, hlsl_src: hlsl }
 }
 
 /// Build a portable `ShaderSource` from a single GLSL ES 3.00-style fragment body defining
 /// `vec4 invar_frag(vec2 uv) { ... }`. Automatically emits valid MSL, GLSL ES 3.00, and HLSL SM 4.0
 /// (translating `vec2/3/4`, float scalar broadcast constructors, top-level `const` -> HLSL `static const`,
-/// `mix`, `fract`, `mod`, 2-arg `atan(y, x)`, `inversesqrt`, `dFdx`/`dFdy`), and records static cross-backend
-/// lint diagnostics (see `ShaderSource::lint_portable` / `diagnostics()` / `is_valid()`).
-/// Shaders with diagnostics are rejected early by `CustomShader::compile` before reaching backend drivers;
-/// shaders using `mat2/3/4`, `in`/`out`/`inout`, or backend-specific intrinsics should use `ShaderSource::per_backend`.
+/// `mix`, `fract`, `mod`, 2-arg `atan(y, x)`, `inversesqrt`, `dFdx`/`dFdy`).
+/// Portable shaders are statically validated by `ShaderSource::lint_portable` (exposed via `diagnostics()`
+/// and `is_valid()`, and enforced early by `CustomShader::compile`).
+/// Shaders using `mat2/3/4`, `in`/`out`/`inout`, or backend-specific intrinsics should use `ShaderSource::per_backend`.
 pub fn ShaderSource::portable(body : String) -> ShaderSource {
   ShaderSource::{
     msl_src: sh_translate(body, false),
     glsl_src: body,
     hlsl_src: sh_translate(body, true),
-    portable_errors: ShaderSource::lint_portable(body),
   }
 }
 
-/// Static cross-backend lint diagnostics for a `ShaderSource::portable` bundle (empty for `per_backend` or valid portable shaders).
-pub fn ShaderSource::diagnostics(self : ShaderSource) -> Array[String] {
-  self.portable_errors.copy()
+fn ShaderSource::is_portable_bundle(self : ShaderSource) -> Bool {
+  self.msl_src == sh_translate(self.glsl_src, false) &&
+  self.hlsl_src == sh_translate(self.glsl_src, true)
 }
 
-/// Whether this `ShaderSource` passed portable cross-backend static validation (`diagnostics().is_empty()`).
+/// Static cross-backend lint diagnostics for a portable `ShaderSource` bundle (empty for distinct `per_backend` bundles or valid portable shaders).
+pub fn ShaderSource::diagnostics(self : ShaderSource) -> Array[String] {
+  if !self.is_portable_bundle() {
+    return []
+  }
+  ShaderSource::lint_portable(self.glsl_src)
+}
+
+/// Whether this `ShaderSource` passes portable cross-backend static validation (`diagnostics().is_empty()`).
 pub fn ShaderSource::is_valid(self : ShaderSource) -> Bool {
-  self.portable_errors.is_empty()
+  self.diagnostics().is_empty()
 }
 
 pub fn ShaderSource::msl(self : ShaderSource) -> String {
@@ -841,7 +1082,7 @@ pub struct CustomShader {
 /// Returns `None` if portable lint diagnostics are present, shader hooks are unavailable,
 /// or the backend compiler fails.
 pub fn CustomShader::compile(src : ShaderSource) -> Option[CustomShader] {
-  if !src.portable_errors.is_empty() {
+  if !src.is_valid() {
     return Option::None
   }
   let id = alloc_shader_prog_id()

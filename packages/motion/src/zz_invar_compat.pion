@@ -309,6 +309,15 @@ pub fn press_scale(
     },
     at_start=false,
   )
+  v.reacts(
+    reduced,
+    fn(is_red : Bool) -> Unit {
+      if is_red {
+        way.put(0.0, loc=loc)
+      }
+    },
+    at_start=false,
+  )
   let depth = 1.0 - scale
   let _ = v.scale(
     view::Live::By(fn() -> Double {
@@ -333,8 +342,19 @@ pub fn fades_in(
 ) -> () -> Double {
   let red0 = signals::untracked(reduced)
   let way = NodeWay::new(if red0 || ms <= 0.0 { 1.0 } else { 0.0 })
-  if !red0 && ms > 0.0 && v.alive() {
-    way.go(v, 1.0, tween(ms, ease=ease), loc=loc)
+  if v.alive() {
+    if !red0 && ms > 0.0 {
+      way.go(v, 1.0, tween(ms, ease=ease), loc=loc)
+    }
+    v.reacts(
+      reduced,
+      fn(is_red : Bool) -> Unit {
+        if is_red {
+          way.put(1.0, loc=loc)
+        }
+      },
+      at_start=false,
+    )
   }
   fn() -> Double {
     if reduced() { 1.0 } else { motion_clamp01(way.shown(v)) }
@@ -364,6 +384,15 @@ pub fn arrives[K : Eq](
       },
       at_start=false,
     )
+    v.reacts(
+      reduced,
+      fn(is_red : Bool) -> Unit {
+        if is_red {
+          way.put(1.0, loc=loc)
+        }
+      },
+      at_start=false,
+    )
   }
   fn() -> Double {
     if reduced() { 1.0 } else { motion_clamp01(way.shown(v)) }
@@ -371,7 +400,7 @@ pub fn arrives[K : Eq](
 }
 
 /// Progress getter smoothly following boolean `on()` between `0.0` and `1.0` over `ms`
-/// (snaps immediately when `reduced()` holds).
+/// (snaps immediately when `reduced()` holds, including mid-flight reduced-motion toggles).
 pub fn eases_to(
   v : view::View,
   on : () -> Bool,
@@ -395,6 +424,15 @@ pub fn eases_to(
       },
       at_start=false,
     )
+    v.reacts(
+      reduced,
+      fn(is_red : Bool) -> Unit {
+        if is_red {
+          way.put(if signals::untracked(on) { 1.0 } else { 0.0 }, loc=loc)
+        }
+      },
+      at_start=false,
+    )
   }
   fn() -> Double {
     if reduced() {
@@ -406,7 +444,7 @@ pub fn eases_to(
 }
 
 /// Value getter springing toward `target()` using `grow` when increasing and `shrink` when decreasing
-/// (snaps immediately when `reduced()` holds).
+/// (snaps immediately when `reduced()` holds, including mid-flight reduced-motion toggles).
 pub fn springs_to(
   v : view::View,
   target : () -> Double,
@@ -425,6 +463,15 @@ pub fn springs_to(
         } else {
           let spec = if dst > way.target() { grow } else { shrink }
           way.go(v, dst, spec, loc=loc)
+        }
+      },
+      at_start=false,
+    )
+    v.reacts(
+      reduced,
+      fn(is_red : Bool) -> Unit {
+        if is_red {
+          way.put(signals::untracked(target), loc=loc)
         }
       },
       at_start=false,
@@ -462,6 +509,15 @@ pub fn draws_in(
       },
       at_start=false,
     )
+    v.reacts(
+      reduced,
+      fn(is_red : Bool) -> Unit {
+        if is_red {
+          way.put(if signals::untracked(on) { 1.0 } else { 0.0 }, loc=loc)
+        }
+      },
+      at_start=false,
+    )
   }
   fn() -> Double {
     if reduced() {
@@ -474,13 +530,15 @@ pub fn draws_in(
 
 /// Timeline-backed finite-duration clock owned by a `view::View`.
 /// Schedules completion via `View::at_moment`, samples progress via `View::drawn_while`
-/// (zero idle wakeups once complete or cancelled), and cleans up automatically when `owner` unmounts.
+/// (zero idle wakeups once complete or cancelled), handles re-entrant `cancel()`/`restart()` safely,
+/// and cleans up timer & running state automatically when `owner` unmounts.
 pub struct RunClock {
   priv owner : view::View
   priv duration_ms : Double
   priv on_done : Option[() -> Unit]
   priv state : signals::Signal[Int] // 0 = idle, 1 = running, 2 = completed
   priv rev : signals::Signal[Int]
+  priv mut seq : Int
   priv mut start_at : Double
   priv mut end_at : Double
   priv mut cancel_due : () -> Unit
@@ -498,14 +556,19 @@ pub fn RunClock::new(
     on_done,
     state: signals::signal(0),
     rev: signals::signal(0),
+    seq: 0,
     start_at: 0.0,
     end_at: 0.0,
     cancel_due: fn() { () },
   }
   if owner.alive() {
     let _ = owner.owns(fn() {
+      c.seq = c.seq + 1
       (c.cancel_due)()
       c.cancel_due = fn() { () }
+      if c.state.untracked() == 1 {
+        c.state.set(0)
+      }
     })
   }
   c
@@ -513,27 +576,39 @@ pub fn RunClock::new(
 
 /// Cancel any active run and reset the clock to idle (`progress() == 0.0`).
 pub fn RunClock::cancel(self : RunClock) -> Unit {
+  self.seq = self.seq + 1
+  let next_seq = self.seq
   (self.cancel_due)()
   self.cancel_due = fn() { () }
   self.start_at = 0.0
   self.end_at = 0.0
-  self.state.set(0)
-  self.rev.set(self.rev.untracked() + 1)
+  signals::batch(fn() {
+    self.state.set(0)
+    self.rev.set(next_seq)
+  })
 }
 
 /// Cancel any active run and start a fresh run from `owner.cause_at()`.
+/// Installs the timeline timer before publishing reactive `running()` state so synchronous
+/// re-entrant `cancel()` or `restart()` inside observers always sees and supersedes the new timer.
 pub fn RunClock::restart(self : RunClock) -> Unit {
   guard self.owner.alive() else { return }
+  self.seq = self.seq + 1
+  let my_seq = self.seq
   (self.cancel_due)()
   self.cancel_due = fn() { () }
   if self.duration_ms <= 0.0 {
     self.start_at = self.owner.cause_at()
     self.end_at = self.start_at
-    self.state.set(2)
-    self.rev.set(self.rev.untracked() + 1)
-    match self.on_done {
-      Some(f) => f()
-      Option::None => ()
+    signals::batch(fn() {
+      self.state.set(2)
+      self.rev.set(my_seq)
+    })
+    if self.seq == my_seq {
+      match self.on_done {
+        Some(f) => f()
+        Option::None => ()
+      }
     }
     return
   }
@@ -541,19 +616,22 @@ pub fn RunClock::restart(self : RunClock) -> Unit {
   let e = s + self.duration_ms
   self.start_at = s
   self.end_at = e
-  self.state.set(1)
-  self.rev.set(self.rev.untracked() + 1)
-  let my_rev = self.rev.untracked()
   self.cancel_due = self.owner.at_moment(e, fn() {
-    if self.rev.untracked() != my_rev {
+    if self.seq != my_seq {
       return
     }
     self.cancel_due = fn() { () }
     self.state.set(2)
-    match self.on_done {
-      Some(f) => f()
-      Option::None => ()
+    if self.seq == my_seq {
+      match self.on_done {
+        Some(f) => f()
+        Option::None => ()
+      }
     }
+  })
+  signals::batch(fn() {
+    self.state.set(1)
+    self.rev.set(my_seq)
   })
 }
 
@@ -586,6 +664,9 @@ pub fn RunClock::progress(self : RunClock) -> Double {
   if st == 2 || self.duration_ms <= 0.0 {
     return 1.0
   }
+  if !self.owner.alive() {
+    return 0.0
+  }
   let end = self.end_at
   let t = self.owner.drawn_while(fn(at) { at < end })
   if t == mbt_compat::double_inf() || t >= end {
@@ -600,9 +681,9 @@ pub fn RunClock::elapsed_ms(self : RunClock) -> Double {
   self.progress() * self.duration_ms
 }
 
-/// Unified pointer + keyboard (`ui::on_key_up` + focus-loss aware) hold-to-confirm driver.
-/// Preserves `HoldWay`'s safety timing invariant (always requires the full `hold_ms` even under
-/// `reduced_motion`) while supporting both pointer press and focused keyboard holds (Space/Enter by default).
+/// Unified pointer + keyboard (`ui::on_key_up` + focus-loss + window-blur aware) hold-to-confirm driver.
+/// Always requires a fresh full `hold_ms` confirmation duration on each new press (even under `reduced_motion`
+/// or when re-pressing during recoil), cancelling cleanly on key release, focus loss, window blur, `!live()`, or unmount.
 pub struct HoldDrive {
   priv way : HoldWay
   priv key_down : signals::Signal[Bool]
@@ -619,10 +700,11 @@ fn hold_key_matches(codes : Array[Int], code : Int) -> Bool {
 
 /// Attach a unified pointer + keyboard hold-to-confirm controller to `v`.
 ///
-/// - Pointer/touch press holds while `v.pressed() && live()`.
+/// - Pointer/touch press holds while `v.pressed() && live() && ui::app_focused() && ui::app_visible()`.
 /// - When `key_codes` is non-empty (default `[ui::key_space, ui::key_enter]`), attaches
-///   `v.on_focused_key` and `ui::on_key_up` on `v` so holding a matching key while focused drives the
-///   same progress timeline and cancels cleanly on key release, focus loss, `!live()`, or unmount.
+///   `v.on_focused_key_first` and `ui::on_key_up` on `v` so holding a matching key while focused drives the
+///   confirmation timeline and cancels cleanly on matching key release, focus loss, window blur, `!live()`, or unmount.
+/// - Every fresh hold requires the full `hold_ms` duration (never shortened by residual recoil progress).
 pub fn hold_drive(
   v : view::View,
   hold_ms : Double,
@@ -649,17 +731,24 @@ pub fn hold_drive(
     if !key_codes.is_empty() {
       // Use on_focused_key_first so Space/Enter drives hold-to-confirm instead of triggering focusable's instant on_press.
       let _ = v.on_focused_key_first(fn(k : view::Key) -> Bool {
-        if k.mods != 0 || !signals::untracked(live) || !hold_key_matches(key_codes, k.code) {
+        if k.mods != 0 ||
+          !signals::untracked(live) ||
+          !signals::untracked(ui::app_focused) ||
+          !signals::untracked(ui::app_visible) ||
+          !signals::untracked(fn() { v.takes_input() }) ||
+          !hold_key_matches(key_codes, k.code) {
           return false
         }
-        held_code.v = k.code
-        if !key_down.untracked() {
-          key_down.set(true)
+        if key_down.untracked() {
+          // Swallow repeats & secondary hold keys while holding so focusable does not fire an instant on_press.
+          return true
         }
+        held_code.v = k.code
+        key_down.set(true)
         true
       })
       let _ = ui::on_key_up(v, fn(k : view::Key) -> Bool {
-        if key_down.untracked() && (k.code == held_code.v || hold_key_matches(key_codes, k.code)) {
+        if key_down.untracked() && k.code == held_code.v {
           held_code.v = 0
           key_down.set(false)
           return true
@@ -667,7 +756,7 @@ pub fn hold_drive(
         false
       })
       v.reacts(
-        fn() -> Bool { v.focus_within() && live() },
+        fn() -> Bool { v.focus_within() && v.takes_input() && live() && ui::app_focused() && ui::app_visible() },
         fn(ok : Bool) -> Unit {
           if !ok && key_down.untracked() {
             held_code.v = 0
@@ -678,9 +767,11 @@ pub fn hold_drive(
       )
     }
     v.reacts(
-      fn() -> Bool { live() && (v.pressed() || key_down.get()) },
+      fn() -> Bool { live() && v.takes_input() && ui::app_focused() && ui::app_visible() && (v.pressed() || key_down.get()) },
       fn(down : Bool) -> Unit {
         if down {
+          // Reset any residual recoil before starting so every fresh press requires the full hold_ms safety duration.
+          hw.back.put(0.0)
           hw.press_at(v, v.cause_at(), on_complete)
         } else {
           hw.release_at(v, v.cause_at(), recoil_ms)
@@ -691,7 +782,21 @@ pub fn hold_drive(
     let _ = v.owns(fn() {
       held_code.v = 0
       (hw.due)()
+      hw.due = fn() { () }
       (hw.back.due)()
+      hw.back.due = fn() { () }
+      let was_on = hw.on
+      hw.on = false
+      hw.done = false
+      hw.back.put(0.0)
+      signals::batch(fn() {
+        if was_on {
+          hw.said.set(hw.said.untracked() + 1)
+        }
+        if key_down.untracked() {
+          key_down.set(false)
+        }
+      })
     })
   }
   ignore(loc)

@@ -260,3 +260,128 @@ test "motion combinators: press_scale compresses while pressed and stays 1.0 whe
   t.dispose()
   ui::set_reduced_motion(None)
 }
+
+test "motion combinators: HoldDrive window blur, unrelated key_up, fresh re-press duration, and unmount cleanup" {
+  ui::set_reduced_motion(Some(false))
+  // 1. Window focus loss (app_state visible=true, focused=false) cancels keyboard hold.
+  let n_blur = mbt_compat::ref_new(0)
+  let hds : Array[HoldDrive] = []
+  let t1 = ui::Tester::tree(fn(root : view::View) {
+    let _ = root.box(fn(btn : view::View) {
+      let _ = btn.width(.Is(Some(100.0))).height(.Is(Some(40.0))).focusable(.Is(true)).says(.Is(Some(view::said(.Button, label="Hold")))).on_press(fn() { () })
+      hds.push(hold_drive(btn, 300.0, fn() { n_blur.v = n_blur.v + 1 }))
+    })
+  })
+  t1.app_state(true, true)
+  t1.key(ui::key_tab)
+  t1.key(ui::key_space)
+  t1.advance(90.0)
+  t1.app_state(true, false)
+  t1.advance(350.0)
+  t1.frame()
+  mc_assert(n_blur.v == 0 && !hds[0].holding() && !hds[0].key_holding(), "window blur must cancel hold cleanly")
+
+  // Restore focus: unrelated key_up (Enter while Space held) must NOT cancel Space hold.
+  t1.app_state(true, true)
+  t1.key(ui::key_space)
+  t1.advance(50.0)
+  t1.key_release(ui::key_enter)
+  mc_assert(hds[0].holding() && hds[0].key_holding(), "unrelated Enter key_up must not cancel Space hold")
+  t1.key_release(ui::key_space)
+  t1.advance(250.0)
+  t1.frame()
+
+  // Re-pressing immediately during recoil must require a fresh full 300ms (150ms must NOT complete).
+  t1.key(ui::key_space)
+  t1.advance(210.0)
+  t1.key_release(ui::key_space)
+  t1.key(ui::key_space)
+  t1.advance(150.0)
+  t1.frame()
+  mc_assert(n_blur.v == 0 && hds[0].holding(), "second press at 150ms of 300ms must not complete early")
+
+  // Disposing while holding must clear retained HoldDrive state.
+  t1.dispose()
+  mc_assert(!hds[0].holding() && !hds[0].key_holding(), "disposed HoldDrive must clear holding/key_holding")
+  ui::set_reduced_motion(None)
+}
+
+test "motion combinators: RunClock synchronous re-entrant cancel, dispose cleanup, and on_done restart idles cleanly" {
+  // 1. Synchronous cancel inside effect observing running() must suppress completion.
+  let cl : Array[RunClock] = []
+  let n_cancel = mbt_compat::ref_new(0)
+  let t1 = ui::Tester::tree(fn(root : view::View) {
+    cl.push(RunClock::new(root, 200.0, on_done=fn() { n_cancel.v = n_cancel.v + 1 }))
+  })
+  let c1 = cl[0]
+  let stop = signals::effect(fn() {
+    if c1.running() {
+      c1.cancel()
+    }
+  })
+  c1.start()
+  t1.advance(350.0)
+  t1.frame()
+  mc_assert(n_cancel.v == 0 && !c1.running() && !c1.completed(), "synchronous cancel on running() must prevent completion")
+  stop()
+
+  // 2. Disposing while running must clear running() on retained handle.
+  c1.start()
+  mc_assert(c1.running(), "clock running before dispose")
+  t1.dispose()
+  mc_assert(!c1.running(), "disposed clock must report running() == false")
+
+  // 3. Re-entrant restart inside on_done completes second run and then settles to 0/10 idle frames.
+  let cl2 : Array[RunClock] = []
+  let n_restart = mbt_compat::ref_new(0)
+  let t2 = ui::Tester::tree(fn(root : view::View) {
+    let c = RunClock::new(root, 80.0, on_done=fn() {
+      n_restart.v = n_restart.v + 1
+      if n_restart.v == 1 {
+        cl2[0].restart()
+      }
+    })
+    cl2.push(c)
+    let _ = root.alpha(.By(fn() { c.progress() }))
+  })
+  cl2[0].start()
+  t2.advance(250.0)
+  t2.frame()
+  mc_assert(n_restart.v == 2 && cl2[0].completed(), "on_done restart must complete twice")
+  t2.frame()
+  let mut actual = 0
+  for _ in 0..<10 {
+    if t2.frame_as_host() {
+      actual = actual + 1
+    }
+  }
+  mc_assert(actual == 0, "RunClock must be idle (0/10 frames) after completion, got \{actual}")
+  t2.dispose()
+}
+
+test "motion combinators: reduced_motion toggle mid-tween settles underlying way without snapping back" {
+  let r = signals::signal(false)
+  let goal = signals::signal(false)
+  let fs : Array[() -> Double] = []
+  let t = ui::Tester::tree(fn(root : view::View) {
+    let read = eases_to(root, fn() { goal.get() }, ms=500.0, reduced=fn() { r.get() })
+    fs.push(read)
+    let _ = root.alpha(.By(read))
+  })
+  goal.set(true)
+  t.advance(40.0)
+  t.frame()
+  r.set(true)
+  t.frame()
+  let snapped = (fs[0])()
+  r.set(false)
+  t.frame()
+  let after = (fs[0])()
+  mc_assert(snapped == 1.0 && after == 1.0, "reduced toggle mid-tween must settle permanently, got snapped=\{snapped}, after=\{after}")
+  t.dispose()
+}
+
+test "ShaderSource cross-package 3-field struct literal compatibility" {
+  let s = ui::ShaderSource::{ msl_src: "", glsl_src: "", hlsl_src: "" }
+  mc_assert(!s.is_valid(), "cross-package 3-field literal compiles and reports invalid empty shader")
+}

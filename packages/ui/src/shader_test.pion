@@ -145,6 +145,26 @@ test "shader_portable_lint_catches_cross_backend_reserved_words_and_blocks_compi
   )
   sh_check(per_b.is_valid() && per_b.diagnostics().is_empty(), "per_backend must not trigger portable lint")
 
+  // 6. Comment between entry name and '(' AND inactive #if 0 branches must pass lint.
+  let commented_entry = ShaderSource::portable("vec4 invar_frag /* entry */ (vec2 uv) { return vec4(uv, 0.0, 1.0); }")
+  sh_check(commented_entry.is_valid(), "commented entry signature must pass lint: " + commented_entry.diagnostics().join("; "))
+  let if0_src = ShaderSource::portable("#if 0 // disabled\nfloat cast = 1.0;\n#endif\nvec4 invar_frag(vec2 uv) { return vec4(uv, 0.0, 1.0); }")
+  sh_check(if0_src.is_valid(), "inactive #if 0 branch must not fail lint: " + if0_src.diagnostics().join("; "))
+  let if0_else_src = ShaderSource::portable("#if 0\nfloat cast = 1.0;\n#else\nfloat double = 1.0;\n#endif\nvec4 invar_frag(vec2 uv) { return vec4(uv, 0.0, 1.0); }")
+  sh_check(!if0_else_src.is_valid() && if0_else_src.diagnostics().join("; ").contains("'double'"), "active #else branch with GLSL reserved 'double' must fail lint")
+
+  // 7. Phantom invar_frag call inside helper (not a top-level definition), forward declaration only, and empty portable body must fail lint.
+  let phantom_call = ShaderSource::portable("vec4 helper(vec2 uv) { return invar_frag(uv); }")
+  sh_check(!phantom_call.is_valid(), "calling invar_frag without defining it must fail lint")
+  let proto_only = ShaderSource::portable("vec4 invar_frag(vec2 uv);")
+  sh_check(!proto_only.is_valid(), "forward declaration without body must fail lint")
+  let empty_portable = ShaderSource::portable("")
+  sh_check(!empty_portable.is_valid(), "empty portable shader must fail lint")
+
+  // 8. 3-field ShaderSource struct literal construction stays source-compatible.
+  let lit = ShaderSource::{ msl_src: "", glsl_src: "", hlsl_src: "" }
+  sh_check(!lit.is_valid(), "empty literal has no entry point")
+
   shader_clear_all()
   hostapi::reset_shader_hooks()
   hostapi::set_host_ext(hostapi::HostExt::noop())
